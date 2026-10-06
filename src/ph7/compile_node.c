@@ -68,13 +68,21 @@ static void GenStateClosureName(ph7_gen_state *pGen,sxu32 nLine)
 			SyStringLength(&pOuter->sClosureName));
 		pGen->sPendingClosureScope = pOuter->sClosureScope;
 	}else{
+		SyString sProp;
+		const char *zKind;
 		if( (pOuter->iFlags & VM_FUNC_CLASS_METHOD) && pOuter->pUserData ){
 			SyString *pCls = &((ph7_class *)pOuter->pUserData)->sName;
 			SyBlobAppend(&sName,SyStringData(pCls),SyStringLength(pCls));
 			SyBlobAppend(&sName,"::",2);
 			pGen->sPendingClosureScope = *pCls;
 		}
-		SyBlobAppend(&sName,SyStringData(&pOuter->sName),SyStringLength(&pOuter->sName));
+		if( (pOuter->iFlags & VM_FUNC_CLASS_METHOD)
+		 && PH7_VmHookSplitName(&pOuter->sName,&sProp,&zKind) ){
+			/* A property HOOK is php's `$p::get`, not the method PHL compiles it into. */
+			SyBlobFormat(&sName,"$%z::%s",&sProp,zKind);
+		}else{
+			SyBlobAppend(&sName,SyStringData(&pOuter->sName),SyStringLength(&pOuter->sName));
+		}
 		SyBlobAppend(&sName,"()",2);
 	}
 	SyBlobFormat(&sName,":%u}",nLine);
