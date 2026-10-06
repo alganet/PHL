@@ -8337,8 +8337,9 @@ PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName)
 	return VmMagicGuardHeld(pVm,pThis,pName,'G') || VmMagicGuardHeld(pVm,pThis,pName,'S');
 }
 /*
- * Dispatch the SET side of a hooked-property write: php's read-only Error when
- * the property has no set hook, the asymmetric set-visibility check (php checks
+ * Dispatch the SET side of a hooked-property write: a plain backing-store write
+ * when a BACKED property has no set hook, php's read-only Error when a virtual
+ * one has none, the asymmetric set-visibility check (php checks
  * it before the hook runs), then __phl_hook_set_NAME with pValue (a
  * `set => expr` hook stores to its backing slot itself, as php compiles it).
  * Errors park on the boundary rail (the caller's opcode completes benignly; the
@@ -8352,8 +8353,41 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 	char zHName[384];
 	sxu32 nHName;
 	ph7_class_method *pSetHook;
+	if( (pHAttr->iFlags & (PH7_CLASS_ATTR_HOOK_SET|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0 ){
+		/* A BACKED property with only a get hook: php has no set hook to call, so
+		 * the write lands on the backing store as on a plain property -- the set
+		 * visibility, then the declared type (which may coerce pValue in place,
+		 * the assignment's own result included). Only a VIRTUAL one refuses. */
+		SyHashEntry *pEntry = SyHashGet(&pHThis->hAttr,(const void *)SyStringData(&pHAttr->sName),
+			SyStringLength(&pHAttr->sName));
+		VmClassAttr *pVmAttr = pEntry ? (VmClassAttr *)pEntry->pUserData : 0;
+		if( pVmAttr && pVmAttr->pAttr == pHAttr ){
+			ph7_value *pSlot;
+			sxi32 rc;
+			if( pHAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET) ){
+				rc = VmCheckSetVisibility(&(*pVm),pHThis->pClass,pHAttr);
+				if( rc != SXRET_OK ){
+					VmBoundaryPark(&(*pVm),rc);
+					return SXRET_OK;
+				}
+			}
+			rc = VmEnforcePropertyTypeOnStore(&(*pVm),pVmAttr->nIdx,pValue,0);
+			if( rc == PH7_ABORT ){
+				return PH7_ABORT;
+			}
+			if( rc != SXRET_OK ){
+				VmBoundaryPark(&(*pVm),rc);
+				return SXRET_OK;
+			}
+			pSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pVmAttr->nIdx);
+			if( pSlot ){
+				PH7_MemObjStore(pValue,pSlot);
+			}
+			return SXRET_OK;
+		}
+	}
 	if( (pHAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) == 0 ){
-		/* get-only hooked property: php's read-only Error */
+		/* get-only VIRTUAL property: php's read-only Error */
 		SyBlob sErrMsg;
 		SyBlobInit(&sErrMsg,&pVm->sAllocator);
 		SyBlobFormat(&sErrMsg,"Property %z::$%z is read-only",
