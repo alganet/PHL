@@ -781,6 +781,21 @@ static void OoDeclDefault(ph7_vm *pVm,ph7_class *pScope,SySet *pByteCode,SyBlob 
 	SyBlobAppend(pOut,"<expression>",sizeof("<expression>")-1);
 }
 /*
+ * `Owner::name` as a variance sentence prints it. A property HOOK is compiled into
+ * a hidden method, and php names it after its property instead -- `J::$p::get`,
+ * never `J::__phl_hook_get_p`.
+ */
+static void OoMethodQualName(const SyString *pOwner,ph7_vm_func *pFunc,SyBlob *pOut)
+{
+	SyString sProp;
+	const char *zKind;
+	if( PH7_VmHookSplitName(&pFunc->sName,&sProp,&zKind) ){
+		SyBlobFormat(pOut,"%z::$%z::%s",pOwner,&sProp,zKind);
+	}else{
+		SyBlobFormat(pOut,"%z::%z",pOwner,&pFunc->sName);
+	}
+}
+/*
  * php hands each rendered declaration to its error formatter as a C STRING, so a
  * declaration carrying a NUL byte -- `function f($a = "\0")` -- is cut there and
  * the sentence carries on with what follows it (`A::f($a = '` and then ` in ... on
@@ -1488,38 +1503,50 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 			return SXRET_OK;
 		}
 		{
-			SyBlob sChild, sParent;
+			SyBlob sChild, sParent, sCName, sPName;
 			sxi32 rc;
 			SyBlobInit(&sChild,&pVm->sAllocator);
 			SyBlobInit(&sParent,&pVm->sAllocator);
+			SyBlobInit(&sCName,&pVm->sAllocator);
+			SyBlobInit(&sPName,&pVm->sAllocator);
 			PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
 			PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
+			OoMethodQualName(&pChildOwner->sDisp,pCF,&sCName);
+			OoMethodQualName(&pParentOwner->sName,pPF,&sPName);
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
-				"Could not check compatibility between %z::%z%.*s and %z::%z%.*s, because class %z is not available",
-				&pChildOwner->sDisp,pMName,
+				"Could not check compatibility between %.*s%.*s and %.*s%.*s, because class %z is not available",
+				(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
 				OoDeclCLen(&sChild),(const char *)SyBlobData(&sChild),
-				&pParentOwner->sName,&pParent->sFunc.sName,
+				(int)SyBlobLength(&sPName),(const char *)SyBlobData(&sPName),
 				OoDeclCLen(&sParent),(const char *)SyBlobData(&sParent),pUnres);
 			SyBlobRelease(&sChild);
 			SyBlobRelease(&sParent);
+			SyBlobRelease(&sCName);
+			SyBlobRelease(&sPName);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
 	if( bBad ){
-		SyBlob sChild, sParent;
+		SyBlob sChild, sParent, sCName, sPName;
 		sxi32 rc;
 		SyBlobInit(&sChild,&pVm->sAllocator);
 		SyBlobInit(&sParent,&pVm->sAllocator);
+		SyBlobInit(&sCName,&pVm->sAllocator);
+		SyBlobInit(&sPName,&pVm->sAllocator);
 		PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
 		PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
+		OoMethodQualName(&pChildOwner->sDisp,pCF,&sCName);
+		OoMethodQualName(&pParentOwner->sName,pPF,&sPName);
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
-			"Declaration of %z::%z%.*s must be compatible with %z::%z%.*s",
-			&pChildOwner->sDisp,pMName,
+			"Declaration of %.*s%.*s must be compatible with %.*s%.*s",
+			(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
 			OoDeclCLen(&sChild),(const char *)SyBlobData(&sChild),
-			&pParentOwner->sName,&pParent->sFunc.sName,
+			(int)SyBlobLength(&sPName),(const char *)SyBlobData(&sPName),
 			OoDeclCLen(&sParent),(const char *)SyBlobData(&sParent));
 		SyBlobRelease(&sChild);
 		SyBlobRelease(&sParent);
+		SyBlobRelease(&sCName);
+		SyBlobRelease(&sPName);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
