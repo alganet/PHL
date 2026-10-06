@@ -2737,9 +2737,8 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
  * OP_STORE route reads and plain writes through them (a per-instance guard
  * makes $this->NAME inside a hook body address the raw backing slot — php's
  * rule that hooks see the backing store). `get => expr;` compiles as an
- * implicit return (the arrow-fn pattern); `set => expr;` compiles the same
- * and is flagged VM_FUNC_HOOK_SET_EXPR — the dispatcher assigns its return
- * value to the backing slot. A `set` without a parameter list receives the
+ * implicit return (the arrow-fn pattern); `set => expr;` compiles as php's
+ * `$this->NAME = expr;` inside the hook. A `set` without a parameter list receives the
  * implicit `$value` formal.
  * On entry pGen->pIn sits on '{'; on success it sits just past '}'.
  */
@@ -3315,6 +3314,10 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 			SyToken *pSavedEnd = 0;
 			SySet sBody;
 			int bParentCall = 0;
+			int bSetAssign;
+			char *zAssign = 0;
+			sxu32 nAssign = 0;
+			SySet *pSavedSet = 0;
 			pGen->pIn++; /* Jump '=>' */
 			pBodyStart = pGen->pIn;
 			/* Delimit the expression (first top-level ';', or a closer that
@@ -3347,9 +3350,64 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 					}
 				}
 			}
-			if( bParentCall ){
+			/* `set => expr` is php's sugar for `set { $this->NAME = expr; }`,
+			 * the assignment on the hook's own line: the store runs INSIDE the
+			 * hook, so a type the property refuses throws from there (a
+			 * `C->$p::set()` frame), and `parent::$p::set()` reaching this hook
+			 * stores too. */
+			bSetAssign = !bGet && pExprEnd > pBodyStart;
+			if( bParentCall || bSetAssign ){
+				int bParen = 0;
 				SySetInit(&sBody,&pGen->pVm->sAllocator,sizeof(SyToken));
-				rc = GenStateRewriteParentHookCalls(&(*pGen),&sBody,pBodyStart,pExprEnd);
+				rc = SXRET_OK;
+				if( bSetAssign ){
+					/* Parentheses only when an operator BELOW `=` (and, xor,
+					 * or, the comma) sits at the top level, to keep the whole
+					 * expression the value as php's AST does: everywhere else
+					 * they would cost a syntax error the token php names. */
+					SyToken *pTok;
+					sxi32 iNest = 0;
+					for( pTok = pBodyStart ; pTok < pExprEnd ; pTok++ ){
+						if( pTok->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+							iNest++;
+						}else if( pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+							iNest--;
+						}else if( iNest == 0 && (pTok->nType & PH7_TK_OP) && pTok->pUserData
+						 && ((const ph7_expr_op *)pTok->pUserData)->iPrec > 18 ){
+							bParen = 1;
+							break;
+						}
+					}
+					/* Tokens point into this buffer, so it outlives the
+					 * function — never freed, as for a promoted parameter. */
+					nAssign = (sizeof("$this->")-1) + SyStringLength(&pAttr->sName) + (sizeof(" = ()")-1);
+					zAssign = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nAssign + 1);
+					if( zAssign == 0 ){
+						rc = SXERR_MEM;
+					}else{
+						SyBufferFormat(zAssign,nAssign + 1,"$this->%z = ()",&pAttr->sName);
+						PH7_TokenizePHP(zAssign,nAssign - (bParen ? 1 : 2),nHLine,&sBody,0);
+					}
+				}
+				if( rc == SXRET_OK ){
+					if( bParentCall ){
+						rc = GenStateRewriteParentHookCalls(&(*pGen),&sBody,pBodyStart,pExprEnd);
+					}else{
+						SyToken *pTok;
+						for( pTok = pBodyStart ; pTok < pExprEnd ; pTok++ ){
+							SySetPut(&sBody,(const void *)pTok);
+						}
+					}
+				}
+				if( rc == SXRET_OK && bSetAssign ){
+					if( bParen ){
+						PH7_TokenizePHP(&zAssign[nAssign - 1],1,pExprEnd[-1].nLine,&sBody,0);
+					}
+					if( pExprEnd < pGen->pEnd && (pExprEnd->nType & PH7_TK_SEMI) ){
+						/* the `;` too: a dangling operator names it, as php does */
+						SySetPut(&sBody,(const void *)pExprEnd);
+					}
+				}
 				if( rc != SXRET_OK ){
 					SySetRelease(&sBody);
 					PH7_GenCompileError(pGen,E_ERROR,nHLine,"Fatal, PH7 is running out of memory");
@@ -3358,6 +3416,10 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 				pSavedEnd = pGen->pEnd;
 				pGen->pIn = (SyToken *)SySetBasePtr(&sBody);
 				pGen->pEnd = &pGen->pIn[SySetUsed(&sBody)];
+				/* the copy IS the stream while it compiles: a syntax error looks
+				 * past its token (`$b` after `$`, the `;`) only inside it */
+				pSavedSet = pGen->pTokenSet;
+				pGen->pTokenSet = &sBody;
 			}
 			rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,
 				PH7_VmInstrLength(pGen->pVm),&pMeth->sFunc,&pBlock);
@@ -3368,14 +3430,27 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 			pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 			PH7_VmSetByteCodeContainer(pGen->pVm,&pMeth->sFunc.aByteCode);
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
+			if( bSetAssign ){
+				/* php stamps the store with the hook's line, wherever the
+				 * expression ends */
+				VmInstr *pStore = PH7_VmPeekInstr(pGen->pVm);
+				if( pStore && pStore->iOp == PH7_OP_STORE ){
+					pStore->nLine = nHLine;
+				}
+				/* a statement: the assignment's value is nobody's */
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,0,0,0,0);
+			}else{
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
+			}
 			GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,0,0,0,0);
 			PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 			GenStateLeaveBlock(&(*pGen),0);
-			if( bParentCall ){
+			if( bParentCall || bSetAssign ){
 				pGen->pIn = pExprEnd; /* land on the original ';' */
 				pGen->pEnd = pSavedEnd;
+				pGen->pTokenSet = pSavedSet;
 				SySetRelease(&sBody);
 			}
 			if( rc == SXERR_ABORT ){
@@ -3389,11 +3464,7 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 				pGen->pIn++; /* Jump ';' */
 			}
 			if( !bGet ){
-				/* `set => expr` assigns the expression to the backing store:
-				 * the dispatcher consumes the implicit return value — which
-				 * also makes the property BACKED (php: the shorthand is sugar
-				 * for `$this->NAME = expr`). */
-				pMeth->sFunc.iFlags |= VM_FUNC_HOOK_SET_EXPR;
+				/* the `$this->NAME` the shorthand assigns makes it BACKED */
 				bRefsSelf = 1;
 			}
 		}else{

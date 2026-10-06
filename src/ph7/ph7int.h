@@ -2099,8 +2099,6 @@ struct ph7_vm_func_closure_env
                                      * `static fn () =>`): no $this auto-capture, bind refused. */
 #define VM_FUNC_ARG_PRIV_SET 0x8000  /* Promoted property is private(set) (PHP 8.4) */
 #define VM_FUNC_ARG_PROT_SET 0x10000 /* Promoted property is protected(set) (PHP 8.4) */
-#define VM_FUNC_HOOK_SET_EXPR 0x20000 /* `set => expr` property hook (PHP 8.4): the dispatcher
-                                       * stores the implicit return value into the backing slot */
 #define VM_FUNC_BOUND        0x40000 /* Bound by an UNCONDITIONAL top-level declaration; a second such
                                       * binding of the same name fatals ("Cannot redeclare function ..."),
                                       * matching PHP. Conditional declarations are not marked. */
@@ -4103,7 +4101,7 @@ struct VmHookRmw
 	sxu8 iKind;                 /* VM_HOOK_PEND_* */
 	ph7_class_instance *pThis;  /* receiver (owns one reference while pending) */
 	ph7_class_attr *pAttr;      /* hooked property (hook kinds; 0 for MAGIC) */
-	sxu32 nBackIdx;             /* BACKING slot index (for `set => expr` stores) */
+	sxu32 nBackIdx;             /* RMW_DIM: the reserved KEY slot; SXU32_HIGH otherwise */
 	sxu32 nScratchIdx;          /* RMW: scratch slot the modify op operates on;
 	                             * SXU32_HIGH for the coalesce kinds */
 	SyBlob sName;               /* COAL_MAGIC: property name copy (entry-owned) */
@@ -4531,12 +4529,11 @@ struct ph7_vm
 	SyBlob sMagicSetName;       /* Pending __set property name (stable copy) */
 	ph7_class_instance *pHookSetThis; /* Pending property-hook set receiver (PHP 8.4): OP_MEMBER
 	                             * detected a plain store to a hooked property; the following
-	                             * OP_STORE consumes this (with pHookSetAttr/nHookSetIdx) and
+	                             * OP_STORE consumes this (with pHookSetAttr) and
 	                             * dispatches __phl_hook_set_NAME — or throws the read-only
 	                             * Error when the property has no set hook. Owns one instance
 	                             * reference while armed. */
 	ph7_class_attr *pHookSetAttr; /* Pending hook-set property (declared attr; name + flags) */
-	sxu32 nHookSetIdx;          /* Pending hook-set BACKING slot index (for `set => expr`) */
 	VmClassAttr *pRefTargetAttr; /* Pending reference-store target (`$o->p =& $x`): OP_MEMBER tagged
 	                             * PH7_MEMBER_REF_TARGET resolved the instance property slot and
 	                             * stashed it here; the immediately-following member-marked
@@ -7992,7 +7989,7 @@ PH7_PRIVATE sxi32 VmHashmapRefInsert(ph7_hashmap *pMap, const char *zKey, sxu32 
 PH7_PRIVATE void VmWarnCannotUseAsArray(ph7_vm *pVm,sxi32 iFlags);
 PH7_PRIVATE sxi32 VmHookRmwConsume(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void VmHookRmwFreeScratch(ph7_vm *pVm,sxu32 nIdx);
-PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_class_attr *pHAttr,sxu32 nBackIdx,ph7_value *pValue);
+PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_class_attr *pHAttr,ph7_value *pValue);
 PH7_PRIVATE void VmMagicSetDispatch(ph7_vm *pVm,ph7_class_instance *pSetThis,const SyString *pName,ph7_value *pValue);
 PH7_PRIVATE ph7_exception * VmExcActivate(ph7_vm *pVm,ph7_exception *pCompiled);
 PH7_PRIVATE ph7_exception * VmExcLive(ph7_vm *pVm,ph7_exception *pCompiled);

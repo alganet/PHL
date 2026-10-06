@@ -2117,7 +2117,6 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								pThis->iRef++;
 								pVm->pHookSetThis = pThis;
 								pVm->pHookSetAttr = pObjAttr->pAttr;
-								pVm->nHookSetIdx = pObjAttr->nIdx;
 								pTos->nIdx = SXU32_HIGH; /* sentinel slot for OP_STORE */
 								PH7_ClassInstanceUnref(pThis);
 								VM_EXIT_BREAK;
@@ -2256,7 +2255,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 									sPend.iKind = VM_HOOK_PEND_COAL_HOOK;
 									sPend.pThis = pThis;
 									sPend.pAttr = pObjAttr->pAttr;
-									sPend.nBackIdx = pObjAttr->nIdx;
+									sPend.nBackIdx = SXU32_HIGH;
 									sPend.nScratchIdx = SXU32_HIGH;
 									SyBlobInit(&sPend.sName,&pVm->sAllocator);
 									sPend.pOwnerStack = (void *)pStack;
@@ -2278,7 +2277,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										sRmw.iKind = VM_HOOK_PEND_RMW;
 										sRmw.pThis = pThis;
 										sRmw.pAttr = pObjAttr->pAttr;
-										sRmw.nBackIdx = pObjAttr->nIdx;
+										sRmw.nBackIdx = SXU32_HIGH;
 										sRmw.nScratchIdx = pScr->nIdx;
 										SyBlobInit(&sRmw.sName,&pVm->sAllocator);
 										sRmw.pOwnerStack = (void *)pStack;

@@ -5168,14 +5168,6 @@ static sxi32 VmEnforceReturnTypeCheck(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_value
 		if( pValue == 0 ){
 			return SXRET_OK;
 		}
-		/* `set => expr` is php's SHORTHAND for assigning expr to the backing
-		 * store, not a return: php compiles no return statement there at all,
-		 * and still reports the hook's return type as void. PHL carries the
-		 * value out of the hook body to hand it to the write-back dispatcher,
-		 * so the one implicit value this arm must not reject is that one. */
-		if( pFunc->iFlags & VM_FUNC_HOOK_SET_EXPR ){
-			return SXRET_OK;
-		}
 		/* PHP allows `return;` but rejects `return null;` — iP1=1 with NULL
 		 * still counts as "returned a value" here. */
 		zGiven = (pValue->iFlags & MEMOBJ_NULL) ? "null" : ph7_type_name(pValue);

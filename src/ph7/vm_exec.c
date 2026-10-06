@@ -3916,17 +3916,14 @@ case PH7_OP_STORE: {
 			/* Pending property-hook set (PHP 8.4): the preceding OP_MEMBER found a
 			 * plain store to a hooked property. Dispatch __phl_hook_set_NAME with
 			 * the rvalue (which stays on the stack as the assignment expression's
-			 * result); a `set => expr` hook's return value is stored into the
-			 * BACKING slot with the ordinary typed enforcement. A property with
+			 * result). A property with
 			 * only a get hook is php's catchable "is read-only" Error. */
 			ph7_class_instance *pHThis = pVm->pHookSetThis;
 			ph7_class_attr *pHAttr = pVm->pHookSetAttr;
-			sxu32 nBackIdx = pVm->nHookSetIdx;
 			sxi32 rcHs;
 			pVm->pHookSetThis = 0;
 			pVm->pHookSetAttr = 0;
-			pVm->nHookSetIdx = SXU32_HIGH;
-			rcHs = VmHookSetDispatch(&(*pVm),pHThis,pHAttr,nBackIdx,pTos);
+			rcHs = VmHookSetDispatch(&(*pVm),pHThis,pHAttr,pTos);
 			PH7_ClassInstanceUnref(pHThis);
 			if( rcHs == PH7_ABORT ){
 				goto Abort;

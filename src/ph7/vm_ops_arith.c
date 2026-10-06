@@ -83,7 +83,7 @@ PH7_PRIVATE VmOpRc VmExecOpNullcStore(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 			VmHookRmw sPend = *pTop;
 			(void)SySetPop(&pVm->aHookRmw);
 			if( sPend.iKind == VM_HOOK_PEND_COAL_HOOK ){
-				sxi32 rcHs = VmHookSetDispatch(&(*pVm),sPend.pThis,sPend.pAttr,sPend.nBackIdx,pTos);
+				sxi32 rcHs = VmHookSetDispatch(&(*pVm),sPend.pThis,sPend.pAttr,pTos);
 				if( rcHs == PH7_ABORT ){
 					SyBlobRelease(&sPend.sName);
 					PH7_ClassInstanceUnref(sPend.pThis);

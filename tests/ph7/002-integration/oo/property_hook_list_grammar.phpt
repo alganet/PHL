@@ -39,6 +39,7 @@ $cases = [
     'no body'              => "class A { public int \$x {\n get\n} }",
     'junk after params'    => "class A { public int \$x {\n set(int \$v) 1;\n} }",
     'arrow without ;'      => "class A { public int \$x {\n get => 1\n} }",
+    'set arrow comma'      => "class A { public int \$x {\n set => \$value, 1;\n} }",
     'get parameters'       => "class A { public int \$x {\n get() => 1;\n} }",
     'set two parameters'   => "class A { public int \$x {\n Set(\$a, \$b) {}\n} }",
     'set by reference'     => "class A { public int \$x {\n set(int &\$v) {}\n} }",
@@ -91,6 +92,7 @@ no identifier: Parse error: syntax error, unexpected integer "1", expecting iden
 no body: Parse error: syntax error, unexpected token "}", expecting "=>" or ";" or "{" (line 4)
 junk after params: Parse error: syntax error, unexpected integer "1", expecting "=>" or ";" or "{" (line 3)
 arrow without ;: Parse error: syntax error, unexpected token "}" (line 4)
+set arrow comma: Parse error: syntax error, unexpected token "," (line 3)
 get parameters: Fatal error: get hook of property A::$x must not have a parameter list (line 3)
 set two parameters: Fatal error: Set hook of property A::$x must accept exactly one parameters (line 3)
 set by reference: Fatal error: Parameter $v of set hook A::$x must not be pass-by-reference (line 3)

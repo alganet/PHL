@@ -3358,7 +3358,6 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sMagicSetName,&pVm->sAllocator);
 	pVm->pHookSetThis = 0;
 	pVm->pHookSetAttr = 0;
-	pVm->nHookSetIdx = SXU32_HIGH;
 	SySetInit(&pVm->aHookRmw,&pVm->sAllocator,sizeof(VmHookRmw));
 	pVm->pMagicCallThis = 0;
 	pVm->pMagicCallClass = 0;
@@ -3392,7 +3391,6 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 		pVm->pHookSetThis = 0;
 	}
 	pVm->pHookSetAttr = 0;
-	pVm->nHookSetIdx = SXU32_HIGH;
 	if( pVm->pMagicCallThis ){
 		PH7_ClassInstanceUnref(pVm->pMagicCallThis);
 		pVm->pMagicCallThis = 0;
@@ -4825,7 +4823,6 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 		pVm->pHookSetThis = 0;
 	}
 	pVm->pHookSetAttr = 0;
-	pVm->nHookSetIdx = SXU32_HIGH;
 	if( pVm->pMagicCallThis ){
 		PH7_ClassInstanceUnref(pVm->pMagicCallThis);
 		pVm->pMagicCallThis = 0;
@@ -8342,16 +8339,15 @@ PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName)
 /*
  * Dispatch the SET side of a hooked-property write: php's read-only Error when
  * the property has no set hook, the asymmetric set-visibility check (php checks
- * it before the hook runs), then __phl_hook_set_NAME with pValue; a
- * `set => expr` hook's return value is stored into the BACKING slot through the
- * ordinary typed enforcement. Errors park on the boundary rail (the caller's
- * opcode completes benignly; the fetch-point router lands them). Shared by the
- * plain-store consume (OP_STORE), the coalesce-assign consume (OP_NULLC_STORE)
- * and the read-modify-write write-back (VmHookRmwConsume). Does NOT release the
- * caller's reference on pHThis. Returns PH7_ABORT only for the enforcement's
- * abort path; SXRET_OK otherwise.
+ * it before the hook runs), then __phl_hook_set_NAME with pValue (a
+ * `set => expr` hook stores to its backing slot itself, as php compiles it).
+ * Errors park on the boundary rail (the caller's opcode completes benignly; the
+ * fetch-point router lands them). Shared by the plain-store consume (OP_STORE),
+ * the coalesce-assign consume (OP_NULLC_STORE) and the read-modify-write
+ * write-back (VmHookRmwConsume). Does NOT release the caller's reference on
+ * pHThis. Returns SXRET_OK.
  */
-PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_class_attr *pHAttr,sxu32 nBackIdx,ph7_value *pValue)
+PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_class_attr *pHAttr,ph7_value *pValue)
 {
 	char zHName[384];
 	sxu32 nHName;
@@ -8383,25 +8379,6 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 		VmMagicGuardPush(pVm,(void *)pHThis,&pHAttr->sName,'S');
 		PH7_VmCallClassMethod(&(*pVm),pHThis,pSetHook,&sHookRet,1,apHArg);
 		VmMagicGuardPop(pVm);
-		if( (pSetHook->sFunc.iFlags & VM_FUNC_HOOK_SET_EXPR)
-		 && nBackIdx != SXU32_HIGH && pVm->nBoundaryRc == 0 ){
-			sxi32 rcH = VmEnforcePropertyTypeOnStore(&(*pVm),nBackIdx,&sHookRet,0);
-			if( rcH == SXRET_OK ){
-				ph7_value *pBack = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nBackIdx);
-				if( pBack ){
-					PH7_MemObjStore(&sHookRet,pBack);
-				}
-			}else if( rcH == PH7_ABORT ){
-				PH7_MemObjRelease(&sHookRet);
-				return PH7_ABORT;
-			}else{
-				/* PH7_EXCEPTION: the enforcement threw but parks nothing, so park
-				 * it like the refusals above — unparked, the caller's opcode ran
-				 * on and the statements after the assignment executed after the
-				 * catch block had already run. */
-				VmBoundaryPark(&(*pVm),rcH);
-			}
-		}
 		PH7_MemObjRelease(&sHookRet);
 	}
 	return SXRET_OK;
@@ -8568,7 +8545,7 @@ PH7_PRIVATE sxi32 VmHookRmwConsume(ph7_vm *pVm,sxu32 nIdx)
 				}
 			}
 		}else{
-			rc = VmHookSetDispatch(&(*pVm),sEnt.pThis,sEnt.pAttr,sEnt.nBackIdx,&sVal);
+			rc = VmHookSetDispatch(&(*pVm),sEnt.pThis,sEnt.pAttr,&sVal);
 		}
 	}
 	SyBlobRelease(&sEnt.sName);
