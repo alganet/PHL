@@ -330,8 +330,9 @@ PH7_PRIVATE int vm_builtin_method_exists(ph7_context *pCtx,int nArg,ph7_value **
 			int nLen;
 			/* Extract method name */
 			zName = ph7_value_to_string(apArg[1],&nLen);
-			if( nLen > 0 ){
-				/* Perform the lookup in the method table */
+			if( nLen > 0 && !PH7_ClassMethodIsHook(zName,(sxu32)nLen) ){
+				/* Perform the lookup in the method table (a property hook's hidden
+				 * method is no method in php) */
 				SyHashEntry *pEntry = SyHashGet(&pClass->hMethod,(const void *)zName,(sxu32)nLen);
 				if( pEntry ){
 					/* ...and apply php's one visibility rule here (`func->common.scope
@@ -1040,6 +1041,11 @@ PH7_PRIVATE int vm_builtin_get_class_methods(ph7_context *pCtx,int nArg,ph7_valu
 				 * that table: `get_class_methods($closure)` does not name `__invoke`
 				 * even though `method_exists($closure,'__invoke')` is true. */
 				if( pMethod->iFlags & PH7_CLASS_ATTR_FABRICATED ){
+					continue;
+				}
+				/* Nor is a property hook's hidden method: php reports the hook on the
+				 * PROPERTY and lists no method for it. */
+				if( PH7_ClassMethodIsHook((const char *)apEntry[nPick]->pKey,apEntry[nPick]->nKeyLen) ){
 					continue;
 				}
 				/* php lists only what the CALLING scope could reach: public always,

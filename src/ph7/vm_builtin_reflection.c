@@ -4782,7 +4782,9 @@ static int vm_builtin_ReflectionClass_hasMethod(ph7_context *pCtx, int nArg, ph7
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0], &nName);
-	ph7_result_bool(pCtx, ReflectFindMethodEntry(pClass, zName, nName) != 0);
+	/* A property hook's hidden method is no method in php. */
+	ph7_result_bool(pCtx, !PH7_ClassMethodIsHook(zName, (sxu32)nName)
+		&& ReflectFindMethodEntry(pClass, zName, nName) != 0);
 	return PH7_OK;
 }
 static int vm_builtin_ReflectionClass_hasProperty(ph7_context *pCtx, int nArg, ph7_value **apArg)
@@ -5011,7 +5013,7 @@ static int vm_builtin_ReflectionClass_getMethod(ph7_context *pCtx, int nArg, ph7
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0], &nName);
-	pEntry = ReflectFindMethodEntry(pClass, zName, nName);
+	pEntry = PH7_ClassMethodIsHook(zName, (sxu32)nName) ? 0 : ReflectFindMethodEntry(pClass, zName, nName);
 	if( pEntry == 0 ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
 			"Method %z::%.*s() does not exist", &pClass->sDisp, nName, zName);
@@ -7522,7 +7524,11 @@ static int vm_builtin_ReflectionMethod_construct(ph7_context *pCtx, int nArg, ph
 		goto Done;
 	}
 	zMethod = ph7_value_to_string(&sMethod, &nMethod);
-	pEntry = ReflectFindMethodEntry(pClass, zMethod, nMethod);
+	/* A property hook's hidden method is no method in php, so a user asking for
+	 * one by name finds nothing; ReflectionProperty::getHook() builds its
+	 * reflector over that method inside the nReflectFactory window. */
+	pEntry = (pVm->nReflectFactory < 1 && PH7_ClassMethodIsHook(zMethod, (sxu32)nMethod))
+		? 0 : ReflectFindMethodEntry(pClass, zMethod, nMethod);
 	if( pEntry == 0 ){
 		rc = PH7_VmThrowException(pCtx, "ReflectionException",
 			"Method %z::%.*s() does not exist", &pClass->sDisp, nMethod, zMethod);
@@ -9619,7 +9625,9 @@ static int ReflectHookMethod(ph7_context *pCtx, ReflectMemberRef *pRef, int bSet
 	ph7_value_string(&sName, zName, nName);
 	apCtor[0] = &sClass;
 	apCtor[1] = &sName;
+	pCtx->pVm->nReflectFactory++;   /* see ph7_vm::nReflectFactory */
 	*ppOut = ReflectConstruct(pCtx, "ReflectionMethod", 2, apCtor, &rc);
+	pCtx->pVm->nReflectFactory--;
 	PH7_MemObjRelease(&sClass);
 	PH7_MemObjRelease(&sName);
 	return rc;

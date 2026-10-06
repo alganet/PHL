@@ -183,6 +183,22 @@ PH7_PRIVATE ph7_class_method * PH7_ClassExtractMethod(ph7_class *pClass,const ch
 	return (ph7_class_method *)pEntry->pUserData;
 }
 /*
+ * Is this method name one of the hidden methods a property HOOK compiles into
+ * (__phl_hook_get_NAME / __phl_hook_set_NAME)? The engine dispatches hooks
+ * through them so that inheritance and `parent::$x::get()` work, but php has no
+ * method there at all: every door that answers a method NAME to a script --
+ * get_class_methods(), method_exists(), the callable screens, Reflection's
+ * lookups -- asks this first and answers as if nothing were declared. Method
+ * lookups fold case, so the screen does too.
+ */
+PH7_PRIVATE int PH7_ClassMethodIsHook(const char *zName,sxu32 nByte)
+{
+	static const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
+	return nByte > nPfx
+	 && (SyStrnicmp(zName,"__phl_hook_get_",nPfx) == 0
+	  || SyStrnicmp(zName,"__phl_hook_set_",nPfx) == 0);
+}
+/*
  * Check if the given name is a class attribute.
  * Return the desired attribute [i.e: ph7_class_attr instance] on success.NULL otherwise.
  */

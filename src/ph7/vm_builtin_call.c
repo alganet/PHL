@@ -892,7 +892,9 @@ static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,
 	if( nMethod < 1 ){
 		return FALSE;
 	}
-	pMethod = PH7_ClassExtractMethod(pClass,zMethod,nMethod);
+	/* A property hook's hidden method is no method in php: the name answers as
+	 * undeclared, so only a catch-all makes it callable. */
+	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
 	if( pMethod == 0 ){
 		/* No such method: the magic catch-all makes any name callable */
 		return PH7_ClassExtractMethod(pClass,zMagic,nMagic) ? TRUE : FALSE;
@@ -938,7 +940,7 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 		SyBufferFormat(zBuf,nBuf,"class %z does not have a method \"\"",&pClass->sDisp);
 		return zBuf;
 	}
-	pMethod = PH7_ClassExtractMethod(pClass,zMethod,nMethod);
+	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
 	if( pMethod == 0 ){
 		if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic)) ){
 			return 0; /* the catch-all answers for any name */
