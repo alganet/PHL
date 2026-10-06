@@ -2132,16 +2132,18 @@ SkipToStringType:
 			ph7_class_attr *pAttr;
 			sxi32 iAttrFlags = 0;
 			int bArgTyped;
+			sxu32 nPLine;  /* the property's line: php's parameter line, not the method's */
 			if( (pArg->iFlags & VM_FUNC_ARG_PROMOTED) == 0 ){
 				continue;
 			}
+			nPLine = pArg->nLine ? pArg->nLine : nLine;
 			/* "typed" = a single type or class name, OR a union/intersection,
 			 * which leaves nType=0 / empty sClass and stores its alts in
 			 * aUnionAlts. Used both to validate the type and to mark the attr. */
 			bArgTyped = pArg->nType > 0 || SyStringLength(&pArg->sClass) > 0
 			         || (pArg->iFlags & VM_FUNC_ARG_UNION);
 			if( pArg->iFlags & VM_FUNC_ARG_VARIADIC ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+				rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
 					"Cannot declare variadic promoted property");
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -2155,7 +2157,7 @@ SkipToStringType:
 				rc = GenStateValidateMemberType(pGen,pClass,&pArg->sName,
 					pArg->nType,&pArg->sClass,&pArg->sTypeName,
 					(pArg->iFlags & VM_FUNC_ARG_UNION) ? &pArg->aUnionAlts : 0,
-					"Property %z::$%z cannot have type %z",nLine);
+					"Property %z::$%z cannot have type %z",nPLine);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}else if( rc != SXRET_OK ){
@@ -2164,7 +2166,7 @@ SkipToStringType:
 			}
 			/* Reject duplicate property (explicit property declared earlier with same name). */
 			if( GenStateExtractProperty(pClass,SyStringData(&pArg->sName),SyStringLength(&pArg->sName)) != 0 ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+				rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
 					"Cannot redeclare %z::$%z",&pClass->sDisp,&pArg->sName);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -2184,7 +2186,7 @@ SkipToStringType:
 				/* A readonly promoted property must be typed (PHP 8.1); in a
 				 * readonly class (8.2) every promoted property is readonly too. */
 				if( (iAttrFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
-					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
 						"Readonly property %z::$%z must have type",&pClass->sDisp,&pArg->sName);
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
@@ -2203,7 +2205,7 @@ SkipToStringType:
 			if( pArg->iFlags & (VM_FUNC_ARG_PRIV_SET|VM_FUNC_ARG_PROT_SET) ){
 				/* Asymmetric set-visibility on a promoted property (PHP 8.4) */
 				if( (iAttrFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
-					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
 						"Property with asymmetric visibility %z::$%z must have type",
 						&pClass->sDisp,&pArg->sName);
 					if( rc == SXERR_ABORT ){
@@ -2220,9 +2222,9 @@ SkipToStringType:
 					iAttrFlags |= PH7_CLASS_ATTR_PROTECTED_SET;
 				}
 			}
-			pAttr = PH7_NewClassAttr(pGen->pVm,&pArg->sName,nLine,pArg->iPromoteVis,iAttrFlags);
+			pAttr = PH7_NewClassAttr(pGen->pVm,&pArg->sName,nPLine,pArg->iPromoteVis,iAttrFlags);
 			if( pAttr == 0 ){
-				PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
+				PH7_GenCompileError(pGen,E_ERROR,nPLine,"Fatal, PH7 is running out of memory");
 				return SXERR_ABORT;
 			}
 			if( iAttrFlags & PH7_CLASS_ATTR_TYPED ){
@@ -2237,6 +2239,40 @@ SkipToStringType:
 					}
 				}
 			}
+			rc = PH7_ClassInstallAttr(pClass,pAttr);
+			if( rc != SXRET_OK ){
+				PH7_GenCompileError(pGen,E_ERROR,nPLine,"Fatal, PH7 is running out of memory");
+				return SXERR_ABORT;
+			}
+			if( pArg->pHooks ){
+				/* The parameter's hook list (php 8.4) is the property's, compiled
+				 * as a class body's would be once the property exists -- before
+				 * the attributes below join it, since the parameter has already
+				 * judged their placement against both of its targets. */
+				SyToken *pSavedIn = pGen->pIn, *pSavedEnd = pGen->pEnd;
+				SyToken *pClose;
+				if( iAttrFlags & PH7_CLASS_ATTR_READONLY ){
+					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
+						"Hooked properties cannot be readonly");
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					goto Synchronize;
+				}
+				PH7_DelimitNestedTokens(&pArg->pHooks[1],pSavedEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+				pGen->pIn = pArg->pHooks;
+				pGen->pEnd = (pClose < pSavedEnd) ? &pClose[1] : pSavedEnd;
+				pArg->pHooks = 0; /* the token stream does not outlive the compile */
+				rc = GenStateCompilePropertyHooks(&(*pGen),pClass,pAttr);
+				pGen->pIn = pSavedIn;
+				pGen->pEnd = pSavedEnd;
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				if( rc != SXRET_OK ){
+					goto Synchronize;
+				}
+			}
 			/* A promoted parameter's `#[...]` belongs to BOTH members in php: the
 			 * ReflectionParameter reports it and so does the ReflectionProperty,
 			 * which is what makes `#[\Override] public $p` in a constructor
@@ -2248,11 +2284,6 @@ SkipToStringType:
 				for( k = 0 ; k < SySetUsed(&pArg->aAttrs) ; k++ ){
 					SySetPut(&pAttr->aAttrs,(const void *)&aSrc[k]);
 				}
-			}
-			rc = PH7_ClassInstallAttr(pClass,pAttr);
-			if( rc != SXRET_OK ){
-				PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
-				return SXERR_ABORT;
 			}
 		}
 	}

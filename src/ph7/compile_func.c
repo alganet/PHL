@@ -409,12 +409,24 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 			if( pIn->nType & PH7_TK_EQUAL ){
 				SyToken *pDefend;
 				sxi32 iNest = 0;
+				int bFuncSeen = 0; /* a closure's body brace is due at depth 0 */
 				pIn++; /* Jump the equal sign */
 				pDefend = pIn;
-				/* Process the default value associated with this argument */
+				/* Process the default value associated with this argument. It ends
+				 * at a depth-0 ',' or at a depth-0 '{' that is no closure's body:
+				 * that one opens the parameter's property hook list. */
 				while( pDefend < pEnd ){
 					if( (pDefend->nType & PH7_TK_COMMA) && iNest <= 0 ){
 						break;
+					}
+					if( iNest <= 0 && (pDefend->nType & PH7_TK_KEYWORD)
+						&& SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_FUNCTION ){
+						bFuncSeen = 1;
+					}else if( iNest <= 0 && (pDefend->nType & PH7_TK_OCB) ){
+						if( !bFuncSeen ){
+							break;
+						}
+						bFuncSeen = 0;
 					}
 					if( pDefend->nType & (PH7_TK_LPAREN/*'('*/|PH7_TK_OCB/*'{'*/|PH7_TK_OSB/*[*/) ){
 						/* Increment nesting level */
@@ -525,6 +537,35 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 				}
 				/* Point beyond the default value */
 				pIn = pDefend;
+			}
+			if( pIn < pEnd && (pIn->nType & PH7_TK_OCB) ){
+				/* php 8.4: a hook list makes the parameter a promoted property
+				 * whether or not a modifier says so (a public one when none
+				 * does). The list is the property's, so the class compiler
+				 * compiles it once it has minted the property; here it is only
+				 * delimited. */
+				SyToken *pClose;
+				if( (sArg.iFlags & VM_FUNC_ARG_PROMOTED) == 0 ){
+					if( !bCtorCtx ){
+						rc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,bAbstractCtx
+							? "Cannot declare promoted property in an abstract constructor"
+							: "Cannot declare promoted property outside a constructor");
+						if( rc == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+						return SXERR_SYNTAX;
+					}
+					sArg.iFlags |= VM_FUNC_ARG_PROMOTED;
+					sArg.iPromoteVis = PH7_CLASS_PROT_PUBLIC;
+				}
+				sArg.pHooks = pIn;
+				PH7_DelimitNestedTokens(&pIn[1],pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+				if( pClose >= pEnd ){
+					rc = PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,
+						"syntax error, unexpected end of file");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+				pIn = &pClose[1];
 			}
 			if( pIn < pEnd && (pIn->nType & PH7_TK_COMMA) == 0 ){
 				rc = PH7_GenCompileError(&(*pGen),E_PARSE,pIn->nLine,"Unexpected token '%z'",&pIn->sData);
@@ -893,7 +934,9 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 				*z = 0;
 			}
 			SySetInit(&sToken,&pGen->pVm->sAllocator,sizeof(SyToken));
-			PH7_TokenizePHP(zSrc,nSrc,1,&sToken,0);
+			/* On the parameter's line: a set hook can refuse this write, and
+			 * php reports it there. */
+			PH7_TokenizePHP(zSrc,nSrc,pArg->nLine ? pArg->nLine : 1,&sToken,0);
 			pTmpIn = pGen->pIn;
 			pTmpEnd = pGen->pEnd;
 			pGen->pIn = (SyToken *)SySetBasePtr(&sToken);

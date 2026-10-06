@@ -2012,11 +2012,14 @@ struct ph7_vm_func_arg
 	SySet aUnionAlts;    /* Union type alternatives (ph7_type_alt). Empty unless VM_FUNC_ARG_UNION is set. */
 	SyString sTypeName;  /* Original type text for error messages, normalized in canonical PHP order */
 	sxi32 iPromoteVis;   /* PH7_CLASS_PROT_* when VM_FUNC_ARG_PROMOTED is set */
-	SySet aAttrs;        /* Declared #[...] attributes (ph7_attribute records) */
 	sxu32 nLine;         /* The line php's RECV for this parameter carries -- its TYPE's
 	                      * first token, else its `$name` (modifiers and attributes do not
 	                      * count). An argument refused against it is reported THERE, not
 	                      * at the call. 0 = not compiled from source (native, synthesized). */
+	SySet aAttrs;        /* Declared #[...] attributes (ph7_attribute records) */
+	SyToken *pHooks;     /* Compile time only: a promoted parameter's hook list '{' in the
+	                      * class body's token stream, which the class compiler hands to the
+	                      * property it mints. 0 = no hook list. */
 };
 /*
  * One alternative within a union type declaration. Used by parameters,
