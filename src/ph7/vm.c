@@ -8334,7 +8334,27 @@ PH7_PRIVATE int VmNextIsCompoundAssign(const VmInstr *pNext)
  */
 PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName)
 {
-	return VmMagicGuardHeld(pVm,pThis,pName,'G') || VmMagicGuardHeld(pVm,pThis,pName,'S');
+	static const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
+	VmFrame *pFrame;
+	const SyString *pFn;
+	if( VmMagicGuardHeld(pVm,pThis,pName,'G') || VmMagicGuardHeld(pVm,pThis,pName,'S') ){
+		return TRUE;
+	}
+	/* php's own test is the RUNNING function: a hook body reached through a door
+	 * that is not the engine's dispatch -- ReflectionMethod::invoke(), a closure
+	 * from getClosure() -- pushed no guard, and its `$this->x` must still
+	 * address the backing store rather than run the hook again. */
+	pFrame = pVm->pFrame;
+	while( pFrame && pFrame->pParent && (pFrame->iFlags & (VM_FRAME_EXCEPTION|VM_FRAME_CATCH)) ){
+		pFrame = pFrame->pParent;
+	}
+	if( pFrame == 0 || pFrame->pThis != (ph7_class_instance *)pThis || pFrame->pUserData == 0 ){
+		return FALSE;
+	}
+	pFn = &((ph7_vm_func *)pFrame->pUserData)->sName;
+	return pFn->nByte == nPfx + pName->nByte
+		&& PH7_ClassMethodIsHook(pFn->zString,pFn->nByte)
+		&& SyMemcmp((const void *)&pFn->zString[nPfx],(const void *)pName->zString,pName->nByte) == 0;
 }
 /*
  * Dispatch the SET side of a hooked-property write: a plain backing-store write

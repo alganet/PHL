@@ -5866,6 +5866,37 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionClass(ph7_vm *pVm)
  */
 #define RM_CE "__ce"
 #define RP_T  "__t"      /* ReflectionParameter: the function/class it belongs to */
+/*
+ * A property hook's reflector is named the way php names it, `$p::get`, but the
+ * method the engine runs is the hidden `__phl_hook_get_p`. ReflectHookShowName
+ * makes the first out of the second (0 for any other method); every door that
+ * resolves the reflector's method from `$this->name` reads it back through
+ * ReflectMethodTarget, which passes any other name untouched.
+ */
+static int ReflectHookShowName(const char *zKey, sxu32 nKey, char *zBuf, int nBuf)
+{
+	static const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
+	if( !PH7_ClassMethodIsHook(zKey, nKey) ){
+		return 0;
+	}
+	return (int)SyBufferFormat(zBuf, nBuf, "$%.*s::%.3s", (int)(nKey - nPfx), &zKey[nPfx],
+		&zKey[sizeof("__phl_hook_")-1]);
+}
+static void ReflectMethodTarget(ph7_class_instance *pThis, const char **pzName, int *pnName,
+	char *zBuf, int nBuf)
+{
+	const char *z;
+	int n;
+	PH7_NativeAttrStr(pThis, "name", pzName, pnName);
+	z = *pzName;
+	n = *pnName;
+	if( n > (int)sizeof("$::get")-1 && z[0] == '$'
+	 && (SyMemcmp(&z[n-5], "::get", 5) == 0 || SyMemcmp(&z[n-5], "::set", 5) == 0) ){
+		*pnName = (int)SyBufferFormat(zBuf, nBuf, "__phl_hook_%.3s_%.*s",
+			&z[n-3], n - 6, &z[1]);
+		*pzName = zBuf;
+	}
+}
 #define RP_M  "__m"      /* ReflectionParameter: the method name, or null      */
 #define RP_P  "__p"      /* ReflectionParameter: the position                  */
 
@@ -5985,6 +6016,7 @@ static int ReflectFuncOfThis(ph7_context *pCtx, ReflectFuncRef *pOut)
 	ph7_class_instance *pClo;
 	ph7_value sTarget, sMethod;
 	const char *zName, *zClass;
+	char zHook[256];
 	int nName, nClass, rc, bMethod;
 	SyZero(pOut, sizeof(*pOut));
 	if( pThis == 0 ){
@@ -5993,7 +6025,7 @@ static int ReflectFuncOfThis(ph7_context *pCtx, ReflectFuncRef *pOut)
 	PH7_MemObjInit(pCtx->pVm, &sTarget);
 	PH7_MemObjInit(pCtx->pVm, &sMethod);
 	pClo = PH7_NativeAttrObj(pThis, RF_CL);
-	PH7_NativeAttrStr(pThis, "name", &zName, &nName);
+	ReflectMethodTarget(pThis, &zName, &nName, zHook, (int)sizeof(zHook));
 	bMethod = ReflectIsMethodReflector(pCtx, pThis);
 	if( pClo && bMethod ){
 		/* The fabricated `Closure::__invoke`: name it over the OBJECT, which is what
@@ -6727,6 +6759,7 @@ static void ReflectFuncParamSpec(ph7_context *pCtx, ph7_value *pSpec)
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_class_instance *pClo;
 	const char *zName, *zClass;
+	char zHook[256];
 	int nName, nClass;
 	PH7_MemObjInit(pCtx->pVm, pSpec);
 	if( pThis == 0 ){
@@ -6738,7 +6771,7 @@ static void ReflectFuncParamSpec(ph7_context *pCtx, ph7_value *pSpec)
 		pSpec->iFlags = MEMOBJ_OBJ;
 		return;
 	}
-	PH7_NativeAttrStr(pThis, "name", &zName, &nName);
+	ReflectMethodTarget(pThis, &zName, &nName, zHook, (int)sizeof(zHook));
 	if( ReflectIsMethodReflector(pCtx, pThis) ){
 		/* `[class, method]`, which ReflectionParameter's constructor accepts -- and
 		 * for the fabricated `Closure::__invoke` the OBJECT stands in for the class,
@@ -6798,7 +6831,9 @@ static int vm_builtin_ReflectionFunc_getParameters(ph7_context *pCtx, int nArg, 
 		ph7_value_int(&sPos, n);
 		apCtor[0] = &sSpec;
 		apCtor[1] = &sPos;
+		pCtx->pVm->nReflectFactory++;   /* a hook's spec names its hidden method */
 		pParam = ReflectConstruct(pCtx, "ReflectionParameter", 2, apCtor, &rc);
+		pCtx->pVm->nReflectFactory--;
 		PH7_MemObjRelease(&sPos);
 		if( pParam == 0 ){
 			break;
@@ -7339,6 +7374,17 @@ static int vm_builtin_ReflectionFunction_construct(ph7_context *pCtx, int nArg, 
 			}
 			return PH7_OK;
 		}
+		{
+			/* A closure over a property hook (getHook()->getClosure()) is named
+			 * `$p::get`; it resolves through RF_CL, never through this name. */
+			char zShow[256];
+			int nShow = pClo ? ReflectHookShowName(SyStringData(&sRef.pFunc->sName),
+				SyStringLength(&sRef.pFunc->sName), zShow, (int)sizeof(zShow)) : 0;
+			if( nShow > 0 ){
+				PH7_NativeSetAttrStr(pVm, pThis, "name", zShow, nShow);
+				return PH7_OK;
+			}
+		}
 		PH7_NativeSetAttrStr(pVm, pThis, "name", SyStringData(&sRef.pFunc->sName),
 			(int)SyStringLength(&sRef.pFunc->sName));
 		return PH7_OK;
@@ -7560,13 +7606,28 @@ static int vm_builtin_ReflectionMethod_construct(ph7_context *pCtx, int nArg, ph
 		PH7_NativeSetAttrStr(pVm, pThis, "class", SyStringData(&pDecl->sName),
 			(int)SyStringLength(&pDecl->sName));
 	}
-	/* The class the reflector was built FOR, which the export tags read. Every
-	 * ReflectionClass door that hands a method out passes its OWN name as the
-	 * first constructor argument, so they all land here too. */
-	PH7_NativeSetAttrStr(pVm, pThis, RM_CE, SyStringData(&pClass->sName),
-		(int)SyStringLength(&pClass->sName));
-	/* The DECLARED spelling, whatever case was asked for. */
-	PH7_NativeSetAttrStr(pVm, pThis, "name", (const char *)pEntry->pKey, (int)pEntry->nKeyLen);
+	{
+		/* The class the reflector was built FOR, which the export tags read. Every
+		 * ReflectionClass door that hands a method out passes its OWN name as the
+		 * first constructor argument, so they all land here too -- except a
+		 * property hook's, which php builds over the class that DECLARED the
+		 * hook: a set hook a subclass's redeclared property inherits exports with
+		 * no `inherits` tag. */
+		char zShow[256];
+		int nShow = ReflectHookShowName((const char *)pEntry->pKey, pEntry->nKeyLen,
+			zShow, (int)sizeof(zShow));
+		ph7_class *pCe = nShow > 0
+			? ReflectMethodDeclClass(pClass, (ph7_class_method *)pEntry->pUserData) : pClass;
+		PH7_NativeSetAttrStr(pVm, pThis, RM_CE, SyStringData(&pCe->sName),
+			(int)SyStringLength(&pCe->sName));
+		/* The DECLARED spelling, whatever case was asked for -- and a property
+		 * hook's hidden method by php's name for it (see ReflectMethodTarget). */
+		if( nShow > 0 ){
+			PH7_NativeSetAttrStr(pVm, pThis, "name", zShow, nShow);
+		}else{
+			PH7_NativeSetAttrStr(pVm, pThis, "name", (const char *)pEntry->pKey, (int)pEntry->nKeyLen);
+		}
+	}
 Done:
 	PH7_MemObjRelease(&sClass);
 	PH7_MemObjRelease(&sMethod);
@@ -7985,11 +8046,12 @@ static ph7_class * ReflectMethodPrototype(ph7_context *pCtx, ReflectFuncRef *pRe
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_class *pOwner = ReflectOwnerOfThis(pCtx);
 	const char *zName = "";
+	char zHook[256];
 	int nName = 0;
 	if( pThis == 0 ){
 		return 0;
 	}
-	PH7_NativeAttrStr(pThis, "name", &zName, &nName);
+	ReflectMethodTarget(pThis, &zName, &nName, zHook, (int)sizeof(zHook));
 	return ReflectPrototypeOf(pCtx, pOwner ? pOwner : pRef->pClass, zName, nName, 0);
 }
 static int vm_builtin_ReflectionMethod_hasPrototype(ph7_context *pCtx, int nArg, ph7_value **apArg)
@@ -8009,8 +8071,9 @@ static int vm_builtin_ReflectionMethod_getPrototype(ph7_context *pCtx, int nArg,
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ReflectFuncRef sRef;
 	ph7_class *pProto;
-	const char *zClass = "", *zName = "";
-	int nClass = 0, nName = 0;
+	const char *zClass = "", *zName = "", *zTarget = "";
+	char zHook[256];
+	int nClass = 0, nName = 0, nTarget = 0;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pThis == 0 || !ReflectFuncOfThis(pCtx, &sRef) ){
@@ -8032,10 +8095,13 @@ static int vm_builtin_ReflectionMethod_getPrototype(ph7_context *pCtx, int nArg,
 		PH7_MemObjInit(pCtx->pVm, &sClass);
 		PH7_MemObjInit(pCtx->pVm, &sName);
 		ph7_value_string(&sClass, SyStringData(&pProto->sName), (int)SyStringLength(&pProto->sName));
-		ph7_value_string(&sName, zName, nName);
+		ReflectMethodTarget(pThis, &zTarget, &nTarget, zHook, (int)sizeof(zHook));
+		ph7_value_string(&sName, zTarget, nTarget);
 		apCtor[0] = &sClass;
 		apCtor[1] = &sName;
+		pCtx->pVm->nReflectFactory++;   /* see ph7_vm::nReflectFactory */
 		pOut = ReflectConstruct(pCtx, "ReflectionMethod", 2, apCtor, &rc);
+		pCtx->pVm->nReflectFactory--;
 		PH7_MemObjRelease(&sClass);
 		PH7_MemObjRelease(&sName);
 		if( pOut == 0 ){
@@ -8148,7 +8214,11 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 			goto Done;
 		}
 	}
-	if( !ReflectFuncFill(pCtx->pVm, &sTarget, (sMethod.iFlags & MEMOBJ_STRING) ? &sMethod : 0, &sRef) ){
+	if( ((sMethod.iFlags & MEMOBJ_STRING) && pVm->nReflectFactory < 1
+	   && PH7_ClassMethodIsHook((const char *)SyBlobData(&sMethod.sBlob), SyBlobLength(&sMethod.sBlob)))
+	 || !ReflectFuncFill(pCtx->pVm, &sTarget, (sMethod.iFlags & MEMOBJ_STRING) ? &sMethod : 0, &sRef) ){
+		/* A property hook's hidden method is no method in php; only a factory
+		 * build (getParameters() over a hook's reflector) may name one. */
 		const char *zName;
 		int nName;
 		if( sMethod.iFlags & MEMOBJ_STRING ){
@@ -8601,7 +8671,10 @@ static int vm_builtin_ReflectionParameter_getDeclaringFunction(ph7_context *pCtx
 	apCtor[0] = pT;
 	apCtor[1] = pM;
 	if( pM && (pM->iFlags & MEMOBJ_STRING) ){
+		/* A factory build: RP_M may be a property hook's hidden method. */
+		pCtx->pVm->nReflectFactory++;   /* see ph7_vm::nReflectFactory */
 		pOut = ReflectConstruct(pCtx, "ReflectionMethod", 2, apCtor, &rc);
+		pCtx->pVm->nReflectFactory--;
 	}else{
 		pOut = ReflectConstruct(pCtx, "ReflectionFunction", 1, apCtor, &rc);
 	}
@@ -10764,7 +10837,9 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 		bInherits = (pOwner != 0 && pDecl != 0 && pDecl != pOwner);
 		if( bInherits ){
 			SyBlobFormat(&sBody, ", inherits %z", &pDecl->sName);
-		}else if( pDecl ){
+		}else if( pDecl && !PH7_ClassMethodIsHook(SyStringData(pName), SyStringLength(pName)) ){
+			/* php finds `overwrites` in the parent's FUNCTION table, which never
+			 * holds a property hook; the prototype below it still prints. */
 			ph7_class *pOver = ReflectOverwritesIn(pDecl,
 				SyStringData(pName), (int)SyStringLength(pName));
 			if( pOver ){
@@ -10799,7 +10874,18 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 		if( pRef->pMeth->iFlags & PH7_CLASS_ATTR_STATIC ){
 			SyBlobAppend(&sBody, "static ", sizeof("static ")-1);
 		}
-		SyBlobFormat(&sBody, "%s method %z ]", ReflectExportVis(pRef->pMeth->iProtection), pName);
+		{
+			/* A property hook prints under php's name for it, `$p::get`. */
+			char zShow[256];
+			int nShow = ReflectHookShowName(SyStringData(pName), SyStringLength(pName),
+				zShow, (int)sizeof(zShow));
+			if( nShow > 0 ){
+				SyBlobFormat(&sBody, "%s method %.*s ]", ReflectExportVis(pRef->pMeth->iProtection),
+					nShow, zShow);
+			}else{
+				SyBlobFormat(&sBody, "%s method %z ]", ReflectExportVis(pRef->pMeth->iProtection), pName);
+			}
+		}
 	}else if( pRef->bTrampoline ){
 		/* php's trampoline is a METHOD record under the name that was asked for;
 		 * its only modifier is the catch-all's staticness. */
