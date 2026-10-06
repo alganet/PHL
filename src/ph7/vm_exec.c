@@ -1544,7 +1544,7 @@ static const char * VmCallableClassMethodError(
 		SyBufferFormat(zBuf,nBuf,"Class \"%.*s\" not found",(int)nCls,zCls);
 		return zBuf;
 	}
-	pMethod = PH7_ClassExtractMethod(pClass,zMeth,nMeth);
+	pMethod = PH7_ClassMethodIsHook(zMeth,nMeth) ? 0 : PH7_ClassExtractMethod(pClass,zMeth,nMeth);
 	if( pMethod == 0 ){
 		if( bFallback ){
 			SyBufferFormat(zBuf,nBuf,"Non-static method %z::%.*s() cannot be called statically",
@@ -1633,7 +1633,7 @@ PH7_PRIVATE int PH7_VmFccMethodIsDirect(ph7_vm *pVm,ph7_class *pClass,const char
 	if( pClass == 0 || nName < 1 ){
 		return 0;
 	}
-	pMethod = PH7_ClassExtractMethod(pClass,zName,nName);
+	pMethod = PH7_ClassMethodIsHook(zName,nName) ? 0 : PH7_ClassExtractMethod(pClass,zName,nName);
 	if( pMethod == 0 || (pMethod->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
 		return 0;
 	}
@@ -1675,7 +1675,7 @@ static const char * VmFccMemberError(ph7_vm *pVm,ph7_class *pClass,
 		SyBufferFormat(zBuf,nBuf,"Class \"%.*s\" not found",(int)nCls,zCls);
 		return zBuf;
 	}
-	pMethod = nMeth > 0 ? PH7_ClassExtractMethod(pClass,zMeth,nMeth) : 0;
+	pMethod = nMeth > 0 && !PH7_ClassMethodIsHook(zMeth,nMeth) ? PH7_ClassExtractMethod(pClass,zMeth,nMeth) : 0;
 	if( pMethod == 0 ){
 		/* A name the class answers through the catch-all is callable, and the catch-all
 		 * the STATIC spelling reaches depends on the receiver, exactly as it does for a

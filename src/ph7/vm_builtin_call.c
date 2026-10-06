@@ -3085,7 +3085,10 @@ PH7_PRIVATE sxi32 PH7_VmCallUserFunctionWithMap(
 				}
 				pClass = pQual;
 			}
-			if( nMeth > 0 ){
+			/* A property hook's hidden method is no method in php: the pair answers
+			 * as undeclared, unless a Closure resolved it already (getHook()'s
+			 * ReflectionMethod::getClosure). */
+			if( nMeth > 0 && (pVm->bClosureScreened || !PH7_ClassMethodIsHook(zMeth,nMeth)) ){
 				pMethod = PH7_ClassExtractMethod(pClass,zMeth,nMeth);
 			}
 		}
@@ -3134,7 +3137,7 @@ PH7_PRIVATE sxi32 PH7_VmCallUserFunctionWithMap(
 		if( PH7_VmCallableStringParts((const char *)SyBlobData(&pFunc->sBlob),
 				SyBlobLength(&pFunc->sBlob),&zCmCls,&nCmCls,&zCmMeth,&nCmMeth) ){
 			ph7_class *pCmClass = PH7_VmResolveCallableScope(&(*pVm),zCmCls,nCmCls);
-			ph7_class_method *pCmMethod = pCmClass
+			ph7_class_method *pCmMethod = pCmClass && !PH7_ClassMethodIsHook(zCmMeth,nCmMeth)
 				? PH7_ClassExtractMethod(pCmClass,zCmMeth,nCmMeth) : 0;
 			ph7_class *pCmCalled = pCmClass
 				? VmCallbackCalledClass(&(*pVm),zCmCls,nCmCls,pCmClass,bDirect) : 0;

@@ -2437,6 +2437,12 @@ static sxi32 GenStateEmitExprCode(
 								pInstr->bRefSrc = 1;
 							}
 						}
+						/* The hidden hook method a `parent::$x::get()` was rewritten into:
+						 * the only spelling that may reach it by name. */
+						if( pNode->pLeft && pNode->pLeft->pRight && pNode->pLeft->pRight->pStart
+						 && (pNode->pLeft->pRight->pStart->nType & PH7_TK_HOOK_CALL) ){
+							pInstr->bRefSrc = 2;
+						}
 					}
 					if( pInstr->iOp == PH7_OP_MEMBER && pInstr->iP1 == 1 && pInstr->p3 ){
 						void *pDynName = pInstr->p3;
@@ -3126,7 +3132,7 @@ static sxi32 GenStateEmitExprCode(
 				 * sees the [target, method-name] pair the iP1=2 handler expects. */
 				void *pMemberName = pInstr->p3;
 				bScopeKw = pInstr->bDiscard; /* `self::m(...)`: the member's mark moves here */
-				if( pInstr->iP1 == 1 && pMemberName == 0 && pInstr->bRefSrc ){
+				if( pInstr->iP1 == 1 && pMemberName == 0 && pInstr->bRefSrc == 1 ){
 					/* A literal `X::__construct(...)`, marked above: the class's constructor
 					 * (iP2==2), not a method lookup. The namespace bit is a plain callee's. */
 					iP2 = 2;

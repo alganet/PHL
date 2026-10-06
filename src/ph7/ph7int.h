@@ -3427,7 +3427,9 @@ struct VmInstr
 	                * On a static METHOD member (iP1==1, iP2==PH7_MEMBER_METHOD) it means
 	                * something else, since no property is fetched there: the name was the
 	                * literal `__construct`, which php resolves as the class's constructor
-	                * rather than as a method (vm_ops_oo.c). */
+	                * rather than as a method (vm_ops_oo.c) -- or, as 2, that the name is
+	                * the hidden hook method a `parent::$x::get()` was rewritten into,
+	                * the only call allowed to reach one (PH7_TK_HOOK_CALL). */
 	sxi32 iP1; /* First operand */
 	sxu32 iP2; /* Second operand (Often the jump destination) */
 	sxu32 nAux; /* A per-instruction scratch word the RUNTIME owns, zero until it writes
@@ -5662,6 +5664,10 @@ enum ph7_expr_id {
                                       * remembers that the source said the other word, and the alias
                                       * is recoverable from the canonical name because each of the
                                       * four is the only alias of its target. */
+#define PH7_TK_HOOK_CALL 0x80000000u /* The method NAME the `parent::$x::get()` rewrite minted
+                                     * (__phl_hook_get_x): the one call site allowed to reach a
+                                     * property hook's hidden method by name. A script spelling the
+                                     * same name never carries it (see VmInstr::bRefSrc). */
 #define PH7_TK_MEMBER_NAME 0x4000000 /* Reserved word used as a member NAME right after -> / ?-> / ::
                                       * (Enum::Null, C::Array, $o->list()): a plain identifier, never
                                       * the literal value — GenStateLoadLiteral skips its value conversion. */

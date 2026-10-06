@@ -2819,7 +2819,7 @@ static sxi32 GenStateRewriteParentHookCalls(ph7_gen_state *pGen,SySet *pCopy,
 				return SXERR_MEM;
 			}
 			sTok = p[3]; /* keep the line info of the property name */
-			sTok.nType = PH7_TK_ID;
+			sTok.nType = PH7_TK_ID|PH7_TK_HOOK_CALL;
 			SyStringInitFromBuf(&sTok.sData,zDup,nName);
 			sTok.pUserData = 0;
 			SySetPut(pCopy,(const void *)&sTok);

@@ -980,8 +980,9 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				/* Method call */
 				ph7_class_method *pMeth = 0;
 				int bFwdCall = 0; /* re-targeted to a dual iterator's inner: no scope check */
-				if( sName.nByte > 0 ){
-					/* Extract the target method */
+				if( sName.nByte > 0 && !PH7_ClassMethodIsHook(sName.zString,sName.nByte) ){
+					/* Extract the target method. A property hook's hidden method is no
+					 * method in php: its name is undefined here, or __call's. */
 					pMeth = PH7_ClassExtractMethod(pClass,sName.zString,sName.nByte);
 				}
 				if( pMeth == 0 ){
@@ -2944,9 +2945,12 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * subclass instance, and a protected one is never refused here. Anything
 					 * else falls to the non-static rule below. A dynamic name is an ordinary
 					 * lookup and keeps the ordinary messages; the compiler marks the literal
-					 * (VmInstr::bRefSrc). */
-					int bCtorLiteral = pInstr->bRefSrc != 0;
-					if( sName.nByte > 0 ){
+					 * (VmInstr::bRefSrc). A property hook's hidden method answers only the
+					 * `parent::$x::get()` the compiler rewrote into it (bRefSrc 2); any other
+					 * spelling of its name is undefined, or __callStatic's. */
+					int bCtorLiteral = pInstr->bRefSrc == 1;
+					if( sName.nByte > 0
+					 && (pInstr->bRefSrc == 2 || !PH7_ClassMethodIsHook(sName.zString,sName.nByte)) ){
 						/* An INTERFACE's methods are looked up too: they are all abstract,
 						 * so the arm below reports php's "Cannot call abstract method
 						 * I::m()" rather than claiming the name does not exist. */
