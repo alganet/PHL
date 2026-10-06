@@ -3001,8 +3001,11 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 			pIn = &pCloser[1];
 		}else if( pIn < pEnd && (pIn->nType & PH7_TK_ARRAY_OP) ){
 			/* `=> expr` runs to its own `;`: a closer first is php's bare
-			 * "unexpected" with nothing expected */
+			 * "unexpected" with nothing expected. The body is ONE expression,
+			 * so an empty one (`set => ;`) or a top-level comma is that same
+			 * bare "unexpected" at the `;` or the `,`. */
 			sxi32 iNest = 0;
+			SyToken *pBody = &pIn[1];
 			for( pIn++ ; pIn < pEnd ; pIn++ ){
 				if( pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 					iNest++;
@@ -3011,11 +3014,11 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 						break;
 					}
 					iNest--;
-				}else if( iNest <= 0 && (pIn->nType & PH7_TK_SEMI) ){
+				}else if( iNest <= 0 && (pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA)) ){
 					break;
 				}
 			}
-			if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 ){
+			if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 || pIn == pBody ){
 				pErr = pIn;
 				goto Syntax;
 			}

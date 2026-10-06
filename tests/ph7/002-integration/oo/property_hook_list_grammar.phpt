@@ -12,7 +12,9 @@ per-hook rules wherever they sit. Those rules run in php's order at the hook's
 name: static property, final+private, abstract body/final, missing body, the
 hook's name, a get parameter list, the set parameter's shape, a redeclared
 hook. PHL refused `final` outright, skipped a stray `;`, ran an abstract
-property's concrete hook as a refusal, and compiled most of the rest.
+property's concrete hook as a refusal, and compiled most of the rest. An
+arrow body is one expression: an empty one (`set => ;`) compiled, and a
+top-level comma in a get arrow reached the hook-name rule.
 Each snippet runs in a process of its own through PHP_BINARY.
 --FILE--
 <?php
@@ -40,6 +42,9 @@ $cases = [
     'junk after params'    => "class A { public int \$x {\n set(int \$v) 1;\n} }",
     'arrow without ;'      => "class A { public int \$x {\n get => 1\n} }",
     'set arrow comma'      => "class A { public int \$x {\n set => \$value, 1;\n} }",
+    'get arrow comma'      => "class A { public int \$x {\n get => 1, 2;\n} }",
+    'empty set arrow'      => "class A { public int \$x {\n get => 1;\n set =>\n ;\n} }",
+    'empty get arrow'      => "abstract class A { abstract public int \$x {\n final get => ;\n} }",
     'get parameters'       => "class A { public int \$x {\n get() => 1;\n} }",
     'set two parameters'   => "class A { public int \$x {\n Set(\$a, \$b) {}\n} }",
     'set by reference'     => "class A { public int \$x {\n set(int &\$v) {}\n} }",
@@ -93,6 +98,9 @@ no body: Parse error: syntax error, unexpected token "}", expecting "=>" or ";" 
 junk after params: Parse error: syntax error, unexpected integer "1", expecting "=>" or ";" or "{" (line 3)
 arrow without ;: Parse error: syntax error, unexpected token "}" (line 4)
 set arrow comma: Parse error: syntax error, unexpected token "," (line 3)
+get arrow comma: Parse error: syntax error, unexpected token "," (line 3)
+empty set arrow: Parse error: syntax error, unexpected token ";" (line 5)
+empty get arrow: Parse error: syntax error, unexpected token ";" (line 3)
 get parameters: Fatal error: get hook of property A::$x must not have a parameter list (line 3)
 set two parameters: Fatal error: Set hook of property A::$x must accept exactly one parameters (line 3)
 set by reference: Fatal error: Parameter $v of set hook A::$x must not be pass-by-reference (line 3)
