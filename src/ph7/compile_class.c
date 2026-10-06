@@ -3034,6 +3034,28 @@ Syntax:
 	rc = PH7_GenSyntaxError(pGen,pErr < pEnd ? pErr : 0,zExpect);
 	return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 }
+/*
+ * php's last verification of a hooked property, asked where the virtual-default
+ * refusal is (the end of the hooks, or the class link under a parent): a
+ * VIRTUAL property implementing only one of the two operations has nothing for
+ * a set visibility to restrict, so php refuses one -- named after the operation
+ * that is there. An equal set visibility is already dropped.
+ */
+static sxi32 GenStateCheckVirtualAsym(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,sxu32 nLine)
+{
+	sxi32 rc;
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) == 0
+	 || (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET)) == 0
+	 || (pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
+	    == (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET) ){
+		return SXRET_OK;
+	}
+	rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+		"%s virtual property %z::$%z must not specify asymmetric visibility",
+		(pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET) ? "Read-only" : "Write-only",
+		&pClass->sDisp,&pAttr->sName);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_CORRUPT;
+}
 /* A refusal of php's zend_compile_property_hooks: a compile fatal that ends the list. */
 #define GEN_HOOK_REFUSE(RC) return ((RC) == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT
 PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr)
@@ -3519,6 +3541,12 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 				return SXERR_ABORT;
 			}
 			return SXERR_CORRUPT;
+		}
+		if( pGen->pCurBase == 0 ){
+			rc = GenStateCheckVirtualAsym(&(*pGen),pClass,pAttr,nHookEnd);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
 		}
 	}
 	if( pGen->pCurBase == 0
@@ -5563,13 +5591,22 @@ static sxi32 GenStateCheckVirtualDefaults(ph7_gen_state *pGen,ph7_class *pClass)
 	SyHashResetLoopCursor(&pClass->hAttr);
 	while( (pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
 		ph7_class_attr *pAttr = (ph7_class_attr *)pEntry->pUserData;
-		if( pAttr->pDeclClass == pClass
-		 && (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL)
+		sxi32 rc;
+		if( pAttr->pDeclClass != pClass ){
+			continue;
+		}
+		if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL)
 		 && SySetUsed(&pAttr->aByteCode) > 0 ){
-			sxi32 rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 				"Cannot specify default value for virtual hooked property %z::$%z",
 				&pClass->sDisp,&pAttr->sName);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_CORRUPT;
+		}
+		/* ...and the set visibility of one left with a single operation,
+		 * counting the hooks it inherited */
+		rc = GenStateCheckVirtualAsym(&(*pGen),pClass,pAttr,pClass->nLine);
+		if( rc != SXRET_OK ){
+			return rc;
 		}
 	}
 	return SXRET_OK;
