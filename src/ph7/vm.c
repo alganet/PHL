@@ -8394,10 +8394,13 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 			}else if( rcH == PH7_ABORT ){
 				PH7_MemObjRelease(&sHookRet);
 				return PH7_ABORT;
+			}else{
+				/* PH7_EXCEPTION: the enforcement threw but parks nothing, so park
+				 * it like the refusals above — unparked, the caller's opcode ran
+				 * on and the statements after the assignment executed after the
+				 * catch block had already run. */
+				VmBoundaryPark(&(*pVm),rcH);
 			}
-			/* PH7_EXCEPTION: the TypeError was routed/parked by the enforcement —
-			 * the store is skipped, execution lands at the fetch point like any
-			 * parked throw. */
 		}
 		PH7_MemObjRelease(&sHookRet);
 	}
