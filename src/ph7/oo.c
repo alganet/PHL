@@ -1399,6 +1399,51 @@ static ph7_vm_func_arg * OvArgAt(ph7_vm_func *pF,sxu32 i)
 	return 0;
 }
 /*
+ * php's PROTOTYPE of the constructor pMeth, as pClass holds it: the abstract
+ * constructor it implements, from a base class or an interface, or NULL. php
+ * threads that prototype down the chain -- a concrete override inherits its
+ * parent's -- and judges every later override against it rather than against the
+ * concrete parent the variance exemption would wave through. So `C::__construct()`
+ * under `B`'s concrete `__construct(int $a)` over `A`'s abstract one is checked
+ * against `A::__construct(int $a)`, however many classes stand between. The root
+ * wins: an abstract restatement in between takes ITS prototype too. An interface
+ * the declaring class implements states the prototype last, as php sets it last.
+ */
+static ph7_class_method * OoCtorProto(ph7_class *pClass,ph7_class_method *pMeth,
+	ph7_class **ppOwner)
+{
+	ph7_class_method *pProto = 0, *pUp;
+	ph7_class *pDecl = pClass, **apIface;
+	sxu32 n;
+	/* the class that DECLARED pMeth: an inherited one is the same struct above */
+	while( pDecl->pBase && PH7_ClassExtractMethod(pDecl->pBase,"__construct",
+		sizeof("__construct")-1) == pMeth ){
+		pDecl = pDecl->pBase;
+	}
+	if( pDecl->pBase && (pUp = PH7_ClassExtractMethod(pDecl->pBase,"__construct",
+		sizeof("__construct")-1)) != 0 ){
+		ph7_class *pOwner = pDecl->pBase;
+		ph7_class_method *pRoot = OoCtorProto(pDecl->pBase,pUp,&pOwner);
+		if( pRoot == 0 ){
+			pRoot = pUp;
+			pOwner = pDecl->pBase;
+		}
+		if( pRoot->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
+			pProto = pRoot;
+			*ppOwner = pOwner;
+		}
+	}
+	apIface = (ph7_class **)SySetBasePtr(&pDecl->aInterface);
+	for( n = 0 ; n < SySetUsed(&pDecl->aInterface) ; ++n ){
+		pUp = PH7_ClassExtractMethod(apIface[n],"__construct",sizeof("__construct")-1);
+		if( pUp && pUp != pMeth ){
+			pProto = pUp;
+			*ppOwner = apIface[n];
+		}
+	}
+	return pProto;
+}
+/*
  * Check a child method's signature against the parent method it overrides.
  * Emits a PHP-style "Declaration of … must be compatible …" fatal on a clear
  * incompatibility.
@@ -1429,6 +1474,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	int bBad = 0;
 	int iRes;
 	const SyString *pUnres = 0; /* the first class an unresolved pair names */
+	sxi32 iLevel = pParent->iProtection;
 	OvType sP, sC;
 	if( pChildOwner == 0 ){
 		pChildOwner = pSub;
@@ -1462,19 +1508,34 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 				&pParentOwner->sDisp,pMName,&pChildOwner->sDisp);
 		}
 	}
-	if( (bCtorExempt & 1) && (pParent->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
+	if( (bCtorExempt & 1)
 	 && pMName->nByte == sizeof("__construct")-1
 	 && SyStrnmicmp(pMName->zString,"__construct",pMName->nByte) == 0 ){
-		return SXRET_OK;
+		/* An inherited constructor is judged against its abstract PROTOTYPE, and is
+		 * exempt only when it has none. The level the child must keep is still the
+		 * direct parent's; the sentences name the prototype's class. */
+		ph7_class *pProtoOwner = 0;
+		ph7_class_method *pProto = OoCtorProto(pBase,pParent,&pProtoOwner);
+		if( pProto ){
+			pBase = pProtoOwner;
+			pParent = pProto;
+			pPF = &pProto->sFunc;
+			pParentOwner = PH7_VmMemberOwnerClass((ph7_class *)pPF->pUserData,pBase);
+			if( pParentOwner == 0 ){
+				pParentOwner = pBase;
+			}
+		}else if( (pParent->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
+			return SXRET_OK;
+		}
 	}
 	if( !pGen->bObligeRun && (bCtorExempt & PH7_OVERRIDE_ANY_LEVEL) == 0
 	 && !PH7_ClassMethodIsHook(pMName->zString,pMName->nByte)
-	 && pChild->iProtection > pParent->iProtection ){
+	 && pChild->iProtection > iLevel ){
 		static const char *azLevel[] = { "", "public", "protected", "private" };
 		return PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
 			"Access level to %z::%z() must be %s (as in class %z)%s",
-			&pChildOwner->sDisp,pMName,azLevel[pParent->iProtection],&pParentOwner->sDisp,
-			pParent->iProtection == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
+			&pChildOwner->sDisp,pMName,azLevel[iLevel],&pParentOwner->sDisp,
+			iLevel == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
 	}
 	/*
 	 * A NATIVE method declares its parameters in a zSig STRING, so its aArgs set
