@@ -1405,9 +1405,10 @@ static ph7_vm_func_arg * OvArgAt(ph7_vm_func *pF,sxu32 i)
  *
  * bCtorExempt tells the two regimes php has for `__construct` apart: an
  * INHERITED constructor is exempt from variance entirely (a child may declare
- * whatever it likes), while one an INTERFACE declares is checked like any other
- * method -- `interface I { __construct(int $a); }` really does constrain every
- * implementor's constructor.
+ * whatever it likes), while one an INTERFACE or an `abstract` declaration states
+ * is checked like any other method -- `interface I { __construct(int $a); }`
+ * really does constrain every implementor's constructor. Its second bit,
+ * PH7_OVERRIDE_ANY_LEVEL, waives the access-level rule.
  */
 PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *pBase, ph7_class *pSub,
 	ph7_class_method *pParent, ph7_class_method *pChild, int bCtorExempt)
@@ -1435,10 +1436,45 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	if( pParentOwner == 0 ){
 		pParentOwner = pBase;
 	}
-	if( bCtorExempt
+	/*
+	 * php's modifier screens, ahead of the signature and in its order: static-ness
+	 * must match, an inherited method may not turn abstract, and -- past the
+	 * constructor exemption -- the access level may only widen. None of the three
+	 * was asked: `static function f()` over an instance `f()` (from a class, an
+	 * interface or a trait's requirement) compiled, as did `protected` over
+	 * `public` and an `abstract` restatement of a concrete method. A native method
+	 * is screened too: its modifiers are php's, its signature only is a string.
+	 * A property hook's modifiers were judged with its property, and a settled
+	 * obligation was screened when it was first recorded.
+	 */
+	if( !pGen->bObligeRun && !PH7_ClassMethodIsHook(pMName->zString,pMName->nByte) ){
+		sxi32 iCS = pChild->iFlags & PH7_CLASS_ATTR_STATIC;
+		const char *zErr = 0;
+		if( iCS != (pParent->iFlags & PH7_CLASS_ATTR_STATIC) ){
+			zErr = iCS ? "Cannot make non static method %z::%z() static in class %z"
+			           : "Cannot make static method %z::%z() non static in class %z";
+		}else if( (pChild->iFlags & PH7_CLASS_ATTR_ABSTRACT) != 0
+		 && (pParent->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
+			zErr = "Cannot make non abstract method %z::%z() abstract in class %z";
+		}
+		if( zErr ){
+			return PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,zErr,
+				&pParentOwner->sDisp,pMName,&pChildOwner->sDisp);
+		}
+	}
+	if( (bCtorExempt & 1) && (pParent->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
 	 && pMName->nByte == sizeof("__construct")-1
 	 && SyStrnmicmp(pMName->zString,"__construct",pMName->nByte) == 0 ){
 		return SXRET_OK;
+	}
+	if( !pGen->bObligeRun && (bCtorExempt & PH7_OVERRIDE_ANY_LEVEL) == 0
+	 && !PH7_ClassMethodIsHook(pMName->zString,pMName->nByte)
+	 && pChild->iProtection > pParent->iProtection ){
+		static const char *azLevel[] = { "", "public", "protected", "private" };
+		return PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
+			"Access level to %z::%z() must be %s (as in class %z)%s",
+			&pChildOwner->sDisp,pMName,azLevel[pParent->iProtection],&pParentOwner->sDisp,
+			pParent->iProtection == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
 	}
 	/*
 	 * A NATIVE method declares its parameters in a zSig STRING, so its aArgs set
@@ -2316,7 +2352,8 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 				 * still has to be COMPATIBLE with the requirement -- and php words that
 				 * one the other way round, naming the class that PROVIDES the method and
 				 * the trait that asked for it. */
-				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pOwnDecl,pBase,pOwnMeth,pMeth,1);
+				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pOwnDecl,pBase,pOwnMeth,pMeth,
+					1|PH7_OVERRIDE_ANY_LEVEL);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}

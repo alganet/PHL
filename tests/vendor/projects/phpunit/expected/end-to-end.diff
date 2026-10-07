@@ -27,13 +27,13 @@
 -........S.S......S...............................               805 / 805 (100%)
 +.................................F................F.F.....F.... 630 / 805 ( 78%)
 +......F..........................................S.F.....S..... 693 / 805 ( 86%)
-+...........................F.......S.........FFF...........F... 756 / 805 ( 93%)
++...........................F.......S...........F...........F... 756 / 805 ( 93%)
 +........S..F.....S...............................               805 / 805 (100%)
  
  Time: @TIME@
  
 -There were 2 failures:
-+There were 60 failures:
++There were 58 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -678,15 +678,13 @@
 + Test Runner Finished
 +-PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/event/php-deprecated.phpt:27
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +17) @ROOT@/tests/end-to-end/event/success-verbose.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -711,13 +709,15 @@
 ++PHPUnit 12.5.30 by Sebastian Bergmann and contributors.
 ++
 ++The path "" specified for the --log-events-verbose-text option could not be resolved
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/event/success-verbose.phpt:22
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +18) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -759,7 +759,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +736,2146 @@
+@@ -78,6 +736,2104 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -2775,49 +2775,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+56) @ROOT@/tests/end-to-end/regression/6294-display-errors-off.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-Fatal error: Premature end of PHPUnit's PHP process. Use display_errors=On to see the error message.
-++.                                                                   1 / 1 (100%)
-++
-++Time: @TIME@, Memory: @MEM@
-++
-++OK (1 test, 1 assertion)
-+
-+@ROOT@/tests/end-to-end/regression/6294-display-errors-off.phpt:18
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+57) @ROOT@/tests/end-to-end/regression/6294-display-errors-on.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-++.                                                                   1 / 1 (100%)
-+
-+-Fatal error: Access level to PHPUnit\TestFixture\B::someFunction() must be public (as in class PHPUnit\TestFixture\A) in %sB.php on line %i%A
-++Time: @TIME@, Memory: @MEM@
-++
-++OK (1 test, 1 assertion)
-+
-+@ROOT@/tests/end-to-end/regression/6294-display-errors-on.phpt:1
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+58) @ROOT@/tests/end-to-end/regression/6311.phpt
++56) @ROOT@/tests/end-to-end/regression/6311.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2844,7 +2802,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+59) @ROOT@/tests/end-to-end/regression/6465.phpt
++57) @ROOT@/tests/end-to-end/regression/6465.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2867,7 +2825,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+60) @ROOT@/tests/end-to-end/regression/797.phpt
++58) @ROOT@/tests/end-to-end/regression/797.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2905,5 +2863,5 @@
 +
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 60, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 58, Skipped: 16.
  @exit@ 1

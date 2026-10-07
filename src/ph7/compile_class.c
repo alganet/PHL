@@ -3961,13 +3961,12 @@ struct TraitUseEntry {
 };
 /*
  * Validate that methods implementing interface contracts have compatible
- * signatures: public visibility and at least as many parameters as declared.
+ * declarations: modifiers, access level and signature.
  */
 static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pClass)
 {
 	ph7_class **apIface;
 	sxu32 nIface,i;
-	sxi32 rc;
 	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT) ){
 		return SXRET_OK;
 	}
@@ -3986,16 +3985,7 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
 			if( pImplMeth == 0 || pImplMeth == pIfaceMeth ){
 				continue; /* Missing implementations caught by GenStateCheckAbstractMethods */
 			}
-			/* Check visibility: interface methods must be implemented as public */
-			if( pImplMeth->iProtection != PH7_CLASS_PROT_PUBLIC ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,pImplMeth->nLine,
-					"Access level to %z::%z() must be public (as in class %z)",
-					&pClass->sDisp,pMName,&pIface->sDisp);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-			}
-			/* Signature compatibility. php checks an implementation against the
+			/* Modifiers, access level, then the signature. php checks an implementation against the
 			 * interface's declaration with the very rule it checks an override by --
 			 * one shared body, so the variance half is not the class hierarchy's
 			 * alone and the fatal reads the same. This site used to count PARAMETERS
