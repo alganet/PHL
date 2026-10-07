@@ -1761,6 +1761,42 @@ static sxi32 OoCheckPropRedeclare(ph7_gen_state *pGen,ph7_class *pSub,ph7_class 
 			&pSub->sDisp,pName,azProt[pParent->iProtection],&pOwner->sDisp,
 			pParent->iProtection == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
 	}
+	{
+		/* php's inherit_property_hook, which runs BEFORE the types are compared: a
+		 * hook both sides write is a method override, refused if the parent's is
+		 * final and otherwise judged as one -- so a get hook widening the type is
+		 * the hook's `Declaration of C::$p::get(): string must be compatible ...`,
+		 * and an unloaded class its "Could not check compatibility". The method
+		 * walk in PH7_ClassInherit leaves hook methods to this screen. */
+		static const sxi32 aKind[2] = { PH7_CLASS_ATTR_HOOK_GET, PH7_CLASS_ATTR_HOOK_SET };
+		int i;
+		for( i = 0 ; i < 2 ; i++ ){
+			ph7_class_method *pPHook, *pCHook;
+			char zHName[128];
+			sxu32 nHName;
+			sxi32 rc;
+			if( (pParent->iFlags & aKind[i]) == 0 || (pChild->iFlags & aKind[i]) == 0 ){
+				continue;
+			}
+			nHName = SyBufferFormat(zHName,sizeof(zHName),i ? "__phl_hook_set_%z" : "__phl_hook_get_%z",
+				pName);
+			pPHook = PH7_ClassExtractMethod(pBase,zHName,nHName);
+			pCHook = PH7_ClassExtractMethod(pSub,zHName,nHName);
+			if( pPHook == 0 || pCHook == 0 || pPHook == pCHook ){
+				continue;
+			}
+			if( pPHook->iFlags & PH7_CLASS_ATTR_FINAL ){
+				ph7_class *pHOwner = PH7_VmMemberOwnerClass((ph7_class *)pPHook->sFunc.pUserData,pBase);
+				return PH7_GenCompileError(&(*pGen),E_ERROR,pSub->nLine,
+					"Cannot override final property hook %z::$%z::%s()",
+					pHOwner ? &pHOwner->sDisp : &pBase->sDisp,pName,i ? "set" : "get");
+			}
+			rc = PH7_ClassCheckOverrideCompat(&(*pGen),pBase,pSub,pPHook,pCHook,0);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}
+	}
 	if( pParent->iFlags & PH7_CLASS_ATTR_TYPED ){
 		ph7_vm *pVm = pGen->pVm;
 		ph7_class *pPScope = VmHintScopeDeclared(pParent->pDeclClass);
@@ -2297,22 +2333,11 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 				 * `final private` in the base fataled every child that reused the
 				 * name — php only WARNS at the final-private DECLARATION and lets
 				 * the child have the name. */
-			}else if( (pMeth->iFlags & PH7_CLASS_ATTR_FINAL)
-			 && pName->nByte > sizeof("__phl_hook_get_")-1
-			 && SyMemcmp(pName->zString,"__phl_hook_",sizeof("__phl_hook_")-1) == 0 ){
-				/* A `final` property HOOK (__phl_hook_get_x): php names it as
-				 * `A::$x::get()`, and judges it where the subclass links -- its
-				 * class line, not the overriding hook's. */
-				SyString sProp, sKind;
-				SyStringInitFromBuf(&sKind,&pName->zString[sizeof("__phl_hook_")-1],3);
-				SyStringInitFromBuf(&sProp,&pName->zString[sizeof("__phl_hook_get_")-1],
-					pName->nByte - (sizeof("__phl_hook_get_")-1));
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pSub->nLine,
-					"Cannot override final property hook %z::$%z::%z()",
-					&pBase->sDisp,&sProp,&sKind);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
+			}else if( PH7_ClassMethodIsHook(pName->zString,pName->nByte) ){
+				/* A property HOOK's override -- its final rule and its signature --
+				 * was judged with its property, in OoCheckPropRedeclare, ahead of
+				 * the property's type as php judges it; and over a PRIVATE parent
+				 * property php judges neither. */
 			}else if( pMeth->iFlags & PH7_CLASS_ATTR_FINAL ){
 				/* php: "Cannot override final method A::test()" */
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,((ph7_class_method *)pOwn->pUserData)->nLine,
