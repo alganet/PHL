@@ -3563,6 +3563,60 @@ HookSyntax:
 	}
 	return SXERR_CORRUPT;
 }
+/*
+ * A class whose link leaves a variance pair only a class nothing has loaded can
+ * decide (an interface's get-only property typed with a class declared further
+ * down, a parameter naming one an autoloader supplies) is not refused or passed
+ * here: php declares such a class where its statement RUNS and settles the pair
+ * there. The pairs are collected while the body links, and PH7_OP_CLASS_OBLIGE
+ * at the declaration's own position settles them in statement order. An
+ * interface restating a parent's method owes the same pairs as a class does.
+ *
+ * Open returns the set it displaced, which the caller puts back once the body
+ * has linked; Emit then hands what was collected to the instruction (or drops
+ * it, when the link failed), and always leaves the local set released.
+ */
+static struct VmClassObligeSet * GenStateObligeOpen(ph7_gen_state *pGen,VmClassObligeSet *pOblige)
+{
+	struct VmClassObligeSet *pSaved = pGen->pOblige;
+	SySetInit(&pOblige->aOblige,&pGen->pVm->sAllocator,sizeof(VmClassOblige));
+	SySetInit(&pOblige->aName,&pGen->pVm->sAllocator,sizeof(SyString));
+	pOblige->bDone = 0;
+	/* A check compile links nothing, and `phl -l` runs nothing to settle at. */
+	pGen->pOblige = (pGen->bDeclCheck || pGen->pVm->bSyntaxCheck) ? 0 : pOblige;
+	return pSaved;
+}
+static sxi32 GenStateObligeEmit(ph7_gen_state *pGen,VmClassObligeSet *pOblige,int bLinked,
+	sxu32 nDeclLine)
+{
+	VmClassObligeSet *pSet;
+	sxu32 nIdx;
+	if( !bLinked || SySetUsed(&pOblige->aOblige) == 0 ){
+		SySetRelease(&pOblige->aOblige);
+		SySetRelease(&pOblige->aName);
+		return SXRET_OK;
+	}
+	pSet = (VmClassObligeSet *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(VmClassObligeSet));
+	if( pSet == 0 ){
+		SySetRelease(&pOblige->aOblige);
+		SySetRelease(&pOblige->aName);
+		PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn ? pGen->pIn->nLine : 0,
+			"Fatal, PH7 engine is running out of memory");
+		return SXERR_ABORT;
+	}
+	*pSet = *pOblige;
+	if( PH7_VmEmitInstr(pGen->pVm,PH7_OP_CLASS_OBLIGE,0,0,(void *)pSet,&nIdx) == SXRET_OK
+	 && nDeclLine > 0 ){
+		/* It runs AS the declaration: an autoload it triggers is called from,
+		 * and a refusal reported at, the statement's line, not the token after
+		 * the body. */
+		VmInstr *pInstr = PH7_VmGetInstr(pGen->pVm,nIdx);
+		if( pInstr ){
+			pInstr->nLine = nDeclLine;
+		}
+	}
+	return SXRET_OK;
+}
 /* php's #[\Override] verification, defined with the rest of the class-link
  * checks below; both compilers (class and interface) drive the same pair. */
 static sxi32 GenStateCollectOverrides(ph7_gen_state *pGen,ph7_class *pClass,
@@ -3579,7 +3633,7 @@ static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
  *   class, but without any of the methods having their contents defined.
  *   All methods declared in an interface must be public, this is the nature of an interface.
  */
-PH7_PRIVATE sxi32 PH7_CompileClassInterface(ph7_gen_state *pGen)
+static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 {
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass,*pBase;
@@ -3843,9 +3897,7 @@ PH7_PRIVATE sxi32 PH7_CompileClassInterface(ph7_gen_state *pGen)
 		PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
 	}
-	if( GenStateDeclaredWhereRun(pGen,pClass,0) ){
-		GenStateHideUntilDeclared(pGen,pClass,nLine);
-	}
+	pGen->pDeclClass = pClass;
 done:
 	SySetRelease(&aExtraParents);
 	pGen->pCurClass = pSavedCurClass;
@@ -3855,6 +3907,36 @@ done:
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
 	return PH7_OK;
+}
+/*
+ * An interface restating a parent's method over a class nothing has loaded
+ * (`interface J extends I { function f(): Y; }`) owes the pair exactly as a class
+ * does, and php settles it where the declaration runs -- the set this used to
+ * link without dropped the pair, so the restatement compiled in silence.
+ */
+PH7_PRIVATE sxi32 PH7_CompileClassInterface(ph7_gen_state *pGen)
+{
+	struct VmClassObligeSet *pSaved;
+	VmClassObligeSet sOblige;
+	sxu32 nDeclLine = pGen->pIn ? pGen->pIn->nLine : 0;
+	ph7_class *pDecl;
+	int bHide;
+	sxi32 rc;
+	pSaved = GenStateObligeOpen(pGen,&sOblige);
+	pGen->pDeclClass = 0;
+	rc = GenStateCompileInterfaceBody(pGen);
+	pGen->pOblige = pSaved;
+	pDecl = pGen->pDeclClass;
+	pGen->pDeclClass = 0;
+	bHide = rc == SXRET_OK && pDecl
+		&& GenStateDeclaredWhereRun(pGen,pDecl,SySetUsed(&sOblige.aOblige) > 0);
+	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK && pDecl != 0,nDeclLine) == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( bHide ){
+		GenStateHideUntilDeclared(pGen,pDecl,nDeclLine);
+	}
+	return rc;
 }
 /*
  * Compile a user-defined class.
@@ -6209,28 +6291,18 @@ done:
 	pGen->pEnd = pTmp;
 	return PH7_OK;
 }
-/*
- * A class whose link leaves a variance pair only a class nothing has loaded can
- * decide (an interface's get-only property typed with a class declared further
- * down, a parameter naming one an autoloader supplies) is not refused or passed
- * here: php declares such a class where its statement RUNS and settles the pair
- * there. The pairs are collected while the body links, and PH7_OP_CLASS_OBLIGE
- * at the declaration's own position settles them in statement order.
- */
+/* A class body, linked under its own variance-obligation set (see
+ * GenStateObligeOpen). */
 static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
 	SyString *pAnonName,SyToken **ppArgStart,SyToken **ppArgEnd)
 {
-	struct VmClassObligeSet *pSaved = pGen->pOblige;
+	struct VmClassObligeSet *pSaved;
 	VmClassObligeSet sOblige;
 	sxu32 nDeclLine = pGen->pIn ? pGen->pIn->nLine : 0;
 	ph7_class *pDecl;
 	int bHide = 0;
 	sxi32 rc;
-	SySetInit(&sOblige.aOblige,&pGen->pVm->sAllocator,sizeof(VmClassOblige));
-	SySetInit(&sOblige.aName,&pGen->pVm->sAllocator,sizeof(SyString));
-	sOblige.bDone = 0;
-	/* A check compile links nothing, and `phl -l` runs nothing to settle at. */
-	pGen->pOblige = (pGen->bDeclCheck || pGen->pVm->bSyntaxCheck) ? 0 : &sOblige;
+	pSaved = GenStateObligeOpen(pGen,&sOblige);
 	pGen->pDeclClass = 0;
 	rc = GenStateCompileClassBody(pGen,iFlags,pAnonName,ppArgStart,ppArgEnd);
 	pGen->pOblige = pSaved;
@@ -6239,31 +6311,8 @@ static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
 	/* Decided before the settling is emitted, which runs first. */
 	bHide = rc == SXRET_OK && pDecl && pAnonName == 0
 		&& GenStateDeclaredWhereRun(pGen,pDecl,SySetUsed(&sOblige.aOblige) > 0);
-	if( rc == SXRET_OK && SySetUsed(&sOblige.aOblige) > 0 ){
-		VmClassObligeSet *pSet = (VmClassObligeSet *)SyMemBackendAlloc(&pGen->pVm->sAllocator,
-			sizeof(VmClassObligeSet));
-		sxu32 nIdx;
-		if( pSet == 0 ){
-			SySetRelease(&sOblige.aOblige);
-			SySetRelease(&sOblige.aName);
-			PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn ? pGen->pIn->nLine : 0,
-				"Fatal, PH7 engine is running out of memory");
-			return SXERR_ABORT;
-		}
-		*pSet = sOblige;
-		if( PH7_VmEmitInstr(pGen->pVm,PH7_OP_CLASS_OBLIGE,0,0,(void *)pSet,&nIdx) == SXRET_OK
-		 && nDeclLine > 0 ){
-			/* It runs AS the declaration: an autoload it triggers is called from,
-			 * and a refusal reported at, the statement's line, not the token after
-			 * the body. */
-			VmInstr *pInstr = PH7_VmGetInstr(pGen->pVm,nIdx);
-			if( pInstr ){
-				pInstr->nLine = nDeclLine;
-			}
-		}
-	}else{
-		SySetRelease(&sOblige.aOblige);
-		SySetRelease(&sOblige.aName);
+	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK,nDeclLine) == SXERR_ABORT ){
+		return SXERR_ABORT;
 	}
 	if( bHide ){
 		GenStateHideUntilDeclared(pGen,pDecl,nDeclLine);
