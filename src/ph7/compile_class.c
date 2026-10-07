@@ -3983,7 +3983,7 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
 			SyString *pMName = &pIfaceMeth->sFunc.sName;
 			/* Find the implementing method in the class */
 			pImplMeth = PH7_ClassExtractMethod(pClass,pMName->zString,pMName->nByte);
-			if( pImplMeth == 0 || (pImplMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+			if( pImplMeth == 0 || pImplMeth == pIfaceMeth ){
 				continue; /* Missing implementations caught by GenStateCheckAbstractMethods */
 			}
 			/* Check visibility: interface methods must be implemented as public */
