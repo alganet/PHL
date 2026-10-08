@@ -6026,23 +6026,46 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 								bClassWins = (pOwn && pOwn->sFunc.pUserData == pClass);
 							}
 							if( sAlias.nByte > 0 && !bClassWins ){
-								/* Create a shallow copy of the method struct for the alias
-								 * so it can carry its own visibility without affecting the original.
-								 */
+								/* php's alias is a COPY of the function under the new name:
+								 * a frame in it traces `C->g()` and its static variables are
+								 * its own. The copy shared the original's VM name, so a call
+								 * through the alias ran the ORIGINAL's function record --
+								 * its name in the trace, its statics counting both doors.
+								 * So the copy gets its own name, its own VM name (the key
+								 * the class mount installs it under) and fresh static
+								 * slots; the body's bytecode stays shared. */
 								ph7_class_method *pAlias;
 								char *zAliasDup;
 								pAlias = (ph7_class_method *)SyMemBackendPoolAlloc(&pGen->pVm->sAllocator,sizeof(ph7_class_method));
-								if( pAlias ){
+								zAliasDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,sAlias.zString,sAlias.nByte);
+								if( pAlias && zAliasDup ){
+									ph7_vm_func_static_var *aSt = (ph7_vm_func_static_var *)SySetBasePtr(&pMeth->sFunc.aStatic);
+									sxu32 nSt,nVm;
+									char zSalt[10];
+									char *zVm;
 									SyMemcpy(pMeth,pAlias,sizeof(ph7_class_method));
+									pAlias->pAliasOf = pMeth;
+									SyStringInitFromBuf(&pAlias->sFunc.sName,zAliasDup,sAlias.nByte);
+									nVm = sizeof(zSalt) + sAlias.nByte + SyStringLength(&pClass->sName) + 7;
+									zVm = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nVm);
+									if( zVm ){
+										PH7_VmRandomString(pGen->pVm,zSalt,sizeof(zSalt));
+										pAlias->sVmName.nByte = SyBufferFormat(zVm,nVm,"[__%z@%z_%.*s]",
+											&pClass->sName,&sAlias,sizeof(zSalt),zSalt);
+										pAlias->sVmName.zString = zVm;
+									}
+									SySetInit(&pAlias->sFunc.aStatic,&pGen->pVm->sAllocator,sizeof(ph7_vm_func_static_var));
+									for( nSt = 0 ; nSt < SySetUsed(&pMeth->sFunc.aStatic) ; nSt++ ){
+										ph7_vm_func_static_var sSt = aSt[nSt];
+										sSt.nIdx = SXU32_HIGH;
+										SySetPut(&pAlias->sFunc.aStatic,(const void *)&sSt);
+									}
 									if( iNewVis >= 0 ){
 										if( iNewVis == PH7_TKWRD_PUBLIC ) pAlias->iProtection = PH7_CLASS_PROT_PUBLIC;
 										else if( iNewVis == PH7_TKWRD_PROTECTED ) pAlias->iProtection = PH7_CLASS_PROT_PROTECTED;
 										else pAlias->iProtection = PH7_CLASS_PROT_PRIVATE;
 									}
-									zAliasDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,sAlias.zString,sAlias.nByte);
-									if( zAliasDup ){
-										SyHashInsert(&pClass->hMethod,(const void *)zAliasDup,sAlias.nByte,pAlias);
-									}
+									SyHashInsert(&pClass->hMethod,(const void *)zAliasDup,sAlias.nByte,pAlias);
 								}
 							}else if( sAlias.nByte == 0 && iNewVis >= 0 ){
 								/* Visibility-only change (no alias name): also needs a copy.

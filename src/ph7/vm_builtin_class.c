@@ -766,12 +766,12 @@ PH7_PRIVATE int vm_builtin_get_declared_traits(ph7_context *pCtx,int nArg,ph7_va
 }
 /*
  * Does this method-table entry answer to the method's OWN name (rather than to an
- * adaptation alias made from it)? Method names fold case, so the comparison does too.
+ * adaptation alias made from it)? An alias is a copy that names its origin.
  */
 static int VmMethodEntryIsOwnName(SyHashEntry *pEntry,ph7_class_method *pMeth)
 {
-	return pEntry->nKeyLen == pMeth->sFunc.sName.nByte
-		&& SyStrnmicmp(pEntry->pKey,pMeth->sFunc.sName.zString,pEntry->nKeyLen) == 0;
+	SXUNUSED(pEntry);
+	return pMeth->pAliasOf == 0;
 }
 /*
  * Which inheritance LEVEL does this method-table entry belong to — the class php would
@@ -805,8 +805,7 @@ static ph7_class * VmMethodListLevel(ph7_class *pClass,SyHashEntry *pEntry,ph7_c
 }
 /*
  * Append one method-table entry's name to the result array. The name is the entry's HASH
- * KEY, not sFunc.sName: a trait adaptation alias (`hi as bHi`) keeps the original name in
- * its method struct while the key carries the alias — php lists the alias.
+ * KEY, the name the class answers to, which is what php lists.
  */
 static void VmEmitMethodName(ph7_value *pArray,ph7_value *pName,SyHashEntry *pEntry)
 {
@@ -1007,9 +1006,8 @@ PH7_PRIVATE int vm_builtin_get_class_methods(ph7_context *pCtx,int nArg,ph7_valu
 		SyHashEntry **apEntry;
 		ph7_class *pLevel;
 		sxu32 n;
-		/* Names are emitted from each entry's HASH KEY, not sFunc.sName: a trait
-		 * adaptation alias (`hi as bHi`) keeps the original name in its method
-		 * struct while the key carries the alias — php lists the alias. */
+		/* Names are emitted from each entry's HASH KEY, the name the class
+		 * answers to. */
 		SySetInit(&aTmp,&pCtx->pVm->sAllocator,sizeof(SyHashEntry *));
 		SyHashResetLoopCursor(&pClass->hMethod);
 		while((pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
@@ -1137,16 +1135,17 @@ PH7_PRIVATE int vm_builtin_get_class_methods(ph7_context *pCtx,int nArg,ph7_valu
 						 * method itself — php's order for `m1 as z1`. */
 						for( bWantAlias = 1 ; bWantAlias >= 0 ; --bWantAlias ){
 							for( i = 0; i < SySetUsed(&aLvl); i++ ){
-								ph7_class_method *pM;
+								ph7_class_method *pM,*pSrc;
 								if( apLvl[i] == 0 ){
 									continue;
 								}
 								pM = (ph7_class_method *)apLvl[i]->pUserData;
+								pSrc = pM->pAliasOf ? pM->pAliasOf : pM;
 								if( (ph7_class *)pM->sFunc.pUserData != pTrait
-								 || pM->sFunc.sName.nByte != pOrigin->sFunc.sName.nByte
-								 || SyStrnmicmp(pM->sFunc.sName.zString,
+								 || pSrc->sFunc.sName.nByte != pOrigin->sFunc.sName.nByte
+								 || SyStrnmicmp(pSrc->sFunc.sName.zString,
 										pOrigin->sFunc.sName.zString,
-										pM->sFunc.sName.nByte) != 0 ){
+										pSrc->sFunc.sName.nByte) != 0 ){
 									continue;
 								}
 								if( VmMethodEntryIsOwnName(apLvl[i],pM) == bWantAlias ){

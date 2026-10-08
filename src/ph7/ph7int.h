@@ -3310,6 +3310,10 @@ struct ph7_class_method
 	sxi32 iFlags;        /* Methods configuration */
 	sxi32 iCloneDepth;   /* Clone depth [Only used by the magic method __clone ] */
     sxu32 nLine;         /* Line on which this method was defined */
+	ph7_class_method *pAliasOf; /* A trait adaptation alias (`h as g`): the method it was
+	                      * copied from. The copy is a method of its own -- its name, its
+	                      * VM name and its static variables -- so this is the one place
+	                      * that still says which method it came from. 0 otherwise. */
 };
 /*
  * Each active object (class instance) is represented by an instance of

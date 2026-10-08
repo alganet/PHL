@@ -2420,12 +2420,8 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 		 * The identity inherited is the base's HASH KEY, not sFunc.sName — the same
 		 * rule PH7_ClassUseTrait copies a trait by. A trait adaptation leaves the
 		 * composed class holding entries whose key is the name the class ANSWERS to
-		 * while the method struct keeps its original name: `B::m as mB` is the key
-		 * `mB` over a struct still called `m`, and `A::m insteadof B` is the key `m`
-		 * over A's struct. Keying the copy off sFunc.sName re-filed both under `m`,
-		 * so a subclass of the composing class lost the alias entirely and took
-		 * whichever of the two the hash walk reached last as its `m` — the insteadof
-		 * choice, silently reversed. */
+		 * over a struct named otherwise: `A::m insteadof B` is the key `m` over A's
+		 * struct, and an abstract requirement's key can hold whatever answers it. */
 		pMeth = (ph7_class_method *)pEntry->pUserData;
 		SyStringInitFromBuf(&sKey,(const char *)pEntry->pKey,pEntry->nKeyLen);
 		pName = &sKey;
@@ -2874,10 +2870,8 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 		}
 	}
 	/* Copy methods from the trait. The identity copied is the trait's HASH KEY,
-	 * not sFunc.sName: an adaptation alias (`hi as bHi`) is a hash entry whose
-	 * key is the alias while the method struct keeps its original name — keying
-	 * the copy off sFunc.sName silently re-filed `bHi` under `hi`, so an alias
-	 * made inside a TRAIT vanished when that trait was composed into a class. */
+	 * not sFunc.sName: the key is the name the trait answers to, which an
+	 * adaptation rule can have made over another trait's struct. */
 	SyHashResetLoopCursor(&pTrait->hMethod);
 	while((pEntry = SyHashGetNextEntry(&pTrait->hMethod)) != 0 ){
 		SyHashEntry *pClassMethEntry;
@@ -3024,10 +3018,10 @@ PH7_PRIVATE sxi32 PH7_ClassBindTraitRequirement(ph7_gen_state *pGen,ph7_class *p
 		iFlags |= PH7_OVERRIDE_CHILD_DECL;
 	}else if( pHeld->nKeyLen != pHave->sFunc.sName.nByte
 	 || SyStrnmicmp((const char *)pHeld->pKey,pHave->sFunc.sName.zString,pHeld->nKeyLen) != 0 ){
-		/* An adaptation alias (`U::h as g`) holds the name while its struct keeps the
-		 * method's own; php's copy carries the alias, so its sentences say `C::g`. The
-		 * check is judged on a copy under the held name -- kept, not stacked, since an
-		 * unresolved pair is recorded for the run to settle. */
+		/* A name held over a struct named otherwise: php's sentences name what the
+		 * class answers to (`C::g`). The check is judged on a copy under the held
+		 * name -- kept, not stacked, since an unresolved pair is recorded for the run
+		 * to settle. */
 		ph7_class_method *pNamed = (ph7_class_method *)SyMemBackendPoolAlloc(
 			&pGen->pVm->sAllocator,sizeof(ph7_class_method));
 		if( pNamed ){

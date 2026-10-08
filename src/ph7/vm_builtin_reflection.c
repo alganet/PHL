@@ -369,9 +369,8 @@ typedef struct ReflectMember ReflectMember;
 struct ReflectMember
 {
 	int iKind;               /* REFLECT_MEMBER_* */
-	SyString sKey;           /* the name php reports it under: a trait
-	                          * `use T { m as n; }` alias differs from the
-	                          * method's own sFunc.sName, and php reports n */
+	SyString sKey;           /* the name php reports it under: the hash
+	                          * key, the name the class answers to */
 	ph7_class *pDecl;        /* declaring class */
 	ph7_class_attr *pAttr;   /* property or constant (NULL for a method) */
 	ph7_class_method *pMeth; /* method (NULL for a property or constant) */
