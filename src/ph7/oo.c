@@ -3022,6 +3022,19 @@ PH7_PRIVATE sxi32 PH7_ClassBindTraitRequirement(ph7_gen_state *pGen,ph7_class *p
 			return SXRET_OK;
 		}
 		iFlags |= PH7_OVERRIDE_CHILD_DECL;
+	}else if( pHeld->nKeyLen != pHave->sFunc.sName.nByte
+	 || SyStrnmicmp((const char *)pHeld->pKey,pHave->sFunc.sName.zString,pHeld->nKeyLen) != 0 ){
+		/* An adaptation alias (`U::h as g`) holds the name while its struct keeps the
+		 * method's own; php's copy carries the alias, so its sentences say `C::g`. The
+		 * check is judged on a copy under the held name -- kept, not stacked, since an
+		 * unresolved pair is recorded for the run to settle. */
+		ph7_class_method *pNamed = (ph7_class_method *)SyMemBackendPoolAlloc(
+			&pGen->pVm->sAllocator,sizeof(ph7_class_method));
+		if( pNamed ){
+			SyMemcpy(pHave,pNamed,sizeof(ph7_class_method));
+			SyStringInitFromBuf(&pNamed->sFunc.sName,pHeld->pKey,pHeld->nKeyLen);
+			pHave = pNamed;
+		}
 	}
 	if( PH7_ClassCheckOverrideCompat(&(*pGen),pClass,pClass,pMeth,pHave,iFlags) == SXERR_ABORT ){
 		return SXERR_ABORT;
