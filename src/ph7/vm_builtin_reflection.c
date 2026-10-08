@@ -509,15 +509,32 @@ static void ReflectMembers(ph7_vm *pVm, ph7_class *pClass, SySet *pOut, int bLoo
 			}
 			SySetPut(&aTmp, (const void *)&pEntry);
 		}
-		for( nT = SySetUsed(&aTmp) ; nT > 0 ; nT-- ){
-			SyHashEntry *pE = *(SyHashEntry **)SySetAt(&aTmp, nT - 1);
-			ReflectMember sMember;
-			sMember.iKind = REFLECT_MEMBER_METHOD;
-			SyStringInitFromBuf(&sMember.sKey, (const char *)pE->pKey, pE->nKeyLen);
-			sMember.pMeth = (ph7_class_method *)pE->pUserData;
-			sMember.pDecl = ReflectMethodDeclClass(pClass, sMember.pMeth);
-			sMember.pAttr = 0;
-			SySetPut(pOut, (const void *)&sMember);
+		/* Backwards is the level's insertion order; get_class_methods()'s level order
+		 * then puts the body first and each used trait's methods in the trait's own
+		 * declaration order, aliases first -- the reversed table alone listed a
+		 * trait's methods newest-first and every alias after them all. */
+		{
+			SySet aOrd;
+			SyHashEntry **apIn = (SyHashEntry **)SySetBasePtr(&aTmp);
+			sxu32 nIn = SySetUsed(&aTmp);
+			for( nT = 0 ; nT < nIn / 2 ; nT++ ){
+				SyHashEntry *pSwap = apIn[nT];
+				apIn[nT] = apIn[nIn - 1 - nT];
+				apIn[nIn - 1 - nT] = pSwap;
+			}
+			SySetInit(&aOrd, &pVm->sAllocator, sizeof(SyHashEntry *));
+			PH7_ClassLevelMethodOrder(pVm, pLevel, apIn, nIn, &aOrd);
+			for( nT = 0 ; nT < SySetUsed(&aOrd) ; nT++ ){
+				SyHashEntry *pE = *(SyHashEntry **)SySetAt(&aOrd, nT);
+				ReflectMember sMember;
+				sMember.iKind = REFLECT_MEMBER_METHOD;
+				SyStringInitFromBuf(&sMember.sKey, (const char *)pE->pKey, pE->nKeyLen);
+				sMember.pMeth = (ph7_class_method *)pE->pUserData;
+				sMember.pDecl = ReflectMethodDeclClass(pClass, sMember.pMeth);
+				sMember.pAttr = 0;
+				SySetPut(pOut, (const void *)&sMember);
+			}
+			SySetRelease(&aOrd);
 		}
 	  }
 	}

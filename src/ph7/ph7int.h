@@ -6741,6 +6741,7 @@ PH7_PRIVATE ph7_class_instance * PH7_VmFccClassReceiver(ph7_vm *pVm,ph7_class *p
 PH7_PRIVATE ph7_class * PH7_VmClosureScopeClass(ph7_vm *pVm,ph7_class_instance *pClosure);
 PH7_PRIVATE int PH7_VmClosureIsStatic(ph7_vm *pVm,ph7_class_instance *pClosure);
 PH7_PRIVATE ph7_class * PH7_VmComposingClass(ph7_class *pClass,ph7_class *pDecl);
+PH7_PRIVATE void PH7_ClassLevelMethodOrder(ph7_vm *pVm,ph7_class *pLevel,SyHashEntry **apLvl,sxu32 nLvl,SySet *pOut);
 PH7_PRIVATE void PH7_ClassMethodRegisteredName(ph7_class *pClass,const char *zName,sxu32 nByte,SyString *pOut);
 PH7_PRIVATE ph7_class * PH7_VmExtractClassFromValue(ph7_vm *pVm,ph7_value *pArg);
 PH7_PRIVATE int vm_builtin_get_class(ph7_context *pCtx,int nArg,ph7_value **apArg);

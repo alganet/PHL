@@ -774,6 +774,96 @@ static int VmMethodEntryIsOwnName(SyHashEntry *pEntry,ph7_class_method *pMeth)
 	return pMeth->pAliasOf == 0;
 }
 /*
+ * php's order for the methods of ONE inheritance level, which is not the line order:
+ * the level's own BODY methods come first, then each USED trait in `use` order, and
+ * within a trait each of its methods in the TRAIT's declaration order, preceded by the
+ * aliases made from it -- `class C { function own(){} use T { m1 as z1; m1 as y1; } }`
+ * answers own, z1, y1, m1, m2. A trait method's line is the TRAIT's, so no sort by line
+ * can say that. apLvl holds the level's entries with its body in declaration order and
+ * two aliases of one method in their adaptation-block order; each entry it claims is
+ * cleared and appended to pOut, and anything the walks do not claim -- an alias made
+ * inside a trait that another trait then composed, say -- goes out last, in the order
+ * given. get_class_methods() and ReflectionClass::getMethods() both list through this.
+ */
+PH7_PRIVATE void PH7_ClassLevelMethodOrder(ph7_vm *pVm,ph7_class *pLevel,SyHashEntry **apLvl,
+	sxu32 nLvl,SySet *pOut)
+{
+	ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pLevel->aTrait);
+	sxu32 nTrait = SySetUsed(&pLevel->aTrait);
+	sxu32 i,k;
+	for( i = 0; i < nLvl; i++ ){
+		ph7_class_method *pM = (ph7_class_method *)apLvl[i]->pUserData;
+		ph7_class *pOwn = (ph7_class *)pM->sFunc.pUserData;
+		if( pOwn == 0 || pOwn == pLevel ){
+			SySetPut(pOut,(const void *)&apLvl[i]);
+			apLvl[i] = 0;
+		}
+	}
+	for( k = 0 ; k < nTrait ; ++k ){
+		ph7_class *pTrait = apTrait[k];
+		SySet aTr,aTrOrd;
+		SyHashEntry **apTr;
+		SyHashEntry *pTrE;
+		sxu32 t,nTr;
+		SySetInit(&aTr,&pVm->sAllocator,sizeof(SyHashEntry *));
+		SySetInit(&aTrOrd,&pVm->sAllocator,sizeof(SyHashEntry *));
+		SyHashResetLoopCursor(&pTrait->hMethod);
+		while((pTrE = SyHashGetNextEntry(&pTrait->hMethod)) != 0 ){
+			SySetPut(&aTr,(const void *)&pTrE);
+		}
+		/* The trait's own table walks newest-first, so backwards is its insertion
+		 * order -- and the trait's OWN level order on top of that is the order it
+		 * hands its methods on in, which a trait composing another trait needs. */
+		apTr = (SyHashEntry **)SySetBasePtr(&aTr);
+		nTr = SySetUsed(&aTr);
+		for( t = 0 ; t < nTr / 2 ; ++t ){
+			pTrE = apTr[t];
+			apTr[t] = apTr[nTr - 1 - t];
+			apTr[nTr - 1 - t] = pTrE;
+		}
+		PH7_ClassLevelMethodOrder(pVm,pTrait,apTr,nTr,&aTrOrd);
+		apTr = (SyHashEntry **)SySetBasePtr(&aTrOrd);
+		for( t = 0 ; t < SySetUsed(&aTrOrd) ; ++t ){
+			ph7_class_method *pOrigin = (ph7_class_method *)apTr[t]->pUserData;
+			int bWantAlias;
+			/* First pass emits the aliases made from this method, second the
+			 * method itself -- php's order for `m1 as z1`. */
+			for( bWantAlias = 1 ; bWantAlias >= 0 ; --bWantAlias ){
+				for( i = 0; i < nLvl; i++ ){
+					ph7_class_method *pM,*pSrc;
+					if( apLvl[i] == 0 ){
+						continue;
+					}
+					pM = (ph7_class_method *)apLvl[i]->pUserData;
+					pSrc = pM->pAliasOf ? pM->pAliasOf : pM;
+					/* The very method this trait lists matches whoever declared it: a
+					 * method the trait itself took from a NESTED trait names that one. */
+					if( pSrc != pOrigin
+					 && ((ph7_class *)pM->sFunc.pUserData != pTrait
+					 || pSrc->sFunc.sName.nByte != pOrigin->sFunc.sName.nByte
+					 || SyStrnmicmp(pSrc->sFunc.sName.zString,
+							pOrigin->sFunc.sName.zString,
+							pSrc->sFunc.sName.nByte) != 0) ){
+						continue;
+					}
+					if( VmMethodEntryIsOwnName(apLvl[i],pM) == bWantAlias ){
+						continue;
+					}
+					SySetPut(pOut,(const void *)&apLvl[i]);
+					apLvl[i] = 0;
+				}
+			}
+		}
+		SySetRelease(&aTrOrd);
+		SySetRelease(&aTr);
+	}
+	for( i = 0; i < nLvl; i++ ){
+		if( apLvl[i] != 0 ){
+			SySetPut(pOut,(const void *)&apLvl[i]);
+		}
+	}
+}
+/*
  * Which inheritance LEVEL does this method-table entry belong to — the class php would
  * have added it under? A method declared in a class body is its own; a trait's is the
  * class that COMPOSED it, which is two different questions depending on the entry. An
@@ -1092,79 +1182,16 @@ PH7_PRIVATE int vm_builtin_get_class_methods(ph7_context *pCtx,int nArg,ph7_valu
 				}
 				apLvl[j] = pKey;
 			}
-			/* php's order INSIDE a level is not the line order: the class's own BODY methods
-			 * come first, then each USED trait in `use` order, and within a trait each of its
-			 * methods in the TRAIT's declaration order, preceded by the aliases made from it —
-			 * `class C { function own(){} use T { m1 as z1; m1 as y1; } }` answers own, z1, y1,
-			 * m1, m2. Sorting the level by line cannot say that: a trait method's line is the
-			 * TRAIT's, so a whole composition sorted ahead of the class's own body. The line
-			 * sort above still decides the body's order and, being stable, leaves two aliases
-			 * of the same method in their adaptation-block order for the walk below. An emitted
-			 * entry is cleared, so each name is listed once and anything these walks do not
-			 * claim still goes out at the end. */
-			for( i = 0; i < SySetUsed(&aLvl); i++ ){
-				ph7_class_method *pM = (ph7_class_method *)apLvl[i]->pUserData;
-				ph7_class *pOwn = (ph7_class *)pM->sFunc.pUserData;
-				if( pOwn == 0 || pOwn == pLevel ){
-					VmEmitMethodName(pArray,pName,apLvl[i]);
-					apLvl[i] = 0;
-				}
-			}
 			{
-				ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pLevel->aTrait);
-				sxu32 nTrait = SySetUsed(&pLevel->aTrait);
-				sxu32 k;
-				for( k = 0 ; k < nTrait ; ++k ){
-					ph7_class *pTrait = apTrait[k];
-					SySet aTr;
-					SyHashEntry **apTr;
-					SyHashEntry *pTrE;
-					sxu32 t;
-					SySetInit(&aTr,&pCtx->pVm->sAllocator,sizeof(SyHashEntry *));
-					SyHashResetLoopCursor(&pTrait->hMethod);
-					while((pTrE = SyHashGetNextEntry(&pTrait->hMethod)) != 0 ){
-						SySetPut(&aTr,(const void *)&pTrE);
-					}
-					apTr = (SyHashEntry **)SySetBasePtr(&aTr);
-					/* The trait's own table walks newest-first, so backwards is its
-					 * declaration order. */
-					for( t = SySetUsed(&aTr) ; t > 0 ; --t ){
-						ph7_class_method *pOrigin = (ph7_class_method *)apTr[t-1]->pUserData;
-						int bWantAlias;
-						/* First pass emits the aliases made from this method, second the
-						 * method itself — php's order for `m1 as z1`. */
-						for( bWantAlias = 1 ; bWantAlias >= 0 ; --bWantAlias ){
-							for( i = 0; i < SySetUsed(&aLvl); i++ ){
-								ph7_class_method *pM,*pSrc;
-								if( apLvl[i] == 0 ){
-									continue;
-								}
-								pM = (ph7_class_method *)apLvl[i]->pUserData;
-								pSrc = pM->pAliasOf ? pM->pAliasOf : pM;
-								if( (ph7_class *)pM->sFunc.pUserData != pTrait
-								 || pSrc->sFunc.sName.nByte != pOrigin->sFunc.sName.nByte
-								 || SyStrnmicmp(pSrc->sFunc.sName.zString,
-										pOrigin->sFunc.sName.zString,
-										pSrc->sFunc.sName.nByte) != 0 ){
-									continue;
-								}
-								if( VmMethodEntryIsOwnName(apLvl[i],pM) == bWantAlias ){
-									continue;
-								}
-								VmEmitMethodName(pArray,pName,apLvl[i]);
-								apLvl[i] = 0;
-							}
-						}
-					}
-					SySetRelease(&aTr);
+				SySet aOrd;
+				SyHashEntry **apOrd;
+				SySetInit(&aOrd,&pCtx->pVm->sAllocator,sizeof(SyHashEntry *));
+				PH7_ClassLevelMethodOrder(pCtx->pVm,pLevel,apLvl,SySetUsed(&aLvl),&aOrd);
+				apOrd = (SyHashEntry **)SySetBasePtr(&aOrd);
+				for( i = 0; i < SySetUsed(&aOrd); i++ ){
+					VmEmitMethodName(pArray,pName,apOrd[i]);
 				}
-			}
-			for( i = 0; i < SySetUsed(&aLvl); i++ ){
-				/* Whatever the two walks above did not claim — an alias made inside a trait
-				 * that another trait then composed, say — keeps the line order. */
-				if( apLvl[i] != 0 ){
-					VmEmitMethodName(pArray,pName,apLvl[i]);
-				}
+				SySetRelease(&aOrd);
 			}
 			SySetRelease(&aLvl);
 		}
