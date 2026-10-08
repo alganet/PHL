@@ -266,13 +266,23 @@ PH7_PRIVATE void PH7_ReflectInterfacesOf(ph7_vm *pVm, ph7_class *pClass, SySet *
  * (PH7_ClassInherit), so this identifies the declaring class. Methods
  * copied in from traits are not on the pBase chain and thus report the
  * using class, which is what PHP reports too.
+ *
+ * A trait method under its own name is one struct in EVERY class composing it, so a
+ * subclass that re-uses its parent's trait shares the parent's pointer -- yet php gave it
+ * a copy of its own, and names the subclass. The climb stops at the lowest class that
+ * composes the trait. An alias is a copy only its `use` block made, so it climbs on.
  */
 static ph7_class * ReflectMethodDeclClass(ph7_class *pClass, ph7_class_method *pMeth)
 {
 	ph7_class *pDecl = pClass;
 	ph7_class *pBase = pClass->pBase;
+	ph7_class *pTrait = (ph7_class *)pMeth->sFunc.pUserData;
+	ph7_class *pStop = 0;
 	int iDepth = 0;
-	while( pBase && iDepth <= REFLECT_WALK_MAX_DEPTH ){
+	if( pMeth->pAliasOf == 0 && pTrait && (pTrait->iFlags & PH7_CLASS_TRAIT) ){
+		pStop = PH7_VmTraitUsingClass(0, pTrait, pClass);
+	}
+	while( pBase && pDecl != pStop && iDepth <= REFLECT_WALK_MAX_DEPTH ){
 		SyHashEntry *pEntry;
 		pEntry = SyHashGet(&pBase->hMethod, (const void *)SyStringData(&pMeth->sFunc.sName),
 			SyStringLength(&pMeth->sFunc.sName));

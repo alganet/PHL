@@ -837,9 +837,12 @@ PH7_PRIVATE void PH7_ClassLevelMethodOrder(ph7_vm *pVm,ph7_class *pLevel,SyHashE
 					pM = (ph7_class_method *)apLvl[i]->pUserData;
 					pSrc = pM->pAliasOf ? pM->pAliasOf : pM;
 					/* The very method this trait lists matches whoever declared it: a
-					 * method the trait itself took from a NESTED trait names that one. */
+					 * method the trait itself took from a NESTED trait names that one,
+					 * and so does the class's own copy of it (a method with statics is
+					 * copied per composing class, keeping its declarer). */
 					if( pSrc != pOrigin
-					 && ((ph7_class *)pM->sFunc.pUserData != pTrait
+					 && (((ph7_class *)pM->sFunc.pUserData != pTrait
+					   && pM->sFunc.pUserData != pOrigin->sFunc.pUserData)
 					 || pSrc->sFunc.sName.nByte != pOrigin->sFunc.sName.nByte
 					 || SyStrnmicmp(pSrc->sFunc.sName.zString,
 							pOrigin->sFunc.sName.zString,
