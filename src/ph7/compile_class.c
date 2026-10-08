@@ -5635,6 +5635,27 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					while( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_SEMI) == 0 ){ pR++; }
 				}
 			}
+		}
+	}
+	{
+		/* php binds a trait's ABSTRACT methods in a pass of their own, once every
+		 * concrete one is in, and judges each against the method that then holds
+		 * its name. Only a plain `use` list is judged: an adaptation block's
+		 * exclusions and aliases decide which requirement reaches which name. */
+		TraitUseEntry *apUse = (TraitUseEntry *)SySetBasePtr(pUseEntries);
+		sxu32 nU, nT;
+		for( nU = 0 ; nU < SySetUsed(pUseEntries) ; nU++ ){
+			TraitUseEntry *pUse = &apUse[nU];
+			ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pUse->aTraits);
+			if( rc == SXRET_OK
+			 && (pUse->pResolvStart == 0 || pUse->pResolvStart >= pUse->pResolvEnd) ){
+				for( nT = 0 ; nT < SySetUsed(&pUse->aTraits) ; nT++ ){
+					if( PH7_ClassCheckTraitRequirements(&(*pGen),pClass,apTrait[nT]) == SXERR_ABORT ){
+						rc = SXERR_ABORT;
+						break;
+					}
+				}
+			}
 			SySetRelease(&pUse->aTraits);
 		}
 	}

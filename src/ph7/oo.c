@@ -1356,7 +1356,7 @@ static void OvRecordOblige(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
 	sRec.pParent = pParent;
 	sRec.pChild = pChild;
 	sRec.bProp = (sxu8)(bProp != 0);
-	sRec.bCtorExempt = (sxu8)(bCtorExempt != 0);
+	sRec.bCtorExempt = (sxu8)bCtorExempt;
 	SySetPut(&pGen->pOblige->aOblige,(const void *)&sRec);
 }
 /*
@@ -1444,6 +1444,23 @@ static ph7_class_method * OoCtorProto(ph7_class *pClass,ph7_class_method *pMeth,
 	return pProto;
 }
 /*
+ * The trait a composed method is NAMED after: the one pClass used that carries
+ * it. php re-scopes a trait's methods to whatever composes them, so a method
+ * `trait O { use I; }` flattened is O's by the time a class uses O.
+ */
+static ph7_class * OoTraitCarrying(ph7_class *pClass,ph7_class_method *pMeth)
+{
+	ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pClass->aTrait);
+	SyString *pName = &pMeth->sFunc.sName;
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pClass->aTrait) ; ++n ){
+		if( PH7_ClassExtractMethod(apTrait[n],pName->zString,pName->nByte) == pMeth ){
+			return apTrait[n];
+		}
+	}
+	return (ph7_class *)pMeth->sFunc.pUserData;
+}
+/*
  * Check a child method's signature against the parent method it overrides.
  * Emits a PHP-style "Declaration of … must be compatible …" fatal on a clear
  * incompatibility.
@@ -1453,7 +1470,11 @@ static ph7_class_method * OoCtorProto(ph7_class *pClass,ph7_class_method *pMeth,
  * whatever it likes), while one an INTERFACE or an `abstract` declaration states
  * is checked like any other method -- `interface I { __construct(int $a); }`
  * really does constrain every implementor's constructor. Its second bit,
- * PH7_OVERRIDE_ANY_LEVEL, waives the access-level rule.
+ * PH7_OVERRIDE_ANY_LEVEL, says the parent is a trait's abstract REQUIREMENT:
+ * pBase is then the class composing it, which `self` in it resolves against,
+ * while the sentences name the trait; it has no constructor prototype and no
+ * access level to keep. PH7_OVERRIDE_CHILD_DECL names the child after the
+ * trait that declared it the same way.
  */
 PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *pBase, ph7_class *pSub,
 	ph7_class_method *pParent, ph7_class_method *pChild, int bCtorExempt)
@@ -1469,6 +1490,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	 * in either declaration resolve against, so the two questions are one. */
 	ph7_class *pChildOwner = PH7_VmMemberOwnerClass((ph7_class *)pCF->pUserData,pSub);
 	ph7_class *pParentOwner = PH7_VmMemberOwnerClass((ph7_class *)pPF->pUserData,pBase);
+	ph7_class *pChildName, *pParentName;
 	sxu32 nPArg, nCArg, nPos, k;
 	int bPVar, bCVar;
 	int bBad = 0;
@@ -1481,6 +1503,14 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	}
 	if( pParentOwner == 0 ){
 		pParentOwner = pBase;
+	}
+	pChildName = pChildOwner;
+	if( (bCtorExempt & PH7_OVERRIDE_CHILD_DECL) && pCF->pUserData ){
+		pChildName = OoTraitCarrying(pSub,pChild);
+	}
+	pParentName = pParentOwner;
+	if( (bCtorExempt & PH7_OVERRIDE_ANY_LEVEL) && pPF->pUserData ){
+		pParentName = OoTraitCarrying(pBase,pParent);
 	}
 	/*
 	 * php's modifier screens, ahead of the signature and in its order: static-ness
@@ -1505,10 +1535,10 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 		}
 		if( zErr ){
 			return PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,zErr,
-				&pParentOwner->sDisp,pMName,&pChildOwner->sDisp);
+				&pParentName->sDisp,pMName,&pChildName->sDisp);
 		}
 	}
-	if( (bCtorExempt & 1)
+	if( (bCtorExempt & (1|PH7_OVERRIDE_ANY_LEVEL)) == 1
 	 && pMName->nByte == sizeof("__construct")-1
 	 && SyStrnmicmp(pMName->zString,"__construct",pMName->nByte) == 0 ){
 		/* An inherited constructor is judged against its abstract PROTOTYPE, and is
@@ -1524,6 +1554,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 			if( pParentOwner == 0 ){
 				pParentOwner = pBase;
 			}
+			pParentName = pParentOwner;
 		}else if( (pParent->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
 			return SXRET_OK;
 		}
@@ -1624,8 +1655,8 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 			SyBlobInit(&sPName,&pVm->sAllocator);
 			PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
 			PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
-			OoMethodQualName(&pChildOwner->sDisp,pCF,&sCName);
-			OoMethodQualName(&pParentOwner->sName,pPF,&sPName);
+			OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
+			OoMethodQualName(&pParentName->sName,pPF,&sPName);
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
 				"Could not check compatibility between %.*s%.*s and %.*s%.*s, because class %z is not available",
 				(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
@@ -1648,8 +1679,8 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 		SyBlobInit(&sPName,&pVm->sAllocator);
 		PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
 		PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
-		OoMethodQualName(&pChildOwner->sDisp,pCF,&sCName);
-		OoMethodQualName(&pParentOwner->sName,pPF,&sPName);
+		OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
+		OoMethodQualName(&pParentName->sName,pPF,&sPName);
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
 			"Declaration of %.*s%.*s must be compatible with %.*s%.*s",
 			(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
@@ -2402,7 +2433,6 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 			ph7_class_method *pOwnMeth = (ph7_class_method *)pOwn->pUserData;
 			ph7_class *pOwnDecl = (ph7_class *)pOwnMeth->sFunc.pUserData;
 			if( (pOwnMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) != 0
-			 && (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
 			 && pOwnDecl && (pOwnDecl->iFlags & PH7_CLASS_TRAIT) != 0 ){
 				/* A trait's `abstract` is a REQUIREMENT, not a member, and php lets an
 				 * INHERITED method satisfy it: `trait T { abstract function need(); }
@@ -2412,8 +2442,9 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 				 * shadowed the very method that answers it. The satisfying declaration
 				 * still has to be COMPATIBLE with the requirement -- and php words that
 				 * one the other way round, naming the class that PROVIDES the method and
-				 * the trait that asked for it. */
-				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pOwnDecl,pBase,pOwnMeth,pMeth,
+				 * the trait that asked for it. An inherited ABSTRACT method is judged the
+				 * same way and stands in the requirement's place, as php keeps it. */
+				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pSub,pBase,pOwnMeth,pMeth,
 					1|PH7_OVERRIDE_ANY_LEVEL);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -2931,6 +2962,44 @@ cleanup:
 	pTrait->iFlags &= ~PH7_CLASS_TRAIT_VISITING;
 	SXUNUSED(pGen);
 	return rc;
+}
+/*
+ * Judge each ABSTRACT method pTrait brought to pClass against the method that
+ * holds its name once every trait is applied: the class's own, a trait's
+ * concrete one, or an earlier trait's requirement. php words it with the holder
+ * as the child, and names an earlier requirement after ITS trait. The access
+ * level is not checked, as in php (an `abstract protected` requirement long
+ * stood for a private implementation). An INHERITED method is judged when the
+ * base is, in PH7_ClassInherit.
+ */
+PH7_PRIVATE sxi32 PH7_ClassCheckTraitRequirements(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pTrait)
+{
+	SyHashEntry *pEntry;
+	SyHashResetLoopCursor(&pTrait->hMethod);
+	while((pEntry = SyHashGetNextEntry(&pTrait->hMethod)) != 0 ){
+		ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
+		ph7_class_method *pHave;
+		ph7_class *pHaveDecl;
+		SyHashEntry *pHeld;
+		int iFlags = 1|PH7_OVERRIDE_ANY_LEVEL;
+		if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
+		 || PH7_ClassMethodIsHook((const char *)pEntry->pKey,pEntry->nKeyLen) ){
+			continue;
+		}
+		pHeld = SyHashGet(&pClass->hMethod,pEntry->pKey,pEntry->nKeyLen);
+		if( pHeld == 0 || (pHave = (ph7_class_method *)pHeld->pUserData) == pMeth ){
+			continue;
+		}
+		pHaveDecl = (ph7_class *)pHave->sFunc.pUserData;
+		if( (pHave->iFlags & PH7_CLASS_ATTR_ABSTRACT) && pHaveDecl
+		 && (pHaveDecl->iFlags & PH7_CLASS_TRAIT) ){
+			iFlags |= PH7_OVERRIDE_CHILD_DECL;
+		}
+		if( PH7_ClassCheckOverrideCompat(&(*pGen),pClass,pClass,pMeth,pHave,iFlags) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+	}
+	return SXRET_OK;
 }
 /*
  * Inherit an object interface from another object interface.
