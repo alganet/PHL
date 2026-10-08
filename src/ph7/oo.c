@@ -2978,26 +2978,53 @@ PH7_PRIVATE sxi32 PH7_ClassCheckTraitRequirements(ph7_gen_state *pGen,ph7_class 
 	SyHashResetLoopCursor(&pTrait->hMethod);
 	while((pEntry = SyHashGetNextEntry(&pTrait->hMethod)) != 0 ){
 		ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
-		ph7_class_method *pHave;
-		ph7_class *pHaveDecl;
-		SyHashEntry *pHeld;
-		int iFlags = 1|PH7_OVERRIDE_ANY_LEVEL;
 		if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
 		 || PH7_ClassMethodIsHook((const char *)pEntry->pKey,pEntry->nKeyLen) ){
 			continue;
 		}
-		pHeld = SyHashGet(&pClass->hMethod,pEntry->pKey,pEntry->nKeyLen);
-		if( pHeld == 0 || (pHave = (ph7_class_method *)pHeld->pUserData) == pMeth ){
-			continue;
-		}
-		pHaveDecl = (ph7_class *)pHave->sFunc.pUserData;
-		if( (pHave->iFlags & PH7_CLASS_ATTR_ABSTRACT) && pHaveDecl
-		 && (pHaveDecl->iFlags & PH7_CLASS_TRAIT) ){
-			iFlags |= PH7_OVERRIDE_CHILD_DECL;
-		}
-		if( PH7_ClassCheckOverrideCompat(&(*pGen),pClass,pClass,pMeth,pHave,iFlags) == SXERR_ABORT ){
+		if( PH7_ClassBindTraitRequirement(&(*pGen),pClass,pMeth,
+				(const char *)pEntry->pKey,pEntry->nKeyLen,0) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
+	}
+	return SXRET_OK;
+}
+/*
+ * Bind ONE trait requirement, pMeth, under zName: judge it against the method
+ * holding that name, or -- when nothing does and pInstall is given -- install
+ * pInstall there, which is what leaves the class abstract. A holder that is the
+ * requirement itself, or the copy an adaptation (`f as protected`) made of it,
+ * answers nothing.
+ */
+PH7_PRIVATE sxi32 PH7_ClassBindTraitRequirement(ph7_gen_state *pGen,ph7_class *pClass,
+	ph7_class_method *pMeth,const char *zName,sxu32 nName,ph7_class_method *pInstall)
+{
+	ph7_class_method *pHave;
+	ph7_class *pHaveDecl;
+	SyHashEntry *pHeld;
+	int iFlags = 1|PH7_OVERRIDE_ANY_LEVEL;
+	pHeld = SyHashGet(&pClass->hMethod,(const void *)zName,nName);
+	if( pHeld == 0 ){
+		if( pInstall ){
+			return SyHashInsert(&pClass->hMethod,(const void *)zName,nName,pInstall);
+		}
+		return SXRET_OK;
+	}
+	pHave = (ph7_class_method *)pHeld->pUserData;
+	pHaveDecl = (ph7_class *)pHave->sFunc.pUserData;
+	if( pHave == pMeth ){
+		return SXRET_OK;
+	}
+	if( (pHave->iFlags & PH7_CLASS_ATTR_ABSTRACT) && pHaveDecl
+	 && (pHaveDecl->iFlags & PH7_CLASS_TRAIT) ){
+		if( pHaveDecl == (ph7_class *)pMeth->sFunc.pUserData
+		 && SyStringCmp(&pHave->sFunc.sName,&pMeth->sFunc.sName,SyMemcmp) == 0 ){
+			return SXRET_OK;
+		}
+		iFlags |= PH7_OVERRIDE_CHILD_DECL;
+	}
+	if( PH7_ClassCheckOverrideCompat(&(*pGen),pClass,pClass,pMeth,pHave,iFlags) == SXERR_ABORT ){
+		return SXERR_ABORT;
 	}
 	return SXRET_OK;
 }

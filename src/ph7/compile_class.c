@@ -3960,6 +3960,18 @@ struct TraitUseEntry {
 	SyToken *pResolvEnd;       /* End of resolution block tokens */
 };
 /*
+ * An `as` rule naming a trait's ABSTRACT method. php binds requirements in a
+ * pass of their own, after every concrete method, so the rule is kept until
+ * then: pCopy carries the rule's visibility, under sAlias, or under the
+ * method's own name when sAlias is empty.
+ */
+typedef struct TraitReqAdapt TraitReqAdapt;
+struct TraitReqAdapt {
+	ph7_class_method *pMeth;   /* The requirement, as its trait holds it */
+	ph7_class_method *pCopy;   /* What gets installed should no method answer it */
+	SyString sAlias;           /* The alias name, or empty for a visibility change */
+};
+/*
  * Validate that methods implementing interface contracts have compatible
  * declarations: modifiers, access level and signature.
  */
@@ -4262,6 +4274,18 @@ static int GenStateIsHookName(const SyString *pMName)
 	 && (SyMemcmp((const void *)pMName->zString,(const void *)"__phl_hook_get_",nPfx) == 0
 	  || SyMemcmp((const void *)pMName->zString,(const void *)"__phl_hook_set_",nPfx) == 0);
 }
+/* Append pMeth to *pOrder unless it is already there. */
+static void GenStateOrderAbstractPut(SySet *pOrder,ph7_class_method *pMeth)
+{
+	ph7_class_method **apSeen = (ph7_class_method **)SySetBasePtr(pOrder);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pOrder) ; ++n ){
+		if( apSeen[n] == pMeth ){
+			return;
+		}
+	}
+	SySetPut(pOrder,(const void *)&pMeth);
+}
 /*
  * php lists the unimplemented abstract methods in its own FUNCTION-TABLE order,
  * which is the order it LINKS a class in: the class's own declarations, then
@@ -4294,8 +4318,6 @@ static void GenStateOrderAbstractsFrom(ph7_class *pClass,ph7_class *pSrc,SySet *
 	for( pEntry = SyHashTailEntry(&pSrc->hMethod) ; pEntry ; pEntry = SyHashEntryPrev(pEntry) ){
 		ph7_class_method *pSrcMeth = (ph7_class_method *)pEntry->pUserData;
 		ph7_class_method *pMeth;
-		ph7_class_method **apSeen;
-		int bSeen = 0;
 		if( pSrcMeth->sFunc.pUserData != (void *)pSrc ){
 			/* Inherited into pSrc's table; the class that DECLARED it names it, and
 			 * the recursion below reaches that one in php's own link order. */
@@ -4303,6 +4325,19 @@ static void GenStateOrderAbstractsFrom(ph7_class *pClass,ph7_class *pSrc,SySet *
 		}
 		if( GenStateIsHookName(&pSrcMeth->sFunc.sName) != bHooks ){
 			continue;
+		}
+		if( (pSrc->iFlags & PH7_CLASS_TRAIT) && (pSrcMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+			/* A requirement an `as` rule installed under a new name is a copy of
+			 * this one, and php lists it ahead of the requirement's own name. */
+			SyHashEntry *pHeldEntry;
+			for( pHeldEntry = SyHashTailEntry(&pClass->hMethod) ; pHeldEntry ; pHeldEntry = SyHashEntryPrev(pHeldEntry) ){
+				ph7_class_method *pHeld = (ph7_class_method *)pHeldEntry->pUserData;
+				if( pHeld != pSrcMeth && (pHeld->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+				 && pHeld->sVmName.zString == pSrcMeth->sVmName.zString
+				 && SyStringCmp(&pHeld->sFunc.sName,&pSrcMeth->sFunc.sName,SyMemcmp) != 0 ){
+					GenStateOrderAbstractPut(pOrder,pHeld);
+				}
+			}
 		}
 		pMeth = PH7_ClassExtractMethod(pClass,
 			SyStringData(&pSrcMeth->sFunc.sName),SyStringLength(&pSrcMeth->sFunc.sName));
@@ -4312,16 +4347,7 @@ static void GenStateOrderAbstractsFrom(ph7_class *pClass,ph7_class *pSrc,SySet *
 		if( GenStateAbstractHookSatisfied(pClass,&pMeth->sFunc.sName) ){
 			continue;
 		}
-		apSeen = (ph7_class_method **)SySetBasePtr(pOrder);
-		for( n = 0 ; n < SySetUsed(pOrder) ; ++n ){
-			if( apSeen[n] == pMeth ){
-				bSeen = 1;
-				break;
-			}
-		}
-		if( !bSeen ){
-			SySetPut(pOrder,(const void *)&pMeth);
-		}
+		GenStateOrderAbstractPut(pOrder,pMeth);
 	}
 	GenStateOrderAbstractsFrom(pClass,pSrc->pBase,pOrder,bHooks,iDepth + 1);
 	apSrc = (ph7_class **)SySetBasePtr(&pSrc->aTrait);
@@ -4402,6 +4428,16 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 		/* Methods first, then property hooks: php's two verification passes. */
 		GenStateOrderAbstractsFrom(pClass,pClass,&aOrder,0,0);
 		GenStateOrderAbstractsFrom(pClass,pClass,&aOrder,1,0);
+		/* A requirement an `as` rule installed under a new name is declared
+		 * nowhere under it, so no walk above reaches it. */
+		for( pEntry = SyHashTailEntry(&pClass->hMethod) ; pEntry ; pEntry = SyHashEntryPrev(pEntry) ){
+			ph7_class_method *pHeld = (ph7_class_method *)pEntry->pUserData;
+			if( (pHeld->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0
+			 || GenStateAbstractHookSatisfied(pClass,&pHeld->sFunc.sName) ){
+				continue;
+			}
+			GenStateOrderAbstractPut(&aOrder,pHeld);
+		}
 		apOrder = (ph7_class_method **)SySetBasePtr(&aOrder);
 		for( nOrder = 0 ; nOrder < SySetUsed(&aOrder) ; ++nOrder ){
 			ph7_class *pOrigin = 0;
@@ -5405,6 +5441,8 @@ static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKin
 static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet *pUseEntries)
 {
 	sxi32 rc = SXRET_OK;
+	SySet aReqAdapt; /* TraitReqAdapt: the `as` rules naming a requirement */
+	SySetInit(&aReqAdapt,&pGen->pVm->sAllocator,sizeof(TraitReqAdapt));
 	{
 		TraitUseEntry *apUse;
 		sxu32 nU;
@@ -5505,7 +5543,9 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					}
 					while( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_SEMI) == 0 ){ pR++; }
 				}
-				/* Install remaining non-conflicting methods from this use's traits */
+				/* Install remaining non-conflicting methods from this use's traits.
+				 * A requirement waits for the pass after every concrete method, or
+				 * one listed first would hold the name a later trait implements. */
 				for( nT = 0 ; nT < nTraits ; nT++ ){
 					ph7_class_method *pMR;
 					SyHashEntry *pER;
@@ -5514,6 +5554,10 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					while((pER = SyHashGetNextEntry(&apTrait[nT]->hMethod)) != 0 ){
 						pMR = (ph7_class_method *)pER->pUserData;
 						pNR = &pMR->sFunc.sName;
+						if( (pMR->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+						 && !PH7_ClassMethodIsHook((const char *)pER->pKey,pER->nKeyLen) ){
+							continue;
+						}
 						if( SyHashGet(&pClass->hMethod,(const void *)pNR->zString,pNR->nByte) == 0 ){
 							SyHashInsert(&pClass->hMethod,(const void *)pNR->zString,pNR->nByte,pMR);
 						}
@@ -5580,9 +5624,40 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 								pMeth = PH7_ClassExtractMethod(pSrcTrait,sMethod.zString,sMethod.nByte);
 							}
 						}else{
-							pMeth = PH7_ClassExtractMethod(pClass,sMethod.zString,sMethod.nByte);
+							/* An unqualified rule names a TRAIT's method, never one the
+							 * class body declares under the same name. */
+							for( nT = 0 ; nT < nTraits && pMeth == 0 ; nT++ ){
+								pMeth = PH7_ClassExtractMethod(apTrait[nT],sMethod.zString,sMethod.nByte);
+							}
+							if( pMeth == 0 ){
+								pMeth = PH7_ClassExtractMethod(pClass,sMethod.zString,sMethod.nByte);
+							}
 						}
-						if( pMeth ){
+						if( pMeth && (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+						 && (sAlias.nByte > 0 || iNewVis >= 0) ){
+							/* A requirement: kept for the pass that binds them. */
+							TraitReqAdapt sReq;
+							sReq.pMeth = pMeth;
+							sReq.pCopy = (ph7_class_method *)SyMemBackendPoolAlloc(&pGen->pVm->sAllocator,sizeof(ph7_class_method));
+							SyStringInitFromBuf(&sReq.sAlias,"",0);
+							if( sReq.pCopy ){
+								SyMemcpy(pMeth,sReq.pCopy,sizeof(ph7_class_method));
+								if( iNewVis == PH7_TKWRD_PUBLIC ) sReq.pCopy->iProtection = PH7_CLASS_PROT_PUBLIC;
+								else if( iNewVis == PH7_TKWRD_PROTECTED ) sReq.pCopy->iProtection = PH7_CLASS_PROT_PROTECTED;
+								else if( iNewVis == PH7_TKWRD_PRIVATE ) sReq.pCopy->iProtection = PH7_CLASS_PROT_PRIVATE;
+								if( sAlias.nByte > 0 ){
+									char *zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,sAlias.zString,sAlias.nByte);
+									if( zDup ){
+										/* Installed, it is the class's method of that name. */
+										SyStringInitFromBuf(&sReq.sAlias,zDup,sAlias.nByte);
+										SyStringInitFromBuf(&sReq.pCopy->sFunc.sName,zDup,sAlias.nByte);
+										SySetPut(&aReqAdapt,(const void *)&sReq);
+									}
+								}else{
+									SySetPut(&aReqAdapt,(const void *)&sReq);
+								}
+							}
+						}else if( pMeth ){
 							/* php: a method declared in the class BODY wins over a trait alias
 							 * of the same name (e.g. an explicit __construct over `init as
 							 * __construct`). If pClass already declares sAlias ITSELF — an own
@@ -5615,9 +5690,14 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									}
 								}
 							}else if( sAlias.nByte == 0 && iNewVis >= 0 ){
-								/* Visibility-only change (no alias name): also needs a copy */
-								ph7_class_method *pCopy;
-								pCopy = (ph7_class_method *)SyMemBackendPoolAlloc(&pGen->pVm->sAllocator,sizeof(ph7_class_method));
+								/* Visibility-only change (no alias name): also needs a copy.
+								 * It changes the trait's method only where that method is the
+								 * one installed: a class-body method, or another trait's that
+								 * won an `insteadof`, keeps its own. */
+								ph7_class_method *pCopy = 0;
+								if( PH7_ClassExtractMethod(pClass,pMeth->sFunc.sName.zString,pMeth->sFunc.sName.nByte) == pMeth ){
+									pCopy = (ph7_class_method *)SyMemBackendPoolAlloc(&pGen->pVm->sAllocator,sizeof(ph7_class_method));
+								}
 								if( pCopy ){
 									SyString *pMN = &pMeth->sFunc.sName;
 									SyMemcpy(pMeth,pCopy,sizeof(ph7_class_method));
@@ -5640,25 +5720,64 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 	{
 		/* php binds a trait's ABSTRACT methods in a pass of their own, once every
 		 * concrete one is in, and judges each against the method that then holds
-		 * its name. Only a plain `use` list is judged: an adaptation block's
-		 * exclusions and aliases decide which requirement reaches which name. */
+		 * its name. Under an adaptation block each `as` alias of one is judged
+		 * under its new name first, and the requirement then under its own even
+		 * when an `insteadof` excluded it -- php frees the exclusions after the
+		 * concrete pass -- installed wherever nothing answers it. */
 		TraitUseEntry *apUse = (TraitUseEntry *)SySetBasePtr(pUseEntries);
-		sxu32 nU, nT;
+		TraitReqAdapt *aReq = (TraitReqAdapt *)SySetBasePtr(&aReqAdapt);
+		sxu32 nU, nT, nR;
 		for( nU = 0 ; nU < SySetUsed(pUseEntries) ; nU++ ){
 			TraitUseEntry *pUse = &apUse[nU];
 			ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pUse->aTraits);
-			if( rc == SXRET_OK
-			 && (pUse->pResolvStart == 0 || pUse->pResolvStart >= pUse->pResolvEnd) ){
+			if( rc != SXRET_OK ){
+				/* Nothing more to judge */
+			}else if( pUse->pResolvStart == 0 || pUse->pResolvStart >= pUse->pResolvEnd ){
 				for( nT = 0 ; nT < SySetUsed(&pUse->aTraits) ; nT++ ){
 					if( PH7_ClassCheckTraitRequirements(&(*pGen),pClass,apTrait[nT]) == SXERR_ABORT ){
 						rc = SXERR_ABORT;
 						break;
 					}
 				}
+			}else{
+				for( nT = 0 ; nT < SySetUsed(&pUse->aTraits) && rc == SXRET_OK ; nT++ ){
+					SyHashEntry *pER;
+					SyHashResetLoopCursor(&apTrait[nT]->hMethod);
+					while( rc == SXRET_OK && (pER = SyHashGetNextEntry(&apTrait[nT]->hMethod)) != 0 ){
+						ph7_class_method *pMR = (ph7_class_method *)pER->pUserData;
+						ph7_class_method *pInstall = pMR;
+						if( (pMR->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
+							continue;
+						}
+						if( PH7_ClassMethodIsHook((const char *)pER->pKey,pER->nKeyLen) ){
+							if( SyHashGet(&pClass->hMethod,pER->pKey,pER->nKeyLen) == 0 ){
+								SyHashInsert(&pClass->hMethod,pER->pKey,pER->nKeyLen,pMR);
+							}
+							continue;
+						}
+						for( nR = 0 ; nR < SySetUsed(&aReqAdapt) ; nR++ ){
+							if( aReq[nR].pMeth != pMR ){
+								continue;
+							}
+							if( aReq[nR].sAlias.nByte == 0 ){
+								pInstall = aReq[nR].pCopy;
+							}else if( PH7_ClassBindTraitRequirement(&(*pGen),pClass,pMR,
+									aReq[nR].sAlias.zString,aReq[nR].sAlias.nByte,aReq[nR].pCopy) == SXERR_ABORT ){
+								rc = SXERR_ABORT;
+								break;
+							}
+						}
+						if( rc == SXRET_OK && PH7_ClassBindTraitRequirement(&(*pGen),pClass,pMR,
+								(const char *)pER->pKey,pER->nKeyLen,pInstall) == SXERR_ABORT ){
+							rc = SXERR_ABORT;
+						}
+					}
+				}
 			}
 			SySetRelease(&pUse->aTraits);
 		}
 	}
+	SySetRelease(&aReqAdapt);
 	return rc;
 }
 /*
