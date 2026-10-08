@@ -5786,6 +5786,45 @@ next_rule:
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 }
 /*
+ * A trait method copied as pClass's OWN function under pName: its own VM name (the
+ * key the class mount installs it under) and fresh static slots, sharing only the
+ * bytecode. php copies a trait's method into every class that uses it, so each
+ * composing class counts its own static variables -- shared only down inheritance --
+ * and an `as` alias is one more copy, under the new name.
+ */
+static ph7_class_method * GenStateTraitMethodCopy(ph7_gen_state *pGen,ph7_class *pClass,
+	ph7_class_method *pMeth,const SyString *pName)
+{
+	ph7_vm *pVm = pGen->pVm;
+	ph7_vm_func_static_var *aSt = (ph7_vm_func_static_var *)SySetBasePtr(&pMeth->sFunc.aStatic);
+	ph7_class_method *pCopy;
+	sxu32 nSt,nVm;
+	char zSalt[10];
+	char *zVm;
+	pCopy = (ph7_class_method *)SyMemBackendPoolAlloc(&pVm->sAllocator,sizeof(ph7_class_method));
+	if( pCopy == 0 ){
+		return 0;
+	}
+	nVm = sizeof(zSalt) + pName->nByte + SyStringLength(&pClass->sName) + 7;
+	zVm = (char *)SyMemBackendAlloc(&pVm->sAllocator,nVm);
+	if( zVm == 0 ){
+		SyMemBackendPoolFree(&pVm->sAllocator,pCopy);
+		return 0;
+	}
+	SyMemcpy(pMeth,pCopy,sizeof(ph7_class_method));
+	PH7_VmRandomString(pVm,zSalt,sizeof(zSalt));
+	pCopy->sVmName.nByte = SyBufferFormat(zVm,nVm,"[__%z@%z_%.*s]",
+		&pClass->sName,pName,sizeof(zSalt),zSalt);
+	pCopy->sVmName.zString = zVm;
+	SySetInit(&pCopy->sFunc.aStatic,&pVm->sAllocator,sizeof(ph7_vm_func_static_var));
+	for( nSt = 0 ; nSt < SySetUsed(&pMeth->sFunc.aStatic) ; nSt++ ){
+		ph7_vm_func_static_var sSt = aSt[nSt];
+		sSt.nIdx = SXU32_HIGH;
+		SySetPut(&pCopy->sFunc.aStatic,(const void *)&sSt);
+	}
+	return pCopy;
+}
+/*
  * Apply a declaration body's collected `use Trait[, Trait] [{ resolution }]`
  * entries to pClass — plain application when no resolution block is present,
  * otherwise the two-pass insteadof/as machinery. Shared by the CLASS body and
@@ -6028,38 +6067,14 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 							if( sAlias.nByte > 0 && !bClassWins ){
 								/* php's alias is a COPY of the function under the new name:
 								 * a frame in it traces `C->g()` and its static variables are
-								 * its own. The copy shared the original's VM name, so a call
-								 * through the alias ran the ORIGINAL's function record --
-								 * its name in the trace, its statics counting both doors.
-								 * So the copy gets its own name, its own VM name (the key
-								 * the class mount installs it under) and fresh static
-								 * slots; the body's bytecode stays shared. */
+								 * its own. */
 								ph7_class_method *pAlias;
 								char *zAliasDup;
-								pAlias = (ph7_class_method *)SyMemBackendPoolAlloc(&pGen->pVm->sAllocator,sizeof(ph7_class_method));
 								zAliasDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,sAlias.zString,sAlias.nByte);
-								if( pAlias && zAliasDup ){
-									ph7_vm_func_static_var *aSt = (ph7_vm_func_static_var *)SySetBasePtr(&pMeth->sFunc.aStatic);
-									sxu32 nSt,nVm;
-									char zSalt[10];
-									char *zVm;
-									SyMemcpy(pMeth,pAlias,sizeof(ph7_class_method));
+								pAlias = zAliasDup ? GenStateTraitMethodCopy(&(*pGen),pClass,pMeth,&sAlias) : 0;
+								if( pAlias ){
 									pAlias->pAliasOf = pMeth;
 									SyStringInitFromBuf(&pAlias->sFunc.sName,zAliasDup,sAlias.nByte);
-									nVm = sizeof(zSalt) + sAlias.nByte + SyStringLength(&pClass->sName) + 7;
-									zVm = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nVm);
-									if( zVm ){
-										PH7_VmRandomString(pGen->pVm,zSalt,sizeof(zSalt));
-										pAlias->sVmName.nByte = SyBufferFormat(zVm,nVm,"[__%z@%z_%.*s]",
-											&pClass->sName,&sAlias,sizeof(zSalt),zSalt);
-										pAlias->sVmName.zString = zVm;
-									}
-									SySetInit(&pAlias->sFunc.aStatic,&pGen->pVm->sAllocator,sizeof(ph7_vm_func_static_var));
-									for( nSt = 0 ; nSt < SySetUsed(&pMeth->sFunc.aStatic) ; nSt++ ){
-										ph7_vm_func_static_var sSt = aSt[nSt];
-										sSt.nIdx = SXU32_HIGH;
-										SySetPut(&pAlias->sFunc.aStatic,(const void *)&sSt);
-									}
 									if( iNewVis >= 0 ){
 										if( iNewVis == PH7_TKWRD_PUBLIC ) pAlias->iProtection = PH7_CLASS_PROT_PUBLIC;
 										else if( iNewVis == PH7_TKWRD_PROTECTED ) pAlias->iProtection = PH7_CLASS_PROT_PROTECTED;
@@ -6156,6 +6171,32 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 		}
 	}
 	SySetRelease(&aReqAdapt);
+	if( rc == SXRET_OK && (pClass->iFlags & PH7_CLASS_TRAIT) == 0 ){
+		/* Every composed method was the TRAIT's struct, one function record for
+		 * every class using the trait, so `static $n` counted the calls from all
+		 * of them. php gives each composing class its own copy; one with static
+		 * variables is the only kind where that shows, so it is the kind copied.
+		 * A subclass inherits this class's copy and shares its statics, as in php.
+		 * Done once the requirements are judged: those compare the trait's own
+		 * structs. */
+		SyHashEntry *pEntry;
+		SyHashResetLoopCursor(&pClass->hMethod);
+		while( (pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
+			ph7_class_method *pM = (ph7_class_method *)pEntry->pUserData;
+			ph7_class_method *pOwn;
+			SyString sKey;
+			if( pM->sFunc.pUserData == (void *)pClass || SySetUsed(&pM->sFunc.aStatic) == 0 ){
+				continue;
+			}
+			SyStringInitFromBuf(&sKey,(const char *)pEntry->pKey,pEntry->nKeyLen);
+			pOwn = GenStateTraitMethodCopy(&(*pGen),pClass,pM,&sKey);
+			if( pOwn == 0 ){
+				rc = SXERR_MEM;
+				break;
+			}
+			pEntry->pUserData = (void *)pOwn;
+		}
+	}
 	return rc;
 }
 /*
