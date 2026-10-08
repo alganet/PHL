@@ -5460,6 +5460,135 @@ struct TraitRuleExcl {
 	ph7_class *pTrait;
 	SyString sMethod;
 };
+/* One `as` rule, its trait resolved: sAlias is empty for a visibility change,
+ * iProt is a PH7_CLASS_PROT_* or -1 when the rule names none. */
+typedef struct TraitRuleAlias TraitRuleAlias;
+struct TraitRuleAlias {
+	ph7_class *pTrait;
+	SyString sMethod;
+	SyString sAlias;
+	sxi32 iProt;
+};
+/* A name the binding replay below has given a method: pScope is the trait that
+ * installed it, or the class itself for a method its body declares. */
+typedef struct TraitBoundName TraitBoundName;
+struct TraitBoundName {
+	SyString sName;
+	ph7_class *pScope;
+	ph7_class_method *pMeth;
+	sxi32 iProt;
+};
+/* Two trait methods are one when they run the same body (php compares the
+ * opcodes): an adaptation's copy shares the bytecode of what it copied. */
+static int GenStateSameTraitBody(ph7_class_method *pA,ph7_class_method *pB)
+{
+	void *pCode = SySetBasePtr(&pA->sFunc.aByteCode);
+	return pA == pB || (pCode != 0 && pCode == SySetBasePtr(&pB->sFunc.aByteCode));
+}
+/*
+ * Give pMeth (pTrait's zFn) the name pName, php's zend_add_trait_method: a
+ * method the class declares keeps the name, the same body at the same access
+ * level is no conflict, and any other trait method already holding it is.
+ */
+static sxi32 GenStateBindTraitName(ph7_gen_state *pGen,ph7_class *pClass,SySet *pBound,
+	const SyString *pName,ph7_class *pTrait,ph7_class_method *pMeth,const SyString *pFn,sxi32 iProt)
+{
+	TraitBoundName *aB = (TraitBoundName *)SySetBasePtr(pBound);
+	TraitBoundName sNew;
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pBound) ; n++ ){
+		if( aB[n].sName.nByte != pName->nByte
+		 || SyStrnicmp(aB[n].sName.zString,pName->zString,pName->nByte) != 0 ){
+			continue;
+		}
+		if( aB[n].pScope == pClass
+		 || (aB[n].iProt == iProt && GenStateSameTraitBody(aB[n].pMeth,pMeth)) ){
+			return SXRET_OK;
+		}
+		return PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+			"Trait method %z::%z has not been applied as %z::%z, "
+			"because of collision with %z::%z",
+			&pTrait->sDisp,pFn,&pClass->sDisp,pName,&aB[n].pScope->sDisp,&aB[n].sName);
+	}
+	sNew.sName = *pName;
+	sNew.pScope = pTrait;
+	sNew.pMeth = pMeth;
+	sNew.iProt = iProt;
+	return SySetPut(pBound,(const void *)&sNew);
+}
+/*
+ * Replay php's binding of the CONCRETE trait methods by name alone, to find the
+ * collision it refuses: trait by trait in listing order, each method in
+ * declaration order, every `as` alias of it first (an excluded method's too),
+ * then the method under its own name unless an `insteadof` excluded it, at the
+ * access level its last visibility-only rule gives. An alias landing on a name
+ * another trait's method holds is the collision the plain composition check
+ * never sees. A requirement binds in a later pass and collides with nothing.
+ */
+static sxi32 GenStateCheckTraitCollisions(ph7_gen_state *pGen,ph7_class *pClass,
+	ph7_class **apAll,sxu32 nAll,SySet *pAlias,SySet *pExcl)
+{
+	TraitRuleAlias *aAl = (TraitRuleAlias *)SySetBasePtr(pAlias);
+	TraitRuleExcl *aEx = (TraitRuleExcl *)SySetBasePtr(pExcl);
+	SySet aBound;
+	SyHashEntry *pEntry;
+	sxu32 nT,n;
+	sxi32 rc = SXRET_OK;
+	sxu32 nErr = pGen->nErr;
+	SySetInit(&aBound,&pGen->pVm->sAllocator,sizeof(TraitBoundName));
+	SyHashResetLoopCursor(&pClass->hMethod);
+	while( (pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
+		ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
+		if( (ph7_class *)pMeth->sFunc.pUserData == pClass ){
+			TraitBoundName sOwn;
+			SyStringInitFromBuf(&sOwn.sName,pEntry->pKey,pEntry->nKeyLen);
+			sOwn.pScope = pClass;
+			sOwn.pMeth = pMeth;
+			sOwn.iProt = pMeth->iProtection;
+			SySetPut(&aBound,(const void *)&sOwn);
+		}
+	}
+	for( nT = 0 ; nT < nAll && rc == SXRET_OK && pGen->nErr == nErr ; nT++ ){
+		for( pEntry = SyHashTailEntry(&apAll[nT]->hMethod) ; pEntry != 0 && rc == SXRET_OK
+		     && pGen->nErr == nErr ; pEntry = SyHashEntryPrev(pEntry) ){
+			ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
+			SyString sFn;
+			sxi32 iProt = pMeth->iProtection;
+			int bExcluded = 0;
+			SyStringInitFromBuf(&sFn,pEntry->pKey,pEntry->nKeyLen);
+			if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+			 || PH7_ClassMethodIsHook(sFn.zString,sFn.nByte) ){
+				continue;
+			}
+			for( n = 0 ; n < SySetUsed(pAlias) && rc == SXRET_OK && pGen->nErr == nErr ; n++ ){
+				if( aAl[n].pTrait != apAll[nT] || aAl[n].sMethod.nByte != sFn.nByte
+				 || SyStrnicmp(aAl[n].sMethod.zString,sFn.zString,sFn.nByte) != 0 ){
+					continue;
+				}
+				if( aAl[n].sAlias.nByte == 0 ){
+					if( aAl[n].iProt >= 0 ){
+						iProt = aAl[n].iProt;
+					}
+					continue;
+				}
+				rc = GenStateBindTraitName(&(*pGen),pClass,&aBound,&aAl[n].sAlias,apAll[nT],pMeth,
+					&sFn,aAl[n].iProt >= 0 ? aAl[n].iProt : pMeth->iProtection);
+			}
+			for( n = 0 ; n < SySetUsed(pExcl) ; n++ ){
+				if( aEx[n].pTrait == apAll[nT] && aEx[n].sMethod.nByte == sFn.nByte
+				 && SyStrnicmp(aEx[n].sMethod.zString,sFn.zString,sFn.nByte) == 0 ){
+					bExcluded = 1;
+					break;
+				}
+			}
+			if( !bExcluded && rc == SXRET_OK && pGen->nErr == nErr ){
+				rc = GenStateBindTraitName(&(*pGen),pClass,&aBound,&sFn,apAll[nT],pMeth,&sFn,iProt);
+			}
+		}
+	}
+	SySetRelease(&aBound);
+	return rc;
+}
 /*
  * php's refusals of an adaptation rule that names no method it can apply,
  * checked before any trait method is bound: every `insteadof` rule of the
@@ -5474,13 +5603,17 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 	TraitUseEntry *apUse = (TraitUseEntry *)SySetBasePtr(pUseEntries);
 	SySet aAll;     /* ph7_class*: the declaration's traits, first listing kept */
 	SySet aExcl;    /* TraitRuleExcl */
+	SySet aAlias;   /* TraitRuleAlias */
 	ph7_class **apAll;
 	sxu32 nAll,nU,nT,n;
 	sxi32 rc = SXRET_OK;
+	sxu32 nErr = pGen->nErr;
 	int bUnlinked = 0;
+	int bUnresolved = 0; /* a rule named something the replay cannot follow */
 	int iPass;
 	SySetInit(&aAll,&pGen->pVm->sAllocator,sizeof(ph7_class *));
 	SySetInit(&aExcl,&pGen->pVm->sAllocator,sizeof(TraitRuleExcl));
+	SySetInit(&aAlias,&pGen->pVm->sAllocator,sizeof(TraitRuleAlias));
 	for( nU = 0 ; nU < SySetUsed(pUseEntries) ; nU++ ){
 		ph7_class **apTrait = (ph7_class **)SySetBasePtr(&apUse[nU].aTraits);
 		if( apUse[nU].nMissing ){
@@ -5531,6 +5664,7 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 				if( hasQual ){
 					pTrait = GenStateTraitRuleTarget(apAll,nAll,&sTrait);
 					if( pTrait == 0 ){
+						bUnresolved = 1;
 						goto next_rule;
 					}
 				}
@@ -5548,11 +5682,13 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 						TraitRuleExcl sNew;
 						pR++;
 						if( pR < pEnd && (pR->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) == 0 ){
+							bUnresolved = 1;
 							break; /* a qualified name: left unresolved */
 						}
 						if( pR < pEnd && (pR->nType & PH7_TK_COMMA) ) pR++;
 						pExcl = GenStateTraitRuleTarget(apAll,nAll,&sExcl);
 						if( pExcl == 0 ){
+							bUnresolved = 1;
 							continue;
 						}
 						for( n = 0 ; n < SySetUsed(&aExcl) ; n++ ){
@@ -5578,12 +5714,16 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 						}
 					}
 				}else if( iPass == 1 && nRKwrd == PH7_TKWRD_AS ){
+					sxi32 iProt = -1;
 					SyStringInitFromBuf(&sAlias,"",0);
 					while( pR < pEnd && (pR->nType & PH7_TK_KEYWORD) ){
 						sxi32 nAK = SX_PTR_TO_INT(pR->pUserData);
 						if( nAK != PH7_TKWRD_PUBLIC && nAK != PH7_TKWRD_PROTECTED
 						 && nAK != PH7_TKWRD_PRIVATE && nAK != PH7_TKWRD_FINAL ){
 							break;
+						}
+						if( nAK != PH7_TKWRD_FINAL ){
+							iProt = GetProtectionLevel(nAK);
 						}
 						pR++;
 					}
@@ -5623,12 +5763,24 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 							}
 						}
 					}
+					if( pTrait && rc == SXRET_OK ){
+						TraitRuleAlias sRule;
+						sRule.pTrait = pTrait;
+						sRule.sMethod = sMethod;
+						sRule.sAlias = sAlias;
+						sRule.iProt = iProt;
+						SySetPut(&aAlias,(const void *)&sRule);
+					}
 				}
 next_rule:
 				while( pR < pEnd && (pR->nType & PH7_TK_SEMI) == 0 ){ pR++; }
 			}
 		}
 	}
+	if( rc == SXRET_OK && !bUnlinked && !bUnresolved && pGen->nErr == nErr ){
+		rc = GenStateCheckTraitCollisions(&(*pGen),pClass,apAll,nAll,&aAlias,&aExcl);
+	}
+	SySetRelease(&aAlias);
 	SySetRelease(&aExcl);
 	SySetRelease(&aAll);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
