@@ -3958,6 +3958,7 @@ struct TraitUseEntry {
 	SySet aTraits;             /* SySet of ph7_class* — traits in this use statement */
 	SyToken *pResolvStart;     /* Start of resolution block tokens (NULL if none) */
 	SyToken *pResolvEnd;       /* End of resolution block tokens */
+	sxu32 nMissing;            /* Listed traits not linked at compile time */
 };
 /*
  * An `as` rule naming a trait's ABSTRACT method. php binds requirements in a
@@ -5432,6 +5433,207 @@ static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKin
 	return bDefer;
 }
 /*
+ * The trait an adaptation rule's `T::` qualifier names, matched the way the
+ * application passes below match it. 0 when none of apTrait is that trait.
+ */
+static ph7_class * GenStateTraitRuleTarget(ph7_class **apTrait,sxu32 nTraits,const SyString *pName)
+{
+	sxu32 n;
+	for( n = 0 ; n < nTraits ; n++ ){
+		SyString *pTN = &apTrait[n]->sName;
+		if( pTN->nByte >= pName->nByte &&
+			SyMemcmp(&pTN->zString[pTN->nByte - pName->nByte],pName->zString,pName->nByte) == 0 ){
+			return apTrait[n];
+		}
+	}
+	return 0;
+}
+/* Does pTrait declare zName (a hook's hidden method is no name a rule can reach)? */
+static int GenStateTraitHasMethod(ph7_class *pTrait,const SyString *pName)
+{
+	return !PH7_ClassMethodIsHook(pName->zString,pName->nByte)
+		&& PH7_ClassExtractMethod(pTrait,pName->zString,pName->nByte) != 0;
+}
+/* One exclusion an `insteadof` rule made: pTrait's sMethod. */
+typedef struct TraitRuleExcl TraitRuleExcl;
+struct TraitRuleExcl {
+	ph7_class *pTrait;
+	SyString sMethod;
+};
+/*
+ * php's refusals of an adaptation rule that names no method it can apply,
+ * checked before any trait method is bound: every `insteadof` rule of the
+ * declaration first, then every `as` rule, each against ALL the declaration's
+ * traits -- a rule in one `use` block may name a trait listed by another. An
+ * unqualified `as` rule must name a method exactly one trait declares. A rule
+ * whose names this engine does not resolve is left to the application passes,
+ * and so is every rule while a listed trait is not linked yet.
+ */
+static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet *pUseEntries)
+{
+	TraitUseEntry *apUse = (TraitUseEntry *)SySetBasePtr(pUseEntries);
+	SySet aAll;     /* ph7_class*: the declaration's traits, first listing kept */
+	SySet aExcl;    /* TraitRuleExcl */
+	ph7_class **apAll;
+	sxu32 nAll,nU,nT,n;
+	sxi32 rc = SXRET_OK;
+	int bUnlinked = 0;
+	int iPass;
+	SySetInit(&aAll,&pGen->pVm->sAllocator,sizeof(ph7_class *));
+	SySetInit(&aExcl,&pGen->pVm->sAllocator,sizeof(TraitRuleExcl));
+	for( nU = 0 ; nU < SySetUsed(pUseEntries) ; nU++ ){
+		ph7_class **apTrait = (ph7_class **)SySetBasePtr(&apUse[nU].aTraits);
+		if( apUse[nU].nMissing ){
+			bUnlinked = 1;
+		}
+		for( nT = 0 ; nT < SySetUsed(&apUse[nU].aTraits) ; nT++ ){
+			apAll = (ph7_class **)SySetBasePtr(&aAll);
+			for( n = 0 ; n < SySetUsed(&aAll) && apAll[n] != apTrait[nT] ; n++ ){}
+			if( n >= SySetUsed(&aAll) ){
+				SySetPut(&aAll,(const void *)&apTrait[nT]);
+			}
+		}
+	}
+	apAll = (ph7_class **)SySetBasePtr(&aAll);
+	nAll = SySetUsed(&aAll);
+	for( iPass = 0 ; iPass < 2 && rc == SXRET_OK && !bUnlinked ; iPass++ ){
+		for( nU = 0 ; nU < SySetUsed(pUseEntries) && rc == SXRET_OK ; nU++ ){
+			SyToken *pR = apUse[nU].pResolvStart;
+			SyToken *pEnd = apUse[nU].pResolvEnd;
+			while( pR && pR < pEnd && rc == SXRET_OK ){
+				SyString sTrait,sMethod,sAlias;
+				ph7_class *pTrait = 0;
+				int hasQual = 0;
+				sxi32 nRKwrd;
+				while( pR < pEnd && (pR->nType & PH7_TK_SEMI) ){ pR++; }
+				if( pR >= pEnd ) break;
+				if( (pR->nType & PH7_TK_ID) == 0 ){
+					goto next_rule;
+				}
+				sMethod = pR->sData;
+				pR++;
+				if( pR < pEnd && (pR->nType & PH7_TK_OP) && pR->pUserData
+				 && ((const ph7_expr_op *)pR->pUserData)->iOp == EXPR_OP_DC ){
+					sTrait = sMethod;
+					hasQual = 1;
+					pR++;
+					if( pR >= pEnd || (pR->nType & PH7_TK_ID) == 0 ){
+						goto next_rule;
+					}
+					sMethod = pR->sData;
+					pR++;
+				}
+				if( pR >= pEnd || (pR->nType & PH7_TK_KEYWORD) == 0 ){
+					goto next_rule;
+				}
+				nRKwrd = SX_PTR_TO_INT(pR->pUserData);
+				pR++;
+				if( hasQual ){
+					pTrait = GenStateTraitRuleTarget(apAll,nAll,&sTrait);
+					if( pTrait == 0 ){
+						goto next_rule;
+					}
+				}
+				if( iPass == 0 && nRKwrd == PH7_TKWRD_INSTEADOF && pTrait ){
+					if( !GenStateTraitHasMethod(pTrait,&sMethod) ){
+						rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+							"A precedence rule was defined for %z::%z but this method does not exist",
+							&pTrait->sDisp,&sMethod);
+						break;
+					}
+					while( pR < pEnd && (pR->nType & PH7_TK_ID) && rc == SXRET_OK ){
+						SyString sExcl = pR->sData;
+						ph7_class *pExcl;
+						TraitRuleExcl *aEx = (TraitRuleExcl *)SySetBasePtr(&aExcl);
+						TraitRuleExcl sNew;
+						pR++;
+						if( pR < pEnd && (pR->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) == 0 ){
+							break; /* a qualified name: left unresolved */
+						}
+						if( pR < pEnd && (pR->nType & PH7_TK_COMMA) ) pR++;
+						pExcl = GenStateTraitRuleTarget(apAll,nAll,&sExcl);
+						if( pExcl == 0 ){
+							continue;
+						}
+						for( n = 0 ; n < SySetUsed(&aExcl) ; n++ ){
+							if( aEx[n].pTrait == pExcl && aEx[n].sMethod.nByte == sMethod.nByte
+							 && SyStrnicmp(aEx[n].sMethod.zString,sMethod.zString,sMethod.nByte) == 0 ){
+								break;
+							}
+						}
+						if( n < SySetUsed(&aExcl) ){
+							rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+								"Failed to evaluate a trait precedence (%z). Method of trait %z was defined to be excluded multiple times",
+								&sMethod,&pExcl->sDisp);
+							break;
+						}
+						sNew.pTrait = pExcl;
+						sNew.sMethod = sMethod;
+						SySetPut(&aExcl,(const void *)&sNew);
+						if( pExcl == pTrait ){
+							rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+								"Inconsistent insteadof definition. The method %z is to be used from %z, but %z is also on the exclude list",
+								&sMethod,&pTrait->sDisp,&pTrait->sDisp);
+							break;
+						}
+					}
+				}else if( iPass == 1 && nRKwrd == PH7_TKWRD_AS ){
+					SyStringInitFromBuf(&sAlias,"",0);
+					while( pR < pEnd && (pR->nType & PH7_TK_KEYWORD) ){
+						sxi32 nAK = SX_PTR_TO_INT(pR->pUserData);
+						if( nAK != PH7_TKWRD_PUBLIC && nAK != PH7_TKWRD_PROTECTED
+						 && nAK != PH7_TKWRD_PRIVATE && nAK != PH7_TKWRD_FINAL ){
+							break;
+						}
+						pR++;
+					}
+					if( pR < pEnd && (pR->nType & PH7_TK_ID) ){
+						sAlias = pR->sData;
+					}
+					if( pTrait ){
+						if( !GenStateTraitHasMethod(pTrait,&sMethod) ){
+							rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+								"An alias was defined for %z::%z but this method does not exist",
+								&pTrait->sDisp,&sMethod);
+						}
+					}else if( !hasQual ){
+						for( n = 0 ; n < nAll ; n++ ){
+							if( !GenStateTraitHasMethod(apAll[n],&sMethod) ){
+								continue;
+							}
+							if( pTrait == 0 ){
+								pTrait = apAll[n];
+								continue;
+							}
+							rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+								"An alias was defined for method %z(), which exists in both %z and %z. Use %z::%z or %z::%z to resolve the ambiguity",
+								&sMethod,&pTrait->sDisp,&apAll[n]->sDisp,
+								&pTrait->sDisp,&sMethod,&apAll[n]->sDisp,&sMethod);
+							break;
+						}
+						if( rc == SXRET_OK && pTrait == 0 ){
+							if( sAlias.nByte > 0 ){
+								rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+									"An alias (%z) was defined for method %z(), but this method does not exist",
+									&sAlias,&sMethod);
+							}else{
+								rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+									"The modifiers of the trait method %z() are changed, but this method does not exist. Error",
+									&sMethod);
+							}
+						}
+					}
+				}
+next_rule:
+				while( pR < pEnd && (pR->nType & PH7_TK_SEMI) == 0 ){ pR++; }
+			}
+		}
+	}
+	SySetRelease(&aExcl);
+	SySetRelease(&aAll);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
+/*
  * Apply a declaration body's collected `use Trait[, Trait] [{ resolution }]`
  * entries to pClass — plain application when no resolution block is present,
  * otherwise the two-pass insteadof/as machinery. Shared by the CLASS body and
@@ -5443,7 +5645,8 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 	sxi32 rc = SXRET_OK;
 	SySet aReqAdapt; /* TraitReqAdapt: the `as` rules naming a requirement */
 	SySetInit(&aReqAdapt,&pGen->pVm->sAllocator,sizeof(TraitReqAdapt));
-	{
+	rc = GenStateCheckTraitRules(&(*pGen),pClass,pUseEntries);
+	if( rc == SXRET_OK ){
 		TraitUseEntry *apUse;
 		sxu32 nU;
 		apUse = (TraitUseEntry *)SySetBasePtr(pUseEntries);
@@ -6182,6 +6385,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				TraitUseEntry sUse;
 				SySetInit(&sUse.aTraits,&pGen->pVm->sAllocator,sizeof(ph7_class *));
 				sUse.pResolvStart = sUse.pResolvEnd = 0;
+				sUse.nMissing = 0;
 				pGen->pIn++; /* Jump the 'use' keyword */
 				for(;;){
 					ph7_class *pTrait;
@@ -6212,6 +6416,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 						pTrait = pTrait->pNextName;
 					}
 					if( pTrait == 0 ){
+						sUse.nMissing++;
 						if( !GenStateLintSkipsBase(pGen,pClass) ){
 							rc = PH7_GenCompileError(pGen,E_ERROR,nUseLine,
 								"'%z' is not a trait",&sTraitName);
@@ -7097,6 +7302,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 				TraitUseEntry sUse;
 				SySetInit(&sUse.aTraits,&pGen->pVm->sAllocator,sizeof(ph7_class *));
 				sUse.pResolvStart = sUse.pResolvEnd = 0;
+				sUse.nMissing = 0;
 				pGen->pIn++; /* Jump 'use' */
 				for(;;){
 					ph7_class *pUsedTrait;
@@ -7120,6 +7326,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 						pUsedTrait = pUsedTrait->pNextName;
 					}
 					if( pUsedTrait == 0 ){
+						sUse.nMissing++;
 						if( !GenStateLintSkipsBase(pGen,pClass) ){
 							rc = PH7_GenCompileError(pGen,E_ERROR,nUseLine,
 								"'%z' is not a trait",&sUsedName);
