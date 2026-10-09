@@ -3,9 +3,10 @@ SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 Iterator::current() inside loop body matches the foreach value
+--INI--
+error_reporting=E_ALL & ~E_DEPRECATED
 --FILE--
 <?php
-if (function_exists('zend_version')) error_reporting(E_ALL & ~E_DEPRECATED);
 class Seq implements Iterator {
     private $i = 0;
     public function rewind() { $this->i = 0; }

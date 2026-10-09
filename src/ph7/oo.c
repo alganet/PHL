@@ -1461,6 +1461,108 @@ static ph7_class * OoTraitCarrying(ph7_class *pClass,ph7_class_method *pMeth)
 	return (ph7_class *)pMeth->sFunc.pUserData;
 }
 /*
+ * php's TENTATIVE return type: the `@`-marked zRet of a native method. A user
+ * override that leaves it out, or declares one php's covariance refuses, is not
+ * the fatal a declared return type would make it -- it is an E_DEPRECATED at the
+ * child's declaration, unless the child carries `#[\ReturnTypeWillChange]`:
+ *
+ *   Return type of B::count() should either be compatible with
+ *   Countable::count(): int, or the #[\ReturnTypeWillChange] attribute should be
+ *   used to temporarily suppress the notice
+ *
+ * Only the return half is asked. A native parent's parameters live in a zSig
+ * string the lattice cannot read, so the signature stays compatible by
+ * construction and this sentence is the one thing a native parent says.
+ */
+static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
+	ph7_class *pParentOwner,ph7_vm_func *pPF,ph7_class *pChildName,
+	ph7_class *pChildOwner,ph7_class_method *pChild)
+{
+	static const char zWill[] = "ReturnTypeWillChange";
+	ph7_vm *pVm = pGen->pVm;
+	ph7_vm_func *pCF = &pChild->sFunc;
+	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pCF->aAttrs);
+	SyString aPiece[OV_MAX_ATOM];
+	const char *zRet, *z;
+	OvType sP, sC;
+	sxu32 n;
+	int nPiece = 0;
+	if( pGen->bDeclCheck || pPF->pNative == 0 || SyStringLength(&pPF->sReturnTypeName) > 0 ){
+		return SXRET_OK;   /* a deferred declaration's check links nothing */
+	}
+	zRet = pPF->pNative->zRet;
+	if( zRet == 0 || zRet[0] != '@' ){
+		return SXRET_OK;   /* none, or a real one: compatible by construction */
+	}
+	zRet++;
+	for( n = 0 ; n < SySetUsed(&pCF->aAttrs) ; ++n ){
+		if( aAttr[n].sName.nByte == sizeof(zWill)-1
+		 && SyStrnicmp(aAttr[n].sName.zString,zWill,sizeof(zWill)-1) == 0 ){
+			return SXRET_OK;
+		}
+	}
+	/* The parent's text into the lattice: `?T` or `A|B|...`. A DNF group is a
+	 * shape no tentative type php declares uses, and is accepted. */
+	OvInit(&sP);
+	z = zRet;
+	if( z[0] == '?' ){
+		OvAddAtom(&sP,OVB_NULL,0,sP.nNextGroup);
+		z++;
+	}
+	while( z[0] != 0 && !sP.bUnknown ){
+		const char *zEnd = z;
+		while( zEnd[0] != 0 && zEnd[0] != '|' ){
+			if( zEnd[0] == '(' || zEnd[0] == '&' ){
+				sP.bUnknown = 1;
+			}
+			zEnd++;
+		}
+		if( nPiece >= OV_MAX_ATOM ){
+			sP.bUnknown = 1;
+			break;
+		}
+		SyStringInitFromBuf(&aPiece[nPiece],z,(sxu32)(zEnd - z));
+		OvAddName(pVm,pParentOwner,&sP,&aPiece[nPiece],sP.nNextGroup);
+		nPiece++;
+		z = zEnd[0] == '|' ? zEnd + 1 : zEnd;
+	}
+	if( sP.bUnknown ){
+		return SXRET_OK;
+	}
+	OvFromReturn(pVm,pChildOwner,pCF,&sC);
+	if( !sC.bAbsent && OvCheck(&sP,&sC,/* bCovariant */ 1,pParentOwner,pChildOwner) != OV_BAD ){
+		return SXRET_OK;
+	}
+	{
+		SyBlob sChild, sCName, sPName;
+		sxi32 rc;
+		const char *zSig = pPF->pNative->zSig ? pPF->pNative->zSig : "";
+		int bQuiet = pGen->bDeclQuiet;
+		SyBlobInit(&sChild,&pVm->sAllocator);
+		SyBlobInit(&sCName,&pVm->sAllocator);
+		SyBlobInit(&sPName,&pVm->sAllocator);
+		PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
+		OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
+		OoMethodQualName(&pParentName->sName,pPF,&sPName);
+		/* A deferred declaration's real compile is quiet about what its check
+		 * already said -- but the check links nothing, so this sentence is said
+		 * HERE, where the class links, or nowhere. */
+		pGen->bDeclQuiet = 0;
+		rc = PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,pChild->nLine,
+			"Return type of %.*s%.*s should either be compatible with %.*s(%s): %s, "
+			"or the #[\\ReturnTypeWillChange] attribute should be used to temporarily "
+			"suppress the notice",
+			(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
+			OoDeclCLen(&sChild),(const char *)SyBlobData(&sChild),
+			(int)SyBlobLength(&sPName),(const char *)SyBlobData(&sPName),zSig,zRet);
+		pGen->bDeclQuiet = bQuiet;
+		SyBlobRelease(&sChild);
+		SyBlobRelease(&sCName);
+		SyBlobRelease(&sPName);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
+}
+/*
  * Check a child method's signature against the parent method it overrides.
  * Emits a PHP-style "Declaration of … must be compatible …" fatal on a clear
  * incompatibility.
@@ -1577,6 +1679,11 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	 * engine-declared signature is compatible by construction, on either side.
 	 */
 	if( ((pPF->iFlags | pCF->iFlags) & VM_FUNC_NATIVE) != 0 ){
+		if( (pPF->iFlags & VM_FUNC_NATIVE) != 0
+		 && (pCF->iFlags & (VM_FUNC_NATIVE|VM_FUNC_INTERNAL)) == 0 ){
+			return OoTentativeReturnCheck(&(*pGen),pParentName,pParentOwner,pPF,
+				pChildName,pChildOwner,pChild);
+		}
 		return SXRET_OK;
 	}
 	/*

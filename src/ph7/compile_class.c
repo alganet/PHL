@@ -3988,8 +3988,10 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
 	for(i = 0; i < nIface; i++){
 		ph7_class *pIface = apIface[i];
 		SyHashEntry *pEntry;
-		SyHashResetLoopCursor(&pIface->hMethod);
-		while((pEntry = SyHashGetNextEntry(&pIface->hMethod)) != 0 ){
+		/* In DECLARATION order (the tail walk; the cursor one is LIFO): php judges
+		 * the interface's methods in its own table's order, which is the order a
+		 * class missing several return types hears about them. */
+		for( pEntry = SyHashTailEntry(&pIface->hMethod) ; pEntry ; pEntry = SyHashEntryPrev(pEntry) ){
 			ph7_class_method *pIfaceMeth = (ph7_class_method *)pEntry->pUserData;
 			ph7_class_method *pImplMeth;
 			SyString *pMName = &pIfaceMeth->sFunc.sName;

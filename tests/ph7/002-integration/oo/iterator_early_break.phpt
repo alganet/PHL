@@ -3,9 +3,10 @@ SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 foreach on Iterator with early break
+--INI--
+error_reporting=E_ALL & ~E_DEPRECATED
 --FILE--
 <?php
-if (function_exists('zend_version')) error_reporting(E_ALL & ~E_DEPRECATED);
 class Counter implements Iterator {
     private $i = 0;
     private $max;
