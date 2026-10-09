@@ -3595,6 +3595,8 @@ struct VmClassObligeSet
 	SySet aOblige;      /* VmClassOblige, in link order */
 	SySet aName;        /* SyString: the unresolved class names, in php's lookup order */
 	sxu8 bDone;         /* settled once; the statement can run again (a loop, an include) */
+	ph7_class *pClass;  /* the class whose declaration owes these pairs */
+	VmClassObligeSet *pOuter; /* the set being settled when this one began (ph7_vm::pSettling) */
 };
 /*
  * PH7_OP_CONST_DECL's p3: what a global `const` statement declares once its
@@ -4589,6 +4591,9 @@ struct ph7_vm
 	                             * same in-flight throw is landed via VmRecordedResume or the inline
 	                             * redirect), so a swallowed throw outlives at most the C remainder
 	                             * of one opcode instead of silently resuming execution. */
+	VmClassObligeSet *pSettling; /* The obligation sets settling right now, innermost first: php's
+	                            * NEARLY LINKED classes, which a variance check reached through
+	                            * their autoloads may see and nothing else may. */
 	sxu32 nThrowFence;          /* 0, or 1 + the exception-stack depth whose handlers a throw may
 	                             * not reach: set around a user callback whose exception php
 	                             * leaves PENDING for the C door that called it (which wraps it as

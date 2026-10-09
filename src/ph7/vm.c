@@ -4763,6 +4763,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	SyHashRelease(&pVm->hSuper);
 	SyHashInit(&pVm->hSuper,&pVm->sAllocator,0,0);
 	SyZero(pVm->aSuperFirst,sizeof(pVm->aSuperFirst));
+	pVm->pSettling = 0;
 	/* A reused VM (the -S server, the in-process .phpt runner) starts the next run
 	 * with the bytecode of the last one still holding its screened-at stamps. */
 	pVm->nCallableGen++;

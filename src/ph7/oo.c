@@ -1018,6 +1018,19 @@ static void OvAddName(ph7_vm *pVm,ph7_class *pScope,OvType *pT,const SyString *p
 			OvAddAtom(pT,OVB_CLS,pScope,nGroup);
 			return;
 		}
+		/* ...and a class whose own pairs are settling further out, which is
+		 * linked in every way this lattice asks about (PH7_ClassSettleObligations). */
+		{
+			VmClassObligeSet *pSet;
+			for( pSet = pVm->pSettling ; pSet ; pSet = pSet->pOuter ){
+				ph7_class *pNear = pSet->pClass;
+				if( pNear && SyStringLength(&pNear->sName) == n
+				 && SyStrnicmp(SyStringData(&pNear->sName),z,n) == 0 ){
+					OvAddAtom(pT,OVB_CLS,pNear,nGroup);
+					return;
+				}
+			}
+		}
 		i = (sxu32)pT->nAtom;
 		OvAddAtom(pT,OVB_CLS,0,nGroup);
 		if( (sxu32)pT->nAtom > i ){
@@ -2316,7 +2329,7 @@ static void OoObligeLoaderFatal(ph7_vm *pVm,VmClassObligeSet *pSet,const SyStrin
  * which class they could not check against). The generator is the VM's own; a
  * refusal halts the script as the compile fatal it is.
  */
-PH7_PRIVATE sxi32 PH7_ClassSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
+static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 {
 	ph7_gen_state *pGen = &pVm->sCodeGen;
 	VmClassOblige *aRec;
@@ -2404,6 +2417,25 @@ PH7_PRIVATE sxi32 PH7_ClassSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 		return SXERR_ABORT;
 	}
 	return SXRET_OK;
+}
+/*
+ * While its pairs settle, the class is php's NEARLY LINKED one: filed where a
+ * variance check reached through the autoloads it triggers can find it, so two
+ * classes whose signatures name each other -- an adapter's getEnum() returning
+ * the adapter whose getCase() returned it -- link however the autoloader orders
+ * them. Nothing else sees it until its declaration runs.
+ */
+PH7_PRIVATE sxi32 PH7_ClassSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
+{
+	sxi32 rc;
+	if( pSet->bDone ){
+		return SXRET_OK;
+	}
+	pSet->pOuter = pVm->pSettling;
+	pVm->pSettling = pSet;
+	rc = OoSettleObligations(&(*pVm),pSet);
+	pVm->pSettling = pSet->pOuter;
+	return rc;
 }
 /*
  * php's do_interface_implementation runs the same screen for every property an

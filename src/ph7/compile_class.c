@@ -3582,12 +3582,14 @@ static struct VmClassObligeSet * GenStateObligeOpen(ph7_gen_state *pGen,VmClassO
 	SySetInit(&pOblige->aOblige,&pGen->pVm->sAllocator,sizeof(VmClassOblige));
 	SySetInit(&pOblige->aName,&pGen->pVm->sAllocator,sizeof(SyString));
 	pOblige->bDone = 0;
+	pOblige->pClass = 0;
+	pOblige->pOuter = 0;
 	/* A check compile links nothing, and `phl -l` runs nothing to settle at. */
 	pGen->pOblige = (pGen->bDeclCheck || pGen->pVm->bSyntaxCheck) ? 0 : pOblige;
 	return pSaved;
 }
 static sxi32 GenStateObligeEmit(ph7_gen_state *pGen,VmClassObligeSet *pOblige,int bLinked,
-	sxu32 nDeclLine)
+	sxu32 nDeclLine,ph7_class *pDecl)
 {
 	VmClassObligeSet *pSet;
 	sxu32 nIdx;
@@ -3605,6 +3607,8 @@ static sxi32 GenStateObligeEmit(ph7_gen_state *pGen,VmClassObligeSet *pOblige,in
 		return SXERR_ABORT;
 	}
 	*pSet = *pOblige;
+	pSet->pClass = pDecl;
+	pSet->pOuter = 0;
 	if( PH7_VmEmitInstr(pGen->pVm,PH7_OP_CLASS_OBLIGE,0,0,(void *)pSet,&nIdx) == SXRET_OK
 	 && nDeclLine > 0 ){
 		/* It runs AS the declaration: an autoload it triggers is called from,
@@ -3930,7 +3934,7 @@ PH7_PRIVATE sxi32 PH7_CompileClassInterface(ph7_gen_state *pGen)
 	pGen->pDeclClass = 0;
 	bHide = rc == SXRET_OK && pDecl
 		&& GenStateDeclaredWhereRun(pGen,pDecl,SySetUsed(&sOblige.aOblige) > 0);
-	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK && pDecl != 0,nDeclLine) == SXERR_ABORT ){
+	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK && pDecl != 0,nDeclLine,pDecl) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
 	if( bHide ){
@@ -6875,7 +6879,7 @@ static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
 	/* Decided before the settling is emitted, which runs first. */
 	bHide = rc == SXRET_OK && pDecl && pAnonName == 0
 		&& GenStateDeclaredWhereRun(pGen,pDecl,SySetUsed(&sOblige.aOblige) > 0);
-	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK,nDeclLine) == SXERR_ABORT ){
+	if( GenStateObligeEmit(pGen,&sOblige,rc == SXRET_OK,nDeclLine,pDecl) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
 	if( bHide ){
