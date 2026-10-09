@@ -4060,6 +4060,8 @@ struct VmMagicGuard
 {
 	void *pThis;      /* instance identity */
 	sxu32 nNameHash;  /* property-name hash (SyBinHash) */
+	void *pScope;     /* a hook guard's property identity (VmHookScope): the declaring
+	                   * class of a PRIVATE property, 0 otherwise and for every magic one */
 	sxu8 cKind;       /* accessor kind: 'g' = __get */
 };
 /* Pending property write-back entry (PHP 8.4 hooks + magic ??=): a LIFO of
@@ -8002,7 +8004,7 @@ PH7_PRIVATE int VmRecordedResume(ph7_vm *pVm,sxi32 *pResumePc,VmFrame *pEntryFra
 	 && ((pVm)->pInlineFrame == 0 || (pVm)->pInlineFrame == (void *)(pEntryArg)))
 PH7_PRIVATE void VmPopOperand(ph7_value **ppTos, sxi32 nPop);
 PH7_PRIVATE void VmForeachStepUnlink(ph7_foreach_info *pInfo,ph7_foreach_step *pStep);
-PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName);
+PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,ph7_class_attr *pAttr);
 PH7_PRIVATE void VmForeachHashmapStepRelease(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_foreach_step *pStep,int bPop);
 PH7_PRIVATE void VmForeachStepRelease(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_foreach_step *pStep);
 PH7_PRIVATE void VmForeachStepAbandon(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_foreach_step *pStep,ph7_class_instance *pThis);

@@ -2090,7 +2090,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					/* Check attribute access */
 					if( PH7_VmClassAttrAccess(&(*pVm),pClass,pObjAttr->pAttr,FALSE) ){
 						if( (pObjAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
-						 && !VmHookGuardHeld(pVm,(void *)pThis,&sName) ){
+						 && !VmHookGuardHeld(pVm,(void *)pThis,pObjAttr->pAttr) ){
 							/* PHP 8.4 property hooks: route reads, writes, and the
 							 * read-modify-write forms through the synthesized hook
 							 * methods. A held guard (either kind) means we are INSIDE

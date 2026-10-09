@@ -8235,7 +8235,7 @@ PH7_PRIVATE int VmMemberCtxWantsValue(sxi32 iP2)
  * are pushed around the dispatch and popped after, so unrelated nested
  * reads (other names / other instances) still dispatch.
  */
-PH7_PRIVATE int VmMagicGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName,sxu8 cKind)
+static int VmGuardHeldIn(ph7_vm *pVm,void *pThis,const SyString *pName,void *pScope,sxu8 cKind)
 {
 	VmMagicGuard *aG;
 	sxu32 nHash;
@@ -8248,19 +8248,29 @@ PH7_PRIVATE int VmMagicGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName,s
 	aG = (VmMagicGuard *)SySetBasePtr(&pVm->aMagicGuard);
 	nHash = SyBinHash((const void *)pName->zString,pName->nByte);
 	for( n = 0; n < SySetUsed(&pVm->aMagicGuard); ++n ){
-		if( aG[n].pThis == pThis && aG[n].nNameHash == nHash && aG[n].cKind == cKind ){
+		if( aG[n].pThis == pThis && aG[n].nNameHash == nHash && aG[n].cKind == cKind
+		 && aG[n].pScope == pScope ){
 			return TRUE;
 		}
 	}
 	return FALSE;
 }
-PH7_PRIVATE void VmMagicGuardPush(ph7_vm *pVm,void *pThis,const SyString *pName,sxu8 cKind)
+PH7_PRIVATE int VmMagicGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName,sxu8 cKind)
+{
+	return VmGuardHeldIn(&(*pVm),pThis,pName,0,cKind);
+}
+static void VmGuardPushIn(ph7_vm *pVm,void *pThis,const SyString *pName,void *pScope,sxu8 cKind)
 {
 	VmMagicGuard sG;
 	sG.pThis = pThis;
 	sG.nNameHash = SyBinHash((const void *)pName->zString,pName->nByte);
+	sG.pScope = pScope;
 	sG.cKind = cKind;
 	SySetPut(&pVm->aMagicGuard,(const void *)&sG);
+}
+PH7_PRIVATE void VmMagicGuardPush(ph7_vm *pVm,void *pThis,const SyString *pName,sxu8 cKind)
+{
+	VmGuardPushIn(&(*pVm),pThis,pName,0,cKind);
 }
 PH7_PRIVATE void VmMagicGuardPop(ph7_vm *pVm)
 {
@@ -8328,17 +8338,33 @@ PH7_PRIVATE int VmNextIsCompoundAssign(const VmInstr *pNext)
 	}
 }
 /*
- * Whether execution is currently INSIDE one of pName's own hook bodies on this
+ * Which property a hook guard names beyond its name: a PRIVATE property is its
+ * own, so a subclass's same-named property -- or a parent's private one met
+ * from a subclass's hook -- is another property whose hooks still run. php
+ * asks the same of the property's prototype, which only a private one does
+ * not share with its namesakes. 0 for every other property.
+ */
+static void * VmHookScope(ph7_class_attr *pAttr)
+{
+	return pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ? (void *)pAttr->pDeclClass : 0;
+}
+/*
+ * Whether execution is currently INSIDE one of pAttr's own hook bodies on this
  * instance. php's rule: within ANY hook of property x (get or set alike),
  * `$this->x` addresses the raw backing store for BOTH reads and writes — so
  * every hook-dispatch decision checks both guard kinds, not just its own.
  */
-PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName)
+PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,ph7_class_attr *pAttr)
 {
 	static const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
+	const SyString *pName = &pAttr->sName;
+	void *pScope = VmHookScope(pAttr);
+	ph7_class_attr *pRunAttr;
+	ph7_class *pRunClass;
+	ph7_vm_func *pFunc;
 	VmFrame *pFrame;
 	const SyString *pFn;
-	if( VmMagicGuardHeld(pVm,pThis,pName,'G') || VmMagicGuardHeld(pVm,pThis,pName,'S') ){
+	if( VmGuardHeldIn(pVm,pThis,pName,pScope,'G') || VmGuardHeldIn(pVm,pThis,pName,pScope,'S') ){
 		return TRUE;
 	}
 	/* php's own test is the RUNNING function: a hook body reached through a door
@@ -8352,10 +8378,34 @@ PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName)
 	if( pFrame == 0 || pFrame->pThis != (ph7_class_instance *)pThis || pFrame->pUserData == 0 ){
 		return FALSE;
 	}
-	pFn = &((ph7_vm_func *)pFrame->pUserData)->sName;
-	return pFn->nByte == nPfx + pName->nByte
-		&& PH7_ClassMethodIsHook(pFn->zString,pFn->nByte)
-		&& SyMemcmp((const void *)&pFn->zString[nPfx],(const void *)pName->zString,pName->nByte) == 0;
+	pFunc = (ph7_vm_func *)pFrame->pUserData;
+	pFn = &pFunc->sName;
+	if( pFn->nByte != nPfx + pName->nByte
+	 || !PH7_ClassMethodIsHook(pFn->zString,pFn->nByte)
+	 || SyMemcmp((const void *)&pFn->zString[nPfx],(const void *)pName->zString,pName->nByte) != 0 ){
+		return FALSE;
+	}
+	/* The running hook is one of THIS property's only when it is the same private
+	 * property, or both are not private: its class's own declaration says which. */
+	pRunClass = (pFunc->iFlags & VM_FUNC_CLASS_METHOD) ? (ph7_class *)pFunc->pUserData : 0;
+	pRunAttr = pRunClass ? PH7_ClassExtractAttribute(pRunClass,pName->zString,pName->nByte) : 0;
+	return (pRunAttr ? VmHookScope(pRunAttr) : 0) == pScope;
+}
+/*
+ * The class whose method table holds pAttr's hooks. A hook is a method named
+ * after its property, so the instance's class finds a subclass's same-named
+ * hook first -- right for an overridable property, wrong for a PRIVATE one,
+ * which a subclass cannot override: its own `$x` is another property, and
+ * the parent's hooks must still run for the parent's. php keys hooks on the
+ * property itself; asking the declaring class (the using class, for a trait's)
+ * is that rule.
+ */
+static ph7_class * VmHookMethodClass(ph7_class *pClass,ph7_class_attr *pAttr)
+{
+	if( pAttr->iProtection == PH7_CLASS_PROT_PRIVATE && pAttr->pDeclClass ){
+		return PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+	}
+	return pClass;
 }
 /*
  * Dispatch the SET side of a hooked-property write: a plain backing-store write
@@ -8425,13 +8475,13 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 		}
 	}
 	nHName = SyBufferFormat(zHName,sizeof(zHName),"__phl_hook_set_%z",&pHAttr->sName);
-	pSetHook = PH7_ClassExtractMethod(pHThis->pClass,zHName,nHName);
+	pSetHook = PH7_ClassExtractMethod(VmHookMethodClass(pHThis->pClass,pHAttr),zHName,nHName);
 	if( pSetHook ){
 		ph7_value sHookRet;
 		ph7_value *apHArg[1];
 		apHArg[0] = pValue;
 		PH7_MemObjInit(pVm,&sHookRet);
-		VmMagicGuardPush(pVm,(void *)pHThis,&pHAttr->sName,'S');
+		VmGuardPushIn(pVm,(void *)pHThis,&pHAttr->sName,VmHookScope(pHAttr),'S');
 		PH7_VmCallClassMethod(&(*pVm),pHThis,pSetHook,&sHookRet,1,apHArg);
 		VmMagicGuardPop(pVm);
 		PH7_MemObjRelease(&sHookRet);
@@ -8468,7 +8518,7 @@ PH7_PRIVATE sxi32 PH7_VmHookGetAttrValue(ph7_class_instance *pThis,VmClassAttr *
 	ph7_class_method *pGetHook;
 	sxi32 rc;
 	if( (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET) == 0
-	 || VmHookGuardHeld(pVm,(void *)pThis,&pVmAttr->pAttr->sName)
+	 || VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr)
 	 || pVm->nBoundaryRc != 0 ){
 		/* The boundary-rc gate keeps a C-side walk (get_object_vars/var_export/
 		 * foreach) from running FURTHER hooks after one already threw — php
@@ -8477,11 +8527,11 @@ PH7_PRIVATE sxi32 PH7_VmHookGetAttrValue(ph7_class_instance *pThis,VmClassAttr *
 		return SXERR_NOTFOUND;
 	}
 	nHName = SyBufferFormat(zHName,sizeof(zHName),"__phl_hook_get_%z",&pVmAttr->pAttr->sName);
-	pGetHook = PH7_ClassExtractMethod(pThis->pClass,zHName,nHName);
+	pGetHook = PH7_ClassExtractMethod(VmHookMethodClass(pThis->pClass,pVmAttr->pAttr),zHName,nHName);
 	if( pGetHook == 0 ){
 		return SXERR_NOTFOUND;
 	}
-	VmMagicGuardPush(pVm,(void *)pThis,&pVmAttr->pAttr->sName,'G');
+	VmGuardPushIn(pVm,(void *)pThis,&pVmAttr->pAttr->sName,VmHookScope(pVmAttr->pAttr),'G');
 	rc = PH7_VmCallClassMethod(&(*pVm),pThis,pGetHook,pOut,0,0);
 	VmMagicGuardPop(pVm);
 	return rc;

@@ -248,7 +248,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			}
 			if( (pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
 			 && (pStep->iFlags & PH7_4EACH_STEP_REF)
-			 && !VmHookGuardHeld(pVm,(void *)pThis,&pVmAttr->pAttr->sName) ){
+			 && !VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr) ){
 				/* php: a hooked property (virtual or backed) cannot be iterated
 				 * by reference — catchable Error. Tear the step down like the
 				 * exhausted-iteration path (break the by-ref binding, unlink,
