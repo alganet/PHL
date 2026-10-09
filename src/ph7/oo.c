@@ -2895,6 +2895,15 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 				 * method already covers this name — keep it. */
 				continue;
 			}
+			/* A method the class declares ITSELF wins over every trait, however many
+			 * of them offer the name: php reports no collision at all for
+			 * `class M { use TA, TB; public function m(){} }`. An ABSTRACT one wins
+			 * too: php keeps the class's `abstract function f()` over a trait's
+			 * concrete `f`, so the class stays abstract and a subclass is judged
+			 * against the class's signature, not the trait's. */
+			if( (ph7_class *)pExistingMeth->sFunc.pUserData == pClass ){
+				continue;
+			}
 			if( bExistingAbstract ){
 				/* Existing entry is only an abstract requirement (from an earlier
 				 * trait): the incoming concrete method satisfies and replaces it. */
@@ -2909,13 +2918,6 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 			 * `trait TB { use TA; } class M { use TB, TA; }` composes there and
 			 * fatalled here. Only two genuinely different definitions collide. */
 			if( pExistingMeth == pMeth ){
-				continue;
-			}
-			/* A method the class declares ITSELF wins over every trait, however many
-			 * of them offer the name: php reports no collision at all for
-			 * `class M { use TA, TB; public function m(){} }`, where PHL raised one
-			 * as soon as the second trait arrived. */
-			if( (ph7_class *)pExistingMeth->sFunc.pUserData == pClass ){
 				continue;
 			}
 			/* Both concrete: a genuine collision only when the OTHER definition came
