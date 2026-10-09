@@ -3992,6 +3992,14 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
 	for(i = 0; i < nIface; i++){
 		ph7_class *pIface = apIface[i];
 		SyHashEntry *pEntry;
+		/* An interface the parent already implements is not judged again: php
+		 * skips it as a duplicate of the parent's list, so a method overriding
+		 * one is judged once, against the PARENT's method, by the inheritance
+		 * check. `class Q extends ArrayIterator implements Countable` heard
+		 * count()'s tentative-return deprecation twice. */
+		if( pClass->pBase && PH7_VmInstanceOf(pClass->pBase,pIface) ){
+			continue;
+		}
 		/* In DECLARATION order (the tail walk; the cursor one is LIFO): php judges
 		 * the interface's methods in its own table's order, which is the order a
 		 * class missing several return types hears about them. */
