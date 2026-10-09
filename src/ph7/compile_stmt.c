@@ -1198,8 +1198,9 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 		}
 		GenStateLeaveBlock(&(*pGen),0);
 	}else{
-		/* Compile a single statement */
-		rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT);
+		/* Compile a single statement: php's `statement`, which takes no
+		 * declaration -- GenStateRefuseHeadWord asks. */
+		rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT|PH7_COMPILE_BARE_BODY);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -1339,9 +1340,16 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pEnd = 0;
 	GenBlock *pDoBlock = 0;
+	int bBraced;
 	sxi32 rc;
 	/* Jump the 'do' keyword */
 	pGen->pIn++;
+	if( pGen->pIn >= pGen->pEnd && pGen->bChunkAtEof && pGen->pTokenSet
+	 && pGen->pIn >= &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)] ){
+		/* The input ends at `do`: php's parser wanted a body, and names nothing. */
+		return PH7_GenSyntaxError(&(*pGen),0,0) == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
+	bBraced = pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OCB);
 	/* Create the loop block */
 	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_LOOP,PH7_VmInstrLength(pGen->pVm),0,&pDoBlock);
 	if( rc != SXRET_OK ){
@@ -1368,7 +1376,9 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 					 * terminator (`do {} ;` -> the ';'). If the block simply ended on
 					 * its '}' with nothing after it, php reports end of file. */
 					SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
-					if( pGen->pIn > pBase && (pGen->pIn[-1].nType & PH7_TK_SEMI) ){
+					/* An UNBRACED body's own `;` ended it (`do ;`, `do f();`): php
+					 * met the end of file after it. */
+					if( bBraced && pGen->pIn > pBase && (pGen->pIn[-1].nType & PH7_TK_SEMI) ){
 						pBad = &pGen->pIn[-1];
 					}
 				}
@@ -4844,8 +4854,17 @@ static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 				break;
 			}
 		}
-		/* Compile block */
-		rc = PH7_CompileBlock(&(*pGen),0);
+		if( pGen->pIn->nType & PH7_TK_OCB ){
+			/* Compile block */
+			rc = PH7_CompileBlock(&(*pGen),0);
+		}else{
+			/* A case's statement list is php's inner_statement_list, which takes a
+			 * declaration -- not a control structure's unbraced body. */
+			rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT);
+			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+				pGen->pIn++;
+			}
+		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}

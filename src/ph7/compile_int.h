@@ -116,6 +116,7 @@ struct LangConstruct
 };
 /* Compilation flags */
 #define PH7_COMPILE_SINGLE_STMT 0x001 /* Compile a single statement */
+#define PH7_COMPILE_BARE_BODY   0x002 /* ...that is a control structure's whole, unbraced body */
 /* Token stream synchronization macros */
 #define SWAP_TOKEN_STREAM(GEN,START,END)\
 	pTmp  = GEN->pEnd;\
@@ -257,6 +258,8 @@ PH7_PRIVATE sxi32 PH7_CompileEnum(ph7_gen_state *pGen);
 PH7_PRIVATE int GenStateStartsModifiedClass(SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE int GenStateStartsEnumDecl(SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE int GenStateIsReadonly(SyToken *pTok);
+PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToken **ppDup);
+PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyToken *pDup,sxu32 nLine);
 PH7_PRIVATE sxi32 GenStatePeekSetVisibility(SyToken *pTok,SyToken *pEnd,int *pnTok);
 PH7_PRIVATE sxi32 GenStateSetVisFlag(sxi32 nKw);
 PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr);

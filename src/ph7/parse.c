@@ -1367,26 +1367,10 @@ static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok)
 	return (pTok[-1].nType & PH7_TK_OP) && pTok[-1].pUserData
 		&& ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW;
 }
-/*
- * Name pNext -- the token after a reserved word, or the one just past the slice
- * when the slice ran out -- as what php's parser met there. A closer php's
- * scanner refuses never reaches the parser: that refusal is the answer.
- */
+/* Name the token after a reserved word as php's parser met it (PH7_GenNameLookahead). */
 static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zWant)
 {
-	SyToken *pTok = pNext;
-	sxi32 rc;
-	if( pTok == 0 && pGen->pTokenSet ){
-		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
-		if( pGen->pEnd >= pBase && pGen->pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
-			pTok = pGen->pEnd;
-		}
-	}
-	if( pTok && (pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && PH7_GenCloserRefused(pGen,pTok) ){
-		rc = PH7_GenUnmatchedCloser(pGen,pTok);
-	}else{
-		rc = PH7_GenSyntaxError(pGen,pNext,zWant);
-	}
+	sxi32 rc = PH7_GenNameLookahead(pGen,pNext,zWant);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*

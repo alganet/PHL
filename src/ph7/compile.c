@@ -4897,6 +4897,259 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 #undef PHL_HALT_EOF_LINE
 	return SXRET_OK;
 }
+/* One segment of a declaration header's name: a word php does not reserve, or
+ * any word a `\` is glued to -- `namespace\A` and `list\A` are single names to
+ * php's scanner. */
+static int GenStateIsNameSegment(const SyToken *pTok,const SyToken *pEnd)
+{
+	if( (pTok->nType & ((PH7_TK_ID|PH7_TK_KEYWORD))) == 0 || (pTok->nType & PH7_TK_OP) ){
+		return 0;
+	}
+	return PH7_ReservedWordKind(pTok) == PH7_RSV_NONE
+		|| (&pTok[1] < pEnd && (pTok[1].nType & PH7_TK_NSSEP));
+}
+/* Past one name (`A`, `A\B`, `\A\B`) at p, or 0 when there is none. */
+static SyToken * GenStateSkipHeaderName(SyToken *p,SyToken *pEnd)
+{
+	if( p < pEnd && (p->nType & PH7_TK_FQNAME) ){
+		return &p[1];
+	}
+	if( p < pEnd && (p->nType & PH7_TK_NSSEP) ){
+		p++;
+	}
+	if( p >= pEnd || !GenStateIsNameSegment(p,pEnd) ){
+		return 0;
+	}
+	p++;
+	while( &p[1] < pEnd && (p->nType & PH7_TK_NSSEP) && GenStateIsNameSegment(&p[1],pEnd) ){
+		p += 2;
+	}
+	return p;
+}
+/*
+ * A class-like declaration's header -- its name, an enum's `: type`, the
+ * `extends` and `implements` lists -- runs into its `{`. php's parser reads the
+ * whole header before anything is linked, so a header that ends anywhere else is
+ * refused on the token standing there; here the parents were looked up first,
+ * and `class Foo extends Bar;` said `Nonexistent base class 'Bar'`. Answers 1,
+ * with *ppBad (0 at the end of input), only for a header well formed up to that
+ * token: any other shape is the declaration compiler's to word.
+ */
+/* Past `kw Name[, Name...]` at p; 0 with *ppAt where a name is missing. */
+static SyToken * GenStateSkipHeaderList(SyToken *p,SyToken *pEnd,sxu32 nKw,int bMany,SyToken **ppAt)
+{
+	if( p == 0 || p >= pEnd || (p->nType & PH7_TK_KEYWORD) == 0 || (sxu32)SX_PTR_TO_INT(p->pUserData) != nKw ){
+		return p;
+	}
+	p++;
+	for(;;){
+		*ppAt = p;
+		p = GenStateSkipHeaderName(p,pEnd);
+		if( p == 0 || !bMany || p >= pEnd || (p->nType & PH7_TK_COMMA) == 0 ){
+			return p;
+		}
+		p++;
+	}
+}
+static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,SyToken **ppBad,const char **pzWant)
+{
+	SyToken *p = &pName[1];
+	SyToken *pAt = 0;
+	if( nDecl == PH7_TKWRD_CLASS ){
+		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_EXTENDS,0,&pAt);       /* one parent */
+		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_IMPLEMENTS,1,&pAt);
+	}else if( nDecl == PH7_TKWRD_INTERFACE ){
+		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_EXTENDS,1,&pAt);
+	}else if( nDecl != PH7_TKWRD_TRAIT ){
+		/* an enum: its backing type, then what it implements */
+		if( p < pEnd && (p->nType & PH7_TK_COLON) ){
+			pAt = &p[1];
+			p = GenStateSkipHeaderName(&p[1],pEnd);
+		}
+		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_IMPLEMENTS,1,&pAt);
+	}
+	if( p == 0 ){
+		/* A list keyword (or an enum's `:`) with no name after it: php names the
+		 * token standing there, and wants nothing it can list. */
+		*ppBad = pAt < pEnd ? pAt : 0;
+		*pzWant = 0;
+		return 1;
+	}
+	if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+		return 0;
+	}
+	*ppBad = p < pEnd ? p : 0;
+	*pzWant = "\"{\"";
+	return 1;
+}
+/*
+ * A statement's HEAD word names, in php's grammar, the one token that may come
+ * next: a modifier run wants another modifier or `class`, `class`/`trait`/
+ * `interface`/`enum` a name, `fn` its `(`, `global` a variable, `try` its block,
+ * `unset` its `(`, `use` a name. When the token there is anything else php's
+ * parser stops ON it and says what it wanted -- this named the head word itself
+ * (`unexpected token "abstract", expecting end of file`), compiled `global;` and
+ * `unset;` to nothing, and said its own sentences for `try;` and `global 1`.
+ *
+ * Two positions take fewer heads. A control structure's UNBRACED body is php's
+ * `statement`, which holds no declaration: a modifier, `class`, `trait`,
+ * `interface` and `enum` are refused AT the word there, and `function` can only
+ * open a closure, so a name after it is refused for its `(`. And `use` is a
+ * top-level statement only.
+ * Answers 1, with *pRc, when the statement was refused.
+ */
+static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
+{
+	SyToken *pIn = pGen->pIn;
+	SyToken *pNext = &pIn[1] < pGen->pEnd ? &pIn[1] : 0;
+	const char *zWant = 0;
+	sxu32 nKw;
+	if( iFlags & PH7_COMPILE_BARE_BODY ){
+		int bDecl = 0;
+		if( pIn->nType & PH7_TK_KEYWORD ){
+			nKw = (sxu32)SX_PTR_TO_INT(pIn->pUserData);
+			if( nKw == PH7_TKWRD_FUNCTION ){
+				if( pNext && ( (pNext->nType & PH7_TK_AMPER)
+				    || (pNext->sData.nByte == 1 && pNext->sData.zString[0] == '&') ) ){
+					pNext = &pNext[1] < pGen->pEnd ? &pNext[1] : 0;   /* `function &` */
+				}
+				if( pNext == 0 || (pNext->nType & PH7_TK_LPAREN) == 0 ){
+					*pRc = PH7_GenNameLookahead(pGen,pNext,"\"(\"");
+					return 1;
+				}
+				return 0;
+			}
+			bDecl = nKw == PH7_TKWRD_ABSTRACT || nKw == PH7_TKWRD_FINAL || nKw == PH7_TKWRD_CLASS
+				|| nKw == PH7_TKWRD_TRAIT || nKw == PH7_TKWRD_INTERFACE || nKw == PH7_TKWRD_USE;
+		}else if( GenStateIsReadonly(pIn) ){
+			bDecl = !(pNext && (pNext->nType & PH7_TK_LPAREN));
+		}else if( GenStateStartsEnumDecl(pIn,pGen->pEnd)
+		 || ( (pIn->nType & PH7_TK_ID) && (pIn->nType & PH7_TK_OP) == 0
+		   && pIn->sData.nByte == sizeof("enum")-1 && SyStrnicmp(pIn->sData.zString,"enum",4) == 0
+		   && pNext && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE ) ){
+			/* php's scanner made it the `enum` TOKEN, which an identifier reads as. */
+			*pRc = PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,"syntax error, unexpected token \"enum\"");
+			return 1;
+		}
+		if( bDecl ){
+			*pRc = PH7_GenSyntaxError(pGen,pIn,0);
+			return 1;
+		}
+	}
+	if( (pIn->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pIn->pUserData) == PH7_TKWRD_USE
+	 && pGen->pCurrent != &pGen->sGlobal
+	 && !(pGen->bInNsBlock && pGen->pCurrent->pParent == &pGen->sGlobal) ){
+		*pRc = PH7_GenSyntaxError(pGen,pIn,PH7_GenStrayStatementTail(pGen));
+		return 1;
+	}
+	if( GenStateStartsEnumDecl(pIn,pGen->pEnd) ){
+		SyToken *pBad;
+		if( pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant) ){
+			*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
+			return 1;
+		}
+		return 0;
+	}
+	if( (pIn->nType & PH7_TK_KEYWORD) == 0 ){
+		if( GenStateIsReadonly(pIn) && !(pNext && (pNext->nType & PH7_TK_LPAREN)) ){
+			nKw = PH7_TKWRD_FINAL;   /* a modifier run that starts with `readonly` */
+		}else if( (pIn->nType & PH7_TK_ID) && (pIn->nType & PH7_TK_OP) == 0
+		 && pIn->sData.nByte == sizeof("enum")-1 && SyStrnicmp(pIn->sData.zString,"enum",4) == 0
+		 && pNext && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE
+		 && !((pNext->nType & PH7_TK_KEYWORD) && ( SX_PTR_TO_INT(pNext->pUserData) == PH7_TKWRD_EXTENDS
+		                                        || SX_PTR_TO_INT(pNext->pUserData) == PH7_TKWRD_IMPLEMENTS )) ){
+			/* php's scanner takes `enum` as the keyword before any word but
+			 * extends/implements; a reserved one is no name. */
+			*pRc = PH7_GenNameLookahead(pGen,pNext,"identifier");
+			return 1;
+		}else{
+			return 0;
+		}
+	}else{
+		nKw = (sxu32)SX_PTR_TO_INT(pIn->pUserData);
+	}
+	switch( nKw ){
+	case PH7_TKWRD_ABSTRACT:
+	case PH7_TKWRD_FINAL: {
+		SyToken *pRun = pIn,*pDup = 0;
+		int iClash;
+		sxi32 iMods = GenStateScanClassModifiers(&pRun,pGen->pEnd,&pDup);
+		if( iMods == 0 ){
+			return 0;
+		}
+		if( pRun < pGen->pEnd && (pRun->nType & PH7_TK_KEYWORD)
+		 && SX_PTR_TO_INT(pRun->pUserData) == PH7_TKWRD_CLASS ){
+			/* A modified class: its own handler, once its header is whole. */
+			SyToken *pBad;
+			if( &pRun[1] < pGen->pEnd && PH7_IsClassNameToken(&pRun[1])
+			 && GenStateHeaderMissesBrace(&pRun[1],pGen->pEnd,PH7_TKWRD_CLASS,&pBad,&zWant) ){
+				*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
+				return 1;
+			}
+			return 0;
+		}
+		iClash = GenStateClassModifierClash(&(*pGen),iMods,pDup,pIn->nLine);
+		if( iClash ){
+			*pRc = iClash < 0 ? SXERR_ABORT : SXRET_OK;
+			return 1;
+		}
+		pNext = pRun < pGen->pEnd ? pRun : 0;
+		zWant = "\"abstract\" or \"final\" or \"readonly\" or \"class\"";
+		break;
+	}
+	case PH7_TKWRD_CLASS:
+	case PH7_TKWRD_TRAIT:
+	case PH7_TKWRD_INTERFACE:
+		if( pNext && ( PH7_IsClassNameToken(pNext)
+		    || ( (pNext->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && PH7_ReservedWordKind(pNext) == PH7_RSV_NONE ) ) ){
+			/* A name to php's grammar -- `int` too, whose refusal comes later --
+			 * whose header has to reach its `{` first. */
+			SyToken *pBad;
+			if( GenStateHeaderMissesBrace(pNext,pGen->pEnd,nKw,&pBad,&zWant) ){
+				*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
+				return 1;
+			}
+			return 0;
+		}
+		zWant = "identifier";
+		break;
+	case PH7_TKWRD_FN:
+		if( pNext && ( (pNext->nType & (PH7_TK_LPAREN|PH7_TK_AMPER))
+		    || (pNext->sData.nByte == 1 && pNext->sData.zString[0] == '&') ) ){
+			return 0;
+		}
+		zWant = "\"(\"";
+		break;
+	case PH7_TKWRD_GLOBAL:
+		if( pNext && (pNext->nType & PH7_TK_DOLLAR) ){
+			return 0;
+		}
+		zWant = "variable or \"$\"";
+		break;
+	case PH7_TKWRD_TRY:
+		if( pNext && (pNext->nType & PH7_TK_OCB) ){
+			return 0;
+		}
+		zWant = "\"{\"";
+		break;
+	case PH7_TKWRD_UNSET:
+		if( pNext && (pNext->nType & PH7_TK_LPAREN) ){
+			return 0;
+		}
+		zWant = "\"(\"";
+		break;
+	case PH7_TKWRD_USE:
+		if( pNext && (pNext->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_FQNAME)) ){
+			return 0;
+		}
+		zWant = 0;
+		break;
+	default:
+		return 0;
+	}
+	*pRc = PH7_GenNameLookahead(pGen,pNext,zWant);
+	return 1;
+}
 PH7_PRIVATE sxi32 GenStateCompileChunk(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxi32 iFlags         /* Compile flags */
@@ -5004,7 +5257,13 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			}
 		}else{
 			xCons = 0;
-			if( GenStateStartsModifiedClass(pGen->pIn,pGen->pEnd) ){
+			if( GenStateRefuseHeadWord(&(*pGen),iFlags,&rc) ){
+				if( rc == SXERR_ABORT ){
+					break;
+				}
+				/* Synchronize with the first semi-colon */
+				xCons = PH7_ErrorRecover;
+			}else if( GenStateStartsModifiedClass(pGen->pIn,pGen->pEnd) ){
 				/* `final`/`abstract`/`readonly` (any order) before `class`. Handled
 				 * here rather than the keyword-only dispatcher because `readonly`
 				 * is a context-sensitive ID and combos need a full-run scan. */
@@ -5961,6 +6220,25 @@ PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok)
 	sxu32 nTopLine;
 	return GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine) != 0;
 }
+/*
+ * Name pNext -- the lookahead php's parser stopped on, or, when the slice ran out,
+ * the token just past it -- with what the parser wanted there. A closer php's
+ * scanner refuses never reaches the parser: that refusal is the answer.
+ */
+PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const char *zWant)
+{
+	SyToken *pTok = pNext;
+	if( pTok == 0 && pGen->pTokenSet ){
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		if( pGen->pEnd >= pBase && pGen->pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
+			pTok = pGen->pEnd;
+		}
+	}
+	if( pTok && (pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && PH7_GenCloserRefused(pGen,pTok) ){
+		return PH7_GenUnmatchedCloser(pGen,pTok);
+	}
+	return PH7_GenSyntaxError(pGen,pNext,zWant);
+}
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 {
 	SyToken *pBad = 0;
@@ -6056,6 +6334,10 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	}
 	if( pTok->nType & PH7_TK_FQNAME ){
 		zNoun = "fully qualified name";
+	}else if( (pTok->nType & PH7_TK_KEYWORD) && (pTok->nType & PH7_TK_MEMBER_NAME) == 0 ){
+		/* A word this lexer keeps as a keyword and php does not reserve -- `int`,
+		 * `string`, `self`, `parent` -- is a plain name to php's parser. */
+		zNoun = "identifier";
 	}else if( (pTok->nType & PH7_TK_ID) && (pTok->nType & PH7_TK_OP) == 0 ){
 		zNoun = "identifier";
 	}else if( pTok->nType & PH7_TK_DOLLAR ){

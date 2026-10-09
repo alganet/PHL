@@ -3764,7 +3764,8 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	}
 	if( pGen->pIn >= pGen->pEnd  || (pGen->pIn->nType & PH7_TK_OCB /*'{'*/) == 0 ){
 		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '{' after interface '%z' definition",pName);
+		/* php names the token where its `{` should be. */
+		rc = PH7_GenNameLookahead(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"{\"");
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -6540,7 +6541,8 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	}
 	if( pGen->pIn >= pGen->pEnd  || (pGen->pIn->nType & PH7_TK_OCB /*'{'*/) == 0 ){
 		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '{' after class '%z' declaration",pName);
+		/* php names the token where its `{` should be. */
+		rc = PH7_GenNameLookahead(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"{\"");
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -7326,7 +7328,7 @@ static int GenStateTokenIsClassModifier(SyToken *pTok,sxi32 *piFlag)
  * token is reported via *ppDup (NULL when none); pass 0 for ppDup to ignore it.
  * This stays side-effect-free so it can be used for speculative look-ahead.
  */
-static sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToken **ppDup)
+PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToken **ppDup)
 {
 	SyToken *pIn = *ppIn,*pDup = 0;
 	sxi32 iFlags = 0,iFlag;
@@ -7390,24 +7392,36 @@ PH7_PRIVATE sxi32 PH7_CompileClassModifiers(ph7_gen_state *pGen)
 {
 	SyToken *pDup;
 	sxi32 iFlags = GenStateScanClassModifiers(&pGen->pIn,pGen->pEnd,&pDup);
-	sxi32 rc;
+	if( GenStateClassModifierClash(&(*pGen),iFlags,pDup,pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : pDup ? pDup->nLine : 1) < 0 ){
+		return SXERR_ABORT;
+	}
+	return GenStateCompileClass(&(*pGen),iFlags);
+}
+/*
+ * php's refusals of a class-modifier COMBINATION, which its parser raises as the
+ * run is read, whatever follows it: a repeated modifier, and `abstract` with
+ * `final`. Answers -1 to abort, 1 when one was raised, 0 otherwise.
+ */
+PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyToken *pDup,sxu32 nLine)
+{
+	int bSaid = 0;
 	if( pDup ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,pDup->nLine,
-			"Multiple %z modifiers are not allowed",&pDup->sData);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
+		if( PH7_GenCompileError(pGen,E_ERROR,pDup->nLine,
+				"Multiple %z modifiers are not allowed",&pDup->sData) == SXERR_ABORT ){
+			return -1;
 		}
+		bSaid = 1;
 	}
 	if( (iFlags & (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT))
 		== (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT) ){
 		pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-		rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
-			"Cannot use the final modifier on an abstract class");
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
+		if( PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Cannot use the final modifier on an abstract class") == SXERR_ABORT ){
+			return -1;
 		}
+		bSaid = 1;
 	}
-	return GenStateCompileClass(&(*pGen),iFlags);
+	return bSaid;
 }
 /*
  * Compile a user-defined trait.
@@ -7476,7 +7490,8 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	}
 	/* Traits cannot extend or implement; expect opening brace directly */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '{' after trait '%z' declaration",pName);
+		/* php names the token where its `{` should be. */
+		rc = PH7_GenNameLookahead(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"{\"");
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
