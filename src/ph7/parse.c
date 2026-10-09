@@ -1317,7 +1317,7 @@ static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
  * The ", expecting" tail php prints for a reserved word that opens no operand,
  * named itself: a position where an OPTIONAL element was just passed says what
  * would have closed it -- `[` (an empty array, an empty subscript) and an array
- * literal's comma want `]`, a bare `return` wants `;`.
+ * literal's comma want `]`, a bare `return`, `break` or `continue` wants `;`.
  */
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
 {
@@ -1333,7 +1333,10 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
 	if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}
-	if( (pTok[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_RETURN ){
+	if( (pTok[-1].nType & PH7_TK_KEYWORD)
+	 && ( SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_RETURN
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_BREAK
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_CONTINUE ) ){
 		return "\";\"";
 	}
 	if( (pTok[-1].nType & PH7_TK_COMMA) == 0 ){

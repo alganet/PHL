@@ -338,42 +338,109 @@ PH7_PRIVATE sxi32 GenStateJumpOutOfFinally(ph7_gen_state *pGen,sxu32 nLine)
 /*
  * php's `break`/`continue` grammar is `KEYWORD optional_expr ";"`, and the level is
  * then screened as a compile-time VALUE rather than parsed as a number: an operand
- * that is not a literal at all -- a constant, a variable, `-1`, `(1+0)` -- is
- * `'break' operator with non-integer operand is no longer supported`, and one that
- * IS a literal but not a positive integer -- `1.5`, `"1"`, `0` -- is
- * `'break' operator accepts only positive integers`. Parentheses are transparent
- * (`((1))` is 1) because they leave no node of their own, which is also why the
- * arithmetic inside them is not folded away first.
+ * that is not a literal at all -- a constant, a variable, `-1`, `(1+0)`, a string
+ * that interpolates -- is `'break' operator with non-integer operand is no longer
+ * supported`, and one that IS a literal but not a positive integer -- `1.5`, `"1"`,
+ * `0` -- is `'break' operator accepts only positive integers`. Parentheses are
+ * transparent (`((1))` is 1) because they leave no node of their own, which is
+ * also why the arithmetic inside them is not folded away first.
  *
- * PHL used to read a NUMBER token and ignore anything else, so `break 1.5;` broke
- * one level in silence, `break $x;` and `break foo;` compiled to a plain break with
- * a WARNING about the missing semicolon, and the program then RAN.
+ * The operand is PARSED first, as any expression is, so `break $x[;` and `break
+ * isset;` are the expression's parse errors, `break abstract;` names the word, and
+ * `break $x` at the end of the file wants its semicolon. It is never COMPILED in
+ * php -- the screen above refuses anything that is not a literal -- so it is read
+ * into scratch bytecode with every other diagnostic dropped.
+ *
+ * *pnLine is the line php reports the statement's own refusals on: its operand's,
+ * which for a heredoc is the line its body starts on, or the semicolon's when it
+ * has none.
  *
  * Answers SXRET_OK with *piLevel set (1 when there is no operand), SXERR_ABORT to
  * abort the compile, or SXERR_SYNTAX once a refusal has been reported.
  */
-static sxi32 GenStateJumpLevelArg(ph7_gen_state *pGen,const char *zWhich,sxu32 nLine,sxi32 *piLevel)
+static sxi32 GenStateJumpLevelArg(ph7_gen_state *pGen,const char *zWhich,sxu32 *pnLine,sxi32 *piLevel)
 {
-	SyToken *pStart = pGen->pIn,*pEnd = pGen->pEnd,*pAfter;
+	SyToken *pStart = pGen->pIn,*pEnd,*pStop;
+	SySet *pInstrContainer;
+	sxi32 nDepth = 0;
+	const char *zSave;
+	GenBlock *pScratchBlock;
+	VmInstr *pInstr;
+	SySet aScratch;
+	sxu32 nErr;
+	int bLiteral;
 	sxi32 rc;
 	*piLevel = 1;
-	/* The statement slice runs to the end of the enclosing block, so the operand
-	 * stops at its own terminator. */
-	for( pAfter = pStart ; pAfter < pEnd ; pAfter++ ){
-		if( pAfter->nType & PH7_TK_SEMI ){
-			pEnd = pAfter;
+	if( pStart >= pGen->pEnd || (pStart->nType & PH7_TK_SEMI) ){
+		if( pStart < pGen->pEnd ){
+			*pnLine = pStart->nLine;
+		}
+		return SXRET_OK; /* No operand at all: one level */
+	}
+	/* The operand ends at the statement's semicolon, or at a bracket it did not
+	 * open: the `}` closing the block a `break $x }` sits in is the token php
+	 * names, wanting the semicolon. */
+	for( pEnd = pStart ; pEnd < pGen->pEnd ; pEnd++ ){
+		if( pEnd->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			nDepth++;
+		}else if( pEnd->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( nDepth-- < 1 ){
+				break;
+			}
+		}else if( nDepth < 1 && (pEnd->nType & PH7_TK_SEMI) ){
 			break;
 		}
 	}
-	if( pStart >= pEnd ){
-		return SXRET_OK; /* No operand at all: one level */
+	pStop = pGen->pEnd;
+	pGen->pEnd = pEnd;
+	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	/* A function block of its own keeps any jump the operand records (a throw, a
+	 * short circuit) off the enclosing blocks, whose instructions live elsewhere. */
+	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
+	if( rc != SXRET_OK ){
+		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+		SySetRelease(&aScratch);
+		pGen->pEnd = pStop;
+		return SXERR_ABORT;
 	}
-	pGen->pIn = pEnd; /* The whole operand belongs to this statement either way */
+	zSave = pGen->zClauseCloser;
+	pGen->zClauseCloser = "\";\"";
+	nErr = pGen->nErr;
+	pGen->nParseOnly++;
+	/* Stopped at a comma: php's expression has ENDED there, and the semicolon is
+	 * what it wants next. */
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+	pGen->nParseOnly--;
+	pGen->zClauseCloser = zSave;
+	GenStateLeaveBlock(&(*pGen),0);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	pGen->pEnd = pStop;
+	pInstr = (VmInstr *)SySetBasePtr(&aScratch);
+	bLiteral = SySetUsed(&aScratch) == 1 && pInstr[0].iOp == PH7_OP_LOADC;
+	SySetRelease(&aScratch);
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( pGen->nErr != nErr ){
+		return SXERR_SYNTAX; /* The operand's parse error, reported */
+	}
+	pEnd = pGen->pIn;
+	if( pEnd < pGen->pEnd && (pEnd->nType & PH7_TK_SEMI) == 0 ){
+		rc = PH7_GenNameLookahead(&(*pGen),pEnd,"\";\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pEnd >= pGen->pEnd && GenStateAtChunkEofStmt(pGen) ){
+		/* The parser wants the semicolon before the level is ever screened. */
+		rc = PH7_GenSyntaxError(&(*pGen),0,"\";\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Peel parenthesis pairs that wrap the WHOLE operand. */
 	for(;;){
 		SyToken *pTok;
-		sxi32 nDepth = 0;
-		if( !(pStart->nType & PH7_TK_LPAREN) || !(pEnd[-1].nType & PH7_TK_RPAREN) ){
+		nDepth = 0;
+		if( pEnd - pStart < 2 || !(pStart->nType & PH7_TK_LPAREN) || !(pEnd[-1].nType & PH7_TK_RPAREN) ){
 			break;
 		}
 		for( pTok = pStart ; pTok < pEnd ; pTok++ ){
@@ -394,28 +461,18 @@ static sxi32 GenStateJumpLevelArg(ph7_gen_state *pGen,const char *zWhich,sxu32 n
 	}
 	if( pStart >= pEnd ){
 		/* The parentheses held nothing (`break ();`): php's expression parser has
-		 * no operand to read and names the closing one, which is where the peel
-		 * above left the cursor. */
+		 * no operand to read and names the closing one. */
 		rc = PH7_GenSyntaxError(&(*pGen),pStart,0);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	if( (pStart->nType & (PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_HEREDOC
-	                     |PH7_TK_NOWDOC|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0 ){
-		/* An operator leads the operand, so it cannot be a literal node. */
-		goto NonInteger;
-	}
-	/* The primary this operand starts with -- `$name` is two tokens here. */
-	pAfter = &pStart[(pStart->nType & PH7_TK_DOLLAR) ? 2 : 1];
-	if( pAfter < pEnd ){
-		if( (pAfter->nType & (PH7_TK_OP|PH7_TK_OSB|PH7_TK_LPAREN))
-		 && (pAfter->nType & PH7_TK_COMMA) == 0 ){
-			/* The primary continues into a larger expression php will not take.
-			 * A comma is typed as an operator here and is not one to php: the
-			 * expression has ENDED there, so the semicolon is what it wants. */
-			goto NonInteger;
-		}
-		/* php read its expression and now wants the semicolon. */
-		rc = PH7_GenSyntaxError(&(*pGen),pAfter,"\";\"");
+	*pnLine = pStart->nLine + ((pStart->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC)) ? 1 : 0);
+	if( pEnd - pStart != 1 || !bLiteral
+	 || (pStart->nType & (PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_HEREDOC
+	                     |PH7_TK_NOWDOC)) == 0 ){
+		/* An operator, a name, a variable, or a string that interpolates: not a
+		 * literal node. */
+		rc = PH7_GenCompileError(pGen,E_ERROR,*pnLine,
+			"'%s' operator with non-integer operand is no longer supported",zWhich);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( pStart->nType & PH7_TK_INTEGER ){
@@ -430,21 +487,12 @@ static sxi32 GenStateJumpLevelArg(ph7_gen_state *pGen,const char *zWhich,sxu32 n
 		if( zAlloc ){
 			SyMemBackendFree(&pGen->pVm->sAllocator,zAlloc);
 		}
-		if( *piLevel < 1 ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"'%s' operator accepts only positive integers",zWhich);
-			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		if( *piLevel >= 1 ){
+			return SXRET_OK;
 		}
-		return SXRET_OK;
 	}
-	if( pStart->nType & (PH7_TK_REAL|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-			"'%s' operator accepts only positive integers",zWhich);
-		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-	}
-NonInteger:
-	rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-		"'%s' operator with non-integer operand is no longer supported",zWhich);
+	rc = PH7_GenCompileError(pGen,E_ERROR,*pnLine,
+		"'%s' operator accepts only positive integers",zWhich);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 PH7_PRIVATE sxi32 PH7_CompileContinue(ph7_gen_state *pGen)
@@ -459,7 +507,7 @@ PH7_PRIVATE sxi32 PH7_CompileContinue(ph7_gen_state *pGen)
 	iLevel = 0;
 	/* Jump the 'continue' keyword */
 	pGen->pIn++;
-	rc = GenStateJumpLevelArg(&(*pGen),"continue",nLineLocal,&iRawLevel);
+	rc = GenStateJumpLevelArg(&(*pGen),"continue",&nLineLocal,&iRawLevel);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}else if( rc != SXRET_OK ){
@@ -498,14 +546,28 @@ PH7_PRIVATE sxi32 PH7_CompileContinue(ph7_gen_state *pGen)
 				return SXERR_ABORT;
 			}
 		}else if( pLoop->iFlags & GEN_BLOCK_SWITCH ){
-			/* `continue` inside a switch acts like `break` — which is almost never what
-			 * the author meant, so php 7.3+ says so at compile time. The generated jump
-			 * is unchanged; only the diagnostic was missing. An explicit level
-			 * (`continue 2`) targets the enclosing loop and stays silent. */
-			if( iLevel < 1 ){
-				PH7_GenCompileError(&(*pGen),E_WARNING,nLineLocal,
-					"\"continue\" targeting switch is equivalent to \"break\"."
-					" Did you mean to use \"continue 2\"?");
+			/* `continue` landing on a switch acts like `break` -- which is almost never
+			 * what the author meant, so php 7.3+ says so at compile time, whatever level
+			 * reached it. It suggests one level more only where there is a loop or
+			 * switch outside that one to go to. The generated jump is unchanged. */
+			int bOuter = pLoop->pParent != 0
+				&& GenStateFetchBlock(pLoop->pParent,GEN_BLOCK_LOOP,1) != 0;
+			if( iRawLevel < 2 ){
+				rc = PH7_GenCompileError(&(*pGen),E_WARNING,nLineLocal,
+					bOuter ? "\"continue\" targeting switch is equivalent to \"break\"."
+					         " Did you mean to use \"continue %d\"?"
+					       : "\"continue\" targeting switch is equivalent to \"break\"",2);
+			}else if( bOuter ){
+				rc = PH7_GenCompileError(&(*pGen),E_WARNING,nLineLocal,
+					"\"continue %d\" targeting switch is equivalent to \"break %d\"."
+					" Did you mean to use \"continue %d\"?",iRawLevel,iRawLevel,iRawLevel + 1);
+			}else{
+				rc = PH7_GenCompileError(&(*pGen),E_WARNING,nLineLocal,
+					"\"continue %d\" targeting switch is equivalent to \"break %d\"",
+					iRawLevel,iRawLevel);
+			}
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
 			}
 			rc = PH7_VmEmitInstr(pGen->pVm,iJmpOp,iP1,0,0,&nInstrIdx);
 			if( rc == SXRET_OK ){
@@ -551,7 +613,7 @@ PH7_PRIVATE sxi32 PH7_CompileBreak(ph7_gen_state *pGen)
 	nLineLocal = pGen->pIn->nLine;
 	/* Jump the 'break' keyword */
 	pGen->pIn++;
-	rc = GenStateJumpLevelArg(&(*pGen),"break",nLineLocal,&iRawLevel);
+	rc = GenStateJumpLevelArg(&(*pGen),"break",&nLineLocal,&iRawLevel);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}else if( rc != SXRET_OK ){
@@ -571,10 +633,10 @@ PH7_PRIVATE sxi32 PH7_CompileBreak(ph7_gen_state *pGen)
 		 * not N of them": the first keeps the not-in-context wording, the second is
 		 * `Cannot 'break' N levels`. */
 		if( GenStateFetchBlock(pGen->pCurrent,GEN_BLOCK_LOOP,0) != 0 ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLineLocal,
 				"Cannot 'break' %d level%s",iRawLevel,iRawLevel == 1 ? "" : "s");
 		}else{
-			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"'break' not in the 'loop' or 'switch' context");
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLineLocal,"'break' not in the 'loop' or 'switch' context");
 		}
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */

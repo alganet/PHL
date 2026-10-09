@@ -6466,6 +6466,10 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	va_list ap;
 	sxu32 nBare = 0;
 	sxi32 rc;
+	if( pGen->nParseOnly > 0 && nErrType != E_PARSE ){
+		/* Code php never compiles: nothing but its grammar may be refused. */
+		return SXRET_OK;
+	}
 	if( pGen->bDeclQuiet && nErrType != E_ERROR && nErrType != E_PARSE ){
 		/* A deferred declaration's re-compile: the file's own compile already said
 		 * this, where php says it. */
