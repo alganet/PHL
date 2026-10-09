@@ -1287,6 +1287,49 @@ static int ReflectSigIsSourceExpr(const char *z, int n)
 	return ReflectSigFindUnquoted(z, n, '*') >= 0
 	    || ReflectSigRadixInt(z, n, &iIgnored);
 }
+/* The bytes of a quoted signature literal `'...'` or `"..."` (z[0] is the quote,
+ * z[n-1] its match), with php's escape set undone, appended to pOut. */
+static void ReflectSigUnquote(const char *z, int n, SyBlob *pOut)
+{
+	char cQuote = z[0];
+	int k;
+	for( k = 1 ; k < n - 1 ; k++ ){
+		char c = z[k];
+		if( c == '\\' && k + 1 < n - 1 ){
+			char e = z[k+1];
+			int bTook = 1;
+			switch( e ){
+				case 'n': c = 0x0A; break;
+				case 'r': c = 0x0D; break;
+				case 't': c = 0x09; break;
+				case 'v': c = 0x0B; break;
+				case 'f': c = 0x0C; break;
+				case 'e': c = 0x1B; break;
+				case 'x': {
+					int h1 = ReflectHexVal(k + 3 < n - 1 ? z[k+2] : 0);
+					int h2 = ReflectHexVal(k + 3 < n - 1 ? z[k+3] : 0);
+					if( h1 < 0 || h2 < 0 ){
+						bTook = 0;
+						break;
+					}
+					c = (char)((h1 << 4) | h2);
+					k += 2;   /* the two hex digits; the 'x' below */
+					break;
+				}
+				default:
+					bTook = (e == cQuote || e == '\\');
+					c = e;
+					break;
+			}
+			if( bTook ){
+				k++;
+			}else{
+				c = '\\';
+			}
+		}
+		SyBlobAppend(pOut,(const void *)&c,sizeof(char));
+	}
+}
 /*
  * A default-value TEXT to a value, when the text denotes a scalar php can
  * reproduce. Answers 1 and fills pOut, or 0 for anything else (`[]`,
@@ -1320,45 +1363,8 @@ static int ReflectSigScalar(ph7_context *pCtx, const char *z, int n, ph7_value *
 		 * step over either one: a native method's zSig lives in C, so `= \"static\"`
 		 * is the natural way to write Closure::bindTo's default. */
 		SyBlob sOut;
-		char cQuote = z[0];
-		int k;
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
-		for( k = 1 ; k < n - 1 ; k++ ){
-			char c = z[k];
-			if( c == '\\' && k + 1 < n - 1 ){
-				char e = z[k+1];
-				int bTook = 1;
-				switch( e ){
-					case 'n': c = 0x0A; break;
-					case 'r': c = 0x0D; break;
-					case 't': c = 0x09; break;
-					case 'v': c = 0x0B; break;
-					case 'f': c = 0x0C; break;
-					case 'e': c = 0x1B; break;
-					case 'x': {
-						int h1 = ReflectHexVal(k + 3 < n - 1 ? z[k+2] : 0);
-						int h2 = ReflectHexVal(k + 3 < n - 1 ? z[k+3] : 0);
-						if( h1 < 0 || h2 < 0 ){
-							bTook = 0;
-							break;
-						}
-						c = (char)((h1 << 4) | h2);
-						k += 2;   /* the two hex digits; the 'x' below */
-						break;
-					}
-					default:
-						bTook = (e == cQuote || e == '\\');
-						c = e;
-						break;
-				}
-				if( bTook ){
-					k++;
-				}else{
-					c = '\\';
-				}
-			}
-			SyBlobAppend(&sOut,(const void *)&c,sizeof(char));
-		}
+		ReflectSigUnquote(z,n,&sOut);
 		ph7_value_string(pOut,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 		SyBlobRelease(&sOut);
 		return 1;
@@ -1559,6 +1565,33 @@ static void ReflectSigDescribe(const char *z, int n, int iPos, ReflectParamDesc 
 	if( zDef ){
 		SyStringInitFromBuf(&pOut->sDefText,zDef,nDef);
 	}
+}
+/*
+ * A native signature's parameter iPos for a caller outside Reflection -- the
+ * override check, which judges a user method against a native parent's zSig.
+ * Answers the parameter COUNT; pOut is filled when iPos is in range. One reading
+ * of the table's markers for both: `~` is the declared type, `= !` is required and
+ * `= ?` optional with no printable default.
+ */
+PH7_PRIVATE int PH7_NativeSigParam(const char *zSig,int iPos,ph7_sig_param *pOut)
+{
+	ReflectParamDesc sDesc;
+	const char *zPart = 0;
+	int nPart = 0, nTotal;
+	if( zSig == 0 ){
+		return 0;
+	}
+	nTotal = ReflectSigPart(zSig,(int)SyStrlen(zSig),iPos,&zPart,&nPart);
+	if( iPos >= 0 && iPos < nTotal && zPart ){
+		ReflectSigDescribe(zPart,nPart,iPos,&sDesc);
+		pOut->sName = sDesc.sName;
+		pOut->sType = sDesc.sType;
+		pOut->sDef = sDesc.sDefText;
+		pOut->bByRef = sDesc.bByRef;
+		pOut->bVariadic = sDesc.bVariadic;
+		pOut->bOptional = sDesc.bOptional;
+	}
+	return nTotal;
 }
 /*
  * Resolve a Generator object into its wrapper. Mirrors the static
@@ -2192,6 +2225,25 @@ static void ReflectExportStrQ(SyBlob *pOut, const char *zIn, sxu32 nIn, char cQu
 static void ReflectExportStr(SyBlob *pOut, const char *zIn, sxu32 nIn)
 {
 	ReflectExportStrQ(pOut, zIn, nIn, '\'');
+}
+/*
+ * A native signature's default TEXT as php's variance sentences print it: the
+ * stub's source, which writes every string literal double-quoted -- the table
+ * may spell one either way (`string $value = ''`) -- and anything else verbatim.
+ */
+PH7_PRIVATE void PH7_NativeSigDefaultText(ph7_vm *pVm,const SyString *pDef,SyBlob *pOut)
+{
+	const char *z = SyStringData(pDef);
+	int n = (int)SyStringLength(pDef);
+	if( n >= 2 && (z[0] == '\'' || z[0] == '"') && z[n-1] == z[0] ){
+		SyBlob sRaw;
+		SyBlobInit(&sRaw,&pVm->sAllocator);
+		ReflectSigUnquote(z,n,&sRaw);
+		ReflectExportStrQ(pOut,(const char *)SyBlobData(&sRaw),SyBlobLength(&sRaw),'"');
+		SyBlobRelease(&sRaw);
+		return;
+	}
+	SyBlobAppend(pOut,z,(sxu32)n);
 }
 /*
  * A float the way php's reflection prints one: the plain string cast (which

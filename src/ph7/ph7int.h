@@ -6351,6 +6351,18 @@ PH7_PRIVATE ph7_class * PH7_VmTraitUsingClass(ph7_vm *pVm,ph7_class *pTrait,ph7_
 PH7_PRIVATE ph7_class * PH7_VmMemberOwnerClass(ph7_class *pDeclClass,ph7_class *pFrom);
 PH7_PRIVATE int PH7_VmEvalConstExpr(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut);
 PH7_PRIVATE void PH7_ClassRenderDecl(ph7_vm *pVm,ph7_class *pScope,ph7_vm_func *pFunc,SyBlob *pOut);
+/* One parameter of a native method's zSig, read the way Reflection reads it: every
+ * SyString points into zSig (static storage), and a `~` type marker is stripped. */
+typedef struct ph7_sig_param ph7_sig_param;
+struct ph7_sig_param
+{
+	SyString sName;   /* past the '$' */
+	SyString sType;   /* nByte 0: untyped */
+	SyString sDef;    /* the default's source text; nByte 0: none (or `= ?`) */
+	int bByRef, bVariadic, bOptional;
+};
+PH7_PRIVATE int PH7_NativeSigParam(const char *zSig,int iPos,ph7_sig_param *pOut);
+PH7_PRIVATE void PH7_NativeSigDefaultText(ph7_vm *pVm,const SyString *pDef,SyBlob *pOut);
 PH7_PRIVATE int PH7_ClassFoldDefault(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut);
 PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
 	ph7_class_method *pParent,ph7_class_method *pChild,int bCtorExempt);

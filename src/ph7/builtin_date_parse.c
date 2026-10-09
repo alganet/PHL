@@ -9010,7 +9010,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		{ "__set_state",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array", "@DateTimeZone",
 		  vm_builtin_DateTimeZone_setState },
 		{ "listIdentifiers", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
-		  "int $timezoneGroup = 2047, ?string $countryCode = null", "@array",
+		  "int $timezoneGroup = DateTimeZone::ALL, ?string $countryCode = null", "@array",
 		  vm_builtin_DateTimeZone_listIdentifiers },
 		{ "getTransitions", PH7_MOD_PUBLIC,
 		  "int $timestampBegin = PHP_INT_MIN, int $timestampEnd = 2147483647", "@array|false",

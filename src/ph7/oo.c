@@ -1461,6 +1461,100 @@ static ph7_class * OoTraitCarrying(ph7_class *pClass,ph7_class_method *pMeth)
 	return (ph7_class *)pMeth->sFunc.pUserData;
 }
 /*
+ * A NATIVE declaration's type TEXT into the lattice: `?T` or `A|B|...`, which is
+ * every shape php's own stubs write for a parameter or a return. A DNF group or
+ * an intersection is a shape none of them uses, and is accepted (bUnknown), as
+ * is a class this build never loaded: its atom would point into aPiece[], which
+ * dies with the caller long before an unresolved-class sentence could print it.
+ */
+static void OvFromText(ph7_vm *pVm,ph7_class *pScope,OvType *pT,const char *z,int n,
+	SyString aPiece[OV_MAX_ATOM])
+{
+	const char *zEnd = &z[n];
+	int nPiece = 0;
+	OvInit(pT);
+	if( z < zEnd && z[0] == '@' ){
+		z++;   /* the tentative marker is not part of the type */
+	}
+	if( z < zEnd && z[0] == '?' ){
+		OvAddAtom(pT,OVB_NULL,0,pT->nNextGroup);
+		z++;
+	}
+	while( z < zEnd && !pT->bUnknown ){
+		const char *zStop = z;
+		while( zStop < zEnd && zStop[0] != '|' ){
+			if( zStop[0] == '(' || zStop[0] == '&' ){
+				pT->bUnknown = 1;
+			}
+			zStop++;
+		}
+		if( nPiece >= OV_MAX_ATOM ){
+			pT->bUnknown = 1;
+			break;
+		}
+		SyStringInitFromBuf(&aPiece[nPiece],z,(sxu32)(zStop - z));
+		OvAddName(pVm,pScope,pT,&aPiece[nPiece],pT->nNextGroup);
+		if( pT->bUnres ){
+			pT->bUnknown = 1;
+		}
+		nPiece++;
+		z = zStop < zEnd ? zStop + 1 : zEnd;
+	}
+	if( pT->nAtom == 0 && !pT->bMixed && !pT->bNever && !pT->bUnknown ){
+		pT->bAbsent = 1;
+	}
+}
+/*
+ * `(mixed $key): mixed` -- a NATIVE method's declaration as php's variance
+ * sentences print it, from the signature table's text: the `~` type marker gone,
+ * a string default in the stub's double quotes,
+ * `= !` (declared required) printing no default and `= ?` (optional, nothing
+ * printable) php's own `= <default>`, and a tentative return type printed as the
+ * type it is.
+ */
+static void OoRenderNativeDecl(ph7_vm *pVm,ph7_user_func *pNative,SyBlob *pOut)
+{
+	ph7_sig_param sArg;
+	int i, nArg;
+	const char *zRet = pNative->zRet;
+	SyZero(&sArg,sizeof(sArg));
+	nArg = PH7_NativeSigParam(pNative->zSig,-1,&sArg);
+	SyBlobAppend(pOut,"(",sizeof(char));
+	for( i = 0 ; i < nArg ; ++i ){
+		PH7_NativeSigParam(pNative->zSig,i,&sArg);
+		if( i > 0 ){
+			SyBlobAppend(pOut,", ",sizeof(", ")-1);
+		}
+		if( SyStringLength(&sArg.sType) > 0 ){
+			SyBlobAppend(pOut,SyStringData(&sArg.sType),SyStringLength(&sArg.sType));
+			SyBlobAppend(pOut," ",sizeof(char));
+		}
+		if( sArg.bByRef ){
+			SyBlobAppend(pOut,"&",sizeof(char));
+		}
+		if( sArg.bVariadic ){
+			SyBlobAppend(pOut,"...",sizeof("...")-1);
+		}
+		SyBlobAppend(pOut,"$",sizeof(char));
+		SyBlobAppend(pOut,SyStringData(&sArg.sName),SyStringLength(&sArg.sName));
+		if( sArg.bOptional && !sArg.bVariadic ){
+			SyBlobAppend(pOut," = ",sizeof(" = ")-1);
+			if( SyStringLength(&sArg.sDef) > 0 ){
+				PH7_NativeSigDefaultText(pVm,&sArg.sDef,pOut);
+			}else{
+				SyBlobAppend(pOut,"<default>",sizeof("<default>")-1);
+			}
+		}
+	}
+	SyBlobAppend(pOut,")",sizeof(char));
+	if( zRet && zRet[0] ){
+		if( zRet[0] == '@' ){
+			zRet++;
+		}
+		SyBlobFormat(pOut,": %s",zRet);
+	}
+}
+/*
  * php's TENTATIVE return type: the `@`-marked zRet of a native method. A user
  * override that leaves it out, or declares one php's covariance refuses, is not
  * the fatal a declared return type would make it -- it is an E_DEPRECATED at the
@@ -1470,9 +1564,8 @@ static ph7_class * OoTraitCarrying(ph7_class *pClass,ph7_class_method *pMeth)
  *   Countable::count(): int, or the #[\ReturnTypeWillChange] attribute should be
  *   used to temporarily suppress the notice
  *
- * Only the return half is asked. A native parent's parameters live in a zSig
- * string the lattice cannot read, so the signature stays compatible by
- * construction and this sentence is the one thing a native parent says.
+ * Asked only once the parameters were judged compatible (OoNativeParamsBad),
+ * as php asks it: a parameter refusal is the fatal whatever the return says.
  */
 static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
 	ph7_class *pParentOwner,ph7_vm_func *pPF,ph7_class *pChildName,
@@ -1483,16 +1576,15 @@ static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
 	ph7_vm_func *pCF = &pChild->sFunc;
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pCF->aAttrs);
 	SyString aPiece[OV_MAX_ATOM];
-	const char *zRet, *z;
+	const char *zRet;
 	OvType sP, sC;
 	sxu32 n;
-	int nPiece = 0;
 	if( pGen->bDeclCheck || pPF->pNative == 0 || SyStringLength(&pPF->sReturnTypeName) > 0 ){
 		return SXRET_OK;   /* a deferred declaration's check links nothing */
 	}
 	zRet = pPF->pNative->zRet;
 	if( zRet == 0 || zRet[0] != '@' ){
-		return SXRET_OK;   /* none, or a real one: compatible by construction */
+		return SXRET_OK;   /* none, or a real one, which OoNativeReturnBad judged */
 	}
 	zRet++;
 	for( n = 0 ; n < SySetUsed(&pCF->aAttrs) ; ++n ){
@@ -1501,31 +1593,7 @@ static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
 			return SXRET_OK;
 		}
 	}
-	/* The parent's text into the lattice: `?T` or `A|B|...`. A DNF group is a
-	 * shape no tentative type php declares uses, and is accepted. */
-	OvInit(&sP);
-	z = zRet;
-	if( z[0] == '?' ){
-		OvAddAtom(&sP,OVB_NULL,0,sP.nNextGroup);
-		z++;
-	}
-	while( z[0] != 0 && !sP.bUnknown ){
-		const char *zEnd = z;
-		while( zEnd[0] != 0 && zEnd[0] != '|' ){
-			if( zEnd[0] == '(' || zEnd[0] == '&' ){
-				sP.bUnknown = 1;
-			}
-			zEnd++;
-		}
-		if( nPiece >= OV_MAX_ATOM ){
-			sP.bUnknown = 1;
-			break;
-		}
-		SyStringInitFromBuf(&aPiece[nPiece],z,(sxu32)(zEnd - z));
-		OvAddName(pVm,pParentOwner,&sP,&aPiece[nPiece],sP.nNextGroup);
-		nPiece++;
-		z = zEnd[0] == '|' ? zEnd + 1 : zEnd;
-	}
+	OvFromText(pVm,pParentOwner,&sP,zRet,(int)SyStrlen(zRet),aPiece);
 	if( sP.bUnknown ){
 		return SXRET_OK;
 	}
@@ -1534,14 +1602,15 @@ static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
 		return SXRET_OK;
 	}
 	{
-		SyBlob sChild, sCName, sPName;
+		SyBlob sChild, sParent, sCName, sPName;
 		sxi32 rc;
-		const char *zSig = pPF->pNative->zSig ? pPF->pNative->zSig : "";
 		int bQuiet = pGen->bDeclQuiet;
 		SyBlobInit(&sChild,&pVm->sAllocator);
+		SyBlobInit(&sParent,&pVm->sAllocator);
 		SyBlobInit(&sCName,&pVm->sAllocator);
 		SyBlobInit(&sPName,&pVm->sAllocator);
 		PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
+		OoRenderNativeDecl(pVm,pPF->pNative,&sParent);
 		OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
 		OoMethodQualName(&pParentName->sName,pPF,&sPName);
 		/* A deferred declaration's real compile is quiet about what its check
@@ -1549,17 +1618,128 @@ static sxi32 OoTentativeReturnCheck(ph7_gen_state *pGen,ph7_class *pParentName,
 		 * HERE, where the class links, or nowhere. */
 		pGen->bDeclQuiet = 0;
 		rc = PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,pChild->nLine,
-			"Return type of %.*s%.*s should either be compatible with %.*s(%s): %s, "
+			"Return type of %.*s%.*s should either be compatible with %.*s%.*s, "
 			"or the #[\\ReturnTypeWillChange] attribute should be used to temporarily "
 			"suppress the notice",
 			(int)SyBlobLength(&sCName),(const char *)SyBlobData(&sCName),
 			OoDeclCLen(&sChild),(const char *)SyBlobData(&sChild),
-			(int)SyBlobLength(&sPName),(const char *)SyBlobData(&sPName),zSig,zRet);
+			(int)SyBlobLength(&sPName),(const char *)SyBlobData(&sPName),
+			(int)SyBlobLength(&sParent),(const char *)SyBlobData(&sParent));
 		pGen->bDeclQuiet = bQuiet;
 		SyBlobRelease(&sChild);
+		SyBlobRelease(&sParent);
 		SyBlobRelease(&sCName);
 		SyBlobRelease(&sPName);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
+}
+/*
+ * php's arity and parameter rules with a NATIVE parent, whose parameters are the
+ * text of its signature table rather than compiled records -- the same three
+ * arity rules, the same exact by-reference match and the same contravariant type
+ * question PH7_ClassCheckOverrideCompat asks of a compiled parent. Nothing was
+ * asked here: `count($x)` over `Countable::count()` and `offsetGet($a, $b)` over
+ * `ArrayIterator::offsetGet(mixed $key)` compiled where php refuses both.
+ *
+ * A row the table leaves unenforced (zSig 0) declares nothing to judge against.
+ * Answers 1 on a clear incompatibility; a pair only an unloaded class decides
+ * sets *ppUnres, as the compiled walk does.
+ */
+static int OoNativeParamsBad(ph7_gen_state *pGen,ph7_user_func *pNative,
+	ph7_class *pParentOwner,ph7_vm_func *pCF,ph7_class *pChildOwner,const SyString **ppUnres)
+{
+	ph7_vm *pVm = pGen->pVm;
+	ph7_sig_param sLast, sPa;
+	SyString aPiece[OV_MAX_ATOM];
+	sxu32 nCArg = SySetUsed(&pCF->aArgs), nPReq = 0, nPos, k;
+	int nPArg, bPVar = 0, iRes, i;
+	OvType sP, sC;
+	if( pNative->zSig == 0 ){
+		return 0;
+	}
+	SyZero(&sLast,sizeof(sLast));
+	SyZero(&sPa,sizeof(sPa));
+	nPArg = PH7_NativeSigParam(pNative->zSig,-1,&sLast);
+	for( i = 0 ; i < nPArg ; ++i ){
+		PH7_NativeSigParam(pNative->zSig,i,&sLast);
+		if( !sLast.bOptional ){
+			nPReq = (sxu32)i + 1;
+		}
+	}
+	bPVar = nPArg > 0 && sLast.bVariadic;
+	if( bPVar && !OvIsVariadic(pCF) ){
+		return 1;  /* the parent takes any number; the child must too */
+	}
+	if( OvReqArgs(pCF) > nPReq ){
+		return 1;  /* the child DEMANDS an argument the parent's callers do not pass */
+	}
+	if( !OvIsVariadic(pCF) && nCArg < (sxu32)nPArg ){
+		return 1;  /* ...and it must still ACCEPT every one they do */
+	}
+	nPos = (sxu32)nPArg > nCArg ? (sxu32)nPArg : nCArg;
+	for( k = 0 ; k < nPos ; ++k ){
+		ph7_vm_func_arg *pCa = OvArgAt(pCF,k);
+		if( k < (sxu32)nPArg ){
+			PH7_NativeSigParam(pNative->zSig,(int)k,&sPa);
+		}else if( bPVar ){
+			sPa = sLast;   /* the variadic tail answers every later position */
+		}else{
+			continue;
+		}
+		if( pCa == 0 ){
+			continue;
+		}
+		if( sPa.bByRef != ((pCa->iFlags & VM_FUNC_ARG_BY_REF) != 0) ){
+			return 1;
+		}
+		OvFromText(pVm,pParentOwner,&sP,SyStringData(&sPa.sType),(int)SyStringLength(&sPa.sType),aPiece);
+		OvFromArg(pVm,pChildOwner,pCa,&sC);
+		iRes = OvCheck(&sP,&sC,/* bCovariant */ 0,pParentOwner,pChildOwner);
+		if( iRes == OV_BAD ){
+			return 1;
+		}
+		if( iRes == OV_UNRES ){
+			if( *ppUnres == 0 ){
+				*ppUnres = OvFirstUnres(&sP,&sC);
+			}
+			OvNoteUnres(&(*pGen),&sP,&sC);
+		}
+	}
+	return 0;
+}
+/*
+ * A native parent's REAL (not tentative) return type, covariantly: a child that
+ * leaves it out or widens it is the same fatal a compiled parent's makes it.
+ */
+static int OoNativeReturnBad(ph7_gen_state *pGen,ph7_user_func *pNative,
+	ph7_class *pParentOwner,ph7_vm_func *pCF,ph7_class *pChildOwner,const SyString **ppUnres)
+{
+	ph7_vm *pVm = pGen->pVm;
+	const char *zRet = pNative->zRet;
+	SyString aPiece[OV_MAX_ATOM];
+	OvType sP, sC;
+	int iRes;
+	if( zRet == 0 || zRet[0] == 0 || zRet[0] == '@' ){
+		return 0;
+	}
+	OvFromText(pVm,pParentOwner,&sP,zRet,(int)SyStrlen(zRet),aPiece);
+	OvFromReturn(pVm,pChildOwner,pCF,&sC);
+	iRes = OvCheck(&sP,&sC,/* bCovariant */ 1,pParentOwner,pChildOwner);
+	if( iRes == OV_UNRES ){
+		if( *ppUnres == 0 ){
+			*ppUnres = OvFirstUnres(&sC,&sP);
+		}
+		OvNoteUnres(&(*pGen),&sC,&sP);
+	}
+	return iRes == OV_BAD;
+}
+/* A parent's declaration for a variance sentence: compiled, or a native row's text. */
+static void OoRenderParentDecl(ph7_vm *pVm,ph7_class *pScope,ph7_vm_func *pFunc,SyBlob *pOut)
+{
+	if( (pFunc->iFlags & VM_FUNC_NATIVE) && pFunc->pNative ){
+		OoRenderNativeDecl(pVm,pFunc->pNative,pOut);
+	}else{
+		PH7_ClassRenderDecl(pVm,pScope,pFunc,pOut);
 	}
 }
 /*
@@ -1672,19 +1852,25 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	}
 	/*
 	 * A NATIVE method declares its parameters in a zSig STRING, so its aArgs set
-	 * is empty and there is nothing here to compare against. Reading that as
-	 * "declares no parameters" made every override of one incompatible: a user
-	 * class extending DOMDocument, a Reflection class or a native enum's own
-	 * cases()/from() all fataled on a declaration php accepts. An
-	 * engine-declared signature is compatible by construction, on either side.
+	 * is empty: reading that as "declares no parameters" made every override of
+	 * one incompatible (a user class extending DOMDocument, a Reflection class, a
+	 * native enum's cases()/from()). A user child is judged against the TEXT
+	 * instead; an engine-declared child is compatible by construction.
 	 */
 	if( ((pPF->iFlags | pCF->iFlags) & VM_FUNC_NATIVE) != 0 ){
-		if( (pPF->iFlags & VM_FUNC_NATIVE) != 0
-		 && (pCF->iFlags & (VM_FUNC_NATIVE|VM_FUNC_INTERNAL)) == 0 ){
+		if( (pPF->iFlags & VM_FUNC_NATIVE) == 0 || pPF->pNative == 0
+		 || (pCF->iFlags & (VM_FUNC_NATIVE|VM_FUNC_INTERNAL)) != 0 ){
+			return SXRET_OK;
+		}
+		bBad = OoNativeParamsBad(&(*pGen),pPF->pNative,pParentOwner,pCF,pChildOwner,&pUnres);
+		if( !bBad && pUnres == 0 && pPF->pNative->zRet && pPF->pNative->zRet[0] == '@' ){
 			return OoTentativeReturnCheck(&(*pGen),pParentName,pParentOwner,pPF,
 				pChildName,pChildOwner,pChild);
 		}
-		return SXRET_OK;
+		if( !bBad ){
+			bBad = OoNativeReturnBad(&(*pGen),pPF->pNative,pParentOwner,pCF,pChildOwner,&pUnres);
+		}
+		goto judged;
 	}
 	/*
 	 * Arity, php's three rules -- every call the parent's declaration accepts must
@@ -1745,6 +1931,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 			OvNoteUnres(&(*pGen),&sC,&sP);
 		}
 	}
+judged:
 	if( !bBad && pUnres ){
 		/* A pair only a class nothing has loaded can decide. While the file
 		 * compiles that is php's obligation, settled where the declaration runs;
@@ -1761,7 +1948,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 			SyBlobInit(&sCName,&pVm->sAllocator);
 			SyBlobInit(&sPName,&pVm->sAllocator);
 			PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
-			PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
+			OoRenderParentDecl(pVm,pParentOwner,pPF,&sParent);
 			OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
 			OoMethodQualName(&pParentName->sName,pPF,&sPName);
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
@@ -1785,7 +1972,7 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 		SyBlobInit(&sCName,&pVm->sAllocator);
 		SyBlobInit(&sPName,&pVm->sAllocator);
 		PH7_ClassRenderDecl(pVm,pChildOwner,pCF,&sChild);
-		PH7_ClassRenderDecl(pVm,pParentOwner,pPF,&sParent);
+		OoRenderParentDecl(pVm,pParentOwner,pPF,&sParent);
 		OoMethodQualName(&pChildName->sDisp,pCF,&sCName);
 		OoMethodQualName(&pParentName->sName,pPF,&sPName);
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pChild->nLine,
