@@ -4380,10 +4380,15 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 	SyHashEntry *pEntry;
 	sxu32 nAbstract;
 	SyBlob sMsg;
-	/* Abstract classes, interfaces, and traits may have unimplemented methods */
-	if( pClass->iFlags & (PH7_CLASS_ABSTRACT|PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT) ){
+	int bAbstract;
+	/* Interfaces and traits may have unimplemented methods */
+	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT) ){
 		return 0;
 	}
+	/* An abstract class may too -- except a PRIVATE abstract one (a trait's, or
+	 * one an `as private` rule made), which nothing below it can implement, so
+	 * php asks for it in the class that holds it. */
+	bAbstract = (pClass->iFlags & PH7_CLASS_ABSTRACT) != 0;
 	if( pClass->iFlags & PH7_CLASS_LINT_UNBOUND ){
 		/* A trait this lint could not see is exactly where the implementations
 		 * usually are (`class C implements ArrayAccess { use HasDataTrait; }`),
@@ -4395,7 +4400,8 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 	SyHashResetLoopCursor(&pClass->hMethod);
 	while((pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
 		pMeth = (ph7_class_method *)pEntry->pUserData;
-		if( pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
+		if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+		 && (!bAbstract || pMeth->iProtection == PH7_CLASS_PROT_PRIVATE) ){
 			if( GenStateAbstractHookSatisfied(pClass,&pMeth->sFunc.sName) ){
 				continue; /* hook requirement met by a plain property (php) */
 			}
@@ -4407,10 +4413,12 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 	}
 	/* Build the error message listing all abstract methods with origins */
 	SyBlobInit(&sMsg,&pVm->sAllocator);
-	if( pClass->sDisp.nByte != pClass->sName.nByte ){
-		/* An ANONYMOUS class gets php's shorter wording -- it cannot be "declared
-		 * abstract", there being no declaration to put the word on. */
-		SyBlobFormat(&sMsg,"Class %z must implement %u abstract method%s (",
+	if( bAbstract || (pClass->iFlags & PH7_CLASS_ENUM) || pClass->sDisp.nByte != pClass->sName.nByte ){
+		/* php's shorter wording for a class that cannot be "declared abstract":
+		 * one already is, an enum may not be, and an ANONYMOUS one has no
+		 * declaration to put the word on. */
+		SyBlobFormat(&sMsg,"%s %z must implement %u abstract method%s (",
+			(pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Class",
 			&pClass->sDisp,nAbstract,(nAbstract > 1 ? "s" : ""));
 	}else{
 		SyBlobFormat(&sMsg,"Class %z contains %u abstract method%s and must therefore "
@@ -4444,6 +4452,9 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 			ph7_class *pOrigin = 0;
 			SyString *pMName;
 			pMeth = apOrder[nOrder];
+			if( bAbstract && pMeth->iProtection != PH7_CLASS_PROT_PRIVATE ){
+				continue;
+			}
 			if( nListed >= GEN_ABSTRACT_LIST_MAX ){
 				SyBlobAppend(&sMsg,", ...",sizeof(", ...")-1);
 				break;
