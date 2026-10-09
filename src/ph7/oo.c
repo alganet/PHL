@@ -2511,6 +2511,72 @@ PH7_PRIVATE sxi32 PH7_ClassCheckInterfaceProps(ph7_gen_state *pGen,ph7_class *pS
 	}
 	return SXRET_OK;
 }
+/*
+ * pTop's method-table entries in php's FUNCTION-TABLE order, the order php judges a
+ * child's overrides in: each class's own declarations, then its traits, then what it
+ * inherited, then its interfaces -- recursively, as the class was linked. php names
+ * the FIRST incompatible override and hears the tentative-return deprecations in that
+ * order; the hash's own walk is LIFO for a class's own methods and re-reversed for an
+ * inherited copy, so it reads neither. Anything the walk does not reach (an alias, a
+ * line-less entry) goes out last, in the hash's order.
+ */
+static void OoMethodTableOrderPut(SySet *pOut,SyHashEntry *pEntry)
+{
+	SyHashEntry **apSeen = (SyHashEntry **)SySetBasePtr(pOut);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pOut) ; ++n ){
+		if( apSeen[n] == pEntry ){
+			return;
+		}
+	}
+	SySetPut(pOut,(const void *)&pEntry);
+}
+static void OoMethodTableOrderFrom(ph7_class *pTop,ph7_class *pSrc,SySet *pOut,int iDepth)
+{
+	SyHashEntry *pEntry;
+	ph7_class **apSrc;
+	sxu32 n;
+	if( pSrc == 0 || iDepth > 32 ){
+		return;
+	}
+	/* Cursorless: the caller may itself be walking a table's cursor. */
+	for( pEntry = SyHashTailEntry(&pSrc->hMethod) ; pEntry ; pEntry = SyHashEntryPrev(pEntry) ){
+		ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
+		SyHashEntry *pHeld;
+		ph7_class *pDecl = (ph7_class *)pMeth->sFunc.pUserData;
+		if( pDecl != 0 && pDecl != pSrc ){
+			continue;   /* inherited into pSrc; its declarer's turn lists it */
+		}
+		if( pSrc->iFlags & PH7_CLASS_TRAIT ){
+			/* An adaptation alias made from a trait method goes ahead of it. */
+			for( pHeld = SyHashTailEntry(&pTop->hMethod) ; pHeld ; pHeld = SyHashEntryPrev(pHeld) ){
+				if( ((ph7_class_method *)pHeld->pUserData)->pAliasOf == pMeth ){
+					OoMethodTableOrderPut(pOut,pHeld);
+				}
+			}
+		}
+		if( (pHeld = SyHashGet(&pTop->hMethod,pEntry->pKey,pEntry->nKeyLen)) != 0 ){
+			OoMethodTableOrderPut(pOut,pHeld);
+		}
+	}
+	apSrc = (ph7_class **)SySetBasePtr(&pSrc->aTrait);
+	for( n = 0 ; n < SySetUsed(&pSrc->aTrait) ; ++n ){
+		OoMethodTableOrderFrom(pTop,apSrc[n],pOut,iDepth + 1);
+	}
+	OoMethodTableOrderFrom(pTop,pSrc->pBase,pOut,iDepth + 1);
+	apSrc = (ph7_class **)SySetBasePtr(&pSrc->aInterface);
+	for( n = 0 ; n < SySetUsed(&pSrc->aInterface) ; ++n ){
+		OoMethodTableOrderFrom(pTop,apSrc[n],pOut,iDepth + 1);
+	}
+}
+static void OoMethodTableOrder(ph7_class *pTop,SySet *pOut)
+{
+	SyHashEntry *pEntry;
+	OoMethodTableOrderFrom(pTop,pTop,pOut,0);
+	for( pEntry = SyHashFirstEntry(&pTop->hMethod) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		OoMethodTableOrderPut(pOut,pEntry);
+	}
+}
 PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class *pBase)
 {
 	ph7_class_method *pMeth;
@@ -2738,75 +2804,100 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 		}
 	}
 	SySetRelease(&aInherited);
+	/* The subclass's OVERRIDES are judged first, in the base's function-table order
+	 * (OoMethodTableOrder): php names the first incompatible one and hears the
+	 * deprecations in that order. The install below keeps the hash's own walk, which
+	 * the copies' order in pSub->hMethod is built on. */
+	{
+		SySet aOrd;
+		SyHashEntry **apOrd;
+		sxu32 nOrd;
+		SySetInit(&aOrd,&pGen->pVm->sAllocator,sizeof(SyHashEntry *));
+		OoMethodTableOrder(pBase,&aOrd);
+		apOrd = (SyHashEntry **)SySetBasePtr(&aOrd);
+		for( nOrd = 0 ; nOrd < SySetUsed(&aOrd) ; ++nOrd ){
+			SyHashEntry *pOwn;
+			SyString sKey;
+			pEntry = apOrd[nOrd];
+			/* Make sure the private/final methods are not redeclared in the subclass.
+			 * The identity inherited is the base's HASH KEY, not sFunc.sName — the same
+			 * rule PH7_ClassUseTrait copies a trait by. A trait adaptation leaves the
+			 * composed class holding entries whose key is the name the class ANSWERS to
+			 * over a struct named otherwise: `A::m insteadof B` is the key `m` over A's
+			 * struct, and an abstract requirement's key can hold whatever answers it. */
+			pMeth = (ph7_class_method *)pEntry->pUserData;
+			SyStringInitFromBuf(&sKey,(const char *)pEntry->pKey,pEntry->nKeyLen);
+			pName = &sKey;
+			if( (pOwn = SyHashGet(&pSub->hMethod,(const void *)pName->zString,pName->nByte)) != 0 ){
+				ph7_class_method *pOwnMeth = (ph7_class_method *)pOwn->pUserData;
+				ph7_class *pOwnDecl = (ph7_class *)pOwnMeth->sFunc.pUserData;
+				if( (pOwnMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) != 0
+				 && pOwnDecl && (pOwnDecl->iFlags & PH7_CLASS_TRAIT) != 0 ){
+					/* A trait's `abstract` is a REQUIREMENT, not a member, and php lets an
+					 * INHERITED method satisfy it: `trait T { abstract function need(); }
+					 * class P { function need(){} } class C extends P { use T; }` composes
+					 * there and was "Class C contains 1 abstract method" here, because the
+					 * trait is applied before the base is inherited and the requirement then
+					 * shadowed the very method that answers it. The satisfying declaration
+					 * still has to be COMPATIBLE with the requirement -- and php words that
+					 * one the other way round, naming the class that PROVIDES the method and
+					 * the trait that asked for it. An inherited ABSTRACT method is judged the
+					 * same way and stands in the requirement's place, as php keeps it. */
+					rc = PH7_ClassCheckOverrideCompat(&(*pGen),pSub,pBase,pOwnMeth,pMeth,
+						1|PH7_OVERRIDE_ANY_LEVEL);
+					if( rc == SXERR_ABORT ){
+						SySetRelease(&aOrd);
+						return SXERR_ABORT;
+					}
+					pOwn->pUserData = (void *)pMeth;
+					continue;
+				}
+				if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE ){
+					/* php: a base's PRIVATE method is never overridden — the child's
+					 * declaration is an independent member of the same name, so neither
+					 * the final rule nor the signature-compatibility rule applies to it
+					 * (zend's do_inherit_method skips both for a private parent). PHL
+					 * ran both: `class A { private function m($a){} } class B extends A
+					 * { private function m($a,$b,$c){} }` was a fatal php compiles, and
+					 * `final private` in the base fataled every child that reused the
+					 * name — php only WARNS at the final-private DECLARATION and lets
+					 * the child have the name. */
+				}else if( PH7_ClassMethodIsHook(pName->zString,pName->nByte) ){
+					/* A property HOOK's override -- its final rule and its signature --
+					 * was judged with its property, in OoCheckPropRedeclare, ahead of
+					 * the property's type as php judges it; and over a PRIVATE parent
+					 * property php judges neither. */
+				}else if( pMeth->iFlags & PH7_CLASS_ATTR_FINAL ){
+					/* php: "Cannot override final method A::test()" */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,((ph7_class_method *)pOwn->pUserData)->nLine,
+						"Cannot override final method %z::%z()",
+						&pBase->sDisp,pName);
+					(void)pSub;
+					if( rc == SXERR_ABORT ){
+						SySetRelease(&aOrd);
+						return SXERR_ABORT;
+					}
+				}else{
+					/* Check the override's signature is compatible with the parent's. */
+					rc = PH7_ClassCheckOverrideCompat(&(*pGen),pBase,pSub,pMeth,
+						(ph7_class_method *)pOwn->pUserData,1);
+					if( rc == SXERR_ABORT ){
+						SySetRelease(&aOrd);
+						return SXERR_ABORT;
+					}
+				}
+			}
+		}
+		SySetRelease(&aOrd);
+	}
 	SyHashResetLoopCursor(&pBase->hMethod);
 	while((pEntry = SyHashGetNextEntry(&pBase->hMethod)) != 0 ){
-		SyHashEntry *pOwn;
 		SyString sKey;
-		/* Make sure the private/final methods are not redeclared in the subclass.
-		 * The identity inherited is the base's HASH KEY, not sFunc.sName — the same
-		 * rule PH7_ClassUseTrait copies a trait by. A trait adaptation leaves the
-		 * composed class holding entries whose key is the name the class ANSWERS to
-		 * over a struct named otherwise: `A::m insteadof B` is the key `m` over A's
-		 * struct, and an abstract requirement's key can hold whatever answers it. */
 		pMeth = (ph7_class_method *)pEntry->pUserData;
 		SyStringInitFromBuf(&sKey,(const char *)pEntry->pKey,pEntry->nKeyLen);
 		pName = &sKey;
-		if( (pOwn = SyHashGet(&pSub->hMethod,(const void *)pName->zString,pName->nByte)) != 0 ){
-			ph7_class_method *pOwnMeth = (ph7_class_method *)pOwn->pUserData;
-			ph7_class *pOwnDecl = (ph7_class *)pOwnMeth->sFunc.pUserData;
-			if( (pOwnMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) != 0
-			 && pOwnDecl && (pOwnDecl->iFlags & PH7_CLASS_TRAIT) != 0 ){
-				/* A trait's `abstract` is a REQUIREMENT, not a member, and php lets an
-				 * INHERITED method satisfy it: `trait T { abstract function need(); }
-				 * class P { function need(){} } class C extends P { use T; }` composes
-				 * there and was "Class C contains 1 abstract method" here, because the
-				 * trait is applied before the base is inherited and the requirement then
-				 * shadowed the very method that answers it. The satisfying declaration
-				 * still has to be COMPATIBLE with the requirement -- and php words that
-				 * one the other way round, naming the class that PROVIDES the method and
-				 * the trait that asked for it. An inherited ABSTRACT method is judged the
-				 * same way and stands in the requirement's place, as php keeps it. */
-				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pSub,pBase,pOwnMeth,pMeth,
-					1|PH7_OVERRIDE_ANY_LEVEL);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-				pOwn->pUserData = (void *)pMeth;
-				continue;
-			}
-			if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE ){
-				/* php: a base's PRIVATE method is never overridden — the child's
-				 * declaration is an independent member of the same name, so neither
-				 * the final rule nor the signature-compatibility rule applies to it
-				 * (zend's do_inherit_method skips both for a private parent). PHL
-				 * ran both: `class A { private function m($a){} } class B extends A
-				 * { private function m($a,$b,$c){} }` was a fatal php compiles, and
-				 * `final private` in the base fataled every child that reused the
-				 * name — php only WARNS at the final-private DECLARATION and lets
-				 * the child have the name. */
-			}else if( PH7_ClassMethodIsHook(pName->zString,pName->nByte) ){
-				/* A property HOOK's override -- its final rule and its signature --
-				 * was judged with its property, in OoCheckPropRedeclare, ahead of
-				 * the property's type as php judges it; and over a PRIVATE parent
-				 * property php judges neither. */
-			}else if( pMeth->iFlags & PH7_CLASS_ATTR_FINAL ){
-				/* php: "Cannot override final method A::test()" */
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,((ph7_class_method *)pOwn->pUserData)->nLine,
-					"Cannot override final method %z::%z()",
-					&pBase->sDisp,pName);
-				(void)pSub;
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-			}else{
-				/* Check the override's signature is compatible with the parent's. */
-				rc = PH7_ClassCheckOverrideCompat(&(*pGen),pBase,pSub,pMeth,
-					(ph7_class_method *)pOwn->pUserData,1);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-			}
-			continue;
+		if( SyHashGet(&pSub->hMethod,(const void *)pName->zString,pName->nByte) != 0 ){
+			continue;   /* an override, judged above */
 		}
 		/* Install the method. php: a base class's private method is in the child's
 		 * table too — an inherited public method calling $this->priv() must find it,
