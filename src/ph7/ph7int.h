@@ -7487,6 +7487,17 @@ PH7_PRIVATE int PH7_Utf8Read(
 PH7_PRIVATE sxi32 PH7_Utf8ReadStrict(const unsigned char *z,sxu32 n,sxu32 *pLen);
 /* parse.c function prototypes */
 PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc);
+/* PH7_ReservedWordKind(): what php's grammar does with a reserved word at the
+ * head of an operand. */
+#define PH7_RSV_NONE    0  /* not reserved: a name */
+#define PH7_RSV_STRAY   1  /* opens no operand: php names the word itself */
+#define PH7_RSV_PAREN   2  /* opens a construct that must go on with '(' */
+#define PH7_RSV_FUNC    3  /* fn / function: '(' or '&' must follow */
+#define PH7_RSV_NEW     4  /* new: a class reference must follow */
+#define PH7_RSV_PREFIX  5  /* takes an operand on its right */
+#define PH7_RSV_STATIC  6  /* static: '::', `new static`, a static closure */
+#define PH7_RSV_OPERAND 7  /* exit / die / yield: an operand of its own */
+PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr_node **ppRoot);
 PH7_PRIVATE int PH7_ExprContainsNullsafe(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode);
@@ -7562,6 +7573,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved);
 PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 nLine,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_GenSyntaxError(ph7_gen_state *pGen,SyToken *pTok,const char *zExpecting);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);

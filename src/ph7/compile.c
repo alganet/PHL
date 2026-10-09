@@ -5044,6 +5044,19 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				/* Label found [i.e: Out: ],point to the routine responsible of compiling it */
 				xCons = PH7_CompileLabel;
 			}
+			if( xCons == 0 && (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
+			 && PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_STRAY
+			 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)) ){
+				/* The reserved words this lexer reads as an identifier or an operator
+				 * (`callable`, `and`, `or`, `xor`, `instanceof`) open no statement
+				 * either: named with the statement position's own tail, as the
+				 * keyword ones above are. */
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,PH7_GenStrayStatementTail(pGen));
+				if( rc == SXERR_ABORT ){
+					break;
+				}
+				xCons = PH7_ErrorRecover;
+			}
 			if( xCons == 0 ){
 				/* Assume an expression an try to compile it. A leading php 8.5
 				 * `(void)` cast is consumed here — statement head is one of the two
@@ -5864,70 +5877,107 @@ PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen)
  * when that is another line. Only a closer with nothing open at all is
  * `Unmatched`. Replay that stack up to the closer.
  */
-PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
+/*
+ * Replay that stack up to pTok. Answers 0 when every closer up to it found its
+ * opener, else fills *ppBad with the first one refused and, for a crossed pair
+ * (answer 2), the innermost opener and its line.
+ */
+static int GenFirstRefusedCloser(ph7_gen_state *pGen,SyToken *pTok,SyToken **ppBad,char *pcTop,sxu32 *pnTopLine)
 {
 	struct { char c; sxu32 nLine; } aNest[PHL_BRACE_CARRY];
 	SyToken *pBase,*pCur;
 	sxi32 nNest = 0;
 	sxi32 n;
-	if( pGen->pTokenSet ){
-		pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
-		if( pTok >= pBase && pTok < &pBase[SySetUsed(pGen->pTokenSet)] ){
-			nNest = pGen->nBraceCarry;
-			for( n = 0 ; n < nNest && n < PHL_BRACE_CARRY ; n++ ){
-				aNest[n].c = '{';
-				aNest[n].nLine = pGen->aBraceCarry[n];
-			}
-			/* The first closer the stack refuses is the one php names -- an earlier
-			 * one than this when the compiler let a crossed pair through
-			 * (`[(2 ]]` delimits its array at the first `]`). */
-			for( pCur = pBase ; pCur <= pTok ; pCur++ ){
-				char cOpen = 0,cClose = 0,cTop;
-				if( pCur->nType & PH7_TK_LPAREN ){
-					cOpen = '(';
-				}else if( pCur->nType & PH7_TK_OSB ){
-					cOpen = '[';
-				}else if( pCur->nType & PH7_TK_OCB ){
-					cOpen = '{';
-				}else if( pCur->nType & PH7_TK_RPAREN ){
-					cClose = ')';
-				}else if( pCur->nType & PH7_TK_CSB ){
-					cClose = ']';
-				}else if( pCur->nType & PH7_TK_CCB ){
-					cClose = '}';
-				}
-				if( cOpen ){
-					if( nNest < PHL_BRACE_CARRY ){
-						aNest[nNest].c = cOpen;
-						aNest[nNest].nLine = pCur->nLine;
-					}
-					nNest++;
-					continue;
-				}
-				if( cClose == 0 ){
-					continue;
-				}
-				if( nNest == 0 ){
-					return PH7_GenCompileError(&(*pGen),E_PARSE,pCur->nLine,"Unmatched '%c'",cClose);
-				}
-				if( nNest > PHL_BRACE_CARRY ){
-					/* Deeper than the stack keeps: trust the pair. */
-					nNest--;
-					continue;
-				}
-				cTop = aNest[nNest-1].c;
-				if( (cTop == '(' && cClose == ')') || (cTop == '[' && cClose == ']') || (cTop == '{' && cClose == '}') ){
-					nNest--;
-					continue;
-				}
-				if( aNest[nNest-1].nLine != pCur->nLine ){
-					return PH7_GenCompileError(&(*pGen),E_PARSE,pCur->nLine,
-						"Unclosed '%c' on line %u does not match '%c'",cTop,aNest[nNest-1].nLine,cClose);
-				}
-				return PH7_GenCompileError(&(*pGen),E_PARSE,pCur->nLine,
-					"Unclosed '%c' does not match '%c'",cTop,cClose);
-			}
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok < pBase || pTok >= &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	nNest = pGen->nBraceCarry;
+	for( n = 0 ; n < nNest && n < PHL_BRACE_CARRY ; n++ ){
+		aNest[n].c = '{';
+		aNest[n].nLine = pGen->aBraceCarry[n];
+	}
+	/* The first closer the stack refuses is the one php names -- an earlier
+	 * one than this when the compiler let a crossed pair through
+	 * (`[(2 ]]` delimits its array at the first `]`). */
+	for( pCur = pBase ; pCur <= pTok ; pCur++ ){
+		char cOpen = 0,cClose = 0,cTop;
+		if( pCur->nType & PH7_TK_LPAREN ){
+			cOpen = '(';
+		}else if( pCur->nType & PH7_TK_OSB ){
+			cOpen = '[';
+		}else if( pCur->nType & PH7_TK_OCB ){
+			cOpen = '{';
+		}else if( pCur->nType & PH7_TK_RPAREN ){
+			cClose = ')';
+		}else if( pCur->nType & PH7_TK_CSB ){
+			cClose = ']';
+		}else if( pCur->nType & PH7_TK_CCB ){
+			cClose = '}';
 		}
+		if( cOpen ){
+			if( nNest < PHL_BRACE_CARRY ){
+				aNest[nNest].c = cOpen;
+				aNest[nNest].nLine = pCur->nLine;
+			}
+			nNest++;
+			continue;
+		}
+		if( cClose == 0 ){
+			continue;
+		}
+		if( nNest == 0 ){
+			*ppBad = pCur;
+			return 1;
+		}
+		if( nNest > PHL_BRACE_CARRY ){
+			/* Deeper than the stack keeps: trust the pair. */
+			nNest--;
+			continue;
+		}
+		cTop = aNest[nNest-1].c;
+		if( (cTop == '(' && cClose == ')') || (cTop == '[' && cClose == ']') || (cTop == '{' && cClose == '}') ){
+			nNest--;
+			continue;
+		}
+		*ppBad = pCur;
+		*pcTop = cTop;
+		*pnTopLine = aNest[nNest-1].nLine;
+		return 2;
+	}
+	return 0;
+}
+/*
+ * Whether php's scanner refuses a closer at or before pTok: the parser never
+ * sees the token after a reserved word when that token is such a closer.
+ */
+PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBad;
+	char cTop;
+	sxu32 nTopLine;
+	return GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine) != 0;
+}
+PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBad = 0;
+	char cTop = 0,cClose;
+	sxu32 nTopLine = 0;
+	int iRefused = GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine);
+	if( iRefused ){
+		cClose = (pBad->nType & PH7_TK_RPAREN) ? ')' : ((pBad->nType & PH7_TK_CSB) ? ']' : '}');
+		if( iRefused == 1 ){
+			return PH7_GenCompileError(&(*pGen),E_PARSE,pBad->nLine,"Unmatched '%c'",cClose);
+		}
+		if( nTopLine != pBad->nLine ){
+			return PH7_GenCompileError(&(*pGen),E_PARSE,pBad->nLine,
+				"Unclosed '%c' on line %u does not match '%c'",cTop,nTopLine,cClose);
+		}
+		return PH7_GenCompileError(&(*pGen),E_PARSE,pBad->nLine,
+			"Unclosed '%c' does not match '%c'",cTop,cClose);
 	}
 	/* The scanner had nothing to say: the compiler's own sentence. */
 	return PH7_GenCompileError(&(*pGen),E_PARSE,pTok->nLine,"Unmatched '%c'",
@@ -5983,6 +6033,26 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
 			zExpecting);
+	}
+	if( PH7_ReservedWordKind(pTok) != PH7_RSV_NONE ){
+		/* A reserved word is a TOKEN to php, named by its grammar name -- lower
+		 * case however it was spelled (`ABSTRACT` is `"abstract"`), `callable`
+		 * included, which this lexer reads as an identifier. */
+		char zLow[sizeof("__halt_compiler")];
+		SyString sLow;
+		sxu32 n;
+		for( n = 0 ; n < pTok->sData.nByte && n < sizeof(zLow) ; ++n ){
+			zLow[n] = (char)SyToLower(pTok->sData.zString[n]);
+		}
+		SyStringInitFromBuf(&sLow,zLow,n);
+		if( n == sizeof("die")-1 && SyMemcmp(zLow,"die",n) == 0 ){
+			SyStringInitFromBuf(&sLow,"exit",sizeof("exit")-1);   /* one token, T_EXIT */
+		}
+		if( zExpecting ){
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,
+				"syntax error, unexpected token \"%z\", expecting %s",&sLow,zExpecting);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected token \"%z\"",&sLow);
 	}
 	if( pTok->nType & PH7_TK_FQNAME ){
 		zNoun = "fully qualified name";

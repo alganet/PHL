@@ -1184,6 +1184,321 @@ static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd
 	}
 	*ppEnd = pCur;
 }
+/*
+ * php's RESERVED words: each is a token of its own to php's scanner, so outside
+ * a name (`Foo::class`, `$o->list()`, `abstract\Name`, a named argument's label)
+ * it is never a constant, a function or a class. The kind says what php's
+ * grammar does with one at the head of an operand. The lexer's keyword set is
+ * not this one -- `int`, `self` and `parent` are keywords there and names to
+ * php, `callable` and `readonly` the other way round -- so a word is judged by
+ * its TEXT.
+ */
+static const struct {
+	const char *zWord;
+	int iKind;
+} aReserved[] = {
+	{ "abstract", PH7_RSV_STRAY }, { "and", PH7_RSV_STRAY }, { "as", PH7_RSV_STRAY },
+	{ "break", PH7_RSV_STRAY }, { "callable", PH7_RSV_STRAY }, { "case", PH7_RSV_STRAY },
+	{ "catch", PH7_RSV_STRAY }, { "class", PH7_RSV_STRAY }, { "const", PH7_RSV_STRAY },
+	{ "continue", PH7_RSV_STRAY }, { "declare", PH7_RSV_STRAY }, { "default", PH7_RSV_STRAY },
+	{ "do", PH7_RSV_STRAY }, { "echo", PH7_RSV_STRAY }, { "else", PH7_RSV_STRAY },
+	{ "elseif", PH7_RSV_STRAY }, { "enddeclare", PH7_RSV_STRAY }, { "endfor", PH7_RSV_STRAY },
+	{ "endforeach", PH7_RSV_STRAY }, { "endif", PH7_RSV_STRAY }, { "endswitch", PH7_RSV_STRAY },
+	{ "endwhile", PH7_RSV_STRAY }, { "extends", PH7_RSV_STRAY }, { "final", PH7_RSV_STRAY },
+	{ "finally", PH7_RSV_STRAY }, { "for", PH7_RSV_STRAY }, { "foreach", PH7_RSV_STRAY },
+	{ "global", PH7_RSV_STRAY }, { "goto", PH7_RSV_STRAY }, { "if", PH7_RSV_STRAY },
+	{ "implements", PH7_RSV_STRAY }, { "instanceof", PH7_RSV_STRAY }, { "insteadof", PH7_RSV_STRAY },
+	{ "interface", PH7_RSV_STRAY }, { "namespace", PH7_RSV_STRAY }, { "or", PH7_RSV_STRAY },
+	{ "private", PH7_RSV_STRAY }, { "protected", PH7_RSV_STRAY }, { "public", PH7_RSV_STRAY },
+	{ "return", PH7_RSV_STRAY }, { "switch", PH7_RSV_STRAY }, { "trait", PH7_RSV_STRAY },
+	{ "try", PH7_RSV_STRAY }, { "unset", PH7_RSV_STRAY }, { "use", PH7_RSV_STRAY },
+	{ "var", PH7_RSV_STRAY }, { "while", PH7_RSV_STRAY }, { "xor", PH7_RSV_STRAY },
+	{ "__halt_compiler", PH7_RSV_STRAY },
+	{ "array", PH7_RSV_PAREN }, { "empty", PH7_RSV_PAREN }, { "eval", PH7_RSV_PAREN },
+	{ "isset", PH7_RSV_PAREN }, { "list", PH7_RSV_PAREN }, { "match", PH7_RSV_PAREN },
+	{ "readonly", PH7_RSV_PAREN },
+	{ "fn", PH7_RSV_FUNC }, { "function", PH7_RSV_FUNC },
+	{ "new", PH7_RSV_NEW },
+	{ "clone", PH7_RSV_PREFIX }, { "include", PH7_RSV_PREFIX }, { "include_once", PH7_RSV_PREFIX },
+	{ "print", PH7_RSV_PREFIX }, { "require", PH7_RSV_PREFIX }, { "require_once", PH7_RSV_PREFIX },
+	{ "throw", PH7_RSV_PREFIX },
+	{ "static", PH7_RSV_STATIC },
+	{ "exit", PH7_RSV_OPERAND }, { "die", PH7_RSV_OPERAND }, { "yield", PH7_RSV_OPERAND },
+};
+PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok)
+{
+	sxu32 n;
+	if( (pTok->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0 || (pTok->nType & PH7_TK_MEMBER_NAME) ){
+		return PH7_RSV_NONE;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(aReserved) ; ++n ){
+		if( SyStrlen(aReserved[n].zWord) == pTok->sData.nByte
+		 && SyStrnicmp(aReserved[n].zWord,pTok->sData.zString,pTok->sData.nByte) == 0 ){
+			return aReserved[n].iKind;
+		}
+	}
+	return PH7_RSV_NONE;
+}
+/* Whether pTok can open an operand: what a prefix construct needs on its right. */
+static int ExprTokenOpensOperand(const SyToken *pTok)
+{
+	if( pTok->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
+		return 1;   /* also lexed as the subscript / call operator */
+	}
+	if( pTok->nType & (PH7_TK_SEMI|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_COMMA
+	                   |PH7_TK_COLON|PH7_TK_ARRAY_OP|PH7_TK_EQUAL) ){
+		return 0;
+	}
+	if( (pTok->nType & PH7_TK_OP) && pTok->pUserData ){
+		switch( ((const ph7_expr_op *)pTok->pUserData)->iOp ){
+		case EXPR_OP_NEW: case EXPR_OP_CLONE: case EXPR_OP_INCR: case EXPR_OP_DECR:
+		case EXPR_OP_BITNOT: case EXPR_OP_UMINUS: case EXPR_OP_UPLUS: case EXPR_OP_TYPECAST:
+		case EXPR_OP_ALT: case EXPR_OP_LOGNOT: case EXPR_OP_ADD: case EXPR_OP_SUB:
+			return 1;
+		default:
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
+ * Whether pTok opens a call's ARGUMENT -- it follows the call's `(` or one of
+ * its commas -- where php reads any reserved word as a possible named-argument
+ * label. The token before the innermost open `(` says whether that `(` is a
+ * call's: a name, a `)`/`]`/`}` result, or `static`/`self`/`parent`; a
+ * construct's own `(` (`if (`, `array(`, `isset(`) is not.
+ */
+static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pBase,*pCur,*pPrev;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	if( (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) == 0 ){
+		return 0;
+	}
+	for( pCur = &pTok[-1] ; pCur >= pBase ; pCur-- ){
+		if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth > 0 ){
+				iDepth--;
+				continue;
+			}
+			if( (pCur->nType & PH7_TK_LPAREN) == 0 || pCur == pBase ){
+				return 0;
+			}
+			pPrev = &pCur[-1];
+			if( pPrev->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				return 1;
+			}
+			if( pPrev > pBase && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
+				return 1;   /* `$fn(`, `$list(`: a variable's name, whatever its word */
+			}
+			if( pPrev->nType & PH7_TK_KEYWORD ){
+				sxu32 nKw = (sxu32)SX_PTR_TO_INT(pPrev->pUserData);
+				return nKw == PH7_TKWRD_STATIC || nKw == PH7_TKWRD_SELF || nKw == PH7_TKWRD_PARENT
+					|| (pPrev->nType & PH7_TK_MEMBER_NAME) != 0;
+			}
+			return (pPrev->nType & PH7_TK_ID) && (pPrev->nType & PH7_TK_OP) == 0
+				&& PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE;
+		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * The ", expecting" tail php prints for a reserved word that opens no operand,
+ * named itself: a position where an OPTIONAL element was just passed says what
+ * would have closed it -- `[` (an empty array, an empty subscript) and an array
+ * literal's comma want `]`, a bare `return` wants `;`.
+ */
+static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pBase,*pCur;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	if( pTok[-1].nType & PH7_TK_OSB ){
+		return "\"]\"";
+	}
+	if( (pTok[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_RETURN ){
+		return "\";\"";
+	}
+	if( (pTok[-1].nType & PH7_TK_COMMA) == 0 ){
+		return 0;
+	}
+	for( pCur = &pTok[-2] ; pCur >= pBase ; pCur-- ){
+		if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- > 0 ){
+				continue;
+			}
+			return (pCur->nType & PH7_TK_OSB) ? "\"]\"" : 0;
+		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/* Whether the token before pTok is the `new` operator. */
+static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pBase;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	return (pTok[-1].nType & PH7_TK_OP) && pTok[-1].pUserData
+		&& ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW;
+}
+/*
+ * Name pNext -- the token after a reserved word, or the one just past the slice
+ * when the slice ran out -- as what php's parser met there. A closer php's
+ * scanner refuses never reaches the parser: that refusal is the answer.
+ */
+static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zWant)
+{
+	SyToken *pTok = pNext;
+	sxi32 rc;
+	if( pTok == 0 && pGen->pTokenSet ){
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		if( pGen->pEnd >= pBase && pGen->pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
+			pTok = pGen->pEnd;
+		}
+	}
+	if( pTok && (pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && PH7_GenCloserRefused(pGen,pTok) ){
+		rc = PH7_GenUnmatchedCloser(pGen,pTok);
+	}else{
+		rc = PH7_GenSyntaxError(pGen,pNext,zWant);
+	}
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
+ * A reserved word where php's grammar wants an OPERAND. Compiled as a constant
+ * name it was `Undefined constant "abstract"` at run time, and `$x = print;`,
+ * `$x = isset;`, `$x = list;` ran -- all source php refuses before it runs a
+ * line. php names the word itself when it can open no operand at all, and
+ * otherwise the token after it, with what that construct needed there: `(` for
+ * array/list/isset/empty/eval/match/readonly/fn/function, a class for `new`,
+ * any operand for print/include/require/clone/throw. At the start of a call's
+ * argument every word but fn/function may still be a named-argument label, so
+ * what it needed there is `:`.
+ */
+static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
+{
+	SyToken *pNext = &pCur[1] < pGen->pEnd ? &pCur[1] : 0;
+	const char *zWant = 0;
+	int iKind = PH7_ReservedWordKind(pCur);
+	int bOk;
+	if( iKind == PH7_RSV_NONE || iKind == PH7_RSV_OPERAND ){
+		return SXRET_OK;
+	}
+	if( pNext && (pNext->nType & PH7_TK_NSSEP) ){
+		return SXRET_OK;   /* `namespace\f()`, `list\Item`: one name to php */
+	}
+	if( pNext && (pNext->nType & PH7_TK_COLON) && pCur->sData.nByte != sizeof("__halt_compiler")-1
+	 && ExprAtArgumentStart(pGen,pCur) ){
+		return SXRET_OK;   /* a named argument's label */
+	}
+	if( iKind == PH7_RSV_STRAY && (pCur->nType & PH7_TK_KEYWORD)
+	 && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_CLASS
+	 && ( ExprFollowsNew(pGen,pCur)
+	   || ( pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	        && PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_PAREN && ExprFollowsNew(pGen,&pCur[-1]) ) ) ){
+		return SXRET_OK;   /* `new class`, `new readonly class` */
+	}
+	switch( iKind ){
+	case PH7_RSV_PAREN:
+		if( pCur->sData.nByte == sizeof("readonly")-1 && ExprFollowsNew(pGen,pCur) ){
+			/* `new readonly` is the head of an anonymous class: only `class` goes on. */
+			bOk = pNext && (pNext->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pNext->pUserData) == PH7_TKWRD_CLASS;
+			zWant = "\"class\"";
+			if( !bOk ){
+				return ExprNameNextToken(pGen,pNext,zWant);
+			}
+			return SXRET_OK;
+		}
+		bOk = pNext && (pNext->nType & PH7_TK_LPAREN);
+		zWant = "\"(\"";
+		break;
+	case PH7_RSV_FUNC:
+		bOk = pNext && (pNext->nType & (PH7_TK_LPAREN|PH7_TK_AMPER|PH7_TK_OP)) != 0
+			&& ( (pNext->nType & (PH7_TK_LPAREN|PH7_TK_AMPER))
+			     || (pNext->sData.nByte == 1 && pNext->sData.zString[0] == '&') );
+		zWant = "\"(\"";
+		/* Not a label either: fn and function head their own production. */
+		if( !bOk ){
+			return ExprNameNextToken(pGen,pNext,zWant);
+		}
+		return SXRET_OK;
+	case PH7_RSV_NEW:
+		bOk = pNext && ( (pNext->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_FQNAME))
+		                 || (pNext->nType & PH7_TK_ID) );
+		zWant = "\"class\"";
+		if( bOk && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE
+		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_NSSEP)) ){
+			/* A class reference is a name, `static`, or an anonymous class: any
+			 * other reserved word is refused AT the word, `new new` and `new and`
+			 * included. */
+			int iNext = PH7_ReservedWordKind(pNext);
+			if( iNext != PH7_RSV_STATIC
+			 && !(iNext == PH7_RSV_PAREN && pNext->sData.nByte == sizeof("readonly")-1)
+			 && !((pNext->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pNext->pUserData) == PH7_TKWRD_CLASS) ){
+				sxi32 rc = PH7_GenSyntaxError(pGen,pNext,zWant);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		break;
+	case PH7_RSV_PREFIX:
+		bOk = pNext && ExprTokenOpensOperand(pNext);
+		break;
+	case PH7_RSV_STATIC:
+		/* `static::`, `static fn`, `new static`: only a call's argument asks. */
+		if( !ExprAtArgumentStart(pGen,pCur) ){
+			return SXRET_OK;
+		}
+		bOk = pNext && ( (pNext->nType & PH7_TK_KEYWORD)
+			|| ((pNext->nType & PH7_TK_OP) && pNext->sData.nByte == 2 && pNext->sData.zString[0] == ':') );
+		break;
+	default:
+		bOk = 0;
+		break;
+	}
+	if( bOk ){
+		return SXRET_OK;
+	}
+	{
+		sxi32 rc;
+		if( pCur->sData.nByte == sizeof("__halt_compiler")-1 && ExprAtArgumentStart(pGen,pCur) ){
+			/* The one reserved word php's grammar never takes as a label: named
+			 * itself, and after an argument's comma what closes the list. */
+			rc = PH7_GenSyntaxError(pGen,pCur,(pCur[-1].nType & PH7_TK_COMMA) ? "\")\"" : 0);
+		}else if( ExprAtArgumentStart(pGen,pCur) ){
+			return ExprNameNextToken(pGen,pNext,"\":\"");
+		}else if( iKind == PH7_RSV_STRAY ){
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
+		}else{
+			return ExprNameNextToken(pGen,pNext,zWant);
+		}
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
 	ph7_expr_node *pNode;
@@ -1202,6 +1517,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	SySetInit(&pNode->aNodeArgs,&pGen->pVm->sAllocator,sizeof(ph7_expr_node **));
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
+	if( !bAfterMemberOp && !iLastWasTerm ){
+		rc = ExprReservedOperand(&(*pGen),pCur);
+		if( rc != SXRET_OK ){
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc;
+		}
+	}
 	/* Start collecting tokens */
 	if( pCur->nType & PH7_TK_ELLIPSIS ){
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN) ){

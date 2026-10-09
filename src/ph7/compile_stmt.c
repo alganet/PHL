@@ -4243,7 +4243,6 @@ static sxi32 GenStateThrowNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRoot
  */
 PH7_PRIVATE sxi32 PH7_CompileThrow(ph7_gen_state *pGen)
 {
-	sxu32 nLine = pGen->pIn->nLine;
 	GenBlock *pBlock;
 	sxu32 nIdx;
 	sxi32 rc;
@@ -4251,7 +4250,8 @@ PH7_PRIVATE sxi32 PH7_CompileThrow(ph7_gen_state *pGen)
 	/* Compile the expression */
 	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
 	if( rc == SXERR_EMPTY ){
-		rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"throw: Expecting an exception class instance");
+		/* php's grammar wants the operand: it names the token standing there. */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
