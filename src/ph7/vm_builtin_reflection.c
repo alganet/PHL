@@ -9504,7 +9504,80 @@ static sxi32 ReflectPropReceiver(ph7_context *pCtx, ReflectMemberRef *pRef,
 		"ReflectionProperty::%s(): Argument #1 ($object) must be provided for instance properties",
 		zWho);
 }
-static int vm_builtin_ReflectionProperty_getValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+/*
+ * A hooked property's read, the way php's two getters take it: getValue() runs
+ * the get hook, as `$o->p` does, and getRawValue() reads the backing store,
+ * which a VIRTUAL property has none of. A virtual property with no get hook
+ * is write-only through both. SXERR_NOTFOUND: the caller reads the slot.
+ */
+static sxi32 ReflectHookRead(ph7_context *pCtx, ph7_class_instance *pObj,
+	VmClassAttr *pVmAttr, int bRaw)
+{
+	ph7_class_attr *pAttr = pVmAttr->pAttr;
+	sxi32 iHook = pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_VIRTUAL);
+	ph7_value sVal;
+	sxi32 rc;
+	if( iHook == PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+		return PH7_VmThrowException(pCtx, "Error", "Property %z::$%z is write-only",
+			&pObj->pClass->sDisp, &pAttr->sName);
+	}
+	if( (iHook & PH7_CLASS_ATTR_HOOK_GET) == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	if( bRaw ){
+		if( iHook & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+			return PH7_VmThrowException(pCtx, "Error",
+				"Must not read from virtual property %z::$%z",
+				&pObj->pClass->sDisp, &pAttr->sName);
+		}
+		return SXERR_NOTFOUND;
+	}
+	PH7_MemObjInit(pCtx->pVm, &sVal);
+	rc = PH7_VmHookGetAttrValue(pObj, pVmAttr, &sVal);
+	if( rc == SXRET_OK ){
+		ph7_result_value(pCtx, &sVal);
+	}
+	PH7_MemObjRelease(&sVal);
+	return rc;
+}
+/*
+ * The write side. setValue() runs the set hook; setRawValue() and its lazy
+ * twin write the backing store, refusing a VIRTUAL property, and a virtual
+ * property with no set hook is read-only through all three. The lazy writer
+ * refuses ANY virtual property first, with its own ReflectionException.
+ * SXERR_NOTFOUND: the caller writes the slot.
+ */
+#define REFLECT_WRITE_HOOKED 0 /* setValue() */
+#define REFLECT_WRITE_RAW    1 /* setRawValue() */
+#define REFLECT_WRITE_LAZY   2 /* setRawValueWithoutLazyInitialization() */
+static sxi32 ReflectHookWrite(ph7_context *pCtx, ph7_class_instance *pObj,
+	ph7_class_attr *pAttr, ph7_value *pVal, int iDoor)
+{
+	sxi32 iHook = pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_SET|PH7_CLASS_ATTR_HOOK_VIRTUAL);
+	if( iDoor == REFLECT_WRITE_LAZY && (iHook & PH7_CLASS_ATTR_HOOK_VIRTUAL) ){
+		ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass, pObj->pClass);
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"Can not use setRawValueWithoutLazyInitialization on virtual property %z::$%z",
+			&pDecl->sDisp, &pAttr->sName);
+	}
+	if( iHook == PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+		return PH7_VmThrowException(pCtx, "Error", "Property %z::$%z is read-only",
+			&pObj->pClass->sDisp, &pAttr->sName);
+	}
+	if( (iHook & PH7_CLASS_ATTR_HOOK_SET) == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	if( iDoor != REFLECT_WRITE_HOOKED ){
+		if( iHook & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+			return PH7_VmThrowException(pCtx, "Error",
+				"Must not write to virtual property %z::$%z",
+				&pObj->pClass->sDisp, &pAttr->sName);
+		}
+		return SXERR_NOTFOUND;
+	}
+	return PH7_VmHookSetAttrValue(pObj, pAttr, pVal);
+}
+static int ReflectPropGet(ph7_context *pCtx, int nArg, ph7_value **apArg, int bRaw)
 {
 	ReflectMemberRef sRef;
 	ph7_class_instance *pObj;
@@ -9518,7 +9591,8 @@ static int vm_builtin_ReflectionProperty_getValue(ph7_context *pCtx, int nArg, p
 	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
 		return ReflectStaticSlotRead(pCtx, sRef.pClass, sRef.pAttr);
 	}
-	rc = ReflectPropReceiver(pCtx, &sRef, nArg > 0 ? apArg[0] : 0, &pObj, "getValue");
+	rc = ReflectPropReceiver(pCtx, &sRef, nArg > 0 ? apArg[0] : 0, &pObj,
+		bRaw ? "getRawValue" : "getValue");
 	if( rc != PH7_OK ){
 		return rc;
 	}
@@ -9575,6 +9649,12 @@ static int vm_builtin_ReflectionProperty_getValue(ph7_context *pCtx, int nArg, p
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	if( pVmAttr->pAttr ){
+		rc = ReflectHookRead(pCtx, pObj, pVmAttr, bRaw);
+		if( rc != SXERR_NOTFOUND ){
+			return rc;
+		}
+	}
 	if( pVmAttr->iState & VM_CLASS_ATTR_UNINIT ){
 		ph7_class *pDecl = PH7_VmMemberOwnerClass(
 			pVmAttr->pAttr ? pVmAttr->pAttr->pDeclClass : 0,pObj->pClass);
@@ -9590,7 +9670,15 @@ static int vm_builtin_ReflectionProperty_getValue(ph7_context *pCtx, int nArg, p
 	}
 	return PH7_OK;
 }
-static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+static int vm_builtin_ReflectionProperty_getValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectPropGet(pCtx, nArg, apArg, 0);
+}
+static int vm_builtin_ReflectionProperty_getRawValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectPropGet(pCtx, nArg, apArg, 1);
+}
+static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iDoor)
 {
 	ReflectMemberRef sRef;
 	ph7_class_instance *pObj;
@@ -9612,7 +9700,9 @@ static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, p
 		}
 		return ReflectStaticSlotWrite(pCtx, sRef.pClass, sRef.pAttr, pVal);
 	}
-	rc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj, "setValue");
+	rc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj,
+		iDoor == REFLECT_WRITE_HOOKED ? "setValue" : iDoor == REFLECT_WRITE_RAW
+			? "setRawValue" : "setRawValueWithoutLazyInitialization");
 	if( rc != PH7_OK ){
 		return rc;
 	}
@@ -9695,6 +9785,13 @@ static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, p
 		if( pVal == 0 ){
 			pVal = &sNull;
 		}
+		if( pVmAttr->pAttr ){
+			rc = ReflectHookWrite(pCtx, pObj, pVmAttr->pAttr, pVal, iDoor);
+			if( rc != SXERR_NOTFOUND ){
+				PH7_MemObjRelease(&sNull);
+				return rc;
+			}
+		}
 		rc = ReflectEnforceStore(pCtx, pVmAttr->nIdx, pVal);
 		if( rc != SXRET_OK ){
 			PH7_MemObjRelease(&sNull);
@@ -9708,6 +9805,18 @@ static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, p
 		PH7_MemObjRelease(&sNull);
 	}
 	return PH7_OK;
+}
+static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_HOOKED);
+}
+static int vm_builtin_ReflectionProperty_setRawValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_RAW);
+}
+static int vm_builtin_ReflectionProperty_setRawValueLazy(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_LAZY);
 }
 static int vm_builtin_ReflectionProperty_isInitialized(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
@@ -9740,6 +9849,12 @@ static int vm_builtin_ReflectionProperty_isInitialized(ph7_context *pCtx, int nA
 		/* A VIRTUAL property has no slot to be uninitialized: php asks the
 		 * has_property handler, and ext/dom's answers yes for every name it
 		 * declares. */
+		ph7_result_bool(pCtx, 1);
+		return PH7_OK;
+	}
+	if( pVmAttr && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) ){
+		/* Neither has a virtual HOOKED property, whose slot is never written:
+		 * php's has_property answers that it exists. */
 		ph7_result_bool(pCtx, 1);
 		return PH7_OK;
 	}
@@ -10141,13 +10256,13 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		{ "setValue",    PH7_MOD_PUBLIC, "mixed $objectOrValue, mixed $value = ?", "@void",
 		  vm_builtin_ReflectionProperty_setValue },
 		{ "getRawValue", PH7_MOD_PUBLIC, "object $object", "mixed",
-		  vm_builtin_ReflectionProperty_getValue },
+		  vm_builtin_ReflectionProperty_getRawValue },
 		{ "setRawValue", PH7_MOD_PUBLIC, "object $object, mixed $value", "void",
-		  vm_builtin_ReflectionProperty_setValue },
+		  vm_builtin_ReflectionProperty_setRawValue },
 		/* On a non-lazy object — the only kind PHL has — php's two lazy writers
 		 * are an ordinary raw write and a no-op. */
 		{ "setRawValueWithoutLazyInitialization", PH7_MOD_PUBLIC,
-		  "object $object, mixed $value", "void", vm_builtin_ReflectionProperty_setValue },
+		  "object $object, mixed $value", "void", vm_builtin_ReflectionProperty_setRawValueLazy },
 		{ "skipLazyInitialization", PH7_MOD_PUBLIC, "object $object", "void",
 		  vm_builtin_ReflectionProperty_noop },
 		{ "isLazy",      PH7_MOD_PUBLIC, "object $object", "bool",

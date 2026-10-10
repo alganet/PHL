@@ -8408,6 +8408,32 @@ static ph7_class * VmHookMethodClass(ph7_class *pClass,ph7_class_attr *pAttr)
 	return pClass;
 }
 /*
+ * Call pAttr's set hook on pThis with pValue under the property's own guard.
+ * SXERR_NOTFOUND when the class holds no such hook; otherwise the call's own
+ * return code.
+ */
+static sxi32 VmHookCallSet(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class_attr *pAttr,ph7_value *pValue)
+{
+	char zHName[384];
+	sxu32 nHName;
+	ph7_class_method *pSetHook;
+	ph7_value sHookRet;
+	ph7_value *apHArg[1];
+	sxi32 rc;
+	nHName = SyBufferFormat(zHName,sizeof(zHName),"__phl_hook_set_%z",&pAttr->sName);
+	pSetHook = PH7_ClassExtractMethod(VmHookMethodClass(pThis->pClass,pAttr),zHName,nHName);
+	if( pSetHook == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	apHArg[0] = pValue;
+	PH7_MemObjInit(pVm,&sHookRet);
+	VmGuardPushIn(pVm,(void *)pThis,&pAttr->sName,VmHookScope(pAttr),'S');
+	rc = PH7_VmCallClassMethod(&(*pVm),pThis,pSetHook,&sHookRet,1,apHArg);
+	VmMagicGuardPop(pVm);
+	PH7_MemObjRelease(&sHookRet);
+	return rc;
+}
+/*
  * Dispatch the SET side of a hooked-property write: a plain backing-store write
  * when a BACKED property has no set hook, php's read-only Error when a virtual
  * one has none, the asymmetric set-visibility check (php checks
@@ -8421,9 +8447,6 @@ static ph7_class * VmHookMethodClass(ph7_class *pClass,ph7_class_attr *pAttr)
  */
 PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_class_attr *pHAttr,ph7_value *pValue)
 {
-	char zHName[384];
-	sxu32 nHName;
-	ph7_class_method *pSetHook;
 	if( (pHAttr->iFlags & (PH7_CLASS_ATTR_HOOK_SET|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0 ){
 		/* A BACKED property with only a get hook: php has no set hook to call, so
 		 * the write lands on the backing store as on a plain property -- the set
@@ -8474,18 +8497,7 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 			return SXRET_OK;
 		}
 	}
-	nHName = SyBufferFormat(zHName,sizeof(zHName),"__phl_hook_set_%z",&pHAttr->sName);
-	pSetHook = PH7_ClassExtractMethod(VmHookMethodClass(pHThis->pClass,pHAttr),zHName,nHName);
-	if( pSetHook ){
-		ph7_value sHookRet;
-		ph7_value *apHArg[1];
-		apHArg[0] = pValue;
-		PH7_MemObjInit(pVm,&sHookRet);
-		VmGuardPushIn(pVm,(void *)pHThis,&pHAttr->sName,VmHookScope(pHAttr),'S');
-		PH7_VmCallClassMethod(&(*pVm),pHThis,pSetHook,&sHookRet,1,apHArg);
-		VmMagicGuardPop(pVm);
-		PH7_MemObjRelease(&sHookRet);
-	}
+	(void)VmHookCallSet(&(*pVm),pHThis,pHAttr,pValue);
 	return SXRET_OK;
 }
 /*
@@ -8534,6 +8546,29 @@ PH7_PRIVATE sxi32 PH7_VmHookGetAttrValue(ph7_class_instance *pThis,VmClassAttr *
 	VmGuardPushIn(pVm,(void *)pThis,&pVmAttr->pAttr->sName,VmHookScope(pVmAttr->pAttr),'G');
 	rc = PH7_VmCallClassMethod(&(*pVm),pThis,pGetHook,pOut,0,0);
 	VmMagicGuardPop(pVm);
+	return rc;
+}
+/*
+ * Hook-aware attribute WRITE for a C caller that is not an assignment opcode
+ * -- ReflectionProperty::setValue(), which php sends through the set hook.
+ * No set-visibility check: php writes there from the declaring class's own
+ * scope. Returns SXERR_NOTFOUND when the property has no set hook (or
+ * execution is inside one of its own hook bodies) and the caller writes the
+ * raw slot; otherwise the hook call's own return code.
+ */
+PH7_PRIVATE sxi32 PH7_VmHookSetAttrValue(ph7_class_instance *pThis,ph7_class_attr *pAttr,ph7_value *pValue)
+{
+	ph7_vm *pVm = pThis->pVm;
+	sxi32 rc;
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) == 0
+	 || VmHookGuardHeld(pVm,(void *)pThis,pAttr) ){
+		return SXERR_NOTFOUND;
+	}
+	/* An internal function makes this call: the value binds weakly whatever the
+	 * caller's strict_types, and a refusal names no call site. */
+	pVm->bCallbackWeak = 1;
+	rc = VmHookCallSet(&(*pVm),pThis,pAttr,pValue);
+	pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
 	return rc;
 }
 /*
