@@ -2335,6 +2335,7 @@ static phl_phar * PharThis(ph7_context *pCtx)
 #define PHAR_RO_SETTING 1   /* "Write operations disabled by the php.ini setting phar.readonly" */
 #define PHAR_RO_STUB    2   /* "Cannot change stub, phar is read-only" */
 #define PHAR_RO_COMPRESS 3  /* "Phar is readonly, cannot change compression" */
+#define PHAR_RO_ARCHIVE 4   /* "Cannot write to archive - write operations restricted by INI setting" */
 static int PharRefuseWrite(ph7_context *pCtx,int eKind)
 {
 	phl_phar *pPhar = PharOfInstance(PH7_ContextThis(pCtx));
@@ -2357,6 +2358,10 @@ static int PharRefuseWrite(ph7_context *pCtx,int eKind)
 	case PHAR_RO_COMPRESS:
 		PH7_VmThrowException(pCtx,"BadMethodCallException",
 			"Phar is readonly, cannot change compression");
+		break;
+	case PHAR_RO_ARCHIVE:
+		PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Cannot write to archive - write operations restricted by INI setting");
 		break;
 	default:
 		PH7_VmThrowException(pCtx,"UnexpectedValueException",
@@ -3616,6 +3621,391 @@ static int vm_builtin_Phar_addEmptyDir(ph7_context *pCtx,int nArg,ph7_value **ap
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }
+/*
+ * buildFromIterator() and buildFromDirectory(): php's phar_build(), run once per
+ * element of a walk. An element is a FILE to copy in, and it names its entry one
+ * of two ways:
+ *
+ *  - with a base directory, the entry is the file's path past that directory, and
+ *    the iterator's KEY is never read. The base is expanded (absolute, `.`/`..`
+ *    collapsed) but a string VALUE is compared as given, so a relative value
+ *    under a relative base is "not in the base directory";
+ *  - without one, the entry is the key, which must be a string.
+ *
+ * The value is a path string, an open stream (copied from where it stands; its
+ * key is always the name), or an SplFileInfo -- which needs a base, since its
+ * key is whatever the iterator says. A directory iterator's own entries that
+ * are DIRECTORIES are skipped; any other directory a value names is copied as
+ * an empty file, the bytes a read of it gives. Each entry takes the source's
+ * permission bits. The answer maps every entry to the path opened, and the
+ * archive is written once, after the whole walk -- a refusal part-way leaves
+ * the entries already copied in the object but not on disk.
+ */
+#ifdef __WINNT__
+#define PHAR_IS_SLASH(c) ((c) == '/' || (c) == '\\')
+#else
+#define PHAR_IS_SLASH(c) ((c) == '/')
+#endif
+typedef struct PharBuild PharBuild;
+struct PharBuild {
+	ph7_context *pCtx;
+	phl_phar *pPhar;
+	const SyString *pIter;   /* the iterator's class, as every refusal names it */
+	const char *zBase;       /* the base directory as given, or 0 */
+	int nBase;
+	ph7_value *pRet;         /* entry => path opened */
+	ph7_class *pInfo;        /* SplFileInfo */
+	ph7_class *pDirIt;       /* DirectoryIterator: php's SPL_FS_DIR objects */
+};
+/* The `mode` a stream's own stat answers, or -1. */
+static int PharStreamMode(ph7_context *pCtx,const ph7_io_stream *pStream,void *pHandle,sxu32 *pMode)
+{
+	ph7_value *pArr,*pWorker,*pMode0;
+	int rc = -1;
+	if( pStream == 0 || pStream->xStat == 0 ){
+		return -1;
+	}
+	pArr = ph7_context_new_array(pCtx);
+	pWorker = ph7_context_new_scalar(pCtx);
+	if( pArr && pWorker && pStream->xStat(pHandle,pArr,pWorker) == PH7_OK ){
+		pMode0 = ph7_array_fetch(pArr,"mode",-1);
+		if( pMode0 ){
+			*pMode = (sxu32)ph7_value_to_int64(pMode0);
+			rc = 0;
+		}
+	}
+	if( pArr ){
+		ph7_context_release_value(pCtx,pArr);
+	}
+	if( pWorker ){
+		ph7_context_release_value(pCtx,pWorker);
+	}
+	return rc;
+}
+/* An SplFileInfo's path, through the native getter of the class php reads the
+ * object as -- a subclass overriding getPathname() does not change it. */
+static int PharInfoPath(PharBuild *pB,ph7_class_instance *pObj,ph7_class *pAs,SyBlob *pOut)
+{
+	ph7_vm *pVm = pB->pCtx->pVm;
+	ph7_class_method *pMethod = PH7_ClassExtractMethod(pAs,"getPathname",sizeof("getPathname")-1);
+	ph7_value sRes;
+	const char *z;
+	int n = 0;
+	sxi32 rc;
+	if( pMethod == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	PH7_MemObjInit(pVm,&sRes);
+	rc = PH7_VmCallClassMethod(pVm,pObj,pMethod,&sRes,0,0);
+	if( rc == SXRET_OK ){
+		z = ph7_value_to_string(&sRes,&n);
+		SyBlobAppend(pOut,z,(sxu32)n);
+	}
+	PH7_MemObjRelease(&sRes);
+	return rc;
+}
+static sxi32 PharBuildStep(ph7_vm *pVm,ph7_value *pKey,ph7_value *pValue,void *pUserData)
+{
+	PharBuild *pB = (PharBuild *)pUserData;
+	ph7_context *pCtx = pB->pCtx;
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	const ph7_io_stream *pStream = 0;
+	io_private *pDev = 0;
+	void *pHandle = 0;
+	SyBlob sFile,sBase,sData,sOpened;
+	const char *zFile = 0,*zKey = 0,*zPath;
+	int nFile = 0,nKey = 0,bSplObj = 0;
+	sxu32 iMode = 0666;
+	sxi32 rc = SXRET_OK;
+	SyBlobInit(&sFile,&pVm->sAllocator);
+	SyBlobInit(&sBase,&pVm->sAllocator);
+	SyBlobInit(&sData,&pVm->sAllocator);
+	SyBlobInit(&sOpened,&pVm->sAllocator);
+	if( ph7_value_is_string(pValue) ){
+		zFile = ph7_value_to_string(pValue,&nFile);
+	}else if( ph7_value_is_resource(pValue) ){
+		pDev = (io_private *)ph7_value_to_resource(pValue);
+		if( IO_PRIVATE_INVALID(pDev) ){
+			rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+				"Iterator %z returned an invalid stream handle",pB->pIter);
+			goto done;
+		}
+		if( !ph7_value_is_string(pKey) ){
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Iterator %z returned an invalid key (must return a string)",pB->pIter);
+			goto done;
+		}
+		zKey = ph7_value_to_string(pKey,&nKey);
+		SyBlobAppend(&sOpened,"[stream]",sizeof("[stream]")-1);
+	}else if( ph7_value_is_object(pValue) && pB->pInfo
+	       && PH7_VmInstanceOf(((ph7_class_instance *)pValue->x.pOther)->pClass,pB->pInfo) ){
+		ph7_class_instance *pObj = (ph7_class_instance *)pValue->x.pOther;
+		int bDirIt = pB->pDirIt && PH7_VmInstanceOf(pObj->pClass,pB->pDirIt);
+		if( pB->nBase < 1 ){
+			rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+				"Iterator %z returns an SplFileInfo object, so base directory must be specified",
+				pB->pIter);
+			goto done;
+		}
+		rc = PharInfoPath(pB,pObj,bDirIt ? pB->pDirIt : pB->pInfo,&sBase);
+		if( rc != SXRET_OK ){
+			goto done;
+		}
+		SyBlobNullAppend(&sBase);
+		if( bDirIt && pVfs && pVfs->xIsdir
+		 && pVfs->xIsdir((const char *)SyBlobData(&sBase)) == PH7_OK ){
+			goto done; /* a directory iterator's directories are not copied */
+		}
+		PH7_VfsExpandPath(pCtx,(const char *)SyBlobData(&sBase),(int)SyBlobLength(&sBase),&sFile);
+		zFile = (const char *)SyBlobData(&sFile);
+		nFile = (int)SyBlobLength(&sFile);
+		bSplObj = 1;
+	}else{
+		rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Iterator %z returned an invalid value (must return a string, a stream, or an SplFileInfo object)",
+			pB->pIter);
+		goto done;
+	}
+	if( pDev == 0 ){
+		if( pB->nBase > 0 ){
+			const char *zDir;
+			int nDir,iAt;
+			SyBlobReset(&sBase);
+			PH7_VfsExpandPath(pCtx,pB->zBase,pB->nBase,&sBase);
+			zDir = (const char *)SyBlobData(&sBase);
+			nDir = (int)SyBlobLength(&sBase);
+			iAt = nDir - (nDir > 0 && PHAR_IS_SLASH(zDir[nDir-1]) ? 1 : 0);
+			if( nDir < 1 || nFile < nDir || SyMemcmp(zFile,zDir,(sxu32)nDir) != 0
+			 || (iAt < nFile && !PHAR_IS_SLASH(zFile[iAt])) ){
+				rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+					"Iterator %z returned a path \"%.*s\" that is not in the base directory \"%.*s\"",
+					pB->pIter,nFile,zFile,nDir,zDir);
+				goto done;
+			}
+			if( nFile == nDir ){
+				goto done; /* the base itself names no entry */
+			}
+			zKey = &zFile[nDir];
+			nKey = nFile - nDir;
+			if( zKey[0] == '/' || zKey[0] == '\\' ){
+				zKey++;
+				nKey--;
+			}
+		}else{
+			if( !ph7_value_is_string(pKey) ){
+				rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+					"Iterator %z returned an invalid key (must return a string)",pB->pIter);
+				goto done;
+			}
+			zKey = ph7_value_to_string(pKey,&nKey);
+		}
+		/* A C string for the device lookup; zFile may alias sFile itself. */
+		if( !bSplObj ){
+			SyBlobAppend(&sFile,zFile,(sxu32)nFile);
+		}
+		SyBlobNullAppend(&sFile);
+		zFile = (const char *)SyBlobData(&sFile);
+		zPath = zFile;
+		pStream = PH7_VmGetStreamDevice(pVm,&zPath,nFile);
+		pHandle = pStream ? PH7_StreamOpenHandle(pVm,pStream,zPath,PH7_IO_OPEN_RDONLY,
+			FALSE,0,FALSE,0,0) : 0;
+		if( pHandle == 0 ){
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Iterator %z returned a file that could not be opened \"%.*s\"",
+				pB->pIter,nFile,zFile);
+			goto done;
+		}
+		/* php answers the name the plain-file wrapper opened: the expanded one. */
+		if( zPath == zFile ){
+			PH7_VfsExpandPath(pCtx,zFile,nFile,&sOpened);
+		}else{
+			SyBlobAppend(&sOpened,zFile,(sxu32)nFile);
+		}
+	}
+	/* php's magic `.phar` directory is never written from outside. */
+	{
+		const char *z = zKey;
+		int n = nKey;
+		if( n > 0 && z[0] == '/' ){
+			z++;
+			n--;
+		}
+		if( n >= 5 && SyMemcmp(z,".phar",5) == 0 && (n == 5 || z[5] == '/' || z[5] == '\\') ){
+			goto done;
+		}
+	}
+	if( pDev ){
+		char zBuf[4096];
+		ph7_int64 nRead;
+		while( (nRead = PH7_StreamRead(pDev,zBuf,(ph7_int64)sizeof(zBuf))) > 0 ){
+			SyBlobAppend(&sData,zBuf,(sxu32)nRead);
+		}
+		if( PharStreamMode(pCtx,pDev->pStream,pDev->pHandle,&iMode) == 0 ){
+			iMode &= 0777;
+		}
+	}else{
+		PH7_StreamReadWholeFile(pHandle,pStream,&sData);
+		if( PharStreamMode(pCtx,pStream,pHandle,&iMode) == 0 ){
+			iMode &= 0777;
+		}
+	}
+	if( PharAddBytes(pCtx,pB->pPhar,zKey,nKey,(const char *)SyBlobData(&sData),
+			(int)SyBlobLength(&sData),0) == 0 ){
+		phl_phar_ent *pEnt = PharFindEnt(pB->pPhar,zKey,nKey);
+		ph7_value *pOpened = ph7_context_new_scalar(pCtx);
+		if( pEnt ){
+			pEnt->nFlags = (pEnt->nFlags & ~(sxu32)0777) | iMode;
+		}
+		if( pOpened ){
+			ph7_value *pName = ph7_context_new_scalar(pCtx);
+			ph7_value_string(pOpened,(const char *)SyBlobData(&sOpened),(int)SyBlobLength(&sOpened));
+			if( pName ){
+				ph7_value_string(pName,zKey,nKey);
+				ph7_array_add_elem(pB->pRet,pName,pOpened);
+				ph7_context_release_value(pCtx,pName);
+			}
+			ph7_context_release_value(pCtx,pOpened);
+		}
+	}
+done:
+	if( pHandle ){
+		PH7_StreamCloseHandle(pStream,pHandle);
+	}
+	SyBlobRelease(&sFile);
+	SyBlobRelease(&sBase);
+	SyBlobRelease(&sData);
+	SyBlobRelease(&sOpened);
+	return rc;
+}
+/* The walk both doors share; pIt is the iterator, already built. */
+static int PharBuildFrom(ph7_context *pCtx,phl_phar *pPhar,ph7_value *pIt,const char *zBase,int nBase)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	PharBuild sB;
+	sxi32 rc;
+	SyZero(&sB,sizeof(sB));
+	sB.pCtx = pCtx;
+	sB.pPhar = pPhar;
+	sB.pIter = &((ph7_class_instance *)pIt->x.pOther)->pClass->sDisp;
+	sB.zBase = zBase;
+	sB.nBase = nBase;
+	sB.pInfo = PH7_VmExtractClass(pVm,"SplFileInfo",sizeof("SplFileInfo")-1,FALSE,0);
+	sB.pDirIt = PH7_VmExtractClass(pVm,"DirectoryIterator",sizeof("DirectoryIterator")-1,FALSE,0);
+	sB.pRet = ph7_context_new_array(pCtx);
+	if( sB.pRet == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	rc = PH7_VmIteratorWalk(pVm,pIt,PharBuildStep,&sB);
+	if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+		return rc;
+	}
+	/* php's flush writes nothing for an archive with no entries, so a walk
+	 * that added none leaves no file behind. */
+	if( pPhar->nEnt > 0 ){
+		PharCommit(pPhar);
+	}
+	ph7_result_value(pCtx,sB.pRet);
+	return PH7_OK;
+}
+static int vm_builtin_Phar_buildFromIterator(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	phl_phar *pPhar;
+	const char *zBase = 0;
+	int nBase = 0;
+	if( PharRefuseWrite(pCtx,PHAR_RO_WRITE) ){
+		return PH7_OK;
+	}
+	pPhar = PharThis(pCtx);
+	if( pPhar == 0 || nArg < 1 || !ph7_value_is_object(apArg[0]) ){
+		return PH7_OK;
+	}
+	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+		zBase = ph7_value_to_string(apArg[1],&nBase);
+	}
+	return PharBuildFrom(pCtx,pPhar,apArg[0],zBase,nBase);
+}
+/* `new $cls(...$apArg)` from C, into *pOut; PH7_OK or the constructor's throw. */
+static sxi32 PharNewIterator(ph7_context *pCtx,const char *zClass,int nArg,ph7_value **apArg,
+	ph7_value *pOut)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class *pClass = PH7_VmExtractClass(pVm,zClass,(sxu32)SyStrlen(zClass),FALSE,0);
+	ph7_class_method *pCons;
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	if( pClass == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	pObj = PH7_NewClassInstance(pVm,pClass);
+	if( pObj == 0 ){
+		return SXERR_MEM;
+	}
+	/* The value takes the instance's one reference. */
+	pOut->x.pOther = pObj;
+	MemObjSetType(pOut,MEMOBJ_OBJ);
+	pCons = PH7_ClassExtractMethod(pClass,"__construct",sizeof("__construct")-1);
+	if( pCons == 0 ){
+		return PH7_OK;
+	}
+	rc = PH7_VmCallClassMethod(pVm,pObj,pCons,0,nArg,apArg);
+	return rc == SXRET_OK ? PH7_OK : rc;
+}
+static int vm_builtin_Phar_buildFromDirectory(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	phl_phar *pPhar;
+	ph7_value sDir,sFlags,sRegex,sRii,sOuter,*apCtor[2];
+	const char *zDir,*zRegex = "";
+	int nDir = 0,nRegex = 0;
+	sxi32 rc;
+	if( nArg < 1 ){
+		return PH7_OK;
+	}
+	zDir = ph7_value_to_string(apArg[0],&nDir);
+	if( SyByteFind(zDir,(sxu32)nDir,0,0) == SXRET_OK ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"%z(): Argument #1 ($directory) must not contain any null bytes",&pCtx->pFunc->sName);
+	}
+	if( PharRefuseWrite(pCtx,PHAR_RO_ARCHIVE) ){
+		return PH7_OK;
+	}
+	pPhar = PharThis(pCtx);
+	if( pPhar == 0 ){
+		return PH7_OK;
+	}
+	if( nArg > 1 ){
+		zRegex = ph7_value_to_string(apArg[1],&nRegex);
+	}
+	/* php's own pipeline: every entry of the tree, leaves only, filtered by the
+	 * pattern when there is one, with paths spelled with `/`. */
+	PH7_MemObjInit(pVm,&sDir);
+	PH7_MemObjInit(pVm,&sRii);
+	PH7_MemObjInit(pVm,&sOuter);
+	PH7_MemObjInitFromInt(pVm,&sFlags,4096 /* SKIP_DOTS */ | 8192 /* UNIX_PATHS */);
+	apCtor[0] = apArg[0];
+	apCtor[1] = &sFlags;
+	rc = PharNewIterator(pCtx,"RecursiveDirectoryIterator",2,apCtor,&sDir);
+	if( rc == PH7_OK ){
+		apCtor[0] = &sDir;
+		rc = PharNewIterator(pCtx,"RecursiveIteratorIterator",1,apCtor,&sRii);
+	}
+	if( rc == PH7_OK && nRegex > 0 ){
+		PH7_MemObjInit(pVm,&sRegex);
+		ph7_value_string(&sRegex,zRegex,nRegex);
+		apCtor[0] = &sRii;
+		apCtor[1] = &sRegex;
+		rc = PharNewIterator(pCtx,"RegexIterator",2,apCtor,&sOuter);
+		PH7_MemObjRelease(&sRegex);
+	}
+	if( rc == PH7_OK ){
+		rc = PharBuildFrom(pCtx,pPhar,nRegex > 0 ? &sOuter : &sRii,zDir,nDir);
+	}
+	PH7_MemObjRelease(&sOuter);
+	PH7_MemObjRelease(&sRii);
+	PH7_MemObjRelease(&sDir);
+	PH7_MemObjRelease(&sFlags);
+	return rc == PH7_EXCEPTION || rc == PH7_ABORT ? rc : PH7_OK;
+}
 static int vm_builtin_Phar_delete(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar;
@@ -4505,6 +4895,10 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		  vm_builtin_Phar_addFile },
 		{ "addFromString", PH7_MOD_PUBLIC, "string $localName, string $contents", "@void",
 		  vm_builtin_Phar_addFromString },
+		{ "buildFromDirectory", PH7_MOD_PUBLIC, "string $directory, string $pattern = \"\"",
+		  "@array", vm_builtin_Phar_buildFromDirectory },
+		{ "buildFromIterator", PH7_MOD_PUBLIC, "Traversable $iterator, ?string $baseDirectory = null",
+		  "@array", vm_builtin_Phar_buildFromIterator },
 		{ "compressFiles", PH7_MOD_PUBLIC, "int $compression", "@void",
 		  vm_builtin_Phar_compressFiles },
 		{ "decompressFiles", PH7_MOD_PUBLIC, "", "@true", vm_builtin_Phar_decompressFiles },

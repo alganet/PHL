@@ -30,7 +30,7 @@
 -............................................................. 1891 / 3328 ( 56%)
 -............................................................. 1952 / 3328 ( 58%)
 +............FF............................................... 1891 / 3328 ( 56%)
-+..EE....EE...E............................................... 1952 / 3328 ( 58%)
++.............E............................................... 1952 / 3328 ( 58%)
  ............................................................. 2013 / 3328 ( 60%)
  ............................................................. 2074 / 3328 ( 62%)
  ............................................................. 2135 / 3328 ( 64%)
@@ -62,11 +62,11 @@
  Time: @TIME@
  
 -There were 14 errors:
-+There were 25 errors:
++There were 21 errors:
  
  1) Composer\Test\Command\AuditCommandTest::testAuditPackageWithNoSecurityVulnerabilities
  Composer\Downloader\TransportException: curl error 6 while downloading https://repo.packagist.org/packages.json: Could not resolve host: repo.packagist.org
-@@ -293,7 +293,48 @@
+@@ -293,7 +293,22 @@
  @ROOT@/vendor/symfony/console/Tester/CommandCompletionTester.php:47
  @ROOT@/tests/Composer/Test/CompletionFunctionalTest.php:136
  
@@ -79,62 +79,36 @@
 +@ROOT@/src/Composer/Json/JsonFormatter.php:70
 +@ROOT@/tests/Composer/Test/Json/JsonFormatterTest.php:33
 +
-+14) Composer\Test\Package\Archiver\ArchiveManagerTest::testArchiveTar
-+Error: Call to undefined method PharData::buildFromIterator()
-+
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
-+@ROOT@/src/Composer/Package/Archiver/ArchiveManager.php:221
-+@ROOT@/tests/Composer/Test/Package/Archiver/ArchiveManagerTest.php:69
-+
-+15) Composer\Test\Package\Archiver\ArchiveManagerTest::testArchiveCustomFileName
-+Error: Call to undefined method PharData::buildFromIterator()
-+
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
-+@ROOT@/src/Composer/Package/Archiver/ArchiveManager.php:221
-+@ROOT@/tests/Composer/Test/Package/Archiver/ArchiveManagerTest.php:90
-+
-+16) Composer\Test\Package\Archiver\PharArchiverTest::testTarArchive
-+Error: Call to undefined method PharData::buildFromIterator()
-+
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
-+@ROOT@/tests/Composer/Test/Package/Archiver/PharArchiverTest.php:29
-+
-+17) Composer\Test\Package\Archiver\PharArchiverTest::testZipArchive
-+Error: Call to undefined method PharData::buildFromIterator()
-+
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
-+@ROOT@/tests/Composer/Test/Package/Archiver/PharArchiverTest.php:44
-+
-+18) Composer\Test\Package\Archiver\ZipArchiverTest::testFolderWithBackslashes
++14) Composer\Test\Package\Archiver\ZipArchiverTest::testFolderWithBackslashes
 +ZipArchive::addFile(): No such file or directory
 +
 +@ROOT@/src/Composer/Package/Archiver/ZipArchiver.php:58
 +@ROOT@/tests/Composer/Test/Package/Archiver/ZipArchiverTest.php:86
 +@ROOT@/tests/Composer/Test/Package/Archiver/ZipArchiverTest.php:65
 +
-+19) Composer\Test\Repository\PlatformRepositoryTest::testLibraryInformation with data set "intl" ('intl', '\nintl\n\nInternationalizatio...0 => 0', array('100', '32.0.1', '7.0.0', '2016.2'), array(array(array('ResourceBundle', 'create'), array('root', 'ICUDATA', false), Composer\Test\Repository\ResourceBundleStub Object ()), array(array('IntlChar', 'getUnicodeVersion'), array(), array(7, 0, 0, 0))), array(array('INTL_ICU_VERSION', null, '100')), array(array('ResourceBundle'), array('IntlChar')))
++15) Composer\Test\Repository\PlatformRepositoryTest::testLibraryInformation with data set "intl" ('intl', '\nintl\n\nInternationalizatio...0 => 0', array('100', '32.0.1', '7.0.0', '2016.2'), array(array(array('ResourceBundle', 'create'), array('root', 'ICUDATA', false), Composer\Test\Repository\ResourceBundleStub Object ()), array(array('IntlChar', 'getUnicodeVersion'), array(), array(7, 0, 0, 0))), array(array('INTL_ICU_VERSION', null, '100')), array(array('ResourceBundle'), array('IntlChar')))
  TypeError: Mock_Runtime_@HASH@::invoke(): Argument #1 ($callable) must be of type callable, array given, called in @ROOT@/src/Composer/Repository/PlatformRepository.php on line 346
  
  @ROOT@/src/Composer/Repository/PlatformRepository.php:346
-@@ -302,17 +343,48 @@
+@@ -302,17 +317,48 @@
  @ROOT@/src/Composer/Repository/PlatformRepository.php:775
  @ROOT@/tests/Composer/Test/Repository/PlatformRepositoryTest.php:1354
  
 -14) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
-+20) Composer\Test\Util\FilesystemTest::testCopy
++16) Composer\Test\Util\FilesystemTest::testCopy
 +Error: Call to undefined method RecursiveIteratorIterator::getSubPathname()
 +
 +@ROOT@/src/Composer/Util/Filesystem.php:410
 +@ROOT@/tests/Composer/Test/Util/FilesystemTest.php:366
 +
-+21) Composer\Test\Util\FilesystemTest::testCopyThenRemove
++17) Composer\Test\Util\FilesystemTest::testCopyThenRemove
 +Error: Call to undefined method RecursiveIteratorIterator::getSubPathname()
 +
 +@ROOT@/src/Composer/Util/Filesystem.php:410
 +@ROOT@/src/Composer/Util/Filesystem.php:358
 +@ROOT@/tests/Composer/Test/Util/FilesystemTest.php:394
 +
-+22) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
++18) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
  Composer\Downloader\TransportException: The "https://bitbucket.org/seldaek/composer-live-test-repo/raw/master/composer-unit-test-download-me.txt" file could not be downloaded: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 -Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 +Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not know
@@ -143,19 +117,19 @@
  @ROOT@/src/Composer/Util/RemoteFilesystem.php:122
  @ROOT@/tests/Composer/Test/Util/RemoteFilesystemTest.php:325
  
-+23) Composer\Test\Util\TarTest::testReturnsNullIfTheTarIsEmpty
++19) Composer\Test\Util\TarTest::testReturnsNullIfTheTarIsEmpty
 +UnexpectedValueException: internal corruption of phar "@ROOT@/tests/Composer/Test/Util/Fixtures/Tar/empty.tar.gz" (truncated entry)
 +
 +@ROOT@/src/Composer/Util/Tar.php:25
 +@ROOT@/tests/Composer/Test/Util/TarTest.php:33
 +
-+24) Composer\Test\Util\TarTest::testReturnsComposerJsonInTarRoot
++20) Composer\Test\Util\TarTest::testReturnsComposerJsonInTarRoot
 +UnexpectedValueException: internal corruption of phar "@ROOT@/tests/Composer/Test/Util/Fixtures/Tar/root.tar.gz" (truncated entry)
 +
 +@ROOT@/src/Composer/Util/Tar.php:25
 +@ROOT@/tests/Composer/Test/Util/TarTest.php:51
 +
-+25) Composer\Test\Util\TarTest::testReturnsComposerJsonInFirstFolder
++21) Composer\Test\Util\TarTest::testReturnsComposerJsonInFirstFolder
 +UnexpectedValueException: internal corruption of phar "@ROOT@/tests/Composer/Test/Util/Fixtures/Tar/folder.tar.gz" (truncated entry)
 +
 +@ROOT@/src/Composer/Util/Tar.php:25
@@ -168,7 +142,7 @@
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
-@@ -326,7 +398,12 @@
+@@ -326,7 +372,12 @@
  @ROOT@/vendor/symfony/console/Tester/TesterTrait.php:121
  @ROOT@/tests/Composer/Test/Command/DiagnoseCommandTest.php:50
  
@@ -182,7 +156,7 @@
  Failed asserting that two strings are identical.
  --- Expected
  +++ Actual
-@@ -342,7 +419,7 @@
+@@ -342,7 +393,7 @@
  
  @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:121
  
@@ -191,7 +165,7 @@
  Failed asserting that two strings are identical.
  --- Expected
  +++ Actual
-@@ -357,7 +434,7 @@
+@@ -357,7 +408,7 @@
  
  @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:151
  
@@ -200,7 +174,7 @@
  Failed asserting that two strings are identical.
  --- Expected
  +++ Actual
-@@ -372,10 +449,10 @@
+@@ -372,10 +423,10 @@
  
  @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:178
  
@@ -213,7 +187,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -397,11 +474,20 @@
+@@ -397,11 +448,20 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -235,7 +209,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -412,13 +498,81 @@
+@@ -412,13 +472,81 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -253,11 +227,10 @@
 ++
 +
 + Use the option --with-all-dependencies (-W) to allow upgrades, downgrades and removals for packages currently locked to specific versions.
- 
- @ROOT@/tests/Composer/Test/InstallerTest.php:489
- @ROOT@/tests/Composer/Test/InstallerTest.php:256
- 
--9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++
++@ROOT@/tests/Composer/Test/InstallerTest.php:489
++@ROOT@/tests/Composer/Test/InstallerTest.php:256
++
 +10) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
@@ -273,10 +246,11 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo` to temporarily ignore these required extensions.
 ++    - Root composer.json requires php ^20 but your php version (8.5.0) does not satisfy that requirement.
-+
-+@ROOT@/tests/Composer/Test/InstallerTest.php:489
-+@ROOT@/tests/Composer/Test/InstallerTest.php:256
-+
+ 
+ @ROOT@/tests/Composer/Test/InstallerTest.php:489
+ @ROOT@/tests/Composer/Test/InstallerTest.php:256
+ 
+-9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +11) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
@@ -319,7 +293,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -440,11 +594,20 @@
+@@ -440,11 +568,20 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -341,7 +315,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +618,170 @@
+@@ -455,14 +592,170 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -378,10 +352,10 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo` to temporarily ignore these required extensions.
 ++    - Root composer.json requires php ^20 but your php version (8.5.0) does not satisfy that requirement.
- 
- @ROOT@/tests/Composer/Test/InstallerTest.php:489
- @ROOT@/tests/Composer/Test/InstallerTest.php:272
- 
++
++@ROOT@/tests/Composer/Test/InstallerTest.php:489
++@ROOT@/tests/Composer/Test/InstallerTest.php:272
++
 +16) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
@@ -416,10 +390,10 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo-baz --ignore-platform-req=ext-foo-bar` to temporarily ignore these required extensions.
 ++    - b/b 1.0.1 requires ext-foo-bar 10.* -> it has the wrong version installed (5.0.3 provided by __root__ 1.0.0+no-version-set).
-+
-+@ROOT@/tests/Composer/Test/InstallerTest.php:489
-+@ROOT@/tests/Composer/Test/InstallerTest.php:272
-+
+ 
+ @ROOT@/tests/Composer/Test/InstallerTest.php:489
+ @ROOT@/tests/Composer/Test/InstallerTest.php:272
+ 
 +18) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit
 +Failed asserting that two strings are equal.
 +--- Expected
@@ -510,7 +484,7 @@
 +
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7345, Errors: 25, Failures: 25, Skipped: 6.
++Tests: 3328, Assertions: 7351, Errors: 21, Failures: 25, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  
