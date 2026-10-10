@@ -8611,6 +8611,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm);
 #define PH7_PHAR_IT_PATHNAME    6
 #define PH7_PHAR_IT_HASCHILDREN 7
 #define PH7_PHAR_IT_GETCHILDREN 8
+#define PH7_PHAR_IT_SUBPATH     9
+#define PH7_PHAR_IT_SUBPATHNAME 10
 PH7_PRIVATE ProchHostFunction PH7_PharIterBody(ph7_class_instance *pThis,sxi32 iOp);
 PH7_PRIVATE int PH7_PharStreamIs(const ph7_io_stream *pStream);
 PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal);

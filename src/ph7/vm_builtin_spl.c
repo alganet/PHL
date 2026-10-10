@@ -10309,7 +10309,7 @@ static int vm_builtin_SplFileInfo_getPath(ph7_context *pCtx,int nArg,ph7_value *
 }
 /*
  * A Phar IS a RecursiveDirectoryIterator, and php declares none of the iteration
- * on it: the nine bodies below are the ones a Phar runs, and each hands an
+ * on it: the bodies that use this are the ones a Phar runs, and each hands an
  * archive to the archive's own (PH7_PharIterBody), which walks the manifest.
  */
 #define SPL_PHAR_INHERITED(OP) do{ \
@@ -11414,6 +11414,26 @@ static VmDirHandle * SplDirState(ph7_vm *pVm,ph7_class_instance *pThis)
 	SyBlobInit(&sPath,&pVm->sAllocator);
 	SyBlobAppend(&sPath,zPath,(sxu32)nPath);
 	iIndex = PH7_NativeAttrInt(pThis,SDI_I);
+	if( PH7_PharIterBody(pThis,PH7_PHAR_IT_REWIND) ){
+		/* An archive walks its own manifest and keeps these slots in step
+		 * itself; the handle is only what lets the inherited bodies run, so
+		 * the open must not move the archive off the entry it stands on. */
+		int nEntry = 0;
+		const char *zEntry = SfiStr(pThis,SDI_E,&nEntry);
+		SyBlob sEntry;
+		SyBlobInit(&sEntry,&pVm->sAllocator);
+		SyBlobAppend(&sEntry,zEntry,(sxu32)nEntry);
+		pH = SplDirOpen(pVm,pThis,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+		PH7_NativeSetAttrStr(pVm,pThis,SFI_P,(const char *)SyBlobData(&sPath),
+			(int)SyBlobLength(&sPath));
+		PH7_NativeSetAttrStr(pVm,pThis,SDI_E,(const char *)SyBlobData(&sEntry),
+			(int)SyBlobLength(&sEntry));
+		PH7_NativeSetAttrStr(pVm,pThis,SFI_N,"",0);
+		PH7_NativeSetAttrInt(pVm,pThis,SDI_I,iIndex);
+		SyBlobRelease(&sEntry);
+		SyBlobRelease(&sPath);
+		return pH;
+	}
 	pH = SplDirOpen(pVm,pThis,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
 	SyBlobRelease(&sPath);
 	if( pH == 0 ){
@@ -12032,7 +12052,9 @@ static int vm_builtin_RecursiveDirectoryIterator_getSubPath(ph7_context *pCtx,in
 	ph7_value **apArg)
 {
 	int nSub = 0;
-	const char *zSub = SfiStr(PH7_ContextThis(pCtx),SDI_S,&nSub);
+	const char *zSub;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_SUBPATH);
+	zSub = SfiStr(PH7_ContextThis(pCtx),SDI_S,&nSub);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	ph7_result_string(pCtx,zSub,nSub);
@@ -12043,8 +12065,10 @@ static int vm_builtin_RecursiveDirectoryIterator_getSubPathname(ph7_context *pCt
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	int nSub = 0,nEntry = 0;
-	const char *zSub = SfiStr(pThis,SDI_S,&nSub);
+	const char *zSub;
 	SyBlob sOut;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_SUBPATHNAME);
+	zSub = SfiStr(pThis,SDI_S,&nSub);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( nSub < 1 ){
