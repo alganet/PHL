@@ -5,6 +5,7 @@
 #include "ph7int.h"
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 #include <stdio.h>
+#include <stdlib.h> /* realpath, _fullpath, free */
 #include <time.h>   /* an entry's modification time, stamped as php stamps it */
 #ifdef PH7_ENABLE_ZLIB
 #include <zlib.h>
@@ -1036,6 +1037,93 @@ static int PharNameIsExecutable(const char *zPath,int nPath)
 	}
 	return 0;
 }
+/*
+ * The name an archive is KNOWN by. php expands the name it is given before it
+ * opens anything (expand_filepath(), CWD_FILEPATH): an existing file is its
+ * realpath, and a new one is its directory's realpath joined to the name, so
+ * `a.tar`, `./a.tar`, `d/../a.tar` and a symlink to it are all one archive
+ * named by its absolute path. That name is what every url the archive answers
+ * is built on -- `key()`, `getPathname()`, `getPath()`, `__FILE__` inside it.
+ * On Windows php writes it with `/`.
+ *
+ * Answers 1 with the name in *pOut, 0 when the name is a stream url (left as
+ * spelled), and -1 when the directory it would live in does not exist -- which
+ * php refuses before it creates anything.
+ */
+static int PharCanonicalPath(ph7_vm *pVm,const char *zPath,int nPath,SyBlob *pOut)
+{
+	SyBlob sIn;
+	char *zFull;
+	int i,rc = -1;
+	for( i = 0 ; i + 2 < nPath ; ++i ){
+		if( zPath[i] == ':' && zPath[i+1] == '/' && zPath[i+2] == '/' ){
+			return 0;
+		}
+		if( zPath[i] == '/' || zPath[i] == '\\' ){
+			break;
+		}
+	}
+	SyBlobInit(&sIn,&pVm->sAllocator);
+	SyBlobAppend(&sIn,zPath,(sxu32)nPath);
+	SyBlobNullAppend(&sIn);
+	SyBlobReset(pOut);
+#ifdef __WINNT__
+	/* _fullpath() is lexical, which is all a missing name has; the directory
+	 * must still exist for php to create anything in it. */
+	zFull = _fullpath(0,(const char *)SyBlobData(&sIn),0);
+	if( zFull ){
+		const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+		sxu32 n = (sxu32)SyStrlen(zFull),j;
+		for( j = n ; j > 0 && zFull[j-1] != '\\' && zFull[j-1] != '/' ; --j ){}
+		if( j > 0 ){
+			char c = zFull[j > 3 ? j-1 : j];
+			zFull[j > 3 ? j-1 : j] = 0;
+			rc = (pVfs && pVfs->xIsdir && pVfs->xIsdir(zFull) == PH7_OK) ? 1 : -1;
+			zFull[j > 3 ? j-1 : j] = c;
+		}
+		if( rc == 1 ){
+			for( j = 0 ; j < n ; ++j ){
+				if( zFull[j] == '\\' ){
+					zFull[j] = '/';
+				}
+			}
+			SyBlobAppend(pOut,zFull,n);
+		}
+		free(zFull);
+	}
+#else
+	zFull = realpath((const char *)SyBlobData(&sIn),0);
+	if( zFull ){
+		SyBlobAppend(pOut,zFull,(sxu32)SyStrlen(zFull));
+		free(zFull);
+		rc = 1;
+	}else{
+		/* Not there yet: the directory's real path, then the name as written. */
+		const char *zIn = (const char *)SyBlobData(&sIn);
+		int nDir = nPath;
+		while( nDir > 0 && zIn[nDir-1] != '/' ){
+			nDir--;
+		}
+		if( nDir < nPath ){
+			char *zDir;
+			((char *)zIn)[nDir > 1 ? nDir-1 : nDir] = 0;
+			zDir = realpath(nDir > 0 ? zIn : ".",0);
+			if( zDir ){
+				sxu32 nReal = (sxu32)SyStrlen(zDir);
+				SyBlobAppend(pOut,zDir,nReal);
+				if( nReal == 0 || zDir[nReal-1] != '/' ){
+					SyBlobAppend(pOut,"/",1);
+				}
+				SyBlobAppend(pOut,&zPath[nDir],(sxu32)(nPath - nDir));
+				free(zDir);
+				rc = 1;
+			}
+		}
+	}
+#endif
+	SyBlobRelease(&sIn);
+	return rc;
+}
 static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData,
 	const char **pzErr)
 {
@@ -1046,13 +1134,20 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 	SyBlob sPath;
 	int rc;
 	*pzErr = 0;
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	if( PharCanonicalPath(pVm,zPath,nPath,&sPath) > 0 ){
+		nPath = (int)SyBlobLength(&sPath);
+	}else{
+		SyBlobReset(&sPath);
+		SyBlobAppend(&sPath,zPath,(sxu32)nPath);
+	}
+	SyBlobNullAppend(&sPath);
+	zPath = (const char *)SyBlobData(&sPath);
 	pPhar = PharFindByPath(pVm,zPath,nPath);
 	if( pPhar ){
+		SyBlobRelease(&sPath);
 		return pPhar;
 	}
-	SyBlobInit(&sPath,&pVm->sAllocator);
-	SyBlobAppend(&sPath,zPath,(sxu32)nPath);
-	SyBlobNullAppend(&sPath);
 	zTail = (const char *)SyBlobData(&sPath);
 	pStream = PH7_VmGetStreamDevice(pVm,&zTail,nPath);
 	if( pStream == 0 ){
@@ -1645,6 +1740,15 @@ static int PharPathIsFile(ph7_vm *pVm,const char *zPath)
 	}
 	return pVfs->xIsfile(zPath) == PH7_OK;
 }
+/* ...or is there nothing at all under it? */
+static int PharPathMissing(ph7_vm *pVm,const char *zPath)
+{
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	if( pVfs == 0 || pVfs->xFileExists == 0 ){
+		return 0;
+	}
+	return pVfs->xFileExists(zPath) != PH7_OK;
+}
 /*
  * `phar://<archive>/<entry>`. Which part is which is not spelled in the url, so
  * php works it out: the first component may be an ALIAS a running archive
@@ -1685,7 +1789,17 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 			SyBlobAppend(&sTry,zUrl,(sxu32)i);
 			SyBlobNullAppend(&sTry);
 			rc = PharPathIsFile(pVm,(const char *)SyBlobData(&sTry));
-			if( rc ){
+			if( !rc && PharPathMissing(pVm,(const char *)SyBlobData(&sTry)) ){
+				/* A new archive nothing has been written into yet is on no
+				 * disk; it is open under the name it was expanded to. */
+				SyBlob sCanon;
+				SyBlobInit(&sCanon,&pVm->sAllocator);
+				if( PharCanonicalPath(pVm,zUrl,i,&sCanon) > 0 ){
+					pPhar = PharFindByPath(pVm,(const char *)SyBlobData(&sCanon),
+						(int)SyBlobLength(&sCanon));
+				}
+				SyBlobRelease(&sCanon);
+			}else if( rc ){
 				const char *zErr = 0;
 				pPhar = PharOpenPath(pVm,(const char *)SyBlobData(&sTry),i,0,&zErr);
 				if( pPhar == 0 ){
@@ -1717,8 +1831,10 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
  * push realpath()s them); a phar:// url has no realpath() to ask, and the
  * archive's own reader normalizes only what it looks an ENTRY up by.
  *
- * The ARCHIVE half is left exactly as the url spells it -- an alias stays an
- * alias -- because the entry is the half a `..` can be written in.
+ * The ARCHIVE half is the archive's own name, whatever the url spelled: php
+ * records `phar://<the archive's absolute path>/<entry>` for a relative
+ * spelling and for an ALIAS alike, so `phar://app.phar/x.php` and
+ * `phar:///abs/app.phar/x.php` are one file to the once-registry too.
  */
 PH7_PRIVATE int PH7_PharCanonicalUrl(ph7_vm *pVm,const char *zPath,int nPath,SyBlob *pOut)
 {
@@ -1738,7 +1854,8 @@ PH7_PRIVATE int PH7_PharCanonicalUrl(ph7_vm *pVm,const char *zPath,int nPath,SyB
 	SyBlobInit(&sNorm,&pVm->sAllocator);
 	PharNormalize(zEnt,nEnt,&sNorm);
 	SyBlobReset(pOut);
-	SyBlobAppend(pOut,zPath,(sxu32)(zEnt - zPath));
+	SyBlobAppend(pOut,"phar://",sizeof("phar://")-1);
+	SyBlobAppend(pOut,SyBlobData(&pPhar->sPath),SyBlobLength(&pPhar->sPath));
 	if( SyBlobLength(&sNorm) > 0 ){
 		SyBlobAppend(pOut,"/",1);
 		SyBlobAppend(pOut,SyBlobData(&sNorm),SyBlobLength(&sNorm));
@@ -2571,8 +2688,9 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar;
-	const char *zPath,*zErr;
-	int nPath = 0,bData;
+	const char *zPath,*zName,*zErr;
+	int nPath = 0,nName,bData,rcName;
+	SyBlob sName;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
 	}
@@ -2585,7 +2703,13 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	 * second is what joins the walk's url and its entry with `/` on Windows. */
 	PH7_NativeSetAttrInt(pCtx->pVm,pThis,"__f",
 		nArg > 1 ? ph7_value_to_int64(apArg[1]) : (sxi64)(0x1000|0x2000));
-	if( !bData && PharFormatFromName(zPath,nPath,0) == 0 ){
+	/* A trailing `/` names the same archive (`a.tar/` is `a.tar`); every
+	 * refusal still quotes the name as it was given. */
+	nName = nPath;
+	while( nName > 1 && zPath[nName-1] == '/' ){
+		nName--;
+	}
+	if( !bData && PharFormatFromName(zPath,nName,0) == 0 ){
 		/* php screens the NAME of an executable archive before it looks at the
 		 * file: a `.phar` somewhere in the last component is what makes a name
 		 * one at all. A PharData is not screened -- it opens whatever it is
@@ -2594,28 +2718,44 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 			"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 			nPath,zPath);
 	}
-	if( !PharPathIsFile(pCtx->pVm,zPath) && PharFindByPath(pCtx->pVm,zPath,nPath) == 0 ){
+	/* The name the archive is known by from here on: what its urls are built
+	 * on, what an already-open archive is found under, and what a refusal of
+	 * the file's CONTENTS names. */
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	rcName = PharCanonicalPath(pCtx->pVm,zPath,nName,&sName);
+	if( rcName <= 0 ){
+		SyBlobReset(&sName);
+		SyBlobAppend(&sName,zPath,(sxu32)nName);
+	}
+	SyBlobNullAppend(&sName);
+	zName = (const char *)SyBlobData(&sName);
+	nName = (int)SyBlobLength(&sName);
+	if( !PharPathIsFile(pCtx->pVm,zName) && PharFindByPath(pCtx->pVm,zName,nName) == 0 ){
 		/*
-		 * A name with no file behind it is a NEW archive, and php decides three
+		 * A name with no file behind it is a NEW archive, and php decides four
 		 * things about it before creating one: whether the extension names a
-		 * format at all, whether an EXECUTABLE archive may be created (that is
-		 * what `phar.readonly` guards -- a PharData is exempt, which is why an
+		 * format at all, whether the directory it would be written into exists,
+		 * whether an EXECUTABLE archive may be created (that is what
+		 * `phar.readonly` guards -- a PharData is exempt, which is why an
 		 * installer can build a .tar on a stock php), and which of the three
 		 * formats the name asks for. Nothing is written until something is
 		 * added: php's file does not appear at construction either.
 		 */
-		int iFmt = PharFormatFromName(zPath,nPath,bData);
-		if( iFmt == 0 ){
+		int iFmt = PharFormatFromName(zName,nName,bData);
+		if( iFmt == 0 || rcName < 0 ){
+			SyBlobRelease(&sName);
 			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 				nPath,zPath);
 		}
 		if( !bData && PharReadonly(pCtx->pVm) ){
+			SyBlobRelease(&sName);
 			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"creating archive \"%.*s\" disabled by the php.ini setting phar.readonly",
 				nPath,zPath);
 		}
-		pPhar = PharNewEmpty(pCtx->pVm,zPath,nPath,iFmt,bData);
+		pPhar = PharNewEmpty(pCtx->pVm,zName,nName,iFmt,bData);
+		SyBlobRelease(&sName);
 		if( pPhar == 0 ){
 			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
@@ -2626,24 +2766,28 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
 		return PH7_OK;
 	}
-	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,bData,&zErr);
+	pPhar = PharOpenPath(pCtx->pVm,zName,nName,bData,&zErr);
 	if( pPhar == 0 ){
 		/* php's own two sentences: one for a file it cannot read at all, one for
 		 * a file whose contents are not an archive. */
+		int rc;
 		if( zErr && SyStrncmp(zErr,"unable to open",sizeof("unable to open")-1) == 0 ){
-			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot open phar file \"%.*s\": %s",nPath,zPath,zErr);
-		}
-		if( zErr && PharSigSentence(zErr) ){
+		}else if( zErr && PharSigSentence(zErr) ){
 			/* php's third sentence, and the only one that names the archive
 			 * FIRST: `phar "…" SHA512 signature could not be verified: …`. */
-			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-				"phar \"%.*s\" %s",nPath,zPath,zErr);
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"phar \"%.*s\" %s",nName,zName,zErr);
+		}else{
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"internal corruption of phar \"%.*s\" (%s)",nName,zName,
+				zErr ? zErr : "truncated entry");
 		}
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"internal corruption of phar \"%.*s\" (%s)",nPath,zPath,
-			zErr ? zErr : "truncated entry");
+		SyBlobRelease(&sName);
+		return rc;
 	}
+	SyBlobRelease(&sName);
 	if( bData ){
 		pPhar->bData = 1;
 	}

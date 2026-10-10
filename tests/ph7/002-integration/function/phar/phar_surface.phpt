@@ -21,7 +21,7 @@ $dir = sys_get_temp_dir() . '/phlt-pharro-' . getmypid();
 @mkdir($dir);
 set_error_handler(function ($n, $s) use (&$dir) {
     if (!(error_reporting() & $n)) { return true; }
-    echo '  [', $n, '] ', str_replace([$dir, strtr($dir, '/', '\\')], '<dir>', $s), "\n";
+    echo '  [', $n, '] ', str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), $dir, strtr($dir, '/', '\\')], '<dir>', $s), "\n";
     return true;
 });
 function show($label, $cb) {
@@ -29,7 +29,7 @@ function show($label, $cb) {
     echo $label, ': ';
     try { echo var_export($cb(), true), "\n"; }
     catch (Throwable $e) {
-        echo get_class($e), ': ', str_replace($dir, '<dir>', $e->getMessage()), "\n";
+        echo get_class($e), ': ', str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), $dir], '<dir>', $e->getMessage()), "\n";
     }
 }
 

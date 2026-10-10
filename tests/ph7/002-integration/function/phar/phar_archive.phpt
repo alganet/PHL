@@ -23,7 +23,7 @@ error_reporting(E_ALL);
 $dir = sys_get_temp_dir() . '/phlt-phar-' . getmypid();
 @mkdir($dir);
 set_error_handler(function ($n, $s) use (&$dir) {
-    echo '  [', $n, '] ', str_replace([realpath($dir) ?: $dir, $dir], '<dir>', $s), "\n";
+    echo '  [', $n, '] ', str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), realpath($dir) ?: $dir, $dir], '<dir>', $s), "\n";
     return true;
 });
 function show($label, $cb) {
@@ -31,7 +31,7 @@ function show($label, $cb) {
     echo $label, ': ';
     try { echo var_export($cb(), true), "\n"; }
     catch (Throwable $e) {
-        echo get_class($e), ': ', str_replace([realpath($dir) ?: $dir, $dir], '<dir>', $e->getMessage()), "\n";
+        echo get_class($e), ': ', str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), realpath($dir) ?: $dir, $dir], '<dir>', $e->getMessage()), "\n";
     }
 }
 $p = $dir . '/t.phar';
@@ -60,7 +60,7 @@ echo "-- ...and so does the OBJECT, which is a directory iterator over itself\n"
 $it = new Phar($p);
 foreach ($it as $key => $info) {
     printf("  %-8s dir=%d %s\n", $info->getFilename(), (int) $info->isDir(),
-        str_replace([realpath($dir) ?: $dir, $dir], '<dir>', $key));
+        str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), realpath($dir) ?: $dir, $dir], '<dir>', $key));
 }
 $flat = [];
 foreach (new RecursiveIteratorIterator(new Phar($p)) as $info) { $flat[] = $info->getFilename(); }

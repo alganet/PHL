@@ -29,7 +29,7 @@ $dir = sys_get_temp_dir() . '/phlt-pathop-' . getmypid();
 foreach (glob($dir . '/*') as $f) { @unlink($f); }
 set_error_handler(function ($n, $s) use ($dir) {
     if (!(error_reporting() & $n)) { return true; }
-    echo '    [', $n, '] ', str_replace([$dir, strtr($dir, '/', '\\')], '<d>', $s), "\n";
+    echo '    [', $n, '] ', str_replace([strtr(realpath($dir) ?: $dir, '\\', '/'), $dir, strtr($dir, '/', '\\')], '<d>', $s), "\n";
     return true;
 });
 foreach (['a.phar' => 'Phar', 'b.tar' => 'PharData'] as $name => $class) {

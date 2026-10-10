@@ -15,6 +15,7 @@ answer the bare entry, or the directory holding the archive.
 <?php
 $d = str_replace('\\', '/', sys_get_temp_dir()) . '/phl_phar_entry_path_' . getmypid();
 @mkdir($d);
+$d = strtr(realpath($d), '\\', '/');   /* the archive is known by its real path */
 $w = new PharData("$d/a.tar");
 $w->addFromString('x.txt', 'X');
 $w->addFromString('sub/y.txt', 'Y');

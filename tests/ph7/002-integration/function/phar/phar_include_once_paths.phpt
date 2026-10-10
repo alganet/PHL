@@ -32,7 +32,7 @@ $p = $dir . '/inc.phar';
 $ph = new Phar($p);
 $ph->addFromString('inc.php',
     "<?php\n"
-    . "\$dd = [realpath(\$GLOBALS['d']) ?: \$GLOBALS['d'], \$GLOBALS['d']];\n"
+    . "\$dd = [strtr(realpath(\$GLOBALS['d']) ?: \$GLOBALS['d'], '\\\\', '/'), realpath(\$GLOBALS['d']) ?: \$GLOBALS['d'], \$GLOBALS['d']];\n"
     . "echo 'FILE=', str_replace(\$dd, '<d>', __FILE__), \"\\n\";\n"
     . "echo 'DIR=', str_replace(\$dd, '<d>', __DIR__), \"\\n\";\n"
     . "interface PharIncOnce {}\n");

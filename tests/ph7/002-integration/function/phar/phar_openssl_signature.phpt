@@ -36,7 +36,7 @@ $key = openssl_pkey_get_private($priv);
 $pub = openssl_pkey_get_details($key)['key'];
 /* a message may name the directory with symlinks resolved (macOS's /private/var) */
 $clean = static function (string $s) use ($dir): string {
-    return str_replace([(realpath($dir) ?: $dir) . '/', $dir . '/'], '', $s);
+    return str_replace([strtr(realpath($dir) ?: $dir, '\\', '/') . '/', (realpath($dir) ?: $dir) . '/', $dir . '/'], '', $s);
 };
 
 echo "-- the build reports what it can sign with\n";
