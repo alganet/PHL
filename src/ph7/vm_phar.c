@@ -4951,10 +4951,13 @@ static void PharInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 }
 /* The same, under its own address: it is how PH7_PharIterBody() tells an
  * ARCHIVE (Phar, PharData, a userland subclass of either) from a PharFileInfo
- * and from every other directory iterator. */
+ * and from every other directory iterator. Only the nearest release hook
+ * runs, so the parent's is chained by hand: an inherited body may have opened
+ * a directory handle keyed by this instance (`var_dump($phar)` does). */
 static void PharArchiveRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	PharInstanceRelease(pVm,pThis);
+	PH7_SplDirClose(pVm,pThis);
 }
 PH7_PRIVATE ProchHostFunction PH7_PharIterBody(ph7_class_instance *pThis,sxi32 iOp)
 {

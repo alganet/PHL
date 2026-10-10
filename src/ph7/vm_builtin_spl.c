@@ -11258,6 +11258,15 @@ static void SplDirClose(ph7_vm *pVm,ph7_class_instance *pThis)
 		SyMemBackendFree(&pVm->sAllocator,pH);
 	}
 }
+/* The same, for a subclass that states its OWN release hook: only the nearest
+ * hook runs, so Phar and PharData -- which extend RecursiveDirectoryIterator
+ * -- chain this one themselves, or a handle an inherited body opened outlives
+ * the archive and its instance address answers "already initialized" to the
+ * next directory iterator allocated there. */
+PH7_PRIVATE void PH7_SplDirClose(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	SplDirClose(pVm,pThis);
+}
 /*
  * Close every DIR the program still held at VM shutdown. xRelease (SplDirClose
  * above) covers an instance the program DESTROYED; an iterator alive at script

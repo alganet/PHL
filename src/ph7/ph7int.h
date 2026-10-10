@@ -9020,6 +9020,7 @@ PH7_PRIVATE ph7_value * PH7_ClassInstanceFetchAttr(ph7_class_instance *pThis,con
 PH7_PRIVATE int PH7_VmDimFetchWritable(ph7_class *pClass);
 PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,int bCreate);
 PH7_PRIVATE void PH7_SplDirVmRelease(ph7_vm *pVm);
+PH7_PRIVATE void PH7_SplDirClose(ph7_vm *pVm,ph7_class_instance *pThis);
 /* Called from the VM's reset and release paths, which every build has: the
  * tiny one answers them with the stubs at the tail of vm_phar.c. */
 PH7_PRIVATE void PH7_PharVmReset(ph7_vm *pVm);
