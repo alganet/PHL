@@ -2251,6 +2251,7 @@ PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal)
 #define PHAR_SLOT_RES  "__res"    /* the phl_phar */
 #define PHAR_SLOT_CUR  "__cur"    /* the iteration cursor */
 #define PHAR_SLOT_DIR  "__dir"    /* the directory this iterator walks ("" = the root) */
+#define PHAR_SLOT_SUB  "__sub"    /* php's sub path: null until getChildren() sets one */
 #define PHAR_SLOT_ENT  "__ent"    /* PharFileInfo: the entry name */
 #define PHAR_SLOT_PHAR "__phar"   /* PharFileInfo: the archive's path */
 
@@ -2689,6 +2690,56 @@ static int PharSigSentence(const char *zErr)
 	return 0;
 }
 /* ---- Phar::__construct ---- */
+/*
+ * `new Phar('phar://<archive>/<dir>')`: an archive already on disk, walked from
+ * one of its directories. php splits the url, opens the archive by its own
+ * name, and hands the directory iterator the url rebuilt on that name -- the
+ * entry `..`-collapsed and without its trailing `/`. That is also how
+ * getChildren() descends: it runs the class's constructor on the entry's url.
+ * A url that names no archive is refused as one, and an entry that is no
+ * directory is the iterator's refusal, which opening a file as a directory
+ * through the phar wrapper words as "operation failed".
+ */
+static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
+	const char *zUrl,int nUrl,int bData)
+{
+	const int nHead = (int)(sizeof("phar://")-1);
+	const char *zEnt,*zErr;
+	phl_phar *pPhar;
+	SyBlob sDir;
+	int nEnt;
+	pPhar = PharResolveUrl(pCtx->pVm,&zUrl[nHead],nUrl - nHead,&zEnt,&nEnt,&zErr);
+	if( pPhar == 0 || (!bData && PharFormatFromName((const char *)SyBlobData(&pPhar->sPath),
+			(int)SyBlobLength(&pPhar->sPath),0) == 0) ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Cannot create a phar archive from a URL like \"%.*s\". Phar objects can only be created from local files",
+			nUrl,zUrl);
+	}
+	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+	PharNormalize(zEnt,nEnt,&sDir);
+	if( SyBlobLength(&sDir) > 0
+	 && !PharIsDir(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir)) ){
+		SyBlob sOut;
+		int rc;
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		PharUrl(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir),&sOut);
+		rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"RecursiveDirectoryIterator::__construct(%.*s): Failed to open directory: operation failed",
+			(int)SyBlobLength(&sOut),(const char *)SyBlobData(&sOut));
+		SyBlobRelease(&sOut);
+		SyBlobRelease(&sDir);
+		return rc;
+	}
+	if( bData ){
+		pPhar->bData = 1;
+	}
+	PharAttach(pThis,pPhar);
+	PharSetInt(pThis,PHAR_SLOT_CUR,0);
+	PharSetStr(pThis,PHAR_SLOT_DIR,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
+	PharSyncWalk(pCtx->pVm,pThis,pPhar);
+	SyBlobRelease(&sDir);
+	return PH7_OK;
+}
 static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -2708,6 +2759,10 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	 * second is what joins the walk's url and its entry with `/` on Windows. */
 	PH7_NativeSetAttrInt(pCtx->pVm,pThis,"__f",
 		nArg > 1 ? ph7_value_to_int64(apArg[1]) : (sxi64)(0x1000|0x2000));
+	if( nPath >= (int)(sizeof("phar://")-1)
+	 && SyStrnicmp(zPath,"phar://",sizeof("phar://")-1) == 0 ){
+		return PharConstructUrl(pCtx,pThis,zPath,nPath,bData);
+	}
 	/* A trailing `/` names the same archive (`a.tar/` is `a.tar`); every
 	 * refusal still quotes the name as it was given. */
 	nName = nPath;
@@ -3233,9 +3288,7 @@ static int vm_builtin_Phar_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	return PH7_OK;
 }
-/* The RECURSIVE half: a directory child has children, and descending into one
- * answers another Phar -- php hands back the same class, positioned on the
- * subdirectory. */
+/* The RECURSIVE half: a directory child has children. */
 static int vm_builtin_Phar_hasChildren(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -3253,35 +3306,81 @@ static int vm_builtin_Phar_hasChildren(ph7_context *pCtx,int nArg,ph7_value **ap
 	ph7_result_bool(pCtx,bDir);
 	return PH7_OK;
 }
+/*
+ * php's getChildren() is `new static(<the entry's url>, <these flags>)` -- the
+ * constructor RUN, a subclass's own included -- and only then is the child's
+ * sub path set. It never asks whether the entry is a directory: a file's url
+ * is the constructor's refusal, and past the end the walk's own directory
+ * joined with an empty name opens that directory over again.
+ */
 static int vm_builtin_Phar_getChildren(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar = PharOfInstance(pThis);
+	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pKid;
-	SyBlob sName;
-	int bDir = 0;
+	ph7_class_method *pCons;
+	ph7_value sUrl,sFlags,sKid,*apCtor[2],*pSub;
+	SyBlob sName,sPath;
+	const char *z;
+	int n,i;
+	sxi32 rc;
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	if( pPhar == 0 ){
+	if( pPhar == 0 || pThis->pClass == 0 ){
 		return PH7_OK;
 	}
-	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
-	if( !PharCursorChild(pThis,pPhar,&sName,&bDir) || !bDir ){
+	SyBlobInit(&sName,&pVm->sAllocator);
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	if( !PharCursorChild(pThis,pPhar,&sName,0) ){
+		PharCursorDir(pThis,&sName);
+		if( SyBlobLength(&sName) > 0 ){
+			SyBlobAppend(&sName,"/",1);
+		}
+	}
+	PharUrl(pPhar,(const char *)SyBlobData(&sName),(int)SyBlobLength(&sName),&sPath);
+	/* The entry's own name, "" past the end. */
+	z = (const char *)SyBlobData(&sName);
+	n = (int)SyBlobLength(&sName);
+	for( i = n ; i > 0 && z[i-1] != '/' ; --i ){
+	}
+	pKid = PH7_NewClassInstance(pVm,pThis->pClass);
+	if( pKid == 0 ){
+		SyBlobRelease(&sPath);
 		SyBlobRelease(&sName);
-		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	pKid = pThis->pClass ? PH7_NewClassInstance(pCtx->pVm,pThis->pClass) : 0;
-	if( pKid ){
-		PharAttach(pKid,pPhar);
-		PharSetInt(pKid,PHAR_SLOT_CUR,0);
-		PharSetStr(pKid,PHAR_SLOT_DIR,(const char *)SyBlobData(&sName),
-			(int)SyBlobLength(&sName));
-		PH7_NativeSetAttrInt(pCtx->pVm,pKid,"__f",PH7_NativeAttrInt(pThis,"__f"));
-		PharSyncWalk(pCtx->pVm,pKid,pPhar);
-		PH7_NativeResultObject(pCtx,pKid);
+	/* The value takes the instance's one reference. */
+	PH7_MemObjInit(pVm,&sKid);
+	sKid.x.pOther = pKid;
+	MemObjSetType(&sKid,MEMOBJ_OBJ);
+	PH7_MemObjInit(pVm,&sUrl);
+	ph7_value_string(&sUrl,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+	PH7_MemObjInitFromInt(pVm,&sFlags,PH7_NativeAttrInt(pThis,"__f"));
+	apCtor[0] = &sUrl;
+	apCtor[1] = &sFlags;
+	rc = SXRET_OK;
+	pCons = PH7_ClassExtractMethod(pThis->pClass,"__construct",sizeof("__construct")-1);
+	if( pCons ){
+		rc = PH7_VmCallClassMethod(pVm,pKid,pCons,0,2,apCtor);
 	}
+	PH7_MemObjRelease(&sUrl);
+	PH7_MemObjRelease(&sFlags);
+	if( rc == SXRET_OK ){
+		/* The parent's sub path, a `/` and the entry; the entry alone at the top. */
+		SyBlobReset(&sPath);
+		pSub = PH7_NativeAttr(pThis,PHAR_SLOT_SUB);
+		if( pSub && (pSub->iFlags & MEMOBJ_STRING) && SyBlobLength(&pSub->sBlob) > 0 ){
+			SyBlobAppend(&sPath,SyBlobData(&pSub->sBlob),SyBlobLength(&pSub->sBlob));
+			SyBlobAppend(&sPath,"/",1);
+		}
+		SyBlobAppend(&sPath,&z[i],(sxu32)(n - i));
+		PharSetStr(pKid,PHAR_SLOT_SUB,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+		ph7_result_value(pCtx,&sKid);
+	}
+	PH7_MemObjRelease(&sKid);
+	SyBlobRelease(&sPath);
 	SyBlobRelease(&sName);
-	return PH7_OK;
+	return rc == PH7_EXCEPTION || rc == PH7_ABORT ? rc : PH7_OK;
 }
 /*
  * `getFilename()` on a Phar is the ITERATOR's name, not the archive's, and
@@ -3337,43 +3436,61 @@ static int vm_builtin_Phar_getPathname(ph7_context *pCtx,int nArg,ph7_value **ap
 	return PH7_OK;
 }
 /*
- * php's sub path is the directory a child walk was opened on, relative to the
- * archive's root -- exactly what getChildren() hands the child -- and the sub
- * pathname joins it with the current entry; past the end that leaves the sub
- * path and a trailing slash (`e/`), and nothing at the root.
+ * php's sub path is what getChildren() set on a child walk -- the parent's sub
+ * path, a `/` and the entry it descended into -- and the sub pathname joins it
+ * with the current entry's name. A walk the constructor opened has none, so
+ * its sub pathname is the bare entry name even when the walk started in a
+ * subdirectory; past the end the entry is empty (`e/`, and nothing at the top).
  */
+static void PharSubPath(ph7_class_instance *pThis,SyBlob *pOut,int *pbSet)
+{
+	ph7_value *pSub = PH7_NativeAttr(pThis,PHAR_SLOT_SUB);
+	*pbSet = pSub != 0 && (pSub->iFlags & MEMOBJ_STRING) != 0;
+	if( *pbSet ){
+		SyBlobAppend(pOut,SyBlobData(&pSub->sBlob),SyBlobLength(&pSub->sBlob));
+	}
+}
 static int vm_builtin_Phar_getSubPath(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar = PharOfInstance(pThis);
-	SyBlob sDir;
+	SyBlob sSub;
+	int bSet;
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	if( pPhar == 0 ){
 		return PH7_OK;
 	}
-	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
-	PharCursorDir(pThis,&sDir);
-	ph7_result_string(pCtx,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
-	SyBlobRelease(&sDir);
+	SyBlobInit(&sSub,&pCtx->pVm->sAllocator);
+	PharSubPath(pThis,&sSub,&bSet);
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sSub),(int)SyBlobLength(&sSub));
+	SyBlobRelease(&sSub);
 	return PH7_OK;
 }
 static int vm_builtin_Phar_getSubPathname(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar = PharOfInstance(pThis);
-	SyBlob sName;
+	SyBlob sName,sOut;
+	const char *z;
+	int n,i,bSet;
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	if( pPhar == 0 ){
 		return PH7_OK;
 	}
 	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
-	if( !PharCursorChild(pThis,pPhar,&sName,0) ){
-		PharCursorDir(pThis,&sName);
-		if( SyBlobLength(&sName) > 0 ){
-			SyBlobAppend(&sName,"/",1);
-		}
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	PharCursorChild(pThis,pPhar,&sName,0);
+	z = (const char *)SyBlobData(&sName);
+	n = (int)SyBlobLength(&sName);
+	for( i = n ; i > 0 && z[i-1] != '/' ; --i ){
 	}
-	ph7_result_string(pCtx,(const char *)SyBlobData(&sName),(int)SyBlobLength(&sName));
+	PharSubPath(pThis,&sOut,&bSet);
+	if( bSet ){
+		SyBlobAppend(&sOut,"/",1);
+	}
+	SyBlobAppend(&sOut,&z[i],(sxu32)(n - i));
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
 	SyBlobRelease(&sName);
 	return PH7_OK;
 }
@@ -4873,7 +4990,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ PHAR_SLOT_CUR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
 		  { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ PHAR_SLOT_DIR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
-		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 }
+		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
+		{ PHAR_SLOT_SUB, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
+		  { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 }
 	};
 	static const PH7_NativePropDef aInfoProp[] = {
 		{ PHAR_SLOT_RES,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
