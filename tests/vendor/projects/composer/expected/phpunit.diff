@@ -80,29 +80,29 @@
 +@ROOT@/tests/Composer/Test/Json/JsonFormatterTest.php:33
 +
 +14) Composer\Test\Package\Archiver\ArchiveManagerTest::testArchiveTar
-+ArgumentCountError: PharData::__construct() expects at most 3 arguments, 4 given
++Error: Call to undefined method PharData::buildFromIterator()
 +
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:59
++@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
 +@ROOT@/src/Composer/Package/Archiver/ArchiveManager.php:221
 +@ROOT@/tests/Composer/Test/Package/Archiver/ArchiveManagerTest.php:69
 +
 +15) Composer\Test\Package\Archiver\ArchiveManagerTest::testArchiveCustomFileName
-+ArgumentCountError: PharData::__construct() expects at most 3 arguments, 4 given
++Error: Call to undefined method PharData::buildFromIterator()
 +
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:59
++@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
 +@ROOT@/src/Composer/Package/Archiver/ArchiveManager.php:221
 +@ROOT@/tests/Composer/Test/Package/Archiver/ArchiveManagerTest.php:90
 +
 +16) Composer\Test\Package\Archiver\PharArchiverTest::testTarArchive
-+ArgumentCountError: PharData::__construct() expects at most 3 arguments, 4 given
++Error: Call to undefined method PharData::buildFromIterator()
 +
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:59
++@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
 +@ROOT@/tests/Composer/Test/Package/Archiver/PharArchiverTest.php:29
 +
 +17) Composer\Test\Package\Archiver\PharArchiverTest::testZipArchive
-+ArgumentCountError: PharData::__construct() expects at most 3 arguments, 4 given
++Error: Call to undefined method PharData::buildFromIterator()
 +
-+@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:59
++@ROOT@/src/Composer/Package/Archiver/PharArchiver.php:67
 +@ROOT@/tests/Composer/Test/Package/Archiver/PharArchiverTest.php:44
 +
 +18) Composer\Test\Package\Archiver\ZipArchiverTest::testFolderWithBackslashes

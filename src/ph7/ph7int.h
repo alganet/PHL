@@ -8599,6 +8599,19 @@ extern const ph7_io_stream sZIP_Stream;
 #endif
 PH7_PRIVATE void PH7_VmAddResponseHeader(ph7_vm *pVm,const char *zName,const char *zValue);
 PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm);
+/* The directory-iterator methods a Phar INHERITS, which its parent's bodies hand
+ * to the archive: PH7_PharIterBody() answers the archive's body for one of them,
+ * or 0 when the receiver is not a Phar/PharData. */
+#define PH7_PHAR_IT_REWIND      0
+#define PH7_PHAR_IT_VALID       1
+#define PH7_PHAR_IT_KEY         2
+#define PH7_PHAR_IT_CURRENT     3
+#define PH7_PHAR_IT_NEXT        4
+#define PH7_PHAR_IT_FILENAME    5
+#define PH7_PHAR_IT_PATHNAME    6
+#define PH7_PHAR_IT_HASCHILDREN 7
+#define PH7_PHAR_IT_GETCHILDREN 8
+PH7_PRIVATE ProchHostFunction PH7_PharIterBody(ph7_class_instance *pThis,sxi32 iOp);
 PH7_PRIVATE int PH7_PharStreamIs(const ph7_io_stream *pStream);
 PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal);
 PH7_PRIVATE int PH7_PharCanonicalUrl(ph7_vm *pVm,const char *zPath,int nPath,SyBlob *pOut);

@@ -10308,6 +10308,17 @@ static int vm_builtin_SplFileInfo_getPath(ph7_context *pCtx,int nArg,ph7_value *
 	return PH7_OK;
 }
 /*
+ * A Phar IS a RecursiveDirectoryIterator, and php declares none of the iteration
+ * on it: the nine bodies below are the ones a Phar runs, and each hands an
+ * archive to the archive's own (PH7_PharIterBody), which walks the manifest.
+ */
+#define SPL_PHAR_INHERITED(OP) do{ \
+	ProchHostFunction xPhar_ = PH7_PharIterBody(PH7_ContextThis(pCtx),(OP)); \
+	if( xPhar_ ){ \
+		return xPhar_(pCtx,nArg,apArg); \
+	} \
+}while(0)
+/*
  * php's getPathname() is `spl_filesystem_object_get_pathname`, and for a DIR it
  * answers NOTHING once the walk has run out — the empty string, without
  * materializing the lazy name the stat family would still build (`getSize()`
@@ -10319,6 +10330,7 @@ static int vm_builtin_SplFileInfo_getPathname(ph7_context *pCtx,int nArg,ph7_val
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	int nName = 0;
 	const char *zName;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_PATHNAME);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( !SfoChecked(pCtx,&rcChk) ){
@@ -11571,6 +11583,7 @@ static int vm_builtin_FilesystemIterator_rewind(ph7_context *pCtx,int nArg,ph7_v
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	VmDirHandle *pH;
 	sxi32 rcChk;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_REWIND);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( !SfoChecked(pCtx,&rcChk) ){
@@ -11589,7 +11602,9 @@ static int vm_builtin_DirectoryIterator_next(ph7_context *pCtx,int nArg,ph7_valu
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	sxi32 rc;
-	VmDirHandle *pH = SplDirChecked(pCtx,&rc);
+	VmDirHandle *pH;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_NEXT);
+	pH = SplDirChecked(pCtx,&rc);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pH == 0 ){
@@ -11604,7 +11619,9 @@ static int vm_builtin_DirectoryIterator_next(ph7_context *pCtx,int nArg,ph7_valu
 static int vm_builtin_DirectoryIterator_valid(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	sxi32 rc;
-	VmDirHandle *pH = SplDirChecked(pCtx,&rc);
+	VmDirHandle *pH;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_VALID);
+	pH = SplDirChecked(pCtx,&rc);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pH == 0 ){
@@ -11717,7 +11734,9 @@ static int vm_builtin_DirectoryIterator_getFilename(ph7_context *pCtx,int nArg,p
 	int nEntry = 0;
 	const char *zEntry;
 	sxi32 rc;
-	VmDirHandle *pH = SplDirChecked(pCtx,&rc);
+	VmDirHandle *pH;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_FILENAME);
+	pH = SplDirChecked(pCtx,&rc);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pH == 0 ){
@@ -11785,6 +11804,7 @@ static int vm_builtin_FilesystemIterator_key(ph7_context *pCtx,int nArg,ph7_valu
 	int nOut = 0;
 	const char *zOut;
 	sxi32 rcChk;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_KEY);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( !SfoChecked(pCtx,&rcChk) ){
@@ -11808,6 +11828,7 @@ static int vm_builtin_FilesystemIterator_current(ph7_context *pCtx,int nArg,ph7_
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	sxi64 iMode = PH7_NativeAttrInt(pThis,SDI_F) & SDI_CURRENT_MODE_MASK;
 	sxi32 rcChk;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_CURRENT);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( !SfoChecked(pCtx,&rcChk) ){
@@ -11897,6 +11918,7 @@ static int vm_builtin_RecursiveDirectoryIterator_hasChildren(ph7_context *pCtx,i
 	char zPath[4096];
 	int bAllow = nArg > 0 ? ph7_value_to_bool(apArg[0]) : 0;
 	sxi64 iFlags = PH7_NativeAttrInt(pThis,SDI_F);
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_HASCHILDREN);
 	if( nEntry < 1 || SplDirIsDot(zEntry,nEntry) || pVfs == 0
 	 || SfiPathBuf(pVm,pThis,zPath,(int)sizeof(zPath)) != SXRET_OK ){
 		ph7_result_bool(pCtx,0);
@@ -11955,6 +11977,7 @@ static int vm_builtin_RecursiveDirectoryIterator_getChildren(ph7_context *pCtx,i
 	sxi64 iFlags = PH7_NativeAttrInt(pThis,SDI_F);
 	sxi32 rc;
 	SyBlob sSub;
+	SPL_PHAR_INHERITED(PH7_PHAR_IT_GETCHILDREN);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( SplDirState(pVm,pThis) == 0 ){

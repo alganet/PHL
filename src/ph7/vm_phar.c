@@ -4214,9 +4214,12 @@ static int vm_builtin_PharFileInfo_chmod(ph7_context *pCtx,int nArg,ph7_value **
  * why the two classes are declared with a parent rather than standing alone --
  * `$phar->getBasename()` and `(string) $phar` come from it for free.
  *
- * The iteration methods, the ArrayAccess four and the SplFileInfo accessors
- * that must speak about an ENTRY instead are overridden below; everything else
- * the parent answers is already php's answer.
+ * php declares NONE of the iteration methods on the two classes: they are the
+ * parent's, walking a directory stream over the archive's own `phar://` url.
+ * So they are not restated here either -- a restatement shows up as
+ * `overwrites` in an export, names `Phar::current(): mixed` in a variance
+ * fatal, and drops `hasChildren()`'s `$allowLinks`. The parent's bodies ask
+ * PH7_PharIterBody() first instead, and an archive answers from its manifest.
  */
 static void PharInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -4225,6 +4228,37 @@ static void PharInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	 * instance going away must not take it with it. */
 	SXUNUSED(pVm);
 	SXUNUSED(pThis);
+}
+/* The same, under its own address: it is how PH7_PharIterBody() tells an
+ * ARCHIVE (Phar, PharData, a userland subclass of either) from a PharFileInfo
+ * and from every other directory iterator. */
+static void PharArchiveRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	PharInstanceRelease(pVm,pThis);
+}
+PH7_PRIVATE ProchHostFunction PH7_PharIterBody(ph7_class_instance *pThis,sxi32 iOp)
+{
+	static const ProchHostFunction aBody[] = {
+		vm_builtin_Phar_rewind,      /* PH7_PHAR_IT_REWIND */
+		vm_builtin_Phar_valid,       /* PH7_PHAR_IT_VALID */
+		vm_builtin_Phar_key,         /* PH7_PHAR_IT_KEY */
+		vm_builtin_Phar_current,     /* PH7_PHAR_IT_CURRENT */
+		vm_builtin_Phar_next,        /* PH7_PHAR_IT_NEXT */
+		vm_builtin_Phar_getFilename, /* PH7_PHAR_IT_FILENAME */
+		vm_builtin_Phar_getPathname, /* PH7_PHAR_IT_PATHNAME */
+		vm_builtin_Phar_hasChildren, /* PH7_PHAR_IT_HASCHILDREN */
+		vm_builtin_Phar_getChildren  /* PH7_PHAR_IT_GETCHILDREN */
+	};
+	ph7_class *pOwner = pThis ? pThis->pClass : 0;
+	/* Resolved through the ancestors, the way the release hook itself is. */
+	while( pOwner && pOwner->xRelease == 0 ){
+		pOwner = pOwner->pBase;
+	}
+	if( pOwner == 0 || pOwner->xRelease != PharArchiveRelease
+	 || iOp < 0 || iOp >= (sxi32)SX_ARRAYSIZE(aBody) ){
+		return 0;
+	}
+	return aBody[iOp];
 }
 PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 {
@@ -4247,8 +4281,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 	/* php's own order for the class, which is what Reflection lists. */
 	static const PH7_NativeMethodDef aMethod[] = {
 		{ "__construct", PH7_MOD_PUBLIC,
-		  "string $filename, int $flags = FilesystemIterator::SKIP_DOTS|FilesystemIterator::UNIX_PATHS, ?string $alias = null",
-		  0, vm_builtin_Phar_construct },
+		  "string $filename, int $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS, "
+		  "?string $alias = null", 0, vm_builtin_Phar_construct },
 		{ "__destruct", PH7_MOD_PUBLIC, "", 0, vm_builtin_Phar_void },
 		{ "addEmptyDir", PH7_MOD_PUBLIC, "string $directory", "@void",
 		  vm_builtin_Phar_addEmptyDir },
@@ -4292,17 +4326,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = -1", "@true", vm_builtin_Phar_setStub },
 		{ "startBuffering", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_startBuffering },
 		{ "stopBuffering", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_startBuffering },
-		/* The iterator half, overriding the parent's directory walk. */
-		{ "rewind", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_rewind },
-		{ "valid", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_Phar_valid },
-		{ "key", PH7_MOD_PUBLIC, "", "@mixed", vm_builtin_Phar_key },
-		{ "current", PH7_MOD_PUBLIC, "", "@mixed", vm_builtin_Phar_current },
-		{ "next", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_next },
-		{ "getFilename", PH7_MOD_PUBLIC, "", "@string", vm_builtin_Phar_getFilename },
-		{ "getPathname", PH7_MOD_PUBLIC, "", "@string", vm_builtin_Phar_getPathname },
-		{ "hasChildren", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_Phar_hasChildren },
-		{ "getChildren", PH7_MOD_PUBLIC, "", "@RecursiveDirectoryIterator",
-		  vm_builtin_Phar_getChildren },
 		/* The statics. */
 		{ "apiVersion", PH7_MOD_PUBLIC|PH7_MOD_STATIC|PH7_MOD_FINAL, "", "string",
 		  vm_builtin_Phar_apiVersion },
@@ -4379,18 +4402,42 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "SHA256",         PH7_MOD_PUBLIC, PH7_NATIVE_VAL_INT, PHAR_SIG_SHA256, 0, 0.0 },
 		{ "SHA512",         PH7_MOD_PUBLIC, PH7_NATIVE_VAL_INT, PHAR_SIG_SHA512, 0, 0.0 }
 	};
-	static const PH7_NativeClassSpec aSpec[] = {
+	/* PharData's stub is its OWN declaration, not Phar's: the rows below
+	 * replace Phar's of the same name, in Phar's order. A tar or zip has no
+	 * alias or stub to set, so php types those answers `bool` where Phar's are
+	 * `true`, and the constructor takes the format a new archive is written in. */
+	static const PH7_NativeMethodDef aDataRow[] = {
+		{ "__construct", PH7_MOD_PUBLIC,
+		  "string $filename, int $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS, "
+		  "?string $alias = null, int $format = 0", 0, vm_builtin_Phar_construct },
+		{ "setAlias", PH7_MOD_PUBLIC, "string $alias", "@bool", vm_builtin_Phar_setAlias },
+		{ "setDefaultStub", PH7_MOD_PUBLIC, "?string $index = null, ?string $webIndex = null",
+		  "@bool", vm_builtin_Phar_true },
+		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = -1", "true", vm_builtin_Phar_setStub }
+	};
+	PH7_NativeMethodDef aDataMethod[SX_ARRAYSIZE(aMethod)];
+	PH7_NativeClassSpec aSpec[] = {
 		{ "PharException", "Exception", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "Phar", "RecursiveDirectoryIterator", "Countable,ArrayAccess", 0,
 		  aMethod, SX_ARRAYSIZE(aMethod), aConst, SX_ARRAYSIZE(aConst),
-		  aProp, SX_ARRAYSIZE(aProp), PharInstanceRelease, 0, 0 },
+		  aProp, SX_ARRAYSIZE(aProp), PharArchiveRelease, 0, 0 },
 		{ "PharData", "RecursiveDirectoryIterator", "Countable,ArrayAccess", 0,
-		  aMethod, SX_ARRAYSIZE(aMethod), aConst, SX_ARRAYSIZE(aConst),
-		  aProp, SX_ARRAYSIZE(aProp), PharInstanceRelease, 0, 0 },
+		  aDataMethod, SX_ARRAYSIZE(aDataMethod), aConst, SX_ARRAYSIZE(aConst),
+		  aProp, SX_ARRAYSIZE(aProp), PharArchiveRelease, 0, 0 },
 		{ "PharFileInfo", "SplFileInfo", 0, 0,
 		  aInfoMethod, SX_ARRAYSIZE(aInfoMethod), 0, 0,
 		  aInfoProp, SX_ARRAYSIZE(aInfoProp), PharInstanceRelease, 0, 0 }
 	};
+	sxu32 i,j;
+	for( i = 0 ; i < SX_ARRAYSIZE(aMethod) ; i++ ){
+		aDataMethod[i] = aMethod[i];
+		for( j = 0 ; j < SX_ARRAYSIZE(aDataRow) ; j++ ){
+			if( SyStrncmp(aMethod[i].zName,aDataRow[j].zName,
+				SyStrlen(aMethod[i].zName) + 1) == 0 ){
+				aDataMethod[i] = aDataRow[j];
+			}
+		}
+	}
 	pVm->pPhars = 0;
 	SyBlobInit(&pVm->sPharRunning,&pVm->sAllocator);
 	SyBlobInit(&pVm->sPharErr,&pVm->sAllocator);
