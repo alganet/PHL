@@ -3202,6 +3202,38 @@ static int vm_builtin_Phar_next(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }
+/*
+ * The directory iterator's key and current modes, which the archive inherits
+ * with its flags. php compares each against its MASK, so any CURRENT mode that
+ * is neither of the two named ones answers the iterator itself.
+ */
+#define PHAR_CURRENT_MODE_MASK   0x00F0
+#define PHAR_CURRENT_AS_FILEINFO 0x0000
+#define PHAR_CURRENT_AS_PATHNAME 0x0020
+#define PHAR_KEY_MODE_MASK       0x0F00
+#define PHAR_KEY_AS_FILENAME     0x0100
+/*
+ * The entry the cursor is on and its whole `phar://` url, which is php's
+ * file_name. Past the end php joins the directory's url and an EMPTY entry
+ * name, so the url still names the directory, slash-terminated, and the
+ * entry is "". Answers whether the cursor is on an entry.
+ */
+static int PharCursorUrl(ph7_class_instance *pThis,phl_phar *pPhar,SyBlob *pName,
+	int *pbDir,SyBlob *pUrl)
+{
+	int bOn = PharCursorChild(pThis,pPhar,pName,pbDir);
+	if( !bOn ){
+		PharCursorDir(pThis,pName);
+		if( SyBlobLength(pName) > 0 ){
+			SyBlobAppend(pName,"/",1);
+		}
+	}
+	PharUrl(pPhar,(const char *)SyBlobData(pName),(int)SyBlobLength(pName),pUrl);
+	if( !bOn ){
+		SyBlobReset(pName);
+	}
+	return bOn;
+}
 static int vm_builtin_Phar_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -3212,18 +3244,18 @@ static int vm_builtin_Phar_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
-	if( !PharCursorChild(pThis,pPhar,&sName,0) ){
-		/* Past the end php joins the directory's url and an EMPTY entry name,
-		 * so the key still names the directory, slash-terminated. */
-		PharCursorDir(pThis,&sName);
-		if( SyBlobLength(&sName) > 0 ){
-			SyBlobAppend(&sName,"/",1);
-		}
-	}
-	/* php's key is the whole `phar://` url of the entry. */
 	SyBlobInit(&sUrl,&pCtx->pVm->sAllocator);
-	PharUrl(pPhar,(const char *)SyBlobData(&sName),(int)SyBlobLength(&sName),&sUrl);
-	ph7_result_string(pCtx,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+	PharCursorUrl(pThis,pPhar,&sName,0,&sUrl);
+	if( (PH7_NativeAttrInt(pThis,"__f") & PHAR_KEY_MODE_MASK) == PHAR_KEY_AS_FILENAME ){
+		/* The entry's own name, the last component of it. */
+		const char *z = (const char *)SyBlobData(&sName);
+		int n = (int)SyBlobLength(&sName),i;
+		for( i = n ; i > 0 && z[i-1] != '/' ; --i ){
+		}
+		ph7_result_string(pCtx,&z[i],n - i);
+	}else{
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+	}
 	SyBlobRelease(&sUrl);
 	SyBlobRelease(&sName);
 	return PH7_OK;
@@ -3268,17 +3300,39 @@ static int vm_builtin_Phar_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar = PharOfInstance(pThis);
 	ph7_class_instance *pInfo;
-	SyBlob sName;
-	int bDir = 0;
+	SyBlob sName,sUrl;
+	int bDir = 0,bOn;
+	sxi64 iMode;
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	if( pPhar == 0 ){
 		return PH7_OK;
 	}
-	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
-	if( !PharCursorChild(pThis,pPhar,&sName,&bDir) ){
-		SyBlobRelease(&sName);
-		ph7_result_null(pCtx);
+	iMode = PH7_NativeAttrInt(pThis,"__f") & PHAR_CURRENT_MODE_MASK;
+	if( iMode != PHAR_CURRENT_AS_FILEINFO && iMode != PHAR_CURRENT_AS_PATHNAME ){
+		/* CURRENT_AS_SELF, and every mode php has no name for. The result
+		 * takes its own reference; the iterator's stays with its holder. */
+		ph7_value sSelf;
+		PH7_MemObjInit(pCtx->pVm,&sSelf);
+		sSelf.x.pOther = pThis;
+		MemObjSetType(&sSelf,MEMOBJ_OBJ);
+		ph7_result_value(pCtx,&sSelf);
 		return PH7_OK;
+	}
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sUrl,&pCtx->pVm->sAllocator);
+	bOn = PharCursorUrl(pThis,pPhar,&sName,&bDir,&sUrl);
+	if( iMode == PHAR_CURRENT_AS_PATHNAME ){
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+		SyBlobRelease(&sUrl);
+		SyBlobRelease(&sName);
+		return PH7_OK;
+	}
+	SyBlobRelease(&sUrl);
+	if( !bOn ){
+		/* php opens the info object on the directory's url joined with an
+		 * empty name, and there is no entry there to describe. */
+		SyBlobRelease(&sName);
+		return PH7_VmThrowException(pCtx,"RuntimeException","Could not open file");
 	}
 	pInfo = PharChildInfo(pCtx,pPhar,(const char *)SyBlobData(&sName),
 		(int)SyBlobLength(&sName),bDir);
