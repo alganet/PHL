@@ -260,27 +260,144 @@ static void PharNormalize(const char *zIn,int nIn,SyBlob *pOut)
 		i += nSeg;
 	}
 }
+/* The manifest row spelled exactly so -- php's own hash lookup, which the
+ * ArrayAccess doors ask with the caller's name as given. */
+static phl_phar_ent * PharFindName(phl_phar *pPhar,const char *zName,int nName)
+{
+	phl_phar_ent *p;
+	for( p = pPhar->pFirst ; p ; p = p->pNext ){
+		if( (int)SyBlobLength(&p->sName) == nName
+		 && SyMemcmp(SyBlobData(&p->sName),zName,(sxu32)nName) == 0 ){
+			return p;
+		}
+	}
+	return 0;
+}
 static phl_phar_ent * PharFindEnt(phl_phar *pPhar,const char *zName,int nName)
 {
 	phl_phar_ent *pEnt;
 	SyBlob sNorm;
 	SyBlobInit(&sNorm,&pPhar->pVm->sAllocator);
 	PharNormalize(zName,nName,&sNorm);
-	zName = (const char *)SyBlobData(&sNorm);
-	nName = (int)SyBlobLength(&sNorm);
-	pEnt = 0;
-	{
-		phl_phar_ent *p;
-		for( p = pPhar->pFirst ; p ; p = p->pNext ){
-			if( (int)SyBlobLength(&p->sName) == nName
-			 && SyMemcmp(SyBlobData(&p->sName),zName,(sxu32)nName) == 0 ){
-				pEnt = p;
-				break;
-			}
-		}
-	}
+	pEnt = PharFindName(pPhar,(const char *)SyBlobData(&sNorm),(int)SyBlobLength(&sNorm));
 	SyBlobRelease(&sNorm);
 	return pEnt;
+}
+/* Is this exact name a directory only the entry names IMPLY -- php's
+ * `virtual_dirs` table, which holds every proper prefix of every entry name? */
+static int PharIsImpliedDir(phl_phar *pPhar,const char *zName,int nName)
+{
+	phl_phar_ent *p;
+	if( nName < 1 ){
+		return 0;
+	}
+	for( p = pPhar->pFirst ; p ; p = p->pNext ){
+		const char *z = (const char *)SyBlobData(&p->sName);
+		if( (int)SyBlobLength(&p->sName) > nName && z[nName] == '/'
+		 && SyMemcmp(z,zName,(sxu32)nName) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* php's `.phar` test: the archive's own magic directory, or anything in it. */
+static int PharIsMagicName(const char *zName,int nName)
+{
+	if( nName > 0 && zName[0] == '/' ){
+		zName++;
+		nName--;
+	}
+	if( nName < 5 || SyMemcmp(zName,".phar",5) != 0 ){
+		return 0;
+	}
+	return nName == 5 || zName[5] == '/' || zName[5] == '\\';
+}
+/* How many bytes the well-formed UTF-8 character at z is, or 0 when it is not
+ * one php's path scanner accepts: control bytes below 0x1A never are. */
+static int PharPathCharLen(const unsigned char *z,int n)
+{
+	unsigned char c = z[0];
+	int nSeq,i;
+	unsigned char lo = 0x80,hi = 0xBF;
+	if( c >= 0x1A && c <= 0x7F ){
+		return 1;
+	}
+	if( c >= 0xC2 && c <= 0xDF ){
+		nSeq = 2;
+	}else if( c >= 0xE0 && c <= 0xEF ){
+		nSeq = 3;
+		if( c == 0xE0 ) lo = 0xA0;
+		if( c == 0xED ) hi = 0x9F;
+	}else if( c >= 0xF0 && c <= 0xF4 ){
+		nSeq = 4;
+		if( c == 0xF0 ) lo = 0x90;
+		if( c == 0xF4 ) hi = 0x8F;
+	}else{
+		return 0;
+	}
+	if( n < nSeq || z[1] < lo || z[1] > hi ){
+		return 0;
+	}
+	for( i = 2 ; i < nSeq ; ++i ){
+		if( z[i] < 0x80 || z[i] > 0xBF ){
+			return 0;
+		}
+	}
+	return nSeq;
+}
+/*
+ * php's check of a name before it looks one up (phar_path_check): the reason the
+ * name can never be an entry, or 0. An accepted name loses one leading `/`, and
+ * a `?` ends it.
+ */
+static const char * PharPathCheck(const char **pzName,int *pnName)
+{
+	const unsigned char *z = (const unsigned char *)*pzName;
+	int n = *pnName,i = 0,nSeq;
+	if( n == 1 && z[0] == '.' ){
+		return "current directory reference";
+	}
+	if( n == 2 && z[0] == '.' && z[1] == '.' ){
+		return "upper directory reference";
+	}
+	while( i < n ){
+		switch( z[i] ){
+		case '/':
+			if( i + 1 < n && z[i+1] == '/' ){
+				return "double slash";
+			}
+			if( i + 2 < n && z[i+1] == '.' && z[i+2] == '.' && (i + 3 == n || z[i+3] == '/') ){
+				return "upper directory reference";
+			}
+			if( i + 1 < n && z[i+1] == '.' && (i + 2 == n || z[i+2] == '/') ){
+				return "current directory reference";
+			}
+			break;
+		case '\\':
+			return "back-slash";
+		case '*':
+			return "star";
+		case '?':
+			n = i;
+			continue;
+		default:
+			break;
+		}
+		if( i >= n ){
+			break;
+		}
+		nSeq = PharPathCharLen(&z[i],n - i);
+		if( nSeq == 0 ){
+			return "illegal character";
+		}
+		i += nSeq;
+	}
+	if( n > 0 && z[0] == '/' ){
+		(*pzName)++;
+		n--;
+	}
+	*pnName = n;
+	return 0;
 }
 /* Is this name a DIRECTORY in the archive -- an entry of its own, or the prefix
  * of one? php infers the second kind, which is why every archive has directories
@@ -1757,6 +1874,7 @@ static int PharPathMissing(ph7_vm *pVm,const char *zPath)
  * a FILE. Walking left to right and stopping at the first file is the same
  * answer for every well-formed url and needs no table of extensions.
  */
+static const char zPharNoArchive[] = "unable to open phar for reading";
 static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	const char **pzEnt,int *pnEnt,const char **pzErr)
 {
@@ -1816,7 +1934,7 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 			return pPhar;
 		}
 	}
-	*pzErr = "unable to open phar for reading";
+	*pzErr = zPharNoArchive;
 	return 0;
 }
 /*
@@ -3074,28 +3192,80 @@ static int vm_builtin_Phar_offsetExists(ph7_context *pCtx,int nArg,ph7_value **a
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
-	ph7_result_bool(pCtx,PharFindEnt(pPhar,zName,nName) != 0);
+	/* php asks its manifest and its implied-directory table with the name
+	 * exactly as given; the magic `.phar` rows are never there to a caller. */
+	if( PharFindName(pPhar,zName,nName) ){
+		ph7_result_bool(pCtx,!PharIsMagicName(zName,nName));
+	}else{
+		ph7_result_bool(pCtx,PharIsImpliedDir(pPhar,zName,nName));
+	}
 	return PH7_OK;
 }
+static int PharFileInfoInit(ph7_context *pCtx,ph7_class_instance *pThis,const char *zUrl,int nUrl);
 static int vm_builtin_Phar_offsetGet(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_vm *pVm = pCtx->pVm;
 	phl_phar *pPhar = PharThis(pCtx);
-	phl_phar_ent *pEnt;
+	ph7_class *pClass;
 	ph7_class_instance *pInfo;
-	const char *zName;
-	int nName = 0;
+	const char *zName,*zPath,*zErr,*zArc;
+	int nName = 0,nPath,nArc,bSlash,bFound,rc;
+	SyBlob sUrl;
 	if( pPhar == 0 || nArg < 1 ){
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
-	pEnt = PharFindEnt(pPhar,zName,nName);
-	if( pEnt == 0 ){
+	/* php's lookup: the name as given, checked but not normalized, a trailing
+	 * `/` asking for a directory, and a directory the names imply counting. */
+	zPath = zName;
+	nPath = nName;
+	bSlash = nPath > 0 && zPath[nPath-1] == '/';
+	zErr = PharPathCheck(&zPath,&nPath);
+	if( zErr ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Entry %.*s does not exist, phar error: invalid path \"%.*s\" contains %s",
+			nName,zName,nName,zName,zErr);
+	}
+	bFound = 0;
+	if( !bSlash || nPath > 1 ){
+		if( bSlash ){
+			nPath--;
+		}
+		bFound = PharFindName(pPhar,zPath,nPath) != 0 || PharIsImpliedDir(pPhar,zPath,nPath);
+	}
+	if( !bFound ){
 		return PH7_VmThrowException(pCtx,"BadMethodCallException",
 			"Entry %.*s does not exist",nName,zName);
 	}
-	pInfo = PharNewFileInfo(pCtx,pPhar,pEnt);
+	zArc = (const char *)SyBlobData(&pPhar->sPath);
+	nArc = (int)SyBlobLength(&pPhar->sPath);
+	if( nName == (int)sizeof(".phar/stub.php")-1 && SyMemcmp(zName,".phar/stub.php",(sxu32)nName) == 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot get stub \".phar/stub.php\" directly in phar \"%.*s\", use getStub",nArc,zArc);
+	}
+	if( nName == (int)sizeof(".phar/alias.txt")-1 && SyMemcmp(zName,".phar/alias.txt",(sxu32)nName) == 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot get alias \".phar/alias.txt\" directly in phar \"%.*s\", use getAlias",nArc,zArc);
+	}
+	if( PharIsMagicName(zName,nName) ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot directly get any files or directories in magic \".phar\" directory");
+	}
+	pClass = PH7_VmExtractClass(pVm,"PharFileInfo",sizeof("PharFileInfo")-1,FALSE,0);
+	pInfo = pClass ? PH7_NewClassInstance(pVm,pClass) : 0;
 	if( pInfo == 0 ){
 		return PH7_OK;
+	}
+	SyBlobInit(&sUrl,&pVm->sAllocator);
+	SyBlobAppend(&sUrl,"phar://",sizeof("phar://")-1);
+	SyBlobAppend(&sUrl,zArc,(sxu32)nArc);
+	SyBlobAppend(&sUrl,"/",1);
+	SyBlobAppend(&sUrl,zName,(sxu32)nName);
+	rc = PharFileInfoInit(pCtx,pInfo,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+	SyBlobRelease(&sUrl);
+	if( rc != PH7_OK || PharOfInstance(pInfo) == 0 ){
+		PH7_ClassInstanceUnref(pInfo);
+		return rc;
 	}
 	PH7_NativeResultObject(pCtx,pInfo);
 	return PH7_OK;
@@ -4765,43 +4935,108 @@ static int vm_builtin_Phar_mount(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		"Mounting of %.*s to %.*s failed",nIn,zIn,nOut,zOut);
 }
 /* ---- PharFileInfo ---- */
-static int vm_builtin_PharFileInfo_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/*
+ * php's PharFileInfo constructor, which offsetGet() runs too: it builds its
+ * object by constructing one from the entry's url. A directory only the entry
+ * names imply opens like any other -- php mints a temporary entry for it -- and
+ * every refusal is a RuntimeException.
+ */
+static int PharFileInfoInit(ph7_context *pCtx,ph7_class_instance *pThis,const char *zUrl,int nUrl)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar;
 	phl_phar_ent *pEnt;
-	const char *zUrl,*zEnt,*zErr,*zPath;
-	int nUrl = 0,nEnt = 0;
+	const char *zEnt,*zErr,*zArc,*zCheck;
+	int nEnt = 0,nArc,nCheck,j,k,rc;
+	SyBlob sNorm,sFix;
+	if( PharOfInstance(pThis) ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException","Cannot call constructor twice");
+	}
+	if( nUrl <= 7 || SyStrnicmp(zUrl,"phar://",7) != 0 ){
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"'%.*s' is not a valid phar archive URL (must have at least phar://filename.phar)",nUrl,zUrl);
+	}
+	pPhar = PharResolveUrl(pVm,&zUrl[7],nUrl - 7,&zEnt,&nEnt,&zErr);
+	if( pPhar == 0 ){
+		if( zErr == zPharNoArchive ){
+			return PH7_VmThrowException(pCtx,"RuntimeException",
+				"'%.*s' is not a valid phar archive URL (must have at least phar://filename.phar)",nUrl,zUrl);
+		}
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"Cannot open phar file '%.*s': %s",nUrl,zUrl,zErr ? zErr : zPharNoArchive);
+	}
+	zArc = (const char *)SyBlobData(&pPhar->sPath);
+	nArc = (int)SyBlobLength(&pPhar->sPath);
+	/* The entry as php's split spells it (phar_fix_filepath): one component
+	 * keeps the spelling it was given, so `//x` reaches the path check as it
+	 * is; anything longer is canonicalized under one leading `/`. */
+	SyBlobInit(&sFix,&pVm->sAllocator);
+	SyBlobInit(&sNorm,&pVm->sAllocator);
+	for( k = 0 ; k < nEnt && zEnt[k] == '/' ; ++k ){}
+	for( j = k ; j < nEnt && zEnt[j] != '/' ; ++j ){}
+	if( j == nEnt && j > k && !(j - k == 1 && zEnt[k] == '.')
+	 && !(j - k == 2 && zEnt[k] == '.' && zEnt[k+1] == '.') ){
+		SyBlobAppend(&sFix,zEnt,(sxu32)nEnt);
+	}else{
+		PharNormalize(zEnt,nEnt,&sNorm);
+		SyBlobAppend(&sFix,"/",1);
+		SyBlobAppend(&sFix,SyBlobData(&sNorm),SyBlobLength(&sNorm));
+	}
+	zEnt = (const char *)SyBlobData(&sFix);
+	nEnt = (int)SyBlobLength(&sFix);
+	zCheck = zEnt;
+	nCheck = nEnt;
+	if( PharIsMagicName(zEnt,nEnt) ){
+		zErr = "cannot directly access magic \".phar\" directory or files within it";
+	}else if( (zErr = PharPathCheck(&zCheck,&nCheck)) != 0 ){
+		rc = PH7_VmThrowException(pCtx,"RuntimeException",
+			"Cannot access phar file entry '%.*s' in archive '%.*s', phar error: invalid path \"%.*s\" contains %s",
+			nEnt,zEnt,nArc,zArc,nEnt,zEnt,zErr);
+		SyBlobRelease(&sFix);
+		SyBlobRelease(&sNorm);
+		return rc;
+	}
+	if( zErr ){
+		rc = PH7_VmThrowException(pCtx,"RuntimeException",
+			"Cannot access phar file entry '%.*s' in archive '%.*s', phar error: %s",
+			nEnt,zEnt,nArc,zArc,zErr);
+		SyBlobRelease(&sFix);
+		SyBlobRelease(&sNorm);
+		return rc;
+	}
+	/* ...and the lookup asks for what the check kept: a `?` ends the name. */
+	pEnt = PharFindEnt(pPhar,zCheck,nCheck);
+	SyBlobReset(&sNorm);
+	if( pEnt ){
+		SyBlobDup(&pEnt->sName,&sNorm);
+	}else{
+		PharNormalize(zCheck,nCheck,&sNorm);
+		if( !PharIsImpliedDir(pPhar,(const char *)SyBlobData(&sNorm),(int)SyBlobLength(&sNorm)) ){
+			rc = PH7_VmThrowException(pCtx,"RuntimeException",
+				"Cannot access phar file entry '%.*s' in archive '%.*s'",nEnt,zEnt,nArc,zArc);
+			SyBlobRelease(&sFix);
+			SyBlobRelease(&sNorm);
+			return rc;
+		}
+	}
+	SyBlobRelease(&sFix);
+	PharSetSplPath(pVm,pThis,zUrl,nUrl);
+	PharSetStr(pThis,PHAR_SLOT_ENT,(const char *)SyBlobData(&sNorm),(int)SyBlobLength(&sNorm));
+	PharSetStr(pThis,PHAR_SLOT_PHAR,zArc,nArc);
+	PharAttach(pThis,pPhar);
+	SyBlobRelease(&sNorm);
+	return PH7_OK;
+}
+static int vm_builtin_PharFileInfo_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	const char *zUrl;
+	int nUrl = 0;
 	if( pThis == 0 || nArg < 1 ){
 		return PH7_OK;
 	}
 	zUrl = ph7_value_to_string(apArg[0],&nUrl);
-	zPath = zUrl;
-	if( nUrl > 7 && SyStrnicmp(zUrl,"phar://",7) == 0 ){
-		zPath = &zUrl[7];
-		nUrl -= 7;
-	}else{
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"'%.*s' is not a phar archive URL (phar://...)",nUrl,zUrl);
-	}
-	pPhar = PharResolveUrl(pVm,zPath,nUrl,&zEnt,&nEnt,&zErr);
-	if( pPhar == 0 ){
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"Cannot open phar file '%.*s': %s",nUrl,zPath,zErr ? zErr : "unable to open phar");
-	}
-	pEnt = PharFindEnt(pPhar,zEnt,nEnt);
-	if( pEnt == 0 ){
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"Cannot access phar file entry '%.*s' in archive '%.*s'",
-			nEnt,zEnt,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
-	}
-	PharSetSplPath(pVm,pThis,ph7_value_to_string(apArg[0],0),
-		(int)SyStrlen(ph7_value_to_string(apArg[0],0)));
-	PharSetStr(pThis,PHAR_SLOT_ENT,(const char *)SyBlobData(&pEnt->sName),
-		(int)SyBlobLength(&pEnt->sName));
-	PharAttach(pThis,pPhar);
-	return PH7_OK;
+	return PharFileInfoInit(pCtx,pThis,zUrl,nUrl);
 }
 static int vm_builtin_PharFileInfo_getSize(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -4903,6 +5138,13 @@ static int PharInfoIsDir(ph7_context *pCtx)
 	}
 	return PharIsDir(pPhar,(const char *)SyBlobData(&pName->sBlob),
 		(int)SyBlobLength(&pName->sBlob));
+}
+/* A directory the names imply was never read, so it was never checked. */
+static int vm_builtin_PharFileInfo_isCRCChecked(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	ph7_result_bool(pCtx,PharFileInfoEnt(pCtx,0) != 0);
+	return PH7_OK;
 }
 static int vm_builtin_PharFileInfo_isDir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -5176,7 +5418,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "hasMetadata", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_hasMetadata },
 		{ "isCompressed", PH7_MOD_PUBLIC, "?int $compression = null", "@bool",
 		  vm_builtin_PharFileInfo_isCompressed },
-		{ "isCRCChecked", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_Phar_true },
+		{ "isCRCChecked", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isCRCChecked },
 		{ "isDir", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isDir },
 		{ "isFile", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isFile },
 		{ "setMetadata", PH7_MOD_PUBLIC, "mixed $metadata", "@void",
