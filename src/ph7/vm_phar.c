@@ -134,6 +134,11 @@ struct phl_phar {
 	sxu32 nSigCmtOff,nSigCmtLen;
 	int bData;           /* a PharData: never executable */
 	int bAliasFromManifest;
+	int bTmpAlias;       /* sAlias was handed to an open of an archive that carries
+	                      * none: it names the archive for this run, and no writer
+	                      * stores it */
+	int bNoAlias;        /* a PharData created here: php never gives one an alias,
+	                      * not even its path, so getAlias() answers NULL */
 	sxu32 nApi;
 	phl_phar_ent *pFirst,*pLast;
 	sxu32 nEnt;
@@ -1843,9 +1848,13 @@ static int PharBuildPhar(phl_phar *pPhar,SyBlob *pOut)
 	PharPut32(&sManifest,pPhar->nEnt);
 	PharPut16BE(&sManifest,PHAR_API_WORD);
 	PharPut32(&sManifest,nFlags);
-	PharPut32(&sManifest,SyBlobLength(&pPhar->sAlias));
-	if( SyBlobLength(&pPhar->sAlias) > 0 ){
-		SyBlobAppend(&sManifest,SyBlobData(&pPhar->sAlias),SyBlobLength(&pPhar->sAlias));
+	if( pPhar->bTmpAlias ){
+		PharPut32(&sManifest,0);
+	}else{
+		PharPut32(&sManifest,SyBlobLength(&pPhar->sAlias));
+		if( SyBlobLength(&pPhar->sAlias) > 0 ){
+			SyBlobAppend(&sManifest,SyBlobData(&pPhar->sAlias),SyBlobLength(&pPhar->sAlias));
+		}
 	}
 	PharPut32(&sManifest,SyBlobLength(&pPhar->sMeta));
 	if( SyBlobLength(&pPhar->sMeta) > 0 ){
@@ -2039,7 +2048,7 @@ static void PharTarWriteMagic(phl_phar *pPhar)
 	sxi64 iNow = (sxi64)time(0);
 	SyBlob sName;
 	if( !pPhar->bData ){
-		if( SyBlobLength(&pPhar->sAlias) > 0 ){
+		if( SyBlobLength(&pPhar->sAlias) > 0 && !pPhar->bTmpAlias ){
 			PharTarPut(pPhar,".phar/alias.txt",SyBlobData(&pPhar->sAlias),
 				SyBlobLength(&pPhar->sAlias),0666,iNow);
 		}else{
@@ -3506,7 +3515,8 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		PharSetInt(pThis,PHAR_SLOT_CUR,0);
 		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
-		if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+		pPhar->bNoAlias = bData;
+		if( !bData && nArg > 2 && !ph7_value_is_null(apArg[2]) ){
 			/* A new archive takes the alias it was created under, too. */
 			int nAlias = 0;
 			const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
@@ -3551,6 +3561,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
 		SyBlobReset(&pPhar->sAlias);
 		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
 	}
 	return PH7_OK;
 }
@@ -3562,16 +3573,26 @@ static int vm_builtin_Phar_count(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_int64(pCtx,pPhar ? (sxi64)pPhar->nEnt : 0);
 	return PH7_OK;
 }
+/*
+ * An archive nobody named answers its own path: php falls back to the file
+ * name as the alias of every archive it opens or creates without one, and only
+ * a PharData created in this run has no alias at all.
+ */
 static int vm_builtin_Phar_getAlias(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar = PharThis(pCtx);
+	const SyBlob *pAlias;
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	if( pPhar == 0 || SyBlobLength(&pPhar->sAlias) < 1 ){
+	if( pPhar == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	ph7_result_string(pCtx,(const char *)SyBlobData(&pPhar->sAlias),
-		(int)SyBlobLength(&pPhar->sAlias));
+	pAlias = SyBlobLength(&pPhar->sAlias) > 0 ? &pPhar->sAlias : &pPhar->sPath;
+	if( SyBlobLength(&pPhar->sAlias) < 1 && pPhar->bNoAlias ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	ph7_result_string(pCtx,(const char *)SyBlobData(pAlias),(int)SyBlobLength(pAlias));
 	return PH7_OK;
 }
 static int vm_builtin_Phar_getPath(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -5051,6 +5072,7 @@ static int vm_builtin_Phar_setAlias(ph7_context *pCtx,int nArg,ph7_value **apArg
 	zAlias = ph7_value_to_string(apArg[0],&nAlias);
 	SyBlobReset(&pPhar->sAlias);
 	SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+	pPhar->bTmpAlias = 0;
 	PharCommit(pPhar);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
@@ -5416,6 +5438,7 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		const char *zAlias = ph7_value_to_string(apArg[0],&nAlias);
 		SyBlobReset(&pPhar->sAlias);
 		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
 	}
 	/* `Phar::running()` answers this from here on. */
 	SyBlobReset(&pVm->sPharRunning);
@@ -5444,6 +5467,7 @@ static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg
 		const char *zAlias = ph7_value_to_string(apArg[1],&nAlias);
 		SyBlobReset(&pPhar->sAlias);
 		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
 	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
