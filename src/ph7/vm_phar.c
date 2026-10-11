@@ -2252,6 +2252,7 @@ PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal)
 #define PHAR_SLOT_CUR  "__cur"    /* the iteration cursor */
 #define PHAR_SLOT_DIR  "__dir"    /* the directory this iterator walks ("" = the root) */
 #define PHAR_SLOT_SUB  "__sub"    /* php's sub path: null until getChildren() sets one */
+#define PHAR_SLOT_LIST "__ls"     /* the walk's listing, taken at construction */
 #define PHAR_SLOT_ENT  "__ent"    /* PharFileInfo: the entry name */
 #define PHAR_SLOT_PHAR "__phar"   /* PharFileInfo: the archive's path */
 
@@ -2379,30 +2380,26 @@ static int PharRefuseWrite(ph7_context *pCtx,int eKind)
  * under it, which is the same rule the wrapper's opendir() follows -- a
  * directory nothing declares still has children.
  *
- * The list is walked rather than built: an archive's manifest is short enough
- * that the Nth child costs one pass, and the alternative is a per-instance
- * cache the engine would have to free.
+ * php's walk is the directory STREAM its constructor opened, and that stream
+ * copied the names when it was opened: an entry added afterwards is never
+ * walked, and one removed afterwards still is (its info object is then the
+ * refusal). So the listing is taken once, when the instance is constructed,
+ * and kept in its own slot -- every record a native-order sxu32 length and the
+ * name's bytes.
  */
-static int PharNthChild(phl_phar *pPhar,const char *zDir,int nDir,sxi64 iIdx,
-	SyBlob *pName,int *pbDir)
+static void PharListChildren(phl_phar *pPhar,const char *zDir,int nDir,SyBlob *pOut)
 {
 	phl_phar_ent *pEnt;
 	SyBlob sSeen;
-	int bFound = 0;
-	/*
-	 * php lists a phar directory SORTED by name (its own `phar_compare_dir_name`
-	 * over the whole listing), not in manifest order -- composer.phar's manifest
-	 * starts at `src/...` and php's first child is `LICENSE`. The walk below
-	 * therefore counts children in byte order rather than in the order the
-	 * entries appear.
-	 */
+	const char *zBest = 0;
+	sxu32 nBest = 0;
 	SyBlobInit(&sSeen,&pPhar->pVm->sAllocator);
 	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
 		const char *z = (const char *)SyBlobData(&pEnt->sName);
 		int n = (int)SyBlobLength(&pEnt->sName);
 		const char *zRest;
 		int nRest,nSeg,bDup = 0;
-		sxu32 k;
+		sxu32 k,nThis;
 		if( nDir > 0 ){
 			if( n <= nDir || z[nDir] != '/' || SyMemcmp(z,zDir,(sxu32)nDir) != 0 ){
 				continue;
@@ -2418,86 +2415,53 @@ static int PharNthChild(phl_phar *pPhar,const char *zDir,int nDir,sxi64 iIdx,
 			continue;
 		}
 		/* One row per NAME, whatever sits under it. */
-		for( k = 0 ; k + 1 < SyBlobLength(&sSeen) ; ){
-			int nThis = (int)((const unsigned char *)SyBlobData(&sSeen))[k];
-			if( nThis == nSeg
-			 && SyMemcmp((const char *)SyBlobData(&sSeen) + k + 1,zRest,(sxu32)nSeg) == 0 ){
+		for( k = 0 ; k < SyBlobLength(&sSeen) ; k += (sxu32)sizeof(sxu32) + nThis ){
+			SyMemcpy((const char *)SyBlobData(&sSeen) + k,&nThis,sizeof(sxu32));
+			if( nThis == (sxu32)nSeg
+			 && SyMemcmp((const char *)SyBlobData(&sSeen) + k + sizeof(sxu32),zRest,nThis) == 0 ){
 				bDup = 1;
 				break;
 			}
-			k += (sxu32)nThis + 1;
 		}
-		if( bDup ){
-			continue;
+		if( !bDup ){
+			nThis = (sxu32)nSeg;
+			SyBlobAppend(&sSeen,&nThis,sizeof(sxu32));
+			SyBlobAppend(&sSeen,zRest,nThis);
 		}
-		if( nSeg < 256 ){
-			unsigned char cLen = (unsigned char)nSeg;
-			SyBlobAppend(&sSeen,&cLen,1);
-			SyBlobAppend(&sSeen,zRest,(sxu32)nSeg);
-		}
-		/* Every child is collected; which one the cursor wants is decided
-		 * after the walk, in NAME order. */
-		(void)0;
 	}
-	{
-		/* Pick the iIdx-th smallest name out of what was collected. */
-		const unsigned char *z = (const unsigned char *)SyBlobData(&sSeen);
-		sxu32 nAll = SyBlobLength(&sSeen);
-		sxu32 k;
-		const char *zBest = 0;
-		int nBest = 0;
-		for(;;){
-			const char *zMin = 0;
-			int nMin = 0;
-			for( k = 0 ; k + 1 <= nAll ; ){
-				int nThis = (int)z[k];
-				const char *zThis = (const char *)&z[k+1];
-				int bAfterPrev = zBest == 0
-					|| SyMemcmp(zThis,zBest,(sxu32)(nThis < nBest ? nThis : nBest)) > 0
-					|| (SyMemcmp(zThis,zBest,(sxu32)(nThis < nBest ? nThis : nBest)) == 0
-						&& nThis > nBest);
-				if( bAfterPrev ){
-					int bLess = zMin == 0
-						|| SyMemcmp(zThis,zMin,(sxu32)(nThis < nMin ? nThis : nMin)) < 0
-						|| (SyMemcmp(zThis,zMin,(sxu32)(nThis < nMin ? nThis : nMin)) == 0
-							&& nThis < nMin);
-					if( bLess ){
-						zMin = zThis;
-						nMin = nThis;
-					}
-				}
-				k += (sxu32)nThis + 1;
+	/*
+	 * php lists a phar directory SORTED by name (its own `phar_compare_dir_name`
+	 * over the whole listing), not in manifest order -- composer.phar's manifest
+	 * starts at `src/...` and php's first child is `LICENSE`. The names are
+	 * therefore written out smallest first, in byte order.
+	 */
+	for(;;){
+		const char *z = (const char *)SyBlobData(&sSeen);
+		const char *zMin = 0;
+		sxu32 nMin = 0,k,nThis;
+		for( k = 0 ; k < SyBlobLength(&sSeen) ; k += (sxu32)sizeof(sxu32) + nThis ){
+			const char *zThis = &z[k + sizeof(sxu32)];
+			int iBest,iMin;
+			SyMemcpy(&z[k],&nThis,sizeof(sxu32));
+			iBest = zBest ? SyMemcmp(zThis,zBest,nThis < nBest ? nThis : nBest) : 1;
+			if( iBest < 0 || (iBest == 0 && nThis <= nBest) ){
+				continue;
 			}
-			if( zMin == 0 ){
-				break;
+			iMin = zMin ? SyMemcmp(zThis,zMin,nThis < nMin ? nThis : nMin) : -1;
+			if( iMin < 0 || (iMin == 0 && nThis < nMin) ){
+				zMin = zThis;
+				nMin = nThis;
 			}
-			if( iIdx == 0 ){
-				SyBlobReset(pName);
-				if( nDir > 0 ){
-					SyBlobAppend(pName,zDir,(sxu32)nDir);
-					SyBlobAppend(pName,"/",1);
-				}
-				SyBlobAppend(pName,zMin,(sxu32)nMin);
-				if( pbDir ){
-					SyBlob sFull;
-					SyBlobInit(&sFull,&pPhar->pVm->sAllocator);
-					SyBlobAppend(&sFull,SyBlobData(pName),SyBlobLength(pName));
-					*pbDir = PharFindEnt(pPhar,(const char *)SyBlobData(&sFull),
-						(int)SyBlobLength(&sFull)) == 0
-						|| PharIsDir(pPhar,(const char *)SyBlobData(&sFull),
-							(int)SyBlobLength(&sFull));
-					SyBlobRelease(&sFull);
-				}
-				bFound = 1;
-				break;
-			}
-			iIdx--;
-			zBest = zMin;
-			nBest = nMin;
 		}
+		if( zMin == 0 ){
+			break;
+		}
+		SyBlobAppend(pOut,&nMin,sizeof(sxu32));
+		SyBlobAppend(pOut,zMin,nMin);
+		zBest = zMin;
+		nBest = nMin;
 	}
 	SyBlobRelease(&sSeen);
-	return bFound;
 }
 /* The directory an instance walks, and the child its cursor is on. */
 static void PharCursorDir(ph7_class_instance *pThis,SyBlob *pDir)
@@ -2508,16 +2472,54 @@ static void PharCursorDir(ph7_class_instance *pThis,SyBlob *pDir)
 		SyBlobAppend(pDir,SyBlobData(&pVal->sBlob),SyBlobLength(&pVal->sBlob));
 	}
 }
-static int PharCursorChild(ph7_class_instance *pThis,phl_phar *pPhar,SyBlob *pName,int *pbDir)
+/* Take the walk's listing: what its constructor's directory stream would copy. */
+static void PharTakeListing(ph7_class_instance *pThis,phl_phar *pPhar)
 {
+	ph7_value *pVal = PH7_NativeAttr(pThis,PHAR_SLOT_LIST);
 	SyBlob sDir;
-	int rc;
+	if( pVal == 0 ){
+		return;
+	}
+	PH7_MemObjRelease(pVal);
+	MemObjSetType(pVal,MEMOBJ_STRING);
+	SyBlobReset(&pVal->sBlob);
 	SyBlobInit(&sDir,&pPhar->pVm->sAllocator);
 	PharCursorDir(pThis,&sDir);
-	rc = PharNthChild(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir),
-		PH7_NativeAttrInt(pThis,PHAR_SLOT_CUR),pName,pbDir);
+	PharListChildren(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir),&pVal->sBlob);
 	SyBlobRelease(&sDir);
-	return rc;
+}
+/*
+ * The listed child the cursor is on, joined to the walk's directory. Whether it
+ * is a directory is asked of the archive as it is NOW; a name removed since the
+ * listing was taken is neither.
+ */
+static int PharCursorChild(ph7_class_instance *pThis,phl_phar *pPhar,SyBlob *pName,int *pbDir)
+{
+	ph7_value *pList = PH7_NativeAttr(pThis,PHAR_SLOT_LIST);
+	sxi64 iIdx = PH7_NativeAttrInt(pThis,PHAR_SLOT_CUR);
+	const char *z;
+	sxu32 k,nAll,nThis;
+	if( pList == 0 || (pList->iFlags & MEMOBJ_STRING) == 0 || iIdx < 0 ){
+		return 0;
+	}
+	z = (const char *)SyBlobData(&pList->sBlob);
+	nAll = SyBlobLength(&pList->sBlob);
+	for( k = 0 ; k < nAll ; k += (sxu32)sizeof(sxu32) + nThis ){
+		SyMemcpy(&z[k],&nThis,sizeof(sxu32));
+		if( iIdx-- > 0 ){
+			continue;
+		}
+		PharCursorDir(pThis,pName);
+		if( SyBlobLength(pName) > 0 ){
+			SyBlobAppend(pName,"/",1);
+		}
+		SyBlobAppend(pName,&z[k + sizeof(sxu32)],nThis);
+		if( pbDir ){
+			*pbDir = PharIsDir(pPhar,(const char *)SyBlobData(pName),(int)SyBlobLength(pName));
+		}
+		return 1;
+	}
+	return 0;
 }
 /* Build `phar://<archive>/<entry>`, the name every phar path is written as. */
 static void PharUrl(phl_phar *pPhar,const char *zEnt,int nEnt,SyBlob *pOut)
@@ -2736,6 +2738,7 @@ static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
 	PharAttach(pThis,pPhar);
 	PharSetInt(pThis,PHAR_SLOT_CUR,0);
 	PharSetStr(pThis,PHAR_SLOT_DIR,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
+	PharTakeListing(pThis,pPhar);
 	PharSyncWalk(pCtx->pVm,pThis,pPhar);
 	SyBlobRelease(&sDir);
 	return PH7_OK;
@@ -2823,6 +2826,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		}
 		PharAttach(pThis,pPhar);
 		PharSetInt(pThis,PHAR_SLOT_CUR,0);
+		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
 		return PH7_OK;
 	}
@@ -2853,6 +2857,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	}
 	PharAttach(pThis,pPhar);
 	PharSetInt(pThis,PHAR_SLOT_CUR,0);
+	PharTakeListing(pThis,pPhar);
 	/* The SplFileInfo half is the walk, positioned on its first entry. */
 	PharSyncWalk(pCtx->pVm,pThis,pPhar);
 	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
@@ -3336,10 +3341,18 @@ static int vm_builtin_Phar_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	pInfo = PharChildInfo(pCtx,pPhar,(const char *)SyBlobData(&sName),
 		(int)SyBlobLength(&sName),bDir);
-	SyBlobRelease(&sName);
-	if( pInfo ){
-		PH7_NativeResultObject(pCtx,pInfo);
+	if( pInfo == 0 ){
+		/* A listed name the archive has lost since: php's info object is
+		 * constructed on it and refuses, naming the entry from the root. */
+		int rc = PH7_VmThrowException(pCtx,"RuntimeException",
+			"Cannot access phar file entry '/%.*s' in archive '%.*s'",
+			(int)SyBlobLength(&sName),(const char *)SyBlobData(&sName),
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		SyBlobRelease(&sName);
+		return rc;
 	}
+	SyBlobRelease(&sName);
+	PH7_NativeResultObject(pCtx,pInfo);
 	return PH7_OK;
 }
 /* The RECURSIVE half: a directory child has children. */
@@ -5049,7 +5062,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ PHAR_SLOT_DIR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
 		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 		{ PHAR_SLOT_SUB, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
-		  { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 }
+		  { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ PHAR_SLOT_LIST, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
+		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 }
 	};
 	static const PH7_NativePropDef aInfoProp[] = {
 		{ PHAR_SLOT_RES,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
