@@ -142,6 +142,10 @@ struct phl_phar {
 	                      * stores it */
 	int bNoAlias;        /* a PharData created here: php never gives one an alias,
 	                      * not even its path, so getAlias() answers NULL */
+	int nRef;            /* what is using it: Phar/PharData objects and their
+	                      * clones, PharFileInfo objects, and open entry streams
+	                      * (php's per-archive refcount). An archive nothing uses
+	                      * gives its alias up to the next one that asks */
 	sxu32 nApi;
 	phl_phar_ent *pFirst,*pLast;
 	sxu32 nEnt;
@@ -1526,6 +1530,8 @@ static int PharCanonicalPath(ph7_vm *pVm,const char *zPath,int nPath,SyBlob *pOu
 	SyBlobRelease(&sIn);
 	return rc;
 }
+static phl_phar * PharAliasHolder(ph7_vm *pVm,const char *zAlias,int nAlias,phl_phar *pSelf);
+static int PharFreeAlias(phl_phar *pHolder);
 static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData,
 	const char **pzErr)
 {
@@ -1628,6 +1634,32 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			return 0;
 		}
 	}
+	if( SyBlobLength(&pPhar->sAlias) > 0 ){
+		/* The alias the archive STORES, against the archives already open:
+		 * one that still uses it keeps it, and this archive is not opened.
+		 * Each reader words the refusal its own way. */
+		phl_phar *pHolder = PharAliasHolder(pVm,(const char *)SyBlobData(&pPhar->sAlias),
+			(int)SyBlobLength(&pPhar->sAlias),0);
+		if( pHolder && PharFreeAlias(pHolder) != 0 ){
+			int n = (int)SyBlobLength(&pPhar->sPath);
+			const char *z = (const char *)SyBlobData(&pPhar->sPath);
+			SyBlobReset(&pVm->sPharErr);
+			if( pPhar->iFormat == PHAR_FORMAT_TAR ){
+				SyBlobFormat(&pVm->sPharErr,
+					"phar error: Unable to add tar-based phar \"%.*s\", alias is already in use",n,z);
+			}else if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+				SyBlobFormat(&pVm->sPharErr,
+					"phar error: Unable to add zip-based phar \"%.*s\" with implicit alias, alias is already in use",n,z);
+			}else{
+				SyBlobFormat(&pVm->sPharErr,
+					"Cannot open archive \"%.*s\", alias is already in use by existing archive",n,z);
+			}
+			SyBlobNullAppend(&pVm->sPharErr);
+			*pzErr = (const char *)SyBlobData(&pVm->sPharErr);
+			PharFree(pPhar);
+			return 0;
+		}
+	}
 	pPhar->pNext = (phl_phar *)pVm->pPhars;
 	pVm->pPhars = pPhar;
 	return pPhar;
@@ -1644,6 +1676,73 @@ static void PharForget(phl_phar *pPhar)
 		*pp = pPhar->pNext;
 	}
 	PharFree(pPhar);
+}
+/* An open PharOpenPath refused because the alias the archive stores is in use:
+ * a whole sentence of its own, which every door repeats as it is. */
+static int PharAliasRefusal(const char *zErr)
+{
+	return zErr && (SyStrncmp(zErr,"Cannot open archive \"",sizeof("Cannot open archive \"")-1) == 0
+		|| SyStrncmp(zErr,"phar error: Unable to add ",sizeof("phar error: Unable to add ")-1) == 0);
+}
+/* The archive OTHER than pSelf whose urls go by this alias, or 0. */
+static phl_phar * PharAliasHolder(ph7_vm *pVm,const char *zAlias,int nAlias,phl_phar *pSelf)
+{
+	phl_phar *p;
+	if( nAlias < 1 ){
+		return 0;
+	}
+	for( p = (phl_phar *)pVm->pPhars ; p ; p = p->pNext ){
+		const SyBlob *pName = SyBlobLength(&p->sUrlAlias) > 0 ? &p->sUrlAlias : &p->sAlias;
+		if( p != pSelf && (int)SyBlobLength(pName) == nAlias
+		 && SyMemcmp(SyBlobData(pName),zAlias,(sxu32)nAlias) == 0 ){
+			return p;
+		}
+	}
+	return 0;
+}
+/*
+ * php's phar_free_alias: an archive another one asks for the alias of keeps it
+ * while anything still uses it, and is otherwise dropped from the run without a
+ * word -- its alias goes to the asker, and its own path reads it afresh next
+ * time. Answers 0 when the alias is free now.
+ */
+static int PharFreeAlias(phl_phar *pHolder)
+{
+	if( pHolder->nRef > 0 ){
+		return -1;
+	}
+	PharForget(pHolder);
+	return 0;
+}
+/*
+ * The alias an open NAMES, against the archives already open. php asks its
+ * alias map before it looks for the file, so an alias another archive holds
+ * refuses the open of one not open yet -- a new one included -- before
+ * anything is read. An archive already open is not asked: php finds it by its
+ * name first, and the alias it is handed then names it nowhere.
+ */
+static int PharAliasPreCheck(ph7_vm *pVm,const char *zPath,int nPath,
+	const char *zAlias,int nAlias,SyBlob *pErr)
+{
+	phl_phar *pHolder;
+	SyBlob sPath;
+	int rc = 0;
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	if( PharCanonicalPath(pVm,zPath,nPath,&sPath) <= 0 ){
+		SyBlobReset(&sPath);
+		SyBlobAppend(&sPath,zPath,(sxu32)nPath);
+	}
+	if( PharFindByPath(pVm,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath)) == 0 ){
+		pHolder = PharAliasHolder(pVm,zAlias,nAlias,0);
+		if( pHolder && PharFreeAlias(pHolder) != 0 ){
+			SyBlobFormat(pErr,"alias \"%.*s\" is already used for archive \"%.*s\" cannot be overloaded with \"%.*s\"",
+				nAlias,zAlias,(int)SyBlobLength(&pHolder->sPath),(const char *)SyBlobData(&pHolder->sPath),
+				(int)SyBlobLength(&sPath),(const char *)SyBlobData(&sPath));
+			rc = -1;
+		}
+	}
+	SyBlobRelease(&sPath);
+	return rc;
 }
 /*
  * The alias an open names, against the one the archive already has (php's
@@ -1686,6 +1785,11 @@ static int PharTakeAlias(phl_phar *pPhar,int bFresh,const char *zAlias,int nAlia
 			nAlias,zAlias,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
 			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
 		return -1;
+	}
+	if( PharAliasHolder(pPhar->pVm,zAlias,nAlias,pPhar) ){
+		/* php's map already files that name under another archive, and an add
+		 * never replaces: the alias keeps naming that one. */
+		return 0;
 	}
 	SyBlobReset(&pPhar->sUrlAlias);
 	SyBlobAppend(&pPhar->sUrlAlias,zAlias,(sxu32)nAlias);
@@ -2713,6 +2817,8 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			pIo->pEnt->bLoaded = 1;
 		}
 	}
+	/* An open entry is a user of its archive until it is closed. */
+	pPhar->nRef++;
 	*ppHandle = (void *)pIo;
 	return PH7_OK;
 }
@@ -2922,6 +3028,7 @@ static void PharStreamClose(void *pHandle)
 		pIo->pEnt->iTime = (sxi64)time(0);
 		PharCommit(pIo->pPhar);
 	}
+	pIo->pPhar->nRef--;
 	SyBlobRelease(&pIo->sWrite);
 	SyMemBackendFree(&pVm->sAllocator,pIo);
 }
@@ -3029,13 +3136,34 @@ static phl_phar * PharOfInstance(ph7_class_instance *pThis)
 	}
 	return (phl_phar *)pRes->x.pOther;
 }
+/* The archive an instance holds, if the registry still has it: an object can
+ * outlive the per-VM registry at teardown, and must then touch nothing. */
+static phl_phar * PharHeldBy(ph7_class_instance *pThis)
+{
+	phl_phar *pPhar = PharOfInstance(pThis);
+	phl_phar *p;
+	if( pPhar == 0 ){
+		return 0;
+	}
+	for( p = (phl_phar *)pThis->pVm->pPhars ; p ; p = p->pNext ){
+		if( p == pPhar ){
+			return pPhar;
+		}
+	}
+	return 0;
+}
 static void PharAttach(ph7_class_instance *pThis,phl_phar *pPhar)
 {
 	ph7_value *pRes = PH7_NativeAttr(pThis,PHAR_SLOT_RES);
 	if( pRes ){
+		phl_phar *pOld = PharHeldBy(pThis);
+		if( pOld ){
+			pOld->nRef--;
+		}
 		PH7_MemObjRelease(pRes);
 		pRes->x.pOther = pPhar;
 		MemObjSetType(pRes,MEMOBJ_RES);
+		pPhar->nRef++;
 	}
 }
 static void PharSetInt(ph7_class_instance *pThis,const char *zSlot,sxi64 iVal)
@@ -3546,6 +3674,20 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	SyBlobNullAppend(&sName);
 	zName = (const char *)SyBlobData(&sName);
 	nName = (int)SyBlobLength(&sName);
+	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+		SyBlob sErr;
+		int nAlias = 0;
+		const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
+		SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+		if( PharAliasPreCheck(pCtx->pVm,zName,nName,zAlias,nAlias,&sErr) != 0 ){
+			int rc = PH7_VmThrowException(pCtx,"UnexpectedValueException","%.*s",
+				(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+			SyBlobRelease(&sErr);
+			SyBlobRelease(&sName);
+			return rc;
+		}
+		SyBlobRelease(&sErr);
+	}
 	if( !PharPathIsFile(pCtx->pVm,zName) && PharFindByPath(pCtx->pVm,zName,nName) == 0 ){
 		/*
 		 * A name with no file behind it is a NEW archive, and php decides four
@@ -3601,7 +3743,8 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		if( zErr && SyStrncmp(zErr,"unable to open",sizeof("unable to open")-1) == 0 ){
 			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot open phar file \"%.*s\": %s",nPath,zPath,zErr);
-		}else if( zErr && SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0 ){
+		}else if( zErr && (SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
+		       || PharAliasRefusal(zErr)) ){
 			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException","%s",zErr);
 		}else if( zErr && PharSigSentence(zErr) ){
 			/* php's third sentence, and the only one that names the archive
@@ -5149,7 +5292,22 @@ static int vm_builtin_Phar_setAlias(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( pPhar == 0 || nArg < 1 ){
 		return PH7_OK;
 	}
+	if( pPhar->bData ){
+		/* Before any alias is weighed: a data archive has nowhere to keep one. */
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"A Phar alias cannot be set in a plain %s archive",
+			pPhar->iFormat == PHAR_FORMAT_TAR ? "tar" : "zip");
+	}
 	zAlias = ph7_value_to_string(apArg[0],&nAlias);
+	if( (int)SyBlobLength(&pPhar->sAlias) != nAlias
+	 || SyMemcmp(SyBlobData(&pPhar->sAlias),zAlias,(sxu32)nAlias) != 0 ){
+		phl_phar *pHolder = PharAliasHolder(pCtx->pVm,zAlias,nAlias,pPhar);
+		if( pHolder && PharFreeAlias(pHolder) != 0 ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"alias \"%.*s\" is already used for archive \"%.*s\" and cannot be used for other archives",
+				nAlias,zAlias,(int)SyBlobLength(&pHolder->sPath),(const char *)SyBlobData(&pHolder->sPath));
+		}
+	}
 	SyBlobReset(&pPhar->sAlias);
 	SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
 	pPhar->bTmpAlias = 0;
@@ -5536,11 +5694,29 @@ static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	zPath = ph7_value_to_string(apArg[0],&nPath);
+	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+		SyBlob sErr;
+		int nAlias = 0;
+		const char *zAlias = ph7_value_to_string(apArg[1],&nAlias);
+		SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+		if( PharAliasPreCheck(pCtx->pVm,zPath,nPath,zAlias,nAlias,&sErr) != 0 ){
+			int rc;
+			ph7_result_bool(pCtx,0);
+			rc = PH7_VmThrowException(pCtx,"PharException","%.*s",
+				(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+			SyBlobRelease(&sErr);
+			return rc;
+		}
+		SyBlobRelease(&sErr);
+	}
 	pHead = (phl_phar *)pCtx->pVm->pPhars;
 	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,0,&zErr);
 	bFresh = pPhar != 0 && pPhar != pHead && pPhar == (phl_phar *)pCtx->pVm->pPhars;
 	if( pPhar == 0 ){
 		ph7_result_bool(pCtx,0);
+		if( PharAliasRefusal(zErr) ){
+			return PH7_VmThrowException(pCtx,"PharException","%s",zErr);
+		}
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Unknown phar archive \"%.*s\": %s",nPath,zPath,zErr ? zErr : "unable to open phar");
 	}
@@ -5981,9 +6157,24 @@ static void PharInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	/* The archive itself belongs to the per-VM registry, which frees it: two
 	 * objects may name one archive (php caches them the same way), so an
-	 * instance going away must not take it with it. */
+	 * instance going away must not take it with it. It only stops using it. */
+	phl_phar *pPhar = PharHeldBy(pThis);
 	SXUNUSED(pVm);
-	SXUNUSED(pThis);
+	if( pPhar ){
+		pPhar->nRef--;
+		PH7_NativeAttr(pThis,PHAR_SLOT_RES)->x.pOther = 0;
+	}
+}
+/* A copy of an archive object (or of a PharFileInfo) is one more user of the
+ * archive, as php's clone handler counts it. */
+static void PharInstanceClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_instance *pSrc)
+{
+	phl_phar *pPhar = PharHeldBy(pClone);
+	SXUNUSED(pVm);
+	SXUNUSED(pSrc);
+	if( pPhar ){
+		pPhar->nRef++;
+	}
 }
 /* The same, under its own address: it is how PH7_PharIterBody() tells an
  * ARCHIVE (Phar, PharData, a userland subclass of either) from a PharFileInfo
@@ -6198,6 +6389,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		  aInfoProp, SX_ARRAYSIZE(aInfoProp), PharInstanceRelease, 0, 0 }
 	};
 	sxu32 i,j;
+	sxi32 rc;
 	for( i = 0 ; i < SX_ARRAYSIZE(aMethod) ; i++ ){
 		aDataMethod[i] = aMethod[i];
 		for( j = 0 ; j < SX_ARRAYSIZE(aDataRow) ; j++ ){
@@ -6210,7 +6402,19 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 	pVm->pPhars = 0;
 	SyBlobInit(&pVm->sPharRunning,&pVm->sAllocator);
 	SyBlobInit(&pVm->sPharErr,&pVm->sAllocator);
-	return PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	rc = PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	if( rc == SXRET_OK ){
+		/* A clone is one more user of the archive. Stated on the MOUNTED
+		 * classes, like every other handler hook. */
+		static const char * const azClone[] = { "Phar", "PharData", "PharFileInfo" };
+		for( i = 0 ; i < SX_ARRAYSIZE(azClone) ; i++ ){
+			ph7_class *pClass = PH7_VmExtractClass(&(*pVm),azClone[i],(sxu32)SyStrlen(azClone[i]),FALSE,0);
+			if( pClass ){
+				pClass->xClone = PharInstanceClone;
+			}
+		}
+	}
+	return rc;
 }
 /* ------------------------------------------------------------------ */
 /* The path operations over an archive                                 */
