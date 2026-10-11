@@ -128,6 +128,7 @@ struct phl_phar {
 	const char *zSigReason;  /* why a signature check failed, in php's own words */
 	int iFormat;
 	int iSigType;
+	sxu32 nSigCover;     /* a tar's signature covers the file up to its own header */
 	int bData;           /* a PharData: never executable */
 	int bAliasFromManifest;
 	sxu32 nApi;
@@ -777,6 +778,15 @@ static const char * PharSigFailure(phl_phar *pPhar)
 {
 	ph7_vm *pVm = pPhar->pVm;
 	SyBlobReset(&pVm->sPharErr);
+	if( pPhar->iFormat == PHAR_FORMAT_TAR ){
+		/* A tar's refusal is a whole sentence of its own, archive included. */
+		SyBlobFormat(&pVm->sPharErr,
+			"phar error: tar-based phar \"%.*s\" signature cannot be verified: %s",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+			pPhar->zSigReason ? pPhar->zSigReason : "broken signature");
+		SyBlobNullAppend(&pVm->sPharErr);
+		return (const char *)SyBlobData(&pVm->sPharErr);
+	}
 	SyBlobFormat(&pVm->sPharErr,"%s signature could not be verified: %s",
 		PharSigAlgoName(pPhar->iSigType),
 		pPhar->zSigReason ? pPhar->zSigReason : "broken signature");
@@ -805,7 +815,7 @@ static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut)
 	if( nFile < nSig + 8 ){
 		return -1;
 	}
-	nCovered = nFile - nSig - 8;
+	nCovered = pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover : nFile - nSig - 8;
 	switch( pPhar->iSigType ){
 	case PHAR_SIG_MD5: {
 		MD5Context sMd5;
@@ -843,7 +853,8 @@ static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut)
 		 * `<archive>.pubkey` file beside it, and an archive whose key file is
 		 * missing is refused rather than trusted. The covered range is twelve
 		 * bytes shorter than a hash block's, because the length rides with it. */
-		return PharVerifyOpenSsl(pPhar,nFile - nSig - 12,pHashOut);
+		return PharVerifyOpenSsl(pPhar,
+			pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover : nFile - nSig - 12,pHashOut);
 #endif
 	default:
 		/* An OpenSSL signature in a build with no crypto: php's own build
@@ -877,6 +888,89 @@ static sxi64 PharTarOctal(const char *z,int n)
 		}
 	}
 	return v;
+}
+/* php's tar test, which it puts BEFORE the halt-token hunt: a first header
+ * whose checksum adds up and that is not the start of a script -- or, failing
+ * that, a name with a `.tar` component, which it treats as a damaged tar. */
+static int PharLooksLikeTar(const unsigned char *zFile,sxu32 nFile,const char *zPath,int nPath)
+{
+	sxu32 nSum = 0,i;
+	int j;
+	if( nFile >= 512 && SyMemcmp(zFile,"<?php",5) != 0 ){
+		for( i = 0 ; i < 512 ; ++i ){
+			nSum += (i >= 148 && i < 156) ? ' ' : zFile[i];
+		}
+		if( (sxi64)nSum == PharTarOctal((const char *)&zFile[148],8) ){
+			return 1;
+		}
+	}
+	for( j = nPath ; j > 0 && zPath[j-1] != '/' && zPath[j-1] != '\\' ; --j ){}
+	for( ; j + 4 <= nPath ; ++j ){
+		if( SyMemcmp(&zPath[j],".tar",4) == 0 && (j + 4 == nPath || zPath[j+4] == '.') ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* A little-endian word out of a tar member's bytes. */
+static sxu32 PharTarLe32(const unsigned char *z)
+{
+	return (sxu32)z[0] | ((sxu32)z[1] << 8) | ((sxu32)z[2] << 16) | ((sxu32)z[3] << 24);
+}
+/* An entry by its exact name, or null. */
+static phl_phar_ent * PharEntByName(phl_phar *pPhar,const char *zName,sxu32 nName)
+{
+	phl_phar_ent *pEnt;
+	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		if( SyBlobLength(&pEnt->sName) == nName
+		 && SyMemcmp(SyBlobData(&pEnt->sName),zName,nName) == 0 ){
+			return pEnt;
+		}
+	}
+	return 0;
+}
+/*
+ * A tar-based phar keeps what php's own format puts in its manifest as MEMBERS
+ * of the magic `.phar` directory: the stub, the alias, the archive's metadata
+ * and one metadata file per entry. They stay entries -- php counts them -- and
+ * their bytes become the archive's properties.
+ */
+static void PharTarReadMagic(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile)
+{
+	static const char zMetaDir[] = ".phar/.metadata/";
+	static const char zMetaBin[] = "/.metadata.bin";
+	phl_phar_ent *pEnt;
+	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		const char *zName = (const char *)SyBlobData(&pEnt->sName);
+		sxu32 nName = SyBlobLength(&pEnt->sName);
+		const unsigned char *zBody = &zFile[pEnt->iOffset];
+		if( pEnt->bDir || nName < 6 || SyMemcmp(zName,".phar/",6) != 0
+		 || pEnt->iOffset > (sxi64)nFile || pEnt->nSize > nFile - (sxu32)pEnt->iOffset ){
+			continue;
+		}
+		if( nName == sizeof(".phar/stub.php")-1 && SyMemcmp(zName,".phar/stub.php",nName) == 0 ){
+			SyBlobReset(&pPhar->sStub);
+			SyBlobAppend(&pPhar->sStub,zBody,pEnt->nSize);
+		}else if( nName == sizeof(".phar/alias.txt")-1
+		       && SyMemcmp(zName,".phar/alias.txt",nName) == 0 ){
+			SyBlobReset(&pPhar->sAlias);
+			SyBlobAppend(&pPhar->sAlias,zBody,pEnt->nSize);
+			pPhar->bAliasFromManifest = 1;
+		}else if( nName == sizeof(".phar/.metadata.bin")-1
+		       && SyMemcmp(zName,".phar/.metadata.bin",nName) == 0 ){
+			SyBlobReset(&pPhar->sMeta);
+			SyBlobAppend(&pPhar->sMeta,zBody,pEnt->nSize);
+		}else if( nName > sizeof(zMetaDir)-1 + sizeof(zMetaBin)-1
+		       && SyMemcmp(zName,zMetaDir,sizeof(zMetaDir)-1) == 0
+		       && SyMemcmp(&zName[nName-(sizeof(zMetaBin)-1)],zMetaBin,sizeof(zMetaBin)-1) == 0 ){
+			phl_phar_ent *pOwner = PharEntByName(pPhar,&zName[sizeof(zMetaDir)-1],
+				nName - (sxu32)(sizeof(zMetaDir)-1) - (sxu32)(sizeof(zMetaBin)-1));
+			if( pOwner ){
+				SyBlobReset(&pOwner->sMeta);
+				SyBlobAppend(&pOwner->sMeta,zBody,pEnt->nSize);
+			}
+		}
+	}
 }
 static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,const char **pzErr)
 {
@@ -919,6 +1013,26 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 					n--;
 				}
 				SyBlobAppend(&sLongName,&zFile[nPos],n);
+			}
+			if( nAdv > nFile - nPos ){
+				break;
+			}
+			nPos += nAdv;
+			continue;
+		}
+		if( (cType == '0' || cType == 0) && SyBlobLength(&sLongName) == 0 && zHdr[345] == 0
+		 && nName == (int)sizeof(".phar/signature.bin")-1
+		 && SyMemcmp(zHdr,".phar/signature.bin",(sxu32)nName) == 0 ){
+			/* Not an entry: the digest of every byte BEFORE its own header,
+			 * behind two words naming its kind and its length. */
+			if( nSize > 8 && nSize <= 511 && (sxu32)nSize <= nFile - nPos ){
+				sxu32 nLen = PharTarLe32(&zFile[nPos+4]);
+				if( nLen <= (sxu32)nSize - 8 ){
+					pPhar->iSigType = (int)PharTarLe32(&zFile[nPos]);
+					pPhar->nSigCover = nPos - 512;
+					SyBlobReset(&pPhar->sSig);
+					SyBlobAppend(&pPhar->sSig,&zFile[nPos+8],nLen);
+				}
 			}
 			if( nAdv > nFile - nPos ){
 				break;
@@ -969,6 +1083,7 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 		return -1;
 	}
 	SyBlobAppend(&pPhar->sStub,"",0);
+	PharTarReadMagic(pPhar,zFile,nFile);
 	pPhar->iFormat = PHAR_FORMAT_TAR;
 	return 0;
 }
@@ -1304,12 +1419,18 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 		sxu32 nFile = SyBlobLength(&pPhar->sFile);
 		sxu32 nOff = 0;
 		const char *zErr = "internal corruption of phar (truncated manifest header)";
+		/* php looks at the archive's FIRST bytes before it hunts for the
+		 * halt token: a tar-based or zip-based phar carries its stub as an
+		 * entry, so `__HALT_COMPILER();` is inside it too. */
 		if( nFile < 4 ){
 			rc = -1;
+		}else if( zFile[0] == 'P' && zFile[1] == 'K' ){
+			rc = PharParseZip(pPhar,zFile,nFile,&zErr);
+		}else if( PharLooksLikeTar(zFile,nFile,(const char *)SyBlobData(&pPhar->sPath),
+				(int)SyBlobLength(&pPhar->sPath)) ){
+			rc = PharParseTar(pPhar,zFile,nFile,&zErr);
 		}else if( PharFindManifest(zFile,nFile,&nOff) ){
 			rc = PharParsePhar(pPhar,zFile,nFile,nOff,&zErr);
-		}else if( nFile > 4 && zFile[0] == 'P' && zFile[1] == 'K' ){
-			rc = PharParseZip(pPhar,zFile,nFile,&zErr);
 		}else{
 			/* Anything else is offered to the TAR reader, which is php's last
 			 * resort too -- and its refusal is what php reports for a file that
@@ -1322,7 +1443,7 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			return 0;
 		}
 	}
-	if( pPhar->iFormat == PHAR_FORMAT_PHAR && pPhar->iSigType != 0 ){
+	if( pPhar->iFormat != PHAR_FORMAT_ZIP && pPhar->iSigType != 0 ){
 		if( PharVerifySignature(pPhar,0) != 0 ){
 			/* php names the ALGORITHM and its own reason:
 			 * `phar "…" SHA512 signature could not be verified: broken
@@ -1480,6 +1601,64 @@ static void PharDefaultStub(SyBlob *pOut)
 	SyBlobAppend(pOut,zStub,(sxu32)sizeof(zStub)-1);
 }
 /*
+ * Append the digest of everything in pOut so far, in the archive's signature
+ * kind (php 8 signs with SHA-256 unless told otherwise). Both the phar and the
+ * tar writer sign this way; only where the bytes then go differs.
+ */
+static int PharAppendDigest(phl_phar *pPhar,SyBlob *pOut,int *piSig,sxu32 *pnSigLen)
+{
+	int rc = 0;
+	SHA1Context sSha;
+	unsigned char zDigest[20];
+	sxu32 nSigLen;
+	int iSig = pPhar->iSigType ? pPhar->iSigType : PHAR_SIG_SHA256;
+	nSigLen = 20;
+	if( iSig == PHAR_SIG_SHA512 ){
+		SHA512Context sS;
+		unsigned char zD[64];
+		SHA512Init(&sS);
+		SHA512Update(&sS,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
+		SHA512Final(&sS,zD);
+		SyBlobAppend(pOut,zD,64);
+		nSigLen = 64;
+	}else if( iSig == PHAR_SIG_SHA256 ){
+		SHA256Context sS;
+		unsigned char zD[32];
+		SHA256Init(&sS);
+		SHA256Update(&sS,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
+		SHA256Final(&sS,zD);
+		SyBlobAppend(pOut,zD,32);
+		nSigLen = 32;
+	}else if( iSig == PHAR_SIG_MD5 ){
+		MD5Context sM;
+		unsigned char zD[16];
+		MD5Init(&sM);
+		MD5Update(&sM,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
+		MD5Final(zD,&sM);
+		SyBlobAppend(pOut,zD,16);
+		nSigLen = 16;
+#ifdef PH7_ENABLE_OPENSSL
+	}else if( iSig == PHAR_SIG_OPENSSL || iSig == PHAR_SIG_OPENSSL_SHA256
+	       || iSig == PHAR_SIG_OPENSSL_SHA512 ){
+		/* An RSA signature over everything written so far, and the only
+		 * signature that needs a KEY. Its block carries its own length
+		 * ahead of the flags, which is four bytes more than a hash's. */
+		if( PharSignOpenSsl(pPhar,pOut,iSig,&nSigLen) != 0 ){
+			rc = -1;
+		}
+#endif
+	}else{
+		iSig = PHAR_SIG_SHA1;
+		SHA1Init(&sSha);
+		SHA1Update(&sSha,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
+		SHA1Final(&sSha,zDigest);
+		SyBlobAppend(pOut,zDigest,20);
+	}
+	*piSig = iSig;
+	*pnSigLen = nSigLen;
+	return rc;
+}
+/*
  * php's own format, written the way php writes it: the stub, then the manifest
  * (whose first word is the length of everything after it), then every entry's
  * stored bytes in manifest order, then the signature block.
@@ -1548,54 +1727,9 @@ static int PharBuildPhar(phl_phar *pPhar,SyBlob *pOut)
 		SyBlobAppend(pOut,SyBlobData(&sData),SyBlobLength(&sData));
 		/* The signature covers everything written so far. */
 		{
-			SHA1Context sSha;
-			unsigned char zDigest[20];
+			int iSig;
 			sxu32 nSigLen;
-			/* php 8 signs a new archive with SHA-256 unless it was told
-			 * otherwise. */
-			int iSig = pPhar->iSigType ? pPhar->iSigType : PHAR_SIG_SHA256;
-			nSigLen = 20;
-			if( iSig == PHAR_SIG_SHA512 ){
-				SHA512Context sS;
-				unsigned char zD[64];
-				SHA512Init(&sS);
-				SHA512Update(&sS,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
-				SHA512Final(&sS,zD);
-				SyBlobAppend(pOut,zD,64);
-				nSigLen = 64;
-			}else if( iSig == PHAR_SIG_SHA256 ){
-				SHA256Context sS;
-				unsigned char zD[32];
-				SHA256Init(&sS);
-				SHA256Update(&sS,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
-				SHA256Final(&sS,zD);
-				SyBlobAppend(pOut,zD,32);
-				nSigLen = 32;
-			}else if( iSig == PHAR_SIG_MD5 ){
-				MD5Context sM;
-				unsigned char zD[16];
-				MD5Init(&sM);
-				MD5Update(&sM,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
-				MD5Final(zD,&sM);
-				SyBlobAppend(pOut,zD,16);
-				nSigLen = 16;
-#ifdef PH7_ENABLE_OPENSSL
-			}else if( iSig == PHAR_SIG_OPENSSL || iSig == PHAR_SIG_OPENSSL_SHA256
-			       || iSig == PHAR_SIG_OPENSSL_SHA512 ){
-				/* An RSA signature over everything written so far, and the only
-				 * signature that needs a KEY. Its block carries its own length
-				 * ahead of the flags, which is four bytes more than a hash's. */
-				if( PharSignOpenSsl(pPhar,pOut,iSig,&nSigLen) != 0 ){
-					rc = -1;
-				}
-#endif
-			}else{
-				iSig = PHAR_SIG_SHA1;
-				SHA1Init(&sSha);
-				SHA1Update(&sSha,(const unsigned char *)SyBlobData(pOut),SyBlobLength(pOut));
-				SHA1Final(&sSha,zDigest);
-				SyBlobAppend(pOut,zDigest,20);
-			}
+			rc = PharAppendDigest(pPhar,pOut,&iSig,&nSigLen);
 			if( rc == 0 ){
 				int bWide = 0;
 #ifdef PH7_ENABLE_OPENSSL
@@ -1651,8 +1785,7 @@ static void PharTarHeader(SyBlob *pOut,const char *zName,int nName,sxi64 nSize,
 	sxu32 nSum = 0,i;
 	PharTarField(pOut,zName,nName,100);
 	PharTarOct(pOut,(sxi64)(nMode & 0777),8);
-	PharTarOct(pOut,0,8);
-	PharTarOct(pOut,0,8);
+	SyBlobAppend(pOut,zZero,16);        /* uid and gid: php leaves both unset */
 	PharTarOct(pOut,nSize,12);
 	PharTarOct(pOut,iTime,12);
 	SyBlobAppend(pOut,"        ",8);   /* checksum field, blank while computed */
@@ -1687,10 +1820,114 @@ static void PharTarPad(SyBlob *pOut)
 		SyBlobAppend(pOut,zZero,512 - n);
 	}
 }
+/* Give an entry these bytes, making it at the END of the archive when it is
+ * not there yet -- where php's manifest puts a name it has not seen. */
+static void PharTarPut(phl_phar *pPhar,const char *zName,const void *pData,sxu32 nData,
+	sxu32 nMode,sxi64 iTime)
+{
+	phl_phar_ent *pEnt = PharEntByName(pPhar,zName,(sxu32)SyStrlen(zName));
+	if( pEnt == 0 ){
+		pEnt = PharNewEnt(pPhar,zName,(int)SyStrlen(zName));
+		if( pEnt == 0 ){
+			return;
+		}
+	}
+	SyBlobReset(&pEnt->sData);
+	SyBlobAppend(&pEnt->sData,pData,nData);
+	pEnt->bLoaded = 1;
+	pEnt->nSize = pEnt->nCompSize = nData;
+	pEnt->nFlags = nMode;
+	pEnt->iTime = iTime;
+}
+static void PharTarDrop(phl_phar *pPhar,const char *zName,sxu32 nName)
+{
+	phl_phar_ent *pEnt,*pPrev = 0;
+	for( pEnt = pPhar->pFirst ; pEnt ; pPrev = pEnt, pEnt = pEnt->pNext ){
+		if( SyBlobLength(&pEnt->sName) == nName
+		 && SyMemcmp(SyBlobData(&pEnt->sName),zName,nName) == 0 ){
+			if( pPrev ){
+				pPrev->pNext = pEnt->pNext;
+			}else{
+				pPhar->pFirst = pEnt->pNext;
+			}
+			if( pPhar->pLast == pEnt ){
+				pPhar->pLast = pPrev;
+			}
+			pPhar->nEnt--;
+			PharEntFree(pPhar->pVm,pEnt);
+			return;
+		}
+	}
+}
+/*
+ * Before a tar is written, the archive's properties become the members of the
+ * magic `.phar` directory php keeps them in (PharTarReadMagic is the other
+ * half). An executable archive always has a stub -- php's own one-liner when
+ * the script set none -- and an alias only when one was asked for. Metadata
+ * is written for a data archive too.
+ */
+static void PharTarWriteMagic(phl_phar *pPhar)
+{
+	static const char zTarStub[] = "<?php // tar-based phar archive stub file\n__HALT_COMPILER();";
+	static const char zMetaDir[] = ".phar/.metadata/";
+	static const char zMetaBin[] = "/.metadata.bin";
+	phl_phar_ent *pEnt,*pNext;
+	sxi64 iNow = (sxi64)time(0);
+	SyBlob sName;
+	if( !pPhar->bData ){
+		if( SyBlobLength(&pPhar->sAlias) > 0 ){
+			PharTarPut(pPhar,".phar/alias.txt",SyBlobData(&pPhar->sAlias),
+				SyBlobLength(&pPhar->sAlias),0666,iNow);
+		}else{
+			PharTarDrop(pPhar,".phar/alias.txt",sizeof(".phar/alias.txt")-1);
+		}
+		if( SyBlobLength(&pPhar->sStub) < 1 ){
+			SyBlobAppend(&pPhar->sStub,zTarStub,sizeof(zTarStub)-1);
+		}
+		PharTarPut(pPhar,".phar/stub.php",SyBlobData(&pPhar->sStub),
+			SyBlobLength(&pPhar->sStub),0666,iNow);
+	}
+	if( SyBlobLength(&pPhar->sMeta) > 0
+	 || PharEntByName(pPhar,".phar/.metadata.bin",sizeof(".phar/.metadata.bin")-1) ){
+		PharTarPut(pPhar,".phar/.metadata.bin",SyBlobData(&pPhar->sMeta),
+			SyBlobLength(&pPhar->sMeta),0,0);
+	}
+	SyBlobInit(&sName,&pPhar->pVm->sAllocator);
+	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pNext ){
+		const char *zName = (const char *)SyBlobData(&pEnt->sName);
+		sxu32 nName = SyBlobLength(&pEnt->sName);
+		pNext = pEnt->pNext;
+		if( nName >= 6 && SyMemcmp(zName,".phar/",6) == 0 ){
+			/* A member whose entry is gone stays: php drops the entry at the
+			 * same flush, after it has already kept the member. */
+			continue;
+		}
+		SyBlobReset(&sName);
+		SyBlobAppend(&sName,zMetaDir,sizeof(zMetaDir)-1);
+		SyBlobAppend(&sName,zName,nName);
+		SyBlobAppend(&sName,zMetaBin,sizeof(zMetaBin)-1);
+		if( SyBlobLength(&pEnt->sMeta) > 0 ){
+			SyBlobNullAppend(&sName);
+			PharTarPut(pPhar,(const char *)SyBlobData(&sName),SyBlobData(&pEnt->sMeta),
+				SyBlobLength(&pEnt->sMeta),0,0);
+		}else{
+			phl_phar_ent *pMeta = PharEntByName(pPhar,(const char *)SyBlobData(&sName),
+				SyBlobLength(&sName));
+			if( pMeta ){
+				if( pMeta == pNext ){
+					pNext = pMeta->pNext;   /* the walk must not step onto a freed node */
+				}
+				PharTarDrop(pPhar,(const char *)SyBlobData(&sName),SyBlobLength(&sName));
+			}
+		}
+	}
+	SyBlobRelease(&sName);
+}
 static int PharBuildTar(phl_phar *pPhar,SyBlob *pOut)
 {
 	static const char zZero[512] = { 0 };
 	phl_phar_ent *pEnt;
+	PharTarWriteMagic(pPhar);
 	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
 		const char *zName = (const char *)SyBlobData(&pEnt->sName);
 		int nName = (int)SyBlobLength(&pEnt->sName);
@@ -1712,6 +1949,30 @@ static int PharBuildTar(phl_phar *pPhar,SyBlob *pOut)
 			pEnt->nFlags & 0777,'0');
 		SyBlobAppend(pOut,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
 		PharTarPad(pOut);
+	}
+	if( !pPhar->bData || pPhar->iSigType != 0 ){
+		/* The digest of every byte so far rides as one more member, behind
+		 * two little-endian words: its kind and its length. */
+		sxu32 nCover = SyBlobLength(pOut),nSigLen;
+		SyBlob sSig;
+		int iSig;
+		if( PharAppendDigest(pPhar,pOut,&iSig,&nSigLen) != 0 ){
+			return -1;
+		}
+		SyBlobInit(&sSig,&pPhar->pVm->sAllocator);
+		PharPut32(&sSig,(sxu32)iSig);
+		PharPut32(&sSig,nSigLen);
+		SyBlobAppend(&sSig,(const char *)SyBlobData(pOut) + nCover,nSigLen);
+		pOut->nByte = nCover;
+		pPhar->iSigType = iSig;
+		pPhar->nSigCover = nCover;
+		SyBlobReset(&pPhar->sSig);
+		SyBlobAppend(&pPhar->sSig,(const char *)SyBlobData(&sSig) + 8,nSigLen);
+		PharTarHeader(pOut,".phar/signature.bin",sizeof(".phar/signature.bin")-1,
+			(sxi64)SyBlobLength(&sSig),(sxi64)time(0),0666,'0');
+		SyBlobAppend(pOut,SyBlobData(&sSig),SyBlobLength(&sSig));
+		PharTarPad(pOut);
+		SyBlobRelease(&sSig);
 	}
 	SyBlobAppend(pOut,zZero,512);
 	SyBlobAppend(pOut,zZero,512);
@@ -2208,6 +2469,9 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 		int n = (int)SyBlobLength(&pEnt->sName);
 		const char *zRest;
 		int nRest,i;
+		if( PharIsMagicName(z,n) ){
+			continue;   /* ...and neither does its directory stream */
+		}
 		if( nEnt > 0 ){
 			if( n <= nEnt || z[nEnt] != '/' || SyMemcmp(z,zEnt,(sxu32)nEnt) != 0 ){
 				continue;
@@ -2518,6 +2782,9 @@ static void PharListChildren(phl_phar *pPhar,const char *zDir,int nDir,SyBlob *p
 		const char *zRest;
 		int nRest,nSeg,bDup = 0;
 		sxu32 k,nThis;
+		if( PharIsMagicName(z,n) ){
+			continue;   /* php's walk never shows the magic directory */
+		}
 		if( nDir > 0 ){
 			if( n <= nDir || z[nDir] != '/' || SyMemcmp(z,zDir,(sxu32)nDir) != 0 ){
 				continue;
@@ -2763,6 +3030,11 @@ static int PharFormatFromName(const char *zPath,int nPath,int bData)
 				/* ...and a PharData may not be a `.phar`. */
 				return 0;
 			}
+			if( aExt[k].iFmt == PHAR_FORMAT_PHAR && nPath - i - nExt >= 4
+			 && SyStrnicmp(&zPath[i+nExt],".tar",4) == 0 ){
+				/* `.phar.tar` is an executable archive in tar's clothes. */
+				return PHAR_FORMAT_TAR;
+			}
 			return aExt[k].iFmt;
 		}
 	}
@@ -2946,6 +3218,12 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		PharSetInt(pThis,PHAR_SLOT_CUR,0);
 		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
+		if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+			/* A new archive takes the alias it was created under, too. */
+			int nAlias = 0;
+			const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
+			SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+		}
 		return PH7_OK;
 	}
 	pPhar = PharOpenPath(pCtx->pVm,zName,nName,bData,&zErr);
@@ -2956,6 +3234,8 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		if( zErr && SyStrncmp(zErr,"unable to open",sizeof("unable to open")-1) == 0 ){
 			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot open phar file \"%.*s\": %s",nPath,zPath,zErr);
+		}else if( zErr && SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0 ){
+			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException","%s",zErr);
 		}else if( zErr && PharSigSentence(zErr) ){
 			/* php's third sentence, and the only one that names the archive
 			 * FIRST: `phar "…" SHA512 signature could not be verified: …`. */
@@ -3284,6 +3564,22 @@ static int vm_builtin_Phar_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apAr
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
+	/* The magic directory is the archive's own: php points at the method that
+	 * writes each of its two named members, and refuses the rest outright. */
+	if( nName == (int)sizeof(".phar/stub.php")-1 && SyMemcmp(zName,".phar/stub.php",(sxu32)nName) == 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot set stub \".phar/stub.php\" directly in phar \"%.*s\", use setStub",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+	}
+	if( nName == (int)sizeof(".phar/alias.txt")-1 && SyMemcmp(zName,".phar/alias.txt",(sxu32)nName) == 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot set alias \".phar/alias.txt\" directly in phar \"%.*s\", use setAlias",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+	}
+	if( PharIsMagicName(zName,nName) ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot set any files or directories in magic \".phar\" directory");
+	}
 	zData = ph7_value_to_string(apArg[1],&nData);
 	pEnt = PharFindEnt(pPhar,zName,nName);
 	if( pEnt == 0 ){
@@ -3828,6 +4124,9 @@ static int vm_builtin_Phar_extractTo(ph7_context *pCtx,int nArg,ph7_value **apAr
 		SyBlobRelease(&sDir);
 	}
 	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		if( PharIsMagicName((const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName)) ){
+			continue;   /* php extracts nothing of the magic directory */
+		}
 		if( !bAll ){
 			/* php takes one name or a list of them. */
 			int bWanted = 0;
@@ -4408,6 +4707,28 @@ static int vm_builtin_Phar_setStub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zStub = ph7_value_to_string(apArg[0],&nStub);
+	if( pPhar->iFormat == PHAR_FORMAT_TAR && !pPhar->bData ){
+		/* A tar's stub is a member, cut php's way: at the end of the first
+		 * `__HALT_COMPILER();` in any case, then always closed. */
+		static const char zHalt[] = "__HALT_COMPILER();";
+		int i,nHalt = (int)sizeof(zHalt)-1;
+		for( i = 0 ; i + nHalt <= nStub ; ++i ){
+			if( SyStrnicmp(&zStub[i],zHalt,(sxu32)nHalt) == 0 ){
+				break;
+			}
+		}
+		if( i + nHalt > nStub ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"illegal stub for tar-based phar \"%.*s\"",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		}
+		SyBlobReset(&pPhar->sStub);
+		SyBlobAppend(&pPhar->sStub,zStub,(sxu32)(i + nHalt));
+		SyBlobAppend(&pPhar->sStub," ?>\r\n",sizeof(" ?>\r\n")-1);
+		PharCommit(pPhar);
+		ph7_result_bool(pCtx,1);
+		return PH7_OK;
+	}
 	if( pPhar->iFormat != PHAR_FORMAT_PHAR ){
 		/* php refuses a stub on a plain archive: there is nowhere to put it. */
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
