@@ -129,6 +129,9 @@ struct phl_phar {
 	int iFormat;
 	int iSigType;
 	sxu32 nSigCover;     /* a tar's signature covers the file up to its own header */
+	sxu32 nSigCdOff;     /* ...and a zip's adds the central directory up to its own */
+	sxu32 nSigCdEnd;     /*    record, then the archive comment */
+	sxu32 nSigCmtOff,nSigCmtLen;
 	int bData;           /* a PharData: never executable */
 	int bAliasFromManifest;
 	sxu32 nApi;
@@ -787,6 +790,15 @@ static const char * PharSigFailure(phl_phar *pPhar)
 		SyBlobNullAppend(&pVm->sPharErr);
 		return (const char *)SyBlobData(&pVm->sPharErr);
 	}
+	if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+		/* ...and so is a zip's, with the archive LAST. */
+		SyBlobFormat(&pVm->sPharErr,
+			"phar error: signature cannot be verified: %s in zip-based phar \"%.*s\"",
+			pPhar->zSigReason ? pPhar->zSigReason : "broken signature",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		SyBlobNullAppend(&pVm->sPharErr);
+		return (const char *)SyBlobData(&pVm->sPharErr);
+	}
 	SyBlobFormat(&pVm->sPharErr,"%s signature could not be verified: %s",
 		PharSigAlgoName(pPhar->iSigType),
 		pPhar->zSigReason ? pPhar->zSigReason : "broken signature");
@@ -801,7 +813,38 @@ static const char * PharSigFailure(phl_phar *pPhar)
  * default): the digest covers the whole file EXCEPT the trailing block, so a
  * changed byte anywhere -- stub, manifest or an entry -- is caught.
  */
+static int PharVerifySignatureAt(phl_phar *pPhar,SyBlob *pHashOut);
 static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut)
+{
+	const unsigned char *zFile = (const unsigned char *)SyBlobData(&pPhar->sFile);
+	sxu32 nFile = SyBlobLength(&pPhar->sFile);
+	SyBlob sCover,sSave;
+	int rc;
+	if( pPhar->iFormat != PHAR_FORMAT_ZIP || pPhar->iSigType == 0 ){
+		return PharVerifySignatureAt(pPhar,pHashOut);
+	}
+	/* A zip's digest covers three runs that are not contiguous in the file --
+	 * every local record before its own, the central directory before its own
+	 * record, and the archive comment -- so the check runs over them joined,
+	 * standing in for the file while it does. */
+	if( pPhar->nSigCover > nFile || pPhar->nSigCdOff > pPhar->nSigCdEnd
+	 || pPhar->nSigCdEnd > nFile || pPhar->nSigCmtOff > nFile
+	 || pPhar->nSigCmtLen > nFile - pPhar->nSigCmtOff ){
+		return -1;
+	}
+	SyBlobInit(&sCover,&pPhar->pVm->sAllocator);
+	SyBlobAppend(&sCover,zFile,pPhar->nSigCover);
+	SyBlobAppend(&sCover,&zFile[pPhar->nSigCdOff],pPhar->nSigCdEnd - pPhar->nSigCdOff);
+	SyBlobAppend(&sCover,&zFile[pPhar->nSigCmtOff],pPhar->nSigCmtLen);
+	sSave = pPhar->sFile;
+	pPhar->sFile = sCover;
+	rc = PharVerifySignatureAt(pPhar,pHashOut);
+	sCover = pPhar->sFile;
+	pPhar->sFile = sSave;
+	SyBlobRelease(&sCover);
+	return rc;
+}
+static int PharVerifySignatureAt(phl_phar *pPhar,SyBlob *pHashOut)
 {
 	const unsigned char *zFile = (const unsigned char *)SyBlobData(&pPhar->sFile);
 	sxu32 nFile = SyBlobLength(&pPhar->sFile);
@@ -812,10 +855,13 @@ static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut)
 	if( pPhar->iSigType == 0 || nSig == 0 ){
 		return 0;
 	}
-	if( nFile < nSig + 8 ){
+	if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+		nCovered = nFile;   /* PharVerifySignature joined the covered runs */
+	}else if( nFile < nSig + 8 ){
 		return -1;
+	}else{
+		nCovered = pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover : nFile - nSig - 8;
 	}
-	nCovered = pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover : nFile - nSig - 8;
 	switch( pPhar->iSigType ){
 	case PHAR_SIG_MD5: {
 		MD5Context sMd5;
@@ -854,7 +900,8 @@ static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut)
 		 * missing is refused rather than trusted. The covered range is twelve
 		 * bytes shorter than a hash block's, because the length rides with it. */
 		return PharVerifyOpenSsl(pPhar,
-			pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover : nFile - nSig - 12,pHashOut);
+			pPhar->iFormat == PHAR_FORMAT_TAR ? pPhar->nSigCover
+			: (pPhar->iFormat == PHAR_FORMAT_ZIP ? nFile : nFile - nSig - 12),pHashOut);
 #endif
 	default:
 		/* An OpenSSL signature in a build with no crypto: php's own build
@@ -1087,14 +1134,73 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 	pPhar->iFormat = PHAR_FORMAT_TAR;
 	return 0;
 }
+/* An MS-DOS time and date word pair as php reads it: the local clock's
+ * wall time, through mktime(). */
+static sxi64 PharDosToUnix(sxu32 nTime,sxu32 nDate)
+{
+	struct tm sTm;
+	SyZero(&sTm,sizeof(sTm));
+	sTm.tm_year = (int)((nDate >> 9) & 0x7F) + 80;
+	sTm.tm_mon  = (int)((nDate >> 5) & 0x0F) - 1;
+	sTm.tm_mday = (int)(nDate & 0x1F);
+	sTm.tm_hour = (int)((nTime >> 11) & 0x1F);
+	sTm.tm_min  = (int)((nTime >> 5) & 0x3F);
+	sTm.tm_sec  = (int)((nTime << 1) & 0x3E);
+	sTm.tm_isdst = -1;
+	return (sxi64)mktime(&sTm);
+}
+/* ...and back. A time before 1980 is the format's earliest, 1980-01-01. */
+static void PharUnixToDos(sxi64 iTime,sxu32 *pnTime,sxu32 *pnDate)
+{
+	time_t t = (time_t)iTime;
+	struct tm *pTm = localtime(&t);
+	if( pTm == 0 || pTm->tm_year < 80 ){
+		*pnTime = 0;
+		*pnDate = (1 << 5) + 1;
+		return;
+	}
+	*pnDate = (sxu32)(((pTm->tm_year + 1900 - 1980) << 9) + ((pTm->tm_mon + 1) << 5)
+		+ pTm->tm_mday) & 0xFFFF;
+	*pnTime = (sxu32)((pTm->tm_hour << 11) + (pTm->tm_min << 5) + (pTm->tm_sec >> 1)) & 0xFFFF;
+}
+/*
+ * A central record's extra fields, of which php reads two: `UT`, whose first
+ * time is the modification time, and `nu` -- the Info-ZIP Unix field php
+ * WRITES -- whose permission word replaces the default ones. A zip's external
+ * attributes, where every other tool keeps a mode, are never asked.
+ */
+static void PharZipExtra(phl_phar_ent *pEnt,const unsigned char *z,sxu32 n)
+{
+	while( n >= 4 ){
+		sxu32 nField = PharGet16(&z[2]);
+		if( nField > n - 4 ){
+			return;
+		}
+		if( z[0] == 'U' && z[1] == 'T' && nField >= 5 ){
+			if( z[4] & 1 ){
+				pEnt->iTime = (sxi64)PharGet32(&z[5]);
+			}
+		}else if( z[0] == 'n' && z[1] == 'u' && (nField >= 14 || nField == 10) ){
+			/* Some archives leave the CRC out of the field's size. */
+			pEnt->nFlags = (pEnt->nFlags & PHAR_C_MASK) | (PharGet16(&z[8]) & 0x1FF);
+		}
+		z += 4 + nField;
+		n -= 4 + nField;
+	}
+}
 /*
  * ZIP, read from its CENTRAL DIRECTORY -- the only part of the format that is
  * authoritative, which is why an appended or partly-rewritten zip still reads.
- * Entries are either stored or deflated, and the deflate is ext/zlib's.
+ * Entries are either stored or deflated, and the deflate is ext/zlib's. The
+ * metadata rides in COMMENTS: the archive's in the zip comment and each
+ * entry's in its central record's; the stub and the alias are members of the
+ * magic `.phar` directory, as in a tar (PharZipReadMagic), and the signature
+ * is the member `.phar/signature.bin`, which is no entry at all.
  */
 static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,const char **pzErr)
 {
 	sxu32 nEocd,nEntries,nCdOff,i,q;
+	sxu32 nCmtOff = 0,nCmtLen = 0;
 	int bFound = 0;
 	if( nFile < 22 ){
 		*pzErr = "internal corruption of zip (truncated)";
@@ -1119,13 +1225,15 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 	{
 		sxu32 nCommentLen = PharGet16(&zFile[nEocd+20]);
 		if( nCommentLen > 0 && nCommentLen <= nFile - nEocd - 22 ){
-			/* php keeps a zip's comment as the archive's stub. */
-			SyBlobAppend(&pPhar->sStub,&zFile[nEocd+22],nCommentLen);
+			/* php keeps a zip's comment as the archive's METADATA. */
+			nCmtOff = nEocd + 22;
+			nCmtLen = nCommentLen;
+			SyBlobAppend(&pPhar->sMeta,&zFile[nCmtOff],nCmtLen);
 		}
 	}
 	q = nCdOff;
 	for( i = 0 ; i < nEntries ; ++i ){
-		sxu32 nNameLen,nExtraLen,nCommentLen,nLocal,nMethod,nCsz,nUsz,nCrc,nAttr;
+		sxu32 nNameLen,nExtraLen,nCommentLen,nLocal,nMethod,nCsz,nUsz,nCrc;
 		phl_phar_ent *pEnt;
 		/* Remainders again: nCdOff and every length below come out of the file. */
 		if( q > nFile || nFile - q < 46 || SyMemcmp(&zFile[q],"PK\001\002",4) != 0 ){
@@ -1139,11 +1247,37 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 		nNameLen = PharGet16(&zFile[q+28]);
 		nExtraLen = PharGet16(&zFile[q+30]);
 		nCommentLen = PharGet16(&zFile[q+32]);
-		nAttr = PharGet32(&zFile[q+38]);
 		nLocal = PharGet32(&zFile[q+42]);
-		if( nNameLen > nFile - q - 46 ){
+		if( nNameLen > nFile - q - 46 || nExtraLen > nFile - q - 46 - nNameLen
+		 || nCommentLen > nFile - q - 46 - nNameLen - nExtraLen ){
 			*pzErr = "internal corruption of zip (truncated central directory)";
 			return -1;
+		}
+		/* The local header repeats the name and carries its own extra field,
+		 * so the payload's offset is only knowable from it. */
+		if( nLocal > nFile || nFile - nLocal < 30
+		 || SyMemcmp(&zFile[nLocal],"PK\003\004",4) != 0 ){
+			*pzErr = "internal corruption of zip (bad local header)";
+			return -1;
+		}
+		if( nNameLen == sizeof(".phar/signature.bin")-1
+		 && SyMemcmp(&zFile[q+46],".phar/signature.bin",nNameLen) == 0 ){
+			/* The digest of the local records before its own, the central
+			 * directory before its own record and the zip comment, behind
+			 * two words: its kind, and a length php does not read. */
+			sxu32 nData = nLocal + 30 + PharGet16(&zFile[nLocal+26]) + PharGet16(&zFile[nLocal+28]);
+			if( nUsz > 8 && nData <= nFile && nUsz <= nFile - nData ){
+				pPhar->iSigType = (int)PharGet32(&zFile[nData]);
+				SyBlobReset(&pPhar->sSig);
+				SyBlobAppend(&pPhar->sSig,&zFile[nData+8],nUsz - 8);
+				pPhar->nSigCover = nLocal;
+				pPhar->nSigCdOff = nCdOff;
+				pPhar->nSigCdEnd = q;
+				pPhar->nSigCmtOff = nCmtOff;
+				pPhar->nSigCmtLen = nCmtLen;
+			}
+			q += 46 + nNameLen + nExtraLen + nCommentLen;
+			continue;
 		}
 		pEnt = PharNewEnt(pPhar,(const char *)&zFile[q+46],(int)nNameLen);
 		if( pEnt == 0 ){
@@ -1153,26 +1287,22 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 		pEnt->nSize = nUsz;
 		pEnt->nCompSize = nCsz;
 		pEnt->nCrc = nCrc;
-		pEnt->nFlags = ((nAttr >> 16) & 0x1FF);
-		if( pEnt->nFlags == 0 ){
-			pEnt->nFlags = 0666;
-		}
-		if( nMethod == 8 ){
-			pEnt->nFlags |= PHAR_C_GZ;
-		}
+		pEnt->nFlags = 0666;
+		pEnt->iTime = PharDosToUnix(PharGet16(&zFile[q+12]),PharGet16(&zFile[q+14]));
 		if( SyBlobLength(&pEnt->sName) > 0 ){
 			char *zN = (char *)SyBlobData(&pEnt->sName);
 			if( zN[SyBlobLength(&pEnt->sName)-1] == '/' ){
 				pEnt->bDir = 1;
+				pEnt->nFlags = 0777;
 				PharChopSlash(&pEnt->sName);
 			}
 		}
-		/* The local header repeats the name and carries its own extra field,
-		 * so the payload's offset is only knowable from it. */
-		if( nLocal > nFile || nFile - nLocal < 30
-		 || SyMemcmp(&zFile[nLocal],"PK\003\004",4) != 0 ){
-			*pzErr = "internal corruption of zip (bad local header)";
-			return -1;
+		PharZipExtra(pEnt,&zFile[q+46+nNameLen],nExtraLen);
+		if( nMethod == 8 ){
+			pEnt->nFlags |= PHAR_C_GZ;
+		}
+		if( nCommentLen > 0 ){
+			SyBlobAppend(&pEnt->sMeta,&zFile[q+46+nNameLen+nExtraLen],nCommentLen);
 		}
 		pEnt->iOffset = (sxi64)(nLocal + 30 + PharGet16(&zFile[nLocal+26])
 			+ PharGet16(&zFile[nLocal+28]));
@@ -1240,6 +1370,36 @@ static int PharEntLoad(phl_phar *pPhar,phl_phar_ent *pEnt)
 	/* BZ2, or a compression this build has no library for: php's own answer
 	 * when its build lacks the extension. */
 	return -1;
+}
+/*
+ * A zip-based phar's stub and alias are members of the magic `.phar`
+ * directory, as a tar's are; its metadata is not (see PharParseZip). A member
+ * may be stored compressed, so its bytes are read the way any entry's are.
+ */
+static void PharZipReadMagic(phl_phar *pPhar)
+{
+	phl_phar_ent *pEnt;
+	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		const char *zName = (const char *)SyBlobData(&pEnt->sName);
+		sxu32 nName = SyBlobLength(&pEnt->sName);
+		SyBlob *pInto;
+		if( pEnt->bDir ){
+			continue;
+		}
+		if( nName == sizeof(".phar/stub.php")-1 && SyMemcmp(zName,".phar/stub.php",nName) == 0 ){
+			pInto = &pPhar->sStub;
+		}else if( nName == sizeof(".phar/alias.txt")-1
+		       && SyMemcmp(zName,".phar/alias.txt",nName) == 0 ){
+			pInto = &pPhar->sAlias;
+			pPhar->bAliasFromManifest = 1;
+		}else{
+			continue;
+		}
+		SyBlobReset(pInto);
+		if( PharEntLoad(pPhar,pEnt) == 0 ){
+			SyBlobAppend(pInto,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
+		}
+	}
 }
 /*
  * Open an archive from a PATH, through the engine's own stream layer -- so an
@@ -1426,6 +1586,9 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			rc = -1;
 		}else if( zFile[0] == 'P' && zFile[1] == 'K' ){
 			rc = PharParseZip(pPhar,zFile,nFile,&zErr);
+			if( rc == 0 ){
+				PharZipReadMagic(pPhar);
+			}
 		}else if( PharLooksLikeTar(zFile,nFile,(const char *)SyBlobData(&pPhar->sPath),
 				(int)SyBlobLength(&pPhar->sPath)) ){
 			rc = PharParseTar(pPhar,zFile,nFile,&zErr);
@@ -1443,7 +1606,7 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			return 0;
 		}
 	}
-	if( pPhar->iFormat != PHAR_FORMAT_ZIP && pPhar->iSigType != 0 ){
+	if( pPhar->iSigType != 0 ){
 		if( PharVerifySignature(pPhar,0) != 0 ){
 			/* php names the ALGORITHM and its own reason:
 			 * `phar "…" SHA512 signature could not be verified: broken
@@ -1860,15 +2023,16 @@ static void PharTarDrop(phl_phar *pPhar,const char *zName,sxu32 nName)
 	}
 }
 /*
- * Before a tar is written, the archive's properties become the members of the
- * magic `.phar` directory php keeps them in (PharTarReadMagic is the other
- * half). An executable archive always has a stub -- php's own one-liner when
+ * Before a tar or a zip is written, the archive's properties become the members
+ * of the magic `.phar` directory php keeps them in (PharTarReadMagic and
+ * PharZipReadMagic are the other half). An executable archive always has a stub -- php's own one-liner when
  * the script set none -- and an alias only when one was asked for. Metadata
  * is written for a data archive too.
  */
 static void PharTarWriteMagic(phl_phar *pPhar)
 {
 	static const char zTarStub[] = "<?php // tar-based phar archive stub file\n__HALT_COMPILER();";
+	static const char zZipStub[] = "<?php // zip-based phar archive stub file\n__HALT_COMPILER();";
 	static const char zMetaDir[] = ".phar/.metadata/";
 	static const char zMetaBin[] = "/.metadata.bin";
 	phl_phar_ent *pEnt,*pNext;
@@ -1882,10 +2046,18 @@ static void PharTarWriteMagic(phl_phar *pPhar)
 			PharTarDrop(pPhar,".phar/alias.txt",sizeof(".phar/alias.txt")-1);
 		}
 		if( SyBlobLength(&pPhar->sStub) < 1 ){
-			SyBlobAppend(&pPhar->sStub,zTarStub,sizeof(zTarStub)-1);
+			if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+				SyBlobAppend(&pPhar->sStub,zZipStub,sizeof(zZipStub)-1);
+			}else{
+				SyBlobAppend(&pPhar->sStub,zTarStub,sizeof(zTarStub)-1);
+			}
 		}
 		PharTarPut(pPhar,".phar/stub.php",SyBlobData(&pPhar->sStub),
 			SyBlobLength(&pPhar->sStub),0666,iNow);
+	}
+	if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+		/* A zip keeps its metadata in comments, not members. */
+		return;
 	}
 	if( SyBlobLength(&pPhar->sMeta) > 0
 	 || PharEntByName(pPhar,".phar/.metadata.bin",sizeof(".phar/.metadata.bin")-1) ){
@@ -1978,68 +2150,143 @@ static int PharBuildTar(phl_phar *pPhar,SyBlob *pOut)
 	SyBlobAppend(pOut,zZero,512);
 	return 0;
 }
-/* ZIP: a local header and payload per entry, then the central directory. */
+/*
+ * One member of a zip, php's way: its local record and payload onto pOut, its
+ * central record onto pCd. Every version field is zero, the UTF-8 name flag is
+ * always set, a mode rides only in the Info-ZIP `nu` extra field (both
+ * records), and the central record's comment is the entry's metadata.
+ */
+static void PharZipMember(SyBlob *pOut,SyBlob *pCd,const char *zName,sxu32 nName,int bDir,
+	int bDeflate,sxu32 nCrc,const void *pStored,sxu32 nStored,sxu32 nSize,sxi64 iTime,
+	sxu32 nMode,const SyBlob *pMeta)
+{
+	unsigned char zExtra[18];
+	unsigned char zPerm[2];
+	sxu32 nLocal = SyBlobLength(pOut),nTime,nDate,nPermCrc;
+	sxu32 nMeta = pMeta ? SyBlobLength(pMeta) : 0;
+	int k;
+	PharUnixToDos(iTime,&nTime,&nDate);
+	zPerm[0] = (unsigned char)(nMode & 0xFF);
+	zPerm[1] = (unsigned char)((nMode >> 8) & 0x01);
+	nPermCrc = PharCrc32(zPerm,2);
+	SyZero(zExtra,sizeof(zExtra));
+	zExtra[0] = 'n';
+	zExtra[1] = 'u';
+	zExtra[2] = 14;
+	for( k = 0 ; k < 4 ; ++k ){
+		zExtra[4+k] = (unsigned char)((nPermCrc >> (8*k)) & 0xFF);
+	}
+	zExtra[8] = zPerm[0];
+	zExtra[9] = zPerm[1];
+	SyBlobAppend(pOut,"PK\003\004",4);
+	PharPut16(pOut,0);
+	PharPut16(pOut,1 << 11);
+	PharPut16(pOut,bDeflate ? 8 : 0);
+	PharPut16(pOut,nTime);
+	PharPut16(pOut,nDate);
+	PharPut32(pOut,nCrc);
+	PharPut32(pOut,nStored);
+	PharPut32(pOut,nSize);
+	PharPut16(pOut,nName + (bDir ? 1 : 0));
+	PharPut16(pOut,sizeof(zExtra));
+	SyBlobAppend(pOut,zName,nName);
+	if( bDir ){
+		SyBlobAppend(pOut,"/",1);
+	}
+	SyBlobAppend(pOut,zExtra,sizeof(zExtra));
+	if( nStored > 0 ){
+		SyBlobAppend(pOut,pStored,nStored);
+	}
+	SyBlobAppend(pCd,"PK\001\002",4);
+	PharPut16(pCd,0);
+	PharPut16(pCd,0);
+	PharPut16(pCd,1 << 11);
+	PharPut16(pCd,bDeflate ? 8 : 0);
+	PharPut16(pCd,nTime);
+	PharPut16(pCd,nDate);
+	PharPut32(pCd,nCrc);
+	PharPut32(pCd,nStored);
+	PharPut32(pCd,nSize);
+	PharPut16(pCd,nName + (bDir ? 1 : 0));
+	PharPut16(pCd,sizeof(zExtra));
+	PharPut16(pCd,nMeta);
+	PharPut16(pCd,0);
+	PharPut16(pCd,0);
+	PharPut32(pCd,0);
+	PharPut32(pCd,nLocal);
+	SyBlobAppend(pCd,zName,nName);
+	if( bDir ){
+		SyBlobAppend(pCd,"/",1);
+	}
+	SyBlobAppend(pCd,zExtra,sizeof(zExtra));
+	if( nMeta > 0 ){
+		SyBlobAppend(pCd,SyBlobData(pMeta),nMeta);
+	}
+}
+/*
+ * ZIP: a local record and payload per entry, then the central directory, then
+ * the end record whose comment is the archive's metadata. An executable
+ * archive (or a data one given a signature kind) is signed by one more member,
+ * `.phar/signature.bin`, over the local records, the central directory and
+ * the metadata -- each in the state it has before that member joins them.
+ */
 static int PharBuildZip(phl_phar *pPhar,SyBlob *pOut)
 {
 	phl_phar_ent *pEnt;
 	SyBlob sCd;
 	ph7_vm *pVm = pPhar->pVm;
-	sxu32 nCdOff,nEntries = 0;
+	sxu32 nCdOff,nEntries = 0,nSigCd = 0;
 	int rc = 0;
+	PharTarWriteMagic(pPhar);
 	SyBlobInit(&sCd,&pVm->sAllocator);
 	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
 		SyBlob sStored;
-		sxu32 nLocal = SyBlobLength(pOut);
-		sxu32 nName = SyBlobLength(&pEnt->sName);
-		sxu32 nCrc;
-		int bDeflate = (pEnt->nFlags & PHAR_C_MASK) == PHAR_C_GZ;
+		int bDeflate = !pEnt->bDir && (pEnt->nFlags & PHAR_C_MASK) == PHAR_C_GZ;
 		SyBlobInit(&sStored,&pVm->sAllocator);
-		if( PharEntStored(pPhar,pEnt,&sStored) != 0 ){
+		if( !pEnt->bDir && PharEntStored(pPhar,pEnt,&sStored) != 0 ){
 			SyBlobRelease(&sStored);
 			rc = -1;
 			break;
 		}
-		nCrc = PharCrc32((const unsigned char *)SyBlobData(&pEnt->sData),
-			SyBlobLength(&pEnt->sData));
-		SyBlobAppend(pOut,"PK\003\004",4);
-		PharPut16(pOut,20);
-		PharPut16(pOut,0);
-		PharPut16(pOut,bDeflate ? 8 : 0);
-		PharPut16(pOut,0);
-		PharPut16(pOut,0);
-		PharPut32(pOut,nCrc);
-		PharPut32(pOut,SyBlobLength(&sStored));
-		PharPut32(pOut,SyBlobLength(&pEnt->sData));
-		PharPut16(pOut,nName + (pEnt->bDir ? 1 : 0));
-		PharPut16(pOut,0);
-		SyBlobAppend(pOut,SyBlobData(&pEnt->sName),nName);
-		if( pEnt->bDir ){
-			SyBlobAppend(pOut,"/",1);
-		}
-		SyBlobAppend(pOut,SyBlobData(&sStored),SyBlobLength(&sStored));
-		SyBlobAppend(&sCd,"PK\001\002",4);
-		PharPut16(&sCd,20);
-		PharPut16(&sCd,20);
-		PharPut16(&sCd,0);
-		PharPut16(&sCd,bDeflate ? 8 : 0);
-		PharPut16(&sCd,0);
-		PharPut16(&sCd,0);
-		PharPut32(&sCd,nCrc);
-		PharPut32(&sCd,SyBlobLength(&sStored));
-		PharPut32(&sCd,SyBlobLength(&pEnt->sData));
-		PharPut16(&sCd,nName + (pEnt->bDir ? 1 : 0));
-		PharPut16(&sCd,0);
-		PharPut16(&sCd,0);
-		PharPut16(&sCd,0);
-		PharPut16(&sCd,0);
-		PharPut32(&sCd,((pEnt->nFlags & 0777) | (pEnt->bDir ? 0040000 : 0100000)) << 16);
-		PharPut32(&sCd,nLocal);
-		SyBlobAppend(&sCd,SyBlobData(&pEnt->sName),nName);
-		if( pEnt->bDir ){
-			SyBlobAppend(&sCd,"/",1);
-		}
+		PharZipMember(pOut,&sCd,(const char *)SyBlobData(&pEnt->sName),
+			SyBlobLength(&pEnt->sName),pEnt->bDir,bDeflate,
+			pEnt->bDir ? 0 : PharCrc32((const unsigned char *)SyBlobData(&pEnt->sData),
+				SyBlobLength(&pEnt->sData)),
+			SyBlobData(&sStored),SyBlobLength(&sStored),
+			pEnt->bDir ? 0 : SyBlobLength(&pEnt->sData),pEnt->iTime,pEnt->nFlags & 0777,
+			&pEnt->sMeta);
 		SyBlobRelease(&sStored);
 		nEntries++;
+	}
+	if( rc == 0 && (!pPhar->bData || pPhar->iSigType != 0) ){
+		SyBlob sCover,sSig;
+		sxu32 nSigLen,nLocal = SyBlobLength(pOut),nCdLen = SyBlobLength(&sCd);
+		int iSig;
+		SyBlobInit(&sCover,&pVm->sAllocator);
+		SyBlobAppend(&sCover,SyBlobData(pOut),nLocal);
+		SyBlobAppend(&sCover,SyBlobData(&sCd),nCdLen);
+		SyBlobAppend(&sCover,SyBlobData(&pPhar->sMeta),SyBlobLength(&pPhar->sMeta));
+		if( PharAppendDigest(pPhar,&sCover,&iSig,&nSigLen) != 0 ){
+			SyBlobRelease(&sCover);
+			rc = -1;
+		}else{
+			const char *zDigest = (const char *)SyBlobData(&sCover) + SyBlobLength(&sCover) - nSigLen;
+			SyBlobInit(&sSig,&pVm->sAllocator);
+			PharPut32(&sSig,(sxu32)iSig);
+			PharPut32(&sSig,nSigLen);
+			SyBlobAppend(&sSig,zDigest,nSigLen);
+			pPhar->iSigType = iSig;
+			SyBlobReset(&pPhar->sSig);
+			SyBlobAppend(&pPhar->sSig,zDigest,nSigLen);
+			SyBlobRelease(&sCover);
+			PharZipMember(pOut,&sCd,".phar/signature.bin",sizeof(".phar/signature.bin")-1,0,0,
+				PharCrc32((const unsigned char *)SyBlobData(&sSig),SyBlobLength(&sSig)),
+				SyBlobData(&sSig),SyBlobLength(&sSig),SyBlobLength(&sSig),0,0,0);
+			SyBlobRelease(&sSig);
+			pPhar->nSigCover = nLocal;
+			nSigCd = nCdLen;
+			nEntries++;
+		}
 	}
 	if( rc == 0 ){
 		nCdOff = SyBlobLength(pOut);
@@ -2051,9 +2298,14 @@ static int PharBuildZip(phl_phar *pPhar,SyBlob *pOut)
 		PharPut16(pOut,nEntries);
 		PharPut32(pOut,SyBlobLength(&sCd));
 		PharPut32(pOut,nCdOff);
-		PharPut16(pOut,SyBlobLength(&pPhar->sStub));
-		if( SyBlobLength(&pPhar->sStub) > 0 ){
-			SyBlobAppend(pOut,SyBlobData(&pPhar->sStub),SyBlobLength(&pPhar->sStub));
+		PharPut16(pOut,SyBlobLength(&pPhar->sMeta));
+		/* What a re-read of these bytes computes the digest over. */
+		pPhar->nSigCdOff = nCdOff;
+		pPhar->nSigCdEnd = nCdOff + nSigCd;
+		pPhar->nSigCmtOff = SyBlobLength(pOut);
+		pPhar->nSigCmtLen = SyBlobLength(&pPhar->sMeta);
+		if( SyBlobLength(&pPhar->sMeta) > 0 ){
+			SyBlobAppend(pOut,SyBlobData(&pPhar->sMeta),SyBlobLength(&pPhar->sMeta));
 		}
 	}
 	SyBlobRelease(&sCd);
@@ -2136,6 +2388,7 @@ static int PharPathMissing(ph7_vm *pVm,const char *zPath)
  * answer for every well-formed url and needs no table of extensions.
  */
 static const char zPharNoArchive[] = "unable to open phar for reading";
+static int PharSigSentence(const char *zErr);
 static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	const char **pzEnt,int *pnEnt,const char **pzErr)
 {
@@ -2182,6 +2435,21 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 				const char *zErr = 0;
 				pPhar = PharOpenPath(pVm,(const char *)SyBlobData(&sTry),i,0,&zErr);
 				if( pPhar == 0 ){
+					if( zErr && PharSigSentence(zErr) ){
+						/* php's one refusal that names the archive FIRST. The
+						 * fragment lives in the very buffer the sentence is
+						 * assembled into, so it is copied out before. */
+						SyBlob sWhy;
+						SyBlobInit(&sWhy,&pVm->sAllocator);
+						SyBlobAppend(&sWhy,zErr,(sxu32)SyStrlen(zErr));
+						SyBlobReset(&pVm->sPharErr);
+						SyBlobFormat(&pVm->sPharErr,"phar \"%.*s\" %.*s",i,
+							(const char *)SyBlobData(&sTry),(int)SyBlobLength(&sWhy),
+							(const char *)SyBlobData(&sWhy));
+						SyBlobNullAppend(&pVm->sPharErr);
+						SyBlobRelease(&sWhy);
+						zErr = (const char *)SyBlobData(&pVm->sPharErr);
+					}
 					*pzErr = zErr;
 					SyBlobRelease(&sTry);
 					return 0;
@@ -2301,7 +2569,22 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
 			return -1;
 		}
-		PharSetOpenError(pVm,"phar error: %s",zErr ? zErr : "unable to open phar");
+		if( zErr == 0 ){
+			zErr = "unable to open phar";
+		}
+		{
+			/* The reason may already sit in the buffer the open error is
+			 * assembled into; it is copied out first. A reason that is a
+			 * whole sentence of its own goes out as it is. */
+			SyBlob sWhy;
+			SyBlobInit(&sWhy,&pVm->sAllocator);
+			SyBlobAppend(&sWhy,zErr,(sxu32)SyStrlen(zErr));
+			PharSetOpenError(pVm,
+				(SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
+				 || SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0) ? "%.*s" : "phar error: %.*s",
+				(int)SyBlobLength(&sWhy),(const char *)SyBlobData(&sWhy));
+			SyBlobRelease(&sWhy);
+		}
 		return -1;
 	}
 	if( bWrite && PharReadonly(pVm) && !pPhar->bData ){
@@ -3034,6 +3317,11 @@ static int PharFormatFromName(const char *zPath,int nPath,int bData)
 			 && SyStrnicmp(&zPath[i+nExt],".tar",4) == 0 ){
 				/* `.phar.tar` is an executable archive in tar's clothes. */
 				return PHAR_FORMAT_TAR;
+			}
+			if( aExt[k].iFmt == PHAR_FORMAT_PHAR && nPath - i - nExt >= 4
+			 && SyStrnicmp(&zPath[i+nExt],".zip",4) == 0 ){
+				/* ...and `.phar.zip` in zip's. */
+				return PHAR_FORMAT_ZIP;
 			}
 			return aExt[k].iFmt;
 		}
@@ -4707,9 +4995,9 @@ static int vm_builtin_Phar_setStub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zStub = ph7_value_to_string(apArg[0],&nStub);
-	if( pPhar->iFormat == PHAR_FORMAT_TAR && !pPhar->bData ){
-		/* A tar's stub is a member, cut php's way: at the end of the first
-		 * `__HALT_COMPILER();` in any case, then always closed. */
+	if( pPhar->iFormat != PHAR_FORMAT_PHAR && !pPhar->bData ){
+		/* A tar's or a zip's stub is a member, cut php's way: at the end of
+		 * the first `__HALT_COMPILER();` in any case, then always closed. */
 		static const char zHalt[] = "__HALT_COMPILER();";
 		int i,nHalt = (int)sizeof(zHalt)-1;
 		for( i = 0 ; i + nHalt <= nStub ; ++i ){
@@ -4719,7 +5007,8 @@ static int vm_builtin_Phar_setStub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		if( i + nHalt > nStub ){
 			return PH7_VmThrowException(pCtx,"PharException",
-				"illegal stub for tar-based phar \"%.*s\"",
+				"illegal stub for %s-based phar \"%.*s\"",
+				pPhar->iFormat == PHAR_FORMAT_ZIP ? "zip" : "tar",
 				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
 		}
 		SyBlobReset(&pPhar->sStub);
