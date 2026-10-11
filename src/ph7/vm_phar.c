@@ -119,6 +119,9 @@ struct phl_phar {
 	ph7_vm *pVm;
 	SyBlob sPath;        /* the archive file, as the engine resolved it */
 	SyBlob sAlias;       /* the alias its manifest carries, or one mapPhar set */
+	SyBlob sUrlAlias;    /* the name its urls go by when a later open under another
+	                      * alias moved a temporary one: php re-files the archive
+	                      * in its alias map, yet getAlias() keeps the first */
 	SyBlob sStub;        /* everything before the manifest */
 	SyBlob sMeta;        /* php-serialized archive metadata */
 	SyBlob sFile;        /* the whole archive, as read */
@@ -165,6 +168,7 @@ static void PharFree(phl_phar *pPhar)
 	}
 	SyBlobRelease(&pPhar->sPath);
 	SyBlobRelease(&pPhar->sAlias);
+	SyBlobRelease(&pPhar->sUrlAlias);
 	SyBlobRelease(&pPhar->sStub);
 	SyBlobRelease(&pPhar->sMeta);
 	SyBlobRelease(&pPhar->sFile);
@@ -219,8 +223,9 @@ static phl_phar * PharFindByAlias(ph7_vm *pVm,const char *zAlias,int nAlias)
 		return 0;
 	}
 	for( p = (phl_phar *)pVm->pPhars ; p ; p = p->pNext ){
-		if( (int)SyBlobLength(&p->sAlias) == nAlias
-		 && SyMemcmp(SyBlobData(&p->sAlias),zAlias,(sxu32)nAlias) == 0 ){
+		const SyBlob *pName = SyBlobLength(&p->sUrlAlias) > 0 ? &p->sUrlAlias : &p->sAlias;
+		if( (int)SyBlobLength(pName) == nAlias
+		 && SyMemcmp(SyBlobData(pName),zAlias,(sxu32)nAlias) == 0 ){
 			return p;
 		}
 	}
@@ -1570,6 +1575,7 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 	pPhar->bData = bData || !PharNameIsExecutable(zPath,nPath);
 	SyBlobInit(&pPhar->sPath,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sAlias,&pVm->sAllocator);
+	SyBlobInit(&pPhar->sUrlAlias,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sStub,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sMeta,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sFile,&pVm->sAllocator);
@@ -1625,6 +1631,65 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 	pPhar->pNext = (phl_phar *)pVm->pPhars;
 	pVm->pPhars = pPhar;
 	return pPhar;
+}
+/* Takes an archive this run read back out of the registry and frees it. */
+static void PharForget(phl_phar *pPhar)
+{
+	ph7_vm *pVm = pPhar->pVm;
+	phl_phar **pp = (phl_phar **)&pVm->pPhars;
+	while( *pp && *pp != pPhar ){
+		pp = &(*pp)->pNext;
+	}
+	if( *pp ){
+		*pp = pPhar->pNext;
+	}
+	PharFree(pPhar);
+}
+/*
+ * The alias an open names, against the one the archive already has (php's
+ * phar_get_archive, and its three readers). An archive open since earlier in
+ * the run whose alias is its OWN -- stored in it, or named when it was created
+ * or by setAlias() -- refuses any other; one whose alias is only temporary (the
+ * file stores none) is filed under the new name, which its urls then go by,
+ * while getAlias() keeps answering the first. An archive read just now that
+ * stores an alias refuses another if it is a plain phar, and keeps its own
+ * without a word if it is a tar or a zip. Answers the refusal, or 0.
+ */
+static int PharTakeAlias(phl_phar *pPhar,int bFresh,const char *zAlias,int nAlias,SyBlob *pErr)
+{
+	int bSame;
+	if( nAlias < 1 ){
+		return 0;
+	}
+	bSame = (int)SyBlobLength(&pPhar->sAlias) == nAlias
+		&& SyMemcmp(SyBlobData(&pPhar->sAlias),zAlias,(sxu32)nAlias) == 0;
+	if( bFresh ){
+		if( !pPhar->bAliasFromManifest ){
+			SyBlobReset(&pPhar->sAlias);
+			SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+			pPhar->bTmpAlias = 1;
+			return 0;
+		}
+		if( pPhar->iFormat != PHAR_FORMAT_PHAR || bSame ){
+			return 0;
+		}
+		SyBlobFormat(pErr,"cannot load phar \"%.*s\" with implicit alias \"%.*s\" under different alias \"%.*s\"",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+			(int)SyBlobLength(&pPhar->sAlias),(const char *)SyBlobData(&pPhar->sAlias),nAlias,zAlias);
+		return -1;
+	}
+	if( SyBlobLength(&pPhar->sAlias) > 0 && !pPhar->bTmpAlias ){
+		if( bSame ){
+			return 0;
+		}
+		SyBlobFormat(pErr,"alias \"%.*s\" is already used for archive \"%.*s\" cannot be overloaded with \"%.*s\"",
+			nAlias,zAlias,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		return -1;
+	}
+	SyBlobReset(&pPhar->sUrlAlias);
+	SyBlobAppend(&pPhar->sUrlAlias,zAlias,(sxu32)nAlias);
+	return 0;
 }
 /* ------------------------------------------------------------------ */
 /* Writing an archive back out                                         */
@@ -3351,6 +3416,7 @@ static phl_phar * PharNewEmpty(ph7_vm *pVm,const char *zPath,int nPath,int iFmt,
 	pPhar->nApi = PHAR_API_WORD;
 	SyBlobInit(&pPhar->sPath,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sAlias,&pVm->sAllocator);
+	SyBlobInit(&pPhar->sUrlAlias,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sStub,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sMeta,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sFile,&pVm->sAllocator);
@@ -3433,9 +3499,9 @@ static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
 static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	phl_phar *pPhar;
+	phl_phar *pPhar,*pHead;
 	const char *zPath,*zName,*zErr;
-	int nPath = 0,nName,bData,rcName;
+	int nPath = 0,nName,bData,rcName,bFresh;
 	SyBlob sName;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
@@ -3524,7 +3590,10 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		}
 		return PH7_OK;
 	}
+	pHead = (phl_phar *)pCtx->pVm->pPhars;
 	pPhar = PharOpenPath(pCtx->pVm,zName,nName,bData,&zErr);
+	/* Read just now, rather than found open: it went on the registry's head. */
+	bFresh = pPhar != 0 && pPhar != pHead && pPhar == (phl_phar *)pCtx->pVm->pPhars;
 	if( pPhar == 0 ){
 		/* php's own two sentences: one for a file it cannot read at all, one for
 		 * a file whose contents are not an archive. */
@@ -3548,6 +3617,24 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		return rc;
 	}
 	SyBlobRelease(&sName);
+	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+		/* A plain phar this refuses was never opened: the next open reads it
+		 * afresh, and is answered the same. */
+		SyBlob sErr;
+		int nAlias = 0;
+		const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
+		SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+		if( PharTakeAlias(pPhar,bFresh,zAlias,nAlias,&sErr) != 0 ){
+			int rc = PH7_VmThrowException(pCtx,"UnexpectedValueException","%.*s",
+				(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+			SyBlobRelease(&sErr);
+			if( bFresh ){
+				PharForget(pPhar);
+			}
+			return rc;
+		}
+		SyBlobRelease(&sErr);
+	}
 	if( bData ){
 		pPhar->bData = 1;
 	}
@@ -3556,13 +3643,6 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	PharTakeListing(pThis,pPhar);
 	/* The SplFileInfo half is the walk, positioned on its first entry. */
 	PharSyncWalk(pCtx->pVm,pThis,pPhar);
-	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
-		int nAlias = 0;
-		const char *zAlias = ph7_value_to_string(apArg[2],&nAlias);
-		SyBlobReset(&pPhar->sAlias);
-		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
-		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
-	}
 	return PH7_OK;
 }
 /* ---- the read verbs ---- */
@@ -5448,26 +5528,39 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 }
 static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	phl_phar *pPhar;
+	phl_phar *pPhar,*pHead;
 	const char *zPath,*zErr;
-	int nPath = 0;
+	int nPath = 0,bFresh;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	zPath = ph7_value_to_string(apArg[0],&nPath);
+	pHead = (phl_phar *)pCtx->pVm->pPhars;
 	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,0,&zErr);
+	bFresh = pPhar != 0 && pPhar != pHead && pPhar == (phl_phar *)pCtx->pVm->pPhars;
 	if( pPhar == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Unknown phar archive \"%.*s\": %s",nPath,zPath,zErr ? zErr : "unable to open phar");
 	}
 	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+		SyBlob sErr;
 		int nAlias = 0;
 		const char *zAlias = ph7_value_to_string(apArg[1],&nAlias);
-		SyBlobReset(&pPhar->sAlias);
-		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
-		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
+		SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+		if( PharTakeAlias(pPhar,bFresh,zAlias,nAlias,&sErr) != 0 ){
+			int rc;
+			ph7_result_bool(pCtx,0);
+			rc = PH7_VmThrowException(pCtx,"PharException","%.*s",
+				(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+			SyBlobRelease(&sErr);
+			if( bFresh ){
+				PharForget(pPhar);
+			}
+			return rc;
+		}
+		SyBlobRelease(&sErr);
 	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
