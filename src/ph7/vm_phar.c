@@ -246,17 +246,24 @@ static phl_phar * PharFindByAlias(ph7_vm *pVm,const char *zAlias,int nAlias)
  * and every real stub relies on it -- composer's `require __DIR__.'/../src/…'`
  * is exactly that shape, since __DIR__ inside an archive is a phar:// url.
  */
+/* php unixifies a Windows url's separators before it walks it, the entry
+ * part included (phar_split_fname), so `\` separates there as `/` does. */
+#ifdef __WINNT__
+#define PHAR_SPLIT_SEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define PHAR_SPLIT_SEP(c) ((c) == '/')
+#endif
 static void PharNormalize(const char *zIn,int nIn,SyBlob *pOut)
 {
 	int i = 0;
 	SyBlobReset(pOut);
 	while( i < nIn ){
 		int nSeg;
-		while( i < nIn && zIn[i] == '/' ){
+		while( i < nIn && PHAR_SPLIT_SEP(zIn[i]) ){
 			i++;
 		}
 		nSeg = 0;
-		while( i + nSeg < nIn && zIn[i+nSeg] != '/' ){
+		while( i + nSeg < nIn && !PHAR_SPLIT_SEP(zIn[i+nSeg]) ){
 			nSeg++;
 		}
 		if( nSeg == 0 ){
@@ -2827,12 +2834,12 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	*pzErr = 0;
 	*pzEnt = "";
 	*pnEnt = 0;
-	while( nUrl > 0 && zUrl[0] == '/' && nUrl > 1 && zUrl[1] == '/' ){
+	while( nUrl > 1 && PHAR_SPLIT_SEP(zUrl[0]) && PHAR_SPLIT_SEP(zUrl[1]) ){
 		zUrl++; nUrl--;
 	}
 	/* The alias form: one component, then `/` -- without the slash php's
 	 * splitter takes the alias for an archive given without its root. */
-	for( nFirst = 0 ; nFirst < nUrl && zUrl[nFirst] != '/' ; ++nFirst ){}
+	for( nFirst = 0 ; nFirst < nUrl && !PHAR_SPLIT_SEP(zUrl[nFirst]) ; ++nFirst ){}
 	pPhar = nFirst < nUrl ? PharFindByAlias(pVm,zUrl,nFirst) : 0;
 	if( pPhar ){
 		*pzEnt = &zUrl[nFirst];
@@ -2841,7 +2848,7 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	}
 	/* ...otherwise a path. Try every prefix, shortest first. */
 	for( i = 1 ; i <= nUrl ; ++i ){
-		if( i < nUrl && zUrl[i] != '/' ){
+		if( i < nUrl && !PHAR_SPLIT_SEP(zUrl[i]) ){
 			continue;
 		}
 		pPhar = PharFindByPath(pVm,zUrl,i);
@@ -3003,12 +3010,6 @@ static void PharSetOpenError(ph7_vm *pVm,const char *zFmt,...)
 	SyBlobNullAppend(&pVm->sPharErr);
 	PH7_StreamSetOpenError(pVm,(const char *)SyBlobData(&pVm->sPharErr));
 }
-/* php's splitter unixifies a Windows url's separators before it walks it. */
-#ifdef __WINNT__
-#define PHAR_SPLIT_SEP(c) ((c) == '/' || (c) == '\\')
-#else
-#define PHAR_SPLIT_SEP(c) ((c) == '/')
-#endif
 /*
  * Which leading part of a url php's splitter (phar_split_fname) would take for
  * the archive when no open archive answers it. php does not look for a FILE the
@@ -3476,6 +3477,7 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 	phl_phar_dir *pDir;
 	phl_phar_ent *pEnt;
 	const char *zEnt,*zErr;
+	SyBlob sDir;
 	int nEnt = 0;
 	if( pVm == 0 ){
 		return -1;
@@ -3490,8 +3492,12 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 		}
 		return -1;
 	}
-	while( nEnt > 0 && zEnt[0] == '/' ){ zEnt++; nEnt--; }
-	while( nEnt > 0 && zEnt[nEnt-1] == '/' ){ nEnt--; }
+	/* The directory as the archive names it: normalized, so a Windows
+	 * walk's `a.phar\\beta` is `beta` here as php's unixify makes it. */
+	SyBlobInit(&sDir,&pVm->sAllocator);
+	PharNormalize(zEnt,nEnt,&sDir);
+	zEnt = (const char *)SyBlobData(&sDir);
+	nEnt = (int)SyBlobLength(&sDir);
 	if( nEnt > 0 && !PharIsDir(pPhar,zEnt,nEnt) ){
 		/* A name that is no directory in an archive that IS there: php's
 		 * opener logs nothing of its own, so the reason is the stream
@@ -3499,10 +3505,12 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 		 * leaves a defined one rather than ours. */
 		pVm->zDirOpenErr = "operation failed";
 		errno = ENOENT;
+		SyBlobRelease(&sDir);
 		return -1;
 	}
 	pDir = (phl_phar_dir *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_phar_dir));
 	if( pDir == 0 ){
+		SyBlobRelease(&sDir);
 		return -1;
 	}
 	SyZero(pDir,sizeof(*pDir));
@@ -3569,6 +3577,7 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 			aName[j] = sKey;
 		}
 	}
+	SyBlobRelease(&sDir);
 	*ppHandle = (void *)pDir;
 	return PH7_OK;
 }
@@ -3673,8 +3682,8 @@ PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal)
 	if( pPhar == 0 ){
 		return -1;
 	}
-	while( nEnt > 0 && zEnt[0] == '/' ){ zEnt++; nEnt--; }
-	while( nEnt > 0 && zEnt[nEnt-1] == '/' ){ nEnt--; }
+	while( nEnt > 0 && PHAR_SPLIT_SEP(zEnt[0]) ){ zEnt++; nEnt--; }
+	while( nEnt > 0 && PHAR_SPLIT_SEP(zEnt[nEnt-1]) ){ nEnt--; }
 	pEnt = PharFindEnt(pPhar,zEnt,nEnt);
 	if( pEnt && !pEnt->bDir ){
 		PharFillStat(pPhar,pEnt,0,aVal);
