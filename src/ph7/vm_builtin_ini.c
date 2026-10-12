@@ -836,6 +836,23 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_OK;
 		}
 	}
+	/* php: phar's two guards may be raised at run time but never lowered
+	 * below what the configuration started with -- the refusal is silent. */
+	if( IniNameIs(pSlot,"phar.readonly") || IniNameIs(pSlot,"phar.require_hash") ){
+		const char *zNew;
+		int nNew = 0;
+		if( ph7_value_is_bool(apArg[1]) ){
+			zNew = ph7_value_to_bool(apArg[1]) ? "1" : "";
+			nNew = (int)SyStrlen(zNew);
+		}else{
+			zNew = ph7_value_to_string(apArg[1],&nNew);
+		}
+		if( IniTruthy((const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal))
+		 && !IniTruthy(zNew,(sxu32)nNew) ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	/* The OLD value php answers is the effective one, read before the write. */
 	SyBlobInit(&sOld,&pVm->sAllocator);
 	IniLiveGet(pVm,pSlot,&sOld);
