@@ -143,6 +143,9 @@ struct phl_phar {
 	                      * stores it */
 	int bNoAlias;        /* a PharData created here: php never gives one an alias,
 	                      * not even its path, so getAlias() answers NULL */
+	int bSigVerified;
+	int bWholeGz;        /* the FILE is gzip-compressed as a whole (`.tar.gz`):
+	                      * sFile holds it inflated, and a write deflates it again */    /* the phar reader checked the signature already */
 	int bWriteable;      /* php's is_writeable: a constructor (or a write-mode url)
 	                      * opened it while it could be written. Its stat masks
 	                      * every mode to 0555 until then -- an archive only ever
@@ -505,22 +508,8 @@ static int PharFindManifest(const unsigned char *zFile,sxu32 nFile,sxu32 *pnOff)
 		if( SyStrnicmp((const char *)&zFile[i],zTok,nTok) != 0 ){
 			continue;
 		}
-		i += nTok;
-		/* php's writer puts ` ?>` and a line ending here; a hand-made stub may
-		 * put any run of blanks, or nothing at all. */
-		while( i < nFile && (zFile[i] == ' ' || zFile[i] == '\t') ){
-			i++;
-		}
-		if( i + 1 < nFile && zFile[i] == '?' && zFile[i+1] == '>' ){
-			i += 2;
-		}
-		if( i < nFile && zFile[i] == '\r' ){
-			i++;
-		}
-		if( i < nFile && zFile[i] == '\n' ){
-			i++;
-		}
-		*pnOff = i;
+		/* The token's END: what follows it is PharParsePhar's to read. */
+		*pnOff = i + nTok;
 		return 1;
 	}
 	return 0;
@@ -554,26 +543,176 @@ static phl_phar_ent * PharNewEnt(phl_phar *pPhar,const char *zName,int nName)
  * are unsigned 32-bit, and the per-entry records come first as a block with the
  * stored bytes behind them in the same order.
  */
-static int PharParsePhar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,
-	sxu32 nOff,const char **pzErr)
+/*
+ * A phar-format refusal, php's way (phar_parse_pharfile): a whole sentence,
+ * most of them `internal corruption of phar "<path>" (<reason>)`.
+ */
+static const char * PharPharRefuse(phl_phar *pPhar,const char *zFmt)
 {
-	sxu32 nManifest,nFiles,nFlags,nAliasLen,nMetaLen,i,q,nDataAt;
-	if( nOff > nFile || nFile - nOff < 18 ){
-		*pzErr = "internal corruption of phar (truncated manifest header)";
+	ph7_vm *pVm = pPhar->pVm;
+	SyBlobReset(&pVm->sPharErr);
+	SyBlobFormat(&pVm->sPharErr,zFmt,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
+#define PHAR_CORRUPT(WHY) PharPharRefuse(pPhar,"internal corruption of phar \"%.*s\" (" WHY ")")
+static int PharVerifySignature(phl_phar *pPhar,SyBlob *pHashOut);
+static const char * PharSigFailure(phl_phar *pPhar);
+#ifdef PH7_ENABLE_ZLIB
+static int PharGunzip(const unsigned char *zIn,sxu32 nIn,SyBlob *pOut);
+#endif
+static int PharParsePhar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,
+	sxu32 nHalt,const char **pzErr)
+{
+	sxu32 nManifest,nFiles,nFlags,nAliasLen,nMetaLen,i,q,nEnd,nOff;
+	sxi64 iDataAt;
+	sxu32 nApi;
+	/* After the token php takes ` ?>` or `\n?>`, then `\r\n` or `\n`; a
+	 * `\r` with no `\n` behind it is refused. */
+	nOff = nHalt;
+	if( nFile - nOff < 3 ){
+		*pzErr = PHAR_CORRUPT("truncated manifest at stub end");
+		return -1;
+	}
+	if( (zFile[nOff] == ' ' || zFile[nOff] == '\n') && zFile[nOff+1] == '?' && zFile[nOff+2] == '>' ){
+		nOff += 3;
+		if( nOff >= nFile ){
+			*pzErr = PHAR_CORRUPT("truncated manifest at stub end");
+			return -1;
+		}
+		if( zFile[nOff] == '\r' ){
+			if( nOff + 1 >= nFile || zFile[nOff+1] != '\n' ){
+				*pzErr = PHAR_CORRUPT("truncated manifest at stub end");
+				return -1;
+			}
+			nOff += 2;
+		}else if( zFile[nOff] == '\n' ){
+			nOff++;
+		}
+	}
+	if( nFile - nOff < 4 ){
+		*pzErr = PHAR_CORRUPT("truncated manifest at manifest length");
 		return -1;
 	}
 	nManifest = PharGet32(&zFile[nOff]);
-	nFiles = PharGet32(&zFile[nOff+4]);
-	pPhar->nApi = PharGet16BE(&zFile[nOff+8]);
-	nFlags = PharGet32(&zFile[nOff+10]);
-	nAliasLen = PharGet32(&zFile[nOff+14]);
-	if( nManifest < 1 || nFile - nOff < 4 || nManifest > nFile - nOff - 4 ){
-		*pzErr = "internal corruption of phar (truncated manifest header)";
+	if( nManifest > 1048576u * 100 ){
+		*pzErr = PharPharRefuse(pPhar,"manifest cannot be larger than 100 MB in phar \"%.*s\"");
 		return -1;
 	}
-	q = nOff + 18;
-	if( q > nFile || nAliasLen > nFile - q ){
-		*pzErr = "internal corruption of phar (truncated manifest header)";
+	if( nManifest < 18 || nFile - nOff - 4 < nManifest ){
+		*pzErr = PHAR_CORRUPT("truncated manifest header");
+		return -1;
+	}
+	q = nOff + 4;
+	nEnd = q + nManifest;
+	nFiles = PharGet32(&zFile[q]);
+	if( nFiles == 0 ){
+		*pzErr = PharPharRefuse(pPhar,"in phar \"%.*s\", manifest claims to have zero entries.  Phars must have at least 1 entry");
+		return -1;
+	}
+	nApi = PharGet16BE(&zFile[q+4]);
+	if( (nApi & 0xFFF0) < 0x1000 ){
+		ph7_vm *pVm = pPhar->pVm;
+		SyBlobReset(&pVm->sPharErr);
+		SyBlobFormat(&pVm->sPharErr,"phar \"%.*s\" is API version %u.%u.%u, and cannot be processed",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+			nApi >> 12,(nApi >> 8) & 0xF,(nApi >> 4) & 0xF);
+		SyBlobNullAppend(&pVm->sPharErr);
+		*pzErr = (const char *)SyBlobData(&pVm->sPharErr);
+		return -1;
+	}
+	pPhar->nApi = nApi;
+	nFlags = PharGet32(&zFile[q+6]);
+	q += 10;
+	/* The signature's frame is checked before anything else is read. */
+	if( nFlags & PHAR_GF_SIGNED ){
+		sxu32 nType,nDigest = 0;
+		if( nFile < 28 || SyMemcmp(&zFile[nFile-4],"GBMB",4) != 0 ){
+			*pzErr = PharPharRefuse(pPhar,"phar \"%.*s\" has a broken signature");
+			return -1;
+		}
+		nType = PharGet32(&zFile[nFile-8]);
+		switch( nType ){
+		case PHAR_SIG_MD5:    nDigest = 16; break;
+		case PHAR_SIG_SHA1:   nDigest = 20; break;
+		case PHAR_SIG_SHA256: nDigest = 32; break;
+		case PHAR_SIG_SHA512: nDigest = 64; break;
+		case PHAR_SIG_OPENSSL:
+		case PHAR_SIG_OPENSSL_SHA256:
+		case PHAR_SIG_OPENSSL_SHA512: {
+			sxu32 nLen = PharGet32(&zFile[nFile-12]);
+			if( nLen > nFile - 12 || nFile - 12 - nLen == 0 ){
+				*pzErr = PharPharRefuse(pPhar,"phar \"%.*s\" openssl signature could not be read");
+				return -1;
+			}
+			break; }
+		default:
+			*pzErr = PharPharRefuse(pPhar,"phar \"%.*s\" has a broken or unsupported signature");
+			return -1;
+		}
+		if( nDigest > 0 && nFile < nDigest + 8 ){
+			*pzErr = PharPharRefuse(pPhar,"phar \"%.*s\" has a broken signature");
+			return -1;
+		}
+	if( nFlags & PHAR_GF_SIGNED ){
+			/* The signature block sits at the very end: the digest, its kind and
+			 * `GBMB`. */
+			if( nFile >= 8 && SyMemcmp(&zFile[nFile-4],"GBMB",4) == 0 ){
+				sxu32 nSigType = PharGet32(&zFile[nFile-8]);
+				sxu32 nSigLen = 0;
+				pPhar->iSigType = (int)nSigType;
+				switch( nSigType ){
+				case PHAR_SIG_MD5:    nSigLen = 16; break;
+				case PHAR_SIG_SHA1:   nSigLen = 20; break;
+				case PHAR_SIG_SHA256: nSigLen = 32; break;
+				case PHAR_SIG_SHA512: nSigLen = 64; break;
+				case PHAR_SIG_OPENSSL:
+				case PHAR_SIG_OPENSSL_SHA256:
+				case PHAR_SIG_OPENSSL_SHA512:
+					/* An RSA signature is as wide as the key, so its block carries
+					 * its own LENGTH: `<signature><uint32 len><uint32 flags>GBMB`.
+					 * That is four bytes more than every hash block, and reading it
+					 * as one is how an OpenSSL-signed archive used to be accepted
+					 * with no verification at all. */
+					if( nFile >= 12 ){
+						sxu32 nDeclared = PharGet32(&zFile[nFile-12]);
+						if( nDeclared > 0 && nDeclared <= 65536 && nFile >= nDeclared + 12 ){
+							SyBlobAppend(&pPhar->sSig,&zFile[nFile-12-nDeclared],nDeclared);
+						}
+					}
+					nSigLen = 0;
+					break;
+				default: break;
+				}
+				if( nSigLen > 0 && nFile >= nSigLen + 8 ){
+					SyBlobAppend(&pPhar->sSig,&zFile[nFile-8-nSigLen],nSigLen);
+				}
+			}
+		}
+		/* ...and verified before anything is read from the manifest: an
+		 * archive tampered with is a signature failure, whatever else broke. */
+		pPhar->iFormat = PHAR_FORMAT_PHAR;
+		if( PharVerifySignature(pPhar,0) != 0 ){
+			*pzErr = PharSigFailure(pPhar);
+			return -1;
+		}
+		pPhar->bSigVerified = 1;
+	}else if( PH7_VmIniGetBool(pPhar->pVm,"phar.require_hash",1) ){
+		*pzErr = PharPharRefuse(pPhar,"phar \"%.*s\" does not have a signature");
+		return -1;
+	}
+	if( nEnd - q < 4 ){
+		*pzErr = PHAR_CORRUPT("truncated manifest header");
+		return -1;
+	}
+	nAliasLen = PharGet32(&zFile[q]);
+	q += 4;
+	if( nAliasLen > nEnd - q ){
+		*pzErr = PHAR_CORRUPT("buffer overrun");
+		return -1;
+	}
+	if( nManifest - 18 < nAliasLen ){
+		*pzErr = PHAR_CORRUPT("truncated manifest header");
 		return -1;
 	}
 	if( nAliasLen > 0 ){
@@ -581,41 +720,49 @@ static int PharParsePhar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,
 		pPhar->bAliasFromManifest = 1;
 	}
 	q += nAliasLen;
-	if( q > nFile || nFile - q < 4 ){
-		*pzErr = "internal corruption of phar (truncated manifest header)";
+	if( nFiles > (nManifest - 18 - nAliasLen) / 21 ){
+		*pzErr = PHAR_CORRUPT("too many manifest entries for size of manifest");
+		return -1;
+	}
+	if( nEnd - q < 4 ){
+		*pzErr = PHAR_CORRUPT("truncated manifest header");
 		return -1;
 	}
 	nMetaLen = PharGet32(&zFile[q]);
 	q += 4;
-	if( nMetaLen > nFile - q ){
-		*pzErr = "internal corruption of phar (truncated manifest header)";
+	if( nMetaLen > nEnd - q ){
+		*pzErr = PHAR_CORRUPT("trying to read past buffer end");
 		return -1;
 	}
 	if( nMetaLen > 0 ){
 		SyBlobAppend(&pPhar->sMeta,&zFile[q],nMetaLen);
 	}
 	q += nMetaLen;
-	/* The entry records, then their bytes in the same order. Every bound below
-	 * is written as a REMAINDER (`n > nFile - q`) rather than a sum: the lengths
-	 * come out of the file being parsed, and `q + n > nFile` wraps for one near
-	 * 2^32 and lets the read through. */
-	nDataAt = nOff + 4 + nManifest;
+	/* The entry records, then their bytes in the same order. Every bound is a
+	 * REMAINDER against the manifest's end: the lengths come out of the file.
+	 * php does not hold an entry's BYTES against the file here -- a short one
+	 * is refused when it is read. */
+	iDataAt = (sxi64)nOff + 4 + nManifest;
 	for( i = 0 ; i < nFiles ; ++i ){
 		phl_phar_ent *pEnt;
 		sxu32 nNameLen,nEntMeta;
-		if( q > nFile || nFile - q < 4 ){
-			*pzErr = "internal corruption of phar (truncated manifest entry)";
+		if( nEnd - q < 28 ){
+			*pzErr = PHAR_CORRUPT("truncated manifest entry");
 			return -1;
 		}
 		nNameLen = PharGet32(&zFile[q]);
 		q += 4;
-		if( nNameLen > nFile - q || nFile - q - nNameLen < 24 ){
-			*pzErr = "internal corruption of phar (truncated manifest entry)";
+		if( nNameLen == 0 ){
+			*pzErr = PharPharRefuse(pPhar,"zero-length filename encountered in phar \"%.*s\"");
+			return -1;
+		}
+		if( nNameLen > nEnd - q - 24 ){
+			*pzErr = PHAR_CORRUPT("truncated manifest entry");
 			return -1;
 		}
 		pEnt = PharNewEnt(pPhar,(const char *)&zFile[q],(int)nNameLen);
 		if( pEnt == 0 ){
-			*pzErr = "internal corruption of phar (out of memory)";
+			*pzErr = PHAR_CORRUPT("out of memory");
 			return -1;
 		}
 		q += nNameLen;
@@ -626,20 +773,20 @@ static int PharParsePhar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,
 		pEnt->nFlags = PharGet32(&zFile[q+16]);
 		nEntMeta = PharGet32(&zFile[q+20]);
 		q += 24;
-		if( nEntMeta > nFile - q ){
-			*pzErr = "internal corruption of phar (truncated manifest entry)";
+		if( nEntMeta > nEnd - q ){
+			*pzErr = PHAR_CORRUPT("truncated manifest entry");
 			return -1;
 		}
 		if( nEntMeta > 0 ){
 			SyBlobAppend(&pEnt->sMeta,&zFile[q],nEntMeta);
 		}
 		q += nEntMeta;
-		pEnt->iOffset = (sxi64)nDataAt;
-		if( nDataAt > nFile || pEnt->nCompSize > nFile - nDataAt ){
-			*pzErr = "internal corruption of phar (truncated entry)";
+		pEnt->iOffset = iDataAt;
+		iDataAt += pEnt->nCompSize;
+		if( (pEnt->nFlags & PHAR_C_MASK) == 0 && pEnt->nSize != pEnt->nCompSize ){
+			*pzErr = PHAR_CORRUPT("compressed and uncompressed size does not match for uncompressed entry");
 			return -1;
 		}
-		nDataAt += pEnt->nCompSize;
 		/* php marks a directory entry by a trailing slash in its NAME. */
 		if( SyBlobLength(&pEnt->sName) > 0 ){
 			char *zN = (char *)SyBlobData(&pEnt->sName);
@@ -647,41 +794,6 @@ static int PharParsePhar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,
 			if( zN[nN-1] == '/' ){
 				pEnt->bDir = 1;
 				PharChopSlash(&pEnt->sName);
-			}
-		}
-	}
-	if( nFlags & PHAR_GF_SIGNED ){
-		/* The signature block sits at the very end: the digest, its kind and
-		 * `GBMB`. */
-		if( nFile >= 8 && SyMemcmp(&zFile[nFile-4],"GBMB",4) == 0 ){
-			sxu32 nSigType = PharGet32(&zFile[nFile-8]);
-			sxu32 nSigLen = 0;
-			pPhar->iSigType = (int)nSigType;
-			switch( nSigType ){
-			case PHAR_SIG_MD5:    nSigLen = 16; break;
-			case PHAR_SIG_SHA1:   nSigLen = 20; break;
-			case PHAR_SIG_SHA256: nSigLen = 32; break;
-			case PHAR_SIG_SHA512: nSigLen = 64; break;
-			case PHAR_SIG_OPENSSL:
-			case PHAR_SIG_OPENSSL_SHA256:
-			case PHAR_SIG_OPENSSL_SHA512:
-				/* An RSA signature is as wide as the key, so its block carries
-				 * its own LENGTH: `<signature><uint32 len><uint32 flags>GBMB`.
-				 * That is four bytes more than every hash block, and reading it
-				 * as one is how an OpenSSL-signed archive used to be accepted
-				 * with no verification at all. */
-				if( nFile >= 12 ){
-					sxu32 nDeclared = PharGet32(&zFile[nFile-12]);
-					if( nDeclared > 0 && nDeclared <= 65536 && nFile >= nDeclared + 12 ){
-						SyBlobAppend(&pPhar->sSig,&zFile[nFile-12-nDeclared],nDeclared);
-					}
-				}
-				nSigLen = 0;
-				break;
-			default: break;
-			}
-			if( nSigLen > 0 && nFile >= nSigLen + 8 ){
-				SyBlobAppend(&pPhar->sSig,&zFile[nFile-8-nSigLen],nSigLen);
 			}
 		}
 	}
@@ -1707,7 +1819,8 @@ static int PharEntLoad(phl_phar *pPhar,phl_phar_ent *pEnt)
 	}
 	zFile = (const unsigned char *)SyBlobData(&pPhar->sFile);
 	nFile = SyBlobLength(&pPhar->sFile);
-	if( pEnt->iOffset < 0 || (sxu32)pEnt->iOffset + pEnt->nCompSize > nFile ){
+	if( pEnt->iOffset < 0 || pEnt->iOffset > (sxi64)nFile
+	 || pEnt->nCompSize > nFile - (sxu32)pEnt->iOffset ){
 		return -1;
 	}
 	if( (pEnt->nFlags & PHAR_C_MASK) == 0 ){
@@ -1912,9 +2025,17 @@ static const char * PharCorruptSentence(phl_phar *pPhar,const char *zWhy)
 /* Is this reason a sentence of its own, which every door repeats as it is? */
 static int PharWholeSentence(const char *zErr)
 {
-	return zErr && (SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
-		|| SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0
-		|| SyStrncmp(zErr,"internal corruption of phar \"",sizeof("internal corruption of phar \"")-1) == 0);
+	static const char * const azWhole[] = {
+		"phar error: ","phar \"","internal corruption of phar \"",
+		"manifest cannot be larger ","in phar \"","unable to decompress ","zero-length filename "
+	};
+	sxu32 i;
+	for( i = 0 ; zErr && i < SX_ARRAYSIZE(azWhole) ; ++i ){
+		if( SyStrncmp(zErr,azWhole[i],(sxu32)SyStrlen(azWhole[i])) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
 }
 static phl_phar * PharAliasHolder(ph7_vm *pVm,const char *zAlias,int nAlias,phl_phar *pSelf);
 static int PharFreeAlias(phl_phar *pHolder);
@@ -1982,6 +2103,50 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 		sxu32 nFile = SyBlobLength(&pPhar->sFile);
 		sxu32 nOff = 0;
 		const char *zErr = "internal corruption of phar (truncated manifest header)";
+		/* A whole-archive compression comes off first, and the hunt starts
+		 * over on what it held (php allows three rounds). */
+		{
+			int nRound = 3;
+			while( nFile >= 3 && ((zFile[0] == 0x1f && zFile[1] == 0x8b && zFile[2] == 0x08)
+			 || (zFile[0] == 'B' && zFile[1] == 'Z' && zFile[2] == 'h')) ){
+				const char *zWhy = 0;
+				if( zFile[0] == 'B' ){
+					/* There is no bzip2 here: php's answer when its own bz2
+					 * extension is not loaded. */
+					zWhy = "unable to decompress bzipped phar archive \"%.*s\" to temporary file, enable bz2 extension in php.ini";
+				}else{
+#ifdef PH7_ENABLE_ZLIB
+					SyBlob sOut;
+					SyBlobInit(&sOut,&pVm->sAllocator);
+					int rcGz = PharGunzip(zFile,nFile,&sOut);
+					if( rcGz != 0 ){
+						if( rcGz == -2 ){
+							/* php's zlib.inflate filter says so first. */
+							PH7_VmThrowError(pVm,pVm->pCalleeName,8 /* E_NOTICE */,"zlib: data error");
+						}
+						zWhy = "unable to decompress gzipped phar archive \"%.*s\" to temporary file";
+					}else{
+						SyBlobReset(&pPhar->sFile);
+						SyBlobAppend(&pPhar->sFile,SyBlobData(&sOut),SyBlobLength(&sOut));
+						zFile = (const unsigned char *)SyBlobData(&pPhar->sFile);
+						nFile = SyBlobLength(&pPhar->sFile);
+						pPhar->bWholeGz = 1;
+						if( --nRound == 0 ){
+							zWhy = "unable to decompress gzipped phar archive \"%.*s\"";
+						}
+					}
+					SyBlobRelease(&sOut);
+#else
+					zWhy = "unable to decompress gzipped phar archive \"%.*s\" to temporary file, enable zlib extension in php.ini";
+#endif
+				}
+				if( zWhy ){
+					*pzErr = PharPharRefuse(pPhar,zWhy);
+					PharFree(pPhar);
+					return 0;
+				}
+			}
+		}
 		/* php looks at the archive's FIRST bytes before it hunts for the
 		 * halt token: a tar-based or zip-based phar carries its stub as an
 		 * entry, so `__HALT_COMPILER();` is inside it too. */
@@ -2017,7 +2182,7 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			return 0;
 		}
 	}
-	if( pPhar->iSigType != 0 ){
+	if( pPhar->iSigType != 0 && !pPhar->bSigVerified ){
 		if( PharVerifySignature(pPhar,0) != 0 ){
 			/* php names the ALGORITHM and its own reason:
 			 * `phar "…" SHA512 signature could not be verified: broken
@@ -2888,6 +3053,83 @@ static int PharBuildZip(phl_phar *pPhar,SyBlob *pOut)
  * here -- php's `stopBuffering` does the same thing, and its buffering pair is
  * only a way to do it ONCE for a run of changes.
  */
+/* Write bytes over the archive's own file. */
+static int PharWriteFile(phl_phar *pPhar,const char *zData,sxu32 nData)
+{
+	ph7_vm *pVm = pPhar->pVm;
+	const ph7_io_stream *pStream;
+	const char *zPath;
+	void *pHandle;
+	SyBlobNullAppend(&pPhar->sPath);
+	zPath = (const char *)SyBlobData(&pPhar->sPath);
+	pStream = PH7_VmGetStreamDevice(pVm,&zPath,(int)SyBlobLength(&pPhar->sPath));
+	if( pStream == 0 ){
+		return -1;
+	}
+	pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,
+		PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,0);
+	if( pHandle == 0 ){
+		return -1;
+	}
+	if( pStream->xWrite ){
+		pStream->xWrite(pHandle,zData,(ph7_int64)nData);
+	}
+	PH7_StreamCloseHandle(pStream,pHandle);
+	return 0;
+}
+#ifdef PH7_ENABLE_ZLIB
+/* A gzip stream's whole content, as php's zlib.inflate filter (window
+ * MAX_WBITS + 32: gzip or zlib framing) reads it. */
+static int PharGunzip(const unsigned char *zIn,sxu32 nIn,SyBlob *pOut)
+{
+	z_stream z;
+	unsigned char zBuf[16384];
+	int rc;
+	SyZero(&z,sizeof(z));
+	if( inflateInit2(&z,MAX_WBITS + 32) != Z_OK ){
+		return -1;
+	}
+	z.next_in = (Bytef *)zIn;
+	z.avail_in = (uInt)nIn;
+	do{
+		z.next_out = zBuf;
+		z.avail_out = (uInt)sizeof(zBuf);
+		rc = inflate(&z,Z_NO_FLUSH);
+		if( rc != Z_OK && rc != Z_STREAM_END ){
+			inflateEnd(&z);
+			return rc == Z_DATA_ERROR ? -2 : -1;
+		}
+		SyBlobAppend(pOut,zBuf,(sxu32)(sizeof(zBuf) - z.avail_out));
+	}while( rc != Z_STREAM_END && (z.avail_in > 0 || z.avail_out == 0) );
+	inflateEnd(&z);
+	return rc == Z_STREAM_END ? 0 : -1;
+}
+/* ...and the other way, gzip-framed. */
+static int PharGzip(const unsigned char *zIn,sxu32 nIn,SyBlob *pOut)
+{
+	z_stream z;
+	unsigned char zBuf[16384];
+	int rc;
+	SyZero(&z,sizeof(z));
+	if( deflateInit2(&z,Z_DEFAULT_COMPRESSION,Z_DEFLATED,MAX_WBITS + 16,8,Z_DEFAULT_STRATEGY) != Z_OK ){
+		return -1;
+	}
+	z.next_in = (Bytef *)zIn;
+	z.avail_in = (uInt)nIn;
+	do{
+		z.next_out = zBuf;
+		z.avail_out = (uInt)sizeof(zBuf);
+		rc = deflate(&z,Z_FINISH);
+		if( rc == Z_STREAM_ERROR ){
+			deflateEnd(&z);
+			return -1;
+		}
+		SyBlobAppend(pOut,zBuf,(sxu32)(sizeof(zBuf) - z.avail_out));
+	}while( rc != Z_STREAM_END );
+	deflateEnd(&z);
+	return 0;
+}
+#endif
 static int PharCommit(phl_phar *pPhar)
 {
 	ph7_vm *pVm = pPhar->pVm;
@@ -2904,6 +3146,28 @@ static int PharCommit(phl_phar *pPhar)
 		SyBlobRelease(&sOut);
 		return -1;
 	}
+#ifdef PH7_ENABLE_ZLIB
+	if( pPhar->bWholeGz ){
+		/* The file stays what it was: gzip-compressed as a whole. */
+		SyBlob sGz;
+		SyBlobInit(&sGz,&pVm->sAllocator);
+		if( PharGzip((const unsigned char *)SyBlobData(&sOut),SyBlobLength(&sOut),&sGz) != 0 ){
+			SyBlobRelease(&sGz);
+			SyBlobRelease(&sOut);
+			return -1;
+		}
+		rc = PharWriteFile(pPhar,(const char *)SyBlobData(&sGz),SyBlobLength(&sGz));
+		SyBlobRelease(&sGz);
+		if( rc != 0 ){
+			SyBlobRelease(&sOut);
+			return -1;
+		}
+		SyBlobReset(&pPhar->sFile);
+		SyBlobAppend(&pPhar->sFile,SyBlobData(&sOut),SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return 0;
+	}
+#endif
 	/* NUL-terminate for the device lookup WITHOUT counting the byte:
 	 * SyBlobNullAppend already keeps nByte where it was. */
 	SyBlobNullAppend(&pPhar->sPath);
@@ -4863,9 +5127,11 @@ static int vm_builtin_Phar_isCompressed(ph7_context *pCtx,int nArg,ph7_value **a
 {
 	phl_phar *pPhar = PharThis(pCtx);
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	SXUNUSED(pPhar);
-	/* A whole-archive compression is a `.phar.gz`, which this build opens by
-	 * decompressing it: the OPEN archive is never itself compressed. */
+	/* A whole-archive compression: the file is gzip as a whole (Phar::GZ). */
+	if( pPhar && pPhar->bWholeGz ){
+		ph7_result_int(pCtx,0x00001000);
+		return PH7_OK;
+	}
 	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
