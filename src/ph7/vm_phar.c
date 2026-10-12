@@ -3248,6 +3248,12 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 	while( nEnt > 0 && zEnt[0] == '/' ){ zEnt++; nEnt--; }
 	while( nEnt > 0 && zEnt[nEnt-1] == '/' ){ nEnt--; }
 	if( nEnt > 0 && !PharIsDir(pPhar,zEnt,nEnt) ){
+		/* A name that is no directory in an archive that IS there: php's
+		 * opener logs nothing of its own, so the reason is the stream
+		 * layer's default. errno is whatever php's last call left; this
+		 * leaves a defined one rather than ours. */
+		pVm->zDirOpenErr = "operation failed";
+		errno = ENOENT;
 		return -1;
 	}
 	pDir = (phl_phar_dir *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_phar_dir));
