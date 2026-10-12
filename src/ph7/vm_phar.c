@@ -3137,12 +3137,15 @@ static phl_phar * PharOfInstance(ph7_class_instance *pThis)
 	return (phl_phar *)pRes->x.pOther;
 }
 /* The archive an instance holds, if the registry still has it: an object can
- * outlive the per-VM registry at teardown, and must then touch nothing. */
+ * outlive the per-VM registry at teardown, and must then touch nothing. A
+ * PharFileInfo of a directory only the entry names imply names its archive
+ * without holding it -- php's temporary directory entry takes no reference --
+ * and says so in its slot's otherwise unused real half. */
 static phl_phar * PharHeldBy(ph7_class_instance *pThis)
 {
 	phl_phar *pPhar = PharOfInstance(pThis);
 	phl_phar *p;
-	if( pPhar == 0 ){
+	if( pPhar == 0 || PH7_NativeAttr(pThis,PHAR_SLOT_RES)->rVal == 0 ){
 		return 0;
 	}
 	for( p = (phl_phar *)pThis->pVm->pPhars ; p ; p = p->pNext ){
@@ -3152,7 +3155,7 @@ static phl_phar * PharHeldBy(ph7_class_instance *pThis)
 	}
 	return 0;
 }
-static void PharAttach(ph7_class_instance *pThis,phl_phar *pPhar)
+static void PharAttachAs(ph7_class_instance *pThis,phl_phar *pPhar,int bHold)
 {
 	ph7_value *pRes = PH7_NativeAttr(pThis,PHAR_SLOT_RES);
 	if( pRes ){
@@ -3163,8 +3166,15 @@ static void PharAttach(ph7_class_instance *pThis,phl_phar *pPhar)
 		PH7_MemObjRelease(pRes);
 		pRes->x.pOther = pPhar;
 		MemObjSetType(pRes,MEMOBJ_RES);
-		pPhar->nRef++;
+		pRes->rVal = bHold ? 1 : 0;
+		if( bHold ){
+			pPhar->nRef++;
+		}
 	}
+}
+static void PharAttach(ph7_class_instance *pThis,phl_phar *pPhar)
+{
+	PharAttachAs(pThis,pPhar,1);
 }
 static void PharSetInt(ph7_class_instance *pThis,const char *zSlot,sxi64 iVal)
 {
@@ -4292,7 +4302,7 @@ static ph7_class_instance * PharChildInfo(ph7_context *pCtx,phl_phar *pPhar,
 		PharSetStr(pThis,PHAR_SLOT_ENT,zName,nName);
 		PharSetStr(pThis,PHAR_SLOT_PHAR,(const char *)SyBlobData(&pPhar->sPath),
 			(int)SyBlobLength(&pPhar->sPath));
-		PharAttach(pThis,pPhar);
+		PharAttachAs(pThis,pPhar,0);
 		SyBlobRelease(&sUrl);
 		return pThis;
 	}
@@ -5797,29 +5807,62 @@ static int vm_builtin_Phar_running(ph7_context *pCtx,int nArg,ph7_value **apArg)
 }
 static int vm_builtin_Phar_unlinkArchive(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_vm *pVm = pCtx->pVm;
 	phl_phar *pPhar;
-	const ph7_vfs *pVfs = pCtx->pVm->pEngine ? pCtx->pVm->pEngine->pVfs : 0;
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
 	const char *zPath,*zErr;
+	SyString *pFile;
+	SyBlob sPath;
 	int nPath = 0;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	zPath = ph7_value_to_string(apArg[0],&nPath);
-	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,0,&zErr);
+	if( nPath < 1 ){
+		return PH7_VmThrowException(pCtx,"PharException","Unknown phar archive \"\"");
+	}
+	pPhar = PharOpenPath(pVm,zPath,nPath,0,&zErr);
 	if( pPhar == 0 ){
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Unknown phar archive \"%.*s\": %s \"%.*s\"",nPath,zPath,
 			zErr ? zErr : "unable to open phar for reading",nPath,zPath);
 	}
-	if( pVfs && pVfs->xUnlink ){
-		SyBlob sPath;
-		SyBlobInit(&sPath,&pCtx->pVm->sAllocator);
-		SyBlobAppend(&sPath,zPath,(sxu32)nPath);
-		SyBlobNullAppend(&sPath);
-		pVfs->xUnlink((const char *)SyBlobData(&sPath));
-		SyBlobRelease(&sPath);
+	/* php asks the file EXECUTING: code included through a phar:// url may not
+	 * unlink the archive it runs from, when the name it is handed is that
+	 * archive's own path spelled the way php records it. A stub runs from the
+	 * plain file and is not asked. */
+	pFile = (SyString *)SySetPeek(&pVm->aFiles);
+	if( pFile && pFile->nByte > sizeof("phar://")-1
+	 && SyStrnicmp(pFile->zString,"phar://",sizeof("phar://")-1) == 0 ){
+		const char *zEnt,*zRunErr;
+		int nEnt = 0;
+		phl_phar *pRun = PharResolveUrl(pVm,
+			&pFile->zString[sizeof("phar://")-1],
+			(int)pFile->nByte - (int)sizeof("phar://") + 1,&zEnt,&nEnt,&zRunErr);
+		if( pRun && (int)SyBlobLength(&pRun->sPath) == nPath
+		 && SyMemcmp(SyBlobData(&pRun->sPath),zPath,(sxu32)nPath) == 0 ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"phar archive \"%.*s\" cannot be unlinked from within itself",nPath,zPath);
+		}
 	}
+	/* Every Phar/PharData object, clone, PharFileInfo and open entry stream
+	 * holds the archive; a directory handle does not. */
+	if( pPhar->nRef > 0 ){
+		return PH7_VmThrowException(pCtx,"PharException",
+			"phar archive \"%.*s\" has open file handles or objects.  fclose() all file handles, "
+			"and unset() all objects prior to calling unlinkArchive()",nPath,zPath);
+	}
+	/* The archive leaves the run with its file: its alias is free again, and
+	 * its path names nothing until something creates it anew. */
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	SyBlobAppend(&sPath,SyBlobData(&pPhar->sPath),SyBlobLength(&pPhar->sPath));
+	SyBlobNullAppend(&sPath);
+	PharForget(pPhar);
+	if( pVfs && pVfs->xUnlink ){
+		pVfs->xUnlink((const char *)SyBlobData(&sPath));
+	}
+	SyBlobRelease(&sPath);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -5926,7 +5969,7 @@ static int PharFileInfoInit(ph7_context *pCtx,ph7_class_instance *pThis,const ch
 	PharSetSplPath(pVm,pThis,zUrl,nUrl);
 	PharSetStr(pThis,PHAR_SLOT_ENT,(const char *)SyBlobData(&sNorm),(int)SyBlobLength(&sNorm));
 	PharSetStr(pThis,PHAR_SLOT_PHAR,zArc,nArc);
-	PharAttach(pThis,pPhar);
+	PharAttachAs(pThis,pPhar,pEnt != 0);
 	SyBlobRelease(&sNorm);
 	return PH7_OK;
 }

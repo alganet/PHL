@@ -746,6 +746,11 @@ static sxi32 VmExecIncludedFile(
 	}else{
 		/* Read the whole file contents */
 		rc = PH7_StreamReadWholeFile(pHandle,pStream,&sContents);
+		/* php closes the file once it is compiled, so nothing the script then
+		 * does finds it still open: an archive a phar:// include came from is
+		 * not in use while the included code runs. */
+		PH7_StreamCloseHandle(pStream,pHandle);
+		pHandle = 0;
 		if( rc != SXRET_OK ){
 			/* php refuses a target that is not a REGULAR file -- a directory is
 			 * the one every script meets -- inside the open itself, so what a
@@ -784,7 +789,9 @@ static sxi32 VmExecIncludedFile(
 	/* Pop from the set of included file */
 	(void)SySetPop(&pVm->aFiles);
 	/* Close the handle */
-	PH7_StreamCloseHandle(pStream,pHandle);
+	if( pHandle ){
+		PH7_StreamCloseHandle(pStream,pHandle);
+	}
 	/* Release the working buffer */
 	SyBlobRelease(&sContents);
 #else
