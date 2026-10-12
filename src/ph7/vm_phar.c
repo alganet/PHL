@@ -5676,59 +5676,168 @@ static int vm_builtin_Phar_delete(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_VmThrowException(pCtx,"BadMethodCallException",
 		"Entry %.*s does not exist and cannot be deleted",nName,zName);
 }
+/* Would php's quiet `l` take this value as the stream form's length? Under
+ * strict_types only an int. */
+static int PharStubLengthArg(ph7_value *pArg,int bStrict)
+{
+	if( ph7_value_is_int(pArg) && !ph7_value_is_float(pArg) ){
+		return 1;
+	}
+	if( bStrict ){
+		return 0;
+	}
+	if( ph7_value_is_bool(pArg) || ph7_value_is_null(pArg) ){
+		return 1;
+	}
+	if( ph7_value_is_float(pArg) ){
+		/* A lossy float php only deprecates; this engine refuses the
+		 * conversion everywhere, so it is no length here. */
+		return !VmValueIsLossyToInt(pArg);
+	}
+	if( ph7_value_is_string(pArg) ){
+		return ph7_value_is_numeric(pArg);
+	}
+	return 0;
+}
+/*
+ * The stub as php writes it into a phar: everything up to the end of the first
+ * `__HALT_COMPILER();` (in any case), then ` ?>\r\n`. A stub without one has
+ * nowhere for the manifest to start and is refused when the archive is flushed.
+ */
+static int PharCutStub(phl_phar *pPhar,const char *zStub,int nStub)
+{
+	static const char zHalt[] = "__HALT_COMPILER();";
+	int i,nHalt = (int)sizeof(zHalt)-1;
+	for( i = 0 ; i + nHalt <= nStub ; ++i ){
+		if( SyStrnicmp(&zStub[i],zHalt,(sxu32)nHalt) == 0 ){
+			break;
+		}
+	}
+	if( i + nHalt > nStub ){
+		return -1;
+	}
+	SyBlobReset(&pPhar->sStub);
+	SyBlobAppend(&pPhar->sStub,zStub,(sxu32)(i + nHalt));
+	SyBlobAppend(&pPhar->sStub," ?>\r\n",sizeof(" ?>\r\n")-1);
+	return 0;
+}
+static int PharSetStubBytes(ph7_context *pCtx,phl_phar *pPhar,const char *zStub,int nStub)
+{
+	if( PharCutStub(pPhar,zStub,nStub) != 0 ){
+		if( pPhar->iFormat == PHAR_FORMAT_PHAR ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"illegal stub for phar \"%.*s\" (__HALT_COMPILER(); is missing)",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		}
+		return PH7_VmThrowException(pCtx,"PharException",
+			"illegal stub for %s-based phar \"%.*s\"",
+			pPhar->iFormat == PHAR_FORMAT_ZIP ? "zip" : "tar",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+	}
+	PharCommit(pPhar);
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/*
+ * Phar::setStub(). php refuses on the archive before it looks at an argument
+ * (read-only, then a data archive), and then parses twice: quietly as the
+ * deprecated `(resource $stub, int $length)`, and failing that as exactly ONE
+ * string -- so a string with a length is an ArgumentCountError, not a length.
+ * The engine's own argument screen stands aside (see PharSelfCheckedMethods).
+ */
 static int vm_builtin_Phar_setStub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar;
 	const char *zStub;
-	int nStub = 0;
+	char zGiven[64];
+	int nStub = 0,bStrict;
 	if( PharRefuseWrite(pCtx,PHAR_RO_STUB) ){
 		return PH7_OK;
 	}
 	pPhar = PharThis(pCtx);
-	if( pPhar == 0 || nArg < 1 ){
+	if( pPhar == 0 ){
 		return PH7_OK;
 	}
-	zStub = ph7_value_to_string(apArg[0],&nStub);
-	if( pPhar->iFormat != PHAR_FORMAT_PHAR && !pPhar->bData ){
-		/* A tar's or a zip's stub is a member, cut php's way: at the end of
-		 * the first `__HALT_COMPILER();` in any case, then always closed. */
-		static const char zHalt[] = "__HALT_COMPILER();";
-		int i,nHalt = (int)sizeof(zHalt)-1;
-		for( i = 0 ; i + nHalt <= nStub ; ++i ){
-			if( SyStrnicmp(&zStub[i],zHalt,(sxu32)nHalt) == 0 ){
-				break;
-			}
-		}
-		if( i + nHalt > nStub ){
-			return PH7_VmThrowException(pCtx,"PharException",
-				"illegal stub for %s-based phar \"%.*s\"",
-				pPhar->iFormat == PHAR_FORMAT_ZIP ? "zip" : "tar",
-				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
-		}
-		SyBlobReset(&pPhar->sStub);
-		SyBlobAppend(&pPhar->sStub,zStub,(sxu32)(i + nHalt));
-		SyBlobAppend(&pPhar->sStub," ?>\r\n",sizeof(" ?>\r\n")-1);
-		PharCommit(pPhar);
-		ph7_result_bool(pCtx,1);
-		return PH7_OK;
-	}
-	if( pPhar->iFormat != PHAR_FORMAT_PHAR ){
+	if( pPhar->bData ){
 		/* php refuses a stub on a plain archive: there is nowhere to put it. */
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"A Phar stub cannot be set in a plain %s archive",
 			pPhar->iFormat == PHAR_FORMAT_ZIP ? "zip" : "tar");
 	}
-	SyBlobReset(&pPhar->sStub);
-	SyBlobAppend(&pPhar->sStub,zStub,(sxu32)nStub);
-	/* php closes the stub itself when the script did not: the manifest has to
-	 * start after a `?>` and a line ending, and `getStub()` shows the closed
-	 * form. */
-	if( nStub < 3 || SyMemcmp(&zStub[nStub-2],"?>",2) != 0 ){
-		SyBlobAppend(&pPhar->sStub," ?>\r\n",sizeof(" ?>\r\n")-1);
+	bStrict = (pCtx->pArgMap && pCtx->pArgMap->bStrict) ? 1 : 0;
+	if( (nArg == 1 || nArg == 2) && ph7_value_is_resource(apArg[0])
+	 && (nArg == 1 || PharStubLengthArg(apArg[1],bStrict)) ){
+		ph7_int64 nLen;
+		io_private *pDev;
+		SyBlob sStub;
+		char zBuf[8192];
+		int rc;
+		if( nArg == 2 && ph7_value_is_null(apArg[1]) ){
+			ph7_context_throw_error_format(pCtx,8192 /* E_DEPRECATED */,
+				"Passing null to parameter #2 ($length) of type int is deprecated");
+		}
+		/* Read after the screen: the conversion rewrites the value in place. */
+		nLen = nArg == 2 ? ph7_value_to_int64(apArg[1]) : -1;
+		PH7_VmThrowError(pCtx->pVm,0,8192 /* E_DEPRECATED */,
+			"Calling Phar::setStub(resource $stub, int $length) is deprecated");
+		pDev = (io_private *)ph7_value_to_resource(apArg[0]);
+		if( IO_PRIVATE_INVALID(pDev) ){
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Cannot change stub, unable to read from input stream");
+		}
+		SyBlobInit(&sStub,&pCtx->pVm->sAllocator);
+		for(;;){
+			ph7_int64 nWant = (ph7_int64)sizeof(zBuf),nGot;
+			if( nLen > 0 ){
+				ph7_int64 nLeft = nLen - (ph7_int64)SyBlobLength(&sStub);
+				if( nLeft <= 0 ){
+					break;
+				}
+				if( nLeft < nWant ){
+					nWant = nLeft;
+				}
+			}
+			nGot = PH7_StreamRead(pDev,zBuf,nWant);
+			if( nGot <= 0 ){
+				break;
+			}
+			SyBlobAppend(&sStub,zBuf,(sxu32)nGot);
+		}
+		rc = PharSetStubBytes(pCtx,pPhar,(const char *)SyBlobData(&sStub),(int)SyBlobLength(&sStub));
+		SyBlobRelease(&sStub);
+		return rc;
 	}
-	PharCommit(pPhar);
-	ph7_result_bool(pCtx,1);
-	return PH7_OK;
+	if( nArg != 1 ){
+		return PH7_VmThrowException(pCtx,"ArgumentCountError",
+			"%s() expects exactly 1 argument, %d given",ph7_function_name(pCtx),nArg);
+	}
+	/* php's `S`: a string, or one that converts -- never an array, an object
+	 * that cannot, or (under strict_types) anything but a string. */
+	if( ph7_value_is_null(apArg[0]) ){
+		if( bStrict ){
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"%s(): Argument #1 ($stub) must be of type string, null given",ph7_function_name(pCtx));
+		}
+		ph7_context_throw_error_format(pCtx,8192 /* E_DEPRECATED */,
+			"Passing null to parameter #1 ($stub) of type string is deprecated");
+	}else if( ph7_value_is_array(apArg[0]) || PH7_ArgIsUnstringableObject(apArg[0])
+	 || ph7_value_is_resource(apArg[0])
+	 || (bStrict && !ph7_value_is_string(apArg[0])) ){
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #1 ($stub) must be of type string, %s given",ph7_function_name(pCtx),
+			VmValueGivenName(apArg[0],zGiven,sizeof(zGiven)));
+	}
+	{
+		sxi32 rc = PH7_ValueToStringUV(pCtx,apArg[0],&zStub,&nStub);
+		if( rc != PH7_OK ){
+			return rc;
+		}
+	}
+	if( ph7_value_is_null(apArg[0]) ){
+		zStub = "";
+		nStub = 0;
+	}
+	return PharSetStubBytes(pCtx,pPhar,zStub,nStub);
 }
 static int vm_builtin_Phar_setAlias(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -6766,7 +6875,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "setMetadata", PH7_MOD_PUBLIC, "mixed $metadata", "@void", vm_builtin_Phar_setMetadata },
 		{ "setSignatureAlgorithm", PH7_MOD_PUBLIC, "int $algo, ?string $privateKey = null",
 		  "@void", vm_builtin_Phar_setSignatureAlgorithm },
-		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = -1", "@true", vm_builtin_Phar_setStub },
+		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = ?", "@true", vm_builtin_Phar_setStub },
 		{ "startBuffering", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_startBuffering },
 		{ "stopBuffering", PH7_MOD_PUBLIC, "", "@void", vm_builtin_Phar_startBuffering },
 		/* The statics. */
@@ -6856,7 +6965,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "setAlias", PH7_MOD_PUBLIC, "string $alias", "@bool", vm_builtin_Phar_setAlias },
 		{ "setDefaultStub", PH7_MOD_PUBLIC, "?string $index = null, ?string $webIndex = null",
 		  "@bool", vm_builtin_Phar_true },
-		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = -1", "true", vm_builtin_Phar_setStub }
+		{ "setStub", PH7_MOD_PUBLIC, "$stub, int $length = ?", "true", vm_builtin_Phar_setStub }
 	};
 	PH7_NativeMethodDef aDataMethod[SX_ARRAYSIZE(aMethod)];
 	PH7_NativeClassSpec aSpec[] = {
@@ -6894,6 +7003,18 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 			ph7_class *pClass = PH7_VmExtractClass(&(*pVm),azClone[i],(sxu32)SyStrlen(azClone[i]),FALSE,0);
 			if( pClass ){
 				pClass->xClone = PharInstanceClone;
+			}
+			if( pClass && i < 2 ){
+				/* setStub() parses its own arguments, twice, the way php's
+				 * body does: no arity or type screen may speak first. */
+				ph7_class_method *pMeth = PH7_ClassExtractMethod(pClass,"setStub",sizeof("setStub")-1);
+				ph7_user_func *pNative = pMeth ? pMeth->sFunc.pNative : 0;
+				if( pNative ){
+					pNative->nMinArg = 0;
+					pNative->bAtLeast = 0;
+					pNative->bHasMaxArg = 0;
+					pNative->bSelfChecked = 1;
+				}
 			}
 		}
 	}
