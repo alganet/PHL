@@ -2583,9 +2583,10 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	while( nUrl > 0 && zUrl[0] == '/' && nUrl > 1 && zUrl[1] == '/' ){
 		zUrl++; nUrl--;
 	}
-	/* The alias form: one component, then `/`. */
+	/* The alias form: one component, then `/` -- without the slash php's
+	 * splitter takes the alias for an archive given without its root. */
 	for( nFirst = 0 ; nFirst < nUrl && zUrl[nFirst] != '/' ; ++nFirst ){}
-	pPhar = PharFindByAlias(pVm,zUrl,nFirst);
+	pPhar = nFirst < nUrl ? PharFindByAlias(pVm,zUrl,nFirst) : 0;
 	if( pPhar ){
 		*pzEnt = &zUrl[nFirst];
 		*pnEnt = nUrl - nFirst;
@@ -2648,6 +2649,38 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	}
 	*pzErr = zPharNoArchive;
 	return 0;
+}
+/*
+ * The url's archive part -- its HOST, which php's sentences name as the url
+ * wrote it: an alias as such, a relative name unexpanded (`e.tar`, `./e.tar`).
+ * An absolute name answers 0 and the caller names the archive's own path,
+ * which is the same bytes but for the separators php unixifies. *pbAlias says
+ * whether the host was an ALIAS: a write door hands it on as a FILE name to
+ * open or create, which an alias with no phar extension never is.
+ */
+static int PharUrlHostSpan(const char *z,int n)
+{
+	return !(n > 0 && (z[0] == '/' || z[0] == '\\' || (n > 1 && z[1] == ':')));
+}
+static int PharUrlHost(ph7_vm *pVm,phl_phar *pPhar,const char *zUrl,const char *zEnt,
+	const char **pzHost,int *pbAlias)
+{
+	int n;
+	*pbAlias = 0;
+	while( zUrl[0] == '/' && zUrl[1] == '/' ){
+		zUrl++;
+	}
+	if( pPhar == 0 || zEnt <= zUrl ){
+		return 0;
+	}
+	n = (int)(zEnt - zUrl);
+	*pbAlias = PharFindByAlias(pVm,zUrl,n) == pPhar
+		&& !((int)SyBlobLength(&pPhar->sPath) == n && SyMemcmp(SyBlobData(&pPhar->sPath),zUrl,(sxu32)n) == 0);
+	if( !*pbAlias && !PharUrlHostSpan(zUrl,n) ){
+		return 0;
+	}
+	*pzHost = zUrl;
+	return n;
 }
 /*
  * The name a phar entry is RECORDED under -- `__FILE__`, `__DIR__`,
@@ -2873,8 +2906,9 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 	phl_phar_io *pIo;
 	const char *zEnt,*zErr;
 	void *pHead;
+	const char *zHost;
 	char zMode[16];
-	int nEnt = 0,bWrite,bFresh;
+	int nEnt = 0,bWrite,bFresh,nHost,nAliasHost,bAlias;
 	if( pVm == 0 ){
 		return -1;
 	}
@@ -2920,9 +2954,11 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			iFmt = PharNameCreatable(zName,nArch)
 				? PharFormatFromName((const char *)SyBlobData(&sArch),(int)SyBlobLength(&sArch),0) : 0;
 			if( iFmt == 0 ){
+				int bRel = PharUrlHostSpan(zName,nArch);
 				PharSetOpenError(pVm,"Cannot create phar '%.*s', file extension (or combination) "
 					"not recognised or the directory does not exist",
-					(int)SyBlobLength(&sArch),(const char *)SyBlobData(&sArch));
+					bRel ? nArch : (int)SyBlobLength(&sArch),
+					bRel ? zName : (const char *)SyBlobData(&sArch));
 				SyBlobRelease(&sArch);
 				return -1;
 			}
@@ -2964,6 +3000,28 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 		}
 		return -1;
 	}
+	/* The archive as the url's host names it: the alias when the url went by
+	 * one, the archive's own path otherwise. */
+	zHost = (const char *)SyBlobData(&pPhar->sPath);
+	nHost = (int)SyBlobLength(&pPhar->sPath);
+	nAliasHost = PharUrlHost(pVm,pPhar,zName,zEnt,&zHost,&bAlias);
+	if( nAliasHost > 0 ){
+		nHost = nAliasHost;
+	}
+	if( bWrite && bAlias ){
+		/* php looks the HOST up among the open archives' paths, where an alias
+		 * is not, so the directive refuses whatever the archive is; past it
+		 * the alias is a file name to open or create. */
+		if( PharReadonly(pVm) ){
+			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
+			return -1;
+		}
+		if( PharFormatFromName(zHost,nHost,0) == 0 ){
+			PharSetOpenError(pVm,"Cannot create phar '%.*s', file extension (or combination) "
+				"not recognised or the directory does not exist",nHost,zHost);
+			return -1;
+		}
+	}
 	if( bWrite ){
 		/* The directive spares only a DATA archive that was already open;
 		 * past it, a write opens the archive as an executable phar, which a
@@ -2975,10 +3033,10 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 		}
 		if( pPhar->bData ){
 			PharSetOpenError(pVm,"Cannot create phar '%.*s', file extension (or combination) "
-				"not recognised or the directory does not exist",
-				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+				"not recognised or the directory does not exist",nHost,zHost);
 			return -1;
-		}		{
+		}
+		{
 			/* ...and the entry has to have a name. */
 			SyBlob sNorm;
 			int nNorm;
@@ -2988,7 +3046,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			SyBlobRelease(&sNorm);
 			if( nNorm < 1 ){
 				PharSetOpenError(pVm,"phar error: file \"\" in phar \"%.*s\" must not be empty",
-					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+					nHost,zHost);
 				return -1;
 			}
 		}
@@ -3002,7 +3060,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			int nE = nEnt;
 			while( nE > 0 && zE[0] == '/' ){ zE++; nE--; }
 			PharSetOpenError(pVm,"phar error: file \"%.*s\" could not be created in phar \"%.*s\"",
-				nE,zE,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+				nE,zE,nHost,zHost);
 			return -1;
 		}
 		if( !bWrite ){
@@ -3015,11 +3073,11 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			PharNormalize(zEnt,nEnt,&sNorm);
 			if( SyBlobLength(&sNorm) < 1 ){
 				PharSetOpenError(pVm,"phar error: file \"\" in phar \"%.*s\" must not be empty",
-					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+					nHost,zHost);
 			}else{
 				PharSetOpenError(pVm,"phar error: \"%.*s\" is not a file in phar \"%.*s\"",
 					(int)SyBlobLength(&sNorm),(const char *)SyBlobData(&sNorm),
-					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+					nHost,zHost);
 			}
 			SyBlobRelease(&sNorm);
 			return -1;
@@ -6752,21 +6810,15 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
  * Answers 1 when it handled the call (the result is set), 0 to let the caller
  * carry on -- which never happens for a phar url.
  */
-/* The archive path, NUL-terminated, for a message that names the FILE. */
-static const char * PharPathZ(phl_phar *pPhar)
-{
-	SyBlobNullAppend(&pPhar->sPath);
-	return (const char *)SyBlobData(&pPhar->sPath);
-}
 /* php's sentence for a write-mode url whose archive is not a writable phar
  * name: a `.tar` or a `.zip` can have an entry unlinked, but a directory is
  * created through a door that first insists on being able to CREATE the phar. */
-static void PharNotAPharName(ph7_context *pCtx,phl_phar *pPhar)
+static void PharNotAPharName(ph7_context *pCtx,const char *zHost)
 {
 	PH7_VmThrowWarningFmt(pCtx->pVm,
 		"%s(): Cannot create phar '%s', file extension (or combination) not "
 		"recognised or the directory does not exist",
-		ph7_function_name(pCtx),PharPathZ(pPhar));
+		ph7_function_name(pCtx),zHost);
 }
 /* Does anything live UNDER this directory name? An archive's directories are
  * mostly implied by the entry names, so "empty" means no entry has it as a
@@ -6873,7 +6925,8 @@ static void PharPathOpNoArchive(ph7_context *pCtx,const char *zPath,const char *
 	}else if( !PharNameCreatable(zName,nArch) ){
 		SyBlob sArch;
 		SyBlobInit(&sArch,&pVm->sAllocator);
-		if( PharCanonicalPath(pVm,zName,nArch,&sArch) < 1 ){
+		if( PharUrlHostSpan(zName,nArch) || PharCanonicalPath(pVm,zName,nArch,&sArch) < 1 ){
+			/* php names a relative archive as the url wrote it. */
 			SyBlobReset(&sArch);
 			SyBlobAppend(&sArch,zName,(sxu32)nArch);
 		}
@@ -7007,7 +7060,7 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 	phl_phar *pPhar;
 	phl_phar_ent *pEnt;
 	const char *zEnt,*zErr,*zName;
-	SyBlob sEnt;
+	SyBlob sEnt,sHost;
 	int nEnt = 0,nName,bDir,bFile,rc = 1;
 	pPhar = PharResolveUrl(pVm,&zPath[sizeof("phar://")-1],
 		(int)SyStrlen(zPath) - (int)sizeof("phar://") + 1,&zEnt,&nEnt,&zErr);
@@ -7064,6 +7117,36 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 		ph7_result_bool(pCtx,0);
 		return 1;
 	}
+	{
+		/* The host php names: the url's own spelling for an alias or a
+		 * relative name. Through an alias the three write-mode doors hand
+		 * the alias on as a FILE name to open or create, which one with no
+		 * phar extension never is. */
+		const char *zHost = 0;
+		int bAlias,nHost;
+		nHost = PharUrlHost(pVm,pPhar,&zPath[sizeof("phar://")-1],zEnt,&zHost,&bAlias);
+		SyBlobInit(&sHost,&pVm->sAllocator);
+		if( nHost > 0 ){
+			SyBlobAppend(&sHost,zHost,(sxu32)nHost);
+		}else{
+			SyBlobAppend(&sHost,SyBlobData(&pPhar->sPath),SyBlobLength(&pPhar->sPath));
+		}
+		SyBlobNullAppend(&sHost);
+		if( bAlias && eOp != PHAR_PATHOP_UNLINK && PharFormatFromName(zHost,nHost,0) == 0 ){
+			if( eOp == PHAR_PATHOP_RENAME ){
+				PH7_VmThrowWarningFmt(pVm,
+					"%s(): phar error: cannot rename \"%s\" to \"%s\": invalid or non-writable url \"%s\"",
+					ph7_function_name(pCtx),zPath,zDest ? zDest : "",zPath);
+			}else{
+				PH7_VmThrowWarningFmt(pVm,
+					"%s(): Cannot create phar '%.*s', file extension (or combination) not "
+					"recognised or the directory does not exist",ph7_function_name(pCtx),nHost,zHost);
+			}
+			SyBlobRelease(&sHost);
+			ph7_result_bool(pCtx,0);
+			return 1;
+		}
+	}
 	SyBlobInit(&sEnt,&pVm->sAllocator);
 	PharNormalize(zEnt,nEnt,&sEnt);
 	SyBlobNullAppend(&sEnt);
@@ -7087,26 +7170,26 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 		break;
 	case PHAR_PATHOP_MKDIR:
 		if( pPhar->bData ){
-			PharNotAPharName(pCtx,pPhar);
+			PharNotAPharName(pCtx,(const char *)SyBlobData(&sHost));
 			ph7_result_bool(pCtx,0);
 		}else if( bFile ){
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot create directory \"%s\" in phar \"%s\", "
 				"phar error: path \"%s\" exists and is a not a directory",
-				ph7_function_name(pCtx),zName,PharPathZ(pPhar),zName);
+				ph7_function_name(pCtx),zName,(const char *)SyBlobData(&sHost),zName);
 			ph7_result_bool(pCtx,0);
 		}else if( nName < 1 ){
 			/* The root is no name at all to php's entry lookup. */
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot create directory \"\" in phar \"%s\", "
 				"phar error: invalid path \"\" must not be empty",
-				ph7_function_name(pCtx),PharPathZ(pPhar));
+				ph7_function_name(pCtx),(const char *)SyBlobData(&sHost));
 			ph7_result_bool(pCtx,0);
 		}else if( bDir ){
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot create directory \"%s\" in phar \"%s\", "
 				"directory already exists",
-				ph7_function_name(pCtx),zName,PharPathZ(pPhar));
+				ph7_function_name(pCtx),zName,(const char *)SyBlobData(&sHost));
 			ph7_result_bool(pCtx,0);
 		}else if( PharAddBytes(pCtx,pPhar,zName,nName,"",0,1) == 0 ){
 			PharCommit(pPhar);
@@ -7117,19 +7200,19 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 		break;
 	case PHAR_PATHOP_RMDIR:
 		if( pPhar->bData ){
-			PharNotAPharName(pCtx,pPhar);
+			PharNotAPharName(pCtx,(const char *)SyBlobData(&sHost));
 			ph7_result_bool(pCtx,0);
 		}else if( bFile ){
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot remove directory \"%s\" in phar \"%s\", "
 				"phar error: path \"%s\" exists and is a not a directory",
-				ph7_function_name(pCtx),zName,PharPathZ(pPhar),zName);
+				ph7_function_name(pCtx),zName,(const char *)SyBlobData(&sHost),zName);
 			ph7_result_bool(pCtx,0);
 		}else if( !bDir ){
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot remove directory \"%s\" in phar \"%s\", "
 				"directory does not exist",
-				ph7_function_name(pCtx),zName,PharPathZ(pPhar));
+				ph7_function_name(pCtx),zName,(const char *)SyBlobData(&sHost));
 			ph7_result_bool(pCtx,0);
 		}else if( PharDirHasChild(pPhar,zName,nName) ){
 			PH7_VmThrowWarningFmt(pVm,"%s(): phar error: Directory not empty",
@@ -7146,6 +7229,7 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 		break;
 	}
 	SyBlobRelease(&sEnt);
+	SyBlobRelease(&sHost);
 	return rc;
 }
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
