@@ -3819,7 +3819,10 @@ static phl_phar * PharNewEmpty(ph7_vm *pVm,const char *zPath,int nPath,int iFmt,
 	pPhar->pVm = pVm;
 	pPhar->bData = bData;
 	pPhar->iFormat = iFmt;
-	pPhar->nApi = PHAR_API_WORD;
+	/* php's in-memory version of an archive IT made is its own api, 1.1.1,
+	 * in every format -- only the manifest it writes says 1.1.0, so the
+	 * same archive read back by a later run answers that. */
+	pPhar->nApi = 0x1110;
 	SyBlobInit(&pPhar->sPath,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sAlias,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sUrlAlias,&pVm->sAllocator);
@@ -4115,7 +4118,8 @@ static int vm_builtin_Phar_getVersion(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( pPhar == 0 ){
 		return PH7_OK;
 	}
-	if( pPhar->iFormat != PHAR_FORMAT_PHAR ){
+	if( pPhar->nApi == 0 ){
+		/* A tar or zip read off disk carries no manifest version. */
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
 	}
