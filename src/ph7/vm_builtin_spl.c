@@ -12665,9 +12665,13 @@ static sxi32 SfoRewind(ph7_context *pCtx)
  * The open both SplFileObject::__construct and SplFileInfo::openFile() are.
  * php promotes the warning its stream opener would print to a RuntimeException
  * (zend_replace_error_handling), so the text is the warning's -- worded from
- * this context's own qualified name, which is what the caller reports.
+ * this context's own qualified name, which is what the caller reports. The
+ * failures this body words itself are that warning; anything ELSE raised as a
+ * warning on the way (an unknown scheme, a wrapper with no url_stat, a
+ * userland wrapper's own E_USER_WARNING) is caught by SfoOpen() below, and
+ * the first one caught is the exception instead.
  */
-static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPath,
+static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPath,
 	const char *zMode,int nMode,int bUseInclude,ph7_value *pCtxArg,int iCtxArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -12704,7 +12708,9 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
 		 * and its directories are directories too. */
 		ph7_int64 aVal[13];
 		int rcU = PH7_VfsUserStatFields(pCtx,zPath,PH7_STAT_ASK_IS_DIR,aVal);
-		if( PH7_CALLBACK_UNWOUND(rcU) ){
+		if( PH7_CALLBACK_UNWOUND(rcU) || SyBlobLength(pVm->pEhThrow) > 0 ){
+			/* A stat that warned is php's exception already, and its opener
+			 * then runs no userland code. */
 			return rcU;
 		}
 		if( rcU == PHL_URLSTAT_OK && (aVal[2] & PH7_S_IFMT) == PH7_S_IFDIR ){
@@ -12732,9 +12738,20 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
 	if( bThrew ){
 		return PH7_OK;
 	}
+	pVm->rcUwrapUnwound = 0;
 	pDev = PH7_StreamOpenPath(pCtx,pPath,zMode,nMode,bUseInclude,pCtxRes,pCtxArg,
 		&iErr,&zErrUri);
 	if( pDev == 0 ){
+		if( pVm->rcUwrapUnwound != 0 ){
+			/* The wrapper's stream_open threw: that exception is the answer,
+			 * and php raises nothing of its own over a pending one. */
+			sxi32 rcU = pVm->rcUwrapUnwound;
+			pVm->rcUwrapUnwound = 0;
+			return rcU;
+		}
+		if( SyBlobLength(pVm->pEhThrow) > 0 ){
+			return PH7_OK;
+		}
 		if( iErr == PH7_STREAM_OPEN_NODEVICE ){
 			int nScheme = 0;
 			if( PH7_VmStreamDeviceIsRemoteHost(zPath,nPath,&nScheme) ){
@@ -12780,6 +12797,23 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
 	PH7_NativeSetAttrStr(pVm,pThis,SFO_M,zMode,nMode);
 	SfiSetName(pVm,pThis,zPath,nPath);
 	return PH7_OK;
+}
+static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPath,
+	const char *zMode,int nMode,int bUseInclude,ph7_value *pCtxArg,int iCtxArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyBlob sEh,*pSaved = pVm->pEhThrow;
+	sxi32 rc;
+	SyBlobInit(&sEh,&pVm->sAllocator);
+	pVm->pEhThrow = &sEh;
+	rc = SfoOpenBody(pCtx,pThis,pPath,zMode,nMode,bUseInclude,pCtxArg,iCtxArg);
+	pVm->pEhThrow = pSaved;
+	if( SyBlobLength(&sEh) > 0 && !PH7_CALLBACK_UNWOUND(rc) ){
+		rc = PH7_VmThrowException(pCtx,"RuntimeException","%s",
+			(const char *)SyBlobData(&sEh));
+	}
+	SyBlobRelease(&sEh);
+	return rc;
 }
 /* The class's teardown: php closes the stream with the OBJECT, which is when a
  * file written through one gets its last bytes. */

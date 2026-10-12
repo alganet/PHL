@@ -4678,6 +4678,14 @@ struct ph7_vm
 	int nErrSuppress;          /* '@' error-control depth: >0 means the diagnostics raised
 	                            * while evaluating the suppressed expression are not printed
 	                            * (a user error handler is still invoked, as in php). Nests. */
+	sxi32 rcUwrapUnwound;      /* the status of the last userland-wrapper method that
+	                            * THREW (or exited) -- the stream layer turns it into a
+	                            * plain failure, so a door that must not raise over the
+	                            * wrapper's own throw zeroes this before and reads it after */
+	SyBlob *pEhThrow;          /* php's EH_THROW: while set, a WARNING-class diagnostic is
+	                            * neither handed to a handler nor reported -- the first one
+	                            * is kept here (NUL-terminated) for the door that set it to
+	                            * throw, and the rest are dropped. */
 	int nMaxDepth;             /* Maximum PHP call depth; 0 == unbounded (the host
 	                            * default: PHP frames are heap-bound since the
 	                            * iterative executor, so recursion is limited by

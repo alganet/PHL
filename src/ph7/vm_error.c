@@ -656,6 +656,27 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 	}
 	return rc;
 }
+/*
+ * php's EH_THROW (zend_replace_error_handling): a warning raised while a door
+ * holds it is not a warning at all. The first becomes the door's exception and
+ * every later one is dropped -- no handler, no error_get_last(), and no `@`
+ * can keep it a warning. Notices and deprecations are reported as usual.
+ */
+static int VmEhThrowCapture(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg)
+{
+	if( pVm->pEhThrow == 0 ){
+		return 0;
+	}
+	if( iErr != PH7_CTX_WARNING && iErr != 32 /* E_CORE_WARNING */
+	 && iErr != 128 /* E_COMPILE_WARNING */ && iErr != 512 /* E_USER_WARNING */ ){
+		return 0;
+	}
+	if( SyBlobLength(pVm->pEhThrow) == 0 ){
+		SyBlobAppend(pVm->pEhThrow,zMsg,nMsg);
+		SyBlobNullAppend(pVm->pEhThrow);
+	}
+	return 1;
+}
 PH7_PRIVATE sxi32 PH7_VmThrowError(
 	ph7_vm *pVm,         /* Target VM */
 	SyString *pFuncName, /* Function name. NULL otherwise */
@@ -700,9 +721,14 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 		zMessage = (const char *)SyBlobData(&sMsg);
 		nMsg = SyBlobLength(&sMsg);
 	}
+	if( VmEhThrowCapture(pVm,iErr,zMessage,nMsg) ){
+		SyBlobRelease(&sMsg);
+		return SXRET_OK;
+	}
 	/* Check for user error handler. php calls it whatever error_reporting() says
 	 * (see VmThrowErrorAp) -- the mask gates only the printed copy below. */
-	if( VmInvokeErrorHandler(pVm, iErr, zMessage, (sxi32)nMsg, pFile, (sxi32)nLine) ){
+	if( pVm->pEhThrow != 0 /* php's EH_THROW reaches no handler, whatever the level */
+	 || VmInvokeErrorHandler(pVm, iErr, zMessage, (sxi32)nMsg, pFile, (sxi32)nLine) ){
 		VmRecordLastError(&(*pVm),iErr,zMessage,nMsg,pFile,nLine);
 		if( VmErrReportWants(pVm,iErr) && pVm->nErrSuppress == 0 ){
 			/* error_reporting() masks a severity out of the DISPLAY, and inside
@@ -981,11 +1007,16 @@ static sxi32 VmThrowErrorAp(
 	SyBlobInit(&sMsg, &pVm->sAllocator);
 	VmDiagnosticQualify(&sMsg,pFuncName);
 	SyBlobFormatAp(&sMsg,zFormat,ap);
+	if( VmEhThrowCapture(pVm,iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg)) ){
+		SyBlobRelease(&sMsg);
+		return SXRET_OK;
+	}
 	/* Check if a user error handler is installed. php calls it for EVERY diagnostic,
 	 * whatever error_reporting() says -- the mask only gates the built-in printer,
 	 * and a handler is expected to consult error_reporting() itself. Testing the
 	 * mask up here instead skipped the handler entirely for a masked severity. */
-	if( VmInvokeErrorHandler(pVm, iErr, (const char *)SyBlobData(&sMsg), (sxi32)SyBlobLength(&sMsg), pFile, (sxi32)nLine) ){
+	if( pVm->pEhThrow != 0 /* php's EH_THROW reaches no handler, whatever the level */
+	 || VmInvokeErrorHandler(pVm, iErr, (const char *)SyBlobData(&sMsg), (sxi32)SyBlobLength(&sMsg), pFile, (sxi32)nLine) ){
 		/* No handler or handler returned TRUE, normal processing — unless the
 		 * expression is under '@', which suppresses the printed diagnostic. */
 		VmRecordLastError(&(*pVm),iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg),pFile,nLine);

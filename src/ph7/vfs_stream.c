@@ -7074,8 +7074,14 @@ static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **a
 	if( pMeth == 0 ){
 		return -1;
 	}
-	if( PH7_VmCallClassMethod(pH->pVm,pH->pObj,pMeth,pResult,nArg,apArg) != SXRET_OK ){
-		return -1;
+	{
+		sxi32 rc = PH7_VmCallClassMethod(pH->pVm,pH->pObj,pMeth,pResult,nArg,apArg);
+		if( rc != SXRET_OK ){
+			if( PH7_CALLBACK_UNWOUND(rc) ){
+				pH->pVm->rcUwrapUnwound = rc;
+			}
+			return -1;
+		}
 	}
 	return 0;
 }
