@@ -143,6 +143,10 @@ struct phl_phar {
 	                      * stores it */
 	int bNoAlias;        /* a PharData created here: php never gives one an alias,
 	                      * not even its path, so getAlias() answers NULL */
+	int bAliasSealed;    /* ...and one created WITH an alias: php keeps none, yet
+	                      * the archive's alias is no longer temporary, so a later
+	                      * open in the run that names any alias -- that same one
+	                      * included -- is refused */
 	int nRef;            /* what is using it: Phar/PharData objects and their
 	                      * clones, PharFileInfo objects, and open entry streams
 	                      * (php's per-archive refcount). An archive nothing uses
@@ -1778,8 +1782,8 @@ static int PharTakeAlias(phl_phar *pPhar,int bFresh,const char *zAlias,int nAlia
 			(int)SyBlobLength(&pPhar->sAlias),(const char *)SyBlobData(&pPhar->sAlias),nAlias,zAlias);
 		return -1;
 	}
-	if( SyBlobLength(&pPhar->sAlias) > 0 && !pPhar->bTmpAlias ){
-		if( bSame ){
+	if( (SyBlobLength(&pPhar->sAlias) > 0 && !pPhar->bTmpAlias) || pPhar->bAliasSealed ){
+		if( bSame && !pPhar->bAliasSealed ){
 			return 0;
 		}
 		SyBlobFormat(pErr,"alias \"%.*s\" is already used for archive \"%.*s\" cannot be overloaded with \"%.*s\"",
@@ -4005,6 +4009,11 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
 		pPhar->bNoAlias = bData;
+		if( bData && nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+			int nAlias = 0;
+			ph7_value_to_string(apArg[2],&nAlias);
+			pPhar->bAliasSealed = nAlias > 0;
+		}
 		if( !bData && nArg > 2 && !ph7_value_is_null(apArg[2]) ){
 			/* A new archive takes the alias it was created under, too. */
 			int nAlias = 0;
