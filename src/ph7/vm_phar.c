@@ -962,7 +962,11 @@ static int PharLooksLikeTar(const unsigned char *zFile,sxu32 nFile,const char *z
 {
 	sxu32 nSum = 0,i;
 	int j;
-	if( nFile >= 512 && SyMemcmp(zFile,"<?php",5) != 0 ){
+	if( nFile < 512 ){
+		/* php asks only of a first read that brought 512 bytes. */
+		return 0;
+	}
+	if( SyMemcmp(zFile,"<?php",5) != 0 ){
 		for( i = 0 ; i < 512 ; ++i ){
 			nSum += (i >= 148 && i < 156) ? ' ' : zFile[i];
 		}
@@ -1038,116 +1042,334 @@ static void PharTarReadMagic(phl_phar *pPhar,const unsigned char *zFile,sxu32 nF
 		}
 	}
 }
+/*
+ * php's tar reader (phar_parse_tarfile) walks the file once and refuses at the
+ * first thing it cannot accept, in its own words and always naming the file:
+ * `phar error: "<path>" is a corrupted tar file (truncated)`, `(checksum
+ * mismatch of file "<name>")`, a hard link to a name not
+ * seen yet, a signature or alias block it cannot take, entries after the
+ * signature. This is that walk -- the same order, the same bounds (a block
+ * that starts past the end is "truncated" because php's seek reports where it
+ * landed) -- and nothing else: the entries themselves are PharParseTar's.
+ */
+static sxu32 PharStrnlen(const char *z,sxu32 n)
+{
+	sxu32 i = 0;
+	while( i < n && z[i] ){
+		i++;
+	}
+	return i;
+}
+static sxu32 PharTarNumber(const char *z,int n)
+{
+	sxu32 v = 0;
+	int i = 0;
+	while( i < n && z[i] == ' ' ){
+		i++;
+	}
+	while( i < n && z[i] >= '0' && z[i] <= '7' ){
+		v = v * 8 + (sxu32)(z[i] - '0');
+		i++;
+	}
+	return v;
+}
+static sxu32 PharTarSum(const unsigned char *z)
+{
+	sxu32 v = 0;
+	int i;
+	for( i = 0 ; i < 512 ; ++i ){
+		v += z[i];
+	}
+	return v;
+}
+static const char * PharTarCheck(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile)
+{
+	ph7_vm *pVm = pPhar->pVm;
+	const char *zWhy = 0;
+	unsigned char aHdr[512];
+	SySet aName;
+	SyBlob sLong;
+	sxu64 nCur;
+	int bOld,bLong = 0;
+	SySetInit(&aName,&pVm->sAllocator,sizeof(SyBlob));
+	SyBlobInit(&sLong,&pVm->sAllocator);
+	SyBlobReset(&pVm->sPharErr);
+	if( nFile < 512 ){
+		SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" is not a tar file or is truncated",
+			(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+		goto refuse;
+	}
+	SyMemcpy(zFile,aHdr,512);
+	nCur = 512;
+	bOld = SyMemcmp(&aHdr[257],"ustar",5) != 0;
+	for(;;){
+		sxu32 nSum1,nSum2,nSize;
+		char cType;
+		SyBlob sName;
+		nSum1 = PharTarNumber((const char *)&aHdr[148],8);
+		if( nSum1 == 0 && PharTarSum(aHdr) == 0 ){
+			break;
+		}
+		SyMemcpy("        ",&aHdr[148],8);
+		nSum2 = PharTarSum(aHdr);
+		nSize = PharTarNumber((const char *)&aHdr[124],12);
+		cType = (char)aHdr[156];
+		if( !bOld && (cType == 'g' || cType == 'x') ){
+			nCur += ((sxu64)nSize + 511) & ~(sxu64)511;
+			if( nCur > nFile ){
+				zWhy = "is a corrupted tar file (truncated)";
+				goto refuse_why;
+			}
+			goto next_header;
+		}
+		if( (bOld || aHdr[345] == 0) && PharStrnlen((const char *)aHdr,100) == sizeof(".phar/signature.bin")-1
+		 && SyMemcmp(aHdr,".phar/signature.bin",sizeof(".phar/signature.bin")-1) == 0 ){
+			if( nSize > 511 ){
+				SyBlobFormat(&pVm->sPharErr,"phar error: tar-based phar \"%.*s\" has signature that is "
+					"larger than 511 bytes, cannot process",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+				goto refuse;
+			}
+			if( nCur + nSize > nFile || nSize <= 8 ){
+				SyBlobFormat(&pVm->sPharErr,"phar error: tar-based phar \"%.*s\" signature cannot be read",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+				goto refuse;
+			}
+			nCur += 512;
+			if( (cType == '\0' || cType == '0') && nSize > 0 ){
+				nCur += 512;
+				if( nCur > nFile ){
+					zWhy = "is a corrupted tar file (truncated)";
+					goto refuse_why;
+				}
+			}
+			if( nCur + 512 > nFile ){
+				zWhy = "is a corrupted tar file (truncated)";
+				goto refuse_why;
+			}
+			SyMemcpy(&zFile[nCur],aHdr,512);
+			if( PharTarNumber((const char *)&aHdr[148],8) == 0 && PharTarSum(aHdr) == 0 ){
+				break;
+			}
+			zWhy = "has entries after signature, invalid phar";
+			goto refuse_why;
+		}
+		if( !bLong && cType == 'L' ){
+			bLong = 1;
+			if( nSize == 0 || nSize == 0xFFFFFFFFu ){
+				zWhy = "is a corrupted tar file (invalid entry size)";
+				goto refuse_why;
+			}
+			if( nCur + nSize > nFile ){
+				zWhy = "is a corrupted tar file (truncated)";
+				goto refuse_why;
+			}
+			SyBlobReset(&sLong);
+			SyBlobAppend(&sLong,&zFile[nCur],nSize);
+			nCur += ((sxu64)nSize + 511) & ~(sxu64)511;
+			if( nCur > nFile || nCur + 512 > nFile ){
+				zWhy = "is a corrupted tar file (truncated)";
+				goto refuse_why;
+			}
+			SyMemcpy(&zFile[nCur],aHdr,512);
+			nCur += 512;
+			continue;
+		}
+		SyBlobInit(&sName,&pVm->sAllocator);
+		if( bLong ){
+			SyBlobAppend(&sName,SyBlobData(&sLong),(sxu32)PharStrnlen((const char *)SyBlobData(&sLong),SyBlobLength(&sLong)));
+		}else if( !bOld && aHdr[345] != 0 ){
+			SyBlobAppend(&sName,&aHdr[345],(sxu32)PharStrnlen((const char *)&aHdr[345],155));
+			SyBlobAppend(&sName,"/",1);
+			SyBlobAppend(&sName,aHdr,(sxu32)PharStrnlen((const char *)aHdr,100));
+		}else{
+			SyBlobAppend(&sName,aHdr,(sxu32)PharStrnlen((const char *)aHdr,100));
+		}
+		if( SyBlobLength(&sName) > 0 && ((const char *)SyBlobData(&sName))[SyBlobLength(&sName)-1] == '/' ){
+			sName.nByte--;
+		}
+		bLong = 0;
+		if( nSum1 != nSum2 ){
+			SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" is a corrupted tar file (checksum mismatch of file \"%.*s\")",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+				(int)SyBlobLength(&sName),(const char *)SyBlobData(&sName));
+			SyBlobRelease(&sName);
+			goto refuse;
+		}
+		if( cType == '1' ){
+			/* A hard link names an entry already read. */
+			SyBlob *aSeen = (SyBlob *)SySetBasePtr(&aName);
+			sxu32 k,nLink = (sxu32)PharStrnlen((const char *)&aHdr[157],100);
+			for( k = 0 ; k < SySetUsed(&aName) ; ++k ){
+				if( SyBlobLength(&aSeen[k]) == nLink && SyMemcmp(SyBlobData(&aSeen[k]),&aHdr[157],nLink) == 0 ){
+					break;
+				}
+			}
+			if( k >= SySetUsed(&aName) ){
+				SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" is a corrupted tar file - hard link to "
+					"non-existent file \"%.*s\"",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+					(int)nLink,(const char *)&aHdr[157]);
+				SyBlobRelease(&sName);
+				goto refuse;
+			}
+		}
+		SySetPut(&aName,(const void *)&sName);
+		if( SyBlobLength(&sName) == sizeof(".phar/alias.txt")-1
+		 && SyMemcmp(SyBlobData(&sName),".phar/alias.txt",sizeof(".phar/alias.txt")-1) == 0 && nSize > 511 ){
+			SyBlobFormat(&pVm->sPharErr,"phar error: tar-based phar \"%.*s\" has alias that is larger "
+				"than 511 bytes, cannot process",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			goto refuse;
+		}
+		if( (cType == '\0' || cType == '0') && nSize > 0 ){
+			/* Only a regular file's payload is skipped: any other record's
+			 * is read as the next header. */
+			nCur += ((sxu64)nSize + 511) & ~(sxu64)511;
+			if( nCur > nFile ){
+				zWhy = "is a corrupted tar file (truncated)";
+				goto refuse_why;
+			}
+		}
+next_header:
+		if( nCur == nFile ){
+			break;
+		}
+		if( nCur + 512 > nFile ){
+			zWhy = "is a corrupted tar file (truncated)";
+			goto refuse_why;
+		}
+		SyMemcpy(&zFile[nCur],aHdr,512);
+		nCur += 512;
+	}
+	{
+		SyBlob *aSeen = (SyBlob *)SySetBasePtr(&aName);
+		sxu32 k;
+		for( k = 0 ; k < SySetUsed(&aName) ; ++k ){
+			SyBlobRelease(&aSeen[k]);
+		}
+	}
+	SySetRelease(&aName);
+	SyBlobRelease(&sLong);
+	return 0;
+refuse_why:
+	SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" %s",
+		(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),zWhy);
+refuse:
+	{
+		SyBlob *aSeen = (SyBlob *)SySetBasePtr(&aName);
+		sxu32 k;
+		for( k = 0 ; k < SySetUsed(&aName) ; ++k ){
+			SyBlobRelease(&aSeen[k]);
+		}
+	}
+	SySetRelease(&aName);
+	SyBlobRelease(&sLong);
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
 static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,const char **pzErr)
 {
 	sxu32 nPos = 0;
 	SyBlob sLongName;
-	int bAny = 0;
+	int bOld,bLong = 0;
+	const char *zWhy = PharTarCheck(pPhar,zFile,nFile);
+	if( zWhy ){
+		*pzErr = zWhy;
+		return -1;
+	}
+	/* PharTarCheck walked the file php's way and found every bound it needs;
+	 * this is the same walk, building the entries. */
 	SyBlobInit(&sLongName,&pPhar->pVm->sAllocator);
-	/* Every bound is a REMAINDER against nFile: the sizes come out of the file
-	 * being parsed, and a sum overflows for one a hostile archive can spell. */
+	bOld = SyMemcmp(&zFile[257],"ustar",5) != 0;
 	while( nPos <= nFile && nFile - nPos >= 512 ){
 		const char *zHdr = (const char *)&zFile[nPos];
-		sxi64 nSize;
-		sxu32 nAdv;
-		int nName;
+		sxu32 nSize;
 		char cType;
-		if( zHdr[0] == 0 ){
+		int nName;
+		if( PharTarNumber(&zHdr[148],8) == 0 && PharTarSum((const unsigned char *)zHdr) == 0 ){
 			break;   /* the end-of-archive blocks */
 		}
-		if( SyMemcmp(&zHdr[257],"ustar",5) != 0 ){
-			SyBlobRelease(&sLongName);
-			*pzErr = "truncated entry";
-			return -1;
-		}
-		nSize = PharTarOctal(&zHdr[124],12);
-		if( nSize < 0 || nSize > (sxi64)nFile ){
-			SyBlobRelease(&sLongName);
-			*pzErr = "truncated entry";
-			return -1;
-		}
+		nSize = PharTarNumber(&zHdr[124],12);
 		cType = zHdr[156];
-		for( nName = 0 ; nName < 100 && zHdr[nName] ; ++nName ){}
 		nPos += 512;
-		nAdv = (sxu32)((nSize + 511) & ~(sxi64)511);
-		if( cType == 'L' ){
-			/* GNU long name: the NAME is the next entry's payload. */
-			SyBlobReset(&sLongName);
-			if( (sxu32)nSize <= nFile - nPos ){
-				sxu32 n = (sxu32)nSize;
-				while( n > 0 && zFile[nPos+n-1] == 0 ){
-					n--;
-				}
-				SyBlobAppend(&sLongName,&zFile[nPos],n);
-			}
-			if( nAdv > nFile - nPos ){
-				break;
-			}
-			nPos += nAdv;
+		if( !bOld && (cType == 'g' || cType == 'x') ){
+			/* pax headers are skipped whole */
+			nPos += (nSize + 511) & ~511u;
 			continue;
 		}
-		if( (cType == '0' || cType == 0) && SyBlobLength(&sLongName) == 0 && zHdr[345] == 0
-		 && nName == (int)sizeof(".phar/signature.bin")-1
+		nName = (int)PharStrnlen(zHdr,100);
+		if( (bOld || zHdr[345] == 0) && nName == (int)sizeof(".phar/signature.bin")-1
 		 && SyMemcmp(zHdr,".phar/signature.bin",(sxu32)nName) == 0 ){
 			/* Not an entry: the digest of every byte BEFORE its own header,
-			 * behind two words naming its kind and its length. */
-			if( nSize > 8 && nSize <= 511 && (sxu32)nSize <= nFile - nPos ){
+			 * behind two words naming its kind and its length. It is the
+			 * archive's last record. */
+			if( nSize > 8 && nSize <= 511 && nSize <= nFile - nPos ){
 				sxu32 nLen = PharTarLe32(&zFile[nPos+4]);
-				if( nLen <= (sxu32)nSize - 8 ){
+				if( nLen <= nSize - 8 ){
 					pPhar->iSigType = (int)PharTarLe32(&zFile[nPos]);
 					pPhar->nSigCover = nPos - 512;
 					SyBlobReset(&pPhar->sSig);
 					SyBlobAppend(&pPhar->sSig,&zFile[nPos+8],nLen);
 				}
 			}
-			if( nAdv > nFile - nPos ){
-				break;
+			break;
+		}
+		if( !bLong && cType == 'L' ){
+			/* GNU long name: the NAME is the next entry's payload. */
+			sxu32 n = nSize;
+			bLong = 1;
+			SyBlobReset(&sLongName);
+			while( n > 0 && zFile[nPos+n-1] == 0 ){
+				n--;
 			}
-			nPos += nAdv;
+			SyBlobAppend(&sLongName,&zFile[nPos],n);
+			nPos += (nSize + 511) & ~511u;
 			continue;
 		}
-		if( cType == '0' || cType == 0 || cType == '5' ){
+		{
 			phl_phar_ent *pEnt;
-			if( SyBlobLength(&sLongName) > 0 ){
-				pEnt = PharNewEnt(pPhar,(const char *)SyBlobData(&sLongName),
-					(int)SyBlobLength(&sLongName));
-				SyBlobReset(&sLongName);
+			SyBlob sName;
+			SyBlobInit(&sName,&pPhar->pVm->sAllocator);
+			if( bLong ){
+				SyBlobAppend(&sName,SyBlobData(&sLongName),SyBlobLength(&sLongName));
+			}else if( !bOld && zHdr[345] != 0 ){
+				SyBlobAppend(&sName,&zHdr[345],PharStrnlen(&zHdr[345],155));
+				SyBlobAppend(&sName,"/",1);
+				SyBlobAppend(&sName,zHdr,(sxu32)nName);
 			}else{
-				pEnt = PharNewEnt(pPhar,zHdr,nName);
+				SyBlobAppend(&sName,zHdr,(sxu32)nName);
 			}
+			bLong = 0;
+			if( SyBlobLength(&sName) > 0 && ((const char *)SyBlobData(&sName))[SyBlobLength(&sName)-1] == '/' ){
+				sName.nByte--;
+			}
+			pEnt = PharNewEnt(pPhar,(const char *)SyBlobData(&sName),(int)SyBlobLength(&sName));
+			SyBlobRelease(&sName);
 			if( pEnt == 0 ){
 				SyBlobRelease(&sLongName);
 				*pzErr = "internal corruption of tar (out of memory)";
 				return -1;
 			}
-			if( cType == '5' ){
+			if( cType == '5' || (bOld && (cType == '0' || cType == 0)
+			 && (PharTarNumber(&zHdr[100],8) & 0170000) == 0040000) ){
 				pEnt->bDir = 1;
-				if( SyBlobLength(&pEnt->sName) > 0 ){
-					char *zN = (char *)SyBlobData(&pEnt->sName);
-					if( zN[SyBlobLength(&pEnt->sName)-1] == '/' ){
-						PharChopSlash(&pEnt->sName);
-					}
-				}
 				nSize = 0;
 			}
-			pEnt->nSize = (sxu32)nSize;
-			pEnt->nCompSize = (sxu32)nSize;
+			/* Every record php does not skip is an entry: a link, a device,
+			 * a fifo too, with the size its header states. */
+			pEnt->nSize = nSize;
+			pEnt->nCompSize = nSize;
 			pEnt->iTime = PharTarOctal(&zHdr[136],12);
 			pEnt->nFlags = (sxu32)(PharTarOctal(&zHdr[100],8) & 0x1FF);
 			pEnt->iOffset = (sxi64)nPos;
-			bAny = 1;
 		}
-		if( nAdv > nFile - nPos ){
-			break;
+		if( (cType == '0' || cType == 0) && nSize > 0 ){
+			/* Only a regular file's payload is skipped. */
+			nPos += (nSize + 511) & ~511u;
 		}
-		nPos += nAdv;
 	}
 	SyBlobRelease(&sLongName);
-	if( !bAny ){
-		/* php's own sentence for a file its tar reader cannot even start on. */
-		*pzErr = "truncated entry";
-		return -1;
-	}
 	SyBlobAppend(&pPhar->sStub,"",0);
 	PharTarReadMagic(pPhar,zFile,nFile);
 	pPhar->iFormat = PHAR_FORMAT_TAR;
@@ -1535,6 +1757,23 @@ static int PharCanonicalPath(ph7_vm *pVm,const char *zPath,int nPath,SyBlob *pOu
 	SyBlobRelease(&sIn);
 	return rc;
 }
+/* php's reader-agnostic refusal, a whole sentence naming the file. */
+static const char * PharCorruptSentence(phl_phar *pPhar,const char *zWhy)
+{
+	ph7_vm *pVm = pPhar->pVm;
+	SyBlobReset(&pVm->sPharErr);
+	SyBlobFormat(&pVm->sPharErr,"internal corruption of phar \"%.*s\" (%s)",
+		(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),zWhy);
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
+/* Is this reason a sentence of its own, which every door repeats as it is? */
+static int PharWholeSentence(const char *zErr)
+{
+	return zErr && (SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
+		|| SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0
+		|| SyStrncmp(zErr,"internal corruption of phar \"",sizeof("internal corruption of phar \"")-1) == 0);
+}
 static phl_phar * PharAliasHolder(ph7_vm *pVm,const char *zAlias,int nAlias,phl_phar *pSelf);
 static int PharFreeAlias(phl_phar *pHolder);
 static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData,
@@ -1604,9 +1843,12 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 		/* php looks at the archive's FIRST bytes before it hunts for the
 		 * halt token: a tar-based or zip-based phar carries its stub as an
 		 * entry, so `__HALT_COMPILER();` is inside it too. */
-		if( nFile < 4 ){
+		if( nFile < 18 ){
+			/* php's halt-token hunt reads 1024-byte windows, and any read
+			 * shorter than the token is this refusal -- the first included. */
+			zErr = PharCorruptSentence(pPhar,"truncated entry");
 			rc = -1;
-		}else if( zFile[0] == 'P' && zFile[1] == 'K' ){
+		}else if( SyMemcmp(zFile,"PK\x03\x04",4) == 0 ){
 			rc = PharParseZip(pPhar,zFile,nFile,&zErr);
 			if( rc == 0 ){
 				PharZipReadMagic(pPhar);
@@ -1617,10 +1859,15 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 		}else if( PharFindManifest(zFile,nFile,&nOff) ){
 			rc = PharParsePhar(pPhar,zFile,nFile,nOff,&zErr);
 		}else{
-			/* Anything else is offered to the TAR reader, which is php's last
-			 * resort too -- and its refusal is what php reports for a file that
-			 * is no archive at all. */
-			rc = PharParseTar(pPhar,zFile,nFile,&zErr);
+			/* No token anywhere. The hunt ends on a short read -- a window
+			 * that came back with fewer bytes than the token, which the last
+			 * one does when the size is 1-17 past a multiple of 1024 and when
+			 * it is an exact multiple (the read that finds the end returns
+			 * nothing) -- or on the end itself. */
+			sxu32 nTail = nFile % 1024;
+			zErr = PharCorruptSentence(pPhar,(nTail == 0 || nTail < 18)
+				? "truncated entry" : "__HALT_COMPILER(); not found");
+			rc = -1;
 		}
 		if( rc != 0 ){
 			*pzErr = zErr;
@@ -2992,9 +3239,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			SyBlob sWhy;
 			SyBlobInit(&sWhy,&pVm->sAllocator);
 			SyBlobAppend(&sWhy,zErr,(sxu32)SyStrlen(zErr));
-			PharSetOpenError(pVm,
-				(SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
-				 || SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0) ? "%.*s" : "phar error: %.*s",
+			PharSetOpenError(pVm,PharWholeSentence(zErr) ? "%.*s" : "phar error: %.*s",
 				(int)SyBlobLength(&sWhy),(const char *)SyBlobData(&sWhy));
 			SyBlobRelease(&sWhy);
 		}
@@ -4192,8 +4437,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		if( zErr && SyStrncmp(zErr,"unable to open",sizeof("unable to open")-1) == 0 ){
 			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot open phar file \"%.*s\": %s",nPath,zPath,zErr);
-		}else if( zErr && (SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
-		       || PharAliasRefusal(zErr)) ){
+		}else if( zErr && ((PharWholeSentence(zErr) && !PharSigSentence(zErr)) || PharAliasRefusal(zErr)) ){
 			rc = PH7_VmThrowException(pCtx,"UnexpectedValueException","%s",zErr);
 		}else if( zErr && PharSigSentence(zErr) ){
 			/* php's third sentence, and the only one that names the archive
@@ -6227,6 +6471,9 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pPhar = PharOpenPath(pVm,pFile->zString,(int)pFile->nByte,0,&zErr);
 	if( pPhar == 0 ){
 		ph7_result_bool(pCtx,0);
+		if( PharWholeSentence(zErr) ){
+			return PH7_VmThrowException(pCtx,"PharException","%s",zErr);
+		}
 		return PH7_VmThrowException(pCtx,"PharException",
 			"internal corruption of phar \"%z\" (%s)",pFile,zErr ? zErr : "not a phar archive");
 	}
@@ -7118,8 +7365,7 @@ static void PharPathOpNoArchive(ph7_context *pCtx,const char *zPath,const char *
 			PH7_VmThrowWarningFmt(pVm,"%s(): %s",zFn,
 				PharNoArchiveSentence(pVm,zPath,(int)(sizeof("phar://")-1),zName,0));
 		}else if( zErr ){
-			int bWhole = SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
-				|| SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0;
+			int bWhole = PharWholeSentence(zErr);
 			PH7_VmThrowWarningFmt(pVm,bWhole ? "%s(): %s" : "%s(): phar error: %s",zFn,zErr);
 		}
 		PH7_VmThrowWarningFmt(pVm,"%s(): phar error: unlink failed",zFn);
