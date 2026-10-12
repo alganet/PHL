@@ -1449,11 +1449,142 @@ static void PharZipExtra(phl_phar_ent *pEnt,const unsigned char *z,sxu32 n)
  * magic `.phar` directory, as in a tar (PharZipReadMagic), and the signature
  * is the member `.phar/signature.bin`, which is no entry at all.
  */
+/*
+ * php's zip reader (phar_parse_zipfile) refuses in its own words, every one a
+ * whole sentence naming the archive: `phar error: <reason> in zip-based phar
+ * "<path>"`. This is its walk -- the end-of-central-directory hunt (the last
+ * `PK\5\6` whose comment runs exactly to the end of the file, within the
+ * last 64 KiB), then each central record in order -- and nothing else; the
+ * entries are PharParseZip's.
+ */
+static const char * PharZipRefuse(phl_phar *pPhar,const char *zWhy)
+{
+	ph7_vm *pVm = pPhar->pVm;
+	SyBlobReset(&pVm->sPharErr);
+	SyBlobFormat(&pVm->sPharErr,"phar error: %s in zip-based phar \"%.*s\"",zWhy,
+		(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
+static const char * PharZipCheck(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile)
+{
+	sxu32 nWin = nFile > 22 + 65536 ? 22 + 65536 : nFile;
+	sxu32 nBase = nFile - nWin,p,nCount,nCur,i;
+	int bFound = 0,bAlias = 0;
+	/* The hunt runs backwards over the window; a candidate counts only when
+	 * its comment ends the file. */
+	for( p = nWin >= 22 ? nWin - 22 + 1 : 0 ; p-- > 0 ; ){
+		const unsigned char *z = &zFile[nBase + p];
+		if( z[0] == 'P' && z[1] == 'K' && z[2] == 5 && z[3] == 6
+		 && p + 22 + PharGet16(&z[20]) == nWin ){
+			bFound = 1;
+			break;
+		}
+	}
+	if( !bFound ){
+		return PharZipRefuse(pPhar,"end of central directory not found");
+	}
+	p += nBase;
+	if( PharGet16(&zFile[p+4]) != 0 || PharGet16(&zFile[p+6]) != 0 ){
+		return PharZipRefuse(pPhar,"split archives spanning multiple zips cannot be processed");
+	}
+	if( PharGet16(&zFile[p+8]) != PharGet16(&zFile[p+10]) ){
+		return PharZipRefuse(pPhar,"corrupt zip archive, conflicting file count in end of central directory record");
+	}
+	nCount = PharGet16(&zFile[p+10]);
+	nCur = PharGet32(&zFile[p+16]);
+	for( i = 0 ; i < nCount ; ++i ){
+		const unsigned char *z;
+		sxu32 nName,nExtra,nCmt,nLocal,nMethod;
+		int bDir;
+		if( nCur > nFile || nFile - nCur < 46 ){
+			return PharZipRefuse(pPhar,"unable to read central directory entry, truncated");
+		}
+		z = &zFile[nCur];
+		if( SyMemcmp(z,"PK\001\002",4) != 0 ){
+			return PharZipRefuse(pPhar,"corrupted central directory entry, no magic signature");
+		}
+		if( PharGet16(&z[8]) & 1 ){
+			return PharZipRefuse(pPhar,"Cannot process encrypted zip files");
+		}
+		nName = PharGet16(&z[28]);
+		nExtra = PharGet16(&z[30]);
+		nCmt = PharGet16(&z[32]);
+		nLocal = PharGet32(&z[42]);
+		nMethod = PharGet16(&z[10]);
+		if( nName == 0 ){
+			return PharZipRefuse(pPhar,"Cannot process zips created from stdin (zero-length filename)");
+		}
+		if( nFile - nCur - 46 < nName ){
+			return PharZipRefuse(pPhar,"unable to read in filename from central directory, truncated");
+		}
+		bDir = z[46 + nName - 1] == '/';
+		if( !bDir ){
+			if( nLocal > nFile || nFile - nLocal < 30 ){
+				return PharZipRefuse(pPhar,"phar error: internal corruption (cannot read local file header)");
+			}
+			if( PharGet16(&zFile[nLocal+26]) != nName ){
+				return PharZipRefuse(pPhar,"phar error: internal corruption (local file header does not match central directory)");
+			}
+		}
+		nCur += 46 + nName;
+		if( nName == sizeof(".phar/signature.bin")-1 && SyMemcmp(&z[46],".phar/signature.bin",nName) == 0 ){
+			sxu32 nUsz = PharGet32(&z[24]);
+			sxu32 nData = nLocal + 30 + nName + (bDir ? nExtra : PharGet16(&zFile[nLocal+28]));
+			if( nUsz > 0x10000 ){
+				return PharZipRefuse(pPhar,"signatures larger than 64 KiB are not supported");
+			}
+			if( nData > nFile || nFile - nData < nUsz || nUsz <= 8 ){
+				return PharZipRefuse(pPhar,"signature cannot be read");
+			}
+			if( i != nCount - 1 ){
+				return PharZipRefuse(pPhar,"entries exist after signature, invalid phar");
+			}
+			continue;
+		}
+		nCur += nExtra;
+		switch( nMethod ){
+		case 0: case 8: case 12: break;
+		case 1: return PharZipRefuse(pPhar,"unsupported compression method (Shrunk) used in this zip");
+		case 2: case 3: case 4: case 5:
+			return PharZipRefuse(pPhar,"unsupported compression method (Reduce) used in this zip");
+		case 6: return PharZipRefuse(pPhar,"unsupported compression method (Implode) used in this zip");
+		case 7: return PharZipRefuse(pPhar,"unsupported compression method (Tokenize) used in this zip");
+		case 9: return PharZipRefuse(pPhar,"unsupported compression method (Deflate64) used in this zip");
+		case 10: return PharZipRefuse(pPhar,"unsupported compression method (PKWare Implode/old IBM TERSE) used in this zip");
+		case 14: return PharZipRefuse(pPhar,"unsupported compression method (LZMA) used in this zip");
+		case 18: return PharZipRefuse(pPhar,"unsupported compression method (IBM TERSE) used in this zip");
+		case 19: return PharZipRefuse(pPhar,"unsupported compression method (IBM LZ77) used in this zip");
+		case 97: return PharZipRefuse(pPhar,"unsupported compression method (WavPack) used in this zip");
+		case 98: return PharZipRefuse(pPhar,"unsupported compression method (PPMd) used in this zip");
+		default: return PharZipRefuse(pPhar,"unsupported compression method (unknown) used in this zip");
+		}
+		if( nCmt > 0 ){
+			if( nCur > nFile || nFile - nCur < nCmt ){
+				return PharZipRefuse(pPhar,"unable to read in file comment, truncated");
+			}
+			nCur += nCmt;
+		}
+		if( !bAlias && nName == sizeof(".phar/alias.txt")-1 && SyMemcmp(&z[46],".phar/alias.txt",nName) == 0 ){
+			bAlias = 1;
+			if( PharGet32(&z[16]) != PharGet32(&zFile[nLocal+14]) || PharGet32(&z[24]) != PharGet32(&zFile[nLocal+22])
+			 || PharGet32(&z[20]) != PharGet32(&zFile[nLocal+18]) ){
+				return PharZipRefuse(pPhar,"phar error: internal corruption of zip-based phar (local header of alias does not match central directory)");
+			}
+		}
+	}
+	return 0;
+}
 static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,const char **pzErr)
 {
 	sxu32 nEocd,nEntries,nCdOff,i,q;
 	sxu32 nCmtOff = 0,nCmtLen = 0;
 	int bFound = 0;
+	const char *zWhy = PharZipCheck(pPhar,zFile,nFile);
+	if( zWhy ){
+		*pzErr = zWhy;
+		return -1;
+	}
 	if( nFile < 22 ){
 		*pzErr = "internal corruption of zip (truncated)";
 		return -1;
