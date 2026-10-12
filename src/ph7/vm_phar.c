@@ -6998,6 +6998,27 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 	int nEnt = 0,nName,bDir,bFile,rc = 1;
 	pPhar = PharResolveUrl(pVm,&zPath[sizeof("phar://")-1],
 		(int)SyStrlen(zPath) - (int)sizeof("phar://") + 1,&zEnt,&nEnt,&zErr);
+	if( pPhar == 0 && eOp != PHAR_PATHOP_UNLINK && zErr == zPharNoArchive
+	 && !PharReadonly(pVm) && PharUrlCreatable(pVm,&zPath[sizeof("phar://")-1]) ){
+		/* mkdir(), rmdir() and rename() parse their url in WRITE mode, and
+		 * php's write-mode parser creates the archive a creatable name asks
+		 * for. The operation then runs against it, empty: only what commits
+		 * (a directory made) puts it on disk. */
+		const char *zUrl = &zPath[sizeof("phar://")-1];
+		SyBlob sArch;
+		int nArch,bExt;
+		nArch = PharSplitUrl(pVm,zUrl,(int)SyStrlen(zUrl),1,&bExt);
+		SyBlobInit(&sArch,&pVm->sAllocator);
+		if( PharCanonicalPath(pVm,zUrl,nArch,&sArch) < 1 ){
+			SyBlobReset(&sArch);
+			SyBlobAppend(&sArch,zUrl,(sxu32)nArch);
+		}
+		pPhar = PharNewEmpty(pVm,(const char *)SyBlobData(&sArch),(int)SyBlobLength(&sArch),
+			PharFormatFromName((const char *)SyBlobData(&sArch),(int)SyBlobLength(&sArch),0),0);
+		SyBlobRelease(&sArch);
+		zEnt = &zUrl[nArch];
+		nEnt = (int)SyStrlen(zEnt);
+	}
 	if( pPhar == 0 ){
 		PharPathOpNoArchive(pCtx,zPath,zDest,eOp,zErr);
 		ph7_result_bool(pCtx,0);
@@ -7061,7 +7082,14 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 				"phar error: path \"%s\" exists and is a not a directory",
 				ph7_function_name(pCtx),zName,PharPathZ(pPhar),zName);
 			ph7_result_bool(pCtx,0);
-		}else if( bDir || nName < 1 ){
+		}else if( nName < 1 ){
+			/* The root is no name at all to php's entry lookup. */
+			PH7_VmThrowWarningFmt(pVm,
+				"%s(): phar error: cannot create directory \"\" in phar \"%s\", "
+				"phar error: invalid path \"\" must not be empty",
+				ph7_function_name(pCtx),PharPathZ(pPhar));
+			ph7_result_bool(pCtx,0);
+		}else if( bDir ){
 			PH7_VmThrowWarningFmt(pVm,
 				"%s(): phar error: cannot create directory \"%s\" in phar \"%s\", "
 				"directory already exists",
