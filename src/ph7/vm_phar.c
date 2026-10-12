@@ -3547,6 +3547,28 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 			}
 		}
 	}
+	{
+		/* php sorts the listing (phar_make_dirstream: zend_hash_sort with a
+		 * binary string compare), so a walk sees byte order -- `10.txt`
+		 * before `9.txt`, `B.txt` before `alpha.txt` -- not manifest order. */
+		SyBlob *aName = (SyBlob *)SySetBasePtr(&pDir->aName);
+		sxu32 k,nName = SySetUsed(&pDir->aName);
+		for( k = 1 ; k < nName ; ++k ){
+			SyBlob sKey = aName[k];
+			sxu32 j = k;
+			while( j > 0 ){
+				const SyBlob *pPrev = &aName[j-1];
+				sxu32 nMin = SyBlobLength(pPrev) < SyBlobLength(&sKey) ? SyBlobLength(pPrev) : SyBlobLength(&sKey);
+				int c = SyMemcmp(SyBlobData(pPrev),SyBlobData(&sKey),nMin);
+				if( c < 0 || (c == 0 && SyBlobLength(pPrev) <= SyBlobLength(&sKey)) ){
+					break;
+				}
+				aName[j] = aName[j-1];
+				j--;
+			}
+			aName[j] = sKey;
+		}
+	}
 	*ppHandle = (void *)pDir;
 	return PH7_OK;
 }
