@@ -1903,29 +1903,6 @@ static void PharZipReadMagic(phl_phar *pPhar)
  * The whole file is taken at once; see the section comment.
  */
 /*
- * Would php open this NAME for writing? Its write-mode url check wants a `.phar`
- * component in the path; a `.tar` or a `.zip` is a DATA archive, and the two
- * differ in what the doors answer -- `phar.readonly` does not gate a data
- * archive's entries, and its directory doors are refused outright. An archive
- * the WRAPPER opened has no object to have been told which it is, so the name
- * is what says so, exactly as it does for php.
- */
-static int PharNameIsExecutable(const char *zPath,int nPath)
-{
-	int i;
-	for( i = 0 ; i + (int)sizeof(".phar")-1 <= nPath ; ++i ){
-		if( zPath[i] != '.' || SyMemcmp(&zPath[i],".phar",sizeof(".phar")-1) != 0 ){
-			continue;
-		}
-		i += (int)sizeof(".phar")-1;
-		if( i == nPath || zPath[i] == '/' || zPath[i] == '\\' ){
-			return 1;
-		}
-		return 0;
-	}
-	return 0;
-}
-/*
  * The name an archive is KNOWN by. php expands the name it is given before it
  * opens anything (expand_filepath(), CWD_FILEPATH): an existing file is its
  * realpath, and a new one is its directory's realpath joined to the name, so
@@ -2039,8 +2016,7 @@ static int PharWholeSentence(const char *zErr)
 }
 static phl_phar * PharAliasHolder(ph7_vm *pVm,const char *zAlias,int nAlias,phl_phar *pSelf);
 static int PharFreeAlias(phl_phar *pHolder);
-static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData,
-	const char **pzErr)
+static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,const char **pzErr)
 {
 	const ph7_io_stream *pStream;
 	const char *zTail;
@@ -2085,7 +2061,6 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 	}
 	SyZero(pPhar,sizeof(*pPhar));
 	pPhar->pVm = pVm;
-	pPhar->bData = bData || !PharNameIsExecutable(zPath,nPath);
 	SyBlobInit(&pPhar->sPath,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sAlias,&pVm->sAllocator);
 	SyBlobInit(&pPhar->sUrlAlias,&pVm->sAllocator);
@@ -2181,6 +2156,11 @@ static phl_phar * PharOpenPath(ph7_vm *pVm,const char *zPath,int nPath,int bData
 			PharFree(pPhar);
 			return 0;
 		}
+		/* What the archive IS comes from its contents, not its name: php's
+		 * own format is always executable, and a tar or a zip is one only
+		 * when it carries a `.phar/stub.php`. */
+		pPhar->bData = (pPhar->iFormat == PHAR_FORMAT_TAR || pPhar->iFormat == PHAR_FORMAT_ZIP)
+			&& PharFindName(pPhar,".phar/stub.php",sizeof(".phar/stub.php")-1) == 0;
 	}
 	if( pPhar->iSigType != 0 && !pPhar->bSigVerified ){
 		if( PharVerifySignature(pPhar,0) != 0 ){
@@ -3270,7 +3250,7 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 				SyBlobRelease(&sCanon);
 			}else if( rc ){
 				const char *zErr = 0;
-				pPhar = PharOpenPath(pVm,(const char *)SyBlobData(&sTry),i,0,&zErr);
+				pPhar = PharOpenPath(pVm,(const char *)SyBlobData(&sTry),i,&zErr);
 				if( pPhar == 0 ){
 					if( zErr && PharSigSentence(zErr) ){
 						/* php's one refusal that names the archive FIRST. The
@@ -4663,7 +4643,8 @@ static int PharNameCheckExt(ph7_vm *pVm,const char *zName,int nName,int iExt,int
 	}
 	return 0;
 }
-static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int bCreate)
+static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int bCreate,
+	int *piExt,int *pnExt)
 {
 	int iDot,iSlash;
 	if( nName <= 1 ){
@@ -4675,6 +4656,8 @@ static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int 
 		}
 		for( iSlash = iDot ; iSlash < nName && !PHAR_SPLIT_SEP(zName[iSlash]) ; ++iSlash ){}
 		if( PharNameCheckExt(pVm,zName,nName,iDot,iSlash - iDot,bExec,bCreate) ){
+			*piExt = iDot;
+			*pnExt = iSlash - iDot;
 			return 1;
 		}
 		if( iSlash == nName ){
@@ -4726,6 +4709,28 @@ static int PharSigSentence(const char *zErr)
 			return 1;
 		}
 		++z;
+	}
+	return 0;
+}
+/*
+ * Does the extension php's name screen settled on say tar or zip? php only
+ * looks at the FIRST `z` and the first `t` in it, and an extension of three
+ * bytes or fewer says neither. Such a name opens an existing archive as the
+ * class asked; any other leaves it what its contents are.
+ */
+static int PharExtNamesFormat(const char *zName,int nName,int iExt,int nExt)
+{
+	static const char azWord[2][4] = { "zip","tar" };
+	int k,i;
+	if( nExt <= 3 ){
+		return 0;
+	}
+	for( k = 0 ; k < 2 ; ++k ){
+		for( i = iExt ; i < iExt + nExt && zName[i] != azWord[k][0] ; ++i ){}
+		if( i < iExt + nExt && i + 2 < nName
+		 && zName[i+1] == azWord[k][1] && zName[i+2] == azWord[k][2] ){
+			return 1;
+		}
 	}
 	return 0;
 }
@@ -4787,7 +4792,9 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	phl_phar *pPhar,*pHead;
 	const char *zPath,*zName,*zErr;
-	int nPath = 0,nName,bData,rcName,bFresh;
+	int nPath = 0,nName,nArch,bData,rcName,bFresh;
+	int iExt = 0,nExt = 0,bForced = 0;
+	phl_phar *pOpen;
 	SyBlob sName;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
@@ -4811,14 +4818,41 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	while( nName > 1 && zPath[nName-1] == '/' ){
 		nName--;
 	}
-	if( !PharNameDetect(pCtx->pVm,zPath,nName,!bData,0)
-	 && !PharNameDetect(pCtx->pVm,zPath,nName,!bData,1) ){
+	nArch = nName;
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	SyBlobAppend(&sName,zPath,(sxu32)nName);
+#ifdef __WINNT__
+	{
+		/* php unixifies the name before it asks, as the registry spells it. */
+		char *z = (char *)SyBlobData(&sName);
+		int j;
+		for( j = 0 ; j < nName ; ++j ){
+			if( z[j] == '\\' ){
+				z[j] = '/';
+			}
+		}
+	}
+#endif
+	pOpen = PharFindByPath(pCtx->pVm,(const char *)SyBlobData(&sName),nName);
+	SyBlobRelease(&sName);
+	if( pOpen ){
+		/* An archive already open under exactly this name answers the screen
+		 * itself, by what its contents made it. */
+		if( pOpen->bData != bData ){
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
+				nPath,zPath);
+		}
+	}else if( !PharNameDetect(pCtx->pVm,zPath,nName,!bData,0,&iExt,&nExt)
+	 && !PharNameDetect(pCtx->pVm,zPath,nName,!bData,1,&iExt,&nExt) ){
 		/* php screens the NAME before it looks at the file, for both
 		 * classes: as an existing archive, then as a new one. A Phar needs a
 		 * `.phar` in it; a PharData may have anything but. */
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 			nPath,zPath);
+	}else{
+		bForced = PharExtNamesFormat(zPath,nPath,iExt,nExt);
 	}
 	/* The name the archive is known by from here on: what its urls are built
 	 * on, what an already-open archive is found under, and what a refusal of
@@ -4897,7 +4931,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		return PH7_OK;
 	}
 	pHead = (phl_phar *)pCtx->pVm->pPhars;
-	pPhar = PharOpenPath(pCtx->pVm,zName,nName,bData,&zErr);
+	pPhar = PharOpenPath(pCtx->pVm,zName,nName,&zErr);
 	/* Read just now, rather than found open: it went on the registry's head. */
 	bFresh = pPhar != 0 && pPhar != pHead && pPhar == (phl_phar *)pCtx->pVm->pPhars;
 	if( pPhar == 0 ){
@@ -4941,8 +4975,27 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		}
 		SyBlobRelease(&sErr);
 	}
-	if( bData ){
-		pPhar->bData = 1;
+	if( bFresh && bForced ){
+		/* A name whose extension says tar or zip opens the archive as the
+		 * class asked, whatever it carries. */
+		pPhar->bData = bData;
+	}else{
+		if( !bData && !bFresh && PharReadonly(pCtx->pVm)
+		 && (pPhar->iFormat == PHAR_FORMAT_TAR || pPhar->iFormat == PHAR_FORMAT_ZIP)
+		 && PharFindName(pPhar,".phar/stub.php",sizeof(".phar/stub.php")-1) == 0 ){
+			/* A tar or a zip opened before with no stub: php will not take
+			 * it as a Phar again while the directive is on. */
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"'%.*s' is not a phar archive. Use PharData::__construct() for a standard zip or tar archive",
+				nArch,zPath);
+		}
+		if( pPhar->bData != bData ){
+			/* The archive stays open as what it is; only this object is
+			 * refused. */
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",bData
+				? "PharData class can only be used for non-executable tar and zip archives"
+				: "Phar class can only be used for executable tar and zip archives");
+		}
 	}
 	PharAttach(pThis,pPhar);
 	PharMarkWriteable(pThis->pVm,pPhar);
@@ -6962,7 +7015,7 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Cannot call mapPhar() from outside a phar archive");
 	}
-	pPhar = PharOpenPath(pVm,pFile->zString,(int)pFile->nByte,0,&zErr);
+	pPhar = PharOpenPath(pVm,pFile->zString,(int)pFile->nByte,&zErr);
 	if( pPhar == 0 ){
 		ph7_result_bool(pCtx,0);
 		if( PharWholeSentence(zErr) ){
@@ -7010,7 +7063,7 @@ static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg
 		SyBlobRelease(&sErr);
 	}
 	pHead = (phl_phar *)pCtx->pVm->pPhars;
-	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,0,&zErr);
+	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,&zErr);
 	bFresh = pPhar != 0 && pPhar != pHead && pPhar == (phl_phar *)pCtx->pVm->pPhars;
 	if( pPhar == 0 ){
 		ph7_result_bool(pCtx,0);
@@ -7112,7 +7165,7 @@ static int vm_builtin_Phar_unlinkArchive(ph7_context *pCtx,int nArg,ph7_value **
 	if( nPath < 1 ){
 		return PH7_VmThrowException(pCtx,"PharException","Unknown phar archive \"\"");
 	}
-	pPhar = PharOpenPath(pVm,zPath,nPath,0,&zErr);
+	pPhar = PharOpenPath(pVm,zPath,nPath,&zErr);
 	if( pPhar == 0 ){
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Unknown phar archive \"%.*s\": %s \"%.*s\"",nPath,zPath,
