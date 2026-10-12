@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h> /* realpath, _fullpath, free */
 #include <time.h>   /* an entry's modification time, stamped as php stamps it */
+#include <errno.h>  /* the ENOENT a url naming no archive leaves for scandir() */
 #ifdef PH7_ENABLE_ZLIB
 #include <zlib.h>
 #endif
@@ -2718,6 +2719,26 @@ static void PharSetOpenError(ph7_vm *pVm,const char *zFmt,...)
 	SyBlobNullAppend(&pVm->sPharErr);
 	PH7_StreamSetOpenError(pVm,(const char *)SyBlobData(&pVm->sPharErr));
 }
+/* php's url parser refuses a url naming no archive before any opener runs, and
+ * names the url AS WRITTEN -- scheme spelling included. A directory opener then
+ * adds its own line under it, and php joins a wrapper's messages with '\n'. */
+static const char * PharNoArchiveError(ph7_vm *pVm,const char *zName,int bDir)
+{
+	const char *zHead = "phar://";
+	int nHead = (int)(sizeof("phar://")-1);
+	if( pVm->zOpenUri && pVm->zOpenUriTail == zName ){
+		zHead = pVm->zOpenUri;
+		nHead = (int)(zName - pVm->zOpenUri);
+	}
+	SyBlobReset(&pVm->sPharErr);
+	SyBlobFormat(&pVm->sPharErr,"phar error: invalid url or non-existent phar \"%.*s%s\"",
+		nHead,zHead,zName);
+	if( bDir ){
+		SyBlobFormat(&pVm->sPharErr,"\nphar url \"%.*s%s\" is unknown",nHead,zHead,zName);
+	}
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
 static int PharReadonly(ph7_vm *pVm)
 {
 	return PH7_VmIniGetBool(pVm,"phar.readonly",1);
@@ -2745,6 +2766,10 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			 * a write into one that does not exist yet is refused for the same
 			 * reason creating it would be. */
 			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
+			return -1;
+		}
+		if( zErr == zPharNoArchive ){
+			PH7_StreamSetOpenError(pVm,PharNoArchiveError(pVm,zName,0));
 			return -1;
 		}
 		if( zErr == 0 ){
@@ -2913,6 +2938,12 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 	}
 	pPhar = PharResolveUrl(pVm,zName,(int)SyStrlen(zName),&zEnt,&nEnt,&zErr);
 	if( pPhar == 0 ){
+		if( zErr == zPharNoArchive ){
+			/* php's lookup failed on the archive's missing file, and scandir()
+			 * reports the errno that left -- on every platform. */
+			pVm->zDirOpenErr = PharNoArchiveError(pVm,zName,1);
+			errno = ENOENT;
+		}
 		return -1;
 	}
 	while( nEnt > 0 && zEnt[0] == '/' ){ zEnt++; nEnt--; }

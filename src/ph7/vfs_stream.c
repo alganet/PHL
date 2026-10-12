@@ -2346,6 +2346,7 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 			PH7_MemObjInit(pCtx->pVm,&sDummy);
 			pRes = &sDummy;
 		}
+		pCtx->pVm->zDirOpenErr = 0;
 		rc = pStream->xOpenDir(zPath,pRes,&pDev->pHandle);
 		iErr = errno;
 		if( pRes == &sDummy ){
@@ -2363,7 +2364,8 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 		 * stream_open() is reported. */
 		char zWhy[160];
 		char zFn[64];
-		const char *zReason = PH7_StreamUserDirReason(pCtx->pVm,pStream,zWhy,(int)sizeof(zWhy))
+		const char *zReason = pCtx->pVm->zDirOpenErr ? pCtx->pVm->zDirOpenErr
+			: PH7_StreamUserDirReason(pCtx->pVm,pStream,zWhy,(int)sizeof(zWhy))
 			? zWhy : VfsStrerror(iErr);
 #ifdef __WINNT__
 		if( pStream == &sWinFileStream ){

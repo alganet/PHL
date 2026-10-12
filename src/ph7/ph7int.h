@@ -5192,6 +5192,9 @@ struct ph7_vm
 	                            * report the RESOURCE's errno under the filter's name --
 	                            * and leave zOpenUriTail pointing into a blob it frees on
 	                            * the way out. */
+	const char *zDirOpenErr;   /* a directory opener's own reason for failing, or 0 for
+	                            * errno. Its own slot: an xOpenDir that opens a stream
+	                            * runs at depth 1, so zOpenErr would carry THAT open's */
 	/* The response headers of the last http:// exchange, one line per '\n'. Two
 	 * consumers outlive the handle that produced them: `$http_response_header`,
 	 * which the stream layer writes into the frame that called the opener, and

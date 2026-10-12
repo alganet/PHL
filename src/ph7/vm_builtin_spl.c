@@ -11347,6 +11347,7 @@ static VmDirHandle * SplDirOpen(ph7_vm *pVm,ph7_class_instance *pThis,
 	char zBuf[4096];
 	void *pHandle = 0;
 	int nKeep = nPath;
+	pVm->zDirOpenErr = 0;
 	if( nPath < 1 || nPath >= (int)sizeof(zBuf) ){
 		return 0;
 	}
@@ -11547,7 +11548,7 @@ static int SplDirConstructVal(ph7_context *pCtx,const char *zClass,const char *z
 	if( SplDirOpen(pVm,pThis,zPath,nPath) == 0 ){
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"%s::__construct(%.*s): Failed to open directory: %s",zClass,nPath,zPath,
-			VfsStrerror(errno));
+			pVm->zDirOpenErr ? pVm->zDirOpenErr : VfsStrerror(errno));
 	}
 	SplDirReadSkip(pVm,pThis,SplDirFind(pVm,pThis));
 	return PH7_OK;
