@@ -3876,6 +3876,101 @@ static int PharFormatFromName(const char *zPath,int nPath,int bData)
 	}
 	return 0;
 }
+/*
+ * php's test of an archive NAME (phar_detect_phar_fname_ext, as its
+ * constructors and its open-or-create run it on a complete name), which is
+ * not a test of the last component's extension: it walks every dot of the
+ * whole path, each one opening a candidate extension that runs to the next
+ * `/`, and the first candidate that passes decides. bExec is php's
+ * `executable`: 1 for a Phar, which needs a `.phar` that ends the candidate
+ * or is followed by `.` or `/`; 0 for a PharData, which may have anything
+ * BUT such a `.phar`. A passing candidate must then name a file (bCreate 0)
+ * or a place a new one can go (bCreate 1) -- never a directory.
+ */
+static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate)
+{
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	SyBlob sTry;
+	int rc = 0;
+	if( pVfs == 0 || pVfs->xIsdir == 0 ){
+		return 0;
+	}
+	SyBlobInit(&sTry,&pVm->sAllocator);
+	SyBlobAppend(&sTry,zName,(sxu32)nUpTo);
+	SyBlobNullAppend(&sTry);
+	if( PharFindByPath(pVm,zName,nUpTo) ){
+		rc = 1;
+	}else if( !PharPathMissing(pVm,(const char *)SyBlobData(&sTry)) ){
+		rc = pVfs->xIsdir((const char *)SyBlobData(&sTry)) != PH7_OK && !bCreate;
+	}else if( bCreate ){
+		/* A new archive needs the directory it would be written into. */
+		char *z = (char *)SyBlobData(&sTry);
+		int j;
+		for( j = nUpTo - 1 ; j >= 0 && !PHAR_SPLIT_SEP(z[j]) ; --j ){}
+		if( j < 0 ){
+			rc = 1;
+		}else{
+			z[j > 0 ? j : 1] = 0;
+			rc = !PharPathMissing(pVm,z) && pVfs->xIsdir(z) == PH7_OK;
+		}
+	}
+	SyBlobRelease(&sTry);
+	return rc;
+}
+static int PharNameCheckExt(ph7_vm *pVm,const char *zName,int nName,int iExt,int nExt,
+	int bExec,int bCreate)
+{
+	const char *zExt = &zName[iExt];
+	int nRest = nName - iExt,iPos = -1,i,bPhar;
+	if( nExt >= 50 ){
+		return 0;
+	}
+	/* php's strstr() runs from the candidate to the END of the name. */
+	for( i = 0 ; i + 5 <= nRest ; ++i ){
+		if( SyMemcmp(&zExt[i],".phar",5) == 0 ){
+			iPos = i;
+			break;
+		}
+	}
+	bPhar = iPos >= 0 && (iPos + 5 == nRest || zExt[iPos+5] == '/' || zExt[iPos+5] == '.');
+	if( bExec ){
+		if( iPos < 0 || (iPos > 0 && zExt[iPos-1] == '/') || !bPhar ){
+			return 0;
+		}
+		/* `ext_len - (pos - ext_str) < 5` in size_t: a `.phar` past the
+		 * candidate wraps the difference and passes. */
+		if( iPos <= nExt && nExt - iPos < 5 ){
+			return 0;
+		}
+		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate);
+	}
+	if( !(bPhar && zName[iExt + iPos - 1] != '/')
+	 && nRest > 1 && zExt[1] != '.' && zExt[1] != '/' ){
+		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate);
+	}
+	return 0;
+}
+static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int bCreate)
+{
+	int iDot,iSlash;
+	if( nName <= 1 ){
+		return 0;
+	}
+	for( iDot = 1 ; iDot < nName ; ++iDot ){
+		if( zName[iDot] != '.' || PHAR_SPLIT_SEP(zName[iDot-1]) ){
+			continue;
+		}
+		for( iSlash = iDot ; iSlash < nName && !PHAR_SPLIT_SEP(zName[iSlash]) ; ++iSlash ){}
+		if( PharNameCheckExt(pVm,zName,nName,iDot,iSlash - iDot,bExec,bCreate) ){
+			return 1;
+		}
+		if( iSlash == nName ){
+			/* The last candidate: php stops at a name with no `/` after it. */
+			return 0;
+		}
+	}
+	return 0;
+}
 /* An archive with nothing in it, of the format the name asked for. */
 static phl_phar * PharNewEmpty(ph7_vm *pVm,const char *zPath,int nPath,int iFmt,int bData)
 {
@@ -4002,11 +4097,11 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	while( nName > 1 && zPath[nName-1] == '/' ){
 		nName--;
 	}
-	if( !bData && PharFormatFromName(zPath,nName,0) == 0 ){
-		/* php screens the NAME of an executable archive before it looks at the
-		 * file: a `.phar` somewhere in the last component is what makes a name
-		 * one at all. A PharData is not screened -- it opens whatever it is
-		 * given and reports what the format reader found. */
+	if( !PharNameDetect(pCtx->pVm,zPath,nName,!bData,0)
+	 && !PharNameDetect(pCtx->pVm,zPath,nName,!bData,1) ){
+		/* php screens the NAME before it looks at the file, for both
+		 * classes: as an existing archive, then as a new one. A Phar needs a
+		 * `.phar` in it; a PharData may have anything but. */
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 			nPath,zPath);
