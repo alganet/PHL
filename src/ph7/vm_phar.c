@@ -143,6 +143,10 @@ struct phl_phar {
 	                      * stores it */
 	int bNoAlias;        /* a PharData created here: php never gives one an alias,
 	                      * not even its path, so getAlias() answers NULL */
+	int bWriteable;      /* php's is_writeable: a constructor (or a write-mode url)
+	                      * opened it while it could be written. Its stat masks
+	                      * every mode to 0555 until then -- an archive only ever
+	                      * READ through a url reports itself read-only */
 	int bAliasSealed;    /* ...and one created WITH an alias: php keeps none, yet
 	                      * the archive's alias is no longer temporary, so a later
 	                      * open in the run that names any alias -- that same one
@@ -3215,6 +3219,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			if( pPhar == 0 ){
 				return -1;
 			}
+			pPhar->bWriteable = 1;
 			zEnt = &zName[nArch];
 			nEnt = (int)SyStrlen(zEnt);
 			bFresh = 0;
@@ -3282,6 +3287,8 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 				"not recognised or the directory does not exist",nHost,zHost);
 			return -1;
 		}
+		/* php's write-mode parser opened it for writing. */
+		pPhar->bWriteable = 1;
 		{
 			/* ...and the entry has to have a name. */
 			SyBlob sNorm;
@@ -3448,13 +3455,24 @@ static void PharFillStat(phl_phar *pPhar,phl_phar_ent *pEnt,int bDir,ph7_int64 *
 	for( i = 0 ; i < 13 ; ++i ){
 		aVal[i] = 0;
 	}
-	aVal[2] = bDir ? (ph7_int64)(PH7_S_IFDIR | 0777) : (ph7_int64)(PH7_S_IFREG | 0666);
+	/* php's phar_dostat: an entry's own permission bits, a directory nothing
+	 * declares 0777, and all of it read-only on an archive not open for
+	 * writing. */
+	if( pEnt && !bDir ){
+		aVal[2] = (ph7_int64)(PH7_S_IFREG | (pEnt->nFlags & 0777));
+	}else if( pEnt && pEnt->bDir ){
+		aVal[2] = (ph7_int64)(PH7_S_IFDIR | (pEnt->nFlags & 0777));
+	}else{
+		aVal[2] = (ph7_int64)(PH7_S_IFDIR | 0777);
+	}
+	if( !pPhar->bWriteable ){
+		aVal[2] = (aVal[2] & 0555) | (aVal[2] & ~(ph7_int64)0777);
+	}
 	aVal[3] = 1;
 	aVal[7] = (pEnt && !bDir) ? (ph7_int64)pEnt->nSize : 0;
 	aVal[8] = aVal[9] = aVal[10] = pEnt ? pEnt->iTime : 0;
 	aVal[11] = 512;
 	aVal[12] = (aVal[7] + 511) / 512;
-	SXUNUSED(pPhar);
 }
 static int PharStreamStat(void *pHandle,ph7_value *pArray,ph7_value *pWorker)
 {
@@ -3783,6 +3801,30 @@ static void PharAttachAs(ph7_class_instance *pThis,phl_phar *pPhar,int bHold)
 			pPhar->nRef++;
 		}
 	}
+}
+/* php's open-or-create marks the archive writeable when the directive lets it
+ * be written: always for a data archive. */
+static void PharMarkWriteable(ph7_vm *pVm,phl_phar *pPhar)
+{
+	if( pPhar && (!PharReadonly(pVm) || pPhar->bData) ){
+		pPhar->bWriteable = 1;
+	}
+}
+/* The process umask, which php takes off the bits of an entry made from a
+ * string. Windows has none to take. */
+static sxu32 PharUmask(ph7_vm *pVm)
+{
+#ifndef __WINNT__
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	if( pVfs && pVfs->xUmask ){
+		int iOld = pVfs->xUmask(0);
+		pVfs->xUmask(iOld);
+		return (sxu32)iOld & 0777;
+	}
+#else
+	SXUNUSED(pVm);
+#endif
+	return 0;
 }
 static void PharAttach(ph7_class_instance *pThis,phl_phar *pPhar)
 {
@@ -4337,6 +4379,7 @@ static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
 		pPhar->bData = 1;
 	}
 	PharAttach(pThis,pPhar);
+	PharMarkWriteable(pThis->pVm,pPhar);
 	PharSetInt(pThis,PHAR_SLOT_CUR,0);
 	PharSetStr(pThis,PHAR_SLOT_DIR,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
 	PharTakeListing(pThis,pPhar);
@@ -4440,6 +4483,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 				nPath,zPath);
 		}
 		PharAttach(pThis,pPhar);
+	PharMarkWriteable(pThis->pVm,pPhar);
 		PharSetInt(pThis,PHAR_SLOT_CUR,0);
 		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
@@ -4506,6 +4550,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		pPhar->bData = 1;
 	}
 	PharAttach(pThis,pPhar);
+	PharMarkWriteable(pThis->pVm,pPhar);
 	PharSetInt(pThis,PHAR_SLOT_CUR,0);
 	PharTakeListing(pThis,pPhar);
 	/* The SplFileInfo half is the walk, positioned on its first entry. */
@@ -4846,6 +4891,9 @@ static int vm_builtin_Phar_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apAr
 		}
 		pEnt->nFlags = 0666;
 	}
+	/* Content given as a string has no file to take bits from: php takes
+	 * the umask off whatever the entry has. */
+	pEnt->nFlags &= ~PharUmask(pCtx->pVm);
 	SyBlobReset(&pEnt->sData);
 	SyBlobAppend(&pEnt->sData,zData,(sxu32)nData);
 	pEnt->bLoaded = 1;
@@ -5466,11 +5514,17 @@ static int vm_builtin_Phar_addFromString(ph7_context *pCtx,int nArg,ph7_value **
 	}
 	zData = ph7_value_to_string(apArg[1],&nData);
 	if( PharAddBytes(pCtx,pPhar,zName,nName,zData,nData,0) == 0 ){
+		phl_phar_ent *pEnt = PharFindEnt(pPhar,zName,nName);
+		if( pEnt ){
+			/* As offsetSet(): a string's entry loses the umask's bits. */
+			pEnt->nFlags &= ~PharUmask(pCtx->pVm);
+		}
 		PharCommit(pPhar);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }
+static int PharStreamMode(ph7_context *pCtx,const ph7_io_stream *pStream,void *pHandle,sxu32 *pMode);
 static int vm_builtin_Phar_addFile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar;
@@ -5478,6 +5532,7 @@ static int vm_builtin_Phar_addFile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zFile,*zLocal,*zPath;
 	SyBlob sData;
 	void *pHandle;
+	sxu32 iMode = 0666;
 	int nFile = 0,nLocal = 0;
 	pPhar = PharThis(pCtx);
 	if( pPhar == 0 || nArg < 1 ){
@@ -5503,9 +5558,20 @@ static int vm_builtin_Phar_addFile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	SyBlobInit(&sData,&pCtx->pVm->sAllocator);
 	PH7_StreamReadWholeFile(pHandle,pStream,&sData);
+	/* php's phar_add_file: the entry takes the source's permission bits, or
+	 * loses the umask's when the source cannot be stat()ed. */
+	if( PharStreamMode(pCtx,pStream,pHandle,&iMode) == 0 ){
+		iMode &= 0777;
+	}else{
+		iMode = 0666 & ~PharUmask(pCtx->pVm);
+	}
 	PH7_StreamCloseHandle(pStream,pHandle);
 	if( PharAddBytes(pCtx,pPhar,zLocal,nLocal,(const char *)SyBlobData(&sData),
 			(int)SyBlobLength(&sData),0) == 0 ){
+		phl_phar_ent *pEnt = PharFindEnt(pPhar,zLocal,nLocal);
+		if( pEnt ){
+			pEnt->nFlags = (pEnt->nFlags & ~(sxu32)0777) | iMode;
+		}
 		PharCommit(pPhar);
 	}
 	SyBlobRelease(&sData);
@@ -7645,6 +7711,10 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 			ph7_result_bool(pCtx,0);
 			return 1;
 		}
+	}
+	if( eOp != PHAR_PATHOP_UNLINK ){
+		/* The three write-mode doors open the archive for writing. */
+		pPhar->bWriteable = 1;
 	}
 	SyBlobInit(&sEnt,&pVm->sAllocator);
 	PharNormalize(zEnt,nEnt,&sEnt);
