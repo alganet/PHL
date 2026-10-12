@@ -2719,9 +2719,128 @@ static void PharSetOpenError(ph7_vm *pVm,const char *zFmt,...)
 	SyBlobNullAppend(&pVm->sPharErr);
 	PH7_StreamSetOpenError(pVm,(const char *)SyBlobData(&pVm->sPharErr));
 }
+/* php's splitter unixifies a Windows url's separators before it walks it. */
+#ifdef __WINNT__
+#define PHAR_SPLIT_SEP(c) ((c) == '/' || (c) == '\\')
+#else
+#define PHAR_SPLIT_SEP(c) ((c) == '/')
+#endif
+/*
+ * Which leading part of a url php's splitter (phar_split_fname) would take for
+ * the archive when no open archive answers it. php does not look for a FILE the
+ * way PharResolveUrl does: it walks the url's dots, and a dot is an extension
+ * candidate unless it opens a component. A candidate counts when the name up to
+ * its end is a file -- or, for a door that may CREATE the archive, when nothing
+ * is there yet but the directory it would go in exists. Answers the archive's
+ * length, or 0 when php takes no archive at all; *pbExt then says whether the
+ * walk ended ON a candidate, which is what picks between php's two sentences.
+ */
+static int PharSplitUrl(ph7_vm *pVm,const char *z,int n,int bCreate,int *pbExt)
+{
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	int i,iDot,iEnd;
+	*pbExt = 0;
+	if( n <= 1 ){
+		return 0;
+	}
+	for( i = 0 ; i < n && !PHAR_SPLIT_SEP(z[i]) ; ++i ){}
+	if( i > 0 && i < n - 1 && z[i-1] == ':' && PHAR_SPLIT_SEP(z[i+1]) ){
+		/* `phar://http://...` -- php refuses a nested url outright. */
+		return 0;
+	}
+	for( iDot = 1 ; iDot < n ; ++iDot ){
+		SyBlob sTry;
+		int rc = 0;
+		if( z[iDot] != '.' ){
+			continue;
+		}
+		if( PHAR_SPLIT_SEP(z[iDot-1]) ){
+			*pbExt = 0;
+			continue;
+		}
+		*pbExt = 1;
+		for( iEnd = iDot ; iEnd < n && !PHAR_SPLIT_SEP(z[iEnd]) ; ++iEnd ){}
+		if( iEnd - iDot >= 50 || iEnd - iDot < 2 || z[iDot+1] == '.' ){
+			if( iEnd == n ){
+				return 0;
+			}
+			continue;
+		}
+		SyBlobInit(&sTry,&pVm->sAllocator);
+		SyBlobAppend(&sTry,z,(sxu32)iEnd);
+		SyBlobNullAppend(&sTry);
+		if( !PharPathMissing(pVm,(const char *)SyBlobData(&sTry)) ){
+			rc = !(pVfs && pVfs->xIsdir && pVfs->xIsdir((const char *)SyBlobData(&sTry)) == PH7_OK);
+		}else if( bCreate ){
+			/* A new archive needs the directory it would be written into. */
+			char *zDir = (char *)SyBlobData(&sTry);
+			int j;
+			for( j = iEnd - 1 ; j >= 0 && !PHAR_SPLIT_SEP(zDir[j]) ; --j ){}
+			if( j < 0 ){
+				rc = 1;
+			}else{
+				zDir[j] = 0;
+				rc = !PharPathMissing(pVm,zDir) && pVfs && pVfs->xIsdir && pVfs->xIsdir(zDir) == PH7_OK;
+			}
+		}
+		SyBlobRelease(&sTry);
+		if( rc ){
+			return iEnd;
+		}
+		if( iEnd == n ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/* Is this archive name one php would CREATE an executable phar under? Its
+ * extension has to hold a `.phar` that opens it or follows a dot, and ends it,
+ * a component, or another extension (`.phar`, `.phar.tar`). */
+static int PharNameCreatable(const char *z,int n)
+{
+	int i,iDot = -1;
+	for( i = 1 ; i < n ; ++i ){
+		if( z[i] == '.' && !PHAR_SPLIT_SEP(z[i-1]) ){
+			iDot = i;
+			break;
+		}
+	}
+	for( i = iDot ; iDot >= 0 && i + (int)sizeof(".phar")-1 <= n ; ++i ){
+		if( SyMemcmp(&z[i],".phar",sizeof(".phar")-1) != 0 || PHAR_SPLIT_SEP(z[i-1]) ){
+			continue;
+		}
+		i += (int)sizeof(".phar")-1;
+		return i == n || PHAR_SPLIT_SEP(z[i]) || z[i] == '.';
+	}
+	return 0;
+}
 /* php's url parser refuses a url naming no archive before any opener runs, and
- * names the url AS WRITTEN -- scheme spelling included. A directory opener then
- * adds its own line under it, and php joins a wrapper's messages with '\n'. */
+ * names the url AS WRITTEN -- scheme spelling included. Which sentence depends
+ * on where its splitter stopped: on an extension it found nothing behind, or on
+ * no extension at all, which php reads as an archive given without its root
+ * directory. A directory opener then adds its own line under it, and php joins
+ * a wrapper's messages with '\n'. */
+static const char * PharNoArchiveSentence(ph7_vm *pVm,const char *zHead,int nHead,
+	const char *zName,int bDir)
+{
+	int bExt;
+	SyBlobReset(&pVm->sPharErr);
+	PharSplitUrl(pVm,zName,(int)SyStrlen(zName),0,&bExt);
+	if( bExt ){
+		SyBlobFormat(&pVm->sPharErr,"phar error: invalid url or non-existent phar \"%.*s%s\"",
+			nHead,zHead,zName);
+	}else{
+		SyBlobFormat(&pVm->sPharErr,"phar error: no directory in \"%.*s%s\", must have at "
+			"least phar://%s/ for root directory (always use full path to a new phar)",
+			nHead,zHead,zName,zName);
+	}
+	if( bDir ){
+		SyBlobFormat(&pVm->sPharErr,"\nphar url \"%.*s%s\" is unknown",nHead,zHead,zName);
+	}
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
+/* ...for an opener, which is handed the url without its scheme. */
 static const char * PharNoArchiveError(ph7_vm *pVm,const char *zName,int bDir)
 {
 	const char *zHead = "phar://";
@@ -2730,14 +2849,7 @@ static const char * PharNoArchiveError(ph7_vm *pVm,const char *zName,int bDir)
 		zHead = pVm->zOpenUri;
 		nHead = (int)(zName - pVm->zOpenUri);
 	}
-	SyBlobReset(&pVm->sPharErr);
-	SyBlobFormat(&pVm->sPharErr,"phar error: invalid url or non-existent phar \"%.*s%s\"",
-		nHead,zHead,zName);
-	if( bDir ){
-		SyBlobFormat(&pVm->sPharErr,"\nphar url \"%.*s%s\" is unknown",nHead,zHead,zName);
-	}
-	SyBlobNullAppend(&pVm->sPharErr);
-	return (const char *)SyBlobData(&pVm->sPharErr);
+	return PharNoArchiveSentence(pVm,zHead,nHead,zName,bDir);
 }
 static int PharReadonly(ph7_vm *pVm)
 {
@@ -6554,6 +6666,86 @@ static void PharEntUnlink(phl_phar *pPhar,phl_phar_ent *pEnt)
 		return;
 	}
 }
+/* Would php's write-mode url parser CREATE the archive this url names, none
+ * being open? Its splitter has to take an archive name, the name has to be one
+ * an executable phar is made under, and nothing may be on disk there yet --
+ * a file that is there and did not open is refused the way a missing one is. */
+static int PharUrlCreatable(ph7_vm *pVm,const char *zName)
+{
+	SyBlob sArch;
+	int nArch,bExt,rc;
+	nArch = PharSplitUrl(pVm,zName,(int)SyStrlen(zName),1,&bExt);
+	if( nArch < 1 || !PharNameCreatable(zName,nArch) ){
+		return 0;
+	}
+	SyBlobInit(&sArch,&pVm->sAllocator);
+	SyBlobAppend(&sArch,zName,(sxu32)nArch);
+	SyBlobNullAppend(&sArch);
+	rc = PharPathMissing(pVm,(const char *)SyBlobData(&sArch));
+	SyBlobRelease(&sArch);
+	return rc;
+}
+/*
+ * unlink(), rename(), mkdir() or rmdir() over a url no open archive answers.
+ * php's doors split that url themselves before anything else, each in its own
+ * mode. unlink() READS the archive, so it says why the url named none and then
+ * that it failed. The other three are write-mode urls, refused unless php could
+ * create the archive there -- its splitter must take a name, then the directive
+ * is asked, then the name. A name php WOULD create an archive under is not
+ * answered here: there php creates it.
+ */
+static void PharPathOpNoArchive(ph7_context *pCtx,const char *zPath,const char *zDest,
+	int eOp,const char *zErr)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zName = &zPath[sizeof("phar://")-1];
+	const char *zFn = ph7_function_name(pCtx);
+	int nArch,bExt;
+	if( eOp == PHAR_PATHOP_UNLINK ){
+		if( zErr == zPharNoArchive ){
+			PH7_VmThrowWarningFmt(pVm,"%s(): %s",zFn,
+				PharNoArchiveSentence(pVm,zPath,(int)(sizeof("phar://")-1),zName,0));
+		}else if( zErr ){
+			int bWhole = SyStrncmp(zErr,"phar error: ",sizeof("phar error: ")-1) == 0
+				|| SyStrncmp(zErr,"phar \"",sizeof("phar \"")-1) == 0;
+			PH7_VmThrowWarningFmt(pVm,bWhole ? "%s(): %s" : "%s(): phar error: %s",zFn,zErr);
+		}
+		PH7_VmThrowWarningFmt(pVm,"%s(): phar error: unlink failed",zFn);
+		return;
+	}
+	if( eOp == PHAR_PATHOP_RENAME ){
+		if( PharReadonly(pVm) || !PharUrlCreatable(pVm,zName) ){
+			PH7_VmThrowWarningFmt(pVm,
+				"%s(): phar error: cannot rename \"%s\" to \"%s\": invalid or non-writable url \"%s\"",
+				zFn,zPath,zDest ? zDest : "",zPath);
+		}
+		return;
+	}
+	nArch = PharSplitUrl(pVm,zName,(int)SyStrlen(zName),1,&bExt);
+	if( nArch < 1 ){
+		PH7_VmThrowWarningFmt(pVm,eOp == PHAR_PATHOP_MKDIR
+			? "%s(): phar error: cannot create directory \"%s\", no phar archive specified"
+			: "%s(): phar error: cannot remove directory \"%s\", no phar archive specified, "
+			  "or phar archive does not exist",zFn,zPath);
+	}else if( PharReadonly(pVm) ){
+		PH7_VmThrowWarningFmt(pVm,eOp == PHAR_PATHOP_MKDIR
+			? "%s(): phar error: cannot create directory \"%s\", write operations disabled"
+			: "%s(): phar error: cannot rmdir directory \"%s\", write operations disabled",
+			zFn,zPath);
+	}else if( !PharNameCreatable(zName,nArch) ){
+		SyBlob sArch;
+		SyBlobInit(&sArch,&pVm->sAllocator);
+		if( PharCanonicalPath(pVm,zName,nArch,&sArch) < 1 ){
+			SyBlobReset(&sArch);
+			SyBlobAppend(&sArch,zName,(sxu32)nArch);
+		}
+		PH7_VmThrowWarningFmt(pVm,
+			"%s(): Cannot create phar '%.*s', file extension (or combination) not "
+			"recognised or the directory does not exist",
+			zFn,(int)SyBlobLength(&sArch),(const char *)SyBlobData(&sArch));
+		SyBlobRelease(&sArch);
+	}
+}
 /*
  * rename() over a phar url. It is the one path operation php tells the DESTINATION
  * about, and the only one that can move a whole directory: every entry under the
@@ -6591,6 +6783,15 @@ static int PharRenameOp(ph7_context *pCtx,phl_phar *pPhar,const char *zPath,
 		(int)SyStrlen(zDest) - (int)sizeof("phar://") + 1,&zToEnt,&nToEnt,&zErr);
 	if( pTo && pTo->bData ){
 		/* php asks the same question of the DESTINATION, and names that end. */
+		PH7_VmThrowWarningFmt(pVm,
+			"%s(): phar error: cannot rename \"%s\" to \"%s\": invalid or non-writable url \"%s\"",
+			ph7_function_name(pCtx),zPath,zDest,zDest);
+		ph7_result_bool(pCtx,0);
+		return 1;
+	}
+	if( pTo == 0 && !PharUrlCreatable(pVm,&zDest[sizeof("phar://")-1]) ){
+		/* A destination naming no archive is a write-mode url php could not
+		 * create one under, and it says so before it compares the two. */
 		PH7_VmThrowWarningFmt(pVm,
 			"%s(): phar error: cannot rename \"%s\" to \"%s\": invalid or non-writable url \"%s\"",
 			ph7_function_name(pCtx),zPath,zDest,zDest);
@@ -6673,6 +6874,7 @@ PH7_PRIVATE int PH7_PharPathOp(ph7_context *pCtx,const char *zPath,const char *z
 	pPhar = PharResolveUrl(pVm,&zPath[sizeof("phar://")-1],
 		(int)SyStrlen(zPath) - (int)sizeof("phar://") + 1,&zEnt,&nEnt,&zErr);
 	if( pPhar == 0 ){
+		PharPathOpNoArchive(pCtx,zPath,zDest,eOp,zErr);
 		ph7_result_bool(pCtx,0);
 		return 1;
 	}
