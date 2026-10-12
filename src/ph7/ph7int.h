@@ -7378,6 +7378,9 @@ PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile);
 /* strerror() for a failed stream OPEN: php's own substitution of ENOENT for
  * ENOTDIR, which belongs to the open and to no other file operation. */
 PH7_PRIVATE const char * PH7_VfsOpenStrerror(int iErr);
+/* The name and the reason a failed open reports (vfs.c). */
+PH7_PRIVATE const char * PH7_VfsOpenFailure(ph7_vm *pVm,const char *zFile,
+	const char **pzName,int *pnName);
 PH7_PRIVATE void VfsThrowUnknownWrapperWarning(ph7_context *pCtx,const char *zUri);
 PH7_PRIVATE const ph7_io_stream * PH7_VfsStreamDeviceOrFile(ph7_context *pCtx,const char **pzUri,int nByte);
 PH7_PRIVATE int PH7_VfsEmptyPathRefused(ph7_context *pCtx,int nPath);

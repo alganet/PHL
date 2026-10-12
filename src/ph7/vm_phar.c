@@ -2909,12 +2909,22 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 	pEnt = PharFindEnt(pPhar,zEnt,nEnt);
 	if( pEnt == 0 || pEnt->bDir ){
 		if( !bWrite ){
-			/* php's own sentence, which names the entry and the archive. */
-			const char *zE = zEnt;
-			int nE = nEnt;
-			while( nE > 0 && zE[0] == '/' ){ zE++; nE--; }
-			PharSetOpenError(pVm,"phar error: \"%.*s\" is not a file in phar \"%.*s\"",
-				nE,zE,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			/* php's own sentence, which names the entry as its url parser left
+			 * it -- normalized, so `sub//` and `sub/.` are `sub` -- and the
+			 * archive. A name that normalizes to nothing (the root, `/.`, `/..`)
+			 * is its entry lookup's refusal instead. */
+			SyBlob sNorm;
+			SyBlobInit(&sNorm,&pVm->sAllocator);
+			PharNormalize(zEnt,nEnt,&sNorm);
+			if( SyBlobLength(&sNorm) < 1 ){
+				PharSetOpenError(pVm,"phar error: file \"\" in phar \"%.*s\" must not be empty",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			}else{
+				PharSetOpenError(pVm,"phar error: \"%.*s\" is not a file in phar \"%.*s\"",
+					(int)SyBlobLength(&sNorm),(const char *)SyBlobData(&sNorm),
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			}
+			SyBlobRelease(&sNorm);
 			return -1;
 		}
 		pEnt = 0;

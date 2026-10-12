@@ -12699,6 +12699,21 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
 	if( SfoDev(pThis) != 0 ){
 		return PH7_VmThrowException(pCtx,"Error","Cannot call constructor twice");
 	}
+	if( nPath > 0 && nPath < 4096 ){
+		/* php_stat() asks the wrapper that owns the name: an archive's root
+		 * and its directories are directories too. */
+		ph7_int64 aVal[13];
+		int rcU = PH7_VfsUserStatFields(pCtx,zPath,PH7_STAT_ASK_IS_DIR,aVal);
+		if( PH7_CALLBACK_UNWOUND(rcU) ){
+			return rcU;
+		}
+		if( rcU == PHL_URLSTAT_OK && (aVal[2] & PH7_S_IFMT) == PH7_S_IFDIR ){
+			return PH7_VmThrowException(pCtx,"LogicException",
+				"Cannot use SplFileObject with directories");
+		}
+		/* The argument slot may have moved under a userland wrapper. */
+		zPath = ph7_value_to_string(pPath,&nPath);
+	}
 	if( pVfs && pVfs->xIsdir && nPath > 0 && nPath < 4096 ){
 		char zBuf[4096];
 		SyMemcpy(zPath,zBuf,(sxu32)nPath);
@@ -12739,9 +12754,14 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
 		if( iErr == PH7_STREAM_OPEN_NOMEM ){
 			return PH7_ContextMemoryError(pCtx);
 		}
-		return PH7_VmThrowException(pCtx,"RuntimeException",
-			"%s(%s): Failed to open stream: %s",ph7_function_name(pCtx),
-			zErrUri ? zErrUri : "",VfsStrerror(errno));
+		{
+			const char *zName,*zWhy;
+			int nName;
+			zWhy = PH7_VfsOpenFailure(pVm,zErrUri,&zName,&nName);
+			return PH7_VmThrowException(pCtx,"RuntimeException",
+				"%s(%.*s): Failed to open stream: %s",ph7_function_name(pCtx),
+				nName,zName,zWhy);
+		}
 	}
 	pSlot = PH7_NativeAttr(pThis,SFO_H);
 	if( pSlot == 0 ){

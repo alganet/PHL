@@ -308,20 +308,32 @@ PH7_PRIVATE const char * PH7_VfsOpenStrerror(int iErr)
 #endif
 	return VfsStrerror(iErr);
 }
+/*
+ * What a failed open reports: the name the script WROTE (a wrapper was handed
+ * the scheme-stripped remainder, and the url it came from is put back) and the
+ * wrapper's own reason, else the system's. Shared with SplFileObject, which
+ * promotes the very same warning to a RuntimeException.
+ */
+PH7_PRIVATE const char * PH7_VfsOpenFailure(ph7_vm *pVm,const char *zFile,
+	const char **pzName,int *pnName)
+{
+	*pzName = zFile ? zFile : "";
+	*pnName = (int)SyStrlen(*pzName);
+	if( zFile != 0 && zFile == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
+		*pzName = pVm->zOpenUri;
+		*pnName = pVm->nOpenUri;
+	}
+	return pVm->zOpenErr ? pVm->zOpenErr : PH7_VfsOpenStrerror(errno);
+}
 PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	const char *zName = zFile ? zFile : "";
+	const char *zName,*zWhy;
 	char zFn[64];
-	int nName = -1;
-	if( zFile != 0 && zFile == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
-		zName = pVm->zOpenUri;
-		nName = pVm->nOpenUri;
-	}
+	int nName;
+	zWhy = PH7_VfsOpenFailure(pVm,zFile,&zName,&nName);
 	PH7_VmThrowWarningFmt(pVm,"%s(%.*s): Failed to open stream: %s",
-		PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),
-		nName < 0 ? (int)SyStrlen(zName) : nName,zName,
-		pVm->zOpenErr ? pVm->zOpenErr : PH7_VfsOpenStrerror(errno));
+		PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),nName,zName,zWhy);
 }
 /*
  * php's answer when NO wrapper will take a name is a reason of its own, raised
