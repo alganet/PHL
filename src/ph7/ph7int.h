@@ -7424,6 +7424,8 @@ PH7_PRIVATE sxi32 PH7_VfsListDir(ph7_vm *pVm,const char *zDir,int nDir,SyBlob *p
 PH7_PRIVATE void PH7_StreamSetOpenError(ph7_vm *pVm,const char *zReason);
 /* The same, for php's `"Cls::method" call failed`: a userland wrapper's refusal
  * names the call that made it, so the sentence is built and copied. */
+/* The mode string the open in flight was asked with, or the flags spelled php's way. */
+PH7_PRIVATE int PH7_StreamOpenModeSpelling(ph7_vm *pVm,int iMode,char *zOut,int nOut);
 PH7_PRIVATE void PH7_StreamSetOpenErrorCall(ph7_vm *pVm,const char *zClass,const char *zMethod);
 PH7_PRIVATE void VfsThrowNoDeviceWarning(ph7_context *pCtx,const char *zUri,int bDir);
 PH7_PRIVATE int PH7_VfsStatDoubleUp(ph7_value *pIn,ph7_value *pOut);

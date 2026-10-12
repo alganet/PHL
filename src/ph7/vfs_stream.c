@@ -1525,6 +1525,47 @@ PH7_PRIVATE void PH7_StreamArmOpenMode(ph7_vm *pVm,const char *zMode,int nMode)
 	SyMemcpy(zMode,pVm->zOpenMode,(sxu32)n);
 	pVm->zOpenMode[n] = 0;
 }
+/*
+ * The mode string the open in flight was asked with, as php's wrappers see it:
+ * fopen()/SplFileObject hand over the caller's own spelling. Every other opener
+ * is C with a fixed mode, and php's own are the three BINARY spellings --
+ * file_get_contents()/file()/readfile()/copy's source and include are "rb",
+ * file_put_contents() "wb", and its FILE_APPEND "ab" -- so the flags are spelled
+ * back rather than guessed: PHL used to answer "r" for every one of them, so a
+ * wrapper was told a WRITE open was a read. Answers the length written.
+ */
+PH7_PRIVATE int PH7_StreamOpenModeSpelling(ph7_vm *pVm,int iMode,char *zOut,int nOut)
+{
+	int n = 0;
+	if( pVm->zOpenMode[0] ){
+		n = (int)SyStrlen(pVm->zOpenMode);
+		if( n > nOut - 1 ){
+			n = nOut - 1;
+		}
+		SyMemcpy(pVm->zOpenMode,zOut,(sxu32)n);
+		zOut[n] = 0;
+		return n;
+	}
+	if( iMode & PH7_IO_OPEN_APPEND ){
+		zOut[n++] = 'a';
+	}else if( iMode & PH7_IO_OPEN_EXCL ){
+		zOut[n++] = 'x';
+	}else if( iMode & PH7_IO_OPEN_TRUNC ){
+		zOut[n++] = 'w';
+	}else if( iMode & PH7_IO_OPEN_CREATE ){
+		zOut[n++] = 'c';
+	}else{
+		zOut[n++] = 'r';
+	}
+	if( iMode & PH7_IO_OPEN_RDWR ){
+		zOut[n++] = '+';
+	}
+	if( (iMode & PH7_IO_OPEN_TEXT) == 0 ){
+		zOut[n++] = 'b';
+	}
+	zOut[n] = 0;
+	return n;
+}
 PH7_PRIVATE void PH7_StreamSetOpenErrorCall(ph7_vm *pVm,const char *zClass,const char *zMethod)
 {
 	if( pVm->nOpenDepth != 1 ){
@@ -6566,7 +6607,13 @@ static void SockReportWriteFailure(ph7_context *pCtx,io_private *pDev,int nLen)
 		return;
 	}
 #endif
-	if( pDev->pStream == pCtx->pVm->pDefStream ){
+	if( pDev->pStream == pCtx->pVm->pDefStream
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 /* An archive entry opened for READING writes through the archive's own
+	  * read-only file in php, so its refusal is that file's notice. */
+	 || PH7_PharStreamIs(pDev->pStream)
+#endif
+	 ){
 		ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
 			"Write of %d bytes failed with errno=%d %s",nLen,errno,VfsStrerror(errno));
 	}
@@ -7285,36 +7332,9 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		ph7_value_string(&sPath,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
 		SyBlobRelease(&sUrl);
 	}
-	if( pVm->zOpenMode[0] ){
-		/* fopen()/SplFileObject: php hands over the caller's own spelling. */
-		ph7_value_string(&sMode,pVm->zOpenMode,-1);
-	}else{
-		/* Every other opener is C with a fixed mode, and php's own are the three
-		 * BINARY spellings below -- file_get_contents()/file()/readfile()/copy's
-		 * source and include are "rb", file_put_contents() "wb", and its
-		 * FILE_APPEND "ab". Spell the flags back rather than guessing: PHL used
-		 * to answer "r" for every one of them, so a wrapper was told a WRITE
-		 * open was a read. */
-		char zSpell[8];
-		int n = 0;
-		if( iMode & PH7_IO_OPEN_APPEND ){
-			zSpell[n++] = 'a';
-		}else if( iMode & PH7_IO_OPEN_EXCL ){
-			zSpell[n++] = 'x';
-		}else if( iMode & PH7_IO_OPEN_TRUNC ){
-			zSpell[n++] = 'w';
-		}else if( iMode & PH7_IO_OPEN_CREATE ){
-			zSpell[n++] = 'c';
-		}else{
-			zSpell[n++] = 'r';
-		}
-		if( iMode & PH7_IO_OPEN_RDWR ){
-			zSpell[n++] = '+';
-		}
-		if( (iMode & PH7_IO_OPEN_TEXT) == 0 ){
-			zSpell[n++] = 'b';
-		}
-		ph7_value_string(&sMode,zSpell,n);
+	{
+		char zSpell[sizeof(pVm->zOpenMode)];
+		ph7_value_string(&sMode,zSpell,PH7_StreamOpenModeSpelling(pVm,iMode,zSpell,(int)sizeof(zSpell)));
 	}
 	ph7_value_int(&sOpts,0);
 	apArg[0] = &sPath;

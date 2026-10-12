@@ -2859,6 +2859,8 @@ static int PharReadonly(ph7_vm *pVm)
 static const char * const zPharReadonlyStream =
 	"phar error: write operations disabled by the php.ini setting phar.readonly";
 
+static int PharFormatFromName(const char *zPath,int nPath,int bData);
+static phl_phar * PharNewEmpty(ph7_vm *pVm,const char *zPath,int nPath,int iFmt,int bData);
 static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **ppHandle)
 {
 	ph7_vm *pVm = pResource ? pResource->pVm : 0;
@@ -2866,22 +2868,78 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 	phl_phar_ent *pEnt;
 	phl_phar_io *pIo;
 	const char *zEnt,*zErr;
-	int nEnt = 0,bWrite;
+	void *pHead;
+	char zMode[16];
+	int nEnt = 0,bWrite,bFresh;
 	if( pVm == 0 ){
 		return -1;
 	}
-	bWrite = (iMode & (PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_RDWR|PH7_IO_OPEN_APPEND)) != 0;
+	/*
+	 * php's table is the mode STRING's, not the flags': `a` is refused before
+	 * anything else is asked, a WRITE is `w…` or `r+` exactly, and everything
+	 * else -- `x`, `c`, `rb+` -- is a read open, whose writes fail. Only `w…`
+	 * may name an archive that is not there yet.
+	 */
+	PH7_StreamOpenModeSpelling(pVm,iMode,zMode,(int)sizeof(zMode));
+	if( zMode[0] == 'a' ){
+		PH7_StreamSetOpenError(pVm,"phar error: open mode append not supported");
+		return -1;
+	}
+	bWrite = zMode[0] == 'w' || (zMode[0] == 'r' && zMode[1] == '+');
+	pHead = pVm->pPhars;
 	pPhar = PharResolveUrl(pVm,zName,(int)SyStrlen(zName),&zEnt,&nEnt,&zErr);
+	/* Read off disk by this very lookup, rather than found open: it went on
+	 * the registry's head. php's write check asks its table of open archives,
+	 * which such an archive was not on. */
+	bFresh = pPhar != 0 && pPhar == (phl_phar *)pVm->pPhars && pPhar != (phl_phar *)pHead;
 	if( pPhar == 0 ){
-		if( bWrite && PharReadonly(pVm) ){
-			/* php asks the DIRECTIVE before it asks whether there is an archive:
-			 * a write into one that does not exist yet is refused for the same
-			 * reason creating it would be. */
-			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
+		int nArch = 0,bExt;
+		if( zMode[0] == 'w' && zErr == zPharNoArchive ){
+			nArch = PharSplitUrl(pVm,zName,(int)SyStrlen(zName),1,&bExt);
+		}
+		if( nArch > 0 ){
+			/* php's splitter took a name for a NEW archive. The directive is
+			 * asked first, then whether the name is one an executable phar
+			 * is made under; then the archive is created, empty, and nothing
+			 * is written until the entry closes. */
+			SyBlob sArch;
+			int iFmt;
+			if( PharReadonly(pVm) ){
+				PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
+				return -1;
+			}
+			SyBlobInit(&sArch,&pVm->sAllocator);
+			if( PharCanonicalPath(pVm,zName,nArch,&sArch) < 1 ){
+				SyBlobReset(&sArch);
+				SyBlobAppend(&sArch,zName,(sxu32)nArch);
+			}
+			iFmt = PharNameCreatable(zName,nArch)
+				? PharFormatFromName((const char *)SyBlobData(&sArch),(int)SyBlobLength(&sArch),0) : 0;
+			if( iFmt == 0 ){
+				PharSetOpenError(pVm,"Cannot create phar '%.*s', file extension (or combination) "
+					"not recognised or the directory does not exist",
+					(int)SyBlobLength(&sArch),(const char *)SyBlobData(&sArch));
+				SyBlobRelease(&sArch);
+				return -1;
+			}
+			pPhar = PharNewEmpty(pVm,(const char *)SyBlobData(&sArch),(int)SyBlobLength(&sArch),iFmt,0);
+			SyBlobRelease(&sArch);
+			if( pPhar == 0 ){
+				return -1;
+			}
+			zEnt = &zName[nArch];
+			nEnt = (int)SyStrlen(zEnt);
+			bFresh = 0;
+		}else if( zErr == zPharNoArchive ){
+			PH7_StreamSetOpenError(pVm,PharNoArchiveError(pVm,zName,0));
 			return -1;
 		}
-		if( zErr == zPharNoArchive ){
-			PH7_StreamSetOpenError(pVm,PharNoArchiveError(pVm,zName,0));
+	}
+	if( pPhar == 0 ){
+		if( bWrite && PharReadonly(pVm) ){
+			/* The url named an archive that did not open: php asks the
+			 * DIRECTIVE before it reads it. */
+			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
 			return -1;
 		}
 		if( zErr == 0 ){
@@ -2902,12 +2960,47 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 		}
 		return -1;
 	}
-	if( bWrite && PharReadonly(pVm) && !pPhar->bData ){
-		PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
-		return -1;
+	if( bWrite ){
+		/* The directive spares only a DATA archive that was already open;
+		 * past it, a write opens the archive as an executable phar, which a
+		 * name without `.phar` in it never is -- whether or not it is on
+		 * disk, and whether or not a PharData has it open. */
+		if( PharReadonly(pVm) && (bFresh || !pPhar->bData) ){
+			PH7_StreamSetOpenError(pVm,zPharReadonlyStream);
+			return -1;
+		}
+		if( pPhar->bData ){
+			PharSetOpenError(pVm,"Cannot create phar '%.*s', file extension (or combination) "
+				"not recognised or the directory does not exist",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			return -1;
+		}		{
+			/* ...and the entry has to have a name. */
+			SyBlob sNorm;
+			int nNorm;
+			SyBlobInit(&sNorm,&pVm->sAllocator);
+			PharNormalize(zEnt,nEnt,&sNorm);
+			nNorm = (int)SyBlobLength(&sNorm);
+			SyBlobRelease(&sNorm);
+			if( nNorm < 1 ){
+				PharSetOpenError(pVm,"phar error: file \"\" in phar \"%.*s\" must not be empty",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+				return -1;
+			}
+		}
 	}
 	pEnt = PharFindEnt(pPhar,zEnt,nEnt);
 	if( pEnt == 0 || pEnt->bDir ){
+		if( bWrite && zMode[0] == 'r' ){
+			/* `r+` opens an entry; it never makes one. php names the entry as
+			 * the url spelled it. */
+			const char *zE = zEnt;
+			int nE = nEnt;
+			while( nE > 0 && zE[0] == '/' ){ zE++; nE--; }
+			PharSetOpenError(pVm,"phar error: file \"%.*s\" could not be created in phar \"%.*s\"",
+				nE,zE,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			return -1;
+		}
 		if( !bWrite ){
 			/* php's own sentence, which names the entry as its url parser left
 			 * it -- normalized, so `sub//` and `sub/.` are `sub` -- and the
@@ -2946,7 +3039,8 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 		/* A write door open on a name: the bytes land on the entry at close,
 		 * which is where an archive is rewritten. */
 		SyBlobAppend(&pIo->sWrite,"",0);
-		if( pEnt && (iMode & PH7_IO_OPEN_APPEND) ){
+		if( pEnt && zMode[0] == 'r' ){
+			/* `r+` keeps the entry's bytes and writes over them in place. */
 			SyBlobAppend(&pIo->sWrite,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
 		}
 		if( pEnt == 0 ){
@@ -2973,27 +3067,47 @@ static ph7_int64 PharStreamRead(void *pHandle,void *pBuffer,ph7_int64 nWant)
 {
 	phl_phar_io *pIo = (phl_phar_io *)pHandle;
 	sxu32 nHave;
-	if( pIo == 0 || pIo->pEnt == 0 || pIo->bWrite ){
+	const SyBlob *pData;
+	if( pIo == 0 || pIo->pEnt == 0 ){
 		return -1;
 	}
-	nHave = SyBlobLength(&pIo->pEnt->sData);
+	/* A write door reads what it holds so far (`w+`, `r+`). */
+	pData = pIo->bWrite ? &pIo->sWrite : &pIo->pEnt->sData;
+	nHave = SyBlobLength(pData);
 	if( pIo->nPos >= nHave ){
 		return 0;
 	}
 	if( (ph7_int64)(nHave - pIo->nPos) < nWant ){
 		nWant = (ph7_int64)(nHave - pIo->nPos);
 	}
-	SyMemcpy((const char *)SyBlobData(&pIo->pEnt->sData) + pIo->nPos,pBuffer,(sxu32)nWant);
+	SyMemcpy((const char *)SyBlobData(pData) + pIo->nPos,pBuffer,(sxu32)nWant);
 	pIo->nPos += (sxu32)nWant;
 	return nWant;
 }
 static ph7_int64 PharStreamWrite(void *pHandle,const void *pData,ph7_int64 nLen)
 {
 	phl_phar_io *pIo = (phl_phar_io *)pHandle;
+	sxu32 nHave,nOver;
 	if( pIo == 0 || !pIo->bWrite ){
+		/* php writes a read-mode entry through the archive's read-only file
+		 * handle, and reports that handle's errno. */
+		errno = EBADF;
 		return -1;
 	}
-	SyBlobAppend(&pIo->sWrite,pData,(sxu32)nLen);
+	/* At the position, which a seek keeps inside the entry: over what is
+	 * there, then past its end. */
+	nHave = SyBlobLength(&pIo->sWrite);
+	nOver = nHave - pIo->nPos;
+	if( (ph7_int64)nOver > nLen ){
+		nOver = (sxu32)nLen;
+	}
+	if( nOver > 0 ){
+		SyMemcpy(pData,(char *)SyBlobData(&pIo->sWrite) + pIo->nPos,nOver);
+	}
+	if( (ph7_int64)nOver < nLen ){
+		SyBlobAppend(&pIo->sWrite,(const char *)pData + nOver,(sxu32)(nLen - nOver));
+	}
+	pIo->nPos += (sxu32)nLen;
 	return nLen;
 }
 static int PharStreamSeek(void *pHandle,ph7_int64 iOfft,int whence)
@@ -3007,7 +3121,8 @@ static int PharStreamSeek(void *pHandle,ph7_int64 iOfft,int whence)
 	nLen = pIo->bWrite ? SyBlobLength(&pIo->sWrite) : SyBlobLength(&pIo->pEnt->sData);
 	iTarget = whence == 1 ? (ph7_int64)pIo->nPos + iOfft
 	       : (whence == 2 ? (ph7_int64)nLen + iOfft : iOfft);
-	if( iTarget < 0 ){
+	if( iTarget < 0 || iTarget > (ph7_int64)nLen ){
+		/* php's entry stream refuses a position past the entry's end. */
 		return -1;
 	}
 	pIo->nPos = (sxu32)iTarget;
