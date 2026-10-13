@@ -197,7 +197,10 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 				pVm->nCurLine = nErrLine;
 			}
 			if( SyBlobLength(pErr) > 0 ){
-				rcThrow = PH7_VmThrowException(pCtx,"ParseError","%.*s",
+				/* A modifier rule (and the other refusals php's parser raises the
+				 * same way) is a CompileError, the class ParseError extends. */
+				rcThrow = PH7_VmThrowException(pCtx,
+					pVm->sCodeGen.bFirstErrCompile ? "CompileError" : "ParseError","%.*s",
 					(int)SyBlobLength(pErr),(const char *)SyBlobData(pErr));
 			}else{
 				rcThrow = PH7_VmThrowException(pCtx,"ParseError","syntax error");

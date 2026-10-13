@@ -2505,9 +2505,9 @@ static sxi32 GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
 			sxi32 rc;
 			pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
 			rc = zTwice[0]
-				? PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
+				? PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
 					"Multiple %s modifiers are not allowed",zTwice)
-				: PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
+				: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
 					"Multiple access type modifiers are not allowed");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
@@ -2582,7 +2582,7 @@ static sxi32 GenStateScreenMemberMods(ph7_gen_state *pGen,const GenMemberMods *p
 		return SXRET_OK;
 	}
 	pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-	rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
+	rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
 		"Cannot use the %s modifier on %s",zBad,zWhere);
 	return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 }
@@ -2965,9 +2965,9 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 		if( zRefused || bTwice ){
 			sxu32 nAt = (pIn < pEnd) ? pIn->nLine : pIn[-1].nLine;
 			rc = zRefused
-				? PH7_GenCompileError(pGen,E_ERROR,nAt,
+				? PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nAt,
 					"Cannot use the %s modifier on a property hook",zRefused)
-				: PH7_GenCompileError(pGen,E_ERROR,nAt,
+				: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nAt,
 					"Multiple final modifiers are not allowed");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 		}
@@ -7518,7 +7518,7 @@ PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyTo
 {
 	int bSaid = 0;
 	if( pDup ){
-		if( PH7_GenCompileError(pGen,E_ERROR,pDup->nLine,
+		if( PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pDup->nLine,
 				"Multiple %z modifiers are not allowed",&pDup->sData) == SXERR_ABORT ){
 			return -1;
 		}
@@ -7527,7 +7527,7 @@ PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyTo
 	if( (iFlags & (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT))
 		== (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT) ){
 		pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-		if( PH7_GenCompileError(pGen,E_ERROR,nLine,
+		if( PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nLine,
 				"Cannot use the final modifier on an abstract class") == SXERR_ABORT ){
 			return -1;
 		}

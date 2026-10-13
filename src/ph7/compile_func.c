@@ -250,9 +250,9 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 			if( zTwice ){
 				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
 				rc = zTwice[0]
-					? PH7_GenCompileError(pGen,E_ERROR,nModLine,
+					? PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
 						"Multiple %s modifiers are not allowed",zTwice)
-					: PH7_GenCompileError(pGen,E_ERROR,nModLine,
+					: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
 						"Multiple access type modifiers are not allowed");
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -261,7 +261,7 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 			}
 			if( zNotHere ){
 				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-				rc = PH7_GenCompileError(pGen,E_ERROR,nModLine,
+				rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
 					"Cannot use the %s modifier on a parameter",zNotHere);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;

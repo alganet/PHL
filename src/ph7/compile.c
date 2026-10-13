@@ -4993,7 +4993,7 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 		/* php's own sentence: a FATAL rather than a parse error, and one its
 		 * PARSER makes -- so it prints no stack trace under it. */
 		pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-		return PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
+		return PH7_GenCompileError(&(*pGen),PH7_E_COMPILE_THROW,nLine,
 			"__HALT_COMPILER() can only be used from the outermost scope");
 	}
 	pGen->pIn++;
@@ -6039,6 +6039,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->nErr = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
+	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
 	pGen->bDeclCheck = 0;
 	pGen->pOblige = 0;     /* an outer class's unresolved pairs are not this unit's */
@@ -6104,6 +6105,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->nErr = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
+	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
 	pGen->bDeclCheck = 0;
 	pGen->pOblige = 0;     /* an outer class's unresolved pairs are not this unit's */
@@ -6606,16 +6608,18 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	va_list ap;
 	sxu32 nBare = 0;
 	sxi32 rc;
-	if( pGen->nParseOnly > 0 && nErrType != E_PARSE ){
+	if( pGen->nParseOnly > 0 && nErrType != E_PARSE && nErrType != PH7_E_COMPILE_THROW ){
 		/* Code php never compiles: nothing but its grammar may be refused. */
 		return SXRET_OK;
 	}
-	if( pGen->bDeclQuiet && nErrType != E_ERROR && nErrType != E_PARSE ){
+	if( pGen->bDeclQuiet && nErrType != E_ERROR && nErrType != E_PARSE
+	 && nErrType != PH7_E_COMPILE_THROW ){
 		/* A deferred declaration's re-compile: the file's own compile already said
 		 * this, where php says it. */
 		return SXRET_OK;
 	}
-	if( pGen->xErr == 0 && nErrType != E_ERROR && nErrType != E_PARSE ){
+	if( pGen->xErr == 0 && nErrType != E_ERROR && nErrType != E_PARSE
+	 && nErrType != PH7_E_COMPILE_THROW ){
 		/* Nobody is logging -- an eval()'d chunk -- and this is NOT a refusal. The
 		 * generator's buffer is that chunk's one-message store, holding the text a
 		 * ParseError will carry, so a deprecation or a warning must neither displace
@@ -6636,7 +6640,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	}
 	/* Peek the processed file path if available */
 	pFile = (SyString *)SySetPeek(&pGen->pVm->aFiles);
-	if( nErrType == E_ERROR || nErrType == E_PARSE ){
+	if( nErrType == E_ERROR || nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW ){
 		/* Increment the error counter. A PARSE error is every bit as fatal as an
 		 * E_ERROR one: php compiles nothing, runs nothing and exits 255. Counting
 		 * only E_ERROR let a parse error print its diagnostic and then fall through
@@ -6656,6 +6660,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			SyBlobFormatAp(&pGen->sFirstErr,zFormat,apF);
 			va_end(apF);
 			pGen->nFirstErrLine = nLine;
+			pGen->bFirstErrCompile = (nErrType == PH7_E_COMPILE_THROW);
 		}else{
 			/* php stops at the first one. This generator recovers and carries on so
 			 * that the rest of the unit is still walked (a later pass needs the
@@ -6671,7 +6676,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			return (pGen->nErr > 15) ? SXERR_ABORT : SXRET_OK;
 		}
 	}
-	if( nErrType == E_PARSE && pGen->bParseThrows ){
+	if( (nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW) && pGen->bParseThrows ){
 		/* An include/require unit: php's parser throws a ParseError rather than
 		 * printing, and the text only reaches the screen if nobody catches it.
 		 * The caller (VmEvalChunk) raises it from sFirstErr. */
@@ -6693,6 +6698,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	}
 	switch(nErrType){
 	case E_ERROR:   zErr = "Fatal error"; break;
+	case PH7_E_COMPILE_THROW: zErr = "Fatal error"; break;
 	case E_WARNING: zErr = "Warning";     break;
 	case 128 /* E_COMPILE_WARNING */: zErr = "Warning"; break;
 	case E_PARSE:   zErr = "Parse error"; break;
@@ -6738,6 +6744,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		sxi32 iPhpErr;
 		switch( nErrType ){
 		case E_ERROR: iPhpErr = 64 /* E_COMPILE_ERROR */; break;
+		case PH7_E_COMPILE_THROW: iPhpErr = 64 /* an uncaught CompileError */; break;
 		case E_PARSE: iPhpErr = 4  /* E_PARSE */;         break;
 		default:      iPhpErr = nErrType;                 break;
 		}

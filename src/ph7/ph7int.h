@@ -1199,6 +1199,8 @@ struct ph7_gen_state
 	                      * compile-time refusal and stops, and an include's parse error is
 	                      * handed to the caller as the message of php's ParseError. */
 	sxu32 nFirstErrLine; /* ...and the line it was raised on. */
+	int bFirstErrCompile;/* ...and it is one php's PARSER throws as a CompileError (see
+	                      * PH7_E_COMPILE_THROW), not a ParseError. */
 	sxi32 nFatal;        /* Refusals of E_ERROR severity in this unit. php's E_COMPILE_ERROR:
 	                      * uncatchable, where a PARSE error is a catchable ParseError -- so
 	                      * nErr says the unit failed and this says WHICH WAY. */
@@ -1333,6 +1335,15 @@ typedef struct ph7_vm_func ph7_vm_func;
 #define PH7_FATAL_TRACE_COMPILE 0 /* see ph7_gen_state::iFatalTrace */
 #define PH7_FATAL_TRACE_RUNTIME 1
 #define PH7_FATAL_TRACE_NONE    2
+/*
+ * A compile refusal php's PARSER raises by throwing a CompileError (the modifier
+ * rules, `__HALT_COMPILER()` off the outermost scope): to PH7_GenCompileError it is
+ * a parse error in everything but its class -- it stops the unit without being the
+ * uncatchable E_COMPILE_ERROR, so eval() and include hand it to the caller as a
+ * catchable CompileError -- and an uncaught one prints as php's "Fatal error" line
+ * with no trace. Not a php error level.
+ */
+#define PH7_E_COMPILE_THROW     0x40000
 typedef struct VmIncFrame VmIncFrame;
 struct VmIncFrame
 {
