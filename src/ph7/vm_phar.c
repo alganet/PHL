@@ -2216,6 +2216,19 @@ static void PharForget(phl_phar *pPhar)
 	}
 	PharFree(pPhar);
 }
+/*
+ * One user of an archive lets it go. php forgets an archive with nothing in
+ * its manifest the moment the last user does (phar_archive_delref): a new one
+ * never written, or one whose entries were all deleted. A later door finds no
+ * archive by that name, and reads the file again if there is one -- which a
+ * phar with no entries is refused as.
+ */
+static void PharUnref(phl_phar *pPhar)
+{
+	if( --pPhar->nRef <= 0 && pPhar->nEnt == 0 ){
+		PharForget(pPhar);
+	}
+}
 /* An open PharOpenPath refused because the alias the archive stores is in use:
  * a whole sentence of its own, which every door repeats as it is. */
 static int PharAliasRefusal(const char *zErr)
@@ -4133,7 +4146,7 @@ static void PharStreamClose(void *pHandle)
 		pIo->pEnt->iTime = (sxi64)time(0);
 		PharCommit(pIo->pPhar);
 	}
-	pIo->pPhar->nRef--;
+	PharUnref(pIo->pPhar);
 	SyBlobRelease(&pIo->sWrite);
 	SyMemBackendFree(&pVm->sAllocator,pIo);
 }
@@ -4241,6 +4254,13 @@ static phl_phar * PharOfInstance(ph7_class_instance *pThis)
 	if( pRes == 0 || (pRes->iFlags & MEMOBJ_RES) == 0 ){
 		return 0;
 	}
+	if( pRes->rVal == 0 && pRes->x.pOther ){
+		/* A name that holds nothing may outlive its archive: one emptied and
+		 * let go is forgotten under it. */
+		phl_phar *p;
+		for( p = (phl_phar *)pThis->pVm->pPhars ; p && p != (phl_phar *)pRes->x.pOther ; p = p->pNext ){}
+		return p;
+	}
 	return (phl_phar *)pRes->x.pOther;
 }
 /* The archive an instance holds, if the registry still has it: an object can
@@ -4267,8 +4287,10 @@ static void PharAttachAs(ph7_class_instance *pThis,phl_phar *pPhar,int bHold)
 	ph7_value *pRes = PH7_NativeAttr(pThis,PHAR_SLOT_RES);
 	if( pRes ){
 		phl_phar *pOld = PharHeldBy(pThis);
-		if( pOld ){
-			pOld->nRef--;
+		if( pOld == pPhar ){
+			pOld->nRef--;   /* taken again just below: never a last release */
+		}else if( pOld ){
+			PharUnref(pOld);
 		}
 		PH7_MemObjRelease(pRes);
 		pRes->x.pOther = pPhar;
@@ -7718,8 +7740,8 @@ static void PharInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	phl_phar *pPhar = PharHeldBy(pThis);
 	SXUNUSED(pVm);
 	if( pPhar ){
-		pPhar->nRef--;
 		PH7_NativeAttr(pThis,PHAR_SLOT_RES)->x.pOther = 0;
+		PharUnref(pPhar);
 	}
 }
 /* A copy of an archive object (or of a PharFileInfo) is one more user of the
