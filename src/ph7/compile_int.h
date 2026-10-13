@@ -263,6 +263,13 @@ PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToke
 PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyToken *pDup,sxu32 nLine);
 PH7_PRIVATE sxi32 GenStatePeekSetVisibility(SyToken *pTok,SyToken *pEnd,int *pnTok);
 PH7_PRIVATE sxi32 GenStateSetVisFlag(sxi32 nKw);
+/* What a member-modifier run turned out to modify (php's zend_modifier_target). */
+#define GEN_MODTARGET_PROPERTY 0
+#define GEN_MODTARGET_METHOD   1
+#define GEN_MODTARGET_CONSTANT 2
+#define GEN_MODTARGET_CPP      3
+PH7_PRIVATE sxi32 GenStateJudgeModifierRun(ph7_gen_state *pGen,SyToken *pIn,SyToken *pStop,
+	SyToken *pEnd,int iTarget);
 PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr);
 PH7_PRIVATE sxi32 GenStateValidateMemberType(ph7_gen_state *pGen,ph7_class *pClass,const SyString *pMemberName,
 	sxu32 nType,const SyString *pTypeClass,const SyString *pTypeText,SySet *pUnionAlts,const char *zErrFmt,sxu32 nLine);

@@ -2423,28 +2423,27 @@ struct GenMemberMods
 	sxi32 iProtection;  /* read-visibility keyword; php's default is public */
 	sxi32 iFlags;       /* PH7_CLASS_ATTR_* collected from the run */
 	sxi32 nSetVis;      /* the `(set)` visibility keyword, when one was written */
-	sxu32 nLine;        /* line the run starts on -- where php reports its refusals */
+	sxu32 nLine;        /* line of the token after the run, the declaration's own:
+	                     * where php reports what it refuses about the member */
+	SyToken *pStart;    /* the run's first token, for GenStateJudgeModifierRun */
 	int bAny;           /* TRUE once anything at all was consumed */
 	int bVis,bSetVis,bStatic,bAbstract,bFinal,bReadonly;
 };
 /*
- * Read the run. A modifier written twice is php's own compile-time fatal, worded
- * per modifier -- and the two VISIBILITY kinds share one sentence, which is also
- * what php says for two DIFFERENT ones (`public private $p`).
- *
- * Returns SXRET_OK, SXERR_SYNTAX when a rule above was reported (the caller
- * abandons the member), or SXERR_ABORT when the error budget is spent.
+ * Read the run. It refuses nothing: what a modifier may be written on, and twice,
+ * is judged by GenStateJudgeModifierRun once the caller knows what the run
+ * modifies, which is when php judges it.
  */
-static sxi32 GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
+static void GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
 {
 	pMods->iProtection = PH7_TKWRD_PUBLIC;
 	pMods->iFlags = 0;
 	pMods->nSetVis = 0;
 	pMods->nLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : 0;
+	pMods->pStart = pGen->pIn;
 	pMods->bAny = pMods->bVis = pMods->bSetVis = 0;
 	pMods->bStatic = pMods->bAbstract = pMods->bFinal = pMods->bReadonly = 0;
 	while( pGen->pIn < pGen->pEnd ){
-		const char *zTwice = 0;  /* the modifier php names; "" = the access-type sentence */
 		int nSetTok = 0;
 		sxi32 nSetVis;
 		if( GenStateIsReadonly(pGen->pIn) ){
@@ -2452,18 +2451,12 @@ static sxi32 GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
 			 * modifier position it is always the modifier -- which is why php's
 			 * answer to `public readonly readonly $x` is the duplicate rule and
 			 * not a property typed `readonly`. */
-			if( pMods->bReadonly ){
-				zTwice = "readonly";
-			}
 			pMods->bReadonly = 1;
 			pMods->iFlags |= PH7_CLASS_ATTR_READONLY;
 			pGen->pIn++;
 		}else if( (pGen->pIn->nType & PH7_TK_KEYWORD) == 0 ){
 			break;
 		}else if( (nSetVis = GenStatePeekSetVisibility(pGen->pIn,pGen->pEnd,&nSetTok)) != 0 ){
-			if( pMods->bSetVis ){
-				zTwice = "";
-			}
 			pMods->bSetVis = 1;
 			pMods->nSetVis = nSetVis;
 			pMods->iFlags |= GenStateSetVisFlag(nSetVis);
@@ -2472,27 +2465,15 @@ static sxi32 GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
 			sxi32 nKw = SX_PTR_TO_INT(pGen->pIn->pUserData);
 			if( nKw == PH7_TKWRD_PUBLIC || nKw == PH7_TKWRD_PRIVATE
 			 || nKw == PH7_TKWRD_PROTECTED ){
-				if( pMods->bVis ){
-					zTwice = "";
-				}
 				pMods->bVis = 1;
 				pMods->iProtection = nKw;
 			}else if( nKw == PH7_TKWRD_STATIC ){
-				if( pMods->bStatic ){
-					zTwice = "static";
-				}
 				pMods->bStatic = 1;
 				pMods->iFlags |= PH7_CLASS_ATTR_STATIC;
 			}else if( nKw == PH7_TKWRD_ABSTRACT ){
-				if( pMods->bAbstract ){
-					zTwice = "abstract";
-				}
 				pMods->bAbstract = 1;
 				pMods->iFlags |= PH7_CLASS_ATTR_ABSTRACT;
 			}else if( nKw == PH7_TKWRD_FINAL ){
-				if( pMods->bFinal ){
-					zTwice = "final";
-				}
 				pMods->bFinal = 1;
 				pMods->iFlags |= PH7_CLASS_ATTR_FINAL;
 			}else{
@@ -2501,18 +2482,10 @@ static sxi32 GenStateReadMemberMods(ph7_gen_state *pGen,GenMemberMods *pMods)
 			pGen->pIn++;
 		}
 		pMods->bAny = 1;
-		if( zTwice ){
-			sxi32 rc;
-			pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-			rc = zTwice[0]
-				? PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
-					"Multiple %s modifiers are not allowed",zTwice)
-				: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
-					"Multiple access type modifiers are not allowed");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
-		}
 	}
-	return SXRET_OK;
+	if( pGen->pIn < pGen->pEnd ){
+		pMods->nLine = pGen->pIn->nLine;
+	}
 }
 /* php's name for a `(set)` visibility, as its refusals spell it. */
 static const char * GenStateSetVisWord(sxi32 nKw)
@@ -2523,68 +2496,128 @@ static const char * GenStateSetVisWord(sxi32 nKw)
 	return (nKw == PH7_TKWRD_PROTECTED) ? "protected(set)" : "public(set)";
 }
 /*
- * The run, judged against the KIND of declaration it turned out to modify. php
- * refuses each combination with its own sentence, and the order tested below is
- * the order php reports them in when one declaration breaks several
- * (`static abstract const` is the static rule, `public private(set) static const`
- * the private(set) one).
+ * php's zend_modifier_list_to_flags over the modifier run [pIn,pStop), once the
+ * declaration it modifies is known. One pass in WRITTEN order, and for each
+ * modifier: may this target take it at all ("Cannot use the static modifier on a
+ * class constant"), then the combination rules (two read visibilities, two `(set)`
+ * ones, final with abstract), and only then the plain duplicate -- so `static
+ * static const` is the static-on-a-constant refusal and `readonly readonly
+ * function` the readonly-on-a-method one. php runs it as the grammar REDUCES the
+ * run, which happens when it reads the token after it: that token's line is the
+ * one every refusal names. Returns SXRET_OK, SXERR_SYNTAX once a refusal was
+ * reported, or SXERR_ABORT when the error budget is spent.
+ */
+PH7_PRIVATE sxi32 GenStateJudgeModifierRun(ph7_gen_state *pGen,SyToken *pIn,SyToken *pStop,
+	SyToken *pEnd,int iTarget)
+{
+	/* php's flag bits, local to this judge: a read visibility, a (set) one, and
+	 * one bit per other modifier. */
+	enum { M_PPP = 1, M_SET = 2, M_STATIC = 4, M_ABSTRACT = 8, M_FINAL = 16, M_READONLY = 32 };
+	static const char * const azWhat[] = { "property", "method", "class constant", "parameter" };
+	sxu32 nLine = (pStop < pEnd) ? pStop->nLine : (pStop > pIn ? pStop[-1].nLine : 0);
+	const char *zMsg = 0;
+	const char *zWord = 0;
+	int iFlags = 0;
+	sxi32 rc;
+	while( pIn < pStop ){
+		int nTok = 1, iNew = 0, bAllowed;
+		sxi32 nSetVis;
+		if( GenStateIsReadonly(pIn) ){
+			zWord = "readonly"; iNew = M_READONLY;
+		}else if( (nSetVis = GenStatePeekSetVisibility(pIn,pStop,&nTok)) != 0 ){
+			zWord = GenStateSetVisWord(nSetVis); iNew = M_SET;
+		}else{
+			nTok = 1;
+			switch( SX_PTR_TO_INT(pIn->pUserData) ){
+			case PH7_TKWRD_PUBLIC:    zWord = "public";    iNew = M_PPP; break;
+			case PH7_TKWRD_PROTECTED: zWord = "protected"; iNew = M_PPP; break;
+			case PH7_TKWRD_PRIVATE:   zWord = "private";   iNew = M_PPP; break;
+			case PH7_TKWRD_STATIC:    zWord = "static";    iNew = M_STATIC; break;
+			case PH7_TKWRD_ABSTRACT:  zWord = "abstract";  iNew = M_ABSTRACT; break;
+			default:                  zWord = "final";     iNew = M_FINAL; break;
+			}
+		}
+		pIn += nTok;
+		switch( iNew ){
+		case M_READONLY: case M_SET:
+			bAllowed = (iTarget == GEN_MODTARGET_PROPERTY || iTarget == GEN_MODTARGET_CPP);
+			break;
+		case M_ABSTRACT:
+			bAllowed = (iTarget == GEN_MODTARGET_PROPERTY || iTarget == GEN_MODTARGET_METHOD);
+			break;
+		case M_STATIC:
+			bAllowed = (iTarget == GEN_MODTARGET_PROPERTY || iTarget == GEN_MODTARGET_METHOD);
+			break;
+		default:
+			bAllowed = 1;
+			break;
+		}
+		if( !bAllowed ){
+			zMsg = "Cannot use the %s modifier on a %s";
+			break;
+		}
+		if( (iFlags & M_PPP) && iNew == M_PPP ){
+			zMsg = "Multiple access type modifiers are not allowed";
+			break;
+		}
+		if( ((iFlags|iNew) & M_ABSTRACT) && ((iFlags|iNew) & M_FINAL)
+		 && (iTarget == GEN_MODTARGET_METHOD || iTarget == GEN_MODTARGET_PROPERTY) ){
+			zMsg = (iTarget == GEN_MODTARGET_METHOD)
+				? "Cannot use the final modifier on an abstract method"
+				: "Cannot use the final modifier on an abstract property";
+			break;
+		}
+		if( (iFlags & M_SET) && iNew == M_SET ){
+			zMsg = "Multiple access type modifiers are not allowed";
+			break;
+		}
+		if( iFlags & iNew ){
+			zMsg = "Multiple %s modifiers are not allowed";
+			break;
+		}
+		iFlags |= iNew;
+	}
+	if( zMsg == 0 ){
+		return SXRET_OK;
+	}
+	pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
+	rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nLine,zMsg,zWord,azWhat[iTarget]);
+	return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
+ * The run, judged against the KIND of declaration it turned out to modify:
+ * php's parser rules first (GenStateJudgeModifierRun), then the two a PROPERTY
+ * declaration's compile adds.
  */
 static sxi32 GenStateScreenMemberMods(ph7_gen_state *pGen,const GenMemberMods *pMods,
 	int iKind,ph7_class *pClass)
 {
-	const char *zBad = 0;   /* the modifier php names */
-	const char *zWhere = 0; /* ...and what it was written on */
 	sxi32 rc;
-	if( iKind == GEN_MEMBER_CONST ){
-		zWhere = "a class constant";
-		if( pMods->bReadonly ){
-			zBad = "readonly";
-		}else if( pMods->bSetVis ){
-			zBad = GenStateSetVisWord(pMods->nSetVis);
-		}else if( pMods->bStatic ){
-			zBad = "static";
-		}else if( pMods->bAbstract ){
-			zBad = "abstract";
-		}
-	}else if( iKind == GEN_MEMBER_METHOD ){
-		zWhere = "a method";
-		if( pMods->bReadonly ){
-			zBad = "readonly";
-		}else if( pMods->bSetVis ){
-			zBad = GenStateSetVisWord(pMods->nSetVis);
-		}else if( pMods->bFinal && pMods->bAbstract ){
-			zBad = "final";
-			zWhere = "an abstract method";
-		}
-	}else{
-		if( pMods->bFinal && pMods->bAbstract ){
-			zBad = "final";
-			zWhere = "an abstract property";
-		}else if( pMods->bFinal && (pClass->iFlags & PH7_CLASS_INTERFACE) ){
-			/* php words the interface case as the PROPERTY's problem rather than
-			 * the modifier's: an interface property is a hooked REQUIREMENT, and a
-			 * requirement no implementor may restate cannot be one. */
-			rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
-				"Property in interface cannot be final");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
-		}else if( pMods->bFinal && pMods->iProtection == PH7_TKWRD_PRIVATE ){
-			/* A private property is invisible to a subclass, so `final` on one says
-			 * nothing php can honour. This is the PROPERTY rule only: php accepts
-			 * the same pair on a PROMOTED constructor parameter (modifiers 36
-			 * there) -- an asymmetry of php's own, reproduced rather than smoothed
-			 * over. */
-			rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
-				"Property cannot be both final and private");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
-		}
+	rc = GenStateJudgeModifierRun(pGen,pMods->pStart,pGen->pIn,pGen->pEnd,
+		(iKind == GEN_MEMBER_CONST) ? GEN_MODTARGET_CONSTANT
+		: (iKind == GEN_MEMBER_METHOD) ? GEN_MODTARGET_METHOD : GEN_MODTARGET_PROPERTY);
+	if( rc != SXRET_OK || iKind != GEN_MEMBER_PROP ){
+		return rc;
 	}
-	if( zBad == 0 ){
-		return SXRET_OK;
+	if( pMods->bFinal && (pClass->iFlags & PH7_CLASS_INTERFACE) ){
+		/* php words the interface case as the PROPERTY's problem rather than
+		 * the modifier's: an interface property is a hooked REQUIREMENT, and a
+		 * requirement no implementor may restate cannot be one. */
+		rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
+			"Property in interface cannot be final");
+		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-	rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMods->nLine,
-		"Cannot use the %s modifier on %s",zBad,zWhere);
-	return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+	if( pMods->bFinal && pMods->iProtection == PH7_TKWRD_PRIVATE ){
+		/* A private property is invisible to a subclass, so `final` on one says
+		 * nothing php can honour. This is the PROPERTY rule only: php accepts
+		 * the same pair on a PROMOTED constructor parameter (modifiers 36
+		 * there) -- an asymmetry of php's own, reproduced rather than smoothed
+		 * over. */
+		rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,
+			"Property cannot be both final and private");
+		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	return SXRET_OK;
 }
 /*
  * Peek the NAME a `const`/`function` keyword introduces, for the diagnostics php
@@ -2620,10 +2653,7 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 	GenMemberMods sMods;
 	int iKind;
 	sxi32 rc;
-	rc = GenStateReadMemberMods(&(*pGen),&sMods);
-	if( rc != SXRET_OK ){
-		return rc;
-	}
+	GenStateReadMemberMods(&(*pGen),&sMods);
 	if( pGen->pIn >= pGen->pEnd ){
 		rc = PH7_GenCompileError(pGen,E_PARSE,sMods.nLine,
 			"Expecting member declaration inside %s '%z'",zBody,pName);
@@ -2660,6 +2690,12 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 		 * left off, so `public var $x` and `final var $x` are parse errors naming
 		 * the token that is not one. */
 		if( sMods.bAny ){
+			/* ...but the run is reduced as a property's before `var` is refused. */
+			rc = GenStateJudgeModifierRun(pGen,sMods.pStart,pGen->pIn,pGen->pEnd,
+				GEN_MODTARGET_PROPERTY);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
 			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"variable");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}

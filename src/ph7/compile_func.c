@@ -180,25 +180,20 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 		 * fell through to the type parser as "syntax error, unexpected token
 		 * final, expecting variable". */
 		{
-			int bReadonly = 0, bVisSeen = 0, bReadVis = 0, bSetSeen = 0, bFinal = 0;
+			int bReadonly = 0, bVisSeen = 0, bFinal = 0;
 			sxi32 iVis = PH7_CLASS_PROT_PUBLIC;
 			sxi32 iSetVisFlag = 0;
 			int nSetTok = 0;   /* left unset when bNameHead skips the peek below */
 			sxi32 nSetVis;
-			sxu32 nModLine = (pIn < pEnd) ? pIn->nLine : 0;
-			const char *zTwice = 0;    /* a modifier written twice; "" = the access-type one */
-			const char *zNotHere = 0;  /* ...and one a PARAMETER never takes */
+			SyToken *pModStart = pIn;
 			/* php lexes `private\Q` as one T_NAME_QUALIFIED, so a modifier word a
 			 * `\` follows is the head of a TYPE name and no modifier at all:
 			 * `function f(private\Q $x)` is an ordinary parameter, not a promoted
 			 * property outside a constructor. */
 			int bNameHead = ( pIn + 1 < pEnd && (pIn[1].nType & PH7_TK_NSSEP)
 				&& GenStateTokensGlued(pIn,&pIn[1]) );
-			while( !bNameHead && zTwice == 0 && zNotHere == 0 && pIn < pEnd ){
+			while( !bNameHead && pIn < pEnd ){
 				if( GenStateIsReadonly(pIn) ){
-					if( bReadonly ){
-						zTwice = "readonly";
-					}
 					bReadonly = 1;
 					pIn++;
 					continue;
@@ -208,10 +203,6 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 				}
 				nSetVis = GenStatePeekSetVisibility(pIn,pEnd,&nSetTok);
 				if( nSetVis ){
-					if( bSetSeen ){
-						zTwice = "";
-					}
-					bSetSeen = 1;
 					iSetVisFlag = GenStateSetVisFlag(nSetVis);
 					bVisSeen = 1;
 					pIn += nSetTok;
@@ -221,52 +212,25 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 					sxu32 nKw = (sxu32)SX_PTR_TO_INT(pIn->pUserData);
 					if( nKw == PH7_TKWRD_PUBLIC || nKw == PH7_TKWRD_PROTECTED
 					 || nKw == PH7_TKWRD_PRIVATE ){
-						if( bReadVis ){
-							zTwice = "";
-						}
-						bReadVis = 1;
 						bVisSeen = 1;
 						iVis = (nKw == PH7_TKWRD_PRIVATE) ? PH7_CLASS_PROT_PRIVATE
 							: (nKw == PH7_TKWRD_PROTECTED) ? PH7_CLASS_PROT_PROTECTED
 							: PH7_CLASS_PROT_PUBLIC;
 					}else if( nKw == PH7_TKWRD_FINAL ){
-						if( bFinal ){
-							zTwice = "final";
-						}
 						bFinal = 1;
-					}else if( nKw == PH7_TKWRD_STATIC ){
-						zNotHere = "static";
-					}else if( nKw == PH7_TKWRD_ABSTRACT ){
-						zNotHere = "abstract";
-					}else{
+					}else if( nKw != PH7_TKWRD_STATIC && nKw != PH7_TKWRD_ABSTRACT ){
 						break; /* the type or the `$name` starts here */
 					}
 					pIn++;
 				}
 			}
-			/* The same duplicate rules the class body's run enforces -- php words
-			 * them identically wherever the modifier was written -- plus the two a
-			 * PARAMETER never takes, which php words against "a parameter". */
-			if( zTwice ){
-				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-				rc = zTwice[0]
-					? PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
-						"Multiple %s modifiers are not allowed",zTwice)
-					: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
-						"Multiple access type modifiers are not allowed");
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
+			/* php's parser rules on the run, the class body's own: a PARAMETER is
+			 * the target that takes neither static nor abstract. */
+			if( pIn > pModStart ){
+				rc = GenStateJudgeModifierRun(&(*pGen),pModStart,pIn,pEnd,GEN_MODTARGET_CPP);
+				if( rc != SXRET_OK ){
+					return rc;
 				}
-				return SXERR_SYNTAX;
-			}
-			if( zNotHere ){
-				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-				rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nModLine,
-					"Cannot use the %s modifier on a parameter",zNotHere);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-				return SXERR_SYNTAX;
 			}
 			if( iSetVisFlag == PH7_CLASS_ATTR_PRIVATE_SET ){
 				sArg.iFlags |= VM_FUNC_ARG_PRIV_SET;
