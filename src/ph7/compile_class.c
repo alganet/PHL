@@ -2942,6 +2942,29 @@ static const char * GenStateHookModifier(SyToken *pTok,SyToken *pEnd,int *pnTok)
  * parser's, all of these outrank the per-hook rules the compile pass applies,
  * wherever in the list they sit.
  */
+/* The attribute group written just before pTok, or 0: the lexer keeps them aside,
+ * keyed to the token that follows each. */
+static const ph7_trivia * GenStateAttrBefore(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBase;
+	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
+	sxu32 nT = SySetUsed(&pGen->aTrivia);
+	sxu32 nIdx, n;
+	if( nT < 1 || pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok < pBase || pTok >= &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	nIdx = (sxu32)(pTok - pBase);
+	for( n = 0 ; n < nT ; n++ ){
+		if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_ATTR ){
+			return &aT[n];
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
 {
 	SyToken *pErr = 0;          /* the token php names; 0 = the end of the input */
@@ -2951,7 +2974,12 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 		const char *zMod;
 		const char *zRefused = 0;
 		int bFinal = 0, bTwice = 0, nTok;
-		while( (zMod = GenStateHookModifier(pIn,pEnd,&nTok)) != 0 ){
+		SyToken *pModStart = pIn;
+		/* A hook's attributes come before its modifiers in php's grammar: the run
+		 * ends at an attribute group written inside it, the modifiers before that
+		 * are judged, and then the `#[` is the parse error (`final #[A] get`). */
+		while( (pIn == pModStart || GenStateAttrBefore(pGen,pIn) == 0)
+		 && (zMod = GenStateHookModifier(pIn,pEnd,&nTok)) != 0 ){
 			if( zRefused == 0 && !bTwice ){
 				if( zMod[0] != 'f' ){
 					zRefused = zMod;
@@ -2970,6 +2998,14 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 				: PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nAt,
 					"Multiple final modifiers are not allowed");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+		}
+		if( pIn > pModStart && pIn < pEnd ){
+			const ph7_trivia *pAttr = GenStateAttrBefore(pGen,pIn);
+			if( pAttr ){
+				rc = PH7_GenCompileError(pGen,E_PARSE,pAttr->nLine,
+					"syntax error, unexpected token \"#[\", expecting identifier");
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
 		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_AMPER) ){
 			pIn++;
