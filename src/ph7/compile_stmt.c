@@ -4136,9 +4136,9 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 	SyToken *p = pIn, *pEnd = pGen->pEnd;
 	sxu32 nOpenLine = pOpen->nLine;
 #define DECLARE_REFUSED(RC) ((RC) == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX)
-#define DECLARE_UNCLOSED(LINE) DECLARE_REFUSED(PH7_GenCompileError(&(*pGen),E_PARSE, \
-	(pGen->bChunkAtEof && pGen->nChunkEofLine > (LINE)) ? pGen->nChunkEofLine : (LINE), \
-	"Unclosed '(' on line %u",(LINE)))
+#define DECLARE_UNCLOSED(LINE) DECLARE_REFUSED((pGen->bChunkAtEof && pGen->nChunkEofLine > (LINE)) \
+	? PH7_GenCompileError(&(*pGen),E_PARSE,pGen->nChunkEofLine,"Unclosed '(' on line %u",(LINE)) \
+	: PH7_GenCompileError(&(*pGen),E_PARSE,(LINE),"Unclosed '('"))
 	for(;;){
 		if( p >= pEnd ){
 			return DECLARE_UNCLOSED(nOpenLine);

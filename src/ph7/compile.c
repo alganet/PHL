@@ -4872,17 +4872,17 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 	/* php's scanner ran out INSIDE the parentheses: it names the `(` it never
 	 * closed rather than the token it wanted, and reports it where the INPUT
 	 * ends rather than where the `(` is. */
-#define PHL_HALT_EOF_LINE (pGen->bChunkAtEof && pGen->nChunkEofLine > nLine \
-	? pGen->nChunkEofLine : nLine)
+#define PHL_HALT_UNCLOSED() ((pGen->bChunkAtEof && pGen->nChunkEofLine > nLine) \
+	? PH7_GenCompileError(&(*pGen),E_PARSE,pGen->nChunkEofLine,"Unclosed '(' on line %u",nLine) \
+	: PH7_GenCompileError(&(*pGen),E_PARSE,nLine,"Unclosed '('"))
+	/* ...naming the `(`'s line only when the input ends on another one. */
 	if( pGen->pIn >= pGen->pEnd ){
-		return PH7_GenCompileError(&(*pGen),E_PARSE,PHL_HALT_EOF_LINE,
-			"Unclosed '(' on line %u",nLine);
+		return PHL_HALT_UNCLOSED();
 	}
 	pGen->pIn++;
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_RPAREN) == 0 ){
 		return pGen->pIn >= pGen->pEnd
-			? PH7_GenCompileError(&(*pGen),E_PARSE,PHL_HALT_EOF_LINE,
-				"Unclosed '(' on line %u",nLine)
+			? PHL_HALT_UNCLOSED()
 			: PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
 	}
 	pGen->pIn++;
@@ -4894,7 +4894,7 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 	/* Nothing after it is code, in this chunk or in any that follows. */
 	pGen->pIn = pGen->pEnd;
 	pGen->bHalted = 1;
-#undef PHL_HALT_EOF_LINE
+#undef PHL_HALT_UNCLOSED
 	return SXRET_OK;
 }
 /* One segment of a declaration header's name: a word php does not reserve, or
