@@ -148,10 +148,12 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 	char *zDup;          /* Copy of argument name */
 	int bSeenVariadic = 0; /* a `...$x` was declared already: php refuses what follows */
 	sxu32 nArgLine;      /* the line the current parameter starts on */
+	SyBlob sImplicit;    /* one byte per parameter: 1 for php's implicit-nullable form */
 	sxi32 rc;
 
 	pIn = pGen->pIn;
 	SyBlobInit(&sSig,&pGen->pVm->sAllocator);
+	SyBlobInit(&sImplicit,&pGen->pVm->sAllocator);
 	/* Process arguments one after one */
 	for(;;){
 		if( pIn >= pEnd ){
@@ -515,13 +517,20 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 					 * rejects it outright — the explicit `?int` must be written.
 					 * `mixed $x = null` is fine: mixed already includes null (explicit
 					 * ?T / T|null are already excluded via VM_FUNC_ARG_NULLABLE above). */
-					if( (sArg.sClass.nByte == sizeof("mixed")-1
-						&& SyStrnicmp(SyStringData(&sArg.sClass),"mixed",sizeof("mixed")-1) == 0)
-						|| pGen->bDeclCheck ){
+					int bMixed = sArg.sClass.nByte == sizeof("mixed")-1
+						&& SyStrnicmp(SyStringData(&sArg.sClass),"mixed",sizeof("mixed")-1) == 0;
+					if( bMixed || pGen->bDeclCheck ){
 						/* A deferred declaration's check compile leaves this refusal to
 						 * the real compile: php only deprecates the form, so it must not
 						 * stop a file whose polyfill branch never runs. */
 						sArg.iFlags |= VM_FUNC_ARG_NULLABLE;
+						if( !bMixed ){
+							sxu32 iAt = SySetUsed(&pFunc->aArgs);
+							while( SyBlobLength(&sImplicit) <= iAt ){
+								SyBlobAppend(&sImplicit,"",1);
+							}
+							((char *)SyBlobData(&sImplicit))[iAt] = 1;
+						}
 					}else{
 						const char *zSep = "";
 						SyString sCls = { "", 0 };
@@ -630,6 +639,47 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 		}
 		/* Save in the argument set */
 		SySetPut(&pFunc->aArgs,(const void *)&sArg);
+	}
+	{
+		/*
+		 * php drops the default of every parameter ahead of the last REQUIRED
+		 * one: it is compiled as required, so it cannot be omitted even by name,
+		 * and Reflection reports no default for it. Each such default is
+		 * deprecated -- all but php's implicit-nullable `T $x = null`, which is
+		 * that form's own deprecation.
+		 */
+		ph7_vm_func_arg *aArgs = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+		sxu32 nArg = SySetUsed(&pFunc->aArgs),i,iLast = 0;
+		int bAny = 0;
+		for( i = 0 ; i < nArg ; ++i ){
+			if( SySetUsed(&aArgs[i].aByteCode) == 0 && !(aArgs[i].iFlags & VM_FUNC_ARG_VARIADIC) ){
+				iLast = i;
+				bAny = 1;
+			}
+		}
+		for( i = 0 ; bAny && i < iLast ; ++i ){
+			if( SySetUsed(&aArgs[i].aByteCode) == 0 ){
+				continue;
+			}
+			if( !(i < SyBlobLength(&sImplicit) && ((const char *)SyBlobData(&sImplicit))[i]) ){
+				SyString sCls = { "", 0 };
+				const char *zSep = "";
+				SyString *pName = &pFunc->sName;
+				if( SyStringLength(&pFunc->sClosureName) > 0 ){
+					pName = &pFunc->sClosureName;
+				}else if( (pFunc->iFlags & VM_FUNC_CLASS_METHOD) && pFunc->pUserData ){
+					sCls = ((ph7_class *)pFunc->pUserData)->sDisp;
+					zSep = "::";
+				}
+				if( PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,aArgs[i].nLine,
+						"%z%s%z(): Optional parameter $%z declared before required parameter $%z "
+						"is implicitly treated as a required parameter",
+						&sCls,zSep,pName,&aArgs[i].sName,&aArgs[iLast].sName) == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}
+			SySetReset(&aArgs[i].aByteCode);
+		}
 	}
 	if( SyBlobLength(&sSig) > 0 ){
 		/* Save function signature */

@@ -3,6 +3,10 @@ SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 A Closure presents php's debug shape, and every key of it is conditional
+--INI--
+error_reporting=-1
+display_errors=1
+log_errors=0
 --FILE--
 <?php
 // php's zend_closure_get_debug_info shows name/file/line for a real closure and a
@@ -46,6 +50,7 @@ var_dump(count($cast), array_keys($cast), $cast[0] === $plain);
 var_dump(get_object_vars($plain));
 ?>
 --EXPECTF--
+Deprecated: {closure:%A on line 25
 Closure Object
 (
     [name] => {closure:%s:17}
