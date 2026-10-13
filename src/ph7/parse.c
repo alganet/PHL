@@ -1504,6 +1504,32 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	SySetInit(&pNode->aNodeArgs,&pGen->pVm->sAllocator,sizeof(ph7_expr_node **));
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
+	if( !bAfterMemberOp && !iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
+	 && (pCur->nType & PH7_TK_ID) == 0 ){
+		/* A BINARY-only operator where an operand belongs (`$x = * 2;`, `[* 1]`):
+		 * php's parser stops AT the operator and names it, with the closer the
+		 * construct still wants -- not the `;` the expression runs into. A '&'
+		 * opens a reference there, a ',' an omitted list element, a '+' or '-' is
+		 * the sign this parser re-reads it as, a bare `yield` is an operand of its
+		 * own (`yield * 1` is `(yield) * 1`), and after a `++`/`--` the operator
+		 * may well be the postfix one's right side. */
+		const ph7_expr_op *pBin = (const ph7_expr_op *)pCur->pUserData;
+		if( pBin->iPrec >= 5 && pBin->iOp != EXPR_OP_BAND && pBin->iOp != EXPR_OP_REF
+		 && pBin->iOp != EXPR_OP_COMMA && pBin->iOp != EXPR_OP_ADD && pBin->iOp != EXPR_OP_SUB
+		 && !( pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		       && (pCur[-1].nType & (PH7_TK_KEYWORD|PH7_TK_ID))
+		       && pCur[-1].sData.nByte == sizeof("yield")-1
+		       && SyStrnicmp(pCur[-1].sData.zString,"yield",sizeof("yield")-1) == 0 )
+		 && !( pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		       && (pCur[-1].nType & PH7_TK_OP)
+		       && pCur[-1].pUserData
+		       && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
+		         || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( !bAfterMemberOp && !iLastWasTerm ){
 		rc = ExprReservedOperand(&(*pGen),pCur);
 		if( rc != SXRET_OK ){
