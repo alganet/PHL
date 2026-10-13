@@ -1246,6 +1246,9 @@ PH7_PRIVATE ph7_class * PH7_VmCallerScope(ph7_vm *pVm)
 	if( pFrame == 0 ){
 		return 0;
 	}
+	if( pVm->pFakeScope && pVm->pFakeScopeFrame == (void *)pFrame ){
+		return pVm->pFakeScope;   /* php's EG(fake_scope), see ph7_vm */
+	}
 	pVmFunc = (ph7_vm_func *)pFrame->pUserData;
 	/* An INITIALIZER -- a class constant's, or an instance property's default -- is a
 	 * mini-program run by VmLocalExec, which pushes no frame of its own. The frame still

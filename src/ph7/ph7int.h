@@ -4594,6 +4594,12 @@ struct ph7_vm
 	                             * Sub::method() must NOT resolve self to Sub). A method call inside the
 	                             * initializer pushes a new frame, so the marker no longer matches and
 	                             * that method's own declaring class wins. NULL outside on-demand eval. */
+	ph7_class *pFakeScope;      /* php's EG(fake_scope): the scope an internal write runs a property
+	                             * store under (ReflectionProperty::setValue -- the reflected class). */
+	void *pFakeScopeFrame;      /* The frame pFakeScope was set in. PH7_VmCallerScope answers the
+	                             * fake scope only while this is still the current frame: user code
+	                             * the store runs (a hook, __set) is a call, and php's
+	                             * zend_call_function clears fake_scope for it. */
 	sxi32 nConstEvalDepth;      /* Nesting depth of constant/enum-case initializer evaluations. A
 	                             * cycle detected at an inner level (pConstCycleAttr) is thrown only
 	                             * when depth returns to 0 — a throw INSIDE an initializer mini-exec

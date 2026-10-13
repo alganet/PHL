@@ -1447,11 +1447,12 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							&pThis->pClass->sDisp,&pObjAttr->pAttr->sName);
 						VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
 					}else if( pEntry && bUnsAccessible
-					       && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) != 0
+					       && (pObjAttr->pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_PRIVATE_SET
+					                                     |PH7_CLASS_ATTR_PROTECTED_SET)) != 0
 					       && (rcUnsRo = VmCheckReadonlyUnset(&(*pVm),pThis->pClass,pObjAttr)) != SXRET_OK ){
 						/* php refuses to destroy a readonly property: an initialized
-						 * one from every scope, and an uninitialized one from a scope
-						 * that may not write it. Deleting it here re-armed the
+						 * one from every scope, and an uninitialized one -- or any
+						 * with a set visibility -- from a scope that may not write it. Deleting it here re-armed the
 						 * write-once latch, so a `readonly` value could be replaced by
 						 * anything in two statements. The refusal is thrown inside the
 						 * check; parking it is what routes it like every other one

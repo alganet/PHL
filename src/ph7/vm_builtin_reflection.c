@@ -9905,7 +9905,13 @@ static int ReflectScopedWrite(ph7_context *pCtx, ReflectMemberRef *pRef, ph7_cla
 			}
 		}
 	}
+	ph7_class *pSavedFake = pVm->pFakeScope;
+	void *pSavedFakeFrame = pVm->pFakeScopeFrame;
 	SySetPut(&pVm->aSelf, (const void *)&pScope);
+	/* The set-visibility screens decide against the EXECUTED scope, which the self
+	 * stack above does not move: say it the way php does, as the fake scope. */
+	pVm->pFakeScope = pScope;
+	pVm->pFakeScopeFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
 	pVm->bCurStrict = 0;
 	if( pObj == 0 ){
 		rc = ReflectStaticSlotWrite(pCtx, pRef->pClass, pRef->pAttr, pVal);
@@ -9913,6 +9919,8 @@ static int ReflectScopedWrite(ph7_context *pCtx, ReflectMemberRef *pRef, ph7_cla
 		rc = ReflectPropStoreOn(pCtx, pRef, pObj, pVal, iDoor);
 	}
 	pVm->bCurStrict = bSavedStrict;
+	pVm->pFakeScope = pSavedFake;
+	pVm->pFakeScopeFrame = pSavedFakeFrame;
 	(void)SySetPop(&pVm->aSelf);
 	return rc;
 }

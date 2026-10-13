@@ -1794,30 +1794,44 @@ PH7_PRIVATE sxi32 VmThrowUninitializedPropertyError(ph7_vm *pVm,ph7_class *pClas
  * property from a scope its set-visibility excludes:
  * "Cannot modify private(set) property C::$x from {global scope|scope X}".
  */
+#define VM_SETVIS_MODIFY   0
+#define VM_SETVIS_INDIRECT 1
+#define VM_SETVIS_UNSET    2
 static sxi32 VmThrowSetVisibilityErrorEx(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,
-	int bIndirect)
+	int iVerb)
 {
 	ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+	/* php DECIDES against the executed scope but NAMES the called one
+	 * (zend_get_called_scope): a refusal inside an inherited method says the
+	 * subclass. */
 	ph7_class *pActive = VmCurrentSelf(pVm);
-	const char *zVis = (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET) ? "private(set)" : "protected(set)";
+	const char *zVis = (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET) ? "private(set)"
+		: (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ? "protected(set) readonly" : "protected(set)";
+	static const char * const azVerb[] = { "modify", "indirectly modify", "unset" };
 	/* php words a write that only reaches the property THROUGH something it holds
 	 * -- `$o->arr['k'] = v`, a by-reference bind -- as an INDIRECT modification,
 	 * the same distinction its readonly sentence makes. */
-	const char *zVerb = bIndirect ? "indirectly modify" : "modify";
+	const char *zVerb = azVerb[iVerb];
+	SyString sName = pAttr->sName;
 	SyBlob sMsg;
+	if( pAttr->iProtection != PH7_CLASS_PROT_PUBLIC ){
+		/* php prints the property's MANGLED name, which for a protected or private
+		 * one begins with a NUL: `Cannot modify private(set) property A::$ from`. */
+		sName.nByte = 0;
+	}
 	SyBlobInit(&sMsg,&pVm->sAllocator);
 	if( pActive ){
 		SyBlobFormat(&sMsg,"Cannot %s %s property %z::$%z from scope %z",
-			zVerb,zVis,&pOwner->sDisp,&pAttr->sName,&pActive->sDisp);
+			zVerb,zVis,&pOwner->sDisp,&sName,&pActive->sDisp);
 	}else{
 		SyBlobFormat(&sMsg,"Cannot %s %s property %z::$%z from global scope",
-			zVerb,zVis,&pOwner->sDisp,&pAttr->sName);
+			zVerb,zVis,&pOwner->sDisp,&sName);
 	}
 	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 }
 static sxi32 VmThrowSetVisibilityError(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr)
 {
-	return VmThrowSetVisibilityErrorEx(pVm,pClass,pAttr,0);
+	return VmThrowSetVisibilityErrorEx(pVm,pClass,pAttr,VM_SETVIS_MODIFY);
 }
 /*
  * Check the PHP 8.4 asymmetric set-visibility of a property write against the
@@ -1828,7 +1842,7 @@ static sxi32 VmThrowSetVisibilityError(ph7_vm *pVm,ph7_class *pClass,ph7_class_a
 PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_attr *pAttr)
 {
 	ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pOwner);
-	ph7_class *pActive = VmCurrentSelf(pVm);
+	ph7_class *pActive = PH7_VmCallerScope(pVm);
 	int bOk;
 	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
 		bOk = (pActive != 0 && pActive == pDecl);
@@ -1886,19 +1900,19 @@ PH7_PRIVATE sxi32 VmThrowNativeReadOnly(ph7_vm *pVm,ph7_class_attr *pAttr)
 	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 }
 /*
- * php's answer to `unset($o->p)` where p is READONLY. Two of the three cases
- * refuse, and the sentences are not the write ones:
+ * php's answer to `unset($o->p)` where p is READONLY or has a set visibility
+ * (zend_std_unset_property), in its order:
  *
- *   * an INITIALIZED one refuses from every scope, its own included --
+ *   * an INITIALIZED readonly one refuses from every scope, its own included --
  *     `Cannot unset readonly property C::$p`. Destroying it would re-arm the
  *     write-once latch, which is exactly what readonly exists to prevent;
  *
- *   * an UNINITIALIZED one is a WRITE-shaped act, so it takes the set-visibility
- *     rules: allowed from the declaring class or a subclass (php lets a lazy
- *     proxy re-arm one that way), and otherwise the asymmetric-visibility
- *     refusal. php words that one two ways -- an EXPLICIT `private(set)` gets the
- *     ordinary asymmetric sentence with no "readonly" in it, and everything else
- *     gets readonly's own implicit `protected(set) readonly`.
+ *   * otherwise an unset is a WRITE-shaped act and takes the set-visibility
+ *     rule, decided against the executed scope: an explicit private(set) or
+ *     protected(set), or the protected(set) php gives a public readonly property
+ *     with none of its own, refuses outside that scope with the asymmetric
+ *     sentence and the verb "unset" (`Cannot unset private(set) property C::$p
+ *     from global scope`, `... protected(set) readonly ...`).
  *
  * Answers SXRET_OK when the unset may proceed, else the throw status.
  */
@@ -1908,38 +1922,41 @@ PH7_PRIVATE sxi32 VmCheckReadonlyUnset(ph7_vm *pVm,ph7_class *pClass,VmClassAttr
 	ph7_class *pOwner;
 	ph7_class *pActive;
 	SyBlob sMsg;
-	int bInit,bScope;
-	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) == 0 ){
+	sxi32 iSet = 0;
+	if( pAttr == 0 ){
+		return SXRET_OK;
+	}
+	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
+		iSet = PH7_CLASS_PROT_PRIVATE;
+	}else if( (pAttr->iFlags & PH7_CLASS_ATTR_PROTECTED_SET)
+	 || ( (pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_PUBLIC_SET)) == PH7_CLASS_ATTR_READONLY
+	   && pAttr->iProtection == PH7_CLASS_PROT_PUBLIC ) ){
+		iSet = PH7_CLASS_PROT_PROTECTED;
+	}
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) == 0 && iSet == 0 ){
 		return SXRET_OK;
 	}
 	pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
-	pActive = VmCurrentSelf(pVm);
-	bInit = (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0;
-	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
-		bScope = (pActive != 0 && pActive == pOwner);
-	}else if( pAttr->iFlags & PH7_CLASS_ATTR_PUBLIC_SET ){
-		bScope = 1;   /* `public public(set) readonly`: no set scope to keep */
-	}else{
-		bScope = (pActive != 0 && pOwner != 0 && PH7_VmInstanceOf(pActive,pOwner));
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) && (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobFormat(&sMsg,"Cannot unset readonly property %z::$%z",&pOwner->sDisp,&pAttr->sName);
+		return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 	}
-	if( !bInit && bScope ){
+	if( iSet == 0 ){
 		return SXRET_OK;
 	}
-	SyBlobInit(&sMsg,&pVm->sAllocator);
-	if( bInit ){
-		SyBlobFormat(&sMsg,"Cannot unset readonly property %z::$%z",&pOwner->sDisp,&pAttr->sName);
-	}else{
-		const char *zWhat = (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET)
-			? "private(set)" : "protected(set) readonly";
-		if( pActive ){
-			SyBlobFormat(&sMsg,"Cannot unset %s property %z::$%z from scope %z",
-				zWhat,&pOwner->sDisp,&pAttr->sName,&pActive->sDisp);
-		}else{
-			SyBlobFormat(&sMsg,"Cannot unset %s property %z::$%z from global scope",
-				zWhat,&pOwner->sDisp,&pAttr->sName);
-		}
+	pActive = PH7_VmCallerScope(pVm);
+	if( iSet == PH7_CLASS_PROT_PRIVATE ? (pActive != 0 && pActive == pOwner)
+	    : (pActive != 0 && pOwner != 0 && PH7_VmInstanceOf(pActive,pOwner)) ){
+		return SXRET_OK;
 	}
-	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+	if( iSet == PH7_CLASS_PROT_PROTECTED && (pAttr->iFlags & PH7_CLASS_ATTR_PROTECTED_SET) == 0 ){
+		/* readonly's implicit protected(set) is spelled the same way */
+		ph7_class_attr sImplicit = *pAttr;
+		sImplicit.iFlags |= PH7_CLASS_ATTR_PROTECTED_SET;
+		return VmThrowSetVisibilityErrorEx(pVm,pClass,&sImplicit,VM_SETVIS_UNSET);
+	}
+	return VmThrowSetVisibilityErrorEx(pVm,pClass,pAttr,VM_SETVIS_UNSET);
 }
 static sxi32 VmThrowReadonlyError(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,int bModify)
 {
@@ -1949,7 +1966,7 @@ static sxi32 VmThrowReadonlyError(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *
 	if( bModify ){
 		SyBlobFormat(&sMsg,"Cannot modify readonly property %z::$%z",&pOwner->sDisp,&pAttr->sName);
 	}else{
-		ph7_class *pActive = VmCurrentSelf(pVm);
+		ph7_class *pActive = VmCurrentSelf(pVm);   /* php names the CALLED scope */
 		if( pActive ){
 			SyBlobFormat(&sMsg,"Cannot modify protected(set) readonly property %z::$%z from scope %z",
 				&pOwner->sDisp,&pAttr->sName,&pActive->sDisp);
@@ -2012,12 +2029,12 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 	 * Only readonly was screened here, so that write landed in SILENCE. */
 	if( pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET) ){
 		ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
-		ph7_class *pActive = VmCurrentSelf(pVm);
+		ph7_class *pActive = PH7_VmCallerScope(pVm);
 		int bOk = (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET)
 			? (pActive != 0 && pActive == pDecl)
 			: (pActive != 0 && pDecl != 0 && PH7_VmInstanceOf(pActive,pDecl));
 		if( !bOk ){
-			return VmThrowSetVisibilityErrorEx(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,1);
+			return VmThrowSetVisibilityErrorEx(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,VM_SETVIS_INDIRECT);
 		}
 	}
 	return SXRET_OK;
@@ -3027,7 +3044,7 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
 		 * An explicit public(set) is no such scope: php drops it as equal to the
 		 * public read side, and the first write may come from anywhere. */
 		ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
-		ph7_class *pActive = VmCurrentSelf(pVm);
+		ph7_class *pActive = PH7_VmCallerScope(pVm);
 		/* A readonly property imported from a TRAIT is, per php, declared in the
 		 * USING class (traits are flattened in). The trait is not in any instanceof
 		 * hierarchy, so use the composing class (PH7_VmAttrOwner(pVmAttr)) as the set-scope. */
