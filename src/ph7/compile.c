@@ -6044,6 +6044,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->nFirstErrLine = 0;
 	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
+	pGen->bMemberBlockEnd = 0;
 	pGen->bDeclCheck = 0;
 	pGen->pOblige = 0;     /* an outer class's unresolved pairs are not this unit's */
 	pGen->bObligeRun = 0;
@@ -6110,6 +6111,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->nFirstErrLine = 0;
 	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
+	pGen->bMemberBlockEnd = 0;
 	pGen->bDeclCheck = 0;
 	pGen->pOblige = 0;     /* an outer class's unresolved pairs are not this unit's */
 	pGen->bObligeRun = 0;

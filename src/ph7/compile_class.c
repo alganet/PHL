@@ -1607,6 +1607,7 @@ loop:
 		if( rc != SXRET_OK ){
 			goto Synchronize;
 		}
+		pGen->bMemberBlockEnd = 1;
 		SySetRelease(&aUnionAlts);
 		return SXRET_OK;
 	}
@@ -2343,8 +2344,15 @@ SkipToStringType:
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
-		/* The cursor sits just past the body's closing brace */
+		/* The block compile steps over the `;`s a statement block may be
+		 * followed by; after a METHOD body they are the class body's to judge
+		 * (php refuses every one), so give them back. The cursor then sits just
+		 * past the body's closing brace. */
+		while( (pGen->pIn[-1].nType & PH7_TK_SEMI) && (pGen->pIn[-2].nType & (PH7_TK_SEMI|PH7_TK_CCB)) ){
+			pGen->pIn--;
+		}
 		pMeth->sFunc.nEndLine = pGen->pIn[-1].nLine;
+		pGen->bMemberBlockEnd = 1;
 	}else{
 		/* Abstract/interface method: declaration ends at the ';' */
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI /* ';'*/) ){
@@ -2764,6 +2772,30 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 		break;
 	}
 	return GenStateBodySyntaxError(pGen,p < pEnd ? p : 0,bOwed ? 0 : "variable");
+}
+/*
+ * A `;` in a class body is only ever the END of the member before it -- a
+ * property, a constant, a bodiless method, a trait `use` or an enum case leaves
+ * its own here (a property's may follow a closure default's `}`). One after
+ * another `;`, after a member that ended at its own brace (bMemberBlockEnd: a
+ * method body, a hook list, a trait-use block) or first in the body is php's
+ * parse error, wanting the `function` a member could start with. Steps over the
+ * one terminator.
+ */
+static sxi32 GenStateBodySemicolon(ph7_gen_state *pGen)
+{
+	int bBlockEnd = pGen->bMemberBlockEnd;
+	pGen->bMemberBlockEnd = 0;
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
+		return SXRET_OK;
+	}
+	if( !bBlockEnd && (pGen->pIn[-1].nType & (PH7_TK_SEMI|PH7_TK_OCB)) == 0 ){
+		pGen->pIn++;
+		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
+			return SXRET_OK;
+		}
+	}
+	return GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"") == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const char *zBody)
 {
@@ -4025,9 +4057,13 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	 *  Only 'public' visibility is allowed.
 	 */
 	for(;;){
-		/* Jump leading/trailing semi-colons */
-		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI/*';'*/) ){
-			pGen->pIn++;
+		/* The previous member's terminator, and no stray one */
+		rc = GenStateBodySemicolon(&(*pGen));
+		if( rc != SXRET_OK ){
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
 			/* End of interface body */
@@ -4124,6 +4160,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	}
 	pGen->pDeclClass = pClass;
 done:
+	pGen->bMemberBlockEnd = 0; /* a nested body's last member is not its encloser's */
 	SySetRelease(&aExtraParents);
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
@@ -6880,9 +6917,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	pGen->pCurBase = pBase;
 	/* Start the parse process */
 	for(;;){
-		/* Jump leading/trailing semi-colons */
-		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI/*';'*/) ){
-			pGen->pIn++;
+		/* The previous member's terminator, and no stray one */
+		rc = GenStateBodySemicolon(&(*pGen));
+		if( rc != SXRET_OK ){
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
 			/* End of class body */
@@ -6981,6 +7022,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					}else{
 						pGen->pIn = pGen->pEnd;
 					}
+					pGen->bMemberBlockEnd = 1;
 				}
 				SySetPut(&aUseEntries,(const void *)&sUse);
 				/* The semicolon will be consumed by the outer loop */
@@ -7151,6 +7193,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	}
 	pGen->pDeclClass = pClass;
 done:
+	pGen->bMemberBlockEnd = 0; /* a nested body's last member is not its encloser's */
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
 	pGen->pCurClassBlock = pSavedCurClassBlock;
@@ -7819,8 +7862,13 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	pGen->pCurBase = 0; /* a trait has no base; its `parent` is deferred to composition */
 	/* Parse the body: same as a normal class (methods, attributes, visibility modifiers) */
 	for(;;){
-		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
-			pGen->pIn++;
+		/* The previous member's terminator, and no stray one */
+		rc = GenStateBodySemicolon(&(*pGen));
+		if( rc != SXRET_OK ){
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
 			break;
@@ -7902,6 +7950,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 					}else{
 						pGen->pIn = pGen->pEnd;
 					}
+					pGen->bMemberBlockEnd = 1;
 				}
 				SySetPut(&aUseEntries,(const void *)&sUse);
 				continue;
@@ -7936,6 +7985,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 		return SXERR_ABORT;
 	}
 done:
+	pGen->bMemberBlockEnd = 0; /* a nested body's last member is not its encloser's */
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
 	pGen->pCurClassBlock = pSavedCurClassBlock;

@@ -1230,6 +1230,9 @@ struct ph7_gen_state
 	int bDeclQuiet;      /* This unit is such a declaration's REAL compile: its non-fatal
 	                      * diagnostics were already printed by the check, so they are not
 	                      * printed twice. */
+	int bMemberBlockEnd; /* The class-body member just compiled ended at its OWN closing brace
+	                      * (a method body, a hook list, a trait-use block), so a `;` after it
+	                      * is not its terminator. Read and cleared by the body loop. */
 	int bParseThrows;    /* This unit's parse errors are the CALLER's to raise (include/require:
 	                      * php throws a ParseError there and prints nothing until it goes
 	                      * uncaught). A refusal of E_ERROR severity still prints at once. */
