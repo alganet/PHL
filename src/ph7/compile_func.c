@@ -1451,6 +1451,22 @@ static void GenAppendClassAtom(SyBlob *pBlob, const PhlTypeAtom *pAtom, int bExp
 	}
 	SyBlobAppend(pBlob, pAtom->sClass.zString, pAtom->sClass.nByte);
 }
+/* Does a class-name atom name \Traversable? The parser stored the name as php
+ * resolved it -- through the imports and the namespace -- so it is compared as
+ * it stands. */
+static int GenAtomIsTraversable(const PhlTypeAtom *pAtom)
+{
+	const SyString *pC = &pAtom->sClass;
+	const char *z = pC->zString;
+	sxu32 n = pC->nByte;
+	if( pAtom->nType != SXU32_HIGH || GenAtomMaskKind(pAtom) != GEN_ATOM_PLAIN ){
+		return 0;
+	}
+	if( n > 0 && z[0] == '\\' ){
+		z++; n--;
+	}
+	return n == 11 && SyMemcmpNoCase(z,"Traversable",11) == 0;
+}
 /*
  * Build the canonical PHP-formatted type text into pBlob from a list of
  * atoms. Order matches PHP's `zend_type` rendering:
@@ -1948,6 +1964,8 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				int bBothSingleton = (aGroupCount[aAtoms[i].nGroup] == 1
 				                   && aGroupCount[aAtoms[j].nGroup] == 1);
 				if( !bSameGroup && !bBothSingleton ) continue;
+				const char *zHalf = 0; /* the half of `iterable` repeated */
+				const PhlTypeAtom *pTrav = 0;
 				if( aAtoms[i].nType == aAtoms[j].nType ){
 					if( aAtoms[i].nType == SXU32_HIGH ){
 						if( aAtoms[i].sClass.nByte == aAtoms[j].sClass.nByte
@@ -1960,10 +1978,39 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 						bDup = 1;
 					}
 				}
+				/* `iterable` is php's Traversable|array: either half beside it is
+				 * a repeat, and php names the half -- `array` first, as it checks
+				 * the built-in mask before the class list. */
+				if( bBothSingleton ){
+					int bIterI = GenAtomMaskKind(&aAtoms[i]) == GEN_ATOM_ITERABLE;
+					int bIterJ = GenAtomMaskKind(&aAtoms[j]) == GEN_ATOM_ITERABLE;
+					if( (bIterI && (bIterJ || aAtoms[j].nType == MEMOBJ_HASHMAP))
+					 || (bIterJ && aAtoms[i].nType == MEMOBJ_HASHMAP) ){
+						zHalf = "array";
+					}else if( bIterI && GenAtomIsTraversable(&aAtoms[j]) ){
+						pTrav = &aAtoms[j];
+					}else if( bIterJ && GenAtomIsTraversable(&aAtoms[i]) ){
+						pTrav = &aAtoms[i];
+					}
+					if( pTrav ){
+						/* ...the class half as the declaration spelled it. */
+						zHalf = pTrav->sClass.zString;
+						if( pTrav->sClass.nByte > 0 && zHalf[0] == '\\' ){
+							zHalf++;
+						}
+					}
+					if( zHalf ){
+						bDup = 1;
+					}
+				}
 				if( bDup ){
 					const char *zName;
 					sxu32 nName;
-					if( aAtoms[i].nType == SXU32_HIGH ){
+					if( zHalf ){
+						zName = zHalf;
+						nName = pTrav ? (sxu32)(pTrav->sClass.nByte - (sxu32)(zHalf - pTrav->sClass.zString))
+						              : (sxu32)SyStrlen(zHalf);
+					}else if( aAtoms[i].nType == SXU32_HIGH ){
 						zName = aAtoms[i].sClass.zString;
 						nName = aAtoms[i].sClass.nByte;
 					}else{
