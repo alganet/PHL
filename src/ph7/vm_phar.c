@@ -4713,14 +4713,16 @@ static int PharSigSentence(const char *zErr)
 	return 0;
 }
 /*
- * Does the extension php's name screen settled on say tar or zip? php only
- * looks at the FIRST `z` and the first `t` in it, and an extension of three
- * bytes or fewer says neither. Such a name opens an existing archive as the
- * class asked; any other leaves it what its contents are.
+ * Does the extension php's name screen settled on say zip or tar, and which?
+ * php only looks at the FIRST `z` and the first `t` in it, zip before tar,
+ * case and all, and an extension of three bytes or fewer says neither. Such a
+ * name opens an existing archive as the class asked; any other leaves it what
+ * its contents are. It is also what a NEW archive's format is.
  */
 static int PharExtNamesFormat(const char *zName,int nName,int iExt,int nExt)
 {
 	static const char azWord[2][4] = { "zip","tar" };
+	static const int aFmt[2] = { PHAR_FORMAT_ZIP,PHAR_FORMAT_TAR };
 	int k,i;
 	if( nExt <= 3 ){
 		return 0;
@@ -4729,7 +4731,7 @@ static int PharExtNamesFormat(const char *zName,int nName,int iExt,int nExt)
 		for( i = iExt ; i < iExt + nExt && zName[i] != azWord[k][0] ; ++i ){}
 		if( i < iExt + nExt && i + 2 < nName
 		 && zName[i+1] == azWord[k][1] && zName[i+2] == azWord[k][2] ){
-			return 1;
+			return aFmt[k];
 		}
 	}
 	return 0;
@@ -4891,8 +4893,17 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		 * formats the name asks for. Nothing is written until something is
 		 * added: php's file does not appear at construction either.
 		 */
-		int iFmt = PharFormatFromName(zName,nName,bData);
-		if( iFmt == 0 || rcName < 0 ){
+		int iFmt = PharExtNamesFormat(zPath,nPath,iExt,nExt);
+		if( iFmt == 0 ){
+			/* Any other extension is php's own format, which a PharData is
+			 * never: it is a tar, and Phar::ZIP asked of it makes a zip. */
+			iFmt = bData ? PHAR_FORMAT_TAR : PHAR_FORMAT_PHAR;
+		}
+		if( bData && iFmt == PHAR_FORMAT_TAR && nArg > 3
+		 && ph7_value_to_int64(apArg[3]) == PHAR_FORMAT_ZIP ){
+			iFmt = PHAR_FORMAT_ZIP;
+		}
+		if( nExt == 0 || rcName < 0 ){
 			SyBlobRelease(&sName);
 			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
