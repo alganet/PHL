@@ -1386,6 +1386,25 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
 			if( iDepth-- > 0 ){
 				continue;
 			}
+			if( (pCur->nType & PH7_TK_LPAREN) && pCur > pBase ){
+				/* A list that takes a trailing comma would have closed here: a call's
+				 * arguments (an anonymous class's constructor's included), and
+				 * isset/unset/array/list/exit/die. A `for` clause and clone() take
+				 * none. */
+				static const char * const azList[] = { "isset","unset","array","list","exit","die","class" };
+				const SyToken *pPrev = &pCur[-1];
+				sxu32 n;
+				if( ExprAtArgumentStart(pGen,pTok) ){
+					return "\")\"";
+				}
+				for( n = 0 ; n < SX_ARRAYSIZE(azList) ; n++ ){
+					if( (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && pPrev->sData.nByte == SyStrlen(azList[n])
+					 && SyStrnicmp(pPrev->sData.zString,azList[n],pPrev->sData.nByte) == 0 ){
+						return "\")\"";
+					}
+				}
+				return 0;
+			}
 			return (pCur->nType & PH7_TK_OSB) ? "\"]\"" : 0;
 		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
 			return 0;
@@ -2367,10 +2386,15 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 				/* Put a pointer to the root of the tree in the arguments set */
 				SySetPut(&pOp->aNodeArgs,(const void *)&apNode[iNode]);
 			}else{
-				/* No expression before comma */
-				rc = PH7_GenCompileError(&(*pGen),E_PARSE,
-					(iCur < nToken && apNode[iCur]) ? apNode[iCur]->pStart->nLine : pOp->pStart->nLine,
-					"syntax error, unexpected token \",\"");
+				/* No expression before comma: php names the comma, with the
+				 * closer a list that takes a trailing comma wanted there. */
+				if( iCur < nToken && apNode[iCur] ){
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,
+						ExprStrayWordTail(&(*pGen),apNode[iCur]->pStart));
+				}else{
+					rc = PH7_GenCompileError(&(*pGen),E_PARSE,pOp->pStart->nLine,
+						"syntax error, unexpected token \",\"");
+				}
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
 				}
@@ -2379,7 +2403,8 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 			}
 		}else{
 			/* Comma with no preceding argument */
-			rc = PH7_GenCompileError(&(*pGen),E_PARSE,apNode[iCur]->pStart->nLine,"syntax error, unexpected token \",\"");
+			rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,
+				ExprStrayWordTail(&(*pGen),apNode[iCur]->pStart));
 			if( rc != SXERR_ABORT ){
 				rc = SXERR_SYNTAX;
 			}
