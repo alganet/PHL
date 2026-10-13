@@ -1864,6 +1864,84 @@ static sxi32 GenStateRaiseMagicDiag(
 	return rc;
 }
 /*
+ * php's method-declaration ladder (zend_begin_method_decl), in its order, on the
+ * line of the `function` keyword. It runs before any parameter compiles and stops
+ * at its first fatal:
+ *
+ *  - a private final method WARNS, the constructor excepted. A private method is
+ *    never overridden, so `final` on one says nothing -- but `final private
+ *    function __construct()` is the singleton idiom, and there it does. php's
+ *    E_COMPILE_WARNING, which reaches default processing past a user handler;
+ *    it is printed before any fatal below;
+ *  - an explicitly abstract method in a class not DECLARED abstract (a trait
+ *    may hold one), worded per kind: the anonymous class, the enum and the
+ *    interface each have their own sentence;
+ *  - an interface method must be public and not final, and is abstract;
+ *  - an abstract method may not be private (except in a trait, which
+ *    symfony/messenger's BatchHandlerTrait relies on) nor have a body, and any
+ *    other method must have one.
+ *
+ * An interface method's implicit abstract lands on pMeth->iFlags. Returns
+ * SXRET_OK -- the caller compiles on either way, a fatal already counted -- or
+ * SXERR_ABORT when the error budget is spent.
+ */
+static sxi32 GenStateJudgeMethodDecl(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_method *pMeth,
+	SyString *pName,int bHasBody,sxu32 nLine)
+{
+	int bInterface = (pClass->iFlags & PH7_CLASS_INTERFACE) != 0;
+	const char *zKind = bInterface ? "Interface" : "Abstract";
+	sxi32 rc = SXRET_OK;
+	if( (pMeth->iFlags & PH7_CLASS_ATTR_FINAL) && pMeth->iProtection == PH7_CLASS_PROT_PRIVATE
+	 && !(pName->nByte == sizeof("__construct")-1
+	   && SyStrnicmp(pName->zString,"__construct",sizeof("__construct")-1) == 0) ){
+		rc = PH7_GenCompileError(pGen,128 /* E_COMPILE_WARNING */,nLine,
+			"Private methods cannot be final as they are never overridden by other classes");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+	}
+	if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+	 && (pClass->iFlags & (PH7_CLASS_ABSTRACT|PH7_CLASS_TRAIT)) == 0 ){
+		if( pClass->iFlags & PH7_CLASS_ANON ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Anonymous class method %z() must not be abstract",pName);
+		}else if( pClass->iFlags & (PH7_CLASS_ENUM|PH7_CLASS_INTERFACE) ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"%s method %z::%z() must not be abstract",
+				(pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Interface",&pClass->sDisp,pName);
+		}else{
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Class %z declares abstract method %z() and must therefore be declared abstract",
+				&pClass->sDisp,pName);
+		}
+		return rc;
+	}
+	if( bInterface ){
+		if( pMeth->iProtection != PH7_CLASS_PROT_PUBLIC ){
+			return PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Access type for interface method %z::%z() must be public",&pClass->sDisp,pName);
+		}
+		if( pMeth->iFlags & PH7_CLASS_ATTR_FINAL ){
+			return PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Interface method %z::%z() must not be final",&pClass->sDisp,pName);
+		}
+		pMeth->iFlags |= PH7_CLASS_ATTR_ABSTRACT;
+	}
+	if( pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
+		if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE && (pClass->iFlags & PH7_CLASS_TRAIT) == 0 ){
+			return PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"%s function %z::%z() cannot be declared private",zKind,&pClass->sDisp,pName);
+		}
+		if( bHasBody ){
+			return PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"%s function %z::%z() cannot contain body",zKind,&pClass->sDisp,pName);
+		}
+	}else if( !bHasBody ){
+		return PH7_GenCompileError(pGen,E_ERROR,nLine,
+			"Non-abstract method %z::%z() must contain body",&pClass->sDisp,pName);
+	}
+	return SXRET_OK;
+}
+/*
  * Compile a class method.
  *
  * Refer to the official documentation for more information
@@ -1875,10 +1953,10 @@ static sxi32 GenStateCompileClassMethod(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxi32 iProtection,   /* Visibility level */
 	sxi32 iFlags,        /* Configuration flags */
-	int doBody,          /* TRUE to process method body */
 	ph7_class *pClass    /* Class this method belongs */
 	)
 {
+	int doBody = TRUE;   /* a `{...}` body follows the signature; decided once it is delimited */
 	sxu32 nLine = pGen->pIn->nLine;
 	sxu32 nKwLine = nLine; /* Line of the 'function' keyword (Reflection getStartLine) */
 	sxu32 nErrEntry = pGen->nErr; /* Errors already reported when this declaration started */
@@ -1922,36 +2000,6 @@ static sxi32 GenStateCompileClassMethod(
 	nLine = pGen->pIn->nLine;
 	/* Jump the method name */
 	pGen->pIn++;
-	if( iFlags & PH7_CLASS_ATTR_ABSTRACT ){
-		/* Abstract method. php has THREE answers here and this had one:
-		 *
-		 *  - an ENUM may not declare an abstract method at all, whatever its
-		 *    visibility ("Enum method E::m() must not be abstract");
-		 *  - a TRAIT may declare a PRIVATE one -- php 8.0 allowed it, and
-		 *    symfony/messenger's BatchHandlerTrait is written that way, so a
-		 *    refusal here stops a real component from compiling;
-		 *  - a class (abstract or not) refuses it, in php's own words: `Abstract
-		 *    function C::m() cannot be declared private`, not this file's older
-		 *    "Access type for abstract method" sentence, which php keeps for an
-		 *    INTERFACE member (and which the interface path already spells). */
-		if( pClass->iFlags & PH7_CLASS_ENUM ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"Enum method %z::%z() must not be abstract",&pClass->sDisp,pName);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-		}else if( iProtection == PH7_CLASS_PROT_PRIVATE
-		       && (pClass->iFlags & PH7_CLASS_TRAIT) == 0 ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"Abstract function %z::%z() cannot be declared private",
-				&pClass->sDisp,pName);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-		}
-		/* Assemble method signature only */
-		doBody = FALSE;
-	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
 		/* Syntax error */
 		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '(' after method name '%z'",pName);
@@ -1989,6 +2037,24 @@ static sxi32 GenStateCompileClassMethod(
 		}
 		goto Synchronize;
 	}
+	/* php's own grammar decides whether there is a body (`;` or `{...}` after the
+	 * return type, which holds neither), and its declaration ladder runs before a
+	 * single parameter compiles. */
+	{
+		SyToken *pScan;
+		doBody = FALSE;
+		for( pScan = &pEnd[1] ; pScan < pGen->pEnd ; pScan++ ){
+			if( pScan->nType & (PH7_TK_OCB|PH7_TK_SEMI) ){
+				doBody = (pScan->nType & PH7_TK_OCB) != 0;
+				break;
+			}
+		}
+	}
+	rc = GenStateJudgeMethodDecl(&(*pGen),pClass,pMeth,pName,doBody,nKwLine);
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	iFlags = pMeth->iFlags;
 	{
 		int bIsCtor = 0;
 		int bAbstractCtor = 0;
@@ -2033,33 +2099,6 @@ static sxi32 GenStateCompileClassMethod(
 	 * is php's own order (`static function __toString($a): int` reports the
 	 * arity). Reported at the end of this function; see zMagicErr there. */
 	nMagicSeverity = GenStateCheckMagicMethod(pClass,pName,pMeth,zMagicErr,(int)sizeof(zMagicErr));
-	if( nMagicSeverity == 0
-	 && (pMeth->iFlags & PH7_CLASS_ATTR_FINAL)
-	 && pMeth->iProtection == PH7_CLASS_PROT_PRIVATE
-	 && !(pName->nByte == sizeof("__construct")-1
-	   && SyStrnicmp(pName->zString,"__construct",sizeof("__construct")-1) == 0) ){
-		/* Not a magic rule, but the same KIND of rule and the same parking: php
-		 * checks a declaration php itself decides the meaning of. A private method
-		 * is never overridden, so `final` on one says nothing — php WARNS here (8.0+)
-		 * and compiles the class. PHL was silent at the declaration and then fataled
-		 * at the SUBCLASS that reused the name ("Cannot override final method"), a
-		 * class php accepts; the inheritance half is in PH7_ClassInherit.
-		 *
-		 * The CONSTRUCTOR is php's one exemption, and it is a deliberate one:
-		 * `final private function __construct()` is the singleton idiom -- private
-		 * to stop `new`, final to stop a subclass widening it back to public -- so
-		 * the modifier does say something there. Every other private method warns,
-		 * `__destruct`, `__clone` and a static one included. PHPUnit's TestSuite
-		 * declares exactly this and drew the warning on every single run. */
-		SyBufferFormat(zMagicErr,sizeof(zMagicErr),
-			"Private methods cannot be final as they are never overridden by other classes");
-		/* php's E_COMPILE_WARNING, not the E_WARNING the visibility rules above
-		 * raise -- swept out of php 8.5, which passes the visibility ones to a
-		 * user error handler and this one straight to default processing, and
-		 * hides exactly one of the two under
-		 * `error_reporting(E_ALL & ~E_COMPILE_WARNING)`. */
-		nMagicSeverity = 128 /* E_COMPILE_WARNING */;
-	}
 	if( nMagicSeverity == E_ERROR ){
 		/* Suppress the __toString rule below: php never reaches it on a
 		 * declaration the magic rules already rejected. */
@@ -2313,20 +2352,6 @@ SkipToStringType:
 		}
 		/* Only method signature is allowed */
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI /* ';'*/) == 0 ){
-			/* php words this as the declaration's problem rather than a missing
-			 * token -- an abstract method (an interface's included, which is
-			 * abstract by being one) is a promise, and a body makes it something
-			 * else. The two kinds get the two nouns php uses. */
-			if( iFlags & PH7_CLASS_ATTR_ABSTRACT ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-					"%s function %z::%z() cannot contain body",
-					(pClass->iFlags & PH7_CLASS_INTERFACE) ? "Interface" : "Abstract",
-					&pClass->sDisp,pName);
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
-				return SXERR_CORRUPT;
-			}
 			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
 				"Expected ';' after method signature '%z'",pName);
 				if( rc == SXERR_ABORT ){
@@ -2335,21 +2360,6 @@ SkipToStringType:
 				}
 				return SXERR_CORRUPT;
 			}
-	}
-	/* php: an abstract method in a class that was not DECLARED abstract is a fatal,
-	 * and it names the method -- distinct from the "contains N abstract methods"
-	 * wording php uses for an unimplemented INHERITED one, which
-	 * GenStateCheckAbstractMethods already handles. Interfaces and traits may carry
-	 * abstract methods freely. */
-	if( (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
-	 && (pClass->iFlags & (PH7_CLASS_ABSTRACT|PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT)) == 0 ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-			"Class %z declares abstract method %z() and must therefore be declared abstract",
-			&pClass->sDisp,pName);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
-		}
-		return SXRET_OK;
 	}
 	/* php: two methods of the same name in one class body is a fatal, and the
 	 * comparison is case-INSENSITIVE (hMethod now matches that way), so `f` and
@@ -2712,11 +2722,12 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 			return rc;
 		}
 	}
-	if( pClass->iFlags & PH7_CLASS_INTERFACE ){
-		/* An interface member is public by declaration, and its methods are
-		 * implicitly abstract -- so php refuses both `abstract` written out and
-		 * `final`, naming the method in each. */
-		if( sMods.iProtection != PH7_TKWRD_PUBLIC ){
+	if( (pClass->iFlags & PH7_CLASS_INTERFACE) && iKind != GEN_MEMBER_METHOD ){
+		/* An interface member is public by declaration. A METHOD is judged with
+		 * the rest of its declaration (GenStateJudgeMethodDecl); a private final
+		 * CONSTANT is refused for being both before php asks about the interface. */
+		if( sMods.iProtection != PH7_TKWRD_PUBLIC
+		 && !(iKind == GEN_MEMBER_CONST && sMods.bFinal && sMods.iProtection == PH7_TKWRD_PRIVATE) ){
 			SyString *pMember = (iKind == GEN_MEMBER_PROP) ? 0 : GenStateMemberNamePeek(&(*pGen));
 			if( iKind == GEN_MEMBER_PROP ){
 				/* php words the PROPERTY case as the property's problem, and names
@@ -2725,33 +2736,17 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 					"Property in interface cannot be protected or private");
 			}else if( pMember ){
 				rc = PH7_GenCompileError(pGen,E_ERROR,sMods.nLine,
-					"Access type for interface %s %z::%z%s must be public",
-					(iKind == GEN_MEMBER_CONST) ? "constant" : "method",pName,pMember,
-					(iKind == GEN_MEMBER_CONST) ? "" : "()");
+					"Access type for interface constant %z::%z must be public",pName,pMember);
 			}else{
 				rc = PH7_GenCompileError(pGen,E_ERROR,sMods.nLine,
-					"Access type for interface %s must be public",
-					(iKind == GEN_MEMBER_CONST) ? "constant" : "method");
+					"Access type for interface constant must be public");
 			}
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		if( iKind == GEN_MEMBER_METHOD && (sMods.bFinal || sMods.bAbstract) ){
-			SyString *pMember = GenStateMemberNamePeek(&(*pGen));
-			const char *zWhat = sMods.bFinal ? "final" : "abstract";
-			if( pMember ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,sMods.nLine,
-					"Interface method %z::%z() must not be %s",pName,pMember,zWhat);
-			}else{
-				rc = PH7_GenCompileError(pGen,E_ERROR,sMods.nLine,
-					"Interface method must not be %s",zWhat);
-			}
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
-		}
-		/* Both remaining kinds are abstract in an interface: a method has no body
-		 * to compile, and a property is a HOOKED requirement (a plain one is
-		 * GenStateCompileClassAttr's own "Interfaces may only include hooked
-		 * properties"). */
-		if( iKind != GEN_MEMBER_CONST ){
+		/* A property is a HOOKED requirement in an interface, so abstract (a plain
+		 * one is GenStateCompileClassAttr's own "Interfaces may only include
+		 * hooked properties"). */
+		if( iKind == GEN_MEMBER_PROP ){
 			sMods.iFlags |= PH7_CLASS_ATTR_ABSTRACT;
 		}
 	}
@@ -2759,9 +2754,7 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 		return GenStateCompileClassConstant(&(*pGen),sMods.iProtection,sMods.iFlags,pClass);
 	}
 	if( iKind == GEN_MEMBER_METHOD ){
-		/* An interface method is a SIGNATURE: it has no body to compile. */
-		return GenStateCompileClassMethod(&(*pGen),sMods.iProtection,sMods.iFlags,
-			(pClass->iFlags & PH7_CLASS_INTERFACE) ? FALSE : TRUE,pClass);
+		return GenStateCompileClassMethod(&(*pGen),sMods.iProtection,sMods.iFlags,pClass);
 	}
 	return GenStateCompileClassAttr(&(*pGen),sMods.iProtection,sMods.iFlags,pClass);
 }
