@@ -4069,6 +4069,51 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
  * Well,actually this language construct is a NO-OP in the current release of the PH7 engine.
  */
 /*
+ * Where a directive's value ends: the next comma outside any bracket, or the
+ * end of the list. The head scan already read the value as an expression.
+ */
+static SyToken * DeclareValueEnd(SyToken *pVal,SyToken *pEnd)
+{
+	int iDepth = 0;
+	while( pVal < pEnd && !(iDepth == 0 && (pVal->nType & PH7_TK_COMMA)) ){
+		if( pVal->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+			iDepth++;
+		}else if( pVal->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+			iDepth--;
+		}
+		pVal++;
+	}
+	return pVal;
+}
+/*
+ * Is a directive's value a LITERAL to php -- one number or string, however many
+ * parentheses wrap it? A sign, a constant, `true`, an array, an expression or a
+ * string with a variable in it is not.
+ */
+static int DeclareValueIsLiteral(SyToken *pVal,SyToken *pEnd)
+{
+	while( pEnd - pVal >= 3 && (pVal->nType & PH7_TK_LPAREN) && (pEnd[-1].nType & PH7_TK_RPAREN) ){
+		pVal++;
+		pEnd--;
+	}
+	if( pEnd - pVal != 1 ){
+		return 0;
+	}
+	if( pVal->nType & (PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_SSTR|PH7_TK_NOWDOC) ){
+		return 1;
+	}
+	if( pVal->nType & (PH7_TK_DSTR|PH7_TK_HEREDOC) ){
+		sxu32 k;
+		for( k = 0 ; k < pVal->sData.nByte ; ++k ){
+			if( pVal->sData.zString[k] == '$' ){
+				return 0;
+			}
+		}
+		return 1;
+	}
+	return 0;
+}
+/*
  * Match a directive name against a known literal (case-insensitive).
  */
 static int DeclareNameIs(SyString *pName, const char *zWant, sxu32 nWant)
@@ -4077,6 +4122,99 @@ static int DeclareNameIs(SyString *pName, const char *zWant, sxu32 nWant)
 	    && SyStrnicmp(SyStringData(pName), zWant, nWant) == 0;
 }
 
+/*
+ * php's grammar for the head of a `declare`: `( name = expr {, name = expr} )`,
+ * read the way its parser reads it -- so the first token that breaks the shape
+ * is the one named, with what it wanted there: an identifier (a reserved word
+ * is not one), "=", or "," or ")" once a value is complete. Input that ends
+ * inside a parenthesis is the scanner's "Unclosed '('" instead, reported where
+ * the input ends. pIn is the token after the '('. SXRET_OK when the head is
+ * well formed; otherwise the diagnostic's status.
+ */
+static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken *pIn)
+{
+	SyToken *p = pIn, *pEnd = pGen->pEnd;
+	sxu32 nOpenLine = pOpen->nLine;
+#define DECLARE_REFUSED(RC) ((RC) == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX)
+#define DECLARE_UNCLOSED(LINE) DECLARE_REFUSED(PH7_GenCompileError(&(*pGen),E_PARSE, \
+	(pGen->bChunkAtEof && pGen->nChunkEofLine > (LINE)) ? pGen->nChunkEofLine : (LINE), \
+	"Unclosed '(' on line %u",(LINE)))
+	for(;;){
+		if( p >= pEnd ){
+			return DECLARE_UNCLOSED(nOpenLine);
+		}
+		if( (p->nType & PH7_TK_ID) == 0 || PH7_ReservedWordKind(p) != PH7_RSV_NONE ){
+			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"identifier"));
+		}
+		p++;
+		if( p >= pEnd ){
+			return DECLARE_UNCLOSED(nOpenLine);
+		}
+		if( (p->nType & PH7_TK_EQUAL) == 0 ){
+			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\"=\""));
+		}
+		p++;
+		/* The value: operands joined by binary operators. */
+		for(;;){
+			/* Prefix operators, then one operand. */
+			while( p < pEnd && (p->nType & PH7_TK_OP) && p->pUserData
+			 && ( ((const ph7_expr_op *)p->pUserData)->iPrec == 4
+			   || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ADD
+			   || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_SUB ) ){
+				p++;
+			}
+			if( p >= pEnd ){
+				return DECLARE_UNCLOSED(nOpenLine);
+			}
+			if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+				SyToken *pClose = 0;
+				sxu32 nIn = p->nType & PH7_TK_LPAREN ? PH7_TK_LPAREN : PH7_TK_OSB;
+				sxu32 nOut = nIn == PH7_TK_LPAREN ? PH7_TK_RPAREN : PH7_TK_CSB;
+				PH7_DelimitNestedTokens(&p[1],pEnd,nIn,nOut,&pClose);
+				if( pClose >= pEnd ){
+					return DECLARE_UNCLOSED(p->nLine);
+				}
+				p = &pClose[1];
+			}else if( p->nType & PH7_TK_DOLLAR ){
+				p++;
+				if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					p++;
+				}
+			}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_DSTR
+				|PH7_TK_SSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC|PH7_TK_NSSEP) ){
+				p++;
+				/* `A\B`, `A::B`, `C::class` */
+				while( p + 1 < pEnd && ((p->nType & PH7_TK_NSSEP)
+				 || ((p->nType & PH7_TK_OP) && p->sData.nByte == 2 && p->sData.zString[0] == ':'))
+				 && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					p += 2;
+				}
+			}else{
+				return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
+			}
+			if( p >= pEnd ){
+				return DECLARE_UNCLOSED(nOpenLine);
+			}
+			if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_ID) == 0
+			 && ((const ph7_expr_op *)p->pUserData)->iPrec >= 5
+			 && ((const ph7_expr_op *)p->pUserData)->iOp != EXPR_OP_COMMA ){
+				p++;
+				continue;
+			}
+			break;
+		}
+		if( p->nType & PH7_TK_COMMA ){
+			p++;
+			continue;
+		}
+		if( p->nType & PH7_TK_RPAREN ){
+			return SXRET_OK;
+		}
+		return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\",\" or \")\""));
+	}
+#undef DECLARE_REFUSED
+#undef DECLARE_UNCLOSED
+}
 PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 {
 	sxu32 nLine = pGen->pIn->nLine;
@@ -4096,6 +4234,10 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		goto Synchro;
 	}
 	pGen->pIn++; /* Jump the left parenthesis */
+	rc = GenStateDeclareHeadScan(&(*pGen),&pGen->pIn[-1],pGen->pIn);
+	if( rc != SXRET_OK ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	pBodyStart = pGen->pIn;
 	/* Delimit the directive body (between the outer '(' and its matching ')'). */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pBodyEnd);
@@ -4208,20 +4350,37 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			}
 			pGen->bStrictTypes = (sxi8)iStrictValue;
 		}else if( DeclareNameIs(pDirName, "encoding", sizeof("encoding")-1) ){
+			SyToken *pValEnd = DeclareValueEnd(pValTok,pBodyEnd);
+			if( pValEnd - pValTok == 1 && (pValTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				/* A constant NAME is the one value php's folder leaves unresolved.
+				 * php raises this one from its parser, so no stack trace follows. */
+				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
+				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Encoding must be a literal");
+				if( rc == SXERR_ABORT ) return SXERR_ABORT;
+				return SXRET_OK;
+			}
 			/* php always ignores declare(encoding=...) unless it was built with
 			 * Zend multibyte, and says so in these exact words. */
 			/* php's E_COMPILE_WARNING (probe-verified against 8.5). */
 			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
 				"declare(encoding=...) ignored because Zend multibyte feature is turned off by settings");
+		}else if( DeclareNameIs(pDirName, "ticks", sizeof("ticks")-1) ){
+			if( !DeclareValueIsLiteral(pValTok,DeclareValueEnd(pValTok,pBodyEnd)) ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"declare(ticks) value must be a literal");
+				if( rc == SXERR_ABORT ) return SXERR_ABORT;
+				return SXRET_OK;
+			}
+			/* Accepted as a no-op. This used to emit a NOTICE naming the upstream
+			 * engine and its version ("the declare construct is a no-op in the
+			 * current release of the PH7(2.1.4) engine") — php prints nothing at
+			 * all for `declare(ticks=1)`, and leaking the old engine's branding
+			 * into user-visible diagnostics was wrong on its own. */
 		}else{
-			/* Other directives (ticks and friends) are accepted as no-ops.
-			 * This used to emit a NOTICE naming the upstream engine and its
-			 * version ("the declare construct is a no-op in the current release
-			 * of the PH7(2.1.4) engine") — php prints nothing at all for
-			 * `declare(ticks=1)`, and leaking the old engine's branding into
-			 * user-visible diagnostics was wrong on its own. */
+			/* Any other name is php's E_COMPILE_WARNING, spelled as written. */
+			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
+				"Unsupported declare '%z'",pDirName);
 		}
-		pCursor = pValTok + 1;
+		pCursor = DeclareValueEnd(pValTok,pBodyEnd);
 		/* Consume separating comma (or end). */
 		if( pCursor < pBodyEnd ){
 			if( (pCursor->nType & PH7_TK_COMMA) == 0 ){
