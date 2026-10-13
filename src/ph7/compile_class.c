@@ -1362,6 +1362,26 @@ loop:
 		}
 		goto Synchronize;
 	}
+	/* readonly property rules (PHP 8.1), in php's order and before the
+	 * asymmetric ones its declaration applies: must be typed, no default, not
+	 * static. PHP-exact diagnostics. */
+	if( iFlags & PH7_CLASS_ATTR_READONLY ){
+		const char *zRoErr = 0;
+		if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+			zRoErr = "Readonly property %z::$%z must have type";
+		}else if( pGen->pIn->nType & PH7_TK_EQUAL ){
+			zRoErr = "Readonly property %z::$%z cannot have default value";
+		}else if( iFlags & PH7_CLASS_ATTR_STATIC ){
+			zRoErr = "Static property %z::$%z cannot be readonly";
+		}
+		if( zRoErr ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,zRoErr,&pClass->sDisp,pName);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
+	}
 	/* Asymmetric-visibility rules (PHP 8.4): the property must be typed, and
 	 * the read visibility must not be narrower than the set visibility. */
 	if( iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET|PH7_CLASS_ATTR_PUBLIC_SET) ){
@@ -1387,25 +1407,6 @@ loop:
 		 * php's implicit protected(set). */
 		if( iSetLevel == iProtection && iSetLevel != PH7_CLASS_PROT_PUBLIC ){
 			iFlags &= ~(PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET);
-		}
-	}
-	/* readonly property rules (PHP 8.1): cannot be static, must be typed, and
-	 * cannot carry a default value. PHP-exact diagnostics. */
-	if( iFlags & PH7_CLASS_ATTR_READONLY ){
-		const char *zRoErr = 0;
-		if( iFlags & PH7_CLASS_ATTR_STATIC ){
-			zRoErr = "Static property %z::$%z cannot be readonly";
-		}else if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
-			zRoErr = "Readonly property %z::$%z must have type";
-		}else if( pGen->pIn->nType & PH7_TK_EQUAL ){
-			zRoErr = "Readonly property %z::$%z cannot have default value";
-		}
-		if( zRoErr ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,zRoErr,&pClass->sDisp,pName);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-			goto Synchronize;
 		}
 	}
 	/* Reject disallowed pseudo-types (callable/mixed/iterable) on the main
@@ -2241,24 +2242,34 @@ SkipToStringType:
 				 * modifiers 36), which is php's own asymmetry, not a gap. */
 				iAttrFlags |= PH7_CLASS_ATTR_FINAL;
 			}
-			if( pArg->iFlags & (VM_FUNC_ARG_PRIV_SET|VM_FUNC_ARG_PROT_SET) ){
-				/* Asymmetric set-visibility on a promoted property (PHP 8.4) */
+			if( pArg->iFlags & (VM_FUNC_ARG_PRIV_SET|VM_FUNC_ARG_PROT_SET|VM_FUNC_ARG_PUB_SET) ){
+				/* Asymmetric set-visibility on a promoted property (PHP 8.4): php
+				 * declares it through the same door as a class body's, so the same
+				 * two rules -- typed, and a read visibility no weaker than the set
+				 * one -- and the same dropping of a set visibility equal to the read
+				 * one (public(set) stays, as there: it is what keeps a public
+				 * readonly property from php's implicit protected(set)). */
+				sxi32 iSetLevel = (pArg->iFlags & VM_FUNC_ARG_PRIV_SET) ? PH7_CLASS_PROT_PRIVATE
+					: (pArg->iFlags & VM_FUNC_ARG_PROT_SET) ? PH7_CLASS_PROT_PROTECTED
+					: PH7_CLASS_PROT_PUBLIC;
+				const char *zAvErr = 0;
 				if( (iAttrFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
-					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
-						"Property with asymmetric visibility %z::$%z must have type",
-						&pClass->sDisp,&pArg->sName);
+					zAvErr = "Property with asymmetric visibility %z::$%z must have type";
+				}else if( pArg->iPromoteVis > iSetLevel ){
+					zAvErr = "Visibility of property %z::$%z must not be weaker than set visibility";
+				}
+				if( zAvErr ){
+					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,zAvErr,&pClass->sDisp,&pArg->sName);
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}
 					goto Synchronize;
 				}
-				/* One equal to the read visibility is dropped, as in a class body. */
-				if( (pArg->iFlags & VM_FUNC_ARG_PRIV_SET) ){
-					if( pArg->iPromoteVis != PH7_CLASS_PROT_PRIVATE ){
-						iAttrFlags |= PH7_CLASS_ATTR_PRIVATE_SET;
-					}
-				}else if( pArg->iPromoteVis != PH7_CLASS_PROT_PROTECTED ){
-					iAttrFlags |= PH7_CLASS_ATTR_PROTECTED_SET;
+				if( iSetLevel == PH7_CLASS_PROT_PUBLIC ){
+					iAttrFlags |= PH7_CLASS_ATTR_PUBLIC_SET;
+				}else if( iSetLevel != pArg->iPromoteVis ){
+					iAttrFlags |= (iSetLevel == PH7_CLASS_PROT_PRIVATE)
+						? PH7_CLASS_ATTR_PRIVATE_SET : PH7_CLASS_ATTR_PROTECTED_SET;
 				}
 			}
 			pAttr = PH7_NewClassAttr(pGen->pVm,&pArg->sName,nPLine,pArg->iPromoteVis,iAttrFlags);

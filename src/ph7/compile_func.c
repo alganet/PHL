@@ -236,6 +236,8 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 				sArg.iFlags |= VM_FUNC_ARG_PRIV_SET;
 			}else if( iSetVisFlag == PH7_CLASS_ATTR_PROTECTED_SET ){
 				sArg.iFlags |= VM_FUNC_ARG_PROT_SET;
+			}else if( iSetVisFlag == PH7_CLASS_ATTR_PUBLIC_SET ){
+				sArg.iFlags |= VM_FUNC_ARG_PUB_SET;
 			}
 			if( bFinal ){
 				sArg.iFlags |= VM_FUNC_ARG_FINAL;
