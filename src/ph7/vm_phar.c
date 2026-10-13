@@ -5094,9 +5094,23 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	}
 	if( bFresh && bForced ){
 		/* A name whose extension says tar or zip opens the archive as the
-		 * class asked, whatever it carries. */
+		 * class asked, whatever it carries -- and only as that format: any
+		 * other is refused by the route the name took, and stays open as the
+		 * class's kind. */
 		pPhar->bData = bData;
+		if( pPhar->iFormat != bForced ){
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",bForced == PHAR_FORMAT_TAR
+				? "phar tar error: \"%.*s\" already exists as a regular phar and must be deleted from disk prior to creating as a tar-based phar"
+				: "phar zip error: phar \"%.*s\" already exists as a regular phar and must be deleted from disk prior to creating as a zip-based phar",
+				nArch,zPath);
+		}
 	}else{
+		if( bData && !bFresh && pPhar->iFormat == PHAR_FORMAT_PHAR ){
+			/* ...which a PharData then finds open, by its name. */
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Cannot open '%.*s' as a PharData object. Use Phar::__construct() for executable archives",
+				nArch,zPath);
+		}
 		if( !bData && !bFresh && PharReadonly(pCtx->pVm)
 		 && (pPhar->iFormat == PHAR_FORMAT_TAR || pPhar->iFormat == PHAR_FORMAT_ZIP)
 		 && PharFindName(pPhar,".phar/stub.php",sizeof(".phar/stub.php")-1) == 0 ){
