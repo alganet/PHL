@@ -259,8 +259,8 @@ PH7_PRIVATE sxi32 PH7_CompileEnum(ph7_gen_state *pGen);
 PH7_PRIVATE int GenStateStartsModifiedClass(SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE int GenStateStartsEnumDecl(SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE int GenStateIsReadonly(SyToken *pTok);
-PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToken **ppDup);
-PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyToken *pDup,sxu32 nLine);
+PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd);
+PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE sxi32 GenStatePeekSetVisibility(SyToken *pTok,SyToken *pEnd,int *pnTok);
 PH7_PRIVATE sxi32 GenStateSetVisFlag(sxi32 nKw);
 /* What a member-modifier run turned out to modify (php's zend_modifier_target). */

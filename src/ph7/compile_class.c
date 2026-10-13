@@ -7512,19 +7512,15 @@ static int GenStateTokenIsClassModifier(SyToken *pTok,sxi32 *piFlag)
  * token is reported via *ppDup (NULL when none); pass 0 for ppDup to ignore it.
  * This stays side-effect-free so it can be used for speculative look-ahead.
  */
-PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToken **ppDup)
+PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd)
 {
-	SyToken *pIn = *ppIn,*pDup = 0;
+	SyToken *pIn = *ppIn;
 	sxi32 iFlags = 0,iFlag;
 	while( pIn < pEnd && GenStateTokenIsClassModifier(pIn,&iFlag) ){
-		if( (iFlags & iFlag) && pDup == 0 ){
-			pDup = pIn;
-		}
 		iFlags |= iFlag;
 		pIn++;
 	}
 	*ppIn = pIn;
-	if( ppDup ){ *ppDup = pDup; }
 	return iFlags;
 }
 /*
@@ -7536,15 +7532,15 @@ PH7_PRIVATE sxi32 GenStateScanClassModifiers(SyToken **ppIn,SyToken *pEnd,SyToke
  */
 PH7_PRIVATE int GenStateStartsModifiedClass(SyToken *pIn,SyToken *pEnd)
 {
-	sxi32 iFlags = GenStateScanClassModifiers(&pIn,pEnd,0);
+	sxi32 iFlags = GenStateScanClassModifiers(&pIn,pEnd);
 	return iFlags != 0 && pIn < pEnd && (pIn->nType & PH7_TK_KEYWORD)
 		&& (sxu32)SX_PTR_TO_INT(pIn->pUserData) == PH7_TKWRD_CLASS;
 }
 /*
  * Return TRUE when the token stream starts `readonly class …` in a `new`
  * operand — PHP 8.3's readonly ANONYMOUS class. `readonly` is the only modifier
- * php admits there: `new final class {}` and `new abstract class {}` are parse
- * errors, so this deliberately does NOT reuse GenStateScanClassModifiers.
+ * php admits there (the others are refused at the `new`, by ExprReservedOperand),
+ * so this deliberately does NOT reuse GenStateScanClassModifiers.
  */
 PH7_PRIVATE int GenStateStartsReadonlyAnonClass(SyToken *pIn,SyToken *pEnd)
 {
@@ -7574,38 +7570,44 @@ PH7_PRIVATE int GenStateStartsReadonlyAnonClass(SyToken *pIn,SyToken *pEnd)
  */
 PH7_PRIVATE sxi32 PH7_CompileClassModifiers(ph7_gen_state *pGen)
 {
-	SyToken *pDup;
-	sxi32 iFlags = GenStateScanClassModifiers(&pGen->pIn,pGen->pEnd,&pDup);
-	if( GenStateClassModifierClash(&(*pGen),iFlags,pDup,pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : pDup ? pDup->nLine : 1) < 0 ){
+	SyToken *pRun = pGen->pIn;
+	sxi32 iFlags = GenStateScanClassModifiers(&pGen->pIn,pGen->pEnd);
+	if( GenStateClassModifierClash(&(*pGen),pRun,pGen->pEnd) < 0 ){
 		return SXERR_ABORT;
 	}
 	return GenStateCompileClass(&(*pGen),iFlags);
 }
 /*
- * php's refusals of a class-modifier COMBINATION, which its parser raises as the
- * run is read, whatever follows it: a repeated modifier, and `abstract` with
- * `final`. Answers -1 to abort, 1 when one was raised, 0 otherwise.
+ * php's refusals of a class-modifier COMBINATION (zend_add_class_modifier),
+ * which its parser raises as each modifier of the run at pIn is reduced, whatever
+ * follows the run. One pass in written order, each modifier asked a repeated
+ * abstract, final or readonly, and then abstract with final -- so `final abstract
+ * final` is the abstract-class refusal, not the duplicate. It names the modifier
+ * at fault, in php's lowercase, on that modifier's own line. Answers -1 to abort,
+ * 1 when one was raised, 0 otherwise.
  */
-PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,sxi32 iFlags,SyToken *pDup,sxu32 nLine)
+PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
 {
-	int bSaid = 0;
-	if( pDup ){
-		if( PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pDup->nLine,
-				"Multiple %z modifiers are not allowed",&pDup->sData) == SXERR_ABORT ){
-			return -1;
+	sxi32 iFlags = 0,iFlag;
+	const char *zMsg = 0;
+	for( ; pIn < pEnd && GenStateTokenIsClassModifier(pIn,&iFlag) ; pIn++ ){
+		if( iFlags & iFlag ){
+			zMsg = (iFlag == PH7_CLASS_ABSTRACT) ? "Multiple abstract modifiers are not allowed"
+				: (iFlag == PH7_CLASS_FINAL) ? "Multiple final modifiers are not allowed"
+				: "Multiple readonly modifiers are not allowed";
+			break;
 		}
-		bSaid = 1;
-	}
-	if( (iFlags & (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT))
-		== (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT) ){
-		pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-		if( PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nLine,
-				"Cannot use the final modifier on an abstract class") == SXERR_ABORT ){
-			return -1;
+		iFlags |= iFlag;
+		if( (iFlags & (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT)) == (PH7_CLASS_FINAL|PH7_CLASS_ABSTRACT) ){
+			zMsg = "Cannot use the final modifier on an abstract class";
+			break;
 		}
-		bSaid = 1;
 	}
-	return bSaid;
+	if( zMsg == 0 ){
+		return 0;
+	}
+	pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
+	return PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pIn->nLine,"%s",zMsg) == SXERR_ABORT ? -1 : 1;
 }
 /*
  * Compile a user-defined trait.

@@ -5203,9 +5203,9 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	switch( nKw ){
 	case PH7_TKWRD_ABSTRACT:
 	case PH7_TKWRD_FINAL: {
-		SyToken *pRun = pIn,*pDup = 0;
+		SyToken *pRun = pIn;
 		int iClash;
-		sxi32 iMods = GenStateScanClassModifiers(&pRun,pGen->pEnd,&pDup);
+		sxi32 iMods = GenStateScanClassModifiers(&pRun,pGen->pEnd);
 		if( iMods == 0 ){
 			return 0;
 		}
@@ -5215,12 +5215,15 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 			SyToken *pBad;
 			if( &pRun[1] < pGen->pEnd && PH7_IsClassNameToken(&pRun[1])
 			 && GenStateHeaderMissesBrace(&pRun[1],pGen->pEnd,PH7_TKWRD_CLASS,&pBad,&zWant) ){
-				*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
+				/* php refused the run while reducing it, before it read the header. */
+				iClash = GenStateClassModifierClash(&(*pGen),pIn,pGen->pEnd);
+				*pRc = iClash < 0 ? SXERR_ABORT
+					: iClash > 0 ? SXRET_OK : PH7_GenNameLookahead(pGen,pBad,zWant);
 				return 1;
 			}
 			return 0;
 		}
-		iClash = GenStateClassModifierClash(&(*pGen),iMods,pDup,pIn->nLine);
+		iClash = GenStateClassModifierClash(&(*pGen),pIn,pGen->pEnd);
 		if( iClash ){
 			*pRc = iClash < 0 ? SXERR_ABORT : SXRET_OK;
 			return 1;
