@@ -2219,13 +2219,15 @@ static void PharForget(phl_phar *pPhar)
 /*
  * One user of an archive lets it go. php forgets an archive with nothing in
  * its manifest the moment the last user does (phar_archive_delref): a new one
- * never written, or one whose entries were all deleted. A later door finds no
+ * never written, or one whose entries were all deleted -- and one compressed as
+ * a whole that has no alias, such as a conversion wrote. A later door finds no
  * archive by that name, and reads the file again if there is one -- which a
  * phar with no entries is refused as.
  */
 static void PharUnref(phl_phar *pPhar)
 {
-	if( --pPhar->nRef <= 0 && pPhar->nEnt == 0 ){
+	if( --pPhar->nRef <= 0 && (pPhar->nEnt == 0
+	 || (pPhar->bWholeGz && pPhar->bNoAlias && SyBlobLength(&pPhar->sAlias) == 0)) ){
 		PharForget(pPhar);
 	}
 }
@@ -6562,6 +6564,293 @@ static sxi32 PharNewIterator(ph7_context *pCtx,const char *zClass,int nArg,ph7_v
 	rc = PH7_VmCallClassMethod(pVm,pObj,pCons,0,nArg,apArg);
 	return rc == SXRET_OK ? PH7_OK : rc;
 }
+/* ---- converting an archive to another format or compression ---- */
+/*
+ * php's conversion (phar_convert_to_other + phar_rename_archive): a NEW archive
+ * of the format asked for, holding a copy of every entry and the archive's
+ * metadata, written next to the source under the source's name with its
+ * archive extension replaced -- the longest of php's own extensions it ends
+ * with, else its last one -- and then opened by that name as a Phar or a
+ * PharData. The source is left as it was. Its stub is not carried over: the
+ * new archive gets the format's own. zExt is the extension asked for, or 0.
+ */
+static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int bGz,
+	const char *zExt,int nExt)
+{
+	static const char * const azStrip[] = {
+		".phar.tar.bz2", ".phar.tar.gz", ".phar.php", ".phar.bz2", ".phar.zip",
+		".phar.tar", ".phar.gz", ".tar.bz2", ".tar.gz", ".phar", ".tar", ".zip"
+	};
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zSrc = (const char *)SyBlobData(&pSrc->sPath);
+	int nSrc = (int)SyBlobLength(&pSrc->sPath);
+	int iBase,nBase,i,iExt = 0,nExtFound = 0,rc;
+	phl_phar *pNew;
+	phl_phar_ent *pEnt;
+	SyBlob sNew;
+	ph7_value sArg,sObj,*apCtor[1];
+	if( iFmt == PHAR_FORMAT_PHAR ){
+		bData = 0;
+	}
+	if( iFmt == PHAR_FORMAT_ZIP ){
+		bGz = 0;
+	}
+	if( zExt == 0 ){
+		zExt = iFmt == PHAR_FORMAT_ZIP ? (bData ? "zip" : "phar.zip")
+		     : iFmt == PHAR_FORMAT_TAR ? (bGz ? (bData ? "tar.gz" : "phar.tar.gz") : (bData ? "tar" : "phar.tar"))
+		     : (bGz ? "phar.gz" : "phar");
+		nExt = (int)SyStrlen(zExt);
+	}else if( PharPathCheck(&zExt,&nExt) != 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",bData
+			? "data phar converted from \"%.*s\" has invalid extension %.*s"
+			: "phar converted from \"%.*s\" has invalid extension %.*s",nSrc,zSrc,nExt,zExt);
+	}
+	/* The source's name, less its archive extension. */
+	for( iBase = nSrc ; iBase > 0 && zSrc[iBase-1] != '/' ; --iBase ){}
+	nBase = nSrc - iBase;
+	for( i = 0 ; i < (int)SX_ARRAYSIZE(azStrip) ; ++i ){
+		int n = (int)SyStrlen(azStrip[i]);
+		if( nBase > n && SyMemcmp(&zSrc[nSrc - n],azStrip[i],(sxu32)n) == 0 ){
+			nBase -= n;
+			break;
+		}
+	}
+	if( i == (int)SX_ARRAYSIZE(azStrip) ){
+		int j;
+		for( j = nBase - 1 ; j >= 0 && zSrc[iBase + j] != '.' ; --j ){}
+		if( j >= 0 ){
+			nBase = j;
+		}
+	}
+	if( nExt > 0 && zExt[0] == '.' ){
+		zExt++;
+		nExt--;
+	}
+	SyBlobInit(&sNew,&pVm->sAllocator);
+	SyBlobAppend(&sNew,zSrc,(sxu32)(iBase + nBase));
+	SyBlobAppend(&sNew,".",1);
+	SyBlobAppend(&sNew,zExt,(sxu32)nExt);
+	SyBlobNullAppend(&sNew);
+	if( PharFindByPath(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew)) ){
+		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Unable to add newly converted phar \"%.*s\" to the list of phars, a phar with that name already exists",
+			(int)SyBlobLength(&sNew),(const char *)SyBlobData(&sNew));
+		SyBlobRelease(&sNew);
+		return rc;
+	}
+	if( !PharPathMissing(pVm,(const char *)SyBlobData(&sNew)) ){
+		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"phar \"%.*s\" exists and must be unlinked prior to conversion",
+			(int)SyBlobLength(&sNew),(const char *)SyBlobData(&sNew));
+		SyBlobRelease(&sNew);
+		return rc;
+	}
+	if( !PharNameDetect(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew),!bData,1,
+			&iExt,&nExtFound) ){
+		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",bData
+			? "data phar \"%.*s\" has invalid extension %.*s" : "phar \"%.*s\" has invalid extension %.*s",
+			(int)SyBlobLength(&sNew),(const char *)SyBlobData(&sNew),nExt,zExt);
+		SyBlobRelease(&sNew);
+		return rc;
+	}
+	pNew = PharNewEmpty(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew),iFmt,bData);
+	if( pNew == 0 ){
+		SyBlobRelease(&sNew);
+		return PH7_OK;
+	}
+	pNew->bWriteable = 1;
+	pNew->bWholeGz = bGz;
+	SyBlobAppend(&pNew->sMeta,SyBlobData(&pSrc->sMeta),SyBlobLength(&pSrc->sMeta));
+	if( bData || SyBlobLength(&pSrc->sAlias) < 1 || pSrc->bTmpAlias ){
+		/* A data archive has no alias, and an executable one keeps none
+		 * the source only went by for the run. */
+		pNew->bNoAlias = 1;
+	}else{
+		/* ...while a stored one becomes the new name, for this run only. */
+		SyBlobAppend(&pNew->sAlias,SyBlobData(&sNew),SyBlobLength(&sNew));
+		pNew->bTmpAlias = 1;
+	}
+	for( pEnt = pSrc->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		phl_phar_ent *pCopy;
+		if( PharIsMagicName((const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName))
+		 || PharEntLoad(pSrc,pEnt) != 0 ){
+			continue;
+		}
+		pCopy = PharNewEnt(pNew,(const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName));
+		if( pCopy == 0 ){
+			break;
+		}
+		SyBlobAppend(&pCopy->sData,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
+		SyBlobAppend(&pCopy->sMeta,SyBlobData(&pEnt->sMeta),SyBlobLength(&pEnt->sMeta));
+		pCopy->nSize = pEnt->nSize;
+		pCopy->nCompSize = pEnt->nSize;
+		pCopy->nCrc = pEnt->nCrc;
+		pCopy->nFlags = pEnt->nFlags;
+		pCopy->iTime = pEnt->iTime;
+		pCopy->bDir = pEnt->bDir;
+		pCopy->bLoaded = 1;
+	}
+	if( PharCommit(pNew) != 0 ){
+		PharForget(pNew);
+		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"unable to create temporary file");
+		SyBlobRelease(&sNew);
+		return rc;
+	}
+	/* ...and opened by its name, as php's own constructor call does. */
+	PH7_MemObjInit(pVm,&sArg);
+	PH7_MemObjInit(pVm,&sObj);
+	ph7_value_string(&sArg,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew));
+	SyBlobRelease(&sNew);
+	apCtor[0] = &sArg;
+	rc = PharNewIterator(pCtx,bData ? "PharData" : "Phar",1,apCtor,&sObj);
+	if( rc == PH7_OK ){
+		ph7_result_value(pCtx,&sObj);
+	}
+	PH7_MemObjRelease(&sObj);
+	PH7_MemObjRelease(&sArg);
+	return rc == PH7_EXCEPTION || rc == PH7_ABORT ? rc : PH7_OK;
+}
+/* The whole-archive compression a conversion is asked for: *pbGz, or -1 when
+ * php refuses it. A null (or php's retained 9021976) keeps the source's. */
+static int PharConvertMethod(ph7_context *pCtx,phl_phar *pSrc,ph7_value *pArg,int iFmt,int *pbGz)
+{
+	sxi64 iMethod;
+	if( pArg == 0 || ph7_value_is_null(pArg) || (iMethod = ph7_value_to_int64(pArg)) == 9021976 ){
+		*pbGz = pSrc->bWholeGz;
+		return 0;
+	}
+	if( iMethod == 0 ){
+		*pbGz = 0;
+		return 0;
+	}
+	if( iMethod == PHAR_C_GZ || iMethod == PHAR_C_BZ2 ){
+		const char *zName = iMethod == PHAR_C_GZ ? "gzip" : "bz2";
+		if( iFmt == PHAR_FORMAT_ZIP ){
+			PH7_VmThrowException(pCtx,"BadMethodCallException",
+				"Cannot compress entire archive with %s, zip archives do not support whole-archive compression",zName);
+			return -1;
+		}
+#ifdef PH7_ENABLE_ZLIB
+		if( iMethod == PHAR_C_GZ ){
+			*pbGz = 1;
+			return 0;
+		}
+#endif
+		PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot compress entire archive with %s, enable ext/%s in php.ini",zName,
+			iMethod == PHAR_C_GZ ? "zlib" : "bz2");
+		return -1;
+	}
+	PH7_VmThrowException(pCtx,"BadMethodCallException",
+		"Unknown compression specified, please pass one of Phar::GZ or Phar::BZ2");
+	return -1;
+}
+/* The extension argument, or 0 for none. */
+static const char * PharConvertExt(int nArg,ph7_value **apArg,int iArg,int *pnExt)
+{
+	*pnExt = 0;
+	if( nArg <= iArg || ph7_value_is_null(apArg[iArg]) ){
+		return 0;
+	}
+	return ph7_value_to_string(apArg[iArg],pnExt);
+}
+static int vm_builtin_Phar_convertToExecutable(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	phl_phar *pPhar = PharThis(pCtx);
+	const char *zExt;
+	int iFmt,bGz,nExt;
+	if( pPhar == 0 ){
+		return PH7_OK;
+	}
+	ph7_result_null(pCtx);
+	if( PharReadonly(pCtx->pVm) ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Cannot write out executable phar archive, phar is read-only");
+	}
+	iFmt = nArg > 0 && !ph7_value_is_null(apArg[0]) ? (int)ph7_value_to_int64(apArg[0]) : 9021976;
+	if( iFmt == 9021976 ){
+		iFmt = pPhar->iFormat;
+	}else if( iFmt != PHAR_FORMAT_PHAR && iFmt != PHAR_FORMAT_TAR && iFmt != PHAR_FORMAT_ZIP ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Unknown file format specified, please pass one of Phar::PHAR, Phar::TAR or Phar::ZIP");
+	}
+	if( PharConvertMethod(pCtx,pPhar,nArg > 1 ? apArg[1] : 0,iFmt,&bGz) != 0 ){
+		return PH7_OK;
+	}
+	zExt = PharConvertExt(nArg,apArg,2,&nExt);
+	return PharConvert(pCtx,pPhar,iFmt,0,bGz,zExt,nExt);
+}
+static int vm_builtin_Phar_convertToData(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	phl_phar *pPhar = PharThis(pCtx);
+	const char *zExt;
+	int iFmt,bGz,nExt;
+	if( pPhar == 0 ){
+		return PH7_OK;
+	}
+	ph7_result_null(pCtx);
+	iFmt = nArg > 0 && !ph7_value_is_null(apArg[0]) ? (int)ph7_value_to_int64(apArg[0]) : 9021976;
+	if( iFmt == 9021976 ){
+		iFmt = pPhar->iFormat;
+	}else if( iFmt != PHAR_FORMAT_PHAR && iFmt != PHAR_FORMAT_TAR && iFmt != PHAR_FORMAT_ZIP ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Unknown file format specified, please pass one of Phar::TAR or Phar::ZIP");
+	}
+	if( iFmt == PHAR_FORMAT_PHAR ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Cannot write out data phar archive, use Phar::TAR or Phar::ZIP");
+	}
+	if( PharConvertMethod(pCtx,pPhar,nArg > 1 ? apArg[1] : 0,iFmt,&bGz) != 0 ){
+		return PH7_OK;
+	}
+	zExt = PharConvertExt(nArg,apArg,2,&nExt);
+	return PharConvert(pCtx,pPhar,iFmt,1,bGz,zExt,nExt);
+}
+/* compress() and decompress(): the same format, another whole-archive
+ * compression. A zip has none to change. */
+static int PharRecompress(ph7_context *pCtx,int nArg,ph7_value **apArg,int bDecompress)
+{
+	phl_phar *pPhar = PharThis(pCtx);
+	const char *zExt;
+	int bGz = 0,nExt;
+	if( pPhar == 0 ){
+		return PH7_OK;
+	}
+	ph7_result_null(pCtx);
+	if( PharReadonly(pCtx->pVm) && !pPhar->bData ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",bDecompress
+			? "Cannot decompress phar archive, phar is read-only"
+			: "Cannot compress phar archive, phar is read-only");
+	}
+	if( pPhar->iFormat == PHAR_FORMAT_ZIP ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",bDecompress
+			? "Cannot decompress zip-based archives with whole-archive compression"
+			: "Cannot compress zip-based archives with whole-archive compression");
+	}
+	if( !bDecompress ){
+		sxi64 iMethod = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
+		if( iMethod == 9021976 || (iMethod != 0 && PharConvertMethod(pCtx,pPhar,apArg[0],
+				pPhar->iFormat,&bGz) != 0) ){
+			if( iMethod == 9021976 ){
+				PH7_VmThrowException(pCtx,"BadMethodCallException",
+					"Unknown compression specified, please pass one of Phar::GZ or Phar::BZ2");
+			}
+			return PH7_OK;
+		}
+	}
+	zExt = PharConvertExt(nArg,apArg,bDecompress ? 0 : 1,&nExt);
+	return PharConvert(pCtx,pPhar,pPhar->iFormat == PHAR_FORMAT_TAR ? PHAR_FORMAT_TAR : PHAR_FORMAT_PHAR,
+		pPhar->bData,bGz,zExt,nExt);
+}
+static int vm_builtin_Phar_compress(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return PharRecompress(pCtx,nArg,apArg,0);
+}
+static int vm_builtin_Phar_decompress(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return PharRecompress(pCtx,nArg,apArg,1);
+}
 static int vm_builtin_Phar_buildFromDirectory(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -7832,6 +8121,16 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "compressFiles", PH7_MOD_PUBLIC, "int $compression", "@void",
 		  vm_builtin_Phar_compressFiles },
 		{ "decompressFiles", PH7_MOD_PUBLIC, "", "@true", vm_builtin_Phar_decompressFiles },
+		{ "compress", PH7_MOD_PUBLIC, "int $compression, ?string $extension = null", "@?Phar",
+		  vm_builtin_Phar_compress },
+		{ "decompress", PH7_MOD_PUBLIC, "?string $extension = null", "@?Phar",
+		  vm_builtin_Phar_decompress },
+		{ "convertToExecutable", PH7_MOD_PUBLIC,
+		  "?int $format = null, ?int $compression = null, ?string $extension = null", "@?Phar",
+		  vm_builtin_Phar_convertToExecutable },
+		{ "convertToData", PH7_MOD_PUBLIC,
+		  "?int $format = null, ?int $compression = null, ?string $extension = null", "@?PharData",
+		  vm_builtin_Phar_convertToData },
 		{ "copy", PH7_MOD_PUBLIC, "string $from, string $to", "@true", vm_builtin_Phar_copy },
 		{ "count", PH7_MOD_PUBLIC, "int $mode = COUNT_NORMAL", "@int", vm_builtin_Phar_count },
 		{ "delete", PH7_MOD_PUBLIC, "string $localName", "@true", vm_builtin_Phar_delete },
@@ -7949,6 +8248,10 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "__construct", PH7_MOD_PUBLIC,
 		  "string $filename, int $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS, "
 		  "?string $alias = null, int $format = 0", 0, vm_builtin_Phar_construct },
+		{ "compress", PH7_MOD_PUBLIC, "int $compression, ?string $extension = null", "@?PharData",
+		  vm_builtin_Phar_compress },
+		{ "decompress", PH7_MOD_PUBLIC, "?string $extension = null", "@?PharData",
+		  vm_builtin_Phar_decompress },
 		{ "setAlias", PH7_MOD_PUBLIC, "string $alias", "@bool", vm_builtin_Phar_setAlias },
 		{ "setDefaultStub", PH7_MOD_PUBLIC, "?string $index = null, ?string $webIndex = null",
 		  "@bool", vm_builtin_Phar_true },
