@@ -839,7 +839,14 @@ PH7_PRIVATE void PH7_ClassRenderDecl(ph7_vm *pVm,ph7_class *pScope,ph7_vm_func *
 {
 	ph7_vm_func_arg *aArgs = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
 	sxu32 nArg = SySetUsed(&pFunc->aArgs);
-	sxu32 i;
+	sxu32 i,nRequired = 0;
+	/* php prints a default only past the last REQUIRED parameter: one declared
+	 * optional ahead of a required one is required, and prints as such. */
+	for( i = 0 ; i < nArg ; ++i ){
+		if( SySetUsed(&aArgs[i].aByteCode) == 0 && !(aArgs[i].iFlags & VM_FUNC_ARG_VARIADIC) ){
+			nRequired = i + 1;
+		}
+	}
 	SyBlobAppend(pOut,"(",sizeof(char));
 	for( i = 0 ; i < nArg ; ++i ){
 		if( i > 0 ){
@@ -857,7 +864,7 @@ PH7_PRIVATE void PH7_ClassRenderDecl(ph7_vm *pVm,ph7_class *pScope,ph7_vm_func *
 		}
 		SyBlobAppend(pOut,"$",sizeof(char));
 		SyBlobAppend(pOut,SyStringData(&aArgs[i].sName),SyStringLength(&aArgs[i].sName));
-		if( SySetUsed(&aArgs[i].aByteCode) > 0 ){
+		if( SySetUsed(&aArgs[i].aByteCode) > 0 && i >= nRequired ){
 			SyBlobAppend(pOut," = ",sizeof(" = ")-1);
 			OoDeclDefault(pVm,pScope,&aArgs[i].aByteCode,pOut);
 		}
