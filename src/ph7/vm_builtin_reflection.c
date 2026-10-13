@@ -4808,9 +4808,38 @@ static int ReflectPropProtectedSet(ph7_class_attr *pAttr)
 	    && (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET) == 0
 	    && pAttr->iProtection == PH7_CLASS_PROT_PUBLIC;
 }
+/*
+ * php's IS_ABSTRACT on a property: one declared `abstract`, or one with a hook
+ * that has no body -- every hooked property an interface declares. The hooks
+ * are the synthesized `__phl_hook_get_NAME` / `__phl_hook_set_NAME` methods of
+ * the class that declared the property.
+ */
+static int ReflectPropAbstract(ph7_class_attr *pAttr)
+{
+	ph7_class *pDecl = pAttr->pDeclClass;
+	int k;
+	if( pAttr->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
+		return 1;
+	}
+	if( pDecl == 0 || (pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET)) == 0 ){
+		return 0;
+	}
+	for( k = 0 ; k < 2 ; ++k ){
+		char zHook[160];
+		ph7_class_method *pMeth;
+		int nHook = SyBufferFormat(zHook, sizeof(zHook), "__phl_hook_%s_%z",
+			k ? "set" : "get", &pAttr->sName);
+		pMeth = PH7_ClassExtractMethod(pDecl, zHook, (sxu32)nHook);
+		if( pMeth && (pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static sxi64 ReflectPropModifiers(ph7_class_attr *pAttr)
 {
 	sxi64 iMods = ReflectVisMask(pAttr->iProtection);
+	if( ReflectPropAbstract(pAttr) ){ iMods |= 64; }
 	if( pAttr->iFlags & PH7_CLASS_ATTR_STATIC ){ iMods |= 16; }
 	/* php's IS_VIRTUAL is "there is no slot behind this name", and it has two
 	 * sources: a HOOKED property with no backing store, and a NATIVE class's
@@ -9363,6 +9392,15 @@ static int vm_builtin_ReflectionProperty_isPromoted(ph7_context *pCtx, int nArg,
 	ph7_result_bool(pCtx, bYes);
 	return PH7_OK;
 }
+static int vm_builtin_ReflectionProperty_isAbstract(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ReflectMemberRef sRef;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	ph7_result_bool(pCtx, ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP)
+		&& sRef.pAttr != 0 && ReflectPropAbstract(sRef.pAttr));
+	return PH7_OK;
+}
 static int vm_builtin_ReflectionProperty_getModifiers(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ReflectMemberRef sRef;
@@ -9439,8 +9477,10 @@ static int vm_builtin_ReflectionProperty_hasDefaultValue(ph7_context *pCtx, int 
 		ph7_result_bool(pCtx, 1);
 		return PH7_OK;
 	}
-	/* An UNTYPED property with no initializer still defaults to null. */
-	ph7_result_bool(pCtx, (sRef.pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0);
+	/* An UNTYPED property with no initializer still defaults to null -- unless
+	 * it is VIRTUAL, with no slot to hold one. */
+	ph7_result_bool(pCtx,
+		(sRef.pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0);
 	return PH7_OK;
 }
 static int vm_builtin_ReflectionProperty_getDefaultValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
@@ -9468,7 +9508,8 @@ static int vm_builtin_ReflectionProperty_getDefaultValue(ph7_context *pCtx, int 
 		/* php 8.5 deprecates the question when there is no default — an
 		 * UNTYPED property still has one (null), a typed one without an
 		 * initializer does not. */
-		if( sRef.pAttr == 0 || (sRef.pAttr->iFlags & PH7_CLASS_ATTR_TYPED) ){
+		if( sRef.pAttr == 0
+		 || (sRef.pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL)) ){
 			PH7_VmThrowError(pCtx->pVm, 0, E_DEPRECATED,
 				"ReflectionProperty::getDefaultValue() for a property without a default "
 				"value is deprecated, use ReflectionProperty::hasDefaultValue() to check "
@@ -10392,7 +10433,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		{ "isDynamic",   PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionProperty_isDynamic },
 		/* PHL has no abstract properties: the modifier only exists on an
 		 * interface's hooked property stub, which PHL does not model. */
-		{ "isAbstract",  PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionProperty_false },
+		{ "isAbstract",  PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionProperty_isAbstract },
 		{ "isVirtual",   PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionProperty_isVirtual },
 		{ "isPromoted",  PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionProperty_isPromoted },
 		{ "getModifiers", PH7_MOD_PUBLIC, "", "@int", vm_builtin_ReflectionProperty_getModifiers },
@@ -10999,6 +11040,9 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 {
 	sxi32 iSet = pAttr->iProtection;
 	SyBlobAppend(pOut, "Property [ ", sizeof("Property [ ")-1);
+	if( ReflectPropAbstract(pAttr) ){
+		SyBlobAppend(pOut, "abstract ", sizeof("abstract ")-1);
+	}
 	/* php's modifier MASK implies two bits the declaration never wrote:
 	 * private(set) implies final, and readonly implies protected(set). A property
 	 * DECLARED final (PHP 8.4) prints the same word, and the two spellings do not
@@ -11036,7 +11080,9 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 	SyBlobAppend(pOut, "$", sizeof(char));
 	SyBlobAppend(pOut, SyStringData(pKey), SyStringLength(pKey));
 	if( SySetUsed(&pAttr->aByteCode) > 0 || pAttr->pNativeValue
-	 || (pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+	 || (pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0 ){
+		/* An untyped property defaults to NULL -- but a VIRTUAL one has no
+		 * slot to hold a default at all. */
 		ph7_value sValue;
 		SyBlobAppend(pOut, " = ", sizeof(" = ")-1);
 		PH7_MemObjInit(pCtx->pVm, &sValue);

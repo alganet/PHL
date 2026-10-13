@@ -4241,41 +4241,48 @@ static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
  * If it does, emit a PHP-compatible fatal error listing them all.
  */
 /*
- * The interface FURTHEST up that declares this method name. php attributes an
- * unimplemented method to the interface that first ASKED for it, and an
- * interface reaches its parents through two containers: pBase (the first name
- * after `extends`) and aInterface (every one after that). Following only pBase
- * stopped at the restating interface, so `interface B extends A, S` reported
- * `B::g` where php reports `S::g`.
+ * The interface whose declaration of this method name the walk reaches: php
+ * names the declaration a class actually INHERITED. An interface's own
+ * statement replaces what it inherited; otherwise it inherited the first one
+ * its parents provide, in `extends` order -- and it reaches those through two
+ * containers, pBase (the first name after `extends`) and aInterface (every one
+ * after that), so `interface B extends A, S` with only S stating g is S::g.
  *
  * Depth-bounded like the Throwable walk beside it: an interface graph cannot
  * cycle (every parent is already compiled), and the bound costs nothing.
  */
 static ph7_class * GenStateIfaceDeclaringAt(ph7_class *pIface,const SyString *pMName,int iDepth)
 {
-	ph7_class *pDeepest = 0;
+	ph7_class_method *pHas;
 	ph7_class **apUp;
+	ph7_class *pUp;
 	sxu32 i;
 	if( pIface == 0 || iDepth > 32 ){
 		return 0;
 	}
-	if( PH7_ClassExtractMethod(pIface,pMName->zString,pMName->nByte) ){
-		pDeepest = pIface;
+	pHas = PH7_ClassExtractMethod(pIface,pMName->zString,pMName->nByte);
+	if( pHas == 0 ){
+		return 0;
 	}
-	{
-		ph7_class *pUp = GenStateIfaceDeclaringAt(pIface->pBase,pMName,iDepth + 1);
-		if( pUp ){
-			pDeepest = pUp;
-		}
+	if( pHas->sFunc.pUserData == (void *)pIface ){
+		/* This interface states it itself: its own declaration replaces any it
+		 * inherited, and php names it (`interface J extends I { function m(); }`
+		 * is J::m). */
+		return pIface;
+	}
+	/* Inherited: from the FIRST parent that provides it, in `extends` order. */
+	pUp = GenStateIfaceDeclaringAt(pIface->pBase,pMName,iDepth + 1);
+	if( pUp ){
+		return pUp;
 	}
 	apUp = (ph7_class **)SySetBasePtr(&pIface->aInterface);
 	for( i = 0 ; i < SySetUsed(&pIface->aInterface) ; ++i ){
-		ph7_class *pUp = GenStateIfaceDeclaringAt(apUp[i],pMName,iDepth + 1);
+		pUp = GenStateIfaceDeclaringAt(apUp[i],pMName,iDepth + 1);
 		if( pUp ){
-			pDeepest = pUp;
+			return pUp;
 		}
 	}
-	return pDeepest;
+	return pIface;
 }
 /*
  * Is this method-table name one of php's property HOOKS rather than a method?
@@ -4376,6 +4383,39 @@ static void GenStateOrderAbstractsFrom(ph7_class *pClass,ph7_class *pSrc,SySet *
 	}
 }
 /*
+ * php's second pass walks PROPERTIES and asks each for its get hook, then its
+ * set hook, so one property's two requirements sit together, get first, in the
+ * order the properties were first met -- whichever interface stated which.
+ */
+static void GenStateOrderHooksGetFirst(SySet *pOrder,sxu32 nFirst)
+{
+	ph7_class_method **ap = (ph7_class_method **)SySetBasePtr(pOrder);
+	sxu32 n = SySetUsed(pOrder),i,j;
+	const sxu32 nPrefix = sizeof("__phl_hook_get_")-1;
+	for( i = nFirst ; i + 1 < n ; ++i ){
+		SyString *pA = &ap[i]->sFunc.sName;
+		if( pA->nByte <= nPrefix || SyMemcmp(pA->zString,"__phl_hook_set_",nPrefix) != 0 ){
+			continue;
+		}
+		/* A set hook: pull the same property's get hook, if listed later, ahead. */
+		for( j = i + 1 ; j < n ; ++j ){
+			SyString *pB = &ap[j]->sFunc.sName;
+			if( pB->nByte == pA->nByte
+			 && SyMemcmp(pB->zString,"__phl_hook_get_",nPrefix) == 0
+			 && SyMemcmp(&pB->zString[nPrefix],&pA->zString[nPrefix],pA->nByte - nPrefix) == 0 ){
+				ph7_class_method *pGet = ap[j];
+				sxu32 k;
+				for( k = j ; k > i ; --k ){
+					ap[k] = ap[k-1];
+				}
+				ap[i] = pGet;
+				++i;
+				break;
+			}
+		}
+	}
+}
+/*
  * php names at most THREE of them and then writes ", ..."; the COUNT in the
  * sentence is still the whole number.
  */
@@ -4451,7 +4491,11 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 		SySetInit(&aOrder,&pVm->sAllocator,sizeof(ph7_class_method *));
 		/* Methods first, then property hooks: php's two verification passes. */
 		GenStateOrderAbstractsFrom(pClass,pClass,&aOrder,0,0);
-		GenStateOrderAbstractsFrom(pClass,pClass,&aOrder,1,0);
+		{
+			sxu32 nFirstHook = SySetUsed(&aOrder);
+			GenStateOrderAbstractsFrom(pClass,pClass,&aOrder,1,0);
+			GenStateOrderHooksGetFirst(&aOrder,nFirstHook);
+		}
 		/* A requirement an `as` rule installed under a new name is declared
 		 * nowhere under it, so no walk above reaches it. */
 		for( pEntry = SyHashTailEntry(&pClass->hMethod) ; pEntry ; pEntry = SyHashEntryPrev(pEntry) ){
@@ -4500,7 +4544,12 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
 					while( pWalk ){
 						ph7_class_method *pParentMeth;
 						pParentMeth = PH7_ClassExtractMethod(pWalk,pMName->zString,pMName->nByte);
-						if( pParentMeth && (pParentMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+						if( pParentMeth && (pParentMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT)
+						 && pParentMeth->sFunc.pUserData == (void *)pWalk ){
+							/* An abstract class that states the method ITSELF is
+							 * its origin, whatever interface also asks for it. */
+							pOrigin = pWalk;
+						}else if( pParentMeth && (pParentMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
 							/* Exclude methods that came from an interface anywhere
 							 * in this class's ancestor chain.
 							 */
