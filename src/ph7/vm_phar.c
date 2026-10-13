@@ -4696,7 +4696,8 @@ static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate)
 	if( PharFindByPath(pVm,zName,nUpTo) ){
 		rc = 1;
 	}else if( !PharPathMissing(pVm,(const char *)SyBlobData(&sTry)) ){
-		rc = pVfs->xIsdir((const char *)SyBlobData(&sTry)) != PH7_OK && !bCreate;
+		/* bCreate 2 is php's "either": a file there, or room for one. */
+		rc = pVfs->xIsdir((const char *)SyBlobData(&sTry)) != PH7_OK && bCreate != 1;
 	}else if( bCreate ){
 		/* A new archive needs the directory it would be written into. */
 		char *z = (char *)SyBlobData(&sTry);
@@ -4840,70 +4841,68 @@ static int PharExtNamesFormat(const char *zName,int nName,int iExt,int nExt)
 }
 /* ---- Phar::__construct ---- */
 /*
- * `new Phar('phar://<archive>/<dir>')`: an archive already on disk, walked from
- * one of its directories. php splits the url, opens the archive by its own
- * name, and hands the directory iterator the url rebuilt on that name -- the
- * entry `..`-collapsed and without its trailing `/`. That is also how
- * getChildren() descends: it runs the class's constructor on the entry's url.
- * A url that names no archive is refused as one, and an entry that is no
- * directory is the iterator's refusal, which opening a file as a directory
- * through the phar wrapper words as "operation failed".
+ * `new Phar('phar://<archive>/<dir>')`. php splits the url with its name screen
+ * (phar_split_fname, in the mode that takes an existing file or a name a new one
+ * can go under): a first component an archive is ALIASED by, or the path of an
+ * archive already open, settles the archive part -- the open one only if it is
+ * the class's kind -- and otherwise the walk over the dots does. The
+ * constructor then runs on that part exactly as on a plain name, so a new
+ * archive is created and an alias, which is no file, is refused as a name; the
+ * rest is the directory it walks. Only a url the screen cannot split at all is
+ * refused as a url. Answers the archive part's length, or 0.
  */
-static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
-	const char *zUrl,int nUrl,int bData)
+static int PharCtorSplit(ph7_vm *pVm,const char *z,int n,int bExec)
 {
-	const int nHead = (int)(sizeof("phar://")-1);
-	const char *zEnt,*zErr;
-	phl_phar *pPhar;
-	SyBlob sDir;
-	int nEnt;
-	pPhar = PharResolveUrl(pCtx->pVm,&zUrl[nHead],nUrl - nHead,&zEnt,&nEnt,&zErr);
-	if( pPhar == 0 || (!bData && PharFormatFromName((const char *)SyBlobData(&pPhar->sPath),
-			(int)SyBlobLength(&pPhar->sPath),0) == 0) ){
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"Cannot create a phar archive from a URL like \"%.*s\". Phar objects can only be created from local files",
-			nUrl,zUrl);
+	phl_phar *p;
+	int i,iExt = 0,nExt = 0;
+	for( i = 0 ; i < n && !PHAR_SPLIT_SEP(z[i]) ; ++i ){}
+	if( i < n && i > 0 ){
+		if( z[i-1] == ':' && i + 1 < n && PHAR_SPLIT_SEP(z[i+1]) ){
+			return 0;
+		}
+		if( PharFindByAlias(pVm,z,i) ){
+			return i;
+		}
 	}
-	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
-	PharNormalize(zEnt,nEnt,&sDir);
-	if( SyBlobLength(&sDir) > 0
-	 && !PharIsDir(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir)) ){
-		SyBlob sOut;
-		int rc;
-		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
-		PharUrl(pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir),&sOut);
-		rc = PH7_VmThrowException(pCtx,"UnexpectedValueException",
-			"RecursiveDirectoryIterator::__construct(%.*s): Failed to open directory: operation failed",
-			(int)SyBlobLength(&sOut),(const char *)SyBlobData(&sOut));
-		SyBlobRelease(&sOut);
-		SyBlobRelease(&sDir);
-		return rc;
+	for( p = (phl_phar *)pVm->pPhars ; p ; p = p->pNext ){
+		int nP = (int)SyBlobLength(&p->sPath);
+		if( nP <= n && SyMemcmp(SyBlobData(&p->sPath),z,(sxu32)nP) == 0
+		 && (nP == n || PHAR_SPLIT_SEP(z[nP])) ){
+			return p->bData != bExec ? nP : 0;
+		}
 	}
-	if( PharWalkRefused(pCtx,pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir)) ){
-		SyBlobRelease(&sDir);
-		return PH7_OK;
-	}
-	if( bData ){
-		pPhar->bData = 1;
-	}
-	PharAttach(pThis,pPhar);
-	PharMarkWriteable(pThis->pVm,pPhar);
-	PharSetInt(pThis,PHAR_SLOT_CUR,0);
-	PharSetStr(pThis,PHAR_SLOT_DIR,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
-	PharTakeListing(pThis,pPhar);
-	PharSyncWalk(pCtx->pVm,pThis,pPhar);
-	SyBlobRelease(&sDir);
-	return PH7_OK;
+	return PharNameDetect(pVm,z,n,bExec,2,&iExt,&nExt) ? iExt + nExt : 0;
 }
+/*
+ * The constructor proper, on an archive NAME and the directory of it to walk
+ * ("" for the root). The walk opens its url through the read door, which may
+ * refuse the archive; then a name in it that is no directory is the
+ * iterator's refusal, which the phar wrapper words as "operation failed".
+ */
+static int PharWalkDirRefused(ph7_context *pCtx,phl_phar *pPhar,const char *zDir,int nDir)
+{
+	SyBlob sOut;
+	if( PharWalkRefused(pCtx,pPhar,zDir,nDir) ){
+		return 1;
+	}
+	if( nDir < 1 || PharIsDir(pPhar,zDir,nDir) ){
+		return 0;
+	}
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	PharUrl(pPhar,zDir,nDir,&sOut);
+	PH7_VmThrowException(pCtx,"UnexpectedValueException",
+		"RecursiveDirectoryIterator::__construct(%.*s): Failed to open directory: operation failed",
+		(int)SyBlobLength(&sOut),(const char *)SyBlobData(&sOut));
+	SyBlobRelease(&sOut);
+	return 1;
+}
+static int PharConstructName(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
+	ph7_value **apArg,int bData,const char *zPath,int nPath,const char *zDir,int nDir);
 static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	phl_phar *pPhar,*pHead;
-	const char *zPath,*zName,*zErr;
-	int nPath = 0,nName,nArch,bData,rcName,bFresh;
-	int iExt = 0,nExt = 0,bForced = 0;
-	phl_phar *pOpen;
-	SyBlob sName;
+	const char *zPath;
+	int nPath = 0,bData;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
 	}
@@ -4918,8 +4917,32 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		nArg > 1 ? ph7_value_to_int64(apArg[1]) : (sxi64)(0x1000|0x2000));
 	if( nPath >= (int)(sizeof("phar://")-1)
 	 && SyStrnicmp(zPath,"phar://",sizeof("phar://")-1) == 0 ){
-		return PharConstructUrl(pCtx,pThis,zPath,nPath,bData);
+		const int nHead = (int)(sizeof("phar://")-1);
+		int nArc = PharCtorSplit(pCtx->pVm,&zPath[nHead],nPath - nHead,!bData),rc;
+		SyBlob sDir;
+		if( nArc < 1 ){
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Cannot create a phar archive from a URL like \"%.*s\". Phar objects can only be created from local files",
+				nPath,zPath);
+		}
+		SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+		PharNormalize(&zPath[nHead + nArc],nPath - nHead - nArc,&sDir);
+		rc = PharConstructName(pCtx,pThis,nArg,apArg,bData,&zPath[nHead],nArc,
+			(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
+		SyBlobRelease(&sDir);
+		return rc;
 	}
+	return PharConstructName(pCtx,pThis,nArg,apArg,bData,zPath,nPath,"",0);
+}
+static int PharConstructName(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
+	ph7_value **apArg,int bData,const char *zPath,int nPath,const char *zDir,int nDir)
+{
+	phl_phar *pPhar,*pHead;
+	const char *zName,*zErr;
+	int nName,nArch,rcName,bFresh;
+	int iExt = 0,nExt = 0,bForced = 0;
+	phl_phar *pOpen;
+	SyBlob sName;
 	/* A trailing `/` names the same archive (`a.tar/` is `a.tar`); every
 	 * refusal still quotes the name as it was given. */
 	nName = nPath;
@@ -5028,9 +5051,13 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 				nPath,zPath);
 		}
+		if( PharWalkDirRefused(pCtx,pPhar,zDir,nDir) ){
+			return PH7_OK;
+		}
 		PharAttach(pThis,pPhar);
-	PharMarkWriteable(pThis->pVm,pPhar);
+		PharMarkWriteable(pThis->pVm,pPhar);
 		PharSetInt(pThis,PHAR_SLOT_CUR,0);
+		PharSetStr(pThis,PHAR_SLOT_DIR,zDir,nDir);
 		PharTakeListing(pThis,pPhar);
 		PharSyncWalk(pCtx->pVm,pThis,pPhar);
 		pPhar->bNoAlias = bData;
@@ -5128,7 +5155,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 				: "Phar class can only be used for executable tar and zip archives");
 		}
 	}
-	if( PharWalkRefused(pCtx,pPhar,"",0) ){
+	if( PharWalkDirRefused(pCtx,pPhar,zDir,nDir) ){
 		/* php's constructor hands the walk a url, and the walk opens it
 		 * through the read door, which finds the archive open by now. */
 		return PH7_OK;
@@ -5136,6 +5163,7 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	PharAttach(pThis,pPhar);
 	PharMarkWriteable(pThis->pVm,pPhar);
 	PharSetInt(pThis,PHAR_SLOT_CUR,0);
+	PharSetStr(pThis,PHAR_SLOT_DIR,zDir,nDir);
 	PharTakeListing(pThis,pPhar);
 	/* The SplFileInfo half is the walk, positioned on its first entry. */
 	PharSyncWalk(pCtx->pVm,pThis,pPhar);
