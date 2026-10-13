@@ -277,7 +277,7 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 				pGen, &sArg.nType, &sArg.sClass, &sArg.aUnionAlts,
 				&iTFlags, &sArg.sTypeName,
 				VM_FUNC_ARG_NULLABLE, VM_FUNC_ARG_UNION,
-				/* bAllowVoid */ 0, /* bParamCtx */ 1,
+				/* bAllowVoid */ 0, /* bParamCtx */ 1, "variable",
 						nLineLocal);
 			pIn = pGen->pIn;
 			if( rc == SXERR_ABORT ){
@@ -1774,6 +1774,13 @@ static sxi32 GenStateParsePart(
 				"Too many alternatives in type (limit %d)", PHL_UNION_MAX_ALTS);
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OP)
+		 && pGen->pIn->sData.nByte == 1 && pGen->pIn->sData.zString[0] == '?' ){
+			/* `?` only ever opens a whole type: inside a group or after a `|` it is
+			 * php's parse error, and the grammar names nothing it wanted there. */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+		}
 		rc = GenStateParseOneTypeAtom(pGen, &aAtoms[*pnAtoms]);
 		if( rc != SXRET_OK ){
 			return rc;
@@ -1785,7 +1792,10 @@ static sxi32 GenStateParsePart(
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) ){
 			SyToken *pNext = &pGen->pIn[1];
 			if( pNext < pGen->pEnd
-			 && (pNext->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			 && ( (pNext->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD))
+			   || ((pNext->nType & PH7_TK_OP) && pNext->sData.nByte == 1 && pNext->sData.zString[0] == '?') ) ){
+				/* (an `&` before a `?` is still php's intersection token: the
+				 * loop top refuses the `?`) */
 				pGen->pIn++; /* skip '&' */
 				continue;
 			}
@@ -1839,6 +1849,8 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	int iUnionFlag,
 	int bAllowVoid,
 	int bParamCtx,   /* this type is a PARAMETER's: `static` is not one in php's grammar */
+	const char *zAfter, /* what php's grammar wants after a whole type here, for its
+	                     * parse errors (`variable`, `"{"`...), or 0 when it names none */
 	sxu32 nLine
 ){
 	PhlTypeAtom aAtoms[PHL_UNION_MAX_ALTS];
@@ -1862,6 +1874,29 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		if( pGen->pIn >= pGen->pEnd ){
 			return SXERR_SYNTAX;
 		}
+		/* php's `?` takes exactly one type NAME: a group after it is the parse error
+		 * at its `(`, and an intersection `&` after the name is the token php did not
+		 * want after a whole type (its lexer keeps the `&` that precedes a parameter
+		 * variable or `...` apart -- that one is the by-reference marker). */
+		if( pGen->pIn->nType & PH7_TK_LPAREN ){
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+		}
+		{
+			SyToken *p = pGen->pIn;
+			if( p < pGen->pEnd && (p->nType & PH7_TK_NSSEP) ){ p++; }
+			if( p < pGen->pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				p++;
+				while( p + 1 < pGen->pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					p += 2;
+				}
+				if( p < pGen->pEnd && (p->nType & PH7_TK_AMPER)
+				 && !( bParamCtx && p + 1 < pGen->pEnd && (p[1].nType & (PH7_TK_DOLLAR|PH7_TK_ELLIPSIS)) ) ){
+					rc = PH7_GenSyntaxError(pGen,p,zAfter);
+					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+				}
+			}
+		}
 	}
 	/* Parse the first part (a single atom, a bare top-level intersection, or a
 	 * parenthesized DNF intersection), then any further `|`-separated parts. Each
@@ -1884,8 +1919,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				/* Match PHP's wording — `?T|X` is rejected as a parse error.
 				 * Return SXERR_CORRUPT as a sentinel meaning "syntax error
 				 * already reported" so callers skip their own error emission. */
-				rc = PH7_GenCompileError(pGen, E_PARSE, pGen->pIn->nLine,
-					"syntax error, unexpected token \"|\", expecting variable");
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,zAfter);
 				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 			}
 			if( nMembers >= 2 && !bParen ){
@@ -1914,7 +1948,6 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	{
 		int i, j;
 		int bHasNonNull = 0;
-		int bAnyIntersection = 0;
 		int iMixed;
 		sxu32 aGroupCount[PHL_UNION_MAX_ALTS];
 		/* Tally how many atoms each OR-group holds; a group of ≥2 is an
@@ -1922,16 +1955,6 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		for( i = 0; i < PHL_UNION_MAX_ALTS; i++ ) aGroupCount[i] = 0;
 		for( i = 0; i < nAtoms; i++ ){
 			if( aAtoms[i].nGroup < PHL_UNION_MAX_ALTS ) aGroupCount[aAtoms[i].nGroup]++;
-		}
-		for( i = 0; i < nAtoms; i++ ){
-			if( aGroupCount[aAtoms[i].nGroup] >= 2 ){ bAnyIntersection = 1; break; }
-		}
-		/* PHP forbids a nullable intersection via the `?` shorthand — `?A&B` must
-		 * be written `(A&B)|null` (handled by the explicit-null DNF path). */
-		if( bShortNullable && bAnyIntersection ){
-			PH7_GenCompileError(pGen, E_ERROR, nLine,
-				"Nullable intersection types are not supported; use (A&B)|null instead");
-			return SXERR_SYNTAX;
 		}
 		/* `mixed` already includes every type, null among them: php refuses it
 		 * nullable, and refuses it in a union the moment it reaches it, left to
@@ -2376,7 +2399,7 @@ PH7_PRIVATE sxi32 GenStateApplyNoDiscard(ph7_gen_state *pGen,ph7_vm_func *pFunc,
  *          `: self`, `: parent`, `: static`, `: ClassName`, nullable `: ?type`,
  *          and union types `: T|U`.
  */
-PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFunc)
+PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFunc, const char *zAfter)
 {
 	sxi32 iFlags = 0;
 	sxi32 rc;
@@ -2409,7 +2432,7 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
 		VM_FUNC_RETURN_NULLABLE, /* nullability flag — a null alternative isn't stored
 		                          * in aReturnUnion, so the func carries it explicitly */
 		/* iUnionFlag */ 0,
-		/* bAllowVoid */ 1, /* bParamCtx */ 0,
+		/* bAllowVoid */ 1, /* bParamCtx */ 0, zAfter,
 		nLine);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
@@ -2539,7 +2562,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		/* Point past ')' and parse optional return type ': type' */
 		pGen->pIn = &pEnd[1];
 		{
-			sxi32 rcRt = GenStateParseReturnType(pGen, pFunc);
+			sxi32 rcRt = GenStateParseReturnType(pGen, pFunc, "\"{\"");
 			pGen->iSigScope = iSavedSig;
 			if( rcRt == SXERR_ABORT ){
 				return SXERR_ABORT;
@@ -2650,7 +2673,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 				 * so an unconditional call would wipe a type parsed at the
 				 * legacy pre-use position. */
 				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON) ){
-					sxi32 rcRt2 = GenStateParseReturnType(&(*pGen),pFunc);
+					sxi32 rcRt2 = GenStateParseReturnType(&(*pGen),pFunc,"\"{\"");
 					if( rcRt2 == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}else if( rcRt2 == SXERR_SYNTAX ){

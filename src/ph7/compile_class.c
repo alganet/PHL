@@ -797,7 +797,7 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 	if( GenStateClassConstHasType(pGen) ){
 		rc = GenStateParseUnionTypeDecl(pGen,&nType,&sTypeClass,&aUnionAlts,&iTypeFlags,&sTypeText,
 			PH7_CLASS_ATTR_NULLABLE,PH7_CLASS_ATTR_UNION,/* bAllowVoid */ 0,
-			/* bParamCtx */ 0,pGen->pIn->nLine);
+			/* bParamCtx */ 0,0,pGen->pIn->nLine);
 		/* On abort the whole compilation tears down and the VM allocator (which
 		 * backs aUnionAlts) is released, so abort paths below don't free it —
 		 * matching the rest of this function; only the recoverable Synchronize
@@ -1137,6 +1137,7 @@ static sxi32 GenStateParsePropertyType(
 		PH7_CLASS_ATTR_UNION,
 		/* bAllowVoid */ 0,
 		/* bParamCtx */ 0,
+		"variable",
 		pGen->pIn->nLine);
 	if( rc != SXRET_OK ){
 		return rc;
@@ -2082,7 +2083,7 @@ static sxi32 GenStateCompileClassMethod(
 	/* Point past ')' and parse optional return type ': type' */
 	pGen->pIn = &pEnd[1];
 	{
-		sxi32 rcRt = GenStateParseReturnType(pGen, &pMeth->sFunc);
+		sxi32 rcRt = GenStateParseReturnType(pGen, &pMeth->sFunc, "\";\" or \"{\"");
 		if( rcRt == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}else if( rcRt == SXERR_SYNTAX ){

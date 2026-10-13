@@ -635,7 +635,7 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* Point past ')' and parse optional return type */
 	pGen->pIn = &pSigEnd[1];
-	rc = GenStateParseReturnType(pGen,pFunc);
+	rc = GenStateParseReturnType(pGen,pFunc,"\"=>\"");
 	pGen->iSigScope = iSavedSig;
 	}
 	if( rc == SXERR_ABORT ){
