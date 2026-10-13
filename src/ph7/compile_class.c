@@ -4090,6 +4090,38 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 			}
 			goto done;
 		}
+		if( (pGen->pIn->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_USE ){
+			/* php's grammar takes a trait `use` in any class body and its compile
+			 * refuses one here, naming the trait AS WRITTEN (unresolved, a leading
+			 * `\` dropped) and the interface by its full name. */
+			SyToken *pTok = &pGen->pIn[1];
+			SyBlob *pTrait = &pGen->sWorker;
+			SyBlobReset(pTrait);
+			if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_NSSEP) ){
+				pTok++;
+			}
+			if( pTok >= pGen->pEnd || (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				rc = GenStateBodySyntaxError(pGen,pTok < pGen->pEnd ? pTok : 0,0);
+			}else{
+				sxu32 nNameLine = pTok->nLine;   /* php's line is the name list's */
+				for( ;; ){
+					SyBlobAppend(pTrait,pTok->sData.zString,pTok->sData.nByte);
+					if( &pTok[2] >= pGen->pEnd || (pTok[1].nType & PH7_TK_NSSEP) == 0
+					 || (pTok[2].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+						break;
+					}
+					SyBlobAppend(pTrait,"\\",1);
+					pTok += 2;
+				}
+				rc = PH7_GenCompileError(pGen,E_ERROR,nNameLine,
+					"Cannot use traits inside of interfaces. %.*s is used in %z",
+					(int)SyBlobLength(pTrait),(const char *)SyBlobData(pTrait),&pClass->sDisp);
+			}
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto done;
+		}
 		/* The member, through the shared modifier run -- which is where an
 		 * interface's own rules live now (public-only, no `final`, no written
 		 * `abstract`, and a property that may only be a hooked requirement). */
