@@ -2731,8 +2731,24 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	SyToken *pTmp, *pSplit;
 	sxi32 iP1 = 0; /* 1 if value present */
 	sxi32 iP2 = 0; /* 1 if key => value */
+	GenBlock *pBlock;
 	sxi32 rc;
 	(void)iCompileFlag;
+	/* A yield outside every REAL function body (the main script, an included
+	 * file's top level, an eval()'d string) is php's compile fatal: the program
+	 * never runs. A synthetic block (a match() arm's throw-fixup) carries no
+	 * ph7_vm_func and is not a scope. */
+	pBlock = pGen->pCurrent;
+	while( pBlock && ((pBlock->iFlags & GEN_BLOCK_FUNC) == 0 || pBlock->pUserData == 0) ){
+		pBlock = pBlock->pParent;
+	}
+	if( pBlock == 0 ){
+		rc = PH7_GenCompileError(pGen, E_ERROR, pGen->pIn->nLine,
+			"The \"yield\" expression can only be used inside a function");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+	}
 	/* pGen->pIn points to 'yield' keyword, skip it */
 	pGen->pIn++;
 	/* Now pGen->pIn points to the first token after 'yield'
