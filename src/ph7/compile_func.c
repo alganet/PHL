@@ -1985,6 +1985,51 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				}
 			}
 		}
+		{
+			/* `object` already admits every class, so php refuses a class type
+			 * beside it -- `static`, `self` and an intersection group included --
+			 * naming the type as it prints it. */
+			int bObject = 0, bClass = 0, k;
+			for( k = 0; k < nAtoms; k++ ){
+				if( aAtoms[k].nType == MEMOBJ_OBJ ){
+					bObject = 1;
+				}else if( aAtoms[k].nType == SXU32_HIGH
+				 && GenAtomMaskKind(&aAtoms[k]) == GEN_ATOM_PLAIN ){
+					bClass = 1;
+				}
+			}
+			if( bObject && bClass ){
+				/* ...with `self` and `parent` printed as the classes they name. */
+				PhlTypeAtom aNamed[PHL_UNION_MAX_ALTS];
+				ph7_class *pScope = ( pGen->iSigScope == PH7_SIGSCOPE_FUNC
+					|| pGen->iSigScope == PH7_SIGSCOPE_CLOSURE ) ? 0 : pGen->pCurClass;
+				SyBlob sText;
+				if( pScope && (pScope->iFlags & (PH7_CLASS_TRAIT|PH7_CLASS_ANON)) != 0 ){
+					pScope = 0;
+				}
+				for( k = 0; k < nAtoms; k++ ){
+					SyString *pC = &aAtoms[k].sClass;
+					aNamed[k] = aAtoms[k];
+					if( aAtoms[k].nType != SXU32_HIGH || pScope == 0 ){
+						continue;
+					}
+					if( pC->nByte == 4 && SyMemcmpNoCase(pC->zString,"self",4) == 0 ){
+						aNamed[k].sClass = pScope->sDisp;
+					}else if( pC->nByte == 6 && SyMemcmpNoCase(pC->zString,"parent",6) == 0
+					 && pGen->pCurBase ){
+						aNamed[k].sClass = pGen->pCurBase->sDisp;
+					}
+				}
+				SyBlobInit(&sText, &pGen->pVm->sAllocator);
+				GenBuildUnionTypeText(&sText, aNamed, nAtoms,
+					(bShortNullable || bExplicitNull) ? 1 : 0);
+				PH7_GenCompileError(pGen, E_ERROR, nLine,
+					"Type %.*s contains both object and a class type, which is redundant",
+					(int)SyBlobLength(&sText), (const char *)SyBlobData(&sText));
+				SyBlobRelease(&sText);
+				return SXERR_SYNTAX;
+			}
+		}
 		if( !bHasNonNull && bExplicitNull ){
 			if( bShortNullable ){
 				/* `?null` is not a valid type — PHP rejects the shorthand. */
