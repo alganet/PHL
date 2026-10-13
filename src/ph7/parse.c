@@ -1140,7 +1140,34 @@ static int CloneCallFormFollows(SyToken *pClone,SyToken *pEnd)
  * a comma, so stopping is php's answer there too — `yield 1, 2;` and
  * `print "a", "b";` stay the parse error both engines already gave.
  */
-static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd)
+/*
+ * TRUE for an operator token that cannot START an expression: one that only ever
+ * stands between two operands (`*`, `==`, `??`, `?`, `instanceof`, `and`, ...).
+ * After a `yield` php reads such a token as ending a BARE yield -- `yield * 2` is
+ * `(yield) * 2` -- because no yielded value can begin with it. A sign, `!`, `~`,
+ * `@`, `++`/`--`, a cast, `new` and `clone` can begin one, and member access
+ * belongs to no operand at all.
+ */
+static int ExprTokenIsInfixOnly(SyToken *pTok)
+{
+	const ph7_expr_op *pOp;
+	if( (pTok->nType & PH7_TK_OP) == 0 || pTok->pUserData == 0 ){
+		return 0;
+	}
+	pOp = (const ph7_expr_op *)pTok->pUserData;
+	switch( pOp->iOp ){
+	case EXPR_OP_NEW: case EXPR_OP_CLONE: case EXPR_OP_TYPECAST:
+	case EXPR_OP_BITNOT: case EXPR_OP_LOGNOT: case EXPR_OP_ALT:
+	case EXPR_OP_INCR: case EXPR_OP_DECR: case EXPR_OP_UMINUS: case EXPR_OP_UPLUS:
+	case EXPR_OP_ADD: case EXPR_OP_SUB:
+	case EXPR_OP_ARROW: case EXPR_OP_NULLSAFE_ARROW: case EXPR_OP_DC:
+	case EXPR_OP_SUBSCRIPT: case EXPR_OP_FUNC_CALL:
+		return 0;
+	default:
+		return 1;
+	}
+}
+static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd,int bWordLogicEnds)
 {
 	SyToken *pCur = pIn;
 	sxi32 iNest = 1;
@@ -1163,6 +1190,16 @@ static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd
 		 * every `cond ? require $file : null` bootstrap failed to parse. `??` and
 		 * `?->` are their own tokens, so the one-byte test cannot see them, and a
 		 * named argument's `:` sits inside parentheses at iNest >= 2. */
+		/* `print` and `yield` sit ABOVE the word forms of the logical operators
+		 * in php's table (`include`, `require` and `throw` below them), so an
+		 * `and`, `or` or `xor` outside any group ends their operand: `$r = yield 7
+		 * and false` yields 7, and `print "a" and false` prints "a". */
+		if( bWordLogicEnds && iNest <= 1 && iQuesty < 1 && (pCur->nType & PH7_TK_OP)
+		 && ( (pCur->sData.nByte == 3 && (SyStrnicmp(pCur->sData.zString,"and",3) == 0
+		                               || SyStrnicmp(pCur->sData.zString,"xor",3) == 0))
+		   || (pCur->sData.nByte == 2 && SyStrnicmp(pCur->sData.zString,"or",2) == 0) ) ){
+			break;
+		}
 		if( iNest <= 1 && (pCur->nType & PH7_TK_OP)
 		 && pCur->sData.nByte == 1 && pCur->sData.zString[0] == '?' ){
 			iQuesty++;
@@ -1798,7 +1835,9 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 }else if( nKeyword == PH7_TKWRD_YIELD ){
 			 /* yield expression: collect tokens for the yielded value(s) */
 			 pCur++; /* Skip 'yield' keyword */
-			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur);
+			 if( pCur >= pGen->pEnd || !ExprTokenIsInfixOnly(pCur) ){
+				 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur,1);
+			 }
 			 pNode->xCode = PH7_CompileYield;
 		 }else if( nKeyword == PH7_TKWRD_FUNCTION
 			|| ( nKeyword == PH7_TKWRD_STATIC && &pCur[1] < pGen->pEnd
@@ -1855,12 +1894,12 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			  * Consume the 'throw' keyword and all tokens up to the enclosing
 			  * close delimiter; PH7_CompileThrowExpr will reparse the body. */
 			 pCur++; /* Skip 'throw' */
-			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur);
+			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur,0);
 			 pNode->xCode = PH7_CompileThrowExpr;
 		 }else if( PH7_IsLangConstruct(nKeyword,FALSE) == TRUE && &pCur[1] < pGen->pEnd ){
 			 /* Language constructs [i.e: print,echo,die...] require special handling.
 			  * Each of the six that reach here takes exactly ONE operand. */
-			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur);
+			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur,nKeyword == PH7_TKWRD_PRINT);
 			 pNode->xCode = PH7_CompileLangConstruct;
 		 }else{
 			 /* Assume a literal */
