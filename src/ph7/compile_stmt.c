@@ -2528,7 +2528,11 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 					/* Emit a warning */
 					PH7_GenCompileError(&(*pGen),E_WARNING,pGen->pIn[-1].nLine,"global: Empty variable name");
 				}else{
+					/* A name that runs on is php's `expecting "," or ";"`. */
+					const char *zSaveCloser = pGen->zClauseCloser;
+					pGen->zClauseCloser = "\",\" or \";\"";
 					rc = PH7_CompileExpr(&(*pGen),0,0);
+					pGen->zClauseCloser = zSaveCloser;
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}else if(rc != SXERR_EMPTY ){
@@ -2931,18 +2935,28 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 		 * php's list form applies here too, so each declarator is compiled on its own
 		 * and the comma is stepped over rather than reaching the expression parser
 		 * (which has no comma operator). */
+		int bAfterComma = 0;
 		for(;;){
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
 				/* php: `static FOO;` is a syntax error naming FOO and expecting "::"
-				 * (the parser is still open to `static::` at that point). */
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"::\"");
+				 * (the parser is still open to `static::` at that point) -- and
+				 * after a comma, where only another declarator can follow,
+				 * expecting a variable. */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+					bAfterComma ? "variable" : "\"::\"");
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
 				goto Synchronize;
 			}
 			/* Compile the expression holding the variable */
-			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+			{
+				/* A declarator that runs on is php's `expecting "," or ";"`. */
+				const char *zSaveCloser = pGen->zClauseCloser;
+				pGen->zClauseCloser = "\",\" or \";\"";
+				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+				pGen->zClauseCloser = zSaveCloser;
+			}
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}else if( rc != SXERR_EMPTY ){
@@ -2953,6 +2967,7 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 				break;
 			}
 			pGen->pIn++; /* Jump the comma and take the next declarator */
+			bAfterComma = 1;
 		}
 		return SXRET_OK;
 	}
@@ -2967,8 +2982,10 @@ Declarator:
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 || &pGen->pIn[1] >= pGen->pEnd ||
 		(pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 			/* php: `static FOO;` is a syntax error naming FOO and expecting "::"
-			 * (the parser is still open to `static::` at that point). */
-			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"::\"");
+			 * (the parser is still open to `static::` at that point) -- and after
+			 * a comma, where only a declarator can follow, expecting a variable. */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+				(pGen->pIn[-1].nType & PH7_TK_COMMA) ? "variable" : "\"::\"");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -2991,7 +3008,11 @@ Declarator:
 	pGen->pIn++; /* Jump the var name */
 	if( pGen->pIn < pGen->pEnd
 	 && (pGen->pIn->nType & (PH7_TK_SEMI/*';'*/|PH7_TK_EQUAL/*'='*/|PH7_TK_COMMA/*','*/)) == 0 ){
-		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"static: Unexpected token '%z'",&pGen->pIn->sData);
+		/* php's parser: the declarator is over, so only "," or ";" goes on. */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\",\" or \";\"");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 		goto Synchronize;
 	}
 	/* Initialize the structure describing the static variable */
@@ -3019,7 +3040,13 @@ Declarator:
 		PH7_VmSetByteCodeContainer(pGen->pVm,&sStatic.aByteCode);
 		/* Compile the expression. EXPR_FLAG_COMMA_STATEMENT stops it at the first
 		 * top-level comma so the declarator after it is left for the loop. */
-		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		{
+				/* A declarator that runs on is php's `expecting "," or ";"`. */
+				const char *zSaveCloser = pGen->zClauseCloser;
+				pGen->zClauseCloser = "\",\" or \";\"";
+				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+				pGen->zClauseCloser = zSaveCloser;
+			}
 		/* Emit the done instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 		/* Restore default bytecode container */
