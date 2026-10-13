@@ -2955,6 +2955,14 @@ static sxi32 GenStateEmitExprCode(
 		 * NAME -- and a name written as an expression (`$r =& $o->{$a->b}`) would
 		 * otherwise be compiled as a write-context fetch of its own. */
 		iRhsFlags = iFlags & ~EXPR_FLAG_MEMBER_REFSRC;
+		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_ARROW || pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+		                   || pNode->pOp->iOp == EXPR_OP_DC) ){
+			/* ...and that NAME, when it is an expression (`$o->$n`, `$o->{$n}`,
+			 * `K::$$n`), is php's plain read like a subscript's index: the access's
+			 * isset/coalesce/write context is the PROPERTY's, so `isset($o->$n)` and
+			 * `$o->$n ?? d` still warn "Undefined variable $n". */
+			iRhsFlags &= GEN_ACCESS_NAME_MASK;
+		}
 		if( nParked > 0 ){
 			/* The target's own emission is the only place a PICK may stand in for a
 			 * name; a nested assignment inside the value has already been compiled
