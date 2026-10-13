@@ -2394,7 +2394,14 @@ static sxi32 GenStateEmitExprCode(
 		if( iVmOp == PH7_OP_CALL ){
 			pInstr = PH7_VmPeekInstr(pGen->pVm);
 			if( pInstr ){
-				if ( pInstr->iOp == PH7_OP_LOADC ){
+				/* A PARENTHESISED literal callee is a value, not a function name:
+				 * `(K)('x')` calls what the constant K holds, and `('strlen')('x')`
+				 * the string as written -- php's `(expr)(args)`. Its LOADC keeps the
+				 * constant expansion and is never namespace-qualified. */
+				if( pInstr->iOp == PH7_OP_LOADC && pNode->pLeft && pNode->pLeft->pOp == 0
+				 && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) ){
+					/* nothing to rewrite */
+				}else if ( pInstr->iOp == PH7_OP_LOADC ){
 					sxu32 nOrig = (sxu32)pInstr->iP2;
 					sxu32 nQual;
 					int bAbsolute = (pInstr->iP1 & PH7_LOADC_ABSOLUTE) != 0;
@@ -3076,7 +3083,13 @@ static sxi32 GenStateEmitExprCode(
 						? PH7_VmGetInstr(pGen->pVm,pNewMap->nNewClassInstr - 1)
 						: PH7_VmPeekNextInstr(pGen->pVm);
 				}
-				if( pPeek && pPeek->iOp == PH7_OP_LOADC ){
+				/* `new (K)(…)`: the class part is a parenthesised value, the constant's,
+				 * so its LOADC is neither a class-name literal nor namespace-qualified. */
+				int bParenClass = pNode->pLeft && pNode->pLeft->pOp
+					&& pNode->pLeft->pOp->iOp == EXPR_OP_FUNC_CALL
+					&& pNode->pLeft->pLeft && pNode->pLeft->pLeft->pOp == 0
+					&& (pNode->pLeft->pLeft->iFlags & EXPR_NODE_PARENS);
+				if( pPeek && pPeek->iOp == PH7_OP_LOADC && !bParenClass ){
 					int bAbsolute = (pPeek->iP1 & PH7_LOADC_ABSOLUTE) != 0;
 					sxu32 nLitForClass;
 					VmCallArgMap *pCallNsMap = pCallInstr ? (VmCallArgMap *)pCallInstr->p3 : 0;
