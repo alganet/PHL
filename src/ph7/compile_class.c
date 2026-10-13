@@ -2628,6 +2628,12 @@ static sxi32 GenStateScreenMemberMods(ph7_gen_state *pGen,const GenMemberMods *p
 	if( rc != SXRET_OK || iKind != GEN_MEMBER_PROP ){
 		return rc;
 	}
+	if( pClass->iFlags & PH7_CLASS_ENUM ){
+		/* The first thing php's property compile asks, so it is reported at the
+		 * property, ahead of anything a later member breaks. */
+		rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,"Enum %z cannot include properties",&pClass->sDisp);
+		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pMods->bFinal && (pClass->iFlags & PH7_CLASS_INTERFACE) ){
 		/* php words the interface case as the PROPERTY's problem rather than
 		 * the modifier's: an interface property is a hooked REQUIREMENT, and a
@@ -2862,6 +2868,10 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
 			rc = PH7_GenSyntaxError(&(*pGen),
 				(pGen->pIn < pGen->pEnd) ? pGen->pIn : 0,"variable");
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( pClass->iFlags & PH7_CLASS_ENUM ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Enum %z cannot include properties",&pClass->sDisp);
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		iKind = GEN_MEMBER_PROP;
@@ -5183,12 +5193,14 @@ static sxi32 GenStateEnumFinalize(ph7_gen_state *pGen,ph7_class *pClass,sxu32 nL
 	SyHashEntry *pEntry;
 	sxi32 rc;
 	sxu32 n;
-	/* php: "Enum %s cannot include properties" */
+	/* php: "Enum %s cannot include properties". A property written in the body
+	 * was refused where it stood; one a trait brought is php's to report on the
+	 * enum's own line. */
 	SyHashResetLoopCursor(&pClass->hAttr);
 	while( (pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
 		ph7_class_attr *pAttr = (ph7_class_attr *)pEntry->pUserData;
 		if( (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0 ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,pAttr->nLine ? pAttr->nLine : nLine,
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Enum %z cannot include properties",&pClass->sDisp);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
