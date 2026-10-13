@@ -1826,6 +1826,7 @@ static sxi32 GenStateEmitExprCode(
 	sxi32 iRhsFlags = 0; /* control flags the RIGHT operand is compiled under */
 	sxu32 nLhsFirst = 0; /* instruction index the LEFT operand starts at */
 	int bMoveLhs = 0;    /* the LEFT operand's load was lifted past the RIGHT one */
+	int bNewValueOperand = 0; /* a `new` whose whole operand is a `( expr )` group */
 	VmInstr sMovedLhs;   /* ...and this is it, verbatim */
 	/* Consumed here so it describes THIS node only — the direct operand of a `new` —
 	 * and never travels down into the operand's own sub-expressions. */
@@ -2351,9 +2352,16 @@ static sxi32 GenStateEmitExprCode(
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_ERR_CTRL,1,0,0,0);
 			}
 			if( iVmOp == PH7_OP_NEW ){
+				/* php's `new (expr)`: a parenthesised class operand is a VALUE, the class
+				 * name it evaluates to -- `new (f())` calls f, `new (K)` reads the constant
+				 * -- and never a constructor call or a class-name reference. It compiles as
+				 * any expression does and takes no constructor arguments. */
+				bNewValueOperand = pNode->pLeft && (pNode->pLeft->iFlags & EXPR_NODE_PARENS);
 				/* Mark the direct operand so a call node under it (`new C($a)`) keeps the
 				 * emission order OP_NEW is assembled from — see the bNewCallee branch above. */
-				iLeftFlags |= EXPR_FLAG_NEW_CALLEE;
+				if( !bNewValueOperand ){
+					iLeftFlags |= EXPR_FLAG_NEW_CALLEE;
+				}
 			}
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pLeft,iLeftFlags|EXPR_FLAG_RDONLY_LOAD);
 			if( rc == SXRET_OK && bQuietLhs ){
@@ -2754,6 +2762,62 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}
 	}
+	if( iVmOp == PH7_OP_NEW && bNewValueOperand && nLhsFirst < PH7_VmInstrLength(pGen->pVm)
+	 && GenStateInstanceofFoldsLhs(&(*pGen),nLhsFirst) ){
+		/* php folds a `new (expr)` operand at compile time, and one that folds to
+		 * anything but a string -- `new (1)`, `new (null)`, `new ([])`, `new (2 * 3)` --
+		 * is its compile fatal "Illegal class name". A folded string is still a
+		 * run-time lookup, and so is anything php's folder gives up on (`1 / 0`). */
+		SySet sBc;
+		VmInstr sDone;
+		ph7_value sVal;
+		sxu32 n;
+		int bIllegal;
+		int bCast = 0;
+		SySetInit(&sBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
+		for( n = nLhsFirst ; n < PH7_VmInstrLength(pGen->pVm) ; ++n ){
+			VmInstr *pIn = PH7_VmGetInstr(pGen->pVm,n);
+			/* php's folder leaves a cast alone: `new ((int) "5")` is the run-time
+			 * refusal, `new (-1)` the compile-time one. */
+			switch( pIn->iOp ){
+			case PH7_OP_CVT_INT: case PH7_OP_CVT_STR: case PH7_OP_CVT_REAL:
+			case PH7_OP_CVT_BOOL: case PH7_OP_CVT_NUMC: case PH7_OP_CVT_NULL:
+				bCast = 1;
+				break;
+			default:
+				break;
+			}
+			SySetPut(&sBc,(const void *)pIn);
+		}
+		SyZero(&sDone,sizeof(VmInstr));
+		sDone.iOp = PH7_OP_DONE;
+		sDone.iP1 = 1;
+		SySetPut(&sBc,(const void *)&sDone);
+		PH7_MemObjInit(pGen->pVm,&sVal);
+		bIllegal = !bCast && PH7_ClassFoldDefault(pGen->pVm,&sBc,&sVal)
+			&& (sVal.iFlags & MEMOBJ_STRING) == 0;
+		PH7_MemObjRelease(&sVal);
+		SySetRelease(&sBc);
+		if( bIllegal ){
+			/* php names the line the operand ENDS on: the folded value carries the
+			 * line its last token was read at, not the `new`. */
+			SyToken *pOpen = &pNode->pStart[1]; /* the group's '(' after `new` */
+			SyToken *pLast = pOpen;
+			if( pOpen < pGen->pEnd && (pOpen->nType & PH7_TK_LPAREN) ){
+				SyToken *pClose;
+				PH7_DelimitNestedTokens(&pOpen[1],pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+				pLast = &pClose[-1];
+				/* A folded operand cannot end in a call or a subscript, so every ')'
+				 * or ']' before the group's own closes a redundant group or an array
+				 * literal, and php's folded value carries its last ELEMENT's line. */
+				while( pLast > pOpen && (pLast->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
+					pLast--;
+				}
+			}
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pLast->nLine,"Illegal class name");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( iVmOp == PH7_OP_IS_A && nLhsFirst < PH7_VmInstrLength(pGen->pVm)
 	 && GenStateInstanceofFoldsLhs(&(*pGen),nLhsFirst) ){
 		/* php never even compiles the class operand when the SUBJECT of `instanceof`
@@ -2997,7 +3061,7 @@ static sxi32 GenStateEmitExprCode(
 				/* Pre-increment/decrement operator [i.e: ++$i,--$j ] */
 				iP1 = 1;
 			}
-		}else if( iVmOp == PH7_OP_NEW ){
+		}else if( iVmOp == PH7_OP_NEW && !bNewValueOperand ){
 			/* Namespace-qualify the class name for NEW */ {
 				VmInstr *pPeek = PH7_VmPeekInstr(pGen->pVm);
 				VmInstr *pCallInstr = 0;

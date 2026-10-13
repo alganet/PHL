@@ -2853,7 +2853,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 					 }
 					 return rc;
 				 }
-				 if( apNode[iLeft]->pOp == 0 ){
+				 /* A parenthesised operand is php's `new (expr)`: any expression. */
+				 if( apNode[iLeft]->pOp == 0 && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
 					 ProcNodeConstruct xCons = apNode[iLeft]->xCode;
 					 if( xCons != PH7_CompileVariable && xCons != PH7_CompileLiteral && xCons != PH7_CompileSimpleString
 						 && xCons != PH7_CompileAnnonClass){
