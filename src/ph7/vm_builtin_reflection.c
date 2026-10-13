@@ -1650,6 +1650,23 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 		if( pMember ){ pAttrs = &pMember->aAttrs; pDeclCls = pClass; }
 	}else if( nKind == 6 && SyMemcmp(zKind, "method", 6) == 0 ){
 		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], apArg[2], 0, 0, 0, 0);
+		if( pFunc == 0 ){
+			/* A property HOOK's hidden method, which no callable spelling reaches:
+			 * its own class's table holds it. */
+			ph7_class *pClass = ReflectResolveClass(pVm, apArg[1]);
+			int nMeth = 0;
+			const char *zMeth = ph7_value_to_string(apArg[2], &nMeth);
+			ph7_class_method *pMeth = 0;
+			if( pClass && nMeth > 6 && zMeth[0] == '$' && zMeth[nMeth-5] == ':'
+			 && zMeth[nMeth-4] == ':' ){
+				/* ...named as php names it, `$p::get`. */
+				char zHook[192];
+				int nHook = SyBufferFormat(zHook, sizeof(zHook), "__phl_hook_%.3s_%.*s",
+					&zMeth[nMeth-3], nMeth - 6, &zMeth[1]);
+				pMeth = PH7_ClassExtractMethod(pClass, zHook, (sxu32)nHook);
+			}
+			pFunc = pMeth ? &pMeth->sFunc : 0;
+		}
 		if( pFunc ){ pAttrs = &pFunc->aAttrs; pDeclCls = (ph7_class *)pFunc->pUserData; }
 	}else if( nKind == 2 && SyMemcmp(zKind, "fn", 2) == 0 ){
 		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], 0, 0, 0, 0, 0);

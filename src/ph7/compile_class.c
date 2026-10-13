@@ -3058,6 +3058,33 @@ static sxi32 GenStateCheckVirtualAsym(ph7_gen_state *pGen,ph7_class *pClass,ph7_
 }
 /* A refusal of php's zend_compile_property_hooks: a compile fatal that ends the list. */
 #define GEN_HOOK_REFUSE(RC) return ((RC) == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT
+/*
+ * A hook's own attributes: php compiles a hook as a METHOD, so its #[...]
+ * groups are that method's -- getHook()->getAttributes() lists them, and the
+ * method target rules (a #[\Deprecated] hook deprecates its call) hold.
+ */
+static sxi32 GenStateTakeHookAttrs(ph7_gen_state *pGen,ph7_class_method *pMeth,SySet *pAttrs,
+	sxu32 nLine)
+{
+	ph7_attribute *aA = (ph7_attribute *)SySetBasePtr(pAttrs);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pAttrs) ; ++n ){
+		const SyString *pN = &aA[n].sName;
+		const char *z = pN->zString;
+		sxu32 nz = pN->nByte;
+		if( nz > 0 && z[0] == '\\' ){
+			z++; nz--;
+		}
+		if( nz == sizeof("NoDiscard")-1 && SyStrnicmp(z,"NoDiscard",nz) == 0 ){
+			/* A hook's value is the property's: php refuses to mark it. */
+			return PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
+				"#[\\NoDiscard] is not supported for property hooks");
+		}
+		SySetPut(&pMeth->sFunc.aAttrs,(const void *)&aA[n]);
+	}
+	SySetReset(pAttrs);
+	return GenStateCheckAttrPlacement(&(*pGen),&pMeth->sFunc.aAttrs,nLine,4,4,0,0);
+}
 PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr)
 {
 	sxu32 nLine = pGen->pIn->nLine;
@@ -3082,6 +3109,11 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 		SyToken *pBody;          /* the token after the name and its parameters */
 		int bGet, bFinal = 0, bBodyless, nTok;
 		sxu32 nHLine;
+		SySet aHookAttrs;        /* the hook's own #[...] groups, ahead of its first token */
+		SySetInit(&aHookAttrs,&pGen->pVm->sAllocator,sizeof(ph7_attribute));
+		if( GenStateCollectParamAttrs(&(*pGen),pGen->pIn,&aHookAttrs) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 		/* The scan above refused every modifier but a single `final`. */
 		while( GenStateHookModifier(pGen->pIn,pGen->pEnd,&nTok) != 0 ){
 			bFinal = 1;
@@ -3169,6 +3201,9 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 				return SXERR_ABORT;
 			}
 			pMeth->sFunc.nLine = nHLine;
+			if( GenStateTakeHookAttrs(&(*pGen),pMeth,&aHookAttrs,nHLine) == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
 			if( bGet ){
 				GenStateHookGetReturnType(&pMeth->sFunc,pAttr);
 			}
@@ -3216,6 +3251,9 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 			return SXERR_ABORT;
 		}
 		pMeth->sFunc.nLine = nHLine;
+		if( GenStateTakeHookAttrs(&(*pGen),pMeth,&aHookAttrs,nHLine) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 		if( bGet ){
 			GenStateHookGetReturnType(&pMeth->sFunc,pAttr);
 		}
@@ -4174,21 +4212,14 @@ static int GenStateOverridesProp(ph7_class *pClass,const SyString *pName)
 static sxi32 GenStateCollectOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 	SySet *pMeths,SySet *pProps)
 {
-	static const sxu32 nHookPfx = sizeof("__phl_hook_get_")-1;
 	SyHashEntry *pEntry;
 	SySetInit(pMeths,&pGen->pVm->sAllocator,sizeof(ph7_class_method *));
 	SySetInit(pProps,&pGen->pVm->sAllocator,sizeof(ph7_class_attr *));
 	SyHashResetLoopCursor(&pClass->hMethod);
 	while( (pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
 		ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
-		SyString *pName = &pMeth->sFunc.sName;
-		/* A property hook is compiled to a method here and is a PROPERTY in php,
-		 * so the property arm below owns its claim. */
-		if( pName->nByte > nHookPfx
-		 && SyMemcmp((const void *)pName->zString,(const void *)"__phl_hook_",
-			sizeof("__phl_hook_")-1) == 0 ){
-			continue;
-		}
+		/* A property hook is compiled to a method here; its OWN #[\Override] is
+		 * collected with the methods and judged after them. */
 		if( GenStateHasOverrideAttr(&pMeth->sFunc.aAttrs) ){
 			SySetPut(pMeths,(const void *)&pMeth);
 		}
@@ -4220,10 +4251,40 @@ static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 	 * finds in declaration order and stops. */
 	for( n = SySetUsed(pMeths) ; n > 0 ; --n ){
 		ph7_class_method *pMeth = apMeth[n - 1];
+		if( PH7_ClassMethodIsHook(pMeth->sFunc.sName.zString,pMeth->sFunc.sName.nByte) ){
+			continue;
+		}
 		if( !GenStateOverridesMethod(pClass,&pMeth->sFunc.sName) ){
 			return PH7_GenCompileError(&(*pGen),E_ERROR,pMeth->sFunc.nLine,
 				"%z::%z() has #[\\Override] attribute, but no matching parent method exists",
 				&pClass->sDisp,&pMeth->sFunc.sName);
+		}
+	}
+	/* ...then the hooks: one overrides a parent's hook of its kind, or a parent
+	 * property with no hooks at all, whose plain read or write it replaces. */
+	for( n = SySetUsed(pMeths) ; n > 0 ; --n ){
+		ph7_class_method *pMeth = apMeth[n - 1];
+		SyString *pHook = &pMeth->sFunc.sName;
+		const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
+		SyString sProp;
+		ph7_class *pWalk;
+		int bOk;
+		if( !PH7_ClassMethodIsHook(pHook->zString,pHook->nByte) || pHook->nByte <= nPfx ){
+			continue;
+		}
+		SyStringInitFromBuf(&sProp,&pHook->zString[nPfx],pHook->nByte - nPfx);
+		bOk = GenStateOverridesMethod(pClass,pHook);
+		for( pWalk = pClass->pBase ; !bOk && pWalk ; pWalk = pWalk->pBase ){
+			ph7_class_attr *pParent = PH7_ClassExtractAttribute(pWalk,sProp.zString,sProp.nByte);
+			if( pParent && pParent->iProtection != PH7_CLASS_PROT_PRIVATE ){
+				bOk = (pParent->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET)) == 0;
+				break;
+			}
+		}
+		if( !bOk ){
+			return PH7_GenCompileError(&(*pGen),E_ERROR,pMeth->sFunc.nLine,
+				"%z::$%z::%.3s() has #[\\Override] attribute, but no matching parent method exists",
+				&pClass->sDisp,&sProp,&pHook->zString[sizeof("__phl_hook_")-1]);
 		}
 	}
 	for( n = 0 ; n < SySetUsed(pProps) ; ++n ){

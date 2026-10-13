@@ -3744,7 +3744,14 @@ PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class
 	PH7_MemObjInit(pVm,&sSince);
 	if( VmDeprecatedAttrExtract(pVm,&pFunc->aAttrs,&sMsg,&bMsg,&sSince,&bSince) ){
 		SyBlobInit(&sOut,&pVm->sAllocator);
-		if( pDeclClass ){
+		if( pDeclClass && PH7_ClassMethodIsHook(pFunc->sName.zString,pFunc->sName.nByte)
+		 && pFunc->sName.nByte > sizeof("__phl_hook_get_")-1 ){
+			/* A property hook is php's `C::$p::get()`. */
+			SyBlobFormat(&sOut,"Method %z::$%.*s::%.3s() is deprecated",&pDeclClass->sDisp,
+				(int)(pFunc->sName.nByte - (sizeof("__phl_hook_get_")-1)),
+				&pFunc->sName.zString[sizeof("__phl_hook_get_")-1],
+				&pFunc->sName.zString[sizeof("__phl_hook_")-1]);
+		}else if( pDeclClass ){
 			SyBlobFormat(&sOut,"Method %z::%z() is deprecated",&pDeclClass->sDisp,&pFunc->sName);
 		}else{
 			SyBlobFormat(&sOut,"Function %z() is deprecated",&pFunc->sName);
