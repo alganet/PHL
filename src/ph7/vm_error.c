@@ -1917,6 +1917,8 @@ PH7_PRIVATE sxi32 VmCheckReadonlyUnset(ph7_vm *pVm,ph7_class *pClass,VmClassAttr
 	bInit = (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0;
 	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
 		bScope = (pActive != 0 && pActive == pOwner);
+	}else if( pAttr->iFlags & PH7_CLASS_ATTR_PUBLIC_SET ){
+		bScope = 1;   /* `public public(set) readonly`: no set scope to keep */
 	}else{
 		bScope = (pActive != 0 && pOwner != 0 && PH7_VmInstanceOf(pActive,pOwner));
 	}
@@ -3019,9 +3021,11 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
 		if( rcVis != SXRET_OK ){
 			return rcVis;
 		}
-	}else if( pAttr->iFlags & PH7_CLASS_ATTR_READONLY ){
+	}else if( (pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_PUBLIC_SET)) == PH7_CLASS_ATTR_READONLY ){
 		/* First write (or a clone re-init) must come from within the declaring
-		 * class scope (readonly's set-scope is protected — a subclass may set). */
+		 * class scope (readonly's set-scope is protected — a subclass may set).
+		 * An explicit public(set) is no such scope: php drops it as equal to the
+		 * public read side, and the first write may come from anywhere. */
 		ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
 		ph7_class *pActive = VmCurrentSelf(pVm);
 		/* A readonly property imported from a TRAIT is, per php, declared in the

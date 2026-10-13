@@ -4814,7 +4814,9 @@ static sxi64 ReflectVisMask(sxi32 iProt)
  * `private readonly` one already writes no wider than it reads, so php adds
  * nothing (`private readonly int $v` is modifiers 132, not 2180), and an explicit
  * `private(set)` beside readonly is the set visibility, so readonly adds nothing
- * there either (`public private(set) readonly` is 4257).
+ * there either (`public private(set) readonly` is 4257) -- nor beside an explicit
+ * `public(set)`, which php drops as equal to the read side and which leaves the
+ * property writable from anywhere (`public public(set) readonly` is 129).
  */
 static int ReflectPropProtectedSet(ph7_class_attr *pAttr)
 {
@@ -4822,7 +4824,7 @@ static int ReflectPropProtectedSet(ph7_class_attr *pAttr)
 		return 1;
 	}
 	return (pAttr->iFlags & PH7_CLASS_ATTR_READONLY)
-	    && (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET) == 0
+	    && (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PUBLIC_SET)) == 0
 	    && pAttr->iProtection == PH7_CLASS_PROT_PUBLIC;
 }
 /*
@@ -11061,7 +11063,8 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		SyBlobAppend(pOut, "abstract ", sizeof("abstract ")-1);
 	}
 	/* php's modifier MASK implies two bits the declaration never wrote:
-	 * private(set) implies final, and readonly implies protected(set). A property
+	 * private(set) implies final, and a PUBLIC readonly property with no set
+	 * visibility of its own implies protected(set). A property
 	 * DECLARED final (PHP 8.4) prints the same word, and the two spellings do not
 	 * print it twice. */
 	if( pAttr->iFlags & (PH7_CLASS_ATTR_FINAL|PH7_CLASS_ATTR_PRIVATE_SET) ){
@@ -11070,8 +11073,7 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 	SyBlobFormat(pOut, "%s ", ReflectExportVis(pAttr->iProtection));
 	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
 		iSet = PH7_CLASS_PROT_PRIVATE;
-	}else if( (pAttr->iFlags & PH7_CLASS_ATTR_PROTECTED_SET)
-	 || (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ){
+	}else if( ReflectPropProtectedSet(pAttr) ){
 		iSet = PH7_CLASS_PROT_PROTECTED;
 	}
 	/* The set-visibility is printed only when it DIFFERS from the get one. */
