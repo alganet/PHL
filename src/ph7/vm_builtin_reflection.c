@@ -9008,6 +9008,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionFunc(ph7_vm *pVm)
  * ---------------------------------------------------------------------------
  */
 #define RP_DYNOBJ "__dynobj"   /* the instance a DYNAMIC property lives on */
+#define RP_SCOPE  "__scope"    /* the class the reflector was built FOR: setValue()'s scope */
 
 /* skipLazyInitialization() is a no-op on an object that is not lazy, which is
  * every object PHL can build — so it answers what php answers rather than
@@ -9189,6 +9190,8 @@ static int vm_builtin_ReflectionProperty_construct(ph7_context *pCtx, int nArg, 
 		return rcLook;
 	}
 	zProp = ph7_value_to_string(apArg[1], &nProp);
+	PH7_NativeSetAttrStr(pVm, pThis, RP_SCOPE, SyStringData(&pClass->sName),
+		(int)SyStringLength(&pClass->sName));
 	SySetInit(&aMembers, &pVm->sAllocator, sizeof(ReflectMember));
 	ReflectMembers(pVm, pClass, &aMembers, 0);
 	for( n = 0 ; n < SySetUsed(&aMembers) ; n++ ){
@@ -9495,9 +9498,20 @@ static sxi32 ReflectPropReceiver(ph7_context *pCtx, ReflectMemberRef *pRef,
 	ph7_value *pObject, ph7_class_instance **ppThis, const char *zWho)
 {
 	*ppThis = 0;
-	SXUNUSED(pRef);
 	if( pObject && (pObject->iFlags & MEMOBJ_OBJ) ){
-		*ppThis = (ph7_class_instance *)pObject->x.pOther;
+		ph7_class_instance *pObj = (ph7_class_instance *)pObject->x.pOther;
+		if( zWho[0] != 's' && pObj ){
+			/* A READ asks the object first: php refuses one that is no instance
+			 * of the class the property was declared in (the reflected class,
+			 * for a dynamic property). A write does not ask -- it is the
+			 * object's own property write. */
+			ph7_class *pDecl = pRef->pAttr ? ReflectMemberDecl(pRef) : pRef->pClass;
+			if( pDecl && !PH7_VmInstanceOf(pObj->pClass, pDecl) ){
+				return PH7_VmThrowException(pCtx, "ReflectionException",
+					"Given object is not an instance of the class this property was declared in");
+			}
+		}
+		*ppThis = pObj;
 		return PH7_OK;
 	}
 	return PH7_VmThrowException(pCtx, "TypeError",
@@ -9678,35 +9692,18 @@ static int vm_builtin_ReflectionProperty_getRawValue(ph7_context *pCtx, int nArg
 {
 	return ReflectPropGet(pCtx, nArg, apArg, 1);
 }
-static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iDoor)
+/*
+ * The instance half of a ReflectionProperty write, on the object given: php's
+ * write is that object's own property write. pArgVal is the value, or 0 for
+ * none (null).
+ */
+static int ReflectPropStoreOn(ph7_context *pCtx, ReflectMemberRef *pRef, ph7_class_instance *pObj,
+	ph7_value *pArgVal, int iDoor)
 {
-	ReflectMemberRef sRef;
-	ph7_class_instance *pObj;
 	VmClassAttr *pVmAttr;
 	ph7_value *pSlot;
 	sxi32 rc;
-	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || nArg < 1 ){
-		return PH7_OK;
-	}
-	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
-		/* php's one-argument spelling for a static: setValue($value). Two
-		 * arguments, or one OBJECT, means the instance form was used and the
-		 * value is the second. */
-		ph7_value *pVal = apArg[0];
-		if( nArg > 1 ){
-			pVal = apArg[1];
-		}else if( apArg[0]->iFlags & MEMOBJ_OBJ ){
-			return PH7_OK;
-		}
-		return ReflectStaticSlotWrite(pCtx, sRef.pClass, sRef.pAttr, pVal);
-	}
-	rc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj,
-		iDoor == REFLECT_WRITE_HOOKED ? "setValue" : iDoor == REFLECT_WRITE_RAW
-			? "setRawValue" : "setRawValueWithoutLazyInitialization");
-	if( rc != PH7_OK ){
-		return rc;
-	}
-	pVmAttr = ReflectRefInstanceAttr(pCtx->pVm, pObj, &sRef);
+	pVmAttr = ReflectRefInstanceAttr(pCtx->pVm, pObj, pRef);
 	if( pVmAttr == 0 ){
 		/* No slot: the write handler answers, and for a class that has one the
 		 * answer is its own refusal (php's PDORow refuses Reflection's write
@@ -9714,7 +9711,7 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 		PH7_NativePropCtx sNat;
 		SyString sNatName;
 		ph7_value sNatVal;
-		SyStringInitFromBuf(&sNatName, sRef.zName, (sxu32)sRef.nName);
+		SyStringInitFromBuf(&sNatName, pRef->zName, (sxu32)pRef->nName);
 		PH7_MemObjInit(pCtx->pVm, &sNatVal);
 		if( PH7_ClassNativePropAsk(pObj, &sNat, PH7_NATIVE_PROP_WRITE, &sNatName, &sNatVal)
 		 && sNat.zThrowClass ){
@@ -9723,12 +9720,12 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 				"%s", sNat.zThrowMsg);
 		}
 		PH7_MemObjRelease(&sNatVal);
-		if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOSLOT) != 0 ){
+		if( pRef->pAttr && (pRef->pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOSLOT) != 0 ){
 			/* A VIRTUAL property: php's write goes to the same handler `$o->p = v`
 			 * reaches -- the class's own write_property, which refuses the read-only
 			 * half of the surface with its own sentence. Creating a slot here would
 			 * give the object a real property php has none of. */
-			ph7_value sMagicVal, *pMagicArg = nArg > 1 ? apArg[1] : 0;
+			ph7_value sMagicVal, *pMagicArg = pArgVal;
 			ph7_class_method *pSet = PH7_ClassExtractMethod(pObj->pClass,
 				"__set", sizeof("__set")-1);
 			PH7_MemObjInit(pCtx->pVm, &sMagicVal);
@@ -9750,7 +9747,7 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 			if( pSet ){
 				ph7_value sMagicName, *apMagic[2];
 				PH7_MemObjInitFromString(pCtx->pVm, &sMagicName, 0);
-				PH7_MemObjStringAppend(&sMagicName, sRef.zName, (sxu32)sRef.nName);
+				PH7_MemObjStringAppend(&sMagicName, pRef->zName, (sxu32)pRef->nName);
 				sMagicName.nIdx = SXU32_HIGH;
 				apMagic[0] = &sMagicName;
 				apMagic[1] = pMagicArg;
@@ -9762,12 +9759,30 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 			PH7_MemObjRelease(&sMagicVal);
 			return PH7_OK;
 		}
-		if( sRef.pAttr
-		 && (sRef.pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT
+		if( pRef->pAttr
+		 && (pRef->pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT
 		                           |PH7_CLASS_ATTR_HIDDEN)) == 0 ){
+			ph7_class *pDecl = ReflectMemberDecl(pRef);
+			if( pDecl && !PH7_VmInstanceOf(pObj->pClass, pDecl) ){
+				/* An object of ANOTHER class: its own write, which finds no such
+				 * property and makes a dynamic one where its class allows that
+				 * -- and is refused where it does not, as `$o->p = v` is. */
+				ph7_value *pDyn;
+				if( !VmClassAllowsDynamicProps(pCtx->pVm, pObj->pClass) ){
+					return PH7_VmThrowException(pCtx, "Error",
+						"Cannot create dynamic property %z::$%.*s",
+						&pObj->pClass->sDisp, pRef->nName, pRef->zName);
+				}
+				pDyn = PH7_VmCreateDynamicAttr(pCtx->pVm, pObj, pRef->zName,
+					(sxu32)pRef->nName, &pVmAttr);
+				if( pDyn && pArgVal ){
+					PH7_MemObjStore(pArgVal, pDyn);
+				}
+				return PH7_OK;
+			}
 			/* A DECLARED property unset() took away: php's write RE-CREATES it,
 			 * exactly as `$o->p = v` does. PHL wrote nowhere and said nothing. */
-			VmRecreateDeclaredAttr(pCtx->pVm, pObj, sRef.pAttr, &pVmAttr);
+			VmRecreateDeclaredAttr(pCtx->pVm, pObj, pRef->pAttr, &pVmAttr);
 		}
 		if( pVmAttr == 0 ){
 			return PH7_OK;
@@ -9779,7 +9794,7 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 		return VmThrowNativeReadOnly(pCtx->pVm, pVmAttr->pAttr);
 	}
 	{
-		ph7_value *pVal = nArg > 1 ? apArg[1] : 0;
+		ph7_value *pVal = pArgVal;
 		ph7_value sNull;
 		PH7_MemObjInit(pCtx->pVm, &sNull);
 		if( pVal == 0 ){
@@ -9805,6 +9820,100 @@ static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iD
 		PH7_MemObjRelease(&sNull);
 	}
 	return PH7_OK;
+}
+/*
+ * setValue()'s write: php's zend_update_property_ex, which runs the object's
+ * own write with the REFLECTED class as the scope -- so a private(set) or
+ * protected(set) property is writable from where it was declared -- and, being
+ * an internal call, in weak mode whatever the caller's strict_types says.
+ * pObj is 0 for a static property.
+ */
+static int ReflectScopedWrite(ph7_context *pCtx, ReflectMemberRef *pRef, ph7_class_instance *pObj,
+	ph7_value *pVal, int iDoor)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class *pScope = pRef->pClass;
+	sxu8 bSavedStrict = pVm->bCurStrict;
+	sxi32 rc;
+	{
+		ph7_value *pName = PH7_NativeAttr(PH7_ContextThis(pCtx), RP_SCOPE);
+		if( pName && (pName->iFlags & MEMOBJ_STRING) && SyBlobLength(&pName->sBlob) > 0 ){
+			ph7_class *pFor = PH7_VmExtractClass(pVm, (const char *)SyBlobData(&pName->sBlob),
+				SyBlobLength(&pName->sBlob), FALSE, 0);
+			if( pFor ){
+				pScope = pFor;
+			}
+		}
+	}
+	SySetPut(&pVm->aSelf, (const void *)&pScope);
+	pVm->bCurStrict = 0;
+	if( pObj == 0 ){
+		rc = ReflectStaticSlotWrite(pCtx, pRef->pClass, pRef->pAttr, pVal);
+	}else{
+		rc = ReflectPropStoreOn(pCtx, pRef, pObj, pVal, iDoor);
+	}
+	pVm->bCurStrict = bSavedStrict;
+	(void)SySetPop(&pVm->aSelf);
+	return rc;
+}
+static int ReflectPropSet(ph7_context *pCtx, int nArg, ph7_value **apArg, int iDoor)
+{
+	ReflectMemberRef sRef;
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) ){
+		return PH7_OK;
+	}
+	if( iDoor == REFLECT_WRITE_HOOKED ){
+		/* setValue() parses its own arguments, as php's body does: exactly
+		 * (object, value) for an instance property, and for a static one
+		 * (ignored, value) -- or the value alone, which is deprecated. */
+		int bStatic = sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC);
+		if( !(nArg == 2 || (nArg == 1 && bStatic)) ){
+			return PH7_VmThrowException(pCtx, "ArgumentCountError",
+				"ReflectionProperty::setValue() expects exactly 2 arguments, %d given", nArg);
+		}
+		if( bStatic ){
+			if( nArg == 1 ){
+				rc = PH7_VmThrowError(pCtx->pVm, 0, E_DEPRECATED,
+					"Calling ReflectionProperty::setValue() with a single argument is deprecated");
+				if( rc == PH7_ABORT ){
+					return rc;
+				}
+			}
+			return ReflectScopedWrite(pCtx, &sRef, 0, nArg > 1 ? apArg[1] : apArg[0], iDoor);
+		}
+		if( (apArg[0]->iFlags & MEMOBJ_OBJ) == 0 || apArg[0]->x.pOther == 0 ){
+			char zGiven[64];
+			return PH7_VmThrowException(pCtx, "TypeError",
+				"ReflectionProperty::setValue(): Argument #1 ($objectOrValue) must be of type object, %s given",
+				VmValueGivenName(apArg[0], zGiven, sizeof(zGiven)));
+		}
+		return ReflectScopedWrite(pCtx, &sRef, (ph7_class_instance *)apArg[0]->x.pOther,
+			apArg[1], iDoor);
+	}
+	if( nArg < 1 ){
+		return PH7_OK;
+	}
+	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
+		/* php's one-argument spelling for a static: setValue($value). Two
+		 * arguments, or one OBJECT, means the instance form was used and the
+		 * value is the second. */
+		ph7_value *pVal = apArg[0];
+		if( nArg > 1 ){
+			pVal = apArg[1];
+		}else if( apArg[0]->iFlags & MEMOBJ_OBJ ){
+			return PH7_OK;
+		}
+		return ReflectStaticSlotWrite(pCtx, sRef.pClass, sRef.pAttr, pVal);
+	}
+	rc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj,
+		iDoor == REFLECT_WRITE_HOOKED ? "setValue" : iDoor == REFLECT_WRITE_RAW
+			? "setRawValue" : "setRawValueWithoutLazyInitialization");
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	return ReflectPropStoreOn(pCtx, &sRef, pObj, nArg > 1 ? apArg[1] : 0, iDoor);
 }
 static int vm_builtin_ReflectionProperty_setValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
@@ -10230,6 +10339,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		{ "class", PH7_MOD_PUBLIC, { 0, 0, PH7_NATIVE_VAL_NONE, 0, 0, 0.0 }, "string" },
 		/* PHL-only: the instance a DYNAMIC property was reached through (recorded) */
 		{ RP_DYNOBJ, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ RP_SCOPE, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 	};
 	static const PH7_NativeConstDef aPropConst[] = {
 		{ "IS_STATIC",        PH7_MOD_PUBLIC, PH7_NATIVE_VAL_INT, 16,   0, 0.0 },
@@ -10356,7 +10466,24 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		  aConstConst, SX_ARRAYSIZE(aConstConst),
 		  aMemberProp, SX_ARRAYSIZE(aMemberProp), 0, 0, 0 },
 	};
-	return PH7_InstallNativeClasses(&(*pVm), aSpec, SX_ARRAYSIZE(aSpec));
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm), aSpec, SX_ARRAYSIZE(aSpec));
+	if( rc == SXRET_OK ){
+		/* setValue() counts its own arguments, as php's body does -- "expects
+		 * exactly 2 arguments" for every count but a static's deprecated one --
+		 * so no central screen may speak first. */
+		ph7_class *pClass = PH7_VmExtractClass(&(*pVm), "ReflectionProperty",
+			sizeof("ReflectionProperty")-1, FALSE, 0);
+		ph7_class_method *pMeth = pClass
+			? PH7_ClassExtractMethod(pClass, "setValue", sizeof("setValue")-1) : 0;
+		ph7_user_func *pNative = pMeth ? pMeth->sFunc.pNative : 0;
+		if( pNative ){
+			pNative->nMinArg = 0;
+			pNative->bAtLeast = 0;
+			pNative->bHasMaxArg = 0;
+			pNative->bSelfChecked = 1;
+		}
+	}
+	return rc;
 }
 /*
  * ---------------------------------------------------------------------------
