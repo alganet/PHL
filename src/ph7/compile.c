@@ -1714,6 +1714,51 @@ static int GenStateNodeIsRefSource(ph7_expr_node *pNode)
 	return pNode->xCode == PH7_CompileVariable;
 }
 /*
+ * php's `zend_is_variable`: what isset() may ask about -- a variable (`$$a`
+ * included), a subscript, a property, a nullsafe property and a static
+ * property. A call, a constant, a class constant, a literal and every computed
+ * value is the compile fatal "Cannot use isset() on the result of an
+ * expression"; php never runs a program that writes one.
+ */
+static int GenStateNodeIsIssetOperand(ph7_expr_node *pNode)
+{
+	if( pNode == 0 ){
+		return 0;
+	}
+	if( pNode->pOp == 0 ){
+		return pNode->xCode == PH7_CompileVariable;
+	}
+	switch( pNode->pOp->iOp ){
+	case EXPR_OP_SUBSCRIPT:
+	case EXPR_OP_ARROW:
+	case EXPR_OP_NULLSAFE_ARROW:
+		return 1;
+	case EXPR_OP_DC:
+		/* `C::$s` is a static property; `C::K` a class constant */
+		return pNode->pRight && pNode->pRight->pOp == 0
+		    && pNode->pRight->xCode == PH7_CompileVariable;
+	default:
+		return 0;
+	}
+}
+/*
+ * The line php's AST gives an expression: a node takes its FIRST child's line, so
+ * `$a\n+ 1` is the line of `$a`, not of the `+`.
+ */
+static sxu32 GenStateNodeAstLine(ph7_expr_node *pNode)
+{
+	while( pNode->pOp ){
+		/* a ternary's condition is its first child */
+		ph7_expr_node *pChild = pNode->pCond ? pNode->pCond
+			: pNode->pLeft ? pNode->pLeft : pNode->pRight;
+		if( pChild == 0 || pChild->pStart == 0 ){
+			break;
+		}
+		pNode = pChild;
+	}
+	return pNode->pStart->nLine;
+}
+/*
  * Is this call node's callee the `isset` KEYWORD itself?
  *
  * isset() is a language construct, not a name: it reaches the call path as a
@@ -3323,6 +3368,16 @@ static sxi32 GenStateEmitCallArgs(
 			}
 			PH7_GenSyntaxError(&(*pGen),pTok,0);
 			return SXERR_ABORT;
+		}
+		if( bIsset && GenStateCalleeIsIsset(pNode->pLeft) ){
+			for( n = 0; n < nArgs; ++n ){
+				if( !GenStateNodeIsIssetOperand(apNode[n]) ){
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,GenStateNodeAstLine(apNode[n]),
+						"Cannot use isset() on the result of an expression"
+						" (you can use \"null !== expression\" instead)");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 		}
 		if( bIsset ){
 			iFlags |= EXPR_FLAG_LOAD_IDX_ISSET;

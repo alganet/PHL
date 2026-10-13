@@ -32,16 +32,10 @@ PH7_PRIVATE int vm_builtin_isset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Iterate over available arguments */
 	for( i = 0 ; i < nArg ; ++i ){
+		/* No "not a variable" warning: the compiler refuses every operand php's
+		 * `zend_is_variable` does, so a temporary here is a subscript or property
+		 * read of one (`"abc"[0]`, `f()->p`), which php answers silently. */
 		pObj = apArg[i];
-		if( pObj->nIdx == SXU32_HIGH ){
-			/* Skip the "expecting a variable" warning for MEMOBJ_BOOL —
-			 * synthesized by LOAD_IDX iP2=4 (ArrayAccess::offsetExists) and
-			 * by anyone passing a bool literal (rare, harmless). */
-			if( (pObj->iFlags & (MEMOBJ_NULL|MEMOBJ_BOOL)) == 0 ){
-				/* Not so fatal,Throw a warning */
-				ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a variable not a constant");
-			}
-		}
 		res = (pObj->iFlags & MEMOBJ_NULL) ? 0 : 1;
 		if( !res ){
 			/* Variable not set,return FALSE */
