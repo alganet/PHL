@@ -2668,6 +2668,103 @@ static SyString * GenStateMemberNamePeek(ph7_gen_state *pGen)
  * Returns SXRET_OK, SXERR_SYNTAX when a refusal was reported (the caller
  * abandons the body), or SXERR_ABORT when the error budget is spent.
  */
+/*
+ * php's parse error at pTok inside a class body. The lexer here splits a
+ * qualified name at its separators where php's lexer makes it ONE token, so a
+ * glued `Foo\Bar` or `\Foo` is named whole, with php's noun for it.
+ */
+static sxi32 GenStateBodySyntaxError(ph7_gen_state *pGen,SyToken *pTok,const char *zWant)
+{
+	SyToken *p = pTok;
+	if( p && p < pGen->pEnd
+	 && ( (p->nType & PH7_TK_NSSEP)
+	   || ( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &p[1] < pGen->pEnd
+	        && (p[1].nType & PH7_TK_NSSEP) && GenStateTokensGlued(p,&p[1]) ) ) ){
+		SyBlob *pName = &pGen->sWorker;
+		SyBlobReset(pName);
+		for( ;; ){
+			SyBlobAppend(pName,p->sData.zString,p->sData.nByte);
+			if( &p[1] >= pGen->pEnd || !GenStateTokensGlued(p,&p[1])
+			 || ((p->nType & PH7_TK_NSSEP) == 0) == ((p[1].nType & PH7_TK_NSSEP) == 0)
+			 || (p[1].nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				break;
+			}
+			p++;
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,"syntax error, unexpected %s \"%.*s\"%s%s",
+			(pTok->nType & PH7_TK_NSSEP) ? "fully qualified name" : "namespaced name",
+			(int)SyBlobLength(pName),(const char *)SyBlobData(pName),
+			zWant ? ", expecting " : "",zWant ? zWant : "");
+	}
+	return PH7_GenSyntaxError(pGen,p < pGen->pEnd ? p : 0,zWant);
+}
+/* A word that can be (part of) a type name: any name php does not reserve, and
+ * the two reserved words a type may be. */
+static int GenStateIsTypeWord(SyToken *p)
+{
+	if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		return 0;
+	}
+	if( PH7_ReservedWordKind(p) == PH7_RSV_NONE
+	 || (p->sData.nByte == sizeof("callable")-1 && SyStrnicmp(p->sData.zString,"callable",sizeof("callable")-1) == 0) ){
+		return 1;
+	}
+	return (p->nType & PH7_TK_KEYWORD)
+		&& ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_ARRAY || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC );
+}
+/*
+ * After a member's modifier run php's grammar reads an optional property TYPE
+ * and then wants the `$name`. Walk a type the way it does -- `?`, a name, a
+ * parenthesized intersection, joined by `|` or `&` -- and refuse the token it
+ * stops on: `expecting variable` once a type is whole (or none was begun), and
+ * nothing more where a type part was still owed (`public ?;`). The run itself
+ * was already reduced as a PROPERTY's -- the only member a token other than
+ * `function` or `const` can go on to -- so its rules speak first
+ * (`abstract final 1;` is the final-on-an-abstract-property refusal).
+ */
+static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyToken *p)
+{
+	SyToken *pEnd = pGen->pEnd;
+	int bOwed = 0;
+	sxi32 rc = GenStateJudgeModifierRun(pGen,pRun,p,pEnd,GEN_MODTARGET_PROPERTY);
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	if( p < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '?' ){
+		p++;
+		bOwed = 1;
+	}
+	for( ;; ){
+		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
+			while( p < pEnd && (p->nType & PH7_TK_RPAREN) == 0 ){ p++; }
+			if( p >= pEnd ){
+				break;
+			}
+			p++;
+		}else if( p < pEnd && ((p->nType & PH7_TK_NSSEP) || GenStateIsTypeWord(p)) ){
+			if( p->nType & PH7_TK_NSSEP ){ p++; }
+			if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				bOwed = 1;
+				break;
+			}
+			p++;
+			while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				p += 2;
+			}
+		}else{
+			break;   /* no type part here: owed if `?`/`|`/`&` asked for one */
+		}
+		bOwed = 0;
+		if( p < pEnd && ( ((p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '|')
+		               || (p->nType & PH7_TK_AMPER) ) ){
+			p++;
+			bOwed = 1;
+			continue;
+		}
+		break;
+	}
+	return GenStateBodySyntaxError(pGen,p < pEnd ? p : 0,bOwed ? 0 : "variable");
+}
 static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const char *zBody)
 {
 	SyString *pName = &pClass->sName;
@@ -2685,10 +2782,15 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 	if( (pGen->pIn->nType & PH7_TK_DOLLAR)
 	 || GenStateLooksLikeTypedProperty(pGen->pIn,pGen->pEnd) ){
 		iKind = GEN_MEMBER_PROP;
+		if( !sMods.bAny ){
+			/* A property takes at least one modifier in php's grammar (`var` is
+			 * one): without any, only `function` could have started a member. */
+			rc = GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 	}else if( (pGen->pIn->nType & PH7_TK_KEYWORD) == 0 ){
-		rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-			"Unexpected token '%z'. Expecting member declaration inside %s '%z'",
-			&pGen->pIn->sData,zBody,pName);
+		rc = sMods.bAny ? GenStateMemberWantsVariable(pGen,sMods.pStart,pGen->pIn)
+			: GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 	}else{
 		sxi32 nKw = SX_PTR_TO_INT(pGen->pIn->pUserData);
@@ -2698,10 +2800,14 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 			iKind = GEN_MEMBER_METHOD;
 		}else if( nKw == PH7_TKWRD_VAR ){
 			iKind = GEN_MEMBER_VAR;
+		}else if( nKw == PH7_TKWRD_CASE && !sMods.bAny ){
+			/* php's grammar takes an enum case in ANY class body; its compile is
+			 * what refuses one outside an enum (whose loop consumes its own). */
+			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Case can only be used in enums");
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}else{
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z'. Expecting member declaration inside %s '%z'",
-				&pGen->pIn->sData,zBody,pName);
+			rc = sMods.bAny ? GenStateMemberWantsVariable(pGen,sMods.pStart,pGen->pIn)
+				: GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
@@ -3931,9 +4037,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 		GenStateSetPendingDoc(&(*pGen));
 		if( (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
 			&& !GenStateIsReadonly(pGen->pIn) ){
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z'.Expecting method signature or constant declaration inside interface '%z'",
-				&pGen->pIn->sData,pName);
+			rc = GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 			if( rc == SXERR_ABORT ){
 				/* Error count limit reached,abort immediately */
 				return SXERR_ABORT;
@@ -6788,9 +6892,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		GenStateSetPendingDoc(&(*pGen));
 		if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0
 			&& !GenStateIsReadonly(pGen->pIn) /* allow a leading `readonly` modifier */ ){
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z'. Expecting attribute declaration inside class '%z'",
-				&pGen->pIn->sData,pName);
+			rc = GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 			if( rc == SXERR_ABORT ){
 				/* Error count limit reached,abort immediately */
 				return SXERR_ABORT;
@@ -7727,9 +7829,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 		GenStateSetPendingDoc(&(*pGen));
 		if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0
 			&& !GenStateIsReadonly(pGen->pIn) /* allow a leading `readonly` modifier */ ){
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z'. Expecting attribute declaration inside trait '%z'",
-				&pGen->pIn->sData,pName);
+			rc = GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
