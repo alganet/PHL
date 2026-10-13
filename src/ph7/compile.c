@@ -2363,6 +2363,14 @@ static sxi32 GenStateEmitExprCode(
 					iLeftFlags |= EXPR_FLAG_NEW_CALLEE;
 				}
 			}
+			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_DC ){
+				/* The CLASS operand of `::` is always php's plain read (BP_VAR_R),
+				 * whatever context the access sits in: `isset($a::$b)`, `$a::$b ?? d`
+				 * and `$a::$b = v` all warn "Undefined variable $a" before the Error,
+				 * and `isset($o->c::$p)` reads `$o->c` out loud. */
+				iLeftFlags &= GEN_ACCESS_NAME_MASK;
+				bQuietLhs = 0;
+			}
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pLeft,iLeftFlags|EXPR_FLAG_RDONLY_LOAD);
 			if( rc == SXRET_OK && bQuietLhs ){
 				/* Mark EVERY subscript read in the quiet left chain (iP2=8).
