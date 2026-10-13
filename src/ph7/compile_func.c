@@ -1485,6 +1485,140 @@ static int GenAtomIsTraversable(const PhlTypeAtom *pAtom)
 	return n == 11 && SyMemcmpNoCase(z,"Traversable",11) == 0;
 }
 /*
+ * The CLASS an atom puts in php's type list, as php compares it: a plain class
+ * name, or the Traversable half of `iterable`. A built-in type puts none.
+ */
+static int GenAtomListName(const PhlTypeAtom *pAtom,const char **pzName,sxu32 *pnName)
+{
+	int iKind;
+	if( pAtom->nType != SXU32_HIGH ){
+		return 0;
+	}
+	iKind = GenAtomMaskKind(pAtom);
+	if( iKind == GEN_ATOM_ITERABLE ){
+		*pzName = "Traversable";
+		*pnName = sizeof("Traversable")-1;
+		return 1;
+	}
+	if( iKind != GEN_ATOM_PLAIN ){
+		return 0;
+	}
+	*pzName = pAtom->sClass.zString;
+	*pnName = pAtom->sClass.nByte;
+	if( *pnName > 0 && (*pzName)[0] == '\\' ){
+		(*pzName)++;
+		(*pnName)--;
+	}
+	return 1;
+}
+/* Does the run [iFirst, iEnd) of atoms name the class zName? */
+static int GenAtomRunHas(const PhlTypeAtom *aAtoms,int iFirst,int iEnd,const char *zName,sxu32 nName)
+{
+	int k;
+	for( k = iFirst ; k < iEnd ; k++ ){
+		const char *z; sxu32 n;
+		if( GenAtomListName(&aAtoms[k],&z,&n) && n == nName && SyMemcmpNoCase(z,zName,n) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* An intersection group's text as php prints it on its own: `A&B`. */
+static void GenAppendAtomRun(SyBlob *pBlob,const PhlTypeAtom *aAtoms,int iFirst,int iEnd)
+{
+	int k;
+	for( k = iFirst ; k < iEnd ; k++ ){
+		const char *z; sxu32 n;
+		if( GenAtomListName(&aAtoms[k],&z,&n) ){
+			if( k > iFirst ){
+				SyBlobAppend(pBlob,"&",1);
+			}
+			SyBlobAppend(pBlob,z,n);
+		}
+	}
+}
+/*
+ * php's trivial DNF subsumption, asked the moment a member of a union is read
+ * (zend_compile_typename_ex): an intersection is compared with every member
+ * written before it, and a class with every intersection written before it.
+ * An intersection that names every class of a smaller one, or a class it is
+ * written beside, is more restrictive than it -- `(A&B)|A`, `(A&B)|(A&B&C)`,
+ * `(A&Traversable)|iterable` -- and two that name the same classes are the same
+ * type, `(A&B)|(B&A)`. Purely by NAME, as php does it: `(A&Iterator)|Traversable`
+ * stands. The run [iFirst, iEnd) is the member just read. Answers 1 when it
+ * refused.
+ */
+static int GenScreenDnfRedundant(ph7_gen_state *pGen,const PhlTypeAtom *aAtoms,
+	int iFirst,int iEnd,sxu32 nLine)
+{
+	int nNew = iEnd - iFirst;
+	int hFirst = 0;
+	const char *zSingle = 0;
+	sxu32 nSingle = 0;
+	if( nNew < 2 && !GenAtomListName(&aAtoms[iFirst],&zSingle,&nSingle) ){
+		return 0; /* a built-in type joins no class list */
+	}
+	while( hFirst < iFirst ){
+		int hEnd = hFirst + 1;
+		int nOld;
+		const PhlTypeAtom *pSmall,*pLarge;
+		int sFirst,sEnd,lFirst,lEnd,k,nSum;
+		SyBlob sA,sB;
+		while( hEnd < iFirst && aAtoms[hEnd].nGroup == aAtoms[hFirst].nGroup ){
+			hEnd++;
+		}
+		nOld = hEnd - hFirst;
+		SyBlobInit(&sA,&pGen->pVm->sAllocator);
+		SyBlobInit(&sB,&pGen->pVm->sAllocator);
+		if( nNew >= 2 && nOld >= 2 ){
+			/* php's zend_are_intersection_types_redundant(new, old) */
+			int bFlipped = nOld < nNew;
+			sFirst = bFlipped ? hFirst : iFirst; sEnd = bFlipped ? hEnd : iEnd;
+			lFirst = bFlipped ? iFirst : hFirst; lEnd = bFlipped ? iEnd : hEnd;
+			pSmall = aAtoms; pLarge = aAtoms;
+			nSum = 0;
+			for( k = sFirst ; k < sEnd ; k++ ){
+				const char *z; sxu32 n;
+				if( GenAtomListName(&pSmall[k],&z,&n) && GenAtomRunHas(pLarge,lFirst,lEnd,z,n) ){
+					nSum++;
+				}
+			}
+			if( nSum == sEnd - sFirst ){
+				GenAppendAtomRun(&sA,aAtoms,sFirst,sEnd);
+				GenAppendAtomRun(&sB,aAtoms,lFirst,lEnd);
+				if( sEnd - sFirst == lEnd - lFirst ){
+					PH7_GenCompileError(pGen,E_ERROR,nLine,"Type %.*s is redundant with type %.*s",
+						(int)SyBlobLength(&sA),(const char *)SyBlobData(&sA),
+						(int)SyBlobLength(&sB),(const char *)SyBlobData(&sB));
+				}else{
+					PH7_GenCompileError(pGen,E_ERROR,nLine,
+						"Type %.*s is redundant as it is more restrictive than type %.*s",
+						(int)SyBlobLength(&sB),(const char *)SyBlobData(&sB),
+						(int)SyBlobLength(&sA),(const char *)SyBlobData(&sA));
+				}
+				SyBlobRelease(&sA); SyBlobRelease(&sB);
+				return 1;
+			}
+		}else if( nNew >= 2 || nOld >= 2 ){
+			/* An intersection beside a class: it is redundant when it names it. */
+			int iFirstI = nNew >= 2 ? iFirst : hFirst, iEndI = nNew >= 2 ? iEnd : hEnd;
+			const PhlTypeAtom *pClass = nNew >= 2 ? &aAtoms[hFirst] : &aAtoms[iFirst];
+			const char *z; sxu32 n;
+			if( GenAtomListName(pClass,&z,&n) && GenAtomRunHas(aAtoms,iFirstI,iEndI,z,n) ){
+				GenAppendAtomRun(&sA,aAtoms,iFirstI,iEndI);
+				PH7_GenCompileError(pGen,E_ERROR,nLine,
+					"Type %.*s is redundant as it is more restrictive than type %.*s",
+					(int)SyBlobLength(&sA),(const char *)SyBlobData(&sA),(int)n,z);
+				SyBlobRelease(&sA); SyBlobRelease(&sB);
+				return 1;
+			}
+		}
+		SyBlobRelease(&sA); SyBlobRelease(&sB);
+		hFirst = hEnd;
+	}
+	return 0;
+}
+/*
  * Build the canonical PHP-formatted type text into pBlob from a list of
  * atoms. Order matches PHP's `zend_type` rendering:
  *   classes (in declaration order)
@@ -2036,6 +2170,17 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					}
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"Duplicate type %.*s is redundant", (int)nName, zName);
+					return SXERR_SYNTAX;
+				}
+			}
+			/* The member is read once its last atom is: compare it with the ones
+			 * before it, as php does at that point. */
+			if( i + 1 == nAtoms || aAtoms[i + 1].nGroup != aAtoms[i].nGroup ){
+				int iFirst = i;
+				while( iFirst > 0 && aAtoms[iFirst - 1].nGroup == aAtoms[i].nGroup ){
+					iFirst--;
+				}
+				if( GenScreenDnfRedundant(pGen,aAtoms,iFirst,i + 1,nLine) ){
 					return SXERR_SYNTAX;
 				}
 			}
