@@ -1809,6 +1809,199 @@ static sxi32 GenStateForEachNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRo
 	}
 	return rc;
 }
+/* Skip a balanced bracket run starting AT pOpen; answers the token after its closer. */
+static SyToken * GenStateSkipBalanced(SyToken *pOpen,SyToken *pEnd)
+{
+	sxi32 iDepth = 0;
+	SyToken *p;
+	for( p = pOpen ; p < pEnd ; p++ ){
+		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( --iDepth == 0 ){
+				return &p[1];
+			}
+		}
+	}
+	return pEnd;
+}
+/*
+ * Where a `variable` of php's grammar starting at p ends: `$name`, `$$name`,
+ * `${expr}`, a name or a parenthesised expression only when something
+ * dereferences it, then any run of `[...]`, `->name`, `?->name`, `::$name`, `::name`
+ * and call parentheses. Answers p itself when no variable starts there.
+ */
+static SyToken * GenStateForeachVarEnd(SyToken *p,SyToken *pEnd)
+{
+	SyToken *pStart = p;
+	if( p >= pEnd ){
+		return pStart;
+	}
+	if( p->nType & PH7_TK_DOLLAR ){
+		while( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+			p++;
+		}
+		if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p++;
+		}else if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+			p = GenStateSkipBalanced(p,pEnd);
+		}else{
+			return pStart;
+		}
+	}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP) ){
+		if( p->nType & PH7_TK_NSSEP ){ p++; }
+		if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+			return pStart;
+		}
+		p++;
+		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p += 2;
+		}
+		if( p >= pEnd || ( (p->nType & PH7_TK_LPAREN) == 0
+		 && !((p->nType & PH7_TK_OP) && p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0) ) ){
+			return pStart;   /* a constant is no variable */
+		}
+	}else if( p->nType & PH7_TK_LPAREN ){
+		p = GenStateSkipBalanced(p,pEnd);
+		if( p >= pEnd || ( (p->nType & (PH7_TK_OSB|PH7_TK_LPAREN)) == 0 && (p->nType & PH7_TK_OP) == 0 ) ){
+			return pStart;
+		}
+	}else{
+		return pStart;
+	}
+	for( ;; ){
+		if( p >= pEnd ){
+			break;
+		}
+		if( p->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
+			p = GenStateSkipBalanced(p,pEnd);
+			continue;
+		}
+		if( (p->nType & PH7_TK_OP)
+		 && ( (p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"->",2) == 0)
+		   || (p->sData.nByte == 3 && SyMemcmp(p->sData.zString,"?->",3) == 0)
+		   || (p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0) ) ){
+			p++;
+			while( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+				p++;
+			}
+			if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				p++;
+			}else if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+				p = GenStateSkipBalanced(p,pEnd);
+			}else{
+				break;
+			}
+			continue;
+		}
+		break;
+	}
+	return p;
+}
+/*
+ * php's grammar over a foreach's targets -- `[&]variable`, `list(...)` or
+ * `[...]`, optionally keyed `target => target` -- judged before anything in the
+ * header compiles, since php parses the whole of it first. An empty target names
+ * the token where it should have started; a token left over after one is the one
+ * php's parser stopped on, wanting a variable to go on (`"->" or "?->" or "["`), a
+ * `list(...)` to end (`"=>" or ")"`), or, after a second `=>`, the `)`. A target
+ * that is no variable at all (`1 => $v`) names its first token. Answers
+ * SXRET_OK when the targets are well formed for the compile below to judge.
+ */
+static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd,sxu32 nLine)
+{
+	SyToken *pArrow = pIn;
+	SyToken *apFrom[2],*apTo[2];
+	int nPart,i;
+	int bKeyRef = 0, bKeyList = 0;
+	sxi32 iDepth = 0;
+	for( pArrow = pIn ; pArrow < pEnd ; pArrow++ ){
+		if( pArrow->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iDepth++;
+		}else if( pArrow->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth--;
+		}else if( iDepth == 0 && (pArrow->nType & PH7_TK_ARRAY_OP) ){
+			break;
+		}
+	}
+	apFrom[0] = pIn;
+	apTo[0] = pArrow;
+	nPart = 1;
+	if( pArrow < pEnd ){
+		apFrom[1] = &pArrow[1];
+		apTo[1] = pEnd;
+		nPart = 2;
+	}
+	for( i = 0 ; i < nPart ; i++ ){
+		SyToken *p = apFrom[i];
+		SyToken *pStop = apTo[i];
+		const char *zTail = "\"->\" or \"?->\" or \"[\"";
+		SyToken *pAfter;
+		sxi32 rc;
+		int bAmp = 0;
+		if( p < pStop && (p->nType & PH7_TK_AMPER) ){
+			p++;
+			bAmp = 1;
+			bKeyRef = (nPart == 2 && i == 0);
+		}
+		if( p >= pStop ){
+			rc = PH7_GenSyntaxError(pGen,pStop < pGen->pEnd ? pStop : 0,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( bAmp && (p->nType & PH7_TK_OSB) ){
+			/* After `&` php wants a variable, so `[...]` is an array LITERAL there,
+			 * one a dereference must follow. */
+			SyToken *pClose = GenStateSkipBalanced(p,pStop);
+			if( pClose >= pStop
+			 || !( (pClose->nType & PH7_TK_OSB)
+			    || ((pClose->nType & PH7_TK_OP) && pClose->sData.nByte >= 2
+			        && (SyMemcmp(pClose->sData.zString,"->",2) == 0 || SyMemcmp(pClose->sData.zString,"?-",2) == 0)) ) ){
+				rc = PH7_GenSyntaxError(pGen,pClose < pGen->pEnd ? pClose : 0,"\"->\" or \"?->\" or \"[\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			continue;   /* a dereferenced literal: the compile below judges it */
+		}
+		if( bAmp && (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST ){
+			rc = PH7_GenSyntaxError(pGen,p,0);   /* a reference takes a variable */
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST
+		 && !(&p[1] < pStop && (p[1].nType & PH7_TK_LPAREN)) ){
+			/* `list` is a reserved word: only its `(` may follow */
+			rc = PH7_GenSyntaxError(pGen,&p[1] < pGen->pEnd ? &p[1] : 0,"\"(\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST ){
+			pAfter = GenStateSkipBalanced(&p[1],pStop);
+			zTail = "\"=>\" or \")\"";
+			bKeyList |= (nPart == 2 && i == 0);
+		}else if( p->nType & PH7_TK_OSB ){
+			pAfter = GenStateSkipBalanced(p,pStop);
+			bKeyList |= (nPart == 2 && i == 0);
+		}else{
+			pAfter = GenStateForeachVarEnd(p,pStop);
+			if( pAfter == p ){
+				rc = PH7_GenSyntaxError(pGen,p,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		if( pAfter < pStop ){
+			if( i == 1 && (pAfter->nType & PH7_TK_ARRAY_OP) ){
+				zTail = "\")\"";
+			}
+			rc = PH7_GenSyntaxError(pGen,pAfter,zTail);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	if( bKeyRef || bKeyList ){
+		/* The header parsed; php's compile refuses these two KEY shapes, the
+		 * reference first. */
+		sxi32 rc = PH7_GenCompileError(pGen,E_ERROR,nLine,bKeyRef
+			? "Key element cannot be a reference" : "Cannot use list as key element");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	return SXRET_OK;
+}
 /*
  * Is this `as` target the plain `$name` shape?
  *
@@ -2030,6 +2223,17 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			return SXERR_ABORT;
 		}
 		goto Synchronize;
+	}
+	if( pCur < pEnd ){
+		/* The targets after `as`, judged as php's parser reads them -- before the
+		 * iterated expression compiles, since php parses the whole header first. */
+		rc = GenStateForeachTargetsParse(&(*pGen),&pCur[1],pEnd,nLine);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( rc != SXRET_OK ){
+			goto Synchronize;
+		}
 	}
 	/* Swap token streams */
 	pTmp = pGen->pEnd;
