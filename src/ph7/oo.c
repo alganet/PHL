@@ -618,7 +618,7 @@ static sxu32 OoDeclDefLength(SySet *pByteCode)
  * SySet twin of the instanceof folder's GenStateInstanceofFoldsLhs, which asks
  * the same question of the generator's live stream.
  */
-static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
+static int OoDeclDefScreen(SySet *pByteCode,sxu32 nLen,int *pnNames)
 {
 	sxu32 n;
 	for( n = 0 ; n < nLen ; ++n ){
@@ -629,8 +629,19 @@ static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
 		switch( pIn->iOp ){
 		case PH7_OP_LOADC:
 			if( pIn->iP1 & PH7_LOADC_EXPAND ){
-				return 0; /* a constant NAME -- php keeps it unfolded */
+				if( pnNames == 0 ){
+					return 0; /* a constant NAME -- php keeps it unfolded */
+				}
+				(*pnNames)++;
 			}
+			break;
+		case PH7_OP_MEMBER:
+			if( pnNames == 0 || pIn->iP1 == 0 ){
+				return 0;
+			}
+			/* A CLASS constant (`P::K`, `self::K`): a name too, but one this screen
+			 * never lets run -- the lookup may reach an autoloader. */
+			*pnNames = -0x10000;
 			break;
 		case PH7_OP_LOAD_MAP: case PH7_OP_LOAD_IDX:
 		case PH7_OP_CAT:
@@ -653,6 +664,10 @@ static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
 	}
 	return nLen > 0;
 }
+static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
+{
+	return OoDeclDefScreen(pByteCode,nLen,0);
+}
 /*
  * The value a compiled default FOLDS to, or FALSE where php's compiler would have
  * kept it an expression (a constant name, a class constant, anything that throws
@@ -662,6 +677,24 @@ PH7_PRIVATE int PH7_ClassFoldDefault(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOu
 {
 	return OoDeclDefFoldable(pByteCode,OoDeclDefLength(pByteCode))
 		&& PH7_VmEvalConstExpr(pVm,pByteCode,pOut);
+}
+/*
+ * What php's LINKING resolves a default to -- constant names included, the
+ * way zend_update_class_constants does before it compares. 1: resolved into
+ * *pOut. 0: it names a constant this compile cannot resolve yet (php would
+ * know it by the time the class links). -1: not a constant expression of that
+ * shape at all.
+ */
+static int OoResolveDefault(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut)
+{
+	int nNames = 0;
+	if( !OoDeclDefScreen(pByteCode,OoDeclDefLength(pByteCode),&nNames) || nNames == 0 ){
+		return -1;
+	}
+	if( nNames < 0 ){
+		return 0; /* a class constant: php's linking resolves it, not this compile */
+	}
+	return PH7_VmEvalConstExpr(pVm,pByteCode,pOut) ? 1 : 0;
 }
 /* The literal a LOADC pushes, or 0 when the operand is not a string one. */
 static const SyString * OoDeclLiteral(ph7_vm *pVm,VmInstr *pIn,SyString *pOut)
@@ -3046,7 +3079,7 @@ static int VmTraitFoldDefault(ph7_vm *pVm,const ph7_class_attr *pAttr,ph7_value 
  * class's `float $t = 1.0` -- the int was converted to the declared float when the
  * default was checked, so both hold float(1). Where the program text matches, nothing
  * needs running; where it does not, fold both and compare what they fold to. A default
- * php keeps unfolded (a constant NAME) stays on the text comparison.
+ * naming a constant is compared as the value php's linking resolves it to.
  */
 static int VmTraitDefaultsMatch(ph7_vm *pVm,ph7_class_attr *pLeft,ph7_class_attr *pRight,int bConst)
 {
@@ -3057,12 +3090,23 @@ static int VmTraitDefaultsMatch(ph7_vm *pVm,ph7_class_attr *pLeft,ph7_class_attr
 	}
 	PH7_MemObjInit(pVm,&sLeft);
 	PH7_MemObjInit(pVm,&sRight);
-	if( VmTraitFoldDefault(pVm,pLeft,&sLeft) && VmTraitFoldDefault(pVm,pRight,&sRight) ){
-		if( bConst ){
-			VmTraitConstWiden(pLeft,&sLeft);
-			VmTraitConstWiden(pLeft,&sRight);
+	{
+		/* Each side as php holds it when the class LINKS: folded, or -- for a
+		 * default naming a constant -- resolved. A name nothing has defined
+		 * yet is php's to resolve at link time, so it is not judged here. */
+		int rcL = VmTraitFoldDefault(pVm,pLeft,&sLeft) ? 1
+			: OoResolveDefault(pVm,&pLeft->aByteCode,&sLeft);
+		int rcR = VmTraitFoldDefault(pVm,pRight,&sRight) ? 1
+			: OoResolveDefault(pVm,&pRight->aByteCode,&sRight);
+		if( rcL == 1 && rcR == 1 ){
+			if( bConst ){
+				VmTraitConstWiden(pLeft,&sLeft);
+				VmTraitConstWiden(pLeft,&sRight);
+			}
+			bSame = PH7_MemObjCmp(&sLeft,&sRight,TRUE,0) == 0;
+		}else if( (rcL == 0 && rcR >= 0) || (rcR == 0 && rcL >= 0) ){
+			bSame = 1;
 		}
-		bSame = PH7_MemObjCmp(&sLeft,&sRight,TRUE,0) == 0;
 	}
 	PH7_MemObjRelease(&sLeft);
 	PH7_MemObjRelease(&sRight);
