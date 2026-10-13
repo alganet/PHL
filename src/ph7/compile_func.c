@@ -1782,6 +1782,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		int i, j;
 		int bHasNonNull = 0;
 		int bAnyIntersection = 0;
+		int iMixed;
 		sxu32 aGroupCount[PHL_UNION_MAX_ALTS];
 		/* Tally how many atoms each OR-group holds; a group of ≥2 is an
 		 * intersection. (Group ids are 0..parts-1, bounded by nAtoms.) */
@@ -1799,6 +1800,24 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				"Nullable intersection types are not supported; use (A&B)|null instead");
 			return SXERR_SYNTAX;
 		}
+		/* `mixed` already includes every type, null among them: php refuses it
+		 * nullable, and refuses it in a union the moment it reaches it, left to
+		 * right -- so a member AFTER it is never looked at. */
+		for( i = 0; i < nAtoms; i++ ){
+			if( aAtoms[i].nType == SXU32_HIGH && aAtoms[i].sClass.nByte == 5
+			 && SyMemcmpNoCase(aAtoms[i].sClass.zString,"mixed",5) == 0 ){
+				break;
+			}
+		}
+		iMixed = i < nAtoms ? i : -1;
+		if( iMixed >= 0 && bShortNullable ){
+			PH7_GenCompileError(pGen, E_ERROR, nLine,
+				"Type mixed cannot be marked as nullable since mixed already includes null");
+			return SXERR_SYNTAX;
+		}
+		if( nAtoms < 2 ){
+			iMixed = -1;
+		}
 		/*
 		 * php's declaration-time screen for the three SCOPE keywords, which runs
 		 * BEFORE the intersection-member kinds below (that is php's order: a
@@ -1815,7 +1834,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		 * run ahead of this parser catches the bare and `&` spellings, and `?static`
 		 * reaches here, where php answers with the parse error its grammar produces.
 		 */
-		for( i = 0; i < nAtoms; i++ ){
+		for( i = 0; i < nAtoms && (iMixed < 0 || i <= iMixed); i++ ){
 			const SyString *pKw;
 			ph7_class *pScope;
 			const char *zKw;
@@ -1855,9 +1874,14 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 			}
 		}
 		for( i = 0; i < nAtoms; i++ ){
+			if( i == iMixed && aGroupCount[aAtoms[i].nGroup] < 2 ){
+				PH7_GenCompileError(pGen, E_ERROR, nLine,
+					"Type mixed can only be used as a standalone type");
+				return SXERR_SYNTAX;
+			}
 			/* Intersection members must be class/interface types (PHP rejects
 			 * scalars, `object`, and the pseudo-types `iterable`/`callable`/
-			 * `true`/`false` in an intersection). */
+			 * `true`/`false`/`mixed` in an intersection). */
 			if( aGroupCount[aAtoms[i].nGroup] >= 2 ){
 				int bClassLike = (aAtoms[i].nType == SXU32_HIGH);
 				int bLowerKw = 0;
@@ -1868,6 +1892,9 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					 || (pC->nByte == 4 && SyMemcmpNoCase(pC->zString,"true",4) == 0)
 					 || (pC->nByte == 5 && SyMemcmpNoCase(pC->zString,"false",5) == 0) ){
 						bClassLike = 0;
+					}else if( pC->nByte == 5 && SyMemcmpNoCase(pC->zString,"mixed",5) == 0 ){
+						bClassLike = 0;
+						bLowerKw = 2; /* php prints the keyword as it spells it */
 					}
 					/* A SCOPE keyword is class-like only where php can substitute a
 					 * class NAME for it while the body compiles: `static` never (the
@@ -1890,7 +1917,9 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				}
 				if( !bClassLike ){
 					const char *zName; sxu32 nName;
-					if( bLowerKw ){
+					if( bLowerKw == 2 ){
+						zName = "mixed"; nName = sizeof("mixed")-1;
+					}else if( bLowerKw ){
 						zName = "static"; nName = sizeof("static")-1;
 					}else if( aAtoms[i].nType == SXU32_HIGH ){
 						zName = aAtoms[i].sClass.zString; nName = aAtoms[i].sClass.nByte;
@@ -1900,44 +1929,6 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"Type %.*s cannot be part of an intersection type",
 						(int)nName, zName);
-					return SXERR_SYNTAX;
-				}
-			}
-			if( aAtoms[i].nType == UTA_VOID_FLAG ){
-				if( nAtoms > 1 ){
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						"Void can only be used as a standalone type");
-					return SXERR_SYNTAX;
-				}
-				if( !bAllowVoid ){
-					/* php names the position when it is a parameter's type. */
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						bParamCtx ? "void cannot be used as a parameter type"
-						          : "void cannot be used here");
-					return SXERR_SYNTAX;
-				}
-				if( bShortNullable ){
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						"Void type cannot be nullable");
-					return SXERR_SYNTAX;
-				}
-			}
-			if( aAtoms[i].nType == UTA_NEVER_FLAG ){
-				/* `never` is a bottom type usable only as a standalone RETURN
-				 * type (never = the function does not return). Mirrors the void
-				 * validation above; accepted here and enforced at compile time
-				 * (explicit `return` banned) and run time (fall-off TypeError). */
-				if( nAtoms > 1 || bShortNullable ){
-					/* `?never` is `never|null`, a union — PHP reports it the
-					 * same as any other non-standalone use. */
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						"never can only be used as a standalone type");
-					return SXERR_SYNTAX;
-				}
-				if( !bAllowVoid ){
-					/* Return-only: params call with bAllowVoid=0. */
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						"never cannot be used as a parameter type");
 					return SXERR_SYNTAX;
 				}
 			}
@@ -2028,6 +2019,49 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					(int)SyBlobLength(&sText), (const char *)SyBlobData(&sText));
 				SyBlobRelease(&sText);
 				return SXERR_SYNTAX;
+			}
+		}
+		/* `void` and `never` are refused once the whole list is read: php's
+		 * duplicate and object-and-class screens speak first. */
+		for( i = 0; i < nAtoms; i++ ){
+			if( aAtoms[i].nType == UTA_VOID_FLAG ){
+				if( nAtoms > 1 ){
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						"Void can only be used as a standalone type");
+					return SXERR_SYNTAX;
+				}
+				if( !bAllowVoid ){
+					/* php names the position when it is a parameter's type. */
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						bParamCtx ? "void cannot be used as a parameter type"
+						          : "void cannot be used here");
+					return SXERR_SYNTAX;
+				}
+				if( bShortNullable ){
+					/* `?void` is `void|null`, a union, refused as any other. */
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						"Void can only be used as a standalone type");
+					return SXERR_SYNTAX;
+				}
+			}
+			if( aAtoms[i].nType == UTA_NEVER_FLAG ){
+				/* `never` is a bottom type usable only as a standalone RETURN
+				 * type (never = the function does not return). Mirrors the void
+				 * validation above; accepted here and enforced at compile time
+				 * (explicit `return` banned) and run time (fall-off TypeError). */
+				if( nAtoms > 1 || bShortNullable ){
+					/* `?never` is `never|null`, a union — PHP reports it the
+					 * same as any other non-standalone use. */
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						"never can only be used as a standalone type");
+					return SXERR_SYNTAX;
+				}
+				if( !bAllowVoid ){
+					/* Return-only: params call with bAllowVoid=0. */
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						"never cannot be used as a parameter type");
+					return SXERR_SYNTAX;
+				}
 			}
 		}
 		if( !bHasNonNull && bExplicitNull ){
