@@ -916,6 +916,23 @@ static int GenStateFuncBodyHasYield(ph7_gen_state *pGen)
 	return FALSE;
 }
 /*
+ * TRUE when a `yield` in [pIn, pEnd) belongs to the function being compiled: one
+ * inside a nested `function`/`fn` is that function's own and is skipped.
+ */
+PH7_PRIVATE int GenStateRangeHasOwnYield(SyToken *pIn, SyToken *pEnd)
+{
+	while( pIn < pEnd ){
+		if( pIn->nType & PH7_TK_KEYWORD ){
+			int kw = SX_PTR_TO_INT(pIn->pUserData);
+			if( kw == PH7_TKWRD_YIELD ){ return TRUE; }
+			if( kw == PH7_TKWRD_FUNCTION ){ pIn = GenStateSkipNestedFunc(pIn,pEnd); continue; }
+			if( kw == PH7_TKWRD_FN ){ pIn = GenStateSkipArrowBody(pIn,pEnd); continue; }
+		}
+		pIn++;
+	}
+	return FALSE;
+}
+/*
  * Compile function [i.e: standard function, annonymous function or closure ] body.
  * Return SXRET_OK on success. Any other return value indicates failure
  * and this routine takes care of generating the appropriate error message.

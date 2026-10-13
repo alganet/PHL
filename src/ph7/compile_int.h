@@ -197,6 +197,7 @@ PH7_PRIVATE sxu32 GenStateFixJumps(GenBlock *pBlock,sxi32 nJumpType,sxu32 nJumpD
 PH7_PRIVATE sxi32 PH7_CompileExpr(ph7_gen_state *pGen,sxi32 iFlags,sxi32 (*xTreeValidator)(ph7_gen_state *,ph7_expr_node *));
 PH7_PRIVATE sxi32 GenStateCompileArrayEntry(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd,sxi32 iFlags,sxi32 (*xValidator)(ph7_gen_state *,ph7_expr_node *));
 PH7_PRIVATE sxi32 GenStateCompileFuncBody(ph7_gen_state *pGen,ph7_vm_func *pFunc);
+PH7_PRIVATE int GenStateRangeHasOwnYield(SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx);
 PH7_PRIVATE sxi32 GenStateCollectParamAttrs(ph7_gen_state *pGen,SyToken *pTok,SySet *pOut);
 PH7_PRIVATE sxi32 GenStateConsumeAttrs(ph7_gen_state *pGen,SySet *pOut);

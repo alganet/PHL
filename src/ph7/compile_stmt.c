@@ -2737,7 +2737,10 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	/* A yield outside every REAL function body (the main script, an included
 	 * file's top level, an eval()'d string) is php's compile fatal: the program
 	 * never runs. A synthetic block (a match() arm's throw-fixup) carries no
-	 * ph7_vm_func and is not a scope. */
+	 * ph7_vm_func and is not a scope. Inside one, the yield marks the function
+	 * it belongs to a generator where it is written, as php's
+	 * zend_mark_function_as_generator() does, rather than leaving that to the scan
+	 * of the finished body, which reads only the body's own bytecode. */
 	pBlock = pGen->pCurrent;
 	while( pBlock && ((pBlock->iFlags & GEN_BLOCK_FUNC) == 0 || pBlock->pUserData == 0) ){
 		pBlock = pBlock->pParent;
@@ -2748,6 +2751,8 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
+	}else{
+		((ph7_vm_func *)pBlock->pUserData)->iFlags |= VM_FUNC_GENERATOR;
 	}
 	/* pGen->pIn points to 'yield' keyword, skip it */
 	pGen->pIn++;

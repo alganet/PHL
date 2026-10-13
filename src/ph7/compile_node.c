@@ -876,9 +876,58 @@ static SyToken * GenStateMatchScanTopLevel(SyToken *pStart,SyToken *pEnd,sxu32 s
 	}
 	return pEnd;
 }
+/*
+ * A match() whose arms hold a `yield` of the enclosing generator's own is
+ * compiled INLINE, in the function's bytecode: OP_YIELD suspends by pc, and an
+ * arm's own sub-bytecode -- run by a nested VmLocalExec -- has no pc a generator
+ * can resume at. With the subject on TOS, one condition is
+ *     DUP, <cond>, TEQ, JNZ <arm>
+ * and an arm is `POP, <result>, JMP <end>`, so the arms test in the order they
+ * are written and the default is reached only once every condition has failed.
+ * No match and no default lands on an OP_MATCH with no arms, whose UnhandledMatchError
+ * is the one the out-of-line form raises.
+ */
+static sxi32 GenStateMatchInlineExpr(ph7_gen_state *pGen,SyToken *pStart,SyToken *pStop)
+{
+	SyToken *pTmpIn = pGen->pIn,*pTmpEnd = pGen->pEnd;
+	sxi32 rc;
+	pGen->pIn  = pStart;
+	pGen->pEnd = pStop;
+	rc = PH7_CompileExpr(&(*pGen),0,0);
+	pGen->pIn  = pTmpIn;
+	pGen->pEnd = pTmpEnd;
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
+static sxi32 GenStateMatchInlineCond(ph7_gen_state *pGen,SyToken *pStart,SyToken *pStop,SySet *pHits)
+{
+	sxu32 nJnz = 0;
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DUP,0,0,0,0);
+	if( GenStateMatchInlineExpr(&(*pGen),pStart,pStop) == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_TEQ,0,0,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JNZ,0,0,0,&nJnz);
+	SySetPut(pHits,(const void *)&nJnz);
+	return SXRET_OK;
+}
+static void GenStateMatchPatch(ph7_gen_state *pGen,SySet *pJumps)
+{
+	sxu32 *aJmp = (sxu32 *)SySetBasePtr(pJumps);
+	sxu32 i;
+	for( i = 0 ; i < SySetUsed(pJumps) ; i++ ){
+		VmInstr *pInstr = PH7_VmGetInstr(pGen->pVm,aJmp[i]);
+		if( pInstr ){
+			pInstr->iP2 = PH7_VmInstrLength(pGen->pVm);
+		}
+	}
+	SySetReset(pJumps);
+}
 PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
 	ph7_match *pMatch;
+	SySet aHits,aEnds;   /* inline form: an arm's condition jumps, the arms' exits */
+	sxu32 nDefault = 0;  /* inline form: where the default arm's body starts */
+	int bInline;
 	SyToken *pSubjEnd,*pBodyEnd,*pSavedEnd;
 	int bHasDefault = 0;
 	sxu32 nLine;
@@ -923,6 +972,9 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		return GenStateMatchError(pGen,nLine,
 			"syntax error, unexpected end of file, expecting \"}\"");
 	}
+	bInline = GenStateRangeHasOwnYield(pGen->pIn,pBodyEnd);
+	SySetInit(&aHits,&pGen->pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&aEnds,&pGen->pVm->sAllocator,sizeof(sxu32));
 	/* Allocate ph7_match container */
 	pMatch = (ph7_match *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(ph7_match));
 	if( pMatch == 0 ){
@@ -960,6 +1012,14 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			pGen->pIn++; /* Jump '=>' */
+			if( bInline ){
+				/* Laid out where it is written, but jumped over: the default is
+				 * reached from the end, once every condition has failed. */
+				sxu32 nOver = 0;
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,0,0,&nOver);
+				SySetPut(&aHits,(const void *)&nOver);
+				nDefault = PH7_VmInstrLength(pGen->pVm);
+			}
 		}else{
 			/* Condition list: cond (',' cond)* [','] '=>'. The comma before the
 			 * arrow is php's `possible_comma` -- `'a', 'b', => …` is how
@@ -978,7 +1038,8 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				SySetInit(&sCondBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
-				rc = GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
+				rc = bInline ? GenStateMatchInlineCond(pGen,pCondStart,pArrow,&aHits)
+					: GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -1002,7 +1063,8 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			if( pCondStart < pArrow ){
 				SySet sCondBc;
 				SySetInit(&sCondBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
-				rc = GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
+				rc = bInline ? GenStateMatchInlineCond(pGen,pCondStart,pArrow,&aHits)
+					: GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -1019,9 +1081,31 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			rc = PH7_GenSyntaxError(pGen,pResEnd,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		rc = GenStateCompileMatchSubExpr(pGen,pResStart,pResEnd,&sArm.aResult);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
+		if( bInline ){
+			sxu32 nNext = 0,nEnd = 0;
+			if( !sArm.bDefault ){
+				/* Every condition failed: on to the next arm */
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,0,0,&nNext);
+				GenStateMatchPatch(pGen,&aHits);
+			}
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0); /* the subject */
+			rc = GenStateMatchInlineExpr(pGen,pResStart,pResEnd);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,0,0,&nEnd);
+			SySetPut(&aEnds,(const void *)&nEnd);
+			if( sArm.bDefault ){
+				GenStateMatchPatch(pGen,&aHits); /* the jump over the default */
+			}else{
+				SySetPut(&aHits,(const void *)&nNext);
+				GenStateMatchPatch(pGen,&aHits);
+			}
+		}else{
+			rc = GenStateCompileMatchSubExpr(pGen,pResStart,pResEnd,&sArm.aResult);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
 		}
 		pGen->pIn = pResEnd;
 		if( pGen->pIn < pBodyEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
@@ -1030,6 +1114,26 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		SySetPut(&pMatch->aArms,(const void *)&sArm);
 	}
 	pGen->pIn = &pBodyEnd[1]; /* Jump '}' */
+	if( bInline ){
+		ph7_match_arm *aArm = (ph7_match_arm *)SySetBasePtr(&pMatch->aArms);
+		sxu32 i;
+		if( bHasDefault ){
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,nDefault,0,0);
+		}
+		/* No arm matched: an OP_MATCH with no arms raises UnhandledMatchError */
+		for( i = 0 ; i < SySetUsed(&pMatch->aArms) ; i++ ){
+			SySetRelease(&aArm[i].aConds);
+			SySetRelease(&aArm[i].aResult);
+		}
+		SySetReset(&pMatch->aArms);
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
+		GenStateMatchPatch(pGen,&aEnds);
+		SySetRelease(&aHits);
+		SySetRelease(&aEnds);
+		return SXRET_OK;
+	}
+	SySetRelease(&aHits);
+	SySetRelease(&aEnds);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
 	return SXRET_OK;
 }
