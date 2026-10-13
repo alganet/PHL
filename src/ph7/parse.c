@@ -1475,6 +1475,36 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		bOk = pNext && ( (pNext->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_FQNAME))
 		                 || (pNext->nType & PH7_TK_ID) );
 		zWant = "\"class\"";
+		if( bOk ){
+			/* php's grammar takes ANY run of abstract/final/readonly after `new` as
+			 * an anonymous class's modifiers, and its parser action refuses each one
+			 * as it is reduced -- before whatever follows the run is read, so
+			 * `new final x;` is refused there too. Each refusal is a CompileError on
+			 * the offending modifier's own line. A `readonly` before `(` is a name. */
+			SyToken *pMod;
+			int bReadonly = 0;
+			const char *zBad = 0;
+			for( pMod = pNext ; pMod < pGen->pEnd && zBad == 0 ; pMod++ ){
+				if( (pMod->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pMod->pUserData) == PH7_TKWRD_ABSTRACT ){
+					zBad = "Cannot use the abstract modifier on an anonymous class";
+				}else if( (pMod->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pMod->pUserData) == PH7_TKWRD_FINAL ){
+					zBad = "Cannot use the final modifier on an anonymous class";
+				}else if( GenStateIsReadonly(pMod) && !(&pMod[1] < pGen->pEnd && (pMod[1].nType & PH7_TK_LPAREN)) ){
+					if( bReadonly ){
+						zBad = "Multiple readonly modifiers are not allowed";
+					}
+					bReadonly = 1;
+				}else{
+					break;
+				}
+			}
+			if( zBad ){
+				sxi32 rc;
+				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
+				rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pMod[-1].nLine,"%s",zBad);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( bOk && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE
 		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_NSSEP)) ){
 			/* A class reference is a name, `static`, or an anonymous class: any
@@ -1773,9 +1803,8 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		  * `readonly` is a context-sensitive ID, so it never reaches the keyword
 		  * chain below and the `class` after it read as the `::class` constant --
 		  * `syntax error, unexpected token "class"`. It is the ONLY modifier php
-		  * allows here (`new final class {}` and `new abstract class {}` are parse
-		  * errors in both engines), and pest writes one in its parallel result
-		  * printer. */
+		  * allows here (ExprReservedOperand refuses the others at the `new`), and
+		  * pest writes one in its parallel result printer. */
 		 rc = ExprAssembleAnnonClass(&(*pGen),&pCur,pGen->pEnd);
 		 if( rc != SXRET_OK ){
 			 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
