@@ -5620,6 +5620,22 @@ static void VmRenderUncaughtEntry(
 	if( zMsg && nMsg > 0 ){
 		SyBlobAppend(pOut,": ",sizeof(": ")-1);
 		SyBlobAppend(pOut,zMsg,nMsg);
+		/* php's one message rewrite, which this text comes from (it is
+		 * __toString's): a TypeError or ArgumentCountError -- those exact
+		 * classes -- raised at a CALL SITE says "..., called in F on line N",
+		 * and the sentence is finished with " and defined". */
+		if( ((nClass == sizeof("TypeError")-1 && SyMemcmp(zClass,"TypeError",(sxu32)nClass) == 0)
+		  || (nClass == sizeof("ArgumentCountError")-1
+		   && SyMemcmp(zClass,"ArgumentCountError",(sxu32)nClass) == 0)) ){
+			sxu32 k;
+			const sxu32 nPat = sizeof(", called in ")-1;
+			for( k = 0 ; k + nPat <= (sxu32)nMsg ; ++k ){
+				if( SyMemcmp(&zMsg[k],", called in ",nPat) == 0 ){
+					SyBlobAppend(pOut," and defined",sizeof(" and defined")-1);
+					break;
+				}
+			}
+		}
 	}
 	if( pFile ){
 		SyBlobFormat(pOut," in %.*s:%u",(int)pFile->nByte,pFile->zString,nThrowLine);
