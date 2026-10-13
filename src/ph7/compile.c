@@ -5744,6 +5744,14 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	 */
 	if( GenStateMentionsHalt(pScript->zString,pScript->nByte) ){
 		GenStateScanHaltOffset(pCodeGen,&aRawToken,zFileBase);
+		if( pCodeGen->bHaltSeen ){
+			/* ...which the file keeps for as long as its code does. */
+			SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
+			if( pFile && pFile->nByte > 0 ){
+				SyBlobAppend(&pVm->sHaltFiles,pFile->zString,pFile->nByte);
+				SyBlobAppend(&pVm->sHaltFiles,"",1);
+			}
+		}
 	}
 	rc = PH7_OK;
 	if( is_expr ){

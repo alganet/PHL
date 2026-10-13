@@ -7512,6 +7512,112 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
+/* Did this file's compile find `__halt_compiler();`? php asks its per-file
+ * __COMPILER_HALT_OFFSET__ constant. */
+static int PharFileHalted(ph7_vm *pVm,const SyString *pFile)
+{
+	const char *z = (const char *)SyBlobData(&pVm->sHaltFiles);
+	sxu32 n = SyBlobLength(&pVm->sHaltFiles),i = 0;
+	while( i < n ){
+		sxu32 nPath = (sxu32)SyStrlen(&z[i]);
+		if( nPath == pFile->nByte && SyMemcmp(&z[i],pFile->zString,nPath) == 0 ){
+			return 1;
+		}
+		i += nPath + 1;
+	}
+	return 0;
+}
+/*
+ * `Phar::webPhar()` -- the web front controller an archive's stub calls. php
+ * first opens the archive the running script is (phar_open_executed_filename,
+ * as mapPhar() does) and is refused in the opener's words; with no web request
+ * to answer, as under the CLI, it then returns.
+ */
+static int vm_builtin_Phar_webPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
+	phl_phar *pPhar;
+	const char *zErr = 0;
+	ph7_result_null(pCtx);
+	if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
+		/* php's argument parser refuses a rewrite callback before anything. */
+		sxi32 rc = PH7_CheckCallbackArg(pCtx,apArg[4],5,"rewrite",1);
+		if( rc != PH7_OK ){
+			return rc;
+		}
+	}
+	if( pFile == 0 || pFile->nByte < 1 ){
+		return PH7_VmThrowException(pCtx,"PharException",
+			"cannot initialize a phar outside of PHP execution");
+	}
+	pPhar = PharFindByPath(pVm,pFile->zString,(int)pFile->nByte);
+	if( pPhar == 0 ){
+		if( !PharFileHalted(pVm,pFile) ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"__HALT_COMPILER(); must be declared in a phar");
+		}
+		pPhar = PharOpenPath(pVm,pFile->zString,(int)pFile->nByte,&zErr);
+		if( pPhar == 0 ){
+			if( PharWholeSentence(zErr) ){
+				return PH7_VmThrowException(pCtx,"PharException","%s",zErr);
+			}
+			return PH7_VmThrowException(pCtx,"PharException",
+				"internal corruption of phar \"%z\" (%s)",pFile,zErr ? zErr : "not a phar archive");
+		}
+	}
+	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
+		int nAlias = 0;
+		const char *zAlias = ph7_value_to_string(apArg[0],&nAlias);
+		SyBlobReset(&pPhar->sAlias);
+		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
+		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
+	}
+	return PH7_OK;
+}
+/*
+ * `Phar::mungServer()`: which $_SERVER entries webPhar() rewrites to name the
+ * archive's entry. php checks the list and keeps the four names it knows.
+ */
+static int vm_builtin_Phar_mungServer(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char zTail[] = "expecting an array of any of these strings: "
+		"PHP_SELF, REQUEST_URI, SCRIPT_FILENAME, SCRIPT_NAME";
+	ph7_value *pVal;
+	sxu32 n;
+	ph7_result_null(pCtx);
+	if( nArg < 1 || !ph7_value_is_array(apArg[0]) ){
+		return PH7_OK;
+	}
+	n = (sxu32)ph7_array_count(apArg[0]);
+	if( n == 0 ){
+		return PH7_VmThrowException(pCtx,"PharException",
+			"No values passed to Phar::mungServer(), %s",zTail);
+	}
+	if( n > 4 ){
+		return PH7_VmThrowException(pCtx,"PharException",
+			"Too many values passed to Phar::mungServer(), %s",zTail);
+	}
+	{
+		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
+		ph7_hashmap_node *pNode;
+		pMap->pCur = pMap->pFirst;
+		while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
+			ph7_value sVal;
+			int bStr;
+			PH7_MemObjInit(pCtx->pVm,&sVal);
+			PH7_HashmapExtractNodeValue(pNode,&sVal,FALSE);
+			pVal = &sVal;
+			bStr = ph7_value_is_string(pVal);
+			PH7_MemObjRelease(&sVal);
+			if( !bStr ){
+				return PH7_VmThrowException(pCtx,"PharException",
+					"Non-string value passed to Phar::mungServer(), %s",zTail);
+			}
+		}
+	}
+	return PH7_OK;
+}
 static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar,*pHead;
@@ -8191,8 +8297,13 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		  "string", vm_builtin_Phar_running },
 		{ "mount", PH7_MOD_PUBLIC|PH7_MOD_STATIC|PH7_MOD_FINAL,
 		  "string $pharPath, string $externalPath", "void", vm_builtin_Phar_mount },
+		{ "mungServer", PH7_MOD_PUBLIC|PH7_MOD_STATIC|PH7_MOD_FINAL, "array $variables", "void",
+		  vm_builtin_Phar_mungServer },
 		{ "unlinkArchive", PH7_MOD_PUBLIC|PH7_MOD_STATIC|PH7_MOD_FINAL, "string $filename",
-		  "true", vm_builtin_Phar_unlinkArchive }
+		  "true", vm_builtin_Phar_unlinkArchive },
+		{ "webPhar", PH7_MOD_PUBLIC|PH7_MOD_STATIC|PH7_MOD_FINAL,
+		  "?string $alias = null, ?string $index = null, ?string $fileNotFoundScript = null, "
+		  "array $mimeTypes = [], ?callable $rewrite = null", "void", vm_builtin_Phar_webPhar }
 	};
 	static const PH7_NativeMethodDef aInfoMethod[] = {
 		{ "__construct", PH7_MOD_PUBLIC, "string $filename", 0,

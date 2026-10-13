@@ -4271,6 +4271,9 @@ struct ph7_vm
 	SyBlob sConsumer;           /* Default VM consumer [i.e Redirect all VM output to this blob] */
 	SyBlob sWorker;             /* General purpose working buffer */
 	SySet aFiles;               /* Stack of processed files */
+	SyBlob sHaltFiles;          /* The files whose compile found `__halt_compiler();`, each
+	                             * path NUL-terminated: php's per-file
+	                             * __COMPILER_HALT_OFFSET__, as Phar::webPhar() asks after it */
 	SyBlob sReflectConstName;   /* Scratch for the `Class::MEMBER` name ReflectionParameter::
 	                             * getDefaultValueConstantName() answers for a class-constant
 	                             * default: the two halves live in separate literals, so the

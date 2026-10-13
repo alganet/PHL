@@ -3400,6 +3400,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobRelease(&pVm->sMagicCallName);
 	/* Configuration containers */
 	SySetInit(&pVm->aFiles,&pVm->sAllocator,sizeof(SyString));
+	SyBlobInit(&pVm->sHaltFiles,&pVm->sAllocator);
 	SySetInit(&pVm->aIncFrame,&pVm->sAllocator,sizeof(VmIncFrame));
 	SyBlobInit(&pVm->sReflectConstName,&pVm->sAllocator);
 	SySetInit(&pVm->aPaths,&pVm->sAllocator,sizeof(SyString));
