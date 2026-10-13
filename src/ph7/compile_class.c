@@ -3291,7 +3291,9 @@ PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pC
 							"Parameter $%z of %z hook %z::$%z %s",
 							&pV->sName,pWritten,&pClass->sDisp,&pAttr->sName,zWhy));
 					}
-					if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != (pV->sTypeName.nByte > 0) ){
+					if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != (pV->sTypeName.nByte > 0)
+					 || ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
+					  && !PH7_ClassHookParamAccepts(pGen->pVm,pClass,pAttr,pV)) ){
 						GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
 							"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
 							&pV->sName,&pClass->sDisp,&pAttr->sName));

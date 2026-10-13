@@ -1345,6 +1345,23 @@ static int OvCheck(const OvType *pP,const OvType *pC,int bCovariant,
 	return OV_BAD;
 }
 /*
+ * A set hook's parameter is a CONTRAVARIANT position against its property's type:
+ * php refuses one that does not accept every value the property can hold, so
+ * `int $x { set(string $v) }` and `?int $x { set(int $v) }` are "must be
+ * compatible with property type" while `set(int|string $v)` and `set(mixed $v)`
+ * are not. FALSE only for a pair the lattice refuses outright.
+ */
+PH7_PRIVATE int PH7_ClassHookParamAccepts(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,
+	ph7_vm_func_arg *pArg)
+{
+	ph7_class *pScope = VmHintScopeDeclared(pClass);
+	OvType sP,sC;
+	OvFromDecl(pVm,pScope,&sP,pAttr->nType,&pAttr->sClass,&pAttr->aUnionAlts,
+		(pAttr->iFlags & PH7_CLASS_ATTR_NULLABLE) != 0);
+	OvFromArg(pVm,pScope,pArg,&sC);
+	return OvCheck(&sP,&sC,/* bCovariant */ 0,pScope,pScope) != OV_BAD;
+}
+/*
  * A pair left UNRESOLVED is php's variance obligation: the class is declared
  * where its statement runs, and every name the check could not look up is
  * autoloaded there before the pair is asked again. These keep the names, in the

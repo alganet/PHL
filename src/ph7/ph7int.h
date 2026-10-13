@@ -7960,6 +7960,8 @@ PH7_PRIVATE const char *VmHintTextResolved(ph7_vm *pVm,const SyString *pDeclared
 PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclared,ph7_class *pScope,
 	int iFlags,char *zBuf,sxu32 nBuf);
 PH7_PRIVATE ph7_class *VmHintScopeDeclared(ph7_class *pDecl);
+PH7_PRIVATE int PH7_ClassHookParamAccepts(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,
+	ph7_vm_func_arg *pArg);
 PH7_PRIVATE ph7_class *VmResolveTypeClass(ph7_vm *pVm, const SyString *pCN, ph7_class *pSelf);
 PH7_PRIVATE const char *VmScalarTypeName(sxu32 nType, SyString *pDeclared, char *zBuf, sxu32 nBuf);
 PH7_PRIVATE const char *VmClassHintTypeName(const SyString *pAsWritten,ph7_class *pResolved,
