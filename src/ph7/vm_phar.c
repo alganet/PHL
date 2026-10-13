@@ -3522,6 +3522,73 @@ static int PharReadonly(ph7_vm *pVm)
 /* php's refusal for every write door the ini closes. */
 static const char * const zPharReadonlyStream =
 	"phar error: write operations disabled by the php.ini setting phar.readonly";
+/*
+ * php's read door (phar_open_from_filename) asks its table of open archives
+ * for a kind the NAME decides: a host with `.phar` anywhere in it wants an
+ * executable archive. While phar.readonly is on, an open tar or zip that
+ * carries no `.phar/stub.php` and has been written -- not one still being
+ * built -- is then refused as none, whatever class opened it. An archive the
+ * same lookup has just read off disk was not on that table yet and passes;
+ * the NEXT door is the one refused. zSpan is the host the url wrote, zHost
+ * what the sentence names. Answers the sentence, or 0.
+ */
+static const char * PharReadDoorRefusal(ph7_vm *pVm,phl_phar *pPhar,
+	const char *zSpan,int nSpan,const char *zHost,int nHost)
+{
+	int i;
+	if( (pPhar->iFormat != PHAR_FORMAT_TAR && pPhar->iFormat != PHAR_FORMAT_ZIP)
+	 || SyBlobLength(&pPhar->sFile) == 0 || !PharReadonly(pVm)
+	 || PharFindName(pPhar,".phar/stub.php",sizeof(".phar/stub.php")-1) ){
+		return 0;
+	}
+	for( i = 0 ; i + 5 <= nSpan && SyMemcmp(&zSpan[i],".phar",5) != 0 ; ++i ){}
+	if( i + 5 > nSpan ){
+		return 0;
+	}
+	SyBlobReset(&pVm->sPharErr);
+	SyBlobFormat(&pVm->sPharErr,"'%.*s' is not a phar archive. Use PharData::__construct() "
+		"for a standard zip or tar archive",nHost,zHost);
+	SyBlobNullAppend(&pVm->sPharErr);
+	return (const char *)SyBlobData(&pVm->sPharErr);
+}
+/* ...as a door that resolved a url asks it: of an archive it found open. */
+static const char * PharUrlDoorRefusal(ph7_vm *pVm,phl_phar *pPhar,int bFresh,
+	const char *zUrl,const char *zEnt)
+{
+	const char *zHost = (const char *)SyBlobData(&pPhar->sPath);
+	int nHost = (int)SyBlobLength(&pPhar->sPath),bAlias,n;
+	if( bFresh ){
+		return 0;
+	}
+	n = PharUrlHost(pVm,pPhar,zUrl,zEnt,&zHost,&bAlias);
+	if( n > 0 ){
+		nHost = n;
+	}
+	while( zUrl[0] == '/' && zUrl[1] == '/' ){
+		zUrl++;
+	}
+	return PharReadDoorRefusal(pVm,pPhar,zUrl,zEnt > zUrl ? (int)(zEnt - zUrl) : 0,zHost,nHost);
+}
+/* ...and as a constructor's directory walk asks it, over the url it builds on
+ * the archive's own name. Throws php's refusal; answers 1 when it did. */
+static int PharWalkRefused(ph7_context *pCtx,phl_phar *pPhar,const char *zDir,int nDir)
+{
+	const char *zPath = (const char *)SyBlobData(&pPhar->sPath);
+	int nPath = (int)SyBlobLength(&pPhar->sPath);
+	const char *zWhy = PharReadDoorRefusal(pCtx->pVm,pPhar,zPath,nPath,zPath,nPath);
+	SyBlob sWhy;
+	if( zWhy == 0 ){
+		return 0;
+	}
+	SyBlobInit(&sWhy,&pCtx->pVm->sAllocator);
+	SyBlobAppend(&sWhy,zWhy,(sxu32)SyStrlen(zWhy));
+	PH7_VmThrowException(pCtx,"UnexpectedValueException",
+		"RecursiveDirectoryIterator::__construct(phar://%.*s/%.*s): Failed to open directory: %.*s\n"
+		"phar url \"phar://%.*s/%.*s\" is unknown",nPath,zPath,nDir,zDir,
+		(int)SyBlobLength(&sWhy),(const char *)SyBlobData(&sWhy),nPath,zPath,nDir,zDir);
+	SyBlobRelease(&sWhy);
+	return 1;
+}
 
 static int PharFormatFromName(const char *zPath,int nPath,int bData);
 static phl_phar * PharNewEmpty(ph7_vm *pVm,const char *zPath,int nPath,int iFmt,int bData);
@@ -3633,6 +3700,13 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 	nAliasHost = PharUrlHost(pVm,pPhar,zName,zEnt,&zHost,&bAlias);
 	if( nAliasHost > 0 ){
 		nHost = nAliasHost;
+	}
+	if( !bWrite ){
+		const char *zWhy = PharUrlDoorRefusal(pVm,pPhar,bFresh,zName,zEnt);
+		if( zWhy ){
+			PH7_StreamSetOpenError(pVm,zWhy);
+			return -1;
+		}
 	}
 	if( bWrite && bAlias ){
 		/* php looks the HOST up among the open archives' paths, where an alias
@@ -3871,10 +3945,12 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 	phl_phar_ent *pEnt;
 	const char *zEnt,*zErr;
 	SyBlob sDir;
+	void *pHead;
 	int nEnt = 0;
 	if( pVm == 0 ){
 		return -1;
 	}
+	pHead = pVm->pPhars;
 	pPhar = PharResolveUrl(pVm,zName,(int)SyStrlen(zName),&zEnt,&nEnt,&zErr);
 	if( pPhar == 0 ){
 		if( zErr == zPharNoArchive ){
@@ -3884,6 +3960,30 @@ static int PharDirOpen(const char *zName,ph7_value *pResource,void **ppHandle)
 			errno = ENOENT;
 		}
 		return -1;
+	}
+	{
+		int bFresh = pPhar == (phl_phar *)pVm->pPhars && pPhar != (phl_phar *)pHead;
+		const char *zWhy = PharUrlDoorRefusal(pVm,pPhar,bFresh,zName,zEnt);
+		if( zWhy ){
+			/* ...and the directory opener adds its own line under it. */
+			const char *zHead = "phar://";
+			int nHead = (int)(sizeof("phar://")-1);
+			SyBlob sWhy;
+			if( pVm->zOpenUri && pVm->zOpenUriTail == zName ){
+				zHead = pVm->zOpenUri;
+				nHead = (int)(zName - pVm->zOpenUri);
+			}
+			SyBlobInit(&sWhy,&pVm->sAllocator);
+			SyBlobAppend(&sWhy,zWhy,(sxu32)SyStrlen(zWhy));
+			SyBlobReset(&pVm->sPharErr);
+			SyBlobFormat(&pVm->sPharErr,"%.*s\nphar url \"%.*s%s\" is unknown",
+				(int)SyBlobLength(&sWhy),(const char *)SyBlobData(&sWhy),nHead,zHead,zName);
+			SyBlobNullAppend(&pVm->sPharErr);
+			SyBlobRelease(&sWhy);
+			pVm->zDirOpenErr = (const char *)SyBlobData(&pVm->sPharErr);
+			errno = ENOENT;
+			return -1;
+		}
 	}
 	/* The directory as the archive names it: normalized, so a Windows
 	 * walk's `a.phar\\beta` is `beta` here as php's unixify makes it. */
@@ -4070,9 +4170,11 @@ PH7_PRIVATE int PH7_PharUrlStat(ph7_vm *pVm,const char *zPath,ph7_int64 *aVal)
 	phl_phar *pPhar;
 	phl_phar_ent *pEnt;
 	const char *zEnt,*zErr;
+	void *pHead = pVm->pPhars;
 	int nEnt = 0;
 	pPhar = PharResolveUrl(pVm,zPath,(int)SyStrlen(zPath),&zEnt,&nEnt,&zErr);
-	if( pPhar == 0 ){
+	if( pPhar == 0 || PharUrlDoorRefusal(pVm,pPhar,
+			pPhar == (phl_phar *)pVm->pPhars && pPhar != (phl_phar *)pHead,zPath,zEnt) ){
 		return -1;
 	}
 	while( nEnt > 0 && PHAR_SPLIT_SEP(zEnt[0]) ){ zEnt++; nEnt--; }
@@ -4777,6 +4879,10 @@ static int PharConstructUrl(ph7_context *pCtx,ph7_class_instance *pThis,
 		SyBlobRelease(&sDir);
 		return rc;
 	}
+	if( PharWalkRefused(pCtx,pPhar,(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir)) ){
+		SyBlobRelease(&sDir);
+		return PH7_OK;
+	}
 	if( bData ){
 		pPhar->bData = 1;
 	}
@@ -5007,6 +5113,11 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 				? "PharData class can only be used for non-executable tar and zip archives"
 				: "Phar class can only be used for executable tar and zip archives");
 		}
+	}
+	if( PharWalkRefused(pCtx,pPhar,"",0) ){
+		/* php's constructor hands the walk a url, and the walk opens it
+		 * through the read door, which finds the archive open by now. */
+		return PH7_OK;
 	}
 	PharAttach(pThis,pPhar);
 	PharMarkWriteable(pThis->pVm,pPhar);
@@ -7256,7 +7367,14 @@ static int PharFileInfoInit(ph7_context *pCtx,ph7_class_instance *pThis,const ch
 		return PH7_VmThrowException(pCtx,"RuntimeException",
 			"'%.*s' is not a valid phar archive URL (must have at least phar://filename.phar)",nUrl,zUrl);
 	}
-	pPhar = PharResolveUrl(pVm,&zUrl[7],nUrl - 7,&zEnt,&nEnt,&zErr);
+	{
+		void *pHead = pVm->pPhars;
+		pPhar = PharResolveUrl(pVm,&zUrl[7],nUrl - 7,&zEnt,&nEnt,&zErr);
+		if( pPhar && (zErr = PharUrlDoorRefusal(pVm,pPhar,
+				pPhar == (phl_phar *)pVm->pPhars && pPhar != (phl_phar *)pHead,&zUrl[7],zEnt)) != 0 ){
+			pPhar = 0;
+		}
+	}
 	if( pPhar == 0 ){
 		if( zErr == zPharNoArchive ){
 			return PH7_VmThrowException(pCtx,"RuntimeException",
