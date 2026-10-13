@@ -4050,6 +4050,14 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		PH7_MemObjInitFromString(pGen->pVm,pObj,&sName);
 		GenStateInstallLiteral(&(*pGen),pObj,nIdx);
 	}
+	/* php's unset_variables: at least one element, comma-separated, an optional
+	 * trailing comma. `unset()` and a leading comma are its parse error naming the
+	 * token; an empty element after a comma names the comma, expecting ")". */
+	if( pEnd < pTmp && pGen->pIn < pTmp && (pGen->pIn == pEnd || (pGen->pIn->nType & PH7_TK_COMMA)) ){
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+		pGen->pEnd = pTmp;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Compile each comma-separated argument */
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pEnd,&pNext) ){
 		if( pGen->pIn < pNext ){
@@ -4101,6 +4109,11 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				pGen->pIn = pNext;
 				if( pGen->pIn < pEnd ){
 					pGen->pIn++; /* Jump the trailing comma */
+					if( pGen->pIn < pEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
+						rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
+						pGen->pEnd = pTmp;
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 				}
 				continue;
 			}
@@ -4121,9 +4134,14 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
 			}
 		}
-		/* Jump trailing commas */
-		while( pNext < pEnd && (pNext->nType & PH7_TK_COMMA) ){
+		/* Jump the one comma that ends this element */
+		if( pNext < pEnd && (pNext->nType & PH7_TK_COMMA) ){
 			pNext++;
+			if( pNext < pEnd && (pNext->nType & PH7_TK_COMMA) ){
+				rc = PH7_GenSyntaxError(&(*pGen),pNext,"\")\"");
+				pGen->pEnd = pTmp;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}
 		pGen->pIn = pNext;
 	}

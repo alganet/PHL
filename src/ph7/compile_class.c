@@ -7525,6 +7525,16 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			SyString sArgName;
 			int bSpread = 0;
 			SyZero(&sArgName,sizeof(sArgName));
+			if( pArgIn == pArgNext && pArgNext < pGen->pEnd ){
+				/* An empty element before a comma: php's parse error at that comma,
+				 * which wants the `)` a trailing comma allows once an argument has
+				 * been read (the ordinary list's own refusal). */
+				pGen->pIn = pSavedIn;
+				pGen->pEnd = pSavedEnd;
+				SySetRelease(&aArgName);
+				rc = PH7_GenSyntaxError(&(*pGen),pArgNext,pArgIn == pArgStart ? 0 : "\")\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( pArgIn < pArgNext && (pArgIn->nType & PH7_TK_ELLIPSIS) ){
 				bSpread = 1;
 				pArgIn++;
