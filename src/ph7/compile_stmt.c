@@ -1980,6 +1980,29 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			bKeyList |= (nPart == 2 && i == 0);
 		}else{
 			pAfter = GenStateForeachVarEnd(p,pStop);
+			if( pAfter == p && (p->nType & (PH7_TK_LPAREN|PH7_TK_ID|PH7_TK_NSSEP)) ){
+				/* A parenthesised group and a constant are a variable's BASE only:
+				 * php reads one and stops on what follows, still wanting the
+				 * dereference. */
+				SyToken *pClose = p;
+				if( p->nType & PH7_TK_LPAREN ){
+					pClose = GenStateSkipBalanced(p,pStop);
+				}else{
+					if( pClose->nType & PH7_TK_NSSEP ){
+						pClose++;
+					}
+					while( pClose < pStop && (pClose->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+						pClose++;
+						if( pClose + 1 < pStop && (pClose->nType & PH7_TK_NSSEP) ){
+							pClose++;
+						}else{
+							break;
+						}
+					}
+				}
+				rc = PH7_GenSyntaxError(pGen,pClose < pGen->pEnd ? pClose : 0,"\"->\" or \"?->\" or \"[\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( pAfter == p ){
 				rc = PH7_GenSyntaxError(pGen,p,0);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;

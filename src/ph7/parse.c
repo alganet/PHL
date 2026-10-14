@@ -2149,6 +2149,12 @@ PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode)
 PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode)
 {
 	sxi32 iExprOp;
+	if( pNode->iFlags & EXPR_NODE_PARENS ){
+		/* php's `'(' expr ')'` is only the BASE of a variable (`($a)[0]`,
+		 * `($o)->p`), never one itself: `($a) = 1`, `++($a)`, `$r =& ($a)` and
+		 * `unset(($a))` are all parse errors there. */
+		return FALSE;
+	}
 	if( pNode->pOp == 0 ){
 		return pNode->xCode == PH7_CompileVariable ? TRUE : FALSE;
 	}
@@ -2181,6 +2187,21 @@ PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode)
 	return FALSE;
 }
 /*
+ * The ", expecting" tail php prints for a token that cannot continue the
+ * expression it stopped in: the closer the enclosing construct set (`;` after
+ * `return`, `,`/`;` after `echo`, `)` for an argument list or a for() post
+ * clause, `]` for a subscript …); a for() clause defaults to `;` when nothing
+ * more specific was set. php prints no clause for a plain expression
+ * statement, so a NULL closer stays clauseless.
+ */
+static const char * ExprStrayCloser(ph7_gen_state *pGen)
+{
+	if( pGen->zClauseCloser == 0 && pGen->nCommaExprOk > 0 ){
+		return "\";\"";
+	}
+	return pGen->zClauseCloser;
+}
+/*
  * php refuses a write to something that is not a `variable` in its GRAMMAR, so
  * what comes out is a SYNTAX error naming a token — never a sentence about the
  * operator, which is all PHL had ("'=': Left operand must be a modifiable
@@ -2196,11 +2217,13 @@ static sxi32 ExprWriteTargetNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOpN
 	sxi32 rc;
 	if( pOpNode->pOp && pOpNode->pOp->iOp == EXPR_OP_REF ){
 		/* php lexes `=&` as `=` then `&`, and stops on the `=`. */
+		const char *zExpect = ExprStrayCloser(pGen);
 		rc = PH7_GenCompileError(pGen,E_PARSE,
 			pOpNode->pStart ? pOpNode->pStart->nLine : 0,
-			"syntax error, unexpected token \"=\"");
+			zExpect ? "syntax error, unexpected token \"=\", expecting %s"
+			        : "syntax error, unexpected token \"=\"",zExpect);
 	}else{
-		rc = PH7_GenSyntaxError(pGen,pOpNode->pStart,0);
+		rc = PH7_GenSyntaxError(pGen,pOpNode->pStart,ExprStrayCloser(pGen));
 	}
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
@@ -2233,7 +2256,44 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
 {
 	SyToken *pMin = 0, *pMax = 0;
 	sxi32 rc;
+	/* php reads the operand from its FIRST token, so it stops past the LEADING
+	 * chain, not past the whole operand: `($a) + 1` names the `+`, `$a = 1`
+	 * the `=`, `($a) ? 1 : 2` the `?`, and a prefix operator (`-$a`,
+	 * `(int)$a`) is named itself, being no start of a variable at all. Descend
+	 * the leftmost operand of every operator that is no dereference; a
+	 * parenthesised group or a dereference chain is the chain php read. */
+	while( pOperand && pOperand->pOp && (pOperand->iFlags & EXPR_NODE_PARENS) == 0 ){
+		ph7_expr_node *apChild[3];
+		ph7_expr_node *pFirst = 0;
+		SyToken *pFirstTok = 0;
+		sxi32 iOp = pOperand->pOp->iOp;
+		sxu32 i;
+		if( iOp == EXPR_OP_ARROW || iOp == EXPR_OP_NULLSAFE_ARROW || iOp == EXPR_OP_DC
+		 || iOp == EXPR_OP_SUBSCRIPT || iOp == EXPR_OP_FUNC_CALL ){
+			break;
+		}
+		apChild[0] = pOperand->pLeft;
+		apChild[1] = pOperand->pRight;
+		apChild[2] = pOperand->pCond;
+		for( i = 0 ; i < SX_ARRAYSIZE(apChild) ; ++i ){
+			SyToken *pCMin = 0, *pCMax = 0;
+			if( apChild[i] == 0 ){
+				continue;
+			}
+			PH7_ExprSubtreeSpan(apChild[i],&pCMin,&pCMax);
+			if( pCMin && (pFirstTok == 0 || pCMin < pFirstTok) ){
+				pFirstTok = pCMin;
+				pFirst = apChild[i];
+			}
+		}
+		if( pFirst == 0 || pOperand->pStart < pFirstTok ){
+			rc = PH7_GenSyntaxError(pGen,pOperand->pStart,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		pOperand = pFirst;
+	}
 	if( pOperand && pOperand->pOp == 0 && pOperand->pStart
+	 && (pOperand->iFlags & EXPR_NODE_PARENS) == 0
 	 && (pOperand->pStart->nType & (PH7_TK_INTEGER|PH7_TK_REAL)) ){
 		rc = PH7_GenSyntaxError(pGen,pOperand->pStart,0);
 	}else{
@@ -2442,21 +2502,6 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 	 return pMin;
  }
 /*
- * The ", expecting" tail php prints for a token that cannot continue the
- * expression it stopped in: the closer the enclosing construct set (`;` after
- * `return`, `,`/`;` after `echo`, `)` for an argument list or a for() post
- * clause, `]` for a subscript …); a for() clause defaults to `;` when nothing
- * more specific was set. php prints no clause for a plain expression
- * statement, so a NULL closer stays clauseless.
- */
-static const char * ExprStrayCloser(ph7_gen_state *pGen)
-{
-	if( pGen->zClauseCloser == 0 && pGen->nCommaExprOk > 0 ){
-		return "\";\"";
-	}
-	return pGen->zClauseCloser;
-}
-/*
  * TRUE when php's grammar cannot apply the postfix operator iOp ('(' call,
  * '[', '->', '?->', '::') to the bare term pNode. A NUMBER, a heredoc and a
  * nowdoc are a `scalar` but not a `dereferencable_scalar`, so nothing follows
@@ -2549,8 +2594,9 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		pMax = pCMax;
 	}
 	if( (pNode->iFlags & EXPR_NODE_PARENS) && pMin && pMax ){
-		pMin--;
-		pMax++;
+		sxi32 nGroup = 1 + ((pNode->iFlags & EXPR_NODE_PAREN_EXTRA) >> EXPR_NODE_PAREN_SHIFT);
+		pMin -= nGroup;
+		pMax += nGroup;
 	}
 	if( pNode->pOp && pMax
 	 && (pNode->pOp->iOp == EXPR_OP_FUNC_CALL || pNode->pOp->iOp == EXPR_OP_SUBSCRIPT) ){
@@ -2626,6 +2672,10 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 			  * group's free below silently drops the unpacking. */
 			 for( j = iLeft + 1 ; j < iCur ; ++j ){
 				 if( apNode[j] ){
+					 if( (apNode[j]->iFlags & EXPR_NODE_PARENS)
+					  && (apNode[j]->iFlags & EXPR_NODE_PAREN_EXTRA) != EXPR_NODE_PAREN_EXTRA ){
+						 apNode[j]->iFlags += 1 << EXPR_NODE_PAREN_SHIFT;
+					 }
 					 apNode[j]->iFlags |= EXPR_NODE_PARENS
 						 | (apNode[iLeft]->iFlags & EXPR_NODE_SPREAD);
 					 break;
@@ -3004,7 +3054,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 }
 		 pNode = apNode[iCur];
 		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0){
-			 if( iLeft >= 0 && ((apNode[iLeft]->pOp && apNode[iLeft]->pOp->iPrec == 2 /* Postfix */
+			 if( iLeft >= 0 && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0
+				 && ((apNode[iLeft]->pOp && apNode[iLeft]->pOp->iPrec == 2 /* Postfix */
 					 /* …but `A::K++` is php's parse error, not an increment of
 					  * class-level storage: a class CONSTANT is not a variable. */
 					 && !PH7_ExprNodeIsClassConst(apNode[iLeft]))
@@ -3023,7 +3074,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 }
 		 pNode = apNode[iCur];
 		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0){
-			 if( iLeft < 0 || (apNode[iLeft]->pOp == 0 && apNode[iLeft]->xCode != PH7_CompileVariable)
+			 if( iLeft < 0 || (apNode[iLeft]->iFlags & EXPR_NODE_PARENS)
+				 || (apNode[iLeft]->pOp == 0 && apNode[iLeft]->xCode != PH7_CompileVariable)
 				 || ( apNode[iLeft]->pOp && (apNode[iLeft]->pOp->iPrec != 2 /* Postfix */
 					 || PH7_ExprNodeIsClassConst(apNode[iLeft]))) ){
 					 /* Not a variable. Nothing to the right at all means the operator

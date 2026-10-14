@@ -1067,6 +1067,10 @@ struct ph7_expr_node
 #define EXPR_NODE_FCC         0x10 /* First-class callable marker: a lone `...` as the
                                     * whole argument list, e.g. f(...) — wrap the callee
                                     * in a Closure instead of calling it. */
+/* How many MORE parenthesised groups enclose a PARENS root: `(($a))` is one
+ * node marked twice, and its source extent is two tokens wider on each side. */
+#define EXPR_NODE_PAREN_SHIFT 16
+#define EXPR_NODE_PAREN_EXTRA (0xff << EXPR_NODE_PAREN_SHIFT)
 /*
  * A block of instructions is recorded in an instance of the following structure.
  * This structure is used only during compile-time and have no meaning
