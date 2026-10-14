@@ -120,6 +120,24 @@ PH7_PRIVATE int PH7_VmDisplayErrorsMode(const char *zVal,sxu32 nVal)
 	return (int)uMode;
 }
 /*
+ * php's error_prepend_string and error_append_string, which wrap every DISPLAY
+ * copy written to the program output (php_error_cb), text or HTML: the first
+ * before it, the second after its closing newline. Neither touches the log copy
+ * or display_errors=stderr's copy.
+ */
+static void VmDisplayPrepend(ph7_vm *pVm,SyBlob *pCopy)
+{
+	PH7_VmIniGetStr(pVm,"error_prepend_string",pCopy);
+}
+static void VmDisplayAppend(ph7_vm *pVm,SyBlob *pCopy)
+{
+	SyBlob sTail;
+	SyBlobInit(&sTail,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"error_append_string",&sTail);
+	SyBlobAppend(pCopy,SyBlobData(&sTail),SyBlobLength(&sTail));
+	SyBlobRelease(&sTail);
+}
+/*
  * Append the platform newline and hand a finished diagnostic blob to a consumer.
  * bTrack counts the bytes toward program output length (only the stdout DISPLAY
  * copy is program output; the stderr LOG copy is not, and must not perturb
@@ -134,6 +152,11 @@ static sxi32 VmWriteDiagnostic(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pM
 #else
 	SyBlobAppend(pMsg,"\n",sizeof(char));
 #endif
+	if( bTrack ){
+		/* A DISPLAY copy on the program output: php writes it inside
+		 * error_append_string, after the newline. */
+		VmDisplayAppend(pVm,pMsg);
+	}
 	/* Invoke the output consumer callback */
 	rc = pCons->xConsumer(SyBlobData(pMsg),SyBlobLength(pMsg),pCons->pUserData);
 	if( bTrack ){
@@ -334,6 +357,9 @@ static sxi32 VmEmitFatalReport(ph7_vm *pVm,const char *zLabel,const char *zBody,
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobInit(&sCopy,&pVm->sAllocator);
+		if( !bErrStream ){
+			VmDisplayPrepend(pVm,&sCopy);
+		}
 		if( pVm->bHtmlErrors ){
 			/* Every report here is an E_ERROR: escaped. php prints the HTML
 			 * copy to the output whatever display_errors names. */
@@ -723,6 +749,9 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobReset(pWorker);
+		if( !bErrStream ){
+			VmDisplayPrepend(pVm,pWorker);
+		}
 		if( pVm->bHtmlErrors ){
 			char zLine[16];
 			int nLineText = SyBufferFormat(zLine,sizeof(zLine),"%u",nLine);
@@ -4185,6 +4214,9 @@ PH7_PRIVATE sxi32 PH7_VmMaterializeClassStatics(ph7_vm *pVm,ph7_class *pClass)
 static sxi32 VmWriteCompileCopy(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pMsg,int bDisplay)
 {
 	SyBlobAppend(pMsg,"\n",sizeof(char));
+	if( bDisplay ){
+		VmDisplayAppend(pVm,pMsg);
+	}
 	if( pCons && pCons->xConsumer ){
 		sxi32 rc = pCons->xConsumer(SyBlobData(pMsg),SyBlobLength(pMsg),pCons->pUserData);
 		if( bDisplay ){
@@ -4326,6 +4358,9 @@ PH7_PRIVATE sxi32 PH7_VmEmitCompileDiagnostic(ph7_vm *pVm,sxi32 iErr,const char 
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobInit(&sCopy,&pVm->sAllocator);
+		if( !bErrStream ){
+			VmDisplayPrepend(pVm,&sCopy);
+		}
 		if( pVm->bHtmlErrors ){
 			/* php escapes an E_ERROR's or an E_PARSE's message, not a compile
 			 * error's or a compile warning's. */

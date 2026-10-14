@@ -99,7 +99,9 @@ static const struct {
 	{ "default_socket_timeout",   "60",         VM_INI_ALL },
 	{ "default_mimetype",         "text/html",  VM_INI_ALL },
 	{ "display_errors",           "",           VM_INI_ALL },
+	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },
+	{ "error_prepend_string",     0,            VM_INI_ALL },
 	{ "error_reporting",          "30719",      VM_INI_ALL },
 	/* The From: header the http:// wrapper writes. php ships it UNSET, and the
 	 * difference matters: an unset directive writes no header at all, while an
