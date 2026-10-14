@@ -4428,6 +4428,9 @@ struct ph7_vm
 	char zDefTz[68];           /* date_default_timezone_set() identifier, stored verbatim like php
 	                             * (default "UTC"; only UTC/GMT are accepted — no tz database) */
 	sxu32 nDefTz;               /* zDefTz length in bytes */
+	char zBootTz[68];           /* zDefTz as the VM was made ready (host -d included): what a
+	                             * reused VM's next run starts from, as each php request does */
+	sxu32 nBootTz;
 	sxu8 bDefTzExplicit;        /* a script called date_default_timezone_set(). php latches on
 	                             * that: a later ini_set('date.timezone') records the DIRECTIVE
 	                             * and no longer moves the default. */
@@ -7009,6 +7012,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm);
 PH7_PRIVATE sxi64 PH7_VmIniGetInt(ph7_vm *pVm,const char *zName,sxi64 iDefault);
 PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal);
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut);
+PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName);
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);

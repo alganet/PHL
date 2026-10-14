@@ -898,6 +898,41 @@ static int vm_builtin_ini_restore(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * Every directive back to its startup value, as php's request shutdown does
+ * (zend_ini_deactivate): what ini_restore() does for one name, for each one a
+ * run moved. A reused VM's next run then starts where a fresh one would.
+ */
+PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm)
+{
+	VmIniSlot *aSlot;
+	SyBlob sLive;
+	sxu32 i;
+	if( !pVm->bIniSeeded ){
+		return;
+	}
+	SyBlobInit(&sLive,&pVm->sAllocator);
+	aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);
+	for( i = 0 ; i < SySetUsed(&pVm->aIniTab) ; ++i ){
+		VmIniSlot *pSlot = &aSlot[i];
+		/* A live-wired directive can move without its slot (set_include_path(),
+		 * session_name()), so its knob is asked too. */
+		IniLiveGet(pVm,pSlot,&sLive);
+		if( pSlot->bLocalNull == pSlot->bGlobalNull
+		 && SyBlobLength(&pSlot->sLocal) == SyBlobLength(&pSlot->sGlobal)
+		 && SyMemcmp(SyBlobData(&pSlot->sLocal),SyBlobData(&pSlot->sGlobal),
+				SyBlobLength(&pSlot->sLocal)) == 0
+		 && SyBlobLength(&sLive) == SyBlobLength(&pSlot->sGlobal)
+		 && SyMemcmp(SyBlobData(&sLive),SyBlobData(&pSlot->sGlobal),SyBlobLength(&sLive)) == 0 ){
+			continue;
+		}
+		SyBlobReset(&pSlot->sLocal);
+		SyBlobAppend(&pSlot->sLocal,SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
+		pSlot->bLocalNull = pSlot->bGlobalNull;
+		IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
+	}
+	SyBlobRelease(&sLive);
+}
+/*
  * The extension id php's module registry would find for this name: the key it
  * stores is the extension name FOLDED, and the lookup against it is exact.
  */
@@ -1173,6 +1208,7 @@ PH7_PRIVATE sxi64 PH7_VmIniGetInt(ph7_vm *pVm,const char *zName,sxi64 iDefault){
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault){
 	(void)pVm; (void)zName; return bDefault;
 }
+PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 	(void)pVm; (void)zName; SyBlobReset(pOut);
 }

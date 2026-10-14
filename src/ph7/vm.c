@@ -4226,6 +4226,9 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 	}
 	/* Mark the VM ready for byte-code execution */
 	pVm->nMagic = PH7_VM_RUN;
+	/* The default zone every run of this VM starts from. */
+	SyMemcpy(pVm->zDefTz,pVm->zBootTz,sizeof(pVm->zBootTz));
+	pVm->nBootTz = pVm->nDefTz;
 	/* Release the code generator now we have compiled our program, but keep its
 	 * error consumer wired to the engine's: class mounting below (e.g. typed
 	 * class-constant enforcement) still reports definition-time fatals through
@@ -4913,6 +4916,12 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 			}
 		}
 	}
+	/* php's configuration is per REQUEST: every directive a run moved goes back
+	 * to its startup value, and so does the default zone and its latch. */
+	SyMemcpy(pVm->zBootTz,pVm->zDefTz,sizeof(pVm->zDefTz));
+	pVm->nDefTz = pVm->nBootTz;
+	pVm->bDefTzExplicit = 0;
+	PH7_VmIniRestoreAll(&(*pVm));
 	/* (11) Reset the remaining scalar/per-exec fields. */
 	SyBlobReset(&pVm->sConsumer);
 	pVm->nOutputLen = 0;
