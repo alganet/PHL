@@ -382,6 +382,8 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 	/* Not a language construct */
 	return FALSE;
 }
+/* Forward declaration */
+static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -529,7 +531,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		}
 	}
 	if( iParen != 0 || iSquare != 0 || iQuesty != 0 || iBraces != 0){
-		rc = PH7_GenSyntaxError(&(*pGen),0,0);
+		/* The token php stops on is the statement's terminator, past this slice;
+		 * inside an argument list it still wants the list's `)`. */
+		SyToken *pStop = PH7_ExprTokenInStream(pGen,pGen->pEnd);
+		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprArgumentTail(pGen,pStop) : 0);
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
 		}
@@ -1290,13 +1295,12 @@ static int ExprTokenOpensOperand(const SyToken *pTok)
 	return 1;
 }
 /*
- * Whether pTok opens a call's ARGUMENT -- it follows the call's `(` or one of
- * its commas -- where php reads any reserved word as a possible named-argument
- * label. The token before the innermost open `(` says whether that `(` is a
- * call's: a name, a `)`/`]`/`}` result, or `static`/`self`/`parent`; a
+ * Whether pTok sits inside a call's argument list: the innermost bracket still
+ * open before it is a call's `(`. The token before that `(` says whether it
+ * is a call's: a name, a `)`/`]`/`}` result, or `static`/`self`/`parent`; a
  * construct's own `(` (`if (`, `array(`, `isset(`) is not.
  */
-static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
+static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 {
 	const SyToken *pBase,*pCur,*pPrev;
 	sxi32 iDepth = 0;
@@ -1305,9 +1309,6 @@ static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
 	}
 	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
 	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
-		return 0;
-	}
-	if( (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) == 0 ){
 		return 0;
 	}
 	for( pCur = &pTok[-1] ; pCur >= pBase ; pCur-- ){
@@ -1340,6 +1341,39 @@ static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
 		}
 	}
 	return 0;
+}
+/*
+ * Whether pTok opens a call's ARGUMENT -- it follows the call's `(` or one of
+ * its commas -- where php reads any reserved word as a possible named-argument
+ * label.
+ */
+static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	if( pGen->pTokenSet == 0 || pTok <= (const SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 || (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) == 0 ){
+		return 0;
+	}
+	return ExprInCallArguments(pGen,pTok);
+}
+/*
+ * The ", expecting" tail for a stray token pTok inside a call's argument list
+ * once an argument has been read (`f(1 => 2)`, `f(1, ;`): php has reduced the
+ * argument and wants the list's `)`. Right after the `(`, a `:` label or an
+ * operator it still wants an argument, and names no tail.
+ */
+static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pPrev;
+	if( pGen->pTokenSet == 0 || pTok <= (const SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	pPrev = &pTok[-1];
+	if( (pPrev->nType & PH7_TK_COMMA) == 0
+	 && ( (pPrev->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+	   || ((pPrev->nType & PH7_TK_OP) && (pPrev->nType & PH7_TK_RPAREN) == 0) ) ){
+		return 0;
+	}
+	return ExprInCallArguments(pGen,pTok) ? "\")\"" : 0;
 }
 /*
  * The ", expecting" tail php prints for a reserved word that opens no operand,
@@ -1961,7 +1995,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 /* Point to the code generator routine */
 			 pNode->xCode = PH7_GetNodeHandler(pCur->nType);
 			 if( pNode->xCode == 0 ){
-				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,0);
+				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprArgumentTail(pGen,pNode->pStart));
 				 if( rc != SXERR_ABORT ){
 					 rc = SXERR_SYNTAX;
 				 }
