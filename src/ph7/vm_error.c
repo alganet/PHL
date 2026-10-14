@@ -25,8 +25,27 @@ static int VmMemLimitMessage(ph7_vm *pVm,char *zBuf,sxu32 nBuf);
  * user handler claimed (by returning true) does not -- so this is called only on the
  * default-processing path.
  */
+/*
+ * php's answer to a fatal error under a web request (php_error_cb): when its
+ * display copy is off and nothing has been sent, a response still at 200
+ * becomes "HTTP/1.0 500 Internal Server Error". It does not depend on
+ * error_reporting: the bail-out happens whether or not the error is shown.
+ */
+static void VmFatalHttpStatus(ph7_vm *pVm)
+{
+	static const char zLine[] = "HTTP/1.0 500 Internal Server Error";
+	if( pVm->bHttpContext && pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF
+	 && !pVm->bHeadersSent && pVm->iResponseStatus == 200 ){
+		PH7_VmSetStatusLine(pVm,zLine,sizeof(zLine)-1);
+	}
+}
 static void VmRecordLastError(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg,SyString *pFile,sxu32 nLine)
 {
+	/* E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR and
+	 * E_RECOVERABLE_ERROR are php's fatals. */
+	if( iErr & (1|4|16|64|256|4096) ){
+		VmFatalHttpStatus(pVm);
+	}
 	pVm->nLastErrType = iErr;
 	pVm->nLastErrLine = nLine;
 	SyBlobReset(&pVm->sLastErrMsg);
@@ -5837,6 +5856,7 @@ PH7_PRIVATE sxi32 VmReportUncaughtException(ph7_vm *pVm,const char *zClass,sxu32
 	/* An uncaught exception is a fatal: php exits 255 whether or not the
 	 * report is displayed. Set the status before the bErrReport gate. */
 	pVm->iExitStatus = 255;
+	VmFatalHttpStatus(pVm);
 	if( !pVm->bErrReport ){
 		return PH7_OK;
 	}
@@ -5995,6 +6015,7 @@ static sxi32 VmReportUncaughtChain(ph7_vm *pVm,ph7_class_instance *pThis,const c
 	 * fatal — php exits 255 whether or not the report is displayed. One rule
 	 * per report entry point, so a future direct caller can't miss it. */
 	pVm->iExitStatus = 255;
+	VmFatalHttpStatus(pVm);
 	if( !pVm->bErrReport ){
 		return PH7_OK;
 	}
