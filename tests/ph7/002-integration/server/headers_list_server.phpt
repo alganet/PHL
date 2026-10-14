@@ -18,6 +18,7 @@ require __DIR__ . '/free_port.inc';
 $port = phpt_free_port(19800);
 mkdir($tmpdir);
 $script = '<?php
+ob_start();
 header("X-Test: original");
 $found = false;
 foreach (headers_list() as $h) {

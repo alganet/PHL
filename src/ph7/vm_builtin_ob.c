@@ -347,6 +347,9 @@ static sxi32 VmObSink(ph7_vm *pVm,sxi32 iIdx,const void *pData,sxu32 nLen)
 		iIdx--;
 	}
 	/* Call the VM output consumer */
+	if( nLen > 0 ){
+		PH7_VmOutputReached(pVm,pVm->sVmConsumer.xDef);
+	}
 	rc = pVm->sVmConsumer.xDef(pData,(unsigned int)nLen,pVm->sVmConsumer.pDefData);
 	/* Increment VM output counter */
 	pVm->nOutputLen += nLen;

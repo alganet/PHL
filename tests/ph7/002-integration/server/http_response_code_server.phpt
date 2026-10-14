@@ -18,6 +18,7 @@ require __DIR__ . '/free_port.inc';
 $port = phpt_free_port(19700);
 mkdir($tmpdir);
 $script = '<?php
+ob_start();
 echo http_response_code() . "\n";
 echo http_response_code(201) . "\n";
 echo http_response_code() . "\n";

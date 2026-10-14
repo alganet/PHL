@@ -3813,24 +3813,35 @@ PH7_PRIVATE void PH7_VmSetSessionOrigin(ph7_vm *pVm)
  * Track output length and mark headers as sent when output reaches
  * a real external consumer (not the internal blob or OB buffer).
  */
+/*
+ * Output just reached xCons, the consumer under every output buffer: if that
+ * is a real one, the response has begun and its headers are sent. The
+ * internal blob is real too when it holds a web response: the server sends
+ * it, and php -S has sent its headers by the time the first byte of the body
+ * goes out. A flush out of ob_start()'s buffers lands here as well.
+ */
+PH7_PRIVATE void PH7_VmOutputReached(ph7_vm *pVm, ProcConsumer xCons)
+{
+	if( !pVm->bHeadersSent && (xCons != PH7_VmBlobConsumer || pVm->bHttpContext) ){
+		/* The ORIGIN of the output is recorded with the flag, once: php's
+		 * four headers-sent diagnostics all name the place the response
+		 * body began, and headers_sent() hands the same pair back through
+		 * its two by-ref out-params. */
+		SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
+		pVm->bHeadersSent = 1;
+		SyBlobReset(&pVm->sOutStartFile);
+		if( pFile && pFile->nByte > 0 ){
+			SyBlobAppend(&pVm->sOutStartFile,pFile->zString,pFile->nByte);
+		}
+		pVm->nOutStartLine = pVm->nCurLine;
+	}
+}
 PH7_PRIVATE void VmTrackOutput(ph7_vm *pVm, sxu32 nLen)
 {
 	ProcConsumer xCons = pVm->sVmConsumer.xConsumer;
 	if( xCons != VmObConsumer ){
 		pVm->nOutputLen += nLen;
-		if( !pVm->bHeadersSent && xCons != PH7_VmBlobConsumer ){
-			/* The ORIGIN of the output is recorded with the flag, once: php's
-			 * four headers-sent diagnostics all name the place the response
-			 * body began, and headers_sent() hands the same pair back through
-			 * its two by-ref out-params. */
-			SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
-			pVm->bHeadersSent = 1;
-			SyBlobReset(&pVm->sOutStartFile);
-			if( pFile && pFile->nByte > 0 ){
-				SyBlobAppend(&pVm->sOutStartFile,pFile->zString,pFile->nByte);
-			}
-			pVm->nOutStartLine = pVm->nCurLine;
-		}
+		PH7_VmOutputReached(pVm,xCons);
 	}
 }
 /*

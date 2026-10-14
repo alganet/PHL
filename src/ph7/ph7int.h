@@ -7714,6 +7714,7 @@ PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_
 PH7_PRIVATE sxi32 VmExpandConstantOnce(ph7_vm *pVm,ph7_constant *pCons,ph7_value *pOut);
 PH7_PRIVATE SyHashEntry * PH7_VmConstantFetch(ph7_vm *pVm,const char *zName,sxu32 nName,int bStripLead);
 PH7_PRIVATE void VmTrackOutput(ph7_vm *pVm, sxu32 nLen);
+PH7_PRIVATE void PH7_VmOutputReached(ph7_vm *pVm, ProcConsumer xCons);
 PH7_PRIVATE int PH7_VmOutputOrigin(ph7_vm *pVm,SyString *pFile,sxu32 *pnLine);
 PH7_PRIVATE int PH7_VmSessionOrigin(ph7_vm *pVm,SyString *pFile,sxu32 *pnLine);
 PH7_PRIVATE void PH7_VmSetSessionOrigin(ph7_vm *pVm);

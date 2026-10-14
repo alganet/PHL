@@ -18,6 +18,7 @@ require __DIR__ . '/free_port.inc';
 $port = phpt_free_port(19900);
 mkdir($tmpdir);
 $script = '<?php
+ob_start();
 echo "before:" . (headers_sent() ? "true" : "false") . "\n";
 echo "output\n";
 echo "after:" . (headers_sent() ? "true" : "false") . "\n";
