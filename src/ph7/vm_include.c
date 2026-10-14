@@ -1722,6 +1722,79 @@ PH7_PRIVATE int vm_builtin_spl_autoload(ph7_context *pCtx,int nArg,ph7_value **a
  * reached through the VM's own function record now (PH7_VmMagicCallFunc); the
  * mark on the slot is the only thing that selects it, and there is no name.
  */
+/*
+ * `parent::$x::get()` / `parent::$x::set($v)` where the parent declares $x with no
+ * such hook: php reads or writes the property's store directly (the hook that
+ * runs it holds the property's guard, so no hook runs again), and a set answers
+ * the value written. A parent without the property, or with it private, refuses
+ * the way a property access from there would.
+ */
+static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_class *pClass,
+	SyString *pHook,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_attr *pDecl;
+	VmClassAttr *pVmAttr = 0;
+	SyHashEntry *pEntry;
+	ph7_value *pSlot;
+	const char *zKind;
+	SyString sProp;
+	if( !PH7_VmHookSplitName(pHook,&sProp,&zKind) ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	pDecl = PH7_ClassExtractAttribute(pClass,sProp.zString,sProp.nByte);
+	if( pDecl == 0 || (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
+		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
+	}
+	if( pDecl->iProtection == PH7_CLASS_PROT_PRIVATE ){
+		return PH7_VmThrowException(pCtx,"Error","Cannot access private property %z::$%z",
+			&pClass->sDisp,&sProp);
+	}
+	pEntry = SyHashGet(&pRecv->hAttr,(const void *)sProp.zString,sProp.nByte);
+	if( pEntry ){
+		pVmAttr = (VmClassAttr *)pEntry->pUserData;
+	}
+	if( pVmAttr == 0 ){
+		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
+	}
+	if( zKind[0] == 'g' ){
+		if( pVmAttr->iState & VM_CLASS_ATTR_UNINIT ){
+			ph7_class *pOwner = PH7_VmMemberOwnerClass(
+				pVmAttr->pAttr ? pVmAttr->pAttr->pDeclClass : 0,pRecv->pClass);
+			return PH7_VmThrowException(pCtx,"Error",
+				"Typed property %z::$%z must not be accessed before initialization",
+				&pOwner->sDisp,&sProp);
+		}
+		pSlot = PH7_ClassInstanceExtractAttrValue(pRecv,pVmAttr);
+		if( pSlot ){
+			ph7_result_value(pCtx,pSlot);
+		}else{
+			ph7_result_null(pCtx);
+		}
+		return PH7_OK;
+	}else{
+		ph7_value sNull, *pVal = nArg > 0 ? apArg[0] : 0;
+		sxi32 rc;
+		PH7_MemObjInit(pVm,&sNull);
+		if( pVal == 0 ){
+			pVal = &sNull;
+		}
+		rc = PH7_VmEnforcePropStore(pVm,pVmAttr->nIdx,pVal);
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sNull);
+			return rc;
+		}
+		pSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pVmAttr->nIdx);
+		if( pSlot ){
+			PH7_MemObjStore(pVal,pSlot);
+			pVmAttr->iState &= ~VM_CLASS_ATTR_UNINIT;
+			ph7_result_value(pCtx,pSlot);
+		}
+		PH7_MemObjRelease(&sNull);
+		return PH7_OK;
+	}
+}
 static int VmMagicCallDispatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -1744,6 +1817,20 @@ static int VmMagicCallDispatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	SyStringInitFromBuf(&sMethName,SyBlobData(&pVm->sMagicCallName),SyBlobLength(&pVm->sMagicCallName));
+	if( pVm->bMagicCallHookStore ){
+		/* php's store access is no call: nothing of it shows in a trace. */
+		VmNativeCall *pNat = pVm->pNativeCall;
+		if( pNat && pNat->pName == &pCtx->pFunc->sName ){
+			pNat->bElided = 1;
+		}
+		pVm->bMagicCallHookStore = 0;
+		rc = pRecv ? VmParentHookStore(pCtx,pRecv,pClass,&sMethName,nArg,apArg) : PH7_OK;
+		if( pRecv ){
+			PH7_ClassInstanceUnref(pRecv);
+		}
+		SyBlobReset(&pVm->sMagicCallName);
+		return rc;
+	}
 	PH7_MemObjInit(pVm,&sResult);
 	/* The one packing site, shared with every CALLABLE spelling of the same call
 	 * (PH7_VmDispatchMagicCall, vm_builtin_call.c): the handler lookup, the $args array

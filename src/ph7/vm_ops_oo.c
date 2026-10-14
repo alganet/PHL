@@ -2988,6 +2988,31 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							PH7_THROW_ROUTE_MIDEXPR(rc)
 						}
 					}
+					/* A `parent::$x::get()`/`set()` whose parent declares no such hook
+					 * reads or writes the property's store, as php's does: parked like
+					 * a __call routing, with the store access as the body. */
+					if( pMeth == 0 && pInstr->bRefSrc == 2 ){
+						ph7_class_instance *pHookThis = PH7_VmCallerThisFor(&(*pVm),pClass);
+						if( pHookThis ){
+							VmMagicCall *pPend = VmMagicCallNew(&(*pVm),pHookThis,pClass,&sName);
+							if( pPend == 0 ){
+								VM_EXIT_ABORT;
+							}
+							pPend->bHookStore = 1;
+							if( !pInstr->p3 ){
+								VmPopOperand(&pTos,1);
+							}
+							PH7_MemObjRelease(pTos);
+							if( pThis ){
+								PH7_ClassInstanceUnref(pThis);
+								pThis = 0;
+							}
+							pTos->x.pOther = pPend;
+							pTos->iFlags = MEMOBJ_NULL|MEMOBJ_AUX_MAGICCALL;
+							pTos->nIdx = SXU32_HIGH;
+							VM_EXIT_BREAK;
+						}
+					}
 					/* The constructor request never asks whether the constructor is
 					 * abstract: php runs an abstract (or interface) one as its empty body. */
 					if( pMeth == 0 || ((pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) && !bCtorLiteral) ){

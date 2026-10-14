@@ -195,6 +195,9 @@ struct VmMagicCall
 	ph7_class *pLsb;           /* `static::` inside __callStatic when the call FORWARDED it
 	                            * (self::/parent::/static::); 0 means pClass */
 	SyBlob sName;              /* the method name as the CALL SITE spelled it */
+	int bHookStore;            /* a `parent::$x::get()`/`set()` whose parent has no such
+	                            * hook: the call is a read or write of the store, not a
+	                            * __call routing (sName is the hook method's name) */
 };
 /*
  * D1 commit 2: a captured lvalue path for a deferred by-ref/by-value call argument
@@ -4611,6 +4614,7 @@ struct ph7_vm
 	                             * name. Holds a reference; NULL for __callStatic. */
 	ph7_class *pMagicCallClass; /* Pending __call/__callStatic declaring class */
 	ph7_class *pMagicCallLsb;   /* ...and its forwarded called class, or 0 (VmMagicCall.pLsb) */
+	int bMagicCallHookStore;    /* ...and VmMagicCall.bHookStore */
 	ph7_class *pConstEvalClass; /* Transient: class whose constant/property initializer bytecode is
 	                             * being evaluated (VmLocalExec has no method frame, so self::/parent::
 	                             * inside an initializer resolve through this fallback — consulted by

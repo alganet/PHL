@@ -641,6 +641,7 @@ PH7_PRIVATE VmMagicCall * VmMagicCallNew(ph7_vm *pVm,ph7_class_instance *pRecv,
 	pPend->pRecv = pRecv;
 	pPend->pClass = pClass;
 	pPend->pLsb = 0;
+	pPend->bHookStore = 0;
 	SyBlobInit(&pPend->sName,&pVm->sAllocator);
 	if( pName && pName->nByte > 0 ){
 		SyBlobAppend(&pPend->sName,(const void *)pName->zString,pName->nByte);
@@ -7246,6 +7247,7 @@ case PH7_OP_CALL: {
 		pVm->pMagicCallThis = pPend ? pPend->pRecv : 0;
 		pVm->pMagicCallClass = pPend ? pPend->pClass : 0;
 		pVm->pMagicCallLsb = pPend ? pPend->pLsb : 0;
+		pVm->bMagicCallHookStore = pPend ? pPend->bHookStore : 0;
 		SyBlobReset(&pVm->sMagicCallName);
 		if( pPend && SyBlobLength(&pPend->sName) > 0 ){
 			SyBlobAppend(&pVm->sMagicCallName,SyBlobData(&pPend->sName),
