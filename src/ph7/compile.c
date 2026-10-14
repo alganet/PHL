@@ -4062,6 +4062,17 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		pGen->pIn++;   /* Skip '(' */
 		PH7_DelimitNestedTokens(pGen->pIn,pTmp,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
 		pEnd = pClose; /* Stop at ')' */
+		if( pClose >= pTmp ){
+			char cOpen;
+			sxu32 nOpenLine;
+			if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+				/* The FILE ran out inside the list: php's scanner names the
+				 * bracket still open before its parser can judge the list. */
+				rc = PH7_GenSyntaxError(&(*pGen),0,0);
+				pGen->pIn = pGen->pEnd = pTmp;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 	}
 	SyStringInitFromBuf(&sName,"unset",sizeof("unset")-1);
 	/* Resolve the 'unset' builtin name once */

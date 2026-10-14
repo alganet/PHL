@@ -300,6 +300,21 @@ static sxi32 GenStateArrowScanInterpolatedString(
 	return SXRET_OK;
 }
 /*
+ * A bracket the FILE ended inside: php's scanner answers that end itself, naming
+ * the innermost bracket still open, before its parser can say what it expected.
+ * Answers 1 (and *pRc) when it reported, 0 when the input did not run out.
+ */
+static int GenStateRanOutOpen(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	char cOpen;
+	sxu32 nOpenLine;
+	if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,0,0);
+	return 1;
+}
+/*
  * Scan the body token range of an arrow function for free-variable
  * references and record them in pFunc's closure environment. Handles:
  *   - plain $<id> pairs
@@ -578,6 +593,9 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	/* Delimit the parameter list */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSigEnd);
 	if( pSigEnd >= pGen->pEnd ){
+		if( GenStateRanOutOpen(pGen,&rc) ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
 			"syntax error, unexpected end of file, expecting \")\"");
 		return SXERR_SYNTAX;
@@ -934,6 +952,9 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pGen->pIn++; /* Jump '(' */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSubjEnd);
 	if( pSubjEnd >= pGen->pEnd ){
+		if( GenStateRanOutOpen(pGen,&rc) ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		return GenStateMatchError(pGen,nLine,
 			"syntax error, unexpected end of file, expecting \")\"");
 	}
@@ -967,6 +988,9 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pGen->pIn++; /* Jump '{' */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBodyEnd);
 	if( pBodyEnd >= pGen->pEnd ){
+		if( GenStateRanOutOpen(pGen,&rc) ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		return GenStateMatchError(pGen,nLine,
 			"syntax error, unexpected end of file, expecting \"}\"");
 	}

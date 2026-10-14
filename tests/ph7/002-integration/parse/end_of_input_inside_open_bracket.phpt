@@ -38,6 +38,15 @@ foreach ([
     'trait T1 { function f() {}',
     'enum E1 { case A;',
     '$o = new class { public $x =',
+    'function f1($a,',
+    'function f2(int',
+    "function f3(\n\t\$a = ",
+    '$f = function ($a,',
+    '$f = fn($a,',
+    'if (1) { unset($a,',
+    'if (1) { unset(',
+    '$x = match($a',
+    '$x = match($a) { 1 =>',
 ] as $src) {
     try {
         eval($src);
@@ -75,3 +84,12 @@ foreach ([
 "trait T1 { function f() {}": Unclosed '{' (line 1)
 "enum E1 { case A;": Unclosed '{' (line 1)
 "$o = new class { public $x =": Unclosed '{' (line 1)
+"function f1($a,": Unclosed '(' (line 1)
+"function f2(int": Unclosed '(' (line 1)
+"function f3(\n\t$a = ": Unclosed '(' on line 1 (line 2)
+"$f = function ($a,": Unclosed '(' (line 1)
+"$f = fn($a,": Unclosed '(' (line 1)
+"if (1) { unset($a,": Unclosed '(' (line 1)
+"if (1) { unset(": Unclosed '(' (line 1)
+"$x = match($a": Unclosed '(' (line 1)
+"$x = match($a) { 1 =>": Unclosed '{' (line 1)

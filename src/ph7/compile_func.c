@@ -2482,8 +2482,13 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	/* Delimit the function signature */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN /* '(' */,PH7_TK_RPAREN /* ')' */,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		/* Syntax error */
-		rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"variable");
+		char cOpen;
+		sxu32 nOpenLine;
+		/* Syntax error. When the FILE ran out inside the list, php's scanner
+		 * answers first, naming the bracket still open. */
+		rc = PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine)
+			? PH7_GenSyntaxError(pGen,0,0)
+			: PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"variable");
 		(void)pName;
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
