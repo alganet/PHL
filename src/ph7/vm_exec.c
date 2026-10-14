@@ -5791,6 +5791,26 @@ case PH7_OP_UPLINK: {
 			pLink++;
 		}
 		PH7_DISPATCH_TOSTRING_RC(rcSv)
+	}else{
+		/* In the global scope there is nothing to link to -- but php's `global $x`
+		 * still binds $x to the global of that name, so a missing one now EXISTS
+		 * (null): no "Undefined variable" after it, and get_defined_vars() lists
+		 * it. */
+		ph7_value *pLink = &pTos[-pInstr->iP1+1];
+		sxi32 rcSv = SXRET_OK;
+		SyString sName;
+		while( pLink <= pTos ){
+			rcSv = PH7_MemObjToStringUV(pLink);
+			if( rcSv != SXRET_OK ){
+				break;
+			}
+			SyStringInitFromBuf(&sName,SyBlobData(&pLink->sBlob),SyBlobLength(&pLink->sBlob));
+			if( sName.nByte > 0 ){
+				(void)VmExtractMemObj(&(*pVm),&sName,TRUE,TRUE);
+			}
+			pLink++;
+		}
+		PH7_DISPATCH_TOSTRING_RC(rcSv)
 	}
 	VmPopOperand(&pTos,pInstr->iP1);
 	break;
