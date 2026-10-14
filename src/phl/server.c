@@ -861,7 +861,8 @@ static void LogRequest(const char *zRemoteAddr, int iRemotePort,
 /*
  * Main server entry point.
  */
-int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zRouter, const char *zBinaryPath)
+int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zRouter, const char *zBinaryPath,
+	void (*xConfigure)(ph7 *pEngine, void *pArg), void *pConfigArg)
 {
 	ph7 *pEngine;
 	ph7_socket listenSock;
@@ -895,6 +896,11 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zR
 		fprintf(stderr, "Error: Failed to initialize PH7 engine\n");
 		PH7_NetCleanup();
 		return 1;
+	}
+	/* The command line's php.ini directives, as php -S applies them to every
+	 * request. */
+	if( xConfigure ){
+		xConfigure(pEngine, pConfigArg);
 	}
 	/* Create listening socket */
 	listenSock = PH7_NetListen(zHost, iPort, 10);

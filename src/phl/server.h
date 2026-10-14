@@ -14,6 +14,9 @@
  * This function blocks until the server is shut down (e.g. via SIGINT).
  * Returns 0 on clean shutdown, non-zero on error.
  */
-int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zRouter, const char *zBinaryPath);
+/* xConfigure, when given, is run on the engine every request VM is born from,
+ * before any script compiles: the CLI hands its -c/-d directives in through it. */
+int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zRouter, const char *zBinaryPath,
+	void (*xConfigure)(ph7 *pEngine, void *pArg), void *pConfigArg);
 #endif /* PHL_ENABLE_SERVER */
 #endif /* PHL_SERVER_H */

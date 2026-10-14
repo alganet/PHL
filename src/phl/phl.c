@@ -1094,6 +1094,60 @@ static char * PHL_SlurpStdin(int *pnLen)
 	return zBuf;
 }
 /*
+ * The php.ini directives the command line names: the -c file first, then every
+ * -d over it in CLI order (php's precedence). The CLI applies them to its engine
+ * before anything is compiled; the built-in server applies the same ones to the
+ * engine its request VMs are born from.
+ */
+static void PHL_ApplyIniSources(ph7 *pEngine,const char *zIniFile,const char **azIniDefine,int nIniDefine)
+{
+	if( zIniFile ){
+		PHL_LoadIniFile(pEngine,zIniFile);
+	}
+	if( nIniDefine > 0 ){
+		/* php's CLI SAPI joins every -d into ONE buffer for zend_parse_ini_string(),
+		 * prefixed by five lines of its own hardcoded startup ini (php_cli.c's
+		 * HARDCODED_INI: html_errors, implicit_flush, output_buffering,
+		 * max_execution_time, max_input_time) -- so the first -d is on line 6 and
+		 * a directive's line, in the "on line N" a refusal warns about, is 5 plus
+		 * its 1-based position among every -d php was given.
+		 *
+		 * Join them the same way rather than applying each on its own: they are
+		 * ONE scanner input, so a quoted run one -d opens keeps going into the
+		 * next one's text exactly as it would inside a file. `-d "x='a" -d "y=b'"`
+		 * is a single raw string spanning both, and an unterminated `"` in the
+		 * first swallows every -d behind it. */
+		size_t nCap = 0, nUsed = 0;
+		char *zBuf;
+		int i;
+		for( i = 0 ; i < nIniDefine ; i++ ){
+			nCap += strlen(azIniDefine[i]) + sizeof("\"\"=1\n");
+		}
+		zBuf = (char *)malloc(nCap);
+		if( zBuf ){
+			for( i = 0 ; i < nIniDefine ; i++ ){
+				nUsed += PHL_IniDefineLine(azIniDefine[i],&zBuf[nUsed]);
+			}
+			PHL_ScanIniSource(pEngine,zBuf,nUsed,"Unknown",6);
+			free(zBuf);
+		}
+	}
+}
+#ifdef PHL_ENABLE_SERVER
+/* The -c/-d directives, carried to the built-in server's engine. */
+typedef struct PHL_IniSources PHL_IniSources;
+struct PHL_IniSources {
+	const char *zIniFile;
+	const char **azIniDefine;
+	int nIniDefine;
+};
+static void PHL_ServerConfigure(ph7 *pEngine,void *pArg)
+{
+	PHL_IniSources *p = (PHL_IniSources *)pArg;
+	PHL_ApplyIniSources(pEngine,p->zIniFile,p->azIniDefine,p->nIniDefine);
+}
+#endif
+/*
  * Main program: Compile and execute the PHP file.
  */
 int main(int argc,char **argv)
@@ -1379,7 +1433,14 @@ int main(int argc,char **argv)
 		if( n < argc ){
 			zRouter = argv[n];
 		}
-		return phl_serve(zHost, iPort, zDocRoot, zRouter, PHL_ResolveBinaryPath(argv[0]));
+		{
+			PHL_IniSources sIni;
+			sIni.zIniFile = zIniFile;
+			sIni.azIniDefine = azIniDefine;
+			sIni.nIniDefine = nIniDefine;
+			return phl_serve(zHost, iPort, zDocRoot, zRouter, PHL_ResolveBinaryPath(argv[0]),
+				PHL_ServerConfigure, &sIni);
+		}
 	}
 #endif
 	if( (n >= argc || dash_dash) && !run_code ){
@@ -1441,37 +1502,7 @@ int main(int argc,char **argv)
 	 * whole queue lands after the error-report default so `-d error_reporting=0`
 	 * can still lower it. */
 	ph7_config(pEngine,PH7_CONFIG_ERR_REPORT);
-	if( zIniFile ){
-		PHL_LoadIniFile(pEngine,zIniFile);
-	}
-	if( nIniDefine > 0 ){
-		/* php's CLI SAPI joins every -d into ONE buffer for zend_parse_ini_string(),
-		 * prefixed by five lines of its own hardcoded startup ini (php_cli.c's
-		 * HARDCODED_INI: html_errors, implicit_flush, output_buffering,
-		 * max_execution_time, max_input_time) -- so the first -d is on line 6 and
-		 * a directive's line, in the "on line N" a refusal warns about, is 5 plus
-		 * its 1-based position among every -d php was given.
-		 *
-		 * Join them the same way rather than applying each on its own: they are
-		 * ONE scanner input, so a quoted run one -d opens keeps going into the
-		 * next one's text exactly as it would inside a file. `-d "x='a" -d "y=b'"`
-		 * is a single raw string spanning both, and an unterminated `"` in the
-		 * first swallows every -d behind it. */
-		size_t nCap = 0, nUsed = 0;
-		char *zBuf;
-		int i;
-		for( i = 0 ; i < nIniDefine ; i++ ){
-			nCap += strlen(azIniDefine[i]) + sizeof("\"\"=1\n");
-		}
-		zBuf = (char *)malloc(nCap);
-		if( zBuf ){
-			for( i = 0 ; i < nIniDefine ; i++ ){
-				nUsed += PHL_IniDefineLine(azIniDefine[i],&zBuf[nUsed]);
-			}
-			PHL_ScanIniSource(pEngine,zBuf,nUsed,"Unknown",6);
-			free(zBuf);
-		}
-	}
+	PHL_ApplyIniSources(pEngine,zIniFile,azIniDefine,nIniDefine);
 	/* Optional per-allocation memory cap (PHL_MAX_ALLOC=bytes). Used to
 	 * deterministically exercise out-of-memory paths (see tests/ph7/003-stress).
 	 * Clamp to a floor above the pool bucket size (SXMEM_POOL_MAXALLOC, 32 KB)
