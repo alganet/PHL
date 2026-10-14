@@ -146,6 +146,10 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		return PH7_OK;
 	}
 	zHeader = ph7_value_to_string(apArg[0], &nLen);
+	/* php drops trailing whitespace from a header line before anything else. */
+	while( nLen > 0 && (zHeader[nLen-1] == ' ' || (zHeader[nLen-1] >= '\t' && zHeader[nLen-1] <= '\r')) ){
+		nLen--;
+	}
 	if( nLen < 1 ){
 		return PH7_OK;
 	}
@@ -165,26 +169,11 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 	}
 	if( nArg >= 3 ){
 		iCode = ph7_value_to_int(apArg[2]);
-		if( iCode >= 100 && iCode <= 599 ){
-			pVm->iResponseStatus = iCode;
-		}
 	}
-	/* Check for HTTP/ status line */
+	/* A status line is kept as written, and its code is php's reading of it;
+	 * header()'s own code argument does not apply to one. */
 	if( nLen >= 5 && SyStrnicmp(zHeader, "HTTP/", 5) == 0 ){
-		/* e.g. "HTTP/1.1 404 Not Found" — extract status code */
-		const char *z = zHeader + 5;
-		const char *zEnd = zHeader + nLen;
-		int iParsed = 0;
-		/* Skip version */
-		while( z < zEnd && *z != ' ' ) z++;
-		while( z < zEnd && *z == ' ' ) z++;
-		while( z < zEnd && *z >= '0' && *z <= '9' ){
-			iParsed = iParsed * 10 + (*z - '0');
-			z++;
-		}
-		if( iParsed >= 100 && iParsed <= 599 ){
-			pVm->iResponseStatus = iParsed;
-		}
+		PH7_VmSetStatusLine(pVm, zHeader, (sxu32)nLen);
 		return PH7_OK;
 	}
 	/* Split on first ':' */
@@ -209,9 +198,12 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		nValue = (sxu32)(nLen - (int)(zValue - zHeader));
 		/* Auto-set 302 for Location header if status is still 200 */
 		if( nName == 8 && SyStrnicmp(zHeader, "Location", 8) == 0 && pVm->iResponseStatus == 200 ){
-			pVm->iResponseStatus = 302;
+			PH7_VmUpdateResponseCode(pVm, 302);
 		}
 		VmAddResponseHeader(pVm, zHeader, nName, zValue, nValue, bReplace);
+	}
+	if( iCode != 0 ){
+		PH7_VmUpdateResponseCode(pVm, iCode);
 	}
 	return PH7_OK;
 }
@@ -493,6 +485,55 @@ PH7_PRIVATE int PH7_VmHttpDate(sxi64 iWhen,char *zBuf,int nBuf)
 		SyTimeGetMonth(tm_buf.tm_mon),1900 + tm_buf.tm_year,
 		tm_buf.tm_hour,tm_buf.tm_min,tm_buf.tm_sec);
 #endif
+}
+/*
+ * php's sapi_update_response_code: a CHANGED code drops the status line a
+ * script wrote, which is then rebuilt from the code; the same code keeps it.
+ */
+PH7_PRIVATE void PH7_VmUpdateResponseCode(ph7_vm *pVm,int iCode)
+{
+	if( pVm->iResponseStatus == iCode ){
+		return;
+	}
+	SyBlobReset(&pVm->sStatusLine);
+	pVm->iResponseStatus = iCode;
+}
+/*
+ * header("HTTP/..."): the line goes out exactly as written, and the response
+ * code is what php reads from it (sapi_extract_response_code) -- the number
+ * after the first space that is not followed by another, 200 with no such
+ * space, and whatever atoi() makes of anything else.
+ */
+PH7_PRIVATE void PH7_VmSetStatusLine(ph7_vm *pVm,const char *zLine,sxu32 nLine)
+{
+	int iCode = 200;
+	sxu32 i;
+	for( i = 0 ; i < nLine ; ++i ){
+		if( zLine[i] == ' ' && (i + 1 >= nLine || zLine[i+1] != ' ') ){
+			const char *z = &zLine[i+1];
+			const char *zEnd = &zLine[nLine];
+			int bNeg = 0;
+			iCode = 0;
+			while( z < zEnd && (*z == ' ' || (*z >= '\t' && *z <= '\r')) ){
+				z++;
+			}
+			if( z < zEnd && (*z == '-' || *z == '+') ){
+				bNeg = *z == '-';
+				z++;
+			}
+			while( z < zEnd && *z >= '0' && *z <= '9' ){
+				iCode = iCode * 10 + (*z - '0');
+				z++;
+			}
+			if( bNeg ){
+				iCode = -iCode;
+			}
+			break;
+		}
+	}
+	PH7_VmUpdateResponseCode(pVm,iCode);
+	SyBlobReset(&pVm->sStatusLine);
+	SyBlobAppend(&pVm->sStatusLine,zLine,nLine);
 }
 /* Queue a response header, replacing any of the same name. */
 PH7_PRIVATE void PH7_VmSetResponseHeader(ph7_vm *pVm,const char *zName,const char *zValue,

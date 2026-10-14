@@ -7863,7 +7863,7 @@ static int PharWeb404(ph7_context *pCtx,phl_phar *pPhar,const char *zFname,int n
 			return PharWebRun(pCtx,zFname,nFname,z404,n404);
 		}
 	}
-	pCtx->pVm->iResponseStatus = 404;
+	PH7_VmSetStatusLine(pCtx->pVm,"HTTP/1.0 404 Not Found",sizeof("HTTP/1.0 404 Not Found")-1);
 	ph7_context_output(pCtx,zPage,(int)sizeof(zPage)-1);
 	return PharWebHalt(pCtx);
 }
@@ -7947,7 +7947,7 @@ static int PharWebServe(ph7_context *pCtx,phl_phar *pPhar,SyString *pFile,int nA
 			static const char zPage[] = "<html>\n <head>\n  <title>Access Denied</title>\n </head>\n"
 				" <body>\n  <h1>403 - File Access Denied</h1>\n </body>\n</html>";
 			PH7_MemObjRelease(&sRet);
-			pVm->iResponseStatus = 403;
+			PH7_VmSetStatusLine(pVm,"HTTP/1.0 403 Access Denied",sizeof("HTTP/1.0 403 Access Denied")-1);
 			ph7_context_output(pCtx,zPage,(int)sizeof(zPage)-1);
 			rc = PharWebHalt(pCtx);
 			goto done;
@@ -8002,7 +8002,7 @@ static int PharWebServe(ph7_context *pCtx,phl_phar *pPhar,SyString *pFile,int nA
 		}else{
 			SyBlobAppend(&sLoc,zIndex,(sxu32)nIndex);
 		}
-		pVm->iResponseStatus = 301;
+		PH7_VmSetStatusLine(pVm,"HTTP/1.1 301 Moved Permanently",sizeof("HTTP/1.1 301 Moved Permanently")-1);
 		PH7_VmSetResponseHeader(pVm,"Location",(const char *)SyBlobData(&sLoc),SyBlobLength(&sLoc));
 		SyBlobRelease(&sLoc);
 		SyBlobRelease(&sIndex);

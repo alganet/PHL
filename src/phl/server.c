@@ -296,27 +296,54 @@ static void SendError(ph7_socket sock, int iStatus, const char *zStatus)
 	SendResponse(sock, iStatus, zStatus, "text/html", zBody, nBody);
 }
 /*
- * Map a status code to a reason phrase.
+ * Map a status code to a reason phrase: php's own table (http_status_codes.h),
+ * and its placeholder for a code it has no phrase for.
  */
 static const char *StatusReason(int iStatus)
 {
-	switch( iStatus ){
-	case 200: return "OK";
-	case 201: return "Created";
-	case 204: return "No Content";
-	case 301: return "Moved Permanently";
-	case 302: return "Found";
-	case 304: return "Not Modified";
-	case 400: return "Bad Request";
-	case 401: return "Unauthorized";
-	case 403: return "Forbidden";
-	case 404: return "Not Found";
-	case 405: return "Method Not Allowed";
-	case 500: return "Internal Server Error";
-	case 502: return "Bad Gateway";
-	case 503: return "Service Unavailable";
-	default:  return "";
+	static const struct { int iCode; const char *zReason; } aReason[] = {
+		{ 100, "Continue" }, { 101, "Switching Protocols" }, { 200, "OK" }, { 201, "Created" },
+		{ 202, "Accepted" }, { 203, "Non-Authoritative Information" }, { 204, "No Content" },
+		{ 205, "Reset Content" }, { 206, "Partial Content" }, { 300, "Multiple Choices" },
+		{ 301, "Moved Permanently" }, { 302, "Found" }, { 303, "See Other" },
+		{ 304, "Not Modified" }, { 305, "Use Proxy" }, { 307, "Temporary Redirect" },
+		{ 308, "Permanent Redirect" }, { 400, "Bad Request" }, { 401, "Unauthorized" },
+		{ 402, "Payment Required" }, { 403, "Forbidden" }, { 404, "Not Found" },
+		{ 405, "Method Not Allowed" }, { 406, "Not Acceptable" },
+		{ 407, "Proxy Authentication Required" }, { 408, "Request Timeout" }, { 409, "Conflict" },
+		{ 410, "Gone" }, { 411, "Length Required" }, { 412, "Precondition Failed" },
+		{ 413, "Request Entity Too Large" }, { 414, "Request-URI Too Long" },
+		{ 415, "Unsupported Media Type" }, { 416, "Requested Range Not Satisfiable" },
+		{ 417, "Expectation Failed" }, { 426, "Upgrade Required" }, { 428, "Precondition Required" },
+		{ 429, "Too Many Requests" }, { 431, "Request Header Fields Too Large" },
+		{ 451, "Unavailable For Legal Reasons" }, { 500, "Internal Server Error" },
+		{ 501, "Not Implemented" }, { 502, "Bad Gateway" }, { 503, "Service Unavailable" },
+		{ 504, "Gateway Timeout" }, { 505, "HTTP Version Not Supported" },
+		{ 506, "Variant Also Negotiates" }, { 511, "Network Authentication Required" },
+	};
+	size_t i;
+	for( i = 0; i < sizeof(aReason) / sizeof(aReason[0]); i++ ){
+		if( aReason[i].iCode == iStatus ){
+			return aReason[i].zReason;
+		}
 	}
+	return "Unknown Status Code";
+}
+/*
+ * The request's HTTP version as php's parser keeps it (major*100+minor): the
+ * version a reply's status line is written in.
+ */
+static int RequestProtocol(const char *zRequest)
+{
+	const char *z = zRequest;
+	while( *z && *z != '\r' && *z != '\n' ){
+		if( z[0] == 'H' && strncmp(z, "HTTP/", 5) == 0 && z[5] >= '0' && z[5] <= '9'
+		 && z[6] == '.' && z[7] >= '0' && z[7] <= '9' ){
+			return (z[5] - '0') * 100 + (z[7] - '0');
+		}
+		z++;
+	}
+	return 101;
 }
 /*
  * Send an HTTP response using the VM's response headers and status code.
@@ -350,19 +377,29 @@ static int VmResponseHeaderCB(const char *zName, unsigned int nName,
 	}
 	return PH7_OK;
 }
-static void SendVmResponse(ph7_socket sock, ph7_vm *pVm,
+static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 							const void *pBody, int nBodyLen)
 {
+	const char *zStatusLine = 0;
+	unsigned int nStatusLine = 0;
 	int iStatus;
 	VmResponseCtx sCtx;
 	char zLine[512];
 	int nLine;
 	iStatus = 200;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_STATUS, &iStatus);
-	/* Status line */
-	nLine = snprintf(zLine, sizeof(zLine), "HTTP/1.1 %d %s\r\n", iStatus, StatusReason(iStatus));
-	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
-	PH7_NetSendAll(sock, zLine, nLine);
+	/* Status line: the one the script wrote, as written, else php's from the
+	 * code, in the request's own HTTP version. */
+	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_STATUS_LINE, &zStatusLine, &nStatusLine);
+	if( nStatusLine > 0 ){
+		PH7_NetSendAll(sock, zStatusLine, (int)nStatusLine);
+		PH7_NetSendAll(sock, "\r\n", 2);
+	}else{
+		nLine = snprintf(zLine, sizeof(zLine), "HTTP/%d.%d %d %s\r\n",
+			iProto / 100, iProto % 100, iStatus ? iStatus : 200, StatusReason(iStatus ? iStatus : 200));
+		if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
+		PH7_NetSendAll(sock, zLine, nLine);
+	}
 	/* Script-set headers via callback */
 	sCtx.sock = sock;
 	sCtx.bHasContentType = 0;
@@ -703,7 +740,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	nOutputLen = 0;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
 	/* Send the response using VM-set headers and status code */
-	SendVmResponse(client, pVm, pOutput, (int)nOutputLen);
+	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), pOutput, (int)nOutputLen);
 	/* Cache-owned VMs are kept for reuse; throwaways are released. */
 	if( !bCached ){
 		ph7_vm_release(pVm);
@@ -765,7 +802,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 				pOutput = 0;
 				nOutputLen = 0;
 				ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
-				SendVmResponse(client, pVm, pOutput, (int)nOutputLen);
+				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), pOutput, (int)nOutputLen);
 				if( !bCached ){
 					ph7_vm_release(pVm);
 				}

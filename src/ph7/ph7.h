@@ -282,6 +282,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 #define PH7_VM_CONFIG_INI_ENTRY       25  /* FIVE ARGUMENTS: const char *zName,const char *zValue,const char *zFile,unsigned int nLine,int iStop (a php.ini directive from -d/-c; zFile/nLine/iStop as PH7_CONFIG_INI_ENTRY) */
 #define PH7_VM_CONFIG_SERVER_ARGV     26  /* NO ARGUMENTS: mirror $argv/$argc into $_SERVER['argv']/$_SERVER['argc'] */
 #define PH7_VM_CONFIG_ERR_STREAM      27  /* TWO ARGUMENTS: int (*xConsumer)(const void *pOut,unsigned int nLen,void *pUserData),void *pUserData (diagnostics/stderr stream) */
+#define PH7_VM_CONFIG_RESPONSE_STATUS_LINE 28 /* TWO ARGUMENTS: const char **pzLine,unsigned int *pnLine (the status line the script wrote, or an empty one) */
 /*
  * Global Library Configuration Commands.
  *

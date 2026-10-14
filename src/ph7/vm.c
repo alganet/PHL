@@ -3341,6 +3341,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSessPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
+	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sSessName,"PHPSESSID",sizeof("PHPSESSID")-1);
 	SySetInit(&pVm->aAutoload,&pVm->sAllocator,sizeof(VmAutoloadCB));
@@ -3411,6 +3412,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	/* 0 is php's "no code set": a CLI run reads FALSE until something sets
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
+	SyBlobReset(&pVm->sStatusLine);
 	pVm->bHeadersSent = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
@@ -4917,6 +4919,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	/* 0 is php's "no code set": a CLI run reads FALSE until something sets
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
+	SyBlobReset(&pVm->sStatusLine);
 	pVm->bHeadersSent = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
@@ -7490,6 +7493,15 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		}
 		break;
 									}
+	case PH7_VM_CONFIG_RESPONSE_STATUS_LINE: {
+		const char **pzLine = va_arg(ap, const char **);
+		unsigned int *pnLine = va_arg(ap, unsigned int *);
+		if( pzLine && pnLine ){
+			*pzLine = (const char *)SyBlobData(&pVm->sStatusLine);
+			*pnLine = SyBlobLength(&pVm->sStatusLine);
+		}
+		break;
+	}
 	case PH7_VM_CONFIG_RESPONSE_STATUS: {
 		/* Extract HTTP response status code */
 		int *pStatus = va_arg(ap, int *);
