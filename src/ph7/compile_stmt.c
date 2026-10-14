@@ -1048,6 +1048,55 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 				"Unclosed '%c' does not match '%c'",cTop,cClose);
 		}
 	}
+	if( pStop >= pLimit && pGen->bChunkLast && iKind == PHL_HEAD_COND && &pOpen[1] < pLimit ){
+		/* The input ended with the bracket open, and php's parser has read the
+		 * condition up to there first: a token it could not take among them is
+		 * its answer (`if (1 2` names the 2). Read the condition to find one;
+		 * only a clean one leaves the end of the file to the scanner. */
+		SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+		const char *zSaveCloser = pGen->zClauseCloser;
+		sxu32 nErrBefore = pGen->nErr;
+		pGen->pIn = &pOpen[1];
+		pGen->pEnd = pLimit;
+		pGen->zClauseCloser = 0;
+		{
+			/* The parser's half only: building the tree judges the syntax, and
+			 * nothing is emitted, so no compile-time fatal of the condition's own
+			 * can speak before php's parse error does. A comma at the condition's
+			 * top level is a token no tree takes. */
+			SySet sNode;
+			ph7_expr_node *pRoot = 0;
+			SyToken *pScan,*pComma = 0;
+			int iDepth = 0;
+			for( pScan = &pOpen[1] ; pScan < pLimit ; pScan++ ){
+				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					iDepth--;
+				}else if( iDepth == 0 && (pScan->nType & PH7_TK_COMMA) ){
+					pComma = pScan;
+					break;
+				}
+			}
+			if( pComma ){
+				rc = PH7_GenSyntaxError(&(*pGen),pComma,0);
+			}else{
+				SySetInit(&sNode,&pGen->pVm->sAllocator,sizeof(ph7_expr_node *));
+				rc = PH7_ExprMakeTree(&(*pGen),&sNode,&pRoot);
+				PH7_ExprFreeTree(&(*pGen),&sNode);
+				SySetRelease(&sNode);
+			}
+		}
+		pGen->zClauseCloser = zSaveCloser;
+		pGen->pIn = pSaveIn;
+		pGen->pEnd = pSaveEnd;
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( pGen->nErr != nErrBefore ){
+			return SXRET_OK;
+		}
+	}
 	if( pStop >= pLimit && pGen->bChunkLast ){
 		/* The input ended with the bracket open. */
 		char cTop = nNest <= PHL_HEAD_NEST ? aNest[nNest-1].c : '(';

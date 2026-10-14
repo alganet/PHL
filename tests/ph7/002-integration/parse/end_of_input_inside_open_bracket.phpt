@@ -7,7 +7,8 @@ An expression the input ends inside an open bracket names the bracket
 When the input ends while a `(`, `[` or `{` is still open, php's scanner
 answers the end of the file itself, as "Unclosed 'c'" for the innermost one
 (with "on line N" when the file ends on a later line) -- whatever statement
-was left unfinished inside it.
+was left unfinished inside it. A condition's own tokens are read first, so
+one the parser cannot take among them is the answer instead.
 --FILE--
 <?php
 foreach ([
@@ -47,6 +48,15 @@ foreach ([
     'if (1) { unset(',
     '$x = match($a',
     '$x = match($a) { 1 =>',
+    'if (1 2',
+    'if ($a, $b',
+    'while (1 2',
+    'switch ($a $b',
+    'if (1) {} elseif (1 2',
+    'do {} while (1 2',
+    'if ($a +',
+    'if ($this = 1',
+    "if (\$a\n\t&& \$b",
 ] as $src) {
     try {
         eval($src);
@@ -93,3 +103,12 @@ foreach ([
 "if (1) { unset(": Unclosed '(' (line 1)
 "$x = match($a": Unclosed '(' (line 1)
 "$x = match($a) { 1 =>": Unclosed '{' (line 1)
+"if (1 2": syntax error, unexpected integer "2" (line 1)
+"if ($a, $b": syntax error, unexpected token "," (line 1)
+"while (1 2": syntax error, unexpected integer "2" (line 1)
+"switch ($a $b": syntax error, unexpected variable "$b" (line 1)
+"if (1) {} elseif (1 2": syntax error, unexpected integer "2" (line 1)
+"do {} while (1 2": syntax error, unexpected integer "2" (line 1)
+"if ($a +": Unclosed '(' (line 1)
+"if ($this = 1": Unclosed '(' (line 1)
+"if ($a\n\t&& $b": Unclosed '(' on line 1 (line 2)
