@@ -10,6 +10,12 @@
  *             http_response_code(), setcookie(), setrawcookie().
  */
 
+static void VmFreeResponseHeader(ph7_vm *pVm, VmResponseHeader *pHdr)
+{
+	SyMemBackendFree(&pVm->sAllocator, (void *)pHdr->sName.zString);
+	SyMemBackendFree(&pVm->sAllocator, (void *)pHdr->sValue.zString);
+	SyMemBackendFree(&pVm->sAllocator, (void *)pHdr->sRaw.zString);
+}
 /*
  * Free all response header strings and reset the set.
  * Called from PH7_VmReset() and header_remove() with no arguments.
@@ -21,10 +27,33 @@ PH7_PRIVATE void PH7_VmReleaseResponseHeaders(ph7_vm *pVm)
 	aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
 	n = SySetUsed(&pVm->aResponseHeaders);
 	for( i = 0; i < n; i++ ){
-		SyMemBackendFree(&pVm->sAllocator, (void *)aHdr[i].sName.zString);
-		SyMemBackendFree(&pVm->sAllocator, (void *)aHdr[i].sValue.zString);
+		VmFreeResponseHeader(pVm, &aHdr[i]);
 	}
 	SySetReset(&pVm->aResponseHeaders);
+}
+/* One header's line as php sends it and headers_list() reports it. */
+PH7_PRIVATE void PH7_VmResponseHeaderLine(const VmResponseHeader *pHdr,SyBlob *pOut)
+{
+	SyBlobReset(pOut);
+	SyBlobAppend(pOut, pHdr->sName.zString, pHdr->sName.nByte);
+	if( !pHdr->bBare ){
+		SyBlobAppend(pOut, ":", 1);
+		SyBlobAppend(pOut, pHdr->sRaw.zString, pHdr->sRaw.nByte);
+	}
+}
+/*
+ * Take header i out, keeping the others in their order: php's header list is a
+ * list, and a replaced header goes to the END of it, after every other.
+ */
+static void VmDropResponseHeader(ph7_vm *pVm, sxu32 i)
+{
+	VmResponseHeader *aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
+	sxu32 n = SySetUsed(&pVm->aResponseHeaders);
+	VmFreeResponseHeader(pVm, &aHdr[i]);
+	for( ; i + 1 < n ; i++ ){
+		aHdr[i] = aHdr[i + 1];
+	}
+	SySetPop(&pVm->aResponseHeaders);
 }
 /*
  * Remove all response headers matching the given name (case-insensitive).
@@ -35,15 +64,10 @@ static void VmRemoveHeaderByName(ph7_vm *pVm, const char *zName, sxu32 nName)
 	VmResponseHeader *aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
 	n = SySetUsed(&pVm->aResponseHeaders);
 	for( i = 0; i < n; ){
-		if( aHdr[i].sName.nByte == nName &&
+		if( !aHdr[i].bBare && aHdr[i].sName.nByte == nName &&
 			SyStrnicmp(aHdr[i].sName.zString, zName, nName) == 0 ){
-			/* Free the duplicated strings */
-			SyMemBackendFree(&pVm->sAllocator, (void *)aHdr[i].sName.zString);
-			SyMemBackendFree(&pVm->sAllocator, (void *)aHdr[i].sValue.zString);
-			if( i < n - 1 ){
-				aHdr[i] = aHdr[n - 1];
-			}
-			SySetPop(&pVm->aResponseHeaders);
+			VmDropResponseHeader(pVm, i);
+			aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
 			n--;
 		}else{
 			i++;
@@ -54,23 +78,41 @@ static void VmRemoveHeaderByName(ph7_vm *pVm, const char *zName, sxu32 nName)
  * Store a response header in the VM.
  * If bReplace is TRUE, removes existing headers with the same name first.
  */
-static sxi32 VmAddResponseHeader(ph7_vm *pVm, const char *zName, sxu32 nName,
-								  const char *zValue, sxu32 nValue, int bReplace)
+static sxi32 VmAddResponseHeaderRaw(ph7_vm *pVm, const char *zName, sxu32 nName,
+								  const char *zValue, sxu32 nValue,
+								  const char *zRaw, sxu32 nRaw, int bBare, int bReplace)
 {
 	VmResponseHeader sHeader;
-	char *zNameDup, *zValueDup;
-	if( bReplace ){
+	char *zNameDup, *zValueDup, *zRawDup;
+	if( bReplace && !bBare ){
 		VmRemoveHeaderByName(pVm, zName, nName);
 	}
 	/* Duplicate name and value into VM allocator */
 	zNameDup = SyMemBackendStrDup(&pVm->sAllocator, zName, nName);
 	zValueDup = SyMemBackendStrDup(&pVm->sAllocator, zValue, nValue);
-	if( zNameDup == 0 || zValueDup == 0 ){
+	zRawDup = SyMemBackendStrDup(&pVm->sAllocator, zRaw, nRaw);
+	if( zNameDup == 0 || zValueDup == 0 || zRawDup == 0 ){
 		return SXERR_MEM;
 	}
 	SyStringInitFromBuf(&sHeader.sName, zNameDup, nName);
 	SyStringInitFromBuf(&sHeader.sValue, zValueDup, nValue);
+	SyStringInitFromBuf(&sHeader.sRaw, zRawDup, nRaw);
+	sHeader.bBare = bBare;
 	return SySetPut(&pVm->aResponseHeaders, (const void *)&sHeader);
+}
+/* A header the engine sets itself: sent as `Name: value`. */
+static sxi32 VmAddResponseHeader(ph7_vm *pVm, const char *zName, sxu32 nName,
+								  const char *zValue, sxu32 nValue, int bReplace)
+{
+	SyBlob sRaw;
+	sxi32 rc;
+	SyBlobInit(&sRaw, &pVm->sAllocator);
+	SyBlobAppend(&sRaw, " ", 1);
+	SyBlobAppend(&sRaw, zValue, nValue);
+	rc = VmAddResponseHeaderRaw(pVm, zName, nName, zValue, nValue,
+		(const char *)SyBlobData(&sRaw), SyBlobLength(&sRaw), 0, bReplace);
+	SyBlobRelease(&sRaw);
+	return rc;
 }
 /*
  * The same store, for an extension that sets a header of its own rather than
@@ -220,7 +262,11 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		}
 	}
 	if( zColon == 0 ){
-		/* No colon found — invalid header, ignore */
+		/* No colon: php keeps the line as written and sends it. */
+		VmAddResponseHeaderRaw(pVm, zHeader, (sxu32)nLen, "", 0, "", 0, 1, bReplace);
+		if( iCode != 0 ){
+			PH7_VmUpdateResponseCode(pVm, iCode);
+		}
 		return PH7_OK;
 	}
 	{
@@ -261,7 +307,8 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		if( nName == 8 && SyStrnicmp(zHeader, "Location", 8) == 0 && pVm->iResponseStatus == 200 ){
 			PH7_VmUpdateResponseCode(pVm, 302);
 		}
-		VmAddResponseHeader(pVm, zHeader, nName, zValue, nValue, bReplace);
+		VmAddResponseHeaderRaw(pVm, zHeader, nName, zValue, nValue,
+			zColon + 1, (sxu32)(nLen - (int)(zColon + 1 - zHeader)), 0, bReplace);
 	}
 	if( iCode != 0 ){
 		PH7_VmUpdateResponseCode(pVm, iCode);
@@ -343,12 +390,16 @@ static int vm_builtin_headers_list(ph7_context *pCtx, int nArg, ph7_value **apAr
 	}
 	aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
 	n = SySetUsed(&pVm->aResponseHeaders);
-	for( i = 0; i < n; i++ ){
-		ph7_value_reset_string_cursor(pEntry);
-		ph7_value_string_format(pEntry, "%.*s: %.*s",
-			(int)aHdr[i].sName.nByte, aHdr[i].sName.zString,
-			(int)aHdr[i].sValue.nByte, aHdr[i].sValue.zString);
-		ph7_array_add_elem(pArray, 0, pEntry);
+	{
+		SyBlob sLine;
+		SyBlobInit(&sLine, &pVm->sAllocator);
+		for( i = 0; i < n; i++ ){
+			PH7_VmResponseHeaderLine(&aHdr[i], &sLine);
+			ph7_value_reset_string_cursor(pEntry);
+			ph7_value_string(pEntry, (const char *)SyBlobData(&sLine), (int)SyBlobLength(&sLine));
+			ph7_array_add_elem(pArray, 0, pEntry);
+		}
+		SyBlobRelease(&sLine);
 	}
 	ph7_result_value(pCtx, pArray);
 	return PH7_OK;
@@ -619,12 +670,8 @@ PH7_PRIVATE void PH7_VmRemoveCookieByName(ph7_vm *pVm,const char *zName,sxu32 nN
 		 && pVal->nByte > nName
 		 && SyMemcmp(pVal->zString,zName,nName) == 0
 		 && pVal->zString[nName] == '=' ){
-			SyMemBackendFree(&pVm->sAllocator,(void *)aHdr[i].sName.zString);
-			SyMemBackendFree(&pVm->sAllocator,(void *)aHdr[i].sValue.zString);
-			if( i < n - 1 ){
-				aHdr[i] = aHdr[n - 1];
-			}
-			SySetPop(&pVm->aResponseHeaders);
+			VmDropResponseHeader(pVm, i);
+			aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
 			n--;
 		}else{
 			i++;

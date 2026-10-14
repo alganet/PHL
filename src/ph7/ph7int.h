@@ -2002,6 +2002,10 @@ struct VmResponseHeader
 {
 	SyString sName;   /* Header name (e.g. "Content-Type"), case-preserving */
 	SyString sValue;  /* Header value (e.g. "text/html") */
+	SyString sRaw;    /* what followed the colon, byte for byte, which is what php
+	                   * sends and headers_list() reports ("CONTENT-TYPE:   x") */
+	int bBare;        /* a header() line with no colon at all: php keeps and sends
+	                   * it as written, and no name ever matches it */
 };
 /*
  * Each collected function argument is recorded in an instance
@@ -6474,6 +6478,7 @@ PH7_PRIVATE void PH7_VmSetResponseHeader(ph7_vm *pVm,const char *zName,const cha
 PH7_PRIVATE void PH7_VmUpdateResponseCode(ph7_vm *pVm,int iCode);
 PH7_PRIVATE void PH7_VmSetStatusLine(ph7_vm *pVm,const char *zLine,sxu32 nLine);
 PH7_PRIVATE void PH7_VmDefaultContentType(ph7_vm *pVm,SyBlob *pOut);
+PH7_PRIVATE void PH7_VmResponseHeaderLine(const VmResponseHeader *pHdr,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmRemoveCookieByName(ph7_vm *pVm,const char *zName,sxu32 nName);
 PH7_PRIVATE void PH7_VmEmitCookie(ph7_vm *pVm,const char *zName,sxu32 nName,
 	const char *zValue,sxu32 nValue,int bEncode,sxi64 iExpires,

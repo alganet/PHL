@@ -7555,6 +7555,26 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		}
 		break;
 										}
+	case PH7_VM_CONFIG_RESPONSE_LINES: {
+		typedef int (*ProcLineConsumer)(const char *,unsigned int,void *);
+		ProcLineConsumer xCallback = va_arg(ap, ProcLineConsumer);
+		void *pUserData = va_arg(ap, void *);
+		if( xCallback ){
+			VmResponseHeader *aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
+			sxu32 k, nHdr = SySetUsed(&pVm->aResponseHeaders);
+			SyBlob sLine;
+			SyBlobInit(&sLine,&pVm->sAllocator);
+			for( k = 0; k < nHdr; k++ ){
+				PH7_VmResponseHeaderLine(&aHdr[k],&sLine);
+				rc = xCallback((const char *)SyBlobData(&sLine),SyBlobLength(&sLine),pUserData);
+				if( rc != PH7_OK ){
+					break;
+				}
+			}
+			SyBlobRelease(&sLine);
+		}
+		break;
+										 }
 	case PH7_VM_CONFIG_RESPONSE_HEADERS: {
 		/* Iterate response headers via callback */
 		typedef int (*ProcHeaderConsumer)(const char *,unsigned int,const char *,unsigned int,void *);

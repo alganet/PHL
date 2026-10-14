@@ -358,22 +358,23 @@ struct VmResponseCtx {
 	int bHasContentType;
 	int bHasContentLength;
 };
-static int VmResponseHeaderCB(const char *zName, unsigned int nName,
-							   const char *zValue, unsigned int nValue,
-							   void *pUserData)
+/* One header line, as the script wrote it. The name is what precedes its colon. */
+static int VmResponseLineCB(const char *zLine, unsigned int nLine, void *pUserData)
 {
 	VmResponseCtx *pCtx = (VmResponseCtx *)pUserData;
-	char zLine[512];
-	int nLine;
-	nLine = snprintf(zLine, sizeof(zLine), "%.*s: %.*s\r\n",
-		(int)nName, zName, (int)nValue, zValue);
-	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
-	PH7_NetSendAll(pCtx->sock, zLine, nLine);
-	if( nName == 12 && SyStrnicmp(zName, "Content-Type", 12) == 0 ){
-		pCtx->bHasContentType = 1;
+	unsigned int nName = 0;
+	while( nName < nLine && zLine[nName] != ':' ){
+		nName++;
 	}
-	if( nName == 14 && SyStrnicmp(zName, "Content-Length", 14) == 0 ){
-		pCtx->bHasContentLength = 1;
+	PH7_NetSendAll(pCtx->sock, zLine, (int)nLine);
+	PH7_NetSendAll(pCtx->sock, "\r\n", 2);
+	if( nName < nLine ){
+		if( nName == 12 && SyStrnicmp(zLine, "Content-Type", 12) == 0 ){
+			pCtx->bHasContentType = 1;
+		}
+		if( nName == 14 && SyStrnicmp(zLine, "Content-Length", 14) == 0 ){
+			pCtx->bHasContentLength = 1;
+		}
 	}
 	return PH7_OK;
 }
@@ -404,7 +405,7 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	sCtx.sock = sock;
 	sCtx.bHasContentType = 0;
 	sCtx.bHasContentLength = 0;
-	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_HEADERS, VmResponseHeaderCB, &sCtx);
+	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_LINES, VmResponseLineCB, &sCtx);
 	/* php's default Content-type when the script never set one */
 	if( !sCtx.bHasContentType ){
 		const char *zType = 0;
