@@ -329,6 +329,7 @@ typedef struct VmResponseCtx VmResponseCtx;
 struct VmResponseCtx {
 	ph7_socket sock;
 	int bHasContentType;
+	int bHasContentLength;
 };
 static int VmResponseHeaderCB(const char *zName, unsigned int nName,
 							   const char *zValue, unsigned int nValue,
@@ -343,6 +344,9 @@ static int VmResponseHeaderCB(const char *zName, unsigned int nName,
 	PH7_NetSendAll(pCtx->sock, zLine, nLine);
 	if( nName == 12 && SyStrnicmp(zName, "Content-Type", 12) == 0 ){
 		pCtx->bHasContentType = 1;
+	}
+	if( nName == 14 && SyStrnicmp(zName, "Content-Length", 14) == 0 ){
+		pCtx->bHasContentLength = 1;
 	}
 	return PH7_OK;
 }
@@ -362,18 +366,22 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm,
 	/* Script-set headers via callback */
 	sCtx.sock = sock;
 	sCtx.bHasContentType = 0;
+	sCtx.bHasContentLength = 0;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_HEADERS, VmResponseHeaderCB, &sCtx);
 	/* Default Content-Type if not set by the script */
 	if( !sCtx.bHasContentType ){
 		PH7_NetSendAll(sock, "Content-Type: text/html\r\n", 25);
 	}
-	/* Standard headers */
+	/* Standard headers. A length the script sent itself is the one that goes:
+	 * a second Content-Length makes the reply malformed. */
+	if( !sCtx.bHasContentLength ){
+		nLine = snprintf(zLine, sizeof(zLine), "Content-Length: %d\r\n", nBodyLen);
+		PH7_NetSendAll(sock, zLine, nLine);
+	}
 	nLine = snprintf(zLine, sizeof(zLine),
-		"Content-Length: %d\r\n"
 		"Connection: close\r\n"
 		"Server: PHL/" PH7_VERSION "\r\n"
-		"\r\n",
-		nBodyLen);
+		"\r\n");
 	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
 	PH7_NetSendAll(sock, zLine, nLine);
 	/* Body */

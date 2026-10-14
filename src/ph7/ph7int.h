@@ -5136,6 +5136,13 @@ struct ph7_vm
 	void *pPhars;              /* phl_phar registry chain (ext/phar): every archive this run
 	                            * opened, freed on reset/release. php's own cache is
 	                            * per-request and behaves the same way. */
+	int iPharMung;             /* Phar::mungServer()'s list for this run, as php's bits */
+	int iServerJit;            /* code naming $_SERVER has been compiled: bit 1 by the main
+	                            * script's compile (kept across a reused VM's runs, since
+	                            * php recompiles that script every request), bit 2 during
+	                            * this run. php only builds $_SERVER (auto_globals_jit) once
+	                            * compiled code names it, and Phar::webPhar() only rewrites
+	                            * the array if it exists by then. */
 	void *pZips;               /* phl_zip registry chain (ext/zip): every archive a ZipArchive
 	                            * or a `zip://` open is holding, freed on reset/release */
 	void *pLastDir;            /* php's "last opened directory stream": the io_private the

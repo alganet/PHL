@@ -68,8 +68,8 @@
  *     one lists the four hashes it has).
  *   - BZ2 compression, for the same reason: `Phar::canCompress(Phar::BZ2)` is
  *     false here exactly as it is in a php built without ext/bz2.
- *   - `webPhar()` and `mungServer()`, which route a WEB request into an
- *     archive. They are a SAPI feature rather than an archive one.
+ *   - A `.phps` entry under `webPhar()`: php highlights it with highlight_file(),
+ *     which this engine does not have, so its source goes out as text/html.
  */
 #define PHAR_FORMAT_PHAR 1
 #define PHAR_FORMAT_TAR  2
@@ -213,6 +213,8 @@ static void PharVmSweep(ph7_vm *pVm)
 PH7_PRIVATE void PH7_PharVmReset(ph7_vm *pVm)
 {
 	PharVmSweep(&(*pVm));
+	pVm->iPharMung = 0;
+	pVm->iServerJit &= 1;
 }
 PH7_PRIVATE void PH7_PharVmRelease(ph7_vm *pVm)
 {
@@ -7596,11 +7598,488 @@ static int PharFileHalted(ph7_vm *pVm,const SyString *pFile)
 	}
 	return 0;
 }
+/* ---- Phar::webPhar()'s web half ---- */
+/* Phar::mungServer()'s names, as bits of ph7_vm.iPharMung (its own order). */
+#define PHAR_MUNG_PHP_SELF        1
+#define PHAR_MUNG_REQUEST_URI     2
+#define PHAR_MUNG_SCRIPT_NAME     4
+#define PHAR_MUNG_SCRIPT_FILENAME 8
+/* What php's front controller does with an entry: run it, highlight it, send it. */
+#define PHAR_WEB_PHP   0
+#define PHAR_WEB_PHPS  1
+#define PHAR_WEB_OTHER 2
+static ph7_value * PharServerArr(ph7_vm *pVm)
+{
+	ph7_value *pArr = PH7_VmExtractSuper(pVm,"_SERVER",sizeof("_SERVER")-1);
+	return pArr && ph7_value_is_array(pArr) ? pArr : 0;
+}
+/* $_SERVER[zKey] when it is a string, copied into pOut (NUL-terminated); 0 if not. */
+static int PharServerGet(ph7_vm *pVm,const char *zKey,SyBlob *pOut)
+{
+	ph7_value *pArr = PharServerArr(pVm),*pVal;
+	const char *z;
+	int n = 0;
+	SyBlobReset(pOut);
+	if( pArr == 0 || (pVal = ph7_array_fetch(pArr,zKey,-1)) == 0 || !ph7_value_is_string(pVal) ){
+		return 0;
+	}
+	z = ph7_value_to_string(pVal,&n);
+	SyBlobAppend(pOut,z,(sxu32)n);
+	SyBlobNullAppend(pOut);
+	return 1;
+}
+static void PharServerSet(ph7_vm *pVm,const char *zKey,const char *z,int n)
+{
+	ph7_value *pArr = PharServerArr(pVm);
+	ph7_value sVal;
+	if( pArr == 0 ){
+		return;
+	}
+	PH7_MemObjInit(pVm,&sVal);
+	ph7_value_string(&sVal,z,n);
+	ph7_array_add_strkey_elem(pArr,zKey,&sVal);
+	PH7_MemObjRelease(&sVal);
+}
+/* $_SERVER[zKey] becomes z, and its old value goes to $_SERVER[zSaved]. */
+static void PharServerSwap(ph7_vm *pVm,const char *zKey,const char *zSaved,SyBlob *pOld,
+	const char *z,int n)
+{
+	PharServerSet(pVm,zKey,z,n);
+	PharServerSet(pVm,zSaved,(const char *)SyBlobData(pOld),(int)SyBlobLength(pOld));
+}
+/*
+ * php's phar_mung_server_vars: the $_SERVER entries that would name the archive
+ * name its entry instead, each old value kept under a PHAR_ name. PATH_INFO and
+ * PATH_TRANSLATED always (PATH_INFO keeps php's byte count, the length of what
+ * followed the entry in the request); the other four only as mungServer() asked.
+ * zBase is the request's spelling of the archive (up to its name's end).
+ */
+static void PharWebMung(ph7_vm *pVm,const char *zFname,int nFname,const char *zEntry,int nEntry,
+	const char *zBase,int nBase,int nRu)
+{
+	SyBlob sOld,sNew;
+	const char *z;
+	int n;
+	SyBlobInit(&sOld,&pVm->sAllocator);
+	SyBlobInit(&sNew,&pVm->sAllocator);
+	SyBlobAppend(&sNew,"phar://",sizeof("phar://")-1);
+	SyBlobAppend(&sNew,zFname,(sxu32)nFname);
+	SyBlobAppend(&sNew,zEntry,(sxu32)nEntry);
+	if( PharServerGet(pVm,"PATH_INFO",&sOld) ){
+		z = (const char *)SyBlobData(&sOld);
+		n = (int)SyBlobLength(&sOld);
+		if( n > nEntry && SyMemcmp(z,zEntry,(sxu32)nEntry) == 0 ){
+			int nKeep = nRu < n - nEntry ? nRu : n - nEntry;
+			PharServerSwap(pVm,"PATH_INFO","PHAR_PATH_INFO",&sOld,&z[nEntry],nKeep);
+		}
+	}
+	if( PharServerGet(pVm,"PATH_TRANSLATED",&sOld) ){
+		PharServerSwap(pVm,"PATH_TRANSLATED","PHAR_PATH_TRANSLATED",&sOld,
+			(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew));
+	}
+	if( (pVm->iPharMung & PHAR_MUNG_REQUEST_URI) && PharServerGet(pVm,"REQUEST_URI",&sOld) ){
+		z = (const char *)SyBlobData(&sOld);
+		n = (int)SyBlobLength(&sOld);
+		if( n > nBase && SyMemcmp(z,zBase,(sxu32)nBase) == 0 ){
+			PharServerSwap(pVm,"REQUEST_URI","PHAR_REQUEST_URI",&sOld,&z[nBase],n - nBase);
+		}
+	}
+	if( (pVm->iPharMung & PHAR_MUNG_PHP_SELF) && PharServerGet(pVm,"PHP_SELF",&sOld) ){
+		z = (const char *)SyBlobData(&sOld);
+		n = (int)SyBlobLength(&sOld);
+		if( n > nBase && SyMemcmp(z,zBase,(sxu32)nBase) == 0 ){
+			PharServerSwap(pVm,"PHP_SELF","PHAR_PHP_SELF",&sOld,&z[nBase],n - nBase);
+		}
+	}
+	if( (pVm->iPharMung & PHAR_MUNG_SCRIPT_NAME) && PharServerGet(pVm,"SCRIPT_NAME",&sOld) ){
+		PharServerSwap(pVm,"SCRIPT_NAME","PHAR_SCRIPT_NAME",&sOld,zEntry,nEntry);
+	}
+	if( (pVm->iPharMung & PHAR_MUNG_SCRIPT_FILENAME) && PharServerGet(pVm,"SCRIPT_FILENAME",&sOld) ){
+		PharServerSwap(pVm,"SCRIPT_FILENAME","PHAR_SCRIPT_FILENAME",&sOld,
+			(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew));
+	}
+	SyBlobRelease(&sNew);
+	SyBlobRelease(&sOld);
+}
+/* The entry a request names (phar_get_entry_info): php's path screen, which
+ * drops a leading `/` and ends the name at a `?`, then the manifest row. With
+ * bSecurity the archive's magic `.phar` directory is off limits. */
+static phl_phar_ent * PharWebEnt(phl_phar *pPhar,const char *z,int n,int bSecurity)
+{
+	int bDir = n > 0 && z[n-1] == '/';
+	if( (bSecurity && PharIsMagicName(z,n)) || n < 1 || PharPathCheck(&z,&n) != 0 ){
+		return 0;
+	}
+	if( bDir ){
+		if( n <= 1 ){
+			return 0;
+		}
+		n--;
+	}
+	return PharEntByName(pPhar,z,(sxu32)n);
+}
+static int PharStrEq(const char *zA,const char *zB)
+{
+	sxu32 n = (sxu32)SyStrlen(zB);
+	return SyStrlen(zA) == n && SyMemcmp(zA,zB,n) == 0;
+}
+/* A C string's last `c`, or 0. */
+static char * PharStrRChr(char *z,char c)
+{
+	char *zLast = 0;
+	for( ; *z ; ++z ){
+		if( *z == c ){
+			zLast = z;
+		}
+	}
+	return zLast;
+}
+/*
+ * php's phar_postprocess_ru_web: `/blah.phar/path/to/file.php/extra/stuff` runs
+ * path/to/file.php. Trailing segments come off the entry until what is left is
+ * a manifest row; *pnEntry shrinks to it and *pnRu is the length of what came
+ * off. zEntry is NUL-terminated and is written to, as php's own walk does.
+ */
+static void PharWebSplitRu(phl_phar *pPhar,char *zEntry,int *pnEntry,int *pnRu)
+{
+	char *e = zEntry + 1,*u = 0,*u1,*saveu = 0;
+	int e_len = *pnEntry - 1,u_len = 0;
+	for(;;){
+		if( PharEntByName(pPhar,e,(sxu32)e_len) ){
+			if( u ){
+				++u_len;
+				u[0] = 0;
+			}
+			*pnRu = u_len;
+			*pnEntry = e_len + 1;
+			return;
+		}
+		if( u ){
+			u1 = PharStrRChr(e,'/');
+			u[0] = '/';
+			saveu = u;
+			e_len += u_len + 1;
+			u = u1;
+			if( u == 0 ){
+				return;
+			}
+		}else{
+			u = PharStrRChr(e,'/');
+			if( u == 0 ){
+				if( saveu ){
+					saveu[0] = '/';
+				}
+				return;
+			}
+		}
+		u[0] = 0;
+		u_len = (int)SyStrlen(u + 1);
+		e_len -= u_len + 1;
+	}
+}
+/* php's front-controller mime table (PHAR_SET_MIME in phar.c). */
+static int PharWebMime(const char *zEntry,const char **pzMime)
+{
+	static const struct { const char *zExt,*zMime; int iCode; } aMime[] = {
+		{ "phps","text/html",PHAR_WEB_PHPS }, { "c","text/plain",PHAR_WEB_OTHER },
+		{ "cc","text/plain",PHAR_WEB_OTHER }, { "cpp","text/plain",PHAR_WEB_OTHER },
+		{ "c++","text/plain",PHAR_WEB_OTHER }, { "dtd","text/plain",PHAR_WEB_OTHER },
+		{ "h","text/plain",PHAR_WEB_OTHER }, { "log","text/plain",PHAR_WEB_OTHER },
+		{ "rng","text/plain",PHAR_WEB_OTHER }, { "txt","text/plain",PHAR_WEB_OTHER },
+		{ "xsd","text/plain",PHAR_WEB_OTHER }, { "php","",PHAR_WEB_PHP },
+		{ "inc","",PHAR_WEB_PHP }, { "avi","video/avi",PHAR_WEB_OTHER },
+		{ "bmp","image/bmp",PHAR_WEB_OTHER }, { "css","text/css",PHAR_WEB_OTHER },
+		{ "gif","image/gif",PHAR_WEB_OTHER }, { "htm","text/html",PHAR_WEB_OTHER },
+		{ "html","text/html",PHAR_WEB_OTHER }, { "htmls","text/html",PHAR_WEB_OTHER },
+		{ "ico","image/x-ico",PHAR_WEB_OTHER }, { "jpe","image/jpeg",PHAR_WEB_OTHER },
+		{ "jpg","image/jpeg",PHAR_WEB_OTHER }, { "jpeg","image/jpeg",PHAR_WEB_OTHER },
+		{ "js","application/x-javascript",PHAR_WEB_OTHER }, { "midi","audio/midi",PHAR_WEB_OTHER },
+		{ "mid","audio/midi",PHAR_WEB_OTHER }, { "mod","audio/mod",PHAR_WEB_OTHER },
+		{ "mov","movie/quicktime",PHAR_WEB_OTHER }, { "mp3","audio/mp3",PHAR_WEB_OTHER },
+		{ "mpg","video/mpeg",PHAR_WEB_OTHER }, { "mpeg","video/mpeg",PHAR_WEB_OTHER },
+		{ "pdf","application/pdf",PHAR_WEB_OTHER }, { "png","image/png",PHAR_WEB_OTHER },
+		{ "swf","application/shockwave-flash",PHAR_WEB_OTHER }, { "tif","image/tiff",PHAR_WEB_OTHER },
+		{ "tiff","image/tiff",PHAR_WEB_OTHER }, { "wav","audio/wav",PHAR_WEB_OTHER },
+		{ "xbm","image/xbm",PHAR_WEB_OTHER }, { "xml","text/xml",PHAR_WEB_OTHER },
+	};
+	const char *zExt = PharStrRChr((char *)zEntry,'.');
+	sxu32 i;
+	if( zExt == 0 ){
+		*pzMime = "text/plain";
+		return PHAR_WEB_OTHER;
+	}
+	++zExt;
+	for( i = 0 ; i < SX_ARRAYSIZE(aMime) ; ++i ){
+		if( PharStrEq(zExt,aMime[i].zExt) ){
+			*pzMime = aMime[i].zMime;
+			return aMime[i].iCode;
+		}
+	}
+	*pzMime = "application/octet-stream";
+	return PHAR_WEB_OTHER;
+}
+/* Every answer the front controller gives ends the request, as php's bailout does. */
+static int PharWebHalt(ph7_context *pCtx)
+{
+	pCtx->pVm->bHaltRequested = 1;
+	return PH7_ABORT;
+}
+/* Run an entry as the request's script: php's require of its phar:// url. */
+static int PharWebRun(ph7_context *pCtx,const char *zFname,int nFname,const char *zEntry,int nEntry)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_value sArg,*apArg[1];
+	SyBlob sUrl;
+	int rc;
+	SyBlobInit(&sUrl,&pVm->sAllocator);
+	SyBlobAppend(&sUrl,"phar://",sizeof("phar://")-1);
+	SyBlobAppend(&sUrl,zFname,(sxu32)nFname);
+	if( nEntry < 1 || zEntry[0] != '/' ){
+		SyBlobAppend(&sUrl,"/",1);
+	}
+	SyBlobAppend(&sUrl,zEntry,(sxu32)nEntry);
+	PH7_MemObjInit(pVm,&sArg);
+	ph7_value_string(&sArg,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+	SyBlobRelease(&sUrl);
+	apArg[0] = &sArg;
+	rc = vm_builtin_require_once(pCtx,1,apArg);
+	PH7_MemObjRelease(&sArg);
+	if( rc == PH7_EXCEPTION ){
+		return rc;
+	}
+	return PharWebHalt(pCtx);
+}
+/* php's phar_do_404: the archive's own not-found script when it names one
+ * that exists, else php's page. */
+static int PharWeb404(ph7_context *pCtx,phl_phar *pPhar,const char *zFname,int nFname,
+	int nArg,ph7_value **apArg)
+{
+	static const char zPage[] = "<html>\n <head>\n  <title>File Not Found</title>\n </head>\n"
+		" <body>\n  <h1>404 - File Not Found</h1>\n </body>\n</html>";
+	if( nArg > 2 && ph7_value_is_string(apArg[2]) ){
+		int n404 = 0;
+		const char *z404 = ph7_value_to_string(apArg[2],&n404);
+		if( n404 > 0 && PharWebEnt(pPhar,z404,n404,1) ){
+			return PharWebRun(pCtx,zFname,nFname,z404,n404);
+		}
+	}
+	pCtx->pVm->iResponseStatus = 404;
+	ph7_context_output(pCtx,zPage,(int)sizeof(zPage)-1);
+	return PharWebHalt(pCtx);
+}
+/*
+ * The request half of webPhar() (php's not-CGI route, the built-in server's):
+ * the entry is whatever of the request's URI follows the running archive's
+ * name. A rewrite callback may replace it (or refuse it: false or true is
+ * php's 403); an empty one is a 301 to the index; trailing segments past a
+ * real entry are its PATH_INFO; a missing entry is the 404. The entry is then
+ * run as PHP, or sent with its mime type -- the caller's table first, then
+ * php's own.
+ */
+static int PharWebServe(ph7_context *pCtx,phl_phar *pPhar,SyString *pFile,int nArg,ph7_value **apArg)
+{
+	static const char * const azMethod[] = { "GET","POST","DELETE","HEAD","OPTIONS","PATCH","PUT" };
+	ph7_vm *pVm = pCtx->pVm;
+	SyBlob sUri,sFname,sEntry,sTmp;
+	const char *zUri,*zFname,*zBase,*zMime = 0;
+	char *zEntry;
+	int nUri,nFname,nBase,iPt,nEntry,nRu = 0,iCode = PHAR_WEB_OTHER,rc = PH7_OK,i;
+	phl_phar_ent *pEnt;
+	SyBlobInit(&sUri,&pVm->sAllocator);
+	SyBlobInit(&sFname,&pVm->sAllocator);
+	SyBlobInit(&sEntry,&pVm->sAllocator);
+	SyBlobInit(&sTmp,&pVm->sAllocator);
+	if( !PharServerGet(pVm,"REQUEST_METHOD",&sTmp) ){
+		goto done;
+	}
+	for( i = 0 ; i < (int)SX_ARRAYSIZE(azMethod) ; ++i ){
+		if( PharStrEq((const char *)SyBlobData(&sTmp),azMethod[i]) ){
+			break;
+		}
+	}
+	if( i == (int)SX_ARRAYSIZE(azMethod) || !PharServerGet(pVm,"REQUEST_URI",&sUri) ){
+		goto done;
+	}
+	zUri = (const char *)SyBlobData(&sUri);
+	nUri = (int)SyBlobLength(&sUri);
+	SyBlobAppend(&sFname,pFile->zString,pFile->nByte);
+	SyBlobNullAppend(&sFname);
+	zFname = (const char *)SyBlobData(&sFname);
+	nFname = (int)pFile->nByte;
+#ifdef __WINNT__
+	for( i = 0 ; i < nFname ; ++i ){
+		if( zFname[i] == '\\' ){
+			((char *)zFname)[i] = '/';
+		}
+	}
+#endif
+	for( i = nFname ; i > 0 && zFname[i-1] != '/' ; --i ){}
+	zBase = &zFname[i];
+	nBase = nFname - i;
+	/* The archive's name as the request spells it. */
+	for( iPt = 0 ; iPt + nBase <= nUri ; ++iPt ){
+		if( SyMemcmp(&zUri[iPt],zBase,(sxu32)nBase) == 0 ){
+			break;
+		}
+	}
+	if( nBase < 1 || iPt + nBase > nUri ){
+		goto done;
+	}
+	SyBlobAppend(&sEntry,&zUri[iPt + nBase],(sxu32)(nUri - iPt - nBase));
+	if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
+		ph7_value sE,sRet,*apE[1];
+		PH7_MemObjInit(pVm,&sE);
+		PH7_MemObjInit(pVm,&sRet);
+		ph7_value_string(&sE,(const char *)SyBlobData(&sEntry),(int)SyBlobLength(&sEntry));
+		apE[0] = &sE;
+		rc = PH7_VmCallUserFunction(pVm,apArg[4],1,apE,&sRet);
+		PH7_MemObjRelease(&sE);
+		if( PH7_CALLBACK_UNWOUND(rc) ){
+			PH7_MemObjRelease(&sRet);
+			goto done;
+		}
+		if( ph7_value_is_string(&sRet) ){
+			int nNew = 0;
+			const char *zNew = ph7_value_to_string(&sRet,&nNew);
+			SyBlobReset(&sEntry);
+			SyBlobAppend(&sEntry,zNew,(sxu32)nNew);
+		}else if( ph7_value_is_bool(&sRet) ){
+			static const char zPage[] = "<html>\n <head>\n  <title>Access Denied</title>\n </head>\n"
+				" <body>\n  <h1>403 - File Access Denied</h1>\n </body>\n</html>";
+			PH7_MemObjRelease(&sRet);
+			pVm->iResponseStatus = 403;
+			ph7_context_output(pCtx,zPage,(int)sizeof(zPage)-1);
+			rc = PharWebHalt(pCtx);
+			goto done;
+		}else{
+			PH7_MemObjRelease(&sRet);
+			rc = PH7_VmThrowException(pCtx,"PharException",
+				"phar error: rewrite callback must return a string or false");
+			goto done;
+		}
+		PH7_MemObjRelease(&sRet);
+	}
+	SyBlobNullAppend(&sEntry);
+	zEntry = (char *)SyBlobData(&sEntry);
+	nEntry = (int)SyBlobLength(&sEntry);
+	if( nEntry > 0 ){
+		PharWebSplitRu(pPhar,zEntry,&nEntry,&nRu);
+	}
+	if( nEntry == 0 || (nEntry == 1 && zEntry[0] == '/') ){
+		/* The archive itself: a 301 to its index. */
+		SyBlob sIndex,sLoc;
+		const char *zIndex = "/index.php";
+		int nIndex = (int)sizeof("/index.php")-1,nLoc;
+		SyBlobInit(&sIndex,&pVm->sAllocator);
+		if( nArg > 1 && ph7_value_is_string(apArg[1]) ){
+			int n = 0;
+			const char *z = ph7_value_to_string(apArg[1],&n);
+			if( n > 0 ){
+				if( z[0] != '/' ){
+					SyBlobAppend(&sIndex,"/",1);
+				}
+				SyBlobAppend(&sIndex,z,(sxu32)n);
+				zIndex = (const char *)SyBlobData(&sIndex);
+				nIndex = (int)SyBlobLength(&sIndex);
+			}
+		}
+		if( PharWebEnt(pPhar,zIndex,nIndex,0) == 0 ){
+			rc = PharWeb404(pCtx,pPhar,zFname,nFname,nArg,apArg);
+			SyBlobRelease(&sIndex);
+			goto done;
+		}
+		/* php cuts the request at the archive name's position plus the length
+		 * of the archive's FULL path, which is past the end unless the request
+		 * is the longer of the two. */
+		nLoc = nUri;
+		if( iPt + nFname < nUri ){
+			nLoc = iPt + nFname;
+		}
+		SyBlobInit(&sLoc,&pVm->sAllocator);
+		SyBlobAppend(&sLoc,zUri,(sxu32)nLoc);
+		if( nLoc > 0 && zUri[nLoc-1] == '/' ){
+			SyBlobAppend(&sLoc,zIndex + 1,(sxu32)(nIndex - 1));
+		}else{
+			SyBlobAppend(&sLoc,zIndex,(sxu32)nIndex);
+		}
+		pVm->iResponseStatus = 301;
+		PH7_VmSetResponseHeader(pVm,"Location",(const char *)SyBlobData(&sLoc),SyBlobLength(&sLoc));
+		SyBlobRelease(&sLoc);
+		SyBlobRelease(&sIndex);
+		rc = PharWebHalt(pCtx);
+		goto done;
+	}
+	pEnt = PharWebEnt(pPhar,zEntry,nEntry,0);
+	if( pEnt == 0 ){
+		rc = PharWeb404(pCtx,pPhar,zFname,nFname,nArg,apArg);
+		goto done;
+	}
+	if( nArg > 3 && ph7_value_is_array(apArg[3]) && ph7_array_count(apArg[3]) > 0 ){
+		const char *zExt = PharStrRChr(zEntry,'.');
+		ph7_value *pVal;
+		if( zExt && (pVal = ph7_array_fetch(apArg[3],zExt + 1,-1)) != 0 ){
+			if( ph7_value_is_int(pVal) ){
+				sxi64 iVal = ph7_value_to_int64(pVal);
+				if( iVal != PHAR_WEB_PHP && iVal != PHAR_WEB_PHPS ){
+					rc = PH7_VmThrowException(pCtx,"PharException",
+						"Unknown mime type specifier used, only Phar::PHP, Phar::PHPS and a mime type string are allowed");
+					goto done;
+				}
+				zMime = "";
+				iCode = (int)iVal;
+			}else if( ph7_value_is_string(pVal) ){
+				int n = 0;
+				SyBlobReset(&sTmp);
+				zMime = ph7_value_to_string(pVal,&n);
+				SyBlobAppend(&sTmp,zMime,(sxu32)n);
+				SyBlobNullAppend(&sTmp);
+				zMime = (const char *)SyBlobData(&sTmp);
+				iCode = PHAR_WEB_OTHER;
+			}else{
+				rc = PH7_VmThrowException(pCtx,"PharException",
+					"Unknown mime type specifier used (not a string or int), only Phar::PHP, Phar::PHPS and a mime type string are allowed");
+				goto done;
+			}
+		}
+	}
+	if( zMime == 0 ){
+		iCode = PharWebMime(zEntry,&zMime);
+	}
+	if( iCode == PHAR_WEB_PHP ){
+		if( pVm->iServerJit ){
+			/* php rewrites $_SERVER only if compiled code has named it by now. */
+			PharWebMung(pVm,zFname,nFname,zEntry,nEntry,zUri,iPt + nBase,nRu);
+		}
+		rc = PharWebRun(pCtx,zFname,nFname,zEntry,nEntry);
+		goto done;
+	}
+	/* Sent as it is. php highlights a .phps through highlight_file(), which
+	 * this engine does not have, so that source is sent as text/html. */
+	if( PharEntLoad(pPhar,pEnt) == 0 ){
+		char zLen[32];
+		SyBlob sType;
+		SyBlobInit(&sType,&pVm->sAllocator);
+		SyBlobAppend(&sType,zMime,(sxu32)SyStrlen(zMime));
+		PH7_VmSetResponseHeader(pVm,"Content-type",(const char *)SyBlobData(&sType),SyBlobLength(&sType));
+		SyBlobRelease(&sType);
+		SyBufferFormat(zLen,sizeof(zLen),"%u",(unsigned int)SyBlobLength(&pEnt->sData));
+		PH7_VmSetResponseHeader(pVm,"Content-length",zLen,(sxu32)SyStrlen(zLen));
+		ph7_context_output(pCtx,(const char *)SyBlobData(&pEnt->sData),(int)SyBlobLength(&pEnt->sData));
+	}
+	rc = PharWebHalt(pCtx);
+done:
+	SyBlobRelease(&sTmp);
+	SyBlobRelease(&sEntry);
+	SyBlobRelease(&sFname);
+	SyBlobRelease(&sUri);
+	return rc;
+}
 /*
  * `Phar::webPhar()` -- the web front controller an archive's stub calls. php
  * first opens the archive the running script is (phar_open_executed_filename,
  * as mapPhar() does) and is refused in the opener's words; with no web request
- * to answer, as under the CLI, it then returns.
+ * to answer, as under the CLI, it then returns. Under a web request it answers
+ * it (PharWebServe).
  */
 static int vm_builtin_Phar_webPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -7642,7 +8121,10 @@ static int vm_builtin_Phar_webPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		SyBlobAppend(&pPhar->sAlias,zAlias,(sxu32)nAlias);
 		pPhar->bTmpAlias = !pPhar->bAliasFromManifest;
 	}
-	return PH7_OK;
+	if( !pVm->bHttpContext ){
+		return PH7_OK;
+	}
+	return PharWebServe(pCtx,pPhar,pFile,nArg,apArg);
 }
 /*
  * `Phar::mungServer()`: which $_SERVER entries webPhar() rewrites to name the
@@ -7678,6 +8160,18 @@ static int vm_builtin_Phar_mungServer(ph7_context *pCtx,int nArg,ph7_value **apA
 			PH7_HashmapExtractNodeValue(pNode,&sVal,FALSE);
 			pVal = &sVal;
 			bStr = ph7_value_is_string(pVal);
+			if( bStr ){
+				static const char * const azMung[] = {
+					"PHP_SELF","REQUEST_URI","SCRIPT_NAME","SCRIPT_FILENAME"
+				};
+				int nStr = 0,k;
+				const char *zStr = ph7_value_to_string(pVal,&nStr);
+				for( k = 0 ; k < 4 ; ++k ){
+					if( nStr == (int)SyStrlen(azMung[k]) && SyMemcmp(zStr,azMung[k],(sxu32)nStr) == 0 ){
+						pCtx->pVm->iPharMung |= 1 << k;
+					}
+				}
+			}
 			PH7_MemObjRelease(&sVal);
 			if( !bStr ){
 				return PH7_VmThrowException(pCtx,"PharException",

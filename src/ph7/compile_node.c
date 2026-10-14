@@ -1342,6 +1342,10 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			zName = (char *)pEntry->pUserData;
 		}
 		p3 = (void *)zName;
+		if( iVv == 0 && pName->nByte == sizeof("_SERVER")-1
+			&& SyMemcmp((const void *)pName->zString,"_SERVER",sizeof("_SERVER")-1) == 0 ){
+			pGen->pVm->iServerJit |= pGen->pVm->nMagic == PH7_VM_EXEC ? 2 : 1;
+		}
 		if( iVv == 0 && pName->nByte == sizeof("this")-1
 			&& SyMemcmp((const void *)pName->zString,"this",sizeof("this")-1) == 0 ){
 			/* php marks the INNERMOST function that names `$this` (ZEND_ACC_USES_THIS);
