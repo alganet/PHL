@@ -3,6 +3,38 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "ph7int.h"
+/*
+ * php's OnSetPrecision: the value as atol() reads it (leading whitespace and a
+ * sign, then digits; anything else ends it, so "abc" is 0 and "3.7" is 3), taken
+ * when it is -1 or more. Answers 0 for a refused value.
+ */
+PH7_PRIVATE int PH7_VmPrecisionParse(const char *zVal,sxu32 nVal,int *piPrecision)
+{
+	const char *z = zVal,*zEnd = &zVal[nVal];
+	sxi64 iVal = 0;
+	int bNeg = 0;
+	while( z < zEnd && (*z == ' ' || (*z >= '\t' && *z <= '\r')) ){
+		z++;
+	}
+	if( z < zEnd && (*z == '-' || *z == '+') ){
+		bNeg = *z == '-';
+		z++;
+	}
+	while( z < zEnd && *z >= '0' && *z <= '9' ){
+		if( iVal < 1000000000 ){
+			iVal = iVal * 10 + (*z - '0');
+		}
+		z++;
+	}
+	if( bNeg ){
+		iVal = -iVal;
+	}
+	if( iVal < -1 ){
+		return 0;
+	}
+	*piPrecision = (int)iVal;
+	return 1;
+}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 /*
  * php.ini subsystem + INI API: a lazily seeded directive table (the static
@@ -497,6 +529,10 @@ PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 }
 static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
 {
+	if( IniNameIs(pSlot,"precision") ){
+		(void)PH7_VmPrecisionParse(zVal,nVal,&pVm->iPrecision);
+		return;
+	}
 	if( IniNameIs(pSlot,"error_reporting") ){
 		sxi32 iVal = 0;
 		if( nVal > 0 ){
@@ -613,6 +649,11 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 	const char *zWho)
 {
 	char zMsg[256];
+	if( IniNameIs(pSlot,"precision") ){
+		/* Below -1 is refused, in silence. */
+		int iPrecision;
+		return PH7_VmPrecisionParse(zVal,nVal,&iPrecision);
+	}
 	if( IniNameIs(pSlot,"include_path") && nVal < 1 ){
 		/* php registers include_path with OnUpdateStringUnempty: the EMPTY value
 		 * is refused in silence and the directive keeps what it had. */

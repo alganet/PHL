@@ -3342,6 +3342,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
+	pVm->iPrecision = 14;
 	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sSessName,"PHPSESSID",sizeof("PHPSESSID")-1);
@@ -6984,6 +6985,10 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 			pVm->iErrMask = (sxi32)iLevel;
 			pVm->bErrReport = pVm->iErrMask != 0;
 			pVm->bErrMaskSet = 1;
+		}else if( nName == sizeof("precision")-1
+		 && SyMemcmp(zName,"precision",nName) == 0 ){
+			/* Live from the first conversion, as php's startup sets it. */
+			(void)PH7_VmPrecisionParse(zDupV,(sxu32)nValue,&pVm->iPrecision);
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 		}else if( nName == sizeof("memory_limit")-1
 		 && SyMemcmp(zName,"memory_limit",nName) == 0 ){

@@ -4314,6 +4314,9 @@ struct ph7_vm
 	SySet aResponseHeaders;     /* HTTP response headers (VmResponseHeader entries) */
 	int iResponseStatus;        /* HTTP response status code (default 200) */
 	int bHeadersSent;           /* TRUE once non-OB output has been emitted */
+	int iPrecision;             /* the precision directive: significant digits a float is
+	                             * converted to a string with (php's EG(precision)), -1 the
+	                             * shortest round trip; default 14 */
 	int bContentTypeSet;        /* the script sent a Content-Type: no default one goes out */
 	SyBlob sDefaultType;        /* scratch for PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE's answer */
 	SyBlob sStatusLine;         /* the status line a script wrote with header("HTTP/..."), sent
@@ -7013,6 +7016,7 @@ PH7_PRIVATE sxi64 PH7_VmIniGetInt(ph7_vm *pVm,const char *zName,sxi64 iDefault);
 PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal);
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm);
+PH7_PRIVATE int PH7_VmPrecisionParse(const char *zVal,sxu32 nVal,int *piPrecision);
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName);
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);

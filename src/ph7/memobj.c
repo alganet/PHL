@@ -712,19 +712,35 @@ static sxi32 MemObjStringValue(SyBlob *pOut,ph7_value *pObj,sxu8 bStrictBool)
 			}
 		}else{
 #ifndef PH7_OMIT_FLOATING_POINT
-			/* php's default float->string conversion (echo/concat/cast):
-			 * zend_gcvt with EG(precision)=14 and an uppercase exponent
-			 * marker (smart_str_append_double) — 1/3 -> "0.33333333333333",
-			 * 1e15 -> "1.0E+15", -0.0 -> "-0". libc snprintf supplies
-			 * correctly-rounded digits; PH7_PhpFloatShape applies php's
-			 * exponent/fraction quirks. */
-			char zNum[48]; /* %.14G peaks at ~22 bytes; +2 spare for ".0" */
-			sxi32 n = (sxi32)snprintf(zNum,sizeof(zNum),"%.14G",pObj->rVal);
-			if( n < 0 || n >= (sxi32)sizeof(zNum) ){
-				n = (sxi32)SyStrlen(zNum);
+			/* php's float->string conversion (echo/concat/cast):
+			 * zend_gcvt at EG(precision) -- the precision directive, 14 by
+			 * default, 0 read as 1 -- with an uppercase exponent marker
+			 * (smart_str_append_double): 1/3 -> "0.33333333333333", 1e15 ->
+			 * "1.0E+15", -0.0 -> "-0". %G's fixed-vs-exponent rule is gcvt's
+			 * at every precision, and libc supplies correctly-rounded digits
+			 * (exact ones past 17); PH7_PhpFloatShape applies php's
+			 * exponent/fraction quirks. -1 is the shortest round trip, with
+			 * gcvt's threshold at 17 -- serialize_precision's shape. */
+			int iPrec = pObj->pVm ? pObj->pVm->iPrecision : 14;
+			if( iPrec < 0 ){
+				PH7_AppendShortestReal(pOut,pObj->rVal);
+			}else{
+				/* A double has at most 767 significant digits, so a larger
+				 * precision prints the same exact expansion. */
+				char zNum[1100];
+				sxi32 n;
+				if( iPrec == 0 ){
+					iPrec = 1;
+				}else if( iPrec > 800 ){
+					iPrec = 800;
+				}
+				n = (sxi32)snprintf(zNum,sizeof(zNum),"%.*G",iPrec,pObj->rVal);
+				if( n < 0 || n >= (sxi32)sizeof(zNum) - 2 ){
+					n = (sxi32)SyStrlen(zNum);
+				}
+				n = PH7_PhpFloatShape(zNum,n,TRUE);
+				SyBlobAppend(&(*pOut),zNum,(sxu32)n);
 			}
-			n = PH7_PhpFloatShape(zNum,n,TRUE);
-			SyBlobAppend(&(*pOut),zNum,(sxu32)n);
 #else
 			SyBlobFormat(&(*pOut),"%.15g",pObj->rVal);
 #endif
