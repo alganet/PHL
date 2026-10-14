@@ -28,6 +28,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <io.h>
+#include <direct.h>
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -724,6 +725,49 @@ static int ServerErrConsumer(const void *pOut, unsigned int nLen, void *pUserDat
 	return PH7_OK;
 }
 /*
+ * Run a request's script the way php_execute_script does outside the CLI: from
+ * the script's own directory (VCWD_CHDIR_FILE), so getcwd() and a relative
+ * fopen() see where the script lives. The server's own directory comes back
+ * afterwards, since a relative router path is resolved against it.
+ */
+static void ExecInScriptDir(ph7_vm *pVm, const char *zScript)
+{
+	char zSaved[PHL_MAX_PATH];
+	char zDir[PHL_MAX_PATH];
+	int n = (int)strlen(zScript), bSaved;
+#ifdef __WINNT__
+	bSaved = _getcwd(zSaved, (int)sizeof(zSaved)) != 0;
+#else
+	bSaved = getcwd(zSaved, sizeof(zSaved)) != 0;
+#endif
+	while( n > 0 && zScript[n-1] != '/' && zScript[n-1] != '\\' ){
+		n--;
+	}
+	if( bSaved && n > 0 && n < (int)sizeof(zDir) ){
+		memcpy(zDir, zScript, (size_t)n);
+		zDir[n > 1 ? n - 1 : n] = 0;
+#ifdef __WINNT__
+		if( n == 3 && zDir[1] == ':' ){
+			zDir[2] = '\\';
+			zDir[3] = 0;
+		}
+		bSaved = _chdir(zDir) == 0;
+#else
+		bSaved = chdir(zDir) == 0;
+#endif
+	}else{
+		bSaved = 0;
+	}
+	ph7_vm_exec(pVm, 0);
+	if( bSaved ){
+#ifdef __WINNT__
+		(void)_chdir(zSaved);
+#else
+		if( chdir(zSaved) != 0 ){ /* nothing better to do */ }
+#endif
+	}
+}
+/*
  * Execute a PHP script and send its output as an HTTP response.
  * pEngine is the shared engine instance.
  * zFilePath is the resolved filesystem path to the PHP file.
@@ -772,7 +816,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
 	/* Execute the script (output accumulates in the VM's internal buffer) */
-	ph7_vm_exec(pVm, 0);
+	ExecInScriptDir(pVm, zFilePath);
 	/* Extract accumulated output */
 	pOutput = 0;
 	nOutputLen = 0;
@@ -825,7 +869,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_ADDR", zRemoteAddr, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
-			ph7_vm_exec(pVm, 0);
+			ExecInScriptDir(pVm, zRouter);
 			/* Check if the router returned false (meaning: fall through to default serving) */
 			pRetVal = 0;
 			ph7_vm_config(pVm, PH7_VM_CONFIG_EXEC_VALUE, &pRetVal);
