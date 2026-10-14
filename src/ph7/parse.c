@@ -2435,6 +2435,16 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
 	}
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/*
+ * A linked binary operator node tighter than `=&`'s pass (precedence 5..11:
+ * `**` to the equality operators) that the user did not parenthesise.
+ */
+static int ExprIsUngroupedBinary(const ph7_expr_node *pNode)
+{
+	return pNode && pNode->pOp && pNode->pLeft && pNode->pRight
+		&& (pNode->iFlags & EXPR_NODE_PARENS) == 0
+		&& pNode->pOp->iPrec >= 5 && pNode->pOp->iPrec <= 11;
+}
 /* Forward declaration */
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
 /* How many nodes of tree-building scratch PH7_ExprMakeTree carries in its own
@@ -3439,6 +3449,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 ph7_expr_node *pRefUn = 0;      /* `=&` under a prefix unary */
 				 ph7_expr_node *pRefUnOuter = 0;
 				 ph7_expr_node *pRefCmp = 0;     /* comparison to re-hang a `=&` under */
+				 ph7_expr_node *pRefSrcHost = 0; /* binary chain a `=&` SOURCE was folded into */
+				 ph7_expr_node *pRefSrcParent = 0;
 				 /* Get the right node */
 				 iRight = iCur + 1;
 				 while( iRight < nToken && apNode[iRight] == 0 ){
@@ -3522,6 +3534,25 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
 					 if( apNode[iLeft]->pOp == 0 || apNode[iLeft]->pOp->iOp != EXPR_OP_SUBSCRIPT /*$a[] =& 14*/) {
+						 if( PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE && pRefUn == 0 && pRefCmp == 0 ){
+							 /* The source php binds is a `variable`, so the bind ends
+							  * where the variable does: `$r =& $a + 1` is
+							  * `($r =& $a) + 1`. Every binary operator tighter than
+							  * this pass has already taken that variable as its left
+							  * operand; take the leftmost one back as the source and
+							  * hang the finished bind in its place. */
+							 ph7_expr_node *pP = apNode[iRight];
+							 while( ExprIsUngroupedBinary(pP) && ExprIsUngroupedBinary(pP->pLeft)
+							  && PH7_ExprIsModifiableValue(pP->pLeft) == FALSE ){
+								 pP = pP->pLeft;
+							 }
+							 if( ExprIsUngroupedBinary(pP) && (pP->pLeft->iFlags & EXPR_NODE_PARENS) == 0
+							  && PH7_ExprIsModifiableValue(pP->pLeft) ){
+								 pRefSrcHost = apNode[iRight];
+								 pRefSrcParent = pP;
+								 apNode[iRight] = pP->pLeft;
+							 }
+						 }
 						 if(  PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE ){
 							 /* The SOURCE has to be a variable too, and php's `&new` /
 							  * `&clone` legacy productions each stop somewhere of their
@@ -3564,6 +3595,11 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 					 /* Re-wrap: the unary chain now covers the whole bind. */
 					 pRefUn->pLeft = pNode;
 					 apNode[iCur] = pRefUnOuter;
+				 }
+				 if( pRefSrcHost ){
+					 /* Re-hang: the bind takes its source's place in the chain. */
+					 pRefSrcParent->pLeft = pNode;
+					 apNode[iCur] = pRefSrcHost;
 				 }
 				 if( pRefCmp ){
 					 /* Re-hang: the comparison now compares against the bind's value. */
