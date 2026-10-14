@@ -3632,9 +3632,9 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		pGen->pIn++;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_OCB)) == 0 ){
-		rc = PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
-			"syntax error, unexpected %s \"%z\", expecting \"{\"",
-			TokenTypeName(pGen->pIn->nType),&pGen->pIn->sData);
+		/* The shared helper names the token as php does: a variable WITH its name
+		 * (`$x`, not `$`), a string by its quoting. */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"{\"");
 		SyBlobRelease(&sName);
 		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 	}
