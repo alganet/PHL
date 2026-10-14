@@ -2546,6 +2546,32 @@ static int ExprNotDereferencable(const ph7_expr_node *pNode,sxi32 iOp)
 	return FALSE;
 }
 /*
+ * php's `new` takes a class_name_reference -- a name, `static`, a `( expr )`
+ * group, or a new_variable (`$c`, then `[…]`, `->p`, `::$s`) -- and only the
+ * new_variable may be dereferenced before the constructor arguments. TRUE when
+ * the term at iLeft is the operand of a still-unlinked `new` and is no
+ * variable: `new ($c)->x`, `new C->x`, `new static[0]` are parse errors at
+ * the operator, where here the dereference bound inside the operand and
+ * `new` was applied to what it answered.
+ */
+static int ExprNewOperandNotDereferencable(ph7_expr_node **apNode,sxi32 iLeft)
+{
+	ph7_expr_node *pTerm = apNode[iLeft];
+	sxi32 iNew = iLeft - 1;
+	while( iNew >= 0 && apNode[iNew] == 0 ){
+		iNew--;
+	}
+	if( iNew < 0 || apNode[iNew]->pOp == 0 || apNode[iNew]->pOp->iOp != EXPR_OP_NEW
+	 || apNode[iNew]->pLeft ){
+		return FALSE;
+	}
+	if( pTerm->iFlags & EXPR_NODE_PARENS ){
+		return TRUE;
+	}
+	return pTerm->pOp == 0 && pTerm->xCode != PH7_CompileVariable
+		&& pTerm->xCode != PH7_CompileAnnonClass;
+}
+/*
  * Refuse the postfix operator pOp on a term ExprNotDereferencable() answered
  * for: php's parse error names the operator.
  */
@@ -2838,7 +2864,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 /* Subscripting */
 				 sxi32 iArrTok = iCur + 1;
 				 sxi32 iNest = 1;
-				 if( iLeft >= 0 && ExprNotDereferencable(apNode[iLeft],EXPR_OP_SUBSCRIPT) ){
+				 if( iLeft >= 0 && apNode[iLeft] && (ExprNotDereferencable(apNode[iLeft],EXPR_OP_SUBSCRIPT)
+				  || ExprNewOperandNotDereferencable(apNode,iLeft)) ){
 					 return ExprRefuseDereference(pGen,pNode);
 				 }
 				 /* php's `dereferencable` list has `'(' expr ')'` in it, so WHATEVER a
@@ -2921,6 +2948,18 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 					 return rc;
 				 }
 				 if( ExprNotDereferencable(apNode[iLeft],pNode->pOp->iOp) ){
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
+				 if( ExprNewOperandNotDereferencable(apNode,iLeft)
+				  && !(pNode->pOp->iOp == EXPR_OP_DC && apNode[iRight]->pOp == 0
+				       && apNode[iRight]->xCode == PH7_CompileVariable
+				       && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0) ){
+					 /* `new C::$s` is a new_variable; after `new C::` php wants the
+					  * variable, and a group takes no `::` at all. */
+					 if( pNode->pOp->iOp == EXPR_OP_DC && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+						 rc = PH7_GenSyntaxError(pGen,apNode[iRight]->pStart,"variable or \"$\"");
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 return ExprRefuseDereference(pGen,pNode);
 				 }
 				 /* Validate the left operand BEFORE linking it. The refusal below
