@@ -529,11 +529,70 @@ PH7_PRIVATE sxi32 PH7_CompileNowDoc(ph7_gen_state *pGen,sxi32 iCompileFlag)
  *   the string, and then wrap it in { and }. Since { can not be escaped, this syntax will only
  *   be recognised when the $ immediately follows the {. Use {\$ to get a literal {$
  */
+/*
+ * php's scanner keeps one bracket stack across a `{$ … }` interpolation, the
+ * `{` at its base: a closer that crosses it (`"{$b[1)]}"`), or the `}` that
+ * ends the interpolation while a bracket is still open (`"{$b[1}"`), is its
+ * "Unclosed 'X' does not match 'Y'". Answers SXRET_OK when the brackets pair.
+ */
+static sxi32 GenStateCurlyBracketCheck(ph7_gen_state *pGen,SySet *pToken,sxu32 nLine)
+{
+	struct { char c; sxu32 nLine; } aNest[32];
+	SyToken *aTok = (SyToken *)SySetBasePtr(pToken);
+	sxu32 nTok = SySetUsed(pToken);
+	sxi32 nNest = 1;
+	sxu32 n;
+	aNest[0].c = '{';
+	aNest[0].nLine = nLine;
+	for( n = 0 ; n < nTok ; n++ ){
+		SyToken *pTok = &aTok[n];
+		char cClose = 0,cTop;
+		if( pTok->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( nNest >= (sxi32)SX_ARRAYSIZE(aNest) ){
+				return SXRET_OK;   /* deeper than kept: let the parser judge */
+			}
+			aNest[nNest].c = (pTok->nType & PH7_TK_LPAREN) ? '(' : ((pTok->nType & PH7_TK_OSB) ? '[' : '{');
+			aNest[nNest].nLine = pTok->nLine;
+			nNest++;
+			continue;
+		}
+		if( pTok->nType & PH7_TK_RPAREN ){
+			cClose = ')';
+		}else if( pTok->nType & PH7_TK_CSB ){
+			cClose = ']';
+		}else if( pTok->nType & PH7_TK_CCB ){
+			cClose = '}';
+		}else{
+			continue;
+		}
+		cTop = aNest[nNest-1].c;
+		if( nNest > 1 && ((cTop == '(' && cClose == ')') || (cTop == '[' && cClose == ']') || (cTop == '{' && cClose == '}')) ){
+			nNest--;
+			continue;
+		}
+		if( aNest[nNest-1].nLine != pTok->nLine ){
+			return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+				"Unclosed '%c' on line %u does not match '%c'",cTop,aNest[nNest-1].nLine,cClose);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,"Unclosed '%c' does not match '%c'",cTop,cClose);
+	}
+	if( nNest > 1 ){
+		/* The interpolation's own `}` came while this was still open. */
+		sxu32 nCloseLine = nTok > 0 ? aTok[nTok-1].nLine : nLine;
+		if( aNest[nNest-1].nLine != nCloseLine ){
+			return PH7_GenCompileError(pGen,E_PARSE,nCloseLine,
+				"Unclosed '%c' on line %u does not match '}'",aNest[nNest-1].c,aNest[nNest-1].nLine);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '%c' does not match '}'",aNest[nNest-1].c);
+	}
+	return SXRET_OK;
+}
 static sxi32 GenStateProcessStringExpression(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxu32 nLine,         /* Line number */
 	const char *zIn,     /* Raw expression */
-	const char *zEnd     /* End of the expression */
+	const char *zEnd,    /* End of the expression */
+	int bCurly           /* TRUE for the `{$ … }` form */
 	)
 {
 	SyToken *pTmpIn,*pTmpEnd;
@@ -545,6 +604,13 @@ static sxi32 GenStateProcessStringExpression(
 	SySetAlloc(&sToken,0x08);
 	/* Tokenize the text */
 	PH7_TokenizePHP(zIn,(sxu32)(zEnd-zIn),nLine,&sToken,0);
+	if( bCurly ){
+		rc = GenStateCurlyBracketCheck(pGen,&sToken,nLine);
+		if( rc != SXRET_OK ){
+			SySetRelease(&sToken);
+			return rc;
+		}
+	}
 	/* Swap delimiter */
 	pTmpIn  = pGen->pIn;
 	pTmpEnd = pGen->pEnd;
@@ -1088,7 +1154,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 				zIn++;
 			}
 			/* Process the expression */
-			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn);
+			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn,1);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -1209,7 +1275,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 				}
 				rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,
 					(const char *)SyBlobData(&sSub),
-					(const char *)SyBlobData(&sSub) + SyBlobLength(&sSub));
+					(const char *)SyBlobData(&sSub) + SyBlobLength(&sSub),0);
 				SyBlobRelease(&sSub);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -1222,7 +1288,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 				continue;
 			}
 			/* Process the expression */
-			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn);
+			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn,0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
