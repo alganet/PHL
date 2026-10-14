@@ -4826,6 +4826,75 @@ PH7_PRIVATE sxi32 PH7_CompileThrowExpr(ph7_gen_state *pGen, sxi32 iCompileFlag)
  * compilation to the caller (which emits it inline). Returns SXRET_OK, or a
  * compile error propagated from the parser.
  */
+/*
+ * php's grammar for a catch header, `catch ( Name ( | Name )* [ $var ] ) {`,
+ * judged from the `catch` keyword at pKw before the header is compiled. A
+ * missing `(` wants one; where a name must start (first, or after `|`) a
+ * stray token is named alone; after a name or the variable it wants the `)`
+ * an optional variable allows; after the `)` only the `{` may follow. A
+ * scope word (self, parent, static) parses as a name and is then php's
+ * compile fatal "Bad class name in the catch statement". Answers SXRET_OK
+ * when the header is well formed.
+ */
+static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
+{
+	SyToken *pEnd = pGen->pEnd;
+	SyToken *p = &pKw[1];
+	int bScopeWord = 0;
+	sxi32 rc;
+	if( p >= pEnd || (p->nType & PH7_TK_LPAREN) == 0 ){
+		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"(\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	p++;
+	for( ;; ){
+		SyToken *pName = p;
+		if( p < pEnd && (p->nType & PH7_TK_NSSEP) && &p[1] < pEnd && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p++;
+		}
+		if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+			rc = PH7_GenSyntaxError(pGen,pName < pEnd ? pName : 0,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( pName == p && (p->nType & PH7_TK_KEYWORD)
+		 && ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_SELF
+		   || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_PARENT ) ){
+			bScopeWord = 1;
+		}
+		p++;
+		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p += 2;
+		}
+		if( p < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '|' ){
+			p++;
+			continue;
+		}
+		break;
+	}
+	if( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+		if( &p[1] < pEnd && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p += 2;
+		}else{
+			/* a `$` that opens no name is the bare `$` token to php's lexer */
+			rc = PH7_GenCompileError(pGen,E_PARSE,p->nLine,"syntax error, unexpected token \"$\", expecting \")\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	if( p >= pEnd || (p->nType & PH7_TK_RPAREN) == 0 ){
+		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\")\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	p++;
+	if( p >= pEnd || (p->nType & PH7_TK_OCB) == 0 ){
+		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"{\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( bScopeWord ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,pKw->nLine,"Bad class name in the catch statement");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	return SXRET_OK;
+}
 static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *pCatch)
 {
 	SyString sClassName;
@@ -4833,9 +4902,13 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 	SyString *pName;
 	char *zDup;
 	sxi32 rc;
-	pGen->pIn++; /* Jump the 'catch' keyword */
 	SyZero(pCatch,sizeof(ph7_exception_block));
 	SySetInit(&pCatch->aClasses,&pGen->pVm->sAllocator,sizeof(SyString));
+	pGen->pIn++; /* Jump the 'catch' keyword (first: the caller's loop stops on it) */
+	rc = GenStateCatchHeaderGrammar(&(*pGen),&pGen->pIn[-1]);
+	if( rc != SXRET_OK ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
+	}
 	/* Inline catches compile into the function's own container; pByteCode stays NULL. */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
 		pToken = pGen->pIn; if( pToken >= pGen->pEnd ){ pToken--; }
@@ -5032,6 +5105,10 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 	char *zDup;
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'catch' keyword */
+	rc = GenStateCatchHeaderGrammar(&(*pGen),&pGen->pIn[-1]);
+	if( rc != SXRET_OK ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
+	}
 	/* Zero the structure */
 	SyZero(&sCatch,sizeof(ph7_exception_block));
 	/* Initialize fields */
@@ -5189,6 +5266,7 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 	sxu32 nLine = pGen->pIn->nLine;
 	GenBlock *pTry;
 	sxu32 nJmpIdx;
+	int bCatchWritten = 0;
 	sxi32 rc;
 	/* Create the exception container */
 	pException = (ph7_exception *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(ph7_exception));
@@ -5251,6 +5329,7 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
+			bCatchWritten = 1;
 		}
 	}
 	/* Compile optional finally block */
@@ -5285,8 +5364,9 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 		pException->iHasFinally = 1;
 	}
-	/* Must have at least one catch or finally */
-	if( SySetUsed(&pException->sEntry) == 0 && !pException->iHasFinally ){
+	/* Must have at least one catch or finally -- WRITTEN: a catch whose header was
+	 * refused already said why, and php, stopped there, never asks this. */
+	if( SySetUsed(&pException->sEntry) == 0 && !pException->iHasFinally && !bCatchWritten ){
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
 			"Cannot use try without catch or finally");
 		if( rc == SXERR_ABORT ){
