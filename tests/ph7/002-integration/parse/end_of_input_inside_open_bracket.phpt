@@ -29,6 +29,15 @@ foreach ([
     'if (1) { echo',
     "function f() {\n\techo 1,\n",
     'if (1) { echo 1; } echo 2,',
+    'class A1 {',
+    "class A2 {\n\tpublic \$x;\n\n",
+    'class A3 { public $x =',
+    'class A4 { function f() { $x =',
+    'class A5 { public function f(',
+    'interface I1 { function f();',
+    'trait T1 { function f() {}',
+    'enum E1 { case A;',
+    '$o = new class { public $x =',
 ] as $src) {
     try {
         eval($src);
@@ -57,3 +66,12 @@ foreach ([
 "if (1) { echo": Unclosed '{' (line 1)
 "function f() {\n\techo 1,\n": Unclosed '{' on line 1 (line 3)
 "if (1) { echo 1; } echo 2,": syntax error, unexpected end of file (line 1)
+"class A1 {": Unclosed '{' (line 1)
+"class A2 {\n\tpublic $x;\n\n": Unclosed '{' on line 1 (line 4)
+"class A3 { public $x =": Unclosed '{' (line 1)
+"class A4 { function f() { $x =": Unclosed '{' (line 1)
+"class A5 { public function f(": Unclosed '(' (line 1)
+"interface I1 { function f();": Unclosed '{' (line 1)
+"trait T1 { function f() {}": Unclosed '{' (line 1)
+"enum E1 { case A;": Unclosed '{' (line 1)
+"$o = new class { public $x =": Unclosed '{' (line 1)

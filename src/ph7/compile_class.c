@@ -3903,6 +3903,24 @@ static sxi32 GenStateCollectOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 	SySet *pMeths,SySet *pProps);
 /*
+ * A body whose `}` never came because the FILE ended: php's parser meets the end
+ * before anything else, and its scanner reports the innermost bracket still open
+ * -- "Unclosed '{'", or the `(` of a parameter list left open inside it. (An
+ * earlier member's own parse error would win there; the body is not compiled
+ * to find one.) Answers 0 when the input did not end, and the caller says its
+ * own sentence.
+ */
+static int GenStateBodyRanOut(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	char cOpen;
+	sxu32 nOpenLine;
+	if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,0,0);
+	return 1;
+}
+/*
  * Compile an object interface.
  *  According to the PHP language reference manual
  *   Object Interfaces:
@@ -4054,7 +4072,9 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB/*'{'*/,PH7_TK_CCB/*'}'*/,&pEnd);
 	if( pEnd >= pGen->pEnd ){
 		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing '}' after interface '%z' definition",pName);
+		if( !GenStateBodyRanOut(pGen,&rc) ){
+			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing '}' after interface '%z' definition",pName);
+		}
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -6945,7 +6965,9 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB/*'{'*/,PH7_TK_CCB/*'}'*/,&pEnd);
 	if( pEnd >= pGen->pEnd ){
 		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces'}' after class '%z' definition",pName);
+		if( !GenStateBodyRanOut(pGen,&rc) ){
+			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces'}' after class '%z' definition",pName);
+		}
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -7907,7 +7929,9 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	pEnd = 0;
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces '}' after trait '%z' definition",pName);
+		if( !GenStateBodyRanOut(pGen,&rc) ){
+			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces '}' after trait '%z' definition",pName);
+		}
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
