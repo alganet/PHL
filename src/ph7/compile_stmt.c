@@ -3114,6 +3114,16 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 /*
  * Compile the 'echo' language construct.
  */
+/* Whether the cursor has run past the last token of the chunk's whole stream. */
+static int GenStateAtStreamEnd(ph7_gen_state *pGen)
+{
+	SyToken *pBase;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	return pGen->pIn >= &pBase[SySetUsed(pGen->pTokenSet)];
+}
 PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pNext = 0;
@@ -3162,8 +3172,11 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 	pGen->pEnd = pTmp;
 	if( nExpr == 0 || bExpectMore ){
 		/* `echo ;` or `echo expr, ;` — php rejects both, and names the end of the
-		 * file when the list ran into it rather than into a `;` or a `?>`. */
-		rc = (pGen->pIn >= pGen->pEnd && pGen->bChunkAtEof)
+		 * file when the list ran into it rather than into a `;` or a `?>`. A `{`
+		 * still open stands bChunkAtEof down, but the file ended all the same:
+		 * that is php's "Unclosed '{'", which the end-of-file report answers. */
+		rc = (pGen->pIn >= pGen->pEnd && (pGen->bChunkAtEof
+		       || (pGen->bChunkLast && GenStateAtStreamEnd(pGen))))
 			? PH7_GenSyntaxError(&(*pGen),0,0)
 			: PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
 				"syntax error, unexpected token \";\"");

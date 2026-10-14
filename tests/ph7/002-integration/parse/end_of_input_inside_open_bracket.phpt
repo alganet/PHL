@@ -24,6 +24,11 @@ foreach ([
     '$x = (1 +',
     '$x =',
     'echo 1,',
+    'if (1) { echo 2,',
+    'if (1) { echo 2,3,',
+    'if (1) { echo',
+    "function f() {\n\techo 1,\n",
+    'if (1) { echo 1; } echo 2,',
 ] as $src) {
     try {
         eval($src);
@@ -47,3 +52,8 @@ foreach ([
 "$x = (1 +": Unclosed '(' (line 1)
 "$x =": syntax error, unexpected end of file (line 1)
 "echo 1,": syntax error, unexpected end of file (line 1)
+"if (1) { echo 2,": Unclosed '{' (line 1)
+"if (1) { echo 2,3,": Unclosed '{' (line 1)
+"if (1) { echo": Unclosed '{' (line 1)
+"function f() {\n\techo 1,\n": Unclosed '{' on line 1 (line 3)
+"if (1) { echo 1; } echo 2,": syntax error, unexpected end of file (line 1)
