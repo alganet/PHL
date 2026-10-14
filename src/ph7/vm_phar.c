@@ -6761,7 +6761,10 @@ static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int b
 		pCopy->bDir = pEnt->bDir;
 		pCopy->bLoaded = 1;
 	}
-	if( PharCommit(pNew) != 0 ){
+	/* php's flush writes nothing for an archive with no entries and no stub of
+	 * the caller's (phar_flush_ex), so an empty conversion leaves no file: the
+	 * archive opened below is the empty one held in memory. */
+	if( pNew->pFirst != 0 && PharCommit(pNew) != 0 ){
 		PharForget(pNew);
 		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
 			"unable to create temporary file");
