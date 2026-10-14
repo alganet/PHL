@@ -1154,7 +1154,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 				zIn++;
 			}
 			/* Process the expression */
-			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn,1);
+			rc = GenStateProcessStringExpression(&(*pGen),GenStateStringEscLine(&(*pGen),zExpr,bHeredoc),zExpr,zIn,1);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -1273,7 +1273,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 					SyBlobRelease(&sSub);
 					return SXERR_ABORT;
 				}
-				rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,
+				rc = GenStateProcessStringExpression(&(*pGen),GenStateStringEscLine(&(*pGen),zExpr,bHeredoc),
 					(const char *)SyBlobData(&sSub),
 					(const char *)SyBlobData(&sSub) + SyBlobLength(&sSub),0);
 				SyBlobRelease(&sSub);
@@ -1288,7 +1288,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 				continue;
 			}
 			/* Process the expression */
-			rc = GenStateProcessStringExpression(&(*pGen),pGen->pIn->nLine,zExpr,zIn,0);
+			rc = GenStateProcessStringExpression(&(*pGen),GenStateStringEscLine(&(*pGen),zExpr,bHeredoc),zExpr,zIn,0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
