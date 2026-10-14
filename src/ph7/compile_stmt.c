@@ -2238,7 +2238,15 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	/* Swap token streams */
 	pTmp = pGen->pEnd;
 	pGen->pEnd = pCur;
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	{
+		/* A by-VALUE walk reads its container the way any expression does (php's
+		 * BP_VAR_R): an undefined variable warns, and is not created. Only a
+		 * by-reference walk needs the variable itself. */
+		SyToken *pVal = GenStateFindTopLevelArrow(&pCur[1],pEnd);
+		pVal = (pVal < pEnd) ? &pVal[1] : &pCur[1];
+		rc = PH7_CompileExpr(&(*pGen),
+			(pVal < pEnd && (pVal->nType & PH7_TK_AMPER)) ? 0 : EXPR_FLAG_RDONLY_LOAD,0);
+	}
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
