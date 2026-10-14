@@ -410,33 +410,6 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 	}
 	iParen = iSquare = iQuesty = iBraces = 0;
 	for( i = 0 ; i < nNode ; ++i ){
-		/* A closure LITERAL is not dereferencable in php: `function () {…}` and
-		 * `fn (…) => …` may not be followed by `(`, `[`, `->`, `?->` or `::` unless
-		 * the user parenthesised them, which is why every IIFE in the wild is
-		 * written `(function () {…})()`. PHL accepted all five spellings — a
-		 * silent acceptance of what php refuses, and the reason it was found: the
-		 * statement-position rule above sends `function () {…};` down this path,
-		 * and without the screen `function () {…}();` would have become the one
-		 * shape php rejects that PHL runs. */
-		if( (apNode[i]->xCode == PH7_CompileAnnonFunc || apNode[i]->xCode == PH7_CompileArrowFunc)
-		 && (apNode[i]->iFlags & EXPR_NODE_PARENS) == 0
-		 && i + 1 < nNode && apNode[i+1] ){
-			ph7_expr_node *pAfter = apNode[i+1];
-			int bDeref = (pAfter->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) != 0;
-			if( !bDeref && pAfter->pOp
-			 && ( pAfter->pOp->iOp == EXPR_OP_ARROW
-			   || pAfter->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
-			   || pAfter->pOp->iOp == EXPR_OP_DC ) ){
-				bDeref = 1;
-			}
-			if( bDeref ){
-				rc = PH7_GenSyntaxError(pGen,pAfter->pStart,0);
-				if( rc != SXERR_ABORT ){
-					rc = SXERR_SYNTAX;
-				}
-				return rc;
-			}
-		}
 		if( apNode[i]->xCode == PH7_CompileShortArray || apNode[i]->xCode == PH7_CompileShortList ){
 			/* Short array/list literal: brackets are self-contained, skip */
 			continue;
@@ -449,6 +422,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			 * array callable exactly like the variable-held form. */
 			if( i > 0 && ( apNode[i-1]->xCode == PH7_CompileVariable || apNode[i-1]->xCode == PH7_CompileLiteral ||
 				apNode[i-1]->xCode == PH7_CompileShortArray ||
+				/* Marked so the call fold refuses it: php's parse error, where
+				 * the '(' read as a grouping paren dropped the call. */
+				apNode[i-1]->xCode == PH7_CompileNumLiteral || apNode[i-1]->xCode == PH7_CompileHereDoc ||
+				apNode[i-1]->xCode == PH7_CompileNowDoc ||
 				(apNode[i - 1]->pStart->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN/*')'*/|PH7_TK_CSB/*']'*/|PH7_TK_CCB/*'}'*/))) ){
 					/* Ticket 1433-033: Take care to ignore alpha-stream [i.e: or,xor] operators followed by an opening parenthesis.
 					 * A self-contained short-array node is exempt: its start token is '[',
@@ -2465,6 +2442,74 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 	 return pMin;
  }
 /*
+ * The ", expecting" tail php prints for a token that cannot continue the
+ * expression it stopped in: the closer the enclosing construct set (`;` after
+ * `return`, `,`/`;` after `echo`, `)` for an argument list or a for() post
+ * clause, `]` for a subscript …); a for() clause defaults to `;` when nothing
+ * more specific was set. php prints no clause for a plain expression
+ * statement, so a NULL closer stays clauseless.
+ */
+static const char * ExprStrayCloser(ph7_gen_state *pGen)
+{
+	if( pGen->zClauseCloser == 0 && pGen->nCommaExprOk > 0 ){
+		return "\";\"";
+	}
+	return pGen->zClauseCloser;
+}
+/*
+ * TRUE when php's grammar cannot apply the postfix operator iOp ('(' call,
+ * '[', '->', '?->', '::') to the bare term pNode. A NUMBER, a heredoc and a
+ * nowdoc are a `scalar` but not a `dereferencable_scalar`, so nothing follows
+ * them. A magic constant is a `constant`: subscripting it and reaching through
+ * it with `->` are runtime questions, but it is no `name`, so it is neither a
+ * function to call nor a class before `::`. Each is php's parse error naming
+ * the operator. Here a call on a number was a grouping paren that vanished
+ * (`echo 1();` printed 1), a heredoc was subscripted, and the rest were
+ * refused at RUN time or with a sentence of our own. A parenthesised group is
+ * php's `'(' expr ')'`, which dereferences anything.
+ */
+static int ExprNotDereferencable(const ph7_expr_node *pNode,sxi32 iOp)
+{
+	static const char * const azMagic[] = {
+		"__LINE__", "__FILE__", "__DIR__", "__FUNCTION__", "__CLASS__",
+		"__METHOD__", "__NAMESPACE__", "__TRAIT__", "__PROPERTY__"
+	};
+	const SyString *pName;
+	sxu32 i;
+	if( pNode == 0 || pNode->pOp || (pNode->iFlags & EXPR_NODE_PARENS) ){
+		return FALSE;
+	}
+	if( pNode->xCode == PH7_CompileNumLiteral || pNode->xCode == PH7_CompileHereDoc
+	 || pNode->xCode == PH7_CompileNowDoc
+	 /* A closure LITERAL is no `dereferencable` either, which is why every IIFE
+	  * in the wild is written `(function () {…})()`. */
+	 || pNode->xCode == PH7_CompileAnnonFunc || pNode->xCode == PH7_CompileArrowFunc ){
+		return TRUE;
+	}
+	if( (iOp != EXPR_OP_FUNC_CALL && iOp != EXPR_OP_DC)
+	 || pNode->xCode != PH7_CompileLiteral || pNode->pEnd != &pNode->pStart[1]
+	 || (pNode->pStart->nType & PH7_TK_MEMBER_NAME) ){
+		return FALSE;
+	}
+	pName = &pNode->pStart->sData;
+	for( i = 0 ; i < SX_ARRAYSIZE(azMagic) ; ++i ){
+		if( pName->nByte == SyStrlen(azMagic[i])
+		 && SyStrnicmp(pName->zString,azMagic[i],pName->nByte) == 0 ){
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+/*
+ * Refuse the postfix operator pOp on a term ExprNotDereferencable() answered
+ * for: php's parse error names the operator.
+ */
+static sxi32 ExprRefuseDereference(ph7_gen_state *pGen,ph7_expr_node *pOp)
+{
+	sxi32 rc = PH7_GenSyntaxError(pGen,pOp->pStart,ExprStrayCloser(pGen));
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
  * The full RAW token extent of a linked subtree: minimum pStart / maximum pEnd
  * over every node (pLeft/pRight/pCond and postfix aNodeArgs children), widened
  * by one token on each side for a node whose group parens were consumed by
@@ -2660,6 +2705,9 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 }
 		 if( pNode->pOp && pNode->pOp->iPrec == 2 && pNode->pLeft == 0  ){
 			 if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL ){
+				 if( iLeft >= 0 && ExprNotDereferencable(apNode[iLeft],EXPR_OP_FUNC_CALL) ){
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
 				 /* Collect function arguments */
 				 sxi32 iPtr = 0;
 				 sxi32 nFuncTok = 0;
@@ -2740,6 +2788,9 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 /* Subscripting */
 				 sxi32 iArrTok = iCur + 1;
 				 sxi32 iNest = 1;
+				 if( iLeft >= 0 && ExprNotDereferencable(apNode[iLeft],EXPR_OP_SUBSCRIPT) ){
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
 				 /* php's `dereferencable` list has `'(' expr ')'` in it, so WHATEVER a
 				  * parenthesised group evaluates to may be subscripted:
 				  * `((array)$o)['k']`, `((string)$s)[1]`, `(clone $o)[0]`, `(1+2)[0]`,
@@ -2751,7 +2802,6 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 if( !(iLeft >= 0 && apNode[iLeft] && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS))
 					 && ( iLeft < 0 || apNode[iLeft] == 0 || (apNode[iLeft]->pOp == 0 && (apNode[iLeft]->xCode != PH7_CompileVariable &&
 					 apNode[iLeft]->xCode != PH7_CompileSimpleString && apNode[iLeft]->xCode != PH7_CompileString &&
-					 apNode[iLeft]->xCode != PH7_CompileHereDoc && apNode[iLeft]->xCode != PH7_CompileNowDoc &&
 					 /* A CONSTANT is a valid subscript base too: `const X=[1,2]; X[0]`.
 					  * It was the one base php accepts that this whitelist omitted, so
 					  * subscripting a global constant raised "Invalid array name" while
@@ -2820,6 +2870,9 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 					 }
 					 return rc;
 				 }
+				 if( ExprNotDereferencable(apNode[iLeft],pNode->pOp->iOp) ){
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
 				 /* Validate the left operand BEFORE linking it. The refusal below
 				  * used to be reached with the operand already installed as
 				  * pNode->pLeft AND still standing in apNode[], which the recursive
@@ -2843,8 +2896,7 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 					  * CONSTANT, and it runs them: `"s"->p` warns `Attempt to read
 					  * property "p" on string` and yields null, `"s"->m()` is the
 					  * member-function Error. Refusing them at COMPILE time killed the
-					  * whole file instead. A NUMBER literal and a heredoc stay refused
-					  * — those are php's own parse error for `1->x`. */
+					  * whole file instead. */
 					 apNode[iLeft]->xCode != PH7_CompileSimpleString &&
 					 apNode[iLeft]->xCode != PH7_CompileString &&
 					 apNode[iLeft]->xCode != PH7_CompileLiteral &&
@@ -3563,17 +3615,10 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 if( apNode[iCur] ){
 			 if( (apNode[iCur]->pOp || apNode[iCur]->xCode ) && apNode[0] != 0){
 				 /* Name the START of the stray subtree (`$i<3` -> `$i`), not the
-				  * operator sitting at its slot. The "expecting" clause is the closer
-				  * the enclosing construct set (`;` after `return`, `,`/`;` after
-				  * `echo`, `)` for a for() post clause …); a for() clause defaults to
-				  * `;` when nothing more specific was set. php prints no clause for a
-				  * plain expression statement, so a NULL closer stays clauseless. */
+				  * operator sitting at its slot. */
 				 SyToken *pBadTok = ExprSubtreeFirstToken(apNode[iCur]);
-				 const char *zExpect = pGen->zClauseCloser;
-				 if( zExpect == 0 && pGen->nCommaExprOk > 0 ){
-					 zExpect = "\";\"";
-				 }
-				 rc = PH7_GenSyntaxError(pGen,pBadTok ? pBadTok : apNode[iCur]->pStart,zExpect);
+				 rc = PH7_GenSyntaxError(pGen,pBadTok ? pBadTok : apNode[iCur]->pStart,
+					 ExprStrayCloser(pGen));
 				  if( rc != SXERR_ABORT ){
 					  rc = SXERR_SYNTAX;
 				  }
