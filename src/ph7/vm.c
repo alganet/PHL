@@ -7524,6 +7524,12 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 				 * http_response_code() reads back before anything sets one. */
 				pVm->iResponseStatus = 200;
 			}
+			/* php's expose_php: every web response starts out naming the
+			 * engine (php_request_startup), first in headers_list(). */
+			if( PH7_VmIniGetBool(pVm,"expose_php",1) ){
+				PH7_VmSetResponseHeader(pVm,"X-Powered-By","PHP/" PHP_COMPAT_VERSION,
+					sizeof("PHP/" PHP_COMPAT_VERSION)-1);
+			}
 		}
 		break;
 									}
