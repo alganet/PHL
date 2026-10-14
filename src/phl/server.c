@@ -694,6 +694,34 @@ static void ReleaseVmCache(void)
 	}
 }
 /*
+ * The VM's error stream under the server: the log copy of a diagnostic goes to
+ * the server's own log (stderr), stamped like a request line, as php -S logs it
+ * (sapi_cli_server_log_message). Without it the copy fell back to the program
+ * output, which here is the response body.
+ */
+static int ServerErrConsumer(const void *pOut, unsigned int nLen, void *pUserData)
+{
+	time_t now;
+	struct tm tm_buf;
+	char zTime[64];
+	(void)pUserData;
+	while( nLen > 0 && (((const char *)pOut)[nLen-1] == '\n' || ((const char *)pOut)[nLen-1] == '\r') ){
+		nLen--;
+	}
+	if( nLen == 0 ){
+		return PH7_OK;
+	}
+	time(&now);
+#ifdef __WINNT__
+	localtime_s(&tm_buf, &now);
+#else
+	localtime_r(&now, &tm_buf);
+#endif
+	strftime(zTime, sizeof(zTime), "%a %b %d %H:%M:%S %Y", &tm_buf);
+	fprintf(stderr, "[%s] %.*s\n", zTime, (int)nLen, (const char *)pOut);
+	return PH7_OK;
+}
+/*
  * Execute a PHP script and send its output as an HTTP response.
  * pEngine is the shared engine instance.
  * zFilePath is the resolved filesystem path to the PHP file.
@@ -720,6 +748,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	}
 	/* Feed the raw HTTP request to populate $_SERVER, $_GET, $_POST, etc. */
 	ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_REQUEST, zRawRequest, nRequestLen);
+	ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_STREAM, ServerErrConsumer, (void *)0);
 	/* Set additional $_SERVER attributes */
 	snprintf(zPortBuf, sizeof(zPortBuf), "%d", iPort);
 	snprintf(zRemotePortBuf, sizeof(zRemotePortBuf), "%d", iRemotePort);
@@ -782,6 +811,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		pVm = AcquireScriptVm(pEngine, zRouter, &bCached);
 		if( pVm != 0 ){
 			ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_REQUEST, zRawRequest, nRequestLen);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_STREAM, ServerErrConsumer, (void *)0);
 			snprintf(zPortBuf, sizeof(zPortBuf), "%d", iPort);
 			snprintf(zRemotePortBuf, sizeof(zRemotePortBuf), "%d", iRemotePort);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_SOFTWARE", "PHL/" PH7_VERSION " Development Server", -1);
