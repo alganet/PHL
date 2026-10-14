@@ -3941,12 +3941,17 @@ static SyToken * GenStateCollectNsPath(ph7_gen_state *pGen,SyBlob *pOut)
 {
 	SyToken *pLast = 0;
 	int bAfterSep = 0;   /* the token just consumed was a `\` */
+	int bSegment = 0;    /* ...or a name segment: the next one needs a `\` first */
 	while( pGen->pIn < pGen->pEnd ){
 		if( pGen->pIn->nType & PH7_TK_NSSEP ){
 			bAfterSep = ( pGen->pIn + 1 < pGen->pEnd
 				&& GenStateTokensGlued(pGen->pIn,&pGen->pIn[1]) );
+			bSegment = 0;
 			pGen->pIn++;
 			continue;
+		}
+		if( bSegment ){
+			break;   /* `use A B;`: two names are two tokens, the second php's error */
 		}
 		if( (pGen->pIn->nType & PH7_TK_ID) == 0 ){
 			/* php lexes a QUALIFIED name as one T_NAME_QUALIFIED token before it
@@ -3972,6 +3977,7 @@ static SyToken * GenStateCollectNsPath(ph7_gen_state *pGen,SyBlob *pOut)
 		}
 		SyBlobAppend(pOut,pGen->pIn->sData.zString,pGen->pIn->sData.nByte);
 		bAfterSep = 0;
+		bSegment = 1;
 		pGen->pIn++;
 	}
 	return pLast;
@@ -4088,9 +4094,10 @@ static int GenStateCollectImportAlias(ph7_gen_state *pGen,SyString *pAlias,sxi32
 			if( bWord && sTok.nByte == 3 && SyMemcmp(sTok.zString,"die",3) == 0 ){
 				SyStringInitFromBuf(&sTok,"exit",sizeof("exit")-1);
 			}
-			*pRc = PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
-				"syntax error, unexpected %s \"%z\", expecting identifier",
-				bKeyword ? "token" : TokenTypeName(pGen->pIn->nType),&sTok);
+			*pRc = bKeyword
+				? PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
+					"syntax error, unexpected token \"%z\", expecting identifier",&sTok)
+				: PH7_GenSyntaxError(&(*pGen),pGen->pIn,"identifier");
 		}
 		return 1;
 	}
@@ -4121,6 +4128,7 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 {
 	SyBlob sPath;
 	sxi32 rc = SXRET_OK;
+	int bAfterComma = 0;   /* a member was read and a comma followed it */
 	pGen->pIn++; /* Jump '{' */
 	SyBlobInit(&sPath,&pGen->pVm->sAllocator);
 	for(;;){
@@ -4149,11 +4157,13 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 		pLast = GenStateCollectNsPath(pGen,&sPath);
 		if( pLast == 0 ){
 			/* No member name: `use A\{};` or a stray token.  Report once, then
-			 * skip to the end of the group so the statement does not cascade. */
-			rc = PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
-				"syntax error, unexpected %s \"%z\", expecting identifier",
-				TokenTypeName(pGen->pIn < pGen->pEnd ? pGen->pIn->nType : 0),
-				pGen->pIn < pGen->pEnd ? &pGen->pIn->sData : 0);
+			 * skip to the end of the group so the statement does not cascade. php
+			 * wants a member there -- or, after a comma, the `}` a trailing comma
+			 * allows. */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+				bAfterComma ? "\"}\""
+				: iUseType == 0 ? "identifier or namespaced name or \"function\" or \"const\""
+				: "identifier or namespaced name");
 			GenStateSkipToGroupEnd(&(*pGen));
 			break;
 		}
@@ -4172,7 +4182,13 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_CCB) ){
 				break; /* Trailing comma before the closing brace */
 			}
+			bAfterComma = 1;
 			continue;
+		}
+		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_CCB) == 0 ){
+			/* after a member only a comma or the group's `}` */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"}\"");
+			GenStateSkipToGroupEnd(&(*pGen));
 		}
 		break;
 	}
@@ -4208,6 +4224,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	SyToken *pLast;
 	int iUseType; /* 0=class, 1=function, 2=const */
 	int bGroup;
+	const char *zAfter = 0;  /* php's closer for a token left over at the statement's end */
 	nLine = pGen->pIn->nLine;
 	/* A top statement only: elsewhere this imported the name for the rest of
 	 * the file where php fails to parse. */
@@ -4274,12 +4291,15 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 				SyBlobRelease(&sPath);
 				return SXERR_ABORT;
 			}
+			zAfter = "\";\"";   /* a group closes the statement */
 			break;
 		}
 		if( pLast == 0 ){
-			/* Empty path */
+			/* Empty path: where a name had to start */
+			zAfter = "identifier or fully qualified name or namespaced name";
 			break;
 		}
+		zAfter = "\",\" or \";\"";
 		/* Default alias is the last component of the path */
 		sAlias = pLast->sData;
 		/* Check for explicit alias: use Foo\Bar as Baz */
@@ -4302,8 +4322,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	}
 	SyBlobRelease(&sPath);
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
-		rc = PH7_GenCompileError(&(*pGen),E_PARSE,nLine,"syntax error, unexpected %s \"%z\"",
-			TokenTypeName(pGen->pIn->nType),&pGen->pIn->sData);
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,zAfter);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
