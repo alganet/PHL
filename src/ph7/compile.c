@@ -3936,13 +3936,42 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 		SyToken *pTmp = pGen->pEnd;
 		/* Swap delimiter */
 		pGen->pEnd = pEnd;
+		if( pGen->nCommaExprOk < 1 && (pEnd[-1].nType & PH7_TK_COMMA) ){
+			/* A list that ends in a comma at the top level (`$x = 1,` with the input
+			 * running out after it) has no tree to build: the comma itself is php's
+			 * answer, the FIRST one at that level, as it would be with more after it. */
+			SyToken *pComma = 0,*pScan;
+			int iDepth = 0;
+			for( pScan = pGen->pIn ; pScan < pEnd ; pScan++ ){
+				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					iDepth--;
+				}else if( iDepth == 0 && (pScan->nType & PH7_TK_COMMA) ){
+					pComma = pScan;
+					break;
+				}
+			}
+			if( pComma ){
+				rc = PH7_GenSyntaxError(&(*pGen),pComma,pGen->zClauseCloser);
+				pGen->pEnd = pTmp;
+				pGen->pIn = pEnd;
+				SySetRelease(&sExprNode);
+				SySetTruncate(&pGen->aNullsafeJmp,nNullsafeBase);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
 		/* Try to get an expression tree */
 		rc = PH7_ExprMakeTree(&(*pGen),&sExprNode,&pRoot);
 		if( rc == SXRET_OK && pRoot && pGen->nCommaExprOk < 1
 		 && GenStateTreeHasComma(pRoot) ){
-			/* php has no comma operator outside a for() clause */
-			rc = PH7_GenCompileError(&(*pGen),E_PARSE,pRoot->pStart->nLine,
-				"syntax error, unexpected token \",\"");
+			/* php has no comma operator outside a for() clause; it names what the
+			 * statement wanted there, when its grammar says (`return 1, 2`). */
+			rc = pGen->zClauseCloser
+				? PH7_GenCompileError(&(*pGen),E_PARSE,pRoot->pStart->nLine,
+					"syntax error, unexpected token \",\", expecting %s",pGen->zClauseCloser)
+				: PH7_GenCompileError(&(*pGen),E_PARSE,pRoot->pStart->nLine,
+					"syntax error, unexpected token \",\"");
 			pGen->pEnd = pTmp;
 			/* This refusal leaves by its own door, so it owes the release the
 			 * ordinary path makes below -- the set owns every node the
