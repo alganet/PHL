@@ -20,6 +20,7 @@
 
 #ifndef __WINNT__
 #include <strings.h>
+#include <limits.h>
 #endif
 
 #ifdef __WINNT__
@@ -892,9 +893,42 @@ static void LogRequest(const char *zRemoteAddr, int iRemotePort,
 /*
  * Main server entry point.
  */
-int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zRouter, const char *zBinaryPath,
+/*
+ * php's document root (php_cli_server_ctor): the directory as an absolute,
+ * resolved path -- so DOCUMENT_ROOT and SCRIPT_FILENAME are absolute however
+ * -t spelled it -- and a refusal on stderr, exit 1, for one that does not
+ * exist or is not a directory. Returns 0 on success.
+ */
+static int ResolveDocRoot(const char *zDocRoot, char *zOut)
+{
+#ifdef __WINNT__
+	DWORD n = GetFullPathNameA(zDocRoot, PHL_MAX_PATH, zOut, 0);
+	if( n == 0 || n >= PHL_MAX_PATH || GetFileAttributesA(zOut) == INVALID_FILE_ATTRIBUTES ){
+		fprintf(stderr, "Directory %s does not exist.\n", zDocRoot);
+		return 1;
+	}
+	n = (DWORD)strlen(zOut);
+	while( n > 3 && (zOut[n-1] == '\\' || zOut[n-1] == '/') ){
+		zOut[--n] = 0;
+	}
+#else
+	char zBuf[PATH_MAX];
+	if( realpath(zDocRoot, zBuf) == 0 || strlen(zBuf) >= PHL_MAX_PATH ){
+		fprintf(stderr, "Directory %s does not exist.\n", zDocRoot);
+		return 1;
+	}
+	memcpy(zOut, zBuf, strlen(zBuf) + 1);
+#endif
+	if( !IsDirectory(zOut) ){
+		fprintf(stderr, "%s is not a directory.\n", zDocRoot);
+		return 1;
+	}
+	return 0;
+}
+int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char *zRouter, const char *zBinaryPath,
 	void (*xConfigure)(ph7 *pEngine, void *pArg), void *pConfigArg)
 {
+	static char zDocRoot[PHL_MAX_PATH];
 	ph7 *pEngine;
 	ph7_socket listenSock;
 	ph7_socket clientSock;
@@ -905,6 +939,9 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRoot, const char *zR
 	char zRemoteAddr[64];
 	int iRemotePort;
 	int rc;
+	if( ResolveDocRoot(zDocRootArg, zDocRoot) != 0 ){
+		return 1;
+	}
 	/* Resolved interpreter path → PHP_BINARY for every served VM. */
 	g_phpBinaryPath = zBinaryPath;
 	/* Compile-once / reuse is on by default; PHL_NO_REUSE=1 forces the legacy
