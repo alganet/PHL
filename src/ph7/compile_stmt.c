@@ -2251,7 +2251,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			 * property on the way is created, silently -- `$x['k']`, `$o->a['k']`
 			 * and `$x[]` included. A plain variable keeps the load that reaches it
 			 * by name. */
-			iCFlags = GenStateForeachTargetIsPlainVar(pGen->pIn,pCur) ? 0
+			iCFlags = GenStateForeachTargetIsPlainVar(pGen->pIn,pCur) ? EXPR_FLAG_RDONLY_LOAD
 				: (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
 		}
 		rc = PH7_CompileExpr(&(*pGen),iCFlags,0);
