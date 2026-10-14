@@ -598,27 +598,7 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 pValue->zString,
 		 pValue->nByte
 		 );
-	 /*
-	  * 'PATH_INFO'
-	  * 'ORIG_PATH_INFO'
-      * Contains any client-provided pathname information trailing the actual script filename but preceding
-	  * the query string, if available. For instance, if the current script was accessed via the URL
-	  * http://www.example.com/php/path_info.php/some/stuff?foo=bar, then $_SERVER['PATH_INFO'] would contain
-	  * /some/stuff.
-	  */
-	 pValue = &sUri.sPath;
-	 ph7_vm_config(pVm,
-		 PH7_VM_CONFIG_SERVER_ATTR,
-		 "PATH_INFO",
-		 pValue->zString,
-		 pValue->nByte
-		 );
-	 ph7_vm_config(pVm,
-		 PH7_VM_CONFIG_SERVER_ATTR,
-		 "ORIG_PATH_INFO",
-		 pValue->zString,
-		 pValue->nByte
-		 );
+	 /* PATH_INFO is the SERVER's to set: only it knows where the script ends. */
 	 /* 'HTTP_ACCEPT': Contents of the Accept: header from the current request, if there is one */
 	 pValue = VmHttpExtractHeaderValue(&sHeader,"Accept",sizeof("Accept")-1);
 	 if( pValue ){

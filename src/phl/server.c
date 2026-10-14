@@ -443,29 +443,67 @@ static void ExtractRequestLine(const char *zRequest, char *zMethod, int nMethodS
 	zPath[i] = 0;
 }
 /*
- * Resolve a request URI path to a filesystem path under the document root.
- * Returns 1 on success, 0 on failure (bad path).
- * zOut must be at least PHL_MAX_PATH bytes.
+ * php's walk from a request path to the file that answers it
+ * (php_cli_server_request_translate_vpath): the longest prefix of the path
+ * that names something under the document root wins, and what is left after
+ * it is the PATH_INFO. A directory answers with its index.php, else its
+ * index.html, else nothing -- so an unknown path falls back to the nearest
+ * directory above it that has an index. zFile gets the file, zVpath the
+ * SCRIPT_NAME (the request's spelling of it), zPathInfo the rest. Returns 1
+ * for a file, 0 for nothing, -1 for a path that climbs out of the root.
+ * Each buffer must be at least PHL_MAX_PATH bytes.
  */
-static int ResolvePath(const char *zDocRoot, const char *zUri, char *zOut)
+static int TranslatePath(const char *zDocRoot, const char *zUri, char *zFile,
+						 char *zVpath, char *zPathInfo)
 {
+	static const char * const azIndex[] = { "index.php", "index.html" };
+	char zFull[PHL_MAX_PATH];
+	int nRoot = (int)strlen(zDocRoot);
+	int q, i, n;
+	zFile[0] = zVpath[0] = zPathInfo[0] = 0;
 	if( !IsPathSafe(zUri) ){
+		return -1;
+	}
+	n = (int)strlen(zUri);
+	if( nRoot + n + 2 > PHL_MAX_PATH - (int)sizeof("index.html") ){
 		return 0;
 	}
-	snprintf(zOut, PHL_MAX_PATH, "%s%s", zDocRoot, zUri);
-	/* If path points to a directory, try index.php */
-	if( IsDirectory(zOut) ){
-		int n = (int)strlen(zOut);
-		/* Ensure trailing slash */
-		if( n > 0 && zOut[n-1] != '/' && zOut[n-1] != '\\' ){
-			if( n < PHL_MAX_PATH - 1 ){
-				zOut[n] = '/';
-				zOut[n+1] = 0;
-				n++;
-			}
-		}
-		snprintf(zOut + n, PHL_MAX_PATH - n, "index.php");
+	memcpy(zFull, zDocRoot, nRoot);
+	q = nRoot;
+	if( zUri[0] != '/' ){
+		zFull[q++] = '/';
 	}
+	memcpy(zFull + q, zUri, n + 1);
+	memcpy(zFile, zFull, sizeof(zFull));
+	q = (int)strlen(zFile);
+	for(;;){
+		zFile[q] = 0;
+		if( IsDirectory(zFile) ){
+			if( q > 0 && zFile[q-1] != '/' && zFile[q-1] != '\\' ){
+				zFile[q++] = '/';
+			}
+			for( i = 0; i < 2; i++ ){
+				memcpy(zFile + q, azIndex[i], strlen(azIndex[i]) + 1);
+				if( FileExists(zFile, 0) ){
+					break;
+				}
+			}
+			if( i == 2 ){
+				return 0;
+			}
+			break;
+		}
+		if( FileExists(zFile, 0) ){
+			break;
+		}
+		if( q <= nRoot ){
+			return 0;
+		}
+		/* Not there: the last segment moves over into the PATH_INFO. */
+		while( q > nRoot && zFull[--q] != '/' ){}
+		memcpy(zPathInfo, zFull + q, strlen(zFull + q) + 1);
+	}
+	memcpy(zVpath, zFile + nRoot, strlen(zFile + nRoot) + 1);
 	return 1;
 }
 /*
@@ -612,6 +650,7 @@ static void ReleaseVmCache(void)
  */
 static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 							 const char *zFilePath, const char *zScriptName,
+							 const char *zPathInfo,
 							 const char *zRawRequest, int nRequestLen,
 							 const char *zHost, int iPort, const char *zDocRoot,
 							 const char *zRemoteAddr, int iRemotePort)
@@ -638,6 +677,14 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "DOCUMENT_ROOT", zDocRoot, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_FILENAME", zFilePath, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_NAME", zScriptName, -1);
+	if( zPathInfo[0] ){
+		char zSelf[2 * PHL_MAX_PATH];
+		ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PATH_INFO", zPathInfo, -1);
+		snprintf(zSelf, sizeof(zSelf), "%s%s", zScriptName, zPathInfo);
+		ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PHP_SELF", zSelf, -1);
+	}else{
+		ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PHP_SELF", zScriptName, -1);
+	}
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_ADDR", zRemoteAddr, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
@@ -666,7 +713,10 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	char zMethod[16];
 	char zUri[PHL_MAX_PATH];
 	char zFilePath[PHL_MAX_PATH];
+	char zVpath[PHL_MAX_PATH];
+	char zPathInfo[PHL_MAX_PATH];
 	long nFileSize;
+	int rc;
 	/* Extract request line */
 	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
 	(void)zMethod;
@@ -717,14 +767,15 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		/* Router compile failed or returned false: fall through */
 	}
 	/* Resolve URI to filesystem path */
-	if( !ResolvePath(zDocRoot, zUri, zFilePath) ){
+	rc = TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo);
+	if( rc < 0 ){
 		SendError(client, 403, "Forbidden");
 		return 403;
 	}
 	/* Check if file exists */
-	if( FileExists(zFilePath, &nFileSize) ){
-		if( IsPhpFile(zFilePath) ){
-			ExecutePhpScript(pEngine, client, zFilePath, zUri,
+	if( rc > 0 && FileExists(zFilePath, &nFileSize) ){
+		if( IsPhpFile(zVpath) ){
+			ExecutePhpScript(pEngine, client, zFilePath, zVpath, zPathInfo,
 							 zRawRequest, nRequestLen,
 							 zHost, iPort, zDocRoot,
 							 zRemoteAddr, iRemotePort);
