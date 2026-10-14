@@ -224,6 +224,84 @@ static sxi32 VmWriteErrorLog(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pMsg
 	return VmWriteDiagnostic(pVm,pCons,pMsg,0);
 }
 /*
+ * php's escape_html for a diagnostic (ENT_COMPAT): &, <, > and the double quote.
+ */
+static void VmHtmlEscape(SyBlob *pOut,const char *z,sxu32 n)
+{
+	sxu32 i,iStart = 0;
+	for( i = 0 ; i < n ; ++i ){
+		const char *zRep;
+		switch( z[i] ){
+		case '&': zRep = "&amp;"; break;
+		case '<': zRep = "&lt;"; break;
+		case '>': zRep = "&gt;"; break;
+		case '"': zRep = "&quot;"; break;
+		default: continue;
+		}
+		SyBlobAppend(pOut,&z[iStart],i - iStart);
+		SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
+		iStart = i + 1;
+	}
+	SyBlobAppend(pOut,&z[iStart],n - iStart);
+}
+/*
+ * php's html_errors display copy (php_error_cb):
+ *   `<br />\n<b>LABEL</b>:  MSG in <b>FILE</b> on line <b>N</b><br />` and a newline
+ * The message is escaped for an E_ERROR or an E_PARSE there, and for a
+ * diagnostic an internal function raised (php_verror escaped it already);
+ * an engine one and a user one (trigger_error()) go out as they are.
+ */
+static void VmHtmlDisplayCopy(SyBlob *pOut,const char *zLabel,const char *zMsg,sxu32 nMsg,
+	const char *zFile,sxu32 nFile,const char *zLine,sxu32 nLine,int bEscape)
+{
+	SyBlobFormat(pOut,"<br />\n<b>%s</b>:  ",zLabel);
+	if( bEscape ){
+		VmHtmlEscape(pOut,zMsg,nMsg);
+	}else{
+		SyBlobAppend(pOut,zMsg,nMsg);
+	}
+	if( zFile ){
+		SyBlobAppend(pOut," in <b>",sizeof(" in <b>")-1);
+		SyBlobAppend(pOut,zFile,nFile);
+		SyBlobAppend(pOut,"</b> on line <b>",sizeof("</b> on line <b>")-1);
+		SyBlobAppend(pOut,zLine,nLine);
+		SyBlobAppend(pOut,"</b>",sizeof("</b>")-1);
+	}
+	/* ...and its closing newline is the writer's, as the text copy's is. */
+	SyBlobAppend(pOut,"<br />",sizeof("<br />")-1);
+}
+/* ...for a body that already ends in php's ` in FILE on line N`. */
+static void VmHtmlDisplayFromBody(SyBlob *pOut,const char *zLabel,const char *zBody,sxu32 nBody,
+	int bEscape)
+{
+	sxu32 iOn = nBody,iIn,i;
+	/* The last " on line " followed by digits alone, and the " in " before it. */
+	while( iOn > 0 ){
+		iOn--;
+		if( iOn + 9 < nBody && SyMemcmp(&zBody[iOn]," on line ",9) == 0 ){
+			for( i = iOn + 9 ; i < nBody && zBody[i] >= '0' && zBody[i] <= '9' ; ++i ){}
+			if( i == nBody ){
+				break;
+			}
+		}
+		if( iOn == 0 ){
+			iOn = nBody;
+			break;
+		}
+	}
+	if( iOn < nBody ){
+		for( iIn = iOn ; iIn > 0 ; ){
+			iIn--;
+			if( iIn + 4 <= iOn && SyMemcmp(&zBody[iIn]," in ",4) == 0 ){
+				VmHtmlDisplayCopy(pOut,zLabel,zBody,iIn,&zBody[iIn+4],iOn - iIn - 4,
+					&zBody[iOn+9],nBody - iOn - 9,bEscape);
+				return;
+			}
+		}
+	}
+	VmHtmlDisplayCopy(pOut,zLabel,zBody,nBody,0,0,0,0,bEscape);
+}
+/*
  * Emit a fatal report as php's two copies, each behind its own ini gate -- the
  * same split VmEmitDiagnostic makes for a warning or a notice, which fatals did
  * not have. The caller hands over the LABEL and a header-less BODY (the sentence,
@@ -253,15 +331,21 @@ static sxi32 VmEmitFatalReport(ph7_vm *pVm,const char *zLabel,const char *zBody,
 		SyBlobRelease(&sCopy);
 	}
 	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
-		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR;
+		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobInit(&sCopy,&pVm->sAllocator);
-		if( !bErrStream ){
-			/* php's text-mode display copy is prefixed with a blank line */
-			SyBlobAppend(&sCopy,"\n",sizeof(char));
+		if( pVm->bHtmlErrors ){
+			/* Every report here is an E_ERROR: escaped. php prints the HTML
+			 * copy to the output whatever display_errors names. */
+			VmHtmlDisplayFromBody(&sCopy,zLabel,zBody,nBody,1);
+		}else{
+			if( !bErrStream ){
+				/* php's text-mode display copy is prefixed with a blank line */
+				SyBlobAppend(&sCopy,"\n",sizeof(char));
+			}
+			SyBlobFormat(&sCopy,"%s: ",zLabel);
+			SyBlobAppend(&sCopy,zBody,nBody);
 		}
-		SyBlobFormat(&sCopy,"%s: ",zLabel);
-		SyBlobAppend(&sCopy,zBody,nBody);
 		rc2 = VmWriteDiagnostic(pVm,
 			bErrStream ? VmErrConsumer(pVm) : &pVm->sVmConsumer,&sCopy,!bErrStream);
 		SyBlobRelease(&sCopy);
@@ -636,16 +720,25 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 		rc = VmWriteErrorLog(pVm,VmErrConsumer(pVm),pWorker);
 	}
 	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
-		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR;
+		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobReset(pWorker);
-		if( !bErrStream ){
-			/* php's text-mode display copy is prefixed with a blank line */
-			SyBlobAppend(pWorker,"\n",sizeof(char));
+		if( pVm->bHtmlErrors ){
+			char zLine[16];
+			int nLineText = SyBufferFormat(zLine,sizeof(zLine),"%u",nLine);
+			int bUser = (iErr & (256|512|1024|16384)) != 0; /* E_USER_* */
+			VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),zBody,nBody,
+				pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,
+				iErr == 1 || iErr == 4 || (!bUser && VmErrRaisedByInternal(pVm)));
+		}else{
+			if( !bErrStream ){
+				/* php's text-mode display copy is prefixed with a blank line */
+				SyBlobAppend(pWorker,"\n",sizeof(char));
+			}
+			VmDiagnosticHeader(pWorker,iErr);
+			SyBlobAppend(pWorker,zBody,nBody);
+			VmDiagnosticLocation(pWorker,pFile,nLine);
 		}
-		VmDiagnosticHeader(pWorker,iErr);
-		SyBlobAppend(pWorker,zBody,nBody);
-		VmDiagnosticLocation(pWorker,pFile,nLine);
 		rc2 = VmWriteDiagnostic(pVm,
 			bErrStream ? VmErrConsumer(pVm) : &pVm->sVmConsumer,pWorker,!bErrStream);
 		/* keep the first failure (e.g. a PH7_ABORT from a broken stderr) rather
@@ -4230,15 +4323,21 @@ PH7_PRIVATE sxi32 PH7_VmEmitCompileDiagnostic(ph7_vm *pVm,sxi32 iErr,const char 
 		SyBlobRelease(&sCopy);
 	}
 	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
-		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR;
+		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobInit(&sCopy,&pVm->sAllocator);
-		if( !bErrStream ){
-			/* php's text-mode display copy is prefixed with a blank line */
-			SyBlobAppend(&sCopy,"\n",sizeof(char));
+		if( pVm->bHtmlErrors ){
+			/* php escapes an E_ERROR's or an E_PARSE's message, not a compile
+			 * error's or a compile warning's. */
+			VmHtmlDisplayFromBody(&sCopy,zLabel,zBody,nBody,iErr == 1 || iErr == 4);
+		}else{
+			if( !bErrStream ){
+				/* php's text-mode display copy is prefixed with a blank line */
+				SyBlobAppend(&sCopy,"\n",sizeof(char));
+			}
+			SyBlobFormat(&sCopy,"%s: ",zLabel);
+			SyBlobAppend(&sCopy,zBody,nBody);
 		}
-		SyBlobFormat(&sCopy,"%s: ",zLabel);
-		SyBlobAppend(&sCopy,zBody,nBody);
 		/* `display_errors=stderr` sends the display copy down the SAME channel the
 		 * log copy takes, and it is not program output there: no output tracking. */
 		rc2 = VmWriteCompileCopy(&(*pVm),

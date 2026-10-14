@@ -4675,6 +4675,7 @@ struct ph7_vm
 	                            * WITHOUT the leading blank line to the error stream, outside
 	                            * the output layer. php CLI default: off.
 	                            * See PH7_VmDisplayErrorsMode() for the value table. */
+	int bHtmlErrors;           /* html_errors: the DISPLAY copy is php's HTML one */
 	int bLogErrors;            /* log_errors ini gate: TRUE emits the LOG copy of a runtime
 	                            * diagnostic (`PHP Warning:  msg in F on line N`) to the error
 	                            * stream (stderr via sVmErrConsumer). php CLI default: on. */

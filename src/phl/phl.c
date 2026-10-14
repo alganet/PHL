@@ -1502,6 +1502,10 @@ int main(int argc,char **argv)
 	 * whole queue lands after the error-report default so `-d error_reporting=0`
 	 * can still lower it. */
 	ph7_config(pEngine,PH7_CONFIG_ERR_REPORT);
+	/* php's CLI turns html_errors off before it reads any php.ini
+	 * (php_cli.c's HARDCODED_INI); a -c file or a -d can turn it back on. The
+	 * built-in server keeps php's own default, on. */
+	ph7_config(pEngine,PH7_CONFIG_INI_ENTRY,"html_errors","0",(const char *)0,0u,PH7_INI_STOP_EOL);
 	PHL_ApplyIniSources(pEngine,zIniFile,azIniDefine,nIniDefine);
 	/* Optional per-allocation memory cap (PHL_MAX_ALLOC=bytes). Used to
 	 * deterministically exercise out-of-memory paths (see tests/ph7/003-stress).

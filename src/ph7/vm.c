@@ -3271,6 +3271,9 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	 * override these; bErrReport is the separate master gate installed by the CLI. */
 	pVm->iDisplayErrors = PH7_DISPLAY_ERRORS_OFF;
 	pVm->bLogErrors = 1;
+	/* php's own default; its CLI turns it off before reading php.ini, and so
+	 * does this one's (phl.c). */
+	pVm->bHtmlErrors = 1;
 	/* mbstring's substitute character, php's default (the internal encoding
 	 * beside it is UTF-8, which is the zero the struct already holds) */
 	pVm->iMbSubstitute = '?';
@@ -7055,6 +7058,9 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		}else if( nName == sizeof("log_errors")-1
 		 && SyMemcmp(zName,"log_errors",nName) == 0 ){
 			pVm->bLogErrors = VmIniBool(zValue,nValue);
+		}else if( nName == sizeof("html_errors")-1
+		 && SyMemcmp(zName,"html_errors",nName) == 0 ){
+			pVm->bHtmlErrors = VmIniBool(zValue,nValue);
 		}else if( nName == sizeof("error_log")-1
 		 && SyMemcmp(zName,"error_log",nName) == 0 ){
 			/* The destination has to reach the VM here and not only through the

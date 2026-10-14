@@ -111,6 +111,7 @@ static const struct {
 	{ "highlight.html",           "#000000",    VM_INI_ALL },
 	{ "highlight.keyword",        "#007700",    VM_INI_ALL },
 	{ "highlight.string",         "#DD0000",    VM_INI_ALL },
+	{ "html_errors",              "1",          VM_INI_ALL },
 	/* ignore_user_abort(): the directive the function reads and writes. php
 	 * spells its default "0" rather than the empty string every other boolean
 	 * directive here uses, and ini_get() answers that byte. */
@@ -554,6 +555,10 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
 	}
 	if( IniNameIs(pSlot,"display_errors") ){
 		pVm->iDisplayErrors = PH7_VmDisplayErrorsMode(zVal,nVal);
+		return;
+	}
+	if( IniNameIs(pSlot,"html_errors") ){
+		pVm->bHtmlErrors = IniTruthy(zVal,nVal);
 		return;
 	}
 	if( IniNameIs(pSlot,"log_errors") ){
