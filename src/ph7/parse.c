@@ -1051,7 +1051,6 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 {
 	SyToken *pIn = *ppCur;
 	sxi32 rc;
-	SXUNUSED(pGen);
 	/* Expect 'match' (dispatch in ExprExtractNode guarantees this) */
 	if( pIn >= pEnd || (pIn->nType & PH7_TK_KEYWORD) == 0
 		|| SX_PTR_TO_INT(pIn->pUserData) != PH7_TKWRD_MATCH ){
@@ -1061,10 +1060,25 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 	pIn++; /* Jump 'match' */
 	/* Optional '(' subject ')' */
 	if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
+		SyToken *pOpen = pIn;
 		pIn++;
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pIn);
 		if( pIn < pEnd ){
+			if( pIn == &pOpen[1] ){
+				/* `match()`: php's parser names the `)` where the subject belongs */
+				rc = PH7_GenSyntaxError(pGen,pIn,0);
+				rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+				goto Synchronize;
+			}
 			pIn++; /* ')' */
+			if( pIn >= pEnd || (pIn->nType & PH7_TK_OCB) == 0 ){
+				/* Only the arm list may follow the subject: whatever stands there
+				 * -- the statement's `;`, an operator, the `)` of an enclosing call,
+				 * the end of the file -- is php's parse error, wanting the `{`. */
+				rc = PH7_GenSyntaxError(pGen,pIn < pEnd ? pIn : 0,"\"{\"");
+				rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+				goto Synchronize;
+			}
 		}
 	}
 	/* Optional '{' arms '}' */
