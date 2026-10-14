@@ -3228,8 +3228,21 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 						  }
 					  }
 				  }else{
-					  /* Syntax error */
-					  rc = PH7_GenSyntaxError(pGen,0,0);
+					  /* No operand. php reads left to right: a prefix operator
+					   * right after a finished term (`f(int)` is `f` then the
+					   * `(int)` cast) is the stray token itself; otherwise the
+					   * operator wants an operand and the token after it is named. */
+					  sxi32 iPrev = iCur - 1;
+					  SyToken *pAfter;
+					  while( iPrev >= 0 && apNode[iPrev] == 0 ){
+						  iPrev--;
+					  }
+					  if( iPrev >= 0 && NODE_ISTERM(iPrev) ){
+						  rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprStrayCloser(pGen));
+					  }else{
+						  pAfter = PH7_ExprTokenInStream(pGen,&pNode->pStart[1]);
+						  rc = PH7_GenSyntaxError(pGen,pAfter && pAfter < pGen->pEnd ? pAfter : 0,0);
+					  }
 					  if( rc != SXERR_ABORT ){
 						  rc = SXERR_SYNTAX;
 					  }

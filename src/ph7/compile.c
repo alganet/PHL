@@ -6516,6 +6516,15 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			           : "syntax error, unexpected end of file",
 			zExpecting);
 	}
+	if( (pTok->nType & PH7_TK_OP) && pTok->pUserData
+	 && ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_TYPECAST ){
+		/* php names a cast by its token, which is the canonical spelling
+		 * whatever was written: `( INT )` and `(integer)` are both "(int)". */
+		const SyString *pCast = &((const ph7_expr_op *)pTok->pUserData)->sOp;
+		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			zExpecting ? "syntax error, unexpected token \"%z\", expecting %s"
+			           : "syntax error, unexpected token \"%z\"",pCast,zExpecting);
+	}
 	if( PH7_ReservedWordKind(pTok) != PH7_RSV_NONE ){
 		/* A reserved word is a TOKEN to php, named by its grammar name -- lower
 		 * case however it was spelled (`ABSTRACT` is `"abstract"`), `callable`
