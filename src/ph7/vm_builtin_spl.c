@@ -2055,10 +2055,10 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		 * REAL element for a write fetch, so `$ao['k']['n'] = v` lands — unlike
 		 * SplFixedArray / SplDoublyLinkedList / SplObjectStorage, which keep the
 		 * standard handler and get php's indirect-modification notice. */
-		{ "ArrayIterator", 0, "SeekableIterator,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE,
+		{ "ArrayIterator", 0, "SeekableIterator,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE|PH7_CLASS_CMP_STORAGE,
 		  aItMethod, SX_ARRAYSIZE(aItMethod), aConst, SX_ARRAYSIZE(aConst),
 		  aItProp, SX_ARRAYSIZE(aItProp), 0, 0, SplStorePresent },
-		{ "ArrayObject", 0, "IteratorAggregate,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE,
+		{ "ArrayObject", 0, "IteratorAggregate,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE|PH7_CLASS_CMP_STORAGE,
 		  aObjMethod, SX_ARRAYSIZE(aObjMethod), aConst, SX_ARRAYSIZE(aConst),
 		  aObjProp, SX_ARRAYSIZE(aObjProp), 0, 0, SplStorePresent },
 	};
@@ -9533,7 +9533,7 @@ static sxi32 VmInstallSplObjectStorage(ph7_vm *pVm)
 		  aObserverMethod, SX_ARRAYSIZE(aObserverMethod), 0, 0, 0, 0, 0, 0, 0 },
 		{ "SplSubject", 0, 0, PH7_CLASS_INTERFACE,
 		  aSubjectMethod, SX_ARRAYSIZE(aSubjectMethod), 0, 0, 0, 0, 0, 0, 0 },
-		{ "SplObjectStorage", 0, "Countable,SeekableIterator,Serializable,ArrayAccess", 0,
+		{ "SplObjectStorage", 0, "Countable,SeekableIterator,Serializable,ArrayAccess", PH7_CLASS_CMP_STORAGE,
 		  aSosMethod, SX_ARRAYSIZE(aSosMethod), 0, 0,
 		  aSosProp, SX_ARRAYSIZE(aSosProp), 0, 0, SosPresent },
 	};

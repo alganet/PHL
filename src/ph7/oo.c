@@ -4643,6 +4643,14 @@ static sxi32 ClassInstanceCmpAttr(ph7_class_instance *pLeft,ph7_class_instance *
 	SyHashEntry *pEntry,*pEntry2;
 	ph7_value sV1,sV2;
 	sxi32 rc;
+	ph7_class *pClass;
+	int bStorage = 0;
+	for( pClass = pLeft->pClass ; pClass ; pClass = pClass->pBase ){
+		if( pClass->iFlags & PH7_CLASS_CMP_STORAGE ){
+			bStorage = 1;
+			break;
+		}
+	}
 	PH7_MemObjInit(pLeft->pVm,&sV1);
 	PH7_MemObjInit(pLeft->pVm,&sV2);
 	sV1.nIdx = sV2.nIdx = SXU32_HIGH;
@@ -4662,6 +4670,13 @@ static sxi32 ClassInstanceCmpAttr(ph7_class_instance *pLeft,ph7_class_instance *
 		 * still decides. */
 		if( p1->pAttr->iFlags & (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_STATIC
 		                        |PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+			continue;
+		}
+		/* An engine slot is php's own struct, which its std comparison never
+		 * sees: two SplFileInfo, Phar or DOMDocument objects are equal whatever
+		 * file or tree they hold. Only a class whose compare handler compares
+		 * that storage (PH7_CLASS_CMP_STORAGE) walks them. */
+		if( (p1->pAttr->iFlags & PH7_CLASS_ATTR_HIDDEN) && !bStorage ){
 			continue;
 		}
 		pEntry2 = SyHashGet(&pRight->hAttr,SyStringData(&p1->pAttr->sName),SyStringLength(&p1->pAttr->sName));

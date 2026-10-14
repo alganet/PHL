@@ -2713,6 +2713,12 @@ struct ph7_class
                                         * the unimplemented-abstract count -- is then skipped, which is
                                         * what php does: it reports those only for a class it could
                                         * EARLY-BIND, and it binds nothing whose base it cannot see. */
+#define PH7_CLASS_CMP_STORAGE 0x2000000 /* php's compare handler for this class (and its subclasses)
+                                     * compares the STORAGE php keeps outside the property table
+                                     * -- ArrayObject's array, SplObjectStorage's map -- so `==`
+                                     * walks this class's hidden engine slots too. Every other
+                                     * class compares its presented properties only, as
+                                     * zend_std_compare_objects does. */
 #define PH7_CLASS_LATEBIND    0x1000000 /* Not early-bound: php declares this top-level class where its
                                      * statement RUNS (PH7_OP_CLASS_DECLARE). Set by the compile that
                                      * links it, so a subclass in the same file is not early-bound either. */
