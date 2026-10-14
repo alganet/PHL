@@ -1825,11 +1825,28 @@ static SyToken * GenStateSkipBalanced(SyToken *pOpen,SyToken *pEnd)
 	}
 	return pEnd;
 }
+/* Does the token at p dereference what precedes it: `[`, `(`, `->`, `?->`, `::`? */
+static int GenStateForeachIsDeref(SyToken *p,SyToken *pEnd)
+{
+	if( p >= pEnd ){
+		return 0;
+	}
+	if( p->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
+		return 1;
+	}
+	return (p->nType & PH7_TK_OP)
+		&& ( (p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"->",2) == 0)
+		  || (p->sData.nByte == 3 && SyMemcmp(p->sData.zString,"?->",3) == 0)
+		  || (p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0) );
+}
 /*
  * Where a `variable` of php's grammar starting at p ends: `$name`, `$$name`,
- * `${expr}`, a name or a parenthesised expression only when something
- * dereferences it, then any run of `[...]`, `->name`, `?->name`, `::$name`, `::name`
- * and call parentheses. Answers p itself when no variable starts there.
+ * `${expr}`, then a name, a parenthesised expression, a quoted string or an
+ * array literal only when something dereferences it, then any run of `[...]`,
+ * `->name`, `?->name`, `::$name`, `::name` and call parentheses. Answers p
+ * itself when no variable starts there. Whether the result may be WRITTEN is
+ * the compile's question (`K[0]` and `[$a][0]` are php's "Cannot use temporary
+ * expression in write context", not a parse error).
  */
 static SyToken * GenStateForeachVarEnd(SyToken *p,SyToken *pEnd)
 {
@@ -1857,13 +1874,17 @@ static SyToken * GenStateForeachVarEnd(SyToken *p,SyToken *pEnd)
 		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 			p += 2;
 		}
-		if( p >= pEnd || ( (p->nType & PH7_TK_LPAREN) == 0
-		 && !((p->nType & PH7_TK_OP) && p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0) ) ){
+		if( !GenStateForeachIsDeref(p,pEnd) ){
 			return pStart;   /* a constant is no variable */
 		}
 	}else if( p->nType & PH7_TK_LPAREN ){
 		p = GenStateSkipBalanced(p,pEnd);
 		if( p >= pEnd || ( (p->nType & (PH7_TK_OSB|PH7_TK_LPAREN)) == 0 && (p->nType & PH7_TK_OP) == 0 ) ){
+			return pStart;
+		}
+	}else if( p->nType & (PH7_TK_OSB|PH7_TK_SSTR|PH7_TK_DSTR) ){
+		p = (p->nType & PH7_TK_OSB) ? GenStateSkipBalanced(p,pEnd) : &p[1];
+		if( !GenStateForeachIsDeref(p,pEnd) ){
 			return pStart;
 		}
 	}else{
@@ -1975,18 +1996,20 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			pAfter = GenStateSkipBalanced(&p[1],pStop);
 			zTail = "\"=>\" or \")\"";
 			bKeyList |= (nPart == 2 && i == 0);
-		}else if( p->nType & PH7_TK_OSB ){
+		}else if( (p->nType & PH7_TK_OSB) && GenStateForeachVarEnd(p,pStop) == p ){
 			pAfter = GenStateSkipBalanced(p,pStop);
 			bKeyList |= (nPart == 2 && i == 0);
 		}else{
 			pAfter = GenStateForeachVarEnd(p,pStop);
-			if( pAfter == p && (p->nType & (PH7_TK_LPAREN|PH7_TK_ID|PH7_TK_NSSEP)) ){
-				/* A parenthesised group and a constant are a variable's BASE only:
-				 * php reads one and stops on what follows, still wanting the
-				 * dereference. */
+			if( pAfter == p && (p->nType & (PH7_TK_LPAREN|PH7_TK_ID|PH7_TK_NSSEP|PH7_TK_SSTR|PH7_TK_DSTR)) ){
+				/* A parenthesised group, a quoted string and a constant are a
+				 * variable's BASE only: php reads one and stops on what follows,
+				 * still wanting the dereference. */
 				SyToken *pClose = p;
 				if( p->nType & PH7_TK_LPAREN ){
 					pClose = GenStateSkipBalanced(p,pStop);
+				}else if( p->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
+					pClose = &p[1];
 				}else{
 					if( pClose->nType & PH7_TK_NSSEP ){
 						pClose++;
@@ -2409,9 +2432,11 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		pGen->pIn = &pListEnd[1]; /* Past ')' */
 		pListEnd = pGen->pIn;
 		pInfo->iFlags |= PH7_4EACH_STEP_LIST;
-	}else if( pGen->pIn->nType & PH7_TK_OSB ){
-		/* foreach ($arr as [$a, $b]) — short list unpacking.
-		 * Save the [...] token range; we'll compile it after FOREACH_STEP.
+	}else if( (pGen->pIn->nType & PH7_TK_OSB) && GenStateForeachVarEnd(pGen->pIn,pEnd) == pGen->pIn ){
+		/* foreach ($arr as [$a, $b]) — short list unpacking. A DEREFERENCED
+		 * array literal (`[$a][0]`) is no list: the write-target compile below
+		 * refuses it. Save the [...] token range; we'll compile it after
+		 * FOREACH_STEP.
 		 */
 		static int iForeachShortListCnt = 0;
 		char zTmp[128];
