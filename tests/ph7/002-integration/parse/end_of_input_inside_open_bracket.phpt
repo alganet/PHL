@@ -1,0 +1,49 @@
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
+--TEST--
+An expression the input ends inside an open bracket names the bracket
+--DESCRIPTION--
+When the input ends while a `(`, `[` or `{` is still open, php's scanner
+answers the end of the file itself, as "Unclosed 'c'" for the innermost one
+(with "on line N" when the file ends on a later line) -- whatever statement
+was left unfinished inside it.
+--FILE--
+<?php
+foreach ([
+    'if (1) { $x =',
+    'if (1) { $x = 1 +',
+    "if (1) {\n\t\$x = 1 +\n",
+    'if (1) { f(1,',
+    "f(1,\n\n",
+    'if (1) { static $a,',
+    'while (1) { if (',
+    'if (1) { $a = [1,',
+    'if (1) { echo 2',
+    'if (1) { global $a,',
+    '$x = (1 +',
+    '$x =',
+    'echo 1,',
+] as $src) {
+    try {
+        eval($src);
+        echo json_encode($src), ": ran\n";
+    } catch (ParseError $e) {
+        echo json_encode($src), ": ", $e->getMessage(), " (line ", $e->getLine(), ")\n";
+    }
+}
+?>
+--EXPECT--
+"if (1) { $x =": Unclosed '{' (line 1)
+"if (1) { $x = 1 +": Unclosed '{' (line 1)
+"if (1) {\n\t$x = 1 +\n": Unclosed '{' on line 1 (line 3)
+"if (1) { f(1,": Unclosed '(' (line 1)
+"f(1,\n\n": Unclosed '(' on line 1 (line 3)
+"if (1) { static $a,": Unclosed '{' (line 1)
+"while (1) { if (": Unclosed '(' (line 1)
+"if (1) { $a = [1,": Unclosed '[' (line 1)
+"if (1) { echo 2": Unclosed '{' (line 1)
+"if (1) { global $a,": Unclosed '{' (line 1)
+"$x = (1 +": Unclosed '(' (line 1)
+"$x =": syntax error, unexpected end of file (line 1)
+"echo 1,": syntax error, unexpected end of file (line 1)

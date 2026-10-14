@@ -6482,6 +6482,56 @@ PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen)
 	}
 	return 0;
 }
+/*
+ * The bracket php's scanner would still have open when the input ends: the
+ * innermost `(`, `[` or `{` of the chunk that met the end of the FILE that no
+ * later token closes. php reports it as "Unclosed 'c'" the moment its parser asks
+ * for a token past the last one, whatever statement was left unfinished.
+ * Answers 0 when the chunk is not the file's last or nothing is left open.
+ */
+PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine)
+{
+	SyToken *pBase,*pTok,*pStreamEnd;
+	char aC[64];
+	sxu32 aL[64];
+	int nNest = 0,nDeep = 0;
+	if( !pGen->bChunkLast || pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
+	for( pTok = pBase ; pTok < pStreamEnd ; pTok++ ){
+		char c = 0;
+		if( pTok->nType & PH7_TK_LPAREN ){
+			c = '(';
+		}else if( pTok->nType & PH7_TK_OSB ){
+			c = '[';
+		}else if( pTok->nType & PH7_TK_OCB ){
+			c = '{';
+		}
+		if( c ){
+			if( nNest < (int)SX_ARRAYSIZE(aC) ){
+				aC[nNest] = c;
+				aL[nNest] = pTok->nLine;
+				nNest++;
+			}else{
+				nDeep++;
+			}
+		}else if( pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( nDeep > 0 ){
+				nDeep--;
+			}else if( nNest > 0 ){
+				nNest--;
+			}
+		}
+	}
+	if( nNest == 0 || nDeep > 0 ){
+		return 0;
+	}
+	*pcOpen = aC[nNest-1];
+	*pnLine = aL[nNest-1];
+	return 1;
+}
 PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	ph7_gen_state *pGen,   /* Code generator state */
 	SyToken *pTok,         /* Offending token, or NULL for end of file */
@@ -6511,6 +6561,17 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		nLine = pGen->nChunkEofLine;
 	}
 	if( pTok == 0 ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			/* php's scanner answers the end of the file itself while a bracket is
+			 * still open: the parser never gets to ask for the token after the last. */
+			nLine = pGen->nChunkEofLine > nOpenLine ? pGen->nChunkEofLine : nOpenLine;
+			if( nLine != nOpenLine ){
+				return PH7_GenCompileError(pGen,E_PARSE,nLine,"Unclosed '%c' on line %u",cOpen,nOpenLine);
+			}
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,"Unclosed '%c'",cOpen);
+		}
 		return PH7_GenCompileError(pGen,E_PARSE,nLine,
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
