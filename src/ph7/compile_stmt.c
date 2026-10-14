@@ -2243,9 +2243,18 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		 * BP_VAR_R): an undefined variable warns, and is not created. Only a
 		 * by-reference walk needs the variable itself. */
 		SyToken *pVal = GenStateFindTopLevelArrow(&pCur[1],pEnd);
+		sxi32 iCFlags = EXPR_FLAG_RDONLY_LOAD;
 		pVal = (pVal < pEnd) ? &pVal[1] : &pCur[1];
-		rc = PH7_CompileExpr(&(*pGen),
-			(pVal < pEnd && (pVal->nType & PH7_TK_AMPER)) ? 0 : EXPR_FLAG_RDONLY_LOAD,0);
+		if( pVal < pEnd && (pVal->nType & PH7_TK_AMPER) ){
+			/* By reference, php fetches the container for WRITING (BP_VAR_W), the
+			 * way a reference bind fetches its source: a missing element or
+			 * property on the way is created, silently -- `$x['k']`, `$o->a['k']`
+			 * and `$x[]` included. A plain variable keeps the load that reaches it
+			 * by name. */
+			iCFlags = GenStateForeachTargetIsPlainVar(pGen->pIn,pCur) ? 0
+				: (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
+		}
+		rc = PH7_CompileExpr(&(*pGen),iCFlags,0);
 	}
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
