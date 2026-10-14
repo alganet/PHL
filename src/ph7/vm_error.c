@@ -312,10 +312,33 @@ static void VmHtmlDisplayCopy(SyBlob *pOut,const char *zLabel,const char *zMsg,s
 	/* ...and its closing newline is the writer's, as the text copy's is. */
 	SyBlobAppend(pOut,"<br />",sizeof("<br />")-1);
 }
-/* ...for a body that already ends in php's ` in FILE on line N`. */
+/* ...for a body that already ends in php's ` in FILE on line N`. A fatal with
+ * php's own backtrace has the location before `\nStack trace:\n`; php closes
+ * the location with its `<br />` and writes the trace after it. */
 static void VmHtmlDisplayFromBody(SyBlob *pOut,const char *zLabel,const char *zBody,sxu32 nBody,
 	int bEscape)
 {
+	static const char zTrace[] = "\nStack trace:\n";
+	sxu32 nTrace = sizeof(zTrace) - 1,k;
+	for( k = 0 ; k + nTrace <= nBody ; ++k ){
+		if( SyMemcmp(&zBody[k],zTrace,nTrace) == 0 ){
+			SyBlob sHead;
+			sxu32 nHead;
+			SyBlobInit(&sHead,pOut->pAllocator);
+			VmHtmlDisplayFromBody(&sHead,zLabel,zBody,k,bEscape);
+			nHead = SyBlobLength(&sHead);
+			/* Only a head that ended in a location splits this way; an
+			 * uncaught exception's trace sits inside its message. */
+			if( nHead >= 10 && SyMemcmp((const char *)SyBlobData(&sHead) + nHead - 10,"</b><br />",10) == 0 ){
+				SyBlobAppend(pOut,SyBlobData(&sHead),nHead);
+				SyBlobAppend(pOut,&zBody[k],nBody - k);
+				SyBlobRelease(&sHead);
+				return;
+			}
+			SyBlobRelease(&sHead);
+			break;
+		}
+	}
 	sxu32 iOn = nBody,iIn,i;
 	/* The last " on line " followed by digits alone, and the " in " before it. */
 	while( iOn > 0 ){

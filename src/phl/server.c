@@ -768,6 +768,53 @@ static void ExecInScriptDir(ph7_vm *pVm, const char *zScript)
 	}
 }
 /*
+ * What a failed compile displayed. php compiles the requested script inside
+ * the request, so a parse error is that request's answer: its display copy
+ * is the body of a 200, or -- with display off -- a bare 500. This server
+ * compiles before the request starts, so the engine's compile-time output
+ * stream is caught here and answered with afterwards.
+ */
+static char *g_zCompileOut = 0;
+static size_t g_nCompileOut = 0, g_nCompileCap = 0;
+static int ServerCompileCapture(const void *pOut, unsigned int nLen, void *pUserData)
+{
+	(void)pUserData;
+	if( g_nCompileOut + nLen > g_nCompileCap ){
+		size_t nNew = (g_nCompileOut + nLen) * 2 + 256;
+		char *zNew = (char *)realloc(g_zCompileOut, nNew);
+		if( zNew == 0 ){
+			return PH7_OK;
+		}
+		g_zCompileOut = zNew;
+		g_nCompileCap = nNew;
+	}
+	memcpy(g_zCompileOut + g_nCompileOut, pOut, nLen);
+	g_nCompileOut += nLen;
+	return PH7_OK;
+}
+/*
+ * Answer a request whose script did not compile, as php's request would have
+ * ended (php_error_cb's bail-out): the response a fresh request starts with
+ * (X-Powered-By, the default Content-type), carrying what the compile
+ * displayed -- or, with nothing displayed, "HTTP/1.0 500 Internal Server
+ * Error" and no body.
+ */
+static void SendCompileFailure(ph7 *pEngine, ph7_socket client, const char *zRawRequest, int nRequestLen)
+{
+	static const char zLine[] = "HTTP/1.0 500 Internal Server Error";
+	ph7_vm *pVm = 0;
+	if( ph7_compile_v2(pEngine, "", 0, &pVm, 0) != PH7_OK || pVm == 0 ){
+		SendError(client, 500, "Internal Server Error");
+		return;
+	}
+	ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_REQUEST, zRawRequest, nRequestLen);
+	if( g_nCompileOut == 0 ){
+		PH7_VmSetStatusLine(pVm, zLine, sizeof(zLine) - 1);
+	}
+	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zCompileOut, (int)g_nCompileOut);
+	ph7_vm_release(pVm);
+}
+/*
  * Execute a PHP script and send its output as an HTTP response.
  * pEngine is the shared engine instance.
  * zFilePath is the resolved filesystem path to the PHP file.
@@ -787,9 +834,10 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	char zPortBuf[16];
 	char zRemotePortBuf[16];
 	int bCached = 0;
+	g_nCompileOut = 0;
 	pVm = AcquireScriptVm(pEngine, zFilePath, &bCached);
 	if( pVm == 0 ){
-		SendError(client, 500, "Internal Server Error");
+		SendCompileFailure(pEngine, client, zRawRequest, nRequestLen);
 		return;
 	}
 	/* Feed the raw HTTP request to populate $_SERVER, $_GET, $_POST, etc. */
@@ -1014,6 +1062,10 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char 
 	if( xConfigure ){
 		xConfigure(pEngine, pConfigArg);
 	}
+	/* A compile's two diagnostic copies: the log one to this server's log,
+	 * the display one caught for the request it belongs to. */
+	ph7_config(pEngine, PH7_CONFIG_OUTPUT, ServerCompileCapture, (void *)0);
+	ph7_config(pEngine, PH7_CONFIG_ERR_OUTPUT, ServerErrConsumer, (void *)0);
 	/* Create listening socket */
 	listenSock = PH7_NetListen(zHost, iPort, 10);
 	if( listenSock == PH7_NET_INVALID_SOCKET ){
