@@ -405,9 +405,16 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	sCtx.bHasContentType = 0;
 	sCtx.bHasContentLength = 0;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_HEADERS, VmResponseHeaderCB, &sCtx);
-	/* Default Content-Type if not set by the script */
+	/* php's default Content-type when the script never set one */
 	if( !sCtx.bHasContentType ){
-		PH7_NetSendAll(sock, "Content-Type: text/html\r\n", 25);
+		const char *zType = 0;
+		unsigned int nType = 0;
+		ph7_vm_config(pVm, PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE, &zType, &nType);
+		if( nType > 0 ){
+			PH7_NetSendAll(sock, "Content-type: ", 14);
+			PH7_NetSendAll(sock, zType, (int)nType);
+			PH7_NetSendAll(sock, "\r\n", 2);
+		}
 	}
 	/* Standard headers. A length the script sent itself is the one that goes:
 	 * a second Content-Length makes the reply malformed. */

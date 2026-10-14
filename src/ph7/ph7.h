@@ -283,6 +283,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 #define PH7_VM_CONFIG_SERVER_ARGV     26  /* NO ARGUMENTS: mirror $argv/$argc into $_SERVER['argv']/$_SERVER['argc'] */
 #define PH7_VM_CONFIG_ERR_STREAM      27  /* TWO ARGUMENTS: int (*xConsumer)(const void *pOut,unsigned int nLen,void *pUserData),void *pUserData (diagnostics/stderr stream) */
 #define PH7_VM_CONFIG_RESPONSE_STATUS_LINE 28 /* TWO ARGUMENTS: const char **pzLine,unsigned int *pnLine (the status line the script wrote, or an empty one) */
+#define PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE 29 /* TWO ARGUMENTS: const char **pzType,unsigned int *pnType (the Content-type a response gets when the script set none; empty when it set one) */
 /*
  * Global Library Configuration Commands.
  *

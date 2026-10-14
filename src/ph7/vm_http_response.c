@@ -118,6 +118,40 @@ static void VmHeadersAlreadySent(ph7_context *pCtx,int bResponseCode)
 	PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
 	SyBlobRelease(&sMsg);
 }
+/* Does this Content-Type value already say "charset=" (php's strstr, so case counts)? */
+static int VmHeaderHasCharset(const char *z, sxu32 n)
+{
+	sxu32 i;
+	for( i = 0 ; i + 8 <= n ; ++i ){
+		if( SyMemcmp(&z[i], "charset=", 8) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * The Content-Type a response gets when the script set none (php's
+ * get_default_content_type): default_mimetype, and for a text/ type
+ * "; charset=" default_charset. Empty once the script set one of its own,
+ * even if it removed it again.
+ */
+PH7_PRIVATE void PH7_VmDefaultContentType(ph7_vm *pVm,SyBlob *pOut)
+{
+	SyBlob sCharset;
+	SyBlobReset(pOut);
+	if( pVm->bContentTypeSet ){
+		return;
+	}
+	PH7_VmIniGetStr(pVm, "default_mimetype", pOut);
+	SyBlobInit(&sCharset, &pVm->sAllocator);
+	PH7_VmIniGetStr(pVm, "default_charset", &sCharset);
+	if( SyBlobLength(&sCharset) > 0 && SyBlobLength(pOut) >= 5
+	 && SyStrnicmp((const char *)SyBlobData(pOut), "text/", 5) == 0 ){
+		SyBlobAppend(pOut, "; charset=", sizeof("; charset=")-1);
+		SyBlobAppend(pOut, SyBlobData(&sCharset), SyBlobLength(&sCharset));
+	}
+	SyBlobRelease(&sCharset);
+}
 /*
  * void header(string $header [, bool $replace = true [, int $response_code = 0]])
  *   Send a raw HTTP header.
@@ -193,9 +227,36 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		sxu32 nName = (sxu32)(zColon - zHeader);
 		const char *zValue = zColon + 1;
 		sxu32 nValue;
-		/* Skip leading whitespace in value */
-		while( *zValue == ' ' || *zValue == '\t' ) zValue++;
+		/* Skip leading whitespace in value (the line's trailing whitespace is
+		 * already gone, so stay inside its length) */
+		while( zValue < zHeader + nLen && (*zValue == ' ' || *zValue == '\t') ) zValue++;
 		nValue = (sxu32)(nLen - (int)(zValue - zHeader));
+		if( nName == 12 && SyStrnicmp(zHeader, "Content-Type", 12) == 0 ){
+			/* php's sapi_apply_default_charset: a text/ type that names no
+			 * charset gets default_charset's, and the header is then spelled
+			 * "Content-type". Any Content-Type at all stops the default one. */
+			SyBlob sCharset;
+			pVm->bContentTypeSet = 1;
+			SyBlobInit(&sCharset, &pVm->sAllocator);
+			PH7_VmIniGetStr(pVm, "default_charset", &sCharset);
+			if( SyBlobLength(&sCharset) > 0 && nValue >= 5 && SyMemcmp(zValue, "text/", 5) == 0
+			 && !VmHeaderHasCharset(zValue, nValue) ){
+				SyBlob sType;
+				SyBlobInit(&sType, &pVm->sAllocator);
+				SyBlobAppend(&sType, zValue, nValue);
+				SyBlobAppend(&sType, ";charset=", sizeof(";charset=")-1);
+				SyBlobAppend(&sType, SyBlobData(&sCharset), SyBlobLength(&sCharset));
+				VmAddResponseHeader(pVm, "Content-type", 12, (const char *)SyBlobData(&sType),
+					SyBlobLength(&sType), bReplace);
+				SyBlobRelease(&sType);
+				SyBlobRelease(&sCharset);
+				if( iCode != 0 ){
+					PH7_VmUpdateResponseCode(pVm, iCode);
+				}
+				return PH7_OK;
+			}
+			SyBlobRelease(&sCharset);
+		}
 		/* Auto-set 302 for Location header if status is still 200 */
 		if( nName == 8 && SyStrnicmp(zHeader, "Location", 8) == 0 && pVm->iResponseStatus == 200 ){
 			PH7_VmUpdateResponseCode(pVm, 302);

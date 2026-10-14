@@ -3342,6 +3342,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
+	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sSessName,"PHPSESSID",sizeof("PHPSESSID")-1);
 	SySetInit(&pVm->aAutoload,&pVm->sAllocator,sizeof(VmAutoloadCB));
@@ -3413,6 +3414,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
 	SyBlobReset(&pVm->sStatusLine);
+	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
@@ -4920,6 +4922,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
 	SyBlobReset(&pVm->sStatusLine);
+	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
@@ -7493,6 +7496,16 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		}
 		break;
 									}
+	case PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE: {
+		const char **pzType = va_arg(ap, const char **);
+		unsigned int *pnType = va_arg(ap, unsigned int *);
+		PH7_VmDefaultContentType(pVm,&pVm->sDefaultType);
+		if( pzType && pnType ){
+			*pzType = (const char *)SyBlobData(&pVm->sDefaultType);
+			*pnType = SyBlobLength(&pVm->sDefaultType);
+		}
+		break;
+	}
 	case PH7_VM_CONFIG_RESPONSE_STATUS_LINE: {
 		const char **pzLine = va_arg(ap, const char **);
 		unsigned int *pnLine = va_arg(ap, unsigned int *);

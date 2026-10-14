@@ -4314,6 +4314,8 @@ struct ph7_vm
 	SySet aResponseHeaders;     /* HTTP response headers (VmResponseHeader entries) */
 	int iResponseStatus;        /* HTTP response status code (default 200) */
 	int bHeadersSent;           /* TRUE once non-OB output has been emitted */
+	int bContentTypeSet;        /* the script sent a Content-Type: no default one goes out */
+	SyBlob sDefaultType;        /* scratch for PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE's answer */
 	SyBlob sStatusLine;         /* the status line a script wrote with header("HTTP/..."), sent
 	                             * as is; empty when the code alone decides the line */
 	SyBlob sOutStartFile;       /* WHERE that first output went out: php names the file and the
@@ -6464,6 +6466,7 @@ PH7_PRIVATE int PH7_VmHttpDate(sxi64 iWhen,char *zBuf,int nBuf);
 PH7_PRIVATE void PH7_VmSetResponseHeader(ph7_vm *pVm,const char *zName,const char *zValue,sxu32 nValue);
 PH7_PRIVATE void PH7_VmUpdateResponseCode(ph7_vm *pVm,int iCode);
 PH7_PRIVATE void PH7_VmSetStatusLine(ph7_vm *pVm,const char *zLine,sxu32 nLine);
+PH7_PRIVATE void PH7_VmDefaultContentType(ph7_vm *pVm,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmRemoveCookieByName(ph7_vm *pVm,const char *zName,sxu32 nName);
 PH7_PRIVATE void PH7_VmEmitCookie(ph7_vm *pVm,const char *zName,sxu32 nName,
 	const char *zValue,sxu32 nValue,int bEncode,sxi64 iExpires,
