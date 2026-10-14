@@ -4324,6 +4324,10 @@ struct ph7_vm
 	SySet aResponseHeaders;     /* HTTP response headers (VmResponseHeader entries) */
 	int iResponseStatus;        /* HTTP response status code (default 200) */
 	int bHeadersSent;           /* TRUE once non-OB output has been emitted */
+	int bProgramSentHeaders;    /* bHeadersSent as the program left it, before its shutdown
+	                             * callbacks and the final buffer flush: php -S discards the
+	                             * headers of a router that declines a request, so only what
+	                             * the router's own run already sent goes out with them */
 	int iPrecision;             /* the precision directive: significant digits a float is
 	                             * converted to a string with (php's EG(precision)), -1 the
 	                             * shortest round trip; default 14 */

@@ -3420,6 +3420,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobReset(&pVm->sStatusLine);
 	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
+	pVm->bProgramSentHeaders = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
 	SyBlobReset(&pVm->sSessStartFile);
@@ -4948,6 +4949,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	SyBlobReset(&pVm->sStatusLine);
 	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
+	pVm->bProgramSentHeaders = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
 	SyBlobReset(&pVm->sSessStartFile);
@@ -9423,6 +9425,8 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 		}
 		VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
 	}
+	/* Whether the program's own output sent the headers, before shutdown can */
+	pVm->bProgramSentHeaders = pVm->bHeadersSent;
 	/* Invoke any shutdown callbacks */
 	VmInvokeShutdownCallbacks(&(*pVm));
 	/* Then every destructor the program still owes: php's zend_call_destructors(),

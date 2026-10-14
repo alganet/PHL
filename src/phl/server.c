@@ -381,7 +381,8 @@ static int VmResponseLineCB(const char *zLine, unsigned int nLine, void *pUserDa
 	return PH7_OK;
 }
 static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
-							const void *pBody, int nBodyLen)
+							const void *pPre, int nPre,
+							const void *pBody, int nBodyLen, int bLength)
 {
 	const char *zStatusLine = 0;
 	unsigned int nStatusLine = 0;
@@ -421,8 +422,8 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	}
 	/* Standard headers. A length the script sent itself is the one that goes:
 	 * a second Content-Length makes the reply malformed. */
-	if( !sCtx.bHasContentLength ){
-		nLine = snprintf(zLine, sizeof(zLine), "Content-Length: %d\r\n", nBodyLen);
+	if( bLength && !sCtx.bHasContentLength ){
+		nLine = snprintf(zLine, sizeof(zLine), "Content-Length: %d\r\n", nPre + nBodyLen);
 		PH7_NetSendAll(sock, zLine, nLine);
 	}
 	nLine = snprintf(zLine, sizeof(zLine),
@@ -432,6 +433,9 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
 	PH7_NetSendAll(sock, zLine, nLine);
 	/* Body */
+	if( pPre && nPre > 0 ){
+		PH7_NetSendAll(sock, pPre, nPre);
+	}
 	if( pBody && nBodyLen > 0 ){
 		PH7_NetSendAll(sock, pBody, nBodyLen);
 	}
@@ -776,6 +780,13 @@ static void ExecInScriptDir(ph7_vm *pVm, const char *zScript)
  */
 static char *g_zCompileOut = 0;
 static size_t g_nCompileOut = 0, g_nCompileCap = 0;
+/*
+ * What a router that declined the request printed. php runs the router and
+ * then the requested script as ONE request, so that output is the start of
+ * the script's body -- or, ahead of a file or an error page, goes out first.
+ */
+static char *g_zRouterOut = 0;
+static size_t g_nRouterOut = 0;
 static int ServerCompileCapture(const void *pOut, unsigned int nLen, void *pUserData)
 {
 	(void)pUserData;
@@ -811,7 +822,8 @@ static void SendCompileFailure(ph7 *pEngine, ph7_socket client, const char *zRaw
 	if( g_nCompileOut == 0 ){
 		PH7_VmSetStatusLine(pVm, zLine, sizeof(zLine) - 1);
 	}
-	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zCompileOut, (int)g_nCompileOut);
+	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zRouterOut, (int)g_nRouterOut,
+		g_zCompileOut, (int)g_nCompileOut, 1);
 	ph7_vm_release(pVm);
 }
 /*
@@ -870,7 +882,8 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	nOutputLen = 0;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
 	/* Send the response using VM-set headers and status code */
-	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), pOutput, (int)nOutputLen);
+	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zRouterOut, (int)g_nRouterOut,
+		pOutput, (int)nOutputLen, 1);
 	/* Cache-owned VMs are kept for reuse; throwaways are released. */
 	if( !bCached ){
 		ph7_vm_release(pVm);
@@ -922,7 +935,35 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			pRetVal = 0;
 			ph7_vm_config(pVm, PH7_VM_CONFIG_EXEC_VALUE, &pRetVal);
 			if( pRetVal && ph7_value_is_bool(pRetVal) && !ph7_value_to_bool(pRetVal) ){
-				/* Router returned false: fall through to default file serving */
+				/* Router returned false: fall through to default file serving.
+				 * What it printed is kept for the response that follows; when
+				 * the response is not a script's, it goes out now -- with the
+				 * router's headers if its own output had sent them, and bare
+				 * otherwise (php shuts the router's request down discarding
+				 * any headers not yet sent). */
+				const void *pOutput = 0;
+				unsigned int nOutputLen = 0;
+				ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
+				if( nOutputLen > 0 ){
+					char *zOut = (char *)malloc(nOutputLen);
+					if( zOut != 0 ){
+						memcpy(zOut, pOutput, nOutputLen);
+						g_zRouterOut = zOut;
+						g_nRouterOut = nOutputLen;
+					}
+				}
+				rc = TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo);
+				if( g_nRouterOut > 0 && !(rc > 0 && IsPhpFile(zVpath) && FileExists(zFilePath, &nFileSize)) ){
+					if( pVm->bProgramSentHeaders ){
+						SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0,
+							g_zRouterOut, (int)g_nRouterOut, 0);
+					}else{
+						PH7_NetSendAll(client, g_zRouterOut, (int)g_nRouterOut);
+					}
+					free(g_zRouterOut);
+					g_zRouterOut = 0;
+					g_nRouterOut = 0;
+				}
 				if( !bCached ){
 					ph7_vm_release(pVm);
 				}
@@ -933,7 +974,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 				pOutput = 0;
 				nOutputLen = 0;
 				ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
-				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), pOutput, (int)nOutputLen);
+				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0, pOutput, (int)nOutputLen, 1);
 				if( !bCached ){
 					ph7_vm_release(pVm);
 				}
@@ -955,6 +996,9 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 							 zRawRequest, nRequestLen,
 							 zHost, iPort, zDocRoot,
 							 zRemoteAddr, iRemotePort);
+			free(g_zRouterOut);
+			g_zRouterOut = 0;
+			g_nRouterOut = 0;
 		}else{
 			ServeStaticFile(client, zFilePath, nFileSize);
 		}
