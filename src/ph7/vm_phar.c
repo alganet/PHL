@@ -6574,6 +6574,64 @@ static sxi32 PharNewIterator(ph7_context *pCtx,const char *zClass,int nArg,ph7_v
  * PharData. The source is left as it was. Its stub is not carried over: the
  * new archive gets the format's own. zExt is the extension asked for, or 0.
  */
+/*
+ * A conversion with nothing to copy, whose new name is an archive already
+ * open: php hands that archive the format asked for and goes on with the
+ * SOURCE's name as the new path. So the source must not be on disk and its
+ * name must pass the screen for the kind asked for -- each refusal naming
+ * what php's does -- and a phar-format archive, whose stub php then copies
+ * out of the conversion's empty file, cannot be written at all. Otherwise
+ * the open archive is written in its new format and returned.
+ */
+static int PharConvertReuse(ph7_context *pCtx,phl_phar *pSrc,phl_phar *pOpen,int iFmt,int bData,
+	int bGz,SyBlob *pNew,const char *zExt,int nExt)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_value sArg,sObj,*apCtor[1];
+	int iExt = 0,nExtFound = 0,rc;
+	SyBlob sSrc;
+	SyBlobInit(&sSrc,&pVm->sAllocator);
+	SyBlobAppend(&sSrc,SyBlobData(&pSrc->sPath),SyBlobLength(&pSrc->sPath));
+	SyBlobNullAppend(&sSrc);
+	if( !PharPathMissing(pVm,(const char *)SyBlobData(&sSrc)) ){
+		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"phar \"%.*s\" exists and must be unlinked prior to conversion",
+			(int)SyBlobLength(&sSrc),(const char *)SyBlobData(&sSrc));
+		SyBlobRelease(&sSrc);
+		return rc;
+	}
+	rc = PharNameDetect(pVm,(const char *)SyBlobData(&sSrc),(int)SyBlobLength(&sSrc),!bData,1,
+		&iExt,&nExtFound);
+	SyBlobRelease(&sSrc);
+	if( !rc ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",bData
+			? "data phar \"%.*s\" has invalid extension %.*s" : "phar \"%.*s\" has invalid extension %.*s",
+			(int)SyBlobLength(pNew),(const char *)SyBlobData(pNew),nExt,zExt);
+	}
+	if( iFmt == PHAR_FORMAT_PHAR ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"unable to copy stub of old phar to new phar \"%.*s\"",
+			(int)SyBlobLength(pNew),(const char *)SyBlobData(pNew));
+	}
+	pOpen->iFormat = iFmt;
+	pOpen->bData = bData;
+	pOpen->bWholeGz = bGz;
+	if( PharCommit(pOpen) != 0 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"unable to create temporary file");
+	}
+	PH7_MemObjInit(pVm,&sArg);
+	PH7_MemObjInit(pVm,&sObj);
+	ph7_value_string(&sArg,(const char *)SyBlobData(pNew),(int)SyBlobLength(pNew));
+	apCtor[0] = &sArg;
+	rc = PharNewIterator(pCtx,bData ? "PharData" : "Phar",1,apCtor,&sObj);
+	if( rc == PH7_OK ){
+		ph7_result_value(pCtx,&sObj);
+	}
+	PH7_MemObjRelease(&sObj);
+	PH7_MemObjRelease(&sArg);
+	return rc == PH7_EXCEPTION || rc == PH7_ABORT ? rc : PH7_OK;
+}
 static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int bGz,
 	const char *zExt,int nExt)
 {
@@ -6631,7 +6689,18 @@ static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int b
 	SyBlobAppend(&sNew,".",1);
 	SyBlobAppend(&sNew,zExt,(sxu32)nExt);
 	SyBlobNullAppend(&sNew);
-	if( PharFindByPath(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew)) ){
+	if( (pNew = PharFindByPath(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew))) != 0 ){
+		for( pEnt = pSrc->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+			if( !PharIsMagicName((const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName)) ){
+				break;
+			}
+		}
+		if( pEnt == 0 ){
+			/* An EMPTY conversion takes over the archive open by that name. */
+			rc = PharConvertReuse(pCtx,pSrc,pNew,iFmt,bData,bGz,&sNew,zExt,nExt);
+			SyBlobRelease(&sNew);
+			return rc;
+		}
 		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
 			"Unable to add newly converted phar \"%.*s\" to the list of phars, a phar with that name already exists",
 			(int)SyBlobLength(&sNew),(const char *)SyBlobData(&sNew));
