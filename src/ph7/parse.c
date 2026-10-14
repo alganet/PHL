@@ -1361,6 +1361,41 @@ static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
  * argument and wants the list's `)`. Right after the `(`, a `:` label or an
  * operator it still wants an argument, and names no tail.
  */
+/* Does pTok END an operand: a name or variable, a literal, a closing bracket? */
+static int ExprTokenEndsOperand(const SyToken *pTok)
+{
+	return (pTok->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
+		&& ((pTok->nType & PH7_TK_OP) == 0 || (pTok->nType & PH7_TK_RPAREN));
+}
+/*
+ * Does the `{` at pBrace open a BODY inside an expression -- a closure's
+ * (`function () {`, `fn` never has one, `use ($a) {`, `): int {`), a `match`'s
+ * arm list or an anonymous class's (`class {`, `class (1) {`) -- rather than
+ * stand where php's parser would refuse it? pFloor bounds the look back.
+ */
+static int ExprBraceOpensBody(const SyToken *pBrace,const SyToken *pFloor)
+{
+	const SyToken *pPrev = &pBrace[-1];
+	if( pPrev < pFloor ){
+		return 0;
+	}
+	if( pPrev->nType & PH7_TK_RPAREN ){
+		return 1;
+	}
+	if( (pPrev->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_CLASS ){
+		return 1;
+	}
+	/* A return type: walk back over its names and `?`/`|`/`&` to the `:` after `)`. */
+	while( pPrev > pFloor && ( (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP))
+	 || ((pPrev->nType & PH7_TK_OP) && pPrev->sData.nByte == 1
+	     && (pPrev->sData.zString[0] == '?' || pPrev->sData.zString[0] == '|' || pPrev->sData.zString[0] == '&')) ) ){
+		if( (pPrev->nType & PH7_TK_ID) && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
+			return 0;   /* a variable, `[$a {` */
+		}
+		pPrev--;
+	}
+	return pPrev > pFloor && (pPrev->nType & PH7_TK_COLON) && (pPrev[-1].nType & PH7_TK_RPAREN);
+}
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
 {
 	const SyToken *pPrev;
@@ -1368,9 +1403,7 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
 		return 0;
 	}
 	pPrev = &pTok[-1];
-	if( (pPrev->nType & PH7_TK_COMMA) == 0
-	 && ( (pPrev->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
-	   || ((pPrev->nType & PH7_TK_OP) && (pPrev->nType & PH7_TK_RPAREN) == 0) ) ){
+	if( (pPrev->nType & PH7_TK_COMMA) == 0 && !ExprTokenEndsOperand(pPrev) ){
 		return 0;
 	}
 	return ExprInCallArguments(pGen,pTok) ? "\")\"" : 0;
@@ -1690,6 +1723,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			SyToken *pStreamEnd = pGen->pEnd;
 			SyToken *pBad = 0;
 			char aNest[32];
+			sxu32 aNestLine[32];
 			sxi32 nNest = 1;
 			if( pGen->pTokenSet ){
 				SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
@@ -1698,11 +1732,32 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				}
 			}
 			aNest[0] = '[';
+			aNestLine[0] = pNode->pStart->nLine;
 			for( pCur = &pNode->pStart[1] ; pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ; pCur++ ){
-				if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB) ){
+				/* A closure's, match's or anonymous class's body nests here too: its
+				 * statements end in `;` and any `{` inside it opens a block. */
+				if( pCur->nType & PH7_TK_CCB ){
+					if( aNest[nNest-1] != '{' ){
+						pBad = pCur;   /* the scanner's crossing: `[1 }` */
+						break;
+					}
+					nNest--;
+					continue;
+				}
+				if( (pCur->nType & PH7_TK_OCB)
+				 && (aNest[nNest-1] == '{' || ExprBraceOpensBody(pCur,&pNode->pStart[1])) ){
+					aNestLine[nNest] = pCur->nLine;
+					aNest[nNest++] = '{';
+					continue;
+				}
+				if( (pCur->nType & PH7_TK_SEMI) && aNest[nNest-1] == '{' ){
+					continue;
+				}
+				if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 					break;
 				}
 				if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+					aNestLine[nNest] = pCur->nLine;
 					aNest[nNest++] = (pCur->nType & PH7_TK_LPAREN) ? '(' : '[';
 				}else if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
 					if( aNest[nNest-1] != ((pCur->nType & PH7_TK_RPAREN) ? '(' : '[') ){
@@ -1714,9 +1769,30 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			}
 			if( pBad ){
 				rc = PH7_GenUnmatchedCloser(pGen,pBad);
+			}else if( pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
+				/* The parser met the statement's `;` or a `{` inside the literal: php
+				 * names it, expecting the innermost list's closer once an element (or
+				 * nothing, or a comma) has been read, and nothing after an operator. */
+				const char *zTail = 0;
+				if( aNest[nNest-1] == '[' ){
+					if( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_COMMA)) || ExprTokenEndsOperand(&pCur[-1]) ){
+						zTail = "\"]\"";
+					}
+				}else{
+					zTail = ExprArgumentTail(pGen,pCur);
+				}
+				rc = PH7_GenSyntaxError(pGen,pCur,zTail);
+			}else if( nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
+				/* The input ended with the literal open. */
+				sxu32 nOpenLine = aNestLine[nNest-1];
+				if( pGen->nChunkEofLine > nOpenLine ){
+					rc = PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,
+						"Unclosed '%c' on line %u",aNest[nNest-1],nOpenLine);
+				}else{
+					rc = PH7_GenCompileError(pGen,E_PARSE,nOpenLine,"Unclosed '%c'",aNest[nNest-1]);
+				}
 			}else{
-				rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
-					"Short array: Missing closing bracket ']'");
+				rc = PH7_GenSyntaxError(pGen,0,0);
 			}
 			if( rc != SXERR_ABORT ){
 				rc = SXERR_SYNTAX;
