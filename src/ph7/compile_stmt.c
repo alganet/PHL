@@ -4225,6 +4225,8 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	int iUseType; /* 0=class, 1=function, 2=const */
 	int bGroup;
 	const char *zAfter = 0;  /* php's closer for a token left over at the statement's end */
+	SyBlob sNoEffect;        /* non-compound names to warn about once the statement parsed */
+	sxu32 nErrEntry = pGen->nErr;
 	nLine = pGen->pIn->nLine;
 	/* A top statement only: elsewhere this imported the name for the rest of
 	 * the file where php fails to parse. */
@@ -4251,6 +4253,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		}
 	}
 	SyBlobInit(&sPath,&pGen->pVm->sAllocator);
+	SyBlobInit(&sNoEffect,&pGen->pVm->sAllocator);
 	/* Process one or more use declarations separated by commas */
 	for(;;){
 		if( pGen->pIn >= pGen->pEnd ){
@@ -4258,7 +4261,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		}
 		SyBlobReset(&sPath);
 		if( GenStateUseRejectNsRelName(&(*pGen),nLine,"",&rc) ){
-			SyBlobRelease(&sPath);
+			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
 			GenStateSkipToStatementEnd(&(*pGen));
 			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
@@ -4278,7 +4281,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			/* `use A\ B;` -- php's parser is past the separator and wants the brace,
 			 * so it names what stood there instead. */
 			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn + 1 < pGen->pEnd ? &pGen->pIn[1] : 0,"\"{\"");
-			SyBlobRelease(&sPath);
+			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
 			GenStateSkipToStatementEnd(&(*pGen));
 			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
@@ -4288,7 +4291,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			 * so the members close the statement. */
 			rc = GenStateCompileGroupUse(&(*pGen),&sPath,iUseType,nLine);
 			if( rc == SXERR_ABORT ){
-				SyBlobRelease(&sPath);
+				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
 				return SXERR_ABORT;
 			}
 			zAfter = "\";\"";   /* a group closes the statement */
@@ -4302,15 +4305,27 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		zAfter = "\",\" or \";\"";
 		/* Default alias is the last component of the path */
 		sAlias = pLast->sData;
-		/* Check for explicit alias: use Foo\Bar as Baz */
-		if( GenStateCollectImportAlias(pGen,&sAlias,&rc) ){
-			SyBlobRelease(&sPath);
-			GenStateSkipToStatementEnd(&(*pGen));
-			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+		{
+			SyToken *pBeforeAlias = pGen->pIn;
+			sxu32 nSepPos;
+			/* Check for explicit alias: use Foo\Bar as Baz */
+			if( GenStateCollectImportAlias(pGen,&sAlias,&rc) ){
+				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+				GenStateSkipToStatementEnd(&(*pGen));
+				return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+			}
+			if( pGen->pIn == pBeforeAlias && SyBlobLength(&pGen->sNamespace) == 0
+			 && SyByteFind((const char *)SyBlobData(&sPath),SyBlobLength(&sPath),'\\',&nSepPos) != SXRET_OK ){
+				/* In the global namespace a name with no `\` imports itself: php
+				 * says so, and goes on -- once the statement has PARSED, so the
+				 * warning waits for its end (NUL-separated names). */
+				SyBlobAppend(&sNoEffect,SyBlobData(&sPath),SyBlobLength(&sPath));
+				SyBlobAppend(&sNoEffect,"\0",1);
+			}
 		}
 		rc = GenStateAddImport(&(*pGen),iUseType,&sPath,&sAlias,nLine);
 		if( rc == SXERR_ABORT ){
-			SyBlobRelease(&sPath);
+			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
 			return SXERR_ABORT;
 		}
 		/* Check for comma (multiple use declarations) */
@@ -4324,9 +4339,25 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,zAfter);
 		if( rc == SXERR_ABORT ){
+			SyBlobRelease(&sNoEffect);
 			return SXERR_ABORT;
 		}
 	}
+	if( pGen->nErr == nErrEntry ){
+		const char *zName = (const char *)SyBlobData(&sNoEffect);
+		const char *zStop = zName + SyBlobLength(&sNoEffect);
+		while( zName < zStop ){
+			sxu32 nName = (sxu32)SyStrlen(zName);
+			rc = PH7_GenCompileError(&(*pGen),E_WARNING,nLine,
+				"The use statement with non-compound name '%.*s' has no effect",(int)nName,zName);
+			if( rc == SXERR_ABORT ){
+				SyBlobRelease(&sNoEffect);
+				return SXERR_ABORT;
+			}
+			zName += nName + 1;
+		}
+	}
+	SyBlobRelease(&sNoEffect);
 	return SXRET_OK;
 }
 /*
