@@ -1122,6 +1122,8 @@ int ph7_vm_exec(ph7_vm *pVm,int *pExitStatus)
 			 return PH7_ABORT; /* Another thread have released this instance */
 	 }
 #endif
+	/* php's startup output buffer, when the configuration asks for one */
+	PH7_VmObStartup(&(*pVm));
 	/* Execute PH7 byte-code */
 	rc = PH7_VmByteCodeExec(&(*pVm));
 	if( pExitStatus ){

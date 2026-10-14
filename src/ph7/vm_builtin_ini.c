@@ -135,6 +135,11 @@ static const struct {
 	{ "openssl.cafile",           0,            VM_INI_PERDIR },
 	{ "openssl.capath",           0,            VM_INI_PERDIR },
 #endif
+	/* Read once, when a run starts: a value other than 0 opens php's own
+	 * output buffer at level 1 (PH7_VmObStartup). Neither is settable from a
+	 * script. */
+	{ "output_buffering",         "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "output_handler",           0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* ext/phar's three. `phar.readonly` is php's own default ON: every write
 	 * door refuses until an installer turns it off, which is why building an
 	 * archive is a `-d phar.readonly=0` job on a stock php too. */

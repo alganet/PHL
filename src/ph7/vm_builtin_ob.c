@@ -921,6 +921,72 @@ PH7_PRIVATE int vm_builtin_ob_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 /*
+ * php's startup buffer (php_output_activate): when the output_buffering
+ * directive is anything but 0 a run starts inside one buffer of php's own,
+ * the "default output handler", whose chunk size is the value when it is
+ * above 1 and none otherwise (1, "On", or a negative number). The value is
+ * read as php reads a quantity: digits and an optional K, M or G.
+ */
+PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm)
+{
+	VmObEntry sOb;
+	SyBlob sIni;
+	const char *z,*zEnd;
+	ph7_int64 iVal = 0;
+	int bNeg = 0;
+	SyBlobInit(&sIni,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"output_buffering",&sIni);
+	z = (const char *)SyBlobData(&sIni);
+	zEnd = &z[SyBlobLength(&sIni)];
+	while( z < zEnd && (*z == ' ' || *z == '\t') ){
+		z++;
+	}
+	if( z < zEnd && (*z == '-' || *z == '+') ){
+		bNeg = *z == '-';
+		z++;
+	}
+	while( z < zEnd && *z >= '0' && *z <= '9' ){
+		if( iVal < ((ph7_int64)1 << 40) ){
+			iVal = iVal * 10 + (*z - '0');
+		}
+		z++;
+	}
+	if( z < zEnd ){
+		switch( *z ){
+		case 'k': case 'K': iVal <<= 10; break;
+		case 'm': case 'M': iVal <<= 20; break;
+		case 'g': case 'G': iVal <<= 30; break;
+		default: break;
+		}
+	}
+	SyBlobRelease(&sIni);
+	if( bNeg ){
+		iVal = -iVal;
+	}
+	if( iVal == 0 || SySetUsed(&pVm->aOB) > 0 ){
+		return;
+	}
+	SyZero(&sOb,sizeof(sOb));
+	PH7_MemObjInit(pVm,&sOb.sCallback);
+	SyBlobInit(&sOb.sOB,&pVm->sAllocator);
+	sOb.iFlags = PH7_OB_STDFLAGS;
+	sOb.nChunk = iVal > 1 ? iVal : 0;
+	sOb.nSize = VmObInitSize(&sOb);
+	if( SySetPut(&pVm->aOB,(const void *)&sOb) != SXRET_OK ){
+		PH7_MemObjRelease(&sOb.sCallback);
+		return;
+	}
+	{
+		ph7_output_consumer *pCons = &pVm->sVmConsumer;
+		if( pCons->xConsumer != VmObConsumer ){
+			pCons->xDef = pCons->xConsumer;
+			pCons->pDefData = pCons->pUserData;
+			pCons->xConsumer = VmObConsumer;
+			pCons->pUserData = pVm;
+		}
+	}
+}
+/*
  * bool ob_flush(void)
  *  Flush (send) the output buffer.
  * Parameter
