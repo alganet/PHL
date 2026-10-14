@@ -918,6 +918,7 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	sxu32 nDefault = 0;  /* inline form: where the default arm's body starts */
 	int bInline;
 	SyToken *pSubjEnd,*pBodyEnd,*pSavedEnd;
+	const char *zSaveCloser = pGen->zClauseCloser; /* the arms set their own, then put it back */
 	int bHasDefault = 0;
 	sxu32 nLine;
 	sxi32 rc;
@@ -943,7 +944,15 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	/* Compile subject inline — result stays on the caller's operand stack */
 	pSavedEnd = pGen->pEnd;
 	pGen->pEnd = pSubjEnd;
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	{
+		/* The subject sits in parentheses: a stray token there has no tail. */
+		int nSaveCommaOk = pGen->nCommaExprOk;
+		pGen->zClauseCloser = 0;
+		pGen->nCommaExprOk = 0;
+		rc = PH7_CompileExpr(&(*pGen),0,0);
+		pGen->zClauseCloser = zSaveCloser;
+		pGen->nCommaExprOk = nSaveCommaOk;
+	}
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
@@ -1027,8 +1036,10 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				SySetInit(&sCondBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
+				pGen->zClauseCloser = "\"=>\""; /* a condition is followed by `,` or `=>` */
 				rc = bInline ? GenStateMatchInlineCond(pGen,pCondStart,pArrow,&aHits)
 					: GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
+				pGen->zClauseCloser = zSaveCloser;
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -1052,8 +1063,10 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			if( pCondStart < pArrow ){
 				SySet sCondBc;
 				SySetInit(&sCondBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
+				pGen->zClauseCloser = "\"=>\""; /* a condition is followed by `,` or `=>` */
 				rc = bInline ? GenStateMatchInlineCond(pGen,pCondStart,pArrow,&aHits)
 					: GenStateCompileMatchSubExpr(pGen,pCondStart,pArrow,&sCondBc);
+				pGen->zClauseCloser = zSaveCloser;
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -1078,7 +1091,9 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				GenStateMatchPatch(pGen,&aHits);
 			}
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0); /* the subject */
+			pGen->zClauseCloser = "\"}\""; /* an arm's result: php wants the body's `}` */
 			rc = GenStateMatchInlineExpr(pGen,pResStart,pResEnd);
+			pGen->zClauseCloser = zSaveCloser;
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -1091,7 +1106,9 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				GenStateMatchPatch(pGen,&aHits);
 			}
 		}else{
+			pGen->zClauseCloser = "\"}\"";
 			rc = GenStateCompileMatchSubExpr(pGen,pResStart,pResEnd,&sArm.aResult);
+			pGen->zClauseCloser = zSaveCloser;
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}

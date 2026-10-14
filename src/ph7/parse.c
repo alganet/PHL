@@ -2795,8 +2795,16 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 }
 		 if( iCur - iLeft > 1 ){
 			 sxi32 j;
-			 /* Recurse and process this expression */
+			 /* Recurse and process this expression. Inside a grouping paren php
+			  * still wants an operator or the `)`, too many tokens to list: a
+			  * stray token there carries no "expecting" tail. */
+			 const char *zSaveCloser = pGen->zClauseCloser;
+			 int nSaveCommaOk = pGen->nCommaExprOk;
+			 pGen->zClauseCloser = 0;
+			 pGen->nCommaExprOk = 0;
 			 rc = ExprMakeTree(&(*pGen),&apNode[iLeft + 1],iCur - iLeft - 1);
+			 pGen->zClauseCloser = zSaveCloser;
+			 pGen->nCommaExprOk = nSaveCommaOk;
 			 if( rc != SXRET_OK ){
 				 return rc;
 			 }

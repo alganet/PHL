@@ -89,7 +89,12 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
 	 * const-expression belonging to the current class (see iInMemberDefault) — so
 	 * __TRAIT__ in it reads pCurClass rather than walking into the enclosing method. */
 	pGen->iInMemberDefault++;
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	{
+		const char *zSaveCloser = pGen->zClauseCloser;
+		pGen->zClauseCloser = "\")\""; /* a stray token: php wants the parameter list's `)` */
+		rc = PH7_CompileExpr(&(*pGen),0,0);
+		pGen->zClauseCloser = zSaveCloser;
+	}
 	pGen->iInMemberDefault--;
 	/* Emit the done instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);

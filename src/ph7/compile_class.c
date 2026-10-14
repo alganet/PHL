@@ -950,9 +950,14 @@ loop:
 	/* Swap bytecode container */
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&pCons->aByteCode);
-	/* Compile constant value.
-	 */
-	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+	/* Compile constant value. A stray token in it is php's parse error expecting
+	 * the declaration list's `,` or `;`. */
+	{
+		const char *zSaveCloser = pGen->zClauseCloser;
+		pGen->zClauseCloser = "\",\" or \";\"";
+		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		pGen->zClauseCloser = zSaveCloser;
+	}
 	if( rc == SXERR_EMPTY ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Empty constant '%z' value",pName);
 		if( rc == SXERR_ABORT ){
@@ -1519,7 +1524,12 @@ loop:
 		/* Compile attribute value. The default is a const-expression belonging to
 		 * pClass (see iInMemberDefault) — __TRAIT__ in it reads pCurClass. */
 		pGen->iInMemberDefault++;
-		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		{
+			const char *zSaveCloser = pGen->zClauseCloser;
+			pGen->zClauseCloser = "\",\" or \";\""; /* the declaration list's */
+			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+			pGen->zClauseCloser = zSaveCloser;
+		}
 		pGen->iInMemberDefault--;
 		if( rc == SXERR_EMPTY ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Attribute '%z': Missing default value",pName);
@@ -5152,7 +5162,12 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		 * (same technique as class constants). */
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&pCase->aByteCode);
-		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		{
+			const char *zSaveCloser = pGen->zClauseCloser;
+			pGen->zClauseCloser = "\";\""; /* a case declares one name */
+			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+			pGen->zClauseCloser = zSaveCloser;
+		}
 		if( rc == SXERR_EMPTY ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Empty value for enum case %z::%z",&pClass->sDisp,pName);
