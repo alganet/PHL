@@ -568,15 +568,11 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* Expect '(' */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
-		if( pGen->pIn < pGen->pEnd ){
-			PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
-				"syntax error, unexpected %s \"%z\", expecting \"(\"",
-				TokenTypeName(pGen->pIn->nType),&pGen->pIn->sData);
-		}else{
-			PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
-				"syntax error, unexpected end of file, expecting \"(\"");
-		}
-		return SXERR_SYNTAX;
+		/* php names the token that stands there -- past this node's slice when
+		 * the slice ran out (the statement's `;`), the end of the file only when
+		 * the input did. */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"(\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	pGen->pIn++; /* Jump '(' */
 	/* Delimit the parameter list */
@@ -648,15 +644,8 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* Expect '=>' */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_ARRAY_OP) == 0 ){
-		if( pGen->pIn < pGen->pEnd ){
-			PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
-				"syntax error, unexpected %s \"%z\", expecting \"=>\"",
-				TokenTypeName(pGen->pIn->nType),&pGen->pIn->sData);
-		}else{
-			PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
-				"syntax error, unexpected end of file, expecting \"=>\"");
-		}
-		return SXERR_SYNTAX;
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"=>\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	pGen->pIn++; /* Jump '=>' */
 	pBodyStart = pGen->pIn;
