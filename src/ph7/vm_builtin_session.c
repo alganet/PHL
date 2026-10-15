@@ -2270,6 +2270,25 @@ PH7_PRIVATE sxi32 PH7_VmInstallSession(ph7_vm *pVm)
 	return VmSessInstallClasses(pVm);
 }
 
+/*
+ * session.auto_start: php starts the session from its request startup, before
+ * the script is compiled, and records no place it was started from -- which is
+ * why its refusals for an active session then say "(session started
+ * automatically)".
+ */
+PH7_PRIVATE void PH7_VmSessionAutoStart(ph7_vm *pVm)
+{
+	ph7_value sRes;
+	if( !PH7_VmIniGetBool(pVm,"session.auto_start",0) || pVm->iSessStatus == VM_SESSION_ACTIVE ){
+		return;
+	}
+	PH7_MemObjInit(pVm,&sRes);
+	VmSessCall(pVm,"session_start",0,0,&sRes);
+	PH7_MemObjRelease(&sRes);
+	SyBlobReset(&pVm->sSessStartFile);
+	pVm->nSessStartLine = 0;
+}
+
 #endif /* PH7_DISABLE_DISK_IO */
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
 
@@ -2277,4 +2296,5 @@ PH7_PRIVATE sxi32 PH7_VmInstallSession(ph7_vm *pVm)
 /* Tiny build: no sessions (builtin funcs / disk IO disabled) */
 PH7_PRIVATE sxi32 PH7_VmInstallSession(ph7_vm *pVm){ (void)pVm; return SXRET_OK; }
 PH7_PRIVATE void PH7_VmSessionShutdown(ph7_vm *pVm){ (void)pVm; }
+PH7_PRIVATE void PH7_VmSessionAutoStart(ph7_vm *pVm){ (void)pVm; }
 #endif

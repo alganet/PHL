@@ -1741,7 +1741,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	/* Never listed up front; the last two only by the CLI. */
 	static const char * const azDrop[] = { "_SESSION", "_HEADER", "argv", "argc" };
 	ph7_hashmap *pMap = pVm->pGlobal;
-	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit)];
+	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit) + 1];
 	ph7_hashmap_node *pNode;
 	int bHttp = pVm->bHttpContext;
 	sxu32 nHead = 0;
@@ -1767,9 +1767,22 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 		}
 	}
 	/* The rest go first, in php's order: the startup set (whose _SERVER is a
-	 * named one under the server), then the named ones in naming order. */
+	 * named one under the server), then the named ones in naming order. A
+	 * session.auto_start session is started between the two halves of the
+	 * startup set, and that is where _SESSION joins (even when it failed
+	 * reading: php's track init came first). */
 	for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsHead) ; ++n ){
 		int bJit = bHttp && n == SX_ARRAYSIZE(azGlobalsHead) - 1; /* _SERVER */
+		if( n == SX_ARRAYSIZE(azGlobalsHead) - 1 && pVm->nSessUndefIdx == 0 ){
+			SyHashEntry *pSess = PH7_VmSuperGet(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
+			if( pSess ){
+				VmHashmapRefInsert(pMap,"_SESSION",sizeof("_SESSION")-1,
+					(sxu32)SX_PTR_TO_INT(pSess->pUserData));
+				if( (pNode = VmGlobalsNode(pMap,"_SESSION")) != 0 ){
+					apHead[nHead++] = pNode;
+				}
+			}
+		}
 		if( !bJit && (pNode = VmGlobalsNode(pMap,azGlobalsHead[n])) != 0 ){
 			apHead[nHead++] = pNode;
 		}
@@ -1825,6 +1838,12 @@ PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte)
 {
 	sxu32 n;
 	if( !pVm->bGlobalsArranged ){
+		if( nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0 ){
+			/* A session.auto_start session: defined now, and listed where
+			 * PH7_VmArrangeGlobals puts it. */
+			pVm->nSessUndefIdx = 0;
+			return;
+		}
 		for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsJit) ; ++n ){
 			if( nByte == SyStrlen(azGlobalsJit[n])
 			 && SyMemcmp(zName,azGlobalsJit[n],nByte) == 0 && !VmGlobalsNamed(pVm,n) ){
@@ -3945,6 +3964,11 @@ PH7_PRIVATE void PH7_VmAppendWhere(ph7_vm *pVm,SyBlob *pMsg,int bSessionActive)
 	int bHave = bSessionActive ? PH7_VmSessionOrigin(pVm,&sFile,&nLine)
 	                           : PH7_VmOutputOrigin(pVm,&sFile,&nLine);
 	if( !bHave ){
+		if( bSessionActive && PH7_VmIniGetBool(pVm,"session.auto_start",0) ){
+			/* No script started it: php's session.auto_start one. */
+			SyBlobAppend(pMsg," (session started automatically)",
+				sizeof(" (session started automatically)")-1);
+		}
 		return;
 	}
 	{
@@ -9608,6 +9632,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	}
 	/* Set the execution magic number  */
 	pVm->nMagic = PH7_VM_EXEC;
+	PH7_VmSessionAutoStart(&(*pVm));
 	PH7_VmArrangeGlobals(&(*pVm));
 	/* Execute the program. A top-level OP_SPREAD may realloc the operand stack;
 	 * pass &pVm->aOps so the growth updates the field that VM release frees. */
