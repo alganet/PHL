@@ -6481,7 +6481,7 @@ struct ph7_sig_param
 };
 PH7_PRIVATE int PH7_NativeSigParam(const char *zSig,int iPos,ph7_sig_param *pOut);
 PH7_PRIVATE void PH7_NativeSigDefaultText(ph7_vm *pVm,const SyString *pDef,SyBlob *pOut);
-PH7_PRIVATE int PH7_ClassFoldDefaultCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced);
+PH7_PRIVATE int PH7_ClassFoldDefaultCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced,ph7_class *pScope);
 PH7_PRIVATE int PH7_ClassFoldDefault(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut);
 PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
 	ph7_class_method *pParent,ph7_class_method *pChild,int bCtorExempt);

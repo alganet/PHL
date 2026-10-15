@@ -1558,7 +1558,7 @@ loop:
 		ph7_value sVal;
 		PH7_MemObjInit(pGen->pVm,&sVal);
 		if( PH7_ClassFoldDefaultCompile(pGen->pVm,&pAttr->aByteCode,&sVal,
-				SyBlobLength(&pGen->sNamespace) > 0) ){
+				SyBlobLength(&pGen->sNamespace) > 0,pClass) ){
 			SyBlob sMsg;
 			int bWasInt;
 			if( bRealLit && (sVal.iFlags & MEMOBJ_REAL) ){

@@ -674,7 +674,7 @@ static int OoDeclDefScreenEx(ph7_vm *pVm,SySet *pByteCode,sxu32 nLen,int *pnName
 			*pnNames = -0x10000;
 			break;
 		case PH7_OP_LOAD_MAP: case PH7_OP_LOAD_IDX:
-		case PH7_OP_CAT:
+		case PH7_OP_CAT: case PH7_OP_SNAPSHOT:
 		case PH7_OP_CVT_INT: case PH7_OP_CVT_STR: case PH7_OP_CVT_REAL:
 		case PH7_OP_CVT_BOOL: case PH7_OP_CVT_NUMC: case PH7_OP_CVT_NULL:
 		case PH7_OP_UMINUS: case PH7_OP_UPLUS: case PH7_OP_BITNOT: case PH7_OP_LNOT:
@@ -708,10 +708,123 @@ static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
  * bNamespaced: the declaration is inside a namespace, where only a fully
  * qualified name can be one of those.
  */
-PH7_PRIVATE int PH7_ClassFoldDefaultCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced)
+/*
+ * The class constant a `Cls::NAME` triple (LOADC class, LOADC name, static MEMBER)
+ * names, when php's compiler would substitute it (zend_try_ct_eval_class_const):
+ * `self` or the class being declared (pScope), or a class already declared --
+ * never `static`/`parent`, never one an autoloader would have to find -- whose
+ * constant this scope may read and which is not a trait's.
+ */
+static const SyString * OoDeclLiteral(ph7_vm *pVm,VmInstr *pIn,SyString *pOut);
+static ph7_class_attr * OoCompileClassConstant(ph7_vm *pVm,ph7_class *pScope,VmInstr *pCls,VmInstr *pName)
 {
-	return OoDeclDefScreenEx(pVm,pByteCode,OoDeclDefLength(pByteCode),0,bNamespaced ? 2 : 1)
+	SyString sCls,sName;
+	ph7_class *pClass = 0;
+	ph7_class_attr *pAttr;
+	if( OoDeclLiteral(pVm,pCls,&sCls) == 0 || OoDeclLiteral(pVm,pName,&sName) == 0 ){
+		return 0;
+	}
+	if( sCls.nByte == sizeof("self")-1 && SyStrnicmp(sCls.zString,"self",sizeof("self")-1) == 0 ){
+		pClass = pScope;
+	}else if( (sCls.nByte == sizeof("static")-1 && SyStrnicmp(sCls.zString,"static",sCls.nByte) == 0)
+	       || (sCls.nByte == sizeof("parent")-1 && SyStrnicmp(sCls.zString,"parent",sCls.nByte) == 0) ){
+		return 0;
+	}else{
+		const char *zName = sCls.zString;
+		sxu32 nName = sCls.nByte;
+		SyHashEntry *pEntry;
+		PH7_VmClassNameAnchor(&zName,&nName);
+		if( pScope && nName == pScope->sName.nByte
+		 && SyStrnicmp(zName,pScope->sName.zString,nName) == 0 ){
+			pClass = pScope;
+		}else if( (pEntry = PH7_VmClassEntry(pVm,zName,nName)) != 0 ){
+			pClass = (ph7_class *)pEntry->pUserData;
+		}
+	}
+	if( pClass == 0 || (pClass->iFlags & PH7_CLASS_TRAIT) ){
+		return 0;
+	}
+	pAttr = PH7_ClassExtractConstant(pClass,sName.zString,sName.nByte);
+	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
+	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
+		return 0;
+	}
+	if( pAttr->iProtection == PH7_CLASS_PROT_PRIVATE || pAttr->iProtection == PH7_CLASS_PROT_PROTECTED ){
+		if( pClass != pScope ){
+			return 0;
+		}
+	}
+	return pAttr;
+}
+static int OoFoldCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced,ph7_class *pScope,int nDepth);
+/*
+ * A copy of pByteCode in which every class constant php's compiler substitutes
+ * is its folded value already (one LOADC, then two NOOPs, so no jump target
+ * moves). Answers 0 when nothing was substituted.
+ */
+static int OoSubstClassConstants(ph7_vm *pVm,SySet *pByteCode,SySet *pCopy,int bNamespaced,ph7_class *pScope,int nDepth)
+{
+	sxu32 nLen = SySetUsed(pByteCode),n;
+	int nSubst = 0;
+	for( n = 0 ; n < nLen ; ++n ){
+		SySetPut(pCopy,SySetAt(pByteCode,n));
+	}
+	for( n = 0 ; n + 2 < nLen ; ++n ){
+		VmInstr *aIn = (VmInstr *)SySetBasePtr(pCopy);
+		ph7_class_attr *pAttr;
+		ph7_value sVal,*pLit;
+		sxu32 nIdx;
+		if( aIn[n].iOp != PH7_OP_LOADC || aIn[n+1].iOp != PH7_OP_LOADC
+		 || aIn[n+2].iOp != PH7_OP_MEMBER || aIn[n+2].iP1 != 1 || aIn[n+2].iP2 != PH7_MEMBER_READ ){
+			continue;
+		}
+		pAttr = OoCompileClassConstant(pVm,pScope,&aIn[n],&aIn[n+1]);
+		if( pAttr == 0 || SySetUsed(&pAttr->aByteCode) < 1 ){
+			continue;
+		}
+		PH7_MemObjInit(pVm,&sVal);
+		if( !OoFoldCompile(pVm,&pAttr->aByteCode,&sVal,bNamespaced,pScope,nDepth + 1)
+		 || (sVal.iFlags & (MEMOBJ_OBJ|MEMOBJ_RES)) ){
+			PH7_MemObjRelease(&sVal);
+			continue;
+		}
+		pLit = PH7_ReserveConstObj(pVm,&nIdx);
+		if( pLit == 0 ){
+			PH7_MemObjRelease(&sVal);
+			continue;
+		}
+		PH7_MemObjInit(pVm,pLit);
+		PH7_MemObjStore(&sVal,pLit);
+		PH7_MemObjRelease(&sVal);
+		aIn = (VmInstr *)SySetBasePtr(pCopy);
+		aIn[n].iP1 = 0;
+		aIn[n].iP2 = (sxi32)nIdx;
+		aIn[n+1].iOp = PH7_OP_NOOP;
+		aIn[n+2].iOp = PH7_OP_NOOP;
+		nSubst++;
+		n += 2;
+	}
+	return nSubst;
+}
+static int OoFoldCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced,ph7_class *pScope,int nDepth)
+{
+	SySet sCopy;
+	int bOk;
+	if( nDepth > 8 ){
+		return 0;
+	}
+	SySetInit(&sCopy,&pVm->sAllocator,sizeof(VmInstr));
+	if( OoSubstClassConstants(pVm,pByteCode,&sCopy,bNamespaced,pScope,nDepth) ){
+		pByteCode = &sCopy;
+	}
+	bOk = OoDeclDefScreenEx(pVm,pByteCode,OoDeclDefLength(pByteCode),0,bNamespaced ? 2 : 1)
 		&& PH7_VmEvalConstExpr(pVm,pByteCode,pOut);
+	SySetRelease(&sCopy);
+	return bOk;
+}
+PH7_PRIVATE int PH7_ClassFoldDefaultCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced,ph7_class *pScope)
+{
+	return OoFoldCompile(pVm,pByteCode,pOut,bNamespaced,pScope,0);
 }
 /*
  * The value a compiled default FOLDS to, or FALSE where php's compiler would have
