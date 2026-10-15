@@ -3664,8 +3664,16 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				  iRight++;
 			  }
 			  if( iRight > iCur + 1 ){
-				  /* Recurse and process the then expression */
+				  /* Recurse and process the then expression. php still wants its `:`
+				   * or an operator there, too many tokens to list: a stray token in
+				   * it carries no "expecting" tail, whatever closes the statement. */
+				  const char *zSaveCloser = pGen->zClauseCloser;
+				  int nSaveCommaOk = pGen->nCommaExprOk;
+				  pGen->zClauseCloser = 0;
+				  pGen->nCommaExprOk = 0;
 				  rc = ExprMakeTree(&(*pGen),&apNode[iCur + 1],iRight - iCur - 1);
+				  pGen->zClauseCloser = zSaveCloser;
+				  pGen->nCommaExprOk = nSaveCommaOk;
 				  if( rc != SXRET_OK ){
 					  return rc;
 				  }
