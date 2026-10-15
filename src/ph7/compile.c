@@ -6895,6 +6895,23 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		/* Code php never compiles: nothing but its grammar may be refused. */
 		return SXRET_OK;
 	}
+	if( pGen->pDeclDefer && nErrType == E_ERROR ){
+		/* A link refusal of a class php links where its declaration runs: the
+		 * first one is what that statement raises (PH7_VmDeclareHiddenClass). */
+		ph7_class *pDefer = pGen->pDeclDefer;
+		if( pDefer->zDeclFatal == 0 ){
+			SyBlob sMsg;
+			SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
+			va_start(ap,zFormat);
+			SyBlobFormatAp(&sMsg,zFormat,ap);
+			va_end(ap);
+			pDefer->zDeclFatal = SyMemBackendStrDup(&pGen->pVm->sAllocator,
+				(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));
+			pDefer->nDeclFatalLine = nLine;
+			SyBlobRelease(&sMsg);
+		}
+		return SXRET_OK;
+	}
 	if( pGen->bDeclQuiet && nErrType != E_ERROR && nErrType != E_PARSE
 	 && nErrType != PH7_E_COMPILE_THROW ){
 		/* A deferred declaration's re-compile: the file's own compile already said

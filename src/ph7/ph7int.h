@@ -1137,6 +1137,9 @@ struct ph7_gen_state
 	                       * Saved/restored with pCurClass. */
 	/* Whose SIGNATURE is being parsed, for php's scope-keyword screen -- see iSigScope. */
 #define PH7_SIGSCOPE_MEMBER  0
+	ph7_class *pDeclDefer; /* the class whose LINK is running, when php links it only where
+	                       * its declaration runs: a fatal raised meanwhile is kept on it
+	                       * (zDeclFatal) instead of stopping the compile */
 	struct ph7_vm_func *pSigFunc; /* the function whose PARAMETER LIST is compiling: its defaults
 	                       * name it in __FUNCTION__/__METHOD__ before its block opens */
 #define PH7_SIGSCOPE_CLOSURE 1
@@ -2551,6 +2554,7 @@ struct ph7_class
 	char *zDeclFatal;     /* A link-time refusal php raises only where the declaration
 	                       * RUNS (a class it does not early-bind): the sentence, raised
 	                       * by PH7_VmDeclareHiddenClass. NULL when there is none. */
+	sxu32 nDeclFatalLine; /* ...and the line php names for it */
 	SyHash hDerived;      /* Derived [child] classes */
 	SyString sName;       /* Class full qualified name */
 	SyString sDisp;       /* The name a MESSAGE shows, aliasing sName's buffer. The two differ

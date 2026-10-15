@@ -4984,7 +4984,7 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
  * instantiates it. An ANONYMOUS one is not asked here -- see PH7_VmNewAnonAbstractGap,
  * the OP_NEW half.
  */
-static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass,int bWhereRun)
+static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass)
 {
 	SyBlob sMsg;
 	sxi32 rc;
@@ -4993,15 +4993,6 @@ static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass,
 	}
 	SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
 	if( PH7_ClassAbstractGap(pGen->pVm,pClass,&sMsg) == 0 ){
-		SyBlobRelease(&sMsg);
-		return SXRET_OK;
-	}
-	if( bWhereRun ){
-		/* php links a class it does not early-bind where its statement runs, so
-		 * the code above the declaration runs first (and `php -l` never sees the
-		 * refusal). Keep the sentence for PH7_VmDeclareHiddenClass. */
-		pClass->zDeclFatal = SyMemBackendStrDup(&pGen->pVm->sAllocator,
-			(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));
 		SyBlobRelease(&sMsg);
 		return SXRET_OK;
 	}
@@ -6702,6 +6693,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	sxu32 nErrEntry = pGen->nErr; /* errors already reported when this class started */
 	SyString *pName;
 	sxi32 nKwrd;
+	int bWhereRun;
 	sxi32 rc;
 	if( pAnonName == 0 ){
 		/* Deferral gate: an unresolvable parent/interface/trait —
@@ -7134,7 +7126,25 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	/* Apply collected traits (per use-statement) before installing the class.
 	 * Each use-statement carries its own set of traits and optional resolution block.
 	 */
+	/* php's early binding rule (GenStateGuardClassRedeclaration's): only an
+	 * unconditional top-level class with no interface, trait, enum or
+	 * __toString and no late-bound parent is linked -- and refused -- at
+	 * compile time. Any other is linked where its declaration runs, so its
+	 * link refusals are kept for that moment (pDeclDefer). A conditional one
+	 * reaches here before it runs only under -l, which never runs it. */
+	bWhereRun = !pGen->pVm->bCompilingBuiltin && !pGen->bDeclCheck && pGen->nErr == 0;
+	if( GenStateUnconditionalTopLevel(pGen) ){
+		bWhereRun = bWhereRun
+			&& (SySetUsed(&aInterfaces) > 0 || SySetUsed(&aUseEntries) > 0
+			 || (pClass->iFlags & PH7_CLASS_ENUM)
+			 || SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1)
+			 || (pBase && (pBase->iFlags & PH7_CLASS_LATEBIND)));
+	}else{
+		bWhereRun = bWhereRun && pGen->pVm->bSyntaxCheck;
+	}
+	pGen->pDeclDefer = bWhereRun ? pClass : 0;
 	rc = GenStateApplyTraitUses(&(*pGen),pClass,&aUseEntries);
+	pGen->pDeclDefer = 0;
 	if( rc == SXERR_ABORT ){
 		SySetRelease(&aUseEntries);
 		SySetRelease(&aInterfaces);
@@ -7167,6 +7177,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	}
 	/* Install the class */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
+	pGen->pDeclDefer = bWhereRun ? pClass : 0;
 	if( rc == SXRET_OK ){
 		ph7_class **apInterface;
 		sxu32 n;
@@ -7176,6 +7187,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			if( rc == SXRET_OK && GenStateCheckVirtualDefaults(&(*pGen),pClass) == SXERR_ABORT ){
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7238,6 +7250,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aInterfaces);
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7247,25 +7260,18 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			SySetRelease(&aInterfaces);
 			SySetRelease(&aOvMeth);
 			SySetRelease(&aOvProp);
+			pGen->pDeclDefer = 0;
 			return SXERR_ABORT;
 		}
 		/* Check for unimplemented abstract methods in concrete classes */
 		if( rc == SXRET_OK ){
-			/* php's early binding rule (GenStateGuardClassRedeclaration's): an
-			 * unconditional top-level class with no interface, trait, enum or
-			 * __toString and no late-bound parent is linked at compile time. */
-			int bWhereRun = !pGen->pVm->bCompilingBuiltin && !pGen->bDeclCheck
-				&& GenStateUnconditionalTopLevel(pGen)
-				&& (SySetUsed(&aInterfaces) > 0 || SySetUsed(&aUseEntries) > 0
-				 || (pClass->iFlags & PH7_CLASS_ENUM)
-				 || SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1)
-				 || (pClass->pBase && (pClass->pBase->iFlags & PH7_CLASS_LATEBIND)));
-			sxi32 rcCheck = GenStateCheckAbstractMethods(&(*pGen),pClass,bWhereRun);
+			sxi32 rcCheck = GenStateCheckAbstractMethods(&(*pGen),pClass);
 			if( rcCheck == SXERR_ABORT ){
 				SySetRelease(&aUseEntries);
 				SySetRelease(&aInterfaces);
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7280,15 +7286,17 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aInterfaces);
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
 	}
+	pGen->pDeclDefer = 0;
 	SySetRelease(&aUseEntries);
 	SySetRelease(&aInterfaces);
 	SySetRelease(&aOvMeth);
 	SySetRelease(&aOvProp);
-	if( rc != SXRET_OK ){
+	if( rc != SXRET_OK && pClass->zDeclFatal == 0 ){
 		PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
 	}
