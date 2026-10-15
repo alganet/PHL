@@ -618,7 +618,34 @@ static sxu32 OoDeclDefLength(SySet *pByteCode)
  * SySet twin of the instanceof folder's GenStateInstanceofFoldsLhs, which asks
  * the same question of the generator's live stream.
  */
-static int OoDeclDefScreen(SySet *pByteCode,sxu32 nLen,int *pnNames)
+/*
+ * TRUE when constant load pIn names one of the ENGINE's constants, which php's
+ * compiler substitutes: iEngine 1 when the name cannot mean a namespaced
+ * constant (no namespace), 2 when only a fully qualified one can (inside one).
+ */
+static int OoLoadsEngineConstant(ph7_vm *pVm,VmInstr *pIn,int iEngine)
+{
+	ph7_value *pLit;
+	const char *zName;
+	sxu32 nName;
+	SyHashEntry *pEntry;
+	if( iEngine == 0 || (iEngine == 2 && (pIn->iP1 & PH7_LOADC_ABSOLUTE) == 0) ){
+		return 0;
+	}
+	pLit = (ph7_value *)SySetAt(&pVm->aLitObj,(sxu32)pIn->iP2);
+	if( pLit == 0 || (pLit->iFlags & MEMOBJ_STRING) == 0 ){
+		return 0;
+	}
+	zName = (const char *)SyBlobData(&pLit->sBlob);
+	nName = SyBlobLength(&pLit->sBlob);
+	while( nName > 0 && zName[0] == '\\' ){
+		zName++;
+		nName--;
+	}
+	pEntry = SyHashGet(&pVm->hConstant,(const void *)zName,nName);
+	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
+}
+static int OoDeclDefScreenEx(ph7_vm *pVm,SySet *pByteCode,sxu32 nLen,int *pnNames,int iEngine)
 {
 	sxu32 n;
 	for( n = 0 ; n < nLen ; ++n ){
@@ -628,7 +655,7 @@ static int OoDeclDefScreen(SySet *pByteCode,sxu32 nLen,int *pnNames)
 		}
 		switch( pIn->iOp ){
 		case PH7_OP_LOADC:
-			if( pIn->iP1 & PH7_LOADC_EXPAND ){
+			if( (pIn->iP1 & PH7_LOADC_EXPAND) && !OoLoadsEngineConstant(pVm,pIn,iEngine) ){
 				if( pnNames == 0 ){
 					return 0; /* a constant NAME -- php keeps it unfolded */
 				}
@@ -664,9 +691,24 @@ static int OoDeclDefScreen(SySet *pByteCode,sxu32 nLen,int *pnNames)
 	}
 	return nLen > 0;
 }
+static int OoDeclDefScreen(SySet *pByteCode,sxu32 nLen,int *pnNames)
+{
+	return OoDeclDefScreenEx(0,pByteCode,nLen,pnNames,0);
+}
 static int OoDeclDefFoldable(SySet *pByteCode,sxu32 nLen)
 {
 	return OoDeclDefScreen(pByteCode,nLen,0);
+}
+/*
+ * PH7_ClassFoldDefault at COMPILE time, where php's compiler also substitutes
+ * the engine's own constants (`float $f = PHP_INT_MAX` folds, and so converts);
+ * bNamespaced: the declaration is inside a namespace, where only a fully
+ * qualified name can be one of those.
+ */
+PH7_PRIVATE int PH7_ClassFoldDefaultCompile(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut,int bNamespaced)
+{
+	return OoDeclDefScreenEx(pVm,pByteCode,OoDeclDefLength(pByteCode),0,bNamespaced ? 2 : 1)
+		&& PH7_VmEvalConstExpr(pVm,pByteCode,pOut);
 }
 /*
  * The value a compiled default FOLDS to, or FALSE where php's compiler would have

@@ -1557,7 +1557,8 @@ loop:
 		 * computed `4/2`, which php folds to an int. */
 		ph7_value sVal;
 		PH7_MemObjInit(pGen->pVm,&sVal);
-		if( PH7_ClassFoldDefault(pGen->pVm,&pAttr->aByteCode,&sVal) ){
+		if( PH7_ClassFoldDefaultCompile(pGen->pVm,&pAttr->aByteCode,&sVal,
+				SyBlobLength(&pGen->sNamespace) > 0) ){
 			SyBlob sMsg;
 			int bWasInt;
 			if( bRealLit && (sVal.iFlags & MEMOBJ_REAL) ){
