@@ -2884,6 +2884,9 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 				}
 			}else{
 				pGen->pIn++;
+				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					PH7_GenNoteCvName(pGen,pGen->pIn);   /* `global $a` names a CV */
+				}
 				if( pGen->pIn >= pGen->pEnd ){
 					/* Emit a warning */
 					PH7_GenCompileError(&(*pGen),E_WARNING,pGen->pIn[-1].nLine,"global: Empty variable name");
@@ -3343,6 +3346,9 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 				}
 				goto Synchronize;
 			}
+			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				PH7_GenNoteCvName(pGen,&pGen->pIn[1]);   /* `static $s` names a CV */
+			}
 			/* Compile the expression holding the variable */
 			{
 				/* A declarator that runs on is php's `expecting "," or ";"`. */
@@ -3388,6 +3394,7 @@ Declarator:
 	pGen->pIn++;
 	/* Extract variable name */
 	pName = &pGen->pIn->sData;
+	PH7_GenNoteCvName(pGen,pGen->pIn);   /* `static $s` names a CV */
 	/* php refuses `static $this;` at the declaration — the name is not a slot a
 	 * function may own. */
 	if( pName->nByte == sizeof("this")-1
@@ -5156,6 +5163,7 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 		return SXERR_INVALID;
 	}
 	pGen->pIn++; /* '$' */
+	PH7_GenNoteCvName(pGen,pGen->pIn);   /* php's CV slot for the catch variable */
 	pName = &pGen->pIn->sData;
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
 	if( zDup == 0 ){ return SXERR_ABORT; }
@@ -5401,6 +5409,7 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 			return SXERR_INVALID;
 	}
 	pGen->pIn++; /* Jump the dollar sign */
+	PH7_GenNoteCvName(pGen,pGen->pIn);   /* php's CV slot for the catch variable */
 	/* Duplicate instance name */
 	pName = &pGen->pIn->sData;
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);

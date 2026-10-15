@@ -1948,6 +1948,10 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			}
 		}
 		pNode->xCode = PH7_CompileVariable;
+		if( &pNode->pStart[1] < pCur && (pNode->pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			/* a plain `$name`: php's compiler gives it a CV slot right here */
+			PH7_GenNoteCvName(pGen,&pNode->pStart[1]);
+		}
 	 }else if( !bAfterMemberOp && GenStateStartsReadonlyAnonClass(pCur,pGen->pEnd) ){
 		 /* `new readonly class(args) [extends/implements] { body }` (PHP 8.3).
 		  * `readonly` is a context-sensitive ID, so it never reaches the keyword

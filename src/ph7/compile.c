@@ -6607,6 +6607,52 @@ PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen)
  */
 PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine);
 /*
+ * A variable name the parser just met (pName is the token after its `$`): record
+ * it, once, on the function whose body is compiling -- php's compiled-variable
+ * order is the order its compiler meets them, which is SOURCE order and not the
+ * bytecode's (an assignment stores its target last). See ph7_vm_func::aCvSrc.
+ */
+PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
+{
+	GenBlock *pBlock = pGen->pCurrent;
+	ph7_vm_func *pFunc = 0;
+	VmCvSrc *aSrc;
+	VmCvSrc sSrc;
+	sxu32 n;
+	if( pName == 0 || pName->sData.nByte < 1
+	 || (pName->sData.nByte == sizeof("this")-1
+	  && SyMemcmp(pName->sData.zString,"this",sizeof("this")-1) == 0) ){
+		return;
+	}
+	while( pBlock ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			pFunc = (ph7_vm_func *)pBlock->pUserData;
+			break;
+		}
+		pBlock = pBlock->pParent;
+	}
+	if( pFunc == 0 || SySetUsed(&pFunc->aCvSrc) >= 4096 ){
+		return;
+	}
+	aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
+	for( n = 0 ; n < SySetUsed(&pFunc->aCvSrc) ; ++n ){
+		if( aSrc[n].sName.nByte == pName->sData.nByte
+		 && SyMemcmp(aSrc[n].sName.zString,pName->sData.zString,pName->sData.nByte) == 0 ){
+			return;
+		}
+	}
+	/* The token's bytes live as long as the source chunk, which a function can
+	 * outlive (eval()): keep the interned copy the codegen makes of every name. */
+	sSrc.sName.zString = (const char *)SyMemBackendStrDup(&pGen->pVm->sAllocator,
+		pName->sData.zString,pName->sData.nByte);
+	if( sSrc.sName.zString == 0 ){
+		return;
+	}
+	sSrc.sName.nByte = pName->sData.nByte;
+	sSrc.nLine = pName->nLine;
+	SySetPut(&pFunc->aCvSrc,(const void *)&sSrc);
+}
+/*
  * php's compile-time screen for `parent::$x::get()` / `set()`: legal only in the
  * same hook of the same property, written directly in its body (a closure there
  * is outside it). pProp/pKind are the name and the hook as written; the function

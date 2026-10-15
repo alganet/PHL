@@ -345,7 +345,79 @@ PH7_PRIVATE int vm_builtin_get_defined_vars(ph7_context *pCtx,int nArg,ph7_value
 		 * reverse-insertion; walk it backward to match php, which returns locals in
 		 * the order they first appeared (a,b,c — a reassignment reuses the slot and
 		 * keeps its original position). */
-		SyHashForEachReverse(&pFrame->hVar,VmHashVarWalker,pArray);
+		ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
+		if( pFunc && !pFunc->bCvOrdered && (pFunc->iFlags & VM_FUNC_CLOSURE) == 0 ){
+			VmFuncCvOrder(pVm,pFunc);
+		}
+		if( pFunc && pFunc->bCvOrdered && pFunc->nCvOrder > 0 && SyHashTotalEntry(&pFrame->hVar) > 1 ){
+			/* php's symbol table is rebuilt from the compiled variables, IN their
+			 * order (ph7_vm_func::aCvOrder), then the names the body never spells
+			 * ($$n, extract()) as they came. A variable unset and set again keeps
+			 * its place; the frame's own table moved it to the end. */
+			sxu32 nEntry = SyHashTotalEntry(&pFrame->hVar),n = 0,i,j;
+			SyHashEntry **apEntry = (SyHashEntry **)SyMemBackendAlloc(&pVm->sAllocator,
+				nEntry * (sizeof(SyHashEntry *) + sizeof(sxu32)));
+			if( apEntry ){
+				sxu32 *aRank = (sxu32 *)&apEntry[nEntry];
+				SyHashEntry *pEntry;
+				/* The table walks newest-first (SyHash is head-pushed): fill from the back
+				 * so the list reads oldest-first, the creation order a dynamic name keeps. */
+				n = nEntry;
+				for( pEntry = SyHashFirstEntry(&pFrame->hVar) ; pEntry && n > 0 ; pEntry = SyHashEntryNext(pEntry) ){
+					sxu32 r;
+					ph7_vm_func_arg *aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+					for( r = 0 ; r < SySetUsed(&pFunc->aArgs) ; ++r ){
+						/* a parameter LISTS where it is declared, the variadic one too
+						 * (aCvOrder moves that one last, for the FREE order only) */
+						if( aArg[r].sName.nByte == pEntry->nKeyLen
+						 && SyMemcmp(aArg[r].sName.zString,pEntry->pKey,pEntry->nKeyLen) == 0 ){
+							break;
+						}
+					}
+					if( r < SySetUsed(&pFunc->aArgs) ){
+						n--;
+						apEntry[n] = pEntry;
+						aRank[n] = r;
+						continue;
+					}
+					for( r = 0 ; r < pFunc->nCvOrder ; ++r ){
+						if( pFunc->aCvOrder[r].nByte == pEntry->nKeyLen
+						 && SyMemcmp(pFunc->aCvOrder[r].zString,pEntry->pKey,pEntry->nKeyLen) == 0 ){
+							break;
+						}
+					}
+					n--;
+					apEntry[n] = pEntry;
+					aRank[n] = r < pFunc->nCvOrder ? r : pFunc->nCvOrder + n;
+				}
+				if( n > 0 ){
+					/* fewer entries walked than counted: close the gap */
+					for( i = 0 ; i + n < nEntry ; ++i ){
+						apEntry[i] = apEntry[i + n];
+						aRank[i] = aRank[i + n] >= pFunc->nCvOrder ? aRank[i + n] - n : aRank[i + n];
+					}
+				}
+				n = nEntry - n;
+				for( i = 1 ; i < n ; ++i ){
+					SyHashEntry *pCur = apEntry[i];
+					sxu32 nCur = aRank[i];
+					for( j = i ; j > 0 && aRank[j-1] > nCur ; --j ){
+						apEntry[j] = apEntry[j-1];
+						aRank[j] = aRank[j-1];
+					}
+					apEntry[j] = pCur;
+					aRank[j] = nCur;
+				}
+				for( i = 0 ; i < n ; ++i ){
+					VmHashVarWalker(apEntry[i],pArray);
+				}
+				SyMemBackendFree(&pVm->sAllocator,apEntry);
+			}else{
+				SyHashForEachReverse(&pFrame->hVar,VmHashVarWalker,pArray);
+			}
+		}else{
+			SyHashForEachReverse(&pFrame->hVar,VmHashVarWalker,pArray);
+		}
 	}
 	/* Finally,return the created array */
 	ph7_result_value(pCtx,pArray);

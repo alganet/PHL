@@ -467,6 +467,8 @@ PH7_PRIVATE sxi32 PH7_VmInitFuncState(
 	SySetAlloc(&pFunc->aByteCode,0x10);
 	/* Closure environment */
 	SySetInit(&pFunc->aClosureEnv,&pVm->sAllocator,sizeof(ph7_vm_func_closure_env));
+	/* The parser's record of the body's variable names (php's CV order) */
+	SySetInit(&pFunc->aCvSrc,&pVm->sAllocator,sizeof(VmCvSrc));
 	/* Return-type union alternatives (empty unless declared as a union) */
 	SySetInit(&pFunc->aReturnUnion,&pVm->sAllocator,sizeof(ph7_type_alt));
 	/* Declared #[...] attributes */
@@ -1618,7 +1620,19 @@ static void VmCvScan(ph7_vm_func *pFunc,sxu32 *aLine,VmInstr *aInstr,sxu32 nInst
 			sxu32 k;
 			for( k = 0 ; k < SySetUsed(&pExc->sEntry) ; ++k ){
 				if( aBlock[k].sThis.nByte > 0 && pFunc->nCvOrder < pFunc->nCvCap ){
-					VmCvAdd(pFunc,aLine,aBlock[k].sThis.zString,aBlock[k].sThis.nByte,aInstr[i].nLine);
+					/* The parser noted the catch variable at its own line; the
+					 * LOAD_EXCEPTION's is the `try`'s, earlier -- add it only when
+					 * nothing did. */
+					sxu32 m;
+					for( m = 0 ; m < pFunc->nCvOrder ; ++m ){
+						if( pFunc->aCvOrder[m].nByte == aBlock[k].sThis.nByte
+						 && SyMemcmp(pFunc->aCvOrder[m].zString,aBlock[k].sThis.zString,aBlock[k].sThis.nByte) == 0 ){
+							break;
+						}
+					}
+					if( m == pFunc->nCvOrder ){
+						VmCvAdd(pFunc,aLine,aBlock[k].sThis.zString,aBlock[k].sThis.nByte,aInstr[i].nLine);
+					}
 				}
 				if( aBlock[k].pByteCode ){
 					VmCvScan(pFunc,aLine,(VmInstr *)SySetBasePtr(aBlock[k].pByteCode),
@@ -1649,7 +1663,8 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 	if( nMax < 1 ){
 		return;
 	}
-	nMax += 64;   /* room for the names only a detached catch/finally body spells */
+	nMax += 64 + SySetUsed(&pFunc->aCvSrc);   /* room for the names only a detached
+	                                          * catch/finally body or the parser spells */
 	pFunc->aCvOrder = (SyString *)SyMemBackendAlloc(&pVm->sAllocator,nMax * sizeof(SyString));
 	pFunc->nCvCap = nMax;
 	if( pFunc->aCvOrder == 0 ){
@@ -1676,6 +1691,14 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 		CV_ADD(aEnv[i].sName.zString,aEnv[i].sName.nByte,0);
 	}
 	nBody = pFunc->nCvOrder;   /* parameters and captures stay first, as declared */
+	{
+		/* The parser's names first, in SOURCE order: within one line that is the
+		 * order php's compiler meets them, which the bytecode does not keep. */
+		VmCvSrc *aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
+		for( i = 0 ; i < SySetUsed(&pFunc->aCvSrc) ; ++i ){
+			VmCvAdd(pFunc,aLine,aSrc[i].sName.zString,aSrc[i].sName.nByte,aSrc[i].nLine);
+		}
+	}
 	VmCvScan(pFunc,aLine,aInstr,SySetUsed(&pFunc->aByteCode),0);
 #undef CV_ADD
 	/* Stable insertion sort of the body's names by first line */
@@ -1688,6 +1711,40 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 		}
 		pFunc->aCvOrder[j] = sCur;
 		aLine[j] = nCur;
+	}
+	/* `foreach ($a as $k => $v)`: the parser meets the key first, php's compiler
+	 * takes the VALUE first. Where both are first seen at that foreach, put the
+	 * value ahead of the key. */
+	for( i = 0 ; i < SySetUsed(&pFunc->aByteCode) ; ++i ){
+		const ph7_foreach_info *pInfo;
+		sxu32 k,iKey = SXU32_HIGH,iVal = SXU32_HIGH;
+		if( aInstr[i].iOp != PH7_OP_FOREACH_INIT || aInstr[i].p3 == 0 ){
+			continue;
+		}
+		pInfo = (const ph7_foreach_info *)aInstr[i].p3;
+		if( pInfo->sKey.nByte < 1 || pInfo->sValue.nByte < 1 ){
+			continue;
+		}
+		for( k = nBody ; k < pFunc->nCvOrder ; ++k ){
+			if( pFunc->aCvOrder[k].nByte == pInfo->sKey.nByte
+			 && SyMemcmp(pFunc->aCvOrder[k].zString,pInfo->sKey.zString,pInfo->sKey.nByte) == 0 ){
+				iKey = k;
+			}else if( pFunc->aCvOrder[k].nByte == pInfo->sValue.nByte
+			 && SyMemcmp(pFunc->aCvOrder[k].zString,pInfo->sValue.zString,pInfo->sValue.nByte) == 0 ){
+				iVal = k;
+			}
+		}
+		if( iKey != SXU32_HIGH && iVal != SXU32_HIGH && iKey < iVal
+		 && aLine[iKey] == aInstr[i].nLine && aLine[iVal] == aInstr[i].nLine ){
+			SyString sVal = pFunc->aCvOrder[iVal];
+			sxu32 nVal = aLine[iVal];
+			for( k = iVal ; k > iKey ; --k ){
+				pFunc->aCvOrder[k] = pFunc->aCvOrder[k-1];
+				aLine[k] = aLine[k-1];
+			}
+			pFunc->aCvOrder[iKey] = sVal;
+			aLine[iKey] = nVal;
+		}
 	}
 	/* A variadic parameter goes LAST: php's call frame keeps the collected
 	 * arguments as its own extra slots too, and frees those after every

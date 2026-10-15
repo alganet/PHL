@@ -2190,6 +2190,12 @@ struct ph7_vm_func_closure_env
  * arguments values and many more.
  * Please refer to the official documentation for more information.
  */
+typedef struct VmCvSrc VmCvSrc;
+struct VmCvSrc
+{
+	SyString sName;      /* the variable name, without its `$` (VM-lifetime bytes) */
+	sxu32 nLine;         /* the line it first appears on */
+};
 struct ph7_vm_func
 {
 	SySet aArgs;         /* Expected arguments (ph7_vm_func_arg instance) */
@@ -2211,6 +2217,10 @@ struct ph7_vm_func
 	                      * number to, capped at PH7_VAR_SLOT_MAX. Meaningful only once
 	                      * bNumbered is set; 0 with bNumbered set means the body names no
 	                      * variable the compiler wrote down. */
+	SySet aCvSrc;        /* VmCvSrc: each variable name the PARSER met in this body, in source
+	                      * order with its line -- php's compiled-variable order, which the
+	                      * bytecode cannot give (`$y = $x = 1` stores $x first). Filled at
+	                      * compile time, read by VmFuncCvOrder. */
 	SyString *aCvOrder;  /* php's compiled-variable ORDER for this body: the parameters, the
 	                      * `use` captures, then every other name by first appearance. A
 	                      * returning call frees its locals in this order (VmLeaveFrame).
@@ -8115,6 +8125,7 @@ PH7_PRIVATE int PH7_VmHookFuncName(ph7_class *pClass,ph7_vm_func *pFunc,SyBlob *
 PH7_PRIVATE sxu32 VmFuncRequiredArgCount(ph7_vm_func *pFunc,sxu32 *pnNonVariadic);
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm);
 PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc);
+PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName);
 PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm);
 PH7_PRIVATE sxi32 VmNativeNestingFatal(ph7_vm *pVm);
