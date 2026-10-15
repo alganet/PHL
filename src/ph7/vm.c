@@ -1794,6 +1794,10 @@ static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLas
 	if( pVm->pGlobal == 0 || (pEntry = PH7_VmSuperGet(&(*pVm),zName,nByte)) == 0 ){
 		return;
 	}
+	if( pVm->nSessUndefIdx == (sxu32)SX_PTR_TO_INT(pEntry->pUserData) + 1 ){
+		/* Joining the symbol table is what defines it. */
+		pVm->nSessUndefIdx = 0;
+	}
 	if( HashmapLookupBlobKey(pVm->pGlobal,(const void *)zName,nByte,&pNode) == SXRET_OK && pNode ){
 		if( !bMoveLast ){
 			return;
@@ -1801,6 +1805,15 @@ static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLas
 		PH7_HashmapUnlinkNode(pNode,1);
 	}
 	VmHashmapRefInsert(pVm->pGlobal,zName,nByte,(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
+}
+/*
+ * The warning for reading a variable that does not exist: php says "global" for
+ * a superglobal ($_SESSION before any session started).
+ */
+PH7_PRIVATE const char * PH7_VmUndefinedVarFmt(ph7_vm *pVm,const SyString *pName)
+{
+	return PH7_VmSuperGet(&(*pVm),pName->zString,pName->nByte)
+		? "Undefined global variable $%z" : "Undefined variable $%z";
 }
 /*
  * Code naming superglobal zName has been compiled, or (for _SESSION) a session
@@ -5615,6 +5628,14 @@ static ph7_value * VmExtractMemObjEx(
 	}else{
 		/* Superglobal */
 		nIdx = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
+		if( pVm->nSessUndefIdx == nIdx + 1 ){
+			/* $_SESSION before anything defined it: a read finds nothing, and a
+			 * write defines it, as php's symbol-table store does. */
+			if( !bCreate ){
+				return 0;
+			}
+			VmGlobalsJoin(&(*pVm),pName->zString,pName->nByte,0);
+		}
 		pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
 	}
 	if( pnIdx ){

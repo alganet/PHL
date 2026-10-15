@@ -1163,7 +1163,7 @@ static sxi32 VmResolvePathByValue(ph7_vm *pVm,VmDeferredPath *pPath,ph7_value *p
 		if( pRoot == 0 ){
 			sxi32 nBrc = pVm->nBoundaryRc;
 			const void *pResume = (const void *)pVm->pResumeFrame;
-			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Undefined variable $%z",&pPath->sRootName);
+			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&pPath->sRootName),&pPath->sRootName);
 			if( PH7_VmClassLookupRaised(&(*pVm),nBrc,pResume) ){
 				/* The error handler threw: php's fetch ends there, and the steps
 				 * after the root never run (or warn) at all. */
@@ -1477,7 +1477,7 @@ PH7_PRIVATE sxi32 PH7_VmResolveDeferredArgs(
 			}
 			/* php warns and passes NULL without creating the variable; the slot is
 			 * already a clean NULL with nIdx == SXU32_HIGH from the deferred load. */
-			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Undefined variable $%z",&sName);
+			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			if( PH7_VmClassLookupRaised(&(*pVm),nBrc,pResume) ){
 				return VmResolveRaisedRc(&(*pVm),nBrc); /* likewise */
 			}
@@ -3545,7 +3545,7 @@ case PH7_OP_LOAD:{
 				 * THEN seeds it. The load below still creates the slot the operator
 				 * needs. A plain `=` never gets here -- it writes without reading,
 				 * and stays silent, as php does. */
-				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Undefined variable $%z",&sName);
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
 		}
 	}
@@ -3562,7 +3562,7 @@ case PH7_OP_LOAD:{
 			 * that must stay quiet (isset/empty — see PH7_CompileVariable);
 			 * vivifying contexts never get here because they pass iP1 = 0. */
 			if( pInstr->iP2 == 0 ){
-				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Undefined variable $%z",&sName);
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
 			/* Variable not found,load NULL */
 			if( !pInstr->p3 ){

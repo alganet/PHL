@@ -5177,6 +5177,9 @@ struct ph7_vm
 	                            * reused VM's runs */
 	sxu8 nSuperNamed;
 	sxu8 bGlobalsArranged;     /* $GLOBALS has been put in php's order (PH7_VmArrangeGlobals) */
+	sxu32 nSessUndefIdx;       /* $_SESSION's slot plus one while it is UNDEFINED -- php has
+	                            * no $_SESSION until a session starts or code writes one;
+	                            * 0 once it is defined */
 	void *pZips;               /* phl_zip registry chain (ext/zip): every archive a ZipArchive
 	                            * or a `zip://` open is holding, freed on reset/release */
 	void *pLastDir;            /* php's "last opened directory stream": the io_private the
@@ -7700,6 +7703,7 @@ PH7_PRIVATE SyHashEntry * PH7_VmSuperGet(ph7_vm *pVm,const char *zName,sxu32 nBy
 PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm);
+PH7_PRIVATE const char * PH7_VmUndefinedVarFmt(ph7_vm *pVm,const SyString *pName);
 /* The reference table asks its questions BY SLOT: a slot that answers from its word
  * has no record for a caller to hold, so there is no VmRefObjExtract any more. */
 PH7_PRIVATE int PH7_VmSlotDropIfBare(ph7_vm *pVm,sxu32 nIdx);

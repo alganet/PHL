@@ -2038,6 +2038,18 @@ PH7_PRIVATE sxi32 PH7_HashmapCreateSuper(ph7_vm *pVm)
 		/* Release the value now it have been installed */
 		ph7_release_value(&(*pVm),pSuper);
 	}
+	/* $_SESSION is not defined until a session starts or code writes it. */
+	{
+		SyHashEntry *pSess = PH7_VmSuperGet(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
+		pVm->nSessUndefIdx = 0;
+		if( pSess ){
+			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,(sxu32)SX_PTR_TO_INT(pSess->pUserData));
+			if( pVal ){
+				PH7_MemObjRelease(pVal);
+			}
+			pVm->nSessUndefIdx = (sxu32)SX_PTR_TO_INT(pSess->pUserData) + 1;
+		}
+	}
 	/* Set some $_SERVER entries */
 	pFile = (SyString *)SySetPeek(&pVm->aFiles);
 	/*
