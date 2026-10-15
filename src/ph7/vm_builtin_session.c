@@ -894,7 +894,10 @@ static int VmSessAccessor(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		SyBlobRelease(&sOld);
 		return PH7_OK;
 	}
-	if( VmSessLocked(pCtx,zFunc,zWhat,pSlot != &pVm->sSessPath) ){
+	/* After output php refuses all three, but the id only when a cookie
+	 * would carry it. */
+	if( VmSessLocked(pCtx,zFunc,zWhat,pSlot != &pVm->sSessId
+	 || PH7_VmIniGetBool(pVm,"session.use_cookies",1)) ){
 		SyBlobRelease(&sOld);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
