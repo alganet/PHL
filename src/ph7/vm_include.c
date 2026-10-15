@@ -1005,54 +1005,30 @@ PH7_PRIVATE int vm_builtin_set_include_path(ph7_context *pCtx,int nArg,ph7_value
  */
 PH7_PRIVATE int vm_builtin_get_included_files(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	SySet *pFiles = &pCtx->pVm->aFiles;
-	ph7_value *pArray,*pWorker;
-	SyString *pEntry;
-	int c,d;
-	/* Create an array and a working value */
-	pArray  = ph7_context_new_array(pCtx);
-	pWorker = ph7_context_new_scalar(pCtx);
-	if( pArray == 0 || pWorker == 0 ){
-		/* Out of memory,return null */
+	/* Every file included so far, in order and by the path it was registered
+	 * under -- the main script first (none for `-r` or stdin code). This read the
+	 * include STACK, so a file whose include had finished was gone, and it
+	 * answered base names. */
+	SySet *pFiles = &pCtx->pVm->aIncluded;
+	SyString *aEntry = (SyString *)SySetBasePtr(pFiles);
+	ph7_value *pArray;
+	sxu32 n;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	pArray = ph7_context_new_array(pCtx);
+	if( pArray == 0 ){
 		ph7_result_null(pCtx);
-		SXUNUSED(nArg); /* cc warning */
-		SXUNUSED(apArg);
 		return PH7_OK;
 	}
-	c = d = '/';
-#ifdef __WINNT__
-	d = '\\';
-#endif
-	/* Iterate throw entries */
-	SySetResetCursor(pFiles);
-	while( SXRET_OK == SySetGetNextEntry(pFiles,(void **)&pEntry) ){
-		const char *zBase,*zEnd;
-		int iLen;
-		/* reset the string cursor */
-		ph7_value_reset_string_cursor(pWorker);
-		/* Extract base name */
-		zEnd = &pEntry->zString[pEntry->nByte - 1];
-		/* Ignore trailing '/' */
-		while( zEnd > pEntry->zString && ( (int)zEnd[0] == c || (int)zEnd[0] == d ) ){
-			zEnd--;
+	for( n = 0 ; n < SySetUsed(pFiles) ; ++n ){
+		ph7_value *pWorker = ph7_context_new_scalar(pCtx);
+		if( pWorker == 0 ){
+			break;
 		}
-		iLen = (int)(&zEnd[1]-pEntry->zString);
-		while( zEnd > pEntry->zString && ( (int)zEnd[0] != c && (int)zEnd[0] != d ) ){
-			zEnd--;
-		}
-		zBase = (zEnd > pEntry->zString) ? &zEnd[1] : pEntry->zString;
-		zEnd = &pEntry->zString[iLen];
-		/* Copy entry name */
-		ph7_value_string(pWorker,zBase,(int)(zEnd-zBase));
-		/* Perform the insertion */
+		ph7_value_string(pWorker,aEntry[n].zString,(int)aEntry[n].nByte);
 		ph7_array_add_elem(pArray,0/* Automatic index assign*/,pWorker); /* Will make it's own copy */
 	}
-	/* All done,return the created array */
 	ph7_result_value(pCtx,pArray);
-	/* Note that 'pWorker' will be automatically destroyed
-	 * by the engine as soon we return from this foreign
-	 * function.
-	 */
 	return PH7_OK;
 }
 /*

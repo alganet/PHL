@@ -854,6 +854,11 @@ static sxi32 ProcessScript(
 	if( zFilePath ){
 		/* Push processed file path */
 		PH7_VmPushFilePath(pVm,zFilePath,-1,TRUE,0);
+		/* php's included-files registry starts with the main script: it is the
+		 * first get_included_files() entry, and include_once of it is a no-op. */
+		if( SySetUsed(&pVm->aFiles) > 0 ){
+			SySetPut(&pVm->aIncluded,SySetPeek(&pVm->aFiles));
+		}
 	}else{
 		/* Anonymous source (phl -r / an embedder snippet): php names it
 		 * "Command line code" in every diagnostic location suffix. */
