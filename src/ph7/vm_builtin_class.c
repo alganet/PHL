@@ -207,7 +207,7 @@ PH7_PRIVATE int vm_builtin_property_exists(ph7_context *pCtx,int nArg,ph7_value 
 			int nLen;
 			/* Extract attribute name */
 			zName = ph7_value_to_string(apArg[1],&nLen);
-			if( nLen > 0 ){
+			if( nLen >= 0 ){   /* "" is a name an object can carry */
 				/* php looks in ce->properties_info and NOWHERE else: a METHOD of this
 				 * name is not a property (`property_exists('C','someMethod')` is false),
 				 * and neither is a class CONSTANT. PHL searched the method table too and

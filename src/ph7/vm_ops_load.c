@@ -961,16 +961,9 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				if( (pKey->iFlags & MEMOBJ_STRING) == 0 ){
 					PH7_MemObjToString(pKey);
 				}
-				if( SyBlobLength(&pKey->sBlob) < 1 ){
-					/* Pathological empty name: keep the legacy diagnostic */
-					PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
-						"$GLOBALS is a read-only array,insertion is forbidden");
-					rc = SXRET_OK;
-				}else{
-					rc = PH7_VmInstallGlobalVar(&(*pVm),
-						(const char *)SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob),
-						0,pTos->nIdx);
-				}
+				rc = PH7_VmInstallGlobalVar(&(*pVm),
+					(const char *)SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob),
+					0,pTos->nIdx);
 			}
 		}else{
 			/* Insertion by reference */

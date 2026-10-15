@@ -466,8 +466,10 @@ PH7_PRIVATE SyHashEntry * SyHashGet(SyHash *pHash,const void *pKey,sxu32 nKeyLen
 		return 0;
 	}
 #endif
-	if( pHash->nEntry < 1 || nKeyLen < 1 ){
-		/* Don't bother hashing,return immediately */
+	if( pHash->nEntry < 1 ){
+		/* Don't bother hashing,return immediately. An EMPTY key is a key like
+		 * any other -- insert and delete take one, and php has a variable named
+		 * "" (`${''}`) -- so it is looked up too. */
 #if defined(PHL_HASH_CENSUS)
 		HCensusNote(pCensusSite,pHash,0,0);
 #endif
@@ -530,7 +532,7 @@ PH7_PRIVATE SyHashEntry * SyHashGetHashed(SyHash *pHash,const void *pKey,sxu32 n
 		return 0;
 	}
 #endif
-	if( pHash->nEntry < 1 || nKeyLen < 1 ){
+	if( pHash->nEntry < 1 ){
 #if defined(PHL_HASH_CENSUS)
 		HCensusNote(pCensusSite,pHash,0,0);
 #endif

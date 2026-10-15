@@ -5709,11 +5709,17 @@ static ph7_value * VmExtractMemObjEx(
 	pFrame = pVm->pFrame;
 	pFrame = VmSkipExceptionFrames(pFrame);
 	/* Perform the lookup */
-	if( pName == 0 || pName->nByte < 1 ){
+	if( pName == 0 ){
 		static const SyString sAnnon = { " " , sizeof(char) };
 		pName = &sAnnon;
 		/* Always nullify the object */
 		bNullify = TRUE;
+		bDup = FALSE;
+	}else if( pName->nByte < 1 ){
+		/* php's variable named "" (`${''}`, `$$n` with $n = ''): a variable
+		 * like any other, kept under the empty key. */
+		static const SyString sEmpty = { "" , 0 };
+		pName = &sEmpty;
 		bDup = FALSE;
 	}
 	/* Check the superglobals table first */

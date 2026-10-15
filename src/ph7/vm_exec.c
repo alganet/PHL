@@ -5786,9 +5786,7 @@ case PH7_OP_UPLINK: {
 				break;
 			}
 			SyStringInitFromBuf(&sName,SyBlobData(&pLink->sBlob),SyBlobLength(&pLink->sBlob));
-			if( sName.nByte > 0 ){
-				VmFrameLink(&(*pVm),&sName);
-			}
+			VmFrameLink(&(*pVm),&sName);   /* `global ${''}` included */
 			pLink++;
 		}
 		PH7_DISPATCH_TOSTRING_RC(rcSv)
@@ -5806,9 +5804,7 @@ case PH7_OP_UPLINK: {
 				break;
 			}
 			SyStringInitFromBuf(&sName,SyBlobData(&pLink->sBlob),SyBlobLength(&pLink->sBlob));
-			if( sName.nByte > 0 ){
-				(void)VmExtractMemObj(&(*pVm),&sName,TRUE,TRUE);
-			}
+			(void)VmExtractMemObj(&(*pVm),&sName,TRUE,TRUE);
 			pLink++;
 		}
 		PH7_DISPATCH_TOSTRING_RC(rcSv)

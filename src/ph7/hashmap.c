@@ -796,12 +796,8 @@ PH7_PRIVATE sxi32 HashmapInsert(
 		}
 		if( pMap == pMap->pVm->pGlobal ){
 			/* php 8.1: writing a new key into $GLOBALS creates a real global
-			 * variable ($GLOBALS stays a live view of the symbol table). */
-			if( SyBlobLength(&pKey->sBlob) < 1 ){
-				/* Pathological empty name: keep the legacy diagnostic */
-				PH7_VmThrowError(pMap->pVm,0,PH7_CTX_NOTICE,"$GLOBALS is a read-only array,insertion is forbidden");
-				return SXRET_OK;
-			}
+			 * variable ($GLOBALS stays a live view of the symbol table) -- the
+			 * empty name included: php has a variable named "". */
 			return PH7_VmInstallGlobalVar(pMap->pVm,
 				(const char *)SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob),
 				pVal,SXU32_HIGH);
