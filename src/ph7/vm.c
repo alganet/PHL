@@ -3863,6 +3863,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->iPrecision = 14;
 	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
+	SyBlobInit(&pVm->sIniStartup,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sSessName,"PHPSESSID",sizeof("PHPSESSID")-1);
 	SySetInit(&pVm->aAutoload,&pVm->sAllocator,sizeof(VmAutoloadCB));
 	SyBlobInit(&pVm->sAutoloadExt,&pVm->sAllocator);
@@ -10350,6 +10351,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	}
 	/* Set the execution magic number  */
 	pVm->nMagic = PH7_VM_EXEC;
+	PH7_VmIniStartupReport(&(*pVm));
 	VmFilterInputSnapshot(&(*pVm));
 	PH7_VmSessionAutoStart(&(*pVm));
 	PH7_VmArrangeGlobals(&(*pVm));

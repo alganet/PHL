@@ -5109,6 +5109,11 @@ struct ph7_vm
 	                       * (VmFilterInputSnapshot), so filter_input() and friends do not
 	                       * see what the script later writes to, or unsets from, $_GET. */
 	sxu8 iFilterSapi;     /* which SAPI built the request arrays: 0 embedder, 1 CLI, 2 -S */
+	SyBlob sIniStartup;   /* What php's STARTUP says about a `-d`/php.ini value it refuses,
+	                       * queued while the table is seeded and reported once, when the
+	                       * first run starts (PH7_VmIniStartupReport): entries of a kind
+	                       * byte ('W' warning, 'F' fatal) and NUL-terminated text. */
+	sxu8 bIniStartupDone;
 	sxu32 nSessHeldIdx;   /* The active session's data once `unset($_SESSION)` took the NAME
 	                       * away: php's session module still holds the array and saves it,
 	                       * while a new $_SESSION is an unrelated global. A counted pin,
@@ -7116,6 +7121,7 @@ PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName);
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault);
+PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zVal,sxu32 nVal,const char *zWho);
 PH7_PRIVATE int PH7_VmIniSessionLocked(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zFunc);
 /* vfs_win.c / vfs_unix.c exported structs */

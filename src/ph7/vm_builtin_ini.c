@@ -272,8 +272,50 @@ static int IniTruthy(const char *zVal,sxu32 nVal)
  * per-directive list rather than a shared screen. A value refused here leaves the
  * directive at its default, which is what php reports.
  */
-static int IniStartupValueAccepted(const SyString *pName,const char *zVal,sxu32 nVal)
+/* Queue one of php's STARTUP diagnostics (vm.sIniStartup). */
+static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 {
+	SyBlobAppend(&pVm->sIniStartup,&cKind,sizeof(char));
+	SyBlobAppend(&pVm->sIniStartup,zMsg,(sxu32)SyStrlen(zMsg));
+	SyBlobAppend(&pVm->sIniStartup,"\0",sizeof(char));
+}
+/* php's cookie-alphabet rule for session.name (the ini_set() validator's too) */
+static int IniSessionNameBad(const char *zVal,sxu32 nVal)
+{
+	static const char zBad[] = "=,;.[ \t\r\n\013\014";
+	sxu32 i;
+	sxi64 iDummy = 0;
+	if( nVal < 1 ){
+		return 1;
+	}
+	for( i = 0 ; i < nVal ; i++ ){
+		if( zVal[i] == 0 || SyByteFind(zBad,sizeof(zBad)-1,zVal[i],0) == SXRET_OK ){
+			return 1;
+		}
+	}
+	return SyStrToInt64(zVal,nVal,(void *)&iDummy,0) == SXRET_OK;
+}
+static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
+{
+	if( pName->nByte == sizeof("session.name")-1
+	 && SyMemcmp(pName->zString,"session.name",sizeof("session.name")-1) == 0
+	 && IniSessionNameBad(zVal,nVal) ){
+		char zMsg[256];
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"PHP Startup: session.name \"%.*s\" must not be numeric, empty, contain null bytes"
+			" or any of the following characters \"=,;.[ \\t\\r\\n\\013\\014\"",
+			(int)nVal,zVal);
+		IniStartupQueue(pVm,'W',zMsg);
+		return 0;
+	}
+	if( pName->nByte == sizeof("session.save_handler")-1
+	 && SyMemcmp(pName->zString,"session.save_handler",sizeof("session.save_handler")-1) == 0
+	 && nVal == 4 && SyStrnicmp(zVal,"user",4) == 0 ){
+		/* php refuses it at startup as at run time, but as an E_CORE_ERROR -- a
+		 * "Fatal error" that does not stop the startup -- and keeps `files`. */
+		IniStartupQueue(pVm,'F',"PHP Startup: Session save handler \"user\" cannot be set by ini_set()");
+		return 0;
+	}
 	if( pName->nByte == sizeof("syslog.filter")-1
 	 && SyMemcmp(pName->zString,"syslog.filter",sizeof("syslog.filter")-1) == 0 ){
 		return (nVal == 3 && SyMemcmp(zVal,"all",3) == 0)
@@ -326,7 +368,7 @@ static sxi32 IniSeed(ph7_vm *pVm)
 	aCli = (VmIniEntry *)SySetBasePtr(&pVm->aIniCli);
 	for( i = 0 ; i < SySetUsed(&pVm->aIniCli) ; i++ ){
 		int bFound = 0;
-		if( !IniStartupValueAccepted(&aCli[i].sName,aCli[i].sValue.zString,
+		if( !IniStartupValueAccepted(pVm,&aCli[i].sName,aCli[i].sValue.zString,
 			aCli[i].sValue.nByte) ){
 			continue;   /* the directive keeps its default, as it does under php */
 		}
@@ -869,6 +911,42 @@ PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 	IniLiveSet(pVm,pSlot,zVal,nVal);
 	return 1;
 }
+/*
+ * Report what php's startup said about the configuration, once, before the first
+ * run: there is no script frame under it, so `in Unknown on line 0`.
+ */
+PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
+{
+	const char *z,*zEnd;
+	if( pVm->bIniStartupDone ){
+		return;
+	}
+	pVm->bIniStartupDone = 1;
+	(void)IniSeed(pVm);
+	z = (const char *)SyBlobData(&pVm->sIniStartup);
+	zEnd = z + SyBlobLength(&pVm->sIniStartup);
+	while( z < zEnd ){
+		char cKind = z[0];
+		const char *zMsg = &z[1];
+		pVm->bNoFrameLoc = 1;
+		if( cKind == 'F' ){
+			PH7_VmFatalError(pVm,"%s",zMsg);
+		}else{
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		}
+		pVm->bNoFrameLoc = 0;
+		z = zMsg + SyStrlen(zMsg) + 1;
+	}
+	if( SyBlobLength(&pVm->sIniStartup) > 0 ){
+		/* ...and php's request startup then forgets them: error_get_last() in the
+		 * script has not seen any. */
+		pVm->nLastErrType = 0;
+		pVm->nLastErrLine = 0;
+		SyBlobReset(&pVm->sLastErrMsg);
+		SyBlobReset(&pVm->sLastErrFile);
+	}
+	SyBlobRelease(&pVm->sIniStartup);
+}
 /* string|false ini_get(string $option) */
 static int vm_builtin_ini_get(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -1304,6 +1382,7 @@ PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault){
 	(void)pVm; (void)zName; return bDefault;
 }
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
+PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 	(void)pVm; (void)zName; SyBlobReset(pOut);
 }
