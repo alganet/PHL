@@ -1863,7 +1863,25 @@ PH7_PRIVATE ph7_class * VmFccResolveScope(ph7_vm *pVm, ph7_value *pTarget)
 static void VmClosureRelease(ph7_vm *pVm, ph7_class_instance *pThis)
 {
 	ph7_vm_func *pFunc = PH7_VmClosureInstanceRef(pVm, pThis, -1);
-	if( pFunc && pFunc->bQueued && pFunc->nRef < 1 && pThis->nObjId ){
+	int bHeavy = 0;
+	if( pFunc ){
+		/* Only a capture whose object dies WITH the closure has a handle to give
+		 * back first (an object held only here, or a container that may hold
+		 * one); otherwise deferring would only put this one behind its
+		 * neighbours. */
+		ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
+		sxu32 n;
+		for( n = 0 ; n < SySetUsed(&pFunc->aClosureEnv) ; ++n ){
+			const ph7_value *pCap = &aEnv[n].sValue;
+			if( (pCap->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_RES))
+			 || ((pCap->iFlags & MEMOBJ_OBJ) && pCap->x.pOther
+			  && ((ph7_class_instance *)pCap->x.pOther)->iRef <= 1) ){
+				bHeavy = 1;
+				break;
+			}
+		}
+	}
+	if( bHeavy && pFunc->bQueued && pFunc->nRef < 1 && pThis->nObjId ){
 		/* This was the last holder: the copy, and the captures it holds, go at the
 		 * next fetch point. The object's handle goes back after them. */
 		if( pFunc->nObjHandle ){

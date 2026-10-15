@@ -1042,6 +1042,12 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		pClosure->sReturnTypeName = pFunc->sReturnTypeName;
 		pClosure->bStrictTypes = pFunc->bStrictTypes;
 		pClosure->nMaxStack = pFunc->nMaxStack;
+		/* The compiled-variable order belongs to the declaration: build it once on
+		 * the template and share it, never per copy (VmOrderFrameLocals). */
+		VmFuncCvOrder(pVm,pFunc);
+		pClosure->aCvOrder = pFunc->aCvOrder;
+		pClosure->nCvOrder = pFunc->nCvOrder;
+		pClosure->bCvOrdered = pFunc->bCvOrdered;
 		if( pClosure->pUserData == 0 ){
 			/* Stamp the creation-site class scope (see PH7_VmPeekDeclaringClass):
 			 * a closure made in a method — or in another closure, whose own stamp

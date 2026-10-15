@@ -2211,6 +2211,14 @@ struct ph7_vm_func
 	                      * number to, capped at PH7_VAR_SLOT_MAX. Meaningful only once
 	                      * bNumbered is set; 0 with bNumbered set means the body names no
 	                      * variable the compiler wrote down. */
+	SyString *aCvOrder;  /* php's compiled-variable ORDER for this body: the parameters, the
+	                      * `use` captures, then every other name by first appearance. A
+	                      * returning call frees its locals in this order (VmLeaveFrame).
+	                      * Built lazily by VmFuncCvOrder; a run-time closure SHARES its
+	                      * template's (OP_LOAD_CLOSURE) and never builds its own. */
+	sxu32 nCvOrder;
+	sxu32 nCvCap;         /* aCvOrder's capacity */
+	sxu8 bCvOrdered;     /* 1 = aCvOrder is built (possibly empty) */
 	sxu8 bNumbered;      /* 1 = VmNumberLocals has walked this body. Lazily, on the first
 	                      * activation, exactly like nMaxStack below and for the same
 	                      * reason: a body that has not been walked yet just walks, where a
@@ -8090,6 +8098,7 @@ PH7_PRIVATE int PH7_VmHookSplitName(SyString *pName,SyString *pProp,const char *
 PH7_PRIVATE int PH7_VmHookFuncName(ph7_class *pClass,ph7_vm_func *pFunc,SyBlob *pOut);
 PH7_PRIVATE sxu32 VmFuncRequiredArgCount(ph7_vm_func *pFunc,sxu32 *pnNonVariadic);
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm);
+PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc);
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm);
 PH7_PRIVATE sxi32 VmNativeNestingFatal(ph7_vm *pVm);
 PH7_PRIVATE VmFrame * VmNewFrame(ph7_vm *pVm, void *pUserData, ph7_class_instance *pThis);

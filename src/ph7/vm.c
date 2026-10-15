@@ -1557,6 +1557,216 @@ PH7_PRIVATE void VmRestoreResumeTarget(ph7_vm *pVm,const VmResumeTarget *pSave)
 /*
  * Leave the top-most active frame.
  */
+/*
+ * php's compiled-variable order for a body (ph7_vm_func::aCvOrder): parameters
+ * first, then `use` captures, then each name the bytecode spells, by first
+ * appearance -- the order zend assigns CV slots in, and so the order a returning
+ * call frees them in. Built once; the names point into VM-lifetime storage.
+ */
+/* One name into ph7_vm_func::aCvOrder (VmFuncCvOrder), keeping its earliest line */
+static void VmCvAdd(ph7_vm_func *pFunc,sxu32 *aLine,const char *zCv,sxu32 nCv,sxu32 nLine)
+{
+	sxu32 nLn = nLine ? nLine : SXU32_HIGH;
+	sxu32 j;
+	for( j = 0 ; j < pFunc->nCvOrder ; ++j ){
+		if( pFunc->aCvOrder[j].nByte == nCv && SyMemcmp(pFunc->aCvOrder[j].zString,zCv,nCv) == 0 ){
+			if( nLn < aLine[j] ){
+				aLine[j] = nLn;
+			}
+			return;
+		}
+	}
+	if( pFunc->nCvOrder >= pFunc->nCvCap ){
+		return;
+	}
+	SyStringInitFromBuf(&pFunc->aCvOrder[pFunc->nCvOrder],zCv,nCv);
+	aLine[pFunc->nCvOrder] = nLn;
+	pFunc->nCvOrder++;
+}
+/*
+ * The names an instruction array spells, into aCvOrder -- and those of the catch
+ * bodies a try compiles DETACHED from it (ph7_exception_block::pByteCode), with
+ * their `catch (E $e)` variable. The caller sized aCvOrder for the function's own
+ * array; a detached body can only repeat names or add a few, so the array is
+ * capped at its capacity (nCap) rather than grown.
+ */
+static void VmCvScan(ph7_vm_func *pFunc,sxu32 *aLine,VmInstr *aInstr,sxu32 nInstr,int iDepth)
+{
+	sxu32 i;
+	if( iDepth > 32 || aInstr == 0 ){
+		return;
+	}
+	for( i = 0 ; i < nInstr ; ++i ){
+		if( pFunc->nCvOrder >= pFunc->nCvCap ){
+			return;
+		}
+		if( (aInstr[i].iOp == PH7_OP_LOAD || aInstr[i].iOp == PH7_OP_STORE) && aInstr[i].p3 ){
+			const char *zName = (const char *)aInstr[i].p3;
+			VmCvAdd(pFunc,aLine,zName,(sxu32)SyStrlen(zName),aInstr[i].nLine);
+		}else if( aInstr[i].iOp == PH7_OP_FOREACH_INIT && aInstr[i].p3 ){
+			/* php's compiler takes the VALUE variable, then the key */
+			const ph7_foreach_info *pInfo = (const ph7_foreach_info *)aInstr[i].p3;
+			if( pInfo->sValue.nByte > 0 ){
+				VmCvAdd(pFunc,aLine,pInfo->sValue.zString,pInfo->sValue.nByte,aInstr[i].nLine);
+			}
+			if( pInfo->sKey.nByte > 0 && pFunc->nCvOrder < pFunc->nCvCap ){
+				VmCvAdd(pFunc,aLine,pInfo->sKey.zString,pInfo->sKey.nByte,aInstr[i].nLine);
+			}
+		}else if( aInstr[i].iOp == PH7_OP_LOAD_EXCEPTION && aInstr[i].p3 ){
+			ph7_exception *pExc = (ph7_exception *)aInstr[i].p3;
+			ph7_exception_block *aBlock = (ph7_exception_block *)SySetBasePtr(&pExc->sEntry);
+			sxu32 k;
+			for( k = 0 ; k < SySetUsed(&pExc->sEntry) ; ++k ){
+				if( aBlock[k].sThis.nByte > 0 && pFunc->nCvOrder < pFunc->nCvCap ){
+					VmCvAdd(pFunc,aLine,aBlock[k].sThis.zString,aBlock[k].sThis.nByte,aInstr[i].nLine);
+				}
+				if( aBlock[k].pByteCode ){
+					VmCvScan(pFunc,aLine,(VmInstr *)SySetBasePtr(aBlock[k].pByteCode),
+						SySetUsed(aBlock[k].pByteCode),iDepth + 1);
+				}
+			}
+			if( pExc->iHasFinally ){
+				VmCvScan(pFunc,aLine,(VmInstr *)SySetBasePtr(&pExc->sFinally),
+					SySetUsed(&pExc->sFinally),iDepth + 1);
+			}
+		}
+	}
+}
+PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
+{
+	ph7_vm_func_arg *aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+	ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
+	VmInstr *aInstr = (VmInstr *)SySetBasePtr(&pFunc->aByteCode);
+	sxu32 nMax = SySetUsed(&pFunc->aArgs) + SySetUsed(&pFunc->aClosureEnv) + SySetUsed(&pFunc->aByteCode);
+	sxu32 *aLine;
+	sxu32 i,j,nBody;
+	SXUNUSED(j);
+	if( pFunc->bCvOrdered ){
+		return;
+	}
+	pFunc->bCvOrdered = 1;
+	pFunc->nCvOrder = 0;
+	if( nMax < 1 ){
+		return;
+	}
+	nMax += 64;   /* room for the names only a detached catch/finally body spells */
+	pFunc->aCvOrder = (SyString *)SyMemBackendAlloc(&pVm->sAllocator,nMax * sizeof(SyString));
+	pFunc->nCvCap = nMax;
+	if( pFunc->aCvOrder == 0 ){
+		return;
+	}
+	/* The source line each name first appears on: the bytecode is not in source
+	 * order everywhere (a catch body is compiled out of line), the lines are. */
+	aLine = (sxu32 *)SyMemBackendAlloc(&pVm->sAllocator,nMax * sizeof(sxu32));
+	if( aLine == 0 ){
+		return;
+	}
+#define CV_ADD(Z,N,L) VmCvAdd(pFunc,aLine,(Z),(N),(L))
+	for( i = 0 ; i < SySetUsed(&pFunc->aArgs) ; ++i ){
+		CV_ADD(aArg[i].sName.zString,aArg[i].sName.nByte,0);
+	}
+	for( i = 0 ; i < SySetUsed(&pFunc->aClosureEnv) ; ++i ){
+		if( aEnv[i].sName.nByte == sizeof("this")-1
+		 && SyMemcmp(aEnv[i].sName.zString,"this",sizeof("this")-1) == 0 ){
+			continue; /* $this is no compiled variable */
+		}
+		CV_ADD(aEnv[i].sName.zString,aEnv[i].sName.nByte,0);
+	}
+	nBody = pFunc->nCvOrder;   /* parameters and captures stay first, as declared */
+	VmCvScan(pFunc,aLine,aInstr,SySetUsed(&pFunc->aByteCode),0);
+#undef CV_ADD
+	/* Stable insertion sort of the body's names by first line */
+	for( i = nBody + 1 ; i < pFunc->nCvOrder ; ++i ){
+		SyString sCur = pFunc->aCvOrder[i];
+		sxu32 nCur = aLine[i];
+		for( j = i ; j > nBody && aLine[j-1] > nCur ; --j ){
+			pFunc->aCvOrder[j] = pFunc->aCvOrder[j-1];
+			aLine[j] = aLine[j-1];
+		}
+		pFunc->aCvOrder[j] = sCur;
+		aLine[j] = nCur;
+	}
+	SyMemBackendFree(&pVm->sAllocator,aLine);
+}
+/*
+ * Put a returning frame's locals in the order php frees them: by compiled
+ * variable (ph7_vm_func::aCvOrder), and the names the body never spells
+ * ($$n, extract()) after them in the order they appeared. Only the ORDER of
+ * objects (and the containers that may hold them) is observable -- in which
+ * destructors run and which handle a later `new` takes -- so a frame with
+ * fewer than two such locals is left as it is.
+ */
+static void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame)
+{
+	ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
+	VmSlot *aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
+	sxu32 nSlot = SySetUsed(&pFrame->sLocal);
+	sxu32 aRankBuf[16],*aRank = aRankBuf;
+	SyHashEntry *pEntry;
+	sxu32 i,j,nHeavy = 0;
+	if( pFunc == 0 || nSlot < 2 ){
+		return;
+	}
+	for( i = 0 ; i < nSlot && nHeavy < 2 ; ++i ){
+		ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[i].nIdx);
+		if( pVal && (pVal->iFlags & (MEMOBJ_OBJ|MEMOBJ_HASHMAP|MEMOBJ_RES)) ){
+			nHeavy++;
+		}
+	}
+	if( nHeavy < 2 ){
+		return;
+	}
+	if( !pFunc->bCvOrdered ){
+		if( pFunc->iFlags & VM_FUNC_CLOSURE ){
+			return; /* a copy that was not handed its template's order */
+		}
+		VmFuncCvOrder(&(*pVm),pFunc);
+	}
+	if( pFunc->nCvOrder < 1 ){
+		return;
+	}
+	if( nSlot > SX_ARRAYSIZE(aRankBuf) ){
+		aRank = (sxu32 *)SyMemBackendAlloc(&pVm->sAllocator,nSlot * sizeof(sxu32));
+		if( aRank == 0 ){
+			return;
+		}
+	}
+	for( i = 0 ; i < nSlot ; ++i ){
+		aRank[i] = pFunc->nCvOrder + i;   /* unnamed: after every CV, as they came */
+	}
+	for( pEntry = SyHashFirstEntry(&pFrame->hVar) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		sxu32 nIdx = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
+		sxu32 r;
+		for( r = 0 ; r < pFunc->nCvOrder ; ++r ){
+			if( pFunc->aCvOrder[r].nByte == pEntry->nKeyLen
+			 && SyMemcmp(pFunc->aCvOrder[r].zString,pEntry->pKey,pEntry->nKeyLen) == 0 ){
+				break;
+			}
+		}
+		if( r == pFunc->nCvOrder ){
+			continue;
+		}
+		for( i = 0 ; i < nSlot ; ++i ){
+			if( aSlot[i].nIdx == nIdx && r < aRank[i] ){
+				aRank[i] = r;
+			}
+		}
+	}
+	/* Stable insertion sort of the slots by rank */
+	for( i = 1 ; i < nSlot ; ++i ){
+		VmSlot sCur = aSlot[i];
+		sxu32 nCur = aRank[i];
+		for( j = i ; j > 0 && aRank[j-1] > nCur ; --j ){
+			aSlot[j] = aSlot[j-1];
+			aRank[j] = aRank[j-1];
+		}
+		aSlot[j] = sCur;
+		aRank[j] = nCur;
+	}
+	if( aRank != aRankBuf ){
+		SyMemBackendFree(&pVm->sAllocator,aRank);
+	}
+}
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 {
 		VmFrame *pCurFrame = pVm->pFrame;
@@ -1578,7 +1788,9 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 			for(n = 0 ; n < SySetUsed(&pCurFrame->sRef) ; ++n ){
 				PH7_VmRefObjRemove(&(*pVm),aSlot[n].nIdx,(SyHashEntry *)aSlot[n].pUserData,0);
 			}
-			/* Restore local variable to the free pool so that they can be reused again */
+			/* Restore local variable to the free pool so that they can be reused again,
+			 * in php's compiled-variable order */
+			VmOrderFrameLocals(&(*pVm),pCurFrame);
 			aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sLocal);
 			for(n = 0 ; n < SySetUsed(&pCurFrame->sLocal) ; ++n ){
 				if( PH7_VmSlotHolderCount(&(*pVm),aSlot[n].nIdx) > 0 ){
