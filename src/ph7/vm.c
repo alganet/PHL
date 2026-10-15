@@ -3966,6 +3966,35 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 #ifdef PH7_ENABLE_PCRE
 	PH7_RegisterPcreFunctions(&(*pVm));
 #endif
+	/* The engine's constants too: php has them before it compiles anything, so a
+	 * class name (`new (M_PI)`) or a default the compiler judges can name one. */
+	/* Register built-in constants [i.e: PHP_EOL, PHP_OS...] */
+	PH7_RegisterBuiltInConstant(&(*pVm));
+	/* Register the tokenizer T_* / TOKEN_PARSE constants */
+	PH7_RegisterTokenizerConstants(&(*pVm));
+	/* Register ext/pcntl's signal, priority and namespace constants (none of
+	 * which exist on Windows, where php builds no ext/pcntl either) */
+	PH7_RegisterPcntlConstants(&(*pVm));
+	/* Register the LOG_* constants ext/standard's syslog trio reads */
+	PH7_RegisterSyslogConstants(&(*pVm));
+#if defined(PH7_ENABLE_NET) && !defined(PH7_DISABLE_BUILTIN_FUNC)
+	/* Register ext/sockets' AF_, SOCK_, SO_ and SOCKET_E family. php builds this
+	 * extension on every platform, so unlike pcntl's these are not #ifdef'd
+	 * away on Windows -- only the names that platform has no macro for are. */
+	PH7_RegisterSocketsConstants(&(*pVm));
+#endif
+#ifdef PH7_ENABLE_PCRE
+	/* Register PCRE constants [i.e: PREG_SPLIT_NO_EMPTY, PREG_PATTERN_ORDER, etc.] */
+	PH7_RegisterPcreConstants(&(*pVm));
+#endif
+#ifdef PH7_ENABLE_LIBXML
+	/* Register the LIBXML_* / XML_*_NODE constants */
+	PH7_RegisterLibxmlConstants(&(*pVm));
+#endif
+#ifdef PH7_ENABLE_CURL
+	/* Register the CURLOPT_* / CURLINFO_* / CURLE_* family */
+	PH7_RegisterCurlConstants(&(*pVm));
+#endif
 	pVm->bCompilingBuiltin = 0;
 	/* Reset the code generator */
 	PH7_ResetCodeGenerator(&(*pVm),pEngine->xConf.xErr,pEngine->xConf.pErrData);
@@ -4540,33 +4569,6 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 		/* Don't worry about freeing memory, everything will be released shortly */
 		return rc;
 	}
-	/* Register built-in constants [i.e: PHP_EOL, PHP_OS...] */
-	PH7_RegisterBuiltInConstant(&(*pVm));
-	/* Register the tokenizer T_* / TOKEN_PARSE constants */
-	PH7_RegisterTokenizerConstants(&(*pVm));
-	/* Register ext/pcntl's signal, priority and namespace constants (none of
-	 * which exist on Windows, where php builds no ext/pcntl either) */
-	PH7_RegisterPcntlConstants(&(*pVm));
-	/* Register the LOG_* constants ext/standard's syslog trio reads */
-	PH7_RegisterSyslogConstants(&(*pVm));
-#if defined(PH7_ENABLE_NET) && !defined(PH7_DISABLE_BUILTIN_FUNC)
-	/* Register ext/sockets' AF_, SOCK_, SO_ and SOCKET_E family. php builds this
-	 * extension on every platform, so unlike pcntl's these are not #ifdef'd
-	 * away on Windows -- only the names that platform has no macro for are. */
-	PH7_RegisterSocketsConstants(&(*pVm));
-#endif
-#ifdef PH7_ENABLE_PCRE
-	/* Register PCRE constants [i.e: PREG_SPLIT_NO_EMPTY, PREG_PATTERN_ORDER, etc.] */
-	PH7_RegisterPcreConstants(&(*pVm));
-#endif
-#ifdef PH7_ENABLE_LIBXML
-	/* Register the LIBXML_* / XML_*_NODE constants */
-	PH7_RegisterLibxmlConstants(&(*pVm));
-#endif
-#ifdef PH7_ENABLE_CURL
-	/* Register the CURLOPT_* / CURLINFO_* / CURLE_* family */
-	PH7_RegisterCurlConstants(&(*pVm));
-#endif
 	/* Every extension has registered its own constants by now, so the
 	 * deprecation marks can be stamped on the names they cover wherever those
 	 * were installed -- a name a build does not carry is simply skipped. */
@@ -6945,6 +6947,13 @@ static int VmIniExprVar(VmIniExpr *p,SyBlob *pOut,int nDepth)
  * taken literally. Trailing blanks are not part of the token, so `E_ALL ; x`
  * stores "30719" and not "30719 ".
  */
+/* STDIN, STDOUT and STDERR: php's CLI defines them only after it has read its
+ * php.ini, so `display_errors=stderr` there is the word, not the resource. */
+static int VmIniIsCliStream(const char *zName,sxu32 nName)
+{
+	return (nName == 5 && SyStrnicmp(zName,"STDIN",5) == 0)
+		|| (nName == 6 && (SyStrnicmp(zName,"STDOUT",6) == 0 || SyStrnicmp(zName,"STDERR",6) == 0));
+}
 static int VmIniExprOperand(VmIniExpr *p,SyBlob *pOut,int nDepth)
 {
 	const char *zPend = 0;   /* blanks held back: trailing ones are not part of the
@@ -7023,6 +7032,7 @@ static int VmIniExprOperand(VmIniExpr *p,SyBlob *pOut,int nDepth)
 			 * store their own NAMES, while the same text through
 			 * parse_ini_file() at runtime stores the constant. */
 			if( PH7_VmExtOfConstant(zTok,(int)(p->zCur - zTok)) == PH7_EXT_CORE
+			 && !VmIniIsCliStream(zTok,(sxu32)(p->zCur - zTok))
 			 && (PH7_ExpandBuiltinConstant(p->pVm,zTok,(sxu32)(p->zCur - zTok),&sCons)
 			  || PH7_VmQueryConstant(p->pVm,zTok,(sxu32)(p->zCur - zTok),&sCons)) ){
 				int nCons = 0;

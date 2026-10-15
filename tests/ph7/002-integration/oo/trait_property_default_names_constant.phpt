@@ -19,8 +19,8 @@ trait TpdT2 { public $p = TpdP::K; }
 class TpdC2 { use TpdT2; public $p = 1; }
 trait TpdT3 { public $p = self::K; }
 class TpdC3 { const K = 1; use TpdT3; public $p = 1; }
-trait TpdT4 { public $p = PHP_INT_MAX; const Q = PHP_EOL . 'x'; }
-class TpdC4 { use TpdT4; public $p = 9223372036854775807; const Q = "\nx"; }
+trait TpdT4 { public $p = PHP_INT_MAX; const Q = PHP_INT_SIZE . 'x'; }
+class TpdC4 { use TpdT4; public $p = 9223372036854775807; const Q = "8x"; }
 echo "composed\n";
 $f = sys_get_temp_dir() . '/phlt-tpd-' . getmypid() . '.php';
 file_put_contents($f, '<?php trait TpdT5 { public $p = PHP_INT_MAX; } class TpdC5 { use TpdT5; public $p = 1; }');

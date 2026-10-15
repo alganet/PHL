@@ -1553,6 +1553,33 @@ static sxi32 GenStateScreenScopeKeyword(ph7_gen_state *pGen,sxu32 nLit,sxu32 nLi
  * call it ct-evaluates (`strlen("a")`) -- where php answers false and this
  * refuses; the pair is recorded under the constant-folding family.
  */
+/*
+ * TRUE when constant load pIn names one of the engine's own constants -- which
+ * exist before anything compiles, as php's persistent ones do -- in a place
+ * where the name cannot resolve to a namespaced constant instead: written
+ * fully qualified, or outside any namespace.
+ */
+static int GenStateLoadsEngineConstant(ph7_gen_state *pGen,VmInstr *pIn)
+{
+	ph7_value *pLit = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,(sxu32)pIn->iP2);
+	const char *zName;
+	sxu32 nName;
+	SyHashEntry *pEntry;
+	if( pLit == 0 || (pLit->iFlags & MEMOBJ_STRING) == 0 ){
+		return 0;
+	}
+	if( (pIn->iP1 & PH7_LOADC_ABSOLUTE) == 0 && SyBlobLength(&pGen->sNamespace) > 0 ){
+		return 0;
+	}
+	zName = (const char *)SyBlobData(&pLit->sBlob);
+	nName = SyBlobLength(&pLit->sBlob);
+	while( nName > 0 && zName[0] == '\\' ){
+		zName++;
+		nName--;
+	}
+	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)zName,nName);
+	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
+}
 static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
 {
 	sxu32 n;
@@ -1569,8 +1596,9 @@ static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
 			 * compiler substitutes only the engine's own persistent constants, so
 			 * a userland `const OBJ = new C();` reaches the runtime opcode and
 			 * `OBJ instanceof C` is a real question. Folding it answered FALSE for
-			 * every constant that holds an object. */
-			if( pIn->iP1 & PH7_LOADC_EXPAND ){
+			 * every constant that holds an object. An ENGINE constant (M_PI,
+			 * E_ALL) php does fold, when the name cannot mean a namespaced one. */
+			if( (pIn->iP1 & PH7_LOADC_EXPAND) && !GenStateLoadsEngineConstant(pGen,pIn) ){
 				return 0;
 			}
 			break;
@@ -1844,7 +1872,9 @@ static sxi32 GenStateNewOperandScreen(ph7_gen_state *pGen,sxu32 nFirst,SyToken *
 	sDone.iP1 = 1;
 	SySetPut(&sBc,(const void *)&sDone);
 	PH7_MemObjInit(pGen->pVm,&sVal);
-	bIllegal = !bCast && PH7_ClassFoldDefault(pGen->pVm,&sBc,&sVal)
+	/* GenStateInstanceofFoldsLhs admitted literals, engine constants and pure
+	 * operators only, so the run below is the fold php's compiler makes. */
+	bIllegal = !bCast && PH7_VmEvalConstExpr(pGen->pVm,&sBc,&sVal)
 		&& (sVal.iFlags & MEMOBJ_STRING) == 0;
 	PH7_MemObjRelease(&sVal);
 	SySetRelease(&sBc);
