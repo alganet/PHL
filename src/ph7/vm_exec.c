@@ -8207,6 +8207,16 @@ CalleeByName:
 			 * NOT bump again, or the object never unrefs to 0 on unset / out-of-scope
 			 * and its __destruct (which runs pending `finally` blocks and frees the
 			 * exec context) never fires. */
+			{
+				/* The body bound its OWN copies of the arguments (VmFiberSetupFrame):
+				 * the caller's go now, first to last, like an ordinary call's. Kept,
+				 * every one of them outlived the generator -- its destructor never
+				 * ran -- and the first was overwritten below without a release. */
+				sxi32 k;
+				for( k = nCallArgs ; k >= 1 ; --k ){
+					PH7_MemObjRelease(&pTos[-k]);
+				}
+			}
 			PH7_MemObjRelease(pTos);
 			pTos = &pTos[-nCallArgs];
 			pTos->x.pOther = pGenObj;
@@ -8920,11 +8930,17 @@ CalleeByName:
 									 * holder of the caller's slot, so the frame teardown that
 									 * destroys the variadic array gives the hold back. */
 									PH7_HashmapInsertByRef(pMap, 0, pArg->nIdx);
+									PH7_MemObjRelease(pArg);
 									pArg++;
 									continue;
 								}
 							}
 							PH7_HashmapInsert(pMap, 0, pArg);
+							/* The array took its own copy: the stack slot goes, as an
+							 * ordinary argument's does. Kept, every element after the
+							 * first (whose slot the return value overwrites) was never
+							 * released -- its destructor never ran. */
+							PH7_MemObjRelease(pArg);
 							pArg++;
 						}
 					}

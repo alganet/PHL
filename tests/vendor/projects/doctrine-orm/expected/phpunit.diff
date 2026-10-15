@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3538 @@
+@@ -5,67 +5,3510 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -95,7 +95,7 @@
  ............................................................. 3294 / 3485 ( 94%)
 -.................SS.....................S.................... 3355 / 3485 ( 96%)
 -............................................................. 3416 / 3485 ( 98%)
-+................ESS........F............S.................... 3355 / 3485 ( 96%)
++.................SS........F............S.................... 3355 / 3485 ( 96%)
 +..........W..............................EEEE................ 3416 / 3485 ( 98%)
  ..SS......................................................... 3477 / 3485 ( 99%)
  ........                                                      3485 / 3485 (100%)
@@ -105,7 +105,7 @@
 -OK, but there were issues!
 -Tests: 3485, Assertions: 12005, Skipped: 59, Incomplete: 2.
 -@exit@ 0
-+There were 251 errors:
++There were 250 errors:
 +
 +1) Doctrine\Tests\ORM\Cache\DefaultEntityHydratorTest::testLoadProxy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
@@ -3190,35 +3190,7 @@
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/tests/Tests/ORM/Proxy/ProxyFactoryTest.php:252
 +
-+247) Doctrine\Tests\ORM\Tools\Console\Command\SchemaTool\DropCommandTest::testItPrintsTheSql
-+Doctrine\DBAL\Exception\DriverException: An exception occurred while executing a query: SQLSTATE[HY000]: General error: 6 database table is locked
-+
-+@ROOT@/vendor/doctrine/dbal/src/Driver/API/SQLite/ExceptionConverter.php:83
-+@ROOT@/vendor/doctrine/dbal/src/Connection.php:1454
-+@ROOT@/vendor/doctrine/dbal/src/Connection.php:1390
-+@ROOT@/vendor/doctrine/dbal/src/Connection.php:909
-+@ROOT@/tests/Tests/ORM/Tools/Console/Command/SchemaTool/DropCommandTest.php:20
-+
-+Caused by
-+Doctrine\DBAL\Driver\PDO\Exception: SQLSTATE[HY000]: General error: 6 database table is locked
-+
-+@ROOT@/vendor/doctrine/dbal/src/Driver/PDO/Exception.php:24
-+@ROOT@/vendor/doctrine/dbal/src/Driver/PDO/Connection.php:33
-+@ROOT@/vendor/doctrine/dbal/src/Driver/Middleware/AbstractConnectionMiddleware.php:34
-+@ROOT@/vendor/doctrine/dbal/src/Logging/Connection.php:46
-+@ROOT@/vendor/doctrine/dbal/src/Connection.php:907
-+@ROOT@/tests/Tests/ORM/Tools/Console/Command/SchemaTool/DropCommandTest.php:20
-+
-+Caused by
-+PDOException: SQLSTATE[HY000]: General error: 6 database table is locked
-+
-+@ROOT@/vendor/doctrine/dbal/src/Driver/PDO/Connection.php:27
-+@ROOT@/vendor/doctrine/dbal/src/Driver/Middleware/AbstractConnectionMiddleware.php:34
-+@ROOT@/vendor/doctrine/dbal/src/Logging/Connection.php:46
-+@ROOT@/vendor/doctrine/dbal/src/Connection.php:907
-+@ROOT@/tests/Tests/ORM/Tools/Console/Command/SchemaTool/DropCommandTest.php:20
-+
-+248) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanResolveTargetEntity
++247) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanResolveTargetEntity
 +Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
 +
 +@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
@@ -3229,7 +3201,7 @@
 +@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
 +@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:48
 +
-+249) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanRetrieveTargetEntityByInterfaceName
++248) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanRetrieveTargetEntityByInterfaceName
 +Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
 +
 +@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
@@ -3245,7 +3217,7 @@
 +@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:208
 +@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:68
 +
-+250) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testAssertTableColumnsAreNotAddedInManyToMany
++249) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testAssertTableColumnsAreNotAddedInManyToMany
 +Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
 +
 +@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
@@ -3256,7 +3228,7 @@
 +@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
 +@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:81
 +
-+251) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testDoesResolveTargetEntitiesInDQLAlsoWithInterfaces
++250) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testDoesResolveTargetEntitiesInDQLAlsoWithInterfaces
 +Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
 +
 +@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
@@ -3577,5 +3549,5 @@
 +Undefined array key "unsigned"
 +
 +ERRORS!
-+Tests: 3485, Assertions: 10460, Errors: 251, Failures: 13, Warnings: 3, Skipped: 61, Incomplete: 2.
++Tests: 3485, Assertions: 10460, Errors: 250, Failures: 13, Warnings: 3, Skipped: 61, Incomplete: 2.
 +@exit@ 2
