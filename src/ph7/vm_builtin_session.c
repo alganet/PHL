@@ -1056,8 +1056,15 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	SyZero(&sOpt,sizeof(sOpt));
 	sOpt.pVm = pVm;
 	if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
-		PH7_VmThrowError(pVm,0,PH7_CTX_NOTICE,
-			"session_start(): Ignoring session_start() because a session is already active");
+		/* php names the session_start() that opened it. */
+		SyBlob sMsg;
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobAppend(&sMsg,"session_start(): Ignoring session_start() because a session is already active",
+			sizeof("session_start(): Ignoring session_start() because a session is already active")-1);
+		PH7_VmAppendWhere(pVm,&sMsg,1);
+		SyBlobNullAppend(&sMsg);
+		PH7_VmThrowError(pVm,0,PH7_CTX_NOTICE,(const char *)SyBlobData(&sMsg));
+		SyBlobRelease(&sMsg);
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
