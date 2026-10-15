@@ -11073,28 +11073,42 @@ static int ReflectExprZvalWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	ReflectExprZval(pOut,pVal);
 	return PH7_OK;
 }
-/* Evaluate an all-literal stretch of byte-code, as php's compiler folds it. */
-static int ReflectExprFold(ph7_vm *pVm,VmInstr *aInstr,sxu32 nFrom,sxu32 nTo,SyBlob *pOut)
+/* Evaluate a stretch of byte-code into pOut (its jumps rebased to the copy). */
+static int ReflectExprEval(ph7_vm *pVm,VmInstr *aInstr,sxu32 nFrom,sxu32 nTo,ph7_value *pOut)
 {
 	SySet sCode;
 	VmInstr sDone;
-	ph7_value sVal;
 	sxu32 i;
 	sxi32 rc;
 	SySetInit(&sCode,&pVm->sAllocator,sizeof(VmInstr));
 	for( i = nFrom ; i <= nTo ; ++i ){
-		SySetPut(&sCode,(const void *)&aInstr[i]);
+		VmInstr sIn = aInstr[i];
+		if( sIn.iOp == PH7_OP_JMP || sIn.iOp == PH7_OP_JZ || sIn.iOp == PH7_OP_JNZ
+		 || sIn.iOp == PH7_OP_NULLC ){
+			if( sIn.iP2 < nFrom || sIn.iP2 > nTo + 1 ){
+				SySetRelease(&sCode);
+				return 0;
+			}
+			sIn.iP2 -= nFrom;
+		}
+		SySetPut(&sCode,(const void *)&sIn);
 	}
 	SyZero(&sDone,sizeof(VmInstr));
 	sDone.iOp = PH7_OP_DONE;
 	sDone.iP1 = 1;
 	SySetPut(&sCode,(const void *)&sDone);
-	PH7_MemObjInit(pVm,&sVal);
 	pVm->nSpeculative++;
-	rc = VmLocalExec(pVm,&sCode,&sVal,FALSE);
+	rc = VmLocalExec(pVm,&sCode,pOut,FALSE);
 	pVm->nSpeculative--;
 	SySetRelease(&sCode);
-	if( rc != SXRET_OK ){
+	return rc == SXRET_OK;
+}
+/* ...and as the text php's compiler leaves for a folded subtree */
+static int ReflectExprFold(ph7_vm *pVm,VmInstr *aInstr,sxu32 nFrom,sxu32 nTo,SyBlob *pOut)
+{
+	ph7_value sVal;
+	PH7_MemObjInit(pVm,&sVal);
+	if( !ReflectExprEval(pVm,aInstr,nFrom,nTo,&sVal) ){
 		PH7_MemObjRelease(&sVal);
 		return 0;
 	}
@@ -11119,6 +11133,8 @@ static int ReflectExprBinary(sxi32 iOp,const char **pzOp,int *pP,int *pL,int *pR
 	case PH7_OP_BXOR: *pzOp = " ^ "; *pP = 150; *pL = 150; *pR = 151; return 1;
 	case PH7_OP_BOR: *pzOp = " | "; *pP = 140; *pL = 140; *pR = 141; return 1;
 	case PH7_OP_LXOR: *pzOp = " xor "; *pP = 40; *pL = 40; *pR = 41; return 1;
+	case PH7_OP_LAND: *pzOp = " && "; *pP = 130; *pL = 130; *pR = 131; return 1;
+	case PH7_OP_LOR: *pzOp = " || "; *pP = 120; *pL = 120; *pR = 121; return 1;
 	case PH7_OP_EQ: *pzOp = " == "; *pP = 170; *pL = 171; *pR = 171; return 1;
 	case PH7_OP_NEQ: *pzOp = " != "; *pP = 170; *pL = 171; *pR = 171; return 1;
 	case PH7_OP_TEQ: *pzOp = " === "; *pP = 170; *pL = 171; *pR = 171; return 1;
@@ -11151,16 +11167,111 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
 	sxu32 nInstr = SySetUsed(pByteCode),i;
 	ReflectExprItem aStack[RX_DEPTH];
+	/* The jump-shaped operators, waiting for the instruction their result is
+	 * complete at: 1 `c ? x : y`, 2 `c ?: y`, 3 `a ?? b`. */
+	struct { sxu32 nAt; sxu32 nMark; int iKind; } aPend[RX_DEPTH];
+	sxu32 aSkip[RX_DEPTH];
+	int nPend = 0,nSkip = 0;
 	int nTop = 0,bOk = 1,k;
 	for( k = 0 ; k < RX_DEPTH ; ++k ){
 		SyBlobInit(&aStack[k].sText,&pVm->sAllocator);
 	}
-	for( i = 0 ; i < nInstr && bOk ; ++i ){
-		VmInstr *pI = &aInstr[i];
-		if( pI->iOp == PH7_OP_DONE ){
+	for( i = 0 ; bOk ; ++i ){
+		VmInstr *pI;
+		int bSkip = 0;
+		while( bOk && nPend > 0 && aPend[nPend-1].nAt == i ){
+			/* complete the innermost jump-shaped operator */
+			int iKind = aPend[nPend-1].iKind;
+			sxu32 nMark = aPend[nPend-1].nMark;
+			int nArg = iKind == 1 ? 3 : 2;
+			ReflectExprItem *pC;
+			SyBlob sOut;
+			nPend--;
+			if( nTop < nArg ){ bOk = 0; break; }
+			pC = &aStack[nTop - nArg];
+			SyBlobInit(&sOut,&pVm->sAllocator);
+			if( !pC->bConst ){
+				/* a literal decides it: php's compiler picked the branch */
+				ph7_value sVal;
+				int iPick;
+				PH7_MemObjInit(pVm,&sVal);
+				if( !ReflectExprEval(pVm,aInstr,pC->nStart,nMark - 1,&sVal) ){
+					PH7_MemObjRelease(&sVal); SyBlobRelease(&sOut); bOk = 0; break;
+				}
+				if( iKind == 3 ){
+					iPick = (sVal.iFlags & MEMOBJ_NULL) ? 1 : 0;
+				}else if( iKind == 2 ){
+					iPick = ph7_value_to_bool(&sVal) ? 0 : 1;
+				}else{
+					iPick = ph7_value_to_bool(&sVal) ? 1 : 2;
+				}
+				PH7_MemObjRelease(&sVal);
+				if( iPick > 0 ){
+					ReflectExprItem *pSel = &aStack[nTop - nArg + iPick];
+					SyBlobReset(&pC->sText);
+					SyBlobAppend(&pC->sText,SyBlobData(&pSel->sText),SyBlobLength(&pSel->sText));
+					pC->iPrec = pSel->iPrec;
+					pC->bConst = pSel->bConst;
+				}
+			}else{
+				if( iKind == 3 ){
+					ReflectExprWrap(&sOut,pC,111);
+					SyBlobAppend(&sOut," ?? ",sizeof(" ?? ")-1);
+					ReflectExprWrap(&sOut,&aStack[nTop-1],110);
+					pC->iPrec = 110;
+				}else{
+					ReflectExprWrap(&sOut,pC,100);
+					if( iKind == 1 ){
+						SyBlobAppend(&sOut," ? ",sizeof(" ? ")-1);
+						ReflectExprWrap(&sOut,&aStack[nTop-2],101);
+						SyBlobAppend(&sOut," : ",sizeof(" : ")-1);
+					}else{
+						SyBlobAppend(&sOut," ?: ",sizeof(" ?: ")-1);
+					}
+					ReflectExprWrap(&sOut,&aStack[nTop-1],101);
+					pC->iPrec = 100;
+				}
+				SyBlobReset(&pC->sText);
+				SyBlobAppend(&pC->sText,SyBlobData(&sOut),SyBlobLength(&sOut));
+			}
+			SyBlobRelease(&sOut);
+			nTop -= nArg - 1;
+		}
+		if( !bOk || i >= nInstr ){
 			break;
 		}
-		if( pI->iOp == PH7_OP_SNAPSHOT || pI->iOp == PH7_OP_NOOP ){
+		pI = &aInstr[i];
+		if( pI->iOp == PH7_OP_DONE ){
+			if( nPend > 0 ){ bOk = 0; }
+			break;
+		}
+		for( k = 0 ; k < nSkip ; ++k ){
+			if( aSkip[k] == i ){ bSkip = 1; break; }
+		}
+		if( bSkip || pI->iOp == PH7_OP_SNAPSHOT || pI->iOp == PH7_OP_NOOP ){
+			continue;
+		}
+		if( (pI->iOp == PH7_OP_JZ || pI->iOp == PH7_OP_JNZ) && pI->iP1 == 1 ){
+			continue;   /* the short-circuit of `&&` / `||`: the operator follows */
+		}
+		if( pI->iOp == PH7_OP_NULLC ){
+			if( nPend >= RX_DEPTH || pI->iP2 <= i ){ bOk = 0; break; }
+			aPend[nPend].nAt = pI->iP2; aPend[nPend].nMark = i; aPend[nPend].iKind = 3; nPend++;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_JZ && pI->iP1 == 0 && pI->iP2 > i + 1 && pI->iP2 <= nInstr
+		 && aInstr[pI->iP2 - 1].iOp == PH7_OP_JMP && nPend < RX_DEPTH && nSkip + 2 <= RX_DEPTH ){
+			/* `c ? x : y`: JZ to y, x, JMP past y */
+			aPend[nPend].nAt = aInstr[pI->iP2 - 1].iP2; aPend[nPend].nMark = i; aPend[nPend].iKind = 1; nPend++;
+			aSkip[nSkip++] = pI->iP2 - 1;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_DUP && i + 3 < nInstr && aInstr[i+1].iOp == PH7_OP_JZ && aInstr[i+1].iP1 == 0
+		 && aInstr[i+2].iOp == PH7_OP_JMP && aInstr[i+1].iP2 == i + 3 && aInstr[i+3].iOp == PH7_OP_POP
+		 && nPend < RX_DEPTH && nSkip + 3 <= RX_DEPTH ){
+			/* `c ?: y`: DUP, JZ to the POP, JMP past y, POP, y */
+			aPend[nPend].nAt = aInstr[i+2].iP2; aPend[nPend].nMark = i; aPend[nPend].iKind = 2; nPend++;
+			aSkip[nSkip++] = i + 1; aSkip[nSkip++] = i + 2; aSkip[nSkip++] = i + 3;
 			continue;
 		}
 		if( pI->iOp == PH7_OP_LOADC ){
@@ -11293,7 +11404,41 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 				bOk = 0; break;
 			}
 			SyBlobInit(&sBin,&pVm->sAllocator);
-			if( !aStack[nTop-2].bConst && !aStack[nTop-1].bConst ){
+			if( (pI->iOp == PH7_OP_LAND || pI->iOp == PH7_OP_LOR) && !aStack[nTop-2].bConst ){
+				/* php folds `&&`/`||` from the LEFT: a literal that decides it, or
+				 * two literals, is a bool; a constant on the left keeps the text */
+				ph7_value sVal;
+				int bLeft,bDecided;
+				sxu32 nEnd = aStack[nTop-1].nStart - 1;
+				if( nEnd > aStack[nTop-2].nStart && (aInstr[nEnd].iOp == PH7_OP_JZ || aInstr[nEnd].iOp == PH7_OP_JNZ) ){
+					nEnd--;
+				}
+				PH7_MemObjInit(pVm,&sVal);
+				if( !ReflectExprEval(pVm,aInstr,aStack[nTop-2].nStart,nEnd,&sVal) ){
+					PH7_MemObjRelease(&sVal); SyBlobRelease(&sBin); bOk = 0; break;
+				}
+				bLeft = ph7_value_to_bool(&sVal);
+				PH7_MemObjRelease(&sVal);
+				bDecided = (bLeft != 0) == (pI->iOp == PH7_OP_LOR);
+				if( bDecided || !aStack[nTop-1].bConst ){
+					int bRes = bDecided ? (pI->iOp == PH7_OP_LOR) : 0;
+					if( !bDecided ){
+						PH7_MemObjInit(pVm,&sVal);
+						if( !ReflectExprEval(pVm,aInstr,aStack[nTop-1].nStart,i - 1,&sVal) ){
+							PH7_MemObjRelease(&sVal); SyBlobRelease(&sBin); bOk = 0; break;
+						}
+						bRes = ph7_value_to_bool(&sVal);
+						PH7_MemObjRelease(&sVal);
+					}
+					SyBlobAppend(&sBin,bRes ? "true" : "false",bRes ? 4 : 5);
+					iP = 1000;
+					aStack[nTop-1].bConst = 0;
+				}else{
+					ReflectExprWrap(&sBin,&aStack[nTop-2],iL);
+					SyBlobAppend(&sBin,zOp,(sxu32)SyStrlen(zOp));
+					ReflectExprWrap(&sBin,&aStack[nTop-1],iR);
+				}
+			}else if( !aStack[nTop-2].bConst && !aStack[nTop-1].bConst ){
 				/* two literals: php's compiler folded them */
 				if( !ReflectExprFold(pVm,aInstr,aStack[nTop-2].nStart,i,&sBin) ){ SyBlobRelease(&sBin); bOk = 0; break; }
 				iP = 1000;

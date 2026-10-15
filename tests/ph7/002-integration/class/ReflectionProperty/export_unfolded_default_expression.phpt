@@ -8,8 +8,9 @@ php keeps a default naming a constant as an AST and Reflection's export prints
 it the way zend_ast_export does: constants by name, `[K, 2]`, operators with
 php's priorities and parentheses, a literal subtree folded (`K ** 2 ** 3` is
 `K ** 8`, a literal array shows its keys), strings quoted php's way. A
-property's engine constant is folded, a parameter's is not. An instance
-property prints its value once the class resolves; a static, never.
+property's engine constant is folded, a parameter's is not. The jump-shaped
+operators (`&&`, `||`, `?:`, `??`) fold from a literal that decides them. An
+instance property prints its value once the class resolves; a static, never.
 --FILE--
 <?php
 const K = 1; const S = 'x';
@@ -61,6 +62,26 @@ echo "-- after resolving\n";
 echo new ReflectionProperty('C2', 'a');
 echo new ReflectionProperty('C2', 's');
 echo new ReflectionProperty('C2', 'c');
+class C3 {
+    public $a = 0 && K;
+    public $b = 1 || K;
+    public $c = K && 1;
+    public $d = 1 && K;
+    public $e = null ?? K;
+    public $f = K ?? 2;
+    public $g = K ?: 3;
+    public $h = 0 ?: K;
+    public $i = (K ? 1 : 2) + 1;
+    public $j = K ? [K] : null;
+    public $k = K ? (K ? 1 : 2) : 3;
+    public $l = 1 ? K : 2;
+    public $m = [K ?? 0, K && K];
+    public $n = !(K || 0);
+    public $o = K === 1 ? 'y' : 'n';
+}
+foreach ((new ReflectionClass('C3'))->getProperties() as $p) echo $p;
+function f3($a = K ? 1 : 2, $b = K ?? 0, $c = 0 || K) {}
+echo new ReflectionFunction('f3');
 --EXPECTF--
 Property [ public $a = K + 1 ]
 Property [ public $b = (K + 1) * 2 ]
@@ -110,3 +131,27 @@ Property [ public $e = [K, 2] ]
 Property [ public $a = 1 ]
 Property [ public static $s = K ]
 Property [ public $c = 5 ]
+Property [ public $a = false ]
+Property [ public $b = true ]
+Property [ public $c = K && 1 ]
+Property [ public $d = 1 && K ]
+Property [ public $e = K ]
+Property [ public $f = K ?? 2 ]
+Property [ public $g = K ?: 3 ]
+Property [ public $h = K ]
+Property [ public $i = (K ? 1 : 2) + 1 ]
+Property [ public $j = K ? [K] : null ]
+Property [ public $k = K ? (K ? 1 : 2) : 3 ]
+Property [ public $l = K ]
+Property [ public $m = [K ?? 0, K && K] ]
+Property [ public $n = !(K || 0) ]
+Property [ public $o = K === 1 ? 'y' : 'n' ]
+Function [ <user> function f3 ] {
+  @@ %s 69 - 69
+
+  - Parameters [3] {
+    Parameter #0 [ <optional> $a = K ? 1 : 2 ]
+    Parameter #1 [ <optional> $b = K ?? 0 ]
+    Parameter #2 [ <optional> $c = 0 || K ]
+  }
+}
