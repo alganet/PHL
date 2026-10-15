@@ -532,13 +532,17 @@ static int VmSessUserCall(ph7_vm *pVm,int iOp,int nArg,ph7_value **apArg,ph7_val
 	PH7_MemObjRelease(&sCallable);
 	return iRet;
 }
-/* open($path, $name) — php calls it once, before the first read. */
-static void VmSessUserOpen(ph7_vm *pVm)
+/* open($path, $name) — php calls it once per start (and again on a reset),
+ * before the read. Answers 0 when the handler said false, which php reports as
+ * a storage module that would not initialize -- after its abort has called
+ * close() all the same. */
+static int VmSessUserOpen(ph7_vm *pVm)
 {
 	ph7_value sPath,sName,sRes;
 	ph7_value *apA[2];
+	int bOk;
 	if( pVm->bSessOpened || !VmSessHasUser(pVm) ){
-		return;
+		return 1;
 	}
 	pVm->bSessOpened = 1;
 	VmSessStrArg(pVm,&sPath,(const char *)SyBlobData(&pVm->sSessPath),
@@ -549,9 +553,20 @@ static void VmSessUserOpen(ph7_vm *pVm)
 	apA[0] = &sPath;
 	apA[1] = &sName;
 	VmSessUserCall(pVm,VM_SESS_OP_OPEN,2,apA,&sRes);
+	bOk = !((sRes.iFlags & MEMOBJ_BOOL) && sRes.x.iVal == 0);
 	PH7_MemObjRelease(&sRes);
 	PH7_MemObjRelease(&sName);
 	PH7_MemObjRelease(&sPath);
+	return bOk;
+}
+/* php's warning for a store that would not open (bRead 0) or read (1). */
+static void VmSessStoreFailed(ph7_vm *pVm,const char *zFunc,int bRead)
+{
+	char zMsg[512];
+	SyBufferFormat(zMsg,sizeof(zMsg),"%s(): Failed to %s: user (path: %.*s)",zFunc,
+		bRead ? "read session data" : "initialize storage module",
+		(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath));
+	PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 }
 /* Release the store: a userland handler's close(), once per open(). */
 static void VmSessCloseStore(ph7_vm *pVm)
@@ -834,8 +849,14 @@ static int VmSessLoad(ph7_context *pCtx,SyBlob *pFile,const char *zFunc)
 		VmSessTrackInit(pVm);
 		if( VmSessHasUser(pVm) ){
 			VmSessUserOpen(pVm);
-			bRead = VmSessUserId(pVm,VM_SESS_OP_READ,&sRes) > 0
-				&& (sRes.iFlags & MEMOBJ_STRING) && SyBlobLength(&sRes.sBlob) > 0;
+			bRead = VmSessUserId(pVm,VM_SESS_OP_READ,&sRes) > 0;
+			if( bRead && (sRes.iFlags & MEMOBJ_BOOL) && sRes.x.iVal == 0 ){
+				/* read() said false: php fails the whole start (after its
+				 * track init, so $_SESSION stays, empty). */
+				PH7_MemObjRelease(&sRes);
+				return 2;
+			}
+			bRead = bRead && (sRes.iFlags & MEMOBJ_STRING) && SyBlobLength(&sRes.sBlob) > 0;
 		}else{
 			bRead = VmSessReadFile(pVm,pFile,&sRes);
 		}
@@ -1177,6 +1198,14 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VmSessHasUser(pVm) && !VmSessUserOpen(pVm) ){
+		/* php opens the store first of all, and stops right there. */
+		VmSessCloseStore(pVm);
+		VmSessStoreFailed(pVm,"session_start",0);
+		SyBlobReset(&pVm->sSessId);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( SyBlobLength(&pVm->sSessId) > 0
 	 && PH7_VmIniGetBool(pVm,"session.use_strict_mode",0) ){
 		/* session.use_strict_mode: php refuses an id no STORE has ever seen and
@@ -1239,6 +1268,14 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	SyBlobRelease(&sFile);
 	if( iLoad < 0 ){
 		return PH7_EXCEPTION;
+	}
+	if( iLoad == 2 ){
+		/* php aborts (close()), then warns, and the id goes. */
+		VmSessCloseStore(pVm);
+		VmSessStoreFailed(pVm,"session_start",1);
+		SyBlobReset(&pVm->sSessId);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	if( iLoad == 0 ){
 		ph7_result_bool(pCtx,0);
@@ -1441,10 +1478,21 @@ static int vm_builtin_session_reset(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	VmSessFile(pVm,&sFile);
+	/* php re-runs the whole initialization: a user store is opened again. */
+	pVm->bSessOpened = 0;
 	iLoad = VmSessLoad(pCtx,&sFile,"session_reset");
 	SyBlobRelease(&sFile);
 	if( iLoad < 0 ){
 		return PH7_EXCEPTION;
+	}
+	if( iLoad == 2 ){
+		/* A read that fails aborts the session php was resetting; the reset
+		 * itself still answers true. */
+		VmSessCloseStore(pVm);
+		pVm->iSessStatus = VM_SESSION_NONE;
+		VmSessStoreFailed(pVm,"session_reset",1);
+		ph7_result_bool(pCtx,1);
+		return PH7_OK;
 	}
 	/* php answers TRUE even when the store it just read was the one it had to
 	 * destroy: the reset itself did happen. */
