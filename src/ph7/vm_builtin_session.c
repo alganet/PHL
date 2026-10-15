@@ -1087,6 +1087,29 @@ static int VmSessStartOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	return PH7_OK;
 }
 /*
+ * Whether this start owes the client a cookie: php's `use_cookies && send_cookie`,
+ * send_cookie being cleared when the id IS the one the client's cookie sent.
+ */
+static int VmSessCookieOwed(ph7_vm *pVm)
+{
+	ph7_value *pCookie;
+	int bOwed = 1;
+	if( !PH7_VmIniGetBool(pVm,"session.use_cookies",1) ){
+		return 0;   /* php_session_reset_id sends nothing without use_cookies */
+	}
+	pCookie = PH7_VmExtractSuper(pVm,"_COOKIE",sizeof("_COOKIE")-1);
+	if( pCookie && (pCookie->iFlags & MEMOBJ_HASHMAP) ){
+		ph7_value *pVal = ph7_array_fetch(pCookie,(const char *)SyBlobData(&pVm->sSessName),
+			(int)SyBlobLength(&pVm->sSessName));
+		if( pVal && (pVal->iFlags & MEMOBJ_STRING)
+		 && SyBlobLength(&pVal->sBlob) == SyBlobLength(&pVm->sSessId)
+		 && SyMemcmp(SyBlobData(&pVal->sBlob),SyBlobData(&pVm->sSessId),SyBlobLength(&pVal->sBlob)) == 0 ){
+			bOwed = 0;
+		}
+	}
+	return bOwed;
+}
+/*
  * The Set-Cookie that carries the id, built out of the seven session.cookie_*
  * directives rather than the name and the id alone -- which is what this used to
  * send, so every session cookie went out with no path, no expiry and no
@@ -1315,6 +1338,32 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	VmSessFile(pVm,&sFile);
+	if( pVm->bHeadersSent && VmSessCookieOwed(pVm) ){
+		/* php sends the cookie between opening the store and reading it
+		 * (php_session_reset_id): headers this start's own warnings already sent
+		 * leave it unsendable, and the session is aborted -- a user handler is
+		 * opened, the warning raised, then closed; the files store, whose open
+		 * creates nothing, is never touched. No read either way. */
+		SyBlob sMsg;
+		int bUser = VmSessHasUser(pVm);
+		if( bUser ){
+			VmSessUserOpen(pVm);
+		}
+		SyBlobRelease(&sFile);
+		SyBlobReset(&pVm->sSessId);
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobAppend(&sMsg,"session_start(): Session cookie cannot be sent after headers have already been sent",
+			sizeof("session_start(): Session cookie cannot be sent after headers have already been sent")-1);
+		PH7_VmAppendWhere(pVm,&sMsg,0);
+		SyBlobNullAppend(&sMsg);
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+		SyBlobRelease(&sMsg);
+		if( bUser ){
+			VmSessCloseStore(pVm);
+		}
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( !VmSessHasUser(pVm) && !VmSessOpenStore(pVm,&sFile,"session_start") ){
 		/* php's files store fails this in its READ, after the track init. */
 		VmSessTrackInit(pVm);
