@@ -215,9 +215,11 @@ static const ph7_expr_op aOpTable[] = {
 	{ {">",sizeof(char)},    EXPR_OP_GT,  10, EXPR_OP_NON_ASSOC, PH7_OP_GT},
 	{ {"<=",sizeof(char)*2}, EXPR_OP_LE,  10, EXPR_OP_NON_ASSOC, PH7_OP_LE},
 	{ {">=",sizeof(char)*2}, EXPR_OP_GE,  10, EXPR_OP_NON_ASSOC, PH7_OP_GE},
-	{ {"<=>",sizeof(char)*3},EXPR_OP_SPACESHIP, 10, EXPR_OP_NON_ASSOC, PH7_OP_SPACESHIP},
-	{ {"<>",sizeof(char)*2}, EXPR_OP_NE,  10, EXPR_OP_NON_ASSOC, PH7_OP_NEQ},
-	/* Precedence 11,non-associative */
+	/* Precedence 11,non-associative: php's equality group, which `<=>` and
+	 * `<>` belong to (`1 < 2 <=> 3` is `(1 < 2) <=> 3`; `1 <=> 2 == 0` is a
+	 * parse error, as `1 == 2 == 0` is). */
+	{ {"<=>",sizeof(char)*3},EXPR_OP_SPACESHIP, 11, EXPR_OP_NON_ASSOC, PH7_OP_SPACESHIP},
+	{ {"<>",sizeof(char)*2}, EXPR_OP_NE,  11, EXPR_OP_NON_ASSOC, PH7_OP_NEQ},
 	{ {"==",sizeof(char)*2},  EXPR_OP_EQ,  11, EXPR_OP_NON_ASSOC, PH7_OP_EQ},
 	{ {"!=",sizeof(char)*2},  EXPR_OP_NE,  11, EXPR_OP_NON_ASSOC, PH7_OP_NEQ},
 	{ {"===",sizeof(char)*3}, EXPR_OP_TEQ, 11, EXPR_OP_NON_ASSOC, PH7_OP_TEQ},
@@ -3465,6 +3467,17 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
 					 rc = PH7_GenSyntaxError(pGen,0,0);
+					 if( rc != SXERR_ABORT ){
+						 rc = SXERR_SYNTAX;
+					 }
+					 return rc;
+				 }
+				 if( (i == 10 || i == 11) && apNode[iLeft]->pOp
+				  && apNode[iLeft]->pOp->iPrec == i && apNode[iLeft]->pRight != 0
+				  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+					 /* php's comparison groups are NON-associative: `1 == 1 == 1` and
+					  * `1 < 2 > 1` stop at the second operator (parenthesize one). */
+					 rc = PH7_GenSyntaxError(pGen,pNode->pStart,0);
 					 if( rc != SXERR_ABORT ){
 						 rc = SXERR_SYNTAX;
 					 }
