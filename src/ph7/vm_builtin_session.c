@@ -55,13 +55,17 @@ static void VmSessStrArg(ph7_vm *pVm,ph7_value *pOut,const char *zVal,sxu32 nVal
 	PH7_MemObjInitFromString(pVm,pOut,&sStr);
 }
 /*
- * The save path, resolving the lazy default the way the chunk did: an unset path
- * becomes sys_get_temp_dir() with any trailing slash removed, and is remembered.
+ * The directory the files handler stores in: session.save_path, or when that is
+ * empty, sys_get_temp_dir() with any trailing slash removed -- php's mod_files
+ * resolves it there and nowhere else, so session_save_path(), ini_get() and a
+ * user handler's open() still see "".
  */
-static void VmSessResolvePath(ph7_vm *pVm)
+static void VmSessDir(ph7_vm *pVm,SyBlob *pOut)
 {
 	ph7_value sRes;
+	SyBlobReset(pOut);
 	if( SyBlobLength(&pVm->sSessPath) > 0 ){
+		SyBlobAppend(pOut,SyBlobData(&pVm->sSessPath),SyBlobLength(&pVm->sSessPath));
 		return;
 	}
 	PH7_MemObjInit(pVm,&sRes);
@@ -69,8 +73,7 @@ static void VmSessResolvePath(ph7_vm *pVm)
 		const char *zTmp = (const char *)SyBlobData(&sRes.sBlob);
 		sxu32 nTmp = SyBlobLength(&sRes.sBlob);
 		while( nTmp > 0 && zTmp[nTmp-1] == '/' ){ nTmp--; }
-		SyBlobReset(&pVm->sSessPath);
-		SyBlobAppend(&pVm->sSessPath,zTmp,nTmp);
+		SyBlobAppend(pOut,zTmp,nTmp);
 	}
 	PH7_MemObjRelease(&sRes);
 }
@@ -84,9 +87,7 @@ static void VmSessResolvePath(ph7_vm *pVm)
 /* "<save_path>/sess_<id>" */
 static void VmSessFile(ph7_vm *pVm,SyBlob *pOut)
 {
-	VmSessResolvePath(pVm);
-	SyBlobReset(pOut);
-	SyBlobAppend(pOut,SyBlobData(&pVm->sSessPath),SyBlobLength(&pVm->sSessPath));
+	VmSessDir(pVm,pOut);
 	SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,sizeof(VM_SESS_FILE_PREFIX)-1);
 	SyBlobAppend(pOut,SyBlobData(&pVm->sSessId),SyBlobLength(&pVm->sSessId));
 }
@@ -540,7 +541,6 @@ static void VmSessUserOpen(ph7_vm *pVm)
 		return;
 	}
 	pVm->bSessOpened = 1;
-	VmSessResolvePath(pVm);
 	VmSessStrArg(pVm,&sPath,(const char *)SyBlobData(&pVm->sSessPath),
 		SyBlobLength(&pVm->sSessPath));
 	VmSessStrArg(pVm,&sName,(const char *)SyBlobData(&pVm->sSessName),
@@ -665,11 +665,14 @@ static int VmSessOpenStore(ph7_vm *pVm,SyBlob *pFile,const char *zFunc)
 		PH7_MemObjRelease(&sPath);
 		return 1;
 	}
-	VmSessResolvePath(pVm);
-	if( !VmSessPathIs(pVm,"is_dir",&pVm->sSessPath) ){
-		iErr = 2;   /* ENOENT */
-	}else{
-		iErr = 13;  /* EACCES: the directory is there and will not take the file */
+	{
+		SyBlob sDir;
+		SyBlobInit(&sDir,&pVm->sAllocator);
+		VmSessDir(pVm,&sDir);
+		iErr = VmSessPathIs(pVm,"is_dir",&sDir)
+			? 13  /* EACCES: the directory is there and will not take the file */
+			: 2;  /* ENOENT */
+		SyBlobRelease(&sDir);
 	}
 	zWhy = VfsStrerror(iErr);
 	SyBufferFormat(zMsg,sizeof(zMsg),"%s(): open(%.*s, O_RDWR) failed: %s (%d)",
@@ -706,9 +709,13 @@ static sxi64 VmSessGcFiles(ph7_vm *pVm,sxi64 iMaxLife)
 	sxi64 iCut = (sxi64)time(0) - iMaxLife;
 	sxi64 nGone = 0;
 	sxu32 n;
-	VmSessResolvePath(pVm);
-	VmSessStrArg(pVm,&sDir,(const char *)SyBlobData(&pVm->sSessPath),
-		SyBlobLength(&pVm->sSessPath));
+	{
+		SyBlob sPath;
+		SyBlobInit(&sPath,&pVm->sAllocator);
+		VmSessDir(pVm,&sPath);
+		VmSessStrArg(pVm,&sDir,(const char *)SyBlobData(&sPath),SyBlobLength(&sPath));
+		SyBlobRelease(&sPath);
+	}
 	PH7_MemObjInit(pVm,&sList);
 	apA[0] = &sDir;
 	VmSessCallQuiet(pVm,"scandir",1,apA,&sList);
@@ -884,9 +891,6 @@ static int VmSessAccessor(ph7_context *pCtx,int nArg,ph7_value **apArg,
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SyBlob sOld;
-	if( pSlot == &pVm->sSessPath ){
-		VmSessResolvePath(pVm);
-	}
 	SyBlobInit(&sOld,&pVm->sAllocator);
 	SyBlobAppend(&sOld,SyBlobData(pSlot),SyBlobLength(pSlot));
 	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
@@ -1151,7 +1155,6 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
 			"session_start(): Session ID is too long or contains illegal characters."
 			" Only the A-Z, a-z, 0-9, \"-\", and \",\" characters are allowed");
-		VmSessResolvePath(pVm);
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"session_start(): Failed to read session data: files (path: %.*s)",
 			(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath));
@@ -1855,9 +1858,7 @@ static void VmSessFileFor(ph7_vm *pVm,ph7_value *pId,SyBlob *pOut)
 {
 	int nId = 0;
 	const char *zId = pId ? ph7_value_to_string(pId,&nId) : "";
-	VmSessResolvePath(pVm);
-	SyBlobReset(pOut);
-	SyBlobAppend(pOut,SyBlobData(&pVm->sSessPath),SyBlobLength(&pVm->sSessPath));
+	VmSessDir(pVm,pOut);
 	SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,sizeof(VM_SESS_FILE_PREFIX)-1);
 	SyBlobAppend(pOut,zId,(sxu32)nId);
 }
