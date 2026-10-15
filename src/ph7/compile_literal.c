@@ -2246,12 +2246,50 @@ static sxi32 GenStateCompileSeqListBody(ph7_gen_state *pGen)
  * Assumes pGen->pIn and pGen->pEnd are already positioned past
  * the opening delimiter and before the closing delimiter.
  */
+/*
+ * The style of destructuring entry target [pStart,pEnd): 1 for `list(...)`, 2 for
+ * `[...]`, 3 for `array(...)`, 0 for anything else -- the three shapes php's
+ * zend_verify_list_assign_target judges against the enclosing list's own.
+ */
+static int GenStateListTargetStyle(SyToken *pStart,SyToken *pEnd)
+{
+	SyToken *pClose = 0;
+	if( pStart < pEnd && (pStart->nType & PH7_TK_AMPER) ){
+		pStart++;
+	}
+	if( pStart >= pEnd ){
+		return 0;
+	}
+	if( pStart->nType & PH7_TK_KEYWORD ){
+		sxi32 nKw = SX_PTR_TO_INT(pStart->pUserData);
+		if( (nKw == PH7_TKWRD_LIST || nKw == PH7_TKWRD_ARRAY)
+		 && &pStart[1] < pEnd && (pStart[1].nType & PH7_TK_LPAREN) ){
+			PH7_DelimitNestedTokens(pStart+2,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			if( pClose && &pClose[1] == pEnd ){
+				return nKw == PH7_TKWRD_LIST ? 1 : 3;
+			}
+		}
+		return 0;
+	}
+	if( pStart->nType & PH7_TK_OSB ){
+		PH7_DelimitNestedTokens(pStart+1,pEnd,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+		if( pClose && &pClose[1] == pEnd ){
+			return 2;
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 {
 	SySet sNested; /* Dynamically-sized container of NestedListEntry */
 	SyToken *pNext;
 	SyToken *pClassifyIn;
 	sxi32 nKeyed = 0, nPositional = 0, nEmpty = 0, nRefBind = 0;
+	/* php judges each entry in order, and its keyed/unkeyed and empty-entry
+	 * refusals come first for the entry they are raised at: iFirst is the
+	 * first entry's shape (0 none yet, 1 keyed, 2 positional or empty). */
+	int iFirst = 0, bConflict = 0;
+	int iStyle;
 	sxi32 nExpr;
 	sxi32 rc;
 	/* First pass: classify entries as keyed (`k => v`), positional, or empty
@@ -2272,13 +2310,30 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 		}
 		if( pGen->pIn >= pNext ){
 			nEmpty++;
-		}else if( GenStateFindTopLevelArrow(pGen->pIn,pNext) < pNext ){
-			nKeyed++;
+			bConflict |= (iFirst == 1);
+			iFirst = iFirst ? iFirst : 2;
 		}else{
-			if( GenStateEntryBindsRef(pGen->pIn,pNext) ){
-				nRefBind++;
+			SyToken *pArrow = GenStateFindTopLevelArrow(pGen->pIn,pNext);
+			SyToken *pTarget = pArrow < pNext ? &pArrow[1] : pGen->pIn;
+			if( pArrow < pNext ){
+				nKeyed++;
+				bConflict |= (iFirst == 2);
+				iFirst = iFirst ? iFirst : 1;
+			}else{
+				if( GenStateEntryBindsRef(pGen->pIn,pNext) ){
+					nRefBind++;
+				}
+				nPositional++;
+				bConflict |= (iFirst == 1);
+				iFirst = iFirst ? iFirst : 2;
 			}
-			nPositional++;
+			iStyle = bConflict ? 0 : GenStateListTargetStyle(pTarget,pNext);
+			if( iStyle == 3 || (iStyle && iStyle != (pGen->pEnd->nType & PH7_TK_CSB ? 2 : 1)) ){
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,iStyle == 3
+					? "Cannot assign to array(), use [] instead" : "Cannot mix [] and list()");
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 		}
 		pGen->pIn = &pNext[1];
 	}
