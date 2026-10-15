@@ -1683,6 +1683,147 @@ PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte)
 	}
 }
 /*
+ * php's $GLOBALS is its symbol table, and a superglobal is in it only once
+ * something put it there: the CLI's argv and argc, then _GET, _POST, _COOKIE,
+ * _FILES and _SERVER at request startup, then _ENV and _REQUEST
+ * (auto_globals_jit) as compiled code first names them, and _SESSION at
+ * session_start(). The built-in server has no argv or argc, and builds _SERVER
+ * the way it builds _ENV. PHL installs every superglobal at once, so just
+ * before the main program runs the view is put in that order and the ones
+ * nothing has named yet leave it. They stay superglobals, reachable by name.
+ */
+static const char * const azGlobalsHead[] = {
+	"argv", "argc", "_GET", "_POST", "_COOKIE", "_FILES", "_SERVER"
+};
+/* The names compiled code can bring in, numbered from 1 in aSuperNamed[]. */
+static const char * const azGlobalsJit[] = { "_ENV", "_REQUEST", "_SERVER" };
+static ph7_hashmap_node * VmGlobalsNode(ph7_hashmap *pMap,const char *zName)
+{
+	ph7_hashmap_node *pNode = 0;
+	if( HashmapLookupBlobKey(pMap,(const void *)zName,(sxu32)SyStrlen(zName),&pNode) != SXRET_OK ){
+		return 0;
+	}
+	return pNode;
+}
+static int VmGlobalsNamed(ph7_vm *pVm,sxu32 iJit)
+{
+	sxu32 i;
+	for( i = 0 ; i < pVm->nSuperNamed ; ++i ){
+		if( pVm->aSuperNamed[i] == iJit + 1 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* Take pNode out of the map's insertion list and put it back FIRST (oldest).
+ * The list runs pFirst -> pPrev -> ... -> pLast; pNext points at the older
+ * neighbour. */
+static void VmGlobalsMoveFirst(ph7_hashmap *pMap,ph7_hashmap_node *pNode)
+{
+	if( pMap->pFirst == pNode ){
+		return;
+	}
+	if( pNode->pPrev ){
+		pNode->pPrev->pNext = pNode->pNext;
+	}else{
+		pMap->pLast = pNode->pNext;
+	}
+	if( pNode->pNext ){
+		pNode->pNext->pPrev = pNode->pPrev;
+	}
+	pNode->pNext = 0;
+	pNode->pPrev = pMap->pFirst;
+	pMap->pFirst->pNext = pNode;
+	pMap->pFirst = pNode;
+}
+PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
+{
+	/* Never listed up front; the last two only by the CLI. */
+	static const char * const azDrop[] = { "_SESSION", "_HEADER", "argv", "argc" };
+	ph7_hashmap *pMap = pVm->pGlobal;
+	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit)];
+	ph7_hashmap_node *pNode;
+	int bHttp = pVm->bHttpContext;
+	sxu32 nHead = 0;
+	sxu32 n;
+	if( pMap == 0 || pVm->bGlobalsArranged ){
+		return;
+	}
+	pVm->bGlobalsArranged = 1;
+	/* What nothing has put in the symbol table yet leaves the view. The
+	 * superglobal's own slot is held by hSuper and survives. */
+	for( n = 0 ; n < SX_ARRAYSIZE(azDrop) ; ++n ){
+		if( n < 2 || bHttp ){
+			if( (pNode = VmGlobalsNode(pMap,azDrop[n])) != 0 ){
+				PH7_HashmapUnlinkNode(pNode,1);
+			}
+		}
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsJit) ; ++n ){
+		/* _SERVER (the last) is named only under the server */
+		if( (n < 2 || bHttp) && !VmGlobalsNamed(pVm,n)
+		 && (pNode = VmGlobalsNode(pMap,azGlobalsJit[n])) != 0 ){
+			PH7_HashmapUnlinkNode(pNode,1);
+		}
+	}
+	/* The rest go first, in php's order: the startup set (whose _SERVER is a
+	 * named one under the server), then the named ones in naming order. */
+	for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsHead) ; ++n ){
+		int bJit = bHttp && n == SX_ARRAYSIZE(azGlobalsHead) - 1; /* _SERVER */
+		if( !bJit && (pNode = VmGlobalsNode(pMap,azGlobalsHead[n])) != 0 ){
+			apHead[nHead++] = pNode;
+		}
+	}
+	for( n = 0 ; n < pVm->nSuperNamed ; ++n ){
+		sxu32 iJit = pVm->aSuperNamed[n] - 1;
+		if( (iJit < 2 || bHttp) && (pNode = VmGlobalsNode(pMap,azGlobalsJit[iJit])) != 0 ){
+			apHead[nHead++] = pNode;
+		}
+	}
+	while( nHead > 0 ){
+		VmGlobalsMoveFirst(pMap,apHead[--nHead]);
+	}
+	pMap->pCur = pMap->pFirst;
+}
+/* Superglobal zName joins $GLOBALS at the end, unless it is listed already
+ * (bMoveLast: listed or not, it ends up last). */
+static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLast)
+{
+	ph7_hashmap_node *pNode = 0;
+	SyHashEntry *pEntry;
+	if( pVm->pGlobal == 0 || (pEntry = PH7_VmSuperGet(&(*pVm),zName,nByte)) == 0 ){
+		return;
+	}
+	if( HashmapLookupBlobKey(pVm->pGlobal,(const void *)zName,nByte,&pNode) == SXRET_OK && pNode ){
+		if( !bMoveLast ){
+			return;
+		}
+		PH7_HashmapUnlinkNode(pNode,1);
+	}
+	VmHashmapRefInsert(pVm->pGlobal,zName,nByte,(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
+}
+/*
+ * Code naming superglobal zName has been compiled, or (for _SESSION) a session
+ * has started: before the first run the name is remembered for
+ * PH7_VmArrangeGlobals; after it, the superglobal joins $GLOBALS now, at the
+ * end -- and php's session start puts _SESSION back at the end every time.
+ */
+PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	sxu32 n;
+	if( !pVm->bGlobalsArranged ){
+		for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsJit) ; ++n ){
+			if( nByte == SyStrlen(azGlobalsJit[n])
+			 && SyMemcmp(zName,azGlobalsJit[n],nByte) == 0 && !VmGlobalsNamed(pVm,n) ){
+				pVm->aSuperNamed[pVm->nSuperNamed++] = (sxu8)(n + 1);
+			}
+		}
+		return;
+	}
+	VmGlobalsJoin(&(*pVm),zName,nByte,
+		nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0);
+}
+/*
  * Skip exception frames to reach the nearest non-exception frame.
  * Exception frames are transparent wrappers pushed by try/catch and
  * should be skipped when looking for the real execution context.
@@ -5295,6 +5436,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallGlobalVar(ph7_vm *pVm,const char *zName,sxu32 nBy
 	VmFrame *pFrame = pVm->pFrame;
 	SyHashEntry *pEntry;
 	ph7_value *pObj;
+	int bSuper;
 	char *zDup;
 	sxu32 nIdx;
 	sxi32 rc;
@@ -5312,6 +5454,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallGlobalVar(ph7_vm *pVm,const char *zName,sxu32 nBy
 		 * of $GLOBALS itself). */
 		pEntry = 0;
 	}
+	bSuper = pEntry != 0;
 	if( pEntry == 0 ){
 		pEntry = SyHashGet(&pFrame->hVar,(const void *)zName,nByte);
 	}
@@ -5330,6 +5473,11 @@ PH7_PRIVATE sxi32 PH7_VmInstallGlobalVar(ph7_vm *pVm,const char *zName,sxu32 nBy
 			PH7_MemObjStore(pValue,pObj);
 		}else{
 			PH7_MemObjToNull(pObj);
+		}
+		if( bSuper ){
+			/* A superglobal $GLOBALS does not list yet is put there by the write,
+			 * as php's symbol-table store does. */
+			VmGlobalsJoin(&(*pVm),zName,nByte,0);
 		}
 		return SXRET_OK;
 	}
@@ -9408,6 +9556,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	}
 	/* Set the execution magic number  */
 	pVm->nMagic = PH7_VM_EXEC;
+	PH7_VmArrangeGlobals(&(*pVm));
 	/* Execute the program. A top-level OP_SPREAD may realloc the operand stack;
 	 * pass &pVm->aOps so the growth updates the field that VM release frees. */
 	{

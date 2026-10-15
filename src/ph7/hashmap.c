@@ -2007,6 +2007,7 @@ PH7_PRIVATE sxi32 PH7_HashmapCreateSuper(ph7_vm *pVm)
 		return SXERR_MEM;
 	}
 	pVm->pGlobal = pMap;
+	pVm->bGlobalsArranged = 0;
 	/* Reserve a ph7_value for the $GLOBALS array*/
 	pObj = PH7_ReserveMemObj(&(*pVm));
 	if( pObj == 0 ){

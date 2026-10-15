@@ -1218,6 +1218,7 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	 * where php's reads open,read,gc. */
 	VmSessMaybeGc(pVm);
 	pVm->iSessStatus = VM_SESSION_ACTIVE;
+	PH7_VmSuperNamed(pVm,"_SESSION",sizeof("_SESSION")-1);
 	/* Remember WHERE, for the refusals a later write to a session directive
 	 * meets. */
 	PH7_VmSetSessionOrigin(pVm);
