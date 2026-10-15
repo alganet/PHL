@@ -5035,6 +5035,8 @@ struct ph7_vm
 								* location as `in Unknown on line 0` (its
 								* EG(current_execute_data) == NULL branch). See
 								* VmDiagnosticWhere. */
+	sxu8 bReqStartup;          /* Set while session.auto_start's start runs: php reports it as
+	                            * `PHP Request Startup: ...`, not under session_start() */
 	sxu8 bShutdownAborted;     /* Set when a destructor in the shutdown pass left an uncaught
 								* throwable. php's phase runs under one zend_try, so the first
 								* bailout abandons every destructor still owed -- the flag is

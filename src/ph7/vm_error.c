@@ -721,6 +721,25 @@ static sxu32 VmDiagnosticWhere(ph7_vm *pVm,SyString **ppFile)
 	}
 	return pVm->nCurLine ? pVm->nCurLine : 1;
 }
+/*
+ * session.auto_start's session_start() runs before any script, where php names
+ * the phase instead of a function: `PHP Request Startup: ...`. Answers the
+ * message to report, rewritten into pOut when that applies.
+ */
+static const char * VmDiagnosticReqStartup(ph7_vm *pVm,const char *zMsg,sxu32 *pnMsg,SyBlob *pOut)
+{
+	static const char zFrom[] = "session_start(): ";
+	static const char zTo[] = "PHP Request Startup: ";
+	if( !pVm->bReqStartup || *pnMsg < sizeof(zFrom)-1
+	 || SyMemcmp(zMsg,zFrom,sizeof(zFrom)-1) != 0 ){
+		return zMsg;
+	}
+	SyBlobReset(pOut);
+	SyBlobAppend(pOut,zTo,sizeof(zTo)-1);
+	SyBlobAppend(pOut,&zMsg[sizeof(zFrom)-1],*pnMsg - (sxu32)(sizeof(zFrom)-1));
+	*pnMsg = SyBlobLength(pOut);
+	return (const char *)SyBlobData(pOut);
+}
 static void VmDiagnosticLocation(SyBlob *pWorker,SyString *pFile,sxu32 nLine)
 {
 	if( pFile ){
@@ -884,6 +903,17 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 		SyBlobAppend(&sMsg,zMessage,nMsg);
 		zMessage = (const char *)SyBlobData(&sMsg);
 		nMsg = SyBlobLength(&sMsg);
+	}
+	if( pVm->bReqStartup ){
+		SyBlob sStart;
+		SyBlobInit(&sStart,&pVm->sAllocator);
+		zMessage = VmDiagnosticReqStartup(pVm,zMessage,&nMsg,&sStart);
+		if( zMessage == (const char *)SyBlobData(&sStart) ){
+			SyBlobReset(&sMsg);
+			SyBlobAppend(&sMsg,zMessage,nMsg);
+			zMessage = (const char *)SyBlobData(&sMsg);
+		}
+		SyBlobRelease(&sStart);
 	}
 	if( VmEhThrowCapture(pVm,iErr,zMessage,nMsg) ){
 		SyBlobRelease(&sMsg);
@@ -1171,6 +1201,18 @@ static sxi32 VmThrowErrorAp(
 	SyBlobInit(&sMsg, &pVm->sAllocator);
 	VmDiagnosticQualify(&sMsg,pFuncName);
 	SyBlobFormatAp(&sMsg,zFormat,ap);
+	if( pVm->bReqStartup ){
+		SyBlob sStart;
+		sxu32 nMsg = SyBlobLength(&sMsg);
+		const char *zRe;
+		SyBlobInit(&sStart,&pVm->sAllocator);
+		zRe = VmDiagnosticReqStartup(pVm,(const char *)SyBlobData(&sMsg),&nMsg,&sStart);
+		if( zRe == (const char *)SyBlobData(&sStart) ){
+			SyBlobReset(&sMsg);
+			SyBlobAppend(&sMsg,zRe,nMsg);
+		}
+		SyBlobRelease(&sStart);
+	}
 	if( VmEhThrowCapture(pVm,iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg)) ){
 		SyBlobRelease(&sMsg);
 		return SXRET_OK;

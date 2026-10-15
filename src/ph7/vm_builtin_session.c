@@ -243,6 +243,31 @@ static int VmSessSerializerOrErr(ph7_vm *pVm)
 	SyBlobRelease(&sVal);
 	return iRet;
 }
+/*
+ * Whether session.save_handler names a store this build has: `files`, and the
+ * `user` one session_set_save_handler() installs. php resolves it (PS(mod)) when
+ * the request starts; an unknown name leaves the module DISABLED.
+ */
+static int VmSessModuleKnown(ph7_vm *pVm)
+{
+	SyBlob sVal;
+	const char *zVal;
+	sxu32 nVal;
+	int bKnown;
+	SyBlobInit(&sVal,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"session.save_handler",&sVal);
+	zVal = (const char *)SyBlobData(&sVal);
+	nVal = SyBlobLength(&sVal);
+	bKnown = (nVal == sizeof("files")-1 && SyMemcmp(zVal,"files",nVal) == 0)
+	      || (nVal == sizeof("user")-1 && SyMemcmp(zVal,"user",nVal) == 0);
+	SyBlobRelease(&sVal);
+	return bKnown;
+}
+/* php's php_session_disabled: no store, or no serializer, by that name */
+static int VmSessDisabled(ph7_vm *pVm)
+{
+	return !VmSessModuleKnown(pVm) || VmSessSerializerOrErr(pVm) < 0;
+}
 static int VmSessSerializer(ph7_vm *pVm)
 {
 	int iRet = VmSessSerializerOrErr(pVm);
@@ -883,9 +908,9 @@ static int vm_builtin_session_status(ph7_context *pCtx,int nArg,ph7_value **apAr
 	ph7_vm *pVm = pCtx->pVm;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	/* A serializer name with no handler behind it leaves php's session module
-	 * DISABLED — reported from the start, before anything tries to open one. */
-	ph7_result_int(pCtx,VmSessSerializerOrErr(pVm) < 0 ? 0 : pVm->iSessStatus);
+	/* A store or serializer name with nothing behind it leaves php's session
+	 * module DISABLED — reported from the start, before anything tries to open one. */
+	ph7_result_int(pCtx,VmSessDisabled(pVm) ? 0 : pVm->iSessStatus);
 	return PH7_OK;
 }
 /*
@@ -1133,6 +1158,20 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 				"session_start(): Option \"%s\" must be of type string|int|bool, %s given",
 				sOpt.zBadKey,sOpt.zBadType);
 		}
+	}
+	if( !VmSessModuleKnown(pVm) ){
+		/* ...and the store php looks up first, the same way. */
+		SyBlob sVal;
+		char zMsg[192];
+		SyBlobInit(&sVal,&pVm->sAllocator);
+		PH7_VmIniGetStr(pVm,"session.save_handler",&sVal);
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"session_start(): Cannot find session save handler \"%.*s\" - session startup failed",
+			(int)SyBlobLength(&sVal),(const char *)SyBlobData(&sVal));
+		SyBlobRelease(&sVal);
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	if( VmSessSerializerOrErr(pVm) < 0 ){
 		/* Only php.ini / -d can arm a handler that does not exist; php reports it
@@ -2065,6 +2104,10 @@ static int vm_builtin_session_module_name(ph7_context *pCtx,int nArg,ph7_value *
 	SyBlob sOld;
 	SyBlobInit(&sOld,&pVm->sAllocator);
 	PH7_VmIniGetStr(pVm,"session.save_handler",&sOld);
+	if( !VmSessModuleKnown(pVm) ){
+		/* php answers the module it RESOLVED, and an unknown name resolved none */
+		SyBlobReset(&sOld);
+	}
 	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
 		int nVal = 0;
 		const char *zVal = ph7_value_to_string(apArg[0],&nVal);
@@ -2330,9 +2373,18 @@ PH7_PRIVATE void PH7_VmSessionAutoStart(ph7_vm *pVm)
 	if( !PH7_VmIniGetBool(pVm,"session.auto_start",0) || pVm->iSessStatus == VM_SESSION_ACTIVE ){
 		return;
 	}
+	if( VmSessDisabled(pVm) ){
+		return; /* php's request startup leaves a disabled module alone, silently */
+	}
+	/* No frame runs under php's request startup: what the start reports is
+	 * `PHP Request Startup: ...` in `Unknown on line 0`. */
+	pVm->bNoFrameLoc = 1;
+	pVm->bReqStartup = 1;
 	PH7_MemObjInit(pVm,&sRes);
 	VmSessCall(pVm,"session_start",0,0,&sRes);
 	PH7_MemObjRelease(&sRes);
+	pVm->bReqStartup = 0;
+	pVm->bNoFrameLoc = 0;
 	SyBlobReset(&pVm->sSessStartFile);
 	pVm->nSessStartLine = 0;
 }
