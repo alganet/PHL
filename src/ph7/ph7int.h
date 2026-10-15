@@ -5104,6 +5104,11 @@ struct ph7_vm
 	ph7_class_instance *pClosureThis; /* Transient: bound $this for a bound PLAIN closure about to be
 	                                   * invoked, set by VmClosureUnwrap, consumed (ref transferred) at
 	                                   * the OP_CALL user-function frame setup. Owns one reference. */
+	ph7_value *apFilterIn[6]; /* php's filter extension's OWN copy of each request array, by
+	                       * INPUT_* type (3 unused): taken when the run starts
+	                       * (VmFilterInputSnapshot), so filter_input() and friends do not
+	                       * see what the script later writes to, or unsets from, $_GET. */
+	sxu8 iFilterSapi;     /* which SAPI built the request arrays: 0 embedder, 1 CLI, 2 -S */
 	ph7_class_instance *pCallClosure; /* Transient: the Closure object a call is being made THROUGH,
 	                       * with a reference of its own. php's call frame holds it until the
 	                       * call returns, so its handle is not free for an object the body
@@ -6533,6 +6538,7 @@ PH7_PRIVATE sxi32 PH7_VmCallableDeprecation(ph7_vm *pVm,ph7_value *pValue);
 PH7_PRIVATE sxi32 PH7_VmCallableDeprecationFenced(ph7_vm *pVm,ph7_value *pValue,ph7_class_instance **ppExc);
 PH7_PRIVATE void PH7_VmCallableName(ph7_vm *pVm,ph7_value *pValue,SyBlob *pOut);
 PH7_PRIVATE ph7_value * PH7_VmExtractSuper(ph7_vm *pVm,const char *zName,sxu32 nByte);
+PH7_PRIVATE ph7_value * PH7_VmFilterInput(ph7_vm *pVm,int iType,const char *zSuper,sxu32 nSuper);
 PH7_PRIVATE sxi32 PH7_VmHashmapInsert(ph7_hashmap *pMap,const char *zKey,int nKeylen,const char *zData,int nLen);
 /* The file:// strip is pure string work and the VFS layer needs it in every
  * build, disk IO enabled or not. */

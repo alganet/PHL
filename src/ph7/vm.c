@@ -4066,6 +4066,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->pClosureThis = 0; /* transient bound-$this slot, consumed per call */
 	pVm->pClosureScope = 0; /* transient bound-scope slot, consumed per call */
 	pVm->pCallClosure = 0;
+	SyZero(pVm->apFilterIn,sizeof(pVm->apFilterIn)); /* the pool they lived in is going */
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Cache the stdClass pointer ((object) cast target + dynamic-property owner) */
@@ -5272,6 +5273,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->pClosureThis = 0;
 	pVm->pClosureScope = 0;
 	pVm->pCallClosure = 0;
+	SyZero(pVm->apFilterIn,sizeof(pVm->apFilterIn)); /* the pool they lived in is going */
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Suppress user __destruct while we tear down the per-exec object pool: the
@@ -8190,12 +8192,14 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 								  }
 	case PH7_VM_CONFIG_HTTP_SERVER_DONE: {
 		char **azEnv = va_arg(ap,char **);
+		pVm->iFilterSapi = 2;
 		rc = VmFinishHttpServer(&(*pVm),azEnv);
 		break;
 	}
 	case PH7_VM_CONFIG_CLI_SERVER: {
 		const char *zScript = va_arg(ap,const char *);
 		char **azEnv = va_arg(ap,char **);
+		pVm->iFilterSapi = 1;
 		rc = VmBuildCliServer(&(*pVm),zScript,azEnv);
 		break;
 	}
@@ -10246,6 +10250,88 @@ static int VmRunAutoFile(ph7_vm *pVm,const char *zIni)
 	return rc != SXERR_ABORT && rc != PH7_ABORT && (!pVm->bHaltRequested || bHaltIn)
 		&& (pVm->iExitStatus != 255 || iExitIn == 255);
 }
+/*
+ * php's filter extension keeps a copy of each request array as the SAPI
+ * registered it, and filter_input()/filter_has_var()/filter_input_array() read
+ * THAT -- what the script writes to $_GET, or unsets, never reaches them. The
+ * $_SERVER copy holds only what passed php's input filter: in the CLI the five
+ * script keys (not the environment, the request time or argv/argc, which the
+ * CLI adds around it), under -S the query string and the request headers.
+ */
+static const char * const azFilterCliServer[] = {
+	"PHP_SELF", "SCRIPT_NAME", "SCRIPT_FILENAME", "PATH_TRANSLATED", "DOCUMENT_ROOT"
+};
+typedef struct VmFilterCopy { ph7_value *pOut; int iRule; } VmFilterCopy;
+static int VmFilterCopyWalker(ph7_value *pKey,ph7_value *pValue,void *pUserData)
+{
+	VmFilterCopy *pCopy = (VmFilterCopy *)pUserData;
+	if( pCopy->iRule != 0 ){
+		int nKey = 0;
+		const char *zKey;
+		int bKeep = 0;
+		if( !ph7_value_is_string(pKey) ){
+			return PH7_OK;
+		}
+		zKey = ph7_value_to_string(pKey,&nKey);
+		if( pCopy->iRule == 1 ){
+			sxu32 n;
+			for( n = 0 ; n < SX_ARRAYSIZE(azFilterCliServer) ; ++n ){
+				if( (sxu32)nKey == SyStrlen(azFilterCliServer[n])
+				 && SyMemcmp(zKey,azFilterCliServer[n],(sxu32)nKey) == 0 ){
+					bKeep = 1;
+					break;
+				}
+			}
+		}else if( pCopy->iRule == 2 ){
+			bKeep = (nKey == (int)sizeof("QUERY_STRING")-1 && SyMemcmp(zKey,"QUERY_STRING",(sxu32)nKey) == 0)
+			     || (nKey > 5 && SyMemcmp(zKey,"HTTP_",5) == 0);
+		}else{
+			/* an embedder's $_SERVER: all of it but the CLI's argv/argc */
+			bKeep = !((nKey == 4 && SyMemcmp(zKey,"argv",4) == 0)
+			       || (nKey == 4 && SyMemcmp(zKey,"argc",4) == 0));
+		}
+		if( !bKeep ){
+			return PH7_OK;
+		}
+	}
+	ph7_array_add_elem(pCopy->pOut,pKey,pValue);
+	return PH7_OK;
+}
+static void VmFilterInputSnapshot(ph7_vm *pVm)
+{
+	static const struct { int iType; const char *zName; } aIn[] = {
+		{ 0, "_POST" }, { 1, "_GET" }, { 2, "_COOKIE" }, { 4, "_ENV" }, { 5, "_SERVER" }
+	};
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(aIn) ; ++n ){
+		ph7_value *pSuper = PH7_VmExtractSuper(&(*pVm),aIn[n].zName,(sxu32)SyStrlen(aIn[n].zName));
+		VmFilterCopy sCopy;
+		if( pVm->apFilterIn[aIn[n].iType] ){
+			ph7_release_value(&(*pVm),pVm->apFilterIn[aIn[n].iType]);
+			pVm->apFilterIn[aIn[n].iType] = 0;
+		}
+		sCopy.pOut = ph7_new_array(&(*pVm));
+		if( sCopy.pOut == 0 ){
+			continue;
+		}
+		sCopy.iRule = aIn[n].iType == 5 ? (pVm->iFilterSapi == 1 ? 1 : pVm->iFilterSapi == 2 ? 2 : 3) : 0;
+		if( pSuper && ph7_value_is_array(pSuper) ){
+			ph7_array_walk(pSuper,VmFilterCopyWalker,&sCopy);
+		}
+		pVm->apFilterIn[aIn[n].iType] = sCopy.pOut;
+	}
+}
+/*
+ * The request array an INPUT_* type names, as the filter functions see it: the
+ * copy taken when the run started, or the live superglobal before there is one.
+ */
+PH7_PRIVATE ph7_value * PH7_VmFilterInput(ph7_vm *pVm,int iType,const char *zSuper,sxu32 nSuper)
+{
+	if( iType >= 0 && iType < (int)SX_ARRAYSIZE(pVm->apFilterIn) && pVm->apFilterIn[iType] ){
+		return pVm->apFilterIn[iType];
+	}
+	return PH7_VmExtractSuper(&(*pVm),zSuper,nSuper);
+}
 PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 {
 	/* Make sure we are ready to execute this program */
@@ -10254,6 +10340,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	}
 	/* Set the execution magic number  */
 	pVm->nMagic = PH7_VM_EXEC;
+	VmFilterInputSnapshot(&(*pVm));
 	PH7_VmSessionAutoStart(&(*pVm));
 	PH7_VmArrangeGlobals(&(*pVm));
 	/* Execute the program. A top-level OP_SPREAD may realloc the operand stack;

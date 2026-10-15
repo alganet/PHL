@@ -1917,8 +1917,8 @@ PH7_PRIVATE int PH7_builtin_filter_input(ph7_context *pCtx,int nArg,ph7_value **
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Resolve the variable from the superglobal (missing/non-array -> not set). */
-	pSuper = PH7_VmExtractSuper(pCtx->pVm,zSuper,nSuper);
+	/* Resolve the variable from the request array (missing/non-array -> not set). */
+	pSuper = PH7_VmFilterInput(pCtx->pVm,iType,zSuper,nSuper);
 	pElem = (pSuper && ph7_value_is_array(pSuper))
 		? ph7_array_fetch(pSuper,zVar,nVar) : 0;
 	if( pElem==0 ){
@@ -1997,7 +1997,7 @@ PH7_PRIVATE int PH7_builtin_filter_has_var(ph7_context *pCtx,int nArg,ph7_value 
 			"filter_has_var(): Argument #1 ($input_type) must be an INPUT_* constant");
 	}
 	zVar = ph7_value_to_string(apArg[1],&nVar);
-	pSuper = PH7_VmExtractSuper(pCtx->pVm,zSuper,nSuper);
+	pSuper = PH7_VmFilterInput(pCtx->pVm,ph7_value_to_int(apArg[0]),zSuper,nSuper);
 	ph7_result_bool(pCtx,(pSuper && ph7_value_is_array(pSuper)
 	                      && ph7_array_fetch(pSuper,zVar,nVar)) ? 1 : 0);
 	return PH7_OK;
@@ -2154,7 +2154,7 @@ PH7_PRIVATE int PH7_builtin_filter_input_array(ph7_context *pCtx,int nArg,ph7_va
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"filter_input_array(): Argument #1 ($type) must be an INPUT_* constant");
 	}
-	pSuper = PH7_VmExtractSuper(pCtx->pVm,zSuper,nSuper);
+	pSuper = PH7_VmFilterInput(pCtx->pVm,ph7_value_to_int(apArg[0]),zSuper,nSuper);
 	if( pSuper==0 || !ph7_value_is_array(pSuper) || ph7_array_count(pSuper)<1 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
