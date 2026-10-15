@@ -2859,12 +2859,14 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					const char *zKwWhy = 0;
 					char zKwBuf[96];
 					if( pInstr->bDiscard ){
-						int bClassName = pInstr->p3 == 0 && pInstr->iP1 != 2
+						/* A `parent::$x::get()` hook call says "use", as the
+						 * class-name fetch does (it always runs inside a hook). */
+						int bClassName = pInstr->bRefSrc == 2 || (pInstr->p3 == 0 && pInstr->iP1 != 2
 							&& pInstr->iP2 != PH7_MEMBER_METHOD
 							&& (pTos->iFlags & MEMOBJ_STRING)
 							&& SyBlobLength(&pTos->sBlob) == sizeof("class")-1
 							&& SyStrnicmp((const char *)SyBlobData(&pTos->sBlob),"class",
-								sizeof("class")-1) == 0;
+								sizeof("class")-1) == 0);
 						zKwWhy = PH7_VmScopeKeywordRefusal(&(*pVm),
 							(const char *)SyBlobData(&pNos->sBlob),SyBlobLength(&pNos->sBlob),
 							bClassName,zKwBuf,(int)sizeof(zKwBuf));

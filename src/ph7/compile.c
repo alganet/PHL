@@ -2840,7 +2840,11 @@ static sxi32 GenStateEmitExprCode(
 		if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
 			int isSpecial = GenStateLitIsScopeKeyword(&(*pGen),(sxu32)pInstr->iP2);
 			bScopeKw = isSpecial;
-			if( isSpecial && GenStateScreenScopeKeyword(&(*pGen),(sxu32)pInstr->iP2,
+			/* `parent::$x::get()` is not screened: php compiles it whatever the
+			 * class, and refuses a missing parent when the call runs. */
+			if( isSpecial && !(pNode->pRight && pNode->pRight->pStart
+			  && (pNode->pRight->pStart->nType & PH7_TK_HOOK_CALL))
+			 && GenStateScreenScopeKeyword(&(*pGen),(sxu32)pInstr->iP2,
 					pNode->pLeft && pNode->pLeft->pStart ? pNode->pLeft->pStart->nLine
 					: pNode->pStart->nLine) == SXERR_ABORT ){
 				return SXERR_ABORT;
