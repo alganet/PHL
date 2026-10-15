@@ -3030,9 +3030,13 @@ static sxi32 GenStateEmitExprCode(
 			 * body cannot ask: by the time it emits a bind the source is an
 			 * anonymous value on the stack. Carry the answer to it. */
 			sxi8 bSavedSrcRef = pGen->bListSrcNotRef;
+			sxi8 bSavedSrcCall = pGen->bListSrcCall;
 			pGen->bListSrcNotRef = (sxi8)!GenStateNodeIsRefSource(pNode->pLeft);
+			pGen->bListSrcCall = (sxi8)(pNode->pLeft && pNode->pLeft->pOp
+				&& pNode->pLeft->pOp->iOp == EXPR_OP_FUNC_CALL);
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
 			pGen->bListSrcNotRef = bSavedSrcRef;
+			pGen->bListSrcCall = bSavedSrcCall;
 		}else{
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
 		}

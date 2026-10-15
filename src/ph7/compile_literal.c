@@ -1938,7 +1938,7 @@ static sxi32 GenStateNameListSource(ph7_gen_state *pGen,SyString *pOut)
 	}
 	SyStringInitFromBuf(pOut,zDup,nLen);
 	/* STORE_REF binds the name and leaves the source where it was. */
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_STORE_REF,0,0,zDup,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_STORE_REF,pGen->bListSrcCall ? PH7_STOREREF_LISTSRC : 0,0,zDup,0);
 	return SXRET_OK;
 }
 /* Drop that borrowed name; the targets keep whatever they bound through it. */
@@ -2101,7 +2101,8 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 			/* `['k' => &$t] = $src`: bind the target to the SOURCE element rather
 			 * than storing a copy into it. The fetch is a WRITE-context one, so a
 			 * missing key vivifies silently -- php's `$t =& $src['k']`. */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,1,0,0);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
+				pGen->bListSrcCall ? VM_IDX_CTX_LIST_W_CALL : 1,0,0);
 			rc = GenStateEmitListRefBind(&(*pGen),&pTarget[1],pNext);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
@@ -2118,7 +2119,8 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 		/* A nested level that binds by reference is a WRITE position, as in
 		 * GenStateCompileSeqListBody: the bind has to reach this element. */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
-			(GenStateListTargetStyle(pTarget,pNext) && PH7_GenStateListSpanHasRef(pTarget,pNext)) ? 1 : 7,0,0);
+			(GenStateListTargetStyle(pTarget,pNext) && PH7_GenStateListSpanHasRef(pTarget,pNext))
+			? (pGen->bListSrcCall ? VM_IDX_CTX_LIST_W_CALL : 1) : 7,0,0);
 		if( pTarget < pNext && ( (pTarget->nType & PH7_TK_OSB)
 			|| ( (pTarget->nType & PH7_TK_KEYWORD)
 				&& SX_PTR_TO_INT(pTarget->pUserData) == PH7_TKWRD_LIST ) ) ){
@@ -2218,7 +2220,8 @@ static sxi32 GenStateCompileSeqListBody(ph7_gen_state *pGen)
 			PH7_MemObjInitFromInt(pGen->pVm,pIdx,(sxi64)nIndex);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nConstIdx,0,0);
 		}
-		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,bRef ? 1 : 7,0,0);
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
+			bRef ? (pGen->bListSrcCall ? VM_IDX_CTX_LIST_W_CALL : 1) : 7,0,0);
 		if( bNested ){
 			SyToken *pSavedIn = pGen->pIn,*pSavedEnd = pGen->pEnd;
 			pGen->pIn = pTarget;

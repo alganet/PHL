@@ -1308,6 +1308,10 @@ struct ph7_gen_state
 	                          * written as; by the time a by-ref entry is emitted the source is
 	                          * an anonymous value on the stack, so the answer is carried here.
 	                          * A foreach `as` list has no such source and leaves it clear. */
+	sxi8 bListSrcCall;       /* 1 while compiling the TARGET list of an assignment whose SOURCE is
+	                          * a CALL: php compiles it, but each by-reference fetch out of a
+	                          * value that is no reference notices and reads instead
+	                          * (VM_IDX_CTX_LIST_W_CALL). */
 	sxi8 bInGenerator;       /* ROOT C: 1 while compiling a generator function body (a yield appears at
 	                          * this function's own level). Gates inline try/catch/finally so `yield`
 	                          * inside a catch/finally suspends correctly; non-generators keep the
@@ -5177,6 +5181,10 @@ struct ph7_vm
 	                            * reused VM's runs */
 	sxu8 nSuperNamed;
 	sxu8 bGlobalsArranged;     /* $GLOBALS has been put in php's order (PH7_VmArrangeGlobals) */
+	sxi32 iListFetchCtx;       /* VM_IDX_CTX_LIST_W_CALL resolved: 7 (read) or 1 (write), handed
+	                            * by VmExecOpLoadIdx to its core */
+	sxu32 nListSrcNonRef;      /* the slot (plus one) naming the destructuring source that is a
+	                            * call result and no reference -- PH7_STOREREF_LISTSRC */
 	sxu32 nSessUndefIdx;       /* $_SESSION's slot plus one while it is UNDEFINED -- php has
 	                            * no $_SESSION until a session starts or code writes one;
 	                            * 0 once it is defined */
@@ -5612,6 +5620,12 @@ enum ph7_vm_op {
  * warns for both), which is why it is a compile-time context and not a peek at
  * the instruction that follows. */
 #define VM_IDX_CTX_RMW 11
+/* A by-reference destructuring fetch under a source written as a CALL
+ * (`[&$f] = f();`) -- php's ZEND_FETCH_LIST_W. Out of a container that is no
+ * reference (the call result named by PH7_STOREREF_LISTSRC, or a value read out
+ * of one) it is E_NOTICE "Attempting to set reference to non referenceable
+ * value" and the plain destructuring read (7); otherwise the write fetch (1). */
+#define VM_IDX_CTX_LIST_W_CALL 12
 #define VM_IDX_IS_UNSET(iP2) ((iP2) == VM_IDX_CTX_UNSET || (iP2) == VM_IDX_CTX_UNSET_BASE)
 #define PH7_MEMBER_READ   0 /* attribute read */
 #define PH7_MEMBER_METHOD 1 /* method-call preparation */
@@ -7610,6 +7624,11 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
  * can raise `Only variables should be assigned by reference` when the callee did
  * not return by reference. Bit 0 stays STORE_IDX_REF's "a key is on the stack". */
 #define PH7_STOREREF_CALLSRC 0x02
+/* OP_STORE_REF iP1 bit 2: the bind that NAMES a destructuring source written as a
+ * call (GenStateNameListSource). When the call did not return a reference, the
+ * fresh slot is remembered in ph7_vm.nListSrcNonRef: a by-reference fetch out of
+ * it is php's notice-and-read (VM_IDX_CTX_LIST_W_CALL). */
+#define PH7_STOREREF_LISTSRC 0x04
 /* Context bits for GenStateWriteTargetCheck — php's write-target rules are the
  * same everywhere except for these two distinctions. */
 #define PH7_WTC_UNSET   0x01 /* `unset()`: the $this refusal takes its own wording */

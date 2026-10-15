@@ -210,6 +210,10 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 			/* Perform the store operation */
 			PH7_MemObjStore(pTos,pObj);
 			pTos->nIdx = pObj->nIdx;
+			if( (pInstr->iP1 & PH7_STOREREF_LISTSRC)
+			 && (pTos->iFlags & (MEMOBJ_AUX_NATIVEPROP|MEMOBJ_AUX_REFRET)) == 0 ){
+				pVm->nListSrcNonRef = pObj->nIdx + 1;
+			}
 		}
 	}else if( sName.nByte > 0){
 		if( (pTos->iFlags & MEMOBJ_HASHMAP) && (pVm->pGlobal == (ph7_hashmap *)pTos->x.pOther) ){
@@ -1408,7 +1412,33 @@ PH7_PRIVATE void PH7_VmOverloadedElemNotice(ph7_vm *pVm,ph7_class *pClass,ph7_va
  * OP_LOAD_IDX: body moved verbatim from the OP_LOAD_IDX arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
+static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpLoadIdx(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
+{
+	if( pInstr->iP2 == VM_IDX_CTX_LIST_W_CALL ){
+		/* php's FETCH_LIST_W: out of a container that is no reference -- the call
+		 * result named as the source, or a value already read out of one -- it is
+		 * the notice and a READ, whose value is no reference either; otherwise
+		 * the write fetch. */
+		ph7_value *pBase = pInstr->iP1 ? &pState->pTos[-1] : pState->pTos;
+		int bRead = pBase->nIdx == SXU32_HIGH || pBase->nIdx + 1 == pVm->nListSrcNonRef;
+		VmOpRc rcOp;
+		if( bRead ){
+			PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
+				"Attempting to set reference to non referenceable value");
+		}
+		/* The core reads its context once, on entry; the instruction itself
+		 * is passed as it is, since the core looks at its neighbours. */
+		pVm->iListFetchCtx = bRead ? 7 : 1;
+		rcOp = VmExecOpLoadIdxCore(&(*pVm),pState,pInstr);
+		if( bRead && rcOp != VM_OP_ABORT && rcOp != VM_OP_EXCEPTION ){
+			pState->pTos->nIdx = SXU32_HIGH;
+		}
+		return rcOp;
+	}
+	return VmExecOpLoadIdxCore(&(*pVm),pState,pInstr);
+}
+static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	ph7_value *pTos = pState->pTos;
 	ph7_value *pStack = pState->pStack;
@@ -1431,7 +1461,8 @@ PH7_PRIVATE VmOpRc VmExecOpLoadIdx(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 	int bRmwFetch = (pInstr->iP2 == VM_IDX_CTX_RMW);
 	int bRmwMiss = 0;
 	int bBaseStrOff = 0;
-	sxi32 iP2 = (pInstr->iP2 == 9) ? 0 : (bRmwFetch ? 1 : pInstr->iP2);
+	sxi32 iP2 = (pInstr->iP2 == 9) ? 0 : (bRmwFetch ? 1
+		: (pInstr->iP2 == VM_IDX_CTX_LIST_W_CALL ? pVm->iListFetchCtx : (sxi32)pInstr->iP2));
 	pIdx = 0;
 	if( pInstr->iP1 == 0 ){
 		if( !iP2){
