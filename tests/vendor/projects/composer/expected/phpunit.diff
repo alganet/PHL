@@ -1,14 +1,5 @@
 --- php
 +++ phl
-@@ -6,7 +6,7 @@
- .............................................................  183 / 3328 (  5%)
- .............................................................  244 / 3328 (  7%)
- .FF..........................................................  305 / 3328 (  9%)
--.................FFF.........................................  366 / 3328 ( 10%)
-+..........F......FFF.........................................  366 / 3328 ( 10%)
- .............................................................  427 / 3328 ( 12%)
- .......................F..........EE.........................  488 / 3328 ( 14%)
- ....................................EE.E......EE...EE....EE..  549 / 3328 ( 16%)
 @@ -23,16 +23,16 @@
  ............................................................. 1220 / 3328 ( 36%)
  ............................................................. 1281 / 3328 ( 38%)
@@ -110,56 +101,11 @@
  --
  
 -There were 10 failures:
-+There were 24 failures:
++There were 23 failures:
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
-@@ -326,7 +354,12 @@
- @ROOT@/vendor/symfony/console/Tester/TesterTrait.php:121
- @ROOT@/tests/Composer/Test/Command/DiagnoseCommandTest.php:50
- 
--3) Composer\Test\Command\InstallCommandTest::testInstallFromEmptyVendor
-+3) Composer\Test\Command\InitCommandTest::testGetGitConfig
-+Failed asserting that an array has the key 'user.name'.
-+
-+@ROOT@/tests/Composer/Test/Command/InitCommandTest.php:487
-+
-+4) Composer\Test\Command\InstallCommandTest::testInstallFromEmptyVendor
- Failed asserting that two strings are identical.
- --- Expected
- +++ Actual
-@@ -342,7 +375,7 @@
- 
- @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:121
- 
--4) Composer\Test\Command\InstallCommandTest::testInstallFromEmptyVendorNoDev
-+5) Composer\Test\Command\InstallCommandTest::testInstallFromEmptyVendorNoDev
- Failed asserting that two strings are identical.
- --- Expected
- +++ Actual
-@@ -357,7 +390,7 @@
- 
- @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:151
- 
--5) Composer\Test\Command\InstallCommandTest::testInstallNewPackagesWithExistingPartialVendor
-+6) Composer\Test\Command\InstallCommandTest::testInstallNewPackagesWithExistingPartialVendor
- Failed asserting that two strings are identical.
- --- Expected
- +++ Actual
-@@ -372,10 +405,10 @@
- 
- @ROOT@/tests/Composer/Test/Command/InstallCommandTest.php:178
- 
--6) Composer\Test\Command\ShowCommandTest::testNotExistingPackage with data set "package with --all option" ('not/existing', array(true), 'Package "not/existing" not found.')
-+7) Composer\Test\Command\ShowCommandTest::testNotExistingPackage with data set "package with --all option" ('not/existing', array(true), 'Package "not/existing" not found.')
- Failed asserting that exception message 'curl error 6 while downloading https://repo.packagist.org/packages.json: Could not resolve host: repo.packagist.org' matches '/^Package "not\/existing" not found\./'.
- 
--7) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
-+8) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
- Failed asserting that string matches format description.
- --- Expected
- +++ Actual
-@@ -397,11 +430,20 @@
+@@ -397,6 +425,15 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -175,13 +121,7 @@
  
  @ROOT@/tests/Composer/Test/InstallerTest.php:489
  @ROOT@/tests/Composer/Test/InstallerTest.php:256
- 
--8) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "solver-problems.test" ('solver-problems.test', 'Test the error output of solv...blems.', null, array(array(array('package', array(array('package/found', '2.0.0', array('2.*')), array('package/found3', '2.0.0', array('2.*')), array('package/found4', '2.0.0', array('1.*')), array('package/found5', '2.0.0', array('1.*')), array('package/found6', '2.0.0', array('1.0.1')), array('package/found7', '2.0.0', array('1.0.1')), array('conflict/requirer', '2.0.0', array('1.0.0')), array('conflict/requirer2', '2.0.0', array('2.0.0')), array('conflict/dep', '1.0.0'), array('conflict/dep', '2.0.0'), array('unstable/package', '2.0.0-alpha'), array('unstable/package', '1.0.0'), array('unstable/package2', '2.0.0-alpha'), array('unstable/package2', '1.0.0'), array('requirer/pkg', '1.0.0', array('1.0.0', '1.0.0-dev')), array('dependency/pkg', '2.0.0'), array('dependency/pkg', '1.0.0'), array('dependency/unstable-pkg', '1.0.0-dev'), array('stable-requiree-excluded/pkg', '1.0.1'), array('stable-requiree-excluded/pkg', '1.0.0'), array('api/provider', 'Provides the missing API', '1.0.0', array('1.*'))))), array('2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '1.*', '1.*', '2.*', '1.0.1', '1002.*', '1001.*', '1002.*', '1')), array(array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), array(), array(), 'dev', array(), false, false, array(), array(), '9edfe8438c7d08dac020e13381aa6528'), array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), 'update unstable/package requi...quirer', array(), null, 'Loading composer repositories...sions.', null, '', 2)
-+9) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "solver-problems.test" ('solver-problems.test', 'Test the error output of solv...blems.', null, array(array(array('package', array(array('package/found', '2.0.0', array('2.*')), array('package/found3', '2.0.0', array('2.*')), array('package/found4', '2.0.0', array('1.*')), array('package/found5', '2.0.0', array('1.*')), array('package/found6', '2.0.0', array('1.0.1')), array('package/found7', '2.0.0', array('1.0.1')), array('conflict/requirer', '2.0.0', array('1.0.0')), array('conflict/requirer2', '2.0.0', array('2.0.0')), array('conflict/dep', '1.0.0'), array('conflict/dep', '2.0.0'), array('unstable/package', '2.0.0-alpha'), array('unstable/package', '1.0.0'), array('unstable/package2', '2.0.0-alpha'), array('unstable/package2', '1.0.0'), array('requirer/pkg', '1.0.0', array('1.0.0', '1.0.0-dev')), array('dependency/pkg', '2.0.0'), array('dependency/pkg', '1.0.0'), array('dependency/unstable-pkg', '1.0.0-dev'), array('stable-requiree-excluded/pkg', '1.0.1'), array('stable-requiree-excluded/pkg', '1.0.0'), array('api/provider', 'Provides the missing API', '1.0.0', array('1.*'))))), array('2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '1.*', '1.*', '2.*', '1.0.1', '1002.*', '1001.*', '1002.*', '1')), array(array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), array(), array(), 'dev', array(), false, false, array(), array(), '9edfe8438c7d08dac020e13381aa6528'), array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), 'update unstable/package requi...quirer', array(), null, 'Loading composer repositories...sions.', null, '', 2)
- Failed asserting that string matches format description.
- --- Expected
- +++ Actual
-@@ -412,13 +454,81 @@
+@@ -412,13 +449,81 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -199,12 +139,11 @@
 ++
 +
 + Use the option --with-all-dependencies (-W) to allow upgrades, downgrades and removals for packages currently locked to specific versions.
- 
- @ROOT@/tests/Composer/Test/InstallerTest.php:489
- @ROOT@/tests/Composer/Test/InstallerTest.php:256
- 
--9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
-+10) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
++
++@ROOT@/tests/Composer/Test/InstallerTest.php:489
++@ROOT@/tests/Composer/Test/InstallerTest.php:256
++
++9) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -223,7 +162,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:256
 +
-+11) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++10) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -242,7 +181,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:256
 +
-+12) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "update-ignore-platform-package-requirement-list-upper-bounds.test" ('update-ignore-platform-packag...s.test', 'Update with ignore-platform-r...ndency', null, array(array(array('package', array(array('a/a', '1.0.1', array('3.*')), array('b/b', '1.0.1', array('10.*')), array('c/c', '1.0.1', array('4.0.0 - 4.0.2', '3.0.*'))))), array('1.0.*', '1.0.*', '1.0.*', '^4.3', '9.0.0'), array('5.0.3')), array(), array(array('a/a', '1.0.0')), 'update --ignore-platform-req=...o-baz+', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++11) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "update-ignore-platform-package-requirement-list-upper-bounds.test" ('update-ignore-platform-packag...s.test', 'Update with ignore-platform-r...ndency', null, array(array(array('package', array(array('a/a', '1.0.1', array('3.*')), array('b/b', '1.0.1', array('10.*')), array('c/c', '1.0.1', array('4.0.0 - 4.0.2', '3.0.*'))))), array('1.0.*', '1.0.*', '1.0.*', '^4.3', '9.0.0'), array('5.0.3')), array(), array(array('a/a', '1.0.0')), 'update --ignore-platform-req=...o-baz+', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -257,15 +196,16 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo-baz --ignore-platform-req=ext-foo-bar` to temporarily ignore these required extensions.
 ++    - b/b 1.0.1 requires ext-foo-bar 10.* -> it has the wrong version installed (5.0.3 provided by __root__ 1.0.0+no-version-set).
-+
-+@ROOT@/tests/Composer/Test/InstallerTest.php:489
-+@ROOT@/tests/Composer/Test/InstallerTest.php:256
-+
-+13) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
+ 
+ @ROOT@/tests/Composer/Test/InstallerTest.php:489
+ @ROOT@/tests/Composer/Test/InstallerTest.php:256
+ 
+-9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++12) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -440,11 +550,20 @@
+@@ -440,11 +545,20 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -283,11 +223,11 @@
  @ROOT@/tests/Composer/Test/InstallerTest.php:272
  
 -10) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems.test" ('solver-problems.test', 'Test the error output of solv...blems.', null, array(array(array('package', array(array('package/found', '2.0.0', array('2.*')), array('package/found3', '2.0.0', array('2.*')), array('package/found4', '2.0.0', array('1.*')), array('package/found5', '2.0.0', array('1.*')), array('package/found6', '2.0.0', array('1.0.1')), array('package/found7', '2.0.0', array('1.0.1')), array('conflict/requirer', '2.0.0', array('1.0.0')), array('conflict/requirer2', '2.0.0', array('2.0.0')), array('conflict/dep', '1.0.0'), array('conflict/dep', '2.0.0'), array('unstable/package', '2.0.0-alpha'), array('unstable/package', '1.0.0'), array('unstable/package2', '2.0.0-alpha'), array('unstable/package2', '1.0.0'), array('requirer/pkg', '1.0.0', array('1.0.0', '1.0.0-dev')), array('dependency/pkg', '2.0.0'), array('dependency/pkg', '1.0.0'), array('dependency/unstable-pkg', '1.0.0-dev'), array('stable-requiree-excluded/pkg', '1.0.1'), array('stable-requiree-excluded/pkg', '1.0.0'), array('api/provider', 'Provides the missing API', '1.0.0', array('1.*'))))), array('2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '1.*', '1.*', '2.*', '1.0.1', '1002.*', '1001.*', '1002.*', '1')), array(array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), array(), array(), 'dev', array(), false, false, array(), array(), '9edfe8438c7d08dac020e13381aa6528'), array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), 'update unstable/package requi...quirer', array(), null, 'Loading composer repositories...sions.', null, '', 2)
-+14) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems.test" ('solver-problems.test', 'Test the error output of solv...blems.', null, array(array(array('package', array(array('package/found', '2.0.0', array('2.*')), array('package/found3', '2.0.0', array('2.*')), array('package/found4', '2.0.0', array('1.*')), array('package/found5', '2.0.0', array('1.*')), array('package/found6', '2.0.0', array('1.0.1')), array('package/found7', '2.0.0', array('1.0.1')), array('conflict/requirer', '2.0.0', array('1.0.0')), array('conflict/requirer2', '2.0.0', array('2.0.0')), array('conflict/dep', '1.0.0'), array('conflict/dep', '2.0.0'), array('unstable/package', '2.0.0-alpha'), array('unstable/package', '1.0.0'), array('unstable/package2', '2.0.0-alpha'), array('unstable/package2', '1.0.0'), array('requirer/pkg', '1.0.0', array('1.0.0', '1.0.0-dev')), array('dependency/pkg', '2.0.0'), array('dependency/pkg', '1.0.0'), array('dependency/unstable-pkg', '1.0.0-dev'), array('stable-requiree-excluded/pkg', '1.0.1'), array('stable-requiree-excluded/pkg', '1.0.0'), array('api/provider', 'Provides the missing API', '1.0.0', array('1.*'))))), array('2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '1.*', '1.*', '2.*', '1.0.1', '1002.*', '1001.*', '1002.*', '1')), array(array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), array(), array(), 'dev', array(), false, false, array(), array(), '9edfe8438c7d08dac020e13381aa6528'), array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), 'update unstable/package requi...quirer', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++13) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems.test" ('solver-problems.test', 'Test the error output of solv...blems.', null, array(array(array('package', array(array('package/found', '2.0.0', array('2.*')), array('package/found3', '2.0.0', array('2.*')), array('package/found4', '2.0.0', array('1.*')), array('package/found5', '2.0.0', array('1.*')), array('package/found6', '2.0.0', array('1.0.1')), array('package/found7', '2.0.0', array('1.0.1')), array('conflict/requirer', '2.0.0', array('1.0.0')), array('conflict/requirer2', '2.0.0', array('2.0.0')), array('conflict/dep', '1.0.0'), array('conflict/dep', '2.0.0'), array('unstable/package', '2.0.0-alpha'), array('unstable/package', '1.0.0'), array('unstable/package2', '2.0.0-alpha'), array('unstable/package2', '1.0.0'), array('requirer/pkg', '1.0.0', array('1.0.0', '1.0.0-dev')), array('dependency/pkg', '2.0.0'), array('dependency/pkg', '1.0.0'), array('dependency/unstable-pkg', '1.0.0-dev'), array('stable-requiree-excluded/pkg', '1.0.1'), array('stable-requiree-excluded/pkg', '1.0.0'), array('api/provider', 'Provides the missing API', '1.0.0', array('1.*'))))), array('2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '2.*', '1.*', '1.*', '2.*', '1.0.1', '1002.*', '1001.*', '1002.*', '1')), array(array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), array(), array(), 'dev', array(), false, false, array(), array(), '9edfe8438c7d08dac020e13381aa6528'), array(array('stable-requiree-excluded/pkg', '1.0.0'), array('stable-requiree-excluded/pkg2', '1.0.0')), 'update unstable/package requi...quirer', array(), null, 'Loading composer repositories...sions.', null, '', 2)
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +574,151 @@
+@@ -455,14 +569,151 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -309,7 +249,7 @@
  @ROOT@/tests/Composer/Test/InstallerTest.php:489
  @ROOT@/tests/Composer/Test/InstallerTest.php:272
  
-+15) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
++14) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -328,7 +268,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:272
 +
-+16) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++15) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "platform-ext-solver-problems.test" ('platform-ext-solver-problems.test', 'Test the error output of solv...config', null, array(array(array('package', array(array('a/a', '1.0.0', array('2.0.0'))))), array('*'), array(array('7.4.0'))), array(array(), array(), array(), 'dev', array(), false, false, array(), array(), '7d50e1233ebae868c4ac573e8c69b273'), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -347,7 +287,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:272
 +
-+17) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "update-ignore-platform-package-requirement-list-upper-bounds.test" ('update-ignore-platform-packag...s.test', 'Update with ignore-platform-r...ndency', null, array(array(array('package', array(array('a/a', '1.0.1', array('3.*')), array('b/b', '1.0.1', array('10.*')), array('c/c', '1.0.1', array('4.0.0 - 4.0.2', '3.0.*'))))), array('1.0.*', '1.0.*', '1.0.*', '^4.3', '9.0.0'), array('5.0.3')), array(), array(array('a/a', '1.0.0')), 'update --ignore-platform-req=...o-baz+', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++16) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "update-ignore-platform-package-requirement-list-upper-bounds.test" ('update-ignore-platform-packag...s.test', 'Update with ignore-platform-r...ndency', null, array(array(array('package', array(array('a/a', '1.0.1', array('3.*')), array('b/b', '1.0.1', array('10.*')), array('c/c', '1.0.1', array('4.0.0 - 4.0.2', '3.0.*'))))), array('1.0.*', '1.0.*', '1.0.*', '^4.3', '9.0.0'), array('5.0.3')), array(), array(array('a/a', '1.0.0')), 'update --ignore-platform-req=...o-baz+', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -366,7 +306,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:272
 +
-+18) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit
++17) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -380,7 +320,7 @@
 +
 +@ROOT@/tests/Composer/Test/Json/JsonManipulatorTest.php:3036
 +
-+19) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit2
++18) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit2
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -393,7 +333,7 @@
 +
 +@ROOT@/tests/Composer/Test/Json/JsonManipulatorTest.php:3048
 +
-+20) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesOutput
++19) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesOutput
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -404,7 +344,7 @@
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:31
 +
-+21) Composer\Test\Util\ProcessExecutorTest::testExecuteOutputsIfNotCaptured
++20) Composer\Test\Util\ProcessExecutorTest::testExecuteOutputsIfNotCaptured
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -415,16 +355,16 @@
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:40
 +
-+22) Composer\Test\Util\ProcessExecutorTest::testUseIOIsNotNullAndIfNotCaptured
++21) Composer\Test\Util\ProcessExecutorTest::testUseIOIsNotNullAndIfNotCaptured
 +Expectation failed for method name is "writeRaw" when invoked 1 time(s).
 +Method was expected to be called 1 times, actually called 0 times.
 +
-+23) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesStderr
++22) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesStderr
 +Failed asserting that '' contains "foo: No such file or directory".
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:58
 +
-+24) Composer\Test\Util\ProcessExecutorTest::testConsoleIODoesNotFormatSymfonyConsoleStyle
++23) Composer\Test\Util\ProcessExecutorTest::testConsoleIODoesNotFormatSymfonyConsoleStyle
 +Failed asserting that two strings are identical.
 +--- Expected
 ++++ Actual
@@ -437,7 +377,7 @@
 +
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7358, Errors: 18, Failures: 24, Skipped: 6.
++Tests: 3328, Assertions: 7359, Errors: 18, Failures: 23, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  

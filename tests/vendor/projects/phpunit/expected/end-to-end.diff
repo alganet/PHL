@@ -25,15 +25,15 @@
 -.................................................S..S....S.S... 693 / 805 ( 86%)
 -...................................S........................... 756 / 805 ( 93%)
 -........S.S......S...............................               805 / 805 (100%)
-+.................................F................F.F.......... 630 / 805 ( 78%)
++.................................F................F............ 630 / 805 ( 78%)
 +.................................................S.F.....S..... 693 / 805 ( 86%)
-+...........................F.......S...........F...........F... 756 / 805 ( 93%)
++...........................F.......S...........F............... 756 / 805 ( 93%)
 +........S........S...............................               805 / 805 (100%)
  
  Time: @TIME@
  
 -There were 2 failures:
-+There were 53 failures:
++There were 51 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -623,13 +623,15 @@
 -+Test Runner Triggered Warning (XDEBUG_MODE=coverage (environment variable) or xdebug.mode=coverage (PHP configuration setting) has to be set)
 -+PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt:27
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +15) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -709,15 +711,13 @@
 ++PHPUnit 12.5.30 by Sebastian Bergmann and contributors.
 ++
 ++The path "" specified for the --log-events-verbose-text option could not be resolved
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/event/success-verbose.phpt:22
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +18) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -759,7 +759,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +736,1924 @@
+@@ -78,6 +736,1887 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -2558,21 +2558,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+49) @ROOT@/tests/end-to-end/phpt/phpt-env.phpt
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'bar'
-++'Warning: Undefined array key "FOO" in Command line code on line 2'
-+
-+@ROOT@/tests/end-to-end/phpt/phpt-env.phpt:14
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+50) @ROOT@/tests/end-to-end/regression/5258.phpt
++49) @ROOT@/tests/end-to-end/regression/5258.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2610,7 +2596,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+51) @ROOT@/tests/end-to-end/regression/5991.phpt
++50) @ROOT@/tests/end-to-end/regression/5991.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2631,7 +2617,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+52) @ROOT@/tests/end-to-end/regression/6311.phpt
++51) @ROOT@/tests/end-to-end/regression/6311.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2658,30 +2644,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+53) @ROOT@/tests/end-to-end/regression/6465.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-..                                                                  2 / 2 (100%)
-++W.                                                                  2 / 2 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+-OK (2 tests, 3 assertions)
-++OK, but there were issues!
-++Tests: 2, Assertions: 3, Warnings: 1.
-+
-+@ROOT@/tests/end-to-end/regression/6465.phpt:20
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 53, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 51, Skipped: 16.
  @exit@ 1
