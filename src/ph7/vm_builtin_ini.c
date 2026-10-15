@@ -750,6 +750,26 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 		return 0;
 	}
+	if( IniNameIs(pSlot,"session.save_handler")
+	 && !(SyStrlen(zWho) == sizeof("session_set_save_handler()")-1
+	   && SyMemcmp(zWho,"session_set_save_handler()",sizeof("session_set_save_handler()")-1) == 0) ){
+		/* php looks the module up when it is written: `files` is the one this build
+		 * registers, and `user` is session_set_save_handler()'s to install -- a
+		 * plain write of it is refused by name. */
+		/* php's module lookup ignores case, so `User` is the user store too */
+		if( nVal == 4 && SyStrnicmp(zVal,"user",4) == 0 ){
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"%s: Session save handler \"user\" cannot be set by ini_set()",zWho);
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			return 0;
+		}
+		if( !(nVal == 5 && SyStrnicmp(zVal,"files",5) == 0) ){
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"%s: Session save handler \"%.*s\" cannot be found",zWho,(int)nVal,zVal);
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			return 0;
+		}
+	}
 	if( IniNameIs(pSlot,"session.name") ){
 		/* The name goes out as a COOKIE name and comes back as one, so php holds it
 		 * to the cookie alphabet -- and refuses a numeric one, which a browser would

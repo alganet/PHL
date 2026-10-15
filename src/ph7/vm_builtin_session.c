@@ -277,8 +277,9 @@ static int VmSessModuleKnown(ph7_vm *pVm)
 	PH7_VmIniGetStr(pVm,"session.save_handler",&sVal);
 	zVal = (const char *)SyBlobData(&sVal);
 	nVal = SyBlobLength(&sVal);
-	bKnown = (nVal == sizeof("files")-1 && SyMemcmp(zVal,"files",nVal) == 0)
-	      || (nVal == sizeof("user")-1 && SyMemcmp(zVal,"user",nVal) == 0);
+	/* php's module lookup ignores case */
+	bKnown = (nVal == sizeof("files")-1 && SyStrnicmp(zVal,"files",nVal) == 0)
+	      || (nVal == sizeof("user")-1 && SyStrnicmp(zVal,"user",nVal) == 0);
 	SyBlobRelease(&sVal);
 	return bKnown;
 }
@@ -2127,6 +2128,11 @@ static int vm_builtin_session_module_name(ph7_context *pCtx,int nArg,ph7_value *
 	if( !VmSessModuleKnown(pVm) ){
 		/* php answers the module it RESOLVED, and an unknown name resolved none */
 		SyBlobReset(&sOld);
+	}else{
+		/* ...by the module's OWN name, whatever case the directive was written in */
+		int bUser = SyBlobLength(&sOld) == 4;
+		SyBlobReset(&sOld);
+		SyBlobAppend(&sOld,bUser ? "user" : "files",bUser ? 4 : 5);
 	}
 	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
 		int nVal = 0;
@@ -2136,21 +2142,27 @@ static int vm_builtin_session_module_name(ph7_context *pCtx,int nArg,ph7_value *
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		if( !(nVal == 5 && SyMemcmp(zVal,"files",5) == 0)
-		 && !(nVal == 4 && SyMemcmp(zVal,"user",4) == 0) ){
-			/* php looks the module up in its registered list; this build registers
-			 * the `files` store and the `user` one session_set_save_handler()
-			 * installs, which is every module a CLI-plus-`-S` engine has. */
-			char zMsg[160];
+		if( nVal == 4 && SyStrnicmp(zVal,"user",4) == 0 ){
+			/* the userland store is session_set_save_handler()'s to install */
+			SyBlobRelease(&sOld);
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"session_module_name(): Argument #1 ($module) cannot be \"user\"");
+		}
+		if( !(nVal == 5 && SyStrnicmp(zVal,"files",5) == 0) ){
+			/* php looks the module up in its registered list (ignoring case); this
+			 * build registers the `files` store and the `user` one
+			 * session_set_save_handler() installs, which is every module a
+			 * CLI-plus-`-S` engine has. */
+			char zMsg[192];
 			SyBufferFormat(zMsg,sizeof(zMsg),
-				"session_module_name(): Argument #1 ($module) must be a valid"
-				" session handler");
-			PH7_VmThrowError(pVm,0,PH7_CTX_ERR,zMsg);
+				"session_module_name(): Session handler module \"%.*s\" cannot be found",
+				nVal,zVal);
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 			SyBlobRelease(&sOld);
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		if( nVal == 5 ){
+		if( nVal == 5 ){   /* `files`, in any case */
 			/* Back to the built-in store: the userland handler is dropped. */
 			PH7_MemObjRelease(&pVm->sSessHandler);
 			pVm->bSessOpened = 0;
