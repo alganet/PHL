@@ -4973,6 +4973,11 @@ static void VmFreeRuntimeClosure(ph7_vm *pVm,ph7_vm_func *pFunc)
 	VmResetFuncStatics(pFunc);
 	for( k = 0 ; k < SySetUsed(&pFunc->aClosureEnv) ; ++k ){
 		PH7_MemObjRelease(&aEnv[k].sValue);
+		if( (aEnv[k].iFlags & VM_FUNC_ARG_BY_REF) && aEnv[k].nIdx != SXU32_HIGH ){
+			/* the `use (&$x)` capture's hold on the shared slot */
+			VmUnpinMemObjSlot(&(*pVm),aEnv[k].nIdx);
+			PH7_VmSlotReadopt(&(*pVm),aEnv[k].nIdx);
+		}
 	}
 	SySetRelease(&pFunc->aClosureEnv);
 	if( pFunc->nObjHandle ){
@@ -11851,6 +11856,18 @@ PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx)
 {
 	void *pWord;
 	VmRefObj *pRef;
+	pWord = VmRefWord(&(*pVm),nIdx);
+	if( pWord != 0 && PH7_VmSlotKeepPinned(&(*pVm),nIdx) ){
+		/* A PERMANENT pin (a static, an enum case) is KEEP with no count. A
+		 * counted pin on top of it would be given back later and take the KEEP
+		 * with it -- `static $s; ... use (&$s)` lost the static's value when the
+		 * closure went. It holds the slot for good already: nothing to count. */
+		sxu32 nPin = VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ? VmRefMarkPin(pWord)
+			: (VmRefFull(&(*pVm),nIdx) ? VmRefFull(&(*pVm),nIdx)->nPin : 0);
+		if( nPin == 0 ){
+			return;
+		}
+	}
 	VmPinMemObjSlot(&(*pVm),nIdx);
 	pWord = VmRefWord(&(*pVm),nIdx);
 	if( pWord != 0 && VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ){
@@ -11900,6 +11917,43 @@ PH7_PRIVATE void VmUnpinMemObjSlot(ph7_vm *pVm,sxu32 nIdx)
 	if( pRef->nPin < 1 ){
 		pRef->iFlags &= ~VM_REF_IDX_KEEP;
 		PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
+	}
+}
+/*
+ * A slot a pin took out of its frame's teardown (VmPinMemObjSlot drops it from
+ * sLocal) and whose last pin is now gone, while a NAME in a live frame still holds
+ * it: hand it back to that frame, so it goes when the frame does -- as php's value
+ * goes with the last reference. Without this a `use (&$x)` closure that died
+ * before its frame left $x's value alive to the end of the script.
+ */
+PH7_PRIVATE void PH7_VmSlotReadopt(ph7_vm *pVm,sxu32 nIdx)
+{
+	VmFrame *pFrame;
+	if( nIdx == SXU32_HIGH || !PH7_VmSlotRegistered(&(*pVm),nIdx)
+	 || PH7_VmSlotKeepPinned(&(*pVm),nIdx) || PH7_VmSlotHolderCount(&(*pVm),nIdx) < 1 ){
+		return;
+	}
+	for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
+		SyHashEntry *pEntry;
+		if( pFrame->pParent == 0 ){
+			break;   /* the global frame's variables go with the script */
+		}
+		for( pEntry = SyHashFirstEntry(&pFrame->hVar) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+			if( (sxu32)SX_PTR_TO_INT(pEntry->pUserData) == nIdx ){
+				VmSlot *aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
+				VmSlot sSlot;
+				sxu32 n;
+				for( n = 0 ; n < SySetUsed(&pFrame->sLocal) ; ++n ){
+					if( aSlot[n].nIdx == nIdx ){
+						return;   /* never left it */
+					}
+				}
+				sSlot.nIdx = nIdx;
+				sSlot.pUserData = 0;
+				SySetPut(&pFrame->sLocal,(const void *)&sSlot);
+				return;
+			}
+		}
 	}
 }
 /*

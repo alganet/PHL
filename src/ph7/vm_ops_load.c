@@ -1096,7 +1096,9 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				pValue = VmExtractMemObj(pVm,&sEnv.sName,FALSE,TRUE);
 				if( pValue ){
 					sEnv.nIdx = pValue->nIdx;
-					VmPinMemObjSlot(pVm,pValue->nIdx);
+					/* A COUNTED pin: the closure holds the slot only while it lives
+					 * (VmFreeRuntimeClosure gives it back), as php's reference does. */
+					VmPinMemObjSlotCounted(pVm,pValue->nIdx);
 				}
 			}else{
 				/* Standard pass by value */
