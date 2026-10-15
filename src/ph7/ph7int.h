@@ -5192,9 +5192,11 @@ struct ph7_vm
 	                            * by VmExecOpLoadIdx to its core */
 	sxu32 nListSrcNonRef;      /* the slot (plus one) naming the destructuring source that is a
 	                            * call result and no reference -- PH7_STOREREF_LISTSRC */
-	sxu32 nSessUndefIdx;       /* $_SESSION's slot plus one while it is UNDEFINED -- php has
-	                            * no $_SESSION until a session starts or code writes one;
-	                            * 0 once it is defined */
+	sxu32 aSuperUndef[16];     /* the slots of the superglobals that are UNDEFINED: php has no
+	                            * $_SESSION until a session starts or code writes one, and an
+	                            * unset() superglobal is gone from its symbol table until a
+	                            * write recreates it (PH7_VmSuperUnset) */
+	sxu32 nSuperUndef;
 	void *pZips;               /* phl_zip registry chain (ext/zip): every archive a ZipArchive
 	                            * or a `zip://` open is holding, freed on reset/release */
 	void *pLastDir;            /* php's "last opened directory stream": the io_private the
@@ -7731,6 +7733,8 @@ PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm);
 PH7_PRIVATE const char * PH7_VmUndefinedVarFmt(ph7_vm *pVm,const SyString *pName);
+PH7_PRIVATE void PH7_VmSuperSetUndef(ph7_vm *pVm,sxu32 nIdx,int bUndef);
+PH7_PRIVATE sxi32 PH7_VmSuperUnset(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE ph7_value * PH7_VmGlobalArgv(ph7_vm *pVm);
 PH7_PRIVATE double PH7_VmNowFloat(ph7_vm *pVm);
 /* The reference table asks its questions BY SLOT: a slot that answers from its word

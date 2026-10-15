@@ -1692,6 +1692,7 @@ PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte)
  * before the main program runs the view is put in that order and the ones
  * nothing has named yet leave it. They stay superglobals, reachable by name.
  */
+static int VmSuperIsUndef(ph7_vm *pVm,sxu32 nIdx);
 static const char * const azGlobalsHead[] = {
 	"argv", "argc", "_GET", "_POST", "_COOKIE", "_FILES", "_SERVER"
 };
@@ -1773,9 +1774,9 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	 * reading: php's track init came first). */
 	for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsHead) ; ++n ){
 		int bJit = bHttp && n == SX_ARRAYSIZE(azGlobalsHead) - 1; /* _SERVER */
-		if( n == SX_ARRAYSIZE(azGlobalsHead) - 1 && pVm->nSessUndefIdx == 0 ){
+		if( n == SX_ARRAYSIZE(azGlobalsHead) - 1 ){
 			SyHashEntry *pSess = PH7_VmSuperGet(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
-			if( pSess ){
+			if( pSess && !VmSuperIsUndef(&(*pVm),(sxu32)SX_PTR_TO_INT(pSess->pUserData)) ){
 				VmHashmapRefInsert(pMap,"_SESSION",sizeof("_SESSION")-1,
 					(sxu32)SX_PTR_TO_INT(pSess->pUserData));
 				if( (pNode = VmGlobalsNode(pMap,"_SESSION")) != 0 ){
@@ -1798,6 +1799,31 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	}
 	pMap->pCur = pMap->pFirst;
 }
+static int VmSuperIsUndef(ph7_vm *pVm,sxu32 nIdx)
+{
+	sxu32 i;
+	for( i = 0 ; i < pVm->nSuperUndef ; ++i ){
+		if( pVm->aSuperUndef[i] == nIdx ){
+			return 1;
+		}
+	}
+	return 0;
+}
+PH7_PRIVATE void PH7_VmSuperSetUndef(ph7_vm *pVm,sxu32 nIdx,int bUndef)
+{
+	sxu32 i;
+	for( i = 0 ; i < pVm->nSuperUndef ; ++i ){
+		if( pVm->aSuperUndef[i] == nIdx ){
+			if( !bUndef ){
+				pVm->aSuperUndef[i] = pVm->aSuperUndef[--pVm->nSuperUndef];
+			}
+			return;
+		}
+	}
+	if( bUndef && pVm->nSuperUndef < SX_ARRAYSIZE(pVm->aSuperUndef) ){
+		pVm->aSuperUndef[pVm->nSuperUndef++] = nIdx;
+	}
+}
 /* Superglobal zName joins $GLOBALS at the end, unless it is listed already
  * (bMoveLast: listed or not, it ends up last). */
 static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLast)
@@ -1807,10 +1833,8 @@ static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLas
 	if( pVm->pGlobal == 0 || (pEntry = PH7_VmSuperGet(&(*pVm),zName,nByte)) == 0 ){
 		return;
 	}
-	if( pVm->nSessUndefIdx == (sxu32)SX_PTR_TO_INT(pEntry->pUserData) + 1 ){
-		/* Joining the symbol table is what defines it. */
-		pVm->nSessUndefIdx = 0;
-	}
+	/* Joining the symbol table is what defines it. */
+	PH7_VmSuperSetUndef(&(*pVm),(sxu32)SX_PTR_TO_INT(pEntry->pUserData),0);
 	if( HashmapLookupBlobKey(pVm->pGlobal,(const void *)zName,nByte,&pNode) == SXRET_OK && pNode ){
 		if( !bMoveLast ){
 			return;
@@ -1818,6 +1842,58 @@ static void VmGlobalsJoin(ph7_vm *pVm,const char *zName,sxu32 nByte,int bMoveLas
 		PH7_HashmapUnlinkNode(pNode,1);
 	}
 	VmHashmapRefInsert(pVm->pGlobal,zName,nByte,(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
+}
+/*
+ * unset($_GET) -- or unset($GLOBALS['_GET']), in any scope: php drops the name
+ * from its symbol table. The superglobal stays one (a later write from anywhere
+ * recreates it, last in $GLOBALS), but until then it is undefined: isset() is
+ * false and a read warns. Its value goes with the name.
+ */
+PH7_PRIVATE sxi32 PH7_VmSuperUnset(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	SyHashEntry *pEntry = PH7_VmSuperGet(&(*pVm),zName,nByte);
+	ph7_hashmap_node *pNode = 0;
+	ph7_value *pObj;
+	VmFrame *pFrame;
+	sxu32 nIdx;
+	if( pEntry == 0 ){
+		return SXRET_OK;
+	}
+	nIdx = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
+	if( nIdx == pVm->nGlobalIdx || VmSuperIsUndef(&(*pVm),nIdx) ){
+		return SXRET_OK;
+	}
+	if( pVm->pGlobal
+	 && HashmapLookupBlobKey(pVm->pGlobal,(const void *)zName,nByte,&pNode) == SXRET_OK && pNode ){
+		PH7_HashmapUnlinkNode(pNode,1);
+	}
+	if( pVm->iSessStatus == 2 /* PHP_SESSION_ACTIVE */
+	 && nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0 ){
+		/* php's session module holds the array itself, and writes it back at the
+		 * end whatever the symbol table says: only the NAME goes. */
+		PH7_VmSuperSetUndef(&(*pVm),nIdx,1);
+		for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
+			VmVarMemoFlush(pFrame);
+		}
+		return SXRET_OK;
+	}
+	/* The name moves to a fresh, empty slot; the old value stays with whatever
+	 * still refers to it (`$r = &$_GET; unset($_GET);` leaves $r the array) and
+	 * goes with its last holder, as an ordinary unset's does. */
+	pObj = PH7_ReserveMemObj(&(*pVm));
+	if( pObj == 0 ){
+		return SXERR_MEM;
+	}
+	PH7_VmRefObjRemove(&(*pVm),nIdx,pEntry,0);
+	pEntry->pUserData = SX_INT_TO_PTR(pObj->nIdx);
+	PH7_VmRefObjInstall(&(*pVm),pObj->nIdx,pEntry,0,0);
+	PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
+	PH7_VmSuperSetUndef(&(*pVm),pObj->nIdx,1);
+	/* A frame may have the slot memoized for the name (see VmFrame). */
+	for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
+		VmVarMemoFlush(pFrame);
+	}
+	return SXRET_OK;
 }
 /*
  * The warning for reading a variable that does not exist: php says "global" for
@@ -1841,7 +1917,10 @@ PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte)
 		if( nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0 ){
 			/* A session.auto_start session: defined now, and listed where
 			 * PH7_VmArrangeGlobals puts it. */
-			pVm->nSessUndefIdx = 0;
+			SyHashEntry *pSess = PH7_VmSuperGet(&(*pVm),zName,nByte);
+			if( pSess ){
+				PH7_VmSuperSetUndef(&(*pVm),(sxu32)SX_PTR_TO_INT(pSess->pUserData),0);
+			}
 			return;
 		}
 		for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsJit) ; ++n ){
@@ -5659,9 +5738,10 @@ static ph7_value * VmExtractMemObjEx(
 	}else{
 		/* Superglobal */
 		nIdx = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
-		if( pVm->nSessUndefIdx == nIdx + 1 ){
-			/* $_SESSION before anything defined it: a read finds nothing, and a
-			 * write defines it, as php's symbol-table store does. */
+		if( pVm->nSuperUndef > 0 && VmSuperIsUndef(&(*pVm),nIdx) ){
+			/* $_SESSION before anything defined it, or a superglobal unset(): a read
+			 * finds nothing, and a write defines it, as php's symbol-table store
+			 * does. */
 			if( !bCreate ){
 				return 0;
 			}

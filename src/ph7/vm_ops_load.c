@@ -2552,7 +2552,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			 * to drop the symbol-table entry as well as this node, and it must not
 			 * destroy the value another holder still refers to — exactly what
 			 * VmUnsetVarByName does for `unset($x)`. A superglobal has no entry in the
-			 * global frame and falls through to the plain node unlink below. */
+			 * global frame: PH7_VmSuperUnset drops it the way unset($_GET) does. */
 			VmFrame *pGlobalFrame = pVm->pFrame;
 			SyHashEntry *pNameEntry;
 			while( pGlobalFrame->pParent ){
@@ -2563,7 +2563,12 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			}
 			pNameEntry = SyHashGet(&pGlobalFrame->hVar,
 				(const void *)SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
-			if( pNameEntry ){
+			if( pNameEntry == 0 && pNode->nValIdx != pVm->nGlobalIdx
+			 && PH7_VmSuperGet(&(*pVm),(const char *)SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob)) ){
+				/* A superglobal listed here: unset($GLOBALS['_GET']) is unset($_GET). */
+				PH7_VmSuperUnset(&(*pVm),(const char *)SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
+				bDone = 1;
+			}else if( pNameEntry ){
 				sxi32 rcUnset = VmUnsetVarByNameEx(&(*pVm),pGlobalFrame,
 					(const char *)SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob),FALSE);
 				bDone = 1;

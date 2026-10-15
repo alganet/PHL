@@ -88,6 +88,12 @@ PH7_PRIVATE sxi32 VmUnsetVarByNameEx(ph7_vm *pVm,VmFrame *pFrame,const char *zNa
 		pVm->bHaltRequested = 1;
 		return PH7_ABORT;
 	}
+	if( !(nByte == sizeof("GLOBALS")-1 && SyMemcmp(zName,"GLOBALS",nByte) == 0)
+	 && PH7_VmSuperGet(&(*pVm),zName,nByte) ){
+		/* A superglobal is no binding of this frame: php drops it from the symbol
+		 * table, from whatever scope the unset() ran. */
+		return PH7_VmSuperUnset(&(*pVm),zName,nByte);
+	}
 	pEntry = SyHashGet(&pFrame->hVar,(const void *)zName,nByte);
 	if( pEntry == 0 ){
 		/* No such variable: unset() is a no-op on an undefined name, as in php */
