@@ -1064,6 +1064,25 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	SyString sPath;
 	SyBlob sIncPath;
 	sxi32 rc = PH7_OK;
+	if( pVm->bAutoFileLoad ){
+		/* An auto_prepend_file / auto_append_file php could not open: it is
+		 * opened by the SAPI around the script, under no function and no frame,
+		 * so its stream warning reads `Unknown: ...` and its refusal is a plain
+		 * FATAL (not the Error a `require` throws), both `in Unknown on line 0`,
+		 * and the request stops there. */
+		pVm->bAutoFileLoad = 0;
+		pVm->bNoFrameLoc = 1;
+		PH7_VmThrowWarningFmt(pVm,"Unknown: Failed to open stream: %s",zWhy ? zWhy : "operation failed");
+		SyBlobInit(&sIncPath,&pVm->sAllocator);
+		PH7_VmGetIncludePath(pVm,&sIncPath);
+		SyStringInitFromBuf(&sPath,(const char *)SyBlobData(&sIncPath),SyBlobLength(&sIncPath));
+		PH7_VmFatalError(pVm,"Failed opening required '%z' (include_path='%z')",pFile,&sPath);
+		SyBlobRelease(&sIncPath);
+		pVm->bNoFrameLoc = 0;
+		pVm->iExitStatus = 255;
+		pVm->bHaltRequested = 1;
+		return PH7_ABORT;
+	}
 	/* The stream layer's sentence. Raised through the VM rather than the call
 	 * context, because the context's own prefix is `name(): ` and php's here
 	 * carries the path inside the parentheses. */
