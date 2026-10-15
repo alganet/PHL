@@ -5575,6 +5575,21 @@ static int vm_builtin_ReflectionClass_setStaticPropertyValue(ph7_context *pCtx, 
 	PH7_MemObjStore(apArg[1], pSlot);
 	return PH7_OK;
 }
+/*
+ * Run a property's default initializer the way the VM does at `new`: self::
+ * and parent:: in it name the class that declared the property (pClass is the
+ * one it was reached through), whatever scope the reflection call runs in.
+ */
+static void ReflectEvalPropDefault(ph7_vm *pVm, ph7_class *pClass, ph7_class_attr *pAttr, ph7_value *pOut)
+{
+	ph7_class *pSaveCtx = pVm->pConstEvalClass;
+	void *pSaveFrame = pVm->pConstEvalFrame;
+	pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass, pClass);
+	pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
+	VmLocalExec(pVm, &pAttr->aByteCode, pOut, FALSE);
+	pVm->pConstEvalClass = pSaveCtx;
+	pVm->pConstEvalFrame = pSaveFrame;
+}
 static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_class *pClass = ReflectClassOf(pCtx);
@@ -5623,7 +5638,7 @@ static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, in
 			PH7_MemObjInit(pCtx->pVm, &sValue);
 			if( SySetUsed(&pM->pAttr->aByteCode) > 0 ){
 				/* Same evaluation path the VM uses for omitted call arguments */
-				VmLocalExec(pCtx->pVm, &pM->pAttr->aByteCode, &sValue, FALSE);
+				ReflectEvalPropDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
 				PH7_VmResolvedDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
 			}
 			ReflectMapAddDyn(pCtx, pOut, &pM->sKey, &sValue);
@@ -9539,7 +9554,7 @@ static int vm_builtin_ReflectionProperty_getDefaultValue(ph7_context *pCtx, int 
 	}
 	/* Same evaluation path the VM uses for an omitted call argument */
 	PH7_MemObjInit(pCtx->pVm, &sValue);
-	VmLocalExec(pCtx->pVm, &sRef.pAttr->aByteCode, &sValue, FALSE);
+	ReflectEvalPropDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
 	PH7_VmResolvedDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
 	ph7_result_value(pCtx, &sValue);
 	PH7_MemObjRelease(&sValue);
@@ -11114,7 +11129,7 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		SyBlobAppend(pOut, " = ", sizeof(" = ")-1);
 		PH7_MemObjInit(pCtx->pVm, &sValue);
 		if( SySetUsed(&pAttr->aByteCode) > 0 ){
-			VmLocalExec(pCtx->pVm, &pAttr->aByteCode, &sValue, FALSE);
+			ReflectEvalPropDefault(pCtx->pVm, pAttr->pDeclClass, pAttr, &sValue);
 			PH7_VmResolvedDefault(pCtx->pVm, pAttr->pDeclClass, pAttr, &sValue);
 		}else if( pAttr->pNativeValue ){
 			PH7_NativeLiteralValue(pCtx->pVm, pAttr->pNativeValue, &sValue);
