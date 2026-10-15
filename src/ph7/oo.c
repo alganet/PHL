@@ -3874,6 +3874,19 @@ PH7_PRIVATE sxi32 PH7_ClassImplement(ph7_class *pMain,ph7_class *pInterface)
  *  };
  * Refer to the official documentation for more information.
  */
+/*
+ * Hand out an object handle: the one freed LAST, as php's object store does
+ * (`var_dump(new A); var_dump(new A);` both print #1), else a new one.
+ */
+PH7_PRIVATE sxu32 PH7_VmTakeObjHandle(ph7_vm *pVm)
+{
+	if( SySetUsed(&pVm->aFreeObjId) > 0 ){
+		sxu32 nId = *(sxu32 *)SySetPeek(&pVm->aFreeObjId);
+		(void)SySetPop(&pVm->aFreeObjId);
+		return nId;
+	}
+	return pVm->nNextObjId++;
+}
 static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass)
 {
 	ph7_class_instance *pThis;
@@ -3888,8 +3901,7 @@ static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass)
 	pThis->iRef = 1;
 	pThis->pVm = pVm;
 	pThis->pClass = pClass;
-	/* Assign a fresh monotonic object handle id (clones get their own, like PHP). */
-	pThis->nObjId = pVm->nNextObjId++;
+	pThis->nObjId = PH7_VmTakeObjHandle(pVm);
 	/* Size the property table to the class, not to the VM's default of sixteen
 	 * buckets. An object holds the attributes its class declares -- the frame
 	 * builder files one record per entry of pClass->hAttr and nothing else -- so
@@ -4623,6 +4635,11 @@ static void PH7_ClassInstanceRelease(ph7_class_instance *pThis)
 	/* ...and stop the collector's root buffer naming memory that is going back
 	 * to the pool. */
 	PH7_GcForget(pVm,(void *)pThis,0);
+	/* The handle goes back AFTER the properties: an object they held was freed
+	 * first, so this one's handle is the next a `new` takes (php's order). */
+	if( pThis->nObjId ){
+		SySetPut(&pVm->aFreeObjId,(const void *)&pThis->nObjId);
+	}
 	SyMemBackendPoolFree(&pVm->sAllocator,pThis);
 }
 /*

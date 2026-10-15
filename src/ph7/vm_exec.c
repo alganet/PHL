@@ -7104,6 +7104,7 @@ case PH7_OP_CALL: {
 	sxi32 nCallArgs = pInstr->iP1
 		+ ((pInstr->iP2 & PH7_CALL_SPREAD) ? VmSpreadOwnExtra(pVm,pInstr->iP1,pTos) : 0);
 	ph7_value *pArg;
+	ph7_class_instance *pViaClosure = 0; /* what THIS call parked in pVm->pCallClosure */
 	/* Consume the engine's magic-dispatch latch here, at the head of the ONE call
 	 * it was set for, whatever path that call then takes. Left standing it would
 	 * describe the next call instead. */
@@ -7283,6 +7284,14 @@ case PH7_OP_CALL: {
 		ph7_value sCallable;
 		PH7_MemObjInit(pVm,&sCallable);
 		if( VmClosureUnwrap(pVm,pTos,&sCallable) == SXRET_OK ){
+			if( pVm->pCallClosure ){
+				ph7_class_instance *pStale = pVm->pCallClosure;
+				pVm->pCallClosure = 0;
+				PH7_ClassInstanceUnref(pStale);
+			}
+			pViaClosure = (ph7_class_instance *)pTos->x.pOther;
+			pViaClosure->iRef++;
+			pVm->pCallClosure = pViaClosure;
 			PH7_MemObjRelease(pTos);
 			PH7_MemObjStore(&sCallable,pTos);
 			/* The plain-closure shape of the unwrap is the engine's own `[closure_N]`
@@ -8178,11 +8187,17 @@ CalleeByName:
 				}
 				break;
 			}
-			/* Create Generator class instance */
+			/* Create Generator class instance -- while the Closure it came from is
+			 * still held, so the two never share a handle. */
 			pGenObj = PH7_NewClassInstance(pVm, pVm->pGeneratorClass);
 			if( pGenObj == 0 ){
 				VmReleaseGenerator(pVm, pGenerator);
 				break;
+			}
+			if( pViaClosure && pVm->pCallClosure == pViaClosure && pExecCtx->pFrame ){
+				/* ...and the body keeps it, as php's generator holds its closure. */
+				pExecCtx->pFrame->pClosureObj = pViaClosure;
+				pVm->pCallClosure = 0;
 			}
 			/* Store generator in __ctx attribute */
 			SyStringInitFromBuf(&sAttrName, "__ctx", 5);
@@ -8239,6 +8254,11 @@ CalleeByName:
 			 * back -- and a coroutine's DETACHED body frame keeps it for exactly as
 			 * long as the frame lives, which is what a suspended generator needs. */
 			PH7_VmClosureFuncRef(pVmFunc);
+		}
+		if( rc == SXRET_OK && pFrame && pViaClosure && pVm->pCallClosure == pViaClosure ){
+			/* The Closure this call went through lives as long as the activation. */
+			pFrame->pClosureObj = pViaClosure;
+			pVm->pCallClosure = 0;
 		}
 		if( rc == SXRET_OK && pFrame && pSelf ){
 			/* php's called-scope: the class this call was made THROUGH. Same as the
@@ -9797,6 +9817,11 @@ NativeCall:
 		}
 NativeCallDone:
 		(void)nGiven; /* the named-arg binder's early exit lands here */
+		if( pViaClosure && pVm->pCallClosure == pViaClosure ){
+			/* A fake closure of a host function: no frame took it, the call is over. */
+			pVm->pCallClosure = 0;
+			PH7_ClassInstanceUnref(pViaClosure);
+		}
 		pVm->pNativeCall = sNativeCall.pPrev;
 		if( sTailMap.aNames ){
 			SyMemBackendFree(&pVm->sAllocator,sTailMap.aNames);
@@ -9884,7 +9909,13 @@ NativeCallDone:
 			 * than iP1 — e.g. array_merge(...[]) — underflows the operand stack,
 			 * reading a bogus value whose stray flags sent MemObjStore into the
 			 * hashmap-release path and hung). Mirrors every other CALL exit. The
-			 * function-name slot (pTos) receives the return value below. */
+			 * function-name slot (pTos) receives the return value below.
+			 *
+			 * The stack is [arg1 .. argN, callee] and arg1's slot takes the
+			 * return value, so arg1 is released FIRST, by hand: php frees the
+			 * arguments first to last and then the callee, which is the order
+			 * their destructors run and their handles go back. */
+			PH7_MemObjRelease(&pTos[-nCallArgs]);
 			VmPopOperand(&pTos,nCallArgs);
 		}
 		/* Save foreign function return value into the (now top) function-name slot */

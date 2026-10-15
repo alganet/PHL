@@ -93,17 +93,23 @@ static void SplResultBorrowed(ph7_context *pCtx,ph7_class_instance *pObj)
  * what it handed out. `*pbOwned` says whether the caller holds the fresh instance's
  * reference (and so must give it up once it has been stored somewhere) or is merely
  * borrowing the published one.
+ *
+ * bPublish 0 is a WeakMap's own entry instead, which is no object in php: a
+ * private instance on the same cell, with no handle, never handed out -- so a
+ * published WeakReference still dies (and gives its handle back) when userland
+ * lets go of it, and the next create() makes a new one, as php's does.
  */
-static ph7_class_instance * WkRefFor(ph7_vm *pVm,ph7_class_instance *pObj,int *pbOwned)
+static ph7_class_instance * WkRefFor(ph7_vm *pVm,ph7_class_instance *pObj,int bPublish,int *pbOwned)
 {
 	VmWeakCell *pCell = WkCellFor(pVm,pObj);
+	sxu32 nFree = SySetUsed(&pVm->aFreeObjId);
 	ph7_class *pClass;
 	ph7_class_instance *pRef;
 	*pbOwned = 0;
 	if( pCell == 0 ){
 		return 0;
 	}
-	if( pCell->pRef ){
+	if( bPublish && pCell->pRef ){
 		/* Give back the handle WkCellFor just took: the publication owns the only one. */
 		WkCellDrop(pVm,pCell);
 		return pCell->pRef;
@@ -116,8 +122,19 @@ static ph7_class_instance * WkRefFor(ph7_vm *pVm,ph7_class_instance *pObj,int *p
 		WkCellDrop(pVm,pCell);
 		return 0;
 	}
+	if( !bPublish ){
+		/* Undo the handle NewClassInstance took, from wherever it took it. */
+		if( SySetUsed(&pVm->aFreeObjId) < nFree ){
+			SySetPut(&pVm->aFreeObjId,(const void *)&pRef->nObjId);
+		}else{
+			pVm->nNextObjId--;
+		}
+		pRef->nObjId = 0;
+	}
 	PH7_NativeSetAttrInt(pVm,pRef,"__h",(sxi64)(sxu64)(sxuptr)pCell);
-	pCell->pRef = pRef;
+	if( bPublish ){
+		pCell->pRef = pRef;
+	}
 	*pbOwned = 1;
 	return pRef;
 }
@@ -130,7 +147,7 @@ static int vm_builtin_WeakReference_create(ph7_context *pCtx,int nArg,ph7_value 
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	pRef = WkRefFor(pCtx->pVm,(ph7_class_instance *)apArg[0]->x.pOther,&bOwned);
+	pRef = WkRefFor(pCtx->pVm,(ph7_class_instance *)apArg[0]->x.pOther,1,&bOwned);
 	if( pRef == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
@@ -220,8 +237,8 @@ static void WkRefRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 /*
  * WeakMap.
  *
- * Two private arrays keyed by the target's object id (`spl_object_id`, which this
- * engine never reuses): __r holds the WeakReference for the key, __v the value
+ * Two private arrays keyed by the target's object id (`spl_object_id`; a dead
+ * key's id may be reused, so __r's target is what says which object): __r holds the WeakReference for the key, __v the value
  * mapped to it. Building the weakness out of WeakReference rather than out of raw
  * cells is what makes `clone $map` right for free -- the copied array increments
  * each WeakReference's own reference count, and no cell is dropped twice.
@@ -330,11 +347,20 @@ static int vm_builtin_WeakMap_offsetSet(ph7_context *pCtx,int nArg,ph7_value **a
 	}
 	pRefs = WmStore(pVm,pThis,WM_REFS);
 	pVals = WmStore(pVm,pThis,WM_VALS);
+	{
+		ph7_hashmap_node *pOld = WmFind(pVm,pRefs,iId);
+		if( pOld && WmNodeTarget(pOld) != pObj ){
+			/* The entry of a dead key whose handle this object reuses: php
+			 * dropped it when that key died, so this one is a NEW entry, last. */
+			PH7_HashmapUnlinkNode(pOld,TRUE);
+			WmErase(pVm,pVals,iId);
+		}
+	}
 	if( WmFind(pVm,pRefs,iId) == 0 ){
-		/* First value for this key: hold it through the very WeakReference
-		 * create() publishes, so the map and userland share one cell. */
+		/* First value for this key: hold it through a private WeakReference
+		 * on the cell create() publishes through, so both see the key die. */
 		int bOwned = 0;
-		ph7_class_instance *pRef = WkRefFor(pVm,pObj,&bOwned);
+		ph7_class_instance *pRef = WkRefFor(pVm,pObj,0,&bOwned);
 		ph7_value sRef;
 		if( pRef == 0 ){
 			return PH7_ContextMemoryError(pCtx);

@@ -1401,6 +1401,8 @@ struct VmFrame
 	VmFrame *pParent; /* Parent frame or NULL if global scope */
 	void *pUserData;  /* Upper layer private data associated with this frame */
 	ph7_class_instance *pThis; /* Current class instance [i.e: the '$this' variable].NULL otherwise */
+	ph7_class_instance *pClosureObj; /* The Closure this activation was called through, held until
+	                           * it ends (pVm->pCallClosure); NULL otherwise */
 	ph7_class *pBoundScope; /* Closure::bindTo/call scope override for private/protected access (Increment 2) */
 	ph7_class *pSelfClass;  /* The class this activation was reached THROUGH (php's called-scope):
 	                         * the receiver's class for an instance call, the named class for a
@@ -2238,6 +2240,9 @@ struct ph7_vm_func
 	                        * its argument diagnostics with. Empty for a top-level one. */
 	void *pUserData;     /* Upper layer private data associated with this instance */
 	sxu8 bQueued;        /* VM_FUNC_CLOSURE only: already on the VM's pending-free list */
+	sxu32 nObjHandle;    /* VM_FUNC_CLOSURE only: the handle of the Closure object whose death
+	                      * queued it, given back once the captures it holds are released
+	                      * (php frees a closure's captures before the closure). 0: none */
 	sxi32 nRef;          /* VM_FUNC_CLOSURE only: how many things still need this
 	                      * per-instantiation copy -- the Closure OBJECTS whose `$__fn`
 	                      * names it, plus every activation currently running it. At zero
@@ -3374,8 +3379,8 @@ struct ph7_class_instance
 	SyHash hAttr;       /* Hashtable of active class members */
 	sxi32 iRef;         /* Reference count */
 	sxi32 iFlags;       /* Control flags */
-	sxu32 nObjId;       /* Per-instance monotonic handle id (from pVm->nNextObjId,
-	                     * never reused). Drives spl_object_id/hash + var_dump #N. */
+	sxu32 nObjId;       /* Per-instance handle id: php's object-store slot, reused once
+	                     * freed (pVm->aFreeObjId). Drives spl_object_id/hash + var_dump #N. */
 	sxu32 nGcRoot;      /* 1-based row in the collector's root buffer, 0 while unbuffered */
 	sxu8 iGcColor;      /* PH7_GC_* -- see vm_gc.c */
 	PH7_AttrIter *pActiveIters; /* Walks of hAttr currently in flight over this object
@@ -4870,8 +4875,10 @@ struct ph7_vm
 	                            * once per process. */
 	sxi32 iLcgS2;
 	int bLcgSeeded;            /* ...and whether that has happened yet */
-	sxu32 nNextObjId;          /* Next object handle id to hand out (monotonic; reset to 1 per exec
+	sxu32 nNextObjId;          /* Next object handle id never handed out (reset to 1 per exec
 	                            * so a reused VM looks like a fresh process). See ph7_class_instance.nObjId */
+	SySet aFreeObjId;          /* sxu32: handles of freed objects, the LAST freed on top -- php's
+	                            * object-store free list, which a new object takes from first */
 	ProcErrLog xErrLog;        /* error_log() consumer [refer to PH7_VM_CONFIG_ERR_LOG_HANDLER] */
 	sxu32 nOutputLen;          /* Total number of generated output */
 	ph7_output_consumer sVmConsumer; /* Registered output consumer callback */
@@ -5087,6 +5094,12 @@ struct ph7_vm
 	ph7_class_instance *pClosureThis; /* Transient: bound $this for a bound PLAIN closure about to be
 	                                   * invoked, set by VmClosureUnwrap, consumed (ref transferred) at
 	                                   * the OP_CALL user-function frame setup. Owns one reference. */
+	ph7_class_instance *pCallClosure; /* Transient: the Closure object a call is being made THROUGH,
+	                       * with a reference of its own. php's call frame holds it until the
+	                       * call returns, so its handle is not free for an object the body
+	                       * makes; the frame takes it over (VmFrame.pClosureObj), a native
+	                       * callee's call drops it at the end, and a stale one is dropped by
+	                       * the next call through a Closure. */
 	ph7_class *pClosureScope; /* Transient: bound $__scope class for the same bound PLAIN closure
 	                           * (private/protected visibility override); consumed alongside pClosureThis. */
 	int bClosureUnbound;      /* Transient, same lifetime as pClosureScope: the PLAIN closure about to be
@@ -7736,7 +7749,7 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm);
 PH7_PRIVATE ph7_vm_func * PH7_VmRuntimeClosure(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmClosureFuncRef(ph7_vm_func *pFunc);
 PH7_PRIVATE void PH7_VmClosureFuncUnref(ph7_vm *pVm,ph7_vm_func *pFunc);
-PH7_PRIVATE void PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta);
+PH7_PRIVATE ph7_vm_func * PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta);
 PH7_PRIVATE void PH7_VmPurgeDeadClosures(ph7_vm *pVm);
 PH7_PRIVATE SyHashEntry * PH7_VmSuperGet(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte);
@@ -9124,6 +9137,7 @@ PH7_PRIVATE sxi32 PH7_ClassInterfaceInherit(ph7_class *pSub,ph7_class *pBase);
 PH7_PRIVATE sxi32 PH7_ClassInterfaceCheckRedeclare(ph7_gen_state *pGen,ph7_class *pSub,ph7_class *pParent);
 PH7_PRIVATE sxi32 PH7_ClassImplement(ph7_class *pMain,ph7_class *pInterface);
 PH7_PRIVATE ph7_class_instance * PH7_NewClassInstance(ph7_vm *pVm,ph7_class *pClass);
+PH7_PRIVATE sxu32 PH7_VmTakeObjHandle(ph7_vm *pVm);
 PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc);
 /* The two clone questions that follow php's HANDLER inheritance rather than the
  * class's own row: a user subclass of an uncloneable class is uncloneable

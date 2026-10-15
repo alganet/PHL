@@ -1613,6 +1613,10 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 		if( pCurFrame->pUserData ){
 			PH7_VmClosureFuncUnref(&(*pVm),(ph7_vm_func *)pCurFrame->pUserData);
 		}
+		/* ...and the Closure it was called through, last, as php releases it. */
+		if( pCurFrame->pClosureObj ){
+			PH7_ClassInstanceUnref(pCurFrame->pClosureObj);
+		}
 		/* Release the whole structure */
 		SyMemBackendPoolFree(&pVm->sAllocator,pCurFrame);
 	}
@@ -3563,6 +3567,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSpreadKeyBlob,&pVm->sAllocator);
 	SySetInit(&pVm->aEffArgName,&pVm->sAllocator,sizeof(SyString));
 	SySetInit(&pVm->aEffArgRun,&pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&pVm->aFreeObjId,&pVm->sAllocator,sizeof(sxu32));
 	/* Virtual machine internal containers */
 	SyBlobInit(&pVm->sConsumer,&pVm->sAllocator);
 	SyBlobInit(&pVm->sWorker,&pVm->sAllocator);
@@ -3823,6 +3828,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->pClosureClass = PH7_VmExtractClass(pVm,"Closure",7,0,0);
 	pVm->pClosureThis = 0; /* transient bound-$this slot, consumed per call */
 	pVm->pClosureScope = 0; /* transient bound-scope slot, consumed per call */
+	pVm->pCallClosure = 0;
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Cache the stdClass pointer ((object) cast target + dynamic-property owner) */
@@ -4634,6 +4640,7 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 	/* Random number betwwen 0 and 1023 used to generate unique ID */
 	/* First object handle id handed out is 1 (matches PHP's first userland object #1) */
 	pVm->nNextObjId = 1;
+	SySetReset(&pVm->aFreeObjId);
 	/* VM is ready for bytecode execution */
 	return SXRET_OK;
 }
@@ -4726,6 +4733,9 @@ static void VmFreeRuntimeClosure(ph7_vm *pVm,ph7_vm_func *pFunc)
 		PH7_MemObjRelease(&aEnv[k].sValue);
 	}
 	SySetRelease(&pFunc->aClosureEnv);
+	if( pFunc->nObjHandle ){
+		SySetPut(&pVm->aFreeObjId,(const void *)&pFunc->nObjHandle);
+	}
 	if( zName ){
 		SyMemBackendFree(&pVm->sAllocator,(void *)zName);
 	}
@@ -4824,31 +4834,33 @@ PH7_PRIVATE void PH7_VmPurgeDeadClosures(ph7_vm *pVm)
 /*
  * A Closure OBJECT taking or giving back its hold on the function `$__fn` names.
  * One door for all of them: `function(){}` (OP_LOAD_CLOSURE via VmCreateClosure),
- * `clone`, and `bindTo`/`bind`, which clones.
+ * `clone`, and `bindTo`/`bind`, which clones. Answers that run-time closure, or
+ * NULL when `$__fn` names none.
  */
-PH7_PRIVATE void PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta)
+PH7_PRIVATE ph7_vm_func * PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta)
 {
 	ph7_value *pFn;
 	ph7_vm_func *pFunc;
 	SyString sAttr;
 	if( pObj == 0 || pVm->pClosureClass == 0 || pObj->pClass != pVm->pClosureClass ){
-		return;
+		return 0;
 	}
 	SyStringInitFromBuf(&sAttr,"__fn",4);
 	pFn = PH7_ClassInstanceFetchAttr(pObj,&sAttr);
 	if( pFn == 0 || (pFn->iFlags & MEMOBJ_STRING) == 0 ){
-		return;
+		return 0;
 	}
 	pFunc = PH7_VmRuntimeClosure(&(*pVm),(const char *)SyBlobData(&pFn->sBlob),
 		SyBlobLength(&pFn->sBlob));
 	if( pFunc == 0 ){
-		return;
+		return 0;
 	}
 	if( iDelta > 0 ){
 		PH7_VmClosureFuncRef(pFunc);
 	}else{
 		PH7_VmClosureFuncUnref(&(*pVm),pFunc);
 	}
+	return pFunc;
 }
 /*
  * Reset per-execution function-table state in a single pass over hFunction:
@@ -5022,6 +5034,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	 * object); unref'ing here would race the teardown below. */
 	pVm->pClosureThis = 0;
 	pVm->pClosureScope = 0;
+	pVm->pCallClosure = 0;
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Suppress user __destruct while we tear down the per-exec object pool: the
@@ -5315,6 +5328,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	/* Restart object handle ids per exec so a reused VM (e.g. the -S server)
 	 * looks like a fresh process, matching PH7_VmMakeReady(). */
 	pVm->nNextObjId = 1;
+	SySetReset(&pVm->aFreeObjId);
 	/* Set the ready flag */
 	pVm->nMagic = PH7_VM_RUN;
 	return SXRET_OK;
@@ -5486,7 +5500,9 @@ PH7_PRIVATE void PH7_VmReleaseContextValue(
 	}
 }
 /*
- * Pop and release as many memory object from the operand stack.
+ * Pop and release as many memory object from the operand stack -- the DEEPEST
+ * first, as php frees a call's arguments and an instruction's operands (first
+ * to last): it is the order their destructors run and their handles go back.
  */
 PH7_PRIVATE void VmPopOperand(
 	ph7_value **ppTos, /* Operand stack */
@@ -5494,13 +5510,12 @@ PH7_PRIVATE void VmPopOperand(
 	)
 {
 	ph7_value *pTos = *ppTos;
-	while( nPop > 0 ){
-		PH7_MemObjRelease(pTos);
-		pTos--;
-		nPop--;
+	sxi32 n;
+	for( n = nPop - 1 ; n >= 0 ; --n ){
+		PH7_MemObjRelease(&pTos[-n]);
 	}
 	/* Top of the stack */
-	*ppTos = pTos;
+	*ppTos = nPop > 0 ? &pTos[-nPop] : pTos;
 }
 /*
  * Reserve a memory object.

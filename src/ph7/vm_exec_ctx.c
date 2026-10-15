@@ -1342,6 +1342,11 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 		PH7_VmClosureFuncUnref(pVm,(ph7_vm_func *)pFrame->pUserData);
 		pFrame->pUserData = 0;
 	}
+	if( pFrame->pClosureObj ){
+		ph7_class_instance *pClosure = pFrame->pClosureObj;
+		pFrame->pClosureObj = 0;
+		PH7_ClassInstanceUnref(pClosure);
+	}
 	/* End the foreach walks this (abandoned) activation never finished — the same
 	 * teardown, at the same point, VmLeaveFrame does it at. */
 	VmReleaseFrameForeachSteps(pVm,pFrame);
@@ -1857,7 +1862,16 @@ PH7_PRIVATE ph7_class * VmFccResolveScope(ph7_vm *pVm, ph7_value *pTarget)
  */
 static void VmClosureRelease(ph7_vm *pVm, ph7_class_instance *pThis)
 {
-	PH7_VmClosureInstanceRef(pVm, pThis, -1);
+	ph7_vm_func *pFunc = PH7_VmClosureInstanceRef(pVm, pThis, -1);
+	if( pFunc && pFunc->bQueued && pFunc->nRef < 1 && pThis->nObjId ){
+		/* This was the last holder: the copy, and the captures it holds, go at the
+		 * next fetch point. The object's handle goes back after them. */
+		if( pFunc->nObjHandle ){
+			SySetPut(&pVm->aFreeObjId,(const void *)&pFunc->nObjHandle);
+		}
+		pFunc->nObjHandle = pThis->nObjId;
+		pThis->nObjId = 0;
+	}
 }
 PH7_PRIVATE ph7_class * PH7_VmResolveScopeName(ph7_vm *pVm, const char *zCls, sxu32 nCls)
 {
