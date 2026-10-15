@@ -2033,5 +2033,19 @@ PH7_PRIVATE int PH7_builtin_date_sunset(ph7_context *pCtx,int nArg,ph7_value **a
 {
 	return DtSunRiseSetDoor(pCtx,nArg,apArg,1);
 }
+/* The engine's clock, for the VM's own use (the CLI's REQUEST_TIME_FLOAT). */
+PH7_PRIVATE double PH7_VmNowFloat(ph7_vm *pVm)
+{
+	sytime sTime;
+	DateNow(pVm,&sTime);
+	return (double)sTime.tm_sec + (double)sTime.tm_usec/(double)SX_USEC_PER_SEC;
+}
 
+#else /* PH7_DISABLE_BUILTIN_FUNC */
+#include <time.h>
+PH7_PRIVATE double PH7_VmNowFloat(ph7_vm *pVm)
+{
+	(void)pVm;
+	return (double)time(0);
+}
 #endif /* PH7_DISABLE_BUILTIN_FUNC */

@@ -218,6 +218,9 @@ static const struct {
 	 * the two differently: an empty user_agent writes no header at all, while an
 	 * empty `from` writes `From: `. */
 	{ "user_agent",               0,            VM_INI_ALL },
+	/* php's own default (no php.ini): the CLI fills $_ENV from E and $_SERVER
+	 * from S (PH7_VM_CONFIG_CLI_SERVER). */
+	{ "variables_order",          "EGPCS",      VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "zend.assertions",          "-1",         VM_INI_ALL },
 	/* What a trace keeps of a call's arguments. php's built-in defaults are 0 and
 	 * 15; these are the values php.ini-production ships, which is the shape every

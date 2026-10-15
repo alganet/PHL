@@ -285,6 +285,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 #define PH7_VM_CONFIG_RESPONSE_STATUS_LINE 28 /* TWO ARGUMENTS: const char **pzLine,unsigned int *pnLine (the status line the script wrote, or an empty one) */
 #define PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE 29 /* TWO ARGUMENTS: const char **pzType,unsigned int *pnType (the Content-type a response gets when the script set none; empty when it set one) */
 #define PH7_VM_CONFIG_RESPONSE_LINES 30 /* TWO ARGUMENTS: int (*xCallback)(const char *zLine,unsigned int nLine,void *pUserData), void *pUserData (each response header line exactly as php sends it) */
+#define PH7_VM_CONFIG_CLI_SERVER     31 /* TWO ARGUMENTS: const char *zScript (as the command line gave it, or NULL for -r/stdin code), char **azEnv (the NULL-terminated environment): build php CLI's $_SERVER and $_ENV, after the PH7_VM_CONFIG_ARGV_ENTRY calls */
 /*
  * Global Library Configuration Commands.
  *

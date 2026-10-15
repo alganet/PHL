@@ -7732,6 +7732,7 @@ PH7_PRIVATE void PH7_VmSuperNamed(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm);
 PH7_PRIVATE const char * PH7_VmUndefinedVarFmt(ph7_vm *pVm,const SyString *pName);
 PH7_PRIVATE ph7_value * PH7_VmGlobalArgv(ph7_vm *pVm);
+PH7_PRIVATE double PH7_VmNowFloat(ph7_vm *pVm);
 /* The reference table asks its questions BY SLOT: a slot that answers from its word
  * has no record for a caller to hold, so there is no VmRefObjExtract any more. */
 PH7_PRIVATE int PH7_VmSlotDropIfBare(ph7_vm *pVm,sxu32 nIdx);

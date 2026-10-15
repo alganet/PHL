@@ -5899,6 +5899,93 @@ PH7_PRIVATE ph7_value * PH7_VmGlobalArgv(ph7_vm *pVm)
 	return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
 }
 /*
+ * php CLI's $_SERVER and $_ENV (php_cli's sapi_cli_register_variables): the
+ * environment, in its own order, goes into $_ENV when variables_order has E and
+ * into $_SERVER when it has S; $_SERVER then gets PHP_SELF, SCRIPT_NAME,
+ * SCRIPT_FILENAME, PATH_TRANSLATED, DOCUMENT_ROOT, REQUEST_TIME_FLOAT,
+ * REQUEST_TIME, argv and argc. For -r or stdin code the script is "Standard
+ * input code" and the two file names are empty. Without the letter the array
+ * is still there, empty.
+ */
+static sxi32 VmBuildCliServer(ph7_vm *pVm,const char *zScript,char **azEnv)
+{
+	ph7_value *pServer,*pEnv,*pKey,*pVal,*pArgv;
+	const char *zSelf = zScript ? zScript : "Standard input code";
+	const char *zFile = zScript ? zScript : "";
+	int bE = 0,bS = 0;
+	double rNow;
+	SyBlob sOrder;
+	sxu32 n;
+	SyBlobInit(&sOrder,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),"variables_order",&sOrder);
+	for( n = 0 ; n < SyBlobLength(&sOrder) ; ++n ){
+		char c = ((const char *)SyBlobData(&sOrder))[n];
+		bE |= (c == 'E' || c == 'e');
+		bS |= (c == 'S' || c == 's');
+	}
+	SyBlobRelease(&sOrder);
+	pServer = ph7_new_array(&(*pVm));
+	pEnv = ph7_new_array(&(*pVm));
+	pKey = ph7_new_scalar(&(*pVm));
+	pVal = ph7_new_scalar(&(*pVm));
+	if( pServer == 0 || pEnv == 0 || pKey == 0 || pVal == 0 ){
+		return SXERR_MEM;
+	}
+	for( ; azEnv && *azEnv && (bE || bS) ; ++azEnv ){
+		const char *zEq = *azEnv;
+		while( *zEq && *zEq != '=' ){
+			zEq++;
+		}
+		if( *zEq != '=' ){
+			continue;
+		}
+		ph7_value_string(pKey,*azEnv,(int)(zEq - *azEnv));
+		ph7_value_string(pVal,zEq+1,-1);
+		if( bS ){
+			ph7_array_add_elem(pServer,pKey,pVal);
+		}
+		if( bE ){
+			ph7_array_add_elem(pEnv,pKey,pVal);
+		}
+		ph7_value_reset_string_cursor(pKey);
+		ph7_value_reset_string_cursor(pVal);
+	}
+	if( bS ){
+		static const char * const azSelf[] = { "PHP_SELF", "SCRIPT_NAME" };
+		static const char * const azFile[] = { "SCRIPT_FILENAME", "PATH_TRANSLATED" };
+		for( n = 0 ; n < 2 ; ++n ){
+			ph7_value_string(pVal,zSelf,-1);
+			ph7_array_add_strkey_elem(pServer,azSelf[n],pVal);
+			ph7_value_reset_string_cursor(pVal);
+		}
+		for( n = 0 ; n < 2 ; ++n ){
+			ph7_value_string(pVal,zFile,-1);
+			ph7_array_add_strkey_elem(pServer,azFile[n],pVal);
+			ph7_value_reset_string_cursor(pVal);
+		}
+		ph7_value_string(pVal,"",0);
+		ph7_array_add_strkey_elem(pServer,"DOCUMENT_ROOT",pVal);
+		rNow = PH7_VmNowFloat(&(*pVm));
+		ph7_value_double(pVal,rNow);
+		ph7_array_add_strkey_elem(pServer,"REQUEST_TIME_FLOAT",pVal);
+		ph7_value_int64(pVal,(ph7_int64)rNow);
+		ph7_array_add_strkey_elem(pServer,"REQUEST_TIME",pVal);
+		pArgv = PH7_VmGlobalArgv(&(*pVm));
+		if( pArgv && (pArgv->iFlags & MEMOBJ_HASHMAP) ){
+			ph7_array_add_strkey_elem(pServer,"argv",pArgv);
+			ph7_value_int64(pVal,(ph7_int64)((ph7_hashmap *)pArgv->x.pOther)->nEntry);
+			ph7_array_add_strkey_elem(pServer,"argc",pVal);
+		}
+	}
+	ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_SUPER,"_SERVER",pServer);
+	ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_SUPER,"_ENV",pEnv);
+	ph7_release_value(&(*pVm),pVal);
+	ph7_release_value(&(*pVm),pKey);
+	ph7_release_value(&(*pVm),pEnv);
+	ph7_release_value(&(*pVm),pServer);
+	return SXRET_OK;
+}
+/*
  * Extract a superglobal variable such as $_GET,$_POST,$_HEADERS,....
  * Return a pointer to the variable value on success.NULL otherwise.
  */
@@ -7630,6 +7717,12 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		rc = PH7_VmHashmapInsert(pMap,0,0,zValue,(int)n);
 		break;
 								  }
+	case PH7_VM_CONFIG_CLI_SERVER: {
+		const char *zScript = va_arg(ap,const char *);
+		char **azEnv = va_arg(ap,char **);
+		rc = VmBuildCliServer(&(*pVm),zScript,azEnv);
+		break;
+	}
 	case PH7_VM_CONFIG_SERVER_ARGV: {
 		/* php CLI exposes the script arguments in $_SERVER['argv'] and their
 		 * count in $_SERVER['argc'], in addition to the top-level $argv/$argc.

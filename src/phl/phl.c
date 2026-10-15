@@ -155,6 +155,16 @@ static void Info(void)
 #include <unistd.h>
 #include <limits.h>
 #endif
+/* The process environment, which php CLI copies into $_SERVER and $_ENV. */
+static char **PHL_Environ(void)
+{
+#ifdef __WINNT__
+	return _environ;
+#else
+	extern char **environ;
+	return environ;
+#endif
+}
 /*
  * The following define is used by the UNIX built and have
  * no particular meaning on windows.
@@ -1690,26 +1700,10 @@ int main(int argc,char **argv)
 			ph7_vm_config(pVm,PH7_VM_CONFIG_CREATE_VAR,"argc",pArgc);
 			ph7_release_value(pVm,pArgc);
 		}
-		/* Mirror $argv/$argc into $_SERVER['argv']/$_SERVER['argc'] (php CLI). */
-		ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ARGV);
-		/* $_SERVER entries frameworks read at CLI bootstrap. SCRIPT_FILENAME is
-		 * already set to the script path by PH7_HashmapCreateSuper. */
-		ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"SCRIPT_NAME",zScriptName,-1);
-		ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_SELF",zScriptName,-1);
-		ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"DOCUMENT_ROOT","",0);
-		{
-			char zTime[32];
-			snprintf(zTime,sizeof(zTime),"%ld",(long)time(0));
-			ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"REQUEST_TIME",zTime,-1);
-		}
-#ifndef __WINNT__
-		{
-			char zCwd[PATH_MAX];
-			if( getcwd(zCwd,sizeof(zCwd)) ){
-				ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PWD",zCwd,-1);
-			}
-		}
-#endif
+		/* php CLI's $_SERVER and $_ENV: the environment, the script's names, the
+		 * request time and the arguments, as variables_order selects. */
+		ph7_vm_config(pVm,PH7_VM_CONFIG_CLI_SERVER,
+			(run_code || stdin_code) ? (const char *)0 : zScriptName,PHL_Environ());
 	}
 	if( dump_vm ){
 		/* Dump PH7 byte-code instructions */
