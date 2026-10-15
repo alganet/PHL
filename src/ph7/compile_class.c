@@ -2978,7 +2978,7 @@ PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
 	return p + 6 < pEnd
 	 && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
 	 && p->sData.nByte == sizeof("parent")-1
-	 && SyMemcmp((const void *)p->sData.zString,(const void *)"parent",sizeof("parent")-1) == 0
+	 && SyStrnicmp(p->sData.zString,"parent",sizeof("parent")-1) == 0
 	 && GenStateTokenIsMemberOp(&p[1])
 	 && (p[2].nType & PH7_TK_DOLLAR) != 0
 	 && (p[3].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
