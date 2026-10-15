@@ -335,6 +335,64 @@ static sxi64 WmKeyId(ph7_context *pCtx,int nArg,ph7_value **apArg,ph7_class_inst
 	*ppObj = (ph7_class_instance *)apArg[0]->x.pOther;
 	return (sxi64)(*ppObj)->nObjId;
 }
+/*
+ * php's DEBUG presentation for a WeakMap (ph7_class::xPresent): one
+ * ["key" => the object, "value" => what it maps to] pair per LIVE entry, in
+ * insertion order, under 0, 1, 2... var_dump/print_r show them; the (array)
+ * cast and var_export show nothing (php's get_properties is empty).
+ */
+static sxi32 WmPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
+{
+	ph7_hashmap *pRefs,*pVals;
+	ph7_hashmap_node *pNode;
+	if( !bDebug ){
+		return SXRET_OK;
+	}
+	pRefs = WmStore(pVm,pThis,WM_REFS);
+	pVals = WmStore(pVm,pThis,WM_VALS);
+	if( pRefs == 0 ){
+		return SXRET_OK;
+	}
+	/* pFirst then the pPrev chain is insertion order (see WmPrune) */
+	for( pNode = pRefs->pFirst ; pNode ; pNode = pNode->pPrev ){
+		ph7_class_instance *pTarget = WmNodeTarget(pNode);
+		ph7_hashmap_node *pVal;
+		ph7_hashmap *pHm;
+		ph7_value sPair,sKey,sObj;
+		if( pTarget == 0 ){
+			continue; /* a key that died: php dropped its entry then */
+		}
+		pHm = PH7_NewHashmap(pVm,0,0);
+		if( pHm == 0 ){
+			return SXERR_MEM;
+		}
+		PH7_MemObjInitFromArray(pVm,&sPair,pHm);
+		PH7_MemObjInitFromString(pVm,&sKey,0);
+		PH7_MemObjStringAppend(&sKey,"key",sizeof("key")-1);
+		PH7_MemObjInit(pVm,&sObj);
+		sObj.x.pOther = pTarget;
+		MemObjSetType(&sObj,MEMOBJ_OBJ);
+		ph7_array_add_elem(&sPair,&sKey,&sObj); /* takes its OWN reference */
+		/* this carrier never held one: blank it before releasing */
+		sObj.x.pOther = 0;
+		sObj.iFlags = MEMOBJ_NULL;
+		PH7_MemObjRelease(&sObj);
+		PH7_MemObjRelease(&sKey);
+		PH7_MemObjInitFromString(pVm,&sKey,0);
+		PH7_MemObjStringAppend(&sKey,"value",sizeof("value")-1);
+		pVal = WmFind(pVm,pVals,pNode->xKey.iKey);
+		if( pVal ){
+			ph7_array_add_elem(&sPair,&sKey,HashmapExtractNodeValue(pVal));
+		}else{
+			PH7_MemObjInit(pVm,&sObj);
+			ph7_array_add_elem(&sPair,&sKey,&sObj);
+		}
+		PH7_MemObjRelease(&sKey);
+		ph7_array_add_elem(pOut,0,&sPair);
+		PH7_MemObjRelease(&sPair);
+	}
+	return SXRET_OK;
+}
 static int vm_builtin_WeakMap_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -565,7 +623,7 @@ static sxi32 VmInstallWeak(ph7_vm *pVm)
 		 * indirect modification through it lands (PH7_CLASS_DIM_WRITABLE). */
 		{ "WeakMap", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOSERIALIZE|PH7_CLASS_DIM_WRITABLE,
 		  aMapMethod, SX_ARRAYSIZE(aMapMethod), 0, 0, aMapProp, SX_ARRAYSIZE(aMapProp),
-		  0, &sWmIterVtab, 0 },
+		  0, &sWmIterVtab, WmPresent },
 	};
 	static const char *azMapIface[] = { "ArrayAccess", "Countable", "IteratorAggregate" };
 	ph7_class *pMap;
