@@ -2973,7 +2973,7 @@ static int GenStateHookBodyRefsProp(SyToken *pStart,SyToken *pEnd,const SyString
  * True when p opens php 8.4's parent-hook call form
  * `parent :: $ NAME :: get|set (` (7 tokens through the '(').
  */
-static int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
+PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
 {
 	return p + 6 < pEnd
 	 && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
@@ -2985,8 +2985,8 @@ static int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
 	 && GenStateTokenIsMemberOp(&p[4])
 	 && (p[5].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
 	 && p[5].sData.nByte == 3
-	 && (SyMemcmp((const void *)p[5].sData.zString,(const void *)"get",3) == 0
-	  || SyMemcmp((const void *)p[5].sData.zString,(const void *)"set",3) == 0)
+	 && (SyStrnicmp(p[5].sData.zString,"get",3) == 0
+	  || SyStrnicmp(p[5].sData.zString,"set",3) == 0)
 	 && (p[6].nType & PH7_TK_LPAREN) != 0;
 }
 /*

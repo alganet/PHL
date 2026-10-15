@@ -5165,9 +5165,9 @@ PH7_PRIVATE int PH7_VmHookSplitName(SyString *pName,SyString *pProp,const char *
 	if( SyMemcmp(pName->zString,PH7_HOOK_METH_PFX,nPfx) != 0 ){
 		return 0;
 	}
-	if( SyMemcmp(&pName->zString[nPfx],"get_",4) == 0 ){
+	if( SyStrnicmp(&pName->zString[nPfx],"get_",4) == 0 ){
 		*pzKind = "get";
-	}else if( SyMemcmp(&pName->zString[nPfx],"set_",4) == 0 ){
+	}else if( SyStrnicmp(&pName->zString[nPfx],"set_",4) == 0 ){
 		*pzKind = "set";
 	}else{
 		return 0;

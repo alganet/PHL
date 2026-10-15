@@ -2572,7 +2572,19 @@ static sxi32 GenStateEmitExprCode(
 						 * the only spelling that may reach it by name. */
 						if( pNode->pLeft && pNode->pLeft->pRight && pNode->pLeft->pRight->pStart
 						 && (pNode->pLeft->pRight->pStart->nType & PH7_TK_HOOK_CALL) ){
+							SyToken *pHookTok = pNode->pLeft->pRight->pStart;
+							SyString sHProp,sHKind;
+							const sxu32 nPfx = sizeof("__phl_hook_")-1;
 							pInstr->bRefSrc = 2;
+							if( pHookTok->sData.nByte > nPfx + 4 ){
+								SyStringInitFromBuf(&sHKind,&pHookTok->sData.zString[nPfx],3);
+								SyStringInitFromBuf(&sHProp,&pHookTok->sData.zString[nPfx+4],
+									pHookTok->sData.nByte - (nPfx + 4));
+								rc = PH7_GenParentHookMisplaced(&(*pGen),pHookTok,&sHProp,&sHKind);
+								if( rc != 0 ){
+									return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								}
+							}
 						}
 					}
 					if( pInstr->iOp == PH7_OP_MEMBER && pInstr->iP1 == 1 && pInstr->p3 ){
@@ -3941,6 +3953,22 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 	}
 	if( pEnd > pGen->pIn ){
 		SyToken *pTmp = pGen->pEnd;
+		if( pGen->pCurClass ){
+			/* A hook body's `parent::$x::get()` was rewritten before it got here, so
+			 * one still spelled that way is outside every hook: php's compile-time
+			 * refusal. (Without a class, `parent` itself is what php refuses.) */
+			SyToken *pScan;
+			for( pScan = pGen->pIn ; pScan < pEnd ; pScan++ ){
+				if( pScan->sData.nByte == sizeof("parent")-1 && GenStateIsParentHookCallAt(pScan,pEnd) ){
+					rc = PH7_GenParentHookMisplaced(&(*pGen),pScan,&pScan[3].sData,&pScan[5].sData);
+					if( rc != 0 ){
+						SySetRelease(&sExprNode);
+						pGen->pIn = pEnd;
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+					}
+				}
+			}
+		}
 		/* Swap delimiter */
 		pGen->pEnd = pEnd;
 		if( pGen->nCommaExprOk < 1 && (pEnd[-1].nType & PH7_TK_COMMA) ){
@@ -6536,6 +6564,41 @@ PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen)
  * for a token past the last one, whatever statement was left unfinished.
  * Answers 0 when the chunk is not the file's last or nothing is left open.
  */
+PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine);
+/*
+ * php's compile-time screen for `parent::$x::get()` / `set()`: legal only in the
+ * same hook of the same property, written directly in its body (a closure there
+ * is outside it). pProp/pKind are the name and the hook as written; the function
+ * being compiled says where the call stands. Returns 0 when it may stand there,
+ * else the refusal's status.
+ */
+PH7_PRIVATE sxi32 PH7_GenParentHookMisplaced(ph7_gen_state *pGen,SyToken *pAt,const SyString *pProp,const SyString *pKind)
+{
+	GenBlock *pBlock = pGen->pCurrent;
+	ph7_vm_func *pFunc = 0;
+	SyString sOwnProp;
+	const char *zOwnKind = 0;
+	while( pBlock ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			pFunc = (ph7_vm_func *)pBlock->pUserData;
+			break;
+		}
+		pBlock = pBlock->pParent;
+	}
+	if( pFunc == 0 || !PH7_VmHookSplitName(&pFunc->sName,&sOwnProp,&zOwnKind) ){
+		return PH7_GenCompileError(pGen,E_ERROR,pAt->nLine,
+			"Must not use parent::$%z::%z() outside a property hook",pProp,pKind);
+	}
+	if( sOwnProp.nByte != pProp->nByte || SyMemcmp(sOwnProp.zString,pProp->zString,pProp->nByte) != 0 ){
+		return PH7_GenCompileError(pGen,E_ERROR,pAt->nLine,
+			"Must not use parent::$%z::%z() in a different property ($%z)",pProp,pKind,&sOwnProp);
+	}
+	if( SyStrnicmp(zOwnKind,pKind->zString,3) != 0 ){
+		return PH7_GenCompileError(pGen,E_ERROR,pAt->nLine,
+			"Must not use parent::$%z::%z() in a different property hook (%s)",pProp,pKind,zOwnKind);
+	}
+	return 0;
+}
 PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine)
 {
 	SyToken *pBase,*pTok,*pStreamEnd;
