@@ -614,19 +614,19 @@ static void VmSessDestroyBadStore(ph7_vm *pVm,SyBlob *pFile,const char *zFunc)
 	PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 }
 /*
- * Call a builtin with the engine's diagnostics SUPPRESSED, php's `@`. The store
- * layer reports its own failures in php's words ("open(%s, O_RDWR) failed: ..."),
- * so the wrapper's "Failed to open stream" underneath it must not leak out.
+ * Call a builtin with its diagnostics DROPPED. The store layer reports its own
+ * failures in php's words ("open(%s, O_RDWR) failed: ..."), and php's files
+ * handler makes plain system calls that raise nothing, so the wrapper's "Failed
+ * to open stream" underneath must not be observable at all -- not even to a user
+ * error handler, which php's `@` would still have called.
  */
 static sxi32 VmSessCallQuiet(ph7_vm *pVm,const char *zFunc,int nArg,ph7_value **apArg,
 	ph7_value *pResult)
 {
 	sxi32 rc;
-	pVm->nErrSuppress++;
+	pVm->nSpeculative++;
 	rc = VmSessCall(pVm,zFunc,nArg,apArg,pResult);
-	if( pVm->nErrSuppress > 0 ){
-		pVm->nErrSuppress--;
-	}
+	pVm->nSpeculative--;
 	return rc;
 }
 /* TRUE when calling zFunc(zPath) answers true. */
