@@ -5847,6 +5847,27 @@ PH7_PRIVATE ph7_value * PH7_VmExtractVarSlot(
 	return pObj;
 }
 /*
+ * The script arguments: $argv is an ordinary GLOBAL in php (not a superglobal --
+ * a function does not see it, and the built-in server has none), which the
+ * first PH7_VM_CONFIG_ARGV_ENTRY creates. NULL when there is none.
+ */
+PH7_PRIVATE ph7_value * PH7_VmGlobalArgv(ph7_vm *pVm)
+{
+	VmFrame *pFrame = pVm->pFrame;
+	SyHashEntry *pEntry;
+	if( pFrame == 0 ){
+		return 0;
+	}
+	while( pFrame->pParent ){
+		pFrame = pFrame->pParent;
+	}
+	pEntry = SyHashGet(&pFrame->hVar,(const void *)"argv",sizeof("argv")-1);
+	if( pEntry == 0 ){
+		return 0;
+	}
+	return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
+}
+/*
  * Extract a superglobal variable such as $_GET,$_POST,$_HEADERS,....
  * Return a pointer to the variable value on success.NULL otherwise.
  */
@@ -7554,8 +7575,18 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 			rc = SXERR_EMPTY;
 			break;
 		}
-		/* Extract the $argv array */
-		pValue = PH7_VmExtractSuper(&(*pVm),"argv",sizeof("argv")-1);
+		/* Extract the $argv array, which the first entry creates */
+		pValue = PH7_VmGlobalArgv(&(*pVm));
+		if( pValue == 0 ){
+			ph7_value *pArr = ph7_new_array(&(*pVm));
+			if( pArr == 0 ){
+				rc = SXERR_MEM;
+				break;
+			}
+			ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_VAR,"argv",pArr);
+			ph7_release_value(&(*pVm),pArr);
+			pValue = PH7_VmGlobalArgv(&(*pVm));
+		}
 		if( pValue == 0 || (pValue->iFlags & MEMOBJ_HASHMAP) == 0 ){
 			/* No such entry */
 			rc = SXERR_NOTFOUND;
@@ -7576,7 +7607,7 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		ph7_value *pArgv,*pServer;
 		ph7_hashmap *pServerMap,*pArgvMap,*pDup;
 		ph7_value sArgvVal,sKey,sCount;
-		pArgv   = PH7_VmExtractSuper(&(*pVm),"argv",sizeof("argv")-1);
+		pArgv   = PH7_VmGlobalArgv(&(*pVm));
 		pServer = PH7_VmExtractSuper(&(*pVm),"_SERVER",sizeof("_SERVER")-1);
 		if( pArgv == 0 || (pArgv->iFlags & MEMOBJ_HASHMAP) == 0
 		 || pServer == 0 || (pServer->iFlags & MEMOBJ_HASHMAP) == 0 ){

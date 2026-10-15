@@ -281,7 +281,7 @@ PH7_PRIVATE int vm_builtin_getopt(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_array_walk(apArg[1],GetoptLongWalker,&sCol);
 	}
 	/* $argv, copied out element-wise. */
-	pArgv = PH7_VmExtractSuper(pCtx->pVm,"argv",sizeof("argv")-1);
+	pArgv = PH7_VmGlobalArgv(pCtx->pVm);
 	if( sCol.rc == SXRET_OK && pArgv && ph7_value_is_array(pArgv) ){
 		sCol.pOut = &sWords;
 		ph7_array_walk(pArgv,GetoptArgvWalker,&sCol);
