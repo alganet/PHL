@@ -1716,6 +1716,48 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	pGen->pIn++;
 	/* Save the post condition stream */
 	pPostStart = pGen->pIn;
+	if( pPostStart < pEnd ){
+		/* php parses the third clause before the body it compiles after: a token
+		 * its parser cannot take there (`for (;;1 2) { $x = ; }`) is the answer,
+		 * ahead of any error in the body. Read the clause for one -- the tree
+		 * builder alone, nothing emitted -- unless it holds a body of its own
+		 * (a closure, a match, an anonymous class), which only compiles once, or
+		 * a `;` the clause compile names itself. */
+		SyToken *pScan;
+		int bOwnBody = 0;
+		for( pScan = pPostStart ; pScan < pEnd ; pScan++ ){
+			sxi32 nKw = (pScan->nType & PH7_TK_KEYWORD) ? SX_PTR_TO_INT(pScan->pUserData) : 0;
+			if( (pScan->nType & (PH7_TK_OCB|PH7_TK_SEMI)) || nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN
+			 || nKw == PH7_TKWRD_CLASS || nKw == PH7_TKWRD_MATCH ){
+				bOwnBody = 1;
+				break;
+			}
+		}
+		if( !bOwnBody ){
+			SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+			sxu32 nErrBefore = pGen->nErr;
+			ph7_expr_node *pRoot = 0;
+			SySet sNode;
+			pGen->pIn = pPostStart;
+			pGen->pEnd = pEnd;
+			pGen->zClauseCloser = "\")\"";
+			GenStateEnableClauseVoidCasts(&(*pGen),1);
+			SySetInit(&sNode,&pGen->pVm->sAllocator,sizeof(ph7_expr_node *));
+			rc = PH7_ExprMakeTree(&(*pGen),&sNode,&pRoot);
+			PH7_ExprFreeTree(&(*pGen),&sNode);
+			SySetRelease(&sNode);
+			pGen->zClauseCloser = 0;
+			pGen->pIn = pSaveIn;
+			pGen->pEnd = pSaveEnd;
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( pGen->nErr != nErrBefore ){
+				pGen->nCommaExprOk--; /* the header's comma window closes here too */
+				return SXRET_OK;
+			}
+		}
+	}
 	/* Compile the loop body — OUTSIDE the comma window (the body is ordinary
 	 * php, so `(1, 2)` inside it is the parse error it should be). */
 	pGen->nCommaExprOk--;
