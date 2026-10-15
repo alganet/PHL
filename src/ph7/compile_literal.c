@@ -587,6 +587,97 @@ static sxi32 GenStateCurlyBracketCheck(ph7_gen_state *pGen,SySet *pToken,sxu32 n
 	}
 	return SXRET_OK;
 }
+/*
+ * php's `{$ ... }` holds a `variable` and nothing else: a name with its
+ * subscripts, property and method accesses, calls and static members -- never
+ * an operator. The first token past the longest such variable is php's
+ * "unexpected" one; `$a::K` (a constant, not a variable) stops at the `}`.
+ * TRUE when the token run is one; otherwise *ppBad is the token php names
+ * (NULL for that closing `}`).
+ */
+static int GenStateCurlyIsVariable(SyToken *aTok,sxu32 nTok,SyToken **ppBad)
+{
+	sxu32 i = 0;
+	*ppBad = 0;
+	/* A `[`/`(`/`{` group, skipped whole (GenStateCurlyBracketCheck has
+	 * already proven the brackets balance). Answers the index past it. */
+#define CURLY_SKIP_GROUP(I) do{ \
+		sxi32 nDepth = 0; \
+		do{ \
+			if( aTok[I].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_OCB) ){ nDepth++; } \
+			else if( aTok[I].nType & (PH7_TK_CSB|PH7_TK_RPAREN|PH7_TK_CCB) ){ nDepth--; } \
+			(I)++; \
+		}while( (I) < nTok && nDepth > 0 ); \
+	}while(0)
+#define CURLY_IS_OP(T,Z) ( ((T)->nType & PH7_TK_OP) && (T)->sData.nByte == sizeof(Z)-1 \
+		&& SyMemcmp((T)->sData.zString,Z,sizeof(Z)-1) == 0 )
+	/* The simple variable: `$name`, `$$name`, `${expr}` */
+	if( nTok < 1 || (aTok[0].nType & PH7_TK_DOLLAR) == 0 ){
+		return TRUE; /* not a shape this screen knows: leave it to the compiler */
+	}
+	while( i < nTok && (aTok[i].nType & PH7_TK_DOLLAR) ){
+		i++;
+	}
+	if( i < nTok && (aTok[i].nType & PH7_TK_OCB) ){
+		CURLY_SKIP_GROUP(i);
+	}else if( i < nTok && (aTok[i].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+		i++;
+	}else{
+		return TRUE;
+	}
+	while( i < nTok ){
+		SyToken *pTok = &aTok[i];
+		if( pTok->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
+			CURLY_SKIP_GROUP(i);
+		}else if( CURLY_IS_OP(pTok,"->") || CURLY_IS_OP(pTok,"?->") ){
+			i++;
+			if( i < nTok && (aTok[i].nType & PH7_TK_DOLLAR) ){
+				while( i < nTok && (aTok[i].nType & PH7_TK_DOLLAR) ){
+					i++;
+				}
+				if( i < nTok && (aTok[i].nType & PH7_TK_OCB) ){
+					CURLY_SKIP_GROUP(i);
+				}else{
+					i++;
+				}
+			}else if( i < nTok && (aTok[i].nType & PH7_TK_OCB) ){
+				CURLY_SKIP_GROUP(i);
+			}else if( i < nTok && (aTok[i].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_MEMBER_NAME)) ){
+				i++;
+			}else{
+				return TRUE; /* php's own wording for a bad member name differs */
+			}
+		}else if( CURLY_IS_OP(pTok,"::") ){
+			i++;
+			if( i < nTok && (aTok[i].nType & PH7_TK_DOLLAR) ){
+				/* a static property */
+				while( i < nTok && (aTok[i].nType & PH7_TK_DOLLAR) ){
+					i++;
+				}
+				if( i < nTok && (aTok[i].nType & PH7_TK_OCB) ){
+					CURLY_SKIP_GROUP(i);
+				}else{
+					i++;
+				}
+			}else if( i < nTok && (aTok[i].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_MEMBER_NAME)) ){
+				/* a static METHOD is a variable only once called */
+				i++;
+				if( i >= nTok || (aTok[i].nType & PH7_TK_LPAREN) == 0 ){
+					*ppBad = i < nTok ? &aTok[i] : 0;
+					return FALSE;
+				}
+			}else{
+				return TRUE;
+			}
+		}else{
+			*ppBad = pTok;
+			return FALSE;
+		}
+	}
+#undef CURLY_SKIP_GROUP
+#undef CURLY_IS_OP
+	return TRUE;
+}
 static sxi32 GenStateProcessStringExpression(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxu32 nLine,         /* Line number */
@@ -605,10 +696,35 @@ static sxi32 GenStateProcessStringExpression(
 	/* Tokenize the text */
 	PH7_TokenizePHP(zIn,(sxu32)(zEnd-zIn),nLine,&sToken,0);
 	if( bCurly ){
+		SyToken *pBad;
 		rc = GenStateCurlyBracketCheck(pGen,&sToken,nLine);
 		if( rc != SXRET_OK ){
 			SySetRelease(&sToken);
 			return rc;
+		}
+		if( !GenStateCurlyIsVariable((SyToken *)SySetBasePtr(&sToken),SySetUsed(&sToken),&pBad) ){
+			SySet *pSavedSet = pGen->pTokenSet;
+			SyToken sClose;
+			if( pBad == 0 ){
+				/* the closing `}` of the interpolation */
+				SyToken *aTok = (SyToken *)SySetBasePtr(&sToken);
+				SyZero(&sClose,sizeof(SyToken));
+				SyStringInitFromBuf(&sClose.sData,"}",sizeof(char));
+				sClose.nType = PH7_TK_CCB;
+				sClose.nLine = SySetUsed(&sToken) > 0 ? aTok[SySetUsed(&sToken)-1].nLine : nLine;
+				pBad = &sClose;
+			}else if( (pBad->nType & PH7_TK_OP) && pBad->sData.nByte == 2
+			 && pBad->sData.zString[0] == '=' && pBad->sData.zString[1] == '&' ){
+				/* this lexer's one `=&` token is php's `=` then `&`: php names the `=` */
+				sClose = *pBad;
+				sClose.sData.nByte = 1;
+				pBad = &sClose;
+			}
+			pGen->pTokenSet = &sToken; /* so a `$name` is named whole */
+			rc = PH7_GenSyntaxError(pGen,pBad,"\"->\" or \"?->\" or \"[\"");
+			pGen->pTokenSet = pSavedSet;
+			SySetRelease(&sToken);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
 	/* Swap delimiter */
