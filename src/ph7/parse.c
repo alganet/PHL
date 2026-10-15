@@ -1459,6 +1459,12 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_DOLLAR))
+		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1]) ){
+			/* An operand straight after another (`[1 2`): no expression continues
+			 * that way, so php's parser stops on it, ahead of any `;` further on. */
+			break;
+		}
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;

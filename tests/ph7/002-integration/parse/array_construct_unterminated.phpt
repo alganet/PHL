@@ -30,6 +30,16 @@ $cases = [
     "\$x = array(\n1",
     'list($a',
     '$x = array(function () { return 1; }',
+    '$x = [1 2;',
+    '$x = [1, 2 3;',
+    '$x = [$a $b;',
+    '$x = ["a" "b";',
+    '$x = [f() 2;',
+    '$x = array(1 2;',
+    '$x = [[1 2];',
+    '$x = [1 2',
+    '$x = [clone $a;',
+    '$x = [print 1;',
 ];
 
 $n = 0;
@@ -76,3 +86,23 @@ list($a
     Unclosed '(' (line 2)
 $x = array(function () { return 1; }
     Unclosed '(' (line 2)
+$x = [1 2;
+    syntax error, unexpected integer "2", expecting "]" (line 2)
+$x = [1, 2 3;
+    syntax error, unexpected integer "3", expecting "]" (line 2)
+$x = [$a $b;
+    syntax error, unexpected variable "$b", expecting "]" (line 2)
+$x = ["a" "b";
+    syntax error, unexpected double-quoted string "b", expecting "]" (line 2)
+$x = [f() 2;
+    syntax error, unexpected integer "2", expecting "]" (line 2)
+$x = array(1 2;
+    syntax error, unexpected integer "2", expecting ")" (line 2)
+$x = [[1 2];
+    syntax error, unexpected integer "2", expecting "]" (line 2)
+$x = [1 2
+    syntax error, unexpected integer "2", expecting "]" (line 2)
+$x = [clone $a;
+    syntax error, unexpected token ";", expecting "]" (line 2)
+$x = [print 1;
+    syntax error, unexpected token ";", expecting "]" (line 2)
