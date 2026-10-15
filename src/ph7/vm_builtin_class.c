@@ -1673,7 +1673,7 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 			"get_class_vars(): Argument #1 ($class) must be a valid class name, %.*s given",
 			nLen,zVal);
 	}
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		/* Listing the properties reads every static slot, which materializes the
 		 * class's static table: a default that threw at the declaration raises
 		 * here, as it does in php. */

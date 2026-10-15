@@ -277,7 +277,7 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 		 * on a `new` php never performs. Uncatchable in php too, so nothing user
 		 * written depends on either timing. */
 		VM_EXIT_ABORT;
-	}else if( VmClassStaticDeferPending(pClass)
+	}else if( PH7_VmClassResolving(pClass)
 	       && (rc = PH7_VmMaterializeClassStatics(&(*pVm),pClass)) != SXRET_OK ){
 		/* php materializes the static table at instantiation too, so a default
 		 * that THREW at the declaration (or failed its type check) raises BEFORE
@@ -3417,7 +3417,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * across instances — matches php). Skip the read machinery below. */
 							if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_STATIC)
 							 && (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
-							 && VmClassStaticDeferPending(pClass) ){
+							 && PH7_VmClassResolving(pClass) ){
 								/* Binding a reference TO a static touches the table, so it
 								 * materializes first, like every other static access. */
 								sxi32 rcRt = PH7_VmMaterializeClassStatics(&(*pVm),pClass);
@@ -3470,7 +3470,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								 * materialization (php-exact). */
 								if( (pAttr->iFlags & PH7_CLASS_ATTR_STATIC)
 								 && (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
-								 && VmClassStaticDeferPending(pClass) ){
+								 && PH7_VmClassResolving(pClass) ){
 									sxi32 rcD = PH7_VmMaterializeClassStatics(&(*pVm),pClass);
 									if( rcD != SXRET_OK ){
 										if( pThis ){

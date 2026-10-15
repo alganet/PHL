@@ -3954,6 +3954,19 @@ static sxi32 VmThrowDeferredStaticType(ph7_vm *pVm,ph7_class *pClass)
  * on the flag being copied down at mount, because classes mount in hash order:
  * a subclass can be mounted before the base whose default failed.
  */
+/*
+ * A site where php RESOLVES a class (zend_update_class_constants: instantiation,
+ * a static property touched, its defaults asked for): mark the chain resolved
+ * (PH7_CLASS_RESOLVED), then answer whether a deferred static still waits.
+ */
+PH7_PRIVATE int PH7_VmClassResolving(ph7_class *pClass)
+{
+	ph7_class *pScan;
+	for( pScan = pClass ; pScan ; pScan = pScan->pBase ){
+		pScan->iFlags |= PH7_CLASS_RESOLVED;
+	}
+	return VmClassStaticDeferPending(pClass);
+}
 PH7_PRIVATE int VmClassStaticDeferPending(ph7_class *pClass)
 {
 	while( pClass ){
@@ -4238,6 +4251,12 @@ PH7_PRIVATE sxi32 PH7_VmMaterializeClassStatics(ph7_vm *pVm,ph7_class *pClass)
 	}
 	if( rc == SXRET_OK ){
 		rc = VmThrowDeferredStaticType(&(*pVm),pClass);
+	}
+	if( rc == SXRET_OK ){
+		ph7_class *pScan;
+		for( pScan = pClass ; pScan ; pScan = pScan->pBase ){
+			pScan->iFlags |= PH7_CLASS_RESOLVED;
+		}
 	}
 	if( rc == SXRET_OK && !bLeft ){
 		/* The table is whole and nothing failed: retire the hint on the whole

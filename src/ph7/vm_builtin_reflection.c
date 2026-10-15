@@ -721,7 +721,7 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		/* Instantiation materializes the static table (OP_NEW does it too), so a
 		 * broken default raises BEFORE any object exists. */
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(pVm, pClass);
@@ -4715,7 +4715,7 @@ static int ReflectNewInstance(ph7_context *pCtx, int nCtor, ph7_value **apCtor,
 			"Class %z does not have a constructor, so you cannot pass any constructor arguments",
 			&pClass->sDisp);
 	}
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		/* Instantiation materializes the static table (OP_NEW does it too), so a
 		 * broken default raises BEFORE any object exists. */
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(pVm, pClass);
@@ -4789,7 +4789,7 @@ static int vm_builtin_ReflectionClass_newInstanceWithoutConstructor(ph7_context 
 	if( rc != PH7_OK ){
 		return rc;
 	}
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(pCtx->pVm, pClass);
 		if( rcMat != SXRET_OK ){
 			return rcMat;
@@ -5423,7 +5423,7 @@ static int vm_builtin_ReflectionClass_getReflectionConstant(ph7_context *pCtx, i
  * declaration raises HERE. */
 static sxi32 ReflectMaterializeStatics(ph7_context *pCtx, ph7_class *pClass)
 {
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		return PH7_VmMaterializeClassStatics(pCtx->pVm, pClass);
 	}
 	return SXRET_OK;
@@ -10945,6 +10945,381 @@ static const char * ReflectExportVis(sxi32 iProtection)
 	return iProtection == PH7_CLASS_PROT_PROTECTED ? "protected" : "public";
 }
 /*
+ * php's zend_ast_export of a default it could not fold: the EXPRESSION, rebuilt
+ * from the postfix byte-code -- constants by name (`K`, `self::X`), arrays as
+ * `[K, 2]` / `['k' => K]`, operators with php's export priorities, so the same
+ * parentheses come out. Answers 1 only when the whole default was understood AND
+ * names a constant; anything else (a plain literal, a jump, an opcode this does
+ * not know) is left to the value path, which is what php prints for those.
+ */
+#define RX_DEPTH 32
+typedef struct ReflectExprItem {
+	SyBlob sText;  /* the export text */
+	int iPrec;     /* its export priority (1000: an operand) */
+	int bConst;    /* names a constant php could not fold */
+	int bAutoKey;  /* an array element's missing key */
+	sxu32 nStart;  /* the first instruction of its byte-code */
+} ReflectExprItem;
+/* php's zend_ast_export_quoted_str */
+static void ReflectExprQuoted(SyBlob *pOut,const char *z,sxu32 n)
+{
+	sxu32 i;
+	for( i = 0 ; i < n ; ++i ){
+		if( (unsigned char)z[i] < ' ' ){
+			break;
+		}
+	}
+	if( i < n ){
+		SyBlobAppend(pOut,"\"",sizeof(char));
+		for( i = 0 ; i < n ; ++i ){
+			unsigned char c = (unsigned char)z[i];
+			char zEsc[8];
+			if( c < ' ' ){
+				switch( c ){
+				case '\n': SyBlobAppend(pOut,"\\n",2); break;
+				case '\r': SyBlobAppend(pOut,"\\r",2); break;
+				case '\t': SyBlobAppend(pOut,"\\t",2); break;
+				case '\f': SyBlobAppend(pOut,"\\f",2); break;
+				case '\v': SyBlobAppend(pOut,"\\v",2); break;
+				case 27:   SyBlobAppend(pOut,"\\e",2); break;
+				default:
+					zEsc[0] = '\\'; zEsc[1] = '0'; zEsc[2] = (char)('0' + c / 8); zEsc[3] = (char)('0' + c % 8);
+					SyBlobAppend(pOut,zEsc,4);
+					break;
+				}
+			}else{
+				if( c == '"' || c == '$' || c == '\\' ){
+					SyBlobAppend(pOut,"\\",sizeof(char));
+				}
+				SyBlobAppend(pOut,&z[i],sizeof(char));
+			}
+		}
+		SyBlobAppend(pOut,"\"",sizeof(char));
+		return;
+	}
+	SyBlobAppend(pOut,"'",sizeof(char));
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] == '\'' || z[i] == '\\' ){
+			SyBlobAppend(pOut,"\\",sizeof(char));
+		}
+		SyBlobAppend(pOut,&z[i],sizeof(char));
+	}
+	SyBlobAppend(pOut,"'",sizeof(char));
+}
+/* php's zend_ast_export_zval: a value php's compiler had already folded */
+static int ReflectExprZvalWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData);
+static void ReflectExprZval(SyBlob *pOut,ph7_value *pVal)
+{
+	if( pVal->iFlags & MEMOBJ_NULL ){
+		SyBlobAppend(pOut,"null",sizeof("null")-1);
+	}else if( pVal->iFlags & MEMOBJ_BOOL ){
+		if( pVal->x.iVal ){
+			SyBlobAppend(pOut,"true",sizeof("true")-1);
+		}else{
+			SyBlobAppend(pOut,"false",sizeof("false")-1);
+		}
+	}else if( pVal->iFlags & MEMOBJ_REAL ){   /* before INT: a float may cache one */
+		ph7_value sCopy;
+		const char *z;
+		sxu32 n,i;
+		int bPlain = 1;
+		PH7_MemObjInit(pVal->pVm,&sCopy);
+		PH7_MemObjStore(pVal,&sCopy);
+		PH7_MemObjToString(&sCopy);
+		z = (const char *)SyBlobData(&sCopy.sBlob);
+		n = SyBlobLength(&sCopy.sBlob);
+		SyBlobAppend(pOut,z,n);
+		for( i = 0 ; i < n ; ++i ){
+			if( z[i] == '.' || z[i] == 'E' || z[i] == 'e' || z[i] == 'N' || z[i] == 'I' ){
+				bPlain = 0;   /* a fraction, an exponent, NAN or INF */
+				break;
+			}
+		}
+		if( bPlain ){
+			SyBlobAppend(pOut,".0",2);
+		}
+		PH7_MemObjRelease(&sCopy);
+	}else if( pVal->iFlags & MEMOBJ_INT ){
+		SyBlobFormat(pOut,"%qd",pVal->x.iVal);
+	}else if( pVal->iFlags & MEMOBJ_STRING ){
+		ReflectExprQuoted(pOut,(const char *)SyBlobData(&pVal->sBlob),SyBlobLength(&pVal->sBlob));
+	}else if( pVal->iFlags & MEMOBJ_HASHMAP ){
+		SyBlob *aCtx[2];
+		int bFirst = 1;
+		aCtx[0] = pOut;
+		aCtx[1] = (SyBlob *)&bFirst;
+		SyBlobAppend(pOut,"[",sizeof(char));
+		ph7_array_walk(pVal,ReflectExprZvalWalk,(void *)aCtx);
+		SyBlobAppend(pOut,"]",sizeof(char));
+	}else{
+		SyBlobAppend(pOut,"null",sizeof("null")-1);
+	}
+}
+static int ReflectExprZvalWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	SyBlob **aCtx = (SyBlob **)pUserData;
+	SyBlob *pOut = aCtx[0];
+	int *pFirst = (int *)aCtx[1];
+	if( !*pFirst ){
+		SyBlobAppend(pOut,", ",sizeof(", ")-1);
+	}
+	*pFirst = 0;
+	if( pKey->iFlags & MEMOBJ_STRING ){
+		ReflectExprQuoted(pOut,(const char *)SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob));
+	}else{
+		SyBlobFormat(pOut,"%qd",ph7_value_to_int64(pKey));
+	}
+	SyBlobAppend(pOut," => ",sizeof(" => ")-1);
+	ReflectExprZval(pOut,pVal);
+	return PH7_OK;
+}
+/* Evaluate an all-literal stretch of byte-code, as php's compiler folds it. */
+static int ReflectExprFold(ph7_vm *pVm,VmInstr *aInstr,sxu32 nFrom,sxu32 nTo,SyBlob *pOut)
+{
+	SySet sCode;
+	VmInstr sDone;
+	ph7_value sVal;
+	sxu32 i;
+	sxi32 rc;
+	SySetInit(&sCode,&pVm->sAllocator,sizeof(VmInstr));
+	for( i = nFrom ; i <= nTo ; ++i ){
+		SySetPut(&sCode,(const void *)&aInstr[i]);
+	}
+	SyZero(&sDone,sizeof(VmInstr));
+	sDone.iOp = PH7_OP_DONE;
+	sDone.iP1 = 1;
+	SySetPut(&sCode,(const void *)&sDone);
+	PH7_MemObjInit(pVm,&sVal);
+	pVm->nSpeculative++;
+	rc = VmLocalExec(pVm,&sCode,&sVal,FALSE);
+	pVm->nSpeculative--;
+	SySetRelease(&sCode);
+	if( rc != SXRET_OK ){
+		PH7_MemObjRelease(&sVal);
+		return 0;
+	}
+	SyBlobReset(pOut);
+	ReflectExprZval(pOut,&sVal);
+	PH7_MemObjRelease(&sVal);
+	return 1;
+}
+static int ReflectExprBinary(sxi32 iOp,const char **pzOp,int *pP,int *pL,int *pR)
+{
+	switch( iOp ){
+	case PH7_OP_ADD: *pzOp = " + "; *pP = 200; *pL = 200; *pR = 201; return 1;
+	case PH7_OP_SUB: *pzOp = " - "; *pP = 200; *pL = 200; *pR = 201; return 1;
+	case PH7_OP_MUL: *pzOp = " * "; *pP = 210; *pL = 210; *pR = 211; return 1;
+	case PH7_OP_DIV: *pzOp = " / "; *pP = 210; *pL = 210; *pR = 211; return 1;
+	case PH7_OP_MOD: *pzOp = " % "; *pP = 210; *pL = 210; *pR = 211; return 1;
+	case PH7_OP_POW: *pzOp = " ** "; *pP = 250; *pL = 251; *pR = 250; return 1;
+	case PH7_OP_CAT: *pzOp = " . "; *pP = 185; *pL = 185; *pR = 186; return 1;
+	case PH7_OP_SHL: *pzOp = " << "; *pP = 190; *pL = 190; *pR = 191; return 1;
+	case PH7_OP_SHR: *pzOp = " >> "; *pP = 190; *pL = 190; *pR = 191; return 1;
+	case PH7_OP_BAND: *pzOp = " & "; *pP = 160; *pL = 160; *pR = 161; return 1;
+	case PH7_OP_BXOR: *pzOp = " ^ "; *pP = 150; *pL = 150; *pR = 151; return 1;
+	case PH7_OP_BOR: *pzOp = " | "; *pP = 140; *pL = 140; *pR = 141; return 1;
+	case PH7_OP_LXOR: *pzOp = " xor "; *pP = 40; *pL = 40; *pR = 41; return 1;
+	case PH7_OP_EQ: *pzOp = " == "; *pP = 170; *pL = 171; *pR = 171; return 1;
+	case PH7_OP_NEQ: *pzOp = " != "; *pP = 170; *pL = 171; *pR = 171; return 1;
+	case PH7_OP_TEQ: *pzOp = " === "; *pP = 170; *pL = 171; *pR = 171; return 1;
+	case PH7_OP_TNE: *pzOp = " !== "; *pP = 170; *pL = 171; *pR = 171; return 1;
+	case PH7_OP_LT: *pzOp = " < "; *pP = 180; *pL = 181; *pR = 181; return 1;
+	case PH7_OP_LE: *pzOp = " <= "; *pP = 180; *pL = 181; *pR = 181; return 1;
+	case PH7_OP_GT: *pzOp = " > "; *pP = 180; *pL = 181; *pR = 181; return 1;
+	case PH7_OP_GE: *pzOp = " >= "; *pP = 180; *pL = 181; *pR = 181; return 1;
+	case PH7_OP_SPACESHIP: *pzOp = " <=> "; *pP = 180; *pL = 181; *pR = 181; return 1;
+	default: return 0;
+	}
+}
+static void ReflectExprWrap(SyBlob *pOut,ReflectExprItem *pItem,int iNeed)
+{
+	if( iNeed > pItem->iPrec ){
+		SyBlobAppend(pOut,"(",sizeof(char));
+		SyBlobAppend(pOut,SyBlobData(&pItem->sText),SyBlobLength(&pItem->sText));
+		SyBlobAppend(pOut,")",sizeof(char));
+	}else{
+		SyBlobAppend(pOut,SyBlobData(&pItem->sText),SyBlobLength(&pItem->sText));
+	}
+}
+/*
+ * bFoldEngine: fold an engine constant into its value, as php's compiler does for
+ * a PROPERTY default (a parameter default keeps the name it was written with).
+ */
+static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int bFoldEngine)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 nInstr = SySetUsed(pByteCode),i;
+	ReflectExprItem aStack[RX_DEPTH];
+	int nTop = 0,bOk = 1,k;
+	for( k = 0 ; k < RX_DEPTH ; ++k ){
+		SyBlobInit(&aStack[k].sText,&pVm->sAllocator);
+	}
+	for( i = 0 ; i < nInstr && bOk ; ++i ){
+		VmInstr *pI = &aInstr[i];
+		if( pI->iOp == PH7_OP_DONE ){
+			break;
+		}
+		if( pI->iOp == PH7_OP_SNAPSHOT || pI->iOp == PH7_OP_NOOP ){
+			continue;
+		}
+		if( pI->iOp == PH7_OP_LOADC ){
+			ph7_value *pLit;
+			if( nTop >= RX_DEPTH ){ bOk = 0; break; }
+			SyBlobReset(&aStack[nTop].sText);
+			aStack[nTop].iPrec = 1000;
+			aStack[nTop].bConst = 0;
+			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].nStart = i;
+			if( pI->iP1 == 4 && pI->iP2 == 0 ){
+				aStack[nTop].bAutoKey = 1;   /* an array element with no key */
+				nTop++;
+				continue;
+			}
+			pLit = (ph7_value *)SySetAt(&pVm->aLitObj,pI->iP2);
+			if( pLit == 0 ){ bOk = 0; break; }
+			if( pI->iP1 & PH7_LOADC_EXPAND ){
+				ph7_value sEngine;
+				if( (pLit->iFlags & MEMOBJ_STRING) == 0 || SyBlobLength(&pLit->sBlob) < 1 ){ bOk = 0; break; }
+				PH7_MemObjInit(pVm,&sEngine);
+				if( bFoldEngine && PH7_ClassEngineConstantValue(pVm,pI,&sEngine) ){
+					/* php's compiler folded it: the value, not the name */
+					ReflectExprZval(&aStack[nTop].sText,&sEngine);
+				}else{
+					SyBlobAppend(&aStack[nTop].sText,SyBlobData(&pLit->sBlob),SyBlobLength(&pLit->sBlob));
+					aStack[nTop].bConst = 1;
+				}
+				PH7_MemObjRelease(&sEngine);
+			}else{
+				ReflectExprZval(&aStack[nTop].sText,pLit);
+			}
+			nTop++;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_MEMBER && pI->iP1 == 1 && pI->p3 == 0 ){
+			/* `Cls::NAME`: the class and the name, both literal */
+			ph7_value *pCls,*pMem;
+			const char *zCls;
+			sxu32 nCls;
+			if( nTop < 2 || i < 2 || aInstr[i-2].iOp != PH7_OP_LOADC || aInstr[i-1].iOp != PH7_OP_LOADC ){
+				bOk = 0; break;
+			}
+			pCls = (ph7_value *)SySetAt(&pVm->aLitObj,aInstr[i-2].iP2);
+			pMem = (ph7_value *)SySetAt(&pVm->aLitObj,aInstr[i-1].iP2);
+			if( pCls == 0 || pMem == 0 || (pCls->iFlags & MEMOBJ_STRING) == 0
+			 || (pMem->iFlags & MEMOBJ_STRING) == 0 ){
+				bOk = 0; break;
+			}
+			nTop -= 2;
+			SyBlobReset(&aStack[nTop].sText);
+			zCls = (const char *)SyBlobData(&pCls->sBlob);
+			nCls = SyBlobLength(&pCls->sBlob);
+			while( nCls > 0 && zCls[0] == '\\' ){ zCls++; nCls--; }
+			SyBlobAppend(&aStack[nTop].sText,zCls,nCls);
+			SyBlobAppend(&aStack[nTop].sText,"::",sizeof("::")-1);
+			SyBlobAppend(&aStack[nTop].sText,SyBlobData(&pMem->sBlob),SyBlobLength(&pMem->sBlob));
+			aStack[nTop].iPrec = 1000;
+			aStack[nTop].bConst = 1;
+			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].nStart = i - 2;
+			nTop++;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_LOAD_MAP ){
+			/* iP1 values: key/value pairs, the key an auto-key marker or a value */
+			int nVal = pI->iP1,j,bConst = 0;
+			sxu32 nStart;
+			SyBlob sArr;
+			if( nVal < 0 || (nVal & 1) || nVal > nTop ){ bOk = 0; break; }
+			nStart = nVal > 0 ? aStack[nTop - nVal].nStart : i;
+			for( j = nTop - nVal ; j < nTop ; ++j ){
+				bConst |= aStack[j].bConst;
+			}
+			SyBlobInit(&sArr,&pVm->sAllocator);
+			if( !bConst ){
+				/* every element a literal: php folded the array itself */
+				if( !ReflectExprFold(pVm,aInstr,nStart,i,&sArr) ){ SyBlobRelease(&sArr); bOk = 0; break; }
+			}else{
+				SyBlobAppend(&sArr,"[",sizeof(char));
+				for( j = nTop - nVal ; j < nTop ; j += 2 ){
+					if( j > nTop - nVal ){
+						SyBlobAppend(&sArr,", ",sizeof(", ")-1);
+					}
+					if( !aStack[j].bAutoKey ){
+						SyBlobAppend(&sArr,SyBlobData(&aStack[j].sText),SyBlobLength(&aStack[j].sText));
+						SyBlobAppend(&sArr," => ",sizeof(" => ")-1);
+					}
+					SyBlobAppend(&sArr,SyBlobData(&aStack[j+1].sText),SyBlobLength(&aStack[j+1].sText));
+				}
+				SyBlobAppend(&sArr,"]",sizeof(char));
+			}
+			nTop -= nVal;
+			if( nTop >= RX_DEPTH ){ SyBlobRelease(&sArr); bOk = 0; break; }
+			SyBlobReset(&aStack[nTop].sText);
+			SyBlobAppend(&aStack[nTop].sText,SyBlobData(&sArr),SyBlobLength(&sArr));
+			SyBlobRelease(&sArr);
+			aStack[nTop].iPrec = 1000;
+			aStack[nTop].bConst = bConst;
+			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].nStart = nStart;
+			nTop++;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_UMINUS || pI->iOp == PH7_OP_UPLUS || pI->iOp == PH7_OP_LNOT
+		 || pI->iOp == PH7_OP_BITNOT ){
+			SyBlob sOne;
+			const char *zOp = pI->iOp == PH7_OP_UMINUS ? "-" : pI->iOp == PH7_OP_UPLUS ? "+"
+				: pI->iOp == PH7_OP_LNOT ? "!" : "~";
+			if( nTop < 1 ){ bOk = 0; break; }
+			SyBlobInit(&sOne,&pVm->sAllocator);
+			if( !aStack[nTop-1].bConst ){
+				if( !ReflectExprFold(pVm,aInstr,aStack[nTop-1].nStart,i,&sOne) ){ SyBlobRelease(&sOne); bOk = 0; break; }
+				aStack[nTop-1].iPrec = 1000;
+			}else{
+				SyBlobAppend(&sOne,zOp,sizeof(char));
+				ReflectExprWrap(&sOne,&aStack[nTop-1],241);
+				aStack[nTop-1].iPrec = 240;
+			}
+			SyBlobReset(&aStack[nTop-1].sText);
+			SyBlobAppend(&aStack[nTop-1].sText,SyBlobData(&sOne),SyBlobLength(&sOne));
+			SyBlobRelease(&sOne);
+			continue;
+		}
+		{
+			const char *zOp;
+			int iP,iL,iR;
+			SyBlob sBin;
+			if( !ReflectExprBinary(pI->iOp,&zOp,&iP,&iL,&iR) || pI->iP2 != 0 || nTop < 2 ){
+				bOk = 0; break;
+			}
+			SyBlobInit(&sBin,&pVm->sAllocator);
+			if( !aStack[nTop-2].bConst && !aStack[nTop-1].bConst ){
+				/* two literals: php's compiler folded them */
+				if( !ReflectExprFold(pVm,aInstr,aStack[nTop-2].nStart,i,&sBin) ){ SyBlobRelease(&sBin); bOk = 0; break; }
+				iP = 1000;
+			}else{
+				ReflectExprWrap(&sBin,&aStack[nTop-2],iL);
+				SyBlobAppend(&sBin,zOp,(sxu32)SyStrlen(zOp));
+				ReflectExprWrap(&sBin,&aStack[nTop-1],iR);
+			}
+			nTop--;
+			SyBlobReset(&aStack[nTop-1].sText);
+			SyBlobAppend(&aStack[nTop-1].sText,SyBlobData(&sBin),SyBlobLength(&sBin));
+			SyBlobRelease(&sBin);
+			aStack[nTop-1].iPrec = iP;
+			aStack[nTop-1].bConst |= aStack[nTop].bConst;
+		}
+	}
+	bOk = bOk && nTop == 1 && aStack[0].bConst;
+	if( bOk ){
+		SyBlobAppend(pOut,SyBlobData(&aStack[0].sText),SyBlobLength(&aStack[0].sText));
+	}
+	for( k = 0 ; k < RX_DEPTH ; ++k ){
+		SyBlobRelease(&aStack[k].sText);
+	}
+	return bOk;
+}
+/*
  * The text after `= ` in a parameter default.
  *
  * php prints a constant-reference default as the CONSTANT's name, not its value
@@ -10959,6 +11334,9 @@ static void ReflectExportDefault(ph7_context *pCtx, SyBlob *pOut, ReflectParamDe
 	if( ReflectParamDefConst(pCtx, pDesc, &z, &n) ){
 		SyBlobAppend(pOut, z, (sxu32)n);
 		return;
+	}
+	if( pDesc->pArg && ReflectExprText(pCtx, &pDesc->pArg->aByteCode, pOut, 0) ){
+		return;   /* an unfolded expression naming a constant: php prints its source */
 	}
 	if( pDesc->pArg ){
 		ph7_value sValue;
@@ -11127,6 +11505,14 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		 * slot to hold a default at all. */
 		ph7_value sValue;
 		SyBlobAppend(pOut, " = ", sizeof(" = ")-1);
+		if( SySetUsed(&pAttr->aByteCode) > 0
+		 && ((pAttr->iFlags & PH7_CLASS_ATTR_STATIC)
+		  || pAttr->pDeclClass == 0 || (pAttr->pDeclClass->iFlags & PH7_CLASS_RESOLVED) == 0)
+		 && ReflectExprText(pCtx, &pAttr->aByteCode, pOut, 1) ){
+			/* php prints a default it could not fold as its EXPRESSION until the class
+			 * resolves (a static's, always): `= K`, `= self::X`, `= [K, 2]`. */
+			goto PropDefaultDone;
+		}
 		PH7_MemObjInit(pCtx->pVm, &sValue);
 		if( SySetUsed(&pAttr->aByteCode) > 0 ){
 			ReflectEvalPropDefault(pCtx->pVm, pAttr->pDeclClass, pAttr, &sValue);
@@ -11137,6 +11523,7 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		ReflectExportValue(pCtx, pOut, &sValue, 0);
 		PH7_MemObjRelease(&sValue);
 	}
+PropDefaultDone:
 	/* A hooked property names its hooks; php lists no method for them. */
 	if( pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET) ){
 		SyBlobAppend(pOut, " {", sizeof(" {")-1);

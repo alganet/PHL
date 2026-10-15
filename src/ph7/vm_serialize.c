@@ -1295,7 +1295,7 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		pClass = ud->pVm->pIncClass;
 		if( pClass == 0 ){ return 0; } /* defensive: the carrier is always installed */
 	}
-	if( VmClassStaticDeferPending(pClass) ){
+	if( PH7_VmClassResolving(pClass) ){
 		/* Instantiating materializes the class's static table, so a default that
 		 * threw at the declaration raises here — before any object exists —
 		 * exactly as `new C` does. Propagated through ud->exc like a throwing

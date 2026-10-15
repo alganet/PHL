@@ -2858,6 +2858,11 @@ struct ph7_class
                                        * property. The O(1) gate in front of the materialization walk:
                                        * every native class writes its slots through the same setters,
                                        * and only these two classes have anything to install. */
+#define PH7_CLASS_RESOLVED     0x4000000 /* php's ZEND_ACC_CONSTANTS_UPDATED: the class has been
+                                         * resolved (instantiated, a static touched, its defaults
+                                         * asked for -- PH7_VmMaterializeClassStatics). Before
+                                         * that, Reflection's export prints an unfolded default as
+                                         * its EXPRESSION (`= K`), after it as the value. */
 #define PH7_CLASS_NOINSTANTIATE 0x1000 /* `new C` is refused by the OBJECT-CREATION step, before the
                                      * constructor's visibility is ever consulted — php's
                                      * "Instantiation of class %s is not allowed", which its
@@ -8125,6 +8130,7 @@ PH7_PRIVATE int PH7_VmHookFuncName(ph7_class *pClass,ph7_vm_func *pFunc,SyBlob *
 PH7_PRIVATE sxu32 VmFuncRequiredArgCount(ph7_vm_func *pFunc,sxu32 *pnNonVariadic);
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm);
 PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc);
+PH7_PRIVATE int PH7_ClassEngineConstantValue(ph7_vm *pVm,VmInstr *pIn,ph7_value *pOut);
 PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName);
 PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm);
@@ -8336,6 +8342,7 @@ PH7_PRIVATE int VmArgDefaultWidens(ph7_vm_func_arg *pArg,ph7_value *pValue);
 PH7_PRIVATE sxi32 VmEnforceArgType(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_vm_func_arg *pFormal,
 	sxu32 nArgPos,ph7_value *pVal,int bStrict,ph7_class *pSelfHint);
 PH7_PRIVATE int VmClassStaticDeferPending(ph7_class *pClass);
+PH7_PRIVATE int PH7_VmClassResolving(ph7_class *pClass);
 PH7_PRIVATE sxi32 PH7_VmMaterializeClassStatics(ph7_vm *pVm,ph7_class *pClass);
 PH7_PRIVATE void PH7_VmResolvedDefault(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue);
 PH7_PRIVATE sxi32 VmEnforceReturnType(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_value *pValue);

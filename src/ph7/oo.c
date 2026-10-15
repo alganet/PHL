@@ -648,6 +648,36 @@ static int OoLoadsEngineConstant(ph7_vm *pVm,VmInstr *pIn,int iEngine)
 	pEntry = SyHashGet(&pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }
+/*
+ * The value of the ENGINE constant pIn loads, which php's compiler folds into the
+ * default (so Reflection prints `9223372036854775807`, not `PHP_INT_MAX`). Answers
+ * 0, writing nothing, for any other load.
+ */
+PH7_PRIVATE int PH7_ClassEngineConstantValue(ph7_vm *pVm,VmInstr *pIn,ph7_value *pOut)
+{
+	ph7_value *pLit;
+	const char *zName;
+	sxu32 nName;
+	SyHashEntry *pEntry;
+	ph7_constant *pCons;
+	if( !OoLoadsEngineConstant(pVm,pIn,1) ){
+		return 0;
+	}
+	pLit = (ph7_value *)SySetAt(&pVm->aLitObj,(sxu32)pIn->iP2);
+	zName = (const char *)SyBlobData(&pLit->sBlob);
+	nName = SyBlobLength(&pLit->sBlob);
+	while( nName > 0 && zName[0] == '\\' ){
+		zName++;
+		nName--;
+	}
+	pEntry = SyHashGet(&pVm->hConstant,(const void *)zName,nName);
+	if( pEntry == 0 ){
+		return 0;
+	}
+	pCons = (ph7_constant *)pEntry->pUserData;
+	pCons->xExpand(pOut,pCons->pUserData);
+	return 1;
+}
 static int OoDeclDefScreenEx(ph7_vm *pVm,SySet *pByteCode,sxu32 nLen,int *pnNames,int iEngine)
 {
 	sxu32 n;
