@@ -599,86 +599,35 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 pValue->nByte
 		 );
 	 /* PATH_INFO is the SERVER's to set: only it knows where the script ends. */
-	 /* 'HTTP_ACCEPT': Contents of the Accept: header from the current request, if there is one */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Accept",sizeof("Accept")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_ACCEPT",
-			 pValue->zString,
-			 pValue->nByte
-		 );
+	 /* Every request header, in the order the client sent them, as HTTP_<NAME>
+	  * (upper case, '-' made '_'), and Content-Type / Content-Length once more
+	  * under their bare names, just before -- php's built-in server registers
+	  * them so (sapi_cli_server_register_entry_cb). This used to be a fixed list
+	  * of eight. */
+	 SySetResetCursor(&sHeader);
+	 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
+		 char zKey[256];
+		 sxu32 nName = pHeader->sName.nByte,i;
+		 if( nName < 1 || nName > sizeof(zKey) - sizeof("HTTP_") ){
+			 continue;
+		 }
+		 SyMemcpy("HTTP_",zKey,sizeof("HTTP_")-1);
+		 for( i = 0 ; i < nName ; ++i ){
+			 char c = pHeader->sName.zString[i];
+			 zKey[sizeof("HTTP_")-1 + i] = (char)(c == '-' ? '_' : ((c >= 'a' && c <= 'z') ? c - 32 : c));
+		 }
+		 zKey[sizeof("HTTP_")-1 + nName] = 0;
+		 if( (nName == sizeof("CONTENT_TYPE")-1
+		   && SyMemcmp(&zKey[sizeof("HTTP_")-1],"CONTENT_TYPE",nName) == 0)
+		  || (nName == sizeof("CONTENT_LENGTH")-1
+		   && SyMemcmp(&zKey[sizeof("HTTP_")-1],"CONTENT_LENGTH",nName) == 0) ){
+			 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,&zKey[sizeof("HTTP_")-1],
+				 pHeader->sValue.zString,(int)pHeader->sValue.nByte);
+		 }
+		 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,zKey,
+			 pHeader->sValue.zString,(int)pHeader->sValue.nByte);
 	 }
-	 /* 'HTTP_ACCEPT_CHARSET': Contents of the Accept-Charset: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Accept-Charset",sizeof("Accept-Charset")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_ACCEPT_CHARSET",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	 /* 'HTTP_ACCEPT_ENCODING': Contents of the Accept-Encoding: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Accept-Encoding",sizeof("Accept-Encoding")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_ACCEPT_ENCODING",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	  /* 'HTTP_ACCEPT_LANGUAGE': Contents of the Accept-Language: header from the current request, if there is one */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Accept-Language",sizeof("Accept-Language")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_ACCEPT_LANGUAGE",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	 /* 'HTTP_CONNECTION': Contents of the Connection: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Connection",sizeof("Connection")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_CONNECTION",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	 /* 'HTTP_HOST': Contents of the Host: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Host",sizeof("Host")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_HOST",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	 /* 'HTTP_REFERER': Contents of the Referer: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"Referer",sizeof("Referer")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_REFERER",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
-	 /* 'HTTP_USER_AGENT': Contents of the Referer: header from the current request, if there is one. */
-	 pValue = VmHttpExtractHeaderValue(&sHeader,"User-Agent",sizeof("User-Agent")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "HTTP_USER_AGENT",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-	 }
+	 pHeader = 0;
 	  /* 'PHP_AUTH_DIGEST': When doing Digest HTTP authentication this variable is set to the 'Authorization'
 	   * header sent by the client (which you should then use to make the appropriate validation).
 	   */

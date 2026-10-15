@@ -604,6 +604,16 @@ static long long GetFileMtime(const char *zPath)
 	return (long long)st.st_mtime;
 #endif
 }
+/* The process environment: php -S fills $_ENV from it (variables_order E). */
+static char **PhlServerEnviron(void)
+{
+#ifdef __WINNT__
+	return _environ;
+#else
+	extern char **environ;
+	return environ;
+#endif
+}
 /* ---- Compiled-VM reuse cache ------------------------------------------------
  * Compilation dominates the per-request cost (the on-hardware profile measured
  * 167 of 197 ms/request in compile). We therefore compile each script once and
@@ -874,6 +884,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	}
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_ADDR", zRemoteAddr, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
+	ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_SERVER_DONE, PhlServerEnviron());
 	ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
 	/* Execute the script (output accumulates in the VM's internal buffer) */
 	ExecInScriptDir(pVm, zFilePath);
@@ -929,6 +940,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_NAME", zUri, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_ADDR", zRemoteAddr, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_SERVER_DONE, PhlServerEnviron());
 			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
 			ExecInScriptDir(pVm, zRouter);
 			/* Check if the router returned false (meaning: fall through to default serving) */

@@ -5985,6 +5985,111 @@ static sxi32 VmBuildCliServer(ph7_vm *pVm,const char *zScript,char **azEnv)
 	ph7_release_value(&(*pVm),pServer);
 	return SXRET_OK;
 }
+/* $_ENV for the built-in server: the environment when variables_order has E. */
+static void VmFillEnvSuper(ph7_vm *pVm,char **azEnv,int *pbS)
+{
+	ph7_value *pEnv,*pKey,*pVal;
+	int bE = 0;
+	SyBlob sOrder;
+	sxu32 n;
+	SyBlobInit(&sOrder,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),"variables_order",&sOrder);
+	*pbS = 0;
+	for( n = 0 ; n < SyBlobLength(&sOrder) ; ++n ){
+		char c = ((const char *)SyBlobData(&sOrder))[n];
+		bE |= (c == 'E' || c == 'e');
+		*pbS |= (c == 'S' || c == 's');
+	}
+	SyBlobRelease(&sOrder);
+	pEnv = ph7_new_array(&(*pVm));
+	pKey = ph7_new_scalar(&(*pVm));
+	pVal = ph7_new_scalar(&(*pVm));
+	if( pEnv && pKey && pVal ){
+		for( ; bE && azEnv && *azEnv ; ++azEnv ){
+			const char *zEq = *azEnv;
+			while( *zEq && *zEq != '=' ){
+				zEq++;
+			}
+			if( *zEq != '=' ){
+				continue;
+			}
+			ph7_value_string(pKey,*azEnv,(int)(zEq - *azEnv));
+			ph7_value_string(pVal,zEq+1,-1);
+			ph7_array_add_elem(pEnv,pKey,pVal);
+			ph7_value_reset_string_cursor(pKey);
+			ph7_value_reset_string_cursor(pVal);
+		}
+		ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_SUPER,"_ENV",pEnv);
+	}
+	if( pVal ){ ph7_release_value(&(*pVm),pVal); }
+	if( pKey ){ ph7_release_value(&(*pVm),pKey); }
+	if( pEnv ){ ph7_release_value(&(*pVm),pEnv); }
+}
+/* The keys php -S registers first, in its order (sapi_cli_server_register_variables);
+ * every other one follows in the order it was set, then the request time. */
+static const char * const azHttpServerHead[] = {
+	"DOCUMENT_ROOT", "REMOTE_ADDR", "REMOTE_PORT", "SERVER_SOFTWARE", "SERVER_PROTOCOL",
+	"SERVER_NAME", "SERVER_PORT", "REQUEST_URI", "REQUEST_METHOD", "SCRIPT_NAME",
+	"SCRIPT_FILENAME", "PATH_INFO", "PHP_SELF", "QUERY_STRING"
+};
+static int VmHttpServerRestWalker(ph7_value *pKey,ph7_value *pValue,void *pUserData)
+{
+	ph7_value *pOut = (ph7_value *)pUserData;
+	sxu32 n;
+	int nKey = 0;
+	const char *zKey;
+	if( ph7_value_is_string(pKey) ){
+		zKey = ph7_value_to_string(pKey,&nKey);
+		for( n = 0 ; n < SX_ARRAYSIZE(azHttpServerHead) ; ++n ){
+			if( (sxu32)nKey == SyStrlen(azHttpServerHead[n])
+			 && SyMemcmp(zKey,azHttpServerHead[n],(sxu32)nKey) == 0 ){
+				return PH7_OK;
+			}
+		}
+		if( (nKey == (int)sizeof("REQUEST_TIME")-1 && SyMemcmp(zKey,"REQUEST_TIME",(sxu32)nKey) == 0)
+		 || (nKey == (int)sizeof("REQUEST_TIME_FLOAT")-1
+		  && SyMemcmp(zKey,"REQUEST_TIME_FLOAT",(sxu32)nKey) == 0) ){
+			return PH7_OK;
+		}
+	}
+	ph7_array_add_elem(pOut,pKey,pValue);
+	return PH7_OK;
+}
+static sxi32 VmFinishHttpServer(ph7_vm *pVm,char **azEnv)
+{
+	ph7_value *pServer = PH7_VmExtractSuper(&(*pVm),"_SERVER",sizeof("_SERVER")-1);
+	ph7_value *pOut,*pVal;
+	double rNow;
+	int bS;
+	sxu32 n;
+	VmFillEnvSuper(&(*pVm),azEnv,&bS);
+	if( pServer == 0 || (pServer->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return SXRET_OK;
+	}
+	pOut = ph7_new_array(&(*pVm));
+	pVal = ph7_new_scalar(&(*pVm));
+	if( pOut == 0 || pVal == 0 ){
+		return SXERR_MEM;
+	}
+	if( bS ){
+		for( n = 0 ; n < SX_ARRAYSIZE(azHttpServerHead) ; ++n ){
+			ph7_value *pElem = ph7_array_fetch(pServer,azHttpServerHead[n],-1);
+			if( pElem ){
+				ph7_array_add_strkey_elem(pOut,azHttpServerHead[n],pElem);
+			}
+		}
+		ph7_array_walk(pServer,VmHttpServerRestWalker,pOut);
+		rNow = PH7_VmNowFloat(&(*pVm));
+		ph7_value_double(pVal,rNow);
+		ph7_array_add_strkey_elem(pOut,"REQUEST_TIME_FLOAT",pVal);
+		ph7_value_int64(pVal,(ph7_int64)rNow);
+		ph7_array_add_strkey_elem(pOut,"REQUEST_TIME",pVal);
+	}
+	ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_SUPER,"_SERVER",pOut);
+	ph7_release_value(&(*pVm),pVal);
+	ph7_release_value(&(*pVm),pOut);
+	return SXRET_OK;
+}
 /*
  * Extract a superglobal variable such as $_GET,$_POST,$_HEADERS,....
  * Return a pointer to the variable value on success.NULL otherwise.
@@ -7717,6 +7822,11 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		rc = PH7_VmHashmapInsert(pMap,0,0,zValue,(int)n);
 		break;
 								  }
+	case PH7_VM_CONFIG_HTTP_SERVER_DONE: {
+		char **azEnv = va_arg(ap,char **);
+		rc = VmFinishHttpServer(&(*pVm),azEnv);
+		break;
+	}
 	case PH7_VM_CONFIG_CLI_SERVER: {
 		const char *zScript = va_arg(ap,const char *);
 		char **azEnv = va_arg(ap,char **);
