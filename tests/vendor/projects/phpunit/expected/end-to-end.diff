@@ -18,22 +18,22 @@
 +..F.....FS...S....................................S............ 252 / 805 ( 31%)
 +..F.................S..S........F......................FS...... 315 / 805 ( 39%)
 +.........................................S..........F....S...F. 378 / 805 ( 46%)
-+F......FF............F.....................F.FFFFFFFFFFFFFF.FF. 441 / 805 ( 54%)
++F......F...................................F.FFFFFFFFFFFFFF.FF. 441 / 805 ( 54%)
 +.................FFF..F..........F..F......................F... 504 / 805 ( 62%)
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
 -.................................................S..S....S.S... 693 / 805 ( 86%)
 -...................................S........................... 756 / 805 ( 93%)
 -........S.S......S...............................               805 / 805 (100%)
-+.................................F................F.F.....F.... 630 / 805 ( 78%)
-+......F..........................................S.F.....S..... 693 / 805 ( 86%)
++.................................F................F.F.......... 630 / 805 ( 78%)
++.................................................S.F.....S..... 693 / 805 ( 86%)
 +...........................F.......S...........F...........F... 756 / 805 ( 93%)
-+........S..F.....S...............................               805 / 805 (100%)
++........S........S...............................               805 / 805 (100%)
  
  Time: @TIME@
  
 -There were 2 failures:
-+There were 58 failures:
++There were 53 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -759,7 +759,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +736,2104 @@
+@@ -78,6 +736,1924 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -823,26 +823,20 @@
 + Runtime:       PHP 8.5.0
 +
 +-.                                                                   1 / 1 (100%)
+++F                                                                   1 / 1 (100%)
 +
-+-Time: %s, Memory: %s
-++Warning: Undefined array key 0 in @ROOT@/src/Util/GlobalState.php on line 211
++ Time: @TIME@, Memory: @MEM@
 +
 +-OK (1 test, 2 assertions)
+++There was 1 failure:
 ++
-++An error occurred inside PHPUnit.
+++1) PHPUnit\TestFixture\IniSettingNotChangeableAtRuntimeTest::testIniSettingNotChangeableAtRuntimeIsForwardedToChildProcess
+++Failed asserting that false is identical to '42'.
 ++
-++Message:  strtr(): Argument #1 ($string) must be of type string, null given
-++Location: @ROOT@/src/Util/GlobalState.php:211
+++@ROOT@/tests/_files/IniSettingNotChangeableAtRuntimeTest.php:34
 ++
-++#0 @ROOT@/src/Util/GlobalState.php(211): strtr()
-++#1 @ROOT@/src/Util/GlobalState.php(187): PHPUnit\Util\GlobalState::processIncludedFilesAsString()
-++#2 @ROOT@/src/Framework/TestRunner/SeparateProcessTestRunner.php(81): PHPUnit\Util\GlobalState::getIncludedFilesAsString()
-++#3 @ROOT@/src/Framework/TestCase.php(369): PHPUnit\Framework\SeparateProcessTestRunner->run()
-++#4 @ROOT@/src/Framework/TestSuite.php(374): PHPUnit\Framework\TestCase->run()
-++#5 @ROOT@/src/TextUI/TestRunner.php(64): PHPUnit\Framework\TestSuite->run()
-++#6 @ROOT@/src/TextUI/Application.php(229): PHPUnit\TextUI\TestRunner->run()
-++#7 Command line code(8): PHPUnit\TextUI\Application->run()
-++#8 {main}
+++FAILURES!
+++Tests: 1, Assertions: 2, Failures: 1.
 +
 +@ROOT@/tests/end-to-end/generic/ini-isolation-not-changeable-at-runtime.phpt:19
 +@ROOT@/src/Framework/TestSuite.php:374
@@ -850,73 +844,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+23) @ROOT@/tests/end-to-end/generic/ini-isolation.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-.                                                                   1 / 1 (100%)
-+
-+-Time: %s, Memory: %s
-++Warning: Undefined array key 0 in @ROOT@/src/Util/GlobalState.php on line 211
-+
-+-OK (1 test, 1 assertion)
-++
-++An error occurred inside PHPUnit.
-++
-++Message:  strtr(): Argument #1 ($string) must be of type string, null given
-++Location: @ROOT@/src/Util/GlobalState.php:211
-++
-++#0 @ROOT@/src/Util/GlobalState.php(211): strtr()
-++#1 @ROOT@/src/Util/GlobalState.php(187): PHPUnit\Util\GlobalState::processIncludedFilesAsString()
-++#2 @ROOT@/src/Framework/TestRunner/SeparateProcessTestRunner.php(81): PHPUnit\Util\GlobalState::getIncludedFilesAsString()
-++#3 @ROOT@/src/Framework/TestCase.php(369): PHPUnit\Framework\SeparateProcessTestRunner->run()
-++#4 @ROOT@/src/Framework/TestSuite.php(374): PHPUnit\Framework\TestCase->run()
-++#5 @ROOT@/src/TextUI/TestRunner.php(64): PHPUnit\Framework\TestSuite->run()
-++#6 @ROOT@/src/TextUI/Application.php(229): PHPUnit\TextUI\TestRunner->run()
-++#7 Command line code(10): PHPUnit\TextUI\Application->run()
-++#8 {main}
-+
-+@ROOT@/tests/end-to-end/generic/ini-isolation.phpt:19
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+24) @ROOT@/tests/end-to-end/generic/php-cli-d-forwarded-to-child-process.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-.                                                                   1 / 1 (100%)
-++F                                                                   1 / 1 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+-OK (1 test, 1 assertion)
-++There was 1 failure:
-++
-++1) PHPUnit\TestFixture\AutoPrependFileTest::testAutoPrependFileIsLoadedInChildProcess
-++Failed asserting that false is true.
-++
-++@ROOT@/tests/end-to-end/generic/_files/AutoPrependFileTest.php:21
-++
-++FAILURES!
-++Tests: 1, Assertions: 1, Failures: 1.
-+
-+@ROOT@/tests/end-to-end/generic/php-cli-d-forwarded-to-child-process.phpt:39
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+25) @ROOT@/tests/end-to-end/logging/junit/to-file.phpt
++23) @ROOT@/tests/end-to-end/logging/junit/to-file.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -982,7 +910,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+26) @ROOT@/tests/end-to-end/logging/junit/with-progress-with-errors.phpt
++24) @ROOT@/tests/end-to-end/logging/junit/with-progress-with-errors.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1030,7 +958,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+27) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-after-class-method.phpt
++25) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-after-class-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1089,7 +1017,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+28) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-after-test-method.phpt
++26) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-after-test-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1146,7 +1074,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+29) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-before-class-method.phpt
++27) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-before-class-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1194,7 +1122,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+30) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-before-test-method.phpt
++28) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-before-test-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1251,7 +1179,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+31) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-postcondition-method.phpt
++29) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-postcondition-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1308,7 +1236,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+32) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-precondition-method.phpt
++30) @ROOT@/tests/end-to-end/logging/open-test-reporting/assertion-failure-in-precondition-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1365,7 +1293,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+33) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-case-class-source-file-as-cli-argument-with-git-information.phpt
++31) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-case-class-source-file-as-cli-argument-with-git-information.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1594,7 +1522,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+34) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-case-class-source-file-as-cli-argument.phpt
++32) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-case-class-source-file-as-cli-argument.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -1819,7 +1747,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+35) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-suite-from-xml-configuration-file.phpt
++33) @ROOT@/tests/end-to-end/logging/open-test-reporting/basic-test-suite-from-xml-configuration-file.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2048,7 +1976,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+36) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-after-class-method.phpt
++34) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-after-class-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2107,7 +2035,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+37) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-after-test-method.phpt
++35) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-after-test-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2164,7 +2092,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+38) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-before-class-method.phpt
++36) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-before-class-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2212,7 +2140,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+39) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-before-test-method.phpt
++37) @ROOT@/tests/end-to-end/logging/open-test-reporting/exception-in-before-test-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2269,7 +2197,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+40) @ROOT@/tests/end-to-end/logging/open-test-reporting/skipped-in-before-class-method.phpt
++38) @ROOT@/tests/end-to-end/logging/open-test-reporting/skipped-in-before-class-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2314,7 +2242,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+41) @ROOT@/tests/end-to-end/logging/open-test-reporting/skipped-in-before-test-method.phpt
++39) @ROOT@/tests/end-to-end/logging/open-test-reporting/skipped-in-before-test-method.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2368,7 +2296,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+42) @ROOT@/tests/end-to-end/logging/testdox/testdox-case-with-dollar-sign.phpt
++40) @ROOT@/tests/end-to-end/logging/testdox/testdox-case-with-dollar-sign.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2393,7 +2321,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+43) @ROOT@/tests/end-to-end/logging/testdox/testdox-html-class-name-collision.phpt
++41) @ROOT@/tests/end-to-end/logging/testdox/testdox-html-class-name-collision.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2420,7 +2348,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+44) @ROOT@/tests/end-to-end/logging/testdox/testdox-html-escaping.phpt
++42) @ROOT@/tests/end-to-end/logging/testdox/testdox-html-escaping.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2444,7 +2372,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+45) @ROOT@/tests/end-to-end/logging/testdox/testdox-html.phpt
++43) @ROOT@/tests/end-to-end/logging/testdox/testdox-html.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2521,7 +2449,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+46) @ROOT@/tests/end-to-end/logging/testdox/testdox-text-class-name-collision.phpt
++44) @ROOT@/tests/end-to-end/logging/testdox/testdox-text-class-name-collision.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2543,7 +2471,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+47) @ROOT@/tests/end-to-end/logging/testdox/testdox-text.phpt
++45) @ROOT@/tests/end-to-end/logging/testdox/testdox-text.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2563,7 +2491,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+48) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
++46) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2593,7 +2521,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+49) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
++47) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -2609,7 +2537,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+50) @ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt
++48) @ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2630,7 +2558,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+51) @ROOT@/tests/end-to-end/phpt/phpt-env.phpt
++49) @ROOT@/tests/end-to-end/phpt/phpt-env.phpt
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -2644,79 +2572,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+52) @ROOT@/tests/end-to-end/regression/1335.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-............                                                      12 / 12 (100%)
-+
-+-Time: %s, Memory: %s
-++Warning: Undefined array key 0 in @ROOT@/src/Util/GlobalState.php on line 211
-+
-+-OK (12 tests, 12 assertions)
-++
-++An error occurred inside PHPUnit.
-++
-++Message:  strtr(): Argument #1 ($string) must be of type string, null given
-++Location: @ROOT@/src/Util/GlobalState.php:211
-++
-++#0 @ROOT@/src/Util/GlobalState.php(211): strtr()
-++#1 @ROOT@/src/Util/GlobalState.php(187): PHPUnit\Util\GlobalState::processIncludedFilesAsString()
-++#2 @ROOT@/src/Framework/TestRunner/SeparateProcessTestRunner.php(81): PHPUnit\Util\GlobalState::getIncludedFilesAsString()
-++#3 @ROOT@/src/Framework/TestCase.php(369): PHPUnit\Framework\SeparateProcessTestRunner->run()
-++#4 @ROOT@/src/Framework/TestSuite.php(374): PHPUnit\Framework\TestCase->run()
-++#5 @ROOT@/src/TextUI/TestRunner.php(64): PHPUnit\Framework\TestSuite->run()
-++#6 @ROOT@/src/TextUI/Application.php(229): PHPUnit\TextUI\TestRunner->run()
-++#7 Command line code(9): PHPUnit\TextUI\Application->run()
-++#8 {main}
-+
-+@ROOT@/tests/end-to-end/regression/1335.phpt:18
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+53) @ROOT@/tests/end-to-end/regression/2158.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-..                                                                  2 / 2 (100%)
-++.
-++Warning: Undefined array key 0 in @ROOT@/src/Util/GlobalState.php on line 211
-+
-+-Time: %s, Memory: %s
-+
-+-OK (2 tests, 2 assertions)
-++An error occurred inside PHPUnit.
-++
-++Message:  strtr(): Argument #1 ($string) must be of type string, null given
-++Location: @ROOT@/src/Util/GlobalState.php:211
-++
-++#0 @ROOT@/src/Util/GlobalState.php(211): strtr()
-++#1 @ROOT@/src/Util/GlobalState.php(187): PHPUnit\Util\GlobalState::processIncludedFilesAsString()
-++#2 @ROOT@/src/Framework/TestRunner/SeparateProcessTestRunner.php(81): PHPUnit\Util\GlobalState::getIncludedFilesAsString()
-++#3 @ROOT@/src/Framework/TestCase.php(369): PHPUnit\Framework\SeparateProcessTestRunner->run()
-++#4 @ROOT@/src/Framework/TestSuite.php(374): PHPUnit\Framework\TestCase->run()
-++#5 @ROOT@/src/TextUI/TestRunner.php(64): PHPUnit\Framework\TestSuite->run()
-++#6 @ROOT@/src/TextUI/Application.php(229): PHPUnit\TextUI\TestRunner->run()
-++#7 Command line code(7): PHPUnit\TextUI\Application->run()
-++#8 {main}
-+
-+@ROOT@/tests/end-to-end/regression/2158.phpt:16
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+54) @ROOT@/tests/end-to-end/regression/5258.phpt
++50) @ROOT@/tests/end-to-end/regression/5258.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2754,7 +2610,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+55) @ROOT@/tests/end-to-end/regression/5991.phpt
++51) @ROOT@/tests/end-to-end/regression/5991.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2775,7 +2631,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+56) @ROOT@/tests/end-to-end/regression/6311.phpt
++52) @ROOT@/tests/end-to-end/regression/6311.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2802,7 +2658,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+57) @ROOT@/tests/end-to-end/regression/6465.phpt
++53) @ROOT@/tests/end-to-end/regression/6465.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -2825,43 +2681,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+58) @ROOT@/tests/end-to-end/regression/797.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-.                                                                   1 / 1 (100%)
-+
-+-Time: %s, Memory: %s
-++Warning: Undefined array key 0 in @ROOT@/src/Util/GlobalState.php on line 211
-+
-+-OK (1 test, 1 assertion)
-++
-++An error occurred inside PHPUnit.
-++
-++Message:  strtr(): Argument #1 ($string) must be of type string, null given
-++Location: @ROOT@/src/Util/GlobalState.php:211
-++
-++#0 @ROOT@/src/Util/GlobalState.php(211): strtr()
-++#1 @ROOT@/src/Util/GlobalState.php(187): PHPUnit\Util\GlobalState::processIncludedFilesAsString()
-++#2 @ROOT@/src/Framework/TestRunner/SeparateProcessTestRunner.php(81): PHPUnit\Util\GlobalState::getIncludedFilesAsString()
-++#3 @ROOT@/src/Framework/TestCase.php(369): PHPUnit\Framework\SeparateProcessTestRunner->run()
-++#4 @ROOT@/src/Framework/TestSuite.php(374): PHPUnit\Framework\TestCase->run()
-++#5 @ROOT@/src/TextUI/TestRunner.php(64): PHPUnit\Framework\TestSuite->run()
-++#6 @ROOT@/src/TextUI/Application.php(229): PHPUnit\TextUI\TestRunner->run()
-++#7 Command line code(10): PHPUnit\TextUI\Application->run()
-++#8 {main}
-+
-+@ROOT@/tests/end-to-end/regression/797.phpt:19
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 58, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 53, Skipped: 16.
  @exit@ 1
