@@ -990,7 +990,8 @@ static int VmSessStartOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 		zVal = ph7_value_to_string(pVal,&nVal);
 	}
 	SyBufferFormat(zName,sizeof(zName),"session.%s",pOpt->zBadKey);
-	if( !PH7_VmIniSet(pOpt->pVm,zName,(sxu32)SyStrlen(zName),zVal,(sxu32)nVal,
+	if( PH7_VmIniSessionLocked(pOpt->pVm,zName,(sxu32)SyStrlen(zName),"session_start")
+	 || !PH7_VmIniSet(pOpt->pVm,zName,(sxu32)SyStrlen(zName),zVal,(sxu32)nVal,
 		"session_start()") ){
 		char zMsg[160];
 		SyBufferFormat(zMsg,sizeof(zMsg),
@@ -1051,6 +1052,27 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	int iLoad;
 	SyZero(&sOpt,sizeof(sOpt));
 	sOpt.pVm = pVm;
+	if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
+		PH7_VmThrowError(pVm,0,PH7_CTX_NOTICE,
+			"session_start(): Ignoring session_start() because a session is already active");
+		ph7_result_bool(pCtx,1);
+		return PH7_OK;
+	}
+	if( pVm->bHeadersSent && PH7_VmIniGetBool(pVm,"session.use_cookies",1) ){
+		/* Only a session that would send its cookie is refused up front; one
+		 * that would not can still fail below, on its cache limiter. */
+		SyBlob sMsg;
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobAppend(&sMsg,"session_start(): Session cannot be started after headers have already been sent",
+			sizeof("session_start(): Session cannot be started after headers have already been sent")-1);
+		PH7_VmAppendWhere(pVm,&sMsg,0);
+		SyBlobNullAppend(&sMsg);
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+		SyBlobRelease(&sMsg);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	/* php applies $options only once the start is not refused outright. */
 	if( nArg > 0 && ph7_value_is_array(apArg[0]) ){
 		ph7_array_walk(apArg[0],VmSessStartOptWalker,&sOpt);
 		if( sOpt.iFail == 1 ){
@@ -1063,24 +1085,6 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 				"session_start(): Option \"%s\" must be of type string|int|bool, %s given",
 				sOpt.zBadKey,sOpt.zBadType);
 		}
-	}
-	if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
-		PH7_VmThrowError(pVm,0,PH7_CTX_NOTICE,
-			"session_start(): Ignoring session_start() because a session is already active");
-		ph7_result_bool(pCtx,1);
-		return PH7_OK;
-	}
-	if( pVm->bHeadersSent ){
-		SyBlob sMsg;
-		SyBlobInit(&sMsg,&pVm->sAllocator);
-		SyBlobAppend(&sMsg,"session_start(): Session cannot be started after headers have already been sent",
-			sizeof("session_start(): Session cannot be started after headers have already been sent")-1);
-		PH7_VmAppendWhere(pVm,&sMsg,0);
-		SyBlobNullAppend(&sMsg);
-		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
-		SyBlobRelease(&sMsg);
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
 	}
 	if( VmSessSerializerOrErr(pVm) < 0 ){
 		/* Only php.ini / -d can arm a handler that does not exist; php reports it
@@ -1219,6 +1223,36 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	VmSessMaybeGc(pVm);
 	pVm->iSessStatus = VM_SESSION_ACTIVE;
 	PH7_VmSuperNamed(pVm,"_SESSION",sizeof("_SESSION")-1);
+	if( pVm->bHeadersSent ){
+		/* php_session_cache_limiter(): a limiter that can no longer be sent
+		 * aborts the session just read, and the start fails. */
+		SyBlob sLimiter;
+		sxu32 nLimiter;
+		SyBlobInit(&sLimiter,&pVm->sAllocator);
+		PH7_VmIniGetStr(pVm,"session.cache_limiter",&sLimiter);
+		nLimiter = SyBlobLength(&sLimiter);
+		SyBlobRelease(&sLimiter);
+		if( nLimiter > 0 ){
+			ph7_value *pSess = VmSessArray(pVm);
+			SyBlob sMsg;
+			VmSessCloseStore(pVm);
+			pVm->iSessStatus = VM_SESSION_NONE;
+			SyBlobReset(&pVm->sSessId);
+			if( pSess ){
+				/* A failed start leaves $_SESSION empty in php. */
+				VmSessEmptyArray(pVm,pSess);
+			}
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobAppend(&sMsg,"session_start(): Session cache limiter cannot be sent after headers have already been sent",
+				sizeof("session_start(): Session cache limiter cannot be sent after headers have already been sent")-1);
+			PH7_VmAppendWhere(pVm,&sMsg,0);
+			SyBlobNullAppend(&sMsg);
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+			SyBlobRelease(&sMsg);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	/* Remember WHERE, for the refusals a later write to a session directive
 	 * meets. */
 	PH7_VmSetSessionOrigin(pVm);

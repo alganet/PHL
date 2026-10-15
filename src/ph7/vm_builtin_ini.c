@@ -621,9 +621,8 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
  * headers have gone out. Answers TRUE (having raised the warning) when the write
  * must be refused.
  */
-static int IniSessionLocked(ph7_context *pCtx,VmIniSlot *pSlot,const char *zFunc)
+static int IniSessionLocked(ph7_vm *pVm,VmIniSlot *pSlot,const char *zFunc)
 {
-	ph7_vm *pVm = pCtx->pVm;
 	char zMsg[160];
 	const char *zWhy;
 	if( pSlot->sName.nByte < sizeof("session.")-1
@@ -805,6 +804,23 @@ static int IniGlobalValue(VmIniSlot *pSlot,const char **pz,sxu32 *pn)
 	return 1;
 }
 /*
+ * IniSessionLocked() for a directive named from C: session_start() asks it of
+ * each $options entry, as php's ini write does. An unknown or non-user directive
+ * is not locked; its write simply fails.
+ */
+PH7_PRIVATE int PH7_VmIniSessionLocked(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zFunc)
+{
+	VmIniSlot *pSlot;
+	if( IniSeed(pVm) != SXRET_OK ){
+		return 0;
+	}
+	pSlot = IniFind(pVm,zName,nName);
+	if( pSlot == 0 || (pSlot->iAccess & VM_INI_USER) == 0 ){
+		return 0;
+	}
+	return IniSessionLocked(pVm,pSlot,zFunc);
+}
+/*
  * Write a directive from C, the way ini_set() writes it. Answers 0 when the write
  * was refused (unknown name, not user-settable, or a value the directive's own
  * rule rejects) -- which is exactly what session_start()'s $options reports as
@@ -872,7 +888,7 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( IniSessionLocked(pCtx,pSlot,ph7_function_name(pCtx)) ){
+	if( IniSessionLocked(pVm,pSlot,ph7_function_name(pCtx)) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -942,7 +958,7 @@ static int vm_builtin_ini_restore(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
 	pSlot = IniFind(pVm,zName,(sxu32)nName);
-	if( pSlot == 0 || IniSessionLocked(pCtx,pSlot,"ini_restore") ){
+	if( pSlot == 0 || IniSessionLocked(pVm,pSlot,"ini_restore") ){
 		return PH7_OK;
 	}
 	SyBlobReset(&pSlot->sLocal);
@@ -1273,6 +1289,9 @@ PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef){
 	(void)pVm; (void)zName; (void)nName; (void)piAccess;
 	SyBlobReset(pOut); SyBlobReset(pDef); return 0;
+}
+PH7_PRIVATE int PH7_VmIniSessionLocked(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zFunc){
+	(void)pVm; (void)zName; (void)nName; (void)zFunc; return 0;
 }
 PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 	const char *zVal,sxu32 nVal,const char *zWho){
