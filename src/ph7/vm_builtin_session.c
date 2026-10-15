@@ -197,9 +197,28 @@ static void VmSessUnlinkIfExists(ph7_vm *pVm,SyBlob *pFile)
 	PH7_MemObjRelease(&sExists);
 	PH7_MemObjRelease(&sPath);
 }
-/* $_SESSION, or NULL when the superglobal is somehow absent. */
+/* Let go of the array an `unset($_SESSION)` left only the session holding. */
+static void VmSessDropHeld(ph7_vm *pVm)
+{
+	if( pVm->nSessHeldIdx != SXU32_HIGH ){
+		sxu32 nIdx = pVm->nSessHeldIdx;
+		pVm->nSessHeldIdx = SXU32_HIGH;
+		VmUnpinMemObjSlot(&(*pVm),nIdx);
+	}
+}
+/*
+ * The session's data: $_SESSION -- or, after `unset($_SESSION)` on an active
+ * session, the array the session still holds (PH7_VmSuperUnset), which is what
+ * php saves. NULL when the superglobal is somehow absent.
+ */
 static ph7_value * VmSessArray(ph7_vm *pVm)
 {
+	if( pVm->nSessHeldIdx != SXU32_HIGH ){
+		if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
+			return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pVm->nSessHeldIdx);
+		}
+		VmSessDropHeld(pVm);
+	}
 	return PH7_VmExtractSuper(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
 }
 /*
@@ -1326,6 +1345,7 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	 * collect a store it had not been told to open yet: its log read gc,open,read
 	 * where php's reads open,read,gc. */
 	VmSessMaybeGc(pVm);
+	VmSessDropHeld(pVm);   /* a new session's array is $_SESSION again */
 	pVm->iSessStatus = VM_SESSION_ACTIVE;
 	if( pVm->bHeadersSent ){
 		/* php_session_cache_limiter(): a limiter that can no longer be sent

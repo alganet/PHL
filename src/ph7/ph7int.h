@@ -5109,6 +5109,10 @@ struct ph7_vm
 	                       * (VmFilterInputSnapshot), so filter_input() and friends do not
 	                       * see what the script later writes to, or unsets from, $_GET. */
 	sxu8 iFilterSapi;     /* which SAPI built the request arrays: 0 embedder, 1 CLI, 2 -S */
+	sxu32 nSessHeldIdx;   /* The active session's data once `unset($_SESSION)` took the NAME
+	                       * away: php's session module still holds the array and saves it,
+	                       * while a new $_SESSION is an unrelated global. A counted pin,
+	                       * given back when no session is active. SXU32_HIGH: none. */
 	ph7_class_instance *pCallClosure; /* Transient: the Closure object a call is being made THROUGH,
 	                       * with a reference of its own. php's call frame holds it until the
 	                       * call returns, so its handle is not free for an object the body

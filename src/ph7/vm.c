@@ -2126,16 +2126,6 @@ PH7_PRIVATE sxi32 PH7_VmSuperUnset(ph7_vm *pVm,const char *zName,sxu32 nByte)
 	 && HashmapLookupBlobKey(pVm->pGlobal,(const void *)zName,nByte,&pNode) == SXRET_OK && pNode ){
 		PH7_HashmapUnlinkNode(pNode,1);
 	}
-	if( pVm->iSessStatus == 2 /* PHP_SESSION_ACTIVE */
-	 && nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0 ){
-		/* php's session module holds the array itself, and writes it back at the
-		 * end whatever the symbol table says: only the NAME goes. */
-		PH7_VmSuperSetUndef(&(*pVm),nIdx,1);
-		for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
-			VmVarMemoFlush(pFrame);
-		}
-		return SXRET_OK;
-	}
 	/* The name moves to a fresh, empty slot; the old value stays with whatever
 	 * still refers to it (`$r = &$_GET; unset($_GET);` leaves $r the array) and
 	 * goes with its last holder, as an ordinary unset's does. */
@@ -2146,7 +2136,19 @@ PH7_PRIVATE sxi32 PH7_VmSuperUnset(ph7_vm *pVm,const char *zName,sxu32 nByte)
 	PH7_VmRefObjRemove(&(*pVm),nIdx,pEntry,0);
 	pEntry->pUserData = SX_INT_TO_PTR(pObj->nIdx);
 	PH7_VmRefObjInstall(&(*pVm),pObj->nIdx,pEntry,0,0);
-	PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
+	if( pVm->iSessStatus == 2 /* PHP_SESSION_ACTIVE */
+	 && nByte == sizeof("_SESSION")-1 && SyMemcmp(zName,"_SESSION",nByte) == 0 ){
+		/* php's session module holds the array itself, and writes it back at the
+		 * end whatever the symbol table says: the NAME goes to a new, unrelated
+		 * slot, and the session keeps the old one (vm_builtin_session.c). */
+		if( pVm->nSessHeldIdx != SXU32_HIGH ){
+			VmUnpinMemObjSlot(&(*pVm),pVm->nSessHeldIdx);
+		}
+		VmPinMemObjSlotCounted(&(*pVm),nIdx);
+		pVm->nSessHeldIdx = nIdx;
+	}else{
+		PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
+	}
 	PH7_VmSuperSetUndef(&(*pVm),pObj->nIdx,1);
 	/* A frame may have the slot memoized for the name (see VmFrame). */
 	for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
@@ -3849,6 +3851,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->pSyslog = 0;    /* openlog() allocates the prefix it has to keep alive */
 	pVm->iPosixErr = 0;  /* ext/posix has seen no failure yet */
 	pVm->iSessStatus = 1; /* PHP_SESSION_NONE */
+	pVm->nSessHeldIdx = SXU32_HIGH;
 	PH7_MemObjInit(&(*pVm),&pVm->sSessHandler);
 	SyBlobInit(&pVm->sSessData,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessId,&pVm->sAllocator);
@@ -4067,6 +4070,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->pClosureScope = 0; /* transient bound-scope slot, consumed per call */
 	pVm->pCallClosure = 0;
 	SyZero(pVm->apFilterIn,sizeof(pVm->apFilterIn)); /* the pool they lived in is going */
+	pVm->nSessHeldIdx = SXU32_HIGH;
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Cache the stdClass pointer ((object) cast target + dynamic-property owner) */
@@ -5274,6 +5278,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->pClosureScope = 0;
 	pVm->pCallClosure = 0;
 	SyZero(pVm->apFilterIn,sizeof(pVm->apFilterIn)); /* the pool they lived in is going */
+	pVm->nSessHeldIdx = SXU32_HIGH;
 	pVm->bClosureUnbound = 0;
 	pVm->pClosureMethodCls = 0;
 	/* Suppress user __destruct while we tear down the per-exec object pool: the
