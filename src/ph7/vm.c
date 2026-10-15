@@ -9631,6 +9631,52 @@ static void VmCallShutdownDestructors(ph7_vm *pVm)
  * This function is a wrapper around [VmByteCodeExec()].
  * See block-comment on that function for additional information.
  */
+/*
+ * auto_prepend_file / auto_append_file: php requires them around the main script
+ * (not around `-r` code), in the global scope. Answers FALSE when the file ended
+ * the run -- exit, or an exception nothing caught -- so what follows it must not
+ * run.
+ */
+static int VmRunAutoFile(ph7_vm *pVm,const char *zIni)
+{
+	SyBlob sPath,sChunk;
+	SyString sStr;
+	const char *z;
+	sxu32 n;
+	sxi32 rc;
+	int bHaltIn = pVm->bHaltRequested;
+	int iExitIn = pVm->iExitStatus;
+	if( pVm->bMainPhpOnly ){
+		return 1;
+	}
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),zIni,&sPath);
+	if( SyBlobLength(&sPath) < 1 ){
+		SyBlobRelease(&sPath);
+		return 1;
+	}
+	/* `require '<path>';` -- the construct is not reachable by name from C. */
+	SyBlobInit(&sChunk,&pVm->sAllocator);
+	SyBlobAppend(&sChunk,"require '",sizeof("require '")-1);
+	z = (const char *)SyBlobData(&sPath);
+	for( n = 0 ; n < SyBlobLength(&sPath) ; ++n ){
+		if( z[n] == '\\' || z[n] == '\'' ){
+			SyBlobAppend(&sChunk,"\\",1);
+		}
+		SyBlobAppend(&sChunk,&z[n],1);
+	}
+	SyBlobAppend(&sChunk,"';",2);
+	SyStringInitFromBuf(&sStr,SyBlobData(&sChunk),SyBlobLength(&sChunk));
+	pVm->bAutoFileLoad = 1;
+	rc = VmEvalChunk(&(*pVm),0,&sStr,PH7_PHP_ONLY,FALSE);
+	pVm->bAutoFileLoad = 0;
+	SyBlobRelease(&sChunk);
+	SyBlobRelease(&sPath);
+	/* An uncaught exception or a fatal comes back as a finished chunk; its report
+	 * is what stamped the 255. */
+	return rc != SXERR_ABORT && rc != PH7_ABORT && (!pVm->bHaltRequested || bHaltIn)
+		&& (pVm->iExitStatus != 255 || iExitIn == 255);
+}
 PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 {
 	/* Make sure we are ready to execute this program */
@@ -9656,7 +9702,14 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 				pVm->pFrame->pCodeBase = (const VmInstr *)SySetBasePtr(pVm->pByteContainer);
 			}
 		}
-		VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
+		if( VmRunAutoFile(&(*pVm),"auto_prepend_file") ){
+			sxi32 rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
+			/* An exception nothing handled, a fatal or exit() ends the request
+			 * before php reaches the append file. */
+			if( rcMain != SXERR_ABORT && !pVm->bHaltRequested ){
+				(void)VmRunAutoFile(&(*pVm),"auto_append_file");
+			}
+		}
 	}
 	/* Whether the program's own output sent the headers, before shutdown can */
 	pVm->bProgramSentHeaders = pVm->bHeadersSent;

@@ -775,17 +775,25 @@ static sxi32 VmExecIncludedFile(
 			SyStringInitFromBuf(&sScript,SyBlobData(&sContents),SyBlobLength(&sContents));
 			/* php shows the construct itself as a trace frame; the path it names is
 			 * the RESOLVED one, which is what aFiles was just given. */
-			PH7_VmIncFramePush(pVm,ph7_function_name(pCtx),
-				(SyString *)SySetPeek(&pVm->aFiles));
-			if( pCtx->pFunc && !pCtx->pFunc->bConstruct && pVm->pNativeCall
-			 && pVm->pNativeCall->pName == &pCtx->pFunc->sName ){
-				/* A builtin loading the unit itself (spl_autoload()) is a call, and
-				 * its running record is the frame php shows -- not an include. */
-				((VmIncFrame *)SySetPeek(&pVm->aIncFrame))->pNat = pVm->pNativeCall;
+			/* An auto_prepend_file / auto_append_file is no include the script
+			 * wrote: php shows no frame for it. */
+			int bAutoFile = pVm->bAutoFileLoad;
+			pVm->bAutoFileLoad = 0;
+			if( !bAutoFile ){
+				PH7_VmIncFramePush(pVm,ph7_function_name(pCtx),
+					(SyString *)SySetPeek(&pVm->aFiles));
+				if( pCtx->pFunc && !pCtx->pFunc->bConstruct && pVm->pNativeCall
+				 && pVm->pNativeCall->pName == &pCtx->pFunc->sName ){
+					/* A builtin loading the unit itself (spl_autoload()) is a call, and
+					 * its running record is the frame php shows -- not an include. */
+					((VmIncFrame *)SySetPeek(&pVm->aIncFrame))->pNat = pVm->pNativeCall;
+				}
 			}
 			pVm->bRanUnits = 1;
 			rc = VmEvalChunk(pCtx->pVm,&(*pCtx),&sScript,0,TRUE);
-			PH7_VmIncFramePop(pVm);
+			if( !bAutoFile ){
+				PH7_VmIncFramePop(pVm);
+			}
 			if( rc != PH7_EXCEPTION ){
 				rc = SXRET_OK;
 			}

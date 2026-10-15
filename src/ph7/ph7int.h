@@ -4367,6 +4367,10 @@ struct ph7_vm
 	int bRanUnits;              /* an include or eval() compiled and ran code in this run: the
 	                            * functions, classes and constants it declared outlive
 	                            * ph7_vm_reset(), so the VM cannot run the script again */
+	int bAutoFileLoad;          /* the next include is an auto_prepend_file/auto_append_file:
+	                            * php shows no trace frame for it (consumed on use) */
+	int bMainPhpOnly;           /* the main program was compiled PH7_PHP_ONLY (`phl -r`): php
+	                            * runs no auto_prepend_file / auto_append_file around it */
 	int bSyntaxCheck;           /* TRUE for a `phl -l` compile (PH7_SYNTAX_CHECK): the unit is only
 	                             * ever PARSED, never run. A class declaration is then never
 	                             * DEFERRED -- nothing autoloads here, so deferring would leave its

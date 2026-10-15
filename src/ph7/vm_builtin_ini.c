@@ -81,7 +81,9 @@ static const struct {
 	{ "allow_url_include",        "",           VM_INI_SYSTEM },
 	{ "arg_separator.input",      "&",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "arg_separator.output",     "&",          VM_INI_ALL },
+	{ "auto_append_file",         "",           VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "auto_detect_line_endings", "",           VM_INI_ALL },
+	{ "auto_prepend_file",        "",           VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* ext/bcmath's only directive: the scale every bc* function defaults its
 	 * $scale argument from, and the one slot bcscale() reads and writes. */
 	{ "bcmath.scale",             "0",          VM_INI_ALL },

@@ -851,6 +851,7 @@ static sxi32 ProcessScript(
 	 * an absolute path first, so `phl -l ./x.php` must say `./x.php`. Set before
 	 * the path is pushed, which is what reads it. */
 	pVm->bSyntaxCheck = (iFlags & PH7_SYNTAX_CHECK) ? 1 : 0;
+	pVm->bMainPhpOnly = (iFlags & PH7_PHP_ONLY) ? 1 : 0;
 	if( zFilePath ){
 		/* Push processed file path */
 		PH7_VmPushFilePath(pVm,zFilePath,-1,TRUE,0);
