@@ -739,9 +739,20 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	{
 		/* A body of its own: the frameless-arguments mark does not reach into it. */
 		int bSavedFl = pGen->bInFramelessNsArgs;
+		const char *zSaveCloser = pGen->zClauseCloser;
+		if( pGen->pTokenSet && pTokKw >= (SyToken *)SySetBasePtr(pGen->pTokenSet) + 2
+		 && (pTokKw[-1].nType & PH7_TK_LPAREN)
+		 && ( (pTokKw[-2].nType & PH7_TK_KEYWORD)
+		   || (pTokKw[-2].nType & (PH7_TK_ID|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0 ) ){
+			/* Inside a GROUPING parenthesis php still wants an operator or the
+			 * `)`, too many to list: a stray token in the body names no tail.
+			 * (After a name or a closer the `(` is a call's, whose `)` it wants.) */
+			pGen->zClauseCloser = 0;
+		}
 		pGen->bInFramelessNsArgs = 0;
 		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 		pGen->bInFramelessNsArgs = bSavedFl;
+		pGen->zClauseCloser = zSaveCloser;
 	}
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;

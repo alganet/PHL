@@ -2703,7 +2703,14 @@ static sxi32 GenStateEmitExprCode(
 					if( bOuterFrameless ){
 						pGen->bInFramelessNsArgs = 1;
 					}
-					rc = GenStateEmitCallArgs(&(*pGen),pNode,iFlags,&sArgs);
+					{
+						/* An argument's own body compiles here, after the list was
+						 * parsed: an arrow function's wants the list's `)` too. */
+						const char *zSaveCloser = pGen->zClauseCloser;
+						pGen->zClauseCloser = "\")\"";
+						rc = GenStateEmitCallArgs(&(*pGen),pNode,iFlags,&sArgs);
+						pGen->zClauseCloser = zSaveCloser;
+					}
 					if( bOuterFrameless ){
 						pGen->bInFramelessNsArgs = 0;
 					}
