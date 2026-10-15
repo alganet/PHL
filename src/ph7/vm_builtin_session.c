@@ -809,6 +809,19 @@ static void VmSessMaybeGc(ph7_vm *pVm)
  * session_decode() overlays what is already there. Answers 1 when the session is
  * loaded, 0 when the store was destroyed instead, and -1 for a pending exception.
  */
+/*
+ * php_session_track_init(): $_SESSION becomes a fresh empty array and joins the
+ * symbol table last. php does it after the store is opened and before it is
+ * read, so a start that fails reading still leaves $_SESSION defined (empty).
+ */
+static void VmSessTrackInit(ph7_vm *pVm)
+{
+	ph7_value *pSess = VmSessArray(pVm);
+	if( pSess ){
+		VmSessEmptyArray(pVm,pSess);
+	}
+	PH7_VmSuperNamed(pVm,"_SESSION",sizeof("_SESSION")-1);
+}
 static int VmSessLoad(ph7_context *pCtx,SyBlob *pFile,const char *zFunc)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -818,7 +831,7 @@ static int VmSessLoad(ph7_context *pCtx,SyBlob *pFile,const char *zFunc)
 	PH7_MemObjInit(pVm,&sRes);
 	if( pSess ){
 		int bRead;
-		VmSessEmptyArray(pVm,pSess);
+		VmSessTrackInit(pVm);
 		if( VmSessHasUser(pVm) ){
 			VmSessUserOpen(pVm);
 			bRead = VmSessUserId(pVm,VM_SESS_OP_READ,&sRes) > 0
@@ -1155,6 +1168,7 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
 			"session_start(): Session ID is too long or contains illegal characters."
 			" Only the A-Z, a-z, 0-9, \"-\", and \",\" characters are allowed");
+		VmSessTrackInit(pVm);
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"session_start(): Failed to read session data: files (path: %.*s)",
 			(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath));
@@ -1214,6 +1228,8 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	VmSessFile(pVm,&sFile);
 	if( !VmSessHasUser(pVm) && !VmSessOpenStore(pVm,&sFile,"session_start") ){
+		/* php's files store fails this in its READ, after the track init. */
+		VmSessTrackInit(pVm);
 		SyBlobRelease(&sFile);
 		SyBlobReset(&pVm->sSessId);
 		ph7_result_bool(pCtx,0);
@@ -1235,7 +1251,6 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	 * where php's reads open,read,gc. */
 	VmSessMaybeGc(pVm);
 	pVm->iSessStatus = VM_SESSION_ACTIVE;
-	PH7_VmSuperNamed(pVm,"_SESSION",sizeof("_SESSION")-1);
 	if( pVm->bHeadersSent ){
 		/* php_session_cache_limiter(): a limiter that can no longer be sent
 		 * aborts the session just read, and the start fails. */
