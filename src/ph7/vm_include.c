@@ -485,6 +485,7 @@ PH7_PRIVATE int vm_builtin_eval(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		 * the include stack answer for code running at the chunk's TOP level -- which
 		 * pushes no VmFrame of its own -- so the two go together. */
 		bUnit = bUnit && (SySetPut(&pCtx->pVm->aFiles,(const void *)&sUnit) == SXRET_OK);
+		pCtx->pVm->bRanUnits = 1;
 		rc = VmEvalChunk(pCtx->pVm,&(*pCtx),&sTaggedStr,0,FALSE);
 		if( bUnit ){
 			(void)SySetPop(&pCtx->pVm->aFiles);
@@ -782,6 +783,7 @@ static sxi32 VmExecIncludedFile(
 				 * its running record is the frame php shows -- not an include. */
 				((VmIncFrame *)SySetPeek(&pVm->aIncFrame))->pNat = pVm->pNativeCall;
 			}
+			pVm->bRanUnits = 1;
 			rc = VmEvalChunk(pCtx->pVm,&(*pCtx),&sScript,0,TRUE);
 			PH7_VmIncFramePop(pVm);
 			if( rc != PH7_EXCEPTION ){

@@ -4905,6 +4905,13 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	if( pVm->nMagic != PH7_VM_RUN && pVm->nMagic != PH7_VM_EXEC ){
 		return SXERR_CORRUPT;
 	}
+	if( pVm->bRanUnits ){
+		/* What an include or eval() declared cannot be taken back, and php starts
+		 * every request without it: the next request recompiles instead (the
+		 * -S server drops a VM whose reset fails). Reusing it skipped every
+		 * include_once'd file and redeclared every included function. */
+		return SXERR_LOCKED;
+	}
 	nWater = pVm->nSuperBaseline;
 	/* The $GLOBALS array is normally protected from deletion; drop the guard so
 	 * its hashmap is actually released below, then rebuilt by CreateSuper. */

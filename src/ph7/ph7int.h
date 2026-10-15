@@ -4364,6 +4364,9 @@ struct ph7_vm
 	int bCompilingBuiltin;      /* TRUE while the embedded builtin PHP library chunks compile at VM
 	                             * init: classes/functions defined then are stamped INTERNAL so
 	                             * Reflection reports isInternal() like Zend does for C-level code. */
+	int bRanUnits;              /* an include or eval() compiled and ran code in this run: the
+	                            * functions, classes and constants it declared outlive
+	                            * ph7_vm_reset(), so the VM cannot run the script again */
 	int bSyntaxCheck;           /* TRUE for a `phl -l` compile (PH7_SYNTAX_CHECK): the unit is only
 	                             * ever PARSED, never run. A class declaration is then never
 	                             * DEFERRED -- nothing autoloads here, so deferring would leave its
