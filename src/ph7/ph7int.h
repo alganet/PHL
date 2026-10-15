@@ -8099,6 +8099,7 @@ PH7_PRIVATE int PH7_VmHookFuncName(ph7_class *pClass,ph7_vm_func *pFunc,SyBlob *
 PH7_PRIVATE sxu32 VmFuncRequiredArgCount(ph7_vm_func *pFunc,sxu32 *pnNonVariadic);
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm);
 PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc);
+PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm);
 PH7_PRIVATE sxi32 VmNativeNestingFatal(ph7_vm *pVm);
 PH7_PRIVATE VmFrame * VmNewFrame(ph7_vm *pVm, void *pUserData, ph7_class_instance *pThis);

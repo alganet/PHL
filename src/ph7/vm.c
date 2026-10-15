@@ -1663,6 +1663,9 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 	}
 #define CV_ADD(Z,N,L) VmCvAdd(pFunc,aLine,(Z),(N),(L))
 	for( i = 0 ; i < SySetUsed(&pFunc->aArgs) ; ++i ){
+		if( aArg[i].iFlags & VM_FUNC_ARG_VARIADIC ){
+			continue; /* ranked LAST, below */
+		}
 		CV_ADD(aArg[i].sName.zString,aArg[i].sName.nByte,0);
 	}
 	for( i = 0 ; i < SySetUsed(&pFunc->aClosureEnv) ; ++i ){
@@ -1686,6 +1689,28 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 		pFunc->aCvOrder[j] = sCur;
 		aLine[j] = nCur;
 	}
+	/* A variadic parameter goes LAST: php's call frame keeps the collected
+	 * arguments as its own extra slots too, and frees those after every
+	 * compiled variable -- so the elements outlive the body's other locals. */
+	for( i = 0 ; i < SySetUsed(&pFunc->aArgs) ; ++i ){
+		if( aArg[i].iFlags & VM_FUNC_ARG_VARIADIC ){
+			sxu32 k;
+			for( k = 0 ; k < pFunc->nCvOrder ; ++k ){
+				if( pFunc->aCvOrder[k].nByte == aArg[i].sName.nByte
+				 && SyMemcmp(pFunc->aCvOrder[k].zString,aArg[i].sName.zString,aArg[i].sName.nByte) == 0 ){
+					break;
+				}
+			}
+			if( k < pFunc->nCvOrder ){
+				/* the body spelled it: take that entry out */
+				for( ; k + 1 < pFunc->nCvOrder ; ++k ){
+					pFunc->aCvOrder[k] = pFunc->aCvOrder[k+1];
+				}
+				pFunc->nCvOrder--;
+			}
+			VmCvAdd(pFunc,aLine,aArg[i].sName.zString,aArg[i].sName.nByte,0);
+		}
+	}
 	SyMemBackendFree(&pVm->sAllocator,aLine);
 }
 /*
@@ -1696,7 +1721,7 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
  * destructors run and which handle a later `new` takes -- so a frame with
  * fewer than two such locals is left as it is.
  */
-static void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame)
+PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame)
 {
 	ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
 	VmSlot *aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);

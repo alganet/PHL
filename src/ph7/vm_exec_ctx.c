@@ -962,6 +962,7 @@ static ph7_vm_func * VmCtxEnforceRetFunc(ph7_exec_ctx *pCtx)
  * which is null at completion (php parity), so pResult is left at its
  * caller-initialized null.
  */
+static void VmCtxFreeFinishedBody(ph7_vm *pVm, ph7_exec_ctx *pCtx);
 static sxi32 VmFinishCtxRun(ph7_vm *pVm, ph7_exec_ctx *pCtx, ph7_exec_ctx *pOldCtx,
 	sxi32 rc, ph7_value *pResult)
 {
@@ -996,9 +997,11 @@ static sxi32 VmFinishCtxRun(ph7_vm *pVm, ph7_exec_ctx *pCtx, ph7_exec_ctx *pOldC
 		if( rc == PH7_EXCEPTION ){
 			pCtx->iState = PH7_CTX_STATE_CLOSED;
 			pCtx->bThrew = 1;
+			VmCtxFreeFinishedBody(pVm, pCtx);
 			return PH7_EXCEPTION;
 		}
 		pCtx->iState = PH7_CTX_STATE_COMPLETED;
+		VmCtxFreeFinishedBody(pVm, pCtx);
 		return SXRET_OK;
 	}
 #endif
@@ -1037,9 +1040,11 @@ static sxi32 VmFinishCtxRun(ph7_vm *pVm, ph7_exec_ctx *pCtx, ph7_exec_ctx *pOldC
 	if( rc == PH7_EXCEPTION ){
 		pCtx->iState = PH7_CTX_STATE_CLOSED;
 		pCtx->bThrew = 1;
+		VmCtxFreeFinishedBody(pVm, pCtx);
 		return PH7_EXCEPTION;
 	}
 	pCtx->iState = PH7_CTX_STATE_COMPLETED;
+	VmCtxFreeFinishedBody(pVm, pCtx);
 	return SXRET_OK;
 }
 /*
@@ -1336,6 +1341,8 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 	if( pFrame == 0 ){
 		return;
 	}
+	/* php's compiled-variable order, while the frame still names its function */
+	VmOrderFrameLocals(pVm, pFrame);
 	/* The activation's hold on the function it was running, the same one
 	 * VmLeaveFrame gives back for a live frame. */
 	if( pFrame->pUserData ){
@@ -1372,6 +1379,28 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 	/* Drop a resume target pointing at this detached frame before we free it (ROOT B). */
 	VmDropResumeTarget(pVm,pFrame);
 	SyMemBackendPoolFree(&pVm->sAllocator, pFrame);
+}
+/*
+ * A coroutine whose body is OVER -- it returned, or a throw left it -- has no
+ * more use for its frame: php frees a generator's (and a fiber's) variables
+ * right there, so their destructors run as the body ends and not whenever the
+ * Generator/Fiber object happens to go. The by-reference parameters it aliased
+ * are given back with it. VmReleaseExecCtx finds both already gone.
+ */
+static void VmCtxFreeFinishedBody(ph7_vm *pVm, ph7_exec_ctx *pCtx)
+{
+	sxu32 n;
+	sxu32 *aIdx;
+	if( pCtx->pFrame == 0 || pCtx->pParkedSegment != 0 ){
+		return;
+	}
+	VmFreeDetachedFrame(pVm, pCtx->pFrame);
+	pCtx->pFrame = 0;
+	aIdx = (sxu32 *)SySetBasePtr(&pCtx->aByRefArg);
+	for( n = 0; n < SySetUsed(&pCtx->aByRefArg); n++ ){
+		PH7_VmReleaseUnheldSlot(pVm, aIdx[n]);
+	}
+	SySetReset(&pCtx->aByRefArg);
 }
 /*
  * Free a parked deep-suspend segment (stage 4) whose fiber was abandoned while
@@ -3840,6 +3869,30 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 				if( rc != SXRET_OK ){
 					return rc;
 				}
+			}
+		}
+	}
+	/* Positional actuals past every formal (no variadic took them): php keeps them
+	 * in the frame -- func_get_args() reads them and they live as long as the body
+	 * does. The ordinary call's anonymous `[n]apArg` locals. */
+	if( (nFormal == 0 || (aFormalArg[nFormal-1].iFlags & VM_FUNC_ARG_VARIADIC) == 0)
+	 && (sxu32)nPos > nFormal ){
+		sxu32 k;
+		for( k = nFormal; k < (sxu32)nPos; k++ ){
+			char zName[32];
+			SyString sArgName;
+			ph7_value *pObj;
+			if( apArg[k] == 0 ){
+				continue;
+			}
+			sArgName.nByte = SyBufferFormat(zName,sizeof(zName),"[%u]apArg",k);
+			sArgName.zString = zName;
+			pObj = VmExtractMemObj(pVm, &sArgName, TRUE, TRUE);
+			if( pObj ){
+				PH7_MemObjStore(apArg[k], pObj);
+				sSlot.nIdx = pObj->nIdx;
+				sSlot.pUserData = 0;
+				SySetPut(&pExecCtx->pFrame->sArg, &sSlot);
 			}
 		}
 	}
