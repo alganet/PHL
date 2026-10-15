@@ -2047,6 +2047,7 @@ static sxi32 GenStateEmitListRefBind(ph7_gen_state *pGen,SyToken *pTarget,SyToke
  * normal assignment (the value sits below the lvalue-load, exactly as in
  * GenStateEmitExprCode where the assignment RHS precedes the LHS load).
  */
+static int GenStateListTargetStyle(SyToken *pStart,SyToken *pEnd);
 static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 {
 	SyString sTmp = { 0, 0 };
@@ -2059,7 +2060,9 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 	pScanIn = pGen->pIn;
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pNext) ){
 		SyToken *pArrow = GenStateFindTopLevelArrow(pGen->pIn,pNext);
-		if( pArrow < pNext && &pArrow[1] < pNext && (pArrow[1].nType & PH7_TK_AMPER/*'&'*/) ){
+		if( pArrow < pNext && &pArrow[1] < pNext && ((pArrow[1].nType & PH7_TK_AMPER/*'&'*/)
+		 || (GenStateListTargetStyle(&pArrow[1],pNext) && PH7_GenStateListSpanHasRef(&pArrow[1],pNext))) ){
+			/* A nested level that binds by reference counts too. */
 			bAnyRef = 1;
 		}
 		pGen->pIn = &pNext[1];
@@ -2112,7 +2115,10 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 		 * answer for the keyed spelling as much as for the positional one),
 		 * but a NON-array source yields NULL + a per-key "Cannot use <type> as array"
 		 * warning instead of char-indexing a string (matching PHP's OP_LOAD_LIST path). */
-		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,7,0,0);
+		/* A nested level that binds by reference is a WRITE position, as in
+		 * GenStateCompileSeqListBody: the bind has to reach this element. */
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
+			(GenStateListTargetStyle(pTarget,pNext) && PH7_GenStateListSpanHasRef(pTarget,pNext)) ? 1 : 7,0,0);
 		if( pTarget < pNext && ( (pTarget->nType & PH7_TK_OSB)
 			|| ( (pTarget->nType & PH7_TK_KEYWORD)
 				&& SX_PTR_TO_INT(pTarget->pUserData) == PH7_TKWRD_LIST ) ) ){
