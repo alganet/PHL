@@ -642,6 +642,9 @@ static int OoLoadsEngineConstant(ph7_vm *pVm,VmInstr *pIn,int iEngine)
 		zName++;
 		nName--;
 	}
+	if( nName > 2 && zName[0] == '_' && zName[1] == '_' ){
+		return 0; /* a magic constant left to the run time (a trait's __CLASS__) */
+	}
 	pEntry = SyHashGet(&pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }

@@ -1577,6 +1577,9 @@ static int GenStateLoadsEngineConstant(ph7_gen_state *pGen,VmInstr *pIn)
 		zName++;
 		nName--;
 	}
+	if( nName > 2 && zName[0] == '_' && zName[1] == '_' ){
+		return 0; /* a magic constant left to the run time (a trait's __CLASS__) */
+	}
 	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }

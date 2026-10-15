@@ -1265,6 +1265,73 @@ PH7_PRIVATE sxi32 PH7_CompileLangConstruct(ph7_gen_state *pGen,sxi32 iCompileFla
 	return SXRET_OK;
 }
 /*
+ * The class __CLASS__ names at compile time, as php's compiler resolves it: the
+ * method's class (closures and arrow functions are transparent, a named
+ * function is a boundary that answers none), the class body's own for a
+ * constant or property default, and none at the top level. A parameter
+ * default asks the function whose signature is compiling. *pbTrait is set when
+ * that class is a trait, which php leaves to the run time.
+ */
+static ph7_class * GenStateLexicalClass(ph7_gen_state *pGen,int *pbTrait)
+{
+	GenBlock *pBlock = pGen->pCurrent;
+	ph7_vm_func *pSig = pGen->pSigFunc;
+	ph7_class *pClass = 0;
+	*pbTrait = 0;
+	if( pGen->iInMemberDefault > 0 ){
+		pClass = pGen->pCurClass;
+		goto Done;
+	}
+	if( pSig ){
+		if( pSig->iFlags & VM_FUNC_CLASS_METHOD ){
+			pClass = (ph7_class *)pSig->pUserData;
+			goto Done;
+		}
+		if( (pSig->iFlags & (VM_FUNC_CLOSURE|VM_FUNC_ARROW|VM_FUNC_STATIC_CL)) == 0 ){
+			goto Done; /* a named function's parameter */
+		}
+	}
+	while( pBlock ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			ph7_vm_func *pFunc = (ph7_vm_func *)pBlock->pUserData;
+			if( pFunc->iFlags & VM_FUNC_CLASS_METHOD ){
+				pClass = (ph7_class *)pFunc->pUserData;
+				goto Done;
+			}
+			if( (pFunc->iFlags & (VM_FUNC_CLOSURE|VM_FUNC_ARROW|VM_FUNC_STATIC_CL)) == 0 ){
+				goto Done; /* a named function: no class, even inside a method */
+			}
+		}
+		pBlock = pBlock->pParent;
+	}
+	pClass = pGen->pCurClass;
+Done:
+	if( pClass && (pClass->iFlags & PH7_CLASS_TRAIT) ){
+		*pbTrait = 1;
+	}
+	return pClass;
+}
+/*
+ * Fold __CLASS__ into a literal when php's compiler would (not in a trait):
+ * TRUE with the literal's index in *pnIdx (SXU32_HIGH when out of memory).
+ */
+static int GenStateFoldClassMagic(ph7_gen_state *pGen,sxu32 *pnIdx)
+{
+	int bTrait;
+	ph7_class *pClass = GenStateLexicalClass(pGen,&bTrait);
+	ph7_value *pObj;
+	if( bTrait ){
+		return 0;
+	}
+	pObj = PH7_ReserveConstObj(pGen->pVm,pnIdx);
+	if( pObj == 0 ){
+		*pnIdx = SXU32_HIGH;
+		return 1;
+	}
+	PH7_MemObjInitFromString(pGen->pVm,pObj,pClass ? &pClass->sName : 0);
+	return 1;
+}
+/*
  * Compile a node holding a variable declaration.
  * According to the PHP language reference
  *  Variables in PHP are represented by a dollar sign followed by the name of the variable.
@@ -1608,6 +1675,19 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				PH7_MemObjInitFromString(pGen->pVm,pObj,&sNs);
 			}else{
 				PH7_MemObjInitFromString(pGen->pVm,pObj,0);
+			}
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+			return SXRET_OK;
+	}else if( pStr->nByte == sizeof("__CLASS__") - 1
+		&& SyMemcmp(pStr->zString,"__CLASS__",sizeof("__CLASS__")-1) == 0
+		&& GenStateFoldClassMagic(&(*pGen),&nIdx) ){
+			/* php folds __CLASS__ at compile time (zend_try_ct_eval_magic_const):
+			 * the class that LEXICALLY encloses it, so a closure rebound to
+			 * another scope still answers its own class -- and "" outside any.
+			 * Only a trait's is left to the run time, as the using class. */
+			if( nIdx == SXU32_HIGH ){
+				PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+				return SXERR_ABORT;
 			}
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
