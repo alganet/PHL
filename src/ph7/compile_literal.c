@@ -2260,6 +2260,16 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 	 * list. */
 	pClassifyIn = pGen->pIn;
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pNext) ){
+		if( pGen->pIn < pNext && (pGen->pIn->nType & PH7_TK_ARRAY_OP) ){
+			/* `list(=> $b)`: an entry that opens with its arrow has no key, which
+			 * php's grammar refuses before anything is judged -- the arrow is the
+			 * token it names, wanting the list's own closer. */
+			int bShort = pGen->pTokenSet && pGen->pEnd < (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				+ SySetUsed(pGen->pTokenSet) && (pGen->pEnd->nType & PH7_TK_CSB);
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,bShort ? "\"]\"" : "\")\"");
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		if( pGen->pIn >= pNext ){
 			nEmpty++;
 		}else if( GenStateFindTopLevelArrow(pGen->pIn,pNext) < pNext ){
