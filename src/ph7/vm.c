@@ -1003,6 +1003,23 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 	if( (pClass->iFlags & PH7_CLASS_HIDDEN) == 0 ){
 		return SXRET_OK;
 	}
+	if( pClass->zDeclFatal ){
+		/* The link refusal php raises from the declaration (see ph7_class). */
+		ProcConsumer xSavedErr = pGen->xErr;
+		void *pSavedErrData = pGen->pErrData;
+		sxu32 nErr = pGen->nErr;
+		pGen->xErr = pVm->pEngine->xConf.xErr;
+		pGen->pErrData = pVm->pEngine->xConf.pErrData;
+		pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
+		PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,"%s",pClass->zDeclFatal);
+		pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
+		pGen->nErr = nErr;
+		pGen->xErr = xSavedErr;
+		pGen->pErrData = pSavedErrData;
+		pVm->iExitStatus = 255;
+		pVm->bHaltRequested = 1;
+		return SXERR_ABORT;
+	}
 	pEntry = SyHashGet(&pVm->hClass,(const void *)pClass->sName.zString,pClass->sName.nByte);
 	for( pPrev = pEntry ? (ph7_class *)pEntry->pUserData : 0 ; pPrev ; pPrev = pPrev->pNextName ){
 		const char *zKind;

@@ -4984,7 +4984,7 @@ PH7_PRIVATE sxu32 PH7_ClassAbstractGap(ph7_vm *pVm,ph7_class *pClass,SyBlob *pMs
  * instantiates it. An ANONYMOUS one is not asked here -- see PH7_VmNewAnonAbstractGap,
  * the OP_NEW half.
  */
-static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass)
+static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass,int bWhereRun)
 {
 	SyBlob sMsg;
 	sxi32 rc;
@@ -4993,6 +4993,15 @@ static sxi32 GenStateCheckAbstractMethods(ph7_gen_state *pGen,ph7_class *pClass)
 	}
 	SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
 	if( PH7_ClassAbstractGap(pGen->pVm,pClass,&sMsg) == 0 ){
+		SyBlobRelease(&sMsg);
+		return SXRET_OK;
+	}
+	if( bWhereRun ){
+		/* php links a class it does not early-bind where its statement runs, so
+		 * the code above the declaration runs first (and `php -l` never sees the
+		 * refusal). Keep the sentence for PH7_VmDeclareHiddenClass. */
+		pClass->zDeclFatal = SyMemBackendStrDup(&pGen->pVm->sAllocator,
+			(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));
 		SyBlobRelease(&sMsg);
 		return SXRET_OK;
 	}
@@ -7242,7 +7251,16 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		}
 		/* Check for unimplemented abstract methods in concrete classes */
 		if( rc == SXRET_OK ){
-			sxi32 rcCheck = GenStateCheckAbstractMethods(&(*pGen),pClass);
+			/* php's early binding rule (GenStateGuardClassRedeclaration's): an
+			 * unconditional top-level class with no interface, trait, enum or
+			 * __toString and no late-bound parent is linked at compile time. */
+			int bWhereRun = !pGen->pVm->bCompilingBuiltin && !pGen->bDeclCheck
+				&& GenStateUnconditionalTopLevel(pGen)
+				&& (SySetUsed(&aInterfaces) > 0 || SySetUsed(&aUseEntries) > 0
+				 || (pClass->iFlags & PH7_CLASS_ENUM)
+				 || SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1)
+				 || (pClass->pBase && (pClass->pBase->iFlags & PH7_CLASS_LATEBIND)));
+			sxi32 rcCheck = GenStateCheckAbstractMethods(&(*pGen),pClass,bWhereRun);
 			if( rcCheck == SXERR_ABORT ){
 				SySetRelease(&aUseEntries);
 				SySetRelease(&aInterfaces);

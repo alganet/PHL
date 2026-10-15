@@ -2548,6 +2548,9 @@ struct PH7_NativeArithCtx
 struct ph7_class
 {
 	ph7_class *pBase;     /* Base class if any */
+	char *zDeclFatal;     /* A link-time refusal php raises only where the declaration
+	                       * RUNS (a class it does not early-bind): the sentence, raised
+	                       * by PH7_VmDeclareHiddenClass. NULL when there is none. */
 	SyHash hDerived;      /* Derived [child] classes */
 	SyString sName;       /* Class full qualified name */
 	SyString sDisp;       /* The name a MESSAGE shows, aliasing sName's buffer. The two differ
