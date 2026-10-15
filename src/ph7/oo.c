@@ -746,6 +746,7 @@ static ph7_class_attr * OoCompileClassConstant(ph7_vm *pVm,ph7_class *pScope,VmI
 	}
 	pAttr = PH7_ClassExtractConstant(pClass,sName.zString,sName.nByte);
 	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
+	 || (pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE) /* an object, never its backing value */
 	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
 		return 0;
 	}
