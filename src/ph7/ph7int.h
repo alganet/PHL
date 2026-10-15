@@ -1137,6 +1137,8 @@ struct ph7_gen_state
 	                       * Saved/restored with pCurClass. */
 	/* Whose SIGNATURE is being parsed, for php's scope-keyword screen -- see iSigScope. */
 #define PH7_SIGSCOPE_MEMBER  0
+	struct ph7_vm_func *pSigFunc; /* the function whose PARAMETER LIST is compiling: its defaults
+	                       * name it in __FUNCTION__/__METHOD__ before its block opens */
 #define PH7_SIGSCOPE_CLOSURE 1
 #define PH7_SIGSCOPE_FUNC    2
 	int iSigScope;       /* Whose SIGNATURE is being parsed, for php's scope-keyword screen

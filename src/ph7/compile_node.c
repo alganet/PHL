@@ -1699,12 +1699,13 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				/* Point to the upper block */
 				pBlock = pBlock->pParent;
 			}
-			if( pBlock == 0 ){
+			if( pBlock == 0 && pGen->pSigFunc == 0 ){
 				/* Called in the global scope,load NULL */
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
 			}else{
-				/* Extract the target function/method */
-				ph7_vm_func *pFunc = (ph7_vm_func *)pBlock->pUserData;
+				/* Extract the target function/method -- a parameter default's is the
+				 * function whose signature is compiling. */
+				ph7_vm_func *pFunc = pGen->pSigFunc ? pGen->pSigFunc : (ph7_vm_func *)pBlock->pUserData;
 				int bMethod = (pStr->zString[2] == 'M'); /* __METHOD__ vs __FUNCTION__ */
 				pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
 				if( pObj == 0 ){

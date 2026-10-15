@@ -145,7 +145,22 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
  * complex agrument values.Please refer to the official documentation for more information
  * on these extension.
  */
+static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx);
+/*
+ * The parameter list of pFunc. Its defaults compile before the function's own
+ * block is entered, so the function they belong to is lent to the magic
+ * constants (pSigFunc): `function f($x = __FUNCTION__)` is "f" in php.
+ */
 PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx)
+{
+	ph7_vm_func *pSaved = pGen->pSigFunc;
+	sxi32 rc;
+	pGen->pSigFunc = pFunc;
+	rc = GenStateCollectFuncArgsBody(pFunc,pGen,pEnd,bCtorCtx,bAbstractCtx);
+	pGen->pSigFunc = pSaved;
+	return rc;
+}
+static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx)
 {
 	ph7_vm_func_arg sArg; /* Current processed argument */
 	SyToken *pIn;  /* Token stream */
