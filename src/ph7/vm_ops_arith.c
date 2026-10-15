@@ -943,8 +943,8 @@ PH7_PRIVATE VmOpRc VmExecOpSpaceship(ph7_vm *pVm,VmExecState *pState,VmInstr *pI
 	rc = PH7_MemObjCmp(pNos,pTos,FALSE,0);
 	VM_CMP_REFUSAL_ROUTE()
 	rc = (rc > 0) - (rc < 0);   /* normalize to exactly -1, 0 or 1 */
+	PH7_MemObjRelease(pNos);    /* op1 before op2, as php frees them */
 	VmPopOperand(&pTos,1);
-	PH7_MemObjRelease(pTos);
 	pTos->x.iVal = rc;
 	MemObjSetType(pTos,MEMOBJ_INT);
 	VM_EXIT_BREAK;
@@ -1030,14 +1030,17 @@ PH7_PRIVATE VmOpRc VmExecOpLe(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 	}else{
 		rc = rc < 0;
 	}
-	VmPopOperand(&pTos,1);
 	if( !pInstr->iP2 ){
-		/* Push comparison result without taking the jump */
-		PH7_MemObjRelease(pTos);
+		/* Push comparison result without taking the jump. The LEFT operand
+		 * goes first, as php frees op1 before op2 (OP_GT/OP_GE are php's
+		 * swapped `<`/`<=`, so they keep the right-first order). */
+		PH7_MemObjRelease(pNos);
+		VmPopOperand(&pTos,1);
 		pTos->x.iVal = rc;
 		/* Invalidate any prior representation */
 		MemObjSetType(pTos,MEMOBJ_BOOL);
 	}else{
+		VmPopOperand(&pTos,1);
 		if( rc ){
 			/* Jump to the desired location */
 			pc = pInstr->iP2 - 1;
@@ -1070,14 +1073,17 @@ PH7_PRIVATE VmOpRc VmExecOpTne(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 	rc = PH7_MemObjCmp(pNos,pTos,TRUE,0);
 	VM_CMP_REFUSAL_ROUTE()
 	rc = rc != 0;
-	VmPopOperand(&pTos,1);
 	if( !pInstr->iP2 ){
-		/* Push comparison result without taking the jump */
-		PH7_MemObjRelease(pTos);
+		/* Push comparison result without taking the jump. The LEFT operand
+		 * goes first, as php frees op1 before op2 (OP_GT/OP_GE are php's
+		 * swapped `<`/`<=`, so they keep the right-first order). */
+		PH7_MemObjRelease(pNos);
+		VmPopOperand(&pTos,1);
 		pTos->x.iVal = rc;
 		/* Invalidate any prior representation */
 		MemObjSetType(pTos,MEMOBJ_BOOL);
 	}else{
+		VmPopOperand(&pTos,1);
 		if( rc ){
 			/* Jump to the desired location */
 			pc = pInstr->iP2 - 1;
@@ -1112,14 +1118,17 @@ PH7_PRIVATE VmOpRc VmExecOpTeq(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 	rc = PH7_MemObjCmp(pNos,pTos,TRUE,0);
 	VM_CMP_REFUSAL_ROUTE()
 	rc = rc == 0;
-	VmPopOperand(&pTos,1);
 	if( !pInstr->iP2 ){
-		/* Push comparison result without taking the jump */
-		PH7_MemObjRelease(pTos);
+		/* Push comparison result without taking the jump. The LEFT operand
+		 * goes first, as php frees op1 before op2 (OP_GT/OP_GE are php's
+		 * swapped `<`/`<=`, so they keep the right-first order). */
+		PH7_MemObjRelease(pNos);
+		VmPopOperand(&pTos,1);
 		pTos->x.iVal = rc;
 		/* Invalidate any prior representation */
 		MemObjSetType(pTos,MEMOBJ_BOOL);
 	}else{
+		VmPopOperand(&pTos,1);
 		if( rc ){
 			/* Jump to the desired location */
 			pc = pInstr->iP2 - 1;
@@ -1156,14 +1165,17 @@ PH7_PRIVATE VmOpRc VmExecOpNeq(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 	}else{
 		rc = rc != 0;
 	}
-	VmPopOperand(&pTos,1);
 	if( !pInstr->iP2 ){
-		/* Push comparison result without taking the jump */
-		PH7_MemObjRelease(pTos);
+		/* Push comparison result without taking the jump. The LEFT operand
+		 * goes first, as php frees op1 before op2 (OP_GT/OP_GE are php's
+		 * swapped `<`/`<=`, so they keep the right-first order). */
+		PH7_MemObjRelease(pNos);
+		VmPopOperand(&pTos,1);
 		pTos->x.iVal = rc;
 		/* Invalidate any prior representation */
 		MemObjSetType(pTos,MEMOBJ_BOOL);
 	}else{
+		VmPopOperand(&pTos,1);
 		if( rc ){
 			/* Jump to the desired location */
 			pc = pInstr->iP2 - 1;
