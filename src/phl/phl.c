@@ -97,13 +97,14 @@ static void FatalSilent(void)
  */
 static void Help(void)
 {
-	puts("phl [-h|--help|-b|-i|-l|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile] path/to/php_file [script args]");
+	puts("phl [-h|--help|-b|-i|-l|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
 #ifdef PHL_ENABLE_SERVER
 	puts("phl -S host:port [-t docroot] [router.php]");
 #endif
 	puts("\t-b: Dump PH7 byte-code instructions");
 	puts("\t-i: Display interpreter information and exit");
 	puts("\t-l: Syntax-check (lint) the given file and exit");
+	puts("\t-n: Use no php.ini file (phl reads one only when -c names it)");
 	puts("\t-r code: Run code from command line (no tags needed)");
 #ifdef PHL_ENABLE_SERVER
 	puts("\t-S host:port: Start the built-in development server");
@@ -1406,6 +1407,9 @@ int main(int argc,char **argv)
 			}else{
 				FatalCode("Too many -d directives",1);
 			}
+		}else if( c == 'n' ){
+			/* php's -n: no php.ini files. phl searches for none to begin with, and
+			 * php's -n still reads the one a -c names, so there is nothing to undo. */
 		}else if( c == 'c' ){
 			/* php CLI parity: -c file loads php.ini directives from a file
 			 * (name=value lines; [sections] and ;/# comments ignored). */
