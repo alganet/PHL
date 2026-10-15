@@ -526,7 +526,14 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 	 }
 	 return SXRET_OK;
  }
- /*
+ #ifndef PH7_DISABLE_BUILTIN_FUNC
+/* Collect decoded Basic credentials (the tiny build has no base64 decoder). */
+static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
+{
+	return SyBlobAppend((SyBlob *)pUserData,pData,nLen);
+}
+#endif
+/*
   * Process a full HTTP request and populate the appropriate arrays
   * such as $_SERVER,$_GET,$_POST,$_COOKIE,$_REQUEST,... with the information
   * extracted from the raw HTTP request. As an extension Symisc introduced
@@ -628,23 +635,33 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 			 pHeader->sValue.zString,(int)pHeader->sValue.nByte);
 	 }
 	 pHeader = 0;
-	  /* 'PHP_AUTH_DIGEST': When doing Digest HTTP authentication this variable is set to the 'Authorization'
-	   * header sent by the client (which you should then use to make the appropriate validation).
-	   */
+	 /* php_handle_auth_data(): `Basic` credentials become PHP_AUTH_USER and
+	  * PHP_AUTH_PW (base64-decoded, split at the first ':'), `Digest` ones
+	  * PHP_AUTH_DIGEST (what follows the scheme), and any other scheme
+	  * nothing -- the header itself is HTTP_AUTHORIZATION above. */
 	 pValue = VmHttpExtractHeaderValue(&sHeader,"Authorization",sizeof("Authorization")-1);
-	 if( pValue ){
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "PHP_AUTH_DIGEST",
-			 pValue->zString,
-			 pValue->nByte
-		 );
-		 ph7_vm_config(pVm,
-			 PH7_VM_CONFIG_SERVER_ATTR,
-			 "PHP_AUTH",
-			 pValue->zString,
-			 pValue->nByte
-		 );
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 if( pValue && pValue->nByte > sizeof("Basic ")-1
+	  && SyStrnicmp(pValue->zString,"Basic ",sizeof("Basic ")-1) == 0 ){
+		 SyBlob sCred;
+		 SyBlobInit(&sCred,&pVm->sAllocator);
+		 if( SyBase64Decode(&pValue->zString[sizeof("Basic ")-1],pValue->nByte - (sizeof("Basic ")-1),
+			 VmHttpAuthConsumer,&sCred) == SXRET_OK ){
+			 const char *zCred = (const char *)SyBlobData(&sCred);
+			 sxu32 nCred = SyBlobLength(&sCred),i;
+			 for( i = 0 ; i < nCred && zCred[i] != ':' ; ++i ){}
+			 if( i < nCred ){
+				 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_AUTH_USER",zCred,(int)i);
+				 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_AUTH_PW",&zCred[i+1],(int)(nCred - i - 1));
+			 }
+		 }
+		 SyBlobRelease(&sCred);
+	 }else
+#endif
+	 if( pValue && pValue->nByte > sizeof("Digest ")-1
+	  && SyStrnicmp(pValue->zString,"Digest ",sizeof("Digest ")-1) == 0 ){
+		 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_AUTH_DIGEST",
+			 &pValue->zString[sizeof("Digest ")-1],(int)(pValue->nByte - (sizeof("Digest ")-1)));
 	 }
 	 /* Install all clients HTTP headers in the $_HEADER superglobal */
 	 pHeaderArray = PH7_VmExtractSuper(&(*pVm),"_HEADER",sizeof("_HEADER")-1);
