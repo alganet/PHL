@@ -129,6 +129,36 @@ static int GenStateRefuseReservedName(ph7_gen_state *pGen,const SyString *pName,
 	}
 	return 1;
 }
+/*
+ * Whether the token after `var` begins a TYPE (`var int $x`, `var ?A $a`,
+ * `var (A&B)|null $c`): php's grammar takes one there as after any property
+ * modifier. A modifier keyword is no type -- `var static $x` and `var readonly`
+ * stay php's parse errors.
+ */
+static int GenStateVarTypeStarts(const SyToken *pTok)
+{
+	if( (pTok->nType & (PH7_TK_LPAREN|PH7_TK_NSSEP))
+	 || ((pTok->nType & PH7_TK_OP) && pTok->sData.nByte == 1 && pTok->sData.zString[0] == '?') ){
+		return 1;
+	}
+	if( pTok->sData.nByte == sizeof("readonly")-1
+	 && SyStrnicmp(pTok->sData.zString,"readonly",sizeof("readonly")-1) == 0 ){
+		return 0;
+	}
+	if( pTok->nType & PH7_TK_KEYWORD ){
+		sxi32 nKw = SX_PTR_TO_INT(pTok->pUserData);
+		switch( nKw ){
+		case PH7_TKWRD_STATIC: case PH7_TKWRD_FUNCTION:
+		case PH7_TKWRD_CONST: case PH7_TKWRD_VAR: case PH7_TKWRD_PUBLIC:
+		case PH7_TKWRD_PROTECTED: case PH7_TKWRD_PRIVATE: case PH7_TKWRD_FINAL:
+		case PH7_TKWRD_ABSTRACT:
+			return 0;
+		default:
+			return 1;
+		}
+	}
+	return (pTok->nType & PH7_TK_ID) != 0 && (pTok->nType & PH7_TK_OP) == 0;
+}
 static sxi32 GenStateGuardClassRedeclaration(ph7_gen_state *pGen,ph7_class *pClass,
 	int bEarlyBindable)
 {
@@ -3024,7 +3054,8 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		pGen->pIn++; /* Jump the 'var' keyword */
-		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
+		if( pGen->pIn >= pGen->pEnd
+		 || ((pGen->pIn->nType & PH7_TK_DOLLAR) == 0 && !GenStateVarTypeStarts(pGen->pIn)) ){
 			rc = PH7_GenSyntaxError(&(*pGen),
 				(pGen->pIn < pGen->pEnd) ? pGen->pIn : 0,"variable");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
