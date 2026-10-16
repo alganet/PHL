@@ -6236,6 +6236,24 @@ case PH7_OP_FOREACH_STEP: {
 	break;
 						  }
 /*
+ * OP_FOREACH_FREE * * P3
+ * End this activation's walk of the foreach statement P3 (see VmExecOpForeachFree).
+ */
+case PH7_OP_FOREACH_FREE: {
+	VmOpRc rcOp;
+	sState.pTos = pTos;
+	sState.pc = pc;
+	rcOp = VmExecOpForeachFree(&(*pVm),&sState,pInstr);
+	pTos = sState.pTos;
+	pc = sState.pc;
+	if( rcOp == VM_OP_ABORT ){
+		goto Abort;
+	}else if( rcOp == VM_OP_EXCEPTION ){
+		goto Exception;
+	}
+	break;
+						  }
+/*
  * OP_MEMBER P1 P2
  * Load class attribute/method on the stack.
  */

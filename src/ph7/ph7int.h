@@ -5642,6 +5642,13 @@ enum ph7_vm_op {
                          * one at ZEND_DECLARE_CONST, so a name read before the statement
                          * is undefined and a second declaration of a taken name warns
                          * and keeps the first value, exactly as define() does. */
+  ,PH7_OP_FOREACH_FREE  /* End the foreach walk p3 (ph7_foreach_info) where its statement
+                         * ends -- every way out lands here: the subject was empty, the
+                         * walk ran dry, or a `break` left it. php frees the iterator
+                         * there (FE_FREE), so a generator left mid-loop runs its pending
+                         * `finally` and an object the subject held dies at the loop's
+                         * end, not when the activation does. A no-op once the walk ran
+                         * dry, which already ended it. */
 };
 /*
  * PH7_OP_CATCH_JMP.iP1 payload. Both halves are nesting depths of the source, never
@@ -8347,6 +8354,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
+PH7_PRIVATE VmOpRc VmExecOpForeachFree(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 /* vm_error.c — error/diagnostics/type-enforcement machinery shared with vm.c */
 PH7_PRIVATE sxi32 PH7_VmErrPhpBit(sxi32 iErr);
 PH7_PRIVATE void VmGetFrameContext(ph7_vm *pVm,const char **pzFuncName,int *pnFuncLen);

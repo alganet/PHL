@@ -22,6 +22,70 @@
 #define sState (*pState)
 
 /*
+ * OP_FOREACH_FREE: the foreach statement p3 ends here, so this activation's walk
+ * of it ends too -- and with it every walk the activation began INSIDE that loop
+ * and left unfinished (`break 2` out of an inner foreach), which are the steps
+ * pushed after it, newest first. A walk that ran dry has already ended, and a
+ * subject that was never iterable began none, so then there is nothing to find.
+ *
+ * Ending a walk drops its hold on the subject, which can be the last one: a
+ * generator left suspended runs its `finally`, an object runs __destruct(), and
+ * either may throw -- parked by the boundary rail and routed here, as unset()
+ * routes one.
+ */
+PH7_PRIVATE VmOpRc VmExecOpForeachFree(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
+{
+	ph7_value *pTos = pState->pTos;
+	ph7_value *pStack = pState->pStack;
+	VmInstr *aInstr = pState->aInstr;
+	sxi32 pc = pState->pc;
+	sxi32 rc;
+	ph7_foreach_info *pInfo = (ph7_foreach_info *)pInstr->p3;
+	VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
+	ph7_foreach_step *pStep;
+	SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
+	if( pFrame == 0 || pInfo == 0 ){
+		VM_EXIT_BREAK;
+	}
+	for( pStep = pFrame->pForeachSteps ; pStep ; pStep = pStep->pNextFrameStep ){
+		if( pStep->pInfo == pInfo ){
+			break;
+		}
+	}
+	if( pStep == 0 ){
+		VM_EXIT_BREAK;
+	}
+	for(;;){
+		ph7_foreach_step *pHead = pFrame->pForeachSteps;
+		int bLast;
+		if( pHead == 0 ){
+			break;
+		}
+		bLast = (pHead == pStep);
+		/* Detach before releasing, as VmReleaseFrameForeachSteps does: the
+		 * release can re-enter the VM. */
+		pFrame->pForeachSteps = pHead->pNextFrameStep;
+		pHead->pNextFrameStep = 0;
+		if( pHead->pInfo ){
+			VmForeachStepRelease(&(*pVm),pHead->pInfo,pHead);
+		}else{
+			SyMemBackendPoolFree(&pVm->sAllocator,pHead);
+		}
+		if( bLast ){
+			break;
+		}
+	}
+	if( pVm->nBoundaryRc != 0 ){
+		rc = pVm->nBoundaryRc;
+		pVm->nBoundaryRc = 0;
+		if( rc == PH7_ABORT ){
+			VM_EXIT_ABORT;
+		}
+		PH7_THROW_ROUTE_MIDEXPR(rc)
+	}
+	VM_EXIT_BREAK;
+}
+/*
  * OP_FOREACH_STEP: advance one foreach iteration (hashmap cursor, Iterator
  * protocol, or object-attribute walk). Body moved verbatim from the
  * OP_FOREACH_STEP arm of VmByteCodeExecBody; arm-terminal breaks became

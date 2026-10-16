@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3486 @@
+@@ -5,67 +5,3481 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -61,7 +61,7 @@
 +.....E................E..E...............E........E..E....W.. 1708 / 3485 ( 49%)
 +................................................E.........SS. 1769 / 3485 ( 50%)
 +........E..........EES..........................EE...E....... 1830 / 3485 ( 52%)
-+...E.....EE...E....E.W..................F.................... 1891 / 3485 ( 54%)
++...E.....EE...E....E.W....................................... 1891 / 3485 ( 54%)
 +.........................................EE.................. 1952 / 3485 ( 56%)
  ............................................................. 2013 / 3485 ( 57%)
  ............................................................. 2074 / 3485 ( 59%)
@@ -3233,7 +3233,7 @@
 +
 +--
 +
-+There were 13 failures:
++There were 12 failures:
 +
 +1) Doctrine\Tests\ORM\Functional\DefaultTimeExpressionXmlTest::testUsingTimeRelatedDefaultExpressionCausesAnOrmDeprecationAndNoDbalDeprecation
 +Expected deprecation with identifier 'https://github.com/doctrine/orm/issues/12252' was not triggered by code executed in test.
@@ -3266,12 +3266,7 @@
 +@ROOT@/tests/Tests/ORM/Functional/SecondLevelCacheManyToManyTest.php:209
 +.
 +
-+6) Doctrine\Tests\ORM\Hydration\AbstractHydratorTest::testToIterableIfYieldAndBreakBeforeFinishAlwaysCleansUp
-+Failed asserting that actual size 1 matches expected size 0.
-+
-+@ROOT@/tests/Tests/ORM/Hydration/AbstractHydratorTest.php:138
-+
-+7) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityIndexFlagsAndPartialIndexes
++6) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityIndexFlagsAndPartialIndexes
 +Failed asserting that two arrays are equal.
 +--- Expected
 ++++ Actual
@@ -3287,7 +3282,7 @@
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:143
 +
-+8) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityUniqueConstraints
++7) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityUniqueConstraints
 +Failed asserting that two arrays are equal.
 +--- Expected
 ++++ Actual
@@ -3304,7 +3299,7 @@
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:164
 +
-+9) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityOptions
++8) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testEntityOptions
 +Failed asserting that two arrays are equal.
 +--- Expected
 ++++ Actual
@@ -3318,7 +3313,7 @@
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:186
 +
-+10) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testFieldOptions
++9) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testFieldOptions
 +Failed asserting that two arrays are equal.
 +--- Expected
 ++++ Actual
@@ -3334,7 +3329,7 @@
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:311
 +
-+11) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testIdFieldOptions
++10) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testIdFieldOptions
 +Failed asserting that two arrays are equal.
 +--- Expected
 ++++ Actual
@@ -3348,12 +3343,12 @@
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:319
 +
-+12) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testBooleanValuesForOptionIsSetCorrectly
++11) Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testBooleanValuesForOptionIsSetCorrectly
 +Failed asserting that null is of type bool.
 +
 +@ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:339
 +
-+13) Doctrine\Tests\ORM\Tools\DebugTest::testExportObjectWithReference
++12) Doctrine\Tests\ORM\Tools\DebugTest::testExportObjectWithReference
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -3525,5 +3520,5 @@
 +Undefined array key "unsigned"
 +
 +ERRORS!
-+Tests: 3485, Assertions: 10464, Errors: 246, Failures: 13, Warnings: 3, Skipped: 61, Incomplete: 2.
++Tests: 3485, Assertions: 10464, Errors: 246, Failures: 12, Warnings: 3, Skipped: 61, Incomplete: 2.
 +@exit@ 2

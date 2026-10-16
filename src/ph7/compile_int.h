@@ -34,6 +34,9 @@ typedef struct Label         Label;
                                         * forbids jumping OUT of one, which is the only rule
                                         * that tells the two apart. Set on BOTH the legacy
                                         * (detached) and the ROOT C inline finally. */
+#define GEN_BLOCK_FOREACH     0x1000   /* A foreach loop (with GEN_BLOCK_LOOP): pUserData is its
+                                        * ph7_foreach_info, so a break/continue that LEAVES it
+                                        * can end its walk (PH7_OP_FOREACH_FREE) on the way out */
 /* Kinds of try/catch scope recorded in ph7_gen_state.aScope. */
 #define GEN_SCOPE_TRY        1  /* a legacy try, whose finally is a detached mini-program */
 #define GEN_SCOPE_TRY_INLINE 2  /* a ROOT C inline try (generator body) */

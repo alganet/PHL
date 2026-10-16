@@ -10780,6 +10780,8 @@ static const char * VmInstrToString(sxi32 nOp)
 		                    zOp = "4EACH_INIT "; break;
 	case PH7_OP_FOREACH_STEP:
 						    zOp = "4EACH_STEP "; break;
+	case PH7_OP_FOREACH_FREE:
+						    zOp = "4EACH_FREE "; break;
 	default:
 		break;
 	}

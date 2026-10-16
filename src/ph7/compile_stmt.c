@@ -306,6 +306,21 @@ Synchronize:
 static sxi32 GenStateLoopJumpOp(ph7_gen_state *pGen,GenBlock *pLoop,sxi32 *piP1,
 	GenJumpScope *pCross)
 {
+	/* A foreach the jump LEAVES -- one nested inside the target loop -- ends its walk
+	 * first, innermost out, the way php emits an FE_FREE for each at the jump: `break
+	 * 2` and `continue 2` out of an inner foreach release its subject here, and a
+	 * generator it was walking runs its pending `finally`. The target loop itself is
+	 * not left by a `continue`, and a `break` lands on its own FREE. Emitted at the
+	 * jump site, so a try the jump crosses still covers a throw from that release. */
+	{
+		GenBlock *pBlock = pGen->pCurrent;
+		while( pBlock && pBlock != pLoop && (pBlock->iFlags & GEN_BLOCK_FUNC) == 0 ){
+			if( (pBlock->iFlags & GEN_BLOCK_FOREACH) && pBlock->pUserData ){
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,0,0,pBlock->pUserData,0);
+			}
+			pBlock = pBlock->pParent;
+		}
+	}
 	/* The loop encloses the break by construction, so the walk always reaches it. Note the
 	 * walk EMITS the crossed trys' POP_EXCEPTIONs as it goes, before the caller can see
 	 * pCross->nFinally and reject: a statement about to be fatal therefore leaves a few
@@ -2457,6 +2472,8 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	}
 	/* Zero the structure */
 	SyZero(pInfo,sizeof(ph7_foreach_info));
+	pForeachBlock->iFlags |= GEN_BLOCK_FOREACH;
+	pForeachBlock->pUserData = pInfo;
 	/* Initialize structure fields */
 	SySetInit(&pInfo->aStep,&pGen->pVm->sAllocator,sizeof(ph7_foreach_step *));
 	/* Check if we have a key field. Scan only for a top-level '=>' so a keyed
@@ -2691,8 +2708,10 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	}
 	/* Emit the unconditional jump to the start of the loop */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,pForeachBlock->nFirstInstr,0,0);
-	/* Fix all jumps now the destination is resolved */
+	/* Fix all jumps now the destination is resolved: the empty subject, the walk
+	 * running dry and every `break` land on the FREE that ends the walk. */
 	GenStateFixJumps(pForeachBlock,-1,PH7_VmInstrLength(pGen->pVm));
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,0,0,pInfo,0);
 	/* Release the loop block */
 	GenStateLeaveBlock(pGen,0);
 	/* Statement successfully compiled */
