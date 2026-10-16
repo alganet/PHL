@@ -597,6 +597,25 @@ PH7_PRIVATE int vm_builtin_class_alias(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	/* Point to the class */
 	pClass = (ph7_class *)pEntry->pUserData;
+	{
+		/* php's zend_assert_valid_class_name, ahead of the redeclaration test: a
+		 * reserved word is an uncatchable fatal, quoting the alias as given. */
+		SyString sAlias;
+		SyStringInitFromBuf(&sAlias,zNew,nNew);
+		if( PH7_IsReservedClassName(&sAlias) ){
+			/* php quotes the LOWERCASED name, the key it was about to file. */
+			char zLow[16];
+			sxu32 k;
+			for( k = 0 ; k < nNew && k < sizeof(zLow)-1 ; ++k ){
+				zLow[k] = (char)SyToLower((unsigned char)zNew[k]);
+			}
+			zLow[k] = 0;
+			PH7_VmFatalError(pCtx->pVm,"Cannot use \"%s\" as a class alias as it is reserved",zLow);
+			pCtx->pVm->iExitStatus = 255;
+			pCtx->pVm->bHaltRequested = 1;
+			return PH7_ABORT;
+		}
+	}
 	if( nNew > 0 && PH7_VmClassEntry(pCtx->pVm,zNew,nNew) != 0 ){
 		/* The alias name is already a declared class/interface/trait/enum. php
 		 * refuses and — this is php's own quirk, not a slip — names the file and

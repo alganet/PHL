@@ -1370,6 +1370,7 @@ typedef struct ph7_vm_func ph7_vm_func;
 #define PH7_FATAL_TRACE_COMPILE 0 /* see ph7_gen_state::iFatalTrace */
 #define PH7_FATAL_TRACE_RUNTIME 1
 #define PH7_FATAL_TRACE_NONE    2
+#define PH7_FATAL_TRACE_NATIVE  3 /* RUNTIME, raised inside a C builtin: its frame is #0 */
 /*
  * A compile refusal php's PARSER raises by throwing a CompileError (the modifier
  * rules, `__HALT_COMPILER()` off the outermost scope): to PH7_GenCompileError it is
@@ -8961,6 +8962,7 @@ PH7_PRIVATE sxi32 PH7_HashmapInsertByRef(ph7_hashmap *pMap,ph7_value *pKey,sxu32
 PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap_node *pEntry);
 PH7_PRIVATE int PH7_HighlightFileText(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bShebang,SyBlob *pOut);
 PH7_PRIVATE int PH7_HighlightFileOut(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bShebang);
+PH7_PRIVATE int PH7_IsReservedClassName(const SyString *pName);
 PH7_PRIVATE sxi32 PH7_HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest);
 PH7_PRIVATE sxi32 PH7_HashmapUnion(ph7_hashmap *pLeft,ph7_hashmap *pRight);
 PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore);

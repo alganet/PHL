@@ -4488,7 +4488,12 @@ PH7_PRIVATE int PH7_IsClassNameToken(const SyToken *pTok)
 		return 0;
 	}
 	if( pTok->nType & PH7_TK_KEYWORD ){
-		return GenStateClassNameKeywordOk(&pTok->sData);
+		/* `int`, `self`, `object`... are keywords here and identifiers in php's
+		 * scanner, which hands them to its compiler to refuse as RESERVED names --
+		 * so they name a class far enough to be refused that way. `static` is a
+		 * keyword in php too. */
+		return GenStateClassNameKeywordOk(&pTok->sData)
+			|| (PH7_IsReservedClassName(&pTok->sData) && !GenStateNameIs(&pTok->sData,"static"));
 	}
 	if( (pTok->nType & PH7_TK_ID) == 0 ){
 		return 0;
@@ -7157,7 +7162,8 @@ PH7_PRIVATE void PH7_GenAppendFatalTrace(ph7_vm *pVm,SyBlob *pOut,int iTraceKind
 	 * a compile error before it pushes that activation. */
 	VmBuildBacktrace(&(*pVm),
 		(PH7_VmIniGetBool(&(*pVm),"zend.exception_ignore_args",1) ? 0x2 : 0)
-		| (iTraceKind == PH7_FATAL_TRACE_RUNTIME ? 0 : 0x4),0,pTrace);
+		| (iTraceKind == PH7_FATAL_TRACE_RUNTIME || iTraceKind == PH7_FATAL_TRACE_NATIVE ? 0 : 0x4)
+		| (iTraceKind == PH7_FATAL_TRACE_NATIVE ? 0x8 : 0),0,pTrace);
 	PH7_VmTraceToString(&(*pVm),pTrace,TRUE,pOut);
 	ph7_release_value(&(*pVm),pTrace);
 }

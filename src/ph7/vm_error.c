@@ -4514,7 +4514,11 @@ PH7_PRIVATE sxi32 PH7_VmFatalError(ph7_vm *pVm,const char *zFormat,...)
 		SyBlobInit(&sOut,&pVm->sAllocator);
 		SyBlobAppend(&sOut,SyBlobData(&sMsg),SyBlobLength(&sMsg));
 		VmDiagnosticLocation(&sOut,pFile,nLine);
-		PH7_GenAppendFatalTrace(&(*pVm),&sOut,PH7_FATAL_TRACE_RUNTIME);
+		/* A builtin running in this activation raised it (class_alias()): php's
+		 * trace names that call as its #0. */
+		PH7_GenAppendFatalTrace(&(*pVm),&sOut,
+			(pVm->pNativeCall && pVm->pNativeCall->pFrame == (void *)pVm->pFrame)
+				? PH7_FATAL_TRACE_NATIVE : PH7_FATAL_TRACE_RUNTIME);
 		VmEmitFatalReport(&(*pVm),"Fatal error",
 			(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
 		SyBlobRelease(&sOut);

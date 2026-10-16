@@ -109,6 +109,26 @@ static void GenStateClassMsgName(const SyString *pName,SyString *pOut)
 	}
 	SyStringInitFromBuf(pOut,pName->zString,n);
 }
+/*
+ * php's zend_is_reserved_class_name screen over a declaration's name: TRUE when the
+ * name is refused, with php's sentence for the kind (zKind: "a class", "an
+ * interface", "a trait", "an enum") and the cursor past the head. *pRc carries
+ * the error call's answer.
+ */
+static int GenStateRefuseReservedName(ph7_gen_state *pGen,const SyString *pName,sxu32 nLine,
+	const char *zKind,sxi32 *pRc)
+{
+	if( !PH7_IsReservedClassName(pName) ){
+		return 0;
+	}
+	*pRc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+		"Cannot use \"%z\" as %s name as it is reserved",pName,zKind);
+	while( pGen->pIn < pGen->pEnd
+	    && (pGen->pIn->nType & (PH7_TK_OCB/*'{'*/|PH7_TK_SEMI/*';'*/)) == 0 ){
+		pGen->pIn++;
+	}
+	return 1;
+}
 static sxi32 GenStateGuardClassRedeclaration(ph7_gen_state *pGen,ph7_class *pClass,
 	int bEarlyBindable)
 {
@@ -3982,6 +4002,9 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	pGen->pIn++;
 	/* Extract interface name */
 	pName = &pGen->pIn->sData;
+	if( GenStateRefuseReservedName(pGen,pName,pGen->pIn->nLine,"an interface",&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* Advance the stream cursor */
 	pGen->pIn++;
 	/* Build FQN and obtain a raw class */ {
@@ -6778,21 +6801,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		}
 		/* Extract class name */
 		pName = &pGen->pIn->sData;
-		if( PH7_IsReservedClassName(pName) ){
-			/* php's compiler-side screen (zend_is_reserved_class_name): the scanner
-			 * hands these over as identifiers and the compiler refuses them, quoting
-			 * the name as WRITTEN. `class Null {}` and `class void {}` used to
-			 * compile here and are fatals in php. */
-			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
-				"Cannot use \"%z\" as a class name as it is reserved",pName);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-			while( pGen->pIn < pGen->pEnd
-			    && (pGen->pIn->nType & (PH7_TK_OCB/*'{'*/|PH7_TK_SEMI/*';'*/)) == 0 ){
-				pGen->pIn++;
-			}
-			return SXRET_OK;
+		/* php's compiler-side screen (zend_is_reserved_class_name): the scanner
+		 * hands these over as identifiers and the compiler refuses them, quoting
+		 * the name as WRITTEN. `class Null {}` and `class void {}` used to
+		 * compile here and are fatals in php. */
+		if( GenStateRefuseReservedName(pGen,pName,pGen->pIn->nLine,
+				(iFlags & PH7_CLASS_ENUM) ? "an enum" : "a class",&rc) ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 		/* Advance the stream cursor */
 		pGen->pIn++;
@@ -7978,7 +7993,7 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	SySetInit(&aUseEntries,&pGen->pVm->sAllocator,sizeof(TraitUseEntry));
 	/* Jump the 'trait' keyword */
 	pGen->pIn++;
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_ID) == 0 ){
+	if( pGen->pIn >= pGen->pEnd || !PH7_IsClassNameToken(pGen->pIn) ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Invalid trait name");
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -7990,6 +8005,10 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	}
 	/* Extract trait name */
 	pName = &pGen->pIn->sData;
+	if( GenStateRefuseReservedName(pGen,pName,pGen->pIn->nLine,"a trait",&rc) ){
+		SySetRelease(&aUseEntries);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	pGen->pIn++;
 	/* Build FQN and obtain a raw class */ {
 		SyBlob sFQN;
@@ -8217,7 +8236,7 @@ PH7_PRIVATE int GenStateStartsEnumDecl(SyToken *pIn,SyToken *pEnd)
 	return (pIn->nType & PH7_TK_ID)
 		&& pIn->sData.nByte == sizeof("enum")-1
 		&& SyStrnicmp(pIn->sData.zString,"enum",sizeof("enum")-1) == 0
-		&& &pIn[1] < pEnd && (pIn[1].nType & PH7_TK_ID);
+		&& &pIn[1] < pEnd && ((pIn[1].nType & PH7_TK_ID) || PH7_IsClassNameToken(&pIn[1]));
 }
 /*
  * Return TRUE when the token stream starts a CLOSURE EXPRESSION at statement
