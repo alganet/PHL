@@ -5049,16 +5049,25 @@ static void VmResetFuncStatics(ph7_vm_func *pFunc)
 	}
 }
 /*
- * Tear down one run-time closure's per-instantiation ph7_vm_func: reset its
- * (template-shared) statics, release its captured-by-value environment, then free
+ * Tear down one run-time closure's per-instantiation ph7_vm_func: release its own
+ * statics, release its captured-by-value environment, then free
  * the name buffer and the structure. The caller owns unlinking the hFunction row.
  */
 static void VmFreeRuntimeClosure(ph7_vm *pVm,ph7_vm_func *pFunc)
 {
 	ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
 	const char *zName = SyStringData(&pFunc->sName);
+	ph7_vm_func_static_var *aStatic = (ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic);
 	sxu32 k;
-	VmResetFuncStatics(pFunc);
+	/* Its statics are its own (OP_LOAD_CLOSURE copied the records), so they go
+	 * with it: the slot's pin is the static's one hold on its value. */
+	for( k = 0 ; k < SySetUsed(&pFunc->aStatic) ; ++k ){
+		if( aStatic[k].nIdx != SXU32_HIGH ){
+			VmUnpinMemObjSlot(&(*pVm),aStatic[k].nIdx);
+			aStatic[k].nIdx = SXU32_HIGH;
+		}
+	}
+	SySetRelease(&pFunc->aStatic);
 	for( k = 0 ; k < SySetUsed(&pFunc->aClosureEnv) ; ++k ){
 		PH7_MemObjRelease(&aEnv[k].sValue);
 		if( (aEnv[k].iFlags & VM_FUNC_ARG_BY_REF) && aEnv[k].nIdx != SXU32_HIGH ){

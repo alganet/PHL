@@ -1006,7 +1006,10 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	 * here and route such a lambda through the per-instance closure path (a global
 	 * no-capture lambda peeks NULL and stays a shared function). */
 	ph7_class *pLoadScope = (pFunc->iFlags & VM_FUNC_CLOSURE) ? 0 : PH7_VmPeekDeclaringClass(pVm);
-	if( (pFunc->iFlags & VM_FUNC_CLOSURE) || pLoadScope ){
+	/* ...and so is one that declares `static` variables: each Closure object counts
+	 * its own (two closures one factory returned do not share a counter), which only
+	 * a per-instance copy can hold. */
+	if( (pFunc->iFlags & VM_FUNC_CLOSURE) || pLoadScope || SySetUsed(&pFunc->aStatic) > 0 ){
 		ph7_vm_func_closure_env *aEnv,*pEnv,sEnv;
 		ph7_vm_func *pClosure;
 		char *zName;
@@ -1029,7 +1032,20 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		/* Perform a structure assignment on read-only items */
 		pClosure->aArgs = pFunc->aArgs;
 		pClosure->aByteCode = pFunc->aByteCode;
-		pClosure->aStatic = pFunc->aStatic;
+		/* Every closure an instantiation makes has statics of its OWN (php: two
+		 * closures one factory returned count separately): the records are copied
+		 * with their slot unset, so the first call into this copy initializes it.
+		 * The initializer bytecode stays the declaration's. */
+		SySetInit(&pClosure->aStatic,&pVm->sAllocator,sizeof(ph7_vm_func_static_var));
+		{
+			ph7_vm_func_static_var *aTpl = (ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic);
+			sxu32 k;
+			for( k = 0 ; k < SySetUsed(&pFunc->aStatic) ; ++k ){
+				ph7_vm_func_static_var sOwn = aTpl[k];
+				sOwn.nIdx = SXU32_HIGH;
+				SySetPut(&pClosure->aStatic,(const void *)&sOwn);
+			}
+		}
 		pClosure->iFlags = pFunc->iFlags;
 		/* An in-class no-capture lambda routed here (pLoadScope set) must be a
 		 * real closure so PH7_VmClassMemberAccess honors its pUserData scope. */
