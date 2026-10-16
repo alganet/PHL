@@ -824,6 +824,21 @@ static ph7_class_attr * GenStateExtractProperty(ph7_class *pClass,const char *zN
 	return PH7_ClassExtractAttribute(pClass,zName,nByte);
 }
 /*
+ * Replace pDst's attribute spans with pSrc's. A declaration list --
+ * `#[A] public $p, $q;`, `#[A] const X = 1, Y = 2;` -- gives its groups to
+ * EVERY member: the list keeps the pending spans aside before its first member
+ * consumes them, and hands them back for each later one.
+ */
+static void GenStateCopyAttrSpans(SySet *pDst,SySet *pSrc)
+{
+	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(pSrc);
+	sxu32 n;
+	SySetReset(pDst);
+	for( n = 0 ; n < SySetUsed(pSrc) ; n++ ){
+		SySetPut(pDst,(const void *)&aT[n]);
+	}
+}
+/*
  * Copy a parsed declared type onto a freshly created class attribute (property,
  * promoted property or class constant). nType/pClass/pTypeName/iTypeFlags come
  * straight from GenStateParseUnionTypeDecl; for a union the alternatives are
@@ -857,10 +872,14 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 	SyString sTypeClass;
 	SyString sTypeText;
 	SySet aUnionAlts;
+	SySet aGroupAttrs;    /* the list's #[...] groups, for each constant */
+	int bGroupTaken = 0;  /* the first constant has consumed them */
 	sxi32 iTypeFlags = 0;
 	SyStringInitFromBuf(&sTypeClass,0,0);
 	SyStringInitFromBuf(&sTypeText,0,0);
 	SySetInit(&aUnionAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
+	SySetInit(&aGroupAttrs,&pGen->pVm->sAllocator,sizeof(ph7_trivia));
+	GenStateCopyAttrSpans(&aGroupAttrs,&pGen->aPendingAttrs);
 	/* Extract visibility level */
 	iProtection = GetProtectionLevel(iProtection);
 	/* Mark as constant */
@@ -1009,6 +1028,10 @@ loop:
 	pCons = PH7_NewClassAttr(pGen->pVm,pName,nLine,iProtection,iFlags|iTypeFlags);
 	if( pCons ){
 		GenStateConsumeDoc(&(*pGen),&pCons->sDoc);
+		if( bGroupTaken ){
+			GenStateCopyAttrSpans(&pGen->aPendingAttrs,&aGroupAttrs);
+		}
+		bGroupTaken = 1;
 		if( GenStateConsumeAttrs(&(*pGen),&pCons->aAttrs) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -1074,9 +1097,11 @@ loop:
 		}
 	}
 	SySetRelease(&aUnionAlts);
+	SySetRelease(&aGroupAttrs);
 	return SXRET_OK;
 Synchronize:
 	SySetRelease(&aUnionAlts);
+	SySetRelease(&aGroupAttrs);
 	/* Synchronize with the first semi-colon */
 	while(pGen->pIn < pGen->pEnd && ((pGen->pIn->nType & PH7_TK_SEMI/*';'*/) == 0) ){
 		pGen->pIn++;
@@ -1385,9 +1410,15 @@ static sxi32 GenStateCompileClassAttr(ph7_gen_state *pGen,sxi32 iProtection,sxi3
 	SySet aUnionAlts;
 	sxi32 iTypeFlags = 0;
 	int bRealLit = 0;
+	SySet aGroupAttrs;              /* the declaration's #[...] groups, for each property */
+	const SyString *pGroupProp = 0; /* the first property, once it has taken them */
 	SyStringInitFromBuf(&sTypeClass,0,0);
 	SyStringInitFromBuf(&sTypeText,0,0);
 	SySetInit(&aUnionAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
+	/* `#[A] public $p, $q;` gives A to every property of the list, its arguments
+	 * compiled as the first property's (__PROPERTY__ there is "p" for $q too). */
+	SySetInit(&aGroupAttrs,&pGen->pVm->sAllocator,sizeof(ph7_trivia));
+	GenStateCopyAttrSpans(&aGroupAttrs,&pGen->aPendingAttrs);
 	/* In a readonly class (PHP 8.2) every declared instance property is readonly;
 	 * the per-property readonly rules below then apply uniformly (a static or
 	 * untyped property, or one with a default, raises the same PHP-exact fatal). */
@@ -1538,8 +1569,13 @@ loop:
 		const SyString *pSaveProp = pGen->pDeclProp;
 		GenBlock *pSavePropBlock = pGen->pDeclPropBlock;
 		GenStateConsumeDoc(&(*pGen),&pAttr->sDoc);
-		/* an argument's __PROPERTY__ names this property, as in its default */
-		pGen->pDeclProp = &pAttr->sName;
+		/* an argument's __PROPERTY__ names the list's first property */
+		if( pGroupProp ){
+			GenStateCopyAttrSpans(&pGen->aPendingAttrs,&aGroupAttrs);
+		}else{
+			pGroupProp = &pAttr->sName;
+		}
+		pGen->pDeclProp = pGroupProp;
 		pGen->pDeclPropBlock = pGen->pCurrent;
 		rc = GenStateConsumeAttrs(&(*pGen),&pAttr->aAttrs);
 		pGen->pDeclProp = pSaveProp;
@@ -1714,6 +1750,7 @@ loop:
 		}
 		pGen->bMemberBlockEnd = 1;
 		SySetRelease(&aUnionAlts);
+		SySetRelease(&aGroupAttrs);
 		return SXRET_OK;
 	}
 	if( iFlags & PH7_CLASS_ATTR_ABSTRACT ){
@@ -1752,6 +1789,7 @@ loop:
 		}
 	}
 	SySetRelease(&aUnionAlts);
+	SySetRelease(&aGroupAttrs);
 	return SXRET_OK;
 Synchronize:
 	/* Synchronize with the first semi-colon */
@@ -1759,6 +1797,7 @@ Synchronize:
 		pGen->pIn++;
 	}
 	SySetRelease(&aUnionAlts);
+	SySetRelease(&aGroupAttrs);
 	return SXERR_CORRUPT;
 }
 /*
