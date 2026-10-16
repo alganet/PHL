@@ -1743,18 +1743,31 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 			}
 		}
 		if( !bOwnBody ){
+			/* COMPILED, into a scratch container nothing runs, with nothing but its
+			 * grammar allowed to complain (nParseOnly): an array literal or an
+			 * interpolated string is only parsed when it is compiled, so building
+			 * the tree alone missed `for (;;[1 2])`. */
 			SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
 			sxu32 nErrBefore = pGen->nErr;
-			ph7_expr_node *pRoot = 0;
-			SySet sNode;
+			SySet aScratch;
+			SySet *pInstrContainer;
+			GenBlock *pScratchBlock = 0;
 			pGen->pIn = pPostStart;
 			pGen->pEnd = pEnd;
-			pGen->zClauseCloser = "\")\"";
-			GenStateEnableClauseVoidCasts(&(*pGen),1);
-			SySetInit(&sNode,&pGen->pVm->sAllocator,sizeof(ph7_expr_node *));
-			rc = PH7_ExprMakeTree(&(*pGen),&sNode,&pRoot);
-			PH7_ExprFreeTree(&(*pGen),&sNode);
-			SySetRelease(&sNode);
+			SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+			pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+			PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+			rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
+			if( rc == SXRET_OK ){
+				pGen->zClauseCloser = "\")\"";
+				GenStateEnableClauseVoidCasts(&(*pGen),1);
+				pGen->nParseOnly++;
+				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_STMT_ROOT,0);
+				pGen->nParseOnly--;
+				GenStateLeaveBlock(&(*pGen),0);
+			}
+			PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+			SySetRelease(&aScratch);
 			pGen->zClauseCloser = 0;
 			pGen->pIn = pSaveIn;
 			pGen->pEnd = pSaveEnd;
