@@ -2822,6 +2822,33 @@ OutOfMem:
  * Compile a standard PHP function.
  *  Refer to the block-comment above for more information.
  */
+/*
+ * The words php's scanner lexes as KEYWORDS (zend_language_scanner's reserved set,
+ * magic constants and __halt_compiler included) -- none can name a function, where
+ * `readonly`, `enum`, `self` or `int` can. Compared case-insensitively.
+ */
+static int GenStateIsPhpReservedWord(const SyString *pWord)
+{
+	static const char *const azReserved[] = {
+		"abstract","and","array","as","break","callable","case","catch","class","clone",
+		"const","continue","declare","default","die","do","echo","else","elseif","empty",
+		"enddeclare","endfor","endforeach","endif","endswitch","endwhile","eval","exit",
+		"extends","final","finally","fn","for","foreach","function","global","goto","if",
+		"implements","include","include_once","instanceof","insteadof","interface","isset",
+		"list","match","namespace","new","or","print","private","protected","public",
+		"require","require_once","return","static","switch","throw","trait","try","unset",
+		"use","var","while","xor","yield","__class__","__dir__","__file__","__function__",
+		"__line__","__method__","__namespace__","__trait__","__property__","__halt_compiler"
+	};
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(azReserved) ; ++i ){
+		sxu32 n = (sxu32)SyStrlen(azReserved[i]);
+		if( pWord->nByte == n && SyStrnicmp(pWord->zString,azReserved[i],n) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE sxi32 PH7_CompileFunction(ph7_gen_state *pGen)
 {
 	SyString *pName;
@@ -2847,6 +2874,39 @@ PH7_PRIVATE sxi32 PH7_CompileFunction(ph7_gen_state *pGen)
 			return SXERR_ABORT;
 		}
 		/* Sychronize with the next semi-colon or braces*/
+		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_OCB)) == 0 ){
+			pGen->pIn++;
+		}
+		return SXRET_OK;
+	}
+	if( GenStateIsPhpReservedWord(&pGen->pIn->sData) ){
+		/* A word php's scanner lexes as a KEYWORD cannot name a function: its
+		 * grammar wants the `(` of an anonymous one there. Several are plain
+		 * identifiers (or builtins) here, so `function echo() {}` compiled. */
+		const SyString *pW = &pGen->pIn->sData;
+		if( pW->nByte > 4 && pW->zString[0] == '_' && pW->zString[1] == '_' ){
+			/* A magic constant is an identifier to this lexer and a TOKEN to php's,
+			 * which names it in its canonical upper case. */
+			char zUp[32];
+			sxu32 k;
+			for( k = 0 ; k < pW->nByte && k < sizeof(zUp)-1 ; ++k ){
+				zUp[k] = (char)SyToUpper((unsigned char)pW->zString[k]);
+			}
+			zUp[k] = 0;
+			if( SyStrnicmp(zUp,"__HALT_COMPILER",sizeof("__HALT_COMPILER")-1) == 0 ){
+				/* php spells this one lowercase */
+				for( k = 0 ; zUp[k] ; ++k ){
+					zUp[k] = (char)SyToLower((unsigned char)zUp[k]);
+				}
+			}
+			rc = PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
+				"syntax error, unexpected token \"%s\", expecting \"(\"",zUp);
+		}else{
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"(\"");
+		}
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_OCB)) == 0 ){
 			pGen->pIn++;
 		}
