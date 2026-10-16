@@ -1653,7 +1653,7 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 	VmInstr *aInstr = (VmInstr *)SySetBasePtr(&pFunc->aByteCode);
 	sxu32 nMax = SySetUsed(&pFunc->aArgs) + SySetUsed(&pFunc->aClosureEnv) + SySetUsed(&pFunc->aByteCode);
 	sxu32 *aLine;
-	sxu32 i,j,nBody;
+	sxu32 i,j,nBody,nSrcEnd;
 	SXUNUSED(j);
 	if( pFunc->bCvOrdered ){
 		return;
@@ -1699,7 +1699,26 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 			VmCvAdd(pFunc,aLine,aSrc[i].sName.zString,aSrc[i].sName.nByte,aSrc[i].nLine);
 		}
 	}
+	nSrcEnd = pFunc->nCvOrder;
 	VmCvScan(pFunc,aLine,aInstr,SySetUsed(&pFunc->aByteCode),0);
+	{
+		/* A name the parser noted keeps the line it noted it on: a loop condition's
+		 * bytecode sits on the loop's FIRST line, but php compiles it after the body
+		 * (PH7_GenCvDefer moved those names, and their line, behind it). */
+		VmCvSrc *aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
+		for( i = 0 ; i < SySetUsed(&pFunc->aCvSrc) ; ++i ){
+			if( aSrc[i].nLine < 1 ){
+				continue;
+			}
+			for( j = nBody ; j < nSrcEnd ; ++j ){
+				if( pFunc->aCvOrder[j].nByte == aSrc[i].sName.nByte
+				 && SyMemcmp(pFunc->aCvOrder[j].zString,aSrc[i].sName.zString,aSrc[i].sName.nByte) == 0 ){
+					aLine[j] = aSrc[i].nLine;
+					break;
+				}
+			}
+		}
+	}
 #undef CV_ADD
 	/* Stable insertion sort of the body's names by first line */
 	for( i = nBody + 1 ; i < pFunc->nCvOrder ; ++i ){

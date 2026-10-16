@@ -6709,6 +6709,61 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
  * order is the order its compiler meets them, which is SOURCE order and not the
  * bytecode's (an assignment stores its target last). See ph7_vm_func::aCvSrc.
  */
+/*
+ * The function whose body is compiling, as PH7_GenNoteCvName finds it.
+ */
+static ph7_vm_func *GenCvFunc(ph7_gen_state *pGen)
+{
+	GenBlock *pBlock;
+	for( pBlock = pGen->pCurrent ; pBlock ; pBlock = pBlock->pParent ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			return (ph7_vm_func *)pBlock->pUserData;
+		}
+	}
+	return 0;
+}
+/*
+ * How many names the compiling function has noted so far (PH7_GenCvDefer).
+ */
+PH7_PRIVATE sxu32 PH7_GenCvMark(ph7_gen_state *pGen)
+{
+	ph7_vm_func *pFunc = GenCvFunc(pGen);
+	return pFunc ? SySetUsed(&pFunc->aCvSrc) : 0;
+}
+/*
+ * Move the names first noted in [nFrom,nTo) behind every name noted since, as
+ * first met on nLine. php compiles a loop's condition AFTER its body (and a for's
+ * step clause between the two), so a name the condition introduces is numbered
+ * after the body's -- while this parser met it first.
+ */
+PH7_PRIVATE void PH7_GenCvDefer(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,sxu32 nLine)
+{
+	ph7_vm_func *pFunc = GenCvFunc(pGen);
+	VmCvSrc *aSrc,*aTmp;
+	sxu32 n,nUsed,nMove;
+	if( pFunc == 0 ){
+		return;
+	}
+	nUsed = SySetUsed(&pFunc->aCvSrc);
+	if( nTo > nUsed || nFrom >= nTo || nTo == nUsed ){
+		return; /* nothing to move, or nothing noted after it */
+	}
+	nMove = nTo - nFrom;
+	aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
+	aTmp = (VmCvSrc *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nMove * sizeof(VmCvSrc));
+	if( aTmp == 0 ){
+		return;
+	}
+	SyMemcpy((const void *)&aSrc[nFrom],(void *)aTmp,nMove * sizeof(VmCvSrc));
+	for( n = nTo ; n < nUsed ; ++n ){
+		aSrc[n - nMove] = aSrc[n];
+	}
+	for( n = 0 ; n < nMove ; ++n ){
+		aTmp[n].nLine = nLine;
+		aSrc[nUsed - nMove + n] = aTmp[n];
+	}
+	SyMemBackendFree(&pGen->pVm->sAllocator,aTmp);
+}
 PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 {
 	GenBlock *pBlock = pGen->pCurrent;

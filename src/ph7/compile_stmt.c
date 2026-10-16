@@ -1346,6 +1346,7 @@ PH7_PRIVATE sxi32 PH7_CompileWhile(ph7_gen_state *pGen)
 	GenBlock *pWhileBlock = 0;
 	SyToken *pTmp,*pEnd = 0;
 	sxu32 nFalseJump;
+	sxu32 nCvCond,nCvBody; /* the names the condition noted (PH7_GenCvDefer) */
 	sxi32 rc;
 	/* Jump the 'while' keyword */
 	pGen->pIn++;
@@ -1387,7 +1388,9 @@ PH7_PRIVATE sxi32 PH7_CompileWhile(ph7_gen_state *pGen)
 	pTmp = pGen->pEnd;
 	pGen->pEnd = pEnd;
 	/* Compile the expression */
+	nCvCond = PH7_GenCvMark(pGen);
 	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+	nCvBody = PH7_GenCvMark(pGen);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
@@ -1412,6 +1415,8 @@ PH7_PRIVATE sxi32 PH7_CompileWhile(ph7_gen_state *pGen)
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	/* php compiles the condition after the body: its new names come second. */
+	PH7_GenCvDefer(pGen,nCvCond,nCvBody,pGen->pIn[-1].nLine);
 	/* Emit the unconditional jump to the start of the loop */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,pWhileBlock->nFirstInstr,0,0);
 	/* Fix all jumps now the destination is resolved */
@@ -1610,6 +1615,8 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	SyToken *pTmp,*pPostStart,*pEnd = 0;
 	GenBlock *pForBlock = 0;
 	sxu32 nFalseJump;
+	sxu32 nCvCond,nCvStep,nCvBody; /* the names each clause noted (PH7_GenCvDefer) */
+	sxu32 nBodyEndLine;
 	sxi32 rc;
 	/* Jump the 'for' keyword */
 	pGen->pIn++;
@@ -1693,7 +1700,9 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		}
 		return SXRET_OK;
 	}
+	nCvCond = PH7_GenCvMark(pGen);
 	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+	nCvStep = PH7_GenCvMark(pGen);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
@@ -1763,10 +1772,17 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	pGen->nCommaExprOk--;
 	pGen->pIn  = &pEnd[1]; /* Jump the trailing parenthesis ')' */
 	pGen->pEnd = pTmp;
+	nCvBody = PH7_GenCvMark(pGen);
 	rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDFOR);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	/* php compiles the step clause after the body and the condition after
+	 * that: the names each first introduced follow the body's, in that order.
+	 * (A step read ahead noted its names before the body; one with a body of
+	 * its own is compiled below, after it.) */
+	nBodyEndLine = pGen->pIn[-1].nLine;
+	PH7_GenCvDefer(pGen,nCvStep,nCvBody,nBodyEndLine);
 	/* Fix post-continue jumps */
 	if( SySetUsed(&pForBlock->aPostContFix) > 0 ){
 		JumpFixup *aPost;
@@ -1812,6 +1828,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
 		}
 	}
+	PH7_GenCvDefer(pGen,nCvCond,nCvStep,nBodyEndLine);
 	/* Emit the unconditional jump to the start of the loop */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,pForBlock->nFirstInstr,0,0);
 	/* Fix all jumps now the destination is resolved */
