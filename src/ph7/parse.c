@@ -534,7 +534,9 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 		}
 	}
-	if( iParen != 0 || iSquare != 0 || iQuesty != 0 || iBraces != 0){
+	/* An unmatched `?` is left to ExprMakeTree: php names the first token its then
+	 * expression cannot take, which only the tree knows. */
+	if( iParen != 0 || iSquare != 0 || iBraces != 0){
 		/* The token php stops on is the statement's terminator, past this slice;
 		 * inside an argument list it still wants the list's `)`. */
 		SyToken *pStop = PH7_ExprTokenInStream(pGen,pGen->pEnd);
@@ -2654,6 +2656,33 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 	 }
 	 return pMin;
  }
+ /*
+  * The token just PAST a (sub)tree: the largest exclusive end across it, so the
+  * token php's parser stops on when the expression is complete but the grammar
+  * wanted more (a ternary's `:`, its else expression).
+  */
+ static SyToken * ExprSubtreePastToken(ph7_expr_node *pNode)
+ {
+	 SyToken *pMax;
+	 SyToken *pChild;
+	 if( pNode == 0 ){
+		 return 0;
+	 }
+	 pMax = pNode->pEnd;
+	 pChild = ExprSubtreePastToken(pNode->pLeft);
+	 if( pChild && (pMax == 0 || pChild > pMax) ){
+		 pMax = pChild;
+	 }
+	 pChild = ExprSubtreePastToken(pNode->pRight);
+	 if( pChild && (pMax == 0 || pChild > pMax) ){
+		 pMax = pChild;
+	 }
+	 pChild = ExprSubtreePastToken(pNode->pCond);
+	 if( pChild && (pMax == 0 || pChild > pMax) ){
+		 pMax = pChild;
+	 }
+	 return pMax;
+ }
 /*
  * TRUE when php's grammar cannot apply the postfix operator iOp ('(' call,
  * '[', '->', '?->', '::') to the bare term pNode. A NUMBER, a heredoc and a
@@ -3666,6 +3695,7 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		  if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_QUESTY && pNode->pLeft == 0
 			  && pNode->pCond == 0 ){
 			  sxi32 iNest = 1;
+			  SyToken *pColonPast = 0; /* the token past the `:` (an elvis clears its slot) */
 			  if( iLeft < 0 || !NODE_ISTERM(iLeft) ){
 				  /* Missing condition */
 				  rc = PH7_GenSyntaxError(pGen,pNode->pStart,0);
@@ -3711,6 +3741,19 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				  /* Elvis operator (?:): pLeft stays NULL.
 				   * NODE_ISTERM() recognizes this node as complete via pCond. */
 			  }
+			  if( iRight >= nToken ){
+				  /* No `:` at all, and the then expression is complete: php stops on
+				   * the token past it (the statement's `;`, a group's `)`, an
+				   * argument's `,`) where it wanted the `:`. */
+				  SyToken *pPast = iCur + 1 < nToken ? ExprSubtreePastToken(apNode[iCur + 1])
+					  : pNode->pEnd; /* nothing after the `?` */
+				  rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pPast),0);
+				  if( rc != SXERR_ABORT ){
+					  rc = SXERR_SYNTAX;
+				  }
+				  return rc;
+			  }
+			  pColonPast = apNode[iRight] ? apNode[iRight]->pEnd : 0;
 			  apNode[iCur + 1] = 0;
 			  if( iRight + 1 < nToken ){
 				  /* Recurse and process the else expression */
@@ -3722,7 +3765,9 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				  pNode->pRight = apNode[iRight + 1];
 				  apNode[iRight + 1] =  apNode[iRight] = 0;
 			  }else{
-				  rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"'%z': Missing 'else' expression",&pNode->pOp->sOp);
+				  /* A `:` with no else expression: php's parse error on the token
+				   * past the `:`. */
+				  rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pColonPast),0);
 				  if( rc != SXERR_ABORT ){
 					 rc = SXERR_SYNTAX;
 				 }
