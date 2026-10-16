@@ -5220,6 +5220,27 @@ static void GenStateScanHaltOffset(ph7_gen_state *pGen,SySet *pRawToken,const ch
 					pGen->nHaltOffset = (sxu32)((zSemi - zFileBase) + 1);
 					pGen->bHaltSeen = 1;
 				}
+			}else if( pTok + 3 == pEnd
+			 && (pTok[1].nType & PH7_TK_LPAREN) && (pTok[2].nType & PH7_TK_RPAREN)
+			 && SX_PTR_TO_INT(pRaw->pUserData) != 0 ){
+				/* `__halt_compiler() ?>`: the close tag ends the statement, and the
+				 * data starts past it and the one newline it swallows. */
+				const char *zAfter = SyStringData(&pRaw->sData) + SyStringLength(&pRaw->sData);
+				int nLook = 0;
+				while( nLook < 8 && (zAfter[0] != '?' || zAfter[1] != '>') ){
+					zAfter++;
+					nLook++;
+				}
+				if( nLook < 8 ){
+					zAfter += 2;
+					if( zAfter[0] == '\r' && zAfter[1] == '\n' ){
+						zAfter += 2;
+					}else if( zAfter[0] == '\n' || zAfter[0] == '\r' ){
+						zAfter++;
+					}
+					pGen->nHaltOffset = (sxu32)(zAfter - zFileBase);
+					pGen->bHaltSeen = 1;
+				}
 			}
 			break;
 		}
@@ -5278,6 +5299,12 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 			: PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
 	}
 	pGen->pIn++;
+	if( pGen->pIn >= pGen->pEnd && !pGen->bChunkAtEof ){
+		/* `__halt_compiler() ?>`: the close tag is php's other statement end, and
+		 * what follows it is data like everything after a `;`. */
+		pGen->bHalted = 1;
+		return SXRET_OK;
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		return PH7_GenSyntaxError(&(*pGen),
 			pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\";\"");
