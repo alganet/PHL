@@ -96,6 +96,19 @@ static ph7_class * GenStateLinkClass(ph7_gen_state *pGen,SyBlob *pName)
 	return PH7_VmExtractClass(pGen->pVm,
 		(const char *)SyBlobData(pName),(sxu32)SyBlobLength(pName),FALSE,0);
 }
+/*
+ * A class name as php's `%s` prints it in a refusal: an ANONYMOUS class's name
+ * carries a NUL and the declaring file after `@anonymous`, and the sentence stops
+ * at the NUL.
+ */
+static void GenStateClassMsgName(const SyString *pName,SyString *pOut)
+{
+	sxu32 n = 0;
+	while( n < pName->nByte && pName->zString[n] != 0 ){
+		n++;
+	}
+	SyStringInitFromBuf(pOut,pName->zString,n);
+}
 static sxi32 GenStateGuardClassRedeclaration(ph7_gen_state *pGen,ph7_class *pClass,
 	int bEarlyBindable)
 {
@@ -4015,7 +4028,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 				SyBlob sResolved;
 				SyString sBaseName;
 				sxu32 nRefLine;
-				ph7_class *pParent;
+				ph7_class *pParent,*pFoundParent;
 				nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 				SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
 				if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
@@ -4030,13 +4043,25 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 					return SXRET_OK;
 				}
 				pParent = GenStateLinkClass(pGen,&sResolved);
+				pFoundParent = pParent;
 				SyStringInitFromBuf(&sBaseName,
 					(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));
 				/* Only interfaces is allowed */
 				while( pParent && (pParent->iFlags & PH7_CLASS_INTERFACE) == 0 ){
 					pParent = pParent->pNextName;
 				}
-				if( pParent == 0 ){
+				if( pParent == 0 && pFoundParent != 0 ){
+					/* The name IS declared, as a class, a trait or an enum: php's own
+					 * sentence for that, not the missing-name one. */
+					SyString sMsgName;
+					GenStateClassMsgName(pName,&sMsgName);
+					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+						"%z cannot implement %z - it is not an interface",&sMsgName,&pFoundParent->sDisp);
+					if( rc == SXERR_ABORT ){
+						SyBlobRelease(&sResolved);
+						return SXERR_ABORT;
+					}
+				}else if( pParent == 0 ){
 					if( !GenStateLintSkipsBase(pGen,pClass) ){
 						rc = PH7_GenCompileError(pGen,E_ERROR,nRefLine,
 							"Nonexistent base interface '%z'",&sBaseName);
@@ -6698,7 +6723,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 {
 	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
 	sxu32 nLine = pGen->pIn->nLine;
-	ph7_class *pClass,*pBase;
+	ph7_class *pClass,*pBase,*pFoundBase;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' (enclosing class for a nested anon) */
 	GenBlock *pSavedCurClassBlock = pGen->pCurClassBlock;
 	ph7_class *pSavedCurBase = pGen->pCurBase;   /* ...and its base, see pCurBase */
@@ -6854,13 +6879,27 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				return SXRET_OK;
 			}
 			pBase = GenStateLinkClass(pGen,&sResolved);
+			pFoundBase = pBase;
 			SyStringInitFromBuf(&sBaseName,
 				(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));
 			/* Interfaces are not allowed */
 			while( pBase && (pBase->iFlags & PH7_CLASS_INTERFACE) ){
 				pBase = pBase->pNextName;
 			}
-			if( pBase == 0 ){
+			if( (pBase == 0 && pFoundBase != 0) || (pBase && (pBase->iFlags & PH7_CLASS_TRAIT)) ){
+				/* The name IS declared, as an interface or a trait: php's own
+				 * sentence, and nothing to inherit from. */
+				ph7_class *pWhat = pBase ? pBase : pFoundBase;
+				SyString sMsgName;
+				GenStateClassMsgName(pName,&sMsgName);
+				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Class %z cannot extend %s %z",&sMsgName,
+					(pWhat->iFlags & PH7_CLASS_TRAIT) ? "trait" : "interface",&pWhat->sDisp);
+				if( rc == SXERR_ABORT ){
+					SyBlobRelease(&sResolved);
+					return SXERR_ABORT;
+				}
+				pBase = 0;
+			}else if( pBase == 0 ){
 				if( !GenStateLintSkipsBase(pGen,pClass) ){
 					rc = PH7_GenCompileError(pGen,E_ERROR,nRefLine,
 						"Nonexistent base class '%z'",&sBaseName);
@@ -6894,7 +6933,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			}
 		}
 		if (pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_IMPLEMENTS ){
-			ph7_class *pInterface;
+			ph7_class *pInterface,*pFoundInterface;
 			/* Interface implementation */
 			pGen->pIn++; /* Advance the stream cursor */
 			for(;;){
@@ -6914,13 +6953,24 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					break;
 				}
 				pInterface = GenStateLinkClass(pGen,&sResolved);
+				pFoundInterface = pInterface;
 				SyStringInitFromBuf(&sIntName,
 					(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));
 				/* Only interfaces are allowed */
 				while( pInterface && (pInterface->iFlags & PH7_CLASS_INTERFACE) == 0 ){
 					pInterface = pInterface->pNextName;
 				}
-				if( pInterface == 0 ){
+				if( pInterface == 0 && pFoundInterface != 0 ){
+					/* declared, but as a class, a trait or an enum */
+					SyString sMsgName;
+					GenStateClassMsgName(pName,&sMsgName);
+					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+						"%z cannot implement %z - it is not an interface",&sMsgName,&pFoundInterface->sDisp);
+					if( rc == SXERR_ABORT ){
+						SyBlobRelease(&sResolved);
+						return SXERR_ABORT;
+					}
+				}else if( pInterface == 0 ){
 					if( !GenStateLintSkipsBase(pGen,pClass) ){
 						rc = PH7_GenCompileError(pGen,E_ERROR,nRefLine,
 							"Nonexistent base interface '%z'",&sIntName);
