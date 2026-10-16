@@ -711,6 +711,24 @@ static sxi32 GenStateProcessStringExpression(
 			SySetRelease(&sToken);
 			return rc;
 		}
+		{
+			/* `{$}`, `{$$}`: the `$` run reaches the closing `}` with no name, and
+			 * php's parser names that `}` -- the run's own stream ends before it,
+			 * which read as the end of the FILE. */
+			SyToken *aTok = (SyToken *)SySetBasePtr(&sToken);
+			sxu32 k,nTok = SySetUsed(&sToken);
+			for( k = 0 ; k < nTok && (aTok[k].nType & PH7_TK_DOLLAR) ; ++k ){}
+			if( nTok > 0 && k == nTok ){
+				SyToken sClose;
+				SyZero(&sClose,sizeof(SyToken));
+				SyStringInitFromBuf(&sClose.sData,"}",sizeof(char));
+				sClose.nType = PH7_TK_CCB;
+				sClose.nLine = aTok[nTok-1].nLine;
+				rc = PH7_GenSyntaxError(pGen,&sClose,"variable or \"{\" or \"$\"");
+				SySetRelease(&sToken);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( !GenStateCurlyIsVariable((SyToken *)SySetBasePtr(&sToken),SySetUsed(&sToken),&pBad) ){
 			SySet *pSavedSet = pGen->pTokenSet;
 			SyToken sClose;
