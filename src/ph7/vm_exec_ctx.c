@@ -1334,6 +1334,9 @@ static sxi32 VmCloseCtx(ph7_vm *pVm, ph7_exec_ctx *pCtx)
  * Mirrors VmLeaveFrame's teardown minus the chain pop (there is no chain to pop
  * from). Factored so the body-frame free and the stage-4 segment free share it.
  */
+/* The pUserData that marks a by-reference parameter's slot in a finished body's
+ * sLocal (VmCtxFreeFinishedBody). */
+static const char sByRefParamMark = 0;
 static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 {
 	VmSlot *aSlot;
@@ -1366,6 +1369,12 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 	/* Free local variables */
 	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
 	for( n = 0; n < SySetUsed(&pFrame->sLocal); ++n ){
+		if( aSlot[n].pUserData == (void *)&sByRefParamMark ){
+			/* A by-reference parameter's own slot (VmCtxFreeFinishedBody): let go
+			 * here, at the parameter's place, if nothing else holds it. */
+			PH7_VmReleaseUnheldSlot(pVm, aSlot[n].nIdx);
+			continue;
+		}
 		if( PH7_VmSlotHolderCount(pVm, aSlot[n].nIdx) > 0 ){
 			continue;
 		}
@@ -1387,20 +1396,32 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
  * Generator/Fiber object happens to go. The by-reference parameters it aliased
  * are given back with it. VmReleaseExecCtx finds both already gone.
  */
+/*
+ * Free a body's frame and, at their places in it, the slots of its by-reference
+ * parameters: they join the frame's locals, so the ordered free lets each go
+ * where php's CV order puts the parameter -- ahead of the body's variables and of
+ * the arguments past the formals -- if nothing else holds it, and not after all.
+ */
+static void VmCtxFreeBodyFrame(ph7_vm *pVm, ph7_exec_ctx *pCtx)
+{
+	sxu32 *aIdx = (sxu32 *)SySetBasePtr(&pCtx->aByRefArg);
+	sxu32 n;
+	for( n = 0; n < SySetUsed(&pCtx->aByRefArg); n++ ){
+		VmSlot sSlot;
+		sSlot.nIdx = aIdx[n];
+		sSlot.pUserData = (void *)&sByRefParamMark;
+		SySetPut(&pCtx->pFrame->sLocal, (const void *)&sSlot);
+	}
+	SySetReset(&pCtx->aByRefArg);
+	VmFreeDetachedFrame(pVm, pCtx->pFrame);
+	pCtx->pFrame = 0;
+}
 static void VmCtxFreeFinishedBody(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 {
-	sxu32 n;
-	sxu32 *aIdx;
 	if( pCtx->pFrame == 0 || pCtx->pParkedSegment != 0 ){
 		return;
 	}
-	VmFreeDetachedFrame(pVm, pCtx->pFrame);
-	pCtx->pFrame = 0;
-	aIdx = (sxu32 *)SySetBasePtr(&pCtx->aByRefArg);
-	for( n = 0; n < SySetUsed(&pCtx->aByRefArg); n++ ){
-		PH7_VmReleaseUnheldSlot(pVm, aIdx[n]);
-	}
-	SySetReset(&pCtx->aByRefArg);
+	VmCtxFreeBodyFrame(pVm, pCtx);
 }
 /*
  * Free a parked deep-suspend segment (stage 4) whose fiber was abandoned while
@@ -1538,16 +1559,15 @@ PH7_PRIVATE void VmReleaseExecCtx(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 		VmFreeParkedSegment(pVm, pCtx, (VmParkedSegment *)pCtx->pParkedSegment);
 		pCtx->pParkedSegment = 0;
 	}
-	/* Release the frame if it's detached (not in the VM chain) */
+	/* Release the frame if it's detached (not in the VM chain), the by-reference
+	 * parameters with it at their places (VmCtxFreeBodyFrame). */
 	if( pCtx->pFrame ){
-		VmFreeDetachedFrame(pVm, pCtx->pFrame);
-		pCtx->pFrame = 0;
+		VmCtxFreeBodyFrame(pVm, pCtx);
 	}
-	/* A by-reference parameter aliased a CALLER's slot; the frame teardown above just
-	 * dropped this body's name for it. Release it if nothing is left holding it — the
-	 * caller may already be gone (it skipped the slot precisely because this frame
-	 * held it), in which case this is its last holder. Runs after the frame so the
-	 * body's own row is out of the count. */
+	/* A by-reference parameter aliased a CALLER's slot. With no frame left to free
+	 * it at its place, release it here if nothing is left holding it — the caller
+	 * may already be gone (it skipped the slot precisely because this body held
+	 * it), in which case this is its last holder. */
 	{
 		sxu32 n;
 		sxu32 *aIdx = (sxu32 *)SySetBasePtr(&pCtx->aByRefArg);
