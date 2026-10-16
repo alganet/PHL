@@ -116,7 +116,7 @@ static const VmExtName aExtFunc[] = {
 	{"timezone_abbreviations_list",PH7_EXT_DATE}, {"timezone_version_get",PH7_EXT_DATE},
 	{"date_interval_create_from_date_string",PH7_EXT_DATE}, {"date_interval_format",PH7_EXT_DATE},
 	{"date_default_timezone_set",PH7_EXT_DATE}, {"date_default_timezone_get",PH7_EXT_DATE},
-	{"date_sun_info",PH7_EXT_DATE}, {"date_sunrise",PH7_EXT_DATE}, {"date_sunset",PH7_EXT_DATE},
+	{"date_sunrise",PH7_EXT_DATE}, {"date_sunset",PH7_EXT_DATE}, {"date_sun_info",PH7_EXT_DATE},
 	/* pcre */
 	{"preg_match",PH7_EXT_PCRE}, {"preg_match_all",PH7_EXT_PCRE}, {"preg_replace",PH7_EXT_PCRE},
 	{"preg_filter",PH7_EXT_PCRE}, {"preg_replace_callback",PH7_EXT_PCRE},
@@ -1785,6 +1785,10 @@ static const VmExtName aExtIni[] = {
 	{"post_max_size",PH7_EXT_CORE}, {"max_input_nesting_level",PH7_EXT_CORE},
 	{"max_input_vars",PH7_EXT_CORE}, {"memory_limit",PH7_EXT_CORE}, {"precision",PH7_EXT_CORE},
 	{"allow_url_fopen",PH7_EXT_CORE}, {"allow_url_include",PH7_EXT_CORE},
+	/* php keeps the three syslog directives in Core (main.c's table, ahead of
+	 * the engine's own), not in standard. */
+	{"syslog.facility",PH7_EXT_CORE}, {"syslog.ident",PH7_EXT_CORE},
+	{"syslog.filter",PH7_EXT_CORE},
 	{"error_reporting",PH7_EXT_CORE}, {"zend.assertions",PH7_EXT_CORE},
 	/* date */
 	{"date.timezone",PH7_EXT_DATE},
@@ -1818,8 +1822,5 @@ static const VmExtName aExtIni[] = {
 	/* openssl -- php's `openssl.libctx` is deliberately not registered
 	 * (vm_builtin_ini.c says why), so the row is not here either */
 	{"openssl.cafile",PH7_EXT_OPENSSL}, {"openssl.capath",PH7_EXT_OPENSSL},
-	/* php keeps the three syslog directives in Core, not in standard. */
-	{"syslog.facility",PH7_EXT_CORE}, {"syslog.ident",PH7_EXT_CORE},
-	{"syslog.filter",PH7_EXT_CORE},
 };
 
