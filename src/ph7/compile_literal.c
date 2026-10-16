@@ -2468,7 +2468,10 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 	if( nKeyed < 1 && nPositional < 1 ){
 		/* `[, ,] = $src` fills nothing: php refuses the whole construct rather than
 		 * running a destructure with no targets, which is what this used to do. */
-		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : 0,
+		/* An EMPTY list has no token inside: php names the line the list ENDS on,
+		 * its closing bracket's (this said line 0). */
+		rc = PH7_GenCompileError(&(*pGen),E_ERROR,
+			pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : pGen->pEnd->nLine,
 			"Cannot use empty list");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
