@@ -2624,6 +2624,22 @@ case PH7_OP_DONE:
 		}
 		goto Done;
 	}
+	if( sState.pEnforceRetFunc
+	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
+	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
+	 && !(VmSkipExceptionFrames(pVm->pFrame)->iFlags & VM_FRAME_THROW)
+	 && pInstr->iP1 && pTos >= pStack && (pTos->iFlags & MEMOBJ_AUX_STROFFSET) ){
+		/* `return $s[1]` from a function declared `&`: php's write fetch of a string
+		 * OFFSET is the Error every other reference to one raises (OP_LOAD_REF). */
+		rc = VmThrowFromVm(&(*pVm),"Error","Cannot create references to/from string offsets",
+			sizeof("Cannot create references to/from string offsets")-1);
+		if( rc == PH7_ABORT || rc == SXERR_ABORT ) goto Abort;
+		VmPopOperand(&pTos,1);
+		/* ...raised mid-statement, as the fetch is in php: a try around the return
+		 * catches it in this frame (PH7_THROW_ROUTE_MIDEXPR), and its catch may
+		 * return in turn. */
+		PH7_THROW_ROUTE_MIDEXPR(rc)
+	}
 	/* php's `Only variable references should be returned by reference`, raised at
 	 * the RETURN and nowhere else: a function DECLARED `&` whose return expression
 	 * is not a variable has nothing to bind, and php says so whether the caller
