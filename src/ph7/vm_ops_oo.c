@@ -2659,7 +2659,8 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			}
 			/* `->` on a non-object (e.g. a null intermediate). Silent in isset()/empty()/unset()
 			 * context (iP2 2/3/4) so `isset($o->missing->x)` / `unset($o->missing->x)` match PHP. */
-			if( pInstr->iP2 != PH7_MEMBER_UNSET && !VmMemberCtxIsLookup(pInstr->iP2) ){
+			if( pInstr->iP2 != PH7_MEMBER_UNSET && !VmMemberCtxIsLookup(pInstr->iP2)
+			 && !(pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc == 5) /* an unset()'s container */ ){
 				/* php draws a sharp line here, and PH7 drew none: CALLING a method on a
 				 * non-object is a catchable Error, while READING a property off one is a
 				 * Warning that yields NULL. PH7 raised the same notice for both and

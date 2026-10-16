@@ -2338,6 +2338,15 @@ static sxi32 GenStateEmitExprCode(
 				&& (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW
 					|| pNode->pLeft->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
 					|| pNode->pLeft->pOp->iOp == EXPR_OP_DC) ){
+				if( (iLeftFlags & EXPR_FLAG_LOAD_IDX_UNSET)
+				 && pNode->pLeft->pOp->iOp == EXPR_OP_ARROW ){
+					/* The property an unset() reaches through is php's UNSET fetch: a
+					 * missing one is created null, silently, and a non-object there
+					 * answers null without a word (VmInstr::bRefSrc 5). Deeper `->`
+					 * containers inherit it through the write-container rule below. */
+					iLeftFlags |= EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER
+						|EXPR_FLAG_LOAD_IDX_UNSET_BASE;
+				}
 				iLeftFlags &= ~EXPR_FLAG_LOAD_IDX_UNSET;
 			}else if( iLeftFlags & EXPR_FLAG_LOAD_IDX_UNSET ){
 				/* A SUBSCRIPT intermediate of an unset chain (`unset($a['k']['n'])`) keeps
@@ -3404,6 +3413,12 @@ static sxi32 GenStateEmitExprCode(
 		if( bScopeKw && iVmOp != PH7_OP_IS_A ){
 			PH7_VmPeekInstr(pGen->pVm)->bDiscard = 1;
 		}
+		if( iVmOp == PH7_OP_MEMBER && iP2 == PH7_MEMBER_READ && iP1 == 0
+		 && (iFlags & EXPR_FLAG_LOAD_IDX_UNSET_BASE) && !(iFlags & EXPR_FLAG_MEMBER_REFSRC) ){
+			/* A property under an unset()'s subscript (`unset($o->arr['x']->p)`): the
+			 * same UNSET fetch as one it reaches through directly. */
+			iFlags |= EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER;
+		}
 		if( iVmOp == PH7_OP_MEMBER && iP2 == PH7_MEMBER_READ
 		 && (iFlags & EXPR_FLAG_MEMBER_REFSRC) ){
 			/* The reference SOURCE keeps its READ mode -- php hands back a copy for a
@@ -3412,9 +3427,11 @@ static sxi32 GenStateEmitExprCode(
 			VmInstr *pRefSrc = PH7_VmPeekInstr(pGen->pVm);
 			if( pRefSrc ){
 				/* 3: the container of a read-modify-write warns before it creates;
-				 * 4: any other container of a property write */
+				 * 4: any other container of a property write; 5: one an unset()
+				 * reaches through */
 				pRefSrc->bRefSrc = (iFlags & EXPR_FLAG_RMW_LOAD) ? 3
-					: (iFlags & EXPR_FLAG_MEMBER_CONTAINER) ? 4 : 1;
+					: (iFlags & EXPR_FLAG_MEMBER_CONTAINER)
+						? ((iFlags & EXPR_FLAG_LOAD_IDX_UNSET_BASE) ? 5 : 4) : 1;
 			}
 		}
 		if( (iVmOp == PH7_OP_CALL || iVmOp == PH7_OP_NEW) && pNode->pStart ){
