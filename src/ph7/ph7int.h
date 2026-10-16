@@ -1160,6 +1160,11 @@ struct ph7_gen_state
 	                       * enclosing method, so __TRAIT__ reads pCurClass directly rather than
 	                       * walking the block chain (which would leak into the enclosing
 	                       * function — e.g. an anonymous class's default inside a trait method). */
+	const SyString *pDeclProp; /* the property whose DECLARATION is compiling (its default
+	                       * and its hook list), and pDeclPropBlock the block that was
+	                       * current then: __PROPERTY__ names it when no function opened
+	                       * since -- php's CG(context).active_property_info_name */
+	GenBlock *pDeclPropBlock;
 	GenBlock sGlobal;    /* Global block */
 	ProcConsumer xErr;   /* Error consumer callback */
 	void *pErrData;      /* Third argument to xErr() */

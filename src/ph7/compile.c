@@ -6437,6 +6437,8 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->pDeclProp = 0;
+	pGen->pDeclPropBlock = 0;
 	return SXRET_OK;
 }
 /*
@@ -6518,6 +6520,8 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->pDeclProp = 0;
+	pGen->pDeclPropBlock = 0;
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
 	pGen->xErr = xErr;
 	pGen->pErrData = pErrData;

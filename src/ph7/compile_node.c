@@ -1561,7 +1561,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 		&& pStr->zString[0] == '_' && pStr->zString[1] == '_' ){
 		static const char * const azMagic[] = {
 			"__LINE__", "__FILE__", "__DIR__", "__FUNCTION__", "__CLASS__",
-			"__METHOD__", "__NAMESPACE__", "__TRAIT__"
+			"__METHOD__", "__NAMESPACE__", "__TRAIT__", "__PROPERTY__"
 		};
 		sxu32 i;
 		for( i = 0 ; i < SX_ARRAYSIZE(azMagic) ; ++i ){
@@ -1762,6 +1762,49 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			}else{
 				PH7_MemObjInitFromString(pGen->pVm,pObj,0); /* empty string */
 			}
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+			return SXRET_OK;
+	}else if( pStr->nByte == sizeof("__PROPERTY__") - 1 &&
+		SyMemcmp(pStr->zString,"__PROPERTY__",sizeof("__PROPERTY__")-1) == 0 ){
+			/* __PROPERTY__ (php 8.4) is resolved at compile time, from one slot of
+			 * php's compile context: the property whose declaration or hook encloses
+			 * the token. Every function context starts it empty and a hook's sets it,
+			 * so the NEAREST function decides -- a hook answers its property, a
+			 * closure, method or named function inside one answers "" -- unless a
+			 * property declaration (its default, its hook list) opened since that
+			 * function did. A parameter default belongs to the function whose list
+			 * is compiling. php declares no such constant: defined() is false. */
+			SyString sProp;
+			const char *zKind;
+			ph7_vm_func *pFunc = pGen->pSigFunc;
+			int bFound = 0;
+			SyStringInitFromBuf(&sProp,0,0);
+			if( pFunc == 0 ){
+				GenBlock *pBlock = pGen->pCurrent;
+				while( pBlock ){
+					if( pGen->pDeclProp && pBlock == pGen->pDeclPropBlock ){
+						break;
+					}
+					if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+						pFunc = (ph7_vm_func *)pBlock->pUserData;
+						break;
+					}
+					pBlock = pBlock->pParent;
+				}
+				if( pFunc == 0 && pGen->pDeclProp ){
+					sProp = *pGen->pDeclProp;
+					bFound = 1;
+				}
+			}
+			if( !bFound && pFunc && !PH7_VmHookSplitName(&pFunc->sName,&sProp,&zKind) ){
+				SyStringInitFromBuf(&sProp,0,0);
+			}
+			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+			if( pObj == 0 ){
+				PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromString(pGen->pVm,pObj,sProp.nByte > 0 ? &sProp : 0);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if( (pStr->nByte == sizeof("__FUNCTION__") - 1 &&

@@ -1535,8 +1535,16 @@ loop:
 	/* Allocate a new class attribute */
 	pAttr = PH7_NewClassAttr(pGen->pVm,pName,nLine,iProtection,iFlags|iTypeFlags);
 	if( pAttr ){
+		const SyString *pSaveProp = pGen->pDeclProp;
+		GenBlock *pSavePropBlock = pGen->pDeclPropBlock;
 		GenStateConsumeDoc(&(*pGen),&pAttr->sDoc);
-		if( GenStateConsumeAttrs(&(*pGen),&pAttr->aAttrs) == SXERR_ABORT ){
+		/* an argument's __PROPERTY__ names this property, as in its default */
+		pGen->pDeclProp = &pAttr->sName;
+		pGen->pDeclPropBlock = pGen->pCurrent;
+		rc = GenStateConsumeAttrs(&(*pGen),&pAttr->aAttrs);
+		pGen->pDeclProp = pSaveProp;
+		pGen->pDeclPropBlock = pSavePropBlock;
+		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 		/* Their placement is judged once the declaration has compiled: php
@@ -1600,13 +1608,20 @@ loop:
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&pAttr->aByteCode);
 		/* Compile attribute value. The default is a const-expression belonging to
-		 * pClass (see iInMemberDefault) — __TRAIT__ in it reads pCurClass. */
+		 * pClass (see iInMemberDefault) — __TRAIT__ in it reads pCurClass,
+		 * and __PROPERTY__ names the property. */
 		pGen->iInMemberDefault++;
 		{
 			const char *zSaveCloser = pGen->zClauseCloser;
+			const SyString *pSaveProp = pGen->pDeclProp;
+			GenBlock *pSavePropBlock = pGen->pDeclPropBlock;
 			pGen->zClauseCloser = "\",\" or \";\""; /* the declaration list's */
+			pGen->pDeclProp = &pAttr->sName;
+			pGen->pDeclPropBlock = pGen->pCurrent;
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
 			pGen->zClauseCloser = zSaveCloser;
+			pGen->pDeclProp = pSaveProp;
+			pGen->pDeclPropBlock = pSavePropBlock;
 		}
 		pGen->iInMemberDefault--;
 		if( rc == SXERR_EMPTY ){
@@ -3499,7 +3514,25 @@ static sxi32 GenStateTakeHookAttrs(ph7_gen_state *pGen,ph7_class_method *pMeth,S
 	SySetReset(pAttrs);
 	return GenStateCheckAttrPlacement(&(*pGen),&pMeth->sFunc.aAttrs,nLine,4,4,0,0);
 }
+static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr);
+/*
+ * The hook list of pAttr. Everything in it that no function of its own encloses
+ * -- a hook's #[...] arguments, an anonymous class's constant inside a hook --
+ * answers this property in __PROPERTY__ (pDeclProp).
+ */
 PH7_PRIVATE sxi32 GenStateCompilePropertyHooks(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr)
+{
+	const SyString *pSaveProp = pGen->pDeclProp;
+	GenBlock *pSavePropBlock = pGen->pDeclPropBlock;
+	sxi32 rc;
+	pGen->pDeclProp = &pAttr->sName;
+	pGen->pDeclPropBlock = pGen->pCurrent;
+	rc = GenStateCompilePropertyHooksBody(&(*pGen),pClass,pAttr);
+	pGen->pDeclProp = pSaveProp;
+	pGen->pDeclPropBlock = pSavePropBlock;
+	return rc;
+}
+static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr)
 {
 	sxu32 nLine = pGen->pIn->nLine;
 	sxu32 nHookEnd = nLine;   /* the line that ends the last hook compiled */
