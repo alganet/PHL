@@ -268,17 +268,17 @@ static sxi32 VmHashVarWalker(SyHashEntry *pEntry,void *pUserData)
 	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
 	if( pObj ){
 		if( (pObj->iFlags & MEMOBJ_HASHMAP) == 0 || (ph7_hashmap *)pObj->x.pOther != pVm->pGlobal ){
-			if( pEntry->nKeyLen > 0 ){
-				SyString sName;
-				ph7_value sKey;
-				/* Perform the insertion (pObj may point into pVm->aMemObj; the
-				 * inserter snapshots the source before reserving, so the pool may
-				 * safely move underneath it — see HashmapInsertIntKey/BlobKey). */
-				SyStringInitFromBuf(&sName,pEntry->pKey,pEntry->nKeyLen);
-				PH7_MemObjInitFromString(pVm,&sKey,&sName);
-				ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
-				PH7_MemObjRelease(&sKey);
-			}
+			/* The variable named "" (`$$e = 5` with `$e = ''`) is a variable like any
+			 * other, and php lists it. */
+			SyString sName;
+			ph7_value sKey;
+			/* Perform the insertion (pObj may point into pVm->aMemObj; the
+			 * inserter snapshots the source before reserving, so the pool may
+			 * safely move underneath it — see HashmapInsertIntKey/BlobKey). */
+			SyStringInitFromBuf(&sName,pEntry->pKey,pEntry->nKeyLen);
+			PH7_MemObjInitFromString(pVm,&sKey,&sName);
+			ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
+			PH7_MemObjRelease(&sKey);
 		}
 	}
 	return SXRET_OK;
