@@ -1198,6 +1198,33 @@ static sxu32 PharTarNumber(const char *z,int n)
 	}
 	return v;
 }
+/*
+ * php 8.5.11's reading of a header's SIZE field, which it now refuses outright
+ * rather than reading what octal it can: leading spaces, octal digits, and then
+ * nothing but spaces and NULs to the end of all twelve bytes. A value whose
+ * rounding to the next 512-byte block would wrap 32 bits is refused too. FALSE is
+ * the archive's `invalid entry size`.
+ */
+static int PharTarSizeOk(const char *z,int n,sxu32 *pnSize)
+{
+	sxu64 v = 0;
+	int i = 0;
+	while( i < n && z[i] == ' ' ){
+		i++;
+	}
+	while( i < n && z[i] >= '0' && z[i] <= '7' ){
+		v = v * 8 + (sxu64)(z[i] - '0');
+		i++;
+	}
+	while( i < n && (z[i] == ' ' || z[i] == '\0') ){
+		i++;
+	}
+	if( i < n || v > 0xFFFFFE00u ){
+		return FALSE;
+	}
+	*pnSize = (sxu32)v;
+	return TRUE;
+}
 static sxu32 PharTarSum(const unsigned char *z)
 {
 	sxu32 v = 0;
@@ -1235,10 +1262,20 @@ static const char * PharTarCheck(phl_phar *pPhar,const unsigned char *zFile,sxu3
 		if( nSum1 == 0 && PharTarSum(aHdr) == 0 ){
 			break;
 		}
+		/* php reads the size before anything else it asks of the header -- the
+		 * checksum included -- and then refuses a GNU long LINK record, which it
+		 * never supported, whatever else the header holds. */
+		if( !PharTarSizeOk((const char *)&aHdr[124],12,&nSize) ){
+			zWhy = "is a corrupted tar file (invalid entry size)";
+			goto refuse_why;
+		}
+		cType = (char)aHdr[156];
+		if( cType == 'K' ){
+			zWhy = "is a tar file with an unsupported GNU long link entry";
+			goto refuse_why;
+		}
 		SyMemcpy("        ",&aHdr[148],8);
 		nSum2 = PharTarSum(aHdr);
-		nSize = PharTarNumber((const char *)&aHdr[124],12);
-		cType = (char)aHdr[156];
 		if( !bOld && (cType == 'g' || cType == 'x') ){
 			nCur += ((sxu64)nSize + 511) & ~(sxu64)511;
 			if( nCur > nFile ){

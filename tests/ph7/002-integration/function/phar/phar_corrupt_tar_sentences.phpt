@@ -14,6 +14,12 @@ file: `is a corrupted tar file (truncated)`, `(checksum mismatch of file
 "<name>")`, a hard link to a name not read yet. Only a regular file's payload
 is skipped, so any other record's payload is read as the next header, and
 every record that is not skipped is an entry, a hard link included.
+
+Since php 8.5.11 the SIZE field is read first, ahead of the checksum, and
+strictly: leading spaces, octal digits, then only spaces and NULs, and no value
+that would wrap when rounded to a block -- anything else is `(invalid entry
+size)`, where 8.5.10 read what octal it could. A GNU long LINK record ('K') is
+refused next, as `is a tar file with an unsupported GNU long link entry`.
 --FILE--
 <?php
 $d = sys_get_temp_dir() . '/phlt-phartar-' . getmypid();
@@ -81,9 +87,9 @@ rmdir($d);
 ?>
 --EXPECT--
 ok: ok a.txt=2
-unreadable size: ok a.txt=0
+unreadable size: UnexpectedValueException: phar error: "D/unreadable_size.tar" is a corrupted tar file (invalid entry size)
 trailing space size: ok a.txt=5
-K record: UnexpectedValueException: phar error: "D/K_record.tar" is a corrupted tar file (checksum mismatch of file "tgt")
+K record: UnexpectedValueException: phar error: "D/K_record.tar" is a tar file with an unsupported GNU long link entry
 empty long name: UnexpectedValueException: phar error: "D/empty_long_name.tar" is a corrupted tar file (invalid entry size)
 hard link, no target: UnexpectedValueException: phar error: "D/hard_link__no_target.tar" is a corrupted tar file - hard link to non-existent file "nope.txt"
 hard link: ok a.txt=2 b.txt=0
@@ -111,22 +117,22 @@ bad checksum: UnexpectedValueException: phar error: "D/bad_checksum.tar" is a co
 511.tar: internal corruption of phar "D/s511.tar" (__HALT_COMPILER(); not found)
 700.phar: internal corruption of phar "D/s700.phar" (__HALT_COMPILER(); not found)
 700.zip: internal corruption of phar "D/s700.zip" (__HALT_COMPILER(); not found)
-700.tar: phar error: "D/s700.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+700.tar: phar error: "D/s700.tar" is a corrupted tar file (invalid entry size)
 1024.phar: internal corruption of phar "D/s1024.phar" (truncated entry)
 1024.zip: internal corruption of phar "D/s1024.zip" (truncated entry)
-1024.tar: phar error: "D/s1024.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+1024.tar: phar error: "D/s1024.tar" is a corrupted tar file (invalid entry size)
 1041.phar: internal corruption of phar "D/s1041.phar" (truncated entry)
 1041.zip: internal corruption of phar "D/s1041.zip" (truncated entry)
-1041.tar: phar error: "D/s1041.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+1041.tar: phar error: "D/s1041.tar" is a corrupted tar file (invalid entry size)
 1042.phar: internal corruption of phar "D/s1042.phar" (__HALT_COMPILER(); not found)
 1042.zip: internal corruption of phar "D/s1042.zip" (__HALT_COMPILER(); not found)
-1042.tar: phar error: "D/s1042.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+1042.tar: phar error: "D/s1042.tar" is a corrupted tar file (invalid entry size)
 2048.phar: internal corruption of phar "D/s2048.phar" (truncated entry)
 2048.zip: internal corruption of phar "D/s2048.zip" (truncated entry)
-2048.tar: phar error: "D/s2048.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+2048.tar: phar error: "D/s2048.tar" is a corrupted tar file (invalid entry size)
 3000.phar: internal corruption of phar "D/s3000.phar" (__HALT_COMPILER(); not found)
 3000.zip: internal corruption of phar "D/s3000.zip" (__HALT_COMPILER(); not found)
-3000.tar: phar error: "D/s3000.tar" is a corrupted tar file (checksum mismatch of file "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+3000.tar: phar error: "D/s3000.tar" is a corrupted tar file (invalid entry size)
 == through a url
   [2] file_get_contents(phar://D/s5.phar/a): Failed to open stream: internal corruption of phar "D/s5.phar" (truncated entry)
 bool(false)
