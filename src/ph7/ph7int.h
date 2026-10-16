@@ -1067,6 +1067,8 @@ struct ph7_expr_node
 #define EXPR_NODE_SPREAD      0x02 /* Argument unpacking: ...$expr */
 #define EXPR_NODE_NAMED_ARG   0x04 /* Named argument: name: $expr */
 #define EXPR_NODE_PARENS      0x08 /* Root of a parenthesized sub-expression */
+#define EXPR_NODE_DROPPED     0x20 /* A comma whose RIGHT operand's answer is dropped too: the
+                                    * comma list is a statement (a `for` init or step clause) */
 #define EXPR_NODE_FCC         0x10 /* First-class callable marker: a lone `...` as the
                                     * whole argument list, e.g. f(...) — wrap the callee
                                     * in a Closure instead of calling it. */

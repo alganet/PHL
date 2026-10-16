@@ -1662,7 +1662,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	/* Compile initialization expressions if available. Every element of a `for`
 	 * clause is a statement position in php, `(void)` cast included. */
 	GenStateEnableClauseVoidCasts(&(*pGen),1);
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_STMT_ROOT,0);
 	/* Pop operand lvalues */
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
@@ -1807,7 +1807,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		pGen->nCommaExprOk++; /* post-expressions are a clause list again */
 		pGen->zClauseCloser = "\")\""; /* the post clause closes on ')' */
 		GenStateEnableClauseVoidCasts(&(*pGen),1);
-		rc = PH7_CompileExpr(&(*pGen),0,0);
+		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_STMT_ROOT,0);
 		pGen->nCommaExprOk--;
 		pGen->zClauseCloser = 0;
 		if( pGen->pIn < pGen->pEnd ){

@@ -991,6 +991,14 @@ static int GenStateNodeIsSimpleVar(ph7_expr_node *pNode)
 	    && (pTok[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0;
 }
 /*
+ * `$this`, which php fetches as its own opcode even where the answer is dropped.
+ */
+static int GenStateNodeIsThis(ph7_expr_node *pNode)
+{
+	return pNode && pNode->pStart && pNode->pStart[1].sData.nByte == sizeof("this")-1
+		&& SyMemcmp(pNode->pStart[1].sData.zString,"this",sizeof("this")-1) == 0;
+}
+/*
  * Does this operator take the VALUE of both operands, with nothing between them?
  *
  * The concatenation, arithmetic, shift, bitwise, comparison and `xor` operators, which
@@ -2485,6 +2493,12 @@ static sxi32 GenStateEmitExprCode(
 				iLeftFlags &= GEN_ACCESS_NAME_MASK;
 				bQuietLhs = 0;
 			}
+			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_COMMA
+			 && GenStateNodeIsSimpleVar(pNode->pLeft) && !GenStateNodeIsThis(pNode->pLeft) ){
+				/* A comma's left operand is dropped like a statement's answer: a plain
+				 * variable there is never fetched (`for (; $a, $b; )` reads only $b). */
+				iLeftFlags |= EXPR_FLAG_QUIET_VAR;
+			}
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pLeft,iLeftFlags|EXPR_FLAG_RDONLY_LOAD);
 			if( rc == SXRET_OK && bQuietLhs ){
 				/* Mark EVERY subscript read in the quiet left chain (iP2=8).
@@ -3089,6 +3103,10 @@ static sxi32 GenStateEmitExprCode(
 			pGen->bListSrcNotRef = bSavedSrcRef;
 			pGen->bListSrcCall = bSavedSrcCall;
 		}else{
+			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_COMMA && (pNode->iFlags & EXPR_NODE_DROPPED)
+			 && GenStateNodeIsSimpleVar(pNode->pRight) && !GenStateNodeIsThis(pNode->pRight) ){
+				iRhsFlags |= EXPR_FLAG_QUIET_VAR; /* see EXPR_NODE_DROPPED */
+			}
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
 		}
 		if( nParked > 0 ){
@@ -4108,6 +4126,22 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 			if( xTreeValidator ){
 				/* Call the upper layer validator callback */
 				rc = xTreeValidator(&(*pGen),pRoot);
+			}
+			if( iFlags & EXPR_FLAG_STMT_ROOT ){
+				/* `$x;`: php compiles a variable whose answer is dropped to nothing at
+				 * all. A silent load that creates nothing is the same thing here. */
+				iFlags &= ~EXPR_FLAG_STMT_ROOT;
+				if( GenStateNodeIsSimpleVar(pRoot) && !GenStateNodeIsThis(pRoot) ){
+					iFlags |= EXPR_FLAG_RDONLY_LOAD|EXPR_FLAG_QUIET_VAR;
+				}else{
+					/* A comma LIST in statement position drops every element, the
+					 * last one included (`for ($i, $j; ...)`). */
+					ph7_expr_node *pComma = pRoot;
+					while( pComma && pComma->pOp && pComma->pOp->iOp == EXPR_OP_COMMA ){
+						pComma->iFlags |= EXPR_NODE_DROPPED;
+						pComma = pComma->pLeft;
+					}
+				}
 			}
 			if( rc != SXERR_ABORT && (iFlags & EXPR_FLAG_RETURN_REF) ){
 				/* A by-reference return: php's zend_is_variable_or_call of the root
@@ -5684,7 +5718,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
 						"syntax error, unexpected token \";\"");
 				}else{
-					rc = PH7_CompileExpr(&(*pGen),0,0);
+					rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_STMT_ROOT,0);
 					if( rc != SXERR_EMPTY ){
 						if( !bVoid ){
 							GenStateMarkDiscardedCall(&(*pGen));

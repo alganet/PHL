@@ -194,6 +194,10 @@ struct LangConstruct
                                            * write reaches through (`$o->a` of `$o->a->b = v`): the same
                                            * creating read, but an uninitialized typed property answers
                                            * null instead of the by-reference refusal (VmInstr::bRefSrc 4). */
+#define EXPR_FLAG_STMT_ROOT     0x10000 /* The expression is a STATEMENT whose answer is dropped (an
+                                           * expression statement, a `for` init or step clause): a
+                                           * plain variable as its root is php's dropped CV -- no fetch,
+                                           * no warning, nothing defined (PH7_CompileExpr). */
 #define EXPR_FLAG_RETURN_REF      0x4000 /* The operand of a `return` in a function declared `&`:
                                            * PH7_CompileExpr asks php's zend_is_variable_or_call of
                                            * the ROOT and compiles a variable or call in write
