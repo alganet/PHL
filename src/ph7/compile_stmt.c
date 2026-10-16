@@ -3037,10 +3037,12 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 		 * arrow-fn implicit-return body fix.
 		 * A function that returns BY REFERENCE is the exception: php fetches a
 		 * variable, element or property operand for WRITING there, so an undefined
-		 * one is created, silently, and the reference handed out is to it. */
+		 * one is created, silently, and the reference handed out is to it -- and
+		 * what is no variable or call is php's compile-time "not a variable", the
+		 * notice OP_DONE raises (iP2 bit 2). */
+		pGen->bRetNotVar = 0;
 		rc = PH7_CompileExpr(&(*pGen),
-			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN))
-				? (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC) : EXPR_FLAG_RDONLY_LOAD,0);
+			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN)) ? EXPR_FLAG_RETURN_REF : EXPR_FLAG_RDONLY_LOAD,0);
 		pGen->zClauseCloser = zSave;
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -3102,7 +3104,8 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 	 * bReturnPropagates), the VM must return from the enclosing function rather
 	 * than fall through. Terminal catch/finally DONEs keep iP2=0 (fall-through),
 	 * so the VM can tell a real `return` from the body simply ending. */
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,nRet,1,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,nRet,
+		1 | (nRet && pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && pGen->bRetNotVar ? 2 : 0),0,0);
 	return SXRET_OK;
 }
 /*

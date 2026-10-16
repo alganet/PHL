@@ -190,6 +190,11 @@ struct LangConstruct
                                            * (VmInstr::bRefSrc); every container UNDER it is an
                                            * ordinary write base, so the flag decays to
                                            * EXPR_FLAG_MEMBER_WRITE on the way down. */
+#define EXPR_FLAG_RETURN_REF      0x4000 /* The operand of a `return` in a function declared `&`:
+                                           * PH7_CompileExpr asks php's zend_is_variable_or_call of
+                                           * the ROOT and compiles a variable or call in write
+                                           * context (the source of a reference bind), anything else
+                                           * as a read, noting that in ph7_gen_state::bRetNotVar. */
 /* compile.c GenState substrate — shared with the other compile*.c units */
 PH7_PRIVATE sxi32 GenStateEnterBlock(ph7_gen_state *pGen,sxi32 iType,sxu32 nFirstInstr,void *pUserData,GenBlock **ppBlock);
 PH7_PRIVATE sxi32 GenStateLeaveBlock(ph7_gen_state *pGen,GenBlock **ppBlock);

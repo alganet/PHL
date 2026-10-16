@@ -4069,6 +4069,14 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 				/* Call the upper layer validator callback */
 				rc = xTreeValidator(&(*pGen),pRoot);
 			}
+			if( rc != SXERR_ABORT && (iFlags & EXPR_FLAG_RETURN_REF) ){
+				/* A by-reference return: php's zend_is_variable_or_call of the root
+				 * picks write context or a plain read (see EXPR_FLAG_RETURN_REF). */
+				iFlags &= ~EXPR_FLAG_RETURN_REF;
+				pGen->bRetNotVar = (sxi8)!GenStateNodeIsRefSource(pRoot);
+				iFlags |= pGen->bRetNotVar ? EXPR_FLAG_RDONLY_LOAD
+				                           : (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
+			}
 			if( rc != SXERR_ABORT ){
 				/* Generate code for the given tree */
 				rc = GenStateEmitExprCode(&(*pGen),pRoot,iFlags);

@@ -2635,7 +2635,8 @@ case PH7_OP_DONE:
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
 	 && !(VmSkipExceptionFrames(pVm->pFrame)->iFlags & VM_FRAME_THROW)
-	 && ( !(pInstr->iP1 && pTos >= pStack) || pTos->nIdx == SXU32_HIGH ) ){
+	 && ( !(pInstr->iP1 && pTos >= pStack) || pTos->nIdx == SXU32_HIGH
+	   || (pInstr->iP2 & 2) /* the compiler saw no variable (EXPR_FLAG_RETURN_REF) */ ) ){
 		/* A `return` reports on its own line; falling off the END of the body has no
 		 * return to report on, and php names the closing brace there. */
 		sxu32 nSavedLine = pVm->nCurLine;
@@ -2645,6 +2646,12 @@ case PH7_OP_DONE:
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
 			"Only variable references should be returned by reference");
 		pVm->nCurLine = nSavedLine;
+		if( (pInstr->iP2 & 2) && pInstr->iP1 && pTos >= pStack ){
+			/* A temporary: an operand's slot index may still ride on it (`$a && $b`
+			 * answers on $a's stack entry), and a caller binding by reference must
+			 * get the answer, not that variable. */
+			pTos->nIdx = SXU32_HIGH;
+		}
 	}
 	/* Return-type enforcement: only the user-function CALL handler (and
 	 * the fiber start/resume paths) set sState.pEnforceRetFunc, so this branch is
