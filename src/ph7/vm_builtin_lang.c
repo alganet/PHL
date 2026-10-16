@@ -797,9 +797,12 @@ PH7_PRIVATE int vm_builtin_get_defined_constants(ph7_context *pCtx,int nArg,ph7_
 		ph7_constant *pCons = (ph7_constant *)apEntry[n]->pUserData;
 		sxi32 rcExp;
 		if( bCategorize && !pCons->bUserDefined
-		 && PH7_VmExtHasName(PH7_EXT_KIND_CONST,(const char *)apEntry[n]->pKey,
-				(int)apEntry[n]->nKeyLen) ){
-			continue;   /* the per-extension pass already placed it */
+		 && PH7_VmExtHasName(PH7_EXT_KIND_CONST,SyStringData(&pCons->sName),
+				(int)SyStringLength(&pCons->sName)) ){
+			/* the per-extension pass already placed it -- asked by its DECLARED
+			 * name, which is what the table holds: the key folds a namespace
+			 * (`dom\INDEX_SIZE_ERR`), and every Dom\ constant was listed twice */
+			continue;
 		}
 		rcExp = VmConstDumpEntry(pUser && pCons->bUserDefined ? pUser : pAll,apEntry[n]);
 		if( rcExp != SXRET_OK ){
