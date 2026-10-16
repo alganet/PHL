@@ -1323,6 +1323,10 @@ struct ph7_gen_state
 	                          * legacy detached-mini-program path. Saved/restored across nested funcs. */
 	SySet aTrivia;       /* Trivia sidecar for the current chunk (ph7_trivia records from the
 	                      * main-chunk tokenize calls; reset with the token set) */
+	SySet aCastDepr;     /* The chunk's non-canonical casts (GenCastDepr), held until php's
+	                      * scanner would have reached them: a parse error before one
+	                      * means it is never announced (GenFlushCastDepr). */
+	sxi8 bCastFlush;     /* 1 while GenFlushCastDepr is emitting the held casts */
 	SyString sPendingDoc;/* Docblock immediately preceding the statement being dispatched;
 	                      * consumed by the declaration compilers, discarded at the next
 	                      * statement boundary (points into the raw script buffer) */

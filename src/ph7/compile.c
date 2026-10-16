@@ -5731,6 +5731,55 @@ static int GenStateDqInterpolates(SyString *pStr)
  * If something goes wrong while compiling the PHP chunk,this function
  * takes care of generating the appropriate error message.
  */
+/* One non-canonical cast the chunk's token pass found (aCastDepr). */
+typedef struct GenCastDepr {
+	sxu32 nLine;      /* The token's line */
+	sxu32 nIdx;       /* Its index in the chunk's token set */
+	sxu32 iAlias;     /* Which of the four spellings (aCastAlias[]) */
+} GenCastDepr;
+static const struct { const char *zCanon; int nCanon; const char *zAlias; } aCastAlias[] = {
+	{ "(int)",    5, "integer" }, { "(bool)",   6, "boolean" },
+	{ "(float)",  7, "double"  }, { "(string)", 8, "binary"  }
+};
+/*
+ * Announce the held casts. php's scanner says each as it meets it, and its parser
+ * stops at the first syntax error, so a cast the scanner had not yet reached by then
+ * is never announced: `$x = ; echo (integer) 1;` is the parse error alone. bParse
+ * names that case -- the casts ahead of the parser's position go out and the rest
+ * are dropped. Any other diagnostic comes from a compile php runs only after the
+ * whole file parsed, so every cast goes out ahead of it.
+ */
+static void PH7_GenFlushCastDepr(ph7_gen_state *pGen,int bParse,sxu32 nLine)
+{
+	GenCastDepr *aCast = (GenCastDepr *)SySetBasePtr(&pGen->aCastDepr);
+	sxu32 n = SySetUsed(&pGen->aCastDepr);
+	sxu32 nAt = SXU32_HIGH;
+	int nParseOnly = pGen->nParseOnly;
+	int bDeclQuiet = pGen->bDeclQuiet;
+	sxu32 i;
+	if( n < 1 || pGen->bCastFlush ){
+		return;
+	}
+	if( pGen->pTokenSet && pGen->pIn >= (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && pGen->pIn <= &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)] ){
+		nAt = (sxu32)(pGen->pIn - (SyToken *)SySetBasePtr(pGen->pTokenSet));
+	}
+	pGen->bCastFlush = 1;
+	pGen->nParseOnly = 0;
+	pGen->bDeclQuiet = 0;
+	for( i = 0 ; i < n ; ++i ){
+		if( bParse && (aCast[i].nLine > nLine || (aCast[i].nLine == nLine && aCast[i].nIdx >= nAt)) ){
+			break;
+		}
+		PH7_GenCompileError(pGen,8192 /* E_DEPRECATED */,aCast[i].nLine,
+			"Non-canonical cast (%s) is deprecated, use the %s cast instead",
+			aCastAlias[aCast[i].iAlias].zAlias,aCastAlias[aCast[i].iAlias].zCanon);
+	}
+	pGen->nParseOnly = nParseOnly;
+	pGen->bDeclQuiet = bDeclQuiet;
+	pGen->bCastFlush = 0;
+	SySetReset(&pGen->aCastDepr);
+}
 static sxi32 PH7_CompilePHP(
 	ph7_gen_state *pGen,  /* Code generator state */
 	SySet *pTokenSet,     /* Token set */
@@ -5788,32 +5837,29 @@ static sxi32 PH7_CompilePHP(
 				 * (double), (binary) -- from its SCANNER, not from the compiler: the
 				 * sentence comes out for `strlen(integer)`, where the token is never a
 				 * cast at all, and it comes out ahead of a parse error further down the
-				 * file. It is one line per OCCURRENCE in the source, not per execution:
-				 * a cast inside a function nobody calls still announces itself, and one
-				 * inside a loop announces itself once. Nothing about the cast changes --
-				 * the spelling is what is deprecated -- so this only reports, and the
-				 * walk carries on to the rest of the chunk.
+				 * file -- but not for a cast past one (PH7_GenFlushCastDepr). It is one
+				 * line per OCCURRENCE in the source, not per execution: a cast inside a
+				 * function nobody calls still announces itself, and one inside a loop
+				 * announces itself once. Nothing about the cast changes -- the spelling
+				 * is what is deprecated -- so this only reports.
 				 *
 				 * Each of the four is the only alias of its target, so the canonical
 				 * token text the lexer left behind names both halves of the sentence. */
-				static const struct { const char *zCanon; int nCanon; const char *zAlias; } aAlias[] = {
-					{ "(int)",    5, "integer" }, { "(bool)",   6, "boolean" },
-					{ "(float)",  7, "double"  }, { "(string)", 8, "binary"  }
-				};
-				sxu32 i;
-				for( i = 0 ; i < SX_ARRAYSIZE(aAlias) ; ++i ){
-					if( pTok->sData.nByte == (sxu32)aAlias[i].nCanon
+				GenCastDepr sCast;
+				for( sCast.iAlias = 0 ; sCast.iAlias < SX_ARRAYSIZE(aCastAlias) ; ++sCast.iAlias ){
+					if( pTok->sData.nByte == (sxu32)aCastAlias[sCast.iAlias].nCanon
 					 && SyMemcmp((const void *)pTok->sData.zString,
-					             (const void *)aAlias[i].zCanon,pTok->sData.nByte) == 0 ){
-						PH7_GenCompileError(pGen,8192 /* E_DEPRECATED */,pTok->nLine,
-							"Non-canonical cast (%s) is deprecated, use the %s cast instead",
-							aAlias[i].zAlias,aAlias[i].zCanon);
+					             (const void *)aCastAlias[sCast.iAlias].zCanon,pTok->sData.nByte) == 0 ){
+						sCast.nLine = pTok->nLine;
+						sCast.nIdx = (sxu32)(pTok - pGen->pIn);
+						SySetPut(&pGen->aCastDepr,(const void *)&sCast);
 						break;
 					}
 				}
 			}
 			if( (pTok->nType & PH7_TK_OP) && pTok->sData.nByte == sizeof("(real)")-1
 			 && SyMemcmp((const void *)pTok->sData.zString,(const void *)"(real)",sizeof("(real)")-1) == 0 ){
+				PH7_GenFlushCastDepr(pGen,0,0);
 				return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
 					"The (real) cast has been removed, use (float) instead");
 			}
@@ -5828,6 +5874,8 @@ static sxi32 PH7_CompilePHP(
 				continue;
 			}
 			if( pTok->nType & PH7_TK_UNTERM ){
+				/* Every cast the scanner met on its way here is announced first. */
+				PH7_GenFlushCastDepr(pGen,0,0);
 				/* A quote, heredoc or block comment the input ran out under. php
 				 * refuses the file for each; this used to take the rest of it as the
 				 * lexeme's body and RUN the program (`<?php echo 'a` printed `a`).
@@ -5874,6 +5922,7 @@ static sxi32 PH7_CompilePHP(
 			/* A simple expression,compile it */
 			rc = PH7_CompileExpr(pGen,0,0);
 		}
+		PH7_GenFlushCastDepr(pGen,0,0);
 		/* Emit the DONE instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 		return SXRET_OK;
@@ -5902,6 +5951,7 @@ static sxi32 PH7_CompilePHP(
 	}
 	/* Compile the PHP chunk */
 	rc = GenStateCompileChunk(pGen,0);
+	PH7_GenFlushCastDepr(pGen,0,0);
 	/* Fix exceptions jumps */
 	GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
 	/* Fix gotos now, the jump destination is resolved */
@@ -6150,6 +6200,7 @@ PH7_PRIVATE sxi32 PH7_InitCodeGenerator(
 	pGen->nLoopId = pGen->nCurLoopId = 0;
 	SySetInit(&pGen->aNullsafeJmp,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
+	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyHashInit(&pGen->hLiteral,&pVm->sAllocator,0,0);
 	SyHashInit(&pGen->hVar,&pVm->sAllocator,0,0);
@@ -6185,6 +6236,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	SySetReset(&pGen->aNullsafeJmp);
 	SySetReset(&pGen->aTrivia);
 	SySetReset(&pGen->aPendingAttrs);
+	SySetReset(&pGen->aCastDepr);
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
 	SyBlobRelease(&pGen->sErrBuf);
 	SyBlobRelease(&pGen->sFirstErr);
@@ -6265,6 +6317,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	SySetInit(&pGen->aLoopParent,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pGen->aScope,&pVm->sAllocator,sizeof(GenScope));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
+	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyBlobInit(&pGen->sWorker,&pVm->sAllocator);
 	SyBlobInit(&pGen->sErrBuf,&pVm->sAllocator);
@@ -6339,6 +6392,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved)
 	SySetRelease(&pGen->aLoopParent);
 	SySetRelease(&pGen->aScope);
 	SySetRelease(&pGen->aTrivia);
+	SySetRelease(&pGen->aCastDepr);
 	SySetRelease(&pGen->aPendingAttrs);
 	SyBlobRelease(&pGen->sWorker);
 	SyBlobRelease(&pGen->sErrBuf);
@@ -6939,6 +6993,16 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	sxi32 rc;
 	if( pGen->nParseOnly > 0 && nErrType != E_PARSE && nErrType != PH7_E_COMPILE_THROW ){
 		/* Code php never compiles: nothing but its grammar may be refused. */
+		return SXRET_OK;
+	}
+	if( SySetUsed(&pGen->aCastDepr) > 0 && !pGen->bCastFlush ){
+		/* The casts the scanner announced before getting here (PH7_GenFlushCastDepr). */
+		PH7_GenFlushCastDepr(pGen,nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW,nLine);
+	}
+	if( pGen->nErr > 0 && nErrType != E_ERROR && nErrType != E_PARSE
+	 && nErrType != PH7_E_COMPILE_THROW ){
+		/* php stopped at the first refusal; a warning this generator's recovery
+		 * finds past it (`$x = ; echo "\400";`) is one php never reaches. */
 		return SXRET_OK;
 	}
 	if( pGen->pDeclDefer && nErrType == E_ERROR ){
