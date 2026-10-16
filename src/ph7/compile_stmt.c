@@ -1387,7 +1387,7 @@ PH7_PRIVATE sxi32 PH7_CompileWhile(ph7_gen_state *pGen)
 	pTmp = pGen->pEnd;
 	pGen->pEnd = pEnd;
 	/* Compile the expression */
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
@@ -1553,7 +1553,7 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	pTmp = pGen->pEnd;
 	pGen->pEnd = pEnd;
 	/* Compile the expression */
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
@@ -1693,7 +1693,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		}
 		return SXRET_OK;
 	}
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
@@ -2755,7 +2755,7 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 		/* Swap token streams */
 		SWAP_TOKEN_STREAM(pGen,pToken,pEnd);
 		/* Compile the condition */
-		rc = PH7_CompileExpr(&(*pGen),0,0);
+		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 		/* Update token stream */
 		while(pGen->pIn < pEnd ){
 			PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
@@ -5706,7 +5706,7 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 	pGen->pEnd = pEnd;
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&pExpr->aByteCode);
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	/* Emit the done instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
@@ -5793,7 +5793,7 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 	pTmp = pGen->pEnd;
 	pGen->pEnd = pEnd;
 	/* Compile the expression */
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
