@@ -2652,6 +2652,14 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 						char *zDup;
 						/* Duplicate variable name */
 						pNameLocal = &pGen->pIn[1].sData;
+						if( pNameLocal->nByte == sizeof("this")-1
+						 && SyMemcmp(pNameLocal->zString,"this",sizeof("this")-1) == 0 ){
+							/* php's compile fatal: a closure gets $this by binding, never
+							 * by import. */
+							rc = PH7_GenCompileError(pGen,E_ERROR,nLineLocal,
+								"Cannot use $this as lexical variable");
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
 						if( PH7_VmIsAutoGlobal(pNameLocal->zString,pNameLocal->nByte) ){
 							/* php's compile fatal. It is a real protection, not a
 							 * style rule: the import resolves through hSuper, so
@@ -2665,6 +2673,20 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 								return SXERR_ABORT;
 							}
 							return SXERR_SYNTAX;
+						}
+						{
+							/* php's other refusal of an import made as each is read: a name
+							 * imported twice (a parameter's name is asked after the list). */
+							ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
+							sxu32 k;
+							for( k = 0 ; k < SySetUsed(&pFunc->aClosureEnv) ; ++k ){
+								if( aEnv[k].sName.nByte == pNameLocal->nByte
+								 && SyMemcmp(aEnv[k].sName.zString,pNameLocal->zString,pNameLocal->nByte) == 0 ){
+									rc = PH7_GenCompileError(pGen,E_ERROR,nLineLocal,
+										"Cannot use variable $%z twice",pNameLocal);
+									return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								}
+							}
 						}
 						zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pNameLocal->zString,pNameLocal->nByte);
 						if( zDup ){
@@ -2690,6 +2712,24 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 					while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA /*','*/) ){
 						/* Ignore trailing commas */
 						pGen->pIn++;
+					}
+				}
+				{
+					/* ...and once the list is read, an import a parameter already
+					 * names (php's zend_compile_closure_uses order). */
+					ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
+					ph7_vm_func_arg *aArgs = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+					sxu32 k,j;
+					for( k = 0 ; k < SySetUsed(&pFunc->aClosureEnv) ; ++k ){
+						for( j = 0 ; j < SySetUsed(&pFunc->aArgs) ; ++j ){
+							if( aArgs[j].sName.nByte == aEnv[k].sName.nByte
+							 && SyMemcmp(aArgs[j].sName.zString,aEnv[k].sName.zString,aEnv[k].sName.nByte) == 0 ){
+								/* php names the LIST's line: where its first import is */
+								rc = PH7_GenCompileError(pGen,E_ERROR,aEnv[0].nLine,
+									"Cannot use lexical variable $%z as a parameter name",&aEnv[k].sName);
+								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							}
+						}
 					}
 				}
 				/* php 7.1+: the return type follows the use clause —
