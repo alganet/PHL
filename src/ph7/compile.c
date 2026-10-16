@@ -2138,6 +2138,7 @@ static sxi32 GenStateEmitExprCode(
 		 * an FCC `f(...)` (an OP_LOAD_FCC Closure), a closure variable, an
 		 * `[obj,method]` pair, or a callable string. */
 		sxu32 nPipeNsBase;
+		VmCallArgMap *pPipeMap;
 		sxi32 iOperandFlags = iFlags & ~(EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE
 			|EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_RDONLY_LOAD);
 		if( pNode->pLeft == 0 || pNode->pRight == 0 ){
@@ -2159,8 +2160,19 @@ static sxi32 GenStateEmitExprCode(
 			return rc;
 		}
 		GenStatePatchNullsafeJumps(pGen, nPipeNsBase);
-		/* Invoke the callable with the single piped argument. */
-		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL,1,0,GenStateAttachStrictFlag(pGen,0),0);
+		/* Invoke the callable with the single piped argument. php sends the LHS
+		 * as a VALUE whatever it is written as (`$a`, `$o->p`, `f()`), so a
+		 * by-reference parameter refuses it: the argument's shape is a hard
+		 * non-lvalue (see VmCallArgMap.nNonLvalMask). */
+		pPipeMap = (VmCallArgMap *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(VmCallArgMap));
+		if( pPipeMap == 0 ){
+			PH7_GenCompileError(&(*pGen),E_ERROR,pNode->pStart->nLine,"Fatal, PH7 engine is running out of memory");
+			return SXERR_ABORT;
+		}
+		SyZero(pPipeMap,sizeof(VmCallArgMap));
+		pPipeMap->bArgShapes = 1;
+		pPipeMap->nNonLvalMask = 1;
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL,1,0,GenStateAttachStrictFlag(pGen,pPipeMap),0);
 		return SXRET_OK;
 	}
 	/*
