@@ -3135,16 +3135,31 @@ static int vm_builtin_ReflectionConstant_construct(ph7_context *pCtx, int nArg, 
 	PH7_NativeSetAttrStr(pCtx->pVm, pThis, "name", zName, nName);
 	return PH7_OK;
 }
-static int vm_builtin_ReflectionConstant_getName(ph7_context *pCtx, int nArg, ph7_value **apArg)
+/*
+ * The constant's name as it was DECLARED, which is what getName() and its two
+ * halves answer: `new ReflectionConstant('\foo\BAR')` names `Foo\BAR`, and
+ * `'true'` names `TRUE`. The public $name keeps the spelling the caller gave.
+ */
+static void ReflectConstDeclName(ph7_context *pCtx, const char **pzName, int *pnName)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	const char *zName = "";
-	int nName = 0;
+	ph7_constant *pCons = ReflectConstOf(pCtx);
+	*pzName = "";
+	*pnName = 0;
+	if( pCons && SyStringLength(&pCons->sName) > 0 ){
+		*pzName = SyStringData(&pCons->sName);
+		*pnName = (int)SyStringLength(&pCons->sName);
+	}else if( pThis ){
+		PH7_NativeAttrStr(pThis, "name", pzName, pnName);
+	}
+}
+static int vm_builtin_ReflectionConstant_getName(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	const char *zName;
+	int nName;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pThis ){
-		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
-	}
+	ReflectConstDeclName(pCtx, &zName, &nName);
 	ph7_result_string(pCtx, zName, nName);
 	return PH7_OK;
 }
@@ -3161,28 +3176,22 @@ static int ReflectConstNsCut(const char *zName, int nName)
 }
 static int vm_builtin_ReflectionConstant_getNamespaceName(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	const char *zName = "";
-	int nName = 0, iCut;
+	const char *zName;
+	int nName, iCut;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pThis ){
-		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
-	}
+	ReflectConstDeclName(pCtx, &zName, &nName);
 	iCut = ReflectConstNsCut(zName, nName);
 	ph7_result_string(pCtx, zName, iCut < 0 ? 0 : iCut);
 	return PH7_OK;
 }
 static int vm_builtin_ReflectionConstant_getShortName(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	const char *zName = "";
-	int nName = 0, iCut;
+	const char *zName;
+	int nName, iCut;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pThis ){
-		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
-	}
+	ReflectConstDeclName(pCtx, &zName, &nName);
 	iCut = ReflectConstNsCut(zName, nName);
 	if( iCut < 0 ){
 		ph7_result_string(pCtx, zName, nName);
