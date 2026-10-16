@@ -2146,6 +2146,19 @@ static sxi32 GenStateEmitExprCode(
 				"'|>': Missing operand");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( pNode->pRight->xCode == PH7_CompileArrowFunc
+		 && (pNode->pRight->iFlags & EXPR_NODE_PARENS) == 0 ){
+			/* `$x |> fn($y) => $y + 1` would read as `fn($y) => ($y + 1 |> ...)`
+			 * for every later pipe, so php refuses it unparenthesized -- on the
+			 * line the chain starts, its leftmost operand's. */
+			ph7_expr_node *pFirst = pNode;
+			while( pFirst->pLeft && (pFirst->iFlags & EXPR_NODE_PARENS) == 0 ){
+				pFirst = pFirst->pLeft;
+			}
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pFirst->pStart->nLine,
+				"Arrow functions on the right hand side of |> must be parenthesized");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		/* Argument: the LHS value. */
 		nPipeNsBase = SySetUsed(&pGen->aNullsafeJmp);
 		rc = GenStateEmitExprCode(&(*pGen),pNode->pLeft,iOperandFlags);
