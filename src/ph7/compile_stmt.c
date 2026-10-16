@@ -3034,8 +3034,13 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 		 * read-only: a lone undefined variable `return $z` must warn at the read
 		 * exactly like echo/interpolation, not be loaded quietly (the same quiet
 		 * load that correctly keeps a bare `$z;` statement silent). Matches the
-		 * arrow-fn implicit-return body fix. */
-		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+		 * arrow-fn implicit-return body fix.
+		 * A function that returns BY REFERENCE is the exception: php fetches a
+		 * variable, element or property operand for WRITING there, so an undefined
+		 * one is created, silently, and the reference handed out is to it. */
+		rc = PH7_CompileExpr(&(*pGen),
+			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN))
+				? (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC) : EXPR_FLAG_RDONLY_LOAD,0);
 		pGen->zClauseCloser = zSave;
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
