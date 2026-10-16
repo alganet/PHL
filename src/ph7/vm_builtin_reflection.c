@@ -1139,6 +1139,10 @@ static int ReflectSigGlobalConst(ph7_context *pCtx, const char *z, int n, ph7_va
 	if( !ReflectSigIsIdent(z, n) ){
 		return 0;
 	}
+	if( (n == 4 && (SyStrnicmp(z,"null",4) == 0 || SyStrnicmp(z,"true",4) == 0))
+	 || (n == 5 && SyStrnicmp(z,"false",5) == 0) ){
+		return 0; /* a stub's literal, spelled as written -- not the Core constant */
+	}
 	pEntry = PH7_VmConstantFetch(pCtx->pVm, z, (sxu32)n, 1);
 	if( pEntry == 0 ){
 		return 0;

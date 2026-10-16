@@ -2086,6 +2086,14 @@ static void PH7_ZEND_THREAD_SAFE_Const(ph7_value *pVal,void *pUserData)
 { SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
 static void PH7_ZEND_DEBUG_BUILD_Const(ph7_value *pVal,void *pUserData)
 { SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
+/* TRUE, FALSE and NULL are Core constants too: defined(), constant() and the
+ * constant tables see them, in any spelling (PH7_VmConstantFetch). */
+static void PH7_TRUE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_bool(pVal,1); }
+static void PH7_FALSE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
+static void PH7_NULL_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_null(pVal); }
 static void PH7_PHP_ZTS_Const(ph7_value *pVal,void *pUserData)
 { SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
 static void PH7_PHP_DEBUG_Const(ph7_value *pVal,void *pUserData)
@@ -3724,6 +3732,9 @@ static const ph7_builtin_constant aBuiltIn[] = {
 #endif
 	{"ZEND_THREAD_SAFE",     PH7_ZEND_THREAD_SAFE_Const },
 	{"ZEND_DEBUG_BUILD",     PH7_ZEND_DEBUG_BUILD_Const },
+	{"TRUE",                 PH7_TRUE_Const          },
+	{"FALSE",                PH7_FALSE_Const         },
+	{"NULL",                 PH7_NULL_Const          },
 	{"PHP_ZTS",              PH7_PHP_ZTS_Const       },
 	{"PHP_DEBUG",            PH7_PHP_DEBUG_Const     },
 	{"INFO_GENERAL",         PH7_INFO_GENERAL_Const  },

@@ -214,6 +214,13 @@ PH7_PRIVATE SyHashEntry * PH7_VmConstantFetch(ph7_vm *pVm,const char *zName,sxu3
 	if( nName < 1 ){
 		return 0;
 	}
+	if( (nName == 4 && (SyStrnicmp(zName,"true",4) == 0 || SyStrnicmp(zName,"null",4) == 0))
+	 || (nName == 5 && SyStrnicmp(zName,"false",5) == 0) ){
+		/* php's three keyword constants answer to any spelling, under their
+		 * upper-case name. */
+		return SyHashGet(&pVm->hConstant,(const void *)(zName[0] == 't' || zName[0] == 'T' ? "TRUE"
+			: zName[0] == 'n' || zName[0] == 'N' ? "NULL" : "FALSE"),nName);
+	}
 	nFold = VmConstantFoldLen(zName,nName);
 	if( nFold < 1 ){
 		/* No namespace part: the common case, matched byte for byte. */
