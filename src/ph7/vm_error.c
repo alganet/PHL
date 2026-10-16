@@ -5057,8 +5057,25 @@ PH7_PRIVATE sxi32 VmThrowByRefRefusal(ph7_vm *pVm,ph7_class *pOwnerClass,SyStrin
 	VmArgFuncLabel(pVm,&sMsg,pOwnerClass,pCallee,zShow,nShow);
 	SyBlobFormat(&sMsg,"(): Argument #%u ($%z) could not be passed by reference",
 		nArgPos,pArgName);
-	/* VmThrowBuiltinError consumes (releases) sMsg */
-	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+	return PH7_VmThrowCallSiteError(pVm,pCallee,&sMsg);
+}
+/*
+ * Throw an Error php raises while SENDING a call's arguments -- a by-reference
+ * parameter refusing a non-variable, $GLOBALS -- which is before the callee has a
+ * frame: its trace starts at the caller. OP_CALL pushes pCallee's frame before it
+ * binds, so that frame, when it is the current one, is left off the trace.
+ * Consumes (releases) pMsg, as VmThrowBuiltinError does.
+ */
+PH7_PRIVATE sxi32 PH7_VmThrowCallSiteError(ph7_vm *pVm,ph7_vm_func *pCallee,SyBlob *pMsg)
+{
+	VmFrame *pSaved = pVm->pTraceSkipFrame;
+	sxi32 rc;
+	if( pVm->pFrame && pVm->pFrame->pParent && pVm->pFrame->pUserData == (void *)pCallee ){
+		pVm->pTraceSkipFrame = pVm->pFrame;
+	}
+	rc = VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,pMsg);
+	pVm->pTraceSkipFrame = pSaved;
+	return rc;
 }
 /*
  * Throw php's ArgumentCountError for an INTERNAL (builtin-chunk) method
@@ -6581,8 +6598,12 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 			pNat = VmNativeCallPrev(pNat);
 		}
 	}
-	pFrame = pVm->pFrame
-		? VmTraceSkipFrames(&(*pVm),iOptions,iLimit,&nDone,pVm->pFrame,pFile,pValue,pList) : 0;
+	pFrame = pVm->pFrame;
+	if( pFrame && pFrame == pVm->pTraceSkipFrame ){
+		pFrame = pFrame->pParent; /* a call-site refusal: the callee is not running yet */
+	}
+	pFrame = pFrame
+		? VmTraceSkipFrames(&(*pVm),iOptions,iLimit,&nDone,pFrame,pFile,pValue,pList) : 0;
 	while( pFrame ){
 		/* The include/require/eval activations started from THIS frame come first:
 		 * they are still running, so they are inner to whatever called the frame.

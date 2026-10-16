@@ -8597,7 +8597,7 @@ CalleeByName:
 							SyBlobInit(&sMsg,&pVm->sAllocator);
 							SyBlobFormat(&sMsg,"%z(): Argument #%d ($%z) could not be passed by reference",
 								&pVmFunc->sName,n+1,&aFormalArg[n].sName);
-							rc = VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsg);
+							rc = PH7_VmThrowCallSiteError(&(*pVm),pVmFunc,&sMsg);
 							if( rc == PH7_ABORT ){
 								goto Abort;
 							}
@@ -8805,7 +8805,7 @@ CalleeByName:
 										SyBlobInit(&sMsgV,&pVm->sAllocator);
 										SyBlobFormat(&sMsgV,"%z(): Argument #%u could not be passed by reference",
 											&pVmFunc->sName,(unsigned)nElem);
-										rcV = VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsgV);
+										rcV = PH7_VmThrowCallSiteError(&(*pVm),pVmFunc,&sMsgV);
 										if( rcV == PH7_ABORT ){
 											goto Abort;
 										}
@@ -8934,7 +8934,7 @@ CalleeByName:
 									SyBlobInit(&sMsgV,&pVm->sAllocator);
 									SyBlobFormat(&sMsgV,"%z(): Argument #%u could not be passed by reference",
 										&pVmFunc->sName,(unsigned)(nPosV + 1));
-									rcV = VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsgV);
+									rcV = PH7_VmThrowCallSiteError(&(*pVm),pVmFunc,&sMsgV);
 									if( rcV == PH7_ABORT ){
 										goto Abort;
 									}
@@ -9006,7 +9006,7 @@ CalleeByName:
 						SyBlobInit(&sMsg,&pVm->sAllocator);
 						SyBlobFormat(&sMsg,"%z(): Argument #%d ($%z) could not be passed by reference",
 							&pVmFunc->sName,n+1,&aFormalArg[n].sName);
-						rc = VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsg);
+						rc = PH7_VmThrowCallSiteError(&(*pVm),pVmFunc,&sMsg);
 						if( rc == PH7_ABORT ){
 							goto Abort;
 						}

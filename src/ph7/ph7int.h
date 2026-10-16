@@ -4665,6 +4665,10 @@ struct ph7_vm
 	                             * and dispatches __set($name,$value). Holds a reference;
 	                             * one-instruction lifetime by construction. */
 	SyBlob sMagicSetName;       /* Pending __set property name (stable copy) */
+	VmFrame *pTraceSkipFrame;   /* A callee's frame the backtrace leaves out: OP_CALL pushes it
+	                             * before binding, but php refuses a by-reference argument at
+	                             * the call SITE, before the callee has a frame (see
+	                             * PH7_VmThrowCallSiteError). Set only while that throw builds. */
 	ph7_class_instance *pHookSetThis; /* Pending property-hook set receiver (PHP 8.4): OP_MEMBER
 	                             * detected a plain store to a hooked property; the following
 	                             * OP_STORE consumes this (with pHookSetAttr) and
@@ -8393,6 +8397,7 @@ PH7_PRIVATE int VmValueIsLossyToInt(ph7_value *pVal);
 PH7_PRIVATE sxi32 VmRejectFloatOperand(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE sxi32 VmThrowArgNotPassed(ph7_vm *pVm,ph7_class *pOwnerClass,SyString *pFuncName, ph7_vm_func *pCallee,sxu32 nArg,SyString *pArgName);
 PH7_PRIVATE sxi32 VmThrowBuiltinError(ph7_vm *pVm,const char *zClass,sxu32 nClass,SyBlob *pMsg);
+PH7_PRIVATE sxi32 PH7_VmThrowCallSiteError(ph7_vm *pVm,ph7_vm_func *pCallee,SyBlob *pMsg);
 PH7_PRIVATE sxi32 VmThrowBuiltinErrorCode(ph7_vm *pVm,const char *zClass,sxu32 nClass,
 	SyBlob *pMsg,sxi32 iCode);
 PH7_PRIVATE sxi32 VmThrowFixedError(ph7_vm *pVm, const char *zClass, const char *zMsg);
