@@ -425,8 +425,17 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 		bEmpty = (nLine == 0) || (nLine == 1 && zLine[0] == '\r');
 		if( !bEmpty ){
 			sxu32 i;
+			/* php's scanner refuses the LINE that breaks the indentation, as a
+			 * parse error: the body starts on the line after `<<<`. */
+			sxu32 nBadLine = pGen->pIn->nLine + 1;
+			const char *zScan;
+			for( zScan = pIn->zString ; zScan < zLine ; zScan++ ){
+				if( zScan[0] == '\n' ){
+					nBadLine++;
+				}
+			}
 			if( nLine < nIndent ){
-				PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+				PH7_GenCompileError(&(*pGen),E_PARSE,nBadLine,
 					"Invalid body indentation level (expecting an indentation level of at least %u)",
 					nIndent);
 				return SXERR_ABORT;
@@ -435,10 +444,10 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 				if( zLine[i] != zPrefix[i] ){
 					unsigned char c = (unsigned char)zLine[i];
 					if( c == ' ' || c == '\t' ){
-						PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+						PH7_GenCompileError(&(*pGen),E_PARSE,nBadLine,
 							"Invalid indentation - tabs and spaces cannot be mixed");
 					}else{
-						PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+						PH7_GenCompileError(&(*pGen),E_PARSE,nBadLine,
 							"Invalid body indentation level (expecting an indentation level of at least %u)",
 							nIndent);
 					}
@@ -1205,9 +1214,10 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 						zPtr++;
 					}
 					if( zPtr == &zIn[2] || zPtr >= zEnd || zPtr[0] != '}' ){
-						/* Error recorded (nErr>0 fails the whole compile); consume the
-						 * malformed sequence so later errors are still reported. */
-						rc = PH7_GenCompileError(&(*pGen),E_ERROR,GenStateStringEscLine(&(*pGen),zIn,bHeredoc),
+						/* php's SCANNER refuses it: a parse error (a ParseError under an
+						 * include or eval), not a compile fatal. Consume the malformed
+						 * sequence so later errors are still reported. */
+						rc = PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zIn,bHeredoc),
 							"Invalid UTF-8 codepoint escape sequence");
 						if( rc == SXERR_ABORT ){
 							return SXERR_ABORT;
@@ -1220,7 +1230,7 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 					}
 					n = (sxu32)(&zPtr[1]-zIn); /* 'u{...}' incl. closing brace */
 					if( nCp > 0x10FFFF ){
-						rc = PH7_GenCompileError(&(*pGen),E_ERROR,GenStateStringEscLine(&(*pGen),zIn,bHeredoc),
+						rc = PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zIn,bHeredoc),
 							"Invalid UTF-8 codepoint escape sequence: Codepoint too large");
 						if( rc == SXERR_ABORT ){
 							return SXERR_ABORT;
