@@ -5658,6 +5658,15 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					 * `$f = function () {}` is not a terminator.) */
 					bStmtWantsSemi = 0;
 				}
+				if( rc == SXERR_ABORT && pGen->bFatalHeld && !bStmtWantsSemi
+				 && xCons != PH7_CompileLabel ){
+					/* A declaration refused once its whole body was read (a
+					 * redeclaration, a signature, an abstract method in a concrete
+					 * class). php raises that only after the file parsed, so the
+					 * fatal is held (PH7_GenFlushHeldFatal) and the parse carries on:
+					 * a syntax error further down is what php reports instead. */
+					rc = SXRET_OK;
+				}
 			}
 			if( rc == SXERR_ABORT ){
 				/* Request to abort compilation */
@@ -5686,6 +5695,11 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				if( rc == SXERR_ABORT ){
 					break;
 				}
+			}
+			if( pGen->bFatalHeld && (bTerminated || !bStmtWantsSemi) ){
+				/* The statement the held fatal came from ended where php's grammar
+				 * ends it: the parse is back in step (bFatalArmed). */
+				pGen->bFatalArmed = 1;
 			}
 		}
 		if( iFlags & PH7_COMPILE_SINGLE_STMT ){
@@ -5749,6 +5763,30 @@ static const struct { const char *zCanon; int nCanon; const char *zAlias; } aCas
  * are dropped. Any other diagnostic comes from a compile php runs only after the
  * whole file parsed, so every cast goes out ahead of it.
  */
+/*
+ * Raise the compile fatal PH7_GenCompileError held back: the unit parsed to its
+ * end, so php went on to compile it and met this.
+ */
+static void PH7_GenFlushHeldFatal(ph7_gen_state *pGen)
+{
+	SyBlob sMsg;
+	if( !pGen->bFatalHeld ){
+		return;
+	}
+	pGen->bFatalHeld = 0;
+	if( pGen->xErr == 0 ){
+		/* Nobody prints: the text already waits in the error buffer. */
+		return;
+	}
+	SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
+	SyBlobDup(&pGen->sFirstErr,&sMsg);
+	pGen->bFatalReplay = 1;
+	pGen->iFatalTrace = pGen->iHeldTrace;
+	PH7_GenCompileError(pGen,E_ERROR,pGen->nFirstErrLine,"%.*s",
+		(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
+	pGen->bFatalReplay = 0;
+	SyBlobRelease(&sMsg);
+}
 static void PH7_GenFlushCastDepr(ph7_gen_state *pGen,int bParse,sxu32 nLine)
 {
 	GenCastDepr *aCast = (GenCastDepr *)SySetBasePtr(&pGen->aCastDepr);
@@ -6112,6 +6150,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 		}
 	}
 	rc = PH7_OK;
+	pCodeGen->nCompiling++;
 	if( is_expr ){
 		/* Compile the expression */
 		rc = PH7_CompilePHP(pCodeGen,&aPhpToken,TRUE);
@@ -6157,6 +6196,8 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 		}
 	}
 cleanup:
+	PH7_GenFlushHeldFatal(pCodeGen);
+	pCodeGen->nCompiling--;
 	/* Drop the cursor into the token set BEFORE the set is freed (see above). */
 	pCodeGen->pIn = pSavedIn;
 	pCodeGen->pEnd = pSavedEnd;
@@ -6265,6 +6306,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->pRawIn = pGen->pRawEnd = 0;
 	pGen->pIn = pGen->pEnd = 0;
 	pGen->nErr = 0;
+	pGen->bFatalHeld = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
 	pGen->bFirstErrCompile = 0;
@@ -6333,6 +6375,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->pRawIn = pGen->pRawEnd = 0;
 	pGen->pTokenSet = 0;
 	pGen->nErr = 0;
+	pGen->bFatalHeld = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
 	pGen->bFirstErrCompile = 0;
@@ -7050,7 +7093,22 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	}
 	/* Peek the processed file path if available */
 	pFile = (SyString *)SySetPeek(&pGen->pVm->aFiles);
-	if( nErrType == E_ERROR || nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW ){
+	if( pGen->bFatalHeld && pGen->bFatalArmed && !pGen->bFatalReplay
+	 && (nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW
+	  || (nErrType == E_ERROR && pGen->iHeldTrace == PH7_FATAL_TRACE_RUNTIME)) ){
+		/* php had not got as far as compiling: the syntax error is the file's one
+		 * refusal, and the fatal held back for the end of the parse is never raised.
+		 * One php raises at RUN time (a class name already taken) also loses to a
+		 * compile fatal anywhere in the file. */
+		pGen->bFatalHeld = 0;
+		pGen->nErr = 0;
+		pGen->nFatal = 0;
+		if( pGen->xErr == 0 ){
+			SyBlobReset(pWorker);
+		}
+	}
+	if( (nErrType == E_ERROR || nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW)
+	 && !pGen->bFatalReplay ){
 		/* Increment the error counter. A PARSE error is every bit as fatal as an
 		 * E_ERROR one: php compiles nothing, runs nothing and exits 255. Counting
 		 * only E_ERROR let a parse error print its diagnostic and then fall through
@@ -7071,6 +7129,21 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			va_end(apF);
 			pGen->nFirstErrLine = nLine;
 			pGen->bFirstErrCompile = (nErrType == PH7_E_COMPILE_THROW);
+			if( nErrType == E_ERROR && pGen->nCompiling > 0 && !pGen->bObligeRun ){
+				/* php compiles only once the whole file has parsed, so a syntax error
+				 * further down is what it reports instead. Hold this one to the end of
+				 * the unit (PH7_GenFlushHeldFatal). */
+				pGen->bFatalHeld = 1;
+				pGen->bFatalArmed = 0;
+				pGen->iHeldTrace = pGen->iFatalTrace;
+				pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
+				if( pGen->xErr == 0 ){
+					va_start(ap,zFormat);
+					SyBlobFormatAp(pWorker,zFormat,ap);
+					va_end(ap);
+				}
+				return SXRET_OK;
+			}
 		}else{
 			/* php stops at the first one. This generator recovers and carries on so
 			 * that the rest of the unit is still walked (a later pass needs the

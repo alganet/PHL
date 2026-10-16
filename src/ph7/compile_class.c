@@ -3933,6 +3933,7 @@ static int GenStateBodyRanOut(ph7_gen_state *pGen,sxi32 *pRc)
  */
 static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 {
+	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass,*pBase;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' */
@@ -4175,7 +4176,10 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 			pBase == 0 && SySetUsed(&aExtraParents) == 0) == SXERR_ABORT ){
 		SySetRelease(&aOvMeth);
 		SySetRelease(&aOvProp);
-		return SXERR_ABORT;
+		/* The refusal is held to the end of the parse (PH7_GenFlushHeldFatal):
+		 * leave the cursor past the body so the parse goes on. */
+		rcDone = SXERR_ABORT;
+		goto done;
 	}
 	/* Every method this interface DECLARES, judged against the same name in each
 	 * parent -- hMethod holds only its own declarations until the inherits below
@@ -4242,7 +4246,7 @@ done:
 	/* Point beyond the interface body */
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
-	return PH7_OK;
+	return rcDone;
 }
 /*
  * An interface restating a parent's method over a class nothing has loaded
@@ -6681,6 +6685,7 @@ static sxi32 GenStateCheckVirtualDefaults(ph7_gen_state *pGen,ph7_class *pClass)
 static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	SyString *pAnonName,SyToken **ppArgStart,SyToken **ppArgEnd)
 {
+	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass,*pBase;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' (enclosing class for a nested anon) */
@@ -7171,9 +7176,14 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			&& (pClass->iFlags & PH7_CLASS_ENUM) == 0
 			&& SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1) == 0)
 		== SXERR_ABORT ){
+		SySetRelease(&aUseEntries);
+		SySetRelease(&aInterfaces);
 		SySetRelease(&aOvMeth);
 		SySetRelease(&aOvProp);
-		return SXERR_ABORT;
+		/* The refusal is held to the end of the parse (PH7_GenFlushHeldFatal):
+		 * leave the cursor past the body so the parse goes on. */
+		rcDone = SXERR_ABORT;
+		goto done;
 	}
 	/* Install the class */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
@@ -7309,7 +7319,7 @@ done:
 	/* Point beyond the class body */
 	pGen->pIn = &pEnd[1];
 	pGen->pEnd = pTmp;
-	return PH7_OK;
+	return rcDone;
 }
 /* A class body, linked under its own variance-obligation set (see
  * GenStateObligeOpen). */
@@ -7885,6 +7895,7 @@ PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,SyToken *pIn,SyTo
  */
 PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 {
+	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' */
@@ -8097,7 +8108,10 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	/* Reject a php-fatal redeclaration before hoisting the trait. php early-binds
 	 * a trait like a plain class -- it has nothing left to link. */
 	if( GenStateGuardClassRedeclaration(pGen,pClass,1) == SXERR_ABORT ){
-		return SXERR_ABORT;
+		/* The refusal is held to the end of the parse (PH7_GenFlushHeldFatal):
+		 * leave the cursor past the body so the parse goes on. */
+		rcDone = SXERR_ABORT;
+		goto done;
 	}
 	/* Install the trait */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
@@ -8113,7 +8127,7 @@ done:
 	/* Point beyond the trait body */
 	pGen->pIn = &pEnd[1];
 	pGen->pEnd = pTmp;
-	return PH7_OK;
+	return rcDone;
 }
 /*
  * Compile a user-defined class.

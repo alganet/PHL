@@ -1211,6 +1211,15 @@ struct ph7_gen_state
 	                      * compile-time refusal and stops, and an include's parse error is
 	                      * handed to the caller as the message of php's ParseError. */
 	sxu32 nFirstErrLine; /* ...and the line it was raised on. */
+	sxi8 bFatalHeld;     /* The first refusal is a compile fatal not yet printed: php raises it
+	                      * only once the whole file has parsed, so a syntax error further
+	                      * down takes its place (PH7_GenFlushHeldFatal). */
+	sxi8 bFatalReplay;   /* 1 while PH7_GenFlushHeldFatal prints it */
+	sxi8 bFatalArmed;    /* The held fatal's own statement ended in step with the grammar, so
+	                      * what the parse says from here is php's and may displace it; a
+	                      * complaint made while recovering inside that statement may not. */
+	int iHeldTrace;      /* The held fatal's iFatalTrace */
+	int nCompiling;      /* PH7_CompileScript activations open: only inside one is a fatal held */
 	int bFirstErrCompile;/* ...and it is one php's PARSER throws as a CompileError (see
 	                      * PH7_E_COMPILE_THROW), not a ParseError. */
 	sxi32 nFatal;        /* Refusals of E_ERROR severity in this unit. php's E_COMPILE_ERROR:
