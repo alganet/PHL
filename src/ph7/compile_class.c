@@ -1904,6 +1904,86 @@ static sxi32 GenStateCheckMagicMethod(
  * FIRST — a redeclaration, an abstract method in a non-abstract class, a parse
  * error in the body — since php stops at its own first fatal.
  */
+/*
+ * The return type php's zend_check_magic_method_return_type demands of a magic
+ * method, as a MEMOBJ_* mask, and its spelling in the sentence -- or 0 with *pzText
+ * left 0 for a method with no rule here (__toString has its own, above).
+ */
+static sxu32 GenStateMagicReturnMask(const SyString *pName,const char **pzText)
+{
+	static const struct { const char *zName; sxu32 nMask; const char *zText; } aRule[] = {
+		{ "__clone",       MEMOBJ_VOID,               "void"   },
+		{ "__isset",       MEMOBJ_BOOL,               "bool"   },
+		{ "__unset",       MEMOBJ_VOID,               "void"   },
+		{ "__set",         MEMOBJ_VOID,               "void"   },
+		{ "__serialize",   MEMOBJ_HASHMAP,            "array"  },
+		{ "__unserialize", MEMOBJ_VOID,               "void"   },
+		{ "__set_state",   MEMOBJ_OBJ,                "object" },
+		{ "__debuginfo",   MEMOBJ_HASHMAP|MEMOBJ_NULL,"?array" },
+		{ "__sleep",       MEMOBJ_HASHMAP,            "array"  },
+		{ "__wakeup",      MEMOBJ_VOID,               "void"   },
+	};
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(aRule) ; ++i ){
+		sxu32 n = (sxu32)SyStrlen(aRule[i].zName);
+		if( pName->nByte == n && SyStrnicmp(pName->zString,aRule[i].zName,n) == 0 ){
+			*pzText = aRule[i].zText;
+			return aRule[i].nMask;
+		}
+	}
+	*pzText = 0;
+	return 0;
+}
+/*
+ * Whether a function's DECLARED return type fits inside nAllow: undeclared and
+ * `never` always do; every other atom must be within the mask, a class type (and
+ * `static`) only when nAllow is `object`, and `?T` adds null.
+ */
+static int GenStateClassAtomFits(const SyString *pName,sxu32 nAllow)
+{
+	/* `true`, `false`, `callable` and `iterable` ride as class-name atoms: the
+	 * first two are bool, the other two are no class and fit nothing here. */
+	if( (pName->nByte == 4 && SyStrnicmp(pName->zString,"true",4) == 0)
+	 || (pName->nByte == 5 && SyStrnicmp(pName->zString,"false",5) == 0) ){
+		return (nAllow & MEMOBJ_BOOL) != 0;
+	}
+	if( (pName->nByte == 8 && SyStrnicmp(pName->zString,"callable",8) == 0)
+	 || (pName->nByte == 8 && SyStrnicmp(pName->zString,"iterable",8) == 0) ){
+		return 0;
+	}
+	return nAllow == MEMOBJ_OBJ;
+}
+static int GenStateReturnTypeFits(ph7_vm_func *pFunc,sxu32 nAllow)
+{
+	sxu32 nUnion = SySetUsed(&pFunc->aReturnUnion);
+	if( pFunc->nReturnType == 0 && nUnion == 0 && SyStringLength(&pFunc->sReturnClass) == 0 ){
+		return 1;
+	}
+	if( (pFunc->iFlags & VM_FUNC_RETURN_NULLABLE) && (nAllow & MEMOBJ_NULL) == 0 ){
+		return 0;
+	}
+	if( nUnion > 0 ){
+		ph7_type_alt *aAlt = (ph7_type_alt *)SySetBasePtr(&pFunc->aReturnUnion);
+		sxu32 i;
+		for( i = 0 ; i < nUnion ; ++i ){
+			if( aAlt[i].nType == SXU32_HIGH ){
+				if( !GenStateClassAtomFits(&aAlt[i].sClass,nAllow) ){
+					return 0;
+				}
+			}else if( aAlt[i].nType & ~nAllow ){
+				return 0;
+			}
+		}
+		return 1;
+	}
+	if( pFunc->nReturnType == MEMOBJ_NEVER ){
+		return 1;
+	}
+	if( pFunc->nReturnType == SXU32_HIGH ){
+		return GenStateClassAtomFits(&pFunc->sReturnClass,nAllow);
+	}
+	return (pFunc->nReturnType & ~nAllow) == 0;
+}
 static sxi32 GenStateRaiseMagicDiag(
 	ph7_gen_state *pGen,
 	sxi32 *pnSeverity,   /* IN/OUT: the parked severity, zeroed here */
@@ -2185,6 +2265,25 @@ static sxi32 GenStateCompileClassMethod(
 	 * returns a value; PHL has no such check yet, so it reports this one instead —
 	 * both reject, on doubly-invalid input only.)
 	 */
+	{
+		/* The other magic methods php gives a fixed return type: one DECLARED must
+		 * fit inside it (`never` always does; a class type only where the answer is
+		 * an object). zend_check_magic_method_return_type's sentence. */
+		const char *zMust = 0;
+		sxu32 nAllow = GenStateMagicReturnMask(pName,&zMust);
+		if( zMust && !GenStateReturnTypeFits(&pMeth->sFunc,nAllow) ){
+			if( GenStateRaiseMagicDiag(pGen,&nMagicSeverity,zMagicErr,
+					nKwLine,nErrEntry) == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"%z::%z(): Return type must be %s when declared",&pClass->sDisp,pName,zMust);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
+	}
 	if( pName->nByte == sizeof("__toString")-1
 	 && SyStrnicmp(pName->zString,"__toString",sizeof("__toString")-1) == 0 ){
 		ph7_vm_func *pTsFunc = &pMeth->sFunc;
