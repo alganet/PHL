@@ -1749,7 +1749,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								PH7_VmCreateDynamicAttr(&(*pVm),pThis,sName.zString,sName.nByte,&pObjAttr);
 							}
 						}
-						if( pObjAttr && VmMemberNextIsRmw(pNext) ){
+						if( pObjAttr && (VmMemberNextIsRmw(pNext) || pInstr->bRefSrc == 3) ){
 							/* A read-modify-write READS the property before it writes it,
 							 * so php warns that the name it just created was undefined and
 							 * then goes on with null — `$o->hits++` on a fresh object is
@@ -2359,6 +2359,12 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * `public array $table;` is filled exactly that way. */
 							if( (pInstr + 1)->iOp == PH7_OP_NULLC_JMP ){
 								bIsLhs = 1;   /* `$o->p ??= v` assigns over the unset slot */
+							}else if( pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc >= 3 ){
+								/* The OBJECT a property write reaches through: php's write
+								 * fetch of an uninitialized typed property answers its
+								 * undefined value and initializes nothing, so the write
+								 * after it is `Attempt to assign property ... on null`. */
+								bIsLhs = 1;
 							}else if( VmMemberFetchIsRefSource(pInstr) ){
 								/* A REFERENCE fetch has a rule of its own: php seeds NULL
 								 * and binds when the declared type admits one, and refuses

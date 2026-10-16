@@ -3512,7 +3512,10 @@ struct VmInstr
 	                * the three only there -- the same string held in a variable is a
 	                * class name nothing can be called (`Class "self" not found`).
 	                * OP_IS_A says the same in its iP1. */
-	sxu8  bRefSrc; /* PH7_OP_MEMBER only: this property fetch is a reference SOURCE --
+	sxu8  bRefSrc; /* PH7_OP_MEMBER only. 3: the container of a read-modify-write, which warns
+	                * before it creates a name (on a READ or a PH7_MEMBER_WRITE fetch); 4: the
+	                * object any other property write reaches through. Both are 1's
+	                * creating read. 1: this property fetch is a reference SOURCE --
 	                * php's `zend_compile_var(source, BP_VAR_W)`, the fetch a `=&` bind, a
 	                * `[&$o->p]` element and a by-reference `foreach` make. It stays a
 	                * PH7_MEMBER_READ (a handler-backed property still hands back a COPY),

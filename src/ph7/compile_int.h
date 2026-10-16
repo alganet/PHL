@@ -190,6 +190,10 @@ struct LangConstruct
                                            * (VmInstr::bRefSrc); every container UNDER it is an
                                            * ordinary write base, so the flag decays to
                                            * EXPR_FLAG_MEMBER_WRITE on the way down. */
+#define EXPR_FLAG_MEMBER_CONTAINER 0x8000 /* Rides with EXPR_FLAG_MEMBER_REFSRC on the OBJECT a property
+                                           * write reaches through (`$o->a` of `$o->a->b = v`): the same
+                                           * creating read, but an uninitialized typed property answers
+                                           * null instead of the by-reference refusal (VmInstr::bRefSrc 4). */
 #define EXPR_FLAG_RETURN_REF      0x4000 /* The operand of a `return` in a function declared `&`:
                                            * PH7_CompileExpr asks php's zend_is_variable_or_call of
                                            * the ROOT and compiles a variable or call in write

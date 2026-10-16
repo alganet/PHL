@@ -2355,21 +2355,30 @@ static sxi32 GenStateEmitExprCode(
 			 * down as itself -- it decays to the write-lvalue flag, which the strip just
 			 * below then applies its own `->`-intermediate rule to. */
 			if( iLeftFlags & EXPR_FLAG_MEMBER_REFSRC ){
-				iLeftFlags &= ~EXPR_FLAG_MEMBER_REFSRC;
+				iLeftFlags &= ~(EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER);
 				iLeftFlags |= EXPR_FLAG_MEMBER_WRITE;
 			}
-			/* Write-lvalue propagation (mirrors the UNSET strip): EXPR_FLAG_MEMBER_WRITE marks the
-			 * write target of an assignment and flows through a SUBSCRIPT to its base member
-			 * ($o->arr[$k]=v → create arr). But when THIS node is itself a `->`/`::` member access, its
-			 * left operand is an intermediate container that is only READ ($o->a->b=v must not create
-			 * a; $o->arr[]=v reads $o), so strip MEMBER_WRITE there — PHP auto-vivifies arrays, never
-			 * objects. (The flag is ADDED to the lvalue at the precedence-18 site below / the `??=`
+			/* Write-lvalue propagation: EXPR_FLAG_MEMBER_WRITE marks the write target of an
+			 * assignment and flows through a SUBSCRIPT to its base member ($o->arr[$k]=v →
+			 * create arr) -- and through a `->` to its CONTAINER as well: php fetches the
+			 * object a property is written on for writing too, so `$o->a->b = v` with no
+			 * `a` CREATES `a` as null (silently; after `Undefined property` for `++` or
+			 * `.=`) and then refuses `Attempt to assign property "b" on null`. Objects are
+			 * never vivified -- the created property is null -- and an object held is
+			 * only a handle, so the container fetch is the reference SOURCE's: a read
+			 * (readonly, hooked and handler-backed properties answer as they do for one)
+			 * that creates a missing name. A `::` container is a class and a `?->` one is
+			 * php's compile error in a write, so those are plain reads.
+			 * (The flag is ADDED to the lvalue at the precedence-18 site below / the `??=`
 			 * site, since `=` is right-associative and its lvalue is pNode->pRight.) */
 			if( pNode->pOp
-				&& (pNode->pOp->iOp == EXPR_OP_ARROW
-					|| pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+				&& (pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
 					|| pNode->pOp->iOp == EXPR_OP_DC) ){
 				iLeftFlags &= ~EXPR_FLAG_MEMBER_WRITE;
+			}else if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_ARROW
+				&& (iLeftFlags & EXPR_FLAG_MEMBER_WRITE) ){
+				iLeftFlags &= ~EXPR_FLAG_MEMBER_WRITE;
+				iLeftFlags |= EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER;
 			}
 			/* `++`/`--` mutate their operand in place — the operand is a write
 			 * lvalue exactly like a compound assign's (`$o->m[0]++` must tag the
@@ -3321,7 +3330,8 @@ static sxi32 GenStateEmitExprCode(
 				}else if( iFlags & EXPR_FLAG_MEMBER_COALESCE ){
 					iP2 = PH7_MEMBER_COALESCE;
 				}else if( iFlags & EXPR_FLAG_MEMBER_WRITE ){
-					/* Write-lvalue base ($o->arr[$k]=v, $o->p ??= v): auto-create a missing prop. */
+					/* Write-lvalue base ($o->arr[$k]=v, $o->p ??= v, $o->a->b=v): auto-create
+					 * a missing prop. */
 					iP2 = PH7_MEMBER_WRITE;
 				}else if( iFlags & EXPR_FLAG_DEFER_ARG ){
 					/* D1 commit 2: deferred by-ref/by-value property arg ($o->p). */
@@ -3381,6 +3391,16 @@ static sxi32 GenStateEmitExprCode(
 		}
 		/* Finally,emit the VM instruction associated with this operator */
 		PH7_VmEmitInstr(pGen->pVm,iVmOp,iP1,iP2,p3,0);
+		if( iVmOp == PH7_OP_MEMBER && iP1 == 0 && iP2 == PH7_MEMBER_WRITE
+		 && (iFlags & EXPR_FLAG_RMW_LOAD) ){
+			/* The container of a read-modify-write (`$o->arr['k'] .= 'x'`,
+			 * `$o->a->n++`) is fetched RW: a name it creates warns first, as the
+			 * modified property itself does (VmInstr::bRefSrc 3). */
+			VmInstr *pMemb = PH7_VmPeekInstr(pGen->pVm);
+			if( pMemb ){
+				pMemb->bRefSrc = 3;
+			}
+		}
 		if( bScopeKw && iVmOp != PH7_OP_IS_A ){
 			PH7_VmPeekInstr(pGen->pVm)->bDiscard = 1;
 		}
@@ -3391,7 +3411,10 @@ static sxi32 GenStateEmitExprCode(
 			 * carries the write-context marker beside it (see VmInstr::bRefSrc). */
 			VmInstr *pRefSrc = PH7_VmPeekInstr(pGen->pVm);
 			if( pRefSrc ){
-				pRefSrc->bRefSrc = 1;
+				/* 3: the container of a read-modify-write warns before it creates;
+				 * 4: any other container of a property write */
+				pRefSrc->bRefSrc = (iFlags & EXPR_FLAG_RMW_LOAD) ? 3
+					: (iFlags & EXPR_FLAG_MEMBER_CONTAINER) ? 4 : 1;
 			}
 		}
 		if( (iVmOp == PH7_OP_CALL || iVmOp == PH7_OP_NEW) && pNode->pStart ){

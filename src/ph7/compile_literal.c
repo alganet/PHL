@@ -2082,8 +2082,10 @@ static sxi32 GenStateEmitListValueStore(ph7_gen_state *pGen,SyToken *pTarget,SyT
 	sxi32 iP1 = 0,iP2 = 0;
 	void *p3 = 0;
 	sxi32 rc;
+	/* A write target like an assignment's (MEMBER_WRITE): the object a property
+	 * target reaches through is fetched for writing too. */
 	rc = GenStateCompileArrayEntry(&(*pGen),pTarget,pEnd,
-		EXPR_FLAG_LOAD_IDX_STORE,GenStateListNodeValidator);
+		EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE,GenStateListNodeValidator);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
@@ -2527,7 +2529,8 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
 			}else{
 				/* Compile the expression holding the variable */
-				rc = GenStateCompileArrayEntry(&(*pGen),pGen->pIn,pNext,EXPR_FLAG_LOAD_IDX_STORE,GenStateListNodeValidator);
+				rc = GenStateCompileArrayEntry(&(*pGen),pGen->pIn,pNext,
+					EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE,GenStateListNodeValidator);
 				if( rc != SXRET_OK ){
 					SySetRelease(&sNested);
 					return SXRET_OK;
@@ -2539,7 +2542,8 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 					 * Error / __get consult and vivifies a missing property (php
 					 * assigns without reading). */
 					VmInstr *pLast = PH7_VmPeekInstr(pGen->pVm);
-					if( pLast && pLast->iOp == PH7_OP_MEMBER && pLast->iP2 == PH7_MEMBER_READ ){
+					if( pLast && pLast->iOp == PH7_OP_MEMBER
+					 && (pLast->iP2 == PH7_MEMBER_READ || pLast->iP2 == PH7_MEMBER_WRITE) ){
 						pLast->iP2 = PH7_MEMBER_LIST_TARGET;
 					}
 				}
