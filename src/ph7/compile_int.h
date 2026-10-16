@@ -204,6 +204,7 @@ struct LangConstruct
                                            * context (the source of a reference bind), anything else
                                            * as a read, noting that in ph7_gen_state::bRetNotVar. */
 /* compile.c GenState substrate — shared with the other compile*.c units */
+PH7_PRIVATE int GenStateDqInterpolates(SyString *pStr);
 PH7_PRIVATE sxi32 GenStateEnterBlock(ph7_gen_state *pGen,sxi32 iType,sxu32 nFirstInstr,void *pUserData,GenBlock **ppBlock);
 PH7_PRIVATE sxi32 GenStateLeaveBlock(ph7_gen_state *pGen,GenBlock **ppBlock);
 PH7_PRIVATE sxu32 GenStateFixJumps(GenBlock *pBlock,sxi32 nJumpType,sxu32 nJumpDest);

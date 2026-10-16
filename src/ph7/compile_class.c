@@ -590,6 +590,8 @@ static int GenStateConstExprTernary(SyToken *pStart,SyToken *pStop,int bAllowNew
  * static" where php says "Constant expression contains invalid operations".
  *
  * The rules, in the order a token can trigger them:
+ *   - a VARIABLE, or a string interpolating one -- "Constant expression contains
+ *     invalid operations";
  *   - an ARROW function -- "Constant expression contains invalid operations". There
  *     is no static-`fn` escape: `static fn()=>1` is refused too;
  *   - an IMMEDIATELY INVOKED closure -- a call is what php names it, so it takes the
@@ -660,6 +662,15 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 			}
 		}
 		if( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & PH7_TK_DOLLAR) ){
+			return "Constant expression contains invalid operations";
+		}
+		if( (p->nType & PH7_TK_DOLLAR) && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
+			/* A VARIABLE: php has no constant-expression node for one. (After `::`
+			 * it is the static property fetch just above.) */
+			return "Constant expression contains invalid operations";
+		}
+		if( (p->nType & (PH7_TK_DSTR|PH7_TK_HEREDOC)) && GenStateDqInterpolates(&p->sData) ){
+			/* ...nor for a string that interpolates one. */
 			return "Constant expression contains invalid operations";
 		}
 		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){

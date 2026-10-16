@@ -5802,7 +5802,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
  * string token for it or an opening quote followed by parts. A backslash escapes
  * whatever follows it, so `"\\$b"` does not interpolate.
  */
-static int GenStateDqInterpolates(SyString *pStr)
+PH7_PRIVATE int GenStateDqInterpolates(SyString *pStr)
 {
 	const unsigned char *z = (const unsigned char *)pStr->zString;
 	const unsigned char *zEnd = &z[pStr->nByte];
