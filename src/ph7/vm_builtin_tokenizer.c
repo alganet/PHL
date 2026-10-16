@@ -1907,6 +1907,40 @@ static int PH7_builtin_highlight_string(ph7_context *pCtx,int nArg,ph7_value **a
 		nArg > 1 && ph7_value_to_bool(apArg[1]));
 }
 /*
+ * A source highlighted into pOut. A plain FILE's shebang line is skipped first
+ * (bShebang), as the compiler skips it; a string handed to highlight_string()
+ * keeps its own, and so does a phar entry webPhar() highlights -- the phar://
+ * stream hands php the bytes as they are. FALSE on a memory failure.
+ */
+PH7_PRIVATE int PH7_HighlightFileText(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bShebang,SyBlob *pOut)
+{
+	if( bShebang && nIn >= 2 && zIn[0] == '#' && zIn[1] == '!' ){
+		sxu32 i = 2;
+		while( i < nIn && zIn[i] != '\n' ){
+			i++;
+		}
+		if( i < nIn ){
+			i++;
+		}
+		zIn += i;
+		nIn -= i;
+	}
+	return TokHighlight(pCtx,zIn,nIn,pOut);
+}
+/* ...and written to the output. */
+PH7_PRIVATE int PH7_HighlightFileOut(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bShebang)
+{
+	SyBlob sOut;
+	int bOk;
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	bOk = PH7_HighlightFileText(pCtx,zIn,nIn,bShebang,&sOut);
+	if( bOk ){
+		ph7_context_output(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	}
+	SyBlobRelease(&sOut);
+	return bOk;
+}
+/*
  * string|bool highlight_file(string $filename, bool $return = false), and
  * show_source(), its alias. The file is opened the way php_strip_whitespace()
  * opens one; a failure is php's two warnings -- the stream's own sentence and
@@ -1958,26 +1992,22 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
 	PH7_StreamReadWholeFile(pHandle,pStream,&sSrc);
 	PH7_StreamCloseHandle(pStream,pHandle);
-	{
-		const unsigned char *zIn = (const unsigned char *)SyBlobData(&sSrc);
-		sxu32 nIn = SyBlobLength(&sSrc);
-		if( nIn >= 2 && zIn[0] == '#' && zIn[1] == '!' ){
-			/* a FILE's shebang line is skipped, as the compiler skips it (a string
-			 * handed to highlight_string() keeps its own) */
-			sxu32 i = 2;
-			while( i < nIn && zIn[i] != '\n' ){
-				i++;
-			}
-			if( i < nIn ){
-				i++;
-			}
-			zIn += i;
-			nIn -= i;
+	if( nArg > 1 && ph7_value_to_bool(apArg[1]) ){
+		SyBlob sOut;
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		rc = PH7_HighlightFileText(pCtx,(const unsigned char *)SyBlobData(&sSrc),SyBlobLength(&sSrc),TRUE,&sOut);
+		if( rc ){
+			ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 		}
-		rc = TokHighlightResult(pCtx,zIn,nIn,nArg > 1 && ph7_value_to_bool(apArg[1]));
+		SyBlobRelease(&sOut);
+	}else{
+		rc = PH7_HighlightFileOut(pCtx,(const unsigned char *)SyBlobData(&sSrc),SyBlobLength(&sSrc),TRUE);
+		if( rc ){
+			ph7_result_bool(pCtx,1);
+		}
 	}
 	SyBlobRelease(&sSrc);
-	return rc;
+	return rc ? PH7_OK : PH7_ContextMemoryError(pCtx);
 }
 /*
  * string token_name(int $id)

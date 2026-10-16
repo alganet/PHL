@@ -57,6 +57,7 @@ foreach ($stubs as $name => $stub) {
     $p['x.weird'] = '<?php echo "weird ran\n";';
     $p['x.inc'] = $show;
     $p['404.php'] = '<?php echo "MY404 ", basename(__FILE__), "\n";';
+    $p['x.phps'] = "#!/usr/bin/env php\n<?php\n// shown, not run\necho \"<b>\" . 1;\n";
     $p->setStub("<?php $stub echo \"AFTER\\n\"; __HALT_COMPILER();");
     unset($p);
 }
@@ -71,7 +72,7 @@ foreach (['/a.phar.php/index.php', '/a.phar.php/sub/a.php/extra/x', '/a.phar.php
           '/a.phar.php/noext', '/a.phar.php/s.txt/more', '/a.phar.php/nope', '/a.phar.php/.phar/stub.php',
           '/a.phar.php', '/a.phar.php/', '/b.phar.php/index.php', '/b.phar.php/sub/a.php/e', '/b.phar.php/nope',
           '/c.phar.php', '/c.phar.php/null', '/c.phar.php/true', '/c.phar.php/false', '/c.phar.php/noslash',
-          '/c.phar.php/re', '/d.phar.php/', '/e.phar.php/x.css', '/e.phar.php/s.txt'] as $u) {
+          '/c.phar.php/re', '/d.phar.php/', '/e.phar.php/x.css', '/e.phar.php/s.txt', '/a.phar.php/x.phps'] as $u) {
     $fp2 = popen('curl -s -i --max-time 10 "http://localhost:' . $port . $u . '" 2>/dev/null', 'r');
     $out = '';
     while (!feof($fp2)) { $out .= fgets($fp2); }
@@ -180,3 +181,9 @@ AFTER
 /e.phar.php/s.txt: 200 [text/html]
 Unknown mime type specifier used (not a string or int), only Phar::PHP, Phar::PHPS and a mime type string are allowed
 AFTER
+/a.phar.php/x.phps: 200 [text/html]
+<pre><code style="color: #000000">#!/usr/bin/env php
+<span style="color: #0000BB">&lt;?php
+</span><span style="color: #FF8000">// shown, not run
+</span><span style="color: #007700">echo </span><span style="color: #DD0000">"&lt;b&gt;" </span><span style="color: #007700">. </span><span style="color: #0000BB">1</span><span style="color: #007700">;
+</span></code></pre>

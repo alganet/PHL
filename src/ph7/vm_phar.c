@@ -68,8 +68,6 @@
  *     one lists the four hashes it has).
  *   - BZ2 compression, for the same reason: `Phar::canCompress(Phar::BZ2)` is
  *     false here exactly as it is in a php built without ext/bz2.
- *   - A `.phps` entry under `webPhar()`: php highlights it with highlight_file(),
- *     which this engine does not have, so its source goes out as text/html.
  */
 #define PHAR_FORMAT_PHAR 1
 #define PHAR_FORMAT_TAR  2
@@ -8093,8 +8091,19 @@ static int PharWebServe(ph7_context *pCtx,phl_phar *pPhar,SyString *pFile,int nA
 		rc = PharWebRun(pCtx,zFname,nFname,zEntry,nEntry);
 		goto done;
 	}
-	/* Sent as it is. php highlights a .phps through highlight_file(), which
-	 * this engine does not have, so that source is sent as text/html. */
+	if( iCode == PHAR_WEB_PHPS ){
+		/* php's highlight_file() of the entry's phar:// url, under the response's
+		 * default type and with no length of its own, and the request ends. */
+		if( PharEntLoad(pPhar,pEnt) == 0
+		 && !PH7_HighlightFileOut(pCtx,(const unsigned char *)SyBlobData(&pEnt->sData),
+				SyBlobLength(&pEnt->sData),FALSE) ){
+			rc = PH7_ContextMemoryError(pCtx);
+			goto done;
+		}
+		rc = PharWebHalt(pCtx);
+		goto done;
+	}
+	/* Sent as it is. */
 	if( PharEntLoad(pPhar,pEnt) == 0 ){
 		char zLen[32];
 		SyBlob sType;
