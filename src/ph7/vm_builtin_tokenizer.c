@@ -336,7 +336,12 @@ struct tok_state {
 	SyBlob      *pStrip;
 	int          bStripPrevSpace;
 	int          bStripPendingNl;
-	int          bStripAfterHd;
+	int          bStripAfterHd;	/* highlight_string()/highlight_file(): write php's zend_highlight HTML HERE.
+	 * The colours are the five highlight.* ini values; iHlLast is the one the
+	 * output stands in (0 = highlight.html, outside any span) -- tok_highlight(). */
+	SyBlob      *pHl;
+	const char  *azHl[5];
+	int          iHlLast;
 };
 
 /* --- character classes (byte-level, UTF-8 lead bytes count as label chars) --- */
@@ -460,11 +465,82 @@ static void tok_strip(tok_state *ts,int iId,const char *z,int n)
 		ts->bStripAfterHd = 1;
 	}
 }
+/*
+ * highlight_string()'s sink: php's `zend_highlight`. Each token is written
+ * HTML-escaped (`<` `>` `&`, a tab as four spaces) in the colour of its class --
+ * inline HTML, a comment, a string piece, the default colour for a token that
+ * carries a VALUE (a name, a variable, a number) and for the tags and magic
+ * constants, the keyword colour for everything else (keywords, operators,
+ * punctuation) -- and a span opens only when the colour CHANGES; whitespace keeps
+ * whatever colour stands. The colours compare by value, as php's do: two ini
+ * settings spelling one colour share a span.
+ */
+#define TOK_HL_HTML     0
+#define TOK_HL_COMMENT  1
+#define TOK_HL_DEFAULT  2
+#define TOK_HL_STRING   3
+#define TOK_HL_KEYWORD  4
+static int tok_hl_differ(const char *zA,const char *zB)
+{
+	sxu32 nA = SyStrlen(zA);
+	return nA != SyStrlen(zB) || SyMemcmp(zA,zB,nA) != 0;
+}
+static void tok_highlight(tok_state *ts,int iId,const char *z,int n)
+{
+	int iColor,i;
+	if( iId == T_WHITESPACE ){
+		iColor = -1;
+	}else if( iId == T_INLINE_HTML ){
+		iColor = TOK_HL_HTML;
+	}else if( iId == T_COMMENT || iId == T_DOC_COMMENT ){
+		iColor = TOK_HL_COMMENT;
+	}else if( iId == T_ENCAPSED_AND_WHITESPACE || iId == T_CONSTANT_ENCAPSED_STRING
+	 || (iId == 0 && n > 0 && z[n-1] == '"') ){
+		iColor = TOK_HL_STRING;
+	}else{
+		switch( iId ){
+		case T_OPEN_TAG: case T_OPEN_TAG_WITH_ECHO: case T_CLOSE_TAG:
+		case T_LINE: case T_FILE: case T_DIR: case T_TRAIT_C: case T_METHOD_C:
+		case T_FUNC_C: case T_NS_C: case T_CLASS_C: case T_PROPERTY_C:
+		case T_STRING: case T_VARIABLE: case T_LNUMBER: case T_DNUMBER:
+		case T_NAME_QUALIFIED: case T_NAME_FULLY_QUALIFIED: case T_NAME_RELATIVE:
+		case T_STRING_VARNAME: case T_NUM_STRING:
+			iColor = TOK_HL_DEFAULT;
+			break;
+		default:
+			iColor = TOK_HL_KEYWORD;
+			break;
+		}
+	}
+	if( iColor >= 0 && tok_hl_differ(ts->azHl[iColor],ts->azHl[ts->iHlLast]) ){
+		if( tok_hl_differ(ts->azHl[ts->iHlLast],ts->azHl[TOK_HL_HTML]) ){
+			SyBlobAppend(ts->pHl,"</span>",sizeof("</span>")-1);
+		}
+		ts->iHlLast = iColor;
+		if( tok_hl_differ(ts->azHl[iColor],ts->azHl[TOK_HL_HTML]) ){
+			SyBlobFormat(ts->pHl,"<span style=\"color: %s\">",ts->azHl[iColor]);
+		}
+	}
+	for( i = 0 ; i < n ; ++i ){
+		switch( z[i] ){
+		case '<':  SyBlobAppend(ts->pHl,"&lt;",4);  break;
+		case '>':  SyBlobAppend(ts->pHl,"&gt;",4);  break;
+		case '&':  SyBlobAppend(ts->pHl,"&amp;",5); break;
+		case '\t': SyBlobAppend(ts->pHl,"    ",4);  break;
+		default:   SyBlobAppend(ts->pHl,&z[i],1);  break;
+		}
+	}
+}
 /* Every emitted lexeme advances the byte offset; the stream covers the source
  * contiguously, which is what makes the running count equal php's pointer
  * arithmetic (asserted by the text-roundtrip probe). */
 static void tok_plain(tok_state *ts,const char *z,int n){
 	if( ts->bOOM ){ return; }
+	if( ts->pHl ){
+		tok_highlight(ts,0,z,n);
+		ts->iPos += n;
+		return;
+	}
 	if( ts->pStrip ){
 		/* A single-character token is never whitespace or a comment. */
 		tok_strip(ts,0,z,n);
@@ -490,6 +566,11 @@ static void tok_plain(tok_state *ts,const char *z,int n){
 static void tok_tok(tok_state *ts,int iId,const char *z,int n,int iLine){
 	ph7_value *pInner;
 	if( ts->bOOM ){ return; }
+	if( ts->pHl ){
+		tok_highlight(ts,iId,z,n);
+		ts->iPos += n;
+		return;
+	}
 	if( ts->pStrip ){
 		tok_strip(ts,iId,z,n);
 		ts->iPos += n;
@@ -1334,7 +1415,8 @@ static int tok_lex_one(tok_state *ts){
 				tok_tok(ts,id,(const char *)z,n,ts->iLine);
 			}
 			ts->z = firstLabelEnd;
-			if( id == T_HALT_COMPILER ){
+			if( id == T_HALT_COMPILER && ts->pHl == 0 ){
+				/* (php's highlighter scans the remainder as code all the same) */
 				tok_halt_tail(ts);
 				return -1;
 			}
@@ -1754,6 +1836,150 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 	return PH7_OK;
 }
 /*
+ * php's zend_highlight over zIn, into pOut: the `<pre><code>` frame, the token
+ * spans (tok_highlight) and the closing tags. FALSE on a memory failure.
+ */
+static int TokHighlight(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,SyBlob *pOut)
+{
+	static const char * const azIni[5] = {
+		"highlight.html","highlight.comment","highlight.default","highlight.string","highlight.keyword"
+	};
+	SyBlob aColor[5];
+	tok_state ts;
+	int i;
+	SyZero(&ts,sizeof(ts));
+	for( i = 0 ; i < 5 ; ++i ){
+		SyBlobInit(&aColor[i],&pCtx->pVm->sAllocator);
+		PH7_VmIniGetStr(pCtx->pVm,azIni[i],&aColor[i]);
+		SyBlobNullAppend(&aColor[i]);
+		ts.azHl[i] = (const char *)SyBlobData(&aColor[i]);
+	}
+	SyBlobFormat(pOut,"<pre><code style=\"color: %s\">",ts.azHl[TOK_HL_HTML]);
+	ts.pCtx = pCtx;
+	ts.pHl = pOut;
+	ts.iHlLast = TOK_HL_HTML;
+	ts.z = zIn;
+	ts.zEnd = zIn + nIn;
+	ts.iLine = 1;
+	tok_run(&ts);
+	if( tok_hl_differ(ts.azHl[ts.iHlLast],ts.azHl[TOK_HL_HTML]) ){
+		SyBlobAppend(pOut,"</span>",sizeof("</span>")-1);
+	}
+	SyBlobAppend(pOut,"</code></pre>",sizeof("</code></pre>")-1);
+	for( i = 0 ; i < 5 ; ++i ){
+		SyBlobRelease(&aColor[i]);
+	}
+	return !ts.bOOM;
+}
+/*
+ * Echo the highlighted source, or answer it when $return asks.
+ */
+static int TokHighlightResult(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bReturn)
+{
+	SyBlob sOut;
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	if( !TokHighlight(pCtx,zIn,nIn,&sOut) ){
+		SyBlobRelease(&sOut);
+		return PH7_ContextMemoryError(pCtx);
+	}
+	if( bReturn ){
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	}else{
+		ph7_context_output(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		ph7_result_bool(pCtx,1);
+	}
+	SyBlobRelease(&sOut);
+	return PH7_OK;
+}
+/*
+ * string|bool highlight_string(string $string, bool $return = false)
+ */
+static int PH7_builtin_highlight_string(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zIn;
+	int nIn = 0;
+	if( nArg < 1 ){
+		return PH7_VmThrowException(pCtx,"ArgumentCountError",
+			"highlight_string() expects at least 1 argument, %d given",nArg);
+	}
+	zIn = ph7_value_to_string(apArg[0],&nIn);
+	return TokHighlightResult(pCtx,(const unsigned char *)zIn,(sxu32)nIn,
+		nArg > 1 && ph7_value_to_bool(apArg[1]));
+}
+/*
+ * string|bool highlight_file(string $filename, bool $return = false), and
+ * show_source(), its alias. The file is opened the way php_strip_whitespace()
+ * opens one; a failure is php's two warnings -- the stream's own sentence and
+ * `Failed opening '<path>' for highlighting` -- and false.
+ */
+static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const ph7_io_stream *pStream;
+	const char *zFile,*zAsked;
+	int nLen = 0,nAsked = 0;
+	void *pHandle = 0;
+	SyBlob sSrc;
+	int rc;
+	if( nArg < 1 ){
+		return PH7_VmThrowException(pCtx,"ArgumentCountError",
+			"%s() expects at least 1 argument, %d given",ph7_function_name(pCtx),nArg);
+	}
+	zAsked = ph7_value_to_string(apArg[0],&nAsked);
+	zFile = zAsked;
+	nLen = nAsked;
+	if( PH7_VfsEmptyPathRefused(pCtx,nLen) ){
+		return PH7_OK;
+	}
+	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
+	if( pStream != 0 ){
+		const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
+		if( pStream == pCtx->pVm->pDefStream && pVfs && pVfs->xIsdir
+		 && pVfs->xIsdir(zFile) == PH7_OK ){
+			/* the include opener's refusal of a directory: a missing path's words */
+			PH7_VmThrowWarningFmt(pCtx->pVm,
+				"%s(%.*s): Failed to open stream: No such file or directory",
+				ph7_function_name(pCtx),nAsked,zAsked);
+		}else{
+			pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,
+				ph7_function_name(pCtx));
+			if( pHandle == 0 ){
+				VfsThrowOpenWarning(pCtx,zFile);
+			}
+		}
+	}else{
+		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
+	}
+	if( pHandle == 0 ){
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Failed opening '%.*s' for highlighting",
+			ph7_function_name(pCtx),nAsked,zAsked);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
+	PH7_StreamReadWholeFile(pHandle,pStream,&sSrc);
+	PH7_StreamCloseHandle(pStream,pHandle);
+	{
+		const unsigned char *zIn = (const unsigned char *)SyBlobData(&sSrc);
+		sxu32 nIn = SyBlobLength(&sSrc);
+		if( nIn >= 2 && zIn[0] == '#' && zIn[1] == '!' ){
+			/* a FILE's shebang line is skipped, as the compiler skips it (a string
+			 * handed to highlight_string() keeps its own) */
+			sxu32 i = 2;
+			while( i < nIn && zIn[i] != '\n' ){
+				i++;
+			}
+			if( i < nIn ){
+				i++;
+			}
+			zIn += i;
+			nIn -= i;
+		}
+		rc = TokHighlightResult(pCtx,zIn,nIn,nArg > 1 && ph7_value_to_bool(apArg[1]));
+	}
+	SyBlobRelease(&sSrc);
+	return rc;
+}
+/*
  * string token_name(int $id)
  */
 static int PH7_builtin_token_name(ph7_context *pCtx,int nArg,ph7_value **apArg){
@@ -2056,6 +2282,9 @@ static sxi32 VmInstallPhpToken(ph7_vm *pVm)
 PH7_PRIVATE sxi32 PH7_VmInstallTokenizer(ph7_vm *pVm){
 	ph7_create_function(&(*pVm),"token_get_all",PH7_builtin_token_get_all,0);
 	ph7_create_function(&(*pVm),"php_strip_whitespace",PH7_builtin_php_strip_whitespace,0);
+	ph7_create_function(&(*pVm),"highlight_string",PH7_builtin_highlight_string,0);
+	ph7_create_function(&(*pVm),"highlight_file",PH7_builtin_highlight_file,0);
+	ph7_create_function(&(*pVm),"show_source",PH7_builtin_highlight_file,0);
 	ph7_create_function(&(*pVm),"token_name",PH7_builtin_token_name,0);
 	return VmInstallPhpToken(&(*pVm));
 }

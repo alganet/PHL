@@ -191,7 +191,10 @@ static const VmExtName aExtFunc[] = {
 	{"error_clear_last",PH7_EXT_STANDARD}, {"call_user_func",PH7_EXT_STANDARD},
 	{"call_user_func_array",PH7_EXT_STANDARD}, {"forward_static_call",PH7_EXT_STANDARD},
 	{"forward_static_call_array",PH7_EXT_STANDARD},
-	{"register_shutdown_function",PH7_EXT_STANDARD}, {"ini_get",PH7_EXT_STANDARD},
+	{"register_shutdown_function",PH7_EXT_STANDARD},
+	{"highlight_file",PH7_EXT_STANDARD}, {"show_source",PH7_EXT_STANDARD},
+	{"php_strip_whitespace",PH7_EXT_STANDARD}, {"highlight_string",PH7_EXT_STANDARD},
+	{"ini_get",PH7_EXT_STANDARD},
 	{"ini_get_all",PH7_EXT_STANDARD}, {"ini_set",PH7_EXT_STANDARD},
 	{"ini_alter",PH7_EXT_STANDARD}, {"ini_restore",PH7_EXT_STANDARD},
 	{"set_include_path",PH7_EXT_STANDARD}, {"get_include_path",PH7_EXT_STANDARD},
@@ -491,7 +494,6 @@ static const VmExtName aExtFunc[] = {
 	{"random_bytes",PH7_EXT_RANDOM}, {"random_int",PH7_EXT_RANDOM},
 	/* tokenizer */
 	{"token_get_all",PH7_EXT_TOKENIZER}, {"token_name",PH7_EXT_TOKENIZER},
-	{"php_strip_whitespace",PH7_EXT_STANDARD},
 	/* libxml */
 	{"libxml_set_streams_context",PH7_EXT_LIBXML}, {"libxml_use_internal_errors",PH7_EXT_LIBXML},
 	{"libxml_get_last_error",PH7_EXT_LIBXML}, {"libxml_get_errors",PH7_EXT_LIBXML},
