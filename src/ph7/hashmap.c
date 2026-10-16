@@ -2223,6 +2223,49 @@ PH7_PRIVATE sxi32 PH7_HashmapMerge(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 	return HashmapMerge(&(*pSrc),&(*pDest));
 }
 /*
+ * Copy one element of a map into pDest under pKey (0: the next index), keeping it a
+ * REFERENCE when it is one, as php's own copy of an array does (HashmapDuplicateNode):
+ * array_values(), array_combine(), array_map(null, ...) and iterator_to_array() over
+ * an array build their answer from the elements themselves, and a value copy lost
+ * the reference `['k' => &$x]` held.
+ */
+PH7_PRIVATE sxi32 PH7_HashmapCopyElem(ph7_hashmap *pDest,ph7_value *pKey,ph7_hashmap_node *pEntry)
+{
+	ph7_value *pVal = HashmapExtractNodeValue(&(*pEntry));
+	ph7_hashmap_node *pOld = 0;
+	ph7_value sSafeVal,sKey,*pK = 0;
+	sxi32 rc;
+	if( pVal == 0 ){
+		return SXRET_OK;
+	}
+	if( pKey ){
+		/* Inserting canonicalizes the key IN PLACE; the caller's may be an element. */
+		PH7_MemObjInit(pDest->pVm,&sKey);
+		PH7_MemObjLoad(pKey,&sKey);
+		pK = &sKey;
+		if( PH7_HashmapLookup(&(*pDest),pK,&pOld) == SXRET_OK && PH7_HashmapNodeIsRef(pOld) ){
+			/* A key this answer already holds as a REFERENCE: php REPLACES the element
+			 * (`array_combine([1, true], [&$x, 5])` leaves $x alone), where storing
+			 * into it would write through. Rebind it to a slot of its own first. */
+			ph7_value *pFresh = PH7_ReserveMemObj(pDest->pVm);
+			if( pFresh ){
+				HashmapInsertByRef(&(*pDest),pK,pFresh->nIdx);
+			}
+		}
+	}
+	if( PH7_HashmapNodeIsRef(&(*pEntry)) || HashmapNodeIsSelfCycle(&(*pEntry)) ){
+		rc = HashmapInsertByRef(&(*pDest),pK,pEntry->nValIdx);
+	}else{
+		/* A local copy: the insertion may reallocate the pool pVal points into. */
+		sSafeVal = *pVal;
+		rc = PH7_HashmapInsert(&(*pDest),pK,&sSafeVal);
+	}
+	if( pK ){
+		PH7_MemObjRelease(&sKey);
+	}
+	return rc;
+}
+/*
  * Insert a given key and it's associated value (foreign index) in the given
  * hashmap.
  * This is insertion by reference so be careful to mark the node

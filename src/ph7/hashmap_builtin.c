@@ -1602,8 +1602,8 @@ PH7_PRIVATE int ph7_hashmap_values(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	for( n = 0 ; n < pMap->nEntry ; ++n ){
 		pObj = HashmapExtractNodeValue(pNode);
 		if( pObj ){
-			/* perform the insertion */
-			ph7_array_add_elem(pArray,0/* Automatic index assign */,pObj);
+			/* perform the insertion, a reference staying one */
+			PH7_HashmapCopyElem((ph7_hashmap *)pArray->x.pOther,0/* Automatic index assign */,pNode);
 		}
 		/* Point to the next entry */
 		pNode = pNode->pPrev; /* Reverse link */
@@ -4090,7 +4090,10 @@ PH7_PRIVATE int ph7_hashmap_combine(ph7_context *pCtx,int nArg,ph7_value **apArg
 			}
 			pKeyCopy = &sKeyTmp;
 		}
-		ph7_array_add_elem(pArray,pKeyCopy,pValVal);
+		if( pValVal ){
+			/* the VALUE side's element, a reference staying one */
+			PH7_HashmapCopyElem((ph7_hashmap *)pArray->x.pOther,pKeyCopy,pVe);
+		}
 		if( bKeyTmp ){
 			PH7_MemObjRelease(&sKeyTmp);
 		}
@@ -5525,8 +5528,9 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				/* Extract the node key */
 				PH7_HashmapExtractNodeKey(pEntry,&sKey);
 				if( bNullCallback ){
-					/* NULL callback: identity function, keep original value */
-					ph7_array_add_elem(pArray,&sKey,pValue);
+					/* NULL callback: identity function, keep original value -- and
+					 * a reference, which php's identity copy keeps too */
+					PH7_HashmapCopyElem((ph7_hashmap *)pArray->x.pOther,&sKey,pEntry);
 				}else{
 					/* Invoke the supplied callback */
 					rc = PH7_VmCallCallbackByValue(pVm,apArg[0],1,&pValue,&sResult,0);
@@ -6613,7 +6617,7 @@ PH7_PRIVATE int ph7_iterator_to_array(ph7_context *pCtx, int nArg, ph7_value **a
 			PH7_MemObjInit(pCtx->pVm,&sKey);
 			PH7_HashmapExtractNodeKey(pEntry,&sKey);
 			pVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pEntry->nValIdx);
-			if( pVal ){ ph7_array_add_elem(pArray, sCol.bPreserve ? &sKey : 0, pVal); }
+			if( pVal ){ PH7_HashmapCopyElem((ph7_hashmap *)pArray->x.pOther, sCol.bPreserve ? &sKey : 0, pEntry); }
 			PH7_MemObjRelease(&sKey);
 			pEntry = pEntry->pPrev;
 		}
