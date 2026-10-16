@@ -6655,40 +6655,45 @@ static int vm_builtin_ReflectionFunc_getClosureThis(ph7_context *pCtx, int nArg,
 	}
 	return PH7_OK;
 }
-static int vm_builtin_ReflectionFunc_getClosureScopeClass(ph7_context *pCtx, int nArg, ph7_value **apArg)
+/*
+ * The class a closure's scope is, or NULL for none -- getClosureScopeClass()'s answer,
+ * and what makes php's export print a closure as a `method` rather than a `function`.
+ */
+static ph7_class * ReflectClosureScopeOf(ph7_vm *pVm, ReflectFuncRef *pRef)
 {
-	ReflectFuncRef sRef;
-	ph7_value *pAttr;
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	REFLECT_CLOSURE_OR(sRef, ph7_result_null(pCtx))
-	pAttr = ReflectClosureAttr(&sRef, "__scope");
+	ph7_value *pAttr = ReflectClosureAttr(pRef, "__scope");
 	if( pAttr && (pAttr->iFlags & MEMOBJ_STRING) && SyBlobLength(&pAttr->sBlob) > 0 ){
 		/* php reports the class that DECLARED the callee, not the one the callable NAMED:
 		 * `$__scope` is the CALLED scope (what `static::` answers, reported by
 		 * getClosureCalledClass below), and for an inherited or trait-composed method the
 		 * two differ. PH7_VmClosureScopeClass is the one rule. */
-		return ReflectResultClassOf(pCtx,
-			PH7_VmClosureScopeClass(pCtx->pVm, sRef.pClosure));
+		return PH7_VmClosureScopeClass(pVm, pRef->pClosure);
 	}
-	pAttr = ReflectClosureAttr(&sRef, "__this");
+	pAttr = ReflectClosureAttr(pRef, "__this");
 	if( pAttr && (pAttr->iFlags & MEMOBJ_OBJ) ){
 		/* A rebind wrote down any scope it kept, so a receiver with none was handed php's
 		 * dummy scope -- `Closure` -- not the receiver's class. */
-		return ReflectResultClassOf(pCtx, (sRef.pClosure->iFlags & VM_INSTANCE_FCC_METHOD)
-			? ((ph7_class_instance *)pAttr->x.pOther)->pClass : pCtx->pVm->pClosureClass);
+		return (pRef->pClosure->iFlags & VM_INSTANCE_FCC_METHOD)
+			? ((ph7_class_instance *)pAttr->x.pOther)->pClass : pVm->pClosureClass;
 	}
-	if( ReflectClosureExpr(&sRef) && sRef.pFunc->pUserData ){
+	if( ReflectClosureExpr(pRef) && pRef->pFunc->pUserData ){
 		/* The class whose method made it -- the USING class when that method is a trait's,
 		 * which php composes into the class, exactly as `self::` resolves in the body. */
-		ph7_class *pDecl = (ph7_class *)sRef.pFunc->pUserData;
-		if( (pDecl->iFlags & PH7_CLASS_TRAIT) && sRef.pFunc->pLsbClass ){
-			pDecl = PH7_VmTraitUsingClass(pCtx->pVm, pDecl, (ph7_class *)sRef.pFunc->pLsbClass);
+		ph7_class *pDecl = (ph7_class *)pRef->pFunc->pUserData;
+		if( (pDecl->iFlags & PH7_CLASS_TRAIT) && pRef->pFunc->pLsbClass ){
+			pDecl = PH7_VmTraitUsingClass(pVm, pDecl, (ph7_class *)pRef->pFunc->pLsbClass);
 		}
-		return ReflectResultClassOf(pCtx, pDecl);
+		return pDecl;
 	}
-	ph7_result_null(pCtx);
-	return PH7_OK;
+	return 0;
+}
+static int vm_builtin_ReflectionFunc_getClosureScopeClass(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ReflectFuncRef sRef;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	REFLECT_CLOSURE_OR(sRef, ph7_result_null(pCtx))
+	return ReflectResultClassOf(pCtx, ReflectClosureScopeOf(pCtx->pVm, &sRef));
 }
 /*
  * ReflectionFunction::getClosureCalledClass() — php's CALLED scope, the other half of the
@@ -11858,8 +11863,21 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 		SyBlobAppend(&sBody, pRef->pClosure ? "Closure [ <" : "Function [ <",
 			pRef->pClosure ? sizeof("Closure [ <")-1 : sizeof("Function [ <")-1);
 		ReflectExportKind(&sBody, bInternal, ReflectFuncExtId(pRef), bDeprecated);
-		SyBlobAppend(&sBody, "> function ", sizeof("> function ")-1);
-		if( pRef->pFunc ){
+		SyBlobAppend(&sBody, "> ", sizeof("> ")-1);
+		if( pRef->pClosure && PH7_VmClosureIsStatic(pCtx->pVm, pRef->pClosure) ){
+			SyBlobAppend(&sBody, "static ", sizeof("static ")-1);
+		}
+		if( pRef->pClosure && ReflectClosureScopeOf(pCtx->pVm, pRef) ){
+			/* php prints a closure with a class scope as the method it is */
+			SyBlobAppend(&sBody, "public method ", sizeof("public method ")-1);
+		}else{
+			SyBlobAppend(&sBody, "function ", sizeof("function ")-1);
+		}
+		if( pRef->pFunc && SyStringLength(&pRef->pFunc->sClosureName) > 0 ){
+			/* php's `{closure:SCOPE:LINE}`, which getName() answers too -- never the
+			 * lookup key the compiler synthesized (`[closure_0]`). */
+			SyBlobFormat(&sBody, "%z", &pRef->pFunc->sClosureName);
+		}else if( pRef->pFunc ){
 			SyBlobFormat(&sBody, "%z", &pRef->pFunc->sName);
 		}else if( pRef->pHost ){
 			SyBlobFormat(&sBody, "%z", &pRef->pHost->sName);
