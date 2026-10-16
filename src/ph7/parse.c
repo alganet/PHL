@@ -199,7 +199,9 @@ static const ph7_expr_op aOpTable[] = {
 	/* Precedence 8,left-associative */
 	{ {"+",sizeof(char)}, EXPR_OP_ADD, 8,  EXPR_OP_ASSOC_LEFT, PH7_OP_ADD},
 	{ {"-",sizeof(char)}, EXPR_OP_SUB, 8,  EXPR_OP_ASSOC_LEFT, PH7_OP_SUB},
-	{ {".",sizeof(char)}, EXPR_OP_DOT, 8,  EXPR_OP_ASSOC_LEFT, PH7_OP_CAT},
+	/* Precedence 6 -- linked AFTER 9, see ExprMakeTree's aBinPass: php 8's `.` sits
+	 * below the arithmetic and the shifts */
+	{ {".",sizeof(char)}, EXPR_OP_DOT, 6,  EXPR_OP_ASSOC_LEFT, PH7_OP_CAT},
 	/* Precedence 9,left-associative */
 	{ {"<<",sizeof(char)*2}, EXPR_OP_SHL, 9, EXPR_OP_ASSOC_LEFT, PH7_OP_SHL},
 	{ {">>",sizeof(char)*2}, EXPR_OP_SHR, 9, EXPR_OP_ASSOC_LEFT, PH7_OP_SHR},
@@ -2796,6 +2798,12 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
   */
  static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken)
  {
+	 /* The binary passes, tightest first. php 8 put `.` BELOW `+`/`-` and the
+	  * shifts (`"a" . 1 + 2` is "a3") and 8.5's `|>` below `.`, with both above
+	  * the comparisons: `.` has a level of its own (6) and `|>` shares the shifts'
+	  * level but is linked in a pass of its own (the -9), after `.`. */
+	 static const sxi32 aBinPass[] = { 7, 8, 9, 6, -9, 10, 11, 12, 13, 14, 15, 16 };
+	 sxi32 iPass,bPipePass;
 	 sxi32 i,iLeft,iRight;
 	 ph7_expr_node *pNode;
 	 ph7_expr_node *pSuppress;
@@ -3450,14 +3458,17 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 }
 	 }
 	 /* Process left and non-associative binary operators [i.e: *,/,&&,||...]*/
-	 for( i = 7 ; i < 17 ; i++ ){
+	 for( iPass = 0 ; iPass < (sxi32)SX_ARRAYSIZE(aBinPass) ; iPass++ ){
+		 bPipePass = aBinPass[iPass] < 0;
+		 i = bPipePass ? -aBinPass[iPass] : aBinPass[iPass];
 		 iLeft = -1;
 		 for( iCur = 0 ; iCur < nToken ; ++iCur ){
 			 if( apNode[iCur] == 0 ){
 				 continue;
 			 }
 			 pNode = apNode[iCur];
-			 if( pNode->pOp && pNode->pOp->iPrec == i && pNode->pLeft == 0 ){
+			 if( pNode->pOp && pNode->pOp->iPrec == i && pNode->pLeft == 0
+			  && (i != 9 || (pNode->pOp->iOp == EXPR_OP_PIPE) == bPipePass) ){
 				 ph7_expr_node *pRefUn = 0;      /* `=&` under a prefix unary */
 				 ph7_expr_node *pRefUnOuter = 0;
 				 ph7_expr_node *pRefCmp = 0;     /* comparison to re-hang a `=&` under */
