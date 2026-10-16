@@ -6792,15 +6792,22 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
  * bytecode's (an assignment stores its target last). See ph7_vm_func::aCvSrc.
  */
 /*
- * The function whose body is compiling, as PH7_GenNoteCvName finds it.
+ * The name record of the body that is compiling: its function's, or the main
+ * script's for top-level code (ph7_vm::aMainCvSrc).
  */
-static ph7_vm_func *GenCvFunc(ph7_gen_state *pGen)
+static SySet *GenCvSet(ph7_gen_state *pGen)
 {
 	GenBlock *pBlock;
 	for( pBlock = pGen->pCurrent ; pBlock ; pBlock = pBlock->pParent ){
 		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
-			return (ph7_vm_func *)pBlock->pUserData;
+			return &((ph7_vm_func *)pBlock->pUserData)->aCvSrc;
 		}
+	}
+	/* Top-level code: the MAIN script's own names, compiled before it runs. An
+	 * include or an eval() compiles while the program runs, and php attaches its
+	 * names when it runs too -- in creation order, which is what $GLOBALS keeps. */
+	if( pGen->pVm->nMagic != PH7_VM_EXEC && !pGen->pVm->bCompilingBuiltin ){
+		return &pGen->pVm->aMainCvSrc;
 	}
 	return 0;
 }
@@ -6809,8 +6816,8 @@ static ph7_vm_func *GenCvFunc(ph7_gen_state *pGen)
  */
 PH7_PRIVATE sxu32 PH7_GenCvMark(ph7_gen_state *pGen)
 {
-	ph7_vm_func *pFunc = GenCvFunc(pGen);
-	return pFunc ? SySetUsed(&pFunc->aCvSrc) : 0;
+	SySet *pSet = GenCvSet(pGen);
+	return pSet ? SySetUsed(pSet) : 0;
 }
 /*
  * Move the names first noted in [nFrom,nTo) behind every name noted since, as
@@ -6820,18 +6827,18 @@ PH7_PRIVATE sxu32 PH7_GenCvMark(ph7_gen_state *pGen)
  */
 PH7_PRIVATE void PH7_GenCvDefer(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,sxu32 nLine)
 {
-	ph7_vm_func *pFunc = GenCvFunc(pGen);
+	SySet *pSet = GenCvSet(pGen);
 	VmCvSrc *aSrc,*aTmp;
 	sxu32 n,nUsed,nMove;
-	if( pFunc == 0 ){
+	if( pSet == 0 ){
 		return;
 	}
-	nUsed = SySetUsed(&pFunc->aCvSrc);
+	nUsed = SySetUsed(pSet);
 	if( nTo > nUsed || nFrom >= nTo || nTo == nUsed ){
 		return; /* nothing to move, or nothing noted after it */
 	}
 	nMove = nTo - nFrom;
-	aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
+	aSrc = (VmCvSrc *)SySetBasePtr(pSet);
 	aTmp = (VmCvSrc *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nMove * sizeof(VmCvSrc));
 	if( aTmp == 0 ){
 		return;
@@ -6848,8 +6855,7 @@ PH7_PRIVATE void PH7_GenCvDefer(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,sxu32 
 }
 PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 {
-	GenBlock *pBlock = pGen->pCurrent;
-	ph7_vm_func *pFunc = 0;
+	SySet *pSet;
 	VmCvSrc *aSrc;
 	VmCvSrc sSrc;
 	sxu32 n;
@@ -6858,18 +6864,12 @@ PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 	  && SyMemcmp(pName->sData.zString,"this",sizeof("this")-1) == 0) ){
 		return;
 	}
-	while( pBlock ){
-		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
-			pFunc = (ph7_vm_func *)pBlock->pUserData;
-			break;
-		}
-		pBlock = pBlock->pParent;
-	}
-	if( pFunc == 0 || SySetUsed(&pFunc->aCvSrc) >= 4096 ){
+	pSet = GenCvSet(pGen);
+	if( pSet == 0 || SySetUsed(pSet) >= 4096 ){
 		return;
 	}
-	aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
-	for( n = 0 ; n < SySetUsed(&pFunc->aCvSrc) ; ++n ){
+	aSrc = (VmCvSrc *)SySetBasePtr(pSet);
+	for( n = 0 ; n < SySetUsed(pSet) ; ++n ){
 		if( aSrc[n].sName.nByte == pName->sData.nByte
 		 && SyMemcmp(aSrc[n].sName.zString,pName->sData.zString,pName->sData.nByte) == 0 ){
 			return;
@@ -6884,7 +6884,7 @@ PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 	}
 	sSrc.sName.nByte = pName->sData.nByte;
 	sSrc.nLine = pName->nLine;
-	SySetPut(&pFunc->aCvSrc,(const void *)&sSrc);
+	SySetPut(pSet,(const void *)&sSrc);
 }
 /*
  * php's compile-time screen for `parent::$x::get()` / `set()`: legal only in the

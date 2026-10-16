@@ -2133,6 +2133,8 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 		VmGlobalsMoveFirst(pMap,apHead[--nHead]);
 	}
 	pMap->pCur = pMap->pFirst;
+	/* Everything the table holds now came before the script's first statement. */
+	pVm->nGlobalsHead = pMap->nEntry;
 }
 static int VmSuperIsUndef(ph7_vm *pVm,sxu32 nIdx)
 {
@@ -3883,6 +3885,8 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SySetInit(&pVm->aEffArgName,&pVm->sAllocator,sizeof(SyString));
 	SySetInit(&pVm->aEffArgRun,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pVm->aFreeObjId,&pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&pVm->aMainCvSrc,&pVm->sAllocator,sizeof(VmCvSrc));
+	SyHashInit(&pVm->hMainCvRank,&pVm->sAllocator,0,0);
 	/* Virtual machine internal containers */
 	SyBlobInit(&pVm->sConsumer,&pVm->sAllocator);
 	SyBlobInit(&pVm->sWorker,&pVm->sAllocator);
@@ -5884,6 +5888,125 @@ PH7_PRIVATE ph7_value * PH7_ReserveMemObj(ph7_vm *pVm)
 /*
  * Insert an entry by reference (not copy) in the given hashmap.
  */
+/*
+ * The place a MAIN-script variable holds among its peers (1-based), or 0 for any
+ * other name. The ranks are the compiled-variable order -- the parser's record,
+ * sorted by line the way a function's is (VmFuncCvOrder) -- built once.
+ */
+static sxu32 VmMainCvRank(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	SyHashEntry *pEntry;
+	if( !pVm->bMainCvRanked ){
+		VmCvSrc *aSrc = (VmCvSrc *)SySetBasePtr(&pVm->aMainCvSrc);
+		sxu32 n = SySetUsed(&pVm->aMainCvSrc),i,j;
+		sxu32 *aOrd = n ? (sxu32 *)SyMemBackendAlloc(&pVm->sAllocator,n * sizeof(sxu32)) : 0;
+		pVm->bMainCvRanked = 1;
+		if( aOrd ){
+			for( i = 0 ; i < n ; ++i ){
+				/* stable insertion sort of the record's indices by line */
+				for( j = i ; j > 0 && aSrc[aOrd[j-1]].nLine > aSrc[i].nLine ; --j ){
+					aOrd[j] = aOrd[j-1];
+				}
+				aOrd[j] = i;
+			}
+			{
+				/* `foreach ($a as $k => $v)`: php's compiler takes the VALUE before the
+				 * key, the parser met the key first -- VmFuncCvOrder's rule, for the
+				 * main program's own foreach loops. */
+				VmInstr *aInstr = (VmInstr *)SySetBasePtr(&pVm->aByteCode);
+				sxu32 nInstr = SySetUsed(&pVm->aByteCode),k;
+				for( k = 0 ; k < nInstr ; ++k ){
+					const ph7_foreach_info *pInfo;
+					sxu32 iKey = SXU32_HIGH,iVal = SXU32_HIGH;
+					if( aInstr[k].iOp != PH7_OP_FOREACH_INIT || aInstr[k].p3 == 0 ){
+						continue;
+					}
+					pInfo = (const ph7_foreach_info *)aInstr[k].p3;
+					if( pInfo->sKey.nByte < 1 || pInfo->sValue.nByte < 1 ){
+						continue;
+					}
+					for( j = 0 ; j < n ; ++j ){
+						const SyString *pN = &aSrc[aOrd[j]].sName;
+						if( pN->nByte == pInfo->sKey.nByte && SyMemcmp(pN->zString,pInfo->sKey.zString,pN->nByte) == 0 ){
+							iKey = j;
+						}else if( pN->nByte == pInfo->sValue.nByte && SyMemcmp(pN->zString,pInfo->sValue.zString,pN->nByte) == 0 ){
+							iVal = j;
+						}
+					}
+					if( iKey != SXU32_HIGH && iVal != SXU32_HIGH && iKey < iVal
+					 && aSrc[aOrd[iKey]].nLine == aInstr[k].nLine && aSrc[aOrd[iVal]].nLine == aInstr[k].nLine ){
+						sxu32 nV = aOrd[iVal];
+						for( j = iVal ; j > iKey ; --j ){
+							aOrd[j] = aOrd[j-1];
+						}
+						aOrd[iKey] = nV;
+					}
+				}
+			}
+			for( i = 0 ; i < n ; ++i ){
+				SyHashInsert(&pVm->hMainCvRank,(const void *)aSrc[aOrd[i]].sName.zString,
+					aSrc[aOrd[i]].sName.nByte,SX_INT_TO_PTR(i + 1));
+			}
+			SyMemBackendFree(&pVm->sAllocator,aOrd);
+		}
+	}
+	pEntry = SyHashGet(&pVm->hMainCvRank,(const void *)zName,nByte);
+	return pEntry ? (sxu32)SX_PTR_TO_INT(pEntry->pUserData) : 0;
+}
+static sxu32 VmGlobalsNodeRank(ph7_vm *pVm,ph7_hashmap_node *pNode)
+{
+	if( pNode->iType != HASHMAP_BLOB_NODE ){
+		return 0;
+	}
+	return VmMainCvRank(pVm,(const char *)SyBlobData(&pNode->xKey.sKey),SyBlobLength(&pNode->xKey.sKey));
+}
+/*
+ * php attaches every compiled variable of the main script to the global symbol
+ * table before the script runs, so one created late still LISTS where its
+ * compiled position puts it: after the startup superglobals and the main
+ * variables ahead of it, before anything else created since (a dynamic name, an
+ * include's variable, a superglobal named later). pNode was just appended.
+ */
+static void VmGlobalsPlaceCv(ph7_vm *pVm,ph7_hashmap *pMap,ph7_hashmap_node *pNode)
+{
+	ph7_hashmap_node *pAt = pMap->pFirst;
+	sxu32 nRank = VmGlobalsNodeRank(pVm,pNode),n;
+	if( nRank == 0 ){
+		return;
+	}
+	for( n = 0 ; n < pVm->nGlobalsHead && pAt && pAt != pNode ; ++n ){
+		pAt = pAt->pPrev;
+	}
+	for( ; pAt && pAt != pNode ; pAt = pAt->pPrev ){
+		sxu32 nAt = VmGlobalsNodeRank(pVm,pAt);
+		if( nAt == 0 || nAt > nRank ){
+			break;
+		}
+	}
+	if( pAt == 0 || pAt == pNode ){
+		return; /* its place is where it was appended */
+	}
+	/* Unlink the newest node... */
+	if( pNode->pPrev ){
+		pNode->pPrev->pNext = pNode->pNext;
+	}else{
+		pMap->pLast = pNode->pNext;
+	}
+	if( pNode->pNext ){
+		pNode->pNext->pPrev = pNode->pPrev;
+	}else{
+		pMap->pFirst = pNode->pPrev;
+	}
+	/* ...and put it on pAt's older side. */
+	pNode->pPrev = pAt;
+	pNode->pNext = pAt->pNext;
+	if( pAt->pNext ){
+		pAt->pNext->pPrev = pNode;
+	}else{
+		pMap->pFirst = pNode;
+	}
+	pAt->pNext = pNode;
+}
 PH7_PRIVATE sxi32 VmHashmapRefInsert(
 	ph7_hashmap *pMap, /* Target hashmap */
 	const char *zKey,  /* Entry key */
@@ -5892,12 +6015,17 @@ PH7_PRIVATE sxi32 VmHashmapRefInsert(
 	)
 {
 	ph7_value sKey;
+	sxu32 nEntry = pMap->nEntry;
 	sxi32 rc;
 	PH7_MemObjInitFromString(pMap->pVm,&sKey,0);
 	PH7_MemObjStringAppend(&sKey,zKey,nByte);
 	/* Perform the insertion */
 	rc = PH7_HashmapInsertByRef(&(*pMap),&sKey,nRefIdx);
 	PH7_MemObjRelease(&sKey);
+	if( rc == SXRET_OK && pMap == pMap->pVm->pGlobal && pMap->pVm->bGlobalsArranged
+	 && pMap->nEntry > nEntry && pMap->pLast ){
+		VmGlobalsPlaceCv(pMap->pVm,pMap,pMap->pLast);
+	}
 	return rc;
 }
 /*

@@ -4920,6 +4920,13 @@ struct ph7_vm
 	int bLcgSeeded;            /* ...and whether that has happened yet */
 	sxu32 nNextObjId;          /* Next object handle id never handed out (reset to 1 per exec
 	                            * so a reused VM looks like a fresh process). See ph7_class_instance.nObjId */
+	SySet aMainCvSrc;          /* VmCvSrc: the MAIN script's variable names as its parser met them
+	                            * (PH7_GenNoteCvName outside any function) -- php attaches them all
+	                            * to the global symbol table before the script runs, so they hold
+	                            * their places in $GLOBALS ahead of anything created later */
+	SyHash hMainCvRank;        /* name -> 1 + its place among aMainCvSrc (VmGlobalsPlaceCv) */
+	sxu8 bMainCvRanked;        /* hMainCvRank has been built */
+	sxu32 nGlobalsHead;        /* $GLOBALS entries PH7_VmArrangeGlobals left at the front */
 	SySet aFreeObjId;          /* sxu32: handles of freed objects, the LAST freed on top -- php's
 	                            * object-store free list, which a new object takes from first */
 	ProcErrLog xErrLog;        /* error_log() consumer [refer to PH7_VM_CONFIG_ERR_LOG_HANDLER] */
