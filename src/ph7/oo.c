@@ -1540,6 +1540,44 @@ static int OvCheck(const OvType *pP,const OvType *pC,int bCovariant,
  * compatible with property type" while `set(int|string $v)` and `set(mixed $v)`
  * are not. FALSE only for a pair the lattice refuses outright.
  */
+static void OvNoteUnres(ph7_gen_state *pGen,const OvType *pSub,const OvType *pSup);
+static void OvRecordOblige(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
+	void *pParent,void *pChild,int bProp,int bCtorExempt);
+/*
+ * The same pair at COMPILE time, where a class it names may not be loaded yet.
+ * Such a pair is php's variance obligation: the class is linked where its
+ * statement runs, the names are autoloaded there -- the property's type first --
+ * and the pair is asked again (OoSettleObligations), refused if still open. With
+ * no obligation set to keep it (`-l`, a check compile) it is let through, as
+ * php's lint, which links nothing, lets it through.
+ */
+PH7_PRIVATE int PH7_ClassHookParamCheck(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,
+	ph7_class_method *pMeth)
+{
+	ph7_vm *pVm = pGen->pVm;
+	ph7_class *pScope = VmHintScopeDeclared(pClass);
+	ph7_vm_func_arg *pArg = (ph7_vm_func_arg *)SySetBasePtr(&pMeth->sFunc.aArgs);
+	OvType sP,sC;
+	int iRes;
+	if( SySetUsed(&pMeth->sFunc.aArgs) < 1 ){
+		return 1;
+	}
+	OvFromDecl(pVm,pScope,&sP,pAttr->nType,&pAttr->sClass,&pAttr->aUnionAlts,
+		(pAttr->iFlags & PH7_CLASS_ATTR_NULLABLE) != 0);
+	OvFromArg(pVm,pScope,pArg,&sC);
+	iRes = OvCheck(&sP,&sC,/* bCovariant */ 0,pScope,pScope);
+	if( iRes == OV_UNRES ){
+		if( pGen->bObligeRun ){
+			return 0;   /* settling: what stays unresolved is refused */
+		}
+		if( pGen->pOblige ){
+			OvNoteUnres(&(*pGen),&sP,&sC);
+			OvRecordOblige(&(*pGen),pClass,pClass,pAttr,pMeth,2,0);
+		}
+		return 1;
+	}
+	return iRes != OV_BAD;
+}
 PH7_PRIVATE int PH7_ClassHookParamAccepts(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,
 	ph7_vm_func_arg *pArg)
 {
@@ -1614,7 +1652,7 @@ static void OvRecordOblige(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
 	sRec.pSub = pSub;
 	sRec.pParent = pParent;
 	sRec.pChild = pChild;
-	sRec.bProp = (sxu8)(bProp != 0);
+	sRec.bProp = (sxu8)bProp;   /* 0 a method's pair, 1 a property's, 2 a set hook's */
 	sRec.bCtorExempt = (sxu8)bCtorExempt;
 	SySetPut(&pGen->pOblige->aOblige,(const void *)&sRec);
 }
@@ -2636,7 +2674,18 @@ static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 	pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
 	aRec = (VmClassOblige *)SySetBasePtr(&pSet->aOblige);
 	for( n = 0 ; n < SySetUsed(&pSet->aOblige) && pGen->nErr == 0 ; ++n ){
-		if( aRec[n].bProp ){
+		if( aRec[n].bProp == 2 ){
+			/* a set hook's parameter, asked again now its names are loaded */
+			ph7_class_attr *pAttr = (ph7_class_attr *)aRec[n].pParent;
+			ph7_class_method *pMeth = (ph7_class_method *)aRec[n].pChild;
+			ph7_vm_func_arg *pV = (ph7_vm_func_arg *)SySetBasePtr(&pMeth->sFunc.aArgs);
+			rc = SXRET_OK;
+			if( !PH7_ClassHookParamCheck(&(*pGen),aRec[n].pSub,pAttr,pMeth) ){
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,aRec[n].pSub->nLine,
+					"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
+					&pV->sName,&aRec[n].pSub->sDisp,&pAttr->sName);
+			}
+		}else if( aRec[n].bProp ){
 			rc = OoCheckPropRedeclare(&(*pGen),aRec[n].pSub,aRec[n].pBase,
 				(ph7_class_attr *)aRec[n].pParent,(ph7_class_attr *)aRec[n].pChild);
 		}else{

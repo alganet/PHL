@@ -8131,6 +8131,8 @@ PH7_PRIVATE sxu32 VmFuncRequiredArgCount(ph7_vm_func *pFunc,sxu32 *pnNonVariadic
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm);
 PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc);
 PH7_PRIVATE int PH7_ClassEngineConstantValue(ph7_vm *pVm,VmInstr *pIn,ph7_value *pOut);
+PH7_PRIVATE int PH7_ClassHookParamCheck(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,
+	ph7_class_method *pMeth);
 PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName);
 PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm);
