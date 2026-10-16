@@ -839,9 +839,11 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 	/* Optional type hint (typed class constants, PHP 8.3). Parsed once and
 	 * applied to every name in a multi-declaration `const int A = 1, B = 2`. */
 	if( GenStateClassConstHasType(pGen) ){
+		pGen->iTypeOwner = 2;
 		rc = GenStateParseUnionTypeDecl(pGen,&nType,&sTypeClass,&aUnionAlts,&iTypeFlags,&sTypeText,
 			PH7_CLASS_ATTR_NULLABLE,PH7_CLASS_ATTR_UNION,/* bAllowVoid */ 0,
 			/* bParamCtx */ 0,0,pGen->pIn->nLine);
+		pGen->iTypeOwner = 0;
 		/* On abort the whole compilation tears down and the VM allocator (which
 		 * backs aUnionAlts) is released, so abort paths below don't free it —
 		 * matching the rest of this function; only the recoverable Synchronize
@@ -1180,6 +1182,7 @@ static sxi32 GenStateParsePropertyType(
 	if( pGen->pIn->nType & PH7_TK_DOLLAR ){
 		return SXRET_OK;
 	}
+	pGen->iTypeOwner = 1;
 	rc = GenStateParseUnionTypeDecl(
 		pGen, pnType, pClass, pAlts, &iFlags, pTypeText,
 		PH7_CLASS_ATTR_NULLABLE,
@@ -1188,6 +1191,7 @@ static sxi32 GenStateParsePropertyType(
 		/* bParamCtx */ 0,
 		"variable",
 		pGen->pIn->nLine);
+	pGen->iTypeOwner = 0;
 	if( rc != SXRET_OK ){
 		return rc;
 	}

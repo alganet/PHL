@@ -1858,6 +1858,29 @@ static sxi32 GenStateParsePart(
  * Returns SXRET_OK on success, SXERR_SYNTAX on bad type syntax, or
  * SXERR_ABORT on fatal compile errors.
  */
+/*
+ * php's sentence for `void`/`never` as a property's or a class constant's type,
+ * which names the member: the type was just read, so the name is what follows
+ * (`$name` for a property). FALSE when the type declares neither.
+ */
+static int GenStateMemberTypeRefused(ph7_gen_state *pGen,sxu32 nLine,const char *zType)
+{
+	SyToken *p = pGen->pIn;
+	if( pGen->iTypeOwner == 0 || pGen->pCurClass == 0 || p >= pGen->pEnd ){
+		return 0;
+	}
+	if( pGen->iTypeOwner == 1 ){
+		if( (p->nType & PH7_TK_DOLLAR) == 0 || &p[1] >= pGen->pEnd ){
+			return 0;
+		}
+		PH7_GenCompileError(pGen,E_ERROR,nLine,"Property %z::$%z cannot have type %s",
+			&pGen->pCurClass->sDisp,&p[1].sData,zType);
+		return 1;
+	}
+	PH7_GenCompileError(pGen,E_ERROR,nLine,"Class constant %z::%z cannot have type %s",
+		&pGen->pCurClass->sDisp,&p->sData,zType);
+	return 1;
+}
 PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	ph7_gen_state *pGen,
 	sxu32 *pnType,
@@ -2248,17 +2271,22 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 						"Void can only be used as a standalone type");
 					return SXERR_SYNTAX;
 				}
+				if( bShortNullable ){
+					/* `?void` is `void|null`, a union, refused as any other -- and
+					 * before the position is asked, as php does. */
+					PH7_GenCompileError(pGen, E_ERROR, nLine,
+						"Void can only be used as a standalone type");
+					return SXERR_SYNTAX;
+				}
 				if( !bAllowVoid ){
-					/* php names the position when it is a parameter's type. */
+					/* php names the position when it is a parameter's type, and the
+					 * member when it is a property's or a class constant's. */
+					if( GenStateMemberTypeRefused(pGen,nLine,"void") ){
+						return SXERR_SYNTAX;
+					}
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						bParamCtx ? "void cannot be used as a parameter type"
 						          : "void cannot be used here");
-					return SXERR_SYNTAX;
-				}
-				if( bShortNullable ){
-					/* `?void` is `void|null`, a union, refused as any other. */
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
-						"Void can only be used as a standalone type");
 					return SXERR_SYNTAX;
 				}
 			}
@@ -2276,6 +2304,9 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				}
 				if( !bAllowVoid ){
 					/* Return-only: params call with bAllowVoid=0. */
+					if( GenStateMemberTypeRefused(pGen,nLine,"never") ){
+						return SXERR_SYNTAX;
+					}
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"never cannot be used as a parameter type");
 					return SXERR_SYNTAX;
