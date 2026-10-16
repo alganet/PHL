@@ -5,6 +5,9 @@
  */
 #include "ph7int.h"
 #include <float.h> /* DBL_EPSILON/DBL_MAX/DBL_MIN/DBL_DIG for the PHP_FLOAT_* constants */
+#ifndef __WINNT__
+#include <sys/select.h> /* FD_SETSIZE for PHP_FD_SETSIZE */
+#endif
 #ifdef PH7_ENABLE_OPENSSL
 /* The linked OpenSSL's own version, padding and purpose numbers: every one of
  * these is bound by SYMBOL rather than by value, so a build against another
@@ -2088,6 +2091,29 @@ static void PH7_PHP_ZTS_Const(ph7_value *pVal,void *pUserData)
 static void PH7_PHP_DEBUG_Const(ph7_value *pVal,void *pUserData)
 { SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
 /*
+ * The build's own facts php's Core states: when it was built (`__DATE__ __TIME__`,
+ * the same string `phl --version` prints), the longest path it handles (php's
+ * MAXPATHLEN -- PATH_MAX, or 2048 on Windows: PHL_DIR_RECORD less its type byte),
+ * the most descriptors select() takes (the FD_SETSIZE stream_select() is built
+ * with), and whether the CLI can retitle its process, which takes
+ * cli_set_process_title() -- not a function this engine has.
+ */
+static void PH7_PHP_BUILD_DATE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_string(pVal,__DATE__ " " __TIME__,-1); }
+static void PH7_PHP_MAXPATHLEN_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,PHL_DIR_RECORD - 1); }
+static void PH7_PHP_FD_SETSIZE_Const(ph7_value *pVal,void *pUserData)
+{
+	SXUNUSED(pUserData);
+#ifdef FD_SETSIZE
+	ph7_value_int(pVal,(int)FD_SETSIZE);
+#else
+	ph7_value_int(pVal,64); /* winsock's default */
+#endif
+}
+static void PH7_PHP_CLI_PROCESS_TITLE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_bool(pVal,0); }
+/*
  * php's phpinfo() SECTION flags. A script passes one to say which part it wants;
  * symfony/process asks for INFO_GENERAL to read the build's configure line (it is
  * how it detects `--enable-sigchild`), so Composer needs them to start at all.
@@ -3016,6 +3042,12 @@ static void PH7_PASSWORD_ARGON2ID_Const(ph7_value *pVal,void *pUnused)
 	SXUNUSED(pUnused);
 	ph7_value_string(pVal,"argon2id",(int)sizeof("argon2id")-1);
 }
+/* The argon2 php links: "standard" when it is its own (as here), "sodium" otherwise. */
+static void PH7_PASSWORD_ARGON2_PROVIDER_Const(ph7_value *pVal,void *pUnused)
+{
+	SXUNUSED(pUnused);
+	ph7_value_string(pVal,"standard",(int)sizeof("standard")-1);
+}
 static void PH7_ARGON2_MEM_Const(ph7_value *pVal,void *pUnused)
 {
 	SXUNUSED(pUnused);
@@ -3335,10 +3367,13 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"PHP_RELEASE_VERSION",  PH7_PHPReleaseConst},
 	{"PHP_EXTRA_VERSION",    PH7_PHPExtraConst  },
 	{"PHP_VERSION_ID",       PH7_PHPVerIdConst  },
+	{"PHP_BUILD_DATE",       PH7_PHP_BUILD_DATE_Const },
 	{"PHP_OS",               PH7_OS_Const       },
 	{"PHP_OS_FAMILY",        PH7_OS_FAMILY_Const},
 	{"PHP_SAPI",             PH7_SAPI_Const     },
+	{"PHP_CLI_PROCESS_TITLE",PH7_PHP_CLI_PROCESS_TITLE_Const },
 	{"PHP_EOL",              PH7_EOL_Const      },
+	{"PHP_MAXPATHLEN",       PH7_PHP_MAXPATHLEN_Const },
 	{"PHP_SESSION_DISABLED", PH7_PHP_SESSION_DISABLED_Const },
 	{"PHP_SESSION_NONE",     PH7_PHP_SESSION_NONE_Const },
 	{"PHP_SESSION_ACTIVE",   PH7_PHP_SESSION_ACTIVE_Const },
@@ -3354,6 +3389,7 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"PASSWORD_BCRYPT_DEFAULT_COST", PH7_PASSWORD_COST_Const },
 	{"PASSWORD_ARGON2I",     PH7_PASSWORD_ARGON2I_Const },
 	{"PASSWORD_ARGON2ID",    PH7_PASSWORD_ARGON2ID_Const },
+	{"PASSWORD_ARGON2_PROVIDER", PH7_PASSWORD_ARGON2_PROVIDER_Const },
 	{"PASSWORD_ARGON2_DEFAULT_MEMORY_COST", PH7_ARGON2_MEM_Const },
 	{"PASSWORD_ARGON2_DEFAULT_TIME_COST",   PH7_ARGON2_TIME_Const },
 	{"PASSWORD_ARGON2_DEFAULT_THREADS",     PH7_ARGON2_THREADS_Const },
@@ -3463,6 +3499,7 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"MAXINT",               PH7_INTMAX_Const   },
 	{"PHP_INT_MIN",          PH7_INTMIN_Const   },
 	{"PHP_INT_SIZE",         PH7_INTSIZE_Const  },
+	{"PHP_FD_SETSIZE",       PH7_PHP_FD_SETSIZE_Const },
 	{"PHP_FLOAT_EPSILON",    PH7_FLOATEPSILON_Const },
 	{"PHP_FLOAT_MAX",        PH7_FLOATMAX_Const },
 	{"PHP_FLOAT_MIN",        PH7_FLOATMIN_Const },
