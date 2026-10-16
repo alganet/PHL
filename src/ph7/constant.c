@@ -1376,6 +1376,16 @@ static void PH7_MB_CASE_TITLE_Const(ph7_value *pVal,void *pUserData)
 	ph7_value_int(pVal,2);
 	SXUNUSED(pUserData);
 }
+static void PH7_MB_CASE_FOLD_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,3); }
+static void PH7_MB_CASE_UPPER_SIMPLE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,4); }
+static void PH7_MB_CASE_LOWER_SIMPLE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,5); }
+static void PH7_MB_CASE_TITLE_SIMPLE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,6); }
+static void PH7_MB_CASE_FOLD_SIMPLE_Const(ph7_value *pVal,void *pUserData)
+{ SXUNUSED(pUserData); ph7_value_int(pVal,7); }
 /*
  * SPHP_ROUND_HALF_DOWN
  *  Expands 2.
@@ -3392,6 +3402,11 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"MB_CASE_UPPER",        PH7_MB_CASE_UPPER_Const },
 	{"MB_CASE_LOWER",        PH7_MB_CASE_LOWER_Const },
 	{"MB_CASE_TITLE",        PH7_MB_CASE_TITLE_Const },
+	{"MB_CASE_FOLD",         PH7_MB_CASE_FOLD_Const },
+	{"MB_CASE_UPPER_SIMPLE", PH7_MB_CASE_UPPER_SIMPLE_Const },
+	{"MB_CASE_LOWER_SIMPLE", PH7_MB_CASE_LOWER_SIMPLE_Const },
+	{"MB_CASE_TITLE_SIMPLE", PH7_MB_CASE_TITLE_SIMPLE_Const },
+	{"MB_CASE_FOLD_SIMPLE",  PH7_MB_CASE_FOLD_SIMPLE_Const },
 	{"PASSWORD_BCRYPT",      PH7_PASSWORD_BCRYPT_Const },
 	{"PASSWORD_DEFAULT",     PH7_PASSWORD_BCRYPT_Const },
 	{"PASSWORD_BCRYPT_DEFAULT_COST", PH7_PASSWORD_COST_Const },
