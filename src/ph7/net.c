@@ -1099,4 +1099,79 @@ PH7_PRIVATE int PH7_NetSocketPair(int iDomain,int iType,int iProtocol,ph7_socket
 #endif
 }
 
+/*
+ * The protocol and service databases: getprotobyname(3), getprotobynumber(3),
+ * getservbyname(3), getservbyport(3), with php's answers -- false for anything the
+ * database does not know, a port in HOST order. On Windows the lookups need
+ * Winsock up, and php refuses an empty protocol there (that platform reads one as
+ * "any") so the answer is the same everywhere.
+ */
+PH7_PRIVATE int PH7_builtin_getprotobyname(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	struct protoent *pEnt;
+	const char *zName = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
+	PH7_NetEnsureInit();
+	pEnt = getprotobyname(zName);
+	if( pEnt == 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_int(pCtx,pEnt->p_proto);
+	}
+	return PH7_OK;
+}
+PH7_PRIVATE int PH7_builtin_getprotobynumber(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	struct protoent *pEnt;
+	PH7_NetEnsureInit();
+	pEnt = getprotobynumber(nArg > 0 ? (int)ph7_value_to_int64(apArg[0]) : 0);
+	if( pEnt == 0 || pEnt->p_name == 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_string(pCtx,pEnt->p_name,-1);
+	}
+	return PH7_OK;
+}
+PH7_PRIVATE int PH7_builtin_getservbyname(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	struct servent *pServ;
+	int nProto = 0;
+	const char *zName = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
+	const char *zProto = nArg > 1 ? ph7_value_to_string(apArg[1],&nProto) : "";
+	PH7_NetEnsureInit();
+#ifdef __WINNT__
+	if( nProto == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+#endif
+	pServ = getservbyname(zName,zProto);
+	if( pServ == 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_int(pCtx,(int)ntohs((unsigned short)pServ->s_port));
+	}
+	return PH7_OK;
+}
+PH7_PRIVATE int PH7_builtin_getservbyport(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	struct servent *pServ;
+	int nProto = 0;
+	sxi64 iPort = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
+	const char *zProto = nArg > 1 ? ph7_value_to_string(apArg[1],&nProto) : "";
+	PH7_NetEnsureInit();
+#ifdef __WINNT__
+	if( nProto == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+#endif
+	pServ = getservbyport((int)htons((unsigned short)iPort),zProto);
+	if( pServ == 0 || pServ->s_name == 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_string(pCtx,pServ->s_name,-1);
+	}
+	return PH7_OK;
+}
+
 #endif /* PH7_ENABLE_NET */

@@ -5328,6 +5328,10 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"inet_pton",  PH7_builtin_inet_pton },
 		{"inet_ntop",  PH7_builtin_inet_ntop },
 		{"gethostname",PH7_builtin_gethostname },
+		{"getservbyname",    PH7_builtin_getservbyname },
+		{"getservbyport",    PH7_builtin_getservbyport },
+		{"getprotobyname",   PH7_builtin_getprotobyname },
+		{"getprotobynumber", PH7_builtin_getprotobynumber },
 #endif
 		{"popen",     PH7_builtin_popen  },
 		{"proc_open",      PH7_builtin_proc_open      },
