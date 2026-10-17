@@ -5176,6 +5176,95 @@ PH7_PRIVATE void PH7_VmPurgeDeadClosures(ph7_vm *pVm)
 	}
 }
 /*
+ * php's clone of a Closure -- `clone $f`, and bind()/bindTo()/call(), which clone --
+ * copies its static variables: the copy starts from the values the original has now
+ * and counts on its own from there. A per-instantiation copy holds its statics
+ * (OP_LOAD_CLOSURE), so a Closure object pClone that names one with statics gets a
+ * DUPLICATE function: the same declaration, a fresh name, the captured environment
+ * copied (a by-reference capture is one more holder of the same slot) and each
+ * initialized static copied into a slot of its own. pClone's `$__fn` is rewritten and
+ * takes its hold on the duplicate. Answers 0, touching nothing, when there is no such
+ * function, which leaves the caller to take its hold on the shared one.
+ */
+PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instance *pClone)
+{
+	ph7_value *pFn;
+	ph7_vm_func *pSrc,*pDup;
+	ph7_vm_func_closure_env *aEnv;
+	ph7_vm_func_static_var *aStatic;
+	SyString sAttr;
+	char *zName;
+	sxu32 mLen,k;
+	if( pClone == 0 || pVm->pClosureClass == 0 || pClone->pClass != pVm->pClosureClass ){
+		return 0;
+	}
+	SyStringInitFromBuf(&sAttr,"__fn",4);
+	pFn = PH7_ClassInstanceFetchAttr(pClone,&sAttr);
+	if( pFn == 0 || (pFn->iFlags & MEMOBJ_STRING) == 0 ){
+		return 0;
+	}
+	pSrc = PH7_VmRuntimeClosure(&(*pVm),(const char *)SyBlobData(&pFn->sBlob),SyBlobLength(&pFn->sBlob));
+	if( pSrc == 0 || SySetUsed(&pSrc->aStatic) == 0 ){
+		return 0;
+	}
+	pDup = (ph7_vm_func *)SyMemBackendPoolAlloc(&pVm->sAllocator,sizeof(ph7_vm_func));
+	zName = (char *)SyMemBackendAlloc(&pVm->sAllocator,sizeof("[closure_]")+64);
+	if( pDup == 0 || zName == 0 ){
+		if( pDup ){ SyMemBackendPoolFree(&pVm->sAllocator,pDup); }
+		if( zName ){ SyMemBackendFree(&pVm->sAllocator,zName); }
+		return 0;
+	}
+	mLen = SyBufferFormat(zName,sizeof("[closure_]")+64,"[closure_%d]",pVm->closure_cnt++);
+	while( SyHashGet(&pVm->hFunction,zName,mLen) != 0 && mLen < (sizeof("[closure_]")+60) ){
+		mLen = SyBufferFormat(zName,sizeof("[closure_]")+64,"[closure_%d]",pVm->closure_cnt++);
+	}
+	/* The declaration's shared parts (arguments, bytecode, attributes, ...) are shared
+	 * by every copy already; what a copy OWNS is redone below. */
+	*pDup = *pSrc;
+	pDup->nRef = 0;
+	pDup->bQueued = 0;
+	pDup->nObjHandle = 0;
+	pDup->pNextName = 0;
+	SyStringInitFromBuf(&pDup->sName,zName,mLen);
+	SySetInit(&pDup->aClosureEnv,&pVm->sAllocator,sizeof(ph7_vm_func_closure_env));
+	aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pSrc->aClosureEnv);
+	for( k = 0 ; k < SySetUsed(&pSrc->aClosureEnv) ; ++k ){
+		ph7_vm_func_closure_env sEnv = aEnv[k];
+		PH7_MemObjInit(pVm,&sEnv.sValue);
+		PH7_MemObjStore(&aEnv[k].sValue,&sEnv.sValue);
+		if( (sEnv.iFlags & VM_FUNC_ARG_BY_REF) && sEnv.nIdx != SXU32_HIGH ){
+			VmPinMemObjSlotCounted(&(*pVm),sEnv.nIdx);
+		}
+		SySetPut(&pDup->aClosureEnv,(const void *)&sEnv);
+	}
+	SySetInit(&pDup->aStatic,&pVm->sAllocator,sizeof(ph7_vm_func_static_var));
+	aStatic = (ph7_vm_func_static_var *)SySetBasePtr(&pSrc->aStatic);
+	for( k = 0 ; k < SySetUsed(&pSrc->aStatic) ; ++k ){
+		ph7_vm_func_static_var sOwn = aStatic[k];
+		sOwn.nIdx = SXU32_HIGH;
+		if( aStatic[k].nIdx != SXU32_HIGH ){
+			ph7_value *pFrom = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aStatic[k].nIdx);
+			ph7_value *pTo = VmReserveMemObj(&(*pVm),&sOwn.nIdx);
+			if( pTo ){
+				PH7_MemObjInit(pVm,pTo);
+				if( pFrom ){
+					PH7_MemObjStore(pFrom,pTo);
+				}
+				pTo->nIdx = sOwn.nIdx;
+				VmPinMemObjSlotCounted(&(*pVm),sOwn.nIdx); /* given back by VmFreeRuntimeClosure */
+			}else{
+				sOwn.nIdx = SXU32_HIGH;
+			}
+		}
+		SySetPut(&pDup->aStatic,(const void *)&sOwn);
+	}
+	PH7_VmInstallUserFunction(pVm,pDup,0);
+	SyBlobReset(&pFn->sBlob);
+	PH7_MemObjStringAppend(pFn,zName,mLen);
+	PH7_VmClosureFuncRef(pDup);
+	return pDup;
+}
+/*
  * A Closure OBJECT taking or giving back its hold on the function `$__fn` names.
  * One door for all of them: `function(){}` (OP_LOAD_CLOSURE via VmCreateClosure),
  * `clone`, and `bindTo`/`bind`, which clones. Answers that run-time closure, or

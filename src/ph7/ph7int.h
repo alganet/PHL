@@ -4665,6 +4665,10 @@ struct ph7_vm
 	                             * and dispatches __set($name,$value). Holds a reference;
 	                             * one-instruction lifetime by construction. */
 	SyBlob sMagicSetName;       /* Pending __set property name (stable copy) */
+	sxu8 bCloneSharesStatics;   /* Set while Closure::call() makes its temporary copy: php's
+	                             * call() runs the SAME closure under a new $this, so its
+	                             * statics are the original's, where a clone's are copies
+	                             * (PH7_VmClosureDupForClone). */
 	VmFrame *pTraceSkipFrame;   /* A callee's frame the backtrace leaves out: OP_CALL pushes it
 	                             * before binding, but php refuses a by-reference argument at
 	                             * the call SITE, before the callee has a frame (see
@@ -7837,6 +7841,7 @@ PH7_PRIVATE ph7_vm_func * PH7_VmRuntimeClosure(ph7_vm *pVm,const char *zName,sxu
 PH7_PRIVATE void PH7_VmClosureFuncRef(ph7_vm_func *pFunc);
 PH7_PRIVATE void PH7_VmClosureFuncUnref(ph7_vm *pVm,ph7_vm_func *pFunc);
 PH7_PRIVATE ph7_vm_func * PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta);
+PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instance *pClone);
 PH7_PRIVATE void PH7_VmPurgeDeadClosures(ph7_vm *pVm);
 PH7_PRIVATE SyHashEntry * PH7_VmSuperGet(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmSuperNote(ph7_vm *pVm,const char *zName,sxu32 nByte);

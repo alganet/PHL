@@ -2781,7 +2781,9 @@ PH7_PRIVATE int vm_builtin_Closure_call(ph7_context *pCtx, int nArg, ph7_value *
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	pVm->bCloneSharesStatics = 1;
 	pClone = VmCloneClosureInstance(pClosure);
+	pVm->bCloneSharesStatics = 0;
 	if( pClone == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
