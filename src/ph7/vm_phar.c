@@ -8928,20 +8928,20 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "delMetadata", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_delMetadata },
 		{ "getCompressedSize", PH7_MOD_PUBLIC, "", "@int",
 		  vm_builtin_PharFileInfo_getCompressedSize },
-		{ "getContent", PH7_MOD_PUBLIC, "", "@string", vm_builtin_PharFileInfo_getContent },
 		{ "getCRC32", PH7_MOD_PUBLIC, "", "@int", vm_builtin_PharFileInfo_getCRC32 },
+		{ "getContent", PH7_MOD_PUBLIC, "", "@string", vm_builtin_PharFileInfo_getContent },
 		{ "getMetadata", PH7_MOD_PUBLIC, "array $unserializeOptions = []", "@mixed",
 		  vm_builtin_PharFileInfo_getMetadata },
 		{ "getPharFlags", PH7_MOD_PUBLIC, "", "@int", vm_builtin_PharFileInfo_getPharFlags },
-		{ "getSize", PH7_MOD_PUBLIC, "", "@int|false", vm_builtin_PharFileInfo_getSize },
 		{ "hasMetadata", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_hasMetadata },
 		{ "isCompressed", PH7_MOD_PUBLIC, "?int $compression = null", "@bool",
 		  vm_builtin_PharFileInfo_isCompressed },
 		{ "isCRCChecked", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isCRCChecked },
+		{ "setMetadata", PH7_MOD_PUBLIC, "mixed $metadata", "@void",
+		  vm_builtin_PharFileInfo_setMetadata },
+		{ "getSize", PH7_MOD_PUBLIC, "", "@int|false", vm_builtin_PharFileInfo_getSize },
 		{ "isDir", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isDir },
 		{ "isFile", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isFile },
-		{ "setMetadata", PH7_MOD_PUBLIC, "mixed $metadata", "@void",
-		  vm_builtin_PharFileInfo_setMetadata }
 	};
 	/* php's Phar:: constants: the three formats, the three compressions, the
 	 * two stub kinds and the seven signature algorithms. */

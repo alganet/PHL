@@ -9003,22 +9003,22 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		{ "getName",     PH7_MOD_PUBLIC, "", "@string", vm_builtin_DateTimeZone_getName },
 		{ "getOffset",   PH7_MOD_PUBLIC, "DateTimeInterface $datetime", "@int",
 		  vm_builtin_DateTimeZone_getOffset },
+		{ "getTransitions", PH7_MOD_PUBLIC,
+		  "int $timestampBegin = PHP_INT_MIN, int $timestampEnd = 2147483647", "@array|false",
+		  vm_builtin_DateTimeZone_getTransitions },
+		{ "getLocation", PH7_MOD_PUBLIC, "", "@array|false",
+		  vm_builtin_DateTimeZone_getLocation },
+		{ "listAbbreviations", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "", "@array",
+		  vm_builtin_DateTimeZone_listAbbreviations },
+		{ "listIdentifiers", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
+		  "int $timezoneGroup = DateTimeZone::ALL, ?string $countryCode = null", "@array",
+		  vm_builtin_DateTimeZone_listIdentifiers },
 		{ "__serialize",   PH7_MOD_PUBLIC, "", "array", vm_builtin_DateTimeZone_serialize },
 		{ "__unserialize", PH7_MOD_PUBLIC, "array $data", "void",
 		  vm_builtin_DateTimeZone_unserialize },
 		{ "__wakeup",      PH7_MOD_PUBLIC, "", "@void", vm_builtin_DateTimeZone_wakeup },
 		{ "__set_state",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array", "@DateTimeZone",
 		  vm_builtin_DateTimeZone_setState },
-		{ "listIdentifiers", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
-		  "int $timezoneGroup = DateTimeZone::ALL, ?string $countryCode = null", "@array",
-		  vm_builtin_DateTimeZone_listIdentifiers },
-		{ "getTransitions", PH7_MOD_PUBLIC,
-		  "int $timestampBegin = PHP_INT_MIN, int $timestampEnd = 2147483647", "@array|false",
-		  vm_builtin_DateTimeZone_getTransitions },
-		{ "listAbbreviations", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "", "@array",
-		  vm_builtin_DateTimeZone_listAbbreviations },
-		{ "getLocation", PH7_MOD_PUBLIC, "", "@array|false",
-		  vm_builtin_DateTimeZone_getLocation },
 	};
 	/* php's group bitmask. ALL and ALL_WITH_BC are the two the reader compares
 	 * EXACTLY rather than masking (see DtZoneListResult). */
@@ -9122,6 +9122,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		{ "INCLUDE_END_DATE",   PH7_MOD_PUBLIC, PH7_NATIVE_VAL_INT, 2, 0, 0.0 },
 	};
 	static const PH7_NativeMethodDef aDpMethod[] = {
+		{ "createFromISO8601String", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
+		  "string $specification, int $options = 0", "static",
+		  vm_builtin_DatePeriod_createFromISO8601String },
 		/* php overloads this constructor three ways and rejects everything else with
 		 * ONE message, so the signature stays unenforced and the body decides. */
 		/* No signature ON PURPOSE, which is why Reflection reports no parameters
@@ -9132,9 +9135,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		 * here would enforce both bounds, so the choice is php's DIAGNOSTIC or
 		 * php's parameter list, and the diagnostic wins. */
 		{ "__construct",     PH7_MOD_PUBLIC, 0, "", vm_builtin_DatePeriod_construct },
-		{ "createFromISO8601String", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
-		  "string $specification, int $options = 0", "static",
-		  vm_builtin_DatePeriod_createFromISO8601String },
 		{ "getStartDate",    PH7_MOD_PUBLIC, "", "@DateTimeInterface",
 		  vm_builtin_DatePeriod_getStartDate },
 		{ "getEndDate",      PH7_MOD_PUBLIC, "", "@?DateTimeInterface",
@@ -9142,13 +9142,13 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		{ "getDateInterval", PH7_MOD_PUBLIC, "", "@DateInterval",
 		  vm_builtin_DatePeriod_getDateInterval },
 		{ "getRecurrences",  PH7_MOD_PUBLIC, "", "@?int", vm_builtin_DatePeriod_getRecurrences },
-		{ "getIterator",     PH7_MOD_PUBLIC, "", "Iterator", vm_builtin_DatePeriod_getIterator },
 		{ "__serialize",     PH7_MOD_PUBLIC, "", "array", DtSerializeProps },
 		{ "__unserialize",   PH7_MOD_PUBLIC, "array $data", "void",
 		  vm_builtin_DatePeriod_unserialize },
 		{ "__wakeup",        PH7_MOD_PUBLIC, "", "@void", vm_builtin_DatePeriod_wakeup },
 		{ "__set_state",     PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array", "@DatePeriod",
 		  vm_builtin_DatePeriod_setState },
+		{ "getIterator",     PH7_MOD_PUBLIC, "", "Iterator", vm_builtin_DatePeriod_getIterator },
 	};
 	static const PH7_NativeClassSpec aSpec[] = {
 		/* Exceptions first: the classes below throw them. */

@@ -3965,17 +3965,17 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 	static const PH7_NativeMethodDef aGenMethod[] = {
 		{ "__construct",           PH7_MOD_PUBLIC, "Generator $generator", "",
 		  vm_builtin_ReflectionGenerator_construct },
+		{ "getExecutingLine",      PH7_MOD_PUBLIC, "", "int", vm_builtin_ReflectionGenerator_execLine },
+		{ "getExecutingFile",      PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionGenerator_execFile },
+		{ "getTrace",              PH7_MOD_PUBLIC,
+		  "int $options = DEBUG_BACKTRACE_PROVIDE_OBJECT", "array",
+		  vm_builtin_ReflectionGenerator_trace },
 		{ "getFunction",           PH7_MOD_PUBLIC, "", "ReflectionFunctionAbstract",
 		  vm_builtin_ReflectionGenerator_getFunction },
 		{ "getThis",               PH7_MOD_PUBLIC, "", "?object", vm_builtin_ReflectionGenerator_getThis },
 		{ "getExecutingGenerator", PH7_MOD_PUBLIC, "", "Generator",
 		  vm_builtin_ReflectionGenerator_getExecuting },
 		{ "isClosed",              PH7_MOD_PUBLIC, "", "bool", vm_builtin_ReflectionGenerator_isClosed },
-		{ "getExecutingLine",      PH7_MOD_PUBLIC, "", "int", vm_builtin_ReflectionGenerator_execLine },
-		{ "getExecutingFile",      PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionGenerator_execFile },
-		{ "getTrace",              PH7_MOD_PUBLIC,
-		  "int $options = DEBUG_BACKTRACE_PROVIDE_OBJECT", "array",
-		  vm_builtin_ReflectionGenerator_trace },
 	};
 	static const PH7_NativePropDef aFiberProp[] = {
 		{ RF_FIBER, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
@@ -3983,9 +3983,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 	static const PH7_NativeMethodDef aFiberMethod[] = {
 		{ "__construct",      PH7_MOD_PUBLIC, "Fiber $fiber", "", vm_builtin_ReflectionFiber_construct },
 		{ "getFiber",         PH7_MOD_PUBLIC, "", "Fiber",    vm_builtin_ReflectionFiber_getFiber },
-		{ "getCallable",      PH7_MOD_PUBLIC, "", "callable", vm_builtin_ReflectionFiber_getCallable },
-		{ "getExecutingLine", PH7_MOD_PUBLIC, "", "?int",     vm_builtin_ReflectionFiber_execLine },
 		{ "getExecutingFile", PH7_MOD_PUBLIC, "", "?string",  vm_builtin_ReflectionFiber_execFile },
+		{ "getExecutingLine", PH7_MOD_PUBLIC, "", "?int",     vm_builtin_ReflectionFiber_execLine },
+		{ "getCallable",      PH7_MOD_PUBLIC, "", "callable", vm_builtin_ReflectionFiber_getCallable },
 		{ "getTrace",         PH7_MOD_PUBLIC, "int $options = DEBUG_BACKTRACE_PROVIDE_OBJECT",
 		  "array", vm_builtin_ReflectionFiber_trace },
 	};
@@ -4007,12 +4007,13 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 		  vm_builtin_ReflectionConstant_getExtension },
 		{ "getExtensionName",  PH7_MOD_PUBLIC, "", "string|false",
 		  vm_builtin_ReflectionConstant_getExtensionName },
+		{ "__toString",        PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionConstant_toString },
 		{ "getAttributes",     PH7_MOD_PUBLIC, "?string $name = null, int $flags = 0", "array",
 		  vm_builtin_ReflectionConstant_getAttributes },
-		{ "__toString",        PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionConstant_toString },
 	};
 	static const PH7_NativeMethodDef aExtMethod[] = {
 		{ "__construct",     PH7_MOD_PUBLIC, "string $name", "", vm_builtin_ReflectionExtension_construct },
+		{ "__toString",      PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionExtension_toString },
 		{ "getName",         PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionExtension_getName },
 		{ "getVersion",      PH7_MOD_PUBLIC, "", "@?string", vm_builtin_ReflectionExtension_getVersion },
 		{ "getFunctions",    PH7_MOD_PUBLIC, "", "@array", vm_builtin_ReflectionExtension_getFunctions },
@@ -4024,25 +4025,24 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 		{ "info",            PH7_MOD_PUBLIC, "", "@void", vm_builtin_ReflectionExtension_info },
 		{ "isPersistent",    PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionExtension_isPersistent },
 		{ "isTemporary",     PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionExtension_isTemporary },
-		{ "__toString",      PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionExtension_toString },
 	};
 	static const PH7_NativeMethodDef aZendMethod[] = {
 		{ "__construct", PH7_MOD_PUBLIC, "string $name", "",
 		  vm_builtin_ReflectionZendExtension_construct },
-		{ "getName",     PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionExtension_getName },
 		{ "__toString",  PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionZendExtension_toString },
+		{ "getName",     PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionExtension_getName },
 	};
 	static const PH7_NativePropDef aRefProp[] = {
 		{ RR_ID, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 	};
 	static const PH7_NativeMethodDef aRefMethod[] = {
+		{ "fromArrayElement", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array, string|int $key",
+		  "?ReflectionReference", vm_builtin_ReflectionReference_fromArrayElement },
+		{ "getId",            PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionReference_getId },
 		/* php declares the constructor PRIVATE, so `new ReflectionReference` is
 		 * the engine's own "Call to private ... from global scope" Error rather
 		 * than a throw the prelude had to write by hand. */
 		{ "__construct",      PH7_MOD_PRIVATE, "", "", vm_builtin_ReflectionReference_construct },
-		{ "fromArrayElement", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array, string|int $key",
-		  "?ReflectionReference", vm_builtin_ReflectionReference_fromArrayElement },
-		{ "getId",            PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionReference_getId },
 	};
 	static const PH7_NativeClassSpec aSpec[] = {
 		{ "ReflectionGenerator", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOCLONE|PH7_CLASS_NOSERIALIZE,
