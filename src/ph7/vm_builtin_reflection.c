@@ -11904,6 +11904,35 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 		}
 		SyBlobFormat(&sBody, " %u - %u\n", pRef->pFunc->nLine, pRef->pFunc->nEndLine);
 	}
+	if( !bInternal && pRef->pFunc && pRef->pClosure && pRef->pMeth == 0
+	 && SyStringLength(&pRef->pFunc->sClosureName) > 0 ){
+		/* A closure's export lists what it binds -- its `use` captures (an arrow
+		 * function's automatic ones), then its statics -- which php keeps in the
+		 * one table. The engine's own `$this` capture is not one of them. */
+		ph7_vm_func_closure_env *aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pRef->pFunc->aClosureEnv);
+		ph7_vm_func_static_var *aStat = (ph7_vm_func_static_var *)SySetBasePtr(&pRef->pFunc->aStatic);
+		sxu32 nEnv = SySetUsed(&pRef->pFunc->aClosureEnv), nStat = SySetUsed(&pRef->pFunc->aStatic);
+		sxu32 k, nBound = 0;
+		for( k = 0 ; k < nEnv ; ++k ){
+			if( (aEnv[k].iFlags & VM_FUNC_ARG_IGNORE) == 0 ){
+				nBound++;
+			}
+		}
+		nBound += nStat;
+		if( nBound > 0 ){
+			sxu32 iVar = 0;
+			SyBlobFormat(&sBody, "\n  - Bound Variables [%u] {\n", nBound);
+			for( k = 0 ; k < nEnv ; ++k ){
+				if( (aEnv[k].iFlags & VM_FUNC_ARG_IGNORE) == 0 ){
+					SyBlobFormat(&sBody, "      Variable #%u [ $%z ]\n", iVar++, &aEnv[k].sName);
+				}
+			}
+			for( k = 0 ; k < nStat ; ++k ){
+				SyBlobFormat(&sBody, "      Variable #%u [ $%z ]\n", iVar++, &aStat[k].sName);
+			}
+			SyBlobAppend(&sBody, "  }\n", sizeof("  }\n")-1);
+		}
+	}
 	/* php prints the parameter block for every INTERNAL function, and for a
 	 * user one only when there is something to say -- with one exception, the
 	 * class-level `Closure::__invoke`: php fabricates it with no parameter
