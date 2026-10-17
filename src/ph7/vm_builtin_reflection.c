@@ -865,11 +865,15 @@ static ph7_vm_func * ReflectResolveCallable(ph7_vm *pVm, ph7_value *pTarget,
 			 * answers zero parameters. */
 			ph7_class_instance *pClo = ReflectValueClosure(pVm, pTarget);
 			if( pClo ){
-				ph7_vm_func *pBody = ReflectResolveCallable(pVm, pTarget, 0, 0, 0, 0, 0);
-				if( pBody ){
+				ph7_user_func *pBodyHost = 0;
+				ph7_vm_func *pBody = ReflectResolveCallable(pVm, pTarget, 0, 0, 0, &pBodyHost, 0);
+				if( pBody || pBodyHost ){
+					/* A closure over a C builtin (`Closure::fromCallable('strlen')`) has
+					 * no compiled body: its parameters are the builtin's signature. */
 					if( ppClass ){ *ppClass = pClass; }
 					if( ppMeth ){ *ppMeth = pMeth; }
 					if( ppClosure ){ *ppClosure = pClo; }
+					if( ppHost ){ *ppHost = pBodyHost; }
 					return pBody;
 				}
 			}
@@ -7381,7 +7385,8 @@ PH7_PRIVATE sxi32 PH7_ClosurePresent(ph7_vm *pVm, ph7_class_instance *pThis,
 static int ReflectFuncExtId(const ReflectFuncRef *pRef)
 {
 	const SyString *pName;
-	if( !ReflectFuncIsInternal(pRef) || pRef->bFabricated || pRef->bTrampoline ){
+	if( !ReflectFuncIsInternal(pRef) || pRef->bFabricated || pRef->bTrampoline
+	 || (pRef->pMeth && (pRef->pMeth->iFlags & PH7_CLASS_ATTR_FABRICATED)) ){
 		/* A fabricated method belongs to no module: php answers false for
 		 * getExtensionName() and NULL for getExtension(), and prints a bare
 		 * `<internal>` in the export. */
@@ -11896,8 +11901,10 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 	/* php prints the parameter block for every INTERNAL function, and for a
 	 * user one only when there is something to say -- with one exception, the
 	 * class-level `Closure::__invoke`: php fabricates it with no parameter
-	 * information at all (not an empty list), and prints neither section. */
-	if( (nParam > 0 || bHasRet || bInternal)
+	 * information at all (not an empty list), and prints neither section. Over
+	 * a user closure the fabricated method copies that closure's information,
+	 * which a closure with neither parameters nor a return type has none of. */
+	if( (nParam > 0 || bHasRet || (bInternal && !pRef->bFabricated))
 	 && !(pRef->bFabricated && pRef->pClosure == 0)
 	 && !(pRef->bTrampoline && nParam == 0) ){
 		int n;
