@@ -39,8 +39,7 @@ static int VmAnonAbstractGapFatal(ph7_vm *pVm,ph7_class *pClass)
 	if( bGap ){
 		PH7_VmFatalError(&(*pVm),"%.*s",
 			(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 	}
 	SyBlobRelease(&sMsg);
 	return bGap;

@@ -184,8 +184,7 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 			}
 			/* php exits 255 and runs nothing else. The include builtins cascade a
 			 * requested halt exactly as they do for an exit() inside the file. */
-			pVm->iExitStatus = 255;
-			pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pVm);
 			rcThrow = PH7_ABORT;
 		}else if( pCtx ){
 			/* php's ParseError names the OFFENDING file and line, not the line the
@@ -355,6 +354,7 @@ PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDefe
 		 * redeclaration fatal. It was already reported through the engine's
 		 * error consumer; halt like a fatal (php exits 255 for both). */
 		pVm->iExitStatus = 255;
+		pVm->bFatalBailout = 1;
 		return SXERR_ABORT;
 	}
 	pDefer->bDone = 1;
@@ -1084,8 +1084,7 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 		PH7_VmFatalError(pVm,"Failed opening required '%z' (include_path='%z')",pFile,&sPath);
 		SyBlobRelease(&sIncPath);
 		pVm->bNoFrameLoc = 0;
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return PH7_ABORT;
 	}
 	/* The stream layer's sentence. Raised through the VM rather than the call

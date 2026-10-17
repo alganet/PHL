@@ -1026,8 +1026,7 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 		pGen->nErr = nErr;
 		pGen->xErr = xSavedErr;
 		pGen->pErrData = pSavedErrData;
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return SXERR_ABORT;
 	}
 	pEntry = SyHashGet(&pVm->hClass,(const void *)pClass->sName.zString,pClass->sName.nByte);
@@ -1061,8 +1060,7 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 			pGen->xErr = xSavedErr;
 			pGen->pErrData = pSavedErrData;
 		}
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return SXERR_ABORT;
 	}
 	pClass->iFlags &= ~(PH7_CLASS_HIDDEN|PH7_CLASS_LATEBIND);
@@ -5765,6 +5763,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	PH7_HttpClearResponseHeaders(&(*pVm));
 	pVm->iCmpCallbackExc = 0;
 	pVm->bHaltRequested = 0;
+	pVm->bFatalBailout = 0;
 	pVm->iExitStatus = 0;
 	pVm->nSpreadCallBase = 0;
 	VmSpreadCaptureReset(pVm);
@@ -10243,6 +10242,27 @@ static void VmFlushOutputBuffers(ph7_vm *pVm)
 	PH7_VmObFlushAll(&(*pVm));
 }
 /*
+ * After a fatal error (PH7_VmFatalHalt), flag every object still alive as destructed and
+ * stand the fatal down: php marked them all before it bailed out, and an object the
+ * shutdown phase makes from here on destructs as usual. Run at the start of each
+ * shutdown stage, since a shutdown callback can raise a fatal of its own. Reaches the
+ * objects the way the shutdown destructor pass does, through the value pool.
+ */
+static void VmFatalMarkDestructed(ph7_vm *pVm)
+{
+	sxu32 n;
+	if( !pVm->bFatalBailout ){
+		return;
+	}
+	for( n = 0 ; n < pVm->aMemObj.nUsed ; ++n ){
+		ph7_value *pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,n);
+		if( pObj && (pObj->iFlags & MEMOBJ_OBJ) && pObj->x.pOther ){
+			((ph7_class_instance *)pObj->x.pOther)->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
+		}
+	}
+	pVm->bFatalBailout = 0;
+}
+/*
  * Shutdown callbacks are kept in a stack and are registered using one
  * or more calls to [register_shutdown_function()].
  * These callbacks are invoked by the virtual machine when the program
@@ -10257,6 +10277,7 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 	sxu32 n,nEntry;
 	sxi32 rc = SXRET_OK;
 	int i;
+	VmFatalMarkDestructed(&(*pVm));
 	/* Point to the stack of registered callbacks */
 	nEntry = SySetUsed(&pVm->aShutdown);
 	for( i = 0 ; i < (int)SX_ARRAYSIZE(apArg) ; i++ ){
@@ -10524,6 +10545,7 @@ static void VmCallShutdownDestructors(ph7_vm *pVm)
 	if( pVm->bInReset ){
 		return;
 	}
+	VmFatalMarkDestructed(&(*pVm));
 	/* A halt is consumed the same way the shutdown callbacks consume theirs: php runs
 	 * the destructor phase after an exit(), and after a shutdown callback that threw. */
 	pVm->bHaltRequested = 0;

@@ -2602,8 +2602,7 @@ static void OoObligeLoaderFatal(ph7_vm *pVm,VmClassObligeSet *pSet,const SyStrin
 		(int)nDisp,pRec->pSub->sDisp.zString,pName,
 		(int)SyBlobLength(&sStr.sBlob),(const char *)SyBlobData(&sStr.sBlob));
 	PH7_MemObjRelease(&sStr);
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 }
 /*
  * PH7_OP_CLASS_OBLIGE: where a class with unresolved variance pairs is DECLARED,
@@ -2707,8 +2706,7 @@ static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 	pGen->pErrData = pSavedErrData;
 	pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
 	if( rc == SXERR_ABORT ){
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return SXERR_ABORT;
 	}
 	return SXRET_OK;
@@ -4505,6 +4503,11 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 	 * an object with no __destruct at all has to come back flagged too. */
 	pThis->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
 	pVm = pThis->pVm;
+	if( pVm->bFatalBailout ){
+		/* A fatal error ended the script while this object was alive: php marked it
+		 * destructed before bailing out (see PH7_VmFatalHalt). */
+		return SXRET_OK;
+	}
 	pClass = pThis->pClass;
 	pDestr = PH7_ClassExtractMethod(pClass,"__destruct",sizeof("__destruct")-1);
 	if( pDestr && !pVm->bInReset ){

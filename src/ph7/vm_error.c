@@ -950,8 +950,7 @@ PH7_PRIVATE sxi32 PH7_VmMemoryError(ph7_vm *pVm)
 {
 	PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,"PH7 is running out of memory");
 	/* Non-catchable, terminate with a PHP-like fatal exit status */
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 	return PH7_ABORT;
 }
 /*
@@ -1081,6 +1080,20 @@ PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm)
 	return pVm->nVmExecDepth >= pVm->nMaxNativeDepth;
 }
 /*
+ * The halt every fatal error -- php's bailing E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR
+ * -- ends the script with: exit status 255, and no object alive at this moment runs
+ * its destructor again (php_error_cb's zend_objects_store_mark_destructed). An
+ * uncaught throwable is NOT one: php reports it without bailing, and the
+ * destructors still run. Always answers PH7_ABORT.
+ */
+PH7_PRIVATE sxi32 PH7_VmFatalHalt(ph7_vm *pVm)
+{
+	pVm->iExitStatus = 255;
+	pVm->bHaltRequested = 1;
+	pVm->bFatalBailout = 1;
+	return PH7_ABORT;
+}
+/*
  * Raise the recursion-limit fatal and request a clean VM halt. Mirrors
  * PH7_VmMemoryError and PHP 8.3's non-catchable "Maximum call stack size
  * reached": a catchable Error can't be used here because PH7 runs the catch
@@ -1134,8 +1147,7 @@ PH7_PRIVATE sxi32 PH7_VmSignalInstallFatal(ph7_vm *pVm,int signo)
 	if( pVm->bHaltRequested ){
 		return PH7_ABORT;
 	}
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 	VmErrorFormat(&(*pVm),PH7_CTX_ERR,"Error installing signal handler for %d",signo);
 	return PH7_ABORT;
 }
@@ -1804,8 +1816,7 @@ PH7_PRIVATE sxi32 PH7_VmThrowArrayNextIndexError(ph7_vm *pVm)
 PH7_PRIVATE sxi32 PH7_VmThrowGlobalsAppendError(ph7_vm *pVm)
 {
 	PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,"Cannot append to $GLOBALS");
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 	return PH7_ABORT;
 }
 /*
@@ -3548,8 +3559,7 @@ static sxi32 VmConstantTypeError(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *p
 			"Cannot use %s as value for class constant %z::%z of type %s",
 			zGiven,&pOwner->sDisp,&pAttr->sName,zTypeText);
 	}
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 	return SXERR_ABORT;
 }
 /*

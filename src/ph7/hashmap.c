@@ -2302,8 +2302,7 @@ PH7_PRIVATE sxi32 PH7_HashmapInsertByRef(
 	if( nRefIdx == pMap->pVm->nGlobalIdx ){
 		/* php's non-catchable fatal: $a[] =& $GLOBALS is forbidden (8.1) */
 		PH7_VmThrowError(pMap->pVm,0,PH7_CTX_ERR,"Cannot acquire reference to $GLOBALS");
-		pMap->pVm->iExitStatus = 255;
-		pMap->pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pMap->pVm);
 		return PH7_ABORT;
 	}
 	rc = HashmapInsertByRef(&(*pMap),&(*pKey),nRefIdx);

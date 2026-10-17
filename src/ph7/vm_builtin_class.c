@@ -611,8 +611,7 @@ PH7_PRIVATE int vm_builtin_class_alias(ph7_context *pCtx,int nArg,ph7_value **ap
 			}
 			zLow[k] = 0;
 			PH7_VmFatalError(pCtx->pVm,"Cannot use \"%s\" as a class alias as it is reserved",zLow);
-			pCtx->pVm->iExitStatus = 255;
-			pCtx->pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pCtx->pVm);
 			return PH7_ABORT;
 		}
 	}

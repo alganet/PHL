@@ -219,8 +219,7 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		if( (pTos->iFlags & MEMOBJ_HASHMAP) && (pVm->pGlobal == (ph7_hashmap *)pTos->x.pOther) ){
 			/* php 8.1's non-catchable fatal (compile-time there) */
 			PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,"Cannot acquire reference to $GLOBALS");
-			pVm->iExitStatus = 255;
-			pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pVm);
 			VM_EXIT_ABORT;
 		}else{
 			pFrameLocal = pVm->pFrame;

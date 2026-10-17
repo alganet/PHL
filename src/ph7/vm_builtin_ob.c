@@ -473,8 +473,7 @@ static int VmObRefuseInHandler(ph7_context *pCtx)
 	ph7_context_throw_error_format(pCtx,PH7_CTX_ERR,
 		"Cannot use output buffering in output buffering display handlers");
 	ph7_result_bool(pCtx,0);
-	pVm->iExitStatus = 255;
-	pVm->bHaltRequested = 1;
+	PH7_VmFatalHalt(pVm);
 	pVm->bObRefused = 1;
 	return 1;
 }

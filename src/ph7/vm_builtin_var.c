@@ -84,8 +84,7 @@ PH7_PRIVATE sxi32 VmUnsetVarByNameEx(ph7_vm *pVm,VmFrame *pFrame,const char *zNa
 	if( bNameGuard && nByte == sizeof("GLOBALS")-1 && SyMemcmp(zName,"GLOBALS",nByte) == 0 ){
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 			"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax");
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return PH7_ABORT;
 	}
 	if( !(nByte == sizeof("GLOBALS")-1 && SyMemcmp(zName,"GLOBALS",nByte) == 0)
@@ -105,8 +104,7 @@ PH7_PRIVATE sxi32 VmUnsetVarByNameEx(ph7_vm *pVm,VmFrame *pFrame,const char *zNa
 	if( nIdx == pVm->nGlobalIdx ){
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 			"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax");
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		return PH7_ABORT;
 	}
 	bRegistered = PH7_VmSlotRegistered(&(*pVm),nIdx);
@@ -231,8 +229,7 @@ PH7_PRIVATE int vm_builtin_unset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				 * re-assigning it (compile-time in php, raised here). */
 				PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 					"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax");
-				pVm->iExitStatus = 255;
-				pVm->bHaltRequested = 1;
+				PH7_VmFatalHalt(pVm);
 				return PH7_ABORT;
 			}
 			PH7_VmUnsetMemObj(&(*pVm),nIdx,FALSE);

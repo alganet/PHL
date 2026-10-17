@@ -3003,8 +3003,7 @@ case PH7_OP_FUNC_DECL: {
 			 * never reached. Where it answers false the name is not internal and
 			 * this test does not fire. */
 			PH7_VmFatalError(&(*pVm),"Cannot redeclare function %z()",&pDeclFunc->sName);
-			pVm->iExitStatus = 255;
-			pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pVm);
 			goto Abort;
 		}
 		if( pDeclEntry && pInstr->iP1 == 0 ){
@@ -3029,8 +3028,7 @@ case PH7_OP_FUNC_DECL: {
 			}else{
 				PH7_VmFatalError(&(*pVm),"Cannot redeclare function %z()",&pDeclFunc->sName);
 			}
-			pVm->iExitStatus = 255;
-			pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pVm);
 			goto Abort;
 		}
 		if( pDeclEntry == 0 || pDeclEntry->pUserData != (void *)pDeclFunc ){
@@ -4027,8 +4025,7 @@ case PH7_OP_STORE: {
 			 * are unaffected. */
 			PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 				"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax");
-			pVm->iExitStatus = 255;
-			pVm->bHaltRequested = 1;
+			PH7_VmFatalHalt(pVm);
 			goto Abort;
 		}
 		/* A DYNAMIC-name write (${'GLOBALS'} = v, $$n = v) is not php's
@@ -4703,8 +4700,7 @@ case PH7_OP_ADD_STORE:{
 		 * (a compile-time fatal in php; raised here, same message). */
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 			"$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax");
-		pVm->iExitStatus = 255;
-		pVm->bHaltRequested = 1;
+		PH7_VmFatalHalt(pVm);
 		goto Abort;
 	}
 	if( rcNa == PH7_ARITH_ORDINARY ){
