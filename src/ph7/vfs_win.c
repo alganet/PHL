@@ -193,20 +193,58 @@ static int WinVfs_isdir(const char *zPath)
 	}
 	return (dwAttr & FILE_ATTRIBUTE_DIRECTORY) ? PH7_OK : -1;
 }
-/* int (*xRename)(const char *,const char *) */
+/* The Win32 code the last failed rename() stopped on, for php's two-path warning. */
+static DWORD dwRenameErr = 0;
+/*
+ * php_win32_docref2_from_error()'s text for the last failed rename(): the system
+ * message with its trailing line breaks and period stripped (no further cut, unlike
+ * the one-path opendir() text above). 0 when there is nothing to say.
+ */
+PH7_PRIVATE unsigned long PH7_WinRenameReason(char *zBuf,int nBuf)
+{
+	WCHAR *zMsg = 0;
+	DWORD n;
+	int nOut;
+	if( dwRenameErr == 0 || nBuf < 1 ){
+		return 0;
+	}
+	n = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER|FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,
+		0,dwRenameErr,MAKELANGID(LANG_NEUTRAL,SUBLANG_NEUTRAL),(LPWSTR)&zMsg,0,0);
+	zBuf[0] = 0;
+	if( n > 0 && zMsg ){
+		while( n > 0 && (zMsg[n-1] == L'\r' || zMsg[n-1] == L'\n' || zMsg[n-1] == L'.') ){
+			n--;
+		}
+		nOut = WideCharToMultiByte(CP_UTF8,0,zMsg,(int)n,zBuf,nBuf-1,0,0);
+		if( nOut < 0 ){
+			nOut = 0;
+		}
+		zBuf[nOut] = 0;
+	}
+	if( zMsg ){
+		LocalFree(zMsg);
+	}
+	return (unsigned long)dwRenameErr;
+}
+/* int (*xRename)(const char *,const char *)
+ * php's win32 rename is MoveFileEx with REPLACE_EXISTING and COPY_ALLOWED: a file
+ * replaces an existing FILE (the atomic write-then-rename every cache and package
+ * manager relies on), a directory may take an existing file's name, and a move
+ * across volumes copies. A plain MoveFile refused the first two outright. */
 static int WinVfs_Rename(const char *zOld,const char *zNew)
 {
 	void *pOld,*pNew;
 	BOOL rc = 0;
+	dwRenameErr = 0;
 	pOld = convertUtf8Filename(zOld);
 	if( pOld == 0 ){
 		return -1;
 	}
 	pNew = convertUtf8Filename(zNew);
 	if( pNew  ){
-		rc = MoveFileW((LPCWSTR)pOld,(LPCWSTR)pNew);
+		rc = MoveFileExW((LPCWSTR)pOld,(LPCWSTR)pNew,MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED);
 	}
-	if( !rc ){ WinVfsMapErrno(); }
+	if( !rc ){ dwRenameErr = GetLastError(); WinVfsMapErrno(); }
 	HeapFree(GetProcessHeap(),0,pOld);
 	if( pNew ){
 		HeapFree(GetProcessHeap(),0,pNew);

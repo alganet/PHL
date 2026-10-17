@@ -1452,7 +1452,16 @@ static int PH7_vfs_rename(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	errno = 0;
 	rc = pVfs->xRename(zOld,zNew);
 	if( rc != PH7_OK ){
-		/* php names BOTH paths here */
+		/* php names BOTH paths here. On Windows the reason is the system's own
+		 * message and its code (php_win32_docref2_from_error), not strerror(). */
+#ifdef __WINNT__
+		char zSys[512];
+		unsigned long nCode = pVfs == &sWinVfs ? PH7_WinRenameReason(zSys,(int)sizeof(zSys)) : 0;
+		if( nCode != 0 ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s,%s): %s (code: %lu)",
+				ph7_function_name(pCtx),zOld,zNew,zSys,nCode);
+		}else
+#endif
 		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s,%s): %s",
 			ph7_function_name(pCtx),zOld,zNew,VfsStrerror(errno));
 	}
