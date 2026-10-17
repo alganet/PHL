@@ -2987,6 +2987,52 @@ static int VfsStatField(ph7_context *pCtx,int nArg,ph7_value **apArg,const char 
 	ph7_result_int64(pCtx,ph7_value_to_int64(pField));
 	return PH7_OK;
 }
+/*
+ * int|false getlastmod() / getmyinode()
+ *  One field of the MAIN script's stat (php_statpage): its mtime or its inode,
+ *  wherever the call is made from. Code with no file behind it -- `-r`, an
+ *  embedder's snippet -- has no page to stat, and php answers false, as it does
+ *  for a stat that fails: silently.
+ */
+static int VfsMainScriptField(ph7_context *pCtx,const char *zField)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	SyString *pMain,*pFirst;
+	ph7_value *pArray,*pValue,*pField;
+	if( pVm->bMainPhpOnly || SySetUsed(&pVm->aFiles) < 1 || SySetUsed(&pVm->aIncluded) < 1
+	 || pVfs == 0 || pVfs->xStat == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	/* The main script is the bottom of the file stack AND the first registered
+	 * include; a run whose program came from no file registers none there. */
+	pMain = (SyString *)SySetBasePtr(&pVm->aFiles);
+	pFirst = (SyString *)SySetBasePtr(&pVm->aIncluded);
+	if( pMain->zString != pFirst->zString ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pArray = ph7_context_new_array(pCtx);
+	pValue = ph7_context_new_scalar(pCtx);
+	if( pArray == 0 || pValue == 0 || pVfs->xStat(pMain->zString,pArray,pValue) != PH7_OK
+	 || (pField = ph7_array_fetch(pArray,zField,-1)) == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	ph7_result_int64(pCtx,ph7_value_to_int64(pField));
+	return PH7_OK;
+}
+static int PH7_vfs_getlastmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	return VfsMainScriptField(pCtx,"mtime");
+}
+static int PH7_vfs_getmyinode(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	return VfsMainScriptField(pCtx,"ino");
+}
 static int PH7_vfs_file_owner(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	return VfsStatField(pCtx,nArg,apArg,"uid",PH7_STAT_ASK_OWNER);
@@ -5173,6 +5219,8 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"get_current_user", PH7_vfs_get_current_user },
 		{"getmypid",    PH7_vfs_getmypid },
+		{"getmyinode",  PH7_vfs_getmyinode },
+		{"getlastmod",  PH7_vfs_getlastmod },
 		{"getpid",      PH7_vfs_getmypid },
 		{"getmyuid",    PH7_vfs_getmyuid },
 		{"getuid",      PH7_vfs_getmyuid },

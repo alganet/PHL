@@ -1103,6 +1103,8 @@ static const struct VmBuiltinSig {
 	{ "getimagesizefromstring", "string $string, &$image_info = NULL", "array|false" },
 	{ "getmygid", "", "int|false" },
 	{ "getmypid", "", "int|false" },
+	{ "getmyinode", "", "int|false" },
+	{ "getlastmod", "", "int|false" },
 	{ "getmyuid", "", "int|false" },
 	{ "getopt", "string $short_options, array $long_options = [], &$rest_index = NULL", "array|false" },
 	{ "getrandmax", "", "int" },
