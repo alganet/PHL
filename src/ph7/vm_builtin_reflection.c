@@ -11842,11 +11842,14 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 			char zShow[256];
 			int nShow = ReflectHookShowName(SyStringData(pName), SyStringLength(pName),
 				zShow, (int)sizeof(zShow));
+			/* php writes a by-reference return as `&` on the name */
+			const char *zAmp = (pRef->pFunc && (pRef->pFunc->iFlags & VM_FUNC_REF_RETURN)) ? "&" : "";
 			if( nShow > 0 ){
-				SyBlobFormat(&sBody, "%s method %.*s ]", ReflectExportVis(pRef->pMeth->iProtection),
-					nShow, zShow);
+				SyBlobFormat(&sBody, "%s method %s%.*s ]", ReflectExportVis(pRef->pMeth->iProtection),
+					zAmp, nShow, zShow);
 			}else{
-				SyBlobFormat(&sBody, "%s method %z ]", ReflectExportVis(pRef->pMeth->iProtection), pName);
+				SyBlobFormat(&sBody, "%s method %s%z ]", ReflectExportVis(pRef->pMeth->iProtection),
+					zAmp, pName);
 			}
 		}
 	}else if( pRef->bTrampoline ){
@@ -11877,6 +11880,9 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 			SyBlobAppend(&sBody, "public method ", sizeof("public method ")-1);
 		}else{
 			SyBlobAppend(&sBody, "function ", sizeof("function ")-1);
+		}
+		if( pRef->pFunc && (pRef->pFunc->iFlags & VM_FUNC_REF_RETURN) ){
+			SyBlobAppend(&sBody, "&", 1); /* a by-reference return */
 		}
 		if( pRef->pFunc && SyStringLength(&pRef->pFunc->sClosureName) > 0 ){
 			/* php's `{closure:SCOPE:LINE}`, which getName() answers too -- never the
