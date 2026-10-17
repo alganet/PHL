@@ -274,7 +274,12 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 				ph7_result_value(pCtx,&sResult);
 			}
 			PH7_MemObjRelease(&sResult);
-			if( rc != PH7_ABORT && VmLocalExecThrew(pVm,rc,pResumeBefore,pInlineBefore) ){
+			if( rc == PH7_ABORT ){
+				/* The unit ended the script -- an uncaught throw already reported as
+				 * php's fatal, a fatal error -- and the statement that loaded it must
+				 * not run on: php stops there. */
+				rcThrow = PH7_ABORT;
+			}else if( VmLocalExecThrew(pVm,rc,pResumeBefore,pInlineBefore) ){
 				rcThrow = PH7_EXCEPTION;
 			}
 		}
@@ -794,7 +799,7 @@ static sxi32 VmExecIncludedFile(
 			if( !bAutoFile ){
 				PH7_VmIncFramePop(pVm);
 			}
-			if( rc != PH7_EXCEPTION ){
+			if( rc != PH7_EXCEPTION && rc != PH7_ABORT ){
 				rc = SXRET_OK;
 			}
 		}
@@ -1148,6 +1153,9 @@ PH7_PRIVATE int vm_builtin_include(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Open,compile and execute the desired script */
 	rc = VmExecIncludedFile(&(*pCtx),&sFile,FALSE,&zWhy);
+	if( rc == PH7_ABORT ){
+		return PH7_ABORT; /* the unit ended the script */
+	}
 	if( rc == PH7_EXCEPTION && !pCtx->pVm->bHaltRequested ){
 		/* The included file THREW and the including statement's own try caught it in
 		 * place: unwind the rest of that statement instead of resuming it, and say
@@ -1201,6 +1209,9 @@ PH7_PRIVATE int vm_builtin_include_once(ph7_context *pCtx,int nArg,ph7_value **a
 	}
 	/* Open,compile and execute the desired script */
 	rc = VmExecIncludedFile(&(*pCtx),&sFile,TRUE,&zWhy);
+	if( rc == PH7_ABORT ){
+		return PH7_ABORT; /* the unit ended the script */
+	}
 	if( rc == SXERR_EXISTS ){
 		/* File already included,return TRUE */
 		ph7_result_bool(pCtx,1);
@@ -1258,6 +1269,9 @@ PH7_PRIVATE int vm_builtin_require(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Open,compile and execute the desired script */
 	rc = VmExecIncludedFile(&(*pCtx),&sFile,FALSE,&zWhy);
+	if( rc == PH7_ABORT ){
+		return PH7_ABORT; /* the unit ended the script */
+	}
 	if( rc == PH7_EXCEPTION && !pCtx->pVm->bHaltRequested ){
 		/* The included file THREW and the including statement's own try caught it in
 		 * place: unwind the rest of that statement instead of resuming it, and say
@@ -1312,6 +1326,9 @@ PH7_PRIVATE int vm_builtin_require_once(ph7_context *pCtx,int nArg,ph7_value **a
 	}
 	/* Open,compile and execute the desired script */
 	rc = VmExecIncludedFile(&(*pCtx),&sFile,TRUE,&zWhy);
+	if( rc == PH7_ABORT ){
+		return PH7_ABORT; /* the unit ended the script */
+	}
 	if( rc == SXERR_EXISTS ){
 		/* File already included,return TRUE */
 		ph7_result_bool(pCtx,1);
@@ -1693,6 +1710,10 @@ PH7_PRIVATE int vm_builtin_spl_autoload(ph7_context *pCtx,int nArg,ph7_value **a
 		/* Try to include the file */
 		SyStringInitFromBuf(&sFile,(const char *)SyBlobData(&sPath),SyBlobLength(&sPath));
 		rc = VmExecIncludedFile(pCtx,&sFile,FALSE,0);
+		if( rc == PH7_ABORT ){
+			SyBlobRelease(&sPath);
+			return PH7_ABORT;
+		}
 		if( rc == SXRET_OK || rc == PH7_EXCEPTION ){
 			/* Included — or it threw, which ends the search too: the remaining
 			 * extensions are not tried after a file has already run. */
