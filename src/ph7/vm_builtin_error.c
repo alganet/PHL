@@ -394,8 +394,10 @@ static sxi32 VmHandlerPush(
 	MemObjSetType(pActive,MEMOBJ_NULL);
 	if( pNewCb ){
 		PH7_MemObjStore(pNewCb,pActive);
+		*piLevels = iLevels;
 	}
-	*piLevels = iLevels;
+	/* The `null` reset leaves the level where it was: php returns before it
+	 * stores one. */
 	return SXRET_OK;
 }
 static void VmHandlerPop(ph7_vm *pVm,ph7_value *pActive,sxi64 *piLevels,SySet *pStack)
@@ -403,7 +405,12 @@ static void VmHandlerPop(ph7_vm *pVm,ph7_value *pActive,sxi64 *piLevels,SySet *p
 	VmHandlerSlot *pSlot = (VmHandlerSlot *)SySetPop(pStack);
 	PH7_MemObjRelease(pActive);
 	MemObjSetType(pActive,MEMOBJ_NULL);
-	*piLevels = PH7_E_ALL_MASK;
+	/* An empty stack pops to no handler and leaves the level as it is; an entry
+	 * brings back the level saved with it -- the 0 a first set_error_handler()
+	 * saved included. That is what a handler which restores while it runs meets:
+	 * php puts the running handler back when the call returns (the slot is empty),
+	 * but under the level the restore popped, so a one-shot handler stays
+	 * installed and is called for nothing. */
 	if( pSlot ){
 		PH7_MemObjStore(&pSlot->sCb,pActive);
 		*piLevels = pSlot->iLevels;

@@ -4031,7 +4031,10 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	/* Error callbacks containers */
 	PH7_MemObjInit(&(*pVm),&pVm->sExceptionCB);
 	PH7_MemObjInit(&(*pVm),&pVm->sErrCB);
-	pVm->iErrCBLevels = PH7_E_ALL_MASK;
+	/* php's user_error_handler_error_reporting starts at 0, not E_ALL: the level
+	 * travels apart from the handler, and a restore that pops the very first entry
+	 * brings this 0 back (see VmHandlerPop). */
+	pVm->iErrCBLevels = 0;
 	SySetInit(&pVm->aExceptionCBSaved,&pVm->sAllocator,sizeof(VmHandlerSlot));
 	SySetInit(&pVm->aErrCBSaved,&pVm->sAllocator,sizeof(VmHandlerSlot));
 	PH7_MemObjInit(&(*pVm),&pVm->sAssertCallback);
@@ -5701,7 +5704,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->bHttpContext = 0;
 	VmReinitMemObj(&(*pVm),&pVm->sExceptionCB);
 	VmReinitMemObj(&(*pVm),&pVm->sErrCB);
-	pVm->iErrCBLevels = PH7_E_ALL_MASK;
+	pVm->iErrCBLevels = 0;
 	VmReleaseHandlerStack(&pVm->aExceptionCBSaved);
 	VmReleaseHandlerStack(&pVm->aErrCBSaved);
 	VmReinitMemObj(&(*pVm),&pVm->sAssertCallback);
