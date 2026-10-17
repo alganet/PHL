@@ -3748,8 +3748,12 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 					VmLocalExec(pVm, &pStatic->aByteCode, pVal,FALSE);
 				}
 				pVal->nIdx = pStatic->nIdx;
-				/* Permanent pin: the storage outlives every call */
-				VmPinMemObjSlot(pVm, pStatic->nIdx);
+				/* As OP_CALL pins it: counted for a closure's own copy */
+				if( pFunc->iFlags & VM_FUNC_CLOSURE ){
+					VmPinMemObjSlotCounted(pVm, pStatic->nIdx);
+				}else{
+					VmPinMemObjSlot(pVm, pStatic->nIdx);
+				}
 			}
 			PH7_VmBindVarSlot(pVm, pExecCtx->pFrame, SyStringData(&pStatic->sName),
 				SyStringLength(&pStatic->sName), pStatic->nIdx);

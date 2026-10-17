@@ -8408,8 +8408,15 @@ CalleeByName:
 							}
 						}
 						pObj->nIdx = pStatic->nIdx;
-						/* Permanent pin: the storage outlives every call */
-						VmPinMemObjSlot(&(*pVm),pStatic->nIdx);
+						/* The storage outlives every call: for good, for a named function;
+						 * for a closure's own copy, a COUNTED pin the closure gives back when
+						 * it goes (VmFreeRuntimeClosure), so the value dies with it -- and a
+						 * `use (&$s)` of it elsewhere is one more count, not a free ride. */
+						if( pVmFunc->iFlags & VM_FUNC_CLOSURE ){
+							VmPinMemObjSlotCounted(&(*pVm),pStatic->nIdx);
+						}else{
+							VmPinMemObjSlot(&(*pVm),pStatic->nIdx);
+						}
 					}else{
 						continue;
 					}
