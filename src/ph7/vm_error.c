@@ -7487,6 +7487,7 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 {
 	ph7_value *apArg[2],sArg;
 	int nArg = 1;
+	int bHandled = 0;
 	sxi32 rc;
 	if( pVm->nMuteThrow > 0 ){
 		/* A MUTED initializer (VmEvalDefaultMuted: a class static property's
@@ -7522,6 +7523,7 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		PH7_MemObjStore(&pVm->sExceptionCB,&sRunning);
 		PH7_MemObjRelease(&pVm->sExceptionCB);
 		MemObjSetType(&pVm->sExceptionCB,MEMOBJ_NULL);
+		bHandled = ph7_value_is_callable(&sRunning);
 		rc = PH7_VmCallUserFunction(&(*pVm),&sRunning,nArg,apArg,0);
 		if( !ph7_value_is_callable(&pVm->sExceptionCB) ){
 			PH7_MemObjStore(&sRunning,&pVm->sExceptionCB);
@@ -7529,7 +7531,13 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		PH7_MemObjRelease(&sRunning);
 	}
 	pVm->nExceptDepth--;
-	if( rc != SXRET_OK ){
+	if( rc != SXRET_OK && bHandled ){
+		/* The handler ran and did not come back: an exit() (whose status stands), a
+		 * fatal, or a throw of its own -- which the uncaught path it escaped through
+		 * has already reported, with the exception it was handed as no part of it.
+		 * php reports the original only when there is no handler to give it to. */
+		rc = SXERR_ABORT;
+	}else if( rc != SXRET_OK ){
 		const char *zFuncName;
 		int nFuncLen;
 		VmGetFrameContext(pVm,&zFuncName,&nFuncLen);
