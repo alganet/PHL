@@ -1120,7 +1120,16 @@ static int WinVfs_Link(const char *zOld,const char *zNew,int iSym)
 	if( iSym ){
 		DWORD dwFlags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
 		DWORD attr = GetFileAttributesW((LPCWSTR)pOld);
-		if( attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) ){
+		if( attr == INVALID_FILE_ATTRIBUTES ){
+			/* php's win32 symlink() reads the TARGET's attributes to choose a file
+			 * or a directory link, and refuses one that does not exist with
+			 * ENOENT -- no dangling link is ever made on Windows. */
+			HeapFree(GetProcessHeap(),0,pNew);
+			HeapFree(GetProcessHeap(),0,pOld);
+			errno = ENOENT;
+			return -1;
+		}
+		if( attr & FILE_ATTRIBUTE_DIRECTORY ){
 			dwFlags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
 		}
 		rc = CreateSymbolicLinkW((LPCWSTR)pNew,(LPCWSTR)pOld,dwFlags) ? TRUE : FALSE;
