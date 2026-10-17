@@ -5264,6 +5264,20 @@ PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instanc
 	PH7_VmClosureFuncRef(pDup);
 	return pDup;
 }
+/* Does the Closure object pObj name pFunc as its `$__fn` (without taking a hold)? */
+PH7_PRIVATE int PH7_VmClosureNamesFunc(ph7_vm *pVm,ph7_class_instance *pObj,ph7_vm_func *pFunc)
+{
+	ph7_value *pFn;
+	SyString sAttr;
+	if( pObj == 0 || pFunc == 0 || pVm->pClosureClass == 0 || pObj->pClass != pVm->pClosureClass ){
+		return 0;
+	}
+	SyStringInitFromBuf(&sAttr,"__fn",4);
+	pFn = PH7_ClassInstanceFetchAttr(pObj,&sAttr);
+	return pFn && (pFn->iFlags & MEMOBJ_STRING)
+		&& SyBlobLength(&pFn->sBlob) == SyStringLength(&pFunc->sName)
+		&& SyMemcmp(SyBlobData(&pFn->sBlob),SyStringData(&pFunc->sName),SyStringLength(&pFunc->sName)) == 0;
+}
 /*
  * A Closure OBJECT taking or giving back its hold on the function `$__fn` names.
  * One door for all of them: `function(){}` (OP_LOAD_CLOSURE via VmCreateClosure),

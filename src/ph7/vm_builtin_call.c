@@ -2930,7 +2930,12 @@ PH7_PRIVATE sxi32 PH7_VmCallUserFunctionWithMap(
 			 * so the synthetic OP_CALL below resolves it (the sibling hand-off is the
 			 * OP_CALL closure branch in vm_exec.c). */
 			sCallable.iFlags |= MEMOBJ_AUX_ENGINEFN;
-			rcClo = PH7_VmCallUserFunctionWithMap(pVm,&sCallable,nArg,apArg,pResult,pArgMap);
+			{
+				ph7_class_instance *pSaveCb = pVm->pCallbackClosure;
+				pVm->pCallbackClosure = (ph7_class_instance *)pFunc->x.pOther;
+				rcClo = PH7_VmCallUserFunctionWithMap(pVm,&sCallable,nArg,apArg,pResult,pArgMap);
+				pVm->pCallbackClosure = pSaveCb;
+			}
 			/* A bound PLAIN closure parks its $this in pVm->pClosureThis for the (synthetic) OP_CALL
 			 * frame setup to consume. If that dispatch failed before the consume (e.g. operand-stack
 			 * OOM), the transient is still set — release its owned ref and clear it so it neither

@@ -2845,6 +2845,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallClosureNative(ph7_vm *pVm)
 		{ "fromCallable", PH7_MOD_PUBLIC|PH7_MOD_STATIC,
 		  "callable $callback", "Closure",
 		  vm_builtin_Closure_fromCallable },
+		{ "getCurrent",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "", "Closure",
+		  vm_builtin_Closure_getCurrent },
 		/* A closure IS its own `__invoke`, and php says so: `$c->__invoke($x)` calls
 		 * it, `method_exists($c,'__invoke')` is true, and reflecting it hands back
 		 * THE CLOSURE's parameter list. php does not keep it in the class's function
@@ -2977,6 +2979,41 @@ PH7_PRIVATE int vm_builtin_Closure_invoke(ph7_context *pCtx, int nArg, ph7_value
  * Closure::fromCallable($callable) — normalize any callable value to a Closure (reuses the
  * VmFccWrapValue primitive); idempotent on a Closure; TypeError on a non-callable.
  */
+/*
+ * Closure::getCurrent() (php 8.5): the Closure whose body is running -- the user
+ * frame that called this, which must BE a closure: a named function, a method, and a
+ * first-class callable made from one are not ("Current function is not a closure").
+ * A generator a closure returned runs that closure's body, so it answers it too.
+ */
+PH7_PRIVATE int vm_builtin_Closure_getCurrent(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
+	ph7_vm_func *pFunc = pFrame ? (ph7_vm_func *)pFrame->pUserData : 0;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( pFunc != 0 && SySetUsed(&pVm->aIncFrame) > 0 ){
+		/* An include or eval() running in that frame is an activation of its own
+		 * in php, and not a closure one. */
+		VmIncFrame *pTop = (VmIncFrame *)SySetAt(&pVm->aIncFrame, SySetUsed(&pVm->aIncFrame) - 1);
+		if( pTop && (pTop->pFrame == (void *)pFrame || pTop->pFrame == (void *)pVm->pFrame) ){
+			pFunc = 0;
+		}
+	}
+	if( pFunc == 0 || pFrame->pClosureObj == 0 || SyStringLength(&pFunc->sClosureName) == 0 ){
+		return PH7_VmThrowException(pCtx, "Error", "Current function is not a closure");
+	}
+	{
+		ph7_value sOut;
+		PH7_MemObjInit(pVm, &sOut);
+		sOut.x.pOther = pFrame->pClosureObj;
+		MemObjSetType(&sOut, MEMOBJ_OBJ);
+		pFrame->pClosureObj->iRef++;
+		ph7_result_value(pCtx, &sOut);
+		PH7_MemObjRelease(&sOut);
+	}
+	return PH7_OK;
+}
 PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;

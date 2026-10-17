@@ -4665,6 +4665,11 @@ struct ph7_vm
 	                             * and dispatches __set($name,$value). Holds a reference;
 	                             * one-instruction lifetime by construction. */
 	SyBlob sMagicSetName;       /* Pending __set property name (stable copy) */
+	ph7_class_instance *pCallbackClosure; /* The Closure a CALLBACK dispatch (call_user_func, the
+	                             * C API, __invoke, array_map...) unwrapped before its synthetic
+	                             * OP_CALL: the frame that runs its function takes it as its
+	                             * pClosureObj, as a direct `$f()` does -- Closure::getCurrent()
+	                             * reads it. Borrowed; set only around that one dispatch. */
 	sxu8 bCloneSharesStatics;   /* Set while Closure::call() makes its temporary copy: php's
 	                             * call() runs the SAME closure under a new $this, so its
 	                             * statics are the original's, where a clone's are copies
@@ -7841,6 +7846,7 @@ PH7_PRIVATE ph7_vm_func * PH7_VmRuntimeClosure(ph7_vm *pVm,const char *zName,sxu
 PH7_PRIVATE void PH7_VmClosureFuncRef(ph7_vm_func *pFunc);
 PH7_PRIVATE void PH7_VmClosureFuncUnref(ph7_vm *pVm,ph7_vm_func *pFunc);
 PH7_PRIVATE ph7_vm_func * PH7_VmClosureInstanceRef(ph7_vm *pVm,ph7_class_instance *pObj,int iDelta);
+PH7_PRIVATE int PH7_VmClosureNamesFunc(ph7_vm *pVm,ph7_class_instance *pObj,ph7_vm_func *pFunc);
 PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instance *pClone);
 PH7_PRIVATE void PH7_VmPurgeDeadClosures(ph7_vm *pVm);
 PH7_PRIVATE SyHashEntry * PH7_VmSuperGet(ph7_vm *pVm,const char *zName,sxu32 nByte);
@@ -8468,6 +8474,7 @@ PH7_PRIVATE int vm_builtin_Closure_call(ph7_context *pCtx, int nArg, ph7_value *
 PH7_PRIVATE int vm_builtin_Closure_construct(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Closure_invoke(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7_value **apArg);
+PH7_PRIVATE int vm_builtin_Closure_getCurrent(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Fiber_construct(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Fiber_destruct(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Fiber_getReturn(ph7_context *pCtx, int nArg, ph7_value **apArg);

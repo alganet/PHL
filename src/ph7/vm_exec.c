@@ -8235,6 +8235,11 @@ CalleeByName:
 				/* ...and the body keeps it, as php's generator holds its closure. */
 				pExecCtx->pFrame->pClosureObj = pViaClosure;
 				pVm->pCallClosure = 0;
+			}else if( pExecCtx->pFrame && pExecCtx->pFrame->pClosureObj == 0 && pVm->pCallbackClosure
+			 && PH7_VmClosureNamesFunc(pVm,pVm->pCallbackClosure,pVmFunc) ){
+				pExecCtx->pFrame->pClosureObj = pVm->pCallbackClosure;
+				pExecCtx->pFrame->pClosureObj->iRef++;
+				pVm->pCallbackClosure = 0;
 			}
 			/* Store generator in __ctx attribute */
 			SyStringInitFromBuf(&sAttrName, "__ctx", 5);
@@ -8306,6 +8311,12 @@ CalleeByName:
 			/* The Closure this call went through lives as long as the activation. */
 			pFrame->pClosureObj = pViaClosure;
 			pVm->pCallClosure = 0;
+		}else if( rc == SXRET_OK && pFrame && pFrame->pClosureObj == 0 && pVm->pCallbackClosure
+		 && PH7_VmClosureNamesFunc(pVm,pVm->pCallbackClosure,pVmFunc) ){
+			/* ...and so does the one a callback dispatch unwrapped. */
+			pFrame->pClosureObj = pVm->pCallbackClosure;
+			pFrame->pClosureObj->iRef++;
+			pVm->pCallbackClosure = 0;
 		}
 		if( rc == SXRET_OK && pFrame && pSelf ){
 			/* php's called-scope: the class this call was made THROUGH. Same as the
