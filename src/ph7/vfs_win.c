@@ -80,24 +80,117 @@ static char *unicodeToUtf8(const WCHAR *zWideFilename){
   return zFilename;
 }
 /* SPDX-SnippetEnd */
-/* Map the most recent Win32 error to a POSIX errno, so the shared IO-failure
+/*
+ * Map the most recent Win32 error to a POSIX errno, so the shared IO-failure
  * reporting (which formats strerror(errno), php-style) yields real text on
- * Windows — the Win32 API sets GetLastError() rather than errno. Call this right
- * after the failing API, before any HeapFree/CloseHandle that could reset it. */
+ * Windows -- the Win32 API sets GetLastError() rather than errno. Call this right
+ * after the failing API, before any HeapFree/CloseHandle that could reset it.
+ *
+ * The table is php's own (win32/winutil.c, php_win32_code_to_errno), entry for
+ * entry, and so is the answer for a code it does not list: EINVAL. The five-case
+ * switch this replaces sent everything else to EIO, so rmdir() of a FILE said
+ * "Input/output error" where php says "Not a directory" (ERROR_DIRECTORY).
+ */
+#ifndef ECURDIR
+# define ECURDIR EACCES /* php's own (win32/winutil.h) */
+#endif
+static const struct { DWORD dwErr; int iErrno; } aWinErrno[] = {
+	{ ERROR_INVALID_FUNCTION, EINVAL },
+	{ ERROR_FILE_NOT_FOUND, ENOENT },
+	{ ERROR_PATH_NOT_FOUND, ENOENT },
+	{ ERROR_TOO_MANY_OPEN_FILES, EMFILE },
+	{ ERROR_ACCESS_DENIED, EACCES },
+	{ ERROR_INVALID_HANDLE, EBADF },
+	{ ERROR_ARENA_TRASHED, ENOMEM },
+	{ ERROR_NOT_ENOUGH_MEMORY, ENOMEM },
+	{ ERROR_INVALID_BLOCK, ENOMEM },
+	{ ERROR_BAD_ENVIRONMENT, E2BIG },
+	{ ERROR_BAD_FORMAT, ENOEXEC },
+	{ ERROR_INVALID_ACCESS, EINVAL },
+	{ ERROR_INVALID_DATA, EINVAL },
+	{ ERROR_OUTOFMEMORY, ENOMEM },
+	{ ERROR_INVALID_DRIVE, ENOENT },
+	{ ERROR_CURRENT_DIRECTORY, ECURDIR },
+	{ ERROR_NOT_SAME_DEVICE, EXDEV },
+	{ ERROR_NO_MORE_FILES, ENOENT },
+	{ ERROR_WRITE_PROTECT, EROFS },
+	{ ERROR_BAD_UNIT, ENXIO },
+	{ ERROR_NOT_READY, EBUSY },
+	{ ERROR_BAD_COMMAND, EIO },
+	{ ERROR_CRC, EIO },
+	{ ERROR_BAD_LENGTH, EIO },
+	{ ERROR_SEEK, EIO },
+	{ ERROR_NOT_DOS_DISK, EIO },
+	{ ERROR_SECTOR_NOT_FOUND, ENXIO },
+	{ ERROR_OUT_OF_PAPER, EBUSY },
+	{ ERROR_WRITE_FAULT, EIO },
+	{ ERROR_READ_FAULT, EIO },
+	{ ERROR_GEN_FAILURE, EIO },
+	{ ERROR_SHARING_VIOLATION, EAGAIN },
+	{ ERROR_LOCK_VIOLATION, EACCES },
+	{ ERROR_WRONG_DISK, ENXIO },
+	{ ERROR_SHARING_BUFFER_EXCEEDED, ENFILE },
+	{ ERROR_HANDLE_EOF, EINVAL },
+	{ ERROR_HANDLE_DISK_FULL, ENOSPC },
+	{ ERROR_NOT_SUPPORTED, ENOSYS },
+	{ ERROR_BAD_NETPATH, ENOENT },
+	{ ERROR_NETWORK_ACCESS_DENIED, EACCES },
+	{ ERROR_BAD_NET_NAME, ENOENT },
+	{ ERROR_FILE_EXISTS, EEXIST },
+	{ ERROR_CANNOT_MAKE, EACCES },
+	{ ERROR_FAIL_I24, EACCES },
+	{ ERROR_INVALID_PARAMETER, EINVAL },
+	{ ERROR_NO_PROC_SLOTS, EAGAIN },
+	{ ERROR_DRIVE_LOCKED, EACCES },
+	{ ERROR_BROKEN_PIPE, EPIPE },
+	{ ERROR_BUFFER_OVERFLOW, ENAMETOOLONG },
+	{ ERROR_DISK_FULL, ENOSPC },
+	{ ERROR_INVALID_TARGET_HANDLE, EBADF },
+	{ ERROR_INSUFFICIENT_BUFFER, ERANGE },
+	{ ERROR_INVALID_NAME, ENOENT },
+	{ ERROR_INVALID_HANDLE, EINVAL },
+	{ ERROR_MOD_NOT_FOUND, ENOENT },
+	{ ERROR_PROC_NOT_FOUND, ENOENT },
+	{ ERROR_WAIT_NO_CHILDREN, ECHILD },
+	{ ERROR_CHILD_NOT_COMPLETE, ECHILD },
+	{ ERROR_DIRECT_ACCESS_HANDLE, EBADF },
+	{ ERROR_NEGATIVE_SEEK, EINVAL },
+	{ ERROR_SEEK_ON_DEVICE, EACCES },
+	{ ERROR_DIR_NOT_EMPTY, ENOTEMPTY },
+	{ ERROR_NOT_LOCKED, EACCES },
+	{ ERROR_BAD_PATHNAME, ENOENT },
+	{ ERROR_MAX_THRDS_REACHED, EAGAIN },
+	{ ERROR_LOCK_FAILED, EACCES },
+	{ ERROR_ALREADY_EXISTS, EEXIST },
+	{ ERROR_FILENAME_EXCED_RANGE, ENAMETOOLONG },
+	{ ERROR_NESTING_NOT_ALLOWED, EAGAIN },
+	{ ERROR_DIRECTORY, ENOTDIR },
+	{ ERROR_DIRECTORY_NOT_SUPPORTED, EISDIR },
+	{ ERROR_IO_INCOMPLETE, EAGAIN },
+	{ ERROR_IO_PENDING, EAGAIN },
+	{ ERROR_INVALID_FLAGS, EINVAL },
+	{ ERROR_NO_UNICODE_TRANSLATION, EINVAL },
+	{ ERROR_NOT_FOUND, ENOENT },
+	{ ERROR_USER_MAPPED_FILE, EACCES },
+	{ ERROR_PRIVILEGE_NOT_HELD, EACCES },
+	{ ERROR_NOT_ENOUGH_QUOTA, ENOMEM },
+	{ ERROR_ABANDONED_WAIT_0, EIO },
+	{ ERROR_SYMLINK_NOT_SUPPORTED, EINVAL },
+	{ ERROR_NOT_A_REPARSE_POINT, EINVAL },
+};
+static int WinErrnoOf(DWORD dwErr)
+{
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(aWinErrno) ; ++n ){
+		if( aWinErrno[n].dwErr == dwErr ){
+			return aWinErrno[n].iErrno;
+		}
+	}
+	return EINVAL;
+}
 static void WinVfsMapErrno(void)
 {
-	switch( GetLastError() ){
-		case ERROR_FILE_NOT_FOUND:
-		case ERROR_PATH_NOT_FOUND:
-		case ERROR_INVALID_NAME:      errno = ENOENT; break;
-		case ERROR_ACCESS_DENIED:
-		case ERROR_SHARING_VIOLATION:
-		case ERROR_LOCK_VIOLATION:    errno = EACCES; break;
-		case ERROR_FILE_EXISTS:
-		case ERROR_ALREADY_EXISTS:    errno = EEXIST; break;
-		case ERROR_DIR_NOT_EMPTY:     errno = ENOTEMPTY; break;
-		default:                      errno = EIO; break;
-	}
+	errno = WinErrnoOf(GetLastError());
 }
 /* php's file:// is the default local-file wrapper: a stat-family builtin given
  * "file://[authority]/path" acts on the plain path. On Windows php also accepts
@@ -311,7 +404,17 @@ static int WinVfs_unlink(const char *zPath)
 		return -1;
 	}
 	rc = DeleteFileW((LPCWSTR)pConverted);
-	if( !rc ){ WinVfsMapErrno(); }
+	if( !rc ){
+		DWORD dwAttr;
+		WinVfsMapErrno();
+		/* php's unlink asks what the path IS before deleting it, and a directory
+		 * is ERROR_DIRECTORY_NOT_SUPPORTED, EISDIR -- DeleteFile itself only says
+		 * the access was denied. */
+		dwAttr = GetFileAttributesW((LPCWSTR)pConverted);
+		if( dwAttr != INVALID_FILE_ATTRIBUTES && (dwAttr & FILE_ATTRIBUTE_DIRECTORY) ){
+			errno = EISDIR;
+		}
+	}
 	HeapFree(GetProcessHeap(),0,pConverted);
 	return rc ? PH7_OK : - 1;
 }
