@@ -3890,6 +3890,82 @@ static int Glob(const unsigned char *zPattern,const unsigned char *zString,int i
 	return rc;
 }
 /*
+ * fnmatch()'s two flags that are about WHERE a wildcard may match, which glibc
+ * spells as: under FNM_PATHNAME a `/` in the string is matched only by a `/` in
+ * the pattern (no `*`, `?` or bracket crosses one), and under FNM_PERIOD a
+ * LEADING `.` -- the first character, or with FNM_PATHNAME the first after any
+ * `/` -- is matched only by a literal one: a pattern that meets it with `*`, `?`
+ * or `[` fails right there. A slash-bound match is the same thing as matching
+ * segment against segment, so that is how it is done here, over the one matcher.
+ */
+static int FnmLeadingWild(const char *zPat,int iEsc)
+{
+	(void)iEsc;
+	return zPat[0] == '*' || zPat[0] == '?' || zPat[0] == '[';
+}
+static int FnmatchFlags(SyMemBackend *pAlloc,const char *zPattern,const char *zString,int iEsc,int noCase,int iFlags)
+{
+	const int bPath = (iFlags & 1) != 0;   /* FNM_PATHNAME */
+	const int bPeriod = (iFlags & 4) != 0; /* FNM_PERIOD */
+	SyBlob sPat,sStr;
+	const char *zP,*zS;
+	int rc = 1;
+	if( !bPath ){
+		if( bPeriod && zString[0] == '.' && FnmLeadingWild(zPattern,iEsc) ){
+			return 0;
+		}
+		return Glob((const unsigned char *)zPattern,(const unsigned char *)zString,iEsc,noCase,TRUE);
+	}
+	SyBlobInit(&sPat,pAlloc);
+	SyBlobInit(&sStr,pAlloc);
+	zP = zPattern;
+	zS = zString;
+	for(;;){
+		/* One segment of each: the pattern's ends at a slash the escape does not
+		 * take, the string's at any slash. */
+		SyBlobReset(&sPat);
+		SyBlobReset(&sStr);
+		while( *zP && *zP != '/' ){
+			if( iEsc && *zP == iEsc && zP[1] ){
+				SyBlobAppend(&sPat,zP,2);
+				zP += 2;
+				continue;
+			}
+			SyBlobAppend(&sPat,zP,1);
+			zP++;
+		}
+		while( *zS && *zS != '/' ){
+			SyBlobAppend(&sStr,zS,1);
+			zS++;
+		}
+		SyBlobNullAppend(&sPat);
+		SyBlobNullAppend(&sStr);
+		if( bPeriod && ((const char *)SyBlobData(&sStr))[0] == '.'
+		 && FnmLeadingWild((const char *)SyBlobData(&sPat),iEsc) ){
+			rc = 0;
+			break;
+		}
+		if( !Glob((const unsigned char *)SyBlobData(&sPat),(const unsigned char *)SyBlobData(&sStr),
+				iEsc,noCase,TRUE) ){
+			rc = 0;
+			break;
+		}
+		if( (*zP == '/') != (*zS == '/') ){
+			/* One has another segment and the other does not. */
+			rc = 0;
+			break;
+		}
+		if( *zP == 0 ){
+			break;
+		}
+		zP++;
+		zS++;
+	}
+	SyBlobRelease(&sPat);
+	SyBlobRelease(&sStr);
+	return rc;
+}
+/*
  * bool fnmatch(string $pattern,string $string[,int $flags = 0 ])
  *  Match filename against a pattern.
  * Parameters
@@ -3911,6 +3987,7 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zString,*zPattern;
 	int iEsc = '\\';
 	int noCase = 0;
+	int iFlags = 0;
 	int rc;
 	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
@@ -3922,18 +3999,18 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zString = ph7_value_to_string(apArg[1],0);
 	/* Extract the flags if avaialble */
 	if( nArg > 2 && ph7_value_is_int(apArg[2]) ){
-		rc = ph7_value_to_int(apArg[2]);
-		if( rc & 2 /*FNM_NOESCAPE (php value)*/){
+		iFlags = ph7_value_to_int(apArg[2]);
+		if( iFlags & 2 /*FNM_NOESCAPE (php value)*/){
 			iEsc = 0;
 		}
-		if( rc & 16 /*FNM_CASEFOLD (php value)*/){
+		if( iFlags & 16 /*FNM_CASEFOLD (php value)*/){
 			noCase = 1;
 		}
 	}
 	/* Go globbing. fnmatch() is glibc's, whose matcher takes `^` as a second
 	 * spelling of the negation -- glob(3)'s does NOT, and strglob() below
 	 * carries glob()'s rule because that is what the prelude glob() drives. */
-	rc = Glob((const unsigned char *)zPattern,(const unsigned char *)zString,iEsc,noCase,TRUE);
+	rc = FnmatchFlags(&pCtx->pVm->sAllocator,zPattern,zString,iEsc,noCase,iFlags);
 	/* Globbing result */
 	ph7_result_bool(pCtx,rc);
 	return PH7_OK;
