@@ -17,6 +17,7 @@
 #include <fcntl.h> /* For _O_RDONLY, _O_WRONLY, _O_TEXT */
 #include <sys/stat.h> /* For _wchmod and the _S_IREAD/_S_IWRITE mode bits */
 #include <errno.h> /* For mapping GetLastError() to a POSIX errno */
+#include <winioctl.h> /* FSCTL_GET_REPARSE_POINT, for lstat() of a symbolic link */
 /* SPDX-SnippetBegin */
 /* SPDX-SnippetCopyrightText: D. Richard Hipp and the SQLite authors <https://sqlite.org/> */
 /* SPDX-License-Identifier: blessing */
@@ -659,13 +660,47 @@ static ph7_int64 WinVfs_FileCtime(const char *zPath)
 }
 /* int (*xStat)(const char *,ph7_value *,ph7_value *) */
 /* int (*xlStat)(const char *,ph7_value *,ph7_value *) */
-static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
+/*
+ * Whether the reparse point an OPEN_REPARSE_POINT handle names is a symbolic link:
+ * 1 for one, 0 for any other tag, -1 when the tag cannot be read. Only the tag is
+ * wanted, and it is the reparse buffer's first DWORD.
+ */
+static int WinReparseIsSymlink(HANDLE pHandle)
+{
+	DWORD nGot = 0;
+	int rc = -1;
+	void *pBuf = HeapAlloc(GetProcessHeap(),0,MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+	if( pBuf == 0 ){
+		return -1;
+	}
+	if( DeviceIoControl(pHandle,FSCTL_GET_REPARSE_POINT,0,0,pBuf,MAXIMUM_REPARSE_DATA_BUFFER_SIZE,&nGot,0) ){
+		rc = (nGot >= sizeof(DWORD) && *(DWORD *)pBuf == IO_REPARSE_TAG_SYMLINK) ? 1 : 0;
+	}
+	HeapFree(GetProcessHeap(),0,pBuf);
+	return rc;
+}
+static HANDLE OpenReparsePoint(LPCWSTR pPath)
+{
+	HANDLE pHandle = CreateFileW(pPath,FILE_READ_ATTRIBUTES,
+		FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_EXISTING,
+		FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,0);
+	return pHandle == INVALID_HANDLE_VALUE ? 0 : pHandle;
+}
+/*
+ * stat() and lstat() share one body. php's lstat (php_win32_ioutil_stat_ex_w) opens
+ * the path with FILE_FLAG_OPEN_REPARSE_POINT, so a symbolic link answers its OWN
+ * size and times rather than its target's, and a reparse point tagged as a symlink
+ * takes S_IFLNK with the read/write bits for its mode -- which is what filetype()
+ * reads "link" from and is_link()'s friends agree with.
+ */
+static int WinVfsStatImpl(const char *zPath,ph7_value *pArray,ph7_value *pWorker,int bLstat)
 {
 	zPath = WinVfsLocalPath(zPath);
 	BY_HANDLE_FILE_INFORMATION sInfo;
 	void *pConverted;
 	HANDLE pHandle;
 	BOOL rc;
+	int iMode;
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		return -1;
@@ -673,16 +708,32 @@ static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 	/* Through the STAT opener: a plain read-only open cannot get a handle to a
 	 * DIRECTORY, so stat() answered FALSE for every one of them here -- and
 	 * with it fileperms(), fileowner(), filegroup() and fileinode(). */
-	pHandle = OpenForStat((LPCWSTR)pConverted);
+	if( bLstat ){
+		pHandle = OpenReparsePoint((LPCWSTR)pConverted);
+	}else{
+		pHandle = OpenForStat((LPCWSTR)pConverted);
+	}
 	HeapFree(GetProcessHeap(),0,pConverted);
 	if( pHandle == 0 ){
 		return -1;
 	}
 	rc = GetFileInformationByHandle(pHandle,&sInfo);
-	CloseHandle(pHandle);
 	if( !rc ){
+		CloseHandle(pHandle);
 		return -1;
 	}
+	iMode = WinStatMode(sInfo.dwFileAttributes,zPath);
+	if( bLstat && (sInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ){
+		int iSym = WinReparseIsSymlink(pHandle);
+		if( iSym < 0 ){
+			CloseHandle(pHandle);
+			return -1;
+		}
+		if( iSym ){
+			iMode = 0120000 | ((sInfo.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666);
+		}
+	}
+	CloseHandle(pHandle);
 	/* dev */
 	ph7_value_int64(pWorker,(ph7_int64)sInfo.dwVolumeSerialNumber);
 	ph7_array_add_strkey_elem(pArray,"dev",pWorker); /* Will make it's own copy */
@@ -690,7 +741,7 @@ static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 	ph7_value_int64(pWorker,(ph7_int64)(((ph7_int64)sInfo.nFileIndexHigh << 32) | sInfo.nFileIndexLow));
 	ph7_array_add_strkey_elem(pArray,"ino",pWorker); /* Will make it's own copy */
 	/* mode */
-	ph7_value_int(pWorker,WinStatMode(sInfo.dwFileAttributes,zPath));
+	ph7_value_int(pWorker,iMode);
 	ph7_array_add_strkey_elem(pArray,"mode",pWorker);
 	/* nlink */
 	ph7_value_int(pWorker,(int)sInfo.nNumberOfLinks);
@@ -718,6 +769,14 @@ static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 	ph7_array_add_strkey_elem(pArray,"blksize",pWorker);
 	ph7_array_add_strkey_elem(pArray,"blocks",pWorker);
 	return PH7_OK;
+}
+static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
+{
+	return WinVfsStatImpl(zPath,pArray,pWorker,0);
+}
+static int WinVfs_lStat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
+{
+	return WinVfsStatImpl(zPath,pArray,pWorker,1);
 }
 /* int (*xIsfile)(const char *) */
 static int WinVfs_isfile(const char *zPath)
@@ -824,6 +883,20 @@ static int WinVfs_Filetype(const char *zPath,ph7_context *pCtx)
 		return -1;
 	}
 	dwAttr = GetFileAttributesW((LPCWSTR)pConverted);
+	if( dwAttr != INVALID_FILE_ATTRIBUTES && (dwAttr & FILE_ATTRIBUTE_REPARSE_POINT) ){
+		/* php answers from lstat(): a SYMLINK reparse point is a link whatever
+		 * else its attributes say (one to a file carries ARCHIVE too). */
+		HANDLE pLink = OpenReparsePoint((LPCWSTR)pConverted);
+		int iSym = pLink ? WinReparseIsSymlink(pLink) : -1;
+		if( pLink ){
+			CloseHandle(pLink);
+		}
+		if( iSym > 0 ){
+			HeapFree(GetProcessHeap(),0,pConverted);
+			ph7_result_string(pCtx,"link",sizeof("link")-1);
+			return PH7_OK;
+		}
+	}
 	HeapFree(GetProcessHeap(),0,pConverted);
 	if( dwAttr == INVALID_FILE_ATTRIBUTES ){
 		/* Expand 'unknown' */
@@ -1181,7 +1254,7 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 	WinVfs_FileMtime,/* ph7_int64 (*xFileMtime)(const char *) */
 	WinVfs_FileCtime,/* ph7_int64 (*xFileCtime)(const char *) */
 	WinVfs_Stat, /* int (*xStat)(const char *,ph7_value *,ph7_value *) */
-	WinVfs_Stat, /* int (*xlStat)(const char *,ph7_value *,ph7_value *) */
+	WinVfs_lStat, /* int (*xlStat)(const char *,ph7_value *,ph7_value *) */
 	WinVfs_isfile,     /* int (*xIsfile)(const char *) */
 	WinVfs_islink,     /* int (*xIslink)(const char *) */
 	WinVfs_isfile,     /* int (*xReadable)(const char *) */
