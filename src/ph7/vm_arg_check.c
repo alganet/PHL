@@ -1472,6 +1472,7 @@ static const struct VmBuiltinSig {
 	{ "stream_set_chunk_size", "$stream, int $size", "int" },
 	{ "stream_set_read_buffer", "$stream, int $size", "int" },
 	{ "stream_set_timeout", "$stream, int $seconds, int $microseconds = 0", "bool" },
+	{ "socket_set_timeout", "$stream, int $seconds, int $microseconds = 0", "bool" },
 	{ "stream_set_write_buffer", "$stream, int $size", "int" },
 	{ "set_file_buffer", "$stream, int $size", "int" },
 	{ "stream_supports_lock", "$stream", "bool" },

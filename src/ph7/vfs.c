@@ -5176,6 +5176,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"stream_set_blocking",  PH7_builtin_stream_set_blocking },
 		{"socket_set_blocking",  PH7_builtin_stream_set_blocking },
 		{"stream_set_timeout",   PH7_builtin_stream_set_timeout },
+		{"socket_set_timeout",   PH7_builtin_stream_set_timeout },
 		{"stream_set_chunk_size",PH7_builtin_stream_set_chunk_size },
 		{"stream_set_read_buffer",  PH7_builtin_stream_set_read_buffer },
 		{"stream_set_write_buffer", PH7_builtin_stream_set_write_buffer },

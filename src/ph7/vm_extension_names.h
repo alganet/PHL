@@ -332,6 +332,7 @@ static const VmExtName aExtFunc[] = {
 	{"stream_get_wrappers",PH7_EXT_STANDARD}, {"stream_get_transports",PH7_EXT_STANDARD},
 	{"stream_is_local",PH7_EXT_STANDARD}, {"stream_isatty",PH7_EXT_STANDARD},
 	{"stream_set_chunk_size",PH7_EXT_STANDARD}, {"stream_set_timeout",PH7_EXT_STANDARD},
+	{"socket_set_timeout",PH7_EXT_STANDARD},
 	{"gettype",PH7_EXT_STANDARD}, {"get_debug_type",PH7_EXT_STANDARD},
 	{"settype",PH7_EXT_STANDARD}, {"intval",PH7_EXT_STANDARD}, {"floatval",PH7_EXT_STANDARD},
 	{"doubleval",PH7_EXT_STANDARD}, {"boolval",PH7_EXT_STANDARD}, {"strval",PH7_EXT_STANDARD},
