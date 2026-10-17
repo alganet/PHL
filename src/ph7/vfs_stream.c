@@ -849,6 +849,29 @@ PH7_PRIVATE int PH7_builtin_feof(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * not the device's own xRead.
  */
 /*
+ * Whether a SHORT read from this device is the end of the data. It is on one that
+ * can say where it is (a regular file, as opposed to a fifo or a socket that has
+ * simply not received more yet), and on php's zip member stream, whose read op
+ * raises the end flag itself on any read that answers less than it was asked:
+ * after `fread($s, 8192)` takes the whole member, feof() is already true and
+ * fgets() never reads again.
+ */
+static int IoPrivateDeviceEndsShort(io_private *pDev)
+{
+#ifdef PH7_ENABLE_ZLIB
+	return pDev->pStream == &sZIP_Stream;
+#else
+	SXUNUSED(pDev);
+	return 0;
+#endif
+}
+static int IoPrivateShortReadEnds(io_private *pDev)
+{
+	const ph7_io_stream *pStream = pDev->pStream;
+	return IoPrivateDeviceEndsShort(pDev)
+		|| (pStream->xSeek != 0 && pStream->xTell != 0 && pStream->xTell(pDev->pHandle) >= 0);
+}
+/*
  * One read from the device, with the timeout bookkeeping php does for EVERY
  * reader: `timed_out` describes the last read, so it is cleared on the way in
  * and set only by a wait that expired. Without the clear, one quiet period marks
@@ -1031,7 +1054,6 @@ PH7_PRIVATE void StreamReportReadFailure(ph7_context *pCtx,io_private *pDev)
 }
 PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
-	const ph7_io_stream *pStream = pDev->pStream;
 	char *zBuf = (char *)pBuf;
 	ph7_int64 n,nRead;
 	n = SyBlobLength(&pDev->sBuffer) - pDev->nOfft;
@@ -1059,8 +1081,7 @@ PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 	/* Read without buffering */
 	nRead = IoPrivateDeviceRead(pDev,zBuf,nLen);
 	if( nRead == 0
-	 || (nRead > 0 && nRead < nLen && pStream->xSeek != 0 && pStream->xTell != 0
-	     && pStream->xTell(pDev->pHandle) >= 0) ){
+	 || (nRead > 0 && nRead < nLen && IoPrivateShortReadEnds(pDev)) ){
 		/* A read that came back with nothing IS php's end-of-file event, and
 		 * so is a SHORT one on a device that can say where it IS: php fills
 		 * its buffer in a loop, so `fread($f, 100)` on a 12-byte file performs
@@ -1203,6 +1224,13 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 	 * limit is reached.
 	 */
 	for(;;){
+		if( pDev->bEof && IoPrivateDeviceEndsShort(pDev) ){
+			/* The zip member already said it was spent: php's line reader does not
+			 * fill a buffer at end of file, and a read past the last byte of a
+			 * member with a bad CRC is a warning. */
+			n = 0;
+			break;
+		}
 		{
 			/* php fills its read buffer one CHUNK at a time, and
 			 * stream_set_chunk_size() is how a script asks for a smaller one. */
@@ -1214,6 +1242,9 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 				nAsk = nMaxLen;
 			}
 			n = IoPrivateDeviceRead(pDev,zBuf,nAsk);
+			if( n > 0 && n < nAsk && IoPrivateDeviceEndsShort(pDev) ){
+				pDev->bEof = 1;
+			}
 		}
 		if( n == 0 ){
 			pDev->bEof = 1;
