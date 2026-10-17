@@ -32,9 +32,3 @@
      22x in BlackfireTest::testDump from Twig\Tests\Profiler\Dumper
      22x in HtmlTest::testDump from Twig\Tests\Profiler\Dumper
      22x in TextTest::testDump from Twig\Tests\Profiler\Dumper
-@@ -59,4 +57,4 @@
-     3x in TemplateTest::testGetAttributeOnArrayWithConfusableKey from Twig\Tests
- 
- Legacy deprecation notices (8)
--@exit@ 1
-+@exit@ 0

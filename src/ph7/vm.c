@@ -10277,12 +10277,10 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 {
 	VmShutdownCB *pEntry;
 	ph7_value *apArg[10];
-	sxu32 n,nEntry;
+	sxu32 n;
 	sxi32 rc = SXRET_OK;
 	int i;
 	VmFatalMarkDestructed(&(*pVm));
-	/* Point to the stack of registered callbacks */
-	nEntry = SySetUsed(&pVm->aShutdown);
 	for( i = 0 ; i < (int)SX_ARRAYSIZE(apArg) ; i++ ){
 		apArg[i] = 0;
 	}
@@ -10291,7 +10289,9 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 	 * callbacks, mirroring PHP.
 	 */
 	pVm->bHaltRequested = 0;
-	for( n = 0 ; n < nEntry ; ++n ){
+	/* The count is read again on every round: a callback that registers another
+	 * appends it, and php runs it after the ones already queued. */
+	for( n = 0 ; n < SySetUsed(&pVm->aShutdown) ; ++n ){
 		pEntry = (VmShutdownCB *)SySetAt(&pVm->aShutdown,n);
 		if( pEntry ){
 			/* Prepare callback arguments if any */
@@ -10313,8 +10313,10 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 			if( pEntry ){
 				PH7_MemObjRelease(&pEntry->sCallback);
 				PH7_MemObjRelease(&pEntry->sInvoke);
-				for( i = 0 ; i < pEntry->nArg ; ++i ){
-					PH7_MemObjRelease(apArg[i]);
+				/* Through the entry just fetched again, not apArg: the registration
+				 * that grew the set may have moved every entry, arguments included. */
+				for( i = 0 ; i < pEntry->nArg && i < (int)SX_ARRAYSIZE(pEntry->aArg) ; ++i ){
+					PH7_MemObjRelease(&pEntry->aArg[i]);
 				}
 			}
 			if( pVm->bHaltRequested || rc == SXERR_ABORT ){
