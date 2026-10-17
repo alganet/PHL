@@ -5108,6 +5108,11 @@ struct ph7_vm
 								* VmDiagnosticWhere. */
 	sxu8 bReqStartup;          /* Set while session.auto_start's start runs: php reports it as
 	                            * `PHP Request Startup: ...`, not under session_start() */
+	sxu8 bFatalNoDisplay;      /* Set while an output handler's throw at the END-OF-REQUEST
+								* flush is reported: php's output stack is still marked running
+								* then, so a display meant for the OUTPUT is dropped (one sent
+								* to stderr is written directly and survives) and the log copy
+								* is written as usual (see PH7_VmObFlushAll) */
 	sxu8 bFatalBailout;        /* Set by PH7_VmFatalHalt: a fatal error (not an uncaught
 								* throwable) ended the script. php's php_error_cb marks every
 								* live object destructed before it bails out, so no object
@@ -8419,6 +8424,7 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 PH7_PRIVATE int VmFinallyAdvance(ph7_vm *pVm, VmInstr *aInstr, int *pnCross, sxu32 *pPc);
 PH7_PRIVATE int VmRecursionExceeded(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_VmFatalHalt(ph7_vm *pVm);
+PH7_PRIVATE int PH7_VmObIsShutdownCaller(const SyString *pName);
 PH7_PRIVATE sxi32 VmRecursionFatal(ph7_vm *pVm);
 PH7_PRIVATE int VmValueIsLossyToInt(ph7_value *pVal);
 PH7_PRIVATE sxi32 VmRejectFloatOperand(ph7_vm *pVm,ph7_value *pVal);

@@ -395,7 +395,9 @@ static sxi32 VmEmitFatalReport(ph7_vm *pVm,const char *zLabel,const char *zBody,
 		rc = VmWriteErrorLog(pVm,VmErrConsumer(pVm),&sCopy);
 		SyBlobRelease(&sCopy);
 	}
-	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
+	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF
+	 && !(pVm->bFatalNoDisplay
+	      && !(pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors)) ){
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
 		SyBlobInit(&sCopy,&pVm->sAllocator);
@@ -6877,7 +6879,7 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 		ph7_array_add_elem(pList,0/* Automatic index assign*/,pEntry);
 		ph7_release_value(&(*pVm),pEntry);
 		if( (pFrame->iFlags & (VM_FRAME_NATIVE_CALLER|VM_FRAME_NATIVE_TRACE|VM_FRAME_FIBER)) != 0
-		 && pFrame->pNativeCaller ){
+		 && pFrame->pNativeCaller && !PH7_VmObIsShutdownCaller(pFrame->pNativeCaller) ){
 			/* php gives the INTERNAL function that reached for the callback a frame of
 			 * its own, and that one carries the userland call site the callback's frame
 			 * just declined (VmTraceNativeCallerEntry). A fiber's body is one of these:

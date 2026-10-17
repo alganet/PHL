@@ -429,6 +429,15 @@ static void VmObRestore(ph7_vm *pVm,VmObEntry *pEntry)
 	SyBlobRelease(&pEntry->sOB);
 }
 /*
+ * Whether a callback's internal caller is the end-of-request flush. That one is no
+ * function: php's trace shows the handler it runs as `[internal function]` and gives
+ * the flush no frame of its own.
+ */
+PH7_PRIVATE int PH7_VmObIsShutdownCaller(const SyString *pName)
+{
+	return pName == &sObShutdown;
+}
+/*
  * php ends and FLUSHES every still-open buffer at shutdown — innermost first, so
  * an inner handler's answer is what the outer one is handed. A script that never
  * called ob_end_flush() (PHPUnit, which buffers its summary and then exit()s with
@@ -444,8 +453,13 @@ PH7_PRIVATE void PH7_VmObFlushAll(ph7_vm *pVm)
 		VmObPop(pVm);
 		if( pExc ){
 			/* A handler threw: php reports it fatal and bails out of the flush,
-			 * discarding every buffer still open without running its handler. */
+			 * discarding every buffer still open without running its handler. A
+			 * display of the report meant for the OUTPUT is written nowhere: php's
+			 * output stack still counts the handler as running. The log copy, and a
+			 * display sent to stderr, go out as usual. */
+			pVm->bFatalNoDisplay = 1;
 			VmObRethrow(pVm,pExc,PH7_OK);
+			pVm->bFatalNoDisplay = 0;
 			while( SySetUsed(&pVm->aOB) > 0 ){
 				VmObPop(pVm);
 			}
