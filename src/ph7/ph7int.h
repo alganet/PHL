@@ -8036,9 +8036,12 @@ struct VmShutdownCB
 {
 	ph7_value sCallback; /* Shutdown callback */
 	ph7_value sInvoke;   /* Its registration-scope closure, or NULL (PH7_VmBindCallbackScope) */
-	ph7_value aArg[10];   /* Callback arguments (10 maximum arguments) */
+	ph7_value *aArg;      /* Callback arguments: nArg values in a block of their own, so
+	                       * they stay put when the queue grows under a running callback
+	                       * (php has no limit on how many there are) */
 	int nArg;             /* Total number of given arguments */
 };
+PH7_PRIVATE void PH7_VmShutdownCBRelease(ph7_vm *pVm,VmShutdownCB *pCB);
 /* Operand-stack guard slack (vm.c allocator; checked by the call machinery) */
 #define VM_STACK_GUARD 16
 /* vm.c closure/exception internals shared with vm_builtin_call.c */

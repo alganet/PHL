@@ -1530,20 +1530,25 @@ PH7_PRIVATE int vm_builtin_register_shutdown_function(ph7_context *pCtx,int nArg
 	/* Save the callback name for later invocation name */
 	PH7_MemObjStore(apArg[0],&sEntry.sCallback);
 	PH7_VmBindCallbackScope(pCtx->pVm,apArg[0],&sEntry.sInvoke);
-	for( i = 0 ; i < (int)SX_ARRAYSIZE(sEntry.aArg) ; ++i ){
-		PH7_MemObjInit(pCtx->pVm,&sEntry.aArg[i]);
-	}
-	/* Copy arguments */
-	for(j = 0, i = 1 ; i < nArg ; j++,i++ ){
-		if( j >= (int)SX_ARRAYSIZE(sEntry.aArg) ){
-			/* Limit reached */
-			break;
+	/* Copy arguments: as many as were given. PH7 kept ten and dropped the rest. */
+	if( nArg > 1 ){
+		sEntry.aArg = (ph7_value *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
+			(sxu32)(nArg - 1) * sizeof(ph7_value));
+		if( sEntry.aArg == 0 ){
+			PH7_VmShutdownCBRelease(pCtx->pVm,&sEntry);
+			return PH7_VmThrowException(pCtx,"Error",
+				"%s(): out of memory saving the arguments",ph7_function_name(pCtx));
 		}
-		PH7_MemObjStore(apArg[i],&sEntry.aArg[j]);
+		for(j = 0, i = 1 ; i < nArg ; j++,i++ ){
+			PH7_MemObjInit(pCtx->pVm,&sEntry.aArg[j]);
+			PH7_MemObjStore(apArg[i],&sEntry.aArg[j]);
+		}
+		sEntry.nArg = j;
 	}
-	sEntry.nArg = j;
 	/* Install the callback */
-	SySetPut(&pCtx->pVm->aShutdown,(const void *)&sEntry);
+	if( SySetPut(&pCtx->pVm->aShutdown,(const void *)&sEntry) != SXRET_OK ){
+		PH7_VmShutdownCBRelease(pCtx->pVm,&sEntry);
+	}
 	return PH7_OK;
 }
 /*

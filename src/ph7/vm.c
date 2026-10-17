@@ -5548,12 +5548,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	for( n = 0 ; n < SySetUsed(&pVm->aShutdown) ; ++n ){
 		VmShutdownCB *pCB = (VmShutdownCB *)SySetAt(&pVm->aShutdown,n);
 		if( pCB ){
-			int iArg;
-			PH7_MemObjRelease(&pCB->sCallback);
-			PH7_MemObjRelease(&pCB->sInvoke);
-			for( iArg = 0 ; iArg < pCB->nArg ; ++iArg ){
-				PH7_MemObjRelease(&pCB->aArg[iArg]);
-			}
+			PH7_VmShutdownCBRelease(&(*pVm),pCB);
 		}
 	}
 	SySetReset(&pVm->aShutdown);
@@ -10273,17 +10268,31 @@ static void VmFatalMarkDestructed(ph7_vm *pVm)
  * Refer to the implementation of [register_shutdown_function()] for
  * additional information.
  */
+/*
+ * Release one queued shutdown callback: the callback, its scope binding, and the
+ * block its arguments live in.
+ */
+PH7_PRIVATE void PH7_VmShutdownCBRelease(ph7_vm *pVm,VmShutdownCB *pCB)
+{
+	int i;
+	PH7_MemObjRelease(&pCB->sCallback);
+	PH7_MemObjRelease(&pCB->sInvoke);
+	if( pCB->aArg ){
+		for( i = 0 ; i < pCB->nArg ; ++i ){
+			PH7_MemObjRelease(&pCB->aArg[i]);
+		}
+		SyMemBackendFree(&pVm->sAllocator,pCB->aArg);
+		pCB->aArg = 0;
+	}
+	pCB->nArg = 0;
+}
 static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 {
 	VmShutdownCB *pEntry;
-	ph7_value *apArg[10];
 	sxu32 n;
 	sxi32 rc = SXRET_OK;
 	int i;
 	VmFatalMarkDestructed(&(*pVm));
-	for( i = 0 ; i < (int)SX_ARRAYSIZE(apArg) ; i++ ){
-		apArg[i] = 0;
-	}
 	/* A halt that led us here is consumed; a fresh one set by a callback
 	 * (i.e. exit() inside a shutdown function) skips the remaining
 	 * callbacks, mirroring PHP.
@@ -10294,30 +10303,34 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 	for( n = 0 ; n < SySetUsed(&pVm->aShutdown) ; ++n ){
 		pEntry = (VmShutdownCB *)SySetAt(&pVm->aShutdown,n);
 		if( pEntry ){
+			ph7_value **apArg = 0;
+			int nArg = pEntry->nArg;
 			/* Prepare callback arguments if any */
-			for( i = 0 ; i < pEntry->nArg ; i++ ){
-				if( i >= (int)SX_ARRAYSIZE(apArg) ){
-					break;
+			if( nArg > 0 ){
+				apArg = (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nArg * sizeof(ph7_value *));
+				if( apArg == 0 ){
+					nArg = 0;
 				}
-				apArg[i] = &pEntry->aArg[i];
+				for( i = 0 ; i < nArg ; i++ ){
+					apArg[i] = &pEntry->aArg[i];
+				}
 			}
 			/* Invoke the callback */
 			rc = PH7_VmCallUserFunction(&(*pVm),
 				(pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,
-				pEntry->nArg,apArg,0);
+				nArg,apArg,0);
+			if( apArg ){
+				SyMemBackendFree(&pVm->sAllocator,apArg);
+			}
 			/*
 			 * TICKET 1433-56: Try re-access the same entry since the invoked
 			 * callback may call [register_shutdown_function()] in it's body.
 			 */
 			pEntry = (VmShutdownCB *)SySetAt(&pVm->aShutdown,n);
 			if( pEntry ){
-				PH7_MemObjRelease(&pEntry->sCallback);
-				PH7_MemObjRelease(&pEntry->sInvoke);
-				/* Through the entry just fetched again, not apArg: the registration
-				 * that grew the set may have moved every entry, arguments included. */
-				for( i = 0 ; i < pEntry->nArg && i < (int)SX_ARRAYSIZE(pEntry->aArg) ; ++i ){
-					PH7_MemObjRelease(&pEntry->aArg[i]);
-				}
+				/* Through the entry just fetched again: the registration that grew
+				 * the set may have moved it. */
+				PH7_VmShutdownCBRelease(&(*pVm),pEntry);
 			}
 			if( pVm->bHaltRequested || rc == SXERR_ABORT ){
 				/* exit() inside the callback, or a throwable it never caught: php
