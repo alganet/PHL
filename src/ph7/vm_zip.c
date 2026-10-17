@@ -217,7 +217,13 @@ struct phl_zip_ent {
 	int iOrigOpsys;
 	sxi64 iOffset;       /* where the STORED bytes begin in the archive file */
 	sxu8 bDir;           /* the name ended in `/`: an explicit directory entry */
+	sxu8 bNoCrc;         /* a WinZip AE-2 member: its CRC field is not a CRC, and
+	                      * libzip checks nothing against it */
 	sxu8 bLoaded;        /* sData holds the uncompressed bytes */
+	sxu8 bCrcBad;        /* ...and they do not hash to the CRC the archive records:
+	                      * libzip's answer is ZIP_ER_CRC, at the read that would
+	                      * go PAST the last byte, so the bytes themselves are
+	                      * still handed out first */
 	SyBlob sLoadedPw;    /* ...and, for an ENCRYPTED entry, the password that
 	                      * opened them. The cache is only good for that one:
 	                      * libzip decrypts on every zip_fopen, so a read with a
@@ -540,7 +546,8 @@ static void ZipReadZip64Extra(const unsigned char *zExtra,sxu32 nExtra,
  * letters `AE`, the key STRENGTH (1/2/3 for 128/192/256) and the compression
  * method the encrypted bytes are really under.
  */
-static void ZipReadAesExtra(const unsigned char *zExtra,sxu32 nExtra,int *piStrength,int *piMethod)
+static void ZipReadAesExtra(const unsigned char *zExtra,sxu32 nExtra,int *piStrength,int *piMethod,
+	int *piVersion)
 {
 	sxu32 q = 0;
 	while( q + 4 <= nExtra ){
@@ -550,6 +557,7 @@ static void ZipReadAesExtra(const unsigned char *zExtra,sxu32 nExtra,int *piStre
 			return;
 		}
 		if( nId == ZIP_EXTRA_AES && nLen >= 7 ){
+			*piVersion = (int)ZipGet16(&zExtra[q+4]);
 			*piStrength = (int)zExtra[q+4+4];
 			*piMethod = (int)ZipGet16(&zExtra[q+4+5]);
 			return;
@@ -690,11 +698,14 @@ static int ZipParse(phl_zip *pZip)
 				 * and the key length live in the 0x9901 extra field, and php
 				 * answers both from there -- `comp_method` is 0 or 8 for an AES
 				 * member, never 99. */
-				int iStrength = 0,iReal = -1;
-				ZipReadAesExtra(&zFile[(sxu32)q+46+nNameLen],nExtraLen,&iStrength,&iReal);
+				int iStrength = 0,iReal = -1,iVersion = 0;
+				ZipReadAesExtra(&zFile[(sxu32)q+46+nNameLen],nExtraLen,&iStrength,&iReal,&iVersion);
 				if( iStrength >= 1 && iStrength <= 3 ){
 					pEnt->iEncMethod = ZIP_EM_AES_128 + (iStrength - 1);
 					pEnt->iMethod = iReal;
+					/* AE-2 drops the CRC (the authentication code stands in for
+					 * it); AE-1 keeps it, and libzip checks that one. */
+					pEnt->bNoCrc = iVersion == 2;
 				}else{
 					pEnt->iEncMethod = ZIP_EM_UNKNOWN;
 				}
@@ -1007,6 +1018,17 @@ static int ZipCachedPwMatches(phl_zip *pZip,phl_zip_ent *pEnt)
 		|| SyMemcmp(SyBlobData(&pZip->sPassword),SyBlobData(&pEnt->sLoadedPw),nNow) == 0;
 }
 /*
+ * Whether a COMPLETE decode hashes to the CRC the archive records -- libzip's crc
+ * layer, which compares at end of data. A member whose inflate failed part way never
+ * gets there (the read fails first, on the deflate error), so it is not asked.
+ */
+static void ZipEntCheckCrc(phl_zip_ent *pEnt)
+{
+	pEnt->bCrcBad = !pEnt->bNoCrc
+		&& (sxu32)crc32(crc32(0L,Z_NULL,0),(const Bytef *)SyBlobData(&pEnt->sData),
+			(uInt)SyBlobLength(&pEnt->sData)) != pEnt->nCrc;
+}
+/*
  * The uncompressed bytes of one entry, decompressed once and kept: an archive
  * is normally read many times over, and the file is already in memory. An
  * ENCRYPTED entry's cache is only good for the password that opened it.
@@ -1062,9 +1084,11 @@ static int ZipEntLoad(phl_zip *pZip,phl_zip_ent *pEnt)
 				SyBlobLength(&pZip->sPassword));
 		}
 	}
+	pEnt->bCrcBad = 0;
 	if( pEnt->iMethod == ZIP_CM_STORE ){
 		SyBlobAppend(&pEnt->sData,zData,nData);
 		SyBlobRelease(&sPlain);
+		ZipEntCheckCrc(pEnt);
 		pEnt->bLoaded = 1;
 		return ZIP_ER_OK;
 	}
@@ -1090,6 +1114,7 @@ static int ZipEntLoad(phl_zip *pZip,phl_zip_ent *pEnt)
 		sxu32 nDone = 0;
 		if( pEnt->nSize == 0 ){
 			SyBlobRelease(&sPlain);
+			ZipEntCheckCrc(pEnt);
 			pEnt->bLoaded = 1;
 			return ZIP_ER_OK;
 		}
@@ -1128,6 +1153,9 @@ static int ZipEntLoad(phl_zip *pZip,phl_zip_ent *pEnt)
 		if( zrc == Z_MEM_ERROR ){
 			SyBlobRelease(&sPlain);
 			return ZIP_ER_MEMORY;
+		}
+		if( zrc == Z_STREAM_END || nDone == pEnt->nSize ){
+			ZipEntCheckCrc(pEnt);
 		}
 		pEnt->bLoaded = 1;
 	}
@@ -3258,6 +3286,14 @@ static int ZipGetFrom(ph7_context *pCtx,phl_zip *pZip,phl_zip_ent *pEnt,ph7_valu
 	nWant = SyBlobLength(&pEnt->sData);
 	if( iLen > 0 && (sxu64)iLen < (sxu64)nWant ){
 		nWant = (sxu32)iLen;
+	}else if( pEnt->bCrcBad ){
+		/* Asked for every byte, so the read reached the end of the data, which is
+		 * where libzip compares the CRC. A shorter read never gets there. The
+		 * failure is the FILE's, not the archive's: status does not move. */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Cannot read entry: %s",
+			ZipErrString(ZIP_ER_CRC));
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&pEnt->sData),(int)nWant);
 	return PH7_OK;
@@ -3451,6 +3487,15 @@ static int ZipExtractOne(ph7_context *pCtx,phl_zip *pZip,phl_zip_ent *pEnt,
 	}
 	SyBlobRelease(&sPath);
 	SyBlobRelease(&sDir);
+	if( pEnt->bCrcBad ){
+		/* php writes every byte out first and learns of the bad CRC only when the
+		 * read reaches the end: the file stays, the extraction stops here, and the
+		 * archive's status does not move. */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Cannot extract \"%.*s\": \"%s\"",
+			(int)SyBlobLength(&pEnt->sName),(const char *)SyBlobData(&pEnt->sName),
+			ZipErrString(ZIP_ER_CRC));
+		return 0;
+	}
 	return 1;
 }
 static int vm_builtin_ZipArchive_extractTo(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -3983,6 +4028,8 @@ struct phl_zip_io {
 	sxu32 nCur;
 	int bWrapper;       /* opened through `zip://`, which php names in the meta */
 	int bRead;          /* a read has already been served from this handle */
+	int bCrcBad;        /* the member's bytes miss its CRC: every read past the
+	                     * last byte is libzip's ZIP_ER_CRC (see ZipStreamRead) */
 };
 /*
  * `zip://archive.zip#entry`, php's read-only wrapper. It is an opener and
@@ -4070,6 +4117,7 @@ static int ZipStreamOpen(const char *zName,int iMode,ph7_value *pResource,void *
 	pIo->bWrapper = 1;
 	SyBlobInit(&pIo->sData,&pVm->sAllocator);
 	SyBlobAppend(&pIo->sData,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
+	pIo->bCrcBad = pEnt->bCrcBad;
 	*ppHandle = (void *)pIo;
 	return PH7_OK;
 }
@@ -4109,6 +4157,13 @@ static ph7_int64 ZipStreamRead(void *pHandle,void *pBuffer,ph7_int64 nWant)
 	}
 	nLeft = SyBlobLength(&pIo->sData) - pIo->nCur;
 	if( nLeft < 1 ){
+		if( pIo->bCrcBad ){
+			/* php's zip stream reports a failed zip_fread() in its own words, under
+			 * whatever function asked: fread(), stream_get_contents(), copy()... */
+			ph7_vm *pVm = pIo->pZip->pVm;
+			PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,"Zip stream error: CRC error");
+			return -1;
+		}
 		return 0;
 	}
 	if( (sxu64)nWant > (sxu64)nLeft ){
@@ -4177,6 +4232,7 @@ static int ZipStreamOf(ph7_context *pCtx,phl_zip *pZip,phl_zip_ent *pEnt)
 	pZip->nRef++;
 	SyBlobInit(&pIo->sData,&pCtx->pVm->sAllocator);
 	SyBlobAppend(&pIo->sData,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
+	pIo->bCrcBad = pEnt->bCrcBad;
 	pDev = (io_private *)ph7_context_alloc_chunk(pCtx,sizeof(io_private),TRUE,FALSE);
 	if( pDev == 0 ){
 		SyBlobRelease(&pIo->sData);

@@ -3391,12 +3391,16 @@ PH7_PRIVATE int PH7_builtin_copy(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Perform the requested operation */
 	{
-	int bFailed = 0,iErr = 0,nAsked = 0;
+	int bFailed = 0,bReadFailed = 0,iErr = 0,nAsked = 0;
 	for(;;){
 		/* Read from source */
 		n = pSin->xRead(pIn,zBuf,sizeof(zBuf));
 		if( n < 1 ){
-			/* EOF or IO error,break immediately */
+			/* EOF, or an IO error -- which php's copy loop answers FAILURE for, so
+			 * the copy is false with whatever was written left in place (a zip
+			 * member whose CRC does not match, for one). The device has already
+			 * said why. */
+			bReadFailed = n < 0;
 			break;
 		}
 		/* Write to dest */
@@ -3419,7 +3423,7 @@ PH7_PRIVATE int PH7_builtin_copy(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( bFailed ){
 		StreamReportRawWriteFailure(pCtx,pSout,nAsked,iErr);
 	}
-	ph7_result_bool(pCtx,!bFailed);
+	ph7_result_bool(pCtx,!bFailed && !bReadFailed);
 	}
 	return PH7_OK;
 }
