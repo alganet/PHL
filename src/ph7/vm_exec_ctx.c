@@ -2483,16 +2483,18 @@ PH7_PRIVATE sxi32 PH7_VmInstallFiberNative(ph7_vm *pVm)
 PH7_PRIVATE sxi32 PH7_VmInstallGeneratorNative(ph7_vm *pVm)
 {
 	static const PH7_NativeMethodDef aMethod[] = {
+		/* php's declaration order, which getMethods() and the export answer in */
+		{ "rewind",     PH7_MOD_PUBLIC, "",                 "void",  vm_builtin_Generator_rewind },
+		{ "valid",      PH7_MOD_PUBLIC, "",                 "bool",  vm_builtin_Generator_valid },
 		{ "current",    PH7_MOD_PUBLIC, "",                 "mixed", vm_builtin_Generator_current },
 		{ "key",        PH7_MOD_PUBLIC, "",                 "mixed", vm_builtin_Generator_key },
 		{ "next",       PH7_MOD_PUBLIC, "",                 "void",  vm_builtin_Generator_next },
-		{ "rewind",     PH7_MOD_PUBLIC, "",                 "void",  vm_builtin_Generator_rewind },
-		{ "valid",      PH7_MOD_PUBLIC, "",                 "bool",  vm_builtin_Generator_valid },
 		/* php REQUIRES the argument here; the prelude declared `$value = null`, so
 		 * `$gen->send()` used to answer the first yielded value instead of raising. */
 		{ "send",       PH7_MOD_PUBLIC, "mixed $value",     "mixed", vm_builtin_Generator_send },
 		{ "throw",      PH7_MOD_PUBLIC, "Throwable $exception", "mixed", vm_builtin_Generator_throw },
 		{ "getReturn",  PH7_MOD_PUBLIC, "",                 "mixed", vm_builtin_Generator_getReturn },
+		{ "__debugInfo",PH7_MOD_PUBLIC, "",                 "array", vm_builtin_Generator_debugInfo },
 		{ "__destruct", PH7_MOD_PUBLIC, "",                 "",      vm_builtin_Generator_destruct },
 	};
 	static const PH7_NativePropDef aProp[] = {
@@ -5041,6 +5043,39 @@ PH7_PRIVATE int vm_builtin_Generator_getReturn(ph7_context *pCtx, int nArg, ph7_
 			"Cannot get return value of a generator that hasn't returned");
 	}
 	ph7_result_value(pCtx, &pGen->pCtx->sRetValue);
+	return PH7_OK;
+}
+/*
+ * Generator::__debugInfo() -- php 8.5's: `['function' => NAME]`, the function whose
+ * body the generator runs, named as php names it (`K::m` for a method, the closure's
+ * `{closure:...}`), which is what var_dump() and print_r() show of a generator.
+ */
+PH7_PRIVATE int vm_builtin_Generator_debugInfo(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_generator *pGen;
+	ph7_value *pRecv = PH7_ContextThisValue(pCtx);
+	ph7_value *pArr, *pName;
+	ph7_vm_func *pFunc;
+	SXUNUSED(apArg);
+	SXUNUSED(nArg);
+	pArr = ph7_context_new_array(pCtx);
+	pName = ph7_context_new_scalar(pCtx);
+	if( pArr == 0 || pName == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
+	pGen = pRecv ? VmGeneratorExtractCtx(pCtx->pVm, pRecv) : 0;
+	pFunc = (pGen && pGen->pCtx) ? pGen->pCtx->pFunc : 0;
+	if( pFunc ){
+		const char *zShow = 0;
+		int nShow = PH7_VmFuncDisplayName(pCtx->pVm, pFunc, &zShow);
+		if( (pFunc->iFlags & VM_FUNC_CLASS_METHOD) && pFunc->pUserData
+		 && SyStringLength(&pFunc->sClosureName) == 0 ){
+			SyString *pCls = &((ph7_class *)pFunc->pUserData)->sDisp;
+			ph7_value_string(pName, pCls->zString, (int)pCls->nByte);
+			ph7_value_string(pName, "::", 2);
+		}
+		ph7_value_string(pName, zShow, nShow);
+		ph7_array_add_strkey_elem(pArr, "function", pName);
+	}
+	ph7_result_value(pCtx, pArr);
 	return PH7_OK;
 }
 /*
