@@ -4598,7 +4598,14 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 			 * behind (a throw of its own still in flight) supersede the saved one. */
 			VmSaveResumeTarget(pVm,&sSaveResume);
 			VmClearResumeTarget(pVm);
+			if( bPhase ){
+				/* The shutdown pass is the engine's own call with no PHP frame under
+				 * it: php's trace shows the body as `[internal function]`, the way it
+				 * shows a shutdown function. */
+				pVm->bCallbackWeak = 1;
+			}
 			rc = PH7_VmCallMethodUnchecked(pVm,pThis,pDestr,0,0,0);
+			pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
 			if( pVm->pResumeFrame == 0 ){
 				VmRestoreResumeTarget(pVm,&sSaveResume);
 			}
