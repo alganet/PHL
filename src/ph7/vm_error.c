@@ -5894,6 +5894,9 @@ static void VmRenderUncaughtEntry(
 		if( zMsg && nMsg > 0 ){
 			SyBlobAppend(pOut,zMsg,nMsg);
 		}
+		/* Recorded as the E_PARSE / E_COMPILE_ERROR it is reported as. */
+		VmRecordLastError(&(*pVm),bParseErr ? 4 : 64,(const char *)SyBlobData(pOut),
+			SyBlobLength(pOut),pFile,nThrowLine);
 		if( pFile ){
 			SyBlobFormat(pOut," in %.*s on line %u",(int)pFile->nByte,pFile->zString,nThrowLine);
 		}
@@ -5954,9 +5957,19 @@ static void VmRenderUncaughtEntry(
 		SyBlobAppend(pOut,bFrame ? "#1 {main}" : "#0 {main}",
 			bFrame ? sizeof("#1 {main}")-1 : sizeof("#0 {main}")-1);
 	}
-	if( bLast && pFile ){
-		SyBlobAppend(pOut,"\n",sizeof("\n")-1);
-		SyBlobFormat(pOut,"  thrown in %.*s on line %u",(int)pFile->nByte,pFile->zString,nThrowLine);
+	if( bLast ){
+		if( pFile ){
+			SyBlobAppend(pOut,"\n  thrown",sizeof("\n  thrown")-1);
+		}
+		/* php records the report as the last error before it adds the location:
+		 * error_get_last() in a shutdown function answers this text, ending at
+		 * "thrown", with the throw's own file and line -- whatever error_reporting
+		 * says, since only the display depends on it. */
+		VmRecordLastError(&(*pVm),1 /* E_ERROR */,(const char *)SyBlobData(pOut),
+			SyBlobLength(pOut),pFile,nThrowLine);
+		if( pFile ){
+			SyBlobFormat(pOut," in %.*s on line %u",(int)pFile->nByte,pFile->zString,nThrowLine);
+		}
 	}
 }
 /*
@@ -5972,14 +5985,15 @@ PH7_PRIVATE sxi32 VmReportUncaughtException(ph7_vm *pVm,const char *zClass,sxu32
 	 * report is displayed. Set the status before the bErrReport gate. */
 	pVm->iExitStatus = 255;
 	VmFatalHttpStatus(pVm);
-	if( !pVm->bErrReport ){
-		return PH7_OK;
-	}
+	/* Rendered whether or not it is shown: the render is what records it for
+	 * error_get_last(). Shown when error_reporting holds the recorded level. */
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	VmRenderUncaughtEntry(pVm,&sOut,0,zClass,nClass,zMsg,nMsg,zFuncName,nFuncLen,TRUE,TRUE,0,0,0,&zLabel);
-	VmEmitFatalReport(pVm,zLabel,(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
+	if( pVm->iErrMask & pVm->nLastErrType ){
+		VmEmitFatalReport(pVm,zLabel,(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
+	}
 	SyBlobRelease(&sOut);
-	return PH7_ABORT;
+	return pVm->bErrReport ? PH7_ABORT : PH7_OK;
 }
 /*
  * Return the `$previous` exception linked on pThis (the Throwable data model:
@@ -6131,9 +6145,7 @@ static sxi32 VmReportUncaughtChain(ph7_vm *pVm,ph7_class_instance *pThis,const c
 	 * per report entry point, so a future direct caller can't miss it. */
 	pVm->iExitStatus = 255;
 	VmFatalHttpStatus(pVm);
-	if( !pVm->bErrReport ){
-		return PH7_OK;
-	}
+	/* Rendered whether or not it is shown, as in VmReportUncaughtException. */
 	/* Collect outermost -> deepest, stopping on a cycle (an instance already
 	 * collected) or the hard cap. */
 	while( pThis && nChain < VM_EXCEPTION_CHAIN_MAX ){
@@ -6178,9 +6190,11 @@ static sxi32 VmReportUncaughtChain(ph7_vm *pVm,ph7_class_instance *pThis,const c
 		SyBlobRelease(&sFile);
 		SyBlobRelease(&sMsg);
 	}
-	VmEmitFatalReport(pVm,zLabel,(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
+	if( pVm->iErrMask & pVm->nLastErrType ){
+		VmEmitFatalReport(pVm,zLabel,(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
+	}
 	SyBlobRelease(&sOut);
-	return PH7_ABORT;
+	return pVm->bErrReport ? PH7_ABORT : PH7_OK;
 }
 /*
  * Disarm the null-coalesce-assign scratch slot armed by LOAD_IDX iP2=3.
