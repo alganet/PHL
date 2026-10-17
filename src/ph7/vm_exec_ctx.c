@@ -2643,7 +2643,7 @@ static int VmClosureUsesBoundThis(ph7_vm *pVm, ph7_class_instance *pClosure)
 	return 0;
 }
 /*
- * php's four refusals for a rebind (zend_valid_closure_binding), in php's order. A closure
+ * php's refusals for a rebind (zend_valid_closure_binding), in php's order. A closure
  * created from a METHOD is a "fake closure": it wraps a resolved function, so its `$this` may
  * only move WITHIN the class that declared it and its scope may not move at all. PHL applied
  * none of them beyond the static-closure one, so `$fcc->bindTo($unrelated)` handed back a
@@ -2684,6 +2684,19 @@ static int VmClosureBindAllowed(ph7_vm *pVm, ph7_class_instance *pClosure,
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
 			"Cannot unbind $this of closure using $this, this will be an error in PHP 9");
 		return 0;
+	}
+	if( pScope && pScope->nByte ){
+		/* No closure moves INTO an internal class's scope -- `Closure` itself included --
+		 * unless that already is its scope: call() asks for its new $this's class, so
+		 * `$f->call(new stdClass)` is refused as much as `bind($f, null, 'ArrayObject')`. */
+		ph7_class *pWant = PH7_VmExtractClass(pVm, pScope->zString, pScope->nByte, FALSE, 0);
+		if( pWant && (pWant->iFlags & PH7_CLASS_INTERNAL)
+		 && pWant != PH7_VmClosureScopeClass(pVm, pClosure) ){
+			VmErrorFormat(pVm,PH7_CTX_WARNING,
+				"Cannot bind closure to scope of internal class %z, this will be an error in PHP 9",
+				&pWant->sDisp);
+			return 0;
+		}
 	}
 	if( pScope && bMethod ){
 		ph7_class *pWant = pScope->nByte
