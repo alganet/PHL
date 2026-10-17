@@ -639,6 +639,67 @@ static int SetLocaleWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
  * locale, exactly as php 8's does not -- so this changes what the C library does
  * for the embedder, and nothing about how PHL prints.
  */
+/*
+ * array localeconv()
+ *  The C library's own lconv for the locale setlocale() put in force, laid out the
+ *  way php lays it out: the eight strings, the eight numbers (CHAR_MAX where the
+ *  locale has none -- 127 in the C locale), and the two grouping strings as lists of
+ *  their bytes, last.
+ */
+static void LocaleconvGrouping(ph7_context *pCtx,ph7_value *pArray,const char *zKey,const char *zGroup)
+{
+	ph7_value *pList = ph7_context_new_array(pCtx);
+	ph7_value *pVal = ph7_context_new_scalar(pCtx);
+	if( pList == 0 || pVal == 0 ){
+		return;
+	}
+	while( zGroup && *zGroup ){
+		ph7_value_int(pVal,(int)(signed char)*zGroup);
+		ph7_array_add_elem(pList,0,pVal);
+		zGroup++;
+	}
+	ph7_array_add_strkey_elem(pArray,zKey,pList);
+}
+static int PH7_builtin_localeconv(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char *azStr[] = { "decimal_point","thousands_sep","int_curr_symbol",
+		"currency_symbol","mon_decimal_point","mon_thousands_sep","positive_sign","negative_sign" };
+	static const char *azNum[] = { "int_frac_digits","frac_digits","p_cs_precedes",
+		"p_sep_by_space","n_cs_precedes","n_sep_by_space","p_sign_posn","n_sign_posn" };
+	const struct lconv *pL = localeconv();
+	const char *azStrVal[8];
+	int aNumVal[8];
+	ph7_value *pArray,*pVal;
+	int i;
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	pArray = ph7_context_new_array(pCtx);
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pArray == 0 || pVal == 0 || pL == 0 ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	azStrVal[0] = pL->decimal_point; azStrVal[1] = pL->thousands_sep;
+	azStrVal[2] = pL->int_curr_symbol; azStrVal[3] = pL->currency_symbol;
+	azStrVal[4] = pL->mon_decimal_point; azStrVal[5] = pL->mon_thousands_sep;
+	azStrVal[6] = pL->positive_sign; azStrVal[7] = pL->negative_sign;
+	aNumVal[0] = pL->int_frac_digits; aNumVal[1] = pL->frac_digits;
+	aNumVal[2] = pL->p_cs_precedes; aNumVal[3] = pL->p_sep_by_space;
+	aNumVal[4] = pL->n_cs_precedes; aNumVal[5] = pL->n_sep_by_space;
+	aNumVal[6] = pL->p_sign_posn; aNumVal[7] = pL->n_sign_posn;
+	for( i = 0 ; i < 8 ; ++i ){
+		ph7_value_string(pVal,azStrVal[i] ? azStrVal[i] : "",-1);
+		ph7_array_add_strkey_elem(pArray,azStr[i],pVal);
+		ph7_value_reset_string_cursor(pVal);
+	}
+	for( i = 0 ; i < 8 ; ++i ){
+		ph7_value_int(pVal,aNumVal[i]);
+		ph7_array_add_strkey_elem(pArray,azNum[i],pVal);
+	}
+	LocaleconvGrouping(pCtx,pArray,"grouping",pL->grouping);
+	LocaleconvGrouping(pCtx,pArray,"mon_grouping",pL->mon_grouping);
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
 static int PH7_builtin_setlocale(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	/* php's category number -> this platform's macro, in php's order. */
@@ -863,6 +924,7 @@ static int PH7_builtin_gc_status(ph7_context *pCtx,int nArg,ph7_value **apArg)
 }
 static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "setlocale"            , PH7_builtin_setlocale             },
+	{ "localeconv"           , PH7_builtin_localeconv            },
 #ifdef PH7_HAVE_GETLOADAVG
 	{ "sys_getloadavg"       , PH7_builtin_sys_getloadavg        },
 #endif
