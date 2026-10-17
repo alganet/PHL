@@ -835,6 +835,8 @@ static const struct VmBuiltinSig {
 	{ "fclose", "$stream", "bool" },
 	{ "feof", "$stream", "bool" },
 	{ "fflush", "$stream", "bool" },
+	{ "fsync", "$stream", "bool" },
+	{ "fdatasync", "$stream", "bool" },
 	{ "fgetc", "$stream", "string|false" },
 	{ "fgetcsv", "$stream, ?int $length = NULL, string $separator = ',', string $enclosure = '\"', string $escape = '\\\\'", "array|false" },
 	{ "fgets", "$stream, ?int $length = NULL", "string|false" },

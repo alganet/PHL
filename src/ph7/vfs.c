@@ -5139,6 +5139,8 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"ftell",     PH7_builtin_ftell  },
 		{"rewind",    PH7_builtin_rewind },
 		{"fflush",    PH7_builtin_fflush },
+		{"fsync",     PH7_builtin_fsync },
+		{"fdatasync", PH7_builtin_fsync },
 		{"feof",      PH7_builtin_feof   },
 		{"fgetc",     PH7_builtin_fgetc  },
 		{"fgets",     PH7_builtin_fgets  },

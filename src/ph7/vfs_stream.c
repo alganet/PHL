@@ -750,6 +750,41 @@ PH7_PRIVATE int PH7_builtin_fflush(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * bool fsync(resource $stream) / bool fdatasync(resource $stream)   -- php 8.1
+ *  Push a stream's writes to the disk. php asks the stream whether it CAN first,
+ *  and only a plain file can: anything else -- php://memory or temp, an output, a
+ *  socket, a directory handle -- is "Can't fsync this stream!" and false. The write
+ *  chain is flushed before the sync, as php's own flush is. fdatasync() takes the
+ *  same path: what it leaves out (the metadata) is nothing a script can observe.
+ */
+PH7_PRIVATE int PH7_builtin_fsync(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const ph7_io_stream *pStream;
+	io_private *pDev;
+	int rc;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pDev = PH7_StreamHandleArg(pCtx,apArg[0],1,"stream",&rc);
+	if( pDev == 0 ){
+		return rc;
+	}
+	pDev = PH7_StreamUnwrap(pDev);
+	pStream = pDev->pStream;
+	if( pDev->bDir || pStream == 0 || pStream->xSync == 0 || pStream != pCtx->pVm->pDefStream ){
+		/* The file:// device only: php://memory and friends answer a FLUSH, but
+		 * php says they cannot sync. */
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Can't fsync this stream!");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_StreamFlushWriteChain(pDev);
+	rc = pStream->xSync(pDev->pHandle);
+	ph7_result_bool(pCtx,rc == PH7_OK);
+	return PH7_OK;
+}
+/*
  * php's end-of-file flag is set AFTER THE FACT: a stream is at EOF once one of
  * its OWN reads has come back empty, and asking the question never reads. PHL
  * used to probe the device instead — a read-ahead of up to 4 KB from inside
