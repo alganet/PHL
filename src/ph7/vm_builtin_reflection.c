@@ -416,14 +416,14 @@ static void ReflectMembers(ph7_vm *pVm, ph7_class *pClass, SySet *pOut, int bLoo
 	 * own properties and THEN inherits (`class B extends A` reports B's before
 	 * A's), while an internal one is registered against its parent and declares
 	 * afterwards — so ErrorException reports Exception's five and then its own
-	 * $severity. Only the property table flips: php lists an internal class's
-	 * METHODS and CONSTANTS own-first like everything else, so the walk below
-	 * runs the two tables in opposite level orders. */
+	 * $severity. Its CONSTANTS come out the same way, for the same reason --
+	 * RecursiveArrayIterator lists ArrayIterator's two before CHILD_ARRAYS_ONLY,
+	 * Pdo\Sqlite PDO's before its own. Only METHODS stay own-first. */
 	for( iPart = 0 ; iPart < 3 ; iPart++ ){
 	  for( nLev = 0 ; nLev < nChain ; nLev++ ){
 		ph7_class *pLevel;
 		int iTab = iPart;
-		iLevel = (iPart == 0 && bInternal) ? nChain - 1 - nLev : nLev;
+		iLevel = (iPart < 2 && bInternal) ? nChain - 1 - nLev : nLev;
 		pLevel = aChain[iLevel];
 		/* --- Properties (hAttr, iPart 0) and constants/enum cases (hConst,
 		 * iPart 1) — php's two separate member namespaces. Each table is
