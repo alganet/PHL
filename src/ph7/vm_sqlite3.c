@@ -1677,8 +1677,10 @@ static void Sq3UdfScalar(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 {
 	phl_sq3_udf *pUdf = (phl_sq3_udf *)sqlite3_user_data(pCtx);
 	ph7_vm *pVm = pUdf->pConn->pVm;
-	ph7_value *apArg[16];
-	ph7_value sArgs[16];
+	ph7_value *apArgStack[16];
+	ph7_value sArgsStack[16];
+	ph7_value **apArg = apArgStack;
+	ph7_value *sArgs = sArgsStack;
 	ph7_value sRes;
 	int n,nCall = nArg;
 	sxi32 rc;
@@ -1686,8 +1688,17 @@ static void Sq3UdfScalar(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 		sqlite3_result_error(pCtx,"PHL: callback raised",-1);
 		return;
 	}
-	if( nCall > (int)SX_ARRAYSIZE(sArgs) ){
-		nCall = (int)SX_ARRAYSIZE(sArgs);
+	if( nCall > (int)SX_ARRAYSIZE(sArgsStack) ){
+		/* Every argument sqlite hands over is passed on: php has no cap, and
+		 * a variadic SQL function may take far more than a handful. */
+		sArgs = (ph7_value *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)((sxu32)nCall * sizeof(ph7_value)));
+		apArg = (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)((sxu32)nCall * sizeof(ph7_value *)));
+		if( sArgs == 0 || apArg == 0 ){
+			if( sArgs ) SyMemBackendFree(&pVm->sAllocator,sArgs);
+			if( apArg ) SyMemBackendFree(&pVm->sAllocator,apArg);
+			sqlite3_result_error_nomem(pCtx);
+			return;
+		}
 	}
 	for( n = 0 ; n < nCall ; ++n ){
 		Sq3UdfArgValue(pVm,apVal[n],&sArgs[n]);
@@ -1703,6 +1714,10 @@ static void Sq3UdfScalar(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	PH7_MemObjRelease(&sRes);
 	for( n = 0 ; n < nCall ; ++n ){
 		PH7_MemObjRelease(&sArgs[n]);
+	}
+	if( sArgs != sArgsStack ){
+		SyMemBackendFree(&pVm->sAllocator,sArgs);
+		SyMemBackendFree(&pVm->sAllocator,apArg);
 	}
 }
 /*
@@ -1759,8 +1774,10 @@ static void Sq3UdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	phl_sq3_udf *pUdf = (phl_sq3_udf *)sqlite3_user_data(pCtx);
 	ph7_vm *pVm = pUdf->pConn->pVm;
 	phl_sq3_agg *pAgg;
-	ph7_value sArgs[16];
-	ph7_value *apArg[18];
+	ph7_value sArgsStack[16];
+	ph7_value *apArgStack[18];
+	ph7_value *sArgs = sArgsStack;
+	ph7_value **apArg = apArgStack;
 	ph7_value sCount,sRes;
 	int n,nCall = nArg;
 	sxi32 rc;
@@ -1776,10 +1793,17 @@ static void Sq3UdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 		pAgg->pCtx = ph7_new_scalar(pVm);
 		pAgg->nRow = 0;
 	}
-	pAgg->nRow++;
-	if( nCall > (int)SX_ARRAYSIZE(sArgs) ){
-		nCall = (int)SX_ARRAYSIZE(sArgs);
+	if( nCall > (int)SX_ARRAYSIZE(sArgsStack) ){
+		sArgs = (ph7_value *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)((sxu32)nCall * sizeof(ph7_value)));
+		apArg = (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)((sxu32)(nCall + 2) * sizeof(ph7_value *)));
+		if( sArgs == 0 || apArg == 0 ){
+			if( sArgs ) SyMemBackendFree(&pVm->sAllocator,sArgs);
+			if( apArg ) SyMemBackendFree(&pVm->sAllocator,apArg);
+			sqlite3_result_error_nomem(pCtx);
+			return;
+		}
 	}
+	pAgg->nRow++;
 	PH7_MemObjInit(pVm,&sCount);
 	ph7_value_int(&sCount,pAgg->nRow);
 	apArg[0] = pAgg->pCtx;
@@ -1799,6 +1823,10 @@ static void Sq3UdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	PH7_MemObjRelease(&sCount);
 	for( n = 0 ; n < nCall ; ++n ){
 		PH7_MemObjRelease(&sArgs[n]);
+	}
+	if( sArgs != sArgsStack ){
+		SyMemBackendFree(&pVm->sAllocator,sArgs);
+		SyMemBackendFree(&pVm->sAllocator,apArg);
 	}
 }
 static void Sq3UdfFinal(sqlite3_context *pCtx)
