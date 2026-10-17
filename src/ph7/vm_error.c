@@ -6197,6 +6197,55 @@ static sxi32 VmReportUncaughtChain(ph7_vm *pVm,ph7_class_instance *pThis,const c
 	return pVm->bErrReport ? PH7_ABORT : PH7_OK;
 }
 /*
+ * The report for a throwable whose class overrides __toString(). php builds every
+ * uncaught report out of that method -- `Uncaught <__toString()>` then `  thrown in F on
+ * line N` -- and the engine's own Exception::__toString is the standard text, which
+ * VmReportUncaughtChain renders without making the call. Only a USER override answers
+ * something else, so only then is it called: whatever it returns is the whole body, no
+ * class name, no stack trace, no `Next` chain. If the override throws, that throwable is
+ * the one reported, by the uncaught path it escapes through during the call, and this
+ * report adds nothing.
+ */
+static sxi32 VmReportUncaughtToString(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class_method *pMeth)
+{
+	ph7_value sStr;
+	SyBlob sOut,sFile;
+	SyString sThrowFile;
+	const char *zStr;
+	int nStr = 0;
+	sxu32 nLine;
+	pVm->iExitStatus = 255;
+	VmFatalHttpStatus(pVm);
+	PH7_MemObjInit(pVm,&sStr);
+	if( PH7_VmCallClassMethod(&(*pVm),pThis,pMeth,&sStr,0,0) != SXRET_OK ){
+		PH7_MemObjRelease(&sStr);
+		return PH7_ABORT;
+	}
+	SyBlobInit(&sFile,&pVm->sAllocator);
+	VmExtractExceptionFile(pVm,pThis,&sFile);
+	nLine = VmExtractExceptionLine(pVm,pThis);
+	SyStringInitFromBuf(&sThrowFile,SyBlobData(&sFile),SyBlobLength(&sFile));
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	SyBlobAppend(&sOut,"Uncaught ",sizeof("Uncaught ")-1);
+	zStr = ph7_value_to_string(&sStr,&nStr);
+	if( zStr && nStr > 0 ){
+		SyBlobAppend(&sOut,zStr,(sxu32)nStr);
+	}
+	SyBlobAppend(&sOut,"\n  thrown",sizeof("\n  thrown")-1);
+	VmRecordLastError(&(*pVm),1 /* E_ERROR */,(const char *)SyBlobData(&sOut),SyBlobLength(&sOut),
+		sThrowFile.nByte > 0 ? &sThrowFile : 0,nLine);
+	if( sThrowFile.nByte > 0 ){
+		SyBlobFormat(&sOut," in %z on line %u",&sThrowFile,nLine);
+	}
+	if( pVm->iErrMask & pVm->nLastErrType ){
+		VmEmitFatalReport(pVm,"Fatal error",(const char *)SyBlobData(&sOut),SyBlobLength(&sOut));
+	}
+	SyBlobRelease(&sOut);
+	SyBlobRelease(&sFile);
+	PH7_MemObjRelease(&sStr);
+	return pVm->bErrReport ? PH7_ABORT : PH7_OK;
+}
+/*
  * Disarm the null-coalesce-assign scratch slot armed by LOAD_IDX iP2=3.
  *
  * Arming holds a ref on the cached ArrayAccess instance so it survives the
@@ -7485,7 +7534,12 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		int nFuncLen;
 		VmGetFrameContext(pVm,&zFuncName,&nFuncLen);
 		/* Both report entry points below stamp iExitStatus = 255 themselves. */
-		if( pThis ){
+		ph7_class_method *pToString = pThis
+			? PH7_ClassExtractMethod(pThis->pClass,"__toString",sizeof("__toString")-1) : 0;
+		if( pToString && (pToString->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			/* The class overrides __toString(): php's report IS its answer. */
+			VmReportUncaughtToString(pVm,pThis,pToString);
+		}else if( pThis ){
 			/* Walk the $previous chain: deepest is "Uncaught", each outer one
 			 * "Next ..." (PHP). A non-chained exception is a length-1 chain and
 			 * renders byte-identically to the historical single-entry report. */
