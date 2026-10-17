@@ -7521,14 +7521,37 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		 * above: an exception escaping the handler is not handed back to it, and a
 		 * set_exception_handler() from inside replaces an EMPTY entry. */
 		ph7_value sRunning;
+		VmHandlerSlot sSlot;
+		int bPushed;
 		PH7_MemObjInit(pVm,&sRunning);
 		PH7_MemObjStore(&pVm->sExceptionCB,&sRunning);
+		/* ...and, unlike the error handler, PUSHED onto the handler stack while it
+		 * runs (php's zend_user_exception_handler), to be popped back if the slot is
+		 * still empty when it returns. So a restore_exception_handler() inside pops
+		 * the RUNNING handler itself back into place -- one that "removes itself"
+		 * stays installed, for an exception a shutdown function throws later -- and
+		 * one the handler sets stays, with the running one left on the stack. */
+		PH7_MemObjInit(pVm,&sSlot.sCb);
+		PH7_MemObjStore(&pVm->sExceptionCB,&sSlot.sCb);
+		sSlot.iLevels = PH7_E_ALL_MASK;
+		bPushed = SySetPut(&pVm->aExceptionCBSaved,(const void *)&sSlot) == SXRET_OK;
+		if( !bPushed ){
+			PH7_MemObjRelease(&sSlot.sCb);
+		}
 		PH7_MemObjRelease(&pVm->sExceptionCB);
 		MemObjSetType(&pVm->sExceptionCB,MEMOBJ_NULL);
 		bHandled = ph7_value_is_callable(&sRunning);
 		rc = PH7_VmCallUserFunction(&(*pVm),&sRunning,nArg,apArg,0);
 		if( !ph7_value_is_callable(&pVm->sExceptionCB) ){
-			PH7_MemObjStore(&sRunning,&pVm->sExceptionCB);
+			VmHandlerSlot *pTop = bPushed ? (VmHandlerSlot *)SySetPop(&pVm->aExceptionCBSaved) : 0;
+			PH7_MemObjRelease(&pVm->sExceptionCB);
+			MemObjSetType(&pVm->sExceptionCB,MEMOBJ_NULL);
+			if( pTop ){
+				PH7_MemObjStore(&pTop->sCb,&pVm->sExceptionCB);
+				PH7_MemObjRelease(&pTop->sCb);
+			}else if( !bPushed ){
+				PH7_MemObjStore(&sRunning,&pVm->sExceptionCB);
+			}
 		}
 		PH7_MemObjRelease(&sRunning);
 	}
