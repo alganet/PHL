@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "ph7int.h"
+#include <errno.h>
+#include <stdlib.h>
 /*
  * php's OnSetPrecision: the value as atol() reads it (leading whitespace and a
  * sign, then digits; anything else ends it, so "abc" is 0 and "3.7" is 3), taken
@@ -1351,6 +1353,220 @@ PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault)
 	SyBlobRelease(&sVal);
 	return bRes;
 }
+/*
+ * int ini_parse_quantity(string $shorthand)   -- php 8.2
+ *  A port of zend_ini_parse_quantity() in its SIGNED form: optional whitespace and
+ *  sign, a 0x/0o/0b prefix or C's own base detection (a leading 0 is octal), the
+ *  digits strtoull() takes, optional whitespace, one k/m/g multiplier. Every
+ *  irregular shape still answers a number, with php's warning saying which -- the
+ *  bare message, no function name in front of it, the shorthand escaped the way
+ *  smart_str_append_escaped() escapes it.
+ */
+static int IqIsSpace(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+static void IqEscape(SyBlob *pOut,const char *z,sxu32 n)
+{
+	static const char zHex[] = "0123456789ABCDEF";
+	sxu32 i;
+	for( i = 0 ; i < n ; ++i ){
+		unsigned char c = (unsigned char)z[i];
+		if( c < 32 || c == '\\' || c > 126 ){
+			char zEsc[4];
+			sxu32 nEsc = 2;
+			zEsc[0] = '\\';
+			switch( c ){
+			case '\n': zEsc[1] = 'n'; break;
+			case '\r': zEsc[1] = 'r'; break;
+			case '\t': zEsc[1] = 't'; break;
+			case '\f': zEsc[1] = 'f'; break;
+			case '\v': zEsc[1] = 'v'; break;
+			case '\\': zEsc[1] = '\\'; break;
+			case 27:   zEsc[1] = 'e'; break;
+			default:
+				zEsc[1] = 'x'; zEsc[2] = zHex[c >> 4]; zEsc[3] = zHex[c & 0xf]; nEsc = 4;
+				break;
+			}
+			SyBlobAppend(pOut,zEsc,nEsc);
+		}else{
+			SyBlobAppend(pOut,(const char *)&z[i],1);
+		}
+	}
+}
+/* zend_ini_consume_quantity_prefix(): where strtoull() would START reading digits
+ * on its own -- past whitespace, a sign and a base prefix it accepts. */
+static const char * IqConsumePrefix(const char *z,const char *zEnd,int iBase)
+{
+	while( z < zEnd && IqIsSpace(*z) ){ ++z; }
+	if( z < zEnd && (z[0] == '+' || z[0] == '-') ){ ++z; }
+	if( z < zEnd && z[0] == '0' && !(z + 1 < zEnd && SyisDigit((unsigned char)z[1])) ){
+		if( z + 1 == zEnd ){
+			return z;
+		}
+		switch( z[1] ){
+		case 'x': case 'X': case 'o': case 'O':
+			z += 2;
+			break;
+		case 'b': case 'B':
+			if( iBase != 16 ){ z += 2; }
+			break;
+		}
+	}
+	return z;
+}
+static sxi64 IqParse(const char *zStr,sxu32 nStr,SyBlob *pErr)
+{
+	const char *zEnd = &zStr[nStr];
+	const char *zDig = zStr;
+	const char *zDigEnd;
+	char *zParsed = 0;
+	int bNeg = 0,bOverflow = 0,iBase = 0;
+	sxu64 uRet,uFactor;
+	char zBuf[512];
+	char *zCopy;
+	while( zDig < zEnd && IqIsSpace(*zDig) ){ ++zDig; }
+	while( zDig < zEnd && IqIsSpace(zEnd[-1]) ){ --zEnd; }
+	if( zDig == zEnd ){
+		return 0;
+	}
+	if( zDig[0] == '+' ){
+		++zDig;
+	}else if( zDig[0] == '-' ){
+		bNeg = 1;
+		++zDig;
+	}
+	if( zDig >= zEnd || !SyisDigit((unsigned char)zDig[0]) ){
+		SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+		IqEscape(pErr,zStr,nStr);
+		SyBlobAppend(pErr,"\": no valid leading digits, interpreting as \"0\" for backwards compatibility",
+			sizeof("\": no valid leading digits, interpreting as \"0\" for backwards compatibility")-1);
+		return 0;
+	}
+	if( zDig[0] == '0' && !(zDig + 1 < zEnd && SyisDigit((unsigned char)zDig[1])) ){
+		if( zDig + 1 == zEnd ){
+			return 0;
+		}
+		switch( zDig[1] ){
+		case 'g': case 'G': case 'm': case 'M': case 'k': case 'K':
+			goto evaluation;
+		case 'x': case 'X': iBase = 16; break;
+		case 'o': case 'O': iBase = 8; break;
+		case 'b': case 'B': iBase = 2; break;
+		default:
+			SyBlobFormat(pErr,"Invalid prefix \"0%c\", interpreting as \"0\" for backwards compatibility",zDig[1]);
+			return 0;
+		}
+		zDig += 2;
+		if( zDig == zEnd || zDig != IqConsumePrefix(zDig,zEnd,iBase) ){
+			SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+			IqEscape(pErr,zStr,nStr);
+			SyBlobAppend(pErr,"\": no digits after base prefix, interpreting as \"0\" for backwards compatibility",
+				sizeof("\": no digits after base prefix, interpreting as \"0\" for backwards compatibility")-1);
+			return 0;
+		}
+	}
+evaluation:
+	/* strtoull() wants a C string and php hands it the zend_string's bytes, which
+	 * end in a NUL: copy up to the (untrimmed) end the same way. */
+	{
+		sxu32 nCopy = (sxu32)(&zStr[nStr] - zDig);
+		zCopy = nCopy < sizeof(zBuf) ? zBuf : (char *)malloc(nCopy + 1);
+		if( zCopy == 0 ){
+			return 0;
+		}
+		memcpy(zCopy,zDig,nCopy);
+		zCopy[nCopy] = 0;
+	}
+	errno = 0;
+	uRet = (sxu64)strtoull(zCopy,&zParsed,iBase);
+	zDigEnd = zDig + (zParsed - zCopy);
+	if( zCopy != zBuf ){
+		free(zCopy);
+	}
+	if( errno == ERANGE ){
+		bOverflow = 1;
+	}else if( bNeg && uRet == (sxu64)SXI64_HIGH + 1 ){
+		uRet = (sxu64)0 - uRet;
+	}else if( (sxi64)uRet < 0 ){
+		bOverflow = 1;
+	}else if( bNeg ){
+		uRet = (sxu64)0 - uRet;
+	}
+	if( zDigEnd == zDig ){
+		SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+		IqEscape(pErr,zStr,nStr);
+		SyBlobAppend(pErr,"\": no valid leading digits, interpreting as \"0\" for backwards compatibility",
+			sizeof("\": no valid leading digits, interpreting as \"0\" for backwards compatibility")-1);
+		return 0;
+	}
+	while( zDigEnd < zEnd && IqIsSpace(*zDigEnd) ){ ++zDigEnd; }
+	if( zDigEnd == zEnd ){
+		goto end;
+	}
+	switch( zEnd[-1] ){
+	case 'g': case 'G': uFactor = (sxu64)1 << 30; break;
+	case 'm': case 'M': uFactor = (sxu64)1 << 20; break;
+	case 'k': case 'K': uFactor = (sxu64)1 << 10; break;
+	default:
+		SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+		IqEscape(pErr,zStr,nStr);
+		SyBlobAppend(pErr,"\": unknown multiplier \"",sizeof("\": unknown multiplier \"")-1);
+		IqEscape(pErr,&zEnd[-1],1);
+		SyBlobAppend(pErr,"\", interpreting as \"",sizeof("\", interpreting as \"")-1);
+		IqEscape(pErr,zStr,(sxu32)(zDigEnd - zStr));
+		SyBlobAppend(pErr,"\" for backwards compatibility",sizeof("\" for backwards compatibility")-1);
+		return (sxi64)uRet;
+	}
+	if( !bOverflow ){
+		sxi64 iRet = (sxi64)uRet;
+		if( iRet > 0 ){
+			bOverflow = iRet > SXI64_HIGH / (sxi64)uFactor;
+		}else{
+			bOverflow = iRet < (-SXI64_HIGH - 1) / (sxi64)uFactor;
+		}
+	}
+	uRet *= uFactor;
+	if( zDigEnd != zEnd - 1 ){
+		SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+		IqEscape(pErr,zStr,nStr);
+		SyBlobAppend(pErr,"\", interpreting as \"",sizeof("\", interpreting as \"")-1);
+		IqEscape(pErr,zStr,(sxu32)(zDigEnd - zStr));
+		IqEscape(pErr,&zEnd[-1],1);
+		SyBlobAppend(pErr,"\" for backwards compatibility",sizeof("\" for backwards compatibility")-1);
+		return (sxi64)uRet;
+	}
+end:
+	if( bOverflow ){
+		SyBlobAppend(pErr,"Invalid quantity \"",sizeof("Invalid quantity \"")-1);
+		IqEscape(pErr,zStr,nStr);
+		SyBlobAppend(pErr,"\": value is out of range, using overflow result for backwards compatibility",
+			sizeof("\": value is out of range, using overflow result for backwards compatibility")-1);
+	}
+	return (sxi64)uRet;
+}
+static int vm_builtin_ini_parse_quantity(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zStr;
+	int nStr = 0;
+	SyBlob sErr;
+	sxi64 iRet;
+	if( nArg < 1 ){
+		ph7_result_int(pCtx,0);
+		return PH7_OK;
+	}
+	zStr = ph7_value_to_string(apArg[0],&nStr);
+	SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+	iRet = IqParse(zStr,(sxu32)nStr,&sErr);
+	ph7_result_int64(pCtx,iRet);
+	if( SyBlobLength(&sErr) > 0 ){
+		/* php's zend_error(E_WARNING, "%s", errstr): no function name. */
+		SyBlobNullAppend(&sErr);
+		PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sErr));
+	}
+	SyBlobRelease(&sErr);
+	return PH7_OK;
+}
 PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm)
 {
 	static const struct {
@@ -1364,6 +1580,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm)
 		 * name rather than a literal. */
 		{ "ini_alter",    vm_builtin_ini_set      },
 		{ "ini_restore",  vm_builtin_ini_restore  },
+		{ "ini_parse_quantity", vm_builtin_ini_parse_quantity },
 		{ "ini_get_all",  vm_builtin_ini_get_all  },
 		{ "get_cfg_var",  vm_builtin_get_cfg_var  },
 	};

@@ -199,6 +199,7 @@ static const VmExtName aExtFunc[] = {
 	{"ini_get",PH7_EXT_STANDARD},
 	{"ini_get_all",PH7_EXT_STANDARD}, {"ini_set",PH7_EXT_STANDARD},
 	{"ini_alter",PH7_EXT_STANDARD}, {"ini_restore",PH7_EXT_STANDARD},
+	{"ini_parse_quantity",PH7_EXT_STANDARD},
 	{"set_include_path",PH7_EXT_STANDARD}, {"get_include_path",PH7_EXT_STANDARD},
 	{"print_r",PH7_EXT_STANDARD}, {"connection_aborted",PH7_EXT_STANDARD},
 	{"connection_status",PH7_EXT_STANDARD}, {"ignore_user_abort",PH7_EXT_STANDARD},
