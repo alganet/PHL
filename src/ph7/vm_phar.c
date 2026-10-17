@@ -8986,8 +8986,10 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "Phar", "RecursiveDirectoryIterator", "Countable,ArrayAccess", 0,
 		  aMethod, SX_ARRAYSIZE(aMethod), aConst, SX_ARRAYSIZE(aConst),
 		  aProp, SX_ARRAYSIZE(aProp), PharArchiveRelease, 0, 0 },
+		/* Phar's compression and signature constants are Phar's alone: php's
+		 * PharData declares none (PharData::GZ is undefined; code writes Phar::GZ). */
 		{ "PharData", "RecursiveDirectoryIterator", "Countable,ArrayAccess", 0,
-		  aDataMethod, SX_ARRAYSIZE(aDataMethod), aConst, SX_ARRAYSIZE(aConst),
+		  aDataMethod, SX_ARRAYSIZE(aDataMethod), 0, 0,
 		  aProp, SX_ARRAYSIZE(aProp), PharArchiveRelease, 0, 0 },
 		{ "PharFileInfo", "SplFileInfo", 0, 0,
 		  aInfoMethod, SX_ARRAYSIZE(aInfoMethod), 0, 0,
