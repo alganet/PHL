@@ -2095,7 +2095,7 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		{ "next",         PH7_MOD_PUBLIC, "", "@void", vm_builtin_ArrayIterator_next },
 		{ "valid",        PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ArrayIterator_valid },
 		{ "seek",         PH7_MOD_PUBLIC, "int $offset", "@void", vm_builtin_ArrayIterator_seek },
-		{ "__debugInfo",  PH7_MOD_PUBLIC, "", 0, vm_builtin_SplStore_debugInfo },
+		{ "__debugInfo",  PH7_MOD_PUBLIC, "", "@array", vm_builtin_SplStore_debugInfo },
 	};
 	static const PH7_NativeMethodDef aObjMethod[] = {
 		{ "__construct",      PH7_MOD_PUBLIC,
@@ -2125,7 +2125,7 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		{ "exchangeArray",    PH7_MOD_PUBLIC, "object|array $array", "@array", vm_builtin_ArrayObject_exchangeArray },
 		{ "setIteratorClass", PH7_MOD_PUBLIC, "~string $iteratorClass", "@void", vm_builtin_ArrayObject_setIteratorClass },
 		{ "getIteratorClass", PH7_MOD_PUBLIC, "", "@string", vm_builtin_ArrayObject_getIteratorClass },
-		{ "__debugInfo",      PH7_MOD_PUBLIC, "", 0, vm_builtin_SplStore_debugInfo },
+		{ "__debugInfo",      PH7_MOD_PUBLIC, "", "@array", vm_builtin_SplStore_debugInfo },
 	};
 	static const PH7_NativeClassSpec aSpec[] = {
 		/* `interface X extends Iterator` is a PARENT, not an implemented interface:
