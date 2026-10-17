@@ -4583,6 +4583,45 @@ static int PH7_vfs_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
  *  The contents of the link, or FALSE (with a warning) when $path is not a link
  *  or cannot be read -- php's own answer, error text included.
  */
+/*
+ * int|false linkinfo(string $path)
+ *  lstat()'s st_dev for the path -- a link, or anything else. A path that cannot
+ *  be lstat()ed is strerror()'s warning and -1, the empty one included.
+ */
+static int PH7_vfs_linkinfo(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_value *pArray,*pValue,*pField;
+	ph7_vfs *pVfs;
+	const char *zPath;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	if( pVfs == 0 || pVfs->xlStat == 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"IO routine(%s) not implemented in the underlying VFS,PH7 is returning FALSE",
+			ph7_function_name(pCtx));
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pArray = ph7_context_new_array(pCtx);
+	pValue = ph7_context_new_scalar(pCtx);
+	if( pArray == 0 || pValue == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	zPath = ph7_value_to_string(apArg[0],0);
+	errno = 0;
+	if( pVfs->xlStat(zPath,pArray,pValue) != PH7_OK
+	 || (pField = ph7_array_fetch(pArray,"dev",-1)) == 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",
+			VfsStrerror(errno ? errno : ENOENT));
+		ph7_result_int(pCtx,-1);
+		return PH7_OK;
+	}
+	ph7_result_int64(pCtx,ph7_value_to_int64(pField));
+	return PH7_OK;
+}
 static int PH7_vfs_readlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zPath;
@@ -5215,6 +5254,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"link",        PH7_vfs_link     },
 		{"symlink",     PH7_vfs_symlink  },
 		{"readlink",    PH7_vfs_readlink },
+		{"linkinfo",    PH7_vfs_linkinfo },
 		{"umask",       PH7_vfs_umask    },
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"get_current_user", PH7_vfs_get_current_user },

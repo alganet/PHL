@@ -1341,6 +1341,7 @@ static const struct VmBuiltinSig {
 	{ "readdir", "$dir_handle = NULL", "string|false" },
 	{ "readfile", "string $filename, bool $use_include_path = false, $context = NULL", "int|false" },
 	{ "readlink", "string $path", "string|false" },
+	{ "linkinfo", "string $path", "int|false" },
 	{ "realpath", "string $path", "string|false" },
 	{ "stream_resolve_include_path", "string $filename", "string|false" },
 	{ "register_shutdown_function", "callable $callback, mixed ...$args = ?", "void" },
@@ -1987,6 +1988,7 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		{ "link",              4, (1u<<0)|(1u<<1) },
 		{ "symlink",           7, (1u<<0)|(1u<<1) },
 		{ "readlink",          8, 1u<<0 },
+		{ "linkinfo",          8, 1u<<0 },
 		{ "realpath",          8, 1u<<0 },
 		{ "stream_resolve_include_path", 27, 1u<<0 },
 		/* Not a path at all: php reads inet_pton()'s $ip with the same
