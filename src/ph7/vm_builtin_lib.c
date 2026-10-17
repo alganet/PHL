@@ -435,8 +435,22 @@
    "   /* php CREATES the file (empty, mode 0600) and guarantees the name is"\
    "    * unique -- returning a bare name left the caller with a path that does"\
    "    * not exist, so file_exists() was false and unlink() failed on it. */"\
+   "   /* php's name: the prefix's BASENAME, cut at 63 bytes, then 13 characters"\
+   "    * of a lowercase base-32 alphabet (one 64-bit draw); on POSIX mkstemp's six"\
+   "    * [A-Za-z0-9] follow, and on Windows GetTempFileName keeps the first THREE"\
+   "    * characters and adds four hex digits and `.tmp`. */"\
+   "   $zPfx = basename($prefix);"\
+   "   if( strlen($zPfx) >= 64 ){ $zPfx = substr($zPfx, 0, 63); }"\
    "   for( $i = 0 ; $i < 64 ; ++$i ){"\
-   "     $zPath = $zDir.DIRECTORY_SEPARATOR.$prefix.rand_str(12);"\
+   "     $zRand = '';"\
+   "     for( $j = 0 ; $j < 13 ; ++$j ){ $zRand .= '0123456789abcdefghijklmnopqrstuv'[random_int(0, 31)]; }"\
+   "     if( PHP_OS_FAMILY === 'Windows' ){"\
+   "       $zName = mb_substr($zPfx.$zRand, 0, 3, 'UTF-8').sprintf('%X', random_int(0x1000, 0xFFFF)).'.tmp';"\
+   "     }else{"\
+   "       $zName = $zPfx.$zRand;"\
+   "       for( $j = 0 ; $j < 6 ; ++$j ){ $zName .= 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[random_int(0, 61)]; }"\
+   "     }"\
+   "     $zPath = $zDir.DIRECTORY_SEPARATOR.$zName;"\
    "     if( file_exists($zPath) ){ continue; }"\
    "     $pHandle = @fopen($zPath,'x');"\
    "     if( $pHandle === false ){ return false; }"\
