@@ -78,6 +78,17 @@
 	"  }"\
 	"  return $aDir;"\
 	"}"\
+	"/* The position of a pattern's last directory separator: `/`, and on Windows `\\` as"\
+	"   well -- php's Windows glob splits a pattern at either and keeps the one it found."\
+	"   False when there is none. */"\
+	"function __glob_lastsep(string $pattern){"\
+	"  $slash = strrpos($pattern,'/');"\
+	"  if( DIRECTORY_SEPARATOR === '\\\\' ){"\
+	"    $back = strrpos($pattern,'\\\\');"\
+	"    if( $back !== false && ($slash === false || $back > $slash) ){ $slash = $back; }"\
+	"  }"\
+	"  return $slash;"\
+	"}"\
 	"function glob(string $pattern,int $flags = 0): array|false {"\
 	"/* php's glob() is the C library's glob(3) over the RAW pattern -- it is the one"\
 	"   directory reader php does not route through a stream wrapper, so `zzz://*` is"\
@@ -146,15 +157,16 @@
 	"   glob('d/') is ['d/'] and glob('d/*' . '/') is ['d/a/','d/b/']. Answer the base"\
 	"   without it, as directories, and put it back -- ONE slash at a time, so a"\
 	"   pattern ending in two keeps both. */"\
-	"if( substr($pattern,-1) === '/' ){"\
+	"$zTail = substr($pattern,-1);"\
+	"if( $zTail === '/' || (DIRECTORY_SEPARATOR === '\\\\' && $zTail === '\\\\') ){"\
 	"  $zBase = substr($pattern,0,-1);"\
 	"  if( $zBase === '' ){"\
 	"    /* the pattern was '/' itself */"\
-	"    $pArray = is_dir('/') ? array('/') : array();"\
+	"    $pArray = is_dir($zTail) ? array($zTail) : array();"\
 	"  }else{"\
 	"    $pArray = array();"\
 	"    foreach( glob($zBase,($flags & ~(GLOB_MARK|GLOB_NOCHECK)) | GLOB_ONLYDIR) as $zHit ){"\
-	"      $pArray[] = $zHit . '/';"\
+	"      $pArray[] = $zHit . $zTail;"\
 	"    }"\
 	"    /* php sorts the names it ANSWERS, slash included, so `a/../` comes before"\
 	"       `a/./` -- sorting the bases and appending afterwards has them the other"\
@@ -169,12 +181,12 @@
 	"   component inside each. Reading only the last component -- all this used to"\
 	"   do -- answered [] for `src/*' . '/*.php', the everyday two-level spelling,"\
 	"   and for every deeper one. */"\
-	"$slash = strrpos($pattern,'/');"\
+	"$slash = __glob_lastsep($pattern);"\
 	"if( $slash !== false ){"\
 	"  $zHead = substr($pattern,0,$slash);"\
 	"  if( $zHead !== '' && strcspn($zHead,'*?[') != strlen($zHead) ){"\
 	"    $pArray = array();"\
-	"    foreach( glob($zHead . '/') as $zDirHit ){"\
+	"    foreach( glob($zHead . $pattern[$slash]) as $zDirHit ){"\
 	"      foreach( glob($zDirHit . substr($pattern,$slash+1),$flags & ~GLOB_NOCHECK) as $zHit ){"\
 	"        $pArray[] = $zHit;"\
 	"      }"\
@@ -186,9 +198,9 @@
 	"}"\
 	"/* php keeps the literal directory portion of the pattern in every result;"\
 	"   split off everything up to and including the last '/' as the prefix. */"\
-	"$slash = strrpos($pattern,'/');"\
+	"$slash = __glob_lastsep($pattern);"\
 	"if( $slash === false ){ $zDir = '.'; $prefix = ''; $pat = $pattern; }"\
-	"else { $zDir = substr($pattern,0,$slash); if( $zDir === '' ){ $zDir = '/'; } $prefix = substr($pattern,0,$slash+1); $pat = substr($pattern,$slash+1); }"\
+	"else { $zDir = substr($pattern,0,$slash); if( $zDir === '' ){ $zDir = $pattern[$slash]; } $prefix = substr($pattern,0,$slash+1); $pat = substr($pattern,$slash+1); }"\
 	"$pArray = array(); /* Empty array */"\
 	"/* php answers [] in SILENCE for a directory that cannot be opened — a"\
 	"   nonexistent path is simply zero matches (GLOB_ERR included; that flag is"\
