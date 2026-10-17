@@ -71,7 +71,15 @@ foreach ([
      * over libzip included, measured here at 3 in 1226. Pinning the refusal on a
      * five-byte STORED entry therefore turns the whole suite red about once in
      * four hundred runs. Write until the archive is one where the wrong password
-     * IS refused, so the rows below are a measurement rather than a toss. */
+     * IS refused, so the rows below are a measurement rather than a toss.
+     *
+     * Refused means the PASSWORD refusal: a wrong key past the check byte decrypts
+     * to garbage, and the read then fails on the entry's CRC instead -- false as
+     * well, with a warning and no status -- so a false alone is not the answer. */
+    $refuses = function (ZipArchive $t, string $name): bool {
+        $t->clearError();
+        return @$t->getFromName($name) === false && $t->status === ZipArchive::ER_WRONGPASSWD;
+    };
     $closed = $write();
     while (true) {
         /* Both entries: the check byte is written per ENTRY, so each is its own
@@ -79,8 +87,7 @@ foreach ([
         $t = new ZipArchive();
         $t->open($p);
         $t->setPassword('wrong');
-        $lucky = $t->getFromName('short.txt') !== false
-              || $t->getFromName('long.txt') !== false;
+        $lucky = !$refuses($t, 'short.txt') || !$refuses($t, 'long.txt');
         $t->close();
         if (!$lucky) { break; }
         $closed = $write();
