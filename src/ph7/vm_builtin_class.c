@@ -1195,6 +1195,42 @@ PH7_PRIVATE int vm_builtin_get_class_methods(ph7_context *pCtx,int nArg,ph7_valu
 				SySetPut(&aLvl,(const void *)&apEntry[nPick]);
 			}
 			apLvl = (SyHashEntry **)SySetBasePtr(&aLvl);
+			if( pLevel != pClass && (pLevel->iFlags & PH7_CLASS_INTERNAL) && SySetUsed(&aLvl) > 1 ){
+				/* An INTERNAL ancestor's methods carry no line, and the subclass's copy
+				 * of them is in whatever order its inheritance walk inserted them --
+				 * reversed once per level. The ancestor's OWN table is in its
+				 * declaration order (walked newest-first, so backwards), which is the
+				 * order the reflection walk reads too. */
+				SySet aOwn;
+				SyHashEntry *pOwnE, **apOwn;
+				sxu32 nOwn;
+				SySetInit(&aOwn,&pCtx->pVm->sAllocator,sizeof(SyHashEntry *));
+				SyHashResetLoopCursor(&pLevel->hMethod);
+				while( (pOwnE = SyHashGetNextEntry(&pLevel->hMethod)) != 0 ){
+					SySetPut(&aOwn,(const void *)&pOwnE);
+				}
+				apOwn = (SyHashEntry **)SySetBasePtr(&aOwn);
+				nOwn = SySetUsed(&aOwn);
+				for( i = 1; i < SySetUsed(&aLvl); i++ ){
+					SyHashEntry *pKey = apLvl[i];
+					sxu32 rKey = 0, rPrev = 0, r;
+					for( r = 0 ; r < nOwn ; ++r ){
+						if( apOwn[r]->pUserData == pKey->pUserData ){ rKey = nOwn - r; break; }
+					}
+					for( j = i; j > 0; j-- ){
+						rPrev = 0;
+						for( r = 0 ; r < nOwn ; ++r ){
+							if( apOwn[r]->pUserData == apLvl[j-1]->pUserData ){ rPrev = nOwn - r; break; }
+						}
+						if( rPrev <= rKey ){
+							break;
+						}
+						apLvl[j] = apLvl[j-1];
+					}
+					apLvl[j] = pKey;
+				}
+				SySetRelease(&aOwn);
+			}
 			/* Insertion sort by declaration line (stable) */
 			for( i = 1; i < SySetUsed(&aLvl); i++ ){
 				SyHashEntry *pKey = apLvl[i];
