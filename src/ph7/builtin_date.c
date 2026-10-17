@@ -263,6 +263,40 @@ PH7_PRIVATE int PH7_builtin_time(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return  PH7_OK;
 }
 /*
+ * bool time_sleep_until(float $timestamp)
+ *  Sleep until a moment on the same clock microtime() reads. php refuses a target
+ *  outside 0 .. UINT64_MAX/1e9 seconds (NaN included) with an argument ValueError,
+ *  and one already past with a warning and false.
+ */
+PH7_PRIVATE int PH7_builtin_time_sleep_until(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const double dTop = (double)(((sxu64)0xFFFFFFFFFFFFFFFFULL) / 1000000000ULL);
+	double dTarget;
+	sytime sNow;
+	sxu64 nTarget,nNow;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	dTarget = ph7_value_to_double(apArg[0]);
+	DateNow(pCtx->pVm,&sNow);
+	if( !(dTarget >= 0 && dTarget <= dTop) ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"time_sleep_until(): Argument #1 ($timestamp) must be between 0 and 18446744073");
+	}
+	nTarget = (sxu64)(dTarget * 1000000000.0);
+	nNow = (sxu64)sNow.tm_sec * 1000000000ULL + (sxu64)sNow.tm_usec * 1000ULL;
+	if( nTarget < nNow ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+			"Argument #1 ($timestamp) must be greater than or equal to the current time");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_VfsSleepMicro(pCtx->pVm->pEngine->pVfs,((nTarget - nNow) + 999) / 1000);
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/*
   * string/float microtime([ bool $get_as_float = false ])
   *  microtime() returns the current Unix timestamp with microseconds.
   * Parameters

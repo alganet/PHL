@@ -1547,6 +1547,8 @@ static const struct VmBuiltinSig {
 	{ "urlencode", "string $string", "string" },
 	{ "user_error", "string $message, int $error_level = E_USER_NOTICE", "true" },
 	{ "usleep", "int $microseconds", "void" },
+	{ "time_nanosleep", "int $seconds, int $nanoseconds", "array|bool" },
+	{ "time_sleep_until", "float $timestamp", "bool" },
 	{ "usort", "array &$array, callable $callback", "true" },
 	{ "var_dump", "mixed $value, mixed ...$values = ?", "void" },
 	{ "var_export", "mixed $value, bool $return = false", "?string" },

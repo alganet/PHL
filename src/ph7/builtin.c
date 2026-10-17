@@ -1283,6 +1283,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	         /* Time functions */
 	{ "time"    ,    PH7_builtin_time         },
 	{ "microtime",   PH7_builtin_microtime    },
+	{ "time_sleep_until", PH7_builtin_time_sleep_until },
 	{ "hrtime",      PH7_builtin_hrtime       },
 	{ "getrusage",   PH7_builtin_getrusage    },
 	{ "getdate" ,    PH7_builtin_getdate      },

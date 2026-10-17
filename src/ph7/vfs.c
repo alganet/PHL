@@ -1718,6 +1718,56 @@ static int PH7_vfs_usleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * Sleep for a number of microseconds that need not fit the VFS's own unsigned
+ * argument: a second at a time, then the rest.
+ */
+PH7_PRIVATE void PH7_VfsSleepMicro(const ph7_vfs *pVfs,sxu64 nMicro)
+{
+	if( pVfs == 0 || pVfs->xSleep == 0 ){
+		return;
+	}
+	while( nMicro > 1000000 ){
+		pVfs->xSleep(1000000);
+		nMicro -= 1000000;
+	}
+	if( nMicro > 0 ){
+		pVfs->xSleep((unsigned int)nMicro);
+	}
+}
+/*
+ * array|bool time_nanosleep(int $seconds, int $nanoseconds)
+ *  php's refusals, in php's order: a negative seconds and a negative nanoseconds
+ *  are argument ValueErrors, and a nanoseconds past 999 999 999 is the EINVAL
+ *  nanosleep() answers, which php words as a plain ValueError of its own. The
+ *  wait itself is rounded UP to the microsecond the platform sleeps in.
+ */
+static int PH7_vfs_time_nanosleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	sxi64 iSec,iNsec;
+	if( nArg < 2 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	iSec = ph7_value_to_int64(apArg[0]);
+	iNsec = ph7_value_to_int64(apArg[1]);
+	if( iSec < 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"time_nanosleep(): Argument #1 ($seconds) must be greater than or equal to 0");
+	}
+	if( iNsec < 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"time_nanosleep(): Argument #2 ($nanoseconds) must be greater than or equal to 0");
+	}
+	if( iNsec > 999999999 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"Nanoseconds was not in the range 0 to 999 999 999 or seconds was negative");
+	}
+	PH7_VfsSleepMicro((const ph7_vfs *)ph7_context_user_data(pCtx),
+		(sxu64)iSec * 1000000 + (sxu64)((iNsec + 999) / 1000));
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/*
  * ---------------------------------------------------------------------------
  * A path operation over a BUILT-IN wrapper other than the plain-file one.
  *
@@ -5082,6 +5132,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"stream_resolve_include_path",PH7_vfs_stream_resolve_include_path},
 		{"sleep",   PH7_vfs_sleep   },
 		{"usleep",  PH7_vfs_usleep  },
+		{"time_nanosleep", PH7_vfs_time_nanosleep },
 		{"unlink",  PH7_vfs_unlink  },
 		{"delete",  PH7_vfs_unlink  },
 		{"chmod",   PH7_vfs_chmod   },

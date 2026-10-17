@@ -187,6 +187,7 @@ static const VmExtName aExtFunc[] = {
 	{"ip2long",PH7_EXT_STANDARD}, {"long2ip",PH7_EXT_STANDARD}, {"getenv",PH7_EXT_STANDARD},
 	{"putenv",PH7_EXT_STANDARD}, {"getopt",PH7_EXT_STANDARD}, {"flush",PH7_EXT_STANDARD},
 	{"sleep",PH7_EXT_STANDARD}, {"usleep",PH7_EXT_STANDARD},
+	{"time_nanosleep",PH7_EXT_STANDARD}, {"time_sleep_until",PH7_EXT_STANDARD},
 	{"get_current_user",PH7_EXT_STANDARD}, {"get_cfg_var",PH7_EXT_STANDARD},
 	{"error_log",PH7_EXT_STANDARD}, {"error_get_last",PH7_EXT_STANDARD},
 	{"error_clear_last",PH7_EXT_STANDARD}, {"call_user_func",PH7_EXT_STANDARD},

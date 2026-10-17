@@ -7122,6 +7122,7 @@ PH7_PRIVATE int PH7_builtin_base_convert(ph7_context *pCtx,int nArg,ph7_value **
 /* builtin_date.c function prototypes */
 PH7_PRIVATE int PH7_builtin_time(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_microtime(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_time_sleep_until(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_hrtime(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_getrusage(ph7_context *pCtx,int nArg,ph7_value **apArg);
 #ifdef PH7_ENABLE_PCRE
@@ -9449,6 +9450,7 @@ PH7_PRIVATE int PH7_builtin_stream_get_filters(ph7_context *pCtx,int nArg,ph7_va
 PH7_PRIVATE int PH7_builtin_vfprintf(ph7_context *pCtx,int nArg,ph7_value **apArg);
 #endif /* PH7_DISABLE_DISK_IO */
 PH7_PRIVATE const ph7_vfs * PH7_ExportBuiltinVfs(void);
+PH7_PRIVATE void PH7_VfsSleepMicro(const ph7_vfs *pVfs,sxu64 nMicro);
 PH7_PRIVATE const char * PH7_VfsResourceType(void *pResource);
 PH7_PRIVATE int PH7_VfsResourceIsClosed(void *pResource);
 PH7_PRIVATE void * PH7_ExportStdin(ph7_vm *pVm);
