@@ -1141,6 +1141,7 @@ static const struct VmBuiltinSig {
 	{ "hypot", "float $x, float $y", "float" },
 	{ "idate", "string $format, ?int $timestamp = NULL", "int|false" },
 	{ "ignore_user_abort", "?bool $enable = NULL", "int" },
+	{ "set_time_limit", "int $seconds", "bool" },
 	{ "image_type_to_mime_type", "int $image_type", "string" },
 	{ "image_type_to_extension", "int $image_type, bool $include_dot = true", "string|false" },
 	{ "implode", "array|string $separator, ?array $array = NULL", "string" },

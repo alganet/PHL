@@ -493,6 +493,22 @@ static int vm_builtin_ignore_user_abort(ph7_context *pCtx, int nArg, ph7_value *
 	return PH7_OK;
 }
 /*
+ * bool set_time_limit(int $seconds)
+ *   php's own body is one ini write: `max_execution_time` takes the new value, as a
+ *   runtime user change, and the answer is whether the write was accepted. The
+ *   directive is the one ini_get() reads back.
+ */
+static int vm_builtin_set_time_limit(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	char zBuf[32];
+	int nBuf;
+	sxi64 iSeconds = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
+	nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"%qd",iSeconds);
+	ph7_result_bool(pCtx,PH7_VmIniSet(pCtx->pVm,"max_execution_time",sizeof("max_execution_time")-1,
+		zBuf,(sxu32)nBuf,"set_time_limit()") != 0);
+	return PH7_OK;
+}
+/*
  * The bytes a cookie NAME may not carry, and the ones a RAW value may not: php
  * refuses them where they are written rather than emitting a header a proxy would
  * read as two. A setcookie() VALUE is url-encoded and so has no such rule.
@@ -875,6 +891,7 @@ PH7_PRIVATE void PH7_RegisterHttpResponseFunctions(ph7_vm *pVm)
 		{ "connection_status",  vm_builtin_connection_status  },
 		{ "connection_aborted", vm_builtin_connection_aborted },
 		{ "ignore_user_abort",  vm_builtin_ignore_user_abort  },
+		{ "set_time_limit",     vm_builtin_set_time_limit     },
 		{ "headers_list",       vm_builtin_headers_list       },
 		{ "http_response_code", vm_builtin_http_response_code },
 		{ "setcookie",          vm_builtin_setcookie          },

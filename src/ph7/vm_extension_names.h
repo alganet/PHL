@@ -135,6 +135,7 @@ static const VmExtName aExtFunc[] = {
 	{"json_encode",PH7_EXT_JSON}, {"json_decode",PH7_EXT_JSON}, {"json_validate",PH7_EXT_JSON},
 	{"json_last_error",PH7_EXT_JSON}, {"json_last_error_msg",PH7_EXT_JSON},
 	/* standard */
+	{"set_time_limit",PH7_EXT_STANDARD},
 	{"ob_start",PH7_EXT_STANDARD}, {"ob_flush",PH7_EXT_STANDARD}, {"ob_clean",PH7_EXT_STANDARD},
 	{"ob_end_flush",PH7_EXT_STANDARD}, {"ob_end_clean",PH7_EXT_STANDARD},
 	{"ob_get_flush",PH7_EXT_STANDARD}, {"ob_get_clean",PH7_EXT_STANDARD},
