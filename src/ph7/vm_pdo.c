@@ -1169,14 +1169,22 @@ static void PdoStmtClearFetchState(phl_pdo_stmt *pSt)
 static void PdoCallCtor(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_method *pCons,
 	ph7_value *pArgs)
 {
-	ph7_value *apArg[16];
+	ph7_value *apArgStack[16];
+	ph7_value **apArg = apArgStack;
 	int nArg = 0;
 	if( pArgs && (pArgs->iFlags & MEMOBJ_HASHMAP) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pArgs->x.pOther;
 		ph7_hashmap_node *pEntry = pMap->pFirst;
 		sxu32 n,nCount = pMap->nEntry;
-		for( n = 0 ; n < nCount && pEntry && nArg < (int)SX_ARRAYSIZE(apArg) ;
-		     ++n, pEntry = pEntry->pPrev ){
+		if( nCount > (sxu32)SX_ARRAYSIZE(apArgStack) ){
+			/* Every constructor argument goes through: php sets no cap. */
+			apArg = (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)(nCount * sizeof(ph7_value *)));
+			if( apArg == 0 ){
+				apArg = apArgStack;
+				nCount = (sxu32)SX_ARRAYSIZE(apArgStack);
+			}
+		}
+		for( n = 0 ; n < nCount && pEntry ; ++n, pEntry = pEntry->pPrev ){
 			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nValIdx);
 			if( pVal ){
 				apArg[nArg++] = pVal;
@@ -1189,6 +1197,9 @@ static void PdoCallCtor(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_method *p
 	 * constructor -- the statement one MUST (a public one is refused where the
 	 * attribute is set). */
 	PH7_VmCallMethodUnchecked(pVm,pObj,pCons,0,nArg,nArg ? apArg : 0);
+	if( apArg != apArgStack ){
+		SyMemBackendFree(&pVm->sAllocator,apArg);
+	}
 }
 /*
  * A column NAME as the connection presents it: ATTR_CASE folds it, and php
@@ -3424,16 +3435,27 @@ static int vm_builtin_PDOStatement_fetchAll(ph7_context *pCtx,int nArg,ph7_value
 				PdoArrayAtInt(pCtx->pVm,pRow,1));
 		}else if( iBase == PDO_FETCH_FUNC ){
 			ph7_value sRes;
-			ph7_value *apCall[32];
+			ph7_value *apCallStack[32];
+			ph7_value **apCall = apCallStack;
 			int n,nCall = PH7_PdoSqliteColumnCount(pSt);
-			if( nCall > (int)SX_ARRAYSIZE(apCall) ){
-				nCall = (int)SX_ARRAYSIZE(apCall);
+			sxi32 rcCall;
+			if( nCall > (int)SX_ARRAYSIZE(apCallStack) ){
+				/* One argument per column, however many: php sets no cap. */
+				apCall = (ph7_value **)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
+					(sxu32)((sxu32)nCall * sizeof(ph7_value *)));
+				if( apCall == 0 ){
+					return PH7_ContextMemoryError(pCtx);
+				}
 			}
 			for( n = 0 ; n < nCall ; ++n ){
 				apCall[n] = PdoArrayAtInt(pCtx->pVm,pRow,(sxi64)n);
 			}
 			PH7_MemObjInit(pCtx->pVm,&sRes);
-			if( PH7_VmCallUserFunction(pCtx->pVm,apArg[1],nCall,apCall,&sRes) != SXRET_OK ){
+			rcCall = PH7_VmCallUserFunction(pCtx->pVm,apArg[1],nCall,apCall,&sRes);
+			if( apCall != apCallStack ){
+				SyMemBackendFree(&pCtx->pVm->sAllocator,apCall);
+			}
+			if( rcCall != SXRET_OK ){
 				PH7_MemObjRelease(&sRes);
 				return PH7_OK;   /* whatever the callable raised is already in flight */
 			}
