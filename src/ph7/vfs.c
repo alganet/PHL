@@ -48,6 +48,51 @@ PH7_PRIVATE const char * PH7_ExtractDirName(const char *zPath,int nByte,int *pLe
 		*pLen = 0;
 		return "";
 	}
+#ifdef __WINNT__
+	/* zend_dirname on Windows skips a drive spec and works on what follows, so the
+	 * drive survives every level: dirname("C:") is "C:" itself, a drive root is
+	 * "C:\" (php's DEFAULT_SLASH, whatever the path spelled), and a drive-relative
+	 * name has "C:." -- the drive's own working directory -- for its parent. */
+	if( nByte >= 2 && SyisAlpha((unsigned char)zPath[0]) && zPath[1] == ':' ){
+		static const char zRootUp[] = "A:\\B:\\C:\\D:\\E:\\F:\\G:\\H:\\I:\\J:\\K:\\L:\\M:\\N:\\O:\\P:\\Q:\\R:\\S:\\T:\\U:\\V:\\W:\\X:\\Y:\\Z:\\";
+		static const char zRootLo[] = "a:\\b:\\c:\\d:\\e:\\f:\\g:\\h:\\i:\\j:\\k:\\l:\\m:\\n:\\o:\\p:\\q:\\r:\\s:\\t:\\u:\\v:\\w:\\x:\\y:\\z:\\";
+		static const char zDotUp[] = "A:.B:.C:.D:.E:.F:.G:.H:.I:.J:.K:.L:.M:.N:.O:.P:.Q:.R:.S:.T:.U:.V:.W:.X:.Y:.Z:.";
+		static const char zDotLo[] = "a:.b:.c:.d:.e:.f:.g:.h:.i:.j:.k:.l:.m:.n:.o:.p:.q:.r:.s:.t:.u:.v:.w:.x:.y:.z:.";
+		const char *zRest = &zPath[2];
+		int nRest = nByte - 2;
+		int bUp = zPath[0] >= 'A' && zPath[0] <= 'Z';
+		int iDrive = (bUp ? zPath[0] - 'A' : zPath[0] - 'a') * 3;
+		if( nRest == 0 ){
+			*pLen = 2;
+			return zPath;
+		}
+		iEnd = nRest;
+		while( iEnd > 0 && DIR_IS_SEP(zRest[iEnd - 1]) ){
+			iEnd--;
+		}
+		if( iEnd == 0 ){
+			*pLen = 3;
+			return &(bUp ? zRootUp : zRootLo)[iDrive];
+		}
+		i = iEnd;
+		while( i > 0 && !DIR_IS_SEP(zRest[i - 1]) ){
+			i--;
+		}
+		if( i == 0 ){
+			*pLen = 3;
+			return &(bUp ? zDotUp : zDotLo)[iDrive];
+		}
+		while( i > 0 && DIR_IS_SEP(zRest[i - 1]) ){
+			i--;
+		}
+		if( i == 0 ){
+			*pLen = 3;
+			return &(bUp ? zRootUp : zRootLo)[iDrive];
+		}
+		*pLen = i + 2;
+		return zPath;
+	}
+#endif
 	iEnd = nByte;
 	while( iEnd > 0 && DIR_IS_SEP(zPath[iEnd - 1]) ){
 		iEnd--;
@@ -85,9 +130,53 @@ PH7_PRIVATE const char * PH7_ExtractDirName(const char *zPath,int nByte,int *pLe
  * same walk separately, and pathinfo()'s copy kept the trailing separator run
  * (`pathinfo("/var/www/")` answered basename "" where php answers "www").
  */
+#ifdef __WINNT__
+/* php's _is_basename_start(): is the ':' at zPos the end of a drive spec (`c:`), at
+ * the start of the path or right after a separator -- or after another such spec? */
+static int VfsWinBasenameStart(const char *zStart,const char *zPos)
+{
+	if( zPos - zStart >= 1 && zPos[-1] != '/' && zPos[-1] != '\\' ){
+		if( zPos - zStart == 1 ){
+			return 1;
+		}else if( zPos[-2] == '/' || zPos[-2] == '\\' ){
+			return 1;
+		}else if( zPos[-2] == ':' && VfsWinBasenameStart(zStart,zPos - 2) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+#endif
 PH7_PRIVATE const char * PH7_ExtractBaseName(const char *zPath,int nByte,int *pLen)
 {
 	int c,d,iEnd,i;
+#ifdef __WINNT__
+	{
+		/* php_basename on Windows: a drive spec's ':' is a separator too, both while
+		 * the trailing run is stripped and while the name is walked back -- which is
+		 * why basename("C:\\") is "C" and basename("c:file.txt") is "file.txt". */
+		const char *zEnd = zPath + nByte - 1;
+		const char *zBeg;
+		while( zEnd >= zPath && (*zEnd == '/' || *zEnd == '\\'
+				|| (*zEnd == ':' && VfsWinBasenameStart(zPath,zEnd))) ){
+			zEnd--;
+		}
+		if( zEnd < zPath ){
+			*pLen = 0;
+			return "";
+		}
+		zBeg = zEnd;
+		zEnd++;
+		while( zBeg > zPath && zBeg[-1] != '/' && zBeg[-1] != '\\' ){
+			if( zBeg[-1] == ':' && VfsWinBasenameStart(zPath,zBeg - 1) ){
+				break;
+			}
+			zBeg--;
+		}
+		*pLen = (int)(zEnd - zBeg);
+		return zBeg;
+	}
+#endif
 	c = d = '/';
 #ifdef __WINNT__
 	d = '\\';
