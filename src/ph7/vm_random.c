@@ -2008,17 +2008,19 @@ PH7_PRIVATE sxi32 PH7_VmInstallRandom(ph7_vm *pVm)
 	static const PH7_NativeMethodDef aRandomizer[] = {
 		{ "__construct", PH7_MOD_PUBLIC, "?Random\\Engine $engine = NULL", 0,
 		  vm_builtin_Randomizer_construct },
+		/* php's own declaration order: the two float draws sit between nextInt()
+		 * and getInt(). */
 		{ "nextInt", PH7_MOD_PUBLIC, "", "int", vm_builtin_Randomizer_nextInt },
-		{ "getInt", PH7_MOD_PUBLIC, "int $min, int $max", "int",
-		  vm_builtin_Randomizer_getInt },
-		{ "getBytes", PH7_MOD_PUBLIC, "int $length", "string",
-		  vm_builtin_Randomizer_getBytes },
 #ifndef PH7_OMIT_FLOATING_POINT
 		{ "nextFloat", PH7_MOD_PUBLIC, "", "float", vm_builtin_Randomizer_nextFloat },
 		{ "getFloat", PH7_MOD_PUBLIC,
 		  "float $min, float $max, Random\\IntervalBoundary $boundary = Random\\IntervalBoundary::ClosedOpen", "float",
 		  vm_builtin_Randomizer_getFloat },
 #endif
+		{ "getInt", PH7_MOD_PUBLIC, "int $min, int $max", "int",
+		  vm_builtin_Randomizer_getInt },
+		{ "getBytes", PH7_MOD_PUBLIC, "int $length", "string",
+		  vm_builtin_Randomizer_getBytes },
 		{ "getBytesFromString", PH7_MOD_PUBLIC, "string $string, int $length", "string",
 		  vm_builtin_Randomizer_getBytesFromString },
 		{ "shuffleArray", PH7_MOD_PUBLIC, "array $array", "array",

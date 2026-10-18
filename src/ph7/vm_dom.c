@@ -21545,10 +21545,12 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 	static const PH7_NativeMethodDef aMDocTypeMethod[] = {
 		DOM_MCHILD_METHODS
 	};
+	/* php declares appendXml FIRST on this class, ahead of the ParentNode
+	 * mixin it inherits through the interface. */
 	static const PH7_NativeMethodDef aMFragMethod[] = {
-		DOM_MPARENT_METHODS,
 		{ "appendXml", PH7_MOD_PUBLIC, "string $data", "bool",
 		  vm_builtin_Dom_DocumentFragment_appendXml },
+		DOM_MPARENT_METHODS,
 		DOM_MSELECT_METHODS
 	};
 	/* On the ABSTRACT document, not on its two final subclasses: php declares
