@@ -770,6 +770,11 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 						q--;   /* ...and a SEGMENT, but only across a separator */
 						continue;
 					}
+					if( (pPrev->nType & PH7_TK_KEYWORD) && (q->nType & PH7_TK_NSSEP)
+						&& SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_NAMESPACE ){
+						q--;   /* `namespace\Foo`: the relative name's leading keyword */
+						continue;
+					}
 					break;
 				}
 				if( !bNewCtor && !(&p[1] < pStop && (p[1].nType & PH7_TK_ELLIPSIS)) ){
