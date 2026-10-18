@@ -8778,6 +8778,14 @@ static int ReflectParamDefConst(ph7_context *pCtx, ReflectParamDesc *pDesc,
 	if( pLit == 0 || SyBlobLength(&pLit->sBlob) < 1 ){
 		return 0;
 	}
+	if( aInstr[0].p3 ){
+		/* An unqualified name in a namespace, or a `use const` import: php's AST
+		 * holds the name it resolved first (`NS\K`, `Other\Q`) -- the global
+		 * fallback is the run time's -- and that is the name it reports. */
+		*pz = (const char *)aInstr[0].p3;
+		*pn = (int)SyStrlen((const char *)aInstr[0].p3);
+		return 1;
+	}
 	*pz = (const char *)SyBlobData(&pLit->sBlob);
 	*pn = (int)SyBlobLength(&pLit->sBlob);
 	return 1;
@@ -11321,6 +11329,10 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 				if( bFoldEngine && PH7_ClassEngineConstantValue(pVm,pI,&sEngine) ){
 					/* php's compiler folded it: the value, not the name */
 					ReflectExprZval(&aStack[nTop].sText,&sEngine);
+				}else if( pI->p3 ){
+					/* the namespaced (or imported) name php resolved first */
+					SyBlobAppend(&aStack[nTop].sText,(const char *)pI->p3,(sxu32)SyStrlen((const char *)pI->p3));
+					aStack[nTop].bConst = 1;
 				}else{
 					SyBlobAppend(&aStack[nTop].sText,SyBlobData(&pLit->sBlob),SyBlobLength(&pLit->sBlob));
 					aStack[nTop].bConst = 1;
