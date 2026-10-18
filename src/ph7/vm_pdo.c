@@ -3957,6 +3957,34 @@ static int PdoBindApply(ph7_vm *pVm,phl_pdo_stmt *pSt,phl_pdo_bind *pB)
 		/* bindParam(): read the caller's variable NOW */
 		pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pB->nSlot);
 	}
+	if( (pB->iType & ~PDO_PARAM_FLAGS) == PDO_PARAM_LOB && pVal && ph7_value_is_resource(pVal) ){
+		/* pdo_sqlite's param hook: a STREAM bound as a LOB is the rest of the
+		 * stream, read from where it stands (php_stream_copy_to_mem) -- what the
+		 * script's own stream_get_contents() would answer, read-ahead included.
+		 * Any other value, and a stream bound as anything else, keeps the
+		 * value's own string form. */
+		const char *zType = PH7_VfsResourceType(ph7_value_to_resource(pVal));
+		sxu32 nType = zType ? (sxu32)SyStrlen(zType) : 0;
+		if( nType >= sizeof("stream")-1
+		 && SyMemcmp(&zType[nType - (sizeof("stream")-1)],"stream",sizeof("stream")-1) == 0 ){
+			static const SyString sFn = { "stream_get_contents", sizeof("stream_get_contents")-1 };
+			ph7_value sName,sData;
+			ph7_value *apStream[1];
+			int ok;
+			apStream[0] = pVal;
+			PH7_MemObjInitFromString(pVm,&sName,&sFn);
+			PH7_MemObjInit(pVm,&sData);
+			if( PH7_VmCallUserFunction(pVm,&sName,1,apStream,&sData) != SXRET_OK
+			 || (sData.iFlags & MEMOBJ_STRING) == 0 ){
+				PH7_MemObjRelease(&sData);
+				PH7_MemObjInitFromString(pVm,&sData,0);
+			}
+			ok = PH7_PdoSqliteBindAt(pSt,iPos,pB->iType,&sData);
+			PH7_MemObjRelease(&sName);
+			PH7_MemObjRelease(&sData);
+			return ok;
+		}
+	}
 	return PH7_PdoSqliteBindAt(pSt,iPos,pB->iType,pVal);
 }
 /*
