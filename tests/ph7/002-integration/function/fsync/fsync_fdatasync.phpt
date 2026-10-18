@@ -1,3 +1,6 @@
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 fsync() and fdatasync() sync a plain file and refuse every other stream
 --FILE--

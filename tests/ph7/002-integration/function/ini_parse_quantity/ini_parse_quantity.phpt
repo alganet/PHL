@@ -1,3 +1,6 @@
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 ini_parse_quantity() reads a shorthand the way php reads ini quantities, warnings included
 --FILE--

@@ -1,3 +1,6 @@
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 A destructor the end-of-script pass runs shows no call site in its trace
 --FILE--

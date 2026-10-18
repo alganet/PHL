@@ -1,3 +1,6 @@
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 On Windows glob() splits a pattern at a backslash too, and keeps the separator it found
 --SKIPIF--
