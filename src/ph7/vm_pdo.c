@@ -1319,10 +1319,32 @@ static void PdoStmtLazySync(phl_pdo_stmt *pSt)
  * finds NOTHING is what empties php's row -- every column of it reads null
  * from there on, names and all.
  */
+static void PdoStmtPhpEnd(phl_pdo_stmt *pSt);
 static int PdoStmtHasRow(phl_pdo_stmt *pSt)
 {
 	PdoStmtLazySync(pSt);
+	if( !pSt->bRowPending ){
+		PdoStmtPhpEnd(pSt);
+	}
 	return pSt->bRowPending;
+}
+/*
+ * php's fetch met the end of the rows: its step answered DONE and it reset the
+ * statement, which is SQLITE_OK -- once; a later fetch does not step again.
+ */
+static void PdoStmtPhpEnd(phl_pdo_stmt *pSt)
+{
+	if( !pSt->bPhpDone ){
+		pSt->bPhpDone = 1;
+		pSt->iPhpErrCode = SQLITE_OK;
+	}
+}
+/* ...and the first step, which php's execute() takes itself. */
+static void PdoStmtPhpExecuted(phl_pdo_stmt *pSt)
+{
+	pSt->bCursorClosed = 0;
+	pSt->bPhpDone = !pSt->bRowPending;
+	pSt->iPhpErrCode = pSt->bRowPending ? SQLITE_ROW : SQLITE_OK;
 }
 /*
  * Step the cursor once and remember what happened. php's driver does this at
@@ -1360,6 +1382,7 @@ static int PdoStmtRowFrom(ph7_vm *pVm,phl_pdo_stmt *pSt,int iMode,ph7_value *pOu
 	 * handed out earlier now reads -- php's is a view of the same cursor. */
 	PdoStmtLazySync(pSt);
 	if( !pSt->bRowPending ){
+		PdoStmtPhpEnd(pSt);
 		return 0;
 	}
 	PdoBoundColumnsForRow(pVm,pSt);
@@ -1427,6 +1450,7 @@ static int PdoStmtRowFrom(ph7_vm *pVm,phl_pdo_stmt *pSt,int iMode,ph7_value *pOu
 	}
 	/* the row is spent: the next step looks for another */
 	pSt->bRowPending = 0;
+	pSt->iPhpErrCode = SQLITE_ROW;   /* php's own fetch stepped onto this row */
 	return 1;
 }
 static int PdoStmtRow(ph7_vm *pVm,phl_pdo_stmt *pSt,int iMode,ph7_value *pOut)
@@ -2900,17 +2924,34 @@ static int vm_builtin_PDOStatement_getColumnMeta(ph7_context *pCtx,int nArg,ph7_
 			"PDOStatement::getColumnMeta(): Argument #1 ($column) must be greater than "
 			"or equal to 0");
 	}
-	if( iCol >= (ph7_int64)PH7_PdoSqliteColumnCount(pSt) ){
-		int iStep = PH7_PdoSqliteLastStepCode(pSt);
+	if( !pSt->bExecuted || pSt->bCursorClosed ){
+		/* pdo_sqlite_stmt_col_meta: no executed statement, no meta -- and no
+		 * error either; php cleared the statement's before asking. */
+		PdoStmtOk(pSt);
 		ph7_result_bool(pCtx,0);
-		/* php reports the last STEP's code as the driver detail here, which is
-		 * why an out-of-range index talks about a row being available */
-		PH7_PdoSetError(pSt->pConn,"HY000",iStep,
-			iStep == 100 ? "another row available" : "no more rows available");
+		return PH7_OK;
+	}
+	if( iCol >= (ph7_int64)PH7_PdoSqliteColumnCount(pSt) ){
+		int iCode = pSt->iPhpErrCode;
+		ph7_result_bool(pCtx,0);
+		if( iCode == SQLITE_OK ){
+			/* php's error read finds nothing to report: false, quietly */
+			PdoStmtOk(pSt);
+			return PH7_OK;
+		}
+		/* php reports what sqlite3_errcode() holds as the driver detail, which
+		 * is why an out-of-range index talks about a row being available */
+		PH7_PdoSetError(pSt->pConn,"HY000",iCode,
+			iCode == SQLITE_ROW ? "another row available"
+			: iCode == SQLITE_RANGE ? "column index out of range" : "unknown error");
 		pSt->pConn->iErrState = PDO_ERR_OK;   /* the CONNECTION did not fail */
 		SyMemcpy("00000",pSt->pConn->zSqlState,sizeof("00000"));
 		PdoStmtFailed(pSt,"HY000");
 		return PH7_PdoRaiseStmt(pCtx,pSt,"PDOStatement::getColumnMeta");
+	}
+	if( pSt->bPhpDone ){
+		/* php's sqlite3_column_type() on a reset statement leaves SQLITE_RANGE */
+		pSt->iPhpErrCode = SQLITE_RANGE;
 	}
 	pMeta = ph7_context_new_array(pCtx);
 	pCell = ph7_context_new_scalar(pCtx);
@@ -3634,6 +3675,11 @@ static int vm_builtin_PDOStatement_closeCursor(ph7_context *pCtx,int nArg,ph7_va
 	}
 	pSt->bRowPending = 0;
 	pSt->bDone = 1;
+	/* php's closeCursor() resets the statement and clears `executed`, so
+	 * getColumnMeta() answers false from here until the next execute(). */
+	pSt->bCursorClosed = 1;
+	pSt->bPhpDone = 1;
+	pSt->iPhpErrCode = SQLITE_OK;
 	/* php frees the row's columns with the cursor, so a lazy object still in a
 	 * variable answers null from here on. */
 	PdoStmtLazyClear(pSt);
@@ -4065,6 +4111,7 @@ static int vm_builtin_PDOStatement_execute(ph7_context *pCtx,int nArg,ph7_value 
 		PdoStmtFailed(pSt,pSt->pConn->zSqlState);
 		return PH7_PdoRaiseStmt(pCtx,pSt,"PDOStatement::execute");
 	}
+	PdoStmtPhpExecuted(pSt);
 	PdoStmtOk(pSt);
 	pSt->nChanges = PH7_PdoSqliteColumnCount(pSt) > 0
 		? 0 : PH7_PdoSqliteChanges(pSt->pConn);
@@ -4233,6 +4280,7 @@ static int vm_builtin_PDO_query(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_PdoRaise(pCtx,pConn,"PDO::query");
 	}
+	PdoStmtPhpExecuted(pSt);
 	/* the change count is read once, here: a later statement on the same
 	 * connection would otherwise move what this one reports */
 	pSt->nChanges = PH7_PdoSqliteColumnCount(pSt) > 0

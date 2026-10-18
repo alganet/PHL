@@ -130,6 +130,14 @@ struct phl_pdo_stmt {
 	int bExecuted;                /* execute() has run at least once */
 	int bRowPending;              /* a stepped row is waiting for the next fetch */
 	int bDone;                    /* the cursor is past the last row */
+	/* What sqlite3_errcode() would answer php here. This cursor steps one row
+	 * AHEAD of php's (a fetch hands out the pending row and steps on), so the
+	 * engine's own code is not php's: php's last step found a row (100), or
+	 * met the end and reset the statement (0), and a column read on a reset
+	 * statement leaves SQLITE_RANGE (25). getColumnMeta() reports it. */
+	int iPhpErrCode;
+	int bPhpDone;                 /* php's fetch has met the end */
+	int bCursorClosed;            /* closeCursor() since the last execute */
 	ph7_int64 nChanges;           /* what rowCount() answers: the WRITE's row count */
 	int iFetchMode;               /* PDO::FETCH_* for a fetch() given none */
 	int iFetchColumn;             /* setFetchMode(FETCH_COLUMN, n)'s column */
