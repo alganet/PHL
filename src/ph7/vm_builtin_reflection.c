@@ -10981,6 +10981,7 @@ typedef struct ReflectExprItem {
 	int iPrec;     /* its export priority (1000: an operand) */
 	int bConst;    /* names a constant php could not fold */
 	int bAutoKey;  /* an array element's missing key */
+	int bNewHead;  /* a `new`'s class, its arguments still to come */
 	sxu32 nStart;  /* the first instruction of its byte-code */
 } ReflectExprItem;
 /* php's zend_ast_export_quoted_str */
@@ -11304,6 +11305,7 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 			aStack[nTop].iPrec = 1000;
 			aStack[nTop].bConst = 0;
 			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].bNewHead = 0;
 			aStack[nTop].nStart = i;
 			if( pI->iP1 == 4 && pI->iP2 == 0 ){
 				aStack[nTop].bAutoKey = 1;   /* an array element with no key */
@@ -11355,7 +11357,87 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 			aStack[nTop].iPrec = 1000;
 			aStack[nTop].bConst = 1;
 			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].bNewHead = 0;
 			aStack[nTop].nStart = i - 2;
+			nTop++;
+			continue;
+		}
+		if( pI->iOp == PH7_OP_ROT_CALLEE ){
+			continue;   /* lifts a `new`'s head over its arguments: no text */
+		}
+		if( pI->iOp == PH7_OP_NAMED_SEND ){
+			/* a named argument of a `new`: php writes it `name: value` */
+			VmCallArgMap *pSendMap = (VmCallArgMap *)pI->p3;
+			SyBlob sNamed;
+			if( pI->iP2 & PH7_ROT_POSITIONAL ){
+				continue;
+			}
+			if( nTop < 1 || pSendMap == 0 || (sxu32)pI->iP1 >= pSendMap->nTotal ){ bOk = 0; break; }
+			SyBlobInit(&sNamed,&pVm->sAllocator);
+			SyBlobAppend(&sNamed,pSendMap->aNames[pI->iP1].zString,pSendMap->aNames[pI->iP1].nByte);
+			SyBlobAppend(&sNamed,": ",sizeof(": ")-1);
+			SyBlobAppend(&sNamed,SyBlobData(&aStack[nTop-1].sText),SyBlobLength(&aStack[nTop-1].sText));
+			SyBlobReset(&aStack[nTop-1].sText);
+			SyBlobAppend(&aStack[nTop-1].sText,SyBlobData(&sNamed),SyBlobLength(&sNamed));
+			SyBlobRelease(&sNamed);
+			continue;
+		}
+		if( pI->iOp == PH7_OP_NEW ){
+			/* `new C(args)`: php never folds it, so its export is the expression --
+			 * `new \C(...)`, the class fully qualified, the arguments as written
+			 * (an array literal among them with every key, as for any folded
+			 * value inside an expression). NEW -1 opens one over the class
+			 * literal; NEW n closes it over the n arguments that followed. */
+			ph7_value *pCls;
+			const char *zCls;
+			sxu32 nCls;
+			int nArg = pI->iP1,j,iHead;
+			SyBlob sNew;
+			if( nArg == -1 ){
+				if( nTop < 1 || i < 1 || aInstr[i-1].iOp != PH7_OP_LOADC || aInstr[i-1].iP1 != 0 ){ bOk = 0; break; }
+				aStack[nTop-1].bNewHead = 1;
+				continue;
+			}
+			if( nArg < 0 ){ bOk = 0; break; }
+			if( nArg == 0 && nTop >= 1 && !aStack[nTop-1].bNewHead ){
+				/* `new C` with no argument list: no NEW -1 opened it */
+				if( i < 1 || aInstr[i-1].iOp != PH7_OP_LOADC || aInstr[i-1].iP1 != 0 ){ bOk = 0; break; }
+				iHead = nTop - 1;
+				pCls = (ph7_value *)SySetAt(&pVm->aLitObj,aInstr[i-1].iP2);
+			}else{
+				iHead = nTop - nArg - 1;
+				if( iHead < 0 || !aStack[iHead].bNewHead
+				 || aInstr[aStack[iHead].nStart].iOp != PH7_OP_LOADC ){ bOk = 0; break; }
+				pCls = (ph7_value *)SySetAt(&pVm->aLitObj,aInstr[aStack[iHead].nStart].iP2);
+			}
+			if( pCls == 0 || (pCls->iFlags & MEMOBJ_STRING) == 0 ){ bOk = 0; break; }
+			zCls = (const char *)SyBlobData(&pCls->sBlob);
+			nCls = SyBlobLength(&pCls->sBlob);
+			while( nCls > 0 && zCls[0] == '\\' ){ zCls++; nCls--; }
+			SyBlobInit(&sNew,&pVm->sAllocator);
+			SyBlobAppend(&sNew,"new ",sizeof("new ")-1);
+			if( !((nCls == 4 && SyStrnicmp(zCls,"self",4) == 0)
+			   || (nCls == 6 && SyStrnicmp(zCls,"parent",6) == 0)
+			   || (nCls == 6 && SyStrnicmp(zCls,"static",6) == 0)) ){
+				SyBlobAppend(&sNew,"\\",sizeof(char));
+			}
+			SyBlobAppend(&sNew,zCls,nCls);
+			SyBlobAppend(&sNew,"(",sizeof(char));
+			for( j = iHead + 1 ; j < nTop ; ++j ){
+				if( j > iHead + 1 ){
+					SyBlobAppend(&sNew,", ",sizeof(", ")-1);
+				}
+				SyBlobAppend(&sNew,SyBlobData(&aStack[j].sText),SyBlobLength(&aStack[j].sText));
+			}
+			SyBlobAppend(&sNew,")",sizeof(char));
+			nTop = iHead;
+			SyBlobReset(&aStack[nTop].sText);
+			SyBlobAppend(&aStack[nTop].sText,SyBlobData(&sNew),SyBlobLength(&sNew));
+			SyBlobRelease(&sNew);
+			aStack[nTop].iPrec = 1000;
+			aStack[nTop].bConst = 1;   /* never folded: the source is what prints */
+			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].bNewHead = 0;
 			nTop++;
 			continue;
 		}
@@ -11395,6 +11477,7 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 			aStack[nTop].iPrec = 1000;
 			aStack[nTop].bConst = bConst;
 			aStack[nTop].bAutoKey = 0;
+			aStack[nTop].bNewHead = 0;
 			aStack[nTop].nStart = nStart;
 			nTop++;
 			continue;

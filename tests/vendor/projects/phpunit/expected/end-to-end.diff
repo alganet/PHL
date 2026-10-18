@@ -20,7 +20,7 @@
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
 -.................................................S..S....S.S... 693 / 805 ( 86%)
-+.................................F............................. 630 / 805 ( 78%)
++............................................................... 630 / 805 ( 78%)
 +.................................................S.......S..... 693 / 805 ( 86%)
  ...................................S........................... 756 / 805 ( 93%)
 -........S.S......S...............................               805 / 805 (100%)
@@ -29,7 +29,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 15 failures:
++There were 14 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -373,7 +373,8 @@
 +@ROOT@/src/Framework/TestSuite.php:374
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +10) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -404,8 +405,7 @@
 + Test Runner Execution Finished
 + Test Runner Finished
 + PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
  @ROOT@/src/Framework/TestSuite.php:374
  @ROOT@/src/Framework/TestSuite.php:374
@@ -417,7 +417,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +394,103 @@
+@@ -78,6 +394,87 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -502,23 +502,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+15) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'...thod(Foo $foo = new \Foo(1, 2, 3))\n
-++'...thod(Foo $foo = new \Foo())\n
-+     {\n
-+         $__phpun...'
-+
-+@ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt:1
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 15, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 14, Skipped: 16.
  @exit@ 1
