@@ -230,6 +230,9 @@ static const struct {
 	 * from S (PH7_VM_CONFIG_CLI_SERVER). */
 	{ "variables_order",          "EGPCS",      VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "zend.assertions",          "-1",         VM_INI_ALL },
+	/* The collector's switch: gc_enable()/gc_disable() write it, and a write of
+	 * it turns the collector on or off by php's boolean reading. */
+	{ "zend.enable_gc",           "1",          VM_INI_ALL },
 	/* What a trace keeps of a call's arguments. php's built-in defaults are 0 and
 	 * 15; these are the values php.ini-production ships, which is the shape every
 	 * trace here has always had: no `args`, and a string argument (where a frame
@@ -617,6 +620,10 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
 	}
 	if( IniNameIs(pSlot,"html_errors") ){
 		pVm->bHtmlErrors = IniTruthy(zVal,nVal);
+		return;
+	}
+	if( IniNameIs(pSlot,"zend.enable_gc") ){
+		pVm->bGcEnabled = IniTruthy(zVal,nVal);
 		return;
 	}
 	if( IniNameIs(pSlot,"log_errors") ){

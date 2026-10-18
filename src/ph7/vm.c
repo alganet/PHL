@@ -8175,6 +8175,10 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		}else if( nName == sizeof("html_errors")-1
 		 && SyMemcmp(zName,"html_errors",nName) == 0 ){
 			pVm->bHtmlErrors = VmIniBool(zValue,nValue);
+		}else if( nName == sizeof("zend.enable_gc")-1
+		 && SyMemcmp(zName,"zend.enable_gc",nName) == 0 ){
+			/* -d zend.enable_gc=0: the collector starts off, before the lazy seed */
+			pVm->bGcEnabled = VmIniBool(zValue,nValue);
 		}else if( nName == sizeof("error_log")-1
 		 && SyMemcmp(zName,"error_log",nName) == 0 ){
 			/* The destination has to reach the VM here and not only through the

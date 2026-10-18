@@ -851,13 +851,17 @@ static int PH7_builtin_memory_reset_peak_usage(ph7_context *pCtx,int nArg,ph7_va
 static int PH7_builtin_gc_enable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
+	/* php's gc_enable() is a runtime write of zend.enable_gc, which is what
+	 * ini_get() then reads back. */
 	pCtx->pVm->bGcEnabled = 1;
+	(void)PH7_VmIniSet(pCtx->pVm,"zend.enable_gc",sizeof("zend.enable_gc")-1,"1",1,"gc_enable");
 	return PH7_OK;
 }
 static int PH7_builtin_gc_disable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	pCtx->pVm->bGcEnabled = 0;
+	(void)PH7_VmIniSet(pCtx->pVm,"zend.enable_gc",sizeof("zend.enable_gc")-1,"0",1,"gc_disable");
 	return PH7_OK;
 }
 static int PH7_builtin_gc_enabled(ph7_context *pCtx,int nArg,ph7_value **apArg)
