@@ -157,6 +157,13 @@ static const struct {
 	/* ext/phar's three. `phar.readonly` is php's own default ON: every write
 	 * door refuses until an installer turns it off, which is why building an
 	 * archive is a `-d phar.readonly=0` job on a stock php too. */
+#ifdef PH7_ENABLE_PCRE
+	/* ext/pcre's three: the match context's two limits, and whether php would
+	 * JIT -- its JIT ignores the depth limit, so this engine drops it too. */
+	{ "pcre.backtrack_limit",     "1000000",    VM_INI_ALL },
+	{ "pcre.jit",                 "1",          VM_INI_ALL },
+	{ "pcre.recursion_limit",     "100000",     VM_INI_ALL },
+#endif
 	{ "phar.cache_list",          "",           VM_INI_SYSTEM },
 	{ "phar.readonly",            "1",          VM_INI_ALL },
 	{ "phar.require_hash",        "1",          VM_INI_ALL },
@@ -626,6 +633,24 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
 		pVm->bGcEnabled = IniTruthy(zVal,nVal);
 		return;
 	}
+#ifdef PH7_ENABLE_PCRE
+	if( IniNameIs(pSlot,"pcre.backtrack_limit") || IniNameIs(pSlot,"pcre.recursion_limit") ){
+		sxi64 iVal = 0;
+		if( nVal > 0 ){
+			(void)SyStrToInt64(zVal,nVal,(void *)&iVal,0);
+		}
+		if( IniNameIs(pSlot,"pcre.backtrack_limit") ){
+			pVm->iPcreBacktrackLimit = iVal;
+		}else{
+			pVm->iPcreRecursionLimit = iVal;
+		}
+		return;
+	}
+	if( IniNameIs(pSlot,"pcre.jit") ){
+		pVm->bPcreJit = IniTruthy(zVal,nVal);
+		return;
+	}
+#endif
 	if( IniNameIs(pSlot,"log_errors") ){
 		pVm->bLogErrors = IniTruthy(zVal,nVal);
 		return;

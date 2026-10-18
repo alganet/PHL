@@ -3860,6 +3860,12 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	/* Initialize VM fields */
 	pVm->pEngine = &(*pEngine);
 	pVm->bGcEnabled = 1; /* php default: the cycle collector is enabled */
+#ifdef PH7_ENABLE_PCRE
+	/* php's pcre.* defaults */
+	pVm->iPcreBacktrackLimit = 1000000;
+	pVm->iPcreRecursionLimit = 100000;
+	pVm->bPcreJit = 1;
+#endif
 	PH7_GcInit(&(*pVm));
 	SySetInit(&pVm->aDeadClosure,&pVm->sAllocator,sizeof(ph7_vm_func *));
 	/* php CLI diagnostic-stream defaults: display_errors off (program stdout stays
@@ -5787,6 +5793,9 @@ PH7_PRIVATE sxi32 PH7_VmRelease(ph7_vm *pVm)
 {
 	/* Set the stale magic number */
 	pVm->nMagic = PH7_VM_STALE;
+#ifdef PH7_ENABLE_PCRE
+	PH7_PcreVmRelease(pVm);
+#endif
 #ifdef PH7_ENABLE_LIBXML
 	/* Free the libxml document registry (libxml2 allocations live outside
 	 * SyMemBackend, so the wholesale release below would leak them). */
@@ -8179,6 +8188,19 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		 && SyMemcmp(zName,"zend.enable_gc",nName) == 0 ){
 			/* -d zend.enable_gc=0: the collector starts off, before the lazy seed */
 			pVm->bGcEnabled = VmIniBool(zValue,nValue);
+#ifdef PH7_ENABLE_PCRE
+		}else if( nName == sizeof("pcre.backtrack_limit")-1
+		 && SyMemcmp(zName,"pcre.backtrack_limit",nName) == 0 ){
+			pVm->iPcreBacktrackLimit = 0;
+			(void)SyStrToInt64(zValue,nValue,(void *)&pVm->iPcreBacktrackLimit,0);
+		}else if( nName == sizeof("pcre.recursion_limit")-1
+		 && SyMemcmp(zName,"pcre.recursion_limit",nName) == 0 ){
+			pVm->iPcreRecursionLimit = 0;
+			(void)SyStrToInt64(zValue,nValue,(void *)&pVm->iPcreRecursionLimit,0);
+		}else if( nName == sizeof("pcre.jit")-1
+		 && SyMemcmp(zName,"pcre.jit",nName) == 0 ){
+			pVm->bPcreJit = VmIniBool(zValue,nValue);
+#endif
 		}else if( nName == sizeof("error_log")-1
 		 && SyMemcmp(zName,"error_log",nName) == 0 ){
 			/* The destination has to reach the VM here and not only through the

@@ -5234,6 +5234,13 @@ struct ph7_vm
 	int bCoalesceArmed;
 #ifdef PH7_ENABLE_PCRE
 	int iPcreLastError;        /* preg_last_error() return value */
+	/* pcre.backtrack_limit / pcre.recursion_limit / pcre.jit, and the match
+	 * context they are applied through (pcre2_match_context, made on first use,
+	 * freed by PH7_PcreVmRelease). */
+	sxi64 iPcreBacktrackLimit;
+	sxi64 iPcreRecursionLimit;
+	int bPcreJit;
+	void *pPcreMatchCtx;
 	/* mbstring's regex family (vm_pcre.c). Every field reads as php's default
 	 * when it is ZERO, so a freshly zeroed VM already answers "UTF-8" and "pr"
 	 * and needs no init hook of its own: iMbReOpt carries MBRE_OPT_SET once a
@@ -7206,6 +7213,9 @@ PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault);
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm);
+#ifdef PH7_ENABLE_PCRE
+PH7_PRIVATE void PH7_PcreVmRelease(ph7_vm *pVm);
+#endif
 PH7_PRIVATE void PH7_VmDisableInternalFunc(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zVal,sxu32 nVal,const char *zWho);
 PH7_PRIVATE int PH7_VmIniSessionLocked(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zFunc);

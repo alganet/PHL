@@ -1803,6 +1803,9 @@ static const VmExtName aExtIni[] = {
 	{"error_reporting",PH7_EXT_CORE}, {"zend.assertions",PH7_EXT_CORE},
 	/* date */
 	{"date.timezone",PH7_EXT_DATE},
+	/* pcre */
+	{"pcre.backtrack_limit",PH7_EXT_PCRE}, {"pcre.recursion_limit",PH7_EXT_PCRE},
+	{"pcre.jit",PH7_EXT_PCRE},
 	/* standard */
 	{"unserialize_max_depth",PH7_EXT_STANDARD}, {"user_agent",PH7_EXT_STANDARD},
 	{"from",PH7_EXT_STANDARD}, {"default_socket_timeout",PH7_EXT_STANDARD},

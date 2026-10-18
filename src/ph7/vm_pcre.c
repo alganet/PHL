@@ -346,6 +346,37 @@ PH7_PRIVATE int PH7_PcrePatternCheck(ph7_vm *pVm, const char *zPattern, int nLen
 	return PcreCompileQuiet(&(*pVm), zPattern, nLen, 0, zErr, nErr) != 0;
 }
 
+/*
+ * The match context every preg_* match runs under: php applies
+ * pcre.backtrack_limit as PCRE2's match limit and pcre.recursion_limit as its
+ * depth limit -- which php's JIT, on by default, does not consult, so the depth
+ * limit only binds here when pcre.jit is off. Read per match: an ini_set()
+ * between two calls is seen by the second.
+ */
+static pcre2_match_context *PcreMatchCtx(ph7_vm *pVm)
+{
+	pcre2_match_context *pCtx = (pcre2_match_context *)pVm->pPcreMatchCtx;
+	sxi64 iDepth;
+	if( pCtx == 0 ){
+		pCtx = pcre2_match_context_create(NULL);
+		if( pCtx == 0 ){
+			return 0;
+		}
+		pVm->pPcreMatchCtx = pCtx;
+	}
+	pcre2_set_match_limit(pCtx,(uint32_t)pVm->iPcreBacktrackLimit);
+	iDepth = pVm->bPcreJit ? 0xFFFFFFFF : pVm->iPcreRecursionLimit;
+	pcre2_set_depth_limit(pCtx,(uint32_t)iDepth);
+	return pCtx;
+}
+PH7_PRIVATE void PH7_PcreVmRelease(ph7_vm *pVm)
+{
+	if( pVm->pPcreMatchCtx ){
+		pcre2_match_context_free((pcre2_match_context *)pVm->pPcreMatchCtx);
+		pVm->pPcreMatchCtx = 0;
+	}
+}
+
 /* ===== Map PCRE2 match error to PHP error code ===== */
 static void PcreSetMatchError(ph7_vm *pVm, int rc)
 {
@@ -556,7 +587,7 @@ PH7_PRIVATE sxi32 PH7_PcreMatchQuiet(ph7_context *pCtx,const char *zPat,int nPat
 	if( pMatchData == 0 ){
 		return SXERR_INVALID;
 	}
-	rc = pcre2_match(pCode,(PCRE2_SPTR)zSub,(PCRE2_SIZE)nSub,0,0,pMatchData,NULL);
+	rc = pcre2_match(pCode,(PCRE2_SPTR)zSub,(PCRE2_SIZE)nSub,0,0,pMatchData,PcreMatchCtx(pCtx->pVm));
 	pcre2_match_data_free(pMatchData);
 	if( rc < 0 ){
 		if( rc != PCRE2_ERROR_NOMATCH ){
@@ -615,7 +646,7 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 		return PH7_OK;
 	}
 	rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-		startOffset, 0, pMatchData, NULL);
+		startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 	if( rc < 0 ){
 		if( rc != PCRE2_ERROR_NOMATCH ){
 			PcreSetMatchError(pCtx->pVm, rc);
@@ -710,7 +741,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
 				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-					startOffset, 0, pMatchData, NULL);
+					startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
@@ -752,7 +783,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
 				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-					startOffset, 0, pMatchData, NULL);
+					startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
@@ -932,7 +963,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 			break; /* Last piece gets the remainder */
 		}
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, NULL);
+			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1131,7 +1162,7 @@ static int PcreDoReplace(
 		PCRE2_SIZE *ovector;
 		if( limit >= 0 && nReplacements >= limit ) break;
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, NULL);
+			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1499,7 +1530,7 @@ static sxi32 PcreDoCallbackReplace(
 
 		if( limit >= 0 && nReplacements >= limit ) break;
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, NULL);
+			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1864,7 +1895,7 @@ static int PH7_builtin_preg_grep(ph7_context *pCtx, int nArg, ph7_value **apArg)
 			break;
 		}
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			0, 0, pMatchData, NULL);
+			0, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 && rc != PCRE2_ERROR_NOMATCH ){
 			/* php stops the walk at a failed match and answers what it kept */
 			PcreSetMatchError(pCtx->pVm, rc);
