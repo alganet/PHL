@@ -18,7 +18,7 @@
 +..F.................S..S...............................FS...... 315 / 805 ( 39%)
 +.........................................S..........F....S...F. 378 / 805 ( 46%)
 +F......F....................................................... 441 / 805 ( 54%)
-+.................F.........................................F... 504 / 805 ( 62%)
++...........................................................F... 504 / 805 ( 62%)
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
 -.................................................S..S....S.S... 693 / 805 ( 86%)
@@ -32,7 +32,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 22 failures:
++There were 21 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -393,13 +393,15 @@
 -+Test Runner Triggered Warning (XDEBUG_MODE=coverage (environment variable) or xdebug.mode=coverage (PHP configuration setting) has to be set)
 -+PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt:27
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +10) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -448,15 +450,13 @@
 + Test Runner Finished
 +-PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/event/php-deprecated.phpt:27
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +12) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -498,7 +498,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +472,227 @@
+@@ -78,6 +472,202 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -583,32 +583,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+17) @ROOT@/tests/end-to-end/logging/testdox/testdox-case-with-dollar-sign.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Time: @TIME@, Memory: @MEM@
-+
-+ Case With Dollar Sign (PHPUnit\TestFixture\CaseWithDollarSign)
-+- ✔ The "$12.34" is used for this test
-+- ✔ The "Some text before the price $5.67" is used for this test
-+- ✔ The "Dollar sign followed by letter $Q" is used for this test
-+- ✔ The "Alone $ surrounded by spaces" is used for this test
-++ ✔ The "\2.34" is used for this test
-++ ✔ The "Some text before the price \.67" is used for this test
-++ ✔ The "Dollar sign followed by letter \$Q" is used for this test
-++ ✔ The "Alone \$ surrounded by spaces" is used for this test
-+
-+ OK (4 tests, 4 assertions)
-+
-+@ROOT@/tests/end-to-end/logging/testdox/testdox-case-with-dollar-sign.phpt:23
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+18) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
++17) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -638,7 +613,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+19) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
++18) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -654,7 +629,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+20) @ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt
++19) @ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -675,7 +650,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+21) @ROOT@/tests/end-to-end/regression/5991.phpt
++20) @ROOT@/tests/end-to-end/regression/5991.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -696,7 +671,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+22) @ROOT@/tests/end-to-end/regression/6311.phpt
++21) @ROOT@/tests/end-to-end/regression/6311.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -725,5 +700,5 @@
 +
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 22, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 21, Skipped: 16.
  @exit@ 1

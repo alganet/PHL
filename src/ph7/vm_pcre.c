@@ -1017,6 +1017,43 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 }
 
 /* ===== Helper: expand backreferences in replacement string ===== */
+/* php's preg_get_backref(): `\N`, `$N` and `${N}` with N one or two digits --
+ * the second digit is taken whether or not the pattern has that many groups. A
+ * NUL (or the end) right after the introducer is never a reference. */
+static int PcreReplBackref(const char **pz, const char *zEnd, int *pRef)
+{
+	const char *z = *pz;
+	int bBrace = 0;
+	if( z + 1 >= zEnd || z[1] == 0 ){
+		return 0;
+	}
+	if( z[0] == '$' && z[1] == '{' ){
+		bBrace = 1;
+		z++;
+	}
+	z++;
+	if( z < zEnd && *z >= '0' && *z <= '9' ){
+		*pRef = *z - '0';
+		z++;
+	}else{
+		return 0;
+	}
+	if( z < zEnd && *z >= '0' && *z <= '9' ){
+		*pRef = *pRef * 10 + (*z - '0');
+		z++;
+	}
+	if( bBrace ){
+		if( z >= zEnd || *z != '}' ){
+			return 0;
+		}
+		z++;
+	}
+	*pz = z;
+	return 1;
+}
+/* php's copy walk: a `\` or `$` right after a copied backslash replaces that
+ * backslash, so `\\` is `\`, `\$1` is `$1` and `$$1` is `$` and group one. A
+ * reference past the groups the match counted expands to nothing. */
 static void PcreExpandBackrefs(
 	SyBlob *pOut,
 	const char *zRepl, int nReplLen,
@@ -1025,80 +1062,26 @@ static void PcreExpandBackrefs(
 {
 	const char *zEnd = &zRepl[nReplLen];
 	const char *z = zRepl;
+	char cLast = 0;
+	int iRef;
 
 	while( z < zEnd ){
-		if( *z == '\\' && z + 1 < zEnd ){
-			if( z[1] >= '0' && z[1] <= '9' ){
-				int g = z[1] - '0';
-				if( g < nGroups && ovector[2*g] != PCRE2_UNSET ){
-					SyBlobAppend(pOut, &zSubject[ovector[2*g]],
-						(sxu32)(ovector[2*g+1] - ovector[2*g]));
-				}
-				z += 2;
+		if( *z == '\\' || *z == '$' ){
+			if( cLast == '\\' ){
+				((char *)SyBlobData(pOut))[SyBlobLength(pOut) - 1] = *z++;
+				cLast = 0;
 				continue;
 			}
-			if( z[1] == '\\' ){
-				SyBlobAppend(pOut, "\\", 1);
-				z += 2;
-				continue;
-			}
-			/* Not a backreference — emit literally */
-			SyBlobAppend(pOut, z, 1);
-			z++;
-			continue;
-		}
-		if( *z == '$' && z + 1 < zEnd ){
-			if( z[1] == '$' ){
-				SyBlobAppend(pOut, "$", 1);
-				z += 2;
-				continue;
-			}
-			if( z[1] == '{' ){
-				/* ${N} form */
-				const char *p = z + 2;
-				int g = 0;
-				while( p < zEnd && *p >= '0' && *p <= '9' ){
-					g = g * 10 + (*p - '0');
-					p++;
-				}
-				if( p < zEnd && *p == '}' ){
-					if( g < nGroups && ovector[2*g] != PCRE2_UNSET ){
-						SyBlobAppend(pOut, &zSubject[ovector[2*g]],
-							(sxu32)(ovector[2*g+1] - ovector[2*g]));
-					}
-					z = p + 1;
-					continue;
-				}
-				/* Not a valid ${N} — emit literally */
-				SyBlobAppend(pOut, z, 1);
-				z++;
-				continue;
-			}
-			if( z[1] >= '0' && z[1] <= '9' ){
-				/* $N or $NN */
-				int g = z[1] - '0';
-				z += 2;
-				/* Check for second digit */
-				if( z < zEnd && *z >= '0' && *z <= '9' ){
-					int g2 = g * 10 + (*z - '0');
-					if( g2 < nGroups ){
-						g = g2;
-						z++;
-					}
-				}
-				if( g < nGroups && ovector[2*g] != PCRE2_UNSET ){
-					SyBlobAppend(pOut, &zSubject[ovector[2*g]],
-						(sxu32)(ovector[2*g+1] - ovector[2*g]));
+			if( PcreReplBackref(&z, zEnd, &iRef) ){
+				if( iRef < nGroups && ovector[2*iRef] != PCRE2_UNSET ){
+					SyBlobAppend(pOut, &zSubject[ovector[2*iRef]],
+						(sxu32)(ovector[2*iRef+1] - ovector[2*iRef]));
 				}
 				continue;
 			}
-			/* Not a backreference */
-			SyBlobAppend(pOut, z, 1);
-			z++;
-			continue;
 		}
 		SyBlobAppend(pOut, z, 1);
-		z++;
+		cLast = *z++;
 	}
 }
 

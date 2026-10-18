@@ -18,9 +18,8 @@
 +...........................F................................. 1708 / 3328 ( 51%)
 +....................................................E........ 1769 / 3328 ( 53%)
  ............................................................. 1830 / 3328 ( 54%)
--............................................................. 1891 / 3328 ( 56%)
+ ............................................................. 1891 / 3328 ( 56%)
 -............................................................. 1952 / 3328 ( 58%)
-+............FF............................................... 1891 / 3328 ( 56%)
 +.............E............................................... 1952 / 3328 ( 58%)
  ............................................................. 2013 / 3328 ( 60%)
  ............................................................. 2074 / 3328 ( 62%)
@@ -101,7 +100,7 @@
  --
  
 -There were 10 failures:
-+There were 23 failures:
++There were 21 failures:
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
@@ -139,10 +138,11 @@
 ++
 +
 + Use the option --with-all-dependencies (-W) to allow upgrades, downgrades and removals for packages currently locked to specific versions.
-+
-+@ROOT@/tests/Composer/Test/InstallerTest.php:489
-+@ROOT@/tests/Composer/Test/InstallerTest.php:256
-+
+ 
+ @ROOT@/tests/Composer/Test/InstallerTest.php:489
+ @ROOT@/tests/Composer/Test/InstallerTest.php:256
+ 
+-9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
 +9) Composer\Test\InstallerTest::testIntegrationWithPoolOptimizer with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
@@ -196,11 +196,10 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo-baz --ignore-platform-req=ext-foo-bar` to temporarily ignore these required extensions.
 ++    - b/b 1.0.1 requires ext-foo-bar 10.* -> it has the wrong version installed (5.0.3 provided by __root__ 1.0.0+no-version-set).
- 
- @ROOT@/tests/Composer/Test/InstallerTest.php:489
- @ROOT@/tests/Composer/Test/InstallerTest.php:256
- 
--9) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
++
++@ROOT@/tests/Composer/Test/InstallerTest.php:489
++@ROOT@/tests/Composer/Test/InstallerTest.php:256
++
 +12) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "solver-problems-with-disabled-platform.test" ('solver-problems-with-disabled...m.test', 'Test the error output of solv...mplex.', null, array(array(array('package', array(array('dependency/pkg', '1.0.0', array('^8')), array('dependency/pkg2', '1.0.0', array('^8')), array('dependency/pkg3', '1.0.0', array('1002.*')), array('dependency/pkg4', '1.0.0', array('1001.*')), array('dependency/pkg5', '1.0.0', array('1.0.0')), array('dependency/pkg6', '1.0.0', array('^8'))))), array('1.*', '1.*', '1.*', '1.*', '1.*', '1.*', '^8', '^8', '1002.*', '1001.*', '1.0.0', '^8'), array(array(false, '8.0.3', false, false, false, false))), array(), array(), 'update', array(), null, 'Loading composer repositories...sions.', null, '', 2)
  Failed asserting that string matches format description.
  --- Expected
@@ -227,7 +226,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +569,151 @@
+@@ -455,14 +569,124 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -306,34 +305,7 @@
 +@ROOT@/tests/Composer/Test/InstallerTest.php:489
 +@ROOT@/tests/Composer/Test/InstallerTest.php:272
 +
-+17) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+ '{\n
-+     "foo": "bar",\n
-+-    "bar": "$1baz"\n
-++    "bar": "\baz"\n
-+ }\n
-+ '
-+
-+@ROOT@/tests/Composer/Test/Json/JsonManipulatorTest.php:3036
-+
-+18) Composer\Test\Json\JsonManipulatorTest::testAddMainKeyWithContentHavingDollarSignFollowedByDigit2
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+ '{\n
-+-    "foo": "$1bar"\n
-++    "foo": "\bar"\n
-+ }\n
-+ '
-+
-+@ROOT@/tests/Composer/Test/Json/JsonManipulatorTest.php:3048
-+
-+19) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesOutput
++17) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesOutput
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -344,7 +316,7 @@
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:31
 +
-+20) Composer\Test\Util\ProcessExecutorTest::testExecuteOutputsIfNotCaptured
++18) Composer\Test\Util\ProcessExecutorTest::testExecuteOutputsIfNotCaptured
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -355,16 +327,16 @@
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:40
 +
-+21) Composer\Test\Util\ProcessExecutorTest::testUseIOIsNotNullAndIfNotCaptured
++19) Composer\Test\Util\ProcessExecutorTest::testUseIOIsNotNullAndIfNotCaptured
 +Expectation failed for method name is "writeRaw" when invoked 1 time(s).
 +Method was expected to be called 1 times, actually called 0 times.
 +
-+22) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesStderr
++20) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesStderr
 +Failed asserting that '' contains "foo: No such file or directory".
 +
 +@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:58
 +
-+23) Composer\Test\Util\ProcessExecutorTest::testConsoleIODoesNotFormatSymfonyConsoleStyle
++21) Composer\Test\Util\ProcessExecutorTest::testConsoleIODoesNotFormatSymfonyConsoleStyle
 +Failed asserting that two strings are identical.
 +--- Expected
 ++++ Actual
@@ -377,7 +349,7 @@
 +
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7359, Errors: 18, Failures: 23, Skipped: 6.
++Tests: 3328, Assertions: 7359, Errors: 18, Failures: 21, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  
