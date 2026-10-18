@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3481 @@
+@@ -5,67 +5,3395 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -56,8 +56,8 @@
 +....................E......SE..EEE..E.WEE.E...EE...E..SSSSEEW 1403 / 3485 ( 40%)
 +E....E....S...EE.W......EE..........E.E..........E........... 1464 / 3485 ( 42%)
 +....E.E............EW..E............E...ES....WE...EE.....W.W 1525 / 3485 ( 43%)
-+.WSE...................E..E.....SSSSS...........WE........... 1586 / 3485 ( 45%)
-+.......E...E.SEE........EEE....E.....E..EEEE..E.............S 1647 / 3485 ( 47%)
++.WSW...................E..E.....SSSSS...........WE........... 1586 / 3485 ( 45%)
++.......E...E.SEW........EEE....E.....E..EEEE..E.............S 1647 / 3485 ( 47%)
 +.....E................E..E...............E........E..E....W.. 1708 / 3485 ( 49%)
 +................................................E.........SS. 1769 / 3485 ( 50%)
 +........E..........EES..........................EE...E....... 1830 / 3485 ( 52%)
@@ -96,7 +96,7 @@
 -.................SS.....................S.................... 3355 / 3485 ( 96%)
 -............................................................. 3416 / 3485 ( 98%)
 +.................SS........F............S.................... 3355 / 3485 ( 96%)
-+..........W..............................EEEE................ 3416 / 3485 ( 98%)
++..........W.................................................. 3416 / 3485 ( 98%)
  ..SS......................................................... 3477 / 3485 ( 99%)
  ........                                                      3485 / 3485 (100%)
  
@@ -105,7 +105,7 @@
 -OK, but there were issues!
 -Tests: 3485, Assertions: 12005, Skipped: 59, Incomplete: 2.
 -@exit@ 0
-+There were 246 errors:
++There were 240 errors:
 +
 +1) Doctrine\Tests\ORM\Cache\DefaultEntityHydratorTest::testLoadProxy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
@@ -2642,19 +2642,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH10336Test.php:35
 +
-+201) Doctrine\Tests\ORM\Functional\Ticket\GH10473Test::testMappedSuperclassAssociationsCanBeResolvedToEntities
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/src/EntityManager.php:224
-+@ROOT@/tests/Tests/ORM/Functional/Ticket/GH10473Test.php:28
-+
-+202) Doctrine\Tests\ORM\Functional\Ticket\GH10808Test::testDQLDeferredEagerLoad
++201) Doctrine\Tests\ORM\Functional\Ticket\GH10808Test::testDQLDeferredEagerLoad
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2668,7 +2656,7 @@
 +@ROOT@/src/AbstractQuery.php:772
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH10808Test.php:46
 +
-+203) Doctrine\Tests\ORM\Functional\Ticket\GH10889Test::testIssue
++202) Doctrine\Tests\ORM\Functional\Ticket\GH10889Test::testIssue
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2682,7 +2670,7 @@
 +@ROOT@/src/AbstractQuery.php:688
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH10889Test.php:42
 +
-+204) Doctrine\Tests\ORM\Functional\Ticket\GH11149\GH11149Test::testFetchEagerModeWithIndexBy
++203) Doctrine\Tests\ORM\Functional\Ticket\GH11149\GH11149Test::testFetchEagerModeWithIndexBy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2703,7 +2691,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH11149/GH11149Test.php:34
 +
-+205) Doctrine\Tests\ORM\Functional\Ticket\GH11386\GH11386Test::testInitializeClonedProxy
++204) Doctrine\Tests\ORM\Functional\Ticket\GH11386\GH11386Test::testInitializeClonedProxy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2716,7 +2704,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH11386/GH11386Test.php:35
 +
-+206) Doctrine\Tests\ORM\Functional\Ticket\GH11524Test::testPostLoadCalledOnProxy
++205) Doctrine\Tests\ORM\Functional\Ticket\GH11524Test::testPostLoadCalledOnProxy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2729,29 +2717,14 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH11524Test.php:41
 +
-+207) Doctrine\Tests\ORM\Functional\Ticket\GH12166\GH12166Test::testProxyWithReadonlyIdIsNotInitializedImmediately
++206) Doctrine\Tests\ORM\Functional\Ticket\GH12166\GH12166Test::testProxyWithReadonlyIdIsNotInitializedImmediately
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/src/EntityManager.php:404
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH12166/GH12166Test.php:17
 +
-+208) Doctrine\Tests\ORM\Functional\Ticket\GH12174Test::testMappedSuperclassNameCanBeUsedToResolveTargetEntityClass
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/src/EntityManager.php:224
-+@ROOT@/tests/Tests/OrmFunctionalTestCase.php:523
-+@ROOT@/tests/Tests/OrmFunctionalTestCase.php:521
-+@ROOT@/tests/Tests/OrmFunctionalTestCase.php:493
-+@ROOT@/tests/Tests/ORM/Functional/Ticket/GH12174Test.php:32
-+
-+209) Doctrine\Tests\ORM\Functional\Ticket\GH5562Test::testCacheShouldBeUpdatedWhenAssociationChanges
++207) Doctrine\Tests\ORM\Functional\Ticket\GH5562Test::testCacheShouldBeUpdatedWhenAssociationChanges
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2761,7 +2734,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH5562Test.php:53
 +
-+210) Doctrine\Tests\ORM\Functional\Ticket\GH5742Test::testUpdateOneToOneToNewEntityBeforePreviousEntityCanBeRemoved
++208) Doctrine\Tests\ORM\Functional\Ticket\GH5742Test::testUpdateOneToOneToNewEntityBeforePreviousEntityCanBeRemoved
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2774,7 +2747,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH5742Test.php:52
 +
-+211) Doctrine\Tests\ORM\Functional\Ticket\GH5742Test::testManyToManyCollectionUpdateBeforeRemoval
++209) Doctrine\Tests\ORM\Functional\Ticket\GH5742Test::testManyToManyCollectionUpdateBeforeRemoval
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2787,7 +2760,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH5742Test.php:86
 +
-+212) Doctrine\Tests\ORM\Functional\Ticket\GH5998Test::testIssue
++210) Doctrine\Tests\ORM\Functional\Ticket\GH5998Test::testIssue
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2800,7 +2773,7 @@
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH5998Test.php:53
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH5998Test.php:34
 +
-+213) Doctrine\Tests\ORM\Functional\Ticket\GH6217Test::testLoadingOfSecondLevelCacheOnEagerAssociations
++211) Doctrine\Tests\ORM\Functional\Ticket\GH6217Test::testLoadingOfSecondLevelCacheOnEagerAssociations
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2814,7 +2787,7 @@
 +@ROOT@/src/EntityRepository.php:110
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6217Test.php:48
 +
-+214) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testFind
++212) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testFind
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2827,7 +2800,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6402Test.php:28
 +
-+215) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testQuery
++213) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testQuery
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2841,7 +2814,7 @@
 +@ROOT@/src/AbstractQuery.php:688
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6402Test.php:38
 +
-+216) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testFindWithSubClass
++214) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testFindWithSubClass
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2854,7 +2827,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6402Test.php:48
 +
-+217) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testQueryWithSubClass
++215) Doctrine\Tests\ORM\Functional\Ticket\GH6402Test::testQueryWithSubClass
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2868,7 +2841,7 @@
 +@ROOT@/src/AbstractQuery.php:688
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6402Test.php:58
 +
-+218) Doctrine\Tests\ORM\Functional\Ticket\GH6499OneToOneRelationshipTest::testIssue
++216) Doctrine\Tests\ORM\Functional\Ticket\GH6499OneToOneRelationshipTest::testIssue
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2881,7 +2854,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH6499OneToOneRelationshipTest.php:33
 +
-+219) Doctrine\Tests\ORM\Functional\Ticket\GH7062Test::testEntityWithAssociationKeyIdentityCanBeUpdated
++217) Doctrine\Tests\ORM\Functional\Ticket\GH7062Test::testEntityWithAssociationKeyIdentityCanBeUpdated
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2895,7 +2868,7 @@
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH7062Test.php:68
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH7062Test.php:45
 +
-+220) Doctrine\Tests\Functional\Ticket\GH7661Test::testIndexByAssociation
++218) Doctrine\Tests\Functional\Ticket\GH7661Test::testIndexByAssociation
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2912,7 +2885,7 @@
 +@ROOT@/vendor/doctrine/collections/src/AbstractLazyCollection.php:130
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH7661Test.php:46
 +
-+221) Doctrine\Tests\ORM\Functional\Ticket\GH7735Test::findByReturnsCachedEntity
++219) Doctrine\Tests\ORM\Functional\Ticket\GH7735Test::findByReturnsCachedEntity
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2922,14 +2895,14 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH7735Test.php:45
 +
-+222) Doctrine\Tests\ORM\Functional\Ticket\GH7869Test::testDQLDeferredEagerLoad
++220) Doctrine\Tests\ORM\Functional\Ticket\GH7869Test::testDQLDeferredEagerLoad
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/src/UnitOfWork.php:2568
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH7869Test.php:60
 +
-+223) Doctrine\Tests\ORM\Functional\Ticket\GH8415Test::testAssociationIsBasedOnBaseClass
++221) Doctrine\Tests\ORM\Functional\Ticket\GH8415Test::testAssociationIsBasedOnBaseClass
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2943,7 +2916,7 @@
 +@ROOT@/src/AbstractQuery.php:737
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH8415Test.php:39
 +
-+224) Doctrine\Tests\ORM\Functional\Ticket\GH8443Test::testJoinRootEntityWithOnlyOneEntityInHierarchy
++222) Doctrine\Tests\ORM\Functional\Ticket\GH8443Test::testJoinRootEntityWithOnlyOneEntityInHierarchy
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2957,7 +2930,7 @@
 +@ROOT@/src/AbstractQuery.php:772
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/GH8443Test.php:80
 +
-+225) Doctrine\Tests\ORM\Functional\Ticket\SwitchContextWithFilter\SwitchContextTest::testSwitchContext
++223) Doctrine\Tests\ORM\Functional\Ticket\SwitchContextWithFilter\SwitchContextTest::testSwitchContext
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2965,7 +2938,7 @@
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/SwitchContextWithFilter/SwitchContextTest.php:66
 +@ROOT@/tests/Tests/ORM/Functional/Ticket/SwitchContextWithFilter/SwitchContextTest.php:91
 +
-+226) Doctrine\Tests\ORM\Functional\TypeValueSqlTest::testTypeValueSqlWithAssociations
++224) Doctrine\Tests\ORM\Functional\TypeValueSqlTest::testTypeValueSqlWithAssociations
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2978,7 +2951,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/TypeValueSqlTest.php:108
 +
-+227) Doctrine\Tests\ORM\Functional\ValueConversionType\ManyToManyCompositeIdForeignKeyTest::testThatTheCollectionFromOwningToInversedIsLoaded
++225) Doctrine\Tests\ORM\Functional\ValueConversionType\ManyToManyCompositeIdForeignKeyTest::testThatTheCollectionFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -2996,7 +2969,7 @@
 +@ROOT@/src/PersistentCollection.php:391
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/ManyToManyCompositeIdForeignKeyTest.php:149
 +
-+228) Doctrine\Tests\ORM\Functional\ValueConversionType\ManyToManyCompositeIdForeignKeyTest::testThatTheCollectionFromInversedToOwningIsLoaded
++226) Doctrine\Tests\ORM\Functional\ValueConversionType\ManyToManyCompositeIdForeignKeyTest::testThatTheCollectionFromInversedToOwningIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3009,7 +2982,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/ManyToManyCompositeIdForeignKeyTest.php:155
 +
-+229) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdForeignKeyTest::testThatTheProxyFromOwningToInversedIsLoaded
++227) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdForeignKeyTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3024,7 +2997,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToManyCompositeIdForeignKeyTest.php:142
 +
-+230) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdForeignKeyTest::testThatTheCollectionFromInversedToOwningIsLoaded
++228) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdForeignKeyTest::testThatTheCollectionFromInversedToOwningIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3037,7 +3010,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToManyCompositeIdForeignKeyTest.php:157
 +
-+231) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdTest::testThatTheProxyFromOwningToInversedIsLoaded
++229) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyCompositeIdTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3050,7 +3023,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToManyCompositeIdTest.php:105
 +
-+232) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyTest::testThatTheProxyFromOwningToInversedIsLoaded
++230) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToManyTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3063,7 +3036,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToManyTest.php:101
 +
-+233) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdForeignKeyTest::testThatTheProxyFromOwningToInversedIsLoaded
++231) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdForeignKeyTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3078,7 +3051,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToOneCompositeIdForeignKeyTest.php:142
 +
-+234) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdForeignKeyTest::testThatTheEntityFromInversedToOwningIsEagerLoaded
++232) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdForeignKeyTest::testThatTheEntityFromInversedToOwningIsEagerLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3092,7 +3065,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToOneCompositeIdForeignKeyTest.php:155
 +
-+235) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdTest::testThatTheProxyFromOwningToInversedIsLoaded
++233) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneCompositeIdTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3105,7 +3078,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToOneCompositeIdTest.php:105
 +
-+236) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneTest::testThatTheProxyFromOwningToInversedIsLoaded
++234) Doctrine\Tests\ORM\Functional\ValueConversionType\OneToOneTest::testThatTheProxyFromOwningToInversedIsLoaded
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3118,7 +3091,7 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/ValueConversionType/OneToOneTest.php:101
 +
-+237) Doctrine\Tests\ORM\Hydration\ObjectHydratorTest::testCreatesProxyForLazyLoadingWithForeignKeys
++235) Doctrine\Tests\ORM\Hydration\ObjectHydratorTest::testCreatesProxyForLazyLoadingWithForeignKeys
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3130,7 +3103,7 @@
 +@ROOT@/src/Internal/Hydration/AbstractHydrator.php:176
 +@ROOT@/tests/Tests/ORM/Hydration/ObjectHydratorTest.php:1048
 +
-+238) Doctrine\Tests\ORM\Hydration\ObjectHydratorTest::testCreatesProxyForLazyLoadingWithForeignKeysWithAliasedProductEntity
++236) Doctrine\Tests\ORM\Hydration\ObjectHydratorTest::testCreatesProxyForLazyLoadingWithForeignKeysWithAliasedProductEntity
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
@@ -3142,94 +3115,29 @@
 +@ROOT@/src/Internal/Hydration/AbstractHydrator.php:176
 +@ROOT@/tests/Tests/ORM/Hydration/ObjectHydratorTest.php:1101
 +
-+239) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testReferenceProxyDelegatesLoadingToThePersister
++237) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testReferenceProxyDelegatesLoadingToThePersister
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/tests/Tests/ORM/Proxy/ProxyFactoryTest.php:87
 +
-+240) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testFailedProxyLoadingDoesNotMarkTheProxyAsInitialized
++238) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testFailedProxyLoadingDoesNotMarkTheProxyAsInitialized
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/tests/Tests/ORM/Proxy/ProxyFactoryTest.php:144
 +
-+241) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testFailedProxyCloningDoesNotMarkTheProxyAsInitialized
++239) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testFailedProxyCloningDoesNotMarkTheProxyAsInitialized
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/tests/Tests/ORM/Proxy/ProxyFactoryTest.php:181
 +
-+242) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testProxyFactoryAcceptsNullProxyArgsWhenNativeLazyObjectsAreEnabled
++240) Doctrine\Tests\ORM\Proxy\ProxyFactoryTest::testProxyFactoryAcceptsNullProxyArgsWhenNativeLazyObjectsAreEnabled
 +Error: ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)
 +
 +@ROOT@/src/Proxy/ProxyFactory.php:217
 +@ROOT@/tests/Tests/ORM/Proxy/ProxyFactoryTest.php:252
-+
-+243) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanResolveTargetEntity
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:48
-+
-+244) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testResolveTargetEntityListenerCanRetrieveTargetEntityByInterfaceName
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/src/EntityManager.php:224
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:58
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:125
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:208
-+@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:68
-+
-+245) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testAssertTableColumnsAreNotAddedInManyToMany
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:81
-+
-+246) Doctrine\Tests\ORM\Tools\ResolveTargetEntityListenerTest::testDoesResolveTargetEntitiesInDQLAlsoWithInterfaces
-+Error: Cannot indirectly modify readonly property Doctrine\ORM\Mapping\AssociationMapping::$fieldName
-+
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:94
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:74
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:250
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:318
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:187
-+@ROOT@/src/EntityManager.php:224
-+@ROOT@/src/Tools/ResolveTargetEntityListener.php:58
-+@ROOT@/vendor/doctrine/event-manager/src/EventManager.php:34
-+@ROOT@/src/Mapping/ClassMetadataFactory.php:125
-+@ROOT@/vendor/doctrine/persistence/src/Mapping/AbstractClassMetadataFactory.php:208
-+@ROOT@/src/EntityManager.php:224
-+@ROOT@/src/Query/Parser.php:1709
-+@ROOT@/src/Query/Parser.php:1537
-+@ROOT@/src/Query/Parser.php:1306
-+@ROOT@/src/Query/Parser.php:848
-+@ROOT@/src/Query/Parser.php:819
-+@ROOT@/src/Query/Parser.php:243
-+@ROOT@/src/Query/Parser.php:335
-+@ROOT@/src/Query.php:248
-+@ROOT@/src/Query.php:717
-+@ROOT@/src/Query.php:178
-+@ROOT@/tests/Tests/ORM/Tools/ResolveTargetEntityListenerTest.php:102
 +
 +--
 +
@@ -3360,7 +3268,7 @@
 +
 +--
 +
-+49 tests triggered 3 PHP warnings:
++51 tests triggered 3 PHP warnings:
 +
 +1) @ROOT@/src/Mapping/ClassMetadata.php:2261
 +Attempt to read property "options" on null
@@ -3400,8 +3308,14 @@
 +* Doctrine\Tests\ORM\Functional\Ticket\GH10454Test::testProtectedPropertyMustNotBeInheritedAndReconfigured#Entity class that redeclares a protected field inherited from a mapped superclass
 +  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10454Test.php:17
 +
++* Doctrine\Tests\ORM\Functional\Ticket\GH10473Test::testMappedSuperclassAssociationsCanBeResolvedToEntities
++  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10473Test.php:14
++
 +* Doctrine\Tests\ORM\Functional\Ticket\GH11135Test::testOverrideInheritsDeclaringClass (2 times)
 +  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH11135Test.php:23
++
++* Doctrine\Tests\ORM\Functional\Ticket\GH12174Test::testMappedSuperclassNameCanBeUsedToResolveTargetEntityClass (2 times)
++  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH12174Test.php:39
 +
 +* Doctrine\Tests\ORM\Functional\Ticket\GH5998Test::testIssue (3 times)
 +  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH5998Test.php:31
@@ -3520,5 +3434,5 @@
 +Undefined array key "unsigned"
 +
 +ERRORS!
-+Tests: 3485, Assertions: 10464, Errors: 246, Failures: 12, Warnings: 3, Skipped: 61, Incomplete: 2.
++Tests: 3485, Assertions: 10505, Errors: 240, Failures: 12, Warnings: 3, Skipped: 61, Incomplete: 2.
 +@exit@ 2

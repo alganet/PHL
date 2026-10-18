@@ -2307,7 +2307,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							VmInstr *pNextI = pInstr + 1;
 							int bStoreI = (pNextI->iOp == PH7_OP_STORE && pNextI->iP2 != 0);
 							int bCoalI = pNextI->iOp == PH7_OP_NULLC_JMP;
-							int bUnsetBase = pInstr->iP2 == PH7_MEMBER_READ
+							/* The next op being an unset()'s subscript is not enough: a
+							 * property read as the KEY (`unset($a[$this->k])`) is followed
+							 * by that same op. Only the container the unset reaches
+							 * through carries the unset-container mark (bRefSrc 5). */
+							int bUnsetBase = pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc == 5
 								&& pNextI->iOp == PH7_OP_LOAD_IDX && VM_IDX_IS_UNSET(pNextI->iP2);
 							int bBaseW = bUnsetBase
 								|| (pInstr->iP2 == PH7_MEMBER_WRITE

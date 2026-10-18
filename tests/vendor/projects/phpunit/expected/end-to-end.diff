@@ -12,12 +12,11 @@
 -.......................F...............S................S...... 315 / 805 ( 39%)
 -.........................................S..........F....S..... 378 / 805 ( 46%)
 -....................S...........SS............................. 441 / 805 ( 54%)
--............................................................... 504 / 805 ( 62%)
 +..F.....FS...S....................................S............ 252 / 805 ( 31%)
 +..F.................S..S...............................FS...... 315 / 805 ( 39%)
 +.........................................S..........F....S...F. 378 / 805 ( 46%)
 +F......F....................................................... 441 / 805 ( 54%)
-+...........................................................F... 504 / 805 ( 62%)
+ ............................................................... 504 / 805 ( 62%)
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
 -.................................................S..S....S.S... 693 / 805 ( 86%)
@@ -30,7 +29,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 16 failures:
++There were 15 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -313,15 +312,13 @@
 -+Test Runner Triggered Warning (XDEBUG_MODE=coverage (environment variable) or xdebug.mode=coverage (PHP configuration setting) has to be set)
 -+PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt:27
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +8) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -407,18 +404,20 @@
 + Test Runner Execution Finished
 + Test Runner Finished
 + PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +11) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +394,133 @@
+@@ -78,6 +394,103 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -503,37 +502,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+15) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Runtime:       PHP 8.5.0
-+ Configuration: @ROOT@/tests/end-to-end/_files/with_environment_variable/phpunit.xml
-+
-+-...............                                                   15 / 15 (100%)
-++..........F....                                                   15 / 15 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+-OK (15 tests, 42 assertions)
-++There was 1 failure:
-++
-++1) PHPUnit\TestFixture\requires_environment_variable\WithEnvironmentVariableTest::testBAZShouldHaveBeenErased
-++Failed asserting that true is false.
-++
-++@ROOT@/tests/end-to-end/_files/with_environment_variable/WithEnvironmentVariableTest.php:93
-++
-++FAILURES!
-++Tests: 15, Assertions: 41, Failures: 1.
-+
-+@ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt:19
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+16) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
++15) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -551,5 +520,5 @@
 +
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 16, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 15, Skipped: 16.
  @exit@ 1
