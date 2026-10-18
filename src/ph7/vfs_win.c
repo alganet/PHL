@@ -345,12 +345,87 @@ static int WinVfs_Rename(const char *zOld,const char *zNew)
 	return rc ? PH7_OK : - 1;
 }
 /* int (*xRealpath)(const char *,ph7_context *) */
+/*
+ * tsrm_realpath on Windows rebuilds the path one component at a time from what
+ * FindFirstFileEx answers for it: the name AS STORED (its case, and the long form of
+ * an 8.3 alias), so realpath('F.TXT') is the file's own `f.txt`. A component it
+ * cannot find makes the whole answer false. zFull holds GetFullPathNameW's answer
+ * and is rewritten in place into zOut (nOut WCHARs).
+ */
+static int WinRealpathCase(const WCHAR *zFull,WCHAR *zOut,DWORD nOut)
+{
+	DWORD i = 0,o = 0,nRoot;
+	if( zFull[0] == L'\\' && zFull[1] == L'\\' ){
+		/* \\server\share\ is the root of a UNC path */
+		int nSep = 0;
+		nRoot = 2;
+		while( zFull[nRoot] && nSep < 2 ){
+			if( zFull[nRoot] == L'\\' ){ nSep++; }
+			nRoot++;
+		}
+	}else if( zFull[0] && zFull[1] == L':' && zFull[2] == L'\\' ){
+		nRoot = 3;
+	}else{
+		return 0;
+	}
+	if( nRoot >= nOut ){
+		return 0;
+	}
+	for( ; i < nRoot ; ++i ){
+		zOut[o++] = zFull[i];
+	}
+	while( zFull[i] ){
+		WIN32_FIND_DATAW sData;
+		HANDLE hFind;
+		DWORD nStart = o,j;
+		while( zFull[i] && zFull[i] != L'\\' ){
+			if( o + 1 >= nOut ){ return 0; }
+			zOut[o++] = zFull[i++];
+		}
+		zOut[o] = 0;
+		if( o > nStart ){
+			hFind = FindFirstFileW(zOut,&sData);
+			if( hFind == INVALID_HANDLE_VALUE ){
+				return 0;
+			}
+			FindClose(hFind);
+			if( (sData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+			 && sData.dwReserved0 == IO_REPARSE_TAG_SYMLINK ){
+				/* tsrm_realpath follows a symbolic link to its target: the caller
+				 * resolves the whole path instead. */
+				return 2;
+			}
+			o = nStart;
+			for( j = 0 ; sData.cFileName[j] ; ++j ){
+				if( o + 1 >= nOut ){ return 0; }
+				zOut[o++] = sData.cFileName[j];
+			}
+		}
+		if( zFull[i] == L'\\' ){
+			if( o + 1 >= nOut ){ return 0; }
+			zOut[o++] = zFull[i++];
+		}
+	}
+	zOut[o] = 0;
+	return 1;
+}
 static int WinVfs_Realpath(const char *zPath,ph7_context *pCtx)
 {
 	WCHAR zTemp[2048];
+	WCHAR zCased[2048];
 	void *pPath;
 	char *zReal;
 	DWORD n;
+	{
+		/* php's win32 path check refuses a name ending in a space, or in a dot
+		 * that is not part of `.`/`..` -- realpath('f.txt.') is false there. */
+		sxu32 nLen = SyStrlen(zPath);
+		if( nLen >= 1 && (zPath[nLen-1] == ' '
+		 || (nLen > 1 && zPath[nLen-1] == '.' && zPath[nLen-2] != '.'
+		     && zPath[nLen-2] != '/' && zPath[nLen-2] != '\\')) ){
+			return -1;
+		}
+	}
 	pPath = convertUtf8Filename(zPath);
 	if( pPath == 0 ){
 		return -1;
@@ -371,7 +446,36 @@ static int WinVfs_Realpath(const char *zPath,ph7_context *pCtx)
 	if( !n ){
 		return -1;
 	}
-	zReal = unicodeToUtf8(zTemp);
+	switch( WinRealpathCase(zTemp,zCased,(DWORD)(sizeof(zCased)/sizeof(zCased[0]))) ){
+	case 1:
+		break;
+	case 2: {
+		/* A link on the way: the system resolves it, every component in its
+		 * stored case, behind a \\?\ prefix that php does not show. */
+		HANDLE hPath = CreateFileW(zTemp,FILE_READ_ATTRIBUTES,
+			FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,0);
+		DWORD nFinal;
+		if( hPath == INVALID_HANDLE_VALUE ){
+			return -1;
+		}
+		nFinal = GetFinalPathNameByHandleW(hPath,zCased,(DWORD)(sizeof(zCased)/sizeof(zCased[0])),
+			FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+		CloseHandle(hPath);
+		if( nFinal == 0 || nFinal >= (DWORD)(sizeof(zCased)/sizeof(zCased[0])) ){
+			return -1;
+		}
+		if( wcsncmp(zCased,L"\\\\?\\UNC\\",8) == 0 ){
+			memmove(&zCased[1],&zCased[7],(wcslen(&zCased[7]) + 1) * sizeof(WCHAR));
+			zCased[0] = L'\\';
+		}else if( wcsncmp(zCased,L"\\\\?\\",4) == 0 ){
+			memmove(zCased,&zCased[4],(wcslen(&zCased[4]) + 1) * sizeof(WCHAR));
+		}
+		break;
+	}
+	default:
+		return -1;
+	}
+	zReal = unicodeToUtf8(zCased);
 	if( zReal == 0 ){
 		return -1;
 	}
