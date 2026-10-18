@@ -903,6 +903,21 @@ static int MbCp1252Encode(sxu32 cp)
 /* Does iEnc spend more than one byte on some character? The one-byte encodings
  * answer every length question by counting bytes; these two have to walk. */
 #define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS)
+/*
+ * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
+ * so a length is the byte count halved and an offset doubles -- php never
+ * decodes to answer either -- and every unit is a character, a lone surrogate
+ * included (it passes straight through to UTF-8 as its own three bytes). A
+ * trailing odd byte is the one error character; a code point above U+FFFF has
+ * no unit and is substituted on the way in. Only the plain `UCS-2` name reads a
+ * leading byte-order mark, and only when a whole string is converted: it is
+ * consumed and, as FF FE, turns the rest little-endian. Not stateless the way
+ * the JIS pair is, so its BOM rule lives where a conversion starts.
+ */
+#define MB_ENC_UCS2BE  6
+#define MB_ENC_UCS2LE  7
+#define MB_ENC_UCS2    8
+#define MbEncIsUcs2(e)  ((e) >= MB_ENC_UCS2BE && (e) <= MB_ENC_UCS2)
 /* Can this byte START a multi-byte sequence? php consumes the byte AFTER a lead
  * even when the pair is not a character -- `mb_strlen("\xa9\xa1","EUC-JP")` is
  * one error character over two bytes, where `mb_strlen("\xff\xff","EUC-JP")` is
@@ -1073,6 +1088,9 @@ static const char *const azMbAliasCp1252[] = { "cp1252", 0 };
 static const char *const azMbAliasEucJp[]  = { "EUC", "EUC_JP", "eucJP", "x-euc-jp", 0 };
 static const char *const azMbAliasSjis[]   = { "x-sjis", "SHIFT-JIS", 0 };
 #endif
+static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
+static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
+static const char *const azMbAliasUcs2Le[] = { "byte2le", 0 };
 static const struct MbEncName aMbEncName[] = {
 	{ "UTF-8", MB_ENC_UTF8, azMbAliasUtf8 },
 	{ "8bit", MB_ENC_LATIN1, azMbAlias8bit },
@@ -1088,6 +1106,9 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "EUC-JP", MB_ENC_EUCJP, azMbAliasEucJp }
 	,{ "SJIS", MB_ENC_SJIS, azMbAliasSjis }
 #endif
+	,{ "UCS-2", MB_ENC_UCS2, azMbAliasUcs2 }
+	,{ "UCS-2BE", MB_ENC_UCS2BE, azMbAliasUcs2Be }
+	,{ "UCS-2LE", MB_ENC_UCS2LE, azMbAliasUcs2Le }
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
  * PHL's modelled set. The canonical name and every alias above, case-insensitive.
@@ -1157,6 +1178,9 @@ static int MbEncHolds(int iEnc,sxu32 cp)
 	if( iEnc == MB_ENC_UTF8 ){
 		return 1;
 	}
+	if( MbEncIsUcs2(iEnc) ){
+		return cp <= 0xFFFF;
+	}
 	if( iEnc == MB_ENC_CP1252 ){
 		return MbCp1252Encode(cp) >= 0;
 	}
@@ -1175,6 +1199,13 @@ static void MbEncodeRaw(SyBlob *pOut,sxu32 cp,int iEnc)
 	unsigned char zEnc[4];
 	if( iEnc == MB_ENC_UTF8 ){
 		SyBlobAppend(pOut,zEnc,MbUtf8Encode(cp,zEnc));
+		return;
+	}
+	if( MbEncIsUcs2(iEnc) ){
+		if( cp > 0xFFFF ){ cp = '?'; }
+		zEnc[iEnc == MB_ENC_UCS2LE ? 1 : 0] = (unsigned char)(cp >> 8);
+		zEnc[iEnc == MB_ENC_UCS2LE ? 0 : 1] = (unsigned char)(cp & 0xFF);
+		SyBlobAppend(pOut,zEnc,2);
 		return;
 	}
 	if( iEnc == MB_ENC_CP1252 ){
@@ -1255,6 +1286,14 @@ static int MbEncodingArg(ph7_context *pCtx,ph7_value *pArg,const char *zFunc,int
 static sxu32 MbNextCode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 {
 	sxi32 iCp;
+	if( MbEncIsUcs2(iEnc) ){
+		if( n < 2 ){
+			*pLen = n;   /* the odd byte at the end */
+			return MB_BAD_CODE;
+		}
+		*pLen = 2;
+		return iEnc == MB_ENC_UCS2LE ? ((sxu32)z[1] << 8 | z[0]) : ((sxu32)z[0] << 8 | z[1]);
+	}
 	if( iEnc != MB_ENC_UTF8 ){
 #ifdef PH7_ENABLE_JIS
 		if( MbEncIsWide(iEnc) ){
@@ -1275,6 +1314,9 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nCp = 0,nLen;
+	if( MbEncIsUcs2(iEnc) ){
+		return nByte / 2;   /* php counts code units, a trailing odd byte not */
+	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
 		while( i < nByte ){
@@ -1298,6 +1340,9 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 /* Byte offset of character index iCp (clamped to the buffer end) */
 static sxu32 MbSkip(const char *zIn,sxu32 nByte,sxu32 iCp,int iEnc)
 {
+	if( MbEncIsUcs2(iEnc) ){
+		return iCp < nByte / 2 ? iCp * 2 : nByte;
+	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
 		const unsigned char *z = (const unsigned char *)zIn;
@@ -2688,6 +2733,14 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_string(pCtx,(const char *)zOut,1);
 		return PH7_OK;
 	}
+	if( MbEncIsUcs2(iEnc) ){
+		SyBlob sOne;
+		SyBlobInit(&sOne,&pCtx->pVm->sAllocator);
+		MbEncodeRaw(&sOne,(sxu32)cp,iEnc);
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOne),(int)SyBlobLength(&sOne));
+		SyBlobRelease(&sOne);
+		return PH7_OK;
+	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
 		n = (sxu32)MbJisEncode((sxu32)cp,iEnc,zOut);
@@ -2753,6 +2806,7 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * `8bit`/`binary` are php's non-detectable pair: named, counted, never chosen.
  */
 #define MB_DETECT_NEVER  3   /* 8bit / binary: a candidate php never selects */
+#define MB_DETECT_UCS2   7   /* UCS-2, UCS-2BE, UCS-2LE: named, never selected */
 static int MbAsciiErrors(const unsigned char *z,int n)
 {
 	int i,e = 0;
@@ -2789,6 +2843,12 @@ static const int aMbNameToDetect[] = {
 	,5                 /* EUC-JP */
 	,6                 /* SJIS */
 #endif
+	/* php scores UCS-2 as a detection candidate; this detector has no model
+	 * for it, so a list naming one is accepted and never answers it -- but it
+	 * IS an id of its own, because a convert-from list rides this door. */
+	,MB_DETECT_UCS2    /* UCS-2 */
+	,MB_DETECT_UCS2+1  /* UCS-2BE */
+	,MB_DETECT_UCS2+2  /* UCS-2LE */
 };
 static int MbDetectEncId(const char *z,int n)
 {
@@ -2798,17 +2858,12 @@ static int MbDetectEncId(const char *z,int n)
 /* The canonical spelling php's `mb_detect_order()` answers for each of them --
  * `binary` reads back as `8bit`, `latin1` as `ISO-8859-1`, `UTF8` as `UTF-8`. */
 static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8bit", "Windows-1252"
-#ifdef PH7_ENABLE_JIS
-	, "EUC-JP", "SJIS"
-#endif
+	, "EUC-JP", "SJIS"   /* ids 5 and 6: produced only by a JIS build */
+	, "UCS-2", "UCS-2BE", "UCS-2LE"
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
- * does: it is named and counted, and never chosen). */
-#ifdef PH7_ENABLE_JIS
-#define MB_DETECT_SLOTS 7
-#else
-#define MB_DETECT_SLOTS 5
-#endif
+ * does: it is named and counted, and never chosen; nor do the UCS-2 three). */
+#define MB_DETECT_SLOTS 10
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -2849,6 +2904,9 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == 1 ){ return MB_ENC_UTF8; }
 	if( iDetect == 2 || iDetect == MB_DETECT_NEVER ){ return MB_ENC_LATIN1; }
 	if( iDetect == 4 ){ return MB_ENC_CP1252; }
+	if( iDetect == MB_DETECT_UCS2 ){ return MB_ENC_UCS2; }
+	if( iDetect == MB_DETECT_UCS2 + 1 ){ return MB_ENC_UCS2BE; }
+	if( iDetect == MB_DETECT_UCS2 + 2 ){ return MB_ENC_UCS2LE; }
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
 	if( iDetect == 6 ){ return MB_ENC_SJIS; }
@@ -2859,7 +2917,7 @@ static int MbDetectIdToConvId(int iDetect)
 static void MbDetectConsider(mb_detect_state *pState,int enc)
 {
 	pState->nSeen++;
-	if( enc == MB_DETECT_NEVER ){
+	if( enc == MB_DETECT_NEVER || (enc >= MB_DETECT_UCS2 && enc <= MB_DETECT_UCS2 + 2) ){
 		return;
 	}
 	if( pState->iBestEnc < 0
@@ -3082,7 +3140,7 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
  */
 static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	static const char *const azList[] = { "8bit", "UTF-8", "ASCII",
+	static const char *const azList[] = { "8bit", "UCS-2", "UCS-2BE", "UCS-2LE", "UTF-8", "ASCII",
 #ifdef PH7_ENABLE_JIS
 		"EUC-JP", "SJIS",
 #endif
@@ -3213,6 +3271,18 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nLen,cp;
+	if( idFrom == MB_ENC_UCS2 ){
+		/* the plain name's byte-order mark: read, consumed, obeyed */
+		if( nByte >= 2 && z[0] == 0xFF && z[1] == 0xFE ){
+			idFrom = MB_ENC_UCS2LE;
+			i = 2;
+		}else{
+			if( nByte >= 2 && z[0] == 0xFE && z[1] == 0xFF ){
+				i = 2;
+			}
+			idFrom = MB_ENC_UCS2BE;
+		}
+	}
 	while( i < nByte ){
 		cp = MbNextCode(&z[i],nByte - i,idFrom,&nLen);
 		i += nLen;
