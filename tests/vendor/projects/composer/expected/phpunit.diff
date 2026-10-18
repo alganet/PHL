@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -23,16 +23,16 @@
+@@ -23,13 +23,13 @@
  ............................................................. 1220 / 3328 ( 36%)
  ............................................................. 1281 / 3328 ( 38%)
  ..........................................F.................. 1342 / 3328 ( 40%)
@@ -19,11 +19,7 @@
 +....................................................E........ 1769 / 3328 ( 53%)
  ............................................................. 1830 / 3328 ( 54%)
  ............................................................. 1891 / 3328 ( 56%)
--............................................................. 1952 / 3328 ( 58%)
-+.............E............................................... 1952 / 3328 ( 58%)
- ............................................................. 2013 / 3328 ( 60%)
- ............................................................. 2074 / 3328 ( 62%)
- ............................................................. 2135 / 3328 ( 64%)
+ ............................................................. 1952 / 3328 ( 58%)
 @@ -51,7 +51,7 @@
  .........................S................................... 2928 / 3328 ( 87%)
  ............................................................. 2989 / 3328 ( 89%)
@@ -38,11 +34,11 @@
  Time: @TIME@
  
 -There were 14 errors:
-+There were 16 errors:
++There were 15 errors:
  
  1) Composer\Test\Command\AuditCommandTest::testAuditPackageWithNoSecurityVulnerabilities
  Composer\Downloader\TransportException: curl error 6 while downloading https://repo.packagist.org/packages.json: Could not resolve host: repo.packagist.org
-@@ -293,7 +293,22 @@
+@@ -293,7 +293,15 @@
  @ROOT@/vendor/symfony/console/Tester/CommandCompletionTester.php:47
  @ROOT@/tests/Composer/Test/CompletionFunctionalTest.php:136
  
@@ -55,30 +51,23 @@
 +@ROOT@/src/Composer/Json/JsonFormatter.php:70
 +@ROOT@/tests/Composer/Test/Json/JsonFormatterTest.php:33
 +
-+14) Composer\Test\Package\Archiver\ZipArchiverTest::testFolderWithBackslashes
-+ZipArchive::addFile(): No such file or directory
-+
-+@ROOT@/src/Composer/Package/Archiver/ZipArchiver.php:58
-+@ROOT@/tests/Composer/Test/Package/Archiver/ZipArchiverTest.php:86
-+@ROOT@/tests/Composer/Test/Package/Archiver/ZipArchiverTest.php:65
-+
-+15) Composer\Test\Repository\PlatformRepositoryTest::testLibraryInformation with data set "intl" ('intl', '\nintl\n\nInternationalizatio...0 => 0', array('100', '32.0.1', '7.0.0', '2016.2'), array(array(array('ResourceBundle', 'create'), array('root', 'ICUDATA', false), Composer\Test\Repository\ResourceBundleStub Object ()), array(array('IntlChar', 'getUnicodeVersion'), array(), array(7, 0, 0, 0))), array(array('INTL_ICU_VERSION', null, '100')), array(array('ResourceBundle'), array('IntlChar')))
++14) Composer\Test\Repository\PlatformRepositoryTest::testLibraryInformation with data set "intl" ('intl', '\nintl\n\nInternationalizatio...0 => 0', array('100', '32.0.1', '7.0.0', '2016.2'), array(array(array('ResourceBundle', 'create'), array('root', 'ICUDATA', false), Composer\Test\Repository\ResourceBundleStub Object ()), array(array('IntlChar', 'getUnicodeVersion'), array(), array(7, 0, 0, 0))), array(array('INTL_ICU_VERSION', null, '100')), array(array('ResourceBundle'), array('IntlChar')))
  TypeError: Mock_Runtime_@HASH@::invoke(): Argument #1 ($callable) must be of type callable, array given, called in @ROOT@/src/Composer/Repository/PlatformRepository.php on line 346
  
  @ROOT@/src/Composer/Repository/PlatformRepository.php:346
-@@ -302,9 +317,9 @@
+@@ -302,9 +310,9 @@
  @ROOT@/src/Composer/Repository/PlatformRepository.php:775
  @ROOT@/tests/Composer/Test/Repository/PlatformRepositoryTest.php:1354
  
 -14) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
-+16) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
++15) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
  Composer\Downloader\TransportException: The "https://bitbucket.org/seldaek/composer-live-test-repo/raw/master/composer-unit-test-download-me.txt" file could not be downloaded: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 -Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 +Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not know
  
  @ROOT@/src/Composer/Util/RemoteFilesystem.php:481
  @ROOT@/src/Composer/Util/RemoteFilesystem.php:122
-@@ -312,7 +327,7 @@
+@@ -312,7 +320,7 @@
  
  --
  
@@ -87,7 +76,7 @@
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
-@@ -397,6 +412,15 @@
+@@ -397,6 +405,15 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -103,7 +92,7 @@
  
  @ROOT@/tests/Composer/Test/InstallerTest.php:489
  @ROOT@/tests/Composer/Test/InstallerTest.php:256
-@@ -412,13 +436,81 @@
+@@ -412,13 +429,81 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -187,7 +176,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -440,11 +532,20 @@
+@@ -440,11 +525,20 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -209,7 +198,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +556,124 @@
+@@ -455,14 +549,124 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -332,7 +321,7 @@
 +
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7374, Errors: 16, Failures: 21, Skipped: 6.
++Tests: 3328, Assertions: 7378, Errors: 15, Failures: 21, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  

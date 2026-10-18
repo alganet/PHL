@@ -290,14 +290,21 @@ PH7_PRIVATE void PH7_VfsExpandPath(ph7_context *pCtx,const char *zPath,int nPath
 		nRoot = 2;
 	}
 #endif
-	if( nRoot < nRaw && (z[nRoot] == '/' || z[nRoot] == '\\') ){
+	/* php's IS_SLASH: a backslash separates only on Windows. Elsewhere it is an
+	 * ordinary byte of a name -- `folder\with\backslashes` is ONE directory. */
+#ifdef __WINNT__
+#define VFS_EXPAND_IS_SLASH(c) ((c) == '/' || (c) == '\\')
+#else
+#define VFS_EXPAND_IS_SLASH(c) ((c) == '/')
+#endif
+	if( nRoot < nRaw && VFS_EXPAND_IS_SLASH(z[nRoot]) ){
 		++nRoot;
 	}
 	SyBlobAppend(pOut,z,nRoot);
 	for( n = nRoot ; n < nRaw ; ){
 		sxu32 nStart = n;
 		sxu32 nSeg;
-		while( n < nRaw && z[n] != '/' && z[n] != '\\' ){
+		while( n < nRaw && !VFS_EXPAND_IS_SLASH(z[n]) ){
 			++n;
 		}
 		nSeg = n - nStart;
