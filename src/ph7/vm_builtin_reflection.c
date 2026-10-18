@@ -2059,6 +2059,7 @@ static ph7_class_instance * ReflectMakeType(ph7_context *pCtx, const char *zText
  * exists. PH7_CLASS_NOCLONE is php's own rule for these: they are values the
  * engine hands out, and `clone $type` is an Error, not a copy.
  */
+static int vm_builtin_ReflectionAttribute_private(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE sxi32 PH7_VmInstallReflectionTypes(ph7_vm *pVm)
 {
 	static const PH7_NativePropDef aBaseProp[] = {
@@ -2066,6 +2067,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionTypes(ph7_vm *pVm)
 		{ RT_NULLABLE, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_BOOL,   0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativeMethodDef aBaseMethod[] = {
+		{ "__clone",    PH7_MOD_PRIVATE, "", "void",       vm_builtin_ReflectionAttribute_private },
 		{ "allowsNull", PH7_MOD_PUBLIC, "", "@bool",       vm_builtin_ReflectionType_allowsNull },
 		{ "__toString", PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionType_toString },
 	};
@@ -3871,13 +3873,6 @@ static int vm_builtin_ReflectionZendExtension_construct(ph7_context *pCtx, int n
 	return PH7_VmThrowException(pCtx, "ReflectionException",
 		"Zend Extension \"%.*s\" does not exist", nName, zName);
 }
-static int vm_builtin_ReflectionZendExtension_toString(ph7_context *pCtx, int nArg, ph7_value **apArg)
-{
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	ph7_result_string(pCtx, "", 0);
-	return PH7_OK;
-}
 /* ---- ReflectionReference ---- */
 /*
  * ReflectionReference::fromArrayElement(array $array, string|int $key)
@@ -3957,6 +3952,14 @@ static int vm_builtin_ReflectionReference_construct(ph7_context *pCtx, int nArg,
  * Declare the six. Called from PH7_VmInstallReflection() where chunk 5 used to
  * be compiled, so Reflector (chunk 1) already exists.
  */
+/* php's reader on a reflection object whose constructor never ran */
+static int vm_builtin_ReflectionZendExtension_uninit(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	return PH7_VmThrowException(pCtx, "Error",
+		"Internal error: Failed to retrieve the reflection object");
+}
 PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 {
 	static const PH7_NativePropDef aGenProp[] = {
@@ -4012,6 +4015,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 		  vm_builtin_ReflectionConstant_getAttributes },
 	};
 	static const PH7_NativeMethodDef aExtMethod[] = {
+		{ "__clone",         PH7_MOD_PRIVATE, "", "void", vm_builtin_ReflectionAttribute_private },
 		{ "__construct",     PH7_MOD_PUBLIC, "string $name", "", vm_builtin_ReflectionExtension_construct },
 		{ "__toString",      PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionExtension_toString },
 		{ "getName",         PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionExtension_getName },
@@ -4026,11 +4030,19 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 		{ "isPersistent",    PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionExtension_isPersistent },
 		{ "isTemporary",     PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionExtension_isTemporary },
 	};
+	/* PHL loads no Zend extension, so the constructor always refuses and no
+	 * instance is ever initialized: each reader is php's answer for an object
+	 * whose constructor never ran (a subclass that skips it). */
 	static const PH7_NativeMethodDef aZendMethod[] = {
-		{ "__construct", PH7_MOD_PUBLIC, "string $name", "",
+		{ "__clone",      PH7_MOD_PRIVATE, "", "void", vm_builtin_ReflectionAttribute_private },
+		{ "__construct",  PH7_MOD_PUBLIC, "string $name", "",
 		  vm_builtin_ReflectionZendExtension_construct },
-		{ "__toString",  PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionZendExtension_toString },
-		{ "getName",     PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionExtension_getName },
+		{ "__toString",   PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionZendExtension_uninit },
+		{ "getName",      PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionZendExtension_uninit },
+		{ "getVersion",   PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionZendExtension_uninit },
+		{ "getAuthor",    PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionZendExtension_uninit },
+		{ "getURL",       PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionZendExtension_uninit },
+		{ "getCopyright", PH7_MOD_PUBLIC, "", "@string", vm_builtin_ReflectionZendExtension_uninit },
 	};
 	static const PH7_NativePropDef aRefProp[] = {
 		{ RR_ID, PH7_MOD_PROTECTED|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
@@ -4039,6 +4051,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionSmall(ph7_vm *pVm)
 		{ "fromArrayElement", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "array $array, string|int $key",
 		  "?ReflectionReference", vm_builtin_ReflectionReference_fromArrayElement },
 		{ "getId",            PH7_MOD_PUBLIC, "", "string", vm_builtin_ReflectionReference_getId },
+		{ "__clone",          PH7_MOD_PRIVATE, "", "void", vm_builtin_ReflectionAttribute_private },
 		/* php declares the constructor PRIVATE, so `new ReflectionReference` is
 		 * the engine's own "Call to private ... from global scope" Error rather
 		 * than a throw the prelude had to write by hand. */
