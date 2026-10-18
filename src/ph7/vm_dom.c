@@ -21810,12 +21810,12 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 		  "string $source, int $options = 0, ?string $overrideEncoding = null",
 		  "Dom\\HTMLDocument", vm_builtin_DomHTMLDocument_createFromString },
 		{ "saveXml", PH7_MOD_PUBLIC, "?Dom\\Node $node = null, int $options = 0",
-		  "@string|false", vm_builtin_DomHTMLDocument_saveXml },
+		  "string|false", vm_builtin_DomHTMLDocument_saveXml },
 		{ "saveXmlFile", PH7_MOD_PUBLIC, "string $filename, int $options = 0",
-		  "@int|false", vm_builtin_DomHTMLDocument_saveXmlFile },
+		  "int|false", vm_builtin_DomHTMLDocument_saveXmlFile },
 		{ "saveHtml", PH7_MOD_PUBLIC, "?Dom\\Node $node = null", "string",
 		  vm_builtin_DomHTMLDocument_saveHtml },
-		{ "saveHtmlFile", PH7_MOD_PUBLIC, "string $filename", "@int|false",
+		{ "saveHtmlFile", PH7_MOD_PUBLIC, "string $filename", "int|false",
 		  vm_builtin_DomHTMLDocument_saveHtmlFile },
 	};
 	/* The three static producers, which are the whole door into the tree. */
@@ -21845,9 +21845,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 		 * the abstract one above, so the name they answer under is the final
 		 * class's -- and the HTML document states two more beside these. */
 		{ "saveXml", PH7_MOD_PUBLIC, "?Dom\\Node $node = null, int $options = 0",
-		  "@string|false", vm_builtin_DomXMLDocument_saveXml },
+		  "string|false", vm_builtin_DomXMLDocument_saveXml },
 		{ "saveXmlFile", PH7_MOD_PUBLIC, "string $filename, int $options = 0",
-		  "@int|false", vm_builtin_DomXMLDocument_saveXmlFile },
+		  "int|false", vm_builtin_DomXMLDocument_saveXmlFile },
 	};
 	/* php registers `Dom\\DOMException` as a second key over `DOMException`
 	 * IMMEDIATELY after the class itself, and its listing is registration order
