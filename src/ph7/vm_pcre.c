@@ -361,8 +361,8 @@ static void PcreSetMatchError(ph7_vm *pVm, int rc)
 		pVm->iPcreLastError = PHP_PREG_RECURSION_LIMIT_ERROR;
 	}else if( rc == PCRE2_ERROR_BADUTFOFFSET ){
 		pVm->iPcreLastError = PHP_PREG_BAD_UTF8_OFFSET_ERROR;
-	}else if( rc == PCRE2_ERROR_UTF8_ERR1
-		|| rc == PCRE2_ERROR_UTF8_ERR2 ){
+	}else if( rc <= PCRE2_ERROR_UTF8_ERR1 && rc >= PCRE2_ERROR_UTF8_ERR21 ){
+		/* every one of PCRE2's twenty-one UTF-8 diagnostics is php's one code */
 		pVm->iPcreLastError = PHP_PREG_BAD_UTF8_ERROR;
 #ifdef PCRE2_ERROR_JIT_STACKLIMIT
 	}else if( rc == PCRE2_ERROR_JIT_STACKLIMIT ){
@@ -627,7 +627,12 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 			ph7_context_release_value(pCtx, pEmpty);
 		}
 		pcre2_match_data_free(pMatchData);
-		ph7_result_int(pCtx, 0);
+		if( rc != PCRE2_ERROR_NOMATCH ){
+			/* php: a match that failed (a limit, bad UTF-8) answers false */
+			ph7_result_bool(pCtx, 0);
+		}else{
+			ph7_result_int(pCtx, 0);
+		}
 		return PH7_OK;
 	}
 	pCtx->pVm->iPcreLastError = PHP_PREG_NO_ERROR;
@@ -658,6 +663,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 	PCRE2_SIZE startOffset = 0;
 	int iFlags = PHP_PREG_PATTERN_ORDER;
 	int totalMatches = 0;
+	int bMatchErr = 0;
 	int rc;
 
 	if( nArg < 2 ){
@@ -706,7 +712,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
 					startOffset, 0, pMatchData, NULL);
 				if( rc < 0 ){
-					if( rc != PCRE2_ERROR_NOMATCH ) PcreSetMatchError(pCtx->pVm, rc);
+					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
 				}
 				ovector = pcre2_get_ovector_pointer(pMatchData);
@@ -748,7 +754,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
 					startOffset, 0, pMatchData, NULL);
 				if( rc < 0 ){
-					if( rc != PCRE2_ERROR_NOMATCH ) PcreSetMatchError(pCtx->pVm, rc);
+					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
 				}
 				ovector = pcre2_get_ovector_pointer(pMatchData);
@@ -865,6 +871,11 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		}
 	}
 	pcre2_match_data_free(pMatchData);
+	if( bMatchErr ){
+		/* php fills $matches with what it had, then answers false */
+		ph7_result_bool(pCtx, 0);
+		return PH7_OK;
+	}
 	ph7_result_int(pCtx, totalMatches);
 	return PH7_OK;
 }
@@ -885,6 +896,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	int limit = -1;
 	int iFlags = 0;
 	int nPieces = 0;
+	int bMatchErr = 0;
 	int rc;
 
 	if( nArg < 2 ){
@@ -924,6 +936,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
+				bMatchErr = 1;
 			}
 			break;
 		}
@@ -1011,6 +1024,12 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	}
 	ph7_context_release_value(pCtx, pVal);
 	pcre2_match_data_free(pMatchData);
+	if( bMatchErr ){
+		/* php: a failed match ends the split with false, not the pieces so far */
+		ph7_context_release_value(pCtx, pArray);
+		ph7_result_bool(pCtx, 0);
+		return PH7_OK;
+	}
 	ph7_result_value(pCtx, pArray);
 	ph7_context_release_value(pCtx, pArray);
 	return PH7_OK;
@@ -1086,7 +1105,7 @@ static void PcreExpandBackrefs(
 }
 
 /* ===== Helper: do replacement for a single pattern+replacement on a single subject ===== */
-static void PcreDoReplace(
+static int PcreDoReplace(
 	ph7_context *pCtx,
 	pcre2_code *pCode,
 	const char *zSubject, int nSubLen,
@@ -1098,10 +1117,15 @@ static void PcreDoReplace(
 	pcre2_match_data *pMatchData;
 	PCRE2_SIZE startOffset = 0;
 	int nReplacements = 0;
+	int bMatchErr = 0;
 	int rc;
 
+	/* php_pcre_replace_impl starts each subject (and each pattern of an array)
+	 * with a clean last error: a later subject that matches clears an earlier
+	 * one's failure. */
+	pCtx->pVm->iPcreLastError = PHP_PREG_NO_ERROR;
 	pMatchData = pcre2_match_data_create_from_pattern(pCode, NULL);
-	if( pMatchData == 0 ) return;
+	if( pMatchData == 0 ) return 0;
 
 	while( startOffset <= (PCRE2_SIZE)nSubLen ){
 		PCRE2_SIZE *ovector;
@@ -1111,6 +1135,7 @@ static void PcreDoReplace(
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
+				bMatchErr = 1;
 			}
 			break;
 		}
@@ -1147,7 +1172,10 @@ static void PcreDoReplace(
 		*pCount += nReplacements;
 	}
 	pcre2_match_data_free(pMatchData);
-	SXUNUSED(pCtx);
+	/* php's php_pcre_replace_impl: a match that FAILED (a limit, bad UTF-8)
+	 * leaves no result for this subject -- the replacements before it still
+	 * count -- so the caller answers NULL or drops the element. */
+	return bMatchErr ? -1 : 0;
 }
 
 /*
@@ -1198,7 +1226,9 @@ static sxi32 PcreReplaceSubject(
 		if( pCode == 0 ){
 			return SXERR_SYNTAX; /* NOT SXERR_ABORT: that is a real unwind status */
 		}
-		PcreDoReplace(pCtx, pCode, zSubject, nSubLen, zRepl, nReplLen, limit, pCount, pOut);
+		if( PcreDoReplace(pCtx, pCode, zSubject, nSubLen, zRepl, nReplLen, limit, pCount, pOut) != 0 ){
+			return SXERR_SYNTAX;
+		}
 		return SXRET_OK;
 	}else{
 		/* Array of patterns: apply each in insertion order to the accumulating
@@ -1259,9 +1289,16 @@ static sxi32 PcreReplaceSubject(
 				break;
 			}
 			SyBlobReset(pDst);
-			PcreDoReplace(pCtx, pCode,
+			if( PcreDoReplace(pCtx, pCode,
 				(const char *)SyBlobData(pSrc), (int)SyBlobLength(pSrc),
-				zRepl, nReplLen, limit, pCount, pDst);
+				zRepl, nReplLen, limit, pCount, pDst) != 0 ){
+				/* php_pcre_replace_array: one pattern's failed match ends the
+				 * subject with no result */
+				rc = SXERR_SYNTAX;
+				PH7_MemObjRelease(&sPat);
+				if( pRepMap && pRepNode ){ PH7_MemObjRelease(&sRep); }
+				break;
+			}
 			/* The freshly-produced text becomes the subject for the next pattern */
 			pSwap = pSrc; pSrc = pDst; pDst = pSwap;
 			PH7_MemObjRelease(&sPat);
@@ -1443,8 +1480,10 @@ static sxi32 PcreDoCallbackReplace(
 	pcre2_match_data *pMatchData;
 	PCRE2_SIZE startOffset = 0;
 	int nReplacements = 0;
+	int bMatchErr = 0;
 	int rc;
 
+	pCtx->pVm->iPcreLastError = PHP_PREG_NO_ERROR;   /* php_pcre_replace_func_impl */
 	pMatchData = pcre2_match_data_create_from_pattern(pCode, NULL);
 	if( pMatchData == 0 ){
 		return SXRET_OK;
@@ -1464,6 +1503,7 @@ static sxi32 PcreDoCallbackReplace(
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
+				bMatchErr = 1;
 			}
 			break;
 		}
@@ -1518,7 +1558,8 @@ static sxi32 PcreDoCallbackReplace(
 	}
 	*pCount += nReplacements;
 	pcre2_match_data_free(pMatchData);
-	return SXRET_OK;
+	/* the template path's rule: a failed match leaves this subject no result */
+	return bMatchErr ? SXERR_SYNTAX : SXRET_OK;
 }
 
 /* ===== Helper: apply pattern(s)+callback to ONE subject string =====
@@ -1592,7 +1633,7 @@ static sxi32 PcreCallbackReplaceSubject(
 			/* The freshly-produced text becomes the subject for the next pattern */
 			pSwap = pSrc; pSrc = pDst; pDst = pSwap;
 			PH7_MemObjRelease(&sPat);
-			if( PH7_CALLBACK_UNWOUND(rc) ){
+			if( PH7_CALLBACK_UNWOUND(rc) || rc == SXERR_SYNTAX ){
 				break;
 			}
 			pPatNode = pPatNode->pPrev; /* insertion-order walk (reverse link) */
@@ -1825,7 +1866,11 @@ static int PH7_builtin_preg_grep(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
 			0, 0, pMatchData, NULL);
 		if( rc < 0 && rc != PCRE2_ERROR_NOMATCH ){
+			/* php stops the walk at a failed match and answers what it kept */
 			PcreSetMatchError(pCtx->pVm, rc);
+			PH7_MemObjRelease(&sKey);
+			PH7_MemObjRelease(&sVal);
+			break;
 		}
 		bKeep = (rc >= 0);
 		if( bInvert ){
