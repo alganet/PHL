@@ -11247,6 +11247,43 @@ PH7_PRIVATE int PH7_VmNameIsInternalFunc(ph7_vm *pVm,const char *zName,sxu32 nBy
 	return !VmNameIsEngineOnlyFunc(zName,nByte);
 }
 /*
+ * disable_functions: take one internal function out of the tables a call, a
+ * callable check and the declaration guard read -- the host table, or the user
+ * table for one of the embedded-PHP builtins -- so it is undefined from here on
+ * and a program may declare its own. A name php would not know (none at all, a
+ * user one, or one of the engine's own helpers) is left alone, as php's lookup
+ * of a missing key is.
+ */
+PH7_PRIVATE void PH7_VmDisableInternalFunc(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	SyHashEntry *pEntry;
+	sxu32 n;
+	if( nByte < 1 || VmNameIsEngineOnlyFunc(zName,nByte) ){
+		return;
+	}
+	/* php's table is keyed by the LOWER-CASE name and this lookup is exact, so
+	 * `LCFIRST` finds nothing; the tables here fold case on their own. */
+	for( n = 0 ; n < nByte ; ++n ){
+		if( zName[n] >= 'A' && zName[n] <= 'Z' ){
+			return;
+		}
+	}
+	if( SyHashGet(&pVm->hHostFunction,(const void *)zName,nByte) ){
+		char zBuf[256];
+		if( nByte < sizeof(zBuf) ){
+			SyMemcpy(zName,zBuf,nByte);
+			zBuf[nByte] = 0;
+			ph7_delete_function(pVm,zBuf);
+		}
+		return;
+	}
+	pEntry = SyHashGet(&pVm->hFunction,(const void *)zName,nByte);
+	if( pEntry && (((ph7_vm_func *)pEntry->pUserData)->iFlags & VM_FUNC_INTERNAL) ){
+		SyHashDeleteEntry2(pEntry);
+		pVm->nCallableGen++;
+	}
+}
+/*
  * Helper: Apply loadable filter to a class pointer.
  * Returns the first concrete (non-interface, non-abstract, non-trait) class
  * in the name collision chain, or NULL if none qualifies.

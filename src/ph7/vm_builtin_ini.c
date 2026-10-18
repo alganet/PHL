@@ -102,6 +102,9 @@ static const struct {
 	 * where stream_socket_accept() takes its default timeout from. */
 	{ "default_socket_timeout",   "60",         VM_INI_ALL },
 	{ "default_mimetype",         "text/html",  VM_INI_ALL },
+	/* Read once, before the program compiles: every name it lists is taken out
+	 * of the function table (PH7_VmDisableFunctions), so it is SYSTEM-only. */
+	{ "disable_functions",        "",           VM_INI_SYSTEM },
 	{ "display_errors",           "",           VM_INI_ALL },
 	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },
@@ -914,6 +917,56 @@ PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 	return 1;
 }
 /*
+ * php's zend_disable_functions(): the list splits on spaces and commas, and each
+ * name is DELETED from the internal function table by its exact (lower-case)
+ * key -- so it is undefined to a call, to function_exists() and to Reflection,
+ * and a user function may then take the name. exit, die and clone cannot go;
+ * php's warning prints the name from an unterminated pointer, so it runs on to
+ * the end of the whole list. Runs before the program is compiled, as php's does
+ * at module startup, so the declaration guard no longer sees what was removed.
+ */
+PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm)
+{
+	SyBlob sList,sName;
+	const char *z,*zEnd,*zStart = 0;
+	SyBlobInit(&sList,&pVm->sAllocator);
+	SyBlobInit(&sName,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"disable_functions",&sList);
+	z = (const char *)SyBlobData(&sList);
+	zEnd = z + SyBlobLength(&sList);
+	for( ;; ){
+		if( z < zEnd && *z != ' ' && *z != ',' ){
+			if( zStart == 0 ){
+				zStart = z;
+			}
+			z++;
+			continue;
+		}
+		if( zStart ){
+			sxu32 n = (sxu32)(z - zStart);
+			if( (n == 4 && SyMemcmp(zStart,"exit",4) == 0)
+			 || (n == 3 && SyMemcmp(zStart,"die",3) == 0)
+			 || (n == 5 && SyMemcmp(zStart,"clone",5) == 0) ){
+				SyBlobReset(&sName);
+				SyBlobAppend(&sName,"Cannot disable function ",sizeof("Cannot disable function ")-1);
+				SyBlobAppend(&sName,zStart,(sxu32)(zEnd - zStart));
+				SyBlobAppend(&sName,"()",2);
+				SyBlobNullAppend(&sName);
+				IniStartupQueue(pVm,'W',(const char *)SyBlobData(&sName));
+			}else{
+				PH7_VmDisableInternalFunc(pVm,zStart,n);
+			}
+			zStart = 0;
+		}
+		if( z >= zEnd ){
+			break;
+		}
+		z++;
+	}
+	SyBlobRelease(&sName);
+	SyBlobRelease(&sList);
+}
+/*
  * Report what php's startup said about the configuration, once, before the first
  * run: there is no script frame under it, so `in Unknown on line 0`.
  */
@@ -1600,6 +1653,7 @@ PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault){
 }
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm){ (void)pVm; }
+PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 	(void)pVm; (void)zName; SyBlobReset(pOut);
 }

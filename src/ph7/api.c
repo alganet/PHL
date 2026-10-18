@@ -844,6 +844,9 @@ static sxi32 ProcessScript(
 	 * exactly as a runtime one is, and this is the only window in which they can
 	 * still be in hand for the main script's own compile. */
 	PH7_VmApplyEngineIni(pVm);
+	/* ...and php's module startup takes disable_functions out of the function
+	 * table before anything compiles against it. */
+	PH7_VmDisableFunctions(pVm);
 	/* A syntax-CHECK compile (phl -l) never runs what it compiles, which changes
 	 * what a class declaration whose base is missing has to do -- see the flag's
 	 * note in ph7int.h -- and it also changes how the unit is NAMED: php's lint

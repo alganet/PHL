@@ -1,13 +1,12 @@
 --- php
 +++ phl
-@@ -3,63 +3,457 @@
+@@ -3,63 +3,379 @@
  Runtime: @RUNTIME@
  Configuration: @ROOT@/phpunit.xml
  
 -.............S.S.........S.....................................  63 / 805 (  7%)
--............................................................... 126 / 805 ( 15%)
 +..F..FFF..FFS.S...........S....................................  63 / 805 (  7%)
-+..........................FF................................... 126 / 805 ( 15%)
+ ............................................................... 126 / 805 ( 15%)
  ............................................................... 189 / 805 ( 23%)
 -.........S...S....................................S............ 252 / 805 ( 31%)
 -.......................F...............S................S...... 315 / 805 ( 39%)
@@ -31,7 +30,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 18 failures:
++There were 16 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -274,85 +273,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+7) @ROOT@/tests/end-to-end/cli/filter/filter-dataprovider-by-phpstorm-regex-number-key.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+-PHPUnit %s by Sebastian Bergmann and contributors.
-++Failed to find locationHint.
-+
-+-Runtime:       PHP %s
-+
-+-##teamcity[testCount count='1' flowId='%s']
-+-##teamcity[testSuiteStarted name='CLI Arguments' flowId='%d']
-+-##teamcity[testSuiteStarted name='PHPUnit\TestFixture\DataProviderFilterTest' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest' flowId='%d']
-+-##teamcity[testSuiteStarted name='testTrue' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest::testTrue' flowId='%d']
-+-##teamcity[testStarted name='testTrue with data set #1' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest::testTrue with data set #1' flowId='%d']
-+-##teamcity[testFinished name='testTrue with data set #1' duration='%s' flowId='%d']
-+-##teamcity[testSuiteFinished name='testTrue' flowId='%d']
-+-##teamcity[testSuiteFinished name='PHPUnit\TestFixture\DataProviderFilterTest' flowId='%d']
-+-##teamcity[testSuiteFinished name='CLI Arguments' flowId='%d']
-+-Time: %s, Memory: %s
-++An error occurred inside PHPUnit.
-+
-+-OK (1 test, 1 assertion)
-++Message:  stripos(): Argument #1 ($haystack) must be of type string, false given
-++Location: @ROOT@/src/Logging/TeamCity/TeamCityLogger.php:445
-++
-++#0 @ROOT@/src/Logging/TeamCity/TeamCityLogger.php(445): stripos()
-++#1 @ROOT@/src/Logging/TeamCity/TeamCityLogger.php(63): PHPUnit\Logging\TeamCity\TeamCityLogger->setFlowId()
-++#2 @ROOT@/src/TextUI/Output/Facade.php(64): PHPUnit\Logging\TeamCity\TeamCityLogger->__construct()
-++#3 @ROOT@/src/TextUI/Application.php(159): PHPUnit\TextUI\Output\Facade::init()
-++#4 @ROOT@/phpunit(104): PHPUnit\TextUI\Application->run()
-++#5 {main}
-+
-+@ROOT@/tests/end-to-end/cli/filter/filter-dataprovider-by-phpstorm-regex-number-key.phpt:57
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+8) @ROOT@/tests/end-to-end/cli/filter/filter-dataprovider-by-phpstorm-regex-string-key.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+-PHPUnit %s by Sebastian Bergmann and contributors.
-++Failed to find locationHint.
-+
-+-Runtime:       PHP %s
-+
-+-##teamcity[testCount count='1' flowId='%s']
-+-##teamcity[testSuiteStarted name='CLI Arguments' flowId='%d']
-+-##teamcity[testSuiteStarted name='PHPUnit\TestFixture\DataProviderFilterTest' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest' flowId='%d']
-+-##teamcity[testSuiteStarted name='testFalse' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest::testFalse' flowId='%d']
-+-##teamcity[testStarted name='testFalse with data set "false test"' locationHint='php_qn://%sDataProviderFilterTest.php::\PHPUnit\TestFixture\DataProviderFilterTest::testFalse with data set "false test"' flowId='%d']
-+-##teamcity[testFinished name='testFalse with data set "false test"' duration='%s' flowId='%d']
-+-##teamcity[testSuiteFinished name='testFalse' flowId='%d']
-+-##teamcity[testSuiteFinished name='PHPUnit\TestFixture\DataProviderFilterTest' flowId='%d']
-+-##teamcity[testSuiteFinished name='CLI Arguments' flowId='%d']
-+-Time: %s, Memory: %s
-++An error occurred inside PHPUnit.
-+
-+-OK (1 test, 1 assertion)
-++Message:  stripos(): Argument #1 ($haystack) must be of type string, false given
-++Location: @ROOT@/src/Logging/TeamCity/TeamCityLogger.php:445
-++
-++#0 @ROOT@/src/Logging/TeamCity/TeamCityLogger.php(445): stripos()
-++#1 @ROOT@/src/Logging/TeamCity/TeamCityLogger.php(63): PHPUnit\Logging\TeamCity\TeamCityLogger->setFlowId()
-++#2 @ROOT@/src/TextUI/Output/Facade.php(64): PHPUnit\Logging\TeamCity\TeamCityLogger->__construct()
-++#3 @ROOT@/src/TextUI/Application.php(159): PHPUnit\TextUI\Output\Facade::init()
-++#4 @ROOT@/phpunit(104): PHPUnit\TextUI\Application->run()
-++#5 {main}
-+
-+@ROOT@/tests/end-to-end/cli/filter/filter-dataprovider-by-phpstorm-regex-string-key.phpt:57
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+9) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
++7) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -401,7 +322,7 @@
  @ROOT@/src/TextUI/Application.php:229
  
 -2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
-+10) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
++8) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -428,7 +349,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+11) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
++9) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -456,7 +377,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+12) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
++10) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -493,15 +414,15 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+13) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++11) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +472,133 @@
+@@ -78,6 +394,133 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
-+14) @ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt
++12) @ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -527,7 +448,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+15) @ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt
++13) @ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -552,7 +473,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+16) @ROOT@/tests/end-to-end/generic/ini-isolation-not-changeable-at-runtime.phpt
++14) @ROOT@/tests/end-to-end/generic/ini-isolation-not-changeable-at-runtime.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -582,7 +503,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+17) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
++15) @ROOT@/tests/end-to-end/metadata/with-environment-variable.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -612,7 +533,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+18) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
++16) @ROOT@/tests/end-to-end/mock-objects/mock-method/with_argument_default_new_expression.phpt
 +Failed asserting that two strings are equal.
 +--- Expected
 ++++ Actual
@@ -630,5 +551,5 @@
 +
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 18, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 16, Skipped: 16.
  @exit@ 1
