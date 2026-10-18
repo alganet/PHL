@@ -976,7 +976,7 @@ static const struct VmBuiltinSig {
 	{ "socket_listen", "Socket $socket, int $backlog = 0", "bool" },
 	{ "socket_close", "Socket $socket", "void" },
 	{ "socket_write", "Socket $socket, string $data, ?int $length = null", "int|false" },
-	{ "socket_read", "Socket $socket, int $length, int $mode = 2", "string|false" },
+	{ "socket_read", "Socket $socket, int $length, int $mode = PHP_BINARY_READ", "string|false" },
 	{ "socket_getsockname", "Socket $socket, &$address, &$port = null", "bool" },
 	{ "socket_getpeername", "Socket $socket, &$address, &$port = null", "bool" },
 	{ "socket_create", "int $domain, int $type, int $protocol", "Socket|false" },
@@ -1294,7 +1294,7 @@ static const struct VmBuiltinSig {
 	 * INFO_* family has no consumer here, since phpinfo() ignores $flags and
 	 * prints the whole page whatever it is given. The names ship with the
 	 * section filter or not at all (recorded). */
-	{ "phpinfo", "int $flags = 4294967295", "true" },
+	{ "phpinfo", "int $flags = INFO_ALL", "true" },
 	{ "phpversion", "?string $extension = NULL", "string|false" },
 	{ "pi", "", "float" },
 	{ "popen", "string $command, string $mode", "" },
@@ -1364,11 +1364,13 @@ static const struct VmBuiltinSig {
 	{ "getrusage", "int $mode = 0", "array|false" },
 	/* php's own row is `int $category, mixed ...$rest` with a MINIMUM of two, so
 	 * `setlocale(LC_ALL)` is its ArgumentCountError and not a query. */
-	{ "setlocale", "int $category, array|string $locales, string ...$rest = ?", "string|false" },
+	{ "setlocale", "int $category, $locales, ...$rest", "string|false" },
 	{ "localeconv", "", "array" },
 	{ "mb_check_encoding", "array|string|null $value = NULL, ?string $encoding = NULL", "bool" },
 	{ "mb_convert_case", "string $string, int $mode, ?string $encoding = NULL", "string" },
 	{ "mb_detect_encoding", "string $string, array|string|null $encodings = NULL, bool $strict = false", "string|false" },
+	{ "mb_detect_order", "array|string|null $encoding = NULL", "array|bool" },
+	{ "mb_list_encodings", "", "array" },
 	{ "mb_encoding_aliases", "string $encoding", "array" },
 	{ "mb_internal_encoding", "?string $encoding = NULL", "string|bool" },
 	{ "mb_scrub", "string $string, ?string $encoding = null", "string" },
@@ -1536,7 +1538,7 @@ static const struct VmBuiltinSig {
 	{ "time", "", "int" },
 	{ "token_get_all", "string $code, int $flags = 0", "array" },
 	{ "php_strip_whitespace", "string $filename", "string" },
-	{ "highlight_string", "string $string, bool $return = false", "string|bool" },
+	{ "highlight_string", "string $string, bool $return = false", "string|true" },
 	{ "highlight_file", "string $filename, bool $return = false", "string|bool" },
 	{ "show_source", "string $filename, bool $return = false", "string|bool" },
 	{ "token_name", "int $id", "string" },
@@ -3655,6 +3657,7 @@ static const ph7_deprecated_name aDeprecatedFunc[] = {
 	{ "zip_entry_filesize", "8.0, use ZipArchive::statIndex() instead" },
 	{ "zip_entry_compressionmethod", "8.0, use ZipArchive::statIndex() instead" },
 	{ "finfo_close",       "8.5, as finfo objects are freed automatically" },
+	{ "socket_set_timeout", "8.5, use stream_set_timeout() instead" },
 	{ "curl_share_close",  "8.5, as it has no effect since PHP 8.0" },
 	{ "DateInterval::__wakeup",
 	  "8.5, this method is obsolete, as serialization hooks are provided by "

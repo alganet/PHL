@@ -718,6 +718,30 @@ static int PH7_builtin_setlocale(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php's own screen, ahead of any change: each locale is an array or what
+	 * converts to a string (null included); an object with no __toString() and
+	 * a resource are its TypeError -- the variadic tail named by position only. */
+	for( i = 1 ; i < nArg ; i++ ){
+		const char *zGiven = 0;
+		char zCls[128];
+		if( ph7_value_is_resource(apArg[i]) ){
+			zGiven = "resource";
+		}else if( ph7_value_is_object(apArg[i]) ){
+			ph7_class_instance *pObj = (ph7_class_instance *)apArg[i]->x.pOther;
+			if( pObj && PH7_ClassExtractMethod(pObj->pClass,"__toString",sizeof("__toString")-1) == 0 ){
+				SyBufferFormat(zCls,sizeof(zCls),"%z",&pObj->pClass->sDisp);
+				zGiven = zCls;
+			}
+		}
+		if( zGiven ){
+			if( i == 1 ){
+				return PH7_VmThrowException(pCtx,"TypeError",
+					"setlocale(): Argument #2 ($locales) must be of type array|string|null, %s given",zGiven);
+			}
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"setlocale(): Argument #%d must be of type array|string|null, %s given",i + 1,zGiven);
+		}
+	}
 	iCat = (int)ph7_value_to_int(apArg[0]);
 	if( iCat < 0 || iCat >= (int)SX_ARRAYSIZE(aCat) ){
 		ph7_result_bool(pCtx,0);
