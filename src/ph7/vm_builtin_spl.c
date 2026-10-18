@@ -2520,12 +2520,16 @@ static int vm_builtin_NoRewindIterator_construct(ph7_context *pCtx,int nArg,ph7_
  *
  * It is NOT a `__call` method: php's is an internal handler, so
  * `method_exists($it,'__call')` is false and `get_class_methods()` never lists one.
- * RecursiveIteratorIterator, RecursiveTreeIterator and MultipleIterator are not dual
- * iterators and forward nothing -- which is why the test is the CLASS, not the
+ * RecursiveIteratorIterator (and RecursiveTreeIterator after it) is not a dual
+ * iterator but carries the same handler of its own, `spl_recursive_it_get_method`:
+ * it forwards to the sub-iterator at the CURRENT depth, which is how
+ * `$it->getSubPathname()` reaches the RecursiveDirectoryIterator below it.
+ * MultipleIterator forwards nothing -- which is why the test is the CLASS, not the
  * presence of an inner slot.
  *
  * Answers 1 with *ppInner / *ppMeth filled when the call should be re-targeted.
  */
+static ph7_class_instance * SplRitForwardTarget(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE int PH7_SplOuterForward(ph7_vm *pVm,ph7_class_instance *pThis,SyString *pName,
 	ph7_class_instance **ppInner,ph7_class_method **ppMeth)
 {
@@ -2537,11 +2541,12 @@ PH7_PRIVATE int PH7_SplOuterForward(ph7_vm *pVm,ph7_class_instance *pThis,SyStri
 	}
 	pDual = PH7_VmExtractClass(pVm,"IteratorIterator",sizeof("IteratorIterator")-1,TRUE,0);
 	if( pDual == 0 || pThis->pClass == 0 || !PH7_VmInstanceOf(pThis->pClass,pDual) ){
-		return 0;
+		pInner = SplRitForwardTarget(pVm,pThis);
+	}else{
+		/* php forwards to `inner.zobject` -- what getInnerIterator() answers -- and
+		 * an instance that has none (a fresh AppendIterator) forwards nothing. */
+		pInner = PH7_NativeAttrObj(pThis,IT_IN);
 	}
-	/* php forwards to `inner.zobject` -- what getInnerIterator() answers -- and an
-	 * instance that has none (a fresh AppendIterator) forwards nothing. */
-	pInner = PH7_NativeAttrObj(pThis,IT_IN);
 	if( pInner == 0 || pInner->pClass == 0 ){
 		return 0;
 	}
@@ -5587,6 +5592,18 @@ static int vm_builtin_RecursiveIteratorIterator_getDepth(ph7_context *pCtx,int n
 	}
 	ph7_result_int64(pCtx,(ph7_int64)RitInt(pThis,RIT_LVL));
 	return PH7_OK;
+}
+/* The RecursiveIteratorIterator twin of the dual forward: the sub-iterator at the
+ * current depth, or none for an instance whose constructor never ran. */
+static ph7_class_instance * SplRitForwardTarget(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_class *pRit = PH7_VmExtractClass(pVm,"RecursiveIteratorIterator",
+		sizeof("RecursiveIteratorIterator")-1,TRUE,0);
+	if( pRit == 0 || pThis->pClass == 0 || !PH7_VmInstanceOf(pThis->pClass,pRit)
+	 || !RitReady(pThis) ){
+		return 0;
+	}
+	return RitSub(pVm,pThis,RitInt(pThis,RIT_LVL));
 }
 static int vm_builtin_RecursiveIteratorIterator_getSubIterator(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {

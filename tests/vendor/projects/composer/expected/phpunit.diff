@@ -24,12 +24,8 @@
  ............................................................. 2013 / 3328 ( 60%)
  ............................................................. 2074 / 3328 ( 62%)
  ............................................................. 2135 / 3328 ( 64%)
-@@ -48,10 +48,10 @@
- ............................................................. 2745 / 3328 ( 82%)
- ............................................................. 2806 / 3328 ( 84%)
- ............................................................. 2867 / 3328 ( 86%)
--.........................S................................... 2928 / 3328 ( 87%)
-+.........................SEE................................. 2928 / 3328 ( 87%)
+@@ -51,7 +51,7 @@
+ .........................S................................... 2928 / 3328 ( 87%)
  ............................................................. 2989 / 3328 ( 89%)
  ............................................................. 3050 / 3328 ( 91%)
 -....................................S........................ 3111 / 3328 ( 93%)
@@ -42,7 +38,7 @@
  Time: @TIME@
  
 -There were 14 errors:
-+There were 18 errors:
++There were 16 errors:
  
  1) Composer\Test\Command\AuditCommandTest::testAuditPackageWithNoSecurityVulnerabilities
  Composer\Downloader\TransportException: curl error 6 while downloading https://repo.packagist.org/packages.json: Could not resolve host: repo.packagist.org
@@ -70,32 +66,19 @@
  TypeError: Mock_Runtime_@HASH@::invoke(): Argument #1 ($callable) must be of type callable, array given, called in @ROOT@/src/Composer/Repository/PlatformRepository.php on line 346
  
  @ROOT@/src/Composer/Repository/PlatformRepository.php:346
-@@ -302,9 +317,22 @@
+@@ -302,9 +317,9 @@
  @ROOT@/src/Composer/Repository/PlatformRepository.php:775
  @ROOT@/tests/Composer/Test/Repository/PlatformRepositoryTest.php:1354
  
 -14) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
-+16) Composer\Test\Util\FilesystemTest::testCopy
-+Error: Call to undefined method RecursiveIteratorIterator::getSubPathname()
-+
-+@ROOT@/src/Composer/Util/Filesystem.php:410
-+@ROOT@/tests/Composer/Test/Util/FilesystemTest.php:366
-+
-+17) Composer\Test\Util\FilesystemTest::testCopyThenRemove
-+Error: Call to undefined method RecursiveIteratorIterator::getSubPathname()
-+
-+@ROOT@/src/Composer/Util/Filesystem.php:410
-+@ROOT@/src/Composer/Util/Filesystem.php:358
-+@ROOT@/tests/Composer/Test/Util/FilesystemTest.php:394
-+
-+18) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
++16) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
  Composer\Downloader\TransportException: The "https://bitbucket.org/seldaek/composer-live-test-repo/raw/master/composer-unit-test-download-me.txt" file could not be downloaded: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 -Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
 +Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not know
  
  @ROOT@/src/Composer/Util/RemoteFilesystem.php:481
  @ROOT@/src/Composer/Util/RemoteFilesystem.php:122
-@@ -312,7 +340,7 @@
+@@ -312,7 +327,7 @@
  
  --
  
@@ -104,7 +87,7 @@
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
-@@ -397,6 +425,15 @@
+@@ -397,6 +412,15 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -120,7 +103,7 @@
  
  @ROOT@/tests/Composer/Test/InstallerTest.php:489
  @ROOT@/tests/Composer/Test/InstallerTest.php:256
-@@ -412,13 +449,81 @@
+@@ -412,13 +436,81 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -204,7 +187,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -440,11 +545,20 @@
+@@ -440,11 +532,20 @@
     Problem 9
       - Root composer.json requires dependency/pkg5 1.* -> satisfiable by dependency/pkg5[1.0.0].
       - dependency/pkg5 1.0.0 requires ext-foobar 1.0.0 -> it is missing from your system. Install or enable PHP's foobar extension.
@@ -226,7 +209,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +569,124 @@
+@@ -455,14 +556,124 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -349,7 +332,7 @@
 +
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7359, Errors: 18, Failures: 21, Skipped: 6.
++Tests: 3328, Assertions: 7374, Errors: 16, Failures: 21, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  
