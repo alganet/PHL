@@ -1339,8 +1339,11 @@ int main(int argc,char **argv)
 			/* Dump byte-code instructions */
 			dump_vm = 1;
 		}else if( c == 'l' ){
-			/* Syntax-check only (lint) the file argument that follows */
-			lint_mode = 1;
+			/* Syntax-check only (lint) the file arguments that follow. php
+			 * takes -l only in its standard mode: after -r it is ignored. */
+			if( !run_code ){
+				lint_mode = 1;
+			}
 		}else if( c == 'i' ){
 			/* Display interpreter information and exit */
 			Info();
@@ -1366,6 +1369,11 @@ int main(int argc,char **argv)
 			continue;
 		}else if( c == 'r' ){
 			/* Run inline PHP code from next argument (php -r style) */
+			if( lint_mode ){
+				/* php's param_mode_conflict: -r after -l is refused. */
+				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
+				return 1;
+			}
 			if( n + 1 >= argc ){
 				/* Missing code argument */
 				FatalCode("Missing code argument for -r",1);
@@ -1545,33 +1553,46 @@ int main(int argc,char **argv)
 	 * already prints any parse error; ph7_compile_file leaves *pVm NULL on a
 	 * compile/IO error, so only a successful compile owns a VM to release. */
 	if( lint_mode ){
-		const char *zFile;
-		if( n >= argc ){
-			/* No file argument (e.g. `-l` alone, or `-l` mixed with `-r`). */
+		/* php repeats its lint request once per file argument (stopping at a
+		 * `--`), each in a VM of its own, and the exit status is the LAST
+		 * failure's: 1 for a file it cannot open, 255 for one that does not
+		 * parse, 0 only when every one passed. With no file, a script piped
+		 * on stdin is linted as "Standard input code". */
+		int iExit = 0;
+		if( n >= argc && !stdin_code ){
+			/* No file argument and nothing piped (e.g. `-l` alone). */
 			ph7_release(pEngine);
 			pFatalEngine = 0;
 			puts("No input file specified");
 			return 255;
 		}
-		zFile = argv[n];
-		rc = ph7_compile_file(pEngine,zFile,&pVm,PH7_SYNTAX_CHECK);
-		if( rc == PH7_OK ){
-			printf("No syntax errors detected in %s\n",zFile);
-			ph7_vm_release(pVm);
-		}else if( rc == PH7_IO_ERR ){
-			/* php says this on STDERR, like the run path above */
-			fprintf(stderr,"Could not open input file: %s\n",zFile);
-		}else{
-			printf("Errors parsing %s\n",zFile);
-		}
+		do{
+			const char *zFile;
+			if( stdin_code ){
+				zFile = "Standard input code";
+				rc = ph7_compile_v2(pEngine,zStdinCode,nStdinCode,&pVm,
+					PH7_SYNTAX_CHECK|PH7_STDIN_CODE);
+			}else{
+				zFile = argv[n];
+				rc = ph7_compile_file(pEngine,zFile,&pVm,PH7_SYNTAX_CHECK);
+			}
+			if( rc == PH7_OK ){
+				printf("No syntax errors detected in %s\n",zFile);
+				ph7_vm_release(pVm);
+				pVm = 0;
+			}else if( rc == PH7_IO_ERR ){
+				/* php says this on STDERR, like the run path above */
+				fprintf(stderr,"Could not open input file: %s\n",zFile);
+				iExit = 1;
+			}else{
+				printf("Errors parsing %s\n",zFile);
+				iExit = 255;
+			}
+			fflush(stdout);
+		}while( !stdin_code && ++n < argc && strcmp(argv[n],"--") != 0 );
 		ph7_release(pEngine);
 		pFatalEngine = 0;
-		/* php's two exit codes are not one: a file it cannot OPEN is 1 (a bad
-		 * invocation), a file that does not PARSE is 255. */
-		if( rc == PH7_OK ){
-			return 0;
-		}
-		return (rc == PH7_IO_ERR) ? 1 : 255;
+		return iExit;
 	}
 	/* Now,it's time to compile our PHP file */
 	if( run_code ){
