@@ -11760,11 +11760,14 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 	if( pAttr->iFlags & PH7_CLASS_ATTR_STATIC ){
 		SyBlobAppend(pOut, "static ", sizeof("static ")-1);
 	}
-	if( pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
-		SyBlobAppend(pOut, "virtual ", sizeof("virtual ")-1);
-	}
 	if( pAttr->iFlags & PH7_CLASS_ATTR_READONLY ){
 		SyBlobAppend(pOut, "readonly ", sizeof("readonly ")-1);
+	}
+	/* php's ZEND_ACC_VIRTUAL, after readonly: a hooked property with no backing
+	 * store, and a native one its class answers through a handler with no slot
+	 * (every DOM node property) -- the pair isVirtual() answers true for. */
+	if( pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+		SyBlobAppend(pOut, "virtual ", sizeof("virtual ")-1);
 	}
 	if( pAttr->iFlags & PH7_CLASS_ATTR_TYPED ){
 		char zType[192];
@@ -11776,7 +11779,8 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 	SyBlobAppend(pOut, "$", sizeof(char));
 	SyBlobAppend(pOut, SyStringData(pKey), SyStringLength(pKey));
 	if( SySetUsed(&pAttr->aByteCode) > 0 || pAttr->pNativeValue
-	 || (pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0 ){
+	 || (pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL
+	                      |PH7_CLASS_ATTR_NATIVE_VIRTUAL)) == 0 ){
 		/* An untyped property defaults to NULL -- but a VIRTUAL one has no
 		 * slot to hold a default at all. */
 		ph7_value sValue;
