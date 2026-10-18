@@ -129,6 +129,9 @@ static const struct {
 	{ "include_path",             ".",          VM_INI_ALL },
 	{ "log_errors",               "1",          VM_INI_ALL },
 	{ "max_execution_time",       "0",          VM_INI_ALL },
+	/* php enforces it only while parsing request input, which a CLI run has none
+	 * of; PERDIR|SYSTEM, so a script reads it and cannot set it. */
+	{ "max_input_time",           "-1",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_nesting_level",  "64",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_vars",           "1000",       VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "memory_limit",             "-1",         VM_INI_ALL },

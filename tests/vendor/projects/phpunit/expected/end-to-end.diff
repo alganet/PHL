@@ -15,7 +15,7 @@
 +..F.....FS...S....................................S............ 252 / 805 ( 31%)
 +..F.................S..S...............................FS...... 315 / 805 ( 39%)
 +.........................................S..........F....S...F. 378 / 805 ( 46%)
-+F......F....................................................... 441 / 805 ( 54%)
++F.............................................................. 441 / 805 ( 54%)
  ............................................................... 504 / 805 ( 62%)
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
@@ -29,7 +29,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 14 failures:
++There were 13 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -339,13 +339,15 @@
 + Test Runner Execution Finished
 + Test Runner Finished
 + PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt:29
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +9) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -373,8 +375,7 @@
 +@ROOT@/src/Framework/TestSuite.php:374
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +10) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -407,17 +408,16 @@
 + PHPUnit Finished (Shell Exit Code: 2)
 +
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +11) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +394,87 @@
+@@ -78,6 +394,57 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -472,37 +472,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+14) @ROOT@/tests/end-to-end/generic/ini-isolation-not-changeable-at-runtime.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ Runtime:       PHP 8.5.0
-+
-+-.                                                                   1 / 1 (100%)
-++F                                                                   1 / 1 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+-OK (1 test, 2 assertions)
-++There was 1 failure:
-++
-++1) PHPUnit\TestFixture\IniSettingNotChangeableAtRuntimeTest::testIniSettingNotChangeableAtRuntimeIsForwardedToChildProcess
-++Failed asserting that false is identical to '42'.
-++
-++@ROOT@/tests/_files/IniSettingNotChangeableAtRuntimeTest.php:34
-++
-++FAILURES!
-++Tests: 1, Assertions: 2, Failures: 1.
-+
-+@ROOT@/tests/end-to-end/generic/ini-isolation-not-changeable-at-runtime.phpt:19
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 14, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 13, Skipped: 16.
  @exit@ 1
