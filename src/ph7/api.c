@@ -861,9 +861,11 @@ static sxi32 ProcessScript(
 			SySetPut(&pVm->aIncluded,SySetPeek(&pVm->aFiles));
 		}
 	}else{
-		/* Anonymous source (phl -r / an embedder snippet): php names it
-		 * "Command line code" in every diagnostic location suffix. */
-		PH7_VmPushFilePath(pVm,"Command line code",-1,TRUE,0);
+		/* Anonymous source: php names -r code (and an embedder snippet)
+		 * "Command line code" and a script read from stdin "Standard input
+		 * code", in __FILE__ and every diagnostic location suffix. */
+		PH7_VmPushFilePath(pVm,(iFlags & PH7_STDIN_CODE)
+			? "Standard input code" : "Command line code",-1,TRUE,0);
 	}
 	/* Reset the error message consumer */
 	SyBlobReset(&pEngine->xConf.sErrConsumer);

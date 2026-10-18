@@ -22,17 +22,16 @@
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
 -.................................................S..S....S.S... 693 / 805 ( 86%)
--...................................S........................... 756 / 805 ( 93%)
--........S.S......S...............................               805 / 805 (100%)
-+.................................F................F............ 630 / 805 ( 78%)
++.................................F............................. 630 / 805 ( 78%)
 +.................................................S.......S..... 693 / 805 ( 86%)
-+...........................F.......S...........F............... 756 / 805 ( 93%)
+ ...................................S........................... 756 / 805 ( 93%)
+-........S.S......S...............................               805 / 805 (100%)
 +........S........S...............................               805 / 805 (100%)
  
  Time: @TIME@
  
 -There were 2 failures:
-+There were 21 failures:
++There were 18 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
@@ -498,7 +497,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +472,202 @@
+@@ -78,6 +472,133 @@
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
@@ -629,76 +628,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+19) @ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ There was 1 PHPUnit test runner warning:
-+
-+ 1) CLEAN section triggered a parse error:
-+-Parse error: Unmatched '}' in Standard input code on line 3
-++Parse error: Unmatched '}' in Command line code on line 3
-+
-+
-+ OK, but there were issues!
-+ Tests: 1, Assertions: 1, PHPUnit Warnings: 1.
-+
-+@ROOT@/tests/end-to-end/phpt/phpt-clean-parse-error.phpt:24
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+20) @ROOT@/tests/end-to-end/regression/5991.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ There was 1 PHPUnit test runner warning:
-+
-+ 1) SKIPIF section triggered a parse error:
-+-Parse error: Unmatched '}' in Standard input code on line 3
-++Parse error: Unmatched '}' in Command line code on line 3
-+
-+
-+ OK, but there were issues!
-+ Tests: 1, Assertions: 1, PHPUnit Warnings: 1.
-+
-+@ROOT@/tests/end-to-end/regression/5991.phpt:24
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+21) @ROOT@/tests/end-to-end/regression/6311.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ There was 1 PHPUnit test runner warning:
-+
-+ 1) SKIPIF section triggered a fatal error:
-+-Warning: require(%afile.php): Failed to open stream: No such file or directory in Standard input code on line %d
-++Warning: require(@ROOT@/tests/end-to-end/_files/some/non/existing/file.php): Failed to open stream: No such file or directory in Command line code on line 2
-+
-+ Fatal error: Uncaught Error: Failed opening required '@ROOT@/tests/end-to-end/_files/some/non/existing/file.php' (include_path='.') in Command line code:2
-+-Stack trace:
-++Stack trace:
-++#0 {main}
-++  thrown in Command line code on line 2
-++
-++
-++OK, but there were issues!
-++Tests: 1, Assertions: 1, PHPUnit Warnings: 1.
-+
-+@ROOT@/tests/end-to-end/regression/6311.phpt:24
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 21, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 18, Skipped: 16.
  @exit@ 1

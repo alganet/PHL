@@ -1651,6 +1651,25 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 					zDir = PH7_ExtractDirName(pFile->zString,(int)pFile->nByte,&nLen);
 					SyStringInitFromBuf(&sDir,zDir,nLen);
 					PH7_MemObjInitFromString(pGen->pVm,pObj,&sDir);
+					if( nLen == 1 && zDir[0] == '.' ){
+						/* php's T_DIR: a unit with no directory of its own (-r
+						 * code, stdin, a bare relative name) answers the working
+						 * directory as it stands at compile time. */
+						const ph7_vfs *pVfs = pGen->pVm->pEngine->pVfs;
+						ph7_context sCtx;
+						ph7_value sCwd;
+						PH7_MemObjInit(pGen->pVm,&sCwd);
+						VmInitCallContext(&sCtx,pGen->pVm,0,&sCwd,0);
+						if( pVfs && pVfs->xGetcwd && pVfs->xGetcwd(&sCtx) == PH7_OK
+							&& (sCwd.iFlags & MEMOBJ_STRING) && SyBlobLength(&sCwd.sBlob) > 0 ){
+							SyString sWd;
+							SyStringInitFromBuf(&sWd,SyBlobData(&sCwd.sBlob),SyBlobLength(&sCwd.sBlob));
+							PH7_MemObjRelease(pObj);
+							PH7_MemObjInitFromString(pGen->pVm,pObj,&sWd);
+						}
+						VmReleaseCallContext(&sCtx);
+						PH7_MemObjRelease(&sCwd);
+					}
 				}else{
 					PH7_MemObjInitFromString(pGen->pVm,pObj,pFile);
 				}

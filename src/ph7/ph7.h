@@ -339,6 +339,9 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
                                * rather than deferred to its execution point, and the
                                * refusals that need a resolved one are not raised.
                                */
+#define PH7_STDIN_CODE 0x08 /* The source was read from standard input: php names the
+                             * unit "Standard input code" where -r code is "Command
+                             * line code". */
 /*
  * Call Context Error Message Serverity Level.
  *

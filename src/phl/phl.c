@@ -1599,7 +1599,7 @@ int main(int argc,char **argv)
 			zStdinCode,  /* Source code slurped from stdin */
 			nStdinCode,  /* Its byte length */
 			&pVm,        /* OUT: Compiled PHP program */
-			0            /* IN: tag mode, like a file */
+			PH7_STDIN_CODE /* IN: tag mode, like a file, named as stdin */
 			);
 		if( rc != PH7_OK ){ /* Compile error */
 			if( rc == PH7_VM_ERR ){
