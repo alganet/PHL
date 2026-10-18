@@ -924,6 +924,20 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 		return PH7_OK;
 	}
 	if( pArray->iFlags & MEMOBJ_OBJ ){
+		/* php 8.5 deprecates the whole shape -- every object, an ArrayObject or
+		 * ArrayIterator included -- before it looks at what the object is, and
+		 * names the class family of the one being filled. A handler that throws
+		 * stops the store there. */
+		ph7_class *pIt = PH7_VmExtractClass(pVm,"ArrayIterator",sizeof("ArrayIterator")-1,FALSE,0);
+		ph7_context_throw_error_format(pCtx,8192 /* E_DEPRECATED */,
+			"Using an object as a backing array for %s is deprecated, as it allows "
+			"violating class constraints and invariants",
+			(pIt && PH7_VmInstanceOf(pThis->pClass,pIt)) ? "ArrayIterator" : "ArrayObject");
+		if( pCtx->nThrowRc ){
+			return PH7_OK;
+		}
+	}
+	if( pArray->iFlags & MEMOBJ_OBJ ){
 		/* The PHP read get_object_vars($array): the properties this scope can see, by
 		 * their plain names. php itself keeps the OBJECT and reads its property table
 		 * live (so getArrayCopy() answers the mangled private names and count() answers

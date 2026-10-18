@@ -26,8 +26,10 @@ class SrocPlain { public $a = 1; public $b = 2; }
 
 $r = new RecursiveArrayIterator([new SrocPlain]);
 $r->rewind();
-echo 'children of an object => ', str_replace("\n", '', var_export(iterator_to_array($r->getChildren()), true)), "\n";
-echo 'child class => ', get_class($r->getChildren()), "\n";
+// php 8.5 deprecates the object as the child's backing store; that is not
+// what this case is about.
+echo 'children of an object => ', str_replace("\n", '', var_export(iterator_to_array(@$r->getChildren()), true)), "\n";
+echo 'child class => ', get_class(@$r->getChildren()), "\n";
 echo 'hasChildren => ', var_export($r->hasChildren(), true), "\n";
 --EXPECT--
 children of an object => array (  'a' => 1,  'b' => 2,)
