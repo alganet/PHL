@@ -428,9 +428,16 @@ struct ph7_vfs
 	int (*xReadlink)(const char *,ph7_context *);    /* Read the target of a symbolic link */
 	int (*xEnviron)(ph7_context *);                  /* Whole environment as a name => value array */
 	/* Version 4 */
-	int (*xLchown)(const char *,const char *);       /* Changes a symbolic link's owner */
-	int (*xLchgrp)(const char *,const char *);       /* Changes a symbolic link's group */
+	int (*xOwner)(const char *,const char *,ph7_int64,int); /* Changes owner or group, by name or id */
 };
+/*
+ * xOwner() flags. The name is a user (group) NAME and nothing else; a NULL name
+ * means the id, where (uid_t)-1 leaves that half unchanged. LINK changes a
+ * symbolic link itself rather than its target. A name the system does not know
+ * answers -2, a failed call -1 with errno set.
+ */
+#define PH7_VFS_OWNER_GROUP 0x01
+#define PH7_VFS_OWNER_LINK  0x02
 /* Current PH7 IO stream structure version. */
 #define PH7_IO_STREAM_VERSION 1
 /*

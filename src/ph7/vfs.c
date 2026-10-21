@@ -2069,6 +2069,51 @@ static int PH7_vfs_unlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * Whether chown()'s second argument is an ID rather than a NAME: php's
+ * `string|int` takes an int (a bool or an integral float in range coerce to
+ * one), and a string is a name however it reads -- chown($f, "1000") looks up
+ * a user called "1000".
+ */
+static int VfsOwnerArgIsId(ph7_value *pArg)
+{
+	if( ph7_value_is_int(pArg) || ph7_value_is_bool(pArg) ){
+		return 1;
+	}
+	if( ph7_value_is_float(pArg) ){
+		double r = ph7_value_to_double(pArg);
+		return r == r && r >= -9223372036854775808.0 && r < 9223372036854775808.0
+			&& (double)(ph7_int64)r == r;
+	}
+	return 0;
+}
+/*
+ * Change the owner (or with PH7_VFS_OWNER_GROUP the group) of zPath to what
+ * pArg names. Answers the hook's code: PH7_OK, -2 for a name the system does
+ * not know, -1 for a failed call; 1 when the VFS has no such hook at all.
+ * A version-3 VFS has only the string doors and no link one.
+ */
+static int VfsCallOwner(ph7_context *pCtx,const char *zPath,ph7_value *pArg,int iFlags)
+{
+	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	int bId = VfsOwnerArgIsId(pArg);
+	int (*xOwn)(const char *,const char *);
+	if( pVfs == 0 ){
+		return 1;
+	}
+	if( pVfs->iVersion >= 4 && pVfs->xOwner ){
+		return pVfs->xOwner(zPath,bId ? 0 : ph7_value_to_string(pArg,0),
+			bId ? ph7_value_to_int64(pArg) : 0,iFlags);
+	}
+	if( iFlags & PH7_VFS_OWNER_LINK ){
+		return 1;
+	}
+	xOwn = (iFlags & PH7_VFS_OWNER_GROUP) ? pVfs->xChgrp : pVfs->xChown;
+	if( xOwn == 0 ){
+		return 1;
+	}
+	return xOwn(zPath,ph7_value_to_string(pArg,0));
+}
+/*
  * ---------------------------------------------------------------------------
  * The plain-file wrapper's stream_metadata: what chmod(), chown(), chgrp(),
  * lchown(), lchgrp() and touch() become for a path that SAYS `file://`.
@@ -2139,18 +2184,15 @@ static int VfsFileUrlMetadata(ph7_context *pCtx,const char *zUrl,int iOption,
 #else
 		{
 			int bGroup = iOption == PH7_STREAM_META_GROUP_NAME || iOption == PH7_STREAM_META_GROUP;
-			int (*xOwn)(const char *,const char *) = 0;
-			const char *zName = ph7_value_to_string(pArg,0);
-			if( pVfs ){
-				xOwn = bGroup ? pVfs->xChgrp : pVfs->xChown;
-			}
-			if( xOwn == 0 ){
+			/* The metadata door always follows a link: lchown() reaches it as chown(). */
+			rc = VfsCallOwner(pCtx,zPath,pArg,bGroup ? PH7_VFS_OWNER_GROUP : 0);
+			if( rc == 1 ){
+				rc = -1;
 				break;
 			}
-			rc = xOwn(zPath,zName);
 			if( rc == -2 ){
 				PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Unable to find %s for %s",
-					zFunc,zPath,bGroup ? "gid" : "uid",zName);
+					zFunc,zPath,bGroup ? "gid" : "uid",ph7_value_to_string(pArg,0));
 				ph7_result_bool(pCtx,0);
 				return 1;
 			}
@@ -2262,9 +2304,7 @@ static int PH7_vfs_chmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
  */
 static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,int bLink)
 {
-	int (*xOwn)(const char *,const char *);
-	const char *zPath,*zName;
-	ph7_vfs *pVfs;
+	const char *zPath;
 	int rc;
 	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
@@ -2278,7 +2318,7 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 		ph7_value sOp,sVal;
 		ph7_value *apExtra[2];
 		int bDone;
-		int bId = ph7_value_is_int(apArg[1]);
+		int bId = VfsOwnerArgIsId(apArg[1]);
 		PH7_MemObjInit(pCtx->pVm,&sOp);
 		PH7_MemObjInit(pCtx->pVm,&sVal);
 		if( bGroup ){
@@ -2307,7 +2347,7 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 		return PH7_OK;
 	}
 	{
-		int bId = ph7_value_is_int(apArg[1]);
+		int bId = VfsOwnerArgIsId(apArg[1]);
 		int iOption = bGroup
 			? (bId ? PH7_STREAM_META_GROUP : PH7_STREAM_META_GROUP_NAME)
 			: (bId ? PH7_STREAM_META_OWNER : PH7_STREAM_META_OWNER_NAME);
@@ -2315,39 +2355,25 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 			return PH7_OK;
 		}
 	}
-	/* Point to the underlying vfs. The link pair was APPENDED to ph7_vfs, so an
-	 * embedder VFS built against version 3 does not have the fields at all. */
-	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
-	xOwn = 0;
-	if( pVfs ){
-		if( bLink ){
-			if( pVfs->iVersion >= 4 ){
-				xOwn = bGroup ? pVfs->xLchgrp : pVfs->xLchown;
-			}
-		}else{
-			xOwn = bGroup ? pVfs->xChgrp : pVfs->xChown;
-		}
-	}
-	if( xOwn == 0 ){
+	/* Point to the desired file and perform the requested operation */
+	zPath = ph7_value_to_string(apArg[0],0);
+	errno = 0;
+	rc = VfsCallOwner(pCtx,zPath,apArg[1],
+		(bGroup ? PH7_VFS_OWNER_GROUP : 0)|(bLink ? PH7_VFS_OWNER_LINK : 0));
+	if( rc == 1 ){
 		/* No ownership to change: Windows has neither a uid nor anything to look
 		 * one up in, and php's own build there keeps the function and answers a
 		 * SILENT false for it -- asked of php 8.5.8 on the gate guest. */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Point to the desired file and the name or number asked for */
-	zPath = ph7_value_to_string(apArg[0],0);
-	zName = ph7_value_to_string(apArg[1],0);
-	/* Perform the requested operation */
-	errno = 0;
-	rc = xOwn(zPath,zName);
 	if( rc != PH7_OK ){
 		/* php words a failed NAME lookup differently from a failed syscall, and names no
 		 * path in either: "chown(): Unable to find uid for bogus" vs
 		 * "chown(): Operation not permitted". */
 		if( rc == -2 ){
 			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to find %s for %s",
-				ph7_function_name(pCtx),bGroup ? "gid" : "uid",zName);
+				ph7_function_name(pCtx),bGroup ? "gid" : "uid",ph7_value_to_string(apArg[1],0));
 		}else{
 			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): %s",
 				ph7_function_name(pCtx),VfsStrerror(errno));
@@ -5492,8 +5518,7 @@ static const ph7_vfs null_vfs __attribute__((unused)) = {
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	0, /* int (*xReadlink)(const char *,ph7_context *) */
 	0, /* int (*xEnviron)(ph7_context *) */
-	0, /* int (*xLchown)(const char *,const char *) */
-	0  /* int (*xLchgrp)(const char *,const char *) */
+	0  /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
 };
 /* Windows VFS implementation moved to vfs_win.c */
 /* Unix VFS implementation moved to vfs_unix.c */

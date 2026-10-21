@@ -347,72 +347,66 @@ static int UnixVfs_Chmod(const char *zPath,int mode)
     rc = chmod(zPath,(mode_t)mode);
     return rc == 0 ? PH7_OK : - 1;
 }
-/*
- * The owner (bGroup 0) or the group (1) of a path, by name or by number. bLink
- * changes a symbolic link itself rather than what it points to: lchown() and
- * lchgrp() are chown() and chgrp() over lchown(2), the one syscall that does
- * not follow, so a dangling link answers true where chown() says ENOENT.
- */
-static int UnixVfsOwnership(const char *zPath,const char *zName,int bGroup,int bLink)
+/* int (*xOwner)(const char *,const char *,ph7_int64,int)
+ *  The owner, or with PH7_VFS_OWNER_GROUP the group, of a path. zName is a NAME
+ *  and only that -- php's chown($f, "1000") looks up a user called "1000" -- and
+ *  a NULL zName means iId, which C truncates as php's (uid_t) cast does: -1 and
+ *  PHP_INT_MAX both leave it unchanged. PH7_VFS_OWNER_LINK is lchown(2), the one
+ *  call that does not follow, so a dangling link answers true. */
+static int UnixVfs_Owner(const char *zPath,const char *zName,ph7_int64 iId,int iFlags)
 {
 	zPath = UnixVfsLocalPath(zPath);
 #ifndef PH7_UNIX_STATIC_BUILD
   uid_t uid = (uid_t)-1;
   gid_t gid = (gid_t)-1;
   int rc;
-  /* php accepts a numeric id as well as a name; PH7 only ever did getpwnam(), so
-   * chown($f, 0) failed on the NAME lookup and never reached the syscall (leaving errno
-   * unset, hence a bogus "Undefined error: 0" in the warning). */
-  if( zName[0] >= '0' && zName[0] <= '9' ){
-    if( bGroup ){
-      gid = (gid_t)atoi(zName);
+  if( iFlags & PH7_VFS_OWNER_GROUP ){
+    if( zName ){
+      struct group *group = getgrnam(zName);
+      if( group == 0 ){
+        return -2;   /* name lookup failed: no syscall ran, so errno means nothing */
+      }
+      gid = group->gr_gid;
     }else{
-      uid = (uid_t)atoi(zName);
+      gid = (gid_t)iId;
     }
-  }else if( bGroup ){
-    struct group *group = getgrnam(zName);
-    if( group == 0 ){
-      return -2;   /* name lookup failed -- see below */
-    }
-    gid = group->gr_gid;
-  }else{
-    struct passwd *pwd = getpwnam(zName);   /* Try getting UID for username */
+  }else if( zName ){
+    struct passwd *pwd = getpwnam(zName);
     if( pwd == 0 ){
-      /* -2 = the NAME could not be resolved (no syscall ran, so errno means nothing).
-       * php words that case differently: "chown(): Unable to find uid for bogus". */
+      /* php words this case differently: "chown(): Unable to find uid for bogus". */
       return -2;
     }
     uid = pwd->pw_uid;
+  }else{
+    uid = (uid_t)iId;
   }
-  rc = bLink ? lchown(zPath,uid,gid) : chown(zPath,uid,gid);
+  rc = (iFlags & PH7_VFS_OWNER_LINK) ? lchown(zPath,uid,gid) : chown(zPath,uid,gid);
   return rc == 0 ? PH7_OK : -1;
 #else
 	SXUNUSED(zPath);
 	SXUNUSED(zName);
-	SXUNUSED(bGroup);
-	SXUNUSED(bLink);
+	SXUNUSED(iId);
+	SXUNUSED(iFlags);
 	return -1;
 #endif /* PH7_UNIX_STATIC_BUILD */
+}
+/* The version-3 doors take one string: an all-digit one is the id. */
+static int UnixVfsOwnerByString(const char *zPath,const char *zName,int iFlags)
+{
+	if( zName[0] >= '0' && zName[0] <= '9' ){
+		return UnixVfs_Owner(zPath,0,(ph7_int64)atoi(zName),iFlags);
+	}
+	return UnixVfs_Owner(zPath,zName,0,iFlags);
 }
 /* int (*xChown)(const char *,const char *) */
 static int UnixVfs_Chown(const char *zPath,const char *zUser)
 {
-	return UnixVfsOwnership(zPath,zUser,0,0);
+	return UnixVfsOwnerByString(zPath,zUser,0);
 }
 /* int (*xChgrp)(const char *,const char *) */
 static int UnixVfs_Chgrp(const char *zPath,const char *zGroup)
 {
-	return UnixVfsOwnership(zPath,zGroup,1,0);
-}
-/* int (*xLchown)(const char *,const char *) */
-static int UnixVfs_Lchown(const char *zPath,const char *zUser)
-{
-	return UnixVfsOwnership(zPath,zUser,0,1);
-}
-/* int (*xLchgrp)(const char *,const char *) */
-static int UnixVfs_Lchgrp(const char *zPath,const char *zGroup)
-{
-	return UnixVfsOwnership(zPath,zGroup,1,1);
+	return UnixVfsOwnerByString(zPath,zGroup,PH7_VFS_OWNER_GROUP);
 }
 /* int (*xIsfile)(const char *) */
 static int UnixVfs_isfile(const char *zPath)
@@ -746,8 +740,7 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	UnixVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
 	UnixVfs_Environ, /* int (*xEnviron)(ph7_context *) */
-	UnixVfs_Lchown,  /* int (*xLchown)(const char *,const char *) */
-	UnixVfs_Lchgrp   /* int (*xLchgrp)(const char *,const char *) */
+	UnixVfs_Owner    /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
 };
 /* UNIX File IO */
 #define PH7_UNIX_OPEN_MODE	0640 /* Default open mode */
