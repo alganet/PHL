@@ -295,6 +295,7 @@ static const VmExtName aExtFunc[] = {
 	{"phpversion",PH7_EXT_STANDARD}, {"php_sapi_name",PH7_EXT_STANDARD},
 	{"php_uname",PH7_EXT_STANDARD},
 	{"php_ini_scanned_files",PH7_EXT_STANDARD}, {"php_ini_loaded_file",PH7_EXT_STANDARD},
+	{"iptcembed",PH7_EXT_STANDARD}, {"iptcparse",PH7_EXT_STANDARD},
 	{"levenshtein",PH7_EXT_STANDARD},
 	{"readlink",PH7_EXT_STANDARD}, {"linkinfo",PH7_EXT_STANDARD}, {"symlink",PH7_EXT_STANDARD}, {"link",PH7_EXT_STANDARD},
 	{"abs",PH7_EXT_STANDARD}, {"ceil",PH7_EXT_STANDARD}, {"floor",PH7_EXT_STANDARD},

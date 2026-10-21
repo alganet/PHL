@@ -2410,6 +2410,307 @@ static int ImgSizeCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFromS
 	}
 	return rc;
 }
+/*
+ * ---------------------------------------------------------------------------
+ * iptcparse() / iptcembed() -- php's ext/standard/iptc.c, ported.
+ *
+ * An IPTC record is 0x1C, a dataset byte, a record byte and a length: two
+ * bytes, or -- with the high bit of the first set -- four bytes taken from
+ * two positions further on, whatever the length-of-length field says (php's
+ * own reading). iptcembed() walks a JPEG's markers, copying them, and writes
+ * a Photoshop APP13 block holding the data at the first APP0 or APP1; an APP13
+ * already there is dropped. Its output goes to the returned string (spool < 2)
+ * and to the script's output (spool > 0), bounded as php bounds its buffer.
+ * ---------------------------------------------------------------------------
+ */
+PH7_PRIVATE int PH7_builtin_iptcparse(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const unsigned char *buffer;
+	sxu32 inx = 0,len,str_len,tagsfound = 0;
+	ph7_value *pArr,*pList,*pVal;
+	int nLen = 0;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	buffer = (const unsigned char *)ph7_value_to_string(apArg[0],&nLen);
+	str_len = (sxu32)nLen;
+	/* php reads one byte past the end while looking for the first tag -- the
+	 * zend string's NUL; this spells that byte out. */
+#define IPTC_AT(i) ((i) < str_len ? buffer[i] : 0)
+	while( inx < str_len ){ /* find the 1st tag */
+		if( buffer[inx] == 0x1c && (IPTC_AT(inx+1) == 0x01 || IPTC_AT(inx+1) == 0x02) ){
+			break;
+		}
+		inx++;
+	}
+	pArr = ph7_context_new_array(pCtx);
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pArr == 0 || pVal == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	while( inx < str_len ){
+		unsigned char dataset,recnum;
+		char zKey[16];
+		ph7_value sKey;
+		int nKey;
+		if( buffer[inx++] != 0x1c ){
+			break;   /* data that does not conform to IPTC: stop parsing */
+		}
+		if( (inx + 4) >= str_len ){
+			break;
+		}
+		dataset = buffer[inx++];
+		recnum = buffer[inx++];
+		if( buffer[inx] & 0x80 ){ /* long tag */
+			if( (inx + 6) >= str_len ){
+				break;
+			}
+			len = ((sxu32)buffer[inx+2] << 24) + ((sxu32)buffer[inx+3] << 16)
+				+ ((sxu32)buffer[inx+4] << 8) + (sxu32)buffer[inx+5];
+			inx += 6;
+		}else{ /* short tag */
+			len = ((sxu32)buffer[inx] << 8) | (sxu32)buffer[inx+1];
+			inx += 2;
+		}
+		if( len > str_len || (inx + len) > str_len ){
+			break;
+		}
+		nKey = (int)SyBufferFormat(zKey,sizeof(zKey),"%u#%03u",(sxu32)dataset,(sxu32)recnum);
+		PH7_MemObjInit(pCtx->pVm,&sKey);
+		ph7_value_string(&sKey,zKey,nKey);
+		pList = ph7_array_fetch(pArr,zKey,nKey);
+		if( pList == 0 ){
+			ph7_value *pNew = ph7_context_new_array(pCtx);
+			if( pNew == 0 ){
+				PH7_MemObjRelease(&sKey);
+				return PH7_ContextMemoryError(pCtx);
+			}
+			ph7_array_add_elem(pArr,&sKey,pNew);
+			ph7_context_release_value(pCtx,pNew);
+			pList = ph7_array_fetch(pArr,zKey,nKey);
+		}
+		PH7_MemObjRelease(&sKey);
+		if( pList ){
+			ph7_value_string(pVal,(const char *)&buffer[inx],(int)len);
+			ph7_array_add_elem(pList,0,pVal);
+			ph7_value_reset_string_cursor(pVal);
+		}
+		inx += len;
+		tagsfound++;
+	}
+#undef IPTC_AT
+	if( !tagsfound ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	ph7_result_value(pCtx,pArr);
+	return PH7_OK;
+}
+typedef struct iptc_io iptc_io;
+struct iptc_io {
+	ph7_context *pCtx;
+	const unsigned char *z;   /* the whole JPEG */
+	sxu32 n,i;
+	int spool;
+	SyBlob *pOut;             /* the spool buffer, or 0 */
+	sxu32 nMax;               /* php's buffer size: past it, a put/get is EOF */
+};
+#define IPTC_EOF  (-1)
+#define IPTC_M_EOI   0xD9
+#define IPTC_M_SOS   0xDA
+#define IPTC_M_APP0  0xE0
+#define IPTC_M_APP1  0xE1
+#define IPTC_M_APP13 0xED
+static int IptcPut1(iptc_io *p,int spool,int bSpoolBuf,unsigned char c)
+{
+	if( spool > 0 ){
+		ph7_context_output(p->pCtx,(const char *)&c,1);
+	}
+	if( bSpoolBuf && p->pOut ){
+		if( SyBlobLength(p->pOut) >= p->nMax ){
+			return IPTC_EOF;
+		}
+		SyBlobAppend(p->pOut,&c,1);
+	}
+	return c;
+}
+static int IptcGet1(iptc_io *p,int spool,int bSpoolBuf)
+{
+	int c;
+	if( p->i >= p->n ){
+		return IPTC_EOF;
+	}
+	c = p->z[p->i++];
+	if( spool > 0 ){
+		unsigned char cc = (unsigned char)c;
+		ph7_context_output(p->pCtx,(const char *)&cc,1);
+	}
+	if( bSpoolBuf && p->pOut ){
+		unsigned char cc = (unsigned char)c;
+		if( SyBlobLength(p->pOut) >= p->nMax ){
+			return IPTC_EOF;
+		}
+		SyBlobAppend(p->pOut,&cc,1);
+	}
+	return c;
+}
+static int IptcReadRemaining(iptc_io *p,int spool,int bSpoolBuf)
+{
+	while( IptcGet1(p,spool,bSpoolBuf) != IPTC_EOF ){}
+	return IPTC_M_EOI;
+}
+static int IptcSkipVariable(iptc_io *p,int spool,int bSpoolBuf)
+{
+	unsigned int length;
+	int c1,c2;
+	if( (c1 = IptcGet1(p,spool,bSpoolBuf)) == IPTC_EOF ) return IPTC_M_EOI;
+	if( (c2 = IptcGet1(p,spool,bSpoolBuf)) == IPTC_EOF ) return IPTC_M_EOI;
+	length = (((unsigned char)c1) << 8) + ((unsigned char)c2);
+	length -= 2;   /* a length under 2 wraps, as php's does, and reads to the end */
+	while( length-- ){
+		if( IptcGet1(p,spool,bSpoolBuf) == IPTC_EOF ) return IPTC_M_EOI;
+	}
+	return 0;
+}
+static int IptcNextMarker(iptc_io *p,int spool,int bSpoolBuf)
+{
+	int c = IptcGet1(p,spool,bSpoolBuf);
+	if( c == IPTC_EOF ) return IPTC_M_EOI;
+	while( c != 0xff ){
+		if( (c = IptcGet1(p,spool,bSpoolBuf)) == IPTC_EOF ) return IPTC_M_EOI;
+	}
+	/* the marker byte, swallowing possible padding */
+	do{
+		c = IptcGet1(p,0,0);
+		if( c == IPTC_EOF ){
+			return IPTC_M_EOI;
+		}else if( c == 0xff ){
+			IptcPut1(p,spool,bSpoolBuf,(unsigned char)c);
+		}
+	}while( c == 0xff );
+	return c;
+}
+PH7_PRIVATE int PH7_builtin_iptcembed(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const unsigned char aPsHeader[28] = {
+		0xFF,0xED,0,0,'P','h','o','t','o','s','h','o','p',' ','3','.','0',0,
+		'8','B','I','M',0x04,0x04,0,0,0,0 };
+	unsigned char zHeader[28];
+	const char *zData,*zFile;
+	const ph7_io_stream *pStream;
+	SyBlob sJpeg,sOut;
+	sxu32 nData,inx;
+	int nDataLen = 0,nFile = 0,done = 0,written = 0,bErr = 0,spool = 0,bSpoolBuf,marker;
+	iptc_io sIo;
+	void *pHandle;
+	char zBuf[8192];
+	ph7_int64 n;
+	if( nArg < 2 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	zData = ph7_value_to_string(apArg[0],&nDataLen);
+	zFile = ph7_value_to_string(apArg[1],&nFile);
+	if( nArg > 2 ){
+		spool = (int)ph7_value_to_int64(apArg[2]);
+	}
+	nData = (sxu32)nDataLen;
+	/* VCWD_FOPEN: the plain file, no stream wrapper */
+	pStream = pCtx->pVm->pDefStream;
+	pHandle = (pStream && nFile > 0)
+		? PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx))
+		: 0;
+	if( pHandle == 0 ){
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to open %.*s",ph7_function_name(pCtx),nFile,zFile);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobInit(&sJpeg,&pCtx->pVm->sAllocator);
+	for(;;){
+		n = pStream->xRead(pHandle,zBuf,(ph7_int64)sizeof(zBuf));
+		if( n < 1 ){
+			break;
+		}
+		SyBlobAppend(&sJpeg,zBuf,(sxu32)n);
+	}
+	PH7_StreamCloseHandle(pStream,pHandle);
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	bSpoolBuf = spool < 2;
+	sIo.pCtx = pCtx;
+	sIo.z = (const unsigned char *)SyBlobData(&sJpeg);
+	sIo.n = SyBlobLength(&sJpeg);
+	sIo.i = 0;
+	sIo.pOut = bSpoolBuf ? &sOut : 0;
+	/* php's buffer: the data, its header (with the literal's NUL), 1K slack,
+	 * its own NUL and the file's size */
+	sIo.nMax = nData + (sxu32)sizeof(aPsHeader) + 1 + 1024 + 1 + sIo.n;
+	if( IptcGet1(&sIo,spool,bSpoolBuf) != 0xFF || IptcGet1(&sIo,spool,bSpoolBuf) != 0xD8 ){
+		bErr = 1;
+	}
+	while( !bErr && !done ){
+		marker = IptcNextMarker(&sIo,spool,bSpoolBuf);
+		if( marker == IPTC_M_EOI ){
+			break;
+		}else if( marker != IPTC_M_APP13 ){
+			if( IptcPut1(&sIo,spool,bSpoolBuf,(unsigned char)marker) < 0 ){
+				bErr = 1;
+				break;
+			}
+		}
+		switch( marker ){
+		case IPTC_M_APP13:
+			/* a new APP13 is written, so the old one is not copied */
+			IptcSkipVariable(&sIo,0,0);
+			IptcGet1(&sIo,0,0);   /* skip the already copied 0xFF byte */
+			IptcReadRemaining(&sIo,spool,bSpoolBuf);
+			done = 1;
+			break;
+		case IPTC_M_APP0:
+		case IPTC_M_APP1:
+			/* the first APP0/APP1 is where the new APP13 goes */
+			if( written ){
+				break;
+			}
+			written = 1;
+			IptcSkipVariable(&sIo,spool,bSpoolBuf);
+			if( nData & 1 ){
+				nData++;   /* even length: the pad is the string's NUL */
+			}
+			SyMemcpy(aPsHeader,zHeader,sizeof(zHeader));
+			zHeader[2] = (unsigned char)((nData + 28) >> 8);
+			zHeader[3] = (unsigned char)((nData + 28) & 0xff);
+			for( inx = 0 ; inx < 28 && !bErr ; inx++ ){
+				if( IptcPut1(&sIo,spool,bSpoolBuf,zHeader[inx]) < 0 ) bErr = 1;
+			}
+			if( !bErr && IptcPut1(&sIo,spool,bSpoolBuf,(unsigned char)(nData >> 8)) < 0 ) bErr = 1;
+			if( !bErr && IptcPut1(&sIo,spool,bSpoolBuf,(unsigned char)(nData & 0xff)) < 0 ) bErr = 1;
+			for( inx = 0 ; inx < nData && !bErr ; inx++ ){
+				unsigned char c = inx < (sxu32)nDataLen ? (unsigned char)zData[inx] : 0;
+				if( IptcPut1(&sIo,spool,bSpoolBuf,c) < 0 ) bErr = 1;
+			}
+			break;
+		case IPTC_M_SOS:
+			/* image data: no more markers can be inserted */
+			IptcReadRemaining(&sIo,spool,bSpoolBuf);
+			done = 1;
+			break;
+		default:
+			IptcSkipVariable(&sIo,spool,bSpoolBuf);
+			break;
+		}
+	}
+	if( bErr ){
+		ph7_result_bool(pCtx,0);
+	}else if( bSpoolBuf ){
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	}else{
+		ph7_result_bool(pCtx,1);
+	}
+	SyBlobRelease(&sOut);
+	SyBlobRelease(&sJpeg);
+	return PH7_OK;
+}
 PH7_PRIVATE int PH7_builtin_getimagesize(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	return ImgSizeCommon(pCtx,nArg,apArg,FALSE);

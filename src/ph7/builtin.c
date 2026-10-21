@@ -1355,6 +1355,8 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "image_type_to_mime_type", PH7_builtin_image_type_to_mime_type },
 	{ "image_type_to_extension", PH7_builtin_image_type_to_extension },
 	{ "getimagesize",            PH7_builtin_getimagesize            },
+	{ "iptcparse",               PH7_builtin_iptcparse               },
+	{ "iptcembed",               PH7_builtin_iptcembed               },
 	{ "getimagesizefromstring",  PH7_builtin_getimagesizefromstring  },
 	{ "wordwrap",     PH7_builtin_wordwrap   },
 	{ "strtok",       PH7_builtin_strtok     },
