@@ -421,7 +421,8 @@ static const VmExtName aExtFunc[] = {
 	{"session_cache_expire",PH7_EXT_SESSION}, {"session_set_cookie_params",PH7_EXT_SESSION},
 	{"session_start",PH7_EXT_SESSION},
 	/* mbstring */
-	{"mb_internal_encoding",PH7_EXT_MBSTRING}, {"mb_detect_order",PH7_EXT_MBSTRING},
+	{"mb_internal_encoding",PH7_EXT_MBSTRING}, {"mb_http_input",PH7_EXT_MBSTRING},
+	{"mb_http_output",PH7_EXT_MBSTRING}, {"mb_detect_order",PH7_EXT_MBSTRING},
 	{"mb_substitute_character",PH7_EXT_MBSTRING}, {"mb_preferred_mime_name",PH7_EXT_MBSTRING},
 	{"mb_parse_str",PH7_EXT_MBSTRING},
 	{"mb_str_split",PH7_EXT_MBSTRING}, {"mb_strlen",PH7_EXT_MBSTRING},

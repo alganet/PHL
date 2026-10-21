@@ -3484,6 +3484,12 @@ PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,
  * ---------------------------------------------------------------------------
  */
 #define MB_NAME_PASS (-2)
+/* php's php_mb_get_encoding_or_pass() compares with strncmp(name, "pass", len),
+ * so EVERY prefix of "pass" -- the empty name included -- means "pass". */
+static int MbIsPassName(const char *z,int n)
+{
+	return n <= 4 && SyMemcmp(z,"pass",(sxu32)n) == 0;
+}
 /* What php_get_{internal,input,output}_encoding() answer: the directive, else
  * default_charset, else UTF-8. */
 static void MbIniEncodingName(ph7_vm *pVm,const char *zDirective,SyBlob *pOut)
@@ -3551,7 +3557,7 @@ static void MbIniSetOutput(ph7_vm *pVm)
 	SyBlobInit(&sName,&pVm->sAllocator);
 	MbIniEncodingName(pVm,"output_encoding",&sName);
 	zName = (const char *)SyBlobData(&sName);
-	if( SyStrlen(zName) == 4 && SyMemcmp(zName,"pass",4) == 0 ){
+	if( MbIsPassName(zName,(int)SyStrlen(zName)) ){
 		pVm->iMbHttpOutput = MB_NAME_PASS;
 	}else if( (iName = MbEncodingNameId(zName,(int)SyStrlen(zName))) >= 0 ){
 		pVm->iMbHttpOutput = iName;
@@ -3705,10 +3711,12 @@ PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value 
 				"max_input_vars in php.ini.",nMaxVars);
 		}else{
 			ph7_vm *pVm = pCtx->pVm;
+			int iIdent = MB_NAME_PASS;
 			sConv.idFrom = -1;   /* "pass": no conversion */
 			if( pVm->nMbHttpInput == 1 ){
-				if( pVm->aMbHttpInput[0] != MB_NAME_PASS ){
-					sConv.idFrom = aMbEncName[pVm->aMbHttpInput[0]].iEnc;
+				iIdent = pVm->aMbHttpInput[0];
+				if( iIdent != MB_NAME_PASS ){
+					sConv.idFrom = aMbEncName[iIdent].iEnc;
 				}
 			}else if( pVm->nMbHttpInput > 1 ){
 				ph7_value *pScratch = ph7_context_new_array(pCtx);
@@ -3730,9 +3738,14 @@ PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value 
 				if( sConv.sAcc.iBestEnc < 0 ){
 					ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Unable to detect encoding");
 				}else{
+					const char *zWin = azMbDetectName[sConv.sAcc.iBestEnc];
 					sConv.idFrom = MbDetectIdToConvId(sConv.sAcc.iBestEnc);
+					iIdent = MbEncodingNameId(zWin,(int)SyStrlen(zWin));
 				}
 			}
+			/* what mb_http_input() answers from now on */
+			pVm->bMbHttpIdent = 1;
+			pVm->iMbHttpIdent = iIdent;
 			sConv.idTo = aMbEncName[pCtx->pVm->iMbEncoding].iEnc;
 			SyBlobInit(&sConv.sOut,&pCtx->pVm->sAllocator);
 			PH7_ParseQueryString(pCtx,zIn,nByte,pArray,FALSE,
@@ -3741,9 +3754,110 @@ PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value 
 			bOk = 1;
 		}
 	}
+	if( !bOk ){
+		pCtx->pVm->bMbHttpIdent = 0;   /* php stores the NULL it detected */
+	}
 	/* $result is by REFERENCE and php REPLACES it, empty array included. */
 	PH7_VmStoreArgByRef(pCtx->pVm,apArg[1],pArray);
 	ph7_result_bool(pCtx,bOk);
+	return PH7_OK;
+}
+/* The name a stored encoding id reads back as: its canonical name, or "pass". */
+static const char * MbHttpEncName(int iName)
+{
+	return iName == MB_NAME_PASS ? "pass" : MbEncodingName(iName);
+}
+/*
+ * array|string|false mb_http_input(?string $type = null)
+ *  With no type, the input encoding the last mb_parse_str() identified (false
+ *  before one ran, or after one found nothing to parse). G, P, C and S ask what
+ *  the request's GET/POST/cookie/string input was identified as, which a CLI
+ *  run never has: false. I is the input encoding LIST and L the same joined
+ *  with commas (false when empty). The letter's case does not matter.
+ */
+PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zType;
+	int nType = 0,i;
+	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
+		if( pVm->bMbHttpIdent ){
+			ph7_result_string(pCtx,MbHttpEncName(pVm->iMbHttpIdent),-1);
+		}else{
+			ph7_result_bool(pCtx,0);
+		}
+		return PH7_OK;
+	}
+	zType = ph7_value_to_string(apArg[0],&nType);
+	if( nType == 1 ){
+		switch( zType[0] ){
+		case 'G': case 'g': case 'P': case 'p':
+		case 'C': case 'c': case 'S': case 's':
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		case 'I': case 'i': {
+			ph7_value *pArr = ph7_context_new_array(pCtx);
+			ph7_value *pName = ph7_context_new_scalar(pCtx);
+			if( pArr == 0 || pName == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			for( i = 0 ; i < pVm->nMbHttpInput ; i++ ){
+				ph7_value_string(pName,MbHttpEncName(pVm->aMbHttpInput[i]),-1);
+				ph7_array_add_elem(pArr,0,pName);
+				ph7_value_reset_string_cursor(pName);
+			}
+			ph7_result_value(pCtx,pArr);
+			return PH7_OK;
+		}
+		case 'L': case 'l':
+			if( pVm->nMbHttpInput < 1 ){
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
+			for( i = 0 ; i < pVm->nMbHttpInput ; i++ ){
+				if( i > 0 ){
+					ph7_result_string(pCtx,",",1);
+				}
+				ph7_result_string(pCtx,MbHttpEncName(pVm->aMbHttpInput[i]),-1);
+			}
+			return PH7_OK;
+		default:
+			break;
+		}
+	}
+	return PH7_VmThrowException(pCtx,"ValueError",
+		"mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"");
+}
+/*
+ * string|bool mb_http_output(?string $encoding = null)
+ *  The HTTP output encoding: what output_encoding or default_charset names
+ *  until a script sets one here, after which the configuration no longer moves
+ *  it. "pass" is a name it takes -- and so is every prefix of it, the empty
+ *  name included, which is php's strncmp.
+ */
+PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zName;
+	int nName = 0,iName;
+	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
+		ph7_result_string(pCtx,MbHttpEncName(pVm->iMbHttpOutput),-1);
+		return PH7_OK;
+	}
+	zName = ph7_value_to_string(apArg[0],&nName);
+	if( MbIsPassName(zName,nName) ){
+		iName = MB_NAME_PASS;
+	}else{
+		iName = MbEncodingNameId(zName,nName);
+		if( iName < 0 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_http_output(): Argument #1 ($encoding) must be a valid encoding, \"%.*s\" given",
+				nName,zName);
+		}
+	}
+	pVm->iMbHttpOutput = iName;
+	pVm->bMbHttpOutputSet = 1;
+	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
 /*

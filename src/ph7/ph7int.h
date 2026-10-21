@@ -5095,6 +5095,8 @@ struct ph7_vm
 	int aMbHttpInput[8];       /* the HTTP input encoding LIST (name ids, -2 "pass"),
 								* from input_encoding or default_charset */
 	int nMbHttpInput;
+	sxu8 bMbHttpIdent;         /* mb_parse_str() identified an input encoding... */
+	int iMbHttpIdent;          /* ...this one (a name id, -2 "pass"): mb_http_input() */
 	sxu8 aMbDetectOrder[8];    /* mbstring's DETECT ORDER, as builtin_mb.c detect ids. It is
 	                            * what `mb_detect_encoding($s)` walks with no list of its
 	                            * own, and what `mb_detect_order()` reads and writes. NOT
@@ -7196,6 +7198,8 @@ PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value 
 PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName);
 PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
