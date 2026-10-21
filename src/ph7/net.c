@@ -15,6 +15,7 @@
 #ifdef __WINNT__
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #pragma comment(lib, "ws2_32.lib")
 #else
 #include <sys/types.h>
@@ -28,6 +29,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <netinet/tcp.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #endif
 
 /*
@@ -1302,4 +1305,212 @@ PH7_PRIVATE int PH7_builtin_gethostbynamel(ph7_context *pCtx,int nArg,ph7_value 
 #pragma warning(pop)
 #endif
 
+/*
+ * array|false net_get_interfaces()
+ *  Every network interface, by name, as php's ext/standard/net.c builds it:
+ *  a "unicast" list of {flags, family, address, netmask[, broadcast | ptp]}
+ *  (a link-layer entry has no address php can print, so it is flags and family
+ *  alone) and "up". getifaddrs() on POSIX; on Windows GetAdaptersAddresses(),
+ *  keeping only Ethernet, Wi-Fi and loopback adapters, keyed by the adapter's
+ *  name with its description, MAC and MTU beside.
+ */
+static void NetIfaceAddr(ph7_value *pEntry,ph7_value *pTmp,const char *zKey,const struct sockaddr *pAddr)
+{
+	char zBuf[INET6_ADDRSTRLEN + 1];
+	const char *z = 0;
+	if( pAddr == 0 ){
+		return;
+	}
+	if( pAddr->sa_family == AF_INET ){
+		z = inet_ntop(AF_INET,(void *)&((const struct sockaddr_in *)pAddr)->sin_addr,zBuf,sizeof(zBuf));
+	}else if( pAddr->sa_family == AF_INET6 ){
+		z = inet_ntop(AF_INET6,(void *)&((const struct sockaddr_in6 *)pAddr)->sin6_addr,zBuf,sizeof(zBuf));
+	}
+	if( z ){
+		ph7_value_string(pTmp,z,-1);
+		ph7_array_add_strkey_elem(pEntry,zKey,pTmp);
+		ph7_value_reset_string_cursor(pTmp);
+	}
+}
+static void NetIfaceAppend(ph7_context *pCtx,ph7_value *pUnicast,ph7_int64 iFlags,
+	const struct sockaddr *pAddr,const struct sockaddr *pMask,
+	const struct sockaddr *pBroad,const struct sockaddr *pPtp)
+{
+	ph7_value *pEntry = ph7_context_new_array(pCtx);
+	ph7_value *pTmp = ph7_context_new_scalar(pCtx);
+	if( pEntry == 0 || pTmp == 0 ){
+		return;
+	}
+	ph7_value_int64(pTmp,iFlags);
+	ph7_array_add_strkey_elem(pEntry,"flags",pTmp);
+	if( pAddr ){
+		ph7_value_int64(pTmp,(ph7_int64)pAddr->sa_family);
+		ph7_array_add_strkey_elem(pEntry,"family",pTmp);
+		NetIfaceAddr(pEntry,pTmp,"address",pAddr);
+	}
+	NetIfaceAddr(pEntry,pTmp,"netmask",pMask);
+	NetIfaceAddr(pEntry,pTmp,"broadcast",pBroad);
+	NetIfaceAddr(pEntry,pTmp,"ptp",pPtp);
+	ph7_array_add_elem(pUnicast,0,pEntry);
+	ph7_context_release_value(pCtx,pEntry);
+	ph7_context_release_value(pCtx,pTmp);
+}
+PH7_PRIVATE int PH7_builtin_net_get_interfaces(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_value *pRet = ph7_context_new_array(pCtx);
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( pRet == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+#ifdef __WINNT__
+	{
+		ULONG nBuf = 0;
+		IP_ADAPTER_ADDRESSES *pAll = 0,*p;
+		DWORD rc;
+		if( GetAdaptersAddresses(AF_UNSPEC,GAA_FLAG_INCLUDE_PREFIX,0,0,&nBuf) == ERROR_BUFFER_OVERFLOW ){
+			pAll = (IP_ADAPTER_ADDRESSES *)HeapAlloc(GetProcessHeap(),0,nBuf);
+		}
+		if( pAll == 0 ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"Memory allocation failed for IP_ADAPTER_ADDRESSES struct");
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		rc = GetAdaptersAddresses(AF_UNSPEC,GAA_FLAG_INCLUDE_PREFIX,0,pAll,&nBuf);
+		if( rc != NO_ERROR ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"GetAdaptersAddresses failed: error %u",(unsigned)rc);
+			HeapFree(GetProcessHeap(),0,pAll);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		for( p = pAll ; p ; p = p->Next ){
+			ph7_value *pIface,*pUnicast,*pTmp;
+			IP_ADAPTER_UNICAST_ADDRESS *u;
+			if( p->IfType != IF_TYPE_ETHERNET_CSMACD && p->IfType != IF_TYPE_IEEE80211
+			 && p->IfType != IF_TYPE_SOFTWARE_LOOPBACK ){
+				continue;
+			}
+			pIface = ph7_context_new_array(pCtx);
+			pUnicast = ph7_context_new_array(pCtx);
+			pTmp = ph7_context_new_scalar(pCtx);
+			if( pIface == 0 || pUnicast == 0 || pTmp == 0 ){
+				break;
+			}
+			if( p->Description ){
+				char zDesc[256];
+				SyZero(zDesc,sizeof(zDesc));
+				/* php's own conversion: the C library's, in its current locale */
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable:4996)
+#endif
+				wcstombs(zDesc,p->Description,sizeof(zDesc));
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+				zDesc[sizeof(zDesc)-1] = 0;
+				ph7_value_string(pTmp,zDesc,-1);
+				ph7_array_add_strkey_elem(pIface,"description",pTmp);
+				ph7_value_reset_string_cursor(pTmp);
+			}
+			if( p->PhysicalAddressLength > 0 ){
+				char zMac[3 * MAX_ADAPTER_ADDRESS_LENGTH + 1];
+				ULONG i;
+				int n = 0;
+				for( i = 0 ; i < p->PhysicalAddressLength && i < MAX_ADAPTER_ADDRESS_LENGTH ; i++ ){
+					n += (int)SyBufferFormat(&zMac[n],(sxu32)(sizeof(zMac) - n),"%02X:",(int)p->PhysicalAddress[i]);
+				}
+				ph7_value_string(pTmp,zMac,n > 0 ? n - 1 : 0);
+				ph7_array_add_strkey_elem(pIface,"mac",pTmp);
+				ph7_value_reset_string_cursor(pTmp);
+			}
+			ph7_value_int64(pTmp,(ph7_int64)p->Mtu);
+			ph7_array_add_strkey_elem(pIface,"mtu",pTmp);
+			for( u = p->FirstUnicastAddress ; u ; u = u->Next ){
+				if( u->Address.lpSockaddr->sa_family == AF_INET ){
+					struct sockaddr_in sMask;
+					ULONG iMask = 0;
+					SyZero(&sMask,sizeof(sMask));
+					ConvertLengthToIpv4Mask(u->OnLinkPrefixLength,&iMask);
+					sMask.sin_family = AF_INET;
+					sMask.sin_addr.s_addr = iMask;
+					NetIfaceAppend(pCtx,pUnicast,(ph7_int64)p->Flags,u->Address.lpSockaddr,
+						(const struct sockaddr *)&sMask,0,0);
+				}else if( u->Address.lpSockaddr->sa_family == AF_INET6 ){
+					struct sockaddr_in6 sMask6;
+					ULONG i,j;
+					SyZero(&sMask6,sizeof(sMask6));
+					sMask6.sin6_family = AF_INET6;
+					for( i = u->OnLinkPrefixLength, j = 0 ; i > 0 && j < 16 ; i = i >= 8 ? i - 8 : 0, ++j ){
+						sMask6.sin6_addr.s6_addr[j] = (unsigned char)(i >= 8 ? 0xff : ((0xffU << (8 - i)) & 0xffU));
+					}
+					NetIfaceAppend(pCtx,pUnicast,(ph7_int64)p->Flags,u->Address.lpSockaddr,
+						(const struct sockaddr *)&sMask6,0,0);
+				}
+			}
+			ph7_array_add_strkey_elem(pIface,"unicast",pUnicast);
+			ph7_value_bool(pTmp,p->OperStatus == IfOperStatusUp);
+			ph7_array_add_strkey_elem(pIface,"up",pTmp);
+			ph7_array_add_strkey_elem(pRet,p->AdapterName,pIface);
+			ph7_context_release_value(pCtx,pIface);
+			ph7_context_release_value(pCtx,pUnicast);
+			ph7_context_release_value(pCtx,pTmp);
+		}
+		HeapFree(GetProcessHeap(),0,pAll);
+	}
+#else
+	{
+		struct ifaddrs *pAll = 0,*p;
+		if( getifaddrs(&pAll) != 0 ){
+			int iErr = errno;
+			PH7_VmThrowWarningFmt(pCtx->pVm,"getifaddrs() failed %d: %s",iErr,strerror(iErr));
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		for( p = pAll ; p ; p = p->ifa_next ){
+			ph7_value *pIface = ph7_array_fetch(pRet,p->ifa_name,-1);
+			ph7_value *pUnicast;
+			if( pIface == 0 ){
+				ph7_value *pNew = ph7_context_new_array(pCtx);
+				if( pNew == 0 ){
+					break;
+				}
+				ph7_array_add_strkey_elem(pRet,p->ifa_name,pNew);
+				ph7_context_release_value(pCtx,pNew);
+				pIface = ph7_array_fetch(pRet,p->ifa_name,-1);
+				if( pIface == 0 ){
+					break;
+				}
+			}
+			pUnicast = ph7_array_fetch(pIface,"unicast",-1);
+			if( pUnicast == 0 ){
+				ph7_value *pNew = ph7_context_new_array(pCtx);
+				if( pNew == 0 ){
+					break;
+				}
+				ph7_array_add_strkey_elem(pIface,"unicast",pNew);
+				ph7_context_release_value(pCtx,pNew);
+				pUnicast = ph7_array_fetch(pIface,"unicast",-1);
+				if( pUnicast == 0 ){
+					break;
+				}
+			}
+			NetIfaceAppend(pCtx,pUnicast,(ph7_int64)p->ifa_flags,p->ifa_addr,p->ifa_netmask,
+				(p->ifa_flags & IFF_BROADCAST) ? p->ifa_broadaddr : 0,
+				(p->ifa_flags & IFF_POINTOPOINT) ? p->ifa_dstaddr : 0);
+			if( ph7_array_fetch(pIface,"up",-1) == 0 ){
+				ph7_value *pUp = ph7_context_new_scalar(pCtx);
+				if( pUp ){
+					ph7_value_bool(pUp,(p->ifa_flags & IFF_UP) != 0);
+					ph7_array_add_strkey_elem(pIface,"up",pUp);
+					ph7_context_release_value(pCtx,pUp);
+				}
+			}
+		}
+		freeifaddrs(pAll);
+	}
+#endif
+	ph7_result_value(pCtx,pRet);
+	return PH7_OK;
+}
 #endif /* PH7_ENABLE_NET */

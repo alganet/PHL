@@ -5832,6 +5832,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"gethostbyaddr",  PH7_builtin_gethostbyaddr },
 		{"gethostbyname",  PH7_builtin_gethostbyname },
 		{"gethostbynamel", PH7_builtin_gethostbynamel },
+		{"net_get_interfaces", PH7_builtin_net_get_interfaces },
 		{"getservbyname",    PH7_builtin_getservbyname },
 		{"getservbyport",    PH7_builtin_getservbyport },
 		{"getprotobyname",   PH7_builtin_getprotobyname },

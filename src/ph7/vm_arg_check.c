@@ -1268,6 +1268,7 @@ static const struct VmBuiltinSig {
 	{ "mt_srand", "?int $seed = NULL, int $mode = MT_RAND_MT19937", "void" },
 	{ "natcasesort", "array &$array", "true" },
 	{ "natsort", "array &$array", "true" },
+	{ "net_get_interfaces", "", "array|false" },
 	{ "next", "object|array &$array", "mixed" },
 	{ "nl2br", "string $string, bool $use_xhtml = true", "string" },
 	{ "number_format", "float $num, int $decimals = 0, ?string $decimal_separator = '.', ?string $thousands_separator = ','", "string" },
