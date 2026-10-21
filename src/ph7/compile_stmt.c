@@ -1625,6 +1625,21 @@ Synchronize:
  *  think, since often you'd want to end the loop using a conditional break statement instead
  *  of using the for truth expression.
  */
+/*
+ * The loop's tail -- the step's POP and the jump back to the head -- is emitted
+ * after the body, where the current token is whatever FOLLOWS the loop, and took
+ * that token's line: `for (;;) { }` closing a function was blamed on the
+ * function's `}`. php's are the header's, which is what a timeout or an async
+ * signal landing there reports. Every tail instruction takes the line of the
+ * header's closing parenthesis.
+ */
+static void GenStateForHeaderLine(ph7_gen_state *pGen,sxu32 nInstr,const SyToken *pHeadEnd)
+{
+	VmInstr *pInstr = PH7_VmGetInstr(pGen->pVm,nInstr);
+	if( pInstr && pHeadEnd ){
+		pInstr->nLine = pHeadEnd->nLine;
+	}
+}
 PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pPostStart,*pEnd = 0;
@@ -1632,6 +1647,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	sxu32 nFalseJump;
 	sxu32 nCvCond,nCvStep,nCvBody; /* the names each clause noted (PH7_GenCvDefer) */
 	sxu32 nBodyEndLine;
+	sxu32 nTailInstr = 0;
 	sxi32 rc;
 	/* Jump the 'for' keyword */
 	pGen->pIn++;
@@ -1853,12 +1869,14 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		}else if( rc != SXERR_EMPTY){
 			GenStateMarkDiscardedCall(&(*pGen));
 			/* Pop operand lvalue */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,&nTailInstr);
+			GenStateForHeaderLine(pGen,nTailInstr,pEnd);
 		}
 	}
 	PH7_GenCvDefer(pGen,nCvCond,nCvStep,nBodyEndLine);
 	/* Emit the unconditional jump to the start of the loop */
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,pForBlock->nFirstInstr,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,pForBlock->nFirstInstr,0,&nTailInstr);
+	GenStateForHeaderLine(pGen,nTailInstr,pEnd);
 	/* Fix all jumps now the destination is resolved */
 	GenStateFixJumps(pForBlock,-1,PH7_VmInstrLength(pGen->pVm));
 	/* Release the loop block */
