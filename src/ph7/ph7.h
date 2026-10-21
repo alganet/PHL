@@ -354,7 +354,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 #define PH7_CTX_WARNING  2 /* Call context Warning */
 #define PH7_CTX_NOTICE   3 /* Call context Notice */
 /* Current VFS structure version*/
-#define PH7_VFS_VERSION 3
+#define PH7_VFS_VERSION 4
 /*
  * PH7 Virtual File System (VFS).
  *
@@ -381,7 +381,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 struct ph7_vfs
 {
 	const char *zName;  /* Underlying VFS name [i.e: FreeBSD/Linux/Windows...] */
-	int iVersion;       /* Current VFS structure version [default 3] */
+	int iVersion;       /* Current VFS structure version [default 4] */
 	/* Directory functions */
 	int (*xChdir)(const char *);                     /* Change directory */
 	int (*xChroot)(const char *);                    /* Change the root directory */
@@ -427,6 +427,9 @@ struct ph7_vfs
 	int (*xExec)(const char *,ph7_context *);        /* Execute an external program */
 	int (*xReadlink)(const char *,ph7_context *);    /* Read the target of a symbolic link */
 	int (*xEnviron)(ph7_context *);                  /* Whole environment as a name => value array */
+	/* Version 4 */
+	int (*xLchown)(const char *,const char *);       /* Changes a symbolic link's owner */
+	int (*xLchgrp)(const char *,const char *);       /* Changes a symbolic link's group */
 };
 /* Current PH7 IO stream structure version. */
 #define PH7_IO_STREAM_VERSION 1

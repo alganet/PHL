@@ -1520,7 +1520,9 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 	WinVfs_Username,    /* void (*xUsername)(ph7_context *) */
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	WinVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
-	WinVfs_Environ  /* int (*xEnviron)(ph7_context *) */
+	WinVfs_Environ, /* int (*xEnviron)(ph7_context *) */
+	0, /* int (*xLchown)(const char *,const char *) */
+	0  /* int (*xLchgrp)(const char *,const char *) */
 };
 /* Windows file IO */
 #ifndef INVALID_SET_FILE_POINTER

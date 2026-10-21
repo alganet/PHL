@@ -347,61 +347,72 @@ static int UnixVfs_Chmod(const char *zPath,int mode)
     rc = chmod(zPath,(mode_t)mode);
     return rc == 0 ? PH7_OK : - 1;
 }
-/* int (*xChown)(const char *,const char *) */
-static int UnixVfs_Chown(const char *zPath,const char *zUser)
+/*
+ * The owner (bGroup 0) or the group (1) of a path, by name or by number. bLink
+ * changes a symbolic link itself rather than what it points to: lchown() and
+ * lchgrp() are chown() and chgrp() over lchown(2), the one syscall that does
+ * not follow, so a dangling link answers true where chown() says ENOENT.
+ */
+static int UnixVfsOwnership(const char *zPath,const char *zName,int bGroup,int bLink)
 {
 	zPath = UnixVfsLocalPath(zPath);
 #ifndef PH7_UNIX_STATIC_BUILD
-  struct passwd *pwd;
-  uid_t uid;
+  uid_t uid = (uid_t)-1;
+  gid_t gid = (gid_t)-1;
   int rc;
-  /* php accepts a numeric uid as well as a name; PH7 only ever did getpwnam(), so
+  /* php accepts a numeric id as well as a name; PH7 only ever did getpwnam(), so
    * chown($f, 0) failed on the NAME lookup and never reached the syscall (leaving errno
    * unset, hence a bogus "Undefined error: 0" in the warning). */
-  if( zUser[0] >= '0' && zUser[0] <= '9' ){
-    uid = (uid_t)atoi(zUser);
+  if( zName[0] >= '0' && zName[0] <= '9' ){
+    if( bGroup ){
+      gid = (gid_t)atoi(zName);
+    }else{
+      uid = (uid_t)atoi(zName);
+    }
+  }else if( bGroup ){
+    struct group *group = getgrnam(zName);
+    if( group == 0 ){
+      return -2;   /* name lookup failed -- see below */
+    }
+    gid = group->gr_gid;
   }else{
-    pwd = getpwnam(zUser);   /* Try getting UID for username */
-    if (pwd == 0) {
+    struct passwd *pwd = getpwnam(zName);   /* Try getting UID for username */
+    if( pwd == 0 ){
       /* -2 = the NAME could not be resolved (no syscall ran, so errno means nothing).
        * php words that case differently: "chown(): Unable to find uid for bogus". */
       return -2;
     }
     uid = pwd->pw_uid;
   }
-  rc = chown(zPath,uid,-1);
+  rc = bLink ? lchown(zPath,uid,gid) : chown(zPath,uid,gid);
   return rc == 0 ? PH7_OK : -1;
 #else
 	SXUNUSED(zPath);
-	SXUNUSED(zUser);
+	SXUNUSED(zName);
+	SXUNUSED(bGroup);
+	SXUNUSED(bLink);
 	return -1;
 #endif /* PH7_UNIX_STATIC_BUILD */
+}
+/* int (*xChown)(const char *,const char *) */
+static int UnixVfs_Chown(const char *zPath,const char *zUser)
+{
+	return UnixVfsOwnership(zPath,zUser,0,0);
 }
 /* int (*xChgrp)(const char *,const char *) */
 static int UnixVfs_Chgrp(const char *zPath,const char *zGroup)
 {
-	zPath = UnixVfsLocalPath(zPath);
-#ifndef PH7_UNIX_STATIC_BUILD
-  struct group *group;
-  gid_t gid;
-  int rc;
-  /* Numeric gid accepted too (see UnixVfs_Chown) */
-  if( zGroup[0] >= '0' && zGroup[0] <= '9' ){
-    gid = (gid_t)atoi(zGroup);
-  }else{
-    group = getgrnam(zGroup);
-    if (group == 0) {
-      return -2;   /* name lookup failed -- see UnixVfs_Chown */
-    }
-    gid = group->gr_gid;
-  }
-  rc = chown(zPath,-1,gid);
-  return rc == 0 ? PH7_OK : -1;
-#else
-	SXUNUSED(zPath);
-	SXUNUSED(zGroup);
-	return -1;
-#endif /* PH7_UNIX_STATIC_BUILD */
+	return UnixVfsOwnership(zPath,zGroup,1,0);
+}
+/* int (*xLchown)(const char *,const char *) */
+static int UnixVfs_Lchown(const char *zPath,const char *zUser)
+{
+	return UnixVfsOwnership(zPath,zUser,0,1);
+}
+/* int (*xLchgrp)(const char *,const char *) */
+static int UnixVfs_Lchgrp(const char *zPath,const char *zGroup)
+{
+	return UnixVfsOwnership(zPath,zGroup,1,1);
 }
 /* int (*xIsfile)(const char *) */
 static int UnixVfs_isfile(const char *zPath)
@@ -734,7 +745,9 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 	UnixVfs_Username,    /* void (*xUsername)(ph7_context *) */
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	UnixVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
-	UnixVfs_Environ  /* int (*xEnviron)(ph7_context *) */
+	UnixVfs_Environ, /* int (*xEnviron)(ph7_context *) */
+	UnixVfs_Lchown,  /* int (*xLchown)(const char *,const char *) */
+	UnixVfs_Lchgrp   /* int (*xLchgrp)(const char *,const char *) */
 };
 /* UNIX File IO */
 #define PH7_UNIX_OPEN_MODE	0640 /* Default open mode */

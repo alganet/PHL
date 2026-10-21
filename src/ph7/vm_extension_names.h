@@ -279,6 +279,7 @@ static const VmExtName aExtFunc[] = {
 	{"is_file",PH7_EXT_STANDARD}, {"is_dir",PH7_EXT_STANDARD}, {"is_link",PH7_EXT_STANDARD},
 	{"stat",PH7_EXT_STANDARD}, {"lstat",PH7_EXT_STANDARD}, {"chown",PH7_EXT_STANDARD},
 	{"chgrp",PH7_EXT_STANDARD}, {"chmod",PH7_EXT_STANDARD}, {"touch",PH7_EXT_STANDARD},
+	{"lchown",PH7_EXT_STANDARD}, {"lchgrp",PH7_EXT_STANDARD},
 	{"clearstatcache",PH7_EXT_STANDARD}, {"disk_total_space",PH7_EXT_STANDARD},
 	{"disk_free_space",PH7_EXT_STANDARD}, {"diskfreespace",PH7_EXT_STANDARD},
 	{"sprintf",PH7_EXT_STANDARD}, {"printf",PH7_EXT_STANDARD}, {"vprintf",PH7_EXT_STANDARD},

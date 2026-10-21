@@ -1928,6 +1928,18 @@ static int PH7_vfs_time_nanosleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * first and answers for it, including php's "no such method" refusal.
  * ---------------------------------------------------------------------------
  */
+/*
+ * The verb php's "Cannot call %s()" names: the caller, except that lchown() and
+ * lchgrp() share chown()'s and chgrp()'s C body and so its literal.
+ */
+static const char *VfsMetadataVerb(ph7_context *pCtx)
+{
+	const char *zName = ph7_function_name(pCtx);
+	if( zName[0] == 'l' && zName[1] == 'c' && zName[2] == 'h' ){
+		return &zName[1];
+	}
+	return zName;
+}
 static int VfsBuiltinWrapperRefuses(ph7_context *pCtx,const char *zPath,const char *zDest,int eOp)
 {
 	const ph7_io_stream *pStream;
@@ -1951,7 +1963,7 @@ static int VfsBuiltinWrapperRefuses(ph7_context *pCtx,const char *zPath,const ch
 			}else if( eOp == VFS_POP_CHMOD ){
 				PH7_VmThrowWarningFmt(pCtx->pVm,
 					"%s(): Cannot call %s() for a non-standard stream",
-					ph7_function_name(pCtx),ph7_function_name(pCtx));
+					ph7_function_name(pCtx),VfsMetadataVerb(pCtx));
 			}
 			ph7_result_bool(pCtx,0);
 			return 1;
@@ -1990,7 +2002,7 @@ static int VfsBuiltinWrapperRefuses(ph7_context *pCtx,const char *zPath,const ch
 	case VFS_POP_CHMOD:
 		/* php's sentence names the function TWICE and the wrapper not at all. */
 		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Cannot call %s() for a non-standard stream",
-			ph7_function_name(pCtx),ph7_function_name(pCtx));
+			ph7_function_name(pCtx),VfsMetadataVerb(pCtx));
 		break;
 	default:
 		/* mkdir() and rmdir(): php answers a bare false and says nothing. */
@@ -2130,19 +2142,20 @@ static int PH7_vfs_chmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
- * bool chown(string $filename,string $user)
- *  Attempts to change the owner of the file filename to user user.
- * Parameters
- *  $filename
- *   Path to the file.
- * $user
- *   Username.
+ * bool chown(string $filename,string|int $user)
+ * bool chgrp(string $filename,string|int $group)
+ * bool lchown(string $filename,string|int $user)
+ * bool lchgrp(string $filename,string|int $group)
+ *  Change the owner or the group of a file, by name or by number; the l- pair
+ *  changes a symbolic link itself and not its target (not on Windows, where
+ *  php declares neither).
  * Return
  *  TRUE on success or FALSE on failure.
  */
-static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
+static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,int bLink)
 {
-	const char *zPath,*zUser;
+	int (*xOwn)(const char *,const char *);
+	const char *zPath,*zName;
 	ph7_vfs *pVfs;
 	int rc;
 	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) ){
@@ -2152,7 +2165,7 @@ static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* php's chown() is a stream_metadata() on a wrapper path, and WHICH verb it is
 	 * depends on the argument's TYPE: an integer names the id, anything else the
-	 * name. */
+	 * name. lchown() and lchgrp() ask a wrapper the very same question. */
 	{
 		ph7_value sOp,sVal;
 		ph7_value *apExtra[2];
@@ -2160,13 +2173,17 @@ static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		int bId = ph7_value_is_int(apArg[1]);
 		PH7_MemObjInit(pCtx->pVm,&sOp);
 		PH7_MemObjInit(pCtx->pVm,&sVal);
-		ph7_value_int(&sOp,bId ? PH7_STREAM_META_OWNER : PH7_STREAM_META_OWNER_NAME);
+		if( bGroup ){
+			ph7_value_int(&sOp,bId ? PH7_STREAM_META_GROUP : PH7_STREAM_META_GROUP_NAME);
+		}else{
+			ph7_value_int(&sOp,bId ? PH7_STREAM_META_OWNER : PH7_STREAM_META_OWNER_NAME);
+		}
 		if( bId ){
 			ph7_value_int64(&sVal,ph7_value_to_int64(apArg[1]));
 		}else{
-			int nUser = 0;
-			const char *zVal = ph7_value_to_string(apArg[1],&nUser);
-			ph7_value_string(&sVal,zVal,nUser);
+			int nName = 0;
+			const char *zVal = ph7_value_to_string(apArg[1],&nName);
+			ph7_value_string(&sVal,zVal,nName);
 		}
 		apExtra[0] = &sOp;
 		apExtra[1] = &sVal;
@@ -2181,29 +2198,39 @@ static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( VfsBuiltinWrapperRefuses(pCtx,ph7_value_to_string(apArg[0],0),0,VFS_POP_CHMOD) ){
 		return PH7_OK;
 	}
-	/* Point to the underlying vfs */
+	/* Point to the underlying vfs. The link pair was APPENDED to ph7_vfs, so an
+	 * embedder VFS built against version 3 does not have the fields at all. */
 	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
-	if( pVfs == 0 || pVfs->xChown == 0 ){
+	xOwn = 0;
+	if( pVfs ){
+		if( bLink ){
+			if( pVfs->iVersion >= 4 ){
+				xOwn = bGroup ? pVfs->xLchgrp : pVfs->xLchown;
+			}
+		}else{
+			xOwn = bGroup ? pVfs->xChgrp : pVfs->xChown;
+		}
+	}
+	if( xOwn == 0 ){
 		/* No ownership to change: Windows has neither a uid nor anything to look
 		 * one up in, and php's own build there keeps the function and answers a
 		 * SILENT false for it -- asked of php 8.5.8 on the gate guest. */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Point to the desired directory */
+	/* Point to the desired file and the name or number asked for */
 	zPath = ph7_value_to_string(apArg[0],0);
-	/* Extract the user */
-	zUser = ph7_value_to_string(apArg[1],0);
+	zName = ph7_value_to_string(apArg[1],0);
 	/* Perform the requested operation */
 	errno = 0;
-	rc = pVfs->xChown(zPath,zUser);
+	rc = xOwn(zPath,zName);
 	if( rc != PH7_OK ){
 		/* php words a failed NAME lookup differently from a failed syscall, and names no
 		 * path in either: "chown(): Unable to find uid for bogus" vs
 		 * "chown(): Operation not permitted". */
 		if( rc == -2 ){
-			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to find uid for %s",
-				ph7_function_name(pCtx),zUser);
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to find %s for %s",
+				ph7_function_name(pCtx),bGroup ? "gid" : "uid",zName);
 		}else{
 			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): %s",
 				ph7_function_name(pCtx),VfsStrerror(errno));
@@ -2213,90 +2240,24 @@ static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_bool(pCtx,rc == PH7_OK);
 	return PH7_OK;
 }
-/*
- * bool chgrp(string $filename,string $group)
- *  Attempts to change the group of the file filename to group.
- * Parameters
- *  $filename
- *   Path to the file.
- * $group
- *   groupname.
- * Return
- *  TRUE on success or FALSE on failure.
- */
+static int PH7_vfs_chown(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return VfsOwnership(pCtx,nArg,apArg,0,0);
+}
 static int PH7_vfs_chgrp(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	const char *zPath,*zGroup;
-	ph7_vfs *pVfs;
-	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) ){
-		/* Missing/Invalid arguments,return FALSE */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* php's chgrp() is a stream_metadata() on a wrapper path, and WHICH verb it is
-	 * depends on the argument's TYPE: an integer names the id, anything else the
-	 * name. */
-	{
-		ph7_value sOp,sVal;
-		ph7_value *apExtra[2];
-		int bDone;
-		int bId = ph7_value_is_int(apArg[1]);
-		PH7_MemObjInit(pCtx->pVm,&sOp);
-		PH7_MemObjInit(pCtx->pVm,&sVal);
-		ph7_value_int(&sOp,bId ? PH7_STREAM_META_GROUP : PH7_STREAM_META_GROUP_NAME);
-		if( bId ){
-			ph7_value_int64(&sVal,ph7_value_to_int64(apArg[1]));
-		}else{
-			int nUser = 0;
-			const char *zVal = ph7_value_to_string(apArg[1],&nUser);
-			ph7_value_string(&sVal,zVal,nUser);
-		}
-		apExtra[0] = &sOp;
-		apExtra[1] = &sVal;
-		bDone = VfsUserWrite(pCtx,ph7_value_to_string(apArg[0],0),"stream_metadata",
-			0,apExtra,2);
-		PH7_MemObjRelease(&sOp);
-		PH7_MemObjRelease(&sVal);
-		if( bDone ){
-			return PH7_OK;
-		}
-	}
-	if( VfsBuiltinWrapperRefuses(pCtx,ph7_value_to_string(apArg[0],0),0,VFS_POP_CHMOD) ){
-		return PH7_OK;
-	}
-	/* Point to the underlying vfs */
-	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
-	if( pVfs == 0 || pVfs->xChgrp == 0 ){
-		/* No ownership to change: Windows has neither a gid nor anything to look
-		 * one up in, and php's own build there keeps the function and answers a
-		 * SILENT false for it -- asked of php 8.5.8 on the gate guest. */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* Point to the desired directory */
-	zPath = ph7_value_to_string(apArg[0],0);
-	/* Extract the user */
-	zGroup = ph7_value_to_string(apArg[1],0);
-	/* Perform the requested operation */
-	errno = 0;
-	rc = pVfs->xChgrp(zPath,zGroup);
-	if( rc != PH7_OK ){
-		/* php words a failed NAME lookup differently from a failed syscall, and names no
-		 * path in either: "chown(): Unable to find uid for bogus" vs
-		 * "chown(): Operation not permitted". */
-		if( rc == -2 ){
-			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to find gid for %s",
-				ph7_function_name(pCtx),zGroup);
-		}else{
-			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): %s",
-				ph7_function_name(pCtx),VfsStrerror(errno));
-		}
-	}
-	/* IO return value */
-	ph7_result_bool(pCtx,rc == PH7_OK);
-	return PH7_OK;
+	return VfsOwnership(pCtx,nArg,apArg,1,0);
 }
+#ifndef __WINNT__
+static int PH7_vfs_lchown(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return VfsOwnership(pCtx,nArg,apArg,0,1);
+}
+static int PH7_vfs_lchgrp(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return VfsOwnership(pCtx,nArg,apArg,1,1);
+}
+#endif
 /*
  * int64 disk_free_space(string $directory)
  *  Returns available space on filesystem or disk partition.
@@ -5393,7 +5354,9 @@ static const ph7_vfs null_vfs __attribute__((unused)) = {
 	0, /* void (*xUsername)(ph7_context *) */
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	0, /* int (*xReadlink)(const char *,ph7_context *) */
-	0  /* int (*xEnviron)(ph7_context *) */
+	0, /* int (*xEnviron)(ph7_context *) */
+	0, /* int (*xLchown)(const char *,const char *) */
+	0  /* int (*xLchgrp)(const char *,const char *) */
 };
 /* Windows VFS implementation moved to vfs_win.c */
 /* Unix VFS implementation moved to vfs_unix.c */
@@ -5469,6 +5432,11 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"chmod",   PH7_vfs_chmod   },
 		{"chown",   PH7_vfs_chown   },
 		{"chgrp",   PH7_vfs_chgrp   },
+#ifndef __WINNT__
+		/* HAVE_LCHOWN: php declares the link pair on POSIX only. */
+		{"lchown",  PH7_vfs_lchown  },
+		{"lchgrp",  PH7_vfs_lchgrp  },
+#endif
 		{"disk_free_space",PH7_vfs_disk_free_space  },
 		{"diskfreespace",  PH7_vfs_disk_free_space  },
 		{"disk_total_space",PH7_vfs_disk_total_space},
