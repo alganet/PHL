@@ -3431,6 +3431,39 @@ PH7_PRIVATE int PH7_builtin_mb_strcut_f(ph7_context *pCtx,int nArg,ph7_value **a
 PH7_PRIVATE int PH7_builtin_mb_strimwidth_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_strimwidth(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_str_split(pCtx,nArg,apArg); }
 /*
+ * string|false mb_preferred_mime_name(string $encoding)
+ *  The MIME charset name php's encoding table gives the named encoding. For the
+ *  set PHL models that is the canonical name itself except two: ASCII is
+ *  `US-ASCII` and SJIS is `Shift_JIS`. A name naming no encoding is the
+ *  ValueError every encoding argument raises.
+ */
+PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zName,*zMime;
+	int nName = 0,iName;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	zName = ph7_value_to_string(apArg[0],&nName);
+	iName = MbEncodingNameId(zName,nName);
+	if( iName < 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"mb_preferred_mime_name(): Argument #1 ($encoding) must be a valid encoding, \"%.*s\" given",
+			nName,zName);
+	}
+	zMime = aMbEncName[iName].zName;
+	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
+		zMime = "US-ASCII";
+#ifdef PH7_ENABLE_JIS
+	}else if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
+		zMime = "Shift_JIS";
+#endif
+	}
+	ph7_result_string(pCtx,zMime,-1);
+	return PH7_OK;
+}
+/*
  * mb_encode_numericentity() / mb_decode_numericentity()
  *
  * php's conversion map is a flat array of integers, four per range: the lowest
