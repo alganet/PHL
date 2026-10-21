@@ -1942,6 +1942,24 @@ PH7_PRIVATE int PH7_builtin_strcmp(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_int(pCtx,res);
 	return PH7_OK;
 }
+/*
+ * int strcoll(string $string1,string $string2)
+ *  php's body is the C library's strcoll(3) over the two strings as C STRINGS:
+ *  it follows LC_COLLATE, stops at a NUL byte, and answers whatever the library
+ *  returns (`strcoll('a', '')` is 97 in the C locale, not 1).
+ */
+PH7_PRIVATE int PH7_builtin_strcoll(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *z1,*z2;
+	if( nArg < 2 ){
+		ph7_result_int(pCtx,0);
+		return PH7_OK;
+	}
+	z1 = ph7_value_to_string(apArg[0],0);
+	z2 = ph7_value_to_string(apArg[1],0);
+	ph7_result_int(pCtx,strcoll(z1,z2));
+	return PH7_OK;
+}
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
 /*
  * The natural-order comparison core lives OUTSIDE the PH7_DISABLE_BUILTIN_FUNC

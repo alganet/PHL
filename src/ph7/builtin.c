@@ -1061,7 +1061,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 #ifndef __WINNT__
 	{ "nl_langinfo", PH7_builtin_nl_langinfo },
 #endif
-	{ "strcoll"    , PH7_builtin_strcmp     },
+	{ "strcoll"    , PH7_builtin_strcoll    },
 	{ "strnatcmp"  , PH7_builtin_strnatcmp  },
 	{ "strnatcasecmp", PH7_builtin_strnatcmp },
 	{ "version_compare", PH7_builtin_version_compare },
