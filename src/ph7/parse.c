@@ -3497,7 +3497,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 			 }
 			 pNode = apNode[iCur];
 			 if( pNode->pOp && pNode->pOp->iPrec == i && pNode->pLeft == 0
-			  && (i != 9 || (pNode->pOp->iOp == EXPR_OP_PIPE) == bPipePass) ){
+			  && (i != 9 || (pNode->pOp->iOp == EXPR_OP_PIPE) == bPipePass)
+			  && pNode->pOp->iOp != EXPR_OP_NULLC /* its own pass, below */ ){
 				 ph7_expr_node *pRefUn = 0;      /* `=&` under a prefix unary */
 				 ph7_expr_node *pRefUnOuter = 0;
 				 ph7_expr_node *pRefCmp = 0;     /* comparison to re-hang a `=&` under */
@@ -3672,6 +3673,35 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 			 }
 			 iLeft = iCur;
 		 }
+	 }
+	 /* `??`: php's own level, LOOSER than `||` and tighter than `?:`, and
+	  * right-associative -- `$a ?? $b ?? $c` is `$a ?? ($b ?? $c)`, so the
+	  * middle operand is read in the inner `??`'s isset-context, and
+	  * `$a ?? $b || $c` is `$a ?? ($b || $c)`. It shares precedence 16 with
+	  * `||` in the table and used to be folded left to right with it. */
+	 iRight = -1;
+	 for( iCur = nToken - 1 ; iCur >= 0 ; iCur-- ){
+		 if( apNode[iCur] == 0 ){
+			 continue;
+		 }
+		 pNode = apNode[iCur];
+		 if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_NULLC && pNode->pLeft == 0 ){
+			 iLeft = iCur - 1;
+			 while( iLeft >= 0 && apNode[iLeft] == 0 ){
+				 iLeft--;
+			 }
+			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
+				 rc = PH7_GenSyntaxError(pGen,0,0);
+				 if( rc != SXERR_ABORT ){
+					 rc = SXERR_SYNTAX;
+				 }
+				 return rc;
+			 }
+			 pNode->pLeft = apNode[iLeft];
+			 pNode->pRight = apNode[iRight];
+			 apNode[iLeft] = apNode[iRight] = 0;
+		 }
+		 iRight = iCur;
 	 }
 	 /* Handle the ternary operator. (expr1) ? (expr2) : (expr3)
 	  * Note that we do not need a precedence loop here since

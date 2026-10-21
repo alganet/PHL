@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3395 @@
+@@ -5,67 +5,3387 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -24,7 +24,7 @@
 -.............................................................  793 / 3485 ( 22%)
 +...EEE........E......W.........SSS........E..................  610 / 3485 ( 17%)
 +.....................E..E....EE..............................  671 / 3485 ( 19%)
-+........EEEEEE......W......E.....EE...............E.E....E.E.  732 / 3485 ( 21%)
++........EEEEEE.............E.....EE...............E.E....E.E.  732 / 3485 ( 21%)
 +..EEE....EEE...E..E.E........................................  793 / 3485 ( 22%)
  .............................................................  854 / 3485 ( 24%)
 -.......SSS....................S..............................  915 / 3485 ( 26%)
@@ -3268,7 +3268,7 @@
 +
 +--
 +
-+51 tests triggered 3 PHP warnings:
++50 tests triggered 2 PHP warnings:
 +
 +1) @ROOT@/src/Mapping/ClassMetadata.php:2261
 +Attempt to read property "options" on null
@@ -3422,17 +3422,9 @@
 +* Doctrine\Tests\ORM\Tools\Pagination\LimitSubqueryOutputWalkerTest::testLimitSubqueryOrderByFieldFromMappedSuperclass
 +  @ROOT@/tests/Tests/ORM/Tools/Pagination/LimitSubqueryOutputWalkerTest.php:246
 +
-+2) @ROOT@/src/Query/Parser.php:1872
-+Undefined property: Doctrine\ORM\Query\AST\GeneralCaseExpression::$field
-+
-+Triggered by:
-+
-+* Doctrine\Tests\ORM\Functional\NewOperatorTest::testExceptionIfFunctionHasNoAlias
-+  @ROOT@/tests/Tests/ORM/Functional/NewOperatorTest.php:1965
-+
-+3) @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:339
++2) @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:339
 +Undefined array key "unsigned"
 +
 +ERRORS!
-+Tests: 3485, Assertions: 10505, Errors: 240, Failures: 12, Warnings: 3, Skipped: 61, Incomplete: 2.
++Tests: 3485, Assertions: 10505, Errors: 240, Failures: 12, Warnings: 2, Skipped: 61, Incomplete: 2.
 +@exit@ 2
