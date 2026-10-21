@@ -2991,6 +2991,46 @@ static int PH7_builtin_mb_ereg_search_setpos(ph7_context *pCtx,int nArg,ph7_valu
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
+/*
+ * The names mbstring's REGEX side accepts. It is not the encoding list: php
+ * asks Oniguruma's own name table (php_mbregex.c's enc_name_map), whose rows
+ * are fewer and spelled differently -- `latin1`, `cp1252`, `8bit` and the UCS-2
+ * family are refused there, while `UJIS` and `CP932` are taken. A row's first
+ * name is what mb_regex_encoding() answers. A name must ALSO be one mbstring
+ * itself knows (php_mb_regex_set_mbctype asks mbfl_name2encoding too), which
+ * drops `UJIS`, `US_ASCII` and `ISO646` from Oniguruma's rows -- php refuses
+ * those three. Only the rows for encodings PHL models are here; the rest
+ * (UTF-16, the other ISO-8859 parts, ...) stay the ValueError the encoding gap
+ * already gives them.
+ */
+static const char *const azMbReEncNames[] = {
+	"UTF-8\0UTF8\0",
+#ifdef PH7_ENABLE_JIS
+	"EUC-JP\0EUCJP\0X-EUC-JP\0EUCJP-WIN\0",
+	"SJIS\0CP932\0MS932\0SHIFT_JIS\0SJIS-WIN\0WINDOWS-31J\0",
+#endif
+	"ISO-8859-1\0ISO8859-1\0",
+	"ASCII\0US-ASCII\0",
+};
+/* The encoding-table index for a regex encoding name, or -1. php compares C
+ * strings, so the name ends at its first NUL. */
+PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName)
+{
+	sxu32 i;
+	int n = 0;
+	while( n < nName && zName[n] ){
+		n++;
+	}
+	for( i = 0 ; i < SX_ARRAYSIZE(azMbReEncNames) ; i++ ){
+		const char *z;
+		for( z = azMbReEncNames[i] ; z[0] ; z += SyStrlen(z) + 1 ){
+			if( (int)SyStrlen(z) == n && n > 0 && SyStrnicmp(z,zName,(sxu32)n) == 0 ){
+				return PH7_MbEncodingLookup(azMbReEncNames[i],(int)SyStrlen(azMbReEncNames[i]));
+			}
+		}
+	}
+	return -1;
+}
 static int PH7_builtin_mb_regex_encoding(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -3003,7 +3043,7 @@ static int PH7_builtin_mb_regex_encoding(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_OK;
 	}
 	zEnc = ph7_value_to_string(apArg[0],&nEnc);
-	iName = PH7_MbEncodingLookup(zEnc,nEnc);
+	iName = PH7_MbReEncodingLookup(zEnc,nEnc);
 	if( iName < 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_regex_encoding(): Argument #1 ($encoding) must be a valid encoding, "
