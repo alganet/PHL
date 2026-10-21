@@ -7799,6 +7799,7 @@ static sxi32 VmThrowInline(ph7_vm *pVm, ph7_class_instance *pThis,
 		sAct.eKind = PH7_FA_RETHROW;
 		if( pThis ){ pThis->iRef++; }
 		sAct.pExc = pThis;
+		sAct.pOwnerFrame = (void *)pException->pFrame;
 		SySetPut(&pVm->aFinallyAction,(const void *)&sAct);
 		pVm->pInlineInstr = pException->pOwnerInstr;
 		pVm->pInlineFrame = (void *)pException->pFrame;

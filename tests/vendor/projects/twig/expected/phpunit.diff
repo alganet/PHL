@@ -20,7 +20,7 @@
  
  OK, but incomplete, skipped, or risky tests!
 -Tests: 1681, Assertions: 4401, Skipped: 7.
-+Tests: 1681, Assertions: 4404, Skipped: 5.
++Tests: 1681, Assertions: 4405, Skipped: 5.
  
 -Remaining self deprecation notices (463)
 +Remaining self deprecation notices (465)

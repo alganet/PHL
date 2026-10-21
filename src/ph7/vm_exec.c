@@ -161,10 +161,14 @@ static int VmSpreadEnsureCapacity(ph7_vm *pVm, sxu32 nEntry,
  * live operand slot down to the activation's stack base.
  */
 static void VmDiscardFinallyActions(ph7_vm *pVm, sxu32 nBase);
+static void VmUnwindDiscardFinally(ph7_vm *pVm, sxu32 nBase);
 static sxi32 VmExecFinalize(ph7_vm *pVm,VmExecState *pState,SySet *pArg,ph7_value *pTos,sxi32 rcTerm)
 {
 	if( rcTerm != PH7_SUSPEND ){
-		VmDiscardFinallyActions(&(*pVm),pState->nFinallyActBase);
+		/* ...and the bottom of an exec is the same door: a generator body that a
+		 * `yield from` drives ends here, and the rethrow its delegator's finally is
+		 * waiting for must survive it. */
+		VmUnwindDiscardFinally(&(*pVm),pState->nFinallyActBase);
 	}
 	if( rcTerm != PH7_SUSPEND && !pState->bReturnPropagates ){
 		VmClearFramePending(pState->pEntryFrame);
@@ -192,6 +196,34 @@ static sxi32 VmExecFinalize(ph7_vm *pVm,VmExecState *pState,SySet *pArg,ph7_valu
  * exec finalize), never on SUSPEND (a suspended body's pending actions are
  * parked base-relative by VmParkCtxState and must survive).
  */
+static void VmDiscardFinallyActions(ph7_vm *pVm, sxu32 nBase);
+/*
+ * The unwind of one finishing callee: its own unconsumed finally actions go, but
+ * NOT the rethrow VmThrowInline queued for the in-place finally it is unwinding
+ * TOWARD. A throw from a callee into a caller's `try { ... } finally { ... }`
+ * queues that rethrow while the callee is still the running activation, so it
+ * sits above the callee's base; dropping it ran the finally and then fell
+ * through, losing the exception -- a generator whose body called the thrower
+ * ended normally and the throw vanished.
+ */
+static void VmUnwindDiscardFinally(ph7_vm *pVm, sxu32 nBase)
+{
+	VmFinallyAction sKeep;
+	int bKeep = 0;
+	if( pVm->pInlineInstr != 0 && SySetUsed(&pVm->aFinallyAction) > nBase ){
+		VmFinallyAction *pTop = (VmFinallyAction *)SySetPeek(&pVm->aFinallyAction);
+		if( pTop->eKind == PH7_FA_RETHROW && pTop->pOwnerFrame != 0
+		 && pTop->pOwnerFrame == pVm->pInlineFrame ){
+			sKeep = *pTop;
+			(void)SySetPop(&pVm->aFinallyAction);
+			bKeep = 1;
+		}
+	}
+	VmDiscardFinallyActions(&(*pVm),nBase);
+	if( bKeep ){
+		SySetPut(&pVm->aFinallyAction,(const void *)&sKeep);
+	}
+}
 static void VmDiscardFinallyActions(ph7_vm *pVm, sxu32 nBase)
 {
 	while( SySetUsed(&pVm->aFinallyAction) > nBase ){
@@ -10131,7 +10163,7 @@ Unwind:
 		if( rc != PH7_SUSPEND ){
 			/* The finishing callee's own leaked finally actions must not survive
 			 * into the caller (whose next OP_END_FINALLY would mis-pop them). */
-			VmDiscardFinallyActions(&(*pVm),sState.nFinallyActBase);
+			VmUnwindDiscardFinally(&(*pVm),sState.nFinallyActBase);
 		}
 		{
 			VmCallFrame *pRec = pCallTop;

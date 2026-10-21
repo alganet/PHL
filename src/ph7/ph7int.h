@@ -4109,6 +4109,9 @@ struct VmFinallyAction
 	int nCross;                   /* trys still to cross through their finallys (-1 = unbounded,
 	                               * for RETURN; a positive count bounds a break/continue to the
 	                               * trys between it and its target loop) */
+	void *pOwnerFrame;            /* RETHROW queued by VmThrowInline: the VmFrame whose finally
+	                               * it ends -- a CALLER of the activation that threw, when the
+	                               * throw came from a callee (see VmUnwindDiscardFinally) */
 };
 /* Forward reference */
 typedef struct ph7_case_expr ph7_case_expr;
