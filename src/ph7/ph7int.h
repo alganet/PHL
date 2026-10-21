@@ -5087,6 +5087,14 @@ struct ph7_vm
 	int iMbEncoding;           /* mbstring's internal encoding, an MB_ENC_* id from
 								* builtin_mb.c; 0 is UTF-8, which is why zeroing the
 								* VM leaves php's default in place. */
+	sxu8 bMbInternalSet;       /* mb_internal_encoding() named one: default_charset and
+								* internal_encoding no longer move it (php's
+								* internal_encoding_set) */
+	sxu8 bMbHttpOutputSet;     /* ...and the same latch for mb_http_output() */
+	int iMbHttpOutput;         /* the HTTP output encoding: a name id, or -2 for "pass" */
+	int aMbHttpInput[8];       /* the HTTP input encoding LIST (name ids, -2 "pass"),
+								* from input_encoding or default_charset */
+	int nMbHttpInput;
 	sxu8 aMbDetectOrder[8];    /* mbstring's DETECT ORDER, as builtin_mb.c detect ids. It is
 	                            * what `mb_detect_encoding($s)` walks with no list of its
 	                            * own, and what `mb_detect_order()` reads and writes. NOT
@@ -7189,6 +7197,9 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName);
+PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
+PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_builtin_mb_decode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_trim_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_internal_encoding_f(ph7_context *pCtx,int nArg,ph7_value **apArg);

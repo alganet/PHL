@@ -127,6 +127,11 @@ static const struct {
 	 * directive here uses, and ini_get() answers that byte. */
 	{ "ignore_user_abort",        "0",          VM_INI_ALL },
 	{ "include_path",             ".",          VM_INI_ALL },
+	/* The three encodings php derives from default_charset when they are unset,
+	 * which is their default: mbstring's internal, HTTP input and HTTP output
+	 * encodings follow them (PH7_MbIniEncodingChanged). */
+	{ "input_encoding",           0,            VM_INI_ALL },
+	{ "internal_encoding",        0,            VM_INI_ALL },
 	{ "log_errors",               "1",          VM_INI_ALL },
 	{ "max_execution_time",       "0",          VM_INI_ALL },
 	/* php enforces it only while parsing request input, which a CLI run has none
@@ -153,6 +158,7 @@ static const struct {
 	 * output buffer at level 1 (PH7_VmObStartup). Neither is settable from a
 	 * script. */
 	{ "output_buffering",         "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "output_encoding",          0,            VM_INI_ALL },
 	{ "output_handler",           0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* ext/phar's three. `phar.readonly` is php's own default ON: every write
 	 * door refuses until an installer turns it off, which is why building an
@@ -291,6 +297,11 @@ static int IniTruthy(const char *zVal,sxu32 nVal)
  * directive at its default, which is what php reports.
  */
 /* Queue one of php's STARTUP diagnostics (vm.sIniStartup). */
+static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg);
+PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
+{
+	IniStartupQueue(pVm,'W',zMsg);
+}
 static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 {
 	SyBlobAppend(&pVm->sIniStartup,&cKind,sizeof(char));
@@ -601,8 +612,20 @@ PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 	pVm->sAllocator.nMemTried = 0;
 	return 1;
 }
-static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
+static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,const char *zFunc)
 {
+	if( IniNameIs(pSlot,"default_charset") || IniNameIs(pSlot,"internal_encoding")
+	 || IniNameIs(pSlot,"input_encoding") || IniNameIs(pSlot,"output_encoding") ){
+		/* php's php_internal_encoding_changed hook: mbstring re-derives each of
+		 * its three encodings that no script has set outright. zFunc names the
+		 * builtin its warnings blame; 0 is the silent end-of-run restore. */
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+		PH7_MbIniEncodingChanged(pVm,zFunc);
+#else
+		SXUNUSED(zFunc);
+#endif
+		return;
+	}
 	if( IniNameIs(pSlot,"precision") ){
 		(void)PH7_VmPrecisionParse(zVal,nVal,&pVm->iPrecision);
 		return;
@@ -957,7 +980,7 @@ PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 		return 0;
 	}
 	IniWriteLocal(pSlot,zVal,nVal);
-	IniLiveSet(pVm,pSlot,zVal,nVal);
+	IniLiveSet(pVm,pSlot,zVal,nVal,zWho);
 	return 1;
 }
 /*
@@ -1020,8 +1043,13 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 	if( pVm->bIniStartupDone ){
 		return;
 	}
-	pVm->bIniStartupDone = 1;
 	(void)IniSeed(pVm);
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	/* mbstring reads its encodings from the configuration as it starts up, and
+	 * says so here when a name is bad (PHP Startup:). */
+	PH7_MbIniStartup(pVm);
+#endif
+	pVm->bIniStartupDone = 1;
 	z = (const char *)SyBlobData(&pVm->sIniStartup);
 	zEnd = z + SyBlobLength(&pVm->sIniStartup);
 	while( z < zEnd ){
@@ -1142,7 +1170,7 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	IniWriteLocal(pSlot,zVal,(sxu32)nVal);
-	IniLiveSet(pVm,pSlot,zVal,(sxu32)nVal);
+	IniLiveSet(pVm,pSlot,zVal,(sxu32)nVal,ph7_function_name(pCtx));
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOld),(int)SyBlobLength(&sOld));
 	SyBlobRelease(&sOld);
 	return PH7_OK;
@@ -1166,7 +1194,8 @@ static int vm_builtin_ini_restore(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SyBlobReset(&pSlot->sLocal);
 	SyBlobAppend(&pSlot->sLocal,SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
 	pSlot->bLocalNull = pSlot->bGlobalNull;   /* an unset directive goes back to unset */
-	IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
+	IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),
+		ph7_function_name(pCtx));
 	return PH7_OK;
 }
 /*
@@ -1200,7 +1229,7 @@ PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm)
 		SyBlobReset(&pSlot->sLocal);
 		SyBlobAppend(&pSlot->sLocal,SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
 		pSlot->bLocalNull = pSlot->bGlobalNull;
-		IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
+		IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),0);
 	}
 	SyBlobRelease(&sLive);
 }
