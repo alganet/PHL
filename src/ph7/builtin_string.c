@@ -118,6 +118,9 @@ PH7_PRIVATE int PH7_builtin_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_string(pCtx,&zSource[iStart],(int)(iEnd - iStart));
 	return PH7_OK;
 }
+/* The binary-safe comparisons php's string family shares (see strcmp() below). */
+static int StrBinaryCmp(const char *z1,sxu32 n1,const char *z2,sxu32 n2);
+static int StrBinaryCaseCmp(const char *z1,sxu32 n1,const char *z2,sxu32 n2);
 /*
  * int substr_compare(string $main_str,string $str ,int $offset[,int $length[,bool $case_insensitivity = false ]])
  *  Binary safe comparison of two strings from an offset, up to length characters.
@@ -143,7 +146,7 @@ PH7_PRIVATE int PH7_builtin_substr_compare(ph7_context *pCtx,int nArg,ph7_value 
 {
 	const char *zSource,*zSub;
 	int nSrcLen,nSubLen;
-	sxi64 iOfft,iLen,l1,l2,nCmp;
+	sxi64 iOfft,iLen,l1,l2;
 	int iCase = 0;
 	int rc;
 	if( nArg < 3 ){
@@ -196,19 +199,14 @@ PH7_PRIVATE int PH7_builtin_substr_compare(ph7_context *pCtx,int nArg,ph7_value 
 	if( l1 > iLen ){ l1 = iLen; }
 	l2 = nSubLen;
 	if( l2 > iLen ){ l2 = iLen; }
-	nCmp = (l1 < l2) ? l1 : l2;
+	/* php's zend_binary_strn(case)cmp over what each side has left: a differing
+	 * prefix answers the raw byte difference (substr_compare("abc","def",1,10) is
+	 * -2), an equal one the lengths as -1/0/1, and a NUL byte is just a byte. */
 	if( iCase ){
-		rc = SyStrnicmp(&zSource[iOfft],zSub,(sxu32)nCmp);
+		rc = StrBinaryCaseCmp(&zSource[iOfft],(sxu32)l1,zSub,(sxu32)l2);
 	}else{
-		rc = SyStrncmp(&zSource[iOfft],zSub,(sxu32)nCmp);
+		rc = StrBinaryCmp(&zSource[iOfft],(sxu32)l1,zSub,(sxu32)l2);
 	}
-	if( rc == 0 ){
-		/* Prefixes equal: php falls back to a THREE-WAY compare of the lengths, so this
-		 * arm is normalized to -1/0/1 (substr_compare("abc","",0) is 1, not 3). */
-		rc = (l1 == l2) ? 0 : (l1 < l2 ? -1 : 1);
-	}
-	/* ...but when the prefixes differ php returns the RAW byte difference, not its sign:
-	 * substr_compare("abc","def",1,10) is -2 ('b' - 'd'), which is what SyMemcmp gives. */
 	ph7_result_int(pCtx,rc);
 	return PH7_OK;
 }
@@ -1915,6 +1913,35 @@ PH7_PRIVATE int PH7_builtin_strlen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * php's zend_binary_strcmp() and zend_binary_strcasecmp(): the two operands are
+ * byte strings of known length, so a NUL byte is compared like any other. The
+ * shared prefix decides first -- memcmp()'s own number, or the ASCII-folded byte
+ * difference -- and only an equal prefix falls back to the lengths, as -1/0/1.
+ * The strn*() forms clip both lengths to the limit before asking.
+ */
+static int StrBinaryCmp(const char *z1,sxu32 n1,const char *z2,sxu32 n2)
+{
+	sxu32 n = n1 < n2 ? n1 : n2;
+	int rc = n > 0 ? memcmp(z1,z2,(size_t)n) : 0;
+	if( rc != 0 ){
+		return rc;
+	}
+	return n1 < n2 ? -1 : (n1 > n2 ? 1 : 0);
+}
+static int StrBinaryCaseCmp(const char *z1,sxu32 n1,const char *z2,sxu32 n2)
+{
+	sxu32 n = n1 < n2 ? n1 : n2;
+	sxu32 i;
+	for( i = 0 ; i < n ; ++i ){
+		int c1 = SyToLower((unsigned char)z1[i]);
+		int c2 = SyToLower((unsigned char)z2[i]);
+		if( c1 != c2 ){
+			return c1 - c2;
+		}
+	}
+	return n1 < n2 ? -1 : (n1 > n2 ? 1 : 0);
+}
+/*
  * int strcmp(string $str1,string $str2)
  *  Perform a binary safe string comparison.
  * Parameter
@@ -1937,7 +1964,7 @@ PH7_PRIVATE int PH7_builtin_strcmp(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Perform the comparison */
 	z1 = ph7_value_to_string(apArg[0],&n1);
 	z2 = ph7_value_to_string(apArg[1],&n2);
-	res = SyStrncmp(z1,z2,(sxu32)(SXMAX(n1,n2)));
+	res = StrBinaryCmp(z1,(sxu32)n1,z2,(sxu32)n2);
 	/* Comparison result */
 	ph7_result_int(pCtx,res);
 	return PH7_OK;
@@ -2001,34 +2028,82 @@ static int StrNatCompareLeft(const char **pa,const char *aEnd,const char **pb,co
 		(*pb)++;
 	}
 }
+/*
+ * php's strnatcmp_ex(), step for step. The operands are BYTE strings of a known
+ * length: a NUL byte is compared like any other, and only the end of an operand
+ * ends the walk. Case folding is php's toupper(), so `_` (between `Z` and `a`)
+ * sorts after a letter either way round. NAT_AT() is php's `*ap`, which reads
+ * the terminating NUL at the end -- a blob handed in here need not have one.
+ * It reads its pointer twice: never hand it an increment.
+ */
+#define NAT_AT(p,end) ((p) < (end) ? (unsigned char)*(p) : 0)
 PH7_PRIVATE int PH7_StrNatCmp(const char *zA,int nA,const char *zB,int nB,int bFold)
 {
-	const char *a = zA,*aEnd = &zA[nA];
-	const char *b = zB,*bEnd = &zB[nB];
+	const char *ap = zA,*aEnd = &zA[nA];
+	const char *bp = zB,*bEnd = &zB[nB];
+	int ca,cb;
+	if( nA == 0 || nB == 0 ){
+		return nA == nB ? 0 : (nA > nB ? 1 : -1);
+	}
+	ca = NAT_AT(ap,aEnd);
+	cb = NAT_AT(bp,bEnd);
+	/* skip over leading zeros */
+	while( ca == '0' && ap + 1 < aEnd && SyisDigit((unsigned char)ap[1]) ){
+		++ap;
+		ca = NAT_AT(ap,aEnd);
+	}
+	while( cb == '0' && bp + 1 < bEnd && SyisDigit((unsigned char)bp[1]) ){
+		++bp;
+		cb = NAT_AT(bp,bEnd);
+	}
 	for(;;){
-		int ca,cb;
-		while( a < aEnd && SyisSpace(a[0]) ){ a++; }
-		while( b < bEnd && SyisSpace(b[0]) ){ b++; }
-		ca = (a < aEnd) ? (unsigned char)a[0] : 0;
-		cb = (b < bEnd) ? (unsigned char)b[0] : 0;
+		while( ca != 0 && SyisSpace(ca) ){
+			++ap;
+			ca = NAT_AT(ap,aEnd);
+		}
+		while( cb != 0 && SyisSpace(cb) ){
+			++bp;
+			cb = NAT_AT(bp,bEnd);
+		}
 		if( SyisDigit(ca) && SyisDigit(cb) ){
 			int r = (ca == '0' || cb == '0')
-				? StrNatCompareLeft(&a,aEnd,&b,bEnd)
-				: StrNatCompareRight(&a,aEnd,&b,bEnd);
-			if( r ){ return r; }
-			continue;
+				? StrNatCompareLeft(&ap,aEnd,&bp,bEnd)
+				: StrNatCompareRight(&ap,aEnd,&bp,bEnd);
+			if( r != 0 ){
+				return r;
+			}else if( ap == aEnd && bp == bEnd ){
+				return 0;
+			}else if( ap == aEnd ){
+				return -1;
+			}else if( bp == bEnd ){
+				return 1;
+			}
+			ca = NAT_AT(ap,aEnd);
+			cb = NAT_AT(bp,bEnd);
 		}
-		if( ca == 0 && cb == 0 ){ return 0; }
 		if( bFold ){
-			ca = SyToLower(ca);
-			cb = SyToLower(cb);
+			ca = SyToUpper(ca);
+			cb = SyToUpper(cb);
 		}
-		if( ca < cb ){ return -1; }
-		if( ca > cb ){ return 1; }
-		a++;
-		b++;
+		if( ca < cb ){
+			return -1;
+		}else if( ca > cb ){
+			return 1;
+		}
+		++ap;
+		++bp;
+		if( ap >= aEnd && bp >= bEnd ){
+			return 0;
+		}else if( ap >= aEnd ){
+			return -1;
+		}else if( bp >= bEnd ){
+			return 1;
+		}
+		ca = NAT_AT(ap,aEnd);
+		cb = NAT_AT(bp,bEnd);
 	}
 }
+#undef NAT_AT
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 /*
  * int strnatcmp(string $string1, string $string2)
@@ -2281,6 +2356,7 @@ PH7_PRIVATE int PH7_builtin_version_compare(ph7_context *pCtx,int nArg,ph7_value
 PH7_PRIVATE int PH7_builtin_strncmp(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *z1,*z2;
+	int n1,n2;
 	int res;
 	int n;
 	if( nArg < 3 ){
@@ -2296,9 +2372,9 @@ PH7_PRIVATE int PH7_builtin_strncmp(ph7_context *pCtx,int nArg,ph7_value **apArg
 			ph7_function_name(pCtx));
 	}
 	/* Perform the comparison */
-	z1 = ph7_value_to_string(apArg[0],0);
-	z2 = ph7_value_to_string(apArg[1],0);
-	res = SyStrncmp(z1,z2,(sxu32)n);
+	z1 = ph7_value_to_string(apArg[0],&n1);
+	z2 = ph7_value_to_string(apArg[1],&n2);
+	res = StrBinaryCmp(z1,(sxu32)SXMIN(n1,n),z2,(sxu32)SXMIN(n2,n));
 	/* Comparison result */
 	ph7_result_int(pCtx,res);
 	return PH7_OK;
@@ -2326,7 +2402,7 @@ PH7_PRIVATE int PH7_builtin_strcasecmp(ph7_context *pCtx,int nArg,ph7_value **ap
 	/* Perform the comparison */
 	z1 = ph7_value_to_string(apArg[0],&n1);
 	z2 = ph7_value_to_string(apArg[1],&n2);
-	res = SyStrnicmp(z1,z2,(sxu32)(SXMAX(n1,n2)));
+	res = StrBinaryCaseCmp(z1,(sxu32)n1,z2,(sxu32)n2);
 	/* Comparison result */
 	ph7_result_int(pCtx,res);
 	return PH7_OK;
@@ -2345,6 +2421,7 @@ PH7_PRIVATE int PH7_builtin_strcasecmp(ph7_context *pCtx,int nArg,ph7_value **ap
 PH7_PRIVATE int PH7_builtin_strncasecmp(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *z1,*z2;
+	int n1,n2;
 	int res;
 	int n;
 	if( nArg < 3 ){
@@ -2360,9 +2437,9 @@ PH7_PRIVATE int PH7_builtin_strncasecmp(ph7_context *pCtx,int nArg,ph7_value **a
 			ph7_function_name(pCtx));
 	}
 	/* Perform the comparison */
-	z1 = ph7_value_to_string(apArg[0],0);
-	z2 = ph7_value_to_string(apArg[1],0);
-	res = SyStrnicmp(z1,z2,(sxu32)n);
+	z1 = ph7_value_to_string(apArg[0],&n1);
+	z2 = ph7_value_to_string(apArg[1],&n2);
+	res = StrBinaryCaseCmp(z1,(sxu32)SXMIN(n1,n),z2,(sxu32)SXMIN(n2,n));
 	/* Comparison result */
 	ph7_result_int(pCtx,res);
 	return PH7_OK;
