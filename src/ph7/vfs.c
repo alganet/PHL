@@ -3473,6 +3473,16 @@ static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	{
+		int nFile = 0;
+		ph7_value_to_string(apArg[0],&nFile);
+		if( nFile < 1 ){
+			/* php answers an empty name with a bare false, before it looks at the
+			 * times or a wrapper: no create to fail, nothing to say. */
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	/* php's touch() is a stream_metadata(STREAM_META_TOUCH) on a wrapper path, and
 	 * its value is an ARRAY: empty when the caller named no time at all, else
 	 * [mtime, atime] -- resolved BEFORE php's own now/echo defaults, which belong
