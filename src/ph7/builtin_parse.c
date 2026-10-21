@@ -5420,27 +5420,27 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 	}
 }
 /*
- * void parse_str(string $string, array &$result)
- *  Parse a query string into $result the way php's own GET/POST parser does.
+ * Parse a query string into pArray the way php's own GET/POST parser does, and
+ * answer how many fields it held. xConv, when given, rewrites each url-decoded
+ * name and value in place before the name is parsed for brackets -- which is
+ * where mb_parse_str() converts them to the internal encoding. bCountOnly walks
+ * the fields without registering anything (mb_parse_str() refuses the whole
+ * string when it has too many, where parse_str() keeps the first ones).
  */
-PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apArg)
+PH7_PRIVATE sxi64 PH7_ParseQueryString(ph7_context *pCtx,const char *zIn,int nByte,
+	ph7_value *pArray,int bCountOnly,void (*xConv)(ph7_context *,SyBlob *,void *),void *pConvArg)
 {
-	ph7_value *pArray,*pVal;
+	ph7_value *pVal;
 	SyBlob sSep,sName,sValue;
-	const char *zIn,*zSep;
-	int nByte,nSep;
+	const char *zSep;
+	int nSep;
 	sxu32 i = 0;
 	sxi64 nCount = 0,nMaxVars,nMaxNest;
-	if( nArg < 2 ){
-		/* Arity is enforced from aBuiltinSig[] before the call. */
-		return PH7_OK;
-	}
-	pArray = ph7_context_new_array(pCtx);
 	pVal = ph7_context_new_scalar(pCtx);
-	if( pArray == 0 || pVal == 0 ){
-		return PH7_ContextMemoryError(pCtx);
+	if( pVal == 0 ){
+		PH7_ContextMemoryError(pCtx);
+		return 0;
 	}
-	zIn = ph7_value_to_string(apArg[0],&nByte);
 	nMaxVars = PH7_VmIniGetInt(pCtx->pVm,"max_input_vars",1000);
 	nMaxNest = PH7_VmIniGetInt(pCtx->pVm,"max_input_nesting_level",64);
 	SyBlobInit(&sSep,&pCtx->pVm->sAllocator);
@@ -5483,6 +5483,10 @@ PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apA
 			}
 			i++;
 		}
+		if( bCountOnly ){
+			nCount++;
+			continue;
+		}
 		if( ++nCount > nMaxVars ){
 			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 				"Input variables exceeded %qd. To increase the limit change "
@@ -5502,6 +5506,10 @@ PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apA
 		}else{
 			SyUriDecode(&zIn[iStart],i - iStart,UriBlobConsumer,&sName,TRUE);
 		}
+		if( xConv ){
+			xConv(pCtx,&sName,pConvArg);
+			xConv(pCtx,&sValue,pConvArg);
+		}
 		SyBlobAppend(&sName,"\0",sizeof(char));   /* the walk is C-string based */
 		ph7_value_string(pVal,(const char *)SyBlobData(&sValue),(int)SyBlobLength(&sValue));
 		ParseStrRegister(pCtx,pArray,(char *)SyBlobData(&sName),pVal,(int)nMaxNest);
@@ -5510,6 +5518,28 @@ PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apA
 	SyBlobRelease(&sSep);
 	SyBlobRelease(&sName);
 	SyBlobRelease(&sValue);
+	ph7_context_release_value(pCtx,pVal);
+	return nCount;
+}
+/*
+ * void parse_str(string $string, array &$result)
+ *  Parse a query string into $result the way php's own GET/POST parser does.
+ */
+PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_value *pArray;
+	const char *zIn;
+	int nByte;
+	if( nArg < 2 ){
+		/* Arity is enforced from aBuiltinSig[] before the call. */
+		return PH7_OK;
+	}
+	pArray = ph7_context_new_array(pCtx);
+	if( pArray == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	zIn = ph7_value_to_string(apArg[0],&nByte);
+	PH7_ParseQueryString(pCtx,zIn,nByte,pArray,FALSE,0,0);
 	/* $result is by REFERENCE and php REPLACES it, empty array included. */
 	PH7_VmStoreArgByRef(pCtx->pVm,apArg[1],pArray);
 	return PH7_OK;

@@ -1099,6 +1099,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "mb_str_split", PH7_builtin_mb_str_split_f },
 	{ "mb_encode_numericentity", PH7_builtin_mb_encode_numericentity_f },
 	{ "mb_preferred_mime_name", PH7_builtin_mb_preferred_mime_name_f },
+	{ "mb_parse_str", PH7_builtin_mb_parse_str_f },
 	{ "mb_decode_numericentity", PH7_builtin_mb_decode_numericentity_f },
 	{ "mb_trim",      PH7_builtin_mb_trim_f  },
 	{ "mb_ltrim",     PH7_builtin_mb_trim_f  },

@@ -3464,6 +3464,81 @@ PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,
 	return PH7_OK;
 }
 /*
+ * bool mb_parse_str(string $string, array &$result)
+ *  parse_str() with every url-decoded name and value converted from the HTTP
+ *  input encoding to the internal one -- so an invalid UTF-8 byte comes back as
+ *  the substitute character -- and two answers of its own: an empty string is
+ *  false, and a string with more fields than max_input_vars is refused whole
+ *  (false, nothing registered) where parse_str() keeps the first ones. The
+ *  input encoding is mbstring.http_input, else input_encoding, else
+ *  default_charset; one PHL does not model means "pass", no conversion at all,
+ *  which is php's answer for a name its list parser drops.
+ */
+typedef struct mb_parse_conv mb_parse_conv;
+struct mb_parse_conv {
+	int idFrom,idTo;
+	SyBlob sOut;
+};
+static void MbParseStrConvert(ph7_context *pCtx,SyBlob *pBlob,void *pArg)
+{
+	mb_parse_conv *pConv = (mb_parse_conv *)pArg;
+	SyBlobReset(&pConv->sOut);
+	MbConvertBuffer(pCtx,&pConv->sOut,(const char *)SyBlobData(pBlob),SyBlobLength(pBlob),
+		pConv->idFrom,pConv->idTo);
+	SyBlobReset(pBlob);
+	SyBlobAppend(pBlob,SyBlobData(&pConv->sOut),SyBlobLength(&pConv->sOut));
+}
+PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char *azInput[] = { "mbstring.http_input", "input_encoding", "default_charset" };
+	mb_parse_conv sConv;
+	ph7_value *pArray;
+	const char *zIn;
+	SyBlob sEnc;
+	sxi64 nMaxVars;
+	int nByte = 0,bOk = 0;
+	sxu32 n;
+	if( nArg < 2 ){
+		/* Arity is enforced from aBuiltinSig[] before the call. */
+		return PH7_OK;
+	}
+	pArray = ph7_context_new_array(pCtx);
+	if( pArray == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	zIn = ph7_value_to_string(apArg[0],&nByte);
+	if( nByte > 0 && zIn[0] != 0 ){
+		nMaxVars = PH7_VmIniGetInt(pCtx->pVm,"max_input_vars",1000);
+		if( PH7_ParseQueryString(pCtx,zIn,nByte,pArray,TRUE,0,0) > nMaxVars ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Input variables exceeded %qd. To increase the limit change "
+				"max_input_vars in php.ini.",nMaxVars);
+		}else{
+			sConv.idFrom = -1;
+			SyBlobInit(&sEnc,&pCtx->pVm->sAllocator);
+			for( n = 0 ; n < SX_ARRAYSIZE(azInput) ; n++ ){
+				SyBlobReset(&sEnc);
+				PH7_VmIniGetStr(pCtx->pVm,azInput[n],&sEnc);
+				if( SyBlobLength(&sEnc) > 0 ){
+					sConv.idFrom = MbConvEncId((const char *)SyBlobData(&sEnc),(int)SyBlobLength(&sEnc));
+					break;
+				}
+			}
+			SyBlobRelease(&sEnc);
+			sConv.idTo = aMbEncName[pCtx->pVm->iMbEncoding].iEnc;
+			SyBlobInit(&sConv.sOut,&pCtx->pVm->sAllocator);
+			PH7_ParseQueryString(pCtx,zIn,nByte,pArray,FALSE,
+				sConv.idFrom < 0 ? 0 : MbParseStrConvert,&sConv);
+			SyBlobRelease(&sConv.sOut);
+			bOk = 1;
+		}
+	}
+	/* $result is by REFERENCE and php REPLACES it, empty array included. */
+	PH7_VmStoreArgByRef(pCtx->pVm,apArg[1],pArray);
+	ph7_result_bool(pCtx,bOk);
+	return PH7_OK;
+}
+/*
  * mb_encode_numericentity() / mb_decode_numericentity()
  *
  * php's conversion map is a flat array of integers, four per range: the lowest

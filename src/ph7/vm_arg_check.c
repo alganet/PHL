@@ -1233,6 +1233,7 @@ static const struct VmBuiltinSig {
 	{ "mb_strtoupper", "string $string, ?string $encoding = NULL", "string" },
 	{ "mb_encode_numericentity", "string $string, array $map, ?string $encoding = NULL, bool $hex = false", "string" },
 	{ "mb_preferred_mime_name", "string $encoding", "string|false" },
+	{ "mb_parse_str", "string $string, &$result", "bool" },
 	{ "mb_decode_numericentity", "string $string, array $map, ?string $encoding = NULL", "string" },
 	{ "mb_trim", "string $string, ?string $characters = null, ?string $encoding = null", "string" },
 	{ "mb_ucfirst", "string $string, ?string $encoding = null", "string" },
