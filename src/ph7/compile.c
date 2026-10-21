@@ -2320,11 +2320,6 @@ static sxi32 GenStateEmitExprCode(
 			 * original). isset/empty are never stripped: PHP stays silent on a missing intermediate
 			 * in `isset($o->a->b)`, which the suppression modes mirror. */
 			sxi32 iLeftFlags = iFlags;
-			/* The LHS chain whose subscript reads must be QUIET (LOAD_IDX iP2=8):
-			 * `??`'s left operand, and an isset()/empty() chain's intermediate
-			 * links -- php reads both silently and for the value. */
-			sxu32 nQuietLhsFirst = PH7_VmInstrLength(pGen->pVm);
-			int bQuietLhs = 0;
 			/* D1 commit 2: a deferred element/property call arg records its lvalue chain, but
 			 * that chain must be CONTIGUOUS. Only propagate DEFER_ARG to the base when the base
 			 * is itself a continuable lvalue — a plain variable (an undefined base auto-defers),
@@ -2365,7 +2360,6 @@ static sxi32 GenStateEmitExprCode(
 				&& GEN_IS_ACCESS_OP(pNode->pLeft->pOp->iOp) ){
 				iLeftFlags &= ~(EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY);
 				iLeftFlags |= EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_QUIET_VAR;
-				bQuietLhs = 1;
 			}
 			if( pNode->pLeft && pNode->pLeft->pOp
 				&& (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW
@@ -2475,7 +2469,6 @@ static sxi32 GenStateEmitExprCode(
 				 * `$x['k'] ?? d`. QUIET_VAR silences the variable read wherever it
 				 * sits in the chain. */
 				iLeftFlags |= EXPR_FLAG_QUIET_VAR;
-				bQuietLhs = 1;
 				if( pNode->pLeft->pOp
 					&& (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW
 						|| pNode->pLeft->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
@@ -2525,7 +2518,6 @@ static sxi32 GenStateEmitExprCode(
 				 * and `$a::$b = v` all warn "Undefined variable $a" before the Error,
 				 * and `isset($o->c::$p)` reads `$o->c` out loud. */
 				iLeftFlags &= GEN_ACCESS_NAME_MASK;
-				bQuietLhs = 0;
 			}
 			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_COMMA
 			 && GenStateNodeIsSimpleVar(pNode->pLeft) && !GenStateNodeIsThis(pNode->pLeft) ){
@@ -2534,24 +2526,10 @@ static sxi32 GenStateEmitExprCode(
 				iLeftFlags |= EXPR_FLAG_QUIET_VAR;
 			}
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pLeft,iLeftFlags|EXPR_FLAG_RDONLY_LOAD);
-			if( rc == SXRET_OK && bQuietLhs ){
-				/* Mark EVERY subscript read in the quiet left chain (iP2=8).
-				 * Peeking at the next instruction only catches the OUTERMOST
-				 * access, so `$d['x']['y'] ?? $v` still warned for the inner one;
-				 * and a forward scan would be unsound, since an unrelated sibling
-				 * access can sit immediately before a coalesce (`f($a['k'],
-				 * $b['j'] ?? 1)`). The compiler knows the real extent, so it marks
-				 * the range it just emitted. Write-context codes (1/3/5) belong to
-				 * `??=` and keep their meaning. */
-				sxu32 nEnd = PH7_VmInstrLength(pGen->pVm);
-				sxu32 nAt;
-				for( nAt = nQuietLhsFirst ; nAt < nEnd ; ++nAt ){
-					VmInstr *pFix = PH7_VmGetInstr(pGen->pVm,nAt);
-					if( pFix && pFix->iOp == PH7_OP_LOAD_IDX && pFix->iP2 == 0 ){
-						pFix->iP2 = 8;
-					}
-				}
-			}
+			/* Every subscript of the quiet left chain takes iP2=8 from the coalesce
+			 * flag at its own emission (see the LOAD_IDX arm). It used to be patched
+			 * over the whole emitted RANGE, which also silenced a subscript inside
+			 * an index expression -- `$a[$b['x']] ?? d` said nothing about `x`. */
 		}
 		if( rc != SXRET_OK ){
 			return rc;
@@ -2920,6 +2898,13 @@ static sxi32 GenStateEmitExprCode(
 				 * on a lookup miss, records the lvalue path instead of warning; OP_CALL
 				 * re-walks it in vivify (by-ref) or read+warn (by-value) mode. */
 				iP2 = 9;
+			}else if( iFlags & EXPR_FLAG_MEMBER_COALESCE ){
+				/* A link of a `??` operand's base chain (or an isset() chain's
+				 * intermediate): silent, and the VALUE (offsetGet, not offsetExists).
+				 * The flag reaches the base chain only -- an index expression is
+				 * compiled under GEN_ACCESS_NAME_MASK, which strips it -- so
+				 * `$a[$b['x']] ?? d` still warns for the missing `x`, as php does. */
+				iP2 = 8;
 			}
 		}else if( pNode->pOp->iOp == EXPR_OP_COMMA ){
 			/* POP the left node — its answer is dropped exactly as a statement's is,
