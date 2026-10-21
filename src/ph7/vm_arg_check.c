@@ -1101,6 +1101,9 @@ static const struct VmBuiltinSig {
 	{ "getdate", "?int $timestamp = NULL", "array" },
 	{ "getenv", "?string $name = NULL, bool $local_only = false", "array|string|false" },
 	{ "gethostname", "", "string|false" },
+	{ "gethostbyaddr", "string $ip", "string|false" },
+	{ "gethostbyname", "string $hostname", "string" },
+	{ "gethostbynamel", "string $hostname", "array|false" },
 	{ "getservbyname", "string $service, string $protocol", "int|false" },
 	{ "getservbyport", "int $port, string $protocol", "string|false" },
 	{ "getprotobyname", "string $protocol", "int|false" },
@@ -1999,6 +2002,10 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		 * NUL-refusing macro, and answers the same ValueError for a name
 		 * that carries one. */
 		{ "inet_pton",         9, 1u<<0 },
+		/* ...and so do the host-name lookups, Z_PARAM_PATH all three */
+		{ "gethostbyaddr",    13, 1u<<0 },
+		{ "gethostbyname",    13, 1u<<0 },
+		{ "gethostbynamel",   14, 1u<<0 },
 		/* Directories */
 		{ "mkdir",             5, 1u<<0 },
 		{ "rmdir",             5, 1u<<0 },

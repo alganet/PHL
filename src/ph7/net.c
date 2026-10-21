@@ -1173,5 +1173,133 @@ PH7_PRIVATE int PH7_builtin_getservbyport(ph7_context *pCtx,int nArg,ph7_value *
 	}
 	return PH7_OK;
 }
+/*
+ * php's host-name lookups (ext/standard/dns.c), over the resolver the C library
+ * offers: gethostbyname(3) for the two forward ones, getnameinfo(3) for the
+ * reverse. php refuses a name longer than MAXFQDNLEN before asking (the
+ * CVE-2015-0235 guard), and a forward lookup that FAILS is not a diagnostic --
+ * gethostbyname() hands the name back unchanged, gethostbynamel() answers false.
+ */
+#define PH7_MAXFQDNLEN 255
+#if defined(_MSC_VER)
+/* gethostbyname() is deprecated in Winsock in favour of getaddrinfo(); it is
+ * still php's own call there, so its answers are the ones to give. */
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#endif
+/*
+ * string|false gethostbyaddr(string $ip)
+ *  The name an IPv6 or IPv4 address reverse-resolves to; the address itself
+ *  when it resolves to none, false (and a warning) when it is no address.
+ */
+PH7_PRIVATE int PH7_builtin_gethostbyaddr(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zIp = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
+	struct sockaddr_in sa4;
+	struct sockaddr_in6 sa6;
+	char zOut[1025]; /* NI_MAXHOST */
+	PH7_NetEnsureInit();
+	SyZero(&sa4,sizeof(sa4));
+	SyZero(&sa6,sizeof(sa6));
+	if( inet_pton(AF_INET6,zIp,&sa6.sin6_addr) == 1 ){
+		sa6.sin6_family = AF_INET6;
+		if( getnameinfo((struct sockaddr *)&sa6,sizeof(sa6),zOut,sizeof(zOut),0,0,NI_NAMEREQD) != 0 ){
+			ph7_result_string(pCtx,zIp,-1);
+		}else{
+			ph7_result_string(pCtx,zOut,-1);
+		}
+		return PH7_OK;
+	}
+	if( inet_pton(AF_INET,zIp,&sa4.sin_addr) == 1 ){
+		sa4.sin_family = AF_INET;
+		if( getnameinfo((struct sockaddr *)&sa4,sizeof(sa4),zOut,sizeof(zOut),0,0,NI_NAMEREQD) != 0 ){
+			ph7_result_string(pCtx,zIp,-1);
+		}else{
+			ph7_result_string(pCtx,zOut,-1);
+		}
+		return PH7_OK;
+	}
+	ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Address is not a valid IPv4 or IPv6 address");
+	ph7_result_bool(pCtx,0);
+	return PH7_OK;
+}
+/*
+ * string gethostbyname(string $hostname)
+ *  The first IPv4 address the name resolves to, or the name itself.
+ */
+PH7_PRIVATE int PH7_builtin_gethostbyname(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	int nName = 0;
+	const char *zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
+	struct hostent *pHost;
+	struct in_addr sIn;
+	char zAddr[INET_ADDRSTRLEN];
+	if( nName > PH7_MAXFQDNLEN ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Host name cannot be longer than %d characters",PH7_MAXFQDNLEN);
+		ph7_result_string(pCtx,zName,nName);
+		return PH7_OK;
+	}
+	PH7_NetEnsureInit();
+	pHost = gethostbyname(zName);
+	if( pHost == 0 || pHost->h_addr_list[0] == 0 ){
+		ph7_result_string(pCtx,zName,nName);
+		return PH7_OK;
+	}
+	SyMemcpy(pHost->h_addr_list[0],&sIn.s_addr,sizeof(sIn.s_addr));
+	if( inet_ntop(AF_INET,&sIn,zAddr,sizeof(zAddr)) == 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Host name to ip failed %s",zName);
+		ph7_result_string(pCtx,zName,nName);
+		return PH7_OK;
+	}
+	ph7_result_string(pCtx,zAddr,-1);
+	return PH7_OK;
+}
+/*
+ * array|false gethostbynamel(string $hostname)
+ *  Every IPv4 address the name resolves to, in the resolver's order.
+ */
+PH7_PRIVATE int PH7_builtin_gethostbynamel(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	int nName = 0;
+	const char *zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
+	struct hostent *pHost;
+	ph7_value *pArray,*pVal;
+	int i;
+	if( nName > PH7_MAXFQDNLEN ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Host name cannot be longer than %d characters",PH7_MAXFQDNLEN);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_NetEnsureInit();
+	pHost = gethostbyname(zName);
+	if( pHost == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pArray = ph7_context_new_array(pCtx);
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pArray == 0 || pVal == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	for( i = 0 ; pHost->h_addr_list[i] != 0 ; ++i ){
+		struct in_addr sIn;
+		char zAddr[INET_ADDRSTRLEN];
+		SyMemcpy(pHost->h_addr_list[i],&sIn.s_addr,sizeof(sIn.s_addr));
+		if( inet_ntop(AF_INET,&sIn,zAddr,sizeof(zAddr)) == 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Host name to ip failed %s",zName);
+			continue;
+		}
+		ph7_value_string(pVal,zAddr,-1);
+		ph7_array_add_elem(pArray,0,pVal); /* takes its own copy */
+		ph7_value_reset_string_cursor(pVal);
+	}
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 #endif /* PH7_ENABLE_NET */
