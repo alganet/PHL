@@ -8527,14 +8527,6 @@ static int vm_builtin_PharFileInfo_construct(ph7_context *pCtx,int nArg,ph7_valu
 	zUrl = ph7_value_to_string(apArg[0],&nUrl);
 	return PharFileInfoInit(pCtx,pThis,zUrl,nUrl);
 }
-static int vm_builtin_PharFileInfo_getSize(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	phl_phar *pPhar = 0;
-	phl_phar_ent *pEnt = PharFileInfoEnt(pCtx,&pPhar);
-	SXUNUSED(nArg); SXUNUSED(apArg);
-	ph7_result_int64(pCtx,pEnt ? (sxi64)pEnt->nSize : 0);
-	return PH7_OK;
-}
 static int vm_builtin_PharFileInfo_getCompressedSize(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar = 0;
@@ -8605,48 +8597,11 @@ static int vm_builtin_PharFileInfo_hasMetadata(ph7_context *pCtx,int nArg,ph7_va
 	ph7_result_bool(pCtx,pEnt != 0 && SyBlobLength(&pEnt->sMeta) > 0);
 	return PH7_OK;
 }
-/* A directory the entry names IMPLY has no manifest row of its own, so both
- * questions are answered from the archive rather than from an entry. */
-static int PharInfoIsDir(ph7_context *pCtx)
-{
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	phl_phar *pPhar = PharOfInstance(pThis);
-	ph7_value *pName;
-	phl_phar_ent *pEnt;
-	if( pPhar == 0 ){
-		return 0;
-	}
-	pName = PH7_NativeAttr(pThis,PHAR_SLOT_ENT);
-	if( pName == 0 ){
-		return 0;
-	}
-	pEnt = PharFindEnt(pPhar,(const char *)SyBlobData(&pName->sBlob),
-		(int)SyBlobLength(&pName->sBlob));
-	if( pEnt ){
-		return pEnt->bDir;
-	}
-	return PharIsDir(pPhar,(const char *)SyBlobData(&pName->sBlob),
-		(int)SyBlobLength(&pName->sBlob));
-}
 /* A directory the names imply was never read, so it was never checked. */
 static int vm_builtin_PharFileInfo_isCRCChecked(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	ph7_result_bool(pCtx,PharFileInfoEnt(pCtx,0) != 0);
-	return PH7_OK;
-}
-static int vm_builtin_PharFileInfo_isDir(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	SXUNUSED(nArg); SXUNUSED(apArg);
-	ph7_result_bool(pCtx,PharInfoIsDir(pCtx));
-	return PH7_OK;
-}
-static int vm_builtin_PharFileInfo_isFile(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	phl_phar *pPhar = 0;
-	phl_phar_ent *pEnt = PharFileInfoEnt(pCtx,&pPhar);
-	SXUNUSED(nArg); SXUNUSED(apArg);
-	ph7_result_bool(pCtx,pEnt != 0 && !pEnt->bDir);
 	return PH7_OK;
 }
 static int vm_builtin_PharFileInfo_setCompression(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -8939,9 +8894,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "isCRCChecked", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isCRCChecked },
 		{ "setMetadata", PH7_MOD_PUBLIC, "mixed $metadata", "@void",
 		  vm_builtin_PharFileInfo_setMetadata },
-		{ "getSize", PH7_MOD_PUBLIC, "", "@int|false", vm_builtin_PharFileInfo_getSize },
-		{ "isDir", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isDir },
-		{ "isFile", PH7_MOD_PUBLIC, "", "@bool", vm_builtin_PharFileInfo_isFile },
 	};
 	/* php's Phar:: constants: the three formats, the three compressions, the
 	 * two stub kinds and the seven signature algorithms. */
