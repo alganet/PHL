@@ -16,6 +16,8 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <fnmatch.h>
+#include <limits.h>
 #endif
 /*
  * This file implement a virtual file systems (VFS) for the PH7 engine.
@@ -4124,6 +4126,7 @@ static int FnmatchFlags(SyMemBackend *pAlloc,const char *zPattern,const char *zS
 static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zString,*zPattern;
+	int nPattern = 0, nString = 0;
 	int iEsc = '\\';
 	int noCase = 0;
 	int iFlags = 0;
@@ -4134,8 +4137,35 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	/* Extract the pattern and the string */
-	zPattern  = ph7_value_to_string(apArg[0],0);
-	zString = ph7_value_to_string(apArg[1],0);
+	zPattern  = ph7_value_to_string(apArg[0],&nPattern);
+	zString = ph7_value_to_string(apArg[1],&nString);
+#if defined(__UNIXES__) && defined(PATH_MAX)
+	/* php's body off Windows: refuse what does not fit a path, the filename
+	 * first, then ask the C library's fnmatch() with the flags exactly as given.
+	 * Its answers are glibc's in the process's LC_CTYPE -- a `?` that takes a
+	 * whole UTF-8 character, a trailing escape that matches nothing, an
+	 * unterminated `[` read as a literal, FNM_LEADING_DIR and FNM_EXTMATCH --
+	 * which the engine's own matcher below only approximates. */
+	SXUNUSED(iEsc);
+	SXUNUSED(noCase);
+	if( nString >= (int)PATH_MAX ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Filename exceeds the maximum allowed length of %d characters",(int)PATH_MAX);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nPattern >= (int)PATH_MAX ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Pattern exceeds the maximum allowed length of %d characters",(int)PATH_MAX);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nArg > 2 ){
+		iFlags = ph7_value_to_int(apArg[2]);
+	}
+	ph7_result_bool(pCtx,fnmatch(zPattern,zString,iFlags) == 0);
+	return PH7_OK;
+#endif
 	/* Extract the flags if avaialble */
 	if( nArg > 2 && ph7_value_is_int(apArg[2]) ){
 		iFlags = ph7_value_to_int(apArg[2]);

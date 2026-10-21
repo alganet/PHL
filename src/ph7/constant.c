@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/resource.h>
+#include <fnmatch.h> /* FNM_*: php registers the C library's own values */
 #endif
 /* This file implement built-in constants for the PH7 engine. */
 /*
@@ -1963,9 +1964,20 @@ static void PH7_PHP_QUERY_RFC3986_Const(ph7_value *pVal,void *pUserData)
 	SXUNUSED(pUserData); /* cc warning */
 	ph7_value_int(pVal,2);
 }
-/* php's FNM_* values (ext/standard): PATHNAME=1, NOESCAPE=2, PERIOD=4, CASEFOLD=16.
- * PHL previously had PATHNAME/NOESCAPE swapped and CASEFOLD=8; fnmatch() reads these
- * bits, so PH7_builtin_fnmatch was updated to the same values. */
+/* php's FNM_* are the C library's own macros, because php hands its flags to that
+ * library's fnmatch() unchanged: glibc's PATHNAME=1, NOESCAPE=2, PERIOD=4,
+ * CASEFOLD=16, and whatever another libc says. Off POSIX PHL's own matcher reads
+ * glibc's values. */
+#if defined(__WINNT__) || !defined(FNM_CASEFOLD)
+#undef FNM_PATHNAME
+#undef FNM_NOESCAPE
+#undef FNM_PERIOD
+#undef FNM_CASEFOLD
+#define FNM_PATHNAME 1
+#define FNM_NOESCAPE 2
+#define FNM_PERIOD   4
+#define FNM_CASEFOLD 16
+#endif
 /*
  * FNM_PATHNAME
  *  Expand 1 (php value)
@@ -1973,7 +1985,7 @@ static void PH7_PHP_QUERY_RFC3986_Const(ph7_value *pVal,void *pUserData)
 static void PH7_FNM_PATHNAME_Const(ph7_value *pVal,void *pUserData)
 {
 	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,1);
+	ph7_value_int(pVal,FNM_PATHNAME);
 }
 /*
  * FNM_NOESCAPE
@@ -1982,7 +1994,7 @@ static void PH7_FNM_PATHNAME_Const(ph7_value *pVal,void *pUserData)
 static void PH7_FNM_NOESCAPE_Const(ph7_value *pVal,void *pUserData)
 {
 	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,2);
+	ph7_value_int(pVal,FNM_NOESCAPE);
 }
 /*
  * FNM_PERIOD
@@ -1991,7 +2003,7 @@ static void PH7_FNM_NOESCAPE_Const(ph7_value *pVal,void *pUserData)
 static void PH7_FNM_PERIOD_Const(ph7_value *pVal,void *pUserData)
 {
 	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,4);
+	ph7_value_int(pVal,FNM_PERIOD);
 }
 /*
  * FNM_CASEFOLD
@@ -2000,7 +2012,7 @@ static void PH7_FNM_PERIOD_Const(ph7_value *pVal,void *pUserData)
 static void PH7_FNM_CASEFOLD_Const(ph7_value *pVal,void *pUserData)
 {
 	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,16);
+	ph7_value_int(pVal,FNM_CASEFOLD);
 }
 /*
  * PATHINFO_DIRNAME
