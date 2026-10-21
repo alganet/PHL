@@ -1113,6 +1113,36 @@ PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		/* Advance the cursor */
 		zBuf += n;
 	}
+	if( IoPrivateDeviceEndsShort(pDev) ){
+		/* php's zip member stream is BUFFERED, and both of its visible rules come
+		 * from that: a read fills one CHUNK and the op raises the end flag when the
+		 * library answers less than the chunk, so `fread($s, 600)` of a 600-byte
+		 * member already leaves feof() true; and an fread() returns after that one
+		 * fill, so `fread($s, 20000)` of a 10000-byte member answers 8192 bytes.
+		 * What the fill brought beyond the request waits in the read-ahead buffer,
+		 * which ftell() already discounts. */
+		char zFill[8192];
+		ph7_int64 nAsk = (ph7_int64)sizeof(zFill);
+		if( n < 0 ){
+			n = 0;
+		}
+		if( pDev->nChunk > 0 && (ph7_int64)pDev->nChunk < nAsk ){
+			nAsk = (ph7_int64)pDev->nChunk;
+		}
+		nRead = IoPrivateDeviceRead(pDev,zFill,nAsk);
+		if( nRead >= 0 && nRead < nAsk ){
+			pDev->bEof = 1;
+		}
+		if( nRead < 1 ){
+			return n > 0 ? n : nRead;
+		}
+		if( nRead > nLen ){
+			SyBlobAppend(&pDev->sBuffer,&zFill[nLen],(sxu32)(nRead - nLen));
+			nRead = nLen;
+		}
+		SyMemcpy(zFill,zBuf,(sxu32)nRead);
+		return n + nRead;
+	}
 	/* Read without buffering */
 	nRead = IoPrivateDeviceRead(pDev,zBuf,nLen);
 	if( nRead == 0
