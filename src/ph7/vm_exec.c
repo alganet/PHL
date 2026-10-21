@@ -371,6 +371,32 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 	return PH7_OK;
 }
 /*
+ * memory_limit: an allocation asked for more than the script's remaining budget
+ * and was refused. The allocator cannot raise anything itself -- it has no VM and
+ * no unwind -- so it recorded the size and disarmed the ceiling, and the executor
+ * raises php's fatal at the first safe place: right after the builtin that made
+ * the allocation returns (while it is still the running native frame, which is
+ * php's trace), or at the next fetch point for an allocation an opcode made.
+ *
+ * php's text exactly, including the two byte counts: this is the message every
+ * framework's OOM triage greps for. It is a bailing E_ERROR -- error_get_last()
+ * type 1, exit status 255, the trace, the shutdown functions still run.
+ *
+ * The refused allocation has already returned NULL into whatever asked for it, so
+ * the abort is not optional: the caller is holding a failure it may not check,
+ * and the next instruction must not run. Always answers PH7_ABORT.
+ */
+static sxi32 VmMemoryLimitFatal(ph7_vm *pVm)
+{
+	sxu32 nLimit = pVm->sAllocator.nMemLimitHit;
+	sxu32 nTried = pVm->sAllocator.nMemTried;
+	pVm->sAllocator.nMemTried = 0;
+	PH7_VmFatalError(&(*pVm),
+		"Allowed memory size of %u bytes exhausted (tried to allocate %u bytes)",
+		nLimit,nTried);
+	return PH7_VmFatalHalt(&(*pVm));
+}
+/*
  * Execute as much of a PH7 bytecode program as we can then return.
  *
  * [PH7_VmMakeReady()] must be called before this routine in order to
@@ -2476,29 +2502,9 @@ VmLoopFetch:
 				PH7_GcCollect(&(*pVm));
 			}
 			if( pVm->sAllocator.nMemTried != 0 ){
-				/* memory_limit: an allocation asked for more than the script's
-				 * remaining budget and was refused. The allocator cannot raise
-				 * anything itself -- it has no VM and no unwind -- so it recorded
-				 * the size and disarmed the ceiling, and HERE, at the same safe
-				 * point the pcntl handlers and the C-boundary throws use, it
-				 * becomes php's fatal.
-				 *
-				 * php's text exactly, including the two byte counts: this is the
-				 * message every framework's OOM triage greps for. Severity 256 is
-				 * what makes the label read "Fatal error" -- PHL's label table maps
-				 * E_ERROR(1) to its own "Error", and this diagnostic is one users
-				 * match against php's, not against the engine's house style.
-				 *
-				 * The refused allocation has already returned NULL into whatever
-				 * asked for it, so the abort is not optional: the caller is holding
-				 * a failure it may not check, and the next instruction must not run.
-				 */
-				sxu32 nLimit = pVm->sAllocator.nMemLimitHit;
-				sxu32 nTried = pVm->sAllocator.nMemTried;
-				pVm->sAllocator.nMemTried = 0;
-				VmErrorFormat(&(*pVm),256,
-					"Allowed memory size of %u bytes exhausted (tried to allocate %u bytes)",
-					nLimit,nTried);
+				/* memory_limit refused an allocation an opcode made: the same safe
+				 * point the pcntl handlers and the C-boundary throws use. */
+				VmMemoryLimitFatal(&(*pVm));
 				goto Abort;
 			}
 			if( PH7_TimeLimitPending ){
@@ -9862,6 +9868,12 @@ NativeCall:
 			sNativeCall.nArg = nGiven - nExtraNamed;
 			/* Call the foreign function */
 			rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
+			if( pVm->sAllocator.nMemTried != 0 && rc != PH7_ABORT ){
+				/* memory_limit refused an allocation THIS builtin made. php raises
+				 * from inside it, so its trace starts with this call: report it
+				 * now, while the call is still the running native frame. */
+				rc = VmMemoryLimitFatal(&(*pVm));
+			}
 			pVm->bHostDiscard = bSavedHostDiscard;
 			pVm->pCalleeName = pSavedCallee;
 			pVm->pNativeFrameName = pSavedNativeFrame;

@@ -14,8 +14,6 @@ between two instructions, where the operand stack is consistent.
 The limit is set relative to what the script has ALREADY used, so the test does not
 depend on the engine's start-up footprint.
 
-php prints a `Stack trace:` block under this fatal and PHL does not, which is why
-this lives here rather than in the cross-engine corpus.
 --FILE--
 <?php
 ini_set('memory_limit', (memory_get_usage() + 2097152) . '');
@@ -25,5 +23,7 @@ echo "UNREACHABLE\n";
 ?>
 --EXPECTF--
 PHP Fatal error:  Allowed memory size of %d bytes exhausted (tried to allocate %d bytes) in %s on line %d
+Stack trace:
+%A{main}
 --CLEAN--
 <?php

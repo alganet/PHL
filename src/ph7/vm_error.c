@@ -877,13 +877,10 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 	char zMemMsg[128];
 	if( VmMemLimitMessage(&(*pVm),zMemMsg,sizeof(zMemMsg)) ){
 		/* Every engine "out of memory" wording downstream of the ceiling becomes
-		 * php's one sentence. Severity 256 is what makes the label read "Fatal
-		 * error": PHL's label table maps E_ERROR(1) to its own "Error", and this
-		 * diagnostic is one users match against php's output, not against the
-		 * engine's house style. */
-		zMessage = zMemMsg;
-		iErr = 256;
-		pFuncName = 0;
+		 * php's one sentence, raised as php raises it: a bailing E_ERROR with its
+		 * trace (error_get_last() type 1, exit status 255). */
+		PH7_VmFatalError(&(*pVm),"%s",zMemMsg);
+		return PH7_VmFatalHalt(&(*pVm));
 	}
 	nMsg = (sxu32)SyStrlen(zMessage);
 	if( pVm->nSpeculative > 0 ){
@@ -1206,7 +1203,8 @@ static sxi32 VmThrowErrorAp(
 		return SXRET_OK;
 	}
 	if( VmMemLimitMessage(&(*pVm),zMemMsg,sizeof(zMemMsg)) ){
-		return PH7_VmThrowError(&(*pVm),0,256,zMemMsg);
+		PH7_VmFatalError(&(*pVm),"%s",zMemMsg);
+		return PH7_VmFatalHalt(&(*pVm));
 	}
 	/* Peek the processed file if available */
 	pFile = (SyString *)SySetPeek(&pVm->aFiles);
