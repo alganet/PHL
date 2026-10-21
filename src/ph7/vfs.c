@@ -1744,7 +1744,9 @@ static int PH7_vfs_stream_resolve_include_path(ph7_context *pCtx,int nArg,ph7_va
  *  $seconds
  *   Halt time in seconds.
  * Return
- *  Zero on success or FALSE on failure.
+ *  Zero, or the seconds still left when a signal cut the wait short: php hands
+ *  back what sleep(3) answers, so off Windows this is sleep(3) itself.
+ *  FALSE on failure.
  */
 static int PH7_vfs_sleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -1773,6 +1775,10 @@ static int PH7_vfs_sleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"sleep(): Argument #1 ($seconds) must be greater than or equal to 0");
 	}
+#ifdef __UNIXES__
+	ph7_result_int(pCtx,(int)sleep((unsigned int)nSleep));
+	return PH7_OK;
+#endif
 	/* Perform the requested operation (Microseconds) */
 	rc = pVfs->xSleep((unsigned int)(nSleep * SX_USEC_PER_SEC));
 	if( rc != PH7_OK ){
@@ -1843,8 +1849,11 @@ PH7_PRIVATE void PH7_VfsSleepMicro(const ph7_vfs *pVfs,sxu64 nMicro)
  * array|bool time_nanosleep(int $seconds, int $nanoseconds)
  *  php's refusals, in php's order: a negative seconds and a negative nanoseconds
  *  are argument ValueErrors, and a nanoseconds past 999 999 999 is the EINVAL
- *  nanosleep() answers, which php words as a plain ValueError of its own. The
- *  wait itself is rounded UP to the microsecond the platform sleeps in.
+ *  nanosleep() answers, which php words as a plain ValueError of its own.
+ *  Off Windows the wait is nanosleep(2) itself, as php's is, and a signal that
+ *  cuts it short answers php's array of the time left, `seconds` and
+ *  `nanoseconds`, instead of true. On Windows it is rounded UP to the
+ *  microsecond the platform sleeps in and runs to the end.
  */
 static int PH7_vfs_time_nanosleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -1867,6 +1876,31 @@ static int PH7_vfs_time_nanosleep(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"Nanoseconds was not in the range 0 to 999 999 999 or seconds was negative");
 	}
+#ifdef __UNIXES__
+	{
+		struct timespec sReq, sRem;
+		sReq.tv_sec = (time_t)iSec;
+		sReq.tv_nsec = (long)iNsec;
+		if( nanosleep(&sReq,&sRem) == 0 ){
+			ph7_result_bool(pCtx,1);
+		}else if( errno == EINTR ){
+			ph7_value *pArray = ph7_context_new_array(pCtx);
+			ph7_value *pVal = ph7_context_new_scalar(pCtx);
+			if( pArray == 0 || pVal == 0 ){
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
+			ph7_value_int64(pVal,(ph7_int64)sRem.tv_sec);
+			ph7_array_add_strkey_elem(pArray,"seconds",pVal); /* takes its own copy */
+			ph7_value_int64(pVal,(ph7_int64)sRem.tv_nsec);
+			ph7_array_add_strkey_elem(pArray,"nanoseconds",pVal);
+			ph7_result_value(pCtx,pArray);
+		}else{
+			ph7_result_bool(pCtx,0);
+		}
+		return PH7_OK;
+	}
+#endif
 	PH7_VfsSleepMicro((const ph7_vfs *)ph7_context_user_data(pCtx),
 		(sxu64)iSec * 1000000 + (sxu64)((iNsec + 999) / 1000));
 	ph7_result_bool(pCtx,1);
