@@ -2069,6 +2069,110 @@ static int PH7_vfs_unlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * ---------------------------------------------------------------------------
+ * The plain-file wrapper's stream_metadata: what chmod(), chown(), chgrp(),
+ * lchown(), lchgrp() and touch() become for a path that SAYS `file://`.
+ *
+ * php sends a bare path straight to the syscall, but a `file://` one to the
+ * wrapper's metadata door (php_plain_files_metadata), which is a different
+ * function with its own rules:
+ *  - it strips exactly the seven bytes `file://`, case-insensitively, and
+ *    nothing else -- so `file://localhost/tmp` is the RELATIVE path
+ *    `localhost/tmp` there, though opening that url reads /tmp;
+ *  - it always follows a link: the l- pair reaches it as plain chown();
+ *  - every warning names the stripped path in the prefix, and a failed
+ *    syscall reads "Operation failed: <reason>";
+ *  - touch() creates a missing file first, and a failed create names the
+ *    path once more: "Unable to create file <path> because <reason>";
+ *  - on Windows the owner and group options do not exist at all, so they
+ *    are its ValueError, and a url with a leading or trailing space is
+ *    refused before the strip.
+ * Answers 0 when zUrl is not a file:// path; otherwise sets the result.
+ * ---------------------------------------------------------------------------
+ */
+static int VfsFileUrlMetadata(ph7_context *pCtx,const char *zUrl,int iOption,
+	ph7_value *pArg,ph7_int64 nMtime,ph7_int64 nAtime)
+{
+	const char *zFunc = ph7_function_name(pCtx);
+	const char *zPath;
+	ph7_vfs *pVfs;
+	int bExists = 0;
+	int rc = -1;
+	if( zUrl == 0 || SyStrnicmp(zUrl,"file://",sizeof("file://")-1) != 0 ){
+		return 0;
+	}
+#ifdef __WINNT__
+	{
+		sxu32 nUrl = SyStrlen(zUrl);
+		if( nUrl > 0 && (zUrl[0] == ' ' || zUrl[nUrl-1] == ' ') ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): %s",zFunc,zUrl,VfsStrerror(ENOENT));
+			ph7_result_bool(pCtx,0);
+			return 1;
+		}
+	}
+#endif
+	zPath = &zUrl[sizeof("file://")-1];
+	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	errno = 0;
+	switch( iOption ){
+	case PH7_STREAM_META_TOUCH:
+		if( pVfs == 0 || pVfs->xTouch == 0 ){
+			break;
+		}
+		bExists = pVfs->xFileExists ? pVfs->xFileExists(zPath) == PH7_OK : 1;
+		rc = pVfs->xTouch(zPath,nMtime,nAtime);
+		if( rc != PH7_OK && !bExists ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Unable to create file %s because %s",
+				zFunc,zPath,zPath,VfsStrerror(errno));
+			ph7_result_bool(pCtx,0);
+			return 1;
+		}
+		break;
+	case PH7_STREAM_META_OWNER_NAME:
+	case PH7_STREAM_META_OWNER:
+	case PH7_STREAM_META_GROUP_NAME:
+	case PH7_STREAM_META_GROUP:
+#ifdef __WINNT__
+		SXUNUSED(pArg);
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"Unknown option %d for stream_metadata",iOption);
+#else
+		{
+			int bGroup = iOption == PH7_STREAM_META_GROUP_NAME || iOption == PH7_STREAM_META_GROUP;
+			int (*xOwn)(const char *,const char *) = 0;
+			const char *zName = ph7_value_to_string(pArg,0);
+			if( pVfs ){
+				xOwn = bGroup ? pVfs->xChgrp : pVfs->xChown;
+			}
+			if( xOwn == 0 ){
+				break;
+			}
+			rc = xOwn(zPath,zName);
+			if( rc == -2 ){
+				PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Unable to find %s for %s",
+					zFunc,zPath,bGroup ? "gid" : "uid",zName);
+				ph7_result_bool(pCtx,0);
+				return 1;
+			}
+		}
+		break;
+#endif
+	case PH7_STREAM_META_ACCESS:
+		if( pVfs && pVfs->xChmod ){
+			rc = pVfs->xChmod(zPath,ph7_value_to_int(pArg));
+		}
+		break;
+	default:
+		break;
+	}
+	if( rc != PH7_OK ){
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Operation failed: %s",
+			zFunc,zPath,VfsStrerror(errno));
+	}
+	ph7_result_bool(pCtx,rc == PH7_OK);
+	return 1;
+}
+/*
  * bool chmod(string $filename,int $mode)
  *  Attempts to change the mode of the specified file to that given in mode.
  * Parameters
@@ -2110,6 +2214,10 @@ static int PH7_vfs_chmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 	}
 	if( VfsBuiltinWrapperRefuses(pCtx,ph7_value_to_string(apArg[0],0),0,VFS_POP_CHMOD) ){
+		return PH7_OK;
+	}
+	if( VfsFileUrlMetadata(pCtx,ph7_value_to_string(apArg[0],0),PH7_STREAM_META_ACCESS,
+		apArg[1],0,0) ){
 		return PH7_OK;
 	}
 	/* Point to the underlying vfs */
@@ -2197,6 +2305,15 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 	}
 	if( VfsBuiltinWrapperRefuses(pCtx,ph7_value_to_string(apArg[0],0),0,VFS_POP_CHMOD) ){
 		return PH7_OK;
+	}
+	{
+		int bId = ph7_value_is_int(apArg[1]);
+		int iOption = bGroup
+			? (bId ? PH7_STREAM_META_GROUP : PH7_STREAM_META_GROUP_NAME)
+			: (bId ? PH7_STREAM_META_OWNER : PH7_STREAM_META_OWNER_NAME);
+		if( VfsFileUrlMetadata(pCtx,ph7_value_to_string(apArg[0],0),iOption,apArg[1],0,0) ){
+			return PH7_OK;
+		}
 	}
 	/* Point to the underlying vfs. The link pair was APPENDED to ph7_vfs, so an
 	 * embedder VFS built against version 3 does not have the fields at all. */
@@ -3383,6 +3500,23 @@ static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_OK;
 		}
 		if( zPath && pStream == 0 ){
+			int nScheme = 0;
+			if( PH7_VmStreamDeviceIsRemoteHost(zPath,-1,&nScheme) ){
+				/* `file://host/x`: the lookup found the plain-file wrapper and it
+				 * declined the name, so there is no metadata door to ask. php
+				 * refuses a stamp outright and otherwise takes the open fallback
+				 * above, whose lookup warns twice. */
+				if( nArg > 1 && (!ph7_value_is_null(apArg[1])
+				 || (nArg > 2 && !ph7_value_is_null(apArg[2]))) ){
+					PH7_VmThrowWarningFmt(pCtx->pVm,
+						"%s(): Cannot call %s() for a non-standard stream",
+						ph7_function_name(pCtx),ph7_function_name(pCtx));
+				}else{
+					VfsThrowNoDeviceWarning(pCtx,zPath,0);
+				}
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
 			/* A scheme nothing is registered under: php names it and then goes
 			 * on to the plain-files path, which fails on the whole url. */
 			VfsThrowUnknownWrapperWarning(pCtx,zPath);
@@ -3421,6 +3555,9 @@ static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	nAccess = nTime;
 	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
 		nAccess = ph7_value_to_int64(apArg[2]);
+	}
+	if( VfsFileUrlMetadata(pCtx,zFile,PH7_STREAM_META_TOUCH,0,nTime,nAccess) ){
+		return PH7_OK;
 	}
 	errno = 0;
 	rc = pVfs->xTouch(zFile,nTime,nAccess);
