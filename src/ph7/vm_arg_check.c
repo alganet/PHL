@@ -1142,6 +1142,7 @@ static const struct VmBuiltinSig {
 	{ "header_remove", "?string $name = NULL", "void" },
 	{ "headers_list", "", "array" },
 	{ "headers_sent", "&$filename = NULL, &$line = NULL", "bool" },
+	{ "hebrev", "string $string, int $max_chars_per_line = 0", "string" },
 	{ "hexdec", "string $hex_string", "int|float" },
 	{ "html_entity_decode", "string $string, int $flags = ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401, ?string $encoding = NULL", "string" },
 	{ "http_build_query", "object|array $data, string $numeric_prefix = '', ?string $arg_separator = null, int $encoding_type = PHP_QUERY_RFC1738", "string" },

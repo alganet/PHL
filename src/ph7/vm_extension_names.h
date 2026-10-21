@@ -240,7 +240,7 @@ static const VmExtName aExtFunc[] = {
 	{"similar_text",PH7_EXT_STANDARD}, {"addcslashes",PH7_EXT_STANDARD},
 	{"addslashes",PH7_EXT_STANDARD}, {"stripcslashes",PH7_EXT_STANDARD},
 	{"stripslashes",PH7_EXT_STANDARD}, {"str_replace",PH7_EXT_STANDARD},
-	{"str_ireplace",PH7_EXT_STANDARD}, {"nl2br",PH7_EXT_STANDARD},
+	{"str_ireplace",PH7_EXT_STANDARD}, {"hebrev",PH7_EXT_STANDARD}, {"nl2br",PH7_EXT_STANDARD},
 	{"strip_tags",PH7_EXT_STANDARD}, {"setlocale",PH7_EXT_STANDARD}, {"parse_str",PH7_EXT_STANDARD},
 	{"str_getcsv",PH7_EXT_STANDARD}, {"str_repeat",PH7_EXT_STANDARD},
 	{"count_chars",PH7_EXT_STANDARD}, {"strnatcmp",PH7_EXT_STANDARD},

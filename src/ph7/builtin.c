@@ -1145,6 +1145,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "str_contains", PH7_builtin_str_contains },
 	{ "str_starts_with", PH7_builtin_str_starts_with },
 	{ "str_ends_with", PH7_builtin_str_ends_with },
+	{ "hebrev",       PH7_builtin_hebrev     },
 	{ "nl2br",        PH7_builtin_nl2br      },
 #endif /* PH7_NEED_BUILTIN_REG */
 #ifdef PH7_NEED_FMT_AND_INI

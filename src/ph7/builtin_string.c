@@ -4400,6 +4400,154 @@ PH7_PRIVATE int PH7_builtin_str_repeat(ph7_context *pCtx,int nArg,ph7_value **ap
  * Return
  *  The processed string.
  */
+/*
+ * string hebrev(string $string,int $max_chars_per_line = 0)
+ *  Convert logical Hebrew text (ISO-8859-8, letters 224..250) to visual text:
+ *  the whole string is reversed block by block -- a Hebrew run with its mirror
+ *  pairs swapped, a run of anything else kept in reading order -- and then cut
+ *  into lines of at most $max_chars_per_line from the END, avoiding a break
+ *  inside a word. A port of php's own loop, quirks and all (0 or a negative
+ *  width means no limit; ispunct() is the C library's).
+ */
+#define HEB_IS_HEB(c)   ((unsigned char)(c) >= 224 && (unsigned char)(c) <= 250)
+#define HEB_IS_BLANK(c) ((c) == ' ' || (c) == '\t')
+#define HEB_IS_NL(c)    ((c) == '\n' || (c) == '\r')
+PH7_PRIVATE int PH7_builtin_hebrev(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zArg,*tmp;
+	char *str,*heb_str,*target,*broken;
+	sxu32 block_start,block_end,i,begin,end,orig_begin,str_len;
+	int bHeb;
+	ph7_int64 max_chars = 0,char_count;
+	int nLen = 0;
+	if( nArg < 1 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	zArg = ph7_value_to_string(apArg[0],&nLen);
+	if( nArg > 1 ){
+		max_chars = ph7_value_to_int64(apArg[1]);
+	}
+	if( nLen < 1 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	str_len = (sxu32)nLen;
+	/* php's scan peeks one byte PAST the end and relies on zend's terminating
+	 * NUL there; a VM string has none, so work on a terminated copy. */
+	str = (char *)ph7_context_alloc_chunk(pCtx,str_len + 1,FALSE,TRUE);
+	heb_str = (char *)ph7_context_alloc_chunk(pCtx,str_len + 1,FALSE,TRUE);
+	broken = (char *)ph7_context_alloc_chunk(pCtx,str_len + 1,FALSE,TRUE);
+	if( str == 0 || heb_str == 0 || broken == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	SyMemcpy(zArg,str,str_len);
+	str[str_len] = 0;
+	tmp = str;
+	block_start = block_end = 0;
+	target = heb_str + str_len;
+	*target = 0;
+	target--;
+	bHeb = HEB_IS_HEB(*tmp);
+	do{
+		if( bHeb ){
+			while( (HEB_IS_HEB(tmp[1]) || HEB_IS_BLANK(tmp[1]) || SyisPunct((unsigned char)tmp[1])
+			   || tmp[1] == '\n') && block_end < str_len - 1 ){
+				tmp++;
+				block_end++;
+			}
+			for( i = block_start + 1 ; i <= block_end + 1 ; i++ ){
+				char c = str[i-1];
+				switch( c ){
+				case '(': c = ')'; break;
+				case ')': c = '('; break;
+				case '[': c = ']'; break;
+				case ']': c = '['; break;
+				case '{': c = '}'; break;
+				case '}': c = '{'; break;
+				case '<': c = '>'; break;
+				case '>': c = '<'; break;
+				case '\\': c = '/'; break;
+				case '/': c = '\\'; break;
+				default: break;
+				}
+				*target-- = c;
+			}
+			bHeb = 0;
+		}else{
+			while( !HEB_IS_HEB(tmp[1]) && tmp[1] != '\n' && block_end < str_len - 1 ){
+				tmp++;
+				block_end++;
+			}
+			while( (HEB_IS_BLANK(*tmp) || SyisPunct((unsigned char)*tmp)) && *tmp != '/' && *tmp != '-'
+			   && block_end > block_start ){
+				tmp--;
+				block_end--;
+			}
+			for( i = block_end + 1 ; i >= block_start + 1 ; i-- ){
+				*target-- = str[i-1];
+			}
+			bHeb = 1;
+		}
+		block_start = block_end + 1;
+	}while( block_end < str_len - 1 );
+	/* Cut the visual string into lines, from its end. */
+	begin = end = str_len - 1;
+	target = broken;
+	for(;;){
+		char_count = 0;
+		while( (!max_chars || (max_chars > 0 && char_count < max_chars)) && begin > 0 ){
+			char_count++;
+			begin--;
+			if( HEB_IS_NL(heb_str[begin]) ){
+				while( begin > 0 && HEB_IS_NL(heb_str[begin-1]) ){
+					begin--;
+					char_count++;
+				}
+				break;
+			}
+		}
+		if( max_chars >= 0 && char_count == max_chars ){
+			/* Try to avoid breaking a word */
+			ph7_int64 new_char_count = char_count;
+			sxu32 new_begin = begin;
+			while( new_char_count > 0 ){
+				if( HEB_IS_BLANK(heb_str[new_begin]) || HEB_IS_NL(heb_str[new_begin]) ){
+					break;
+				}
+				new_begin++;
+				new_char_count--;
+			}
+			if( new_char_count > 0 ){
+				begin = new_begin;
+			}
+		}
+		orig_begin = begin;
+		if( HEB_IS_BLANK(heb_str[begin]) ){
+			heb_str[begin] = '\n';
+		}
+		while( begin <= end && HEB_IS_NL(heb_str[begin]) ){
+			begin++; /* skip leading newlines */
+		}
+		for( i = begin ; i <= end ; i++ ){
+			*target++ = heb_str[i];
+		}
+		for( i = orig_begin ; i <= end && HEB_IS_NL(heb_str[i]) ; i++ ){
+			*target++ = heb_str[i];
+		}
+		begin = orig_begin;
+		if( begin == 0 ){
+			break;
+		}
+		begin--;
+		end = begin;
+	}
+	ph7_result_string(pCtx,broken,(int)(target - broken));
+	return PH7_OK;
+}
+#undef HEB_IS_HEB
+#undef HEB_IS_BLANK
+#undef HEB_IS_NL
 PH7_PRIVATE int PH7_builtin_nl2br(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zIn,*zCur,*zEnd;
