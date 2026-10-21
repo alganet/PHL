@@ -719,6 +719,10 @@ static sxi64 SxeCount(ph7_class_instance *pThis)
  * `isset()` is a different question and answers by whether the set has a first
  * node.
  */
+/* Defined with the attribute writers and the dimension handlers below. */
+static xmlAttrPtr SxeFindAttr(ph7_class_instance *pThis,xmlNodePtr pNode,
+	const char *zName,int nName);
+static xmlNodePtr SxeAttrBase(ph7_class_instance *pThis);
 static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx *pCtx)
 {
 	const SyString *pName = pCtx->pName;
@@ -728,12 +732,40 @@ static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
 		return;
 	}
 	if( SxeTypeOf(pThis) == SXE_ITER_ATTRLIST ){
-		/* php's handler reaches an attribute list and finds no element to look
-		 * under: the read answers null and a write is dropped on the floor. */
+		/* php's sxe_prop_dim_read turns a property of an ATTRIBUTE LIST into the
+		 * attribute of that name, in the list's namespace: `$e->attributes()->name`
+		 * is `$e['name']`. A miss reads null; isset() is "is there one", and
+		 * empty() judges its text. */
+		xmlNodePtr pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),
+			SyStringData(pName),(int)SyStringLength(pName));
 		pCtx->bAnswered = 1;
-		if( pCtx->iMode != PH7_NATIVE_PROP_READ ){
+		if( pCtx->iMode == PH7_NATIVE_PROP_READ ){
+			if( pHit ){
+				pSub = SxeDerive(pVm,pThis,pHit,SXE_ITER_NONE,0,0);
+				if( pSub ){
+					PH7_MemObjRelease(pCtx->pResult);
+					PH7_MemObjInit(pVm,pCtx->pResult);
+					pCtx->pResult->x.pOther = pSub;
+					pCtx->pResult->iFlags = MEMOBJ_OBJ;
+				}
+			}
+			return;
+		}
+		{
+			int bAns = pHit != 0;
+			if( pHit && pCtx->iMode != PH7_NATIVE_PROP_ISSET && pCtx->iMode != PH7_NATIVE_PROP_EXISTS ){
+				SyBlob sText;
+				ph7_value sVal;
+				SyBlobInit(&sText,&pVm->sAllocator);
+				SxeNodeText(&sText,pHit);
+				PH7_MemObjInitFromString(pVm,&sVal,0);
+				PH7_MemObjStringAppend(&sVal,(const char *)SyBlobData(&sText),SyBlobLength(&sText));
+				bAns = ph7_value_to_bool(&sVal);
+				PH7_MemObjRelease(&sVal);
+				SyBlobRelease(&sText);
+			}
 			PH7_MemObjRelease(pCtx->pResult);
-			ph7_value_bool(pCtx->pResult,0);
+			ph7_value_bool(pCtx->pResult,bAns);
 		}
 		return;
 	}
@@ -1058,10 +1090,20 @@ static void SxePropStore(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx
 /* `unset($x->name)` -- php removes EVERY matching child, not the first. */
 static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *pName)
 {
-	xmlNodePtr pBase = SxeWriteBase(pVm,pThis,FALSE);
+	xmlNodePtr pBase;
 	xmlNodePtr pWalk,pNext;
-	if( SxeTypeOf(pThis) == SXE_ITER_ATTRLIST || pBase == 0
-	 || pBase->type != XML_ELEMENT_NODE ){
+	if( SxeTypeOf(pThis) == SXE_ITER_ATTRLIST ){
+		/* ...and unset() of one removes that attribute (php's sxe_prop_dim_delete
+		 * with attribs set). */
+		xmlAttrPtr pAttr = SxeFindAttr(pThis,SxeAttrBase(pThis),
+			SyStringData(pName),(int)SyStringLength(pName));
+		if( pAttr ){
+			xmlRemoveProp(pAttr);
+		}
+		return;
+	}
+	pBase = SxeWriteBase(pVm,pThis,FALSE);
+	if( pBase == 0 || pBase->type != XML_ELEMENT_NODE ){
 		return;
 	}
 	for( pWalk = pBase->children ; pWalk ; pWalk = pNext ){
