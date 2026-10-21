@@ -1083,9 +1083,41 @@ PH7_PRIVATE void StreamReportReadFailure(ph7_context *pCtx,io_private *pDev)
 	if( pDev->pStream != pCtx->pVm->pDefStream ){
 		return;
 	}
+	if( iErr != EBADF ){
+		/* php's plain read op ends the stream on a failure -- feof() is true
+		 * after a directory's read -- except for EBADF, a write-only handle */
+		pDev->bEof = 1;
+	}
 	ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
 		"Read of %u bytes failed with errno=%d %s",
 		pDev->nChunk > 0 ? pDev->nChunk : 8192u,iErr,VfsStrerror(iErr));
+}
+/*
+ * The same notice at a reader that bypasses the handle's buffer and calls the
+ * device's xRead itself (file_get_contents(), readfile(), md5_file(), ...):
+ * the caller cleared errno, read, and hands in what errno said after a read
+ * that answered < 0. php's plain read op is silent for "try again" (EAGAIN,
+ * EINTR) and names the size IT asked for, which the caller knows. Answers 1
+ * for a real failure.
+ */
+PH7_PRIVATE int PH7_VfsRawReadFailed(ph7_context *pCtx,const ph7_io_stream *pStream,
+	ph7_int64 nAsk,int iErr)
+{
+	if( iErr == EAGAIN || iErr == EINTR
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+	 || iErr == EWOULDBLOCK
+#endif
+	 ){
+		return 0;
+	}
+	if( iErr == 0 ){
+		iErr = EIO;
+	}
+	if( pStream == pCtx->pVm->pDefStream ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
+			"Read of %qd bytes failed with errno=%d %s",nAsk,iErr,VfsStrerror(iErr));
+	}
+	return 1;
 }
 PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
@@ -2650,7 +2682,12 @@ PH7_PRIVATE int PH7_builtin_readfile(ph7_context *pCtx,int nArg,ph7_value **apAr
 	/* Perform the requested operation */
 	nRead = 0;
 	for(;;){
+		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,sizeof(zBuf));
+		if( n < 0 && PH7_VfsRawReadFailed(pCtx,pStream,(ph7_int64)sizeof(zBuf),errno) && nRead == 0 ){
+			/* php's passthru answers the failed read's -1 when nothing came first */
+			nRead = -1;
+		}
 		if( n < 1 ){
 			/* EOF or IO error,break immediately */
 			break;
@@ -2775,7 +2812,23 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 		if( nMaxlen > 0 && (nMaxlen - nRead) < nAsk ){
 			nAsk = nMaxlen - nRead;
 		}
+		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,nAsk);
+		if( n < 0 ){
+			/* php reads the whole file in ONE request and names its size: the
+			 * $length asked for, else what the file holds past the offset plus
+			 * its 8K step (_php_stream_copy_to_mem), else the step alone */
+			ph7_int64 nWhole = nMaxlen > 0 ? nMaxlen - nRead : 8192;
+			if( nMaxlen < 0 && nRead == 0 ){
+				const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
+				ph7_int64 nSize = (pVfs && pVfs->xFileSize) ? pVfs->xFileSize(zFile) : -1;
+				ph7_int64 nPos = (nArg > 3 && ph7_value_to_int64(apArg[3]) > 0) ? ph7_value_to_int64(apArg[3]) : 0;
+				if( nSize > 0 ){
+					nWhole = (nSize > nPos ? nSize - nPos : 0) + 8192;
+				}
+			}
+			(void)PH7_VfsRawReadFailed(pCtx,pStream,nWhole,errno);
+		}
 		if( n < 1 ){
 			/* EOF or IO error,break immediately */
 			break;
@@ -2960,12 +3013,9 @@ PH7_PRIVATE int PH7_builtin_get_meta_tags(ph7_context *pCtx,int nArg,ph7_value *
 	for(;;){
 		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,(ph7_int64)sizeof(zBuf));
-		if( n < 0 && errno != 0 && pStream == pCtx->pVm->pDefStream ){
-			/* php's plain-file read op: a directory, say, is read as nothing,
-			 * with the notice its buffer fill raises (StreamReportReadFailure) */
-			int iErr = errno;
-			ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
-				"Read of %u bytes failed with errno=%d %s",8192u,iErr,VfsStrerror(iErr));
+		if( n < 0 ){
+			/* a directory, say, is read as nothing, with php's notice */
+			(void)PH7_VfsRawReadFailed(pCtx,pStream,(ph7_int64)sizeof(zBuf),errno);
 		}
 		if( n < 1 ){
 			break;
@@ -3441,7 +3491,8 @@ PH7_PRIVATE int PH7_builtin_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		/* Try to extract a line */
 		n = StreamReadLine(pDev,&zBuf,-1);
 		if( n < 1 ){
-			/* EOF or IO error */
+			/* EOF or IO error; a failed read says so, as php's read op does */
+			StreamReportReadFailure(pCtx,pDev);
 			break;
 		}
 		/* Reset the cursor */
@@ -10093,6 +10144,12 @@ PH7_PRIVATE int PH7_builtin_stream_copy_to_stream(ph7_context *pCtx,int nArg,ph7
 			break;
 		}
 		nRead = PH7_StreamRead(pFrom,zBuf,nAsk);
+		if( nRead < 0 && pFrom->iLastReadErr != 0 ){
+			/* a read that FAILED is php's FAILURE, whatever was copied first */
+			StreamReportReadFailure(pCtx,pFrom);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
 		if( nRead < 1 ){
 			break;
 		}
@@ -11022,7 +11079,11 @@ PH7_PRIVATE int PH7_builtin_md5_file(ph7_context *pCtx,int nArg,ph7_value **apAr
 	MD5Init(&sCtx);
 	/* Perform the requested operation */
 	for(;;){
+		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,sizeof(zBuf));
+		if( n < 0 ){
+			(void)PH7_VfsRawReadFailed(pCtx,pStream,(ph7_int64)sizeof(zBuf),errno);
+		}
 		if( n < 1 ){
 			/* EOF or IO error,break immediately */
 			break;
@@ -11096,7 +11157,11 @@ PH7_PRIVATE int PH7_builtin_sha1_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	SHA1Init(&sCtx);
 	/* Perform the requested operation */
 	for(;;){
+		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,sizeof(zBuf));
+		if( n < 0 ){
+			(void)PH7_VfsRawReadFailed(pCtx,pStream,(ph7_int64)sizeof(zBuf),errno);
+		}
 		if( n < 1 ){
 			/* EOF or IO error,break immediately */
 			break;

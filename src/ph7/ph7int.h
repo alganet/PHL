@@ -7664,6 +7664,7 @@ PH7_PRIVATE int PH7_StreamAtEof(io_private *pDev);
 /* php's `Read of N bytes failed with errno=...` notice, raised from whichever
  * builtin or METHOD is asking. A no-op unless the last device read failed. */
 PH7_PRIVATE void StreamReportReadFailure(ph7_context *pCtx,io_private *pDev);
+PH7_PRIVATE int PH7_VfsRawReadFailed(ph7_context *pCtx,const ph7_io_stream *pStream,ph7_int64 nAsk,int iErr);
 /* Why PH7_StreamOpenPath() answered 0. It reports nothing itself: fopen() warns
  * and SplFileObject's constructor throws, which is php's own split. */
 #define PH7_STREAM_OPEN_OK       0
