@@ -4636,6 +4636,39 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
 	return SXRET_OK;
 }
 /*
+ * php's zend_implement_serializable(): a concrete class that implements
+ * Serializable -- itself or through its parent or an interface -- and does not
+ * also have both __serialize() and __unserialize() is deprecated, once per class
+ * that links it. An explicitly abstract class is spared (its concrete children
+ * are not), and so is an interface.
+ */
+static sxi32 GenStateSerializableDeprecation(ph7_gen_state *pGen,ph7_class *pClass)
+{
+	ph7_class *pSer;
+	int bQuiet;
+	sxi32 rc;
+	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ABSTRACT|PH7_CLASS_ENUM) ){
+		return SXRET_OK;
+	}
+	pSer = PH7_VmExtractClass(pGen->pVm,"Serializable",sizeof("Serializable")-1,FALSE,0);
+	if( pSer == 0 || pSer == pClass || !PH7_VmInstanceOf(pClass,pSer) ){
+		return SXRET_OK;
+	}
+	if( PH7_ClassExtractMethod(pClass,"__serialize",sizeof("__serialize")-1)
+	 && PH7_ClassExtractMethod(pClass,"__unserialize",sizeof("__unserialize")-1) ){
+		return SXRET_OK;
+	}
+	/* Said where the class links, like the tentative-return deprecation. */
+	bQuiet = pGen->bDeclQuiet;
+	pGen->bDeclQuiet = 0;
+	rc = PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,pClass->nLine,
+		"%z implements the Serializable interface, which is deprecated. Implement "
+		"__serialize() and __unserialize() instead (or in addition, if support for "
+		"old PHP versions is necessary)",&pClass->sDisp);
+	pGen->bDeclQuiet = bQuiet;
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
+/*
  * An abstract property-hook stub (__phl_hook_{get,set}_NAME) is satisfied by
  * the class declaring a BACKED (non-abstract) property NAME: php lets a
  * backed property implement `{ get; set; }` requirements -- its raw read IS
@@ -7546,6 +7579,9 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		/* Validate interface method signatures (visibility and parameter count) */
 		if( rc == SXRET_OK ){
 			sxi32 rcCheck = GenStateCheckInterfaceSignatures(&(*pGen),pClass);
+			if( rcCheck != SXERR_ABORT ){
+				rcCheck = GenStateSerializableDeprecation(&(*pGen),pClass);
+			}
 			if( rcCheck == SXERR_ABORT ){
 				SySetRelease(&aUseEntries);
 				SySetRelease(&aInterfaces);

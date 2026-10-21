@@ -1,11 +1,11 @@
 --- php
 +++ phl
-@@ -3,63 +3,379 @@
+@@ -3,63 +3,162 @@
  Runtime: @RUNTIME@
  Configuration: @ROOT@/phpunit.xml
  
 -.............S.S.........S.....................................  63 / 805 (  7%)
-+..F..FFF..FFS.S...........S....................................  63 / 805 (  7%)
++............S.S...........S....................................  63 / 805 (  7%)
  ............................................................... 126 / 805 ( 15%)
  ............................................................... 189 / 805 ( 23%)
 -.........S...S....................................S............ 252 / 805 ( 31%)
@@ -29,10 +29,10 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 13 failures:
++There were 7 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
-+1) @ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt
++1) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
@@ -60,223 +60,6 @@
 --Test Suite Finished (%sphpunit.xml, 1 test)
 --Test Runner Execution Finished
 --Test Runner Finished
-+ Runtime:       PHP 8.5.0
-+ Configuration: @ROOT@/tests/end-to-end/_files/baseline/generate-baseline-suppressed-with-ignored-suppression/phpunit.xml
-+
-+-DNWDW                                                               5 / 5 (100%)
-++DNW.W                                                               5 / 5 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+ OK, but there were issues!
-+-Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 2, Notices: 2.
-++Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 1, Notices: 2.
-+
-+ Baseline written to @ROOT@/tests/end-to-end/_files/baseline/generate-baseline-suppressed-with-ignored-suppression/baseline.xml.
-+ <?xml version="1.0"?>
-+@@ @@
-+   </line>
-+   <line number="57" hash="53788ca16bdbb84598d44aa0efc6c022e02e9525">
-+    <issue><![CDATA[warning]]></issue>
-+-  </line>
-+-  <line number="62" hash="0c40db3a94679d19bdb71313ad8987f6a7df542f">
-+-   <issue><![CDATA[Serializable@anonymous implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)]]></issue>
-+   </line>
-+   <line number="81" hash="2c83752a707cb31226e122e9f697a7e69773903e">
-+    <issue><![CDATA[Accessing static property class@anonymous::$a as non static]]></issue>
-+
-+@ROOT@/tests/end-to-end/baseline/generate-baseline-suppressed-with-ignored-suppression.phpt:28
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+2) @ROOT@/tests/end-to-end/baseline/generate-baseline.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Runtime:       PHP 8.5.0
-+ Configuration: @ROOT@/tests/end-to-end/_files/baseline/generate-baseline/phpunit.xml
-+
-+-DNWDW                                                               5 / 5 (100%)
-++DNW.W                                                               5 / 5 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+ OK, but there were issues!
-+-Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 2, Notices: 2.
-++Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 1, Notices: 2.
-+
-+ Baseline written to @ROOT@/tests/end-to-end/_files/baseline/generate-baseline/baseline.xml.
-+ <?xml version="1.0"?>
-+@@ @@
-+   </line>
-+   <line number="57" hash="a5b91c0a182bedb089007e5bc0d0f462637bc904">
-+    <issue><![CDATA[warning]]></issue>
-+-  </line>
-+-  <line number="62" hash="76474d8e27ebd1f5fd11fcf0cbb60a777576df9a">
-+-   <issue><![CDATA[Serializable@anonymous implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)]]></issue>
-+   </line>
-+   <line number="81" hash="653ed54b2a16d4fa980fde9f70c38edbab099477">
-+    <issue><![CDATA[Accessing static property class@anonymous::$a as non static]]></issue>
-+
-+@ROOT@/tests/end-to-end/baseline/generate-baseline.phpt:28
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+3) @ROOT@/tests/end-to-end/baseline/ignore-baseline-testdox.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Runtime:       PHP 8.5.0
-+ Configuration: @ROOT@/tests/end-to-end/_files/baseline/use-baseline/phpunit.xml
-+
-+-DNWDW                                                               5 / 5 (100%)
-++DNW.W                                                               5 / 5 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+@@ @@
-+  ⚠ Deprecation
-+  ⚠ Notice
-+  ⚠ Warning
-+- ⚠ Php deprecation
-++ ✔ Php deprecation
-+  ⚠ Php notice and warning
-+
-+ 1 test triggered 1 PHP warning:
-+@@ @@
-+
-+ --
-+
-+-1 test triggered 1 PHP deprecation:
-+-
-+-1) %sSource.php:62
-+-Serializable@anonymous implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)
-+-
-+-Triggered by:
-+-
-+-* PHPUnit\TestFixture\Baseline\SourceTest::testPhpDeprecation
-+-  %sSourceTest.php:37
-+-
-+---
-+-
-+ 1 test triggered 1 deprecation:
-+
-+-1) %sSource.php:47
-++1) @ROOT@/tests/end-to-end/_files/baseline/use-baseline/src/Source.php:47
-+ deprecation
-+
-+ Triggered by:
-+
-+ * PHPUnit\TestFixture\Baseline\SourceTest::testDeprecation
-+-  %sSourceTest.php:16
-++  @ROOT@/tests/end-to-end/_files/baseline/use-baseline/tests/SourceTest.php:16
-+
-+ OK, but there were issues!
-+-Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 2, Notices: 2.
-++Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 1, Notices: 2.
-+
-+@ROOT@/tests/end-to-end/baseline/ignore-baseline-testdox.phpt:23
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+4) @ROOT@/tests/end-to-end/baseline/ignore-baseline.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Runtime:       PHP 8.5.0
-+ Configuration: @ROOT@/tests/end-to-end/_files/baseline/use-baseline/phpunit.xml
-+
-+-DNWDW                                                               5 / 5 (100%)
-++DNW.W                                                               5 / 5 (100%)
-+
-+ Time: @TIME@, Memory: @MEM@
-+
-+@@ @@
-+
-+ --
-+
-+-1 test triggered 1 PHP deprecation:
-+-
-+-1) %sSource.php:62
-+-Serializable@anonymous implements the Serializable interface, which is deprecated. Implement __serialize() and __unserialize() instead (or in addition, if support for old PHP versions is necessary)
-+-
-+-Triggered by:
-+-
-+-* PHPUnit\TestFixture\Baseline\SourceTest::testPhpDeprecation
-+-  %sSourceTest.php:37
-+-
-+---
-+-
-+ 1 test triggered 1 deprecation:
-+
-+-1) %sSource.php:47
-++1) @ROOT@/tests/end-to-end/_files/baseline/use-baseline/src/Source.php:47
-+ deprecation
-+
-+ Triggered by:
-+
-+ * PHPUnit\TestFixture\Baseline\SourceTest::testDeprecation
-+-  %sSourceTest.php:16
-++  @ROOT@/tests/end-to-end/_files/baseline/use-baseline/tests/SourceTest.php:16
-+
-+ OK, but there were issues!
-+-Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 2, Notices: 2.
-++Tests: 5, Assertions: 5, Warnings: 2, Deprecations: 1, Notices: 2.
-+
-+@ROOT@/tests/end-to-end/baseline/ignore-baseline.phpt:22
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+5) @ROOT@/tests/end-to-end/baseline/use-baseline-testdox.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ OK (5 tests, 5 assertions)
-+
-+-6 issues were ignored by baseline.
-++5 issues were ignored by baseline.
-+
-+@ROOT@/tests/end-to-end/baseline/use-baseline-testdox.phpt:32
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+6) @ROOT@/tests/end-to-end/baseline/use-baseline.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+
-+ OK (5 tests, 5 assertions)
-+
-+-6 issues were ignored by baseline.
-++5 issues were ignored by baseline.
-+
-+@ROOT@/tests/end-to-end/baseline/use-baseline.phpt:24
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+7) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
 + Test Suite Started (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest, 3 tests)
 + Test Preparation Started (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest::testFromTestCode)
 + Test Prepared (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest::testFromTestCode)
@@ -319,7 +102,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+8) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
++2) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -339,16 +122,14 @@
 + Test Runner Execution Finished
 + Test Runner Finished
 + PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt:29
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
-+9) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
++3) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -375,8 +156,9 @@
 +@ROOT@/src/Framework/TestSuite.php:374
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
-+
-+10) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++4) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -408,20 +190,21 @@
 + PHPUnit Finished (Shell Exit Code: 2)
 +
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+11) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
- Failed asserting that string matches format description.
- --- Expected
- +++ Actual
-@@ -78,6 +394,57 @@
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
  @ROOT@/src/TextUI/TestRunner.php:64
  @ROOT@/src/TextUI/Application.php:229
  
-+12) @ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++5) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
+ Failed asserting that string matches format description.
+ --- Expected
+ +++ Actual
+@@ -78,6 +177,57 @@
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
++6) @ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -447,7 +230,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+13) @ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt
++7) @ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -474,5 +257,5 @@
 +
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 13, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 7, Skipped: 16.
  @exit@ 1

@@ -19,8 +19,10 @@ set_error_handler(function ($no, $str, $file, $line) {
     return true;
 });
 function make() {
-    return new class implements Countable {
+    return new class implements Countable, Serializable {
         function count() { return 0; }
+        function serialize() {}
+        function unserialize($d) {}
     };
 }
 echo "before first new\n";
@@ -34,5 +36,6 @@ echo "end\n";
 start
 before first new
 handler 8192 line 13: Return type of Countable@anonymous::count() should either be compatible with Countable::count(): int
-handler 8192 line 19: Return type of Top::count() should either be compatible with Countable::count(): int
+handler 8192 line 12: Countable@anonymous implements the Serializable interface
+handler 8192 line 21: Return type of Top::count() should either be compatible with Countable::count(): int
 end
