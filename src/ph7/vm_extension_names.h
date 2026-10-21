@@ -434,7 +434,7 @@ static const VmExtName aExtFunc[] = {
 	{"mb_strtolower",PH7_EXT_MBSTRING}, {"mb_ucfirst",PH7_EXT_MBSTRING},
 	{"mb_lcfirst",PH7_EXT_MBSTRING}, {"mb_trim",PH7_EXT_MBSTRING}, {"mb_ltrim",PH7_EXT_MBSTRING},
 	{"mb_rtrim",PH7_EXT_MBSTRING}, {"mb_detect_encoding",PH7_EXT_MBSTRING},
-	{"mb_list_encodings",PH7_EXT_MBSTRING}, {"mb_encoding_aliases",PH7_EXT_MBSTRING},
+	{"mb_list_encodings",PH7_EXT_MBSTRING}, {"mb_encoding_aliases",PH7_EXT_MBSTRING}, {"mb_encode_numericentity",PH7_EXT_MBSTRING}, {"mb_decode_numericentity",PH7_EXT_MBSTRING},
 	{"mb_check_encoding",PH7_EXT_MBSTRING}, {"mb_scrub",PH7_EXT_MBSTRING},
 	{"mb_ord",PH7_EXT_MBSTRING}, {"mb_chr",PH7_EXT_MBSTRING}, {"mb_str_pad",PH7_EXT_MBSTRING},
 	{"mb_regex_encoding",PH7_EXT_MBSTRING},

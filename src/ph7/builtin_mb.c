@@ -3430,6 +3430,289 @@ PH7_PRIVATE int PH7_builtin_mb_str_pad_f(ph7_context *pCtx,int nArg,ph7_value **
 PH7_PRIVATE int PH7_builtin_mb_strcut_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_strcut(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_strimwidth_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_strimwidth(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_str_split(pCtx,nArg,apArg); }
+/*
+ * mb_encode_numericentity() / mb_decode_numericentity()
+ *
+ * php's conversion map is a flat array of integers, four per range: the lowest
+ * and highest code point it covers, an offset and a mask. Each entry is read the
+ * way php's zval_try_get_long() reads it -- null and bools are 0/1, a numeric
+ * string its number (a leading-numeric one warns first), anything with no number
+ * in it a ValueError -- and kept as an unsigned 32-bit word, which is where php's
+ * arithmetic on it happens.
+ */
+typedef struct mb_nument_map mb_nument_map;
+struct mb_nument_map {
+	ph7_context *pCtx;
+	const char *zFunc;
+	sxu32 *aMap;
+	sxu32 n;
+	sxi32 rc;      /* a throw raised while reading an entry */
+};
+static int MbNumentMapWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	mb_nument_map *p = (mb_nument_map *)pUserData;
+	sxi64 iVal = 0;
+	SXUNUSED(pKey);
+	if( pVal->iFlags & (MEMOBJ_INT|MEMOBJ_BOOL) ){
+		iVal = pVal->x.iVal;
+	}else if( pVal->iFlags & MEMOBJ_NULL ){
+		iVal = 0;
+	}else if( pVal->iFlags & MEMOBJ_REAL ){
+		double d = (double)pVal->rVal;
+		if( !PH7_RealFitsInt64(d) ){
+			p->rc = PH7_VmThrowException(p->pCtx,"ValueError",
+				"%s(): Argument #2 ($map) must only be composed of values of type int",p->zFunc);
+			return SXERR_ABORT;
+		}
+		if( (p->rc = VmRejectFloatOperand(p->pCtx->pVm,pVal)) != SXRET_OK ){
+			return SXERR_ABORT;
+		}
+		iVal = (sxi64)d;
+	}else if( pVal->iFlags & MEMOBJ_STRING ){
+		const char *zTail = 0;
+		ph7_value sNum;
+		if( !PH7_MemObjStringNumericPrefix(pVal,&zTail) ){
+			p->rc = PH7_VmThrowException(p->pCtx,"ValueError",
+				"%s(): Argument #2 ($map) must only be composed of values of type int",p->zFunc);
+			return SXERR_ABORT;
+		}
+		if( !PH7_MemObjStringIsNumeric(pVal) ){
+			PH7_VmThrowError(p->pCtx->pVm,0,PH7_CTX_WARNING,"A non-numeric value encountered");
+		}
+		PH7_MemObjInit(p->pCtx->pVm,&sNum);
+		PH7_MemObjLoad(pVal,&sNum);
+		PH7_MemObjToNumeric(&sNum);
+		if( sNum.iFlags & MEMOBJ_REAL ){
+			if( (p->rc = VmRejectFloatOperand(p->pCtx->pVm,pVal)) != SXRET_OK ){
+				PH7_MemObjRelease(&sNum);
+				return SXERR_ABORT;
+			}
+			iVal = (sxi64)sNum.rVal;
+		}else{
+			iVal = sNum.x.iVal;
+		}
+		PH7_MemObjRelease(&sNum);
+	}else{
+		p->rc = PH7_VmThrowException(p->pCtx,"ValueError",
+			"%s(): Argument #2 ($map) must only be composed of values of type int",p->zFunc);
+		return SXERR_ABORT;
+	}
+	p->aMap[p->n++] = (sxu32)iVal;
+	return SXRET_OK;
+}
+/* The map, or 0 after raising php's refusal (*pRc carries the throw). */
+static sxu32 * MbNumentMap(ph7_context *pCtx,ph7_value *pArg,const char *zFunc,sxu32 *pnMap,sxi32 *pRc)
+{
+	mb_nument_map sMap;
+	int nElem = ph7_array_count(pArg);
+	*pRc = PH7_OK;
+	if( nElem % 4 != 0 ){
+		*pRc = PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #2 ($map) must have a multiple of 4 elements",zFunc);
+		return 0;
+	}
+	sMap.pCtx = pCtx;
+	sMap.zFunc = zFunc;
+	sMap.n = 0;
+	sMap.rc = PH7_OK;
+	sMap.aMap = (sxu32 *)ph7_context_alloc_chunk(pCtx,(unsigned int)((nElem + 1) * sizeof(sxu32)),FALSE,TRUE);
+	if( sMap.aMap == 0 ){
+		*pRc = PH7_ContextMemoryError(pCtx);
+		return 0;
+	}
+	ph7_array_walk(pArg,MbNumentMapWalker,&sMap);
+	if( sMap.rc != PH7_OK ){
+		*pRc = sMap.rc;
+		return 0;
+	}
+	*pnMap = sMap.n;
+	return sMap.aMap;
+}
+static void MbNumentAppendAscii(ph7_context *pCtx,SyBlob *pOut,const char *z,int iEnc)
+{
+	while( *z ){
+		MbAppendCode(pCtx,pOut,(sxu32)(unsigned char)*z,iEnc);
+		z++;
+	}
+}
+PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const unsigned char *z;
+	int nByte = 0,iEnc,bHex;
+	sxu32 *aMap,nMap = 0,i = 0,nLen,k;
+	sxi32 rc;
+	SyBlob sOut;
+	if( nArg < 2 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	z = (const unsigned char *)ph7_value_to_string(apArg[0],&nByte);
+	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_encode_numericentity",3);
+	if( iEnc < 0 ){
+		return PH7_OK;
+	}
+	aMap = MbNumentMap(pCtx,apArg[1],"mb_encode_numericentity",&nMap,&rc);
+	if( aMap == 0 ){
+		return rc;
+	}
+	bHex = nArg > 3 && ph7_value_to_bool(apArg[3]);
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	while( i < (sxu32)nByte ){
+		sxu32 cp = MbNextCode(&z[i],(sxu32)nByte - i,iEnc,&nLen);
+		int bConv = 0;
+		i += nLen;
+		if( cp == MB_BAD_CODE ){
+			MbSubstAppend(pCtx,&sOut,iEnc,-1);
+			continue;
+		}
+		for( k = 0 ; k + 3 < nMap ; k += 4 ){
+			if( cp >= aMap[k] && cp <= aMap[k+1] ){
+				char zNum[24];
+				sxu32 w = (cp + aMap[k+2]) & aMap[k+3];
+				SyBufferFormat(zNum,sizeof(zNum),bHex ? "&#x%X;" : "&#%u;",(unsigned int)w);
+				MbNumentAppendAscii(pCtx,&sOut,zNum,iEnc);
+				bConv = 1;
+				break;
+			}
+		}
+		if( !bConv ){
+			MbAppendCode(pCtx,&sOut,cp,iEnc);
+		}
+	}
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	return PH7_OK;
+}
+/* php's html_numeric_entity_deconvert: the first range the number lands in once
+ * its offset is taken off (no mask on the way back). */
+static int MbNumentDeconvert(sxu32 nNum,const sxu32 *aMap,sxu32 nMap,sxu32 *pCp)
+{
+	sxu32 k;
+	for( k = 0 ; k + 3 < nMap ; k += 4 ){
+		sxu32 cp = nNum - aMap[k+2];
+		if( cp >= aMap[k] && cp <= aMap[k+1] ){
+			*pCp = cp;
+			return 1;
+		}
+	}
+	return 0;
+}
+static void MbNumentCopy(ph7_context *pCtx,SyBlob *pOut,const sxu32 *a,sxu32 iFrom,sxu32 iTo,int iEnc)
+{
+	for( ; iFrom < iTo ; ++iFrom ){
+		if( a[iFrom] == MB_BAD_CODE ){
+			MbSubstAppend(pCtx,pOut,iEnc,-1);
+		}else{
+			MbAppendCode(pCtx,pOut,a[iFrom],iEnc);
+		}
+	}
+}
+#define MB_IS_DIGIT(c)  ((c) >= '0' && (c) <= '9')
+#define MB_IS_XDIGIT(c) (MB_IS_DIGIT(c) || ((c) >= 'a' && (c) <= 'f') || ((c) >= 'A' && (c) <= 'F'))
+PH7_PRIVATE int PH7_builtin_mb_decode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zIn;
+	int nByte = 0,iEnc;
+	sxu32 *aMap,nMap = 0,i,n;
+	const sxu32 *a;
+	mb_text sText;
+	sxi32 rc;
+	SyBlob sOut;
+	if( nArg < 2 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	zIn = ph7_value_to_string(apArg[0],&nByte);
+	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_decode_numericentity",3);
+	if( iEnc < 0 ){
+		return PH7_OK;
+	}
+	aMap = MbNumentMap(pCtx,apArg[1],"mb_decode_numericentity",&nMap,&rc);
+	if( aMap == 0 ){
+		return rc;
+	}
+	if( (rc = MbTextDecode(pCtx,&sText,zIn,(sxu32)nByte,iEnc,FALSE)) != PH7_OK ){
+		return rc;
+	}
+	a = sText.aCode;
+	n = sText.nChar;
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	/* php's html_numeric_entity_decode, over the whole string at once: an `&`
+	 * starts a candidate, `&#` a decimal one of 1-10 digits and `&#x` a hex one
+	 * of 1-8, an optional `;` closes one that converts, and anything that does
+	 * not convert is copied as written. */
+	for( i = 0 ; i < n ; ){
+		sxu32 p = i,p2,cp,nNum;
+		if( a[i] != '&' ){
+			MbNumentCopy(pCtx,&sOut,a,i,i + 1,iEnc);
+			i++;
+			continue;
+		}
+		p2 = p + 1;
+		if( p2 < n && a[p2] == '#' ){
+			p2++;
+			if( p2 < n && a[p2] == 'x' ){
+				p2++;
+				while( p2 < n && MB_IS_XDIGIT(a[p2]) ){
+					p2++;
+				}
+				if( p2 - p < 4 || p2 - p > 11 ){
+					MbNumentCopy(pCtx,&sOut,a,p,p2,iEnc);
+				}else{
+					sxu32 q;
+					nNum = 0;
+					for( q = p + 3 ; q < p2 ; ++q ){
+						sxu32 w = a[q];
+						nNum = nNum * 16 + (w <= '9' ? w - '0' : (w >= 'a' ? 10 + w - 'a' : 10 + w - 'A'));
+					}
+					if( MbNumentDeconvert(nNum,aMap,nMap,&cp) ){
+						MbAppendCode(pCtx,&sOut,cp,iEnc);
+						if( p2 < n && a[p2] == ';' ){
+							p2++;
+						}
+					}else{
+						MbNumentCopy(pCtx,&sOut,a,p,p2,iEnc);
+					}
+				}
+			}else{
+				while( p2 < n && MB_IS_DIGIT(a[p2]) ){
+					p2++;
+				}
+				if( p2 - p < 3 || p2 - p > 12 ){
+					MbNumentCopy(pCtx,&sOut,a,p,p2,iEnc);
+				}else{
+					sxu32 q;
+					int bBig = 0;
+					nNum = 0;
+					for( q = p + 2 ; q < p2 ; ++q ){
+						if( nNum > 0x19999999u ){
+							bBig = 1;
+							break;
+						}
+						nNum = nNum * 10 + (a[q] - '0');
+					}
+					if( !bBig && MbNumentDeconvert(nNum,aMap,nMap,&cp) ){
+						MbAppendCode(pCtx,&sOut,cp,iEnc);
+						if( p2 < n && a[p2] == ';' ){
+							p2++;
+						}
+					}else{
+						MbNumentCopy(pCtx,&sOut,a,p,p2,iEnc);
+					}
+				}
+			}
+		}else{
+			MbAppendCode(pCtx,&sOut,'&',iEnc);
+		}
+		i = p2;
+	}
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	return PH7_OK;
+}
+#undef MB_IS_DIGIT
+#undef MB_IS_XDIGIT
+
 PH7_PRIVATE int PH7_builtin_mb_trim_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_trim(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_internal_encoding_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_internal_encoding(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_substitute_character_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_substitute_character(pCtx,nArg,apArg); }
