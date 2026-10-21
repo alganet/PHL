@@ -1058,6 +1058,9 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "html_entity_decode", PH7_builtin_html_entity_decode},
 	{ "strlen"     , PH7_builtin_strlen     },
 	{ "strcmp"     , PH7_builtin_strcmp     },
+#ifndef __WINNT__
+	{ "nl_langinfo", PH7_builtin_nl_langinfo },
+#endif
 	{ "strcoll"    , PH7_builtin_strcmp     },
 	{ "strnatcmp"  , PH7_builtin_strnatcmp  },
 	{ "strnatcasecmp", PH7_builtin_strnatcmp },

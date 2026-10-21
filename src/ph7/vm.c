@@ -4338,6 +4338,8 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	PH7_RegisterPcntlConstants(&(*pVm));
 	/* Register the LOG_* constants ext/standard's syslog trio reads */
 	PH7_RegisterSyslogConstants(&(*pVm));
+	/* Register nl_langinfo()'s item constants (not on Windows, as in php) */
+	PH7_RegisterLanginfoConstants(&(*pVm));
 #if defined(PH7_ENABLE_NET) && !defined(PH7_DISABLE_BUILTIN_FUNC)
 	/* Register ext/sockets' AF_, SOCK_, SO_ and SOCKET_E family. php builds this
 	 * extension on every platform, so unlike pcntl's these are not #ifdef'd
