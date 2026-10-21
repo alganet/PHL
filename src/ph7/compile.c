@@ -2491,6 +2491,15 @@ static sxi32 GenStateEmitExprCode(
 					 * (a bool), while `$o[$k] ?? d` needs the offsetGet value —
 					 * OP_NULLC already handles that path. */
 					iLeftFlags |= EXPR_FLAG_MEMBER_COALESCE;
+				}else if( pNode->pLeft->pOp && pNode->pLeft->pOp->iOp == EXPR_OP_SUBSCRIPT ){
+					/* ...and so does every `->` in a SUBSCRIPT's base chain: php fetches
+					 * `$o->col->options['values'] ?? d` link by link in isset-mode, so a
+					 * null `col` is no "Attempt to read property" and a missing one no
+					 * "Undefined property". The subscript itself keeps its own handling
+					 * (offsetGet, not offsetExists -- see above); the flag only travels
+					 * down the base, never into an index expression, which php reads out
+					 * loud. */
+					iLeftFlags |= EXPR_FLAG_MEMBER_COALESCE;
 				}
 			}
 			if( iVmOp == PH7_OP_ERR_CTRL ){

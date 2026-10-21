@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3241 @@
+@@ -5,38 +5,38 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -22,7 +22,7 @@
 -.............................................................  671 / 3485 ( 19%)
 -.............................................................  732 / 3485 ( 21%)
 -.............................................................  793 / 3485 ( 22%)
-+...EEE........E......W.........SSS........E..................  610 / 3485 ( 17%)
++...EEE........E................SSS........E..................  610 / 3485 ( 17%)
 +.....................E..E....EE..............................  671 / 3485 ( 19%)
 +........EEEEEE.............E.....EE...............E.E....E.E.  732 / 3485 ( 21%)
 +..EEE....EEE...E..E.E........................................  793 / 3485 ( 22%)
@@ -30,7 +30,10 @@
 -.......SSS....................S..............................  915 / 3485 ( 26%)
 -.............................................................  976 / 3485 ( 28%)
 -...............................S............................. 1037 / 3485 ( 29%)
--...................................SSSSSSSS.................. 1098 / 3485 ( 31%)
++.......SSS...EE.EEEEE.E..E.EEES..............................  915 / 3485 ( 26%)
++...........................................EEE........EE.....  976 / 3485 ( 28%)
++.............E..E..EEEEEEEEEEEES...........E................. 1037 / 3485 ( 29%)
+ ...................................SSSSSSSS.................. 1098 / 3485 ( 31%)
 -............................................................. 1159 / 3485 ( 33%)
 -............................................................. 1220 / 3485 ( 35%)
 -S............................................................ 1281 / 3485 ( 36%)
@@ -45,59 +48,33 @@
 -............................................................. 1830 / 3485 ( 52%)
 -............................................................. 1891 / 3485 ( 54%)
 -............................................................. 1952 / 3485 ( 56%)
-+.......SSS...EE.EEEEE.E..E.EEES..............................  915 / 3485 ( 26%)
-+...........................................EEE........EE.....  976 / 3485 ( 28%)
-+.............E..E..EEEEEEEEEEEES...........E................. 1037 / 3485 ( 29%)
-+...................................SSSSSSSS........W......... 1098 / 3485 ( 31%)
 +...................EEEE.E..............EE...EEEE.EEFE.EEEEE.E 1159 / 3485 ( 33%)
 +E.EEE....EE.E.....E..EEEE....EEE............E...EE.EE...E.E.. 1220 / 3485 ( 35%)
 +S......................E.E.E....E..EEEEE.EE..E.E.EEEE..E.E... 1281 / 3485 ( 36%)
 +EEEEE..E......E....E....E.E....E............................. 1342 / 3485 ( 38%)
-+....................E......SE..EEE..E.WEE.E...EE...E..SSSSEEW 1403 / 3485 ( 40%)
-+E....E....S...EE.W......EE..........E.E..........E........... 1464 / 3485 ( 42%)
-+....E.E............EW..E............E...ES....WE...EE.....W.W 1525 / 3485 ( 43%)
-+.WSW...................E..E.....SSSSS...........WE........... 1586 / 3485 ( 45%)
-+.......E...E.SEW........EEE....E.....E..EEEE..E.............S 1647 / 3485 ( 47%)
-+.....E................E..E...............E........E..E....W.. 1708 / 3485 ( 49%)
++....................E......SE..EEE..E..EE.E...EE...E..SSSSEE. 1403 / 3485 ( 40%)
++E....E....S...EE........EE..........E.E..........E........... 1464 / 3485 ( 42%)
++....E.E............E...E............E...ES.....E...EE........ 1525 / 3485 ( 43%)
++..S....................E..E.....SSSSS............E........... 1586 / 3485 ( 45%)
++.......E...E.SE.........EEE....E.....E..EEEE..E.............S 1647 / 3485 ( 47%)
++.....E................E..E...............E........E..E....... 1708 / 3485 ( 49%)
 +................................................E.........SS. 1769 / 3485 ( 50%)
 +........E..........EES..........................EE...E....... 1830 / 3485 ( 52%)
-+...E.....EE...E....E.W....................................... 1891 / 3485 ( 54%)
++...E.....EE...E....E......................................... 1891 / 3485 ( 54%)
 +.........................................EE.................. 1952 / 3485 ( 56%)
  ............................................................. 2013 / 3485 ( 57%)
  ............................................................. 2074 / 3485 ( 59%)
--............................................................. 2135 / 3485 ( 61%)
--...................................S....S.................... 2196 / 3485 ( 63%)
--..............................................S.............. 2257 / 3485 ( 64%)
-+.....W......WWWWW..........................WWW..W.WWWWWW..... 2135 / 3485 ( 61%)
-+...................................S....S................W... 2196 / 3485 ( 63%)
-+..............................................S.......W...... 2257 / 3485 ( 64%)
- ............................................................. 2318 / 3485 ( 66%)
- ............................................................. 2379 / 3485 ( 68%)
--.....................................S...............SSS..... 2440 / 3485 ( 70%)
--.IISS........................................................ 2501 / 3485 ( 71%)
--...............................................SS............ 2562 / 3485 ( 73%)
+ ............................................................. 2135 / 3485 ( 61%)
+@@ -47,7 +47,7 @@
+ .....................................S...............SSS..... 2440 / 3485 ( 70%)
+ .IISS........................................................ 2501 / 3485 ( 71%)
+ ...............................................SS............ 2562 / 3485 ( 73%)
 -..............................S.SS........................... 2623 / 3485 ( 75%)
-+.....................................SW.....WWWWW....SSS..... 2440 / 3485 ( 70%)
-+.IISS.................................................W.....W 2501 / 3485 ( 71%)
-+WWWW...........................................SS............ 2562 / 3485 ( 73%)
 +........................E...EESESS........................... 2623 / 3485 ( 75%)
  ............................................................. 2684 / 3485 ( 77%)
  ............................................................. 2745 / 3485 ( 78%)
  ............................................................. 2806 / 3485 ( 80%)
- ....S........................................................ 2867 / 3485 ( 82%)
- ............................................................. 2928 / 3485 ( 84%)
- ....................................S........................ 2989 / 3485 ( 85%)
--...................................................S......... 3050 / 3485 ( 87%)
-+...................................................S......W.. 3050 / 3485 ( 87%)
- ............................................................. 3111 / 3485 ( 89%)
- ............................................................. 3172 / 3485 ( 91%)
- ............................................................. 3233 / 3485 ( 92%)
- ............................................................. 3294 / 3485 ( 94%)
- .................SS.....................S.................... 3355 / 3485 ( 96%)
--............................................................. 3416 / 3485 ( 98%)
-+..........W.................................................. 3416 / 3485 ( 98%)
- ..SS......................................................... 3477 / 3485 ( 99%)
- ........                                                      3485 / 3485 (100%)
+@@ -66,6 +66,3024 @@
  
  Time: @TIME@
  
@@ -3122,162 +3099,6 @@
 +@ROOT@/tests/Tests/ORM/Functional/SecondLevelCacheManyToManyTest.php:209
 +.
 +
-+--
-+
-+49 tests triggered 1 PHP warning:
-+
-+1) @ROOT@/src/Mapping/ClassMetadata.php:2261
-+Attempt to read property "options" on null
-+
-+Triggered by:
-+
-+* Doctrine\Tests\ORM\Functional\LifecycleCallbackTest::testLifecycleCallbacksGetInherited
-+  @ROOT@/tests/Tests/ORM/Functional/LifecycleCallbackTest.php:336
-+
-+* Doctrine\Tests\ORM\Functional\MappedSuperclassTest::testCRUD (2 times)
-+  @ROOT@/tests/Tests/ORM/Functional/MappedSuperclassTest.php:23
-+
-+* Doctrine\Tests\ORM\Functional\SchemaValidatorTest::testValidateModelSets#ddc3699
-+  @ROOT@/tests/Tests/ORM/Functional/SchemaValidatorTest.php:62
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\DDC2415Test::testTicket
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/DDC2415Test.php:31
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\DDC2895Test::testPostLoadOneToManyInheritance
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/DDC2895Test.php:29
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\DDC3303Test::testEmbeddedObjectsAreAlsoInherited
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/DDC3303Test.php:33
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\DDC719Test::testIsEmptySqlGeneration
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/DDC719Test.php:31
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH10049\GH10049Test::testInheritedReadOnlyPropertyValueCanBeSet
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10049/GH10049Test.php:23
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH10450Test::testDuplicatePrivateFieldsShallBeRejected#Entity class that redeclares a private field inherited from a mapped superclass
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10450Test.php:17
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH10450Test::testDuplicatePrivateFieldsShallBeRejected#Entity class that redeclares a protected field inherited from a mapped superclass
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10450Test.php:17
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH10454Test::testProtectedPropertyMustNotBeInheritedAndReconfigured#Entity class that redeclares a protected field inherited from a mapped superclass
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10454Test.php:17
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH10473Test::testMappedSuperclassAssociationsCanBeResolvedToEntities
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH10473Test.php:14
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH11135Test::testOverrideInheritsDeclaringClass (2 times)
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH11135Test.php:23
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH12174Test::testMappedSuperclassNameCanBeUsedToResolveTargetEntityClass (2 times)
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH12174Test.php:39
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH5998Test::testIssue (3 times)
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH5998Test.php:31
-+
-+* Doctrine\Tests\ORM\Functional\Ticket\GH8914Test::testDiscriminatorMapWithSeveralLevelsIsSupported
-+  @ROOT@/tests/Tests/ORM/Functional/Ticket/GH8914Test.php:23
-+
-+* Doctrine\Tests\ORM\Functional\ValueObjectsTest::testCRUD
-+  @ROOT@/tests/Tests/ORM/Functional/ValueObjectsTest.php:43
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testAssociationOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:611
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testAttributeOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:683
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testFetchOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:601
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testIdentifierRequiredShouldMentionParentClasses
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:576
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testInversedByOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:587
-+
-+* Doctrine\Tests\ORM\Mapping\AttributeDriverTest::testMappedSuperclassWithRepository (4 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:473
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testGetMetadataForSubclassWithMappedSuperclass
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:70
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testGetMetadataForSubclassWithMappedSuperclassWithRepository (3 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:90
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testMappedSuperclassIndex
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:179
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testMappedSuperclassWithId
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:153
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testSerializationWithPrivateFieldsFromMappedSuperclass
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:115
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testUndeclaredHierarchyRejection#abstract Entity root and abstract child class, direct inheritance
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:191
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testUndeclaredHierarchyRejection#abstract Entity root and concrete child class, direct inheritance
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:191
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testUndeclaredHierarchyRejection#complex example (Entity Root -> Mapped Superclass -> transient class -> Entity) (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:191
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testUndeclaredHierarchyRejection#concrete Entity root and abstract child class, direct inheritance
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:191
-+
-+* Doctrine\Tests\ORM\Mapping\BasicInheritanceMappingTest::testUndeclaredHierarchyRejection#concrete Entity root and child class, direct inheritance
-+  @ROOT@/tests/Tests/ORM/Mapping/BasicInheritanceMappingTest.php:191
-+
-+* Doctrine\Tests\ORM\Mapping\ClassMetadataTest::testDiscriminatorMapWithSameClassMultipleTimesDeprecated
-+  @ROOT@/tests/Tests/ORM/Mapping/ClassMetadataTest.php:1169
-+
-+* Doctrine\Tests\ORM\Mapping\ClassMetadataTest::testSetDiscriminatorMapInGlobalNamespace
-+  @ROOT@/tests/Tests/ORM/Mapping/ClassMetadataTest.php:316
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testAssociationOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:611
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testAttributeOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:683
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testFetchOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:601
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testIdentifierRequiredShouldMentionParentClasses
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:576
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testInversedByOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:587
-+
-+* Doctrine\Tests\ORM\Mapping\StaticPHPMappingDriverTest::testMappedSuperclassWithRepository (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:473
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testAssociationOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:611
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testAttributeOverridesMapping (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:683
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testFetchOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:601
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testIdentifierRequiredShouldMentionParentClasses
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:576
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testInversedByOverrideMapping
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:587
-+
-+* Doctrine\Tests\ORM\Mapping\XmlMappingDriverTest::testMappedSuperclassWithRepository (2 times)
-+  @ROOT@/tests/Tests/ORM/Mapping/MappingDriverTestCase.php:473
-+
-+* Doctrine\Tests\ORM\Query\SelectSqlGenerationTest::testMappedSuperclassAssociationJoin (2 times)
-+  @ROOT@/tests/Tests/ORM/Query/SelectSqlGenerationTest.php:1115
-+
-+* Doctrine\Tests\ORM\Tools\Pagination\LimitSubqueryOutputWalkerTest::testLimitSubqueryOrderByFieldFromMappedSuperclass
-+  @ROOT@/tests/Tests/ORM/Tools/Pagination/LimitSubqueryOutputWalkerTest.php:246
-+
 +ERRORS!
-+Tests: 3485, Assertions: 10508, Errors: 241, Failures: 1, Warnings: 1, Skipped: 60, Incomplete: 2.
++Tests: 3485, Assertions: 10508, Errors: 241, Failures: 1, Skipped: 60, Incomplete: 2.
 +@exit@ 2
