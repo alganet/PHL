@@ -5232,6 +5232,8 @@ struct ph7_vm
 	ph7_class_instance *pCoalesceObj;
 	ph7_value sCoalesceKey;
 	int bCoalesceArmed;
+	sxi64 iTimeLimit;          /* the max_execution_time the running timer was armed
+	                            * with, seconds; 0 = none (PH7_VmApplyTimeLimit) */
 #ifdef PH7_ENABLE_PCRE
 	int iPcreLastError;        /* preg_last_error() return value */
 	/* pcre.backtrack_limit / pcre.recursion_limit / pcre.jit, and the match
@@ -8664,6 +8666,10 @@ PH7_PRIVATE int PH7_builtin_vsprintf(ph7_context *pCtx,int nArg,ph7_value **apAr
  * flag is simply always zero and the three functions are no-ops.
  */
 extern volatile sig_atomic_t PH7_PcntlAsyncPending;
+/* max_execution_time: the timer raises this AND the flag above, so the fetch
+ * point's one test covers both. */
+extern volatile sig_atomic_t PH7_TimeLimitPending;
+PH7_PRIVATE void PH7_VmApplyTimeLimit(ph7_vm *pVm,sxi64 iSeconds);
 PH7_PRIVATE void PH7_PcntlDrainAsync(ph7_vm *pVm);
 PH7_PRIVATE void PH7_PcntlVmRelease(ph7_vm *pVm);
 PH7_PRIVATE void PH7_RegisterPcntlConstants(ph7_vm *pVm);

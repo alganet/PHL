@@ -5793,6 +5793,8 @@ PH7_PRIVATE sxi32 PH7_VmRelease(ph7_vm *pVm)
 {
 	/* Set the stale magic number */
 	pVm->nMagic = PH7_VM_STALE;
+	/* A timer still armed would fire into whatever runs next in this process */
+	PH7_VmApplyTimeLimit(pVm,0);
 #ifdef PH7_ENABLE_PCRE
 	PH7_PcreVmRelease(pVm);
 #endif
@@ -8188,6 +8190,13 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		 && SyMemcmp(zName,"zend.enable_gc",nName) == 0 ){
 			/* -d zend.enable_gc=0: the collector starts off, before the lazy seed */
 			pVm->bGcEnabled = VmIniBool(zValue,nValue);
+		}else if( nName == sizeof("max_execution_time")-1
+		 && SyMemcmp(zName,"max_execution_time",nName) == 0 ){
+			/* -d max_execution_time=N: php's timer starts with the request, so the
+			 * compile counts as well as the run */
+			sxi64 iSec = 0;
+			(void)SyStrToInt64(zValue,nValue,(void *)&iSec,0);
+			PH7_VmApplyTimeLimit(&(*pVm),iSec);
 #ifdef PH7_ENABLE_PCRE
 		}else if( nName == sizeof("pcre.backtrack_limit")-1
 		 && SyMemcmp(zName,"pcre.backtrack_limit",nName) == 0 ){

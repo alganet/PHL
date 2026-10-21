@@ -633,6 +633,15 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal)
 		pVm->bGcEnabled = IniTruthy(zVal,nVal);
 		return;
 	}
+	if( IniNameIs(pSlot,"max_execution_time") ){
+		/* set_time_limit() and ini_set() both: the count starts again from zero */
+		sxi64 iSec = 0;
+		if( nVal > 0 ){
+			(void)SyStrToInt64(zVal,nVal,(void *)&iSec,0);
+		}
+		PH7_VmApplyTimeLimit(pVm,iSec);
+		return;
+	}
 #ifdef PH7_ENABLE_PCRE
 	if( IniNameIs(pSlot,"pcre.backtrack_limit") || IniNameIs(pSlot,"pcre.recursion_limit") ){
 		sxi64 iVal = 0;

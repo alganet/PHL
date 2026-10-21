@@ -91,6 +91,81 @@
  * build it is simply always zero, and the drain beside it is a no-op.
  */
 PH7_PRIVATE volatile sig_atomic_t PH7_PcntlAsyncPending = 0;
+/*
+ * max_execution_time. Another asynchronous event that becomes PHP only at the
+ * fetch point, so it rides the same flag: the timer raises PH7_TimeLimitPending
+ * and PH7_PcntlAsyncPending both, and the executor's one test of the latter is
+ * all the hot path pays. php's own timer, per platform: the process's CPU time
+ * (ITIMER_PROF/SIGPROF) on POSIX, the wall clock where php uses it instead --
+ * ITIMER_REAL/SIGALRM on Apple Silicon, a timer-queue timer on Windows. A sleep
+ * does not count where the CPU clock does, as in php.
+ *
+ * Every arming starts the count from zero, which is what set_time_limit() and an
+ * ini_set() of the directive mean; zero or less disarms.
+ */
+PH7_PRIVATE volatile sig_atomic_t PH7_TimeLimitPending = 0;
+#if defined(__WINNT__)
+static HANDLE hTimeLimitTimer = 0;
+static VOID CALLBACK VmTimeLimitFired(PVOID pArg,BOOLEAN bFired)
+{
+	(void)pArg; (void)bFired;
+	PH7_TimeLimitPending = 1;
+	PH7_PcntlAsyncPending = 1;
+}
+#elif defined(__UNIXES__)
+#include <sys/time.h>
+#if defined(__APPLE__) && defined(__aarch64__)
+#define VM_TIME_LIMIT_TIMER ITIMER_REAL
+#define VM_TIME_LIMIT_SIGNAL SIGALRM
+#else
+#define VM_TIME_LIMIT_TIMER ITIMER_PROF
+#define VM_TIME_LIMIT_SIGNAL SIGPROF
+#endif
+static void VmTimeLimitFired(int iSig)
+{
+	(void)iSig;
+	PH7_TimeLimitPending = 1;
+	PH7_PcntlAsyncPending = 1;
+}
+#endif
+PH7_PRIVATE void PH7_VmApplyTimeLimit(ph7_vm *pVm,sxi64 iSeconds)
+{
+	if( iSeconds < 0 ){
+		iSeconds = 0;
+	}
+	if( iSeconds == 0 && pVm->iTimeLimit == 0 ){
+		return; /* nothing armed, nothing to arm: the ordinary CLI run */
+	}
+	pVm->iTimeLimit = iSeconds;
+	PH7_TimeLimitPending = 0;
+#if defined(__WINNT__)
+	if( hTimeLimitTimer ){
+		DeleteTimerQueueTimer(0,hTimeLimitTimer,0);
+		hTimeLimitTimer = 0;
+	}
+	if( iSeconds > 0 ){
+		DWORD nMs = iSeconds > 4294967 ? 0xFFFFFFFE : (DWORD)iSeconds * 1000;
+		if( !CreateTimerQueueTimer(&hTimeLimitTimer,0,VmTimeLimitFired,0,nMs,0,WT_EXECUTEONLYONCE) ){
+			hTimeLimitTimer = 0;
+		}
+	}
+#elif defined(__UNIXES__)
+	{
+		struct itimerval sTimer;
+		SyZero(&sTimer,sizeof(sTimer));
+		if( iSeconds > 0 ){
+			struct sigaction sAct;
+			SyZero(&sAct,sizeof(sAct));
+			sAct.sa_handler = VmTimeLimitFired;
+			sigemptyset(&sAct.sa_mask);
+			sAct.sa_flags = SA_RESTART;
+			sigaction(VM_TIME_LIMIT_SIGNAL,&sAct,0);
+			sTimer.it_value.tv_sec = (time_t)iSeconds;
+		}
+		setitimer(VM_TIME_LIMIT_TIMER,&sTimer,0);
+	}
+#endif
+}
 
 #if defined(PH7_DISABLE_BUILTIN_FUNC) || defined(__WINNT__)
 /* No ext/pcntl in this build: the executor still links against the drain. */

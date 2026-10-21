@@ -2501,6 +2501,16 @@ VmLoopFetch:
 					nLimit,nTried);
 				goto Abort;
 			}
+			if( PH7_TimeLimitPending ){
+				/* max_execution_time ran out (PH7_VmApplyTimeLimit's timer): php's
+				 * bailing E_ERROR, its trace and exit status 255, at the line running
+				 * when the timer fired. The shared flag stays up for the pcntl drain. */
+				PH7_TimeLimitPending = 0;
+				PH7_VmFatalError(&(*pVm),"Maximum execution time of %qd second%s exceeded",
+					pVm->iTimeLimit,pVm->iTimeLimit == 1 ? "" : "s");
+				PH7_VmFatalHalt(&(*pVm));
+				goto Abort;
+			}
 			if( PH7_PcntlAsyncPending && pVm->nBoundaryRc == 0 ){
 				/* ext/pcntl with pcntl_async_signals(true): a C signal handler
 				 * recorded a delivery and raised this flag, and HERE is the
