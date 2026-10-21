@@ -2800,6 +2800,276 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	return PH7_OK;
 }
 /*
+ * array|false get_meta_tags(string $filename,bool $use_include_path = false)
+ *
+ * php's own tokenizer (ext/standard/file.c, php_next_meta_token) and its state
+ * machine, over the whole content read up front. It is not an HTML parser and
+ * its answers are its quirks, so they are kept:
+ *  - a NUL byte between tokens ends the walk, while one that ends a NAME is
+ *    pushed back and read as an "other" token, after which the walk goes on;
+ *  - a quoted value stops at its quote OR at `<`/`>` (pushed back), so `"x>y"`
+ *    is `x`; reading past the end hands back EOF (-1), which a string token
+ *    stores as a 0xFF byte;
+ *  - a token is cut at 8192 bytes; `isalnum()` is the C locale's, so a byte
+ *    above 127 ends a bare name;
+ *  - `</head>` stops it; a name is lower-cased with `.\+*?[^]$() ` turned
+ *    into `_`, and a numeric one becomes an integer key, as add_assoc_string()
+ *    makes it.
+ */
+#define META_BUFSIZE 8192
+enum { META_EOF = 0, META_OPENTAG, META_CLOSETAG, META_SLASH, META_EQUAL, META_SPACE,
+	META_ID, META_STRING, META_OTHER };
+typedef struct meta_state meta_state;
+struct meta_state {
+	const unsigned char *z;
+	sxu32 n,i;
+	int bEof;       /* a read went past the end: php_stream_eof() */
+	int ulc,lc;     /* the pushed-back character */
+	int bInMeta;
+	char zTok[META_BUFSIZE + 1];
+	int nTok;
+	int bTok;       /* zTok holds token data (php's md.token_data != NULL) */
+};
+static int MetaGetc(meta_state *p)
+{
+	if( p->i < p->n ){
+		return p->z[p->i++];
+	}
+	p->bEof = 1;
+	return -1;
+}
+#define META_ALPHA(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z'))
+#define META_ALNUM(c) (META_ALPHA(c) || ((c) >= '0' && (c) <= '9'))
+static int MetaNextToken(meta_state *p)
+{
+	int ch = 0,compliment;
+	p->bTok = 0;
+	while( p->ulc || (!p->bEof && (ch = MetaGetc(p)) != 0) ){
+		if( p->bEof ){
+			break;
+		}
+		if( p->ulc ){
+			ch = p->lc;
+			p->ulc = 0;
+		}
+		switch( ch ){
+		case '<': return META_OPENTAG;
+		case '>': return META_CLOSETAG;
+		case '=': return META_EQUAL;
+		case '/': return META_SLASH;
+		case '\'':
+		case '"':
+			compliment = ch;
+			p->nTok = 0;
+			while( !p->bEof && (ch = MetaGetc(p)) != 0 && ch != compliment && ch != '<' && ch != '>' ){
+				p->zTok[p->nTok++] = (char)ch;
+				if( p->nTok == META_BUFSIZE ){
+					break;
+				}
+			}
+			if( ch == '<' || ch == '>' ){
+				/* was just an apostrophe */
+				p->ulc = 1;
+				p->lc = ch;
+			}
+			p->zTok[p->nTok] = 0;
+			p->bTok = p->bInMeta;
+			return META_STRING;
+		case '\n':
+		case '\r':
+		case '\t':
+			break;
+		case ' ':
+			return META_SPACE;
+		default:
+			if( META_ALNUM(ch) ){
+				p->nTok = 0;
+				p->zTok[p->nTok++] = (char)ch;
+				while( !p->bEof && (ch = MetaGetc(p)) != 0
+				 && (META_ALNUM(ch) || ch == '-' || ch == '_' || ch == '.' || ch == ':') ){
+					p->zTok[p->nTok++] = (char)ch;
+					if( p->nTok == META_BUFSIZE ){
+						break;
+					}
+				}
+				if( !META_ALPHA(ch) && ch != '-' ){
+					p->ulc = 1;
+					p->lc = ch;
+				}
+				p->zTok[p->nTok] = 0;
+				p->bTok = 1;
+				return META_ID;
+			}
+			return META_OTHER;
+		}
+	}
+	return META_EOF;
+}
+/* A name the way php stores it: unsafe characters to `_`, then lower case. */
+static void MetaNameFix(SyBlob *pName,const char *zTok,int nTok)
+{
+	static const char zUnsafe[] = ".\\+*?[^]$() ";
+	int i;
+	SyBlobReset(pName);
+	for( i = 0 ; i < nTok ; i++ ){
+		char c = zTok[i];
+		if( SyByteFind(zUnsafe,sizeof(zUnsafe)-1,c,0) == SXRET_OK ){
+			c = '_';
+		}
+		SyBlobAppend(pName,&c,1);
+	}
+}
+PH7_PRIVATE int PH7_builtin_get_meta_tags(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const ph7_io_stream *pStream;
+	int in_tag = 0,done = 0,looking_for_val = 0,have_name = 0,have_content = 0;
+	int saw_name = 0,saw_content = 0,tok,tok_last;
+	SyBlob sData,sName,sValue;
+	meta_state *pState;
+	ph7_value *pArr,*pKey,*pVal;
+	const char *zFile;
+	void *pHandle;
+	char zBuf[8192];
+	ph7_int64 n;
+	int nLen,use_include = FALSE;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	zFile = ph7_value_to_string(apArg[0],&nLen);
+	if( PH7_VfsEmptyPathRefused(pCtx,nLen) ){
+		return PH7_OK;
+	}
+	if( nArg > 1 ){
+		use_include = ph7_value_to_bool(apArg[1]);
+	}
+	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
+	if( pStream == 0 ){
+		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,use_include,0,FALSE,0,
+		ph7_function_name(pCtx));
+	if( pHandle == 0 ){
+		VfsThrowOpenWarning(pCtx,zFile);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobInit(&sData,&pCtx->pVm->sAllocator);
+	for(;;){
+		errno = 0;
+		n = pStream->xRead(pHandle,zBuf,(ph7_int64)sizeof(zBuf));
+		if( n < 0 && errno != 0 && pStream == pCtx->pVm->pDefStream ){
+			/* php's plain-file read op: a directory, say, is read as nothing,
+			 * with the notice its buffer fill raises (StreamReportReadFailure) */
+			int iErr = errno;
+			ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
+				"Read of %u bytes failed with errno=%d %s",8192u,iErr,VfsStrerror(iErr));
+		}
+		if( n < 1 ){
+			break;
+		}
+		SyBlobAppend(&sData,zBuf,(sxu32)n);
+	}
+	PH7_StreamCloseHandle(pStream,pHandle);
+	pArr = ph7_context_new_array(pCtx);
+	pKey = ph7_context_new_scalar(pCtx);
+	pVal = ph7_context_new_scalar(pCtx);
+	pState = (meta_state *)ph7_context_alloc_chunk(pCtx,sizeof(meta_state),TRUE,TRUE);
+	if( pArr == 0 || pKey == 0 || pVal == 0 || pState == 0 ){
+		SyBlobRelease(&sData);
+		return PH7_ContextMemoryError(pCtx);
+	}
+	pState->z = (const unsigned char *)SyBlobData(&sData);
+	pState->n = SyBlobLength(&sData);
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sValue,&pCtx->pVm->sAllocator);
+	tok_last = META_EOF;
+	while( !done && (tok = MetaNextToken(pState)) != META_EOF ){
+		if( tok == META_ID ){
+			if( tok_last == META_OPENTAG ){
+				pState->bInMeta = pState->nTok == 4 && SyStrnicmp(pState->zTok,"meta",4) == 0;
+			}else if( tok_last == META_SLASH && in_tag ){
+				if( pState->nTok == 4 && SyStrnicmp(pState->zTok,"head",4) == 0 ){
+					done = 1;   /* we are done here */
+				}
+			}else if( tok_last == META_EQUAL && looking_for_val ){
+				if( saw_name ){
+					MetaNameFix(&sName,pState->zTok,pState->nTok);
+					have_name = 1;
+				}else if( saw_content ){
+					SyBlobReset(&sValue);
+					SyBlobAppend(&sValue,pState->zTok,(sxu32)pState->nTok);
+					have_content = 1;
+				}
+				looking_for_val = 0;
+			}else if( pState->bInMeta ){
+				if( pState->nTok == 4 && SyStrnicmp(pState->zTok,"name",4) == 0 ){
+					saw_name = 1;
+					saw_content = 0;
+					looking_for_val = 1;
+				}else if( pState->nTok == 7 && SyStrnicmp(pState->zTok,"content",7) == 0 ){
+					saw_name = 0;
+					saw_content = 1;
+					looking_for_val = 1;
+				}
+			}
+		}else if( tok == META_STRING && tok_last == META_EQUAL && looking_for_val ){
+			if( saw_name ){
+				MetaNameFix(&sName,pState->zTok,pState->nTok);
+				have_name = 1;
+			}else if( saw_content ){
+				SyBlobReset(&sValue);
+				SyBlobAppend(&sValue,pState->zTok,(sxu32)pState->nTok);
+				have_content = 1;
+			}
+			looking_for_val = 0;
+		}else if( tok == META_OPENTAG ){
+			if( looking_for_val ){
+				looking_for_val = 0;
+				have_name = saw_name = 0;
+				have_content = saw_content = 0;
+			}
+			in_tag = 1;
+		}else if( tok == META_CLOSETAG ){
+			if( have_name ){
+				/* For BC: lower case */
+				sxu32 i;
+				char *zName = (char *)SyBlobData(&sName);
+				for( i = 0 ; i < SyBlobLength(&sName) ; i++ ){
+					if( zName[i] >= 'A' && zName[i] <= 'Z' ){
+						zName[i] += 'a' - 'A';
+					}
+				}
+				ph7_value_string(pKey,(const char *)SyBlobData(&sName),(int)SyBlobLength(&sName));
+				if( have_content ){
+					ph7_value_string(pVal,(const char *)SyBlobData(&sValue),(int)SyBlobLength(&sValue));
+				}else{
+					ph7_value_string(pVal,"",0);
+				}
+				/* add_assoc_string(): a numeric name is an integer key */
+				ph7_array_add_elem(pArr,pKey,pVal);
+				ph7_value_reset_string_cursor(pKey);
+				ph7_value_reset_string_cursor(pVal);
+			}
+			/* Reset all of our flags */
+			in_tag = looking_for_val = 0;
+			have_name = saw_name = 0;
+			have_content = saw_content = 0;
+			pState->bInMeta = 0;
+		}
+		tok_last = tok;
+	}
+	SyBlobRelease(&sName);
+	SyBlobRelease(&sValue);
+	SyBlobRelease(&sData);
+	ph7_result_value(pCtx,pArr);
+	return PH7_OK;
+}
+#undef META_ALPHA
+#undef META_ALNUM
+/*
  * int file_put_contents(string $filename,mixed $data[,int $flags = 0[,resource $context]])
  *  Write a string to a file.
  * Parameters

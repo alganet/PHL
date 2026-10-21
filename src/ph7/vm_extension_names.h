@@ -256,6 +256,7 @@ static const VmExtName aExtFunc[] = {
 	{"system",PH7_EXT_STANDARD}, {"passthru",PH7_EXT_STANDARD},
 	{"escapeshellcmd",PH7_EXT_STANDARD}, {"escapeshellarg",PH7_EXT_STANDARD},
 	{"shell_exec",PH7_EXT_STANDARD}, {"proc_nice",PH7_EXT_STANDARD}, {"flock",PH7_EXT_STANDARD},
+	{"get_meta_tags",PH7_EXT_STANDARD},
 	{"pclose",PH7_EXT_STANDARD}, {"popen",PH7_EXT_STANDARD}, {"readfile",PH7_EXT_STANDARD},
 	{"rewind",PH7_EXT_STANDARD}, {"rmdir",PH7_EXT_STANDARD}, {"umask",PH7_EXT_STANDARD},
 	{"fclose",PH7_EXT_STANDARD}, {"feof",PH7_EXT_STANDARD}, {"fgetc",PH7_EXT_STANDARD},

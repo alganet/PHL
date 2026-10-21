@@ -1098,6 +1098,7 @@ static const struct VmBuiltinSig {
 	{ "get_parent_class", "~object|string $object_or_class = ?", "string|false" },
 	{ "get_resource_id", "$resource", "int" },
 	{ "get_resource_type", "$resource", "string" },
+	{ "get_meta_tags", "string $filename, bool $use_include_path = false", "array|false" },
 	{ "getcwd", "", "string|false" },
 	{ "getdate", "?int $timestamp = NULL", "array" },
 	{ "getenv", "?string $name = NULL, bool $local_only = false", "array|string|false" },
@@ -1984,6 +1985,7 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		/* Open / read / write */
 		{ "fopen",             5, 1u<<0 },
 		{ "file_get_contents", 17, 1u<<0 },
+		{ "get_meta_tags",     13, 1u<<0 },
 		{ "file_put_contents", 17, 1u<<0 },
 		{ "file",              4, 1u<<0 },
 		{ "readfile",          8, 1u<<0 },

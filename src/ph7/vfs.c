@@ -5759,6 +5759,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"dir",       PH7_builtin_dir },
 		{"readfile",  PH7_builtin_readfile},
 		{"file_get_contents", PH7_builtin_file_get_contents},
+		{"get_meta_tags", PH7_builtin_get_meta_tags},
 		{"file_put_contents", PH7_builtin_file_put_contents},
 		{"file",      PH7_builtin_file   },
 		{"copy",      PH7_builtin_copy   },
