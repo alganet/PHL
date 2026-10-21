@@ -3974,6 +3974,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSessPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
+	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
 	pVm->iPrecision = 14;
 	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
@@ -4054,6 +4055,10 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->bProgramSentHeaders = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
+	if( pVm->bHeaderCb ){
+		PH7_MemObjRelease(&pVm->sHeaderCb);
+		pVm->bHeaderCb = 0;
+	}
 	SyBlobReset(&pVm->sSessStartFile);
 	pVm->nSessStartLine = 0;
 	SySetInit(&pVm->aIOstream,&pVm->sAllocator,sizeof(ph7_io_stream *));
@@ -4497,20 +4502,65 @@ PH7_PRIVATE void PH7_VmSetSessionOrigin(ph7_vm *pVm)
  * it, and php -S has sent its headers by the time the first byte of the body
  * goes out. A flush out of ob_start()'s buffers lands here as well.
  */
+/*
+ * header_register_callback()'s callback, taken out of its slot first so it
+ * runs once: php's sapi_send_headers() calls it just BEFORE the headers are
+ * marked sent, so a header() inside it still goes out -- unless the callback
+ * writes something first, which sends them from inside it.
+ */
+PH7_PRIVATE void PH7_VmRunHeaderCallback(ph7_vm *pVm)
+{
+	ph7_value sCb,sRet;
+	if( !pVm->bHeaderCb ){
+		return;
+	}
+	PH7_MemObjInit(pVm,&sCb);
+	PH7_MemObjInit(pVm,&sRet);
+	PH7_MemObjStore(&pVm->sHeaderCb,&sCb);
+	PH7_MemObjRelease(&pVm->sHeaderCb);
+	pVm->bHeaderCb = 0;
+	pVm->bHeaderCbRunning = 1;
+	{
+		/* What the callback writes goes straight out: when a flush is what
+		 * sends the headers, the buffer being flushed is no longer php's
+		 * active one, so "[cb]" lands BEFORE the buffered bytes. */
+		ProcConsumer xSaved = pVm->sVmConsumer.xConsumer;
+		void *pSaved = pVm->sVmConsumer.pUserData;
+		int bBypass = xSaved == VmObConsumer && pVm->sVmConsumer.xDef != 0;
+		if( bBypass ){
+			pVm->sVmConsumer.xConsumer = pVm->sVmConsumer.xDef;
+			pVm->sVmConsumer.pUserData = pVm->sVmConsumer.pDefData;
+		}
+		(void)PH7_VmCallUserFunction(pVm,&sCb,0,0,&sRet);
+		if( bBypass && pVm->sVmConsumer.xConsumer == pVm->sVmConsumer.xDef ){
+			pVm->sVmConsumer.xConsumer = xSaved;
+			pVm->sVmConsumer.pUserData = pSaved;
+		}
+	}
+	pVm->bHeaderCbRunning = 0;
+	PH7_MemObjRelease(&sRet);
+	PH7_MemObjRelease(&sCb);
+}
 PH7_PRIVATE void PH7_VmOutputReached(ph7_vm *pVm, ProcConsumer xCons)
 {
 	if( !pVm->bHeadersSent && (xCons != PH7_VmBlobConsumer || pVm->bHttpContext) ){
 		/* The ORIGIN of the output is recorded with the flag, once: php's
 		 * four headers-sent diagnostics all name the place the response
 		 * body began, and headers_sent() hands the same pair back through
-		 * its two by-ref out-params. */
-		SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
-		pVm->bHeadersSent = 1;
-		SyBlobReset(&pVm->sOutStartFile);
-		if( pFile && pFile->nByte > 0 ){
-			SyBlobAppend(&pVm->sOutStartFile,pFile->zString,pFile->nByte);
+		 * its two by-ref out-params. Output a header callback makes keeps the
+		 * place of the output that triggered it. */
+		if( !pVm->bHeaderCbRunning ){
+			SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
+			SyBlobReset(&pVm->sOutStartFile);
+			if( pFile && pFile->nByte > 0 ){
+				SyBlobAppend(&pVm->sOutStartFile,pFile->zString,pFile->nByte);
+			}
+			pVm->nOutStartLine = pVm->nCurLine;
 		}
-		pVm->nOutStartLine = pVm->nCurLine;
+		if( pVm->bHeaderCb ){
+			PH7_VmRunHeaderCallback(pVm);
+		}
+		pVm->bHeadersSent = 1;
 	}
 }
 PH7_PRIVATE void VmTrackOutput(ph7_vm *pVm, sxu32 nLen)
@@ -5726,6 +5776,10 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->bProgramSentHeaders = 0;
 	SyBlobReset(&pVm->sOutStartFile);
 	pVm->nOutStartLine = 0;
+	if( pVm->bHeaderCb ){
+		PH7_MemObjRelease(&pVm->sHeaderCb);
+		pVm->bHeaderCb = 0;
+	}
 	SyBlobReset(&pVm->sSessStartFile);
 	pVm->nSessStartLine = 0;
 	pVm->bHttpContext = 0;
@@ -10818,6 +10872,11 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	 * after the buffers are flushed (which is why its diagnostics land outside
 	 * them). */
 	PH7_VmSessionShutdown(&(*pVm));
+	/* php's output layer goes down last and sends the headers if nothing has:
+	 * a header callback that no output triggered runs here. */
+	if( !pVm->bHeadersSent && pVm->bHeaderCb ){
+		PH7_VmRunHeaderCallback(&(*pVm));
+	}
 	/*
 	 * TICKET 1433-100: Do not remove the PH7_VM_EXEC magic number
 	 * so that any following call to [ph7_vm_exec()] without calling
@@ -10841,8 +10900,10 @@ PH7_PRIVATE sxi32 PH7_VmOutputConsume(
 	sxi32 rc = SXRET_OK;
 	/* Call the output consumer */
 	if( pString->nByte > 0 ){
-		rc = pCons->xConsumer((const void *)pString->zString,pString->nByte,pCons->pUserData);
-		VmTrackOutput(pVm, pString->nByte);
+		ProcConsumer xCons = pCons->xConsumer;
+		void *pUser = pCons->pUserData;
+		VmTrackOutput(pVm, pString->nByte);   /* before: a header callback runs first */
+		rc = xCons((const void *)pString->zString,pString->nByte,pUser);
 	}
 	return rc;
 }
@@ -10865,10 +10926,13 @@ PH7_PRIVATE sxi32 PH7_VmOutputConsumeAp(
 	SyBlobInit(&sWorker,&pVm->sAllocator);
 	SyBlobFormatAp(&sWorker,zFormat,ap);
 	if( SyBlobLength(&sWorker) > 0 ){
-		/* Consume the formatted message */
-		rc = pCons->xConsumer(SyBlobData(&sWorker),SyBlobLength(&sWorker),pCons->pUserData);
+		/* Consume the formatted message, tracked first: a header callback
+		 * runs before the first output */
+		ProcConsumer xCons = pCons->xConsumer;
+		void *pUser = pCons->pUserData;
+		VmTrackOutput(pVm, SyBlobLength(&sWorker));
+		rc = xCons(SyBlobData(&sWorker),SyBlobLength(&sWorker),pUser);
 	}
-	VmTrackOutput(pVm, SyBlobLength(&sWorker));
 	/* Release the working buffer */
 	SyBlobRelease(&sWorker);
 	return rc;

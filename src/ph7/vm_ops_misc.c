@@ -57,8 +57,13 @@ PH7_PRIVATE VmOpRc VmExecOpConsume(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 		if( SyBlobLength(&pOut->sBlob) > 0 ){
 			/*SyBlobNullAppend(&pOut->sBlob);*/
 			/* Invoke the output consumer callback */
-			rc = pCons->xConsumer(SyBlobData(&pOut->sBlob),SyBlobLength(&pOut->sBlob),pCons->pUserData);
-			VmTrackOutput(pVm, SyBlobLength(&pOut->sBlob));
+			{
+				/* tracked BEFORE the write: a header callback runs first */
+				ProcConsumer xCons = pCons->xConsumer;
+				void *pUser = pCons->pUserData;
+				VmTrackOutput(pVm, SyBlobLength(&pOut->sBlob));
+				rc = xCons(SyBlobData(&pOut->sBlob),SyBlobLength(&pOut->sBlob),pUser);
+			}
 			SyBlobRelease(&pOut->sBlob);
 			if( rc == SXERR_ABORT ){
 				/* Output consumer callback request an operation abort. */

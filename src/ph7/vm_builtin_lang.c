@@ -1412,8 +1412,12 @@ PH7_PRIVATE int vm_builtin_print(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return rcSv;
 		}
 		if( nDataLen > 0 ){
-			rc = pVm->sVmConsumer.xConsumer((const void *)zData,(unsigned int)nDataLen,pVm->sVmConsumer.pUserData);
+			/* tracked BEFORE the write: the first output runs a header
+			 * callback, whose own output goes out ahead of this */
+			ProcConsumer xCons = pVm->sVmConsumer.xConsumer;
+			void *pUser = pVm->sVmConsumer.pUserData;
 			VmTrackOutput(pVm, (sxu32)nDataLen);
+			rc = xCons((const void *)zData,(unsigned int)nDataLen,pUser);
 			if( rc == SXERR_ABORT ){
 				/* Output consumer callback request an operation abort */
 				return PH7_ABORT;

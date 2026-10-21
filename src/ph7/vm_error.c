@@ -176,10 +176,15 @@ static sxi32 VmWriteDiagnostic(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pM
 		 * error_append_string, after the newline. */
 		VmDisplayAppend(pVm,pMsg);
 	}
-	/* Invoke the output consumer callback */
-	rc = pCons->xConsumer(SyBlobData(pMsg),SyBlobLength(pMsg),pCons->pUserData);
-	if( bTrack ){
-		VmTrackOutput(pVm, SyBlobLength(pMsg));
+	/* Invoke the output consumer callback, tracked first: the first output
+	 * runs a header callback before it */
+	{
+		ProcConsumer xCons = pCons->xConsumer;
+		void *pUser = pCons->pUserData;
+		if( bTrack ){
+			VmTrackOutput(pVm, SyBlobLength(pMsg));
+		}
+		rc = xCons(SyBlobData(pMsg),SyBlobLength(pMsg),pUser);
 	}
 	return rc;
 }

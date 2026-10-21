@@ -1141,6 +1141,7 @@ static const struct VmBuiltinSig {
 	{ "hash_update_stream", "HashContext $context, $stream, int $length = -1", "int" },
 	{ "gregoriantojd", "int $month, int $day, int $year", "int" },
 	{ "header", "string $header, bool $replace = true, int $response_code = 0", "void" },
+	{ "header_register_callback", "callable $callback", "bool" },
 	{ "header_remove", "?string $name = NULL", "void" },
 	{ "headers_list", "", "array" },
 	{ "headers_sent", "&$filename = NULL, &$line = NULL", "bool" },

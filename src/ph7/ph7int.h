@@ -4426,6 +4426,10 @@ struct ph7_vm
 	                             * session pair's "sent from %s on line %u") and hands them to
 	                             * headers_sent()'s two by-ref out-params. Empty until output. */
 	sxu32 nOutStartLine;        /* ... its line (0 while nothing has been emitted) */
+	ph7_value sHeaderCb;        /* header_register_callback(): run once, as the headers go out */
+	sxu8 bHeaderCb;             /* ...a callback is registered */
+	sxu8 bHeaderCbRunning;      /* ...and is running: output it makes sends the headers but
+	                             * keeps the origin the triggering output recorded */
 	SyBlob sSessStartFile;      /* WHERE the active session was started: php's session-locked ini
 	                             * diagnostic names it ("started from %s on line %u"). */
 	sxu32 nSessStartLine;       /* ... its line */
@@ -7976,6 +7980,7 @@ PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_
 PH7_PRIVATE sxi32 VmExpandConstantOnce(ph7_vm *pVm,ph7_constant *pCons,ph7_value *pOut);
 PH7_PRIVATE SyHashEntry * PH7_VmConstantFetch(ph7_vm *pVm,const char *zName,sxu32 nName,int bStripLead);
 PH7_PRIVATE void VmTrackOutput(ph7_vm *pVm, sxu32 nLen);
+PH7_PRIVATE void PH7_VmRunHeaderCallback(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmOutputReached(ph7_vm *pVm, ProcConsumer xCons);
 PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmOutputOrigin(ph7_vm *pVm,SyString *pFile,sxu32 *pnLine);

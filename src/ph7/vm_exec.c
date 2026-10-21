@@ -2830,10 +2830,12 @@ case PH7_OP_HALT:
 		}
 		if( pTos->iFlags & MEMOBJ_STRING ){
 			if( SyBlobLength(&pTos->sBlob) > 0 ){
-				/* Output the exit message */
-				pVm->sVmConsumer.xConsumer(SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob),
-					pVm->sVmConsumer.pUserData);
+				/* Output the exit message, tracked first (a header callback
+				 * runs before the first output) */
+				ProcConsumer xCons = pVm->sVmConsumer.xConsumer;
+				void *pUser = pVm->sVmConsumer.pUserData;
 				VmTrackOutput(pVm, SyBlobLength(&pTos->sBlob));
+				xCons(SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob),pUser);
 			}
 		}else if(pTos->iFlags & MEMOBJ_INT ){
 			/* Record exit status */

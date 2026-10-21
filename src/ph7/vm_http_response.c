@@ -353,6 +353,12 @@ static int vm_builtin_headers_sent(ph7_context *pCtx, int nArg, ph7_value **apAr
 	SyString sFile;
 	sxu32 nLine = 0;
 	PH7_VmOutputOrigin(pVm,&sFile,&nLine);
+	if( !pVm->bHeadersSent ){
+		/* php names the place only once the headers ARE sent: a header
+		 * callback runs after output began and before they go out */
+		SyStringInitFromBuf(&sFile,"",0);
+		nLine = 0;
+	}
 	if( nArg > 0 ){
 		ph7_value *pVal = ph7_context_new_scalar(pCtx);
 		if( pVal ){
@@ -880,6 +886,31 @@ static int vm_builtin_setrawcookie(ph7_context *pCtx, int nArg, ph7_value **apAr
 	return VmSetCookieImpl(pCtx, nArg, apArg, 0 /* no encoding */);
 }
 /*
+ * bool header_register_callback(callable $callback)
+ *   The function to call just before the headers are sent -- at the first
+ *   output that reaches the client, or at the end of the run when there was
+ *   none. One slot: a second registration replaces the first.
+ */
+static int vm_builtin_header_register_callback(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	{
+		sxi32 rc = PH7_CheckCallbackArg(pCtx,apArg[0],1,"callback",0);
+		if( rc != PH7_OK ){
+			return rc;   /* php's TypeError, raised by the screen */
+		}
+	}
+	PH7_MemObjRelease(&pVm->sHeaderCb);
+	PH7_MemObjStore(apArg[0],&pVm->sHeaderCb);
+	pVm->bHeaderCb = 1;
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/*
  * Register all HTTP response functions with the VM.
  */
 PH7_PRIVATE void PH7_RegisterHttpResponseFunctions(ph7_vm *pVm)
@@ -888,6 +919,7 @@ PH7_PRIVATE void PH7_RegisterHttpResponseFunctions(ph7_vm *pVm)
 		{ "header",             vm_builtin_header             },
 		{ "header_remove",      vm_builtin_header_remove      },
 		{ "headers_sent",       vm_builtin_headers_sent       },
+		{ "header_register_callback", vm_builtin_header_register_callback },
 		{ "connection_status",  vm_builtin_connection_status  },
 		{ "connection_aborted", vm_builtin_connection_aborted },
 		{ "ignore_user_abort",  vm_builtin_ignore_user_abort  },
