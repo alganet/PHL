@@ -1202,11 +1202,43 @@ PH7_PRIVATE sxi32 PH7_MemObjToObject(ph7_value *pObj)
 		}
 		pStd->iRef = 1;
 		if( pObj->iFlags & MEMOBJ_HASHMAP ){
-			/* Array: one dynamic property per entry. */
+			/* Array: one dynamic property per entry. An element that IS a reference
+			 * hands the property its slot rather than a copy -- php keeps the
+			 * reference, so `(object)['k' => &$v]` and $v stay one variable -- and
+			 * that needs the element's own slot, which the walker's temporaries
+			 * do not carry. Every other element is copied as before. */
+			ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
+			ph7_hashmap_node *pNode = pMap->pFirst;
+			sxu32 n = pMap->nEntry;
 			struct VmObjCastData sData;
 			sData.pVm = pVm;
 			sData.pStd = pStd;
-			ph7_array_walk(pObj,VmArrayToObjectWalk,&sData);
+			while( n > 0 && pNode ){
+				ph7_hashmap_node *pNext = pNode->pPrev; /* reverse link -- insertion order */
+				if( PH7_VmSlotRefCount(pVm,pNode->nValIdx) >= 2 ){
+					ph7_value sKey;
+					VmClassAttr *pVmAttr = 0;
+					PH7_MemObjInit(pVm,&sKey);
+					PH7_HashmapExtractNodeKey(pNode,&sKey);
+					PH7_MemObjToString(&sKey);
+					if( PH7_VmCreateDynamicAttr(pVm,pStd,(const char *)SyBlobData(&sKey.sBlob),
+						(sxu32)SyBlobLength(&sKey.sBlob),&pVmAttr) && pVmAttr ){
+						PH7_VmBindAttrRef(pVm,pVmAttr,pNode->nValIdx);
+					}
+					PH7_MemObjRelease(&sKey);
+				}else{
+					ph7_value sKey,sVal;
+					PH7_MemObjInit(pVm,&sKey);
+					PH7_MemObjInit(pVm,&sVal);
+					PH7_HashmapExtractNodeKey(pNode,&sKey);
+					PH7_HashmapExtractNodeValue(pNode,&sVal,TRUE);
+					VmArrayToObjectWalk(&sKey,&sVal,&sData);
+					PH7_MemObjRelease(&sKey);
+					PH7_MemObjRelease(&sVal);
+				}
+				pNode = pNext;
+				n--;
+			}
 		}else if( (pObj->iFlags & MEMOBJ_NULL) == 0 ){
 			/* Scalar (int/float/bool/string): a single "scalar" property. */
 			ph7_value *pSlot = PH7_VmCreateDynamicAttr(pVm,pStd,"scalar",sizeof("scalar")-1,0);

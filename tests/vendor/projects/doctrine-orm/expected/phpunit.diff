@@ -1,6 +1,6 @@
 --- php
 +++ phl
-@@ -5,67 +5,3251 @@
+@@ -5,67 +5,3241 @@
  
  ..............................................
  Using DB driver Doctrine\DBAL\Logging\Driver
@@ -93,9 +93,8 @@
  ............................................................. 3172 / 3485 ( 91%)
  ............................................................. 3233 / 3485 ( 92%)
  ............................................................. 3294 / 3485 ( 94%)
--.................SS.....................S.................... 3355 / 3485 ( 96%)
+ .................SS.....................S.................... 3355 / 3485 ( 96%)
 -............................................................. 3416 / 3485 ( 98%)
-+.................SS........F............S.................... 3355 / 3485 ( 96%)
 +..........W.................................................. 3416 / 3485 ( 98%)
  ..SS......................................................... 3477 / 3485 ( 99%)
  ........                                                      3485 / 3485 (100%)
@@ -3111,7 +3110,7 @@
 +
 +--
 +
-+There were 2 failures:
++There was 1 failure:
 +
 +1) Doctrine\Tests\ORM\Functional\SecondLevelCacheManyToManyTest::testReadOnlyCollection
 +Failed asserting that exception of type "Error" matches expected exception "Doctrine\ORM\Cache\Exception\CacheException". Message was: "ReflectionClass::newLazyGhost() is not supported by PHL (no lazy objects)" at
@@ -3122,16 +3121,6 @@
 +@ROOT@/src/EntityManager.php:366
 +@ROOT@/tests/Tests/ORM/Functional/SecondLevelCacheManyToManyTest.php:209
 +.
-+
-+2) Doctrine\Tests\ORM\Tools\DebugTest::testExportObjectWithReference
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'tab'
-++'bar'
-+
-+@ROOT@/tests/Tests/ORM/Tools/DebugTest.php:44
 +
 +--
 +
@@ -3290,5 +3279,5 @@
 +  @ROOT@/tests/Tests/ORM/Tools/Pagination/LimitSubqueryOutputWalkerTest.php:246
 +
 +ERRORS!
-+Tests: 3485, Assertions: 10508, Errors: 241, Failures: 2, Warnings: 1, Skipped: 60, Incomplete: 2.
++Tests: 3485, Assertions: 10508, Errors: 241, Failures: 1, Warnings: 1, Skipped: 60, Incomplete: 2.
 +@exit@ 2
