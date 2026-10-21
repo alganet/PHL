@@ -207,6 +207,28 @@ static int UnixVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access
 	}
 	return PH7_OK;
 }
+/* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int)
+ *  php's touch() in its own order: access(F_OK), create a missing file, then
+ *  utime() -- with a NULL time for "now", which a writable file someone else
+ *  owns accepts and an explicit stamp does not. */
+static int UnixVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time,int iFlags)
+{
+	zPath = UnixVfsLocalPath(zPath);
+	struct utimbuf ut;
+	if( access(zPath,F_OK) != 0 ){
+		FILE *pFile = fopen(zPath,"w");
+		if( pFile == 0 ){
+			return -1;
+		}
+		fclose(pFile);
+	}
+	ut.actime  = (time_t)access_time;
+	ut.modtime = (time_t)touch_time;
+	if( utime(zPath,(iFlags & PH7_VFS_TOUCH_NOW) ? 0 : &ut) != 0 ){
+		return -2;
+	}
+	return PH7_OK;
+}
 /* ph7_int64 (*xFileAtime)(const char *) */
 static ph7_int64 UnixVfs_FileAtime(const char *zPath)
 {
@@ -740,7 +762,8 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	UnixVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
 	UnixVfs_Environ, /* int (*xEnviron)(ph7_context *) */
-	UnixVfs_Owner    /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	UnixVfs_Owner,   /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	UnixVfs_TouchEx  /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
 };
 /* UNIX File IO */
 #define PH7_UNIX_OPEN_MODE	0640 /* Default open mode */

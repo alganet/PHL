@@ -429,6 +429,7 @@ struct ph7_vfs
 	int (*xEnviron)(ph7_context *);                  /* Whole environment as a name => value array */
 	/* Version 4 */
 	int (*xOwner)(const char *,const char *,ph7_int64,int); /* Changes owner or group, by name or id */
+	int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int);   /* touch(): create if missing, then stamp */
 };
 /*
  * xOwner() flags. The name is a user (group) NAME and nothing else; a NULL name
@@ -438,6 +439,13 @@ struct ph7_vfs
  */
 #define PH7_VFS_OWNER_GROUP 0x01
 #define PH7_VFS_OWNER_LINK  0x02
+/*
+ * xTouchEx() flags. NOW stamps the current time the way utime(path, NULL) does,
+ * which needs only WRITE permission where an explicit stamp needs ownership.
+ * A missing file is created first; a failed create answers -1, a failed stamp
+ * -2, both with errno set.
+ */
+#define PH7_VFS_TOUCH_NOW   0x01
 /* Current PH7 IO stream structure version. */
 #define PH7_IO_STREAM_VERSION 1
 /*

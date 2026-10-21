@@ -816,6 +816,56 @@ static int WinVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access_
 	HeapFree(GetProcessHeap(),0,pConverted);
 	return rc ? PH7_OK : -1;
 }
+/* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int)
+ *  php's touch() order: a missing file is created first (a failure answers -1),
+ *  then stamped (-2). NOW is the current system time. */
+static int WinVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time,int iFlags)
+{
+	FILETIME sTouch,sAccess;
+	void *pConverted;
+	HANDLE pHandle;
+	BOOL rc;
+	zPath = WinVfsLocalPath(zPath);
+	pConverted = convertUtf8Filename(zPath);
+	if( pConverted == 0 ){
+		return -1;
+	}
+	if( GetFileAttributesW((LPCWSTR)pConverted) == INVALID_FILE_ATTRIBUTES ){
+		pHandle = CreateFileW((LPCWSTR)pConverted,GENERIC_WRITE,
+			FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL,0);
+		if( pHandle == INVALID_HANDLE_VALUE ){
+			WinVfsMapErrno();
+			HeapFree(GetProcessHeap(),0,pConverted);
+			return -1;
+		}
+		CloseHandle(pHandle);
+	}
+	/* FILE_FLAG_BACKUP_SEMANTICS lets a DIRECTORY be stamped, as php's win32
+	 * utime does. */
+	pHandle = CreateFileW((LPCWSTR)pConverted,FILE_WRITE_ATTRIBUTES,
+		FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_EXISTING,
+		FILE_ATTRIBUTE_NORMAL|FILE_FLAG_BACKUP_SEMANTICS,0);
+	HeapFree(GetProcessHeap(),0,pConverted);
+	if( pHandle == INVALID_HANDLE_VALUE ){
+		WinVfsMapErrno();
+		return -2;
+	}
+	if( iFlags & PH7_VFS_TOUCH_NOW ){
+		GetSystemTimeAsFileTime(&sTouch);
+		sAccess = sTouch;
+	}else{
+		convertUnixTimeToWindowsTime(touch_time,&sTouch);
+		convertUnixTimeToWindowsTime(access_time,&sAccess);
+	}
+	/* SetFileTime(hFile, creation, lastAccess, lastWrite) */
+	rc = SetFileTime(pHandle,0,&sAccess,&sTouch);
+	if( !rc ){
+		WinVfsMapErrno();
+	}
+	CloseHandle(pHandle);
+	return rc ? PH7_OK : -2;
+}
 /* ph7_int64 (*xFileAtime)(const char *) */
 static ph7_int64 WinVfs_FileAtime(const char *zPath)
 {
@@ -1521,7 +1571,8 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	WinVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
 	WinVfs_Environ, /* int (*xEnviron)(ph7_context *) */
-	0  /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	0, /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	WinVfs_TouchEx   /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
 };
 /* Windows file IO */
 #ifndef INVALID_SET_FILE_POINTER

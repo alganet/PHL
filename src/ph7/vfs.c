@@ -2069,6 +2069,18 @@ static int PH7_vfs_unlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * touch()'s "now": php hands utime() a NULL time only when the caller named no
+ * time at all, and that call needs only write permission where a stamp needs
+ * ownership.
+ */
+static int VfsTouchFlags(int nArg,ph7_value **apArg)
+{
+	if( (nArg < 2 || ph7_value_is_null(apArg[1])) && (nArg < 3 || ph7_value_is_null(apArg[2])) ){
+		return PH7_VFS_TOUCH_NOW;
+	}
+	return 0;
+}
+/*
  * Whether chown()'s second argument is an ID rather than a NAME: php's
  * `string|int` takes an int (a bool or an integral float in range coerce to
  * one), and a string is a name however it reads -- chown($f, "1000") looks up
@@ -2136,7 +2148,7 @@ static int VfsCallOwner(ph7_context *pCtx,const char *zPath,ph7_value *pArg,int 
  * ---------------------------------------------------------------------------
  */
 static int VfsFileUrlMetadata(ph7_context *pCtx,const char *zUrl,int iOption,
-	ph7_value *pArg,ph7_int64 nMtime,ph7_int64 nAtime)
+	ph7_value *pArg,ph7_int64 nMtime,ph7_int64 nAtime,int iTouchFlags)
 {
 	const char *zFunc = ph7_function_name(pCtx);
 	const char *zPath;
@@ -2161,11 +2173,15 @@ static int VfsFileUrlMetadata(ph7_context *pCtx,const char *zUrl,int iOption,
 	errno = 0;
 	switch( iOption ){
 	case PH7_STREAM_META_TOUCH:
-		if( pVfs == 0 || pVfs->xTouch == 0 ){
+		if( pVfs && pVfs->iVersion >= 4 && pVfs->xTouchEx ){
+			rc = pVfs->xTouchEx(zPath,nMtime,nAtime,iTouchFlags);
+			bExists = rc != -1;
+		}else if( pVfs && pVfs->xTouch ){
+			bExists = pVfs->xFileExists ? pVfs->xFileExists(zPath) == PH7_OK : 1;
+			rc = pVfs->xTouch(zPath,nMtime,nAtime);
+		}else{
 			break;
 		}
-		bExists = pVfs->xFileExists ? pVfs->xFileExists(zPath) == PH7_OK : 1;
-		rc = pVfs->xTouch(zPath,nMtime,nAtime);
 		if( rc != PH7_OK && !bExists ){
 			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Unable to create file %s because %s",
 				zFunc,zPath,zPath,VfsStrerror(errno));
@@ -2259,7 +2275,7 @@ static int PH7_vfs_chmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	if( VfsFileUrlMetadata(pCtx,ph7_value_to_string(apArg[0],0),PH7_STREAM_META_ACCESS,
-		apArg[1],0,0) ){
+		apArg[1],0,0,0) ){
 		return PH7_OK;
 	}
 	/* Point to the underlying vfs */
@@ -2351,7 +2367,7 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 		int iOption = bGroup
 			? (bId ? PH7_STREAM_META_GROUP : PH7_STREAM_META_GROUP_NAME)
 			: (bId ? PH7_STREAM_META_OWNER : PH7_STREAM_META_OWNER_NAME);
-		if( VfsFileUrlMetadata(pCtx,ph7_value_to_string(apArg[0],0),iOption,apArg[1],0,0) ){
+		if( VfsFileUrlMetadata(pCtx,ph7_value_to_string(apArg[0],0),iOption,apArg[1],0,0,0) ){
 			return PH7_OK;
 		}
 	}
@@ -3582,10 +3598,25 @@ static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
 		nAccess = ph7_value_to_int64(apArg[2]);
 	}
-	if( VfsFileUrlMetadata(pCtx,zFile,PH7_STREAM_META_TOUCH,0,nTime,nAccess) ){
+	if( VfsFileUrlMetadata(pCtx,zFile,PH7_STREAM_META_TOUCH,0,nTime,nAccess,
+		VfsTouchFlags(nArg,apArg)) ){
 		return PH7_OK;
 	}
 	errno = 0;
+	if( pVfs->iVersion >= 4 && pVfs->xTouchEx ){
+		/* php's order, and its two sentences: a file it could not CREATE, and
+		 * one that exists but would not take the stamp. */
+		rc = pVfs->xTouchEx(zFile,nTime,nAccess,VfsTouchFlags(nArg,apArg));
+		if( rc == -1 ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to create file %s because %s",
+				ph7_function_name(pCtx),zFile ? zFile : "",VfsStrerror(errno));
+		}else if( rc != PH7_OK ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Utime failed: %s",
+				ph7_function_name(pCtx),VfsStrerror(errno));
+		}
+		ph7_result_bool(pCtx,rc == PH7_OK);
+		return PH7_OK;
+	}
 	rc = pVfs->xTouch(zFile,nTime,nAccess);
 	if( rc != PH7_OK ){
 		/* php's own sentence for this one, which names both the path and the
@@ -5518,7 +5549,8 @@ static const ph7_vfs null_vfs __attribute__((unused)) = {
 	0, /* int (*xExec)(const char *,ph7_context *) */
 	0, /* int (*xReadlink)(const char *,ph7_context *) */
 	0, /* int (*xEnviron)(ph7_context *) */
-	0  /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	0, /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
+	0  /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
 };
 /* Windows VFS implementation moved to vfs_win.c */
 /* Unix VFS implementation moved to vfs_unix.c */
