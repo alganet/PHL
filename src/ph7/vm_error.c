@@ -4449,6 +4449,15 @@ PH7_PRIVATE sxi32 PH7_VmEmitCompileDiagnostic(ph7_vm *pVm,sxi32 iErr,const char 
 		SyBlobRelease(&sHold);
 		return SXRET_OK;
 	}
+	if( pVm->nErrSuppress > 0 && iErr != 1 /* E_ERROR */ && iErr != 4 /* E_PARSE */
+	 && iErr != 64 /* E_COMPILE_ERROR */ ){
+		/* A unit compiled inside `@` -- `@include 'x.php'`, an autoloader called
+		 * from `@class_exists()` -- compiles under the expression's suppression, as
+		 * php's does: the handler and error_get_last() have already seen it, and
+		 * nothing is printed. php 8's `@` never hides a fatal. */
+		SyBlobRelease(&sHold);
+		return SXRET_OK;
+	}
 	if( pVm->bLogErrors ){
 		SyBlobInit(&sCopy,&pVm->sAllocator);
 		SyBlobFormat(&sCopy,"PHP %s:  ",zLabel);
