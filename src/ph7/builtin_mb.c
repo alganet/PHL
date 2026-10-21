@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "ph7int.h"
+#include <stdlib.h>  /* strtol: mbstring.substitute_character */
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 /*
  * mb_* multibyte string functions, UTF-8 only (the recorded
@@ -3520,99 +3521,301 @@ static void MbIniWarn(ph7_vm *pVm,const char *zFunc,int bStartup,const char *zMs
 		PH7_VmThrowWarningFmt(pVm,"%s(): %s",zFunc,zMsg);
 	}
 }
-static void MbIniSetInternal(ph7_vm *pVm,const char *zFunc,int bStartup)
+/* The internal encoding from a NAME (php's _php_mb_ini_mbstring_internal_
+ * encoding_set): a name it does not know warns and is UTF-8; the regex side
+ * takes the name only when it knows it, and keeps what it had otherwise. */
+static void MbIniInternalFrom(ph7_vm *pVm,const char *zName,int nName,const char *zFunc,int bStartup)
 {
-	SyBlob sName;
-	const char *zName;
-	int nName,iName;
-	SyBlobInit(&sName,&pVm->sAllocator);
-	MbIniEncodingName(pVm,"internal_encoding",&sName);
-	zName = (const char *)SyBlobData(&sName);
-	nName = (int)SyStrlen(zName);
-	iName = MbEncodingNameId(zName,nName);
+	int iName = MbEncodingNameId(zName,nName);
 	if( iName < 0 ){
 		char zMsg[512];
-		SyBufferFormat(zMsg,sizeof(zMsg),"Unknown encoding \"%s\" in ini setting",zName);
+		SyBufferFormat(zMsg,sizeof(zMsg),"Unknown encoding \"%.*s\" in ini setting",nName,zName);
 		MbIniWarn(pVm,zFunc,bStartup,zMsg);
 		iName = 0;   /* falls back to UTF-8 */
 	}
 	pVm->iMbEncoding = iName;
 #ifdef PH7_ENABLE_PCRE
 	{
-		/* the regex side takes the NAME, and keeps what it had when it does not
-		 * know it (php_mb_regex_set_mbctype) */
 		int iRe = PH7_MbReEncodingLookup(zName,nName);
 		if( iRe >= 0 ){
 			pVm->iMbReEnc = iRe;
 		}
 	}
 #endif
+}
+static void MbIniSetInternal(ph7_vm *pVm,const char *zFunc,int bStartup)
+{
+	SyBlob sName;
+	SyBlobInit(&sName,&pVm->sAllocator);
+	MbIniEncodingName(pVm,"internal_encoding",&sName);
+	MbIniInternalFrom(pVm,(const char *)SyBlobData(&sName),(int)SyStrlen((const char *)SyBlobData(&sName)),
+		zFunc,bStartup);
 	SyBlobRelease(&sName);
+}
+/* The output encoding from a name: answers 0, changing nothing, for one php
+ * does not know (php_mb_get_encoding_or_pass). */
+static int MbIniOutputFrom(ph7_vm *pVm,const char *zName,int nName)
+{
+	int iName;
+	if( MbIsPassName(zName,nName) ){
+		pVm->iMbHttpOutput = MB_NAME_PASS;
+		return 1;
+	}
+	iName = MbEncodingNameId(zName,nName);
+	if( iName < 0 ){
+		return 0;
+	}
+	pVm->iMbHttpOutput = iName;
+	return 1;
 }
 static void MbIniSetOutput(ph7_vm *pVm)
 {
 	SyBlob sName;
-	const char *zName;
-	int iName;
 	SyBlobInit(&sName,&pVm->sAllocator);
 	MbIniEncodingName(pVm,"output_encoding",&sName);
-	zName = (const char *)SyBlobData(&sName);
-	if( MbIsPassName(zName,(int)SyStrlen(zName)) ){
-		pVm->iMbHttpOutput = MB_NAME_PASS;
-	}else if( (iName = MbEncodingNameId(zName,(int)SyStrlen(zName))) >= 0 ){
-		pVm->iMbHttpOutput = iName;
-	}
+	(void)MbIniOutputFrom(pVm,(const char *)SyBlobData(&sName),(int)SyStrlen((const char *)SyBlobData(&sName)));
 	SyBlobRelease(&sName);
+}
+/*
+ * php_mb_parse_encoding_list(): a comma LIST, each token trimmed, `auto` the
+ * neutral language's detect order (ASCII, UTF-8), an empty token skipped.
+ * bDetect selects the id space: detect ids (the detect order) or encoding name
+ * ids (the HTTP input list). Answers the count, or -1 with the bad token.
+ */
+static int MbIniParseList(const char *z,int n,int bDetect,int *aOut,int nMax,const char **pzBad,int *pnBad)
+{
+	int nOut = 0,i,iStart = 0;
+	for( i = 0 ; i <= n ; i++ ){
+		const char *zTok;
+		int t;
+		if( i < n && z[i] != ',' ){
+			continue;
+		}
+		zTok = &z[iStart];
+		t = i - iStart;
+		iStart = i + 1;
+		while( t > 0 && (zTok[0] == ' ' || zTok[0] == '\t') ){ zTok++; t--; }
+		while( t > 0 && (zTok[t-1] == ' ' || zTok[t-1] == '\t') ){ t--; }
+		if( t < 1 ){
+			continue;
+		}
+		if( MbNameIsAuto(zTok,t) ){
+			if( nOut < nMax ){ aOut[nOut++] = bDetect ? 0 : MbEncodingNameId("ASCII",5); }
+			if( nOut < nMax ){ aOut[nOut++] = bDetect ? 1 : 0; }
+			continue;
+		}
+		{
+			int id = bDetect ? MbDetectEncId(zTok,t) : MbEncodingNameId(zTok,t);
+			if( id < 0 ){
+				*pzBad = zTok;
+				*pnBad = t;
+				return -1;
+			}
+			if( nOut < nMax ){
+				aOut[nOut++] = id;
+			}
+		}
+	}
+	return nOut;
+}
+/* The input LIST from a value: "pass" alone is the pass list. Answers 0, the
+ * list unchanged, for a bad token (warned) or an empty list. */
+static int MbIniInputFrom(ph7_vm *pVm,const char *z,int n,const char *zFunc,int bStartup)
+{
+	int aList[SX_ARRAYSIZE(pVm->aMbHttpInput)];
+	const char *zBad = 0;
+	int nBad = 0,nList;
+	if( n == 4 && SyMemcmp(z,"pass",4) == 0 ){
+		pVm->aMbHttpInput[0] = MB_NAME_PASS;
+		pVm->nMbHttpInput = 1;
+		return 1;
+	}
+	nList = MbIniParseList(z,n,0,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
+	if( nList < 0 ){
+		char zMsg[512];
+		SyBufferFormat(zMsg,sizeof(zMsg),"INI setting contains invalid encoding \"%.*s\"",nBad,zBad);
+		MbIniWarn(pVm,zFunc,bStartup,zMsg);
+		return 0;
+	}
+	if( nList < 1 ){
+		return 0;
+	}
+	SyMemcpy(aList,pVm->aMbHttpInput,(sxu32)(nList * (int)sizeof(int)));
+	pVm->nMbHttpInput = nList;
+	return 1;
 }
 static void MbIniSetInput(ph7_vm *pVm,const char *zFunc,int bStartup)
 {
-	int aList[SX_ARRAYSIZE(pVm->aMbHttpInput)];
-	int nList = 0,bOk = 1;
-	const char *z,*zEnd;
 	SyBlob sName;
 	SyBlobInit(&sName,&pVm->sAllocator);
 	MbIniEncodingName(pVm,"input_encoding",&sName);
-	z = (const char *)SyBlobData(&sName);
-	if( SyStrlen(z) == 4 && SyMemcmp(z,"pass",4) == 0 ){
-		aList[nList++] = MB_NAME_PASS;
-	}else{
-		zEnd = z + SyStrlen(z);
-		while( z <= zEnd && bOk ){
-			const char *zTok = z,*zStop;
-			while( z < zEnd && *z != ',' ){
-				z++;
-			}
-			zStop = z;
-			while( zTok < zStop && (*zTok == ' ' || *zTok == '\t') ){ zTok++; }
-			while( zStop > zTok && (zStop[-1] == ' ' || zStop[-1] == '\t') ){ zStop--; }
-			if( zStop - zTok == 4 && SyStrnicmp(zTok,"auto",4) == 0 ){
-				/* the neutral language's detect order */
-				int iAscii = MbEncodingNameId("ASCII",5);
-				if( nList < (int)SX_ARRAYSIZE(aList) ){ aList[nList++] = iAscii; }
-				if( nList < (int)SX_ARRAYSIZE(aList) ){ aList[nList++] = 0; }
-			}else{
-				int iName = MbEncodingNameId(zTok,(int)(zStop - zTok));
-				if( iName < 0 ){
-					char zMsg[512];
-					SyBufferFormat(zMsg,sizeof(zMsg),"INI setting contains invalid encoding \"%.*s\"",
-						(int)(zStop - zTok),zTok);
-					MbIniWarn(pVm,zFunc,bStartup,zMsg);
-					bOk = 0;
-					break;
-				}
-				if( nList < (int)SX_ARRAYSIZE(aList) ){
-					aList[nList++] = iName;
-				}
-			}
-			z++;   /* past the comma, or past the end */
-		}
-	}
-	if( bOk && nList > 0 ){
-		SyMemcpy(aList,pVm->aMbHttpInput,(sxu32)(nList * (int)sizeof(int)));
-		pVm->nMbHttpInput = nList;
-	}
+	(void)MbIniInputFrom(pVm,(const char *)SyBlobData(&sName),(int)SyStrlen((const char *)SyBlobData(&sName)),
+		zFunc,bStartup);
 	SyBlobRelease(&sName);
 }
+/* The names mbstring.language takes (libmbfl's nls table: name or short name,
+ * case-insensitive). */
+static int MbIniLanguageKnown(const char *z,int n)
+{
+	static const char *const azLang[] = {
+		"uni","neutral","Japanese","ja","Korean","ko","Simplified Chinese","zh-cn",
+		"Traditional Chinese","zh-tw","English","en","German","de","Russian","ru",
+		"Ukrainian","ua","Armenian","hy","Turkish","tr"
+	};
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(azLang) ; i++ ){
+		if( (int)SyStrlen(azLang[i]) == n && SyStrnicmp(azLang[i],z,(sxu32)n) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+#define MB_INI_IS(zDir) (nName == (int)sizeof(zDir)-1 && SyMemcmp(zName,zDir,sizeof(zDir)-1) == 0)
+/*
+ * A `-d` value php's startup handler refuses: the directive goes back to its
+ * default. mbstring.language takes only its table's names (silently);
+ * mbstring.detect_order a list of known encodings (a bad token is php's
+ * startup warning, an empty list a silent refusal). Answers 0 to refuse.
+ */
+PH7_PRIVATE int PH7_MbIniStartupAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal)
+{
+	if( MB_INI_IS("mbstring.language") ){
+		return MbIniLanguageKnown(zVal,nVal);
+	}
+	if( MB_INI_IS("mbstring.detect_order") ){
+		int aList[16];
+		const char *zBad = 0;
+		int nBad = 0,nList = MbIniParseList(zVal,nVal,1,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
+		if( nList < 0 ){
+			char zMsg[512];
+			SyBufferFormat(zMsg,sizeof(zMsg),"INI setting contains invalid encoding \"%.*s\"",nBad,zBad);
+			MbIniWarn(pVm,0,1,zMsg);
+			return 0;
+		}
+		return nList > 0;
+	}
+	return 1;
+}
+/*
+ * ini_set() of one of the mbstring.* directives, BEFORE it is written: the
+ * deprecation the three old ones say, and php's refusals. Answers 1 to take
+ * the value, 0 to refuse it, -1 for a directive with no rule of its own here.
+ */
+PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,
+	const char *zVal,int nVal,const char *zWho)
+{
+	char zMsg[512];
+	const char *zBad = 0;
+	int nBad = 0,aList[16];
+	if( MB_INI_IS("mbstring.internal_encoding") || MB_INI_IS("mbstring.http_input")
+	 || MB_INI_IS("mbstring.http_output") ){
+		SyBufferFormat(zMsg,sizeof(zMsg),"%s: Use of %.*s is deprecated",zWho,nName,zName);
+		PH7_VmThrowError(pVm,0,8192 /* E_DEPRECATED */,zMsg);
+		if( MB_INI_IS("mbstring.http_output") && nVal > 0 && !MbIsPassName(zVal,nVal)
+		 && MbEncodingNameId(zVal,nVal) < 0 ){
+			return 0;
+		}
+		if( MB_INI_IS("mbstring.http_input") && nVal > 0 && !(nVal == 4 && SyMemcmp(zVal,"pass",4) == 0) ){
+			int nList = MbIniParseList(zVal,nVal,0,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
+			if( nList < 0 ){
+				SyBufferFormat(zMsg,sizeof(zMsg),"%s: INI setting contains invalid encoding \"%.*s\"",
+					zWho,nBad,zBad);
+				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+				return 0;
+			}
+			if( nList < 1 ){
+				return 0;
+			}
+		}
+		return 1;
+	}
+	if( MB_INI_IS("mbstring.detect_order") ){
+		int nList = MbIniParseList(zVal,nVal,1,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
+		if( nList < 0 ){
+			SyBufferFormat(zMsg,sizeof(zMsg),"%s: INI setting contains invalid encoding \"%.*s\"",
+				zWho,nBad,zBad);
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			return 0;
+		}
+		return nList > 0;
+	}
+	if( MB_INI_IS("mbstring.language") ){
+		return MbIniLanguageKnown(zVal,nVal);
+	}
+	return -1;
+}
+/*
+ * ...and what a written mbstring.* directive does to the state. The three old
+ * ones latch their encoding (empty unlatches it and derives it again from
+ * default_charset); substitute_character takes "none", "long", "entity" or a
+ * number strtol() reads whole, in any base, and anything else turns the mode
+ * to a character while keeping the one it had. detect_order and language move
+ * nothing once the run has started -- php copies them at request startup.
+ */
+PH7_PRIVATE int PH7_MbIniDirectiveSet(ph7_vm *pVm,const char *zName,int nName,
+	const char *zVal,int nVal,const char *zFunc)
+{
+	char zBuf[256];
+	if( nVal >= (int)sizeof(zBuf) ){
+		nVal = (int)sizeof(zBuf) - 1;
+	}
+	SyMemcpy(zVal,zBuf,(sxu32)nVal);
+	zBuf[nVal] = 0;
+	if( MB_INI_IS("mbstring.internal_encoding") ){
+		if( nVal > 0 ){
+			pVm->bMbInternalSet = 1;
+			MbIniInternalFrom(pVm,zBuf,nVal,zFunc,0);
+		}else{
+			pVm->bMbInternalSet = 0;
+			MbIniSetInternal(pVm,zFunc,0);
+		}
+		return 1;
+	}
+	if( MB_INI_IS("mbstring.http_output") ){
+		if( nVal > 0 ){
+			pVm->bMbHttpOutputSet = 1;
+			(void)MbIniOutputFrom(pVm,zBuf,nVal);
+		}else{
+			pVm->bMbHttpOutputSet = 0;
+			MbIniSetOutput(pVm);
+		}
+		return 1;
+	}
+	if( MB_INI_IS("mbstring.http_input") ){
+		if( nVal > 0 ){
+			pVm->bMbHttpInputSet = 1;
+			(void)MbIniInputFrom(pVm,zBuf,nVal,zFunc,0);
+		}else{
+			pVm->bMbHttpInputSet = 0;
+			MbIniSetInput(pVm,zFunc,0);
+		}
+		return 1;
+	}
+	if( MB_INI_IS("mbstring.substitute_character") ){
+		if( !pVm->bIniStartupDone ){
+			return 1;   /* php's startup value never reaches the request */
+		}
+		if( nVal == 4 && SyStrnicmp(zBuf,"none",4) == 0 ){
+			pVm->iMbSubstMode = MB_SUBST_NONE;
+		}else if( nVal == 4 && SyStrnicmp(zBuf,"long",4) == 0 ){
+			pVm->iMbSubstMode = MB_SUBST_LONG;
+		}else if( nVal == 6 && SyStrnicmp(zBuf,"entity",6) == 0 ){
+			pVm->iMbSubstMode = MB_SUBST_ENTITY;
+		}else{
+			pVm->iMbSubstMode = MB_SUBST_CHAR;
+			if( nVal > 0 ){
+				char *zEnd = 0;
+				long c = strtol(zBuf,&zEnd,0);
+				if( zEnd && *zEnd == 0 ){
+					pVm->iMbSubstitute = (sxi32)c;
+				}
+			}
+		}
+		return 1;
+	}
+	return 0;
+}
+#undef MB_INI_IS
 /* php_internal_encoding_changed: one of default_charset, internal_encoding,
  * input_encoding or output_encoding was written. Before the run starts the
  * startup pass below has not happened yet, and does all of this itself. */
@@ -3627,23 +3830,101 @@ PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc)
 	if( !pVm->bMbHttpOutputSet ){
 		MbIniSetOutput(pVm);
 	}
-	MbIniSetInput(pVm,zFunc,0);
+	if( !pVm->bMbHttpInputSet ){
+		MbIniSetInput(pVm,zFunc,0);
+	}
 }
 /* mbstring's startup: the output starts as "pass" and the input list empty,
  * which is what a bad name leaves behind; then the ini entries are read in
  * their registration order (input, output, internal) and the change hook runs
  * once more (internal, output, input) -- which is why php says each warning
  * TWICE at startup, the second pair in the opposite order. */
+static void MbIniStartupDeprecated(ph7_vm *pVm,const char *zDirective)
+{
+	char zMsg[256];
+	SyBufferFormat(zMsg,sizeof(zMsg),"PHP Startup: Use of %s is deprecated",zDirective);
+	PH7_VmIniStartupDeprecation(pVm,zMsg);
+}
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 {
+	SyBlob sVal;
+	const char *zVal;
+	int nVal;
+	SyBlobInit(&sVal,&pVm->sAllocator);
 	pVm->iMbHttpOutput = MB_NAME_PASS;
 	pVm->nMbHttpInput = 0;
-	MbIniSetInput(pVm,0,1);
-	MbIniSetOutput(pVm);
-	MbIniSetInternal(pVm,0,1);
-	MbIniSetInternal(pVm,0,1);
-	MbIniSetOutput(pVm);
-	MbIniSetInput(pVm,0,1);
+	/* mbstring.detect_order: a startup value IS the order the run starts with */
+	if( PH7_VmIniIsSet(pVm,"mbstring.detect_order",&sVal) ){
+		int aList[16],nList;
+		const char *zBad = 0;
+		int nBad = 0;
+		zVal = (const char *)SyBlobData(&sVal);
+		nVal = (int)SyBlobLength(&sVal);
+		/* a bad list was refused, and warned about, when the value came in */
+		nList = MbIniParseList(zVal,nVal,1,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
+		if( nList > 0 ){
+			int i;
+			if( nList > (int)sizeof(pVm->aMbDetectOrder) ){
+				nList = (int)sizeof(pVm->aMbDetectOrder);
+			}
+			for( i = 0 ; i < nList ; i++ ){
+				pVm->aMbDetectOrder[i] = (sxu8)aList[i];
+			}
+			pVm->nMbDetectOrder = (sxu8)nList;
+		}
+	}
+	/* the three in their registration order: input, output, internal -- a set
+	 * one latches (even when php then refuses its value) */
+	if( PH7_VmIniIsSet(pVm,"mbstring.http_input",&sVal) ){
+		MbIniStartupDeprecated(pVm,"mbstring.http_input");
+		zVal = (const char *)SyBlobData(&sVal);
+		nVal = (int)SyBlobLength(&sVal);
+		/* a value php refuses puts the directive back to its default, which
+		 * derives the list: it latches only when it was taken */
+		if( nVal > 0 && MbIniInputFrom(pVm,zVal,nVal,0,1) ){
+			pVm->bMbHttpInputSet = 1;
+		}else{
+			MbIniSetInput(pVm,0,1);
+		}
+	}else{
+		MbIniSetInput(pVm,0,1);
+	}
+	if( PH7_VmIniIsSet(pVm,"mbstring.http_output",&sVal) ){
+		MbIniStartupDeprecated(pVm,"mbstring.http_output");
+		zVal = (const char *)SyBlobData(&sVal);
+		nVal = (int)SyBlobLength(&sVal);
+		if( nVal > 0 && MbIniOutputFrom(pVm,zVal,nVal) ){
+			pVm->bMbHttpOutputSet = 1;
+		}else{
+			MbIniSetOutput(pVm);
+		}
+	}else{
+		MbIniSetOutput(pVm);
+	}
+	if( PH7_VmIniIsSet(pVm,"mbstring.internal_encoding",&sVal) ){
+		MbIniStartupDeprecated(pVm,"mbstring.internal_encoding");
+		zVal = (const char *)SyBlobData(&sVal);
+		nVal = (int)SyBlobLength(&sVal);
+		if( nVal > 0 ){
+			pVm->bMbInternalSet = 1;
+			MbIniInternalFrom(pVm,zVal,nVal,0,1);
+		}else{
+			MbIniSetInternal(pVm,0,1);
+		}
+	}else{
+		MbIniSetInternal(pVm,0,1);
+	}
+	/* ...and the change hook once more, for what no directive latched */
+	if( !pVm->bMbInternalSet ){
+		MbIniSetInternal(pVm,0,1);
+	}
+	if( !pVm->bMbHttpOutputSet ){
+		MbIniSetOutput(pVm);
+	}
+	if( !pVm->bMbHttpInputSet ){
+		MbIniSetInput(pVm,0,1);
+	}
+	SyBlobRelease(&sVal);
 }
 /*
  * bool mb_parse_str(string $string, array &$result)
@@ -3734,6 +4015,10 @@ PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value 
 					if( iDetect >= 0 ){
 						MbDetectConsider(&sConv.sAcc,iDetect);
 					}
+				}
+				if( sConv.sAcc.iBestEnc >= 0 && sConv.sAcc.iBestErr > 0
+				 && PH7_VmIniGetInt(pVm,"mbstring.strict_detection",0) != 0 ){
+					sConv.sAcc.iBestEnc = -1;   /* strict: a candidate with an error is out */
 				}
 				if( sConv.sAcc.iBestEnc < 0 ){
 					ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Unable to detect encoding");

@@ -139,6 +139,21 @@ static const struct {
 	{ "max_input_time",           "-1",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_nesting_level",  "64",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_vars",           "1000",       VM_INI_PERDIR|VM_INI_SYSTEM },
+	/* ext/mbstring's own, php's defaults. The three old encoding directives
+	 * still latch what they name (PH7_MbIniDirectiveSet); detect_order is the
+	 * order a run STARTS with; language is checked and kept, its detect-order
+	 * defaults needing encodings PHL does not model. */
+	{ "mbstring.detect_order",    0,            VM_INI_ALL },
+	{ "mbstring.encoding_translation", "0",     VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "mbstring.http_input",      0,            VM_INI_ALL },
+	{ "mbstring.http_output",     0,            VM_INI_ALL },
+	{ "mbstring.http_output_conv_mimetypes", "^(text/|application/xhtml\\+xml)", VM_INI_ALL },
+	{ "mbstring.internal_encoding", 0,          VM_INI_ALL },
+	{ "mbstring.language",        "neutral",    VM_INI_ALL },
+	{ "mbstring.regex_retry_limit", "1000000",  VM_INI_ALL },
+	{ "mbstring.regex_stack_limit", "100000",   VM_INI_ALL },
+	{ "mbstring.strict_detection", "0",         VM_INI_ALL },
+	{ "mbstring.substitute_character", 0,       VM_INI_ALL },
 	{ "memory_limit",             "-1",         VM_INI_ALL },
 #ifdef PH7_ENABLE_OPENSSL
 	/* ext/openssl's two path directives, php's own defaults (both UNSET, the
@@ -302,6 +317,10 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'W',zMsg);
 }
+PH7_PRIVATE void PH7_VmIniStartupDeprecation(ph7_vm *pVm,const char *zMsg)
+{
+	IniStartupQueue(pVm,'D',zMsg);
+}
 static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 {
 	SyBlobAppend(&pVm->sIniStartup,&cKind,sizeof(char));
@@ -326,6 +345,12 @@ static int IniSessionNameBad(const char *zVal,sxu32 nVal)
 }
 static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
 {
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	if( pName->nByte > sizeof("mbstring.")-1 && SyMemcmp(pName->zString,"mbstring.",sizeof("mbstring.")-1) == 0
+	 && !PH7_MbIniStartupAccepted(pVm,pName->zString,(int)pName->nByte,zVal,(int)nVal) ){
+		return 0;
+	}
+#endif
 	if( pName->nByte == sizeof("session.name")-1
 	 && SyMemcmp(pName->zString,"session.name",sizeof("session.name")-1) == 0
 	 && IniSessionNameBad(zVal,nVal) ){
@@ -614,6 +639,13 @@ PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 }
 static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,const char *zFunc)
 {
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	if( pSlot->sName.nByte > sizeof("mbstring.")-1
+	 && SyMemcmp(pSlot->sName.zString,"mbstring.",sizeof("mbstring.")-1) == 0
+	 && PH7_MbIniDirectiveSet(pVm,pSlot->sName.zString,(int)pSlot->sName.nByte,zVal,(int)nVal,zFunc) ){
+		return;
+	}
+#endif
 	if( IniNameIs(pSlot,"default_charset") || IniNameIs(pSlot,"internal_encoding")
 	 || IniNameIs(pSlot,"input_encoding") || IniNameIs(pSlot,"output_encoding") ){
 		/* php's php_internal_encoding_changed hook: mbstring re-derives each of
@@ -780,6 +812,16 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 	const char *zWho)
 {
 	char zMsg[256];
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	if( pSlot->sName.nByte > sizeof("mbstring.")-1
+	 && SyMemcmp(pSlot->sName.zString,"mbstring.",sizeof("mbstring.")-1) == 0 ){
+		int rc = PH7_MbIniValueAccepted(pVm,pSlot->sName.zString,(int)pSlot->sName.nByte,
+			zVal,(int)nVal,zWho);
+		if( rc >= 0 ){
+			return rc;
+		}
+	}
+#endif
 	if( IniNameIs(pSlot,"precision") ){
 		/* Below -1 is refused, in silence. */
 		int iPrecision;
@@ -965,6 +1007,26 @@ PH7_PRIVATE int PH7_VmIniSessionLocked(ph7_vm *pVm,const char *zName,sxu32 nName
  * rule rejects) -- which is exactly what session_start()'s $options reports as
  * `Setting option "%s" failed`.
  */
+/*
+ * Whether the directive holds a value at all -- php's NULL ("unset") is not
+ * the empty string -- copying it into pValue when it does.
+ */
+PH7_PRIVATE int PH7_VmIniIsSet(ph7_vm *pVm,const char *zName,SyBlob *pValue)
+{
+	VmIniSlot *pSlot;
+	if( IniSeed(pVm) != SXRET_OK ){
+		return 0;
+	}
+	pSlot = IniFind(pVm,zName,(sxu32)SyStrlen(zName));
+	if( pSlot == 0 || pSlot->bLocalNull ){
+		return 0;
+	}
+	if( pValue ){
+		SyBlobReset(pValue);
+		SyBlobAppend(pValue,SyBlobData(&pSlot->sLocal),SyBlobLength(&pSlot->sLocal));
+	}
+	return 1;
+}
 PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 	const char *zVal,sxu32 nVal,const char *zWho)
 {
@@ -1058,6 +1120,8 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 		pVm->bNoFrameLoc = 1;
 		if( cKind == 'F' ){
 			PH7_VmFatalError(pVm,"%s",zMsg);
+		}else if( cKind == 'D' ){
+			PH7_VmThrowError(pVm,0,8192 /* E_DEPRECATED */,zMsg);
 		}else{
 			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 		}
