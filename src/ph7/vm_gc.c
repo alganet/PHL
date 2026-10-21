@@ -189,6 +189,52 @@ struct VmGcCtx
 };
 typedef void (*ProcGcVisit)(VmGcCtx *pCtx,void *pChild,int bChildMap,ph7_value *pVal);
 
+/*
+ * A Closure object's captures: the by-value `use ($x)` values and the `$this` it
+ * was made under. They live on the per-instantiation function copy its `$__fn`
+ * names, not in the property table, so a closure stored on the object it closes
+ * over -- `$this->cb = function () { ... }` inside a method -- was a cycle the
+ * walk never saw, and everything the object held stayed alive with it.
+ *
+ * The copy's values are this object's edges only while this object is the copy's
+ * one holder: a second Closure naming it (a clone, a bindTo) or an activation
+ * running it is an outside hold on the same values, and the walk then reports
+ * none of them. A by-reference capture holds a slot, not a value, and is never
+ * one.
+ */
+static void VmGcWalkClosureEnv(VmGcCtx *pCtx,ph7_class_instance *pThis,ProcGcVisit xVisit)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_vm_func_closure_env *aEnv;
+	ph7_vm_func *pFunc;
+	ph7_value *pFn;
+	SyString sAttr;
+	sxu32 n;
+	if( pVm->pClosureClass == 0 || pThis->pClass != pVm->pClosureClass ){
+		return;
+	}
+	SyStringInitFromBuf(&sAttr,"__fn",4);
+	pFn = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+	if( pFn == 0 || (pFn->iFlags & MEMOBJ_STRING) == 0 ){
+		return;
+	}
+	pFunc = PH7_VmRuntimeClosure(&(*pVm),(const char *)SyBlobData(&pFn->sBlob),SyBlobLength(&pFn->sBlob));
+	if( pFunc == 0 || pFunc->nRef != 1 ){
+		return;
+	}
+	aEnv = (ph7_vm_func_closure_env *)SySetBasePtr(&pFunc->aClosureEnv);
+	for( n = 0 ; n < SySetUsed(&pFunc->aClosureEnv) ; ++n ){
+		int bChildMap = 0;
+		void *pChild;
+		if( aEnv[n].nIdx != SXU32_HIGH ){
+			continue;
+		}
+		pChild = VmGcValueTarget(&aEnv[n].sValue,&bChildMap);
+		if( pChild && VmGcCollectable(&(*pVm),pChild,bChildMap) ){
+			xVisit(pCtx,pChild,bChildMap,&aEnv[n].sValue);
+		}
+	}
+}
 static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVisit)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -229,6 +275,7 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 			}
 			pEntry = pNext;
 		}
+		VmGcWalkClosureEnv(pCtx,pThis,xVisit);
 	}
 }
 /* ------------------------------------------------------------------- buffering */

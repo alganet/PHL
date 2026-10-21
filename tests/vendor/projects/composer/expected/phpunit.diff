@@ -18,15 +18,6 @@
  ............................................................. 1769 / 3328 ( 53%)
  ............................................................. 1830 / 3328 ( 54%)
  ............................................................. 1891 / 3328 ( 56%)
-@@ -51,7 +51,7 @@
- .........................S................................... 2928 / 3328 ( 87%)
- ............................................................. 2989 / 3328 ( 89%)
- ............................................................. 3050 / 3328 ( 91%)
--....................................S........................ 3111 / 3328 ( 93%)
-+....................................SFFFF...........F........ 3111 / 3328 ( 93%)
- ...............................E............................. 3172 / 3328 ( 95%)
- ......S...................................................... 3233 / 3328 ( 97%)
- ............................................................. 3294 / 3328 ( 98%)
 @@ -304,7 +304,7 @@
  
  14) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
@@ -41,7 +32,7 @@
  --
  
 -There were 10 failures:
-+There were 21 failures:
++There were 16 failures:
  
  1) Composer\Test\Command\DiagnoseCommandTest::testCmdFail
  Failed asserting that 2 is identical to 1.
@@ -167,7 +158,7 @@
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -455,14 +541,124 @@
+@@ -455,14 +541,82 @@
  -    - Root composer.json requires linked library lib-icu 1001.* but it has the wrong version installed, try upgrading the intl extension.
  +    - Root composer.json requires linked library lib-icu 1001.* but it is missing from your system, make sure the intl extension is loaded.
     Problem 7
@@ -185,10 +176,10 @@
 ++
 +
 + Use the option --with-all-dependencies (-W) to allow upgrades, downgrades and removals for packages currently locked to specific versions.
- 
- @ROOT@/tests/Composer/Test/InstallerTest.php:489
- @ROOT@/tests/Composer/Test/InstallerTest.php:272
- 
++
++@ROOT@/tests/Composer/Test/InstallerTest.php:489
++@ROOT@/tests/Composer/Test/InstallerTest.php:272
++
 +14) Composer\Test\InstallerTest::testIntegrationWithRawPool with data set "outdated-lock-file-with-new-platform-reqs-fails.test" ('outdated-lock-file-with-new-p...s.test', 'Test that install checks plat...-foo).', null, array(array('^25', '^10')), array('old', array(), array(), array(), 'stable', array(), false, false, array('^20', '^5'), array(), '0f4cfce7e30471e0536c19433591b80d'), array(), 'install', array(), null, 'Installing dependencies from ...sions.', null, '', 2)
 +Failed asserting that string matches format description.
 +--- Expected
@@ -242,55 +233,13 @@
 +-You can also run `php --ini` in a terminal to see which files are used by PHP in CLI mode.
 +-Alternatively, you can run Composer with `--ignore-platform-req=ext-foo-baz --ignore-platform-req=ext-foo-bar` to temporarily ignore these required extensions.
 ++    - b/b 1.0.1 requires ext-foo-bar 10.* -> it has the wrong version installed (5.0.3 provided by __root__ 1.0.0+no-version-set).
-+
-+@ROOT@/tests/Composer/Test/InstallerTest.php:489
-+@ROOT@/tests/Composer/Test/InstallerTest.php:272
-+
-+17) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesOutput
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'foo\n
-+-'
-++''
-+
-+@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:31
-+
-+18) Composer\Test\Util\ProcessExecutorTest::testExecuteOutputsIfNotCaptured
-+Failed asserting that two strings are equal.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'foo\n
-+-'
-++''
-+
-+@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:40
-+
-+19) Composer\Test\Util\ProcessExecutorTest::testUseIOIsNotNullAndIfNotCaptured
-+Expectation failed for method name is "writeRaw" when invoked 1 time(s).
-+Method was expected to be called 1 times, actually called 0 times.
-+
-+20) Composer\Test\Util\ProcessExecutorTest::testExecuteCapturesStderr
-+Failed asserting that '' contains "foo: No such file or directory".
-+
-+@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:58
-+
-+21) Composer\Test\Util\ProcessExecutorTest::testConsoleIODoesNotFormatSymfonyConsoleStyle
-+Failed asserting that two strings are identical.
-+--- Expected
-++++ Actual
-+@@ @@
-+-'<error>foo</error>
-+-'
-++''
-+
-+@ROOT@/tests/Composer/Test/Util/ProcessExecutorTest.php:117
-+
+ 
+ @ROOT@/tests/Composer/Test/InstallerTest.php:489
+ @ROOT@/tests/Composer/Test/InstallerTest.php:272
+ 
  ERRORS!
 -Tests: 3328, Assertions: 7379, Errors: 14, Failures: 10, Skipped: 6.
-+Tests: 3328, Assertions: 7379, Errors: 14, Failures: 21, Skipped: 6.
++Tests: 3328, Assertions: 7379, Errors: 14, Failures: 16, Skipped: 6.
  
  Unsilenced deprecation notices (1)
  
