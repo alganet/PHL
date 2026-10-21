@@ -1135,6 +1135,7 @@ PH7_PRIVATE VmOpRc VmExecOpLoadClosure(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						 * outer variable does not retro-capture: arrow scope is
 						 * isolated.) An explicit by-value use() instead warns here and
 						 * binds NULL, handled just below. */
+						pClosure->nCapSkipped++;
 						continue;
 					}
 					/* php reads a by-value `use ($q)` capture AT CLOSURE CREATION and

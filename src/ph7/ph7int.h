@@ -2285,6 +2285,10 @@ struct ph7_vm_func
 	sxu32 nObjHandle;    /* VM_FUNC_CLOSURE only: the handle of the Closure object whose death
 	                      * queued it, given back once the captures it holds are released
 	                      * (php frees a closure's captures before the closure). 0: none */
+	sxu32 nCapSkipped;   /* VM_FUNC_CLOSURE only: an arrow function's automatic captures
+	                      * that were UNDEFINED at creation and so were never bound.
+	                      * They are still declared captures, which php's reflection
+	                      * export counts in its `Bound Variables [n]` header. */
 	sxi32 nRef;          /* VM_FUNC_CLOSURE only: how many things still need this
 	                      * per-instantiation copy -- the Closure OBJECTS whose `$__fn`
 	                      * names it, plus every activation currently running it. At zero

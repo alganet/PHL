@@ -12031,9 +12031,12 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 			}
 		}
 		nBound += nStat;
-		if( nBound > 0 ){
+		if( nBound + pRef->pFunc->nCapSkipped > 0 ){
 			sxu32 iVar = 0;
-			SyBlobFormat(&sBody, "\n  - Bound Variables [%u] {\n", nBound);
+			/* php's header counts every DECLARED capture, and its list only the ones
+			 * that were bound: an arrow function's capture of a name undefined at
+			 * creation is in the first and not in the second. */
+			SyBlobFormat(&sBody, "\n  - Bound Variables [%u] {\n", nBound + pRef->pFunc->nCapSkipped);
 			for( k = 0 ; k < nEnv ; ++k ){
 				if( (aEnv[k].iFlags & VM_FUNC_ARG_IGNORE) == 0 ){
 					SyBlobFormat(&sBody, "      Variable #%u [ $%z ]\n", iVar++, &aEnv[k].sName);
