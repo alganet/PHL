@@ -7264,6 +7264,32 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		}
 		return SXRET_OK;
 	}
+	if( nErrType == 8192 /* E_DEPRECATED */ && (pGen->pDeclDefer || pGen->pAnonDefer) ){
+		/* A link-time deprecation of a class php links where its declaration RUNS:
+		 * said there, through the runtime error path -- so a handler installed by
+		 * then sees it, and `@` around the statement holds it back
+		 * (PH7_VmFlushDeclDiag). Said in the order the link raised them. */
+		ph7_class *pDefer = pGen->pDeclDefer ? pGen->pDeclDefer : pGen->pAnonDefer;
+		ph7_decl_diag *pDiag,**ppTail;
+		SyBlob sMsg;
+		SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
+		va_start(ap,zFormat);
+		SyBlobFormatAp(&sMsg,zFormat,ap);
+		va_end(ap);
+		pDiag = (ph7_decl_diag *)SyMemBackendAlloc(&pGen->pVm->sAllocator,
+			(sxu32)(sizeof(ph7_decl_diag) + SyBlobLength(&sMsg)));
+		if( pDiag ){
+			pDiag->pNext = 0;
+			pDiag->nLine = nLine;
+			SyMemcpy(SyBlobData(&sMsg),pDiag->zMsg,SyBlobLength(&sMsg));
+			pDiag->zMsg[SyBlobLength(&sMsg)] = 0;
+			for( ppTail = &pDefer->pDeclDiag ; *ppTail ; ppTail = &(*ppTail)->pNext ){
+			}
+			*ppTail = pDiag;
+		}
+		SyBlobRelease(&sMsg);
+		return SXRET_OK;
+	}
 	if( pGen->bDeclQuiet && nErrType != E_ERROR && nErrType != E_PARSE
 	 && nErrType != PH7_E_COMPILE_THROW ){
 		/* A deferred declaration's re-compile: the file's own compile already said

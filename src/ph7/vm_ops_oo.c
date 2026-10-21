@@ -266,6 +266,10 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 		PH7_MemObjRelease(pTos);
 		pTos->nIdx = SXU32_HIGH;
 		VM_EXIT_BREAK;
+	}else if( (pClass->iFlags & PH7_CLASS_ANON) && pClass->pDeclDiag
+	       && (PH7_VmFlushDeclDiag(&(*pVm),pClass), 0) ){
+		/* An anonymous class's link-time deprecations, said where its `new` first
+		 * runs (see GenStateCompileClassBody's pAnonDefer). Never taken. */
 	}else if( (pClass->iFlags & PH7_CLASS_ANON)
 	       && VmAnonAbstractGapFatal(&(*pVm),pClass) ){
 		/* An anonymous class's DECLARATION is an expression, so php asks whether it

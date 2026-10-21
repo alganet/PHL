@@ -1000,6 +1000,27 @@ PH7_PRIVATE SyHashEntry * PH7_VmClassEntry(ph7_vm *pVm,const char *zName,sxu32 n
 	return 0;
 }
 /*
+ * Say the link-time deprecations kept for a class's declaration point
+ * (ph7_class::pDeclDiag) -- once, at the line each was raised for -- through the
+ * runtime error path: the user handler, `@`, error_get_last().
+ */
+PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass)
+{
+	ph7_decl_diag *pDiag = pClass->pDeclDiag;
+	sxu32 nSavedLine = pVm->nCurLine;
+	pClass->pDeclDiag = 0;
+	while( pDiag ){
+		ph7_decl_diag *pNext = pDiag->pNext;
+		if( pDiag->nLine ){
+			pVm->nCurLine = pDiag->nLine;
+		}
+		PH7_VmThrowError(&(*pVm),0,E_DEPRECATED,pDiag->zMsg);
+		pVm->nCurLine = nSavedLine;
+		SyMemBackendFree(&pVm->sAllocator,pDiag);
+		pDiag = pNext;
+	}
+}
+/*
  * PH7_OP_CLASS_DECLARE: the statement of a class php did not early-bind runs, and
  * the class takes its name only now. A name something else took meanwhile (an
  * autoloader asked for it above the statement) is php's redeclaration fatal.
@@ -1011,6 +1032,9 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 	ph7_class *pPrev;
 	if( (pClass->iFlags & PH7_CLASS_HIDDEN) == 0 ){
 		return SXRET_OK;
+	}
+	if( pClass->pDeclDiag ){
+		PH7_VmFlushDeclDiag(&(*pVm),pClass);
 	}
 	if( pClass->zDeclFatal ){
 		/* The link refusal php raises from the declaration (see ph7_class). */

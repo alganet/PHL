@@ -7435,8 +7435,10 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		bWhereRun = bWhereRun && pGen->pVm->bSyntaxCheck;
 	}
 	pGen->pDeclDefer = bWhereRun ? pClass : 0;
+	pGen->pAnonDefer = ((pClass->iFlags & PH7_CLASS_ANON) && !pGen->pVm->bCompilingBuiltin) ? pClass : 0;
 	rc = GenStateApplyTraitUses(&(*pGen),pClass,&aUseEntries);
 	pGen->pDeclDefer = 0;
+	pGen->pAnonDefer = 0;
 	if( rc == SXERR_ABORT ){
 		SySetRelease(&aUseEntries);
 		SySetRelease(&aInterfaces);
@@ -7475,6 +7477,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	/* Install the class */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
 	pGen->pDeclDefer = bWhereRun ? pClass : 0;
+	pGen->pAnonDefer = ((pClass->iFlags & PH7_CLASS_ANON) && !pGen->pVm->bCompilingBuiltin) ? pClass : 0;
 	if( rc == SXRET_OK ){
 		ph7_class **apInterface;
 		sxu32 n;
@@ -7485,6 +7488,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
 				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7548,6 +7552,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
 				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7558,6 +7563,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			SySetRelease(&aOvMeth);
 			SySetRelease(&aOvProp);
 			pGen->pDeclDefer = 0;
+			pGen->pAnonDefer = 0;
 			return SXERR_ABORT;
 		}
 		/* Check for unimplemented abstract methods in concrete classes */
@@ -7569,6 +7575,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
 				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
@@ -7584,11 +7591,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
 				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
 				return SXERR_ABORT;
 			}
 		}
 	}
 	pGen->pDeclDefer = 0;
+	pGen->pAnonDefer = 0;
 	SySetRelease(&aUseEntries);
 	SySetRelease(&aInterfaces);
 	SySetRelease(&aOvMeth);
@@ -7607,6 +7616,25 @@ done:
 	pGen->pIn = &pEnd[1];
 	pGen->pEnd = pTmp;
 	return rcDone;
+}
+/* Say a class's kept link deprecations through the compile path, now. */
+static void GenStateSayDeclDiag(ph7_gen_state *pGen,ph7_class *pClass)
+{
+	ph7_decl_diag *pDiag = pClass->pDeclDiag;
+	pClass->pDeclDiag = 0;
+	while( pDiag ){
+		ph7_decl_diag *pNext = pDiag->pNext;
+		int bQuiet = pGen->bDeclQuiet;
+		pGen->bDeclQuiet = 0;
+		if( !pGen->pVm->bSyntaxCheck ){
+			/* -l declares nothing it does not early-bind, so php's lint never links
+			 * such a class and says none of this. */
+			PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,pDiag->nLine,"%s",pDiag->zMsg);
+		}
+		pGen->bDeclQuiet = bQuiet;
+		SyMemBackendFree(&pGen->pVm->sAllocator,pDiag);
+		pDiag = pNext;
+	}
 }
 /* A class body, linked under its own variance-obligation set (see
  * GenStateObligeOpen). */
@@ -7633,6 +7661,11 @@ static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
 	}
 	if( bHide ){
 		GenStateHideUntilDeclared(pGen,pDecl,nDeclLine);
+	}else if( pDecl && pAnonName == 0 && pDecl->pDeclDiag ){
+		/* Its link kept deprecations for a declaration point it turned out not to
+		 * have (it is declared now after all): say them here, as the compile always
+		 * did. */
+		GenStateSayDeclDiag(pGen,pDecl);
 	}
 	return rc;
 }

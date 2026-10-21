@@ -1142,6 +1142,9 @@ struct ph7_gen_state
 	ph7_class *pDeclDefer; /* the class whose LINK is running, when php links it only where
 	                       * its declaration runs: a fatal raised meanwhile is kept on it
 	                       * (zDeclFatal) instead of stopping the compile */
+	ph7_class *pAnonDefer; /* ...and the ANONYMOUS class whose link is running: php links it
+	                       * where its `new` runs, so the deprecations its link raises are
+	                       * kept on it (pDeclDiag). Its fatals are not deferred here. */
 	struct ph7_vm_func *pSigFunc; /* the function whose PARAMETER LIST is compiling: its defaults
 	                       * name it in __FUNCTION__/__METHOD__ before its block opens */
 #define PH7_SIGSCOPE_CLOSURE 1
@@ -2606,6 +2609,10 @@ struct ph7_class
 	                       * RUNS (a class it does not early-bind): the sentence, raised
 	                       * by PH7_VmDeclareHiddenClass. NULL when there is none. */
 	sxu32 nDeclFatalLine; /* ...and the line php names for it */
+	struct ph7_decl_diag *pDeclDiag; /* The link-time DEPRECATIONS of a class php links where
+	                       * its declaration RUNS (a non-early-bound top-level class, an
+	                       * anonymous one), in the order its link raised them. Said there,
+	                       * through the runtime error path, by PH7_VmFlushDeclDiag. */
 	SyHash hDerived;      /* Derived [child] classes */
 	SyString sName;       /* Class full qualified name */
 	SyString sDisp;       /* The name a MESSAGE shows, aliasing sName's buffer. The two differ
@@ -6409,6 +6416,15 @@ PH7_PRIVATE int PH7_VmExecutingDir(ph7_vm *pVm,SyString *pOut);
 PH7_PRIVATE ph7_class * PH7_VmExtractClass(ph7_vm *pVm,const char *zName,sxu32 nByte,sxi32 iLoadable,sxi32 iNest);
 PH7_PRIVATE void PH7_VmHideClasses(ph7_vm *pVm,sxu32 nMark);
 PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass);
+/* One link-time deprecation kept for the declaration point (ph7_class::pDeclDiag). */
+typedef struct ph7_decl_diag ph7_decl_diag;
+struct ph7_decl_diag
+{
+	ph7_decl_diag *pNext;
+	sxu32 nLine;
+	char zMsg[1];
+};
+PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass);
 PH7_PRIVATE SyHashEntry * PH7_VmClassEntry(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmClassNameAnchor(const char **pzName,sxu32 *pnByte);
 PH7_PRIVATE sxi32 PH7_VmMaterializeClassConst(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr);
