@@ -21,6 +21,7 @@
 #include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <sys/ipc.h>
 #include <pwd.h>
 #include <grp.h>
 #include <dirent.h>
@@ -227,6 +228,19 @@ static int UnixVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 acce
 	if( utime(zPath,(iFlags & PH7_VFS_TOUCH_NOW) ? 0 : &ut) != 0 ){
 		return -2;
 	}
+	return PH7_OK;
+}
+/* int (*xFtok)(const char *,int,ph7_int64 *)
+ *  The C library's ftok(). The path is passed as given: php hands it to the
+ *  call with no wrapper or `file://` handling. key_t is a signed 32-bit int,
+ *  so a project byte of 128 or more makes a negative key. */
+static int UnixVfs_Ftok(const char *zPath,int iProj,ph7_int64 *pKey)
+{
+	key_t k = ftok(zPath,iProj);
+	if( k == (key_t)-1 ){
+		return -1;
+	}
+	*pKey = (ph7_int64)k;
 	return PH7_OK;
 }
 /* ph7_int64 (*xFileAtime)(const char *) */
@@ -763,7 +777,8 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 	UnixVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
 	UnixVfs_Environ, /* int (*xEnviron)(ph7_context *) */
 	UnixVfs_Owner,   /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
-	UnixVfs_TouchEx  /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	UnixVfs_TouchEx, /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	UnixVfs_Ftok     /* int (*xFtok)(const char *,int,ph7_int64 *) */
 };
 /* UNIX File IO */
 #define PH7_UNIX_OPEN_MODE	0640 /* Default open mode */

@@ -866,6 +866,43 @@ static int WinVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 acces
 	CloseHandle(pHandle);
 	return rc ? PH7_OK : -2;
 }
+/* int (*xFtok)(const char *,int,ph7_int64 *)
+ *  Windows has no System V IPC; php's win32/ftok.c makes the key from the
+ *  project byte, the drive number and the low 16 bits of the file index, and
+ *  this is that formula. key_t there is an int too. */
+static int WinVfs_Ftok(const char *zPath,int iProj,ph7_int64 *pKey)
+{
+	BY_HANDLE_FILE_INFORMATION sInfo;
+	struct _stat st;
+	void *pConverted;
+	HANDLE pHandle;
+	int iKey;
+	pConverted = convertUtf8Filename(zPath);
+	if( pConverted == 0 ){
+		return -1;
+	}
+	if( _wstat((const wchar_t *)pConverted,&st) < 0 ){
+		HeapFree(GetProcessHeap(),0,pConverted);
+		return -1;
+	}
+	pHandle = CreateFileW((LPCWSTR)pConverted,FILE_GENERIC_READ,
+		FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_EXISTING,0,0);
+	HeapFree(GetProcessHeap(),0,pConverted);
+	if( pHandle == INVALID_HANDLE_VALUE ){
+		WinVfsMapErrno();
+		return -1;
+	}
+	if( !GetFileInformationByHandle(pHandle,&sInfo) ){
+		WinVfsMapErrno();
+		CloseHandle(pHandle);
+		return -1;
+	}
+	CloseHandle(pHandle);
+	iKey = (int)(((unsigned)iProj & 0xff) << 24 | ((unsigned)st.st_dev & 0xff) << 16
+		| (sInfo.nFileIndexLow & 0xffff));
+	*pKey = (ph7_int64)iKey;
+	return PH7_OK;
+}
 /* ph7_int64 (*xFileAtime)(const char *) */
 static ph7_int64 WinVfs_FileAtime(const char *zPath)
 {
@@ -1572,7 +1609,8 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 	WinVfs_Readlink, /* int (*xReadlink)(const char *,ph7_context *) */
 	WinVfs_Environ, /* int (*xEnviron)(ph7_context *) */
 	0, /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
-	WinVfs_TouchEx   /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	WinVfs_TouchEx,  /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	WinVfs_Ftok      /* int (*xFtok)(const char *,int,ph7_int64 *) */
 };
 /* Windows file IO */
 #ifndef INVALID_SET_FILE_POINTER

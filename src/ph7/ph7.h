@@ -430,6 +430,7 @@ struct ph7_vfs
 	/* Version 4 */
 	int (*xOwner)(const char *,const char *,ph7_int64,int); /* Changes owner or group, by name or id */
 	int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int);   /* touch(): create if missing, then stamp */
+	int (*xFtok)(const char *,int,ph7_int64 *);            /* System V IPC key of a path */
 };
 /*
  * xOwner() flags. The name is a user (group) NAME and nothing else; a NULL name

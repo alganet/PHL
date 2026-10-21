@@ -5112,6 +5112,46 @@ static int PH7_vfs_symlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * int ftok(string $filename,string $project_id)
+ *  A System V IPC key from a path and a one-byte project id: the C library's
+ *  on POSIX, php's own formula on Windows. -1 with a warning when the path
+ *  cannot be stat'ed.
+ */
+static int PH7_vfs_ftok(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zPath,*zProj;
+	int nPath = 0,nProj = 0;
+	ph7_int64 iKey = -1;
+	ph7_vfs *pVfs;
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) ){
+		ph7_result_int(pCtx,-1);
+		return PH7_OK;
+	}
+	zPath = ph7_value_to_string(apArg[0],&nPath);
+	zProj = ph7_value_to_string(apArg[1],&nProj);
+	if( nPath < 1 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"ftok(): Argument #1 ($filename) must not be empty");
+	}
+	if( nProj != 1 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"ftok(): Argument #2 ($project_id) must be a single character");
+	}
+	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	if( pVfs == 0 || pVfs->iVersion < 4 || pVfs->xFtok == 0 ){
+		ph7_result_int(pCtx,-1);
+		return PH7_OK;
+	}
+	errno = 0;
+	if( pVfs->xFtok(zPath,(unsigned char)zProj[0],&iKey) != PH7_OK ){
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): ftok() failed - %s",
+			ph7_function_name(pCtx),VfsStrerror(errno));
+		iKey = -1;
+	}
+	ph7_result_int64(pCtx,iKey);
+	return PH7_OK;
+}
+/*
  * int umask([ int $mask ])
  *  Changes the current umask.
  * Parameters
@@ -5560,7 +5600,8 @@ static const ph7_vfs null_vfs __attribute__((unused)) = {
 	0, /* int (*xReadlink)(const char *,ph7_context *) */
 	0, /* int (*xEnviron)(ph7_context *) */
 	0, /* int (*xOwner)(const char *,const char *,ph7_int64,int) */
-	0  /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	0, /* int (*xTouchEx)(const char *,ph7_int64,ph7_int64,int) */
+	0  /* int (*xFtok)(const char *,int,ph7_int64 *) */
 };
 /* Windows VFS implementation moved to vfs_win.c */
 /* Unix VFS implementation moved to vfs_unix.c */
@@ -5674,6 +5715,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"readlink",    PH7_vfs_readlink },
 		{"linkinfo",    PH7_vfs_linkinfo },
 		{"umask",       PH7_vfs_umask    },
+		{"ftok",        PH7_vfs_ftok     },
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"get_current_user", PH7_vfs_get_current_user },
 		{"getmypid",    PH7_vfs_getmypid },

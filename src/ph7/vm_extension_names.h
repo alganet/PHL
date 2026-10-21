@@ -208,7 +208,7 @@ static const VmExtName aExtFunc[] = {
 	{"parse_ini_file",PH7_EXT_STANDARD}, {"parse_ini_string",PH7_EXT_STANDARD},
 	{"sys_getloadavg",PH7_EXT_STANDARD},
 	{"crc32",PH7_EXT_STANDARD}, {"crypt",PH7_EXT_STANDARD}, {"gethostname",PH7_EXT_STANDARD}, {"gethostbyaddr",PH7_EXT_STANDARD}, {"gethostbyname",PH7_EXT_STANDARD}, {"gethostbynamel",PH7_EXT_STANDARD},
-	{"hrtime",PH7_EXT_STANDARD}, {"md5",PH7_EXT_STANDARD}, {"md5_file",PH7_EXT_STANDARD},
+	{"ftok",PH7_EXT_STANDARD}, {"hrtime",PH7_EXT_STANDARD}, {"md5",PH7_EXT_STANDARD}, {"md5_file",PH7_EXT_STANDARD},
 	{"getmyuid",PH7_EXT_STANDARD}, {"getmygid",PH7_EXT_STANDARD}, {"getmypid",PH7_EXT_STANDARD},
 	{"getmyinode",PH7_EXT_STANDARD}, {"getlastmod",PH7_EXT_STANDARD},
 	{"sha1",PH7_EXT_STANDARD}, {"sha1_file",PH7_EXT_STANDARD},
