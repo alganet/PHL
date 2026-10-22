@@ -3116,7 +3116,9 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
 		return PH7_OK;
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
-	if( nArg > 2 ){ bStrict = ph7_value_to_bool(apArg[2]); }
+	/* An omitted $strict is mbstring.strict_detection's, not false. */
+	bStrict = nArg > 2 ? ph7_value_to_bool(apArg[2])
+		: PH7_VmIniGetBool(pCtx->pVm,"mbstring.strict_detection",0);
 	MbDetectInit(&sState,pCtx,zIn,nByte);
 	{
 		/* php walks a LIST here: an array, a comma string, or `auto` -- and with
