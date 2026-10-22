@@ -5147,7 +5147,376 @@ PH7_PRIVATE int PH7_builtin_mb_list_encodings_f(ph7_context *pCtx,int nArg,ph7_v
 PH7_PRIVATE int PH7_builtin_mb_encoding_aliases_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encoding_aliases(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_convert_encoding_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_encoding(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_convert_variables_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_variables(pCtx,nArg,apArg); }
+/*
+ * string mb_encode_mimeheader(string $string, ?string $charset = null,
+ *     ?string $transfer_encoding = null, string $newline = "\r\n", int $indent = 0)
+ *
+ * php's RFC 2047 encoder, ported: an all-ASCII string with no inner space comes
+ * back as it is; otherwise the leading run of space-separated ASCII words is
+ * kept as text, folded before column 75, and from the first word that needs it
+ * to the end everything is encoded words of at most 74 columns, each holding as
+ * many characters as fit. Which characters land on which line depends on php
+ * reading its input 90 characters at a time, so that is how this reads it too.
+ * A character the charset cannot hold, and an error in the input, are a plain
+ * '?' whatever mb_substitute_character() says.
+ */
+#define MB_MIME_WBUF 90   /* php's MBSTRING_HEADER_ENC_WCHAR_BUFSIZE */
+#define MB_MIME_WMIN 5    /* and MBSTRING_MIN_WCHAR_BUFSIZE */
+typedef struct mb_mime_src mb_mime_src;
+struct mb_mime_src {
+	const sxu32 *aW;   /* the whole input, decoded */
+	sxu32 nW,iW;
+};
+/* php's to_wchar(): the next characters, as many as fit. */
+static sxu32 MbMimeFill(mb_mime_src *s,sxu32 *aDst,sxu32 nCap)
+{
+	sxu32 n = s->nW - s->iW;
+	if( n > nCap ){
+		n = nCap;
+	}
+	SyMemcpy((const void *)&s->aW[s->iW],(void *)aDst,n * sizeof(sxu32));
+	s->iW += n;
+	return n;
+}
+/* php's mime_char_needs_qencode[] as a bit set (digits included: php encodes
+ * them), plus its own `> 0x7F || '='` test */
+static int MbMimeQNeeds(unsigned char c)
+{
+	static const sxu32 aNeeds[4] = { 0xFFFFFFFFu, 0xDFFF53FDu, 0xF8000001u, 0xF8000001u };
+	return c > 0x7F || c == '=' || ((aNeeds[c >> 5] >> (c & 31)) & 1);
+}
+static sxu64 MbMimeEncodedSize(SyBlob *pTmp,int bB64)
+{
+	const unsigned char *z = (const unsigned char *)SyBlobData(pTmp);
+	sxu32 i,n = SyBlobLength(pTmp);
+	sxu64 nOut = 0;
+	if( bB64 ){
+		return ((sxu64)n + 2) / 3 * 4;
+	}
+	for( i = 0 ; i < n ; i++ ){
+		nOut += MbMimeQNeeds(z[i]) ? 3 : 1;
+	}
+	return nOut;
+}
+/* The transfer encoding of pTmp's bytes onto pOut; pTmp is emptied. */
+static void MbMimeTransfer(SyBlob *pTmp,SyBlob *pOut,int bB64)
+{
+	static const char zB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	static const char zHex[] = "0123456789ABCDEF";
+	const unsigned char *z = (const unsigned char *)SyBlobData(pTmp);
+	sxu32 i = 0,n = SyBlobLength(pTmp);
+	char a[4];
+	if( bB64 ){
+		for( ; n - i >= 3 ; i += 3 ){
+			sxu32 b = ((sxu32)z[i] << 16) | ((sxu32)z[i+1] << 8) | z[i+2];
+			a[0] = zB64[(b >> 18) & 0x3F]; a[1] = zB64[(b >> 12) & 0x3F];
+			a[2] = zB64[(b >> 6) & 0x3F];  a[3] = zB64[b & 0x3F];
+			SyBlobAppend(pOut,a,4);
+		}
+		if( n - i == 1 ){
+			a[0] = zB64[(z[i] >> 2) & 0x3F]; a[1] = zB64[(z[i] & 0x3) << 4]; a[2] = '='; a[3] = '=';
+			SyBlobAppend(pOut,a,4);
+		}else if( n - i == 2 ){
+			sxu32 b = ((sxu32)z[i] << 8) | z[i+1];
+			a[0] = zB64[(b >> 10) & 0x3F]; a[1] = zB64[(b >> 4) & 0x3F]; a[2] = zB64[(b & 0xF) << 2]; a[3] = '=';
+			SyBlobAppend(pOut,a,4);
+		}
+	}else{
+		for( ; i < n ; i++ ){
+			if( MbMimeQNeeds(z[i]) ){
+				a[0] = '='; a[1] = zHex[(z[i] >> 4) & 0xF]; a[2] = zHex[z[i] & 0xF];
+				SyBlobAppend(pOut,a,3);
+			}else{
+				SyBlobAppend(pOut,&z[i],1);
+			}
+		}
+	}
+	SyBlobReset(pTmp);
+}
+/* php's from_wchar() into the charset, errors and the unrepresentable as '?' */
+static void MbMimeEmit(SyBlob *pTmp,const sxu32 *aW,sxu32 n,int idOut)
+{
+	sxu32 i;
+	for( i = 0 ; i < n ; i++ ){
+		sxu32 cp = aW[i];
+		if( cp == MB_BAD_CODE || !MbEncHolds(idOut,cp) ){
+			cp = '?';
+		}
+		MbEncodeRaw(pTmp,cp,idOut);
+	}
+}
+static void MbMimeNewline(SyBlob *pOut,const char *zLf,int nLf)
+{
+	SyBlobAppend(pOut,zLf,(sxu32)nLf);
+	SyBlobAppend(pOut," ",1);
+}
+static void MbMimeEncode(ph7_vm *pVm,SyBlob *pOut,mb_mime_src *s,int idOut,const char *zMime,
+	int bB64,const char *zLf,int nLf,sxi64 iIndent)
+{
+	sxu32 aBuf[MB_MIME_WBUF];
+	sxu32 p = 0,e = 0,iWord,nOffset = 0,n;
+	sxu32 nMime = (sxu32)SyStrlen(zMime);
+	sxu64 nLineStart = 0,nSpace;
+	SyBlob sTmp;
+	char zHead[3];
+	/* Plain ASCII words as long as possible; once one needs encoding, the rest
+	 * of the string is encoded words. */
+	while( s->iW < s->nW ){
+		e = nOffset + MbMimeFill(s,&aBuf[nOffset],MB_MIME_WBUF - nOffset);
+		p = 0;
+		iWord = 0;
+		while( p < e && aBuf[p] == ' ' && (p - iWord) <= 74 ){
+			p++;   /* no line break for the spaces a word starts with */
+		}
+		while( p < e ){
+			sxu32 w = aBuf[p++];
+			if( w < 0x20 || w > 0x7E || w == '?' || w == '=' || w == '_' || (w == ' ' && (p - iWord) > 74) ){
+feed_and_mime_encode:
+				if( (sxu64)SyBlobLength(pOut) - nLineStart + (sxu64)iIndent + nMime > 55 ){
+					MbMimeNewline(pOut,zLf,nLf);
+					iIndent = 0;
+					nLineStart = SyBlobLength(pOut);
+				}else if( SyBlobLength(pOut) > 0 ){
+					SyBlobAppend(pOut," ",1);
+				}
+				p = iWord;   /* encoding starts with this word */
+				goto mime_encoding_needed;
+			}else if( w == ' ' ){
+				if( (sxu64)SyBlobLength(pOut) - nLineStart + (p - iWord) + (sxu64)iIndent > 75 ){
+					MbMimeNewline(pOut,zLf,nLf);
+					iIndent = 0;
+					nLineStart = SyBlobLength(pOut);
+				}else if( SyBlobLength(pOut) > 0 ){
+					SyBlobAppend(pOut," ",1);
+				}
+				for( ; iWord < p - 1 ; iWord++ ){
+					char c = (char)(aBuf[iWord] & 0xFF);
+					SyBlobAppend(pOut,&c,1);
+				}
+				iWord++;
+				while( p < e && aBuf[p] == ' ' ){
+					p++;
+				}
+			}
+		}
+		if( s->iW < s->nW ){
+			/* the unfinished word goes to the front and is read again -- unless it
+			 * is so long that nothing more would fit beside it */
+			if( iWord < MB_MIME_WMIN ){
+				goto feed_and_mime_encode;
+			}
+			nOffset = e - iWord;
+			if( nOffset ){
+				memmove(aBuf,&aBuf[iWord],nOffset * sizeof(sxu32));
+			}
+		}else{
+			if( iWord < e && SyBlobLength(pOut) > 0 ){
+				if( (sxu64)SyBlobLength(pOut) - nLineStart + (p - iWord) + (sxu64)iIndent > 74 ){
+					MbMimeNewline(pOut,zLf,nLf);
+				}else{
+					SyBlobAppend(pOut," ",1);
+				}
+			}
+			for( ; iWord < e ; iWord++ ){
+				char c = (char)(aBuf[iWord] & 0xFF);
+				SyBlobAppend(pOut,&c,1);
+			}
+		}
+	}
+	return;
+mime_encoding_needed:
+	SyBlobInit(&sTmp,&pVm->sAllocator);
+	zHead[0] = '?'; zHead[1] = bB64 ? 'B' : 'Q'; zHead[2] = '?';
+	nOffset = e - p;
+	if( MB_MIME_WBUF - nOffset < MB_MIME_WMIN ){
+		goto start_new_line;
+	}
+	memmove(aBuf,&aBuf[p],nOffset * sizeof(sxu32));
+	for(;;){
+		e = nOffset + MbMimeFill(s,&aBuf[nOffset],MB_MIME_WBUF - nOffset);
+		p = 0;
+start_new_line:
+		SyBlobAppend(pOut,"=?",2);
+		SyBlobAppend(pOut,zMime,nMime);
+		SyBlobAppend(pOut,zHead,3);
+		n = 12;
+		/* php's size_t arithmetic, wrap included */
+		nSpace = (sxu64)(73 - iIndent) - ((sxu64)SyBlobLength(pOut) - nLineStart);
+		for(;;){
+			sxu32 nTmpPos = SyBlobLength(&sTmp);
+			if( n > e - p ){
+				n = e - p;
+			}
+			MbMimeEmit(&sTmp,&aBuf[p],n,idOut);
+			if( MbMimeEncodedSize(&sTmp,bB64) <= nSpace || (n == 1 && nTmpPos == 0) ){
+				p += n;
+				if( p == e ){
+					MbMimeTransfer(&sTmp,pOut,bB64);
+					SyBlobAppend(pOut,"?=",2);
+					SyBlobRelease(&sTmp);
+					return;
+				}
+			}else{
+				sTmp.nByte = nTmpPos;   /* too many: back up */
+				if( n == 1 ){
+					/* exactly what fits: close this word, start a line */
+					MbMimeTransfer(&sTmp,pOut,bB64);
+					SyBlobAppend(pOut,"?=",2);
+					iIndent = 0;   /* the indent is the first line's alone */
+					if( s->iW < s->nW || p < e ){
+						MbMimeNewline(pOut,zLf,nLf);
+						nLineStart = SyBlobLength(pOut);
+						nOffset = e - p;
+						if( s->iW < s->nW && MB_MIME_WBUF - nOffset >= MB_MIME_WMIN ){
+							memmove(aBuf,&aBuf[p],nOffset * sizeof(sxu32));
+							break;   /* refill */
+						}
+						goto start_new_line;
+					}
+					SyBlobRelease(&sTmp);
+					return;
+				}
+				n = (n >> 1) > 1 ? (n >> 1) : 1;
+			}
+		}
+	}
+}
+/* the name an encoded word carries for each charset this engine models */
+static const char * MbMimeName(int iName)
+{
+	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
+		return "US-ASCII";
+	}
+#ifdef PH7_ENABLE_JIS
+	if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
+		return "Shift_JIS";
+	}
+#endif
+	return aMbEncName[iName].zName;
+}
+static int PH7_builtin_mb_encode_mimeheader(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const unsigned char *zIn;
+	const char *zLf = "\r\n";
+	int nIn,nLf = 2,bB64 = 1,iName = -1,idIn,idOut;
+	sxi64 iIndent = 0;
+	SyBlob sW,sOut;
+	mb_mime_src sSrc;
+	sxu32 i,nLen;
+	if( nArg < 1 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	zIn = (const unsigned char *)ph7_value_to_string(apArg[0],&nIn);
+	if( nArg > 1 ){
+		/* php reads $charset as a plain string: an explicit null is "", which
+		 * names no encoding (the ValueError), not "use the language's" */
+		const char *zCs;
+		int nCs;
+		zCs = ph7_value_to_string(apArg[1],&nCs);
+		iName = MbEncodingNameId(zCs,nCs);
+		if( iName < 0 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_encode_mimeheader(): Argument #2 ($charset) must be a valid encoding, \"%.*s\" given",nCs,zCs);
+		}
+	}else{
+		/* the language's mail charset and header encoding */
+		const char *zLang = pVm->zMbLanguage ? pVm->zMbLanguage : "neutral";
+		for( i = 0 ; i < SX_ARRAYSIZE(aMbLanguage) ; i++ ){
+			if( SyStrlen(aMbLanguage[i].zName) == SyStrlen(zLang)
+			 && SyMemcmp(aMbLanguage[i].zName,zLang,SyStrlen(zLang)) == 0 ){
+				iName = MbEncodingNameId(aMbLanguage[i].zMailCharset,(int)SyStrlen(aMbLanguage[i].zMailCharset));
+				if( aMbLanguage[i].zMailHeader[0] == 'Q' || aMbLanguage[i].zMailHeader[0] == 'q' ){
+					bB64 = 0;
+				}
+				break;
+			}
+		}
+		if( iName < 0 ){
+			/* a mail charset this engine does not model (ISO-2022-JP, KOI8-R, ...) */
+			iName = MbEncodingNameId("UTF-8",5);
+		}
+	}
+	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+		int nT;
+		const char *zT = ph7_value_to_string(apArg[2],&nT);
+		if( nT > 0 && (zT[0] == 'Q' || zT[0] == 'q') ){
+			bB64 = 0;
+		}
+	}
+	if( nArg > 3 ){
+		zLf = ph7_value_to_string(apArg[3],&nLf);
+		if( nLf > 8 ){
+			nLf = 8;
+		}
+		for( i = 0 ; i < (sxu32)nLf ; i++ ){
+			if( zLf[i] == 0 ){
+				nLf = (int)i;   /* php's legacy: a NUL ends the newline */
+				break;
+			}
+		}
+	}
+	if( nArg > 4 ){
+		iIndent = ph7_value_to_int64(apArg[4]);
+	}
+	if( nIn < 1 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	if( iIndent < 0 || iIndent >= 74 ){
+		iIndent = 0;
+	}
+	idOut = aMbEncName[iName].iEnc;
+	idIn = aMbEncName[pVm->iMbEncoding].iEnc;
+	/* the input, as characters */
+	SyBlobInit(&sW,&pVm->sAllocator);
+	i = 0;
+	if( idIn == MB_ENC_UCS2 ){
+		if( nIn >= 2 && zIn[0] == 0xFF && zIn[1] == 0xFE ){
+			idIn = MB_ENC_UCS2LE;
+			i = 2;
+		}else{
+			if( nIn >= 2 && zIn[0] == 0xFE && zIn[1] == 0xFF ){
+				i = 2;
+			}
+			idIn = MB_ENC_UCS2BE;
+		}
+	}
+	while( i < (sxu32)nIn ){
+		sxu32 cp = MbNextCode(&zIn[i],(sxu32)nIn - i,idIn,&nLen);
+		i += nLen;
+		SyBlobAppend(&sW,&cp,sizeof(cp));
+	}
+	sSrc.aW = (const sxu32 *)SyBlobData(&sW);
+	sSrc.nW = SyBlobLength(&sW) / sizeof(sxu32);
+	sSrc.iW = 0;
+	/* ASCII with no inner space passes through untouched */
+	{
+		sxu32 k = 0;
+		while( k < sSrc.nW && sSrc.aW[k] == ' ' ){
+			k++;
+		}
+		for( ; k < sSrc.nW ; k++ ){
+			sxu32 w = sSrc.aW[k];
+			if( w < 0x21 || w > 0x7E || w == '=' || w == '?' || w == '_' ){
+				break;
+			}
+		}
+		if( k >= sSrc.nW ){
+			SyBlobRelease(&sW);
+			ph7_result_string(pCtx,(const char *)zIn,nIn);
+			return PH7_OK;
+		}
+	}
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	MbMimeEncode(pVm,&sOut,&sSrc,idOut,MbMimeName(iName),bB64,zLf,nLf,iIndent);
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	SyBlobRelease(&sW);
+	return PH7_OK;
+}
 PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_decode_mimeheader(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_encode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encode_mimeheader(pCtx,nArg,apArg); }
 
 /* The regex family (vm_pcre.c) needs the encoding table this file owns: it must
  * resolve mb_regex_encoding()'s argument by exactly the names mb_internal_encoding()
