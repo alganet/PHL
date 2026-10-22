@@ -236,6 +236,14 @@ PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value 
 		pVm->iErrMask = (sxi32)nNew;
 		pVm->bErrReport = nNew != 0;
 		pVm->bErrMaskSet = 1;
+		{
+			/* php writes the new level into the directive as its number, so
+			 * ini_get('error_reporting') reads it back. */
+			char zNum[24];
+			int nNum = SyBufferFormat(zNum,sizeof(zNum),"%d",nNew);
+			(void)PH7_VmIniSet(pVm,"error_reporting",sizeof("error_reporting")-1,
+				zNum,(sxu32)nNum,"error_reporting");
+		}
 	}
 	/* Return the old level */
 	ph7_result_int(pCtx,nOld);

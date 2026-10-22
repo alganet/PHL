@@ -736,10 +736,22 @@ static void IniLiveGet(ph7_vm *pVm,VmIniSlot *pSlot,SyBlob *pOut)
 {
 	SyBlobReset(pOut);
 	if( IniNameIs(pSlot,"error_reporting") ){
-		char zBuf[32];
-		int nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"%d",
-			pVm->bErrReport ? (int)pVm->iErrMask : 0);
-		SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+		/* php keeps the string as it was written ("E_ALL", " 32767", "12abc")
+		 * and reads its number the way strtol() does. A level set some other
+		 * way -- a host's own configuration -- shows as that number. */
+		sxi32 iStored = 0;
+		int iLevel = pVm->bErrReport ? (int)pVm->iErrMask : 0;
+		if( SyBlobLength(&pSlot->sLocal) > 0 ){
+			SyStrToInt32((const char *)SyBlobData(&pSlot->sLocal),SyBlobLength(&pSlot->sLocal),
+				(void *)&iStored,0);
+		}
+		if( iStored != iLevel ){
+			char zBuf[32];
+			int nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"%d",iLevel);
+			SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+			return;
+		}
+		SyBlobAppend(pOut,SyBlobData(&pSlot->sLocal),SyBlobLength(&pSlot->sLocal));
 		return;
 	}
 	if( IniNameIs(pSlot,"session.name") ){
