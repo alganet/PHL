@@ -4786,6 +4786,7 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	SyToken *pCursor;
 	int bHasStrictTypes;
 	int bBlockForm;
+	int bStmtForm;
 	int bPlacementOk;
 	int bTicks = 0;       /* a ticks directive was given... */
 	sxi32 nTicks = 0;     /* ...and its value */
@@ -4816,22 +4817,21 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	/* Update the cursor past the closing ')'. pBodyStart..pBodyEnd (exclusive)
 	 * now delimits the comma-separated directive list. */
 	pGen->pIn = &pBodyEnd[1];
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_SEMI/*';'*/|PH7_TK_OCB/*'{'*/|PH7_TK_COLON/*':'*/)) == 0 ){
-		if( pGen->pIn >= pGen->pEnd && GenStateAtChunkEofStmt(pGen) ){
-			/* Ran out of input: php's parser has an unfinished statement and names
-			 * that, not a sentence about `declare` (the shared end-of-input check
-			 * in compile.c words every other statement the same way). */
-			rc = PH7_GenSyntaxError(&(*pGen),0,0);
-		}else{
-			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"declare: Expecting ';' or '{' after directive");
-		}
+	if( pGen->pIn >= pGen->pEnd && GenStateAtChunkEofStmt(pGen) ){
+		/* Ran out of input: php's parser has an unfinished statement and names
+		 * that, not a sentence about `declare` (the shared end-of-input check
+		 * in compile.c words every other statement the same way). A chunk that
+		 * ends at `?>` instead is php's `;`. */
+		rc = PH7_GenSyntaxError(&(*pGen),0,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 	}
 	/* `declare(...): ... enddeclare;` is php's alternative syntax for the braced
-	 * body, and counts as block mode the same way. */
-	bBlockForm = ( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_COLON)) ) ? 1 : 0;
+	 * body, and `declare(...) statement` its unbraced one: both count as block
+	 * mode. */
+	bBlockForm = ( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ) ? 1 : 0;
+	bStmtForm = bBlockForm && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_COLON)) == 0;
 	bPlacementOk = ( pGen->pCurrent == &pGen->sGlobal && !pGen->bStrictTypesLocked );
 	bHasStrictTypes = 0;
 	/* First pass: scan directive names to detect any strict_types occurrence.
@@ -5001,6 +5001,27 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDDEC);
 		pGen->nTicks = nOuter;
 		return rc;
+	}
+	if( bStmtForm ){
+		/* The one statement is the declare's own body, as if braced: no top-level
+		 * code that would make a later declare(strict_types) too late, no file
+		 * statement list a stray `else` would be ending, and php's `statement`
+		 * takes no declaration (CompileBlock's bare body refuses one). */
+		sxi32 nOuter = pGen->nTicks;
+		if( bTicks ){
+			pGen->nTicks = nTicks;
+		}
+		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_STD,PH7_VmInstrLength(pGen->pVm),0,0);
+		if( rc != SXRET_OK ){
+			return SXERR_ABORT;
+		}
+		rc = PH7_CompileBlock(&(*pGen),0);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		GenStateLeaveBlock(&(*pGen),0);
+		pGen->nTicks = nOuter;
+		return SXRET_OK;
 	}
 	if( bTicks && bBlockForm ){
 		sxi32 nOuter = pGen->nTicks;
