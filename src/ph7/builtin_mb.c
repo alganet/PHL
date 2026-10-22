@@ -3536,6 +3536,218 @@ static int PH7_builtin_mb_convert_encoding(ph7_context *pCtx,int nArg,ph7_value 
 	return PH7_OK;
 }
 /*
+ * string mb_decode_mimeheader(string $string)
+ *
+ * RFC 2047 header decoding as php's mbstring does it: each `=?charset?B|Q?…?=`
+ * encoded word in a charset this engine knows is decoded into the internal
+ * encoding; a run of whitespace AFTER a decoded word is dropped when another
+ * encoded word follows and is one space otherwise; a CR/LF run (a folded line)
+ * becomes one space, except at the very end. Everything else is ASCII text. A
+ * byte the source cannot read and a character the internal encoding cannot
+ * hold are a plain '?', whatever mb_substitute_character() says, and none of
+ * it counts toward mb_get_info('illegal_chars').
+ */
+static int MbMimeB64(int c)
+{
+	if( c >= 'A' && c <= 'Z' ){ return c - 'A'; }
+	if( c >= 'a' && c <= 'z' ){ return c - 'a' + 26; }
+	if( c >= '0' && c <= '9' ){ return c - '0' + 52; }
+	if( c == '+' ){ return 62; }
+	if( c == '/' ){ return 63; }
+	return -1;
+}
+static int MbMimeHex(int c)
+{
+	if( c >= '0' && c <= '9' ){ return c - '0'; }
+	if( c >= 'A' && c <= 'F' ){ return c - 'A' + 10; }
+	if( c >= 'a' && c <= 'f' ){ return c - 'a' + 10; }
+	return -1;
+}
+/* Bytes of idFrom appended to pOut in idTo, with php's fixed '?' for errors. */
+static void MbMimeAppend(SyBlob *pOut,const unsigned char *z,sxu32 n,int idFrom,int idTo)
+{
+	sxu32 i = 0,nLen,cp;
+	if( idFrom == MB_ENC_UCS2 ){
+		/* the plain name's byte-order mark: read, consumed, obeyed */
+		if( n >= 2 && z[0] == 0xFF && z[1] == 0xFE ){
+			idFrom = MB_ENC_UCS2LE;
+			i = 2;
+		}else{
+			if( n >= 2 && z[0] == 0xFE && z[1] == 0xFF ){
+				i = 2;
+			}
+			idFrom = MB_ENC_UCS2BE;
+		}
+	}
+	while( i < n ){
+		cp = MbNextCode(&z[i],n - i,idFrom,&nLen);
+		i += nLen;
+		if( cp == MB_BAD_CODE || !MbEncHolds(idTo,cp) ){
+			cp = '?';
+		}
+		MbEncodeRaw(pOut,cp,idTo);
+	}
+}
+/*
+ * One encoded word at p (which starts `=?`). Answers where decoding resumes, or
+ * 0 when p is not a word this engine can decode -- an unknown charset, an
+ * encoding other than B or Q -- and the caller reads it as plain text.
+ */
+static const unsigned char * MbMimeDecodeWord(ph7_vm *pVm,const unsigned char *p,const unsigned char *e,
+	const unsigned char *zAll,int idTo,SyBlob *pOut)
+{
+	const unsigned char *zCharset,*zCharsetEnd,*zEnc,*q;
+	SyBlob sBuf;
+	int idFrom;
+	if( e - p < 6 ){
+		return 0;
+	}
+	p += 2;
+	zCharset = p;
+	zCharsetEnd = (const unsigned char *)memchr(zCharset,'?',(size_t)(e - zCharset));
+	if( zCharsetEnd == 0 ){
+		return 0;
+	}
+	zEnc = zCharsetEnd + 1;
+	p = zEnc + 1;
+	if( p >= e || *p++ != '?' ){
+		return 0;
+	}
+	idFrom = MbConvEncId((const char *)zCharset,(int)(zCharsetEnd - zCharset));
+	if( idFrom < 0 ){
+		return 0;
+	}
+	for( q = p ; q + 1 < e ; q++ ){
+		if( q[0] == '?' && q[1] == '=' ){
+			break;
+		}
+	}
+	if( q + 1 < e ){
+		e = q;
+	}else if( p < e && e[-1] == '?' ){
+		e--;   /* php's legacy reading: an unterminated word ending in '?' */
+	}
+	SyBlobInit(&sBuf,&pVm->sAllocator);
+	if( *zEnc == 'Q' || *zEnc == 'q' ){
+		while( p < e ){
+			unsigned char c = *p++;
+			if( c == '_' ){
+				c = ' ';
+			}else if( c == '=' && e - p >= 2 ){
+				unsigned char c2 = *p++, c3 = *p++;
+				if( MbMimeHex(c2) >= 0 && MbMimeHex(c3) >= 0 ){
+					c = (unsigned char)((MbMimeHex(c2) << 4) | MbMimeHex(c3));
+				}else if( c2 == '\r' ){
+					if( c3 != '\n' ){
+						p--;
+					}
+					continue;   /* a soft line break */
+				}else if( c2 == '\n' ){
+					p--;
+					continue;
+				}
+			}
+			SyBlobAppend(&sBuf,&c,1);
+		}
+	}else if( *zEnc == 'B' || *zEnc == 'b' ){
+		unsigned int nBits = 0,iCache = 0;
+		unsigned char a[3];
+		while( p < e ){
+			unsigned char c = *p++;
+			int v;
+			if( c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == '=' ){
+				continue;
+			}
+			v = MbMimeB64(c);
+			if( v < 0 ){
+				SyBlobAppend(&sBuf,"?",1);
+				continue;
+			}
+			nBits += 6;
+			iCache = (iCache << 6) | (unsigned int)v;
+			if( nBits == 24 ){
+				a[0] = (unsigned char)(iCache >> 16); a[1] = (unsigned char)(iCache >> 8); a[2] = (unsigned char)iCache;
+				SyBlobAppend(&sBuf,a,3);
+				nBits = iCache = 0;
+			}
+		}
+		if( nBits == 18 ){
+			a[0] = (unsigned char)(iCache >> 10); a[1] = (unsigned char)(iCache >> 2);
+			SyBlobAppend(&sBuf,a,2);
+		}else if( nBits == 12 ){
+			a[0] = (unsigned char)(iCache >> 4);
+			SyBlobAppend(&sBuf,a,1);
+		}
+	}else{
+		SyBlobRelease(&sBuf);
+		return 0;
+	}
+	MbMimeAppend(pOut,(const unsigned char *)SyBlobData(&sBuf),SyBlobLength(&sBuf),idFrom,idTo);
+	SyBlobRelease(&sBuf);
+	/* past the `?=` -- or the input's end, where php's pointer overshoots it */
+	return (e + 2 > zAll) ? zAll : e + 2;
+}
+static int PH7_builtin_mb_decode_mimeheader(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const unsigned char *p,*e;
+	int nByte,idTo,bSpacePending = 0;
+	SyBlob sOut;
+	if( nArg < 1 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	p = (const unsigned char *)ph7_value_to_string(apArg[0],&nByte);
+	e = p + nByte;
+	idTo = aMbEncName[pCtx->pVm->iMbEncoding].iEnc;
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	while( p < e ){
+		unsigned char c = *p;
+		if( c == '=' && p + 1 < e && p[1] == '?' && e - p >= 6 ){
+			const unsigned char *zEnd = (const unsigned char *)memchr(p + 2,'?',(size_t)(e - p - 2));
+			if( zEnd && e - zEnd >= 3 ){
+				const unsigned char *zNext = MbMimeDecodeWord(pCtx->pVm,p,e,e,idTo,&sOut);
+				if( zNext ){
+					p = zNext;
+					/* a whitespace run after a word is one space -- unless another
+					 * encoded word follows it */
+					if( p < e && (*p == '\n' || *p == '\r' || *p == '\t' || *p == ' ') ){
+						do{
+							p++;
+						}while( p < e && (*p == '\n' || *p == '\r' || *p == '\t' || *p == ' ') );
+						bSpacePending = 1;
+					}else{
+						bSpacePending = 0;
+					}
+					continue;
+				}
+			}
+		}
+		if( bSpacePending ){
+			MbEncodeRaw(&sOut,' ',idTo);
+			bSpacePending = 0;
+		}
+		if( c != '\n' && c != '\r' ){
+			/* a run of plain text, read as ASCII */
+			const unsigned char *zRun = p + 1;
+			while( zRun < e && *zRun != '=' && *zRun != '\n' && *zRun != '\r' ){
+				zRun++;
+			}
+			MbMimeAppend(&sOut,p,(sxu32)(zRun - p),MB_ENC_ASCII,idTo);
+			p = zRun;
+		}
+		if( p < e && (*p == '\n' || *p == '\r') ){
+			do{
+				p++;
+			}while( p < e && (*p == '\n' || *p == '\r' || *p == '\t' || *p == ' ') );
+			if( p < e ){
+				MbEncodeRaw(&sOut,' ',idTo);   /* not at the very end: php's legacy */
+			}
+		}
+	}
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	return PH7_OK;
+}
+/*
  * string|false mb_convert_variables(string $to_encoding, array|string $from_encoding,
  *                                   mixed &$var, mixed &...$vars)
  *
@@ -4935,6 +5147,7 @@ PH7_PRIVATE int PH7_builtin_mb_list_encodings_f(ph7_context *pCtx,int nArg,ph7_v
 PH7_PRIVATE int PH7_builtin_mb_encoding_aliases_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encoding_aliases(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_convert_encoding_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_encoding(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_convert_variables_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_variables(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_decode_mimeheader(pCtx,nArg,apArg); }
 
 /* The regex family (vm_pcre.c) needs the encoding table this file owns: it must
  * resolve mb_regex_encoding()'s argument by exactly the names mb_internal_encoding()

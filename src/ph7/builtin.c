@@ -1123,6 +1123,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "mb_encoding_aliases", PH7_builtin_mb_encoding_aliases_f },
 	{ "mb_convert_encoding", PH7_builtin_mb_convert_encoding_f },
 	{ "mb_convert_variables", PH7_builtin_mb_convert_variables_f },
+	{ "mb_decode_mimeheader", PH7_builtin_mb_decode_mimeheader_f },
 	{ "iconv",        PH7_builtin_iconv_f    }, /* builtin_iconv.c */
 	{ "iconv_strlen", PH7_builtin_iconv_strlen_f },
 	{ "iconv_substr", PH7_builtin_iconv_substr_f },
