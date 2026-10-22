@@ -345,6 +345,65 @@ static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 	SyBlobAppend(&pVm->sIniStartup,zMsg,(sxu32)SyStrlen(zMsg));
 	SyBlobAppend(&pVm->sIniStartup,"\0",sizeof(char));
 }
+static sxi64 IqParse(const char *zStr,sxu32 nStr,SyBlob *pErr);
+/*
+ * The directives whose update handler reads the value as a QUANTITY
+ * (zend_ini_parse_quantity_warn) -- the set php warns for with `Invalid "<name>"
+ * setting. Invalid quantity ...` while still storing the value as written. Taken
+ * from php: every directive here, set to "12abc". memory_limit reads an UNSIGNED
+ * quantity with rules of its own and is not one of them here.
+ */
+static const char *const azIniQuantity[] = {
+	"bcmath.scale", "default_socket_timeout", "max_input_nesting_level", "max_input_time",
+	"max_input_vars", "mbstring.regex_retry_limit", "mbstring.regex_stack_limit",
+	"output_buffering", "pcre.backtrack_limit", "pcre.recursion_limit", "post_max_size",
+	"realpath_cache_size", "realpath_cache_ttl", "session.cache_expire",
+	"session.cookie_lifetime", "session.gc_divisor", "session.gc_maxlifetime",
+	"session.gc_probability", "unserialize_max_depth", "upload_max_filesize",
+	"user_ini.cache_ttl", "zend.assertions", "zlib.output_compression",
+	"zlib.output_compression_level"
+};
+/*
+ * Raise php's quantity warning for a value one of those directives is handed:
+ * queued for the startup report when the value comes from the configuration,
+ * raised where the script is otherwise. zlib.output_compression takes "on" and
+ * "off" before it reads a number.
+ */
+static void IniQuantityCheck(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zVal,sxu32 nVal,
+	int bStartup)
+{
+	SyBlob sErr;
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(azIniQuantity) ; i++ ){
+		if( SyStrlen(azIniQuantity[i]) == nName && SyMemcmp(azIniQuantity[i],zName,nName) == 0 ){
+			break;
+		}
+	}
+	if( i >= SX_ARRAYSIZE(azIniQuantity) ){
+		return;
+	}
+	if( nName == sizeof("zlib.output_compression")-1
+	 && SyMemcmp(zName,"zlib.output_compression",nName) == 0
+	 && ((nVal == 2 && SyStrnicmp(zVal,"on",2) == 0) || (nVal == 3 && SyStrnicmp(zVal,"off",3) == 0)) ){
+		return;
+	}
+	SyBlobInit(&sErr,&pVm->sAllocator);
+	(void)IqParse(zVal,nVal,&sErr);
+	if( SyBlobLength(&sErr) > 0 ){
+		SyBlob sMsg;
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobFormat(&sMsg,"Invalid \"%.*s\" setting. ",(int)nName,zName);
+		SyBlobAppend(&sMsg,SyBlobData(&sErr),SyBlobLength(&sErr));
+		SyBlobNullAppend(&sMsg);
+		if( bStartup ){
+			IniStartupQueue(pVm,'W',(const char *)SyBlobData(&sMsg));
+		}else{
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+		}
+		SyBlobRelease(&sMsg);
+	}
+	SyBlobRelease(&sErr);
+}
 /* php's cookie-alphabet rule for session.name (the ini_set() validator's too) */
 static int IniSessionNameBad(const char *zVal,sxu32 nVal)
 {
@@ -378,6 +437,7 @@ static int IniTimezoneKnown(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 }
 static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
 {
+	IniQuantityCheck(pVm,pName->zString,pName->nByte,zVal,nVal,1);
 	if( nVal == 0 && pName->nByte == sizeof("sys_temp_dir")-1
 	 && SyMemcmp(pName->zString,"sys_temp_dir",sizeof("sys_temp_dir")-1) == 0 ){
 		/* php's OnUpdateStringUnempty: an empty value is refused and the
@@ -864,6 +924,25 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 	const char *zWho)
 {
 	char zMsg[256];
+	/* php's handler reads the number before it decides anything else. */
+	IniQuantityCheck(pVm,pSlot->sName.zString,pSlot->sName.nByte,zVal,nVal,0);
+	if( IniNameIs(pSlot,"zend.assertions") ){
+		/* php: the compiled-out state (any NEGATIVE value) is a php.ini-only
+		 * switch, and so is leaving it -- a run-time change is refused whenever
+		 * the two numbers differ and either is below zero. Unprefixed warning,
+		 * exactly as php prints it. */
+		SyBlob sIgnore;
+		sxi64 iCur,iNew;
+		SyBlobInit(&sIgnore,&pVm->sAllocator);
+		iCur = IqParse((const char *)SyBlobData(&pSlot->sLocal),SyBlobLength(&pSlot->sLocal),&sIgnore);
+		iNew = IqParse(zVal,nVal,&sIgnore);
+		SyBlobRelease(&sIgnore);
+		if( iCur != iNew && (iCur < 0 || iNew < 0) ){
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+				"zend.assertions may be completely enabled or disabled only in php.ini");
+			return 0;
+		}
+	}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 	if( pSlot->sName.nByte > sizeof("mbstring.")-1
 	 && SyMemcmp(pSlot->sName.zString,"mbstring.",sizeof("mbstring.")-1) == 0 ){
@@ -1243,20 +1322,6 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( IniSessionLocked(pVm,pSlot,ph7_function_name(pCtx)) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
-	}
-	/* php: the -1 (compiled-out) state of zend.assertions is a php.ini-only switch,
-	 * and so is moving INTO it. Unprefixed warning, exactly as php prints it. */
-	if( IniNameIs(pSlot,"zend.assertions") ){
-		int bGlobalOff = SyBlobLength(&pSlot->sGlobal) == 2
-			&& SyMemcmp(SyBlobData(&pSlot->sGlobal),"-1",2) == 0;
-		const char *zNew = ph7_value_to_string(apArg[1],&nVal);
-		int bNewOff = nVal == 2 && SyMemcmp(zNew,"-1",2) == 0;
-		if( bGlobalOff || bNewOff ){
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
-				"zend.assertions may be completely enabled or disabled only in php.ini");
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
 	}
 	/* php: phar's two guards may be raised at run time but never lowered
 	 * below what the configuration started with -- the refusal is silent. */
