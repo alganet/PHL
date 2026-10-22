@@ -1065,6 +1065,16 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 	if( !IniValueRule(pVm,pSlot->sName.zString,pSlot->sName.nByte,zVal,nVal,zWho) ){
 		return 0;
 	}
+	if( (IniNameIs(pSlot,"zlib.output_compression") || IniNameIs(pSlot,"zlib.output_handler"))
+	 && pVm->bHeadersSent ){
+		/* php refuses either once anything has reached the output -- held in a
+		 * buffer does not count -- because the compressing handler could no
+		 * longer see it all. */
+		SyBufferFormat(zMsg,sizeof(zMsg),"%s: Cannot change %.*s - headers already sent",
+			zWho,(int)pSlot->sName.nByte,pSlot->sName.zString);
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		return 0;
+	}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 	if( pSlot->sName.nByte > sizeof("mbstring.")-1
 	 && SyMemcmp(pSlot->sName.zString,"mbstring.",sizeof("mbstring.")-1) == 0 ){
