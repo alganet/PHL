@@ -5117,6 +5117,8 @@ struct ph7_vm
 	 * "neutral". It follows mbstring.language, except that a REFUSED value
 	 * resets it to neutral while the directive keeps its string. */
 	const char *zMbLanguage;
+	sxi64 nMbIllegalChars;     /* php's MBSTRG(illegalchars): characters a conversion
+	                            * substituted this run (mb_get_info('illegal_chars')) */
 	sxu8 iMbSubstMode;         /* how it is written: builtin_mb.c's MB_SUBST_* — the
 								* code point itself, nothing at all, or the U+/entity
 								* spelling of what could not be represented. php keeps
@@ -7231,6 +7233,7 @@ PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value 
 PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_language_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mb_get_info_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg);

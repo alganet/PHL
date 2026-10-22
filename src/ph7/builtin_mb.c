@@ -2592,6 +2592,17 @@ static int PH7_builtin_mb_scrub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
+	{
+		/* php's scrub is a conversion from the encoding to itself, and every
+		 * error character it replaces counts toward mb_get_info('illegal_chars'). */
+		const unsigned char *z = (const unsigned char *)zIn;
+		sxu32 i,nLen;
+		for( i = 0 ; i < (sxu32)nByte ; i += nLen ){
+			if( MbNextCode(&z[i],(sxu32)nByte - i,iEnc,&nLen) == MB_BAD_CODE ){
+				pCtx->pVm->nMbIllegalChars++;
+			}
+		}
+	}
 	if( iEnc != MB_ENC_UTF8 ){
 		SyBlob sOut;
 		const unsigned char *z = (const unsigned char *)zIn;
@@ -3292,12 +3303,14 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 		if( cp == MB_BAD_CODE ){
 			/* an error character in the SOURCE: no code point to spell out */
 			MbSubstAppend(pCtx,pOut,idTo,-1);
+			pCtx->pVm->nMbIllegalChars++;   /* mb_get_info('illegal_chars') */
 			continue;
 		}
 		if( !MbEncHolds(idTo,cp) ){
 			/* a code point the TARGET cannot hold, which is the one substitution
 			 * that knows what it lost — php's "long" and "entity" spell it out */
 			MbSubstAppend(pCtx,pOut,idTo,(sxi64)cp);
+			pCtx->pVm->nMbIllegalChars++;
 			continue;
 		}
 		MbEncodeRaw(pOut,cp,idTo);
@@ -3660,19 +3673,22 @@ static void MbIniSetInput(ph7_vm *pVm,const char *zFunc,int bStartup)
  */
 static const struct {
 	const char *zName,*zShort,*zAlias;
+	/* what mb_get_info() reports for mail: the charset, and the header and body
+	 * transfer encodings, by libmbfl's names for them */
+	const char *zMailCharset,*zMailHeader,*zMailBody;
 } aMbLanguage[] = {
-	{ "uni", "uni", "universal" },
-	{ "Japanese", "ja", 0 },
-	{ "Korean", "ko", 0 },
-	{ "Simplified Chinese", "zh-cn", 0 },
-	{ "Traditional Chinese", "zh-tw", 0 },
-	{ "English", "en", 0 },
-	{ "German", "de", "Deutsch" },
-	{ "Russian", "ru", 0 },
-	{ "Ukrainian", "ua", 0 },
-	{ "Armenian", "hy", 0 },
-	{ "Turkish", "tr", 0 },
-	{ "neutral", "neutral", 0 }
+	{ "uni", "uni", "universal", "UTF-8", "BASE64", "BASE64" },
+	{ "Japanese", "ja", 0, "ISO-2022-JP", "BASE64", "7bit" },
+	{ "Korean", "ko", 0, "ISO-2022-KR", "BASE64", "7bit" },
+	{ "Simplified Chinese", "zh-cn", 0, "HZ", "BASE64", "7bit" },
+	{ "Traditional Chinese", "zh-tw", 0, "BIG-5", "BASE64", "8bit" },
+	{ "English", "en", 0, "ISO-8859-1", "Quoted-Printable", "8bit" },
+	{ "German", "de", "Deutsch", "ISO-8859-15", "Quoted-Printable", "8bit" },
+	{ "Russian", "ru", 0, "KOI8-R", "Quoted-Printable", "8bit" },
+	{ "Ukrainian", "ua", 0, "KOI8-U", "Quoted-Printable", "8bit" },
+	{ "Armenian", "hy", 0, "ArmSCII-8", "Quoted-Printable", "8bit" },
+	{ "Turkish", "tr", 0, "ISO-8859-9", "Quoted-Printable", "8bit" },
+	{ "neutral", "neutral", 0, "UTF-8", "BASE64", "BASE64" }
 };
 /* The language a name means, by its NAME (what mb_language() answers), or 0. */
 static const char * MbLanguageName(const char *z,int n)
@@ -3826,6 +3842,7 @@ PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 	SyBlobInit(&sVal,&pVm->sAllocator);
 	pVm->iMbHttpOutput = MB_NAME_PASS;
 	pVm->nMbHttpInput = 0;
+	pVm->nMbIllegalChars = 0;
 	/* mbstring.language: a startup value the table did not know was refused
 	 * when it came in, so whatever is there now names a language. */
 	SyBlobReset(&sVal);
@@ -3932,6 +3949,159 @@ PH7_PRIVATE int PH7_builtin_mb_language_f(ph7_context *pCtx,int nArg,ph7_value *
 	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
+}
+static const char * MbHttpEncName(int iName);
+/* The mail row of the language the run is in (php's MBSTRG(language)). */
+static int MbLanguageRow(ph7_vm *pVm)
+{
+	sxu32 i;
+	const char *zLang = pVm->zMbLanguage ? pVm->zMbLanguage : "neutral";
+	for( i = 0 ; i < SX_ARRAYSIZE(aMbLanguage) ; i++ ){
+		if( SyStrlen(aMbLanguage[i].zName) == SyStrlen(zLang)
+		 && SyMemcmp(aMbLanguage[i].zName,zLang,SyStrlen(zLang)) == 0 ){
+			return (int)i;
+		}
+	}
+	return (int)SX_ARRAYSIZE(aMbLanguage) - 1;
+}
+/* mb_get_info()'s detect_order value: the order in force, by php's names. */
+static ph7_value * MbInfoDetectOrder(ph7_context *pCtx)
+{
+	ph7_value *pArray = ph7_context_new_array(pCtx);
+	ph7_value *pName = ph7_context_new_scalar(pCtx);
+	mb_enclist sList;
+	int i;
+	if( pArray == 0 || pName == 0 ){
+		return 0;
+	}
+	MbEncListInit(&sList,pCtx,"mb_get_info",1,"type");
+	MbEncListFromVmOrder(&sList,pCtx->pVm);
+	for( i = 0 ; i < sList.nEnc ; i++ ){
+		ph7_value_string(pName,azMbDetectName[sList.aEnc[i]],-1);
+		ph7_array_add_elem(pArray,0,pName);
+		ph7_value_reset_string_cursor(pName);
+	}
+	return pArray;
+}
+/* mb_get_info()'s substitute_character value: a mode's name, or the code point. */
+static void MbInfoSubstitute(ph7_vm *pVm,ph7_value *pOut)
+{
+	if( pVm->iMbSubstMode == MB_SUBST_NONE ){
+		ph7_value_string(pOut,"none",-1);
+	}else if( pVm->iMbSubstMode == MB_SUBST_LONG ){
+		ph7_value_string(pOut,"long",-1);
+	}else if( pVm->iMbSubstMode == MB_SUBST_ENTITY ){
+		ph7_value_string(pOut,"entity",-1);
+	}else{
+		ph7_value_int64(pOut,(ph7_int64)pVm->iMbSubstitute);
+	}
+}
+/*
+ * array|string|int|false|null mb_get_info(string $type = "all")
+ *  php's view of the mbstring settings in force: every one under "all", or the
+ *  one $type names (case-insensitively). http_input appears only once input
+ *  has been identified, and answers NULL before. The mail rows follow the
+ *  language, and illegal_chars counts the characters conversions substituted
+ *  this run. A type php does not know is a WARNING and false, not an error.
+ */
+static int PH7_builtin_mb_get_info(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char *const azType[] = {
+		"internal_encoding", "http_input", "http_output", "http_output_conv_mimetypes",
+		"mail_charset", "mail_header_encoding", "mail_body_encoding", "illegal_chars",
+		"encoding_translation", "language", "detect_order", "substitute_character",
+		"strict_detection"
+	};
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zType = "all";
+	int nType = 3,bAll,iRow = MbLanguageRow(pVm);
+	ph7_value *pArray = 0,*pVal;
+	SyBlob sIni;
+	sxu32 i;
+	if( nArg > 0 ){
+		zType = ph7_value_to_string(apArg[0],&nType);
+	}
+	bAll = nType == 3 && SyStrnicmp(zType,"all",3) == 0;
+	if( !bAll ){
+		for( i = 0 ; i < SX_ARRAYSIZE(azType) ; i++ ){
+			if( (int)SyStrlen(azType[i]) == nType && SyStrnicmp(azType[i],zType,(sxu32)nType) == 0 ){
+				break;
+			}
+		}
+		if( i >= SX_ARRAYSIZE(azType) ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"argument #1 ($type) must be a valid type");
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}else{
+		pArray = ph7_context_new_array(pCtx);
+		if( pArray == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+	}
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pVal == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	SyBlobInit(&sIni,&pVm->sAllocator);
+	for( i = 0 ; i < SX_ARRAYSIZE(azType) ; i++ ){
+		const char *zKey = azType[i];
+		ph7_value *pItem = pVal;
+		if( !bAll && !((int)SyStrlen(zKey) == nType && SyStrnicmp(zKey,zType,(sxu32)nType) == 0) ){
+			continue;
+		}
+		ph7_value_null(pVal);
+		switch( i ){
+		case 0: ph7_value_string(pVal,MbEncodingName(pVm->iMbEncoding),-1); break;
+		case 1:
+			if( !pVm->bMbHttpIdent ){
+				if( bAll ){
+					continue;   /* absent from the array, NULL on its own */
+				}
+				break;
+			}
+			ph7_value_string(pVal,MbHttpEncName(pVm->iMbHttpIdent),-1);
+			break;
+		case 2: ph7_value_string(pVal,MbHttpEncName(pVm->iMbHttpOutput),-1); break;
+		case 3:
+			SyBlobReset(&sIni);
+			PH7_VmIniGetStr(pVm,"mbstring.http_output_conv_mimetypes",&sIni);
+			ph7_value_string(pVal,(const char *)SyBlobData(&sIni),(int)SyBlobLength(&sIni));
+			break;
+		case 4: ph7_value_string(pVal,aMbLanguage[iRow].zMailCharset,-1); break;
+		case 5: ph7_value_string(pVal,aMbLanguage[iRow].zMailHeader,-1); break;
+		case 6: ph7_value_string(pVal,aMbLanguage[iRow].zMailBody,-1); break;
+		case 7: ph7_value_int64(pVal,(ph7_int64)pVm->nMbIllegalChars); break;
+		case 8:
+			ph7_value_string(pVal,PH7_VmIniGetBool(pVm,"mbstring.encoding_translation",0) ? "On" : "Off",-1);
+			break;
+		case 9: ph7_value_string(pVal,aMbLanguage[iRow].zName,-1); break;
+		case 10:
+			pItem = MbInfoDetectOrder(pCtx);
+			if( pItem == 0 ){
+				SyBlobRelease(&sIni);
+				return PH7_ContextMemoryError(pCtx);
+			}
+			break;
+		case 11: MbInfoSubstitute(pVm,pVal); break;
+		default:
+			ph7_value_string(pVal,PH7_VmIniGetBool(pVm,"mbstring.strict_detection",0) ? "On" : "Off",-1);
+			break;
+		}
+		if( !bAll ){
+			ph7_result_value(pCtx,pItem);
+			SyBlobRelease(&sIni);
+			return PH7_OK;
+		}
+		ph7_array_add_strkey_elem(pArray,zKey,pItem);
+	}
+	SyBlobRelease(&sIni);
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
+PH7_PRIVATE int PH7_builtin_mb_get_info_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	return PH7_builtin_mb_get_info(pCtx,nArg,apArg);
 }
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
