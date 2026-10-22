@@ -1814,7 +1814,7 @@ static const VmExtName aExtIni[] = {
 	 * the engine's own), not in standard. */
 	{"syslog.facility",PH7_EXT_CORE}, {"syslog.ident",PH7_EXT_CORE},
 	{"syslog.filter",PH7_EXT_CORE},
-	{"error_reporting",PH7_EXT_CORE}, {"zend.assertions",PH7_EXT_CORE},
+	{"error_reporting",PH7_EXT_CORE}, {"fatal_error_backtraces",PH7_EXT_CORE}, {"zend.assertions",PH7_EXT_CORE},
 	{"zend.detect_unicode",PH7_EXT_CORE}, {"zend.signal_check",PH7_EXT_CORE},
 	/* date */
 	{"date.timezone",PH7_EXT_DATE},

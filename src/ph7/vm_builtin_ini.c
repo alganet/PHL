@@ -118,6 +118,7 @@ static const struct {
 	{ "error_prepend_string",     0,            VM_INI_ALL },
 	{ "error_reporting",          "30719",      VM_INI_ALL },
 	{ "expose_php",               "1",          VM_INI_SYSTEM },
+	{ "fatal_error_backtraces",   "1",          VM_INI_ALL },
 	/* The From: header the http:// wrapper writes. php ships it UNSET, and the
 	 * difference matters: an unset directive writes no header at all, while an
 	 * ini_set() to the EMPTY string writes `From: ` -- which is not how

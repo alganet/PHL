@@ -7197,6 +7197,12 @@ PH7_PRIVATE void PH7_GenAppendFatalTrace(ph7_vm *pVm,SyBlob *pOut,int iTraceKind
 	if( pVm == 0 || iTraceKind == PH7_FATAL_TRACE_NONE ){
 		return;
 	}
+	/* php 8.5's fatal_error_backtraces, on by default: off, a fatal error is
+	 * the sentence and its location alone. An uncaught exception's trace is
+	 * the exception's own and does not ask. */
+	if( !PH7_VmIniGetBool(pVm,"fatal_error_backtraces",1) ){
+		return;
+	}
 	SyBlobAppend(pOut,"\nStack trace:\n",sizeof("\nStack trace:\n")-1);
 	if( pVm->nMagic == PH7_VM_INIT ){
 		SyBlobAppend(pOut,"#0 {main}",sizeof("#0 {main}")-1);
