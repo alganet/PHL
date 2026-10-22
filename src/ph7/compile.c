@@ -1128,6 +1128,34 @@ PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode)
 		&& SyMemcmp((const void *)pTok[1].sData.zString,(const void *)"this",sizeof("this")-1) == 0;
 }
 /*
+ * php's is_globals_fetch(): the plain variable `$GLOBALS`, or `${'GLOBALS'}` --
+ * a braced name that is one constant string is the same fetch. The name is
+ * case-sensitive, as every variable name is.
+ */
+static int GenStateNodeIsGlobals(ph7_expr_node *pNode)
+{
+	SyToken *pTok,*pName;
+	if( pNode == 0 || pNode->pOp != 0 || pNode->xCode != PH7_CompileVariable ){
+		return 0;
+	}
+	pTok = pNode->pStart;
+	if( pTok == 0 || pNode->pEnd == 0 || (pTok[0].nType & PH7_TK_DOLLAR) == 0 ){
+		return 0;
+	}
+	if( pNode->pEnd == &pTok[2] && (pTok[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+		pName = &pTok[1];
+	}else if( pNode->pEnd == &pTok[4] && (pTok[1].nType & PH7_TK_OCB) && (pTok[3].nType & PH7_TK_CCB)
+	       && ((pTok[2].nType & PH7_TK_SSTR)
+	        || ((pTok[2].nType & PH7_TK_DSTR) && SyByteFind(pTok[2].sData.zString,pTok[2].sData.nByte,'$',0) != SXRET_OK
+	            && SyByteFind(pTok[2].sData.zString,pTok[2].sData.nByte,'\\',0) != SXRET_OK)) ){
+		pName = &pTok[2];
+	}else{
+		return 0;
+	}
+	return pName->sData.nByte == sizeof("GLOBALS")-1
+		&& SyMemcmp((const void *)pName->sData.zString,(const void *)"GLOBALS",sizeof("GLOBALS")-1) == 0;
+}
+/*
  * TRUE when codegen is inside a real FUNCTION body — php's
  * `CG(active_op_array)->function_name`. A synthetic block (a match() arm's
  * throw-fixup) carries no ph7_vm_func and is not a scope.
@@ -1331,7 +1359,16 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 	if( pTarget == 0 ){
 		return SXRET_OK;
 	}
-	if( PH7_ExprNodeIsThis(pTarget) && (iCtx & (PH7_WTC_REFSRC|PH7_WTC_RMW|PH7_WTC_THISSRC)) == 0 ){
+	if( GenStateNodeIsGlobals(pTarget) ){
+		/* php 8.1's $GLOBALS is a read-only COPY of the symbol table: an element
+		 * may be written (`$GLOBALS['x'] = 1`), the array itself may not -- not
+		 * assigned, compounded, incremented, unset, used as a foreach/list target
+		 * or as an `array(&…)` element, all one sentence. As the SOURCE of `=&`
+		 * it has its own. Every one is a compile error: nothing before it runs. */
+		zMsg = (iCtx & PH7_WTC_REFSRC)
+			? "Cannot acquire reference to $GLOBALS"
+			: "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax";
+	}else if( PH7_ExprNodeIsThis(pTarget) && (iCtx & (PH7_WTC_REFSRC|PH7_WTC_RMW|PH7_WTC_THISSRC)) == 0 ){
 		/* Only as the TARGET. php refuses `$this = …`, `$this =& …`, a
 		 * foreach/list target and `unset($this)` -- but the SOURCE of a `=&` is
 		 * compiled in write context WITHOUT zend_ensure_writable_variable, and
@@ -2017,7 +2054,7 @@ static sxi32 GenStateEmitExprCode(
 			 && SySetUsed(&pTgt->aNodeArgs) < 1 ){
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,
 					pNode->pRight->pStart ? pNode->pRight->pStart->nLine : 0,
-					"Cannot use [] for reading");
+					GenStateNodeIsGlobals(pTgt->pLeft) ? "Cannot append to $GLOBALS" : "Cannot use [] for reading");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			/* …and only THEN the write-target rules, php's order: `strval(1)[] ??= 3`
@@ -2859,6 +2896,16 @@ static sxi32 GenStateEmitExprCode(
 				 * refuses to run. A call ARGUMENT is the one shape php also leaves to
 				 * runtime (it cannot know the parameter's by-ref-ness at compile time),
 				 * which is what DEFER_ARG marks. */
+				if( GenStateNodeIsGlobals(pNode->pLeft)
+				 && (iFlags & (EXPR_FLAG_LOAD_IDX_UNSET|EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY)) == 0 ){
+					/* php asks this while compiling the subscript, before it knows
+					 * whether it reads or writes: everywhere except as the direct
+					 * target of isset()/empty()/unset(), which ask their own first. */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,
+						pNode->pStart ? pNode->pStart->nLine : 0,
+						"Cannot append to $GLOBALS");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( iFlags & (EXPR_FLAG_LOAD_IDX_UNSET|EXPR_FLAG_LOAD_IDX_UNSET_BASE) ){
 					rc = PH7_GenCompileError(&(*pGen),E_ERROR,
 						pNode->pStart ? pNode->pStart->nLine : 0,
@@ -4315,13 +4362,21 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				&& (pGen->pIn[0].nType & PH7_TK_DOLLAR)
 				&& (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 				SyString *pVarName;
-				/* php refuses `unset($this)` where it is written. The tree validator
-				 * cannot see it — this fast path never builds a tree. */
+				/* php refuses `unset($this)` and `unset($GLOBALS)` where they are
+				 * written. The tree validator cannot see them — this fast path never
+				 * builds a tree. */
+				const char *zRefuse = 0;
 				if( pGen->pIn[1].sData.nByte == sizeof("this")-1
 				 && SyMemcmp((const void *)pGen->pIn[1].sData.zString,
 				             (const void *)"this",sizeof("this")-1) == 0 ){
-					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
-						"Cannot unset $this");
+					zRefuse = "Cannot unset $this";
+				}else if( pGen->pIn[1].sData.nByte == sizeof("GLOBALS")-1
+				 && SyMemcmp((const void *)pGen->pIn[1].sData.zString,
+				             (const void *)"GLOBALS",sizeof("GLOBALS")-1) == 0 ){
+					zRefuse = "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax";
+				}
+				if( zRefuse ){
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"%s",zRefuse);
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}
