@@ -367,7 +367,17 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					break;
 				}
 			}
-			if( n < nPrev ){
+			if( PH7_VmIsAutoGlobal(SyStringData(&sArg.sName),SyStringLength(&sArg.sName))
+			 && !(SyStringLength(&sArg.sName) == sizeof("_HEADER")-1
+			      && SyMemcmp(SyStringData(&sArg.sName),"_HEADER",sizeof("_HEADER")-1) == 0) ){
+				/* php asks this first, before the redefinition: a parameter is a
+				 * local that would shadow the superglobal, in every kind of
+				 * signature -- abstract, interface and promoted ones included.
+				 * $_HEADER is PH7's own superglobal, not php's: php compiles a
+				 * parameter of that name, and so must this. */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,nArgLine,
+					"Cannot re-assign auto-global variable %z",&sArg.sName);
+			}else if( n < nPrev ){
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,nArgLine,
 					"Redefinition of parameter $%z",&sArg.sName);
 			}else if( SyStringLength(&sArg.sName) == sizeof("this")-1
