@@ -7697,6 +7697,7 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 PH7_PRIVATE void SetIOPrivateOpenedAs(io_private *pDev,const char *zUri,int nUriLen,const char *zMode,int nModeLen);
 PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm);
 PH7_PRIVATE int PH7_builtin_glob(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE void PH7_RegisterPsTitleFunctions(ph7_vm *pVm);
 PH7_PRIVATE const char * PH7_StreamWrapperLabel(ph7_vm *pVm,const ph7_io_stream *pStream);
 PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev);
 PH7_PRIVATE void PH7_StreamReleaseUnopened(ph7_context *pCtx,io_private *pDev);

@@ -4250,6 +4250,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 #endif
 	PH7_VmInstallSession(&(*pVm));
 	PH7_VmInstallIni(&(*pVm));
+	PH7_RegisterPsTitleFunctions(&(*pVm));
 #ifdef PH7_ENABLE_LIBXML
 	/* libxml2-backed surfaces: shared plumbing first, then the ext/xml push
 	 * parser and the DOM and XMLWriter class libraries that build on it. */

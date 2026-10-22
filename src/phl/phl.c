@@ -1204,6 +1204,9 @@ int main(int argc,char **argv)
 	if( setlocale(LC_CTYPE,"C.UTF-8") == 0 ){
 		setlocale(LC_CTYPE,"C");
 	}
+	/* php's CLI keeps its process title in the memory the argument strings came
+	 * in (cli_set_process_title), so from here on the program reads a copy. */
+	argv = ph7_ps_title_save(argc,argv);
 	/* Process interpreter arguments first*/
 	for(n = 1 ; n < argc ; ++n ){
 		int c;

@@ -1567,6 +1567,8 @@ static const struct VmBuiltinSig {
 	{ "show_source", "string $filename, bool $return = false", "string|bool" },
 	{ "token_name", "int $id", "string" },
 	{ "glob", "string $pattern, int $flags = 0", "array|false" },
+	{ "cli_set_process_title", "string $title", "bool" },
+	{ "cli_get_process_title", "", "?string" },
 	{ "tempnam", "string $directory, string $prefix", "string|false" },
 	{ "tmpfile", "", "" },
 	{ "touch", "string $filename, ?int $mtime = NULL, ?int $atime = NULL", "bool" },
