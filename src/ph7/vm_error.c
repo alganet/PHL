@@ -7360,7 +7360,18 @@ static sxi32 VmThrowInternalAp(ph7_context *pCtx,const char *zClass,sxi32 iCode,
 	SyBlobInit(&sMsg,&pVm->sAllocator);
 	SyBlobFormatAp(&sMsg,zFormat,ap);
 
-	pCons = PH7_ClassExtractMethod(pClass,"__construct",sizeof("__construct")-1);
+	{
+		/* php's zend_throw_error()/zend_throw_exception() never call a
+		 * constructor: they write the message (and code) properties. The ROOT
+		 * class's constructor -- Exception's or Error's -- is exactly that and no
+		 * more, so it is the one used, whatever the thrown class declares
+		 * (FiberError's own refuses to run at all). */
+		ph7_class *pRoot = pClass;
+		while( pRoot->pBase ){
+			pRoot = pRoot->pBase;
+		}
+		pCons = PH7_ClassExtractMethod(pRoot,"__construct",sizeof("__construct")-1);
+	}
 	if( pCons ){
 		int nArg = 1;
 		SyStringInitFromBuf(&sMsgStr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));

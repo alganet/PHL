@@ -620,6 +620,18 @@ static int vm_builtin_Exception_construct(ph7_context *pCtx,int nArg,ph7_value *
  * `:MEMORY:` line 1 for every ErrorException that did not pass them. php's one
  * asymmetry: a filename WITHOUT a line resets the line to 0.
  */
+/*
+ * FiberError::__construct(): php declares its own, with no parameters, and all
+ * it does is refuse -- only the engine makes a FiberError, and it does so
+ * without calling any constructor (VmThrowInternalAp).
+ */
+static int vm_builtin_FiberError_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	return PH7_VmThrowException(pCtx,"Error",
+		"The \"FiberError\" class is reserved for internal use and cannot be manually instantiated");
+}
 static int vm_builtin_ErrorException_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -1113,6 +1125,9 @@ static sxi32 VmInstallExceptions(ph7_vm *pVm)
 	static const PH7_NativePropDef aErrExcProp[] = {
 		{ EXC_SEVERITY, PH7_MOD_PROTECTED, { 0, 0, PH7_NATIVE_VAL_INT, 1, 0, 0.0 }, "int" },
 	};
+	static const PH7_NativeMethodDef aFiberErrMethod[] = {
+		{ "__construct", PH7_MOD_PUBLIC, "", 0, vm_builtin_FiberError_construct },
+	};
 	static const PH7_NativeMethodDef aErrExcMethod[] = {
 		{ "__construct", PH7_MOD_PUBLIC,
 		  "string $message = \"\", int $code = 0, int $severity = E_ERROR, "
@@ -1132,7 +1147,8 @@ static sxi32 VmInstallExceptions(ph7_vm *pVm)
 		{ "ArgumentCountError", "TypeError", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "ValueError", "Error", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "FiberError", "Error", 0,
-		  PH7_CLASS_FINAL|PH7_CLASS_NOINSTANTIATE|PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+		  PH7_CLASS_FINAL|PH7_CLASS_NOINSTANTIATE|PH7_CLASS_NOCLONE,
+		  aFiberErrMethod, SX_ARRAYSIZE(aFiberErrMethod), 0, 0, 0, 0, 0, 0, 0 },
 		{ "AssertionError", "Error", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "ArithmeticError", "Error", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "DivisionByZeroError", "ArithmeticError", 0, PH7_CLASS_NOCLONE,
