@@ -5600,6 +5600,31 @@ PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm)
  * script's own first resource is 4. PHL makes the three handles on demand;
  * each takes its reserved number when it is made.
  */
+/*
+ * Remove a constant from this VM: ph7_delete_constant() without the API's
+ * locking, for the engine's own use. Answers PH7_OK, or SXERR_NOTFOUND.
+ */
+PH7_PRIVATE int PH7_VmDeleteConstant(ph7_vm *pVm,const char *zName)
+{
+	ph7_constant *pCons;
+	/* Query the constant hashtable -- under php's matching rule, so a namespaced
+	 * name reaches the entry it was folded into (PH7_VmConstantFetch). */
+	SyHashEntry *pEntry = PH7_VmConstantFetch(pVm,zName,SyStrlen(zName),1);
+	if( pEntry == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	pCons = (ph7_constant *)SyHashEntryGetUserData(pEntry);
+	SyHashDeleteEntry2(pEntry);
+	/* A name that WAS a constant is not any more, and the entry every LOADC site
+	 * that resolved to it remembers is about to be freed (PH7_VmConstSiteAnswer). */
+	pVm->nConstGen++;
+	SyMemBackendFree(&pVm->sAllocator,(void *)SyStringData(&pCons->sName));
+	if( pCons->zKey ){
+		SyMemBackendFree(&pVm->sAllocator,pCons->zKey);
+	}
+	SyMemBackendPoolFree(&pVm->sAllocator,pCons);
+	return PH7_OK;
+}
 PH7_PRIVATE void PH7_VmResourceIdStdio(ph7_vm *pVm,void *pRes,sxu32 nId)
 {
 	/* php's cli-server has no standard handles to reserve numbers for (see
@@ -8888,6 +8913,11 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		/* Mark this VM as operating in HTTP context only on success */
 		if( rc == SXRET_OK ){
 			pVm->bHttpContext = 1;
+			/* php's cli-server is not the CLI: it defines no STDIN, STDOUT or
+			 * STDERR, so a request that names one meets an undefined constant. */
+			PH7_VmDeleteConstant(pVm,"STDIN");
+			PH7_VmDeleteConstant(pVm,"STDOUT");
+			PH7_VmDeleteConstant(pVm,"STDERR");
 			/* php's cli-server registers no STDIN, STDOUT or STDERR, and opens
 			 * the requested script as a stream: that is resource 1, and the
 			 * script's own first resource is 2. A VM that has numbered something

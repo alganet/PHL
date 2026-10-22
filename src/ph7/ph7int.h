@@ -6489,6 +6489,7 @@ PH7_PRIVATE sxi32 PH7_VmMemoryError(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_ContextMemoryError(ph7_context *pCtx);
 PH7_PRIVATE sxu32 PH7_VmResourceId(ph7_vm *pVm,void *pRes);
 PH7_PRIVATE void PH7_VmResourceIdStdio(ph7_vm *pVm,void *pRes,sxu32 nId);
+PH7_PRIVATE int PH7_VmDeleteConstant(ph7_vm *pVm,const char *zName);
 PH7_PRIVATE void PH7_VmResourceBorn(ph7_vm *pVm,void *pRes);
 PH7_PRIVATE void PH7_VmResourceOpened(ph7_vm *pVm,const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE void PH7_VmResourceUnopened(ph7_vm *pVm,void *pHandle);
