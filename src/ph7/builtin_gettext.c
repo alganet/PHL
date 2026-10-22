@@ -874,6 +874,8 @@ static int GtReadFile(ph7_vm *pVm,const char *zPath,SyBlob *pOut)
 		return -1;
 	}
 	pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,"gettext");
+	/* libintl reads its catalog with open(), not through a php stream. */
+	PH7_VmResourceUnopened(pVm,pHandle);
 	if( pHandle == 0 ){
 		return -1;
 	}

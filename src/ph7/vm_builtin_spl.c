@@ -11491,6 +11491,8 @@ static VmDirHandle * SplDirOpen(ph7_vm *pVm,ph7_class_instance *pThis,
 			return 0;
 		}
 	}
+	/* php's iterator holds a directory STREAM, which is a resource. */
+	PH7_VmResourceSkip(pVm);
 	pH = (VmDirHandle *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(VmDirHandle));
 	if( pH == 0 ){
 		if( pStream->xCloseDir ){

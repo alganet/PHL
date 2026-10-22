@@ -750,7 +750,9 @@ static sxi32 VmExecIncludedFile(
 	}
 	rc = SXRET_OK; /* Stupid cc warning */
 	if( IncludeOnce && !isNew ){
-		/* Already included */
+		/* Already included. php resolves the path and stops there, opening
+		 * nothing, so the open made to find that out takes no resource number. */
+		PH7_VmResourceUnopened(pVm,pHandle);
 		rc = SXERR_EXISTS;
 	}else{
 		/* Read the whole file contents */

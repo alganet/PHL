@@ -2715,6 +2715,7 @@ PH7_PRIVATE void * PH7_ExportStdin(ph7_vm *pVm)
 		 * must not close the process's own output -- php's standard handles
 		 * outlive every value that names them. */
 		PH7_StreamValueRef(pIn);
+		PH7_VmResourceIdStdio(pVm,pIn,1);
 		return pIn;
 	}else{
 		/* NULL or STDIN */
@@ -2748,6 +2749,7 @@ PH7_PRIVATE void * PH7_ExportStdout(ph7_vm *pVm)
 		 * must not close the process's own output -- php's standard handles
 		 * outlive every value that names them. */
 		PH7_StreamValueRef(pOut);
+		PH7_VmResourceIdStdio(pVm,pOut,2);
 		return pOut;
 	}else{
 		/* NULL or STDOUT */
@@ -2781,6 +2783,7 @@ PH7_PRIVATE void * PH7_ExportStderr(ph7_vm *pVm)
 		 * must not close the process's own output -- php's standard handles
 		 * outlive every value that names them. */
 		PH7_StreamValueRef(pErr);
+		PH7_VmResourceIdStdio(pVm,pErr,3);
 		return pErr;
 	}else{
 		/* NULL or STDERR */
@@ -2790,4 +2793,33 @@ PH7_PRIVATE void * PH7_ExportStderr(ph7_vm *pVm)
 	SXUNUSED(pVm); /* cc warning */
 	return 0;
 #endif
+}
+/*
+ * How many resource numbers php's open of this device takes. A php://temp
+ * stream and a data: stream are php's temp-stream wrapper, which opens its own
+ * memory stream right after itself: two, the inner one never handed out. A
+ * php://filter takes NONE of its own -- php's filter wrapper opens the named
+ * resource and hands that very stream back with the filters appended, so the
+ * number is the inner open's. Every other device takes one.
+ */
+PH7_PRIVATE int PH7_StreamOpenIds(const ph7_io_stream *pStream,void *pHandle)
+{
+#ifndef PH7_DISABLE_DISK_IO
+	if( pStream == &sDATA_Stream ){
+		return 2;
+	}
+	if( pStream == &sPHP_Stream && pHandle ){
+		const ph7_stream_data *pData = (const ph7_stream_data *)pHandle;
+		if( pData->iType == PH7_IO_STREAM_FILTER ){
+			return 0;
+		}
+		if( pData->iType == PH7_IO_STREAM_MEMORY && pData->bTemp ){
+			return 2;
+		}
+	}
+#else
+	SXUNUSED(pStream); /* cc warning */
+	SXUNUSED(pHandle);
+#endif
+	return 1;
 }

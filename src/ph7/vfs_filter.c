@@ -1011,6 +1011,11 @@ static void FilterMaybeFree(phl_stream_filter *pFilter)
 		}
 	}
 	SyBlobRelease(&pFilter->sName);
+	/* Its number goes with it: the allocator may hand this address to the next
+	 * filter, which is a new resource. */
+	PH7_VmResourceForget(pVm,(void *)pFilter);
+	PH7_VmResourceForget(pVm,(void *)&pFilter->sIn);
+	PH7_VmResourceForget(pVm,(void *)&pFilter->sOut);
 	pFilter->base.iHead = 0;
 	pFilter->base.iMagic = 0;
 	pFilter->sIn.base.iHead = pFilter->sOut.base.iHead = 0;
@@ -1729,6 +1734,8 @@ static ph7_class_instance * UserBucketObject(ph7_vm *pVm,const char *zData,int n
 			PH7_MemObjRelease(pSlot);
 			pSlot->x.pOther = (void *)pTok;
 			pSlot->iFlags = MEMOBJ_RES;
+			/* php registers the bucket's resource as it makes the bucket. */
+			PH7_VmResourceId(pVm,(void *)pTok);
 		}
 	}
 	PH7_NativeSetAttrStr(pVm,pObj,"data",zData,nData);
@@ -1745,6 +1752,7 @@ static void UserBucketRelease(ph7_vm *pVm,ph7_class_instance *pObj)
 		phl_bucket_tok *pTok = (phl_bucket_tok *)pSlot->x.pOther;
 		if( pTok->base.iMagic == STREAM_BUCKET_MAGIC ){
 			pTok->base.iMagic = 0;
+			PH7_VmResourceForget(pVm,(void *)pTok);
 			SyMemBackendFree(&pVm->sAllocator,pTok);
 		}
 		pSlot->x.pOther = 0;
@@ -1822,6 +1830,10 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	for( i = 0 ; i < 4 ; i++ ){
 		ph7_release_value(pVm,apArg[i]);
 	}
+	/* php registers a fresh pair of brigade resources for every call; these
+	 * two live in the filter and are handed out again by the next one. */
+	PH7_VmResourceForget(pVm,(void *)&pFilter->sIn);
+	PH7_VmResourceForget(pVm,(void *)&pFilter->sOut);
 	if( nConsumedIdx != SXU32_HIGH ){
 		PH7_VmReleaseUnheldSlot(pVm,nConsumedIdx);
 	}

@@ -354,6 +354,17 @@ static ph7_class_instance * DomThisDoc(ph7_context *pCtx)
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	return pThis ? PH7_NativeAttrObj(pThis,DOM_DOC) : 0;
 }
+/*
+ * Park a node wrapper in a frozen list's slot. The slot is the engine's own
+ * bookkeeping, never a PHP resource, so it is written straight rather than
+ * through ph7_value_resource(), which would number it as one.
+ */
+static void DomSnapSlot(ph7_value *pRes,phl_domnode *pWrap)
+{
+	PH7_MemObjRelease(pRes);
+	pRes->x.pOther = (void *)pWrap;
+	MemObjSetType(pRes,MEMOBJ_RES);
+}
 /* A fresh handle onto one node of pShell's tree. Freed with the VM allocator. */
 static phl_domnode * DomNewRes(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode)
 {
@@ -12469,7 +12480,7 @@ static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 			if( pWrap == 0 || pRes == 0 ){
 				break;
 			}
-			ph7_value_resource(pRes,pWrap);
+			DomSnapSlot(pRes,pWrap);
 			ph7_array_add_elem(pSnap,0,pRes);
 		}
 	}
@@ -16818,7 +16829,7 @@ DOM_METHOD(vm_builtin_Dom_querySelectorAll)
 		if( pWrap == 0 || pRes == 0 ){
 			break;
 		}
-		ph7_value_resource(pRes,pWrap);
+		DomSnapSlot(pRes,pWrap);
 		ph7_array_add_elem(pSnap,0,pRes);
 	}
 	CssRelease(&sSel);

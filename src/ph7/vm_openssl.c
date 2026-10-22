@@ -1425,6 +1425,8 @@ PH7_PRIVATE int PH7_SslBytesOfValue(ph7_context *pCtx,ph7_value *pVal,SyBlob *pO
 	pStream = PH7_VmGetStreamDevice(pCtx->pVm,&zPath,nPath);
 	pHandle = pStream ? PH7_StreamOpenHandle(pCtx->pVm,pStream,zPath,PH7_IO_OPEN_RDONLY,
 		FALSE,0,FALSE,0,0) : 0;
+	/* php hands a file:// name to BIO_new_file(), not to a php stream. */
+	PH7_VmResourceUnopened(pCtx->pVm,pHandle);
 	if( pHandle == 0 ){
 		return -1;
 	}
@@ -1506,6 +1508,8 @@ PH7_PRIVATE int PH7_SslReadFileArg(ph7_context *pCtx,const char *zPath,int nPath
 	pStream = PH7_VmGetStreamDevice(pCtx->pVm,&zTarget,nPath);
 	pHandle = pStream ? PH7_StreamOpenHandle(pCtx->pVm,pStream,zTarget,PH7_IO_OPEN_RDONLY,
 		FALSE,0,FALSE,0,0) : 0;
+	/* BIO_new_file() too: no php stream, no resource number. */
+	PH7_VmResourceUnopened(pCtx->pVm,pHandle);
 	if( pHandle == 0 ){
 		return -1;
 	}

@@ -2227,6 +2227,10 @@ int ph7_value_resource(ph7_value *pVal,void *pUserData)
 	if( PH7_StreamValueRef(pUserData) ){
 		pVal->iFlags |= MEMOBJ_STREAMRES;
 	}
+	/* php numbers a resource when it registers it, so the order two resources
+	 * were made in is the order of their ids, whichever is asked about first.
+	 * A pointer seen before keeps the number it already has. */
+	PH7_VmResourceBorn(pVal->pVm,pUserData);
 	return PH7_OK;
 }
 /*

@@ -2621,6 +2621,7 @@ PH7_PRIVATE int PH7_builtin_iptcembed(ph7_context *pCtx,int nArg,ph7_value **apA
 	pHandle = (pStream && nFile > 0)
 		? PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx))
 		: 0;
+	PH7_VmResourceUnopened(pCtx->pVm,pHandle);
 	if( pHandle == 0 ){
 		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Unable to open %.*s",ph7_function_name(pCtx),nFile,zFile);
 		ph7_result_bool(pCtx,0);

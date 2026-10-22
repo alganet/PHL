@@ -3989,7 +3989,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyHashInit(&pVm->hDirHandle,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hTypedSlot,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hResourceId,&pVm->sAllocator,0,0);
-	pVm->nResourceIdNext = 1;
+	pVm->nResourceIdNext = PH7_RES_ID_FIRST;
 	SySetInit(&pVm->aException,&pVm->sAllocator,sizeof(ph7_exception *));
 	SySetInit(&pVm->aMagicGuard,&pVm->sAllocator,sizeof(VmMagicGuard));
 	pVm->pMagicSetThis = 0;
@@ -5474,7 +5474,7 @@ static void VmResetTypedSlots(ph7_vm *pVm)
  * registry cannot grow, which renders as php's "closed/unknown" id rather than
  * aborting a cast.
  */
-PH7_PRIVATE sxu32 PH7_VmResourceId(ph7_vm *pVm,void *pRes)
+static sxu32 VmResourceIdBind(ph7_vm *pVm,void *pRes,sxu32 nFixed)
 {
 	SyHashEntry *pEntry;
 	phl_res_id *pRec;
@@ -5490,22 +5490,134 @@ PH7_PRIVATE sxu32 PH7_VmResourceId(ph7_vm *pVm,void *pRes)
 		return 0;
 	}
 	pRec->pRes = pRes;
-	pRec->nId = pVm->nResourceIdNext++;
+	pRec->nId = nFixed ? nFixed : pVm->nResourceIdNext++;
 	if( SyHashInsert(&pVm->hResourceId,(const void *)&pRec->pRes,sizeof(void *),pRec) != SXRET_OK ){
 		SyMemBackendPoolFree(&pVm->sAllocator,pRec);
 		return 0;
 	}
 	return pRec->nId;
 }
+PH7_PRIVATE sxu32 PH7_VmResourceId(ph7_vm *pVm,void *pRes)
+{
+	return VmResourceIdBind(pVm,pRes,0);
+}
 /*
- * Drop the resource-id registry, freeing each phl_res_id record. Ids restart at
- * 1 for the next run, matching a fresh php process.
+ * A resource value has just been made: number it now, as php does when it
+ * registers one. A pointer already numbered keeps its number, and a stream an
+ * open has already numbered (PH7_VmResourceOpened) takes that one.
+ */
+PH7_PRIVATE void PH7_VmResourceBorn(ph7_vm *pVm,void *pRes)
+{
+	io_private *pDev = (io_private *)pRes;
+	sxu32 nFixed = 0;
+	if( pVm == 0 || pRes == 0 ){
+		return;
+	}
+	if( SyHashGet(&pVm->hResourceId,(const void *)&pRes,sizeof(void *)) ){
+		return;
+	}
+	/* A stream made from the handle the last open returned is that open's
+	 * resource: it takes the number the open already took. The device has to
+	 * match as well as the handle, so a freed handle's address reused by some
+	 * other kind of stream cannot claim it. */
+	if( pVm->nOpenResId && pDev->iHead == IO_PRIVATE_HEAD_MAGIC && pDev->iMagic == IO_PRIVATE_MAGIC
+	 && pDev->pStream == pVm->pOpenResStream && pDev->pHandle == pVm->pOpenResHandle ){
+		nFixed = pVm->nOpenResId;
+		pVm->nOpenResId = 0;
+		pVm->pOpenResStream = 0;
+		pVm->pOpenResHandle = 0;
+	}
+	VmResourceIdBind(pVm,pRes,nFixed);
+}
+/*
+ * A device open succeeded. php registers the stream right there -- a builtin
+ * that reads a file and closes it has used up a resource number -- so the
+ * number is taken now and parked for the stream value, if one is made. A
+ * temp-stream wrapper's inner stream takes the number after it; a filter
+ * wrapper, which is the stream it opened, passes that open's number on.
+ */
+PH7_PRIVATE void PH7_VmResourceOpened(ph7_vm *pVm,const ph7_io_stream *pStream,void *pHandle)
+{
+	int nIds;
+	if( pVm == 0 ){
+		return;
+	}
+	nIds = PH7_StreamOpenIds(pStream,pHandle);
+	if( nIds > 0 || pVm->nOpenResId == 0 ){
+		pVm->nOpenResId = pVm->nResourceIdNext++;
+		if( nIds > 1 ){
+			pVm->nResourceIdNext += (sxu32)(nIds - 1);
+		}
+	}
+	pVm->pOpenResStream = pStream;
+	pVm->pOpenResHandle = pHandle;
+}
+/*
+ * The open that just returned pHandle is a C library's own file, not a php
+ * stream -- libzip reads and writes its archive with stdio, so php registers
+ * nothing for it. Give back the number the open took. Nothing can have been
+ * numbered since: the open has only just returned.
+ */
+PH7_PRIVATE void PH7_VmResourceUnopened(ph7_vm *pVm,void *pHandle)
+{
+	if( pVm == 0 || pHandle == 0 || pVm->nOpenResId == 0 || pVm->pOpenResHandle != pHandle ){
+		return;
+	}
+	pVm->nResourceIdNext = pVm->nOpenResId;
+	pVm->nOpenResId = 0;
+	pVm->pOpenResStream = 0;
+	pVm->pOpenResHandle = 0;
+}
+/*
+ * The resource behind pRes is gone, or is about to stand for a new one: drop
+ * its number, so a pointer the allocator hands out again is numbered afresh
+ * instead of answering with the old resource's id.
+ */
+PH7_PRIVATE void PH7_VmResourceForget(ph7_vm *pVm,void *pRes)
+{
+	void *pRec = 0;
+	if( pVm == 0 || pRes == 0 ){
+		return;
+	}
+	if( SyHashDeleteEntry(&pVm->hResourceId,(const void *)&pRes,sizeof(void *),&pRec) == SXRET_OK && pRec ){
+		SyMemBackendPoolFree(&pVm->sAllocator,pRec);
+	}
+}
+/*
+ * php opened a stream here that it never hands to the script -- a
+ * DirectoryIterator's directory stream -- and it took a resource number.
+ */
+PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm)
+{
+	if( pVm ){
+		pVm->nResourceIdNext++;
+	}
+}
+/*
+ * php's CLI registers STDIN, STDOUT and STDERR before the script runs, so they
+ * are resources 1, 2 and 3 whether or not the script ever names them, and the
+ * script's own first resource is 4. PHL makes the three handles on demand;
+ * each takes its reserved number when it is made.
+ */
+PH7_PRIVATE void PH7_VmResourceIdStdio(ph7_vm *pVm,void *pRes,sxu32 nId)
+{
+	/* php's cli-server has no standard handles to reserve numbers for (see
+	 * PH7_VM_CONFIG_HTTP_REQUEST): one made there is numbered like any other. */
+	VmResourceIdBind(pVm,pRes,pVm->bHttpContext ? 0 : nId);
+}
+/*
+ * Drop the resource-id registry, freeing each phl_res_id record. Ids restart
+ * after the standard handles for the next run, matching a fresh php process;
+ * the handles themselves outlive a reset, so they keep their numbers.
  */
 static void VmResetResourceIds(ph7_vm *pVm)
 {
 	SyHashEntry *pEntry;
+	pVm->nOpenResId = 0;
+	pVm->pOpenResStream = 0;
+	pVm->pOpenResHandle = 0;
 	if( SyHashTotalEntry(&pVm->hResourceId) == 0 ){
-		pVm->nResourceIdNext = 1;
+		pVm->nResourceIdNext = PH7_RES_ID_FIRST;
 		return;
 	}
 	SyHashResetLoopCursor(&pVm->hResourceId);
@@ -5516,7 +5628,10 @@ static void VmResetResourceIds(ph7_vm *pVm)
 	}
 	SyHashRelease(&pVm->hResourceId);
 	SyHashInit(&pVm->hResourceId,&pVm->sAllocator,0,0);
-	pVm->nResourceIdNext = 1;
+	pVm->nResourceIdNext = PH7_RES_ID_FIRST;
+	VmResourceIdBind(pVm,pVm->pStdin,1);
+	VmResourceIdBind(pVm,pVm->pStdout,2);
+	VmResourceIdBind(pVm,pVm->pStderr,3);
 }
 /*
  * Reset a Virtual Machine to its post-compile (PH7_VmMakeReady) state so the
@@ -8771,6 +8886,13 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		/* Mark this VM as operating in HTTP context only on success */
 		if( rc == SXRET_OK ){
 			pVm->bHttpContext = 1;
+			/* php's cli-server registers no STDIN, STDOUT or STDERR, and opens
+			 * the requested script as a stream: that is resource 1, and the
+			 * script's own first resource is 2. A VM that has numbered something
+			 * already (standard handles a reused VM keeps) stays where it is. */
+			if( SyHashTotalEntry(&pVm->hResourceId) == 0 ){
+				pVm->nResourceIdNext = 2;
+			}
 			if( pVm->iResponseStatus == 0 ){
 				/* A request-driven run starts at 200, which is what
 				 * http_response_code() reads back before anything sets one. */

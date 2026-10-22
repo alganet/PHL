@@ -5405,10 +5405,18 @@ struct ph7_vm
 	/* php numbers every resource with a small sequential id that (int) casts and
 	 * "Resource id #N" render, and that distinguishes two live resources from one
 	 * another. PHL's resource value is a bare void*, so the id lives in this
-	 * per-VM registry: pointer -> phl_res_id, assigned on first observation.
-	 * Freed with the VM (ids are never recycled, as php's may be). */
+	 * per-VM registry: pointer -> phl_res_id, assigned when the resource value
+	 * is made (ph7_value_resource) or a stream context is created, which is when
+	 * php registers it. Freed with the VM (ids are never recycled). */
 	SyHash hResourceId;        /* void* -> phl_res_id* */
-	sxu32 nResourceIdNext;     /* Next id to hand out (php's start at 1) */
+	sxu32 nResourceIdNext;     /* Next id to hand out (PH7_RES_ID_FIRST) */
+	/* php numbers a stream when it is OPENED, including one a builtin opens,
+	 * reads and closes without ever handing it out. The last successful open's
+	 * number waits here for the stream value made from that same device and
+	 * handle (see PH7_VmResourceOpened). */
+	sxu32 nOpenResId;          /* the id that open took, or 0 */
+	const ph7_io_stream *pOpenResStream; /* its device */
+	void *pOpenResHandle;      /* its handle */
 	/* Stream contexts (stream_context_create). The chain owns every context the
 	 * script made; pDefaultCtx is the one stream_context_get_default() hands
 	 * back and every opener falls back to. */
@@ -6466,6 +6474,13 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(ph7_vm *pVm,SyString *pFuncName,sxi32 iErr,co
 PH7_PRIVATE sxi32 PH7_VmMemoryError(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_ContextMemoryError(ph7_context *pCtx);
 PH7_PRIVATE sxu32 PH7_VmResourceId(ph7_vm *pVm,void *pRes);
+PH7_PRIVATE void PH7_VmResourceIdStdio(ph7_vm *pVm,void *pRes,sxu32 nId);
+PH7_PRIVATE void PH7_VmResourceBorn(ph7_vm *pVm,void *pRes);
+PH7_PRIVATE void PH7_VmResourceOpened(ph7_vm *pVm,const ph7_io_stream *pStream,void *pHandle);
+PH7_PRIVATE void PH7_VmResourceUnopened(ph7_vm *pVm,void *pHandle);
+PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmResourceForget(ph7_vm *pVm,void *pRes);
+PH7_PRIVATE int PH7_StreamOpenIds(const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionCode(ph7_context *pCtx,const char *zClass,sxi32 iCode,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance *pPrev,const char *zClass,const char *zFormat,...);
@@ -6736,6 +6751,8 @@ struct phl_res_id {
 	void *pRes;   /* The resource pointer, and the hash key */
 	sxu32 nId;    /* php-visible id */
 };
+/* The first id a script's own resource takes: 1..3 are STDIN, STDOUT, STDERR. */
+#define PH7_RES_ID_FIRST 4
 #ifdef PH7_ENABLE_LIBXML
 /* One entry in the per-VM libxml error queue (mirrors php's LibXMLError:
  * level/code/column/message/file/line).  Strings are SyMemBackend copies

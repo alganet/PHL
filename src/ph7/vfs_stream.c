@@ -1621,6 +1621,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	if( pVm->nOpenDepth < 1 ){
 		pVm->zOpenErr = 0;
 	}
+	PH7_VmResourceOpened(pVm,pStream,pHandle);
 	/* Return the file handle */
 	return pHandle;
 }
@@ -5517,6 +5518,10 @@ static phl_stream_ctx * StreamCtxNew(ph7_vm *pVm)
 	}
 	pRes->pPrev = 0;
 	pVm->pStreamCtx = (void *)pRes;
+	/* A context is a resource from the moment it exists, even the default one
+	 * an opener brings into being without handing it out: that is why a
+	 * script's first fopen() is resource 5 in php, its context taking 4. */
+	PH7_VmResourceId(pVm,(void *)pRes);
 	return pRes;
 }
 /*
@@ -5562,6 +5567,9 @@ static void StreamCtxDestroy(phl_stream_ctx *pRes)
 	}
 	pRes->base.iMagic = 0;
 	pRes->base.iHead = 0;
+	/* Its number goes with it, so a context made at this address later is
+	 * numbered as the new resource it is. */
+	PH7_VmResourceForget(pVm,(void *)pRes);
 	SyMemBackendFree(&pVm->sAllocator,pRes);
 }
 /*

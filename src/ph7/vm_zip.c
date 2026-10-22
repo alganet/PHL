@@ -1187,6 +1187,7 @@ static int ZipEntSource(phl_zip *pZip,phl_zip_ent *pEnt,SyBlob *pOut)
 		}
 		pHandle = PH7_StreamOpenHandle(pZip->pVm,pStream,zPath,PH7_IO_OPEN_RDONLY,
 			FALSE,0,FALSE,0,0);
+		PH7_VmResourceUnopened(pZip->pVm,pHandle);
 		if( pHandle == 0 ){
 			SyBlobRelease(&sRaw);
 			return ZIP_ER_OPEN;
@@ -1791,6 +1792,7 @@ static int ZipCommit(phl_zip *pZip)
 	}
 	pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,
 		PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,0);
+	PH7_VmResourceUnopened(pVm,pHandle);
 	if( pHandle == 0 ){
 		SyBlobRelease(&sOut);
 		/* php's own answer for a directory it cannot write the temporary into:
@@ -2206,6 +2208,7 @@ static int vm_builtin_ZipArchive_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			pStream = PH7_VmGetStreamDevice(pCtx->pVm,&zTail,(int)SyBlobLength(&pZip->sPath));
 			pHandle = pStream ? PH7_StreamOpenHandle(pCtx->pVm,pStream,zTail,
 				PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,0) : 0;
+			PH7_VmResourceUnopened(pCtx->pVm,pHandle);
 			if( pHandle == 0 ){
 				rc = ZIP_ER_READ;
 				goto failed;
@@ -4083,6 +4086,7 @@ static int ZipStreamOpen(const char *zName,int iMode,ph7_value *pResource,void *
 		pStream = PH7_VmGetStreamDevice(pVm,&zTail,(int)SyBlobLength(&sPath));
 		pFile = pStream ? PH7_StreamOpenHandle(pVm,pStream,zTail,PH7_IO_OPEN_RDONLY,
 			FALSE,0,FALSE,0,0) : 0;
+		PH7_VmResourceUnopened(pVm,pFile);
 		if( pFile == 0 ){
 			SyBlobRelease(&sPath);
 			ZipRelease(pZip);
@@ -4404,6 +4408,7 @@ static int PH7_builtin_zip_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		pStream = PH7_VmGetStreamDevice(pCtx->pVm,&zTail,(int)SyBlobLength(&pZip->sPath));
 		pFile = pStream ? PH7_StreamOpenHandle(pCtx->pVm,pStream,zTail,PH7_IO_OPEN_RDONLY,
 			FALSE,0,FALSE,0,0) : 0;
+		PH7_VmResourceUnopened(pCtx->pVm,pFile);
 		if( pFile == 0 ){
 			rc = ZIP_ER_READ;
 			goto failed;
