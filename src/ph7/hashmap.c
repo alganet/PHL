@@ -2008,9 +2008,13 @@ PH7_PRIVATE sxi32 PH7_HashmapCreateSuper(ph7_vm *pVm)
 	if( pObj == 0 ){
 		return SXERR_MEM;
 	}
-	PH7_MemObjInitFromArray(&(*pVm),pObj,pMap);
-	/* Record object index */
+	/* Record object index -- before the init below zeroes it. It used to be read
+	 * after, which answered 0 whatever the slot: right only while $GLOBALS was
+	 * the pool's first slot, and a compile that freed two slots (a nested array
+	 * literal as a default) put $_SERVER there instead. */
 	pVm->nGlobalIdx = pObj->nIdx;
+	PH7_MemObjInitFromArray(&(*pVm),pObj,pMap);
+	pObj->nIdx = pVm->nGlobalIdx;
 	/* Install the special $GLOBALS array */
 	rc = SyHashInsert(&pVm->hSuper,(const void *)"GLOBALS",sizeof("GLOBALS")-1,SX_INT_TO_PTR(pVm->nGlobalIdx));
 	if( rc != SXRET_OK ){
