@@ -3431,6 +3431,258 @@ static int PH7_builtin_mb_convert_encoding(ph7_context *pCtx,int nArg,ph7_value 
 	return PH7_OK;
 }
 /*
+ * string|false mb_convert_variables(string $to_encoding, array|string $from_encoding,
+ *                                   mixed &$var, mixed &...$vars)
+ *
+ * Converts every string it can reach from the variables -- inside arrays, and
+ * inside objects' properties of any visibility -- and answers the encoding it
+ * converted FROM. One name is taken as given. A list is detected over all the
+ * strings at once (each one's counts summed), and `8bit` is a candidate here,
+ * scored as ISO-8859-1 is, though mb_detect_encoding() drops it; with
+ * mbstring.strict_detection on, a candidate any string is invalid in is out.
+ *
+ * php writes the way its walk reaches things: an array is separated and rebuilt,
+ * so an element that was a REFERENCE to a string comes back a plain converted
+ * value (the other holder keeps the old bytes), while an object is a handle and
+ * is converted in place -- twice, if the walk meets it twice. A walk that meets
+ * an array or object it is already inside answers "Cannot handle recursive
+ * references" and false: before converting anything when it was detecting, and
+ * after what it had already converted when one name was given.
+ */
+#define MB_CV_DEPTH 256
+typedef struct mb_cv_walk mb_cv_walk;
+struct mb_cv_walk {
+	ph7_context *pCtx;
+	int idFrom,idTo;               /* the conversion pass's two MB_ENC_* ids */
+	mb_detect_state sSum;          /* the detection pass: every string's counts, summed */
+	const void *apPath[MB_CV_DEPTH]; /* the arrays and objects the walk is inside */
+	int nPath;
+	int bCycle;                    /* the walk met one of them again */
+};
+/* Step into a container; 0 when the walk is already inside it (or too deep). */
+static int MbCvEnter(mb_cv_walk *p,const void *pContainer)
+{
+	int i;
+	for( i = 0 ; i < p->nPath ; i++ ){
+		if( p->apPath[i] == pContainer ){
+			p->bCycle = 1;
+			return 0;
+		}
+	}
+	if( p->nPath >= MB_CV_DEPTH ){
+		p->bCycle = 1;
+		return 0;
+	}
+	p->apPath[p->nPath++] = pContainer;
+	return 1;
+}
+/* Does this property belong to what php's walk sees (its property table)? */
+static int MbCvAttrWalked(VmClassAttr *pAttr)
+{
+	return PH7_ClassInstanceAttrPresented(pAttr)
+		&& (pAttr->pAttr->iFlags & (PH7_CLASS_ATTR_NATIVE_SET|PH7_CLASS_ATTR_NATIVE_VIRTUAL
+			|PH7_CLASS_ATTR_NATIVE_LAZY)) == 0;
+}
+/* The detection pass: fold every reachable string's counts into p->sSum. */
+static void MbCvCount(mb_cv_walk *p,ph7_value *pIn)
+{
+	if( p->bCycle ){
+		return;
+	}
+	if( pIn->iFlags & MEMOBJ_STRING ){
+		mb_detect_state sOne;
+		int i;
+		SyZero(&sOne,sizeof(sOne));
+		MbDetectInit(&sOne,p->pCtx,(const char *)SyBlobData(&pIn->sBlob),(int)SyBlobLength(&pIn->sBlob));
+		for( i = 0 ; i < MB_DETECT_SLOTS ; i++ ){
+			p->sSum.aErr[i] += sOne.aErr[i];
+			p->sSum.aChar[i] += sOne.aChar[i];
+		}
+	}else if( pIn->iFlags & MEMOBJ_HASHMAP ){
+		ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
+		ph7_hashmap_node *pEntry = pMap->pFirst;
+		sxu32 n;
+		if( !MbCvEnter(p,pMap) ){
+			return;
+		}
+		for( n = 0 ; n < pMap->nEntry && !p->bCycle ; n++ ){
+			ph7_value *pData = HashmapExtractNodeValue(pEntry);
+			if( pData ){
+				MbCvCount(p,pData);
+			}
+			pEntry = pEntry->pPrev; /* forward walk (reverse link) */
+		}
+		p->nPath--;
+	}else if( pIn->iFlags & MEMOBJ_OBJ ){
+		ph7_class_instance *pThis = (ph7_class_instance *)pIn->x.pOther;
+		SyHashEntry *pEntry;
+		if( !MbCvEnter(p,pThis) ){
+			return;
+		}
+		SyHashResetLoopCursor(&pThis->hAttr);
+		while( !p->bCycle && (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+			VmClassAttr *pAttr = (VmClassAttr *)pEntry->pUserData;
+			ph7_value *pVal;
+			if( MbCvAttrWalked(pAttr) && (pVal = PH7_ClassInstanceExtractAttrValue(pThis,pAttr)) != 0 ){
+				MbCvCount(p,pVal);
+			}
+		}
+		p->nPath--;
+	}
+}
+/*
+ * The conversion pass. Answers the converted copy of a string or an array, or 0
+ * for a value left where it is -- anything else, and an object, which is
+ * converted in place. Once p->bCycle is set nothing more is converted; an array
+ * being rebuilt copies the rest of its elements as they were, references
+ * included, so the cycle php leaves in place is still there.
+ */
+static ph7_value * MbCvConvert(mb_cv_walk *p,ph7_value *pIn)
+{
+	if( p->bCycle ){
+		return 0;
+	}
+	if( pIn->iFlags & MEMOBJ_STRING ){
+		ph7_value *pVal = ph7_context_new_scalar(p->pCtx);
+		SyBlob sOut;
+		if( pVal == 0 ){
+			return 0;
+		}
+		SyBlobInit(&sOut,&p->pCtx->pVm->sAllocator);
+		MbConvertBuffer(p->pCtx,&sOut,(const char *)SyBlobData(&pIn->sBlob),SyBlobLength(&pIn->sBlob),
+			p->idFrom,p->idTo);
+		ph7_value_string(pVal,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return pVal;
+	}
+	if( pIn->iFlags & MEMOBJ_HASHMAP ){
+		ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
+		ph7_hashmap_node *pEntry = pMap->pFirst;
+		ph7_value *pArr;
+		ph7_value sKey;
+		sxu32 n;
+		if( !MbCvEnter(p,pMap) ){
+			return 0;
+		}
+		pArr = ph7_context_new_array(p->pCtx);
+		if( pArr == 0 ){
+			p->nPath--;
+			return 0;
+		}
+		PH7_MemObjInit(p->pCtx->pVm,&sKey);
+		for( n = 0 ; n < pMap->nEntry ; n++ ){
+			ph7_value *pData = HashmapExtractNodeValue(pEntry);
+			ph7_value *pConv = pData ? MbCvConvert(p,pData) : 0;
+			if( pConv ){
+				/* by value: an element that was a reference is one no longer */
+				PH7_HashmapExtractNodeKey(pEntry,&sKey);
+				ph7_array_add_elem(pArr,&sKey,pConv);
+				PH7_MemObjRelease(&sKey);
+				ph7_context_release_value(p->pCtx,pConv);
+			}else{
+				/* left as it was, a reference still one */
+				HashmapInsertNode((ph7_hashmap *)pArr->x.pOther,pEntry,1);
+			}
+			pEntry = pEntry->pPrev; /* forward walk (reverse link) */
+		}
+		p->nPath--;
+		return pArr;
+	}
+	if( pIn->iFlags & MEMOBJ_OBJ ){
+		ph7_class_instance *pThis = (ph7_class_instance *)pIn->x.pOther;
+		SyHashEntry *pEntry;
+		if( !MbCvEnter(p,pThis) ){
+			return 0;
+		}
+		SyHashResetLoopCursor(&pThis->hAttr);
+		while( !p->bCycle && (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+			VmClassAttr *pAttr = (VmClassAttr *)pEntry->pUserData;
+			ph7_value *pVal,*pConv;
+			if( !MbCvAttrWalked(pAttr) || (pVal = PH7_ClassInstanceExtractAttrValue(pThis,pAttr)) == 0 ){
+				continue;
+			}
+			pConv = MbCvConvert(p,pVal);
+			if( pConv ){
+				PH7_MemObjStore(pConv,pVal);
+				ph7_context_release_value(p->pCtx,pConv);
+			}
+		}
+		p->nPath--;
+	}
+	return 0;
+}
+static int PH7_builtin_mb_convert_variables(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	mb_cv_walk sWalk,*pWalk = &sWalk;
+	mb_enclist sList;
+	const char *zTo;
+	int nTo,idTo,iFrom,i;
+	if( nArg < 3 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	zTo = ph7_value_to_string(apArg[0],&nTo);
+	idTo = MbConvEncId(zTo,nTo);
+	if( idTo < 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"mb_convert_variables(): Argument #1 ($to_encoding) must be a valid encoding, \"%.*s\" given",
+			nTo,zTo);
+	}
+	MbEncListInit(&sList,pCtx,"mb_convert_variables",2,"from_encoding");
+	if( MbEncListBuild(&sList,apArg[1]) == SXERR_ABORT ){
+		return sList.rc;
+	}
+	SyZero(pWalk,sizeof(sWalk));
+	pWalk->pCtx = pCtx;
+	iFrom = sList.aEnc[0];
+	if( sList.nEnc > 1 ){
+		int bStrict = PH7_VmIniGetBool(pCtx->pVm,"mbstring.strict_detection",0);
+		int iBest = -1;
+		for( i = 2 ; i < nArg ; i++ ){
+			MbCvCount(pWalk,apArg[i]);
+		}
+		if( pWalk->bCycle ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Cannot handle recursive references");
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		for( i = 0 ; i < sList.nEnc ; i++ ){
+			int enc = sList.aEnc[i];
+			if( enc >= MB_DETECT_UCS2 && enc <= MB_DETECT_UCS2 + 2 ){
+				continue;   /* named, never answered (see MbDetectConsider) */
+			}
+			if( bStrict && pWalk->sSum.aErr[enc] > 0 ){
+				continue;
+			}
+			if( iBest < 0 || pWalk->sSum.aErr[enc] < pWalk->sSum.aErr[iBest]
+			 || (pWalk->sSum.aErr[enc] == pWalk->sSum.aErr[iBest] && pWalk->sSum.aChar[enc] < pWalk->sSum.aChar[iBest]) ){
+				iBest = enc;
+			}
+		}
+		if( iBest < 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to detect encoding");
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		iFrom = iBest;
+	}
+	pWalk->idFrom = MbDetectIdToConvId(iFrom);
+	pWalk->idTo = idTo;
+	for( i = 2 ; i < nArg && !pWalk->bCycle ; i++ ){
+		ph7_value *pConv = MbCvConvert(pWalk,apArg[i]);
+		if( pConv ){
+			PH7_VmStoreArgByRef(pCtx->pVm,apArg[i],pConv);
+			ph7_context_release_value(pCtx,pConv);
+		}
+	}
+	if( pWalk->bCycle ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Cannot handle recursive references");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	ph7_result_string(pCtx,azMbDetectName[iFrom],-1);
+	return PH7_OK;
+}
+/*
  * Install the mb_* functions (called from PH7_RegisterBuiltInFunction's
  * table in builtin.c via these PH7_PRIVATE symbols).
  */
@@ -4577,6 +4829,7 @@ PH7_PRIVATE int PH7_builtin_mb_detect_order_f(ph7_context *pCtx,int nArg,ph7_val
 PH7_PRIVATE int PH7_builtin_mb_list_encodings_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_list_encodings(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_encoding_aliases_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encoding_aliases(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_convert_encoding_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_encoding(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_convert_variables_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_variables(pCtx,nArg,apArg); }
 
 /* The regex family (vm_pcre.c) needs the encoding table this file owns: it must
  * resolve mb_regex_encoding()'s argument by exactly the names mb_internal_encoding()

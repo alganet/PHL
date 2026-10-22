@@ -1232,6 +1232,7 @@ static const struct VmBuiltinSig {
 	{ "max", "mixed $value, mixed ...$values = ?", "mixed" },
 	{ "mb_chr", "int $codepoint, ?string $encoding = NULL", "string|false" },
 	{ "mb_convert_encoding", "array|string $string, string $to_encoding, array|string|null $from_encoding = NULL", "array|string|false" },
+	{ "mb_convert_variables", "string $to_encoding, array|string $from_encoding, mixed &$var, mixed &...$vars = ?", "string|false" },
 	{ "mb_ord", "string $string, ?string $encoding = NULL", "int|false" },
 	{ "mb_ltrim", "string $string, ?string $characters = null, ?string $encoding = null", "string" },
 	{ "mb_rtrim", "string $string, ?string $characters = null, ?string $encoding = null", "string" },

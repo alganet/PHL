@@ -836,6 +836,7 @@ static sxu32 GenStateByRefBuiltinMask(SyString *pName)
 		{ "pcntl_sigtimedwait",    18, 1u<<1 },           /* &$info */
 		{ "sscanf",                 6, ~((1u<<2) - 1u) },
 		{ "fscanf",                 6, ~((1u<<2) - 1u) },
+		{ "mb_convert_variables",  20, ~((1u<<2) - 1u) },  /* &$var, &...$vars */
 	};
 	sxu32 i;
 	if( pName == 0 || pName->zString == 0 || pName->nByte == 0 ){
