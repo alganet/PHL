@@ -5197,6 +5197,34 @@ static int PH7_vfs_umask(ph7_context *pCtx,int nArg,ph7_value **apArg)
 static int PH7_vfs_sys_get_temp_dir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vfs *pVfs;
+	{
+		/* sys_temp_dir first, php's php_get_temporary_directory(): one trailing
+		 * separator is dropped, and a value that is nothing BUT one (a bare "/")
+		 * is ignored, so the environment decides. */
+#ifdef __WINNT__
+		const char cSlash = '\\';
+#else
+		const char cSlash = '/';
+#endif
+		SyBlob sDir;
+		sxu32 nDir;
+		const char *zDir;
+		SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+		PH7_VmIniGetStr(pCtx->pVm,"sys_temp_dir",&sDir);
+		zDir = (const char *)SyBlobData(&sDir);
+		nDir = SyBlobLength(&sDir);
+		if( nDir >= 2 && zDir[nDir-1] == cSlash ){
+			ph7_result_string(pCtx,zDir,(int)nDir - 1);
+			SyBlobRelease(&sDir);
+			return PH7_OK;
+		}
+		if( nDir >= 1 && zDir[nDir-1] != cSlash ){
+			ph7_result_string(pCtx,zDir,(int)nDir);
+			SyBlobRelease(&sDir);
+			return PH7_OK;
+		}
+		SyBlobRelease(&sDir);
+	}
 	/* Set the empty string as the default return value */
 	ph7_result_string(pCtx,"",0);
 	/* Point to the underlying vfs */

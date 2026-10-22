@@ -225,6 +225,9 @@ static const struct {
 	{ "session.use_only_cookies", "1",          VM_INI_ALL },
 	{ "session.use_strict_mode",  "0",          VM_INI_ALL },
 	{ "short_open_tag",           "",           VM_INI_PERDIR|VM_INI_SYSTEM },
+	/* The temporary directory before TMPDIR: sys_get_temp_dir() and so
+	 * tempnam() and tmpfile(). php.ini or -d only. */
+	{ "sys_temp_dir",             0,            VM_INI_SYSTEM },
 	/* php's three syslog directives, with php's defaults and php's access masks.
 	 * `syslog.filter` is the one this engine READS: it decides which bytes
 	 * syslog() escapes and is PHP_INI_ALL, so a script can change it. The other
@@ -340,6 +343,12 @@ static int IniSessionNameBad(const char *zVal,sxu32 nVal)
 }
 static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
 {
+	if( nVal == 0 && pName->nByte == sizeof("sys_temp_dir")-1
+	 && SyMemcmp(pName->zString,"sys_temp_dir",sizeof("sys_temp_dir")-1) == 0 ){
+		/* php's OnUpdateStringUnempty: an empty value is refused and the
+		 * directive stays unset */
+		return 0;
+	}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 	if( pName->nByte > sizeof("mbstring.")-1 && SyMemcmp(pName->zString,"mbstring.",sizeof("mbstring.")-1) == 0
 	 && !PH7_MbIniStartupAccepted(pVm,pName->zString,(int)pName->nByte,zVal,(int)nVal) ){
