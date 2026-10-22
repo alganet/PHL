@@ -5945,7 +5945,106 @@ static int PH7_builtin_mb_send_mail(ph7_context *pCtx,int nArg,ph7_value **apArg
 	ph7_result_bool(pCtx,bOk);
 	return PH7_OK;
 }
+/*
+ * string mb_output_handler(string $string, int $status)
+ *
+ * The output handler that converts a response from the internal encoding to
+ * the HTTP output encoding. Nothing happens when that encoding is "pass".
+ * The first chunk (PHP_OUTPUT_HANDLER_START) decides whether this response is
+ * converted at all: when its Content-Type matches
+ * mbstring.http_output_conv_mimetypes -- or when it has none yet, so the
+ * default one applies -- and the conversion stays on until the last chunk
+ * (PHP_OUTPUT_HANDLER_END). A chunk outside that window passes through.
+ * Converting substitutes and counts as mb_convert_encoding() does.
+ */
+static int MbOutputMimeConverts(ph7_context *pCtx)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	VmResponseHeader *aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
+	sxu32 n,nHdr = SySetUsed(&pVm->aResponseHeaders);
+	const VmResponseHeader *pType = 0;
+	SyBlob sPat;
+	int bMatch = 0;
+	for( n = 0 ; n < nHdr ; n++ ){
+		if( !aHdr[n].bBare && aHdr[n].sName.nByte == 12
+		 && SyStrnicmp(aHdr[n].sName.zString,"Content-Type",12) == 0 ){
+			pType = &aHdr[n];   /* the last one set is the one in force */
+		}
+	}
+	if( pType == 0 ){
+		return 1;   /* php's send_default_content_type: the default type, converted */
+	}
+	SyBlobInit(&sPat,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"mbstring.http_output_conv_mimetypes",&sPat);
+	if( SyBlobLength(&sPat) == 0 ){
+		SyBlobRelease(&sPat);
+		return 0;
+	}
+#ifdef PH7_ENABLE_PCRE
+	{
+		/* php compiles it case-insensitively (Oniguruma, Perl syntax) */
+		SyBlob sFull;
+		const char *z = (const char *)SyBlobData(&sPat);
+		sxu32 k;
+		SyBlobInit(&sFull,&pVm->sAllocator);
+		SyBlobAppend(&sFull,"/",1);
+		for( k = 0 ; k < SyBlobLength(&sPat) ; k++ ){
+			if( z[k] == '/' ){
+				SyBlobAppend(&sFull,"\\",1);
+			}
+			SyBlobAppend(&sFull,&z[k],1);
+		}
+		SyBlobAppend(&sFull,"/i",2);
+		if( PH7_PcreMatchQuiet(pCtx,(const char *)SyBlobData(&sFull),(int)SyBlobLength(&sFull),
+			pType->sValue.zString,(int)pType->sValue.nByte,&bMatch) != SXRET_OK ){
+			bMatch = 0;
+		}
+		SyBlobRelease(&sFull);
+	}
+#else
+	/* no regex engine in this build: php's default list, by prefix */
+	bMatch = (pType->sValue.nByte >= 5 && SyStrnicmp(pType->sValue.zString,"text/",5) == 0)
+		|| (pType->sValue.nByte >= 21 && SyStrnicmp(pType->sValue.zString,"application/xhtml+xml",21) == 0);
+#endif
+	SyBlobRelease(&sPat);
+	return bMatch;
+}
+static int PH7_builtin_mb_output_handler(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zIn;
+	int nIn;
+	sxi64 iStatus;
+	SyBlob sOut;
+	if( nArg < 2 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	zIn = ph7_value_to_string(apArg[0],&nIn);
+	iStatus = ph7_value_to_int64(apArg[1]);
+	if( pVm->iMbHttpOutput == MB_NAME_PASS ){
+		ph7_result_string(pCtx,zIn,nIn);
+		return PH7_OK;
+	}
+	if( iStatus & 0x01 /* PHP_OUTPUT_HANDLER_START */ ){
+		if( MbOutputMimeConverts(pCtx) ){
+			pVm->bMbOutconv = 1;
+		}
+	}
+	if( !pVm->bMbOutconv ){
+		ph7_result_string(pCtx,zIn,nIn);
+		return PH7_OK;
+	}
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	MbConvertBuffer(pCtx,&sOut,zIn,(sxu32)nIn,aMbEncName[pVm->iMbEncoding].iEnc,aMbEncName[pVm->iMbHttpOutput].iEnc);
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	if( iStatus & 0x08 /* PHP_OUTPUT_HANDLER_END */ ){
+		pVm->bMbOutconv = 0;
+	}
+	return PH7_OK;
+}
 PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_decode_mimeheader(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_output_handler_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_output_handler(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_send_mail_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_send_mail(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_encode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encode_mimeheader(pCtx,nArg,apArg); }
 

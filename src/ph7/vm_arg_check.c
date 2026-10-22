@@ -1236,6 +1236,7 @@ static const struct VmBuiltinSig {
 	{ "mb_convert_encoding", "array|string $string, string $to_encoding, array|string|null $from_encoding = NULL", "array|string|false" },
 	{ "mb_convert_variables", "string $to_encoding, array|string $from_encoding, mixed &$var, mixed &...$vars = ?", "string|false" },
 	{ "mb_decode_mimeheader", "string $string", "string" },
+	{ "mb_output_handler", "string $string, int $status", "string" },
 	{ "mb_send_mail", "string $to, string $subject, string $message, array|string $additional_headers = [], ?string $additional_params = null", "bool" },
 	{ "mb_encode_mimeheader", "string $string, ?string $charset = null, ?string $transfer_encoding = null, string $newline = \"\\r\\n\", int $indent = 0", "string" },
 	{ "mb_ord", "string $string, ?string $encoding = NULL", "int|false" },

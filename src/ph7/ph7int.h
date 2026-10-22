@@ -5108,6 +5108,7 @@ struct ph7_vm
 								* internal_encoding_set) */
 	sxu8 bMbHttpOutputSet;     /* ...and the same latch for mb_http_output() */
 	int iMbHttpOutput;         /* the HTTP output encoding: a name id, or -2 for "pass" */
+	sxu8 bMbOutconv;           /* mb_output_handler() converts this response (php's outconv_enabled) */
 	int aMbHttpInput[8];       /* the HTTP input encoding LIST (name ids, -2 "pass"),
 								* from input_encoding or default_charset */
 	int nMbHttpInput;
@@ -7285,6 +7286,7 @@ PH7_PRIVATE int PH7_builtin_mb_convert_variables_f(ph7_context *pCtx,int nArg,ph
 PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_encode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_send_mail_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mb_output_handler_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 /* iconv (builtin_iconv.c) */
 PH7_PRIVATE int PH7_builtin_iconv_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_IconvTranslate(SyBlob *pOut,const char *zIn,int nIn,

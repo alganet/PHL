@@ -1126,6 +1126,7 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "mb_decode_mimeheader", PH7_builtin_mb_decode_mimeheader_f },
 	{ "mb_encode_mimeheader", PH7_builtin_mb_encode_mimeheader_f },
 	{ "mb_send_mail", PH7_builtin_mb_send_mail_f },
+	{ "mb_output_handler", PH7_builtin_mb_output_handler_f },
 	{ "iconv",        PH7_builtin_iconv_f    }, /* builtin_iconv.c */
 	{ "iconv_strlen", PH7_builtin_iconv_strlen_f },
 	{ "iconv_substr", PH7_builtin_iconv_substr_f },
