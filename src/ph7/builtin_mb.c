@@ -5394,16 +5394,74 @@ static const char * MbMimeName(int iName)
 #endif
 	return aMbEncName[iName].zName;
 }
+/*
+ * The encoder proper: zIn (in idIn) as RFC 2047 header text in the charset
+ * aMbEncName[iNameOut], appended to pOut -- unchanged when it is ASCII with no
+ * inner space, nothing for an empty input.
+ */
+static void MbMimeHeaderEncode(ph7_vm *pVm,SyBlob *pOut,const unsigned char *zIn,int nIn,int idIn,
+	int iNameOut,int bB64,const char *zLf,int nLf,sxi64 iIndent)
+{
+	SyBlob sW;
+	mb_mime_src sSrc;
+	sxu32 i,nLen;
+	if( nIn < 1 ){
+		return;
+	}
+	if( iIndent < 0 || iIndent >= 74 ){
+		iIndent = 0;
+	}
+	/* the input, as characters */
+	SyBlobInit(&sW,&pVm->sAllocator);
+	i = 0;
+	if( idIn == MB_ENC_UCS2 ){
+		if( nIn >= 2 && zIn[0] == 0xFF && zIn[1] == 0xFE ){
+			idIn = MB_ENC_UCS2LE;
+			i = 2;
+		}else{
+			if( nIn >= 2 && zIn[0] == 0xFE && zIn[1] == 0xFF ){
+				i = 2;
+			}
+			idIn = MB_ENC_UCS2BE;
+		}
+	}
+	while( i < (sxu32)nIn ){
+		sxu32 cp = MbNextCode(&zIn[i],(sxu32)nIn - i,idIn,&nLen);
+		i += nLen;
+		SyBlobAppend(&sW,&cp,sizeof(cp));
+	}
+	sSrc.aW = (const sxu32 *)SyBlobData(&sW);
+	sSrc.nW = SyBlobLength(&sW) / sizeof(sxu32);
+	sSrc.iW = 0;
+	/* ASCII with no inner space passes through untouched */
+	{
+		sxu32 k = 0;
+		while( k < sSrc.nW && sSrc.aW[k] == ' ' ){
+			k++;
+		}
+		for( ; k < sSrc.nW ; k++ ){
+			sxu32 w = sSrc.aW[k];
+			if( w < 0x21 || w > 0x7E || w == '=' || w == '?' || w == '_' ){
+				break;
+			}
+		}
+		if( k >= sSrc.nW ){
+			SyBlobRelease(&sW);
+			SyBlobAppend(pOut,zIn,(sxu32)nIn);
+			return;
+		}
+	}
+	MbMimeEncode(pVm,pOut,&sSrc,aMbEncName[iNameOut].iEnc,MbMimeName(iNameOut),bB64,zLf,nLf,iIndent);
+	SyBlobRelease(&sW);
+}
 static int PH7_builtin_mb_encode_mimeheader(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	const unsigned char *zIn;
 	const char *zLf = "\r\n";
-	int nIn,nLf = 2,bB64 = 1,iName = -1,idIn,idOut;
+	int nIn,nLf = 2,bB64 = 1,iName = -1;
 	sxi64 iIndent = 0;
-	SyBlob sW,sOut;
-	mb_mime_src sSrc;
-	sxu32 i,nLen;
+	sxu32 i;
 	if( nArg < 1 ){
 		return PH7_OK; /* the declared signature's count screen already spoke */
 	}
@@ -5459,63 +5517,436 @@ static int PH7_builtin_mb_encode_mimeheader(ph7_context *pCtx,int nArg,ph7_value
 	if( nArg > 4 ){
 		iIndent = ph7_value_to_int64(apArg[4]);
 	}
-	if( nIn < 1 ){
-		ph7_result_string(pCtx,"",0);
-		return PH7_OK;
-	}
-	if( iIndent < 0 || iIndent >= 74 ){
-		iIndent = 0;
-	}
-	idOut = aMbEncName[iName].iEnc;
-	idIn = aMbEncName[pVm->iMbEncoding].iEnc;
-	/* the input, as characters */
-	SyBlobInit(&sW,&pVm->sAllocator);
-	i = 0;
-	if( idIn == MB_ENC_UCS2 ){
-		if( nIn >= 2 && zIn[0] == 0xFF && zIn[1] == 0xFE ){
-			idIn = MB_ENC_UCS2LE;
-			i = 2;
-		}else{
-			if( nIn >= 2 && zIn[0] == 0xFE && zIn[1] == 0xFF ){
-				i = 2;
-			}
-			idIn = MB_ENC_UCS2BE;
-		}
-	}
-	while( i < (sxu32)nIn ){
-		sxu32 cp = MbNextCode(&zIn[i],(sxu32)nIn - i,idIn,&nLen);
-		i += nLen;
-		SyBlobAppend(&sW,&cp,sizeof(cp));
-	}
-	sSrc.aW = (const sxu32 *)SyBlobData(&sW);
-	sSrc.nW = SyBlobLength(&sW) / sizeof(sxu32);
-	sSrc.iW = 0;
-	/* ASCII with no inner space passes through untouched */
 	{
-		sxu32 k = 0;
-		while( k < sSrc.nW && sSrc.aW[k] == ' ' ){
-			k++;
+		SyBlob sOut;
+		SyBlobInit(&sOut,&pVm->sAllocator);
+		MbMimeHeaderEncode(pVm,&sOut,zIn,nIn,aMbEncName[pVm->iMbEncoding].iEnc,iName,bB64,zLf,nLf,iIndent);
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+	}
+	return PH7_OK;
+}
+/*
+ * php's _php_mbstr_parse_mail_headers(), as written: a state machine that reads
+ * `Name: value` lines -- folded continuations included -- into lower-cased names
+ * and their values. mb_send_mail() only asks it three names, so it answers the
+ * three values it found (an absent one is a null pointer; a later line of the
+ * same name replaces an earlier one, as php's hash update does).
+ */
+typedef struct MbMailHdrs MbMailHdrs;
+struct MbMailHdrs {
+	SyBlob sType,sEnc;     /* content-type, content-transfer-encoding */
+	int bType,bEnc,bMime;  /* ...found, and mime-version found */
+};
+static void MbMailHdrStore(MbMailHdrs *p,const char *zName,sxu32 nName,const char *zVal,sxu32 nVal)
+{
+	if( nName == 12 && SyStrnicmp(zName,"content-type",12) == 0 ){
+		SyBlobReset(&p->sType);
+		SyBlobAppend(&p->sType,zVal,nVal);
+		p->bType = 1;
+	}else if( nName == 25 && SyStrnicmp(zName,"content-transfer-encoding",25) == 0 ){
+		SyBlobReset(&p->sEnc);
+		SyBlobAppend(&p->sEnc,zVal,nVal);
+		p->bEnc = 1;
+	}else if( nName == 12 && SyStrnicmp(zName,"mime-version",12) == 0 ){
+		p->bMime = 1;
+	}
+}
+static void MbMailParseHeaders(MbMailHdrs *p,const char *zStr,sxu32 nStr)
+{
+	const char *ps = zStr;
+	sxu32 icnt = nStr;
+	int state = 0,crlf_state = -1;
+	const char *token = 0;
+	sxu32 token_pos = 0;
+	const char *zName = 0,*zVal = 0;
+	sxu32 nName = 0,nVal = 0;
+	int bName = 0,bVal = 0;
+	while( icnt > 0 ){
+		switch( *ps ){
+		case ':':
+			if( crlf_state == 1 ){
+				token_pos++;
+			}
+			if( state == 0 || state == 1 ){
+				if( token && token_pos > 0 ){
+					zName = token; nName = token_pos; bName = 1;
+				}
+				state = 2;
+			}else{
+				token_pos++;
+			}
+			crlf_state = 0;
+			break;
+		case '\n':
+			if( crlf_state == -1 ){
+				goto out;
+			}
+			crlf_state = -1;
+			break;
+		case '\r':
+			if( crlf_state == 1 ){
+				token_pos++;
+			}else{
+				crlf_state = 1;
+			}
+			break;
+		case ' ': case '\t':
+			if( crlf_state == -1 ){
+				if( state == 3 ){
+					state = 4;   /* continuing from the previous line */
+				}else{
+					state = 5;   /* simply skipping this new line */
+				}
+			}else{
+				if( crlf_state == 1 ){
+					token_pos++;
+				}
+				if( state == 1 || state == 3 ){
+					token_pos++;
+				}
+			}
+			crlf_state = 0;
+			break;
+		default:
+			switch( state ){
+			case 0:
+				token = ps;
+				token_pos = 0;
+				state = 1;
+				break;
+			case 2:
+				if( crlf_state != -1 ){
+					token = ps;
+					token_pos = 0;
+					state = 3;
+					break;
+				}
+				/* fall through */
+			case 3:
+				if( crlf_state == -1 ){
+					if( token && token_pos > 0 ){
+						zVal = token; nVal = token_pos; bVal = 1;
+					}
+					if( bName && bVal ){
+						MbMailHdrStore(p,zName,nName,zVal,nVal);
+					}
+					bName = bVal = 0;
+					token = ps;
+					token_pos = 0;
+					state = 1;
+				}
+				break;
+			case 4:
+				token_pos++;
+				state = 3;
+				break;
+			}
+			if( crlf_state == 1 ){
+				token_pos++;
+			}
+			token_pos++;
+			crlf_state = 0;
+			break;
 		}
-		for( ; k < sSrc.nW ; k++ ){
-			sxu32 w = sSrc.aW[k];
-			if( w < 0x21 || w > 0x7E || w == '=' || w == '?' || w == '_' ){
+		ps++;
+		icnt--;
+	}
+out:
+	if( state == 2 ){
+		token = "";
+		token_pos = 0;
+		state = 3;
+	}
+	if( state == 3 ){
+		if( token && token_pos > 0 ){
+			zVal = token; nVal = token_pos; bVal = 1;
+		}
+		if( bName && bVal ){
+			MbMailHdrStore(p,zName,nName,zVal,nVal);
+		}
+	}
+}
+/* The body in the transfer encoding: base64 in 76-column CRLF lines, 7bit with
+ * every byte past 0x7F a '?', 8bit as it is. */
+static void MbMailBodyEncode(SyBlob *pIn,SyBlob *pOut,int iBody)
+{
+	static const char zB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	const unsigned char *z = (const unsigned char *)SyBlobData(pIn);
+	sxu32 i,n = SyBlobLength(pIn),nCol = 0;
+	char a[4];
+	if( iBody == 0 ){
+		for( i = 0 ; i + 3 <= n ; i += 3 ){
+			sxu32 b = ((sxu32)z[i] << 16) | ((sxu32)z[i+1] << 8) | z[i+2];
+			if( nCol >= 76 ){
+				SyBlobAppend(pOut,"\r\n",2);
+				nCol = 0;
+			}
+			a[0] = zB64[(b >> 18) & 0x3F]; a[1] = zB64[(b >> 12) & 0x3F];
+			a[2] = zB64[(b >> 6) & 0x3F];  a[3] = zB64[b & 0x3F];
+			SyBlobAppend(pOut,a,4);
+			nCol += 4;
+		}
+		if( i < n ){
+			sxu32 b = (sxu32)z[i] << 16;
+			if( i + 1 < n ){
+				b |= (sxu32)z[i+1] << 8;
+			}
+			if( nCol >= 76 ){
+				SyBlobAppend(pOut,"\r\n",2);
+			}
+			a[0] = zB64[(b >> 18) & 0x3F]; a[1] = zB64[(b >> 12) & 0x3F];
+			a[2] = (i + 1 < n) ? zB64[(b >> 6) & 0x3F] : '=';
+			a[3] = '=';
+			SyBlobAppend(pOut,a,4);
+		}
+	}else if( iBody == 7 ){
+		for( i = 0 ; i < n ; i++ ){
+			char c = z[i] > 0x7F ? '?' : (char)z[i];
+			SyBlobAppend(pOut,&c,1);
+		}
+	}else{
+		SyBlobAppend(pOut,z,n);
+	}
+}
+/*
+ * bool mb_send_mail(string $to, string $subject, string $message,
+ *                   array|string $additional_headers = [], ?string $additional_params = null)
+ *
+ * mail() with MIME: the subject becomes encoded words and the body is converted
+ * to the language's mail charset (or the charset a Content-Type header names)
+ * and sent in its body transfer encoding (or the Content-Transfer-Encoding a
+ * header names: base64, 7bit or 8bit, anything else 8bit with php's warning),
+ * with MIME-Version, Content-Type and Content-Transfer-Encoding added unless the
+ * headers already have them. A charset this engine does not model is php's
+ * "Unsupported charset" warning and ASCII; so is a language whose mail charset
+ * it does not model, which falls back to UTF-8 and BASE64.
+ */
+static int PH7_builtin_mb_send_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zLineSep;
+	const unsigned char *zSubject;
+	const char *zMessage;
+	int nSubject,nMessage,i,bB64Head = 1,iBody = 0 /* base64 */,iTran = -1,bOk;
+	SyBlob sTo,sHdr,sSubj,sConv,sBody,sAll,sExtra;
+	MbMailHdrs sParsed;
+	sxi32 rc;
+	if( nArg < 3 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	for( i = 0 ; i < 3 ; i++ ){
+		static const char *const azName[] = { "to", "subject", "message" };
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[i],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mb_send_mail(): Argument #%d ($%s) must not contain any null bytes",
+				i + 1,azName[i]);
+		}
+	}
+	if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[4],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mb_send_mail(): Argument #5 ($additional_params) must not contain any null bytes");
+		}
+	}
+	/* the language's mail charset and header and body encodings */
+	{
+		const char *zLang = pVm->zMbLanguage ? pVm->zMbLanguage : "neutral";
+		sxu32 k;
+		for( k = 0 ; k < SX_ARRAYSIZE(aMbLanguage) ; k++ ){
+			if( SyStrlen(aMbLanguage[k].zName) == SyStrlen(zLang)
+			 && SyMemcmp(aMbLanguage[k].zName,zLang,SyStrlen(zLang)) == 0 ){
+				iTran = MbEncodingNameId(aMbLanguage[k].zMailCharset,(int)SyStrlen(aMbLanguage[k].zMailCharset));
+				bB64Head = aMbLanguage[k].zMailHeader[0] == 'B';
+				iBody = aMbLanguage[k].zMailBody[0] == 'B' ? 0 : aMbLanguage[k].zMailBody[0] - '0';
+				if( iTran < 0 ){
+					/* a mail charset this engine does not model: UTF-8 and BASE64 */
+					bB64Head = 1;
+					iBody = 0;
+				}
 				break;
 			}
 		}
-		if( k >= sSrc.nW ){
-			SyBlobRelease(&sW);
-			ph7_result_string(pCtx,(const char *)zIn,nIn);
-			return PH7_OK;
+		if( iTran < 0 ){
+			iTran = MbEncodingNameId("UTF-8",5);
 		}
 	}
-	SyBlobInit(&sOut,&pVm->sAllocator);
-	MbMimeEncode(pVm,&sOut,&sSrc,idOut,MbMimeName(iName),bB64,zLf,nLf,iIndent);
-	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
-	SyBlobRelease(&sOut);
-	SyBlobRelease(&sW);
+	SyBlobInit(&sHdr,&pVm->sAllocator);
+	if( nArg > 3 ){
+		if( ph7_value_is_array(apArg[3]) ){
+			rc = PH7_MailBuildHeaders(pCtx,apArg[3],&sHdr);
+			if( rc != PH7_OK ){
+				SyBlobRelease(&sHdr);
+				return rc;
+			}
+		}else{
+			const char *z;
+			int n;
+			z = ph7_value_to_string(apArg[3],&n);
+			if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+				SyBlobRelease(&sHdr);
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mb_send_mail(): Argument #4 ($additional_headers) must not contain any null bytes");
+			}
+			while( n > 0 && (z[n-1] == ' ' || z[n-1] == '\t' || z[n-1] == '\n' || z[n-1] == '\r'
+			       || z[n-1] == '\v' || z[n-1] == 0) ){
+				n--;
+			}
+			SyBlobAppend(&sHdr,z,(sxu32)n);
+		}
+	}
+	SyBlobInit(&sParsed.sType,&pVm->sAllocator);
+	SyBlobInit(&sParsed.sEnc,&pVm->sAllocator);
+	sParsed.bType = sParsed.bEnc = sParsed.bMime = 0;
+	if( SyBlobLength(&sHdr) > 0 ){
+		MbMailParseHeaders(&sParsed,(const char *)SyBlobData(&sHdr),SyBlobLength(&sHdr));
+	}
+	if( sParsed.bType ){
+		/* `...; charset=X` names the charset the body travels in */
+		const char *z = (const char *)SyBlobData(&sParsed.sType);
+		sxu32 n = SyBlobLength(&sParsed.sType),k = 0;
+		while( k < n && z[k] != ';' ){
+			k++;
+		}
+		if( k < n ){
+			k++;
+			while( k < n && (z[k] == ' ' || z[k] == '\t') ){
+				k++;
+			}
+			if( k < n ){
+				/* php_strtok_r(p, "= "), then (NULL, "= \"") */
+				sxu32 nNameStart = k,nNameEnd;
+				while( k < n && z[k] != '=' && z[k] != ' ' ){
+					k++;
+				}
+				nNameEnd = k;
+				if( nNameEnd - nNameStart == 7 && SyStrnicmp(&z[nNameStart],"charset",7) == 0 ){
+					sxu32 nCsStart,nCsEnd;
+					int iCs;
+					while( k < n && (z[k] == '=' || z[k] == ' ' || z[k] == '"') ){
+						k++;
+					}
+					nCsStart = k;
+					while( k < n && z[k] != '=' && z[k] != ' ' && z[k] != '"' ){
+						k++;
+					}
+					nCsEnd = k;
+					iCs = nCsEnd > nCsStart ? MbEncodingNameId(&z[nCsStart],(int)(nCsEnd - nCsStart)) : iTran;
+					if( iCs < 0 ){
+						ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+							"Unsupported charset \"%.*s\" - will be regarded as ascii",(int)(nCsEnd - nCsStart),&z[nCsStart]);
+						iCs = MbEncodingNameId("ASCII",5);
+					}
+					iTran = iCs;
+				}
+			}
+		}
+	}
+	if( sParsed.bEnc ){
+		const char *z = (const char *)SyBlobData(&sParsed.sEnc);
+		sxu32 n = SyBlobLength(&sParsed.sEnc);
+		int iName = MbEncodingNameId(z,(int)n);
+		if( n == 6 && SyStrnicmp(z,"base64",6) == 0 ){
+			iBody = 0;
+		}else if( n == 4 && SyStrnicmp(z,"7bit",4) == 0 ){
+			iBody = 7;
+		}else if( iName >= 0 && SyStrlen(aMbEncName[iName].zName) == 4
+		       && SyStrnicmp(aMbEncName[iName].zName,"8bit",4) == 0 ){
+			iBody = 8;
+		}else{
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Unsupported transfer encoding \"%.*s\" - will be regarded as 8bit",(int)n,z);
+			iBody = 8;
+		}
+	}
+	SyBlobInit(&sTo,&pVm->sAllocator);
+	{
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[0],&n);
+		PH7_MailCleanField(z,(sxu32)n,&sTo);
+	}
+	zLineSep = PH7_VmIniGetBool(pVm,"mail.mixed_lf_and_crlf",0) ? "\n" : "\r\n";
+	/* the subject, as encoded words in the transfer charset */
+	zSubject = (const unsigned char *)ph7_value_to_string(apArg[1],&nSubject);
+	SyBlobInit(&sSubj,&pVm->sAllocator);
+	MbMimeHeaderEncode(pVm,&sSubj,zSubject,nSubject,aMbEncName[pVm->iMbEncoding].iEnc,iTran,bB64Head,
+		zLineSep,(int)SyStrlen(zLineSep),(sxi64)(sizeof("Subject: [PHP-jp nnnnnnnn]") - 1 + SyStrlen(zLineSep)));
+	SyBlobNullAppend(&sSubj);
+	/* the body: converted, '?' for what cannot be, then transfer-encoded */
+	zMessage = ph7_value_to_string(apArg[2],&nMessage);
+	SyBlobInit(&sConv,&pVm->sAllocator);
+	MbMimeAppend(&sConv,(const unsigned char *)zMessage,(sxu32)nMessage,aMbEncName[pVm->iMbEncoding].iEnc,
+		aMbEncName[iTran].iEnc);
+	SyBlobInit(&sBody,&pVm->sAllocator);
+	MbMailBodyEncode(&sConv,&sBody,iBody);
+	SyBlobNullAppend(&sBody);
+	/* the headers: the caller's, then whichever of the three MIME ones are missing */
+	SyBlobInit(&sAll,&pVm->sAllocator);
+	{
+		sxu32 n = SyBlobLength(&sHdr);
+		const char *z = (const char *)SyBlobData(&sHdr);
+		if( n > 0 ){
+			if( z[n-1] == '\n' ){
+				n--;
+			}
+			if( n > 0 && z[n-1] == '\r' ){
+				n--;
+			}
+			SyBlobAppend(&sAll,z,n);
+		}
+		if( !sParsed.bMime ){
+			if( SyBlobLength(&sAll) > 0 ){
+				SyBlobAppend(&sAll,zLineSep,(sxu32)SyStrlen(zLineSep));
+			}
+			SyBlobAppend(&sAll,"MIME-Version: 1.0",17);
+		}
+		if( !sParsed.bType ){
+			if( SyBlobLength(&sAll) > 0 ){
+				SyBlobAppend(&sAll,zLineSep,(sxu32)SyStrlen(zLineSep));
+			}
+			SyBlobAppend(&sAll,"Content-Type: text/plain; charset=",34);
+			SyBlobAppend(&sAll,MbMimeName(iTran),(sxu32)SyStrlen(MbMimeName(iTran)));
+		}
+		if( !sParsed.bEnc ){
+			const char *zEnc = iBody == 0 ? "BASE64" : iBody == 7 ? "7bit" : "8bit";
+			if( SyBlobLength(&sAll) > 0 ){
+				SyBlobAppend(&sAll,zLineSep,(sxu32)SyStrlen(zLineSep));
+			}
+			SyBlobAppend(&sAll,"Content-Transfer-Encoding: ",27);
+			SyBlobAppend(&sAll,zEnc,(sxu32)SyStrlen(zEnc));
+		}
+	}
+	SyBlobInit(&sExtra,&pVm->sAllocator);
+	{
+		const char *z = "";
+		int n = 0;
+		if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
+			z = ph7_value_to_string(apArg[4],&n);
+		}
+		PH7_MailExtraParams(pVm,z,n,&sExtra);
+	}
+	bOk = PH7_MailDeliver(pCtx,(const char *)SyBlobData(&sTo),(const char *)SyBlobData(&sSubj),
+		(const char *)SyBlobData(&sBody),(int)SyBlobLength(&sBody),&sAll,
+		(const char *)SyBlobData(&sExtra),SyBlobLength(&sExtra));
+	SyBlobRelease(&sTo);
+	SyBlobRelease(&sHdr);
+	SyBlobRelease(&sSubj);
+	SyBlobRelease(&sConv);
+	SyBlobRelease(&sBody);
+	SyBlobRelease(&sAll);
+	SyBlobRelease(&sExtra);
+	SyBlobRelease(&sParsed.sType);
+	SyBlobRelease(&sParsed.sEnc);
+	ph7_result_bool(pCtx,bOk);
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_decode_mimeheader(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_send_mail_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_send_mail(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_encode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encode_mimeheader(pCtx,nArg,apArg); }
 
 /* The regex family (vm_pcre.c) needs the encoding table this file owns: it must

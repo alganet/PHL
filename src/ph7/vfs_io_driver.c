@@ -2268,101 +2268,64 @@ static void MailLog(ph7_context *pCtx,const char *zLog,int nLog,const char *zTo,
 	}
 	SyBlobRelease(&sLine);
 }
-PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/* php_mail_build_headers(): the array form into pOut, its last CRLF dropped.
+ * Answers PH7_OK, or the status of the TypeError/ValueError it threw. */
+PH7_PRIVATE sxi32 PH7_MailBuildHeaders(ph7_context *pCtx,ph7_value *pArr,SyBlob *pOut)
+{
+	MailHdrWalk sWalk;
+	sWalk.pCtx = pCtx;
+	sWalk.pOut = pOut;
+	sWalk.pKey = 0;
+	sWalk.rc = PH7_OK;
+	ph7_array_walk(pArr,MailHeaderStep,&sWalk);
+	if( sWalk.rc != PH7_OK ){
+		return sWalk.rc;
+	}
+	if( SyBlobLength(pOut) >= 2 ){
+		pOut->nByte -= 2;   /* the last CRLF */
+	}
+	return PH7_OK;
+}
+/* $to, as both mail functions clean it: NUL-terminated in pOut */
+PH7_PRIVATE void PH7_MailCleanField(const char *z,sxu32 n,SyBlob *pOut)
+{
+	MailCleanField(z,n,pOut);
+	SyBlobNullAppend(pOut);
+}
+/* $additional_params, or mail.force_extra_parameters, shell-escaped into pOut */
+PH7_PRIVATE void PH7_MailExtraParams(ph7_vm *pVm,const char *z,int n,SyBlob *pOut)
+{
+	SyBlob sForced;
+	SyBlobInit(&sForced,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"mail.force_extra_parameters",&sForced);
+	if( SyBlobLength(&sForced) > 0 ){
+		ShellEscapeCmd((const unsigned char *)SyBlobData(&sForced),SyBlobLength(&sForced),pOut);
+	}else if( n > 0 ){
+		ShellEscapeCmd((const unsigned char *)z,(sxu32)n,pOut);
+	}
+	SyBlobRelease(&sForced);
+}
+/*
+ * php_mail(): log the call, settle the line ending and the X header, screen the
+ * headers, and hand the message to sendmail_path. zTo and zSubject are already
+ * what goes on their lines (NUL-terminated); zExtra is the escaped parameter
+ * string or empty. Answers 1 when delivery succeeded, after php's warnings.
+ */
+PH7_PRIVATE int PH7_MailDeliver(ph7_context *pCtx,const char *zTo,const char *zSubject,
+	const char *zMessage,int nMessage,SyBlob *pHdr,const char *zExtra,sxu32 nExtra)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	const char *zTo,*zSubject,*zMessage,*zLineSep;
-	int nTo,nSubject,nMessage,i;
-	SyBlob sTo,sSubject,sHdr,sCmd,sMode,sPath,sExtra,sLog;
-	int bLf = 0,bOk = 0;
-	if( nArg < 3 ){
-		return PH7_OK; /* the declared signature's count screen already spoke */
-	}
-	zTo = ph7_value_to_string(apArg[0],&nTo);
-	zSubject = ph7_value_to_string(apArg[1],&nSubject);
-	zMessage = ph7_value_to_string(apArg[2],&nMessage);
-	/* php's path parameters: no NUL byte in any of them */
-	for( i = 0 ; i < 3 ; i++ ){
-		static const char *const azName[] = { "to", "subject", "message" };
-		const char *z;
-		int n;
-		z = ph7_value_to_string(apArg[i],&n);
-		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
-			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #%d ($%s) must not contain any null bytes",
-				i + 1,azName[i]);
-		}
-	}
-	if( nArg > 4 ){
-		const char *z;
-		int n;
-		z = ph7_value_to_string(apArg[4],&n);
-		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
-			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #5 ($additional_params) must not contain any null bytes");
-		}
-	}
+	const char *zLineSep;
+	SyBlob sHdr,sCmd,sMode,sPath,sLog;
+	int bLf = 0,bOk = 0,i;
 	SyBlobInit(&sHdr,&pVm->sAllocator);
-	if( nArg > 3 ){
-		if( ph7_value_is_array(apArg[3]) ){
-			MailHdrWalk sWalk;
-			sWalk.pCtx = pCtx;
-			sWalk.pOut = &sHdr;
-			sWalk.pKey = 0;
-			sWalk.rc = PH7_OK;
-			ph7_array_walk(apArg[3],MailHeaderStep,&sWalk);
-			if( sWalk.rc != PH7_OK ){
-				SyBlobRelease(&sHdr);
-				return sWalk.rc;
-			}
-			if( SyBlobLength(&sHdr) >= 2 ){
-				sHdr.nByte -= 2;   /* the last CRLF */
-			}
-		}else{
-			const char *z;
-			int n;
-			z = ph7_value_to_string(apArg[3],&n);
-			if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
-				SyBlobRelease(&sHdr);
-				return PH7_VmThrowException(pCtx,"ValueError",
-					"mail(): Argument #4 ($additional_headers) must not contain any null bytes");
-			}
-			/* php_trim(..., mode 2): the RIGHT end only */
-			while( n > 0 && (z[n-1] == ' ' || z[n-1] == '\t' || z[n-1] == '\n' || z[n-1] == '\r'
-			       || z[n-1] == '\v' || z[n-1] == 0) ){
-				n--;
-			}
-			SyBlobAppend(&sHdr,z,(sxu32)n);
-		}
-	}
-	SyBlobInit(&sTo,&pVm->sAllocator);
-	SyBlobInit(&sSubject,&pVm->sAllocator);
-	MailCleanField(zTo,(sxu32)nTo,&sTo);
-	MailCleanField(zSubject,(sxu32)nSubject,&sSubject);
-	SyBlobNullAppend(&sTo);
-	SyBlobNullAppend(&sSubject);
-	/* $additional_params, or the forced ones that replace them, shell-escaped */
-	SyBlobInit(&sExtra,&pVm->sAllocator);
-	{
-		SyBlob sForced;
-		SyBlobInit(&sForced,&pVm->sAllocator);
-		PH7_VmIniGetStr(pVm,"mail.force_extra_parameters",&sForced);
-		if( SyBlobLength(&sForced) > 0 ){
-			ShellEscapeCmd((const unsigned char *)SyBlobData(&sForced),SyBlobLength(&sForced),&sExtra);
-		}else if( nArg > 4 ){
-			const char *z;
-			int n;
-			z = ph7_value_to_string(apArg[4],&n);
-			if( n > 0 ){
-				ShellEscapeCmd((const unsigned char *)z,(sxu32)n,&sExtra);
-			}
-		}
-		SyBlobRelease(&sForced);
-	}
+	SyBlobAppend(&sHdr,SyBlobData(pHdr),SyBlobLength(pHdr));
 	/* mail.log, before anything is sent */
 	SyBlobInit(&sLog,&pVm->sAllocator);
 	PH7_VmIniGetStr(pVm,"mail.log",&sLog);
 	if( SyBlobLength(&sLog) > 0 ){
-		MailLog(pCtx,(const char *)SyBlobData(&sLog),(int)SyBlobLength(&sLog),(const char *)SyBlobData(&sTo),
-			SyBlobLength(&sHdr) ? (const char *)SyBlobData(&sHdr) : 0,SyBlobLength(&sHdr),(const char *)SyBlobData(&sSubject));
+		MailLog(pCtx,(const char *)SyBlobData(&sLog),(int)SyBlobLength(&sLog),zTo,
+			SyBlobLength(&sHdr) ? (const char *)SyBlobData(&sHdr) : 0,SyBlobLength(&sHdr),zSubject);
 	}
 	SyBlobRelease(&sLog);
 	/* the line ending: mail.cr_lf_mode, and the older mixed_lf_and_crlf under crlf */
@@ -2451,9 +2414,9 @@ PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
 #endif
 	SyBlobInit(&sCmd,&pVm->sAllocator);
 	SyBlobAppend(&sCmd,SyBlobData(&sPath),SyBlobLength(&sPath));
-	if( SyBlobLength(&sExtra) > 0 ){
+	if( nExtra > 0 ){
 		SyBlobAppend(&sCmd," ",1);
-		SyBlobAppend(&sCmd,SyBlobData(&sExtra),SyBlobLength(&sExtra));
+		SyBlobAppend(&sCmd,zExtra,nExtra);
 	}
 	SyBlobNullAppend(&sCmd);
 	{
@@ -2470,8 +2433,8 @@ PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				(int)SyBlobLength(&sPath),(const char *)SyBlobData(&sPath));
 		}else{
 			int iStatus;
-			fprintf(pOut,"To: %s%s",(const char *)SyBlobData(&sTo),zLineSep);
-			fprintf(pOut,"Subject: %s%s",(const char *)SyBlobData(&sSubject),zLineSep);
+			fprintf(pOut,"To: %s%s",zTo,zLineSep);
+			fprintf(pOut,"Subject: %s%s",zSubject,zLineSep);
 			if( SyBlobLength(&sHdr) > 0 ){
 				fwrite(SyBlobData(&sHdr),1,SyBlobLength(&sHdr),pOut);
 				fputs(zLineSep,pOut);
@@ -2518,11 +2481,90 @@ PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SyBlobRelease(&sCmd);
 	SyBlobRelease(&sPath);
 done:
+	SyBlobRelease(&sHdr);
+	return bOk;
+}
+PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zMessage;
+	int nMessage,i;
+	SyBlob sTo,sSubject,sHdr,sExtra;
+	sxi32 rc;
+	if( nArg < 3 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	/* php's path parameters: no NUL byte in any of them */
+	for( i = 0 ; i < 3 ; i++ ){
+		static const char *const azName[] = { "to", "subject", "message" };
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[i],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #%d ($%s) must not contain any null bytes",
+				i + 1,azName[i]);
+		}
+	}
+	if( nArg > 4 ){
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[4],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #5 ($additional_params) must not contain any null bytes");
+		}
+	}
+	SyBlobInit(&sHdr,&pVm->sAllocator);
+	if( nArg > 3 ){
+		if( ph7_value_is_array(apArg[3]) ){
+			rc = PH7_MailBuildHeaders(pCtx,apArg[3],&sHdr);
+			if( rc != PH7_OK ){
+				SyBlobRelease(&sHdr);
+				return rc;
+			}
+		}else{
+			const char *z;
+			int n;
+			z = ph7_value_to_string(apArg[3],&n);
+			if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+				SyBlobRelease(&sHdr);
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mail(): Argument #4 ($additional_headers) must not contain any null bytes");
+			}
+			/* php_trim(..., mode 2): the RIGHT end only */
+			while( n > 0 && (z[n-1] == ' ' || z[n-1] == '\t' || z[n-1] == '\n' || z[n-1] == '\r'
+			       || z[n-1] == '\v' || z[n-1] == 0) ){
+				n--;
+			}
+			SyBlobAppend(&sHdr,z,(sxu32)n);
+		}
+	}
+	SyBlobInit(&sTo,&pVm->sAllocator);
+	SyBlobInit(&sSubject,&pVm->sAllocator);
+	{
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[0],&n);
+		PH7_MailCleanField(z,(sxu32)n,&sTo);
+		z = ph7_value_to_string(apArg[1],&n);
+		PH7_MailCleanField(z,(sxu32)n,&sSubject);
+	}
+	SyBlobInit(&sExtra,&pVm->sAllocator);
+	{
+		const char *z = "";
+		int n = 0;
+		if( nArg > 4 ){
+			z = ph7_value_to_string(apArg[4],&n);
+		}
+		PH7_MailExtraParams(pVm,z,n,&sExtra);
+	}
+	zMessage = ph7_value_to_string(apArg[2],&nMessage);
+	i = PH7_MailDeliver(pCtx,(const char *)SyBlobData(&sTo),(const char *)SyBlobData(&sSubject),
+		zMessage,nMessage,&sHdr,(const char *)SyBlobData(&sExtra),SyBlobLength(&sExtra));
 	SyBlobRelease(&sTo);
 	SyBlobRelease(&sSubject);
 	SyBlobRelease(&sHdr);
 	SyBlobRelease(&sExtra);
-	ph7_result_bool(pCtx,bOk);
+	ph7_result_bool(pCtx,i);
 	return PH7_OK;
 }
 /*
