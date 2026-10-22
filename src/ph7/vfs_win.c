@@ -239,10 +239,34 @@ static int WinVfs_getcwd(ph7_context *pCtx)
 /* int (*xMkdir)(const char *,int,int)
  * ONE level. php builds a tree in the WRAPPER rather than in the syscall, and so
  * does PHL now (VfsMkdirRecursive in vfs.c), so `recursive` never arrives set. */
+/*
+ * php's win32 path screen (PHP_WIN32_IOUTIL_PATH_IS_OK_W): a path ending in a
+ * space, or in a dot that does not follow a separator or another dot, is
+ * refused with ERROR_ACCESS_DENIED -- "Permission denied" -- before Windows is
+ * asked, because Windows would quietly drop the character and act on another
+ * name. Every OPEN and every change php's ioutil makes runs it; the stat-based
+ * questions (file_exists(), is_file(), filesize()...) do not, and still answer
+ * for the trimmed name.
+ */
+static int WinVfsPathOk(const char *zPath)
+{
+	sxu32 n = SyStrlen(zPath);
+	if( n >= 1 && zPath[n-1] == ' ' ){
+		return 0;
+	}
+	if( n > 1 && zPath[n-1] == '.' && zPath[n-2] != '\\' && zPath[n-2] != '/' && zPath[n-2] != '.' ){
+		return 0;
+	}
+	return 1;
+}
 static int WinVfs_mkdir(const char *zPath,int mode,int recursive)
 {
 	void * pConverted;
 	BOOL rc;
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		errno = ENOMEM;
@@ -260,6 +284,17 @@ static int WinVfs_rmdir(const char *zPath)
 {
 	void * pConverted;
 	BOOL rc;
+	sxu32 nPath = SyStrlen(zPath);
+	if( nPath > 0 && (zPath[0] == ' ' || zPath[nPath-1] == ' ') ){
+		/* php's plain-file rmdir screens a leading or trailing space first
+		 * (php_win32_check_trailing_space) and calls it ENOENT */
+		errno = ENOENT;
+		return -1;
+	}
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		return -1;
@@ -329,6 +364,23 @@ static int WinVfs_Rename(const char *zOld,const char *zNew)
 	void *pOld,*pNew;
 	BOOL rc = 0;
 	dwRenameErr = 0;
+	{
+		/* php's plain-file rename screens a leading or trailing SPACE first
+		 * (php_win32_check_trailing_space: ERROR_INVALID_NAME), then ioutil's
+		 * trailing dot (ERROR_ACCESS_DENIED) */
+		sxu32 nOld = SyStrlen(zOld),nNew = SyStrlen(zNew);
+		if( (nOld > 0 && (zOld[0] == ' ' || zOld[nOld-1] == ' '))
+		 || (nNew > 0 && (zNew[0] == ' ' || zNew[nNew-1] == ' ')) ){
+			dwRenameErr = ERROR_INVALID_NAME;
+			errno = ENOENT;
+			return -1;
+		}
+	}
+	if( !WinVfsPathOk(zOld) || !WinVfsPathOk(zNew) ){
+		dwRenameErr = ERROR_ACCESS_DENIED;
+		errno = EACCES;
+		return -1;
+	}
 	pOld = convertUtf8Filename(zOld);
 	if( pOld == 0 ){
 		return -1;
@@ -503,6 +555,10 @@ static int WinVfs_unlink(const char *zPath)
 {
 	void * pConverted;
 	BOOL rc;
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		return -1;
@@ -527,6 +583,10 @@ static int WinVfs_chmod(const char *zPath,int mode)
 {
 	void * pConverted;
 	int rc;
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		return -1;
@@ -831,6 +891,13 @@ static int WinVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 acces
 		return -1;
 	}
 	if( GetFileAttributesW((LPCWSTR)pConverted) == INVALID_FILE_ATTRIBUTES ){
+		if( !WinVfsPathOk(zPath) ){
+			/* php's fopen() screens the name it would CREATE; an existing file
+			 * Windows finds under the trimmed name is stamped as asked */
+			HeapFree(GetProcessHeap(),0,pConverted);
+			errno = EACCES;
+			return -1;
+		}
 		pHandle = CreateFileW((LPCWSTR)pConverted,GENERIC_WRITE,
 			FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0,OPEN_ALWAYS,
 			FILE_ATTRIBUTE_NORMAL,0);
@@ -1392,6 +1459,10 @@ static int WinVfs_Mmap(const char *zPath,void **ppMap,ph7_int64 *pSize)
 	HANDLE pHandle,pMapHandle;
 	void *pConverted,*pView;
 
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		return -1;
@@ -1625,6 +1696,10 @@ static int WinFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,voi
 	void *pConverted;
 	HANDLE pHandle;
 
+	if( !WinVfsPathOk(zPath) ){
+		errno = EACCES;
+		return -1;
+	}
 	pConverted = convertUtf8Filename(zPath);
 	if( pConverted == 0 ){
 		errno = ENOMEM;
