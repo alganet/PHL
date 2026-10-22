@@ -4204,6 +4204,19 @@ static int Glob(const unsigned char *zPattern,const unsigned char *zString,int i
  * or `[` fails right there. A slash-bound match is the same thing as matching
  * segment against segment, so that is how it is done here, over the one matcher.
  */
+/* The flag values the own matcher reads. They are php's on the platform it
+ * serves: Windows php has its own BSD fnmatch (win32/fnmatch.h), where
+ * NOESCAPE is 1 and PATHNAME 2 -- the other way round from glibc's -- and the
+ * FNM_* constants (constant.c) answer the same pair. */
+#ifdef __WINNT__
+#define PHL_FNM_NOESCAPE 1
+#define PHL_FNM_PATHNAME 2
+#else
+#define PHL_FNM_PATHNAME 1
+#define PHL_FNM_NOESCAPE 2
+#endif
+#define PHL_FNM_PERIOD   4
+#define PHL_FNM_CASEFOLD 16
 static int FnmLeadingWild(const char *zPat,int iEsc)
 {
 	(void)iEsc;
@@ -4211,8 +4224,8 @@ static int FnmLeadingWild(const char *zPat,int iEsc)
 }
 static int FnmatchFlags(SyMemBackend *pAlloc,const char *zPattern,const char *zString,int iEsc,int noCase,int iFlags)
 {
-	const int bPath = (iFlags & 1) != 0;   /* FNM_PATHNAME */
-	const int bPeriod = (iFlags & 4) != 0; /* FNM_PERIOD */
+	const int bPath = (iFlags & PHL_FNM_PATHNAME) != 0;
+	const int bPeriod = (iFlags & PHL_FNM_PERIOD) != 0;
 	SyBlob sPat,sStr;
 	const char *zP,*zS;
 	int rc = 1;
@@ -4334,10 +4347,10 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Extract the flags if avaialble */
 	if( nArg > 2 && ph7_value_is_int(apArg[2]) ){
 		iFlags = ph7_value_to_int(apArg[2]);
-		if( iFlags & 2 /*FNM_NOESCAPE (php value)*/){
+		if( iFlags & PHL_FNM_NOESCAPE ){
 			iEsc = 0;
 		}
-		if( iFlags & 16 /*FNM_CASEFOLD (php value)*/){
+		if( iFlags & PHL_FNM_CASEFOLD ){
 			noCase = 1;
 		}
 	}

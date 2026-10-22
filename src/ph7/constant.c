@@ -1966,9 +1966,19 @@ static void PH7_PHP_QUERY_RFC3986_Const(ph7_value *pVal,void *pUserData)
 }
 /* php's FNM_* are the C library's own macros, because php hands its flags to that
  * library's fnmatch() unchanged: glibc's PATHNAME=1, NOESCAPE=2, PERIOD=4,
- * CASEFOLD=16, and whatever another libc says. Off POSIX PHL's own matcher reads
- * glibc's values. */
-#if defined(__WINNT__) || !defined(FNM_CASEFOLD)
+ * CASEFOLD=16, and whatever another libc says. Windows php brings its own BSD
+ * fnmatch, whose NOESCAPE is 1 and PATHNAME 2, and PHL's own matcher reads those
+ * there (vfs.c, PHL_FNM_*). */
+#if defined(__WINNT__)
+#undef FNM_PATHNAME
+#undef FNM_NOESCAPE
+#undef FNM_PERIOD
+#undef FNM_CASEFOLD
+#define FNM_NOESCAPE 1
+#define FNM_PATHNAME 2
+#define FNM_PERIOD   4
+#define FNM_CASEFOLD 16
+#elif !defined(FNM_CASEFOLD)
 #undef FNM_PATHNAME
 #undef FNM_NOESCAPE
 #undef FNM_PERIOD
