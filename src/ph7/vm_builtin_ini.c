@@ -1158,17 +1158,33 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 	pVm->bIniStartupDone = 1;
 	z = (const char *)SyBlobData(&pVm->sIniStartup);
 	zEnd = z + SyBlobLength(&pVm->sIniStartup);
-	while( z < zEnd ){
-		char cKind = z[0];
-		const char *zMsg = &z[1];
-		pVm->bNoFrameLoc = 1;
-		if( cKind == 'F' ){
-			PH7_VmFatalError(pVm,"%s",zMsg);
-		}else{
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+	if( z < zEnd ){
+		/* php's rule for a diagnostic raised before the module is up: it is
+		 * DISPLAYED only when display_startup_errors agrees with display_errors,
+		 * and LOGGED when log_errors asks or when either of those two is off,
+		 * so a startup problem is never lost. */
+		int iDisplay = pVm->iDisplayErrors,bLog = pVm->bLogErrors;
+		/* A plain boolean, unlike display_errors: "stderr" reads as off. */
+		if( !PH7_VmIniGetBool(pVm,"display_startup_errors",1) ){
+			pVm->iDisplayErrors = PH7_DISPLAY_ERRORS_OFF;
 		}
-		pVm->bNoFrameLoc = 0;
-		z = zMsg + SyStrlen(zMsg) + 1;
+		if( pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF ){
+			pVm->bLogErrors = 1;
+		}
+		while( z < zEnd ){
+			char cKind = z[0];
+			const char *zMsg = &z[1];
+			pVm->bNoFrameLoc = 1;
+			if( cKind == 'F' ){
+				PH7_VmFatalError(pVm,"%s",zMsg);
+			}else{
+				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			}
+			pVm->bNoFrameLoc = 0;
+			z = zMsg + SyStrlen(zMsg) + 1;
+		}
+		pVm->iDisplayErrors = iDisplay;
+		pVm->bLogErrors = bLog;
 	}
 	if( SyBlobLength(&pVm->sIniStartup) > 0 ){
 		/* ...and php's request startup then forgets them: error_get_last() in the
