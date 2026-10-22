@@ -361,6 +361,21 @@ static int IniSessionNameBad(const char *zVal,sxu32 nVal)
 	}
 	return SyStrToInt64(zVal,nVal,(void *)&iDummy,0) == SXRET_OK;
 }
+/* A date.timezone value php's timezone check accepts: UTC, GMT or a name the
+ * database resolves. */
+static int IniTimezoneKnown(ph7_vm *pVm,const char *zVal,sxu32 nVal)
+{
+	int bOk = (nVal == 3
+	        && (SyStrnicmp(zVal,"UTC",3) == 0 || SyStrnicmp(zVal,"GMT",3) == 0));
+#ifdef PH7_ENABLE_TZDB
+	if( !bOk ){
+		bOk = nVal > 0 && nVal < sizeof(pVm->zDefTz) && PH7_TzFind(zVal,(int)nVal) >= 0;
+	}
+#else
+	SXUNUSED(pVm);
+#endif
+	return bOk;
+}
 static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
 {
 	if( nVal == 0 && pName->nByte == sizeof("sys_temp_dir")-1
@@ -392,6 +407,19 @@ static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char 
 		/* php refuses it at startup as at run time, but as an E_CORE_ERROR -- a
 		 * "Fatal error" that does not stop the startup -- and keeps `files`. */
 		IniStartupQueue(pVm,'F',"PHP Startup: Session save handler \"user\" cannot be set by ini_set()");
+		return 0;
+	}
+	if( pName->nByte == sizeof("date.timezone")-1
+	 && SyMemcmp(pName->zString,"date.timezone",sizeof("date.timezone")-1) == 0
+	 && !IniTimezoneKnown(pVm,zVal,nVal) ){
+		/* php's update handler refuses it at startup as at run time, and the
+		 * directive keeps its default. No timezone has been chosen yet, so the
+		 * one it names is UTC. */
+		char zMsg[256];
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"PHP Startup: Invalid date.timezone value '%.*s', using 'UTC' instead",
+			(int)nVal,zVal);
+		IniStartupQueue(pVm,'W',zMsg);
 		return 0;
 	}
 	if( pName->nByte == sizeof("syslog.filter")-1
@@ -867,17 +895,9 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 		/* The directive and date_default_timezone_set() are one rule, and this is
 		 * the place php enforces it on every write: a name neither table resolves
 		 * is REFUSED, with a warning that names the value it kept instead, and
-		 * the directive is left alone. Same shape as memory_limit above -- the
-		 * validator owns it so `ini_set()` and the `-d` startup path cannot
-		 * drift apart. */
-		int bOk = (nVal == 3
-		        && (SyStrnicmp(zVal,"UTC",3) == 0 || SyStrnicmp(zVal,"GMT",3) == 0));
-#ifdef PH7_ENABLE_TZDB
-		if( !bOk ){
-			bOk = nVal > 0 && nVal < sizeof(pVm->zDefTz) && PH7_TzFind(zVal,(int)nVal) >= 0;
-		}
-#endif
-		if( !bOk ){
+		 * the directive is left alone. The `-d` startup path asks the same
+		 * question (IniStartupValueAccepted) and words it as a startup warning. */
+		if( !IniTimezoneKnown(pVm,zVal,nVal) ){
 			SyBufferFormat(zMsg,sizeof(zMsg),
 				"%s: Invalid date.timezone value '%.*s', using '%.*s' instead",
 				zWho,(int)nVal,zVal,(int)pVm->nDefTz,pVm->zDefTz);
