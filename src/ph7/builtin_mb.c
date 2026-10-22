@@ -3697,9 +3697,9 @@ PH7_PRIVATE int PH7_MbIniStartupAccepted(ph7_vm *pVm,const char *zName,int nName
 	return 1;
 }
 /*
- * ini_set() of one of the mbstring.* directives, BEFORE it is written: the
- * deprecation the three old ones say, and php's refusals. Answers 1 to take
- * the value, 0 to refuse it, -1 for a directive with no rule of its own here.
+ * ini_set() of one of the mbstring.* directives, BEFORE it is written: php's
+ * refusals. Answers 1 to take the value, 0 to refuse it, -1 for a directive
+ * with no rule of its own here.
  */
 PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,
 	const char *zVal,int nVal,const char *zWho)
@@ -3707,28 +3707,6 @@ PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,
 	char zMsg[512];
 	const char *zBad = 0;
 	int nBad = 0,aList[16];
-	if( MB_INI_IS("mbstring.internal_encoding") || MB_INI_IS("mbstring.http_input")
-	 || MB_INI_IS("mbstring.http_output") ){
-		SyBufferFormat(zMsg,sizeof(zMsg),"%s: Use of %.*s is deprecated",zWho,nName,zName);
-		PH7_VmThrowError(pVm,0,8192 /* E_DEPRECATED */,zMsg);
-		if( MB_INI_IS("mbstring.http_output") && nVal > 0 && !MbIsPassName(zVal,nVal)
-		 && MbEncodingNameId(zVal,nVal) < 0 ){
-			return 0;
-		}
-		if( MB_INI_IS("mbstring.http_input") && nVal > 0 && !(nVal == 4 && SyMemcmp(zVal,"pass",4) == 0) ){
-			int nList = MbIniParseList(zVal,nVal,0,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
-			if( nList < 0 ){
-				SyBufferFormat(zMsg,sizeof(zMsg),"%s: INI setting contains invalid encoding \"%.*s\"",
-					zWho,nBad,zBad);
-				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
-				return 0;
-			}
-			if( nList < 1 ){
-				return 0;
-			}
-		}
-		return 1;
-	}
 	if( MB_INI_IS("mbstring.detect_order") ){
 		int nList = MbIniParseList(zVal,nVal,1,aList,(int)SX_ARRAYSIZE(aList),&zBad,&nBad);
 		if( nList < 0 ){
@@ -3745,52 +3723,22 @@ PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,
 	return -1;
 }
 /*
- * ...and what a written mbstring.* directive does to the state. The three old
- * ones latch their encoding (empty unlatches it and derives it again from
- * default_charset); substitute_character takes "none", "long", "entity" or a
- * number strtol() reads whole, in any base, and anything else turns the mode
- * to a character while keeping the one it had. detect_order and language move
- * nothing once the run has started -- php copies them at request startup.
+ * ...and what a written mbstring.* directive does to the state.
+ * substitute_character takes "none", "long", "entity" or a number strtol()
+ * reads whole, in any base, and anything else turns the mode to a character
+ * while keeping the one it had. detect_order and language move nothing once
+ * the run has started -- php copies them at request startup.
  */
 PH7_PRIVATE int PH7_MbIniDirectiveSet(ph7_vm *pVm,const char *zName,int nName,
 	const char *zVal,int nVal,const char *zFunc)
 {
 	char zBuf[256];
+	SXUNUSED(zFunc);
 	if( nVal >= (int)sizeof(zBuf) ){
 		nVal = (int)sizeof(zBuf) - 1;
 	}
 	SyMemcpy(zVal,zBuf,(sxu32)nVal);
 	zBuf[nVal] = 0;
-	if( MB_INI_IS("mbstring.internal_encoding") ){
-		if( nVal > 0 ){
-			pVm->bMbInternalSet = 1;
-			MbIniInternalFrom(pVm,zBuf,nVal,zFunc,0);
-		}else{
-			pVm->bMbInternalSet = 0;
-			MbIniSetInternal(pVm,zFunc,0);
-		}
-		return 1;
-	}
-	if( MB_INI_IS("mbstring.http_output") ){
-		if( nVal > 0 ){
-			pVm->bMbHttpOutputSet = 1;
-			(void)MbIniOutputFrom(pVm,zBuf,nVal);
-		}else{
-			pVm->bMbHttpOutputSet = 0;
-			MbIniSetOutput(pVm);
-		}
-		return 1;
-	}
-	if( MB_INI_IS("mbstring.http_input") ){
-		if( nVal > 0 ){
-			pVm->bMbHttpInputSet = 1;
-			(void)MbIniInputFrom(pVm,zBuf,nVal,zFunc,0);
-		}else{
-			pVm->bMbHttpInputSet = 0;
-			MbIniSetInput(pVm,zFunc,0);
-		}
-		return 1;
-	}
 	if( MB_INI_IS("mbstring.substitute_character") ){
 		if( !pVm->bIniStartupDone ){
 			return 1;   /* php's startup value never reaches the request */
@@ -3830,21 +3778,13 @@ PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc)
 	if( !pVm->bMbHttpOutputSet ){
 		MbIniSetOutput(pVm);
 	}
-	if( !pVm->bMbHttpInputSet ){
-		MbIniSetInput(pVm,zFunc,0);
-	}
+	MbIniSetInput(pVm,zFunc,0);
 }
 /* mbstring's startup: the output starts as "pass" and the input list empty,
  * which is what a bad name leaves behind; then the ini entries are read in
  * their registration order (input, output, internal) and the change hook runs
  * once more (internal, output, input) -- which is why php says each warning
  * TWICE at startup, the second pair in the opposite order. */
-static void MbIniStartupDeprecated(ph7_vm *pVm,const char *zDirective)
-{
-	char zMsg[256];
-	SyBufferFormat(zMsg,sizeof(zMsg),"PHP Startup: Use of %s is deprecated",zDirective);
-	PH7_VmIniStartupDeprecation(pVm,zMsg);
-}
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 {
 	SyBlob sVal;
@@ -3873,47 +3813,10 @@ PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 			pVm->nMbDetectOrder = (sxu8)nList;
 		}
 	}
-	/* the three in their registration order: input, output, internal -- a set
-	 * one latches (even when php then refuses its value) */
-	if( PH7_VmIniIsSet(pVm,"mbstring.http_input",&sVal) ){
-		MbIniStartupDeprecated(pVm,"mbstring.http_input");
-		zVal = (const char *)SyBlobData(&sVal);
-		nVal = (int)SyBlobLength(&sVal);
-		/* a value php refuses puts the directive back to its default, which
-		 * derives the list: it latches only when it was taken */
-		if( nVal > 0 && MbIniInputFrom(pVm,zVal,nVal,0,1) ){
-			pVm->bMbHttpInputSet = 1;
-		}else{
-			MbIniSetInput(pVm,0,1);
-		}
-	}else{
-		MbIniSetInput(pVm,0,1);
-	}
-	if( PH7_VmIniIsSet(pVm,"mbstring.http_output",&sVal) ){
-		MbIniStartupDeprecated(pVm,"mbstring.http_output");
-		zVal = (const char *)SyBlobData(&sVal);
-		nVal = (int)SyBlobLength(&sVal);
-		if( nVal > 0 && MbIniOutputFrom(pVm,zVal,nVal) ){
-			pVm->bMbHttpOutputSet = 1;
-		}else{
-			MbIniSetOutput(pVm);
-		}
-	}else{
-		MbIniSetOutput(pVm);
-	}
-	if( PH7_VmIniIsSet(pVm,"mbstring.internal_encoding",&sVal) ){
-		MbIniStartupDeprecated(pVm,"mbstring.internal_encoding");
-		zVal = (const char *)SyBlobData(&sVal);
-		nVal = (int)SyBlobLength(&sVal);
-		if( nVal > 0 ){
-			pVm->bMbInternalSet = 1;
-			MbIniInternalFrom(pVm,zVal,nVal,0,1);
-		}else{
-			MbIniSetInternal(pVm,0,1);
-		}
-	}else{
-		MbIniSetInternal(pVm,0,1);
-	}
+	/* the three in their registration order: input, output, internal */
+	MbIniSetInput(pVm,0,1);
+	MbIniSetOutput(pVm);
+	MbIniSetInternal(pVm,0,1);
 	/* ...and the change hook once more, for what no directive latched */
 	if( !pVm->bMbInternalSet ){
 		MbIniSetInternal(pVm,0,1);
@@ -3921,9 +3824,7 @@ PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 	if( !pVm->bMbHttpOutputSet ){
 		MbIniSetOutput(pVm);
 	}
-	if( !pVm->bMbHttpInputSet ){
-		MbIniSetInput(pVm,0,1);
-	}
+	MbIniSetInput(pVm,0,1);
 	SyBlobRelease(&sVal);
 }
 /*

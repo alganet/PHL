@@ -139,16 +139,14 @@ static const struct {
 	{ "max_input_time",           "-1",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_nesting_level",  "64",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_input_vars",           "1000",       VM_INI_PERDIR|VM_INI_SYSTEM },
-	/* ext/mbstring's own, php's defaults. The three old encoding directives
-	 * still latch what they name (PH7_MbIniDirectiveSet); detect_order is the
-	 * order a run STARTS with; language is checked and kept, its detect-order
-	 * defaults needing encodings PHL does not model. */
+	/* ext/mbstring's own, php's defaults. detect_order is the order a run
+	 * STARTS with; language is checked and kept, its detect-order defaults
+	 * needing encodings PHL does not model. NOT here: http_input, http_output
+	 * and internal_encoding, which php deprecates on every write -- the scope
+	 * policy removes deprecated surface, as it removed the iconv.* trio. */
 	{ "mbstring.detect_order",    0,            VM_INI_ALL },
 	{ "mbstring.encoding_translation", "0",     VM_INI_PERDIR|VM_INI_SYSTEM },
-	{ "mbstring.http_input",      0,            VM_INI_ALL },
-	{ "mbstring.http_output",     0,            VM_INI_ALL },
 	{ "mbstring.http_output_conv_mimetypes", "^(text/|application/xhtml\\+xml)", VM_INI_ALL },
-	{ "mbstring.internal_encoding", 0,          VM_INI_ALL },
 	{ "mbstring.language",        "neutral",    VM_INI_ALL },
 	{ "mbstring.regex_retry_limit", "1000000",  VM_INI_ALL },
 	{ "mbstring.regex_stack_limit", "100000",   VM_INI_ALL },
@@ -317,10 +315,7 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'W',zMsg);
 }
-PH7_PRIVATE void PH7_VmIniStartupDeprecation(ph7_vm *pVm,const char *zMsg)
-{
-	IniStartupQueue(pVm,'D',zMsg);
-}
+
 static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 {
 	SyBlobAppend(&pVm->sIniStartup,&cKind,sizeof(char));
@@ -1120,8 +1115,6 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 		pVm->bNoFrameLoc = 1;
 		if( cKind == 'F' ){
 			PH7_VmFatalError(pVm,"%s",zMsg);
-		}else if( cKind == 'D' ){
-			PH7_VmThrowError(pVm,0,8192 /* E_DEPRECATED */,zMsg);
 		}else{
 			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 		}

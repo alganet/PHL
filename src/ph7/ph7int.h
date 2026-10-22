@@ -5095,7 +5095,6 @@ struct ph7_vm
 								* internal_encoding no longer move it (php's
 								* internal_encoding_set) */
 	sxu8 bMbHttpOutputSet;     /* ...and the same latch for mb_http_output() */
-	sxu8 bMbHttpInputSet;      /* ...and for mbstring.http_input */
 	int iMbHttpOutput;         /* the HTTP output encoding: a name id, or -2 for "pass" */
 	int aMbHttpInput[8];       /* the HTTP input encoding LIST (name ids, -2 "pass"),
 								* from input_encoding or default_charset */
@@ -7209,7 +7208,6 @@ PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName);
 PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
-PH7_PRIVATE void PH7_VmIniStartupDeprecation(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_VmIniIsSet(ph7_vm *pVm,const char *zName,SyBlob *pValue);
 PH7_PRIVATE int PH7_MbIniStartupAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal);
 PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal,const char *zWho);
