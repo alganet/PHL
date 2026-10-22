@@ -3289,6 +3289,30 @@ static int PH7_vfs_getlastmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SXUNUSED(nArg); SXUNUSED(apArg);
 	return VfsMainScriptField(pCtx,"mtime");
 }
+/*
+ * int realpath_cache_size() / array realpath_cache_get()
+ *  php's realpath cache: what it holds and how many bytes that takes. This
+ *  engine resolves every path afresh and keeps no such cache, so it answers
+ *  what php answers with the cache turned off (realpath_cache_size=0): an
+ *  empty one.
+ */
+static int PH7_vfs_realpath_cache_size(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	ph7_result_int(pCtx,0);
+	return PH7_OK;
+}
+static int PH7_vfs_realpath_cache_get(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_value *pArray;
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	pArray = ph7_context_new_array(pCtx);
+	if( pArray == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
 static int PH7_vfs_getmyinode(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
@@ -6057,6 +6081,8 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"get_current_user", PH7_vfs_get_current_user },
 		{"getmypid",    PH7_vfs_getmypid },
 		{"getmyinode",  PH7_vfs_getmyinode },
+		{"realpath_cache_size", PH7_vfs_realpath_cache_size },
+		{"realpath_cache_get",  PH7_vfs_realpath_cache_get },
 		{"getlastmod",  PH7_vfs_getlastmod },
 		{"getpid",      PH7_vfs_getmypid },
 		{"getmyuid",    PH7_vfs_getmyuid },

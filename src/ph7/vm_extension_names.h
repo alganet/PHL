@@ -196,6 +196,7 @@ static const VmExtName aExtFunc[] = {
 	{"register_shutdown_function",PH7_EXT_STANDARD},
 	{"register_tick_function",PH7_EXT_STANDARD}, {"unregister_tick_function",PH7_EXT_STANDARD},
 	{"mail",PH7_EXT_STANDARD},
+	{"realpath_cache_get",PH7_EXT_STANDARD}, {"realpath_cache_size",PH7_EXT_STANDARD},
 	{"highlight_file",PH7_EXT_STANDARD}, {"show_source",PH7_EXT_STANDARD},
 	{"php_strip_whitespace",PH7_EXT_STANDARD}, {"highlight_string",PH7_EXT_STANDARD},
 	{"ini_get",PH7_EXT_STANDARD},
