@@ -6176,6 +6176,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"getprotobynumber", PH7_builtin_getprotobynumber },
 #endif
 		{"popen",     PH7_builtin_popen  },
+		{"mail",      PH7_builtin_mail   },
 		{"proc_open",      PH7_builtin_proc_open      },
 		{"proc_close",     PH7_builtin_proc_close     },
 		{"proc_terminate", PH7_builtin_proc_terminate },

@@ -4560,6 +4560,8 @@ struct ph7_vm
 	SySet aTick;                /* register_tick_function() callbacks (VmTickCB), in order */
 	sxu32 nTickCount;           /* php's EG(ticks_count): ticks since the callbacks last ran */
 	sxu32 nTickNextId;          /* VmTickCB.nId of the next registration */
+	int bFatalNoTrace;          /* the next PH7_VmFatalError prints no stack trace (a startup
+	                             * E_ERROR that php raises from an ini update handler) */
 	SySet aIniCli;              /* php.ini directives from the CLI (-d/-c): VmIniEntry copies,
 	                             * merged into aIniTab when the directive table is seeded */
 	SySet aIniTab;              /* The live directive table (VmIniSlot), sorted by name so
@@ -9557,6 +9559,7 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 PH7_PRIVATE int PH7_builtin_passthru(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_pclose(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_popen(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_proc_close(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_proc_get_status(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_proc_nice(ph7_context *pCtx,int nArg,ph7_value **apArg);

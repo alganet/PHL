@@ -145,6 +145,12 @@ static const struct {
 	{ "input_encoding",           0,            VM_INI_ALL },
 	{ "internal_encoding",        0,            VM_INI_ALL },
 	{ "log_errors",               "1",          VM_INI_ALL },
+	/* mail()'s, php's defaults and access: each is fixed once the run starts. */
+	{ "mail.add_x_header",        "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "mail.cr_lf_mode",          "crlf",       VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "mail.force_extra_parameters", 0,         VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "mail.log",                 0,            VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "mail.mixed_lf_and_crlf",   "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "max_execution_time",       "0",          VM_INI_ALL },
 	/* php enforces it only while parsing request input, which a CLI run has none
 	 * of; PERDIR|SYSTEM, so a script reads it and cannot set it. */
@@ -239,6 +245,14 @@ static const struct {
 	{ "session.use_cookies",      "1",          VM_INI_ALL },
 	{ "session.use_only_cookies", "1",          VM_INI_ALL },
 	{ "session.use_strict_mode",  "0",          VM_INI_ALL },
+	/* where mail() hands the message: the command on POSIX, and on Windows the
+	 * SMTP server php's own client speaks to when no command is set */
+	{ "sendmail_from",            0,            VM_INI_ALL },
+#ifdef __WINNT__
+	{ "sendmail_path",            0,            VM_INI_SYSTEM },
+#else
+	{ "sendmail_path",            "/usr/sbin/sendmail -t -i", VM_INI_SYSTEM },
+#endif
 	{ "short_open_tag",           "",           VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* The temporary directory before TMPDIR: sys_get_temp_dir() and so
 	 * tempnam() and tmpfile(). php.ini or -d only. */
@@ -252,6 +266,8 @@ static const struct {
 	{ "syslog.facility",          "LOG_USER",   VM_INI_SYSTEM },
 	{ "syslog.filter",            "no-ctrl",    VM_INI_ALL },
 	{ "syslog.ident",             "php",        VM_INI_SYSTEM },
+	{ "SMTP",                     "localhost",  VM_INI_ALL },
+	{ "smtp_port",                "25",         VM_INI_ALL },
 #ifdef PH7_ENABLE_SQLITE
 	/* ext/sqlite3's two directives, in this sorted list's own place. `defensive`
 	 * is applied to every connection SQLite3 opens (it is what makes an UPDATE of
@@ -502,6 +518,22 @@ static int IniValueRule(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zV
 	}
 	if( INI_RULE_IS("syslog.facility") ){
 		return IniSyslogFacilityKnown(zVal,nVal);
+	}
+	if( INI_RULE_IS("mail.cr_lf_mode") ){
+		/* OnUpdateMailCrLfMode: one of the four, or empty; a refusal is an
+		 * E_ERROR at startup that does not stop it, and the default stands */
+		if( nVal > 0 && !(nVal == 4 && SyMemcmp(zVal,"crlf",4) == 0) && !(nVal == 2 && SyMemcmp(zVal,"lf",2) == 0)
+		 && !(nVal == 5 && SyMemcmp(zVal,"mixed",5) == 0) && !(nVal == 2 && SyMemcmp(zVal,"os",2) == 0) ){
+			char zMsg[256];
+			if( zWho == 0 ){
+				SyBufferFormat(zMsg,sizeof(zMsg),
+					"PHP Startup: Invalid value \"%.*s\" for mail.cr_lf_mode. Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\"",
+					(int)nVal,zVal);
+				IniStartupQueue(pVm,'f',zMsg);
+			}
+			return 0;
+		}
+		return 1;
 	}
 	if( !INI_RULE_IS("max_input_nesting_level") && !INI_RULE_IS("max_input_vars")
 	 && !INI_RULE_IS("session.cookie_lifetime") && !INI_RULE_IS("session.gc_divisor")
@@ -1361,8 +1393,11 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 			pVm->iDisplayErrors = bStartupShown ? iDisplay : PH7_DISPLAY_ERRORS_OFF;
 			pVm->bLogErrors = bLog || (cKind != 'R' && pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF);
 			pVm->bNoFrameLoc = 1;
-			if( cKind == 'F' ){
+			if( cKind == 'F' || cKind == 'f' ){
+				/* 'f': an E_ERROR from an update handler, which php prints with no trace */
+				pVm->bFatalNoTrace = (cKind == 'f');
 				PH7_VmFatalError(pVm,"%s",zMsg);
+				pVm->bFatalNoTrace = 0;
 			}else{
 				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 			}

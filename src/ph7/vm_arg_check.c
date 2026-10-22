@@ -1325,6 +1325,7 @@ static const struct VmBuiltinSig {
 	{ "phpversion", "?string $extension = NULL", "string|false" },
 	{ "pi", "", "float" },
 	{ "popen", "string $command, string $mode", "" },
+	{ "mail", "string $to, string $subject, string $message, array|string $additional_headers = [], string $additional_params = \"\"", "bool" },
 	{ "pos", "object|array $array", "mixed" },
 	{ "pow", "mixed $num, mixed $exponent", "object|int|float" },
 	{ "preg_last_error", "", "int" },

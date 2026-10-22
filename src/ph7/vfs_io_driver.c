@@ -11,6 +11,7 @@
 #ifdef __UNIXES__
 #include <unistd.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <signal.h>
 #endif
@@ -1984,6 +1985,544 @@ PH7_PRIVATE int PH7_builtin_pclose(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	MarkIOPrivateClosed(pDev);
 	/* Return the exit status */
 	ph7_result_int(pCtx, status);
+	return PH7_OK;
+}
+/*
+ * bool mail(string $to, string $subject, string $message,
+ *           array|string $additional_headers = [], string $additional_params = "")
+ *
+ * php's mail(), on the sendmail path: the message is written to the
+ * `sendmail_path` command (with `$additional_params`, or the
+ * mail.force_extra_parameters that override them, shell-escaped after it) as
+ * `To:`, `Subject:`, the extra headers, a blank line and the body, each line
+ * ended the way mail.cr_lf_mode says. $to and $subject lose trailing space and
+ * have their control characters turned into spaces, a folded line (CRLF then a
+ * space or tab) excepted. An array of headers is screened and built the way php
+ * builds it; a string is right-trimmed and must not have stray or doubled
+ * newlines. The answer is the command's: true when it exits 0 (or 75, sendmail's
+ * "try later"), false with php's warning otherwise. Windows without a
+ * sendmail_path is php's SMTP client, which this engine does not have: it
+ * answers the failed connection php reports when no server is listening.
+ */
+static int MailHeaderNameOk(const char *z,sxu32 n)
+{
+	sxu32 i;
+	for( i = 0 ; i < n ; i++ ){
+		unsigned char c = (unsigned char)z[i];
+		if( c < 33 || c > 126 || c == ':' ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/* php_mail_build_headers_check_field_value(): 0 for a good value, or the error */
+static const char * MailHeaderValueError(const char *z,sxu32 n)
+{
+	sxu32 i = 0;
+	while( i < n ){
+		if( z[i] == '\r' ){
+			if( i + 1 >= n || z[i+1] != '\n' ){
+				return "contains CR character that is not allowed in the header";
+			}
+			if( n - i >= 3 && (z[i+2] == ' ' || z[i+2] == '\t') ){
+				i += 3;
+				continue;
+			}
+			return "contains CRLF characters that are used as a line separator and are not allowed in the header";
+		}
+		if( z[i] == '\n' ){
+			if( n - i >= 2 && (z[i+1] == ' ' || z[i+1] == '\t') ){
+				i += 2;
+				continue;
+			}
+			return "contains LF character that is not allowed in the header";
+		}
+		if( z[i] == 0 ){
+			return "contains NULL character that is not allowed in the header";
+		}
+		i++;
+	}
+	return 0;
+}
+/* One `Name: value` line of the array form, after php's two screens. */
+static int MailHeaderAppend(ph7_context *pCtx,SyBlob *pOut,ph7_value *pKey,ph7_value *pVal)
+{
+	const char *zKey,*zVal,*zWhy;
+	int nKey,nVal;
+	zKey = ph7_value_to_string(pKey,&nKey);
+	if( !MailHeaderNameOk(zKey,(sxu32)nKey) ){
+		return PH7_VmThrowException(pCtx,"ValueError","Header name \"%.*s\" contains invalid characters",nKey,zKey);
+	}
+	zVal = ph7_value_to_string(pVal,&nVal);
+	zWhy = MailHeaderValueError(zVal,(sxu32)nVal);
+	if( zWhy ){
+		return PH7_VmThrowException(pCtx,"ValueError","Header \"%.*s\" %s",nKey,zKey,zWhy);
+	}
+	SyBlobAppend(pOut,zKey,(sxu32)nKey);
+	SyBlobAppend(pOut,": ",2);
+	SyBlobAppend(pOut,zVal,(sxu32)nVal);
+	SyBlobAppend(pOut,"\r\n",2);
+	return PH7_OK;
+}
+typedef struct MailHdrWalk MailHdrWalk;
+struct MailHdrWalk {
+	ph7_context *pCtx;
+	SyBlob *pOut;
+	ph7_value *pKey;   /* the header the list belongs to */
+	sxi32 rc;
+};
+/* The list form of one header: numeric keys and string values only. */
+static int MailHeaderListStep(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	MailHdrWalk *p = (MailHdrWalk *)pUserData;
+	const char *zName;
+	char zGiven[256];
+	int nName;
+	zName = ph7_value_to_string(p->pKey,&nName);
+	if( ph7_value_is_string(pKey) ){
+		const char *zK;
+		int nK;
+		zK = ph7_value_to_string(pKey,&nK);
+		p->rc = PH7_VmThrowException(p->pCtx,"TypeError",
+			"Header \"%.*s\" must only contain numeric keys, \"%.*s\" found",nName,zName,nK,zK);
+		return PH7_ABORT;
+	}
+	if( !ph7_value_is_string(pVal) ){
+		p->rc = PH7_VmThrowException(p->pCtx,"TypeError",
+			"Header \"%.*s\" must only contain values of type string, %s found",nName,zName,
+			VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		return PH7_ABORT;
+	}
+	p->rc = MailHeaderAppend(p->pCtx,p->pOut,p->pKey,pVal);
+	return p->rc == PH7_OK ? PH7_OK : PH7_ABORT;
+}
+/* php_mail_build_headers(): the array form, in its order, ending without the last CRLF. */
+static int MailHeaderStep(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	/* the headers php allows once only: an array of them is refused */
+	static const char *const azSingle[] = { "orig-date", "from", "sender", "reply-to", "cc", "bcc",
+		"message-id", "references", "in-reply-to" };
+	MailHdrWalk *p = (MailHdrWalk *)pUserData;
+	const char *zKey;
+	char zGiven[256];
+	int nKey;
+	sxu32 i;
+	if( !ph7_value_is_string(pKey) ){
+		const char *zIdx;
+		int nIdx;
+		zIdx = ph7_value_to_string(pKey,&nIdx);
+		p->rc = PH7_VmThrowException(p->pCtx,"TypeError","Header name cannot be numeric, %.*s given",nIdx,zIdx);
+		return PH7_ABORT;
+	}
+	zKey = ph7_value_to_string(pKey,&nKey);
+	if( (nKey == 2 && SyStrnicmp(zKey,"to",2) == 0) || (nKey == 7 && SyStrnicmp(zKey,"subject",7) == 0) ){
+		p->rc = PH7_VmThrowException(p->pCtx,"ValueError","The additional headers cannot contain the \"%s\" header",
+			nKey == 2 ? "To" : "Subject");
+		return PH7_ABORT;
+	}
+	if( ph7_value_is_string(pVal) ){
+		p->rc = MailHeaderAppend(p->pCtx,p->pOut,pKey,pVal);
+		return p->rc == PH7_OK ? PH7_OK : PH7_ABORT;
+	}
+	if( ph7_value_is_array(pVal) ){
+		MailHdrWalk sList;
+		for( i = 0 ; i < SX_ARRAYSIZE(azSingle) ; i++ ){
+			if( (sxu32)nKey == SyStrlen(azSingle[i]) && SyStrnicmp(zKey,azSingle[i],(sxu32)nKey) == 0 ){
+				p->rc = PH7_VmThrowException(p->pCtx,"TypeError","Header \"%s\" must be of type string, array given",azSingle[i]);
+				return PH7_ABORT;
+			}
+		}
+		sList.pCtx = p->pCtx;
+		sList.pOut = p->pOut;
+		sList.pKey = pKey;
+		sList.rc = PH7_OK;
+		ph7_array_walk(pVal,MailHeaderListStep,&sList);
+		p->rc = sList.rc;
+		return p->rc == PH7_OK ? PH7_OK : PH7_ABORT;
+	}
+	p->rc = PH7_VmThrowException(p->pCtx,"TypeError","Header \"%.*s\" must be of type array|string, %s given",
+		nKey,zKey,VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+	return PH7_ABORT;
+}
+/* php_mail_detect_multiple_crlf() */
+static int MailHeadersMalformed(const char *z,sxu32 n)
+{
+	sxu32 i = 0;
+	if( n == 0 ){
+		return 0;
+	}
+	if( (unsigned char)z[0] < 33 || (unsigned char)z[0] > 126 || z[0] == ':' ){
+		return 1;
+	}
+	while( i < n ){
+		if( z[i] == '\r' ){
+			if( i + 1 >= n || z[i+1] == '\r' || (z[i+1] == '\n' && (i + 2 >= n || z[i+2] == '\n' || z[i+2] == '\r')) ){
+				return 1;
+			}
+			i += 2;
+		}else if( z[i] == '\n' ){
+			if( i + 1 >= n || z[i+1] == '\r' || z[i+1] == '\n' ){
+				return 1;
+			}
+			i += 2;
+		}else{
+			i++;
+		}
+	}
+	return 0;
+}
+/* $to and $subject: trailing whitespace gone, control characters spaces, a folded line kept */
+static void MailCleanField(const char *z,sxu32 n,SyBlob *pOut)
+{
+	sxu32 i;
+	while( n > 0 && (z[n-1] == ' ' || (z[n-1] >= '\t' && z[n-1] <= '\r')) ){
+		n--;
+	}
+	/* php's copy is a C string: it ends at the first NUL (the screen refused those) */
+	for( i = 0 ; i < n ; i++ ){
+		unsigned char c = (unsigned char)z[i];
+		if( c < 0x20 || c == 0x7F ){
+			if( c == '\r' && i + 2 < n + 1 && i + 1 < n && z[i+1] == '\n' && i + 2 < n && (z[i+2] == ' ' || z[i+2] == '\t') ){
+				/* RFC 822 long-header separator: CRLF and the white space after it stay */
+				SyBlobAppend(pOut,&z[i],3);
+				i += 2;
+				while( i + 1 < n && (z[i+1] == ' ' || z[i+1] == '\t') ){
+					i++;
+					SyBlobAppend(pOut,&z[i],1);
+				}
+				continue;
+			}
+			SyBlobAppend(pOut," ",1);
+			continue;
+		}
+		SyBlobAppend(pOut,&z[i],1);
+	}
+}
+/* One line of mail.log: to syslog, or appended to the file with php's date. */
+static void MailLog(ph7_context *pCtx,const char *zLog,int nLog,const char *zTo,const char *zHdr,sxu32 nHdr,const char *zSubject)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyString *pFile = PH7_VmExecutingUnitFile(pVm);
+	SyBlob sLine;
+	char *z;
+	sxu32 i;
+	SyBlobInit(&sLine,&pVm->sAllocator);
+	SyBlobFormat(&sLine,"mail() on [%.*s:%u]: To: %s -- Headers: %.*s -- Subject: %s",
+		pFile ? (int)pFile->nByte : 7,pFile ? pFile->zString : "Unknown",(unsigned int)pVm->nCurLine,
+		zTo,(int)nHdr,zHdr ? zHdr : "",zSubject);
+	z = (char *)SyBlobData(&sLine);
+	if( zHdr ){
+		for( i = 0 ; i < SyBlobLength(&sLine) ; i++ ){
+			if( z[i] == '\r' || z[i] == '\n' ){
+				z[i] = ' ';   /* one log line is one line */
+			}
+		}
+	}
+	if( nLog == 6 && SyMemcmp(zLog,"syslog",6) == 0 ){
+		ph7_value sPrio,sMsg,sFunc;
+		ph7_value *apArg[2];
+		PH7_MemObjInitFromInt(pVm,&sPrio,5 /* LOG_NOTICE */);
+		PH7_MemObjInitFromString(pVm,&sMsg,0);
+		PH7_MemObjStringAppend(&sMsg,(const char *)SyBlobData(&sLine),SyBlobLength(&sLine));
+		PH7_MemObjInitFromString(pVm,&sFunc,0);
+		PH7_MemObjStringAppend(&sFunc,"syslog",6);
+		apArg[0] = &sPrio; apArg[1] = &sMsg;
+		PH7_VmCallUserFunction(pVm,&sFunc,2,apArg,0);
+		PH7_MemObjRelease(&sPrio); PH7_MemObjRelease(&sMsg); PH7_MemObjRelease(&sFunc);
+	}else{
+		ph7_value sFmt,sDate,sFunc,sPath,sData,sFlag;
+		ph7_value *apArg[3];
+		SyBlob sEntry;
+		/* "[d-M-Y H:i:s e] line" + PHP_EOL, appended: php's date and file stream */
+		PH7_MemObjInitFromString(pVm,&sFmt,0);
+		PH7_MemObjStringAppend(&sFmt,"d-M-Y H:i:s e",13);
+		PH7_MemObjInit(pVm,&sDate);
+		PH7_MemObjInitFromString(pVm,&sFunc,0);
+		PH7_MemObjStringAppend(&sFunc,"date",4);
+		apArg[0] = &sFmt;
+		PH7_VmCallUserFunction(pVm,&sFunc,1,apArg,&sDate);
+		SyBlobInit(&sEntry,&pVm->sAllocator);
+		SyBlobAppend(&sEntry,"[",1);
+		if( sDate.iFlags & MEMOBJ_STRING ){
+			SyBlobAppend(&sEntry,SyBlobData(&sDate.sBlob),SyBlobLength(&sDate.sBlob));
+		}
+		SyBlobAppend(&sEntry,"] ",2);
+		SyBlobAppend(&sEntry,SyBlobData(&sLine),SyBlobLength(&sLine));
+#ifdef __WINNT__
+		SyBlobAppend(&sEntry,"\r\n",2);
+#else
+		SyBlobAppend(&sEntry,"\n",1);
+#endif
+		PH7_MemObjInitFromString(pVm,&sPath,0);
+		PH7_MemObjStringAppend(&sPath,zLog,(sxu32)nLog);
+		PH7_MemObjInitFromString(pVm,&sData,0);
+		PH7_MemObjStringAppend(&sData,(const char *)SyBlobData(&sEntry),SyBlobLength(&sEntry));
+		PH7_MemObjInitFromInt(pVm,&sFlag,8 /* FILE_APPEND */);
+		SyBlobReset(&sFunc.sBlob);
+		PH7_MemObjStringAppend(&sFunc,"file_put_contents",17);
+		apArg[0] = &sPath; apArg[1] = &sData; apArg[2] = &sFlag;
+		PH7_VmCallUserFunction(pVm,&sFunc,3,apArg,0);
+		SyBlobRelease(&sEntry);
+		PH7_MemObjRelease(&sFmt); PH7_MemObjRelease(&sDate); PH7_MemObjRelease(&sFunc);
+		PH7_MemObjRelease(&sPath); PH7_MemObjRelease(&sData); PH7_MemObjRelease(&sFlag);
+	}
+	SyBlobRelease(&sLine);
+}
+PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zTo,*zSubject,*zMessage,*zLineSep;
+	int nTo,nSubject,nMessage,i;
+	SyBlob sTo,sSubject,sHdr,sCmd,sMode,sPath,sExtra,sLog;
+	int bLf = 0,bOk = 0;
+	if( nArg < 3 ){
+		return PH7_OK; /* the declared signature's count screen already spoke */
+	}
+	zTo = ph7_value_to_string(apArg[0],&nTo);
+	zSubject = ph7_value_to_string(apArg[1],&nSubject);
+	zMessage = ph7_value_to_string(apArg[2],&nMessage);
+	/* php's path parameters: no NUL byte in any of them */
+	for( i = 0 ; i < 3 ; i++ ){
+		static const char *const azName[] = { "to", "subject", "message" };
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[i],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #%d ($%s) must not contain any null bytes",
+				i + 1,azName[i]);
+		}
+	}
+	if( nArg > 4 ){
+		const char *z;
+		int n;
+		z = ph7_value_to_string(apArg[4],&n);
+		if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+			return PH7_VmThrowException(pCtx,"ValueError","mail(): Argument #5 ($additional_params) must not contain any null bytes");
+		}
+	}
+	SyBlobInit(&sHdr,&pVm->sAllocator);
+	if( nArg > 3 ){
+		if( ph7_value_is_array(apArg[3]) ){
+			MailHdrWalk sWalk;
+			sWalk.pCtx = pCtx;
+			sWalk.pOut = &sHdr;
+			sWalk.pKey = 0;
+			sWalk.rc = PH7_OK;
+			ph7_array_walk(apArg[3],MailHeaderStep,&sWalk);
+			if( sWalk.rc != PH7_OK ){
+				SyBlobRelease(&sHdr);
+				return sWalk.rc;
+			}
+			if( SyBlobLength(&sHdr) >= 2 ){
+				sHdr.nByte -= 2;   /* the last CRLF */
+			}
+		}else{
+			const char *z;
+			int n;
+			z = ph7_value_to_string(apArg[3],&n);
+			if( n > 0 && SyByteFind(z,(sxu32)n,0,0) == SXRET_OK ){
+				SyBlobRelease(&sHdr);
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mail(): Argument #4 ($additional_headers) must not contain any null bytes");
+			}
+			/* php_trim(..., mode 2): the RIGHT end only */
+			while( n > 0 && (z[n-1] == ' ' || z[n-1] == '\t' || z[n-1] == '\n' || z[n-1] == '\r'
+			       || z[n-1] == '\v' || z[n-1] == 0) ){
+				n--;
+			}
+			SyBlobAppend(&sHdr,z,(sxu32)n);
+		}
+	}
+	SyBlobInit(&sTo,&pVm->sAllocator);
+	SyBlobInit(&sSubject,&pVm->sAllocator);
+	MailCleanField(zTo,(sxu32)nTo,&sTo);
+	MailCleanField(zSubject,(sxu32)nSubject,&sSubject);
+	SyBlobNullAppend(&sTo);
+	SyBlobNullAppend(&sSubject);
+	/* $additional_params, or the forced ones that replace them, shell-escaped */
+	SyBlobInit(&sExtra,&pVm->sAllocator);
+	{
+		SyBlob sForced;
+		SyBlobInit(&sForced,&pVm->sAllocator);
+		PH7_VmIniGetStr(pVm,"mail.force_extra_parameters",&sForced);
+		if( SyBlobLength(&sForced) > 0 ){
+			ShellEscapeCmd((const unsigned char *)SyBlobData(&sForced),SyBlobLength(&sForced),&sExtra);
+		}else if( nArg > 4 ){
+			const char *z;
+			int n;
+			z = ph7_value_to_string(apArg[4],&n);
+			if( n > 0 ){
+				ShellEscapeCmd((const unsigned char *)z,(sxu32)n,&sExtra);
+			}
+		}
+		SyBlobRelease(&sForced);
+	}
+	/* mail.log, before anything is sent */
+	SyBlobInit(&sLog,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"mail.log",&sLog);
+	if( SyBlobLength(&sLog) > 0 ){
+		MailLog(pCtx,(const char *)SyBlobData(&sLog),(int)SyBlobLength(&sLog),(const char *)SyBlobData(&sTo),
+			SyBlobLength(&sHdr) ? (const char *)SyBlobData(&sHdr) : 0,SyBlobLength(&sHdr),(const char *)SyBlobData(&sSubject));
+	}
+	SyBlobRelease(&sLog);
+	/* the line ending: mail.cr_lf_mode, and the older mixed_lf_and_crlf under crlf */
+	SyBlobInit(&sMode,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"mail.cr_lf_mode",&sMode);
+	if( SyBlobLength(&sMode) == 2 && SyMemcmp(SyBlobData(&sMode),"lf",2) == 0 ){
+		zLineSep = "\n";
+		bLf = 1;
+	}else if( SyBlobLength(&sMode) == 5 && SyMemcmp(SyBlobData(&sMode),"mixed",5) == 0 ){
+		zLineSep = "\n";
+	}else if( SyBlobLength(&sMode) == 2 && SyMemcmp(SyBlobData(&sMode),"os",2) == 0 ){
+#ifdef __WINNT__
+		zLineSep = "\r\n";
+#else
+		zLineSep = "\n";
+#endif
+	}else{
+		zLineSep = PH7_VmIniGetBool(pVm,"mail.mixed_lf_and_crlf",0) ? "\n" : "\r\n";
+	}
+	SyBlobRelease(&sMode);
+	if( PH7_VmIniGetBool(pVm,"mail.add_x_header",0) ){
+		/* php_getuid(): the MAIN script's owner, the process's for code with no file */
+		SyString *pFile = PH7_VmExecutingUnitFile(pVm);
+		const char *zBase = pFile ? pFile->zString : "Unknown";
+		sxu32 nBase = pFile ? pFile->nByte : 7,k;
+		long long iUid = 0;
+		SyBlob sX;
+#ifndef __WINNT__
+		struct stat sSt;
+		iUid = (long long)getuid();
+		if( !pVm->bMainPhpOnly && SySetUsed(&pVm->aFiles) > 0 ){
+			SyString *pMain = (SyString *)SySetBasePtr(&pVm->aFiles);
+			char zPath[4096];
+			if( pMain->nByte < sizeof(zPath) ){
+				SyMemcpy(pMain->zString,zPath,pMain->nByte);
+				zPath[pMain->nByte] = 0;
+				if( stat(zPath,&sSt) == 0 ){
+					iUid = (long long)sSt.st_uid;
+				}
+			}
+		}
+#endif
+		for( k = nBase ; k > 0 ; k-- ){
+			if( zBase[k-1] == '/'
+#ifdef __WINNT__
+			 || zBase[k-1] == '\\'
+#endif
+			 ){
+				break;
+			}
+		}
+		SyBlobInit(&sX,&pVm->sAllocator);
+		SyBlobFormat(&sX,"X-PHP-Originating-Script: %qd:%.*s",(sxi64)iUid,(int)(nBase - k),&zBase[k]);
+		if( SyBlobLength(&sHdr) > 0 ){
+			SyBlobAppend(&sX,zLineSep,(sxu32)SyStrlen(zLineSep));
+			SyBlobAppend(&sX,SyBlobData(&sHdr),SyBlobLength(&sHdr));
+		}
+		SyBlobReset(&sHdr);
+		SyBlobAppend(&sHdr,SyBlobData(&sX),SyBlobLength(&sX));
+		SyBlobRelease(&sX);
+	}
+	if( MailHeadersMalformed((const char *)SyBlobData(&sHdr),SyBlobLength(&sHdr)) ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Multiple or malformed newlines found in additional_header");
+		goto done;
+	}
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"sendmail_path",&sPath);
+#ifdef __WINNT__
+	if( PH7_VmIniIsUnset(pVm,"sendmail_path") ){
+		/* php's TSendMail, which needs an SMTP server; without one php reports
+		 * the connection that failed, and so does this */
+		SyBlob sHost,sPort;
+		SyBlobInit(&sHost,&pVm->sAllocator);
+		SyBlobInit(&sPort,&pVm->sAllocator);
+		PH7_VmIniGetStr(pVm,"SMTP",&sHost);
+		PH7_VmIniGetStr(pVm,"smtp_port",&sPort);
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Failed to connect to mailserver at \"%.*s\" port %.*s, verify your \"SMTP\" and \"smtp_port\" setting in php.ini or use ini_set()",
+			(int)SyBlobLength(&sHost),(const char *)SyBlobData(&sHost),
+			(int)SyBlobLength(&sPort),(const char *)SyBlobData(&sPort));
+		SyBlobRelease(&sHost);
+		SyBlobRelease(&sPort);
+		SyBlobRelease(&sPath);
+		goto done;
+	}
+#endif
+	SyBlobInit(&sCmd,&pVm->sAllocator);
+	SyBlobAppend(&sCmd,SyBlobData(&sPath),SyBlobLength(&sPath));
+	if( SyBlobLength(&sExtra) > 0 ){
+		SyBlobAppend(&sCmd," ",1);
+		SyBlobAppend(&sCmd,SyBlobData(&sExtra),SyBlobLength(&sExtra));
+	}
+	SyBlobNullAppend(&sCmd);
+	{
+		FILE *pOut;
+#ifdef __WINNT__
+		pipe_private *pPipe = PipeOpen(pVm,(const char *)SyBlobData(&sCmd),"wb");
+		pOut = pPipe ? pPipe->pFile : 0;
+#else
+		errno = 0;
+		pOut = popen((const char *)SyBlobData(&sCmd),"w");
+#endif
+		if( pOut == 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Could not execute mail delivery program '%.*s'",
+				(int)SyBlobLength(&sPath),(const char *)SyBlobData(&sPath));
+		}else{
+			int iStatus;
+			fprintf(pOut,"To: %s%s",(const char *)SyBlobData(&sTo),zLineSep);
+			fprintf(pOut,"Subject: %s%s",(const char *)SyBlobData(&sSubject),zLineSep);
+			if( SyBlobLength(&sHdr) > 0 ){
+				fwrite(SyBlobData(&sHdr),1,SyBlobLength(&sHdr),pOut);
+				fputs(zLineSep,pOut);
+			}
+			fputs(zLineSep,pOut);
+			if( bLf ){
+				/* lf mode: the body's CRLFs are LFs too */
+				for( i = 0 ; i < nMessage ; i++ ){
+					if( zMessage[i] == '\r' && i + 1 < nMessage && zMessage[i+1] == '\n' ){
+						continue;
+					}
+					fputc(zMessage[i],pOut);
+				}
+			}else{
+				/* a C string to php: the body ends at a NUL */
+				fputs(zMessage,pOut);
+			}
+			fputs(zLineSep,pOut);
+#ifdef __WINNT__
+			iStatus = PipeClose(pPipe);
+			if( iStatus != 0 && iStatus != 75 ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Sendmail exited with non-zero exit code %d",iStatus);
+			}else{
+				bOk = 1;
+			}
+#else
+			iStatus = pclose(pOut);
+			if( iStatus == -1 ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Sendmail pclose failed %d (%s)",errno,strerror(errno));
+			}else if( WIFSIGNALED(iStatus) ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Sendmail killed by signal %d (%s)",
+					WTERMSIG(iStatus),strsignal(WTERMSIG(iStatus)));
+			}else if( !WIFEXITED(iStatus) ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Sendmail did not exit");
+			}else if( WEXITSTATUS(iStatus) != 0 && WEXITSTATUS(iStatus) != 75 /* EX_TEMPFAIL */ ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Sendmail exited with non-zero exit code %d",
+					WEXITSTATUS(iStatus));
+			}else{
+				bOk = 1;
+			}
+#endif
+		}
+	}
+	SyBlobRelease(&sCmd);
+	SyBlobRelease(&sPath);
+done:
+	SyBlobRelease(&sTo);
+	SyBlobRelease(&sSubject);
+	SyBlobRelease(&sHdr);
+	SyBlobRelease(&sExtra);
+	ph7_result_bool(pCtx,bOk);
 	return PH7_OK;
 }
 /*
