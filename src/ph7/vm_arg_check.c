@@ -1566,6 +1566,7 @@ static const struct VmBuiltinSig {
 	{ "highlight_file", "string $filename, bool $return = false", "string|bool" },
 	{ "show_source", "string $filename, bool $return = false", "string|bool" },
 	{ "token_name", "int $id", "string" },
+	{ "tempnam", "string $directory, string $prefix", "string|false" },
 	{ "tmpfile", "", "" },
 	{ "touch", "string $filename, ?int $mtime = NULL, ?int $atime = NULL", "bool" },
 	{ "trigger_error", "string $message, int $error_level = E_USER_NOTICE", "true" },

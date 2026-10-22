@@ -398,64 +398,6 @@
     * dropped $encoding, UPPER-cased where php title-cases ('ß' -> 'SS' for php's
     * 'Ss') and lowered a leading Σ with nothing after it, which is php's FINAL
     * sigma and not what a first character gets. */\
-   "/* Creates a temporary file and returns its name */"\
-   "function tempnam(string $directory,string $prefix): string|false"\
-   "{"\
-   "   /* php's Z_PARAM_PATH refusal on BOTH parameters (see scandir above); the prefix"\
-   "    * is a path fragment there too, and PHL used to build a filename with the NUL"\
-   "    * still in it. */"\
-   "   if( strpos($directory, chr(0)) !== false ){"\
-   "     throw new ValueError('tempnam(): Argument #1 ($directory) must not contain any null bytes');"\
-   "   }"\
-   "   if( strpos($prefix, chr(0)) !== false ){"\
-   "     throw new ValueError('tempnam(): Argument #2 ($prefix) must not contain any null bytes');"\
-   "   }"\
-   "   /* php falls back to the system temporary directory when the one it was"\
-   "    * given cannot HOLD the file, and says so -- except for the empty"\
-   "    * directory, which it reads as `use the temp dir` and answers silently."\
-   "    * PHL took '' literally and spent 64 tries failing at the filesystem"\
-   "    * ROOT. Whether a directory can hold it is settled by TRYING, not by"\
-   "    * asking is_writable(): the two disagree on Windows. */"\
-   "   $zTmp = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR);"\
-   "   $zDir = $directory === '' ? $zTmp : rtrim($directory, DIRECTORY_SEPARATOR);"\
-   "   if( is_dir($zDir) && is_writable($zDir) ){"\
-   "     $zOut = __tempnam_in($zDir, $prefix);"\
-   "     if( $zOut !== false ){ return $zOut; }"\
-   "   }"\
-   "   if( $zDir === $zTmp ){ return false; }"\
-   "   trigger_error(\"tempnam(): file created in the system's temporary directory\", E_USER_NOTICE);"\
-   "   return __tempnam_in($zTmp, $prefix);"\
-   "}"\
-   "function __tempnam_in(string $zDir, string $prefix)"\
-   "{"\
-   "   /* php CREATES the file (empty, mode 0600) and guarantees the name is"\
-   "    * unique -- returning a bare name left the caller with a path that does"\
-   "    * not exist, so file_exists() was false and unlink() failed on it. */"\
-   "   /* php's name: the prefix's BASENAME, cut at 63 bytes, then 13 characters"\
-   "    * of a lowercase base-32 alphabet (one 64-bit draw); on POSIX mkstemp's six"\
-   "    * [A-Za-z0-9] follow, and on Windows GetTempFileName keeps the first THREE"\
-   "    * characters and adds four hex digits and `.tmp`. */"\
-   "   $zPfx = basename($prefix);"\
-   "   if( strlen($zPfx) >= 64 ){ $zPfx = substr($zPfx, 0, 63); }"\
-   "   for( $i = 0 ; $i < 64 ; ++$i ){"\
-   "     $zRand = '';"\
-   "     for( $j = 0 ; $j < 13 ; ++$j ){ $zRand .= '0123456789abcdefghijklmnopqrstuv'[random_int(0, 31)]; }"\
-   "     if( PHP_OS_FAMILY === 'Windows' ){"\
-   "       $zName = mb_substr($zPfx.$zRand, 0, 3, 'UTF-8').sprintf('%X', random_int(0x1000, 0xFFFF)).'.tmp';"\
-   "     }else{"\
-   "       $zName = $zPfx.$zRand;"\
-   "       for( $j = 0 ; $j < 6 ; ++$j ){ $zName .= 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[random_int(0, 61)]; }"\
-   "     }"\
-   "     $zPath = $zDir.DIRECTORY_SEPARATOR.$zName;"\
-   "     if( file_exists($zPath) ){ continue; }"\
-   "     $pHandle = @fopen($zPath,'x');"\
-   "     if( $pHandle === false ){ return false; }"\
-   "     fclose($pHandle);"\
-   "     @chmod($zPath, 0600);"\
-   "     return $zPath;"\
-   "   }"\
-   "   return false;"\
-   "}"\
 	/* fileowner/filegroup/fileinode: see the note beside fileperms above. */\
 	""
 

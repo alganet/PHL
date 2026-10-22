@@ -5273,6 +5273,218 @@ static int PH7_vfs_is_uploaded_file(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 /*
+ * One candidate name for a temporary file in pDir, the way php's
+ * php_do_open_temporary_file() spells one: the prefix, then 13 characters of a
+ * lowercase base-32 alphabet drawn from one 64-bit random number, then
+ * mkstemp's six [A-Za-z0-9] on POSIX. On Windows GetTempFileName keeps the
+ * first THREE characters of prefix-plus-random and adds hex digits and ".tmp".
+ */
+static void VfsTempCandidate(SyBlob *pPath,const SyBlob *pDir,const char *zPfx,sxu32 nPfx)
+{
+	static const char zB32[] = "0123456789abcdefghijklmnopqrstuv";
+	sxu64 iRand = 0;
+	char zRand[13];
+	int j;
+	SyBlobReset(pPath);
+	SyBlobDup((SyBlob *)pDir,pPath);
+	SyOSCSPRNG(&iRand,sizeof(iRand));
+	for( j = 0 ; j < 13 ; ++j ){
+		zRand[j] = zB32[iRand % 32];
+		iRand /= 32;
+	}
+#ifdef __WINNT__
+	{
+		/* the first three CHARACTERS of prefix-plus-random, as UTF-8 counts them */
+		SyBlob sHead;
+		const unsigned char *z;
+		sxu32 n,k,nChar = 0;
+		unsigned int uUnique = 0;
+		SyBlobInit(&sHead,pPath->pAllocator);
+		SyBlobAppend(&sHead,zPfx,nPfx);
+		SyBlobAppend(&sHead,zRand,sizeof(zRand));
+		z = (const unsigned char *)SyBlobData(&sHead);
+		n = SyBlobLength(&sHead);
+		for( k = 0 ; k < n ; ){
+			if( nChar == 3 ){
+				break;
+			}
+			k++;
+			while( k < n && (z[k] & 0xC0) == 0x80 ){
+				k++;
+			}
+			nChar++;
+		}
+		SyBlobAppend(pPath,"\\",1);
+		SyBlobAppend(pPath,z,k);
+		SyOSCSPRNG(&uUnique,sizeof(uUnique));
+		SyBlobFormat(pPath,"%X.tmp",0x1000 + (uUnique % 0xF000));
+		SyBlobRelease(&sHead);
+	}
+#else
+	{
+		static const char zStemp[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+		unsigned char aSix[6];
+		SyBlobAppend(pPath,"/",1);
+		SyBlobAppend(pPath,zPfx,nPfx);
+		SyBlobAppend(pPath,zRand,sizeof(zRand));
+		SyOSCSPRNG(aSix,sizeof(aSix));
+		for( j = 0 ; j < 6 ; ++j ){
+			SyBlobAppend(pPath,&zStemp[aSix[j] % (sizeof(zStemp)-1)],1);
+		}
+	}
+#endif
+}
+/* The real path of a directory, as php's temporary-file opener resolves it
+ * before naming anything in it. Answers 0 when it does not resolve. */
+static int VfsTempRealDir(ph7_context *pCtx,const char *zDir,sxu32 nDir,SyBlob *pOut)
+{
+	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	SyBlob sIn;
+	const char *zReal;
+	int nReal = 0,rc;
+	SyBlobReset(pOut);
+	if( pVfs == 0 || pVfs->xRealpath == 0 || nDir == 0 ){
+		return 0;
+	}
+	SyBlobInit(&sIn,&pCtx->pVm->sAllocator);
+	SyBlobAppend(&sIn,zDir,nDir);
+	SyBlobNullAppend(&sIn);
+	ph7_result_null(pCtx);
+	rc = pVfs->xRealpath((const char *)SyBlobData(&sIn),pCtx);
+	SyBlobRelease(&sIn);
+	if( rc != PH7_OK ){
+		ph7_result_null(pCtx);
+		return 0;
+	}
+	zReal = ph7_value_to_string(pCtx->pRet,&nReal);
+	SyBlobAppend(pOut,zReal,(sxu32)nReal);
+	ph7_result_null(pCtx);
+	/* the separator php puts between them is its own; a root keeps none */
+	while( SyBlobLength(pOut) > 1
+	    && (((const char *)SyBlobData(pOut))[SyBlobLength(pOut)-1] == '/'
+	     || ((const char *)SyBlobData(pOut))[SyBlobLength(pOut)-1] == '\\') ){
+		pOut->nByte--;   /* the blob has no truncate of its own */
+	}
+	return nReal > 0;
+}
+/* Create a fresh, private temporary file in pDir: tempnam()'s file, which php
+ * makes through a bare descriptor and closes at once -- no stream, so no
+ * resource number. Answers 1 with the path in pPath. */
+static int VfsTempCreate(ph7_context *pCtx,const SyBlob *pDir,const char *zPfx,sxu32 nPfx,SyBlob *pPath)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	const ph7_io_stream *pStream = pVm->pDefStream;
+	int i;
+	if( pStream == 0 ){
+		return 0;
+	}
+	for( i = 0 ; i < 64 ; ++i ){
+		void *pHandle;
+		VfsTempCandidate(pPath,pDir,zPfx,nPfx);
+		SyBlobNullAppend(pPath);
+		pHandle = PH7_StreamOpenHandle(pVm,pStream,(const char *)SyBlobData(pPath),
+			PH7_IO_OPEN_CREATE|PH7_IO_OPEN_EXCL|PH7_IO_OPEN_WRONLY,FALSE,0,FALSE,0,0);
+		if( pHandle ){
+			PH7_VmResourceUnopened(pVm,pHandle);
+			PH7_StreamCloseHandle(pStream,pHandle);
+#ifndef __WINNT__
+			if( pVfs && pVfs->xChmod ){
+				pVfs->xChmod((const char *)SyBlobData(pPath),0600);
+			}
+#endif
+			return 1;
+		}
+		/* Only a name that is already taken is worth another draw. */
+		if( pVfs == 0 || pVfs->xFileExists == 0
+		 || pVfs->xFileExists((const char *)SyBlobData(pPath)) != PH7_OK ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * string|false tempnam(string $directory, string $prefix)
+ *  php's php_open_temporary_fd_ex(): a new file, mode 0600, named in the REAL
+ *  path of $directory (so "." comes back absolute) after the BASENAME of
+ *  $prefix cut at 63 bytes. A directory that cannot hold it -- missing, not a
+ *  directory, not writable -- falls back to the system temporary directory
+ *  with php's notice; the empty one means that directory, silently. The NUL
+ *  refusals are the engine's path screen's.
+ */
+static int PH7_vfs_tempnam(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zDir = "",*zPfx = "",*zBase;
+	int nDir = 0,nPfx = 0,nBase;
+	SyBlob sDir,sPath;
+	int bOk = 0;
+	if( nArg > 0 ){
+		zDir = ph7_value_to_string(apArg[0],&nDir);
+	}
+	if( nArg > 1 ){
+		zPfx = ph7_value_to_string(apArg[1],&nPfx);
+	}
+	/* php_basename(): trailing separators off, then what follows the last one */
+	nBase = nPfx;
+	while( nBase > 0 && (zPfx[nBase-1] == '/'
+#ifdef __WINNT__
+	 || zPfx[nBase-1] == '\\'
+#endif
+	 ) ){
+		nBase--;
+	}
+	zBase = zPfx;
+	{
+		int k;
+		for( k = 0 ; k < nBase ; k++ ){
+			if( zPfx[k] == '/'
+#ifdef __WINNT__
+			 || zPfx[k] == '\\'
+#endif
+			 ){
+				zBase = &zPfx[k+1];
+			}
+		}
+		nBase = (int)(&zPfx[nBase] - zBase);
+	}
+	if( nBase >= 64 ){
+		nBase = 63;
+	}
+	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sPath,&pCtx->pVm->sAllocator);
+	if( nDir > 0 ){
+		if( VfsTempRealDir(pCtx,zDir,(sxu32)nDir,&sDir) ){
+			bOk = VfsTempCreate(pCtx,&sDir,zBase,(sxu32)nBase,&sPath);
+		}
+		if( !bOk ){
+			ph7_context_throw_error(pCtx,PH7_CTX_NOTICE,"file created in the system's temporary directory");
+		}
+	}
+	if( !bOk ){
+		const char *zTmp;
+		int nTmp = 0;
+		SyBlob sTmp;
+		SyBlobInit(&sTmp,&pCtx->pVm->sAllocator);
+		ph7_result_null(pCtx);
+		PH7_vfs_sys_get_temp_dir(pCtx,0,0);
+		zTmp = ph7_value_to_string(pCtx->pRet,&nTmp);
+		SyBlobAppend(&sTmp,zTmp,(sxu32)nTmp);
+		if( SyBlobLength(&sTmp) > 0
+		 && VfsTempRealDir(pCtx,(const char *)SyBlobData(&sTmp),SyBlobLength(&sTmp),&sDir) ){
+			bOk = VfsTempCreate(pCtx,&sDir,zBase,(sxu32)nBase,&sPath);
+		}
+		SyBlobRelease(&sTmp);
+	}
+	if( bOk ){
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+	}else{
+		ph7_result_bool(pCtx,0);
+	}
+	SyBlobRelease(&sDir);
+	SyBlobRelease(&sPath);
+	return PH7_OK;
+}
+/*
  * resource|false tmpfile()
  *  php's php_stream_fopen_tmpfile(): a file created in the temporary directory
  *  and opened "r+b", which the stream deletes when it closes -- an fclose(), the
@@ -5284,14 +5496,6 @@ static int PH7_vfs_is_uploaded_file(ph7_context *pCtx,int nArg,ph7_value **apArg
  */
 static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-#ifdef __WINNT__
-	static const char zSep[] = "\\";
-#else
-	static const char zSep[] = "/";
-	static const char zB32[] = "0123456789abcdefghijklmnopqrstuv";
-	static const char zStemp[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-	int j;
-#endif
 	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
 	io_private *pDev = 0;
 	ph7_value *pPath;
@@ -5314,27 +5518,7 @@ static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	for( i = 0 ; i < 64 && pDev == 0 ; ++i ){
-		sxu64 iRand = 0;
-		SyBlobReset(&sPath);
-		SyBlobDup(&sDir,&sPath);
-		SyBlobAppend(&sPath,zSep,sizeof(zSep)-1);
-		SyOSCSPRNG(&iRand,sizeof(iRand));
-#ifdef __WINNT__
-		SyBlobFormat(&sPath,"php%X.tmp",(unsigned int)(0x1000 + (iRand % 0xF000)));
-#else
-		SyBlobAppend(&sPath,"php",sizeof("php")-1);
-		for( j = 0 ; j < 13 ; ++j ){
-			SyBlobAppend(&sPath,&zB32[iRand % 32],1);
-			iRand /= 32;
-		}
-		{
-			unsigned char aSix[6];
-			SyOSCSPRNG(aSix,sizeof(aSix));
-			for( j = 0 ; j < 6 ; ++j ){
-				SyBlobAppend(&sPath,&zStemp[aSix[j] % (sizeof(zStemp)-1)],1);
-			}
-		}
-#endif
+		VfsTempCandidate(&sPath,&sDir,"php",3);
 		ph7_value_string(pPath,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
 		pDev = PH7_StreamOpenPath(pCtx,pPath,"x+b",3,FALSE,0,0,&iErr,&zErrUri);
 		if( pDev == 0 ){
@@ -5866,6 +6050,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"ftok",        PH7_vfs_ftok     },
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"tmpfile",          PH7_vfs_tmpfile },
+		{"tempnam",          PH7_vfs_tempnam },
 		{"is_uploaded_file", PH7_vfs_is_uploaded_file },
 		{"move_uploaded_file", PH7_vfs_is_uploaded_file },
 		{"get_current_user", PH7_vfs_get_current_user },

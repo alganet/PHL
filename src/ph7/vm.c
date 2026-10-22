@@ -11480,12 +11480,6 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
  * The nine LANGUAGE CONSTRUCTS above are not here and do not need to be: every one
  * of them is a reserved word, so `function print(){}` never reaches this question --
  * the parser refuses it first, under php and under this.
- *
- * __tempnam_in() is not here either, and is the one name this list still owes php:
- * it is a builtin this engine writes in PHP, so it lives in the USER table, and
- * letting the declaration through is not enough -- a call compiled against the
- * engine's copy stays bound to it, so the user function installs, answers
- * Reflection, and never runs. It needs the call site rebound, not a carve-out.
  */
 static const char * const azEngineOnlyFunc[] = {
 	"array_copy", "array_erase", "array_same", "debug_string_backtrace",
