@@ -106,6 +106,13 @@ static const struct {
 	 * of the function table (PH7_VmDisableFunctions), so it is SYSTEM-only. */
 	{ "disable_functions",        "",           VM_INI_SYSTEM },
 	{ "display_errors",           "",           VM_INI_ALL },
+	/* Directives php keeps whose effect has nothing to act on here: CGI's
+	 * doc_root, user_dir and .user.ini, a debug build's zend_debug reports, the
+	 * realpath cache, dl() and zend.multibyte's BOM sniffing. The value and its
+	 * access level are all a script can see of them; the CLI forces
+	 * implicit_flush on, and this engine's output is never held back anyway. */
+	{ "doc_root",                 0,            VM_INI_SYSTEM },
+	{ "enable_dl",                "1",          VM_INI_SYSTEM },
 	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },
 	{ "error_prepend_string",     0,            VM_INI_ALL },
@@ -126,6 +133,7 @@ static const struct {
 	 * spells its default "0" rather than the empty string every other boolean
 	 * directive here uses, and ini_get() answers that byte. */
 	{ "ignore_user_abort",        "0",          VM_INI_ALL },
+	{ "implicit_flush",           "1",          VM_INI_ALL },
 	{ "include_path",             ".",          VM_INI_ALL },
 	/* The three encodings php derives from default_charset when they are unset,
 	 * which is their default: mbstring's internal, HTTP input and HTTP output
@@ -188,6 +196,9 @@ static const struct {
 	{ "phar.require_hash",        "1",          VM_INI_ALL },
 	{ "post_max_size",            "8M",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "precision",                "14",         VM_INI_ALL },
+	{ "realpath_cache_size",      "4096K",      VM_INI_SYSTEM },
+	{ "realpath_cache_ttl",       "120",        VM_INI_SYSTEM },
+	{ "report_zend_debug",        "0",          VM_INI_ALL },
 	{ "serialize_precision",      "-1",         VM_INI_ALL },
 	/* php's session directives, the whole non-deprecated set: session_start()'s
 	 * $options array applies its keys THROUGH this table, so a directive missing
@@ -255,10 +266,14 @@ static const struct {
 	 * the two differently: an empty user_agent writes no header at all, while an
 	 * empty `from` writes `From: `. */
 	{ "user_agent",               0,            VM_INI_ALL },
+	{ "user_dir",                 0,            VM_INI_SYSTEM },
+	{ "user_ini.cache_ttl",       "300",        VM_INI_SYSTEM },
+	{ "user_ini.filename",        ".user.ini",  VM_INI_SYSTEM },
 	/* php's own default (no php.ini): the CLI fills $_ENV from E and $_SERVER
 	 * from S (PH7_VM_CONFIG_CLI_SERVER). */
 	{ "variables_order",          "EGPCS",      VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "zend.assertions",          "-1",         VM_INI_ALL },
+	{ "zend.detect_unicode",      "1",          VM_INI_ALL },
 	/* The collector's switch: gc_enable()/gc_disable() write it, and a write of
 	 * it turns the collector on or off by php's boolean reading. */
 	{ "zend.enable_gc",           "1",          VM_INI_ALL },
@@ -268,6 +283,7 @@ static const struct {
 	 * has one) printed as `'...'`. Both are PHP_INI_ALL. */
 	{ "zend.exception_ignore_args","1",         VM_INI_ALL },
 	{ "zend.exception_string_param_max_len","0",VM_INI_ALL },
+	{ "zend.signal_check",        "0",          VM_INI_SYSTEM },
 #ifdef PH7_ENABLE_ZLIB
 	/* ext/zlib's three, php's own defaults and its access mask (all three are
 	 * PHP_INI_ALL). They are READ by ob_gzhandler() and zlib_get_coding_type()
