@@ -4672,6 +4672,8 @@ struct ph7_vm
 	void *pInlineFrame;         /* Body frame that owns that try (the activation's identity) */
 	sxu32 iInlinePc;            /* 0-based target pc (iHandlerPc or iFinallyPc) */
 	sxi32 iInlineDrain;         /* Operand-stack base to drain to before landing (0-based TOS idx) */
+	SySet aTmpFile;             /* io_private* of every tmpfile() stream, closed (and so
+	                             * deleted) at the end of the run if the script left it open */
 	SySet aMagicGuard;          /* In-flight magic-accessor guard (php's property guard):
 	                             * {instance, property-name hash, kind} entries pushed around a
 	                             * __get dispatch so a self-recursive read of the same property
@@ -7408,6 +7410,10 @@ struct io_private
 	ph7_int64 iPos;
 	sxu8 bPosSeeded; /* the device was asked where it started */
 	sxu8 bPersist;   /* opened PERSISTENTLY: get_resource_type() names it apart */
+	/* tmpfile(): php deletes the file when the stream closes, which is the last
+	 * holder going or the end of the script as much as an fclose(). Set, this
+	 * is the VM whose VFS removes sUri then; 0 for every other stream. */
+	ph7_vm *pUnlinkVm;
 	/* The stream CONTEXT this handle carries (phl_stream_ctx*), owned by the VM
 	 * registry. php attaches the opener's context to a TRANSPORT stream and to
 	 * nothing else, and creates one on demand for a
@@ -7674,6 +7680,7 @@ PH7_PRIVATE io_private * PH7_StreamHandleArg(ph7_context *pCtx,ph7_value *pArg,i
 	const char *zName,int *pRc);
 PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_private *pOut);
 PH7_PRIVATE void SetIOPrivateOpenedAs(io_private *pDev,const char *zUri,int nUriLen,const char *zMode,int nModeLen);
+PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm);
 PH7_PRIVATE const char * PH7_StreamWrapperLabel(ph7_vm *pVm,const ph7_io_stream *pStream);
 PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev);
 PH7_PRIVATE void PH7_StreamReleaseUnopened(ph7_context *pCtx,io_private *pDev);

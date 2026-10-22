@@ -5257,6 +5257,97 @@ static int PH7_vfs_sys_get_temp_dir(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 /*
+ * resource|false tmpfile()
+ *  php's php_stream_fopen_tmpfile(): a file created in the temporary directory
+ *  and opened "r+b", which the stream deletes when it closes -- an fclose(), the
+ *  last holder letting go, or the end of the script. The name is php's: "php",
+ *  then 13 characters of a lowercase base-32 alphabet drawn from one 64-bit
+ *  random number, then mkstemp's six [A-Za-z0-9] on POSIX, where the file is
+ *  made 0600; on Windows GetTempFileName keeps the first three characters and
+ *  adds hex digits and ".tmp". A failure answers false and says nothing.
+ */
+static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+#ifdef __WINNT__
+	static const char zSep[] = "\\";
+#else
+	static const char zSep[] = "/";
+	static const char zB32[] = "0123456789abcdefghijklmnopqrstuv";
+	static const char zStemp[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	int j;
+#endif
+	ph7_vfs *pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
+	io_private *pDev = 0;
+	ph7_value *pPath;
+	const char *zDir,*zErrUri;
+	SyBlob sDir,sPath;
+	int nDir,i,iErr;
+	SXUNUSED(nArg); /* cc warning */
+	SXUNUSED(apArg);
+	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sPath,&pCtx->pVm->sAllocator);
+	PH7_vfs_sys_get_temp_dir(pCtx,0,0);
+	zDir = ph7_value_to_string(pCtx->pRet,&nDir);
+	if( nDir > 0 ){
+		SyBlobAppend(&sDir,zDir,(sxu32)nDir);
+	}
+	ph7_result_bool(pCtx,0);
+	pPath = ph7_context_new_scalar(pCtx);
+	if( SyBlobLength(&sDir) == 0 || pPath == 0 ){
+		SyBlobRelease(&sDir);
+		return PH7_OK;
+	}
+	for( i = 0 ; i < 64 && pDev == 0 ; ++i ){
+		sxu64 iRand = 0;
+		SyBlobReset(&sPath);
+		SyBlobDup(&sDir,&sPath);
+		SyBlobAppend(&sPath,zSep,sizeof(zSep)-1);
+		SyOSCSPRNG(&iRand,sizeof(iRand));
+#ifdef __WINNT__
+		SyBlobFormat(&sPath,"php%X.tmp",(unsigned int)(0x1000 + (iRand % 0xF000)));
+#else
+		SyBlobAppend(&sPath,"php",sizeof("php")-1);
+		for( j = 0 ; j < 13 ; ++j ){
+			SyBlobAppend(&sPath,&zB32[iRand % 32],1);
+			iRand /= 32;
+		}
+		{
+			unsigned char aSix[6];
+			SyOSCSPRNG(aSix,sizeof(aSix));
+			for( j = 0 ; j < 6 ; ++j ){
+				SyBlobAppend(&sPath,&zStemp[aSix[j] % (sizeof(zStemp)-1)],1);
+			}
+		}
+#endif
+		ph7_value_string(pPath,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+		pDev = PH7_StreamOpenPath(pCtx,pPath,"x+b",3,FALSE,0,0,&iErr,&zErrUri);
+		if( pDev == 0 ){
+			/* Only a name that is already taken is worth another draw. */
+			SyBlobNullAppend(&sPath);
+			if( pVfs == 0 || pVfs->xFileExists == 0
+			 || pVfs->xFileExists((const char *)SyBlobData(&sPath)) != PH7_OK ){
+				break;
+			}
+		}
+	}
+	if( pDev ){
+		ph7_value_to_string(pPath,&nDir);
+#ifndef __WINNT__
+		SyBlobNullAppend(&sPath);
+		if( pVfs && pVfs->xChmod ){
+			pVfs->xChmod((const char *)SyBlobData(&sPath),0600);
+		}
+#endif
+		SetIOPrivateOpenedAs(pDev,ph7_value_to_string(pPath,0),nDir,"r+b",3);
+		pDev->pUnlinkVm = pCtx->pVm;
+		SySetPut(&pCtx->pVm->aTmpFile,(const void *)&pDev);
+		ph7_result_resource(pCtx,pDev);
+	}
+	SyBlobRelease(&sDir);
+	SyBlobRelease(&sPath);
+	return PH7_OK;
+}
+/*
  * string get_current_user()
  *  Returns the name of the current working user.
  * Parameters
@@ -5758,6 +5849,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"umask",       PH7_vfs_umask    },
 		{"ftok",        PH7_vfs_ftok     },
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
+		{"tmpfile",          PH7_vfs_tmpfile },
 		{"get_current_user", PH7_vfs_get_current_user },
 		{"getmypid",    PH7_vfs_getmypid },
 		{"getmyinode",  PH7_vfs_getmyinode },

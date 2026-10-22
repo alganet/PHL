@@ -249,22 +249,6 @@
 	"/* Return the created array */"\
 	"return $pArray;"\
    "}"\
-   "/* Creates a temporary file */"\
-   "function tmpfile(){"\
-   "  /* Extract the temp directory */"\
-   "  $zTempDir = sys_get_temp_dir();"\
-   "  if( strlen($zTempDir) < 1 ){"\
-   "    /* Use the current dir */"\
-   "    $zTempDir = '.';"\
-   "  }"\
-   "  /* Create the file */"\
-   "  $zPath = $zTempDir.DIRECTORY_SEPARATOR.'PH7'.rand_str(12);"\
-   "  /* php CREATES the file and then opens it r+b, which is the mode"\
-   "   * stream_get_meta_data() reports back for it. */"\
-   "  fclose(fopen($zPath,'w'));"\
-   "  $pHandle = fopen($zPath,'r+b');"\
-   "  return $pHandle;"\
-   "}"\
    /* A builtin written here is INTERNAL to php, and php declares every one of
     * these parameters. The declaration is not decoration: it is the ZPP screen,
     * so an untyped $num CAST what php refuses -- is_nan('abc') answered false

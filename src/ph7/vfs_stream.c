@@ -4685,6 +4685,7 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 	pOut->iLastReadErr = 0;
 	pOut->bDir = 0;
 	pOut->bPersist = 0;
+	pOut->pUnlinkVm = 0;
 	pOut->nChunk = 8192; /* php's own default, and what stream_set_chunk_size() reports first */
 	pOut->bNonBlock = 0;
 	pOut->bHasTimeout = 0;
@@ -4868,11 +4869,40 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
 	 * a pointer to a closed device; every close path releases the chains before
 	 * the device goes, and this is the backstop for one that forgets. */
 	PH7_StreamFilterReleaseChains(pDev);
+	if( pDev->pUnlinkVm && SyBlobLength(&pDev->sUri) > 0 ){
+		/* A tmpfile() stream: closing it is what deletes the file. */
+		const ph7_vfs *pVfs = pDev->pUnlinkVm->pEngine->pVfs;
+		SyBlobNullAppend(&pDev->sUri);
+		if( pVfs && pVfs->xUnlink ){
+			pVfs->xUnlink((const char *)SyBlobData(&pDev->sUri));
+		}
+		pDev->pUnlinkVm = 0;
+	}
 	SyBlobRelease(&pDev->sBuffer);
 	SyBlobRelease(&pDev->sFilt);
 	SyBlobRelease(&pDev->sUri);
 	pDev->pHandle = 0;
 	pDev->iMagic = IO_PRIVATE_CLOSED_MAGIC;
+}
+/*
+ * The end of the run: close each tmpfile() stream the script left open, which
+ * deletes its file -- php closes every resource it still holds once the
+ * request's shutdown functions, destructors and buffers are done.
+ */
+PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm)
+{
+	io_private **apDev = (io_private **)SySetBasePtr(&pVm->aTmpFile);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pVm->aTmpFile) ; ++n ){
+		io_private *pDev = apDev[n];
+		if( pDev->iMagic != IO_PRIVATE_MAGIC || pDev->pUnlinkVm == 0 || pDev->pStream == 0 ){
+			continue;
+		}
+		PH7_StreamFilterReleaseChains(pDev);
+		PH7_StreamCloseHandle(pDev->pStream,pDev->pHandle);
+		MarkIOPrivateClosed(pDev);
+	}
+	SySetReset(&pVm->aTmpFile);
 }
 /*
  * Reset the IO private structure.
@@ -11312,5 +11342,10 @@ PH7_PRIVATE int PH7_StreamValueRef(void *pResource)
 PH7_PRIVATE void PH7_StreamValueUnref(void *pResource)
 {
 	SXUNUSED(pResource);
+}
+/* No tmpfile() either, but the end of every run calls this. */
+PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm)
+{
+	SXUNUSED(pVm);
 }
 #endif /* PH7_DISABLE_DISK_IO */
