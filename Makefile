@@ -45,6 +45,7 @@ OBJECTS = \
 	$(BUILD_DIR)/src/ph7/builtin_fileinfo$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_fmt$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_gettext$(OBJ_SUFFIX) \
+	$(BUILD_DIR)/src/ph7/builtin_glob$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_hash$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_iconv$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_image$(OBJ_SUFFIX) \

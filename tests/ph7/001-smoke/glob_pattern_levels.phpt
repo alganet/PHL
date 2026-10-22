@@ -37,8 +37,11 @@ function glbShow($pattern, $flags = 0) {
     $out = glob("$glbDir/$pattern", $flags);
     if (is_array($out)) {
         /* GLOB_MARK appends the platform's own separator, so the marks are
-         * normalised here: what this pins is WHICH names came back marked. */
-        $out = array_map(fn($x) => str_replace('\\', '/', substr($x, strlen($glbDir) + 1)), $out);
+         * normalised here: what this pins is WHICH names came back marked.
+         * On Windows php appends its `\` even after the pattern's own `/`
+         * (`a/` marked is `a/\`), so a mark that follows a slash is dropped
+         * before the separators are made one. */
+        $out = array_map(fn($x) => str_replace('\\', '/', preg_replace('~/\\\\$~', '/', substr($x, strlen($glbDir) + 1))), $out);
     }
     echo str_pad($pattern, 16), ' fl=', str_pad((string)$flags, 10), ' => ',
          json_encode($out), "\n";

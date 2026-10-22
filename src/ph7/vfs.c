@@ -6051,6 +6051,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"tmpfile",          PH7_vfs_tmpfile },
 		{"tempnam",          PH7_vfs_tempnam },
+		{"glob",             PH7_builtin_glob },
 		{"is_uploaded_file", PH7_vfs_is_uploaded_file },
 		{"move_uploaded_file", PH7_vfs_is_uploaded_file },
 		{"get_current_user", PH7_vfs_get_current_user },
