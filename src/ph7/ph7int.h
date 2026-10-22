@@ -5113,6 +5113,10 @@ struct ph7_vm
 	sxu8 nMbDetectOrder;       /* how many of them; 0 at VM init means the default pair. */
 	sxi32 iMbSubstitute;       /* mbstring's substitute code point ('?' at VM init;
 								* 0 is a code point a script may really ask for). */
+	/* php's MBSTRG(language): the table name mb_language() answers, 0 for
+	 * "neutral". It follows mbstring.language, except that a REFUSED value
+	 * resets it to neutral while the directive keeps its string. */
+	const char *zMbLanguage;
 	sxu8 iMbSubstMode;         /* how it is written: builtin_mb.c's MB_SUBST_* — the
 								* code point itself, nothing at all, or the U+/entity
 								* spelling of what could not be represented. php keeps
@@ -7226,6 +7230,7 @@ PH7_PRIVATE int PH7_builtin_mb_strpos_f(ph7_context *pCtx,int nArg,ph7_value **a
 PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_builtin_mb_language_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg);

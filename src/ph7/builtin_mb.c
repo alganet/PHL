@@ -3653,22 +3653,46 @@ static void MbIniSetInput(ph7_vm *pVm,const char *zFunc,int bStartup)
 		zFunc,bStartup);
 	SyBlobRelease(&sName);
 }
-/* The names mbstring.language takes (libmbfl's nls table: name or short name,
- * case-insensitive). */
-static int MbIniLanguageKnown(const char *z,int n)
+/*
+ * libmbfl's language table, in its own order: a name, a short name and at most
+ * one alias each. php resolves a language by looking for the name across the
+ * whole table, then the short name, then the aliases, ignoring case.
+ */
+static const struct {
+	const char *zName,*zShort,*zAlias;
+} aMbLanguage[] = {
+	{ "uni", "uni", "universal" },
+	{ "Japanese", "ja", 0 },
+	{ "Korean", "ko", 0 },
+	{ "Simplified Chinese", "zh-cn", 0 },
+	{ "Traditional Chinese", "zh-tw", 0 },
+	{ "English", "en", 0 },
+	{ "German", "de", "Deutsch" },
+	{ "Russian", "ru", 0 },
+	{ "Ukrainian", "ua", 0 },
+	{ "Armenian", "hy", 0 },
+	{ "Turkish", "tr", 0 },
+	{ "neutral", "neutral", 0 }
+};
+/* The language a name means, by its NAME (what mb_language() answers), or 0. */
+static const char * MbLanguageName(const char *z,int n)
 {
-	static const char *const azLang[] = {
-		"uni","neutral","Japanese","ja","Korean","ko","Simplified Chinese","zh-cn",
-		"Traditional Chinese","zh-tw","English","en","German","de","Russian","ru",
-		"Ukrainian","ua","Armenian","hy","Turkish","tr"
-	};
+	int iPass;
 	sxu32 i;
-	for( i = 0 ; i < SX_ARRAYSIZE(azLang) ; i++ ){
-		if( (int)SyStrlen(azLang[i]) == n && SyStrnicmp(azLang[i],z,(sxu32)n) == 0 ){
-			return 1;
+	for( iPass = 0 ; iPass < 3 ; iPass++ ){
+		for( i = 0 ; i < SX_ARRAYSIZE(aMbLanguage) ; i++ ){
+			const char *zTry = iPass == 0 ? aMbLanguage[i].zName
+				: iPass == 1 ? aMbLanguage[i].zShort : aMbLanguage[i].zAlias;
+			if( zTry && (int)SyStrlen(zTry) == n && SyStrnicmp(zTry,z,(sxu32)n) == 0 ){
+				return aMbLanguage[i].zName;
+			}
 		}
 	}
 	return 0;
+}
+static int MbIniLanguageKnown(const char *z,int n)
+{
+	return MbLanguageName(z,n) != 0;
 }
 #define MB_INI_IS(zDir) (nName == (int)sizeof(zDir)-1 && SyMemcmp(zName,zDir,sizeof(zDir)-1) == 0)
 /*
@@ -3718,7 +3742,12 @@ PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,
 		return nList > 0;
 	}
 	if( MB_INI_IS("mbstring.language") ){
-		return MbIniLanguageKnown(zVal,nVal);
+		if( !MbIniLanguageKnown(zVal,nVal) ){
+			/* php's update handler resets the language before it refuses. */
+			pVm->zMbLanguage = 0;
+			return 0;
+		}
+		return 1;
 	}
 	return -1;
 }
@@ -3739,6 +3768,10 @@ PH7_PRIVATE int PH7_MbIniDirectiveSet(ph7_vm *pVm,const char *zName,int nName,
 	}
 	SyMemcpy(zVal,zBuf,(sxu32)nVal);
 	zBuf[nVal] = 0;
+	if( MB_INI_IS("mbstring.language") ){
+		pVm->zMbLanguage = MbLanguageName(zBuf,nVal);
+		return 0;
+	}
 	if( MB_INI_IS("mbstring.substitute_character") ){
 		if( !pVm->bIniStartupDone ){
 			return 1;   /* php's startup value never reaches the request */
@@ -3793,6 +3826,12 @@ PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 	SyBlobInit(&sVal,&pVm->sAllocator);
 	pVm->iMbHttpOutput = MB_NAME_PASS;
 	pVm->nMbHttpInput = 0;
+	/* mbstring.language: a startup value the table did not know was refused
+	 * when it came in, so whatever is there now names a language. */
+	SyBlobReset(&sVal);
+	PH7_VmIniGetStr(pVm,"mbstring.language",&sVal);
+	pVm->zMbLanguage = MbLanguageName((const char *)SyBlobData(&sVal),(int)SyBlobLength(&sVal));
+	SyBlobReset(&sVal);
 	/* mbstring.detect_order: a startup value IS the order the run starts with */
 	if( PH7_VmIniIsSet(pVm,"mbstring.detect_order",&sVal) ){
 		int aList[16],nList;
@@ -3867,6 +3906,32 @@ static void MbParseStrConvert(ph7_context *pCtx,SyBlob *pBlob,void *pArg)
 		pConv->idFrom,pConv->idTo);
 	SyBlobReset(pBlob);
 	SyBlobAppend(pBlob,SyBlobData(&pConv->sOut),SyBlobLength(&pConv->sOut));
+}
+/*
+ * string|bool mb_language(?string $language = null)
+ *  php's door onto mbstring.language. With no language it answers the current
+ *  one by its table name ("neutral" by default, "Japanese" for "ja"); with one
+ *  it sets the directive as ini_set() would, answering true, and a name the
+ *  table does not know is a ValueError rather than ini_set()'s quiet false.
+ */
+PH7_PRIVATE int PH7_builtin_mb_language_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zLang;
+	int nLang = 0;
+	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
+		ph7_result_string(pCtx,pCtx->pVm->zMbLanguage ? pCtx->pVm->zMbLanguage : "neutral",-1);
+		return PH7_OK;
+	}
+	zLang = ph7_value_to_string(apArg[0],&nLang);
+	if( !PH7_VmIniSet(pCtx->pVm,"mbstring.language",sizeof("mbstring.language")-1,
+		zLang,(sxu32)nLang,"mb_language") ){
+		pCtx->pVm->zMbLanguage = 0;
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"mb_language(): Argument #1 ($language) must be a valid language, \"%.*s\" given",
+			nLang,zLang);
+	}
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
