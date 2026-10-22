@@ -5257,6 +5257,22 @@ static int PH7_vfs_sys_get_temp_dir(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 /*
+ * bool is_uploaded_file(string $filename)
+ * bool move_uploaded_file(string $from, string $to)
+ *  php answers both from the request's own list of uploaded files, and a path
+ *  that is not on it is false, with nothing moved. This engine parses no
+ *  multipart body, so no request carries an upload and the list is always
+ *  empty: every path is false. The argument rules (strings, no NUL byte) are
+ *  the engine's ZPP screen's.
+ */
+static int PH7_vfs_is_uploaded_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg); /* cc warning */
+	SXUNUSED(apArg);
+	ph7_result_bool(pCtx,0);
+	return PH7_OK;
+}
+/*
  * resource|false tmpfile()
  *  php's php_stream_fopen_tmpfile(): a file created in the temporary directory
  *  and opened "r+b", which the stream deletes when it closes -- an fclose(), the
@@ -5850,6 +5866,8 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"ftok",        PH7_vfs_ftok     },
 		{"sys_get_temp_dir", PH7_vfs_sys_get_temp_dir },
 		{"tmpfile",          PH7_vfs_tmpfile },
+		{"is_uploaded_file", PH7_vfs_is_uploaded_file },
+		{"move_uploaded_file", PH7_vfs_is_uploaded_file },
 		{"get_current_user", PH7_vfs_get_current_user },
 		{"getmypid",    PH7_vfs_getmypid },
 		{"getmyinode",  PH7_vfs_getmyinode },
