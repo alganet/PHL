@@ -435,9 +435,109 @@ static int IniTimezoneKnown(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 #endif
 	return bOk;
 }
+/* php's OnSetFacility: the facility names it knows, each with its short form.
+ * Windows has neither LOG_FTP nor the eight local facilities. */
+static int IniSyslogFacilityKnown(const char *zVal,sxu32 nVal)
+{
+	static const char *const azName[] = {
+		"LOG_AUTH", "auth", "security", "LOG_AUTHPRIV", "authpriv", "LOG_CRON", "cron",
+		"LOG_DAEMON", "daemon", "LOG_KERN", "kern", "LOG_LPR", "lpr", "LOG_MAIL", "mail",
+		"LOG_NEWS", "news", "LOG_SYSLOG", "syslog", "user", "LOG_USER", "LOG_UUCP", "uucp",
+#ifndef __WINNT__
+		"LOG_FTP", "ftp",
+		"LOG_LOCAL0", "local0", "LOG_LOCAL1", "local1", "LOG_LOCAL2", "local2",
+		"LOG_LOCAL3", "local3", "LOG_LOCAL4", "local4", "LOG_LOCAL5", "local5",
+		"LOG_LOCAL6", "local6", "LOG_LOCAL7", "local7",
+#endif
+	};
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(azName) ; i++ ){
+		if( SyStrlen(azName[i]) == nVal && SyMemcmp(azName[i],zVal,nVal) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * The value rules php's update handlers apply wherever a value comes from: the
+ * configuration at startup (zWho is 0) or a script's ini_set() (zWho names the
+ * call). A refused value leaves the directive as it was. A handler that says
+ * why words it through php_error_docref, so the startup copy reads
+ * "PHP Startup: ..." and the run-time one "ini_set(): ...". Answers 0 to refuse.
+ */
+static int IniValueRule(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zVal,sxu32 nVal,
+	const char *zWho)
+{
+	const char *zWhy = 0;
+	SyBlob sIgnore;
+	sxi64 iVal;
+#define INI_RULE_IS(Z) (nName == sizeof(Z)-1 && SyMemcmp(zName,Z,nName) == 0)
+	if( INI_RULE_IS("arg_separator.input") || INI_RULE_IS("arg_separator.output")
+	 || INI_RULE_IS("variables_order") || INI_RULE_IS("include_path") ){
+		/* OnUpdateStringUnempty: the empty value, in silence */
+		return nVal > 0;
+	}
+	if( INI_RULE_IS("precision") ){
+		/* below -1, in silence */
+		int iPrecision;
+		return PH7_VmPrecisionParse(zVal,nVal,&iPrecision);
+	}
+	if( INI_RULE_IS("serialize_precision") ){
+		iVal = 0;
+		SyStrToInt64(zVal,nVal,(void *)&iVal,0);
+		return iVal >= -1;
+	}
+	if( INI_RULE_IS("bcmath.scale") ){
+		/* 0..INT_MAX, in silence; a non-numeric value is taken and reads as 0 */
+		iVal = 0;
+		SyStrToInt64(zVal,nVal,(void *)&iVal,0);
+		return iVal >= 0 && iVal <= 2147483647;
+	}
+	if( INI_RULE_IS("syslog.facility") ){
+		return IniSyslogFacilityKnown(zVal,nVal);
+	}
+	if( !INI_RULE_IS("max_input_nesting_level") && !INI_RULE_IS("max_input_vars")
+	 && !INI_RULE_IS("session.cookie_lifetime") && !INI_RULE_IS("session.gc_divisor")
+	 && !INI_RULE_IS("session.gc_probability") ){
+		return 1;
+	}
+	/* The rest read the value as a quantity, as their handlers do (the warning
+	 * about a bad one has already been raised). */
+	SyBlobInit(&sIgnore,&pVm->sAllocator);
+	iVal = IqParse(zVal,nVal,&sIgnore);
+	SyBlobRelease(&sIgnore);
+	if( INI_RULE_IS("max_input_nesting_level") || INI_RULE_IS("max_input_vars") ){
+		/* OnUpdateLongGEZero, in silence */
+		return iVal >= 0;
+	}
+	if( INI_RULE_IS("session.cookie_lifetime") && iVal < 0 ){
+		zWhy = "CookieLifetime cannot be negative";
+	}else if( INI_RULE_IS("session.gc_divisor") && iVal <= 0 ){
+		zWhy = "session.gc_divisor must be greater than 0";
+	}else if( INI_RULE_IS("session.gc_probability") && iVal < 0 ){
+		zWhy = "session.gc_probability must be greater than or equal to 0";
+	}
+#undef INI_RULE_IS
+	if( zWhy == 0 ){
+		return 1;
+	}
+	if( zWho == 0 ){
+		char zMsg[128];
+		SyBufferFormat(zMsg,sizeof(zMsg),"PHP Startup: %s",zWhy);
+		IniStartupQueue(pVm,'W',zMsg);
+	}else{
+		char zMsg[160];
+		SyBufferFormat(zMsg,sizeof(zMsg),"%s: %s",zWho,zWhy);
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+	}
+	return 0;
+}
 static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char *zVal,sxu32 nVal)
 {
 	IniQuantityCheck(pVm,pName->zString,pName->nByte,zVal,nVal,1);
+	if( !IniValueRule(pVm,pName->zString,pName->nByte,zVal,nVal,0) ){
+		return 0;
+	}
 	if( nVal == 0 && pName->nByte == sizeof("sys_temp_dir")-1
 	 && SyMemcmp(pName->zString,"sys_temp_dir",sizeof("sys_temp_dir")-1) == 0 ){
 		/* php's OnUpdateStringUnempty: an empty value is refused and the
@@ -943,6 +1043,9 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 			return 0;
 		}
 	}
+	if( !IniValueRule(pVm,pSlot->sName.zString,pSlot->sName.nByte,zVal,nVal,zWho) ){
+		return 0;
+	}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 	if( pSlot->sName.nByte > sizeof("mbstring.")-1
 	 && SyMemcmp(pSlot->sName.zString,"mbstring.",sizeof("mbstring.")-1) == 0 ){
@@ -953,16 +1056,6 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 		}
 	}
 #endif
-	if( IniNameIs(pSlot,"precision") ){
-		/* Below -1 is refused, in silence. */
-		int iPrecision;
-		return PH7_VmPrecisionParse(zVal,nVal,&iPrecision);
-	}
-	if( IniNameIs(pSlot,"include_path") && nVal < 1 ){
-		/* php registers include_path with OnUpdateStringUnempty: the EMPTY value
-		 * is refused in silence and the directive keeps what it had. */
-		return 0;
-	}
 	if( IniNameIs(pSlot,"memory_limit") ){
 		/* One rule, one warning, one place: the applier owns both, so ini_set() and
 		 * the `-d` startup path cannot drift apart. Arming from the validator is
@@ -996,18 +1089,6 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 		 * The match is CASE-SENSITIVE there: `ASCII` is refused where `ascii` is
 		 * taken, which is not what most of php's word-valued directives do. */
 		return 0;
-	}
-	if( IniNameIs(pSlot,"bcmath.scale") ){
-		/* php registers it with a 0..INT_MAX bound and refuses anything outside in
-		 * silence, keeping what the directive had -- `ini_set('bcmath.scale','-1')`
-		 * is false there. A NON-numeric value is a different matter and is
-		 * ACCEPTED (stored verbatim, read back as 0), which falls out of the parse
-		 * below without a rule of its own. */
-		sxi64 iVal = 0;
-		SyStrToInt64(zVal,nVal,(void *)&iVal,0);
-		if( iVal < 0 || iVal > 2147483647 ){
-			return 0;
-		}
 	}
 	if( IniNameIs(pSlot,"zend.exception_string_param_max_len") ){
 		/* php bounds it to 0..1000000 and refuses anything outside in silence; a
