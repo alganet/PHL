@@ -3313,6 +3313,152 @@ static int PH7_vfs_realpath_cache_get(ph7_context *pCtx,int nArg,ph7_value **apA
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
+/*
+ * bool dl(string $extension_filename)
+ *  php's dl(), which loads an extension module into the running script. This
+ *  engine cannot run php's modules, but it refuses the way php does on the way
+ *  there: with enable_dl off, a name too long or with a directory in it, and
+ *  with extension_dir empty (silently). Otherwise it asks the dynamic loader
+ *  for extension_dir/NAME and then extension_dir/NAME.so (php_NAME.dll on
+ *  Windows), exactly as php does, and reports the loader's own errors when
+ *  neither opens. A library that does open is php's "Invalid library" when it
+ *  is not a php module -- and when it is one, the module this engine cannot
+ *  initialize.
+ */
+#ifdef __WINNT__
+#include <windows.h>
+typedef HMODULE DlHandle;
+static DlHandle DlOpen(const char *zPath,SyBlob *pErr)
+{
+	DlHandle h = LoadLibraryA(zPath);
+	if( h == 0 ){
+		char zMsg[512];
+		DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,0,GetLastError(),0,zMsg,sizeof(zMsg),0);
+		while( n > 0 && (zMsg[n-1] == ' ' || zMsg[n-1] == '\r' || zMsg[n-1] == '\n' || zMsg[n-1] == '\t') ){
+			n--;
+		}
+		if( n > 0 ){
+			SyBlobAppend(pErr,zMsg,(sxu32)n);
+		}else{
+			SyBlobAppend(pErr,"<No message>",12);
+		}
+	}
+	return h;
+}
+#define DlSym(H,Z) ((void *)GetProcAddress((H),(Z)))
+#define DlClose(H) FreeLibrary(H)
+#define DL_SLASH '\\'
+#define DL_PREFIX "php_"
+#define DL_SUFFIX "dll"
+#else
+#include <dlfcn.h>
+typedef void *DlHandle;
+static DlHandle DlOpen(const char *zPath,SyBlob *pErr)
+{
+	DlHandle h = dlopen(zPath,RTLD_LAZY|RTLD_LOCAL);
+	if( h == 0 ){
+		const char *z = dlerror();
+		if( z ){
+			SyBlobAppend(pErr,z,(sxu32)SyStrlen(z));
+		}
+	}
+	return h;
+}
+#define DlSym(H,Z) dlsym((H),(Z))
+#define DlClose(H) dlclose(H)
+#define DL_SLASH '/'
+#define DL_PREFIX ""
+#define DL_SUFFIX "so"
+#endif
+static int PH7_vfs_dl(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zName;
+	int nName;
+	SyBlob sDir,sPath1,sPath2,sErr1,sErr2;
+	DlHandle h;
+	SXUNUSED(nArg);
+	zName = ph7_value_to_string(apArg[0],&nName);
+	if( !PH7_VmIniGetBool(pVm,"enable_dl",1) ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Dynamically loaded extensions aren't enabled");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nName >= 4096 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Filename exceeds the maximum allowed length of %d characters",4096);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( SyByteFind(zName,(sxu32)nName,'/',0) == SXRET_OK
+#ifdef __WINNT__
+	 || SyByteFind(zName,(sxu32)nName,'\\',0) == SXRET_OK
+#endif
+	 ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Temporary module name should contain only filename");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobInit(&sDir,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"extension_dir",&sDir);
+	if( SyBlobLength(&sDir) == 0 ){
+		/* no extension_dir: php's loader fails without a word */
+		SyBlobRelease(&sDir);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobInit(&sPath1,&pVm->sAllocator);
+	SyBlobInit(&sPath2,&pVm->sAllocator);
+	SyBlobInit(&sErr1,&pVm->sAllocator);
+	SyBlobInit(&sErr2,&pVm->sAllocator);
+	{
+		const char *zDir = (const char *)SyBlobData(&sDir);
+		sxu32 nDir = SyBlobLength(&sDir);
+		int bSlash = zDir[nDir-1] == '/' || zDir[nDir-1] == '\\';
+		char cSlash = DL_SLASH;
+		SyBlobAppend(&sPath1,zDir,nDir);
+		if( !bSlash ){
+			SyBlobAppend(&sPath1,&cSlash,1);
+		}
+		SyBlobAppend(&sPath2,SyBlobData(&sPath1),SyBlobLength(&sPath1));
+		SyBlobAppend(&sPath1,zName,(sxu32)nName);
+		SyBlobNullAppend(&sPath1);
+		SyBlobAppend(&sPath2,DL_PREFIX,(sxu32)SyStrlen(DL_PREFIX));
+		SyBlobAppend(&sPath2,zName,(sxu32)nName);
+		SyBlobAppend(&sPath2,"." DL_SUFFIX,(sxu32)sizeof("." DL_SUFFIX) - 1);
+		SyBlobNullAppend(&sPath2);
+	}
+	h = DlOpen((const char *)SyBlobData(&sPath1),&sErr1);
+	if( h == 0 ){
+		h = DlOpen((const char *)SyBlobData(&sPath2),&sErr2);
+		if( h == 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Unable to load dynamic library '%.*s' (tried: %.*s (%.*s), %.*s (%.*s))",nName,zName,
+				(int)SyBlobLength(&sPath1),(const char *)SyBlobData(&sPath1),(int)SyBlobLength(&sErr1),(const char *)SyBlobData(&sErr1),
+				(int)SyBlobLength(&sPath2),(const char *)SyBlobData(&sPath2),(int)SyBlobLength(&sErr2),(const char *)SyBlobData(&sErr2));
+		}
+	}
+	if( h != 0 ){
+		if( DlSym(h,"get_module") == 0 && DlSym(h,"_get_module") == 0 ){
+			if( DlSym(h,"zend_extension_entry") || DlSym(h,"_zend_extension_entry") ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+					"Invalid library (appears to be a Zend Extension, try loading using zend_extension=%.*s from php.ini)",nName,zName);
+			}else{
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Invalid library (maybe not a PHP library) '%.*s'",nName,zName);
+			}
+		}else{
+			/* a php module: this engine has no Zend API to start it with */
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to initialize module '%.*s'",nName,zName);
+		}
+		DlClose(h);
+	}
+	SyBlobRelease(&sDir);
+	SyBlobRelease(&sPath1);
+	SyBlobRelease(&sPath2);
+	SyBlobRelease(&sErr1);
+	SyBlobRelease(&sErr2);
+	ph7_result_bool(pCtx,0);
+	return PH7_OK;
+}
 static int PH7_vfs_getmyinode(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
@@ -6082,6 +6228,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"getmypid",    PH7_vfs_getmypid },
 		{"getmyinode",  PH7_vfs_getmyinode },
 		{"realpath_cache_size", PH7_vfs_realpath_cache_size },
+		{"dl",          PH7_vfs_dl },
 		{"realpath_cache_get",  PH7_vfs_realpath_cache_get },
 		{"getlastmod",  PH7_vfs_getlastmod },
 		{"getpid",      PH7_vfs_getmypid },

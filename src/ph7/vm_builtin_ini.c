@@ -117,6 +117,8 @@ static const struct {
 	{ "error_log",                0,            VM_INI_ALL },
 	{ "error_prepend_string",     0,            VM_INI_ALL },
 	{ "error_reporting",          "30719",      VM_INI_ALL },
+	/* where dl() looks; this engine loads no php extension from it */
+	{ "extension_dir",            PH7_EXTENSION_DIR, VM_INI_SYSTEM },
 	{ "expose_php",               "1",          VM_INI_SYSTEM },
 	{ "fatal_error_backtraces",   "1",          VM_INI_ALL },
 	/* The From: header the http:// wrapper writes. php ships it UNSET, and the
@@ -496,7 +498,8 @@ static int IniValueRule(ph7_vm *pVm,const char *zName,sxu32 nName,const char *zV
 	sxi64 iVal;
 #define INI_RULE_IS(Z) (nName == sizeof(Z)-1 && SyMemcmp(zName,Z,nName) == 0)
 	if( INI_RULE_IS("arg_separator.input") || INI_RULE_IS("arg_separator.output")
-	 || INI_RULE_IS("variables_order") || INI_RULE_IS("include_path") ){
+	 || INI_RULE_IS("variables_order") || INI_RULE_IS("include_path")
+	 || INI_RULE_IS("extension_dir") ){
 		/* OnUpdateStringUnempty: the empty value, in silence */
 		return nVal > 0;
 	}

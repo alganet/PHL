@@ -8186,6 +8186,13 @@ PH7_PRIVATE sxi32 PH7_VmRunTicks(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmTicksRelease(ph7_vm *pVm);
 /* Operand-stack guard slack (vm.c allocator; checked by the call machinery) */
 #define VM_STACK_GUARD 16
+/* Where php keeps its loadable extensions, upstream's default for this module API:
+ * PHP_EXTENSION_DIR and the extension_dir directive both start here. */
+#ifdef __WINNT__
+#define PH7_EXTENSION_DIR "C:\\php\\ext"
+#else
+#define PH7_EXTENSION_DIR "/usr/local/lib/php/extensions/no-debug-non-zts-20250925"
+#endif
 /* vm.c closure/exception internals shared with vm_builtin_call.c */
 PH7_PRIVATE int VmValueIsClosure(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE int PH7_VmFuncDisplayName(ph7_vm *pVm,ph7_vm_func *pFunc,const char **pzOut);

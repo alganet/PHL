@@ -1326,6 +1326,7 @@ static const struct VmBuiltinSig {
 	{ "phpversion", "?string $extension = NULL", "string|false" },
 	{ "pi", "", "float" },
 	{ "popen", "string $command, string $mode", "" },
+	{ "dl", "string $extension_filename", "bool" },
 	{ "realpath_cache_get", "", "array" },
 	{ "realpath_cache_size", "", "int" },
 	{ "mail", "string $to, string $subject, string $message, array|string $additional_headers = [], string $additional_params = \"\"", "bool" },

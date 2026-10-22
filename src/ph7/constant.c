@@ -537,6 +537,12 @@ static void PH7_PHP_SHLIB_SUFFIX_Const(ph7_value *pVal,void *pUserData)
 #endif
 	SXUNUSED(pUserData); /* cc warning */
 }
+/* PHP_EXTENSION_DIR: where loadable extensions live (dl(), extension_dir) */
+static void PH7_PHP_EXTENSION_DIR_Const(ph7_value *pVal,void *pUserData)
+{
+	ph7_value_string(pVal,PH7_EXTENSION_DIR,-1);
+	SXUNUSED(pUserData); /* cc warning */
+}
 /*
  * E_ERROR
  *  Expands 1
@@ -3557,6 +3563,7 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"__FILE__",             PH7_FILE_Const     },
 	{"__DIR__",              PH7_DIR_Const      },
 	{"PHP_SHLIB_SUFFIX",     PH7_PHP_SHLIB_SUFFIX_Const },
+	{"PHP_EXTENSION_DIR",    PH7_PHP_EXTENSION_DIR_Const },
 	{"E_ERROR",              PH7_E_ERROR_Const  },
 	{"E_WARNING",            PH7_E_WARNING_Const},
 	{"E_PARSE",              PH7_E_PARSE_Const  },
