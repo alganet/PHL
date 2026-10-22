@@ -132,6 +132,9 @@ static const struct {
 	/* ignore_user_abort(): the directive the function reads and writes. php
 	 * spells its default "0" rather than the empty string every other boolean
 	 * directive here uses, and ini_get() answers that byte. */
+	/* php's repeat rule for a diagnostic: see VmIsRepeatedError(). */
+	{ "ignore_repeated_errors",   "0",          VM_INI_ALL },
+	{ "ignore_repeated_source",   "0",          VM_INI_ALL },
 	{ "ignore_user_abort",        "0",          VM_INI_ALL },
 	{ "implicit_flush",           "1",          VM_INI_ALL },
 	{ "include_path",             ".",          VM_INI_ALL },

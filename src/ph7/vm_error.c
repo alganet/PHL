@@ -39,12 +39,39 @@ static void VmFatalHttpStatus(ph7_vm *pVm)
 		PH7_VmSetStatusLine(pVm,zLine,sizeof(zLine)-1);
 	}
 }
-static void VmRecordLastError(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg,SyString *pFile,sxu32 nLine)
+/*
+ * php's ignore_repeated_errors: a diagnostic whose message is the one recorded
+ * last -- and, unless ignore_repeated_source is on too, raised at the same file
+ * and line -- is neither recorded nor printed. error_clear_last() forgets the
+ * last one, so the next is new again.
+ */
+static int VmIsRepeatedError(ph7_vm *pVm,const char *zMsg,sxu32 nMsg,SyString *pFile,sxu32 nLine)
+{
+	sxu32 nFile = pFile ? pFile->nByte : 0;
+	if( pVm->nLastErrType == 0 || !PH7_VmIniGetBool(pVm,"ignore_repeated_errors",0) ){
+		return 0;
+	}
+	if( SyBlobLength(&pVm->sLastErrMsg) != nMsg
+	 || (nMsg > 0 && SyMemcmp(SyBlobData(&pVm->sLastErrMsg),zMsg,nMsg) != 0) ){
+		return 0;
+	}
+	if( PH7_VmIniGetBool(pVm,"ignore_repeated_source",0) ){
+		return 1;
+	}
+	return pVm->nLastErrLine == nLine && SyBlobLength(&pVm->sLastErrFile) == nFile
+		&& (nFile == 0 || SyMemcmp(SyBlobData(&pVm->sLastErrFile),pFile->zString,nFile) == 0);
+}
+/* Record a diagnostic for error_get_last(). Answers 0 when php's repeat rule
+ * (above) keeps it out of the record, and so out of the display and the log. */
+static int VmRecordLastError(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg,SyString *pFile,sxu32 nLine)
 {
 	/* E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR and
 	 * E_RECOVERABLE_ERROR are php's fatals. */
 	if( iErr & (1|4|16|64|256|4096) ){
 		VmFatalHttpStatus(pVm);
+	}
+	if( VmIsRepeatedError(pVm,zMsg,nMsg,pFile,nLine) ){
+		return 0;
 	}
 	pVm->nLastErrType = iErr;
 	pVm->nLastErrLine = nLine;
@@ -56,6 +83,7 @@ static void VmRecordLastError(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg
 	if( pFile ){
 		SyBlobAppend(&pVm->sLastErrFile,pFile->zString,pFile->nByte);
 	}
+	return 1;
 }
 /*
  * The stream a diagnostic's LOG copy goes to: the registered stderr consumer,
@@ -929,8 +957,8 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 	 * (see VmThrowErrorAp) -- the mask gates only the printed copy below. */
 	if( pVm->pEhThrow != 0 /* php's EH_THROW reaches no handler, whatever the level */
 	 || VmInvokeErrorHandler(pVm, iErr, zMessage, (sxi32)nMsg, pFile, (sxi32)nLine) ){
-		VmRecordLastError(&(*pVm),iErr,zMessage,nMsg,pFile,nLine);
-		if( VmErrReportWants(pVm,iErr) && pVm->nErrSuppress == 0 ){
+		if( VmRecordLastError(&(*pVm),iErr,zMessage,nMsg,pFile,nLine)
+		 && VmErrReportWants(pVm,iErr) && pVm->nErrSuppress == 0 ){
 			/* error_reporting() masks a severity out of the DISPLAY, and inside
 			 * '@' php still runs the handler (done just above) but prints
 			 * nothing itself. */
@@ -1244,8 +1272,8 @@ static sxi32 VmThrowErrorAp(
 	 || VmInvokeErrorHandler(pVm, iErr, (const char *)SyBlobData(&sMsg), (sxi32)SyBlobLength(&sMsg), pFile, (sxi32)nLine) ){
 		/* No handler or handler returned TRUE, normal processing — unless the
 		 * expression is under '@', which suppresses the printed diagnostic. */
-		VmRecordLastError(&(*pVm),iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg),pFile,nLine);
-		if( !VmErrReportWants(pVm,iErr) || pVm->nErrSuppress > 0 ){
+		if( !VmRecordLastError(&(*pVm),iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg),pFile,nLine)
+		 || !VmErrReportWants(pVm,iErr) || pVm->nErrSuppress > 0 ){
 			SyBlobRelease(&sMsg);
 			return SXRET_OK;
 		}
@@ -4442,7 +4470,10 @@ PH7_PRIVATE sxi32 PH7_VmEmitCompileDiagnostic(ph7_vm *pVm,sxi32 iErr,const char 
 			zBare = zBody;
 			pFile = (SyString *)SySetPeek(&pVm->aFiles);
 		}
-		VmRecordLastError(&(*pVm),iErr,zBare,nBare,pFile,nLine);
+		if( !VmRecordLastError(&(*pVm),iErr,zBare,nBare,pFile,nLine) ){
+			SyBlobRelease(&sHold);
+			return SXRET_OK;
+		}
 	}
 	/*
 	 * A host that has said nothing about the level leaves iErrMask at zero, which
