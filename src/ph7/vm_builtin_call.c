@@ -1552,6 +1552,180 @@ PH7_PRIVATE int vm_builtin_register_shutdown_function(ph7_context *pCtx,int nArg
 	return PH7_OK;
 }
 /*
+ * bool register_tick_function(callable $callback, mixed ...$args)
+ *  Run $callback with $args on every tick of code compiled under
+ *  `declare(ticks=N)` -- every Nth statement there. Callbacks run in the order
+ *  they were registered, each with its own copy of the arguments; one already
+ *  running is not run again by a tick inside it. A callback is refused at
+ *  registration when it is not callable, as php does.
+ */
+PH7_PRIVATE int vm_builtin_register_tick_function(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	VmTickCB sEntry;
+	sxi32 rc;
+	int i;
+	if( nArg < 1 ){
+		return PH7_OK;
+	}
+	rc = PH7_CheckCallbackArg(pCtx,apArg[0],1,"callback",0);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	SyZero(&sEntry,sizeof(VmTickCB));
+	sEntry.nId = ++pCtx->pVm->nTickNextId;
+	PH7_MemObjInit(pCtx->pVm,&sEntry.sCB.sCallback);
+	PH7_MemObjInit(pCtx->pVm,&sEntry.sCB.sInvoke);
+	PH7_MemObjStore(apArg[0],&sEntry.sCB.sCallback);
+	PH7_VmBindCallbackScope(pCtx->pVm,apArg[0],&sEntry.sCB.sInvoke);
+	if( nArg > 1 ){
+		sEntry.sCB.aArg = (ph7_value *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
+			(sxu32)(nArg - 1) * sizeof(ph7_value));
+		if( sEntry.sCB.aArg == 0 ){
+			PH7_VmShutdownCBRelease(pCtx->pVm,&sEntry.sCB);
+			return PH7_VmThrowException(pCtx,"Error",
+				"%s(): out of memory saving the arguments",ph7_function_name(pCtx));
+		}
+		for( i = 1 ; i < nArg ; i++ ){
+			PH7_MemObjInit(pCtx->pVm,&sEntry.sCB.aArg[i - 1]);
+			PH7_MemObjStore(apArg[i],&sEntry.sCB.aArg[i - 1]);
+		}
+		sEntry.sCB.nArg = nArg - 1;
+	}
+	if( SySetPut(&pCtx->pVm->aTick,(const void *)&sEntry) != SXRET_OK ){
+		PH7_VmShutdownCBRelease(pCtx->pVm,&sEntry.sCB);
+	}
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/*
+ * void unregister_tick_function(callable $callback)
+ *  Remove the FIRST registration of $callback (php's list deletes one
+ *  element). Removing one that is running right now is php's Error.
+ */
+PH7_PRIVATE int vm_builtin_unregister_tick_function(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	sxu32 n,nEntry;
+	sxi32 rc;
+	if( nArg < 1 ){
+		return PH7_OK;
+	}
+	rc = PH7_CheckCallbackArg(pCtx,apArg[0],1,"callback",0);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	nEntry = SySetUsed(&pVm->aTick);
+	for( n = 0 ; n < nEntry ; ++n ){
+		VmTickCB *pEntry = (VmTickCB *)SySetAt(&pVm->aTick,n);
+		if( pEntry && PH7_MemObjCmp(&pEntry->sCB.sCallback,apArg[0],TRUE,0) == 0 ){
+			VmTickCB *aBase = (VmTickCB *)SySetBasePtr(&pVm->aTick);
+			sxu32 i;
+			if( pEntry->bCalling ){
+				return PH7_VmThrowException(pCtx,"Error",
+					"Registered tick function cannot be unregistered while it is being executed");
+			}
+			PH7_VmShutdownCBRelease(pVm,&pEntry->sCB);
+			for( i = n ; i + 1 < nEntry ; i++ ){
+				SyMemcpy(&aBase[i+1],&aBase[i],sizeof(VmTickCB));
+			}
+			SySetPop(&pVm->aTick);
+			break;
+		}
+	}
+	return PH7_OK;
+}
+/*
+ * One tick's callbacks (PH7_OP_TICKS): each registered one not already running,
+ * in order. A callback may register or unregister others while it runs, so the
+ * list is re-read every round. A throw stops the round -- php's call machinery
+ * refuses to start the next while an exception is pending -- and is handed back
+ * (PH7_EXCEPTION) for the instruction to route.
+ */
+PH7_PRIVATE sxi32 PH7_VmRunTicks(ph7_vm *pVm)
+{
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pVm->aTick) ; ++n ){
+		VmTickCB *pEntry = (VmTickCB *)SySetAt(&pVm->aTick,n);
+		ph7_value sCallback,sInvoke;
+		ph7_value **apArg = 0;
+		int i,nArg,bInvoke;
+		sxu32 nId;
+		sxi32 rc;
+		if( pEntry == 0 || pEntry->bCalling ){
+			continue;
+		}
+		/* The entry may move (the set grows) or go (unregistered) while its
+		 * callback runs: call through copies, and find it again afterwards. */
+		PH7_MemObjInit(pVm,&sCallback);
+		PH7_MemObjInit(pVm,&sInvoke);
+		PH7_MemObjStore(&pEntry->sCB.sCallback,&sCallback);
+		bInvoke = (pEntry->sCB.sInvoke.iFlags & MEMOBJ_OBJ) != 0;
+		if( bInvoke ){
+			PH7_MemObjStore(&pEntry->sCB.sInvoke,&sInvoke);
+		}
+		nArg = pEntry->sCB.nArg;
+		if( nArg > 0 ){
+			apArg = (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nArg * sizeof(ph7_value *));
+			if( apArg == 0 ){
+				nArg = 0;
+			}else{
+				ph7_value *aCopy = (ph7_value *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nArg * sizeof(ph7_value));
+				if( aCopy == 0 ){
+					SyMemBackendFree(&pVm->sAllocator,apArg);
+					apArg = 0;
+					nArg = 0;
+				}else{
+					for( i = 0 ; i < nArg ; i++ ){
+						PH7_MemObjInit(pVm,&aCopy[i]);
+						PH7_MemObjStore(&pEntry->sCB.aArg[i],&aCopy[i]);
+						apArg[i] = &aCopy[i];
+					}
+				}
+			}
+		}
+		pEntry->bCalling = 1;
+		nId = pEntry->nId;
+		rc = PH7_VmCallUserFunction(&(*pVm),bInvoke ? &sInvoke : &sCallback,nArg,apArg,0);
+		/* The same entry, wherever it is now (one before it may have gone), and the
+		 * round goes on from the entry after it. */
+		for( i = 0 ; i < (int)SySetUsed(&pVm->aTick) ; i++ ){
+			VmTickCB *pAfter = (VmTickCB *)SySetAt(&pVm->aTick,(sxu32)i);
+			if( pAfter && pAfter->nId == nId ){
+				pAfter->bCalling = 0;
+				n = (sxu32)i;
+				break;
+			}
+		}
+		if( apArg ){
+			ph7_value *aCopy = apArg[0];
+			for( i = 0 ; i < nArg ; i++ ){
+				PH7_MemObjRelease(&aCopy[i]);
+			}
+			SyMemBackendFree(&pVm->sAllocator,aCopy);
+			SyMemBackendFree(&pVm->sAllocator,apArg);
+		}
+		PH7_MemObjRelease(&sCallback);
+		PH7_MemObjRelease(&sInvoke);
+		if( PH7_CALLBACK_UNWOUND(rc) || rc == SXERR_ABORT ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : PH7_EXCEPTION;
+		}
+	}
+	return SXRET_OK;
+}
+/* Every registration dropped: the run is over. */
+PH7_PRIVATE void PH7_VmTicksRelease(ph7_vm *pVm)
+{
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pVm->aTick) ; ++n ){
+		VmTickCB *pEntry = (VmTickCB *)SySetAt(&pVm->aTick,n);
+		if( pEntry ){
+			PH7_VmShutdownCBRelease(pVm,&pEntry->sCB);
+		}
+	}
+	SySetReset(&pVm->aTick);
+	pVm->nTickCount = 0;
+}
+/*
  * Section:
  *  Class handling functions.
  * Status:

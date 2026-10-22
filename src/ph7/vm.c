@@ -3957,6 +3957,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->nFreeCallSite = 0;
 	SySetInit(&pVm->aSelf,&pVm->sAllocator,sizeof(ph7_class *));
 	SySetInit(&pVm->aShutdown,&pVm->sAllocator,sizeof(VmShutdownCB));
+	SySetInit(&pVm->aTick,&pVm->sAllocator,sizeof(VmTickCB));
 	SySetInit(&pVm->aIniCli,&pVm->sAllocator,sizeof(VmIniEntry));
 	SySetInit(&pVm->aIniTab,&pVm->sAllocator,sizeof(VmIniSlot));
 	SySetInit(&pVm->aPersistSock,&pVm->sAllocator,sizeof(VmPersistSock));
@@ -5776,6 +5777,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 		}
 	}
 	SySetReset(&pVm->aShutdown);
+	PH7_VmTicksRelease(&(*pVm));
 	/* Stage 2b: free any leftover per-activation exception clones (an
 	 * aborted program can leave entries behind). */
 	VmExcReleaseAll(&(*pVm),&pVm->aException);
@@ -11206,6 +11208,7 @@ static const char * VmInstrToString(sxi32 nOp)
 	case PH7_OP_CLASS_OBLIGE:zOp = "CLASS_OBLIGE"; break;
 	case PH7_OP_CLASS_DECLARE:zOp = "CLASS_DECLARE"; break;
 	case PH7_OP_CONST_DECL: zOp = "CONST_DECL "; break;
+	case PH7_OP_TICKS:      zOp = "TICKS      "; break;
 	case PH7_OP_LOAD_EXCEPTION:
 		                    zOp = "LOAD_EXCEP "; break;
 	case PH7_OP_POP_EXCEPTION:
@@ -11254,6 +11257,8 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "is_callable"    , vm_builtin_is_callable   },
 	{ "get_defined_functions", vm_builtin_get_defined_func },
 	{ "register_shutdown_function",vm_builtin_register_shutdown_function },
+	{ "register_tick_function",vm_builtin_register_tick_function },
+	{ "unregister_tick_function",vm_builtin_unregister_tick_function },
 	{ "call_user_func",        vm_builtin_call_user_func   },
 	{ "call_user_func_array",  vm_builtin_call_user_func_array    },
 	{ "forward_static_call",   vm_builtin_call_user_func   },

@@ -841,6 +841,7 @@ static sxi32 GenStateNextChunk(ph7_gen_state *pGen)
 {
 	ph7_value *pRawObj; /* Raw chunk [i.e: HTML,XML...] */
 	sxu32 nRawObj;
+	sxu32 nRawLen = 0;
 	sxu32 nObjIdx;
 	/* Consume raw chunks verbatim without any processing until we get
 	 * a PHP block.
@@ -857,11 +858,17 @@ Consume:
 		PH7_MemObjInitFromString(pGen->pVm,pRawObj,&pGen->pRawIn->sData);
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nObjIdx,0,0);
 		++nRawObj;
+		nRawLen += pGen->pRawIn->sData.nByte;
 		pGen->pRawIn++; /* Next chunk */
 	}
 	if( nRawObj > 0 ){
 		/* Emit the consume instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CONSUME,nRawObj,0,0,0);
+		/* inline text is an echo statement to php, and ticks like one -- when
+		 * there is text: an empty run between `?>` and `<?php` is no statement */
+		if( nRawLen > 0 ){
+			GenStateEmitTick(&(*pGen));
+		}
 	}
 	if( pGen->pRawIn < pGen->pRawEnd ){
 		SySet *pTokenSet = pGen->pTokenSet;
@@ -3318,6 +3325,9 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 			}else if( rc != SXERR_EMPTY ){
 				/* Emit the consume instruction */
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_CONSUME,1,0,0,0);
+				/* php makes each argument an echo statement of its own, and each
+				 * of those ticks under declare(ticks) */
+				GenStateEmitTick(&(*pGen));
 				nExpr++;
 				bExpectMore = 0;
 			}
@@ -4777,6 +4787,8 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	int bHasStrictTypes;
 	int bBlockForm;
 	int bPlacementOk;
+	int bTicks = 0;       /* a ticks directive was given... */
+	sxi32 nTicks = 0;     /* ...and its value */
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'declare' keyword */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 /*'('*/ ){
@@ -4923,11 +4935,36 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 				if( rc == SXERR_ABORT ) return SXERR_ABORT;
 				return SXRET_OK;
 			}
-			/* Accepted as a no-op. This used to emit a NOTICE naming the upstream
-			 * engine and its version ("the declare construct is a no-op in the
-			 * current release of the PH7(2.1.4) engine") — php prints nothing at
-			 * all for `declare(ticks=1)`, and leaking the old engine's branding
-			 * into user-visible diagnostics was wrong on its own. */
+			/* php's zval_get_long() of the literal. The tick instructions are
+			 * emitted by the statement loop (GenStateEmitTick); this sets what
+			 * they count to, for the body or for the rest of the file. */
+			{
+				SyToken *pLit = pValTok;
+				SyToken *pLitEnd = DeclareValueEnd(pValTok,pBodyEnd);
+				while( pLitEnd - pLit >= 3 && (pLit->nType & PH7_TK_LPAREN) ){
+					pLit++;
+					pLitEnd--;
+				}
+				if( pLit->nType & PH7_TK_INTEGER ){
+					char zDigits[64];
+					SyString sDigits;
+					sxu32 k,nDigits = 0;
+					for( k = 0 ; k < pLit->sData.nByte && nDigits < sizeof(zDigits) ; k++ ){
+						if( pLit->sData.zString[k] != '_' ){
+							zDigits[nDigits++] = pLit->sData.zString[k];
+						}
+					}
+					SyStringInitFromBuf(&sDigits,zDigits,nDigits);
+					nTicks = (sxi32)PH7_TokenValueToInt64(&sDigits);
+				}else{
+					ph7_value sVal;
+					PH7_MemObjInitFromString(pGen->pVm,&sVal,&pLit->sData);
+					PH7_MemObjToInteger(&sVal);
+					nTicks = (sxi32)sVal.x.iVal;
+					PH7_MemObjRelease(&sVal);
+				}
+				bTicks = 1;
+			}
 		}else{
 			/* Any other name is php's E_COMPILE_WARNING, spelled as written. */
 			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
@@ -4948,10 +4985,29 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	/* Declares never lock the first-statement rule: PHP allows another
 	 * declare(strict_types) to follow immediately, or a declare(ticks)
 	 * to precede strict_types. Only non-declare statements lock. */
+	if( bTicks && !bBlockForm ){
+		/* `declare(ticks=N);` holds for the rest of the FILE, function bodies
+		 * written there included. */
+		pGen->nTicks = nTicks;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON) ){
 		/* The alternative-syntax body is compiled here, so the whole construct is
-		 * one statement (a braced body is left to the caller as a plain block). */
-		return PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDDEC);
+		 * one statement (a braced body is left to the caller as a plain block --
+		 * unless it is ticked, which scopes the ticks to it as php does). */
+		sxi32 nOuter = pGen->nTicks;
+		if( bTicks ){
+			pGen->nTicks = nTicks;
+		}
+		rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDDEC);
+		pGen->nTicks = nOuter;
+		return rc;
+	}
+	if( bTicks && bBlockForm ){
+		sxi32 nOuter = pGen->nTicks;
+		pGen->nTicks = nTicks;
+		rc = PH7_CompileBlock(&(*pGen),0);
+		pGen->nTicks = nOuter;
+		return rc;
 	}
 	return SXRET_OK;
 Synchro:
@@ -5325,6 +5381,10 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 			if( rc != SXRET_OK ){ return SXERR_ABORT; }
 			rc = PH7_CompileBlock(&(*pGen),0);
 			if( rc == SXERR_ABORT ){ return SXERR_ABORT; }
+			{
+				VmInstr *pLast = PH7_VmPeekInstr(pGen->pVm);
+				pGen->bCatchEndsInTick = (pLast && pLast->iOp == PH7_OP_TICKS) ? 1 : 0;
+			}
 			GenStateFixJumps(pCatchBlk,-1,PH7_VmInstrLength(pGen->pVm));
 			GenStateLeaveBlock(&(*pGen),0);
 			/* Pop the handler VmThrowInline re-pushed for this catch (iInCatch) — with a
@@ -5371,6 +5431,9 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 	if( SySetUsed(&pException->sEntry) == 0 && !pException->iHasFinally ){
 		PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Cannot use try without catch or finally");
 	}
+	/* as PH7_CompileTry: no tick after a try whose last catch body ended in one */
+	pGen->bSkipTick = (!pException->iHasFinally && SySetUsed(&pException->sEntry) > 0
+		&& pGen->bCatchEndsInTick) ? 1 : 0;
 	return SXRET_OK;
 }
 /*
@@ -5521,6 +5584,10 @@ CatchBody:
 	PH7_VmSetByteCodeContainer(pGen->pVm,sCatch.pByteCode);
 	/* Compile the block */
 	PH7_CompileBlock(&(*pGen),0);
+	{
+		VmInstr *pLast = PH7_VmPeekInstr(pGen->pVm);
+		pGen->bCatchEndsInTick = (pLast && pLast->iOp == PH7_OP_TICKS) ? 1 : 0;
+	}
 	/* Fix forward jumps now the destination is resolved  */
 	GenStateFixJumps(pCatch,-1,PH7_VmInstrLength(pGen->pVm));
 	/* Emit the DONE instruction */
@@ -5659,6 +5726,11 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 			return SXERR_ABORT;
 		}
 	}
+	/* php compiles the catches inline, so a try with no finally ends where its
+	 * LAST catch body ends -- in a tick when that body ticked, and then the try
+	 * statement adds none. These catches live in containers of their own. */
+	pGen->bSkipTick = (!pException->iHasFinally && SySetUsed(&pException->sEntry) > 0
+		&& pGen->bCatchEndsInTick) ? 1 : 0;
 	return SXRET_OK;
 }
 /*

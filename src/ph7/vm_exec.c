@@ -3192,6 +3192,26 @@ case PH7_OP_CLASS_DECLARE:
 	}
 	break;
 /*
+ * TICKS: P1 * *
+ *
+ * One tick of `declare(ticks=P1)`: every P1th one, counted across the whole run
+ * as php counts them, runs the register_tick_function() callbacks.
+ */
+case PH7_OP_TICKS:
+	if( ++pVm->nTickCount >= (sxu32)pInstr->iP1 ){
+		pVm->nTickCount = 0;
+		if( SySetUsed(&pVm->aTick) > 0 ){
+			rc = PH7_VmRunTicks(&(*pVm));
+			if( rc == SXERR_ABORT ){
+				goto Abort;
+			}
+			if( rc == PH7_EXCEPTION ){
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
+		}
+	}
+	break;
+/*
  * CVT_INT: * * *
  *
  * Force the top of the stack to be an integer.

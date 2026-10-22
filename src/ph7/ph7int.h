@@ -1294,6 +1294,11 @@ struct ph7_gen_state
 	SyToken *pRawEnd;    /* Last raw token in the stream */
 	SySet   *pTokenSet;  /* Token containers */
 	sxi8 bStrictTypes;       /* Current file's strict_types mode (0 = weak/unset, 1 = strict) */
+	sxi8 bCatchEndsInTick;   /* the catch body just compiled ended in a tick... */
+	sxi8 bSkipTick;          /* ...so the statement just compiled (a try with no finally)
+	                          * ends in one too, as php sees it: no tick after it */
+	sxi32 nTicks;            /* php's FC(declarables).ticks: the `declare(ticks=N)` in force for
+	                          * the code being compiled, 0 for none (per FILE, like strict_types) */
 	sxi8 bStrictTypesLocked; /* 1 once the current file has emitted any non-declare, non-empty
 	                          * top-level statement (php's zend_is_first_statement with nops allowed) */
 	sxi8 bNsNamed;           /* php's FC(current_namespace): a NAMED namespace is in effect */
@@ -4552,6 +4557,9 @@ struct ph7_vm
 	                             * `public static $__dtLastErr` on DateTime, a property php has
 	                             * no equivalent of; both date classes read this field now. */
 	SySet aShutdown;            /* Stack of shutdown user callbacks */
+	SySet aTick;                /* register_tick_function() callbacks (VmTickCB), in order */
+	sxu32 nTickCount;           /* php's EG(ticks_count): ticks since the callbacks last ran */
+	sxu32 nTickNextId;          /* VmTickCB.nId of the next registration */
 	SySet aIniCli;              /* php.ini directives from the CLI (-d/-c): VmIniEntry copies,
 	                             * merged into aIniTab when the directive table is seeded */
 	SySet aIniTab;              /* The live directive table (VmIniSlot), sorted by name so
@@ -5729,6 +5737,11 @@ enum ph7_vm_op {
                          * `finally` and an object the subject held dies at the loop's
                          * end, not when the activation does. A no-op once the walk ran
                          * dry, which already ended it. */
+  ,PH7_OP_TICKS         /* php's ZEND_TICKS: one tick of `declare(ticks=P1)`. Emitted after
+                         * every statement compiled under that directive (php's own skip
+                         * rules: not after a block, a label or an empty statement, and not
+                         * when the statement's last instruction already is a tick). Every
+                         * P1th tick runs the register_tick_function() callbacks. */
 };
 /*
  * PH7_OP_CATCH_JMP.iP1 payload. Both halves are nesting depths of the source, never
@@ -8157,6 +8170,17 @@ struct VmShutdownCB
 	int nArg;             /* Total number of given arguments */
 };
 PH7_PRIVATE void PH7_VmShutdownCBRelease(ph7_vm *pVm,VmShutdownCB *pCB);
+/* One register_tick_function() entry: a callback with its arguments, and php's
+ * re-entry guard -- a tick inside the callback does not call it again. */
+typedef struct VmTickCB VmTickCB;
+struct VmTickCB
+{
+	VmShutdownCB sCB;
+	sxu32 nId;      /* which registration this is: two of one callback are two entries */
+	int bCalling;
+};
+PH7_PRIVATE sxi32 PH7_VmRunTicks(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmTicksRelease(ph7_vm *pVm);
 /* Operand-stack guard slack (vm.c allocator; checked by the call machinery) */
 #define VM_STACK_GUARD 16
 /* vm.c closure/exception internals shared with vm_builtin_call.c */
@@ -8710,6 +8734,8 @@ PH7_PRIVATE int vm_builtin_func_exists(ph7_context *pCtx,int nArg,ph7_value **ap
 PH7_PRIVATE int vm_builtin_is_callable(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_get_defined_func(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_register_shutdown_function(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int vm_builtin_register_tick_function(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int vm_builtin_unregister_tick_function(ph7_context *pCtx,int nArg,ph7_value **apArg);
 /* builtin.c function prototypes */
 PH7_PRIVATE void PH7_RegisterBuiltInFunction(ph7_vm *pVm);
 /* builtin_hash.c function prototypes */

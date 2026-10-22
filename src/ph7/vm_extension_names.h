@@ -194,6 +194,7 @@ static const VmExtName aExtFunc[] = {
 	{"call_user_func_array",PH7_EXT_STANDARD}, {"forward_static_call",PH7_EXT_STANDARD},
 	{"forward_static_call_array",PH7_EXT_STANDARD},
 	{"register_shutdown_function",PH7_EXT_STANDARD},
+	{"register_tick_function",PH7_EXT_STANDARD}, {"unregister_tick_function",PH7_EXT_STANDARD},
 	{"highlight_file",PH7_EXT_STANDARD}, {"show_source",PH7_EXT_STANDARD},
 	{"php_strip_whitespace",PH7_EXT_STANDARD}, {"highlight_string",PH7_EXT_STANDARD},
 	{"ini_get",PH7_EXT_STANDARD},

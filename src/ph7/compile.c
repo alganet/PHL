@@ -5648,6 +5648,24 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	*pRc = PH7_GenNameLookahead(pGen,pNext,zWant);
 	return 1;
 }
+/*
+ * php's zend_emit_tick(), after a statement compiled under `declare(ticks=N)`.
+ * Not when the statement's last instruction already is a tick, php's own rule:
+ * an `if` whose body ended in one does not tick again, and a declaration that
+ * emitted nothing (a top-level function, an early-bound class) does not tick.
+ */
+PH7_PRIVATE void GenStateEmitTick(ph7_gen_state *pGen)
+{
+	VmInstr *pLast;
+	if( pGen->nTicks == 0 ){
+		return;
+	}
+	pLast = PH7_VmPeekInstr(pGen->pVm);
+	if( pLast && pLast->iOp == PH7_OP_TICKS ){
+		return;
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_TICKS,pGen->nTicks,0,0,0);
+}
 PH7_PRIVATE sxi32 GenStateCompileChunk(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxi32 iFlags         /* Compile flags */
@@ -5660,6 +5678,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 		int bStmtIsDeclare = 0;
 		int bStmtIsNamespace = 0;
 		int bStmtIsNop;
+		int bTickless = 0;   /* a statement php never ticks after (zend_is_unticked_stmt) */
 		/* Whether php's grammar wants a TERMINATOR after this statement: a block, a
 		 * declaration and a LABEL end themselves, everything else -- an expression
 		 * statement included, even one that ends in the `}` of a closure or a match
@@ -5749,6 +5768,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 		if( pGen->pIn->nType & PH7_TK_OCB /* '{' */ ){
 			/* Compile block */
 			bStmtWantsSemi = 0;
+			bTickless = 1;   /* php's statement list: its statements tick, it does not */
 			rc = PH7_CompileBlock(&(*pGen),0);
 			if( rc == SXERR_ABORT ){
 				break;
@@ -5837,6 +5857,22 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				}
 			}else{
 				/* Go compile the sucker */
+				if( xCons == PH7_CompileLabel || xCons == PH7_ErrorRecover ){
+					bTickless = 1;
+				}else if( !GenStateDeclIsConditional(&(*pGen))
+				       && (xCons == PH7_CompileClassModifiers || xCons == PH7_CompileEnum
+				        || ((pGen->pIn->nType & PH7_TK_KEYWORD)
+				         && (SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_FUNCTION
+				          || SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_CLASS
+				          || SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_INTERFACE
+				          || SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_TRAIT
+				          || SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_ABSTRACT
+				          || SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_FINAL))) ){
+					/* php compiles a top-level class-like or function declaration
+					 * outside its statement compiler (zend_compile_top_stmt), so it
+					 * never ticks -- however it binds. One inside an `if` does. */
+					bTickless = 1;
+				}
 				rc = xCons(&(*pGen));
 				if( xCons == PH7_CompileLabel
 				 || ( pGen->pTokenSet
@@ -5863,6 +5899,10 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				break;
 			}
 		}
+		if( !bTickless && !bStmtIsNop && !pGen->bSkipTick ){
+			GenStateEmitTick(&(*pGen));
+		}
+		pGen->bSkipTick = 0;
 		/* Ignore trailing semi-colons ';' */
 		{
 			/* Terminated when a `;` is sitting there for the loop to step over, or
@@ -6209,9 +6249,11 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	ph7_value *pRawObj;
 	sxu32 nObjIdx;
 	sxi32 nRawObj;
+	sxu32 nRawLen;
 	int is_expr;
 	sxi8 bSavedStrict;
 	sxi8 bSavedStrictLocked;
+	sxi32 nSavedTicks;
 	sxi8 bSavedNsNamed,bSavedNsBracketed,bSavedInNsBlock;
 	sxi8 bSavedHalted,bSavedHaltSeen;
 	sxu32 aSavedBraceCarry[PHL_BRACE_CARRY];
@@ -6259,6 +6301,10 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	bSavedStrictLocked = pCodeGen->bStrictTypesLocked;
 	pCodeGen->bStrictTypes = 0;
 	pCodeGen->bStrictTypesLocked = 0;
+	/* ...and so is declare(ticks): an included file, and eval()'d code, start
+	 * without it. */
+	nSavedTicks = pCodeGen->nTicks;
+	pCodeGen->nTicks = 0;
 	/* The namespace placement state is per FILE as well (php's file_context). */
 	bSavedNsNamed = pCodeGen->bNsNamed;
 	bSavedNsBracketed = pCodeGen->bNsBracketed;
@@ -6367,6 +6413,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 		}
 		/* Raw chunk: [i.e: HTML, XML, etc.] */
 		nRawObj = 0;
+		nRawLen = 0;
 		while( (pCodeGen->pRawIn < pCodeGen->pRawEnd) && (pCodeGen->pRawIn->nType != PH7_TOKEN_PHP) ){
 			/* Consume the raw chunk without any processing */
 			pRawObj = PH7_ReserveConstObj(&(*pVm),&nObjIdx);
@@ -6378,11 +6425,17 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 			PH7_MemObjInitFromString(pVm,pRawObj,&pCodeGen->pRawIn->sData);
 			PH7_VmEmitInstr(&(*pVm),PH7_OP_LOADC,0,nObjIdx,0,0);
 			++nRawObj;
+			nRawLen += pCodeGen->pRawIn->sData.nByte;
 			pCodeGen->pRawIn++; /* Next chunk */
 		}
 		if( nRawObj > 0 ){
 			/* Emit the consume instruction */
 			PH7_VmEmitInstr(&(*pVm),PH7_OP_CONSUME,nRawObj,0,0,0);
+			/* inline text is an echo statement to php, and ticks like one -- when
+			 * there is text: an empty run between `?>` and `<?php` is no statement */
+			if( nRawLen > 0 ){
+				GenStateEmitTick(pCodeGen);
+			}
 		}
 	}
 cleanup:
@@ -6396,6 +6449,7 @@ cleanup:
 	/* Restore outer file's strict_types scope */
 	pCodeGen->bStrictTypes = bSavedStrict;
 	pCodeGen->bStrictTypesLocked = bSavedStrictLocked;
+	pCodeGen->nTicks = nSavedTicks;
 	pCodeGen->bNsNamed = bSavedNsNamed;
 	pCodeGen->bNsBracketed = bSavedNsBracketed;
 	pCodeGen->bInNsBlock = bSavedInNsBlock;

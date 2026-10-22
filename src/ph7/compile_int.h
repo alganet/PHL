@@ -302,6 +302,7 @@ PH7_PRIVATE GenBlock * GenStateFetchBlock(GenBlock *pCurrent,sxi32 iBlockType,sx
 PH7_PRIVATE int PH7_IsClassNameToken(const SyToken *pTok);
 PH7_PRIVATE int PH7_IsReservedClassName(const SyString *pName);
 PH7_PRIVATE int GenStateDeclIsConditional(ph7_gen_state *pGen);
+PH7_PRIVATE void GenStateEmitTick(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 GenStateNewJumpFixup(GenBlock *pBlock,sxi32 nJumpType,sxu32 nInstrIdx);
 PH7_PRIVATE VmInstr * GenStateFixupInstr(const JumpFixup *pFix);
 PH7_PRIVATE int GenStateInlineTryCatch(ph7_gen_state *pGen);
