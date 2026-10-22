@@ -5425,6 +5425,12 @@ struct ph7_vm
 	void *pStreamCtx;          /* phl_stream_ctx registry chain; freed on reset */
 	void *pDefaultCtx;         /* phl_stream_ctx* — the default context, or 0 */
 	void *pOpenCtx;            /* the context the open in flight runs under */
+	/* The next PH7_StreamOpenHandle() opens the way php's include does
+	 * (php_stream_open_for_zend) without being an include: highlight_file(),
+	 * php_strip_whitespace() and parse_ini_file() arm it, so allow_url_include
+	 * applies while nothing joins get_included_files(). Read and cleared as
+	 * the open starts. */
+	sxu8 bOpenForInclude;
 	char zOpenMode[16];        /* the mode string the open in flight was ASKED with, when a
 	                            * caller had one: php hands a userland wrapper's stream_open()
 	                            * the caller's own spelling ('rb', 'w+', 'x'), and PHL could

@@ -1412,7 +1412,9 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	void *pHandle = 0; /* cc warning */
 	SyString sFile;
 	ph7_value sDummy;
+	int bForInclude = bPushInclude || pVm->bOpenForInclude;
 	int rc;
+	pVm->bOpenForInclude = 0;
 	if( pStream == 0 ){
 		/* No such stream device. The armed context describes THIS open and
 		 * nothing else, so it is dropped on every exit — a caller that armed one
@@ -1476,7 +1478,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
 			return 0;
 		}
-		if( bPushInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
+		if( bForInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
 			char zMsg[160];
 			pVm->pOpenCtx = 0;
 			pVm->zOpenMode[0] = 0;
@@ -11278,8 +11280,10 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Try to open the file in read-only mode */
-	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx));
+	/* php's ini parser opens the file the way include does: through the
+	 * include_path, and only if allow_url_include admits a URL wrapper. */
+	pCtx->pVm->bOpenForInclude = 1;
+	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,TRUE,0,FALSE,0,ph7_function_name(pCtx));
 	if( pHandle == 0 ){
 		VfsThrowOpenWarning(pCtx,zFile);
 		ph7_result_bool(pCtx,0);

@@ -1791,7 +1791,9 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 			return PH7_OK;
 		}
 	}
-	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,
+	/* The include opener: the include_path, and allow_url_include. */
+	pCtx->pVm->bOpenForInclude = 1;
+	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,TRUE,0,FALSE,0,
 		ph7_function_name(pCtx));
 	if( pHandle == 0 ){
 		VfsThrowOpenWarning(pCtx,zFile);
@@ -1974,7 +1976,8 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 				"%s(%.*s): Failed to open stream: No such file or directory",
 				ph7_function_name(pCtx),nAsked,zAsked);
 		}else{
-			pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,
+			pCtx->pVm->bOpenForInclude = 1;
+			pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,TRUE,0,FALSE,0,
 				ph7_function_name(pCtx));
 			if( pHandle == 0 ){
 				VfsThrowOpenWarning(pCtx,zFile);
