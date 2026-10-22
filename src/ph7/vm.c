@@ -13026,6 +13026,25 @@ PH7_PRIVATE const ph7_io_stream * PH7_VmGetStreamDevice(
 	}
 	/* Check if a scheme [i.e: file://,http://,zip://...] is available */
 	zIn = *pzDevice;
+	if( nByte >= (int)sizeof("data:")-1 && SyMemcmp(zIn,"data:",sizeof("data:")-1) == 0
+	 && !(nByte >= (int)sizeof("data://")-1 && SyMemcmp(zIn,"data://",sizeof("data://")-1) == 0) ){
+		/* RFC 2397 writes no slashes, and php's wrapper lookup has the one
+		 * exception for it: a name starting with exactly `data:` (lowercase --
+		 * `DATA:,x` is a file name) reaches the data wrapper as if it had been
+		 * written `data://`. */
+		pStream = PH7_VmFindStreamDevice(pVm,"data",(int)sizeof("data")-1);
+		if( pStream == 0 ){
+			return 0;
+		}
+		zNext = &zIn[sizeof("data:")-1];
+		*pzDevice = zNext;
+		if( pVm->nOpenDepth < 1 ){
+			pVm->zOpenUri = zIn;
+			pVm->nOpenUri = nByte;
+			pVm->zOpenUriTail = zNext;
+		}
+		return pStream;
+	}
 	if( !VmUrlScheme(zIn,nByte,&nScheme) ){
 		/* No scheme: php's default is the plain-files wrapper, and it is the
 		 * SAME slot file:// names -- so a script that unregisters file:// loses
