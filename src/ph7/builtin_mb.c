@@ -3316,55 +3316,153 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 		MbEncodeRaw(pOut,cp,idTo);
 	}
 }
-/* Build a converted copy of pIn as a fresh context value: a string is
- * transcoded; an array is rebuilt element by element (keys preserved, nested
- * arrays recursed) to match php's array form. Returns 0 on allocation failure. */
-static ph7_value * MbConvertNew(ph7_context *pCtx,ph7_value *pIn,int idFrom,int idTo)
+/*
+ * The conversion of one mb_convert_encoding() call. php detects PER STRING: a
+ * list names candidates, and each string -- an array's values and its string
+ * KEYS too, at every depth -- is detected on its own. One that cannot be (only
+ * under mbstring.strict_detection) is "Unable to detect character encoding":
+ * the string answer is false, and an array drops that element.
+ */
+#define MB_CE_DEPTH 256
+typedef struct mb_ce_walk mb_ce_walk;
+struct mb_ce_walk {
+	ph7_context *pCtx;
+	mb_enclist *pList;   /* the candidates; one of them is a given name */
+	int idFixed;         /* no list at all: the internal encoding's MB_ENC_* id */
+	int idTo;
+	int bStrict;         /* mbstring.strict_detection */
+	const void *apPath[MB_CE_DEPTH]; /* the arrays the walk is inside */
+	int nPath;
+};
+/* The source encoding of one string, or -1 when it cannot be detected. */
+static int MbConvertSource(mb_ce_walk *p,const char *zIn,int nByte)
 {
-	if( ph7_value_is_array(pIn) ){
-		ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
-		ph7_value *pArr = ph7_context_new_array(pCtx);
-		ph7_value sKey;
-		sxu32 n;
-		if( pArr == 0 ){
-			return 0;
-		}
-		PH7_MemObjInit(pCtx->pVm,&sKey);
-		for( n = 0 ; n < pMap->nEntry ; n++ ){
-			ph7_value *pData = HashmapExtractNodeValue(pEntry);
-			if( pData ){
-				ph7_value *pConv = MbConvertNew(pCtx,pData,idFrom,idTo);
-				if( pConv ){
-					PH7_HashmapExtractNodeKey(pEntry,&sKey);
-					ph7_array_add_elem(pArr,&sKey,pConv);
-					PH7_MemObjRelease(&sKey);
-					ph7_context_release_value(pCtx,pConv);
-				}
-			}
-			pEntry = pEntry->pPrev; /* forward walk (reverse link) */
-		}
-		return pArr;
-	}else{
-		SyBlob sOut;
-		const char *zIn;
-		int nByte;
-		ph7_value *pVal = ph7_context_new_scalar(pCtx);
-		if( pVal == 0 ){
-			return 0;
-		}
-		zIn = ph7_value_to_string(pIn,&nByte);
-		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
-		MbConvertBuffer(pCtx,&sOut,zIn,(sxu32)nByte,idFrom,idTo);
-		ph7_value_string(pVal,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
-		SyBlobRelease(&sOut);
-		return pVal;
+	mb_detect_state sDet;
+	int i;
+	if( p->idFixed >= 0 ){
+		return p->idFixed;
 	}
+	if( p->pList->nEnc == 1 ){
+		/* ONE name is not a detection: php decodes with exactly that encoding,
+		 * which is the only way `8bit` -- a name detection never selects -- can
+		 * be a source at all (`mb_convert_encoding($s,'UTF-8','8bit')`). */
+		return MbDetectIdToConvId(p->pList->aEnc[0]);
+	}
+	SyZero(&sDet,sizeof(sDet));
+	MbDetectInit(&sDet,p->pCtx,zIn,nByte);
+	for( i = 0 ; i < p->pList->nEnc ; i++ ){
+		MbDetectConsider(&sDet,p->pList->aEnc[i]);
+	}
+	if( p->bStrict && sDet.iBestEnc >= 0 && sDet.iBestErr > 0 ){
+		ph7_context_throw_error_format(p->pCtx,PH7_CTX_WARNING,"Unable to detect character encoding");
+		return -1;
+	}
+	/* A list this detector cannot answer from (UCS-2 alone) leaves the internal
+	 * encoding standing, as having no list does. */
+	return sDet.iBestEnc < 0
+		? aMbEncName[p->pCtx->pVm->iMbEncoding].iEnc
+		: MbDetectIdToConvId(sDet.iBestEnc);
+}
+/* One string converted, as a fresh context value; 0 when it cannot be. */
+static ph7_value * MbConvertString(mb_ce_walk *p,const char *zIn,int nByte)
+{
+	ph7_value *pVal;
+	SyBlob sOut;
+	int idFrom = MbConvertSource(p,zIn,nByte);
+	if( idFrom < 0 ){
+		return 0;
+	}
+	pVal = ph7_context_new_scalar(p->pCtx);
+	if( pVal == 0 ){
+		return 0;
+	}
+	SyBlobInit(&sOut,&p->pCtx->pVm->sAllocator);
+	MbConvertBuffer(p->pCtx,&sOut,zIn,(sxu32)nByte,idFrom,p->idTo);
+	ph7_value_string(pVal,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	return pVal;
+}
+/*
+ * An array's converted copy, as php_mb_convert_encoding_recursive builds it: an
+ * element whose key or value cannot be detected is dropped; null, booleans and
+ * numbers are copied; an object (and anything else) is "Object is not
+ * supported" and dropped; a reference is read through, so the copy holds plain
+ * values. An array met inside itself is "Cannot convert recursively referenced
+ * values" and comes back empty -- this engine recursed until the stack ran out.
+ */
+static ph7_value * MbConvertArray(mb_ce_walk *p,ph7_value *pIn)
+{
+	ph7_hashmap *pMap = (ph7_hashmap *)pIn->x.pOther;
+	ph7_hashmap_node *pEntry = pMap->pFirst,*pNext = 0;
+	ph7_value *pArr = ph7_context_new_array(p->pCtx);
+	ph7_value sKey;
+	sxu32 n;
+	int i;
+	if( pArr == 0 ){
+		return 0;
+	}
+	for( i = 0 ; i < p->nPath ; i++ ){
+		if( p->apPath[i] == pMap ){
+			break;
+		}
+	}
+	if( i < p->nPath || p->nPath >= MB_CE_DEPTH ){
+		ph7_context_throw_error_format(p->pCtx,PH7_CTX_WARNING,"Cannot convert recursively referenced values");
+		return pArr;
+	}
+	p->apPath[p->nPath++] = pMap;
+	PH7_MemObjInit(p->pCtx->pVm,&sKey);
+	for( n = 0 ; n < pMap->nEntry ; n++, pEntry = pNext ){
+		ph7_value *pData = HashmapExtractNodeValue(pEntry);
+		ph7_value *pConv = 0,*pKeyConv = 0;
+		ph7_hashmap_node *pDup = 0;
+		pNext = pEntry->pPrev; /* forward walk (reverse link) */
+		if( pData == 0 ){
+			continue;
+		}
+		PH7_HashmapExtractNodeKey(pEntry,&sKey);
+		if( sKey.iFlags & MEMOBJ_STRING ){
+			pKeyConv = MbConvertString(p,(const char *)SyBlobData(&sKey.sBlob),(int)SyBlobLength(&sKey.sBlob));
+			PH7_MemObjRelease(&sKey);
+			if( pKeyConv == 0 ){
+				continue;
+			}
+		}
+		if( pData->iFlags & MEMOBJ_STRING ){
+			pConv = MbConvertString(p,(const char *)SyBlobData(&pData->sBlob),(int)SyBlobLength(&pData->sBlob));
+		}else if( pData->iFlags & MEMOBJ_HASHMAP ){
+			pConv = MbConvertArray(p,pData);
+		}else if( pData->iFlags & (MEMOBJ_NULL|MEMOBJ_BOOL|MEMOBJ_INT|MEMOBJ_REAL) ){
+			pConv = ph7_context_new_scalar(p->pCtx);
+			if( pConv ){
+				PH7_MemObjLoad(pData,pConv);
+			}
+		}else{
+			ph7_context_throw_error_format(p->pCtx,PH7_CTX_WARNING,"Object is not supported");
+		}
+		if( pConv ){
+			/* php ADDS: two keys that convert to one keep the first */
+			ph7_value *pK = pKeyConv ? pKeyConv : &sKey;
+			if( PH7_HashmapLookup((ph7_hashmap *)pArr->x.pOther,pK,&pDup) != SXRET_OK ){
+				ph7_array_add_elem(pArr,pK,pConv);
+			}
+			ph7_context_release_value(p->pCtx,pConv);
+		}
+		if( pKeyConv ){
+			ph7_context_release_value(p->pCtx,pKeyConv);
+		}else{
+			PH7_MemObjRelease(&sKey);
+		}
+	}
+	p->nPath--;
+	return pArr;
 }
 static int PH7_builtin_mb_convert_encoding(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	const char *zTo,*zFrom;
-	int nTo,nFrom,idTo,idFrom;
+	const char *zTo;
+	int nTo,idTo;
+	mb_enclist sList;
+	mb_ce_walk *pWalk;
 	ph7_value *pResult;
 	if( nArg < 2 ){
 		/* the arity guard fires first; stay defensive */
@@ -3378,54 +3476,59 @@ static int PH7_builtin_mb_convert_encoding(ph7_context *pCtx,int nArg,ph7_value 
 			"mb_convert_encoding(): Argument #2 ($to_encoding) must be a valid encoding, \"%.*s\" given",
 			nTo,zTo);
 	}
+	MbEncListInit(&sList,pCtx,"mb_convert_encoding",3,"from_encoding");
+	pWalk = (mb_ce_walk *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,sizeof(mb_ce_walk));
+	if( pWalk == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	SyZero(pWalk,sizeof(mb_ce_walk));
+	pWalk->pCtx = pCtx;
+	pWalk->pList = &sList;
+	pWalk->idTo = idTo;
+	pWalk->idFixed = -1;
+	pWalk->bStrict = PH7_VmIniGetBool(pCtx->pVm,"mbstring.strict_detection",0);
 	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
 		/* php's $from_encoding is a LIST -- an array, a comma string or `auto` --
 		 * and what it names is DETECTED over the input, not taken as given. Only a
 		 * single name was read here, so `auto` and every real list were refused;
 		 * egulias/email-validator asks for exactly `auto`, which put an unhandled
 		 * ValueError through every email validation in the ecosystem. */
-		mb_enclist sList;
-		mb_detect_state sDet;
-		const char *zSrc;
-		int nSrc,i;
-		MbEncListInit(&sList,pCtx,"mb_convert_encoding",3,"from_encoding");
 		if( MbEncListBuild(&sList,apArg[2]) == SXERR_ABORT ){
+			SyMemBackendFree(&pCtx->pVm->sAllocator,pWalk);
 			return sList.rc;
 		}
-		if( sList.nEnc == 1 ){
-			/* ONE name is not a detection: php decodes with exactly that encoding,
-			 * which is the only way `8bit` -- a name detection never selects -- can
-			 * be a source at all (`mb_convert_encoding($s,'UTF-8','8bit')`). */
-			idFrom = MbDetectIdToConvId(sList.aEnc[0]);
-		}else{
-			/* An ARRAY source has no ONE string to detect over; php picks the
-			 * encoding per element there, and this engine's element loop below
-			 * re-enters with the same list, so the empty probe simply leaves the
-			 * internal encoding standing. (Initialized on both arms: MSVC's /WX
-			 * reads the ternary as leaving nSrc untouched.) */
-			nSrc = 0;
-			zSrc = "";
-			if( !ph7_value_is_array(apArg[0]) ){
-				zSrc = ph7_value_to_string(apArg[0],&nSrc);
-			}
-			MbDetectInit(&sDet,pCtx,zSrc,nSrc);
+		if( sList.nEnc > 1 ){
+			/* php takes the byte "encodings" (8bit, binary) out of a LIST before it
+			 * detects, and a list that named nothing else names nothing at all. */
+			int i,j = 0;
 			for( i = 0 ; i < sList.nEnc ; i++ ){
-				MbDetectConsider(&sDet,sList.aEnc[i]);
+				if( sList.aEnc[i] != MB_DETECT_NEVER ){
+					sList.aEnc[j++] = sList.aEnc[i];
+				}
 			}
-			/* A list that could only name 8bit/binary leaves nothing to decode as; php
-			 * falls back on the internal encoding there, as it does with no list. */
-			idFrom = sDet.iBestEnc < 0
-				? aMbEncName[pCtx->pVm->iMbEncoding].iEnc
-				: MbDetectIdToConvId(sDet.iBestEnc);
+			sList.nEnc = j;
+			if( j == 0 ){
+				SyMemBackendFree(&pCtx->pVm->sAllocator,pWalk);
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding");
+			}
 		}
-		SXUNUSED(zFrom); SXUNUSED(nFrom);
 	}else{
 		/* php falls back to the internal encoding, which is a setting now */
-		idFrom = aMbEncName[pCtx->pVm->iMbEncoding].iEnc;
+		pWalk->idFixed = aMbEncName[pCtx->pVm->iMbEncoding].iEnc;
 	}
-	pResult = MbConvertNew(pCtx,apArg[0],idFrom,idTo);
+	if( ph7_value_is_array(apArg[0]) ){
+		pResult = MbConvertArray(pWalk,apArg[0]);
+	}else{
+		const char *zIn;
+		int nByte;
+		zIn = ph7_value_to_string(apArg[0],&nByte);
+		pResult = MbConvertString(pWalk,zIn,nByte);
+	}
+	SyMemBackendFree(&pCtx->pVm->sAllocator,pWalk);
 	if( pResult == 0 ){
-		return PH7_ContextMemoryError(pCtx);
+		ph7_result_bool(pCtx,0);   /* a string whose encoding could not be detected */
+		return PH7_OK;
 	}
 	ph7_result_value(pCtx,pResult);
 	return PH7_OK;
