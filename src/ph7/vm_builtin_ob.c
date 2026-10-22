@@ -940,6 +940,63 @@ PH7_PRIVATE int vm_builtin_ob_start(ph7_context *pCtx,int nArg,ph7_value **apArg
  * above 1 and none otherwise (1, "On", or a negative number). The value is
  * read as php reads a quantity: digits and an optional K, M or G.
  */
+/*
+ * php's output_handler, which request startup prefers to output_buffering: a
+ * buffer whose handler is the function the directive names, with no chunk size.
+ * It runs before any of the script's own code, so only a BUILT-IN function can
+ * be named; anything else is php's request-startup warning and no buffer at all.
+ * Answers 1 when the directive was set, whatever came of it.
+ */
+static int VmObStartupHandler(ph7_vm *pVm)
+{
+	VmObEntry sOb;
+	SyBlob sName;
+	const char *zName;
+	sxu32 nName,i;
+	char zLow[128];
+	SyBlobInit(&sName,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"output_handler",&sName);
+	zName = (const char *)SyBlobData(&sName);
+	nName = SyBlobLength(&sName);
+	if( nName == 0 ){
+		SyBlobRelease(&sName);
+		return 0;
+	}
+	for( i = 0 ; i < nName && i < sizeof(zLow) ; i++ ){
+		zLow[i] = (char)SyToLower(zName[i]);
+	}
+	if( nName >= sizeof(zLow) || SyHashGet(&pVm->hHostFunction,(const void *)zLow,nName) == 0 ){
+		char zMsg[320];
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"PHP Request Startup: function \"%.*s\" not found or invalid function name",
+			(int)(nName > 200 ? 200 : nName),zName);
+		PH7_VmIniRequestStartupWarning(pVm,zMsg);
+		SyBlobRelease(&sName);
+		return 1;
+	}
+	SyZero(&sOb,sizeof(sOb));
+	PH7_MemObjInit(pVm,&sOb.sCallback);
+	ph7_value_string(&sOb.sCallback,zName,(int)nName);
+	SyBlobInit(&sOb.sOB,&pVm->sAllocator);
+	sOb.iFlags = PH7_OB_STDFLAGS|PH7_OB_USER;
+	sOb.nChunk = 0;
+	sOb.nSize = VmObInitSize(&sOb);
+	SyBlobRelease(&sName);
+	if( SySetPut(&pVm->aOB,(const void *)&sOb) != SXRET_OK ){
+		PH7_MemObjRelease(&sOb.sCallback);
+		return 1;
+	}
+	{
+		ph7_output_consumer *pCons = &pVm->sVmConsumer;
+		if( pCons->xConsumer != VmObConsumer ){
+			pCons->xDef = pCons->xConsumer;
+			pCons->pDefData = pCons->pUserData;
+			pCons->xConsumer = VmObConsumer;
+			pCons->pUserData = pVm;
+		}
+	}
+	return 1;
+}
 PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm)
 {
 	VmObEntry sOb;
@@ -947,6 +1004,9 @@ PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm)
 	const char *z,*zEnd;
 	ph7_int64 iVal = 0;
 	int bNeg = 0;
+	if( SySetUsed(&pVm->aOB) == 0 && VmObStartupHandler(pVm) ){
+		return;
+	}
 	SyBlobInit(&sIni,&pVm->sAllocator);
 	PH7_VmIniGetStr(pVm,"output_buffering",&sIni);
 	z = (const char *)SyBlobData(&sIni);

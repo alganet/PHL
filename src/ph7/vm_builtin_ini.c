@@ -338,6 +338,13 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'W',zMsg);
 }
+/* ...and one raised during REQUEST startup ("PHP Request Startup: ..."), which
+ * php displays under the same rule but never forces into the log: the module is
+ * up by then, so log_errors alone decides. */
+PH7_PRIVATE void PH7_VmIniRequestStartupWarning(ph7_vm *pVm,const char *zMsg)
+{
+	IniStartupQueue(pVm,'R',zMsg);
+}
 
 static void IniStartupQueue(ph7_vm *pVm,char cKind,const char *zMsg)
 {
@@ -1337,15 +1344,12 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 		 * so a startup problem is never lost. */
 		int iDisplay = pVm->iDisplayErrors,bLog = pVm->bLogErrors;
 		/* A plain boolean, unlike display_errors: "stderr" reads as off. */
-		if( !PH7_VmIniGetBool(pVm,"display_startup_errors",1) ){
-			pVm->iDisplayErrors = PH7_DISPLAY_ERRORS_OFF;
-		}
-		if( pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF ){
-			pVm->bLogErrors = 1;
-		}
+		int bStartupShown = PH7_VmIniGetBool(pVm,"display_startup_errors",1);
 		while( z < zEnd ){
 			char cKind = z[0];
 			const char *zMsg = &z[1];
+			pVm->iDisplayErrors = bStartupShown ? iDisplay : PH7_DISPLAY_ERRORS_OFF;
+			pVm->bLogErrors = bLog || (cKind != 'R' && pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF);
 			pVm->bNoFrameLoc = 1;
 			if( cKind == 'F' ){
 				PH7_VmFatalError(pVm,"%s",zMsg);
@@ -2006,6 +2010,7 @@ PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault){
 }
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm){ (void)pVm; }
+PH7_PRIVATE void PH7_VmIniRequestStartupWarning(ph7_vm *pVm,const char *zMsg){ (void)pVm; (void)zMsg; }
 PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 	(void)pVm; (void)zName; SyBlobReset(pOut);
