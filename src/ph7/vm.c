@@ -5359,7 +5359,7 @@ PH7_PRIVATE ph7_vm_func * PH7_VmClosureDupForClone(ph7_vm *pVm,ph7_class_instanc
 		sOwn.nIdx = SXU32_HIGH;
 		if( aStatic[k].nIdx != SXU32_HIGH ){
 			ph7_value *pFrom = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aStatic[k].nIdx);
-			ph7_value *pTo = VmReserveMemObj(&(*pVm),&sOwn.nIdx);
+			ph7_value *pTo = PH7_ReserveMemObjIdx(&(*pVm),&sOwn.nIdx);
 			if( pTo ){
 				PH7_MemObjInit(pVm,pTo);
 				if( pFrom ){
@@ -6264,6 +6264,21 @@ PH7_PRIVATE ph7_value * PH7_ReserveMemObj(ph7_vm *pVm)
 	/* Set a null default value */
 	PH7_MemObjInit(&(*pVm),pObj);
 	pObj->nIdx = nIdx;
+	return pObj;
+}
+/*
+ * The same, answering the index too: a slot from the free list first. The raw
+ * reserve (VmReserveMemObj) only ever APPENDS, so a caller that took it for a
+ * slot that dies again -- a closure's static, given back with the closure; a
+ * user filter's by-reference $consumed -- never got a freed index back, and the
+ * pool grew by one value per closure per static (~90 bytes) for good.
+ */
+PH7_PRIVATE ph7_value * PH7_ReserveMemObjIdx(ph7_vm *pVm,sxu32 *pIndex)
+{
+	ph7_value *pObj = PH7_ReserveMemObj(&(*pVm));
+	if( pObj ){
+		*pIndex = pObj->nIdx;
+	}
 	return pObj;
 }
 /*

@@ -8482,7 +8482,11 @@ CalleeByName:
 				pStatic = &aStatic[n];
 				if( pStatic->nIdx == SXU32_HIGH ){
 					/* Initialize the static variables */
-					pObj = VmReserveMemObj(&(*pVm),&pStatic->nIdx);
+					/* A closure's copy takes a slot it gives back when it goes, so it
+					 * reuses one: an appended slot per closure per static is what the
+					 * pool grew by. A named function's static is reserved once. */
+					pObj = (pVmFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(&(*pVm),&pStatic->nIdx)
+						: VmReserveMemObj(&(*pVm),&pStatic->nIdx);
 					if( pObj ){
 						/* Assume a NULL initialization value */
 						PH7_MemObjInit(&(*pVm),pObj);

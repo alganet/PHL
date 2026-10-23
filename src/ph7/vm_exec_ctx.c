@@ -3812,7 +3812,8 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 		for( n = 0; n < SySetUsed(&pFunc->aStatic); ++n ){
 			ph7_vm_func_static_var *pStatic = &aStatic[n];
 			if( pStatic->nIdx == SXU32_HIGH ){
-				pVal = VmReserveMemObj(pVm, &pStatic->nIdx);
+				pVal = (pFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(pVm, &pStatic->nIdx)
+					: VmReserveMemObj(pVm, &pStatic->nIdx);
 				if( pVal == 0 ){
 					continue;
 				}

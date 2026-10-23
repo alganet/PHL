@@ -42,6 +42,14 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		VM_EXIT_ABORT;
 	}
 #endif
+	if( pInstr->iP1 & PH7_STOREREF_LISTSRC ){
+		/* The marker names THIS destructuring's source or nothing: a source that
+		 * IS a reference leaves no mark, and the previous one's must not survive
+		 * it -- its slot may be free by now and handed to the very value this
+		 * source refers to (a closure's static is), which then read as "no
+		 * reference" and refused every `&` fetch out of it. */
+		pVm->nListSrcNonRef = 0;
+	}
 	if( pInstr->iP2 == 1 ){
 		/* Member reference target: `$o->p =& $x` / `self::$s =& $x`. The
 		 * preceding OP_MEMBER (PH7_MEMBER_REF_TARGET) resolved the property slot
