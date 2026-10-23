@@ -1134,12 +1134,16 @@ PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode)
 }
 /*
  * php's is_globals_fetch(): the plain variable `$GLOBALS`, or `${'GLOBALS'}` --
- * a braced name that is one constant string is the same fetch. The name is
- * case-sensitive, as every variable name is.
+ * a braced name that is one constant string is the same fetch. php's parser
+ * folds a `.` between two literals into one (zend_ast_create_concat_op), so
+ * `${"GLOB"."ALS"}` is that string too, parentheses or not; a constant is not
+ * folded there. The name is case-sensitive, as every variable name is.
  */
 static int GenStateNodeIsGlobals(ph7_expr_node *pNode)
 {
-	SyToken *pTok,*pName;
+	SyToken *pTok,*pCur,*pLast;
+	sxu32 nOff = 0;
+	int bWantLiteral = 1;
 	if( pNode == 0 || pNode->pOp != 0 || pNode->xCode != PH7_CompileVariable ){
 		return 0;
 	}
@@ -1148,17 +1152,36 @@ static int GenStateNodeIsGlobals(ph7_expr_node *pNode)
 		return 0;
 	}
 	if( pNode->pEnd == &pTok[2] && (pTok[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
-		pName = &pTok[1];
-	}else if( pNode->pEnd == &pTok[4] && (pTok[1].nType & PH7_TK_OCB) && (pTok[3].nType & PH7_TK_CCB)
-	       && ((pTok[2].nType & PH7_TK_SSTR)
-	        || ((pTok[2].nType & PH7_TK_DSTR) && SyByteFind(pTok[2].sData.zString,pTok[2].sData.nByte,'$',0) != SXRET_OK
-	            && SyByteFind(pTok[2].sData.zString,pTok[2].sData.nByte,'\\',0) != SXRET_OK)) ){
-		pName = &pTok[2];
-	}else{
+		return pTok[1].sData.nByte == sizeof("GLOBALS")-1
+			&& SyMemcmp((const void *)pTok[1].sData.zString,(const void *)"GLOBALS",sizeof("GLOBALS")-1) == 0;
+	}
+	pLast = &pNode->pEnd[-1];
+	if( pNode->pEnd < &pTok[4] || (pTok[1].nType & PH7_TK_OCB) == 0 || (pLast->nType & PH7_TK_CCB) == 0 ){
 		return 0;
 	}
-	return pName->sData.nByte == sizeof("GLOBALS")-1
-		&& SyMemcmp((const void *)pName->sData.zString,(const void *)"GLOBALS",sizeof("GLOBALS")-1) == 0;
+	for( pCur = &pTok[2] ; pCur < pLast ; pCur++ ){
+		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_RPAREN) ){
+			continue;
+		}
+		if( bWantLiteral ){
+			const SyString *pData = &pCur->sData;
+			if( (pCur->nType & PH7_TK_SSTR) == 0
+			 && ((pCur->nType & PH7_TK_DSTR) == 0
+			  || SyByteFind(pData->zString,pData->nByte,'$',0) == SXRET_OK
+			  || SyByteFind(pData->zString,pData->nByte,'\\',0) == SXRET_OK) ){
+				return 0;
+			}
+			if( nOff + pData->nByte > sizeof("GLOBALS")-1
+			 || SyMemcmp((const void *)pData->zString,(const void *)&"GLOBALS"[nOff],pData->nByte) != 0 ){
+				return 0;
+			}
+			nOff += pData->nByte;
+		}else if( (pCur->nType & PH7_TK_OP) == 0 || pCur->sData.nByte != 1 || pCur->sData.zString[0] != '.' ){
+			return 0;
+		}
+		bWantLiteral = !bWantLiteral;
+	}
+	return !bWantLiteral && nOff == sizeof("GLOBALS")-1;
 }
 /*
  * TRUE when codegen is inside a real FUNCTION body — php's
