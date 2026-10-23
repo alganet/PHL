@@ -939,6 +939,15 @@ static int MbCp1252Encode(sxu32 cp)
 /* The little-endian spellings; the plain names read big-endian until a BOM says
  * otherwise (MbBomStart). */
 #define MbEncIsLittle(e) ((e) == MB_ENC_UCS2LE || (e) == MB_ENC_UCS4LE || (e) == MB_ENC_UTF32LE)
+/* The three names that read a leading byte-order mark. php consumes it wherever
+ * it decodes a WHOLE string -- a conversion, a case mapping, a scrub, a check, a
+ * width, a search's positions -- and writes the plain name big-endian, with no
+ * mark; its fixed-width slicers (mb_strlen, mb_substr, mb_str_split, mb_strcut)
+ * never decode, so there the mark is a unit like any other. */
+#define MbEncReadsBom(e) ((e) == MB_ENC_UCS2 || (e) == MB_ENC_UCS4 || (e) == MB_ENC_UTF32)
+static sxu32 MbBomStart(const unsigned char *z,sxu32 n,int *piEnc);
+static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 nByte,
+	int idFrom,int idTo);
 /* The bytes every character of a fixed-width encoding takes (php's WCS2/WCS4
  * flag), 0 for the others. php slices these by BYTES -- index times width,
  * clamped to the string -- so a trailing partial unit is a reachable piece of
@@ -1460,11 +1469,17 @@ struct mb_text {
  * bad-input marker an error character did -- so it is one, there. */
 #define MB_TEXT_FOLD    1
 #define MB_TEXT_SEARCH  2
+/* MB_TEXT_BOM consumes a plain name's leading byte-order mark (php decodes the
+ * whole string there). The search family consumes it too, and then slices the
+ * way php does, by the position it found used as a RAW index -- mb_strstr()
+ * cuts at position times width, mark and all -- so under MB_TEXT_SEARCH a
+ * consumed mark leaves the offsets in that index space. */
+#define MB_TEXT_BOM     4
 static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 nByte,
 	int iEnc,int bFold)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
-	sxu32 i = 0,n = 0,nLen,nSlot;
+	sxu32 i = 0,n = 0,nLen,nSlot,wRaw = 0;
 	pText->zIn = zIn;
 	pText->nByte = nByte;
 	pText->nChar = 0;
@@ -1479,6 +1494,12 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 		return PH7_ContextMemoryError(pCtx);
 	}
 	pText->aOfft = &pText->aCode[nSlot];
+	if( bFold & (MB_TEXT_BOM|MB_TEXT_SEARCH) ){
+		i = MbBomStart(z,nByte,&iEnc);
+		if( i > 0 && (bFold & MB_TEXT_SEARCH) ){
+			wRaw = MbEncFixedWidth(iEnc);
+		}
+	}
 	while( i < nByte ){
 		sxu32 cp = MbNextCode(&z[i],nByte - i,iEnc,&nLen);
 		if( (bFold & MB_TEXT_SEARCH) && cp > 0x10FFFF ){
@@ -1488,7 +1509,7 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 			cp = MbFoldCode(cp);
 		}
 		pText->aCode[n] = cp;
-		pText->aOfft[n] = i;
+		pText->aOfft[n] = wRaw ? n * wRaw : i;
 		i += nLen;
 		n++;
 	}
@@ -1759,9 +1780,11 @@ static int MbCaseTransform(ph7_context *pCtx,const char *zIn,sxu32 nByte,int iMo
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nLen,cp;
 	int bWordStart = 1,bPrevCased = 0;
+	int iDec = iEnc;   /* what the input reads as, once a byte-order mark has spoken */
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	i = MbBomStart(z,nByte,&iDec);
 	while( i < nByte ){
-		cp = MbNextCode(&z[i],nByte - i,iEnc,&nLen);
+		cp = MbNextCode(&z[i],nByte - i,iDec,&nLen);
 		i += nLen;
 		if( cp == MB_BAD_CODE ){
 			/* php substitutes '?' for an error character and leaves the word
@@ -1780,7 +1803,7 @@ static int MbCaseTransform(ph7_context *pCtx,const char *zIn,sxu32 nByte,int iMo
 		 * boundary is left exactly as it was found. */
 		MbMapOne(pCtx,&sOut,cp,
 			(iMode & ~MB_MAP_SIMPLE) == 2 ? ((bWordStart ? 2 : 0) | (iMode & MB_MAP_SIMPLE)) : iMode,iEnc,
-			(iMode == 0 || iMode == 2) && bPrevCased && !MbCasedFollows(z,i,nByte,iEnc));
+			(iMode == 0 || iMode == 2) && bPrevCased && !MbCasedFollows(z,i,nByte,iDec));
 		if( !MbIsCaseIgnorable(cp) ){
 			bPrevCased = MbIsCased(cp);
 			bWordStart = !bPrevCased;
@@ -2718,6 +2741,16 @@ static int PH7_builtin_mb_scrub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
+	if( MbEncReadsBom(iEnc) ){
+		/* A conversion to itself, literally: the mark is read and dropped and
+		 * the rest is written big-endian, as the plain name writes. */
+		SyBlob sOut;
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		MbConvertBuffer(pCtx,&sOut,zIn,(sxu32)nByte,iEnc,iEnc);
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
 	{
 		/* php's scrub is a conversion from the encoding to itself, and every
 		 * error character it replaces counts toward mb_get_info('illegal_chars'). */
@@ -2760,6 +2793,7 @@ static int MbBufferIsValid(const char *zIn,sxu32 nByte,int iEnc)
 	if( iEnc == MB_ENC_LATIN1 || iEnc == MB_ENC_CP1252 ){
 		return 1;   /* every byte is a character of both */
 	}
+	i = MbBomStart(z,nByte,&iEnc);
 	while( i < nByte ){
 		if( MbNextCode(&z[i],nByte - i,iEnc,&nLen) == MB_BAD_CODE ){
 			return 0;
@@ -2830,6 +2864,7 @@ static int PH7_builtin_mb_strwidth(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	z = (const unsigned char *)zIn;
+	i = MbBomStart(z,(sxu32)nByte,&iEnc);
 	while( i < (sxu32)nByte ){
 		cp = MbNextCode(&z[i],(sxu32)nByte - i,iEnc,&nLen);
 		i += nLen;
@@ -2920,7 +2955,11 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * (invalid lead / truncated / bad continuation / over-long / surrogate), or a
 	 * byte over 0x7F under ASCII. Under a one-byte encoding whose code point IS
 	 * the byte there is no such thing, so mb_ord("\xff","8bit") is 255. */
-	cp = MbNextCode(z,(sxu32)nByte,iEnc,&nLen);
+	{
+		/* the first character after a byte-order mark; a mark alone is none */
+		sxu32 iSkip = MbBomStart(z,(sxu32)nByte,&iEnc);
+		cp = iSkip < (sxu32)nByte ? MbNextCode(&z[iSkip],(sxu32)nByte - iSkip,iEnc,&nLen) : MB_BAD_CODE;
+	}
 	if( cp == MB_BAD_CODE ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -5106,7 +5145,7 @@ static void MbNumentAppendAscii(ph7_context *pCtx,SyBlob *pOut,const char *z,int
 PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const unsigned char *z;
-	int nByte = 0,iEnc,bHex;
+	int nByte = 0,iEnc,iDec,bHex;
 	sxu32 *aMap,nMap = 0,i = 0,nLen,k;
 	sxi32 rc;
 	SyBlob sOut;
@@ -5125,8 +5164,10 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 	}
 	bHex = nArg > 3 && ph7_value_to_bool(apArg[3]);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	iDec = iEnc;
+	i = MbBomStart(z,(sxu32)nByte,&iDec);
 	while( i < (sxu32)nByte ){
-		sxu32 cp = MbNextCode(&z[i],(sxu32)nByte - i,iEnc,&nLen);
+		sxu32 cp = MbNextCode(&z[i],(sxu32)nByte - i,iDec,&nLen);
 		int bConv = 0;
 		i += nLen;
 		if( cp == MB_BAD_CODE ){
@@ -5199,7 +5240,7 @@ PH7_PRIVATE int PH7_builtin_mb_decode_numericentity_f(ph7_context *pCtx,int nArg
 	if( aMap == 0 ){
 		return rc;
 	}
-	if( (rc = MbTextDecode(pCtx,&sText,zIn,(sxu32)nByte,iEnc,FALSE)) != PH7_OK ){
+	if( (rc = MbTextDecode(pCtx,&sText,zIn,(sxu32)nByte,iEnc,MB_TEXT_BOM)) != PH7_OK ){
 		return rc;
 	}
 	a = sText.aCode;
