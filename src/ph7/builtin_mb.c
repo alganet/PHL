@@ -2720,6 +2720,165 @@ static int PH7_builtin_mb_convert_case(ph7_context *pCtx,int nArg,ph7_value **ap
 			aTransform[iMode & 3] | ((iMode & 4) ? MB_MAP_SIMPLE : 0),iEnc);
 	}
 }
+/*
+ * string mb_convert_kana(string $string, string $mode = "KV", ?string $encoding = null)
+ *
+ * php's flag letters, bit i of the mode being "ARNSKHMCarnskhmcV"[i]: the upper
+ * half widens (A all, R letters, N digits, S space, K and H halfwidth kana to
+ * fullwidth katakana or hiragana, M the quotation marks and yen, C hiragana to
+ * katakana), the lower half narrows the same sets (c katakana to hiragana), and
+ * V glues a halfwidth kana to the voiced mark after it under K or H. The
+ * conversions themselves are the generated table: a code point becomes what the
+ * one selected flag covering it makes of it (two flags that cover the same one
+ * agree), and only the glue reads the code point after.
+ */
+#include "builtin_mb_kana.h"
+#define MB_KANA_V       0x10000
+#define MB_KANA_K       0x0010
+#define MB_KANA_H       0x0020
+#define MB_KANA_C       0x0080
+#define MB_KANA_LK      0x1000
+#define MB_KANA_LH      0x2000
+#define MB_KANA_LC      0x8000
+static sxu32 MbKanaOne(sxu32 cp,int iMask,sxu32 *pSecond)
+{
+	int lo = 0,hi = (int)(sizeof(aMbKana)/sizeof(aMbKana[0])) - 1;
+	*pSecond = 0;
+	if( cp > 0xFFFF ){
+		return cp;
+	}
+	while( lo < hi ){
+		int mid = (lo + hi) / 2;
+		if( aMbKana[mid].iCp < cp ){
+			lo = mid + 1;
+		}else{
+			hi = mid;
+		}
+	}
+	for( ; lo < (int)(sizeof(aMbKana)/sizeof(aMbKana[0])) && aMbKana[lo].iCp == cp ; lo++ ){
+		if( aMbKana[lo].iMask & iMask ){
+			*pSecond = aMbKana[lo].iOut2;
+			return aMbKana[lo].iOut1;
+		}
+	}
+	return cp;
+}
+static sxu32 MbKanaGlue(sxu32 cp,sxu32 iMark,int iMask)
+{
+	sxu32 i;
+	for( i = 0 ; i < sizeof(aMbKanaGlue)/sizeof(aMbKanaGlue[0]) ; i++ ){
+		if( aMbKanaGlue[i].iKana == cp && aMbKanaGlue[i].iMark == iMark ){
+			return (iMask & MB_KANA_K) ? aMbKanaGlue[i].iK : aMbKanaGlue[i].iH;
+		}
+	}
+	return 0;
+}
+static int PH7_builtin_mb_convert_kana(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char zFlags[] = "ARNSKHMCarnskhmcV";
+	const char *zIn;
+	int nByte,iEnc,iMask = MB_KANA_K | MB_KANA_V,rc;
+	mb_text sIn,sOut;
+	sxu32 i,n;
+	if( nArg < 1 ){
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	if( nArg > 1 ){
+		int nMode,k;
+		const char *zMode = ph7_value_to_string(apArg[1],&nMode);
+		iMask = 0;
+		for( k = 0 ; k < nMode ; k++ ){
+			char c = zMode[k];
+			sxu32 iAt;
+			if( c == 0 ){
+				/* php formats the flag with %c into a C string, which ends at
+				 * a NUL flag: the message stops at its opening quote */
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mb_convert_kana(): Argument #2 ($mode) contains invalid flag: '");
+			}
+			if( SyByteFind(zFlags,sizeof(zFlags) - 1,c,&iAt) != SXRET_OK ){
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"mb_convert_kana(): Argument #2 ($mode) contains invalid flag: '%c'",c);
+			}
+			iMask |= 1 << (int)iAt;
+			if( c == 'A' ){
+				iMask |= 0x0006;   /* all, and so letters and digits */
+			}else if( c == 'a' ){
+				iMask |= 0x0600;
+			}
+		}
+		/* php refuses a mode that converts a set both ways, naming the first
+		 * such pair it finds -- as the A/a it was written with when that is
+		 * how the letters or digits got selected */
+		if( ((iMask & 0xFF00) >> 8) & iMask ){
+			int iBad = ((iMask & 0xFF00) >> 8) & iMask,b;
+			char c1,c2;
+			for( b = 0 ; (iBad & 1) == 0 ; iBad >>= 1,b++ );
+			c1 = zFlags[b];
+			c2 = zFlags[b + 8];
+			if( (c1 == 'R' || c1 == 'N') && (iMask & 0x0001) ){
+				c1 = 'A';
+			}
+			if( (c2 == 'r' || c2 == 'n') && (iMask & 0x0100) ){
+				c2 = 'a';
+			}
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_convert_kana(): Argument #2 ($mode) must not combine '%c' and '%c' flags",c1,c2);
+		}
+		if( (iMask & MB_KANA_H) && (iMask & MB_KANA_K) ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_convert_kana(): Argument #2 ($mode) must not combine 'H' and 'K' flags");
+		}
+		if( (iMask & (MB_KANA_LH|MB_KANA_LK)) && (iMask & (MB_KANA_C|MB_KANA_LC)) ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_convert_kana(): Argument #2 ($mode) must not combine '%c' and '%c' flags",
+				(iMask & MB_KANA_LH) ? 'h' : 'k',(iMask & MB_KANA_C) ? 'C' : 'c');
+		}
+	}
+	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_convert_kana",3);
+	if( iEnc < 0 ){
+		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_convert_kana,0);
+	}
+	zIn = ph7_value_to_string(apArg[0],&nByte);
+	SyZero(&sIn,sizeof(sIn));
+	if( (rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,MB_TEXT_BOM)) != PH7_OK ){
+		return rc;
+	}
+	/* a narrowed kana may come out as two code points */
+	SyZero(&sOut,sizeof(sOut));
+	sOut.aCode = (sxu32 *)ph7_context_alloc_chunk(pCtx,
+		(unsigned int)((sIn.nChar * 2 + 1) * sizeof(sxu32)),FALSE,TRUE);
+	if( sOut.aCode == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	for( i = 0,n = 0 ; i < sIn.nChar ; i++ ){
+		sxu32 cp = sIn.aCode[i],cp2;
+		if( cp == MB_BAD_CODE ){
+			sOut.aCode[n++] = cp;
+			continue;
+		}
+		if( (iMask & MB_KANA_V) && (iMask & (MB_KANA_K|MB_KANA_H)) && i + 1 < sIn.nChar
+		 && (sIn.aCode[i + 1] == 0xFF9E || sIn.aCode[i + 1] == 0xFF9F) ){
+			sxu32 g = MbKanaGlue(cp,sIn.aCode[i + 1],iMask);
+			if( g ){
+				sOut.aCode[n++] = g;
+				i++;
+				continue;
+			}
+		}
+		sOut.aCode[n++] = MbKanaOne(cp,iMask,&cp2);
+		if( cp2 ){
+			sOut.aCode[n++] = cp2;
+		}
+	}
+	sOut.nChar = n;
+	MbResultCodes(pCtx,&sOut,0,n,iEnc);
+	return PH7_OK;
+}
 /* Shared search core: returns the character index of a match, or -1.
  *
  * iOfftCp is the LOWEST character index a match may start at; iMaxCp the highest,
@@ -7741,6 +7900,7 @@ static int PH7_builtin_mb_output_handler(ph7_context *pCtx,int nArg,ph7_value **
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_mb_decode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_decode_mimeheader(pCtx,nArg,apArg); }
+PH7_PRIVATE int PH7_builtin_mb_convert_kana_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_convert_kana(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_output_handler_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_output_handler(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_send_mail_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_send_mail(pCtx,nArg,apArg); }
 PH7_PRIVATE int PH7_builtin_mb_encode_mimeheader_f(ph7_context *pCtx,int nArg,ph7_value **apArg){ return PH7_builtin_mb_encode_mimeheader(pCtx,nArg,apArg); }

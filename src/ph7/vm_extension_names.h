@@ -445,6 +445,7 @@ static const VmExtName aExtFunc[] = {
 	{"mb_strimwidth",PH7_EXT_MBSTRING}, {"mb_convert_encoding",PH7_EXT_MBSTRING},
 	{"mb_convert_variables",PH7_EXT_MBSTRING},
 	{"mb_decode_mimeheader",PH7_EXT_MBSTRING},
+	{"mb_convert_kana",PH7_EXT_MBSTRING},
 	{"mb_encode_mimeheader",PH7_EXT_MBSTRING},
 	{"mb_send_mail",PH7_EXT_MBSTRING},
 	{"mb_output_handler",PH7_EXT_MBSTRING},
