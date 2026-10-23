@@ -1316,7 +1316,19 @@ static sxu32 MbTurkishCase(sxu32 cp,int iMode)
 #define MB_ENC_SJIS    5
 /* Does iEnc spend more than one byte on some character? The one-byte encodings
  * answer every length question by counting bytes; these two have to walk. */
-#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS)
+/*
+ *   EUC-KR   KS X 1001 as a 0xA1..0xFE pair, and
+ *   UHC      (CP949) its superset: the same cells, plus lead 0x81..0xFE with
+ *            trail 0x41..0xFE beyond them. Both cut from php's mbstring by
+ *            build-aux/gen_mb_kr.php; a lead owns its trail as the JIS pair's
+ *            does, except the runs where php errs on the lead alone and reads
+ *            the trail again (aMbKr*Alone).
+ */
+#define MB_ENC_EUCKR   40
+#define MB_ENC_UHC     41
+#define MbEncIsKr(e)    ((e) == MB_ENC_EUCKR || (e) == MB_ENC_UHC)
+#include "builtin_mb_kr.h"
+#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e))
 /*
  * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
  * so a length is the byte count halved and an offset doubles -- php never
@@ -1423,10 +1435,70 @@ static int MbJisIsLead(int iEnc,unsigned char c)
 }
 /* One EUC-JP or Shift_JIS character as a code point, MB_BAD_CODE for a sequence
  * the encoding does not carry; *pLen is the bytes it spans either way. */
+static sxu32 MbKrDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
+{
+	const unsigned char (*aAlone)[3] = iEnc == MB_ENC_UHC ? aMbKrUhcAlone : aMbKrEucAlone;
+	sxu32 nAlone = iEnc == MB_ENC_UHC ? SX_ARRAYSIZE(aMbKrUhcAlone) : SX_ARRAYSIZE(aMbKrEucAlone);
+	sxu32 k,cp = 0;
+	unsigned char l = z[0],t;
+	*pLen = 1;
+	if( l < 0x80 ){
+		return (sxu32)l;
+	}
+	if( n < 2 ){
+		return MB_BAD_CODE;   /* a lead with nothing after it */
+	}
+	t = z[1];
+	for( k = 0 ; k < nAlone ; k++ ){
+		if( aAlone[k][0] == l && t >= aAlone[k][1] && t <= aAlone[k][2] ){
+			return MB_BAD_CODE;   /* the lead alone; the trail is read again */
+		}
+	}
+	*pLen = 2;
+	if( l >= MB_KR_LEAD0 && l <= MB_KR_LEAD1 && t >= MB_KR_TRAIL0 && t <= MB_KR_TRAIL1
+	 && (iEnc == MB_ENC_UHC || (l >= 0xA1 && t >= 0xA1)) ){
+		cp = aMbKrDecode[(l - MB_KR_LEAD0) * MB_KR_NCOL + (t - MB_KR_TRAIL0)];
+	}
+	return cp ? cp : MB_BAD_CODE;
+}
+/* ...and back, by binary search of the encoder index; EUC-KR takes only the
+ * cells inside its own range. */
+static int MbKrEncode(sxu32 cp,int iEnc,unsigned char *zOut)
+{
+	sxu32 lo = 0,hi = SX_ARRAYSIZE(aMbKrEncode);
+	if( cp < 0x80 ){
+		zOut[0] = (unsigned char)cp;
+		return 1;
+	}
+	while( lo < hi ){
+		sxu32 mid = lo + (hi - lo) / 2;
+		sxu32 v = aMbKrDecode[aMbKrEncode[mid]];
+		if( v == cp ){
+			sxu32 iCell = aMbKrEncode[mid];
+			unsigned char l = (unsigned char)(MB_KR_LEAD0 + iCell / MB_KR_NCOL);
+			unsigned char t = (unsigned char)(MB_KR_TRAIL0 + iCell % MB_KR_NCOL);
+			if( iEnc == MB_ENC_EUCKR && (l < 0xA1 || t < 0xA1) ){
+				return 0;
+			}
+			zOut[0] = l;
+			zOut[1] = t;
+			return 2;
+		}
+		if( v < cp ){
+			lo = mid + 1;
+		}else{
+			hi = mid;
+		}
+	}
+	return 0;
+}
 static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 {
 	sxu32 cp;
 	int iRow,iCell;
+	if( MbEncIsKr(iEnc) ){
+		return MbKrDecode(z,n,iEnc,pLen);   /* the wide kind's other tables */
+	}
 	*pLen = 1;
 	if( z[0] < 0x80 ){
 		return (sxu32)z[0];
@@ -1484,6 +1556,9 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 {
 	int iRow,iCell,iByte,h;
+	if( MbEncIsKr(iEnc) ){
+		return MbKrEncode(cp,iEnc,zOut);
+	}
 	if( cp < 0x80 ){
 		zOut[0] = (unsigned char)cp;
 		return 1;
@@ -1578,6 +1653,8 @@ static const char *const azMbAliasCp1252[] = { "cp1252", 0 };
 #ifdef PH7_ENABLE_JIS
 static const char *const azMbAliasEucJp[]  = { "EUC", "EUC_JP", "eucJP", "x-euc-jp", 0 };
 static const char *const azMbAliasSjis[]   = { "x-sjis", "SHIFT-JIS", 0 };
+static const char *const azMbAliasEucKr[]  = { "EUC_KR", "eucKR", "x-euc-kr", 0 };
+static const char *const azMbAliasUhc[]    = { "CP949", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -1660,6 +1737,11 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "KOI8-U", MB_ENC_SB_FIRST + 17, azMbAliasSbKoi8U }
 	,{ "ArmSCII-8", MB_ENC_SB_FIRST + 18, azMbAliasSbArmscii8 }
 	,{ "CP850", MB_ENC_SB_FIRST + 19, azMbAliasSbCP850 }
+#ifdef PH7_ENABLE_JIS
+	/* the Korean pair, last for the reason the JIS rows give above */
+	,{ "EUC-KR", MB_ENC_EUCKR, azMbAliasEucKr }
+	,{ "UHC", MB_ENC_UHC, azMbAliasUhc }
+#endif
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
  * PHL's modelled set. The canonical name and every alias above, case-insensitive.
@@ -3962,6 +4044,7 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 #define MB_DETECT_UTF16 16   /* ...and UTF-16's */
 #define MB_DETECT_UTF7  19   /* ...and UTF-7, UTF7-IMAP */
 #define MB_DETECT_SB    21   /* the twenty table pages, scored as ISO-8859-1 is */
+#define MB_DETECT_KR    41   /* EUC-KR, UHC: scored by a walk, as the JIS pair is */
 #define MbDetectIsWide(enc)  ((enc) >= MB_DETECT_UCS2 && (enc) <= MB_DETECT_UTF7 + 1)
 static int MbAsciiErrors(const unsigned char *z,int n)
 {
@@ -4036,6 +4119,10 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_SB+17
 	,MB_DETECT_SB+18
 	,MB_DETECT_SB+19
+#ifdef PH7_ENABLE_JIS
+	,MB_DETECT_KR      /* EUC-KR */
+	,MB_DETECT_KR+1    /* UHC */
+#endif
 };
 static int MbDetectEncId(const char *z,int n)
 {
@@ -4052,10 +4139,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "UTF-16", "UTF-16BE", "UTF-16LE"
 	, "UTF-7", "UTF7-IMAP"
 	, "Windows-1254", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "Windows-1251", "CP866", "KOI8-R", "KOI8-U", "ArmSCII-8", "CP850"
+	, "EUC-KR", "UHC"   /* ids 41 and 42: produced only by a JIS build */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 41
+#define MB_DETECT_SLOTS 43
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -4113,6 +4201,10 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect >= MB_DETECT_SB && iDetect < MB_DETECT_SB + 20 ){
 		return MB_ENC_SB_FIRST + (iDetect - MB_DETECT_SB);
 	}
+#ifdef PH7_ENABLE_JIS
+	if( iDetect == MB_DETECT_KR ){ return MB_ENC_EUCKR; }
+	if( iDetect == MB_DETECT_KR + 1 ){ return MB_ENC_UHC; }
+#endif
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
 	if( iDetect == 6 ){ return MB_ENC_SJIS; }
@@ -4291,10 +4383,12 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 	}
 #ifdef PH7_ENABLE_JIS
 	{
-		/* The two wide candidates have to be walked: their error count and their
+		/* The wide candidates have to be walked: their error count and their
 		 * character count are the same walk, and neither is the byte count. */
-		int j;
-		for( j = 5 ; j <= 6 ; j++ ){
+		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1 };
+		int w;
+		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
+			int j = aWide[w];
 			int iEnc = MbDetectIdToConvId(j);
 			const unsigned char *z = (const unsigned char *)zIn;
 			sxu32 i = 0,nLen,nErr = 0,nCp = 0;
@@ -4375,7 +4469,11 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 #endif
 		"Windows-1252", "Windows-1254", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4",
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
-		"ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "Windows-1251", "CP866",
+		"ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16",
+#ifdef PH7_ENABLE_JIS
+		"EUC-KR", "UHC",
+#endif
+		"Windows-1251", "CP866",
 		"KOI8-R", "KOI8-U", "ArmSCII-8", "CP850" };
 	ph7_value *pArray, *pName;
 	int i;
