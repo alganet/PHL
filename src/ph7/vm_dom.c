@@ -7233,6 +7233,35 @@ DOM_METHOD(vm_builtin_DOMDocument_load)
  * (where loadXML stamps the working directory), and there is no well-formedness
  * to fail on, so the answer is true for anything that is not empty.
  */
+/*
+ * php's sequence for an HTML parse, not htmlReadMemory(): a context made over
+ * the bytes, the options applied only when there are any, then
+ * htmlParseDocument(). The two disagree on a document that declares no charset:
+ * libxml 2.9's reader takes its non-ASCII bytes as UTF-8, while php's sequence
+ * reads them as ISO-8859-1, so `<p>é</p>` is `Ã©` in php. (php also resets the
+ * context's inherited parser flags first; nothing here moves libxml's global
+ * defaults, so a fresh context already holds them.) A file's path is the
+ * input's name, which is what stamps the document's URI.
+ */
+static xmlDocPtr DomHtmlParse(const char *zSrc,int nSrc,const char *zUrl,int iOpts)
+{
+	htmlParserCtxtPtr pParser = htmlCreateMemoryParserCtxt(zSrc,nSrc);
+	xmlDocPtr pDoc;
+	if( pParser == 0 ){
+		return 0;
+	}
+	if( zUrl && pParser->input && pParser->input->filename == 0 ){
+		pParser->input->filename = (char *)xmlStrdup((const xmlChar *)zUrl);
+	}
+	if( iOpts ){
+		htmlCtxtUseOptions(pParser,iOpts);
+	}
+	htmlParseDocument(pParser);
+	pDoc = pParser->myDoc;
+	pParser->myDoc = 0;
+	htmlFreeParserCtxt(pParser);
+	return pDoc;
+}
 static int DomLoadHtml(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -7275,8 +7304,8 @@ static int DomLoadHtml(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile)
 	}
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	if( SyBlobLength(&sBody) > 0 ){
-		pDoc = htmlReadMemory((const char *)SyBlobData(&sBody),(int)SyBlobLength(&sBody),
-			bFile ? (const char *)SyBlobData(&sPath) : 0,0,iOpts);
+		pDoc = DomHtmlParse((const char *)SyBlobData(&sBody),(int)SyBlobLength(&sBody),
+			bFile ? (const char *)SyBlobData(&sPath) : 0,iOpts);
 	}else{
 		/* An empty FILE is still a document here, unlike on the XML side: php's
 		 * HTML parser says `Document is empty` and hands back the DTD-only
@@ -7312,8 +7341,10 @@ DOM_METHOD(vm_builtin_DOMDocument_loadHTMLFile)
  * whole-document one (a node's output has no declaration to drop). Every other
  * bit of `$options` is ignored, unknown ones included. php spells the first one
  * with libxml's library-wide switch; this file asks for it per dump instead,
- * which says the same thing without touching global state (and without the
- * deprecated symbol: the MSVC gate refuses it under /WX).
+ * which says the same thing without touching global state -- except where the
+ * document itself is the node (DomDumpDocAsNode), whose call has no save
+ * context to ask, and which sets the switch around it with the deprecation
+ * warning silenced.
  *
  * Both dumps therefore run through libxml's save API. The DOCUMENT's goes out
  * in the encoding its declaration names -- which is also how a document whose
