@@ -2125,6 +2125,7 @@ static int vm_builtin_socket_export_stream(ph7_context *pCtx,int nArg,ph7_value 
 		return PH7_ContextMemoryError(pCtx);
 	}
 	pSock->pStream = (void *)pDev;
+	pDev->bHeld = 1;   /* socket_close() reaches it through the record */
 	pSock->bExported = 1;
 	ph7_result_resource(pCtx,pDev);
 	return PH7_OK;
@@ -2171,6 +2172,7 @@ static int vm_builtin_socket_import_stream(ph7_context *pCtx,int nArg,ph7_value 
 	 * behind the handle a script is still holding. */
 	pRec->pOwner = pThis;
 	pRec->pStream = (void *)pDev;
+	pDev->bHeld = 1;
 	pRec->bExported = 1;
 	PH7_NativeResultObject(pCtx,pThis);
 	return PH7_OK;

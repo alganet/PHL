@@ -29,6 +29,8 @@ struct phl_xmlwriter {
 	xmlBufferPtr pBuf;   /* non-NULL for openMemory writers */
 	io_private *pDev;    /* non-NULL for openUri/toUri/toStream writers */
 	int bOwnDev;         /* this writer opened pDev, so its close closes it */
+	int bCountDev;       /* toStream(): it holds a count on the script's stream,
+	                      * as php's writer holds the zval, given back when it goes */
 	int bIoFailed;       /* the last verb's write to pDev failed (see XwRun) */
 	ph7_class_instance *pOwner; /* the object whose slot holds it: the one whose
 	                             * death flushes it (see XmlWriterInstanceRelease) */
@@ -131,11 +133,18 @@ static int XmlWriterIoClose(void *pUser)
  */
 static void XmlWriterFlushAndDetach(phl_xmlwriter *pXw)
 {
+	io_private *pCounted = pXw->bCountDev ? pXw->pDev : 0;
 	xmlSetStructuredErrorFunc(0,XmlWriterSilentError);
 	if( pXw->pWriter ){
 		xmlTextWriterFlush(pXw->pWriter);
 	}
 	XmlWriterIoClose((void *)pXw);
+	if( pCounted ){
+		/* Only here, never from the registry sweep: by then the stream may be
+		 * gone with the rest of the VM. Letting go may close and free it. */
+		pXw->bCountDev = 0;
+		PH7_StreamValueUnref((void *)pCounted);
+	}
 	xmlSetStructuredErrorFunc(0,0);
 	pXw->pOwner = 0;
 }
@@ -652,6 +661,11 @@ static int vm_builtin_xw_to_stream(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pXw = XmlWriterOpenDevice(pCtx->pVm,pDev,FALSE);
 	if( pXw == 0 ){
 		return PH7_ContextMemoryError(pCtx);
+	}
+	/* php's writer holds the stream: dropping the script's last copy must not
+	 * close it under the writer. */
+	if( PH7_StreamValueRef((void *)pDev) ){
+		pXw->bCountDev = 1;
 	}
 	return XmlWriterFactory(pCtx,pXw);
 }

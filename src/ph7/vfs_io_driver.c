@@ -2895,7 +2895,12 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	pProc->pid = (int)pid;
 	pProc->running = 1;
 	pProc->exit_code = 0;
-	for( i = 0 ; i < nEnd ; ++i ){ pProc->apPipe[i] = apEnd[i]; }
+	for( i = 0 ; i < nEnd ; ++i ){
+		pProc->apPipe[i] = apEnd[i];
+		if( apEnd[i] ){
+			apEnd[i]->bHeld = 1;   /* proc_close() reaches it through this pointer */
+		}
+	}
 	pProc->nPipe = nEnd;
 	ph7_result_resource(pCtx,pProc);
 	(void)rc;

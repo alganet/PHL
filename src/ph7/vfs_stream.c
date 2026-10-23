@@ -2414,8 +2414,10 @@ PH7_PRIVATE int PH7_builtin_closedir(ph7_context *pCtx,int nArg,ph7_value **apAr
 	MarkIOPrivateClosed(pDev);
 	if( pCtx->pVm->pLastDir == (void *)pDev ){
 		/* php's fallback is the last opened stream, not the last LIVE one: once
-		 * it is closed, readdir() with no argument is "No resource supplied". */
+		 * it is closed, readdir() with no argument is "No resource supplied".
+		 * Its hold goes with it; the caller's own value still names it. */
 		pCtx->pVm->pLastDir = 0;
+		PH7_StreamValueUnref((void *)pDev);
 	}
 	return PH7_OK;
  }
@@ -2567,7 +2569,16 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 		/* php remembers this one as the "last opened directory stream", which is
 		 * what readdir()/rewinddir()/closedir() reach for when they are given
 		 * null. Only opendir() sets it; dir() goes through here too. */
-		pCtx->pVm->pLastDir = (void *)pDev;
+		/* ...and HOLDS it, as php's default_dir does (GC_ADDREF): the
+		 * previous one is let go, which may be what closes it. */
+		{
+			void *pOld = pCtx->pVm->pLastDir;
+			PH7_StreamValueRef(pDev);
+			pCtx->pVm->pLastDir = (void *)pDev;
+			if( pOld ){
+				PH7_StreamValueUnref(pOld);
+			}
+		}
 		/* Return the handle as a resource */
 		ph7_result_resource(pCtx,pDev);
 	}
@@ -4705,6 +4716,8 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 	/* No ph7_value names it yet: the opener's own result value takes the first
 	 * count, and a handle a NON-value holder keeps takes one of its own. */
 	pOut->nValRef = 0;
+	pOut->pOwnerVm = pVm;
+	pOut->bHeld = 0;
 	/* Set the magic number */
 	pOut->iMagic = IO_PRIVATE_MAGIC;
 }
@@ -4730,7 +4743,36 @@ static io_private * ResCountedHead(void *pResource)
 	 || pDev->iMagic == STREAM_BRIGADE_MAGIC ){
 		return pDev;
 	}
+	if( pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC && pDev->pOwnerVm ){
+		/* A closed STREAM stays counted, so its last value can free it. (A
+		 * process handle stamped closed carries no owner and stays out.) */
+		return pDev;
+	}
 	return 0;
+}
+/*
+ * The last value naming a closed stream is gone: give the struct back. php's
+ * stream is freed with its last reference; this one used to be kept stamped
+ * closed for good, so every fopen()/opendir()/tmpfile() of a run held ~350
+ * bytes to the end of it. A persistent stream, one a non-value holder keeps
+ * (bHeld) and one with no owning VM are left as they were.
+ */
+static void StreamFreeClosed(io_private *pDev)
+{
+	ph7_vm *pVm = pDev->pOwnerVm;
+	if( pVm == 0 || pDev->bHeld || pDev->bPersist || pDev->iMagic != IO_PRIVATE_CLOSED_MAGIC ){
+		return;
+	}
+	if( pDev->pCtxRes ){
+		/* the context this handle held a count on */
+		void *pCtxRes = pDev->pCtxRes;
+		pDev->pCtxRes = 0;
+		PH7_StreamValueUnref(pCtxRes);
+	}
+	PH7_VmResourceForget(pVm,(void *)pDev);
+	pDev->iHead = 0;
+	pDev->iMagic = 0x2126;
+	SyMemBackendFree(&pVm->sAllocator,pDev);
 }
 /*
  * Take one reference on a counted resource for a ph7_value that now names it.
@@ -4793,6 +4835,11 @@ PH7_PRIVATE void PH7_StreamValueUnref(void *pResource)
 		PH7_StreamFilterValueGone(pDev);
 		return;
 	}
+	if( pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC ){
+		/* closed already (fclose(), closedir()): nothing left but the struct */
+		StreamFreeClosed(pDev);
+		return;
+	}
 	if( pDev->bPersist || pDev->pStream == 0 ){
 		return;
 	}
@@ -4807,6 +4854,7 @@ PH7_PRIVATE void PH7_StreamValueUnref(void *pResource)
 		PH7_StreamCloseHandle(pDev->pStream,pDev->pHandle);
 	}
 	MarkIOPrivateClosed(pDev);
+	StreamFreeClosed(pDev);
 }
 /*
  * Record what the opener was asked for, for stream_get_meta_data()'s `uri` and

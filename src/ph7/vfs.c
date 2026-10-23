@@ -5711,6 +5711,7 @@ static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		SetIOPrivateOpenedAs(pDev,ph7_value_to_string(pPath,0),nDir,"r+b",3);
 		pDev->pUnlinkVm = pCtx->pVm;
 		SySetPut(&pCtx->pVm->aTmpFile,(const void *)&pDev);
+		pDev->bHeld = 1;   /* the list keeps the pointer for the end of the run */
 		ph7_result_resource(pCtx,pDev);
 	}
 	SyBlobRelease(&sDir);

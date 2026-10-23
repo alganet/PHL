@@ -7491,6 +7491,14 @@ struct io_private
 	 * Only a live io_private (iMagic == IO_PRIVATE_MAGIC) carries one: every
 	 * other resource kind shares this header's magic word and nothing else. */
 	sxi32 nValRef;
+	/* The VM it was made in: the struct goes back to that VM's allocator, and
+	 * its resource number out of that VM's registry, when its last value does. */
+	ph7_vm *pOwnerVm;
+	/* A holder that is not a ph7_value keeps a raw pointer to it -- a process
+	 * record's pipe, an exported socket, an XMLWriter target, the tmpfile()
+	 * list -- so it is closed as always but never FREED: that holder has no
+	 * count to say it is done with it. */
+	sxu8 bHeld;
 };
 #define IO_PRIVATE_MAGIC 0xFEAC14
 /* io_private.iHead: "the bytes at this pointer really are an io_private". */
