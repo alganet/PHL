@@ -99,19 +99,32 @@ PH7_PRIVATE void PH7_CurlMultiVmSweep(ph7_vm *pVm)
 }
 /*
  * The object is going away: tear the set down now rather than at VM reset, so
- * a script that drops its last reference releases the sockets there. The shell
- * stays on the registry (the sweep frees it) because the slot is still
- * reachable while the instance is being torn down.
+ * a script that drops its last reference releases the sockets there -- and
+ * free the shell with it, once the slot no longer names it (the slot is still
+ * reachable while the instance is being torn down). It used to wait for the
+ * sweep, so every multi a run made kept its record to the end.
  */
 static void CurlMultiInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_curlm *pMulti = (phl_curlm *)PH7_CurlSlotOf(pThis);
-	SXUNUSED(pVm);
+	phl_curlm *pCur,*pPrev = 0;
 	if( pMulti == 0 || pMulti->pOwner != pThis ){
 		return;
 	}
 	CurlMultiFree(pMulti);
 	pMulti->pOwner = 0;
+	for( pCur = (phl_curlm *)pVm->pCurlMultis ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pMulti ){
+			if( pPrev ){
+				pPrev->pNext = pMulti->pNext;
+			}else{
+				pVm->pCurlMultis = (void *)pMulti->pNext;
+			}
+			PH7_CurlBlankSlot(pThis);
+			SyMemBackendFree(&pVm->sAllocator,pMulti);
+			break;
+		}
+	}
 }
 /*
  * The CurlMultiHandle argument of every verb. The signature table has already
@@ -683,7 +696,6 @@ PH7_PRIVATE void PH7_CurlShareVmSweep(ph7_vm *pVm)
 static void CurlShareInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_curlsh *pSh = (phl_curlsh *)PH7_CurlSlotOf(pThis);
-	SXUNUSED(pVm);
 	if( pSh == 0 || pSh->pOwner != pThis ){
 		return;
 	}
@@ -697,6 +709,22 @@ static void CurlShareInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 		/* CURLSHE_IN_USE says a transfer still names it: leave it to the sweep,
 		 * which runs after every easy handle is gone. */
 		pSh->pShare = 0;
+	}
+	if( pSh->pShare == 0 ){
+		/* Closed: the record has nothing left for the sweep, so it goes now. */
+		phl_curlsh *pCur,*pPrev = 0;
+		for( pCur = (phl_curlsh *)pVm->pCurlShares ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+			if( pCur == pSh ){
+				if( pPrev ){
+					pPrev->pNext = pSh->pNext;
+				}else{
+					pVm->pCurlShares = (void *)pSh->pNext;
+				}
+				PH7_CurlBlankSlot(pThis);
+				SyMemBackendFree(&pVm->sAllocator,pSh);
+				break;
+			}
+		}
 	}
 }
 /* The record behind a share argument of either class. */

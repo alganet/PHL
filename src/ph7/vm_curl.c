@@ -312,12 +312,28 @@ PH7_PRIVATE void * PH7_CurlEasyOfInstance(ph7_class_instance *pThis)
 static void CurlInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_curl *pCurl = CurlOfInstance(pThis);
-	SXUNUSED(pVm);
+	phl_curl *pCur,*pPrev = 0;
 	if( pCurl == 0 || pCurl->pOwner != pThis ){
 		return;
 	}
 	CurlFreeHandle(pCurl);
 	pCurl->pOwner = 0;
+	/* ...and the record with it, as php frees the handle's struct with the
+	 * object: it waited for the VM's sweep, so every handle a run made and
+	 * dropped kept ~0.5 KB. Nothing else names it by pointer -- a multi holds
+	 * the OBJECT, which is not going while it does. */
+	for( pCur = (phl_curl *)pVm->pCurlHandles ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pCurl ){
+			if( pPrev ){
+				pPrev->pNext = pCurl->pNext;
+			}else{
+				pVm->pCurlHandles = (void *)pCurl->pNext;
+			}
+			PH7_CurlBlankSlot(pThis);
+			SyMemBackendFree(&pVm->sAllocator,pCurl);
+			break;
+		}
+	}
 }
 /*
  * php's clone_obj for CurlHandle: curl_easy_duphandle(). Every OPTION comes
