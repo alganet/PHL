@@ -2193,6 +2193,38 @@ static int PH7_builtin_mb_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			"mb_str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH");
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
+	if( MbEncFixedWidth(iEnc) ){
+		/* php's own arithmetic, which never decodes a fixed width: both lengths
+		 * are whole units, a full repeat appends the pad string's raw bytes
+		 * (partial unit and all), and the rest is a raw slice of whole units.
+		 * A pad string with no whole unit is "empty" -- once padding is due. */
+		sxu32 w = MbEncFixedWidth(iEnc),nInU = (sxu32)nByte / w,nPadU = (sxu32)nPad / w,j,k;
+		if( iLen <= (sxi64)nInU ){
+			ph7_result_string(pCtx,zIn,nByte);
+			return PH7_OK;
+		}
+		if( nPadU == 0 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_str_pad(): Argument #3 ($pad_string) must not be empty");
+		}
+		nMissing = (sxu32)(iLen - (sxi64)nInU);
+		nLeft = (iType == 0) ? nMissing : ((iType == 2) ? nMissing / 2 : 0);
+		nRight = nMissing - nLeft;
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		for( k = 0 ; k < 2 ; k++ ){
+			sxu32 nSide = k == 0 ? nLeft : nRight;
+			if( k == 1 ){
+				SyBlobAppend(&sOut,zIn,(sxu32)nByte);
+			}
+			for( j = 0 ; j < nSide / nPadU ; j++ ){
+				SyBlobAppend(&sOut,zPad,(sxu32)nPad);
+			}
+			SyBlobAppend(&sOut,zPad,(nSide % nPadU) * w);
+		}
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
 	SyZero(&sIn,sizeof(sIn));
 	SyZero(&sPad,sizeof(sPad));
 	rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,0);
