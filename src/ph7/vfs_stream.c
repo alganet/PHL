@@ -6296,6 +6296,215 @@ static const char * SockSslOptStr(phl_stream_ctx *pCtxRes,const char *zName,SyBl
 	return (const char *)SyBlobData(pOut);
 }
 /*
+ * php verifies the peer's chain INSIDE the handshake, through a callback of its
+ * own: `allow_self_signed` forgives exactly a self-signed LEAF (depth 0 -- not
+ * a self-signed certificate higher up the chain, and no other fault of a
+ * self-signed one, so an expired one is still refused), and `verify_depth` (9
+ * when unset) refuses a chain deeper than that. A chain it refuses fails the
+ * handshake itself, which is OpenSSL's `certificate verify failed`. The two
+ * settings reach the callback through the SSL handle, for the handshake only.
+ */
+typedef struct sock_ssl_verify sock_ssl_verify;
+struct sock_ssl_verify {
+	int bAllowSelf;
+	sxu64 iDepth;    /* php compares unsigned: a negative depth never refuses */
+};
+static int iSockSslVerifyIdx = -1;
+static int SockSslVerifyCallback(int bOk,X509_STORE_CTX *pStore)
+{
+	SSL *pSsl = (SSL *)X509_STORE_CTX_get_ex_data(pStore,SSL_get_ex_data_X509_STORE_CTX_idx());
+	const sock_ssl_verify *pV = (pSsl && iSockSslVerifyIdx >= 0)
+		? (const sock_ssl_verify *)SSL_get_ex_data(pSsl,iSockSslVerifyIdx) : 0;
+	if( pV == 0 ){
+		return bOk;
+	}
+	if( X509_STORE_CTX_get_error(pStore) == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+	 && pV->bAllowSelf ){
+		bOk = 1;
+	}
+	if( (sxu64)X509_STORE_CTX_get_error_depth(pStore) > pV->iDepth ){
+		bOk = 0;
+		X509_STORE_CTX_set_error(pStore,X509_V_ERR_CERT_CHAIN_TOO_LONG);
+	}
+	return bOk;
+}
+/* php_openssl_matches_wildcard_name(): equal ignoring case, or a `*` in the
+ * left-most label that stands for a run of characters with no dot in it. */
+static int SockSslWildcardMatch(const char *zSubject,const char *zCert)
+{
+	const char *zStar;
+	sxu32 nPrefix,nSuffix,nSubject,nCert = SyStrlen(zCert);
+	nSubject = SyStrlen(zSubject);
+	if( nSubject == nCert && SyStrnicmp(zSubject,zCert,nSubject) == 0 ){
+		return 1;
+	}
+	if( SyByteFind(zCert,nCert,'*',&nPrefix) != SXRET_OK
+	 || SyByteFind(zCert,nPrefix,'.',0) == SXRET_OK ){
+		return 0;
+	}
+	zStar = &zCert[nPrefix];
+	if( nPrefix && (nSubject < nPrefix || SyStrnicmp(zSubject,zCert,nPrefix) != 0) ){
+		return 0;
+	}
+	nSuffix = SyStrlen(&zStar[1]);
+	if( nSuffix + nPrefix > nSubject ){
+		return 0;
+	}
+	return SyStrnicmp(&zStar[1],&zSubject[nSubject - nSuffix],nSuffix) == 0
+		&& SyByteFind(&zSubject[nPrefix],nSubject - nSuffix - nPrefix,'.',0) != SXRET_OK;
+}
+/* php_openssl_matches_san_list(): a DNS entry by the wildcard rule, an IP
+ * entry by its text (an IPv6 one expanded on both sides). A DNS, URI or SRV
+ * entry is a SERVICE identity, and its presence is what tells the caller the
+ * CN must not be consulted. */
+static int SockSslMatchesSan(X509 *pPeer,const char *zName,int *pHasId)
+{
+	GENERAL_NAMES *pAlt = (GENERAL_NAMES *)X509_get_ext_d2i(pPeer,NID_subject_alt_name,0,0);
+	ASN1_OCTET_STRING *pAsIp = a2i_IPADDRESS(zName);
+	char zWant6[48],zIp[48];
+	int i,n = pAlt ? sk_GENERAL_NAME_num(pAlt) : 0,bMatch = 0;
+	*pHasId = 0;
+	zWant6[0] = 0;
+	if( pAsIp && ASN1_STRING_length(pAsIp) == 16 ){
+		const unsigned char *b = ASN1_STRING_get0_data(pAsIp);
+		SyBufferFormat(zWant6,sizeof(zWant6),"%X:%X:%X:%X:%X:%X:%X:%X",
+			b[0]<<8|b[1],b[2]<<8|b[3],b[4]<<8|b[5],b[6]<<8|b[7],
+			b[8]<<8|b[9],b[10]<<8|b[11],b[12]<<8|b[13],b[14]<<8|b[15]);
+	}
+	for( i = 0 ; i < n && !bMatch ; i++ ){
+		GENERAL_NAME *pSan = sk_GENERAL_NAME_value(pAlt,i);
+		if( pSan->type == GEN_DNS ){
+			unsigned char *zCert = 0;
+			int nCert;
+			*pHasId = 1;
+			if( ASN1_STRING_to_UTF8(&zCert,pSan->d.dNSName) < 0 ){
+				continue;
+			}
+			nCert = (int)SyStrlen((const char *)zCert);
+			/* a NUL inside the entry is a poisoned name, never a match */
+			if( ASN1_STRING_length(pSan->d.dNSName) == nCert ){
+				if( nCert > 0 && zCert[nCert - 1] == '.' ){
+					zCert[nCert - 1] = 0;
+				}
+				bMatch = SockSslWildcardMatch(zName,(const char *)zCert);
+			}
+			OPENSSL_free(zCert);
+		}else if( pSan->type == GEN_IPADD ){
+			const unsigned char *b = ASN1_STRING_get0_data(pSan->d.iPAddress);
+			int nIp = ASN1_STRING_length(pSan->d.iPAddress);
+			if( nIp == 4 ){
+				SyBufferFormat(zIp,sizeof(zIp),"%d.%d.%d.%d",b[0],b[1],b[2],b[3]);
+				bMatch = SyStrlen(zIp) == SyStrlen(zName)
+					&& SyStrnicmp(zIp,zName,SyStrlen(zIp)) == 0;
+			}else if( nIp == 16 && zWant6[0] ){
+				SyBufferFormat(zIp,sizeof(zIp),"%X:%X:%X:%X:%X:%X:%X:%X",
+					b[0]<<8|b[1],b[2]<<8|b[3],b[4]<<8|b[5],b[6]<<8|b[7],
+					b[8]<<8|b[9],b[10]<<8|b[11],b[12]<<8|b[13],b[14]<<8|b[15]);
+				bMatch = SyStrlen(zIp) == SyStrlen(zWant6)
+					&& SyStrnicmp(zIp,zWant6,SyStrlen(zIp)) == 0;
+			}
+		}else if( pSan->type == GEN_URI ){
+			*pHasId = 1;
+		}else if( pSan->type == GEN_OTHERNAME ){
+			char zOid[32];
+			if( OBJ_obj2txt(zOid,sizeof(zOid),pSan->d.otherName->type_id,1) > 0
+			 && SyStrlen(zOid) == sizeof("1.3.6.1.5.5.7.8.7") - 1
+			 && SyStrncmp(zOid,"1.3.6.1.5.5.7.8.7",sizeof("1.3.6.1.5.5.7.8.7") - 1) == 0 ){
+				*pHasId = 1;
+			}
+		}
+	}
+	if( pAsIp ){
+		ASN1_OCTET_STRING_free(pAsIp);
+	}
+	if( pAlt ){
+		sk_GENERAL_NAME_pop_free(pAlt,GENERAL_NAME_free);
+	}
+	return bMatch;
+}
+/*
+ * php_openssl_apply_peer_verification_policy(): what a COMPLETED handshake is
+ * still refused for, in php's order -- the chain verdict, the pinned
+ * fingerprint, then the peer's NAME, which php matches itself (subjectAltName,
+ * else the CN) and checks whether or not the chain was verified. A client
+ * checks the chain and the name unless told not to, a server only when told.
+ * Answers 0, or -1 with the sentence in zErr (empty when php says nothing).
+ */
+static int SockSslCheckFingerprint(ph7_context *pCtx,SSL *pSsl,phl_stream_ctx *pCtxRes,
+	char *zErr,int nErr);
+static int SockSslPeerPolicy(ph7_vm *pVm,ph7_context *pCtx,SSL *pSsl,phl_stream_ctx *pCtxRes,
+	int bServer,const char *zPeerName,char *zErr,int nErr)
+{
+	int bPeer = SockSslOptBool(pCtxRes,"verify_peer",!bServer);
+	int bName = SockSslOptBool(pCtxRes,"verify_peer_name",!bServer);
+	int bPrint = pCtxRes && PH7_StreamCtxOption(pCtxRes,"ssl","peer_fingerprint") != 0;
+	X509 *pPeer;
+	SyBlob sName;
+	const char *zName;
+	int rc = 0,bHasId;
+	if( !bPeer && !bName && !bPrint ){
+		return 0;
+	}
+	pPeer = SSL_get1_peer_certificate(pSsl);
+	if( pPeer == 0 ){
+		SyBufferFormat(zErr,(sxu32)nErr,"Could not get peer certificate");
+		return -1;
+	}
+	if( bPeer ){
+		long iVerdict = SSL_get_verify_result(pSsl);
+		if( iVerdict != X509_V_OK
+		 && !(iVerdict == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+		      && SockSslOptBool(pCtxRes,"allow_self_signed",0)) ){
+			SyBufferFormat(zErr,(sxu32)nErr,"Could not verify peer: code:%d %s",
+				(int)iVerdict,X509_verify_cert_error_string(iVerdict));
+			X509_free(pPeer);
+			return -1;
+		}
+	}
+	if( bPrint && SockSslCheckFingerprint(pCtx,pSsl,pCtxRes,zErr,nErr) != 0 ){
+		X509_free(pPeer);
+		return -1;
+	}
+	if( bName ){
+		SyBlobInit(&sName,&pVm->sAllocator);
+		zName = SockSslOptStr(pCtxRes,"peer_name",&sName);
+		if( zName == 0 && !bServer && zPeerName && zPeerName[0] ){
+			zName = zPeerName;
+		}
+		if( zName == 0 ){
+			/* php refuses with nothing to say: there is no name to check */
+			zErr[0] = 0;
+			rc = -1;
+		}else if( SockSslMatchesSan(pPeer,zName,&bHasId) ){
+			rc = 0;
+		}else if( bHasId ){
+			/* a certificate that names its service in subjectAltName is
+			 * never matched by its CN */
+			SyBufferFormat(zErr,(sxu32)nErr,
+				"Peer certificate subjectAltName did not match expected name `%s'",zName);
+			rc = -1;
+		}else{
+			char zCn[1024];
+			int nCn = X509_NAME_get_text_by_NID(X509_get_subject_name(pPeer),
+				NID_commonName,zCn,(int)sizeof(zCn));
+			rc = -1;
+			if( nCn == -1 ){
+				SyBufferFormat(zErr,(sxu32)nErr,"Unable to locate peer certificate CN");
+			}else if( (sxu32)nCn != SyStrlen(zCn) ){
+				SyBufferFormat(zErr,(sxu32)nErr,"Peer certificate CN=`%.*s' is malformed",nCn,zCn);
+			}else if( SockSslWildcardMatch(zName,zCn) ){
+				rc = 0;
+			}else{
+				SyBufferFormat(zErr,(sxu32)nErr,
+					"Peer certificate CN=`%.*s' did not match expected CN=`%s'",nCn,zCn,zName);
+			}
+		}
+		SyBlobRelease(&sName);
+	}
+	X509_free(pPeer);
+	return rc;
+}
+/*
  * php's error text for a failed TLS HANDSHAKE: the sentence, then -- only when
  * OpenSSL queued anything at all -- a single `OpenSSL Error messages:` heading
  * with the queued lines under it, newline-separated. php drains the whole queue
@@ -6610,6 +6819,7 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 	SSL_CTX *pSslCtx;
 	SSL *pSsl;
 	SyBlob sTmp;
+	sock_ssl_verify sVerify;
 	const char *z;
 	int bServer = (iMethod & SOCK_CRYPTO_CLIENT) == 0;
 	int iMin = 0,iMax = 0,rc;
@@ -6691,12 +6901,7 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 			SSL_CTX_set_default_verify_paths(pSslCtx);
 		}
 		SyBlobRelease(&sCa);
-		/* `allow_self_signed` does not turn verification off -- it whitelists
-		 * the two verdicts a self-signed chain produces, so an EXPIRED
-		 * self-signed certificate is still refused. Reproduced by verifying and
-		 * reading the verdict after the handshake rather than by asking
-		 * OpenSSL to fail here. */
-		SSL_CTX_set_verify(pSslCtx,SSL_VERIFY_NONE,0);
+		SSL_CTX_set_verify(pSslCtx,SSL_VERIFY_PEER,SockSslVerifyCallback);
 	}else{
 		SSL_CTX_set_verify(pSslCtx,SSL_VERIFY_NONE,0);
 	}
@@ -6717,12 +6922,6 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 				 * only, so the return value is deliberately not checked. */
 				SSL_set_tlsext_host_name(pSsl,zHost);
 			}
-			if( SockSslOptBool(pCtxRes,"verify_peer_name",1) ){
-				X509_VERIFY_PARAM *pParam = SSL_get0_param(pSsl);
-				X509_VERIFY_PARAM_set_hostflags(pParam,
-					X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-				X509_VERIFY_PARAM_set1_host(pParam,zHost,0);
-			}
 		}
 	}
 	if( SSL_set_fd(pSsl,(int)sock) != 1 ){
@@ -6730,8 +6929,23 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 		SSL_free(pSsl);
 		goto fail_ctx;
 	}
+	{
+		/* the verify callback's settings, live for the handshake only */
+		ph7_value *pDepth = pCtxRes ? PH7_StreamCtxOption(pCtxRes,"ssl","verify_depth") : 0;
+		sVerify.bAllowSelf = SockSslOptBool(pCtxRes,"allow_self_signed",0);
+		sVerify.iDepth = pDepth ? (sxu64)ph7_value_to_int64(pDepth) : 9;
+		if( iSockSslVerifyIdx < 0 ){
+			iSockSslVerifyIdx = SSL_get_ex_new_index(0,0,0,0,0);
+		}
+		if( iSockSslVerifyIdx >= 0 ){
+			SSL_set_ex_data(pSsl,iSockSslVerifyIdx,&sVerify);
+		}
+	}
 	ERR_clear_error();
 	rc = bServer ? SSL_accept(pSsl) : SSL_connect(pSsl);
+	if( iSockSslVerifyIdx >= 0 ){
+		SSL_set_ex_data(pSsl,iSockSslVerifyIdx,0);
+	}
 	if( rc != 1 ){
 		/* php_openssl_handle_ssl_error()'s arms. A failed system call with
 		 * nothing on OpenSSL's queue is the socket's own error -- a peer that
@@ -6760,25 +6974,13 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 		SSL_free(pSsl);
 		goto fail_ctx;
 	}
-	if( !bServer && SockSslOptBool(pCtxRes,"verify_peer",1) ){
-		long iVerdict = SSL_get_verify_result(pSsl);
-		int bSelf = (iVerdict == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
-		          || iVerdict == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN);
-		if( iVerdict != X509_V_OK
-		 && !(bSelf && SockSslOptBool(pCtxRes,"allow_self_signed",0)) ){
-			SyBufferFormat(zErr,(sxu32)nErr,
-				"Peer certificate did not match expected peer: %s",
-				X509_verify_cert_error_string(iVerdict));
-			SSL_free(pSsl);
-			goto fail_ctx;
-		}
-	}
-	/* php CAPTURES before it checks the fingerprint, which is why a session
-	 * the pin below refuses still leaves the certificate it refused on the
-	 * context -- and why nothing is captured from a handshake the chain
-	 * verdict above already ended. */
+	/* php CAPTURES before its policy runs, which is why a session the policy
+	 * refuses -- a pinned fingerprint, a name -- still leaves the certificate
+	 * it refused on the context, and why nothing is captured from a handshake
+	 * the chain callback already ended. */
 	SockSslCapture(pVm,pSsl,pCtxRes);
-	if( SockSslCheckFingerprint(pCtx,pSsl,pCtxRes,zErr,nErr) != 0 ){
+	if( SockSslPeerPolicy(pVm,pCtx,pSsl,pCtxRes,bServer,zPeerName,zErr,nErr) != 0 ){
+		SSL_shutdown(pSsl);
 		SSL_free(pSsl);
 		goto fail_ctx;
 	}
