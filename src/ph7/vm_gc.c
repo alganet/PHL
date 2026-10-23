@@ -335,7 +335,29 @@ PH7_PRIVATE void PH7_GcForget(ph7_vm *pVm,void *pCont,int bMap)
 	if( nRoot != 0 && nRoot <= SySetUsed(&pVm->aGcRoot) ){
 		VmGcRef *aRoot = (VmGcRef *)SySetBasePtr(&pVm->aGcRoot);
 		if( aRoot[nRoot-1].pPtr == pCont ){
-			aRoot[nRoot-1].pPtr = 0;
+			sxu32 nLast = SySetUsed(&pVm->aGcRoot);
+			if( pVm->bGcRunning ){
+				/* the collection walks the buffer by position: only blank it */
+				aRoot[nRoot-1].pPtr = 0;
+			}else{
+				/* php takes a freed container OUT of its buffer. Blanking the row
+				 * left it counted: `$o = new X; unset($o);` in a loop buffered a
+				 * dead row per object, which ran empty collections, inflated the
+				 * threshold and grew the buffer for good (65536 rows, 1 MiB, for a
+				 * loop php buffers nothing for). The last row takes its place. */
+				if( nRoot != nLast ){
+					VmGcRef sMove = aRoot[nLast-1];
+					aRoot[nRoot-1] = sMove;
+					if( sMove.pPtr ){
+						if( sMove.bMap ){
+							((ph7_hashmap *)sMove.pPtr)->nGcRoot = nRoot;
+						}else{
+							((ph7_class_instance *)sMove.pPtr)->nGcRoot = nRoot;
+						}
+					}
+				}
+				(void)SySetPop(&pVm->aGcRoot);
+			}
 		}
 	}
 	if( bMap ){
