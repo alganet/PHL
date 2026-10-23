@@ -7915,7 +7915,9 @@ static int vm_builtin_timezone_transitions_get(ph7_context *pCtx,int nArg,ph7_va
  * chunk wrote by hand (`(string)$format`, `(int)$timestamp`) are declared types now
  * and the methods reject what php rejects.
  */
-/* The methods DateTime and DateTimeImmutable share. CLS is the OWNING class name
+/* The methods DateTime and DateTimeImmutable share, one row each: php declares
+ * them in a different ORDER per class and getMethods()/get_class_methods() answer
+ * in it, so each class lists the rows itself. CLS is the OWNING class name
  * as a string literal, because php's stubs write the concrete class rather than
  * `static` for the legacy mutators -- DateTime::add reports DateTime and
  * DateTimeImmutable::add reports DateTimeImmutable. The two that php really does
@@ -7923,31 +7925,48 @@ static int vm_builtin_timezone_transitions_get(ph7_context *pCtx,int nArg,ph7_va
  * tentatively (getMicrosecond, and setMicrosecond again) are written as they are:
  * a leading `@` is php's @tentative-return-type, and nearly every method here has
  * one. */
-#define DT_NATIVE_SHARED_METHODS(CLS) \
+#define DT_M_CONSTRUCT(CLS) \
 	{ "__construct",     PH7_MOD_PUBLIC, "string $datetime = 'now', ?DateTimeZone $timezone = null", "", \
-	  vm_builtin_DateTime_construct }, \
-	{ "format",          PH7_MOD_PUBLIC, "string $format", "@string", vm_builtin_DateTime_format }, \
-	{ "getTimestamp",    PH7_MOD_PUBLIC, "", "@int", vm_builtin_DateTime_getTimestamp }, \
-	{ "getMicrosecond",  PH7_MOD_PUBLIC, "", "int", vm_builtin_DateTime_getMicrosecond }, \
-	{ "getOffset",       PH7_MOD_PUBLIC, "", "@int", vm_builtin_DateTime_getOffset }, \
-	{ "getTimezone",     PH7_MOD_PUBLIC, "", "@DateTimeZone|false", vm_builtin_DateTime_getTimezone }, \
+	  vm_builtin_DateTime_construct }
+#define DT_M_FORMAT(CLS) \
+	{ "format",          PH7_MOD_PUBLIC, "string $format", "@string", vm_builtin_DateTime_format }
+#define DT_M_GETTIMESTAMP(CLS) \
+	{ "getTimestamp",    PH7_MOD_PUBLIC, "", "@int", vm_builtin_DateTime_getTimestamp }
+#define DT_M_GETMICROSECOND(CLS) \
+	{ "getMicrosecond",  PH7_MOD_PUBLIC, "", "int", vm_builtin_DateTime_getMicrosecond }
+#define DT_M_GETOFFSET(CLS) \
+	{ "getOffset",       PH7_MOD_PUBLIC, "", "@int", vm_builtin_DateTime_getOffset }
+#define DT_M_GETTIMEZONE(CLS) \
+	{ "getTimezone",     PH7_MOD_PUBLIC, "", "@DateTimeZone|false", vm_builtin_DateTime_getTimezone }
+#define DT_M_DIFF(CLS) \
 	{ "diff",            PH7_MOD_PUBLIC, "DateTimeInterface $targetObject, bool $absolute = false", \
-	  "@DateInterval", vm_builtin_DateTime_diff }, \
-	{ "modify",          PH7_MOD_PUBLIC, "string $modifier", "@" CLS, vm_builtin_DateTime_modify }, \
-	{ "setTimestamp",    PH7_MOD_PUBLIC, "int $timestamp", "@" CLS, vm_builtin_DateTime_setTimestamp }, \
-	{ "setMicrosecond",  PH7_MOD_PUBLIC, "int $microsecond", "static", vm_builtin_DateTime_setMicrosecond }, \
-	{ "setTimezone",     PH7_MOD_PUBLIC, "DateTimeZone $timezone", "@" CLS, vm_builtin_DateTime_setTimezone }, \
+	  "@DateInterval", vm_builtin_DateTime_diff }
+#define DT_M_MODIFY(CLS) \
+	{ "modify",          PH7_MOD_PUBLIC, "string $modifier", "@" CLS, vm_builtin_DateTime_modify }
+#define DT_M_SETTIMESTAMP(CLS) \
+	{ "setTimestamp",    PH7_MOD_PUBLIC, "int $timestamp", "@" CLS, vm_builtin_DateTime_setTimestamp }
+#define DT_M_SETMICROSECOND(CLS) \
+	{ "setMicrosecond",  PH7_MOD_PUBLIC, "int $microsecond", "static", vm_builtin_DateTime_setMicrosecond }
+#define DT_M_SETTIMEZONE(CLS) \
+	{ "setTimezone",     PH7_MOD_PUBLIC, "DateTimeZone $timezone", "@" CLS, vm_builtin_DateTime_setTimezone }
+#define DT_M_SETDATE(CLS) \
 	{ "setDate",         PH7_MOD_PUBLIC, "int $year, int $month, int $day", "@" CLS, \
-	  vm_builtin_DateTime_setDate }, \
+	  vm_builtin_DateTime_setDate }
+#define DT_M_SETTIME(CLS) \
 	{ "setTime",         PH7_MOD_PUBLIC, \
 	  "int $hour, int $minute, int $second = 0, int $microsecond = 0", "@" CLS, \
-	  vm_builtin_DateTime_setTime }, \
+	  vm_builtin_DateTime_setTime }
+#define DT_M_SETISODATE(CLS) \
 	{ "setISODate",      PH7_MOD_PUBLIC, "int $year, int $week, int $dayOfWeek = 1", "@" CLS, \
-	  vm_builtin_DateTime_setISODate }, \
-	{ "add",             PH7_MOD_PUBLIC, "DateInterval $interval", "@" CLS, vm_builtin_DateTime_add }, \
-	{ "sub",             PH7_MOD_PUBLIC, "DateInterval $interval", "@" CLS, vm_builtin_DateTime_sub }, \
+	  vm_builtin_DateTime_setISODate }
+#define DT_M_ADD(CLS) \
+	{ "add",             PH7_MOD_PUBLIC, "DateInterval $interval", "@" CLS, vm_builtin_DateTime_add }
+#define DT_M_SUB(CLS) \
+	{ "sub",             PH7_MOD_PUBLIC, "DateInterval $interval", "@" CLS, vm_builtin_DateTime_sub }
+#define DT_M_GETLASTERRORS(CLS) \
 	{ "getLastErrors",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "", "@array|false", \
 	  vm_builtin_DateTime_getLastErrors }
+
 /*
  * php's add_common_properties(): after the presented shape, the instance's own
  * php-visible slots -- a SUBCLASS's declared properties, which php serializes
@@ -9040,30 +9059,64 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 	};
 	static const PH7_NativePropDef aDtProp[] = { DT_NATIVE_STATE_PROPS };
 	static const PH7_NativeMethodDef aDtMethod[] = {
-		DT_NATIVE_SHARED_METHODS("DateTime"),
+		/* php's declaration order (date.stub.php) */
+		DT_M_CONSTRUCT("DateTime"),
+		DT_NATIVE_SERIAL_METHODS(DateTime),
+		{ "createFromImmutable", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTimeImmutable $object", "@static",
+		  vm_builtin_DateTime_copyOf },
+		{ "createFromInterface", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTimeInterface $object", "DateTime",
+		  vm_builtin_DateTime_copyOf },
 		{ "createFromFormat",    PH7_MOD_PUBLIC|PH7_MOD_STATIC,
 		  "string $format, string $datetime, ?DateTimeZone $timezone = null", "@DateTime|false",
 		  vm_builtin_DateTime_createFromFormat },
-		{ "createFromImmutable", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTimeImmutable $object", "@static",
-		  vm_builtin_DateTime_copyOf },
 		{ "createFromTimestamp", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "int|float $timestamp", "@static",
 		  vm_builtin_DateTime_createFromTimestamp },
-		{ "createFromInterface", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTimeInterface $object", "DateTime",
-		  vm_builtin_DateTime_copyOf },
-		DT_NATIVE_SERIAL_METHODS(DateTime),
+		DT_M_GETLASTERRORS("DateTime"),
+		DT_M_FORMAT("DateTime"),
+		DT_M_MODIFY("DateTime"),
+		DT_M_ADD("DateTime"),
+		DT_M_SUB("DateTime"),
+		DT_M_GETTIMEZONE("DateTime"),
+		DT_M_SETTIMEZONE("DateTime"),
+		DT_M_GETOFFSET("DateTime"),
+		DT_M_GETMICROSECOND("DateTime"),
+		DT_M_SETTIME("DateTime"),
+		DT_M_SETDATE("DateTime"),
+		DT_M_SETISODATE("DateTime"),
+		DT_M_SETTIMESTAMP("DateTime"),
+		DT_M_SETMICROSECOND("DateTime"),
+		DT_M_GETTIMESTAMP("DateTime"),
+		DT_M_DIFF("DateTime"),
 	};
 	static const PH7_NativeMethodDef aImmMethod[] = {
-		DT_NATIVE_SHARED_METHODS("DateTimeImmutable"),
+		/* php's declaration order (date.stub.php) */
+		DT_M_CONSTRUCT("DateTimeImmutable"),
+		DT_NATIVE_SERIAL_METHODS(DateTimeImmutable),
 		{ "createFromFormat",    PH7_MOD_PUBLIC|PH7_MOD_STATIC,
 		  "string $format, string $datetime, ?DateTimeZone $timezone = null", "@DateTimeImmutable|false",
 		  vm_builtin_DateTimeImmutable_createFromFormat },
-		{ "createFromMutable",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTime $object", "@static",
-		  vm_builtin_DateTimeImmutable_copyOf },
 		{ "createFromTimestamp", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "int|float $timestamp", "@static",
 		  vm_builtin_DateTimeImmutable_createFromTimestamp },
+		DT_M_GETLASTERRORS("DateTimeImmutable"),
+		DT_M_FORMAT("DateTimeImmutable"),
+		DT_M_GETTIMEZONE("DateTimeImmutable"),
+		DT_M_GETOFFSET("DateTimeImmutable"),
+		DT_M_GETTIMESTAMP("DateTimeImmutable"),
+		DT_M_GETMICROSECOND("DateTimeImmutable"),
+		DT_M_DIFF("DateTimeImmutable"),
+		DT_M_MODIFY("DateTimeImmutable"),
+		DT_M_ADD("DateTimeImmutable"),
+		DT_M_SUB("DateTimeImmutable"),
+		DT_M_SETTIMEZONE("DateTimeImmutable"),
+		DT_M_SETTIME("DateTimeImmutable"),
+		DT_M_SETDATE("DateTimeImmutable"),
+		DT_M_SETISODATE("DateTimeImmutable"),
+		DT_M_SETTIMESTAMP("DateTimeImmutable"),
+		DT_M_SETMICROSECOND("DateTimeImmutable"),
+		{ "createFromMutable",   PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTime $object", "@static",
+		  vm_builtin_DateTimeImmutable_copyOf },
 		{ "createFromInterface", PH7_MOD_PUBLIC|PH7_MOD_STATIC, "DateTimeInterface $object", "DateTimeImmutable",
 		  vm_builtin_DateTimeImmutable_copyOf },
-		DT_NATIVE_SERIAL_METHODS(DateTimeImmutable),
 	};
 	static const PH7_NativePropDef aIvProp[] = {
 		{ "y",           PH7_MOD_PUBLIC, { 0, 0, PH7_NATIVE_VAL_INT,    0, 0, 0.0 }, 0 },
