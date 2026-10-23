@@ -3841,6 +3841,35 @@ PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcId
 	VmPinMemObjSlotCounted(&(*pVm),nSrcIdx);
 }
 /*
+ * The way back: a property at either end of a reference takes a slot of its own
+ * again, holding a copy of pValue -- php replacing a property's value rather than
+ * writing through it (mb_convert_variables() does), so the other holder keeps
+ * what it had. The old slot gets the property's counted pin back, a SOURCE's
+ * enforcement entry with it, and the new one is held the way a re-created
+ * property's is, its typed-slot enforcement registered again.
+ */
+PH7_PRIVATE sxi32 PH7_VmUnbindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pValue)
+{
+	sxu32 nOldIdx = pVmAttr->nIdx;
+	ph7_value *pMemObj;
+	if( (pVmAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) == 0 ){
+		return SXERR_INVALID;
+	}
+	pMemObj = PH7_ReserveMemObj(&(*pVm));
+	if( pMemObj == 0 ){
+		return SXERR_MEM;
+	}
+	PH7_MemObjStore(pValue,pMemObj);
+	if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
+		PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
+	}
+	VmUnpinMemObjSlot(&(*pVm),nOldIdx);
+	pVmAttr->nIdx = pMemObj->nIdx;
+	pVmAttr->iState &= ~(VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN|VM_CLASS_ATTR_UNINIT);
+	PH7_VmRefObjInstall(&(*pVm),pMemObj->nIdx,0,0,VM_REF_IDX_KEEP);
+	return PH7_VmStoreFilterRegister(&(*pVm),pVmAttr);
+}
+/*
  * Reserve a memory object.
  * Return a pointer to the raw ph7_value on success. NULL on failure.
  */

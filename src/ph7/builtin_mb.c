@@ -4362,7 +4362,13 @@ static ph7_value * MbCvConvert(mb_cv_walk *p,ph7_value *pIn)
 		for( n = 0 ; n < pMap->nEntry ; n++ ){
 			ph7_value *pData = HashmapExtractNodeValue(pEntry);
 			ph7_value *pConv = pData ? MbCvConvert(p,pData) : 0;
-			if( pConv ){
+			if( pConv && (pData->iFlags & MEMOBJ_HASHMAP) && PH7_HashmapNodeIsRef(pEntry) ){
+				/* an array reached through a reference is converted THROUGH it,
+				 * for every holder to see; a string one is replaced (below) */
+				PH7_MemObjStore(pConv,pData);
+				ph7_context_release_value(p->pCtx,pConv);
+				HashmapInsertNode((ph7_hashmap *)pArr->x.pOther,pEntry,1);
+			}else if( pConv ){
 				/* by value: an element that was a reference is one no longer */
 				PH7_HashmapExtractNodeKey(pEntry,&sKey);
 				ph7_array_add_elem(pArr,&sKey,pConv);
@@ -4392,7 +4398,15 @@ static ph7_value * MbCvConvert(mb_cv_walk *p,ph7_value *pIn)
 			}
 			pConv = MbCvConvert(p,pVal);
 			if( pConv ){
-				PH7_MemObjStore(pConv,pVal);
+				if( (pAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN))
+				 && (pVal->iFlags & MEMOBJ_STRING) ){
+					/* php REPLACES a string property that is a reference -- the
+					 * other holder keeps the bytes it had -- where an array one is
+					 * converted through the reference, for both to see */
+					PH7_VmUnbindAttrRef(p->pCtx->pVm,pAttr,pConv);
+				}else{
+					PH7_MemObjStore(pConv,pVal);
+				}
 				ph7_context_release_value(p->pCtx,pConv);
 			}
 		}
