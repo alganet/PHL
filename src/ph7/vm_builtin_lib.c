@@ -59,7 +59,9 @@
 	"  /* php hands the context straight to the open it performs; dropping it here"\
 	"     was the same unread argument every C opener had. */"\
 	"  $pHandle = opendir($directory, $context);"\
-	"  if( $pHandle == FALSE ){ return FALSE; }"\
+	"  /* === and not ==: a loose test converts the handle in place, which loses"\
+	"     one holder's count, so every directory scandir() opened was kept. */"\
+	"  if( $pHandle === FALSE ){ return FALSE; }"\
 	"  while(FALSE !== ($pEntry = readdir($pHandle)) ){"\
 	"      $aDir[] = $pEntry;"\
 	"   }"\
