@@ -4920,7 +4920,7 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 					 * same rules it applies to a class constant, `new` excepted (an
 					 * attribute argument takes one). This is the argument's own rule,
 					 * not the malformed-group case a few lines up, so it IS a fatal. */
-					zCErr = PH7_GenStateConstExprError(pGen,1);
+					zCErr = PH7_GenStateConstExprError(pGen,1,"\")\"");
 					if( zCErr ){
 						rc = PH7_GenCompileError(pGen,E_ERROR,pArgStart->nLine,"%s",zCErr);
 						pGen->pIn = pSavedIn;

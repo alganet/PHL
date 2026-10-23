@@ -800,6 +800,41 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 	return 0;
 }
 /*
+ * Does the span fail php's GRAMMAR? It is compiled into a scratch container that
+ * nothing runs, with nothing but the grammar allowed to complain (nParseOnly) and
+ * zCloser the "expecting" tail a stray token names -- the way a for() step clause
+ * is read ahead of its body. A failure has been reported when this answers 1.
+ */
+static int GenStateSpanParseFails(ph7_gen_state *pGen,SyToken *pStart,SyToken *pStop,const char *zCloser)
+{
+	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+	const char *zSaveCloser = pGen->zClauseCloser;
+	sxu32 nErrBefore = pGen->nErr;
+	SySet aScratch;
+	SySet *pInstrContainer;
+	GenBlock *pScratchBlock = 0;
+	sxi32 rc;
+	pGen->pIn = pStart;
+	pGen->pEnd = pStop;
+	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
+	if( rc == SXRET_OK ){
+		pGen->zClauseCloser = zCloser;
+		pGen->nParseOnly++;
+		PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		pGen->nParseOnly--;
+		GenStateLeaveBlock(&(*pGen),0);
+	}
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	SySetRelease(&aScratch);
+	pGen->zClauseCloser = zSaveCloser;
+	pGen->pIn = pSaveIn;
+	pGen->pEnd = pSaveEnd;
+	return pGen->nErr != nErrBefore;
+}
+/*
  * The constant-expression screen as the compiler's call sites use it: the rules of
  * GenStateConstExprSpan over the initializer that begins at the current token.
  *
@@ -809,10 +844,22 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
  *
  * Returns the sentence, or 0 when the expression is clean. Never consumes tokens.
  */
-PH7_PRIVATE const char * PH7_GenStateConstExprError(ph7_gen_state *pGen,int bAllowNew)
+PH7_PRIVATE const char * PH7_GenStateConstExprError(ph7_gen_state *pGen,int bAllowNew,const char *zCloser)
 {
-	return GenStateConstExprSpan(pGen->pIn,
-		GenStateConstExprEnd(pGen->pIn,pGen->pEnd),bAllowNew,0);
+	SyToken *pStop = GenStateConstExprEnd(pGen->pIn,pGen->pEnd);
+	const char *zErr = GenStateConstExprSpan(pGen->pIn,pStop,bAllowNew,0);
+	SyToken *pFrom = pGen->pIn;
+	if( pFrom < pGen->pEnd && (pFrom->nType & PH7_TK_EQUAL) ){
+		pFrom++;   /* a property's scan starts on its '=' */
+	}
+	/* the grammar reads to the statement's own end, not the screen's: the
+	 * screen stops at a `{` that php's parser takes for an error */
+	if( zErr && GenStateSpanParseFails(&(*pGen),pFrom,pGen->pEnd,zCloser) ){
+		/* php parses before it compiles: the initializer's own grammar error
+		 * (`const C = $a $b;`) is the answer, and it has been reported */
+		return 0;
+	}
+	return zErr;
 }
 /*
  * php keeps class CONSTANTS and PROPERTIES in separate namespaces: a class may
@@ -1006,7 +1053,7 @@ loop:
 	/* php's constant-expression rules, first offender wins (see
 	 * PH7_GenStateConstExprError). A class/interface constant takes no `new`. */
 	{
-		const char *zCErr = PH7_GenStateConstExprError(pGen,0);
+		const char *zCErr = PH7_GenStateConstExprError(pGen,0,"\",\" or \";\"");
 		if( zCErr ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"%s",zCErr);
 			if( rc == SXERR_ABORT ){
@@ -1559,7 +1606,7 @@ loop:
 	 * initializer non-destructively); no '=' means no default at all, and the scan
 	 * then stops at the ';'/',' with nothing to report. */
 	if( pGen->pIn->nType & PH7_TK_EQUAL /*'='*/ ){
-		const char *zCErr = PH7_GenStateConstExprError(pGen,0);
+		const char *zCErr = PH7_GenStateConstExprError(pGen,0,"\",\" or \";\"");
 		if( zCErr ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"%s",zCErr);
 			if( rc == SXERR_ABORT ){
@@ -5477,7 +5524,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		/* A backing value is a constant expression like any other: same rules, same
 		 * first-offender sentence, and no `new` (it is stored as a class constant). */
 		{
-			const char *zCErr = PH7_GenStateConstExprError(pGen,0);
+			const char *zCErr = PH7_GenStateConstExprError(pGen,0,"\";\"");
 			if( zCErr ){
 				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"%s",zCErr);
 				if( rc == SXERR_ABORT ){

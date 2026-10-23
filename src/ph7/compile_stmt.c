@@ -158,7 +158,7 @@ Loop:
 	 * PH7_GenStateConstExprError). A global `const` DOES take `new` (PHP 8.1's
 	 * "new in initializers"), so the `new` rule is off here. */
 	{
-		const char *zCErr = PH7_GenStateConstExprError(pGen,1);
+		const char *zCErr = PH7_GenStateConstExprError(pGen,1,"\",\" or \";\"");
 		if( zCErr ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLineLocal,"%s",zCErr);
 			if( rc == SXERR_ABORT ){
@@ -3173,7 +3173,30 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
  * Handles: yield, yield $value, yield $key => $value
  * The yield expression evaluates to the value passed via Generator::send().
  */
+static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag);
 PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
+{
+	GenBlock *pBlock = pGen->pCurrent;
+	sxu32 nErrIn = pGen->nErr,nLine = pGen->pIn->nLine;
+	sxi32 rc;
+	while( pBlock && ((pBlock->iFlags & GEN_BLOCK_FUNC) == 0 || pBlock->pUserData == 0) ){
+		pBlock = pBlock->pParent;
+	}
+	rc = GenStateCompileYieldBody(pGen,iCompileFlag);
+	if( pBlock == 0 && rc != SXERR_ABORT && pGen->nErr == nErrIn ){
+		/* The scope fatal comes AFTER the operand: php parses a whole file
+		 * before it compiles any of it, so a parse error in the operand (`yield
+		 * $a{0}`) is what it reports. */
+		rc = PH7_GenCompileError(pGen, E_ERROR, nLine,
+			"The \"yield\" expression can only be used inside a function");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		rc = SXRET_OK;
+	}
+	return rc;
+}
+static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 {
 	SyToken *pTmp, *pSplit;
 	sxi32 iP1 = 0; /* 1 if value present */
@@ -3192,15 +3215,9 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	while( pBlock && ((pBlock->iFlags & GEN_BLOCK_FUNC) == 0 || pBlock->pUserData == 0) ){
 		pBlock = pBlock->pParent;
 	}
-	if( pBlock == 0 ){
-		rc = PH7_GenCompileError(pGen, E_ERROR, pGen->pIn->nLine,
-			"The \"yield\" expression can only be used inside a function");
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
-		}
-	}else{
+	if( pBlock ){
 		((ph7_vm_func *)pBlock->pUserData)->iFlags |= VM_FUNC_GENERATOR;
-	}
+	}   /* (outside every function: PH7_CompileYield refuses it once the operand is read) */
 	/* pGen->pIn points to 'yield' keyword, skip it */
 	pGen->pIn++;
 	/* Now pGen->pIn points to the first token after 'yield'
