@@ -10581,7 +10581,7 @@ PH7_PRIVATE int PH7_builtin_stream_socket_enable_crypto(ph7_context *pCtx,int nA
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	pDev = StreamSettingArgNamed(pCtx,apArg[0],1,"$stream",&rc);
+	pDev = StreamSettingArgNamed(pCtx,apArg[0],1,"stream",&rc);
 	if( pDev == 0 ){
 		return rc;
 	}
