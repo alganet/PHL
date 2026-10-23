@@ -493,17 +493,37 @@ static int ZctxAttach(ph7_class_instance *pThis,phl_zctx *pCtx)
 	pCtx->pOwner = pThis;
 	return 0;
 }
-/* The instance is going: end the libz stream while the slot is still readable.
- * The shell stays on the registry, which frees it. */
+/* The instance is going: end the libz stream while the slot is still readable,
+ * then let the shell go too, once the slot no longer names it. It used to wait
+ * for the VM's sweep, so every context a run made kept ~200 bytes to the end. */
 static void ZctxInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_zctx *p = ZctxOfInstance(pThis);
-	SXUNUSED(pVm);
+	phl_zctx *pCur,*pPrev = 0;
 	if( p == 0 || p->pOwner != pThis ){
 		return;
 	}
 	ZctxFree(p);
 	p->pOwner = 0;
+	for( pCur = (phl_zctx *)pVm->pZlibCtx ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == p ){
+			SyString sAttr;
+			ph7_value *pRes;
+			if( pPrev ){
+				pPrev->pNext = p->pNext;
+			}else{
+				pVm->pZlibCtx = (void *)p->pNext;
+			}
+			SyStringInitFromBuf(&sAttr,ZCTX_SLOT,sizeof(ZCTX_SLOT)-1);
+			pRes = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+			if( pRes ){
+				pRes->x.pOther = 0;
+				MemObjSetType(pRes,MEMOBJ_NULL);
+			}
+			SyMemBackendFree(&pVm->sAllocator,p);
+			break;
+		}
+	}
 }
 /*
  * deflate_init()'s $options. php reads five keys and IGNORES every other one,
