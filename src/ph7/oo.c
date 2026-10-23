@@ -4510,6 +4510,9 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 	}
 	pClass = pThis->pClass;
 	pDestr = PH7_ClassExtractMethod(pClass,"__destruct",sizeof("__destruct")-1);
+	if( pDestr == 0 ){
+		pDestr = pClass->pNativeDtor;   /* the handler php has no method for */
+	}
 	if( pDestr && !pVm->bInReset ){
 		/* php checks a non-public destructor's visibility HERE, against the scope
 		 * the destruction happened in, and refuses with a sentence of its own: the

@@ -2646,6 +2646,13 @@ struct ph7_class
 	                       * properties in SEPARATE namespaces, so `const C` and `public $C`
 	                       * coexist. Keyed by name, disjoint from hAttr. */
 	SyHash hMethod;       /* Class methods */
+	ph7_class_method *pNativeDtor; /* A native class's teardown that php runs as a destructor
+	                       * HANDLER, not a method: kept out of hMethod so get_class_methods(),
+	                       * method_exists(), Reflection and a call never see it, and found by
+	                       * PH7_ClassInstanceCallDestructor when no __destruct is (Generator,
+	                       * Fiber: their teardown runs user code, a finally, at the time a
+	                       * destructor does -- the shutdown pass included -- which a
+	                       * release hook would not). */
 	sxu32 nLine;          /* Line number on which this class was declared */
 	SySet aInterface;     /* Implemented interface container */
 	SySet aTrait;         /* Used trait container */

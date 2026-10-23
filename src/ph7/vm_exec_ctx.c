@@ -2441,6 +2441,7 @@ PH7_PRIVATE int vm_builtin_Fiber_getCurrent(ph7_context *pCtx, int nArg, ph7_val
  * thunk that a one-line prelude method forwarded to; the class body in the builtin
  * chunk now holds only its two private slots.
  */
+static void VmHideNativeDtor(ph7_vm *pVm,const char *zClass);
 PH7_PRIVATE sxi32 PH7_VmInstallFiberNative(ph7_vm *pVm)
 {
 	/* php's own declaration ORDER, which is what get_class_methods() and
@@ -2482,7 +2483,26 @@ PH7_PRIVATE sxi32 PH7_VmInstallFiberNative(ph7_vm *pVm)
 		aProp, SX_ARRAYSIZE(aProp),
 		0, 0, 0
 	};
-	return PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	if( rc == SXRET_OK ){
+		VmHideNativeDtor(&(*pVm),"Fiber");   /* php's is a handler, not a method */
+	}
+	return rc;
+}
+/* Move a just-mounted native class's `__destruct` out of its method table into the
+ * destructor handler slot (ph7_class::pNativeDtor). */
+static void VmHideNativeDtor(ph7_vm *pVm,const char *zClass)
+{
+	ph7_class *pClass = PH7_VmExtractClass(&(*pVm),zClass,(sxu32)SyStrlen(zClass),0,0);
+	SyHashEntry *pEntry;
+	if( pClass == 0 ){
+		return;
+	}
+	pEntry = SyHashGet(&pClass->hMethod,"__destruct",sizeof("__destruct")-1);
+	if( pEntry ){
+		pClass->pNativeDtor = (ph7_class_method *)pEntry->pUserData;
+		SyHashDeleteEntry(&pClass->hMethod,"__destruct",sizeof("__destruct")-1,0);
+	}
 }
 /*
  * Generator's C-bodied methods, plus the `implements Iterator` the chunk can no
@@ -2530,6 +2550,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallGeneratorNative(ph7_vm *pVm)
 	if( rc != SXRET_OK ){
 		return rc;
 	}
+	VmHideNativeDtor(&(*pVm),"Generator");   /* php's is a handler, not a method */
 	/* `implements Iterator` last, for the reason in this function's header. */
 	pClass = PH7_VmExtractClass(&(*pVm),"Generator",sizeof("Generator")-1,0,0);
 	if( pClass ){
