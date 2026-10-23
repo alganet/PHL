@@ -1239,9 +1239,11 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 {
 	sxi32 rc;
 	sxu32 nLine;
+	sxi32 iTopList = pGen->bTopListNext ? GEN_BLOCK_TOPLIST : 0;
+	pGen->bTopListNext = 0;
 	if( pGen->pIn->nType & PH7_TK_OCB /* '{' */ ){
 		nLine = pGen->pIn->nLine;
-		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_STD,PH7_VmInstrLength(pGen->pVm),0,0);
+		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_STD|iTopList,PH7_VmInstrLength(pGen->pVm),0,0);
 		if( rc != SXRET_OK ){
 			return SXERR_ABORT;
 		}
@@ -3924,6 +3926,7 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 	if( bBracket ){
 		pGen->bNsBracketed = 1;
 		pGen->bInNsBlock = 1;
+		pGen->bTopListNext = 1;
 		rc = PH7_CompileBlock(&(*pGen),0);
 		pGen->bInNsBlock = 0;
 		/* php's zend_end_namespace: the block's close ends the namespace, and
@@ -5023,9 +5026,13 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		pGen->nTicks = nOuter;
 		return SXRET_OK;
 	}
-	if( bTicks && bBlockForm ){
+	if( bBlockForm ){
+		/* The braced body is php's zend_compile_stmt, not its top-level walk: a
+		 * declaration in it binds when execution reaches it. */
 		sxi32 nOuter = pGen->nTicks;
-		pGen->nTicks = nTicks;
+		if( bTicks ){
+			pGen->nTicks = nTicks;
+		}
 		rc = PH7_CompileBlock(&(*pGen),0);
 		pGen->nTicks = nOuter;
 		return rc;

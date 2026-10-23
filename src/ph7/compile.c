@@ -68,6 +68,11 @@ PH7_PRIVATE sxi32 GenStateGetLabel(ph7_gen_state *pGen,SyString *pName,ph7_vm_fu
 PH7_PRIVATE int GenStateDeclIsConditional(ph7_gen_state *pGen)
 {
 	GenBlock *pBlock = pGen->pCurrent;
+	/* A plain `{ }` at the top level, and a braced namespace's body, are still
+	 * the top level to php. */
+	while( pBlock != 0 && (pBlock->iFlags & GEN_BLOCK_TOPLIST) ){
+		pBlock = pBlock->pParent;
+	}
 	return pBlock != 0 && (pBlock->iFlags & GEN_BLOCK_GLOBAL) == 0;
 }
 
@@ -5769,6 +5774,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			/* Compile block */
 			bStmtWantsSemi = 0;
 			bTickless = 1;   /* php's statement list: its statements tick, it does not */
+			pGen->bTopListNext = (sxi8)!GenStateDeclIsConditional(&(*pGen));
 			rc = PH7_CompileBlock(&(*pGen),0);
 			if( rc == SXERR_ABORT ){
 				break;

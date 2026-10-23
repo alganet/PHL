@@ -37,6 +37,10 @@ typedef struct Label         Label;
 #define GEN_BLOCK_FOREACH     0x1000   /* A foreach loop (with GEN_BLOCK_LOOP): pUserData is its
                                         * ph7_foreach_info, so a break/continue that LEAVES it
                                         * can end its walk (PH7_OP_FOREACH_FREE) on the way out */
+#define GEN_BLOCK_TOPLIST     0x2000   /* A brace block at the top of a unit, or a braced
+                                        * namespace's body: php's zend_compile_top_stmt walks
+                                        * into its statement list, so a declaration in it binds
+                                        * (and ticks) as one written outside every block */
 /* Kinds of try/catch scope recorded in ph7_gen_state.aScope. */
 #define GEN_SCOPE_TRY        1  /* a legacy try, whose finally is a detached mini-program */
 #define GEN_SCOPE_TRY_INLINE 2  /* a ROOT C inline try (generator body) */
