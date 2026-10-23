@@ -1414,12 +1414,28 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			 * quiets the TARGET read, so QUIET_VAR is deliberately excluded here. */
 			iNameFlags |= EXPR_FLAG_QUIET_VAR;
 		}
-		rc = PH7_CompileExpr(&(*pGen),iNameFlags,0);
+		{
+			/* php's `'$' '{' expr '}'`: after the name it wants an operator or the
+			 * `}`, too many to list, so a stray token there names no tail. */
+			const char *zSaveCloser = pGen->zClauseCloser;
+			int nSaveComma = pGen->nCommaExprOk;
+			pGen->zClauseCloser = 0;
+			pGen->nCommaExprOk = 0;
+			rc = PH7_CompileExpr(&(*pGen),iNameFlags,0);
+			pGen->zClauseCloser = zSaveCloser;
+			pGen->nCommaExprOk = nSaveComma;
+		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}else if( rc == SXERR_EMPTY ){
 			PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 			return SXRET_OK;
+		}
+		if( pGen->pIn < pGen->pEnd ){
+			/* The expression stopped short of the `}`: a `;` or `,` there is no
+			 * end of the name. */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}else{
 		SyHashEntry *pEntry;
