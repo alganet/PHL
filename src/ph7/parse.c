@@ -486,9 +486,6 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				 * literal before the `{` (`$o->p{0}`, `C::K{0}`, `"a"{0}`) is the
 				 * same offset, not a grouping brace. */
 				const char *zTail = ExprArgumentTail(&(*pGen),apNode[i]->pStart);
-				if( zTail == 0 && ExprInIssetArguments(&(*pGen),apNode[i]->pStart) ){
-					zTail = "\")\"";   /* isset()'s list, as a call's */
-				}
 				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,zTail ? zTail : ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
@@ -1458,7 +1455,8 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
 	if( (pPrev->nType & PH7_TK_COMMA) == 0 && !ExprTokenEndsOperand(pPrev) ){
 		return 0;
 	}
-	return ExprInCallArguments(pGen,pTok) ? "\")\"" : 0;
+	/* isset()'s list is not a call's, but php's parser wants its `)` the same way */
+	return (ExprInCallArguments(pGen,pTok) || ExprInIssetArguments(pGen,pTok)) ? "\")\"" : 0;
 }
 /*
  * An array literal -- `[` or `array(`/`list(`, opened at pOpen -- whose closer

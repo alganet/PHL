@@ -4327,6 +4327,7 @@ static sxi32 GenStateUnsetValidator(ph7_gen_state *pGen, ph7_expr_node *pNode)
  * PH7_OP_LOAD_IDX emits iP2=1, triggering COW separation on the
  * parent array before extracting the element to unset.
  */
+#define PH7_UNSET_TAIL "\"->\" or \"?->\" or \"[\""
 static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pEnd,*pNext = 0;
@@ -4348,6 +4349,22 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		if( pClose >= pTmp ){
 			char cOpen;
 			sxu32 nOpenLine;
+			SyToken *pSemi;
+			int nBrace = 0;
+			for( pSemi = pGen->pIn ; pSemi < pTmp ; pSemi++ ){
+				if( pSemi->nType & PH7_TK_OCB ){
+					nBrace++;
+				}else if( (pSemi->nType & PH7_TK_CCB) && nBrace > 0 ){
+					nBrace--;
+				}else if( nBrace == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+					/* A `;` inside the list, outside any body: php's parser meets it
+					 * where an operand could still go on, before its scanner ever
+					 * reaches the end of the file. */
+					rc = PH7_GenSyntaxError(&(*pGen),pSemi,PH7_UNSET_TAIL);
+					pGen->pIn = pGen->pEnd = pTmp;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 				/* The FILE ran out inside the list: php's scanner names the
 				 * bracket still open before its parser can judge the list. */
@@ -4443,9 +4460,16 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				continue;
 			}
 			pGen->pEnd = pNext;
-			rc = PH7_CompileExpr(&(*pGen),
-				EXPR_FLAG_RDONLY_LOAD|EXPR_FLAG_LOAD_IDX_UNSET,
-				GenStateUnsetValidator);
+			{
+				/* php's unset_variable is a `variable`, after which it wants a
+				 * dereference: a stray token names those three */
+				const char *zSaveCloser = pGen->zClauseCloser;
+				pGen->zClauseCloser = PH7_UNSET_TAIL;
+				rc = PH7_CompileExpr(&(*pGen),
+					EXPR_FLAG_RDONLY_LOAD|EXPR_FLAG_LOAD_IDX_UNSET,
+					GenStateUnsetValidator);
+				pGen->zClauseCloser = zSaveCloser;
+			}
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
