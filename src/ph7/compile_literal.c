@@ -2644,18 +2644,30 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 PH7_PRIVATE sxi32 PH7_CompileList(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
 	/* Jump the 'list' keyword, the leading '(' and exclude trailing ')' */
+	const char *zSave = pGen->zClauseCloser;
+	sxi32 rc;
 	pGen->pIn += 2;
 	pGen->pEnd--;
 	SXUNUSED(iCompileFlag);
-	return GenStateCompileListBody(pGen);
+	/* php: a stray token in a `list( ... )` element is `... expecting ")"`. */
+	pGen->zClauseCloser = "\")\"";
+	rc = GenStateCompileListBody(pGen);
+	pGen->zClauseCloser = zSave;
+	return rc;
 }
 PH7_PRIVATE sxi32 PH7_CompileShortList(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
 	/* Jump the leading '[', exclude trailing ']'. */
+	const char *zSave = pGen->zClauseCloser;
+	sxi32 rc;
 	pGen->pIn++;
 	pGen->pEnd--;
 	SXUNUSED(iCompileFlag);
-	return GenStateCompileListBody(pGen);
+	/* ...and in a `[ ... ]` one, `... expecting "]"`. */
+	pGen->zClauseCloser = "\"]\"";
+	rc = GenStateCompileListBody(pGen);
+	pGen->zClauseCloser = zSave;
+	return rc;
 }
 /*
  * assert() source-text rendering.

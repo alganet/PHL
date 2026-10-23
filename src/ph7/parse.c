@@ -386,8 +386,10 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 	/* Not a language construct */
 	return FALSE;
 }
-/* Forward declaration */
+/* Forward declarations */
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
+static const char * ExprStrayCloser(ph7_gen_state *pGen);
+static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -470,11 +472,24 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			iSquare--;
 		}else if( apNode[i]->pStart->nType & PH7_TK_OCB /*'{'*/){
 			iBraces++;
-			if( i > 0 && ( apNode[i - 1]->xCode == PH7_CompileVariable || (apNode[i - 1]->pStart->nType & PH7_TK_CSB/*]*/)) ){
+			if( i > 0 && ( apNode[i - 1]->xCode == PH7_CompileVariable
+			            || apNode[i - 1]->xCode == PH7_CompileLiteral
+			            || apNode[i - 1]->xCode == PH7_CompileSimpleString
+			            || apNode[i - 1]->xCode == PH7_CompileString
+			            || apNode[i - 1]->xCode == PH7_CompileNumLiteral
+			            || (apNode[i - 1]->pStart->nType & PH7_TK_CSB/*]*/)) ){
 				/* php 8 REMOVED curly-brace offsets: `$a{0}` used to be rewritten here
 				 * into `$a[0]` (PH7's "dirty hack"), which quietly accepted source php
-				 * rejects outright. It is a parse error now, like php's. */
-				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,0);
+				 * rejects outright. It is a parse error now, like php's, naming what
+				 * the enclosing construct wanted next (an argument list's `)`, else
+				 * the statement's or the literal's closer). A name or a string
+				 * literal before the `{` (`$o->p{0}`, `C::K{0}`, `"a"{0}`) is the
+				 * same offset, not a grouping brace. */
+				const char *zTail = ExprArgumentTail(&(*pGen),apNode[i]->pStart);
+				if( zTail == 0 && ExprInIssetArguments(&(*pGen),apNode[i]->pStart) ){
+					zTail = "\")\"";   /* isset()'s list, as a call's */
+				}
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,zTail ? zTail : ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
 				}
@@ -1342,6 +1357,37 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 			}
 			return (pPrev->nType & PH7_TK_ID) && (pPrev->nType & PH7_TK_OP) == 0
 				&& PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE;
+		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * Whether the innermost bracket still open before pTok is isset()'s `(`.
+ */
+static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pBase,*pCur;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;
+	}
+	for( pCur = &pTok[-1] ; pCur > pBase ; pCur-- ){
+		if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth > 0 ){
+				iDepth--;
+				continue;
+			}
+			return (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_KEYWORD)
+				&& (pCur[-1].nType & PH7_TK_MEMBER_NAME) == 0
+				&& SX_PTR_TO_INT(pCur[-1].pUserData) == PH7_TKWRD_ISSET;
 		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
 			return 0;
 		}
