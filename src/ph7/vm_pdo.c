@@ -335,16 +335,47 @@ static int PdoStmtAttach(ph7_class_instance *pThis,phl_pdo_stmt *pSt)
 	PH7_NativeMarkAttrReadOnly(pThis,"queryString");
 	return 0;
 }
-/* The statement object is going away: release its cursor now, as php does. */
+/*
+ * The statement object is going away: free it now, as php does. Finalizing
+ * the cursor alone left the record -- its binds, and the reference it holds
+ * on its CONNECTION object -- for the VM's final sweep, so a connection that
+ * had ever run a query lived to the end of the run: its destructor ran then,
+ * its database stayed open, and each statement kept ~200 bytes. The record
+ * leaves its connection's chain before the connection reference is dropped,
+ * since dropping it may free the connection, whose sweep walks that chain.
+ */
 static void PdoStmtInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_pdo_stmt *pSt = PdoStmtOfInstance(pThis);
-	SXUNUSED(pVm);
+	phl_pdo *pConn;
+	phl_pdo_stmt *pCur,*pPrev = 0;
 	if( pSt == 0 || pSt->pOwner != pThis ){
 		return;
 	}
-	PH7_PdoSqliteFinalize(pSt);
 	pSt->pOwner = 0;
+	pConn = pSt->pConn;
+	if( pConn ){
+		for( pCur = pConn->pStmts ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+			if( pCur == pSt ){
+				break;
+			}
+		}
+	}else{
+		pCur = 0;
+	}
+	if( pCur == 0 ){
+		/* not on a live chain: finalize only, the sweep owns the record */
+		PH7_PdoSqliteFinalize(pSt);
+		return;
+	}
+	if( pPrev ){
+		pPrev->pNext = pSt->pNext;
+	}else{
+		pConn->pStmts = pSt->pNext;
+	}
+	PdoBlankSlot(pThis);
+	PH7_PdoFreeStmt(pSt);
+	SyMemBackendFree(&pVm->sAllocator,pSt);
 }
 
 /* ------------------------------------------------------------------------
