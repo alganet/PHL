@@ -2804,7 +2804,8 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 				if( zMode[0] == 'w' ){ oflag = O_WRONLY|O_CREAT|O_TRUNC; }
 				else if( zMode[0] == 'a' ){ oflag = O_WRONLY|O_CREAT|O_APPEND; }
 				pD->kind = 1;
-				pD->file_fd = open(zPath,oflag,0644);
+				/* php opens the file through its plain-files wrapper: 0666 & ~umask. */
+				pD->file_fd = open(zPath,oflag,0666);
 				nDesc++;
 				PH7_MemObjRelease(&sPath);
 				PH7_MemObjRelease(&sMode);

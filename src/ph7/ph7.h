@@ -465,6 +465,7 @@ struct ph7_vfs
 #define PH7_IO_OPEN_BINARY   0x080  /* Simple hint: Data is binary */
 #define PH7_IO_OPEN_TEMP     0x100  /* Simple hint: Temporary file */
 #define PH7_IO_OPEN_TEXT     0x200  /* Simple hint: Data is textual */
+#define PH7_IO_OPEN_LOG      0x400  /* Create as php's error logger does: 0644, not 0666 */
 /*
  * PH7 IO Stream Device.
  *

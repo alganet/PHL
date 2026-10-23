@@ -781,7 +781,12 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 	UnixVfs_Ftok     /* int (*xFtok)(const char *,int,ph7_int64 *) */
 };
 /* UNIX File IO */
-#define PH7_UNIX_OPEN_MODE	0640 /* Default open mode */
+/* A file is created 0666 & ~umask, php's plain-files wrapper's mode -- this was
+ * 0640, so file_put_contents() of a new file under umask 002 made it 0640 where
+ * php makes it 0664. php's error logger is the one door that asks for less: it
+ * open()s its destination itself, 0644. */
+#define PH7_UNIX_OPEN_MODE	0666 /* Default open mode */
+#define PH7_UNIX_LOG_MODE	0644 /* PH7_IO_OPEN_LOG */
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int UnixFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,void **ppHandle)
 {
@@ -827,7 +832,7 @@ static int UnixFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,vo
 	}
 #endif
 	/* Open the file now */
-	fd = open(zPath,iOpen,PH7_UNIX_OPEN_MODE);
+	fd = open(zPath,iOpen,(iOpenMode & PH7_IO_OPEN_LOG) ? PH7_UNIX_LOG_MODE : PH7_UNIX_OPEN_MODE);
 	if( fd < 0 ){
 		/* IO error */
 		return -1;

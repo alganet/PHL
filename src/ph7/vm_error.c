@@ -264,7 +264,7 @@ PH7_PRIVATE int PH7_VmErrorLogToFile(ph7_vm *pVm,const char *zMsg,sxu32 nMsg)
 	 * cannot open -- raising one here would be a diagnostic about a diagnostic,
 	 * and the recursion is not the only reason php does not. */
 	pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,
-		PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND,FALSE,0,FALSE,0,0);
+		PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND|PH7_IO_OPEN_LOG,FALSE,0,FALSE,0,0);
 	/* php's logger writes through a bare descriptor, not a php stream. */
 	PH7_VmResourceUnopened(pVm,pHandle);
 	if( pHandle == 0 ){
