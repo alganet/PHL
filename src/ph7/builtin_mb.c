@@ -1306,6 +1306,14 @@ static void MbSubstAppend(ph7_context *pCtx,SyBlob *pOut,int iEnc,sxi64 iCpOrig)
 		}
 		n = (int)SyBufferFormat(zBuf,sizeof(zBuf),
 			iMode == MB_SUBST_LONG ? "U+%X" : "&#x%X;",(unsigned int)iCpOrig);
+		if( MbEncFixedWidth(iEnc) ){
+			/* the spelling is text in the target encoding, a unit per letter */
+			int k;
+			for( k = 0 ; k < n ; k++ ){
+				MbEncodeRaw(pOut,(sxu32)(unsigned char)zBuf[k],iEnc);
+			}
+			return;
+		}
 		SyBlobAppend(pOut,zBuf,(sxu32)n);
 		return;
 	}
