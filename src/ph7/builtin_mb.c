@@ -919,12 +919,32 @@ static int MbCp1252Encode(sxu32 cp)
 #define MB_ENC_UCS2LE  7
 #define MB_ENC_UCS2    8
 #define MbEncIsUcs2(e)  ((e) >= MB_ENC_UCS2BE && (e) <= MB_ENC_UCS2)
+/*
+ * The four-byte pair, each in the same three spellings. UCS-4 is php's 32-bit
+ * code unit as it stands: every value is a character -- a surrogate, a value past
+ * U+10FFFF, 0x80000000 -- except 0xFFFFFFFF, which is php's own error marker
+ * (MB_BAD_CODE is that value too). UTF-32 is the strict one: a surrogate or a
+ * value past U+10FFFF is an error character. Writing, UTF-32 holds what UTF-8
+ * does plus the surrogates, and UCS-4 holds everything. A trailing partial unit
+ * is one error character, and only the plain names read a byte-order mark.
+ */
+#define MB_ENC_UCS4BE   9
+#define MB_ENC_UCS4LE  10
+#define MB_ENC_UCS4    11
+#define MB_ENC_UTF32BE 12
+#define MB_ENC_UTF32LE 13
+#define MB_ENC_UTF32   14
+#define MbEncIs32(e)    ((e) >= MB_ENC_UCS4BE && (e) <= MB_ENC_UTF32)
+#define MbEncIsUtf32(e) ((e) >= MB_ENC_UTF32BE && (e) <= MB_ENC_UTF32)
+/* The little-endian spellings; the plain names read big-endian until a BOM says
+ * otherwise (MbBomStart). */
+#define MbEncIsLittle(e) ((e) == MB_ENC_UCS2LE || (e) == MB_ENC_UCS4LE || (e) == MB_ENC_UTF32LE)
 /* The bytes every character of a fixed-width encoding takes (php's WCS2/WCS4
  * flag), 0 for the others. php slices these by BYTES -- index times width,
  * clamped to the string -- so a trailing partial unit is a reachable piece of
  * its own (mb_substr, mb_str_split, mb_strcut), where a length counts whole
  * units only. */
-#define MbEncFixedWidth(e)  (MbEncIsUcs2(e) ? 2u : 0u)
+#define MbEncFixedWidth(e)  (MbEncIsUcs2(e) ? 2u : (MbEncIs32(e) ? 4u : 0u))
 /* Can this byte START a multi-byte sequence? php consumes the byte AFTER a lead
  * even when the pair is not a character -- `mb_strlen("\xa9\xa1","EUC-JP")` is
  * one error character over two bytes, where `mb_strlen("\xff\xff","EUC-JP")` is
@@ -1098,6 +1118,11 @@ static const char *const azMbAliasSjis[]   = { "x-sjis", "SHIFT-JIS", 0 };
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
 static const char *const azMbAliasUcs2Le[] = { "byte2le", 0 };
+static const char *const azMbAliasUcs4[]   = { "ISO-10646-UCS-4", "UCS4", 0 };
+static const char *const azMbAliasUcs4Be[] = { "byte4be", 0 };
+static const char *const azMbAliasUcs4Le[] = { "byte4le", 0 };
+static const char *const azMbAliasUtf32[]  = { "utf32", 0 };
+static const char *const azMbAliasNone[]   = { 0 };
 static const struct MbEncName aMbEncName[] = {
 	{ "UTF-8", MB_ENC_UTF8, azMbAliasUtf8 },
 	{ "8bit", MB_ENC_LATIN1, azMbAlias8bit },
@@ -1116,6 +1141,12 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "UCS-2", MB_ENC_UCS2, azMbAliasUcs2 }
 	,{ "UCS-2BE", MB_ENC_UCS2BE, azMbAliasUcs2Be }
 	,{ "UCS-2LE", MB_ENC_UCS2LE, azMbAliasUcs2Le }
+	,{ "UCS-4", MB_ENC_UCS4, azMbAliasUcs4 }
+	,{ "UCS-4BE", MB_ENC_UCS4BE, azMbAliasUcs4Be }
+	,{ "UCS-4LE", MB_ENC_UCS4LE, azMbAliasUcs4Le }
+	,{ "UTF-32", MB_ENC_UTF32, azMbAliasUtf32 }
+	,{ "UTF-32BE", MB_ENC_UTF32BE, azMbAliasNone }
+	,{ "UTF-32LE", MB_ENC_UTF32LE, azMbAliasNone }
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
  * PHL's modelled set. The canonical name and every alias above, case-insensitive.
@@ -1182,8 +1213,11 @@ static int MbConvEncId(const char *z,int n)
  * for characters from four different Unicode blocks. */
 static int MbEncHolds(int iEnc,sxu32 cp)
 {
-	if( iEnc == MB_ENC_UTF8 ){
-		return 1;
+	if( iEnc == MB_ENC_UTF8 || MbEncIsUtf32(iEnc) ){
+		return cp <= 0x10FFFF;   /* a UCS-4 value past it has no UTF sequence */
+	}
+	if( MbEncIs32(iEnc) ){
+		return cp != MB_BAD_CODE;
 	}
 	if( MbEncIsUcs2(iEnc) ){
 		return cp <= 0xFFFF;
@@ -1205,6 +1239,7 @@ static void MbEncodeRaw(SyBlob *pOut,sxu32 cp,int iEnc)
 {
 	unsigned char zEnc[4];
 	if( iEnc == MB_ENC_UTF8 ){
+		if( cp > 0x10FFFF ){ cp = '?'; }
 		SyBlobAppend(pOut,zEnc,MbUtf8Encode(cp,zEnc));
 		return;
 	}
@@ -1213,6 +1248,15 @@ static void MbEncodeRaw(SyBlob *pOut,sxu32 cp,int iEnc)
 		zEnc[iEnc == MB_ENC_UCS2LE ? 1 : 0] = (unsigned char)(cp >> 8);
 		zEnc[iEnc == MB_ENC_UCS2LE ? 0 : 1] = (unsigned char)(cp & 0xFF);
 		SyBlobAppend(pOut,zEnc,2);
+		return;
+	}
+	if( MbEncIs32(iEnc) ){
+		int k;
+		if( !MbEncHolds(iEnc,cp) ){ cp = '?'; }
+		for( k = 0 ; k < 4 ; k++ ){
+			zEnc[MbEncIsLittle(iEnc) ? k : 3 - k] = (unsigned char)((cp >> (8 * k)) & 0xFF);
+		}
+		SyBlobAppend(pOut,zEnc,4);
 		return;
 	}
 	if( iEnc == MB_ENC_CP1252 ){
@@ -1301,6 +1345,21 @@ static sxu32 MbNextCode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 		*pLen = 2;
 		return iEnc == MB_ENC_UCS2LE ? ((sxu32)z[1] << 8 | z[0]) : ((sxu32)z[0] << 8 | z[1]);
 	}
+	if( MbEncIs32(iEnc) ){
+		sxu32 cp;
+		if( n < 4 ){
+			*pLen = n;   /* the partial unit at the end */
+			return MB_BAD_CODE;
+		}
+		*pLen = 4;
+		cp = MbEncIsLittle(iEnc)
+			? ((sxu32)z[3] << 24 | (sxu32)z[2] << 16 | (sxu32)z[1] << 8 | z[0])
+			: ((sxu32)z[0] << 24 | (sxu32)z[1] << 16 | (sxu32)z[2] << 8 | z[3]);
+		if( MbEncIsUtf32(iEnc) && (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) ){
+			return MB_BAD_CODE;
+		}
+		return cp;
+	}
 	if( iEnc != MB_ENC_UTF8 ){
 #ifdef PH7_ENABLE_JIS
 		if( MbEncIsWide(iEnc) ){
@@ -1385,9 +1444,14 @@ struct mb_text {
 	sxu32 *aOfft;      /* nChar+1 byte offsets */
 	sxu32 nChar;
 };
-/* Decode zIn under iEnc into pText, lower-casing every code when bFold is set
- * (which is what makes an error character equal to any other one: they share
- * MB_BAD_CODE, and folding is the only mode php compares them loosely in). */
+/* Decode zIn under iEnc into pText, lower-casing every code when bFold has
+ * MB_TEXT_FOLD (which is what makes an error character equal to any other one:
+ * they share MB_BAD_CODE, and folding is the only mode php compares them loosely
+ * in). MB_TEXT_SEARCH is the search family's view: php searches the UTF-8 it
+ * converted both strings to, where a UCS-4 value past U+10FFFF became the same
+ * bad-input marker an error character did -- so it is one, there. */
+#define MB_TEXT_FOLD    1
+#define MB_TEXT_SEARCH  2
 static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 nByte,
 	int iEnc,int bFold)
 {
@@ -1409,7 +1473,10 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 	pText->aOfft = &pText->aCode[nSlot];
 	while( i < nByte ){
 		sxu32 cp = MbNextCode(&z[i],nByte - i,iEnc,&nLen);
-		if( bFold && cp != MB_BAD_CODE ){
+		if( (bFold & MB_TEXT_SEARCH) && cp > 0x10FFFF ){
+			cp = MB_BAD_CODE;
+		}
+		if( (bFold & MB_TEXT_FOLD) && cp != MB_BAD_CODE ){
 			cp = MbFoldCode(cp);
 		}
 		pText->aCode[n] = cp;
@@ -1595,7 +1662,7 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * substitute character, the same '?' an error character gets. */
 static void MbAppendCode(ph7_context *pCtx,SyBlob *pOut,sxu32 cp,int iEnc)
 {
-	if( iEnc != MB_ENC_UTF8 && !MbEncHolds(iEnc,cp) ){
+	if( !MbEncHolds(iEnc,cp) ){
 		/* Upper-casing 0xFF is U+0178, which no one-byte encoding can hold */
 		MbSubstAppend(pCtx,pOut,iEnc,(sxi64)cp);
 		return;
@@ -1917,9 +1984,9 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	SyZero(&sH,sizeof(sH));
 	SyZero(&sN,sizeof(sN));
-	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,bFold);
+	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,(bFold ? MB_TEXT_FOLD : 0)|MB_TEXT_SEARCH);
 	if( rc == PH7_OK ){
-		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,bFold);
+		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,(bFold ? MB_TEXT_FOLD : 0)|MB_TEXT_SEARCH);
 	}
 	if( rc != PH7_OK ){
 		return rc;   /* the decode already raised; do not raise a second time */
@@ -1981,9 +2048,9 @@ static int PH7_builtin_mb_strstr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zN = ph7_value_to_string(apArg[1],&nN);
 	SyZero(&sH,sizeof(sH));
 	SyZero(&sN,sizeof(sN));
-	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,bFold);
+	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,(bFold ? MB_TEXT_FOLD : 0)|MB_TEXT_SEARCH);
 	if( rc == PH7_OK ){
-		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,bFold);
+		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,(bFold ? MB_TEXT_FOLD : 0)|MB_TEXT_SEARCH);
 	}
 	if( rc != PH7_OK ){
 		return rc;
@@ -2036,9 +2103,9 @@ static int PH7_builtin_mb_substr_count(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	SyZero(&sH,sizeof(sH));
 	SyZero(&sN,sizeof(sN));
-	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,0);
+	rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,MB_TEXT_SEARCH);
 	if( rc == PH7_OK ){
-		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,0);
+		rc = MbTextDecode(pCtx,&sN,zN,(sxu32)nN,iEnc,MB_TEXT_SEARCH);
 	}
 	if( rc != PH7_OK ){
 		return rc;
@@ -2784,12 +2851,13 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	cp = ph7_value_to_int64(apArg[0]);
-	/* php rejects negatives, code points past U+10FFFF and the UTF-16
-	 * surrogate range with FALSE — and, in a one-byte encoding, everything the
-	 * encoding cannot hold: mb_chr(233,"ASCII") is false where mb_chr(233,"8bit")
-	 * is the single byte 0xE9. */
-	if( cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)
-	 || (iEnc != MB_ENC_UTF8 && !MbEncHolds(iEnc,(sxu32)cp)) ){
+	/* php rejects negatives and code points past U+10FFFF with FALSE, the
+	 * UTF-16 surrogate range under UTF-8 (UCS-2, UCS-4 and UTF-32 write one as
+	 * its own unit) -- and, in a one-byte encoding, everything the encoding
+	 * cannot hold: mb_chr(233,"ASCII") is false where mb_chr(233,"8bit") is the
+	 * single byte 0xE9. */
+	if( cp < 0 || cp > 0x10FFFF || (iEnc == MB_ENC_UTF8 && cp >= 0xD800 && cp <= 0xDFFF)
+	 || !MbEncHolds(iEnc,(sxu32)cp) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -2798,7 +2866,7 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_string(pCtx,(const char *)zOut,1);
 		return PH7_OK;
 	}
-	if( MbEncIsUcs2(iEnc) ){
+	if( MbEncFixedWidth(iEnc) ){
 		SyBlob sOne;
 		SyBlobInit(&sOne,&pCtx->pVm->sAllocator);
 		MbEncodeRaw(&sOne,(sxu32)cp,iEnc);
@@ -2871,7 +2939,10 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * `8bit`/`binary` are php's non-detectable pair: named, counted, never chosen.
  */
 #define MB_DETECT_NEVER  3   /* 8bit / binary: a candidate php never selects */
-#define MB_DETECT_UCS2   7   /* UCS-2, UCS-2BE, UCS-2LE: named, never selected */
+#define MB_DETECT_UCS2   7   /* UCS-2, UCS-2BE, UCS-2LE: named, never selected... */
+#define MB_DETECT_UCS4  10   /* ...and UCS-4 and UTF-32, three spellings each */
+#define MB_DETECT_UTF32 13
+#define MbDetectIsWide(enc)  ((enc) >= MB_DETECT_UCS2 && (enc) <= MB_DETECT_UTF32 + 2)
 static int MbAsciiErrors(const unsigned char *z,int n)
 {
 	int i,e = 0;
@@ -2914,6 +2985,12 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_UCS2    /* UCS-2 */
 	,MB_DETECT_UCS2+1  /* UCS-2BE */
 	,MB_DETECT_UCS2+2  /* UCS-2LE */
+	,MB_DETECT_UCS4    /* UCS-4 */
+	,MB_DETECT_UCS4+1  /* UCS-4BE */
+	,MB_DETECT_UCS4+2  /* UCS-4LE */
+	,MB_DETECT_UTF32   /* UTF-32 */
+	,MB_DETECT_UTF32+1 /* UTF-32BE */
+	,MB_DETECT_UTF32+2 /* UTF-32LE */
 };
 static int MbDetectEncId(const char *z,int n)
 {
@@ -2925,10 +3002,12 @@ static int MbDetectEncId(const char *z,int n)
 static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8bit", "Windows-1252"
 	, "EUC-JP", "SJIS"   /* ids 5 and 6: produced only by a JIS build */
 	, "UCS-2", "UCS-2BE", "UCS-2LE"
+	, "UCS-4", "UCS-4BE", "UCS-4LE"
+	, "UTF-32", "UTF-32BE", "UTF-32LE"
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
- * does: it is named and counted, and never chosen; nor do the UCS-2 three). */
-#define MB_DETECT_SLOTS 10
+ * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
+#define MB_DETECT_SLOTS 16
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -2972,6 +3051,12 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_UCS2 ){ return MB_ENC_UCS2; }
 	if( iDetect == MB_DETECT_UCS2 + 1 ){ return MB_ENC_UCS2BE; }
 	if( iDetect == MB_DETECT_UCS2 + 2 ){ return MB_ENC_UCS2LE; }
+	if( iDetect == MB_DETECT_UCS4 ){ return MB_ENC_UCS4; }
+	if( iDetect == MB_DETECT_UCS4 + 1 ){ return MB_ENC_UCS4BE; }
+	if( iDetect == MB_DETECT_UCS4 + 2 ){ return MB_ENC_UCS4LE; }
+	if( iDetect == MB_DETECT_UTF32 ){ return MB_ENC_UTF32; }
+	if( iDetect == MB_DETECT_UTF32 + 1 ){ return MB_ENC_UTF32BE; }
+	if( iDetect == MB_DETECT_UTF32 + 2 ){ return MB_ENC_UTF32LE; }
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
 	if( iDetect == 6 ){ return MB_ENC_SJIS; }
@@ -2982,7 +3067,7 @@ static int MbDetectIdToConvId(int iDetect)
 static void MbDetectConsider(mb_detect_state *pState,int enc)
 {
 	pState->nSeen++;
-	if( enc == MB_DETECT_NEVER || (enc >= MB_DETECT_UCS2 && enc <= MB_DETECT_UCS2 + 2) ){
+	if( enc == MB_DETECT_NEVER || MbDetectIsWide(enc) ){
 		return;
 	}
 	if( pState->iBestEnc < 0
@@ -3207,7 +3292,8 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
  */
 static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	static const char *const azList[] = { "8bit", "UCS-2", "UCS-2BE", "UCS-2LE", "UTF-8", "ASCII",
+	static const char *const azList[] = { "8bit", "UCS-4", "UCS-4BE", "UCS-4LE",
+		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE", "UTF-8", "ASCII",
 #ifdef PH7_ENABLE_JIS
 		"EUC-JP", "SJIS",
 #endif
@@ -3331,6 +3417,31 @@ static int PH7_builtin_mb_detect_order(ph7_context *pCtx,int nArg,ph7_value **ap
  * cannot be represented in the target maps to '?' (0x3F), php's default
  * substitute character.
  */
+/* The plain UCS-2, UCS-4 and UTF-32 names read a leading byte-order mark when a
+ * whole string is decoded: it is consumed and says which endianness the rest
+ * takes, big-endian without one. Returns the bytes to skip and resolves *piEnc to
+ * the endian spelling; any other encoding is left as it is. */
+static sxu32 MbBomStart(const unsigned char *z,sxu32 n,int *piEnc)
+{
+	if( *piEnc == MB_ENC_UCS2 ){
+		if( n >= 2 && z[0] == 0xFF && z[1] == 0xFE ){
+			*piEnc = MB_ENC_UCS2LE;
+			return 2;
+		}
+		*piEnc = MB_ENC_UCS2BE;
+		return (n >= 2 && z[0] == 0xFE && z[1] == 0xFF) ? 2 : 0;
+	}
+	if( *piEnc == MB_ENC_UCS4 || *piEnc == MB_ENC_UTF32 ){
+		int bUcs4 = *piEnc == MB_ENC_UCS4;
+		if( n >= 4 && z[0] == 0xFF && z[1] == 0xFE && z[2] == 0 && z[3] == 0 ){
+			*piEnc = bUcs4 ? MB_ENC_UCS4LE : MB_ENC_UTF32LE;
+			return 4;
+		}
+		*piEnc = bUcs4 ? MB_ENC_UCS4BE : MB_ENC_UTF32BE;
+		return (n >= 4 && z[0] == 0 && z[1] == 0 && z[2] == 0xFE && z[3] == 0xFF) ? 4 : 0;
+	}
+	return 0;
+}
 /* Transcode one byte buffer from idFrom to idTo, appending to pOut. Input that
  * cannot be represented in the target substitutes '?' (0x3F), php's default. */
 static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 nByte,
@@ -3338,18 +3449,7 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nLen,cp;
-	if( idFrom == MB_ENC_UCS2 ){
-		/* the plain name's byte-order mark: read, consumed, obeyed */
-		if( nByte >= 2 && z[0] == 0xFF && z[1] == 0xFE ){
-			idFrom = MB_ENC_UCS2LE;
-			i = 2;
-		}else{
-			if( nByte >= 2 && z[0] == 0xFE && z[1] == 0xFF ){
-				i = 2;
-			}
-			idFrom = MB_ENC_UCS2BE;
-		}
-	}
+	i = MbBomStart(z,nByte,&idFrom);   /* the plain names' byte-order mark */
 	while( i < nByte ){
 		cp = MbNextCode(&z[i],nByte - i,idFrom,&nLen);
 		i += nLen;
@@ -3618,18 +3718,7 @@ static int MbMimeHex(int c)
 static void MbMimeAppend(SyBlob *pOut,const unsigned char *z,sxu32 n,int idFrom,int idTo)
 {
 	sxu32 i = 0,nLen,cp;
-	if( idFrom == MB_ENC_UCS2 ){
-		/* the plain name's byte-order mark: read, consumed, obeyed */
-		if( n >= 2 && z[0] == 0xFF && z[1] == 0xFE ){
-			idFrom = MB_ENC_UCS2LE;
-			i = 2;
-		}else{
-			if( n >= 2 && z[0] == 0xFE && z[1] == 0xFF ){
-				i = 2;
-			}
-			idFrom = MB_ENC_UCS2BE;
-		}
-	}
+	i = MbBomStart(z,n,&idFrom);   /* the plain names' byte-order mark */
 	while( i < n ){
 		cp = MbNextCode(&z[i],n - i,idFrom,&nLen);
 		i += nLen;
@@ -4015,7 +4104,7 @@ static int PH7_builtin_mb_convert_variables(ph7_context *pCtx,int nArg,ph7_value
 		}
 		for( i = 0 ; i < sList.nEnc ; i++ ){
 			int enc = sList.aEnc[i];
-			if( enc >= MB_DETECT_UCS2 && enc <= MB_DETECT_UCS2 + 2 ){
+			if( MbDetectIsWide(enc) ){
 				continue;   /* named, never answered (see MbDetectConsider) */
 			}
 			if( bStrict && pWalk->sSum.aErr[enc] > 0 ){
@@ -5464,18 +5553,7 @@ static void MbMimeHeaderEncode(ph7_vm *pVm,SyBlob *pOut,const unsigned char *zIn
 	}
 	/* the input, as characters */
 	SyBlobInit(&sW,&pVm->sAllocator);
-	i = 0;
-	if( idIn == MB_ENC_UCS2 ){
-		if( nIn >= 2 && zIn[0] == 0xFF && zIn[1] == 0xFE ){
-			idIn = MB_ENC_UCS2LE;
-			i = 2;
-		}else{
-			if( nIn >= 2 && zIn[0] == 0xFE && zIn[1] == 0xFF ){
-				i = 2;
-			}
-			idIn = MB_ENC_UCS2BE;
-		}
-	}
+	i = MbBomStart(zIn,(sxu32)nIn,&idIn);
 	while( i < (sxu32)nIn ){
 		sxu32 cp = MbNextCode(&zIn[i],(sxu32)nIn - i,idIn,&nLen);
 		i += nLen;
