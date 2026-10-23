@@ -1704,6 +1704,12 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		iLen = ph7_value_to_int64(apArg[2]);
 		bLenSet = 1;
 	}
+	/* php refuses the one value whose negation does not exist, $start first */
+	if( iStart == SMALLEST_INT64 || (bLenSet && iLen == SMALLEST_INT64) ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"mb_substr(): Argument #%d ($%s) must be between -9223372036854775807 and 9223372036854775807",
+			iStart == SMALLEST_INT64 ? 2 : 3,iStart == SMALLEST_INT64 ? "start" : "length");
+	}
 	nCp = MbStrlen(zIn,(sxu32)nByte,iEnc);
 	if( MbEncFixedWidth(iEnc) ){
 		/* php's mb_get_substr for a fixed width: a negative end is resolved
