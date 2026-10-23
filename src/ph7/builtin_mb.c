@@ -919,6 +919,12 @@ static int MbCp1252Encode(sxu32 cp)
 #define MB_ENC_UCS2LE  7
 #define MB_ENC_UCS2    8
 #define MbEncIsUcs2(e)  ((e) >= MB_ENC_UCS2BE && (e) <= MB_ENC_UCS2)
+/* The bytes every character of a fixed-width encoding takes (php's WCS2/WCS4
+ * flag), 0 for the others. php slices these by BYTES -- index times width,
+ * clamped to the string -- so a trailing partial unit is a reachable piece of
+ * its own (mb_substr, mb_str_split, mb_strcut), where a length counts whole
+ * units only. */
+#define MbEncFixedWidth(e)  (MbEncIsUcs2(e) ? 2u : 0u)
 /* Can this byte START a multi-byte sequence? php consumes the byte AFTER a lead
  * even when the pair is not a character -- `mb_strlen("\xa9\xa1","EUC-JP")` is
  * one error character over two bytes, where `mb_strlen("\xff\xff","EUC-JP")` is
@@ -1315,8 +1321,8 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nCp = 0,nLen;
-	if( MbEncIsUcs2(iEnc) ){
-		return nByte / 2;   /* php counts code units, a trailing odd byte not */
+	if( MbEncFixedWidth(iEnc) ){
+		return nByte / MbEncFixedWidth(iEnc);   /* php counts whole units, a partial one not */
 	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
@@ -1341,8 +1347,9 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 /* Byte offset of character index iCp (clamped to the buffer end) */
 static sxu32 MbSkip(const char *zIn,sxu32 nByte,sxu32 iCp,int iEnc)
 {
-	if( MbEncIsUcs2(iEnc) ){
-		return iCp < nByte / 2 ? iCp * 2 : nByte;
+	if( MbEncFixedWidth(iEnc) ){
+		sxu32 w = MbEncFixedWidth(iEnc);
+		return iCp < (nByte + w - 1) / w ? iCp * w : nByte;
 	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
@@ -1515,6 +1522,38 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		bLenSet = 1;
 	}
 	nCp = MbStrlen(zIn,(sxu32)nByte,iEnc);
+	if( MbEncFixedWidth(iEnc) ){
+		/* php's mb_get_substr for a fixed width: a negative end is resolved
+		 * against the whole units, and the slice is then BYTES -- index times
+		 * width, clamped to the string, so a trailing partial unit is reached. */
+		sxu64 w = MbEncFixedWidth(iEnc),uFrom,uStart,uEnd;
+		if( iStart >= 0 ){
+			uFrom = (sxu64)iStart;
+		}else if( -iStart < (sxi64)nCp ){
+			uFrom = (sxu64)((sxi64)nCp + iStart);
+		}else{
+			uFrom = 0;
+		}
+		if( bLenSet && iLen < 0 ){
+			iLen = (uFrom < (sxu64)nCp && -iLen < (sxi64)nCp - (sxi64)uFrom)
+				? ((sxi64)nCp - (sxi64)uFrom) + iLen : 0;
+		}
+		if( (bLenSet && iLen == 0) || uFrom >= (sxu64)nByte ){
+			ph7_result_string(pCtx,"",0);
+			return PH7_OK;
+		}
+		uStart = uFrom * w;
+		if( uStart >= (sxu64)nByte ){
+			ph7_result_string(pCtx,"",0);
+			return PH7_OK;
+		}
+		uEnd = (!bLenSet || (sxu64)iLen > ((sxu64)nByte - uStart) / w) ? (sxu64)nByte : uStart + (sxu64)iLen * w;
+		if( uEnd > (sxu64)nByte ){
+			uEnd = (sxu64)nByte;
+		}
+		ph7_result_string(pCtx,&zIn[uStart],(int)(uEnd - uStart));
+		return PH7_OK;
+	}
 	if( iStart < 0 ){
 		iStart = (sxi64)nCp + iStart;
 		if( iStart < 0 ){ iStart = 0; }
@@ -2153,6 +2192,18 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	if( iLen < 0 ){
 		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	if( MbEncFixedWidth(iEnc) ){
+		/* php's mbfl_strcut for a fixed width: the start rounds down to a unit,
+		 * the length is capped at what is left and then rounds down too. */
+		sxu32 w = MbEncFixedWidth(iEnc);
+		iFrom = (sxu32)iStart - (sxu32)iStart % w;
+		if( iLen >= (sxi64)nByte - (sxi64)iFrom ){
+			iLen = (sxi64)nByte - (sxi64)iFrom;
+		}
+		iLen -= iLen % w;
+		ph7_result_string(pCtx,&zIn[iFrom],(int)iLen);
 		return PH7_OK;
 	}
 	SyZero(&sIn,sizeof(sIn));
