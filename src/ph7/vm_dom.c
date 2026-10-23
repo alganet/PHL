@@ -7926,6 +7926,40 @@ static xmlOutputBufferPtr DomModernOutBuf(xmlBufferPtr pBuf,const char *zEnc)
 	}
 	return pOut;
 }
+/*
+ * saveXML($doc) on the 2004 tree -- the document named as the node to dump --
+ * is php's NODE path, not saveXML()'s: xmlNodeDumpOutput() over a buffer with
+ * no encoder, told the document's encoding. So the declaration always names
+ * one (the document's, else UTF-8), the bytes stay UTF-8 whatever it names,
+ * and LIBXML_NOXMLDECL, a save-context option that call has no slot for, is
+ * ignored. LIBXML_NOEMPTYTAG reaches it the way php hands it over: through
+ * libxml's thread-local switch, which libxml 2.12+ marks deprecated.
+ */
+static int DomDumpDocAsNode(xmlBufferPtr pBuf,xmlDocPtr pDoc,int bFormat,int iOpts)
+{
+	xmlOutputBufferPtr pOut = xmlOutputBufferCreateBuffer(pBuf,0);
+	int bOldNoEmpty;
+	if( pOut == 0 ){
+		return -1;
+	}
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable:4996)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+	bOldNoEmpty = xmlSaveNoEmptyTags;
+	xmlSaveNoEmptyTags = (iOpts & DOM_SAVE_NOEMPTYTAG) ? 1 : 0;
+	xmlNodeDumpOutput(pOut,pDoc,(xmlNodePtr)pDoc,0,bFormat,(const char *)pDoc->encoding);
+	xmlSaveNoEmptyTags = bOldNoEmpty;
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+	return xmlOutputBufferClose(pOut) < 0 ? -1 : 0;
+}
 static int DomDumpTreeRaw(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,int bModern,
 	const char *zForce,xmlChar **pzOut)
 {
@@ -7951,6 +7985,16 @@ static int DomDumpTreeRaw(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,
 		}
 		nOut = DomModernDumpAttr(pOut,(xmlAttrPtr)pNode);
 		if( xmlOutputBufferClose(pOut) < 0 || nOut ){
+			xmlBufferFree(pBuf);
+			return -1;
+		}
+		nOut = (int)xmlBufferLength(pBuf);
+		*pzOut = xmlStrndup(xmlBufferContent(pBuf),nOut);
+		xmlBufferFree(pBuf);
+		return *pzOut ? nOut : -1;
+	}
+	if( !bModern && pNode == (xmlNodePtr)pDoc ){
+		if( DomDumpDocAsNode(pBuf,pDoc,bFormat,iOpts) ){
 			xmlBufferFree(pBuf);
 			return -1;
 		}
@@ -8062,7 +8106,7 @@ static int DomSaveXml(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *z
 	phl_domnode *pTgt = (nArg > 0 && !ph7_value_is_null(apArg[0])) ? DomObjArg(apArg[0]) : 0;
 	int bFormat = DomDocFlag(pThis,DOM_F_FORMAT_OUTPUT);
 	int iOpts = nArg > 1 ? ph7_value_to_int(apArg[1]) : 0;
-	int bWhole;
+	int bWhole, bModern;
 	xmlChar *zOut = 0;
 	int nOut;
 	sxu32 nMark;
@@ -8077,9 +8121,17 @@ static int DomSaveXml(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *z
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
 	}
 	bWhole = pTgt == 0 || pTgt->pNode == pDocNd->pNode;
+	bModern = DomDocFlag(pThis,DOM_F_MODERN);
+	if( pTgt && bWhole ){
+		/* The document passed as the node is php's node path, which takes no
+		 * save options: php 8.4's tree then writes what saveXml() writes,
+		 * declaration and all, and the 2004 tree has a path of its own. */
+		iOpts &= ~DOM_SAVE_NOXMLDECL;
+	}
 	nMark = PH7_LibxmlCaptureBegin(pVm);
-	nOut = DomDumpTree((xmlDocPtr)pDocNd->pNode,bWhole ? 0 : (xmlNodePtr)pTgt->pNode,
-		bFormat,iOpts,DomDocFlag(pThis,DOM_F_MODERN),0,&zOut);
+	nOut = DomDumpTree((xmlDocPtr)pDocNd->pNode,
+		(bWhole && (pTgt == 0 || bModern)) ? 0 : (xmlNodePtr)pTgt->pNode,
+		bFormat,iOpts,bModern,0,&zOut);
 	PH7_LibxmlCaptureEnd(pVm,nMark,zWho);
 	if( nOut < 0 ){
 		/* php says so rather than answering an empty document: the encoding the
