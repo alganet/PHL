@@ -2122,7 +2122,18 @@ static ph7_class * VmFccTargetClass(ph7_vm *pVm, ph7_value *pTarget, int bBindCa
 	return PH7_VmResolveCallableScope(pVm, (const char *)SyBlobData(&pTarget->sBlob),
 		SyBlobLength(&pTarget->sBlob));
 }
+static ph7_class_instance * VmFccWrapValueOf(ph7_vm *pVm, ph7_value *pValue, int bBindCaller);
 PH7_PRIVATE ph7_class_instance * VmFccWrapValue(ph7_vm *pVm, ph7_value *pValue, int bBindCaller)
+{
+	/* a dual iterator's forwarded method binds the inner iterator */
+	ph7_value sFwd;
+	ph7_class_instance *pClo;
+	PH7_MemObjInit(pVm,&sFwd);
+	pClo = VmFccWrapValueOf(pVm,PH7_VmSplForwardCallable(pVm,pValue,&sFwd),bBindCaller);
+	PH7_MemObjRelease(&sFwd);
+	return pClo;
+}
+static ph7_class_instance * VmFccWrapValueOf(ph7_vm *pVm, ph7_value *pValue, int bBindCaller)
 {
 	/* A Closure is already callable; never double-wrap it (this also stops the __invoke branch
 	 * below from binding a closure to its OWN __invoke). The OP_LOAD_FCC caller intercepts a

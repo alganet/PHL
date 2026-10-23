@@ -2574,6 +2574,47 @@ PH7_PRIVATE int PH7_SplOuterForward(ph7_vm *pVm,ph7_class_instance *pThis,SyStri
 	*ppMeth = pMeth;
 	return 1;
 }
+/*
+ * The same handler is php's get_method, so it answers for every door that asks
+ * about a method without calling it -- method_exists(), is_callable(), a callback
+ * handed to call_user_func()/array_map(), Closure::fromCallable(), `$it->m(...)`
+ * -- not only a call. A [$it, 'm'] callable whose object neither has m nor a
+ * __call stands for [$inner, 'm']: pScratch receives that pair and is the answer;
+ * pCb is when nothing forwards. The caller releases pScratch either way.
+ */
+PH7_PRIVATE ph7_value * PH7_VmSplForwardCallable(ph7_vm *pVm,ph7_value *pCb,ph7_value *pScratch)
+{
+	ph7_value *pTarget = 0,*pName = 0;
+	ph7_class_instance *pThis,*pInner = 0;
+	ph7_class_method *pMeth = 0;
+	ph7_hashmap *pMap;
+	ph7_value sObj;
+	SyString sName;
+	if( (pCb->iFlags & MEMOBJ_HASHMAP) == 0
+	 || !PH7_VmArrayCallableParts(pVm,(ph7_hashmap *)pCb->x.pOther,&pTarget,&pName)
+	 || (pTarget->iFlags & MEMOBJ_OBJ) == 0 || (pName->iFlags & MEMOBJ_STRING) == 0 ){
+		return pCb;
+	}
+	pThis = (ph7_class_instance *)pTarget->x.pOther;
+	SyStringInitFromBuf(&sName,SyBlobData(&pName->sBlob),SyBlobLength(&pName->sBlob));
+	if( pThis == 0 || pThis->pClass == 0
+	 || PH7_ClassExtractMethod(pThis->pClass,sName.zString,sName.nByte)
+	 || PH7_ClassExtractMethod(pThis->pClass,"__call",sizeof("__call")-1)
+	 || !PH7_SplOuterForward(pVm,pThis,&sName,&pInner,&pMeth) ){
+		return pCb;
+	}
+	pMap = PH7_NewHashmap(pVm,0,0);
+	if( pMap == 0 ){
+		return pCb;
+	}
+	PH7_MemObjInit(pVm,&sObj);
+	sObj.x.pOther = pInner;
+	sObj.iFlags = MEMOBJ_OBJ;
+	PH7_HashmapInsert(pMap,0,&sObj);
+	PH7_HashmapInsert(pMap,0,pName);
+	PH7_MemObjInitFromArray(pVm,pScratch,pMap);
+	return pScratch;
+}
 static int vm_builtin_Dual_getInnerIterator(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -13788,5 +13829,10 @@ PH7_PRIVATE int PH7_SplOuterForward(ph7_vm *pVm,ph7_class_instance *pThis,SyStri
 {
 	(void)pVm; (void)pThis; (void)pName; (void)ppInner; (void)ppMeth;
 	return 0;
+}
+PH7_PRIVATE ph7_value * PH7_VmSplForwardCallable(ph7_vm *pVm,ph7_value *pCb,ph7_value *pScratch)
+{
+	(void)pVm; (void)pScratch;
+	return pCb;
 }
 #endif

@@ -350,6 +350,16 @@ PH7_PRIVATE int vm_builtin_method_exists(ph7_context *pCtx,int nArg,ph7_value **
 					 && PH7_VmMethodScopeName(pCtx->pVm,pClass,pMeth) != pClass ){
 						res = 0;
 					}
+				}else if( apArg[0]->iFlags & MEMOBJ_OBJ ){
+					/* an OBJECT is asked through its get_method handler, which a dual
+					 * iterator answers for its inner iterator's methods too */
+					ph7_class_instance *pIn = 0;
+					ph7_class_method *pInMeth = 0;
+					SyString sMeth;
+					SyStringInitFromBuf(&sMeth,zName,(sxu32)nLen);
+					res = PH7_ClassExtractMethod(pClass,"__call",sizeof("__call")-1) == 0
+						&& PH7_SplOuterForward(pCtx->pVm,(ph7_class_instance *)apArg[0]->x.pOther,
+							&sMeth,&pIn,&pInMeth);   /* a __call answers first, as a trampoline */
 				}
 			}
 		}

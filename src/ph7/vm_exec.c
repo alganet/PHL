@@ -1892,6 +1892,18 @@ static const char * VmDirectArrayCallableError(ph7_vm *pVm,ph7_value *pTarget,ph
 		return "Second array member is not a valid method";
 	}
 	pClass = PH7_VmExtractClassFromValue(&(*pVm),pTarget);
+	if( (pTarget->iFlags & MEMOBJ_OBJ) && pClass
+	 && PH7_ClassExtractMethod(pClass,(const char *)SyBlobData(&pMethod->sBlob),SyBlobLength(&pMethod->sBlob)) == 0
+	 && PH7_ClassExtractMethod(pClass,"__call",sizeof("__call")-1) == 0 ){
+		/* a dual iterator's inner answers it: the dispatch forwards (PH7_VmSplForwardCallable) */
+		ph7_class_instance *pIn = 0;
+		ph7_class_method *pInMeth = 0;
+		SyString sMeth;
+		SyStringInitFromBuf(&sMeth,SyBlobData(&pMethod->sBlob),SyBlobLength(&pMethod->sBlob));
+		if( PH7_SplOuterForward(&(*pVm),(ph7_class_instance *)pTarget->x.pOther,&sMeth,&pIn,&pInMeth) ){
+			return 0;
+		}
+	}
 	return VmCallableClassMethodError(&(*pVm),pClass,
 		(const char *)SyBlobData(&pTarget->sBlob),SyBlobLength(&pTarget->sBlob),
 		(const char *)SyBlobData(&pMethod->sBlob),SyBlobLength(&pMethod->sBlob),
@@ -3872,8 +3884,17 @@ case PH7_OP_LOAD_FCC:{
 		char zFccMsg[192];
 		SyStringInitFromBuf(&sName, SyBlobData(&pTos->sBlob), SyBlobLength(&pTos->sBlob));
 		if( pTarget->iFlags & MEMOBJ_OBJ ){
+			ph7_class_instance *pFwdIn = 0;
+			ph7_class_method *pFwdMeth = 0;
 			pFccRecv = (ph7_class_instance *)pTarget->x.pOther;
 			pFccCls = pFccRecv->pClass;
+			if( PH7_ClassExtractMethod(pFccCls,SyStringData(&sName),SyStringLength(&sName)) == 0
+			 && PH7_ClassExtractMethod(pFccCls,"__call",sizeof("__call")-1) == 0
+			 && PH7_SplOuterForward(&(*pVm),pFccRecv,&sName,&pFwdIn,&pFwdMeth) ){
+				/* a dual iterator's get_method: the inner iterator's method, bound to it */
+				pFccRecv = pFwdIn;
+				pFccCls = pFwdIn->pClass;
+			}
 			if( PH7_VmIsIncompleteClass(&(*pVm),pFccCls) ){
 				/* `$inc->m(...)` resolves the method at CREATION, so php's
 				 * incomplete-object call Error is raised here, not at a later

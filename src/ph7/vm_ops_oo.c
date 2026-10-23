@@ -990,14 +990,16 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}
 				if( pMeth == 0 ){
 					/* php's dual iterators forward an unknown method to the one they
-					 * WRAP (spl_dual_it_call_method), ahead of __call and of the
-					 * undefined-method Error. Re-target the receiver slot the call
-					 * below binds `$this` from and carry on down the ordinary path, so
-					 * the visibility rules and the screened-name marking are the same
-					 * ones every other method call takes. */
+					 * WRAP (spl_dual_it_get_method), ahead of the undefined-method
+					 * Error -- but after a __call of the iterator's own, which the
+					 * standard lookup they ask first already answers. Re-target the
+					 * receiver slot the call below binds `$this` from and carry on down
+					 * the ordinary path, so the visibility rules and the screened-name
+					 * marking are the same ones every other method call takes. */
 					ph7_class_instance *pFwdInner = 0;
 					ph7_class_method *pFwdMeth = 0;
-					if( PH7_SplOuterForward(&(*pVm),pThis,&sName,&pFwdInner,&pFwdMeth) ){
+					if( PH7_ClassExtractMethod(pClass,"__call",sizeof("__call")-1) == 0
+					 && PH7_SplOuterForward(&(*pVm),pThis,&sName,&pFwdInner,&pFwdMeth) ){
 						ph7_class_instance *pOuter = pThis;
 						pFwdInner->iRef++;      /* the stack slot's new reference */
 						pNos->x.pOther = pFwdInner;

@@ -1069,6 +1069,9 @@ PH7_PRIVATE const char * PH7_VmCallableReason(ph7_vm *pVm,ph7_value *pValue,char
 PH7_PRIVATE int PH7_VmIsCallable(ph7_vm *pVm,ph7_value *pValue,int CallInvoke)
 {
 	int res = 0;
+	ph7_value sFwd;
+	PH7_MemObjInit(pVm,&sFwd);
+	pValue = PH7_VmSplForwardCallable(pVm,pValue,&sFwd);   /* a dual iterator's inner's method */
 	if( pValue->iFlags & MEMOBJ_OBJ ){
 		/* PHP semantics: an object is callable iff its class declares __invoke
 		 * (inherited methods count). The CallInvoke flag is unused — it
@@ -1138,6 +1141,7 @@ PH7_PRIVATE int PH7_VmIsCallable(ph7_vm *pVm,ph7_value *pValue,int CallInvoke)
 			}
 		}
 	}
+	PH7_MemObjRelease(&sFwd);
 	return res;
 }
 /*
@@ -3082,7 +3086,26 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 	PH7_MemObjRelease(&sArgs); /* frees the packed argument map */
 	return rc;
 }
+static sxi32 VmCallUserFunctionMapped(ph7_vm *pVm,ph7_value *pFunc,int nArg,ph7_value **apArg,
+	ph7_value *pResult,VmCallArgMap *pArgMap);
 PH7_PRIVATE sxi32 PH7_VmCallUserFunctionWithMap(
+	ph7_vm *pVm,       /* Target VM */
+	ph7_value *pFunc,  /* Callback name */
+	int nArg,          /* Total number of given arguments */
+	ph7_value **apArg, /* Callback arguments */
+	ph7_value *pResult,  /* Store callback return value here. NULL otherwise */
+	VmCallArgMap *pArgMap/* Named-argument map (call-site `p3`), or 0 for a positional call */
+	)
+{
+	/* a dual iterator's forwarded method runs on the inner iterator */
+	ph7_value sFwd;
+	sxi32 rc;
+	PH7_MemObjInit(pVm,&sFwd);
+	rc = VmCallUserFunctionMapped(&(*pVm),PH7_VmSplForwardCallable(pVm,pFunc,&sFwd),nArg,apArg,pResult,pArgMap);
+	PH7_MemObjRelease(&sFwd);
+	return rc;
+}
+static sxi32 VmCallUserFunctionMapped(
 	ph7_vm *pVm,       /* Target VM */
 	ph7_value *pFunc,  /* Callback name */
 	int nArg,          /* Total number of given arguments */
