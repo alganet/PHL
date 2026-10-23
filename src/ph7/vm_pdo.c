@@ -202,7 +202,7 @@ static int PdoAttach(ph7_class_instance *pThis,phl_pdo *pConn)
 static void PdoInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_pdo *pConn = PdoOfInstance(pThis);
-	SXUNUSED(pVm);
+	phl_pdo *pCur,*pPrev = 0;
 	if( pConn == 0 || pConn->pOwner != pThis ){
 		return;
 	}
@@ -210,6 +210,22 @@ static void PdoInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 	PH7_PdoSqliteBlobSweep(pConn);
 	PH7_PdoSqliteClose(pConn);
 	pConn->pOwner = 0;
+	/* ...and the shell with it, once the slot no longer names it: it used to
+	 * wait for the sweep, so every connection a run opened kept ~180 bytes,
+	 * its user functions' callbacks included. */
+	for( pCur = (phl_pdo *)pVm->pPdoConns ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pConn ){
+			if( pPrev ){
+				pPrev->pNext = pConn->pNext;
+			}else{
+				pVm->pPdoConns = (void *)pConn->pNext;
+			}
+			PdoBlankSlot(pThis);
+			PH7_PdoFreeConn(pConn);
+			SyMemBackendFree(&pVm->sAllocator,pConn);
+			break;
+		}
+	}
 }
 
 /* ------------------------------------------------------------------------
