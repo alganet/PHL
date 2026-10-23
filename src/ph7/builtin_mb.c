@@ -950,6 +950,17 @@ static int MbCp1252Encode(sxu32 cp)
 #define MB_ENC_UTF16LE 16
 #define MB_ENC_UTF16   17
 #define MbEncIsUtf16(e) ((e) >= MB_ENC_UTF16BE && (e) <= MB_ENC_UTF16)
+/*
+ * UTF-7 (RFC 2152) and IMAP's modified UTF-7 (RFC 3501): a shift character opens
+ * a base64 run of UTF-16 units, so the pair is STATEFUL and nothing decodes it a
+ * character at a time. A whole string is decoded into a code sink (MbUtf7Decode)
+ * and written from a code sequence (MbUtf7Put); conversion, mb_check_encoding()
+ * and mb_strlen() speak it natively, and every other function reaches it through
+ * the UTF-8 pivot (MbUtf7Pivot).
+ */
+#define MB_ENC_UTF7      18
+#define MB_ENC_UTF7IMAP  19
+#define MbEncIsUtf7(e)  ((e) == MB_ENC_UTF7 || (e) == MB_ENC_UTF7IMAP)
 /* The little-endian spellings; the plain names read big-endian until a BOM says
  * otherwise (MbBomStart). */
 #define MbEncIsLittle(e) ((e) == MB_ENC_UCS2LE || (e) == MB_ENC_UCS4LE || (e) == MB_ENC_UTF32LE \
@@ -962,6 +973,21 @@ static int MbCp1252Encode(sxu32 cp)
 #define MbEncReadsBom(e) ((e) == MB_ENC_UCS2 || (e) == MB_ENC_UCS4 || (e) == MB_ENC_UTF32 \
 	|| (e) == MB_ENC_UTF16)
 static sxu32 MbBomStart(const unsigned char *z,sxu32 n,int *piEnc);
+typedef void (*MbCodeSink)(void *pArg,sxu32 cp);
+typedef struct mb_utf7_out mb_utf7_out;
+struct mb_utf7_out {   /* the UTF-7 writer's run in progress */
+	SyBlob *pOut;
+	int bImap;
+	int bRun;
+	sxu32 uBuf;
+	sxu32 nBits;
+};
+static void MbUtf7Put(mb_utf7_out *p,sxu32 cp);
+static void MbUtf7Close(mb_utf7_out *p,int cNext);
+static void MbUtf7Decode(const unsigned char *z,sxu32 n,int bImap,MbCodeSink xSink,void *pArg);
+static int MbUtf7Valid(const unsigned char *z,sxu32 n,int bImap);
+static int MbUtf7Pivot(ph7_context *pCtx,int nArg,ph7_value **apArg,int iEncArg,int iEnc,
+	ProchHostFunction xSelf,int bKeep);
 static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 nByte,
 	int idFrom,int idTo);
 /* The bytes every character of a fixed-width encoding takes (php's WCS2/WCS4
@@ -1148,6 +1174,8 @@ static const char *const azMbAliasUcs4Be[] = { "byte4be", 0 };
 static const char *const azMbAliasUcs4Le[] = { "byte4le", 0 };
 static const char *const azMbAliasUtf32[]  = { "utf32", 0 };
 static const char *const azMbAliasUtf16[]  = { "utf16", 0 };
+static const char *const azMbAliasUtf7[]   = { "utf7", 0 };
+static const char *const azMbAliasUtf7Imap[] = { "mUTF-7", 0 };
 static const char *const azMbAliasNone[]   = { 0 };
 static const struct MbEncName aMbEncName[] = {
 	{ "UTF-8", MB_ENC_UTF8, azMbAliasUtf8 },
@@ -1176,6 +1204,8 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "UTF-16", MB_ENC_UTF16, azMbAliasUtf16 }
 	,{ "UTF-16BE", MB_ENC_UTF16BE, azMbAliasNone }
 	,{ "UTF-16LE", MB_ENC_UTF16LE, azMbAliasNone }
+	,{ "UTF-7", MB_ENC_UTF7, azMbAliasUtf7 }
+	,{ "UTF7-IMAP", MB_ENC_UTF7IMAP, azMbAliasUtf7Imap }
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
  * PHL's modelled set. The canonical name and every alias above, case-insensitive.
@@ -1242,7 +1272,7 @@ static int MbConvEncId(const char *z,int n)
  * for characters from four different Unicode blocks. */
 static int MbEncHolds(int iEnc,sxu32 cp)
 {
-	if( iEnc == MB_ENC_UTF8 || MbEncIsUtf32(iEnc) || MbEncIsUtf16(iEnc) ){
+	if( iEnc == MB_ENC_UTF8 || MbEncIsUtf32(iEnc) || MbEncIsUtf16(iEnc) || MbEncIsUtf7(iEnc) ){
 		return cp <= 0x10FFFF;   /* a UCS-4 value past it has no UTF sequence */
 	}
 	if( MbEncIs32(iEnc) ){
@@ -1400,6 +1430,11 @@ static sxu32 MbNextCode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 		*pLen = 2;
 		return iEnc == MB_ENC_UCS2LE ? ((sxu32)z[1] << 8 | z[0]) : ((sxu32)z[0] << 8 | z[1]);
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		/* never reached: UTF-7 is decoded a whole string at a time */
+		*pLen = 1;
+		return z[0] < 0x80 ? (sxu32)z[0] : MB_BAD_CODE;
+	}
 	if( MbEncIsUtf16(iEnc) ){
 		int bLe = MbEncIsLittle(iEnc);
 		sxu32 u;
@@ -1456,6 +1491,11 @@ static sxu32 MbNextCode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	iCp = MbUtf8Decode(z,n,pLen);
 	return iCp < 0 ? MB_BAD_CODE : (sxu32)iCp;
 }
+static void MbCountSink(void *pArg,sxu32 cp)
+{
+	SXUNUSED(cp);
+	(*(sxu32 *)pArg)++;
+}
 /* Character count of zIn[0..nByte-1] under iEnc */
 static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 {
@@ -1463,6 +1503,10 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 	sxu32 i = 0,nCp = 0,nLen;
 	if( MbEncFixedWidth(iEnc) ){
 		return nByte / MbEncFixedWidth(iEnc);   /* php counts whole units, a partial one not */
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		MbUtf7Decode(z,nByte,iEnc == MB_ENC_UTF7IMAP,MbCountSink,&nCp);
+		return nCp;
 	}
 	if( MbEncIsUtf16(iEnc) ){
 		i = MbBomStart(z,nByte,&iEnc);   /* php decodes to count, mark and all */
@@ -1547,12 +1591,26 @@ struct mb_text {
 };
 static void MbAppendCodes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pText,sxu32 iFrom,sxu32 iTo,int iEnc);
 static void MbResultCodes(ph7_context *pCtx,const mb_text *pText,sxu32 iFrom,sxu32 iTo,int iEnc);
+static void MbAppendUtf7Codes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pText,sxu32 iFrom,sxu32 iTo,int iEnc);
 /* Decode zIn under iEnc into pText, lower-casing every code when bFold has
  * MB_TEXT_FOLD (which is what makes an error character equal to any other one:
  * they share MB_BAD_CODE, and folding is the only mode php compares them loosely
  * in). MB_TEXT_SEARCH is the search family's view: php searches the UTF-8 it
  * converted both strings to, where a UCS-4 value past U+10FFFF became the same
  * bad-input marker an error character did -- so it is one, there. */
+typedef struct mb_text_sink mb_text_sink;
+struct mb_text_sink {
+	mb_text *pText;
+	int bFold;
+};
+static void MbTextSink(void *pArg,sxu32 cp)
+{
+	mb_text_sink *p = (mb_text_sink *)pArg;
+	if( (p->bFold & 1) && cp != MB_BAD_CODE ){
+		cp = MbFoldCode(cp);
+	}
+	p->pText->aCode[p->pText->nChar++] = cp;
+}
 #define MB_TEXT_FOLD    1
 #define MB_TEXT_SEARCH  2
 /* MB_TEXT_BOM consumes a plain name's leading byte-order mark (php decodes the
@@ -1580,6 +1638,20 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 		return PH7_ContextMemoryError(pCtx);
 	}
 	pText->aOfft = &pText->aCode[nSlot];
+	if( MbEncIsUtf7(iEnc) ){
+		/* stateful: decoded whole; a character's offset is not one php slices
+		 * by, so every slice of it is written back from its codes */
+		mb_text_sink sSink;
+		sSink.pText = pText;
+		sSink.bFold = bFold;
+		MbUtf7Decode(z,nByte,iEnc == MB_ENC_UTF7IMAP,MbTextSink,&sSink);
+		for( n = 0 ; n <= pText->nChar ; n++ ){
+			pText->aOfft[n] = 0;
+		}
+		pText->aOfft[pText->nChar] = nByte;
+		pText->iDec = iEnc;
+		return PH7_OK;
+	}
 	if( bFold & (MB_TEXT_BOM|MB_TEXT_SEARCH) ){
 		i = MbBomStart(z,nByte,&iEnc);
 		if( i > 0 && (bFold & MB_TEXT_SEARCH) ){
@@ -1696,6 +1768,9 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	iEnc = MbEncodingArg(pCtx,nArg > 3 ? apArg[3] : 0,"mb_substr",4);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_substr,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	iStart = ph7_value_to_int64(apArg[1]);
@@ -1934,6 +2009,42 @@ static int PH7_builtin_mb_ucfirst(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		/* php's head and tail are two slices, each written back on its own:
+		 * the head's run closes before the tail's opens */
+		mb_text sIn,sHead;
+		SyBlob sU8;
+		int rc;
+		zIn = ph7_value_to_string(apArg[0],&nByte);
+		SyZero(&sIn,sizeof(sIn));
+		SyZero(&sHead,sizeof(sHead));
+		if( (rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,0)) != PH7_OK ){
+			return rc;
+		}
+		if( sIn.nChar == 0 || sIn.aCode[0] == MB_BAD_CODE ){
+			/* nothing, or an error character, which carries no case */
+			ph7_result_string(pCtx,zIn,nByte);
+			return PH7_OK;
+		}
+		SyBlobInit(&sU8,&pCtx->pVm->sAllocator);
+		MbMapOne(pCtx,&sU8,sIn.aCode[0],zFunc[3] == 'u' ? 2 : 0,MB_ENC_UTF8,0);
+		rc = MbTextDecode(pCtx,&sHead,(const char *)SyBlobData(&sU8),SyBlobLength(&sU8),MB_ENC_UTF8,0);
+		if( rc == PH7_OK ){
+			if( sHead.nChar == 1 && sHead.aCode[0] == sIn.aCode[0] ){
+				ph7_result_string(pCtx,zIn,nByte);   /* nothing to change */
+			}else{
+				SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+				MbAppendUtf7Codes(pCtx,&sOut,&sHead,0,sHead.nChar,iEnc);
+				if( sIn.nChar > 1 ){
+					MbAppendUtf7Codes(pCtx,&sOut,&sIn,1,sIn.nChar,iEnc);
+				}
+				ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+				SyBlobRelease(&sOut);
+			}
+		}
+		SyBlobRelease(&sU8);
+		return rc;
+	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	if( nByte < 1 ){
 		ph7_result_string(pCtx,"",0);
@@ -2014,6 +2125,9 @@ static int PH7_builtin_mb_strtolower(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_strtolower,0);
+	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	return MbCaseTransform(pCtx,zIn,(sxu32)nByte,
 		zFunc[sizeof("mb_strto")-1] == 'u' ? 1 : 0,iEnc); /* mb_strtoUpper */
@@ -2030,6 +2144,9 @@ static int PH7_builtin_mb_convert_case(ph7_context *pCtx,int nArg,ph7_value **ap
 	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_convert_case",3);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_convert_case,0);
 	}
 	iMode = ph7_value_to_int(apArg[1]);
 	if( iMode < 0 || iMode > 7 ){
@@ -2093,6 +2210,9 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	iEnc = MbEncodingArg(pCtx,nArg > 3 ? apArg[3] : 0,zFunc,4);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strpos,0);
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
 	zN = ph7_value_to_string(apArg[1],&nN);
@@ -2179,6 +2299,23 @@ static void MbResultRange(ph7_context *pCtx,const char *zIn,sxu32 iFrom,sxu32 iT
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 	SyBlobRelease(&sOut);
 }
+/* Characters [iFrom,iTo) of pText as one UTF-7 stretch, closed where it ends. */
+static void MbAppendUtf7Codes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pText,sxu32 iFrom,sxu32 iTo,int iEnc)
+{
+	mb_utf7_out sOut;
+	sxu32 k;
+	SyZero(&sOut,sizeof(sOut));
+	sOut.pOut = pOut;
+	sOut.bImap = iEnc == MB_ENC_UTF7IMAP;
+	for( k = iFrom ; k < iTo ; k++ ){
+		sxu32 cp = pText->aCode[k];
+		if( cp == MB_BAD_CODE ){
+			cp = (sxu32)pCtx->pVm->iMbSubstitute;   /* the substitute's code point */
+		}
+		MbUtf7Put(&sOut,cp);
+	}
+	MbUtf7Close(&sOut,-1);
+}
 static void MbResultCodes(ph7_context *pCtx,const mb_text *pText,sxu32 iFrom,sxu32 iTo,int iEnc)
 {
 	SyBlob sOut;
@@ -2234,6 +2371,9 @@ static int PH7_builtin_mb_strstr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strstr,0);
+	}
 	if( nArg > 2 ){
 		bBefore = ph7_value_to_bool(apArg[2]);
 	}
@@ -2287,6 +2427,9 @@ static int PH7_builtin_mb_substr_count(ph7_context *pCtx,int nArg,ph7_value **ap
 	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_substr_count",3);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_substr_count,0);
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
 	zN = ph7_value_to_string(apArg[1],&nN);
@@ -2396,14 +2539,41 @@ static int PH7_builtin_mb_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( rc != PH7_OK ){
 		return rc;
 	}
-	if( iLen <= (sxi64)sIn.nChar || sPad.nChar == 0 ){
+	if( iLen <= (sxi64)sIn.nChar || (sPad.nChar == 0 && !MbEncIsUtf7(iEnc)) ){
 		/* php hands the original back when there is nothing to add */
 		ph7_result_string(pCtx,zIn,nByte);
 		return PH7_OK;
 	}
+	if( sPad.nChar == 0 ){
+		/* a UTF-7 pad string can hold no character at all (`+`) */
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"mb_str_pad(): Argument #3 ($pad_string) must not be empty");
+	}
 	nMissing = (sxu32)(iLen - (sxi64)sIn.nChar);
 	nLeft = (iType == 0) ? nMissing : ((iType == 2) ? nMissing / 2 : 0);
 	nRight = nMissing - nLeft;
+	if( MbEncIsUtf7(iEnc) ){
+		/* php's arithmetic over raw bytes: whole repeats of the pad string as
+		 * given, the rest the first characters of it written back, the input
+		 * as given */
+		sxu32 k,j;
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		for( k = 0 ; k < 2 ; k++ ){
+			sxu32 nSide = k == 0 ? nLeft : nRight;
+			if( k == 1 ){
+				SyBlobAppend(&sOut,zIn,(sxu32)nByte);
+			}
+			for( j = 0 ; j < nSide / sPad.nChar ; j++ ){
+				SyBlobAppend(&sOut,zPad,(sxu32)nPad);
+			}
+			if( nSide % sPad.nChar ){
+				MbAppendUtf7Codes(pCtx,&sOut,&sPad,0,nSide % sPad.nChar,iEnc);
+			}
+		}
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 	for( i = 0 ; i < nLeft ; ++i ){
 		sxu32 k = i % sPad.nChar;
@@ -2461,6 +2631,9 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	iEnc = MbEncodingArg(pCtx,nArg > 3 ? apArg[3] : 0,"mb_strcut",4);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strcut,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	iStart = ph7_value_to_int64(apArg[1]);
@@ -2629,6 +2802,25 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 	 * encoding — which is why an error character comes out as '?' even under
 	 * ASCII, where mb_substr() hands the raw byte back. The marker is the
 	 * caller's own bytes and goes out as it came in. */
+	if( MbEncIsUtf7(iEnc) ){
+		/* the characters kept written back as UTF-7, the marker as given; a
+		 * clean string nothing was cut from comes back as it was */
+		if( iStart == 0 && !bTrim ){
+			for( i = 0 ; i < sIn.nChar && sIn.aCode[i] != MB_BAD_CODE ; ++i ){}
+			if( i >= sIn.nChar ){
+				SyBlobRelease(&sOut);
+				ph7_result_string(pCtx,zIn,nByte);
+				return PH7_OK;
+			}
+		}
+		MbAppendUtf7Codes(pCtx,&sOut,&sIn,(sxu32)iStart,iEnd,iEnc);
+		if( bTrim ){
+			SyBlobAppend(&sOut,zMark,(sxu32)nMark);
+		}
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
 	if( MbEncIsUtf16(iEnc) && iStart == 0 && !bTrim ){
 		/* nothing cut: php hands the string back, mark and all -- unless it
 		 * held an error character, which the written-back copy substitutes */
@@ -2670,6 +2862,9 @@ static int PH7_builtin_mb_str_split(ph7_context *pCtx,int nArg,ph7_value **apArg
 	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_str_split",3);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_str_split,0);
 	}
 	if( nArg > 1 ){
 		iChunk = ph7_value_to_int64(apArg[1]);
@@ -2821,6 +3016,9 @@ static int PH7_builtin_mb_trim(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,zFunc,3);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_trim,1);
 	}
 	SyZero(&sSet,sizeof(sSet));
 	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
@@ -3010,6 +3208,9 @@ static int PH7_builtin_mb_scrub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_scrub,0);
+	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	if( MbEncReadsBom(iEnc) ){
 		/* A conversion to itself, literally: the mark is read and dropped and
@@ -3062,6 +3263,9 @@ static int MbBufferIsValid(const char *zIn,sxu32 nByte,int iEnc)
 	sxu32 i = 0,nLen;
 	if( iEnc == MB_ENC_LATIN1 || iEnc == MB_ENC_CP1252 ){
 		return 1;   /* every byte is a character of both */
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Valid(z,nByte,iEnc == MB_ENC_UTF7IMAP);
 	}
 	i = MbBomStart(z,nByte,&iEnc);
 	while( i < nByte ){
@@ -3132,6 +3336,9 @@ static int PH7_builtin_mb_strwidth(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_strwidth,0);
+	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	z = (const unsigned char *)zIn;
 	i = MbBomStart(z,(sxu32)nByte,&iEnc);
@@ -3162,6 +3369,12 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	iEnc = MbEncodingArg(pCtx,nArg > 1 ? apArg[1] : 0,"mb_chr",2);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		/* php's two code-point functions refuse an encoding with no fixed
+		 * relation between a character and its bytes */
+		return PH7_VmThrowException(pCtx,"ValueError","mb_chr() does not support the \"%s\" encoding",
+			iEnc == MB_ENC_UTF7 ? "UTF-7" : "UTF7-IMAP");
 	}
 	cp = ph7_value_to_int64(apArg[0]);
 	/* php rejects negatives and code points past U+10FFFF with FALSE, the
@@ -3214,6 +3427,12 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		/* php's two code-point functions refuse an encoding with no fixed
+		 * relation between a character and its bytes */
+		return PH7_VmThrowException(pCtx,"ValueError","mb_ord() does not support the \"%s\" encoding",
+			iEnc == MB_ENC_UTF7 ? "UTF-7" : "UTF7-IMAP");
+	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	if( nByte < 1 ){
 		/* php throws on an empty string rather than returning FALSE */
@@ -3260,7 +3479,8 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 #define MB_DETECT_UCS4  10   /* ...and UCS-4 and UTF-32, three spellings each */
 #define MB_DETECT_UTF32 13
 #define MB_DETECT_UTF16 16   /* ...and UTF-16's */
-#define MbDetectIsWide(enc)  ((enc) >= MB_DETECT_UCS2 && (enc) <= MB_DETECT_UTF16 + 2)
+#define MB_DETECT_UTF7  19   /* ...and UTF-7, UTF7-IMAP */
+#define MbDetectIsWide(enc)  ((enc) >= MB_DETECT_UCS2 && (enc) <= MB_DETECT_UTF7 + 1)
 static int MbAsciiErrors(const unsigned char *z,int n)
 {
 	int i,e = 0;
@@ -3312,6 +3532,8 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_UTF16   /* UTF-16 */
 	,MB_DETECT_UTF16+1 /* UTF-16BE */
 	,MB_DETECT_UTF16+2 /* UTF-16LE */
+	,MB_DETECT_UTF7    /* UTF-7 */
+	,MB_DETECT_UTF7+1  /* UTF7-IMAP */
 };
 static int MbDetectEncId(const char *z,int n)
 {
@@ -3326,10 +3548,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "UCS-4", "UCS-4BE", "UCS-4LE"
 	, "UTF-32", "UTF-32BE", "UTF-32LE"
 	, "UTF-16", "UTF-16BE", "UTF-16LE"
+	, "UTF-7", "UTF7-IMAP"
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 19
+#define MB_DETECT_SLOTS 21
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -3382,6 +3605,8 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_UTF16 ){ return MB_ENC_UTF16; }
 	if( iDetect == MB_DETECT_UTF16 + 1 ){ return MB_ENC_UTF16BE; }
 	if( iDetect == MB_DETECT_UTF16 + 2 ){ return MB_ENC_UTF16LE; }
+	if( iDetect == MB_DETECT_UTF7 ){ return MB_ENC_UTF7; }
+	if( iDetect == MB_DETECT_UTF7 + 1 ){ return MB_ENC_UTF7IMAP; }
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
 	if( iDetect == 6 ){ return MB_ENC_SJIS; }
@@ -3624,7 +3849,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 {
 	static const char *const azList[] = { "8bit", "UCS-4", "UCS-4BE", "UCS-4LE",
 		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE",
-		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "ASCII",
+		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "UTF-7", "UTF7-IMAP", "ASCII",
 #ifdef PH7_ENABLE_JIS
 		"EUC-JP", "SJIS",
 #endif
@@ -3774,6 +3999,261 @@ static sxu32 MbBomStart(const unsigned char *z,sxu32 n,int *piEnc)
 	}
 	return 0;
 }
+/* --- UTF-7 and UTF7-IMAP ------------------------------------------------ */
+static int MbUtf7B64(int c,int bImap)
+{
+	if( c >= 'A' && c <= 'Z' ){ return c - 'A'; }
+	if( c >= 'a' && c <= 'z' ){ return c - 'a' + 26; }
+	if( c >= '0' && c <= '9' ){ return c - '0' + 52; }
+	if( c == '+' ){ return 62; }
+	if( c == (bImap ? ',' : '/') ){ return 63; }
+	return -1;
+}
+/*
+ * Decode a whole string. Outside a run a byte is its own character -- under
+ * UTF-7 any one below 0x80 (the check is stricter than the decoder, see
+ * MbUtf7Valid), under IMAP the printable ASCII but `&` -- and anything else is
+ * an error character. A run accumulates six bits a base64 character and hands
+ * out a UTF-16 unit for every sixteen; a surrogate pair is one character, a
+ * surrogate out of one an error, and under IMAP a unit IMAP must write directly
+ * (printable ASCII) is one too. The run ends at the first byte outside the
+ * alphabet: a `-` there is consumed, and a pending high surrogate or bits left
+ * over that are not padding make ONE error character -- as does, under IMAP, a
+ * run not closed by `-` (whose closing byte the error takes). An empty run is
+ * the escape for the shift character itself (`+-`, `&-`); under UTF-7 a shift
+ * with no run at all is nothing.
+ */
+static void MbUtf7Decode(const unsigned char *z,sxu32 n,int bImap,MbCodeSink xSink,void *pArg)
+{
+	int cShift = bImap ? '&' : '+';
+	sxu32 i = 0;
+	while( i < n ){
+		sxu32 nBits = 0,uBuf = 0,uHigh = 0;
+		int c = z[i],bAny = 0,bBad;
+		if( c != cShift ){
+			if( bImap ? (c < 0x20 || c > 0x7E) : (c >= 0x80) ){
+				xSink(pArg,MB_BAD_CODE);
+			}else{
+				xSink(pArg,(sxu32)c);
+			}
+			i++;
+			continue;
+		}
+		i++;
+		while( i < n ){
+			int v = MbUtf7B64(z[i],bImap);
+			sxu32 u;
+			if( v < 0 ){
+				break;
+			}
+			i++;
+			bAny = 1;
+			uBuf = ((uBuf << 6) | (sxu32)v) & 0x3FFFFF;
+			nBits += 6;
+			if( nBits < 16 ){
+				continue;
+			}
+			nBits -= 16;
+			u = (uBuf >> nBits) & 0xFFFF;
+			if( uHigh ){
+				if( u >= 0xDC00 && u <= 0xDFFF ){
+					xSink(pArg,0x10000 + ((uHigh - 0xD800) << 10) + (u - 0xDC00));
+					uHigh = 0;
+					continue;
+				}
+				xSink(pArg,MB_BAD_CODE);
+				uHigh = 0;
+			}
+			if( u >= 0xD800 && u <= 0xDBFF ){
+				uHigh = u;
+			}else if( (u >= 0xDC00 && u <= 0xDFFF) || (bImap && u >= 0x20 && u <= 0x7E) ){
+				xSink(pArg,MB_BAD_CODE);
+			}else{
+				xSink(pArg,u);
+			}
+		}
+		if( !bAny ){
+			if( i < n && z[i] == '-' ){
+				xSink(pArg,(sxu32)cShift);
+				i++;
+			}else if( bImap ){
+				xSink(pArg,MB_BAD_CODE);
+				if( i < n ){
+					i++;
+				}
+			}
+			continue;
+		}
+		bBad = uHigh != 0 || nBits >= 6 || (uBuf & ((1u << nBits) - 1)) != 0;
+		if( i < n && z[i] == '-' ){
+			i++;
+		}else if( bImap ){
+			/* No `-`: a byte that cut the run short is one error with whatever
+			 * was wrong, and goes with it; at the end of the string the missing
+			 * `-` is an error of its own, after bad padding but not after an
+			 * incomplete last character. */
+			if( i >= n && bBad && nBits < 6 ){
+				xSink(pArg,MB_BAD_CODE);
+			}
+			bBad = 1;
+			if( i < n ){
+				i++;
+			}
+		}
+		if( bBad ){
+			xSink(pArg,MB_BAD_CODE);
+		}
+	}
+}
+/* No error character: php's validator, which under UTF-7 is stricter than its
+ * decoder -- outside a run only NUL, the tab, LF and CR and the printable ASCII
+ * but `\` and `~` are UTF-7, and a shift followed by neither the alphabet nor
+ * `-` is malformed. */
+static void MbBadSink(void *pArg,sxu32 cp)
+{
+	if( cp == MB_BAD_CODE ){
+		*(int *)pArg = 0;
+	}
+}
+static int MbUtf7Valid(const unsigned char *z,sxu32 n,int bImap)
+{
+	int bOk = 1;
+	sxu32 i;
+	MbUtf7Decode(z,n,bImap,MbBadSink,&bOk);
+	if( !bOk || bImap ){
+		return bOk;
+	}
+	for( i = 0 ; i < n ; ){
+		int c = z[i];
+		if( c == '+' ){
+			i++;
+			if( i < n && MbUtf7B64(z[i],0) < 0 && z[i] != '-' ){
+				return 0;
+			}
+			while( i < n && MbUtf7B64(z[i],0) >= 0 ){
+				i++;
+			}
+			if( i < n && z[i] == '-' ){
+				i++;
+			}
+			continue;
+		}
+		if( !(c == 0 || c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c <= 0x7D && c != '\\')) ){
+			return 0;
+		}
+		i++;
+	}
+	return 1;
+}
+/* The writer. Under UTF-7 only RFC 2152's set D, the space, tab, CR, LF and NUL
+ * go out as they are; under IMAP the printable ASCII, `&` written `&-`. Anything
+ * else joins a base64 run of its UTF-16 units, which always closes with `-`. */
+static int MbUtf7Direct(sxu32 cp,int bImap)
+{
+	if( bImap ){
+		return cp >= 0x20 && cp <= 0x7E && cp != '&';
+	}
+	if( (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9') ){
+		return 1;
+	}
+	return cp == 0 || cp == '\t' || cp == '\n' || cp == '\r' || cp == ' ' || cp == '\''
+		|| cp == '(' || cp == ')' || cp == ',' || cp == '-' || cp == '.' || cp == '/'
+		|| cp == ':' || cp == '?';
+}
+static void MbUtf7Char(mb_utf7_out *p,int c)
+{
+	char ch = (char)c;
+	SyBlobAppend(p->pOut,&ch,1);
+}
+static void MbUtf7Unit(mb_utf7_out *p,sxu32 u)
+{
+	static const char zB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+	p->uBuf = (p->uBuf << 16) | u;
+	p->nBits += 16;
+	while( p->nBits >= 6 ){
+		sxu32 v;
+		p->nBits -= 6;
+		v = (p->uBuf >> p->nBits) & 63;
+		MbUtf7Char(p,v < 63 ? zB64[v] : (p->bImap ? ',' : '/'));
+	}
+	p->uBuf &= (1u << p->nBits) - 1;
+}
+/* End a run before cNext (-1 at the end of the string). IMAP always writes the
+ * closing `-`; UTF-7 writes it only where the next byte would otherwise read as
+ * part of the run -- the alphabet, or a `-` of its own -- before a NUL, and at
+ * the end. */
+static void MbUtf7Close(mb_utf7_out *p,int cNext)
+{
+	static const char zB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+";
+	if( !p->bRun ){
+		return;
+	}
+	if( p->nBits > 0 ){
+		sxu32 v = (p->uBuf << (6 - p->nBits)) & 63;
+		MbUtf7Char(p,v < 63 ? zB64[v] : (p->bImap ? ',' : '/'));
+	}
+	if( p->bImap || cNext <= 0 || cNext == '-' || MbUtf7B64(cNext,0) >= 0 ){   /* NUL too */
+		MbUtf7Char(p,'-');
+	}
+	p->bRun = 0;
+	p->uBuf = 0;
+	p->nBits = 0;
+}
+static void MbUtf7Put(mb_utf7_out *p,sxu32 cp)
+{
+	if( cp > 0x10FFFF ){
+		cp = '?';
+	}
+	if( MbUtf7Direct(cp,p->bImap) ){
+		MbUtf7Close(p,(int)cp);
+		MbUtf7Char(p,(int)cp);
+		return;
+	}
+	if( p->bImap && cp == '&' ){
+		MbUtf7Close(p,'&');
+		SyBlobAppend(p->pOut,"&-",2);
+		return;
+	}
+	if( !p->bRun ){
+		MbUtf7Char(p,p->bImap ? '&' : '+');
+		p->bRun = 1;
+	}
+	if( cp > 0xFFFF ){
+		MbUtf7Unit(p,0xD800 + ((cp - 0x10000) >> 10));
+		MbUtf7Unit(p,0xDC00 + ((cp - 0x10000) & 0x3FF));
+	}else{
+		MbUtf7Unit(p,cp);
+	}
+}
+/* One decoded character into idTo, as every conversion writes it. */
+static void MbConvertOne(ph7_context *pCtx,SyBlob *pOut,sxu32 cp,int idTo)
+{
+	if( cp == MB_BAD_CODE ){
+		/* an error character in the SOURCE: no code point to spell out */
+		MbSubstAppend(pCtx,pOut,idTo,-1);
+		pCtx->pVm->nMbIllegalChars++;   /* mb_get_info('illegal_chars') */
+		return;
+	}
+	if( !MbEncHolds(idTo,cp) ){
+		/* a code point the TARGET cannot hold, which is the one substitution
+		 * that knows what it lost — php's "long" and "entity" spell it out */
+		MbSubstAppend(pCtx,pOut,idTo,(sxi64)cp);
+		pCtx->pVm->nMbIllegalChars++;
+		return;
+	}
+	MbEncodeRaw(pOut,cp,idTo);
+}
+typedef struct mb_conv_sink mb_conv_sink;
+struct mb_conv_sink {
+	ph7_context *pCtx;
+	SyBlob *pOut;
+	int idTo;
+};
+static void MbConvertSink(void *pArg,sxu32 cp)
+{
+	mb_conv_sink *p = (mb_conv_sink *)pArg;
+	MbConvertOne(p->pCtx,p->pOut,cp,p->idTo);
+}
 /* Transcode one byte buffer from idFrom to idTo, appending to pOut. Input that
  * cannot be represented in the target substitutes '?' (0x3F), php's default. */
 static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 nByte,
@@ -3781,25 +4261,131 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nLen,cp;
+	if( MbEncIsUtf7(idTo) ){
+		/* through UCS-4, which holds every substitute, then written as runs */
+		mb_utf7_out sOut;
+		SyBlob sW;
+		const unsigned char *w;
+		SyBlobInit(&sW,&pCtx->pVm->sAllocator);
+		MbConvertBuffer(pCtx,&sW,zIn,nByte,idFrom,MB_ENC_UCS4BE);
+		SyZero(&sOut,sizeof(sOut));
+		sOut.pOut = pOut;
+		sOut.bImap = idTo == MB_ENC_UTF7IMAP;
+		w = (const unsigned char *)SyBlobData(&sW);
+		for( i = 0 ; i + 4 <= SyBlobLength(&sW) ; i += 4 ){
+			MbUtf7Put(&sOut,(sxu32)w[i] << 24 | (sxu32)w[i+1] << 16 | (sxu32)w[i+2] << 8 | w[i+3]);
+		}
+		MbUtf7Close(&sOut,-1);
+		SyBlobRelease(&sW);
+		return;
+	}
+	if( MbEncIsUtf7(idFrom) ){
+		mb_conv_sink sSink;
+		sSink.pCtx = pCtx;
+		sSink.pOut = pOut;
+		sSink.idTo = idTo;
+		MbUtf7Decode(z,nByte,idFrom == MB_ENC_UTF7IMAP,MbConvertSink,&sSink);
+		return;
+	}
 	i = MbBomStart(z,nByte,&idFrom);   /* the plain names' byte-order mark */
 	while( i < nByte ){
 		cp = MbNextCode(&z[i],nByte - i,idFrom,&nLen);
 		i += nLen;
-		if( cp == MB_BAD_CODE ){
-			/* an error character in the SOURCE: no code point to spell out */
-			MbSubstAppend(pCtx,pOut,idTo,-1);
-			pCtx->pVm->nMbIllegalChars++;   /* mb_get_info('illegal_chars') */
-			continue;
-		}
-		if( !MbEncHolds(idTo,cp) ){
-			/* a code point the TARGET cannot hold, which is the one substitution
-			 * that knows what it lost — php's "long" and "entity" spell it out */
-			MbSubstAppend(pCtx,pOut,idTo,(sxi64)cp);
-			pCtx->pVm->nMbIllegalChars++;
-			continue;
-		}
-		MbEncodeRaw(pOut,cp,idTo);
+		MbConvertOne(pCtx,pOut,cp,idTo);
 	}
+}
+/* The pivot's text: UTF-8, an error character the one byte UTF-8 never has. */
+static void MbPivotSink(void *pArg,sxu32 cp)
+{
+	unsigned char zEnc[4];
+	if( cp == MB_BAD_CODE ){
+		zEnc[0] = 0xFF;
+		SyBlobAppend((SyBlob *)pArg,zEnc,1);
+		return;
+	}
+	SyBlobAppend((SyBlob *)pArg,zEnc,MbUtf8Encode(cp,zEnc));
+}
+/* A UTF-7 result written back from the UTF-8 the pivot answered in. */
+static void MbPivotBack(ph7_context *pCtx,ph7_value *pVal,int iEnc)
+{
+	SyBlob sOut;
+	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	MbConvertBuffer(pCtx,&sOut,(const char *)SyBlobData(&pVal->sBlob),SyBlobLength(&pVal->sBlob),MB_ENC_UTF8,iEnc);
+	ph7_value_string(pVal,"",0);
+	ph7_value_reset_string_cursor(pVal);
+	ph7_value_string(pVal,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+}
+/*
+ * Every mb function but the converters, the check and the length reaches UTF-7
+ * through UTF-8: its text arguments decoded (an error character the byte 0xFF,
+ * which UTF-8 takes for one), the call run under UTF-8 with the encoding argument
+ * withdrawn and UTF-8 the internal encoding for its duration, and a text answer
+ * written back. A character index means the same thing on both sides. bKeep is
+ * for the calls php hands the ORIGINAL string back from when they change
+ * nothing (a trim with nothing to trim, a pad with nothing to add).
+ */
+static int MbUtf7Pivot(ph7_context *pCtx,int nArg,ph7_value **apArg,int iEncArg,int iEnc,
+	ProchHostFunction xSelf,int bKeep)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_value **apNew,*pRet;
+	SyBlob sFirst;
+	int i,rc,iSaved = pVm->iMbEncoding;
+	apNew = (ph7_value **)ph7_context_alloc_chunk(pCtx,(unsigned int)(sizeof(ph7_value *) * (nArg > 0 ? nArg : 1)),FALSE,TRUE);
+	if( apNew == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	SyBlobInit(&sFirst,&pVm->sAllocator);
+	for( i = 0 ; i < nArg ; i++ ){
+		if( i == iEncArg ){
+			apNew[i] = ph7_context_new_scalar(pCtx);   /* null: the internal encoding */
+		}else if( apArg[i]->iFlags & MEMOBJ_STRING ){
+			SyBlob sU8;
+			SyBlobInit(&sU8,&pVm->sAllocator);
+			MbUtf7Decode((const unsigned char *)SyBlobData(&apArg[i]->sBlob),SyBlobLength(&apArg[i]->sBlob),
+				iEnc == MB_ENC_UTF7IMAP,MbPivotSink,&sU8);
+			apNew[i] = ph7_context_new_scalar(pCtx);
+			if( apNew[i] ){
+				ph7_value_string(apNew[i],(const char *)SyBlobData(&sU8),(int)SyBlobLength(&sU8));
+			}
+			if( i == 0 ){
+				SyBlobAppend(&sFirst,SyBlobData(&sU8),SyBlobLength(&sU8));
+			}
+			SyBlobRelease(&sU8);
+		}else{
+			apNew[i] = apArg[i];
+		}
+		if( apNew[i] == 0 ){
+			SyBlobRelease(&sFirst);
+			return PH7_ContextMemoryError(pCtx);
+		}
+	}
+	pVm->iMbEncoding = 0;   /* UTF-8 */
+	rc = xSelf(pCtx,nArg,apNew);
+	pVm->iMbEncoding = iSaved;
+	pRet = pCtx->pRet;
+	if( pRet->iFlags & MEMOBJ_STRING ){
+		if( bKeep && nArg > 0 && SyBlobLength(&pRet->sBlob) == SyBlobLength(&sFirst)
+		 && SyMemcmp(SyBlobData(&pRet->sBlob),SyBlobData(&sFirst),SyBlobLength(&sFirst)) == 0 ){
+			ph7_result_value(pCtx,apArg[0]);   /* nothing changed: the string as given */
+		}else{
+			MbPivotBack(pCtx,pRet,iEnc);
+		}
+	}else if( pRet->iFlags & MEMOBJ_HASHMAP ){
+		ph7_hashmap *pMap = (ph7_hashmap *)pRet->x.pOther;
+		ph7_hashmap_node *pEntry = pMap->pFirst;
+		sxu32 n;
+		for( n = 0 ; n < pMap->nEntry ; n++ ){
+			ph7_value *pData = HashmapExtractNodeValue(pEntry);
+			if( pData && (pData->iFlags & MEMOBJ_STRING) ){
+				MbPivotBack(pCtx,pData,iEnc);
+			}
+			pEntry = pEntry->pPrev;
+		}
+	}
+	SyBlobRelease(&sFirst);
+	return rc;
 }
 /*
  * The conversion of one mb_convert_encoding() call. php detects PER STRING: a
@@ -4524,6 +5110,13 @@ PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,
 			nName,zName);
 	}
 	zMime = aMbEncName[iName].zName;
+	if( aMbEncName[iName].iEnc == MB_ENC_UTF7IMAP ){
+		/* the one modelled encoding php's table names no MIME charset for */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"No MIME preferred name corresponding to \"%.*s\"",nName,zName);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
 		zMime = "US-ASCII";
 #ifdef PH7_ENABLE_JIS
@@ -5457,6 +6050,9 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_encode_numericentity_f,0);
+	}
 	aMap = MbNumentMap(pCtx,apArg[1],"mb_encode_numericentity",&nMap,&rc);
 	if( aMap == 0 ){
 		return rc;
@@ -5534,6 +6130,9 @@ PH7_PRIVATE int PH7_builtin_mb_decode_numericentity_f(ph7_context *pCtx,int nArg
 	iEnc = MbEncodingArg(pCtx,nArg > 2 ? apArg[2] : 0,"mb_decode_numericentity",3);
 	if( iEnc < 0 ){
 		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_decode_numericentity_f,0);
 	}
 	aMap = MbNumentMap(pCtx,apArg[1],"mb_decode_numericentity",&nMap,&rc);
 	if( aMap == 0 ){
