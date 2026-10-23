@@ -6262,10 +6262,25 @@ static sxi32 VmReportUncaughtToString(ph7_vm *pVm,ph7_class_instance *pThis,ph7_
 	const char *zStr;
 	int nStr = 0;
 	sxu32 nLine;
+	sxi32 rcCall;
 	pVm->iExitStatus = 255;
 	VmFatalHttpStatus(pVm);
 	PH7_MemObjInit(pVm,&sStr);
-	if( PH7_VmCallClassMethod(&(*pVm),pThis,pMeth,&sStr,0,0) != SXRET_OK ){
+	{
+		/* php renders the report once the throw has unwound every frame, so the
+		 * override runs as the engine's own call over {main} alone: `[internal
+		 * function]: E->__toString()`, not the frames that threw. */
+		VmFrame *pSaveFrame = pVm->pFrame,*pRoot = pVm->pFrame;
+		while( pRoot && pRoot->pParent ){
+			pRoot = pRoot->pParent;
+		}
+		pVm->pFrame = pRoot;
+		pVm->bCallbackWeak = 1;
+		rcCall = PH7_VmCallClassMethod(&(*pVm),pThis,pMeth,&sStr,0,0);
+		pVm->bCallbackWeak = 0;   /* clear if the dispatch never reached an OP_CALL */
+		pVm->pFrame = pSaveFrame;
+	}
+	if( rcCall != SXRET_OK ){
 		PH7_MemObjRelease(&sStr);
 		return PH7_ABORT;
 	}
