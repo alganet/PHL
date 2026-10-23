@@ -63,9 +63,8 @@
  *
  * Lifetime: an XMLParser instance owns a phl_xmlparser through a hidden slot;
  * the C shell (parser ctxt, its myDoc, the handler VALUES) is chained on the
- * per-VM registry (pVm->pXmlParsers) and freed only at VM reset/release,
- * like the DOM/XMLWriter registries above it -- PH7 resources carry no
- * destructor hook. libxml2 memory stays on the system allocator on purpose
+ * per-VM registry (pVm->pXmlParsers) and freed with the object
+ * (XmlParserInstanceRelease), the VM's reset/release sweeping any left. libxml2 memory stays on the system allocator on purpose
  * (see vm_libxml.c's note on PHL_MAX_ALLOC fault injection).
  */
 
@@ -1141,6 +1140,49 @@ PH7_PRIVATE void PH7_XmlParserVmSweep(ph7_vm *pVm)
 	}
 	pVm->pXmlParsers = 0;
 }
+/*
+ * php frees a parser with its object (xml_parser_free() has been a no-op since
+ * 8.0). The shell used to wait for the VM's sweep, so every parser a run made
+ * and dropped kept its libxml context, its document and its handler values --
+ * ~5 KB each -- to the end. The sweep below still takes any the object did not.
+ */
+static void XmlParserInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	SyString sAttr;
+	ph7_value *pRes;
+	phl_xmlparser *p,*pCur,*pPrev = 0;
+	int i;
+	SyStringInitFromBuf(&sAttr,"__p",sizeof("__p")-1);
+	pRes = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+	if( pRes == 0 || (pRes->iFlags & MEMOBJ_RES) == 0 || pRes->x.pOther == 0 ){
+		return;
+	}
+	p = (phl_xmlparser *)pRes->x.pOther;
+	if( p->bParsing ){
+		return;   /* a running parse holds its object: cannot happen, leave it */
+	}
+	for( pCur = (phl_xmlparser *)pVm->pXmlParsers ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == p ){
+			break;
+		}
+	}
+	if( pCur == 0 ){
+		return;   /* not on this VM's chain: the sweep owns it */
+	}
+	if( pPrev ){
+		pPrev->pNext = p->pNext;
+	}else{
+		pVm->pXmlParsers = (void *)p->pNext;
+	}
+	pRes->x.pOther = 0;
+	MemObjSetType(pRes,MEMOBJ_NULL);
+	for( i = 0 ; i < PHL_XML_H_COUNT ; ++i ){
+		PH7_MemObjRelease(&p->aHandler[i]);
+	}
+	XmlFreeLtags(p);
+	XmlParserFreeC(p);
+	SyMemBackendFree(&pVm->sAllocator,p);
+}
 /* The struct behind an XMLParser argument's hidden slot. The declared
  * `XMLParser $parser` type has already refused everything else. */
 static phl_xmlparser * XmlParserOf(ph7_value *pArg,ph7_class_instance **ppObj)
@@ -1824,7 +1866,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallXml(ph7_vm *pVm)
 		PH7_CLASS_FINAL|PH7_CLASS_NOINSTANTIATE|PH7_CLASS_NOCLONE|PH7_CLASS_NOSERIALIZE,
 		0, 0, 0, 0,
 		aProp, SX_ARRAYSIZE(aProp),
-		0, 0, 0
+		XmlParserInstanceRelease, 0, 0
 	};
 	sxu32 n;
 	sxi32 rc;
