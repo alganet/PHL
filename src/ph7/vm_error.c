@@ -6910,9 +6910,7 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 				ph7_value_string(pValue,pClsName->zString,(int)pClsName->nByte);
 				ph7_array_add_strkey_elem(pEntry,"class",pValue);
 				ph7_value_reset_string_cursor(pValue);
-				ph7_value_string(pValue,zType,(int)SyStrlen(zType));
-				ph7_array_add_strkey_elem(pEntry,"type",pValue);
-				ph7_value_reset_string_cursor(pValue);
+				/* php's key order: class, object, type -- the object sits between */
 				if( (iOptions & 1 /*DEBUG_BACKTRACE_PROVIDE_OBJECT*/) && pRecv
 				 && !bStatic ){
 					ph7_value *pObjVal = ph7_new_scalar(&(*pVm));
@@ -6924,6 +6922,9 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 						ph7_release_value(&(*pVm),pObjVal);
 					}
 				}
+				ph7_value_string(pValue,zType,(int)SyStrlen(zType));
+				ph7_array_add_strkey_elem(pEntry,"type",pValue);
+				ph7_value_reset_string_cursor(pValue);
 			}
 		}
 		if( (iOptions & 2 /*DEBUG_BACKTRACE_IGNORE_ARGS*/) == 0 ){
