@@ -113,6 +113,35 @@ if (isset($argv[1]) && $argv[1] === '--serve') {
     $port = (int) $argv[2];
     $pem = $argv[3];
     $transport = isset($argv[4]) ? $argv[4] : 'tls';
+    if (in_array($transport, array('reset', 'eof', 'plaintext'), true)) {
+        /* A peer that never speaks TLS, for the handshake-failure tests: it
+         * takes the ClientHello and then RESETS (closing with the hello unread
+         * is what makes the kernel send RST rather than FIN), closes cleanly
+         * after reading it, or answers in plain text. */
+        $srv = @stream_socket_server('tcp://127.0.0.1:' . $port, $errno, $errstr);
+        if ($srv === false) {
+            exit(1);
+        }
+        echo "READY\n";
+        flush();
+        $conn = @stream_socket_accept($srv, 5);
+        if ($conn === false) {
+            exit(2);
+        }
+        $r = array($conn);
+        $w = $e = null;
+        stream_select($r, $w, $e, 5);
+        usleep(100000);
+        if ($transport !== 'reset') {
+            fread($conn, 4096);
+        }
+        if ($transport === 'plaintext') {
+            fwrite($conn, "HTTP/1.0 400 Bad Request\r\n\r\n");
+        }
+        fclose($conn);
+        fclose($srv);
+        exit(0);
+    }
     $ctx = stream_context_create(array('ssl' => array('local_cert' => $pem)));
     $srv = @stream_socket_server($transport . '://127.0.0.1:' . $port, $errno, $errstr,
         STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $ctx);

@@ -1348,8 +1348,25 @@ static int HttpConnect(http_private *pH,SyhttpUri *pUri,phl_stream_ctx *pCtx,
 					zSslErr,(int)sizeof(zSslErr)) != PH7_OK ){
 				/* Inside a tunnel php names the PROXY rather than the
 				 * handshake: from the wrapper's side the whole hop through it
-				 * is the thing that did not come up. */
-				HttpFail(pH->pVm,pTunnel ? HTTP_PROXY_TUNNEL_ERR : zSslErr,-1);
+				 * is the thing that did not come up. Otherwise it is the
+				 * ssl:// transport's failure, told as that transport tells it:
+				 * the crypto layer's sentence and `Failed to enable crypto`
+				 * under the calling function's name, and only then the failed
+				 * open, whose reason is just `operation failed`. */
+				if( pTunnel ){
+					HttpFail(pH->pVm,HTTP_PROXY_TUNNEL_ERR,-1);
+				}else{
+					SyString sCaller;
+					SyStringInitFromBuf(&sCaller,pH->pVm->zOpenCaller ? pH->pVm->zOpenCaller : "",
+						pH->pVm->zOpenCaller ? SyStrlen(pH->pVm->zOpenCaller) : 0);
+					if( zSslErr[0] ){
+						PH7_VmThrowError(pH->pVm,pH->pVm->zOpenCaller ? &sCaller : 0,
+							PH7_CTX_WARNING,zSslErr);
+					}
+					PH7_VmThrowError(pH->pVm,pH->pVm->zOpenCaller ? &sCaller : 0,
+						PH7_CTX_WARNING,"Failed to enable crypto");
+					HttpFail(pH->pVm,"operation failed",-1);
+				}
 				HttpDisconnect(pH);
 				rc = -1;
 			}

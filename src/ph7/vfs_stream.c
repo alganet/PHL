@@ -6636,6 +6636,12 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 	}
 	SSL_CTX_set_min_proto_version(pSslCtx,iMin);
 	SSL_CTX_set_max_proto_version(pSslCtx,iMax);
+#ifdef SSL_OP_IGNORE_UNEXPECTED_EOF
+	/* php's context option: a peer that closes without close_notify is an end
+	 * of stream, not an OpenSSL error -- a handshake it cuts short fails with
+	 * nothing of the crypto layer's to say. */
+	SSL_CTX_set_options(pSslCtx,SSL_OP_IGNORE_UNEXPECTED_EOF);
+#endif
 	SyBlobInit(&sTmp,&pVm->sAllocator);
 	if( (z = SockSslOptStr(pCtxRes,"ciphers",&sTmp)) != 0 ){
 		SSL_CTX_set_cipher_list(pSslCtx,z);
@@ -6727,10 +6733,28 @@ static int SockSslHandshakeOn(ph7_vm *pVm,ph7_context *pCtx,ph7_socket sock,int 
 	ERR_clear_error();
 	rc = bServer ? SSL_accept(pSsl) : SSL_connect(pSsl);
 	if( rc != 1 ){
-		{
+		/* php_openssl_handle_ssl_error()'s arms. A failed system call with
+		 * nothing on OpenSSL's queue is the socket's own error -- a peer that
+		 * RESETS says `SSL: Connection reset by peer` -- or, when no byte came
+		 * back at all, an end of stream with no warning of its own; so is a
+		 * peer that closed the session. Only the rest is OpenSSL's text. An
+		 * empty zErr is that silence: the caller's own sentences still follow. */
+		int iSslErr = SSL_get_error(pSsl,rc);
+		int iSockErr = PH7_NetLastError();
+		if( iSslErr == SSL_ERROR_ZERO_RETURN
+		 || (iSslErr == SSL_ERROR_SYSCALL && ERR_peek_error() == 0 && rc == 0) ){
+			zErr[0] = 0;
+		}else if( iSslErr == SSL_ERROR_SYSCALL && ERR_peek_error() == 0 ){
+			SyBufferFormat(zErr,(sxu32)nErr,"SSL: %s",PH7_NetStrError(iSockErr));
+		}else if( ERR_GET_REASON(ERR_peek_error()) == SSL_R_NO_SHARED_CIPHER ){
+			ERR_clear_error();
+			SyBufferFormat(zErr,(sxu32)nErr,
+				"SSL_R_NO_SHARED_CIPHER: no suitable shared cipher could be used.  "
+				"This could be because the server is missing an SSL certificate "
+				"(local_cert context option)");
+		}else{
 			char zHead[64];
-			SyBufferFormat(zHead,sizeof(zHead),"SSL operation failed with code %d. ",
-				SSL_get_error(pSsl,rc));
+			SyBufferFormat(zHead,sizeof(zHead),"SSL operation failed with code %d. ",iSslErr);
 			SockSslErrorText(zHead,zErr,nErr);
 		}
 		SSL_free(pSsl);
@@ -8870,7 +8894,9 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 		char zSslErr[512];
 		if( SockSslHandshake(pCtx,(sock_private *)pDev->pHandle,iCrypto,pCtxRes,zHost,
 				zSslErr,(int)sizeof(zSslErr)) != PH7_OK ){
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zSslErr);
+			if( zSslErr[0] ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zSslErr);
+			}
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Failed to enable crypto");
 			SockAddressFailure(pCtx,apArg,nArg,iArgErrno,iArgErrstr,zShow,nShow,0,0);
 			SockCloseWrapped(pCtx,pDev);
@@ -9140,7 +9166,9 @@ PH7_PRIVATE int PH7_builtin_stream_socket_accept(ph7_context *pCtx,int nArg,ph7_
 			/* Three warnings, like php: the crypto layer says what went wrong,
 			 * the crypto step reports that it could not be switched on, and the
 			 * accept that asked then reports what it could not do. */
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zSslErr);
+			if( zSslErr[0] ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zSslErr);
+			}
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Failed to enable crypto");
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Accept failed: Cannot enable crypto");
 			SockCloseWrapped(pCtx,pOut);
@@ -10677,8 +10705,11 @@ PH7_PRIVATE int PH7_builtin_stream_socket_enable_crypto(ph7_context *pCtx,int nA
 		/* One warning only. Unlike the ssl:// opener and the tls:// accept,
 		 * which each add their own sentence for the door that could not be
 		 * opened, this door reports nothing of its own: the crypto layer's text
-		 * IS the answer, and false is the rest of it. */
-		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zErr);
+		 * IS the answer, and false is the rest of it (a peer that just went away
+		 * leaves even that empty). */
+		if( zErr[0] ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zErr);
+		}
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
