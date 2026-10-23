@@ -4787,7 +4787,8 @@ PH7_PRIVATE void GenStateConsumeDoc(ph7_gen_state *pGen,SyString *pOut)
  */
 static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SySet *pOut)
 {
-	SySet *pToken;
+	SySet *pToken,*pSavedTokens;
+	sxi8 bSavedAtEof;
 	SyToken *pIn, *pEnd, *pSavedIn, *pSavedEnd;
 	char *zSpan;
 	sxi32 rc = SXRET_OK;
@@ -4812,6 +4813,13 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	pEnd = &pIn[SySetUsed(pToken)];
 	pSavedIn = pGen->pIn;
 	pSavedEnd = pGen->pEnd;
+	/* The group's tokens are its own set: the error namer reads a token's
+	 * neighbours (`$` and its name, the `)` after an operand) through
+	 * pTokenSet, and the set's end is no end of the FILE. */
+	pSavedTokens = pGen->pTokenSet;
+	bSavedAtEof = pGen->bChunkAtEof;
+	pGen->pTokenSet = pToken;
+	pGen->bChunkAtEof = 0;
 	while( pIn < pEnd ){
 		ph7_attribute sAttr;
 		SyBlob sFQN;
@@ -4925,16 +4933,26 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 						rc = PH7_GenCompileError(pGen,E_ERROR,pArgStart->nLine,"%s",zCErr);
 						pGen->pIn = pSavedIn;
 						pGen->pEnd = pSavedEnd;
+						pGen->pTokenSet = pSavedTokens;
+						pGen->bChunkAtEof = bSavedAtEof;
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 					}
 					pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 					PH7_VmSetByteCodeContainer(pGen->pVm,&sArgRec.aByteCode);
-					rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+					{
+						/* a stray token: php wants the argument list's `)` */
+						const char *zSaveCloser = pGen->zClauseCloser;
+						pGen->zClauseCloser = "\")\"";
+						rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+						pGen->zClauseCloser = zSaveCloser;
+					}
 					PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 					PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 					if( rc == SXERR_ABORT ){
 						pGen->pIn = pSavedIn;
 						pGen->pEnd = pSavedEnd;
+						pGen->pTokenSet = pSavedTokens;
+						pGen->bChunkAtEof = bSavedAtEof;
 						return SXERR_ABORT;
 					}
 					SySetPut(&sAttr.aArgs,(const void *)&sArgRec);
@@ -4955,6 +4973,8 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	}
 	pGen->pIn = pSavedIn;
 	pGen->pEnd = pSavedEnd;
+	pGen->pTokenSet = pSavedTokens;
+	pGen->bChunkAtEof = bSavedAtEof;
 	return SXRET_OK;
 }
 /*
