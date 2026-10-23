@@ -299,26 +299,65 @@ static void SockFreeAddrInfo(phl_addrinfo *pAi)
 		pAi->zCanon = 0;
 	}
 }
-/* The two per-object release hooks: an object dropped before its record was. */
+/* Drop the hidden slot so nothing reads a record that is about to go. */
+static void SockSlotBlank(ph7_class_instance *pThis)
+{
+	SyString sAttr;
+	ph7_value *pRes;
+	SyStringInitFromBuf(&sAttr,"__res",sizeof("__res")-1);
+	pRes = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+	if( pRes ){
+		pRes->x.pOther = 0;
+		MemObjSetType(pRes,MEMOBJ_NULL);
+	}
+}
+/* The two per-object release hooks: an object dropped before its record was.
+ * The record goes with it -- once the object is gone no verb can reach it to
+ * ask whether it was closed, which is all keeping it was for -- where it used
+ * to wait for the VM's sweep (~90 bytes per socket, ~60 per address). */
 static void SockInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_socket *pSock = (phl_socket *)SockSlotOf(pThis);
-	SXUNUSED(pVm);
+	phl_socket *pCur,*pPrev = 0;
 	if( pSock == 0 || pSock->pOwner != pThis ){
 		return;
 	}
 	SockShut(pSock);
 	pSock->pOwner = 0;
+	for( pCur = (phl_socket *)pVm->pSockets ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pSock ){
+			if( pPrev ){
+				pPrev->pNext = pSock->pNext;
+			}else{
+				pVm->pSockets = (void *)pSock->pNext;
+			}
+			SockSlotBlank(pThis);
+			SyMemBackendFree(&pVm->sAllocator,pSock);
+			break;
+		}
+	}
 }
 static void SockAddrInfoRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_addrinfo *pAi = (phl_addrinfo *)SockSlotOf(pThis);
-	SXUNUSED(pVm);
+	phl_addrinfo *pCur,*pPrev = 0;
 	if( pAi == 0 || pAi->pOwner != pThis ){
 		return;
 	}
 	SockFreeAddrInfo(pAi);
 	pAi->pOwner = 0;
+	for( pCur = (phl_addrinfo *)pVm->pAddrInfos ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pAi ){
+			if( pPrev ){
+				pPrev->pNext = pAi->pNext;
+			}else{
+				pVm->pAddrInfos = (void *)pAi->pNext;
+			}
+			SockSlotBlank(pThis);
+			SyMemBackendFree(&pVm->sAllocator,pAi);
+			break;
+		}
+	}
 }
 /*
  * Free every registered record. Called from PH7_SocketsVmReset (a reused VM --
