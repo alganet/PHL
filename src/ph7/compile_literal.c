@@ -239,12 +239,10 @@ PH7_PRIVATE sxi32 PH7_CompileNumLiteral(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			}
 		}else{
 			iValue = PH7_TokenValueToInt64(&sNum);
-			pObj = GenStateInstallNumLiteral(&(*pGen),&nIdx);
-			if( pObj == 0 ){
+			if( GenStateIntLiteralSlot(&(*pGen),iValue,&nIdx) != SXRET_OK ){
 				if( zAlloc ){ SyMemBackendFree(&pGen->pVm->sAllocator, zAlloc); }
 				return SXERR_ABORT;
 			}
-			PH7_MemObjInitFromInt(pGen->pVm,pObj,iValue);
 		}
 	}else{
 		/* Real number */
@@ -258,6 +256,7 @@ PH7_PRIVATE sxi32 PH7_CompileNumLiteral(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		}
 		PH7_MemObjInitFromString(pGen->pVm,pObj,&sNum);
 		PH7_MemObjToReal(pObj);
+		nIdx = GenStateShareRealLiteral(&(*pGen),nIdx);
 	}
 	if( zAlloc ){ SyMemBackendFree(&pGen->pVm->sAllocator, zAlloc); }
 	/* Emit the load constant instruction */
@@ -1083,6 +1082,26 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 		 * literal table from growing when many "" literals appear in the source.
 		 */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,pGen->pVm->nEmptyStringIdx,0,0);
+		return SXRET_OK;
+	}
+	if( SyByteFind(zIn,(sxu32)(zEnd-zIn),'\\',0) != SXRET_OK && SyByteFind(zIn,(sxu32)(zEnd-zIn),'$',0) != SXRET_OK ){
+		/* Nothing to unescape and nothing to interpolate: the value IS the source,
+		 * so the string shares the literal table a single-quoted one uses -- one
+		 * slot per value, rather than one per compile of the unit. */
+		sxu32 nIdx;
+		if( GenStateFindLiteral(&(*pGen),pStr,&nIdx) != SXRET_OK ){
+			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+			if( pObj == 0 ){
+				PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromString(pGen->pVm,pObj,pStr);
+			if( pStr->nByte < 1024 ){
+				/* the same bound the single-quoted door keeps */
+				GenStateInstallLiteral(pGen,pObj,nIdx);
+			}
+		}
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 		return SXRET_OK;
 	}
 	zCur = 0;

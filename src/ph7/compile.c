@@ -613,24 +613,95 @@ PH7_PRIVATE sxi32 GenStateInstallLiteral(ph7_gen_state *pGen,ph7_value *pObj,sxu
 	return SXRET_OK;
 }
 /*
- * Reserve a room for a numeric constant [i.e: 64-bit integer or real number]
- * in the constant table.
+ * A STRING literal a site has just reserved and filled (slot nIdx): when the
+ * table already holds the same value, that slot is the answer -- and the fresh
+ * one, still the newest, goes back -- otherwise this one is installed for the
+ * next. What a compile names (a file, a function, a class) is the same on every
+ * compile of a unit included again, and used to cost a slot each time.
  */
-PH7_PRIVATE ph7_value * GenStateInstallNumLiteral(ph7_gen_state *pGen,sxu32 *pIdx)
+PH7_PRIVATE sxu32 GenStateShareStrLiteral(ph7_gen_state *pGen,sxu32 nIdx)
 {
-	ph7_value *pObj;
-	sxu32 nIdx = 0; /* cc warning */
-	/* Reserve a new constant */
-	pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
-	if( pObj == 0 ){
-		PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
-		return 0;
+	ph7_vm *pVm = pGen->pVm;
+	ph7_value *pObj = (ph7_value *)SySetAt(&pVm->aLitObj,nIdx);
+	SyString sVal;
+	sxu32 nOld;
+	if( pObj == 0 || (pObj->iFlags & MEMOBJ_STRING) == 0
+	 || SyBlobLength(&pObj->sBlob) < 1 || SyBlobLength(&pObj->sBlob) >= 1024 ){
+		return nIdx;
 	}
-	*pIdx = nIdx;
-	/* TODO(chems): Create a numeric table (64bit int keys) same as
-	 * the constant string iterals table [optimization purposes].
-	 */
-	return pObj;
+	SyStringInitFromBuf(&sVal,SyBlobData(&pObj->sBlob),SyBlobLength(&pObj->sBlob));
+	if( GenStateFindLiteral(pGen,&sVal,&nOld) == SXRET_OK ){
+		pObj = (ph7_value *)SySetAt(&pVm->aLitObj,nOld);
+		if( pObj == 0 || (pObj->iFlags & MEMOBJ_STRING) == 0 ){
+			return nIdx;   /* (a cached index always names a string) */
+		}
+		if( nIdx + 1 == SySetUsed(&pVm->aLitObj) ){
+			PH7_MemObjRelease((ph7_value *)SySetAt(&pVm->aLitObj,nIdx));
+			SySetTruncate(&pVm->aLitObj,nIdx);
+		}
+		return nOld;
+	}
+	GenStateInstallLiteral(pGen,pObj,nIdx);
+	return nIdx;
+}
+/*
+ * The same for a FLOAT literal just reserved at nIdx: one slot per value, keyed
+ * in the numeric table by its exact bits behind an 'R' (nine bytes, which no
+ * integer's eight-byte key can equal).
+ */
+PH7_PRIVATE sxu32 GenStateShareRealLiteral(ph7_gen_state *pGen,sxu32 nIdx)
+{
+	ph7_vm *pVm = pGen->pVm;
+	ph7_value *pObj = (ph7_value *)SySetAt(&pVm->aLitObj,nIdx);
+	unsigned char aKey[1 + sizeof(ph7_real)];
+	SyHashEntry *pEntry;
+	void *pKey;
+	if( pObj == 0 || (pObj->iFlags & MEMOBJ_REAL) == 0 ){
+		return nIdx;
+	}
+	aKey[0] = 'R';
+	SyMemcpy((const void *)&pObj->rVal,(void *)&aKey[1],sizeof(ph7_real));
+	pEntry = SyHashGet(&pGen->hNumLiteral,(const void *)aKey,sizeof(aKey));
+	if( pEntry ){
+		sxu32 nOld = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
+		if( nIdx + 1 == SySetUsed(&pVm->aLitObj) ){
+			PH7_MemObjRelease(pObj);
+			SySetTruncate(&pVm->aLitObj,nIdx);
+		}
+		return nOld;
+	}
+	pKey = SyMemBackendDup(&pVm->sAllocator,(const void *)aKey,sizeof(aKey));
+	if( pKey ){
+		SyHashInsert(&pGen->hNumLiteral,pKey,sizeof(aKey),SX_INT_TO_PTR(nIdx));
+	}
+	return nIdx;
+}
+/*
+ * The constant-table slot for an integer literal. Literals live as long as the
+ * VM, so one slot per VALUE: every compile of a unit used to reserve a fresh one
+ * per integer it wrote, which grew the table on each eval() and include of the
+ * same code. The table keys its entries by pointer, so each key is a copy of
+ * its own. Answers the slot, or -1 out of memory (the error raised).
+ */
+PH7_PRIVATE sxi32 GenStateIntLiteralSlot(ph7_gen_state *pGen,sxi64 iValue,sxu32 *pIdx)
+{
+	SyHashEntry *pEntry;
+	ph7_value *pObj;
+	sxi64 *pKey;
+	pEntry = SyHashGet(&pGen->hNumLiteral,(const void *)&iValue,sizeof(iValue));
+	if( pEntry ){
+		*pIdx = (sxu32)SX_PTR_TO_INT(pEntry->pUserData);
+		return SXRET_OK;
+	}
+	pObj = PH7_ReserveConstObj(pGen->pVm,pIdx);
+	pKey = pObj ? (sxi64 *)SyMemBackendDup(&pGen->pVm->sAllocator,(const void *)&iValue,sizeof(iValue)) : 0;
+	if( pKey == 0 ){
+		PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+		return -1;
+	}
+	PH7_MemObjInitFromInt(pGen->pVm,pObj,iValue);
+	SyHashInsert(&pGen->hNumLiteral,(const void *)pKey,sizeof(iValue),SX_INT_TO_PTR(*pIdx));
+	return SXRET_OK;
 }
 /*
  * Implementation of the PHP language constructs.
@@ -6488,14 +6559,28 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 		nRawObj = 0;
 		nRawLen = 0;
 		while( (pCodeGen->pRawIn < pCodeGen->pRawEnd) && (pCodeGen->pRawIn->nType != PH7_TOKEN_PHP) ){
-			/* Consume the raw chunk without any processing */
-			pRawObj = PH7_ReserveConstObj(&(*pVm),&nObjIdx);
-			if( pRawObj == 0 ){
-				rc = SXERR_MEM;
-				break;
+			if( pCodeGen->pRawIn->sData.nByte < 1 ){
+				/* An empty run -- what eval()'s `<?php` wrapper leaves in front of
+				 * the code -- prints nothing, and must not cost a literal slot per
+				 * compile. */
+				pCodeGen->pRawIn++;
+				continue;
 			}
-			/* Mark as constant and emit the load constant instruction */
-			PH7_MemObjInitFromString(pVm,pRawObj,&pCodeGen->pRawIn->sData);
+			/* Consume the raw chunk without any processing. Its value is its
+			 * bytes, so it shares the literal table: one slot per text, not one
+			 * per compile of a unit included again and again. */
+			if( GenStateFindLiteral(pCodeGen,&pCodeGen->pRawIn->sData,&nObjIdx) != SXRET_OK ){
+				pRawObj = PH7_ReserveConstObj(&(*pVm),&nObjIdx);
+				if( pRawObj == 0 ){
+					rc = SXERR_MEM;
+					break;
+				}
+				PH7_MemObjInitFromString(pVm,pRawObj,&pCodeGen->pRawIn->sData);
+				if( pCodeGen->pRawIn->sData.nByte < 1024 ){
+					GenStateInstallLiteral(pCodeGen,pRawObj,nObjIdx);
+				}
+			}
+			/* Emit the load constant instruction */
 			PH7_VmEmitInstr(&(*pVm),PH7_OP_LOADC,0,nObjIdx,0,0);
 			++nRawObj;
 			nRawLen += pCodeGen->pRawIn->sData.nByte;
@@ -6561,6 +6646,7 @@ PH7_PRIVATE sxi32 PH7_InitCodeGenerator(
 	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyHashInit(&pGen->hLiteral,&pVm->sAllocator,0,0);
+	SyHashInit(&pGen->hNumLiteral,&pVm->sAllocator,0,0);
 	SyHashInit(&pGen->hVar,&pVm->sAllocator,0,0);
 	/* Error log buffer */
 	SyBlobInit(&pGen->sErrBuf,&pVm->sAllocator);

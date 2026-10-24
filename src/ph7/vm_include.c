@@ -509,7 +509,7 @@ PH7_PRIVATE int vm_builtin_eval(ph7_context *pCtx,int nArg,ph7_value **apArg)
 /*
  * Check if a file path is already included.
  */
-static int VmIsIncludedFile(ph7_vm *pVm,SyString *pFile)
+static SyString * VmIsIncludedFile(ph7_vm *pVm,SyString *pFile)
 {
 	SyString *aEntries;
 	sxu32 n;
@@ -517,11 +517,11 @@ static int VmIsIncludedFile(ph7_vm *pVm,SyString *pFile)
 	/* Perform a linear search */
 	for( n = 0 ; n < SySetUsed(&pVm->aIncluded) ; ++n ){
 		if( SyStringCmp(pFile,&aEntries[n],SyMemcmp) == 0 ){
-			/* Already included */
-			return TRUE;
+			/* Already included: its record (whose name lives as long as the VM) */
+			return &aEntries[n];
 		}
 	}
-	return FALSE;
+	return 0;
 }
 /*
  * Push a file path in the appropriate VM container.
@@ -621,9 +621,13 @@ Install:
 	/* Install the file path */
 	SyStringInitFromBuf(&sPath,zDup,nLen);
 	if( !bMain ){
-		if( VmIsIncludedFile(&(*pVm),&sPath) ){
-			/* Already included */
+		SyString *pSeen = VmIsIncludedFile(&(*pVm),&sPath);
+		if( pSeen ){
+			/* Already included: the executing-file stack borrows the record's
+			 * name, so including the same file again copies nothing */
 			*pNew = 0;
+			SyMemBackendFree(&pVm->sAllocator,zDup);
+			sPath = *pSeen;
 		}else{
 			/* Insert in the corresponding container */
 			rc = SySetPut(&pVm->aIncluded,(const void *)&sPath);

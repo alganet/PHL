@@ -1622,23 +1622,17 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			 * this emits a literal instead) and why a file with no halt reaches
 			 * the ordinary constant path and raises php's `Undefined constant`.
 			 */
-			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
-			if( pObj == 0 ){
-				PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+			if( GenStateIntLiteralSlot(pGen,(sxi64)pGen->nHaltOffset,&nIdx) != SXRET_OK ){
 				return SXERR_ABORT;
 			}
-			PH7_MemObjInitFromInt(pGen->pVm,pObj,(sxi64)pGen->nHaltOffset);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if(pStr->nByte == sizeof("__LINE__") - 1 &&
 		SyMemcmp(pStr->zString,"__LINE__",sizeof("__LINE__")-1) == 0 ){
 			/* TICKET 1433-004: __LINE__ constant must be resolved at compile time,not run time */
-			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
-			if( pObj == 0 ){
-				PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+			if( GenStateIntLiteralSlot(pGen,(sxi64)pToken->nLine,&nIdx) != SXRET_OK ){
 				return SXERR_ABORT;
 			}
-			PH7_MemObjInitFromInt(pGen->pVm,pObj,pToken->nLine);
 			/* Emit the load constant instruction */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
@@ -1694,6 +1688,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				SyStringInitFromBuf(&sMem,":MEMORY:",sizeof(":MEMORY:")-1);
 				PH7_MemObjInitFromString(pGen->pVm,pObj,&sMem);
 			}
+			nIdx = GenStateShareStrLiteral(pGen,nIdx);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if( pStr->nByte == sizeof("__NAMESPACE__") - 1 &&
@@ -1711,6 +1706,7 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			}else{
 				PH7_MemObjInitFromString(pGen->pVm,pObj,0);
 			}
+			nIdx = GenStateShareStrLiteral(pGen,nIdx);
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
 	}else if( pStr->nByte == sizeof("__CLASS__") - 1

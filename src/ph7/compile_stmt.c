@@ -849,13 +849,20 @@ static sxi32 GenStateNextChunk(ph7_gen_state *pGen)
 Consume:
 	nRawObj = nObjIdx = 0;
 	while( pGen->pRawIn < pGen->pRawEnd && pGen->pRawIn->nType != PH7_TOKEN_PHP ){
+		if( pGen->pRawIn->sData.nByte < 1 ){
+			/* an empty run prints nothing, and costs no literal */
+			pGen->pRawIn++;
+			continue;
+		}
 		pRawObj = PH7_ReserveConstObj(pGen->pVm,&nObjIdx);
 		if( pRawObj == 0 ){
 			PH7_GenCompileError(pGen,E_ERROR,1,"Fatal, PH7 engine is running out of memory");
 			return SXERR_ABORT;
 		}
-		/* Mark as constant and emit the load constant instruction */
+		/* Mark as constant and emit the load constant instruction -- the text
+		 * shares the literal table, so a unit compiled again reserves nothing */
 		PH7_MemObjInitFromString(pGen->pVm,pRawObj,&pGen->pRawIn->sData);
+		nObjIdx = GenStateShareStrLiteral(pGen,nObjIdx);
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nObjIdx,0,0);
 		++nRawObj;
 		nRawLen += pGen->pRawIn->sData.nByte;
