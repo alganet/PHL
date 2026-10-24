@@ -338,20 +338,29 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 					MemObjSetType(pKey,MEMOBJ_STRING);
 				}
 			}
-			if( (pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
-			 && (pStep->iFlags & PH7_4EACH_STEP_REF)
-			 && !VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr) ){
+			if( (pStep->iFlags & PH7_4EACH_STEP_REF)
+			 && (((pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
+			   && !VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr))
+			  || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY)) ){
 				/* php: a hooked property (virtual or backed) cannot be iterated
-				 * by reference — catchable Error. Tear the step down like the
-				 * exhausted-iteration path (break the by-ref binding, unlink,
-				 * free, drop the instance retain) so nothing leaks and a
-				 * re-entered foreach starts fresh; the fetch-point router lands
-				 * the parked throw right after this op. Inside the property's
-				 * own hook body the guard keeps raw semantics (no Error). */
+				 * by reference, nor can an initialized readonly one (an
+				 * uninitialized one was skipped above) — catchable Error. Tear
+				 * the step down like the exhausted-iteration path (break the
+				 * by-ref binding, unlink, free, drop the instance retain) so
+				 * nothing leaks and a re-entered foreach starts fresh; the
+				 * fetch-point router lands the parked throw right after this op.
+				 * Inside a hooked property's own hook body the guard keeps raw
+				 * semantics (no Error). */
 				SyBlob sErrMsg;
 				SyBlobInit(&sErrMsg,&pVm->sAllocator);
-				SyBlobFormat(&sErrMsg,"Cannot create reference to property %z::$%z",
-					&pThis->pClass->sDisp,&pVmAttr->pAttr->sName);
+				if( pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET) ){
+					SyBlobFormat(&sErrMsg,"Cannot create reference to property %z::$%z",
+						&pThis->pClass->sDisp,&pVmAttr->pAttr->sName);
+				}else{
+					SyBlobFormat(&sErrMsg,"Cannot acquire reference to readonly property %z::$%z",
+						&PH7_VmMemberOwnerClass(pVmAttr->pAttr->pDeclClass,pThis->pClass)->sDisp,
+						&pVmAttr->pAttr->sName);
+				}
 				VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
 				SyHashDeleteEntry(&pFrameLocal->hVar,SyStringData(&pInfo->sValue),SyStringLength(&pInfo->sValue),0);
 				/* ...and with the binding gone, the frame's memo of it (see VmFrame). */
