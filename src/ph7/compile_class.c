@@ -2251,6 +2251,7 @@ static sxi32 GenStateJudgeMethodDecl(ph7_gen_state *pGen,ph7_class *pClass,ph7_c
 	return SXRET_OK;
 }
 static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc);
+static int GenStateClassBodyRunsOut(ph7_gen_state *pGen);
 /*
  * Compile a class method.
  *
@@ -4324,6 +4325,7 @@ static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc)
 static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 {
 	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
+	int bRanOut = 0;       /* the FILE ended inside the body (GenStateClassBodyRunsOut) */
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass,*pBase;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' */
@@ -4478,16 +4480,22 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	/* Delimit the interface body */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB/*'{'*/,PH7_TK_CCB/*'}'*/,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		/* Syntax error */
-		if( !GenStateBodyRanOut(pGen,&rc) ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			/* Syntax error */
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing '}' after interface '%z' definition",pName);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
+			if( rc == SXERR_ABORT ){
+				/* Error count limit reached,abort immediately */
+				return SXERR_ABORT;
+			}
+			return SXRET_OK;
 		}
-		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
-		if( rc == SXERR_ABORT ){
-			/* Error count limit reached,abort immediately */
-			return SXERR_ABORT;
-		}
-		return SXRET_OK;
+		/* The FILE ended inside the body: read the members down to the end, as a
+		 * class body is (the wrapper stood all but the grammar down) */
+		pEnd = pGen->pEnd;
+		bRanOut = 1;
 	}
 	/* The delimiter token is the interface body's closing brace */
 	pClass->nEndLine = pEnd->nLine;
@@ -4648,6 +4656,11 @@ done:
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
 	pGen->pCurClassBlock = pSavedCurClassBlock;
+	if( bRanOut ){
+		/* Nothing follows a body the file ended in */
+		pGen->pIn = pGen->pEnd = pTmp;
+		return rcDone;
+	}
 	/* Point beyond the interface body */
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
@@ -4667,9 +4680,25 @@ PH7_PRIVATE sxi32 PH7_CompileClassInterface(ph7_gen_state *pGen)
 	ph7_class *pDecl;
 	int bHide;
 	sxi32 rc;
+	int bRanOut = GenStateClassBodyRunsOut(pGen);
+	sxu32 nErrRanOut = pGen->nErr;
 	pSaved = GenStateObligeOpen(pGen,&sOblige);
 	pGen->pDeclClass = 0;
+	if( bRanOut ){
+		/* As for a class (GenStateClassBodyRunsOut) */
+		pGen->nParseOnly++;
+	}
 	rc = GenStateCompileInterfaceBody(pGen);
+	if( bRanOut ){
+		pGen->nParseOnly--;
+		if( rc != SXERR_ABORT && pGen->nErr == nErrRanOut ){
+			sxi32 rcRanOut = SXRET_OK;
+			GenStateBodyRanOut(pGen,&rcRanOut);
+			if( rcRanOut == SXERR_ABORT ){
+				rc = SXERR_ABORT;
+			}
+		}
+	}
 	pGen->pOblige = pSaved;
 	pDecl = pGen->pDeclClass;
 	pGen->pDeclClass = 0;
@@ -8478,9 +8507,10 @@ PH7_PRIVATE int GenStateClassModifierClash(ph7_gen_state *pGen,SyToken *pIn,SyTo
  *  in a fine-grained and consistent way. It is not possible to instantiate
  *  a Trait on its own. Traits cannot extend or implement.
  */
-PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
+static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 {
 	sxi32 rcDone = PH7_OK; /* SXERR_ABORT: a held redeclaration refusal */
+	int bRanOut = 0;       /* the FILE ended inside the body (GenStateClassBodyRunsOut) */
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class *pClass;
 	ph7_class *pSavedCurClass = pGen->pCurClass; /* restored at 'done' */
@@ -8556,14 +8586,20 @@ PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
 	pEnd = 0;
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		if( !GenStateBodyRanOut(pGen,&rc) ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces '}' after trait '%z' definition",pName);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			return SXRET_OK;
 		}
-		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
-		}
-		return SXRET_OK;
+		/* The FILE ended inside the body: read the members down to the end, as a
+		 * class body is (PH7_CompileTrait stood all but the grammar down) */
+		pEnd = pGen->pEnd;
+		bRanOut = 1;
 	}
 	/* The delimiter token is the trait body's closing brace */
 	pClass->nEndLine = pEnd->nLine;
@@ -8713,10 +8749,38 @@ done:
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
 	pGen->pCurClassBlock = pSavedCurClassBlock;
+	if( bRanOut ){
+		/* Nothing follows a body the file ended in */
+		pGen->pIn = pGen->pEnd = pTmp;
+		return rcDone;
+	}
 	/* Point beyond the trait body */
 	pGen->pIn = &pEnd[1];
 	pGen->pEnd = pTmp;
 	return rcDone;
+}
+PH7_PRIVATE sxi32 PH7_CompileTrait(ph7_gen_state *pGen)
+{
+	/* A body the FILE ends in is read to the end with nothing but the grammar
+	 * allowed to speak, as a class's is (GenStateClassBodyRunsOut) */
+	int bRanOut = GenStateClassBodyRunsOut(pGen);
+	sxu32 nErrRanOut = pGen->nErr;
+	sxi32 rc;
+	if( bRanOut ){
+		pGen->nParseOnly++;
+	}
+	rc = GenStateCompileTraitBody(pGen);
+	if( bRanOut ){
+		pGen->nParseOnly--;
+		if( rc != SXERR_ABORT && pGen->nErr == nErrRanOut ){
+			sxi32 rcRanOut = SXRET_OK;
+			GenStateBodyRanOut(pGen,&rcRanOut);
+			if( rcRanOut == SXERR_ABORT ){
+				rc = SXERR_ABORT;
+			}
+		}
+	}
+	return rc;
 }
 /*
  * Compile a user-defined class.
