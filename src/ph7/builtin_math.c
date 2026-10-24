@@ -1273,6 +1273,13 @@ PH7_PRIVATE int PH7_builtin_number_format(ph7_context *pCtx,int nArg,ph7_value *
 		d = -d;
 	}
 	d = MathRound(d,nDec,PH7_ROUND_HALF_UP);
+	if( d == 0 ){
+		/* -0.0 is not below zero, so it kept its sign bit past the test
+		 * above, and libc's %f prints that sign: "-0.00", which the not-a-
+		 * number branch below then handed back raw, separators unapplied.
+		 * php answers "0" for it as for every value that rounds to zero. */
+		d = 0;
+	}
 	if( nDec < 0 ){
 		nDec = 0;
 	}
