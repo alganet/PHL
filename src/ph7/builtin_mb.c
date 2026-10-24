@@ -3597,9 +3597,10 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 		SyBlobRelease(&sOut);
 		return PH7_OK;
 	}
-	if( MbEncIsUtf16(iEnc) && iStart == 0 && !bTrim ){
-		/* nothing cut: php hands the string back, mark and all -- unless it
-		 * held an error character, which the written-back copy substitutes */
+	if( iStart == 0 && !bTrim ){
+		/* nothing cut: php hands the string back, a UTF-16 mark and all --
+		 * unless it held an error character, which the written-back copy
+		 * substitutes */
 		for( i = 0 ; i < sIn.nChar && sIn.aCode[i] != MB_BAD_CODE ; ++i ){}
 		if( i >= sIn.nChar ){
 			SyBlobRelease(&sOut);
@@ -3610,10 +3611,10 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 	for( i = (sxu32)iStart ; i < iEnd ; ++i ){
 		if( sIn.aCode[i] == MB_BAD_CODE ){
 			MbSubstAppend(pCtx,&sOut,iEnc,-1);
-		}else if( MbEncIsUtf16(iEnc) ){
-			MbAppendCode(pCtx,&sOut,sIn.aCode[i],iEnc);
 		}else{
-			SyBlobAppend(&sOut,&sIn.zIn[sIn.aOfft[i]],sIn.aOfft[i+1] - sIn.aOfft[i]);
+			/* a cut string is written back through the encoder, which for
+			 * ArmSCII-8's five doubled marks is the high byte */
+			MbAppendCode(pCtx,&sOut,sIn.aCode[i],iEnc);
 		}
 	}
 	if( bTrim ){
@@ -4066,7 +4067,9 @@ static int PH7_builtin_mb_scrub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			if( cp == MB_BAD_CODE ){
 				MbSubstAppend(pCtx,&sOut,iEnc,-1);
 			}else{
-				SyBlobAppend(&sOut,&z[i],nLen);
+				/* written back through the encoder, as a conversion is: for
+				 * ArmSCII-8's five doubled marks that is the high byte */
+				MbAppendCode(pCtx,&sOut,cp,iEnc);
 			}
 		}
 		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
