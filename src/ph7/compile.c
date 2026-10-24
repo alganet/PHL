@@ -6216,7 +6216,7 @@ static sxi32 PH7_CompilePHP(
 	PH7_TokenizePHP(SyStringData(&pScript->sData),SyStringLength(&pScript->sData),pScript->nLine,&(*pTokenSet),&pGen->aTrivia);
 	/* The raw tokenizer marked whether this chunk was closed by a `?>`; only one
 	 * that met the end of the FILE can leave a statement unterminated. */
-	pGen->bChunkAtEof = (sxi8)(SX_PTR_TO_INT(pScript->pUserData) == 0);
+	pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pScript->pUserData) & 1) == 0);
 	pGen->bChunkLast = pGen->bChunkAtEof;
 	/* Point to the head and tail of the token stream. */
 	pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
@@ -6339,10 +6339,13 @@ static sxi32 PH7_CompilePHP(
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 		return SXRET_OK;
 	}
-	if( pGen->pIn < pGen->pEnd && ( pGen->pIn->nType & PH7_TK_EQUAL ) ){
+	if( pGen->pIn < pGen->pEnd && ( pGen->pIn->nType & PH7_TK_EQUAL )
+	 && (SX_PTR_TO_INT(pScript->pUserData) & 2) ){
 		static const sxu32 nKeyID = PH7_TKWRD_ECHO;
 		/*
-		 * Shortcut syntax for the 'echo' language construct.
+		 * Shortcut syntax for the 'echo' language construct -- for the `<?=` tag
+		 * alone, whose `=` is glued to the tag: php has no such shortcut after
+		 * `<?php`, where `<?php = 2;` is its parse error at the `=`.
 		 * According to the PHP reference manual:
 		 *  echo() also has a shortcut syntax, where you can
 		 *  immediately follow

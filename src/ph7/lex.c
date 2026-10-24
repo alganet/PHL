@@ -1458,6 +1458,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 	SyString sDoc;
 	sxu32 nLine;
 	sxi32 iNest;
+	int bShortEcho = 0;     /* the chunk being delimited was opened by `<?=` */
 	sxi32 rc;
 	/* Tokenize the input into PHP tokens and raw tokens. nBaseLine is normally 1,
 	 * but 2 when a "#!" shebang line was stripped so error lines still match php. */
@@ -1482,9 +1483,13 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 				if( zIn < zEnd ){
 					if( zIn[0] == '?' ){
 						zIn++;
+						bShortEcho = 0;
 						if( (sxu32)(zEnd - zIn) >= sizeof("php")-1 &&  SyStrnicmp(zIn,"php",sizeof("php")-1) == 0 ){
 							/* opening tag: <?php */
 							zIn += sizeof("php")-1;
+						}else if( zIn < zEnd && zIn[0] == '=' ){
+							/* `<?=`: the one tag whose `=` is the echo shortcut */
+							bShortEcho = 1;
 						}
 						/* Look for the closing tag '?>' */
 						SyStringInitFromBuf(&sCtag,"?>",sizeof("?>")-1);
@@ -1628,11 +1633,12 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 		}
 		if( zCur < zIn ){
 			/* Save the PHP chunk for later processing. pUserData records whether the
-			 * chunk was CLOSED by a `?>`: php reads that tag as the terminator of
-			 * whatever statement was open (`<?php echo 1 ?>` is legal), and only a
-			 * chunk that ran into the end of the FILE leaves one unfinished. */
+			 * chunk was CLOSED by a `?>` (bit 1): php reads that tag as the terminator
+			 * of whatever statement was open (`<?php echo 1 ?>` is legal), and only a
+			 * chunk that ran into the end of the FILE leaves one unfinished. Bit 2: the
+			 * chunk was opened by `<?=`, whose leading `=` is an echo. */
 			sToken.nType = PH7_TOKEN_PHP;
-			sToken.pUserData = SX_INT_TO_PTR(zIn < zEnd ? 1 : 0);
+			sToken.pUserData = SX_INT_TO_PTR((zIn < zEnd ? 1 : 0) | (bShortEcho ? 2 : 0));
 			SyStringInitFromBuf(&sToken.sData,zCur,zIn-zCur);
 			SyStringRightTrim(&sToken.sData); /* Trim trailing white spaces */
 			rc = SySetPut(&(*pOut),(const void *)&sToken);

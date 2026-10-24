@@ -891,7 +891,7 @@ Consume:
 		/* Only the chunk that met the end of the FILE can leave a statement
 		 * unterminated, and that is as true of a later block as of the first:
 		 * `<?php if (1): ?>A<?php endif` wants its `;` in php. */
-		pGen->bChunkAtEof = (sxi8)(SX_PTR_TO_INT(pGen->pRawIn->pUserData) == 0);
+		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pGen->pRawIn->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
 		/* Advance the stream cursor */
 		pGen->pRawIn++;
@@ -923,7 +923,9 @@ Consume:
 			goto Consume;
 		}
 		/* TICKET 1433-011 */
-		if( pGen->pIn < pGen->pEnd && ( pGen->pIn->nType & PH7_TK_EQUAL ) ){
+		if( pGen->pIn < pGen->pEnd && ( pGen->pIn->nType & PH7_TK_EQUAL )
+		 && (SX_PTR_TO_INT(pGen->pRawIn[-1].pUserData) & 2) ){
+			/* (`<?=` only, as in the first chunk) */
 			static const sxu32 nKeyID = PH7_TKWRD_ECHO;
 			/* The block opens with an `echo` statement and goes on after it,
 			 * exactly as in the first chunk: hand it to the statement loop. */
