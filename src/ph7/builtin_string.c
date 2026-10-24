@@ -2238,9 +2238,14 @@ static char * VersionNextDot(char *zPart)
  *
  * Where php recurses on the leftover of the longer version, this loops: the
  * recursion is a tail call, and its depth would otherwise grow with the
- * component count of an attacker-supplied string.
+ * component count of an attacker-supplied string. The recursion is a whole
+ * php_version_compare(), so the leftover is canonicalized AGAIN unless it
+ * starts with '#' -- "1" against "#.." leaves ".", which canonicalizes to ""
+ * and makes the two equal. zS1/zS2 take turns holding that copy (each as large
+ * as the caller's canonical buffers): a canonical string never grows when
+ * canonicalized again, and a raw '#' one at most doubles, as at the start.
  */
-static int VersionCompareCanon(char *zV1,char *zV2)
+static int VersionCompareCanon(char *zV1,char *zV2,char *zS1,char *zS2,sxu32 nS)
 {
 	char zMark[] = "#N#";   /* php's "this component is a number" marker */
 	for(;;){
@@ -2278,11 +2283,22 @@ static int VersionCompareCanon(char *zV1,char *zV2)
 		if( n1 ){
 			if( SyisDigit((unsigned char)p1[0]) ){ return 1; }
 			if( p1[0] == 0 ){ return -1; }   /* php's empty-operand shortcut */
+			if( p1[0] != '#' ){
+				/* p1 may sit anywhere inside the scratch it was copied to */
+				char *zT = ( p1 >= zS1 && p1 < &zS1[nS] ) ? zS2 : zS1;
+				VersionCanonicalize(p1,SyStrlen(p1),zT);
+				p1 = zT;
+			}
 			zV1 = p1;
 			zV2 = zMark;
 		}else if( n2 ){
 			if( SyisDigit((unsigned char)p2[0]) ){ return -1; }
 			if( p2[0] == 0 ){ return 1; }
+			if( p2[0] != '#' ){
+				char *zT = ( p2 >= zS1 && p2 < &zS1[nS] ) ? zS2 : zS1;
+				VersionCanonicalize(p2,SyStrlen(p2),zT);
+				p2 = zT;
+			}
 			zV1 = zMark;
 			zV2 = p2;
 		}else{
@@ -2325,17 +2341,20 @@ PH7_PRIVATE int PH7_builtin_version_compare(ph7_context *pCtx,int nArg,ph7_value
 	if( n1 < 1 || n2 < 1 ){
 		cmp = (n1 == n2) ? 0 : (n1 > 0 ? 1 : -1);
 	}else{
-		char *zC1,*zC2;
+		char *zC1,*zC2,*zS1,*zS2;
+		sxu32 nS = 2 * (n1 > n2 ? n1 : n2) + 4;
 		zC1 = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)(2 * n1 + 2),FALSE,TRUE);
 		zC2 = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)(2 * n2 + 2),FALSE,TRUE);
-		if( zC1 == 0 || zC2 == 0 ){
+		zS1 = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)nS,FALSE,TRUE);
+		zS2 = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)nS,FALSE,TRUE);
+		if( zC1 == 0 || zC2 == 0 || zS1 == 0 || zS2 == 0 ){
 			return PH7_ContextMemoryError(pCtx);
 		}
 		/* A version already starting with '#' is php's own marker: it bypasses
 		 * canonicalization so that "#N#" survives as one component. */
 		if( zV1[0] == '#' ){ SyMemcpy(zV1,zC1,n1 + 1); }else{ VersionCanonicalize(zV1,n1,zC1); }
 		if( zV2[0] == '#' ){ SyMemcpy(zV2,zC2,n2 + 1); }else{ VersionCanonicalize(zV2,n2,zC2); }
-		cmp = VersionCompareCanon(zC1,zC2);
+		cmp = VersionCompareCanon(zC1,zC2,zS1,zS2,nS);
 	}
 	if( nArg < 3 || ph7_value_is_null(apArg[2]) ){
 		ph7_result_int(pCtx,cmp);
