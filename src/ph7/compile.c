@@ -7328,6 +7328,20 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			pTok = pGen->pEnd;
 		}
 	}
+	if( pGen->pTokenSet && SySetUsed(pGen->pTokenSet) > 0 ){
+		/* php's scanner runs one token ahead of its parser, and refuses a closer
+		 * that does not match the innermost open bracket the moment it reads it:
+		 * a refused closer at or before the token the parser stopped on -- any,
+		 * when the input ran out -- is the file's error, not this one. */
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		SyToken *pUpTo = pTok ? pTok : &pBase[SySetUsed(pGen->pTokenSet) - 1];
+		SyToken *pBad = 0;
+		char cTop = 0;
+		sxu32 nTopLine = 0;
+		if( GenFirstRefusedCloser(pGen,pUpTo,&pBad,&cTop,&nTopLine) ){
+			return PH7_GenUnmatchedCloser(pGen,pBad);
+		}
+	}
 	nLine = pTok ? pTok->nLine : (pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? pGen->pIn[-1].nLine : 1);
 	if( pTok == 0 && pGen->bChunkAtEof && pGen->nChunkEofLine > nLine ){
 		/* End of INPUT is reported where it sits, not where the last token ended. */
