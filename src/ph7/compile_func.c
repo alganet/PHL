@@ -455,8 +455,10 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					pDefend++;
 				}
 				if( pIn >= pDefend ){
-					rc = PH7_GenCompileError(&(*pGen),E_PARSE,pIn->nLine,"Missing argument default value");
-					return rc;
+					/* `f($a = )`: php's parse error at whatever stands where the value
+					 * belongs (the list's `,` or `)`) */
+					rc = PH7_GenSyntaxError(pGen,pIn < pEnd ? pIn : pEnd,0);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				/* Process default value */
 				rc = GenStateProcessArgValue(&(*pGen),&sArg,pIn,pDefend);
@@ -592,8 +594,9 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				pIn = &pClose[1];
 			}
 			if( pIn < pEnd && (pIn->nType & PH7_TK_COMMA) == 0 ){
-				rc = PH7_GenCompileError(&(*pGen),E_PARSE,pIn->nLine,"Unexpected token '%z'",&pIn->sData);
-				return rc;
+				/* `f($a $b)`: php's parse error at the token after the parameter */
+				rc = PH7_GenSyntaxError(pGen,pIn,"\")\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			pIn++; /* Jump the trailing comma */
 		}
