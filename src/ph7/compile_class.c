@@ -1507,8 +1507,9 @@ loop:
 	}
 	pGen->pIn++; /* Jump the dollar sign */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0 ){
-		/* Invalid attribute name */
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Invalid attribute name");
+		/* No name after the '$' (`public $$p`, `public $;`): php's parser wanted a
+		 * variable where that '$' stands. */
+		rc = PH7_GenSyntaxError(pGen,&pGen->pIn[-1],"variable");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
