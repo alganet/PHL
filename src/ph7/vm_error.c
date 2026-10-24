@@ -3520,8 +3520,9 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
  *   - a readonly property may be RE-initialized here (bCloneInit) provided the
  *     caller's scope could set it (else the readonly set-scope Error),
  *   - typed properties are coerced/validated exactly as a normal store, and
- *   - an unknown name creates a dynamic property (PHP still creates it; the 8.2
- *     deprecation notice is not emitted yet).
+ *   - an unknown name creates a dynamic property where the class allows one
+ *     (stdClass, #[AllowDynamicProperties]); elsewhere it is the scope policy's
+ *     refusal of php's deprecated creation.
  * Returns SXRET_OK, or PH7_EXCEPTION/PH7_ABORT (already thrown) on failure.
  */
 PH7_PRIVATE sxi32 VmCloneApplyUpdate(ph7_vm *pVm,ph7_class_instance *pClone,
@@ -3535,9 +3536,16 @@ PH7_PRIVATE sxi32 VmCloneApplyUpdate(ph7_vm *pVm,ph7_class_instance *pClone,
 	sxi32 rc;
 	pEntry = (nName > 0) ? SyHashGet(&pClone->hAttr,(const void *)zName,nName) : 0;
 	if( pEntry == 0 ){
-		/* Unknown property: PHP creates a dynamic property (deprecated on a class
-		 * without #[AllowDynamicProperties], but still created — the notice is a
-		 * deferred residual). */
+		/* Unknown property: php creates a dynamic property -- deprecated on a class
+		 * without #[AllowDynamicProperties], which the scope policy refuses here as
+		 * it does at every other door (`$o->p = v`), and php's Error on a readonly
+		 * class. */
+		if( (pClass->iFlags & PH7_CLASS_READONLY) || !VmClassAllowsDynamicProps(pVm,pClass) ){
+			SyBlob sMsg;
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"Cannot create dynamic property %z::$%.*s",&pClass->sDisp,(int)nName,zName);
+			return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+		}
 		pSlot = PH7_VmCreateDynamicAttr(pVm,pClone,zName,nName,0);
 		if( pSlot == 0 ){
 			return PH7_VmMemoryError(pVm);
