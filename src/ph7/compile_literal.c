@@ -2050,13 +2050,6 @@ PH7_PRIVATE int PH7_GenStateListSpanHasRef(SyToken *pStart,SyToken *pEnd)
 	}
 	return 0;
 }
-/* Nested list entry recorded during first pass of list body compilation */
-struct NestedListEntry {
-	sxi32 nIndex;        /* Position in the outer list (0-based) */
-	SyToken *pStart;     /* Token range: start of nested construct */
-	SyToken *pEnd;       /* Token range: past closing delimiter */
-	sxi32 isShort;       /* 1 if [...] form, 0 if list(...) form */
-};
 /*
  * TRUE when one destructuring ENTRY binds by reference -- itself (`&$t`) or
  * anywhere below it (`[[&$t]]`). php fetches such a position for WRITE, which is
@@ -2453,9 +2446,29 @@ static int GenStateListTargetStyle(SyToken *pStart,SyToken *pEnd)
 	}
 	return 0;
 }
+/*
+ * TRUE when every positional entry is a bare `$name` (or an empty slot): the one
+ * shape whose targets OP_LOAD_LIST may assign together, because nothing in it can
+ * tell that order from php's. php fetches and assigns each entry in turn, so a
+ * subscript or property target reads what an earlier entry just assigned
+ * (`[$a, $b[$a]] = [1, 2]` writes $b[1]), a nested list is filled where it is
+ * written, and a missing property's __set is called with its element.
+ */
+static int GenStateListAllBareVars(SyToken *pIn,SyToken *pEnd)
+{
+	SyToken *pNext;
+	while( SXRET_OK == PH7_GetNextExpr(pIn,pEnd,&pNext) ){
+		sxi32 n = (sxi32)(pNext - pIn);
+		if( n > 0 && !(n == 2 && (pIn[0].nType & PH7_TK_DOLLAR)
+		 && (pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))) ){
+			return 0;
+		}
+		pIn = &pNext[1];
+	}
+	return 1;
+}
 static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 {
-	SySet sNested; /* Dynamically-sized container of NestedListEntry */
 	SyToken *pNext;
 	SyToken *pClassifyIn;
 	sxi32 nKeyed = 0, nPositional = 0, nEmpty = 0, nRefBind = 0;
@@ -2535,68 +2548,20 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 	if( nKeyed > 0 ){
 		return GenStateCompileKeyedListBody(pGen);
 	}
-	if( nRefBind > 0 ){
-		/* An entry binds BY REFERENCE, so the entries are settled one at a time and
-		 * in SOURCE ORDER rather than pushed together for OP_LOAD_LIST to assign:
-		 * a later entry may write THROUGH a bind an earlier one made. */
+	if( nRefBind > 0 || !GenStateListAllBareVars(pGen->pIn,pGen->pEnd) ){
+		/* The entries are settled one at a time and in SOURCE ORDER rather than
+		 * pushed together for OP_LOAD_LIST to assign: a later entry may write
+		 * THROUGH a bind an earlier one made, or read what it assigned. */
 		return GenStateCompileSeqListBody(pGen);
 	}
 	nExpr = 0;
-	SySetInit(&sNested,&pGen->pVm->sAllocator,sizeof(struct NestedListEntry));
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pNext) ){
 		if( pGen->pIn < pNext ){
-			/* Check for nested list() */
-			if( (pGen->pIn->nType & PH7_TK_KEYWORD) &&
-				SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_LIST ){
-				/* Record this nested list for post-processing */
-				SyToken *pListEnd = 0;
-				if( &pGen->pIn[1] < pNext && (pGen->pIn[1].nType & PH7_TK_LPAREN) ){
-					PH7_DelimitNestedTokens(pGen->pIn+2,pNext,PH7_TK_LPAREN,PH7_TK_RPAREN,&pListEnd);
-				}
-				if( pListEnd ){
-					struct NestedListEntry sEntry;
-					sEntry.nIndex = nExpr;
-					sEntry.pStart = pGen->pIn;
-					sEntry.pEnd = pListEnd + 1;
-					sEntry.isShort = 0;
-					SySetPut(&sNested,(const void *)&sEntry);
-				}
-				/* Emit NULL placeholder — outer LOAD_LIST will skip this index */
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
-			}else if( pGen->pIn->nType & PH7_TK_OSB ){
-				/* Nested short destructuring [...] */
-				SyToken *pBracketEnd = 0;
-				PH7_DelimitNestedTokens(pGen->pIn+1,pNext,PH7_TK_OSB,PH7_TK_CSB,&pBracketEnd);
-				if( pBracketEnd ){
-					struct NestedListEntry sEntry;
-					sEntry.nIndex = nExpr;
-					sEntry.pStart = pGen->pIn;
-					sEntry.pEnd = pBracketEnd + 1;
-					sEntry.isShort = 1;
-					SySetPut(&sNested,(const void *)&sEntry);
-				}
-				/* Emit NULL placeholder — outer LOAD_LIST will skip this index */
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
-			}else{
-				/* Compile the expression holding the variable */
-				rc = GenStateCompileArrayEntry(&(*pGen),pGen->pIn,pNext,
-					EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE,GenStateListNodeValidator);
-				if( rc != SXRET_OK ){
-					SySetRelease(&sNested);
-					return SXRET_OK;
-				}
-				{
-					/* A property target ($o->p / Cls::$s) is a PURE WRITE here — the
-					 * value lands via the following OP_LOAD_LIST's direct slot store.
-					 * Tag the member so OP_MEMBER skips the uninitialized-typed read
-					 * Error / __get consult and vivifies a missing property (php
-					 * assigns without reading). */
-					VmInstr *pLast = PH7_VmPeekInstr(pGen->pVm);
-					if( pLast && pLast->iOp == PH7_OP_MEMBER
-					 && (pLast->iP2 == PH7_MEMBER_READ || pLast->iP2 == PH7_MEMBER_WRITE) ){
-						pLast->iP2 = PH7_MEMBER_LIST_TARGET;
-					}
-				}
+			/* A bare variable (GenStateListAllBareVars) */
+			rc = GenStateCompileArrayEntry(&(*pGen),pGen->pIn,pNext,
+				EXPR_FLAG_LOAD_IDX_STORE,GenStateListNodeValidator);
+			if( rc != SXRET_OK ){
+				return SXRET_OK;
 			}
 		}else{
 			/* Empty entry,load NULL */
@@ -2610,53 +2575,6 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 	 * empty slots left out -- which is how many times php complains when the source
 	 * is not an array at all: it asks the source once per position it means to fill. */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_LIST,nExpr,nExpr - nEmpty,0,0);
-	/* After LOAD_LIST, the source array is still on the stack top.
-	 * For each nested entry, emit code to extract the sub-array
-	 * at the corresponding index and recursively destructure it.
-	 */
-	if( SySetUsed(&sNested) > 0 ){
-		struct NestedListEntry *apNested = (struct NestedListEntry *)SySetBasePtr(&sNested);
-		sxu32 i;
-		for(i = 0; i < SySetUsed(&sNested); i++){
-			SyToken *pSavedIn = pGen->pIn;
-			SyToken *pSavedEnd = pGen->pEnd;
-			ph7_value *pIdx;
-			sxu32 nConstIdx;
-			/* DUP the source array (it's on stack top) */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_DUP,0,0,0,0);
-			/* Push the integer index for this nested entry */
-			pIdx = PH7_ReserveConstObj(pGen->pVm,&nConstIdx);
-			if( pIdx == 0 ){
-				PH7_GenCompileError(&(*pGen),E_ERROR,0,"Fatal, PH7 engine is running out of memory");
-				SySetRelease(&sNested);
-				return SXERR_ABORT;
-			}
-			PH7_MemObjInitFromInt(pGen->pVm,pIdx,(sxi64)apNested[i].nIndex);
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nConstIdx,0,0);
-			/* LOAD_IDX: pop index, replace DUP'd source with source[index].
-			 * iP2=2 signals the VM to emit an "Undefined array key" warning
-			 * when the key is missing (PHP-compatible list destructuring).
-			 */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,2,0,0);
-			/* Recursively compile the inner list */
-			pGen->pIn = apNested[i].pStart;
-			pGen->pEnd = apNested[i].pEnd;
-			if( apNested[i].isShort ){
-				rc = PH7_CompileShortList(&(*pGen),0);
-			}else{
-				rc = PH7_CompileList(&(*pGen),0);
-			}
-			pGen->pIn = pSavedIn;
-			pGen->pEnd = pSavedEnd;
-			if( rc == SXERR_ABORT ){
-				SySetRelease(&sNested);
-				return SXERR_ABORT;
-			}
-			/* Pop the leftover source[index] from the inner LOAD_LIST */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
-		}
-	}
-	SySetRelease(&sNested);
 	/* Node successfully compiled */
 	return SXRET_OK;
 }
