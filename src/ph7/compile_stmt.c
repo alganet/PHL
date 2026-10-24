@@ -5993,6 +5993,40 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
  * Compile a switch block.
  *  (See block-comment below for more information)
  */
+/*
+ * Where a case-list statement starting at pIn ends when it has no `;` of its own:
+ * the next `case`, `default` or `endswitch` keyword, or the `}`, at its own level.
+ * 0 when a `;` comes first.
+ */
+static SyToken * GenStateCaseListCutOf(SyToken *pIn,SyToken *pEnd)
+{
+	SyToken *pStart = pIn;
+	sxi32 nDepth = 0;
+	for( ; pIn < pEnd ; pIn++ ){
+		if( pIn->nType & (PH7_TK_OCB|PH7_TK_LPAREN|PH7_TK_OSB) ){
+			nDepth++;
+		}else if( pIn->nType & (PH7_TK_CCB|PH7_TK_RPAREN|PH7_TK_CSB) ){
+			if( nDepth == 0 ){
+				return (pIn->nType & PH7_TK_CCB) ? pIn : 0;
+			}
+			nDepth--;
+		}else if( nDepth == 0 && (pIn->nType & PH7_TK_SEMI) ){
+			return 0;
+		}else if( nDepth == 0 && (pIn->nType & PH7_TK_KEYWORD)
+		 /* a NAME spelled like the keyword is no case label: `$default`,
+		  * `$o->default`, `C::default` */
+		 && !(pIn > pStart && ((pIn[-1].nType & PH7_TK_DOLLAR)
+		   || ((pIn[-1].nType & PH7_TK_OP) && (pIn[-1].sData.nByte == 2 || pIn[-1].sData.nByte == 3)
+		     && (SyMemcmp(pIn[-1].sData.zString,"->",2) == 0 || SyMemcmp(pIn[-1].sData.zString,"::",2) == 0
+		       || (pIn[-1].sData.nByte == 3 && SyMemcmp(pIn[-1].sData.zString,"?->",3) == 0))))) ){
+			sxi32 nKw = SX_PTR_TO_INT(pIn->pUserData);
+			if( nKw == PH7_TKWRD_CASE || nKw == PH7_TKWRD_DEFAULT || nKw == PH7_TKWRD_ENDSWITCH ){
+				return pIn;
+			}
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 {
 	sxi32 rc = SXRET_OK;
@@ -6043,8 +6077,22 @@ static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 			rc = PH7_CompileBlock(&(*pGen),0);
 		}else{
 			/* A case's statement list is php's inner_statement_list, which takes a
-			 * declaration -- not a control structure's unbraced body. */
+			 * declaration -- not a control structure's unbraced body. A statement that
+			 * runs into the next `case`/`default` (or the list's end) with no `;` is
+			 * cut there, so the missing `;` is named at that keyword, as a brace
+			 * block's statement is at its `}` (PH7_CompileBlock). */
+			SyToken *pCut = GenStateCaseListCutOf(pGen->pIn,pGen->pEnd);
+			SyToken *pSaveEnd = pGen->pEnd;
+			SyToken *pSaveCloser = pGen->pBlockCloser;
+			if( pCut ){
+				pGen->pEnd = pCut;
+				pGen->pBlockCloser = pCut;
+			}
 			rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT);
+			if( pCut && pGen->pEnd == pCut ){
+				pGen->pEnd = pSaveEnd;
+			}
+			pGen->pBlockCloser = pSaveCloser;
 			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
 				pGen->pIn++;
 			}
