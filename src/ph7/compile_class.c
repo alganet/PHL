@@ -5609,13 +5609,23 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		goto Synchronize;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_EQUAL /* '=' */) ){
+		int bRefused = 0;
+		int bNoValue;
 		if( pClass->nEnumBacking == 0 ){
+			/* php's compile error, raised once the whole file has parsed (the
+			 * refusal is held): the value is still read for the grammar, and the
+			 * members after it too, so a parse error in either takes its place. */
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Case %z of non-backed enum %z must not have a value",pName,&pClass->sDisp);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
-			goto Synchronize;
+			bRefused = 1;
+			if( pGen->bFatalHeld ){
+				/* What follows is read for real, not recovered from: the parse is in
+				 * step, and its own syntax error may displace the held fatal */
+				pGen->bFatalArmed = 1;
+			}
 		}
 		pGen->pIn++; /* Jump the equal sign */
 		/* A backing value is a constant expression like any other: same rules, same
@@ -5632,6 +5642,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		}
 		/* Compile the backing value expression into the case's own container
 		 * (same technique as class constants). */
+		bNoValue = pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI);
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&pCase->aByteCode);
 		{
@@ -5640,7 +5651,8 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
 			pGen->zClauseCloser = zSaveCloser;
 		}
-		if( rc == SXERR_EMPTY ){
+		if( rc == SXERR_EMPTY && bNoValue ){
+			/* (Only when there IS nothing: a value the parse refused has said so) */
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Empty value for enum case %z::%z",&pClass->sDisp,pName);
 		}
@@ -5649,14 +5661,15 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
+		if( bRefused ){
+			return SXRET_OK; /* refused: not installed, the body goes on */
+		}
 	}else{
 		if( pClass->nEnumBacking != 0 ){
+			/* Held the same way: the members after it are still read */
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Case %z of backed enum %z must have a value",pName,&pClass->sDisp);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-			goto Synchronize;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
 	rc = PH7_ClassInstallAttr(pClass,pCase);
@@ -7512,6 +7525,11 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 						return SXERR_ABORT;
 					}
 					goto done;
+				}
+				if( pGen->bFatalHeld ){
+					/* A case it refused ended in step with the grammar (its refusal
+					 * is held): what the next member's parse says is php's answer */
+					pGen->bFatalArmed = 1;
 				}
 				continue;
 			}
