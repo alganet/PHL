@@ -5830,49 +5830,15 @@ static int CheckMask(int c,const char *zMask,int nMasklen,int *pOfft)
 	}
 	return FALSE;
 }
-/*
- * Extract a single token from the input stream.
- * Refer to [strtok()].
- */
-static sxi32 ExtractToken(const char **pzIn,const char *zEnd,const char *zMask,int nMasklen,SyString *pOut)
-{
-	const char *zIn = *pzIn;
-	const char *zPtr;
-	/* Ignore leading delimiter */
-	while( zIn < zEnd && (unsigned char)zIn[0] < 0xc0 && CheckMask(zIn[0],zMask,nMasklen,0) ){
-		zIn++;
-	}
-	if( zIn >= zEnd ){
-		/* End of input */
-		return SXERR_EOF;
-	}
-	zPtr = zIn;
-	/* Extract the token */
-	while( zIn < zEnd ){
-		if( (unsigned char)zIn[0] >= 0xc0 ){
-			/* UTF-8 stream */
-			zIn++;
-			SX_JMP_UTF8(zIn,zEnd);
-		}else{
-			if( CheckMask(zIn[0],zMask,nMasklen,0) ){
-				break;
-			}
-			zIn++;
-		}
-	}
-	SyStringInitFromBuf(pOut,zPtr,zIn-zPtr);
-	/* Update the cursor */
-	*pzIn = zIn;
-	/* Return to the caller */
-	return SXRET_OK;
-}
-/* strtok auxiliary private data */
+/* strtok's state, php's BG(strtok_string/strtok_last/strtok_len): a COPY of
+ * the string being tokenized and where the next search starts. Lives in the
+ * function's aux slot for the whole run. */
 typedef struct strtok_aux_data strtok_aux_data;
 struct strtok_aux_data
 {
-	const char *zDup;  /* Complete duplicate of the input */
-	const char *zIn;   /* Current input stream */
-	const char *zEnd;  /* End of input */
+	char *zStr;     /* the copy, or 0 when no string is set */
+	sxu32 nLen;     /* its length (NUL bytes included) */
+	sxu32 iLast;    /* offset the next search starts at */
 };
 /*
  * string strtok(string $str,string $token)
@@ -5898,93 +5864,85 @@ struct strtok_aux_data
 PH7_PRIVATE int PH7_builtin_strtok(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	strtok_aux_data *pAux;
-	const char *zMask;
-	SyString sToken;
-	int nMasklen;
-	sxi32 rc;
-	if( nArg < 2 ){
-		/* Extract top aux data */
-		pAux = (strtok_aux_data *)ph7_context_peek_aux_data(pCtx);
-		if( pAux == 0 ){
-			/* No aux data,return FALSE */
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
-		nMasklen = 0;
-		zMask = ""; /* cc warning */
-		if( nArg > 0 ){
-			/* Extract the mask */
-			zMask = ph7_value_to_string(apArg[0],&nMasklen);
-		}
-		if( nMasklen < 1 ){
-			/* Invalid mask,return FALSE */
-			ph7_context_free_chunk(pCtx,(void *)pAux->zDup);
-			ph7_context_free_chunk(pCtx,pAux);
-			(void)ph7_context_pop_aux_data(pCtx);
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
-		/* Extract the token */
-		rc = ExtractToken(&pAux->zIn,pAux->zEnd,zMask,nMasklen,&sToken);
-		if( rc != SXRET_OK ){
-			/* EOF ,discard the aux data */
-			ph7_context_free_chunk(pCtx,(void *)pAux->zDup);
-			ph7_context_free_chunk(pCtx,pAux);
-			(void)ph7_context_pop_aux_data(pCtx);
-			ph7_result_bool(pCtx,0);
-		}else{
-			/* Return the extracted token */
-			ph7_result_string(pCtx,sToken.zString,(int)sToken.nByte);
-		}
-	}else{
-		const char *zInput,*zCur;
-		char *zDup;
-		int nLen;
-		/* Extract the raw input */
-		zCur = zInput = ph7_value_to_string(apArg[0],&nLen);
-		if( nLen < 1 ){
-			/* Empty input,return FALSE */
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
-		/* Extract the mask */
-		zMask = ph7_value_to_string(apArg[1],&nMasklen);
-		if( nMasklen < 1 ){
-			/* Set a default mask */
-#define TOK_MASK " \n\t\r\f"
-			zMask = TOK_MASK;
-			nMasklen = (int)sizeof(TOK_MASK) - 1;
-#undef TOK_MASK
-		}
-		/* Extract a single token */
-		rc = ExtractToken(&zInput,&zInput[nLen],zMask,nMasklen,&sToken);
-		if( rc != SXRET_OK ){
-			/* Empty input */
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}else{
-			/* Return the extracted token */
-			ph7_result_string(pCtx,sToken.zString,(int)sToken.nByte);
-		}
-		/* Create our auxilliary data and copy the input */
+	const char *zTok;
+	unsigned char aTable[256];
+	int nTok,i;
+	sxu32 p,pe,nSkipped = 0;
+	pAux = (strtok_aux_data *)ph7_context_peek_aux_data(pCtx);
+	if( pAux == 0 ){
 		pAux = (strtok_aux_data *)ph7_context_alloc_chunk(pCtx,sizeof(strtok_aux_data),TRUE,FALSE);
-		if( pAux ){
-			nLen -= (int)(zInput-zCur);
-			if( nLen < 1 ){
-				ph7_context_free_chunk(pCtx,pAux);
-				return PH7_OK;
-			}
-			/* Duplicate input */
-			zDup = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)(nLen+1),TRUE,FALSE);
-			if( zDup  ){
-				SyMemcpy(zInput,zDup,(sxu32)nLen);
-				/* Register the aux data */
-				pAux->zDup = pAux->zIn = zDup;
-				pAux->zEnd = &zDup[nLen];
-				ph7_context_push_aux_data(pCtx,pAux);
-			}
+		if( pAux == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		pAux->zStr = 0;
+		pAux->nLen = pAux->iLast = 0;
+		ph7_context_push_aux_data(pCtx,pAux);
+	}
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nArg < 2 || ph7_value_is_null(apArg[1]) ){
+		/* strtok($token): the one argument is the token, the string is the
+		 * one set before */
+		zTok = ph7_value_to_string(apArg[0],&nTok);
+	}else{
+		/* strtok($string,$token) starts over on a copy of $string -- an empty
+		 * one included, and NUL bytes are ordinary characters */
+		const char *zIn;
+		int nLen;
+		zIn = ph7_value_to_string(apArg[0],&nLen);
+		if( pAux->zStr ){
+			ph7_context_free_chunk(pCtx,pAux->zStr);
+			pAux->zStr = 0;
+		}
+		pAux->zStr = (char *)ph7_context_alloc_chunk(pCtx,(unsigned int)(nLen + 1),TRUE,FALSE);
+		if( pAux->zStr == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		if( nLen > 0 ){
+			SyMemcpy(zIn,pAux->zStr,(sxu32)nLen);
+		}
+		pAux->nLen = (sxu32)nLen;
+		pAux->iLast = 0;
+		zTok = ph7_value_to_string(apArg[1],&nTok);
+	}
+	if( pAux->zStr == 0 ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Both arguments must be provided when starting tokenization");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	p = pAux->iLast;
+	pe = pAux->nLen;
+	if( p >= pe ){
+		/* the end of the string: false, but the string stays set */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyZero(aTable,sizeof(aTable));
+	for( i = 0 ; i < nTok ; i++ ){
+		aTable[(unsigned char)zTok[i]] = 1;
+	}
+	/* skip the leading delimiters; running out of string there ENDS the
+	 * tokenization (php releases the string, so the next one-argument call
+	 * warns) */
+	while( aTable[(unsigned char)pAux->zStr[p]] ){
+		if( ++p >= pe ){
+			ph7_context_free_chunk(pCtx,pAux->zStr);
+			pAux->zStr = 0;
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		nSkipped++;
+	}
+	/* *p is no delimiter: the token runs to the next one, or to the end */
+	while( ++p < pe ){
+		if( aTable[(unsigned char)pAux->zStr[p]] ){
+			break;
 		}
 	}
+	ph7_result_string(pCtx,&pAux->zStr[pAux->iLast + nSkipped],(int)(p - pAux->iLast - nSkipped));
+	pAux->iLast = p + 1;
 	return PH7_OK;
 }
 /*
