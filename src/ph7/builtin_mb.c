@@ -3624,6 +3624,34 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 	return PH7_OK;
 }
 /* array mb_str_split(string $string, int $length = 1, ?string $encoding) */
+/*
+ * php's mblen_table for the encodings that have one: the byte length a lead
+ * byte CLAIMS, read without looking at what follows. mb_str_split() walks this
+ * and nothing else, so a lead byte swallows whatever comes after it --
+ * "\xC3A" is one UTF-8 character there, "\x8FAB" one EUC-JP character. Swept
+ * from php byte by byte. 0 is no table: the decoder decides.
+ */
+static int MbMblen(int iEnc,unsigned char c)
+{
+	if( iEnc == MB_ENC_UTF8 ){
+		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
+	}
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == MB_ENC_SJIS ){
+		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCJP ){
+		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCKR ){
+		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_UHC ){
+		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
+	}
+#endif /* PH7_ENABLE_JIS */
+	return 0;
+}
 static int PH7_builtin_mb_str_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zIn;
@@ -3684,6 +3712,25 @@ static int PH7_builtin_mb_str_split(ph7_context *pCtx,int nArg,ph7_value **apArg
 			i = iEnd;
 		}
 		SyBlobRelease(&sChunk);
+		ph7_result_value(pCtx,pArr);
+		return PH7_OK;
+	}
+	if( MbMblen(iEnc,0) ){
+		/* php's table walk: no decoding, a chunk ends after $length lead
+		 * bytes' claims, clamped to the string */
+		for( i = 0 ; i < (sxu32)nByte ; ){
+			sxu32 iStart = i;
+			sxi64 k;
+			for( k = 0 ; k < iChunk && i < (sxu32)nByte ; ++k ){
+				i += (sxu32)MbMblen(iEnc,(unsigned char)zIn[i]);
+			}
+			if( i > (sxu32)nByte ){
+				i = (sxu32)nByte;
+			}
+			ph7_value_string(pV,&zIn[iStart],(int)(i - iStart));
+			ph7_array_add_elem(pArr,0,pV);
+			ph7_value_reset_string_cursor(pV);
+		}
 		ph7_result_value(pCtx,pArr);
 		return PH7_OK;
 	}
