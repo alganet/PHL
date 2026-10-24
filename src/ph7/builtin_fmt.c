@@ -247,6 +247,7 @@ static int FormatScanNumber(const char **pzIn,const char *zEnd)
 static int FormatRequiredArgs(const char *zIn,int nByte,const char **pzBad)
 {
 	const char *zEnd = &zIn[nByte];
+	const char *zSpec;
 	int c,seq = 0,maxpos = 0;
 	while( zIn < zEnd ){
 		int numVal = 0,pos = 0;
@@ -255,6 +256,7 @@ static int FormatRequiredArgs(const char *zIn,int nByte,const char **pzBad)
 			continue;
 		}
 		zIn++; /* jump the percent sign */
+		zSpec = zIn;
 		/* leading flags (incl. the "'<pad>'" custom-pad form) */
 		while( zIn < zEnd ){
 			c = zIn[0];
@@ -328,7 +330,10 @@ static int FormatRequiredArgs(const char *zIn,int nByte,const char **pzBad)
 		}
 		c = zIn[0];
 		zIn++; /* jump the conversion specifier */
-		if( c == '%' ){ continue; } /* %% consumes no argument */
+		/* A bare %% consumes no argument; a '%' reached through a flag, a width or
+		 * a positional (`%5%`, `%1$%`) takes one like any conversion — php only
+		 * special-cases the '%' that follows the leading one. */
+		if( c == '%' && zIn - 1 == zSpec ){ continue; }
 		if( pos > 0 ){
 			if( pos > maxpos ){ maxpos = pos; }
 		}else{
@@ -429,7 +434,7 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 {
 	char spaces[] = "                                                  ";
 #define etSPACESIZE ((int)sizeof(spaces)-1)
-	const char *zCur,*zEnd = &zIn[nByte];
+	const char *zCur,*zSpec,*zEnd = &zIn[nByte];
 	char *zBuf,zWorker[PH7_FMT_BUFSIZ];       /* Working buffer */
 	const ph7_fmt_info *pInfo;  /* Pointer to the appropriate info structure */
 	int flag_alternateform; /* True if "#" flag is present */
@@ -532,6 +537,7 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		cLeadSign = 0;
 		nPos = -1;
 		zIn++; /* Jump the precent sign */
+		zSpec = zIn;
 		do{
 			c = zIn[0];
 			switch( c ){
@@ -643,9 +649,16 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		  */
 		switch(xtype){
 		case PH7_FMT_PERCENT:
-			/* A literal percent character */
+			/* A literal percent character -- and php writes it bare: a width,
+			 * a pad character or a flag in front of it changes nothing, so
+			 * `%05%` is "%". Those modifiers DO make it take an argument slot,
+			 * which it then ignores (see FormatRequiredArgs). */
+			if( zIn - 1 != zSpec ){
+				(void)NEXT_ARG;
+			}
 			zWorker[0] = '%';
 			length = (int)sizeof(char);
+			width = 0;
 			break;
 		case PH7_FMT_CHARX:
 			/* The argument is treated as an integer, and presented as the character
