@@ -3383,6 +3383,34 @@ static sxu32 MbCutBoundary(const mb_text *pText,sxu32 iByte)
 	return pText->aOfft[iLo - 1];
 }
 /*
+ * php's mblen_table for the encodings that have one: the byte length a lead
+ * byte CLAIMS, read without looking at what follows. mb_str_split() walks this
+ * and nothing else, so a lead byte swallows whatever comes after it --
+ * "\xC3A" is one UTF-8 character there, "\x8FAB" one EUC-JP character. Swept
+ * from php byte by byte. 0 is no table: the decoder decides.
+ */
+static int MbMblen(int iEnc,unsigned char c)
+{
+	if( iEnc == MB_ENC_UTF8 ){
+		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
+	}
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == MB_ENC_SJIS ){
+		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCJP ){
+		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCKR ){
+		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_UHC ){
+		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
+	}
+#endif /* PH7_ENABLE_JIS */
+	return 0;
+}
+/*
  * string mb_strcut(string $string, int $start, ?int $length = null,
  *                  ?string $encoding = null)
  *
@@ -3473,6 +3501,50 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 		iLen -= iLen % w;
 		ph7_result_string(pCtx,&zIn[iFrom],(int)iLen);
+		return PH7_OK;
+	}
+	if( iEnc == MB_ENC_UTF8 || MbMblen(iEnc,0) ){
+		const unsigned char *z = (const unsigned char *)zIn;
+		sxi64 p,q,m = 0,iEnd;
+		if( iLen == 0 ){
+			ph7_result_string(pCtx,"",0);
+			return PH7_OK;
+		}
+		if( iEnc == MB_ENC_UTF8 ){
+			/* php's mb_cut_utf8(): bytes, not characters -- the start backs
+			 * off the continuation bytes (0x80..0xBF) it lands on, and so does
+			 * the end, valid sequence or not */
+			p = iStart;
+			while( p > 0 && p < nByte && z[p] >= 0x80 && z[p] <= 0xBF ){
+				p--;
+			}
+			if( iLen >= (sxi64)nByte - p ){
+				iEnd = nByte;
+			}else{
+				iEnd = p + iLen;
+				while( iEnd > p && z[iEnd] >= 0x80 && z[iEnd] <= 0xBF ){
+					iEnd--;
+				}
+			}
+		}else{
+			/* the lead-byte table walk php does for an encoding that has one:
+			 * step by claimed lengths and back off the step that overshot */
+			for( p = 0,q = iStart ; p < q ; p += (m = MbMblen(iEnc,z[p])) ){}
+			if( p > q ){
+				p -= m;
+			}
+			if( iLen >= (sxi64)nByte - p ){
+				iEnd = nByte;
+			}else{
+				sxi64 e;
+				for( e = p,q = p + iLen ; e < q ; e += (m = MbMblen(iEnc,z[e])) ){}
+				if( e > q ){
+					e -= m;
+				}
+				iEnd = e;
+			}
+		}
+		ph7_result_string(pCtx,&zIn[p],(int)(iEnd - p));
 		return PH7_OK;
 	}
 	SyZero(&sIn,sizeof(sIn));
@@ -3625,34 +3697,6 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 	return PH7_OK;
 }
 /* array mb_str_split(string $string, int $length = 1, ?string $encoding) */
-/*
- * php's mblen_table for the encodings that have one: the byte length a lead
- * byte CLAIMS, read without looking at what follows. mb_str_split() walks this
- * and nothing else, so a lead byte swallows whatever comes after it --
- * "\xC3A" is one UTF-8 character there, "\x8FAB" one EUC-JP character. Swept
- * from php byte by byte. 0 is no table: the decoder decides.
- */
-static int MbMblen(int iEnc,unsigned char c)
-{
-	if( iEnc == MB_ENC_UTF8 ){
-		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
-	}
-#ifdef PH7_ENABLE_JIS
-	if( iEnc == MB_ENC_SJIS ){
-		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_EUCJP ){
-		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_EUCKR ){
-		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_UHC ){
-		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
-	}
-#endif /* PH7_ENABLE_JIS */
-	return 0;
-}
 static int PH7_builtin_mb_str_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zIn;
