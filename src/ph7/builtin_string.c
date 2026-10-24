@@ -5953,7 +5953,7 @@ PH7_PRIVATE int PH7_builtin_strtok(ph7_context *pCtx,int nArg,ph7_value **apArg)
  */
 PH7_PRIVATE int PH7_builtin_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	int iLen,iPadlen,iType,i,iDiv,iStrpad,iRealPad,jPad;
+	int iLen,iPadlen,iType,i,iStrpad;
 	const char *zIn,*zPad;
 	if( nArg < 2 ){
 		/* Missing arguments,return the empty string */
@@ -5969,7 +5969,7 @@ PH7_PRIVATE int PH7_builtin_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( rcArg != PH7_OK ){
 			return rcArg;
 		}
-		iRealPad = iPadlen = (int)iTmp;
+		iPadlen = (int)iTmp;
 	}
 	if( iPadlen > 0 ){
 		iPadlen -= iLen;
@@ -6003,54 +6003,21 @@ PH7_PRIVATE int PH7_builtin_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg
 			}
 		}
 	}
-	iDiv = 1;
-	if( iType == 2 ){
-		iDiv = 2; /* STR_PAD_BOTH */
-	}
-	/* Perform the requested operation */
-	if( iType == 0 /* STR_PAD_LEFT */ || iType == 2 /* STR_PAD_BOTH */ ){
-		jPad = iStrpad;
-		for( i = 0 ; i < iPadlen/iDiv ; i += jPad ){
-			/* Padding */
-			if( (int)ph7_context_result_buf_length(pCtx) + iLen + jPad >= iRealPad ){
-				break;
-			}
-			if( ph7_result_string(pCtx,zPad,jPad) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
+	/* php's own layout: STR_PAD_BOTH gives the LEFT side the smaller half of
+	 * the padding (half, rounded down) and the right side the rest, and each
+	 * side repeats the pad string from its first byte -- so
+	 * str_pad("Alien",10,"-=",STR_PAD_BOTH) is "-=Alien-=-". */
+	{
+		int nLeft = iType == 0 ? iPadlen : (iType == 2 ? iPadlen / 2 : 0);
+		int nRight = iPadlen - nLeft;
+		for( i = 0 ; i < nLeft ; ++i ){
+			if( ph7_result_string(pCtx,&zPad[i % iStrpad],1) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
 		}
-		if( iType == 0 /* STR_PAD_LEFT */ ){
-			while( (int)ph7_context_result_buf_length(pCtx) + iLen < iRealPad ){
-				jPad = iRealPad - (iLen + (int)ph7_context_result_buf_length(pCtx) );
-				if( jPad > iStrpad ){
-					jPad = iStrpad;
-				}
-				if( jPad < 1){
-					break;
-				}
-				if( ph7_result_string(pCtx,zPad,jPad) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
-			}
+		if( iLen > 0 && ph7_result_string(pCtx,zIn,iLen) != SXRET_OK ){
+			return PH7_ContextMemoryError(pCtx);
 		}
-	}
-	if( iLen > 0 ){
-		/* Append the input string */
-		if( ph7_result_string(pCtx,zIn,iLen) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
-	}
-	if( iType == 1 /* STR_PAD_RIGHT */ || iType == 2 /* STR_PAD_BOTH */ ){
-		for( i = 0 ; i < iPadlen/iDiv ; i += iStrpad ){
-			/* Padding */
-			if( (int)ph7_context_result_buf_length(pCtx) + iStrpad >= iRealPad ){
-				break;
-			}
-			if( ph7_result_string(pCtx,zPad,iStrpad) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
-		}
-		while( (int)ph7_context_result_buf_length(pCtx) < iRealPad ){
-			jPad = iRealPad - (int)ph7_context_result_buf_length(pCtx);
-			if( jPad > iStrpad ){
-				jPad = iStrpad;
-			}
-			if( jPad < 1){
-				break;
-			}
-			if( ph7_result_string(pCtx,zPad,jPad) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
+		for( i = 0 ; i < nRight ; ++i ){
+			if( ph7_result_string(pCtx,&zPad[i % iStrpad],1) != SXRET_OK ){ return PH7_ContextMemoryError(pCtx); }
 		}
 	}
 	return PH7_OK;
