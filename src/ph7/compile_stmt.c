@@ -2966,6 +2966,27 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 					return SXERR_ABORT;
 				}
 			}else{
+				/* php's global_var is a simple_variable: `$name`, `$$...name` or
+				 * `${expr}`, and nothing after it -- `global $a[0]`, `global $a->b`
+				 * and `global $$n['k']` are its syntax error at the first token past
+				 * that. */
+				SyToken *pShape = &pGen->pIn[1];
+				while( pShape < pGen->pEnd && (pShape->nType & PH7_TK_DOLLAR) ){
+					pShape++;
+				}
+				if( pShape < pGen->pEnd && (pShape->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					pShape++;
+				}else if( pShape < pGen->pEnd && (pShape->nType & PH7_TK_OCB) ){
+					SyToken *pClose = 0;
+					PH7_DelimitNestedTokens(pShape+1,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+					pShape = pClose ? &pClose[1] : pGen->pEnd;
+				}
+				if( pShape < pGen->pEnd ){
+					rc = PH7_GenSyntaxError(&(*pGen),pShape,"\",\" or \";\"");
+					pGen->pEnd = pTmp;
+					pGen->pIn = pGen->pEnd;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 				pGen->pIn++;
 				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					PH7_GenNoteCvName(pGen,pGen->pIn);   /* `global $a` names a CV */
