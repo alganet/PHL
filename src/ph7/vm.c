@@ -11422,6 +11422,7 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "settype",   vm_builtin_settype              },
 	{ "get_resource_type", vm_builtin_get_resource_type},
 	{ "get_resource_id", vm_builtin_get_resource_id},
+	{ "get_resources",   vm_builtin_get_resources },
 	{ "isset",     vm_builtin_isset                },
 	{ "unset",     vm_builtin_unset                },
 	{ "var_dump",  vm_builtin_var_dump             },

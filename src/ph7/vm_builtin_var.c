@@ -653,6 +653,87 @@ PH7_PRIVATE int vm_builtin_get_resource_id(ph7_context *pCtx,int nArg,ph7_value 
 	return SXRET_OK;
 }
 /*
+ * array get_resources(?string $type = null)
+ *  Every resource still alive, keyed by its id, in id order -- the standard
+ *  handles php's CLI registers before the script runs included -- or only those
+ *  of one type. "Unknown" names the closed ones a value still holds. A name that
+ *  is no resource type php registers is its ValueError.
+ */
+static const char * const azResTypes[] = {
+	"Unknown", "stream", "persistent stream", "stream-context", "stream filter",
+	"process", "userfilter.bucket", "userfilter.bucket brigade"
+};
+PH7_PRIVATE int vm_builtin_get_resources(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zType = 0;
+	ph7_value *pArray,*pRes,*pKey;
+	SyHashEntry *pEntry;
+	phl_res_id **apRec;
+	SySet aRec;
+	sxu32 n,k;
+	int nType = 0;
+	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
+		int bKnown = 0;
+		zType = ph7_value_to_string(apArg[0],&nType);
+		for( n = 0 ; n < SX_ARRAYSIZE(azResTypes) ; ++n ){
+			if( (sxu32)nType == SyStrlen(azResTypes[n]) && SyMemcmp(zType,azResTypes[n],(sxu32)nType) == 0 ){
+				bKnown = 1;
+				break;
+			}
+		}
+		if( !bKnown ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"get_resources(): Argument #1 ($type) must be a valid resource type");
+		}
+	}
+	if( !pVm->bHttpContext ){
+		/* php's CLI registered these three before anything ran */
+		PH7_ExportStdin(pVm);
+		PH7_ExportStdout(pVm);
+		PH7_ExportStderr(pVm);
+	}
+	pArray = ph7_context_new_array(pCtx);
+	pRes = ph7_context_new_scalar(pCtx);
+	pKey = ph7_context_new_scalar(pCtx);
+	if( pArray == 0 || pRes == 0 || pKey == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	/* the registry holds exactly the live, numbered resources (a free forgets
+	 * its entry); php's list walks them by id */
+	SySetInit(&aRec,&pVm->sAllocator,sizeof(phl_res_id *));
+	SyHashResetLoopCursor(&pVm->hResourceId);
+	while( (pEntry = SyHashGetNextEntry(&pVm->hResourceId)) != 0 ){
+		phl_res_id *pRec = (phl_res_id *)pEntry->pUserData;
+		if( pRec && pRec->nId > 0 ){
+			SySetPut(&aRec,(const void *)&pRec);
+		}
+	}
+	apRec = (phl_res_id **)SySetBasePtr(&aRec);
+	for( n = 1 ; n < SySetUsed(&aRec) ; ++n ){
+		phl_res_id *pTmp = apRec[n];
+		for( k = n ; k > 0 && apRec[k-1]->nId > pTmp->nId ; --k ){
+			apRec[k] = apRec[k-1];
+		}
+		apRec[k] = pTmp;
+	}
+	for( n = 0 ; n < SySetUsed(&aRec) ; ++n ){
+		if( zType ){
+			const char *zIs = PH7_VfsResourceType(apRec[n]->pRes);
+			if( SyStrlen(zIs) != (sxu32)nType || SyMemcmp(zIs,zType,(sxu32)nType) != 0 ){
+				continue;
+			}
+		}
+		ph7_value_int64(pKey,(ph7_int64)apRec[n]->nId);
+		ph7_value_resource(pRes,apRec[n]->pRes);
+		ph7_array_add_elem(pArray,pKey,pRes);
+		PH7_MemObjRelease(pRes);
+	}
+	SySetRelease(&aRec);
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
+/*
  * void var_dump(expression,....)
  *   var_dump � Dumps information about a variable
  * Parameters
