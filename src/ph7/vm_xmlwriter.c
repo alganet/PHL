@@ -148,6 +148,30 @@ static void XmlWriterFlushAndDetach(phl_xmlwriter *pXw)
 	xmlSetStructuredErrorFunc(0,0);
 	pXw->pOwner = 0;
 }
+/*
+ * A writer's last holder is gone: off the VM's registry, its libxml writer and
+ * buffer freed, its shell given back. The slot is private, so the object that
+ * owns it is the only thing that can name it.
+ */
+static void XmlWriterDispose(ph7_vm *pVm,phl_xmlwriter *pXw)
+{
+	phl_xmlwriter *pCur,*pPrev = 0;
+	for( pCur = (phl_xmlwriter *)pVm->pXmlWriters ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
+		if( pCur == pXw ){
+			break;
+		}
+	}
+	if( pCur == 0 ){
+		return;   /* not on this VM's chain: the sweep owns it */
+	}
+	if( pPrev ){
+		pPrev->pNext = pXw->pNext;
+	}else{
+		pVm->pXmlWriters = (void *)pXw->pNext;
+	}
+	XmlWriterFree(pXw);
+	SyMemBackendFree(&pVm->sAllocator,pXw);
+}
 static phl_xmlwriter * XmlWriterArg(ph7_value *pVal)
 {
 	if( pVal == 0 || !ph7_value_is_resource(pVal) ){
@@ -305,9 +329,8 @@ static phl_xmlwriter * XmlWriterNew(ph7_vm *pVm)
 	return pXw;
 }
 /*
- * Store a writer in an object's hidden slot, flushing the one it replaces.
- * The replaced SHELL is not freed: the slot is reachable from PHP, so another
- * value may still name it, and the registry sweep frees every writer anyway.
+ * Store a writer in an object's hidden slot, freeing the one it replaces -- the
+ * slot is private, so nothing else names that one.
  */
 static int XmlWriterAttach(ph7_class_instance *pThis,phl_xmlwriter *pXw)
 {
@@ -324,11 +347,11 @@ static int XmlWriterAttach(ph7_class_instance *pThis,phl_xmlwriter *pXw)
 	{
 		/* A second open on the same object replaces its writer, and php frees
 		 * the old one there -- which is what flushes a file opened through
-		 * openUri(). Flush and close it here for the same reason; the shell
-		 * itself stays on the registry, since the slot is reachable from PHP. */
+		 * openUri(). */
 		phl_xmlwriter *pOld = XmlWriterArg(pRes);
 		if( pOld && pOld != pXw && pOld->pOwner == pThis ){
 			XmlWriterFlushAndDetach(pOld);
+			XmlWriterDispose(pThis->pVm,pOld);
 		}
 	}
 	PH7_MemObjRelease(pRes);
@@ -342,19 +365,14 @@ static int XmlWriterAttach(ph7_class_instance *pThis,phl_xmlwriter *pXw)
  * that is when the file gets its last bytes -- `unset($w)` and then reading the
  * file is how a document written to disk is finished. PH7 resources carry no
  * destructor hook, but a native class does: xRelease runs while the instance's
- * slots are still readable, and before the registry sweep.
- *
- * Only the object the writer was ATTACHED to flushes it. The hidden slot is
- * assignable from PHP, so a second object can name the same writer; the shell
- * is freed by the sweep and never here, and a write after the flush answers
- * false rather than reaching released memory.
+ * slots are still readable, and before the registry sweep. The writer goes with
+ * it: every writer a run made and dropped used to wait for the sweep.
  */
 static void XmlWriterInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	SyString sAttr;
 	ph7_value *pRes;
 	phl_xmlwriter *pXw;
-	SXUNUSED(pVm);
 	SyStringInitFromBuf(&sAttr,"__res",sizeof("__res")-1);
 	pRes = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
 	pXw = XmlWriterArg(pRes);
@@ -362,6 +380,9 @@ static void XmlWriterInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 		return;
 	}
 	XmlWriterFlushAndDetach(pXw);
+	pRes->x.pOther = 0;
+	MemObjSetType(pRes,MEMOBJ_NULL);
+	XmlWriterDispose(pVm,pXw);
 }
 /* An in-memory writer: its own xmlBuffer, which outputMemory() reads back. */
 static phl_xmlwriter * XmlWriterOpenMemory(ph7_vm *pVm)
@@ -1419,7 +1440,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallXmlWriter(ph7_vm *pVm)
 	/* The libxml writer handle: storage the class owns, kept public because the
 	 * prelude declared it so. */
 	static const PH7_NativePropDef aProp[] = {
-		{ "__res", PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ "__res", PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 	};
 	/* php's XMLWriter has no clone handler, so `clone $w` is the engine's own
 	 * refusal there -- and it has to be one here too: the copy would carry the
