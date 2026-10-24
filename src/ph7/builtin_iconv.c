@@ -117,6 +117,8 @@ static const struct IcvEncName {
 	{ "UTF-8",            ICV_UTF8   },
 	{ "UTF8",             ICV_UTF8   },
 	{ "ISO-IR-193",       ICV_UTF8   },
+	{ "ISO-10646/UTF8",   ICV_UTF8   },
+	{ "ISO-10646/UTF-8",  ICV_UTF8   },
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
 	{ "ISO8859-1",        ICV_LATIN1 },
@@ -365,15 +367,19 @@ static int IcvNormalize(char *zOut,int nOut,const char *z,int n)
 	return k;
 }
 /*
- * Parse one charset argument. The code-set name is z[0..] up to the first '/',
- * normalised; the segment up to the second '/' must be empty; every remaining
- * '/'- or ','-separated token is an error handler, and `TRANSLIT` is the one
- * that means anything here.
+ * Parse one charset argument. glibc reads it as a triplet split on '/': the
+ * code-set name is the first two components, each normalised -- the second is
+ * empty for every name but ISO-10646's (`ISO-10646/UTF8`), and a second
+ * component no name has (`ASCII/x/TRANSLIT`) names nothing at all, which is why
+ * php answers "Wrong encoding" for it while `ASCII/ /TRANSLIT` -- whose space
+ * the normaliser drops -- converts. Every '/'- or ','-separated token after the
+ * second '/' is an error handler, and `TRANSLIT` is the one that means anything
+ * here.
  */
 static void IcvParseCharset(const char *z,int n,icv_cs *pCs)
 {
-	char zBuf[ICV_CSNMAXLEN];
-	int iFirst,iSecond,nBuf,k;
+	char zBuf[2 * ICV_CSNMAXLEN + 1];
+	int iFirst,iSecond,nBuf,nSecond,k;
 	pCs->iEnc = -1;
 	pCs->bTranslit = 0;
 	pCs->bIgnore = 0;
@@ -381,8 +387,14 @@ static void IcvParseCharset(const char *z,int n,icv_cs *pCs)
 	pCs->nName = n < ICV_CSNMAXLEN ? n : ICV_CSNMAXLEN;
 	SyMemcpy(z,pCs->zName,(sxu32)pCs->nName);
 	for( iFirst = 0 ; iFirst < n && z[iFirst] != '/' ; ++iFirst ){}
-	nBuf = IcvNormalize(zBuf,(int)sizeof(zBuf),z,iFirst);
-	if( nBuf == 0 ){
+	for( iSecond = iFirst + 1 ; iSecond < n && z[iSecond] != '/' ; ++iSecond ){}
+	nBuf = IcvNormalize(zBuf,ICV_CSNMAXLEN,z,iFirst);
+	nSecond = iFirst < n
+		? IcvNormalize(&zBuf[nBuf + 1],ICV_CSNMAXLEN,&z[iFirst+1],iSecond - iFirst - 1) : 0;
+	if( nSecond > 0 ){
+		zBuf[nBuf] = '/';
+		nBuf += 1 + nSecond;
+	}else if( nBuf == 0 ){
 		/* php hands the name straight to iconv_open(), where an empty CODE SET
 		 * means the LOCALE's charset -- which is why `"//IGNORE"` on its own
 		 * names one. PHL has no locale and one charset it is written in, so the
@@ -401,15 +413,8 @@ static void IcvParseCharset(const char *z,int n,icv_cs *pCs)
 	if( iFirst >= n ){
 		return;
 	}
-	/* Between the first and second '/' is the segment that carries no handler,
-	 * and it has to be empty: `ASCII/x/TRANSLIT` names nothing at all, which is
-	 * why php answers "Wrong encoding" for it while `ASCII/ /TRANSLIT` -- whose
-	 * space the normaliser drops -- converts. */
-	for( iSecond = iFirst + 1 ; iSecond < n && z[iSecond] != '/' ; ++iSecond ){}
-	if( IcvNormalize(zBuf,(int)sizeof(zBuf),&z[iFirst+1],iSecond - iFirst - 1) > 0 ){
-		pCs->iEnc = -1;
-	}
-	/* Everything past it is a '/'- or ','-separated list of error handlers. */
+	/* Everything past the second '/' is a '/'- or ','-separated list of
+	 * error handlers. */
 	nBuf = 0;
 	for( k = iSecond + 1 ; k <= n ; ++k ){
 		int c = (k < n) ? (unsigned char)z[k] : '/';
