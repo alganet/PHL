@@ -674,6 +674,7 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd)
 {
 	SyToken *pIn = *ppCur;
+	SyToken *pParams;
 	sxi32 rc;
 	/* Jump the leading keyword. The caller may hand us either `function (...)` or
 	 * `static function (...)`, so a 'function' keyword still sitting here belongs to
@@ -701,7 +702,25 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 		goto Synchronize;
 	}
 	pIn++; /* Jump the leading parenthesis '(' */
+	pParams = pIn;
 	PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
+	if( pIn >= pEnd && pEnd >= pGen->pEnd ){
+		/* The FILE ended in the parameter list: their own parse error comes
+		 * first (GenStateParamsRanOutFail), else the unclosed bracket below */
+		char cOpen;
+		sxu32 nOpenLine;
+		SyToken *pSaveIn = pGen->pIn;
+		int bFailed = 0;
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			pGen->pIn = pParams;
+			bFailed = GenStateParamsRanOutFail(pGen);
+			pGen->pIn = pSaveIn;
+		}
+		if( bFailed ){
+			rc = SXERR_SYNTAX;
+			goto Synchronize;
+		}
+	}
 	if( pIn >= pEnd || &pIn[1] >= pEnd ){
 		/* Two different failures used to share this arm and both claimed the body was
 		 * missing. They are distinguishable: the delimiter search leaves pIn ON the

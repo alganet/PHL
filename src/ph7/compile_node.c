@@ -593,6 +593,12 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	/* Delimit the parameter list */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSigEnd);
 	if( pSigEnd >= pGen->pEnd ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) && GenStateParamsRanOutFail(pGen) ){
+			/* The parameters' own parse error, ahead of the unclosed bracket */
+			return SXERR_SYNTAX;
+		}
 		if( GenStateRanOutOpen(pGen,&rc) ){
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}

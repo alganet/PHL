@@ -2539,6 +2539,41 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
 	return SXRET_OK;
 }
 
+/*
+ * A parameter list the FILE ended in (`function f($a $b`), pIn at its first token:
+ * php's parser reads the parameters down to the end, so their own parse error is the
+ * answer, and only a list that runs clean meets the scanner's `Unclosed '('` (a
+ * parameter the end cuts short reports that itself, through PH7_GenSyntaxError).
+ * Read them into a scratch function with nothing but the grammar allowed to speak.
+ * Answers 1 when that reported the error; the cursor is left where it was.
+ */
+PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen)
+{
+	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+	sxu32 nErr = pGen->nErr;
+	ph7_vm_func sScratch;
+	SySet aScratch;
+	SySet *pInstrContainer;
+	PH7_VmInitFuncState(pGen->pVm,&sScratch,"",0,0,0);
+	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	pGen->nParseOnly++;
+	GenStateCollectFuncArgs(&sScratch,&(*pGen),pGen->pEnd,0,0);
+	pGen->nParseOnly--;
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	SySetRelease(&aScratch);
+	SySetRelease(&sScratch.aArgs);
+	SySetRelease(&sScratch.aStatic);
+	SySetRelease(&sScratch.aByteCode);
+	SySetRelease(&sScratch.aClosureEnv);
+	SySetRelease(&sScratch.aCvSrc);
+	SySetRelease(&sScratch.aReturnUnion);
+	SySetRelease(&sScratch.aAttrs);
+	pGen->pIn = pSaveIn;
+	pGen->pEnd = pSaveEnd;
+	return pGen->nErr != nErr;
+}
 PH7_PRIVATE sxi32 GenStateCompileFunc(
 	ph7_gen_state *pGen, /* Code generator state */
 	SyString *pName,     /* Function name. NULL otherwise */
@@ -2562,11 +2597,14 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	if( pEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;
-		/* Syntax error. When the FILE ran out inside the list, php's scanner
-		 * answers first, naming the bracket still open. */
-		rc = PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine)
-			? PH7_GenSyntaxError(pGen,0,0)
-			: PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"variable");
+		/* Syntax error. When the FILE ran out inside the list, the parameters'
+		 * own parse error comes first, else php's scanner answers, naming the
+		 * bracket still open. */
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			rc = GenStateParamsRanOutFail(pGen) ? SXRET_OK : PH7_GenSyntaxError(pGen,0,0);
+		}else{
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"variable");
+		}
 		(void)pName;
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */

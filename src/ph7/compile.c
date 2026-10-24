@@ -7310,6 +7310,13 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	 * "identifier" noun. */
 	const char *zNoun = "token";
 	sxu32 nLine;
+	if( pTok && pGen->pTokenSet
+	 && pTok == &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)] ){
+		/* A slice that ran to the end of the input names its end: that is the
+		 * end of the file, not a token (only THIS stream's end: an interpolated
+		 * string's tokens live in a stream of their own) */
+		pTok = 0;
+	}
 	if( pTok == 0 && pGen->pTokenSet ){
 		/* The caller ran out of tokens inside its own slice — but a statement's slice stops
 		 * BEFORE its terminator, so the token php actually names (typically the ';') is the

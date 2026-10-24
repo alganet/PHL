@@ -2247,6 +2247,7 @@ static sxi32 GenStateJudgeMethodDecl(ph7_gen_state *pGen,ph7_class *pClass,ph7_c
 	}
 	return SXRET_OK;
 }
+static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc);
 /*
  * Compile a class method.
  *
@@ -2334,6 +2335,13 @@ static sxi32 GenStateCompileClassMethod(
 	pEnd = 0; /* cc warning */
 	/* Delimit the method signature */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN /* '(' */,PH7_TK_RPAREN /* ')' */,&pEnd);
+	if( pEnd >= pGen->pEnd && GenStateParamsRanOut(pGen,&rc) ){
+		/* The FILE ended inside the list (GenStateParamsRanOut said so) */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pEnd >= pGen->pEnd ){
 		/* The parameter list never closes. php stops at the first `{`, `}` or `;`
 		 * in it, and where a parameter could still begin there (after the `(`, a
@@ -4284,6 +4292,20 @@ static int GenStateBodyRanOut(ph7_gen_state *pGen,sxi32 *pRc)
 		return 0;
 	}
 	*pRc = PH7_GenSyntaxError(pGen,0,0);
+	return 1;
+}
+/*
+ * The same for a method's parameter list (pIn past its `(`): when the FILE ended in
+ * it, the parameters' own parse error is the answer, else the unclosed bracket.
+ */
+static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	char cOpen;
+	sxu32 nOpenLine;
+	if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		return 0;
+	}
+	*pRc = GenStateParamsRanOutFail(pGen) ? SXRET_OK : PH7_GenSyntaxError(pGen,0,0);
 	return 1;
 }
 /*
@@ -7121,6 +7143,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	SySet aUseEntries;
 	SySet aOvMeth,aOvProp;   /* the #[\Override] claims this class DECLARED */
 	sxu32 nErrEntry = pGen->nErr; /* errors already reported when this class started */
+	int bRanOut = 0;           /* the FILE ended inside the body (GenStateBodyRanOut) */
 	SyString *pName;
 	sxi32 nKwrd;
 	int bWhereRun;
@@ -7413,16 +7436,23 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	/* Delimit the class body */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB/*'{'*/,PH7_TK_CCB/*'}'*/,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		/* Syntax error */
-		if( !GenStateBodyRanOut(pGen,&rc) ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			/* Syntax error */
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces'}' after class '%z' definition",pName);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
+			if( rc == SXERR_ABORT ){
+				/* Error count limit reached,abort immediately */
+				return SXERR_ABORT;
+			}
+			return SXRET_OK;
 		}
-		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
-		if( rc == SXERR_ABORT ){
-			/* Error count limit reached,abort immediately */
-			return SXERR_ABORT;
-		}
-		return SXRET_OK;
+		/* The FILE ended inside the body: compile the members down to the end
+		 * (see GenStateClassBodyRunsOut, which already stood every diagnostic but
+		 * the grammar down for this class). */
+		pEnd = pGen->pEnd;
+		bRanOut = 1;
 	}
 	/* The delimiter token is the class body's closing brace */
 	pClass->nEndLine = pEnd->nLine;
@@ -7770,6 +7800,11 @@ done:
 	pGen->pCurClass = pSavedCurClass;
 	pGen->pCurBase = pSavedCurBase;
 	pGen->pCurClassBlock = pSavedCurClassBlock;
+	if( bRanOut ){
+		/* Nothing follows a body the file ended in */
+		pGen->pIn = pGen->pEnd = pTmp;
+		return rcDone;
+	}
 	/* Point beyond the class body */
 	pGen->pIn = &pEnd[1];
 	pGen->pEnd = pTmp;
@@ -7794,6 +7829,40 @@ static void GenStateSayDeclDiag(ph7_gen_state *pGen,ph7_class *pClass)
 		pDiag = pNext;
 	}
 }
+/*
+ * Does the FILE end inside the body of the class whose header starts at pIn? php's
+ * parser goes down the header and the members to the end, so their own parse error
+ * is the answer (`class A { public $x = 1 2`), and only a class that runs clean to
+ * the end meets the scanner's `Unclosed '{'` -- nothing that LINKING it would say
+ * (`Nonexistent base class`) comes first. The body's `{` is the first one outside
+ * the parentheses of an anonymous class's arguments.
+ */
+static int GenStateClassBodyRunsOut(ph7_gen_state *pGen)
+{
+	SyToken *pScan,*pBodyEnd = 0;
+	char cOpen;
+	sxu32 nOpenLine;
+	int nParen = 0;
+	for( pScan = pGen->pIn ; pScan < pGen->pEnd ; pScan++ ){
+		if( pScan->nType & PH7_TK_LPAREN ){
+			nParen++;
+		}else if( (pScan->nType & PH7_TK_RPAREN) && nParen > 0 ){
+			nParen--;
+		}else if( nParen == 0 && (pScan->nType & PH7_TK_SEMI) ){
+			return 0;
+		}else if( nParen == 0 && (pScan->nType & PH7_TK_OCB) ){
+			break;
+		}
+	}
+	if( pScan >= pGen->pEnd ){
+		return 0;
+	}
+	PH7_DelimitNestedTokens(&pScan[1],pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBodyEnd);
+	if( pBodyEnd < pGen->pEnd ){
+		return 0;
+	}
+	return PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine);
+}
 /* A class body, linked under its own variance-obligation set (see
  * GenStateObligeOpen). */
 static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
@@ -7805,9 +7874,24 @@ static sxi32 GenStateCompileClassEx(ph7_gen_state *pGen,sxi32 iFlags,
 	ph7_class *pDecl;
 	int bHide = 0;
 	sxi32 rc;
+	int bRanOut = GenStateClassBodyRunsOut(pGen);
+	sxu32 nErrRanOut = pGen->nErr;
 	pSaved = GenStateObligeOpen(pGen,&sOblige);
 	pGen->pDeclClass = 0;
+	if( bRanOut ){
+		pGen->nParseOnly++;
+	}
 	rc = GenStateCompileClassBody(pGen,iFlags,pAnonName,ppArgStart,ppArgEnd);
+	if( bRanOut ){
+		pGen->nParseOnly--;
+		if( rc != SXERR_ABORT && pGen->nErr == nErrRanOut ){
+			sxi32 rcRanOut = SXRET_OK;
+			GenStateBodyRanOut(pGen,&rcRanOut);
+			if( rcRanOut == SXERR_ABORT ){
+				rc = SXERR_ABORT;
+			}
+		}
+	}
 	pGen->pOblige = pSaved;
 	pDecl = pGen->pDeclClass;
 	pGen->pDeclClass = 0;
