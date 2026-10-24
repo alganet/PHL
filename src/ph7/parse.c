@@ -2922,6 +2922,52 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 /* TICKET 1433-17: self evaluating node */
 		 return SXRET_OK;
 	 }
+	 /* Two OPERANDS side by side are php's parse error at the second one, ahead
+	  * of anything the passes below would say about tokens further on (`$a $b ? 1
+	  * : 2` names the `$b`, not the `?`): php's parser reads left to right, and no
+	  * operator ever joins two terms that nothing stands between. */
+	 {
+		 sxi32 iPrevTerm = -1;
+		 sxi32 iDepth = 0; /* a bracketed group is judged when its own level is built */
+		 sxi32 nQuesty = 0; /* inside a ternary's middle php names no closer */
+		 for( iCur = 0 ; iCur < nToken ; ++iCur ){
+			 if( apNode[iCur] == 0 ){
+				 continue;
+			 }
+			 if( (apNode[iCur]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
+			  && apNode[iCur]->pLeft == 0
+			  && apNode[iCur]->xCode != PH7_CompileShortArray
+			  && apNode[iCur]->xCode != PH7_CompileShortList ){
+				 iDepth++;
+				 iPrevTerm = -1;
+				 continue;
+			 }
+			 if( (apNode[iCur]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
+			  && apNode[iCur]->pLeft == 0 ){
+				 iDepth--;
+				 /* a closed group is an operand of its own */
+				 iPrevTerm = iDepth == 0 ? iCur : -1;
+				 continue;
+			 }
+			 if( iDepth > 0 ){
+				 continue;
+			 }
+			 if( apNode[iCur]->pOp && apNode[iCur]->pOp->iOp == EXPR_OP_QUESTY && apNode[iCur]->pLeft == 0 ){
+				 nQuesty++;
+			 }else if( (apNode[iCur]->pStart->nType & PH7_TK_COLON) && nQuesty > 0 ){
+				 nQuesty--;
+			 }
+			 if( apNode[iCur]->pOp == 0 && apNode[iCur]->xCode != 0 ){
+				 if( iPrevTerm >= 0 ){
+					 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,nQuesty > 0 ? 0 : ExprStrayCloser(pGen));
+					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				 }
+				 iPrevTerm = iCur;
+			 }else{
+				 iPrevTerm = -1;
+			 }
+		 }
+	 }
 	 /* Process expressions enclosed in parenthesis first */
 	 for( iCur =  0 ; iCur < nToken ; ++iCur ){
 		 sxi32 iNest;
