@@ -1162,6 +1162,13 @@ loop:
 		}else{
 			goto loop;
 		}
+	}else if( pGen->pIn >= pGen->pEnd && GenStateMemberErrorToken(pGen)
+	 && (GenStateMemberErrorToken(pGen)->nType & PH7_TK_SEMI) == 0 ){
+		/* `const X = 1 }`: the declaration ended on something that is not its `;` */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\",\" or \";\"");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 	}
 	SySetRelease(&aUnionAlts);
 	SySetRelease(&aGroupAttrs);
