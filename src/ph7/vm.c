@@ -4016,6 +4016,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSessPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOpenBasedir,&pVm->sAllocator);
+	SyBlobInit(&pVm->sMaxMemLimit,&pVm->sAllocator);
 	SyBlobInit(&pVm->sBasedirName,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
@@ -8568,6 +8569,17 @@ PH7_PRIVATE void PH7_VmApplyEngineIni(ph7_vm *pVm)
 	sSkip.zString = 0;
 	sSkip.nByte = 0;
 	aEntry = (VmIniEntry *)SySetBasePtr(&pConf->aIniEntry);
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	/* php's max_memory_limit is registered ahead of memory_limit, so it holds
+	 * whatever order the configuration names them in: the last one wins, and it
+	 * is in place before memory_limit is clamped against it. */
+	for( i = 0 ; i < SySetUsed(&pConf->aIniEntry) ; ++i ){
+		if( aEntry[i].sName.nByte == sizeof("max_memory_limit")-1
+		 && SyMemcmp(aEntry[i].sName.zString,"max_memory_limit",sizeof("max_memory_limit")-1) == 0 ){
+			PH7_VmApplyMaxMemoryLimit(pVm,aEntry[i].sValue.zString,aEntry[i].sValue.nByte);
+		}
+	}
+#endif
 	for( i = 0 ; i < SySetUsed(&pConf->aIniEntry) ; ++i ){
 		int bBad = 0;
 		if( sSkip.nByte > 0 && aEntry[i].sFile.nByte == sSkip.nByte

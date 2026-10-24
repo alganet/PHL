@@ -4840,6 +4840,11 @@ struct ph7_vm
 	int bLogErrors;            /* log_errors ini gate: TRUE emits the LOG copy of a runtime
 	                            * diagnostic (`PHP Warning:  msg in F on line N`) to the error
 	                            * stream (stderr via sVmErrConsumer). php CLI default: on. */
+	sxu32 nMaxMemLimit;        /* `max_memory_limit` in bytes, 0 = none: the ceiling memory_limit
+	                            * is clamped to (PH7_VmApplyMemoryLimit), set at startup only */
+	SyBlob sMaxMemLimit;       /* ...and its value as written, which a clamped memory_limit reads */
+	int bMemClamped;           /* the last memory_limit applied was clamped to the maximum */
+	int bMemStartupRefused;    /* a startup memory_limit was refused: the directive keeps its default */
 	SyBlob sOpenBasedir;       /* `open_basedir`: the allowed directories, NUL-terminated
 	                            * (empty: no restriction). See PH7_VmBasedirAllows(). */
 	int nBasedirOff;           /* >0 while the engine opens a file of its OWN (a temporary
@@ -7345,6 +7350,7 @@ PH7_PRIVATE void PH7_VmSessionShutdown(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm);
 PH7_PRIVATE sxi64 PH7_VmIniGetInt(ph7_vm *pVm,const char *zName,sxi64 iDefault);
 PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal);
+PH7_PRIVATE void PH7_VmApplyMaxMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal);
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmPrecisionParse(const char *zVal,sxu32 nVal,int *piPrecision);

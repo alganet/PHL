@@ -172,6 +172,7 @@ static const struct {
 	{ "mbstring.regex_stack_limit", "100000",   VM_INI_ALL },
 	{ "mbstring.strict_detection", "0",         VM_INI_ALL },
 	{ "mbstring.substitute_character", 0,       VM_INI_ALL },
+	{ "max_memory_limit",         "-1",         VM_INI_SYSTEM },
 	{ "memory_limit",             "-1",         VM_INI_ALL },
 #ifdef PH7_ENABLE_OPENSSL
 	/* ext/openssl's two path directives, php's own defaults (both UNSET, the
@@ -647,6 +648,7 @@ static int IniStartupValueAccepted(ph7_vm *pVm,const SyString *pName,const char 
  * unknown CLI name is appended as a new INI_ALL directive, as the chunk did),
  * then sorted by name so ini_get_all() can walk it in php's order without a sort.
  */
+static sxu32 IniParseBytes(const char *zVal,sxu32 nVal,int *pbUnlimited);
 static sxi32 IniSeed(ph7_vm *pVm)
 {
 	sxu32 i,j;
@@ -679,6 +681,10 @@ static sxi32 IniSeed(ph7_vm *pVm)
 	aCli = (VmIniEntry *)SySetBasePtr(&pVm->aIniCli);
 	for( i = 0 ; i < SySetUsed(&pVm->aIniCli) ; i++ ){
 		int bFound = 0;
+		if( pVm->bMemStartupRefused && aCli[i].sName.nByte == sizeof("memory_limit")-1
+		 && SyMemcmp(aCli[i].sName.zString,"memory_limit",sizeof("memory_limit")-1) == 0 ){
+			continue;   /* refused when it was applied (PH7_VmApplyMemoryLimit) */
+		}
 		if( !IniStartupValueAccepted(pVm,&aCli[i].sName,aCli[i].sValue.zString,
 			aCli[i].sValue.nByte) ){
 			continue;   /* the directive keeps its default, as it does under php */
@@ -710,6 +716,25 @@ static sxi32 IniSeed(ph7_vm *pVm)
 			SyBlobAppend(&sSlot.sLocal,aCli[i].sValue.zString,aCli[i].sValue.nByte);
 			if( SySetPut(&pVm->aIniTab,(const void *)&sSlot) != SXRET_OK ){
 				return SXERR_MEM;
+			}
+		}
+	}
+	if( pVm->nMaxMemLimit > 0 ){
+		/* a startup memory_limit above max_memory_limit was clamped
+		 * (PH7_VmApplyMemoryLimit): the directive reads the maximum */
+		aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);
+		for( j = 0 ; j < SySetUsed(&pVm->aIniTab) ; j++ ){
+			if( IniNameIs(&aSlot[j],"memory_limit") ){
+				int bUnl = 0;
+				sxu32 nBytes = IniParseBytes((const char *)SyBlobData(&aSlot[j].sGlobal),
+					SyBlobLength(&aSlot[j].sGlobal),&bUnl);
+				if( bUnl || nBytes > pVm->nMaxMemLimit ){
+					SyBlobReset(&aSlot[j].sGlobal);
+					SyBlobReset(&aSlot[j].sLocal);
+					SyBlobAppend(&aSlot[j].sGlobal,SyBlobData(&pVm->sMaxMemLimit),SyBlobLength(&pVm->sMaxMemLimit));
+					SyBlobAppend(&aSlot[j].sLocal,SyBlobData(&pVm->sMaxMemLimit),SyBlobLength(&pVm->sMaxMemLimit));
+				}
+				break;
 			}
 		}
 	}
@@ -875,10 +900,50 @@ static sxu32 IniParseBytes(const char *zVal,sxu32 nVal,int *pbUnlimited)
  *
  * Unlimited is the CLI default here as it is in php, so a plain run is unchanged.
  */
+/*
+ * memory_limit's two warnings come from its update handler, which php also runs
+ * at STARTUP -- where there is no script to report against and no output wired
+ * yet (raising it directly then called through a null consumer): those wait in
+ * the startup queue, which prints them `in Unknown on line 0` as php does.
+ */
+static void IniMemLimitWarn(ph7_vm *pVm,const char *zMsg)
+{
+	if( pVm->nMagic == PH7_VM_INIT ){
+		PH7_VmIniStartupWarning(pVm,zMsg);
+	}else{
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+	}
+}
+/* php 8.5's max_memory_limit, a startup ceiling (OnChangeMaxMemoryLimit). */
+PH7_PRIVATE void PH7_VmApplyMaxMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
+{
+	int bUnlimited = 0;
+	sxu32 nBytes = IniParseBytes(zVal,nVal,&bUnlimited);
+	pVm->nMaxMemLimit = bUnlimited ? 0 : nBytes;
+	SyBlobReset(&pVm->sMaxMemLimit);
+	SyBlobAppend(&pVm->sMaxMemLimit,zVal,nVal);
+}
 PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 {
 	int bUnlimited = 0;
 	sxu32 nBytes = IniParseBytes(zVal,nVal,&bUnlimited);
+	pVm->bMemClamped = 0;
+	if( pVm->nMaxMemLimit > 0 && (bUnlimited || nBytes > pVm->nMaxMemLimit) ){
+		/* php's OnChangeMemoryLimit: a limit above max_memory_limit becomes the
+		 * maximum -- with its warning, except for -1, which asks for "none" and
+		 * is clamped in silence -- and the directive then reads the maximum's
+		 * own spelling */
+		if( !bUnlimited ){
+			char zMsg[200];
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"Failed to set memory_limit to %u bytes. Setting to max_memory_limit instead (currently: %u bytes)",
+				nBytes,pVm->nMaxMemLimit);
+			IniMemLimitWarn(pVm,zMsg);
+		}
+		nBytes = pVm->nMaxMemLimit;
+		bUnlimited = 0;
+		pVm->bMemClamped = 1;
+	}
 	if( !bUnlimited && nBytes > 0 && nBytes < pVm->sAllocator.nMemUsed ){
 		/* php REFUSES to lower the ceiling below what is already in use --
 		 * zend_set_memory_limit answers FAILURE -- and it does so from the
@@ -898,7 +963,11 @@ PH7_PRIVATE int PH7_VmApplyMemoryLimit(ph7_vm *pVm,const char *zVal,sxu32 nVal)
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"Failed to set memory limit to %u bytes (Current memory usage is %u bytes)",
 			nBytes,pVm->sAllocator.nMemUsed);
-		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		IniMemLimitWarn(pVm,zMsg);
+		if( pVm->nMagic == PH7_VM_INIT ){
+			/* php's handler answered FAILURE: the entry keeps what it had */
+			pVm->bMemStartupRefused = 1;
+		}
 		return 0;
 	}
 	pVm->sAllocator.nMemLimit = bUnlimited ? 0 : nBytes;
@@ -1377,6 +1446,11 @@ PH7_PRIVATE int PH7_VmIniSet(ph7_vm *pVm,const char *zName,sxu32 nName,
 	if( !IniValueAccepted(pVm,pSlot,zVal,nVal,zWho) ){
 		return 0;
 	}
+	if( IniNameIs(pSlot,"memory_limit") && pVm->bMemClamped ){
+		/* clamped to max_memory_limit: the directive reads the maximum */
+		zVal = (const char *)SyBlobData(&pVm->sMaxMemLimit);
+		nVal = SyBlobLength(&pVm->sMaxMemLimit);
+	}
 	IniWriteLocal(pSlot,zVal,nVal);
 	IniLiveSet(pVm,pSlot,zVal,nVal,zWho);
 	return 1;
@@ -1568,6 +1642,11 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		SyBlobRelease(&sOld);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
+	}
+	if( IniNameIs(pSlot,"memory_limit") && pVm->bMemClamped ){
+		/* clamped to max_memory_limit: the directive reads the maximum */
+		zVal = (const char *)SyBlobData(&pVm->sMaxMemLimit);
+		nVal = (int)SyBlobLength(&pVm->sMaxMemLimit);
 	}
 	IniWriteLocal(pSlot,zVal,(sxu32)nVal);
 	IniLiveSet(pVm,pSlot,zVal,(sxu32)nVal,ph7_function_name(pCtx));
