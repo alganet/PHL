@@ -1809,7 +1809,7 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
  */
 static sxi32 GenStateParsePart(
 	ph7_gen_state *pGen, PhlTypeAtom *aAtoms, int *pnAtoms, sxu32 iGroup,
-	int *pnMembers, int *pbParen, sxu32 nLine)
+	int *pnMembers, int *pbParen, sxu32 nLine, int bInUnion, const char *zAfter)
 {
 	sxi32 rc;
 	int nMembers = 0;
@@ -1821,6 +1821,17 @@ static sxi32 GenStateParsePart(
 		pGen->pIn++; /* skip '(' */
 	}
 	for(;;){
+		if( bParen && (pGen->pIn >= pGen->pEnd
+		 || (pGen->pIn->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) == 0) ){
+			/* A DNF group's member must be a type name (`( )`, `(&A)`, `(A&)`,
+			 * `((A&B))`): php's parser names what stands there, wanting nothing it
+			 * could list. */
+			if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OP) == 0
+			   || pGen->pIn->sData.nByte != 1 || pGen->pIn->sData.zString[0] != '?') ){
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
+		}
 		if( *pnAtoms >= PHL_UNION_MAX_ALTS ){
 			rc = PH7_GenCompileError(pGen, E_ERROR, nLine,
 				"Too many alternatives in type (limit %d)", PHL_UNION_MAX_ALTS);
@@ -1834,6 +1845,11 @@ static sxi32 GenStateParsePart(
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 		}
 		rc = GenStateParseOneTypeAtom(pGen, &aAtoms[*pnAtoms]);
+		if( rc == SXERR_SYNTAX && bParen ){
+			/* No type name where a group member belongs (`(public $x`) */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+		}
 		if( rc != SXRET_OK ){
 			return rc;
 		}
@@ -1848,24 +1864,33 @@ static sxi32 GenStateParsePart(
 			   || ((pNext->nType & PH7_TK_OP) && pNext->sData.nByte == 1 && pNext->sData.zString[0] == '?') ) ){
 				/* (an `&` before a `?` is still php's intersection token: the
 				 * loop top refuses the `?`) */
+				if( !bParen && bInUnion ){
+					/* A bare intersection inside a union (`A|B&C`): php's grammar
+					 * refuses the `&` there, wanting what follows a whole type */
+					rc = PH7_GenSyntaxError(pGen,pGen->pIn,zAfter);
+					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+				}
 				pGen->pIn++; /* skip '&' */
+				continue;
+			}
+			if( bParen ){
+				/* Inside a group an `&` is always the intersection's: the member
+				 * after it is missing (`(A&)`) */
+				pGen->pIn++;
 				continue;
 			}
 		}
 		break;
 	}
 	if( bParen ){
-		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_RPAREN) == 0 ){
-			rc = PH7_GenCompileError(pGen, E_ERROR, nLine,
-				"Malformed DNF type: expecting ')'");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+		/* php's grammar closes a group only after two members: one alone wants
+		 * its `&`, two or more the `&` or the `)` */
+		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_RPAREN) == 0 || nMembers < 2 ){
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+				nMembers < 2 ? "token \"&\"" : "token \"&\" or \")\"");
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 		}
 		pGen->pIn++; /* skip ')' */
-		if( nMembers < 2 ){
-			rc = PH7_GenCompileError(pGen, E_ERROR, nLine,
-				"Parenthesized type must be an intersection of at least two types");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
-		}
 	}
 	*pnMembers = nMembers;
 	*pbParen = bParen;
@@ -1979,9 +2004,16 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	{
 		int nMembers, bParen;
 		sxu32 iGroup = 0;
-		rc = GenStateParsePart(pGen, aAtoms, &nAtoms, iGroup, &nMembers, &bParen, nLine);
+		rc = GenStateParsePart(pGen, aAtoms, &nAtoms, iGroup, &nMembers, &bParen, nLine, 0, zAfter);
 		if( rc != SXRET_OK ){
 			return rc;
+		}
+		if( bParen && !(pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OP)
+			&& pGen->pIn->sData.nByte == 1 && pGen->pIn->sData.zString[0] == '|') ){
+			/* A parenthesized intersection is only ever part of a union
+			 * (`(A&B)|C`): standing alone, what follows it wants the `|` */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"|\"");
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 		}
 		/* Subsequent parts separated by `|`. A bare (unparenthesized) intersection
 		 * is legal only as the sole part; once a `|` makes this a union every part
@@ -1998,12 +2030,13 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 			}
 			if( nMembers >= 2 && !bParen ){
-				rc = PH7_GenCompileError(pGen, E_ERROR, pGen->pIn->nLine,
-					"Unparenthesized intersection type cannot be part of a union; wrap it in parentheses");
-				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+				/* `A&B|C`: a bare intersection is a whole type to php's grammar,
+				 * and the `|` after it is its parse error */
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,zAfter);
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 			}
 			pGen->pIn++; /* skip `|` */
-			rc = GenStateParsePart(pGen, aAtoms, &nAtoms, ++iGroup, &nMembers, &bParen, nLine);
+			rc = GenStateParsePart(pGen, aAtoms, &nAtoms, ++iGroup, &nMembers, &bParen, nLine, 1, zAfter);
 			if( rc != SXRET_OK ){
 				return rc;
 			}
