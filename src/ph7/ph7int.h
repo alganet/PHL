@@ -4503,6 +4503,12 @@ struct ph7_vm
 	VmNativeCall *pNativeCall;  /* The INTERNAL functions and methods running right now,
 	                             * newest first -- the frames php's trace carries for a
 	                             * throw raised inside a C body. See VmNativeCall. */
+	ph7_class_instance *pIterProtoThis; /* The receiver of a NATIVE iterator-protocol call
+	                            * (foreach, yield from, the dual iterators, the
+	                            * iterator_*() walks) while it is being dispatched: php
+	                            * runs its internal get_iterator handlers there, not the
+	                            * methods, and a native method that answers differently
+	                            * for them consumes it at entry. 0 otherwise. */
 	int bElideNativeCall;       /* Consume-once: the next internal call links its VmNativeCall
 	                             * already elided. Armed only by PH7_VmCallIteratorMethod for
 	                             * a Generator, whose methods the engine's own iteration drives

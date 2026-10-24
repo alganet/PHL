@@ -7715,12 +7715,37 @@ static int vm_builtin_SplHeap_valid(ph7_context *pCtx,int nArg,ph7_value **apArg
 	ph7_result_bool(pCtx,HeapCount(pCtx->pVm,PH7_ContextThis(pCtx)) > 0);
 	return PH7_OK;
 }
+/*
+ * TRUE when php walks this heap with its own get_iterator handlers: none of the
+ * five Iterator methods is a user override (one is, and the class walks through
+ * its methods instead, zend_user_it_get_iterator).
+ */
+static int HeapIterIsNative(ph7_class_instance *pThis)
+{
+	static const char *azIterMeth[] = { "rewind", "valid", "key", "current", "next" };
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(azIterMeth) ; n++ ){
+		ph7_class_method *pMeth = PH7_ClassExtractMethod(pThis->pClass,azIterMeth[n],SyStrlen(azIterMeth[n]));
+		if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
 static int vm_builtin_SplHeap_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value *pV;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( pThis && pCtx->pVm->pIterProtoThis == pThis ){
+		/* php's spl_heap_it_get_current_data: a foreach (or any internal walk)
+		 * checks the heap's consistency where current() the method does not. */
+		pCtx->pVm->pIterProtoThis = 0;
+		if( HeapCorrupted(pThis) && HeapIterIsNative(pThis) ){
+			return HeapCheck(pCtx);
+		}
+	}
 	if( HeapCount(pCtx->pVm,pThis) == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;

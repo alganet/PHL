@@ -2234,9 +2234,12 @@ PH7_PRIVATE sxi32 PH7_VmCallIteratorMethod(
 {
 	sxi32 rc;
 	int bSave = pVm->bElideNativeCall;
+	ph7_class_instance *pProtoSave = pVm->pIterProtoThis;
 	pVm->bElideNativeCall = pVm->pGeneratorClass != 0 && pThis->pClass == pVm->pGeneratorClass;
+	pVm->pIterProtoThis = (pMethod->sFunc.iFlags & VM_FUNC_NATIVE) ? pThis : 0;
 	rc = VmCallClassMethodWithMap(&(*pVm),pThis,pMethod,pResult,0,0,0);
 	pVm->bElideNativeCall = bSave; /* the native dispatch consumes it; restore if it never ran */
+	pVm->pIterProtoThis = pProtoSave;
 	return rc;
 }
 /*
