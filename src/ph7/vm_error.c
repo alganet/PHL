@@ -7527,6 +7527,24 @@ PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,cons
 	va_end(ap);
 	return rc;
 }
+/*
+ * Throw an instance a C door already holds (one reference, consumed): the exception
+ * a throw fence parked while the door's operation went on, raised once it is over.
+ */
+PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	VmFrame *pFrame = pVm->pFrame;
+	sxi32 rc;
+	if( pFrame ){
+		pFrame = VmSkipExceptionFrames(pFrame);
+		pFrame->iFlags |= VM_FRAME_THROW;
+	}
+	rc = VmThrowException(&(*pVm),pExc);
+	PH7_ClassInstanceUnref(pExc);
+	pCtx->nThrowRc = rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	return pCtx->nThrowRc;
+}
 /* Same, with pPrev (may be 0) as the new exception's $previous. */
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance *pPrev,const char *zClass,const char *zFormat,...)
 {

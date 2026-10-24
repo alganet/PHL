@@ -169,6 +169,53 @@ PH7_PRIVATE sxi32 PH7_FormatCheckFormatArg(ph7_context *pCtx,ph7_value *pArg,int
 	return PH7_OK;
 }
 /*
+ * php's printf family raises nothing in the middle of a format: an exception a
+ * conversion throws (a __toString(), the Error for an object with none, a user error
+ * handler's throw on "Array to string conversion") is left PENDING while the format
+ * runs to its end, and every object converted after it is "" without its
+ * __toString() being called. The format therefore runs behind a throw fence, which
+ * parks the first such exception instead of running a catch in place ahead of the
+ * format's tail (see ph7_vm::nThrowFence).
+ */
+typedef struct FmtFence FmtFence;
+struct FmtFence
+{
+	sxu32 nFenceIn;             /* The fence in force before this format's */
+	ph7_class_instance *pExcIn; /* ...and the exception it had parked */
+	sxi32 nBrcIn;               /* The boundary status before the format */
+	int bOpen;
+};
+static void FmtFenceOpen(ph7_vm *pVm,FmtFence *pFence)
+{
+	pFence->nFenceIn = pVm->nThrowFence;
+	pFence->pExcIn = pVm->pFencedExc;
+	pFence->nBrcIn = pVm->nBoundaryRc;
+	pFence->bOpen = TRUE;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+}
+/* Close the fence; answers the exception it parked (one reference), or 0 */
+static ph7_class_instance * FmtFenceClose(ph7_vm *pVm,FmtFence *pFence)
+{
+	ph7_class_instance *pExc;
+	if( !pFence->bOpen ){
+		return 0;
+	}
+	pFence->bOpen = FALSE;
+	pVm->nThrowFence = pFence->nFenceIn;
+	pExc = pVm->pFencedExc;
+	pVm->pFencedExc = pFence->pExcIn;
+	if( pExc ){
+		if( pVm->nBoundaryRc == PH7_ABORT && pFence->nBrcIn != PH7_ABORT ){
+			/* An exit() came after: nothing is raised any more */
+			PH7_ClassInstanceUnref(pExc);
+			return 0;
+		}
+		pVm->nBoundaryRc = pFence->nBrcIn; /* nothing was caught in place yet */
+	}
+	return pExc;
+}
+/*
  * Format a given string.
  * The root program.  All variations call this core.
  * INPUTS:
@@ -251,7 +298,9 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	int iMissing = -1;        /* highest value index the format was short of */
 	int iStar;                /* apArg index a '*' width or precision reads */
 	ph7_int64 iStarVal;
-	ph7_value *pThrowArg = 0; /* First not-stringable %s argument; throws at the end */
+	FmtFence sFence;          /* holds back what a conversion throws (see FmtFenceOpen) */
+	ph7_class_instance *pExc;
+	int bExit = 0;            /* a __toString() called exit(): pending as well, in php */
 	int length;              /* Length of the field */
 	int prefix;
 	sxu8 xtype;              /* Conversion paradigm */
@@ -259,6 +308,7 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	int idx;
 	n = (vf == TRUE) ? 0 : 1;
 	PH7_MemObjInit(pCtx->pVm,&sScratch);
+	FmtFenceOpen(pCtx->pVm,&sFence);
 	/* Take the next argument as a scratch COPY: nothing below may write to the
 	 * caller's value. Answers 0 exactly as the raw form did when the arguments run
 	 * out (a value the format is short of is never converted: see iMissing).
@@ -552,38 +602,31 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 			pArg = NEXT_ARG;
 			if( pArg == 0 ){
 				length = 0;
-			}else if( PH7_MemObjIsNotStringable(pArg) ){
-				/* php's user-visible coercion for %s, object half: a class with
-				 * no __toString() is the catchable "could not be converted to
-				 * string" Error — but php does NOT let it interrupt the format. The
-				 * conversion substitutes NOTHING, the format runs to the end, the
-				 * output is written, and only then does the Error surface. So the
-				 * throw cannot be RAISED here: PHL's VmThrowException runs an
-				 * in-place catch immediately, which would print the format's tail
-				 * after the catch body. Remember the value and throw once the
-				 * output is out (see the tail of this function). */
+			}else if( (pArg->iFlags & MEMOBJ_OBJ) && (pCtx->pVm->pFencedExc || bExit) ){
+				/* An exception (or an exit) is pending: php calls no __toString()
+				 * and raises no Error, the object is simply "" */
 				zBuf = "";
 				length = 0;
-				if( pThrowArg == 0 ){
-					/* The CALLER's value, not the scratch copy: this one is used after
-					 * the loop, once the scratch has been reloaded (and released). */
-					pThrowArg = pRawArg;
-				}
 			}else{
-				/* An ARRAY warns and renders as "Array"; a Stringable renders. */
+				/* An ARRAY warns and renders as "Array"; a Stringable renders; an
+				 * object with no __toString() raises php's catchable "could not be
+				 * converted to string" Error, which the fence holds, and is "". */
 				const char *zSv;
 				sxi32 rcSv = PH7_ValueToStringUV(pCtx,pArg,&zSv,&length);
 				zBuf = (char *)zSv;
 				if( rcSv != SXRET_OK ){
-					/* A __toString() that THREW: unlike the case above this one
-					 * cannot be predicted, and the throw has already run any
-					 * in-place catch. Stop formatting rather than emitting the
-					 * format's tail after the catch body — every other builtin that
-					 * calls user code (array_map, usort) stops the same way. php
-					 * keeps going and prints the tail; recorded divergence, and
-					 * both engines raise the same exception. */
-					rcRet = rcSv;
-					goto Done;
+					if( rcSv == PH7_ABORT ){
+						/* exit() inside __toString(): php's exit is an unwind that
+						 * stays pending too, so the format still runs to its end and
+						 * its output is written before the script stops */
+						bExit = 1;
+					}else if( pCtx->pVm->pFencedExc == 0 ){
+						/* A throw nothing parked */
+						rcRet = rcSv;
+						goto Done;
+					}
+					zBuf = "";
+					length = 0;
 				}
 			}
 			if( length < 1 ){
@@ -892,40 +935,76 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
       }
     }
  }/* for(;;) */
+	pExc = FmtFenceClose(pCtx->pVm,&sFence);
+	if( bExit ){
+		/* Nothing is raised over a pending exit: a refusal drops the text, a
+		 * finished format writes it, and the script stops either way */
+		if( pExc ){
+			PH7_ClassInstanceUnref(pExc);
+		}
+		xConsumer(pCtx,0,iMissing >= 0 ? -1 : 0,pUserData);
+		PH7_MemObjRelease(&sScratch);
+		pCtx->nThrowRc = PH7_ABORT;
+		return PH7_ABORT;
+	}
 	if( iMissing >= 0 ){
+		/* php's refusal replaces the pending exception, which becomes its $previous */
 		xConsumer(pCtx,0,-1,pUserData);
 		PH7_MemObjRelease(&sScratch);
 		if( vf ){
-			return PH7_VmThrowException(pCtx,"ValueError",
+			rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"ValueError",
 				"The arguments array must contain %d items, %d given",iMissing + 1,nArg);
+		}else{
+			rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"ArgumentCountError",
+				"%d arguments are required, %d given",iMissing + 1 + nFixed,nArg - 1 + nFixed);
 		}
-		return PH7_VmThrowException(pCtx,"ArgumentCountError",
-			"%d arguments are required, %d given",iMissing + 1 + nFixed,nArg - 1 + nFixed);
+		if( pExc ){
+			PH7_ClassInstanceUnref(pExc);
+		}
+		return rc;
 	}
-	if( pThrowArg ){
-		/* The format ran to completion; its output goes out and THEN php's Error
-		 * is raised. `printf("A[%s]B", new P())` prints "A[]B" and then throws,
-		 * while sprintf()'s finished result is simply discarded by the unwind.
-		 * A consumer that holds its text until the format is whole is told the
-		 * format IS whole (zInput 0) first -- the throw runs any in-place catch,
+	if( pExc ){
+		/* The format ran to completion; its output goes out and THEN the pending
+		 * exception is raised. `printf("A[%s]B", new P())` prints "A[]B" and then
+		 * throws, while sprintf()'s finished result is simply discarded by the
+		 * unwind. A consumer that holds its text until the format is whole is told
+		 * the format IS whole (zInput 0) first -- the throw runs any in-place catch,
 		 * whose own output has to come after this text. */
 		xConsumer(pCtx,0,0,pUserData);
 		PH7_MemObjRelease(&sScratch);
-		return PH7_MemObjToStringUV(pThrowArg);
+		return PH7_VmThrowInstance(pCtx,pExc);
 	}
 Done:
 	/* Single exit: the scratch copy holds a reference on an array/instance
 	 * argument it was loaded from, so every way out releases it. */
+	pExc = FmtFenceClose(pCtx->pVm,&sFence);
+	if( pExc ){
+		/* The consumer gave up (an exit(), or no memory): nothing more is raised */
+		PH7_ClassInstanceUnref(pExc);
+	}
 	PH7_MemObjRelease(&sScratch);
 	return rcRet;
 Refuse:
 	/* A specifier php refuses where it stands: the text so far is dropped */
+	pExc = FmtFenceClose(pCtx->pVm,&sFence);
 	xConsumer(pCtx,0,-1,pUserData);
 	PH7_MemObjRelease(&sScratch);
-	if( zBad ){
-		return PH7_VmThrowException(pCtx,"ValueError","%s",zBad);
+	if( bExit ){
+		if( pExc ){
+			PH7_ClassInstanceUnref(pExc);
+		}
+		pCtx->nThrowRc = PH7_ABORT;
+		return PH7_ABORT;
 	}
-	return PH7_VmThrowException(pCtx,"ValueError","Unknown format specifier \"%c\"",c);
+	if( zBad ){
+		rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"ValueError","%s",zBad);
+	}else{
+		rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"ValueError","Unknown format specifier \"%c\"",c);
+	}
+	if( pExc ){
+		PH7_ClassInstanceUnref(pExc);
+	}
+	return rc;
 }
 /*
  * Callback [i.e: Formatted input consumer] of the sprintf function.

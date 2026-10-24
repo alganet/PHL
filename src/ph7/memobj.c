@@ -460,8 +460,14 @@ static sxi32 MemObjCallClassCastMethod(
 	 * printed "Object" after a caught __toString() throw). */
 	{
 		SyString *pSavedNative = PH7_VmImplicitCallerArm(&(*pVm));
+		ph7_class_instance *pFencedIn = pVm->pFencedExc;
 		sxi32 rc = PH7_VmCallClassMethod(&(*pVm),&(*pThis),pMethod,&(*pResult),0,0);
 		pVm->pNativeFrameName = pSavedNative;
+		if( rc == SXRET_OK && pVm->pFencedExc != 0 && pVm->pFencedExc != pFencedIn ){
+			/* The method threw and a throw fence parked it: a call made from the
+			 * top-level code reports that as a normal return, but it threw */
+			rc = PH7_EXCEPTION;
+		}
 		return rc;
 	}
 }
