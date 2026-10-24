@@ -1031,18 +1031,24 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 			if( iFlags & PHP_PREG_SPLIT_DELIM_CAPTURE ){
 				int g;
 				for( g = 1; g < rc; g++ ){
+					/* every group up to the highest one that matched, a group
+					 * that did not take part included: php writes it as "" (at
+					 * offset -1 under PREG_SPLIT_OFFSET_CAPTURE) unless
+					 * PREG_SPLIT_NO_EMPTY drops it */
 					PCRE2_SIZE gs = ovector[2*g];
 					PCRE2_SIZE ge = ovector[2*g+1];
-					int gLen;
-					if( gs == PCRE2_UNSET ) continue;
-					gLen = (int)(ge - gs);
+					int bUnset = gs == PCRE2_UNSET;
+					int gLen = bUnset ? 0 : (int)(ge - gs);
+					if( bUnset ){
+						gs = 0;
+					}
 					if( !(iFlags & PHP_PREG_SPLIT_NO_EMPTY) || gLen > 0 ){
 						if( iFlags & PHP_PREG_SPLIT_OFFSET_CAPTURE ){
 							ph7_value *pSub = ph7_context_new_array(pCtx);
 							ph7_value *pOff = ph7_context_new_scalar(pCtx);
 							ph7_value_string(pVal, &zSubject[gs], gLen);
 							ph7_array_add_intkey_elem(pSub, 0, pVal);
-							ph7_value_int(pOff, (int)gs);
+							ph7_value_int(pOff, bUnset ? -1 : (int)gs);
 							ph7_array_add_intkey_elem(pSub, 1, pOff);
 							ph7_array_add_elem(pArray, 0, pSub);
 							ph7_context_release_value(pCtx, pSub);
