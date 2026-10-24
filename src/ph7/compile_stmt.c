@@ -842,6 +842,12 @@ static sxi32 GenStateNextChunk(ph7_gen_state *pGen)
 	sxu32 nRawObj;
 	sxu32 nRawLen = 0;
 	sxu32 nObjIdx;
+	if( pGen->pBlockCloser && pGen->pEnd == pGen->pBlockCloser ){
+		/* Not the end of the chunk: the statement was cut at the `}` of the brace
+		 * block around it (PH7_CompileBlock). Whatever wanted more names that brace,
+		 * the token past the slice. */
+		return SXERR_EOF;
+	}
 	/* Consume raw chunks verbatim without any processing until we get
 	 * a PHP block.
 	 */
@@ -1240,6 +1246,30 @@ static sxi32 GenStateEndKeywordSemi(ph7_gen_state *pGen)
  * and this function takes care of generating the appropriate error
  * message.
  */
+/*
+ * The `}` closing the brace block a statement starting at pIn stands in, when the
+ * statement runs into it with no `;` at its own level first; 0 otherwise (a `;`
+ * comes first, or a `)`/`]` the statement did not open, which its own compile
+ * names). Bracket kinds are not matched here: a crossed pair is the scanner's
+ * refusal, reported where the statement meets it.
+ */
+static SyToken * GenStateBlockCloserOf(SyToken *pIn,SyToken *pEnd)
+{
+	sxi32 nDepth = 0;
+	for( ; pIn < pEnd ; pIn++ ){
+		if( pIn->nType & (PH7_TK_OCB|PH7_TK_LPAREN|PH7_TK_OSB) ){
+			nDepth++;
+		}else if( pIn->nType & (PH7_TK_CCB|PH7_TK_RPAREN|PH7_TK_CSB) ){
+			if( nDepth == 0 ){
+				return (pIn->nType & PH7_TK_CCB) ? pIn : 0;
+			}
+			nDepth--;
+		}else if( nDepth == 0 && (pIn->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE sxi32 PH7_CompileBlock(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxi32 nKeywordEnd    /* EOF-keyword [i.e: endif;endfor;...]. 0 (zero) otherwise */
@@ -1274,8 +1304,23 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 				pGen->pIn++;
 				break;
 			}
-			/* Compile a single statement */
-			rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT);
+			/* Compile a single statement, cut at this block's `}` when it reaches it
+			 * with no `;` of its own: the statement ends there for every handler,
+			 * and the missing `;` is named at the brace (GenStateCompileChunk). */
+			{
+				SyToken *pCloser = GenStateBlockCloserOf(pGen->pIn,pGen->pEnd);
+				SyToken *pSaveEnd = pGen->pEnd;
+				SyToken *pSaveCloser = pGen->pBlockCloser;
+				if( pCloser ){
+					pGen->pEnd = pCloser;
+					pGen->pBlockCloser = pCloser;
+				}
+				rc = GenStateCompileChunk(&(*pGen),PH7_COMPILE_SINGLE_STMT);
+				if( pCloser && pGen->pEnd == pCloser ){
+					pGen->pEnd = pSaveEnd;
+				}
+				pGen->pBlockCloser = pSaveCloser;
+			}
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -6212,7 +6257,10 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 			}
 			if( rc == SXERR_EOF ){
 				/* The input ended inside the switch */
-				if( nToken == PH7_TK_CCB ){
+				if( pGen->pBlockCloser && pGen->pEnd == pGen->pBlockCloser ){
+					/* Not the input: the `}` of the brace block around the switch */
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pBlockCloser,pGen->pCurrent->zInnerTail);
+				}else if( nToken == PH7_TK_CCB ){
 					rc = GenStateUnclosedBrace(&(*pGen),nOpenLine);
 				}else{
 					rc = PH7_GenCompileError(&(*pGen),E_PARSE,

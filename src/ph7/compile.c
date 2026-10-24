@@ -5809,6 +5809,7 @@ PH7_PRIVATE void GenStateEmitTick(ph7_gen_state *pGen)
 	}
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_TICKS,pGen->nTicks,0,0,0);
 }
+static SyToken * GenStateBlockCloserAhead(ph7_gen_state *pGen);
 static int GenStateTokenOpensNoStatement(SyToken *pTok);
 PH7_PRIVATE sxi32 GenStateCompileChunk(
 	ph7_gen_state *pGen, /* Code generator state */
@@ -6077,6 +6078,22 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				/* (GenStateAtChunkEof already answered no for a NULL token set.) */
 				/* Ran out of input with the statement still open. */
 				rc = PH7_GenSyntaxError(&(*pGen),0,GenStateEofExpecting(pStmtStart,&pGen->pIn[-1]));
+				if( rc == SXERR_ABORT ){
+					break;
+				}
+			}else if( !bTerminated && bStmtWantsSemi && pGen->pIn > pStmtStart
+			 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == 1))
+			 && GenStateBlockCloserAhead(&(*pGen)) ){
+				if( pGen->bFatalHeld ){
+					/* php had not got as far as compiling (`{ break }` outside a
+					 * loop): the missing `;` is the file's error */
+					pGen->bFatalArmed = 1;
+				}
+				/* The statement ran into the `}` that closes its block, no `;`
+				 * between: php's parser names the brace, wanting what the
+				 * statement takes (`;` after a return, `,` or `;` after an echo). */
+				rc = PH7_GenSyntaxError(&(*pGen),GenStateBlockCloserAhead(&(*pGen)),
+					GenStateEofExpecting(pStmtStart,&pGen->pIn[-1]));
 				if( rc == SXERR_ABORT ){
 					break;
 				}
@@ -7131,6 +7148,20 @@ static int GenStateTokenOpensNoStatement(SyToken *pTok)
 		 && SyMemcmp(SyStringData(&pTok->sData),azNever[n],SyStringLength(&pTok->sData)) == 0 ){
 			return 1;
 		}
+	}
+	return 0;
+}
+/*
+ * The `}` the statement just compiled ran into with no `;` (PH7_CompileBlock cut
+ * it there), or 0.
+ */
+static SyToken * GenStateBlockCloserAhead(ph7_gen_state *pGen)
+{
+	if( pGen->pBlockCloser == 0 ){
+		return 0;
+	}
+	if( pGen->pIn == pGen->pBlockCloser || (pGen->pIn >= pGen->pEnd && pGen->pEnd == pGen->pBlockCloser) ){
+		return pGen->pBlockCloser;
 	}
 	return 0;
 }

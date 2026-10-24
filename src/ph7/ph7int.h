@@ -1339,6 +1339,9 @@ struct ph7_gen_state
 	sxu32 nChunkEofLine;     /* Line the chunk's end-of-input sits on -- its last line, which is
 	                          * NOT the last TOKEN's line when trailing blank lines follow. php
 	                          * reports `unexpected end of file` at the former. */
+	SyToken *pBlockCloser;   /* The `}` of the brace block the statement being compiled was cut
+	                          * at (PH7_CompileBlock): a statement with no `;` before it is php's
+	                          * parse error AT that brace. 0 outside such a statement. */
 	sxi32 nBraceNet;         /* `{` minus `}` over every chunk of the unit tokenized so far.
 	                          * php's scanner refuses a `{` still open at the end of the file
 	                          * ahead of whatever statement its parser was inside. */
