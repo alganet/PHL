@@ -2518,6 +2518,7 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 #define HASHMAP_UVAR_VAL_NONE   0 /* values ignored (key-only compare) */
 #define HASHMAP_UVAR_VAL_STRING 1 /* php's (string)$a === (string)$b (HashmapValueStrEq) */
 #define HASHMAP_UVAR_VAL_USER   2 /* values equal when the user value callback answers 0 */
+#define HASHMAP_UVAR_VAL_STRCMP 3 /* php's string ORDER (HashmapValueStrCmp): array_intersect() */
 /* Initialize pOut from a node's key (int or string), for handing to a key callback. */
 static void HashmapInitNodeKey(ph7_vm *pVm,ph7_hashmap_node *pNode,ph7_value *pOut)
 {
@@ -2641,6 +2642,7 @@ struct HashmapUVarCmp {
 	ph7_context *pCtx;
 	ph7_value *pCb;   /* The user callback, or 0 for php's own value comparison */
 	int bKey;         /* Compare the entries' KEYS rather than their values */
+	int bOrder;       /* php's own value comparison answers an ORDER, not just equality */
 	sxi32 *pRc;       /* Shared latch: the first non-OK status either one raised */
 };
 /*
@@ -2672,6 +2674,17 @@ static sxi32 HashmapUVarCmpNode(ph7_hashmap_node *pA,ph7_hashmap_node *pB,void *
 		ph7_value *pV2 = HashmapExtractNodeValue(pB);
 		if( pV1 == 0 || pV2 == 0 ){
 			return 0;
+		}
+		if( pCmp->pCb == 0 && pCmp->bOrder ){
+			/* array_intersect(): php sorts and merges by string order */
+			sxi32 rcStr = SXRET_OK;
+			iCmp = (int)HashmapValueStrCmp(pV1,pV2,&rcStr);
+			if( rcStr != SXRET_OK ){
+				pCmp->pCtx->nThrowRc = rcStr;
+				*pCmp->pRc = rcStr;
+				return 0;
+			}
+			return (sxi32)iCmp;
 		}
 		if( pCmp->pCb == 0 ){
 			/* php's (string)$a === (string)$b. Only the _assoc members reach
@@ -2713,6 +2726,19 @@ static void HashmapUVarRelease(ph7_vm *pVm,HashmapUVarList *aList,int nList)
 	}
 	SyMemBackendFree(&pVm->sAllocator,(void *)aList);
 }
+/* php's zend_argument_type_error for an operand that is not an array */
+static int HashmapUVarNotArray(ph7_context *pCtx,const char *zFunc,int i,ph7_value *pArg)
+{
+	char zGiven[64];
+	if( i == 0 ){
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #1 ($array) must be of type array, %s given",
+			zFunc,VmValueGivenName(pArg,zGiven,sizeof(zGiven)));
+	}
+	return PH7_VmThrowException(pCtx,"TypeError",
+		"%s(): Argument #%d must be of type array, %s given",
+		zFunc,i + 1,VmValueGivenName(pArg,zGiven,sizeof(zGiven)));
+}
 /*
  * The shared worker: validation, the degenerate no-comparand shortcut, and the
  * keep/drop loop. php's validation ORDER, pinned by probe: the arity check,
@@ -2729,7 +2755,6 @@ static int HashmapUVariant(
 	int iValRule        /* HASHMAP_UVAR_VAL_* */
 	)
 {
-	char zGiven[64];
 	ph7_value *pKeyCb = 0,*pValCb = 0;
 	ph7_value *pArray;
 	int nCb,i;
@@ -2738,8 +2763,8 @@ static int HashmapUVariant(
 	if( nArg < 1 + nCb ){
 		return PH7_VmThrowException(pCtx,
 			"ArgumentCountError",
-			"%s() expects at least %d arguments, %d given",
-			zFunc,1 + nCb,nArg
+			"%s() expects at least %d argument%s, %d given",
+			zFunc,1 + nCb,nCb ? "s" : "",nArg
 			);
 	}
 	if( iValRule == HASHMAP_UVAR_VAL_USER ){
@@ -2754,26 +2779,25 @@ static int HashmapUVariant(
 		rcCb = PH7_CheckCallbackArg(pCtx,pKeyCb,nArg,0,FALSE);
 		if( rcCb != PH7_OK ){ return rcCb; }
 	}
-	if( !ph7_value_is_array(apArg[0]) ){
-		return PH7_VmThrowException(pCtx,
-			"TypeError",
-			"%s(): Argument #1 ($array) must be of type array, %s given",
-			zFunc,VmValueGivenName(apArg[0],zGiven,sizeof(zGiven))
-			);
-	}
-	for( i = 1 ; i < nArg - nCb ; i++ ){
-		if( !ph7_value_is_array(apArg[i]) ){
-			return PH7_VmThrowException(pCtx,
-				"TypeError",
-				"%s(): Argument #%d must be of type array, %s given",
-				zFunc,i + 1,VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
-				);
+	if( iKeyRule == HASHMAP_UVAR_KEY_EXACT ){
+		/* php's key-hash pair checks every array up front, and with nothing to
+		 * compare against answers the first as it stands. The merge members
+		 * below do neither: php sorts each operand as it type-checks it, so an
+		 * earlier array is sorted (and converted, or called back on) before a
+		 * later non-array is refused, and a lone array is still sorted and
+		 * walked. */
+		if( !ph7_value_is_array(apArg[0]) ){
+			return HashmapUVarNotArray(pCtx,zFunc,0,apArg[0]);
 		}
-	}
-	if( nArg == 1 + nCb ){
-		/* No array to compare against: php answers the first array as-is. */
-		ph7_result_value(pCtx,apArg[0]);
-		return PH7_OK;
+		for( i = 1 ; i < nArg - nCb ; i++ ){
+			if( !ph7_value_is_array(apArg[i]) ){
+				return HashmapUVarNotArray(pCtx,zFunc,i,apArg[i]);
+			}
+		}
+		if( nArg == 1 + nCb ){
+			ph7_result_value(pCtx,apArg[0]);
+			return PH7_OK;
+		}
 	}
 	/* Create the result array */
 	pArray = ph7_context_new_array(pCtx);
@@ -2838,10 +2862,12 @@ static int HashmapUVariant(
 		sKeyCmp.pCtx = pCtx;
 		sKeyCmp.pCb = ( iKeyRule == HASHMAP_UVAR_KEY_USER ) ? pKeyCb : 0;
 		sKeyCmp.bKey = 1;
+		sKeyCmp.bOrder = 0;
 		sKeyCmp.pRc = &rcLatch;
 		sDataCmp.pCtx = pCtx;
 		sDataCmp.pCb = ( iValRule == HASHMAP_UVAR_VAL_USER ) ? pValCb : 0;
 		sDataCmp.bKey = 0;
+		sDataCmp.bOrder = ( iValRule == HASHMAP_UVAR_VAL_STRCMP );
 		sDataCmp.pRc = &rcLatch;
 		aList = (HashmapUVarList *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nList * sizeof(HashmapUVarList));
 		if( aList == 0 ){
@@ -2852,8 +2878,14 @@ static int HashmapUVariant(
 		/* Flatten and sort every operand, php's "create and sort list with
 		 * pointers to the hash buckets" pass. */
 		for( i = 0 ; i < nList ; i++ ){
-			ph7_hashmap *pMap = (ph7_hashmap *)apArg[i]->x.pOther;
-			sxu32 n = pMap->nEntry;
+			ph7_hashmap *pMap;
+			sxu32 n;
+			if( !ph7_value_is_array(apArg[i]) ){
+				HashmapUVarRelease(pVm,aList,nList);
+				return HashmapUVarNotArray(pCtx,zFunc,i,apArg[i]);
+			}
+			pMap = (ph7_hashmap *)apArg[i]->x.pOther;
+			n = pMap->nEntry;
 			pMap->iRef++; /* Lent for the duration: see the note above */
 			aList[i].pMap = pMap;
 			if( n > 0 ){
@@ -2986,7 +3018,9 @@ static int HashmapUVariant(
 			}
 		}else{
 			/* php's php_array_intersect() merge: every list advances in step and
-			 * an entry survives only where all of them meet. */
+			 * an entry survives only where all of them meet. Its `c` starts at 0
+			 * and is carried across entries: a lone array is "in all of them". */
+			c = 0;
 			while( aList[0].iCur < aList[0].nEntry ){
 				/* php holds ONE live comparison callback and swaps it as the
 				 * merge alternates between key and value, restoring the key one
@@ -3403,97 +3437,13 @@ PH7_PRIVATE int ph7_hashmap_diff_key(ph7_context *pCtx,int nArg,ph7_value **apAr
  */
 PH7_PRIVATE int ph7_hashmap_intersect(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	char zGiven[64];
-	ph7_hashmap_node *pEntry;
-	ph7_hashmap *pSrc,*pMap;
-	ph7_value *pArray;
-	ph7_value *pVal;
-	sxi32 rc;
-	sxu32 n;
-	int i;
-	if( nArg < 1 ){
-		return PH7_VmThrowException(pCtx,
-			"ArgumentCountError",
-			"array_intersect() expects at least 1 argument, %d given",
-			nArg
-			);
-	}
-	if( !ph7_value_is_array(apArg[0]) ){
-		return PH7_VmThrowException(pCtx,
-			"TypeError",
-			"array_intersect(): Argument #1 ($array) must be of type array, %s given",
-			VmValueGivenName(apArg[0],zGiven,sizeof(zGiven))
-			);
-	}
-	for( i = 1 ; i < nArg ; i++ ){
-		if( !ph7_value_is_array(apArg[i]) ){
-			return PH7_VmThrowException(pCtx,
-				"TypeError",
-				"array_intersect(): Argument #%d must be of type array, %s given",
-				i + 1,
-				VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
-				);
-		}
-	}
-	if( nArg == 1 ){
-		/* Return the first array since we cannot perform a diff */
-		ph7_result_value(pCtx,apArg[0]);
-		return PH7_OK;
-	}
-	/* Create a new array */
-	pArray = ph7_context_new_array(pCtx);
-	if( pArray == 0 ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
-	}
-	/* Same pre-pass as array_diff: php's sort of every input array is what
-	 * converts each element once (see HashmapStringifyElems). */
-	for( i = 0 ; i < nArg ; i++ ){
-		sxi32 rcStr = HashmapStringifyElems((ph7_hashmap *)apArg[i]->x.pOther);
-		if( rcStr != SXRET_OK ){
-			pCtx->nThrowRc = rcStr;
-			return rcStr;
-		}
-	}
-	/* Point to the internal representation of the source hashmap */
-	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
-	/* Perform the intersection */
-	pEntry = pSrc->pFirst;
-	n = pSrc->nEntry;
-	for(;;){
-		if( n < 1 ){
-			break;
-		}
-		/* Extract the node value */
-		pVal = HashmapExtractNodeValue(pEntry);
-		if( pVal ){
-			for( i = 1 ; i < nArg ; i++ ){
-				sxi32 rcStr;
-				/* Point to the internal representation of the hashmap */
-				pMap = (ph7_hashmap *)apArg[i]->x.pOther;
-				/* Perform the lookup */
-				rc = HashmapFindStringValue(pMap,pVal,0,&rcStr);
-				if( rcStr != SXRET_OK ){
-					pCtx->nThrowRc = rcStr;
-					return rcStr;
-				}
-				if( rc != SXRET_OK ){
-					/* Value does not exist */
-					break;
-				}
-			}
-			if( i >= nArg ){
-				/* Perform the insertion */
-				HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
-			}
-		}
-		/* Point to the next entry */
-		pEntry = pEntry->pPrev; /* Reverse link */
-		n--;
-	}
-	/* Return the freshly created array */
-	ph7_result_value(pCtx,pArray);
-	return PH7_OK;
+	/* php's php_array_intersect(): every operand sorted by string order, then
+	 * merged. Its comparison renders a non-string on EVERY call, so the
+	 * number of "Array to string conversion" warnings, and of __toString()
+	 * calls, is the sort's and the merge's comparison count -- the engine the
+	 * callback members share reproduces both. */
+	return HashmapUVariant(pCtx,nArg,apArg,"array_intersect",TRUE,
+		HASHMAP_UVAR_KEY_ANY,HASHMAP_UVAR_VAL_STRCMP);
 }
 /*
  * array array_intersect_assoc(array $array1 ,array $array2,...)

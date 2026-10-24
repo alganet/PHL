@@ -1256,6 +1256,43 @@ PH7_PRIVATE int HashmapValueStrEq(ph7_value *pA,ph7_value *pB,int bUserVisible,s
 	return bEq;
 }
 /*
+ * php's string_compare_function, the ORDER array_intersect() sorts and merges
+ * by: two strings compare as they stand, anything else is rendered -- user-
+ * visibly, so an array warns and a __toString() runs -- on EVERY comparison,
+ * which is how often php converts. Byte order, then the shorter first. Works
+ * on copies, as HashmapValueStrEq does.
+ */
+PH7_PRIVATE sxi32 HashmapValueStrCmp(ph7_value *pA,ph7_value *pB,sxi32 *pRc)
+{
+	ph7_value sA,sB;
+	sxu32 nA,nB;
+	sxi32 rc,iCmp = 0;
+	*pRc = SXRET_OK;
+	PH7_MemObjInit(pA->pVm,&sA);
+	PH7_MemObjInit(pA->pVm,&sB);
+	PH7_MemObjLoad(pA,&sA);
+	PH7_MemObjLoad(pB,&sB);
+	rc = (sA.iFlags & MEMOBJ_STRING) ? SXRET_OK : PH7_MemObjToStringUV(&sA);
+	if( rc == SXRET_OK && (sB.iFlags & MEMOBJ_STRING) == 0 ){
+		rc = PH7_MemObjToStringUV(&sB);
+	}
+	if( rc != SXRET_OK ){
+		*pRc = rc;
+	}else{
+		nA = SyBlobLength(&sA.sBlob);
+		nB = SyBlobLength(&sB.sBlob);
+		if( nA > 0 && nB > 0 ){
+			iCmp = SyMemcmp(SyBlobData(&sA.sBlob),SyBlobData(&sB.sBlob),nA < nB ? nA : nB);
+		}
+		if( iCmp == 0 ){
+			iCmp = nA < nB ? -1 : (nA > nB ? 1 : 0);
+		}
+	}
+	PH7_MemObjRelease(&sA);
+	PH7_MemObjRelease(&sB);
+	return iCmp;
+}
+/*
  * Run the USER-VISIBLE string coercion over every element of pMap once, in
  * insertion order, discarding the result: php's array_diff/array_intersect sort
  * each input array, which converts every element exactly once, so this is where
