@@ -2397,19 +2397,50 @@ PH7_PRIVATE int ph7_hashmap_search(ph7_context *pCtx,int nArg,ph7_value **apArg)
  *  Returns an array containing all the entries from array1 that
  *  are not present in any of the other arrays.
  */
-PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/* php's zval_get_tmp_string, user-visibly (an array warns, a __toString()
+ * runs, a not-stringable object throws), on a COPY: these are live elements. */
+static sxi32 HashmapDiffRender(ph7_value *pVal,ph7_value *pOut)
+{
+	PH7_MemObjInit(pVal->pVm,pOut);
+	PH7_MemObjLoad(pVal,pOut);
+	if( (pOut->iFlags & MEMOBJ_STRING) == 0 ){
+		return PH7_MemObjToStringUV(pOut);
+	}
+	return SXRET_OK;
+}
+static int HashmapDiffNotArray(ph7_context *pCtx,int i,ph7_value *pArg)
 {
 	char zGiven[64];
+	if( i == 0 ){
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"array_diff(): Argument #1 ($array) must be of type array, %s given",
+			VmValueGivenName(pArg,zGiven,sizeof(zGiven)));
+	}
+	return PH7_VmThrowException(pCtx,"TypeError",
+		"array_diff(): Argument #%d must be of type array, %s given",
+		i + 1,VmValueGivenName(pArg,zGiven,sizeof(zGiven)));
+}
+/*
+ * php's own array_diff(), which is none of the sort-and-merge members: each
+ * value is rendered as a string exactly where php renders it, and that is
+ * observable (an array element's warning, a __toString() call):
+ *   - $array1 empty: nothing is rendered, the others are only type-checked;
+ *   - $array1 of ONE value: it is rendered once, then the others' values in
+ *     order until one equals it -- the first match stops the rendering;
+ *   - otherwise: with nothing in the others, $array1 comes back untouched and
+ *     nothing is rendered; else every value of the others, in order, goes into
+ *     an exclusion set, and then each value of $array1 is rendered and looked
+ *     up.
+ */
+PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
 	ph7_hashmap_node *pEntry;
-	ph7_hashmap *pSrc,*pMap;
-	ph7_value *pArray;
-	ph7_value *pVal;
+	ph7_hashmap *pSrc;
+	ph7_value *pArray,*pVal,sStr;
+	sxu32 n,nTotal;
 	sxi32 rc;
-	sxu32 n;
 	int i;
-	/* Validate arguments to mimic PHP behaviour. Earlier versions simply
-	 * returned NULL when the caller passed invalid parameters which made
-	 * debugging difficult. */
 	if( nArg < 1 ){
 		return PH7_VmThrowException(pCtx,
 			"ArgumentCountError",
@@ -2418,83 +2449,160 @@ PH7_PRIVATE int ph7_hashmap_diff(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			);
 	}
 	if( !ph7_value_is_array(apArg[0]) ){
-		return PH7_VmThrowException(pCtx,
-			"TypeError",
-			"array_diff(): Argument #1 ($array) must be of type array, %s given",
-			VmValueGivenName(apArg[0],zGiven,sizeof(zGiven))
-			);
+		return HashmapDiffNotArray(pCtx,0,apArg[0]);
 	}
-	for(i = 1 ; i < nArg ; i++){
+	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
+	if( pSrc->nEntry <= 1 ){
+		ph7_value sSearch;
+		int bFound = 0;
+		PH7_MemObjInit(pCtx->pVm,&sSearch);   /* seeded: cl proves no write through the render below */
+		pVal = pSrc->nEntry ? HashmapExtractNodeValue(pSrc->pFirst) : 0;
+		if( pVal ){
+			rc = HashmapDiffRender(pVal,&sSearch);
+			if( rc != SXRET_OK ){
+				PH7_MemObjRelease(&sSearch);
+				pCtx->nThrowRc = rc;
+				return rc;
+			}
+		}
+		for( i = 1 ; i < nArg ; i++ ){
+			ph7_hashmap *pMap;
+			if( !ph7_value_is_array(apArg[i]) ){
+				if( pVal ){
+					PH7_MemObjRelease(&sSearch);
+				}
+				return HashmapDiffNotArray(pCtx,i,apArg[i]);
+			}
+			if( pVal == 0 || bFound ){
+				continue;
+			}
+			pMap = (ph7_hashmap *)apArg[i]->x.pOther;
+			pEntry = pMap->pFirst;
+			for( n = pMap->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
+				ph7_value *pOther = HashmapExtractNodeValue(pEntry);
+				if( pOther == 0 ){
+					continue;
+				}
+				rc = HashmapDiffRender(pOther,&sStr);
+				if( rc != SXRET_OK ){
+					PH7_MemObjRelease(&sStr);
+					PH7_MemObjRelease(&sSearch);
+					pCtx->nThrowRc = rc;
+					return rc;
+				}
+				bFound = SyBlobLength(&sStr.sBlob) == SyBlobLength(&sSearch.sBlob)
+				      && ( SyBlobLength(&sStr.sBlob) == 0
+				        || SyMemcmp(SyBlobData(&sStr.sBlob),SyBlobData(&sSearch.sBlob),SyBlobLength(&sStr.sBlob)) == 0 );
+				PH7_MemObjRelease(&sStr);
+				if( bFound ){
+					break;
+				}
+			}
+		}
+		if( pVal ){
+			PH7_MemObjRelease(&sSearch);
+		}
+		if( pVal && !bFound ){
+			ph7_result_value(pCtx,apArg[0]);
+			return PH7_OK;
+		}
+		pArray = ph7_context_new_array(pCtx);
+		if( pArray == 0 ){
+			ph7_result_null(pCtx);
+			return PH7_OK;
+		}
+		ph7_result_value(pCtx,pArray);
+		return PH7_OK;
+	}
+	nTotal = 0;
+	for( i = 1 ; i < nArg ; i++ ){
 		if( !ph7_value_is_array(apArg[i]) ){
-			return PH7_VmThrowException(pCtx,
-				"TypeError",
-				"array_diff(): Argument #%d must be of type array, %s given",
-				i + 1,
-				VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
-				);
+			return HashmapDiffNotArray(pCtx,i,apArg[i]);
 		}
+		nTotal += ((ph7_hashmap *)apArg[i]->x.pOther)->nEntry;
 	}
-	/* php sorts every input array before diffing, which string-coerces each
-	 * element exactly once — that is where its "Array to string conversion"
-	 * warnings come from, and why a not-stringable object throws even when an
-	 * earlier element already matched. Do that pass first, USER-VISIBLY, so the
-	 * comparisons below can render silently (see HashmapValueStrEq).
-	 * It runs BEFORE the one-argument shortcut on purpose: php sorts even then,
-	 * so `array_diff([[1]])` warns while `array_intersect([[1]])` — whose sort php
-	 * skips — does not. Asymmetric, and matched deliberately. */
-	for( i = 0 ; i < nArg ; i++ ){
-		sxi32 rcStr = HashmapStringifyElems((ph7_hashmap *)apArg[i]->x.pOther);
-		if( rcStr != SXRET_OK ){
-			pCtx->nThrowRc = rcStr;
-			return rcStr;
-		}
-	}
-	if( nArg == 1 ){
-		/* Return the first array since we cannot perform a diff */
+	if( nTotal == 0 ){
 		ph7_result_value(pCtx,apArg[0]);
 		return PH7_OK;
 	}
-	/* Create a new array */
 	pArray = ph7_context_new_array(pCtx);
 	if( pArray == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	/* Point to the internal representation of the source hashmap */
-	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
-	/* Perform the diff */
-	pEntry = pSrc->pFirst;
-	n = pSrc->nEntry;
-	for(;;){
-		if( n < 1 ){
-			break;
-		}
-		/* Extract the node value */
-		pVal = HashmapExtractNodeValue(pEntry);
-		if( pVal ){
-			for( i = 1 ; i < nArg ; i++ ){
-				sxi32 rcStr;
-				/* Point to the internal representation of the hashmap */
-				pMap = (ph7_hashmap *)apArg[i]->x.pOther;
-				/* Perform the lookup */
-				rc = HashmapFindStringValue(pMap,pVal,0,&rcStr);
-				if( rcStr != SXRET_OK ){
-					pCtx->nThrowRc = rcStr;
-					return rcStr;
+	{
+		/* The exclusion set: every rendering goes into one blob first and the
+		 * set points into it once it has stopped growing (SyHash keeps the
+		 * caller's key pointer). */
+		SyBlob sKeys;
+		SySet aSpan;
+		SyHash hExclude;
+		sxu32 aOne[2],*aAll,k;
+		static const char zNone[] = "";
+		SyBlobInit(&sKeys,&pVm->sAllocator);
+		SySetInit(&aSpan,&pVm->sAllocator,sizeof(aOne));
+		rc = SXRET_OK;
+		for( i = 1 ; i < nArg && rc == SXRET_OK ; i++ ){
+			ph7_hashmap *pMap = (ph7_hashmap *)apArg[i]->x.pOther;
+			pEntry = pMap->pFirst;
+			for( n = pMap->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
+				ph7_value *pOther = HashmapExtractNodeValue(pEntry);
+				if( pOther == 0 ){
+					continue;
 				}
+				rc = HashmapDiffRender(pOther,&sStr);
 				if( rc == SXRET_OK ){
-					/* Value exist */
+					aOne[0] = SyBlobLength(&sKeys);
+					aOne[1] = SyBlobLength(&sStr.sBlob);
+					if( aOne[1] > 0 ){
+						SyBlobAppend(&sKeys,SyBlobData(&sStr.sBlob),aOne[1]);
+					}
+					SySetPut(&aSpan,(const void *)aOne);
+				}
+				PH7_MemObjRelease(&sStr);
+				if( rc != SXRET_OK ){
 					break;
 				}
 			}
-			if( i >= nArg ){
-				/* Perform the insertion */
-				HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
+		}
+		if( rc != SXRET_OK ){
+			SySetRelease(&aSpan);
+			SyBlobRelease(&sKeys);
+			pCtx->nThrowRc = rc;
+			return rc;
+		}
+		SyHashInitSized(&hExclude,&pVm->sAllocator,0,0,SySetUsed(&aSpan));
+		aAll = (sxu32 *)SySetBasePtr(&aSpan);
+		for( k = 0 ; k < SySetUsed(&aSpan) ; k++ ){
+			const char *zKey = aAll[2*k+1] ? (const char *)SyBlobData(&sKeys) + aAll[2*k] : zNone;
+			if( SyHashGet(&hExclude,(const void *)zKey,aAll[2*k+1]) == 0 ){
+				SyHashInsert(&hExclude,(const void *)zKey,aAll[2*k+1],0);
 			}
 		}
-		/* Point to the next entry */
-		pEntry = pEntry->pPrev; /* Reverse link */
-		n--;
+		pEntry = pSrc->pFirst;
+		for( n = pSrc->nEntry ; n > 0 && pEntry ; n-- , pEntry = pEntry->pPrev ){
+			pVal = HashmapExtractNodeValue(pEntry);
+			if( pVal == 0 ){
+				continue;
+			}
+			rc = HashmapDiffRender(pVal,&sStr);
+			if( rc != SXRET_OK ){
+				PH7_MemObjRelease(&sStr);
+				break;
+			}
+			if( SyHashGet(&hExclude,SyBlobLength(&sStr.sBlob) ? SyBlobData(&sStr.sBlob) : (const void *)zNone,
+			              SyBlobLength(&sStr.sBlob)) == 0 ){
+				HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
+			}
+			PH7_MemObjRelease(&sStr);
+		}
+		SyHashRelease(&hExclude);
+		SySetRelease(&aSpan);
+		SyBlobRelease(&sKeys);
+		if( rc != SXRET_OK ){
+			pCtx->nThrowRc = rc;
+			return rc;
+		}
 	}
 	/* Return the freshly created array */
 	ph7_result_value(pCtx,pArray);

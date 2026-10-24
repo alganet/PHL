@@ -1202,13 +1202,10 @@ PH7_PRIVATE int HashmapFindValue(
  * ARRAY element warns "Array to string conversion", an object with no
  * __toString() throws the catchable "could not be converted to string" Error,
  * reported through *pRc so the builtin answers the throw instead of a result),
- * FALSE renders silently. The two diff families need different answers there:
- * the _assoc pair converts LAZILY, only when a key matched, so it coerces
- * user-visibly right here; array_diff/array_intersect convert every element of
- * every input array up front (php sorts them), so those pre-pass with
- * HashmapStringifyElems and compare silently afterwards — which is what makes
- * the warning COUNT and the "throws even though an earlier element matched"
- * behaviour come out php-exact.
+ * FALSE renders silently. The _assoc pair converts LAZILY, only when a key
+ * matched, so it coerces user-visibly right here; array_diff() renders each
+ * value where php does (see ph7_hashmap_diff) and array_intersect() on every
+ * comparison of its sort (HashmapValueStrCmp).
  *
  * Both operands are coerced on COPIES: these are live array elements, and a
  * diff must not rewrite the caller's array.
@@ -1291,71 +1288,6 @@ PH7_PRIVATE sxi32 HashmapValueStrCmp(ph7_value *pA,ph7_value *pB,sxi32 *pRc)
 	PH7_MemObjRelease(&sA);
 	PH7_MemObjRelease(&sB);
 	return iCmp;
-}
-/*
- * Run the USER-VISIBLE string coercion over every element of pMap once, in
- * insertion order, discarding the result: php's array_diff/array_intersect sort
- * each input array, which converts every element exactly once, so this is where
- * their "Array to string conversion" warnings and their not-stringable-object
- * Error come from. Doing it as a pre-pass is what lets
- * array_diff([1,2],[1,new P()]) throw the way php's does even though the first
- * element already matched. Returns the throw status, SXRET_OK otherwise.
- */
-PH7_PRIVATE sxi32 HashmapStringifyElems(ph7_hashmap *pMap)
-{
-	ph7_hashmap_node *pEntry = pMap->pFirst;
-	sxu32 n = pMap->nEntry;
-	while( n > 0 && pEntry ){
-		ph7_value *pVal = HashmapExtractNodeValue(pEntry);
-		if( pVal && (pVal->iFlags & MEMOBJ_STRING) == 0 ){
-			ph7_value sTmp;
-			sxi32 rc;
-			PH7_MemObjInit(pMap->pVm,&sTmp);
-			PH7_MemObjLoad(pVal,&sTmp);
-			rc = PH7_MemObjToStringUV(&sTmp);
-			PH7_MemObjRelease(&sTmp);
-			if( rc != SXRET_OK ){
-				return rc;
-			}
-		}
-		pEntry = pEntry->pPrev; /* Reverse link — insertion order */
-		n--;
-	}
-	return SXRET_OK;
-}
-/*
- * Perform a linear search on a given hashmap, comparing values the way
- * array_diff()/array_intersect() do (see HashmapValueStrEq). Writes a pointer to
- * the target node on success; SXERR_NOTFOUND otherwise, with *pRc carrying the
- * status of a coercion that threw.
- */
-PH7_PRIVATE int HashmapFindStringValue(
-	ph7_hashmap *pMap,   /* Target hashmap */
-	ph7_value *pNeedle,  /* Lookup value */
-	ph7_hashmap_node **ppNode, /* OUT: target node on success */
-	sxi32 *pRc           /* OUT: coercion status */
-	)
-{
-	ph7_hashmap_node *pEntry = pMap->pFirst;
-	sxu32 n = pMap->nEntry;
-	*pRc = SXRET_OK;
-	while( n > 0 && pEntry ){
-		ph7_value *pVal = HashmapExtractNodeValue(pEntry);
-		if( pVal ){
-			if( HashmapValueStrEq(pNeedle,pVal,/*bUserVisible*/0,pRc) ){
-				if( ppNode ){
-					*ppNode = pEntry;
-				}
-				return SXRET_OK;
-			}
-			if( *pRc != SXRET_OK ){
-				return SXERR_NOTFOUND;
-			}
-		}
-		pEntry = pEntry->pPrev; /* Reverse link */
-		n--;
-	}
-	return SXERR_NOTFOUND;
 }
 /*
  * Compare two hashmaps.
