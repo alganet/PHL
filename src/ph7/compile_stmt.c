@@ -4008,15 +4008,25 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 	 * to a following segment is not a separator token any more (the lexer hands
 	 * it over as php's bare T_NS_SEPARATOR), so `namespace A\ B;` and `A\;` stop
 	 * here and are named below the way php names them. */
-	while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) ){
-		if( pGen->pIn->nType & PH7_TK_NSSEP ){
-			if( SyBlobLength(&sName) > 0 ){
-				SyBlobAppend(&sName,"\\",1);
+	{
+		int bWantSegment = 1; /* a name segment may only open the path or follow a `\` */
+		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			if( pGen->pIn->nType & PH7_TK_NSSEP ){
+				if( SyBlobLength(&sName) > 0 ){
+					SyBlobAppend(&sName,"\\",1);
+				}
+				bWantSegment = 1;
+			}else{
+				if( !bWantSegment ){
+					/* `namespace namespace N;`: a second name with no separator
+					 * before it is the token php's parser stops on, below */
+					break;
+				}
+				SyBlobAppend(&sName,pGen->pIn->sData.zString,pGen->pIn->sData.nByte);
+				bWantSegment = 0;
 			}
-		}else{
-			SyBlobAppend(&sName,pGen->pIn->sData.zString,pGen->pIn->sData.nByte);
+			pGen->pIn++;
 		}
-		pGen->pIn++;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_OCB)) == 0 ){
 		/* The shared helper names the token as php does: a variable WITH its name
@@ -4026,6 +4036,14 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 	}
 	bBracket = ( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OCB) ) ? 1 : 0;
+	if( SyBlobLength(&sName) == sizeof("namespace")-1
+	 && SyStrnicmp((const char *)SyBlobData(&sName),"namespace",sizeof("namespace")-1) == 0 ){
+		/* php's zend_compile_namespace refuses the one name its own keyword spells */
+		rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Cannot use '%.*s' as namespace name",
+			(int)SyBlobLength(&sName),(const char *)SyBlobData(&sName));
+		SyBlobRelease(&sName);
+		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+	}
 	/* php's zend_compile_namespace, in its order: the two forms never mix in one
 	 * file, a block never nests, and the FIRST declaration of either form must be
 	 * the first statement -- declares and empty statements aside. */
