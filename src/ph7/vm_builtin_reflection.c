@@ -5796,33 +5796,176 @@ static int ReflectNoLazy(ph7_context *pCtx, const char *zWho)
 		SXUNUSED(apArg); \
 		return ReflectNoLazy(pCtx, TEXT); \
 	}
-REFLECT_NO_LAZY(vm_builtin_ReflectionClass_newLazyGhost,"ReflectionClass::newLazyGhost()")
 REFLECT_NO_LAZY(vm_builtin_ReflectionClass_newLazyProxy,"ReflectionClass::newLazyProxy()")
-REFLECT_NO_LAZY(vm_builtin_ReflectionClass_resetAsLazyGhost,"ReflectionClass::resetAsLazyGhost()")
 REFLECT_NO_LAZY(vm_builtin_ReflectionClass_resetAsLazyProxy,"ReflectionClass::resetAsLazyProxy()")
-/* The four QUERIES answer what is true of a VM with no lazy objects, rather
- * than refusing: an object here is always initialized and never has one. */
-static int vm_builtin_ReflectionClass_getLazyInitializer(ph7_context *pCtx, int nArg, ph7_value **apArg)
+/*
+ * php 8.4's lazy GHOSTS (the core is oo.c's). newLazyGhost() builds the
+ * instance without its constructor and makes every declared slot wait; the
+ * queries answer from the instance's own state. A ghost of an internal class
+ * is refused (stdClass excepted, as php does), and so is an option the ghost
+ * door does not take.
+ */
+static int vm_builtin_ReflectionClass_newLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	ph7_result_null(pCtx);
+	ph7_class *pClass = ReflectClassOf(pCtx);
+	ph7_class_instance *pObj;
+	sxi64 iOpt = nArg > 1 ? ph7_value_to_int64(apArg[1]) : 0;
+	sxi32 rc;
+	if( pClass == 0 || nArg < 1 ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	if( iOpt & ~(sxi64)(PH7_LAZY_SKIP_SERIALIZE|16) ){
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"ReflectionClass::newLazyGhost(): Argument #2 ($options) contains invalid flags");
+	}
+	if( iOpt & 16 ){
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"ReflectionClass::newLazyGhost(): Argument #2 ($options) does not accept ReflectionClass::SKIP_DESTRUCTOR");
+	}
+	if( (pClass->iFlags & PH7_CLASS_INTERNAL) && pClass != pCtx->pVm->pStdClass ){
+		return PH7_VmThrowException(pCtx, "Error",
+			"Cannot make instance of internal class lazy: %z is internal", &pClass->sDisp);
+	}
+	rc = PH7_VmCheckInstantiable(pCtx, pClass);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	if( PH7_VmClassResolving(pClass) ){
+		sxi32 rcMat = PH7_VmMaterializeClassStatics(pCtx->pVm, pClass);
+		if( rcMat != SXRET_OK ){
+			return rcMat;
+		}
+	}
+	pObj = PH7_NewClassInstance(pCtx->pVm, pClass);
+	if( pObj == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	if( PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt) != SXRET_OK ){
+		PH7_ClassInstanceUnref(pObj);
+		return PH7_ContextMemoryError(pCtx);
+	}
+	return ReflectResultObject(pCtx, pObj);
+}
+static ph7_class_instance * ReflectLazyArg(ph7_context *pCtx, int nArg, ph7_value **apArg, const char *zFn, sxi32 *pRc);
+/*
+ * resetAsLazyGhost(): an existing object becomes a ghost. Its destructor runs
+ * first (unless SKIP_DESTRUCTOR), then it goes back to its class defaults --
+ * dynamic properties dropped -- and every declared slot waits for the new
+ * initializer. An object already lazy is php's own refusal.
+ */
+static int vm_builtin_ReflectionClass_resetAsLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	sxi64 iOpt = nArg > 2 ? ph7_value_to_int64(apArg[2]) : 0;
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	pObj = ReflectLazyArg(pCtx, nArg, apArg, "resetAsLazyGhost", &rc);
+	if( pObj == 0 || nArg < 2 ){
+		return rc;
+	}
+	if( iOpt & ~(sxi64)(PH7_LAZY_SKIP_SERIALIZE|16) ){
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"ReflectionClass::resetAsLazyGhost(): Argument #3 ($options) contains invalid flags");
+	}
+	if( pObj->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		return PH7_VmThrowException(pCtx, "ReflectionException", "Object is already lazy");
+	}
+	if( (pObj->pClass->iFlags & PH7_CLASS_INTERNAL) && pObj->pClass != pCtx->pVm->pStdClass ){
+		return PH7_VmThrowException(pCtx, "Error",
+			"Cannot make instance of internal class lazy: %z is internal", &pObj->pClass->sDisp);
+	}
+	pObj->iRef++;
+	if( (iOpt & 16) == 0 ){
+		rc = PH7_ClassInstanceCallDestructor(pObj);
+		/* a reset object is a new one: its destructor may run again */
+		pObj->iFlags &= ~CLASS_INSTANCE_DTOR_CALLED;
+		if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+			PH7_ClassInstanceUnref(pObj);
+			return rc;
+		}
+	}
+	if( PH7_ClassInstanceResetToDefaults(pCtx->pVm, pObj) != SXRET_OK
+	 || PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE)) != SXRET_OK ){
+		PH7_ClassInstanceUnref(pObj);
+		return PH7_ContextMemoryError(pCtx);
+	}
+	PH7_ClassInstanceUnref(pObj);
 	return PH7_OK;
 }
-static int vm_builtin_ReflectionClass_passThroughObject(ph7_context *pCtx, int nArg, ph7_value **apArg)
+/* The object argument of the four queries: php's TypeError for one that is no
+ * instance of the reflected class. */
+static ph7_class_instance * ReflectLazyArg(ph7_context *pCtx, int nArg, ph7_value **apArg, const char *zFn, sxi32 *pRc)
 {
-	if( nArg > 0 ){
-		ph7_result_value(pCtx, apArg[0]);
-	}else{
-		ph7_result_null(pCtx);
+	ph7_class *pClass = ReflectClassOf(pCtx);
+	ph7_class_instance *pObj;
+	*pRc = PH7_OK;
+	if( pClass == 0 || nArg < 1 || (apArg[0]->iFlags & MEMOBJ_OBJ) == 0 ){
+		return 0;
 	}
-	return PH7_OK;
+	pObj = (ph7_class_instance *)apArg[0]->x.pOther;
+	if( !PH7_VmInstanceOf(pObj->pClass, pClass) ){
+		*pRc = PH7_VmThrowException(pCtx, "TypeError",
+			"ReflectionClass::%s(): Argument #1 ($object) must be of type %z, %z given",
+			zFn, &pClass->sDisp, &pObj->pClass->sDisp);
+		return 0;
+	}
+	return pObj;
 }
 static int vm_builtin_ReflectionClass_isUninitializedLazyObject(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	ph7_result_bool(pCtx, 0);
+	sxi32 rc;
+	ph7_class_instance *pObj = ReflectLazyArg(pCtx, nArg, apArg, "isUninitializedLazyObject", &rc);
+	if( pObj == 0 ){
+		return rc;
+	}
+	ph7_result_bool(pCtx, (pObj->iFlags & VM_INSTANCE_LAZY_GHOST) != 0);
+	return PH7_OK;
+}
+static int vm_builtin_ReflectionClass_initializeLazyObject(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	sxi32 rc;
+	ph7_class_instance *pObj = ReflectLazyArg(pCtx, nArg, apArg, "initializeLazyObject", &rc);
+	if( pObj == 0 ){
+		return rc;
+	}
+	rc = PH7_ClassInstanceLazyInit(pCtx->pVm, pObj, 1);
+	if( rc == SXERR_INVALID ){
+		return PH7_VmThrowException(pCtx, "TypeError", "Lazy object initializer must return NULL or no value");
+	}
+	if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+		return rc;
+	}
+	ph7_result_value(pCtx, apArg[0]);
+	return PH7_OK;
+}
+static int vm_builtin_ReflectionClass_markLazyObjectAsInitialized(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	sxi32 rc;
+	ph7_class_instance *pObj = ReflectLazyArg(pCtx, nArg, apArg, "markLazyObjectAsInitialized", &rc);
+	if( pObj == 0 ){
+		return rc;
+	}
+	PH7_ClassInstanceLazyInit(pCtx->pVm, pObj, 0);
+	ph7_result_value(pCtx, apArg[0]);
+	return PH7_OK;
+}
+static int vm_builtin_ReflectionClass_getLazyInitializer(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	sxi32 rc;
+	ph7_value *pInit;
+	ph7_class_instance *pObj = ReflectLazyArg(pCtx, nArg, apArg, "getLazyInitializer", &rc);
+	if( pObj == 0 ){
+		if( rc == PH7_OK ){
+			ph7_result_null(pCtx);
+		}
+		return rc;
+	}
+	pInit = PH7_ClassInstanceLazyInitializer(pCtx->pVm, pObj);
+	if( pInit ){
+		ph7_result_value(pCtx, pInit);
+	}else{
+		ph7_result_null(pCtx);
+	}
 	return PH7_OK;
 }
 /*
@@ -5945,11 +6088,11 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionClass(ph7_vm *pVm)
 		  "object $object, callable $factory, int $options = 0", "void",
 		  vm_builtin_ReflectionClass_resetAsLazyProxy },
 		{ "initializeLazyObject", PH7_MOD_PUBLIC, "object $object", "object",
-		  vm_builtin_ReflectionClass_passThroughObject },
+		  vm_builtin_ReflectionClass_initializeLazyObject },
 		{ "isUninitializedLazyObject", PH7_MOD_PUBLIC, "object $object", "bool",
 		  vm_builtin_ReflectionClass_isUninitializedLazyObject },
 		{ "markLazyObjectAsInitialized", PH7_MOD_PUBLIC, "object $object", "object",
-		  vm_builtin_ReflectionClass_passThroughObject },
+		  vm_builtin_ReflectionClass_markLazyObjectAsInitialized },
 		{ "getLazyInitializer", PH7_MOD_PUBLIC, "object $object", "?callable",
 		  vm_builtin_ReflectionClass_getLazyInitializer },
 		{ "getParentClass",    PH7_MOD_PUBLIC, "", "@ReflectionClass|false", vm_builtin_ReflectionClass_getParentClass },
@@ -9117,16 +9260,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionFunc(ph7_vm *pVm)
 #define RP_DYNOBJ "__dynobj"   /* the instance a DYNAMIC property lives on */
 #define RP_SCOPE  "__scope"    /* the class the reflector was built FOR: setValue()'s scope */
 
-/* skipLazyInitialization() is a no-op on an object that is not lazy, which is
- * every object PHL can build — so it answers what php answers rather than
- * refusing (recorded). */
-static int vm_builtin_ReflectionProperty_noop(ph7_context *pCtx, int nArg, ph7_value **apArg)
-{
-	SXUNUSED(pCtx);
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	return PH7_OK;
-}
 /*
  * A STATIC property's shared slot, read and written the way `C::$s` is: the
  * class's static table materializes first (a default that threw at the
@@ -9427,15 +9560,6 @@ REFLECT_PROP_FLAG(vm_builtin_ReflectionProperty_isDynamic, 8)
 REFLECT_PROP_FLAG(vm_builtin_ReflectionProperty_isVirtual, 9)
 REFLECT_PROP_FLAG(vm_builtin_ReflectionProperty_hasHooks, 11)
 
-/* php has no abstract properties outside an interface stub, and PHL none at
- * all; isLazy() answers what is true of a VM without lazy objects. */
-static int vm_builtin_ReflectionProperty_false(ph7_context *pCtx, int nArg, ph7_value **apArg)
-{
-	SXUNUSED(nArg);
-	SXUNUSED(apArg);
-	ph7_result_bool(pCtx, 0);
-	return PH7_OK;
-}
 /*
  * isPromoted(): the property came from a constructor-promoted parameter. PHL
  * records promotion on the ARGUMENT (VM_FUNC_ARG_PROMOTED), not on the
@@ -10050,8 +10174,65 @@ static int vm_builtin_ReflectionProperty_setRawValue(ph7_context *pCtx, int nArg
 {
 	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_RAW);
 }
+/* The slot this property is on a lazy ghost, or 0 when the object is not one
+ * (both lazy writers and isLazy() are then plain answers). */
+static VmClassAttr * ReflectLazySlot(ph7_context *pCtx, int nArg, ph7_value **apArg,
+	const char *zFn, ph7_class_instance **ppObj, sxi32 *pRc)
+{
+	ReflectMemberRef sRef;
+	ph7_class_instance *pObj;
+	*pRc = PH7_OK;
+	*ppObj = 0;
+	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || nArg < 1 ){
+		return 0;
+	}
+	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
+		return 0;
+	}
+	*pRc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj, zFn);
+	if( *pRc != PH7_OK || pObj == 0 ){
+		return 0;
+	}
+	*ppObj = pObj;
+	if( (pObj->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
+		return 0;
+	}
+	return ReflectRefInstanceAttr(pCtx->pVm, pObj, &sRef);
+}
+/* skipLazyInitialization(): the slot takes its default and stops waiting. */
+static int vm_builtin_ReflectionProperty_skipLazy(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	VmClassAttr *pSlot = ReflectLazySlot(pCtx, nArg, apArg, "skipLazyInitialization", &pObj, &rc);
+	if( pSlot ){
+		PH7_ClassInstanceLazySkip(pCtx->pVm, pObj, pSlot, 0);
+	}
+	return rc;
+}
+static int vm_builtin_ReflectionProperty_isLazy(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	VmClassAttr *pSlot = ReflectLazySlot(pCtx, nArg, apArg, "isLazy", &pObj, &rc);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	ph7_result_bool(pCtx, pSlot != 0 && (pSlot->iState & VM_CLASS_ATTR_LAZY) != 0);
+	return PH7_OK;
+}
 static int vm_builtin_ReflectionProperty_setRawValueLazy(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
+	ph7_class_instance *pObj;
+	sxi32 rc;
+	VmClassAttr *pSlot = ReflectLazySlot(pCtx, nArg, apArg, "setRawValueWithoutLazyInitialization", &pObj, &rc);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	if( pSlot ){
+		/* the slot stops waiting, keeping the state the write is about to settle */
+		PH7_ClassInstanceLazySkip(pCtx->pVm, pObj, pSlot, 1);
+	}
 	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_LAZY);
 }
 static int vm_builtin_ReflectionProperty_isInitialized(ph7_context *pCtx, int nArg, ph7_value **apArg)
@@ -10501,9 +10682,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		{ "setRawValueWithoutLazyInitialization", PH7_MOD_PUBLIC,
 		  "object $object, mixed $value", "void", vm_builtin_ReflectionProperty_setRawValueLazy },
 		{ "skipLazyInitialization", PH7_MOD_PUBLIC, "object $object", "void",
-		  vm_builtin_ReflectionProperty_noop },
+		  vm_builtin_ReflectionProperty_skipLazy },
 		{ "isLazy",      PH7_MOD_PUBLIC, "object $object", "bool",
-		  vm_builtin_ReflectionProperty_false },
+		  vm_builtin_ReflectionProperty_isLazy },
 		{ "isInitialized", PH7_MOD_PUBLIC, "?object $object = null", "@bool",
 		  vm_builtin_ReflectionProperty_isInitialized },
 		{ "isPublic",    PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionProperty_isPublic },

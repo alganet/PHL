@@ -880,6 +880,11 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 		}
 	}else if( ph7_value_is_object(pVal) ){
 		ph7_class_instance *pThis = (ph7_class_instance *)pVal->x.pOther;
+		if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) && pVal->pVm ){
+			/* php exports what a lazy ghost becomes: it is initialized first (a
+			 * throw stays pending; this walk has no door to raise it through) */
+			PH7_ClassInstanceLazyTouch(pVal->pVm,0,pThis);
+		}
 		if( pThis->pClass->iFlags & PH7_CLASS_ENUM ){
 			/* php 8.1: an enum case exports as `\S::A` */
 			ph7_value *pName = PH7_EnumCaseNameValue(pThis);

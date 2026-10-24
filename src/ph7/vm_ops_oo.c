@@ -979,6 +979,41 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				pTos->nIdx = SXU32_HIGH;
 				VM_EXIT_BREAK;
 			}
+			if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) && pInstr->iP2 != PH7_MEMBER_METHOD ){
+				/* php 8.4: touching a property of a lazy GHOST runs its initializer
+				 * first -- read, write, isset, unset, by-reference alike -- unless
+				 * the property named is one the program already took out of the
+				 * lazy set (skipLazyInitialization(),
+				 * setRawValueWithoutLazyInitialization()). A method call does not:
+				 * only what the method then touches does. */
+				/* the slot the executing scope means: a parent's private is keyed
+				 * under its own mangled name */
+				SyHashEntry *pLzEntry = PH7_ClassInstanceScopedAttrEntry(&(*pVm),pThis,
+					sName.zString,sName.nByte,
+					sName.nByte > 0 ? SyHashKey(&pThis->hAttr,(const void *)sName.zString,sName.nByte) : 0);
+				VmClassAttr *pLzSlot = pLzEntry ? (VmClassAttr *)pLzEntry->pUserData : 0;
+				if( pLzSlot == 0 || (pLzSlot->iState & VM_CLASS_ATTR_LAZY) ){
+					sxi32 rcLz;
+					pThis->iRef++;   /* the initializer may drop every other holder */
+					rcLz = PH7_ClassInstanceLazyInit(&(*pVm),pThis,1);
+					PH7_ClassInstanceUnref(pThis);
+					if( rcLz == SXERR_INVALID ){
+						static const char zLzRet[] = "Lazy object initializer must return NULL or no value";
+						rcLz = VmThrowFromVm(&(*pVm),"TypeError",zLzRet,sizeof(zLzRet)-1);
+						if( rcLz == SXERR_ABORT ){ VM_EXIT_ABORT; }
+						rcLz = PH7_EXCEPTION;
+					}
+					if( rcLz == PH7_ABORT ){ VM_EXIT_ABORT; }
+					if( rcLz == PH7_EXCEPTION ){
+						VmPopOperand(&pTos,1);
+						PH7_MemObjRelease(pTos);
+						MemObjSetType(pTos,MEMOBJ_NULL);
+						pTos->nIdx = SXU32_HIGH;
+						rc = rcLz;
+						PH7_THROW_ROUTE_MIDEXPR(rc)
+					}
+				}
+			}
 			if( pInstr->iP2 == PH7_MEMBER_METHOD ){
 				/* Method call */
 				ph7_class_method *pMeth = 0;
@@ -3777,6 +3812,25 @@ PH7_PRIVATE VmOpRc VmExecOpClone(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 			}
 		}
 		VM_EXIT_EXCEPTION;
+	}
+	if( pSrc->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		/* php clones what the ghost becomes: it is initialized first */
+		rc = PH7_ClassInstanceLazyTouch(&(*pVm),0,pSrc);
+		if( rc == PH7_ABORT ){
+			VM_EXIT_ABORT;
+		}
+		if( rc == PH7_EXCEPTION ){
+			PH7_MemObjRelease(pTos);
+			pTos->nIdx = SXU32_HIGH;
+			{
+				sxi32 iRp;
+				if( VmRecordedResume(pVm,&iRp,pState->pEntryFrame,aInstr) ){
+					pc = iRp;
+					VM_EXIT_BREAK;
+				}
+			}
+			VM_EXIT_EXCEPTION;
+		}
 	}
 	/* Perform the clone operation */
 	pClone = PH7_CloneClassInstance(pSrc);

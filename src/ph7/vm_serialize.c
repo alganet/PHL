@@ -385,6 +385,17 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 	VmClassAttr *pVmAttr;
 	SyBlob sBody, *pSave;
 	sxu32 nCount = 0;
+	if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST)
+	 && (PH7_ClassInstanceLazyOptions(pVm,pThis) & PH7_LAZY_SKIP_SERIALIZE) == 0 ){
+		/* php serializes what a lazy ghost becomes -- unless it was made with
+		 * SKIP_INITIALIZATION_ON_SERIALIZE, when its waiting slots are simply
+		 * not there (they are presented as unset). */
+		sxi32 rcLz = PH7_ClassInstanceLazyTouch(pVm,pData->pCtx,pThis);
+		if( rcLz != SXRET_OK ){
+			pData->exc = 1;
+			return rcLz;
+		}
+	}
 	/* Anonymous classes cannot be serialized (PHP throws an Exception). php names
 	 * the class in the refusal, so an anonymous subclass of Base reports
 	 * `Base@anonymous` -- the DISPLAY half of the name, which is also what makes

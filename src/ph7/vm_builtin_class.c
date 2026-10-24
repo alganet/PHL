@@ -1859,6 +1859,12 @@ PH7_PRIVATE int vm_builtin_get_object_vars(ph7_context *pCtx,int nArg,ph7_value 
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		sxi32 rcLz = PH7_ClassInstanceLazyTouch(pCtx->pVm,pCtx,pThis);
+		if( rcLz != SXRET_OK ){
+			return rcLz;
+		}
+	}
 	/* Create a new array  */
 	pArray = ph7_context_new_array(pCtx);
 	pName = ph7_context_new_scalar(pCtx);

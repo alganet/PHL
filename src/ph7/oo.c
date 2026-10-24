@@ -4035,6 +4035,307 @@ PH7_PRIVATE ph7_class_instance * PH7_NewClassInstance(ph7_vm *pVm,ph7_class *pCl
 	return pNew;
 }
 /*
+ * php 8.4's lazy GHOSTS (ReflectionClass::newLazyGhost).
+ *
+ * A ghost is an ordinary instance made without its constructor, whose declared
+ * slots all wait for an initializer: each carries VM_CLASS_ATTR_LAZY and is
+ * presented as php presents an unset slot (a typed one is UNINIT, an untyped one
+ * UNSEEN). Its record keeps the initializer and, per slot, the state and DEFAULT
+ * the slot had -- initializing gives those back before the initializer runs
+ * (php applies the defaults first), and a throwing initializer puts every slot
+ * back the way it was, the object lazy again.
+ */
+typedef struct VmLazySlot VmLazySlot;
+struct VmLazySlot {
+	VmClassAttr *pSlot;  /* the slot (entries are stable: a lazy slot is never unset) */
+	sxi32 iState;        /* its state before it was made lazy */
+	ph7_value sVal;      /* its default */
+	int bWaiting;        /* still lazy when the running initialization began */
+};
+typedef struct VmLazyRec VmLazyRec;
+struct VmLazyRec {
+	ph7_class_instance *pObj; /* the hash key's storage */
+	ph7_value sInit;          /* the initializer */
+	sxi32 iOptions;           /* ReflectionClass::SKIP_* */
+	SySet aSlots;             /* VmLazySlot */
+};
+static VmLazyRec * LazyRecOf(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	SyHashEntry *pEntry;
+	if( SyHashTotalEntry(&pVm->hLazy) == 0 ){
+		return 0;
+	}
+	pEntry = SyHashGet(&pVm->hLazy,(const void *)&pThis,sizeof(void *));
+	return pEntry ? (VmLazyRec *)pEntry->pUserData : 0;
+}
+static void LazyRecFree(ph7_vm *pVm,VmLazyRec *pRec)
+{
+	VmLazySlot *aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+		PH7_MemObjRelease(&aSlot[n].sVal);
+	}
+	SySetRelease(&pRec->aSlots);
+	PH7_MemObjRelease(&pRec->sInit);
+	SyMemBackendFree(&pVm->sAllocator,pRec);
+}
+/* Drop the record: the object is initialized, or going away. */
+PH7_PRIVATE void PH7_ClassInstanceLazyForget(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	void *pData = 0;
+	pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+	if( SyHashTotalEntry(&pVm->hLazy) == 0 ){
+		return;
+	}
+	if( SyHashDeleteEntry(&pVm->hLazy,(const void *)&pThis,sizeof(void *),&pData) == SXRET_OK && pData ){
+		LazyRecFree(pVm,(VmLazyRec *)pData);
+	}
+}
+/* The state a lazy slot is shown in: php's unset slot. */
+static void LazyMarkSlot(VmClassAttr *pSlot)
+{
+	pSlot->iState |= VM_CLASS_ATTR_LAZY;
+	if( pSlot->pAttr->nType != 0 || (pSlot->pAttr->iFlags & PH7_CLASS_ATTR_UNION) ){
+		pSlot->iState |= VM_CLASS_ATTR_UNINIT;
+	}else{
+		pSlot->iState |= VM_CLASS_ATTR_UNSEEN;
+	}
+}
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions)
+{
+	VmLazyRec *pRec;
+	SyHashEntry *pEntry;
+	pRec = (VmLazyRec *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(VmLazyRec));
+	if( pRec == 0 ){
+		return SXERR_MEM;
+	}
+	SyZero(pRec,sizeof(VmLazyRec));
+	pRec->pObj = pThis;
+	pRec->iOptions = iOptions;
+	PH7_MemObjInit(pVm,&pRec->sInit);
+	PH7_MemObjStore(pInit,&pRec->sInit);
+	SySetInit(&pRec->aSlots,&pVm->sAllocator,sizeof(VmLazySlot));
+	SyHashResetLoopCursor(&pThis->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+		VmClassAttr *pSlot = (VmClassAttr *)pEntry->pUserData;
+		VmLazySlot sLz;
+		ph7_value *pVal;
+		if( PH7_ATTR_UNPRESENTED(pSlot) ){
+			continue;   /* an engine slot, or the class's own: not the object's to wait */
+		}
+		sLz.pSlot = pSlot;
+		sLz.iState = pSlot->iState;
+		sLz.bWaiting = 1;
+		PH7_MemObjInit(pVm,&sLz.sVal);
+		pVal = PH7_MemObjAt(&pVm->aMemObj,pSlot->nIdx);
+		if( pVal ){
+			PH7_MemObjStore(pVal,&sLz.sVal);
+		}
+		if( SySetPut(&pRec->aSlots,(const void *)&sLz) != SXRET_OK ){
+			PH7_MemObjRelease(&sLz.sVal);
+			continue;
+		}
+		LazyMarkSlot(pSlot);
+	}
+	if( SyHashInsert(&pVm->hLazy,(const void *)&pRec->pObj,sizeof(void *),pRec) != SXRET_OK ){
+		LazyRecFree(pVm,pRec);
+		return SXERR_MEM;
+	}
+	pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
+	return SXRET_OK;
+}
+/* Give one lazy slot its pre-lazy state and default back. */
+static void LazyRestoreSlot(ph7_vm *pVm,VmLazySlot *pLz)
+{
+	ph7_value *pVal = PH7_MemObjAt(&pVm->aMemObj,pLz->pSlot->nIdx);
+	if( pVal ){
+		PH7_MemObjStore(&pLz->sVal,pVal);
+	}
+	pLz->pSlot->iState = pLz->iState;
+}
+/*
+ * Initialize a ghost: every slot still waiting gets its default back, the object
+ * stops being lazy, and -- unless markLazyObjectAsInitialized() asked -- the
+ * initializer runs with it. php's revert on a throw: every slot that was lazy
+ * goes back to its default and to waiting, whatever the initializer wrote.
+ */
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThis,int bCallInit)
+{
+	VmLazyRec *pRec;
+	VmLazySlot *aSlot;
+	ph7_value sThis,sRet,*apArg[1];
+	sxu32 n;
+	sxi32 rc;
+	if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
+		return SXRET_OK;
+	}
+	pRec = LazyRecOf(pVm,pThis);
+	if( pRec == 0 ){
+		pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+		return SXRET_OK;
+	}
+	aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+	for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+		/* a slot skipped earlier is not this initialization's to revert */
+		aSlot[n].bWaiting = (aSlot[n].pSlot->iState & VM_CLASS_ATTR_LAZY) != 0;
+		if( aSlot[n].bWaiting ){
+			LazyRestoreSlot(pVm,&aSlot[n]);
+		}
+	}
+	pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+	if( !bCallInit ){
+		PH7_ClassInstanceLazyForget(pVm,pThis);
+		return SXRET_OK;
+	}
+	PH7_MemObjInit(pVm,&sThis);
+	sThis.x.pOther = pThis;
+	MemObjSetType(&sThis,MEMOBJ_OBJ);
+	pThis->iRef++;
+	PH7_MemObjInit(pVm,&sRet);
+	apArg[0] = &sThis;
+	rc = PH7_VmCallUserFunction(pVm,&pRec->sInit,1,apArg,&sRet);
+	if( rc != PH7_EXCEPTION && rc != PH7_ABORT && !ph7_value_is_null(&sRet) ){
+		/* php: a ghost's initializer answers nothing. The object goes back to
+		 * waiting, and the CALLER raises `Lazy object initializer must return
+		 * NULL or no value` -- it is the one that knows how to throw from where
+		 * it stands. */
+		rc = SXERR_INVALID;
+	}
+	PH7_MemObjRelease(&sRet);
+	if( rc == PH7_EXCEPTION || rc == PH7_ABORT || rc == SXERR_INVALID ){
+		/* the record is still the one this object had: nothing ran that could drop it */
+		pRec = LazyRecOf(pVm,pThis);
+		if( pRec ){
+			aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+			for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+				if( aSlot[n].bWaiting ){
+					LazyRestoreSlot(pVm,&aSlot[n]);
+					LazyMarkSlot(aSlot[n].pSlot);
+				}
+			}
+			pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
+		}
+		PH7_MemObjRelease(&sThis);
+		return rc;
+	}
+	PH7_ClassInstanceLazyForget(pVm,pThis);
+	PH7_MemObjRelease(&sThis);
+	return SXRET_OK;
+}
+/*
+ * ReflectionProperty::skipLazyInitialization() (bKeepValue 0: the default goes
+ * back) and setRawValueWithoutLazyInitialization() (bKeepValue 1: the caller is
+ * about to write it): the slot stops waiting. When none is left waiting the
+ * object is initialized -- without its initializer, as php does.
+ */
+PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bKeepValue)
+{
+	VmLazyRec *pRec = LazyRecOf(pVm,pThis);
+	VmLazySlot *aSlot;
+	sxu32 n;
+	int bLeft = 0;
+	if( pRec == 0 || (pSlot->iState & VM_CLASS_ATTR_LAZY) == 0 ){
+		return;
+	}
+	aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+	for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+		if( aSlot[n].pSlot == pSlot ){
+			if( bKeepValue ){
+				pSlot->iState = aSlot[n].iState;
+			}else{
+				LazyRestoreSlot(pVm,&aSlot[n]);
+			}
+		}else if( aSlot[n].pSlot->iState & VM_CLASS_ATTR_LAZY ){
+			bLeft = 1;
+		}
+	}
+	if( !bLeft ){
+		PH7_ClassInstanceLazyForget(pVm,pThis);
+	}
+}
+/*
+ * The doors that touch a ghost without naming a property -- foreach, clone,
+ * serialize, get_object_vars(), json_encode(), var_export(), `==` -- initialize
+ * it first, as php's do. The initializer's own throw comes back as it is; a value
+ * it returned is php's TypeError, raised through pCtx when there is one.
+ */
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_class_instance *pThis)
+{
+	static const char zRet[] = "Lazy object initializer must return NULL or no value";
+	sxi32 rc;
+	if( pThis == 0 || (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
+		return SXRET_OK;
+	}
+	pThis->iRef++;   /* the initializer may drop every other holder */
+	rc = PH7_ClassInstanceLazyInit(pVm,pThis,1);
+	PH7_ClassInstanceUnref(pThis);
+	if( rc == SXERR_INVALID ){
+		if( pCtx ){
+			return PH7_VmThrowException(pCtx,"TypeError","%s",zRet);
+		}
+		rc = VmThrowFromVm(pVm,"TypeError",zRet,sizeof(zRet)-1);
+		return rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	}
+	return rc;
+}
+/*
+ * resetAsLazyGhost()'s first half: the object goes back to what `new` without a
+ * constructor makes -- every declared slot its class default (a typed one with
+ * none uninitialized again), every dynamic property gone. The defaults are read
+ * off a throwaway instance of the same class, which is the one place they are
+ * evaluated; it is marked destructed so letting it go runs no user code.
+ */
+PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_class_instance *pFresh = PH7_NewClassInstance(pVm,pThis->pClass);
+	SyHashEntry *pEntry;
+	SySet aDrop;
+	sxu32 n;
+	if( pFresh == 0 ){
+		return SXERR_MEM;
+	}
+	pFresh->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
+	SySetInit(&aDrop,&pVm->sAllocator,sizeof(SyHashEntry *));
+	SyHashResetLoopCursor(&pThis->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+		VmClassAttr *pSlot = (VmClassAttr *)pEntry->pUserData;
+		SyHashEntry *pDef;
+		if( PH7_ATTR_UNPRESENTED(pSlot) ){
+			continue;
+		}
+		pDef = SyHashGet(&pFresh->hAttr,pEntry->pKey,pEntry->nKeyLen);
+		if( pDef == 0 ){
+			SySetPut(&aDrop,(const void *)&pEntry);   /* a dynamic property */
+		}else{
+			VmClassAttr *pDefSlot = (VmClassAttr *)pDef->pUserData;
+			ph7_value *pTo = PH7_MemObjAt(&pVm->aMemObj,pSlot->nIdx);
+			ph7_value *pFrom = PH7_MemObjAt(&pVm->aMemObj,pDefSlot->nIdx);
+			if( pTo && pFrom ){
+				PH7_MemObjStore(pFrom,pTo);
+			}
+			pSlot->iState = pDefSlot->iState;
+		}
+	}
+	for( n = 0 ; n < SySetUsed(&aDrop) ; ++n ){
+		SyHashEntry *pDrop = ((SyHashEntry **)SySetBasePtr(&aDrop))[n];
+		PH7_VmReleaseInstanceAttr(pVm,(VmClassAttr *)pDrop->pUserData);
+		PH7_ClassInstanceDeleteAttrEntry(pThis,pDrop);
+	}
+	SySetRelease(&aDrop);
+	PH7_ClassInstanceUnref(pFresh);
+	return SXRET_OK;
+}
+PH7_PRIVATE ph7_value * PH7_ClassInstanceLazyInitializer(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	VmLazyRec *pRec = (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) ? LazyRecOf(pVm,pThis) : 0;
+	return pRec ? &pRec->sInit : 0;
+}
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyOptions(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	VmLazyRec *pRec = (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) ? LazyRecOf(pVm,pThis) : 0;
+	return pRec ? pRec->iOptions : 0;
+}
+/*
  * Open a private walk of this object's property table.
  *
  * Every consumer that hands PHP code the control flow between two attributes --
@@ -4503,6 +4804,11 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 	 * an object with no __destruct at all has to come back flagged too. */
 	pThis->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
 	pVm = pThis->pVm;
+	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		/* A ghost never initialized never ran a constructor either: php skips its
+		 * destructor (zend_objects_destroy_object) */
+		return SXRET_OK;
+	}
 	if( pVm->bFatalBailout ){
 		/* A fatal error ended the script while this object was alive: php marked it
 		 * destructed before bailing out (see PH7_VmFatalHalt). */
@@ -4719,6 +5025,10 @@ static void PH7_ClassInstanceRelease(ph7_class_instance *pThis)
 			((VmWeakCell *)pCellData)->pObj = 0;
 		}
 	}
+	if( SyHashTotalEntry(&pVm->hLazy) > 0 ){
+		/* a ghost that never initialized: its initializer and defaults go now */
+		PH7_ClassInstanceLazyForget(pVm,pThis);
+	}
 	/* Release non-static attributes (the wholesale SyHashRelease below frees the entry nodes,
 	 * so the helper must not delete them mid-walk). */
 	SyHashResetLoopCursor(&pThis->hAttr);
@@ -4833,6 +5143,16 @@ static sxi32 ClassInstanceCmpAttr(ph7_class_instance *pLeft,ph7_class_instance *
  */
 PH7_PRIVATE sxi32 PH7_ClassInstanceCmp(ph7_class_instance *pLeft,ph7_class_instance *pRight,int bStrict,int iNest)
 {
+	if( !bStrict && pLeft != pRight ){
+		/* php compares what lazy ghosts become: each is initialized first (a
+		 * throw stays pending; a comparison has no door to raise it through) */
+		if( pLeft->iFlags & VM_INSTANCE_LAZY_GHOST ){
+			PH7_ClassInstanceLazyTouch(pLeft->pVm,0,pLeft);
+		}
+		if( pRight->iFlags & VM_INSTANCE_LAZY_GHOST ){
+			PH7_ClassInstanceLazyTouch(pRight->pVm,0,pRight);
+		}
+	}
 	sxi32 rc;
 	/*
 	 * php's identity shortcut, and it comes FIRST -- before the same-class screen
@@ -5024,10 +5344,16 @@ PH7_PRIVATE ph7_value * PH7_EnumCaseBackingValueOf(ph7_class_instance *pThis)
  * Enum cases print php's `ClassName Enum {` print_r header (var_dump never
  * reaches here for enums — PH7_MemObjDump prints `enum(S::A)` directly).
  */
-static void DumpClassInstanceHeader(SyBlob *pOut,ph7_class *pClass,sxu32 nObjId,int ShowType,sxu32 nCount)
+static void DumpClassInstanceHeader(SyBlob *pOut,ph7_class_instance *pThis,int ShowType,sxu32 nCount)
 {
+	ph7_class *pClass = pThis->pClass;
+	sxu32 nObjId = pThis->nObjId;
 	if( ShowType ){
-		/* var_dump: `object(C)#id (n) {` */
+		/* var_dump: `object(C)#id (n) {` -- `lazy ghost object(...)` for a ghost
+		 * still waiting, which php names before the type */
+		if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+			SyBlobAppend(&(*pOut),"lazy ghost ",sizeof("lazy ghost ")-1);
+		}
 		SyBlobFormat(&(*pOut),"object(%z)#%u (%u) {",&pClass->sDisp,nObjId,nCount);
 		SyBlobAppend(&(*pOut),"\n",sizeof(char));
 		return;
@@ -5184,7 +5510,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 		 * print_r arrives here marked -- var_dump's marker replaces the header
 		 * too, so PH7_MemObjDump (the only caller) never descends. */
 		if( !ShowType ){
-			DumpClassInstanceHeader(&(*pOut),pThis->pClass,pThis->nObjId,FALSE,0);
+			DumpClassInstanceHeader(&(*pOut),pThis,FALSE,0);
 			SyBlobAppend(&(*pOut)," *RECURSION*",sizeof(" *RECURSION*")-1);
 		}
 		return SXRET_OK;
@@ -5210,7 +5536,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 		if( (sPresent.iFlags & MEMOBJ_HASHMAP)
 		 && PH7_ClassInstancePresent(pThis,&sPresent,1) ){
 			ph7_hashmap *pMap = (ph7_hashmap *)sPresent.x.pOther;
-			DumpClassInstanceHeader(&(*pOut),pThis->pClass,pThis->nObjId,ShowType,pMap->nEntry);
+			DumpClassInstanceHeader(&(*pOut),pThis,ShowType,pMap->nEntry);
 			if( !ShowType ){
 				for( i = 0 ; i < nTab ; i++ ){
 					SyBlobAppend(&(*pOut)," ",sizeof(char));
@@ -5247,7 +5573,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 			if( sResult.iFlags & MEMOBJ_HASHMAP ){
 				ph7_hashmap *pMap = (ph7_hashmap *)sResult.x.pOther;
 				/* Header count is the debug array's entry count. */
-				DumpClassInstanceHeader(&(*pOut),pThis->pClass,pThis->nObjId,ShowType,pMap->nEntry);
+				DumpClassInstanceHeader(&(*pOut),pThis,ShowType,pMap->nEntry);
 				if( !ShowType ){
 					for( i = 0 ; i < nTab ; i++ ){
 						SyBlobAppend(&(*pOut)," ",sizeof(char));
@@ -5290,7 +5616,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 				}
 			}
 		}
-		DumpClassInstanceHeader(&(*pOut),pThis->pClass,pThis->nObjId,ShowType,nProp);
+		DumpClassInstanceHeader(&(*pOut),pThis,ShowType,nProp);
 	}
 	if( !ShowType ){
 		/* print_r body opener: '(' at the container indent */

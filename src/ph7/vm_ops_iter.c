@@ -450,6 +450,22 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			PH7_THROW_ROUTE_MIDEXPR(rcInd)
 		}
 	}
+	if( (pTos->iFlags & MEMOBJ_OBJ)
+	 && (((ph7_class_instance *)pTos->x.pOther)->iFlags & VM_INSTANCE_LAZY_GHOST) ){
+		/* php 8.4: walking a lazy ghost's PROPERTIES initializes it first (an
+		 * Iterator or IteratorAggregate walks its methods, which do their own). */
+		ph7_class_instance *pLz = (ph7_class_instance *)pTos->x.pOther;
+		ph7_class *pTrav = PH7_VmExtractClass(&(*pVm),"Traversable",sizeof("Traversable")-1,FALSE,0);
+		if( pTrav == 0 || !PH7_VmInstanceOf(pLz->pClass,pTrav) ){
+			sxi32 rcLz = PH7_ClassInstanceLazyTouch(&(*pVm),0,pLz);
+			if( rcLz == PH7_ABORT ){ VM_EXIT_ABORT; }
+			if( rcLz == PH7_EXCEPTION ){
+				PH7_MemObjRelease(pTos);
+				pTos->nIdx = SXU32_HIGH;
+				PH7_THROW_ROUTE_MIDEXPR(rcLz)
+			}
+		}
+	}
 	/* Make sure we are dealing with a hashmap aka 'array' or an object */
 	if( (pTos->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0 || SyStringLength(&pInfo->sValue) < 1 ){
 		/* Jump out of the loop */

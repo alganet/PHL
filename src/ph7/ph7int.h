@@ -3501,6 +3501,13 @@ struct ph7_class_instance
  */
 #define VM_INSTANCE_LAZY_DONE 0x010
 /*
+ * ph7_class_instance::iFlags bit: php 8.4's LAZY GHOST, not yet initialized
+ * (ReflectionClass::newLazyGhost). Its initializer and the defaults it restores on
+ * a throw live in pVm->hLazy; each slot still waiting carries VM_CLASS_ATTR_LAZY.
+ * 0x800 because the bits below are claimed by unrelated readers of this word.
+ */
+#define VM_INSTANCE_LAZY_GHOST 0x800
+/*
  * Is this instance slot kept OUT of every surface that shows the object? Two
  * unrelated reasons say yes: the class calls it an engine slot
  * (PH7_CLASS_ATTR_HIDDEN) or this one OBJECT hides it (VM_CLASS_ATTR_UNSEEN).
@@ -3779,6 +3786,10 @@ struct VmClassAttr
 	sxu32 nIdx;            /* Memory object index */
 	sxi32 iState;          /* Per-instance state: VM_CLASS_ATTR_UNINIT */
 };
+/* Per-instance slot state: this slot of a lazy ghost is still waiting for the
+ * initializer (presented as php presents an unset slot -- a typed one reads as
+ * uninitialized, an untyped one is not there at all). */
+#define VM_CLASS_ATTR_LAZY    0x100
 #define VM_CLASS_ATTR_UNINIT  0x01 /* Typed property never written (PHP 7.4+); also the
                                     * write-once latch for readonly properties (cleared on
                                     * the first successful write — see VmEnforcePropertyTypeOnStore) */
@@ -4613,6 +4624,8 @@ struct ph7_vm
 	sxu8 bSessOpened;           /* a userland handler's open() has run for this session */
 	SyBlob sSessData;           /* the payload the store last handed back or was handed: what
 	                             * session.lazy_write compares the next write against */
+	SyHash hLazy;               /* instance pointer bytes -> VmLazyRec* (a lazy ghost's initializer
+	                             * and the defaults it restores; PH7_ClassInstanceRelease drops it) */
 	SyHash hWeakCell;           /* instance pointer bytes -> VmWeakCell* (weak-reference registry;
 	                             * PH7_ClassInstanceRelease kills matching cells on free) */
 	SyHash hDirHandle;          /* instance pointer bytes -> VmDirHandle* (the open DIR* behind a
@@ -9486,6 +9499,16 @@ PH7_PRIVATE void PH7_ClassInstanceIterOpen(ph7_class_instance *pThis,PH7_AttrIte
 PH7_PRIVATE SyHashEntry * PH7_ClassInstanceIterNext(PH7_AttrIter *pIter);
 PH7_PRIVATE void PH7_ClassInstanceIterClose(ph7_class_instance *pThis,PH7_AttrIter *pIter);
 PH7_PRIVATE void PH7_ClassInstanceDeleteAttrEntry(ph7_class_instance *pThis,SyHashEntry *pEntry);
+/* php 8.4 lazy ghosts (oo.c) */
+#define PH7_LAZY_SKIP_SERIALIZE 8 /* ReflectionClass::SKIP_INITIALIZATION_ON_SERIALIZE */
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions);
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThis,int bCallInit);
+PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bKeepValue);
+PH7_PRIVATE ph7_value * PH7_ClassInstanceLazyInitializer(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyOptions(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE void PH7_ClassInstanceLazyForget(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE void PH7_ClassInstanceAttrAppended(ph7_class_instance *pThis,SyHashEntry *pEntry);
 PH7_PRIVATE sxi32 PH7_VmHookGetAttrValue(ph7_class_instance *pThis,VmClassAttr *pVmAttr,ph7_value *pOut);
 PH7_PRIVATE sxi32 PH7_VmHookSetAttrValue(ph7_class_instance *pThis,ph7_class_attr *pAttr,ph7_value *pValue);

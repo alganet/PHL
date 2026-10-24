@@ -568,6 +568,13 @@ static sxi32 VmJsonEncode(
 			ph7_class_method *pMethod = 0;
 			int bProps = 1; /* encode the property view below (cleared when a
 			                 * jsonSerialize() result replaces it) */
+			if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+				/* php encodes what a lazy ghost becomes: it is initialized first */
+				sxi32 rcLz = PH7_ClassInstanceLazyTouch(pVm,pCtx,pThis);
+				if( rcLz != SXRET_OK ){
+					return rcLz;
+				}
+			}
 			/* An object the encoder is already inside of is php's
 			 * JSON_ERROR_RECURSION, checked BEFORE the jsonSerialize dispatch
 			 * (PHL used to re-dispatch until the C stack ran out — a segfault
