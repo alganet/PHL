@@ -1740,7 +1740,8 @@ loop:
 		}
 		pGen->iInMemberDefault--;
 		if( rc == SXERR_EMPTY ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Attribute '%z': Missing default value",pName);
+			/* `public $a = ;`: php's parse error at what stands where the value belongs */
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
