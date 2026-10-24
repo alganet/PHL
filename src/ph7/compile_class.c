@@ -912,6 +912,24 @@ static void GenStateCopyTypeToAttr(ph7_class_attr *pAttr,sxu32 nType,
 		}
 	}
 }
+/*
+ * The token a member declaration's syntax error names: the one the cursor stands on,
+ * or, when the declaration ran out, the token that ended it (the `;` or `}` php's
+ * parser was reading when it gave up) -- 0, end of file, when there is none.
+ */
+static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
+{
+	if( pGen->pIn < pGen->pEnd ){
+		return pGen->pIn;
+	}
+	if( pGen->pTokenSet ){
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		if( pGen->pEnd >= pBase && pGen->pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
+			return pGen->pEnd;
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,sxi32 iFlags,ph7_class *pClass)
 {
 	sxu32 nLine = pGen->pIn->nLine;
@@ -975,8 +993,9 @@ loop:
 	 * accepted only the alpha-OPERATOR keywords (`const new`, `const and`), which the
 	 * lexer marks PH7_TK_ID|PH7_TK_OP, and that partial allow-list looked like a design. */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-		/* Invalid constant name */
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Invalid constant name");
+		/* No constant name: php's parse error at that token. Untyped, its grammar
+		 * cannot tell a name from a type yet, so it states no expectation. */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -1027,8 +1046,10 @@ loop:
 	/* Advance the stream cursor */
 	pGen->pIn++;
 	if(pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_EQUAL /* '=' */) == 0 ){
-		/* Invalid declaration */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '=' after class constant %z'",pName);
+		/* No '=': php's parse error at the token in its place -- expecting "=" only
+		 * once a TYPE has made the name unambiguous (`const int X;`). */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),
+			(iTypeFlags & PH7_CLASS_ATTR_TYPED) ? "\"=\"" : 0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -1134,13 +1155,7 @@ loop:
 		/* A reserved word is a valid name for EVERY constant in the declaration, not
 		 * just the first (`const list = 1, match = 2`) — same allow-list as the head. */
 		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-			SyToken *pTok = pGen->pIn;
-			if( pTok >= pGen->pEnd ){
-				pTok--;
-			}
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z',expecting constant declaration inside class '%z'",
-				&pTok->sData,&pClass->sDisp);
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
