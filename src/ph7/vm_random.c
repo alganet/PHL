@@ -222,6 +222,11 @@ static int vm_builtin_RandMt_construct(ph7_context *pCtx,int nArg,ph7_value **ap
 				"%s::__construct(): Argument #2 ($mode) must be either "
 				"MT_RAND_MT19937 or MT_RAND_PHP",RAND_ENG_MT);
 		}
+		if( iMode == PH7_MT_RAND_PHP ){
+			/* the engine's own deprecation, as mt_srand() raises it */
+			PH7_VmThrowError(pCtx->pVm,0,8192 /* E_DEPRECATED */,
+				"The MT_RAND_PHP variant of Mt19937 is deprecated");
+		}
 	}
 	if( nArg > 0 && (apArg[0]->iFlags & MEMOBJ_NULL) == 0 ){
 		nSeed = (sxu32)(ph7_value_to_int64(apArg[0]) & 0xFFFFFFFF);
@@ -1364,6 +1369,17 @@ static int vm_builtin_Randomizer_getInt(ph7_context *pCtx,int nArg,ph7_value **a
 	}
 	if( !RandizerOpen(pCtx,&sSrc) ){
 		return PH7_OK;
+	}
+	if( sSrc.iKind == RAND_SRC_MT && sSrc.u.sMt.nMode ){
+		/* php keeps mt_rand()'s old biased scaling for an Mt19937 engine in
+		 * MT_RAND_PHP mode -- getInt() alone: ONE draw, its top 31 bits, scaled
+		 * into the range in double space and wrapped back in unsigned space */
+		sxu64 r;
+		if( RandSourceNext(&sSrc,&r) > 0 ){
+			sxu64 uOff = (sxu64)(((double)iMax - (double)iMin + 1.0) * ((double)(r >> 1) / (2147483647.0 + 1.0)));
+			ph7_result_int64(pCtx,(sxi64)(uOff + (sxu64)iMin));
+		}
+		return RandizerDone(&sSrc);
 	}
 	if( RandRangeInt(&sSrc,iMin,iMax,&iOut) ){
 		ph7_result_int64(pCtx,iOut);

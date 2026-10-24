@@ -27,7 +27,7 @@ var_dump($a->generate() === $b->generate());
 
 /* php's pre-7.1 twist is a different sequence from the first word on. */
 $std = new Random\Engine\Mt19937(1, MT_RAND_MT19937);
-$php = new Random\Engine\Mt19937(1, @MT_RAND_PHP);
+$php = @new Random\Engine\Mt19937(1, @MT_RAND_PHP);
 var_dump(bin2hex($std->generate()), bin2hex($php->generate()));
 
 /* The state travels with the object. */
