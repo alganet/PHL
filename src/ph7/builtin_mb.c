@@ -1266,7 +1266,9 @@ static int MbSbEncode(int iEnc,sxu32 cp)
 {
 	const sxu16 *aTab = aMbSbTable[iEnc - MB_ENC_SB_FIRST];
 	int i;
-	if( cp > 0xFFFF ){
+	if( cp >= 0xFFFF ){
+		/* 0xFFFF is also the table's mark for an undefined byte, so U+FFFF
+		 * itself would "find" the page's last gap */
 		return -1;
 	}
 	/* the high half first, even for ASCII: ArmSCII-8 duplicates five
