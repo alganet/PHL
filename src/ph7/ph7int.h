@@ -9426,6 +9426,7 @@ PH7_PRIVATE int PH7_HashmapIsList(ph7_hashmap *pMap);
 /* php's key fold, shared with the diagnostics that must print a key the way the
  * LOOKUP saw it. Leaves a non-integer key as a printable string value. */
 PH7_PRIVATE int PH7_HashmapKeyIsInt(ph7_value *pKey);
+PH7_PRIVATE int PH7_HashmapCowShared(ph7_vm *pVm,ph7_value *pValue);
 /* php value-name helper (true/false/class-name/null); used by the range()/
  * array_rand() domain-error messages in hashmap.c, which are compiled in every
  * mode, so it must stay outside the PH7_DISABLE_DISK_IO guard. */

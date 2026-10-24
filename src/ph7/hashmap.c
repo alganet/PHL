@@ -1758,6 +1758,28 @@ static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 	pDst->pCur = pDst->pFirst;
 	pDst->bCurOff = 0;
 }
+/*
+ * TRUE when PH7_HashmapCowSeparate would COPY this value's map: another holder
+ * shares it, counted the way the separation counts (a stack copy of a variable
+ * does not count, nor does a by-reference foreach walking it).
+ */
+PH7_PRIVATE int PH7_HashmapCowShared(ph7_vm *pVm,ph7_value *pValue)
+{
+	ph7_hashmap *pMap = (ph7_hashmap *)pValue->x.pOther;
+	sxi32 nRef;
+	if( pMap == 0 || pMap == pVm->pGlobal ){
+		return FALSE;
+	}
+	nRef = pMap->iRef - (pMap->pActiveSteps ? HashmapByRefStepRefs(pMap) : 0);
+	if( pValue->nIdx != SXU32_HIGH ){
+		ph7_value *pBacking = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pValue->nIdx);
+		if( pBacking && pBacking != pValue && (pBacking->iFlags & MEMOBJ_HASHMAP)
+		 && (ph7_hashmap *)pBacking->x.pOther == pMap ){
+			nRef--;
+		}
+	}
+	return nRef >= 2;
+}
 PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 {
 	ph7_hashmap *pMap = (ph7_hashmap *)pValue->x.pOther;

@@ -1632,9 +1632,14 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				pMap = (ph7_hashmap *)pTos->x.pOther;
 				PH7_MemObjInit(&(*pVm),&idxProbe);
 				PH7_MemObjStore(pIdx,&idxProbe);
-				if( PH7_HashmapLookup(pMap,&idxProbe,&pNode) == SXRET_OK ){
+				if( PH7_HashmapLookup(pMap,&idxProbe,&pNode) == SXRET_OK
+				 && !PH7_HashmapCowShared(&(*pVm),pTos) ){
 					bDefer = 0; /* present key: fall through and read it as an aliasable slot */
 				}else{
+					/* A miss -- or a hit in an array another copy still SHARES: its slot
+					 * is that copy's too, and a by-reference parameter bound to it wrote
+					 * into both. Deferred, the by-reference resolution takes the write
+					 * fetch, which separates first; a by-value one still just reads. */
 					eRoot = 0; bDefer = 1;
 				}
 				PH7_MemObjRelease(&idxProbe);
