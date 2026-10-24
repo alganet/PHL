@@ -2440,12 +2440,27 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		MbResultCodes(pCtx,&sIn,(sxu32)iStart,(sxu32)(iStart + iLen),iEnc);
 		return PH7_OK;
 	}
+	if( iEnc != MB_ENC_UTF8 && !(iEnc == MB_ENC_LATIN1 || iEnc == MB_ENC_ASCII
+	 || iEnc == MB_ENC_CP1252 || MbEncIsTable(iEnc)) ){
+		/* A variable-width encoding other than UTF-8 -- EUC-JP, SJIS, EUC-KR,
+		 * UHC -- is decoded and written back, as php's mb_get_substr_slow()
+		 * does for every encoding without a fixed width, so an error character
+		 * inside the slice comes out as the substitute character. */
+		mb_text sIn;
+		int rc;
+		SyZero(&sIn,sizeof(sIn));
+		rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,0);
+		if( rc != PH7_OK ){
+			return rc;
+		}
+		MbResultCodes(pCtx,&sIn,(sxu32)iStart,(sxu32)(iStart + iLen),iEnc);
+		return PH7_OK;
+	}
 	if( iEnc != MB_ENC_UTF8 ){
 		/* The slice is the byte range its characters occupy, handed back as it
 		 * stands (php substitutes nothing here — mb_substr("\xff",0,1,"ASCII")
-		 * is the raw byte, error character or not). Under a one-byte encoding
-		 * the character index IS the offset; under EUC-JP or SJIS it is not, so
-		 * both ends are walked. */
+		 * is the raw byte, error character or not): a one-byte encoding is
+		 * php's fixed-width case, where the character index IS the offset. */
 		sxu32 iFrom = MbSkip(zIn,(sxu32)nByte,(sxu32)iStart,iEnc);
 		sxu32 iTo = iFrom + MbSkip(&zIn[iFrom],(sxu32)nByte - iFrom,(sxu32)iLen,iEnc);
 		ph7_result_string(pCtx,&zIn[iFrom],(int)(iTo - iFrom));
