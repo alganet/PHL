@@ -164,6 +164,8 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 {
 	ph7_vm_func_arg sArg; /* Current processed argument */
 	SyToken *pIn;  /* Token stream */
+	SyToken *pAmp; /* the by-reference `&` of the parameter being read */
+	int bTyped;    /* ...and whether a type came before it */
 	SyBlob sSig;         /* Function signature */
 	char *zDup;          /* Copy of argument name */
 	int bSeenVariadic = 0; /* a `...$x` was declared already: php refuses what follows */
@@ -181,6 +183,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			break;
 		}
 		nArgLine = pIn->nLine;
+		bTyped = 0;
 		SyZero(&sArg,sizeof(ph7_vm_func_arg));
 		SySetInit(&sArg.aByteCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
 		SySetInit(&sArg.aUnionAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
@@ -289,6 +292,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			&& (pIn->nType & PH7_TK_ELLIPSIS) == 0 ){
 			sxu32 nLineLocal = pIn->nLine;
 			sxi32 iTFlags = 0;
+			bTyped = 1;
 			/* php's `?T` is T's own node with a flag set, so the line is T's */
 			sArg.nLine = ( (pIn->nType & PH7_TK_OP) && pIn->sData.nByte == 1
 				&& pIn->sData.zString[0] == '?' && pIn + 1 < pEnd ) ? pIn[1].nLine : nLineLocal;
@@ -307,9 +311,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				return SXERR_SYNTAX;
 			}else if( rc == SXERR_SYNTAX ){
 				if( pIn < pEnd ){
-					PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,
-						"syntax error, unexpected token \"%z\", expecting variable",
-						&pIn->sData);
+					PH7_GenSyntaxError(pGen,pIn,"variable");
 				}else{
 					PH7_GenCompileError(pGen,E_PARSE,nLineLocal,
 						"syntax error, unexpected end of file");
@@ -319,12 +321,15 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			sArg.iFlags |= iTFlags;
 		}
 		if( pIn >= pEnd ){
-			rc = PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,"Missing argument name");
-			return rc;
+			/* `f(?int)`: the list closes where php wanted the variable */
+			rc = PH7_GenSyntaxError(pGen,pEnd,"variable");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		pAmp = 0;
 		if( pIn->nType & PH7_TK_AMPER ){
 			/* Pass by reference,record that */
 			sArg.iFlags |= VM_FUNC_ARG_BY_REF;
+			pAmp = pIn;
 			pIn++;
 		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_ELLIPSIS) ){
@@ -333,9 +338,23 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			pIn++;
 		}
 		if( pIn >= pEnd || (pIn->nType & PH7_TK_DOLLAR) == 0 || &pIn[1] >= pEnd || (pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-			/* Invalid argument */
-			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"Invalid argument name");
-			return rc;
+			/* No parameter name: php's parse error, at the token where its grammar
+			 * wanted the variable -- the '$' that names nothing (`$$a`, a lone `$`),
+			 * whatever stands there instead, or an `&` no variable follows, which is
+			 * a token of its own to php's lexer. */
+			SyToken *pBad = pIn < pEnd ? pIn : pEnd;   /* pEnd: the list's ')' */
+			const char *zWant = "variable";
+			if( pAmp && &pAmp[1] == pIn && (pIn >= pEnd || (pIn->nType & PH7_TK_DOLLAR) == 0) ){
+				/* ...though after a TYPE php's grammar has no single thing to ask
+				 * for, and names what followed the `&` with no expectation */
+				if( bTyped ){
+					zWant = 0;
+				}else{
+					pBad = pAmp;
+				}
+			}
+			rc = PH7_GenSyntaxError(pGen,pBad,zWant);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( sArg.nLine == 0 ){
 			sArg.nLine = pIn->nLine; /* untyped: php's parameter sits on its `$name` */
