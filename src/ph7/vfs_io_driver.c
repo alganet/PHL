@@ -2891,6 +2891,9 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	pProc = (proc_private *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(proc_private));
 	if( pProc == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
 	SyZero(pProc,sizeof(proc_private));
+	/* a counted resource: its last value is php's destructor (PH7_ProcValueGone) */
+	pProc->base.iHead = IO_PRIVATE_HEAD_MAGIC;
+	pProc->base.pOwnerVm = pVm;
 	pProc->base.iMagic = PROC_PRIVATE_MAGIC;
 	pProc->pid = (int)pid;
 	pProc->running = 1;
@@ -2905,6 +2908,20 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	ph7_result_resource(pCtx,pProc);
 	(void)rc;
 	return PH7_OK;
+}
+/* The pipes go first -- closed as fclose() would, and let go of, so each one
+ * no value names any more is freed. */
+static void ProcReleasePipes(proc_private *pProc)
+{
+	int i;
+	for( i = 0 ; i < pProc->nPipe ; ++i ){
+		if( pProc->apPipe[i] ){
+			ProcClosePipe(pProc->apPipe[i]);
+			PH7_StreamUnhold(pProc->apPipe[i]);
+			pProc->apPipe[i] = 0;
+		}
+	}
+	pProc->nPipe = 0;
 }
 /* Reap the child if it has not been reaped yet, caching the exit code. */
 static void ProcReap(proc_private *pProc,int block)
@@ -2952,7 +2969,6 @@ PH7_PRIVATE int PH7_builtin_proc_close(ph7_context *pCtx,int nArg,ph7_value **ap
 {
 	proc_private *pProc;
 	sxi32 rcArg;
-	int i;
 	pProc = ProcOfArg(pCtx,nArg,apArg,&rcArg);
 	if( pProc == 0 ){
 		return rcArg;
@@ -2960,11 +2976,7 @@ PH7_PRIVATE int PH7_builtin_proc_close(ph7_context *pCtx,int nArg,ph7_value **ap
 	/* php's own order, and the reason it has one: the pipes go FIRST so a child
 	 * blocked reading its stdin sees EOF and can exit, and only then do we wait
 	 * for it. Waiting first is a deadlock with any such child. */
-	for( i = 0 ; i < pProc->nPipe ; ++i ){
-		ProcClosePipe(pProc->apPipe[i]);
-		pProc->apPipe[i] = 0;
-	}
-	pProc->nPipe = 0;
+	ProcReleasePipes(pProc);
 	ProcReap(pProc,1/*block until it exits*/);
 	ph7_result_int(pCtx,pProc->exit_code);
 	/* proc_close() IS the resource's destructor in php, so the handle is closed
@@ -3015,7 +3027,22 @@ PH7_PRIVATE int PH7_builtin_proc_get_status(ph7_context *pCtx,int nArg,ph7_value
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
+/* See ph7int.h. php's proc_open_rsrc_dtor: the pipes first, so a child blocked
+ * on its stdin can exit, then a reap that does NOT wait (only proc_close()
+ * waits); a child still running is left to exit on its own. */
+PH7_PRIVATE void PH7_ProcValueGone(void *pHandle)
+{
+	proc_private *pProc = (proc_private *)pHandle;
+	ProcReleasePipes(pProc);
+	ProcReap(pProc,0);
+	pProc->base.iMagic = IO_PRIVATE_CLOSED_MAGIC;
+	PH7_StreamUnhold(&pProc->base);
+}
 #else /* !__UNIXES__ */
+PH7_PRIVATE void PH7_ProcValueGone(void *pHandle)
+{
+	SXUNUSED(pHandle);   /* no process handle is ever made here */
+}
 PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);

@@ -4806,9 +4806,8 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
  * so iHead is in bounds for all of them and iMagic then says WHICH kind; only
  * the kinds whose LAST holder has something to release answer here: a live
  * stream, a stream context, a stream filter -- before or after it left its
- * chain -- and the two brigade handles that live inside a filter. A closed
- * stream, a process handle and a bucket token all fall through and stay
- * uncounted.
+ * chain -- the two brigade handles that live inside a filter, a closed stream
+ * and a process handle. A bucket token falls through and stays uncounted.
  */
 static void StreamCtxDestroy(phl_stream_ctx *pRes);
 static io_private * ResCountedHead(void *pResource)
@@ -4822,9 +4821,9 @@ static io_private * ResCountedHead(void *pResource)
 	 || pDev->iMagic == STREAM_BRIGADE_MAGIC ){
 		return pDev;
 	}
-	if( pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC && pDev->pOwnerVm ){
-		/* A closed STREAM stays counted, so its last value can free it. (A
-		 * process handle stamped closed carries no owner and stays out.) */
+	if( (pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC || pDev->iMagic == PROC_PRIVATE_MAGIC) && pDev->pOwnerVm ){
+		/* A closed stream -- or process -- stays counted, so its last value can
+		 * free it; a live process's last value is php's destructor. */
 		return pDev;
 	}
 	return 0;
@@ -4852,6 +4851,14 @@ static void StreamFreeClosed(io_private *pDev)
 	pDev->iHead = 0;
 	pDev->iMagic = 0x2126;
 	SyMemBackendFree(&pVm->sAllocator,pDev);
+}
+/* See ph7int.h. */
+PH7_PRIVATE void PH7_StreamUnhold(io_private *pDev)
+{
+	pDev->bHeld = 0;
+	if( pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC && pDev->nValRef < 1 ){
+		StreamFreeClosed(pDev);
+	}
 }
 /*
  * Take one reference on a counted resource for a ph7_value that now names it.
@@ -4912,6 +4919,11 @@ PH7_PRIVATE void PH7_StreamValueUnref(void *pResource)
 		 * it -- so losing the last value is only half the question; the filter
 		 * half answers the other. */
 		PH7_StreamFilterValueGone(pDev);
+		return;
+	}
+	if( pDev->iMagic == PROC_PRIVATE_MAGIC ){
+		/* a process nobody proc_close()'d: php's resource destructor */
+		PH7_ProcValueGone((void *)pDev);
 		return;
 	}
 	if( pDev->iMagic == IO_PRIVATE_CLOSED_MAGIC ){

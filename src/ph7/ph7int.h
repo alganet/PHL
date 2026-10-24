@@ -7526,6 +7526,13 @@ struct io_private
 /* proc_open()'s handle is an io_private with this magic in the same field, which
  * is what lets one probe tell the two apart — and what php names `process`. */
 #define PROC_PRIVATE_MAGIC 0x9C0DE5
+/* The bare-pointer holder of a stream lets go of it (clears bHeld): a closed one
+ * no value names any more is freed there. */
+PH7_PRIVATE void PH7_StreamUnhold(io_private *pDev);
+/* A process handle's last value is gone without proc_close(): php's resource
+ * destructor -- the pipes closed, the child reaped if it already exited, the
+ * record freed. */
+PH7_PRIVATE void PH7_ProcValueGone(void *pProc);
 /* A user-facing handle (fopen/opendir/popen) that has been fclose()'d/closedir()'d/
  * pclose()'d keeps its io_private alive but stamped with this magic, so every
  * ph7_value that still references it observes a closed resource
