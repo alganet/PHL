@@ -1393,10 +1393,9 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 			return SXERR_ABORT;
 		}
 	}
-	/* Jump trailing semi-colons ';' */
-	while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
-		pGen->pIn++;
-	}
+	/* A `;` after the body is an empty statement of the enclosing list, not part
+	 * of the body: it ends an `if` (php refuses the `else` after
+	 * `if ($x) {} ;`), so it is left there. */
 	return SXRET_OK;
 }
 /*

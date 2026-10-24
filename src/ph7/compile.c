@@ -6070,7 +6070,12 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			 && (pGen->pIn[-1].nType & PH7_TK_SEMI) ){
 				bTerminated = 1;
 			}
-			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+			if( (iFlags & PH7_COMPILE_SINGLE_STMT) && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+				/* ONE statement: its own `;` and no more. A `;` after it is an empty
+				 * statement of its own, which ends an `if` body (php refuses the
+				 * `else` after `if ($x) f(); ;`). */
+				pGen->pIn++;
+			}else while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
 				pGen->pIn++;
 			}
 			if( !bTerminated && bStmtWantsSemi && pGen->nErr < 1 && GenStateAtChunkEof(&(*pGen))
