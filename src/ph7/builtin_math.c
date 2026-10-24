@@ -1760,7 +1760,11 @@ PH7_PRIVATE int PH7_builtin_base_convert(ph7_context *pCtx,int nArg,ph7_value **
 	int bIgnored;
 	ph7_int64 iFbase64,iTobase64;
 	const char *zNum;
-	sxu64 uNum = 0;
+	/* php's _php_math_basetozval: an int while the next digit keeps it at or
+	 * below PHP_INT_MAX, a double from that digit on */
+	sxi64 iNum = 0,iCutoff;
+	int iCutlim,bReal = 0;
+	double rNum = 0;
 	if( nArg < 3 ){
 		/* Return the empty string*/
 		ph7_result_string(pCtx,"",0);
@@ -1793,6 +1797,8 @@ PH7_PRIVATE int PH7_builtin_base_convert(ph7_context *pCtx,int nArg,ph7_value **
 	zNum = ph7_value_to_string(apArg[0],&nLen);
 	bIgnored = 0;
 	MathBaseTrimPrefix(&zNum,&nLen,iFbase);
+	iCutoff = SXI64_HIGH / iFbase;
+	iCutlim = (int)(SXI64_HIGH % iFbase);
 	for( i = 0 ; i < nLen ; ++i ){
 		int c = (unsigned char)zNum[i];
 		int d;
@@ -1810,7 +1816,15 @@ PH7_PRIVATE int PH7_builtin_base_convert(ph7_context *pCtx,int nArg,ph7_value **
 			bIgnored = 1;
 			continue;
 		}
-		uNum = uNum * (sxu64)iFbase + (sxu64)d;
+		if( !bReal ){
+			if( iNum < iCutoff || (iNum == iCutoff && d <= iCutlim) ){
+				iNum = iNum * iFbase + d;
+				continue;
+			}
+			rNum = (double)iNum;
+			bReal = 1;
+		}
+		rNum = rNum * iFbase + d;
 	}
 	if( bIgnored ){
 		/* the scope policy rejects php's deprecated surface loudly, and a throw ABORTS the call —
@@ -1818,12 +1832,31 @@ PH7_PRIVATE int PH7_builtin_base_convert(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"Invalid characters passed for attempted conversion");
 	}
+	if( bReal ){
+		/* php's _php_math_zvaltobase for a double: floor it, refuse an
+		 * infinity, then peel digits with fmod() while the quotient is >= 1 --
+		 * so the low digits are the double's, not the input's */
+		char zOut[1100];
+		int n = (int)sizeof(zOut);
+		double rVal = floor(rNum);
+		if( rVal == HUGE_VAL || rVal == -HUGE_VAL ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"An infinite value cannot be converted to base %d",iTobase);
+		}
+		do{
+			zOut[--n] = zDigits[(int)fmod(rVal,(double)iTobase)];
+			rVal /= iTobase;
+		}while( n > 0 && fabs(rVal) >= 1 );
+		ph7_result_string(pCtx,&zOut[n],(int)sizeof(zOut) - n);
+		return PH7_OK;
+	}
 	/* Format the result in to_base using lowercase digits. */
-	if( uNum == 0 ){
+	if( iNum == 0 ){
 		ph7_result_string(pCtx,"0",1);
 	}else{
 		char zOut[70]; /* base-2 of a 64-bit value fits in 64 digits */
 		int n = 0,j;
+		sxu64 uNum = (sxu64)iNum;
 		while( uNum > 0 ){
 			zOut[n++] = zDigits[uNum % (sxu64)iTobase];
 			uNum /= (sxu64)iTobase;
