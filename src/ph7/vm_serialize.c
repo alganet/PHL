@@ -138,6 +138,43 @@ static int VmSerRefTabSeen(VmSerRefTab *pTab, sxu64 nRaw, sxu32 nNum, sxu32 *pnS
 	return 0;
 }
 /*
+ * Given zExp, d's nearest sig-digit "%.*e" form, try the two sig-digit
+ * mantissas one unit either side of it; on a hit rewrite zExp into the same
+ * "[-]D.DDDe[+-]X" shape (a carry, 9.99 -> 10.0, moves the exponent) and
+ * answer TRUE.
+ */
+static int SerialRealNeighbour(char *zExp,int nExp,int sig,double d)
+{
+	char zTry[64],zM[32];
+	const char *p = zExp;
+	sxu64 m = 0, aCand[2];
+	int neg = 0, e, i, n;
+	if( *p == '-' ){ neg = 1; p++; }
+	while( *p && *p != 'e' ){
+		if( *p >= '0' && *p <= '9' ){ m = m * 10 + (sxu64)(*p - '0'); }
+		p++;
+	}
+	if( *p != 'e' ){
+		return 0;
+	}
+	e = atoi(p + 1) - (sig - 1); /* the power of ten of the last digit */
+	aCand[0] = m + 1;
+	aCand[1] = m - 1;
+	for( i = 0 ; i < 2 ; i++ ){
+		if( aCand[i] == 0 ){
+			continue;
+		}
+		snprintf(zTry,sizeof(zTry),"%s%llue%d",neg ? "-" : "",(unsigned long long)aCand[i],e);
+		if( strtod(zTry,0) != d ){
+			continue;
+		}
+		n = snprintf(zM,sizeof(zM),"%llu",(unsigned long long)aCand[i]);
+		snprintf(zExp,(size_t)nExp,"%s%c.%se%+d",neg ? "-" : "",zM[0],n > 1 ? &zM[1] : "0",e + n - 1);
+		return 1;
+	}
+	return 0;
+}
+/*
  * Append the shortest decimal string that round-trips to the given double, in
  * PHP's gcvt/serialize style: uppercase 'E' exponent with no leading zeros and a
  * "1.0E+20"-style mantissa; INF/-INF/NAN spelled out. PHP switches to the
@@ -154,10 +191,19 @@ PH7_PRIVATE void PH7_AppendShortestReal(SyBlob *pOut, double d)
 	int sig, nDig, e, decpt, neg;
 	if( PH7_IS_NAN(d) ){ SyBlobAppend(pOut,"NAN",3); return; }
 	if( PH7_IS_INF(d) ){ SyBlobAppend(pOut, d<0.0?"-INF":"INF", d<0.0?4:3); return; }
-	/* Find the fewest significant digits that re-parse bit-exactly. */
+	/* Find the fewest significant digits that re-parse bit-exactly. The
+	 * correctly rounded n digits are not the only candidate: php's zend_dtoa
+	 * (mode 0) takes any n-digit string inside the double's rounding interval,
+	 * and next to a power of two -- where the interval below is half the one
+	 * above -- that can be the neighbour one unit away in the last place when
+	 * the nearest does not round-trip: 0x2800000000000000 is php's
+	 * 5.075883674631299E-116 where the nearest 16 digits, ...298, miss it. If
+	 * the nearest misses, the interval is narrower than one unit, so at most
+	 * one neighbour can land in it. */
 	for( sig = 1; sig <= 17; sig++ ){
 		snprintf(zExp,sizeof(zExp),"%.*e",sig-1,d);
 		if( strtod(zExp,0) == d ){ break; }
+		if( sig < 17 && SerialRealNeighbour(zExp,sizeof(zExp),sig,d) ){ break; }
 	}
 	if( sig > 17 ){ sig = 17; snprintf(zExp,sizeof(zExp),"%.*e",sig-1,d); }
 	/* Parse "[-]D[.DDD]e[+-]XX": collect digits and the leading-digit exponent. */
