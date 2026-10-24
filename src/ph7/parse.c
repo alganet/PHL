@@ -148,6 +148,7 @@
  * Refer to the following page for a full discussion on these improvements:
  * http://ph7.symisc.net/features.html#improved_precedence
  */
+static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static const ph7_expr_op aOpTable[] = {
 	/* Precedence 1: non-associative */
 	{ {"new",sizeof("new")-1},     EXPR_OP_NEW,   1, EXPR_OP_NON_ASSOC, PH7_OP_NEW  },
@@ -511,7 +512,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				/* Colon outside parentheses with no matching '?' — syntax error.
 				 * Colons inside parentheses may be named arguments (name: value)
 				 * and are validated later by ExprProcessFuncArguments. */
-				rc = PH7_GenCompileError(&(*pGen),E_PARSE,apNode[i]->pStart->nLine,"Syntax error: Unexpected token ':'");
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
 				}
