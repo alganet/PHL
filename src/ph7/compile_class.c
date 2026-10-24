@@ -7226,8 +7226,9 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		pClass = PH7_NewRawClass(pGen->pVm,pAnonName,nLine);
 	}else{
 		if( pGen->pIn >= pGen->pEnd || !PH7_IsClassNameToken(pGen->pIn) ){
-			/* Syntax error */
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Invalid class name");
+			/* php's grammar wants the class's name there (`final class {`): what
+			 * stands in its place is the parse error. */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"identifier");
 			if( rc == SXERR_ABORT ){
 				/* Error count limit reached,abort immediately */
 				return SXERR_ABORT;
