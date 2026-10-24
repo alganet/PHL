@@ -2431,9 +2431,28 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			pCur++;
 		}
 	}
-	if( pCur <= pGen->pIn ){
-		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
-			"foreach: Missing array/object expression");
+	if( pCur <= pGen->pIn || pCur >= pEnd ){
+		/* No expression before `as` (`foreach (as $v)`), or no `as` at all: php's
+		 * parse error at that `as`, at the first token the expression cannot take
+		 * (`foreach ($a $v)` names the `$v`), or at the header's closing `)`
+		 * (`foreach ($a)`) -- naming nothing it expected. */
+		if( pCur > pGen->pIn ){
+			sxu32 nErrIn = pGen->nErr;
+			const char *zSaveCloser = pGen->zClauseCloser;
+			pTmp = pGen->pEnd;
+			pGen->pEnd = pEnd;
+			pGen->zClauseCloser = 0;
+			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+			pGen->zClauseCloser = zSaveCloser;
+			pGen->pEnd = pTmp;
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( pGen->nErr != nErrIn ){
+				goto Synchronize;
+			}
+		}
+		rc = PH7_GenSyntaxError(&(*pGen),pCur,0);
 		if( rc == SXERR_ABORT ){
 			/* Don't worry about freeing memory, everything will be released shortly */
 			return SXERR_ABORT;
