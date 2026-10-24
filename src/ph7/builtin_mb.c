@@ -2967,6 +2967,138 @@ static sxi64 MbTextSearch(const mb_text *pH,const mb_text *pN,
 	}
 	return iFound;
 }
+/*
+ * php's mblen_table for the encodings that have one: the byte length a lead
+ * byte CLAIMS, read without looking at what follows. mb_str_split() walks this
+ * and nothing else, so a lead byte swallows whatever comes after it --
+ * "\xC3A" is one UTF-8 character there, "\x8FAB" one EUC-JP character. Swept
+ * from php byte by byte. 0 is no table: the decoder decides.
+ */
+static int MbMblen(int iEnc,unsigned char c)
+{
+	if( iEnc == MB_ENC_UTF8 ){
+		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
+	}
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == MB_ENC_SJIS ){
+		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCJP ){
+		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCKR ){
+		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_UHC ){
+		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
+	}
+#endif /* PH7_ENABLE_JIS */
+	return 0;
+}
+/*
+ * php's mb_find_strpos() when the encoding IS UTF-8: no decoding at all. The
+ * search is a byte search over the raw strings; a non-negative $offset walks
+ * the lead-byte table (MbMblen) that many steps, a negative one walks back from
+ * the end counting the bytes that are not continuation bytes (0x80..0xBF); and
+ * the answer is how many such bytes come before the match. On valid UTF-8 that
+ * is the character index; on invalid input a stray continuation byte counts for
+ * nothing, so mb_strpos("\xA4\xA4x", "x") is 0.
+ */
+static const unsigned char * MbUtf8OffsetPtr(const unsigned char *z,const unsigned char *zEnd,sxi64 iOfft)
+{
+	const unsigned char *p;
+	if( iOfft < 0 ){
+		p = zEnd;
+		while( iOfft < 0 ){
+			if( p <= z ){
+				return 0;
+			}
+			--p;
+			if( (*p & 0xC0) != 0x80 ){
+				iOfft++;
+			}
+		}
+		return p;
+	}
+	p = z;
+	while( iOfft-- > 0 ){
+		if( p >= zEnd ){
+			return 0;
+		}
+		p += MbMblen(MB_ENC_UTF8,*p);
+	}
+	/* php keeps a pointer a lead byte carried past the end; nothing lies there */
+	return p > zEnd ? zEnd : p;
+}
+static sxi64 MbUtf8PtrOfft(const unsigned char *z,const unsigned char *p)
+{
+	sxi64 n = 0;
+	for( ; z < p ; ++z ){
+		if( (*z & 0xC0) != 0x80 ){
+			n++;
+		}
+	}
+	return n;
+}
+/* memmem forward (bRev 0) or backward over [zFrom,zEnd); 0 when absent */
+static const unsigned char * MbMemFind(const unsigned char *zFrom,const unsigned char *zEnd,
+	const unsigned char *zN,sxu32 nN,int bRev)
+{
+	const unsigned char *p;
+	if( nN == 0 ){
+		return bRev ? zEnd : zFrom;
+	}
+	if( zEnd < zFrom || (sxu32)(zEnd - zFrom) < nN ){
+		return 0;
+	}
+	if( !bRev ){
+		for( p = zFrom ; p + nN <= zEnd ; ++p ){
+			if( *p == zN[0] && SyMemcmp(p,zN,nN) == 0 ){
+				return p;
+			}
+		}
+		return 0;
+	}
+	for( p = zEnd - nN ; ; --p ){
+		if( *p == zN[0] && SyMemcmp(p,zN,nN) == 0 ){
+			return p;
+		}
+		if( p == zFrom ){
+			return 0;
+		}
+	}
+}
+static int MbUtf8StrposRaw(ph7_context *pCtx,const char *zFunc,const char *zH,int nH,
+	const char *zN,int nN,sxi64 iOfft,int bRev)
+{
+	const unsigned char *z = (const unsigned char *)zH,*zEnd = z + nH,*pOff,*pFound;
+	const unsigned char *zNd = (const unsigned char *)zN;
+	pOff = MbUtf8OffsetPtr(z,zEnd,iOfft);
+	if( pOff == 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #3 ($offset) must be contained in argument #1 ($haystack)",zFunc);
+	}
+	if( nH < nN ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( !bRev ){
+		pFound = MbMemFind(pOff,zEnd,zNd,(sxu32)nN,0);
+	}else if( iOfft >= 0 ){
+		pFound = MbMemFind(pOff,zEnd,zNd,(sxu32)nN,1);
+	}else{
+		/* a negative offset bounds where the match may START, so the window
+		 * reaches the needle's length past it */
+		const unsigned char *pLim = MbUtf8OffsetPtr(pOff,zEnd,MbUtf8PtrOfft(zNd,zNd + nN));
+		pFound = MbMemFind(z,pLim ? pLim : zEnd,zNd,(sxu32)nN,1);
+	}
+	if( pFound == 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_int64(pCtx,MbUtf8PtrOfft(z,pFound));
+	}
+	return PH7_OK;
+}
 /* mb_strpos / mb_stripos / mb_strrpos / mb_strripos */
 static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2992,6 +3124,9 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
 	zN = ph7_value_to_string(apArg[1],&nN);
+	if( iEnc == MB_ENC_UTF8 && !bFold ){
+		return MbUtf8StrposRaw(pCtx,zFunc,zH,nH,zN,nN,nArg > 2 ? ph7_value_to_int64(apArg[2]) : 0,bRev);
+	}
 	nCp = (sxi64)MbStrlen(zH,(sxu32)nH,iEnc);
 	if( nArg > 2 ){
 		iOfft = ph7_value_to_int64(apArg[2]);
@@ -3164,10 +3299,17 @@ static int PH7_builtin_mb_strstr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( rc != PH7_OK ){
 		return rc;
 	}
-	if( sN.nChar == 0 ){
+	if( iEnc == MB_ENC_UTF8 && !bFold ){
+		/* php finds the match the raw way (MbUtf8StrposRaw()) and then cuts
+		 * the DECODED string at that number, so a stray continuation byte,
+		 * which the count skips, moves the cut */
+		const unsigned char *zU = (const unsigned char *)zH;
+		const unsigned char *pFound = MbMemFind(zU,zU + nH,(const unsigned char *)zN,(sxu32)nN,bRev);
+		iPos = pFound ? MbUtf8PtrOfft(zU,pFound) : -1;
+	}else if( sN.nChar == 0 ){
 		iPos = bRev ? (sxi64)sH.nChar : 0;
 	}else{
-		iPos = MbTextSearch(&sH,&sN,0,-1,iEnc == MB_ENC_UTF8 && !bFold,bRev);
+		iPos = MbTextSearch(&sH,&sN,0,-1,0,bRev);
 	}
 	if( iPos < 0 ){
 		ph7_result_bool(pCtx,0);
@@ -3381,34 +3523,6 @@ static sxu32 MbCutBoundary(const mb_text *pText,sxu32 iByte)
 		}
 	}
 	return pText->aOfft[iLo - 1];
-}
-/*
- * php's mblen_table for the encodings that have one: the byte length a lead
- * byte CLAIMS, read without looking at what follows. mb_str_split() walks this
- * and nothing else, so a lead byte swallows whatever comes after it --
- * "\xC3A" is one UTF-8 character there, "\x8FAB" one EUC-JP character. Swept
- * from php byte by byte. 0 is no table: the decoder decides.
- */
-static int MbMblen(int iEnc,unsigned char c)
-{
-	if( iEnc == MB_ENC_UTF8 ){
-		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
-	}
-#ifdef PH7_ENABLE_JIS
-	if( iEnc == MB_ENC_SJIS ){
-		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_EUCJP ){
-		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_EUCKR ){
-		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
-	}
-	if( iEnc == MB_ENC_UHC ){
-		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
-	}
-#endif /* PH7_ENABLE_JIS */
-	return 0;
 }
 /*
  * string mb_strcut(string $string, int $start, ?int $length = null,
