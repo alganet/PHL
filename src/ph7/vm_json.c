@@ -425,6 +425,19 @@ static int VmJsonPresent(ph7_class_instance *pThis,json_private_data *pData)
 	PH7_MemObjRelease(&sPresent);
 	return 1;
 }
+/* A container past $depth has been written out: php's JSON_ERROR_DEPTH, the
+ * failure of a plain encode unless something inside already failed (that
+ * stopped the walk, and is the error), or under JSON_PARTIAL_OUTPUT_ON_ERROR
+ * the newest error recorded. */
+static void VmJsonDepthClosed(json_private_data *pData,int iFlags)
+{
+	if( iFlags & JSON_PARTIAL_OUTPUT_ON_ERROR ){
+		pData->pCtx->pVm->json_rc = JSON_ERROR_DEPTH;
+	}else if( !pData->fail ){
+		pData->fail = 1;
+		pData->failRc = JSON_ERROR_DEPTH;
+	}
+}
 static sxi32 VmJsonEncode(
 	ph7_value *pIn,          /* Encode this value */
 	json_private_data *pData /* Context data */
@@ -432,6 +445,7 @@ static sxi32 VmJsonEncode(
 		ph7_context *pCtx = pData->pCtx;
 		int iFlags = pData->iFlags;
 		int nByte;
+		int bOver = 0;
 		if( ph7_value_is_resource(pIn) ){
 			/* php: a resource has no JSON representation — the whole encode
 			 * fails with JSON_ERROR_UNSUPPORTED_TYPE (PHL used to emit "null"
@@ -519,23 +533,23 @@ static sxi32 VmJsonEncode(
 				pData->failRc = JSON_ERROR_RECURSION;
 				return PH7_OK;
 			}
-			/* php checks $depth where a container OPENS: one already enclosed
-			 * by $depth containers (scalars are exempt) is JSON_ERROR_DEPTH.
-			 * Under JSON_PARTIAL_OUTPUT_ON_ERROR php records the error and
-			 * keeps ENCODING past the limit — PHL follows until the stack
-			 * ceiling, where a null stands in for what it will not recurse
-			 * into. */
-			if( (ph7_int64)pData->nRecCount >= pData->nMaxDepth ){
+			/* A container already enclosed by $depth containers (scalars are
+			 * exempt) is JSON_ERROR_DEPTH -- but php decides that where the
+			 * container CLOSES, after its contents: a bad string inside it is
+			 * the error that stops a plain encode, and under
+			 * JSON_PARTIAL_OUTPUT_ON_ERROR the depth error, recorded last, is
+			 * the one json_last_error() reports. Only the stack ceiling, where
+			 * PHL will not recurse further, is decided here. */
+			bOver = (ph7_int64)pData->nRecCount >= pData->nMaxDepth;
+			if( bOver && pData->nRecCount >= PH7_JSON_DEPTH_CEILING ){
 				if( (iFlags & JSON_PARTIAL_OUTPUT_ON_ERROR) == 0 ){
 					pData->fail = 1;
 					pData->failRc = JSON_ERROR_DEPTH;
 					return PH7_OK;
 				}
 				pCtx->pVm->json_rc = JSON_ERROR_DEPTH;
-				if( pData->nRecCount >= PH7_JSON_DEPTH_CEILING ){
-					JSON_EMIT(pData,ph7_result_string(pCtx,"null",(int)sizeof("null")-1));
-					return PH7_OK;
-				}
+				JSON_EMIT(pData,ph7_result_string(pCtx,"null",(int)sizeof("null")-1));
+				return PH7_OK;
 			}
 			if( SySetPut(&pData->aPath,(const void *)&pMap) != SXRET_OK ){
 				pData->oom = 1;
@@ -562,6 +576,9 @@ static sxi32 VmJsonEncode(
 			/* Append the closing square bracket or curly braces */
 			JSON_EMIT(pData,ph7_result_string(pCtx,(const char *)&d,(int)sizeof(char)));
 			pData->isObject = savedObject;
+			if( bOver ){
+				VmJsonDepthClosed(pData,iFlags);
+			}
 		}else if( ph7_value_is_object(pIn) ){
 			ph7_class_instance *pThis = (ph7_class_instance *)pIn->x.pOther;
 			ph7_vm *pVm = pIn->pVm;
@@ -657,22 +674,20 @@ static sxi32 VmJsonEncode(
 					}
 				}
 			}
-			/* php checks $depth where a container OPENS — the '{' of the
-			 * property view below; a SCALAR jsonSerialize() result and an enum
-			 * backing value are exempt, so the check sits here and not at the
-			 * arm's entry. The PARTIAL_OUTPUT rule mirrors the array arm's:
-			 * record the error, keep encoding, null at the stack ceiling. */
-			if( bProps && (ph7_int64)pData->nRecCount >= pData->nMaxDepth ){
+			/* The property view below is a container for $depth -- a SCALAR
+			 * jsonSerialize() result and an enum backing value are exempt, so
+			 * the test sits here and not at the arm's entry -- decided where
+			 * it closes, as for an array; only the stack ceiling is decided now. */
+			bOver = bProps && (ph7_int64)pData->nRecCount >= pData->nMaxDepth;
+			if( bOver && pData->nRecCount >= PH7_JSON_DEPTH_CEILING ){
 				if( (iFlags & JSON_PARTIAL_OUTPUT_ON_ERROR) == 0 ){
 					pData->fail = 1;
 					pData->failRc = JSON_ERROR_DEPTH;
 					return PH7_OK;
 				}
 				pCtx->pVm->json_rc = JSON_ERROR_DEPTH;
-				if( pData->nRecCount >= PH7_JSON_DEPTH_CEILING ){
-					JSON_EMIT(pData,ph7_result_string(pCtx,"null",(int)sizeof("null")-1));
-					return PH7_OK;
-				}
+				JSON_EMIT(pData,ph7_result_string(pCtx,"null",(int)sizeof("null")-1));
+				return PH7_OK;
 			}
 			if( bProps && SySetPut(&pData->aPath,(const void *)&pThis) != SXRET_OK ){
 				pData->oom = 1;
@@ -785,6 +800,9 @@ static sxi32 VmJsonEncode(
 			}
 			if( bProps ){
 				(void)SySetPop(&pData->aPath);
+			}
+			if( bOver ){
+				VmJsonDepthClosed(pData,iFlags);
 			}
 		}else{
 			/* Can't happen */
