@@ -7371,7 +7371,8 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	}else if( (pTok->nType & PH7_TK_ID) && (pTok->nType & PH7_TK_OP) == 0 ){
 		zNoun = "identifier";
 	}else if( pTok->nType & PH7_TK_DOLLAR ){
-		zNoun = "variable";
+		/* A '$' no name follows (`$$n`, `${...}`) is php's `token "$"` */
+		zNoun = "token";
 		/* The '$' is its own token and carries only "$" as text; the NAME is the
 		 * token after it. php names the whole variable, so `$x` was being reported
 		 * as the nameless `variable "$"`. Stitch the two back together. */
@@ -7382,6 +7383,7 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			if( pTok >= pBase && pName < pStreamEnd
 				&& (pName->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 				&& pName->sData.nByte > 0 ){
+				zNoun = "variable";
 				SyBlobReset(&pGen->sWorker);
 				SyBlobAppend(&pGen->sWorker,"$",sizeof(char));
 				SyBlobAppend(&pGen->sWorker,pName->sData.zString,pName->sData.nByte);
