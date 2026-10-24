@@ -4430,9 +4430,13 @@ struct fprintf_data
 	                         * the device took: php builds the whole string, writes
 	                         * it once and returns its length whatever the write
 	                         * did) */
-	int bNoWriter;          /* the stream has no writer AT ALL: announced once,
-	                         * before the format runs, and then every chunk is
-	                         * counted and dropped rather than offered */
+	int bNoWriter;          /* the stream has no writer AT ALL (-1: not asked
+	                         * yet). php asks at its one write, after the format
+	                         * and every warning it raised, and only when there
+	                         * is something to write; then it is announced once
+	                         * and the text dropped */
+	int bRefused;           /* the format was refused: php writes nothing and
+	                         * asks nothing */
 	int bIoErr;             /* the device refused, so stop feeding it -- but this
 	                         * is an IO failure and not a mid-format THROW, and the
 	                         * caller must not confuse the two */
@@ -4445,6 +4449,12 @@ static int fprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *p
 {
 	fprintf_data *pFdata = (fprintf_data *)pUserData;
 	if( zInput == 0 ){
+		if( nLen < 0 ){
+			/* refused: none of it is written */
+			SyBlobReset(&pFdata->sOut);
+			pFdata->bRefused = 1;
+			return PH7_OK;
+		}
 		/* the format is whole: write it now, ahead of the throw that follows */
 		fprintfFlush(pCtx,pFdata);
 		return PH7_OK;
@@ -4454,9 +4464,7 @@ static int fprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *p
 	 * LENGTH it answers is the same whether the stream took them or refused
 	 * them all -- `fprintf($dir, "a%sb", "q")` is 3 */
 	pFdata->nCount += nLen;
-	if( !pFdata->bNoWriter ){
-		SyBlobAppend(&pFdata->sOut,(const void *)zInput,(sxu32)nLen);
-	}
+	SyBlobAppend(&pFdata->sOut,(const void *)zInput,(sxu32)nLen);
 	return PH7_OK;
 }
 /* Write what the format produced, once; a refused write is reported and the
@@ -4464,7 +4472,17 @@ static int fprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *p
 static void fprintfFlush(ph7_context *pCtx,fprintf_data *pFdata)
 {
 	sxu32 nLen = SyBlobLength(&pFdata->sOut);
-	if( nLen > 0 && PH7_StreamWrite(pFdata->pIO,SyBlobData(&pFdata->sOut),(ph7_int64)nLen) < 0 ){
+	if( pFdata->bRefused || nLen == 0 ){
+		return;
+	}
+	if( pFdata->bNoWriter < 0 ){
+		pFdata->bNoWriter = StreamRefuseUnwritable(pCtx,pFdata->pIO);
+	}
+	if( pFdata->bNoWriter ){
+		SyBlobReset(&pFdata->sOut);
+		return;
+	}
+	if( PH7_StreamWrite(pFdata->pIO,SyBlobData(&pFdata->sOut),(ph7_int64)nLen) < 0 ){
 		SockReportWriteFailure(pCtx,pFdata->pIO,(ph7_int64)nLen);
 		pFdata->bIoErr = 1;
 	}
@@ -4517,35 +4535,18 @@ PH7_PRIVATE int PH7_builtin_fprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_int(pCtx,0);
 		return PH7_OK;
 	}
-	{
-		/* PHP 8: too few value arguments is a catchable ArgumentCountError before output,
-		 * and php runs this check BEFORE validating the specifiers. fprintf's values start
-		 * at apArg[2] (apArg[0]=stream, apArg[1]=format). */
-		sxi32 rcv = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,nArg - 2,2,FALSE);
-		if( rcv != PH7_OK ){
-			return rcv;
-		}
-		/* PHP 8: an unknown or missing format specifier throws a catchable ValueError
-		 * before any output; propagate the throw status verbatim. */
-		rcv = PH7_FormatValidate(pCtx,zFormat,nLen);
-		if( rcv != PH7_OK ){
-			return rcv;
-		}
-	}
 	/* Prepare our private data */
 	sFdata.nCount = 0;
 	sFdata.pIO = pDev;
 	sFdata.bIoErr = 0;
-	/* A handle with no writer at all is announced HERE -- after every argument
-	 * screen, because php's TypeError/ValueError/ArgumentCountError come first
-	 * and carry no notice with them, and after the empty format, which writes
-	 * nothing and says nothing. */
-	sFdata.bNoWriter = StreamRefuseUnwritable(pCtx,pDev);
+	/* A handle with no writer at all is announced at the write (fprintfFlush) */
+	sFdata.bNoWriter = -1;
+	sFdata.bRefused = 0;
 	/* Format the string */
 	{
 	sxi32 rcv;
 	SyBlobInit(&sFdata.sOut,&pCtx->pVm->sAllocator);
-	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,nArg - 1,&apArg[1],(void *)&sFdata,FALSE);
+	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,nArg - 1,&apArg[1],(void *)&sFdata,FALSE,2);
 	fprintfFlush(pCtx,&sFdata);
 	SyBlobRelease(&sFdata.sOut);
 	/* Return total number of bytes written */
@@ -4620,38 +4621,20 @@ PH7_PRIVATE int PH7_builtin_vfprintf(ph7_context *pCtx,int nArg,ph7_value **apAr
 	}
 	/* Point to hashmap */
 	pMap = (ph7_hashmap *)apArg[2]->x.pOther;
-	/* PHP 8: too few items in the $values array is a catchable ValueError before output.
-	 * php runs this BEFORE validating the specifiers. */
-	{
-		sxi32 rcc = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,(int)pMap->nEntry,1,TRUE);
-		if( rcc != PH7_OK ){
-			return rcc;
-		}
-	}
-	/* PHP 8: an unknown or missing format specifier throws a catchable ValueError before
-	 * any output; propagate the throw status verbatim. */
-	{
-		sxi32 rcv = PH7_FormatValidate(pCtx,zFormat,nLen);
-		if( rcv != PH7_OK ){
-			return rcv;
-		}
-	}
 	/* Extract arguments from the hashmap */
 	n = PH7_HashmapValuesToSet(pMap,&sArg);
 	/* Prepare our private data */
 	sFdata.nCount = 0;
 	sFdata.pIO = pDev;
 	sFdata.bIoErr = 0;
-	/* A handle with no writer at all is announced HERE -- after every argument
-	 * screen, because php's TypeError/ValueError/ArgumentCountError come first
-	 * and carry no notice with them, and after the empty format, which writes
-	 * nothing and says nothing. */
-	sFdata.bNoWriter = StreamRefuseUnwritable(pCtx,pDev);
+	/* A handle with no writer at all is announced at the write (fprintfFlush) */
+	sFdata.bNoWriter = -1;
+	sFdata.bRefused = 0;
 	/* Format the string */
 	{
 	sxi32 rcv;
 	SyBlobInit(&sFdata.sOut,&pCtx->pVm->sAllocator);
-	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sFdata,TRUE);
+	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sFdata,TRUE,1);
 	fprintfFlush(pCtx,&sFdata);
 	SyBlobRelease(&sFdata.sOut);
 	/* Return total number of bytes written*/

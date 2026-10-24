@@ -79,126 +79,6 @@ static const ph7_fmt_info aFmt[] = {
   {  '%',  0, 0, PH7_FMT_PERCENT,    0,                  0    }
 };
 /*
- * PHP 8 raises a catchable ValueError for an unknown conversion specifier
- * (e.g. "%y", or the C-ism "%#x" — '#' is not a php flag). Because printf()
- * and fprintf() stream their output incrementally while sprintf() buffers it,
- * every format builtin calls PH7_FormatValidate (below) to check the whole
- * format string BEFORE formatting so the throw happens with no partial output
- * escaping (php buffers the entire result and only emits it on success). This
- * scan mirrors the specifier-locating logic of the main format loop below.
- * On the first unknown specifier, stores it in *pBad and returns TRUE; returns
- * FALSE when every specifier is known. (A found-flag rather than a sentinel
- * char, so a NUL specifier byte — "%\0" — is still reported, not mistaken for
- * "all valid".)
- */
-static int FormatUnknownSpec(const char *zIn,int nByte,int *pBad,int *pbDangling)
-{
-	const char *zEnd = &zIn[nByte];
-	int c,idx;
-	while( zIn < zEnd ){
-		if( zIn[0] != '%' ){
-			zIn++;
-			continue;
-		}
-		zIn++; /* jump the percent sign */
-		/* php-supported flags: '-', '+', ' ', '0' and the "'<pad>'" custom-pad
-		 * form. '#' is intentionally NOT treated as a flag so it surfaces as an
-		 * unknown specifier, matching php. */
-		while( zIn < zEnd ){
-			c = zIn[0];
-			if( c=='-' || c=='+' || c==' ' || c=='0' ){
-				zIn++;
-				continue;
-			}
-			if( c=='\'' ){
-				zIn++;
-				if( zIn < zEnd ){
-					zIn++; /* the custom pad character */
-				}
-				continue;
-			}
-			break;
-		}
-		/* field width */
-		while( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' ){
-			zIn++;
-		}
-		/* positional specifier ($) — php parses flags AFTER it (e.g. "%1$-10s"),
-		 * so skip the full flag set and width again, mirroring the main loop. */
-		if( zIn < zEnd && zIn[0]=='$' ){
-			zIn++;
-			while( zIn < zEnd ){
-				c = zIn[0];
-				if( c=='-' || c=='+' || c==' ' || c=='0' ){
-					zIn++;
-					continue;
-				}
-				if( c=='\'' ){
-					zIn++;
-					if( zIn < zEnd ){
-						zIn++;
-					}
-					continue;
-				}
-				break;
-			}
-			while( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' ){
-				zIn++;
-			}
-		}
-		/* precision */
-		if( zIn < zEnd && zIn[0]=='.' ){
-			zIn++;
-			while( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' ){
-				zIn++;
-			}
-		}
-		/* a single 'l' length modifier (ignored, php compat) */
-		if( zIn < zEnd && zIn[0]=='l' ){
-			zIn++;
-		}
-		if( zIn >= zEnd ){
-			/* A dangling '%' the format string ends on: php raises
-			 * `ValueError: Missing format specifier at end of string`. */
-			*pbDangling = TRUE;
-			return FALSE;
-		}
-		c = zIn[0];
-		zIn++; /* jump the conversion specifier */
-		for( idx = 0 ; idx < (int)SX_ARRAYSIZE(aFmt) ; idx++ ){
-			if( c == aFmt[idx].fmttype ){
-				break;
-			}
-		}
-		if( idx >= (int)SX_ARRAYSIZE(aFmt) ){
-			*pBad = c; /* unknown specifier */
-			return TRUE;
-		}
-	}
-	return FALSE;
-}
-/*
- * Validate a printf-style format string. PHP 8 raises a catchable ValueError for
- * an unknown conversion specifier, thrown before any output is produced. Every
- * format builtin (sprintf/printf/vprintf/vsprintf/fprintf/vfprintf) calls this
- * up-front, then propagates the returned status verbatim (PH7_EXCEPTION when the
- * throw is caught in place, PH7_ABORT when it goes uncaught).
- * Returns PH7_OK when the format is valid.
- */
-PH7_PRIVATE sxi32 PH7_FormatValidate(ph7_context *pCtx,const char *zFormat,int nByte)
-{
-	int badSpec = 0,bDangling = FALSE;
-	if( FormatUnknownSpec(zFormat,nByte,&badSpec,&bDangling) ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"Unknown format specifier \"%c\"",badSpec);
-	}
-	if( bDangling ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"Missing format specifier at end of string");
-	}
-	return PH7_OK;
-}
-/*
  * Read a run of decimal digits, saturating at PH7_FMT_NUM_CAP rather than
  * wrapping: `%99999999999999999999d` must be REPORTED, and a signed overflow on
  * the way to reporting it is undefined behaviour (it used to make the width come
@@ -224,18 +104,6 @@ static int FormatScanNumber(const char **pzIn,const char *zEnd)
 	*pzIn = zIn;
 	return v;
 }
-/*
- * Count the number of VALUE arguments a format string needs: the greater of the
- * sequential (non-positional) conversion count and the highest positional index
- * (`%N$`). `%%` consumes nothing. Mirrors FormatUnknownSpec's specifier walk.
- *
- * php also refuses a specifier over its own SHAPE before it looks at how many
- * values it was given: the three numbers it can carry are bounded, and a
- * custom-pad flag the string ends on is named in its own right. *pzBad receives
- * php's message for the FIRST such specifier — the scan returns there, since
- * php's is a single left-to-right pass and the count it would have produced is
- * moot once one of these is raised.
- */
 /* The bound each message quotes is PH7_FMT_NUM_CAP above; php spells it out, so
  * these do too (its two shapes differ: the positional one names the open
  * interval, the other two the closed one). */
@@ -244,136 +112,6 @@ static int FormatScanNumber(const char **pzIn,const char *zEnd)
 #define PH7_FMT_BAD_WIDTH     "Width must be between 0 and 2147483647"
 #define PH7_FMT_BAD_PRECISION "Precision must be between 0 and 2147483647"
 #define PH7_FMT_BAD_PAD       "Missing padding character"
-static int FormatRequiredArgs(const char *zIn,int nByte,const char **pzBad)
-{
-	const char *zEnd = &zIn[nByte];
-	const char *zSpec;
-	int c,seq = 0,maxpos = 0;
-	while( zIn < zEnd ){
-		int numVal = 0,pos = 0;
-		if( zIn[0] != '%' ){
-			zIn++;
-			continue;
-		}
-		zIn++; /* jump the percent sign */
-		zSpec = zIn;
-		/* leading flags (incl. the "'<pad>'" custom-pad form) */
-		while( zIn < zEnd ){
-			c = zIn[0];
-			if( c=='-' || c=='+' || c==' ' || c=='0' ){ zIn++; continue; }
-			if( c=='\'' ){
-				zIn++;
-				if( zIn >= zEnd ){
-					/* A custom-pad flag the string ends on: php names THAT, not the
-					 * specifier it also lacks, and it does so before counting. */
-					*pzBad = PH7_FMT_BAD_PAD;
-					return seq;
-				}
-				zIn++;
-				continue;
-			}
-			break;
-		}
-		/* leading number: a positional index when a '$' follows, else the width */
-		numVal = FormatScanNumber(&zIn,zEnd);
-		if( zIn < zEnd && zIn[0]=='$' ){
-			pos = numVal;
-			/* php: `0 < N < 2147483647`, so `%0$s` and `%2147483647$s` are both the
-			 * ValueError — the second used to overflow the required-count report to
-			 * a NEGATIVE number, and anything past it fell back to sequential. */
-			if( pos < 1 || pos >= PH7_FMT_NUM_CAP ){
-				*pzBad = PH7_FMT_BAD_ARGNUM;
-				return seq;
-			}
-			zIn++;
-			/* flags then width may follow the positional marker */
-			while( zIn < zEnd ){
-				c = zIn[0];
-				if( c=='-' || c=='+' || c==' ' || c=='0' ){ zIn++; continue; }
-				if( c=='\'' ){
-					zIn++;
-					if( zIn >= zEnd ){
-						*pzBad = PH7_FMT_BAD_PAD;
-						return seq;
-					}
-					zIn++;
-					continue;
-				}
-				break;
-			}
-			numVal = FormatScanNumber(&zIn,zEnd);
-		}
-		if( numVal >= PH7_FMT_NUM_CAP ){
-			*pzBad = PH7_FMT_BAD_WIDTH;
-			return seq;
-		}
-		/* precision */
-		if( zIn < zEnd && zIn[0]=='.' ){
-			zIn++;
-			if( FormatScanNumber(&zIn,zEnd) >= PH7_FMT_NUM_CAP ){
-				*pzBad = PH7_FMT_BAD_PRECISION;
-				return seq;
-			}
-		}
-		/* a single 'l' length modifier (ignored, php compat) */
-		if( zIn < zEnd && zIn[0]=='l' ){ zIn++; }
-		if( zIn >= zEnd ){
-			/* A dangling '%' still COUNTS as needing a value: php reports
-			 * sprintf("%") as "2 arguments are required, 1 given" and only
-			 * raises the missing-specifier ValueError once the count is met. */
-			if( pos > 0 ){
-				if( pos > maxpos ){ maxpos = pos; }
-			}else{
-				seq++;
-			}
-			break;
-		}
-		c = zIn[0];
-		zIn++; /* jump the conversion specifier */
-		/* A bare %% consumes no argument; a '%' reached through a flag, a width or
-		 * a positional (`%5%`, `%1$%`) takes one like any conversion — php only
-		 * special-cases the '%' that follows the leading one. */
-		if( c == '%' && zIn - 1 == zSpec ){ continue; }
-		if( pos > 0 ){
-			if( pos > maxpos ){ maxpos = pos; }
-		}else{
-			seq++;
-		}
-	}
-	return seq > maxpos ? seq : maxpos;
-}
-/*
- * PHP 8: a printf-family call with fewer VALUE arguments than the format needs
- * throws BEFORE any output. The non-vararg family (sprintf/printf/fprintf) raises
- * ArgumentCountError counting the format itself ("N arguments are required, M
- * given"); the vararg family (vsprintf/vprintf/vfprintf) raises a ValueError over
- * the values array ("The arguments array must contain N items, M given"). nValues
- * is the count of value arguments actually supplied; nFixed is the number of
- * fixed leading parameters counted in the ArgumentCountError totals (1 for the
- * $format of sprintf/printf, 2 for fprintf's $stream + $format — the vararg
- * ValueError counts only the array, so nFixed is ignored there). Returns PH7_OK
- * when enough.
- */
-PH7_PRIVATE sxi32 PH7_FormatCheckArgCount(ph7_context *pCtx,const char *zFormat,int nByte,int nValues,int nFixed,int bVararg)
-{
-	const char *zBad = 0;
-	int required = FormatRequiredArgs(zFormat,nByte,&zBad);
-	if( zBad ){
-		/* php refuses a specifier's own shape before it counts the values, so
-		 * `sprintf("%2$s%0$s","a")` and `sprintf("%'","a")` are the ValueError and
-		 * not the (also true) ArgumentCountError. */
-		return PH7_VmThrowException(pCtx,"ValueError","%s",zBad);
-	}
-	if( nValues < required ){
-		if( bVararg ){
-			return PH7_VmThrowException(pCtx,"ValueError",
-				"The arguments array must contain %d items, %d given",required,nValues);
-		}
-		return PH7_VmThrowException(pCtx,"ArgumentCountError",
-			"%d arguments are required, %d given",required+nFixed,nValues+nFixed);
-	}
-	return PH7_OK;
-}
 /*
  * PHP 8: a printf-family `$format` argument is a `string` parameter — scalars
  * (int/float/bool) and null coerce to a string, but an array/object/resource
@@ -429,12 +167,15 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	int nArg,           /* Total argument of the given arguments */
 	ph7_value **apArg,  /* User arguments */
 	void *pUserData,    /* Last argument to xConsumer() */
-	int vf              /* TRUE if called from vfprintf,vsprintf context */
+	int vf,             /* TRUE if called from vfprintf,vsprintf context */
+	int nFixed          /* parameters before the values (1, fprintf's 2) that php's
+	                     * ArgumentCountError counts; the vararg ValueError counts
+	                     * the values array alone */
 	)
 {
 	char spaces[] = "                                                  ";
 #define etSPACESIZE ((int)sizeof(spaces)-1)
-	const char *zCur,*zSpec,*zEnd = &zIn[nByte];
+	const char *zCur,*zEnd = &zIn[nByte];
 	char *zBuf,zWorker[PH7_FMT_BUFSIZ];       /* Working buffer */
 	const ph7_fmt_info *pInfo;  /* Pointer to the appropriate info structure */
 	int flag_alternateform; /* True if "#" flag is present */
@@ -481,8 +222,10 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	 * explicit zero truncated both to nothing. */
 	int bExplicitPrec;
 	/* zExtra (unused) removed to prevent compiler warning. */
-	int c,rc,n;
+	int c = 0,rc,n;
 	sxi32 rcRet = SXRET_OK;   /* Status to hand back through the single exit */
+	const char *zBad = 0;     /* php's message for a refused specifier (0: its unknown letter, in c) */
+	int iMissing = -1;        /* highest value index the format was short of */
 	ph7_value *pThrowArg = 0; /* First not-stringable %s argument; throws at the end */
 	int length;              /* Length of the field */
 	int prefix;
@@ -493,12 +236,11 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	PH7_MemObjInit(pCtx->pVm,&sScratch);
 	/* Take the next argument as a scratch COPY: nothing below may write to the
 	 * caller's value. Answers 0 exactly as the raw form did when the arguments run
-	 * out (a shortfall is refused by PH7_FormatCheckArgCount before we get here).
+	 * out (a value the format is short of is never converted: see iMissing).
 	 *
 	 * A `%N$` specifier reads argument N and leaves the SEQUENTIAL cursor where it
 	 * was — php keeps the two apart (its `currarg` only ever advances for a
-	 * specifier that carries no number), and the counting pass above has always
-	 * modelled it that way. The format loop did not: a positional MOVED the one
+	 * specifier that carries no number). The format loop did not: a positional MOVED the one
 	 * cursor, so `sprintf('%1$s|%s','a','b')` answered "a|b" for php's "a|a" and
 	 * `sprintf('%3$s|%s','a','b','c')` ran off the end of the list it had just
 	 * been told was long enough. */
@@ -506,9 +248,12 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		: (n < nArg ? apArg[n++] : 0)), \
 	pRawArg ? (PH7_MemObjRelease(&sScratch), \
 		PH7_MemObjLoad(pRawArg,&sScratch), &sScratch) : 0 )
-	/* An unknown conversion specifier is rejected up-front by PH7_FormatValidate()
-	 * (called by every format builtin before this routine), so the specifier set
-	 * seen here is always valid. */
+	/* This is php's ONE pass (php_formatted_print), refusals included: a
+	 * specifier's bad shape or unknown letter is raised where the walk meets it,
+	 * after every conversion before it has run (and warned), while a value it is
+	 * short of is only noted -- the count is raised once the whole format has
+	 * been walked. Either way nothing of the text goes out: the consumer is told
+	 * to drop it (zInput 0, nLen -1) before the throw. */
 	/* Start the format process */
 	for(;;){
 		zCur = zIn;
@@ -537,55 +282,62 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		cLeadSign = 0;
 		nPos = -1;
 		zIn++; /* Jump the precent sign */
-		zSpec = zIn;
-		do{
-			c = zIn[0];
-			switch( c ){
-			case '-':   flag_leftjustify = 1;     c = 0;   break;
-			case '+':   flag_plussign = 1;        c = 0;   break;
-			case ' ':   cPad = ' ';               c = 0;   break;
-			case '0':   cPad = '0';               c = 0;   break;
-			case '\'':
-				zIn++;
-				if( zIn < zEnd ){
-					/* An alternate padding character can be specified by prefixing it with a single quote (') */
-					cPad = zIn[0];
-					c = 0;
-				}
+		if( zIn < zEnd && zIn[0] == '%' ){
+			/* "%%": a bare percent sign, and no argument taken */
+			zIn++;
+			rc = xConsumer(pCtx,"%",1,pUserData);
+			if( rc != SXRET_OK ){
 				break;
-			default:                                       break;
 			}
-		}while( c==0 && (zIn++ < zEnd) );
-		/* Get the field width (saturating — see FormatScanNumber) */
-		width = FormatScanNumber(&zIn,zEnd);
-		if( zIn < zEnd && zIn[0] == '$' ){
-			/* Position specifer */
-			if( width > 0 ){
-				nPos = vf ? width - 1 : width;
+			continue;
+		}
+		/* php's grammar in php's order: an argnum (digits, then '$'), the
+		 * modifiers, a width, a precision and one 'l'. A flag written BEFORE the
+		 * argnum leaves its '$' to be read as the specifier, so "%-1$s" is php's
+		 * unknown "$"; and a leading 0 belongs to the number, not to the zero-pad
+		 * flag: "%01$5s" is argument 1 padded with spaces. */
+		zCur = zIn;
+		while( zCur < zEnd && zCur[0]>='0' && zCur[0]<='9' ){
+			zCur++;
+		}
+		if( zCur < zEnd && zCur[0] == '$' ){
+			width = FormatScanNumber(&zIn,zEnd);
+			/* php: `0 < N < 2147483647`, so `%0$s` and `%2147483647$s` are both
+			 * refused */
+			if( width < 1 || width >= PH7_FMT_NUM_CAP ){
+				zBad = PH7_FMT_BAD_ARGNUM;
+				goto Refuse;
+			}
+			zIn++; /* the '$' */
+			nPos = vf ? width - 1 : width;
+		}
+		for(;;){
+			c = zIn < zEnd ? zIn[0] : 0;
+			if( c == '-' ){
+				flag_leftjustify = 1;
+			}else if( c == '+' ){
+				flag_plussign = 1;
+			}else if( c == ' ' || c == '0' ){
+				cPad = (char)c;
+			}else if( c == '\'' ){
+				/* An alternate padding character can be specified by prefixing it
+				 * with a single quote ('); one the string ends on is named */
+				if( zEnd - zIn < 2 ){
+					zBad = PH7_FMT_BAD_PAD;
+					goto Refuse;
+				}
+				zIn++;
+				cPad = zIn[0];
+			}else{
+				break;
 			}
 			zIn++;
-			width = 0;
-			/* php's grammar is %argnum$<flags><width>: the flags come AFTER the
-			 * positional, so re-parse the full flag set here (e.g. "%1$-10s"),
-			 * not just zero-padding. */
-			do{
-				c = zIn[0];
-				switch( c ){
-				case '-':   flag_leftjustify = 1;     c = 0;   break;
-				case '+':   flag_plussign = 1;        c = 0;   break;
-				case ' ':   cPad = ' ';               c = 0;   break;
-				case '0':   cPad = '0';               c = 0;   break;
-				case '\'':
-					zIn++;
-					if( zIn < zEnd ){
-						cPad = zIn[0];
-						c = 0;
-					}
-					break;
-				default:                                       break;
-				}
-			}while( c==0 && (zIn++ < zEnd) );
-			width = FormatScanNumber(&zIn,zEnd);
+		}
+		/* Get the field width (saturating — see FormatScanNumber) */
+		width = FormatScanNumber(&zIn,zEnd);
+		if( width >= PH7_FMT_NUM_CAP ){
+			zBad = PH7_FMT_BAD_WIDTH;
+			goto Refuse;
 		}
 		/* No clamp on the WIDTH: it used to be cut to the conversion buffer
 		 * (PH7_FMT_BUFSIZ-10 = 1014 bytes) because the zero padding was built
@@ -601,16 +353,35 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 			zIn++;
 			bExplicitPrec = ( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' );
 			precision = FormatScanNumber(&zIn,zEnd);
+			if( precision >= PH7_FMT_NUM_CAP ){
+				zBad = PH7_FMT_BAD_PRECISION;
+				goto Refuse;
+			}
 		}
 		/* Consume a single 'l' length modifier (a C-ism php accepts and ignores,
-		 * e.g. "%ld"); PH7_FormatValidate mirrors this. Exactly one is skipped:
-		 * in "%lld" the second 'l' becomes the (unknown) specifier, just like php. */
+		 * e.g. "%ld"). Exactly one is skipped: in "%lld" the second 'l' becomes
+		 * the (unknown) specifier, just like php. */
 		if( zIn < zEnd && zIn[0] == 'l' ){
 			zIn++;
 		}
+		/* php claims the argument slot before it looks at the specifier, so a
+		 * '%' written with a modifier ("%5%") takes one too, as does a '%' the
+		 * string ends on. */
+		if( nPos < 0 ){
+			nPos = n++;
+		}
+		if( nPos >= nArg ){
+			/* Short of a value: php notes it and reads on from the SPECIFIER byte
+			 * as plain text, since it never stepped over it ("%5$s%s" goes on to
+			 * write "s" and convert the %s). */
+			if( nPos - (vf ? 0 : 1) > iMissing ){
+				iMissing = nPos - (vf ? 0 : 1);
+			}
+			continue;
+		}
 		if( zIn >= zEnd ){
-			/* No more input */
-			break;
+			zBad = "Missing format specifier at end of string";
+			goto Refuse;
 		}
 		/* Fetch the info entry for the field */
 		pInfo = 0;
@@ -623,6 +394,10 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 				xtype = pInfo->type;
 				break;
 			}
+		}
+		if( pInfo == 0 ){
+			zBad = 0; /* php names the byte itself, "%\0" included */
+			goto Refuse;
 		}
 		zBuf = zWorker; /* Point to the working buffer */
 		length = 0;
@@ -651,11 +426,9 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		case PH7_FMT_PERCENT:
 			/* A literal percent character -- and php writes it bare: a width,
 			 * a pad character or a flag in front of it changes nothing, so
-			 * `%05%` is "%". Those modifiers DO make it take an argument slot,
-			 * which it then ignores (see FormatRequiredArgs). */
-			if( zIn - 1 != zSpec ){
-				(void)NEXT_ARG;
-			}
+			 * `%05%` is "%". Those modifiers DO make it take an argument slot
+			 * (claimed above), which it then ignores; a bare "%%" never gets
+			 * here. */
 			zWorker[0] = '%';
 			length = (int)sizeof(char);
 			width = 0;
@@ -925,9 +698,8 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		 break;
 							 }
 		default:
-			/* Unreachable: PH7_FormatValidate() rejects unknown specifiers with a
-			 * catchable ValueError before formatting begins. Kept as a defensive
-			 * no-op that emits nothing. */
+			/* Unreachable: an unknown specifier is refused where the walk meets
+			 * it, above. Kept as a defensive no-op that emits nothing. */
 			length = 0;
 			break;
 		}
@@ -1000,6 +772,16 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
       }
     }
  }/* for(;;) */
+	if( iMissing >= 0 ){
+		xConsumer(pCtx,0,-1,pUserData);
+		PH7_MemObjRelease(&sScratch);
+		if( vf ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"The arguments array must contain %d items, %d given",iMissing + 1,nArg);
+		}
+		return PH7_VmThrowException(pCtx,"ArgumentCountError",
+			"%d arguments are required, %d given",iMissing + 1 + nFixed,nArg - 1 + nFixed);
+	}
 	if( pThrowArg ){
 		/* The format ran to completion; its output goes out and THEN php's Error
 		 * is raised. `printf("A[%s]B", new P())` prints "A[]B" and then throws,
@@ -1016,6 +798,14 @@ Done:
 	 * argument it was loaded from, so every way out releases it. */
 	PH7_MemObjRelease(&sScratch);
 	return rcRet;
+Refuse:
+	/* A specifier php refuses where it stands: the text so far is dropped */
+	xConsumer(pCtx,0,-1,pUserData);
+	PH7_MemObjRelease(&sScratch);
+	if( zBad ){
+		return PH7_VmThrowException(pCtx,"ValueError","%s",zBad);
+	}
+	return PH7_VmThrowException(pCtx,"ValueError","Unknown format specifier \"%c\"",c);
 }
 /*
  * Callback [i.e: Formatted input consumer] of the sprintf function.
@@ -1027,7 +817,9 @@ static int sprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *p
 	 * non-OK rc also stops the format loop. */
 	sxi32 *pRc = (sxi32 *)pUserData;
 	if( zInput == 0 ){
-		return PH7_OK; /* the format is whole; the result already holds it */
+		/* whole (nLen 0) or refused (-1): either way the result already holds
+		 * the text, and a throw drops it */
+		return PH7_OK;
 	}
 	*pRc = ph7_result_string(pCtx,zInput,nLen);
 	return *pRc;
@@ -1064,24 +856,13 @@ PH7_PRIVATE int PH7_builtin_sprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
 	}
-	/* PHP 8: an unknown format specifier throws a catchable ValueError before any
-	 * output; propagate the throw status verbatim. */
-	rc = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,nArg-1,1,FALSE);
-	if( rc != PH7_OK ){
-		return rc;
-	}
-	/* PHP 8: too few value arguments is a catchable ArgumentCountError before output. */
-	rc = PH7_FormatValidate(pCtx,zFormat,nLen);
-	if( rc != PH7_OK ){
-		return rc;
-	}
 	/* Seed the result with the empty string: a format whose every conversion
 	 * substitutes NOTHING ("%s" of "", false or null) never calls the consumer at
 	 * all, and an untouched return value is NULL — so sprintf("%s","") answered
 	 * NULL where php answers "". */
 	ph7_result_string(pCtx,"",0);
 	/* Format the string; sprintfConsumer reports an allocation failure via &rc. */
-	rcFmt = PH7_InputFormat(sprintfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&rc,FALSE);
+	rcFmt = PH7_InputFormat(sprintfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&rc,FALSE,1);
 	if( rc != SXRET_OK ){
 		/* The result append ran out of memory: raise a fatal rather than
 		 * returning a silently-truncated string. */
@@ -1108,8 +889,9 @@ static int printfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *pU
 {
 	printf_data *pData = (printf_data *)pUserData;
 	if( zInput == 0 ){
-		/* the format is whole: write it now, ahead of the throw that follows */
-		if( SyBlobLength(&pData->sOut) > 0 ){
+		/* the format is whole: write it now, ahead of the throw that follows --
+		 * unless it was refused (nLen -1), when php writes none of it */
+		if( nLen >= 0 && SyBlobLength(&pData->sOut) > 0 ){
 			ph7_context_output(pCtx,(const char *)SyBlobData(&pData->sOut),(int)SyBlobLength(&pData->sOut));
 		}
 		SyBlobReset(&pData->sOut);
@@ -1163,24 +945,10 @@ PH7_PRIVATE int PH7_builtin_printf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_int(pCtx,0);
 		return PH7_OK;
 	}
-	{
-		/* PHP 8: too few value arguments is a catchable ArgumentCountError before
-		 * output, and php runs this check BEFORE validating the specifiers. */
-		sxi32 rcv = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,nArg-1,1,FALSE);
-		if( rcv != PH7_OK ){
-			return rcv;
-		}
-		/* PHP 8: an unknown or missing format specifier throws a catchable ValueError
-		 * before any output; propagate the throw status verbatim. */
-		rcv = PH7_FormatValidate(pCtx,zFormat,nLen);
-		if( rcv != PH7_OK ){
-			return rcv;
-		}
-	}
 	/* Format the string */
 	SyBlobInit(&sData.sOut,&pCtx->pVm->sAllocator);
 	sData.nCounter = 0;
-	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&sData,FALSE);
+	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&sData,FALSE,1);
 	printfFlush(pCtx,&sData);
 	/* Return the length of the outputted string */
 	ph7_result_int64(pCtx,sData.nCounter);
@@ -1236,26 +1004,12 @@ PH7_PRIVATE int PH7_builtin_vprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	/* Point to the hashmap */
 	pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-	/* PHP 8: too few items in the $values array is a catchable ValueError before output.
-	 * Checked on the entry count before materialising the value set. php runs this check
-	 * BEFORE validating the specifiers, so vsprintf("%",[]) reports the missing item
-	 * rather than the missing specifier. */
-	rcFmt = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,(int)pMap->nEntry,1,TRUE);
-	if( rcFmt != PH7_OK ){
-		return rcFmt;
-	}
-	/* PHP 8: an unknown or missing format specifier throws a catchable ValueError before
-	 * any output; propagate the throw status verbatim. */
-	rcFmt = PH7_FormatValidate(pCtx,zFormat,nLen);
-	if( rcFmt != PH7_OK ){
-		return rcFmt;
-	}
 	/* Extract arguments from the hashmap */
 	n = PH7_HashmapValuesToSet(pMap,&sArg);
 	/* Format the string */
 	SyBlobInit(&sData.sOut,&pCtx->pVm->sAllocator);
 	sData.nCounter = 0;
-	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sData,TRUE);
+	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sData,TRUE,1);
 	printfFlush(pCtx,&sData);
 	/* Release the container */
 	SySetRelease(&sArg);
@@ -1313,24 +1067,12 @@ PH7_PRIVATE int PH7_builtin_vsprintf(ph7_context *pCtx,int nArg,ph7_value **apAr
 	}
 	/* Point to hashmap */
 	pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-	/* PHP 8: too few items in the $values array is a catchable ValueError before output.
-	 * php runs this BEFORE validating the specifiers. */
-	rcFmt = PH7_FormatCheckArgCount(pCtx,zFormat,nLen,(int)pMap->nEntry,1,TRUE);
-	if( rcFmt != PH7_OK ){
-		return rcFmt;
-	}
-	/* PHP 8: an unknown or missing format specifier throws a catchable ValueError before
-	 * any output; propagate the throw status verbatim. */
-	rcFmt = PH7_FormatValidate(pCtx,zFormat,nLen);
-	if( rcFmt != PH7_OK ){
-		return rcFmt;
-	}
 	/* Extract arguments from the hashmap */
 	n = PH7_HashmapValuesToSet(pMap,&sArg);
 	/* Format the string; sprintfConsumer reports an allocation failure via &rc. */
 	/* Empty-result seed — see PH7_builtin_sprintf. */
 	ph7_result_string(pCtx,"",0);
-	rcFmt = PH7_InputFormat(sprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&rc,TRUE);
+	rcFmt = PH7_InputFormat(sprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&rc,TRUE,1);
 	/* Release the container */
 	SySetRelease(&sArg);
 	if( rc != SXRET_OK ){
