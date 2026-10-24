@@ -885,6 +885,10 @@ struct ph7_hashmap
                                * would report one. A separate bit from HASHMAP_DUMPING: a
                                * comparison can run a __toString that dumps, and a dump can
                                * run a __toString that compares. */
+#define HASHMAP_WALKING 0x08   /* php's GC_PROTECT_RECURSION for an array, worn by
+                               * array_walk_recursive() on every NESTED map it is inside
+                               * (php leaves the top one unmarked), so a map that is its
+                               * own descendant throws php's "Recursion detected". */
 /* An instance of the following structure is the context
  * for the FOREACH_STEP/FOREACH_INIT VM instructions.
  * Those instructions are used to implement the 'foreach'
