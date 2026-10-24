@@ -693,7 +693,8 @@ static sxi32 HashmapCurrentValue(ph7_context *pCtx,ph7_hashmap *pMap,int iDirect
 			pCur = pMap->pCur;
 		}
 		if( pCur == 0 ){
-			/* End of input reached,return FALSE */
+			/* End of input reached,return FALSE (bCurOff: an append lands here) */
+			pMap->bCurOff = 1;
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
@@ -814,6 +815,7 @@ PH7_PRIVATE int ph7_hashmap_end(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the last node */
 	pMap->pCur = pMap->pLast;
+	pMap->bCurOff = 0;
 	/* Return the last node value */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
 	return PH7_OK;
@@ -844,6 +846,7 @@ PH7_PRIVATE int ph7_hashmap_reset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the first node */
 	pMap->pCur = pMap->pFirst;
+	pMap->bCurOff = 0;
 	/* Return the last node value if available */
 	HashmapCurrentValue(&(*pCtx),pMap,0);
 	return PH7_OK;

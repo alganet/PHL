@@ -832,6 +832,12 @@ struct ph7_hashmap
 	                               * ($a[-4]=x; $a[]=y stores y at -3), where it used to
 	                               * restart at 0. Only the FIRST key may move the index
 	                               * downwards, hence the flag. */
+	sxu8 bCurOff;                 /* The internal pointer (pCur) was walked off an end --
+	                               * next()/prev() past it, or the element it stood on
+	                               * removed with nothing after it. php's pointer is a bucket
+	                               * index left at nNumUsed then, which is exactly where the
+	                               * next append lands: the appended element becomes current.
+	                               * A pointer an internal walk left at 0 stays 0. */
 	sxi64 iMaxIntKey;             /* Upper bound on the integer keys this map has held. Read
 	                               * only to decide whether the auto-index advance has to
 	                               * SCAN for a free slot: it can find one occupied only when

@@ -179,8 +179,14 @@ static void HashmapNodeLink(ph7_hashmap *pMap,ph7_hashmap_node *pNode,sxu32 nBuc
 		pMap->pFirst = pMap->pLast = pNode;
 		/* Point to the first inserted node */
 		pMap->pCur = pNode;
+		pMap->bCurOff = 0;
 	}else{
 		MACRO_LD_PUSH(pMap->pLast,pNode);
+		if( pMap->pCur == 0 && pMap->bCurOff ){
+			/* The pointer stood past the end, where this element lands (bCurOff) */
+			pMap->pCur = pNode;
+			pMap->bCurOff = 0;
+		}
 	}
 	if( pMap->pActiveSteps ){
 		/* Re-arm any live foreach cursor parked past the end: php's by-ref
@@ -221,6 +227,7 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 	if( pMap->pCur == pNode ){
 		/* Advance the node cursor */
 		pMap->pCur = pMap->pCur->pPrev; /* Reverse link */
+		pMap->bCurOff = pMap->pCur == 0;
 	}
 	if( pMap->pActiveSteps ){
 		/* Advance any live foreach cursor parked on this node (delete during
@@ -1742,12 +1749,14 @@ static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 	for( n = 0 ; pS && pD && n < pSrc->nEntry ; n++ ){
 		if( pS == pSrc->pCur ){
 			pDst->pCur = pD;
+			pDst->bCurOff = 0;
 			return;
 		}
 		pS = pS->pPrev; /* Reverse link */
 		pD = pD->pPrev;
 	}
 	pDst->pCur = pDst->pFirst;
+	pDst->bCurOff = 0;
 }
 PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 {
