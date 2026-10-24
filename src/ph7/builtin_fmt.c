@@ -845,20 +845,24 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 			realvalue = ph7_value_to_double(pArg);
 		}
 		/* php prints the IEEE specials bare — NaN / INF / -INF with no width
-		 * padding, precision, or sign flags (php_sprintf_appenddouble). */
-		if( PH7_IS_NAN(realvalue) ){
-			zBuf = "NaN";
-			length = 3;
-			width = 0;
-			break;
-		}
-		if( PH7_IS_INF(realvalue) ){
-			if( realvalue < 0.0 ){
+		 * padding or precision (php_sprintf_appenddouble). Its sign-before-zero-
+		 * padding rule still runs on them, and it OVERWRITES the first letter:
+		 * a right-aligned "%+05f" is "+aN" / "+NF" (-INF's '-' is its own). */
+		if( PH7_IS_NAN(realvalue) || PH7_IS_INF(realvalue) ){
+			if( PH7_IS_NAN(realvalue) ){
+				zBuf = "NaN";
+				length = 3;
+			}else if( realvalue < 0.0 ){
 				zBuf = "-INF";
 				length = 4;
 			}else{
 				zBuf = "INF";
 				length = 3;
+			}
+			if( flag_plussign && flag_zeropad && !flag_leftjustify && zBuf[0] != '-' ){
+				SyMemcpy(zBuf,zWorker,length);
+				zWorker[0] = '+';
+				zBuf = zWorker;
 			}
 			width = 0;
 			break;
