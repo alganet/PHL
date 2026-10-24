@@ -152,6 +152,17 @@
 	((rcVar) == PH7_ABORT || (rcVar) == PH7_EXCEPTION \
 	 || VmInlineOwnedBy(pVm,aInstr,sState.pEntryFrame))
 /*
+ * A throw OP_FOREACH_INIT raises ITSELF (VmThrowFromVm), not one an iterator call
+ * it made let through. A catch that ran in place in a CALLER answers PH7_OK here
+ * with a resume pending, and the iterator-call routing above, which only exits on
+ * PH7_EXCEPTION, fell back into this frame: the function that threw ran on past
+ * the foreach after its caller's catch. Routed mid-expression instead, like the
+ * string-offset refusal in the same op.
+ */
+#define PH7_DISPATCH_ITER_THROW(rcVar) \
+	if( (rcVar) == PH7_ABORT ){ VM_EXIT_ABORT; } \
+	PH7_THROW_ROUTE_MIDEXPR(rcVar)
+/*
  * Typed-property enforcement helper for compound stores. Called before
  * PH7_MemObjStore writes into a member memobj slot. On failure throws a
  * PHP TypeError and either jumps to the nearest catch block or propagates

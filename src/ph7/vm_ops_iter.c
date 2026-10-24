@@ -576,7 +576,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 					rc = VmThrowFromVm(&(*pVm),"Exception",
 						"Cannot traverse an already closed generator",
 						(sxu32)sizeof("Cannot traverse an already closed generator")-1);
-					PH7_DISPATCH_ITER_RC(rc,1)
+					PH7_DISPATCH_ITER_THROW(rc)
 				}else if( pIteratorClass && PH7_VmInstanceOf(pThis->pClass,pIteratorClass) ){
 					/* Iterator-based iteration: call rewind() */
 					ph7_class_method *pRewind;
@@ -696,7 +696,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							SyMemBackendPoolFree(&pVm->sAllocator,pStep);
 							pStep = 0; /* Signal: do not store this step */
 							rc = VmThrowFromVm(&(*pVm),"Exception",zMsg,(sxu32)nMsg);
-							PH7_DISPATCH_ITER_RC(rc,1)
+							PH7_DISPATCH_ITER_THROW(rc)
 						}
 					}else{
 						/* Plain object iteration via hAttr. A PRIVATE cursor,
