@@ -5809,6 +5809,7 @@ PH7_PRIVATE void GenStateEmitTick(ph7_gen_state *pGen)
 	}
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_TICKS,pGen->nTicks,0,0,0);
 }
+static int GenStateTokenOpensNoStatement(SyToken *pTok);
 PH7_PRIVATE sxi32 GenStateCompileChunk(
 	ph7_gen_state *pGen, /* Code generator state */
 	sxi32 iFlags         /* Compile flags */
@@ -5964,6 +5965,16 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				&& (pGen->pIn[1].nType & PH7_TK_COLON /*':'*/) ){
 				/* Label found [i.e: Out: ],point to the routine responsible of compiling it */
 				xCons = PH7_CompileLabel;
+			}
+			if( xCons == 0 && GenStateTokenOpensNoStatement(pGen->pIn) ){
+				/* An operator no expression can open with (`= 2;`, `=> $x`, `, $a`,
+				 * `?-> b`): php's parser names it with the statement position's
+				 * own tail, `expecting end of file` in the file's statement list. */
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,PH7_GenStrayStatementTail(pGen));
+				if( rc == SXERR_ABORT ){
+					break;
+				}
+				xCons = PH7_ErrorRecover;
 			}
 			if( xCons == 0 && (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
 			 && PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_STRAY
@@ -7095,6 +7106,34 @@ PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
  * the file's own statement list -- outside every block, a braced namespace's
  * included -- is waiting for its end; every other block names nothing.
  */
+/*
+ * A token no expression can OPEN with -- a binary or assignment operator, `=>`, a
+ * member or scope operator, the ternary's `?` and `:`, a comma. A statement that
+ * starts with one is php's parse error right there. (A unary operator, a cast, an
+ * opening bracket and the reserved words are not here: they open expressions, or
+ * have their own rules.)
+ */
+static int GenStateTokenOpensNoStatement(SyToken *pTok)
+{
+	static const char *azNever[] = {
+		"=", "=>", ",", "->", "?->", "::", "?", ":", "*", "/", "%", ".", "**", "??",
+		"==", "!=", "===", "!==", "<>", "<", ">", "<=", ">=", "<=>", "&&", "||", "|",
+		"^", "&", "<<", ">>", "+=", "-=", "*=", "/=", ".=", "%=", "**=", "?\?=", "&=",
+		"|=", "^=", "<<=", ">>=", 0
+	};
+	sxu32 n;
+	if( (pTok->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_COLON|PH7_TK_ARRAY_OP|PH7_TK_AMPER|PH7_TK_OTHER)) == 0
+	 || (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+		return 0;
+	}
+	for( n = 0 ; azNever[n] ; n++ ){
+		if( SyStringLength(&pTok->sData) == SyStrlen(azNever[n])
+		 && SyMemcmp(SyStringData(&pTok->sData),azNever[n],SyStringLength(&pTok->sData)) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen)
 {
 	if( pGen->pCurrent->zInnerTail ){
