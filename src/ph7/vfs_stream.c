@@ -4998,12 +4998,25 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
 	 * a pointer to a closed device; every close path releases the chains before
 	 * the device goes, and this is the backstop for one that forgets. */
 	PH7_StreamFilterReleaseChains(pDev);
-	if( pDev->pUnlinkVm && SyBlobLength(&pDev->sUri) > 0 ){
-		/* A tmpfile() stream: closing it is what deletes the file. */
-		const ph7_vfs *pVfs = pDev->pUnlinkVm->pEngine->pVfs;
-		SyBlobNullAppend(&pDev->sUri);
-		if( pVfs && pVfs->xUnlink ){
-			pVfs->xUnlink((const char *)SyBlobData(&pDev->sUri));
+	if( pDev->pUnlinkVm ){
+		/* A tmpfile() stream: closing it is what deletes the file -- and takes
+		 * it off the end-of-run list, so its struct can go with its last value */
+		ph7_vm *pUVm = pDev->pUnlinkVm;
+		io_private **apDev = (io_private **)SySetBasePtr(&pUVm->aTmpFile);
+		sxu32 n,nUsed = SySetUsed(&pUVm->aTmpFile);
+		if( SyBlobLength(&pDev->sUri) > 0 ){
+			const ph7_vfs *pVfs = pUVm->pEngine->pVfs;
+			SyBlobNullAppend(&pDev->sUri);
+			if( pVfs && pVfs->xUnlink ){
+				pVfs->xUnlink((const char *)SyBlobData(&pDev->sUri));
+			}
+		}
+		for( n = 0 ; n < nUsed ; ++n ){
+			if( apDev[n] == pDev ){
+				apDev[n] = apDev[nUsed-1];
+				SySetTruncate(&pUVm->aTmpFile,nUsed-1);
+				break;
+			}
 		}
 		pDev->pUnlinkVm = 0;
 	}
@@ -5020,16 +5033,22 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
  */
 PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm)
 {
-	io_private **apDev = (io_private **)SySetBasePtr(&pVm->aTmpFile);
-	sxu32 n;
-	for( n = 0 ; n < SySetUsed(&pVm->aTmpFile) ; ++n ){
-		io_private *pDev = apDev[n];
+	/* Each close takes its stream off the list (MarkIOPrivateClosed), so the
+	 * walk always takes the LAST entry. */
+	while( SySetUsed(&pVm->aTmpFile) > 0 ){
+		io_private **apDev = (io_private **)SySetBasePtr(&pVm->aTmpFile);
+		sxu32 nUsed = SySetUsed(&pVm->aTmpFile);
+		io_private *pDev = apDev[nUsed-1];
 		if( pDev->iMagic != IO_PRIVATE_MAGIC || pDev->pUnlinkVm == 0 || pDev->pStream == 0 ){
+			SySetTruncate(&pVm->aTmpFile,nUsed-1);
 			continue;
 		}
 		PH7_StreamFilterReleaseChains(pDev);
 		PH7_StreamCloseHandle(pDev->pStream,pDev->pHandle);
 		MarkIOPrivateClosed(pDev);
+		if( SySetUsed(&pVm->aTmpFile) == nUsed ){
+			SySetTruncate(&pVm->aTmpFile,nUsed-1);   /* (never: the close took it off) */
+		}
 	}
 	SySetReset(&pVm->aTmpFile);
 }

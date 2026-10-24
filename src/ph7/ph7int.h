@@ -4703,8 +4703,8 @@ struct ph7_vm
 	void *pInlineFrame;         /* Body frame that owns that try (the activation's identity) */
 	sxu32 iInlinePc;            /* 0-based target pc (iHandlerPc or iFinallyPc) */
 	sxi32 iInlineDrain;         /* Operand-stack base to drain to before landing (0-based TOS idx) */
-	SySet aTmpFile;             /* io_private* of every tmpfile() stream, closed (and so
-	                             * deleted) at the end of the run if the script left it open */
+	SySet aTmpFile;             /* io_private* of every OPEN tmpfile() stream (its close takes
+	                             * it off), closed (and so deleted) at the end of the run */
 	SySet aMagicGuard;          /* In-flight magic-accessor guard (php's property guard):
 	                             * {instance, property-name hash, kind} entries pushed around a
 	                             * __get dispatch so a self-recursive read of the same property
