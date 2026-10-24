@@ -1892,6 +1892,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		}
 		/* Argument unpacking: ...$expr — skip '...' and extract the expression.
 		 * Mark the node so that the code generator emits PH7_OP_SPREAD after it. */
+		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_ELLIPSIS) ){
+			/* `f(... ...)`: an unpacking wants an operand, and php's parser names the
+			 * second `...` (the first-class callable form is a lone `...`) */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		pCur++;
 		pGen->pIn = pCur;
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator, pNode);
