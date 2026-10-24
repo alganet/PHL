@@ -843,10 +843,15 @@ IntKey:
 		if( HashmapAppendIndexBusy(&(*pMap),&rc) ){
 			return rc; /* PH7_EXCEPTION/PH7_ABORT: php's catchable Error was thrown */
 		}
-		/* Assign an automatic index */
+		/* Assign an automatic index -- an int key like any other, so a negative
+		 * key inserted later no longer counts as the first (php: [1, 2] then
+		 * $a[-5] leaves the next index at 2) */
 		rc = HashmapInsertIntKey(&(*pMap),pMap->iNextIdx,&(*pVal),0,FALSE);
-		if( rc == SXRET_OK && pMap->iNextIdx < SXI64_HIGH ){
-			++pMap->iNextIdx;
+		if( rc == SXRET_OK ){
+			pMap->bIntKeySeen = 1;
+			if( pMap->iNextIdx < SXI64_HIGH ){
+				++pMap->iNextIdx;
+			}
 		}
 	}
 	/* Insertion result */
@@ -934,10 +939,13 @@ IntKey:
 		if( HashmapAppendIndexBusy(&(*pMap),&rc) ){
 			return rc; /* PH7_EXCEPTION/PH7_ABORT: php's catchable Error was thrown */
 		}
-		/* Assign an automatic index */
+		/* Assign an automatic index (an int key: see PH7_HashmapInsert) */
 		rc = HashmapInsertIntKey(&(*pMap),pMap->iNextIdx,0,nRefIdx,TRUE);
-		if( rc == SXRET_OK && pMap->iNextIdx < SXI64_HIGH ){
-			++pMap->iNextIdx;
+		if( rc == SXRET_OK ){
+			pMap->bIntKeySeen = 1;
+			if( pMap->iNextIdx < SXI64_HIGH ){
+				++pMap->iNextIdx;
+			}
 		}
 	}
 	/* Insertion result */
@@ -1104,6 +1112,7 @@ PH7_PRIVATE void HashmapRehashIntNode(ph7_hashmap_node *pEntry)
 	/* Compute the new hash */
 	pEntry->nHash = HASHMAP_INT_HASH(pMap,pMap->iNextIdx);
 	pEntry->xKey.iKey = pMap->iNextIdx;
+	pMap->bIntKeySeen = 1;
 	if( pMap->iNextIdx > pMap->iMaxIntKey ){
 		pMap->iMaxIntKey = pMap->iNextIdx;
 	}
