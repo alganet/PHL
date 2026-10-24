@@ -1785,299 +1785,227 @@ static int VmUrlIsAlnum(int c)
 {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
-static int VmUrlIsAlpha(int c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-}
 /* scheme = ALNUM *( ALNUM / "+" / "-" / "." ) -- php accepts a digit first. */
 static int VmUrlIsSchemeByte(int c)
 {
 	return VmUrlIsAlnum(c) || c == '+' || c == '-' || c == '.';
 }
-/*
- * Resolve the port span that followed the ':' in an authority.
- *
- * Returns 1 (usable port in *piPort), 0 (the span is empty, so there is simply
- * no port) or -1 (php rejects the whole URL). php is lenient about what follows
- * the digits -- ":8a" and ":8 0" both yield 8 -- but demands at least one digit
- * and a value that fits a port, so ":abc", ":-80" and ":65536" are all failures.
- */
-static int VmUrlParsePort(const char *z,int n,int *piPort)
+/* First index in [i,n) holding one of the bytes in zSet, or n. */
+static int VmUrlFindAny(const char *z,int i,int n,const char *zSet)
 {
-	int i = 0,iVal = 0,nDigit = 0;
-	if( n < 1 ){
-		return 0;
+	for( ; i < n ; i++ ){
+		const char *zc;
+		for( zc = zSet ; *zc ; zc++ ){
+			if( z[i] == *zc ){
+				return i;
+			}
+		}
 	}
-	while( i < n && (z[i] == ' ' || z[i] == '\t') ){
+	return n;
+}
+static int VmUrlIsDigit(int c)
+{
+	return c >= '0' && c <= '9';
+}
+/*
+ * An authority's port span, read the way php reads it: C's strtol over a
+ * NUL-terminated copy -- leading white space and one sign allowed, the digits
+ * up to the first other byte -- and usable when at least one digit was read
+ * and the value fits a port. So ":8a" is 8, ": 8" is 8, "-0" is 0, while
+ * ":-1", ":abc" and ":65536" fail the whole URL.
+ */
+static int VmUrlStrtolPort(const char *z,int n,int *piPort)
+{
+	int i = 0,iVal = 0,nDigit = 0,bNeg = 0;
+	while( i < n && (z[i] == ' ' || (z[i] >= '\t' && z[i] <= '\r')) ){
 		i++;
 	}
 	if( i < n && (z[i] == '+' || z[i] == '-') ){
-		if( z[i] == '-' ){
-			return -1;
-		}
+		bNeg = z[i] == '-';
 		i++;
 	}
-	while( i < n && z[i] >= '0' && z[i] <= '9' ){
-		iVal = iVal * 10 + (z[i] - '0');
-		if( iVal > 65535 ){
-			return -1; /* Out of range, and this also caps the accumulator */
-		}
+	while( i < n && VmUrlIsDigit((unsigned char)z[i]) ){
+		iVal = iVal * 10 + (z[i] - '0'); /* at most five bytes: no overflow */
 		nDigit++;
 		i++;
 	}
-	if( nDigit < 1 ){
-		return -1;
+	if( nDigit < 1 || (bNeg && iVal != 0) || iVal > 65535 ){
+		return 0;
 	}
 	*piPort = iVal;
 	return 1;
 }
 /*
- * Split an authority -- "[user[:pass]@]host[:port]" -- into pOut.
- * Returns 0 for the malformed input php reports as FALSE.
- */
-static int VmUrlParseAuthority(const char *z,int n,VmUrlParts *pOut,int bPortKnown)
-{
-	const char *zHost;
-	int i,iAt = -1,iColon = -1,iSep = -1,nHost,iPort = 0,rc;
-	/* php splits the credentials at the LAST '@' ("//a@b@c" is user "a@b") */
-	for( i = 0 ; i < n ; ++i ){
-		if( z[i] == '@' ){
-			iAt = i;
-		}
-	}
-	if( iAt >= 0 ){
-		/* and the user from the password at the FIRST ':' before it */
-		for( i = 0 ; i < iAt ; ++i ){
-			if( z[i] == ':' ){
-				iColon = i;
-				break;
-			}
-		}
-		if( iColon >= 0 ){
-			SyStringInitFromBuf(&pOut->sUser,z,(sxu32)iColon);
-			SyStringInitFromBuf(&pOut->sPass,&z[iColon+1],(sxu32)(iAt - iColon - 1));
-			pOut->bUser = pOut->bPass = 1;
-		}else{
-			SyStringInitFromBuf(&pOut->sUser,z,(sxu32)iAt);
-			pOut->bUser = 1;
-		}
-		z += iAt + 1;
-		n -= iAt + 1;
-	}
-	zHost = z;
-	nHost = n;
-	if( !(n > 1 && z[0] == '[' && z[n-1] == ']') ){
-		/* Unless a bracketed IPv6 literal fills the WHOLE authority -- in which
-		 * case php keeps the brackets in "host" and scans no port, so every ':'
-		 * inside belongs to the address -- the port hangs off the LAST ':'.
-		 * php decides that on the first and last byte alone, which is why
-		 * "//[:]|]" is a single host while "//[::1]:8080" splits a port off. */
-		for( i = 0 ; i < n ; ++i ){
-			if( z[i] == ':' ){
-				iSep = i;
-			}
-		}
-		if( iSep >= 0 ){
-			/* The host is trimmed at the ':' whether or not the port was already
-			 * resolved by the caller. */
-			nHost = iSep;
-			if( !bPortKnown ){
-				rc = VmUrlParsePort(&z[iSep+1],n - iSep - 1,&iPort);
-				if( rc < 0 ){
-					return 0;
-				}
-				if( rc > 0 ){
-					pOut->iPort = iPort;
-					pOut->bPort = 1;
-				}
-			}
-		}
-	}
-	if( nHost < 1 ){
-		/* php requires a non-empty host once an authority is in play, which is
-		 * what makes "//", "http://" and ":80" all FALSE. */
-		return 0;
-	}
-	SyStringInitFromBuf(&pOut->sHost,zHost,(sxu32)nHost);
-	pOut->bHost = 1;
-	return 1;
-}
-/*
- * Split "path[?query][#fragment]". The fragment is taken FIRST and the query
- * only from what precedes it, so "#a?b" is a fragment of "a?b" with no query.
- */
-static void VmUrlParsePath(const char *z,int n,VmUrlParts *pOut)
-{
-	int i,iEnd = n;
-	for( i = 0 ; i < n ; ++i ){
-		if( z[i] == '#' ){
-			SyStringInitFromBuf(&pOut->sFragment,&z[i+1],(sxu32)(n - i - 1));
-			pOut->bFragment = 1;
-			iEnd = i;
-			break;
-		}
-	}
-	for( i = 0 ; i < iEnd ; ++i ){
-		if( z[i] == '?' ){
-			SyStringInitFromBuf(&pOut->sQuery,&z[i+1],(sxu32)(iEnd - i - 1));
-			pOut->bQuery = 1;
-			iEnd = i;
-			break;
-		}
-	}
-	if( iEnd > 0 ){
-		SyStringInitFromBuf(&pOut->sPath,z,(sxu32)iEnd);
-		pOut->bPath = 1;
-	}
-}
-/* Parse "host[:port]" followed by an optional path/query/fragment. */
-static int VmUrlAuthorityThenPath(const char *z,int n,VmUrlParts *pOut,int bPortKnown)
-{
-	int i,iEnd = n;
-	for( i = 0 ; i < n ; ++i ){
-		if( z[i] == '/' || z[i] == '?' || z[i] == '#' ){
-			iEnd = i;
-			break;
-		}
-	}
-	if( !VmUrlParseAuthority(z,iEnd,pOut,bPortKnown) ){
-		return 0;
-	}
-	if( iEnd < n ){
-		VmUrlParsePath(&z[iEnd],n - iEnd,pOut);
-	}
-	return 1;
-}
-/*
- * Resolve the port php took from the FIRST ':' of a host:port URL.
+ * php's URL parser (php_url_parse_ex2), as parse_url() and FILTER_VALIDATE_URL
+ * need it, followed step for step because its order IS the behaviour. Returns
+ * 0 where php returns FALSE.
  *
- * php reads the port straight off that colon before it works out where the host
- * ends, so the digits can even belong to what becomes the path: parse_url()
- * reports port 1 for "a/:1", whose path is "/:1". Mirroring the order keeps
- * that quirk. Returns 0 for a port php rejects.
- */
-static int VmUrlPreparePort(const char *z,int k,int nEnd,VmUrlParts *pOut)
-{
-	int iPort = 0;
-	int rc = VmUrlParsePort(&z[k+1],nEnd - k - 1,&iPort);
-	if( rc < 0 ){
-		return 0;
-	}
-	if( rc > 0 ){
-		pOut->iPort = iPort;
-		pOut->bPort = 1;
-	}
-	return 1;
-}
-/*
- * php's URL parser, as parse_url() needs it. Returns 0 where php returns FALSE.
- *
- * PH7_VmHttpSplitURI cannot serve here: it is an HTTP REQUEST-target splitter
- * (the HTTP server and filter_var share it) and assumes the input is
- * authority-first, so it read "a" as a host and "mailto:me@x.com" as
- * user:pass@host. php instead decides authority-vs-path up front: only a "//",
- * with or without a scheme before it, introduces an authority.
+ * The first ':' decides the shape before anything else, a leading "//"
+ * included: a valid scheme before it; else, when it sits before any '?'/'#',
+ * a port ("a:80", and "//a/b:80", whose port is 80 although "/b:80" is its
+ * path); else a "//" authority or a plain path. A ':' followed by up to five
+ * digits running to the end or to a '/' is a port too, not a scheme ("a:80",
+ * not "a:80?q"). Inside an authority the credentials split at the LAST '@'
+ * and the first ':' before it, a host that fills the authority as "[...]"
+ * keeps every ':' it holds, and otherwise the port hangs off the last ':' --
+ * read only when no port was found already, and at most five bytes long. A
+ * "file:///" URL has no authority; the path keeps the third slash unless the
+ * fifth byte after the scheme's ':' is another ':' (php's drive-letter rule,
+ * "file:///c:/x" is the path "c:/x").
  */
 PH7_PRIVATE int PH7_VmUrlSplit(const char *z,int n,VmUrlParts *pOut)
 {
-	int i,k = -1,bScheme,bPortForm = 0,nPortEnd = 0;
+	int s = 0,e,p,pp,i,iPort;
 	SyZero(pOut,sizeof(VmUrlParts));
-	/* A leading "//" settles it before any colon is considered: the authority
-	 * starts after the slashes. Reading the colon first turned "//h:80" into a
-	 * host called "//h" and "//[::1]" into a path. */
-	if( n >= 2 && z[0] == '/' && z[1] == '/' ){
-		return VmUrlAuthorityThenPath(&z[2],n - 2,pOut,0);
+	for( e = 0 ; e < n && z[e] != ':' ; e++ ){}
+	if( e >= n ){
+		e = -1;
 	}
-	for( i = 0 ; i < n ; ++i ){
-		if( z[i] == ':' ){
-			k = i;
-			break;
+	if( e > 0 ){
+		for( p = 0 ; p < e ; p++ ){
+			if( !VmUrlIsSchemeByte((unsigned char)z[p]) ){
+				if( e + 1 < n && e < VmUrlFindAny(z,0,n,"?#") ){
+					goto parse_port;
+				}
+				if( n > 1 && z[0] == '/' && z[1] == '/' ){
+					s = 2;
+					goto parse_host;
+				}
+				goto just_path;
+			}
 		}
-	}
-	if( k == 0 && n == 1 ){
-		/* A lone ":" is an EMPTY scheme, which php rejects outright -- unlike
-		 * ":a" or "::", which are simply paths. */
-		return 0;
-	}
-	bScheme = k > 0;
-	for( i = 0 ; bScheme && i < k ; ++i ){
-		if( !VmUrlIsSchemeByte((unsigned char)z[i]) ){
-			bScheme = 0;
+		if( e + 1 == n ){
+			/* "x:" -- the scheme is the whole URL */
+			SyStringInitFromBuf(&pOut->sScheme,z,(sxu32)e);
+			pOut->bScheme = 1;
+			return 1;
 		}
-	}
-	if( bScheme && k + 1 == n ){
-		/* "x:" -- the scheme is the whole URL */
-		SyStringInitFromBuf(&pOut->sScheme,z,(sxu32)k);
+		if( z[e+1] != '/' ){
+			for( p = e + 1 ; p < n && VmUrlIsDigit((unsigned char)z[p]) ; p++ ){}
+			if( (p == n || z[p] == '/') && (p - e) < 7 ){
+				goto parse_port;
+			}
+			SyStringInitFromBuf(&pOut->sScheme,z,(sxu32)e);
+			pOut->bScheme = 1;
+			s = e + 1;
+			goto just_path;
+		}
+		SyStringInitFromBuf(&pOut->sScheme,z,(sxu32)e);
 		pOut->bScheme = 1;
-		return 1;
+		if( !(e + 2 < n && z[e+2] == '/') ){
+			s = e + 1;
+			goto just_path;
+		}
+		s = e + 3;
+		if( e == 4 && (z[0]|0x20) == 'f' && (z[1]|0x20) == 'i' && (z[2]|0x20) == 'l' && (z[3]|0x20) == 'e'
+		 && e + 3 < n && z[e+3] == '/' ){
+			if( e + 5 < n && z[e+5] == ':' ){
+				s = e + 4;
+			}
+			goto just_path;
+		}
+		goto parse_host;
 	}
-	/* Decide whether that ':' introduces a PORT rather than a scheme: at least
-	 * one digit, running to the end of the string or to a '/'. That is what
-	 * makes "a:80" a host:port while "a:80?q" is a scheme with path "80", and
-	 * it holds however the ':' is reached -- ":1" and "/:1" are both authorities
-	 * with an empty host, which php rejects. php caps the run, so a long number
-	 * stays a path: "a:123456" is a path, "a:99999" an out-of-range port. */
-	if( k >= 0 ){
-		int p = k + 1;
-		int bBeforeQuery = 1;
-		nPortEnd = k + 1;
-		/* A ':' that sits inside a query or fragment is just data: "?:1" is a
-		 * query of ":1", not an authority with an empty host. */
-		for( i = 0 ; i < k ; ++i ){
-			if( z[i] == '?' || z[i] == '#' ){
-				bBeforeQuery = 0;
+	if( e == 0 ){
+parse_port:
+		p = e + 1;
+		for( pp = p ; pp < n && pp - p < 6 && VmUrlIsDigit((unsigned char)z[pp]) ; pp++ ){}
+		if( pp - p > 0 && pp - p < 6 && (pp == n || z[pp] == '/') ){
+			if( !VmUrlStrtolPort(&z[p],pp - p,&iPort) ){
+				return 0;
+			}
+			pOut->iPort = iPort;
+			pOut->bPort = 1;
+			if( s + 1 < n && z[s] == '/' && z[s+1] == '/' ){
+				s += 2;
+			}
+		}else if( p == pp && pp == n ){
+			return 0;
+		}else if( s + 1 < n && z[s] == '/' && z[s+1] == '/' ){
+			s += 2;
+		}else{
+			goto just_path;
+		}
+	}else if( n > 1 && z[0] == '/' && z[1] == '/' ){
+		s = 2;
+	}else{
+		goto just_path;
+	}
+parse_host:
+	e = VmUrlFindAny(z,s,n,"/?#");
+	/* the credentials: the LAST '@', and the first ':' before it */
+	for( p = e - 1 ; p >= s && z[p] != '@' ; p-- ){}
+	if( p >= s ){
+		for( pp = s ; pp < p && z[pp] != ':' ; pp++ ){}
+		if( pp < p ){
+			SyStringInitFromBuf(&pOut->sUser,&z[s],(sxu32)(pp - s));
+			SyStringInitFromBuf(&pOut->sPass,&z[pp+1],(sxu32)(p - pp - 1));
+			pOut->bUser = pOut->bPass = 1;
+		}else{
+			SyStringInitFromBuf(&pOut->sUser,&z[s],(sxu32)(p - s));
+			pOut->bUser = 1;
+		}
+		s = p + 1;
+	}
+	/* the port: none scanned for a "[...]" host, else off the last ':' */
+	p = -1;
+	if( !(s < n && z[s] == '[' && e > s && z[e-1] == ']') ){
+		for( i = e - 1 ; i >= s ; i-- ){
+			if( z[i] == ':' ){
+				p = i;
 				break;
 			}
 		}
-		while( p < n && z[p] >= '0' && z[p] <= '9' ){
-			p++;
-		}
-		if( bBeforeQuery && p > k + 1 && (p >= n || z[p] == '/') && (p - k) < 7 ){
-			bPortForm = 1;
-			nPortEnd = p;
-		}
 	}
-	if( !bScheme ){
-		if( bPortForm ){
-			if( !VmUrlPreparePort(z,k,nPortEnd,pOut) ){
-				return 0;
+	if( p >= 0 ){
+		if( !(pOut->bPort && pOut->iPort != 0) ){
+			int nSpan = e - (p + 1),nC;
+			if( nSpan > 5 ){
+				return 0; /* a port is at most five bytes */
 			}
-			return VmUrlAuthorityThenPath(z,n,pOut,1);
+			if( nSpan > 0 ){
+				/* strtol stops at a NUL as the C string copy would */
+				for( nC = 0 ; nC < nSpan && z[p+1+nC] != 0 ; nC++ ){}
+				if( !VmUrlStrtolPort(&z[p+1],nC,&iPort) ){
+					return 0;
+				}
+				pOut->iPort = iPort;
+				pOut->bPort = 1;
+			}
 		}
-		VmUrlParsePath(z,n,pOut);
-		if( !pOut->bPath && !pOut->bQuery && !pOut->bFragment ){
-			/* php reports the empty URL as an empty PATH, not as no components */
-			SyStringInitFromBuf(&pOut->sPath,z,0);
-			pOut->bPath = 1;
-		}
+	}else{
+		p = e;
+	}
+	if( p - s < 1 ){
+		/* an authority needs a host: "//", "http://" and ":80" are FALSE */
+		return 0;
+	}
+	SyStringInitFromBuf(&pOut->sHost,&z[s],(sxu32)(p - s));
+	pOut->bHost = 1;
+	if( e == n ){
 		return 1;
 	}
-	if( bPortForm ){
-		if( !VmUrlPreparePort(z,k,nPortEnd,pOut) ){
-			return 0;
-		}
-		return VmUrlAuthorityThenPath(z,n,pOut,1);
+	s = e;
+just_path:
+	/* the fragment is taken first, the query only from what precedes it */
+	e = n;
+	for( p = s ; p < e && z[p] != '#' ; p++ ){}
+	if( p < e ){
+		SyStringInitFromBuf(&pOut->sFragment,&z[p+1],(sxu32)(e - p - 1));
+		pOut->bFragment = 1;
+		e = p;
 	}
-	SyStringInitFromBuf(&pOut->sScheme,z,(sxu32)k);
-	pOut->bScheme = 1;
-	if( z[k+1] == '/' && k + 2 < n && z[k+2] == '/' ){
-		if( k + 3 < n && z[k+3] == '/' && pOut->sScheme.nByte == 4
-		 && (z[0]=='f'||z[0]=='F') && (z[1]=='i'||z[1]=='I')
-		 && (z[2]=='l'||z[2]=='L') && (z[3]=='e'||z[3]=='E') ){
-			/* file:/// has no authority: the path starts at the third slash,
-			 * except that a "c:" drive letter swallows it (file:///c:/x is the
-			 * path "c:/x"). A '|' in place of the ':' does NOT count. */
-			int iBase = k + 3;
-			if( iBase + 2 < n && VmUrlIsAlpha((unsigned char)z[iBase+1]) && z[iBase+2] == ':' ){
-				iBase++;
-			}
-			VmUrlParsePath(&z[iBase],n - iBase,pOut);
-			return 1;
-		}
-		return VmUrlAuthorityThenPath(&z[k+3],n - k - 3,pOut,0);
+	for( p = s ; p < e && z[p] != '?' ; p++ ){}
+	if( p < e ){
+		SyStringInitFromBuf(&pOut->sQuery,&z[p+1],(sxu32)(e - p - 1));
+		pOut->bQuery = 1;
+		e = p;
 	}
-	/* "mailto:me@x.com", "x:y", "http:/x": everything after the ':' is a path */
-	VmUrlParsePath(&z[k+1],n - k - 1,pOut);
+	if( s < e || s == n ){
+		/* "" is an empty PATH, not a URL with no components */
+		SyStringInitFromBuf(&pOut->sPath,&z[s],(sxu32)(e - s));
+		pOut->bPath = 1;
+	}
 	return 1;
 }
 /*
