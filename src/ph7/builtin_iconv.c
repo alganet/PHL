@@ -1160,56 +1160,92 @@ static int IcvConvert(SyBlob *pOut,const char *zIn,int nIn,int iFrom,const icv_c
 }
 
 /*
- * Convert from zIn[*pi..] until the OUTPUT would pass iRoom bytes, leaving *pi
- * on a character boundary and *pnTook set to how many characters went. This is
- * how the MIME encoder fills one encoded word: it has a byte budget for the
- * line and has to stop on a whole character, which is exactly what iconv(3)
- * does when its output buffer runs out.
+ * glibc's conversion descriptor as php's MIME encoder drives it: ONE for the
+ * whole header, so the shift and mark states it carries live from one encoded
+ * word into the next, and only a flush or a reset puts them back.
  */
-static int IcvConvertBounded(SyBlob *pOut,const char *zIn,int nIn,int *pi,
-	int iFrom,const icv_cs *pTo,sxi64 iRoom,int *pnTook)
+typedef struct icv_cd icv_cd;
+struct icv_cd {
+	int iFrom;
+	const icv_cs *pTo;
+	int iG0In,iG0Out;
+};
+
+/*
+ * iconv(cd,&in,&in_left,&out,&out_left) with *pnLeft bytes of room: convert
+ * from z[*pi..] until the input runs out or the next character would not fit,
+ * which is E2BIG (ICV_TOO_BIG) with *pi left on that character. A mark or an
+ * ISO-2022-JP escape is written on its own ahead of its character, so it stays
+ * -- and the state it set with it -- when it fits and the character does not.
+ */
+static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,int *pi,sxi64 *pnLeft)
 {
-	const unsigned char *z = (const unsigned char *)zIn;
-	int i = *pi,nTook = 0;
-	int iG0In = ICV_G0_ASCII,iG0Out = ICV_G0_ASCII;
-	if( pTo->iEnc == ICV_ISO2022JP ){
-		/* The word has to end back in ASCII, so those three bytes are spoken
-		 * for before the first character is written. */
-		iRoom -= 3;
-	}
+	int i = *pi;
 	while( i < nIn ){
 		sxu32 cp = 0;
 		int err = ICV_OK;
 		sxu32 nBefore = SyBlobLength(pOut);
-		int iG0Before = iG0Out;
-		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,&iG0In);
+		int iG0Before = pCd->iG0Out,iG0InBefore = pCd->iG0In;
+		int nSeq = IcvDecode(&z[i],nIn - i,pCd->iFrom,&cp,&err,&pCd->iG0In);
 		if( nSeq == 0 ){
 			*pi = i;
-			*pnTook = nTook;
 			return err;
 		}
 		if( cp == ICV_NOCHAR ){
 			i += nSeq;
 			continue;
 		}
-		if( !IcvEncode(pOut,cp,pTo->iEnc,pTo->bTranslit,&iG0Out) ){
+		if( !IcvEncode(pOut,cp,pCd->pTo->iEnc,pCd->pTo->bTranslit,&pCd->iG0Out) ){
 			*pi = i;
-			*pnTook = nTook;
 			return ICV_ILLEGAL_SEQ;
 		}
-		if( (sxi64)SyBlobLength(pOut) > iRoom ){
-			/* One character too many: give the bytes back and stop here. */
-			SyBlobLength(pOut) = nBefore;
-			iG0Out = iG0Before;
-			break;
+		if( (sxi64)(SyBlobLength(pOut) - nBefore) > *pnLeft ){
+			sxu32 nKeep = 0;
+			if( IcvIsWide(pCd->pTo->iEnc) && iG0Before == ICV_WIDE_START && pCd->iG0Out != ICV_WIDE_START
+			 && (sxi64)aIcvWide[pCd->pTo->iEnc - ICV_WIDE0].nUnit <= *pnLeft ){
+				nKeep = aIcvWide[pCd->pTo->iEnc - ICV_WIDE0].nUnit;
+			}else if( pCd->pTo->iEnc == ICV_ISO2022JP && pCd->iG0Out != iG0Before && *pnLeft >= 3 ){
+				/* the escape is written on its own, ahead of the character */
+				nKeep = 3;
+			}
+			SyBlobLength(pOut) = nBefore + nKeep;
+			if( nKeep == 0 ){
+				pCd->iG0Out = iG0Before;
+			}
+			pCd->iG0In = iG0InBefore;
+			*pnLeft -= nKeep;
+			*pi = i;
+			return ICV_TOO_BIG;
 		}
+		*pnLeft -= (sxi64)(SyBlobLength(pOut) - nBefore);
 		i += nSeq;
-		nTook++;
 	}
-	IcvEncodeShiftAscii(pOut,pTo->iEnc,&iG0Out);
 	*pi = i;
-	*pnTook = nTook;
 	return ICV_OK;
+}
+
+/*
+ * iconv(cd,NULL,NULL,&out,&out_left): write the shift back to the initial
+ * state if there is room for it -- E2BIG when there is not, with the state
+ * left where it was -- and on success put BOTH states back to the start.
+ */
+static int IcvCdFlush(icv_cd *pCd,SyBlob *pOut,sxi64 *pnLeft)
+{
+	if( pCd->pTo->iEnc == ICV_ISO2022JP && pCd->iG0Out != ICV_G0_ASCII ){
+		if( *pnLeft < 3 ){
+			return ICV_TOO_BIG;
+		}
+		SyBlobAppend(pOut,"\033(B",3);
+		*pnLeft -= 3;
+	}
+	pCd->iG0In = pCd->iG0Out = ICV_G0_ASCII;
+	return ICV_OK;
+}
+
+/* iconv(cd,NULL,NULL,NULL,NULL): back to the initial state, writing nothing. */
+static void IcvCdReset(icv_cd *pCd)
+{
+	pCd->iG0In = pCd->iG0Out = ICV_G0_ASCII;
 }
 
 /*
@@ -1978,11 +2014,15 @@ static int IcvMimeEncode(ph7_context *pCtx,SyBlob *pOut,
 	const icv_cs *pTo,const char *zToName,int nToName,int iFrom)
 {
 	SyBlob sChunk;
+	icv_cd sCd;
 	sxi64 iBudget;
 	int i = 0,rc = ICV_OK;
 	if( (sxi64)nName + 2 >= iMaxLine || (sxi64)nToName + 12 >= iMaxLine ){
 		return ICV_TOO_BIG;
 	}
+	sCd.iFrom = iFrom;
+	sCd.pTo = pTo;
+	IcvCdReset(&sCd);
 	iBudget = iMaxLine;
 	SyBlobInit(&sChunk,&pCtx->pVm->sAllocator);
 	/* The field NAME goes out in ASCII, and php ignores whether that worked --
@@ -2016,22 +2056,37 @@ static int IcvMimeEncode(ph7_context *pCtx,SyBlob *pOut,
 		SyBlobAppend(pOut,"?",1);
 		iBudget -= 2 + nToName + 3;
 		if( iScheme == ICV_SCHEME_B64 ){
-			sxi64 iRoom = (iBudget - 2) / 4 * 3 - 4;
-			int nTook;
-			if( iRoom <= 0 ){
-				rc = ICV_TOO_BIG;
-				break;
+			/* php converts into a buffer of (budget - 2) / 4 * 3 bytes minus
+			 * a reserve, then flushes into the reserve; when the flush -- the
+			 * shift back to ASCII -- does not fit, it resets the descriptor,
+			 * grows the reserve by four and converts the word again. */
+			sxi64 iOutSize = (iBudget - 2) / 4 * 3,iReserved = 4;
+			int iIni = i;
+			for(;;){
+				sxi64 nLeft;
+				SyBlobReset(&sChunk);
+				if( iOutSize <= iReserved ){
+					rc = ICV_TOO_BIG;
+					break;
+				}
+				nLeft = iOutSize - iReserved;
+				rc = IcvCdConvert(&sCd,&sChunk,(const unsigned char *)zVal,nVal,&i,&nLeft);
+				if( rc == ICV_TOO_BIG && i != iIni ){
+					rc = ICV_OK;
+				}
+				if( rc != ICV_OK ){
+					/* E2BIG having consumed nothing is php's refusal too */
+					break;
+				}
+				nLeft += iReserved;
+				if( IcvCdFlush(&sCd,&sChunk,&nLeft) == ICV_OK ){
+					break;
+				}
+				IcvCdReset(&sCd);
+				iReserved += 4;
+				i = iIni;
 			}
-			SyBlobReset(&sChunk);
-			rc = IcvConvertBounded(&sChunk,zVal,nVal,&i,iFrom,pTo,iRoom,&nTook);
 			if( rc != ICV_OK ){
-				break;
-			}
-			if( nTook == 0 && i < nVal ){
-				/* The line has room for a word but not for one CHARACTER of the
-				 * value: php's iconv comes back E2BIG having consumed nothing,
-				 * and refuses rather than emitting an empty word forever. */
-				rc = ICV_TOO_BIG;
 				break;
 			}
 			if( IcvBase64Len((int)SyBlobLength(&sChunk)) > iBudget ){
@@ -2042,26 +2097,30 @@ static int IcvMimeEncode(ph7_context *pCtx,SyBlob *pOut,
 				(int)SyBlobLength(&sChunk));
 			iBudget -= IcvBase64Len((int)SyBlobLength(&sChunk));
 		}else{
-			sxi64 iRoom = iBudget - 2;
-			int nTook = 0,k,iCost = 0;
+			/* php converts a run into (budget - 2) bytes, flushes after it
+			 * (a flush that does not fit is ignored, and then the descriptor
+			 * STAYS shifted, so the next attempt's kanji come out with no
+			 * shift in front of them -- php's answer too), prices the bytes,
+			 * and shrinks the run until the price fits. */
+			sxi64 iOutSize = iBudget - 2;
+			int iIni = i,k,iCost = 0;
 			for(;;){
-				int iStart = i;
-				if( iRoom <= 0 ){
+				sxi64 nLeft = iOutSize;
+				if( iOutSize <= 0 ){
 					rc = ICV_UNKNOWN_ERR;
 					break;
 				}
 				SyBlobReset(&sChunk);
-				rc = IcvConvertBounded(&sChunk,zVal,nVal,&i,iFrom,pTo,iRoom,&nTook);
+				rc = IcvCdConvert(&sCd,&sChunk,(const unsigned char *)zVal,nVal,&i,&nLeft);
+				if( rc == ICV_TOO_BIG ){
+					/* E2BIG having consumed nothing: php's own refusal, which
+					 * keeps this from emitting an empty word for ever */
+					rc = i != iIni ? ICV_OK : ICV_UNKNOWN_ERR;
+				}
 				if( rc != ICV_OK ){
 					break;
 				}
-				if( nTook == 0 && i < nVal ){
-					/* Not even one character fits: php's own E2BIG-with-no-progress
-					 * refusal, which is what keeps this from emitting an empty
-					 * encoded word for ever. */
-					rc = ICV_UNKNOWN_ERR;
-					break;
-				}
+				(void)IcvCdFlush(&sCd,&sChunk,&nLeft);
 				iCost = 0;
 				for( k = 0 ; k < (int)SyBlobLength(&sChunk) ; ++k ){
 					iCost += IcvQPrintCost(((const unsigned char *)SyBlobData(&sChunk))[k]);
@@ -2069,8 +2128,8 @@ static int IcvMimeEncode(ph7_context *pCtx,SyBlob *pOut,
 				if( iCost <= iBudget - 2 ){
 					break;
 				}
-				iRoom -= ((iCost - (iBudget - 2)) + 2) / 3;
-				i = iStart;
+				iOutSize -= ((iCost - (iBudget - 2)) + 2) / 3;
+				i = iIni;
 			}
 			if( rc != ICV_OK ){
 				break;
@@ -2089,6 +2148,7 @@ static int IcvMimeEncode(ph7_context *pCtx,SyBlob *pOut,
 					iBudget -= 3;
 				}
 			}
+			IcvCdReset(&sCd);
 		}
 		SyBlobAppend(pOut,"?=",2);
 		iBudget -= 2;
