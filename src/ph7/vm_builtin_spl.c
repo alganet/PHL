@@ -7564,6 +7564,9 @@ static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( pMap == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
+	/* The new element goes under key count(), never appended: extract() unlinks
+	 * the LAST key, and an array's next index does not step back over it, so an
+	 * append after an extract left a hole the sift and the count disagreed about. */
 	if( HeapIsPq(pThis) ){
 		ph7_value sNode;
 		if( nArg < 2 ){
@@ -7574,10 +7577,10 @@ static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apAr
 			PH7_MemObjRelease(&sNode);
 			return PH7_ContextMemoryError(pCtx);
 		}
-		PH7_HashmapInsert(pMap,0,&sNode);
+		HeapPut(pVm,pThis,(sxi64)pMap->nEntry,&sNode);
 		PH7_MemObjRelease(&sNode);
 	}else{
-		PH7_HashmapInsert(pMap,0,apArg[0]);
+		HeapPut(pVm,pThis,(sxi64)pMap->nEntry,apArg[0]);
 	}
 	rc = HeapSiftUp(pCtx,HeapCount(pVm,pThis)-1);
 	if( rc != SXRET_OK ){
