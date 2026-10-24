@@ -1728,6 +1728,27 @@ static sxi32 HashmapByRefStepRefs(ph7_hashmap *pMap)
  * (see HashmapByRefStepRefs): writes during `foreach ($a as &$v)` must land
  * on the live map the loop is walking, like php.
  */
+/*
+ * php's zend_array_dup keeps nInternalPointer: the separated copy's cursor sits on
+ * the element at the same POSITION as the original's -- and on the FIRST one when
+ * the original's stands past the end, which the dup resets to 0. The dup itself
+ * always left it on the first element, so a copy that next() had moved, or that
+ * end() was about to move, started over.
+ */
+static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
+{
+	ph7_hashmap_node *pS = pSrc->pFirst,*pD = pDst->pFirst;
+	sxu32 n;
+	for( n = 0 ; pS && pD && n < pSrc->nEntry ; n++ ){
+		if( pS == pSrc->pCur ){
+			pDst->pCur = pD;
+			return;
+		}
+		pS = pS->pPrev; /* Reverse link */
+		pD = pD->pPrev;
+	}
+	pDst->pCur = pDst->pFirst;
+}
 PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 {
 	ph7_hashmap *pMap = (ph7_hashmap *)pValue->x.pOther;
@@ -1773,6 +1794,7 @@ PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 				return pMap;
 			}
 			pNew->iNextIdx = pMap->iNextIdx;
+			HashmapCowCopyCursor(pMap,pNew);
 			pMap->iRef--;  /* Backing variable no longer references old map */
 			/* PH7_HashmapDup reserves a memory object per duplicated entry, which
 			 * used to grow — and therefore reallocate (move) — pVm->aMemObj and
@@ -1811,6 +1833,7 @@ PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 		return pMap;
 	}
 	pNew->iNextIdx = pMap->iNextIdx;
+	HashmapCowCopyCursor(pMap,pNew);
 	pMap->iRef--;
 	if( bValueInPool ){
 		/* Re-resolve pValue's slot. Redundant since P1 (see above): the dup can no

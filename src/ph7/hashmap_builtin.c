@@ -757,7 +757,9 @@ PH7_PRIVATE int ph7_hashmap_next(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	HashmapCurrentValue(&(*pCtx),(ph7_hashmap *)apArg[0]->x.pOther,1);
+	/* The pointer belongs to THIS array: a copy that still shares the storage is
+	 * separated first, as any write separates it (php's by-reference argument). */
+	HashmapCurrentValue(&(*pCtx),PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]),1);
 	return PH7_OK;
 }
 /*
@@ -783,7 +785,7 @@ PH7_PRIVATE int ph7_hashmap_prev(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	HashmapCurrentValue(&(*pCtx),(ph7_hashmap *)apArg[0]->x.pOther,-1);
+	HashmapCurrentValue(&(*pCtx),PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]),-1);
 	return PH7_OK;
 }
 /*
@@ -808,8 +810,8 @@ PH7_PRIVATE int ph7_hashmap_end(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Point to the internal representation of the input hashmap */
-	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
+	/* Point to the internal representation of the input hashmap (separated: see next()) */
+	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the last node */
 	pMap->pCur = pMap->pLast;
 	/* Return the last node value */
@@ -838,8 +840,8 @@ PH7_PRIVATE int ph7_hashmap_reset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Point to the internal representation of the input hashmap */
-	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
+	/* Point to the internal representation of the input hashmap (separated: see next()) */
+	pMap = PH7_HashmapCowSeparate(pCtx->pVm,apArg[0]);
 	/* Point to the first node */
 	pMap->pCur = pMap->pFirst;
 	/* Return the last node value if available */
