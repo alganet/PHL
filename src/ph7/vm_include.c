@@ -1092,8 +1092,15 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	/* The stream layer's sentence. Raised through the VM rather than the call
 	 * context, because the context's own prefix is `name(): ` and php's here
 	 * carries the path inside the parentheses. */
-	PH7_VmThrowWarningFmt(pVm,"%s(%z): Failed to open stream: %s",
-		ph7_function_name(pCtx),pFile,zWhy ? zWhy : "operation failed");
+	if( pFile->zString == pVm->zBasedirTail && SyBlobLength(&pVm->sBasedirName) > 0 ){
+		/* open_basedir refused what the include_path walk RESOLVED it to */
+		PH7_VmThrowWarningFmt(pVm,"%s(%s): Failed to open stream: %s",
+			ph7_function_name(pCtx),(const char *)SyBlobData(&pVm->sBasedirName),
+			zWhy ? zWhy : "operation failed");
+	}else{
+		PH7_VmThrowWarningFmt(pVm,"%s(%z): Failed to open stream: %s",
+			ph7_function_name(pCtx),pFile,zWhy ? zWhy : "operation failed");
+	}
 	SyBlobInit(&sIncPath,&pVm->sAllocator);
 	PH7_VmGetIncludePath(pVm,&sIncPath);
 	SyStringInitFromBuf(&sPath,(const char *)SyBlobData(&sIncPath),SyBlobLength(&sIncPath));

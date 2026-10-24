@@ -2147,6 +2147,11 @@ static int vm_builtin_ZipArchive_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			"%z(): Argument #1 ($filename) must not contain any null bytes",
 			&pCtx->pFunc->sName);
 	}
+	if( PH7_VfsBasedirRefused(pCtx,zName) ){
+		/* asked before the archive already open is let go */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( nArg > 1 ){
 		iFlags = (int)ph7_value_to_int(apArg[1]);
 	}
@@ -2493,6 +2498,10 @@ static int ZipAddFileImpl(ph7_context *pCtx,int nArg,ph7_value **apArg,int bRepl
 	}
 	if( nArg > 4 ){
 		iFlags = (int)ph7_value_to_int(apArg[4]);
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	PH7_VfsExpandPath(pCtx,zPath,nPath,&sFull);
 	if( pVfs == 0 || pVfs->xFileExists == 0
@@ -3518,6 +3527,23 @@ static int vm_builtin_ZipArchive_extractTo(ph7_context *pCtx,int nArg,ph7_value 
 	if( nBase < 1 ){
 		return ZipFail(pCtx,pZip,ZIP_ER_INVAL);
 	}
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		/* php stats the destination QUIETLY (which open_basedir fails), then
+		 * makes it with a recursive mkdir -- whose refusal names it expanded */
+		const char *zTail = zBase;
+		const ph7_io_stream *pDev = PH7_VmGetStreamDevice(pCtx->pVm,&zTail,nBase);
+		if( pDev == 0 || pDev == pCtx->pVm->pDefStream ){
+			SyBlob sExp;
+			int bNo;
+			PH7_VfsExpandPath(pCtx,zTail,(int)SyStrlen(zTail),&sExp);
+			bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sExp));
+			SyBlobRelease(&sExp);
+			if( bNo ){
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
+		}
+	}
 	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
 		/* php takes one name or a list of them, and a name it cannot find stops
 		 * the whole extraction with ER_NOENT and no warning. */
@@ -3770,7 +3796,11 @@ static int vm_builtin_ZipArchive_addGlob(ph7_context *pCtx,int nArg,ph7_value **
 	ph7_value_int(&sFlags,iFlags);
 	apCall[0] = &sPat;
 	apCall[1] = &sFlags;
+	/* php's own glob here is unfiltered: open_basedir is asked about the FIRST
+	 * match only, below */
+	pCtx->pVm->nBasedirOff++;
 	PH7_VmCallUserFunction(pCtx->pVm,&sName,2,apCall,&sRet);
+	pCtx->pVm->nBasedirOff--;
 	SyBlobInit(&sHit,&pCtx->pVm->sAllocator);
 	SySetInit(&aHit,&pCtx->pVm->sAllocator,sizeof(PH7_GlobHit));
 	if( ph7_value_is_array(&sRet) ){
@@ -3793,6 +3823,26 @@ static int vm_builtin_ZipArchive_addGlob(ph7_context *pCtx,int nArg,ph7_value **
 					SySetPut(&aHit,(const void *)&sRec);
 				}
 				PH7_MemObjRelease(&sVal);
+			}
+		}
+		if( SySetUsed(&aHit) > 0 && SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+			PH7_GlobHit *aRec = (PH7_GlobHit *)SySetBasePtr(&aHit);
+			SyBlob sFirst;
+			int bNo;
+			SyBlobInit(&sFirst,&pCtx->pVm->sAllocator);
+			SyBlobAppend(&sFirst,(const char *)SyBlobData(&sHit) + aRec[0].nOfs,aRec[0].nLen);
+			SyBlobNullAppend(&sFirst);
+			bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sFirst));
+			SyBlobRelease(&sFirst);
+			if( bNo ){
+				ph7_result_bool(pCtx,0);
+				SyBlobRelease(&sHit);
+				SySetRelease(&aHit);
+				PH7_MemObjRelease(&sRet);
+				PH7_MemObjRelease(&sFlags);
+				PH7_MemObjRelease(&sPat);
+				PH7_MemObjRelease(&sName);
+				return PH7_OK;
 			}
 		}
 		rc = ZipAddMatches(pCtx,pZip,&sHit,&aHit,0,0,nArg > 2 ? apArg[2] : 0,0);
@@ -3828,6 +3878,10 @@ static int vm_builtin_ZipArchive_addPattern(ph7_context *pCtx,int nArg,ph7_value
 			zDir = z;
 			nDir = n;
 		}
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zDir) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	SyBlobInit(&sHit,&pCtx->pVm->sAllocator);
 	SySetInit(&aHit,&pCtx->pVm->sAllocator,sizeof(PH7_GlobHit));

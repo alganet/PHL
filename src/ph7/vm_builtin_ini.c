@@ -190,6 +190,9 @@ static const struct {
 	/* Read once, when a run starts: a value other than 0 opens php's own
 	 * output buffer at level 1 (PH7_VmObStartup). Neither is settable from a
 	 * script. */
+	/* The plain-file doors' allow-list (PH7_VmBasedirAllows). A script may only
+	 * tighten it (PH7_VmBasedirTighten); the live value is the VM's. */
+	{ "open_basedir",             0,            VM_INI_ALL },
 	{ "output_buffering",         "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "output_encoding",          0,            VM_INI_ALL },
 	{ "output_handler",           0,            VM_INI_PERDIR|VM_INI_SYSTEM },
@@ -1008,6 +1011,25 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,
 		SyBlobAppend(pDst,zVal,nLen);
 		return;
 	}
+	if( IniNameIs(pSlot,"open_basedir") ){
+		/* zFunc is set for a run-time write (ini_set(), ini_restore()), which may
+		 * only tighten the list; the end-of-request restore (zFunc 0) is php's
+		 * DEACTIVATE stage and takes the startup value as written. */
+		SyBlob sNew;
+		SyBlobInit(&sNew,&pVm->sAllocator);
+		if( zFunc == 0 ){
+			SyBlobAppend(&sNew,zVal,nVal);
+			SyBlobNullAppend(&sNew);
+		}else if( PH7_VmBasedirTighten(pVm,zVal,nVal,&sNew) != 0 ){
+			SyBlobRelease(&sNew);
+			return;
+		}
+		SyBlobReset(&pVm->sOpenBasedir);
+		SyBlobAppend(&pVm->sOpenBasedir,SyBlobData(&sNew),SyBlobLength(&sNew));
+		SyBlobNullAppend(&pVm->sOpenBasedir);
+		SyBlobRelease(&sNew);
+		return;
+	}
 	if( IniNameIs(pSlot,"include_path") ){
 		/* The one write that moves the include walk. Refused empty by the caller
 		 * (php's OnUpdateStringUnempty), so nVal is never 0 on the ini_set() path;
@@ -1099,6 +1121,52 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 	}
 	if( !IniValueRule(pVm,pSlot->sName.zString,pSlot->sName.nByte,zVal,nVal,zWho) ){
 		return 0;
+	}
+	if( IniNameIs(pSlot,"open_basedir") ){
+		/* php's OnUpdateBaseDir: refused in silence unless it TIGHTENS the list */
+		SyBlob sNew;
+		int rc;
+		SyBlobInit(&sNew,&pVm->sAllocator);
+		rc = PH7_VmBasedirTighten(pVm,zVal,nVal,&sNew);
+		SyBlobRelease(&sNew);
+		if( rc != 0 ){
+			return 0;
+		}
+	}
+	if( SyBlobLength(&pVm->sOpenBasedir) > 0 && nVal > 0
+	 && (IniNameIs(pSlot,"error_log") || IniNameIs(pSlot,"mail.log") || IniNameIs(pSlot,"session.save_path")) ){
+		/* php screens a run-time destination with the warning (OnUpdateErrorLog,
+		 * OnUpdateMailLog, OnUpdateSaveDir); `syslog` is no file, and a save path
+		 * is judged by its part after the last `;` (the N;MODE; prefix). */
+		char zFn[64],zPath[4100];
+		const char *zP = zVal;
+		sxu32 nP = nVal,k;
+		int nWho = (int)SyStrlen(zWho);
+		if( IniNameIs(pSlot,"session.save_path") ){
+			for( k = nVal ; k > 0 ; k-- ){
+				if( zVal[k-1] == ';' ){
+					zP = &zVal[k];
+					nP = nVal - k;
+					break;
+				}
+			}
+		}
+		if( !(IniNameIs(pSlot,"error_log") && nVal == sizeof("syslog")-1 && SyMemcmp(zVal,"syslog",nVal) == 0)
+		 && nP > 0 && nP < sizeof(zPath) ){
+			if( nWho > 2 && zWho[nWho-1] == ')' && zWho[nWho-2] == '(' ){
+				nWho -= 2;   /* the screen writes its own "()" */
+			}
+			if( nWho >= (int)sizeof(zFn) ){
+				nWho = (int)sizeof(zFn) - 1;
+			}
+			SyMemcpy(zWho,zFn,(sxu32)nWho);
+			zFn[nWho] = 0;
+			SyMemcpy(zP,zPath,nP);
+			zPath[nP] = 0;
+			if( PH7_VmBasedirRefused(pVm,zFn,zPath) ){
+				return 0;
+			}
+		}
 	}
 	if( (IniNameIs(pSlot,"zlib.output_compression") || IniNameIs(pSlot,"zlib.output_handler"))
 	 && pVm->bHeadersSent ){
@@ -1522,6 +1590,18 @@ static int vm_builtin_ini_restore(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pSlot = IniFind(pVm,zName,(sxu32)nName);
 	if( pSlot == 0 || IniSessionLocked(pVm,pSlot,"ini_restore") ){
 		return PH7_OK;
+	}
+	if( IniNameIs(pSlot,"open_basedir") ){
+		/* a restore is a run-time write too: one that would widen the list is
+		 * refused, and the directive keeps the value it has */
+		SyBlob sNew;
+		int rc;
+		SyBlobInit(&sNew,&pVm->sAllocator);
+		rc = PH7_VmBasedirTighten(pVm,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),&sNew);
+		SyBlobRelease(&sNew);
+		if( rc != 0 ){
+			return PH7_OK;
+		}
 	}
 	SyBlobReset(&pSlot->sLocal);
 	SyBlobAppend(&pSlot->sLocal,SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));

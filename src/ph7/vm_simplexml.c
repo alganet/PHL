@@ -1714,6 +1714,10 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_asXML)
 				PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,
 				ph7_function_name(pCtx)) : 0;
 		int bWrote = 0;
+		if( pHandle == 0 && pStream ){
+			/* the stream layer's own sentence, as for DOMDocument::save() */
+			VfsThrowOpenWarning(pCtx,zFile);
+		}
 		if( pHandle ){
 			bWrote = SyBlobLength(&sOut) == 0
 				|| pStream->xWrite(pHandle,(const void *)SyBlobData(&sOut),

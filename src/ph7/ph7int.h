@@ -4837,6 +4837,13 @@ struct ph7_vm
 	int bLogErrors;            /* log_errors ini gate: TRUE emits the LOG copy of a runtime
 	                            * diagnostic (`PHP Warning:  msg in F on line N`) to the error
 	                            * stream (stderr via sVmErrConsumer). php CLI default: on. */
+	SyBlob sOpenBasedir;       /* `open_basedir`: the allowed directories, NUL-terminated
+	                            * (empty: no restriction). See PH7_VmBasedirAllows(). */
+	int nBasedirOff;           /* >0 while the engine opens a file of its OWN (a temporary
+	                            * file php makes with open(2), past the stream layer) */
+	SyBlob sBasedirName;       /* the include_path candidate open_basedir refused: php
+	                            * RESOLVES before it opens, and its failure names that */
+	const char *zBasedirTail;  /* ...for the open that was handed this name */
 	SyBlob sErrLogPath;        /* `error_log` ini destination: the file every LOG copy and
 	                            * error_log()'s configured-logger types are appended to,
 	                            * timestamped. EMPTY means unset, which is php's SAPI logger
@@ -7798,6 +7805,14 @@ PH7_PRIVATE int PH7_VfsEmptyPathRefused(ph7_context *pCtx,int nPath);
 #endif
 PH7_PRIVATE int PH7_VfsPathIsAbsolute(const char *zPath,int nPath);
 PH7_PRIVATE void PH7_VfsExpandPath(ph7_context *pCtx,const char *zPath,int nPath,SyBlob *pOut);
+/* open_basedir (vfs.c). Allows: 1 when the path may be touched (always, with no
+ * restriction set). Refused: 1 once php's warning -- prefixed with zFunc, or the
+ * running builtin's name -- is raised and errno is EPERM; the caller then fails
+ * the way it would on that errno. Tighten: the ini_set() rule. */
+PH7_PRIVATE int PH7_VmBasedirAllows(ph7_vm *pVm,const char *zPath);
+PH7_PRIVATE int PH7_VmBasedirRefused(ph7_vm *pVm,const char *zFunc,const char *zPath);
+PH7_PRIVATE int PH7_VfsBasedirRefused(ph7_context *pCtx,const char *zPath);
+PH7_PRIVATE int PH7_VmBasedirTighten(ph7_vm *pVm,const char *zVal,sxu32 nVal,SyBlob *pOut);
 /*
  * One name a directory walk produced, as an OFFSET into the blob that holds
  * them back to back -- the blob grows as the walk does, so a pointer would not

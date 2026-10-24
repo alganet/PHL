@@ -3236,6 +3236,9 @@ static int PharPathIsFile(ph7_vm *pVm,const char *zPath)
 	if( pVfs == 0 || pVfs->xIsfile == 0 ){
 		return 0;
 	}
+	if( !PH7_VmBasedirAllows(pVm,zPath) ){
+		return 0;   /* open_basedir: php's stat of it fails */
+	}
 	return pVfs->xIsfile(zPath) == PH7_OK;
 }
 /* ...or is there nothing at all under it? */
@@ -3244,6 +3247,9 @@ static int PharPathMissing(ph7_vm *pVm,const char *zPath)
 	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
 	if( pVfs == 0 || pVfs->xFileExists == 0 ){
 		return 0;
+	}
+	if( !PH7_VmBasedirAllows(pVm,zPath) ){
+		return 1;   /* open_basedir: php's stat of it fails */
 	}
 	return pVfs->xFileExists(zPath) != PH7_OK;
 }
@@ -8254,6 +8260,12 @@ static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg
 			return rc;
 		}
 		SyBlobRelease(&sErr);
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		/* phar_open_from_filename() asks open_basedir before it reads, and a
+		 * refusal is a plain false */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	pHead = (phl_phar *)pCtx->pVm->pPhars;
 	pPhar = PharOpenPath(pCtx->pVm,zPath,nPath,&zErr);

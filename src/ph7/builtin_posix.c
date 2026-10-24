@@ -579,6 +579,11 @@ PH7_PRIVATE int PH7_builtin_posix_mkfifo(ph7_context *pCtx,int nArg,ph7_value **
 	}
 	zPath = ph7_value_to_string(apArg[0],&nPath);
 	SXUNUSED(nPath);
+	if( !PH7_VmBasedirAllows(pCtx->pVm,zPath) ){
+		/* open_basedir: php answers false in silence, and leaves the errno */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( mkfifo(zPath,(mode_t)ph7_value_to_int64(apArg[1])) != 0 ){
 		return PxFail(pCtx);
 	}
@@ -611,6 +616,11 @@ PH7_PRIVATE int PH7_builtin_posix_mknod(ph7_context *pCtx,int nArg,ph7_value **a
 	if( nArg > 3 ){
 		iMinor = ph7_value_to_int64(apArg[3]);
 	}
+	if( !PH7_VmBasedirAllows(pCtx->pVm,zPath) ){
+		/* open_basedir: php answers false in silence, and leaves the errno */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( (iFlags & S_IFCHR) || (iFlags & S_IFBLK) ){
 		if( iMajor == 0 ){
 			return PH7_VmThrowException(pCtx,"ValueError",
@@ -638,6 +648,20 @@ static int PxAccess(ph7_context *pCtx,int nArg,ph7_value **apArg,int bEffective)
 	SXUNUSED(nPath);
 	if( nArg > 1 ){
 		iMode = (int)ph7_value_to_int64(apArg[1]);
+	}
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		/* open_basedir judges the name EXPANDED, in silence, and the errno
+		 * posix_get_last_error() then reads is EPERM */
+		SyBlob sExp;
+		int bOk;
+		PH7_VfsExpandPath(pCtx,zPath,nPath,&sExp);
+		bOk = PH7_VmBasedirAllows(pCtx->pVm,(const char *)SyBlobData(&sExp));
+		SyBlobRelease(&sExp);
+		if( !bOk ){
+			pCtx->pVm->iPosixErr = EPERM;
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
 	}
 	if( bEffective ){
 #if defined(__GLIBC__)
@@ -952,6 +976,11 @@ PH7_PRIVATE int PH7_builtin_posix_pathconf(ph7_context *pCtx,int nArg,ph7_value 
 	if( nPath < 1 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"%s(): Argument #1 ($path) must not be empty",ph7_function_name(pCtx));
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Invalid path supplied: %s",ph7_function_name(pCtx),zPath);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	errno = 0;
 	iRes = pathconf(zPath,(int)ph7_value_to_int64(apArg[1]));

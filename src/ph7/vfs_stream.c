@@ -1406,6 +1406,31 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
  * Please refer to the official documentation for a full discussion.
  * This function return a handle on success. Otherwise null.
  */
+/*
+ * php's plain-file opener asks open_basedir before it opens anything: a name
+ * outside the list is php's warning (naming the call the SCRIPT made, which an
+ * inner open of a compress.zlib:// or php://filter learns from the outer one)
+ * and a failed open whose reason is EPERM's. Answers 1 when refused.
+ */
+static int StreamBasedirRefused(ph7_vm *pVm,const ph7_io_stream *pStream,const char *zPath,const char *zCaller)
+{
+	if( pStream != pVm->pDefStream || SyBlobLength(&pVm->sOpenBasedir) == 0 || pVm->nBasedirOff > 0 ){
+		return 0;
+	}
+#ifdef __WINNT__
+	if( zPath[0] == '/' && zPath[1] != 0 && zPath[2] == ':' ){
+		/* file://C:/x reaches the device as /C:/x; php names the drive */
+		zPath++;
+	}
+#endif
+	if( !PH7_VmBasedirRefused(pVm,zCaller,zPath) ){
+		return 0;
+	}
+	if( pVm->nOpenDepth == 1 ){
+		pVm->zOpenErr = "Operation not permitted";
+	}
+	return 1;
+}
 PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream,const char *zFile,
 	int iFlags,int use_include,ph7_value *pResource,int bPushInclude,int *pNew,const char *zCaller)
 {
@@ -1413,6 +1438,10 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	SyString sFile;
 	ph7_value sDummy;
 	int bForInclude = bPushInclude || pVm->bOpenForInclude;
+	/* an inner open (gzopen()'s file) names no caller of its own: open_basedir's
+	 * warning names the outer one, armed before this open re-arms it */
+	const char *zBasedirCaller = zCaller ? zCaller
+		: (pVm->nOpenDepth > 0 || pVm->bZlibDirect) ? pVm->zOpenCaller : 0;
 	int rc;
 	pVm->bOpenForInclude = 0;
 	if( pStream == 0 ){
@@ -1434,6 +1463,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	if( pVm->nOpenDepth < 1 ){
 		pVm->zOpenErr = pStream == pVm->pDefStream ? 0 : "operation failed";
 		pVm->zOpenCaller = zCaller;
+		pVm->zBasedirTail = 0;
 	}
 	if( pStream->xOpen == 0 ){
 		/* A wrapper with a dir_opener and NOTHING else — glob:// is php's one,
@@ -1524,7 +1554,8 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			(sFile.nByte > 1 && sFile.zString[0] == '.' && sFile.zString[1] == '/') ||
 			(sFile.nByte > 2 && sFile.zString[0] == '.' && sFile.zString[1] == '.' && sFile.zString[2] == '/') ){
 				/*  Open the file directly */
-				rc = pStream->xOpen(zFile,iFlags,pResource,&pHandle);
+				rc = StreamBasedirRefused(pVm,pStream,zFile,zBasedirCaller) ? SXERR_PERM
+					: pStream->xOpen(zFile,iFlags,pResource,&pHandle);
 				if( rc == PH7_OK && bPushInclude ){
 					/* Mark as included -- under the name the SCRIPT wrote, scheme
 					 * included. The lookup handed the wrapper a stripped path, and
@@ -1543,6 +1574,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 		}else{
 			SyString *pPath;
 			SyBlob sWorker;
+			int bRefused = 0;
 #ifdef __WINNT__
 			static const int c = '\\';
 #else
@@ -1560,7 +1592,28 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 				if( SXRET_OK != SyBlobNullAppend(&sWorker) ){
 					continue;
 				}
-				/* Try to open the file */
+				/* Try to open the file. php RESOLVES the name along the path
+				 * first (an include, and fopen()'s USE_PATH alike) and only the
+				 * open of what it found asks open_basedir, so a candidate that
+				 * is not there is passed over and one that is ends the walk,
+				 * refused -- under the resolved name. */
+				if( SyBlobLength(&pVm->sOpenBasedir) > 0 && pVm->nBasedirOff == 0
+				 && !PH7_VmBasedirAllows(pVm,(const char *)SyBlobData(&sWorker)) ){
+					const ph7_vfs *pVfs = pVm->pEngine->pVfs;
+					if( pStream == pVm->pDefStream && pVfs && pVfs->xFileExists
+					 && pVfs->xFileExists((const char *)SyBlobData(&sWorker)) == PH7_OK ){
+						StreamBasedirRefused(pVm,pStream,(const char *)SyBlobData(&sWorker),zBasedirCaller);
+						SyBlobReset(&pVm->sBasedirName);
+						SyBlobAppend(&pVm->sBasedirName,SyBlobData(&sWorker),SyBlobLength(&sWorker));
+						SyBlobNullAppend(&pVm->sBasedirName);
+						pVm->zBasedirTail = zFile;
+						rc = SXERR_PERM;
+						bRefused = 1;
+						break;
+					}
+					SyBlobReset(&sWorker);
+					continue;
+				}
 				rc = pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
 				if( rc == PH7_OK ){
 					if( bPushInclude ){
@@ -1573,7 +1626,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 				SyBlobReset(&sWorker);
 				/* Check the next path */
 			}
-			if( rc != PH7_OK ){
+			if( rc != PH7_OK && !bRefused ){
 				/* php's LAST RESORT, and the one PHL never had: the directory of
 				 * the file that is EXECUTING. `include 'lib.php'` next to the
 				 * script has to work whatever directory the script was started
@@ -1584,7 +1637,17 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 					SyBlobReset(&sWorker);
 					SyBlobFormat(&sWorker,"%z%c%z",&sDir,c,&sFile);
 					if( SXRET_OK == SyBlobNullAppend(&sWorker) ){
-						rc = pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
+						const ph7_vfs *pVfs = pVm->pEngine->pVfs;
+						if( SyBlobLength(&pVm->sOpenBasedir) > 0 && pVm->nBasedirOff == 0
+						 && pStream == pVm->pDefStream && pVfs && pVfs->xFileExists
+						 && pVfs->xFileExists((const char *)SyBlobData(&sWorker)) != PH7_OK ){
+							/* nothing resolved anywhere: php's last attempt opens the
+							 * name as WRITTEN, and that is what open_basedir judges */
+							rc = StreamBasedirRefused(pVm,pStream,zFile,zBasedirCaller)
+								? SXERR_PERM : pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
+						}else
+						rc = StreamBasedirRefused(pVm,pStream,(const char *)SyBlobData(&sWorker),zBasedirCaller)
+							? SXERR_PERM : pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
 						if( rc == PH7_OK && bPushInclude ){
 							PH7_VmPushFilePath(pVm,(const char *)SyBlobData(&sWorker),
 								SyBlobLength(&sWorker),FALSE,pNew);
@@ -1596,7 +1659,8 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 		}
 	}else{
 		/* Open the URI direcly */
-		rc = pStream->xOpen(zFile,iFlags,pResource,&pHandle);
+		rc = StreamBasedirRefused(pVm,pStream,zFile,zBasedirCaller) ? SXERR_PERM
+			: pStream->xOpen(zFile,iFlags,pResource,&pHandle);
 	}
 	pVm->nOpenDepth--;
 	/* The armed context describes exactly ONE open — every attempt of the
@@ -2454,7 +2518,7 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 	const ph7_io_stream *pStream;
 	const char *zPath,*zAsked;
 	io_private *pDev;
-	int iLen,rc,iErr = 0,bThrew = 0;
+	int iLen,rc,iErr = 0,bThrew = 0,bBasedir = 0;
 	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a directory path");
@@ -2521,8 +2585,16 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 			pRes = &sDummy;
 		}
 		pCtx->pVm->zDirOpenErr = 0;
-		rc = pStream->xOpenDir(zPath,pRes,&pDev->pHandle);
-		iErr = errno;
+		if( pStream == pCtx->pVm->pDefStream && PH7_VfsBasedirRefused(pCtx,zPath) ){
+			/* open_basedir: php's plain-files opener refuses before it looks */
+			rc = -1;
+			iErr = EPERM;
+			pCtx->pVm->zDirOpenErr = "Operation not permitted";
+			bBasedir = 1;
+		}else{
+			rc = pStream->xOpenDir(zPath,pRes,&pDev->pHandle);
+			iErr = errno;
+		}
 		if( pRes == &sDummy ){
 			PH7_MemObjRelease(&sDummy);
 		}
@@ -2542,7 +2614,7 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 			: PH7_StreamUserDirReason(pCtx->pVm,pStream,zWhy,(int)sizeof(zWhy))
 			? zWhy : VfsStrerror(iErr);
 #ifdef __WINNT__
-		if( pStream == &sWinFileStream ){
+		if( pStream == &sWinFileStream && !bBasedir ){
 			/* php's plain-files opener on Windows warns with the system's own
 			 * reason first, and only then fails the way every platform does. */
 			char zSys[256];
@@ -2552,6 +2624,8 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 					PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),zAsked,zSys,nCode);
 			}
 		}
+#else
+		(void)bBasedir;   /* only Windows has a system reason to skip */
 #endif
 		/* php names scandir() here, not the opendir() this engine writes its body
 		 * in terms of -- see PH7_CtxDiagFuncName. dir() reaches this door as a host
@@ -3683,6 +3757,11 @@ PH7_PRIVATE int PH7_builtin_copy(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pSin = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
 	if( pSin == 0 ){
 		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( pSin == pCtx->pVm->pDefStream && PH7_VfsBasedirRefused(pCtx,zSrc) ){
+		/* php asks open_basedir about a plain source AS WRITTEN, before the copy */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}

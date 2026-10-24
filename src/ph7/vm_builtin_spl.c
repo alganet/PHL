@@ -10330,6 +10330,7 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
  * that stops every method on an uninitialized instance, so that check runs
  * first here too.
  */
+static int SfiBasedirRefused(ph7_context *pCtx,const char *zMethod,const char *zPath,sxi32 *pRc);
 static int SfiDirReady(ph7_context *pCtx,sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -10381,6 +10382,9 @@ static sxi32 SfiStat(ph7_context *pCtx,const char *zMethod,int bLstat,ph7_value 
 		}
 		if( rcU != PHL_URLSTAT_NOWRAP ){
 			rc = rcU == PHL_URLSTAT_OK ? PH7_VfsStatFill(pOut,&sWorker,aVal) : -1;
+		}else if( SfiBasedirRefused(pCtx,zMethod,zPath,&rcReady) ){
+			PH7_MemObjRelease(&sWorker);
+			return rcReady;
 		}else if( pVfs ){
 			if( bLstat ){
 				rc = pVfs->xlStat ? pVfs->xlStat(zPath,pOut,&sWorker) : -1;
@@ -10598,6 +10602,22 @@ static int vm_builtin_SplFileInfo_getCTime(ph7_context *pCtx,int nArg,ph7_value 
 	return SfiStatInt(pCtx,"getCTime","ctime");
 }
 /*
+ * open_basedir under SplFileInfo: php runs its stat questions with warnings
+ * promoted (EH_THROW), so the refusal is a RuntimeException carrying the
+ * warning's text under the method's own name. Answers 1 once it is thrown.
+ */
+static int SfiBasedirRefused(ph7_context *pCtx,const char *zMethod,const char *zPath,sxi32 *pRc)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	if( PH7_VmBasedirAllows(pVm,zPath) ){
+		return 0;
+	}
+	*pRc = PH7_VmThrowException(pCtx,"RuntimeException",
+		"SplFileInfo::%s(): open_basedir restriction in effect. File(%s) is not within the allowed path(s): (%s)",
+		zMethod,zPath,(const char *)SyBlobData(&pVm->sOpenBasedir));
+	return 1;
+}
+/*
  * php's getType() is FS_TYPE: an LSTAT, so a symlink answers "link" rather than
  * what it points at. The VFS's own xFiletype IS that question -- decoding a stat
  * mode here instead would have answered "unknown" on Windows, where the mode
@@ -10626,6 +10646,8 @@ static int vm_builtin_SplFileInfo_getType(ph7_context *pCtx,int nArg,ph7_value *
 				PH7_VfsUserStatResult(pCtx,PH7_STAT_ASK_TYPE,aVal);
 				rc = PH7_OK;
 			}
+		}else if( SfiBasedirRefused(pCtx,"getType",zPath,&rcReady) ){
+			return rcReady;
 		}else if( pVfs && pVfs->xFiletype ){
 			rc = pVfs->xFiletype(zPath,pCtx);
 		}
@@ -10643,7 +10665,7 @@ static int vm_builtin_SplFileInfo_getType(ph7_context *pCtx,int nArg,ph7_value *
 }
 /* The six predicates: a VFS question each, and never a diagnostic -- php answers
  * false for a path that does not exist. */
-static int SfiPredicate(ph7_context *pCtx,int (*xTest)(const char *),int eAsk)
+static int SfiPredicate(ph7_context *pCtx,int (*xTest)(const char *),int eAsk,const char *zMethod)
 {
 	char zPath[4096];
 	int bYes = 0;
@@ -10667,6 +10689,9 @@ static int SfiPredicate(ph7_context *pCtx,int (*xTest)(const char *),int eAsk)
 			}
 			return PH7_OK;
 		}
+		if( SfiBasedirRefused(pCtx,zMethod,zPath,&rcReady) ){
+			return rcReady;
+		}
 		if( xTest ){
 			bYes = xTest(zPath) == PH7_OK;
 		}
@@ -10677,32 +10702,32 @@ static int SfiPredicate(ph7_context *pCtx,int (*xTest)(const char *),int eAsk)
 static int vm_builtin_SplFileInfo_isWritable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xWritable : 0,PH7_STAT_ASK_IS_W);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xWritable : 0,PH7_STAT_ASK_IS_W,"isWritable");
 }
 static int vm_builtin_SplFileInfo_isReadable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xReadable : 0,PH7_STAT_ASK_IS_R);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xReadable : 0,PH7_STAT_ASK_IS_R,"isReadable");
 }
 static int vm_builtin_SplFileInfo_isExecutable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xExecutable : 0,PH7_STAT_ASK_IS_X);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xExecutable : 0,PH7_STAT_ASK_IS_X,"isExecutable");
 }
 static int vm_builtin_SplFileInfo_isFile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIsfile : 0,PH7_STAT_ASK_IS_FILE);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIsfile : 0,PH7_STAT_ASK_IS_FILE,"isFile");
 }
 static int vm_builtin_SplFileInfo_isDir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIsdir : 0,PH7_STAT_ASK_IS_DIR);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIsdir : 0,PH7_STAT_ASK_IS_DIR,"isDir");
 }
 static int vm_builtin_SplFileInfo_isLink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg); SXUNUSED(apArg);
-	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIslink : 0,PH7_STAT_ASK_IS_LINK);
+	return SfiPredicate(pCtx,pCtx->pVm->pEngine->pVfs ? pCtx->pVm->pEngine->pVfs->xIslink : 0,PH7_STAT_ASK_IS_LINK,"isLink");
 }
 /* php's getLinkTarget(): readlink(), and a RuntimeException naming the errno text
  * when it fails -- which includes asking a plain file for its target. */
@@ -11703,6 +11728,16 @@ static int SplDirConstructVal(ph7_context *pCtx,const char *zClass,const char *z
 		return PH7_VmThrowException(pCtx,"Error","Directory object is already initialized");
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,SDI_F,iFlags);
+	if( SyBlobLength(&pVm->sOpenBasedir) > 0 ){
+		/* the plain-files opener's open_basedir refusal, promoted */
+		const char *zTail = zPath;
+		const ph7_io_stream *pDev = PH7_VmGetStreamDevice(pVm,&zTail,nPath);
+		if( (pDev == 0 || pDev == pVm->pDefStream) && !PH7_VmBasedirAllows(pVm,zTail) ){
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"%s::__construct(): open_basedir restriction in effect. File(%s) is not within the allowed path(s): (%s)",
+				zClass,zTail,(const char *)SyBlobData(&pVm->sOpenBasedir));
+		}
+	}
 	if( SplDirOpen(pVm,pThis,zPath,nPath) == 0 ){
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"%s::__construct(%.*s): Failed to open directory: %s",zClass,nPath,zPath,

@@ -515,6 +515,34 @@ static sxi32 Sq3ErrorFromDb(ph7_context *pCtx,phl_sq3 *pConn,const char *zFn)
 	return Sq3Error(pCtx,pConn,zFn,iCode,zMsg);
 }
 
+/*
+ * php_sqlite3_authorizer()'s first half: with an open_basedir, an ATTACH must
+ * name a file inside it (warned under the running method), a `file:` URI is
+ * refused outright, and `:memory:` / the temporary "" pass.
+ */
+static int Sq3BasedirDenied(phl_sq3 *pConn,int iAction,const char *z1)
+{
+	ph7_vm *pVm = pConn->pVm;
+	if( iAction != SQLITE_ATTACH || SyBlobLength(&pVm->sOpenBasedir) == 0 ){
+		return 0;
+	}
+	if( z1 == 0 ){
+		return 1;
+	}
+	if( (SyStrlen(z1) == sizeof(":memory:")-1 && SyMemcmp(z1,":memory:",sizeof(":memory:")-1) == 0) || z1[0] == 0 ){
+		return 0;
+	}
+	if( SyStrncmp(z1,"file:",5) == 0 ){
+		return 1;
+	}
+	return PH7_VmBasedirRefused(pVm,pConn->zVerbFn,z1);
+}
+static int Sq3BaseAuthorize(void *pUser,int iAction,const char *z1,const char *z2,
+	const char *z3,const char *z4)
+{
+	SXUNUSED(z2); SXUNUSED(z3); SXUNUSED(z4);
+	return Sq3BasedirDenied((phl_sq3 *)pUser,iAction,z1) ? SQLITE_DENY : SQLITE_OK;
+}
 /* ------------------------------------------------------------------------
  * Opening and closing
  * ------------------------------------------------------------------------ */
@@ -576,6 +604,12 @@ static sxi32 Sq3OpenImpl(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}else{
 		SyBlobRelease(&sPath);
 		PH7_VfsExpandPath(pCtx,zFile,nFile,&sPath);
+		if( PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sPath)) ){
+			sxi32 rcThrow = PH7_VmThrowException(pCtx,"Exception","open_basedir prohibits opening %s",
+				(const char *)SyBlobData(&sPath));
+			SyBlobRelease(&sPath);
+			return rcThrow;
+		}
 	}
 	rc = sqlite3_open_v2((const char *)SyBlobData(&sPath),&pConn->pDb,iFlags,0);
 	SyBlobRelease(&sPath);
@@ -594,6 +628,9 @@ static sxi32 Sq3OpenImpl(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		Sq3Close(pConn);
 		return rcThrow;
 	}
+	/* php's own authorizer sits on every connection: it is where open_basedir
+	 * reaches an ATTACH (a script's authorizer runs after it) */
+	sqlite3_set_authorizer(pConn->pDb,Sq3BaseAuthorize,pConn);
 	/* php's `sqlite3.defensive`, applied to every connection it opens: with it
 	 * on, `PRAGMA writable_schema` still succeeds and the UPDATE behind it does
 	 * not ("table sqlite_master may not be modified"). */
@@ -1885,6 +1922,9 @@ static int Sq3UdfAuthorize(void *pUser,int iAction,const char *z1,const char *z2
 	if( pUdf == 0 || Sq3UdfParked(pUdf) ){
 		return SQLITE_DENY;
 	}
+	if( Sq3BasedirDenied(pUdf->pConn,iAction,z1) ){
+		return SQLITE_DENY;
+	}
 	pVm = pUdf->pConn->pVm;
 	azIn[0] = z1; azIn[1] = z2; azIn[2] = z3; azIn[3] = z4;
 	PH7_MemObjInit(pVm,&sArgs[0]);
@@ -2083,7 +2123,8 @@ static int vm_builtin_SQLite3_setAuthorizer(ph7_context *pCtx,int nArg,ph7_value
 		return rc;
 	}
 	if( ph7_value_is_null(apArg[0]) ){
-		sqlite3_set_authorizer(pConn->pDb,0,0);
+		/* the script's goes; php's own stays */
+		sqlite3_set_authorizer(pConn->pDb,Sq3BaseAuthorize,pConn);
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}

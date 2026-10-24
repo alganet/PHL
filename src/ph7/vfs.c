@@ -341,6 +341,277 @@ PH7_PRIVATE void PH7_VfsExpandPath(ph7_context *pCtx,const char *zPath,int nPath
 	SyBlobNullAppend(pOut);
 }
 /*
+ * php's open_basedir (main/fopen_wrappers.c), ported: the directive is a list of
+ * directories, and a path a plain-file door is handed must resolve inside one of
+ * them. The list separator is the platform's PATH separator; on Windows the
+ * comparison ignores case, as php's strncasecmp does.
+ */
+#ifdef __WINNT__
+#define VFS_BASEDIR_LIST_SEP  ';'
+#define VFS_BASEDIR_MAXPATH   2048
+#define VFS_BASEDIR_NCMP(A,B,N) SyStrnicmp(A,B,N)
+#define VFS_BASEDIR_IS_SEP(c) ((c) == '\\' || (c) == '/')
+#else
+#define VFS_BASEDIR_LIST_SEP  ':'
+#define VFS_BASEDIR_MAXPATH   4096
+#define VFS_BASEDIR_NCMP(A,B,N) SyMemcmp(A,B,N)
+#define VFS_BASEDIR_IS_SEP(c) ((c) == '/')
+#endif
+/* A VFS op that answers through a context's result slot, asked from C. */
+static int VfsBasedirAsk(ph7_vm *pVm,int (*xOp)(const char *,ph7_context *),const char *zPath,SyBlob *pOut)
+{
+	ph7_context sCtx;
+	ph7_value sRes;
+	int rc = -1;
+	if( xOp == 0 ){
+		return -1;
+	}
+	PH7_MemObjInit(pVm,&sRes);
+	VmInitCallContext(&sCtx,pVm,0,&sRes,0);
+	if( xOp(zPath,&sCtx) == PH7_OK && (sRes.iFlags & MEMOBJ_STRING) ){
+		SyBlobReset(pOut);
+		SyBlobAppend(pOut,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
+		SyBlobNullAppend(pOut);
+		rc = 0;
+	}
+	VmReleaseCallContext(&sCtx);
+	PH7_MemObjRelease(&sRes);
+	return rc;
+}
+static void VfsBasedirExpand(ph7_vm *pVm,const char *zPath,SyBlob *pOut)
+{
+	ph7_context sCtx;
+	ph7_value sRes;
+	PH7_MemObjInit(pVm,&sRes);
+	VmInitCallContext(&sCtx,pVm,0,&sRes,0);
+	PH7_VfsExpandPath(&sCtx,zPath,(int)SyStrlen(zPath),pOut);
+	VmReleaseCallContext(&sCtx);
+	PH7_MemObjRelease(&sRes);
+}
+/*
+ * php_check_specific_open_basedir(): 0 when zPath lies inside zBase. The path is
+ * expanded, then realpath'd -- and while that fails, its last segment is dropped
+ * until an ancestor resolves, so a file that does not exist yet is judged by the
+ * directory it would be made in (and a broken symbolic link by its target).
+ */
+static int VfsBasedirSpecific(ph7_vm *pVm,const char *zBase,const char *zPath)
+{
+	const ph7_vfs *pVfs = pVm->pEngine->pVfs;
+	SyBlob sName,sTmp,sBase,sLocal;
+	sxu32 nName,nBase,nPathLen;
+	const char *zName;
+	int nNest = 0,rc = -1;
+	if( SyStrlen(zPath) > VFS_BASEDIR_MAXPATH - 1 ){
+		return -1;
+	}
+	SyBlobInit(&sTmp,&pVm->sAllocator);
+	SyBlobInit(&sLocal,&pVm->sAllocator);
+	/* basedir "." is the working directory */
+	if( zBase[0] == '.' && zBase[1] == 0 && pVfs && pVfs->xGetcwd ){
+		ph7_context sCtx;
+		ph7_value sRes;
+		PH7_MemObjInit(pVm,&sRes);
+		VmInitCallContext(&sCtx,pVm,0,&sRes,0);
+		if( pVfs->xGetcwd(&sCtx) == PH7_OK && (sRes.iFlags & MEMOBJ_STRING) ){
+			SyBlobAppend(&sLocal,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
+		}
+		VmReleaseCallContext(&sCtx);
+		PH7_MemObjRelease(&sRes);
+	}
+	if( SyBlobLength(&sLocal) == 0 ){
+		SyBlobAppend(&sLocal,zBase,SyStrlen(zBase));
+	}
+	SyBlobNullAppend(&sLocal);
+	VfsBasedirExpand(pVm,zPath,&sName);
+	nPathLen = SyBlobLength(&sName);
+	SyBlobAppend(&sTmp,SyBlobData(&sName),nPathLen);
+	SyBlobNullAppend(&sTmp);
+	while( VfsBasedirAsk(pVm,pVfs ? pVfs->xRealpath : 0,(const char *)SyBlobData(&sTmp),&sName) != 0 ){
+		char *zTmp;
+		sxu32 n;
+		if( nNest == 0 && pVfs ){
+			SyBlob sLink;
+			SyBlobInit(&sLink,&pVm->sAllocator);
+			if( VfsBasedirAsk(pVm,pVfs->xReadlink,(const char *)SyBlobData(&sTmp),&sLink) == 0 ){
+				/* a broken symbolic link: judge where it points */
+				SyBlobReset(&sTmp);
+				SyBlobAppend(&sTmp,SyBlobData(&sLink),SyBlobLength(&sLink));
+				SyBlobNullAppend(&sTmp);
+			}
+			SyBlobRelease(&sLink);
+		}
+		zTmp = (char *)SyBlobData(&sTmp);
+		n = SyBlobLength(&sTmp);
+		while( n > 0 && !VFS_BASEDIR_IS_SEP(zTmp[n-1]) ){
+			n--;
+		}
+		if( n == 0 ){
+			/* none of the path's components exist */
+			goto done;
+		}
+		nPathLen = n;
+#ifdef __WINNT__
+		if( nPathLen > 1 && zTmp[nPathLen-2] == ':' ){
+			if( nPathLen != 3 ){
+				goto done;
+			}
+			zTmp[nPathLen] = 0;   /* this is c:\ */
+			sTmp.nByte = nPathLen;
+		}else
+#endif
+		{
+			zTmp[nPathLen-1] = 0;
+			sTmp.nByte = nPathLen - 1;
+		}
+		if( zTmp[0] == 0 ){
+			/* never hand realpath an empty string: that is the working directory */
+			break;
+		}
+		nNest++;
+	}
+	/* the allowed directory, expanded (not realpath'd), always ending in a separator */
+	VfsBasedirExpand(pVm,(const char *)SyBlobData(&sLocal),&sBase);
+	nBase = SyBlobLength(&sBase);
+	if( nBase == 0 || ((const char *)SyBlobData(&sBase))[nBase-1] != PH7_PATH_SEP ){
+		SyBlobAppend(&sBase,PH7_PATH_SEP_STR,1);
+		nBase++;
+	}
+	SyBlobNullAppend(&sBase);
+	nName = SyBlobLength(&sName);
+	if( nPathLen > 0 && VFS_BASEDIR_IS_SEP(((const char *)SyBlobData(&sTmp))[nPathLen-1])
+	 && nName > 0 && ((const char *)SyBlobData(&sName))[nName-1] != PH7_PATH_SEP ){
+		SyBlobAppend(&sName,PH7_PATH_SEP_STR,1);
+		nName++;
+	}
+	SyBlobNullAppend(&sName);
+	zName = (const char *)SyBlobData(&sName);
+	if( nName >= nBase && VFS_BASEDIR_NCMP(zName,(const char *)SyBlobData(&sBase),nBase) == 0 ){
+		/* (the base always ends in a separator, so a prefix match is a directory match) */
+		rc = 0;
+	}else if( nBase == nName + 1 && VFS_BASEDIR_NCMP(zName,(const char *)SyBlobData(&sBase),nName) == 0 ){
+		rc = 0;   /* /openbasedir/ and /openbasedir are the same directory */
+	}
+	SyBlobRelease(&sBase);
+done:
+	SyBlobRelease(&sName);
+	SyBlobRelease(&sTmp);
+	SyBlobRelease(&sLocal);
+	return rc;
+}
+/* See ph7int.h. */
+PH7_PRIVATE int PH7_VmBasedirAllows(ph7_vm *pVm,const char *zPath)
+{
+	const char *zList = (const char *)SyBlobData(&pVm->sOpenBasedir);
+	sxu32 nList = SyBlobLength(&pVm->sOpenBasedir);
+	SyBlob sOne;
+	sxu32 n = 0;
+	int bIn = 0;
+	if( nList == 0 || zList[0] == 0 ){
+		return 1;   /* nothing to check */
+	}
+	if( SyStrlen(zPath) > VFS_BASEDIR_MAXPATH - 1 ){
+		return 0;
+	}
+	SyBlobInit(&sOne,&pVm->sAllocator);
+	while( n < nList && zList[n] && !bIn ){
+		sxu32 nStart = n;
+		while( n < nList && zList[n] && zList[n] != VFS_BASEDIR_LIST_SEP ){
+			n++;
+		}
+		SyBlobReset(&sOne);
+		SyBlobAppend(&sOne,&zList[nStart],n - nStart);
+		SyBlobNullAppend(&sOne);
+		if( n - nStart > 0 && VfsBasedirSpecific(pVm,(const char *)SyBlobData(&sOne),zPath) == 0 ){
+			bIn = 1;
+		}
+		if( n < nList && zList[n] == VFS_BASEDIR_LIST_SEP ){
+			n++;
+		}
+	}
+	SyBlobRelease(&sOne);
+	return bIn;
+}
+/* See ph7int.h. */
+PH7_PRIVATE int PH7_VmBasedirRefused(ph7_vm *pVm,const char *zFunc,const char *zPath)
+{
+	if( PH7_VmBasedirAllows(pVm,zPath) ){
+		return 0;
+	}
+	if( SyStrlen(zPath) > VFS_BASEDIR_MAXPATH - 1 ){
+		PH7_VmThrowWarningFmt(pVm,
+			"%s(): File name is longer than the maximum allowed path length on this platform (%d): %s",
+			zFunc ? zFunc : "",VFS_BASEDIR_MAXPATH,zPath);
+		errno = EINVAL;
+		return 1;
+	}
+	PH7_VmThrowWarningFmt(pVm,
+		"%s(): open_basedir restriction in effect. File(%s) is not within the allowed path(s): (%s)",
+		zFunc ? zFunc : "",zPath,(const char *)SyBlobData(&pVm->sOpenBasedir));
+	errno = EPERM;
+	return 1;
+}
+/* See ph7int.h. */
+PH7_PRIVATE int PH7_VfsBasedirRefused(ph7_context *pCtx,const char *zPath)
+{
+	char zFn[64];
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) == 0 ){
+		return 0;
+	}
+	return PH7_VmBasedirRefused(pCtx->pVm,PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),zPath);
+}
+/*
+ * php's OnUpdateBaseDir at RUNTIME: a script may only TIGHTEN the list -- every
+ * entry of the new one must already be allowed -- and what is stored is each
+ * entry expanded. An empty value is refused outright. Answers 0 (pOut filled)
+ * or -1.
+ */
+PH7_PRIVATE int PH7_VmBasedirTighten(ph7_vm *pVm,const char *zVal,sxu32 nVal,SyBlob *pOut)
+{
+	SyBlob sOne,sExp;
+	sxu32 n = 0;
+	int rc = 0;
+	SyBlobReset(pOut);
+	if( nVal == 0 ){
+		return -1;
+	}
+	SyBlobInit(&sOne,&pVm->sAllocator);
+	while( n < nVal && zVal[n] ){
+		sxu32 nStart = n;
+		while( n < nVal && zVal[n] && zVal[n] != VFS_BASEDIR_LIST_SEP ){
+			n++;
+		}
+		SyBlobReset(&sOne);
+		SyBlobAppend(&sOne,&zVal[nStart],n - nStart);
+		SyBlobNullAppend(&sOne);
+		VfsBasedirExpand(pVm,(const char *)SyBlobData(&sOne),&sExp);
+		if( n > nStart && VFS_BASEDIR_IS_SEP(zVal[n-1]) && SyBlobLength(&sExp) > 0
+		 && ((const char *)SyBlobData(&sExp))[SyBlobLength(&sExp)-1] != PH7_PATH_SEP ){
+			/* php's expansion keeps a trailing separator */
+			SyBlobAppend(&sExp,PH7_PATH_SEP_STR,1);
+			SyBlobNullAppend(&sExp);
+		}
+		if( !PH7_VmBasedirAllows(pVm,(const char *)SyBlobData(&sExp)) ){
+			SyBlobRelease(&sExp);
+			rc = -1;
+			break;
+		}
+		if( SyBlobLength(pOut) > 0 ){
+			char c = VFS_BASEDIR_LIST_SEP;
+			SyBlobAppend(pOut,&c,1);
+		}
+		SyBlobAppend(pOut,SyBlobData(&sExp),SyBlobLength(&sExp));
+		SyBlobRelease(&sExp);
+		if( n < nVal && zVal[n] == VFS_BASEDIR_LIST_SEP ){
+			n++;
+		}
+	}
+	SyBlobRelease(&sOne);
+	if( rc == 0 ){
+		SyBlobNullAppend(pOut);
+	}
+	return rc;
+}
+/*
  * Compile the VFS implementations when builtins are enabled OR when disk I/O
  * is explicitly enabled (i.e. PH7_DISABLE_DISK_IO is NOT defined).
  */
@@ -417,6 +688,12 @@ PH7_PRIVATE const char * PH7_VfsOpenFailure(ph7_vm *pVm,const char *zFile,
 {
 	*pzName = zFile ? zFile : "";
 	*pnName = (int)SyStrlen(*pzName);
+	if( zFile != 0 && zFile == pVm->zBasedirTail && SyBlobLength(&pVm->sBasedirName) > 0 ){
+		/* open_basedir refused what the include_path walk RESOLVED it to */
+		*pzName = (const char *)SyBlobData(&pVm->sBasedirName);
+		*pnName = (int)SyBlobLength(&pVm->sBasedirName);
+		return pVm->zOpenErr ? pVm->zOpenErr : PH7_VfsOpenStrerror(errno);
+	}
 	if( zFile != 0 && zFile == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
 		*pzName = pVm->zOpenUri;
 		*pnName = pVm->nOpenUri;
@@ -1026,6 +1303,10 @@ static int PH7_vfs_chdir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xChdir(zPath);
@@ -1182,6 +1463,10 @@ static int PH7_vfs_rmdir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xRmdir(zPath);
@@ -1228,6 +1513,10 @@ static int PH7_vfs_is_dir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xIsdir(zPath);
 	/* IO return value */
@@ -1432,6 +1721,23 @@ static int PH7_vfs_mkdir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			iRecursive = ph7_value_to_bool(apArg[2]);
 		}
 	}
+	/* open_basedir: php judges a recursive mkdir by the path EXPANDED, and
+	 * names it so; a plain one by the path as written. */
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		int bNo;
+		if( iRecursive ){
+			SyBlob sExp;
+			PH7_VfsExpandPath(pCtx,zPath,(int)SyStrlen(zPath),&sExp);
+			bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sExp));
+			SyBlobRelease(&sExp);
+		}else{
+			bNo = PH7_VfsBasedirRefused(pCtx,zPath);
+		}
+		if( bNo ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	/* Perform the requested operation */
 	if( iRecursive ){
 		rc = VfsMkdirRecursive(pCtx,pVfs,zPath,iMode);
@@ -1546,6 +1852,14 @@ static int PH7_vfs_rename(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( PH7_VfsBasedirRefused(pCtx,zOld) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zNew) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xRename(zOld,zNew);
@@ -1608,6 +1922,18 @@ static int PH7_vfs_realpath(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	rc = pVfs->xRealpath(zPath,pCtx);
 	if( rc != PH7_OK ){
 	 ph7_result_bool(pCtx,0);
+	}else if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 && (pCtx->pRet->iFlags & MEMOBJ_STRING) ){
+		/* php asks open_basedir about what the name RESOLVED to */
+		SyBlob sReal;
+		int bNo;
+		SyBlobInit(&sReal,&pCtx->pVm->sAllocator);
+		SyBlobAppend(&sReal,SyBlobData(&pCtx->pRet->sBlob),SyBlobLength(&pCtx->pRet->sBlob));
+		SyBlobNullAppend(&sReal);
+		bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sReal));
+		SyBlobRelease(&sReal);
+		if( bNo ){
+			ph7_result_bool(pCtx,0);
+		}
 	}
 	return PH7_OK;
 }
@@ -2058,6 +2384,10 @@ static int PH7_vfs_unlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xUnlink(zPath);
@@ -2169,6 +2499,10 @@ static int VfsFileUrlMetadata(ph7_context *pCtx,const char *zUrl,int iOption,
 	}
 #endif
 	zPath = &zUrl[sizeof("file://")-1];
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return 1;
+	}
 	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
 	errno = 0;
 	switch( iOption ){
@@ -2293,6 +2627,10 @@ static int PH7_vfs_chmod(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zPath = ph7_value_to_string(apArg[0],0);
 	/* Extract the mode */
 	iMode = ph7_value_to_int(apArg[1]);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xChmod(zPath,iMode);
@@ -2373,6 +2711,10 @@ static int VfsOwnership(ph7_context *pCtx,int nArg,ph7_value **apArg,int bGroup,
 	}
 	/* Point to the desired file and perform the requested operation */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	errno = 0;
 	rc = VfsCallOwner(pCtx,zPath,apArg[1],
 		(bGroup ? PH7_VFS_OWNER_GROUP : 0)|(bLink ? PH7_VFS_OWNER_LINK : 0));
@@ -2455,6 +2797,10 @@ static int PH7_vfs_disk_free_space(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	iSize = pVfs->xFreeSpace(zPath);
@@ -2506,6 +2852,10 @@ static int PH7_vfs_disk_total_space(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	iSize = pVfs->xTotalSpace(zPath);
@@ -2561,6 +2911,10 @@ static int PH7_vfs_file_exists(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xFileExists(zPath);
 	/* IO return value */
@@ -2603,6 +2957,10 @@ static int PH7_vfs_file_size(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	iSize = pVfs->xFileSize(zPath);
 	if( iSize < 0 ){
@@ -2653,6 +3011,10 @@ static int PH7_vfs_file_atime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	iTime = pVfs->xFileAtime(zPath);
 	if( iTime < 0 && !VfsPathStatable(pVfs,zPath) ){
@@ -2703,6 +3065,10 @@ static int PH7_vfs_file_mtime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	iTime = pVfs->xFileMtime(zPath);
 	if( iTime < 0 && !VfsPathStatable(pVfs,zPath) ){
@@ -2753,6 +3119,10 @@ static int PH7_vfs_file_ctime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	iTime = pVfs->xFileCtime(zPath);
 	if( iTime < 0 && !VfsPathStatable(pVfs,zPath) ){
@@ -2803,6 +3173,10 @@ static int PH7_vfs_is_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xIsfile(zPath);
 	/* IO return value */
@@ -2845,6 +3219,10 @@ static int PH7_vfs_is_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xIslink(zPath);
 	/* IO return value */
@@ -2887,6 +3265,10 @@ static int PH7_vfs_is_readable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xReadable(zPath);
 	/* IO return value */
@@ -2929,6 +3311,10 @@ static int PH7_vfs_is_writable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xWritable(zPath);
 	/* IO return value */
@@ -2971,6 +3357,10 @@ static int PH7_vfs_is_executable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the desired directory */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xExecutable(zPath);
 	/* IO return value */
@@ -3015,6 +3405,10 @@ static int PH7_vfs_filetype(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zPath = ph7_value_to_string(apArg[0],0);
 	/* Set the empty string as the default return value */
 	ph7_result_string(pCtx,"",0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	if( pVfs->xFiletype(zPath,pCtx) != PH7_OK ){
 		/* php LSTATs here (which is why a symlink answers "link") and a failure is
@@ -3086,6 +3480,10 @@ static int PH7_vfs_stat(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Extract the file path */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xStat(zPath,pArray,pValue);
 	if( rc != PH7_OK ){
@@ -3167,6 +3565,10 @@ static int PH7_vfs_lstat(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Extract the file path */
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	rc = pVfs->xlStat(zPath,pArray,pValue);
 	if( rc != PH7_OK ){
@@ -3231,6 +3633,10 @@ static int VfsStatField(ph7_context *pCtx,int nArg,ph7_value **apArg,const char 
 		return PH7_OK;
 	}
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	rc = pVfs->xStat(zPath,pArray,pValue);
 	if( rc != PH7_OK ){
 		VfsThrowStatWarning(pCtx,zPath,0);
@@ -3780,6 +4186,10 @@ static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	if( VfsFileUrlMetadata(pCtx,zFile,PH7_STREAM_META_TOUCH,0,nTime,nAccess,
 		VfsTouchFlags(nArg,apArg)) ){
+		return PH7_OK;
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zFile) ){
+		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	errno = 0;
@@ -5013,6 +5423,24 @@ static int GlobStream_OpenDir(const char *zPattern,ph7_value *pResource,void **p
 		GlobStream_CloseDir(pGlob);
 		return -1;
 	}
+	if( SyBlobLength(&pVm->sOpenBasedir) > 0 ){
+		/* php's glob opener keeps only the matches open_basedir allows, in
+		 * silence (its index map) -- and counts only those */
+		glob_hit *aHit = (glob_hit *)SySetBasePtr(&pGlob->aHit);
+		sxu32 n,nKeep = 0;
+		SyBlob sOne;
+		SyBlobInit(&sOne,&pVm->sAllocator);
+		for( n = 0 ; n < SySetUsed(&pGlob->aHit) ; ++n ){
+			SyBlobReset(&sOne);
+			SyBlobAppend(&sOne,&((const char *)SyBlobData(&pGlob->sHit))[aHit[n].nOfs],aHit[n].nLen);
+			SyBlobNullAppend(&sOne);
+			if( PH7_VmBasedirAllows(pVm,(const char *)SyBlobData(&sOne)) ){
+				aHit[nKeep++] = aHit[n];
+			}
+		}
+		SyBlobRelease(&sOne);
+		SySetTruncate(&pGlob->aHit,nKeep);
+	}
 	*ppHandle = (void *)pGlob;
 	return PH7_OK;
 }
@@ -5129,6 +5557,41 @@ PH7_PRIVATE sxi64 PH7_GlobStreamCount(void *pHandle)
  * Return
  *  TRUE on success or FALSE on failure.
  */
+/*
+ * open_basedir for link() and symlink(): php expands both names and asks about the
+ * TARGET first, then the link -- a symbolic link's relative target expanded
+ * against the directory the link is made in, which is where it will point.
+ */
+static int VfsLinkBasedirRefused(ph7_context *pCtx,const char *zTarget,const char *zLink,int bSym)
+{
+	SyBlob sLink,sTarget;
+	int bNo;
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) == 0 ){
+		return 0;
+	}
+	PH7_VfsExpandPath(pCtx,zLink,(int)SyStrlen(zLink),&sLink);
+	if( bSym && !PH7_VfsPathIsAbsolute(zTarget,(int)SyStrlen(zTarget)) ){
+		SyBlob sRel;
+		sxu32 n = SyBlobLength(&sLink);
+		const char *z = (const char *)SyBlobData(&sLink);
+		while( n > 0 && z[n-1] != PH7_PATH_SEP ){
+			n--;
+		}
+		SyBlobInit(&sRel,&pCtx->pVm->sAllocator);
+		SyBlobAppend(&sRel,z,n);
+		SyBlobAppend(&sRel,zTarget,SyStrlen(zTarget));
+		SyBlobNullAppend(&sRel);
+		PH7_VfsExpandPath(pCtx,(const char *)SyBlobData(&sRel),(int)SyBlobLength(&sRel),&sTarget);
+		SyBlobRelease(&sRel);
+	}else{
+		PH7_VfsExpandPath(pCtx,zTarget,(int)SyStrlen(zTarget),&sTarget);
+	}
+	bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sTarget))
+	   || PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sLink));
+	SyBlobRelease(&sTarget);
+	SyBlobRelease(&sLink);
+	return bNo;
+}
 static int PH7_vfs_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zTarget,*zLink;
@@ -5153,6 +5616,10 @@ static int PH7_vfs_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Extract the given arguments */
 	zTarget  = ph7_value_to_string(apArg[0],0);
 	zLink = ph7_value_to_string(apArg[1],0);
+	if( VfsLinkBasedirRefused(pCtx,zTarget,zLink,0) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xLink(zTarget,zLink,0/*Not a symbolic link */);
@@ -5205,6 +5672,34 @@ static int PH7_vfs_linkinfo(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_ContextMemoryError(pCtx);
 	}
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		/* php asks open_basedir about the link's DIRECTORY (zend_dirname) */
+		SyBlob sDir;
+		sxu32 n = (sxu32)SyStrlen(zPath);
+		int bNo;
+		while( n > 1 && VFS_BASEDIR_IS_SEP(zPath[n-1]) ){
+			n--;
+		}
+		while( n > 0 && !VFS_BASEDIR_IS_SEP(zPath[n-1]) ){
+			n--;
+		}
+		while( n > 1 && VFS_BASEDIR_IS_SEP(zPath[n-1]) ){
+			n--;
+		}
+		SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+		if( n == 0 ){
+			SyBlobAppend(&sDir,".",1);
+		}else{
+			SyBlobAppend(&sDir,zPath,n);
+		}
+		SyBlobNullAppend(&sDir);
+		bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sDir));
+		SyBlobRelease(&sDir);
+		if( bNo ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	errno = 0;
 	if( pVfs->xlStat(zPath,pArray,pValue) != PH7_OK
 	 || (pField = ph7_array_fetch(pArray,"dev",-1)) == 0 ){
@@ -5235,6 +5730,10 @@ static int PH7_vfs_readlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zPath = ph7_value_to_string(apArg[0],0);
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	rc = pVfs->xReadlink(zPath,pCtx);
 	if( rc != PH7_OK ){
 		/* php's wording is the errno text alone -- the engine prefixes the
@@ -5280,6 +5779,10 @@ static int PH7_vfs_symlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Extract the given arguments */
 	zTarget  = ph7_value_to_string(apArg[0],0);
 	zLink = ph7_value_to_string(apArg[1],0);
+	if( VfsLinkBasedirRefused(pCtx,zTarget,zLink,1) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Perform the requested operation */
 	errno = 0;
 	rc = pVfs->xLink(zTarget,zLink,1/*A symbolic link */);
@@ -5322,6 +5825,10 @@ static int PH7_vfs_ftok(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	pVfs = (ph7_vfs *)ph7_context_user_data(pCtx);
 	if( pVfs == 0 || pVfs->iVersion < 4 || pVfs->xFtok == 0 ){
+		ph7_result_int(pCtx,-1);
+		return PH7_OK;
+	}
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
 		ph7_result_int(pCtx,-1);
 		return PH7_OK;
 	}
@@ -5553,8 +6060,10 @@ static int VfsTempCreate(ph7_context *pCtx,const SyBlob *pDir,const char *zPfx,s
 		void *pHandle;
 		VfsTempCandidate(pPath,pDir,zPfx,nPfx);
 		SyBlobNullAppend(pPath);
+		pVm->nBasedirOff++;   /* php makes it with open(2): no open_basedir */
 		pHandle = PH7_StreamOpenHandle(pVm,pStream,(const char *)SyBlobData(pPath),
 			PH7_IO_OPEN_CREATE|PH7_IO_OPEN_EXCL|PH7_IO_OPEN_WRONLY,FALSE,0,FALSE,0,0);
+		pVm->nBasedirOff--;
 		if( pHandle ){
 			PH7_VmResourceUnopened(pVm,pHandle);
 			PH7_StreamCloseHandle(pStream,pHandle);
@@ -5623,6 +6132,14 @@ static int PH7_vfs_tempnam(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
 	SyBlobInit(&sPath,&pCtx->pVm->sAllocator);
 	if( nDir > 0 ){
+		/* php_open_temporary_fd_ex(): an explicit directory is asked about as
+		 * written, before anything is tried in it */
+		if( PH7_VfsBasedirRefused(pCtx,zDir) ){
+			ph7_result_bool(pCtx,0);
+			SyBlobRelease(&sDir);
+			SyBlobRelease(&sPath);
+			return PH7_OK;
+		}
 		if( VfsTempRealDir(pCtx,zDir,(sxu32)nDir,&sDir) ){
 			bOk = VfsTempCreate(pCtx,&sDir,zBase,(sxu32)nBase,&sPath);
 		}
@@ -5639,6 +6156,11 @@ static int PH7_vfs_tempnam(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		PH7_vfs_sys_get_temp_dir(pCtx,0,0);
 		zTmp = ph7_value_to_string(pCtx->pRet,&nTmp);
 		SyBlobAppend(&sTmp,zTmp,(sxu32)nTmp);
+		SyBlobNullAppend(&sTmp);
+		if( SyBlobLength(&sTmp) > 0 && PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sTmp)) ){
+			/* ...and so is the fallback, the system's temporary directory */
+			SyBlobReset(&sTmp);
+		}
 		if( SyBlobLength(&sTmp) > 0
 		 && VfsTempRealDir(pCtx,(const char *)SyBlobData(&sTmp),SyBlobLength(&sTmp),&sDir) ){
 			bOk = VfsTempCreate(pCtx,&sDir,zBase,(sxu32)nBase,&sPath);
@@ -5690,7 +6212,9 @@ static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	for( i = 0 ; i < 64 && pDev == 0 ; ++i ){
 		VfsTempCandidate(&sPath,&sDir,"php",3);
 		ph7_value_string(pPath,(const char *)SyBlobData(&sPath),(int)SyBlobLength(&sPath));
+		pCtx->pVm->nBasedirOff++;   /* php makes it with open(2): no open_basedir */
 		pDev = PH7_StreamOpenPath(pCtx,pPath,"x+b",3,FALSE,0,0,&iErr,&zErrUri);
+		pCtx->pVm->nBasedirOff--;
 		if( pDev == 0 ){
 			/* Only a name that is already taken is worth another draw. */
 			SyBlobNullAppend(&sPath);

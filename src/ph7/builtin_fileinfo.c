@@ -2193,6 +2193,18 @@ static int FinfoFileCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int iFla
  */
 static int FinfoRefuseDatabase(ph7_context *pCtx,const char *zDb,int bCtor)
 {
+	ph7_vm *pVm = pCtx->pVm;
+	if( !PH7_VmBasedirAllows(pVm,zDb) ){
+		/* open_basedir is asked first; the constructor runs under EH_THROW, so
+		 * there the warning IS the exception */
+		if( bCtor ){
+			return PH7_VmThrowException(pCtx,"Exception",
+				"%s(): open_basedir restriction in effect. File(%s) is not within the allowed path(s): (%s)",
+				ph7_function_name(pCtx),zDb,(const char *)SyBlobData(&pVm->sOpenBasedir));
+		}
+		PH7_VfsBasedirRefused(pCtx,zDb);
+		return PH7_OK;
+	}
 	if( bCtor ){
 		return PH7_VmThrowException(pCtx,"Exception",
 			"%s(): Failed to load magic database at \"%s\"",ph7_function_name(pCtx),zDb);

@@ -1966,6 +1966,11 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( PH7_VfsEmptyPathRefused(pCtx,nLen) ){
 		return PH7_OK;
 	}
+	if( PH7_VfsBasedirRefused(pCtx,zAsked) ){
+		/* php asks open_basedir about the name as written, whatever wrapper owns it */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
 	if( pStream != 0 ){
 		const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;

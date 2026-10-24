@@ -4003,6 +4003,8 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSessName,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessPath,&pVm->sAllocator);
 	SyBlobInit(&pVm->sErrLogPath,&pVm->sAllocator);
+	SyBlobInit(&pVm->sOpenBasedir,&pVm->sAllocator);
+	SyBlobInit(&pVm->sBasedirName,&pVm->sAllocator);
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
@@ -8492,6 +8494,15 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 				SyBlobAppend(&pVm->sErrLogPath,zValue,nValue);
 			}
 			SyBlobNullAppend(&pVm->sErrLogPath);
+		}else if( nName == sizeof("open_basedir")-1
+		 && SyMemcmp(zName,"open_basedir",nName) == 0 ){
+			/* A system-stage value: taken as written, with no tightening rule
+			 * (php's OnUpdateBaseDir at STARTUP). */
+			SyBlobReset(&pVm->sOpenBasedir);
+			if( nValue > 0 ){
+				SyBlobAppend(&pVm->sOpenBasedir,zValue,nValue);
+			}
+			SyBlobNullAppend(&pVm->sOpenBasedir);
 		}else if( nName == sizeof("include_path")-1
 		 && SyMemcmp(zName,"include_path",nName) == 0
 		 && nValue > 0 ){

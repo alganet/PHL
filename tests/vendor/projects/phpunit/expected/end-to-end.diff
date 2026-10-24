@@ -10,12 +10,11 @@
  ............................................................... 189 / 805 ( 23%)
 -.........S...S....................................S............ 252 / 805 ( 31%)
 -.......................F...............S................S...... 315 / 805 ( 39%)
--.........................................S..........F....S..... 378 / 805 ( 46%)
--....................S...........SS............................. 441 / 805 ( 54%)
 +..F.....FS...S....................................S............ 252 / 805 ( 31%)
 +..F.................S..S...............................FS...... 315 / 805 ( 39%)
-+.........................................S..........F....S...F. 378 / 805 ( 46%)
-+F.............................................................. 441 / 805 ( 54%)
+ .........................................S..........F....S..... 378 / 805 ( 46%)
+-....................S...........SS............................. 441 / 805 ( 54%)
++............................................................... 441 / 805 ( 54%)
  ............................................................... 504 / 805 ( 62%)
  ............................................................... 567 / 805 ( 70%)
 -.....S.........................................SS...S.......... 630 / 805 ( 78%)
@@ -29,7 +28,7 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 7 failures:
++There were 5 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
 +1) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
@@ -95,13 +94,15 @@
 -+Test Runner Triggered Warning (XDEBUG_MODE=coverage (environment variable) or xdebug.mode=coverage (PHP configuration setting) has to be set)
 -+PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt:27
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
 +2) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -156,8 +157,7 @@
 +@ROOT@/src/Framework/TestSuite.php:374
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +4) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
@@ -190,72 +190,19 @@
 + PHPUnit Finished (Shell Exit Code: 2)
 +
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
 +5) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -78,6 +177,57 @@
- @ROOT@/src/TextUI/TestRunner.php:64
+@@ -79,5 +178,5 @@
  @ROOT@/src/TextUI/Application.php:229
  
-+6) @ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Test Suite Started (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest, 1 test)
-+ Test Preparation Started (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest::testOne)
-+ Test Prepared (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest::testOne)
-+-Test Errored (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest::testOne)
-+-Could not create writable file for error_log()
-++Test Failed (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest::testOne)
-++error_log() was not called
-++Failed asserting that a string is not empty.
-+ Test Finished (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest::testOne)
-+ Test Suite Finished (PHPUnit\TestFixture\ExpectNoErrorLog\ExpectErrorLogFailTest, 1 test)
-+ Test Runner Execution Finished
-+ Test Runner Finished
-+-PHPUnit Finished (Shell Exit Code: 2)
-++PHPUnit Finished (Shell Exit Code: 1)
-+
-+@ROOT@/tests/end-to-end/generic/expect-error-log-fail-with-open_basedir.phpt:36
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+7) @ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt
-+Failed asserting that string matches format description.
-+--- Expected
-++++ Actual
-+@@ @@
-+ Test Suite Started (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest, 1 test)
-+ Test Preparation Started (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest::testOne)
-+ Test Prepared (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest::testOne)
-+-logged a side effect
-+-Test Errored (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest::testOne)
-+-Could not create writable file for error_log()
-++Test Passed (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest::testOne)
-+ Test Finished (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest::testOne)
-+ Test Suite Finished (PHPUnit\TestFixture\ExpectErrorLog\ExpectErrorLogTest, 1 test)
-+ Test Runner Execution Finished
-+ Test Runner Finished
-+-PHPUnit Finished (Shell Exit Code: 2)
-++PHPUnit Finished (Shell Exit Code: 0)
-+
-+@ROOT@/tests/end-to-end/generic/expect-error-log-with-open_basedir.phpt:26
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 7, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 5, Skipped: 16.
  @exit@ 1

@@ -7107,6 +7107,7 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	ph7_vm *pVm = pCtx->pVm;
 	const ph7_io_stream *pStream;
 	void *pHandle;
+	int bBasedir;
 	if( bVerbatim ){
 		SyBlobInit(pPath,&pVm->sAllocator);
 		SyBlobAppend(pPath,zFile,(sxu32)nFile);
@@ -7121,7 +7122,10 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	 * there was an http:// wrapper to read it; a file:// open ignores it exactly
 	 * as php's does. */
 	PH7_StreamCtxArm(pVm,PH7_StreamCtxFromValue(&pVm->sXmlStreamsCtx));
-	pHandle = (pStream && pStream->xRead) ? PH7_StreamOpenHandle(pVm,pStream,zFile,
+	/* php's libxml opener stats a plain name QUIETLY first, so a name
+	 * open_basedir refuses reads as one that is not there */
+	bBasedir = pStream == pVm->pDefStream && !PH7_VmBasedirAllows(pVm,zFile);
+	pHandle = (pStream && pStream->xRead && !bBasedir) ? PH7_StreamOpenHandle(pVm,pStream,zFile,
 		PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx)) : 0;
 	if( pHandle == 0 ){
 		/* php's stream layer says nothing about a file that is simply absent --
@@ -7130,7 +7134,7 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 		const ph7_vfs *pVfs = pVm->pEngine->pVfs;
 		SyBlob sMsg;
 		sxu32 nMark;
-		if( pVfs && pVfs->xFileExists && pVfs->xFileExists(zFile) == PH7_OK ){
+		if( !bBasedir && pVfs && pVfs->xFileExists && pVfs->xFileExists(zFile) == PH7_OK ){
 			VfsThrowOpenWarning(pCtx,zFile);
 		}
 		SyBlobInit(&sMsg,&pVm->sAllocator);

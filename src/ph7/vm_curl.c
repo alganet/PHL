@@ -2212,6 +2212,13 @@ static void CurlMimeFile(struct CurlMimeBuild *pB,const char *zName,ph7_class_in
 				"Path must not be empty");
 		}
 	}
+	if( nPath > 0 && SyBlobLength(&pVm->sOpenBasedir) > 0
+	 && (pB->pCtx ? PH7_VfsBasedirRefused(pB->pCtx,zPath) : !PH7_VmBasedirAllows(pVm,zPath)) ){
+		/* php asks open_basedir about the name before the part exists, and the
+		 * setter then fails */
+		pB->bFailed = 1;
+		goto done;
+	}
 	pSrc = CurlPartOpen(pB->pCurl,zPath,nPath > 0 ? nPath : -1);
 	if( pSrc == 0 ){
 		pB->bFailed = 1;
@@ -2416,6 +2423,7 @@ PH7_PRIVATE ph7_class_instance * PH7_CurlNewInstance(ph7_vm *pVm,const char *zNa
 	return pClass ? PH7_NewClassInstance(pVm,pClass) : 0;
 }
 
+static void CurlBasedirNoFile(phl_curl *pCurl);
 /* CurlHandle|false curl_init(?string $url = null) */
 static int vm_builtin_curl_init(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2452,6 +2460,9 @@ static int vm_builtin_curl_init(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	if( zUrl ){
+		if( SyBlobLength(&pVm->sOpenBasedir) > 0 ){
+			CurlBasedirNoFile(pCurl);
+		}
 		curl_easy_setopt(pCurl->pEasy,CURLOPT_URL,zUrl);
 	}
 	PH7_NativeResultObject(pCtx,pThis);
@@ -2551,6 +2562,22 @@ static void CurlClearErr(phl_curl *pCurl)
  * A slist ELEMENT is stringified the same way but is NOT screened: php lets a
  * header carrying a NUL through, which is measured, not assumed.
  */
+/* php_curl_option_url(): with an open_basedir, a handle never speaks file:// */
+static void CurlBasedirNoFile(phl_curl *pCurl)
+{
+	curl_easy_setopt(pCurl->pEasy,CURLOPT_PROTOCOLS,(long)(CURLPROTO_ALL & ~CURLPROTO_FILE));
+}
+/* php_memnistr(): a case-blind substring test */
+static int CurlMemiStr(const char *zHay,int nHay,const char *zNeedle)
+{
+	int nNeedle = (int)SyStrlen(zNeedle),i;
+	for( i = 0 ; i + nNeedle <= nHay ; ++i ){
+		if( SyStrnicmp(&zHay[i],zNeedle,(sxu32)nNeedle) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static int CurlSetString(ph7_context *pCtx,phl_curl *pCurl,sxi64 iOpt,ph7_value *pVal,sxi32 *pRc)
 {
 	const char *zVal;
@@ -2580,6 +2607,40 @@ static int CurlSetString(ph7_context *pCtx,phl_curl *pCurl,sxi64 iOpt,ph7_value 
 			"curl_setopt(): cURL option must not contain any null bytes");
 		return -1;
 	}
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		/* open_basedir, php's three rules: a URL turns file:// off, the protocol
+		 * list may not turn it back on, and the options that NAME a file are
+		 * screened as a plain-file door is */
+		switch( (int)iOpt ){
+		case CURLOPT_URL:
+			CurlBasedirNoFile(pCurl);
+			break;
+		case CURLOPT_PROTOCOLS_STR:
+		case CURLOPT_REDIR_PROTOCOLS_STR:
+			if( CurlMemiStr(zVal,nVal,"file") || CurlMemiStr(zVal,nVal,"all") ){
+				ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+					"The FILE protocol cannot be activated when an open_basedir is set");
+				return 0;
+			}
+			break;
+		case CURLOPT_COOKIEFILE:
+		case CURLOPT_COOKIEJAR:
+		case CURLOPT_RANDOM_FILE:
+		case CURLOPT_SSLCERT:
+		case CURLOPT_NETRC_FILE:
+		case CURLOPT_SSH_PRIVATE_KEYFILE:
+		case CURLOPT_SSH_PUBLIC_KEYFILE:
+		case CURLOPT_CRLFILE:
+		case CURLOPT_ISSUERCERT:
+		case CURLOPT_SSH_KNOWNHOSTS:
+			if( nVal > 0 && PH7_VfsBasedirRefused(pCtx,zVal) ){
+				return 0;
+			}
+			break;
+		default:
+			break;
+		}
+	}
 	return curl_easy_setopt(pCurl->pEasy,(CURLoption)iOpt,zVal) == CURLE_OK ? 1 : 0;
 }
 /*
@@ -2597,6 +2658,12 @@ static int CurlSetLong(ph7_context *pCtx,phl_curl *pCurl,sxi64 iOpt,ph7_value *p
 			"CURLOPT_SSL_VERIFYHOST no longer accepts the value 1, "
 			"value 2 will be used instead");
 		iVal = 2;
+	}
+	if( (iOpt == CURLOPT_PROTOCOLS || iOpt == CURLOPT_REDIR_PROTOCOLS)
+	 && SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 && (iVal & CURLPROTO_FILE) ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+			"CURLPROTO_FILE cannot be activated when an open_basedir is set");
+		return 0;
 	}
 	return curl_easy_setopt(pCurl->pEasy,(CURLoption)iOpt,(long)iVal) == CURLE_OK ? 1 : 0;
 }

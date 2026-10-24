@@ -635,7 +635,7 @@ PH7_PRIVATE int PH7_builtin_glob(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_value *pArray,*pItem;
 	phl_glob sGlob;
 	ph7_int64 iFlags = 0;
-	int nPattern = 0,rc,i;
+	int nPattern = 0,rc,i,bLimit = 0;
 	sxu32 n;
 	zPattern = (const unsigned char *)ph7_value_to_string(apArg[0],&nPattern);
 	if( nArg > 1 ){
@@ -688,15 +688,27 @@ PH7_PRIVATE int PH7_builtin_glob(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pArray = 0;
 	if( rc == 0 || rc == PHL_GLOB_NOMATCH ){
 		char **azPath = (char **)SySetBasePtr(&sGlob.aPath);
+		sxu32 nKept = 0;
 		pArray = ph7_context_new_array(pCtx);
 		pItem = ph7_context_new_scalar(pCtx);
 		for( n = 0 ; pArray && pItem && n < SySetUsed(&sGlob.aPath) ; n++ ){
+			if( pVm->nBasedirOff == 0 && !PH7_VmBasedirAllows(pVm,azPath[n]) ){
+				/* open_basedir drops a match in silence (php_check_open_basedir_ex
+				 * without the warning) */
+				bLimit = 1;
+				continue;
+			}
 			if( (iFlags & PHL_GLOB_ONLYDIR) && !GlobIsDir(&sGlob,azPath[n]) ){
 				continue;
 			}
 			ph7_value_string(pItem,azPath[n],-1);
 			ph7_array_add_elem(pArray,0,pItem);
 			ph7_value_reset_string_cursor(pItem);
+			nKept++;
+		}
+		if( bLimit && nKept == 0 ){
+			/* ...and when that leaves nothing, the answer is false */
+			rc = -1;
 		}
 	}
 	{

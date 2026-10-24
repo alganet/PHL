@@ -548,6 +548,11 @@ static phl_xmlwriter * XmlWriterOpenUri(ph7_context *pCtx,ph7_value *pArg,const 
 				*pRc = PH7_VmThrowException(pCtx,"ValueError",
 					"%s(): Argument #1 ($uri) must resolve to a valid file path",zFn);
 			}
+		}else if( pStream == pVm->pDefStream && !PH7_VmBasedirAllows(pVm,zUri) ){
+			/* open_basedir: the path resolved, so php handed it to libxml, whose
+			 * open was refused -- the stream layer's sentence, then libxml's */
+			PH7_VmThrowWarningFmt(pVm,"%s(%s): Failed to open stream: Operation not permitted",zFn,zSrc);
+			PH7_VmThrowWarningFmt(pVm,"%s(): xmlNewTextWriterFilename : cannot open uri",zFn);
 		}else{
 			SyString sFn;
 			SyStringInitFromBuf(&sFn,zFn,SyStrlen(zFn));

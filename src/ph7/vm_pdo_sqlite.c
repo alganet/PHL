@@ -90,6 +90,26 @@ PH7_PRIVATE sxi32 PH7_PdoSqliteOpen(ph7_context *pCtx,phl_pdo *pConn,const char 
 		SyMemcpy(zPath,zTerm,(sxu32)nPath);
 	}
 	zTerm[nPath] = 0;
+	if( SyBlobLength(&pConn->pVm->sOpenBasedir) > 0 && nPath > 0
+	 && !(nPath == (int)sizeof(":memory:")-1 && SyMemcmp(zTerm,":memory:",sizeof(":memory:")-1) == 0) ){
+		/* php's make_filename_safe(): with an open_basedir a `file:` URI is
+		 * refused outright and a path is judged expanded -- in silence, the
+		 * constructor's own exception being the whole answer */
+		int bNo;
+		if( SyStrnicmp(zTerm,"file:",5) == 0 ){
+			bNo = 1;
+		}else{
+			SyBlob sExp;
+			PH7_VfsExpandPath(pCtx,zTerm,nPath,&sExp);
+			bNo = !PH7_VmBasedirAllows(pConn->pVm,(const char *)SyBlobData(&sExp));
+			SyBlobRelease(&sExp);
+		}
+		if( bNo ){
+			sxi32 rcThrow = PH7_VmThrowException(pCtx,"PDOException","open_basedir prohibits opening %s",zTerm);
+			SyMemBackendFree(&pConn->pVm->sAllocator,zTerm);
+			return rcThrow;
+		}
+	}
 	rc = sqlite3_open_v2(zTerm,&pConn->pDb,iFlags,0);
 	SyMemBackendFree(&pConn->pVm->sAllocator,zTerm);
 	if( rc != SQLITE_OK ){
