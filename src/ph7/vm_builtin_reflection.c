@@ -4430,14 +4430,55 @@ REFLECT_CLASS_LIST(vm_builtin_ReflectionClass_getInterfaces,     0, 1)
 REFLECT_CLASS_LIST(vm_builtin_ReflectionClass_getTraitNames,     1, 0)
 REFLECT_CLASS_LIST(vm_builtin_ReflectionClass_getTraits,         1, 1)
 
-/* getTraitAliases(): php reports `use T { m as n; }` renames; PHL's compiler
- * installs the alias as a method and keeps no rename record, so the map is
- * empty (recorded). */
+/* getTraitAliases(): php reports each `use T { m as n; }` rename THIS class's
+ * use block made, as `n => "T::m"`. The alias is installed as a method of its own,
+ * and pAliasOf is the trait method it was copied from; a visibility-only change
+ * renames nothing and is not one, and an inherited alias is the parent's. */
 static int vm_builtin_ReflectionClass_getTraitAliases(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
+	ph7_class *pClass = ReflectClassOf(pCtx);
+	ph7_value *pOut = ph7_context_new_array(pCtx);
+	SyHashEntry *pEntry;
+	SySet aAlias;
+	ph7_class_method **apAlias;
+	sxu32 n;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	ph7_result_value(pCtx, ph7_context_new_array(pCtx));
+	SySetInit(&aAlias, &pCtx->pVm->sAllocator, sizeof(ph7_class_method *));
+	if( pClass && pOut ){
+		/* The method table walks newest-first; php lists the use block's order. */
+		SyHashResetLoopCursor(&pClass->hMethod);
+		while( (pEntry = SyHashGetNextEntry(&pClass->hMethod)) != 0 ){
+			ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
+			if( pMeth->pAliasOf && ReflectMethodDeclClass(pClass, pMeth) == pClass ){
+				SySetPut(&aAlias, (const void *)&pMeth);
+			}
+		}
+		apAlias = (ph7_class_method **)SySetBasePtr(&aAlias);
+		for( n = SySetUsed(&aAlias) ; n > 0 ; n-- ){
+			ph7_class_method *pMeth = apAlias[n - 1];
+			ph7_class *pTrait;
+			ph7_value *pKey, *pVal;
+			pTrait = (ph7_class *)pMeth->pAliasOf->sFunc.pUserData;
+			pKey = ph7_context_new_scalar(pCtx);
+			pVal = ph7_context_new_scalar(pCtx);
+			if( pKey == 0 || pVal == 0 ){
+				SySetRelease(&aAlias);
+				return PH7_ContextMemoryError(pCtx);
+			}
+			ph7_value_string(pKey, SyStringData(&pMeth->sFunc.sName), (int)SyStringLength(&pMeth->sFunc.sName));
+			if( pTrait ){
+				ph7_value_string_format(pVal, "%z::", &pTrait->sDisp);
+			}
+			ph7_value_string(pVal, SyStringData(&pMeth->pAliasOf->sFunc.sName),
+				(int)SyStringLength(&pMeth->pAliasOf->sFunc.sName));
+			ph7_array_add_elem(pOut, pKey, pVal);
+			ph7_context_release_value(pCtx, pKey);
+			ph7_context_release_value(pCtx, pVal);
+		}
+	}
+	SySetRelease(&aAlias);
+	ph7_result_value(pCtx, pOut);
 	return PH7_OK;
 }
 static int vm_builtin_ReflectionClass_isIterable(ph7_context *pCtx, int nArg, ph7_value **apArg)
