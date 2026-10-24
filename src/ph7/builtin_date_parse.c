@@ -1882,6 +1882,93 @@ static int DtTryAmericanShort(const char *z,const char *zEnd,const char **pzOut,
 	return 1;
 }
 /*
+ * php's two dash spellings with a month ABBREVIATION in the middle,
+ * each one token in its scanner:
+ *   pgtextshort    Mon-DD-Y[YYY]    "May-09-78", "dec-22-1978"
+ *   pgtextreverse  Y[YYY]-Mon-DD    "78-Dec-22", "2024-Feb-29"
+ * The day of the first two is exactly two digits, 00 to 31 (`sep-9-78` is
+ * none of them),
+ * and a leading number that could be a DAY belongs to the day-month-year date
+ * instead, which php tries first: `24-Feb-29` is 2029-02-24 while `32-Feb-29`
+ * is 2032-02-29. A one- or two-digit year takes php's century window; a
+ * three-digit one stays as written.
+ * Answers 0 (none of these), 1, or a DtParse error code.
+ */
+static int DtMonthAbbr(const char *z,const char *zEnd,int *pAdv)
+{
+	int adv,mo = DtMatchMonth(z,zEnd,&adv);
+	if( mo == 0 || !(adv == 3 || (adv == 4 && SyToLower(z[3]) == 't')) ){
+		return 0;
+	}
+	*pAdv = adv;
+	return mo;
+}
+static int DtDayLz(const char *z,const char *zEnd)
+{
+	int d;
+	if( zEnd - z < 2 || !SyisDigit(z[0]) || !SyisDigit(z[1]) ){
+		return -1;
+	}
+	d = (z[0] - '0') * 10 + (z[1] - '0');
+	return d <= 31 ? d : -1;   /* `00` included: php's day 0, the last of the month before */
+}
+static sxi64 DtPgYear(sxi64 y,int nDigits)
+{
+	if( nDigits <= 2 ){
+		y += (y < 70) ? 2000 : 1900;
+	}
+	return y;
+}
+static int DtTryPgText(const char *z,const char *zEnd,const char **pzOut,
+	dt_parsed *p,const char *zIn)
+{
+	const char *zTok = z;
+	int mo,adv,d,n = 0,rc;
+	sxi64 y = 0;
+	if( SyisAlpha(z[0]) ){
+		/* pgtextshort */
+		if( (mo = DtMonthAbbr(z,zEnd,&adv)) == 0 || &z[adv] >= zEnd || z[adv] != '-' ){
+			return 0;
+		}
+		z += adv + 1;
+		if( (d = DtDayLz(z,zEnd)) < 0 || &z[2] >= zEnd || z[2] != '-' ){
+			return 0;
+		}
+		z += 3;
+		while( z < zEnd && SyisDigit(z[0]) && n < 4 ){ y = y * 10 + (z[0] - '0'); z++; n++; }
+		if( n == 0 ){
+			return 0;
+		}
+		y = DtPgYear(y,n);
+	}else{
+		const char *zd = z;
+		sxi64 v = 0;
+		while( zd < zEnd && SyisDigit(zd[0]) && n < 5 ){ v = v * 10 + (zd[0] - '0'); zd++; n++; }
+		if( n == 0 || n > 4 ){
+			return 0;
+		}
+		/* pgtextreverse -- unless the number can be a day */
+		if( n <= 2 && v <= 31 ){
+			return 0;
+		}
+		if( zd >= zEnd || zd[0] != '-' || (mo = DtMonthAbbr(&zd[1],zEnd,&adv)) == 0 ){
+			return 0;
+		}
+		z = &zd[1 + adv];
+		if( z >= zEnd || z[0] != '-' || (d = DtDayLz(&z[1],zEnd)) < 0 ){
+			return 0;
+		}
+		z += 3;
+		y = DtPgYear(v,n);
+	}
+	if( (rc = DtMarkDate(p,zTok,zIn)) != 0 ){ return rc; }
+	p->y = y;
+	p->m = mo;
+	p->d = d;
+	*pzOut = z;
+	return 1;
+}
+/*
  * Try to read a textual-month date at z, in either order:
  *   MonthName [Day] [Year]   ("Jan 15 2020", "January", "January 2020")
  *   Day MonthName [Year]     ("15 January 2020", "15th Jan")
@@ -2561,6 +2648,14 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 		 * "march 3" and the tail of `12345-01-01` (a compact time, then a date)
 		 * all reach here. The dates go first so that the longest reading wins --
 		 * `1.2.2020` is a date where a bare `1.2` is the time 01:02. */
+		/* the dash month-abbreviation spellings are tried before the numeric
+		 * dates */
+		if( (SyisAlpha(z[0]) || SyisDigit(z[0]))
+		 && (iRc = DtTryPgText(z,zEnd,&z,p,zIn)) != 0 ){
+			if( iRc != 1 ){ DT_FAIL(iRc); continue; }
+			bAny = 1;
+			continue;
+		}
 		if( SyisDigit(z[0]) && (iRc = DtTryIsoWeek(z,zEnd,&z,p,zIn)) != 0 ){
 			if( iRc != 1 ){ DT_FAIL(iRc); continue; }
 			bAny = 1;
