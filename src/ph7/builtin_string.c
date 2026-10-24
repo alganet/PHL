@@ -6406,6 +6406,19 @@ PH7_PRIVATE int PH7_builtin_str_replace(ph7_context *pCtx,int nArg,ph7_value **a
 		SyStringInitFromBuf(&sTemp,zIn,nByte > 0 ? nByte : 0);
 		SySetPut(&sSearch,(const void *)&sTemp);
 	}
+	if( !ph7_value_is_array(apArg[0]) && ph7_value_is_array(apArg[1]) ){
+		/* php refuses an array $replace for a string $search -- once its
+		 * parameter parsing has coerced all three, the subject included */
+		if( !ph7_value_is_array(apArg[2]) ){
+			PH7_ValueToStringUVOnce(pCtx,apArg[2],&zIn,&nByte);
+		}
+		SySetRelease(&sSearch);
+		SySetRelease(&sReplace);
+		SyBlobRelease(&sWorker);
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #2 ($replace) must be of type string when argument #1 ($search) is a string",
+			ph7_function_name(pCtx));
+	}
 	/* Collect the replacement term(s). */
 	if( ph7_value_is_array(apArg[1]) ){
 		sRep.pCollector = &sReplace;
