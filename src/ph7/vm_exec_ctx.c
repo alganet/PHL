@@ -1381,6 +1381,7 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 		PH7_VmUnsetMemObj(pVm, aSlot[n].nIdx, FALSE);
 	}
 	SyHashRelease(&pFrame->hVar);
+	PH7_VmFrameFreeDupNames(pVm,pFrame);
 	SySetRelease(&pFrame->sArg);
 	SySetRelease(&pFrame->sLocal);
 	SySetRelease(&pFrame->sRef);

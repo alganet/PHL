@@ -1309,11 +1309,22 @@ PH7_PRIVATE VmFrame * VmNewFrame(
 	SySetInit(&pFrame->sArg,&pVm->sAllocator,sizeof(VmSlot));
 	SySetInit(&pFrame->sLocal,&pVm->sAllocator,sizeof(VmSlot));
 	SySetInit(&pFrame->sRef,&pVm->sAllocator,sizeof(VmSlot));
+	SySetInit(&pFrame->aDupName,&pVm->sAllocator,sizeof(char *));
 	pFrame->nActualArgs = -1; /* unknown until an arg-install site stamps it */
 	/* Per-frame pending catch/finally return slot (always-init so release is
 	 * unconditional; bHasRet is already 0 from SyZero). */
 	PH7_MemObjInit(&(*pVm),&pFrame->sRet);
 	return pFrame;
+}
+/* See ph7int.h. Run once the frame's hVar is released: its keys are these. */
+PH7_PRIVATE void PH7_VmFrameFreeDupNames(ph7_vm *pVm,VmFrame *pFrame)
+{
+	char **azName = (char **)SySetBasePtr(&pFrame->aDupName);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pFrame->aDupName) ; ++n ){
+		SyMemBackendFree(&pVm->sAllocator,azName[n]);
+	}
+	SySetRelease(&pFrame->aDupName);
 }
 /* Forward declaration */
 static void VmSpreadCaptureReset(ph7_vm *pVm);
@@ -1938,6 +1949,7 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 		}
 		/* Release internal containers */
 		SyHashRelease(&pCurFrame->hVar);
+		PH7_VmFrameFreeDupNames(&(*pVm),pCurFrame);
 		SySetRelease(&pCurFrame->sArg);
 		SySetRelease(&pCurFrame->sLocal);
 		SySetRelease(&pCurFrame->sRef);
@@ -6607,7 +6619,15 @@ static ph7_value * VmExtractMemObjEx(
 			if( rc != SXRET_OK ){
 				/* Return the slot to the free pool */
 				VmMemPoolFreeSlot(&pVm->aMemObj,nIdx);
+				if( bDup ){
+					SyMemBackendFree(&pVm->sAllocator,zName);
+				}
 				return 0;
+			}
+			if( bDup && pFrame->pParent != 0 ){
+				/* the copy is this activation's, and goes with it (a global's
+				 * name lives as long as the VM) */
+				SySetPut(&pFrame->aDupName,(const void *)&zName);
 			}
 			if( pFrame->pParent != 0 ){
 				/* Local variable */

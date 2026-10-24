@@ -1448,6 +1448,9 @@ struct VmFrame
 	SyHash hVar;      /* Variable hashtable for fast lookup */
 	SySet sArg;       /* Function arguments container */
 	SySet sRef;       /* Local reference table (VmSlot instance) */
+	SySet aDupName;   /* The variable NAMES this activation copied for hVar's keys (char *):
+	                   * a dynamic `$$n`, an extract()ed key, an argument past the formals.
+	                   * Every other key is a compiler-interned name; these go with the frame. */
 	sxi32 iFlags;     /* Frame configuration flags (See below)*/
 	sxu32 iExceptionJump; /* Exception jump destination */
 	ph7_value sRet;   /* Deferred catch/finally `return` value targeting THIS body frame */
@@ -8543,6 +8546,7 @@ PH7_PRIVATE ph7_value * VmOperandStackAlloc(ph7_vm *pVm, sxu32 nSlots);
 PH7_PRIVATE void VmOperandStackRecycle(ph7_vm *pVm, ph7_value *pStack, sxu32 nCap, sxu32 nLive);
 PH7_PRIVATE ph7_vm_func * VmOverload(ph7_vm *pVm, ph7_vm_func *pList, ph7_value *aArg, int nArg);
 PH7_PRIVATE void VmReleaseCallContext(ph7_context *pCtx);
+PH7_PRIVATE void PH7_VmFrameFreeDupNames(ph7_vm *pVm,VmFrame *pFrame);
 PH7_PRIVATE sxi32 VmResolveNamedArgs(ph7_vm *pVm, VmCallArgMap *pMap, ph7_vm_func_arg *aFormalArg, sxu32 nNonVariadic, sxi32 iVariadicIdx, sxu32 nActual, sxi32 *aSlot, sxu8 *aUsed);
 PH7_PRIVATE void VmSpreadExpandMap(ph7_vm *pVm, ph7_value **ppTos, ph7_hashmap *pMap, int bVarSource);
 PH7_PRIVATE sxi32 VmSpreadValuesStep(ph7_vm *pVm, ph7_value *pKey, ph7_value *pValue, void *pUserData);
