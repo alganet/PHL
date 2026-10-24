@@ -5,6 +5,7 @@
 #include "ph7int.h"
 #include <stdio.h>  /* snprintf for the shortest-round-trip float repr */
 #include <stdlib.h> /* strtod / atoi */
+#include <string.h> /* strchr */
 /*
  * Section:
  *  PHP serialize()/unserialize() — the real PHP serialization format.
@@ -197,11 +198,56 @@ PH7_PRIVATE void PH7_AppendShortestReal(SyBlob *pOut, double d)
 		SyBlobAppend(pOut,&zDig[decpt],nDig-decpt);
 	}
 }
-/* Serialize a double as d:<shortest>; */
-static void VmSerializeReal(SyBlob *pOut, double d)
+/*
+ * A double under serialize_precision -- var_dump, var_export, serialize and
+ * json_encode all print through it. -1, the default, is the shortest round
+ * trip above; any other value is php's gcvt at that many significant digits,
+ * the shape echo prints at `precision` (uppercase exponent marker, `1.0E+22`).
+ * 0 is where the four part ways: var_dump and var_export read it as 1, while
+ * serialize and json_encode (bRaw) hand it to gcvt as it stands, which keeps
+ * one digit but goes exponential from 1 up -- `1.0E+0`, `-0.0E+0`, but `0.3`.
+ */
+PH7_PRIVATE void PH7_AppendSerialReal(ph7_vm *pVm,SyBlob *pOut,double d,int bRaw)
+{
+#ifndef PH7_OMIT_FLOATING_POINT
+	int iPrec = pVm ? pVm->iSerialPrecision : -1;
+	char zNum[1100];
+	sxi32 n;
+	if( iPrec < 0 || PH7_IS_NAN(d) || PH7_IS_INF(d) ){
+		PH7_AppendShortestReal(pOut,d);
+		return;
+	}
+	if( iPrec > 800 ){
+		/* a double has at most 767 significant digits */
+		iPrec = 800;
+	}
+	if( iPrec == 0 && bRaw ){
+		const char *zE;
+		n = (sxi32)snprintf(zNum,sizeof(zNum),"%.0E",d);
+		zE = strchr(zNum,'E');
+		if( d != 0 && zE && atoi(&zE[1]) < 0 ){
+			n = (sxi32)snprintf(zNum,sizeof(zNum),"%.1G",d);
+		}
+	}else{
+		n = (sxi32)snprintf(zNum,sizeof(zNum),"%.*G",iPrec ? iPrec : 1,d);
+	}
+	if( n < 0 || n >= (sxi32)sizeof(zNum) - 2 ){
+		n = (sxi32)SyStrlen(zNum);
+	}
+	n = PH7_PhpFloatShape(zNum,n,TRUE);
+	SyBlobAppend(pOut,zNum,(sxu32)n);
+#else
+	/* no float shaping in this build: every double prints its shortest form */
+	SXUNUSED(pVm);
+	SXUNUSED(bRaw);
+	PH7_AppendShortestReal(pOut,d);
+#endif
+}
+/* Serialize a double as d:<number>; */
+static void VmSerializeReal(ph7_vm *pVm,SyBlob *pOut, double d)
 {
 	SyBlobAppend(pOut,"d:",2);
-	PH7_AppendShortestReal(pOut,d);
+	PH7_AppendSerialReal(pVm,pOut,d,1);
 	SyBlobAppend(pOut,";",1);
 }
 /* Emit s:<bytelen>:"<raw>"; for an arbitrary byte string. */
@@ -597,7 +643,7 @@ static sxi32 VmSerialize(ph7_value *pIn, serialize_data *pData, int isRef, sxu32
 	}else if( ph7_value_is_float(pIn) ){
 		/* Check float (MEMOBJ_REAL) before int: ph7_value_is_int is lenient and
 		 * also reports true for an integer-valued real (which caches its int). */
-		VmSerializeReal(pOut,ph7_value_to_double(pIn));
+		VmSerializeReal(pIn->pVm,pOut,ph7_value_to_double(pIn));
 	}else if( ph7_value_is_int(pIn) ){
 		SyBlobFormat(pOut,"i:%qd;",ph7_value_to_int64(pIn));
 	}else if( ph7_value_is_string(pIn) ){

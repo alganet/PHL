@@ -2588,7 +2588,7 @@ PH7_PRIVATE const char * PH7_MemObjTypeDump(ph7_value *pVal)
  * exponent/fraction normalization as echo (PH7_PhpFloatShape: uppercase E,
  * "1.0E+100"). Distinct from echo/casts, which use EG(precision)=14.
  */
-static void MemObjDumpRealValue(SyBlob *pOut,ph7_real rVal)
+static void MemObjDumpRealValue(ph7_vm *pVm,SyBlob *pOut,ph7_real rVal)
 {
 #ifndef PH7_OMIT_FLOATING_POINT
 	/* var_dump renders floats at serialize_precision = -1 — the SHORTEST decimal
@@ -2599,8 +2599,9 @@ static void MemObjDumpRealValue(SyBlob *pOut,ph7_real rVal)
 	 * "%.*G" from precision 1 upward, but %G's own exponential threshold moves with
 	 * the precision, so a low-precision round-trip (1500.0 at %.2G) came back as
 	 * "1.5E+3" — a rendering-only wrong answer this delegation removes. */
-	PH7_AppendShortestReal(pOut,rVal);
+	PH7_AppendSerialReal(pVm,pOut,rVal,0);
 #else
+	SXUNUSED(pVm);
 	if( PH7_IS_NAN(rVal) ){
 		SyBlobAppend(&(*pOut),"NAN",3);
 	}else if( PH7_IS_INF(rVal) ){
@@ -2744,7 +2745,7 @@ PH7_PRIVATE sxi32 PH7_MemObjDump(
 		/* Checked BEFORE the int flag: an integer-valued real carries a cached
 		 * MEMOBJ_INT view too, and php dumps it as float(1). */
 		SyBlobAppend(&(*pOut),"float(",sizeof("float(")-1);
-		MemObjDumpRealValue(&(*pOut),pObj->rVal);
+		MemObjDumpRealValue(pObj->pVm,&(*pOut),pObj->rVal);
 		SyBlobAppend(&(*pOut),")\n",sizeof(")\n")-1);
 		return SXRET_OK;
 	}

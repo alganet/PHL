@@ -1000,6 +1000,10 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,
 		(void)PH7_VmPrecisionParse(zVal,nVal,&pVm->iPrecision);
 		return;
 	}
+	if( IniNameIs(pSlot,"serialize_precision") ){
+		(void)PH7_VmPrecisionParse(zVal,nVal,&pVm->iSerialPrecision);
+		return;
+	}
 	if( IniNameIs(pSlot,"error_reporting") ){
 		sxi32 iVal = 0;
 		if( nVal > 0 ){

@@ -923,7 +923,7 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 		sxu32 before = SyBlobLength(pOut), i, after;
 		const char *z;
 		int plain = 1;
-		PH7_AppendShortestReal(pOut,ph7_value_to_double(pVal));
+		PH7_AppendSerialReal(pVal->pVm,pOut,ph7_value_to_double(pVal),0);
 		z = (const char *)SyBlobData(pOut);
 		after = SyBlobLength(pOut);
 		for( i = before; i < after; i++ ){

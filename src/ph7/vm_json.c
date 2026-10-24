@@ -102,7 +102,7 @@ static sxi32 VmJsonEmitReal(ph7_context *pCtx,double rVal,int iFlags)
 	sxi32 rc;
 	int bFrac = 0;
 	SyBlobInit(&sNum,&pCtx->pVm->sAllocator);
-	PH7_AppendShortestReal(&sNum,rVal);
+	PH7_AppendSerialReal(pCtx->pVm,&sNum,rVal,1);
 	z = (char *)SyBlobData(&sNum);
 	n = SyBlobLength(&sNum);
 	if( z == 0 || n < 1 ){

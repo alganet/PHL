@@ -4022,6 +4022,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
 	pVm->iPrecision = 14;
+	pVm->iSerialPrecision = -1;
 	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
 	SyBlobInit(&pVm->sIniStartup,&pVm->sAllocator);
@@ -8421,6 +8422,9 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		 && SyMemcmp(zName,"precision",nName) == 0 ){
 			/* Live from the first conversion, as php's startup sets it. */
 			(void)PH7_VmPrecisionParse(zDupV,(sxu32)nValue,&pVm->iPrecision);
+		}else if( nName == sizeof("serialize_precision")-1
+		 && SyMemcmp(zName,"serialize_precision",nName) == 0 ){
+			(void)PH7_VmPrecisionParse(zDupV,(sxu32)nValue,&pVm->iSerialPrecision);
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 		}else if( nName == sizeof("memory_limit")-1
 		 && SyMemcmp(zName,"memory_limit",nName) == 0 ){

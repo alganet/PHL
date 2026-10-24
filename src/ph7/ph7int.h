@@ -4444,6 +4444,8 @@ struct ph7_vm
 	int iPrecision;             /* the precision directive: significant digits a float is
 	                             * converted to a string with (php's EG(precision)), -1 the
 	                             * shortest round trip; default 14 */
+	int iSerialPrecision;       /* serialize_precision: the same for var_dump, var_export,
+	                             * serialize and json_encode; default -1 */
 	int bContentTypeSet;        /* the script sent a Content-Type: no default one goes out */
 	SyBlob sDefaultType;        /* scratch for PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE's answer */
 	SyBlob sStatusLine;         /* the status line a script wrote with header("HTTP/..."), sent
@@ -7102,6 +7104,7 @@ PH7_PRIVATE int vm_builtin_serialize(ph7_context *pCtx,int nArg,ph7_value **apAr
 PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,ph7_value *pOut);
 PH7_PRIVATE void PH7_AppendShortestReal(SyBlob *pOut,double d);
+PH7_PRIVATE void PH7_AppendSerialReal(ph7_vm *pVm,SyBlob *pOut,double d,int bRaw);
 /* memobj.c float-shape helper (php_gcvt/smart_str_append_double semantics);
  * shared by the float->string cast and builtin.c's printf float conversions */
 #ifndef PH7_OMIT_FLOATING_POINT
