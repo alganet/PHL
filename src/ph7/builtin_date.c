@@ -672,6 +672,9 @@ PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pT
 {
 	const char *zEnd = &zIn[nLen];
 	const char *zCur;
+	/* The result is a string even when nothing is written into it: an empty
+	 * format is "" (DateTime::format("") answered NULL). */
+	ph7_result_string(pCtx,"",0);
 	/* Start the format process */
 	for(;;){
 		if( zIn >= zEnd ){
