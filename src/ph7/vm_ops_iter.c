@@ -215,23 +215,41 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			/* Release the aggregate owner if this was an IteratorAggregate foreach */
 			VmForeachStepAbandon(pVm,pInfo,pStep,pThis);
 		}else{
-			/* Call current() to get value */
-			PH7_MemObjInit(pVm,&sResult);
-			pMethod = PH7_ClassExtractMethod(pThis->pClass,"current",sizeof("current")-1);
-			if( pMethod ){
-				rc = PH7_VmCallIteratorMethod(&(*pVm),pThis,pMethod,&sResult);
-				if( VmIterCallThrew(rc) ){
-					/* current() threw: same teardown-and-route as next() above. */
-					PH7_MemObjRelease(&sResult);
-					VmForeachStepAbandon(pVm,pInfo,pStep,pThis);
-					PH7_DISPATCH_ITER_RC(rc,0)
+			sxu32 nBindSlot = SXU32_HIGH;
+			if( (pStep->iFlags & PH7_4EACH_STEP_REF) && pStep->pBindVia ){
+				/* The container's OWN element under the current key, bound as the
+				 * array step binds one: the walk is native through and through, so
+				 * asking key() ahead of current() is invisible. */
+				ph7_value sBindKey;
+				PH7_MemObjInit(pVm,&sBindKey);
+				pMethod = PH7_ClassExtractMethod(pThis->pClass,"key",sizeof("key")-1);
+				if( pMethod && !VmIterCallThrew(PH7_VmCallIteratorMethod(&(*pVm),pThis,pMethod,&sBindKey)) ){
+					nBindSlot = PH7_SplDimElemSlot(&(*pVm),pStep->pBindVia,&sBindKey,FALSE);
 				}
+				PH7_MemObjRelease(&sBindKey);
 			}
-			pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
-			if( pValue ){
-				PH7_MemObjStore(&sResult,pValue);
+			if( nBindSlot != SXU32_HIGH ){
+				PH7_VmBindVarSlot(&(*pVm),pFrameLocal,SyStringData(&pInfo->sValue),
+					SyStringLength(&pInfo->sValue),nBindSlot);
+			}else{
+				/* Call current() to get value */
+				PH7_MemObjInit(pVm,&sResult);
+				pMethod = PH7_ClassExtractMethod(pThis->pClass,"current",sizeof("current")-1);
+				if( pMethod ){
+					rc = PH7_VmCallIteratorMethod(&(*pVm),pThis,pMethod,&sResult);
+					if( VmIterCallThrew(rc) ){
+						/* current() threw: same teardown-and-route as next() above. */
+						PH7_MemObjRelease(&sResult);
+						VmForeachStepAbandon(pVm,pInfo,pStep,pThis);
+						PH7_DISPATCH_ITER_RC(rc,0)
+					}
+				}
+				pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
+				if( pValue ){
+					PH7_MemObjStore(&sResult,pValue);
+				}
+				PH7_MemObjRelease(&sResult);
 			}
-			PH7_MemObjRelease(&sResult);
 			/* Call key() if needed */
 			if( (pStep->iFlags & PH7_4EACH_STEP_KEY) && SyStringLength(&pInfo->sKey) > 0 ){
 				ph7_value sKey;
@@ -395,9 +413,12 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
  * WeakMap's, and ArrayObject's while getIterator() is not overridden (php never
  * calls it then, whatever iterator class was set).
  * Answers whether it refused; *pRc is the throw's status, which is PH7_OK after
- * a catch that ran in place.
+ * a catch that ran in place. When it walks, *ppVia is the container whose own
+ * element the loop variable is bound to (php's handlers hand the element out
+ * indirectly), or 0 for a by-reference generator.
  */
-static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_instance *pIter,sxi32 *pRc)
+static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_instance *pIter,sxi32 *pRc,
+	ph7_class_instance **ppVia)
 {
 	static const char zIterMsg[] = "An iterator cannot be used with foreach by reference";
 	static const char zGenMsg[] = "You can only iterate a generator by-reference if it declared that it yields by-reference";
@@ -411,6 +432,7 @@ static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_ins
 		ph7_class_method *pGet = PH7_ClassExtractMethod(pAgg->pClass,"getIterator",sizeof("getIterator")-1);
 		if( (pWm && pAgg->pClass == pWm) || (pAo && PH7_VmInstanceOf(pAgg->pClass,pAo)
 		 && pGet && (pGet->sFunc.iFlags & VM_FUNC_NATIVE)) ){
+			*ppVia = pAgg;
 			return 0;
 		}
 	}
@@ -429,6 +451,7 @@ static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_ins
 		}
 	}
 	if( n == SX_ARRAYSIZE(azIterMeth) ){
+		*ppVia = pIter;
 		return 0;
 	}
 	*pRc = VmThrowFromVm(pVm,"Error",zIterMsg,sizeof(zIterMsg)-1);
@@ -630,7 +653,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						(sxu32)sizeof("Cannot traverse an already closed generator")-1);
 					PH7_DISPATCH_ITER_THROW(rc)
 				}else if( pIteratorClass && PH7_VmInstanceOf(pThis->pClass,pIteratorClass)
-				 && (pStep->iFlags & PH7_4EACH_STEP_REF) && VmForeachRefScreen(&(*pVm),0,pThis,&rc) ){
+				 && (pStep->iFlags & PH7_4EACH_STEP_REF) && VmForeachRefScreen(&(*pVm),0,pThis,&rc,&pStep->pBindVia) ){
 					SyMemBackendPoolFree(&pVm->sAllocator,pStep);
 					pStep = 0;
 					PH7_DISPATCH_ITER_THROW(rc)
@@ -718,7 +741,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							PH7_MemObjRelease(&sResult);
 						}
 						if( iterAggOk && (pStep->iFlags & PH7_4EACH_STEP_REF)
-						 && VmForeachRefScreen(&(*pVm),pThis,pIterObj,&rc) ){
+						 && VmForeachRefScreen(&(*pVm),pThis,pIterObj,&rc,&pStep->pBindVia) ){
 							PH7_ClassInstanceUnref(pIterObj); /* the walk's ref */
 							if( pAggHold ){ PH7_ClassInstanceUnref(pAggHold); }
 							SyMemBackendPoolFree(&pVm->sAllocator,pStep);

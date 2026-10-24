@@ -923,6 +923,10 @@ struct ph7_foreach_step
 		ph7_class_instance *pThis;  /* Class instance [i.e: object] iteration */
 	}xIter;
 	ph7_class_instance *pOwner;     /* IteratorAggregate: keeps aggregate alive during foreach */
+	ph7_class_instance *pBindVia;   /* By-reference walk of a store php walks in place (an
+									 * ArrayIterator, an ArrayObject, a WeakMap): the container
+									 * whose element slot, found by key(), the value binds to.
+									 * Borrowed -- it is xIter.pThis or pOwner. */
 	ph7_hashmap_node *pCursor;      /* Hashmap iteration: this loop's PRIVATE cursor.
 									 * php iterates each foreach independently — the map's
 									 * shared pCur would make nested loops over one array
