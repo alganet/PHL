@@ -599,6 +599,35 @@ PH7_PRIVATE sxi32 PH7_PcreMatchQuiet(ph7_context *pCtx,const char *zPat,int nPat
 	*pMatched = 1;
 	return SXRET_OK;
 }
+/*
+ * php's $offset for the match pair: a negative one counts back from the end of
+ * the subject and stops at its start; one that lands past the end is
+ * PCRE2_ERROR_BADOFFSET -- false and PREG_INTERNAL_ERROR, after $matches was
+ * already reset to an empty array. Answers 0 for that case.
+ */
+static int PcreResolveOffset(ph7_value *pArg,int nSubLen,PCRE2_SIZE *pOut)
+{
+	sxi64 iOff = ph7_value_to_int64(pArg);
+	if( iOff < 0 ){
+		iOff = (-iOff <= (sxi64)nSubLen) ? (sxi64)nSubLen + iOff : 0;
+	}
+	if( iOff > (sxi64)nSubLen ){
+		return 0;
+	}
+	*pOut = (PCRE2_SIZE)iOff;
+	return 1;
+}
+static int PcreBadOffset(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	if( nArg >= 3 ){
+		ph7_value *pEmpty = ph7_context_new_array(pCtx);
+		PH7_VmStoreArgByRef(pCtx->pVm, apArg[2], pEmpty);
+		ph7_context_release_value(pCtx, pEmpty);
+	}
+	pCtx->pVm->iPcreLastError = PHP_PREG_INTERNAL_ERROR;
+	ph7_result_bool(pCtx, 0);
+	return PH7_OK;
+}
 /* ======================================================================
  * preg_match(pattern, subject [, &matches [, flags [, offset]]])
  * ====================================================================== */
@@ -625,9 +654,6 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 	if( nArg >= 4 ){
 		iFlags = ph7_value_to_int(apArg[3]);
 	}
-	if( nArg >= 5 ){
-		startOffset = (PCRE2_SIZE)ph7_value_to_int(apArg[4]);
-	}
 	pCode = PcreCompile(pCtx, zPattern, nPatLen, &nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx, 0);
@@ -639,6 +665,9 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 	if( (iFlags & (PHP_PREG_OFFSET_CAPTURE - 1)) != 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"preg_match(): Argument #4 ($flags) must be a PREG_* constant");
+	}
+	if( nArg >= 5 && !PcreResolveOffset(apArg[4], nSubLen, &startOffset) ){
+		return PcreBadOffset(pCtx, nArg, apArg);
 	}
 	pMatchData = pcre2_match_data_create_from_pattern(pCode, NULL);
 	if( pMatchData == 0 ){
@@ -708,9 +737,6 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 	if( nArg >= 4 ){
 		iFlags = ph7_value_to_int(apArg[3]);
 	}
-	if( nArg >= 5 ){
-		startOffset = (PCRE2_SIZE)ph7_value_to_int(apArg[4]);
-	}
 	pCode = PcreCompile(pCtx, zPattern, nPatLen, &nCapture);
 	if( pCode == 0 ){
 		/* php answers FALSE, not 0 -- the declared return type is int|false and a
@@ -727,6 +753,9 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		|| ((iFlags & PHP_PREG_PATTERN_ORDER) && (iFlags & PHP_PREG_SET_ORDER)) ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"preg_match_all(): Argument #4 ($flags) must be a PREG_* constant");
+	}
+	if( nArg >= 5 && !PcreResolveOffset(apArg[4], nSubLen, &startOffset) ){
+		return PcreBadOffset(pCtx, nArg, apArg);
 	}
 	pMatchData = pcre2_match_data_create_from_pattern(pCode, NULL);
 	if( pMatchData == 0 ){
