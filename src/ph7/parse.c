@@ -3195,6 +3195,21 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 				 while( iRight < nToken && apNode[iRight] == 0 ){
 					 iRight++;
 				 }
+				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && !ExprNewOperandNotDereferencable(apNode,iLeft)
+				  && (iRight >= nToken || !NODE_ISTERM(iRight)
+				   || (pNode->pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0) ){
+					 /* No member name after the operator (`$a->;`, `$a->5`, `$a->(1)`,
+					  * `A::[0]`): php's parse error at the token in the name's place --
+					  * after `->` wanting a name, a variable or a braced expression,
+					  * after `::` naming no expectation. */
+					 SyToken *pBad = &pNode->pStart[1];   /* the token after the operator, a bracket included */
+					 rc = PH7_GenSyntaxError(pGen,pBad,pNode->pOp->iOp == EXPR_OP_DC ? 0
+						 : "identifier or variable or \"{\" or \"$\"");
+					 if( rc != SXERR_ABORT ){
+						 rc = SXERR_SYNTAX;
+					 }
+					 return rc;
+				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
 					 rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"'%z': Missing/Invalid member name",&pNode->pOp->sOp);
