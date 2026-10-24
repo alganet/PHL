@@ -905,6 +905,7 @@ PH7_PRIVATE int vm_builtin_json_encode(ph7_context *pCtx,int nArg,ph7_value **ap
 {
 	json_private_data sJson;
 	sxi32 rc;
+	int iSaved = pCtx->pVm->json_rc,bKeep;
 	if( nArg < 1 ){
 		/* Missing arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
@@ -935,6 +936,10 @@ PH7_PRIVATE int vm_builtin_json_encode(ph7_context *pCtx,int nArg,ph7_value **ap
 			sJson.nMaxDepth = PH7_JSON_DEPTH_CEILING;
 		}
 	}
+	/* php leaves json_last_error() exactly as it was under JSON_THROW_ON_ERROR
+	 * -- neither reset nor set, success or failure -- unless
+	 * JSON_PARTIAL_OUTPUT_ON_ERROR is given too, which also turns the throw off. */
+	bKeep = (sJson.iFlags & JSON_THROW_ON_ERROR) && !(sJson.iFlags & JSON_PARTIAL_OUTPUT_ON_ERROR);
 	pCtx->pVm->json_rc = JSON_ERROR_NONE;
 	/* Perform the encoding operation */
 	rc = VmJsonEncode(apArg[0],&sJson);
@@ -946,21 +951,27 @@ PH7_PRIVATE int vm_builtin_json_encode(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	if( rc == PH7_EXCEPTION || sJson.exc ){
 		/* A jsonSerialize() callback threw — propagate so the exception unwinds */
+		if( bKeep ){
+			pCtx->pVm->json_rc = iSaved;
+		}
 		return PH7_EXCEPTION;
 	}
 	if( sJson.fail ){
 		/* Unencodable value (Inf/NaN, or a php 8.1 non-backed enum case): the
 		 * whole encode fails — discard whatever was emitted and return FALSE. */
-		pCtx->pVm->json_rc = sJson.failRc;
-		if( sJson.iFlags & JSON_THROW_ON_ERROR ){
+		if( bKeep ){
 			/* php: raise a JsonException carrying json_last_error_msg() instead
 			 * of returning FALSE. */
+			pCtx->pVm->json_rc = iSaved;
 			return PH7_VmThrowExceptionCode(pCtx,"JsonException",
-				(sxi32)pCtx->pVm->json_rc,"%s",
-				JsonErrorMsg(pCtx->pVm->json_rc));
+				(sxi32)sJson.failRc,"%s",JsonErrorMsg(sJson.failRc));
 		}
+		pCtx->pVm->json_rc = sJson.failRc;
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
+	}
+	if( bKeep ){
+		pCtx->pVm->json_rc = iSaved;
 	}
 	/* All done */
 	return PH7_OK;
@@ -1819,6 +1830,7 @@ PH7_PRIVATE int vm_builtin_json_decode(ph7_context *pCtx,int nArg,ph7_value **ap
 	int iAssoc = 0;
 	int nDepth = 512;
 	int iFlags = 0;
+	int iSaved;
 	/* php coerces a scalar argument to string here (weak mode); the shared ZPP
 	 * screen in vm.c has already rejected the values that cannot coerce. */
 	if( nArg < 1 ){
@@ -1835,12 +1847,13 @@ PH7_PRIVATE int vm_builtin_json_decode(ph7_context *pCtx,int nArg,ph7_value **ap
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	if( nByte < 1 ){
 		/* Empty string: php records a syntax error (json_last_error() == 4) and
-		 * returns NULL, or raises a JsonException with JSON_THROW_ON_ERROR. */
-		pCtx->pVm->json_rc = JSON_ERROR_SYNTAX;
+		 * returns NULL, or raises a JsonException with JSON_THROW_ON_ERROR --
+		 * which, as everywhere here, leaves json_last_error() as it was. */
 		if( iFlags & JSON_THROW_ON_ERROR ){
 			return PH7_VmThrowExceptionCode(pCtx,"JsonException",
 				JSON_ERROR_SYNTAX,"%s",JsonErrorMsg(JSON_ERROR_SYNTAX));
 		}
+		pCtx->pVm->json_rc = JSON_ERROR_SYNTAX;
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
@@ -1860,8 +1873,11 @@ PH7_PRIVATE int vm_builtin_json_decode(ph7_context *pCtx,int nArg,ph7_value **ap
 		ph7_int64 nWant = ph7_value_to_int64(apArg[2]);
 		/* php clears the json error state before validating $depth, so a caught
 		 * depth ValueError leaves json_last_error() == JSON_ERROR_NONE (the normal
-		 * path resets it again inside VmJsonDecodeInput). */
-		pCtx->pVm->json_rc = JSON_ERROR_NONE;
+		 * path resets it again inside VmJsonDecodeInput) -- unless
+		 * JSON_THROW_ON_ERROR keeps it. */
+		if( !(iFlags & JSON_THROW_ON_ERROR) ){
+			pCtx->pVm->json_rc = JSON_ERROR_NONE;
+		}
 		if( nWant <= 0 ){
 			return PH7_VmThrowException(pCtx,"ValueError",
 				"json_decode(): Argument #3 ($depth) must be greater than 0");
@@ -1874,15 +1890,20 @@ PH7_PRIVATE int vm_builtin_json_decode(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	/* Decode the raw JSON input.The default consumer sets the decoded value as the
 	 * call-context result; on failure we replace it with NULL (or throw). */
+	iSaved = pCtx->pVm->json_rc;
 	if( VmJsonDecodeInput(pCtx,zIn,nByte,iAssoc,nDepth,iFlags) != JSON_ERROR_NONE ){
 		/* Something goes wrong while decoding JSON input. */
 		if( iFlags & JSON_THROW_ON_ERROR ){
-			/* php: raise a JsonException carrying json_last_error_msg() text. */
+			/* php: raise a JsonException carrying json_last_error_msg() text,
+			 * leaving json_last_error() as it was */
+			int iErr = pCtx->pVm->json_rc;
+			pCtx->pVm->json_rc = iSaved;
 			return PH7_VmThrowExceptionCode(pCtx,"JsonException",
-				(sxi32)pCtx->pVm->json_rc,"%s",
-				JsonErrorMsg(pCtx->pVm->json_rc));
+				(sxi32)iErr,"%s",JsonErrorMsg(iErr));
 		}
 		ph7_result_null(pCtx);
+	}else if( iFlags & JSON_THROW_ON_ERROR ){
+		pCtx->pVm->json_rc = iSaved;
 	}
 	/* All done */
 	return PH7_OK;
