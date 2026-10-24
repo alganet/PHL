@@ -823,19 +823,18 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 			}
 		}
 	}
-	/* Everything below writes bytes of its own, and they are ASCII. */
-	IcvEncodeShiftAscii(pOut,iEnc,pG0);
-	if( IcvIsTagChar(cp) ){
-		/* only a target with no tag skip gets here, and it has no rule */
-		SyBlobAppend(pOut,"?",1);
-		return 1;
-	}
-	pRow = IcvTranslitFind(aIcvTranslit,(int)SX_ARRAYSIZE(aIcvTranslit),cp);
+	/* Then the ASCII answer, or `?` with no rule (a tag character reaching
+	 * here has none: only a target without the tag skip gets this far). It is
+	 * text like any candidate and goes through the target's encoder: JIS X
+	 * 0201 Roman spells all of ASCII but the backslash and the tilde as ASCII
+	 * does, so after a yen sign glibc writes a `|` or a `?` where it stands
+	 * rather than shifting back first. Every target holds ASCII. */
+	pRow = IcvIsTagChar(cp) ? 0 : IcvTranslitFind(aIcvTranslit,(int)SX_ARRAYSIZE(aIcvTranslit),cp);
 	if( pRow ){
-		SyBlobAppend(pOut,&zIcvTranslit[pRow->iOfft],pRow->nByte);
-		return 1;
+		IcvEncodeCandidate(pOut,&zIcvTranslit[pRow->iOfft],pRow->nByte,iEnc,pG0);
+	}else{
+		IcvEncodeCandidate(pOut,"?",1,iEnc,pG0);
 	}
-	SyBlobAppend(pOut,"?",1);
 	return 1;
 }
 
