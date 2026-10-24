@@ -4678,6 +4678,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	int iUseType; /* 0=class, 1=function, 2=const */
 	int bGroup;
 	const char *zAfter = 0;  /* php's closer for a token left over at the statement's end */
+	SyToken *pFirstDecl,*pDeclStart = 0; /* the first declaration, and this one */
 	SyBlob sNoEffect;        /* non-compound names to warn about once the statement parsed */
 	sxu32 nErrEntry = pGen->nErr;
 	nLine = pGen->pIn->nLine;
@@ -4707,11 +4708,19 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	}
 	SyBlobInit(&sPath,&pGen->pVm->sAllocator);
 	SyBlobInit(&sNoEffect,&pGen->pVm->sAllocator);
+	pFirstDecl = pGen->pIn;
 	/* Process one or more use declarations separated by commas */
 	for(;;){
 		if( pGen->pIn >= pGen->pEnd ){
-			break;
+			/* Nothing where a name had to start (`use function ;`, `use A, ;`):
+			 * php's parse error at the token past the statement. A bare `use;`
+			 * could still have taken `function`/`const`, so it lists nothing. */
+			rc = PH7_GenSyntaxError(&(*pGen),0,(iUseType == 0 && pGen->pIn == pFirstDecl) ? 0
+				: "identifier or fully qualified name or namespaced name");
+			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
+		pDeclStart = pGen->pIn;
 		SyBlobReset(&sPath);
 		if( GenStateUseRejectNsRelName(&(*pGen),nLine,"",&rc) ){
 			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
@@ -4751,8 +4760,17 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			break;
 		}
 		if( pLast == 0 ){
-			/* Empty path: where a name had to start */
-			zAfter = "identifier or fully qualified name or namespaced name";
+			/* Empty path: where a name had to start. Right after a bare `use` the
+			 * `function` and `const` keywords could stand there too, too many
+			 * tokens for php to list (`use as C;`), so it names none. */
+			zAfter = (iUseType == 0 && pDeclStart == pFirstDecl) ? 0
+				: "identifier or fully qualified name or namespaced name";
+			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) ){
+				/* the statement's own `;` is no name either (`use function ;`) */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,zAfter);
+				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+				return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+			}
 			break;
 		}
 		zAfter = "\",\" or \";\"";
