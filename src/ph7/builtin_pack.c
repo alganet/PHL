@@ -556,6 +556,9 @@ PH7_PRIVATE int PH7_builtin_pack(ph7_context *pCtx,int nArg,ph7_value **apArg)
 					}else if( code == 'd' || code == 'e' || code == 'E' ){
 						PackPutDouble(&zOut[iPos],ph7_value_to_double(pVal),iOrder);
 					}else{
+						/* php reads it with zval_get_long: a float out of range
+						 * is its cast warning */
+						PH7_MemObjWarnIntCast(pVal);
 						PackPutInt(&zOut[iPos],(sxu64)ph7_value_to_int64(pVal),nWidth,iOrder);
 					}
 					iPos += nWidth;
