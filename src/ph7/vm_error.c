@@ -1092,6 +1092,26 @@ PH7_PRIVATE int VmValueIsLossyToInt(ph7_value *pVal)
  * route via PH7_DISPATCH_ENFORCE_RC. */
 PH7_PRIVATE sxi32 VmRejectFloatOperand(ph7_vm *pVm,ph7_value *pVal)
 {
+#ifndef PH7_OMIT_FLOATING_POINT
+	if( pVal && (pVal->iFlags & MEMOBJ_REAL) ){
+		/* php 8.5 (zend_dval_to_lval_safe) deprecates only a float that FITS the
+		 * int range and is not integral -- NaN passes its range macro, so NaN
+		 * too. A float OUTSIDE the range is the cast WARNING and the wrapped
+		 * value php's cast gives (INF is 0): `7 % 1e20` is 7, with "The float
+		 * 1.0E+20 is not representable as an int". NaN warns first, then
+		 * meets the deprecation the scope policy refuses. */
+		double r = (double)pVal->rVal;
+		int bWarned = ( pVal == pVm->pCastWarned );
+		pVm->pCastWarned = 0;
+		if( r != r ){
+			if( !bWarned ){ PH7_MemObjWarnIntCast(pVal); }
+		}else if( !PH7_RealFitsInt64(r) ){
+			if( !bWarned ){ PH7_MemObjWarnIntCast(pVal); }
+			return SXRET_OK;
+		}
+	}
+	pVm->pCastWarned = 0;
+#endif
 	if( !VmValueIsLossyToInt(pVal) ){
 		return SXRET_OK;
 	}
@@ -7321,9 +7341,23 @@ PH7_PRIVATE sxi32 VmArithOperandCheck(ph7_vm *pVm,ph7_value *pLeft,ph7_value *pR
 	 && (pLeft->iFlags & MEMOBJ_HASHMAP) && (pRight->iFlags & MEMOBJ_HASHMAP) ){
 		return SXRET_OK;
 	}
+	pVm->pCastWarned = 0;
 	for( i = 0 ; i < 2 ; ++i ){
 		ph7_value *pVal = apOperand[i];
 		int bBad = 0;
+#ifndef PH7_OMIT_FLOATING_POINT
+		if( i == 1 && (pLeft->iFlags & MEMOBJ_REAL)
+		 && (((zOp[0] == '%' || zOp[0] == '&' || zOp[0] == '|' || zOp[0] == '^') && zOp[1] == 0)
+		  || ((zOp[0] == '<' || zOp[0] == '>') && zOp[1] == zOp[0])) ){
+			/* An integer operator: php converts op1 -- and warns for a float
+			 * out of the int range -- before it looks at op2 at all */
+			double r = (double)pLeft->rVal;
+			if( r != r || !PH7_RealFitsInt64(r) ){
+				PH7_MemObjWarnIntCast(pLeft);
+				pVm->pCastWarned = pLeft;
+			}
+		}
+#endif
 		if( pVal->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ|MEMOBJ_RES) ){
 			bBad = 1;
 			if( pVal->iFlags & MEMOBJ_OBJ ){
