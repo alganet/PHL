@@ -163,6 +163,25 @@ PH7_PRIVATE int PH7_builtin_substr_compare(ph7_context *pCtx,int nArg,ph7_value 
 		}
 		iOfft = iTmp;
 	}
+	/* php parses every argument first and checks $length before $offset: a
+	 * length of 0 answers 0 whatever the offset, even one past the end */
+	iLen = -1;
+	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
+		sxi64 iTmp = 0;
+		sxi32 rcArg = PH7_IntArgResolve(pCtx,apArg[3],"substr_compare",4,"$length","?int",&iTmp);
+		if( rcArg != PH7_OK ){
+			return rcArg;
+		}
+		if( iTmp < 0 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"substr_compare(): Argument #4 ($length) must be greater than or equal to 0");
+		}
+		if( iTmp == 0 ){
+			ph7_result_int(pCtx,0);
+			return PH7_OK;
+		}
+		iLen = iTmp;
+	}
 	if( iOfft < 0 ){
 		iOfft += nSrcLen;
 		if( iOfft < 0 ){
@@ -174,22 +193,12 @@ PH7_PRIVATE int PH7_builtin_substr_compare(ph7_context *pCtx,int nArg,ph7_value 
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"substr_compare(): Argument #3 ($offset) must be contained in argument #1 ($haystack)");
 	}
-	/* A NULL/absent length compares as far as the longer of the two operands reaches */
-	iLen = (sxi64)nSrcLen - iOfft;
-	if( iLen < nSubLen ){
-		iLen = nSubLen;
-	}
-	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
-		sxi64 iTmp = 0;
-		sxi32 rcArg = PH7_IntArgResolve(pCtx,apArg[3],"substr_compare",4,"$length","?int",&iTmp);
-		if( rcArg != PH7_OK ){
-			return rcArg;
+	if( iLen < 0 ){
+		/* A NULL/absent length compares as far as the longer of the two operands reaches */
+		iLen = (sxi64)nSrcLen - iOfft;
+		if( iLen < nSubLen ){
+			iLen = nSubLen;
 		}
-		if( iTmp < 0 ){
-			return PH7_VmThrowException(pCtx,"ValueError",
-				"substr_compare(): Argument #4 ($length) must be greater than or equal to 0");
-		}
-		iLen = iTmp;
 	}
 	if( nArg > 4 ){
 		iCase = ph7_value_to_bool(apArg[4]);
