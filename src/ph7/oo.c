@@ -4603,6 +4603,7 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 		VmClassAttr *pSrcAttr = (VmClassAttr *)pEntry->pUserData;
 		VmClassAttr *pDestAttr = 0;
 		ph7_value *pvSrc,*pvDest = 0;
+		int bShare;
 		/* Duplicate non-static attribute */
 		if( pSrcAttr->pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT) ){
 			continue;
@@ -4639,7 +4640,16 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 		 * ph7_value* obtained before it. Redundant since P1 (fixed segments);
 		 * left for the harvest sweep. */
 		pvSrc = ExtractClassAttrValue(pVm,pSrcAttr);
-		if( (pSrcAttr->iState & VM_CLASS_ATTR_REFBOUND) && pDestAttr ){
+		/* A DECLARED property some variable is bound to (`$r = &$o->p`) is a reference
+		 * just as one bound to a variable (`$o->p = &$x`, REFBOUND) is, and php's clone
+		 * shares both: writing the copy's property writes the original's, for good.
+		 * A DYNAMIC one is not shared here: php copies the dynamic table lazily, and its
+		 * separation unwraps a reference nothing else holds any more, so the two
+		 * objects part as soon as the variable is gone -- which one shared slot cannot
+		 * follow, and an unshared copy is right for longer. */
+		bShare = (pSrcAttr->iState & VM_CLASS_ATTR_REFBOUND)
+			|| ((pSrcAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) == 0 && PH7_ClassAttrIsRef(pSrc,pSrcAttr));
+		if( bShare && pDestAttr ){
 			/* php preserves references across clone: the clone shares the SAME slot
 			 * as the source property (both alias the referenced variable), rather
 			 * than getting an independent value copy. Drop the clone's fresh private
@@ -4664,6 +4674,10 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 		 * readonly property would become writable again. */
 		if( pDestAttr ){
 			pDestAttr->iState = pSrcAttr->iState;
+			if( bShare ){
+				/* The clone holds the shared slot through its pin, never owns it */
+				pDestAttr->iState |= VM_CLASS_ATTR_REFBOUND;
+			}
 		}
 	}
 	/* A declared property unset() on the source is absent from the clone too (PHP). But the clone
