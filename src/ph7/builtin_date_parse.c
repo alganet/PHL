@@ -1902,11 +1902,12 @@ static int DtTryMonthDate(const char *z,const char *zEnd,const char **pzOut,
 	int bMonthFirst = 0,nSuf = 0,bClock = 0;
 	sxi64 y = 0;
 	int rcT;
-/* php's textual-date rule spells its run with the full stop in it (`5.january`
- * and `january.5.2020` are dates there) and without the comma -- except between
+/* php's textual-date rule spells its run with the full stop and the dash in it
+ * (`5.january`, `29-feb-2024` and `january.5.2020` are dates there -- and so,
+ * php's own oddity, is `15 january -1`, the year 2001) and without the comma -- except between
  * the DAY and the YEAR, which is where the comma everyone writes goes
  * (`January 15, 2020`, and `January, 15 2020` is no date at all). */
-#define MDSKIPWS() while( z < zEnd && (DtIsSpace((unsigned char)z[0]) || z[0]=='.') ){ z++; }
+#define MDSKIPWS() while( z < zEnd && (DtIsSpace((unsigned char)z[0]) || z[0]=='.' || z[0]=='-') ){ z++; }
 /* ...and the run BEHIND the day, which is php's `[,.stndrh\t ]+` -- the ordinal
  * suffix and the comma before a year are the same set, greedy, and it is
  * REQUIRED (or a NUL, or the end of the string) when no year follows: that is
