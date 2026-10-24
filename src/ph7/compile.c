@@ -7254,6 +7254,16 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
 	if( !pGen->bChunkLast || pGen->pTokenSet == 0 ){
 		return 0;
 	}
+	/* One stack for the whole file, as php's scanner keeps it: a `{` an earlier
+	 * `<?php` block left open is still open here (PH7_GenCarryBraces) */
+	for( ; nNest < (int)pGen->nBraceCarry ; nNest++ ){
+		if( nNest >= PHL_BRACE_CARRY || nNest >= (int)SX_ARRAYSIZE(aC) ){
+			nDeep = (int)pGen->nBraceCarry - nNest;
+			break;
+		}
+		aC[nNest] = '{';
+		aL[nNest] = pGen->aBraceCarry[nNest];
+	}
 	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
 	for( pTok = pBase ; pTok < pStreamEnd ; pTok++ ){
