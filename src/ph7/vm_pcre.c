@@ -669,6 +669,8 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 	if( nArg >= 5 && !PcreResolveOffset(apArg[4], nSubLen, &startOffset) ){
 		return PcreBadOffset(pCtx, nArg, apArg);
 	}
+	/* php clears the last error on every match, a miss included */
+	pCtx->pVm->iPcreLastError = PHP_PREG_NO_ERROR;
 	pMatchData = pcre2_match_data_create_from_pattern(pCode, NULL);
 	if( pMatchData == 0 ){
 		ph7_result_bool(pCtx, 0);
