@@ -114,7 +114,8 @@
    "function fdiv(float $num1, float $num2): float {"\
    "  if( $num2 == 0.0 ){"\
    "    if( $num1 == 0.0 || is_nan($num1) ){ return NAN; }"\
-   "    return $num1 > 0 ? INF : -INF;"\
+   "    /* the zero's own sign counts, as IEEE division's does: 1 / -0.0 is -INF */"\
+   "    return (($num1 > 0) !== ((string)$num2 === '-0')) ? INF : -INF;"\
    "  }"\
    "  return $num1 / $num2;"\
    "}"\
