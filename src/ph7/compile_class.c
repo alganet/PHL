@@ -5495,8 +5495,8 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'case' keyword */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-			"Invalid enum case name inside enum '%z'",&pClass->sDisp);
+		/* No case name: php's parse error at that token, with no expectation */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -5527,6 +5527,18 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		return SXERR_ABORT;
 	}
 	pGen->pIn++; /* Jump the case name */
+	if( (pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_EQUAL|PH7_TK_SEMI)) == 0)
+	 || (pGen->pIn >= pGen->pEnd && GenStateMemberErrorToken(pGen)
+	  && (GenStateMemberErrorToken(pGen)->nType & PH7_TK_SEMI) == 0) ){
+		/* A case declares ONE name, then its value or the end: `case A 1;`,
+		 * `case A, B;` and `case A }` are php's parse error at what follows the
+		 * name. */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\";\"");
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_EQUAL /* '=' */) ){
 		if( pClass->nEnumBacking == 0 ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
