@@ -1117,8 +1117,10 @@ PH7_PRIVATE void PH7_NativeCmpOpaqueHandle(ph7_vm *pVm,ph7_class_instance *pThis
 {
 	SXUNUSED(pVm);
 	SXUNUSED(pThis);
-	if( pCtx->pOtherValue && (pCtx->pOtherValue->iFlags & MEMOBJ_BOOL) ){
-		return;   /* declined: php's cast rule decides an object against a bool */
+	if( pCtx->pOtherValue && (pCtx->pOtherValue->iFlags & (MEMOBJ_BOOL|MEMOBJ_NULL)) ){
+		/* declined: php settles a bool or a null partner before it asks the
+		 * handler, by the object's truth -- so a handle is above null */
+		return;
 	}
 	pCtx->bAnswered = 1;
 	pCtx->iResult = 1;   /* php's ZEND_UNCOMPARABLE */
