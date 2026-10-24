@@ -2062,6 +2062,7 @@ static sxi32 GenStateEmitExprCode(
 	sxi32 rc;
 	int bIsChainOp = 0; /* Set below once we know pNode->pOp */
 	int bFcc = 0;       /* First-class callable `f(...)`: emit OP_LOAD_FCC, not OP_CALL */
+	int bFccInstance = 0; /* a first-class callable of an instance method: `$o->m(...)` */
 	int bScopeKw = 0;   /* The class operand is a literal self/static/parent (see
 	                     * GenStateLitIsScopeKeyword): stamped on the emitted op */
 	sxu32 nRhsNsBase = 0;
@@ -3557,6 +3558,7 @@ static sxi32 GenStateEmitExprCode(
 				 * sees the [target, method-name] pair the iP1=2 handler expects. */
 				void *pMemberName = pInstr->p3;
 				bScopeKw = pInstr->bDiscard; /* `self::m(...)`: the member's mark moves here */
+				bFccInstance = (pInstr->iP1 == 0); /* `->`, not `::` */
 				if( pInstr->iP1 == 1 && pMemberName == 0 && pInstr->bRefSrc == 1 ){
 					/* A literal `X::__construct(...)`, marked above: the class's constructor
 					 * (iP2==2), not a method lookup. The namespace bit is a plain callee's. */
@@ -3585,6 +3587,14 @@ static sxi32 GenStateEmitExprCode(
 		}
 		/* Finally,emit the VM instruction associated with this operator */
 		PH7_VmEmitInstr(pGen->pVm,iVmOp,iP1,iP2,p3,0);
+		if( iVmOp == PH7_OP_LOAD_FCC && bFccInstance ){
+			/* `$o->m(...)`: the receiver must be an object, whatever else it is
+			 * (OP_LOAD_FCC reads bRefSrc 1) */
+			VmInstr *pFcc = PH7_VmPeekInstr(pGen->pVm);
+			if( pFcc ){
+				pFcc->bRefSrc = 1;
+			}
+		}
 		if( iVmOp == PH7_OP_MEMBER && iP1 == 0 && iP2 == PH7_MEMBER_WRITE
 		 && (iFlags & EXPR_FLAG_RMW_LOAD) ){
 			/* The container of a read-modify-write (`$o->arr['k'] .= 'x'`,

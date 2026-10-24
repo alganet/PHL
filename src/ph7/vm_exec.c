@@ -3883,6 +3883,23 @@ case PH7_OP_LOAD_FCC:{
 		const char *zFccErr = 0;
 		char zFccMsg[192];
 		SyStringInitFromBuf(&sName, SyBlobData(&pTos->sBlob), SyBlobLength(&pTos->sBlob));
+		if( pInstr->bRefSrc == 1 && (pTarget->iFlags & MEMOBJ_OBJ) == 0 ){
+			/* `$o->m(...)` resolves the method at CREATION: on anything but an object it
+			 * is php's call Error, raised here (a string receiver is no class name) */
+			SyBlob sNotObj;
+			sxi32 rcNotObj;
+			SyBlobInit(&sNotObj,&pVm->sAllocator);
+			SyBlobFormat(&sNotObj,"Call to a member function %z() on %s",&sName,VmArithValueName(pTarget));
+			VmPopOperand(&pTos,1);       /* the method name */
+			PH7_MemObjRelease(pTos);     /* the target slot becomes the NULL result */
+			MemObjSetType(pTos,MEMOBJ_NULL);
+			pTos->nIdx = SXU32_HIGH;
+			rcNotObj = VmThrowFromVm(&(*pVm),"Error",(const char *)SyBlobData(&sNotObj),SyBlobLength(&sNotObj));
+			SyBlobRelease(&sNotObj);
+			if( rcNotObj == SXERR_ABORT ){ goto Abort; }
+			rc = rcNotObj;
+			PH7_THROW_ROUTE_MIDEXPR(rc)
+		}
 		if( pTarget->iFlags & MEMOBJ_OBJ ){
 			ph7_class_instance *pFwdIn = 0;
 			ph7_class_method *pFwdMeth = 0;
