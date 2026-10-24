@@ -8131,6 +8131,32 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				return SXERR_ABORT;
 			}
 			bDeferred = ( rc == SXRET_OK );
+			if( bDeferred ){
+				/* php compiles the class body here and only LINKS it where it runs:
+				 * its parse errors and compile refusals are the file's, whether the
+				 * expression ever runs or not. Compile it once now for those alone,
+				 * as a named deferred declaration is (GenStateCheckDeferredDecl):
+				 * nothing linked or installed, what it emitted discarded, and the
+				 * anonymous-class counter the runtime compile mints from put back. */
+				SyToken *pSavedIn = pGen->pIn,*pSavedEnd = pGen->pEnd;
+				SyToken *pChkArgStart = 0,*pChkArgEnd = 0;
+				sxu32 nInstr = PH7_VmInstrLength(pGen->pVm);
+				sxu32 nAnonSeq = pGen->pVm->nAnonSeq;
+				sxi32 rcChk;
+				pGen->bDeclCheck = 1;
+				pGen->pIn = pTokKw;
+				rcChk = GenStateCompileClassEx(pGen,iAnonFlags,&sName,&pChkArgStart,&pChkArgEnd);
+				pGen->bDeclCheck = 0;
+				SySetTruncate(pGen->pVm->pByteContainer,nInstr);
+				pGen->pVm->nAnonSeq = nAnonSeq;
+				pGen->pIn = pSavedIn;
+				pGen->pEnd = pSavedEnd;
+				if( rcChk == SXERR_ABORT ){
+					SySetRelease(&aMissing);
+					SyBlobRelease(&sSelfFqn);
+					return SXERR_ABORT;
+				}
+			}
 		}
 		SySetRelease(&aMissing);
 		SyBlobRelease(&sSelfFqn);
