@@ -66,6 +66,8 @@ struct phl_sq3 {
 	sxi32 iCallbackExc;           /* the status a callback threw with, PARKED: sqlite has to
 	                               * finish unwinding before the engine may raise it, and the
 	                               * verb that started the step answers exactly this */
+	int bFreeing;                 /* Sq3FreeConn is running: a hold its sweep lets go of must
+	                               * not free the record a second time */
 	phl_sq3 *pNext;
 };
 /*
@@ -218,13 +220,16 @@ static void Sq3StmtUnref(phl_sq3_stmt *pSt)
 			break;
 		}
 	}
-	if( pSt->pConnObj ){
-		/* drop the reference taken at creation; the connection may go now */
+	{
+		/* drop the reference taken at creation LAST: the connection -- record
+		 * and all -- may go with it, so nothing of it is read afterwards */
 		ph7_class_instance *pObj = pSt->pConnObj;
 		pSt->pConnObj = 0;
-		PH7_ClassInstanceUnref(pObj);
+		SyMemBackendFree(&pConn->pVm->sAllocator,pSt);
+		if( pObj ){
+			PH7_ClassInstanceUnref(pObj);
+		}
 	}
-	SyMemBackendFree(&pConn->pVm->sAllocator,pSt);
 }
 /*
  * Let go of what a result is HOLDING without freeing the record: `finalize()`
@@ -246,8 +251,10 @@ static void Sq3ResDetach(phl_sq3_res *pRes)
 static void Sq3FreeRes(phl_sq3_res *pRes)
 {
 	phl_sq3 *pConn = pRes->pConn;
+	ph7_vm *pVm = pConn->pVm;
 	phl_sq3_res *pCur,*pPrev = 0;
-	Sq3ResDetach(pRes);
+	/* Off the chain FIRST: letting go of the statement may let go of the
+	 * connection, whose release sweeps that chain and frees the record. */
 	for( pCur = pConn->pResults ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
 		if( pCur == pRes ){
 			if( pPrev ){
@@ -258,7 +265,8 @@ static void Sq3FreeRes(phl_sq3_res *pRes)
 			break;
 		}
 	}
-	SyMemBackendFree(&pConn->pVm->sAllocator,pRes);
+	Sq3ResDetach(pRes);
+	SyMemBackendFree(&pVm->sAllocator,pRes);
 }
 static void Sq3ResSweep(phl_sq3 *pConn)
 {
@@ -291,6 +299,7 @@ static void Sq3FreeConn(phl_sq3 *pConn)
 {
 	ph7_vm *pVm = pConn->pVm;
 	phl_sq3 *pCur,*pPrev = 0;
+	pConn->bFreeing = 1;
 	/* Results first, then statements: a result names a statement, and sqlite
 	 * refuses to close a database while a statement of its own is alive. */
 	Sq3ResSweep(pConn);
@@ -395,17 +404,20 @@ static int Sq3Attach(ph7_class_instance *pThis,phl_sq3 *pConn)
  * The object is going away: close its database HERE rather than at VM reset,
  * so a script that drops its last reference releases the file lock there --
  * which is what php does, and what a test that unlinks the file afterwards
- * needs. The record itself stays on the registry for the sweep to free.
+ * needs -- and free the record with it. Every statement retains the object, so
+ * none is left by now; a result that outlived its statement (finalize()) still
+ * names the record, and the sweep blanks its object's slot first.
  */
 static void Sq3InstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	phl_sq3 *pConn = Sq3OfInstance(pThis);
 	SXUNUSED(pVm);
-	if( pConn == 0 || pConn->pOwner != pThis ){
+	if( pConn == 0 || pConn->pOwner != pThis || pConn->bFreeing ){
 		return;
 	}
-	Sq3Close(pConn);
 	pConn->pOwner = 0;
+	Sq3BlankSlot(pThis);
+	Sq3FreeConn(pConn);
 }
 /*
  * The record behind `$this`, made on demand: php's object exists before any
