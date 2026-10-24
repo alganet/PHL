@@ -5833,6 +5833,8 @@ PH7_PRIVATE int ph7_hashmap_reduce(ph7_context *pCtx,int nArg,ph7_value **apArg)
  */
 /* Defined below, beside array_walk_recursive() itself. */
 static sxi32 HashmapWalkNested(ph7_context *pCtx,ph7_value *pValue,ph7_value *pCallback,ph7_value *pUserData);
+static sxi32 HashmapWalkLive(ph7_context *pCtx,ph7_hashmap *pMap,sxu32 nSrcIdx,ph7_value *pCallback,ph7_value *pUserData,int bRecursive);
+static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg);
 /*
  * The OBJECT half of array_walk()/array_walk_recursive().
  *
@@ -5908,11 +5910,8 @@ static sxi32 HashmapWalkObject(
 PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	char zGiven[64];
-	ph7_value *apCbArg[3];
-	ph7_value *pValue,*pUserData,sKey;
-	ph7_hashmap_node *pEntry;
+	ph7_value *pUserData;
 	ph7_hashmap *pMap;
-	ph7_foreach_step sStep;   /* the walk's own registered cursor */
 	if( nArg < 2 ){
 		return PH7_VmThrowException(pCtx,
 			"ArgumentCountError",
@@ -5953,66 +5952,71 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the input hashmap */
 	PH7_HashmapCowSeparate(pCtx->pVm, apArg[0]);
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	PH7_MemObjInit(pMap->pVm,&sKey);
-	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
-	/* Perform the desired operation. php walks the LIVE array, which it holds by
-	 * reference: what the callback appends is visited, what it removes is not,
-	 * and a write it makes through the array's own variable lands in this map.
-	 * The walk is a registered by-reference step, as a `foreach (... as &$v)` is:
-	 * its private cursor is moved past a node the callback unlinks and re-armed
-	 * by an append, and the step stops the reference the argument holds from
-	 * counting as a sharer, so such a write does not separate the variable from
-	 * the map being walked. */
-	SyZero(&sStep,sizeof(sStep));
-	sStep.iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF;
-	PH7_HashmapRegisterForeachStep(pMap,&sStep);
-	while( (pEntry = sStep.pCursor) != 0 ){
-		/* Step past this entry first: the callback may unlink it, or the next */
-		sStep.pCursor = pEntry->pPrev; /* Reverse link */
-		/* Extract the node value */
-		pValue = HashmapExtractNodeValue(pEntry);
-		if( pValue ){
-			sxi32 rcW;
-			/* Extract the entry key */
-			PH7_HashmapExtractNodeKey(pEntry,&sKey);
-			/* Invoke the supplied callback */
-			apCbArg[0] = pValue;
-			apCbArg[1] = &sKey;
-			apCbArg[2] = pUserData;
-			rcW = PH7_VmCallCallbackByValue(pMap->pVm,apArg[1],pUserData ? 3 : 2,
-				apCbArg,0,1u /* the ELEMENT really is by reference */);
-			PH7_MemObjRelease(&sKey);
-			if( PH7_CALLBACK_UNWOUND(rcW) ){
-				/* The callback did not return: propagate so the dispatcher unwinds. */
-				PH7_HashmapUnregisterForeachStep(pMap,&sStep);
-				return rcW;
-			}
+	/* Perform the desired operation */
+	{
+		sxi32 rcW = HashmapWalkLive(pCtx,pMap,HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),
+			apArg[1],pUserData,0);
+		if( PH7_CALLBACK_UNWOUND(rcW) ){
+			/* The callback did not return: propagate so the dispatcher unwinds. */
+			return rcW;
 		}
 	}
-	PH7_HashmapUnregisterForeachStep(pMap,&sStep);
 	/* All done, return TRUE */
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
 /*
- * Apply a user function to every member of an array.(Recurse on array's).
- * Refer to the [array_walk_recursive()] implementation for more information.
- *
- * Each level walks its map LIVE, as array_walk() does (a registered by-reference
- * step: see ph7_hashmap_walk()). A nested array is separated before it is entered,
- * so a write through `&$v` lands in this array alone and not in a copy sharing the
- * nested one; it is held for the walk, so a callback unsetting it from its parent
- * cannot free it underneath, and marked, so a map reached again from inside itself
- * throws php's "Recursion detected" instead of looping. There is no depth limit.
+ * The slot of the VARIABLE an array_walk()/array_walk_recursive() argument was
+ * passed from, when the walk is to follow it, or SXU32_HIGH. php re-reads the walked
+ * variable after every element; only a callback that reaches the variable can give it
+ * another value, and every such variable -- a `use (&$a)` capture, a static, a
+ * property -- lives in a slot pinned past its frame, which therefore cannot be freed
+ * and handed to something else while the walk still reads it.
  */
-static sxi32 HashmapWalkRecursive(
+static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg)
+{
+	ph7_value *pSrc;
+	if( pArg->nIdx == SXU32_HIGH || !PH7_VmSlotKeepPinned(pVm,pArg->nIdx) ){
+		return SXU32_HIGH;
+	}
+	pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+	if( pSrc == 0 || (pSrc->iFlags & MEMOBJ_HASHMAP) == 0 || pSrc->x.pOther != pArg->x.pOther ){
+		return SXU32_HIGH;
+	}
+	return pArg->nIdx;
+}
+/*
+ * Apply a user function to every member of an array: the walk of array_walk() and,
+ * with bRecursive, of array_walk_recursive() (refer to their implementations).
+ *
+ * Each level walks its map LIVE, as php does, holding it by reference: what the
+ * callback appends is visited, what it removes is not, and a write it makes through
+ * the array's own variable lands in this map. The walk is a registered by-reference
+ * step, as a `foreach (... as &$v)` is: its private cursor is moved past a node the
+ * callback unlinks and re-armed by an append, and the step stops the reference the
+ * argument holds from counting as a sharer, so such a write does not separate the
+ * variable from the map being walked.
+ *
+ * At the top level the walk follows the variable it was handed (nSrcIdx, see
+ * HashmapWalkSourceSlot): given another array, it walks on in that one from its
+ * internal pointer; given an object, it walks that object's properties; given
+ * anything else, php's TypeError ends it.
+ *
+ * A nested array (bRecursive) is entered through HashmapWalkNested. There is no
+ * depth limit.
+ */
+static sxi32 HashmapWalkLive(
 	ph7_context *pCtx,    /* Call context */
 	ph7_hashmap *pMap,    /* Target hashmap */
+	sxu32 nSrcIdx,        /* The walked variable's slot, or SXU32_HIGH */
 	ph7_value *pCallback, /* User callback */
-	ph7_value *pUserData  /* Callback private data */
+	ph7_value *pUserData, /* Callback private data */
+	int bRecursive        /* array_walk_recursive(): descend into ARRAY values */
 	)
 {
 	ph7_vm *pVm = pMap->pVm;
+	ph7_hashmap *pHeld = 0;           /* a map the walk moved onto, held for it */
+	ph7_class_instance *pObj = 0;     /* an object the variable was given */
 	ph7_hashmap_node *pEntry;
 	ph7_foreach_step sStep;
 	ph7_value *apCbArg[3];
@@ -6021,9 +6025,16 @@ static sxi32 HashmapWalkRecursive(
 	PH7_MemObjInit(pVm,&sKey);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
 	SyZero(&sStep,sizeof(sStep));
-	sStep.iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF;
+	sStep.iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF|PH7_4EACH_STEP_NOHOLD;
+	if( nSrcIdx != SXU32_HIGH ){
+		/* A write that separates the variable carries the walk into its copy */
+		sStep.iFlags |= PH7_4EACH_STEP_VARSRC;
+		sStep.nSrcSlot = nSrcIdx;
+	}
+	sStep.xIter.pMap = pMap;
 	PH7_HashmapRegisterForeachStep(pMap,&sStep);
 	while( (pEntry = sStep.pCursor) != 0 ){
+		ph7_value *pSrc;
 		/* Step past this entry first: the callback may unlink it, or the next */
 		sStep.pCursor = pEntry->pPrev; /* Reverse link */
 		/* Extract the node value */
@@ -6031,7 +6042,7 @@ static sxi32 HashmapWalkRecursive(
 		if( pValue == 0 ){
 			continue;
 		}
-		if( pValue->iFlags & MEMOBJ_HASHMAP ){
+		if( bRecursive && (pValue->iFlags & MEMOBJ_HASHMAP) ){
 			rc = HashmapWalkNested(pCtx,pValue,pCallback,pUserData);
 		}else{
 			/* Extract the node key */
@@ -6049,8 +6060,52 @@ static sxi32 HashmapWalkRecursive(
 			break;
 		}
 		rc = PH7_OK;
+		if( sStep.xIter.pMap != pMap ){
+			/* A separation moved the walk into the variable's copy, which nothing
+			 * but the variable holds: hold it for the walk */
+			if( pHeld ){
+				PH7_HashmapUnref(pHeld);
+			}
+			pMap = pHeld = sStep.xIter.pMap;
+			pHeld->iRef++;
+		}
+		if( nSrcIdx == SXU32_HIGH ){
+			continue;
+		}
+		pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
+		if( pSrc == 0 || ((pSrc->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pSrc->x.pOther == pMap) ){
+			continue;
+		}
+		/* The variable was given something else */
+		if( pSrc->iFlags & MEMOBJ_HASHMAP ){
+			PH7_HashmapUnregisterForeachStep(pMap,&sStep);
+			if( pHeld ){
+				PH7_HashmapUnref(pHeld);
+			}
+			/* Separated, as the walk's own array was at the start */
+			PH7_HashmapCowSeparate(pVm,pSrc);
+			pMap = pHeld = (ph7_hashmap *)pSrc->x.pOther;
+			pHeld->iRef++;
+			sStep.xIter.pMap = pMap;
+			PH7_HashmapRegisterForeachStep(pMap,&sStep);
+			sStep.pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		}else if( pSrc->iFlags & MEMOBJ_OBJ ){
+			pObj = (ph7_class_instance *)pSrc->x.pOther;
+			pObj->iRef++;
+			break;
+		}else{
+			rc = PH7_VmThrowException(pCtx,"TypeError","Iterated value is no longer an array or object");
+			break;
+		}
 	}
 	PH7_HashmapUnregisterForeachStep(pMap,&sStep);
+	if( pHeld ){
+		PH7_HashmapUnref(pHeld);
+	}
+	if( pObj ){
+		rc = HashmapWalkObject(pCtx,pObj,pCallback,pUserData,bRecursive);
+		PH7_ClassInstanceUnref(pObj);
+	}
 	return rc;
 }
 /*
@@ -6073,7 +6128,7 @@ static sxi32 HashmapWalkNested(
 	}
 	pSub->iRef++;
 	pSub->iFlags |= HASHMAP_WALKING;
-	rc = HashmapWalkRecursive(pCtx,pSub,pCallback,pUserData);
+	rc = HashmapWalkLive(pCtx,pSub,SXU32_HIGH,pCallback,pUserData,1);
 	pSub->iFlags &= ~HASHMAP_WALKING;
 	PH7_HashmapUnref(pSub);
 	return rc;
@@ -6140,7 +6195,8 @@ PH7_PRIVATE int ph7_hashmap_walk_recursive(ph7_context *pCtx,int nArg,ph7_value 
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Perform the desired operation */
 	{
-		sxi32 rcW = HashmapWalkRecursive(pCtx,pMap,apArg[1],nArg > 2 ? apArg[2] : 0);
+		sxi32 rcW = HashmapWalkLive(pCtx,pMap,HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),
+			apArg[1],nArg > 2 ? apArg[2] : 0,1);
 		if( PH7_CALLBACK_UNWOUND(rcW) ){
 			/* The callback did not return: propagate so the dispatcher unwinds. */
 			return rcW;
