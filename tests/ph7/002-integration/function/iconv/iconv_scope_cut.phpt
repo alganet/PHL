@@ -15,7 +15,8 @@ if (function_exists('zend_version')) {
  * knows is the platform's answer -- glibc has hundreds, musl has fewer, and
  * Windows' libiconv has a different set again. PHL converts with its own code
  * so a Windows build answers what a POSIX one does, and the scope cut fixes
- * that set at UTF-8, ISO-8859-1, US-ASCII and ISO-2022-JP. Every other
+ * that set at UTF-8, ISO-8859-1, US-ASCII, ISO-2022-JP and the single-byte code
+ * pages mbstring has (Windows-1252, KOI8-R, ISO-8859-15, CP850...). Every other
  * php-VALID name gets php's own "Wrong encoding" warning, which is what php
  * itself answers for a name its platform does not have. See the _zend half for
  * what glibc converts.
@@ -25,16 +26,14 @@ if (function_exists('zend_version')) {
  * 1001 -- and answering them with the narrower one would convert a document it
  * cannot actually hold. */
 set_error_handler(function ($no, $str) { echo "  W: $str\n"; return true; });
-foreach (["SJIS", "EUC-JP", "KOI8-R", "WINDOWS-1252", "ISO-8859-15", "UTF-16LE",
-          "UCS-2", "CP850", "MACINTOSH", "IBM903", "ISO-2022-JP-2",
+foreach (["SJIS", "EUC-JP", "CP1250", "CP1253", "ISO-8859-11", "UTF-16LE",
+          "UCS-2", "TIS-620", "MACINTOSH", "IBM903", "ISO-2022-JP-2",
           "ISO-2022-JP-3"] as $name) {
     echo str_pad($name, 14), " ", var_export(iconv("UTF-8", $name, "abc"), true), "\n";
 }
-/* And the transliteration table is PHL's own, not glibc's decomposition data:
- * glibc reaches a halfwidth katakana's fullwidth form through the compatibility
- * decomposition it carries for every character, and //TRANSLIT here answers the
- * '?' it answers for anything else the target cannot hold. See the _zend
- * half. */
+/* And //TRANSLIT takes glibc's first replacement the target holds: a halfwidth
+ * katakana's fullwidth form, which JIS X 0208 has, the same answer the _zend
+ * half pins. */
 echo bin2hex(iconv("UTF-8", "ISO-2022-JP//TRANSLIT", "\u{ff71}")), "\n";
 restore_error_handler();
 /* And what the extension says it IS. php reports the C library behind it
@@ -62,17 +61,17 @@ SJIS             W: iconv(): Wrong encoding, conversion from "UTF-8" to "SJIS" i
 false
 EUC-JP           W: iconv(): Wrong encoding, conversion from "UTF-8" to "EUC-JP" is not allowed
 false
-KOI8-R           W: iconv(): Wrong encoding, conversion from "UTF-8" to "KOI8-R" is not allowed
+CP1250           W: iconv(): Wrong encoding, conversion from "UTF-8" to "CP1250" is not allowed
 false
-WINDOWS-1252     W: iconv(): Wrong encoding, conversion from "UTF-8" to "WINDOWS-1252" is not allowed
+CP1253           W: iconv(): Wrong encoding, conversion from "UTF-8" to "CP1253" is not allowed
 false
-ISO-8859-15      W: iconv(): Wrong encoding, conversion from "UTF-8" to "ISO-8859-15" is not allowed
+ISO-8859-11      W: iconv(): Wrong encoding, conversion from "UTF-8" to "ISO-8859-11" is not allowed
 false
 UTF-16LE         W: iconv(): Wrong encoding, conversion from "UTF-8" to "UTF-16LE" is not allowed
 false
 UCS-2            W: iconv(): Wrong encoding, conversion from "UTF-8" to "UCS-2" is not allowed
 false
-CP850            W: iconv(): Wrong encoding, conversion from "UTF-8" to "CP850" is not allowed
+TIS-620          W: iconv(): Wrong encoding, conversion from "UTF-8" to "TIS-620" is not allowed
 false
 MACINTOSH        W: iconv(): Wrong encoding, conversion from "UTF-8" to "MACINTOSH" is not allowed
 false
@@ -82,7 +81,7 @@ ISO-2022-JP-2    W: iconv(): Wrong encoding, conversion from "UTF-8" to "ISO-202
 false
 ISO-2022-JP-3    W: iconv(): Wrong encoding, conversion from "UTF-8" to "ISO-2022-JP-3" is not allowed
 false
-3f
+1b244225221b2842
 string(3) "PHL"
 bool(false)
 int(1)

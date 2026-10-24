@@ -6615,6 +6615,13 @@ PH7_PRIVATE int PH7_TzLocalToUtcFirst(int iZone,sxi64 iLocal,sxi64 *piTs,sxi32 *
 PH7_PRIVATE int PH7_TzLocalToUtcSeed(int iZone,sxi64 iLocal,sxi32 iOffNow,int bDstNow,
 	sxi64 *piTs,sxi32 *piOff);
 #endif /* PH7_ENABLE_TZDB */
+/* mbstring's single-byte code pages read the way glibc's iconv(3) reads them,
+ * for builtin_iconv.c (builtin_mb.c). iPage 0..19 is Windows-1254, ISO-8859-2
+ * to -10, -13 to -16, Windows-1251, CP866, KOI8-R, KOI8-U, ArmSCII-8, CP850, in
+ * that order, and PH7_MB_PAGE_CP1252 is Windows-1252. */
+#define PH7_MB_PAGE_CP1252 20
+PH7_PRIVATE sxu32 PH7_MbPageDecode(int iPage,unsigned char c);
+PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp);
 #ifdef PH7_ENABLE_JIS
 /* The Japanese legacy character sets (builtin_jis.c). Absent from the tiny
  * build on purpose -- the table is ~31 KB -- so a framing that needs it is not

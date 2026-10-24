@@ -17,12 +17,12 @@ if (!function_exists('zend_version')) {
 /* php's iconv is a shell over the platform's iconv(3), so WHICH code sets it
  * knows is the platform's answer and not php's: glibc has hundreds, musl far
  * fewer, and the Windows build's libiconv a different set again. That is why
- * PHL converts with its own code and the scope policy fixes the set at UTF-8, ISO-8859-1
- * and US-ASCII — see the PHL half, which pins the exact refusal for each name
+ * PHL converts with its own code and the scope policy fixes the set at UTF-8, ISO-8859-1,
+ * US-ASCII, ISO-2022-JP and mbstring's single-byte code pages — see the PHL half, which pins the exact refusal for each name
  * below. This half only pins the SHAPE of the divergence, since pinning
  * glibc's own list here would make the corpus depend on which libc built php. */
-$extra = ["SJIS", "EUC-JP", "KOI8-R", "WINDOWS-1252", "ISO-8859-15", "UTF-16LE",
-          "UCS-2", "CP850", "MACINTOSH"];
+$extra = ["SJIS", "EUC-JP", "CP1250", "CP1253", "ISO-8859-11", "UTF-16LE",
+          "UCS-2", "TIS-620", "MACINTOSH"];
 $accepted = 0;
 foreach ($extra as $name) {
     if (@iconv("UTF-8", $name, "abc") !== false) {
@@ -30,9 +30,8 @@ foreach ($extra as $name) {
     }
 }
 var_dump($accepted > 0);
-/* And glibc's //TRANSLIT reaches a halfwidth katakana's fullwidth form through
- * the compatibility decomposition it carries for every character, so it lands
- * in JIS X 0208 rather than on the '?' PHL answers -- see the PHL half. */
+/* And glibc's //TRANSLIT reaches a halfwidth katakana's fullwidth form, so it
+ * lands in JIS X 0208 -- the PHL half answers the same. */
 var_dump(bin2hex(iconv("UTF-8", "ISO-2022-JP//TRANSLIT", "\u{ff71}")));
 /* And the extension names the C library behind it, never the engine. */
 var_dump(ICONV_IMPL !== 'PHL', is_string(ICONV_IMPL), ICONV_VERSION === PHP_VERSION);

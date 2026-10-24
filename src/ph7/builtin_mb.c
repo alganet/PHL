@@ -1296,6 +1296,48 @@ static sxu32 MbTurkishCase(sxu32 cp,int iMode)
  * nothing else — a literal '?' in the haystack is NOT a match for an
  * undecodable needle, which is what folding through '?' used to make it. */
 #define MB_BAD_CODE  0xFFFFFFFFu
+/*
+ * The code pages as glibc's iconv(3) converts them. Swept against the oracle's
+ * iconv byte by byte and code point by code point: every byte both libraries
+ * define is the same character in both, and they differ in exactly two ways.
+ * A byte the page leaves undefined is REFUSED (MB_BAD_CODE), where mbstring
+ * reads it as its error character -- for Windows-1252 that includes the five
+ * bytes mbstring reads as their own C1 control. And a code point two bytes
+ * share, ArmSCII-8's five doubled punctuation marks, is written as its ASCII
+ * byte, where mbstring writes the high one.
+ */
+PH7_PRIVATE sxu32 PH7_MbPageDecode(int iPage,unsigned char c)
+{
+	if( c < 0x80 ){
+		return (sxu32)c;
+	}
+	if( iPage == PH7_MB_PAGE_CP1252 ){
+		if( c >= 0xA0 ){
+			return (sxu32)c;
+		}
+		return aMbCp1252[c - 0x80] ? aMbCp1252[c - 0x80] : MB_BAD_CODE;
+	}
+	return MbSbDecode(MB_ENC_SB_FIRST + iPage,c);
+}
+PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
+{
+	int i;
+	if( cp < 0x80 ){
+		return (int)cp;
+	}
+	if( iPage != PH7_MB_PAGE_CP1252 ){
+		return MbSbEncode(MB_ENC_SB_FIRST + iPage,cp);
+	}
+	if( cp >= 0xA0 && cp <= 0xFF ){
+		return (int)cp;
+	}
+	for( i = 0 ; i < 32 ; i++ ){
+		if( aMbCp1252[i] == cp ){
+			return 0x80 + i;
+		}
+	}
+	return -1;
+}
 #ifdef PH7_ENABLE_JIS
 /*
  *   EUC-JP   ASCII, JIS X 0201's katakana behind a 0x8E shift, and JIS X 0208 as

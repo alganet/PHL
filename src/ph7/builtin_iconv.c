@@ -46,11 +46,13 @@
  *
  * The transliteration table is glibc's own, swept out of it code point by code
  * point (3425 rows, 967 of them the EMPTY replacement that makes a combining
- * mark disappear, plus 55 whose ISO-8859-1 answer differs from their ASCII
- * one). A code point with no row is `?`. PHL models UTF-8, ISO-8859-1 and
- * US-ASCII only (the scope cut, the same one mb_ carries); a php-valid name
- * outside those three gets php's own "Wrong encoding" warning, which is what
- * php answers for a name the platform's iconv does not have either.
+ * mark disappear), and so are the candidates glibc tries in front of each row
+ * (builtin_iconv_cand.h: `Æ` before `AE`, a Greek letter before its Latin
+ * spelling). A code point with no row is `?`. The code sets are UTF-8,
+ * ISO-8859-1, US-ASCII, ISO-2022-JP and mbstring's single-byte code pages read
+ * glibc's way (PH7_MbPageDecode()); a php-valid name outside them gets php's
+ * own "Wrong encoding" warning, which is what php answers for a name the
+ * platform's iconv does not have either.
  *
  * Verified differentially against php 8.5 over 16000 randomized conversions
  * (every encoding pair, every suffix spelling, well-formed and malformed
@@ -69,6 +71,10 @@
 #define ICV_LATIN1     1
 #define ICV_ASCII      2
 #define ICV_ISO2022JP  3
+/* ICV_PAGE0 + n is mbstring's code page n (PH7_MbPageDecode()), up to and
+ * including Windows-1252 at PH7_MB_PAGE_CP1252. */
+#define ICV_PAGE0      4
+#define IcvIsPage(e)   ((e) >= ICV_PAGE0)
 
 /*
  * ISO-2022-JP is the one code set here that is not a function of the bytes in
@@ -135,6 +141,169 @@ static const struct IcvEncName {
 	{ "CP367",            ICV_ASCII  },
 	{ "IBM367",           ICV_ASCII  },
 	{ "CSASCII",          ICV_ASCII  },
+	/* The single-byte code pages, in PH7_MbPageDecode()'s order: glibc's
+	 * module name first, then every alias its gconv-modules gives it. */
+	{ "CP1254",            ICV_PAGE0 + 0 },
+	{ "MS-TURK",           ICV_PAGE0 + 0 },
+	{ "WINDOWS-1254",      ICV_PAGE0 + 0 },
+	{ "ISO-8859-2",        ICV_PAGE0 + 1 },
+	{ "ISO-IR-101",        ICV_PAGE0 + 1 },
+	{ "ISO_8859-2:1987",   ICV_PAGE0 + 1 },
+	{ "ISO_8859-2",        ICV_PAGE0 + 1 },
+	{ "ISO8859-2",         ICV_PAGE0 + 1 },
+	{ "ISO88592",          ICV_PAGE0 + 1 },
+	{ "LATIN2",            ICV_PAGE0 + 1 },
+	{ "L2",                ICV_PAGE0 + 1 },
+	{ "CSISOLATIN2",       ICV_PAGE0 + 1 },
+	{ "8859_2",            ICV_PAGE0 + 1 },
+	{ "IBM912",            ICV_PAGE0 + 1 },
+	{ "CP912",             ICV_PAGE0 + 1 },
+	{ "ISO-8859-3",        ICV_PAGE0 + 2 },
+	{ "ISO-IR-109",        ICV_PAGE0 + 2 },
+	{ "ISO_8859-3:1988",   ICV_PAGE0 + 2 },
+	{ "ISO_8859-3",        ICV_PAGE0 + 2 },
+	{ "ISO8859-3",         ICV_PAGE0 + 2 },
+	{ "ISO88593",          ICV_PAGE0 + 2 },
+	{ "LATIN3",            ICV_PAGE0 + 2 },
+	{ "L3",                ICV_PAGE0 + 2 },
+	{ "CSISOLATIN3",       ICV_PAGE0 + 2 },
+	{ "8859_3",            ICV_PAGE0 + 2 },
+	{ "ISO-8859-4",        ICV_PAGE0 + 3 },
+	{ "ISO-IR-110",        ICV_PAGE0 + 3 },
+	{ "ISO_8859-4:1988",   ICV_PAGE0 + 3 },
+	{ "ISO_8859-4",        ICV_PAGE0 + 3 },
+	{ "ISO8859-4",         ICV_PAGE0 + 3 },
+	{ "ISO88594",          ICV_PAGE0 + 3 },
+	{ "LATIN4",            ICV_PAGE0 + 3 },
+	{ "L4",                ICV_PAGE0 + 3 },
+	{ "CSISOLATIN4",       ICV_PAGE0 + 3 },
+	{ "8859_4",            ICV_PAGE0 + 3 },
+	{ "ISO-8859-5",        ICV_PAGE0 + 4 },
+	{ "ISO-IR-144",        ICV_PAGE0 + 4 },
+	{ "ISO_8859-5:1988",   ICV_PAGE0 + 4 },
+	{ "ISO_8859-5",        ICV_PAGE0 + 4 },
+	{ "ISO8859-5",         ICV_PAGE0 + 4 },
+	{ "ISO88595",          ICV_PAGE0 + 4 },
+	{ "CYRILLIC",          ICV_PAGE0 + 4 },
+	{ "CSISOLATINCYRILLIC", ICV_PAGE0 + 4 },
+	{ "8859_5",            ICV_PAGE0 + 4 },
+	{ "IBM915",            ICV_PAGE0 + 4 },
+	{ "CP915",             ICV_PAGE0 + 4 },
+	{ "ISO-8859-6",        ICV_PAGE0 + 5 },
+	{ "ISO-IR-127",        ICV_PAGE0 + 5 },
+	{ "ISO_8859-6:1987",   ICV_PAGE0 + 5 },
+	{ "ISO_8859-6",        ICV_PAGE0 + 5 },
+	{ "ISO8859-6",         ICV_PAGE0 + 5 },
+	{ "ISO88596",          ICV_PAGE0 + 5 },
+	{ "ECMA-114",          ICV_PAGE0 + 5 },
+	{ "ASMO-708",          ICV_PAGE0 + 5 },
+	{ "ARABIC",            ICV_PAGE0 + 5 },
+	{ "CSISOLATINARABIC",  ICV_PAGE0 + 5 },
+	{ "8859_6",            ICV_PAGE0 + 5 },
+	{ "IBM1089",           ICV_PAGE0 + 5 },
+	{ "CP1089",            ICV_PAGE0 + 5 },
+	{ "ISO-8859-7",        ICV_PAGE0 + 6 },
+	{ "ISO-IR-126",        ICV_PAGE0 + 6 },
+	{ "ISO_8859-7:2003",   ICV_PAGE0 + 6 },
+	{ "ISO_8859-7:1987",   ICV_PAGE0 + 6 },
+	{ "ISO_8859-7",        ICV_PAGE0 + 6 },
+	{ "ISO8859-7",         ICV_PAGE0 + 6 },
+	{ "ISO88597",          ICV_PAGE0 + 6 },
+	{ "ELOT_928",          ICV_PAGE0 + 6 },
+	{ "ECMA-118",          ICV_PAGE0 + 6 },
+	{ "GREEK",             ICV_PAGE0 + 6 },
+	{ "GREEK8",            ICV_PAGE0 + 6 },
+	{ "CSISOLATINGREEK",   ICV_PAGE0 + 6 },
+	{ "8859_7",            ICV_PAGE0 + 6 },
+	{ "IBM813",            ICV_PAGE0 + 6 },
+	{ "CP813",             ICV_PAGE0 + 6 },
+	{ "ISO-8859-8",        ICV_PAGE0 + 7 },
+	{ "ISO-IR-138",        ICV_PAGE0 + 7 },
+	{ "ISO_8859-8:1988",   ICV_PAGE0 + 7 },
+	{ "ISO_8859-8",        ICV_PAGE0 + 7 },
+	{ "ISO8859-8",         ICV_PAGE0 + 7 },
+	{ "ISO88598",          ICV_PAGE0 + 7 },
+	{ "HEBREW",            ICV_PAGE0 + 7 },
+	{ "CSISOLATINHEBREW",  ICV_PAGE0 + 7 },
+	{ "8859_8",            ICV_PAGE0 + 7 },
+	{ "IBM916",            ICV_PAGE0 + 7 },
+	{ "CP916",             ICV_PAGE0 + 7 },
+	{ "ISO-8859-9",        ICV_PAGE0 + 8 },
+	{ "ISO-IR-148",        ICV_PAGE0 + 8 },
+	{ "ISO_8859-9:1989",   ICV_PAGE0 + 8 },
+	{ "ISO_8859-9",        ICV_PAGE0 + 8 },
+	{ "ISO8859-9",         ICV_PAGE0 + 8 },
+	{ "ISO88599",          ICV_PAGE0 + 8 },
+	{ "LATIN5",            ICV_PAGE0 + 8 },
+	{ "L5",                ICV_PAGE0 + 8 },
+	{ "CSISOLATIN5",       ICV_PAGE0 + 8 },
+	{ "8859_9",            ICV_PAGE0 + 8 },
+	{ "IBM920",            ICV_PAGE0 + 8 },
+	{ "CP920",             ICV_PAGE0 + 8 },
+	{ "TS-5881",           ICV_PAGE0 + 8 },
+	{ "ECMA-128",          ICV_PAGE0 + 8 },
+	{ "ISO-8859-10",       ICV_PAGE0 + 9 },
+	{ "ISO-IR-157",        ICV_PAGE0 + 9 },
+	{ "ISO_8859-10:1992",  ICV_PAGE0 + 9 },
+	{ "ISO_8859-10",       ICV_PAGE0 + 9 },
+	{ "ISO8859-10",        ICV_PAGE0 + 9 },
+	{ "ISO885910",         ICV_PAGE0 + 9 },
+	{ "LATIN6",            ICV_PAGE0 + 9 },
+	{ "L6",                ICV_PAGE0 + 9 },
+	{ "CSISOLATIN6",       ICV_PAGE0 + 9 },
+	{ "ISO-8859-13",       ICV_PAGE0 + 10 },
+	{ "ISO8859-13",        ICV_PAGE0 + 10 },
+	{ "ISO885913",         ICV_PAGE0 + 10 },
+	{ "ISO-IR-179",        ICV_PAGE0 + 10 },
+	{ "LATIN7",            ICV_PAGE0 + 10 },
+	{ "L7",                ICV_PAGE0 + 10 },
+	{ "BALTIC",            ICV_PAGE0 + 10 },
+	{ "ISO-8859-14",       ICV_PAGE0 + 11 },
+	{ "ISO8859-14",        ICV_PAGE0 + 11 },
+	{ "ISO885914",         ICV_PAGE0 + 11 },
+	{ "ISO-IR-199",        ICV_PAGE0 + 11 },
+	{ "LATIN8",            ICV_PAGE0 + 11 },
+	{ "L8",                ICV_PAGE0 + 11 },
+	{ "ISO_8859-14:1998",  ICV_PAGE0 + 11 },
+	{ "ISO_8859-14",       ICV_PAGE0 + 11 },
+	{ "ISO-CELTIC",        ICV_PAGE0 + 11 },
+	{ "ISO-8859-15",       ICV_PAGE0 + 12 },
+	{ "ISO8859-15",        ICV_PAGE0 + 12 },
+	{ "ISO885915",         ICV_PAGE0 + 12 },
+	{ "ISO-IR-203",        ICV_PAGE0 + 12 },
+	{ "ISO_8859-15",       ICV_PAGE0 + 12 },
+	{ "LATIN-9",           ICV_PAGE0 + 12 },
+	{ "LATIN9",            ICV_PAGE0 + 12 },
+	{ "ISO_8859-15:1998",  ICV_PAGE0 + 12 },
+	{ "ISO-8859-16",       ICV_PAGE0 + 13 },
+	{ "ISO8859-16",        ICV_PAGE0 + 13 },
+	{ "ISO885916",         ICV_PAGE0 + 13 },
+	{ "ISO-IR-226",        ICV_PAGE0 + 13 },
+	{ "LATIN10",           ICV_PAGE0 + 13 },
+	{ "L10",               ICV_PAGE0 + 13 },
+	{ "ISO_8859-16:2001",  ICV_PAGE0 + 13 },
+	{ "ISO_8859-16",       ICV_PAGE0 + 13 },
+	{ "CP1251",            ICV_PAGE0 + 14 },
+	{ "MS-CYRL",           ICV_PAGE0 + 14 },
+	{ "WINDOWS-1251",      ICV_PAGE0 + 14 },
+	{ "IBM866",            ICV_PAGE0 + 15 },
+	{ "CP866",             ICV_PAGE0 + 15 },
+	{ "866",               ICV_PAGE0 + 15 },
+	{ "CSIBM866",          ICV_PAGE0 + 15 },
+	{ "KOI8-R",            ICV_PAGE0 + 16 },
+	{ "CSKOI8R",           ICV_PAGE0 + 16 },
+	{ "KOI8R",             ICV_PAGE0 + 16 },
+	{ "KOI8-U",            ICV_PAGE0 + 17 },
+	{ "KOI8U",             ICV_PAGE0 + 17 },
+	{ "ARMSCII-8",         ICV_PAGE0 + 18 },
+	{ "ARMSCII8",          ICV_PAGE0 + 18 },
+	{ "IBM850",            ICV_PAGE0 + 19 },
+	{ "CP850",             ICV_PAGE0 + 19 },
+	{ "850",               ICV_PAGE0 + 19 },
+	{ "CSPC850MULTILINGUAL", ICV_PAGE0 + 19 },
+	{ "CP1252",            ICV_PAGE0 + 20 },
+	{ "MS-ANSI",           ICV_PAGE0 + 20 },
+	{ "WINDOWS-1252",      ICV_PAGE0 + 20 },
 #ifdef PH7_ENABLE_JIS
 	/* glibc registers exactly these three for the plain converter. Its
 	 * ISO-2022-JP-2 and -3 are separate converters with wider set repertoires,
@@ -285,10 +454,9 @@ static int IcvCheckIgnore(const char *z,int n)
 /*
  * One transliteration row: the source code point and the offset/length of its
  * replacement in the shared blob beside it. glibc's table gives an ORDERED list
- * of candidate replacements and takes the first that fits the target, which for
- * the two targets PHL can miss with comes to exactly two columns: the general
- * (ASCII) answer here, and the 55 rows whose ISO-8859-1 answer is a different
- * string.
+ * of candidate replacements and takes the first that fits the target: the
+ * last of each list, the ASCII answer, is aIcvTranslit's, and the ones in front
+ * of it are aIcvCand's, a code point's candidates adjacent and in order.
  */
 typedef struct icv_translit icv_translit;
 struct icv_translit {
@@ -297,6 +465,7 @@ struct icv_translit {
 	sxu16 nByte;
 };
 #include "builtin_iconv_translit.h"
+#include "builtin_iconv_cand.h"
 
 /* Binary-search a cp-sorted transliteration table. */
 static const icv_translit * IcvTranslitFind(const icv_translit *aTab,int nTab,sxu32 cp)
@@ -362,6 +531,16 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 			return 0;
 		}
 		*pCp = c;
+		return 1;
+	}
+	if( IcvIsPage(iEnc) ){
+		sxu32 cp = PH7_MbPageDecode(iEnc - ICV_PAGE0,(unsigned char)c);
+		if( cp == 0xFFFFFFFF ){
+			/* a byte the page leaves undefined */
+			*pErr = ICV_ILLEGAL_SEQ;
+			return 0;
+		}
+		*pCp = cp;
 		return 1;
 	}
 #ifdef PH7_ENABLE_JIS
@@ -481,6 +660,12 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		if( cp > 0xFF ){
 			return IcvIsTagChar(cp);
 		}
+	}else if( IcvIsPage(iEnc) ){
+		int iByte = PH7_MbPageEncode(iEnc - ICV_PAGE0,cp);
+		if( iByte < 0 ){
+			return IcvIsTagChar(cp);
+		}
+		cp = (sxu32)iByte;
 #ifdef PH7_ENABLE_JIS
 	}else if( iEnc == ICV_ISO2022JP ){
 		int iRow,iCell,iByte;
@@ -584,6 +769,30 @@ static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 }
 
 /*
+ * Write one transliteration candidate -- UTF-8 text -- in iEnc when the target
+ * holds ALL of it, which is the test glibc applies; otherwise write nothing,
+ * put the shift state back, and answer 0.
+ */
+static int IcvEncodeCandidate(SyBlob *pOut,const char *z,int n,int iEnc,int *pG0)
+{
+	sxu32 nBefore = SyBlobLength(pOut);
+	int iG0 = *pG0;
+	int i = 0;
+	while( i < n ){
+		sxu32 cp;
+		int err = 0,iNoShift = 0;
+		int k = IcvDecode((const unsigned char *)&z[i],n - i,ICV_UTF8,&cp,&err,&iNoShift);
+		if( k < 1 || !IcvEncodeDirect(pOut,cp,iEnc,pG0) ){
+			SyBlobLength(pOut) = nBefore;
+			*pG0 = iG0;
+			return 0;
+		}
+		i += k;
+	}
+	return 1;
+}
+
+/*
  * Write cp in iEnc, transliterating when bTranslit is set. Answers 0 only when
  * the encoding cannot hold cp and transliteration is off -- the '?' a
  * transliterated miss produces is glibc's own answer, and it is a SUCCESS, as
@@ -598,16 +807,27 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 	if( !bTranslit ){
 		return 0;
 	}
+	/* glibc's list of replacements is ORDERED and the first one the target
+	 * holds whole wins: the candidates in front of the ASCII answer come
+	 * first, written in the target's own set (a Greek letter in JIS X 0208
+	 * shifts there), so this runs before the shift back to ASCII. */
+	pRow = IcvTranslitFind(aIcvCand,(int)SX_ARRAYSIZE(aIcvCand),cp);
+	if( pRow ){
+		const icv_translit *pEnd = &aIcvCand[SX_ARRAYSIZE(aIcvCand)];
+		while( pRow > aIcvCand && pRow[-1].cp == cp ){
+			pRow--;
+		}
+		for( ; pRow < pEnd && pRow->cp == cp ; pRow++ ){
+			if( IcvEncodeCandidate(pOut,&zIcvCand[pRow->iOfft],pRow->nByte,iEnc,pG0) ){
+				return 1;
+			}
+		}
+	}
 	/* Everything below writes bytes of its own, and they are ASCII. */
 	IcvEncodeShiftAscii(pOut,iEnc,pG0);
 	if( IcvIsTagChar(cp) ){
 		/* only a target with no tag skip gets here, and it has no rule */
 		SyBlobAppend(pOut,"?",1);
-		return 1;
-	}
-	if( iEnc == ICV_LATIN1
-	 && (pRow = IcvTranslitFind(aIcvTranslit1,(int)SX_ARRAYSIZE(aIcvTranslit1),cp)) != 0 ){
-		SyBlobAppend(pOut,&zIcvTranslit1[pRow->iOfft],pRow->nByte);
 		return 1;
 	}
 	pRow = IcvTranslitFind(aIcvTranslit,(int)SX_ARRAYSIZE(aIcvTranslit),cp);
@@ -1108,13 +1328,14 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-#ifdef PH7_ENABLE_JIS
-	if( sCs.iEnc == ICV_ISO2022JP ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
 		 * that starts inside a kanji run opens with the shift into it, and one
-		 * that ends there closes with the shift back out. */
+		 * that ends there closes with the shift back out. The way back also
+		 * writes a code page's character the way its encoder does, which for
+		 * ArmSCII-8's five doubled punctuation marks is the ASCII byte. */
 		SyBlob sOut;
 		int k,iG0 = ICV_G0_ASCII;
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
@@ -1127,7 +1348,6 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		IcvTextRelease(pCtx,&sText);
 		return PH7_OK;
 	}
-#endif /* PH7_ENABLE_JIS */
 	iStart = sText.aOfft[iOfft];
 	iStop = sText.aOfft[iOfft + iLen];
 	ph7_result_string(pCtx,&zIn[iStart],iStop - iStart);
