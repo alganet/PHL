@@ -7890,14 +7890,16 @@ static sxu32 VmThrowFloor(ph7_vm *pVm)
 {
 	return pVm->nThrowFence > 0 ? pVm->nThrowFence - 1 : 0;
 }
-PH7_PRIVATE sxi32 VmThrowException(
+static sxi32 VmThrowExceptionStep(
 	ph7_vm *pVm,              /* Target VM */
-	ph7_class_instance *pThis /* Exception class instance [i.e: Exception $e] */
+	ph7_class_instance *pThis,/* Exception class instance [i.e: Exception $e] */
+	ph7_class_instance **ppNext /* OUT: a catch body's re-throw, carrying one reference */
 	)
 {
 	ph7_exception_block *pCatch; /* Catch block to execute */
 	ph7_exception **apException;
 	ph7_exception *pException;
+	*ppNext = 0;
 Rethrow:
 	/* Unwinding to the next outer handler loops back here instead of the old
 	 * self tail-call: a throw from N frames deep runs N finallys at constant
@@ -8344,9 +8346,10 @@ Rethrow:
 				pOwner->nCatchJmpPc = 0;
 				pVm->pPendingException = 0;
 				VmExcRelease(&(*pVm),pException);
-				/* Continue unwinding with the re-thrown exception (flat loop) */
-				pThis = pReThrow;
-				goto Rethrow;
+				/* Continue unwinding with the re-thrown exception -- in the
+				 * caller's flat loop, which owns the reference the deferral took */
+				*ppNext = pReThrow;
+				return SXRET_OK;
 			}
 			/* Swallowed by the catch/finally's return: drop the deferred exception. */
 			PH7_ClassInstanceUnref(pVm->pPendingException);
@@ -8363,4 +8366,32 @@ Rethrow:
 		VmExcRelease(&(*pVm),pException);
 	}
 	return SXRET_OK;
+}
+/*
+ * Throw pThis to the nearest handler. A catch body that throws has its exception
+ * DEFERRED (pPendingException, one reference) until that catch's finally has run;
+ * the step then hands it back to be thrown on, and this loop -- flat, so a chain of
+ * re-throws costs no native depth -- gives that reference back once the next step
+ * has bound, deferred or reported the exception with references of its own. It used
+ * to be carried into the next pass and never released: every exception thrown out of
+ * a catch block lived to the end of the run, with its trace and its previous chain.
+ */
+PH7_PRIVATE sxi32 VmThrowException(
+	ph7_vm *pVm,              /* Target VM */
+	ph7_class_instance *pThis /* Exception class instance [i.e: Exception $e] */
+	)
+{
+	ph7_class_instance *pCarry = 0;
+	sxi32 rc;
+	for(;;){
+		ph7_class_instance *pNext = 0;
+		rc = VmThrowExceptionStep(&(*pVm),pThis,&pNext);
+		if( pCarry ){
+			PH7_ClassInstanceUnref(pCarry);
+		}
+		if( pNext == 0 ){
+			return rc;
+		}
+		pCarry = pThis = pNext;
+	}
 }
