@@ -130,6 +130,44 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	}
 	if( pStep->iFlags & PH7_4EACH_STEP_HASHMAP ){
 		ph7_hashmap_node *pNode;
+		if( pStep->iFlags & PH7_4EACH_STEP_VARSRC ){
+			ph7_value *pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pStep->nSrcSlot);
+			if( pSrc && ((pSrc->iFlags & MEMOBJ_HASHMAP) == 0
+			 || (ph7_hashmap *)pSrc->x.pOther != pStep->xIter.pMap) ){
+				/* Something changed. Believe the slot only while the variable's name
+				 * still names it: an unset() of the name, or a `$a = &$other`, leaves
+				 * php's walk on the reference it took at the start -- the array it had. */
+				ph7_value *pVar = VmExtractMemObj(&(*pVm),&pInfo->sSrc,FALSE,FALSE);
+				if( pVar == 0 || pVar != pSrc ){
+					pStep->iFlags &= ~PH7_4EACH_STEP_VARSRC;
+					pSrc = 0;
+				}
+			}
+			if( pSrc && (pSrc->iFlags & MEMOBJ_HASHMAP) ){
+				if( (ph7_hashmap *)pSrc->x.pOther != pStep->xIter.pMap ){
+					/* The variable was given another array: php's iterator moves onto
+					 * it (separated, as the by-reference walk separates its array at
+					 * the start), at that array's INTERNAL pointer. */
+					ph7_hashmap *pOld = pStep->xIter.pMap,*pNew;
+					PH7_HashmapUnregisterForeachStep(pOld,pStep);
+					PH7_HashmapCowSeparate(&(*pVm),pSrc);
+					pNew = (ph7_hashmap *)pSrc->x.pOther;
+					pNew->iRef++;
+					pStep->xIter.pMap = pNew;
+					PH7_HashmapRegisterForeachStep(pNew,pStep);
+					pStep->pCursor = pNew->bCurOff ? 0 : pNew->pCur;
+					PH7_HashmapUnref(pOld);
+				}
+			}else if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) == 0 ){
+				/* No longer an array or an object: php warns and leaves the loop */
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
+					"foreach() argument must be of type array|object, %s given",
+					VmArithValueName(pSrc));
+				pc = pInstr->iP2 - 1;
+				VmForeachHashmapStepRelease(&(*pVm),pInfo,pStep,TRUE);
+				VM_EXIT_BREAK;
+			}
+		}
 		/* Extract the current node via this loop's PRIVATE cursor (php:
 		 * nested foreach over the same array are independent iterations) */
 		pNode = pStep->pCursor;
@@ -655,6 +693,14 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				 * array are independent; foreach never moves the internal
 				 * pointer — see PH7_HashmapRegisterForeachStep) */
 				PH7_HashmapRegisterForeachStep(pIterMap,pStep);
+				if( (pStep->iFlags & PH7_4EACH_STEP_VARSRC) && pTos->nIdx != SXU32_HIGH
+				 && pMap != pVm->pGlobal ){
+					/* The step walks the variable, not this one array of it: remember
+					 * its slot, so the step can read it again on every iteration. */
+					pStep->nSrcSlot = pTos->nIdx;
+				}else{
+					pStep->iFlags &= ~PH7_4EACH_STEP_VARSRC;
+				}
 			}else{
 				ph7_class_instance *pThis = (ph7_class_instance *)pTos->x.pOther;
 				ph7_class *pIteratorClass;

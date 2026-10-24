@@ -2362,6 +2362,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	ph7_foreach_info *pInfo;
 	sxu32 nFalseJump;
 	sxu32 nContainerEnd = 0; /* instruction count just after the iterated expression */
+	SyToken *pSrcName = 0;   /* the iterated expression is a plain `$name`: the name */
 	VmInstr *pInstr;
 	sxu32 nLine;
 	sxi32 rc;
@@ -2479,6 +2480,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		 * by-reference walk needs the variable itself. */
 		SyToken *pVal = GenStateFindTopLevelArrow(&pCur[1],pEnd);
 		sxi32 iCFlags = EXPR_FLAG_RDONLY_LOAD;
+		pSrcName = GenStateForeachTargetIsPlainVar(pGen->pIn,pCur) ? &pGen->pIn[1] : 0;
 		pVal = (pVal < pEnd) ? &pVal[1] : &pCur[1];
 		if( pVal < pEnd && (pVal->nType & PH7_TK_AMPER) ){
 			/* By reference, php fetches the container for WRITING (BP_VAR_W), the
@@ -2486,7 +2488,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			 * property on the way is created, silently -- `$x['k']`, `$o->a['k']`
 			 * and `$x[]` included. A plain variable keeps the load that reaches it
 			 * by name. */
-			iCFlags = GenStateForeachTargetIsPlainVar(pGen->pIn,pCur) ? EXPR_FLAG_RDONLY_LOAD
+			iCFlags = pSrcName ? EXPR_FLAG_RDONLY_LOAD
 				: (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
 		}
 		rc = PH7_CompileExpr(&(*pGen),iCFlags,0);
@@ -2682,6 +2684,14 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		/* The list binds by reference, so this step's value has to BE the array
 		 * element rather than a copy of it. */
 		pInfo->iFlags |= PH7_4EACH_STEP_REF;
+	}
+	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && pSrcName ){
+		char *zSrc = SyMemBackendStrDup(&pGen->pVm->sAllocator,
+			SyStringData(&pSrcName->sData),SyStringLength(&pSrcName->sData));
+		if( zSrc ){
+			SyStringInitFromBuf(&pInfo->sSrc,zSrc,SyStringLength(&pSrcName->sData));
+			pInfo->iFlags |= PH7_4EACH_STEP_VARSRC;
+		}
 	}
 	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && nContainerEnd > 0 ){
 		VmInstr *pContainer = PH7_VmGetInstr(pGen->pVm,nContainerEnd - 1);

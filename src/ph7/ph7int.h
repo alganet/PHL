@@ -900,6 +900,7 @@ struct ph7_foreach_info
 {
 	SyString sKey;      /* Key name. Empty otherwise*/
 	SyString sValue;    /* Value name */
+	SyString sSrc;      /* PH7_4EACH_STEP_VARSRC: the walked variable's name */
 	sxi32 iFlags;       /* Control flags */
 	SySet aStep;        /* Stack of steps [i.e: ph7_foreach_step instance] */
 };
@@ -963,6 +964,9 @@ struct ph7_foreach_step
 	                                 * always end it: this list is how it finds them. */
 	PH7_AttrIter sAttrIter;         /* Object iteration: this loop's PRIVATE cursor over the
 	                                 * instance's property table (see PH7_AttrIter) */
+	sxu32 nSrcSlot;                 /* PH7_4EACH_STEP_VARSRC: the walked variable's slot. Not
+	                                 * held: it is trusted only while the variable's name
+	                                 * (ph7_foreach_info::sSrc) still resolves to it */
 };
 /* Foreach step control flags */
 #define PH7_4EACH_STEP_HASHMAP 0x001 /* Hashmap iteration */
@@ -972,6 +976,12 @@ struct ph7_foreach_step
 #define PH7_4EACH_STEP_LIST    0x010 /* Value target is list() — destructure */
 #define PH7_4EACH_STEP_ITERATOR 0x020 /* Object implements Iterator */
 #define PH7_4EACH_STEP_FIRST    0x040 /* First iteration (skip next() call) */
+#define PH7_4EACH_STEP_VARSRC   0x080 /* By-reference walk of a plain variable's array: like
+                                       * php's, it walks the VARIABLE, so an array assigned to
+                                       * it mid-loop is walked on from its internal pointer, and
+                                       * the copy a write separates for it from where it was
+                                       * (HashmapCowMoveSteps) */
+#define PH7_4EACH_STEP_NOHOLD   0x100 /* The step holds no reference on its map (array_walk's) */
 /*
  * Each PH7 engine is identified by an instance of the following structure.
  * Please refer to the official documentation for more information

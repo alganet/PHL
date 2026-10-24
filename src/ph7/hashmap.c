@@ -1759,6 +1759,47 @@ static void HashmapCowCopyCursor(ph7_hashmap *pSrc,ph7_hashmap *pDst)
 	pDst->bCurOff = 0;
 }
 /*
+ * php's by-reference walk FOLLOWS its variable through a copy-on-write separation:
+ * `$b = $a` inside `foreach ($a as &$v)` and then a write to $a give $a a copy of its
+ * own, and the walk goes on in that copy from the same place, while $b keeps the
+ * array it shared. Move every step walking the separated variable's slot nIdx
+ * (PH7_4EACH_STEP_VARSRC) from pOld to pNew, its cursor onto the copy's node at the
+ * same position; a step that holds its map (a foreach) takes its reference along.
+ */
+static void HashmapCowMoveSteps(ph7_hashmap *pOld,ph7_hashmap *pNew,sxu32 nIdx)
+{
+	ph7_foreach_step **ppLink = &pOld->pActiveSteps;
+	if( nIdx == SXU32_HIGH ){
+		return;
+	}
+	while( *ppLink ){
+		ph7_foreach_step *pStep = *ppLink;
+		if( (pStep->iFlags & PH7_4EACH_STEP_VARSRC) && pStep->nSrcSlot == nIdx
+		 && ((pStep->iFlags & PH7_4EACH_STEP_NOHOLD) || pOld->iRef > 1) ){
+			ph7_hashmap_node *pS = pOld->pFirst,*pD = pNew->pFirst,*pCur = 0;
+			while( pS && pD && pStep->pCursor ){
+				if( pS == pStep->pCursor ){
+					pCur = pD;
+					break;
+				}
+				pS = pS->pPrev; /* Reverse link */
+				pD = pD->pPrev;
+			}
+			*ppLink = pStep->pNextActive;
+			pStep->pNextActive = pNew->pActiveSteps;
+			pNew->pActiveSteps = pStep;
+			pStep->pCursor = pCur;
+			pStep->xIter.pMap = pNew;
+			if( (pStep->iFlags & PH7_4EACH_STEP_NOHOLD) == 0 ){
+				pOld->iRef--;
+				pNew->iRef++;
+			}
+			continue;
+		}
+		ppLink = &pStep->pNextActive;
+	}
+}
+/*
  * TRUE when PH7_HashmapCowSeparate would COPY this value's map: another holder
  * shares it, counted the way the separation counts (a stack copy of a variable
  * does not count, nor does a by-reference foreach walking it).
@@ -1826,6 +1867,7 @@ PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 			}
 			pNew->iNextIdx = pMap->iNextIdx;
 			HashmapCowCopyCursor(pMap,pNew);
+			HashmapCowMoveSteps(pMap,pNew,pValue->nIdx);
 			pMap->iRef--;  /* Backing variable no longer references old map */
 			/* PH7_HashmapDup reserves a memory object per duplicated entry, which
 			 * used to grow — and therefore reallocate (move) — pVm->aMemObj and
@@ -1865,6 +1907,7 @@ PH7_PRIVATE ph7_hashmap * PH7_HashmapCowSeparate(ph7_vm *pVm,ph7_value *pValue)
 	}
 	pNew->iNextIdx = pMap->iNextIdx;
 	HashmapCowCopyCursor(pMap,pNew);
+	HashmapCowMoveSteps(pMap,pNew,nValIdx);
 	pMap->iRef--;
 	if( bValueInPool ){
 		/* Re-resolve pValue's slot. Redundant since P1 (see above): the dup can no
