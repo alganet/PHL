@@ -7116,9 +7116,9 @@ static int vm_builtin_SplDll_unserialize(ph7_context *pCtx,int nArg,ph7_value **
 	/* php empties the list first, then reads the flags, then one ':'-prefixed
 	 * value per element. A malformed tail is an UnexpectedValueException naming
 	 * the byte offset — reproduced here from the same position arithmetic. */
-	while( pMap->pFirst ){
-		PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
-	}
+	/* Emptied as a whole, not node by node: unlinking keeps the array's next
+	 * index, and the elements read back would land past the old ones' keys. */
+	PH7_HashmapRelease(pMap,FALSE);
 	zCur = zData;
 	zEnd = &zData[nData];
 	while( zCur < zEnd ){
