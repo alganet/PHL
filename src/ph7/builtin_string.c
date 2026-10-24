@@ -4218,13 +4218,10 @@ PH7_PRIVATE int PH7_builtin_strrchr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		/* php 8 casts the needle to string and uses only its first character.
 		 * The old "if not a string, take it as an ordinal" reading was php 7
 		 * behaviour, removed in php 8: strrchr("hello world",111) now looks for
-		 * "1", not "o". An empty needle matches nothing. */
+		 * "1", not "o". An EMPTY needle's first character is its terminating
+		 * NUL, so php looks for a NUL byte: strrchr("a\0b", "") is "\0b". */
 		zPattern = ph7_value_to_string(apArg[1],&nPatLen);
-		if( nPatLen < 1 ){
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
-		c = zPattern[0];
+		c = nPatLen > 0 ? zPattern[0] : 0;
 		/* Perform the lookup */
 		rc = SyByteFind2(zBlob,(sxu32)nLen,c,&nOfft);
 		if( rc != SXRET_OK ){
