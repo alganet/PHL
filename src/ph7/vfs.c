@@ -5866,10 +5866,16 @@ static int PH7_vfs_umask(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_int(pCtx,0);
 		return PH7_OK;
 	}
-	iNew = 0;
-	if( nArg > 0 ){
-		iNew = ph7_value_to_int(apArg[0]);
+	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
+		/* `umask()` / `umask(null)` only ASKS: php sets a mask to read the old
+		 * one and puts it straight back. Setting 0 here left every later file
+		 * created world-writable. */
+		iOld = pVfs->xUmask(0);
+		(void)pVfs->xUmask(iOld);
+		ph7_result_int(pCtx,iOld);
+		return PH7_OK;
 	}
+	iNew = ph7_value_to_int(apArg[0]);
 	/* Perform the requested operation */
 	iOld = pVfs->xUmask(iNew);
 	/* Old mask */
