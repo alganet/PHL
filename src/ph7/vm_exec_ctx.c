@@ -1365,6 +1365,7 @@ static void VmFreeDetachedFrame(ph7_vm *pVm, VmFrame *pFrame)
 	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sRef);
 	for( n = 0; n < SySetUsed(&pFrame->sRef); ++n ){
 		PH7_VmRefObjRemove(pVm, aSlot[n].nIdx, (SyHashEntry *)aSlot[n].pUserData, 0);
+		VmFrameReleaseForeignSlot(pVm, pFrame, aSlot[n].nIdx);
 	}
 	/* Free local variables */
 	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);

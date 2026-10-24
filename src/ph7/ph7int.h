@@ -8576,6 +8576,7 @@ PH7_PRIVATE void VmMagicGuardPop(ph7_vm *pVm);
 PH7_PRIVATE void VmPinMemObjSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcIdx);
 PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE void VmFrameReleaseForeignSlot(ph7_vm *pVm,struct VmFrame *pFrame,sxu32 nIdx);
 PH7_PRIVATE void VmUnpinMemObjSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE sxi32 PH7_VmUnbindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pValue);
 PH7_PRIVATE void PH7_VmSlotReadopt(ph7_vm *pVm,sxu32 nIdx);

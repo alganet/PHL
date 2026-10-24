@@ -1908,6 +1908,25 @@ PH7_PRIVATE void VmOrderFrameLocals(ph7_vm *pVm,VmFrame *pFrame)
 		SyMemBackendFree(&pVm->sAllocator,aRank);
 	}
 }
+/*
+ * A name of this frame bound by reference to a slot it does NOT own -- an element
+ * (`$r = &$a[0]`), or a local of a frame already gone -- was the slot's last holder
+ * when the array (or that frame) died first: `$r = &$a[0]; unset($a);`. The frame's
+ * own locals are released by the sLocal pass that follows; nothing else would ever
+ * release this one, so the element leaked with every call. php frees it with its
+ * last reference.
+ */
+PH7_PRIVATE void VmFrameReleaseForeignSlot(ph7_vm *pVm,VmFrame *pFrame,sxu32 nIdx)
+{
+	VmSlot *aLocal = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pFrame->sLocal) ; ++n ){
+		if( aLocal[n].nIdx == nIdx ){
+			return;
+		}
+	}
+	PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
+}
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 {
 		VmFrame *pCurFrame = pVm->pFrame;
@@ -1928,6 +1947,7 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 			aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sRef);
 			for(n = 0 ; n < SySetUsed(&pCurFrame->sRef) ; ++n ){
 				PH7_VmRefObjRemove(&(*pVm),aSlot[n].nIdx,(SyHashEntry *)aSlot[n].pUserData,0);
+				VmFrameReleaseForeignSlot(&(*pVm),pCurFrame,aSlot[n].nIdx);
 			}
 			/* Restore local variable to the free pool so that they can be reused again,
 			 * in php's compiled-variable order */
