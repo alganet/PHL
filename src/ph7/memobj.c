@@ -917,14 +917,25 @@ static sxi32 MemObjTryIntger(ph7_value *pObj)
 /*
  * Convert a ph7_value to type integer.Invalidate any prior representations.
  */
+/*
+ * A value converted IN PLACE stops naming its stream handle, and the count it
+ * held on it goes with the mark (MemObjSetType clears both). Taken before the
+ * conversion -- which may read the handle (its resource id) -- and given back
+ * after it: losing it kept every handle a script had tested (`if ($f)`, `!$f`,
+ * `$f == false`, `echo $f`) open, descriptor and all, until the end of the run.
+ */
+#define MEMOBJ_STREAM_HELD(OBJ) (((OBJ)->iFlags & MEMOBJ_STREAMRES) ? (OBJ)->x.pOther : 0)
+#define MEMOBJ_STREAM_LET_GO(PTR) do{ if( PTR ){ PH7_StreamValueUnref(PTR); } }while(0)
 PH7_PRIVATE sxi32 PH7_MemObjToInteger(ph7_value *pObj)
 {
 	if( (pObj->iFlags & MEMOBJ_INT) == 0 ){
+		void *pHeld = MEMOBJ_STREAM_HELD(pObj);
 		/* Preform the conversion */
 		pObj->x.iVal = MemObjIntValue(&(*pObj));
 		/* Invalidate any prior representations */
 		SyBlobRelease(&pObj->sBlob);
 		MemObjSetType(pObj,MEMOBJ_INT);
+		MEMOBJ_STREAM_LET_GO(pHeld);
 	}
 	return SXRET_OK;
 }
@@ -935,6 +946,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToInteger(ph7_value *pObj)
 PH7_PRIVATE sxi32 PH7_MemObjToReal(ph7_value *pObj)
 {
 	if((pObj->iFlags & MEMOBJ_REAL) == 0 ){
+		void *pHeld = MEMOBJ_STREAM_HELD(pObj);
 		/* Preform the conversion */
 		pObj->rVal = MemObjRealValue(&(*pObj));
 		/* Invalidate any prior representations */
@@ -942,6 +954,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToReal(ph7_value *pObj)
 		MemObjSetType(pObj,MEMOBJ_REAL);
 		/* Try to get an integer representation */
 		MemObjTryIntger(&(*pObj));
+		MEMOBJ_STREAM_LET_GO(pHeld);
 	}
 	return SXRET_OK;
 }
@@ -951,11 +964,13 @@ PH7_PRIVATE sxi32 PH7_MemObjToReal(ph7_value *pObj)
 static sxi32 MemObjToBoolQuiet(ph7_value *pObj)
 {
 	if( (pObj->iFlags & MEMOBJ_BOOL) == 0 ){
+		void *pHeld = MEMOBJ_STREAM_HELD(pObj);
 		/* Preform the conversion */
 		pObj->x.iVal = MemObjBooleanValue(&(*pObj));
 		/* Invalidate any prior representations */
 		SyBlobRelease(&pObj->sBlob);
 		MemObjSetType(pObj,MEMOBJ_BOOL);
+		MEMOBJ_STREAM_LET_GO(pHeld);
 	}
 	return SXRET_OK;
 }
@@ -985,6 +1000,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToString(ph7_value *pObj)
 {
 	sxi32 rc = SXRET_OK;
 	if( (pObj->iFlags & MEMOBJ_STRING) == 0 ){
+		void *pHeld = MEMOBJ_STREAM_HELD(pObj);
 		/* Perform the conversion */
 		SyBlobReset(&pObj->sBlob); /* Reset the internal buffer */
 		rc = MemObjStringValue(&pObj->sBlob,&(*pObj),TRUE);
@@ -996,6 +1012,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToString(ph7_value *pObj)
 			return rc;
 		}
 		MemObjSetType(pObj,MEMOBJ_STRING);
+		MEMOBJ_STREAM_LET_GO(pHeld);
 	}
 	return rc;
 }
