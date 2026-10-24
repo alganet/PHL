@@ -8145,6 +8145,15 @@ static int FaOffset(ph7_context *pCtx,ph7_value *pArg,sxi64 *piOut,sxi32 *pRc)
 		PH7_MemObjRelease(&sTmp);
 		return 1;
 	}
+	if( (pArg->iFlags & MEMOBJ_REAL) && !PH7_VmFloatKeyLossy(pCtx->pVm,pArg) ){
+		/* php's spl_offset_convert_to_long reads a float as an array key reads
+		 * it: an integral one is its int, one outside the int range is the
+		 * cast warning and the wrapped int (the helper rewrote it); only the
+		 * lossy one php deprecates is refused below */
+		*piOut = (pArg->iFlags & MEMOBJ_INT) && !(pArg->iFlags & MEMOBJ_REAL)
+			? pArg->x.iVal : (sxi64)pArg->rVal;
+		return 1;
+	}
 	if( pArg->iFlags & MEMOBJ_RES ){
 		/* php's offset rule again: a resource is not refused, it WARNS and becomes
 		 * its integer id — which for a fixed array is then an ordinary out-of-range
