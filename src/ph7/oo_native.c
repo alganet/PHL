@@ -996,6 +996,20 @@ static ph7_class * NativeCmpClass(ph7_class *pClass)
 	return 0;
 }
 /*
+ * The compare handler a class answers through: the nearest xCmp, or for an ENUM
+ * php's not-comparable one (zend_enum_object_handlers.compare), which is the
+ * opaque handle's -- two cases are equal only as the same case, and nothing
+ * orders them.
+ */
+static void (*NativeCmpHandler(ph7_class *pClass))(ph7_vm *,ph7_class_instance *,PH7_NativeCmpCtx *)
+{
+	if( pClass->iFlags & PH7_CLASS_ENUM ){
+		return PH7_NativeCmpOpaqueHandle;
+	}
+	pClass = NativeCmpClass(pClass);
+	return pClass ? pClass->xCmp : 0;
+}
+/*
  * Ask the LEFT operand's compare handler, php-style. Answers 0 when no class in
  * its chain has one (the caller falls back to the property walk); 1 when the
  * handler decided, and *pResult is then the ordering -- which includes a
@@ -1004,17 +1018,17 @@ static ph7_class * NativeCmpClass(ph7_class *pClass)
  */
 PH7_PRIVATE int PH7_ClassNativeCmp(ph7_class_instance *pLeft,ph7_class_instance *pRight,sxi32 *pResult)
 {
-	ph7_class *pClass = pLeft ? NativeCmpClass(pLeft->pClass) : 0;
+	void (*xCmp)(ph7_vm *,ph7_class_instance *,PH7_NativeCmpCtx *) = pLeft ? NativeCmpHandler(pLeft->pClass) : 0;
 	PH7_NativeCmpCtx sCtx;
 	ph7_vm *pVm;
-	if( pClass == 0 ){
+	if( xCmp == 0 ){
 		return 0;
 	}
 	pVm = pLeft->pVm;
 	SyZero(&sCtx,sizeof(sCtx));
 	sCtx.pOther = pRight;
 	sCtx.iResult = 1;   /* php's ZEND_UNCOMPARABLE: what a hook that recognizes nothing answers */
-	pClass->xCmp(pVm,pLeft,&sCtx);
+	xCmp(pVm,pLeft,&sCtx);
 	if( sCtx.zThrowClass && pVm->zCmpRefusalClass == 0 ){
 		/* First refusal wins: a driver that keeps comparing after one (sort() does)
 		 * must not overwrite the message the script will actually see. */
@@ -1034,10 +1048,10 @@ PH7_PRIVATE int PH7_ClassNativeCmp(ph7_class_instance *pLeft,ph7_class_instance 
 PH7_PRIVATE int PH7_ClassNativeCmpValue(ph7_class_instance *pLeft,ph7_value *pOther,
 	int bReversed,sxi32 *pResult)
 {
-	ph7_class *pClass = pLeft ? NativeCmpClass(pLeft->pClass) : 0;
+	void (*xCmp)(ph7_vm *,ph7_class_instance *,PH7_NativeCmpCtx *) = pLeft ? NativeCmpHandler(pLeft->pClass) : 0;
 	PH7_NativeCmpCtx sCtx;
 	ph7_vm *pVm;
-	if( pClass == 0 ){
+	if( xCmp == 0 ){
 		return 0;
 	}
 	pVm = pLeft->pVm;
@@ -1045,7 +1059,7 @@ PH7_PRIVATE int PH7_ClassNativeCmpValue(ph7_class_instance *pLeft,ph7_value *pOt
 	sCtx.pOtherValue = pOther;
 	sCtx.bReversed = bReversed;
 	sCtx.iResult = 1;   /* php's ZEND_UNCOMPARABLE */
-	pClass->xCmp(pVm,pLeft,&sCtx);
+	xCmp(pVm,pLeft,&sCtx);
 	if( sCtx.zThrowClass && pVm->zCmpRefusalClass == 0 ){
 		pVm->zCmpRefusalClass = sCtx.zThrowClass;
 		SyMemcpy(sCtx.zThrowMsg,pVm->zCmpRefusalMsg,sizeof(pVm->zCmpRefusalMsg));

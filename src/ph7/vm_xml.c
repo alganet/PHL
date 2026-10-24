@@ -1883,6 +1883,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallXml(ph7_vm *pVm)
 		if( pClass ){
 			pClass->zNewRefusal =
 				"Cannot directly construct XMLParser, use xml_parser_create() or xml_parser_create_ns() instead";
+			pClass->xCmp = PH7_NativeCmpOpaqueHandle;   /* php: not comparable */
 		}
 	}
 	return rc;
