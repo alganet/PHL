@@ -936,6 +936,7 @@ static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
 }
 static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,sxi32 iFlags,ph7_class *pClass)
 {
+	SyToken *pValStart;   /* where the value after `=` begins */
 	sxu32 nLine = pGen->pIn->nLine;
 	sxu32 nNameLine;      /* php's line for the group: its first name's */
 	SySet *pInstrContainer;
@@ -1127,7 +1128,9 @@ loop:
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&pCons->aByteCode);
 	/* Compile constant value. A stray token in it is php's parse error expecting
-	 * the declaration list's `,` or `;`. */
+	 * the declaration list's `,` or `;`, and an empty one is php's parse error at
+	 * the token where the value should begin. */
+	pValStart = pGen->pIn;
 	{
 		const char *zSaveCloser = pGen->zClauseCloser;
 		pGen->zClauseCloser = "\",\" or \";\"";
@@ -1135,7 +1138,7 @@ loop:
 		pGen->zClauseCloser = zSaveCloser;
 	}
 	if( rc == SXERR_EMPTY ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Empty constant '%z' value",pName);
+		rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -5611,6 +5614,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_EQUAL /* '=' */) ){
 		int bRefused = 0;
 		int bNoValue;
+		SyToken *pValStart;
 		if( pClass->nEnumBacking == 0 ){
 			/* php's compile error, raised once the whole file has parsed (the
 			 * refusal is held): the value is still read for the grammar, and the
@@ -5643,6 +5647,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		/* Compile the backing value expression into the case's own container
 		 * (same technique as class constants). */
 		bNoValue = pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI);
+		pValStart = pGen->pIn;
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&pCase->aByteCode);
 		{
@@ -5652,9 +5657,9 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 			pGen->zClauseCloser = zSaveCloser;
 		}
 		if( rc == SXERR_EMPTY && bNoValue ){
-			/* (Only when there IS nothing: a value the parse refused has said so) */
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"Empty value for enum case %z::%z",&pClass->sDisp,pName);
+			/* `case A = ;`: php's parse error where the value should begin (a value
+			 * the parse refused has said so already) */
+			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
 		}
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);

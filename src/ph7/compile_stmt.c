@@ -74,6 +74,7 @@ static int GenStateAtTopStatement(ph7_gen_state *pGen)
 }
 PH7_PRIVATE sxi32 PH7_CompileConstant(ph7_gen_state *pGen)
 {
+	SyToken *pValStart;   /* where the value after `=` begins */
 	sxu32 nLineLocal;
 	SyString *pName;
 	sxi32 rc;
@@ -177,6 +178,7 @@ Loop:
 	 * (const supports a comma-separated list). EXPR_FLAG_COMMA_STATEMENT stops this
 	 * value at the first top-level comma so a following declaration is left for the
 	 * loop below. */
+	pValStart = pGen->pIn;
 	{
 		const char *zSaveConst = pGen->zClauseCloser;
 		pGen->zClauseCloser = "\",\" or \";\"";
@@ -187,13 +189,10 @@ Loop:
 		/* Don't worry about freeing memory, everything will be released shortly */
 		return SXERR_ABORT;
 	}
-	/* php parse-errors an empty initializer (`const A = ;`, or a `,B=` list hole);
-	 * the class-const path rejects it too. Reject loudly rather than silently
-	 * defining a NULL constant. (php's error KIND -- a parse error -- differs from
-	 * PHL's compile fatal, the recursive-descent-vs-bison family; both refuse.) */
+	/* An empty initializer (`const A = ;`, or a `,B=` list hole) is php's parse
+	 * error at the token where the value should begin. */
 	if( rc == SXERR_EMPTY ){
-		if( PH7_GenCompileError(pGen,E_ERROR,nLineLocal,"Empty constant '%z' value",pName)
-				== SXERR_ABORT ){
+		if( PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 		goto Next;
@@ -3505,6 +3504,7 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
  */
 PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 {
+	SyToken *pValStart;   /* where the value after `=` begins */
 	ph7_vm_func_static_var sStatic; /* Structure describing the static variable */
 	ph7_vm_func *pFunc;             /* Enclosing function */
 	GenBlock *pBlock;
@@ -3647,6 +3647,7 @@ Declarator:
 		 *		static $var = foo(1,4+5,bar());
 		 */
 		pGen->pIn++; /* Jump the equal '=' sign */
+		pValStart = pGen->pIn;
 		/* Swap bytecode container */
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&sStatic.aByteCode);
@@ -3663,6 +3664,14 @@ Declarator:
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 		/* Restore default bytecode container */
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+		if( rc == SXERR_EMPTY ){
+			/* `static $x = ;` -- php's parse error where the value should begin */
+			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
 	}
 	/* Finally save the compiled static variable in the appropriate container */
 	SySetPut(&pFunc->aStatic,(const void *)&sStatic);
