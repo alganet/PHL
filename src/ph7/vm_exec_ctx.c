@@ -4834,6 +4834,16 @@ PH7_PRIVATE int PH7_VmGeneratorIsClosed(ph7_vm *pVm, ph7_class_instance *pThis)
 	return pGen->pCtx->iState == PH7_CTX_STATE_COMPLETED
 		|| pGen->pCtx->iState == PH7_CTX_STATE_CLOSED;
 }
+/* -1 when pThis is not a generator, else whether its function was declared
+ * `function &` -- the only generator php lets a by-reference foreach walk. */
+PH7_PRIVATE int PH7_VmGeneratorYieldsByRef(ph7_vm *pVm, ph7_class_instance *pThis)
+{
+	ph7_generator *pGen = VmGeneratorFromInstance(pVm, pThis);
+	if( pGen == 0 ){
+		return -1;
+	}
+	return pGen->pCtx && pGen->pCtx->pFunc && (pGen->pCtx->pFunc->iFlags & VM_FUNC_REF_RETURN) ? 1 : 0;
+}
 /*
  * Generator::rewind() — start if CREATED, no-op otherwise.
  */

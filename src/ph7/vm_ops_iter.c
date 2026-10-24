@@ -383,6 +383,58 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 }
 
 /*
+ * php's get_iterator(by_ref): a by-reference foreach over a Traversable object is
+ * refused before the walk starts. Every Iterator's handler throws, the one
+ * exception being the ArrayObject/ArrayIterator family's (spl_array_get_iterator)
+ * -- and that only while none of the five Iterator methods is a user override,
+ * since one override switches the class to zend_user_it_get_iterator, which
+ * throws too. A generator answers its own Exception unless it was declared
+ * `function &`. pIter is the Iterator at the END of an aggregate chain: php asks
+ * each getIterator() first, and the object it lands on is what refuses -- unless
+ * the aggregate itself, pAgg, has a handler of its own that walks by reference:
+ * WeakMap's, and ArrayObject's while getIterator() is not overridden (php never
+ * calls it then, whatever iterator class was set).
+ * Answers whether it refused; *pRc is the throw's status, which is PH7_OK after
+ * a catch that ran in place.
+ */
+static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_instance *pIter,sxi32 *pRc)
+{
+	static const char zIterMsg[] = "An iterator cannot be used with foreach by reference";
+	static const char zGenMsg[] = "You can only iterate a generator by-reference if it declared that it yields by-reference";
+	static const char *azIterMeth[] = { "rewind", "valid", "key", "current", "next" };
+	ph7_class *pArrIt;
+	int bRefGen = PH7_VmGeneratorYieldsByRef(pVm,pIter);
+	sxu32 n;
+	if( pAgg ){
+		ph7_class *pWm = PH7_VmExtractClass(pVm,"WeakMap",sizeof("WeakMap")-1,FALSE,0);
+		ph7_class *pAo = PH7_VmExtractClass(pVm,"ArrayObject",sizeof("ArrayObject")-1,FALSE,0);
+		ph7_class_method *pGet = PH7_ClassExtractMethod(pAgg->pClass,"getIterator",sizeof("getIterator")-1);
+		if( (pWm && pAgg->pClass == pWm) || (pAo && PH7_VmInstanceOf(pAgg->pClass,pAo)
+		 && pGet && (pGet->sFunc.iFlags & VM_FUNC_NATIVE)) ){
+			return 0;
+		}
+	}
+	if( bRefGen >= 0 ){
+		if( bRefGen ){
+			return 0;
+		}
+		*pRc = VmThrowFromVm(pVm,"Exception",zGenMsg,sizeof(zGenMsg)-1);
+		return 1;
+	}
+	pArrIt = PH7_VmExtractClass(pVm,"ArrayIterator",sizeof("ArrayIterator")-1,FALSE,0);
+	for( n = 0 ; pArrIt && PH7_VmInstanceOf(pIter->pClass,pArrIt) && n < SX_ARRAYSIZE(azIterMeth) ; n++ ){
+		ph7_class_method *pMeth = PH7_ClassExtractMethod(pIter->pClass,azIterMeth[n],SyStrlen(azIterMeth[n]));
+		if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			break;
+		}
+	}
+	if( n == SX_ARRAYSIZE(azIterMeth) ){
+		return 0;
+	}
+	*pRc = VmThrowFromVm(pVm,"Error",zIterMsg,sizeof(zIterMsg)-1);
+	return 1;
+}
+/*
  * OP_FOREACH_INIT: body moved verbatim from the OP_FOREACH_INIT arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -577,6 +629,11 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						"Cannot traverse an already closed generator",
 						(sxu32)sizeof("Cannot traverse an already closed generator")-1);
 					PH7_DISPATCH_ITER_THROW(rc)
+				}else if( pIteratorClass && PH7_VmInstanceOf(pThis->pClass,pIteratorClass)
+				 && (pStep->iFlags & PH7_4EACH_STEP_REF) && VmForeachRefScreen(&(*pVm),0,pThis,&rc) ){
+					SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+					pStep = 0;
+					PH7_DISPATCH_ITER_THROW(rc)
 				}else if( pIteratorClass && PH7_VmInstanceOf(pThis->pClass,pIteratorClass) ){
 					/* Iterator-based iteration: call rewind() */
 					ph7_class_method *pRewind;
@@ -660,7 +717,14 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							pAgg = pIterObj;
 							PH7_MemObjRelease(&sResult);
 						}
-						if( iterAggOk ){
+						if( iterAggOk && (pStep->iFlags & PH7_4EACH_STEP_REF)
+						 && VmForeachRefScreen(&(*pVm),pThis,pIterObj,&rc) ){
+							PH7_ClassInstanceUnref(pIterObj); /* the walk's ref */
+							if( pAggHold ){ PH7_ClassInstanceUnref(pAggHold); }
+							SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+							pStep = 0;
+							PH7_DISPATCH_ITER_THROW(rc)
+						}else if( iterAggOk ){
 							ph7_class_method *pRewind;
 							pStep->iFlags |= PH7_4EACH_STEP_ITERATOR|PH7_4EACH_STEP_FIRST;
 							pStep->xIter.pThis = pIterObj; /* ref taken in the walk */
