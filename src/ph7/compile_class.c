@@ -7179,6 +7179,96 @@ static sxi32 GenStateCheckVirtualDefaults(ph7_gen_state *pGen,ph7_class *pClass)
 	}
 	return SXRET_OK;
 }
+/* Does pTok spell zWord (case-insensitively)? */
+static int GenStateTokenIsWord(const SyToken *pTok,const char *zWord)
+{
+	sxu32 n = SyStrlen(zWord);
+	return pTok->sData.nByte == n && SyStrnicmp(pTok->sData.zString,zWord,n) == 0;
+}
+/*
+ * A trait `use`'s adaptation block, judged by php's grammar before anything in it
+ * is resolved (the traits it names need not exist for it to be wrong):
+ *   ref `as` [modifier] [name] `;`   |   T::m `insteadof` name {, name} `;`
+ * where ref is `m` or `T::m`. Reports the first token the grammar refuses and
+ * answers 1; 0 when the block is well formed. pEnd is the block's `}`.
+ */
+static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd,sxi32 *pRc)
+{
+	static const char *azMod[] = { "public","protected","private","static","abstract","final","readonly",0 };
+	*pRc = SXRET_OK;
+#define TA_WORD(T) ((T) < pEnd && ((T)->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && ((T)->nType & PH7_TK_OP) == 0)
+#define TA_IS(T,Z) ((T) < pEnd && GenStateTokenIsWord((T),(Z)))
+#define TA_FAIL(T,W) { if( pGen->bFatalHeld ){ pGen->bFatalArmed = 1; } \
+		*pRc = PH7_GenSyntaxError(pGen,(T) < pEnd ? (T) : PH7_ExprTokenInStream(pGen,pEnd),W); return 1; }
+	while( pIn < pEnd ){
+		int bAbs = 0;
+		sxu32 n;
+		/* The method reference: a name, or a qualified class name, `::` and a name */
+		if( !TA_WORD(pIn) && !(pIn->nType & PH7_TK_NSSEP) ){
+			TA_FAIL(pIn,0)
+		}
+		while( pIn < pEnd && (TA_WORD(pIn) || (pIn->nType & PH7_TK_NSSEP)) ){
+			pIn++;
+			if( pIn < pEnd && (pIn->nType & PH7_TK_NSSEP) == 0 && (pIn[-1].nType & PH7_TK_NSSEP) == 0 ){
+				break;
+			}
+		}
+		if( TA_IS(pIn,"::") ){
+			pIn++;
+			if( !TA_WORD(pIn) ){
+				TA_FAIL(pIn,0)
+			}
+			pIn++;
+			bAbs = 1;
+		}
+		if( TA_IS(pIn,"as") ){
+			pIn++;
+			for( n = 0 ; azMod[n] ; n++ ){
+				if( TA_IS(pIn,azMod[n]) ){
+					break;
+				}
+			}
+			if( azMod[n] ){
+				pIn++;
+				if( TA_WORD(pIn) ){
+					pIn++;
+				}
+			}else if( TA_WORD(pIn) ){
+				pIn++;
+			}else{
+				TA_FAIL(pIn,0)
+			}
+		}else if( bAbs && TA_IS(pIn,"insteadof") ){
+			pIn++;
+			for(;;){
+				if( !TA_WORD(pIn) && !(pIn < pEnd && (pIn->nType & PH7_TK_NSSEP)) ){
+					TA_FAIL(pIn,0)
+				}
+				while( pIn < pEnd && (TA_WORD(pIn) || (pIn->nType & PH7_TK_NSSEP)) ){
+					pIn++;
+					if( pIn < pEnd && (pIn->nType & PH7_TK_NSSEP) == 0 && (pIn[-1].nType & PH7_TK_NSSEP) == 0 ){
+						break;
+					}
+				}
+				if( pIn < pEnd && (pIn->nType & PH7_TK_COMMA) ){
+					pIn++;
+					continue;
+				}
+				break;
+			}
+		}else{
+			TA_FAIL(pIn,bAbs ? "\"as\"" : "\"::\"")
+		}
+		if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 ){
+			TA_FAIL(pIn,"\";\"")
+		}
+		pIn++;
+	}
+#undef TA_WORD
+#undef TA_IS
+#undef TA_FAIL
+	return 0;
+}
 static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	SyString *pAnonName,SyToken **ppArgStart,SyToken **ppArgEnd)
 {
@@ -7592,8 +7682,12 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
 					if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
 						SyBlobRelease(&sResolved);
-						rc = PH7_GenCompileError(pGen,E_PARSE,nUseLine,
-							"Expected trait name after 'use' inside class '%z'",pName);
+						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
+						if( pGen->bFatalHeld ){
+							pGen->bFatalArmed = 1;
+						}
+						rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+						(void)nUseLine;
 						if( rc == SXERR_ABORT ){
 							return SXERR_ABORT;
 						}
@@ -7634,6 +7728,14 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBlock);
 					sUse.pResolvStart = pGen->pIn;
 					sUse.pResolvEnd = pBlock;
+					if( GenStateTraitAdaptationsFail(pGen,pGen->pIn,pBlock,&rc) ){
+						if( rc == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+						/* A block the grammar refused is not applied: what its rules
+						 * would say when resolved is not php's to say */
+						sUse.pResolvStart = sUse.pResolvEnd = 0;
+					}
 					if( pBlock < pGen->pEnd ){
 						pGen->pIn = &pBlock[1]; /* Skip past '}' */
 					}else{
@@ -8693,8 +8795,12 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
 					if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
 						SyBlobRelease(&sResolved);
-						rc = PH7_GenCompileError(pGen,E_PARSE,nUseLine,
-							"Expected trait name after 'use' inside trait '%z'",pName);
+						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
+						if( pGen->bFatalHeld ){
+							pGen->bFatalArmed = 1;
+						}
+						rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+						(void)nUseLine;
 						if( rc == SXERR_ABORT ){
 							return SXERR_ABORT;
 						}
@@ -8732,6 +8838,14 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 					PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBlock);
 					sUse.pResolvStart = pGen->pIn;
 					sUse.pResolvEnd = pBlock;
+					if( GenStateTraitAdaptationsFail(pGen,pGen->pIn,pBlock,&rc) ){
+						if( rc == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+						/* A block the grammar refused is not applied: what its rules
+						 * would say when resolved is not php's to say */
+						sUse.pResolvStart = sUse.pResolvEnd = 0;
+					}
 					if( pBlock < pGen->pEnd ){
 						pGen->pIn = &pBlock[1]; /* Skip past '}' */
 					}else{
