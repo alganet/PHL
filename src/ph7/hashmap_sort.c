@@ -792,6 +792,9 @@ PH7_PRIVATE sxi32 PH7_HashmapUserCmp(ph7_context *pCtx,ph7_value *pCallback,ph7_
 		*pCmp = -1; /* a failed dispatch compares unequal */
 	}else{
 		if( (sResult.iFlags & MEMOBJ_INT) == 0 ){
+			/* php reads the answer with zval_get_long: a float outside the
+			 * int range is its cast warning, once per comparison */
+			PH7_MemObjWarnIntCast(&sResult);
 			PH7_MemObjToInteger(&sResult);
 		}
 		*pCmp = (sResult.x.iVal < 0) ? -1 : (sResult.x.iVal > 0 ? 1 : 0);
