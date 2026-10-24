@@ -1883,6 +1883,9 @@ struct ph7_generator
 	ph7_value sYieldValue;    /* Last yielded value (for current()) */
 	ph7_value sYieldKey;      /* Last yielded key (for key()) */
 	sxi64 iImplicitKey;       /* Auto-increment key counter */
+	sxu32 nYieldIdx;          /* A `function &` generator: the slot the last value was
+	                           * yielded FROM, which a by-reference foreach binds to;
+	                           * SXU32_HIGH when it yielded no variable. */
 	sxu8 bAtFirstYield;       /* php's ZEND_GENERATOR_AT_FIRST_YIELD: set when the
 	                           * PRIMING run suspends, cleared by every resume after
 	                           * it. It is the whole of php's rewind rule — a
@@ -8763,6 +8766,7 @@ PH7_PRIVATE sxi32 VmCtxThrowNamedHole(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_class
 PH7_PRIVATE ph7_generator * VmGeneratorExtractCtx(ph7_vm *pVm, ph7_value *pGenObj);
 PH7_PRIVATE int PH7_VmGeneratorIsClosed(ph7_vm *pVm, ph7_class_instance *pThis);
 PH7_PRIVATE int PH7_VmGeneratorYieldsByRef(ph7_vm *pVm, ph7_class_instance *pThis);
+PH7_PRIVATE sxu32 PH7_VmGeneratorYieldSlot(ph7_vm *pVm, ph7_class_instance *pThis);
 PH7_PRIVATE sxi32 PH7_VmGeneratorPrime(ph7_vm *pVm, ph7_class_instance *pThis);
 PH7_PRIVATE ph7_exec_ctx * VmNewExecCtx(ph7_vm *pVm, ph7_vm_func *pFunc);
 PH7_PRIVATE ph7_generator * VmNewGenerator(ph7_vm *pVm, ph7_exec_ctx *pCtx);

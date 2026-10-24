@@ -3208,6 +3208,7 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	SyToken *pTmp, *pSplit;
 	sxi32 iP1 = 0; /* 1 if value present */
 	sxi32 iP2 = 0; /* 1 if key => value */
+	sxi32 iValFlags = 0; /* the value operand's compile flags */
 	GenBlock *pBlock;
 	sxi32 rc;
 	(void)iCompileFlag;
@@ -3224,6 +3225,11 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	}
 	if( pBlock ){
 		((ph7_vm_func *)pBlock->pUserData)->iFlags |= VM_FUNC_GENERATOR;
+		/* A `function &` generator yields its value BY REFERENCE: the operand is
+		 * fetched the way a by-reference `return` fetches its own. */
+		if( ((ph7_vm_func *)pBlock->pUserData)->iFlags & VM_FUNC_REF_RETURN ){
+			iValFlags = EXPR_FLAG_RETURN_REF;
+		}
 	}   /* (outside every function: PH7_CompileYield refuses it once the operand is read) */
 	/* pGen->pIn points to 'yield' keyword, skip it */
 	pGen->pIn++;
@@ -3273,17 +3279,22 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		pGen->pIn = pSplit + 1; /* Skip '=>' */
 		pGen->pEnd = pTmp;
-		rc = PH7_CompileExpr(pGen, 0, 0);
+		pGen->bRetNotVar = 0;
+		rc = PH7_CompileExpr(pGen, iValFlags, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		iP1 = 1;
 		iP2 = 1;
 	}else{
 		/* yield $value */
-		rc = PH7_CompileExpr(pGen, 0, 0);
+		pGen->bRetNotVar = 0;
+		rc = PH7_CompileExpr(pGen, iValFlags, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		if( rc != SXERR_EMPTY ){
 			iP1 = 1;
 		}
+	}
+	if( iP1 && iValFlags && pGen->bRetNotVar ){
+		iP2 |= 2;
 	}
 	pGen->pEnd = pTmp;
 	PH7_VmEmitInstr(pGen->pVm, PH7_OP_YIELD, iP1, iP2, 0, 0);

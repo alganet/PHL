@@ -244,9 +244,19 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						PH7_DISPATCH_ITER_RC(rc,0)
 					}
 				}
-				pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
-				if( pValue ){
-					PH7_MemObjStore(&sResult,pValue);
+				if( (pStep->iFlags & PH7_4EACH_STEP_REF) && PH7_VmGeneratorYieldsByRef(&(*pVm),pThis) > 0 ){
+					/* A `function &` generator: current() has run it to its yield, and the
+					 * variable it yielded is what the loop variable becomes. */
+					nBindSlot = PH7_VmGeneratorYieldSlot(&(*pVm),pThis);
+				}
+				if( nBindSlot != SXU32_HIGH ){
+					PH7_VmBindVarSlot(&(*pVm),pFrameLocal,SyStringData(&pInfo->sValue),
+						SyStringLength(&pInfo->sValue),nBindSlot);
+				}else{
+					pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
+					if( pValue ){
+						PH7_MemObjStore(&sResult,pValue);
+					}
 				}
 				PH7_MemObjRelease(&sResult);
 			}

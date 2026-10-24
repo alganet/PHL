@@ -4718,6 +4718,7 @@ PH7_PRIVATE ph7_generator * VmNewGenerator(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	SyZero(pGen, sizeof(ph7_generator));
 	pGen->pCtx = pCtx;
 	pGen->iImplicitKey = 0;
+	pGen->nYieldIdx = SXU32_HIGH;
 	PH7_MemObjInit(pVm, &pGen->sYieldValue);
 	PH7_MemObjInit(pVm, &pGen->sYieldKey);
 	/* Link the generator back to the exec context */
@@ -4843,6 +4844,12 @@ PH7_PRIVATE int PH7_VmGeneratorYieldsByRef(ph7_vm *pVm, ph7_class_instance *pThi
 		return -1;
 	}
 	return pGen->pCtx && pGen->pCtx->pFunc && (pGen->pCtx->pFunc->iFlags & VM_FUNC_REF_RETURN) ? 1 : 0;
+}
+/* The slot a `function &` generator's current value was yielded from, or SXU32_HIGH. */
+PH7_PRIVATE sxu32 PH7_VmGeneratorYieldSlot(ph7_vm *pVm, ph7_class_instance *pThis)
+{
+	ph7_generator *pGen = VmGeneratorFromInstance(pVm, pThis);
+	return pGen ? pGen->nYieldIdx : SXU32_HIGH;
 }
 /*
  * Generator::rewind() — start if CREATED, no-op otherwise.

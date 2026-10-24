@@ -6438,7 +6438,9 @@ case PH7_OP_MATCH: {
  * OP_YIELD P1 P2 *
  *  Yield a value from a generator function.
  *  P1=1 if value on stack, P1=0 for bare yield.
- *  P2=1 if key=>value syntax (key below value on stack).
+ *  P2 bit 1 if key=>value syntax (key below value on stack).
+ *  P2 bit 2 if the function returns by reference and the compiler saw no
+ *  variable in the value (EXPR_FLAG_RETURN_REF).
  */
 case PH7_OP_YIELD: {
 	ph7_generator *pGen;
@@ -6456,7 +6458,19 @@ case PH7_OP_YIELD: {
 		goto Exception;
 	}
 	pGen = (ph7_generator *)pVm->pActiveCtx->pPrivate;
-	if( pInstr->iP2 ){
+	pGen->nYieldIdx = SXU32_HIGH;
+	if( pInstr->iP1 && pVm->pActiveCtx->pFunc && (pVm->pActiveCtx->pFunc->iFlags & VM_FUNC_REF_RETURN) ){
+		/* A `function &` generator hands out the VARIABLE it yields, and php says
+		 * so when there is none -- a literal, a temporary, a by-value call --
+		 * whoever walks it and however. A bare `yield` has nothing to say. */
+		if( (pInstr->iP2 & 2) || pTos->nIdx == SXU32_HIGH ){
+			PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
+				"Only variable references should be yielded by reference");
+		}else{
+			pGen->nYieldIdx = pTos->nIdx;
+		}
+	}
+	if( pInstr->iP2 & 1 ){
 		/* yield $key => $value: value on top, key below */
 #ifdef UNTRUST
 		if( pTos < &pStack[1] ) goto Abort;
