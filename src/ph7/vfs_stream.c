@@ -4425,6 +4425,7 @@ typedef struct fprintf_data fprintf_data;
 struct fprintf_data
 {
 	io_private *pIO;        /* IO stream */
+	SyBlob sOut;            /* the formatted string, written ONCE when it is whole */
 	ph7_int64 nCount;       /* Total bytes FORMATTED (php's answer, not the bytes
 	                         * the device took: php builds the whole string, writes
 	                         * it once and returns its length whatever the write
@@ -4439,31 +4440,35 @@ struct fprintf_data
 /*
  * Callback [i.e: Formatted input consumer] for the fprintf function.
  */
+static void fprintfFlush(ph7_context *pCtx,fprintf_data *pFdata);
 static int fprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *pUserData)
 {
 	fprintf_data *pFdata = (fprintf_data *)pUserData;
-	ph7_int64 n;
-	if( pFdata->bNoWriter ){
-		/* Nowhere to put it, and php builds the string anyway: its fprintf()
-		 * formats first and writes once, so the LENGTH it answers is the same
-		 * whether the stream took the bytes or refused them all. Counting
-		 * without writing is what keeps `fprintf($dir, "a%sb", "q")` at 3
-		 * rather than the first chunk's 1. */
-		pFdata->nCount += nLen;
+	if( zInput == 0 ){
+		/* the format is whole: write it now, ahead of the throw that follows */
+		fprintfFlush(pCtx,pFdata);
 		return PH7_OK;
 	}
-	/* Write the formatted data */
-	n = PH7_StreamWrite(pFdata->pIO,(const void *)zInput,nLen);
+	/* php's fprintf() formats the whole string first and writes it once, so
+	 * a warning a conversion raises comes out before any of the bytes, and the
+	 * LENGTH it answers is the same whether the stream took them or refused
+	 * them all -- `fprintf($dir, "a%sb", "q")` is 3 */
 	pFdata->nCount += nLen;
-	if( n < 0 ){
-		SockReportWriteFailure(pCtx,pFdata->pIO,nLen);
-		/* Nothing more can reach the device; stop, and let the caller answer.
-		 * Propagating this as a THROW status aborted the whole script -- a
-		 * failed fprintf() ended the program where php returns a number. */
-		pFdata->bIoErr = 1;
-		return SXERR_ABORT;
+	if( !pFdata->bNoWriter ){
+		SyBlobAppend(&pFdata->sOut,(const void *)zInput,(sxu32)nLen);
 	}
 	return PH7_OK;
+}
+/* Write what the format produced, once; a refused write is reported and the
+ * length is still the formatted one. */
+static void fprintfFlush(ph7_context *pCtx,fprintf_data *pFdata)
+{
+	sxu32 nLen = SyBlobLength(&pFdata->sOut);
+	if( nLen > 0 && PH7_StreamWrite(pFdata->pIO,SyBlobData(&pFdata->sOut),(ph7_int64)nLen) < 0 ){
+		SockReportWriteFailure(pCtx,pFdata->pIO,(ph7_int64)nLen);
+		pFdata->bIoErr = 1;
+	}
+	SyBlobReset(&pFdata->sOut);
 }
 /*
  * int fprintf(resource $handle,string $format[,mixed $args [, mixed $... ]])
@@ -4538,7 +4543,11 @@ PH7_PRIVATE int PH7_builtin_fprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 	sFdata.bNoWriter = StreamRefuseUnwritable(pCtx,pDev);
 	/* Format the string */
 	{
-	sxi32 rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,nArg - 1,&apArg[1],(void *)&sFdata,FALSE);
+	sxi32 rcv;
+	SyBlobInit(&sFdata.sOut,&pCtx->pVm->sAllocator);
+	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,nArg - 1,&apArg[1],(void *)&sFdata,FALSE);
+	fprintfFlush(pCtx,&sFdata);
+	SyBlobRelease(&sFdata.sOut);
 	/* Return total number of bytes written */
 	ph7_result_int64(pCtx,sFdata.nCount);
 	/* A %s argument that could not be coerced raised php's Error mid-format; the
@@ -4640,7 +4649,11 @@ PH7_PRIVATE int PH7_builtin_vfprintf(ph7_context *pCtx,int nArg,ph7_value **apAr
 	sFdata.bNoWriter = StreamRefuseUnwritable(pCtx,pDev);
 	/* Format the string */
 	{
-	sxi32 rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sFdata,TRUE);
+	sxi32 rcv;
+	SyBlobInit(&sFdata.sOut,&pCtx->pVm->sAllocator);
+	rcv = PH7_InputFormat(fprintfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sFdata,TRUE);
+	fprintfFlush(pCtx,&sFdata);
+	SyBlobRelease(&sFdata.sOut);
 	/* Return total number of bytes written*/
 	ph7_result_int64(pCtx,sFdata.nCount);
 	SySetRelease(&sArg);

@@ -984,9 +984,13 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
     }
  }/* for(;;) */
 	if( pThrowArg ){
-		/* The format ran to completion and its output is out; raise php's Error
-		 * now. `printf("A[%s]B", new P())` prints "A[]B" and THEN throws, while
-		 * sprintf()'s finished result is simply discarded by the unwind. */
+		/* The format ran to completion; its output goes out and THEN php's Error
+		 * is raised. `printf("A[%s]B", new P())` prints "A[]B" and then throws,
+		 * while sprintf()'s finished result is simply discarded by the unwind.
+		 * A consumer that holds its text until the format is whole is told the
+		 * format IS whole (zInput 0) first -- the throw runs any in-place catch,
+		 * whose own output has to come after this text. */
+		xConsumer(pCtx,0,0,pUserData);
 		PH7_MemObjRelease(&sScratch);
 		return PH7_MemObjToStringUV(pThrowArg);
 	}
@@ -1005,6 +1009,9 @@ static int sprintfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *p
 	 * result append is surfaced (the builtin raises a fatal); returning the
 	 * non-OK rc also stops the format loop. */
 	sxi32 *pRc = (sxi32 *)pUserData;
+	if( zInput == 0 ){
+		return PH7_OK; /* the format is whole; the result already holds it */
+	}
 	*pRc = ph7_result_string(pCtx,zInput,nLen);
 	return *pRc;
 }
@@ -1075,14 +1082,35 @@ PH7_PRIVATE int PH7_builtin_sprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 /*
  * Callback [i.e: Formatted input consumer] of the printf function.
  */
+typedef struct printf_data printf_data;
+struct printf_data {
+	SyBlob sOut;          /* the formatted string, output ONCE when it is whole */
+	ph7_int64 nCounter;   /* its length, printf()'s answer */
+};
 static int printfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *pUserData)
 {
-	ph7_int64 *pCounter = (ph7_int64 *)pUserData;
-	/* Call the VM output consumer directly */
-	ph7_context_output(pCtx,zInput,nLen);
-	/* Increment counter */
-	*pCounter += nLen;
+	printf_data *pData = (printf_data *)pUserData;
+	if( zInput == 0 ){
+		/* the format is whole: write it now, ahead of the throw that follows */
+		if( SyBlobLength(&pData->sOut) > 0 ){
+			ph7_context_output(pCtx,(const char *)SyBlobData(&pData->sOut),(int)SyBlobLength(&pData->sOut));
+		}
+		SyBlobReset(&pData->sOut);
+		return PH7_OK;
+	}
+	/* php's printf() formats the whole string and only then writes it, so a
+	 * warning a conversion raises ("The float NAN is not representable as an
+	 * int") comes out before any of the text */
+	SyBlobAppend(&pData->sOut,zInput,(sxu32)nLen);
+	pData->nCounter += nLen;
 	return PH7_OK;
+}
+static void printfFlush(ph7_context *pCtx,printf_data *pData)
+{
+	if( SyBlobLength(&pData->sOut) > 0 ){
+		ph7_context_output(pCtx,(const char *)SyBlobData(&pData->sOut),(int)SyBlobLength(&pData->sOut));
+	}
+	SyBlobRelease(&pData->sOut);
 }
 /*
  * int64 printf(string $format[,mixed $args[,mixed $... ]])
@@ -1096,7 +1124,7 @@ static int printfConsumer(ph7_context *pCtx,const char *zInput,int nLen,void *pU
 PH7_PRIVATE int PH7_builtin_printf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	sxi32 rcFmt;
-	ph7_int64 nCounter = 0;
+	printf_data sData;
 	const char *zFormat;
 	int nLen;
 	if( nArg < 1 ){
@@ -1133,9 +1161,12 @@ PH7_PRIVATE int PH7_builtin_printf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 	}
 	/* Format the string */
-	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&nCounter,FALSE);
+	SyBlobInit(&sData.sOut,&pCtx->pVm->sAllocator);
+	sData.nCounter = 0;
+	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,nArg,apArg,(void *)&sData,FALSE);
+	printfFlush(pCtx,&sData);
 	/* Return the length of the outputted string */
-	ph7_result_int64(pCtx,nCounter);
+	ph7_result_int64(pCtx,sData.nCounter);
 	/* A %s argument that could not be coerced raised php's Error mid-format. The
 	 * format still ran and the output/result still happened (php does exactly
 	 * that), so report the throw last. */
@@ -1157,7 +1188,7 @@ PH7_PRIVATE int PH7_builtin_printf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 PH7_PRIVATE int PH7_builtin_vprintf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	sxi32 rcFmt;
-	ph7_int64 nCounter = 0;
+	printf_data sData;
 	const char *zFormat;
 	ph7_hashmap *pMap;
 	SySet sArg;
@@ -1205,11 +1236,14 @@ PH7_PRIVATE int PH7_builtin_vprintf(ph7_context *pCtx,int nArg,ph7_value **apArg
 	/* Extract arguments from the hashmap */
 	n = PH7_HashmapValuesToSet(pMap,&sArg);
 	/* Format the string */
-	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&nCounter,TRUE);
+	SyBlobInit(&sData.sOut,&pCtx->pVm->sAllocator);
+	sData.nCounter = 0;
+	rcFmt = PH7_InputFormat(printfConsumer,pCtx,zFormat,nLen,n,(ph7_value **)SySetBasePtr(&sArg),(void *)&sData,TRUE);
+	printfFlush(pCtx,&sData);
 	/* Release the container */
 	SySetRelease(&sArg);
 	/* Return the length of the outputted string */
-	ph7_result_int64(pCtx,nCounter);
+	ph7_result_int64(pCtx,sData.nCounter);
 	/* A %s argument that could not be coerced raised php's Error mid-format. The
 	 * format still ran and the output/result still happened (php does exactly
 	 * that), so report the throw last. */
