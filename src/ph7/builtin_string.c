@@ -4619,15 +4619,14 @@ PH7_PRIVATE int PH7_builtin_nl2br(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}else{
 			ph7_result_string(pCtx,"<br>",(int)sizeof("<br>")-1);
 		}
-		zCur = zIn;
-		/* Append trailing line */
-		while( zIn < zEnd && (zIn[0] == '\n'  || zIn[0] == '\r') ){
+		/* The break itself: one "\r\n" or "\n\r" pair, or a single "\n" or
+		 * "\r" -- php pairs two DIFFERENT newline bytes only, so "\n\n" is two
+		 * breaks and each gets its own <br />. */
+		zCur = zIn++;
+		if( zIn < zEnd && (zIn[0] == '\n' || zIn[0] == '\r') && zIn[0] != zCur[0] ){
 			zIn++;
 		}
-		if( zCur < zIn ){
-			/* Output chunk verbatim */
-			ph7_result_string(pCtx,zCur,(int)(zIn-zCur));
-		}
+		ph7_result_string(pCtx,zCur,(int)(zIn-zCur));
 	}
 	return PH7_OK;
 }
