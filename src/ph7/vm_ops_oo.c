@@ -2086,13 +2086,17 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						pVm->pRefTargetThis = 0;
 						pVm->pRefTargetStaticAttr = 0;
 						PH7_ClassInstanceUnref(pThis);
-					}else if( pObjAttr && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_SET) ){
+					}else if( pObjAttr && (pObjAttr->pAttr->iFlags & (PH7_CLASS_ATTR_NATIVE_SET|PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
+					 && ((pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_SET)
+					  || !VmHookGuardHeld(pVm,(void *)pThis,pObjAttr->pAttr)) ){
 						/* `$i->f =& $x`: php REFUSES to make a handler-backed property
 						 * the target of a reference — there is no slot to rebind, and
 						 * every write through the alias would skip the conversion the
 						 * handler is there to do. PHL rebound the slot instead, so
 						 * `$x = 2.5` afterwards wrote 2.5 microseconds-free into the
-						 * interval. */
+						 * interval. A HOOKED property is refused the same way (php
+						 * routes it through the same handler) -- except from inside
+						 * one of its own hooks, where `$this->p` is the backing store. */
 						SyBlob sErrMsg;
 						SyBlobInit(&sErrMsg,&pVm->sAllocator);
 						SyBlobAppend(&sErrMsg,"Cannot assign by reference to overloaded object",
@@ -2163,12 +2167,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								PH7_ClassInstanceUnref(pThis);
 								VM_EXIT_BREAK;
 							}
-							if( bSubscriptW ){
-								/* Subscript write base ($o->m[] = v, $o->m[$k] = v):
-								 * php's catchable Error, with or without a set hook
-								 * (only a by-ref `&get` hook would allow it — a loud
-								 * compile error in PHL). The op completes benignly with
-								 * a null temp; the fetch-point router lands the throw. */
+							if( bSubscriptW || (VmMemberFetchIsRefSource(pInstr) && pInstr->bRefSrc == 1) ){
+								/* Subscript write base ($o->m[] = v, $o->m[$k] = v), or the
+								 * SOURCE of a reference (`$r =& $o->m`, `[&$o->m]`, a
+								 * by-reference foreach over it; bRefSrc 1 -- the CONTAINER of
+								 * a write, `$o->m->x = v`, reads through the get hook):
+								 * php's catchable Error, with
+								 * or without a set hook (only a by-ref `&get` hook would allow
+								 * it — a loud compile error in PHL). The op completes benignly
+								 * with a null temp; the fetch-point router lands the throw. */
 								SyBlob sErrMsg;
 								SyBlobInit(&sErrMsg,&pVm->sAllocator);
 								SyBlobFormat(&sErrMsg,"Indirect modification of %z::$%z is not allowed",
