@@ -7120,6 +7120,7 @@ PH7_PRIVATE int PH7_VmIsAutoGlobal(const char *zName,sxu32 nByte);
 /* The engine's two NON-refusing offset rules, shared with the native ArrayAccess
  * classes: a RESOURCE key warns and is rewritten in place to its integer id, and a
  * NULL key deprecates and then folds to the "" key (the caller falls through). */
+PH7_PRIVATE int PH7_VmFloatKeyLossy(ph7_vm *pVm,ph7_value *pKey);
 PH7_PRIVATE void PH7_VmOffsetResourceWarn(ph7_vm *pVm,ph7_value *pKey);
 PH7_PRIVATE int PH7_VmNullOffsetDeprecate(ph7_vm *pVm,ph7_value *pKey);
 /* Wording modes for PH7_VmArrayKeyArg(): the RULES are the engine's subscript

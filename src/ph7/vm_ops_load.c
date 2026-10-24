@@ -323,6 +323,38 @@ static int VmOffsetTypeRejected(ph7_vm *pVm,ph7_value *pKey,int iCtx,SyBlob *pMs
 	return TRUE;
 }
 /*
+ * php reads a FLOAT array key with zend_dval_to_lval_safe, the operators' rule:
+ * out of the int range it is the cast WARNING and the wrapped int (INF is 0,
+ * 1e20 is 7766279631452241920) -- the key is rewritten to that int here -- and
+ * only a float that fits and is not integral, or NaN, is the deprecation the
+ * scope policy refuses. Answers TRUE for that lossy case.
+ */
+PH7_PRIVATE int PH7_VmFloatKeyLossy(ph7_vm *pVm,ph7_value *pKey)
+{
+#ifndef PH7_OMIT_FLOATING_POINT
+	double r;
+	SXUNUSED(pVm); /* the warning goes to the key's own VM */
+	if( pKey == 0 || (pKey->iFlags & MEMOBJ_REAL) == 0 ){
+		return FALSE;
+	}
+	r = (double)pKey->rVal;
+	if( r != r ){
+		PH7_MemObjWarnIntCast(pKey);
+		return TRUE;
+	}
+	if( !PH7_RealFitsInt64(r) ){
+		PH7_MemObjWarnIntCast(pKey);
+		PH7_MemObjToInteger(pKey);
+		return FALSE;
+	}
+	return r != (double)(sxi64)r;
+#else
+	SXUNUSED(pVm);
+	SXUNUSED(pKey);
+	return FALSE;
+#endif
+}
+/*
  * php's other half of the offset-type rules: a RESOURCE offset is accepted, with
  * `Warning: Resource ID#N used as offset, casting to integer (N)`, and the key
  * becomes that integer. Rewrites pKey in place so the normal integer-key path
@@ -414,8 +446,7 @@ PH7_PRIVATE sxi32 PH7_VmArrayKeyArg(ph7_context *pCtx,ph7_value *pKey,int iWordi
 		return rc;
 	}
 	PH7_VmOffsetResourceWarn(pVm,pKey);
-	if( (pKey->iFlags & MEMOBJ_REAL)
-	 && pKey->rVal != (ph7_real)(sxi64)pKey->rVal ){
+	if( PH7_VmFloatKeyLossy(pVm,pKey) ){
 		/* php DEPRECATES the lossy float and truncates; PHL rejects it, here as
 		 * everywhere else (the scope policy) — and with the SAME message `$a[5.7]` gives, so
 		 * the builtin and the subscript stay one rule. */
@@ -621,8 +652,7 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				PH7_THROW_ROUTE_MIDEXPR(rc)
 			}
 			PH7_VmOffsetResourceWarn(&(*pVm),pKey);
-			if( (pKey->iFlags & MEMOBJ_REAL)
-			 && pKey->rVal != (ph7_real)(sxi64)pKey->rVal ){
+			if( PH7_VmFloatKeyLossy(&(*pVm),pKey) ){
 				sxi32 rcSc;
 				const char *zErr = "Cannot access offset of type float on array";
 				PH7_MemObjRelease(pKey);
@@ -2417,9 +2447,9 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		/* A lossy-FLOAT subscript stays a rejected TypeError on a READ or WRITE
 		 * (iP2 0/1) — the recorded non-deprecated-surface policy; the lenient
 		 * contexts (isset/empty/??/unset) truncate quietly as php's value does. */
-		if( (iP2 == 0 || iP2 == 1)
-		 && (pIdx->iFlags & MEMOBJ_REAL)
-		 && pIdx->rVal != (ph7_real)(sxi64)pIdx->rVal ){
+		/* The out-of-range cast warning is php's in EVERY context, isset() and
+		 * unset() included; only the read/write refuses the lossy case. */
+		if( PH7_VmFloatKeyLossy(&(*pVm),pIdx) && (iP2 == 0 || iP2 == 1) ){
 			SyBlob sErrMsg;
 			SyBlobInit(&sErrMsg,&pVm->sAllocator);
 			SyBlobAppend(&sErrMsg,"Cannot access offset of type float on array",
@@ -2736,8 +2766,7 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 						 * literal key still rejects with a TypeError — the recorded
 						 * non-deprecated-surface policy, same as the subscript site. */
 						int bNull = (pEntry->iFlags & MEMOBJ_NULL) != 0;
-						int bLossyFloat = (pEntry->iFlags & MEMOBJ_REAL) != 0
-							&& pEntry->rVal != (ph7_real)(sxi64)pEntry->rVal;
+						int bLossyFloat = PH7_VmFloatKeyLossy(&(*pVm),pEntry);
 						if( bNull ){
 							PH7_VmNullOffsetDeprecate(&(*pVm),pEntry);
 						}else if( bLossyFloat ){
