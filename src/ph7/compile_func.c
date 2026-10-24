@@ -2525,13 +2525,10 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
 		return SXERR_SYNTAX;
 	}
 	if( rc == SXERR_SYNTAX ){
-		if( pGen->pIn < pGen->pEnd ){
-			PH7_GenCompileError(pGen, E_PARSE, pGen->pIn->nLine,
-				"syntax error, unexpected token \"%z\" in return type declaration",
-				&pGen->pIn->sData);
-		}else{
-			PH7_GenCompileError(pGen, E_PARSE, nLine,
-				"syntax error, unexpected end of file in return type declaration");
+		/* No type where one must stand (`): ;`, `): {`, `): ?{`): php's parser
+		 * names the token, and wants nothing it could name in particular */
+		if( PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0) == SXERR_ABORT ){
+			return SXERR_ABORT;
 		}
 		return SXERR_SYNTAX;
 	}
