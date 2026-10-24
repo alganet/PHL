@@ -2188,11 +2188,13 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * pCur->pNext is the backward link (previous node in iteration order).
 	 * If pCur is NULL (offset == nEntry), the anchor is the last node. */
 	pInsertAfter = (pCur != 0) ? pCur->pNext : pSrc->pLast;
-	/* Remove nodes in the splice range and copy them to the result array */
+	/* Remove nodes in the splice range and copy them to the result array: a
+	 * string key goes with its element, an integer one is renumbered from 0
+	 * (php's array_splice(["x"=>1,5=>2],0,2) answers ["x"=>1,0=>2]) */
 	pMap = (ph7_hashmap *)pArray->x.pOther;
 	for( i = 0 ; i < iLength && pCur ; i++ ){
 		pPrev = pCur->pPrev;
-		rc = HashmapInsertNode(pMap,pCur,FALSE);
+		rc = HashmapInsertNode(pMap,pCur,pCur->iType != HASHMAP_INT_NODE);
 		PH7_HashmapUnlinkNode(pCur,TRUE);
 		if( rc != SXRET_OK ){
 			break;
