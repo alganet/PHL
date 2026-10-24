@@ -2649,6 +2649,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD)
 			&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_USE ){
 				sxu32 nLineLocal = pGen->pIn->nLine;
+				int iUseAt;
 				/* Closure,record environment variable */
 				pGen->pIn++;
 				if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
@@ -2658,12 +2659,30 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 					}
 				}
 				pGen->pIn++; /* Jump the left parenthesis or any other unexpected token */
-				/* Compile until we hit the first closing parenthesis */
+				/* Compile until we hit the first closing parenthesis. php's
+				 * lexical_var_list: entries separated by single commas, one trailing
+				 * comma allowed, never empty -- and its parse error names what it
+				 * wanted where the list went wrong (iUseAt: 0 before the first entry,
+				 * 1 after a comma, 2 after an entry). */
+				iUseAt = 0;
 				while( pGen->pIn < pGen->pEnd ){
 					int iFlagsLocal = 0;
 					if( pGen->pIn->nType & PH7_TK_RPAREN ){
+						if( iUseAt == 0 ){
+							rc = PH7_GenSyntaxError(pGen,pGen->pIn,"variable or \"&\" or token \"&\"");
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
 						pGen->pIn++; /* Jump the closing parenthesis */
 						break;
+					}
+					if( iUseAt == 2 ){
+						if( (pGen->pIn->nType & PH7_TK_COMMA) == 0 ){
+							rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\")\"");
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+						pGen->pIn++;
+						iUseAt = 1;
+						continue;
 					}
 					nLineLocal = pGen->pIn->nLine;
 					if( pGen->pIn->nType & PH7_TK_AMPER ){
@@ -2674,20 +2693,10 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 					}
 					if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 || &pGen->pIn[1] >= pGen->pEnd
 						|| (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-							rc = PH7_GenCompileError(pGen,E_PARSE,nLineLocal,
-								"Closure: Unexpected token. Expecting a variable name");
-							if( rc == SXERR_ABORT ){
-								return SXERR_ABORT;
-							}
-							/* Find the closing parenthesis */
-							while( (pGen->pIn < pGen->pEnd) && (pGen->pIn->nType & PH7_TK_RPAREN) == 0 ){
-								pGen->pIn++;
-							}
-							if(pGen->pIn < pGen->pEnd){
-								pGen->pIn++;
-							}
-							break;
-							/* TICKET 1433-95: No need for the else block below.*/
+							rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+								iFlagsLocal ? "variable"
+								: (iUseAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\""));
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					}else{
 						SyString *pNameLocal;
 						char *zDup;
@@ -2749,11 +2758,8 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 							 return SXERR_ABORT;
 						}
 					}
-					pGen->pIn += 2; /* $ + variable name or any other unexpected token */
-					while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA /*','*/) ){
-						/* Ignore trailing commas */
-						pGen->pIn++;
-					}
+					pGen->pIn += 2; /* $ + variable name */
+					iUseAt = 2;
 				}
 				{
 					/* ...and once the list is read, an import a parameter already

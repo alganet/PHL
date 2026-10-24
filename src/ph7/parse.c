@@ -744,19 +744,35 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			{
 				SyToken *pUse = pIn;
 				int bClosed = 0;
+				/* What php wanted where it stopped: a variable or `&` before the first
+				 * entry, a variable after an `&`, and `)` after an entry or a comma
+				 * (a trailing comma is allowed). The empty list is the compiler's to
+				 * refuse. */
+				int iAt = 0, bAmp = 0;
+				const char *zWant = "\")\"";
 				while( pUse < pEnd ){
 					if( pUse->nType & PH7_TK_RPAREN ){ bClosed = 1; break; }
-					if( pUse->nType & (PH7_TK_DOLLAR|PH7_TK_COMMA|PH7_TK_AMPER|PH7_TK_ID|PH7_TK_KEYWORD) ){
-						pUse++;
+					if( iAt == 2 ){
+						if( pUse->nType & PH7_TK_COMMA ){ iAt = 1; pUse++; continue; }
+						break;
+					}
+					if( (pUse->nType & PH7_TK_AMPER) && !bAmp ){ bAmp = 1; pUse++; continue; }
+					if( (pUse->nType & PH7_TK_DOLLAR) && &pUse[1] < pEnd
+					 && (pUse[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+						pUse += 2;
+						iAt = 2;
+						bAmp = 0;
 						continue;
 					}
+					zWant = bAmp ? "variable" : (iAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\"");
 					break; /* foreign token: php names this one */
 				}
 				if( !bClosed ){
-					/* php names the offending token and expects ')'; if the list simply
-					 * ran off the end of the slice, that token sits just past it. */
+					/* php names the offending token and what it expected there; if the
+					 * list simply ran off the end of the slice, that token sits just
+					 * past it. */
 					SyToken *pBad = pUse < pEnd ? pUse : (pEnd < pGen->pEnd ? pEnd : 0);
-					rc = PH7_GenSyntaxError(&(*pGen),pBad,"\")\"");
+					rc = PH7_GenSyntaxError(&(*pGen),pBad,zWant);
 					if( rc != SXERR_ABORT ){
 						rc = SXERR_SYNTAX;
 					}
