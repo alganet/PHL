@@ -2510,6 +2510,10 @@ static int VmExtractBindVar(ph7_vm *pVm,const char *zName,sxu32 nByte,sxu32 nIdx
 	if( zDup == 0 ){
 		return FALSE;
 	}
+	if( pFrame->pParent != 0 ){
+		/* the copy is this activation's, freed with it (PH7_VmFrameFreeDupNames) */
+		SySetPut(&pFrame->aDupName,(const void *)&zDup);
+	}
 	PH7_VmBindVarSlot(&(*pVm),pFrame,zDup,nByte,nIdx);
 	return TRUE;
 }
