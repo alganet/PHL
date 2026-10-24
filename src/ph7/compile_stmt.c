@@ -3071,9 +3071,17 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 		}
 		/* Next expression in the stream */
 		pGen->pIn = pNext;
-		/* Jump trailing commas */
-		while( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_COMMA) ){
+		if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_COMMA) ){
+			/* ONE comma separates two variables: another one, or the end of the
+			 * statement after it, is php's parse error where the next variable
+			 * should begin (`global $a,, $b;`, `global $a,;`) */
 			pGen->pIn++;
+			if( pGen->pIn >= pTmp || (pGen->pIn->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) ){
+				pGen->pEnd = pTmp;
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pTmp ? pGen->pIn : 0,"variable or \"$\"");
+				pGen->pIn = pTmp;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 		}
 	}
 	/* Restore token stream */
