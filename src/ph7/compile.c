@@ -3673,6 +3673,21 @@ static sxi32 GenStateEmitExprCode(
  * pArgs->p3 may arrive non-NULL — the callee's own namespace qualification builds the
  * VmCallArgMap first now — and every allocation site below reuses it.
  */
+/* Does the member chain ending in pNode go through a nullsafe `?->` anywhere? */
+static int GenStateChainHasNullsafe(ph7_expr_node *pNode)
+{
+	while( pNode && pNode->pOp ){
+		if( pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW ){
+			return 1;
+		}
+		if( pNode->pOp->iOp != EXPR_OP_ARROW && pNode->pOp->iOp != EXPR_OP_DC
+		 && pNode->pOp->iOp != EXPR_OP_FUNC_CALL && pNode->pOp->iOp != EXPR_OP_SUBSCRIPT ){
+			return 0;
+		}
+		pNode = pNode->pLeft;
+	}
+	return 0;
+}
 static sxi32 GenStateEmitCallArgs(
 	ph7_gen_state *pGen,  /* Code generator state */
 	ph7_expr_node *pNode, /* The call node */
@@ -3708,6 +3723,13 @@ static sxi32 GenStateEmitCallArgs(
 	if( nArgs == 1 && apNode[0] && (apNode[0]->iFlags & EXPR_NODE_FCC) ){
 		bFcc = 1;
 		nArgs = 0;
+		if( GenStateChainHasNullsafe(pNode->pLeft) ){
+			/* `$o?->m(...)`: php's compile refusal -- a nullsafe chain cannot end
+			 * in a Closure creation */
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pNode->pStart->nLine,
+				"Cannot combine nullsafe operator with Closure creation");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 	}
 	/* Validate argument order like php: no positional argument after a
 	 * named one OR after unpacking, and `name: ...$x` is a parse error. */
