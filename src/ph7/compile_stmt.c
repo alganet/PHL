@@ -2973,6 +2973,23 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 				if( pGen->pIn >= pGen->pEnd ){
 					/* Emit a warning */
 					PH7_GenCompileError(&(*pGen),E_WARNING,pGen->pIn[-1].nLine,"global: Empty variable name");
+				}else if( (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &pGen->pIn[1] >= pGen->pEnd ){
+					/* A plain name, loaded as the literal it is. Compiled as an
+					 * expression, a variable spelled like a keyword was read as that
+					 * keyword, an alphabetic operator (`new` wanting a class, `clone`,
+					 * `instanceof`), a soft keyword (`readonly`) or a folded constant
+					 * (`true`, `null`). `$$n` and `${expr}` still take the expression. */
+					ph7_value *pName;
+					sxu32 nIdx;
+					pName = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+					if( pName == 0 ){
+						PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+							"Fatal, PH7 engine is running out of memory");
+						return SXERR_ABORT;
+					}
+					PH7_MemObjInitFromString(pGen->pVm,pName,&pGen->pIn->sData);
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+					nExpr++;
 				}else{
 					/* A name that runs on is php's `expecting "," or ";"`. */
 					const char *zSaveCloser = pGen->zClauseCloser;
