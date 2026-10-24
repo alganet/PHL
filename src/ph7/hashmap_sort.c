@@ -528,28 +528,6 @@ static sxi32 HashmapScalarFlagCmp(ph7_value *pA,ph7_value *pB,int base,int bFold
 	return rc;
 }
 /*
- * Are two live values equal under an array_unique() sort_flags? A non-mutating
- * wrapper (works on private copies): base 0 = SORT_REGULAR loose comparison,
- * explicit flags route through HashmapScalarFlagCmp. Used by array_unique.
- */
-PH7_PRIVATE int HashmapValueFlagEqual(ph7_vm *pVm,ph7_value *pA,ph7_value *pB,int base,int bFold)
-{
-	ph7_value sA,sB;
-	sxi32 rc;
-	PH7_MemObjInit(pVm,&sA);
-	PH7_MemObjInit(pVm,&sB);
-	PH7_MemObjStore(pA,&sA);
-	PH7_MemObjStore(pB,&sB);
-	if( base == 0 ){
-		rc = PH7_MemObjCmp(&sA,&sB,FALSE,0); /* SORT_REGULAR: loose comparison */
-	}else{
-		rc = HashmapScalarFlagCmp(&sA,&sB,base,bFold);
-	}
-	PH7_MemObjRelease(&sA);
-	PH7_MemObjRelease(&sB);
-	return rc == 0;
-}
-/*
  * Compare two node VALUES under php's sort_flags (base 0 = SORT_REGULAR uses the
  * standard value comparison; explicit flags route through HashmapScalarFlagCmp).
  */
@@ -571,6 +549,26 @@ static sxi32 HashmapFlagValueCmp(ph7_hashmap_node *pA,ph7_hashmap_node *pB,sxi32
 	PH7_MemObjRelease(&sA);
 	PH7_MemObjRelease(&sB);
 	return rc;
+}
+/*
+ * array_unique()'s two doors into the flag comparison. PH7_HashmapFlagNodeCmp()
+ * is php's php_get_data_compare_func_unstable(): the node values under the
+ * flags *pCmpData points to, with no tie-break on position. PH7_HashmapFlagString()
+ * renders a value the way php's zval_get_string() does for the SORT_STRING
+ * path -- an array warns and is "Array", a not-stringable object raises once --
+ * into pOut, a fresh value the caller releases.
+ */
+PH7_PRIVATE sxi32 PH7_HashmapFlagNodeCmp(ph7_hashmap_node *pA,ph7_hashmap_node *pB,void *pCmpData)
+{
+	return HashmapFlagValueCmp(pA,pB,*(sxi32 *)pCmpData);
+}
+PH7_PRIVATE void PH7_HashmapFlagString(ph7_vm *pVm,ph7_value *pSrc,ph7_value *pOut)
+{
+	PH7_MemObjInit(pVm,pOut);
+	PH7_MemObjStore(pSrc,pOut);
+	if( (pOut->iFlags & MEMOBJ_STRING) == 0 ){
+		HashmapFlagStringify(pOut);
+	}
 }
 /*
  * A sort comparison can run USER code with no way to report what it did: an

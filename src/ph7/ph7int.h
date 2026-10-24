@@ -9298,12 +9298,13 @@ struct HashmapSortEnt {
 	sxu32 nOrd;
 };
 PH7_PRIVATE void PH7_HashmapSortEntVector(HashmapSortEnt *aEnt,sxu32 n,ProcNodeCmp xCmp,void *pCmpData);
+PH7_PRIVATE sxi32 PH7_HashmapFlagNodeCmp(ph7_hashmap_node *pA,ph7_hashmap_node *pB,void *pCmpData);
+PH7_PRIVATE void PH7_HashmapFlagString(ph7_vm *pVm,ph7_value *pSrc,ph7_value *pOut);
 PH7_PRIVATE sxi32 PH7_HashmapUserCmp(ph7_context *pCtx,ph7_value *pCallback,ph7_value *pA,ph7_value *pB,
 	int bBoolRetry,int *pCmp);
 PH7_PRIVATE sxi32 PH7_HashmapShuffle(ph7_hashmap *pMap);
 PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpData);
 PH7_PRIVATE void HashmapSortRehash(ph7_hashmap *pMap);
-PH7_PRIVATE int HashmapValueFlagEqual(ph7_vm *pVm,ph7_value *pA,ph7_value *pB,int base,int bFold);
 PH7_PRIVATE int ph7_hashmap_sort(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int ph7_hashmap_asort(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int ph7_hashmap_natsort(ph7_context *pCtx,int nArg,ph7_value **apArg);

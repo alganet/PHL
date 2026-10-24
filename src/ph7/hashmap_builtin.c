@@ -4187,7 +4187,7 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_value *pNeedle;
 	ph7_hashmap *pSrc;
 	ph7_value *pArray;
-	int iFlags,base,bFold;
+	int iFlags;
 	sxu32 n;
 	if( nArg < 1 ){
 		/* Missing arguments, throw ArgumentCountError */
@@ -4216,8 +4216,6 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* php's default is SORT_STRING (2): elements compare as strings. Explicit
 	 * flags select numeric / natural / case-insensitive comparison. */
 	iFlags = nArg > 1 ? ph7_value_to_int(apArg[1]) : 2 /* SORT_STRING */;
-	base = iFlags & ~8;
-	bFold = (iFlags & 8) != 0;
 	/* Point to the internal representation of the input hashmap */
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
 	/* Create a new array */
@@ -4226,38 +4224,80 @@ PH7_PRIVATE int ph7_hashmap_unique(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	/* Perform the requested operation. The string flags coerce their operands
-	 * user-visibly, and a not-stringable object raises php's Error inside the
-	 * comparison, which has no status channel: HashmapValueFlagEqual flags the VM
-	 * (the rail the throwing user-callback sorts use), so clear it before the walk
-	 * and report it after. Skipping the clear leaks the flag into the NEXT
-	 * comparison-based call, which then calls every pair equal. */
+	/* The string flags coerce their operands user-visibly, and a not-stringable
+	 * object raises php's Error inside the comparison, which has no status
+	 * channel: the coercion flags the VM (the rail the throwing user-callback
+	 * sorts use), so clear it before the walk and report it after. Skipping the
+	 * clear leaks the flag into the NEXT comparison-based call, which then calls
+	 * every pair equal. */
 	pCtx->pVm->iCmpCallbackExc = 0;
-	pEntry = pSrc->pFirst;
-	for( n = 0 ; n < pSrc->nEntry ; n++ ){
-		pNeedle = HashmapExtractNodeValue(pEntry);
-		if( pNeedle ){
-			/* Keep this element unless a flag-equal one is already present. */
-			ph7_hashmap *pKept = (ph7_hashmap *)pArray->x.pOther;
-			ph7_hashmap_node *pK = pKept->pFirst;
-			int bDup = 0;
-			sxu32 i;
-			/* Forward iteration in this map uses the pPrev link (see the outer
-			 * loop over pSrc). */
-			for( i = 0 ; i < pKept->nEntry && pK ; ++i ){
-				ph7_value *pV = HashmapExtractNodeValue(pK);
-				if( pV && HashmapValueFlagEqual(pCtx->pVm,pNeedle,pV,base,bFold) ){
-					bDup = 1;
-					break;
+	if( iFlags == 2 /* SORT_STRING, php's default */ ){
+		/* php's fast path: one pass over a set of the string forms seen so far,
+		 * each element rendered ONCE; the first of each form is kept. */
+		ph7_value *pSeen = ph7_context_new_array(pCtx);
+		ph7_value sStr,sMark;
+		if( pSeen == 0 ){
+			ph7_result_null(pCtx);
+			return PH7_OK;
+		}
+		PH7_MemObjInitFromBool(pCtx->pVm,&sMark,1);
+		pEntry = pSrc->pFirst;
+		for( n = 0 ; n < pSrc->nEntry ; n++ ){
+			pNeedle = HashmapExtractNodeValue(pEntry);
+			if( pNeedle ){
+				ph7_hashmap_node *pHit = 0;
+				PH7_HashmapFlagString(pCtx->pVm,pNeedle,&sStr);
+				if( PH7_HashmapLookup((ph7_hashmap *)pSeen->x.pOther,&sStr,&pHit) != SXRET_OK ){
+					ph7_array_add_elem(pSeen,&sStr,&sMark);
+					HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
 				}
-				pK = pK->pPrev;
+				PH7_MemObjRelease(&sStr);
 			}
-			if( !bDup ){
-				HashmapInsertNode(pKept,pEntry,TRUE);
+			pEntry = pEntry->pPrev; /* Reverse link */
+		}
+	}else if( pSrc->nEntry > 0 ){
+		/* Every other flag is php's sort-based path: the entries are sorted with
+		 * the UNSTABLE comparison, then each run of equal neighbours is walked
+		 * against the last one kept, dropping whichever came later in the
+		 * source -- with a comparison that is not an ordering (mixed types under
+		 * SORT_REGULAR), which neighbours meet is the sort's decision. */
+		HashmapSortEnt *aEnt;
+		unsigned char *aDrop;
+		sxu32 k,iKept;
+		sxi32 iCmpFlags = (sxi32)iFlags;
+		aEnt = (HashmapSortEnt *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
+			(sxu32)(pSrc->nEntry * (sizeof(HashmapSortEnt) + 1)));
+		if( aEnt == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		aDrop = (unsigned char *)&aEnt[pSrc->nEntry];
+		pEntry = pSrc->pFirst;
+		for( n = 0 ; n < pSrc->nEntry ; n++ ){
+			aEnt[n].pNode = pEntry;
+			aEnt[n].nOrd = n;
+			aDrop[n] = 0;
+			pEntry = pEntry->pPrev; /* Reverse link */
+		}
+		PH7_HashmapSortEntVector(aEnt,pSrc->nEntry,PH7_HashmapFlagNodeCmp,&iCmpFlags);
+		iKept = 0;
+		for( k = 1 ; k < pSrc->nEntry ; k++ ){
+			if( PH7_HashmapFlagNodeCmp(aEnt[iKept].pNode,aEnt[k].pNode,&iCmpFlags) != 0 ){
+				iKept = k;
+			}else if( aEnt[iKept].nOrd > aEnt[k].nOrd ){
+				aDrop[aEnt[iKept].nOrd] = 1;
+				iKept = k;
+			}else{
+				aDrop[aEnt[k].nOrd] = 1;
 			}
 		}
-		/* Point to the next entry */
-		pEntry = pEntry->pPrev; /* Reverse link */
+		pEntry = pSrc->pFirst;
+		for( n = 0 ; n < pSrc->nEntry ; n++ ){
+			if( !aDrop[n] ){
+				HashmapInsertNode((ph7_hashmap *)pArray->x.pOther,pEntry,TRUE);
+			}
+			pEntry = pEntry->pPrev; /* Reverse link */
+		}
+		SyMemBackendFree(&pCtx->pVm->sAllocator,aEnt);
 	}
 	if( pCtx->pVm->iCmpCallbackExc ){
 		/* A comparison did not return: answer its status, not an array. */
