@@ -2519,6 +2519,13 @@ PH7_PRIVATE sxi32 PH7_MemObjAdd(ph7_value *pObj1,ph7_value *pObj2,int bAddStore)
 			if( pObj1->iFlags & MEMOBJ_STRING ){
 				SyBlobRelease(&pObj1->sBlob);
 			}
+			if( !bAddStore && (pObj1->iFlags & MEMOBJ_HASHMAP) && pObj1->x.pOther != (void *)pMap ){
+				/* The left operand's array was COPIED into the result: let go of the
+				 * reference this value held on it. Overwriting the pointer kept it,
+				 * so every `$a + $b` leaked its left array -- a temporary was never
+				 * freed, and a variable's array outlived the variable. */
+				PH7_HashmapUnref((ph7_hashmap *)pObj1->x.pOther);
+			}
 			pObj1->x.pOther = pMap;
 			MemObjSetType(pObj1,MEMOBJ_HASHMAP);
 		}
