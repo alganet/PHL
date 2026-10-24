@@ -8247,8 +8247,10 @@ static void FaPut(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 i,ph7_value *pVal)
 }
 /*
  * php's offset decode. An INTEGER-LIKE string is accepted (php's own
- * `ZEND_HANDLE_NUMERIC_STRING`), a bool is its 0/1, and every other type is named
- * in the refusal. Returns 0 and leaves a TypeError raised when it cannot decode.
+ * `ZEND_HANDLE_NUMERIC_STR`: exactly the strings an array key folds to an int, so
+ * "01", "1e0", " 1" and "1.0" are refused like any other string), a bool is its
+ * 0/1, and every other type is named in the refusal. Returns 0 and leaves a
+ * TypeError raised when it cannot decode.
  */
 static int FaOffset(ph7_context *pCtx,ph7_value *pArg,sxi64 *piOut,sxi32 *pRc)
 {
@@ -8265,7 +8267,7 @@ static int FaOffset(ph7_context *pCtx,ph7_value *pArg,sxi64 *piOut,sxi32 *pRc)
 		*piOut = pArg->x.iVal ? 1 : 0;
 		return 1;
 	}
-	if( (pArg->iFlags & MEMOBJ_STRING) && PH7_MemObjStringIsNumeric(pArg) ){
+	if( (pArg->iFlags & MEMOBJ_STRING) && PH7_HashmapKeyIsInt(pArg) ){
 		ph7_value sTmp;
 		PH7_MemObjInit(pCtx->pVm,&sTmp);
 		PH7_MemObjStore(pArg,&sTmp);
