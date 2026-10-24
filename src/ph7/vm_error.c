@@ -1072,6 +1072,15 @@ PH7_PRIVATE int VmValueIsLossyToInt(ph7_value *pVal)
 	 * integer to a double parameter is a narrowing MSVC reports as C4244 --
 	 * which /WX makes a build error, so the tiny build is where it bites. */
 	if( !PH7_RealFitsInt64((double)r) ){
+		/* ...except that php reads a STRING through zend_dval_to_lval_cap: out of
+		 * range it becomes PHP_INT_MAX or PHP_INT_MIN, and it only loses
+		 * something when that int, read back as a double, is not the number.
+		 * PHP_INT_MAX reads back as exactly 2^63, so "9223372036854775808" (and
+		 * every string that rounds to it) is accepted as PHP_INT_MAX in silence,
+		 * where the FLOAT 2^63 is lossy. */
+		if( (pVal->iFlags & MEMOBJ_REAL) == 0 && (double)r == 9223372036854775808.0 ){
+			return FALSE;
+		}
 		return TRUE;
 	}
 	return r != (ph7_real)(sxi64)r;
