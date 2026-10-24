@@ -986,9 +986,12 @@ PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pT
 				 }
 		case '\\':
 			zIn++;
-			/* Expand verbatim */
+			/* Expand verbatim. A backslash that ENDS the format escapes the
+			 * format's terminating NUL in php, which writes that byte. */
 			if( zIn < zEnd ){
 				ph7_result_string(pCtx,zIn,(int)sizeof(char));
+			}else{
+				ph7_result_string(pCtx,"\0",1);
 			}
 			break;
 		default:
