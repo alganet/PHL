@@ -1775,21 +1775,23 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	if( pPostStart < pEnd ){
 		/* php parses the third clause before the body it compiles after: a token
 		 * its parser cannot take there (`for (;;1 2) { $x = ; }`) is the answer,
-		 * ahead of any error in the body. Read the clause for one -- the tree
-		 * builder alone, nothing emitted -- unless it holds a body of its own
-		 * (a closure, a match, an anonymous class), which only compiles once, or
-		 * a `;` the clause compile names itself. */
+		 * ahead of any error in the body -- one inside a closure, a match or an
+		 * anonymous class the clause holds included. Read the clause for one,
+		 * unless it holds a `;` of its own (outside any such body), which the
+		 * clause compile names itself. */
 		SyToken *pScan;
-		int bOwnBody = 0;
+		int bOwnSemi = 0,nBrace = 0;
 		for( pScan = pPostStart ; pScan < pEnd ; pScan++ ){
-			sxi32 nKw = (pScan->nType & PH7_TK_KEYWORD) ? SX_PTR_TO_INT(pScan->pUserData) : 0;
-			if( (pScan->nType & (PH7_TK_OCB|PH7_TK_SEMI)) || nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN
-			 || nKw == PH7_TKWRD_CLASS || nKw == PH7_TKWRD_MATCH ){
-				bOwnBody = 1;
+			if( pScan->nType & PH7_TK_OCB ){
+				nBrace++;
+			}else if( (pScan->nType & PH7_TK_CCB) && nBrace > 0 ){
+				nBrace--;
+			}else if( (pScan->nType & PH7_TK_SEMI) && nBrace == 0 ){
+				bOwnSemi = 1;
 				break;
 			}
 		}
-		if( !bOwnBody ){
+		if( !bOwnSemi ){
 			/* COMPILED, into a scratch container nothing runs, with nothing but its
 			 * grammar allowed to complain (nParseOnly): an array literal or an
 			 * interpolated string is only parsed when it is compiled, so building
@@ -1806,10 +1808,19 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 			PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
 			rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
 			if( rc == SXRET_OK ){
+				/* A closure, a match or an anonymous class in the clause is read the
+				 * same way: as a declaration CHECK (bDeclCheck), so a class body is
+				 * neither linked nor installed, and the anonymous-class counter the
+				 * real compile mints its name from is put back. */
+				int bDeclCheck = pGen->bDeclCheck;
+				sxu32 nAnonSeq = pGen->pVm->nAnonSeq;
 				pGen->zClauseCloser = "\")\"";
 				GenStateEnableClauseVoidCasts(&(*pGen),1);
 				pGen->nParseOnly++;
+				pGen->bDeclCheck = 1;
 				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_STMT_ROOT,0);
+				pGen->bDeclCheck = bDeclCheck;
+				pGen->pVm->nAnonSeq = nAnonSeq;
 				pGen->nParseOnly--;
 				GenStateLeaveBlock(&(*pGen),0);
 			}
