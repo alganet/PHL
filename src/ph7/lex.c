@@ -1484,8 +1484,11 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 					if( zIn[0] == '?' ){
 						zIn++;
 						bShortEcho = 0;
-						if( (sxu32)(zEnd - zIn) >= sizeof("php")-1 &&  SyStrnicmp(zIn,"php",sizeof("php")-1) == 0 ){
-							/* opening tag: <?php */
+						if( (sxu32)(zEnd - zIn) >= sizeof("php")-1 &&  SyStrnicmp(zIn,"php",sizeof("php")-1) == 0
+						 && ( &zIn[3] >= zEnd || zIn[3] == ' ' || zIn[3] == '\t' || zIn[3] == '\n' || zIn[3] == '\r' ) ){
+							/* opening tag: <?php -- only when whitespace or the end of the
+							 * input follows it. `<?phpX` is php's short tag `<?` and a name
+							 * `phpX` (zend_language_scanner's "degenerate case"). */
 							zIn += sizeof("php")-1;
 						}else if( zIn < zEnd && zIn[0] == '=' ){
 							/* `<?=`: the one tag whose `=` is the echo shortcut */
