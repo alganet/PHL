@@ -455,6 +455,16 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 }
 
 /*
+ * Is cp one of Unicode's TAG characters (U+E0000..U+E007F)? glibc's converter
+ * skeleton tests exactly this block when a target cannot hold a character, and
+ * skips it -- no output, no error, transliteration or not -- so a language tag
+ * vanishes from an ASCII or Latin-1 conversion instead of failing it. Its
+ * ISO-2022-JP converter has no such skip, and no transliteration rule for the
+ * block either, so the character is a failure there and `?` under //TRANSLIT.
+ */
+#define IcvIsTagChar(cp) (((cp) >> 7) == (0xE0000 >> 7))
+
+/*
  * Write cp in iEnc when the encoding can hold it; 0 when it cannot. *pG0 is
  * the shift state, read and advanced for ISO-2022-JP and untouched by every
  * other code set.
@@ -465,11 +475,11 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 	int n = 0;
 	if( iEnc == ICV_ASCII ){
 		if( cp > 0x7F ){
-			return 0;
+			return IcvIsTagChar(cp);
 		}
 	}else if( iEnc == ICV_LATIN1 ){
 		if( cp > 0xFF ){
-			return 0;
+			return IcvIsTagChar(cp);
 		}
 #ifdef PH7_ENABLE_JIS
 	}else if( iEnc == ICV_ISO2022JP ){
@@ -590,6 +600,11 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 	}
 	/* Everything below writes bytes of its own, and they are ASCII. */
 	IcvEncodeShiftAscii(pOut,iEnc,pG0);
+	if( IcvIsTagChar(cp) ){
+		/* only a target with no tag skip gets here, and it has no rule */
+		SyBlobAppend(pOut,"?",1);
+		return 1;
+	}
 	if( iEnc == ICV_LATIN1
 	 && (pRow = IcvTranslitFind(aIcvTranslit1,(int)SX_ARRAYSIZE(aIcvTranslit1),cp)) != 0 ){
 		SyBlobAppend(pOut,&zIcvTranslit1[pRow->iOfft],pRow->nByte);
