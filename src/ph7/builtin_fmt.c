@@ -113,6 +113,29 @@ static int FormatScanNumber(const char **pzIn,const char *zEnd)
 #define PH7_FMT_BAD_PRECISION "Precision must be between 0 and 2147483647"
 #define PH7_FMT_BAD_PAD       "Missing padding character"
 /*
+ * The argument a '*' width or precision names, php's php_sprintf_get_argnum:
+ * `*N$` is argument N (answered as its apArg index, the format's own slot
+ * counted when vf is FALSE), a bare '*' the next one (-1). -2 is php's
+ * argnum refusal, PH7_FMT_BAD_ARGNUM.
+ */
+static int FormatStarArg(const char **pzIn,const char *zEnd,int vf)
+{
+	const char *z = *pzIn;
+	int v;
+	while( z < zEnd && z[0]>='0' && z[0]<='9' ){
+		z++;
+	}
+	if( z >= zEnd || z[0] != '$' ){
+		return -1;
+	}
+	v = FormatScanNumber(pzIn,zEnd);
+	if( v < 1 || v >= PH7_FMT_NUM_CAP ){
+		return -2;
+	}
+	(*pzIn)++; /* the '$' */
+	return vf ? v - 1 : v;
+}
+/*
  * PHP 8: a printf-family `$format` argument is a `string` parameter — scalars
  * (int/float/bool) and null coerce to a string, but an array/object/resource
  * raises a catchable TypeError. iArg is the 1-based argument position ($format
@@ -226,6 +249,8 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	sxi32 rcRet = SXRET_OK;   /* Status to hand back through the single exit */
 	const char *zBad = 0;     /* php's message for a refused specifier (0: its unknown letter, in c) */
 	int iMissing = -1;        /* highest value index the format was short of */
+	int iStar;                /* apArg index a '*' width or precision reads */
+	ph7_int64 iStarVal;
 	ph7_value *pThrowArg = 0; /* First not-stringable %s argument; throws at the end */
 	int length;              /* Length of the field */
 	int prefix;
@@ -333,11 +358,42 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 			}
 			zIn++;
 		}
-		/* Get the field width (saturating — see FormatScanNumber) */
-		width = FormatScanNumber(&zIn,zEnd);
-		if( width >= PH7_FMT_NUM_CAP ){
-			zBad = PH7_FMT_BAD_WIDTH;
-			goto Refuse;
+		/* Get the field width: digits (saturating — see FormatScanNumber), or a
+		 * '*' that takes it from an argument, which must be an int */
+		if( zIn < zEnd && zIn[0] == '*' ){
+			zIn++;
+			iStar = FormatStarArg(&zIn,zEnd,vf);
+			if( iStar == -2 ){
+				zBad = PH7_FMT_BAD_ARGNUM;
+				goto Refuse;
+			}
+			if( iStar < 0 ){
+				iStar = n++;
+			}
+			if( iStar >= nArg ){
+				/* noted like any missing value; php reads on from here */
+				if( iStar - (vf ? 0 : 1) > iMissing ){
+					iMissing = iStar - (vf ? 0 : 1);
+				}
+				continue;
+			}
+			/* php's IS_LONG: an integer-valued float (2.0) is not one */
+			if( !ph7_value_is_int(apArg[iStar]) || ph7_value_is_float(apArg[iStar]) ){
+				zBad = "Width must be an integer";
+				goto Refuse;
+			}
+			iStarVal = ph7_value_to_int64(apArg[iStar]);
+			if( iStarVal < 0 || iStarVal > PH7_FMT_NUM_CAP ){
+				zBad = PH7_FMT_BAD_WIDTH;
+				goto Refuse;
+			}
+			width = (int)iStarVal;
+		}else{
+			width = FormatScanNumber(&zIn,zEnd);
+			if( width >= PH7_FMT_NUM_CAP ){
+				zBad = PH7_FMT_BAD_WIDTH;
+				goto Refuse;
+			}
 		}
 		/* No clamp on the WIDTH: it used to be cut to the conversion buffer
 		 * (PH7_FMT_BUFSIZ-10 = 1014 bytes) because the zero padding was built
@@ -351,11 +407,42 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 		bExplicitPrec = 0;
 		if( zIn < zEnd && zIn[0] == '.' ){
 			zIn++;
-			bExplicitPrec = ( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' );
-			precision = FormatScanNumber(&zIn,zEnd);
-			if( precision >= PH7_FMT_NUM_CAP ){
-				zBad = PH7_FMT_BAD_PRECISION;
-				goto Refuse;
+			if( zIn < zEnd && zIn[0] == '*' ){
+				/* from an argument, as for the width -- and -1 is allowed, php's
+				 * "shortest" for the %g family */
+				zIn++;
+				iStar = FormatStarArg(&zIn,zEnd,vf);
+				if( iStar == -2 ){
+					zBad = PH7_FMT_BAD_ARGNUM;
+					goto Refuse;
+				}
+				if( iStar < 0 ){
+					iStar = n++;
+				}
+				if( iStar >= nArg ){
+					if( iStar - (vf ? 0 : 1) > iMissing ){
+						iMissing = iStar - (vf ? 0 : 1);
+					}
+					continue;
+				}
+				if( !ph7_value_is_int(apArg[iStar]) || ph7_value_is_float(apArg[iStar]) ){
+					zBad = "Precision must be an integer";
+					goto Refuse;
+				}
+				iStarVal = ph7_value_to_int64(apArg[iStar]);
+				if( iStarVal < -1 || iStarVal > PH7_FMT_NUM_CAP ){
+					zBad = "Precision must be between -1 and 2147483647";
+					goto Refuse;
+				}
+				precision = (int)iStarVal;
+				bExplicitPrec = 1;
+			}else{
+				bExplicitPrec = ( zIn < zEnd && zIn[0]>='0' && zIn[0]<='9' );
+				precision = FormatScanNumber(&zIn,zEnd);
+				if( precision >= PH7_FMT_NUM_CAP ){
+					zBad = PH7_FMT_BAD_PRECISION;
+					goto Refuse;
+				}
 			}
 		}
 		/* Consume a single 'l' length modifier (a C-ism php accepts and ignores,
@@ -378,6 +465,12 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 				iMissing = nPos - (vf ? 0 : 1);
 			}
 			continue;
+		}
+		if( bExplicitPrec && precision == -1 && (zIn >= zEnd
+		 || (zIn[0] != 'g' && zIn[0] != 'G' && zIn[0] != 'h' && zIn[0] != 'H')) ){
+			/* only a '*' precision can be -1; php asks before the letter is known */
+			zBad = "Precision -1 is only supported for %g, %G, %h and %H";
+			goto Refuse;
 		}
 		if( zIn >= zEnd ){
 			zBad = "Missing format specifier at end of string";
@@ -638,6 +731,33 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 				zBuf = zWorker;
 			}
 			width = 0;
+			break;
+		}
+		if( bExplicitPrec && precision == -1 ){
+			/* php's '*' precision of -1 (the %g family only, see above): the
+			 * shortest form that round-trips, serialize_precision's -1, with the
+			 * letter's own exponent case */
+			SyBlob sNum;
+			sxu32 iNum;
+			nOut = 0;
+			SyBlobInit(&sNum,&pCtx->pVm->sAllocator);
+			PH7_AppendShortestReal(&sNum,realvalue);
+			if( flag_plussign && SyBlobLength(&sNum) > 0 && ((const char *)SyBlobData(&sNum))[0] != '-' ){
+				zWorker[nOut++] = '+';
+			}
+			for( iNum = 0 ; iNum < SyBlobLength(&sNum) && nOut < (int)sizeof(zWorker) - 1 ; iNum++ ){
+				c = ((const char *)SyBlobData(&sNum))[iNum];
+				zWorker[nOut++] = (char)(c == 'E' && pInfo->charset[0] == 'e' ? 'e' : c);
+			}
+			SyBlobRelease(&sNum);
+			zBuf = zWorker;
+			length = nOut;
+			if( flag_zeropad && !flag_leftjustify
+			 && (zWorker[0]=='-' || zWorker[0]=='+') ){
+				cLeadSign = zWorker[0];
+				zBuf++;
+				length--;
+			}
 			break;
 		}
 		if( precision<0 ) precision = 6;         /* Set default precision */
