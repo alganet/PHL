@@ -917,10 +917,10 @@ static void GenStateCopyTypeToAttr(ph7_class_attr *pAttr,sxu32 nType,
  * or, when the declaration ran out, the token that ended it (the `;` or `}` php's
  * parser was reading when it gave up) -- 0, end of file, when there is none.
  */
-static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
+static SyToken * GenStateTokenOrEnd(ph7_gen_state *pGen,SyToken *pTok)
 {
-	if( pGen->pIn < pGen->pEnd ){
-		return pGen->pIn;
+	if( pTok < pGen->pEnd ){
+		return pTok;
 	}
 	if( pGen->pTokenSet ){
 		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
@@ -929,6 +929,10 @@ static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
 		}
 	}
 	return 0;
+}
+static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
+{
+	return GenStateTokenOrEnd(pGen,pGen->pIn);
 }
 static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,sxi32 iFlags,ph7_class *pClass)
 {
@@ -2274,8 +2278,8 @@ static sxi32 GenStateCompileClassMethod(
 	pGen->pIn++; /* Jump the 'function' keyword */
 	iFuncFlags = 0;
 	if( pGen->pIn >= pGen->pEnd ){
-		/* Invalid method name */
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Invalid method name");
+		/* `public function;`: php's parse error at what ends the declaration */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -2289,8 +2293,8 @@ static sxi32 GenStateCompileClassMethod(
 		pGen->pIn++;
 	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-		/* Invalid method name */
-		rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Invalid method name");
+		/* `function 5()`, `function $m()`: php's parse error at that token */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -2302,8 +2306,8 @@ static sxi32 GenStateCompileClassMethod(
 	/* Jump the method name */
 	pGen->pIn++;
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
-		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Expected '(' after method name '%z'",pName);
+		/* `function m {}`: php's parse error, wanting the parameter list */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\"(\"");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -2330,8 +2334,21 @@ static sxi32 GenStateCompileClassMethod(
 	/* Delimit the method signature */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN /* '(' */,PH7_TK_RPAREN /* ')' */,&pEnd);
 	if( pEnd >= pGen->pEnd ){
-		/* Syntax error */
-		rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing ')' after method '%z' declaration",pName);
+		/* The parameter list never closes. php stops at the first `{`, `}` or `;`
+		 * in it, and where a parameter could still begin there (after the `(`, a
+		 * `,` or a type) it wanted the variable. After a whole parameter its
+		 * lexer's unbalanced-bracket report comes first, which is not modelled. */
+		SyToken *pStop = pGen->pIn;
+		while( pStop < pGen->pEnd && (pStop->nType & (PH7_TK_OCB|PH7_TK_CCB|PH7_TK_SEMI)) == 0 ){
+			pStop++;
+		}
+		if( pStop < pGen->pEnd && (pStop == pGen->pIn
+		 || (pStop[-1].nType & (PH7_TK_COMMA|PH7_TK_KEYWORD))
+		 || ((pStop[-1].nType & PH7_TK_ID) && (pStop - 1 == pGen->pIn || (pStop[-2].nType & PH7_TK_DOLLAR) == 0))) ){
+			rc = PH7_GenSyntaxError(pGen,pStop,"variable");
+		}else{
+			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing ')' after method '%z' declaration",pName);
+		}
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -2349,6 +2366,28 @@ static sxi32 GenStateCompileClassMethod(
 				doBody = (pScan->nType & PH7_TK_OCB) != 0;
 				break;
 			}
+		}
+		if( pScan >= pGen->pEnd ){
+			/* Neither a body nor a `;`: php's parse error at the first token past
+			 * the signature and its return type, wanting one of the two -- or,
+			 * after a bare `:`, wanting the type it names nothing for. */
+			SyToken *pTok = &pEnd[1];
+			const char *zWant = "\";\" or \"{\"";
+			if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_COLON) ){
+				pTok++;
+				if( pTok >= pGen->pEnd ){
+					zWant = 0;
+				}
+				while( pTok < pGen->pEnd
+				 && (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_RPAREN)) ){
+					pTok++;
+				}
+			}
+			rc = PH7_GenSyntaxError(pGen,GenStateTokenOrEnd(pGen,pTok),zWant);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
 		}
 	}
 	rc = GenStateJudgeMethodDecl(&(*pGen),pClass,pMeth,pName,doBody,nKwLine);
