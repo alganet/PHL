@@ -946,8 +946,9 @@ static void GenStateMatchPatch(ph7_gen_state *pGen,SySet *pJumps)
 	}
 	SySetReset(pJumps);
 }
-PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
+static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
+	int bRanOut = 0;     /* the FILE ended inside the arm list (see PH7_CompileMatch) */
 	ph7_match *pMatch;
 	SySet aHits,aEnds;   /* inline form: an arm's condition jumps, the arms' exits */
 	sxu32 nDefault = 0;  /* inline form: where the default arm's body starts */
@@ -969,7 +970,14 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pGen->pIn++; /* Jump '(' */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSubjEnd);
 	if( pSubjEnd >= pGen->pEnd ){
-		if( GenStateRanOutOpen(pGen,&rc) ){
+		char cOpen;
+		sxu32 nOpenLine;
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			/* The FILE ended in the subject: read it for its grammar, down to the
+			 * end (PH7_CompileMatch says the bracket if that found nothing) */
+			pGen->zClauseCloser = 0;
+			rc = PH7_CompileExpr(&(*pGen),0,0);
+			pGen->zClauseCloser = zSaveCloser;
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		return GenStateMatchError(pGen,nLine,
@@ -1005,9 +1013,13 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pGen->pIn++; /* Jump '{' */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBodyEnd);
 	if( pBodyEnd >= pGen->pEnd ){
-		if( GenStateRanOutOpen(pGen,&rc) ){
-			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-		}
+		char cOpen;
+		sxu32 nOpenLine;
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			/* The FILE ended in the arm list: the arms are read down to the end */
+			pBodyEnd = pGen->pEnd;
+			bRanOut = 1;
+		}else
 		return GenStateMatchError(pGen,nLine,
 			"syntax error, unexpected end of file, expecting \"}\"");
 	}
@@ -1160,6 +1172,12 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		}
 		SySetPut(&pMatch->aArms,(const void *)&sArm);
 	}
+	if( bRanOut ){
+		/* Nothing follows an arm list the file ended in */
+		SySetRelease(&aHits);
+		SySetRelease(&aEnds);
+		return SXERR_SYNTAX;
+	}
 	pGen->pIn = &pBodyEnd[1]; /* Jump '}' */
 	if( bInline ){
 		ph7_match_arm *aArm = (ph7_match_arm *)SySetBasePtr(&pMatch->aArms);
@@ -1183,6 +1201,54 @@ PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SySetRelease(&aEnds);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
 	return SXRET_OK;
+}
+/*
+ * A match whose subject `(` or arm list `{` the FILE ends in: php's parser reads
+ * what is there down to the end, so its own parse error is the answer (`match($a 1`,
+ * `match($a) { 1 => 2 3`), and only one that runs clean meets the scanner's
+ * unclosed bracket. The body runs with nothing but the grammar allowed to speak.
+ */
+static int GenStateMatchRunsOut(ph7_gen_state *pGen)
+{
+	SyToken *pIn = &pGen->pIn[1],*pClose = 0;
+	char cOpen;
+	sxu32 nOpenLine;
+	if( pIn < pGen->pEnd && (pIn->nType & PH7_TK_LPAREN) ){
+		PH7_DelimitNestedTokens(&pIn[1],pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+		if( pClose >= pGen->pEnd ){
+			return PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine);
+		}
+		pIn = &pClose[1];
+	}
+	if( pIn < pGen->pEnd && (pIn->nType & PH7_TK_OCB) ){
+		PH7_DelimitNestedTokens(&pIn[1],pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+		if( pClose >= pGen->pEnd ){
+			return PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine);
+		}
+	}
+	return 0;
+}
+PH7_PRIVATE sxi32 PH7_CompileMatch(ph7_gen_state *pGen,sxi32 iCompileFlag)
+{
+	int bRanOut = GenStateMatchRunsOut(pGen);
+	sxu32 nErrRanOut = pGen->nErr;
+	sxi32 rc;
+	if( bRanOut ){
+		pGen->nParseOnly++;
+	}
+	rc = GenStateCompileMatchBody(pGen,iCompileFlag);
+	if( bRanOut ){
+		pGen->nParseOnly--;
+		if( rc != SXERR_ABORT && pGen->nErr == nErrRanOut ){
+			sxi32 rcRanOut = SXRET_OK;
+			GenStateRanOutOpen(pGen,&rcRanOut);
+			if( rcRanOut == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	return rc;
 }
 /*
  * Compile a backtick quoted string.
