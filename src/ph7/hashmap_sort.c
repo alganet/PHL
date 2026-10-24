@@ -56,10 +56,14 @@ struct HashmapSortCtx {
 	ProcNodeCmp xCmp;        /* The caller's node comparison */
 	void *pCmpData;          /* Opaque comparison data */
 	int bStable;             /* Break a tie on nOrd rather than leaving it to the sort */
+	/* Or a comparison of whole ENTRIES, for an order that is not one node's:
+	 * array_multisort() sorts rows, and its entries carry the row in nOrd. */
+	sxi32 (*xEntCmp)(HashmapSortEnt *,HashmapSortEnt *,void *);
 };
 static sxi32 HashmapSortCmp(HashmapSortCtx *pCtx,HashmapSortEnt *pA,HashmapSortEnt *pB)
 {
-	sxi32 rc = pCtx->xCmp(pA->pNode,pB->pNode,pCtx->pCmpData);
+	sxi32 rc = pCtx->xEntCmp ? pCtx->xEntCmp(pA,pB,pCtx->pCmpData)
+		: pCtx->xCmp(pA->pNode,pB->pNode,pCtx->pCmpData);
 	if( rc == 0 && pCtx->bStable ){
 		/* php's stable_sort_fallback(): the original positions, never equal */
 		rc = ( pA->nOrd > pB->nOrd ) ? 1 : -1;
@@ -324,6 +328,7 @@ PH7_PRIVATE sxi32 HashmapNodeSort(ph7_hashmap *pMap,ProcNodeCmp xCmp,void *pCmpD
 		return SXRET_OK;
 	}
 	sCtx.xCmp = xCmp;
+	sCtx.xEntCmp = 0;
 	sCtx.pCmpData = pCmpData;
 	sCtx.bStable = 1;
 	HashmapZendSort(aEnt,n,&sCtx);
@@ -356,6 +361,7 @@ PH7_PRIVATE void PH7_HashmapSortEntVector(HashmapSortEnt *aEnt,sxu32 n,ProcNodeC
 		return;
 	}
 	sCtx.xCmp = xCmp;
+	sCtx.xEntCmp = 0;
 	sCtx.pCmpData = pCmpData;
 	sCtx.bStable = 0;
 	HashmapZendSort(aEnt,n,&sCtx);
@@ -1590,6 +1596,11 @@ struct MultisortCol
 	int bOrderSeen;         /* An order argument already attached */
 	int bFlagsSeen;         /* A flags argument already attached */
 };
+typedef struct MultisortSortData MultisortSortData;
+struct MultisortSortData {
+	MultisortCol *aCol;
+	sxu32 nCol;
+};
 /* Compare two ROWS, column by column with each column's own direction/flags. */
 static sxi32 MultisortRowCmp(MultisortCol *aCol,sxu32 nCol,sxu32 iA,sxu32 iB)
 {
@@ -1605,41 +1616,44 @@ static sxi32 MultisortRowCmp(MultisortCol *aCol,sxu32 nCol,sxu32 iA,sxu32 iB)
 	return 0;
 }
 /*
- * Stable bottom-up merge sort over the row-index permutation. Iterative on
- * purpose — the recursive shape would put O(log n) frames on the native stack
- * (the embedder C-stack family).
+ * The row order: php's zend_sort over the rows with php_multisort_compare(),
+ * whose last word on a full tie is the rows' original positions -- the same
+ * hybrid insertion/quick sort every other sort here runs, so with a comparison
+ * that is not an ordering (mixed types) the rows land where php's land, and a
+ * comparison that prints sees php's pairs.
  */
-static void MultisortSortIdx(MultisortCol *aCol,sxu32 nCol,sxu32 *aIdx,sxu32 *aTmp,sxu32 n)
+static sxi32 MultisortEntCmp(HashmapSortEnt *pA,HashmapSortEnt *pB,void *pData)
 {
-	sxu32 nWidth,iLo;
-	for( nWidth = 1 ; nWidth < n ; nWidth *= 2 ){
-		for( iLo = 0 ; iLo < n ; iLo += 2 * nWidth ){
-			sxu32 iMid = iLo + nWidth;
-			sxu32 iHi = iLo + 2 * nWidth;
-			sxu32 i,j,k;
-			if( iMid > n ){ iMid = n; }
-			if( iHi > n ){ iHi = n; }
-			i = iLo; j = iMid; k = iLo;
-			while( i < iMid && j < iHi ){
-				/* <= keeps the run stable: on a full tie the left row wins */
-				if( MultisortRowCmp(aCol,nCol,aIdx[i],aIdx[j]) <= 0 ){
-					aTmp[k++] = aIdx[i++];
-				}else{
-					aTmp[k++] = aIdx[j++];
-				}
-			}
-			while( i < iMid ){ aTmp[k++] = aIdx[i++]; }
-			while( j < iHi ){ aTmp[k++] = aIdx[j++]; }
-		}
-		/* aTmp holds the merged runs for this width; swap roles by copying
-		 * back — n is bounded by the array count, one memcpy per doubling. */
-		SyMemcpy(aTmp,aIdx,(sxu32)(n * sizeof(sxu32)));
+	MultisortSortData *pSort = (MultisortSortData *)pData;
+	return MultisortRowCmp(pSort->aCol,pSort->nCol,pA->nOrd,pB->nOrd);
+}
+static void MultisortSortIdx(MultisortCol *aCol,sxu32 nCol,sxu32 *aIdx,HashmapSortEnt *aEnt,sxu32 n)
+{
+	HashmapSortCtx sCtx;
+	MultisortSortData sSort;
+	sxu32 i;
+	for( i = 0 ; i < n ; i++ ){
+		aEnt[i].pNode = 0;
+		aEnt[i].nOrd = aIdx[i];
+	}
+	sSort.aCol = aCol;
+	sSort.nCol = nCol;
+	sCtx.xCmp = 0;
+	sCtx.xEntCmp = MultisortEntCmp;
+	sCtx.pCmpData = &sSort;
+	sCtx.bStable = 1;
+	if( n > 1 ){
+		HashmapZendSort(aEnt,n,&sCtx);
+	}
+	for( i = 0 ; i < n ; i++ ){
+		aIdx[i] = aEnt[i].nOrd;
 	}
 }
 PH7_PRIVATE int ph7_hashmap_multisort(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	MultisortCol *aCol;
-	sxu32 *aIdx,*aTmp;
+	sxu32 *aIdx;
+	HashmapSortEnt *aEnt;
 	sxu32 nCol = 0,nRow,i;
 	sxi32 rcStatus;
 	int iArg;
@@ -1735,12 +1749,12 @@ PH7_PRIVATE int ph7_hashmap_multisort(ph7_context *pCtx,int nArg,ph7_value **apA
 				pNode = pNode->pPrev; /* Reverse link */
 			}
 		}
-		aIdx = (sxu32 *)ph7_context_alloc_chunk(pCtx,
-			(unsigned int)(sizeof(sxu32) * nRow * 2),FALSE,TRUE);
-		if( aIdx == 0 ){
+		aEnt = (HashmapSortEnt *)ph7_context_alloc_chunk(pCtx,
+			(unsigned int)((sizeof(HashmapSortEnt) + sizeof(sxu32)) * nRow),FALSE,TRUE);
+		if( aEnt == 0 ){
 			return PH7_ContextMemoryError(pCtx);
 		}
-		aTmp = &aIdx[nRow];
+		aIdx = (sxu32 *)&aEnt[nRow];
 		for( i = 0 ; i < nRow ; i++ ){
 			aIdx[i] = i;
 		}
@@ -1748,7 +1762,7 @@ PH7_PRIVATE int ph7_hashmap_multisort(ph7_context *pCtx,int nArg,ph7_value **apA
 		 * (iCmpCallbackExc); clear it, sort, and report after — the flag-sort
 		 * drivers' shared pattern. */
 		pCtx->pVm->iCmpCallbackExc = 0;
-		MultisortSortIdx(aCol,nCol,aIdx,aTmp,nRow);
+		MultisortSortIdx(aCol,nCol,aIdx,aEnt,nRow);
 		if( pCtx->pVm->iCmpCallbackExc ){
 			/* A comparison raised. php's array_multisort leaves EVERY column as
 			 * it found it in that case -- unlike sort(), which still writes back
