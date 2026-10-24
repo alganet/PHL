@@ -164,6 +164,9 @@ struct dt_parsed
 	                                 * "UTC" spelled in that exact case */
 	int nZoneTok;                   /* how many zone TOKENS the string spelled: the
 	                                 * second is ignored and the third refused */
+	int bZoneUncounted;             /* a zone was parsed OUTSIDE that count -- the
+	                                 * one a clf log stamp carries; php's
+	                                 * is_localtime is set all the same */
 	int bEpoch;                     /* the string named an `@epoch`, which is the
 	                                 * one form modify() lets name a ZONE */
 	int bUsUnset;                   /* php's vector leaves its microseconds UNSET
@@ -224,6 +227,7 @@ static void DtFieldsInit(dt_parsed *p,sxi32 iBaseOff)
 	p->nZone = 0;
 	p->bZoneIdent = 0;
 	p->nZoneTok = 0;
+	p->bZoneUncounted = 0;
 	p->bEpoch = 0;
 	p->nWarnPend = 0;
 	p->bHaveRel = 0;
@@ -1072,6 +1076,9 @@ static int DtZoneTok(const char **pz,const char *zEnd,dt_parsed *p,const char *z
 	}
 	if( rc == 0 ){
 		if( !bKnown ){
+			/* php's lookup still writes its offset, 0, over whatever zone came
+			 * before -- which only shows when one did (a clf stamp's) */
+			p->iOff = 0;
 			return -((int)(z - zIn) + 1) - DT_ERR_TZID;
 		}
 		DtZoneStore(p,iOff,zName,nName,bIdent);
@@ -1882,16 +1889,18 @@ static int DtTryAmericanShort(const char *z,const char *zEnd,const char **pzOut,
 	return 1;
 }
 /*
- * php's two dash spellings with a month ABBREVIATION in the middle,
+ * php's three dash-and-slash spellings with a month ABBREVIATION in the middle,
  * each one token in its scanner:
  *   pgtextshort    Mon-DD-Y[YYY]    "May-09-78", "dec-22-1978"
  *   pgtextreverse  Y[YYY]-Mon-DD    "78-Dec-22", "2024-Feb-29"
+ *   clf            D[D]/Mon/YYYY:HH:MM:SS <zone correction>   (the log stamp)
  * The day of the first two is exactly two digits, 00 to 31 (`sep-9-78` is
  * none of them),
  * and a leading number that could be a DAY belongs to the day-month-year date
  * instead, which php tries first: `24-Feb-29` is 2029-02-24 while `32-Feb-29`
  * is 2032-02-29. A one- or two-digit year takes php's century window; a
- * three-digit one stays as written.
+ * three-digit one stays as written. The clf zone is part of the stamp, which
+ * is not a clf stamp at all without one.
  * Answers 0 (none of these), 1, or a DtParse error code.
  */
 static int DtMonthAbbr(const char *z,const char *zEnd,int *pAdv)
@@ -1946,6 +1955,69 @@ static int DtTryPgText(const char *z,const char *zEnd,const char **pzOut,
 		while( zd < zEnd && SyisDigit(zd[0]) && n < 5 ){ v = v * 10 + (zd[0] - '0'); zd++; n++; }
 		if( n == 0 || n > 4 ){
 			return 0;
+		}
+		if( n <= 2 && zd < zEnd && zd[0] == '/' ){
+			/* clf */
+			int h,mi,se,k;
+			const char *zt;
+			if( v > 31 || (mo = DtMonthAbbr(&zd[1],zEnd,&adv)) == 0 ){
+				return 0;
+			}
+			zt = &zd[1 + adv];
+			if( zEnd - zt < 1 + 4 + 9 || zt[0] != '/' ){
+				return 0;
+			}
+			for( k = 1 ; k <= 4 ; ++k ){
+				if( !SyisDigit(zt[k]) ){ return 0; }
+				y = y * 10 + (zt[k] - '0');
+			}
+			zt += 5;
+			if( zt[0] != ':' || zt[3] != ':' || zt[6] != ':' ){
+				return 0;
+			}
+			for( k = 1 ; k < 9 ; ++k ){
+				if( k % 3 != 0 && !SyisDigit(zt[k]) ){ return 0; }
+			}
+			h  = (zt[1] - '0') * 10 + (zt[2] - '0');
+			mi = (zt[4] - '0') * 10 + (zt[5] - '0');
+			se = (zt[7] - '0') * 10 + (zt[8] - '0');
+			if( h > 24 || mi > 59 || se > 60 ){
+				return 0;
+			}
+			zt += 9;
+			if( zt >= zEnd || (zt[0] != ' ' && zt[0] != '\t') ){
+				return 0;
+			}
+			while( zt < zEnd && (zt[0] == ' ' || zt[0] == '\t') ){ zt++; }
+			{
+				/* php's tzcorrection: an optional GMT, a sign, then the offset */
+				const char *zs = zt;
+				if( zEnd - zs >= 3 && SyStrnicmp(zs,"GMT",3) == 0 ){ zs += 3; }
+				if( zs >= zEnd || (zs[0] != '+' && zs[0] != '-') || DtZoneCorrLen(&zs[1],zEnd) <= 0 ){
+					return 0;
+				}
+			}
+			if( p->nTimeTok ){
+				return -((int)(zTok - zIn) + 1);
+			}
+			if( (rc = DtMarkDate(p,zTok,zIn)) != 0 ){ return rc; }
+			p->y = y; p->m = mo; p->d = (int)v;
+			p->h = h; p->i = mi; p->s = se; p->us = 0;
+			p->bUsUnset = 0;
+			p->nTimeTok = 1;
+			{
+				/* the stamp's zone is part of the token and php parses it
+				 * outside TIMELIB_HAVE_TZ: it is not counted, so a zone after
+				 * it is the FIRST and replaces it, warning nothing */
+				int nSaved = p->nZoneTok;
+				p->nZoneTok = 0;
+				rc = DtZoneTok(&zt,zEnd,p,zIn);
+				p->nZoneTok = nSaved;
+				p->bZoneUncounted = 1;
+				if( rc < 0 ){ return rc; }
+			}
+			*pzOut = zt;
+			return 1;
 		}
 		/* pgtextreverse -- unless the number can be a day */
 		if( n <= 2 && v <= 31 ){
@@ -2648,8 +2720,8 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 		 * "march 3" and the tail of `12345-01-01` (a compact time, then a date)
 		 * all reach here. The dates go first so that the longest reading wins --
 		 * `1.2.2020` is a date where a bare `1.2` is the time 01:02. */
-		/* the dash month-abbreviation spellings are tried before the numeric
-		 * dates */
+		/* the dash-and-slash month-abbreviation spellings are tried before the
+		 * numeric dates, which would take the head of a `10/Oct/2000:...` stamp */
 		if( (SyisAlpha(z[0]) || SyisDigit(z[0]))
 		 && (iRc = DtTryPgText(z,zEnd,&z,p,zIn)) != 0 ){
 			if( iRc != 1 ){ DT_FAIL(iRc); continue; }
@@ -7841,7 +7913,7 @@ static int vm_builtin_date_parse(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	sC.y = sVec.y; sC.mo = sVec.m; sC.d = sVec.d;
 	sC.h = sVec.h; sC.mi = sVec.i; sC.s = sVec.s;
 	sC.us = sVec.bUsUnset ? DT_UNSET : sVec.us;
-	sC.iZoneSeen = sVec.nZoneTok > 0;
+	sC.iZoneSeen = sVec.nZoneTok > 0 || sVec.bZoneUncounted;
 	sC.iZoneKind = sVec.bOffSet == 0 ? 0
 		: (sVec.bOffSet == 1 ? DT_ZONE_OFFSET
 		   : (sVec.bZoneIdent ? DT_ZONE_ID : DT_ZONE_ABBR));
