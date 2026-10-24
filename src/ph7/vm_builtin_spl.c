@@ -7566,6 +7566,32 @@ static void HeapResultTop(ph7_context *pCtx,ph7_value *pNode)
 		ph7_result_value(pCtx,pNode);
 	}
 }
+/*
+ * php's spl_ptr_heap_insert: the element (a {data, priority} node when pPrio is
+ * given) goes in last and sifts up. It goes under key count(), never appended:
+ * extract() unlinks the LAST key, and an array's next index does not step back
+ * over it, so an append after an extract left a hole the sift and the count
+ * disagreed about.
+ */
+static sxi32 HeapInsertElem(ph7_context *pCtx,ph7_value *pVal,ph7_value *pPrio)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	sxi64 n = HeapCount(pVm,pThis);
+	if( pPrio ){
+		ph7_value sNode;
+		PH7_MemObjInit(pVm,&sNode);
+		if( HeapMakeNode(pVm,pVal,pPrio,&sNode) != SXRET_OK ){
+			PH7_MemObjRelease(&sNode);
+			return PH7_ContextMemoryError(pCtx);
+		}
+		HeapPut(pVm,pThis,n,&sNode);
+		PH7_MemObjRelease(&sNode);
+	}else{
+		HeapPut(pVm,pThis,n,pVal);
+	}
+	return HeapSiftUp(pCtx,n);
+}
 static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -7579,25 +7605,14 @@ static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( pMap == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
-	/* The new element goes under key count(), never appended: extract() unlinks
-	 * the LAST key, and an array's next index does not step back over it, so an
-	 * append after an extract left a hole the sift and the count disagreed about. */
 	if( HeapIsPq(pThis) ){
-		ph7_value sNode;
 		if( nArg < 2 ){
 			return PH7_OK;
 		}
-		PH7_MemObjInit(pVm,&sNode);
-		if( HeapMakeNode(pVm,apArg[0],apArg[1],&sNode) != SXRET_OK ){
-			PH7_MemObjRelease(&sNode);
-			return PH7_ContextMemoryError(pCtx);
-		}
-		HeapPut(pVm,pThis,(sxi64)pMap->nEntry,&sNode);
-		PH7_MemObjRelease(&sNode);
+		rc = HeapInsertElem(pCtx,apArg[0],apArg[1]);
 	}else{
-		HeapPut(pVm,pThis,(sxi64)pMap->nEntry,apArg[0]);
+		rc = HeapInsertElem(pCtx,apArg[0],0);
 	}
-	rc = HeapSiftUp(pCtx,HeapCount(pVm,pThis)-1);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
@@ -7904,18 +7919,65 @@ static int vm_builtin_SplHeap_serializeMagic(ph7_context *pCtx,int nArg,ph7_valu
 	PH7_MemObjRelease(&sState);
 	return PH7_OK;
 }
-static sxi32 HeapUnserializeFail(ph7_context *pCtx)
+static sxi32 HeapUnserializeFail(ph7_context *pCtx,ph7_class_instance *pPrev)
 {
-	return PH7_VmThrowException(pCtx,"UnexpectedValueException",
-		"Unexpected data found in serialization payload");
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	sxi32 rc = PH7_VmThrowExceptionPrev(pCtx,pPrev,"Exception",
+		"Invalid serialization data for %z object",&pThis->pClass->sDisp);
+	if( pPrev ){
+		PH7_ClassInstanceUnref(pPrev);
+	}
+	return rc;
 }
+/* php's spl_heap_unserialize_internal_state element loop: each one INSERTED, a
+ * queue's only when it is exactly {data, priority}, in either order. */
+static sxi32 HeapUnserializeElems(ph7_context *pCtx,ph7_value *pElems,int bPq)
+{
+	ph7_hashmap_node *pNode;
+	for( pNode = ((ph7_hashmap *)pElems->x.pOther)->pFirst ; pNode ; pNode = pNode->pPrev ){
+		ph7_value *pVal = HashmapExtractNodeValue(pNode);
+		sxi32 rc;
+		if( pVal == 0 ){
+			return SXERR_CORRUPT;
+		}
+		if( bPq ){
+			ph7_value *pData,*pPrio;
+			if( (pVal->iFlags & MEMOBJ_HASHMAP) == 0 || ((ph7_hashmap *)pVal->x.pOther)->nEntry != 2 ){
+				return SXERR_CORRUPT;
+			}
+			pData = HeapNodePart(pVal,"data");
+			pPrio = HeapNodePart(pVal,"priority");
+			if( pData == 0 || pPrio == 0 ){
+				return SXERR_CORRUPT;
+			}
+			rc = HeapInsertElem(pCtx,pData,pPrio);
+		}else{
+			rc = HeapInsertElem(pCtx,pVal,0);
+		}
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
+	return SXRET_OK;
+}
+/*
+ * php's __unserialize: exactly [members, state]; the members load first, then
+ * the flags, then every element is inserted onto the heap AS IT STANDS -- a live
+ * heap keeps what it held. A refusal is a plain Exception naming the class, and
+ * a throw out of compare() mid-insert becomes its $previous: the inserts run
+ * behind a throw fence, so the caller's catch does not run in place for the
+ * compare()'s exception first.
+ */
 static int vm_builtin_SplHeap_unserializeMagic(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_class_instance *pExcIn,*pPrev;
 	ph7_hashmap *pData;
 	ph7_hashmap_node *pNode = 0;
-	ph7_value *pState,*pFlags,*pElems,*pSlot;
+	ph7_value *pMembers,*pState,*pFlags,*pElems;
+	sxu32 nFenceIn;
+	sxi32 nBrc;
 	sxi64 iFlags;
 	int bPq;
 	sxi32 rc = HeapCheck(pCtx);
@@ -7923,21 +7985,27 @@ static int vm_builtin_SplHeap_unserializeMagic(ph7_context *pCtx,int nArg,ph7_va
 		return rc;
 	}
 	if( nArg < 1 || (apArg[0]->iFlags & MEMOBJ_HASHMAP) == 0 || pThis == 0 ){
-		return HeapUnserializeFail(pCtx);
+		return HeapUnserializeFail(pCtx,0);
 	}
 	pData = (ph7_hashmap *)apArg[0]->x.pOther;
+	if( pData->nEntry != 2 || HashmapLookupIntKey(pData,0,&pNode) != SXRET_OK ){
+		return HeapUnserializeFail(pCtx,0);
+	}
+	pMembers = HashmapExtractNodeValue(pNode);
+	if( pMembers == 0 || (pMembers->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return HeapUnserializeFail(pCtx,0);
+	}
+	SplMembersLoad(pThis,pMembers);
 	if( HashmapLookupIntKey(pData,1,&pNode) != SXRET_OK ){
-		return HeapUnserializeFail(pCtx);
+		return HeapUnserializeFail(pCtx,0);
 	}
 	pState = HashmapExtractNodeValue(pNode);
 	if( pState == 0 || (pState->iFlags & MEMOBJ_HASHMAP) == 0 ){
-		return HeapUnserializeFail(pCtx);
+		return HeapUnserializeFail(pCtx,0);
 	}
 	pFlags = HeapNodePart(pState,"flags");
-	pElems = HeapNodePart(pState,"heap_elements");
-	if( pFlags == 0 || (pFlags->iFlags & MEMOBJ_INT) == 0
-	 || pElems == 0 || (pElems->iFlags & MEMOBJ_HASHMAP) == 0 ){
-		return HeapUnserializeFail(pCtx);
+	if( pFlags == 0 || (pFlags->iFlags & MEMOBJ_INT) == 0 ){
+		return HeapUnserializeFail(pCtx,0);
 	}
 	/* php VALIDATES the flags against the class: a plain heap has no user-visible
 	 * flags at all, the queue must name at least one half to extract. */
@@ -7946,21 +8014,39 @@ static int vm_builtin_SplHeap_unserializeMagic(ph7_context *pCtx,int nArg,ph7_va
 	if( bPq ){
 		iFlags &= PQ_EXTR_MASK;
 		if( iFlags == 0 ){
-			return HeapUnserializeFail(pCtx);
+			return HeapUnserializeFail(pCtx,0);
 		}
 	}else if( iFlags != 0 ){
-		return HeapUnserializeFail(pCtx);
+		return HeapUnserializeFail(pCtx,0);
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,HP_FL,iFlags);
-	pSlot = PH7_NativeAttr(pThis,HP_H);
-	if( pSlot ){
-		PH7_MemObjRelease(pSlot);
-		PH7_MemObjStore(pElems,pSlot);
+	pElems = HeapNodePart(pState,"heap_elements");
+	if( pElems == 0 || (pElems->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return HeapUnserializeFail(pCtx,0);
 	}
-	if( HashmapLookupIntKey(pData,0,&pNode) == SXRET_OK ){
-		SplMembersLoad(pThis,HashmapExtractNodeValue(pNode));
+	nBrc = pVm->nBoundaryRc;
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	rc = HeapUnserializeElems(pCtx,pElems,bPq);
+	pVm->nThrowFence = nFenceIn;
+	pPrev = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	if( pVm->nBoundaryRc == PH7_ABORT && nBrc != PH7_ABORT ){
+		if( pPrev ){
+			PH7_ClassInstanceUnref(pPrev);
+		}
+		return PH7_ABORT;
 	}
-	return PH7_OK;
+	if( pPrev ){
+		pVm->nBoundaryRc = nBrc;   /* nothing was caught in place: nothing to route */
+		return HeapUnserializeFail(pCtx,pPrev);
+	}
+	if( rc != SXRET_OK ){
+		return HeapUnserializeFail(pCtx,0);
+	}
+	return HeapCheck(pCtx);
 }
 /*
  * The declaration. Method ORDER is spl_heap.stub.php's; php declares no
