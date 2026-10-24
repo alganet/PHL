@@ -74,7 +74,28 @@
 /* ICV_PAGE0 + n is mbstring's code page n (PH7_MbPageDecode()), up to and
  * including Windows-1252 at PH7_MB_PAGE_CP1252. */
 #define ICV_PAGE0      4
-#define IcvIsPage(e)   ((e) >= ICV_PAGE0)
+#define IcvIsPage(e)   ((e) >= ICV_PAGE0 && (e) <= ICV_PAGE0 + PH7_MB_PAGE_CP1252)
+/*
+ * The wide encodings, one row of aIcvWide each and in its order. glibc's
+ * answers, measured on the x86 the oracle runs on: UTF-16, UTF-32 and UNICODE
+ * read a byte-order mark at the START of the input (and only there; later it
+ * is U+FEFF) and assume little-endian without one, and write the
+ * little-endian mark before their first character; UCS-2 is little-endian
+ * and UCS-4 big-endian, both without a mark.
+ */
+#define ICV_WIDE0      (ICV_PAGE0 + PH7_MB_PAGE_CP1252 + 1)
+#define ICV_UTF16      (ICV_WIDE0 + 0)
+#define ICV_UTF16LE    (ICV_WIDE0 + 1)
+#define ICV_UTF16BE    (ICV_WIDE0 + 2)
+#define ICV_UTF32      (ICV_WIDE0 + 3)
+#define ICV_UTF32LE    (ICV_WIDE0 + 4)
+#define ICV_UTF32BE    (ICV_WIDE0 + 5)
+#define ICV_UNICODE    (ICV_WIDE0 + 6)
+#define ICV_UCS2       (ICV_WIDE0 + 7)
+#define ICV_UCS2BE     (ICV_WIDE0 + 8)
+#define ICV_UCS4       (ICV_WIDE0 + 9)
+#define ICV_UCS4LE     (ICV_WIDE0 + 10)
+#define IcvIsWide(e)   ((e) >= ICV_WIDE0 && (e) <= ICV_UCS4LE)
 
 /*
  * ISO-2022-JP is the one code set here that is not a function of the bytes in
@@ -119,6 +140,41 @@ static const struct IcvEncName {
 	{ "ISO-IR-193",       ICV_UTF8   },
 	{ "ISO-10646/UTF8",   ICV_UTF8   },
 	{ "ISO-10646/UTF-8",  ICV_UTF8   },
+	/* The wide encodings: gconv-modules' names for UTF-16, UTF-32 and
+	 * UNICODE, and the ones libc builds in for UCS-2 and UCS-4. */
+	{ "UTF-16",           ICV_UTF16   },
+	{ "UTF16",            ICV_UTF16   },
+	{ "UTF-16LE",         ICV_UTF16LE },
+	{ "UTF16LE",          ICV_UTF16LE },
+	{ "UTF-16BE",         ICV_UTF16BE },
+	{ "UTF16BE",          ICV_UTF16BE },
+	{ "UTF-32",           ICV_UTF32   },
+	{ "UTF32",            ICV_UTF32   },
+	{ "UTF-32LE",         ICV_UTF32LE },
+	{ "UTF32LE",          ICV_UTF32LE },
+	{ "UTF-32BE",         ICV_UTF32BE },
+	{ "UTF32BE",          ICV_UTF32BE },
+	{ "UNICODE",          ICV_UNICODE },
+	{ "CSUNICODE",        ICV_UNICODE },
+	{ "UCS-2",            ICV_UCS2    },
+	{ "UCS2",             ICV_UCS2    },
+	{ "UCS-2LE",          ICV_UCS2    },
+	{ "UNICODELITTLE",    ICV_UCS2    },
+	{ "ISO-10646/UCS2",   ICV_UCS2    },
+	{ "UCS-2BE",          ICV_UCS2BE  },
+	{ "UNICODEBIG",       ICV_UCS2BE  },
+	{ "UCS-4",            ICV_UCS4    },
+	{ "UCS4",             ICV_UCS4    },
+	{ "UCS-4BE",          ICV_UCS4    },
+	{ "ISO-10646",        ICV_UCS4    },
+	{ "ISO-10646/UCS4",   ICV_UCS4    },
+	{ "10646-1:1993",     ICV_UCS4    },
+	{ "10646-1:1993/UCS4",ICV_UCS4    },
+	{ "CSUCS4",           ICV_UCS4    },
+	/* WCHAR_T, libc's own INTERNAL form, is not here: its conversions into
+	 * UCS-4LE copy units unchecked while those into anything else check them,
+	 * so it is not one code set but a pair-by-pair answer. */
+	{ "UCS-4LE",          ICV_UCS4LE  },
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
 	{ "ISO8859-1",        ICV_LATIN1 },
@@ -515,6 +571,7 @@ static const icv_translit * IcvTranslitFind(const icv_translit *aTab,int nTab,sx
  * ICV_NOCHAR, so a caller counts characters by what it stores, not by how many
  * times it went round.
  */
+static int IcvDecodeWide(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0);
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
 	static const struct { unsigned char iLow,iHigh; int nSeq; sxu32 iMin; } aLead[] = {
@@ -537,6 +594,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 		}
 		*pCp = c;
 		return 1;
+	}
+	if( IcvIsWide(iEnc) ){
+		return IcvDecodeWide(z,n,iEnc,pCp,pErr,pG0);
 	}
 	if( IcvIsPage(iEnc) ){
 		sxu32 cp = PH7_MbPageDecode(iEnc - ICV_PAGE0,(unsigned char)c);
@@ -639,6 +699,110 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 }
 
 /*
+ * What a wide encoding is: its unit, whether it reads and writes a byte-order
+ * mark, its byte order without one, the largest code point it holds -- UTF-16
+ * by surrogate pairs, UCS-2 only the BMP -- and whether a surrogate code point
+ * is a character to it. Only UCS-4's is: glibc reads and writes those values
+ * like any other, so they travel between the two UCS-4 spellings and are
+ * refused by whatever else has to write one. The others refuse a surrogate
+ * both ways, and writing one is an illegal sequence //TRANSLIT does not
+ * replace (//IGNORE still drops it).
+ */
+static const struct IcvWide {
+	unsigned char nUnit,bMark,bLe,bPairs,bSurrogates;
+	sxu32 iMax;
+} aIcvWide[] = {
+	{ 2,1,1,1,0,0x10FFFF },   /* UTF-16 */
+	{ 2,0,1,1,0,0x10FFFF },   /* UTF-16LE */
+	{ 2,0,0,1,0,0x10FFFF },   /* UTF-16BE */
+	{ 4,1,1,0,0,0x10FFFF },   /* UTF-32 */
+	{ 4,0,1,0,0,0x10FFFF },   /* UTF-32LE */
+	{ 4,0,0,0,0,0x10FFFF },   /* UTF-32BE */
+	{ 2,1,1,0,0,0xFFFF },     /* UNICODE: UCS-2 with a mark */
+	{ 2,0,1,0,0,0xFFFF },     /* UCS-2 */
+	{ 2,0,0,0,0,0xFFFF },     /* UCS-2BE */
+	{ 4,0,0,0,1,0x7FFFFFFF }, /* UCS-4 */
+	{ 4,0,1,0,1,0x7FFFFFFF }  /* UCS-4LE */
+};
+#define IcvIsSurrogate(cp) ((cp) >= 0xD800 && (cp) <= 0xDFFF)
+/* The state a marked encoding's decoder carries: no unit read yet, or the byte
+ * order the mark (or its absence) settled. */
+#define ICV_WIDE_START 0
+#define ICV_WIDE_LE    1
+#define ICV_WIDE_BE    2
+/* One unit of nUnit bytes in the given order. */
+static sxu32 IcvWideUnit(const unsigned char *z,int nUnit,int bLe)
+{
+	if( nUnit == 2 ){
+		return bLe ? (sxu32)z[0] | ((sxu32)z[1] << 8) : ((sxu32)z[0] << 8) | (sxu32)z[1];
+	}
+	return bLe
+		? (sxu32)z[0] | ((sxu32)z[1] << 8) | ((sxu32)z[2] << 16) | ((sxu32)z[3] << 24)
+		: ((sxu32)z[0] << 24) | ((sxu32)z[1] << 16) | ((sxu32)z[2] << 8) | (sxu32)z[3];
+}
+/*
+ * IcvDecode() for a wide encoding. A mark at the start is consumed and answers
+ * ICV_NOCHAR, as a shift does; input that runs out inside a unit, or between a
+ * high surrogate and the low one it needs, is the incomplete character.
+ */
+static int IcvDecodeWide(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
+{
+	const struct IcvWide *pW = &aIcvWide[iEnc - ICV_WIDE0];
+	int nUnit = pW->nUnit,bLe = pW->bLe;
+	sxu32 u,lo;
+	if( n < nUnit ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	if( pW->bMark ){
+		if( *pG0 == ICV_WIDE_START ){
+			if( IcvWideUnit(z,nUnit,0) == 0xFEFF ){
+				*pG0 = ICV_WIDE_BE;
+				*pCp = ICV_NOCHAR;
+				return nUnit;
+			}
+			*pG0 = ICV_WIDE_LE;
+			if( IcvWideUnit(z,nUnit,1) == 0xFEFF ){
+				*pCp = ICV_NOCHAR;
+				return nUnit;
+			}
+		}
+		bLe = *pG0 == ICV_WIDE_LE;
+	}
+	u = IcvWideUnit(z,nUnit,bLe);
+	if( pW->bPairs && u >= 0xD800 && u <= 0xDBFF ){
+		if( n < 2 * nUnit ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		lo = IcvWideUnit(&z[nUnit],nUnit,bLe);
+		if( lo < 0xDC00 || lo > 0xDFFF ){
+			*pErr = ICV_ILLEGAL_SEQ;
+			return 0;
+		}
+		*pCp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+		return 2 * nUnit;
+	}
+	if( (IcvIsSurrogate(u) && !pW->bSurrogates) || u > pW->iMax ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		return 0;
+	}
+	*pCp = u;
+	return nUnit;
+}
+/* Append one unit of nUnit bytes in the given order. */
+static void IcvWidePut(SyBlob *pOut,sxu32 u,int nUnit,int bLe)
+{
+	unsigned char z[4] = { 0,0,0,0 };
+	int i;
+	for( i = 0 ; i < nUnit ; ++i ){
+		int iShift = 8 * (bLe ? i : nUnit - 1 - i);
+		z[i] = (unsigned char)(u >> iShift);
+	}
+	SyBlobAppend(pOut,z,(sxu32)nUnit);
+}
+
+/*
  * Is cp one of Unicode's TAG characters (U+E0000..U+E007F)? glibc's converter
  * skeleton tests exactly this block when a target cannot hold a character, and
  * skips it -- no output, no error, transliteration or not -- so a language tag
@@ -665,6 +829,29 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		if( cp > 0xFF ){
 			return IcvIsTagChar(cp);
 		}
+	}else if( IcvIsWide(iEnc) ){
+		const struct IcvWide *pW = &aIcvWide[iEnc - ICV_WIDE0];
+		if( pW->bMark && *pG0 == ICV_WIDE_START ){
+			/* The mark goes out when the first character reaches the
+			 * encoder -- held or not, so a string whose every character is
+			 * dropped is the mark alone, while an empty string, or one that
+			 * was only a mark itself, stays empty. */
+			IcvWidePut(pOut,0xFEFF,pW->nUnit,1);
+			*pG0 = ICV_WIDE_LE;
+		}
+		if( cp > pW->iMax ){
+			return IcvIsTagChar(cp);
+		}
+		if( IcvIsSurrogate(cp) && !pW->bSurrogates ){
+			return 0;
+		}
+		if( pW->bPairs && cp > 0xFFFF ){
+			IcvWidePut(pOut,0xD800 + ((cp - 0x10000) >> 10),pW->nUnit,pW->bLe);
+			IcvWidePut(pOut,0xDC00 + ((cp - 0x10000) & 0x3FF),pW->nUnit,pW->bLe);
+		}else{
+			IcvWidePut(pOut,cp,pW->nUnit,pW->bLe);
+		}
+		return 1;
 	}else if( IcvIsPage(iEnc) ){
 		int iByte = PH7_MbPageEncode(iEnc - ICV_PAGE0,cp);
 		if( iByte < 0 ){
@@ -718,7 +905,11 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 #endif /* PH7_ENABLE_JIS */
 	}else{
 		/* The six-byte encoding, so every code point IcvDecode() produced can
-		 * be written back. */
+		 * be written back -- but a surrogate, which only a UCS-4 source can
+		 * produce, and which UTF-8 does not hold. */
+		if( IcvIsSurrogate(cp) ){
+			return 0;
+		}
 		if( cp < 0x80 ){
 			zEnc[n++] = (unsigned char)cp;
 		}else if( cp < 0x800 ){
@@ -783,6 +974,17 @@ static int IcvEncodeCandidate(SyBlob *pOut,const char *z,int n,int iEnc,int *pG0
 	sxu32 nBefore = SyBlobLength(pOut);
 	int iG0 = *pG0;
 	int i = 0;
+	if( IcvIsWide(iEnc) && aIcvWide[iEnc - ICV_WIDE0].bMark ){
+		/* glibc converts a replacement as a stream of its own, so a marked
+		 * encoding writes a mark before EACH one -- after the string's own,
+		 * when the replacement is the first thing written. */
+		int nUnit = aIcvWide[iEnc - ICV_WIDE0].nUnit;
+		if( *pG0 == ICV_WIDE_START ){
+			IcvWidePut(pOut,0xFEFF,nUnit,1);
+			*pG0 = ICV_WIDE_LE;
+		}
+		IcvWidePut(pOut,0xFEFF,nUnit,1);
+	}
 	while( i < n ){
 		sxu32 cp;
 		int err = 0,iNoShift = 0;
@@ -809,7 +1011,9 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 	if( IcvEncodeDirect(pOut,cp,iEnc,pG0) ){
 		return 1;
 	}
-	if( !bTranslit ){
+	if( !bTranslit || (IcvIsWide(iEnc) && IcvIsSurrogate(cp)) ){
+		/* a surrogate a wide encoder refuses is an illegal sequence to it,
+		 * not a character without room, so it never reaches the table */
 		return 0;
 	}
 	/* glibc's list of replacements is ORDERED and the first one the target
@@ -856,10 +1060,12 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
  * still FALSE. php's own (`bIgnore` in IcvConvert()) is what makes //IGNORE
  * useful, and it lives one level up.
  *
- * *pbDropped is that afterwards, and it is STICKY across the calls php makes:
- * once a character has been dropped because the target could not hold it, a
- * TRUNCATED tail is reported as an illegal sequence rather than an incomplete
- * character -- which is what lets
+ * *pbDropped is that afterwards: once a character has been dropped because the
+ * target could not hold it, a TRUNCATED tail is reported as an illegal
+ * sequence rather than an incomplete character. For a wide source that holds
+ * for one call; for any other it is STICKY across the calls php makes, standing
+ * in for glibc's decoder skipping the illegal bytes php steps over -- which is
+ * what lets
  * `iconv("UTF-8","ISO-8859-1//IGNORE","\xE1\x88\xA2ab\xFD")` answer "ab"
  * while the same string without the unconvertible character in front of it is a
  * hard failure.
@@ -868,12 +1074,31 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 	int iFrom,const icv_cs *pTo,int *pbDropped,int *pG0In,int *pG0Out)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
-	int i = *pi,rc = ICV_OK;
+	int i = *pi,rc = ICV_OK,bSkipped = 0;
+	if( IcvIsWide(iFrom) ){
+		/* The drop is the library's report and lasts for ONE call: after php
+		 * steps a byte and calls again, a truncated tail is incomplete once
+		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
+		 * decoder skipping the illegal bytes it meets under the same flag,
+		 * which the //IGNORE step stands in for here; a wide decoder's skip
+		 * is modelled inside the call, so its source gets the true rule. */
+		*pbDropped = 0;
+	}
 	while( i < nIn ){
 		sxu32 cp = 0;
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && IcvIsWide(iFrom) ){
+				/* glibc's wide decoders honour the library's ignore on the
+				 * INPUT side too: a refused unit is stepped over whole and
+				 * the call carries on, to report it at the end. That is the
+				 * decoding step's own report, not a dropped character's: a
+				 * truncated tail after it is still incomplete. */
+				i += aIcvWide[iFrom - ICV_WIDE0].nUnit;
+				bSkipped = 1;
+				continue;
+			}
 			rc = err;
 			break;
 		}
@@ -895,6 +1120,8 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		break;
 	}
 	if( *pbDropped && (rc == ICV_OK || rc == ICV_ILLEGAL_CHAR) ){
+		rc = ICV_ILLEGAL_SEQ;
+	}else if( bSkipped && rc == ICV_OK ){
 		rc = ICV_ILLEGAL_SEQ;
 	}
 	*pi = i;
@@ -1332,14 +1559,16 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
 		 * that starts inside a kanji run opens with the shift into it, and one
 		 * that ends there closes with the shift back out. The way back also
 		 * writes a code page's character the way its encoder does, which for
-		 * ArmSCII-8's five doubled punctuation marks is the ASCII byte. */
+		 * ArmSCII-8's five doubled punctuation marks is the ASCII byte, and a
+		 * marked wide encoding's slice opens with a mark of its own --
+		 * little-endian, whichever order the string was in. */
 		SyBlob sOut;
 		int k,iG0 = ICV_G0_ASCII;
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);

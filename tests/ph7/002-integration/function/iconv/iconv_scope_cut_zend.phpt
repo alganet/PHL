@@ -18,11 +18,12 @@ if (!function_exists('zend_version')) {
  * knows is the platform's answer and not php's: glibc has hundreds, musl far
  * fewer, and the Windows build's libiconv a different set again. That is why
  * PHL converts with its own code and the scope policy fixes the set at UTF-8, ISO-8859-1,
- * US-ASCII, ISO-2022-JP and mbstring's single-byte code pages — see the PHL half, which pins the exact refusal for each name
+ * US-ASCII, ISO-2022-JP, mbstring's single-byte code pages and the
+ * UTF-16/UTF-32/UCS-2/UCS-4 family — see the PHL half, which pins the exact refusal for each name
  * below. This half only pins the SHAPE of the divergence, since pinning
  * glibc's own list here would make the corpus depend on which libc built php. */
-$extra = ["SJIS", "EUC-JP", "CP1250", "CP1253", "ISO-8859-11", "UTF-16LE",
-          "UCS-2", "TIS-620", "MACINTOSH"];
+$extra = ["SJIS", "EUC-JP", "CP1250", "CP1253", "ISO-8859-11", "UTF-7",
+          "WCHAR_T", "TIS-620", "MACINTOSH"];
 $accepted = 0;
 foreach ($extra as $name) {
     if (@iconv("UTF-8", $name, "abc") !== false) {
