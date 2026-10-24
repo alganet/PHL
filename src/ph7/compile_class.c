@@ -1459,7 +1459,12 @@ PH7_PRIVATE sxi32 GenStatePeekSetVisibility(SyToken *pTok,SyToken *pEnd,int *pnT
 	 && (pTok[2].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 	 && pTok[2].sData.nByte == sizeof("set")-1
 	 && SyStrnicmp(pTok[2].sData.zString,"set",sizeof("set")-1) == 0
-	 && (pTok[3].nType & PH7_TK_RPAREN) ){
+	 && (pTok[3].nType & PH7_TK_RPAREN)
+	 /* php's scanner takes `public(set)` as ONE token, written as such: a space or
+	  * a comment anywhere inside makes it a visibility and a parenthesized type */
+	 && pTok[1].sData.zString == &pTok[0].sData.zString[pTok[0].sData.nByte]
+	 && pTok[2].sData.zString == &pTok[1].sData.zString[pTok[1].sData.nByte]
+	 && pTok[3].sData.zString == &pTok[2].sData.zString[pTok[2].sData.nByte] ){
 		sxi32 nKw = SX_PTR_TO_INT(pTok->pUserData);
 		if( nKw == PH7_TKWRD_PUBLIC || nKw == PH7_TKWRD_PRIVATE || nKw == PH7_TKWRD_PROTECTED ){
 			*pnTok = 4;
