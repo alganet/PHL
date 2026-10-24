@@ -6989,13 +6989,25 @@ static int vm_builtin_SplDll_serializeMagic(ph7_context *pCtx,int nArg,ph7_value
 	PH7_MemObjRelease(&sOut);
 	return PH7_OK;
 }
+/* One stored value pushed onto the list: php's spl_ptr_llist_push, key dropped. */
+static int DllPushWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	SXUNUSED(pKey);
+	PH7_HashmapInsert((ph7_hashmap *)pUserData,0,pVal);
+	return PH7_OK;
+}
+/*
+ * php checks all three slots before it touches anything -- the members array is
+ * not optional -- then PUSHES each stored value onto the list as it stands: the
+ * stored keys are dropped, and a list that already held elements keeps them.
+ */
 static int vm_builtin_SplDll_unserializeMagic(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_hashmap *pData;
+	ph7_hashmap *pData,*pMap;
 	ph7_hashmap_node *pNode = 0;
-	ph7_value *pFlags,*pStore,*pSlot;
+	ph7_value *pFlags,*pStore,*pMembers;
 	if( nArg < 1 || (apArg[0]->iFlags & MEMOBJ_HASHMAP) == 0 || pThis == 0 ){
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"Incomplete or ill-typed serialization data");
@@ -7012,19 +7024,22 @@ static int vm_builtin_SplDll_unserializeMagic(ph7_context *pCtx,int nArg,ph7_val
 			"Incomplete or ill-typed serialization data");
 	}
 	pStore = HashmapExtractNodeValue(pNode);
-	if( pStore == 0 || (pStore->iFlags & MEMOBJ_HASHMAP) == 0 ){
+	if( pStore == 0 || (pStore->iFlags & MEMOBJ_HASHMAP) == 0
+	 || HashmapLookupIntKey(pData,2,&pNode) != SXRET_OK ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Incomplete or ill-typed serialization data");
+	}
+	pMembers = HashmapExtractNodeValue(pNode);
+	if( pMembers == 0 || (pMembers->iFlags & MEMOBJ_HASHMAP) == 0 ){
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"Incomplete or ill-typed serialization data");
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,DLL_FL,ph7_value_to_int64(pFlags));
-	pSlot = PH7_NativeAttr(pThis,DLL_Q);
-	if( pSlot ){
-		PH7_MemObjRelease(pSlot);
-		PH7_MemObjStore(pStore,pSlot);
+	pMap = DllMap(pVm,pThis);
+	if( pMap ){
+		ph7_array_walk(pStore,DllPushWalk,pMap);
 	}
-	if( HashmapLookupIntKey(pData,2,&pNode) == SXRET_OK ){
-		SplMembersLoad(pThis,HashmapExtractNodeValue(pNode));
-	}
+	SplMembersLoad(pThis,pMembers);
 	return PH7_OK;
 }
 /*
