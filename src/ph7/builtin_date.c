@@ -1565,26 +1565,28 @@ PH7_PRIVATE int PH7_builtin_mktime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	d  = pTm->tm_mday;
 	y  = pTm->tm_year + 1900;
 	h = ph7_value_to_int64(apArg[0]);
-	if( nArg > 1 ){
+	/* Every component after the hour is `?int ... = null`: an explicit null is
+	 * the current value, exactly as an omitted one is. */
+	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
 		mi = ph7_value_to_int64(apArg[1]);
-		if( nArg > 2 ){
-			s = ph7_value_to_int64(apArg[2]);
-			if( nArg > 3 ){
-				mo = ph7_value_to_int64(apArg[3]);
-				if( nArg > 4 ){
-					d = ph7_value_to_int64(apArg[4]);
-					if( nArg > 5 ){
-						/* php's legacy two-digit mapping: 0-69 -> 2000-2069,
-						 * 70-100 -> 1970-2000; anything else is verbatim */
-						y = ph7_value_to_int64(apArg[5]);
-						if( y >= 0 && y <= 69 ){
-							y += 2000;
-						}else if( y >= 70 && y <= 100 ){
-							y += 1900;
-						}
-					}
-				}
-			}
+	}
+	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+		s = ph7_value_to_int64(apArg[2]);
+	}
+	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
+		mo = ph7_value_to_int64(apArg[3]);
+	}
+	if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
+		d = ph7_value_to_int64(apArg[4]);
+	}
+	if( nArg > 5 && !ph7_value_is_null(apArg[5]) ){
+		/* php's legacy two-digit mapping: 0-69 -> 2000-2069,
+		 * 70-100 -> 1970-2000; anything else is verbatim */
+		y = ph7_value_to_int64(apArg[5]);
+		if( y >= 0 && y <= 69 ){
+			y += 2000;
+		}else if( y >= 70 && y <= 100 ){
+			y += 1900;
 		}
 	}
 	/* Normalize the month with floor semantics, then let day/time components

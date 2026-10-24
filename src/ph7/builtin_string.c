@@ -273,7 +273,8 @@ PH7_PRIVATE int PH7_builtin_substr_count(ph7_context *pCtx,int nArg,ph7_value **
 		zText = &zText[iOfft];
 		nTextlen -= (int)iOfft;
 	}
-	if( nArg > 3 ){
+	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
+		/* `?int $length = null`: an explicit null is the default, to the end */
 		ph7_int64 nLen = ph7_value_to_int64(apArg[3]);
 		if( nLen < 0 ){
 			/* Negative length is relative to the end of the (offset) haystack */

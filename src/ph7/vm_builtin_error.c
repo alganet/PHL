@@ -229,7 +229,8 @@ PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value 
 		 * '@', so a suppressed warning must fall outside the returned mask. */
 		nOld &= 4437;
 	}
-	if( nArg > 0 ){
+	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
+		/* `?int $error_level = null`: an explicit null asks, as no argument does */
 		int nNew;
 		/* Keep the LEVEL, not just an on/off bit: php masks per-severity. */
 		nNew = ph7_value_to_int(apArg[0]);
