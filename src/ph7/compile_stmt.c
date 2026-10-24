@@ -3209,6 +3209,7 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	sxi32 iP1 = 0; /* 1 if value present */
 	sxi32 iP2 = 0; /* 1 if key => value */
 	sxi32 iValFlags = 0; /* the value operand's compile flags */
+	sxu32 nYieldLine;
 	GenBlock *pBlock;
 	sxi32 rc;
 	(void)iCompileFlag;
@@ -3232,6 +3233,7 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		}
 	}   /* (outside every function: PH7_CompileYield refuses it once the operand is read) */
 	/* pGen->pIn points to 'yield' keyword, skip it */
+	nYieldLine = pGen->pIn->nLine;
 	pGen->pIn++;
 	/* Now pGen->pIn points to the first token after 'yield'
 	 * pGen->pEnd points to the delimiter (;, ), ], etc.) */
@@ -3245,6 +3247,15 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		rc = PH7_CompileExpr(pGen, 0, 0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
+		}
+		if( iValFlags & EXPR_FLAG_RETURN_REF ){
+			/* php delegates by value only, and refuses the delegation outright in a
+			 * generator that yields by reference: a compile fatal. */
+			rc = PH7_GenCompileError(pGen, E_ERROR, nYieldLine,
+				"Cannot use \"yield from\" inside a by-reference generator");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
 		}
 		if( rc == SXERR_EMPTY ){
 			rc = PH7_GenCompileError(pGen, E_ERROR,
