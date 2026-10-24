@@ -2997,6 +2997,12 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 			 }
 			 iCur++;
 		 }
+		 if( iCur - iLeft == 1 && iCur < nToken ){
+			 /* `()` holding nothing: a grouping paren always holds an expression,
+			 * so php's parser names the `)` (`();`, `if (()) {}`, `f(())`) */
+			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,0);
+			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		 }
 		 if( iCur - iLeft > 1 ){
 			 sxi32 j;
 			 /* Recurse and process this expression. Inside a grouping paren php

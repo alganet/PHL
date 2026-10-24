@@ -3453,6 +3453,11 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 	sxi32 rc;
 	/* Jump the die/exit keyword */
 	pGen->pIn++;
+	if( &pGen->pIn[1] < pGen->pEnd && pGen->pIn->nType == PH7_TK_LPAREN && (pGen->pIn[1].nType & PH7_TK_RPAREN)
+	 && (&pGen->pIn[2] >= pGen->pEnd || (pGen->pIn[2].nType & PH7_TK_SEMI)) ){
+		/* `exit();`: the call form with no argument, not an empty group */
+		pGen->pIn += 2;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		/* Compile the expression */
 		rc = PH7_CompileExpr(&(*pGen),0,0);
