@@ -5912,7 +5912,7 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_value *pValue,*pUserData,sKey;
 	ph7_hashmap_node *pEntry;
 	ph7_hashmap *pMap;
-	sxu32 n;
+	ph7_foreach_step sStep;   /* the walk's own registered cursor */
 	if( nArg < 2 ){
 		return PH7_VmThrowException(pCtx,
 			"ArgumentCountError",
@@ -5955,9 +5955,20 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
 	PH7_MemObjInit(pMap->pVm,&sKey);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
-	/* Perform the desired operation */
-	pEntry = pMap->pFirst;
-	for( n = 0 ; n < pMap->nEntry ; n++ ){
+	/* Perform the desired operation. php walks the LIVE array, which it holds by
+	 * reference: what the callback appends is visited, what it removes is not,
+	 * and a write it makes through the array's own variable lands in this map.
+	 * The walk is a registered by-reference step, as a `foreach (... as &$v)` is:
+	 * its private cursor is moved past a node the callback unlinks and re-armed
+	 * by an append, and the step stops the reference the argument holds from
+	 * counting as a sharer, so such a write does not separate the variable from
+	 * the map being walked. */
+	SyZero(&sStep,sizeof(sStep));
+	sStep.iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF;
+	PH7_HashmapRegisterForeachStep(pMap,&sStep);
+	while( (pEntry = sStep.pCursor) != 0 ){
+		/* Step past this entry first: the callback may unlink it, or the next */
+		sStep.pCursor = pEntry->pPrev; /* Reverse link */
 		/* Extract the node value */
 		pValue = HashmapExtractNodeValue(pEntry);
 		if( pValue ){
@@ -5973,12 +5984,12 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			PH7_MemObjRelease(&sKey);
 			if( PH7_CALLBACK_UNWOUND(rcW) ){
 				/* The callback did not return: propagate so the dispatcher unwinds. */
+				PH7_HashmapUnregisterForeachStep(pMap,&sStep);
 				return rcW;
 			}
 		}
-		/* Point to the next entry */
-		pEntry = pEntry->pPrev; /* Reverse link */
 	}
+	PH7_HashmapUnregisterForeachStep(pMap,&sStep);
 	/* All done, return TRUE */
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
