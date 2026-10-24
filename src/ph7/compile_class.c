@@ -2741,8 +2741,11 @@ SkipToStringType:
 		}
 		/* Only method signature is allowed */
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI /* ';'*/) == 0 ){
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Expected ';' after method signature '%z'",pName);
+			/* php's grammar takes a body or the `;` after a signature (an abstract
+			 * one's body is refused when it COMPILES): what stands there instead is
+			 * its parse error. */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\";\" or \"{\"");
+			(void)pName;
 				if( rc == SXERR_ABORT ){
 					/* Error count limit reached,abort immediately */
 					return SXERR_ABORT;
