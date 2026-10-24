@@ -197,26 +197,24 @@
    "  return 'A' . $string;"\
    "}"\
    "/* php 8.3 str_decrement(): inverse of str_increment(); throws out of range"\
-   " * at the bottom of the counting sequence. */"\
+   " * at the bottom of the counting sequence -- and for ANY string that starts"\
+   " * with '0' (\"0x1\", \"01\"), which php refuses before it decrements. */"\
    "function str_decrement(string $string): string {"\
    "  if( $string === '' ){ throw new ValueError('str_decrement(): Argument #1 ($string) must not be empty'); }"\
    "  if( !ctype_alnum($string) ){ throw new ValueError('str_decrement(): Argument #1 ($string) must be composed only of alphanumeric ASCII characters'); }"\
+   "  if( $string[0] === '0' ){ throw new ValueError('str_decrement(): Argument #1 ($string) \"' . $string . '\" is out of decrement range'); }"\
    "  $orig = $string;"\
-   "  $borrowed = false;"\
-   "  for( $i = strlen($string) - 1 ; $i >= 0 ; $i-- ){"\
+   "  $carry = true;"\
+   "  for( $i = strlen($string) - 1 ; $carry && $i >= 0 ; $i-- ){"\
    "    $c = $string[$i];"\
    "    if( $c === 'a' ){ $string[$i] = 'z'; }"\
    "    elseif( $c === 'A' ){ $string[$i] = 'Z'; }"\
    "    elseif( $c === '0' ){ $string[$i] = '9'; }"\
-   "    else { $string[$i] = chr(ord($c) - 1); $borrowed = false; break; }"\
-   "    if( $i === 0 ){ $borrowed = true; }"\
+   "    else { $string[$i] = chr(ord($c) - 1); $carry = false; }"\
    "  }"\
-   "  if( $borrowed ){"\
-   "    if( $string[0] === '9' ){ throw new ValueError('str_decrement(): Argument #1 ($string) \"' . $orig . '\" is out of decrement range'); }"\
-   "    $string = substr($string, 1);"\
-   "    if( $string === '' ){ throw new ValueError('str_decrement(): Argument #1 ($string) \"' . $orig . '\" is out of decrement range'); }"\
-   "  } elseif( strlen($string) > 1 && $string[0] === '0' ){"\
-   "    $string = substr($string, 1);"\
+   "  if( $carry || ($string[0] === '0' && strlen($string) > 1) ){"\
+   "    if( strlen($string) === 1 ){ throw new ValueError('str_decrement(): Argument #1 ($string) \"' . $orig . '\" is out of decrement range'); }"\
+   "    return substr($string, 1);"\
    "  }"\
    "  return $string;"\
    "}"\
