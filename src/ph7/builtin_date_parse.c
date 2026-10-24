@@ -2336,6 +2336,39 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 			bAny = 1;
 			continue;
 		}
+		if( DT_LOWEQ("back of ",8) || DT_LOWEQ("front of ",9) ){
+			/* php's `back of H` is a quarter past the hour and `front of H` a
+			 * quarter to it, an optional meridian after -- and timelib tells the
+			 * two apart by a LOWERCASE 'b' only, so `BACK OF 7` is a quarter to.
+			 * The hour is hour24 (up to 24), and the meridian adds twelve unless
+			 * the hour already is 12, or takes twelve off a 12 am: applied to
+			 * front's hour-minus-one, so `front of 12am` is 11:45. An hour out of
+			 * range is kept, and the end-of-parse check warns about it. */
+			int bBack = z[0] == 'b';
+			const char *zH = z + ((SyToLower(z[0]) == 'b') ? 8 : 9);
+			int h,n = DtReadField(zH,zEnd,24,&h);
+			if( n > 0 ){
+				const char *zM = zH + n;
+				int bPm = 0,nMer;
+				DtUnhaveTime(p);
+				p->h = bBack ? h : h - 1;
+				p->i = bBack ? 15 : 45;
+				p->s = 0;
+				p->nTimeTok = 1;
+				z = zM;
+				while( zM < zEnd && (zM[0] == ' ' || zM[0] == '\t') ){ zM++; }
+				if( (nMer = DtMeridian(zM,zEnd,&bPm)) > 0 ){
+					if( !bPm ){
+						if( p->h == 12 ){ p->h -= 12; }
+					}else if( p->h != 12 ){
+						p->h += 12;
+					}
+					z = zM + nMer;
+				}
+				bAny = 1;
+				continue;
+			}
+		}
 		/* php SETS the relative day for these two rather than adding to it, so
 		 * either one wipes whatever days came before it: `+3 days tomorrow` is one
 		 * day on, and `tomorrow yesterday` is yesterday. */
