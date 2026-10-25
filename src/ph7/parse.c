@@ -397,6 +397,7 @@ static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma);
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
+static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
@@ -1789,6 +1790,10 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 			if( pPrev > pBase && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
 				return 1;   /* `$fn(`, `$list(`: a variable's name, whatever its word */
 			}
+			if( pPrev > pBase && (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			 && (pPrev[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pPrev[-1]) ){
+				return 1;   /* `A::and(`, `$o->list(`: a member's name, whatever its word */
+			}
 			if( pPrev->nType & PH7_TK_KEYWORD ){
 				sxu32 nKw = (sxu32)SX_PTR_TO_INT(pPrev->pUserData);
 				return nKw == PH7_TKWRD_STATIC || nKw == PH7_TKWRD_SELF || nKw == PH7_TKWRD_PARENT
@@ -2452,6 +2457,61 @@ static int ExprWordIsFunctionNow(const SyToken *pWord)
 		|| (pWord->sData.nByte == 4 && SyStrnicmp(pWord->sData.zString,"exit",4) == 0)
 		|| (pWord->sData.nByte == 3 && SyStrnicmp(pWord->sData.zString,"die",3) == 0);
 }
+/*
+ * Can a `...` stand at pTok? Only where an element of a call's argument list
+ * (`f(...$a)`, `new class(...$a)`, `exit(...)`, `clone(...)`) or of an array
+ * literal (`[...$a]`, `array(...$a)`) opens -- the innermost bracket open before
+ * it says which list it is in.
+ */
+static int ExprSpreadAllowed(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	const SyToken *pBase,*pOpen;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return 1;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 1;   /* a substream: judged where it was cut from */
+	}
+	if( (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA|PH7_TK_OSB)) == 0 ){
+		return 0;
+	}
+	for( pOpen = &pTok[-1] ; pOpen >= pBase ; pOpen-- ){
+		if( pOpen->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( (pOpen->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
+			break;
+		}else if( iDepth == 0 && (pOpen->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	if( pOpen < pBase ){
+		return 0;
+	}
+	if( pOpen->nType & PH7_TK_OSB ){
+		/* a literal's `[`, not a subscript's */
+		return pOpen == pBase || !ExprTokenEndsOperand(&pOpen[-1]);
+	}
+	if( (pOpen->nType & PH7_TK_LPAREN) == 0 ){
+		return 0;
+	}
+	if( (pOpen > pBase && ExprTokenEndsOperand(&pOpen[-1])) || ExprInCallArguments(pGen,pTok) ){
+		return 1;   /* a callee before the `(`: any operand (`"strlen"(...$a)`) */
+	}
+	if( pOpen > pBase && (pOpen[-1].nType & (PH7_TK_KEYWORD|PH7_TK_ID)) ){
+		const SyToken *pWord = &pOpen[-1];
+		static const char * const azCallish[] = { "array", "list", "class", "exit", "die", "clone" };
+		sxu32 i;
+		for( i = 0 ; i < SX_ARRAYSIZE(azCallish) ; ++i ){
+			if( pWord->sData.nByte == SyStrlen(azCallish[i])
+			 && SyStrnicmp(pWord->sData.zString,azCallish[i],pWord->sData.nByte) == 0 ){
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
 /* Is the word at pWord a variable's or a member's name (`$callable`, `$o->list`,
  * `C::new`), where a reserved word is a name like any other? */
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord)
@@ -2520,6 +2580,17 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		}
 	}
 	/* Start collecting tokens */
+	if( (pCur->nType & PH7_TK_ELLIPSIS)
+	 && !(&pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN))   /* the `(...)` forms: below */
+	 && (pCur[-1].nType & PH7_TK_COLON) == 0
+	 && !ExprSpreadAllowed(&(*pGen),pCur) ){
+		/* `echo ...$a`, `$x = ...$a`, `return ...$a`: a spread stands only where a
+		 * call's argument or an array literal's entry opens -- php's parser names
+		 * it anywhere else */
+		rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,0));
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pCur->nType & PH7_TK_ELLIPSIS ){
 		if( (pCur[-1].nType & PH7_TK_COLON)
 		 || ( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN) && (pCur[-1].nType & PH7_TK_LPAREN)
