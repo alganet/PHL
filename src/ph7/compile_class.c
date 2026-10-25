@@ -7211,25 +7211,34 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 	static const char *azMod[] = { "public","protected","private","static","abstract","final","readonly",0 };
 	*pRc = SXRET_OK;
 #define TA_WORD(T) ((T) < pEnd && ((T)->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && ((T)->nType & PH7_TK_OP) == 0)
+	/* A method's name or alias may be any word, the ones this lexer makes
+	 * operators of (`new`, `clone`, `and`, `instanceof`...) included */
+#define TA_MWORD(T) (TA_WORD(T) || ((T) < pEnd && ((T)->nType & PH7_TK_OP) && (T)->sData.nByte > 0 \
+		&& SyisAlpha((T)->sData.zString[0])))
 #define TA_IS(T,Z) ((T) < pEnd && GenStateTokenIsWord((T),(Z)))
 #define TA_FAIL(T,W) { if( pGen->bFatalHeld ){ pGen->bFatalArmed = 1; } \
 		*pRc = PH7_GenSyntaxError(pGen,(T) < pEnd ? (T) : PH7_ExprTokenInStream(pGen,pEnd),W); return 1; }
 	while( pIn < pEnd ){
 		int bAbs = 0;
+		int bMethodOnly;   /* a reserved word: a method's name, never a class's */
+		SyToken *pRef = pIn;
 		sxu32 n;
 		/* The method reference: a name, or a qualified class name, `::` and a name */
-		if( !TA_WORD(pIn) && !(pIn->nType & PH7_TK_NSSEP) ){
+		if( !TA_MWORD(pIn) && !(pIn->nType & PH7_TK_NSSEP) ){
 			TA_FAIL(pIn,0)
 		}
-		while( pIn < pEnd && (TA_WORD(pIn) || (pIn->nType & PH7_TK_NSSEP)) ){
+		if( !TA_WORD(pIn) && TA_MWORD(pIn) ){
+			pIn++;   /* `new`: one word, and only a method's */
+		}else while( pIn < pEnd && (TA_WORD(pIn) || (pIn->nType & PH7_TK_NSSEP)) ){
 			pIn++;
 			if( pIn < pEnd && (pIn->nType & PH7_TK_NSSEP) == 0 && (pIn[-1].nType & PH7_TK_NSSEP) == 0 ){
 				break;
 			}
 		}
+		bMethodOnly = pIn == &pRef[1] && PH7_ReservedWordKind(pRef) != PH7_RSV_NONE;
 		if( TA_IS(pIn,"::") ){
 			pIn++;
-			if( !TA_WORD(pIn) ){
+			if( !TA_MWORD(pIn) ){
 				TA_FAIL(pIn,0)
 			}
 			pIn++;
@@ -7244,10 +7253,10 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 			}
 			if( azMod[n] ){
 				pIn++;
-				if( TA_WORD(pIn) ){
+				if( TA_MWORD(pIn) ){
 					pIn++;
 				}
-			}else if( TA_WORD(pIn) ){
+			}else if( TA_MWORD(pIn) ){
 				pIn++;
 			}else{
 				TA_FAIL(pIn,0)
@@ -7271,7 +7280,7 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 				break;
 			}
 		}else{
-			TA_FAIL(pIn,bAbs ? "\"as\"" : "\"::\"")
+			TA_FAIL(pIn,(bAbs || bMethodOnly) ? "\"as\"" : "\"::\"")
 		}
 		if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 ){
 			TA_FAIL(pIn,"\";\"")
@@ -7279,6 +7288,7 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 		pIn++;
 	}
 #undef TA_WORD
+#undef TA_MWORD
 #undef TA_IS
 #undef TA_FAIL
 	return 0;
