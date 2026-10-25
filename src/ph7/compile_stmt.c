@@ -1005,7 +1005,7 @@ static int GenStateOperatorWantsOperand(const SyToken *pTok)
 }
 static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind)
 {
-	struct { char c; sxu32 nLine; } aNest[PHL_HEAD_NEST];
+	struct { char c; sxu32 nLine; int bGroup; } aNest[PHL_HEAD_NEST];
 	SyToken *pLimit = pGen->pEnd; /* Where the scanner's walk ends */
 	SyToken *pStop;
 	const char *zExpect = 0;
@@ -1025,6 +1025,7 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 	}
 	aNest[0].c = '(';
 	aNest[0].nLine = pOpen->nLine;
+	aNest[0].bGroup = 0;
 	for( pStop = &pOpen[1] ; pStop < pLimit ; pStop++ ){
 		sxu32 nType = pStop->nType;
 		char cOpen = 0,cClose = 0;
@@ -1044,6 +1045,12 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 				bAs = (nNest == 1);
 			}
 			continue;
+		}
+		if( (nType & PH7_TK_COMMA) && nNest > 1 && nNest <= PHL_HEAD_NEST
+		 && aNest[nNest-1].c == '(' && aNest[nNest-1].bGroup ){
+			/* A comma directly in a grouping paren of the head (`for ($i = (0, 1;`):
+			 * the parser's refusal, met before the head runs out */
+			return PH7_GenSyntaxError(&(*pGen),pStop,0);
 		}
 		if( nType & PH7_TK_LPAREN ){
 			cOpen = '(';
@@ -1080,6 +1087,12 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			if( nNest < PHL_HEAD_NEST ){
 				aNest[nNest].c = cOpen;
 				aNest[nNest].nLine = pStop->nLine;
+				/* a group: no callee (a name, a literal, a closer) before its `(` */
+				aNest[nNest].bGroup = cOpen == '('
+					&& ( (pStop[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR
+					                         |PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+					  || ((pStop[-1].nType & PH7_TK_OP) && (pStop[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB)) == 0
+					     && (pStop[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0) );
 			}
 			nNest++;
 		}else if( cClose ){
