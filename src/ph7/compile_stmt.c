@@ -2612,12 +2612,14 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 				if( nKeywrd == PH7_TKWRD_AS && !GenStateKeywordIsName(pGen->pIn,pCur) ){
 					break;
 				}
+			}else if( iNest <= 0 && (pCur->nType & PH7_TK_SEMI) ){
+				break;   /* `foreach ($a ; ...`: no `as` will come, the `;` is php's error */
 			}
 			/* Advance the stream cursor */
 			pCur++;
 		}
 	}
-	if( pCur <= pGen->pIn || pCur >= pEnd ){
+	if( pCur <= pGen->pIn || pCur >= pEnd || (pCur->nType & PH7_TK_SEMI) ){
 		/* No expression before `as` (`foreach (as $v)`), or no `as` at all: php's
 		 * parse error at that `as`, at the first token the expression cannot take
 		 * (`foreach ($a $v)` names the `$v`), or at the header's closing `)`
@@ -2626,7 +2628,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			sxu32 nErrIn = pGen->nErr;
 			const char *zSaveCloser = pGen->zClauseCloser;
 			pTmp = pGen->pEnd;
-			pGen->pEnd = pEnd;
+			pGen->pEnd = (pCur < pEnd && (pCur->nType & PH7_TK_SEMI)) ? pCur : pEnd;
 			pGen->zClauseCloser = 0;
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 			pGen->zClauseCloser = zSaveCloser;
