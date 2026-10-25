@@ -2050,6 +2050,18 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 				if( pBack->nType & PH7_TK_OSB ){
 					return "\"]\"";
 				}
+				if( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_FOR ){
+					/* a `for` clause: its first two want their `;`, the last the `)` */
+					const SyToken *pSemi;
+					int nSemi = 0;
+					for( pSemi = &pBack[1] ; pSemi < pTok ; pSemi++ ){
+						if( pSemi->nType & PH7_TK_SEMI ){
+							nSemi++;
+						}
+					}
+					return nSemi < 2 ? "\";\"" : "\")\"";
+				}
 				/* an `array(`/`list(` literal's list wants its `)` after an element */
 				return ( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
 					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
