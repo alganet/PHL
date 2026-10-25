@@ -2020,6 +2020,30 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 	}
 	return zTail;
 }
+/* `clone`, `exit` and `die` are functions in php 8.4+: `clone(...)` is a
+ * first-class callable like any other. */
+static int ExprWordIsFunctionNow(const SyToken *pWord)
+{
+	return (pWord->sData.nByte == 5 && SyStrnicmp(pWord->sData.zString,"clone",5) == 0)
+		|| (pWord->sData.nByte == 4 && SyStrnicmp(pWord->sData.zString,"exit",4) == 0)
+		|| (pWord->sData.nByte == 3 && SyStrnicmp(pWord->sData.zString,"die",3) == 0);
+}
+/* Is the word at pWord a variable's or a member's name (`$callable`, `$o->list`,
+ * `C::new`), where a reserved word is a name like any other? */
+static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord)
+{
+	const SyToken *pPrev;
+	if( pGen->pTokenSet == 0 || pWord <= (const SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	pPrev = &pWord[-1];
+	if( pPrev->nType & PH7_TK_DOLLAR ){
+		return 1;
+	}
+	return (pPrev->nType & PH7_TK_OP) && pPrev->sData.nByte >= 2
+		&& ( (pPrev->sData.nByte == 2 && (SyMemcmp(pPrev->sData.zString,"->",2) == 0 || SyMemcmp(pPrev->sData.zString,"::",2) == 0))
+		  || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0) );
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
 	ph7_expr_node *pNode;
@@ -2073,6 +2097,29 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	}
 	/* Start collecting tokens */
 	if( pCur->nType & PH7_TK_ELLIPSIS ){
+		if( (pCur[-1].nType & PH7_TK_COLON)
+		 || ( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN) && (pCur[-1].nType & PH7_TK_LPAREN)
+		   && !( pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		      && (pCur[-2].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_SSTR|PH7_TK_DSTR))
+		      && ((pCur[-2].nType & PH7_TK_OP) == 0 || (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB)))
+		      && ( PH7_ReservedWordKind(&pCur[-2]) == PH7_RSV_NONE
+		        || ExprWordIsMemberOrVariableName(pGen,&pCur[-2])
+		        || ExprWordIsFunctionNow(&pCur[-2]) ) ) ) ){
+			/* `f(a: ...)`: a named argument spreads nothing; `(...)` with no callee
+			 * before it is no first-class callable -- php's parser names the `...` */
+			rc = PH7_GenSyntaxError(pGen,pCur,0);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN)
+		 && !(pCur[-1].nType & PH7_TK_LPAREN) ){
+			/* `f(1, ...)`, `f(a: ...)`: only a lone `...` makes a first-class
+			 * callable; after an argument it is an unpacking with no operand, and
+			 * php's parser names the `)` */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN) ){
 			/* First-class callable: `...` is the ENTIRE argument list — the next token is
 			 * ')'. Consume only the '...' and return this node as a self-evaluating FCC
