@@ -8008,6 +8008,7 @@ PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode);
 PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const char **pzTail);
+PH7_PRIVATE SyToken * PH7_ExprTokenOpensNoVariable(SyToken *pMin,SyToken *pMax,const char **pzTail);
 PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOperand);
 /* OP_STORE_REF / OP_STORE_IDX_REF iP1 bit 1: the reference SOURCE was written as a
  * CALL. php's compiler records the same thing (ZEND_RETURNS_FUNCTION) so the bind
@@ -8110,6 +8111,7 @@ PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok);
 #define PH7_PROBE_SPLIT_COMMA 1 /* PH7_GenProbeBeforeCrossedCloser: an element ends at a comma */
 #define PH7_PROBE_SPLIT_ARROW 2 /* ...and at a `=>` */
+PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo,int iSplit,const char *zCloser);
 PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo,int iSplit,const char *zCloser);
 PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const char *zWant);
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen);

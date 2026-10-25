@@ -2444,6 +2444,12 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 					}
 					return nSemi < 2 ? "\";\"" : "\")\"";
 				}
+				if( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_UNSET ){
+					/* an `unset(` element is a `variable`: after one, php wants
+					 * a dereference */
+					return "\"->\" or \"?->\" or \"[\"";
+				}
 				/* an `array(`/`list(` literal's list wants its `)` after an element,
 				 * or after a comma, a trailing one being allowed */
 				return ( (iLastWasTerm || (pTok[-1].nType & PH7_TK_COMMA)) && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
@@ -3309,6 +3315,12 @@ PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const
 	if( pMin == 0 ){
 		return 0;
 	}
+	return PH7_ExprTokenOpensNoVariable(pMin,pMax,pzTail);
+}
+/* The same question of the token pMin, the target running up to pMax. */
+PH7_PRIVATE SyToken * PH7_ExprTokenOpensNoVariable(SyToken *pMin,SyToken *pMax,const char **pzTail)
+{
+	*pzTail = 0;
 	if( pMin->nType & (PH7_TK_BSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
 		return pMin;
 	}

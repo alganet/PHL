@@ -4474,6 +4474,7 @@ static sxi32 GenStateUnsetValidator(ph7_gen_state *pGen, ph7_expr_node *pNode)
 static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pEnd,*pNext = 0;
+	const char *zOpenTail = 0;
 	sxu32 nIdx = 0;
 	SyString sName;
 	sxi32 rc;
@@ -4491,7 +4492,7 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		pEnd = pClose; /* Stop at ')' */
 		/* `unset($a, $b[1(])`: an element php's parser refuses before the
 		 * crossed `]` its scanner would */
-		rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pGen->pIn,pTmp,PH7_PROBE_SPLIT_COMMA,"\")\"");
+		rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pGen->pIn,pTmp,PH7_PROBE_SPLIT_COMMA,PH7_UNSET_TAIL);
 		if( rc != SXRET_OK ){
 			pGen->pIn = pGen->pEnd = pTmp;
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
@@ -4508,7 +4509,10 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 					/* A `;` inside the list, outside any body (`unset($a ; $b)`):
 					 * php's parser meets it where the list could still go on, before
 					 * anything after it -- wanting a variable's continuation after
-					 * one, the list's `)` after a comma, nothing right after the `(`. */
+					 * one, the list's `)` after a comma, nothing right after the `(` --
+					 * once the elements before it have stood (`unset($a[1] $c ;`) */
+					rc = PH7_GenProbeListElements(&(*pGen),pGen->pIn,pSemi,PH7_PROBE_SPLIT_COMMA,PH7_UNSET_TAIL);
+					if( rc == SXRET_OK )
 					rc = PH7_GenSyntaxError(&(*pGen),pSemi,(pSemi[-1].nType & PH7_TK_LPAREN) ? 0
 						: (pSemi[-1].nType & PH7_TK_COMMA) ? "\")\"" : PH7_UNSET_TAIL);
 					pGen->pIn = pGen->pEnd = pTmp;
@@ -4614,13 +4618,16 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				}
 				continue;
 			}
-			if( (pGen->pIn[-1].nType & PH7_TK_COMMA)
-			 && (pGen->pIn->nType & (PH7_TK_DOLLAR|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN
-			                           |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_OSB|PH7_TK_HEREDOC|PH7_TK_NOWDOC)) == 0 ){
-				/* `unset($a, 1)`: an element after a comma opens on what no variable
-				 * starts with, and php names it wanting the list's `)` -- the list
-				 * may close after a trailing comma */
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
+			if( (pGen->pIn->nType & (PH7_TK_DOLLAR|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN
+			                           |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_OSB|PH7_TK_HEREDOC|PH7_TK_NOWDOC)) == 0
+			 || PH7_ExprTokenOpensNoVariable(pGen->pIn,pNext,&zOpenTail) ){
+				/* `unset($a, 1)`, `unset(1 $a)`, `unset($a, isset[1])`: an element
+				 * opens on what no variable starts with, and php names it before
+				 * anything after it -- wanting the list's `)` after a comma, the
+				 * list being allowed to close after a trailing one */
+				SyToken *pOpener = PH7_ExprTokenOpensNoVariable(pGen->pIn,pNext,&zOpenTail);
+				rc = PH7_GenSyntaxError(&(*pGen),pOpener ? pOpener : pGen->pIn,
+					zOpenTail ? zOpenTail : (pGen->pIn[-1].nType & PH7_TK_COMMA) ? "\")\"" : 0);
 				pGen->pEnd = pTmp;
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
@@ -7476,8 +7483,7 @@ PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *p
 {
 	sxu32 aOpen[64];
 	sxi32 nOpen = 0;
-	SyToken *p,*pBad = 0,*pPiece;
-	sxi32 rc;
+	SyToken *p,*pBad = 0;
 	for( p = pFrom ; p < pTo && pBad == 0 ; p++ ){
 		sxu32 nType;
 		if( p->nType & PH7_TK_SEMI ){
@@ -7506,11 +7512,21 @@ PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *p
 	if( pBad == 0 ){
 		return SXRET_OK;
 	}
-	/* The elements before it, each ending at a comma (or `=>`) outside every
-	 * bracket opened in the list; the last one takes the refused closer too. */
-	nOpen = 0;
+	/* ...the last element takes the refused closer too */
+	return PH7_GenProbeListElements(&(*pGen),pFrom,&pBad[1],iSplit,zCloser);
+}
+/*
+ * Read the elements of a list over [pFrom,pUpTo) for their syntax alone, each
+ * ending at a comma (or a `=>`, as iSplit says) outside every bracket opened
+ * in the list. Answers the first refusal, else SXRET_OK.
+ */
+PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo,int iSplit,const char *zCloser)
+{
+	SyToken *p,*pPiece;
+	sxi32 nOpen = 0;
+	sxi32 rc;
 	pPiece = pFrom;
-	for( p = pFrom ; p <= pBad ; p++ ){
+	for( p = pFrom ; p < pUpTo ; p++ ){
 		int bSplit = 0;
 		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 			nOpen++;
@@ -7520,7 +7536,7 @@ PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *p
 		                       || ((iSplit & PH7_PROBE_SPLIT_ARROW) && (p->nType & PH7_TK_ARRAY_OP)) ) ){
 			bSplit = 1;
 		}
-		if( bSplit || p == pBad ){
+		if( bSplit || &p[1] == pUpTo ){
 			SyToken *pPieceEnd = bSplit ? p : &p[1];
 			if( pPiece < pPieceEnd ){
 				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pPieceEnd,zCloser);
