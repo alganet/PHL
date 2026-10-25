@@ -3490,9 +3490,9 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 			}
 		}
 		if( rc == SXERR_EMPTY ){
-			rc = PH7_GenCompileError(pGen, E_ERROR,
-				(pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : 0,
-				"Missing expression after 'yield from'");
+			/* `yield from;`: php's parser names the token where the iterable
+			 * should begin */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
