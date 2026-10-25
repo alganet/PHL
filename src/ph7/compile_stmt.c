@@ -986,6 +986,23 @@ static int GenStateTokIsText(const SyToken *pTok,const char *zText,sxu32 nLen)
 	return pTok->sData.nByte == nLen
 	    && SyMemcmp((const void *)pTok->sData.zString,(const void *)zText,nLen) == 0;
 }
+/* Is pTok a symbol operator still owed the operand on its right -- any but a
+ * list's comma, a bracket (a call's `(` and a subscript's `[` are operators
+ * here too), an `&` (refused on its own) and a postfix `++`/`--` straight
+ * after an operand? A word (`new`, `and`) is its own path's to judge. */
+static int GenStateOperatorWantsOperand(const SyToken *pTok)
+{
+	if( (pTok->nType & PH7_TK_OP) == 0
+	 || (pTok->nType & (PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_OSB|PH7_TK_CSB))
+	 || pTok->sData.nByte == 0 || SyisAlpha(pTok->sData.zString[0]) || GenStateTokIsText(pTok,"&",1) ){
+		return 0;
+	}
+	if( GenStateTokIsText(pTok,"++",2) || GenStateTokIsText(pTok,"--",2) ){
+		return (pTok[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR
+			|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0;
+	}
+	return 1;
+}
 static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind)
 {
 	struct { char c; sxu32 nLine; } aNest[PHL_HEAD_NEST];
@@ -1067,6 +1084,12 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			nNest++;
 		}else if( cClose ){
 			char cTop = nNest <= PHL_HEAD_NEST ? aNest[nNest-1].c : 0;
+			if( cClose != '}' && GenStateOperatorWantsOperand(&pStop[-1]) ){
+				/* The parser's refusal on the way: an operator still owed its
+				 * operand meets the closer (`$j(--)`, `f(1 +)`), which it names
+				 * before the scanner ever finds the head unclosed. */
+				return PH7_GenSyntaxError(&(*pGen),pStop,0);
+			}
 			if( cTop == 0 || (cTop == '(' && cClose == ')') || (cTop == '[' && cClose == ']')
 			 || (cTop == '{' && cClose == '}') ){
 				/* The head's own `(` is never popped: nothing closes it, which is
