@@ -3766,6 +3766,16 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 			}
 			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 				PH7_GenNoteCvName(pGen,&pGen->pIn[1]);   /* `static $s` names a CV */
+				if( &pGen->pIn[2] < pGen->pEnd
+				 && (pGen->pIn[2].nType & (PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_SEMI)) == 0 ){
+					/* A declarator is `$name` or `$name = value`, here as in a
+					 * function: `static $i ++` is php's error at the `++` */
+					rc = PH7_GenSyntaxError(&(*pGen),&pGen->pIn[2],"\",\" or \";\"");
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					goto Synchronize;
+				}
 			}
 			/* Compile the expression holding the variable */
 			{
