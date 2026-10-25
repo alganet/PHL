@@ -899,6 +899,9 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 								/* Here/Now doc successfuly extracted */
 								return SXRET_OK;
 							}
+							/* No heredoc starts here: php's scanner reads `<<` and then a
+							 * `<` of its own */
+							pStream->zText--;
 						}
 					}
 				}else if( pStream->zText[0] == '>' ){
@@ -1256,6 +1259,7 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 	const unsigned char *zPtr;
 	sxu8 bNowDoc = FALSE;
 	sxu8 bUnterm = FALSE;
+	unsigned char cQuote = 0; /* the quote the label opened with, if any */
 	SyString sDelim;
 	SyString sStr;
 	/* Jump leading white spaces */
@@ -1269,6 +1273,7 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 	if( zIn[0] == '\'' || zIn[0] == '"' ){
 		/* Make sure we are dealing with a nowdoc */
 		bNowDoc =  zIn[0] == '\'' ? TRUE : FALSE;
+		cQuote = zIn[0];
 		zIn++;
 	}
 	if( !LEX_LABEL_BYTE(zIn[0]) ){
@@ -1284,13 +1289,24 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 	zIn = zPtr;
 	/* Get the identifier length */
 	sDelim.nByte = (sxu32)((const char *)zIn-sDelim.zString);
-	if( zIn[0] == '"' || (bNowDoc && zIn[0] == '\'') ){
-		/* Jump the trailing single quote */
-		zIn++;
+	/* php's heredoc start is `<<<` LABEL, `'LABEL'` or `"LABEL"` and then the end
+	 * of the line, nothing between: quotes that do not pair (`<<<"EOT`, `<<<EOT"`)
+	 * or anything after the label (`<<<EOT  `) leave `<<` and `<` to its parser */
+	if( cQuote ){
+		if( zIn >= zEnd || zIn[0] != cQuote ){
+			return SXERR_CONTINUE;
+		}
+		zIn++;   /* Jump the closing quote */
+	}else if( zIn < zEnd && (zIn[0] == '"' || zIn[0] == '\'') ){
+		return SXERR_CONTINUE;
 	}
-	/* Jump trailing white spaces */
-	while( zIn < zEnd && zIn[0] < 0xc0 && SyisSpace(zIn[0]) && zIn[0] != '\n' ){
-		zIn++;
+	if( zIn < zEnd && zIn[0] == '\r' && &zIn[1] < zEnd && zIn[1] == '\n' ){
+		zIn++;   /* a CRLF line end */
+	}
+	if( zIn < zEnd && zIn[0] != '\n' ){
+		/* (the end of the input right after the label is the unterminated
+		 * heredoc below: the chunk's stream stops before a final line end) */
+		return SXERR_CONTINUE;
 	}
 	if( sDelim.nByte > 0 && zIn >= zEnd ){
 		/* `<<<EOT` and then the end of the input: php has a heredoc with nothing in
