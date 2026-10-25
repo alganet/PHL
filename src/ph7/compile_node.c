@@ -901,6 +901,62 @@ static SyToken * GenStateMatchScanTopLevel(SyToken *pStart,SyToken *pEnd,sxu32 s
 	return pEnd;
 }
 /*
+ * Compile [pStart,pEnd) of an arm into a container of its own, never used, only
+ * to let a syntax error in it speak first (zCloser: what follows the slice in
+ * the arm's grammar). Answers 1, with *pRc, when it did.
+ */
+static int GenStateMatchProbeFails(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser,sxi32 *pRc)
+{
+	SySet sProbe;
+	sxu32 nErr = pGen->nErr;
+	const char *zSaveCloser = pGen->zClauseCloser;
+	sxi32 rc;
+	SySetInit(&sProbe,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pGen->zClauseCloser = zCloser;
+	rc = GenStateCompileMatchSubExpr(pGen,pStart,pEnd,&sProbe);
+	pGen->zClauseCloser = zSaveCloser;
+	SySetRelease(&sProbe);
+	if( rc == SXERR_ABORT || pGen->nErr > nErr ){
+		*pRc = rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		return 1;
+	}
+	return 0;
+}
+/*
+ * A `;` inside an arm's condition or result: an expression stops at it, so the
+ * rest of the slice was dropped in silence. php's parser names it, wanting what
+ * the arm's grammar wanted there -- `{ ;` the body's `}`, a condition (or the
+ * comma after one) its `=>`, a result its `}`; nothing after an operator or a
+ * bare `=>`. What stands before it in the slice is judged first (compiled into a
+ * container of its own, never used). iKind: 0 an arm's first condition, 1 a
+ * later one, 2 the result. Answers 1, with *pRc, when the slice held one.
+ */
+static int GenStateMatchSemiRefused(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,int iKind,sxi32 *pRc)
+{
+	SyToken *pSemi = GenStateMatchScanTopLevel(pStart,pEnd,PH7_TK_SEMI);
+	const char *zWant = 0;
+	if( pSemi >= pEnd ){
+		return 0;
+	}
+	if( pSemi > pStart ){
+		if( GenStateMatchProbeFails(pGen,pStart,pSemi,iKind == 2 ? "\"}\"" : "\"=>\"",pRc) ){
+			return 1;
+		}
+		if( (pSemi[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR
+		      |PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
+		 && ((pSemi[-1].nType & PH7_TK_OP) == 0 || (pSemi[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB))) ){
+			zWant = iKind == 2 ? "\"}\"" : "\"=>\"";   /* an operand ended there */
+		}
+	}else{
+		zWant = iKind == 0 ? "\"}\"" : iKind == 1 ? "\"=>\"" : 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pSemi,zWant);
+	if( *pRc != SXERR_ABORT ){
+		*pRc = SXERR_SYNTAX;
+	}
+	return 1;
+}
+/*
  * A match() whose arms hold a `yield` of the enclosing generator's own is
  * compiled INLINE, in the function's bytecode: OP_YIELD suspends by pc, and an
  * arm's own sub-bytecode -- run by a nested VmLocalExec -- has no pc a generator
@@ -1088,6 +1144,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 						pCondStart == pGen->pIn ? "\"}\"" : "\"=>\"");
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
+				if( GenStateMatchSemiRefused(pGen,pCondStart,pArrow,pCondStart == pGen->pIn ? 0 : 1,&rc) ){
+					return rc;
+				}
 				SySetInit(&sCondBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
 				pGen->zClauseCloser = "\"=>\""; /* a condition is followed by `,` or `=>` */
 				rc = bInline ? GenStateMatchInlineCond(pGen,pCondStart,pArrow,&aHits)
@@ -1105,7 +1164,14 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				pArrow = GenStateMatchScanTopLevel(pCondStart,pBodyEnd,
 					PH7_TK_ARRAY_OP|PH7_TK_COMMA);
 			}
+			if( GenStateMatchSemiRefused(pGen,pCondStart,pArrow,pCondStart == pGen->pIn ? 0 : 1,&rc) ){
+				return rc;   /* ahead of the arrow it may be missing */
+			}
 			if( pArrow >= pBodyEnd || (pArrow->nType & PH7_TK_ARRAY_OP) == 0 ){
+				/* ...after what stands before it (`{ 1 2 }` names the 2) */
+				if( pCondStart < pArrow && GenStateMatchProbeFails(pGen,pCondStart,pArrow,"\"=>\"",&rc) ){
+					return rc;
+				}
 				rc = PH7_GenSyntaxError(pGen,pArrow,"\"=>\"");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
@@ -1130,6 +1196,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		/* Compile result expression: up to top-level ',' or body end */
 		pResStart = pGen->pIn;
 		pResEnd = GenStateMatchScanTopLevel(pGen->pIn,pBodyEnd,PH7_TK_COMMA);
+		if( GenStateMatchSemiRefused(pGen,pResStart,pResEnd,2,&rc) ){
+			return rc;
+		}
 		if( pResStart >= pResEnd ){
 			/* php names the token that stands where the result should: the ','
 			 * of the next arm, or the body's '}' */
