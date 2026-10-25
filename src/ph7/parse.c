@@ -4654,6 +4654,25 @@ PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTo
 {
 	return ExprNoNodeTail(pGen,pTok,bAfterOperand);
 }
+/* Is the innermost bracket open at pTok (searched back to pFloor) a subscript's
+ * `[` -- one written after an operand? An array literal is a term of its own,
+ * whose commas never come this way. */
+static int ExprCommaInSubscript(ph7_gen_state *pGen,const SyToken *pTok,const SyToken *pFloor)
+{
+	const SyToken *p;
+	sxi32 iDepth = 0;
+	for( p = &pTok[-1] ; p >= pFloor ; p-- ){
+		if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				return (p->nType & PH7_TK_OSB) && p > (const SyToken *)SySetBasePtr(pGen->pTokenSet)
+					&& ExprTokenEndsOperand(&p[-1]);
+			}
+		}
+	}
+	return 0;
+}
 /* Does pTok stand at the expression's own level -- no bracket opened since
  * pFloor, its first token, is still open? */
 static int ExprAtTopLevel(ph7_gen_state *pGen,const SyToken *pTok,const SyToken *pFloor)
@@ -4713,6 +4732,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				pStray = pGen->pIn;
 				iStrayTerm = iLastWasTerm;
 				break;
+			}
+			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA)
+			 && ExprCommaInSubscript(pGen,pGen->pIn,((ph7_expr_node **)SySetBasePtr(pExprNode))[0]->pStart) ){
+				/* `$b[$a, 1]`: a subscript holds one expression, and php's parser
+				 * names the comma, wanting the `]` */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"]\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pGen->nCommaExprOk > 0 && pPrev == 0 && (pGen->pIn->nType & PH7_TK_COMMA) ){
 				/* `for (,;;)`: a clause opening on a comma; php names it, wanting the
