@@ -5182,6 +5182,16 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				/* `$i = , 0`, `! , 1`: the operator still wants its operand, and
 				 * php's parser names the comma standing there -- after `->`/`?->`
 				 * wanting the member's name (`f($c->, d)`) */
+				if( (pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+				   || pPrev->pOp->iOp == EXPR_OP_DC)
+				 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && !ExprTokenEndsOperand(&pPrev->pStart[-1])
+				 && (pPrev->pStart[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0 ){
+					/* ...but a member operator with no object before it (`f( :: , $d)`)
+					 * is php's error itself, wanting what its position wanted */
+					rc = PH7_GenSyntaxError(&(*pGen),pPrev->pStart,ExprNoNodeTail(pGen,pPrev->pStart,0));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR)
 				 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 				 && (pPrev->pStart[-1].nType & PH7_TK_OP) && pPrev->pStart[-1].pUserData
