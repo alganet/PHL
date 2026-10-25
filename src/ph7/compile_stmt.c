@@ -5248,6 +5248,12 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 			"strict_types declaration must not use block mode");
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
+		if( pGen->bFatalHeld && !(pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON)) ){
+			/* php compiles the declare after the whole file parsed: its body,
+			 * read on as the next statement, may hold the file's syntax error
+			 * (not the `:` form, whose body this does not read) */
+			pGen->bFatalArmed = 1;
+		}
 		return SXRET_OK;
 	}
 	if( bHasStrictTypes && !bPlacementOk ){
