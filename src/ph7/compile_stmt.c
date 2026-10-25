@@ -4741,6 +4741,13 @@ static int GenStateCollectImportAlias(ph7_gen_state *pGen,SyString *pAlias,sxi32
 		if( pGen->pIn >= pGen->pEnd ){
 			return 0;
 		}
+		if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)
+		 && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			/* `use C as A\B`: an alias is one name, and php's scanner hands over
+			 * `A\B` as one namespaced-name token */
+			*pRc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"identifier");
+			return 1;
+		}
 		if( (pGen->pIn->nType & PH7_TK_ID) && !GenStateIdIsPhpKeyword(pGen->pIn) ){
 			*pAlias = pGen->pIn->sData;
 			pGen->pIn++;
