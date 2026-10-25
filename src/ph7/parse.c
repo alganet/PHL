@@ -484,6 +484,24 @@ PH7_PRIVATE SyToken * PH7_ExprConstructDereferenced(ph7_gen_state *pGen,SyToken 
 	}
 	return 0;
 }
+/*
+ * A closer for cOpen met while another kind of bracket is the innermost open one
+ * (`$b[(])`): TRUE then. Otherwise it closes the innermost bracket, if any.
+ */
+static int ExprCloserCrosses(const char *aOpen,sxi32 *pnOpen,char cOpen)
+{
+	if( *pnOpen <= 0 ){
+		return FALSE;   /* nothing open: the count below refuses it */
+	}
+	(*pnOpen)--;
+	return *pnOpen < 64 && aOpen[*pnOpen] != cOpen;
+}
+/* php's scanner refuses that closer the moment it reads it. */
+static sxi32 ExprCloserRefused(ph7_gen_state *pGen,SyToken *pCloser)
+{
+	sxi32 rc = PH7_GenSyntaxError(&(*pGen),pCloser,0);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
 static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nNode)
 {
 	sxi32 iParen,iSquare,iQuesty,iBraces;
@@ -497,6 +515,11 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 	 * Only the unparenthesized form ever showed it: an enclosing '(' put the '?'
 	 * and both colons at depths that happened to work out. */
 	sxi32 aQuestyDepth[64];
+	/* The brackets still open, innermost last: the three counts alone let an
+	 * interleaving through (`$b[(])` balances each kind), and the tree passes
+	 * below then cut a subscript or a group out of the wrong span. */
+	char aOpen[64];
+	sxi32 nOpen = 0;
 	sxi32 i,rc;
 
 	if( nNode > 0 && apNode[0]->pOp && (apNode[0]->pOp->iOp == EXPR_OP_ADD || apNode[0]->pOp->iOp == EXPR_OP_SUB) ){
@@ -572,7 +595,14 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 					}
 			}
 			iParen++;
+			if( nOpen < (sxi32)sizeof(aOpen) ){
+				aOpen[nOpen] = '(';
+			}
+			nOpen++;
 		}else if( apNode[i]->pStart->nType & PH7_TK_RPAREN/*')*/){
+			if( ExprCloserCrosses(aOpen,&nOpen,'(') ){
+				return ExprCloserRefused(pGen,apNode[i]->pStart);
+			}
 			if( iParen <= 0 ){
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
@@ -583,7 +613,14 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			iParen--;
 		}else if( apNode[i]->pStart->nType & PH7_TK_OSB /*'['*/){
 			iSquare++;
+			if( nOpen < (sxi32)sizeof(aOpen) ){
+				aOpen[nOpen] = '[';
+			}
+			nOpen++;
 		}else if (apNode[i]->pStart->nType & PH7_TK_CSB /*']'*/){
+			if( ExprCloserCrosses(aOpen,&nOpen,'[') ){
+				return ExprCloserRefused(pGen,apNode[i]->pStart);
+			}
 			if( iSquare <= 0 ){
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
@@ -595,7 +632,14 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		}else if( apNode[i]->pStart->nType & PH7_TK_OCB /*'{'*/){
 			/* only ever a member's name here (`$o->{$n}`): see PH7_ExprMakeTree */
 			iBraces++;
+			if( nOpen < (sxi32)sizeof(aOpen) ){
+				aOpen[nOpen] = '{';
+			}
+			nOpen++;
 		}else if (apNode[i]->pStart->nType & PH7_TK_CCB /*'}'*/){
+			if( ExprCloserCrosses(aOpen,&nOpen,'{') ){
+				return ExprCloserRefused(pGen,apNode[i]->pStart);
+			}
 			if( iBraces <= 0 ){
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
