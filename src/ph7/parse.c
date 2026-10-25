@@ -1484,6 +1484,13 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 	if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
 		SyToken *pOpen = pIn;
 		pIn++;
+		/* `match ( $y => { 1 )`: the subject php's parser refuses before a
+		 * crossed closer its scanner would */
+		rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pIn,pEnd,0,0);
+		if( rc != SXRET_OK ){
+			rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			goto Synchronize;
+		}
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pIn);
 		if( pIn < pEnd ){
 			if( pIn == &pOpen[1] ){
@@ -2406,6 +2413,10 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 	}else if( (pTok[-1].nType & PH7_TK_LPAREN) && &pTok[-1] > pBase && (pTok[-2].nType & PH7_TK_KEYWORD)
 	       && SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_FOR ){
 		return "\";\"";   /* a `for`'s first clause, which may stay empty (`for ({`) */
+	}else if( (pTok[-1].nType & PH7_TK_LPAREN) && &pTok[-1] > pBase && (pTok[-2].nType & PH7_TK_KEYWORD)
+	       && ( SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_ARRAY
+	         || SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_LIST ) ){
+		return "\")\"";   /* an `array(`/`list(` may stay empty (`array({`) */
 	}else if( (pTok[-1].nType & PH7_TK_COMMA) == 0
 	       && (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_EQUAL|PH7_TK_COLON|PH7_TK_ARRAY_OP)) ){
 		/* after an operator, or an entry's `=>` that still wants its value (a
@@ -2433,8 +2444,9 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 					}
 					return nSemi < 2 ? "\";\"" : "\")\"";
 				}
-				/* an `array(`/`list(` literal's list wants its `)` after an element */
-				return ( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
+				/* an `array(`/`list(` literal's list wants its `)` after an element,
+				 * or after a comma, a trailing one being allowed */
+				return ( (iLastWasTerm || (pTok[-1].nType & PH7_TK_COMMA)) && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
 					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
 					  || SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST ) ) ? "\")\"" : 0;
 			}
@@ -2852,6 +2864,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 }else{
 				 SyToken *pListOpen = &pCur[1];
 				 pCur += 2;
+				 /* `list( { "k" => $d )`: an element php's parser refuses before a
+				  * crossed closer its scanner would */
+				 rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pCur,pGen->pEnd,
+					 PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\")\"");
+				 if( rc != SXRET_OK ){
+					 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				 }
 				 /* Collect array/list tokens */
 				 PH7_DelimitNestedTokens(pCur,pGen->pEnd,PH7_TK_LPAREN /* '(' */, PH7_TK_RPAREN /* ')' */,&pCur);
 				 if( pCur < pGen->pEnd ){

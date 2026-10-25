@@ -4482,6 +4482,13 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		pGen->pIn++;   /* Skip '(' */
 		PH7_DelimitNestedTokens(pGen->pIn,pTmp,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
 		pEnd = pClose; /* Stop at ')' */
+		/* `unset($a, $b[1(])`: an element php's parser refuses before the
+		 * crossed `]` its scanner would */
+		rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pGen->pIn,pTmp,PH7_PROBE_SPLIT_COMMA,"\")\"");
+		if( rc != SXRET_OK ){
+			pGen->pIn = pGen->pEnd = pTmp;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		{
 			SyToken *pSemi;
 			int nBrace = 0;
@@ -7448,6 +7455,76 @@ PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const 
 		return PH7_GenUnmatchedCloser(pGen,pTok);
 	}
 	return PH7_GenSyntaxError(pGen,pNext,zWant);
+}
+/*
+ * A list whose own `(` php's parser has read -- unset(), list(), match's
+ * subject -- and that holds a closer crossing a bracket opened inside it
+ * (`unset($b[1(])`): php's scanner refuses that closer only once its parser
+ * has read every token before it. Read each element up to it for its syntax
+ * alone (split where iSplit says: PH7_PROBE_SPLIT_COMMA, _ARROW) so an
+ * element the parser refuses first is the answer. [pFrom,pTo) is the list past its `(`;
+ * a `)` closing the list ends the walk. SXRET_OK when nothing was refused.
+ */
+PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo,int iSplit,const char *zCloser)
+{
+	sxu32 aOpen[64];
+	sxi32 nOpen = 0;
+	SyToken *p,*pBad = 0,*pPiece;
+	sxi32 rc;
+	for( p = pFrom ; p < pTo && pBad == 0 ; p++ ){
+		sxu32 nType;
+		if( p->nType & PH7_TK_SEMI ){
+			return SXRET_OK;   /* the statement's end comes first */
+		}
+		nType = p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB);
+		if( nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( nOpen >= (sxi32)SX_ARRAYSIZE(aOpen) ){
+				return SXRET_OK;
+			}
+			aOpen[nOpen++] = nType;
+		}else if( nType ){
+			sxu32 nWant = (nType & PH7_TK_RPAREN) ? PH7_TK_LPAREN : ((nType & PH7_TK_CSB) ? PH7_TK_OSB : PH7_TK_OCB);
+			if( nOpen == 0 ){
+				if( nType & PH7_TK_RPAREN ){
+					return SXRET_OK;   /* the list's own `)` */
+				}
+				pBad = p;
+			}else if( aOpen[nOpen-1] != nWant ){
+				pBad = p;
+			}else{
+				nOpen--;
+			}
+		}
+	}
+	if( pBad == 0 ){
+		return SXRET_OK;
+	}
+	/* The elements before it, each ending at a comma (or `=>`) outside every
+	 * bracket opened in the list; the last one takes the refused closer too. */
+	nOpen = 0;
+	pPiece = pFrom;
+	for( p = pFrom ; p <= pBad ; p++ ){
+		int bSplit = 0;
+		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			nOpen++;
+		}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			nOpen--;
+		}else if( nOpen == 0 && ( ((iSplit & PH7_PROBE_SPLIT_COMMA) && (p->nType & PH7_TK_COMMA))
+		                       || ((iSplit & PH7_PROBE_SPLIT_ARROW) && (p->nType & PH7_TK_ARRAY_OP)) ) ){
+			bSplit = 1;
+		}
+		if( bSplit || p == pBad ){
+			SyToken *pPieceEnd = bSplit ? p : &p[1];
+			if( pPiece < pPieceEnd ){
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pPieceEnd,zCloser);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+			pPiece = &p[1];
+		}
+	}
+	return SXRET_OK;
 }
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 {

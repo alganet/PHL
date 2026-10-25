@@ -8105,6 +8105,9 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
 PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok);
+#define PH7_PROBE_SPLIT_COMMA 1 /* PH7_GenProbeBeforeCrossedCloser: an element ends at a comma */
+#define PH7_PROBE_SPLIT_ARROW 2 /* ...and at a `=>` */
+PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo,int iSplit,const char *zCloser);
 PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const char *zWant);
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen);
