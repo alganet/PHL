@@ -1861,13 +1861,12 @@ loop:
 		/* Multiple attribute declarations [i.e: public $var1,$var2=5<<1,$var3] */
 		pGen->pIn++; /* Jump the comma */
 		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR/*'$'*/) == 0 ){
-			SyToken *pTok = pGen->pIn;
-			if( pTok >= pGen->pEnd ){
-				pTok--;
+			/* `public $a, 1;`: after the comma php's grammar wants another
+			 * property's variable, and names what stands there */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
 			}
-			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-				"Unexpected token '%z',expecting attribute declaration inside class '%z'",
-				&pTok->sData,&pClass->sDisp);
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"variable");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
