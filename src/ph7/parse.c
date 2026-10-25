@@ -1868,6 +1868,8 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	SyToken *pBad = 0;
 	SyToken *pEmpty = 0;   /* the `)` of an empty grouping paren met on the way */
 	SyToken *pMember = 0;  /* a member operator with no object met on the way */
+	SyToken *pArrow = 0;   /* an `=>` in a group or a call nested in the literal */
+	const char *zArrowTail = 0;
 	char aNest[32];
 	sxu32 aNestLine[32];
 	SyToken *apNestOpen[32];
@@ -1920,6 +1922,22 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			pMember = pCur;   /* a member operator with no object (`[:: x`) */
 			break;
 		}
+		if( (pCur->nType & PH7_TK_ARRAY_OP) && nNest > 1 && aNest[nNest-1] == '('
+		 && !( (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
+		    && ( SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_ARRAY
+		      || SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_LIST ) ) ){
+			/* An `=>` inside a group or a call nested in the literal (`array( ( 1
+			 * => 2 );`): no expression there takes it, and php's parser names it --
+			 * wanting a call's `)` once an argument was read */
+			pArrow = pCur;
+			break;
+		}
+		if( (pCur->nType & PH7_TK_ARRAY_OP) && nNest > 1 && aNest[nNest-1] == '['
+		 && ExprTokenEndsOperand(&apNestOpen[nNest-1][-1]) ){
+			pArrow = pCur;   /* ...or a subscript (`[1, $b[2 => ]`), wanting its `]` */
+			zArrowTail = "\"]\"";
+			break;
+		}
 		if( (pCur->nType & PH7_TK_ARRAY_OP) && &pCur[1] < pStreamEnd
 		 && (pCur[1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
 			/* An entry's `=>` with no value after it (`[1, [2 => ]`): php stops on
@@ -1956,6 +1974,8 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	}
 	if( pEmpty ){
 		rc = PH7_GenSyntaxError(pGen,pEmpty,0);
+	}else if( pArrow ){
+		rc = PH7_GenSyntaxError(pGen,pArrow,zArrowTail ? zArrowTail : ExprArgumentTail(pGen,pArrow));
 	}else if( pMember ){
 		rc = PH7_GenSyntaxError(pGen,pMember,ExprNoNodeTail(pGen,pMember,0));
 	}else if( pBad ){
