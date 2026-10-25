@@ -2003,6 +2003,12 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		 * PH7_OP_FLAG_SPREAD after the value, instructing LOAD_MAP to merge the
 		 * resulting hashmap rather than insert it as a scalar entry. */
 		iSpread = (pCur < pGen->pIn && (pCur->nType & PH7_TK_ELLIPSIS)) ? 1 : 0;
+		if( iSpread && rc == SXERR_EMPTY && !iEmitRef && &pCur[1] >= pGen->pIn ){
+			/* `[...]`, `[1, ...]`: the spread wants its operand, and php names the
+			 * token in its place -- the next entry's comma or the closer */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		if( iSpread && (rc != SXERR_EMPTY || iEmitRef) ){
 			/* '[k => ...$a]' and '[&...$a]' are syntax errors in PHP — the
 			 * '...' token cannot follow either '=>' or '&' inside an array
