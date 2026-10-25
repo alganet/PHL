@@ -301,6 +301,26 @@ static sxi32 GetProtectionLevel(sxi32 nKeyword)
 	return PH7_CLASS_PROT_PUBLIC;
 }
 /*
+ * A reserved word after `const` that php's lexer never hands its type grammar
+ * (`const`, `public`, `function`, `list`...: every one but `array`, `callable`
+ * and `static`) can only be the constant's NAME -- after it php wants the `=`.
+ */
+static int GenStateConstWordIsNameOnly(const SyToken *pTok)
+{
+	static const char * const azType[] = { "array", "callable", "static" };
+	sxu32 i;
+	if( PH7_ReservedWordKind(pTok) == PH7_RSV_NONE ){
+		return 0;
+	}
+	for( i = 0 ; i < SX_ARRAYSIZE(azType) ; ++i ){
+		if( pTok->sData.nByte == SyStrlen(azType[i])
+		 && SyStrnicmp(pTok->sData.zString,azType[i],pTok->sData.nByte) == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
  * Decide whether a typed class constant (PHP 8.3) declares a type before its
  * name. The classic untyped form is `const NAME = value` — a single name-like
  * token immediately followed by '='. Anything else with a leading type token
@@ -330,6 +350,9 @@ static int GenStateClassConstHasType(ph7_gen_state *pGen)
 	 * Without the '&' a typed constant whose type is an INTERSECTION was read as
 	 * an untyped one named after the first member, and refused with
 	 * "Expected '=' after class constant Countable". */
+	if( (p0->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && GenStateConstWordIsNameOnly(p0) ){
+		return 0;
+	}
 	if( p0->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
 		p1 = (pGen->pIn + 1 < pGen->pEnd) ? (pGen->pIn + 1) : 0;
 		if( p1 ){
@@ -949,6 +972,7 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 	SySet aUnionAlts;
 	SySet aGroupAttrs;    /* the list's #[...] groups, for each constant */
 	int bGroupTaken = 0;  /* the first constant has consumed them */
+	int bListed = 0;      /* a name after the list's comma */
 	sxi32 iTypeFlags = 0;
 	SyStringInitFromBuf(&sTypeClass,0,0);
 	SyStringInitFromBuf(&sTypeText,0,0);
@@ -1052,9 +1076,12 @@ loop:
 	pGen->pIn++;
 	if(pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_EQUAL /* '=' */) == 0 ){
 		/* No '=': php's parse error at the token in its place -- expecting "=" only
-		 * once a TYPE has made the name unambiguous (`const int X;`). */
+		 * once the name is unambiguous: after a TYPE (`const int X;`), after a
+		 * comma (`const A = 1, B;`), or when no type could be spelled so
+		 * (`const const;`). */
 		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),
-			(iTypeFlags & PH7_CLASS_ATTR_TYPED) ? "\"=\"" : 0);
+			((iTypeFlags & PH7_CLASS_ATTR_TYPED) || bListed || GenStateConstWordIsNameOnly(&pGen->pIn[-1]))
+				? "\"=\"" : 0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -1167,6 +1194,7 @@ loop:
 				return SXERR_ABORT;
 			}
 		}else{
+			bListed = 1;
 			goto loop;
 		}
 	}else if( pGen->pIn >= pGen->pEnd && GenStateMemberErrorToken(pGen)
