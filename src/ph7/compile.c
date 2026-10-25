@@ -5689,6 +5689,23 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 	return 1;
 }
 /*
+ * The same screen for an anonymous class, whose header follows its `class`
+ * keyword or the `)` of its constructor arguments (pLast): `new class 1 {}` is
+ * php's `expecting "{"` at the 1, and an `extends` naming nothing is refused on
+ * the token there. The token past the slice is still the stream's, so `new
+ * class(1);` names the `;`. Answers 1, with *pRc, when the header was refused.
+ */
+PH7_PRIVATE int PH7_GenAnonClassHeaderFails(ph7_gen_state *pGen,SyToken *pLast,SyToken *pEnd,sxi32 *pRc)
+{
+	SyToken *pBad = 0;
+	const char *zWant = 0;
+	if( !GenStateHeaderMissesBrace(pLast,pEnd,PH7_TKWRD_CLASS,&pBad,&zWant) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pBad ? pBad : PH7_ExprTokenInStream(pGen,pEnd),zWant);
+	return 1;
+}
+/*
  * A statement's HEAD word names, in php's grammar, the one token that may come
  * next: a modifier run wants another modifier or `class`, `class`/`trait`/
  * `interface`/`enum` a name, `fn` its `(`, `global` a variable, `try` its block,

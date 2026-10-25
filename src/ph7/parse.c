@@ -857,6 +857,18 @@ Synchronize:
  * body are re-parsed precisely later by GenStateCompileClassEx — here we only
  * delimit the span (mirroring ExprAssembleAnnon for closures).
  */
+/* TRUE when the token before pTok is the `new` operator (`new class …`). */
+static int ExprTokenFollowsNew(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pPrev;
+	if( pGen->pTokenSet == 0 || pTok <= (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	pPrev = &pTok[-1];
+	return pPrev->sData.nByte == sizeof("new")-1
+		&& SyStrnicmp(pPrev->sData.zString,"new",sizeof("new")-1) == 0
+		&& (pPrev->nType & PH7_TK_OP) != 0;
+}
 static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd)
 {
 	SyToken *pIn = *ppCur;
@@ -873,6 +885,12 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 		if( pIn < pEnd ){
 			pIn++; /* Jump ')' */
 		}
+	}
+	if( pIn <= pEnd && PH7_GenAnonClassHeaderFails(&(*pGen),&pIn[-1],pEnd,&rc) ){
+		/* The header, its `extends` and `implements` lists, is not followed by
+		 * the body's `{` (`new class (int) {}`, `new class extends {}`) */
+		*ppCur = pIn;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	/* Optional 'extends Base' / 'implements I1, I2 …': skip up to the body '{'
 	 * (no braces appear between ')' and the class body). */
@@ -2065,7 +2083,10 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			/* a plain `$name`: php's compiler gives it a CV slot right here */
 			PH7_GenNoteCvName(pGen,&pNode->pStart[1]);
 		}
-	 }else if( !bAfterMemberOp && GenStateStartsReadonlyAnonClass(pCur,pGen->pEnd) ){
+	 }else if( !bAfterMemberOp && ( GenStateStartsReadonlyAnonClass(pCur,pGen->pEnd)
+	        || ( GenStateIsReadonly(pCur) && ExprTokenFollowsNew(pGen,pCur)
+	          && &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_KEYWORD)
+	          && SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_CLASS ) ) ){
 		 /* `new readonly class(args) [extends/implements] { body }` (PHP 8.3).
 		  * `readonly` is a context-sensitive ID, so it never reaches the keyword
 		  * chain below and the `class` after it read as the `::class` constant --
@@ -2150,15 +2171,20 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 }
 				 pNode->xCode = PH7_CompileAnnonFunc;
 			  }
-		 }else if( nKeyword == PH7_TKWRD_CLASS && &pCur[1] < pGen->pEnd
-			 && ( (pCur[1].nType & (PH7_TK_OCB/*'{'*/|PH7_TK_LPAREN/*'('*/))
-				|| ( (pCur[1].nType & PH7_TK_KEYWORD)
+		 }else if( nKeyword == PH7_TKWRD_CLASS
+			 && ( ExprTokenFollowsNew(pGen,pCur)
+			   || ( &pCur[1] < pGen->pEnd
+			     && ( (pCur[1].nType & (PH7_TK_OCB/*'{'*/|PH7_TK_LPAREN/*'('*/))
+				  || ( (pCur[1].nType & PH7_TK_KEYWORD)
 					&& ( SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_EXTENDS
-						|| SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_IMPLEMENTS ) ) ) ){
+						|| SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_IMPLEMENTS ) ) ) ) ) ){
 			 /* Anonymous class: new class(args) [extends/implements] { body }.
 			  * Only when 'class' is followed by '{', '(', extends or implements —
 			  * this excludes the '::class' constant (e.g. self::class), where
-			  * 'class' is a plain name handled by the literal fallback below. */
+			  * 'class' is a plain name handled by the literal fallback below --
+			  * or written right after `new`, where php's grammar has no other
+			  * reading of the word and refuses a malformed header on its own
+			  * terms (`new class 1 {}`, `new class;`). */
 			 rc = ExprAssembleAnnonClass(&(*pGen),&pCur,pGen->pEnd);
 			 if( rc != SXRET_OK ){
 				 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
