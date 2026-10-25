@@ -1199,6 +1199,39 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 		if( bAs && !(pStop[-1].nType & PH7_TK_ARRAY_OP)
 		 && !((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) ){
 			zExpect = "\"->\" or \"?->\" or \"[\"";
+			if( pStop[-1].nType & PH7_TK_RPAREN ){
+				/* A `list(...)` target is no variable to dereference: it wants the
+				 * `=>` a key takes, or the head's `)` -- only that after a `=>` */
+				SyToken *pBack = &pStop[-1];
+				sxi32 iDepth = 0;
+				for( ; pBack > pOpen ; pBack-- ){
+					if( pBack->nType & PH7_TK_RPAREN ){
+						iDepth++;
+					}else if( (pBack->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+						break;
+					}
+				}
+				if( pBack > pOpen && (pBack[-1].nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST ){
+					SyToken *pScan;
+					int bArrow = 0;
+					iDepth = 0;
+					for( pScan = &pBack[-2] ; pScan > pOpen ; pScan-- ){
+						if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+							iDepth++;
+						}else if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+							iDepth--;
+						}else if( iDepth == 0 && (pScan->nType & PH7_TK_ARRAY_OP) ){
+							bArrow = 1;
+							break;
+						}else if( iDepth == 0 && (pScan->nType & PH7_TK_KEYWORD)
+						 && SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_AS ){
+							break;
+						}
+					}
+					zExpect = bArrow ? "\")\"" : "\"=>\" or \")\"";
+				}
+			}
 		}
 	}else if( pStop <= pGen->pEnd ){
 		/* A condition is one expression, and whatever is wrong INSIDE it the parser
