@@ -1900,9 +1900,9 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		/* php parses the third clause before the body it compiles after: a token
 		 * its parser cannot take there (`for (;;1 2) { $x = ; }`) is the answer,
 		 * ahead of any error in the body -- one inside a closure, a match or an
-		 * anonymous class the clause holds included. Read the clause for one,
-		 * unless it holds a `;` of its own (outside any such body), which the
-		 * clause compile names itself. */
+		 * anonymous class the clause holds included. Read the clause for one --
+		 * up to a `;` of its own (outside any such body), which is the answer
+		 * itself when what stands before it is clean (`for (;; ;)`). */
 		SyToken *pScan;
 		int bOwnSemi = 0,nBrace = 0;
 		for( pScan = pPostStart ; pScan < pEnd ; pScan++ ){
@@ -1915,7 +1915,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 				break;
 			}
 		}
-		if( !bOwnSemi ){
+		if( pPostStart < (bOwnSemi ? pScan : pEnd) ){
 			/* COMPILED, into a scratch container nothing runs, with nothing but its
 			 * grammar allowed to complain (nParseOnly): an array literal or an
 			 * interpolated string is only parsed when it is compiled, so building
@@ -1926,7 +1926,7 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 			SySet *pInstrContainer;
 			GenBlock *pScratchBlock = 0;
 			pGen->pIn = pPostStart;
-			pGen->pEnd = pEnd;
+			pGen->pEnd = bOwnSemi ? pScan : pEnd;
 			SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
 			pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 			PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
@@ -1960,6 +1960,12 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 				pGen->nCommaExprOk--; /* the header's comma window closes here too */
 				return SXRET_OK;
 			}
+		}
+		if( bOwnSemi ){
+			/* a fourth clause: php's parser names its `;`, wanting the `)` */
+			rc = PH7_GenSyntaxError(&(*pGen),pScan,"\")\"");
+			pGen->nCommaExprOk--;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
 	/* Compile the loop body — OUTSIDE the comma window (the body is ordinary
