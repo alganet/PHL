@@ -399,6 +399,7 @@ static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
+static int ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -2660,6 +2661,21 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		pCur++; /* Skip the opening '[' */
 		PH7_DelimitNestedTokens(pCur,pGen->pEnd,PH7_TK_OSB,PH7_TK_CSB,&pCur);
 		if( pCur < pGen->pEnd ){
+			if( pNode->pStart != pGen->pArrayProbe && ExprSpanCrossesBrackets(pNode->pStart,pCur) ){
+				/* `[ $a, { $b ]`: php's scanner refuses a crossed closer only once
+				 * its parser has read every token before it, and that parser
+				 * stops on the `{` no array entry opens with. Read the literal
+				 * for its syntax first; the scanner's refusal is the answer only
+				 * when nothing before it was refused. */
+				SyToken *pSaveProbe = pGen->pArrayProbe;
+				pGen->pArrayProbe = pNode->pStart;
+				rc = PH7_GenProbeExprSyntax(pGen,pNode->pStart,&pCur[1],pGen->zClauseCloser);
+				pGen->pArrayProbe = pSaveProbe;
+				if( rc != SXRET_OK ){
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return rc;
+				}
+			}
 			pCur++; /* Skip past the closing ']' */
 		}else{
 			rc = ExprUnterminatedList(pGen,pNode->pStart);
@@ -3320,6 +3336,34 @@ static int ExprIsUngroupedBinary(const ph7_expr_node *pNode)
 	return pNode && pNode->pOp && pNode->pLeft && pNode->pRight
 		&& (pNode->iFlags & EXPR_NODE_PARENS) == 0
 		&& pNode->pOp->iPrec >= 5 && pNode->pOp->iPrec <= 11;
+}
+/*
+ * Whether the brackets over [pOpen,pClose] -- pClose the closer DELIMITED to
+ * pair with pOpen, by its own kind alone -- cross somewhere (`[ { ]`): a
+ * closer that does not match the innermost bracket open before it. Deeper
+ * than the stack kept, they are taken to pair.
+ */
+static int ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose)
+{
+	sxu32 aOpen[64];
+	sxi32 nOpen = 0;
+	const SyToken *p;
+	for( p = pOpen ; p <= pClose ; p++ ){
+		sxu32 nType = p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB);
+		if( nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( nOpen >= (sxi32)SX_ARRAYSIZE(aOpen) ){
+				return 0;
+			}
+			aOpen[nOpen++] = nType;
+		}else if( nType ){
+			sxu32 nWant = (nType & PH7_TK_RPAREN) ? PH7_TK_LPAREN : ((nType & PH7_TK_CSB) ? PH7_TK_OSB : PH7_TK_OCB);
+			if( nOpen == 0 || aOpen[nOpen-1] != nWant ){
+				return 1;
+			}
+			nOpen--;
+		}
+	}
+	return 0;
 }
 /* Forward declaration */
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);

@@ -1296,6 +1296,8 @@ struct ph7_gen_state
 	int bParseThrows;    /* This unit's parse errors are the CALLER's to raise (include/require:
 	                      * php throws a ParseError there and prints nothing until it goes
 	                      * uncaught). A refusal of E_ERROR severity still prints at once. */
+	SyToken *pArrayProbe; /* The `[` of the short array literal being read for its syntax
+	                      * alone, ahead of a crossed bracket inside it (0: none). */
 	int nParseOnly;      /* > 0 while an operand php PARSES but never compiles is read (a
 	                      * `break`/`continue` level): only its parse errors are php's, so
 	                      * every other diagnostic the generator would raise is dropped. */

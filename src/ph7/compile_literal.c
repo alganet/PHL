@@ -1944,7 +1944,11 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
-				return SXRET_OK;
+				if( pGen->nParseOnly == 0 ){
+					return SXRET_OK;
+				}
+				/* Read for its syntax alone: php's parser takes the empty element
+				 * (a list() may hold one) and reads on -- `[ , { ]` is its `{` */
 			}
 		}
 		pCur = pGen->pIn;
