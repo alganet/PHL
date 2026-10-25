@@ -1357,6 +1357,14 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 			}
 			if( pGen->pIn->nType & PH7_TK_CCB/*'}'*/ ){
 				/* Closing braces found,break immediately*/
+				if( PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+					/* `{ #[A] }`: an attribute group nothing follows, which php's
+					 * parser refuses at the brace */
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+				}
 				pGen->pIn++;
 				break;
 			}

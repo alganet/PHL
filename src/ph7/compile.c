@@ -4870,6 +4870,31 @@ static int GenStateIsStrayKeyword(ph7_gen_state *pGen)
  * doc comment until a declaration consumes it, so a docblock survives
  * intervening non-declaration statements.
  */
+/*
+ * Is an attribute group keyed to pTok -- the token right after it? A group
+ * keyed to a list's END (the `}` of a block, the end of the token stream) is one
+ * nothing follows. pTok may be one past the stream's last token.
+ */
+PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBase;
+	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
+	sxu32 n,nIdx;
+	if( pGen->pTokenSet == 0 || SySetUsed(&pGen->aTrivia) < 1 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok < pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return 0;   /* a re-tokenized substream */
+	}
+	nIdx = (sxu32)(pTok - pBase);
+	for( n = 0 ; n < SySetUsed(&pGen->aTrivia) ; n++ ){
+		if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_ATTR ){
+			return 1;
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen)
 {
 	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
@@ -5961,6 +5986,11 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 		SyToken *pStmtStart;
 		if( pGen->pIn >= pGen->pEnd ){
 			/* No more input to process */
+			if( PH7_GenAttrKeyedTo(pGen,pGen->pEnd) ){
+				/* An attribute group nothing follows (`if (1) { #[A] }`, `#[A]` at
+				 * the end of the file): php's parser names what ends the list */
+				rc = PH7_GenSyntaxError(pGen,0,0);
+			}
 			break;
 		}
 		pStmtStart = pGen->pIn; /* The keyword this statement opened with, for the
@@ -5988,9 +6018,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				}
 			}
 			if( !bAttrTarget ){
-				rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,
-					"syntax error, unexpected token \"%z\" after attribute group; expecting a declaration",
-					&pGen->pIn->sData);
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
 				if( rc == SXERR_ABORT ){
 					break;
 				}

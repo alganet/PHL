@@ -4544,6 +4544,12 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
+			if( PH7_GenAttrKeyedTo(pGen,pGen->pEnd) ){
+				/* `{ #[A] }`: an attribute group no member follows, refused at
+				 * the body's `}` */
+				rc = PH7_GenSyntaxError(pGen,0,"\"function\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			/* End of interface body */
 			break;
 		}
@@ -7703,6 +7709,12 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
+			if( PH7_GenAttrKeyedTo(pGen,pGen->pEnd) ){
+				/* `{ #[A] }`: an attribute group no member follows, refused at
+				 * the body's `}` */
+				rc = PH7_GenSyntaxError(pGen,0,"\"function\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			/* End of class body */
 			break;
 		}
@@ -8836,6 +8848,12 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 			goto done;
 		}
 		if( pGen->pIn >= pGen->pEnd ){
+			if( PH7_GenAttrKeyedTo(pGen,pGen->pEnd) ){
+				/* `{ #[A] }`: an attribute group no member follows, refused at
+				 * the body's `}` */
+				rc = PH7_GenSyntaxError(pGen,0,"\"function\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			break;
 		}
 		/* Bind a directly-preceding docblock to this member */
