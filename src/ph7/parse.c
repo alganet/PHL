@@ -396,6 +396,8 @@ static int ExprTokenEndsOperand(const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
+static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma);
+static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -519,6 +521,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 	 * interleaving through (`$b[(])` balances each kind), and the tree passes
 	 * below then cut a subscript or a group out of the wrong span. */
 	char aOpen[64];
+	sxi32 aOpenAt[64];   /* ...and the node each one is */
 	sxi32 nOpen = 0;
 	sxi32 i,rc;
 
@@ -597,6 +600,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			iParen++;
 			if( nOpen < (sxi32)sizeof(aOpen) ){
 				aOpen[nOpen] = '(';
+				aOpenAt[nOpen] = i;
 			}
 			nOpen++;
 		}else if( apNode[i]->pStart->nType & PH7_TK_RPAREN/*')*/){
@@ -615,6 +619,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			iSquare++;
 			if( nOpen < (sxi32)sizeof(aOpen) ){
 				aOpen[nOpen] = '[';
+				aOpenAt[nOpen] = i;
 			}
 			nOpen++;
 		}else if (apNode[i]->pStart->nType & PH7_TK_CSB /*']'*/){
@@ -634,6 +639,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			iBraces++;
 			if( nOpen < (sxi32)sizeof(aOpen) ){
 				aOpen[nOpen] = '{';
+				aOpenAt[nOpen] = i;
 			}
 			nOpen++;
 		}else if (apNode[i]->pStart->nType & PH7_TK_CCB /*'}'*/){
@@ -729,6 +735,40 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				/* ...unless a `()` holding nothing came first (`h(();`, `h(isset();`):
 				 * php's parser stops on its `)` before it reaches the end */
 				rc = PH7_GenSyntaxError(&(*pGen),apNode[i+1]->pStart,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		{
+			/* ...unless a grouping paren holds a comma or a stray `:` (`($a, $b;`,
+			 * `f(($a, $b);`): php's parser reads what stands before it in the
+			 * group, then names it */
+			sxi32 k,iGroup = -1,iMark = -1;
+			nOpen = 0;
+			for( k = 0 ; k < nNode && iMark < 0 ; ++k ){
+				if( apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					if( nOpen < (sxi32)sizeof(aOpen) ){
+						aOpenAt[nOpen] = k;
+					}
+					nOpen++;
+				}else if( apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					nOpen--;
+				}else if( nOpen > 0 && nOpen <= (sxi32)sizeof(aOpen)
+				 && (apNode[k]->pStart->nType & (PH7_TK_COMMA|PH7_TK_COLON))
+				 && (apNode[aOpenAt[nOpen - 1]]->pStart->nType & PH7_TK_LPAREN)
+				 && apNode[aOpenAt[nOpen - 1]]->pOp == 0
+				 && ExprFirstStrayMark(apNode,aOpenAt[nOpen - 1] + 1,k + 1,1) == k ){
+					iGroup = aOpenAt[nOpen - 1];
+					iMark = k;
+				}
+			}
+			if( iMark >= 0 ){
+				const char *zSaveCloser = pGen->zClauseCloser;
+				pGen->zClauseCloser = 0;
+				rc = iMark > iGroup + 1 ? ExprMakeTree(&(*pGen),&apNode[iGroup + 1],iMark - iGroup - 1) : SXRET_OK;
+				pGen->zClauseCloser = zSaveCloser;
+				if( rc == SXRET_OK ){
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[iMark]->pStart,0);
+				}
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
