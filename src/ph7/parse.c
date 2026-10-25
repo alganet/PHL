@@ -2949,6 +2949,41 @@ static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToke
  * Buid an expression tree for each given function argument.
  * When errors,PH7 take care of generating the appropriate error message.
  */
+/*
+ * The first token over apNode[iFrom..iTo) that no single expression takes at
+ * its own level: a `:` no `?` before it opened (`f(1: 2)`, `(a: 1)`) and, with
+ * bComma, a comma (`($a, $b)`). Answers its slot, or -1. Brackets nest; a
+ * folded subtree or a short array literal is one term.
+ */
+static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma)
+{
+	sxi32 j, iInner = 0, nQuesty = 0;
+	for( j = iFrom ; j < iTo ; ++j ){
+		const ph7_expr_node *pNode = apNode[j];
+		if( pNode == 0 || pNode->pLeft || pNode->pRight || pNode->pCond ){
+			continue;
+		}
+		if( (pNode->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
+		 && pNode->xCode != PH7_CompileShortArray && pNode->xCode != PH7_CompileShortList ){
+			iInner++;
+		}else if( pNode->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iInner--;
+		}else if( iInner == 0 ){
+			if( bComma && (pNode->pStart->nType & PH7_TK_COMMA) ){
+				return j;
+			}
+			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_QUESTY ){
+				nQuesty++;
+			}else if( pNode->pStart->nType & PH7_TK_COLON ){
+				if( nQuesty == 0 ){
+					return j;
+				}
+				nQuesty--;
+			}
+		}
+	}
+	return -1;
+}
 static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7_expr_node **apNode,sxi32 nToken)
 {
 	sxi32 iNest,iCur,iNode;
@@ -3022,6 +3057,27 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 					}
 					pGen->zClauseCloser = zSaveArg;
 					return rc;
+				}
+			}
+			{
+				/* `f(1: 2)`, `f(a: b: 1)`: a `:` is a named argument's only right
+				 * after its label. php's parser reads what stands before it, then
+				 * names it -- wanting the list's `)` once an argument was read. */
+				sxi32 iMark = ExprFirstStrayMark(apNode,iNode,iCur,0);
+				if( iMark >= 0 ){
+					SyToken *pMark = apNode[iMark]->pStart;
+					const char *zTail = "\")\"";
+					rc = SXRET_OK;
+					if( iMark > iNode ){
+						rc = ExprMakeTree(&(*pGen),&apNode[iNode],iMark - iNode);
+					}else{
+						zTail = sArgName.nByte > 0 ? 0 : ExprStrayWordTail(&(*pGen),pMark);
+					}
+					if( rc == SXRET_OK ){
+						rc = PH7_GenSyntaxError(&(*pGen),pMark,zTail);
+					}
+					pGen->zClauseCloser = zSaveArg;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
 			if( apNode[iNode] && (apNode[iNode]->pStart->nType & PH7_TK_AMPER /*'&'*/) ){
@@ -3412,26 +3468,15 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			  * stray token there carries no "expecting" tail. */
 			 const char *zSaveCloser = pGen->zClauseCloser;
 			 int nSaveCommaOk = pGen->nCommaExprOk;
-			 sxi32 iComma = -1, iInner = 0;
+			 sxi32 iComma = -1;
 			 if( !( iLeft > 0 && apNode[iLeft-1] && apNode[iLeft-1]->pOp && apNode[iLeft-1]->pLeft == 0
 			     && ( apNode[iLeft-1]->pOp->iOp == EXPR_OP_ARROW || apNode[iLeft-1]->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
 			       || apNode[iLeft-1]->pOp->iOp == EXPR_OP_DC ) ) ){
-				 /* `($a, $b)`: a group holds ONE expression, even in a for() clause
-				  * whose own list takes commas. php's parser reads what stands
-				  * before the group's first comma, then names the comma. */
-				 for( j = iLeft + 1 ; j < iCur ; ++j ){
-					 if( apNode[j] == 0 ){
-						 continue;
-					 }
-					 if( apNode[j]->pStart->nType & PH7_TK_LPAREN ){
-						 iInner++;
-					 }else if( apNode[j]->pStart->nType & PH7_TK_RPAREN ){
-						 iInner--;
-					 }else if( iInner == 0 && (apNode[j]->pStart->nType & PH7_TK_COMMA) ){
-						 iComma = j;
-						 break;
-					 }
-				 }
+				 /* `($a, $b)`, `(a: 1)`: a group holds ONE expression, even in a
+				  * for() clause whose own list takes commas. php's parser reads
+				  * what stands before the group's first comma or stray `:`, then
+				  * names it. */
+				 iComma = ExprFirstStrayMark(apNode,iLeft + 1,iCur,1);
 			 }
 			 pGen->zClauseCloser = 0;
 			 pGen->nCommaExprOk = 0;
