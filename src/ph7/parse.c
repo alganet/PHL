@@ -760,6 +760,16 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprNoNodeTail(pGen,apNode[i]->pStart,0));
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( pMember && apNode[i]->pLeft == 0
+			 && (pMember->iOp == EXPR_OP_ARROW || pMember->iOp == EXPR_OP_NULLSAFE_ARROW || pMember->iOp == EXPR_OP_DC)
+			 && PH7_ExprTokenInStream(pGen,&apNode[i]->pStart[1])
+			 && (apNode[i]->pStart[1].nType & (PH7_TK_LPAREN|PH7_TK_OSB)) ){
+				/* ...or a member operator a bracket follows (`$a->( 1 ;`): no member
+				 * name, and php names the bracket in its place */
+				rc = PH7_GenSyntaxError(&(*pGen),&apNode[i]->pStart[1],pMember->iOp == EXPR_OP_DC ? 0
+					: "identifier or variable or \"{\" or \"$\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}
 		for( i = 0 ; i + 1 < iLimit ; ++i ){
 			if( (apNode[i]->pStart->nType == PH7_TK_LPAREN
@@ -1913,6 +1923,14 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pGen->pEnd >= pBase && pGen->pEnd <= &pBase[SySetUsed(pGen->pTokenSet)] ){
 			pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
 		}
+	}
+	if( pGen->pTokenSet && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && (pOpen[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pOpen[-1]) ){
+		/* `$a?->[ 1 ;`: a member operator wants a name, and php names the bracket
+		 * standing in its place before it reads any further */
+		rc = PH7_GenSyntaxError(pGen,pOpen,(pOpen[-1].sData.nByte == 2 && pOpen[-1].sData.zString[0] == ':')
+			? 0 : "identifier or variable or \"{\" or \"$\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	aNest[0] = (pOpen->nType & PH7_TK_LPAREN) ? '(' : '[';
 	aNestLine[0] = pOpen->nLine;
