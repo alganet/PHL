@@ -4311,8 +4311,13 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 		rc = PH7_ExprMakeTree(&(*pGen),&sExprNode,&pRoot);
 		if( rc == SXRET_OK && pRoot && pTopComma ){
 			/* The prefix stood: the comma is php's error, naming what the
-			 * statement wanted there when its grammar says (`return 1, 2`). */
-			rc = PH7_GenSyntaxError(&(*pGen),pTopComma,pGen->zClauseCloser);
+			 * statement wanted there when its grammar says (`return 1, 2`) --
+			 * once the bodies of any match, closure or anonymous class in the
+			 * prefix, which the tree took whole, have stood too. */
+			rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(&sExprNode),(sxi32)SySetUsed(&sExprNode));
+			if( rc == SXRET_OK ){
+				rc = PH7_GenSyntaxError(&(*pGen),pTopComma,pGen->zClauseCloser);
+			}
 			pGen->pEnd = pTmp;
 			PH7_ExprFreeTree(&(*pGen),&sExprNode);
 			if( rc == SXERR_ABORT ){

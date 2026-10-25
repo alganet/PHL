@@ -8053,6 +8053,8 @@ PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok);
 /* What a token no expression takes is refused wanting, by its position. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand);
+/* Read every match, closure, arrow function or anonymous class body among apNode[0..iUpTo) for its grammar. */
+PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
 /* Whether pTok can open an operand: what a prefix construct needs on its right. */
 PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok);
 /* Read [pStart,pEnd) as an expression for its syntax alone; SXERR_SYNTAX when it spoke. */

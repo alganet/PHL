@@ -395,7 +395,6 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 static int ExprTokenEndsOperand(const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
-static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
 static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma);
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
@@ -668,7 +667,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				 * side by side before it are php's error first (`$a b : 1`). */
 				int bInQuesty;
 				sxi32 iAdj = ExprFirstAdjacentOperand(apNode,i,&bInQuesty);
-				rc = ExprProbeBodiesBefore(&(*pGen),apNode,iAdj >= 0 ? iAdj : i);
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAdj >= 0 ? iAdj : i);
 				if( rc != SXRET_OK ){
 					return rc;
 				}
@@ -835,7 +834,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 		}
 		if( iAdj >= 0 ){
-			rc = ExprProbeBodiesBefore(&(*pGen),apNode,iAdj);
+			rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAdj);
 			if( rc == SXRET_OK ){
 				rc = PH7_GenSyntaxError(&(*pGen),apNode[iAdj]->pStart,zAdjTail);
 			}
@@ -3582,7 +3581,7 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
  * built here only when compiled, each is judged for its grammar alone first
  * (`match ($x) { 1, } 2`, `fn () {} : 1`). SXRET_OK when none of them spoke.
  */
-static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
+PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
 {
 	sxi32 j,rc;
 	for( j = 0 ; j < iUpTo ; ++j ){
@@ -3679,7 +3678,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		 int bInQuesty;
 		 iCur = ExprFirstAdjacentOperand(apNode,nToken,&bInQuesty);
 		 if( iCur >= 0 ){
-			 rc = ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
+			 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
 			 if( rc != SXRET_OK ){
 				 return rc;
 			 }
@@ -5257,7 +5256,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					int bInQuesty;
 					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,(sxi32)SySetUsed(pExprNode),&bInQuesty);
 					if( iAdj >= 0 ){
-						rc = ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
+						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
 						if( rc == SXRET_OK ){
 							rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
 						}
@@ -5331,7 +5330,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				rc = ExprStrayToken(pGen,pStray,0);
 			}
 		}else if( rc == SXRET_OK ){
-			rc = ExprStrayToken(pGen,pStray,iStrayTerm);
+			/* ...after the bodies of any match, closure or anonymous class before
+			 * it, which the tree took whole (`match (1) { , } default`) */
+			rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),(sxi32)SySetUsed(pExprNode));
+			if( rc == SXRET_OK ){
+				rc = ExprStrayToken(pGen,pStray,iStrayTerm);
+			}
 		}
 	}
 	/* On a syntax error the nodes stay where they are: the extraction set still
