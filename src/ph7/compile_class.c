@@ -1543,14 +1543,23 @@ static sxi32 GenStateCompileClassAttr(ph7_gen_state *pGen,sxi32 iProtection,sxi3
 	iProtection = GetProtectionLevel(iProtection);
 	/* Parse optional type hint (typed properties, PHP 7.4+) */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
+		SyToken *pTypeStart = pGen->pIn;
 		rc = GenStateParsePropertyType(pGen,&nType,&sTypeClass,&iTypeFlags,&sTypeText,&aUnionAlts);
 		if( rc == SXERR_CORRUPT ){
 			/* Error already reported by GenStateParseUnionTypeDecl */
 			goto Synchronize;
 		}else if( rc == SXERR_SYNTAX ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"Invalid property type or declaration near '%z'",
-				&pGen->pIn->sData);
+			/* php's parser names the token the type or the property's name could
+			 * not take (`public finally $p`, `public A|fn $p`): wanting the
+			 * variable where the type could have ended, another type after an
+			 * operator */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
+				pGen->pIn == pTypeStart
+				|| ( (pGen->pIn[-1].nType & (PH7_TK_AMPER|PH7_TK_LPAREN)) == 0
+				  && !( (pGen->pIn[-1].nType & PH7_TK_OP) && pGen->pIn[-1].sData.nByte == 1
+				        && (pGen->pIn[-1].sData.zString[0] == '|' || pGen->pIn[-1].sData.zString[0] == '&'
+				         || pGen->pIn[-1].sData.zString[0] == '?') ) )
+					? "variable" : 0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
