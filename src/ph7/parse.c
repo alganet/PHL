@@ -408,6 +408,39 @@ static int ExprParenWantsOperand(const SyToken *pWord)
 	nKw = (sxu32)SX_PTR_TO_INT(pWord->pUserData);
 	return nKw == PH7_TKWRD_ISSET || nKw == PH7_TKWRD_EMPTY;
 }
+/*
+ * php's isset(), empty(), eval() and exit()/die() are expressions its grammar
+ * never dereferences: a `->`, `?->`, `::`, `[` or `(` written straight after the
+ * `)` of one is its parse error, where PHL read and ran the dereference. Answers
+ * that token, for the keyword at pKw, or 0.
+ */
+PH7_PRIVATE SyToken * PH7_ExprConstructDereferenced(ph7_gen_state *pGen,SyToken *pKw)
+{
+	SyToken *pClose = 0,*pNext;
+	sxu32 nKw;
+	if( (pKw->nType & PH7_TK_KEYWORD) == 0 || &pKw[1] >= pGen->pEnd || (pKw[1].nType & PH7_TK_LPAREN) == 0 ){
+		return 0;
+	}
+	nKw = (sxu32)SX_PTR_TO_INT(pKw->pUserData);
+	if( nKw != PH7_TKWRD_ISSET && nKw != PH7_TKWRD_EMPTY && nKw != PH7_TKWRD_EVAL
+	 && nKw != PH7_TKWRD_EXIT && nKw != PH7_TKWRD_DIE ){
+		return 0;
+	}
+	PH7_DelimitNestedTokens(&pKw[2],pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+	if( pClose == 0 || &pClose[1] >= pGen->pEnd ){
+		return 0;
+	}
+	pNext = &pClose[1];
+	if( pNext->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
+		return pNext;
+	}
+	if( (pNext->nType & PH7_TK_OP)
+	 && ( (pNext->sData.nByte == 2 && (SyMemcmp(pNext->sData.zString,"->",2) == 0 || SyMemcmp(pNext->sData.zString,"::",2) == 0))
+	   || (pNext->sData.nByte == 3 && SyMemcmp(pNext->sData.zString,"?->",3) == 0) ) ){
+		return pNext;
+	}
+	return 0;
+}
 static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nNode)
 {
 	sxi32 iParen,iSquare,iQuesty,iBraces;
@@ -427,6 +460,34 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		/* Fix and mark as an unary not binary plus/minus operator */
 		apNode[0]->pOp = PH7_ExprExtractOperator(&apNode[0]->pStart->sData,0);
 		apNode[0]->pStart->pUserData = (void *)apNode[0]->pOp;
+	}
+	for( i = 0 ; i < nNode ; ++i ){
+		SyToken *pDeref = PH7_ExprConstructDereferenced(pGen,apNode[i]->pStart);
+		if( pDeref ){
+			/* `isset($a)->b`: php's grammar dereferences no isset/empty/eval/exit,
+			 * so its parser stops on the token after the `)` */
+			const char *zTail = ExprArgumentTail(pGen,pDeref);
+			if( zTail == 0 ){
+				/* the innermost bracket open around it: a subscript's wants its `]` */
+				SyToken *pBack;
+				sxi32 iDepth = 0;
+				for( pBack = &pDeref[-1] ; pBack >= apNode[0]->pStart ; pBack-- ){
+					if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iDepth++;
+					}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						if( iDepth-- == 0 ){
+							zTail = (pBack->nType & PH7_TK_OSB) ? "\"]\"" : 0;
+							break;
+						}
+					}
+				}
+				if( pBack < apNode[0]->pStart ){
+					zTail = ExprStrayCloser(pGen);
+				}
+			}
+			rc = PH7_GenSyntaxError(&(*pGen),pDeref,zTail);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 	}
 	iParen = iSquare = iQuesty = iBraces = 0;
 	for( i = 0 ; i < nNode ; ++i ){

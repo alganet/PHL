@@ -3513,6 +3513,13 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 {
 	sxi32 nExpr = 0;
 	sxi32 rc;
+	SyToken *pDeref = PH7_ExprConstructDereferenced(pGen,pGen->pIn);
+	if( pDeref ){
+		/* `exit()->d`: php's grammar dereferences no exit() */
+		rc = PH7_GenSyntaxError(&(*pGen),pDeref,0);
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* Jump the die/exit keyword */
 	pGen->pIn++;
 	if( &pGen->pIn[1] < pGen->pEnd && pGen->pIn->nType == PH7_TK_LPAREN && (pGen->pIn[1].nType & PH7_TK_RPAREN)
