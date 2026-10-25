@@ -5716,6 +5716,12 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 		 && ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_SELF
 		   || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_PARENT ) ){
 			bScopeWord = 1;
+		}else if( pName == p && PH7_ReservedWordKind(p) != PH7_RSV_NONE
+		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+			/* `catch (finally $e)`, `catch (A | fn $e)`: a reserved word names no
+			 * class (`\finally` and `namespace\A` are names) */
+			rc = PH7_GenSyntaxError(pGen,p,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		p++;
 		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
