@@ -7200,6 +7200,44 @@ static int GenStateTokenIsWord(const SyToken *pTok,const char *zWord)
 	return pTok->sData.nByte == n && SyStrnicmp(pTok->sData.zString,zWord,n) == 0;
 }
 /*
+ * A trait `use` statement's head, judged by php's grammar before any trait is
+ * looked up: `use Name {, Name}` and then its `;` or its adaptation block. A
+ * reserved word is no name (`use function;` names it), and anything else after
+ * a name is refused wanting `"," or ";" or "{"` (`use U z;`, `use U }`). The
+ * cursor is on the `use`. Answers 1, with *pRc, when the head was refused.
+ */
+static int GenStateTraitUseHeadFails(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	SyToken *p = &pGen->pIn[1];
+	SyToken *pNext;
+	const char *zWant = "\",\" or \";\" or \"{\"";
+	for(;;){
+		pNext = PH7_GenSkipHeaderName(p,pGen->pEnd);
+		if( pNext == 0 ){
+			zWant = 0;   /* no name where one belongs */
+			break;
+		}
+		p = pNext;
+		if( p < pGen->pEnd && (p->nType & PH7_TK_COMMA) ){
+			p++;
+			continue;
+		}
+		if( p < pGen->pEnd && (p->nType & (PH7_TK_SEMI|PH7_TK_OCB)) ){
+			return 0;
+		}
+		if( p >= pGen->pEnd && GenStateTokenOrEnd(pGen,p)
+		 && (GenStateTokenOrEnd(pGen,p)->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+		break;
+	}
+	if( pGen->bFatalHeld ){
+		pGen->bFatalArmed = 1;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,GenStateTokenOrEnd(pGen,p),zWant);
+	return 1;
+}
+/*
  * A trait `use`'s adaptation block, judged by php's grammar before anything in it
  * is resolved (the traits it names need not exist for it to be wrong):
  *   ref `as` [modifier] [name] `;`   |   T::m `insteadof` name {, name} `;`
@@ -7688,6 +7726,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			if( nKwrd == PH7_TKWRD_USE ){
 				/* Trait use: use TraitA, TraitB [{ ... }]; */
 				TraitUseEntry sUse;
+				if( GenStateTraitUseHeadFails(pGen,&rc) ){
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					pGen->pIn = pGen->pEnd;
+					continue;
+				}
 				SySetInit(&sUse.aTraits,&pGen->pVm->sAllocator,sizeof(ph7_class *));
 				sUse.pResolvStart = sUse.pResolvEnd = 0;
 				sUse.nMissing = 0;
@@ -8807,6 +8852,13 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 				 * and collect a TraitUseEntry so an adaptation block
 				 * (insteadof/as) applies through the same shared machinery. */
 				TraitUseEntry sUse;
+				if( GenStateTraitUseHeadFails(pGen,&rc) ){
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					pGen->pIn = pGen->pEnd;
+					continue;
+				}
 				SySetInit(&sUse.aTraits,&pGen->pVm->sAllocator,sizeof(ph7_class *));
 				sUse.pResolvStart = sUse.pResolvEnd = 0;
 				sUse.nMissing = 0;

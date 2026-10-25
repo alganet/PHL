@@ -5632,6 +5632,11 @@ static SyToken * GenStateSkipHeaderName(SyToken *p,SyToken *pEnd)
 	}
 	return p;
 }
+/* GenStateSkipHeaderName for the class body's trait `use` list. */
+PH7_PRIVATE SyToken * PH7_GenSkipHeaderName(SyToken *p,SyToken *pEnd)
+{
+	return GenStateSkipHeaderName(p,pEnd);
+}
 /*
  * A class-like declaration's header -- its name, an enum's `: type`, the
  * `extends` and `implements` lists -- runs into its `{`. php's parser reads the
