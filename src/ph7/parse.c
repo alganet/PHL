@@ -1844,6 +1844,20 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			pMember = pCur;   /* a member operator with no object (`[:: x`) */
 			break;
 		}
+		if( (pCur->nType & PH7_TK_ARRAY_OP) && &pCur[1] < pStreamEnd
+		 && (pCur[1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
+			/* An entry's `=>` with no value after it (`[1, [2 => ]`): php stops on
+			 * the token in the value's place -- at a literal's own level only */
+			SyToken *pLevel = apNestOpen[nNest-1];
+			if( nNest == 1
+			 || ( aNest[nNest-1] == '[' && !ExprTokenEndsOperand(&pLevel[-1]) )
+			 || ( aNest[nNest-1] == '(' && (pLevel[-1].nType & PH7_TK_KEYWORD)
+			   && ( SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_ARRAY
+			     || SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_LIST ) ) ){
+				pEmpty = &pCur[1];
+				break;
+			}
+		}
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
