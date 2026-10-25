@@ -2126,8 +2126,10 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 		}
 	}
 	zTail = ExprStrayCloser(pGen);
-	if( !iLastWasTerm && zTail && SyStrlen(zTail) != sizeof("\";\"")-1 ){
-		zTail = 0;   /* a list of closers: its first element is still wanted */
+	if( !iLastWasTerm && zTail && (SyStrlen(zTail) != sizeof("\";\"")-1 || zTail[1] == '}') ){
+		/* a list of closers: its first element is still wanted; and a match arm's
+		 * result (closed by the `}`) is no optional expression */
+		zTail = 0;
 	}
 	return zTail;
 }
