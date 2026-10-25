@@ -802,7 +802,13 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 						iMark = k;
 					}
 				}else if( pOpen->pOp->iOp == EXPR_OP_FUNC_CALL ){
-					if( apNode[k]->pStart->nType & PH7_TK_COMMA ){
+					if( (apNode[k]->pStart->nType & PH7_TK_COMMA) && k == aArgAt[nOpen - 1] ){
+						/* an argument that is nothing (`f( , $d`, `f(1, , $d`): php names
+						 * its comma, wanting the list's `)` after an earlier comma */
+						iFrom = k;
+						iMark = k;
+						zTail = ExprStrayWordTail(pGen,apNode[k]->pStart);
+					}else if( apNode[k]->pStart->nType & PH7_TK_COMMA ){
 						aArgAt[nOpen - 1] = k + 1;
 					}else if( apNode[k]->pStart->nType & PH7_TK_COLON ){
 						sxi32 iArg = aArgAt[nOpen - 1];
