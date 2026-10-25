@@ -6063,6 +6063,14 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 		SySet *pInstrContainer;
 		GenBlock *pFinBlock;
 		pGen->pIn++; /* Jump the 'finally' keyword */
+		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
+			/* php's grammar takes only a block after it (`finally;`, `finally
+			 * finally {}`): it names what stands there */
+			rc = PH7_GenSyntaxError(&(*pGen),
+				pGen->pIn < pGen->pEnd ? pGen->pIn : PH7_ExprTokenInStream(pGen,pGen->pEnd),"\"{\"");
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		/* Create the finally block for jump fixup bookkeeping (detached: the body
 		 * compiles into pException->sFinally, see GEN_BLOCK_DETACHED). */
 		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_EXCEPTION|GEN_BLOCK_DETACHED|GEN_BLOCK_FINALLY,
