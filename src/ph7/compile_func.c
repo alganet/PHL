@@ -2599,6 +2599,9 @@ PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen)
 	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	/* The list runs to the end of the FILE, past whatever slice the caller had
+	 * (an arrow function's or a closure's node stops at the statement's `;`). */
+	pGen->pEnd = &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)];
 	pGen->nParseOnly++;
 	GenStateCollectFuncArgs(&sScratch,&(*pGen),pGen->pEnd,0,0);
 	pGen->nParseOnly--;
