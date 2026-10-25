@@ -5085,6 +5085,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				const char *zWant;
 				SyToken *pBad = ExprInstanceofRefuses(&(*pGen),pGen->pIn,&zWant);
 				if( pBad ){
+					/* ...after two operands side by side ahead of it (`$o Bar
+					 * instanceof instanceof`), which php's parser met first */
+					ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+					int bInQuesty;
+					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,(sxi32)SySetUsed(pExprNode),&bInQuesty);
+					if( iAdj >= 0 ){
+						pBad = apSeen[iAdj]->pStart;
+						zWant = bInQuesty ? 0 : ExprStrayCloser(pGen);
+					}
 					rc = PH7_GenSyntaxError(&(*pGen),pBad,zWant);
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
