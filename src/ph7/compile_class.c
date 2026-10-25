@@ -8418,8 +8418,6 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		SyToken *pSavedEnd = pGen->pEnd;
 		SyToken *pArgNext;
 		const char *zOrder = 0;   /* set when this argument's POSITION or shape is refused */
-		SyString sOrderName;      /* nByte > 0: zOrder is a `'%z:'` format, E_PARSE */
-		SyZero(&sOrderName,sizeof(sOrderName));
 		pGen->pIn = pArgStart;
 		pGen->pEnd = pArgEnd;
 		while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pArgNext) ){
@@ -8453,12 +8451,12 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				hasNamed = 1;
 				pArgIn += 2;
 				if( pArgIn >= pArgNext ){
-					/* `new class(a:) {}` — a name with no value. Spelled exactly as the
-					 * ordinary argument path spells it (php names the token that stopped
-					 * it instead; that wording gap belongs to the parse-error family and
-					 * is now one gap in both places rather than silence in this one). */
-					zOrder = "syntax error, expected expression after named argument '%z:'";
-					sOrderName = sArgName;
+					/* `new class(a:) {}` — a name with no value: php's parser names the
+					 * token after the colon, as on the ordinary argument path. */
+					pGen->pEnd = pSavedEnd;
+					SySetRelease(&aArgName);
+					rc = PH7_GenSyntaxError(&(*pGen),pArgNext,0);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}else if( pArgIn->nType & PH7_TK_ELLIPSIS ){
 					zOrder = "syntax error, unexpected token \"...\"";
 				}
@@ -8475,11 +8473,7 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				pGen->pIn = pSavedIn;
 				pGen->pEnd = pSavedEnd;
 				SySetRelease(&aArgName);
-				if( sOrderName.nByte > 0 ){
-					rc = PH7_GenCompileError(&(*pGen),E_PARSE,nErrLine,zOrder,&sOrderName);
-				}else{
-					rc = PH7_GenCompileError(&(*pGen),E_ERROR,nErrLine,"%s",zOrder);
-				}
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,nErrLine,"%s",zOrder);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pArgIn < pArgNext ){

@@ -2838,17 +2838,15 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 				/* Named argument detected: save the name and drop the label and
 				 * colon nodes from the working copy. Dropping is all a fold ever
 				 * does now -- the extraction set frees them (PH7_ExprFreeTree). */
+				SyToken *pColon = apNode[iNode+1]->pStart;
 				sArgName = apNode[iNode]->pStart->sData;
 				apNode[iNode] = 0;
 				apNode[iNode+1] = 0;
 				iNode += 2;
-				/* Guard: the value expression must not be empty.  Catches
-				 * degenerate forms like f(a:) or f(a:,b:1). */
+				/* Guard: the value expression must not be empty (`f(a:)`,
+				 * `f(a:, b: 1)`): php's parser names the token after the colon. */
 				if( iNode >= iCur ){
-					rc = PH7_GenCompileError(&(*pGen),E_PARSE,
-						pOp->pStart->nLine,
-						"syntax error, expected expression after named argument '%z:'",
-						&sArgName);
+					rc = PH7_GenSyntaxError(&(*pGen),&pColon[1],0);
 					if( rc != SXERR_ABORT ){
 						rc = SXERR_SYNTAX;
 					}
