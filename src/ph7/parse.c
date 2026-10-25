@@ -2530,7 +2530,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		        || ExprWordIsMemberOrVariableName(pGen,&pCur[-2])
 		        || ExprWordIsFunctionNow(&pCur[-2]) ) ) ) ){
 			/* `f(a: ...)`: a named argument spreads nothing; `(...)` with no callee
-			 * before it is no first-class callable -- php's parser names the `...` */
+			 * before it is no first-class callable -- php's parser names the `...`,
+			 * or, right after a member operator (`$a->(...)`), the `(` standing
+			 * where the member's name belongs */
+			if( (pCur[-1].nType & PH7_TK_LPAREN) && pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pCur[-2].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pCur[-2]) ){
+				rc = PH7_GenSyntaxError(pGen,&pCur[-1],pCur[-2].sData.zString[0] == ':' ? 0
+					: "identifier or variable or \"{\" or \"$\"");
+			}else
 			rc = PH7_GenSyntaxError(pGen,pCur,0);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
