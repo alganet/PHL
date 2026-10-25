@@ -4449,8 +4449,10 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				break;
 			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
-			 && (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ){
-				/* A number is no callee (`2 (`): php's parser stops on the `(` */
+			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
+			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ) ) ){
+				/* After an operand a `...` spreads nothing (`$a ...`), and a number
+				 * is no callee (`2 (`): php's parser stops on the token */
 				pStray = pGen->pIn;
 				iStrayTerm = 1;
 				break;
