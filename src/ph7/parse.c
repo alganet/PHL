@@ -1943,6 +1943,15 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
 			break;   /* nor is a number a callee (`[2 (`) */
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD)
+		 && PH7_ReservedWordKind(pCur) == PH7_RSV_STRAY
+		 && (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA))
+		 && !( (pCur[-1].nType & PH7_TK_LPAREN) && ExprTokenEndsOperand(&pCur[-2]) ) ){
+			/* A reserved word no element starts with (`[ continue ;`, `[1, if`):
+			 * php's parser stops on it, ahead of the `;` -- `break` here leaves the
+			 * token named below, wanting the closer of the level it stands in */
+			break;
+		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_OP)
 		 && ( GenStateTokIsArrowOrDc(pCur) )
 		 && !ExprTokenEndsOperand(&pCur[-1]) && (pCur[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0 ){
