@@ -1649,6 +1649,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			 * that way, so php's parser stops on it, ahead of any `;` further on. */
 			break;
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
+			break;   /* nor is a number a callee (`[2 (`) */
+		}
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
@@ -1999,7 +2002,13 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 			iDepth++;
 		}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			if( iDepth-- == 0 ){
-				return (pBack->nType & PH7_TK_OSB) ? "\"]\"" : 0;
+				if( pBack->nType & PH7_TK_OSB ){
+					return "\"]\"";
+				}
+				/* an `array(`/`list(` literal's list wants its `)` after an element */
+				return ( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
+					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
+					  || SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST ) ) ? "\")\"" : 0;
 			}
 		}else if( iDepth == 0 && (pBack->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) ){
 			break;
@@ -4437,6 +4446,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * `as`), then the token is named (below). */
 				pStray = pGen->pIn;
 				iStrayTerm = iLastWasTerm;
+				break;
+			}
+			if( iLastWasTerm && SySetUsed(pExprNode) > 0
+			 && (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ){
+				/* A number is no callee (`2 (`): php's parser stops on the `(` */
+				pStray = pGen->pIn;
+				iStrayTerm = 1;
 				break;
 			}
 			if( !bAfterMemberOp && !iLastWasTerm && SySetUsed(pExprNode) > 0
