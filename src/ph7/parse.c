@@ -5421,11 +5421,44 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				if( (pBefore->pOp == 0 && pBefore->xCode)
 				 || ((pBefore->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && pBefore->pLeft == 0) ){
 					int bInQuesty;
-					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,(sxi32)SySetUsed(pExprNode),&bInQuesty);
+					sxi32 nSeen = (sxi32)SySetUsed(pExprNode);
+					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,nSeen,&bInQuesty);
+					const char *zTail = 0;
+					if( iAdj >= 0 ){
+						zTail = bInQuesty ? 0 : ExprStrayCloser(pGen);
+					}else{
+						/* ...inside the innermost bracket still open (`f($o Bar`), with the
+						 * tail that bracket gives: a call's `)`, a subscript's `]`, none in
+						 * a group */
+						sxi32 k,iDepth = 0,iOpen = -1;
+						for( k = nSeen - 1 ; k >= 0 ; k-- ){
+							if( apSeen[k]->xCode == PH7_CompileShortArray || apSeen[k]->xCode == PH7_CompileShortList ){
+								continue;
+							}
+							if( apSeen[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+								iDepth++;
+							}else if( (apSeen[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
+								iOpen = k;
+								break;
+							}
+						}
+						if( iOpen >= 0 && (apSeen[iOpen]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) ){
+							sxi32 r = ExprFirstAdjacentOperand(&apSeen[iOpen + 1],nSeen - iOpen - 1,&bInQuesty);
+							if( r >= 0 ){
+								const ph7_expr_node *pCallee = iOpen > 0 ? apSeen[iOpen - 1] : 0;
+								int bCallee = pCallee && ( (pCallee->pOp == 0 && pCallee->xCode)
+									|| (pCallee->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) );
+								iAdj = iOpen + 1 + r;
+								zTail = bInQuesty ? 0
+									: (apSeen[iOpen]->pStart->nType & PH7_TK_OSB) ? (bCallee ? "\"]\"" : 0)
+									: bCallee ? "\")\"" : 0;
+							}
+						}
+					}
 					if( iAdj >= 0 ){
 						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
 						if( rc == SXRET_OK ){
-							rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
+							rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,zTail);
 						}
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					}
