@@ -4499,7 +4499,8 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 while( iRight < nToken && apNode[iRight] == 0 ){
 					 iRight++;
 				 }
-				 if( iRight >= nToken && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+				 if( (iRight >= nToken || (apNode[iRight]->pOp == 0 && (apNode[iRight]->pStart->nType & PH7_TK_COLON)))
+				  && iLeft >= 0 && NODE_ISTERM(iLeft) ){
 					 return ExprRightOperandMissing(pGen,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
