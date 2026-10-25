@@ -3335,6 +3335,29 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
  * expression tree (pLeft set for binary ops, or pCond+pRight for a fully
  * linked ternary/elvis node). */
 #define NODE_ISTERM(NODE) (apNode[NODE] && (!apNode[NODE]->pOp || apNode[NODE]->pLeft || (apNode[NODE]->pCond && apNode[NODE]->pRight) ))
+static SyToken * ExprSubtreeFirstToken(ph7_expr_node *pNode);
+/*
+ * Two operands side by side in apNode[0..iTo) -- `$i++ $j` -- that a refusal
+ * further right (a dangling `,` or `--`) must not overtake: php reads left to
+ * right and names the second one. SXRET_OK when there are none.
+ */
+static sxi32 ExprAdjacentTermsBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo)
+{
+	sxi32 j, iTerm = -1;
+	sxi32 rc;
+	for( j = 0 ; j < iTo ; ++j ){
+		if( apNode[j] == 0 ){
+			continue;
+		}
+		if( iTerm >= 0 && NODE_ISTERM(j) ){
+			SyToken *pBadTok = ExprSubtreeFirstToken(apNode[j]);
+			rc = PH7_GenSyntaxError(pGen,pBadTok ? pBadTok : apNode[j]->pStart,ExprStrayCloser(pGen));
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		iTerm = NODE_ISTERM(j) ? j : -1;
+	}
+	return SXRET_OK;
+}
 /*
  * Buid an expression tree for each given function argument.
  * When errors,PH7 take care of generating the appropriate error message.
@@ -4390,6 +4413,10 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 								 rc = PH7_GenSyntaxError(pGen,pNode->pStart,0);
 								 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 							 }
+							 rc = ExprAdjacentTermsBefore(pGen,apNode,iCur);   /* `$i++ $j, --` */
+							 if( rc != SXRET_OK ){
+								 return rc;
+							 }
 							 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pNode->pEnd),0);
 							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 						 }
@@ -5077,6 +5104,12 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 iRight++;
 				 }
 				 if( iRight >= nToken && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+					 /* ...but two operands side by side before it (`$i++ $j ,` in a
+					  * for clause) are php's error first, reading left to right */
+					 rc = ExprAdjacentTermsBefore(pGen,apNode,iCur);
+					 if( rc != SXRET_OK ){
+						 return rc;
+					 }
 					 return ExprRightOperandMissing(pGen,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
