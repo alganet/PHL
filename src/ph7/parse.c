@@ -653,6 +653,19 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		/* The token php stops on is the statement's terminator, past this slice;
 		 * inside an argument list it still wants the list's `)`. */
 		SyToken *pStop = PH7_ExprTokenInStream(pGen,pGen->pEnd);
+		for( i = 0 ; i < nNode ; ++i ){
+			const ph7_expr_op *pMember = apNode[i]->pOp;
+			if( pMember && apNode[i]->pLeft == 0
+			 && (pMember->iOp == EXPR_OP_ARROW || pMember->iOp == EXPR_OP_NULLSAFE_ARROW || pMember->iOp == EXPR_OP_DC)
+			 && ( i == 0
+			   || ( (apNode[i-1]->xCode == 0 || apNode[i-1]->pOp)
+			     && (apNode[i-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0 ) ) ){
+				/* ...unless a member operator with no object came first (`f(?-> c`):
+				 * php's parser names it before it reaches the end */
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprNoNodeTail(pGen,apNode[i]->pStart,0));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		for( i = 0 ; i + 1 < nNode ; ++i ){
 			if( (apNode[i]->pStart->nType == PH7_TK_LPAREN
 			     || ( (apNode[i]->pStart->nType & PH7_TK_LPAREN) && i > 0
@@ -1644,6 +1657,12 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
  * but not past a `;` or a brace, where its parser would have spoken. A
  * closure's, match's or anonymous class's body inside the literal nests.
  */
+/* Is pTok the `->`, `?->` or `::` operator? */
+static int GenStateTokIsArrowOrDc(const SyToken *pTok)
+{
+	return (pTok->sData.nByte == 2 && (SyMemcmp(pTok->sData.zString,"->",2) == 0 || SyMemcmp(pTok->sData.zString,"::",2) == 0))
+		|| (pTok->sData.nByte == 3 && SyMemcmp(pTok->sData.zString,"?->",3) == 0);
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -1651,6 +1670,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	SyToken *pStreamEnd = pGen->pEnd;
 	SyToken *pBad = 0;
 	SyToken *pEmpty = 0;   /* the `)` of an empty grouping paren met on the way */
+	SyToken *pMember = 0;  /* a member operator with no object met on the way */
 	char aNest[32];
 	sxu32 aNestLine[32];
 	SyToken *apNestOpen[32];
@@ -1697,6 +1717,12 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
 			break;   /* nor is a number a callee (`[2 (`) */
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_OP)
+		 && ( GenStateTokIsArrowOrDc(pCur) )
+		 && !ExprTokenEndsOperand(&pCur[-1]) && (pCur[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0 ){
+			pMember = pCur;   /* a member operator with no object (`[:: x`) */
+			break;
+		}
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
@@ -1719,6 +1745,8 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	}
 	if( pEmpty ){
 		rc = PH7_GenSyntaxError(pGen,pEmpty,0);
+	}else if( pMember ){
+		rc = PH7_GenSyntaxError(pGen,pMember,ExprNoNodeTail(pGen,pMember,0));
 	}else if( pBad ){
 		rc = PH7_GenUnmatchedCloser(pGen,pBad);
 	}else if( pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
