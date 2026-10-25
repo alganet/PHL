@@ -1124,9 +1124,15 @@ static const char * GenStateCurlyChainTail(const char *zExpr,const char *zEnd)
  */
 static sxi32 GenStateHeredocCurlyUnclosed(ph7_gen_state *pGen,const char *zEnd,const char *zTail)
 {
-	const char *z = zEnd,*zLabel,*zLimit = zEnd + 512;   /* the marker is on the next line */
+	const char *z,*zLabel,*zLimit;
 	SyString sLabel;
 	sxu32 nLine;
+	if( pGen->sHereSrc.zString ){
+		/* an indented body: what follows it is in the source, not the copy */
+		zEnd = pGen->sHereSrc.zString + pGen->sHereSrc.nByte;
+	}
+	z = zEnd;
+	zLimit = zEnd + 512;   /* the marker is on the next line */
 	if( z < zLimit && z[0] == '\r' ){
 		z++;
 	}
@@ -1141,7 +1147,17 @@ static sxi32 GenStateHeredocCurlyUnclosed(ph7_gen_state *pGen,const char *zEnd,c
 		z++;
 	}
 	SyStringInitFromBuf(&sLabel,zLabel,(sxu32)(z - zLabel));
-	nLine = GenStateStringEscLine(&(*pGen),zLabel,1);
+	if( pGen->sHereSrc.zString ){
+		const char *zScan;
+		nLine = pGen->pIn->nLine + 1;
+		for( zScan = pGen->sHereSrc.zString ; zScan < zLabel ; zScan++ ){
+			if( zScan[0] == '\n' ){
+				nLine++;
+			}
+		}
+	}else{
+		nLine = GenStateStringEscLine(&(*pGen),zLabel,1);
+	}
 	if( zTail ){
 		return PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
 			"syntax error, unexpected identifier \"%z\", expecting %s",&sLabel,zTail);
@@ -1598,7 +1614,7 @@ PH7_PRIVATE sxi32 PH7_CompileString(ph7_gen_state *pGen,sxi32 iCompileFlag)
  */
 PH7_PRIVATE sxi32 PH7_CompileHereDoc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
-	SyString sOrig, sStripped;
+	SyString sOrig, sStripped, sSaveSrc;
 	sxi32 rc;
 	rc = GenStateStripHeredocIndent(&(*pGen), &sStripped);
 	if( rc != SXRET_OK ){
@@ -1609,8 +1625,11 @@ PH7_PRIVATE sxi32 PH7_CompileHereDoc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * Restore before returning so downstream code that references pIn is
 	 * unaffected, including on the error path. */
 	sOrig = pGen->pIn->sData;
+	sSaveSrc = pGen->sHereSrc;   /* a heredoc nested in this one's interpolation */
 	pGen->pIn->sData = sStripped;
+	pGen->sHereSrc = sOrig;
 	rc = GenStateCompileString(&(*pGen),1/*bHeredoc*/);
+	pGen->sHereSrc = sSaveSrc;
 	pGen->pIn->sData = sOrig;
 	SXUNUSED(iCompileFlag); /* cc warning */
 	return rc;

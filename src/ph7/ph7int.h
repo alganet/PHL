@@ -1221,6 +1221,8 @@ struct ph7_gen_state
 	                      * literal, and so on. Each construct saves/sets/restores it around
 	                      * its expression compile. NULL means "no expecting clause" — php
 	                      * prints none for a plain expression statement. */
+	SyString sHereSrc;   /* An indented heredoc's body as the SOURCE holds it, while the
+	                      * dedented copy stands in pIn->sData (PH7_CompileHereDoc) */
 	sxu32 nLoopId;       /* Monotonic id handed to each loop/switch block as it is entered */
 	sxu32 nCurLoopId;    /* Innermost loop/switch currently open (0 = none) */
 	SySet aLoopParent;   /* aLoopParent[id-1] = enclosing loop id, so the ancestry of any loop
