@@ -4987,6 +4987,17 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				/* `$i = , 0`, `! , 1`: the operator still wants its operand, and
 				 * php's parser names the comma standing there -- after `->`/`?->`
 				 * wanting the member's name (`f($c->, d)`) */
+				if( (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR)
+				 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && (pPrev->pStart[-1].nType & PH7_TK_OP) && pPrev->pStart[-1].pUserData
+				 && ( ((const ph7_expr_op *)pPrev->pStart[-1].pUserData)->iOp == EXPR_OP_INCR
+				   || ((const ph7_expr_op *)pPrev->pStart[-1].pUserData)->iOp == EXPR_OP_DECR )
+				 && &pPrev->pStart[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && ExprTokenEndsOperand(&pPrev->pStart[-2]) ){
+					/* ...but a second postfix `++` (`$i++ ++,`) is php's error itself:
+					 * an increment's result is no variable */
+					return ExprStrayToken(pGen,pPrev->pStart,1);
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,
 					(pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW)
 						? "identifier or variable or \"{\" or \"$\"" : 0);
