@@ -4950,6 +4950,71 @@ PH7_PRIVATE void GenStateConsumeDoc(ph7_gen_state *pGen,SyString *pOut)
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
 }
 /*
+ * php's grammar for an attribute group, `#[ A, B(...), ]`: one attribute or more,
+ * each a class name and an optional argument list, comma-separated with an
+ * optional trailing comma. The lexer keeps the group as trivia, so its grammar is
+ * judged here: a token out of place is named -- wanting the group's `]` where it
+ * could have closed, nothing where only a name could stand first -- an empty
+ * group names its `]`, and an argument list the `]` cuts short is the scanner's
+ * crossing. [pIn,pEnd) is the group re-tokenized, pGen->pTokenSet its set.
+ * Answers SXRET_OK when the group is sound.
+ */
+static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyToken *pIn,SyToken *pEnd)
+{
+	SyToken *p = pIn;
+	int bFirst = 1;
+	sxu32 nCloseLine = pTrivia->nLine;
+	sxu32 n;
+	sxi32 rc;
+	for( n = 0 ; n < SyStringLength(&pTrivia->sText) ; n++ ){
+		if( SyStringData(&pTrivia->sText)[n] == '\n' ){
+			nCloseLine++;
+		}
+	}
+	for(;;){
+		if( p >= pEnd ){
+			if( bFirst ){
+				rc = PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"syntax error, unexpected token \"]\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			return SXRET_OK;   /* a trailing comma */
+		}
+		if( p->nType & PH7_TK_NSSEP ){
+			p++;
+		}
+		if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+			rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,bFirst ? 0 : "\"]\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		p++;
+		while( p < pEnd && (p->nType & PH7_TK_NSSEP) ){
+			if( &p[1] >= pEnd || (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				rc = PH7_GenSyntaxError(pGen,p,"\"]\"");   /* `A\]` */
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			p += 2;
+		}
+		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
+			SyToken *pClose;
+			PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			if( pClose >= pEnd ){
+				rc = PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' does not match ']'");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			p = &pClose[1];
+		}
+		if( p >= pEnd ){
+			return SXRET_OK;
+		}
+		if( (p->nType & PH7_TK_COMMA) == 0 ){
+			rc = PH7_GenSyntaxError(pGen,p,"\"]\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		p++;
+		bFirst = 0;
+	}
+}
+/*
  * Compile one recorded #[...] attribute group (the span between the group
  * delimiters) into ph7_attribute records appended to pOut. The span is
  * duplicated into the VM allocator FIRST (compiled bytecode and interned
@@ -4966,7 +5031,9 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	char *zSpan;
 	sxi32 rc = SXRET_OK;
 	if( SyStringLength(&pTrivia->sText) < 1 ){
-		return SXRET_OK;
+		/* `#[]`: php's parser names the `]` where an attribute belongs */
+		rc = GenStateAttrGroupRefused(&(*pGen),pTrivia,0,0);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	zSpan = SyMemBackendStrDup(&pGen->pVm->sAllocator,
 		SyStringData(&pTrivia->sText),SyStringLength(&pTrivia->sText));
@@ -4993,6 +5060,14 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	bSavedAtEof = pGen->bChunkAtEof;
 	pGen->pTokenSet = pToken;
 	pGen->bChunkAtEof = 0;
+	rc = GenStateAttrGroupRefused(&(*pGen),pTrivia,pIn,pEnd);
+	if( rc != SXRET_OK ){
+		pGen->pIn = pSavedIn;
+		pGen->pEnd = pSavedEnd;
+		pGen->pTokenSet = pSavedTokens;
+		pGen->bChunkAtEof = bSavedAtEof;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	while( pIn < pEnd ){
 		ph7_attribute sAttr;
 		SyBlob sFQN;
