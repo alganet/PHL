@@ -389,6 +389,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 }
 /* Forward declarations */
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
+static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
@@ -424,9 +425,10 @@ PH7_PRIVATE SyToken * PH7_ExprConstructDereferenced(ph7_gen_state *pGen,SyToken 
 		return 0;
 	}
 	nKw = (sxu32)SX_PTR_TO_INT(pKw->pUserData);
-	if( nKw != PH7_TKWRD_ISSET && nKw != PH7_TKWRD_EMPTY && nKw != PH7_TKWRD_EVAL
-	 && nKw != PH7_TKWRD_EXIT && nKw != PH7_TKWRD_DIE ){
-		return 0;
+	if( (nKw != PH7_TKWRD_ISSET && nKw != PH7_TKWRD_EMPTY && nKw != PH7_TKWRD_EVAL
+	  && nKw != PH7_TKWRD_EXIT && nKw != PH7_TKWRD_DIE)
+	 || ExprWordIsMemberOrVariableName(pGen,pKw) ){
+		return 0;   /* `$o->empty()->x`: a method's name, as dereferencable as any */
 	}
 	PH7_DelimitNestedTokens(&pKw[2],pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
 	if( pClose == 0 || &pClose[1] >= pGen->pEnd ){
