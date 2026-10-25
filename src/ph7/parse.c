@@ -1930,6 +1930,54 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 }
+/*
+ * The ", expecting" tail for a token no expression takes at all (a stray `=>`):
+ * what the enclosing construct wanted there. After an operand (or an argument
+ * list's comma) that is the argument list's `)`, a subscript's `]`, or the
+ * statement's or literal's closer; with nothing before it, only a construct whose expression is optional
+ * names one (`return =>` its `;`, `$a[=>` its `]`); after an operator, or
+ * where an expression is required (`echo =>`, `f(=>`), nothing.
+ */
+static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)
+{
+	SyToken *pBase,*pBack;
+	const char *zTail;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pTok <= pBase ){
+		return 0;
+	}
+	zTail = ExprArgumentTail(pGen,pTok);   /* an operand or a comma before it */
+	if( zTail ){
+		return zTail;
+	}
+	if( iLastWasTerm ){
+		/* the enclosing construct's closer, below */
+	}else if( pTok[-1].nType & PH7_TK_OSB ){
+		return "\"]\"";
+	}else if( (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_COMMA|PH7_TK_EQUAL|PH7_TK_COLON)) ){
+		return 0;
+	}
+	for( pBack = &pTok[-1] ; pBack >= pBase ; pBack-- ){
+		if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+			iDepth++;
+		}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+			if( iDepth-- == 0 ){
+				return (pBack->nType & PH7_TK_OSB) ? "\"]\"" : 0;
+			}
+		}else if( iDepth == 0 && (pBack->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) ){
+			break;
+		}
+	}
+	zTail = ExprStrayCloser(pGen);
+	if( !iLastWasTerm && zTail && SyStrlen(zTail) != sizeof("\";\"")-1 ){
+		zTail = 0;   /* a list of closers: its first element is still wanted */
+	}
+	return zTail;
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
 	ph7_expr_node *pNode;
@@ -2317,7 +2365,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 /* Point to the code generator routine */
 			 pNode->xCode = PH7_GetNodeHandler(pCur->nType);
 			 if( pNode->xCode == 0 ){
-				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprArgumentTail(pGen,pNode->pStart));
+				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,iLastWasTerm));
 				 if( rc != SXERR_ABORT ){
 					 rc = SXERR_SYNTAX;
 				 }
