@@ -2291,6 +2291,12 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		if( !bOk ){
 			return ExprNameNextToken(pGen,pNext,zWant);
 		}
+		if( (pNext->nType & PH7_TK_LPAREN) == 0
+		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_LPAREN)) ){
+			/* `fn & $x) =>`: the `&` returns by reference, and the parameter
+			 * list's `(` still has to follow it */
+			return ExprNameNextToken(pGen,&pNext[1] < pGen->pEnd ? &pNext[1] : 0,zWant);
+		}
 		return SXRET_OK;
 	case PH7_RSV_NEW:
 		bOk = pNext && ( (pNext->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_FQNAME))
@@ -2344,7 +2350,12 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		bOk = pNext && PH7_ExprTokenOpensOperand(pNext);
 		break;
 	case PH7_RSV_STATIC:
-		/* `static::`, `static fn`, `new static`: only a call's argument asks. */
+		/* `static::`, `static fn`, `new static`: only a call's argument asks --
+		 * but a closure after it heads its own production wherever it stands
+		 * (`static fn int`) */
+		if( pNext && PH7_ReservedWordKind(pNext) == PH7_RSV_FUNC ){
+			return ExprReservedOperand(&(*pGen),pNext);
+		}
 		if( !ExprAtArgumentStart(pGen,pCur) ){
 			return SXRET_OK;
 		}
