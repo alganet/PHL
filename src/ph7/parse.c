@@ -714,7 +714,42 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		/* The token php stops on is the statement's terminator, past this slice;
 		 * inside an argument list it still wants the list's `)`. */
 		SyToken *pStop = PH7_ExprTokenInStream(pGen,pGen->pEnd);
-		for( i = 0 ; i < nNode ; ++i ){
+		/* Two operands side by side -- at this level, or inside a bracket left open
+		 * (`($a $b;`, `f(1, $a $b;`) -- are php's error at the second, wherever
+		 * it stands before the end: the earliest, and what its level wanted */
+		sxi32 iAdj,iLimit;
+		const char *zAdjTail = 0;
+		{
+			int bInQuesty;
+			sxi32 k,nUnclosed = 0;
+			sxi32 aUnclosed[64];
+			iAdj = ExprFirstAdjacentOperand(apNode,nNode,&bInQuesty);
+			if( iAdj >= 0 ){
+				zAdjTail = bInQuesty ? 0 : ExprStrayCloser(pGen);
+			}
+			for( k = 0 ; k < nNode ; ++k ){
+				if( (apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && apNode[k]->pLeft == 0
+				 && apNode[k]->xCode != PH7_CompileShortArray && apNode[k]->xCode != PH7_CompileShortList ){
+					if( nUnclosed < (sxi32)SX_ARRAYSIZE(aUnclosed) ){
+						aUnclosed[nUnclosed] = k;
+					}
+					nUnclosed++;
+				}else if( (apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB)) && apNode[k]->pLeft == 0 ){
+					nUnclosed--;
+				}
+			}
+			for( k = 0 ; k < nUnclosed && k < (sxi32)SX_ARRAYSIZE(aUnclosed) ; ++k ){
+				sxi32 iOpen = aUnclosed[k];
+				sxi32 r = ExprFirstAdjacentOperand(&apNode[iOpen + 1],nNode - iOpen - 1,&bInQuesty);
+				if( r >= 0 && (iAdj < 0 || iOpen + 1 + r < iAdj) ){
+					iAdj = iOpen + 1 + r;
+					zAdjTail = (bInQuesty || ((apNode[iOpen]->pStart->nType & PH7_TK_LPAREN) && apNode[iOpen]->pOp == 0))
+						? 0 : ((apNode[iOpen]->pStart->nType & PH7_TK_LPAREN) ? "\")\"" : "\"]\"");
+				}
+			}
+		}
+		iLimit = iAdj >= 0 ? iAdj : nNode;
+		for( i = 0 ; i < iLimit ; ++i ){
 			const ph7_expr_op *pMember = apNode[i]->pOp;
 			if( pMember && apNode[i]->pLeft == 0
 			 && (pMember->iOp == EXPR_OP_ARROW || pMember->iOp == EXPR_OP_NULLSAFE_ARROW || pMember->iOp == EXPR_OP_DC)
@@ -727,7 +762,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
-		for( i = 0 ; i + 1 < nNode ; ++i ){
+		for( i = 0 ; i + 1 < iLimit ; ++i ){
 			if( (apNode[i]->pStart->nType == PH7_TK_LPAREN
 			     || ( (apNode[i]->pStart->nType & PH7_TK_LPAREN) && i > 0
 			       && ExprParenWantsOperand(apNode[i-1]->pStart) ))
@@ -748,7 +783,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			sxi32 k,iFrom = -1,iMark = -1;
 			const char *zTail = 0;
 			nOpen = 0;
-			for( k = 0 ; k < nNode && iMark < 0 ; ++k ){
+			for( k = 0 ; k < iLimit && iMark < 0 ; ++k ){
 				const ph7_expr_node *pOpen = (nOpen > 0 && nOpen <= (sxi32)sizeof(aOpen))
 					? apNode[aOpenAt[nOpen - 1]] : 0;
 				if( apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
@@ -798,6 +833,13 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				}
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+		}
+		if( iAdj >= 0 ){
+			rc = ExprProbeBodiesBefore(&(*pGen),apNode,iAdj);
+			if( rc == SXRET_OK ){
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[iAdj]->pStart,zAdjTail);
+			}
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,ExprTokenEndsOperand(&pStop[-1])) : 0);
 		if( rc != SXERR_ABORT ){
