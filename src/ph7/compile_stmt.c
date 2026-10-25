@@ -3629,6 +3629,12 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		pGen->pIn = pSplit + 1; /* Skip '=>' */
 		pGen->pEnd = pTmp;
+		if( pGen->pIn >= pTmp ){
+			/* `yield $k => ;`: a key wants its value, and php's parser names the
+			 * token standing in its place */
+			rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pTmp),0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		pGen->bRetNotVar = 0;
 		rc = PH7_CompileExpr(pGen, iValFlags, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
