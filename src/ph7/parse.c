@@ -4652,6 +4652,24 @@ PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTo
 {
 	return ExprNoNodeTail(pGen,pTok,bAfterOperand);
 }
+/* Does pTok stand at the expression's own level -- no bracket opened since
+ * pFloor, its first token, is still open? */
+static int ExprAtTopLevel(ph7_gen_state *pGen,const SyToken *pTok,const SyToken *pFloor)
+{
+	const SyToken *p;
+	sxi32 iDepth = 0;
+	(void)pGen;
+	for( p = &pTok[-1] ; p >= pFloor ; p-- ){
+		if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
 /* php's refusal of a token no expression takes where collecting stopped: named,
  * wanting what the construct around it wanted there (ExprNoNodeTail). */
 static sxi32 ExprStrayToken(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)
@@ -4693,6 +4711,20 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				pStray = pGen->pIn;
 				iStrayTerm = iLastWasTerm;
 				break;
+			}
+			if( pGen->nCommaExprOk > 0 && pPrev == 0 && (pGen->pIn->nType & PH7_TK_COMMA) ){
+				/* `for (,;;)`: a clause opening on a comma; php names it, wanting the
+				 * clause's own closer */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprStrayWordTail(pGen,pGen->pIn));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			if( pGen->nCommaExprOk > 0 && pPrev && (pPrev->pStart->nType & PH7_TK_COMMA)
+			 && (pGen->pIn->nType & PH7_TK_COMMA)
+			 && ExprAtTopLevel(pGen,pGen->pIn,((ph7_expr_node **)SySetBasePtr(pExprNode))[0]->pStart) ){
+				/* `$i++, , $j--` in a for clause: the second comma has nothing before
+				 * it, and php's parser names it */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( !iLastWasTerm && pPrev && pPrev->pOp && (pGen->pIn->nType & PH7_TK_COMMA)
 			 && (pPrev->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB|PH7_TK_COMMA)) == 0
