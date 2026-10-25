@@ -846,7 +846,11 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,ExprTokenEndsOperand(&pStop[-1])) : 0);
+		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,ExprTokenEndsOperand(&pStop[-1])
+			|| ( (pStop[-1].nType & PH7_TK_OP) && pStop[-1].pUserData   /* a postfix `++`/`--` */
+			  && ( ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_INCR
+			    || ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_DECR )
+			  && &pStop[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pStop[-2]) )) : 0);
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
 		}
@@ -5304,9 +5308,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
-			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ) ) ){
+			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) )
+			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
+			     && pPrev && pPrev->pOp && (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR) ) ) ){
 				/* After an operand a `...` spreads nothing (`$a ...`), and a number
-				 * is no callee (`2 (`): php's parser stops on the token */
+				 * is no callee (`2 (`), nor an increment's result a container or a
+				 * callee (`$i++[0]`, `$i++(0)`): php's parser stops on the token */
 				pStray = pGen->pIn;
 				iStrayTerm = 1;
 				break;
@@ -5367,8 +5374,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				/* Node with compile handler: variable, literal, string, array, etc. */
 				iLastWasTerm = 1;
 			}else if( pNode->pOp ){
-				/* Operator node */
-				iLastWasTerm = 0;
+				/* Operator node -- but a POSTFIX `++`/`--` (one right after an
+				 * operand) closes that operand: an operator follows it, not a
+				 * term (`$i++ or print 1`, `$x -- fn`) */
+				iLastWasTerm = (pNode->pOp->iOp == EXPR_OP_INCR || pNode->pOp->iOp == EXPR_OP_DECR)
+					&& pNode->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+					&& ExprTokenEndsOperand(&pNode->pStart[-1]);
 			}else{
 				/* Delimiter: ')' and ']' end terms */
 				iLastWasTerm = (pNode->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ? 1 : 0;
