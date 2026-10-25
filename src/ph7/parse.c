@@ -1811,6 +1811,27 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
 	if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}
+	if( pTok[-1].nType & (PH7_TK_SEMI|PH7_TK_LPAREN) ){
+		/* the start of a `for` clause, which may stay empty: its own closer */
+		const SyToken *pBack;
+		sxi32 iNest = 0;
+		int nSemi = 0;
+		for( pBack = &pTok[-1] ; pBack > pBase ; pBack-- ){
+			if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				iNest++;
+			}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+				if( iNest-- == 0 ){
+					if( (pBack->nType & PH7_TK_LPAREN) && (pBack[-1].nType & PH7_TK_KEYWORD)
+					 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_FOR ){
+						return nSemi < 2 ? "\";\"" : "\")\"";
+					}
+					break;
+				}
+			}else if( iNest == 0 && (pBack->nType & PH7_TK_SEMI) ){
+				nSemi++;
+			}
+		}
+	}
 	if( (pTok[-1].nType & PH7_TK_KEYWORD)
 	 && ( SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_RETURN
 	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_BREAK
