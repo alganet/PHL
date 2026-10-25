@@ -1772,7 +1772,10 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 					|| (pPrev->nType & PH7_TK_MEMBER_NAME) != 0;
 			}
 			return (pPrev->nType & PH7_TK_ID) && (pPrev->nType & PH7_TK_OP) == 0
-				&& PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE;
+				&& ( PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE
+				  /* `readonly(...)` is a function call to php's parser (8.2+) */
+				  || ( pPrev->sData.nByte == sizeof("readonly")-1
+				    && SyStrnicmp(pPrev->sData.zString,"readonly",sizeof("readonly")-1) == 0 ) );
 		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
 			return 0;
 		}
