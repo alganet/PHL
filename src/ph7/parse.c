@@ -2180,9 +2180,10 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 	}else if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}else if( (pTok[-1].nType & PH7_TK_COMMA) == 0
-	       && (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_EQUAL|PH7_TK_COLON)) ){
-		/* after an operator (a comma is one too in this lexer, but a list's
-		 * comma leaves the list's closer wanted, below) */
+	       && (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_EQUAL|PH7_TK_COLON|PH7_TK_ARRAY_OP)) ){
+		/* after an operator, or an entry's `=>` that still wants its value (a
+		 * comma is an operator too in this lexer, but a list's comma leaves the
+		 * list's closer wanted, below) */
 		return 0;
 	}
 	for( pBack = &pTok[-1] ; pBack >= pBase ; pBack-- ){
