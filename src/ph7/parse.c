@@ -412,6 +412,43 @@ static int ExprParenWantsOperand(const SyToken *pWord)
 	return nKw == PH7_TKWRD_ISSET || nKw == PH7_TKWRD_EMPTY;
 }
 /*
+ * php's grammar gives eval() and empty() exactly one expression and isset() a
+ * list of at least one: an empty `()` is its parse error at the `)`, and a comma
+ * in eval()/empty() at the comma. Answers that token for the keyword at pKw, or 0.
+ */
+static SyToken * ExprConstructListRefused(ph7_gen_state *pGen,SyToken *pKw)
+{
+	SyToken *p;
+	sxu32 nKw;
+	sxi32 iDepth = 0;
+	if( (pKw->nType & PH7_TK_KEYWORD) == 0 || &pKw[2] >= pGen->pEnd || (pKw[1].nType & PH7_TK_LPAREN) == 0 ){
+		return 0;
+	}
+	nKw = (sxu32)SX_PTR_TO_INT(pKw->pUserData);
+	if( (nKw != PH7_TKWRD_ISSET && nKw != PH7_TKWRD_EMPTY && nKw != PH7_TKWRD_EVAL)
+	 || ExprWordIsMemberOrVariableName(pGen,pKw) ){
+		return 0;   /* `Suite::empty(...)`, `$o->eval()`: a method's name */
+	}
+	if( pKw[2].nType & PH7_TK_RPAREN ){
+		return &pKw[2];
+	}
+	if( nKw == PH7_TKWRD_ISSET ){
+		return 0;
+	}
+	for( p = &pKw[2] ; p < pGen->pEnd ; p++ ){
+		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( iDepth-- == 0 ){
+				break;
+			}
+		}else if( iDepth == 0 && (p->nType & PH7_TK_COMMA) ){
+			return p;
+		}
+	}
+	return 0;
+}
+/*
  * php's isset(), empty(), eval() and exit()/die() are expressions its grammar
  * never dereferences: a `->`, `?->`, `::`, `[` or `(` written straight after the
  * `)` of one is its parse error, where PHL read and ran the dereference. Answers
@@ -466,7 +503,13 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		apNode[0]->pStart->pUserData = (void *)apNode[0]->pOp;
 	}
 	for( i = 0 ; i < nNode ; ++i ){
-		SyToken *pDeref = PH7_ExprConstructDereferenced(pGen,apNode[i]->pStart);
+		SyToken *pDeref = ExprConstructListRefused(pGen,apNode[i]->pStart);
+		if( pDeref ){
+			/* `eval()`, `isset()`, `eval(1, 2)`: named before anything after them */
+			rc = PH7_GenSyntaxError(&(*pGen),pDeref,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		pDeref = PH7_ExprConstructDereferenced(pGen,apNode[i]->pStart);
 		if( pDeref ){
 			/* `isset($a)->b`: php's grammar dereferences no isset/empty/eval/exit,
 			 * so its parser stops on the token after the `)` */
