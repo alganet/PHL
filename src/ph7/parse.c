@@ -4182,7 +4182,12 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 /* Not a variable. Nothing to the right at all means the operator
 					  * was POSTFIX and its target (already passed over) was refused,
 					  * which is where php stops; otherwise this is a PREFIX operator
-					  * over a non-variable and php stops past that operand. */
+					  * over a non-variable and php stops past that operand. A for()
+					  * clause's comma to the right (`1 ++, $j--`) is nothing there. */
+					 if( iLeft >= 0 && apNode[iLeft]->pOp && apNode[iLeft]->pOp->iOp == EXPR_OP_COMMA
+					  && apNode[iLeft]->pLeft == 0 && apNode[iLeft]->pRight == 0 ){
+						 iLeft = -1;
+					 }
 					 if( iLeft < 0 ){
 						 sxi32 iBefore = iCur - 1;
 						 while( iBefore >= 0 && apNode[iBefore] == 0 ){
