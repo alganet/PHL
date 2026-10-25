@@ -898,6 +898,18 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 	return SXRET_OK;
 }
 /*
+ * TRUE when the name token pName is written against the `$` before it (`$x`, the
+ * `x`), which is the only way php's scanner makes a variable of it. The two are
+ * separate tokens here, so the gap -- whitespace or a comment -- is read off the
+ * source bytes they point into.
+ */
+PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName)
+{
+	SyToken *pDollar = &pName[-1];
+	return (pDollar->nType & PH7_TK_DOLLAR)
+		&& pDollar->sData.zString + pDollar->sData.nByte == pName->sData.zString;
+}
+/*
  * TRUE when a KEYWORD token actually OPENS an arrow function.
  *
  * `fn` is reserved, but it only ever introduces `[static] fn[&](…) => expr`.
@@ -1992,7 +2004,17 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			pCur++; /* Variable variable */
 		}
 		if( pCur < pGen->pEnd ){
-			if (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+			if( (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !PH7_TokenFollowsDollar(pCur) ){
+				/* `$ x`: php's scanner makes a variable of a name only when it touches
+				 * its `$`; apart, they are a lone '$' and a name its grammar has no
+				 * place for. */
+				rc = PH7_GenSyntaxError(pGen,pCur,"variable or \"{\" or \"$\"");
+				if( rc != SXERR_ABORT ){
+					rc = SXERR_SYNTAX;
+				}
+				SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+				return rc;
+			}else if (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
 				/* Variable name */
 				pCur++;
 			}else if( pCur->nType & PH7_TK_OCB /* '{' */ ){

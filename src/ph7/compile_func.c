@@ -337,7 +337,8 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			sArg.iFlags |= VM_FUNC_ARG_VARIADIC;
 			pIn++;
 		}
-		if( pIn >= pEnd || (pIn->nType & PH7_TK_DOLLAR) == 0 || &pIn[1] >= pEnd || (pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		if( pIn >= pEnd || (pIn->nType & PH7_TK_DOLLAR) == 0 || &pIn[1] >= pEnd || (pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+		 || !PH7_TokenFollowsDollar(&pIn[1]) ){
 			/* No parameter name: php's parse error, at the token where its grammar
 			 * wanted the variable -- the '$' that names nothing (`$$a`, a lone `$`),
 			 * whatever stands there instead, or an `&` no variable follows, which is
@@ -2782,7 +2783,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 						pGen->pIn++;
 					}
 					if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 || &pGen->pIn[1] >= pGen->pEnd
-						|| (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+						|| (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 || !PH7_TokenFollowsDollar(&pGen->pIn[1]) ){
 							rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
 								iFlagsLocal ? "variable"
 								: (iUseAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\""));

@@ -8045,6 +8045,8 @@ PH7_PRIVATE void PH7_DelimitNestedTokens(SyToken *pIn,SyToken *pEnd,sxu32 nTokSt
  * test is positional, so a MALFORMED `fn` still reaches the arrow parser and
  * keeps php's `expecting "("`. */
 PH7_PRIVATE int PH7_TokenOpensArrowFunc(SyToken *pStart,SyToken *pTok,SyToken *pEnd);
+/* TRUE when a name token touches the `$` before it (`$x`, not `$ x`). */
+PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 PH7_PRIVATE const ph7_expr_op * PH7_ExprExtractOperator(SyString *pStr,SyToken *pLast);
 PH7_PRIVATE sxi32 PH7_ExprFreeTree(ph7_gen_state *pGen,SySet *pNodeSet);
 /* compile.c function prototypes */

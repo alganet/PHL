@@ -3113,6 +3113,14 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 				while( pShape < pGen->pEnd && (pShape->nType & PH7_TK_DOLLAR) ){
 					pShape++;
 				}
+				if( pShape < pGen->pEnd && (pShape->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+				 && !PH7_TokenFollowsDollar(pShape) ){
+					/* `global $ x`: a name apart from its '$' is no variable */
+					rc = PH7_GenSyntaxError(&(*pGen),pShape,"variable or \"{\" or \"$\"");
+					pGen->pEnd = pTmp;
+					pGen->pIn = pGen->pEnd;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 				if( pShape < pGen->pEnd && (pShape->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					pShape++;
 				}else if( pShape < pGen->pEnd && (pShape->nType & PH7_TK_OCB) ){
@@ -3704,7 +3712,7 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 Declarator:
 	/* Make sure we are dealing with a valid statement */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 || &pGen->pIn[1] >= pGen->pEnd ||
-		(pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		(pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 || !PH7_TokenFollowsDollar(&pGen->pIn[1]) ){
 			/* php: `static FOO;` is a syntax error naming FOO and expecting "::"
 			 * (the parser is still open to `static::` at that point) -- and after
 			 * a comma, where only a declarator can follow, expecting a variable. */
@@ -5597,7 +5605,8 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 		return SXRET_OK;
 	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ||
-		&pGen->pIn[1] >= pGen->pEnd || (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		&pGen->pIn[1] >= pGen->pEnd || (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+		|| !PH7_TokenFollowsDollar(&pGen->pIn[1]) ){
 		pToken = pGen->pIn; if( pToken >= pGen->pEnd ){ pToken--; }
 		PH7_GenCompileError(pGen,E_PARSE,pToken->nLine,"syntax error, unexpected %s \"%z\"",
 			TokenTypeName(pToken->nType),&pToken->sData);
@@ -5842,11 +5851,18 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 		goto CatchBody;
 	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 /*$*/ ||
-		&pGen->pIn[1] >= pGen->pEnd || (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		&pGen->pIn[1] >= pGen->pEnd || (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+		|| !PH7_TokenFollowsDollar(&pGen->pIn[1]) ){
 			/* Unexpected token,break immediately */
 			pToken = pGen->pIn;
 			if( pToken >= pGen->pEnd ){
 				pToken--;
+			}
+			if( pToken->nType & PH7_TK_DOLLAR ){
+				/* `catch (E $ e)`: a '$' apart from its name is php's lone `token
+				 * "$"`, where the variable or the ')' belongs */
+				rc = PH7_GenSyntaxError(pGen,pToken,"\")\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
 			}
 			rc = PH7_GenCompileError(pGen,E_PARSE,pToken->nLine,
 				"syntax error, unexpected %s \"%z\"",

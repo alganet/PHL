@@ -4508,7 +4508,8 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 			 */
 			if( &pGen->pIn[2] == pNext
 				&& (pGen->pIn[0].nType & PH7_TK_DOLLAR)
-				&& (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				&& (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+				&& PH7_TokenFollowsDollar(&pGen->pIn[1]) ){
 				SyString *pVarName;
 				/* php refuses `unset($this)` and `unset($GLOBALS)` where they are
 				 * written. The tree validator cannot see them — this fast path never
@@ -7530,7 +7531,7 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			SyToken *pName = &pTok[1];
 			if( pTok >= pBase && pName < pStreamEnd
 				&& (pName->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
-				&& pName->sData.nByte > 0 ){
+				&& pName->sData.nByte > 0 && PH7_TokenFollowsDollar(pName) ){
 				zNoun = "variable";
 				SyBlobReset(&pGen->sWorker);
 				SyBlobAppend(&pGen->sWorker,"$",sizeof(char));

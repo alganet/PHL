@@ -1540,9 +1540,10 @@ loop:
 		goto Synchronize;
 	}
 	pGen->pIn++; /* Jump the dollar sign */
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0 ){
-		/* No name after the '$' (`public $$p`, `public $;`): php's parser wanted a
-		 * variable where that '$' stands. */
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0
+	 || !PH7_TokenFollowsDollar(pGen->pIn) ){
+		/* No name after the '$' (`public $$p`, `public $;`, `public $ p`): php's
+		 * parser wanted a variable where that '$' stands. */
 		rc = PH7_GenSyntaxError(pGen,&pGen->pIn[-1],"variable");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
