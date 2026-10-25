@@ -3293,10 +3293,57 @@ static sxi32 ExprRightOperandMissing(ph7_gen_state *pGen,ph7_expr_node *pOp)
  *   made it a variable. A bare integer/float is the exception: nothing in php's
  *   grammar dereferences one, so the literal itself is named.
  */
+/*
+ * The token php's parser stops on when a write target opens with a construct
+ * its `variable` never starts with -- `print`, `fn`/`function`, `include`,
+ * `throw`, `yield`, `match`, `isset(`, `exit`, a backtick, a heredoc: that
+ * first token, before anything the construct would read. `static` opens a
+ * variable only as `static::`, so before a closure the word after it is
+ * named, wanting the `::` (*pzTail). Answers 0 when pTarget could open one.
+ */
+PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const char **pzTail)
+{
+	SyToken *pMin = 0,*pMax = 0;
+	*pzTail = 0;
+	PH7_ExprSubtreeSpan(pTarget,&pMin,&pMax);
+	if( pMin == 0 ){
+		return 0;
+	}
+	if( pMin->nType & (PH7_TK_BSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
+		return pMin;
+	}
+	switch( PH7_ReservedWordKind(pMin) ){
+	case PH7_RSV_FUNC: case PH7_RSV_PREFIX: case PH7_RSV_OPERAND:
+		return pMin;
+	case PH7_RSV_PAREN:
+		/* `array(...)` is a dereferencable scalar, `readonly(` a call */
+		if( (pMin->sData.nByte == sizeof("array")-1 && SyStrnicmp(pMin->sData.zString,"array",sizeof("array")-1) == 0)
+		 || (pMin->sData.nByte == sizeof("readonly")-1 && SyStrnicmp(pMin->sData.zString,"readonly",sizeof("readonly")-1) == 0) ){
+			return 0;
+		}
+		return pMin;
+	case PH7_RSV_STATIC:
+		if( pMax && &pMin[1] < pMax && PH7_ReservedWordKind(&pMin[1]) == PH7_RSV_FUNC ){
+			*pzTail = "\"::\"";
+			return &pMin[1];
+		}
+		return 0;
+	default:
+		return 0;
+	}
+}
 PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOperand)
 {
+	SyToken *pOpener;
+	const char *zOpenerTail;
 	SyToken *pMin = 0, *pMax = 0;
 	sxi32 rc;
+	pOpener = PH7_ExprTargetOpensNoVariable(pOperand,&zOpenerTail);
+	if( pOpener ){
+		/* `--print 1`, `unset(isset($a))`: no variable opens with it */
+		rc = PH7_GenSyntaxError(pGen,pOpener,zOpenerTail);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* php reads the operand from its FIRST token, so it stops past the LEADING
 	 * chain, not past the whole operand: `($a) + 1` names the `+`, `$a = 1`
 	 * the `=`, `($a) ? 1 : 2` the `?`, and a prefix operator (`-$a`,

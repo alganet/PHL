@@ -8007,6 +8007,7 @@ PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode);
 PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const char **pzTail);
 PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOperand);
 /* OP_STORE_REF / OP_STORE_IDX_REF iP1 bit 1: the reference SOURCE was written as a
  * CALL. php's compiler records the same thing (ZEND_RETURNS_FUNCTION) so the bind
@@ -8039,6 +8040,8 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
                               * leaves the receiver alone. `[&$this, 'cmp']` is how the
                               * pre-5.4 callable idiom is spelled and phpseclib's SFTP
                               * still writes it. */
+#define PH7_WTC_LIST    0x10 /* a list() / `[...] =` element: php parsed it as an array entry,
+                              * so a construct there is its COMPILE error, not a parse one */
 PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pTarget,int iCtx);
 PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToken **ppMax);
 PH7_PRIVATE sxi32 PH7_GetNextExpr(SyToken *pStart,SyToken *pEnd,SyToken **ppNext);

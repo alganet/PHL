@@ -2144,7 +2144,7 @@ PH7_PRIVATE sxi32 PH7_CompileShortArray(ph7_gen_state *pGen,sxi32 iCompileFlag)
  */
 static sxi32 GenStateListNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRoot)
 {
-	sxi32 rc = GenStateWriteTargetCheck(&(*pGen),pRoot,0);
+	sxi32 rc = GenStateWriteTargetCheck(&(*pGen),pRoot,PH7_WTC_LIST);
 	if( rc != SXRET_OK ){
 		return rc;
 	}

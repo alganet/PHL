@@ -1458,6 +1458,13 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 	if( pTarget == 0 ){
 		return SXRET_OK;
 	}
+	if( (iCtx & PH7_WTC_LIST) == 0 && pTarget->xCode != PH7_CompileList
+	 && PH7_ExprTargetOpensNoVariable(pTarget,&zMsg) ){
+		/* `--isset($a)`, `$r =& eval("")`: a construct no variable opens with
+		 * is php's parse error, whatever the call shape */
+		return PH7_ExprOperandNotAVariable(&(*pGen),pTarget);
+	}
+	zMsg = 0;
 	if( GenStateNodeIsGlobals(pTarget) ){
 		/* php 8.1's $GLOBALS is a read-only COPY of the symbol table: an element
 		 * may be written (`$GLOBALS['x'] = 1`), the array itself may not -- not
