@@ -1126,10 +1126,44 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 	pIn++; /* Jump the 'class' keyword */
 	/* Optional constructor argument list */
 	if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
+		SyToken *pArgs = &pIn[1];
 		pIn++; /* Jump '(' */
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
 		if( pIn < pEnd ){
 			pIn++; /* Jump ')' */
+		}else{
+			/* The argument list never closes: php's parser reads it as one and
+			 * stops on the class header's `extends`/`implements` or the body's `{`
+			 * after an argument, wanting the list's `)` (`new class (1 extends P`) */
+			SyToken *pScan;
+			sxi32 iDepth = 0;
+			for( pScan = pArgs ; pScan < pEnd ; pScan++ ){
+				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+					iDepth++;
+				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+					iDepth--;
+				}else if( iDepth == 0
+				 && ( (pScan->nType & PH7_TK_OCB)
+				   || ( (pScan->nType & PH7_TK_KEYWORD)
+				     && ( SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_EXTENDS
+				       || SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_IMPLEMENTS ) ) ) ){
+					if( pScan > pArgs && ExprTokenEndsOperand(&pScan[-1]) ){
+						rc = PH7_GenSyntaxError(&(*pGen),pScan,"\")\"");
+						*ppCur = pScan;
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+					if( (pScan->nType & PH7_TK_KEYWORD) && &pScan[1] < pEnd
+					 && (pScan == pArgs || (pScan[-1].nType & PH7_TK_COMMA))
+					 && (pScan[1].nType & PH7_TK_COLON) == 0 ){
+						/* ...where an argument starts, the word is a named argument's
+						 * label (`new class (extends P`), and its `:` is wanted next */
+						rc = PH7_GenSyntaxError(&(*pGen),&pScan[1],"\":\"");
+						*ppCur = pScan;
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+					break;
+				}
+			}
 		}
 	}
 	if( pIn <= pEnd && PH7_GenAnonClassHeaderFails(&(*pGen),&pIn[-1],pEnd,&rc) ){
