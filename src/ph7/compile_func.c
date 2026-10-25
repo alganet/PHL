@@ -291,6 +291,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			&& (pIn->nType & PH7_TK_AMPER) == 0
 			&& (pIn->nType & PH7_TK_ELLIPSIS) == 0 ){
 			sxu32 nLineLocal = pIn->nLine;
+			SyToken *pTypeStart = pIn;
 			sxi32 iTFlags = 0;
 			bTyped = 1;
 			/* php's `?T` is T's own node with a flag set, so the line is T's */
@@ -311,7 +312,10 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				return SXERR_SYNTAX;
 			}else if( rc == SXERR_SYNTAX ){
 				if( pIn < pEnd ){
-					PH7_GenSyntaxError(pGen,pIn,"variable");
+					/* a word the type cannot take: wanting the variable only where the
+					 * type could have ended, before anything of it (`A|fn` and `?fn`
+					 * want another type) */
+					PH7_GenSyntaxError(pGen,pIn,pIn == pTypeStart ? "variable" : 0);
 				}else{
 					PH7_GenCompileError(pGen,E_PARSE,nLineLocal,
 						"syntax error, unexpected end of file");
