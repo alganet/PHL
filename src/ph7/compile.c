@@ -5710,6 +5710,39 @@ PH7_PRIVATE int PH7_GenAnonClassHeaderFails(ph7_gen_state *pGen,SyToken *pLast,S
 	*pRc = PH7_GenSyntaxError(pGen,pBad ? pBad : PH7_ExprTokenInStream(pGen,pEnd),zWant);
 	return 1;
 }
+static const char * GenStateQualifiedNameAt(ph7_gen_state *pGen,SyToken *pTok,SyString *pName);
+/*
+ * A declaration names ONE identifier: `class A\B {}`, `function D\e()`,
+ * `const A\B = 1;` and `goto A\B;` are php's parse error at the whole
+ * qualified name, which its scanner reads as one token (wanting the name, or a
+ * closure's `(` after `function`). Here the first piece read as the name and
+ * the `\` after it was named. Answers 1, with *pRc, for such a name at pName
+ * after the declaration word at pKw.
+ */
+static int GenStateDeclNameIsQualified(ph7_gen_state *pGen,SyToken *pKw,SyToken *pName,sxi32 *pRc)
+{
+	SyString sQual;
+	sxu32 nKw;
+	int bEnum = (pKw->nType & PH7_TK_ID) && (pKw->nType & PH7_TK_OP) == 0
+		&& pKw->sData.nByte == sizeof("enum")-1 && SyStrnicmp(pKw->sData.zString,"enum",4) == 0;
+	if( !bEnum ){
+		if( (pKw->nType & PH7_TK_KEYWORD) == 0 ){
+			return 0;
+		}
+		nKw = (sxu32)SX_PTR_TO_INT(pKw->pUserData);
+		if( nKw != PH7_TKWRD_CLASS && nKw != PH7_TKWRD_TRAIT && nKw != PH7_TKWRD_INTERFACE
+		 && nKw != PH7_TKWRD_FUNCTION && nKw != PH7_TKWRD_CONST && nKw != PH7_TKWRD_GOTO ){
+			return 0;
+		}
+	}else{
+		nKw = 0;
+	}
+	if( (pName->nType & PH7_TK_NSSEP) || GenStateQualifiedNameAt(pGen,pName,&sQual) == 0 ){
+		return 0;   /* a leading `\` is each declaration's own to refuse */
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pName,nKw == PH7_TKWRD_FUNCTION ? "\"(\"" : "identifier");
+	return 1;
+}
 /*
  * A statement's HEAD word names, in php's grammar, the one token that may come
  * next: a modifier run wants another modifier or `class`, `class`/`trait`/
@@ -5770,6 +5803,9 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		*pRc = PH7_GenSyntaxError(pGen,pIn,PH7_GenStrayStatementTail(pGen));
 		return 1;
 	}
+	if( pNext && GenStateDeclNameIsQualified(pGen,pIn,pNext,pRc) ){
+		return 1;
+	}
 	if( GenStateStartsEnumDecl(pIn,pGen->pEnd) ){
 		SyToken *pBad;
 		if( pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant) ){
@@ -5809,6 +5845,9 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		 && SX_PTR_TO_INT(pRun->pUserData) == PH7_TKWRD_CLASS ){
 			/* A modified class: its own handler, once its header is whole. */
 			SyToken *pBad;
+			if( &pRun[1] < pGen->pEnd && GenStateDeclNameIsQualified(pGen,pRun,&pRun[1],pRc) ){
+				return 1;
+			}
 			if( &pRun[1] < pGen->pEnd && PH7_IsClassNameToken(&pRun[1])
 			 && GenStateHeaderMissesBrace(&pRun[1],pGen->pEnd,PH7_TKWRD_CLASS,&pBad,&zWant) ){
 				/* php refused the run while reducing it, before it read the header. */
@@ -7379,6 +7418,65 @@ PH7_PRIVATE void PH7_GenNoteCvName(ph7_gen_state *pGen,const SyToken *pName)
 	sSrc.nLine = pName->nLine;
 	SySetPut(pSet,(const void *)&sSrc);
 }
+/* Is pTok a piece of a name: a word (any, php 8 takes reserved ones in a
+ * qualified name), as opposed to an operator or a literal? */
+static int GenStateTokIsNamePiece(const SyToken *pTok)
+{
+	return (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && pTok->sData.nByte > 0
+		&& (SyisAlpha(pTok->sData.zString[0]) || pTok->sData.zString[0] == '_'
+		    || (unsigned char)pTok->sData.zString[0] >= 0x80);
+}
+/* Does pNext start where pTok's text ends, nothing between them? */
+static int GenStateTokGlued(const SyToken *pTok,const SyToken *pNext)
+{
+	return pTok->sData.zString + pTok->sData.nByte == pNext->sData.zString;
+}
+/*
+ * php's scanner reads a qualified name as ONE token -- `\A\B` a fully qualified
+ * name, `A\B` a namespaced name, `namespace\B` a namespace-relative name -- when
+ * its pieces are written together. This lexer leaves the pieces apart. When pTok
+ * starts such a run, answer php's noun for it and its text (*pName, a slice of
+ * the source); 0 otherwise, and for a `\` in the middle of one.
+ */
+static const char * GenStateQualifiedNameAt(ph7_gen_state *pGen,SyToken *pTok,SyString *pName)
+{
+	SyToken *pBase,*pStreamEnd,*pLast;
+	const char *zNoun;
+	if( pGen->pTokenSet == 0 || (pTok->nType & PH7_TK_FQNAME) ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
+	if( pTok < pBase || pTok >= pStreamEnd ){
+		return 0;
+	}
+	if( pTok->nType & PH7_TK_NSSEP ){
+		if( pTok > pBase && GenStateTokIsNamePiece(&pTok[-1]) && GenStateTokGlued(&pTok[-1],pTok) ){
+			return 0;   /* inside `A\B`: that name starts at the `A` */
+		}
+		if( &pTok[1] >= pStreamEnd || !GenStateTokIsNamePiece(&pTok[1]) || !GenStateTokGlued(pTok,&pTok[1]) ){
+			return 0;
+		}
+		zNoun = "fully qualified name";
+		pLast = &pTok[1];
+	}else if( GenStateTokIsNamePiece(pTok) && &pTok[2] < pStreamEnd
+	 && (pTok[1].nType & PH7_TK_NSSEP) && GenStateTokGlued(pTok,&pTok[1])
+	 && GenStateTokIsNamePiece(&pTok[2]) && GenStateTokGlued(&pTok[1],&pTok[2]) ){
+		zNoun = (pTok->sData.nByte == sizeof("namespace")-1
+			&& SyStrnicmp(pTok->sData.zString,"namespace",sizeof("namespace")-1) == 0)
+			? "namespace-relative name" : "namespaced name";
+		pLast = &pTok[2];
+	}else{
+		return 0;
+	}
+	while( &pLast[2] < pStreamEnd && (pLast[1].nType & PH7_TK_NSSEP) && GenStateTokGlued(pLast,&pLast[1])
+	 && GenStateTokIsNamePiece(&pLast[2]) && GenStateTokGlued(&pLast[1],&pLast[2]) ){
+		pLast += 2;
+	}
+	SyStringInitFromBuf(pName,pTok->sData.zString,
+		(sxu32)(pLast->sData.zString + pLast->sData.nByte - pTok->sData.zString));
+	return zNoun;
+}
 /*
  * php's compile-time screen for `parent::$x::get()` / `set()`: legal only in the
  * same hook of the same property, written directly in its body (a closure there
@@ -7531,6 +7629,17 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
 			zExpecting);
+	}
+	{
+		SyString sQual;
+		const char *zQual = GenStateQualifiedNameAt(pGen,pTok,&sQual);
+		if( zQual ){
+			/* `\A\B`, `A\B`, `namespace\B`: one token to php's scanner, named
+			 * whole; here they are a run of pieces glued together */
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,
+				zExpecting ? "syntax error, unexpected %s \"%z\", expecting %s"
+				           : "syntax error, unexpected %s \"%z\"",zQual,&sQual,zExpecting);
+		}
 	}
 	if( (pTok->nType & PH7_TK_OP) && pTok->pUserData
 	 && ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_TYPECAST ){
