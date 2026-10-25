@@ -1728,7 +1728,29 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 				return 0;
 			}
 			pPrev = &pCur[-1];
-			if( pPrev->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( pPrev->nType & PH7_TK_RPAREN ){
+				/* ...unless that `)` closes a control structure's header (`if (1) (`):
+				 * the `(` then opens a statement of its own */
+				const SyToken *pOpen;
+				sxi32 iBack = 0;
+				for( pOpen = &pPrev[-1] ; pOpen >= pBase ; pOpen-- ){
+					if( pOpen->nType & PH7_TK_RPAREN ){
+						iBack++;
+					}else if( (pOpen->nType & PH7_TK_LPAREN) && iBack-- == 0 ){
+						break;
+					}
+				}
+				if( pOpen > pBase && (pOpen[-1].nType & PH7_TK_KEYWORD) ){
+					sxu32 nHead = (sxu32)SX_PTR_TO_INT(pOpen[-1].pUserData);
+					if( nHead == PH7_TKWRD_IF || nHead == PH7_TKWRD_ELIF || nHead == PH7_TKWRD_WHILE
+					 || nHead == PH7_TKWRD_FOR || nHead == PH7_TKWRD_FOREACH || nHead == PH7_TKWRD_SWITCH
+					 || nHead == PH7_TKWRD_DECLARE ){
+						return 0;
+					}
+				}
+				return 1;
+			}
+			if( pPrev->nType & (PH7_TK_CSB|PH7_TK_CCB) ){
 				return 1;
 			}
 			if( pPrev > pBase && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
