@@ -4673,6 +4673,16 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				iStrayTerm = iLastWasTerm;
 				break;
 			}
+			if( !iLastWasTerm && pPrev && pPrev->pOp && (pGen->pIn->nType & PH7_TK_COMMA)
+			 && (pPrev->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB|PH7_TK_COMMA)) == 0
+			 && !( (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR)
+			    && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			    && ExprTokenEndsOperand(&pPrev->pStart[-1]) ) ){
+				/* `$i = , 0`, `! , 1`: the operator still wants its operand, and
+				 * php's parser names the comma standing there */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
 			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ) ) ){
