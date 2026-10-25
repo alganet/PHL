@@ -6218,6 +6218,14 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				 * (`namespace\Cee::m();`) is an expression, not a namespace
 				 * DECLARATION — the glued `\` is what tells the two apart. */
 				xCons = 0;
+			}else if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) && (&pGen->pIn[1] < pGen->pEnd)
+				&& (pGen->pIn[1].nType & PH7_TK_COLON /*':'*/)
+				&& PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_NONE ){
+				/* Label found [i.e: Out: ],point to the routine responsible of compiling it.
+				 * Any name php does not reserve labels a statement -- the words this
+				 * lexer keeps as keywords for its own use (`self:`, `int:`) too -- and
+				 * a reserved one never does (`callable:`). */
+				xCons = PH7_CompileLabel;
 			}else if( pGen->pIn->nType & PH7_TK_KEYWORD ){
 				sxu32 nKeyword = (sxu32)SX_PTR_TO_INT(pGen->pIn->pUserData);
 				/* Try to extract a language construct handler */
@@ -6234,10 +6242,6 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					 */
 					xCons = PH7_ErrorRecover;
 				}
-			}else if( (pGen->pIn->nType & PH7_TK_ID) && (&pGen->pIn[1] < pGen->pEnd)
-				&& (pGen->pIn[1].nType & PH7_TK_COLON /*':'*/) ){
-				/* Label found [i.e: Out: ],point to the routine responsible of compiling it */
-				xCons = PH7_CompileLabel;
 			}
 			if( xCons == 0 && GenStateTokenOpensNoStatement(pGen->pIn) ){
 				/* An operator no expression can open with (`= 2;`, `=> $x`, `, $a`,
