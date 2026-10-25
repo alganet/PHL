@@ -1366,6 +1366,15 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 				sxi32 nKwrd;
 				/* Keyword found */
 				nKwrd = SX_PTR_TO_INT(pGen->pIn->pUserData);
+				if( nKeywordEnd == PH7_TKWRD_ENDIF && !bIfBody && (nKwrd == PH7_TKWRD_ELSE || nKwrd == PH7_TKWRD_ELIF) ){
+					/* An else body is closed by its `endif` alone (`else: else:`):
+					 * php's parser names the word, listing nothing */
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					break;
+				}
 				if( nKwrd == nKeywordEnd ||
 					(nKeywordEnd == PH7_TKWRD_ENDIF && (nKwrd == PH7_TKWRD_ELSE || nKwrd == PH7_TKWRD_ELIF)) ){
 						/* Delimiter keyword found,break */
@@ -2876,8 +2885,31 @@ Synchronize:
  *    }
  *    ?>
  */
+/*
+ * One if-branch's body form against the statement's: the first branch sets it
+ * (*piForm), every later one must match -- php's grammar has the two forms as
+ * separate productions. Answers 1 (and *pRc) when the branch is refused.
+ */
+static int GenStateIfBranchFormFails(ph7_gen_state *pGen,int *piForm,sxi32 *pRc)
+{
+	int bAlt = pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON);
+	if( *piForm < 0 ){
+		*piForm = bAlt;
+		return 0;
+	}
+	if( *piForm == 1 && !bAlt ){
+		*pRc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\":\"");
+		return 1;
+	}
+	if( *piForm == 0 && bAlt ){
+		*pRc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+		return 1;
+	}
+	return 0;
+}
 PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 {
+	int iForm = -1; /* the branches' form: -1 not seen yet, 1 alternative (`:`), 0 braced/bare */
 	SyToken *pToken,*pTmp,*pEnd = 0;
 	GenBlock *pCondBlock = 0;
 	sxu32 nJumpIdx;
@@ -2939,7 +2971,13 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_JZ,0,0,0,&nJumpIdx);
 		/* Save the instruction index so we can fix it later when the jump destination is resolved */
 		GenStateNewJumpFixup(pCondBlock,PH7_OP_JZ,nJumpIdx);
-		/* Compile the body */
+		/* Compile the body. Its form is the first branch's for every branch: an
+		 * alternative-syntax `if (...):` wants the `:` after each elseif and else
+		 * too, and a braced or bare one takes none. */
+		if( GenStateIfBranchFormFails(pGen,&iForm,&rc) ){
+			GenStateLeaveBlock(pGen,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDIF);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -2962,6 +3000,12 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 				SX_PTR_TO_INT(pToken->pUserData) != PH7_TKWRD_IF ){
 					break;
 			}
+			if( iForm == 1 ){
+				/* `else if` in an alternative-syntax if: the `else` wants its `:` */
+				rc = PH7_GenSyntaxError(&(*pGen),pToken,"\":\"");
+				GenStateLeaveBlock(pGen,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			pGen->pIn++; /* Jump the 'else' keyword */
 		}
 		pGen->pIn++; /* Jump the 'elseif/if' keyword */
@@ -2976,6 +3020,10 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 		(SX_PTR_TO_INT(pGen->pIn->pUserData) & PH7_TKWRD_ELSE) ){
 			/* Compile the else block */
 			pGen->pIn++;
+			if( GenStateIfBranchFormFails(pGen,&iForm,&rc) ){
+				GenStateLeaveBlock(pGen,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDIF);
 			if( rc == SXERR_ABORT ){
 
