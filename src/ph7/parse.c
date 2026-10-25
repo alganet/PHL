@@ -389,6 +389,8 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 }
 /* Forward declarations */
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
+static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
+static int ExprTokenEndsOperand(const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 /*
@@ -618,7 +620,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
-		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprArgumentTail(pGen,pStop) : 0);
+		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,ExprTokenEndsOperand(&pStop[-1])) : 0);
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
 		}
@@ -1958,7 +1960,10 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 		/* the enclosing construct's closer, below */
 	}else if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
-	}else if( (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_COMMA|PH7_TK_EQUAL|PH7_TK_COLON)) ){
+	}else if( (pTok[-1].nType & PH7_TK_COMMA) == 0
+	       && (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_EQUAL|PH7_TK_COLON)) ){
+		/* after an operator (a comma is one too in this lexer, but a list's
+		 * comma leaves the list's closer wanted, below) */
 		return 0;
 	}
 	for( pBack = &pTok[-1] ; pBack >= pBase ; pBack-- ){
