@@ -2908,6 +2908,15 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 			pFunc->iFlags |= VM_FUNC_CLOSURE;
 		}
 	}
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
+		/* After the signature and its return type php's grammar takes only the
+		 * body (`function f(): array;`, `function f(): array x {}`): it names
+		 * what stands there. Compiled on, that token began a body of one
+		 * statement. */
+		rc = PH7_GenSyntaxError(&(*pGen),
+			pGen->pIn < pGen->pEnd ? pGen->pIn : PH7_ExprTokenInStream(pGen,pGen->pEnd),"\"{\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Compile the body */
 	rc = GenStateCompileFuncBody(&(*pGen),pFunc);
 	if( rc == SXERR_ABORT ){

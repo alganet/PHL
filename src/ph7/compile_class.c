@@ -2445,6 +2445,19 @@ static sxi32 GenStateCompileClassMethod(
 		}else if( rcRt == SXERR_SYNTAX ){
 			goto Synchronize;
 		}
+		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_SEMI)) == 0 ){
+			/* The type ends before the `;` or `{` the scan above found (`function
+			 * f(): array x {}`): php's grammar names the token in between, ahead
+			 * of a declaration fatal it would only raise once the file parsed */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\";\" or \"{\"");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
 	}
 	/* php's #[\NoDiscard] declaration rules, which want the return type. */
 	if( GenStateApplyNoDiscard(&(*pGen),&pMeth->sFunc,pClass,
