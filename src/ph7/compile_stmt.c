@@ -6320,7 +6320,9 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 		pEnd++;
 	}
 	if( pGen->pIn >= pEnd ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Empty case expression");
+		/* `case :`: php's parser names the token where the expression should
+		 * begin -- the `:` or `;` that ended it, the `}` after a bare `case` */
+		rc = PH7_GenSyntaxError(pGen,pEnd < pGen->pEnd ? pEnd : 0,0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
