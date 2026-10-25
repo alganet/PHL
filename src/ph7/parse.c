@@ -783,6 +783,19 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		for( i = 0 ; i < iLimit ; ++i ){
+			const SyToken *pWord = apNode[i]->pStart;
+			if( PH7_ReservedWordKind(pWord) == PH7_RSV_PREFIX
+			 && !( pWord->sData.nByte == sizeof("clone")-1
+			    && SyStrnicmp(pWord->sData.zString,"clone",sizeof("clone")-1) == 0 )
+			 && PH7_ExprTokenInStream(pGen,(SyToken *)&pWord[2])
+			 && (pWord[1].nType & PH7_TK_LPAREN) && (pWord[2].nType & PH7_TK_RPAREN) ){
+				/* ...or a construct word over an empty group (`h(print();`): no call,
+				 * and php names the group's `)` */
+				rc = PH7_GenSyntaxError(&(*pGen),(SyToken *)&pWord[2],0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		{
 			/* ...unless a grouping paren holds a comma or a stray `:` (`($a, $b;`,
 			 * `f(($a, $b);`), or a call's argument a stray `:` (`f(1 : echo`): php's
@@ -2025,7 +2038,10 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			if( (pCur->nType & PH7_TK_RPAREN) && aNest[nNest-1] != '{'
 			 && (pCur[-1].nType & PH7_TK_LPAREN) && &pCur[-1] > pOpen
 			 && ( ExprParenWantsOperand(&pCur[-2])
-			   || ( (pCur[-2].nType & PH7_TK_KEYWORD) == 0 && !ExprTokenEndsOperand(&pCur[-2]) ) ) ){
+			   || ( ( ((pCur[-2].nType & PH7_TK_KEYWORD) == 0 && !ExprTokenEndsOperand(&pCur[-2]))
+			       || PH7_ReservedWordKind(&pCur[-2]) == PH7_RSV_PREFIX )   /* `print()`... */
+			     && !( pCur[-2].sData.nByte == sizeof("clone")-1           /* ...not `clone()`, a call */
+			        && SyStrnicmp(pCur[-2].sData.zString,"clone",sizeof("clone")-1) == 0 ) ) ) ){
 				/* A `()` holding nothing (`[();`): php stops on its `)` */
 				pEmpty = pCur;
 				break;
