@@ -3194,7 +3194,7 @@ static sxi32 GenStateBodySemicolon(ph7_gen_state *pGen)
 	}
 	return GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"") == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
-static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const char *zBody)
+static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 {
 	SyString *pName = &pClass->sName;
 	GenMemberMods sMods;
@@ -3202,8 +3202,9 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass,const c
 	sxi32 rc;
 	GenStateReadMemberMods(&(*pGen),&sMods);
 	if( pGen->pIn >= pGen->pEnd ){
-		rc = PH7_GenCompileError(pGen,E_PARSE,sMods.nLine,
-			"Expecting member declaration inside %s '%z'",zBody,pName);
+		/* A modifier run the body's `}` ends (`public }`): php's parser names the
+		 * brace, wanting the property a modifier may still open */
+		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),sMods.bAny ? "variable" : 0);
 		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	/* What the run modifies. A '$' -- or a TYPE followed by one -- is a property;
@@ -4592,7 +4593,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 		/* The member, through the shared modifier run -- which is where an
 		 * interface's own rules live now (public-only, no `final`, no written
 		 * `abstract`, and a property that may only be a hooked requirement). */
-		rc = GenStateCompileMember(&(*pGen),pClass,"interface");
+		rc = GenStateCompileMember(&(*pGen),pClass);
 		if( rc != SXRET_OK ){
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
@@ -7831,7 +7832,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		}
 		/* Everything else is a MEMBER: its modifier run and the declaration it
 		 * modifies. */
-		rc = GenStateCompileMember(&(*pGen),pClass,"class");
+		rc = GenStateCompileMember(&(*pGen),pClass);
 		if( rc != SXRET_OK ){
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
@@ -8941,7 +8942,7 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 		}
 		/* Everything else is a MEMBER: its modifier run and the declaration it
 		 * modifies, read by the same code a class body uses. */
-		rc = GenStateCompileMember(&(*pGen),pClass,"trait");
+		rc = GenStateCompileMember(&(*pGen),pClass);
 		if( rc != SXRET_OK ){
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
