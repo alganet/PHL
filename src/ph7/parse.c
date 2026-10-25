@@ -4383,7 +4383,13 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 						  && (apNode[iBefore]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0) ){
 							 /* Nothing on either side (`++;`, `f(--)`), or an operator before it
 							  * (`$a = ++;`): a prefix operator still owed its variable, and php
-							  * names the token past it */
+							  * names the token past it -- unless that operator is a `++`/`--`
+							  * itself (`[-- ++]`), whose variable this one can never open */
+							 if( iBefore >= 0 && apNode[iBefore]->pOp
+							  && (apNode[iBefore]->pOp->iOp == EXPR_OP_INCR || apNode[iBefore]->pOp->iOp == EXPR_OP_DECR) ){
+								 rc = PH7_GenSyntaxError(pGen,pNode->pStart,0);
+								 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							 }
 							 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pNode->pEnd),0);
 							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 						 }
