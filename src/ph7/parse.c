@@ -400,6 +400,7 @@ static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToke
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose);
+static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -1804,6 +1805,14 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 			}
 			if( pPrev->nType & PH7_TK_KEYWORD ){
 				sxu32 nKw = (sxu32)SX_PTR_TO_INT(pPrev->pUserData);
+				if( nKw == PH7_TKWRD_CLASS ){
+					/* `new class (1, 2)`, `new readonly class (`: the anonymous
+					 * class's constructor arguments */
+					return ExprFollowsNew(pGen,pPrev)
+						|| ( pPrev > pBase && pPrev[-1].sData.nByte == sizeof("readonly")-1
+						  && SyStrnicmp(pPrev[-1].sData.zString,"readonly",sizeof("readonly")-1) == 0
+						  && ExprFollowsNew(pGen,&pPrev[-1]) );
+				}
 				return nKw == PH7_TKWRD_STATIC || nKw == PH7_TKWRD_SELF || nKw == PH7_TKWRD_PARENT
 					|| (pPrev->nType & PH7_TK_MEMBER_NAME) != 0;
 			}

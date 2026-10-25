@@ -8555,7 +8555,13 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					 * named argument refused at its send never reads it at all. */
 					iArgFlags |= EXPR_FLAG_DEFER_ARG;
 				}
-				rc = GenStateCompileArrayEntry(pGen,pArgIn,pArgNext,iArgFlags,0);
+				{
+					/* a stray token in an argument wants the list's `)`, as a call's does */
+					const char *zSaveCloser = pGen->zClauseCloser;
+					pGen->zClauseCloser = "\")\"";
+					rc = GenStateCompileArrayEntry(pGen,pArgIn,pArgNext,iArgFlags,0);
+					pGen->zClauseCloser = zSaveCloser;
+				}
 				if( rc == SXERR_ABORT ){
 					pGen->pIn = pSavedIn;
 					pGen->pEnd = pSavedEnd;
