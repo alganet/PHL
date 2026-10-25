@@ -4705,6 +4705,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * `$x = static;` is a parse error there, where this went on to run
 				 * and failed at runtime on an undefined constant "static". */
 				int bOk = 0;
+				if( iLastWasTerm ){
+					/* `$g static = …`: right after an operand it is the second of two
+					 * side by side, and php names the `static` itself */
+					rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprStrayCloser(pGen));
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OP) ){
 					const ph7_expr_op *pOp = (const ph7_expr_op *)pGen->pIn->pUserData;
 					bOk = ( pOp && pOp->iOp == EXPR_OP_DC );
