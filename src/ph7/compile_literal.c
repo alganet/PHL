@@ -1950,9 +1950,10 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 			}
 			if( &pCur[1] >= pGen->pIn ){
 				/* `array(1 => )`: php names the token that SHOULD have started the value —
-				 * the ')' or ']' closing the literal — not the '=>' it just read. Passing 0
-				 * makes the helper reach for the token past this entry's slice. */
-				rc = PH7_GenSyntaxError(&(*pGen),0,0);
+				 * the next entry's ',' (`[1 => , 2]`), or the ')' or ']' closing the
+				 * literal — not the '=>' it just read. Passing 0 makes the helper reach
+				 * for the token past this entry's slice. */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
@@ -2626,6 +2627,13 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 		}else{
 			SyToken *pArrow = GenStateFindTopLevelArrow(pGen->pIn,pNext);
 			SyToken *pTarget = pArrow < pNext ? &pArrow[1] : pGen->pIn;
+			if( pArrow < pNext && &pArrow[1] >= pNext ){
+				/* `list("k" => , $b)`: an arrow with no target after it -- php's
+				 * parser names the token in the target's place */
+				rc = PH7_GenSyntaxError(&(*pGen),pNext < pGen->pEnd ? pNext : 0,0);
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( pArrow < pNext ){
 				nKeyed++;
 				bConflict |= (iFirst == 2);
