@@ -783,7 +783,8 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 		}
 		return SXRET_OK;
 	}
-	if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0 ){
+	if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0
+	 || PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE ){   /* `goto fn;`: a label is no reserved word */
 		rc = PH7_GenSyntaxError(pGen,pGen->pIn,"identifier");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
