@@ -7885,6 +7885,13 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		if( n == sizeof("die")-1 && SyMemcmp(zLow,"die",n) == 0 ){
 			SyStringInitFromBuf(&sLow,"exit",sizeof("exit")-1);   /* one token, T_EXIT */
 		}
+		if( n == sizeof("yield")-1 && SyMemcmp(zLow,"yield",n) == 0 && pGen->pTokenSet
+		 && &pTok[1] < &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)]
+		 && pTok[1].sData.nByte == sizeof("from")-1
+		 && SyStrnicmp(pTok[1].sData.zString,"from",sizeof("from")-1) == 0 ){
+			/* `yield from` is ONE token to php's scanner, T_YIELD_FROM */
+			SyStringInitFromBuf(&sLow,"yield from",sizeof("yield from")-1);
+		}
 		if( zExpecting ){
 			return PH7_GenCompileError(pGen,E_PARSE,nLine,
 				"syntax error, unexpected token \"%z\", expecting %s",&sLow,zExpecting);
