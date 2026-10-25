@@ -389,6 +389,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 }
 /* Forward declarations */
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
+static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty);
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
@@ -611,8 +612,12 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}else if( iParen <= 0 ){
 				/* Colon outside parentheses with no matching '?' — syntax error.
 				 * Colons inside parentheses may be named arguments (name: value)
-				 * and are validated later by ExprProcessFuncArguments. */
-				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprStrayCloser(pGen));
+				 * and are validated later by ExprProcessFuncArguments. Two operands
+				 * side by side before it are php's error first (`$a b : 1`). */
+				int bInQuesty;
+				sxi32 iAdj = ExprFirstAdjacentOperand(apNode,i,&bInQuesty);
+				rc = PH7_GenSyntaxError(&(*pGen),iAdj >= 0 ? apNode[iAdj]->pStart : apNode[i]->pStart,
+					(iAdj >= 0 && bInQuesty) ? 0 : ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
 				}
@@ -3256,6 +3261,57 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		*ppMax = pMax;
 	}
 }
+/*
+ * The first of two OPERANDS side by side among apNode[0..nToken) at the top
+ * level (a bracketed group is judged when its own level is built, a closed one is
+ * an operand of its own), or -1. *pbInQuesty: it stands inside a ternary's
+ * middle, where php names no closer.
+ */
+static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
+{
+	sxi32 iPrevTerm = -1;
+	sxi32 iDepth = 0;
+	sxi32 nQuesty = 0;
+	sxi32 iCur;
+	*pbInQuesty = 0;
+	for( iCur = 0 ; iCur < nToken ; ++iCur ){
+		if( apNode[iCur] == 0 ){
+			continue;
+		}
+		if( (apNode[iCur]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
+		 && apNode[iCur]->pLeft == 0
+		 && apNode[iCur]->xCode != PH7_CompileShortArray
+		 && apNode[iCur]->xCode != PH7_CompileShortList ){
+			iDepth++;
+			iPrevTerm = -1;
+			continue;
+		}
+		if( (apNode[iCur]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
+		 && apNode[iCur]->pLeft == 0 ){
+			iDepth--;
+			iPrevTerm = iDepth == 0 ? iCur : -1;
+			continue;
+		}
+		if( iDepth > 0 ){
+			continue;
+		}
+		if( apNode[iCur]->pOp && apNode[iCur]->pOp->iOp == EXPR_OP_QUESTY && apNode[iCur]->pLeft == 0 ){
+			nQuesty++;
+		}else if( (apNode[iCur]->pStart->nType & PH7_TK_COLON) && nQuesty > 0 ){
+			nQuesty--;
+		}
+		if( apNode[iCur]->pOp == 0 && apNode[iCur]->xCode != 0 ){
+			if( iPrevTerm >= 0 ){
+				*pbInQuesty = nQuesty > 0;
+				return iCur;
+			}
+			iPrevTerm = iCur;
+		}else{
+			iPrevTerm = -1;
+		}
+	}
+	return -1;
+}
  /*
   * Create an expression tree from an array of tokens.
   * If successful, the root of the tree is stored in apNode[0].
@@ -3284,45 +3340,11 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 	  * : 2` names the `$b`, not the `?`): php's parser reads left to right, and no
 	  * operator ever joins two terms that nothing stands between. */
 	 {
-		 sxi32 iPrevTerm = -1;
-		 sxi32 iDepth = 0; /* a bracketed group is judged when its own level is built */
-		 sxi32 nQuesty = 0; /* inside a ternary's middle php names no closer */
-		 for( iCur = 0 ; iCur < nToken ; ++iCur ){
-			 if( apNode[iCur] == 0 ){
-				 continue;
-			 }
-			 if( (apNode[iCur]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
-			  && apNode[iCur]->pLeft == 0
-			  && apNode[iCur]->xCode != PH7_CompileShortArray
-			  && apNode[iCur]->xCode != PH7_CompileShortList ){
-				 iDepth++;
-				 iPrevTerm = -1;
-				 continue;
-			 }
-			 if( (apNode[iCur]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
-			  && apNode[iCur]->pLeft == 0 ){
-				 iDepth--;
-				 /* a closed group is an operand of its own */
-				 iPrevTerm = iDepth == 0 ? iCur : -1;
-				 continue;
-			 }
-			 if( iDepth > 0 ){
-				 continue;
-			 }
-			 if( apNode[iCur]->pOp && apNode[iCur]->pOp->iOp == EXPR_OP_QUESTY && apNode[iCur]->pLeft == 0 ){
-				 nQuesty++;
-			 }else if( (apNode[iCur]->pStart->nType & PH7_TK_COLON) && nQuesty > 0 ){
-				 nQuesty--;
-			 }
-			 if( apNode[iCur]->pOp == 0 && apNode[iCur]->xCode != 0 ){
-				 if( iPrevTerm >= 0 ){
-					 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,nQuesty > 0 ? 0 : ExprStrayCloser(pGen));
-					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-				 }
-				 iPrevTerm = iCur;
-			 }else{
-				 iPrevTerm = -1;
-			 }
+		 int bInQuesty;
+		 iCur = ExprFirstAdjacentOperand(apNode,nToken,&bInQuesty);
+		 if( iCur >= 0 ){
+			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
+			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		 }
 	 }
 	 /* Process expressions enclosed in parenthesis first */
