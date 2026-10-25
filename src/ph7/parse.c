@@ -2393,6 +2393,10 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 		}
 	}else if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
+	}else if( (pTok[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pTok[-1]) ){
+		/* right after `->`/`?->` php wants the member's name (`$a -> =>`); after
+		 * `::` it names no expectation */
+		return pTok[-1].sData.zString[0] == ':' ? 0 : "identifier or variable or \"{\" or \"$\"";
 	}else if( (pTok[-1].nType & PH7_TK_LPAREN) && &pTok[-1] > pBase && (pTok[-2].nType & PH7_TK_KEYWORD)
 	       && SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_FOR ){
 		return "\";\"";   /* a `for`'s first clause, which may stay empty (`for ({`) */
