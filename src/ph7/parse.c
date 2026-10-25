@@ -398,6 +398,7 @@ static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
 static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma);
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
+static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -740,34 +741,60 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		}
 		{
 			/* ...unless a grouping paren holds a comma or a stray `:` (`($a, $b;`,
-			 * `f(($a, $b);`): php's parser reads what stands before it in the
-			 * group, then names it */
-			sxi32 k,iGroup = -1,iMark = -1;
+			 * `f(($a, $b);`), or a call's argument a stray `:` (`f(1 : echo`): php's
+			 * parser reads what stands before it in the group or the argument,
+			 * then names it -- wanting the list's `)` once an argument was read */
+			sxi32 aArgAt[64];   /* where each open bracket's current element starts */
+			sxi32 k,iFrom = -1,iMark = -1;
+			const char *zTail = 0;
 			nOpen = 0;
 			for( k = 0 ; k < nNode && iMark < 0 ; ++k ){
+				const ph7_expr_node *pOpen = (nOpen > 0 && nOpen <= (sxi32)sizeof(aOpen))
+					? apNode[aOpenAt[nOpen - 1]] : 0;
 				if( apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 					if( nOpen < (sxi32)sizeof(aOpen) ){
 						aOpenAt[nOpen] = k;
+						aArgAt[nOpen] = k + 1;
 					}
 					nOpen++;
 				}else if( apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 					nOpen--;
-				}else if( nOpen > 0 && nOpen <= (sxi32)sizeof(aOpen)
-				 && (apNode[k]->pStart->nType & (PH7_TK_COMMA|PH7_TK_COLON))
-				 && (apNode[aOpenAt[nOpen - 1]]->pStart->nType & PH7_TK_LPAREN)
-				 && apNode[aOpenAt[nOpen - 1]]->pOp == 0
-				 && ExprFirstStrayMark(apNode,aOpenAt[nOpen - 1] + 1,k + 1,1) == k ){
-					iGroup = aOpenAt[nOpen - 1];
-					iMark = k;
+				}else if( pOpen == 0 || (pOpen->pStart->nType & PH7_TK_LPAREN) == 0 ){
+					continue;
+				}else if( pOpen->pOp == 0 ){
+					if( (apNode[k]->pStart->nType & (PH7_TK_COMMA|PH7_TK_COLON))
+					 && ExprFirstStrayMark(apNode,aOpenAt[nOpen - 1] + 1,k + 1,1) == k ){
+						iFrom = aOpenAt[nOpen - 1] + 1;
+						iMark = k;
+					}
+				}else if( pOpen->pOp->iOp == EXPR_OP_FUNC_CALL ){
+					if( apNode[k]->pStart->nType & PH7_TK_COMMA ){
+						aArgAt[nOpen - 1] = k + 1;
+					}else if( apNode[k]->pStart->nType & PH7_TK_COLON ){
+						sxi32 iArg = aArgAt[nOpen - 1];
+						int bLabel = iArg + 1 < k && (apNode[iArg]->pStart->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+							&& (apNode[iArg + 1]->pStart->nType & PH7_TK_COLON);
+						if( k == iArg + 1 && (apNode[iArg]->pStart->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+							continue;   /* the named argument's own label */
+						}
+						if( bLabel ){
+							iArg += 2;
+						}
+						if( ExprFirstStrayMark(apNode,iArg,k + 1,0) == k ){
+							iFrom = iArg;
+							iMark = k;
+							zTail = k > iFrom ? "\")\"" : (bLabel ? 0 : ExprStrayWordTail(pGen,apNode[k]->pStart));
+						}
+					}
 				}
 			}
 			if( iMark >= 0 ){
 				const char *zSaveCloser = pGen->zClauseCloser;
 				pGen->zClauseCloser = 0;
-				rc = iMark > iGroup + 1 ? ExprMakeTree(&(*pGen),&apNode[iGroup + 1],iMark - iGroup - 1) : SXRET_OK;
+				rc = iMark > iFrom ? ExprMakeTree(&(*pGen),&apNode[iFrom],iMark - iFrom) : SXRET_OK;
 				pGen->zClauseCloser = zSaveCloser;
 				if( rc == SXRET_OK ){
-					rc = PH7_GenSyntaxError(&(*pGen),apNode[iMark]->pStart,0);
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[iMark]->pStart,zTail);
 				}
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
@@ -3024,6 +3051,7 @@ static int ExprIsUngroupedBinary(const ph7_expr_node *pNode)
 }
 /* Forward declaration */
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
+static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 /* How many nodes of tree-building scratch PH7_ExprMakeTree carries in its own
  * frame. One pointer each, and an expression longer than this borrows from the
  * pool instead -- 64 covers everything a hand-written statement is likely to
