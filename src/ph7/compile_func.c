@@ -420,6 +420,16 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
+				if( pGen->bFatalHeld && pIn < pEnd && (pIn->nType & (PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_OCB)) == 0 ){
+					/* php refuses the parameter compiling it, once the whole file
+					 * parsed: a stray token after its name (`string $a $b`) is the
+					 * file's error, named wanting the list's `)` */
+					pGen->bFatalArmed = 1;
+					rc = PH7_GenSyntaxError(&(*pGen),pIn,"\")\"");
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+				}
 				return SXERR_SYNTAX;
 			}
 		}
