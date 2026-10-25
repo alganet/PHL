@@ -5245,6 +5245,26 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			bAfterMemberOp = ( pNode->pOp && pNode->pOp->iVmOp == PH7_OP_MEMBER );
 			/* Save the extracted node */
 			SySetPut(pExprNode,(const void *)&pNode);
+			if( pNode->pOp == 0 && pNode->xCode && SySetUsed(pExprNode) > 1 ){
+				/* A term right after a term or a closer: two operands side by side
+				 * are php's error at the second, ahead of what an extraction after
+				 * them refuses (`$s 1 . = 2` names the `1`) -- checked as soon as
+				 * they are collected, not only once the tree is built. */
+				ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+				const ph7_expr_node *pBefore = apSeen[SySetUsed(pExprNode) - 2];
+				if( (pBefore->pOp == 0 && pBefore->xCode)
+				 || ((pBefore->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && pBefore->pLeft == 0) ){
+					int bInQuesty;
+					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,(sxi32)SySetUsed(pExprNode),&bInQuesty);
+					if( iAdj >= 0 ){
+						rc = ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
+						if( rc == SXRET_OK ){
+							rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
+						}
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+			}
 			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_INSTOF && pNode->pLeft == 0 ){
 				const char *zWant;
 				SyToken *pBad = ExprInstanceofRefuses(&(*pGen),pGen->pIn,&zWant);
