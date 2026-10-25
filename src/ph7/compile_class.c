@@ -1788,6 +1788,16 @@ loop:
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 		pGen->pIn = pGen->pEnd;   /* land exactly on the delimiter */
 		pGen->pEnd = pSavedDefEnd;
+		if( rc == SXRET_OK
+		 && (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA|PH7_TK_OCB)) == 0) ){
+			/* `public $x = 1 }`: the default ran into the class body's end, where
+			 * php's parser wants the declaration's `,` or `;` */
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\",\" or \";\"");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
 	}
 	/* All done,install the attribute */
 	rc = PH7_ClassInstallAttr(pClass,pAttr);
