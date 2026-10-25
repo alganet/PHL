@@ -2211,6 +2211,24 @@ static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zW
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
+ * A nested `list` over [pFrom,pTo) of a list() or `[...] =` target with no `(`
+ * after it (`list($a, list, $b)`): php's parser wants that `(` right there,
+ * before it reads on. Names the token after the word; SXRET_OK when none.
+ */
+static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo)
+{
+	SyToken *p;
+	for( p = pFrom ; p < pTo ; p++ ){
+		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST
+		 && PH7_ReservedWordKind(p) == PH7_RSV_PAREN
+		 && !(p > pFrom && ((p[-1].nType & PH7_TK_DOLLAR) || GenStateTokIsArrowOrDc(&p[-1])))
+		 && !(&p[1] < pTo && (p[1].nType & (PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_COLON))) ){
+			return ExprNameNextToken(&(*pGen),&p[1] < pGen->pEnd ? &p[1] : 0,"\"(\"");
+		}
+	}
+	return SXRET_OK;
+}
+/*
  * A reserved word where php's grammar wants an OPERAND. Compiled as a constant
  * name it was `Undefined constant "abstract"` at run time, and `$x = print;`,
  * `$x = isset;`, `$x = list;` ran -- all source php refuses before it runs a
@@ -2717,6 +2735,11 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		if( pCur < pGen->pEnd && (pCur->nType & PH7_TK_OP) ){
 			ph7_expr_op *pOp = (ph7_expr_op *)pCur->pUserData;
 			if( pOp && pOp->iVmOp == PH7_OP_STORE ){
+				rc = ExprBareNestedList(&(*pGen),&pNode->pStart[1],&pCur[-1]);
+				if( rc != SXRET_OK ){
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				pNode->xCode = PH7_CompileShortList;
 			}else{
 				pNode->xCode = PH7_CompileShortArray;
@@ -2892,6 +2915,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 /* Collect array/list tokens */
 				 PH7_DelimitNestedTokens(pCur,pGen->pEnd,PH7_TK_LPAREN /* '(' */, PH7_TK_RPAREN /* ')' */,&pCur);
 				 if( pCur < pGen->pEnd ){
+					 if( nKeyword == PH7_TKWRD_LIST ){
+						 rc = ExprBareNestedList(&(*pGen),&pListOpen[1],pCur);
+						 if( rc != SXRET_OK ){
+							 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						 }
+					 }
 					 pCur++;
 				 }else{
 					 /* php names the token it stopped on, or the scanner's verdict */
