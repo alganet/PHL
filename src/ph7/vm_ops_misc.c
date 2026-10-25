@@ -169,7 +169,11 @@ PH7_PRIVATE VmOpRc VmExecOpMatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 		 || ((sSubject.iFlags & MEMOBJ_STRING) && nMax == 0)
 		 || !PH7_VmAppendTraceScalar(&(*pVm),&sErrMsg,&sSubject,nMax) ){
 			const char *zType = "unknown";
-			switch(sSubject.iFlags & MEMOBJ_ALL){
+			sxi32 iType = sSubject.iFlags & MEMOBJ_ALL;
+			if( iType & MEMOBJ_REAL ){
+				iType = MEMOBJ_REAL;   /* a whole-valued float carries the INT bit too (`2.0`, `-0.0`) */
+			}
+			switch(iType){
 			case MEMOBJ_NULL:   zType = "null";   break;
 			case MEMOBJ_BOOL:   zType = "bool";   break;
 			case MEMOBJ_INT:    zType = "int";    break;
