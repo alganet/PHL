@@ -1803,6 +1803,30 @@ static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zW
  * argument every word but fn/function may still be a named-argument label, so
  * what it needed there is `:`.
  */
+/*
+ * TRUE when ExprReservedOperand refuses the word at pCur as a word that opens
+ * no operand at all (`echo`, `case`, `public` ...), so that the expression's
+ * collecting may stop there and judge what came before it first. Mirrors its
+ * exceptions: a namespace path, an argument's start (a named argument's label
+ * there, or the token after the word is what is named), `new class`.
+ */
+static int ExprReservedWordIsStray(ph7_gen_state *pGen,SyToken *pCur)
+{
+	SyToken *pNext = &pCur[1] < pGen->pEnd ? &pCur[1] : 0;
+	if( PH7_ReservedWordKind(pCur) != PH7_RSV_STRAY ){
+		return 0;
+	}
+	if( pNext && (pNext->nType & PH7_TK_NSSEP) ){
+		return 0;
+	}
+	if( ExprAtArgumentStart(pGen,pCur) ){
+		return 0;   /* a named argument's label, or the token after it is named */
+	}
+	if( (pCur->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_CLASS ){
+		return 0;   /* `new class` and the like: ExprReservedOperand's own to judge */
+	}
+	return 1;
+}
 static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 {
 	SyToken *pNext = &pCur[1] < pGen->pEnd ? &pCur[1] : 0;
@@ -4375,6 +4399,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 	ph7_expr_node *pNode;
 	SyToken *pStray = 0;   /* a token no expression takes, where collecting stopped */
 	int iStrayTerm = 0;    /* ...and whether an operand ended right before it */
+	int bStrayWord = 0;    /* ...a reserved word, which its extraction refuses */
 	SyToken *pSaveEnd = 0;
 	sxu32 nNode;
 	sxi32 rc;
@@ -4400,6 +4425,14 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * `as`), then the token is named (below). */
 				pStray = pGen->pIn;
 				iStrayTerm = iLastWasTerm;
+				break;
+			}
+			if( !bAfterMemberOp && !iLastWasTerm && SySetUsed(pExprNode) > 0
+			 && (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID))
+			 && ExprReservedWordIsStray(&(*pGen),pGen->pIn) ){
+				/* `$z : echo $x`: the `:` is php's error, before the word */
+				pStray = pGen->pIn;
+				bStrayWord = 1;
 				break;
 			}
 			rc = ExprExtractNode(&(*pGen),&pNode,iLastWasTerm,bAfterMemberOp);
@@ -4494,7 +4527,16 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 	}
 	if( pStray ){
 		pGen->pEnd = pSaveEnd;
-		if( rc == SXRET_OK ){
+		if( rc == SXRET_OK && bStrayWord ){
+			/* the word's extraction says what php says about it */
+			ph7_expr_node *pWord = 0;
+			pGen->pIn = pStray;
+			rc = ExprExtractNode(&(*pGen),&pWord,0,0);
+			if( rc == SXRET_OK ){
+				SySetPut(pExprNode,(const void *)&pWord);   /* freed with the others */
+				rc = ExprStrayToken(pGen,pStray,0);
+			}
+		}else if( rc == SXRET_OK ){
 			rc = ExprStrayToken(pGen,pStray,iStrayTerm);
 		}
 	}
