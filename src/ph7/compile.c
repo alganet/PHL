@@ -4251,6 +4251,7 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 	}
 	if( pEnd > pGen->pIn ){
 		SyToken *pTmp = pGen->pEnd;
+		SyToken *pTopComma = 0;   /* the first comma at the top level, if any */
 		if( pGen->pCurClass ){
 			/* A hook body's `parent::$x::get()` was rewritten before it got here, so
 			 * one still spelled that way is outside every hook: php's compile-time
@@ -4269,33 +4270,60 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 		}
 		/* Swap delimiter */
 		pGen->pEnd = pEnd;
-		if( pGen->nCommaExprOk < 1 && (pEnd[-1].nType & PH7_TK_COMMA) ){
-			/* A list that ends in a comma at the top level (`$x = 1,` with the input
-			 * running out after it) has no tree to build: the comma itself is php's
-			 * answer, the FIRST one at that level, as it would be with more after it. */
-			SyToken *pComma = 0,*pScan;
+		if( pGen->nCommaExprOk < 1 ){
+			/* php has no comma operator outside a for() clause, and its parser reads
+			 * left to right: it parses what stands before the FIRST comma at the top
+			 * level, then names the comma. Build that prefix alone, so an error in
+			 * it is the answer (`() , 1`) and one after it never is (`g , ()`,
+			 * `$x = 1,` with the input running out). */
+			SyToken *pScan;
 			int iDepth = 0;
 			for( pScan = pGen->pIn ; pScan < pEnd ; pScan++ ){
 				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 					iDepth++;
 				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 					iDepth--;
+				}else if( iDepth == 0 && (pScan->nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_IMPLEMENTS ){
+					/* `new class implements A, B {`: that list's commas are the
+					 * class header's, up to its body */
+					while( &pScan[1] < pEnd && (pScan[1].nType & PH7_TK_OCB) == 0 ){
+						pScan++;
+					}
 				}else if( iDepth == 0 && (pScan->nType & PH7_TK_COMMA) ){
-					pComma = pScan;
+					pTopComma = pScan;
 					break;
 				}
 			}
-			if( pComma ){
-				rc = PH7_GenSyntaxError(&(*pGen),pComma,pGen->zClauseCloser);
+			if( pTopComma == pGen->pIn ){
+				rc = PH7_GenSyntaxError(&(*pGen),pTopComma,pGen->zClauseCloser);
 				pGen->pEnd = pTmp;
 				pGen->pIn = pEnd;
 				SySetRelease(&sExprNode);
 				SySetTruncate(&pGen->aNullsafeJmp,nNullsafeBase);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}
+			if( pTopComma ){
+				pGen->pEnd = pTopComma;
+			}
 		}
 		/* Try to get an expression tree */
 		rc = PH7_ExprMakeTree(&(*pGen),&sExprNode,&pRoot);
+		if( rc == SXRET_OK && pRoot && pTopComma ){
+			/* The prefix stood: the comma is php's error, naming what the
+			 * statement wanted there when its grammar says (`return 1, 2`). */
+			rc = PH7_GenSyntaxError(&(*pGen),pTopComma,pGen->zClauseCloser);
+			pGen->pEnd = pTmp;
+			PH7_ExprFreeTree(&(*pGen),&sExprNode);
+			if( rc == SXERR_ABORT ){
+				SySetRelease(&sExprNode);
+				return SXERR_ABORT;
+			}
+			pGen->pIn = pEnd;
+			SySetRelease(&sExprNode);
+			SySetTruncate(&pGen->aNullsafeJmp,nNullsafeBase);
+			return SXRET_OK;
+		}
 		if( rc == SXRET_OK && pRoot && pGen->nCommaExprOk < 1
 		 && GenStateTreeHasComma(pRoot) ){
 			/* php has no comma operator outside a for() clause; it names what the
