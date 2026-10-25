@@ -397,6 +397,17 @@ static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
  * When errors,PH7 take care of generating the appropriate error message.
  * Return SXRET_OK on success. Any other return value indicates syntax error.
  */
+/* TRUE when pWord is `isset` or `empty`, whose `(` must hold something: php's
+ * grammar takes no empty list after either. */
+static int ExprParenWantsOperand(const SyToken *pWord)
+{
+	sxu32 nKw;
+	if( (pWord->nType & PH7_TK_KEYWORD) == 0 ){
+		return 0;
+	}
+	nKw = (sxu32)SX_PTR_TO_INT(pWord->pUserData);
+	return nKw == PH7_TKWRD_ISSET || nKw == PH7_TKWRD_EMPTY;
+}
 static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nNode)
 {
 	sxi32 iParen,iSquare,iQuesty,iBraces;
@@ -553,6 +564,18 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		/* The token php stops on is the statement's terminator, past this slice;
 		 * inside an argument list it still wants the list's `)`. */
 		SyToken *pStop = PH7_ExprTokenInStream(pGen,pGen->pEnd);
+		for( i = 0 ; i + 1 < nNode ; ++i ){
+			if( (apNode[i]->pStart->nType == PH7_TK_LPAREN
+			     || ( (apNode[i]->pStart->nType & PH7_TK_LPAREN) && i > 0
+			       && ExprParenWantsOperand(apNode[i-1]->pStart) ))
+			 && apNode[i]->pLeft == 0
+			 && (apNode[i+1]->pStart->nType & PH7_TK_RPAREN) && apNode[i+1]->pLeft == 0 ){
+				/* ...unless a `()` holding nothing came first (`h(();`, `h(isset();`):
+				 * php's parser stops on its `)` before it reaches the end */
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[i+1]->pStart,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprArgumentTail(pGen,pStop) : 0);
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
@@ -1538,6 +1561,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	sxi32 rc;
 	SyToken *pStreamEnd = pGen->pEnd;
 	SyToken *pBad = 0;
+	SyToken *pEmpty = 0;   /* the `)` of an empty grouping paren met on the way */
 	char aNest[32];
 	sxu32 aNestLine[32];
 	SyToken *apNestOpen[32];
@@ -1590,10 +1614,20 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				pBad = pCur;
 				break;
 			}
+			if( (pCur->nType & PH7_TK_RPAREN) && aNest[nNest-1] != '{'
+			 && (pCur[-1].nType & PH7_TK_LPAREN) && &pCur[-1] > pOpen
+			 && ( ExprParenWantsOperand(&pCur[-2])
+			   || ( (pCur[-2].nType & PH7_TK_KEYWORD) == 0 && !ExprTokenEndsOperand(&pCur[-2]) ) ) ){
+				/* A `()` holding nothing (`[();`): php stops on its `)` */
+				pEmpty = pCur;
+				break;
+			}
 			nNest--;
 		}
 	}
-	if( pBad ){
+	if( pEmpty ){
+		rc = PH7_GenSyntaxError(pGen,pEmpty,0);
+	}else if( pBad ){
 		rc = PH7_GenUnmatchedCloser(pGen,pBad);
 	}else if( pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
 		/* The parser met the statement's `;` or a `{` inside the literal: php
