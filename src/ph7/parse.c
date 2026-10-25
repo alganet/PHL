@@ -2852,6 +2852,16 @@ PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok)
 	return (pTok >= pBase && pTok < pStreamEnd) ? pTok : 0;
 }
 /*
+ * A binary operator with nothing after it in its slice: php stops on the token
+ * past the operator -- a group's `)`, an argument's `)`, a then-branch's `:` --
+ * where it wanted the right operand, not on the end of the whole statement.
+ */
+static sxi32 ExprRightOperandMissing(ph7_gen_state *pGen,ph7_expr_node *pOp)
+{
+	sxi32 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pOp->pEnd),0);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
  *   the operand RIGHT of the operator (`--A::K`, `$r =& "s"`, `unset(GK)`) — it
  *   was shifted as a `constant`/`dereferencable_scalar`, so php runs past it and
  *   stops on whatever FOLLOWS, still expecting the dereference that would have
@@ -3996,6 +4006,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 if( apNode[j] ){ iL = j; break; }
 				 }
 			 }
+			 if( iR < 0 && iL >= 0 && NODE_ISTERM(iL) ){
+				 return ExprRightOperandMissing(pGen,pNode);
+			 }
 			 if( iR < 0 || iL < 0 || !NODE_ISTERM(iR) || !NODE_ISTERM(iL) ){
 				 rc = PH7_GenSyntaxError(pGen,0,0);
 				 if( rc != SXERR_ABORT ){
@@ -4062,6 +4075,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 iRight = iCur + 1;
 				 while( iRight < nToken && apNode[iRight] == 0 ){
 					 iRight++;
+				 }
+				 if( iRight >= nToken && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+					 return ExprRightOperandMissing(pGen,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
@@ -4244,6 +4260,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 while( iLeft >= 0 && apNode[iLeft] == 0 ){
 				 iLeft--;
 			 }
+			 if( iRight < 0 && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+				 return ExprRightOperandMissing(pGen,pNode);
+			 }
 			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 				 rc = PH7_GenSyntaxError(pGen,0,0);
 				 if( rc != SXERR_ABORT ){
@@ -4379,6 +4398,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 iLeft = iCur - 1;
 			 while( iLeft >= 0 && apNode[iLeft] == 0 ){
 				 iLeft--;
+			 }
+			 if( iRight < 0 && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+				 return ExprRightOperandMissing(pGen,pNode);
 			 }
 			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 				 /* Syntax error */
@@ -4541,6 +4563,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 iRight = iCur + 1;
 				 while( iRight < nToken && apNode[iRight] == 0 ){
 					 iRight++;
+				 }
+				 if( iRight >= nToken && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+					 return ExprRightOperandMissing(pGen,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
