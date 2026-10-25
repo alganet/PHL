@@ -2856,11 +2856,16 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 					return rc;
 				}
 			}
-			if( apNode[iNode] && (apNode[iNode]->pStart->nType & PH7_TK_AMPER /*'&'*/) && ((iCur - iNode) == 2)
-				&& apNode[iNode+1]->xCode == PH7_CompileVariable ){
-					PH7_GenCompileError(&(*pGen),E_WARNING,apNode[iNode]->pStart->nLine,
-						"call-time pass-by-reference is depreceated");
-					apNode[iNode] = 0;
+			if( apNode[iNode] && (apNode[iNode]->pStart->nType & PH7_TK_AMPER /*'&'*/) ){
+				/* `f(&$a)`: call-time pass-by-reference left php's grammar in 5.4 --
+				 * its parser names the `&`, wanting the list's `)` after a comma. */
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[iNode]->pStart,
+					ExprArgumentTail(&(*pGen),apNode[iNode]->pStart));
+				if( rc != SXERR_ABORT ){
+					rc = SXERR_SYNTAX;
+				}
+				pGen->zClauseCloser = zSaveArg;
+				return rc;
 			}
 			{
 				/* `...$expr` flags the argument's FIRST node at extraction
