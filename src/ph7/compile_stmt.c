@@ -1658,6 +1658,12 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	}
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
+	/* php reads `do ... while (cond) ;` and nothing else: a stray token there is its
+	 * parse error naming the token, where the loop compiled it as the next statement. */
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0
+	 && PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\";\"") == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
 	/* Emit the true jump to the beginning of the loop */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JNZ,0,pDoBlock->nFirstInstr,0,0);
 	/* Fix all jumps now the destination is resolved */

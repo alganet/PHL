@@ -4600,6 +4600,13 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 	/* Skip past the closing ')' if present */
 	if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_RPAREN) ){
 		pGen->pIn++;
+		/* php's unset is a statement, `unset(...) ;` and nothing else: a stray token
+		 * there is its parse error naming the token, where the loop compiled it as
+		 * the next statement. */
+		if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_SEMI) == 0
+		 && PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\";\"") == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 	}
 	/* Restore token stream */
 	pGen->pEnd = pTmp;
