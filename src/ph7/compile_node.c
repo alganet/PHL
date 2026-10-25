@@ -833,7 +833,7 @@ static sxi32 GenStateCompileMatchSubExpr(ph7_gen_state *pGen,
 		pGen->pEnd = pTmpEnd;
 		return SXERR_ABORT;
 	}
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 	GenStateFixJumps(pArmBlock,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,0,0,0,0);
@@ -996,7 +996,7 @@ static sxi32 GenStateMatchInlineExpr(ph7_gen_state *pGen,SyToken *pStart,SyToken
 	sxi32 rc;
 	pGen->pIn  = pStart;
 	pGen->pEnd = pStop;
-	rc = PH7_CompileExpr(&(*pGen),0,0);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 	pGen->pIn  = pTmpIn;
 	pGen->pEnd = pTmpEnd;
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
@@ -1024,6 +1024,25 @@ static void GenStateMatchPatch(ph7_gen_state *pGen,SySet *pJumps)
 		}
 	}
 	SySetReset(pJumps);
+}
+/* Is the arm list opening at pOpen (its `{`) a lone `default` arm? */
+static int GenStateMatchDefaultOnly(SyToken *pOpen,SyToken *pEnd)
+{
+	SyToken *pBodyEnd,*pCur = &pOpen[1];
+	if( pCur >= pEnd || (pOpen->nType & PH7_TK_OCB) == 0 || (pCur->nType & PH7_TK_KEYWORD) == 0
+	 || SX_PTR_TO_INT(pCur->pUserData) != PH7_TKWRD_DEFAULT ){
+		return 0;
+	}
+	PH7_DelimitNestedTokens(pCur,pEnd,PH7_TK_OCB,PH7_TK_CCB,&pBodyEnd);
+	if( pBodyEnd >= pEnd ){
+		return 0;
+	}
+	pCur = GenStateMatchScanTopLevel(pCur,pBodyEnd,PH7_TK_ARRAY_OP);
+	if( pCur >= pBodyEnd ){
+		return 0;
+	}
+	pCur = GenStateMatchScanTopLevel(&pCur[1],pBodyEnd,PH7_TK_COMMA);
+	return pCur >= pBodyEnd || &pCur[1] == pBodyEnd;
 }
 static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
@@ -1074,7 +1093,15 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		int nSaveCommaOk = pGen->nCommaExprOk;
 		pGen->zClauseCloser = 0;
 		pGen->nCommaExprOk = 0;
-		rc = PH7_CompileExpr(&(*pGen),0,0);
+		if( &pGen->pIn[2] == pSubjEnd && (pGen->pIn->nType & PH7_TK_DOLLAR)
+		 && GenStateMatchDefaultOnly(&pSubjEnd[1],pSavedEnd) ){
+			/* `match ($v) { default => … }`: nothing compares the subject, and php
+			 * never fetches a plain variable it drops -- no warning, nothing made */
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
+			rc = SXRET_OK;
+		}else{
+			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+		}
 		pGen->zClauseCloser = zSaveCloser;
 		pGen->nCommaExprOk = nSaveCommaOk;
 	}
