@@ -3104,24 +3104,11 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
   */
  static SyToken * ExprSubtreePastToken(ph7_expr_node *pNode)
  {
-	 SyToken *pMax;
-	 SyToken *pChild;
-	 if( pNode == 0 ){
-		 return 0;
-	 }
-	 pMax = pNode->pEnd;
-	 pChild = ExprSubtreePastToken(pNode->pLeft);
-	 if( pChild && (pMax == 0 || pChild > pMax) ){
-		 pMax = pChild;
-	 }
-	 pChild = ExprSubtreePastToken(pNode->pRight);
-	 if( pChild && (pMax == 0 || pChild > pMax) ){
-		 pMax = pChild;
-	 }
-	 pChild = ExprSubtreePastToken(pNode->pCond);
-	 if( pChild && (pMax == 0 || pChild > pMax) ){
-		 pMax = pChild;
-	 }
+	 /* the subtree's whole extent: a call's arguments and its `)` included,
+	  * which a walk of pLeft/pRight/pCond alone stopped short of (`$a ? f(1) ;`
+	  * named the 1) */
+	 SyToken *pMin = 0,*pMax = 0;
+	 PH7_ExprSubtreeSpan(pNode,&pMin,&pMax);
 	 return pMax;
  }
 /*
