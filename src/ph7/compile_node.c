@@ -674,6 +674,12 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pGen->pIn++; /* Jump '=>' */
 	pBodyStart = pGen->pIn;
 	pBodyEnd = pGen->pEnd;
+	if( pBodyStart >= pBodyEnd ){
+		/* `fn () => ;`: the body is one expression, never none -- php's parser
+		 * names whatever stands in its place */
+		rc = PH7_GenSyntaxError(&(*pGen),pBodyEnd,0);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Build the initial shadow list from the arrow's own parameters, then
 	 * recursively collect free-variable references from the body. The scan
 	 * handles plain $<id>, interpolated strings/heredocs, and nested arrow
