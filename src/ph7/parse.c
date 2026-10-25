@@ -2576,6 +2576,55 @@ static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWo
 		&& ( (pPrev->sData.nByte == 2 && (SyMemcmp(pPrev->sData.zString,"->",2) == 0 || SyMemcmp(pPrev->sData.zString,"::",2) == 0))
 		  || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0) );
 }
+/*
+ * Whether a `&` opening an operand at pAmp takes a reference php's grammar
+ * knows: after `=` (`=&`), an entry's `=>`, foreach's `as`, or as an entry
+ * of an array or list literal (`[&$a]`, `array(&$a)`, `list(, &$b)`). Any
+ * other operand opening on it (`echo &$a`, `if (&$a)`) is php's parse error
+ * at the `&`. A call's argument (`f(&$a)`) is refused elsewhere.
+ */
+static int ExprAmpOpensReference(ph7_gen_state *pGen,const SyToken *pAmp)
+{
+	const SyToken *pBase,*pPrev,*pBack;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 || pAmp <= (const SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	pPrev = &pAmp[-1];
+	if( pPrev->nType & (PH7_TK_EQUAL|PH7_TK_ARRAY_OP|PH7_TK_OSB) ){
+		return 1;
+	}
+	if( (pPrev->nType & PH7_TK_OP) && pPrev->pUserData
+	 && ((const ph7_expr_op *)pPrev->pUserData)->iOp == EXPR_OP_ASSIGN ){
+		return 1;
+	}
+	if( (pPrev->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_AS ){
+		return 1;
+	}
+	if( (pPrev->nType & (PH7_TK_COMMA|PH7_TK_LPAREN)) == 0 ){
+		return 0;
+	}
+	/* An entry's `,` or the literal's own `(`: which literal is the innermost
+	 * bracket open before the `&` */
+	for( pBack = pPrev ; pBack >= pBase ; pBack-- ){
+		if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				if( pBack->nType & PH7_TK_OSB ){
+					return 1;
+				}
+				return (pBack->nType & PH7_TK_LPAREN) && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
+					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
+					  || SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST );
+			}
+		}else if( iDepth == 0 && (pBack->nType & PH7_TK_SEMI) ){
+			return 0;
+		}
+	}
+	return 0;
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
 	ph7_expr_node *pNode;
@@ -2604,6 +2653,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 * own (`yield * 1` is `(yield) * 1`), and after a `++`/`--` the operator
 		 * may well be the postfix one's right side. */
 		const ph7_expr_op *pBin = (const ph7_expr_op *)pCur->pUserData;
+		if( (pBin->iOp == EXPR_OP_BAND || pBin->iOp == EXPR_OP_REF) && !ExprAmpOpensReference(&(*pGen),pCur)
+		 && !ExprInCallArguments(pGen,pCur) ){
+			/* `echo &$a`, `if (&$a)`, `for (;; &$a)`: no reference opens there */
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( pBin->iPrec >= 5 && pBin->iOp != EXPR_OP_BAND && pBin->iOp != EXPR_OP_REF
 		 && pBin->iOp != EXPR_OP_COMMA && pBin->iOp != EXPR_OP_ADD && pBin->iOp != EXPR_OP_SUB
 		 && !( pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
