@@ -5118,6 +5118,79 @@ static sxi32 ExprStrayToken(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)
 	sxi32 rc = PH7_GenSyntaxError(&(*pGen),pTok,ExprNoNodeTail(pGen,pTok,iLastWasTerm));
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/*
+ * A comma read while the innermost bracket collected so far is a GROUPING paren
+ * (one no callee stands before): php's parser names it there. What stands
+ * before it in the group is built first -- on a copy, the tree's own passes
+ * relink the nodes -- so an error in it is the one reported. Answers SXRET_OK
+ * when the comma is no group's.
+ */
+static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken *pComma)
+{
+	ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+	ph7_expr_node *apCopy[64];
+	sxi32 n = (sxi32)SySetUsed(pExprNode);
+	sxi32 i,iDepth = 0,iOpen = -1;
+	sxi32 rc;
+	for( i = n - 1 ; i >= 0 ; i-- ){
+		const ph7_expr_node *pNode = apSeen[i];
+		if( pNode->xCode == PH7_CompileShortArray || pNode->xCode == PH7_CompileShortList ){
+			continue;
+		}
+		if( pNode->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( pNode->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				iOpen = i;
+				break;
+			}
+		}
+	}
+	if( iOpen < 0 || (apSeen[iOpen]->pStart->nType & PH7_TK_LPAREN) == 0 || n - iOpen - 1 > (sxi32)SX_ARRAYSIZE(apCopy) ){
+		return SXRET_OK;
+	}
+	if( iOpen == 0 && apSeen[0]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		/* the slice opens on the `(`: a statement's own word before it, outside the
+		 * slice, may make it a call's (`exit(1, 2);`) */
+		const SyToken *pWord = &apSeen[0]->pStart[-1];
+		if( PH7_ReservedWordKind(pWord) == PH7_RSV_OPERAND
+		 || ( pWord->sData.nByte == sizeof("clone")-1
+		   && SyStrnicmp(pWord->sData.zString,"clone",sizeof("clone")-1) == 0 ) ){
+			return SXRET_OK;
+		}
+	}
+	if( iOpen > 0 ){
+		/* a callee before the `(` makes it a call's: a term, a closer, or one of the
+		 * words php reads as a call (`clone(`, `exit(`) */
+		const ph7_expr_node *pBefore = apSeen[iOpen - 1];
+		if( (pBefore->pOp == 0 && pBefore->xCode) || (pBefore->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
+		 || ((pBefore->pStart->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pBefore->pStart) != PH7_RSV_PREFIX
+		     && SX_PTR_TO_INT(pBefore->pStart->pUserData) != PH7_TKWRD_NEW)
+		 || PH7_ReservedWordKind(pBefore->pStart) == PH7_RSV_OPERAND   /* `exit(`, `die(` */
+		 || ( pBefore->pStart->sData.nByte == sizeof("clone")-1
+		   && SyStrnicmp(pBefore->pStart->sData.zString,"clone",sizeof("clone")-1) == 0 ) ){
+			return SXRET_OK;
+		}
+	}
+	rc = SXRET_OK;
+	if( n - iOpen - 1 > 0 ){
+		const char *zSaveCloser = pGen->zClauseCloser;
+		int nSaveCommaOk = pGen->nCommaExprOk;
+		SyMemcpy((const void *)&apSeen[iOpen + 1],(void *)apCopy,(sxu32)(n - iOpen - 1) * sizeof(ph7_expr_node *));
+		pGen->zClauseCloser = 0;
+		pGen->nCommaExprOk = 0;
+		rc = ExprVerifyNodes(&(*pGen),apCopy,n - iOpen - 1);
+		if( rc == SXRET_OK ){
+			rc = ExprMakeTree(&(*pGen),apCopy,n - iOpen - 1);
+		}
+		pGen->zClauseCloser = zSaveCloser;
+		pGen->nCommaExprOk = nSaveCommaOk;
+	}
+	if( rc == SXRET_OK ){
+		rc = PH7_GenSyntaxError(&(*pGen),pComma,0);
+	}
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
 PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr_node **ppRoot)
 {
 	ph7_expr_node *aStack[EXPR_STACK_NODES];
@@ -5152,6 +5225,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				pStray = pGen->pIn;
 				iStrayTerm = iLastWasTerm;
 				break;
+			}
+			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA) ){
+				/* `($c , ? : $d)`: a comma standing directly in a grouping paren is php's
+				 * error the moment it is read -- ahead of anything a later extraction
+				 * refuses -- once what stands before it in the group is sound */
+				rc = ExprGroupCommaRefused(&(*pGen),pExprNode,pGen->pIn);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
 			}
 			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA)
 			 && ExprCommaInSubscript(pGen,pGen->pIn,((ph7_expr_node **)SySetBasePtr(pExprNode))[0]->pStart) ){
