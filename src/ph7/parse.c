@@ -3519,6 +3519,12 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		}
 		if( (apNode[iCur]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
 		 && apNode[iCur]->pLeft == 0 ){
+			if( (apNode[iCur]->pStart->nType & PH7_TK_RPAREN) && iCur > 0 && apNode[iCur-1]
+			 && (apNode[iCur-1]->pStart->nType & PH7_TK_LPAREN) && apNode[iCur-1]->pOp == 0 ){
+				/* `() f`: an empty group is php's error at its `)`, met first (the
+				 * paren pass names it) */
+				return -1;
+			}
 			iDepth--;
 			iPrevTerm = iDepth == 0 ? iCur : -1;
 			continue;
