@@ -4704,6 +4704,18 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( iLastWasTerm && !bAfterMemberOp && SySetUsed(pExprNode) > 0
+			 && (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) && (pGen->pIn->nType & PH7_TK_OP) == 0
+			 && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE
+			 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)) ){
+				/* `null public function m()`: a reserved word right after an operand
+				 * is the second of two side by side -- the operator words (`and`,
+				 * `instanceof`...) are operator tokens here. php's parser stops on it,
+				 * before anything it would open (`function m(` read as a closure). */
+				pStray = pGen->pIn;
+				iStrayTerm = 1;
+				break;
+			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
 			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) ) ) ){
