@@ -3859,6 +3859,19 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					  * which is where php stops; otherwise this is a PREFIX operator
 					  * over a non-variable and php stops past that operand. */
 					 if( iLeft < 0 ){
+						 sxi32 iBefore = iCur - 1;
+						 while( iBefore >= 0 && apNode[iBefore] == 0 ){
+							 iBefore--;
+						 }
+						 if( iBefore < 0 || (apNode[iBefore]->pOp && apNode[iBefore]->pLeft == 0
+						  && apNode[iBefore]->pRight == 0
+						  && (apNode[iBefore]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0) ){
+							 /* Nothing on either side (`++;`, `f(--)`), or an operator before it
+							  * (`$a = ++;`): a prefix operator still owed its variable, and php
+							  * names the token past it */
+							 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pNode->pEnd),0);
+							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						 }
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
 					 return PH7_ExprOperandNotAVariable(pGen,apNode[iLeft]);
