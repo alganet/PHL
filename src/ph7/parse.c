@@ -4403,6 +4403,83 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
   * When errors,PH7 take care of generating the appropriate error message.
   * This is the public interface used by the most code generator routines.
   */
+/*
+ * php's class_name_reference after `instanceof`: a class name (`A`, `\A\B`,
+ * `static`), a variable reached with no call (`$c`, `$o->p`, `$a[0]`, `A::$p`)
+ * or a parenthesized expression. Anything else is its parse error at the first
+ * token it refuses -- a literal, `[`, `-`, `new`, the `(` of a call, the name
+ * of a `::` that reaches no variable (wanting one). Answers that token, with
+ * *pzWant, or 0. pTok is the token after the operator.
+ */
+static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const char **pzWant)
+{
+	SyToken *pEnd = pGen->pEnd,*p = pTok,*pClose;
+	*pzWant = 0;
+	if( p >= pEnd || (p->nType & PH7_TK_LPAREN) ){
+		return 0;   /* nothing (the tree's to name), or `( expr )` */
+	}
+	if( p->nType & PH7_TK_FQNAME ){
+		p++;
+	}else if( (p->nType & PH7_TK_NSSEP) || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0) ){
+		if( (p->nType & PH7_TK_NSSEP) == 0 && PH7_ReservedWordKind(p) != PH7_RSV_NONE
+		 && PH7_ReservedWordKind(p) != PH7_RSV_STATIC
+		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+			return p;   /* a reserved word names no class (`namespace\A` is a name) */
+		}
+		while( p < pEnd && ((p->nType & PH7_TK_NSSEP) || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0)) ){
+			p++;
+			if( p < pEnd && (p->nType & PH7_TK_NSSEP) == 0 && (p[-1].nType & PH7_TK_NSSEP) == 0 ){
+				break;
+			}
+		}
+	}else if( p->nType & PH7_TK_DOLLAR ){
+		while( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+			p++;
+		}
+		if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+			PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+			p = pClose < pEnd ? &pClose[1] : pEnd;
+		}else if( p < pEnd ){
+			p++;
+		}
+	}else{
+		return p;
+	}
+	while( p < pEnd ){
+		if( p->nType & PH7_TK_OSB ){
+			PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+			p = pClose < pEnd ? &pClose[1] : pEnd;
+		}else if( (p->nType & PH7_TK_OP) && p->sData.nByte >= 2
+		 && ( (p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"->",2) == 0)
+		   || (p->sData.nByte == 3 && SyMemcmp(p->sData.zString,"?->",3) == 0) ) ){
+			p++;
+			if( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+				p++;
+			}
+			if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+				PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+				p = pClose < pEnd ? &pClose[1] : pEnd;
+			}else if( p < pEnd ){
+				p++;
+			}
+		}else if( (p->nType & PH7_TK_OP) && p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0 ){
+			p++;
+			if( p >= pEnd || (p->nType & PH7_TK_DOLLAR) == 0 ){
+				*pzWant = "variable or \"$\"";
+				return p < pEnd ? p : 0;
+			}
+			p++;
+			if( p < pEnd ){
+				p++;
+			}
+		}else if( p->nType & PH7_TK_LPAREN ){
+			return p;   /* a call: no class reference */
+		}else{
+			break;
+		}
+	}
+	return 0;
+}
 /* ExprNoNodeTail for the compilers: the tail for a token no expression takes,
  * with or without an operand ended right before it. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand)
@@ -4521,6 +4598,14 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			bAfterMemberOp = ( pNode->pOp && pNode->pOp->iVmOp == PH7_OP_MEMBER );
 			/* Save the extracted node */
 			SySetPut(pExprNode,(const void *)&pNode);
+			if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_INSTOF && pNode->pLeft == 0 ){
+				const char *zWant;
+				SyToken *pBad = ExprInstanceofRefuses(&(*pGen),pGen->pIn,&zWant);
+				if( pBad ){
+					rc = PH7_GenSyntaxError(&(*pGen),pBad,zWant);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 		}
 	}
 	if( SySetUsed(pExprNode) < 1 ){
