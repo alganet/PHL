@@ -6475,6 +6475,21 @@ static int GenStateDqCurlyRanOut(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc)
 			"syntax error, unexpected %s \"%z\", expecting %s",bWord ? "identifier" : "integer",&sLit,zTail);
 		return 1;
 	}
+	{
+		/* an operator or a punctuation mark (`{$b + 1`): the longest operator the
+		 * scanner reads there, named as a token */
+		sxu32 n;
+		for( n = 3 ; n > 0 ; n-- ){
+			if( &z[n] <= zEnd ){
+				SyStringInitFromBuf(&sLit,z,n);
+				if( PH7_ExprExtractOperator(&sLit,0) || (n == 1 && z[0] == ';') ){
+					*pRc = PH7_GenCompileError(pGen,E_PARSE,nLine,
+						"syntax error, unexpected token \"%z\", expecting %s",&sLit,zTail);
+					return 1;
+				}
+			}
+		}
+	}
 	return 0;
 }
 /*
