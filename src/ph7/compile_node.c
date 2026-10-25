@@ -888,11 +888,17 @@ static SyToken * GenStateMatchScanTopLevel(SyToken *pStart,SyToken *pEnd,sxu32 s
 {
 	SyToken *pCur = pStart;
 	int iNest = 0;
+	int nArrowFn = 0;   /* `fn () =>` heads whose `=>` is still ahead: not the arm's */
 	while( pCur < pEnd ){
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 			iNest++;
 		}else if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 			iNest--;
+		}else if( iNest == 0 && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_FN
+		 && PH7_TokenOpensArrowFunc(pStart,pCur,pEnd) ){
+			nArrowFn++;
+		}else if( iNest == 0 && nArrowFn > 0 && (pCur->nType & PH7_TK_ARRAY_OP) ){
+			nArrowFn--;
 		}else if( iNest == 0 && (pCur->nType & stopMask) ){
 			return pCur;
 		}
