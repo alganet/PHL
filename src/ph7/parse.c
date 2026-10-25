@@ -544,27 +544,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			iSquare--;
 		}else if( apNode[i]->pStart->nType & PH7_TK_OCB /*'{'*/){
+			/* only ever a member's name here (`$o->{$n}`): see PH7_ExprMakeTree */
 			iBraces++;
-			if( i > 0 && ( apNode[i - 1]->xCode == PH7_CompileVariable
-			            || apNode[i - 1]->xCode == PH7_CompileLiteral
-			            || apNode[i - 1]->xCode == PH7_CompileSimpleString
-			            || apNode[i - 1]->xCode == PH7_CompileString
-			            || apNode[i - 1]->xCode == PH7_CompileNumLiteral
-			            || (apNode[i - 1]->pStart->nType & PH7_TK_CSB/*]*/)) ){
-				/* php 8 REMOVED curly-brace offsets: `$a{0}` used to be rewritten here
-				 * into `$a[0]` (PH7's "dirty hack"), which quietly accepted source php
-				 * rejects outright. It is a parse error now, like php's, naming what
-				 * the enclosing construct wanted next (an argument list's `)`, else
-				 * the statement's or the literal's closer). A name or a string
-				 * literal before the `{` (`$o->p{0}`, `C::K{0}`, `"a"{0}`) is the
-				 * same offset, not a grouping brace. */
-				const char *zTail = ExprArgumentTail(&(*pGen),apNode[i]->pStart);
-				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,zTail ? zTail : ExprStrayCloser(pGen));
-				if( rc != SXERR_ABORT ){
-					rc = SXERR_SYNTAX;
-				}
-				return rc;
-			}
 		}else if (apNode[i]->pStart->nType & PH7_TK_CCB /*'}'*/){
 			if( iBraces <= 0 ){
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
@@ -4327,11 +4308,33 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
   * When errors,PH7 take care of generating the appropriate error message.
   * This is the public interface used by the most code generator routines.
   */
+/* php's refusal of a `{` no expression takes, wanting what the enclosing
+ * construct wanted next: an argument list's `)`, else the statement's or the
+ * literal's closer. With nothing before it (bEmpty), only a construct whose
+ * expression is optional wants its closer -- `return {` its `;`, `[{` its `]`,
+ * a for clause its `;` or `)`; `echo {` wants nothing it can list. */
+static sxi32 ExprStrayBrace(ph7_gen_state *pGen,SyToken *pBrace,int bEmpty)
+{
+	const char *zTail = bEmpty ? 0 : ExprArgumentTail(&(*pGen),pBrace);
+	sxi32 rc;
+	if( zTail == 0 ){
+		zTail = ExprStrayCloser(pGen);
+		if( bEmpty && zTail && SyStrlen(zTail) != sizeof("\";\"")-1 ){
+			/* a list of closers (echo's `"," or ";"`) is a position that
+			 * still wants its first element */
+			zTail = 0;
+		}
+	}
+	rc = PH7_GenSyntaxError(&(*pGen),pBrace,zTail);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
 PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr_node **ppRoot)
 {
 	ph7_expr_node *aStack[EXPR_STACK_NODES];
 	ph7_expr_node **apNode;
 	ph7_expr_node *pNode;
+	SyToken *pStrayBrace = 0; /* a `{` no expression takes, where collecting stopped */
+	SyToken *pSaveEnd = 0;
 	sxu32 nNode;
 	sxi32 rc;
 	/* Reset node container */
@@ -4343,6 +4346,18 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 		int bAfterMemberOp = 0; /* TRUE iff the previous node was -> / ?-> / :: */
 		ph7_expr_node *pPrev = 0;
 		while( pGen->pIn < pGen->pEnd ){
+			if( (pGen->pIn->nType & PH7_TK_OCB) && !bAfterMemberOp ){
+				/* A body inside an expression -- a closure's, a match's, an
+				 * anonymous class's -- is taken with the term it belongs to, so a
+				 * `{` met here can only name a member (`$o->{$n}`, `C::{$k}`).
+				 * Anywhere else (`f() {`, `($a) {`, `= {`, php 8's removed `$a{0}`
+				 * offset) no expression takes it, and php's parser stops on it,
+				 * before anything the braces hold: what stands before it is
+				 * judged first (`1 foreach (...) {` names the `foreach`), then the
+				 * brace is named (below). */
+				pStrayBrace = pGen->pIn;
+				break;
+			}
 			rc = ExprExtractNode(&(*pGen),&pNode,iLastWasTerm,bAfterMemberOp);
 			if( rc != SXRET_OK ){
 				return rc;
@@ -4401,7 +4416,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 	if( SySetUsed(pExprNode) < 1 ){
 		/* Empty expression [i.e: A semi-colon;] */
 		*ppRoot = 0;
-		return SXRET_OK;
+		return pStrayBrace ? ExprStrayBrace(pGen,pStrayBrace,1) : SXRET_OK;
 	}
 	/* Tree building CONSUMES its array -- every slot it folds into a tree, and
 	 * every delimiter a fold swallows, is nulled -- so it cannot run on the set
@@ -4422,10 +4437,22 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 	}
 	SyMemcpy(SySetBasePtr(pExprNode),(void *)apNode,nNode * sizeof(ph7_expr_node *));
 	/* Make sure we are dealing with valid nodes */
+	if( pStrayBrace ){
+		/* the part before a stray `{` ends AT it: an operand or a closer still
+		 * wanted is wanted there */
+		pSaveEnd = pGen->pEnd;
+		pGen->pEnd = pStrayBrace;
+	}
 	rc = ExprVerifyNodes(&(*pGen),apNode,(sxi32)nNode);
 	if( rc == SXRET_OK ){
 		/* Build the tree */
 		rc = ExprMakeTree(&(*pGen),apNode,(sxi32)nNode);
+	}
+	if( pStrayBrace ){
+		pGen->pEnd = pSaveEnd;
+		if( rc == SXRET_OK ){
+			rc = ExprStrayBrace(pGen,pStrayBrace,0);
+		}
 	}
 	/* On a syntax error the nodes stay where they are: the extraction set still
 	 * holds every one of them and the caller releases it. */

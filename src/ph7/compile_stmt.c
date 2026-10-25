@@ -3161,6 +3161,20 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 				}else{
 					/* A name that runs on is php's `expecting "," or ";"`. */
 					const char *zSaveCloser = pGen->zClauseCloser;
+					if( (pGen->pIn->nType & PH7_TK_OCB) && pGen->pEnd > &pGen->pIn[1]
+					 && (pGen->pEnd[-1].nType & PH7_TK_CCB) ){
+						/* `${expr}`: the name is what the braces hold (the shape
+						 * check above put the `}` last) */
+						pGen->pIn++;
+						pGen->pEnd--;
+						if( pGen->pIn == pGen->pEnd ){
+							/* `${}` holds no expression: php names the `}` */
+							rc = PH7_GenSyntaxError(&(*pGen),pGen->pEnd,0);
+							pGen->pEnd = pTmp;
+							pGen->pIn = pGen->pEnd;
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+						}
+					}
 					pGen->zClauseCloser = "\",\" or \";\"";
 					rc = PH7_CompileExpr(&(*pGen),0,0);
 					pGen->zClauseCloser = zSaveCloser;
