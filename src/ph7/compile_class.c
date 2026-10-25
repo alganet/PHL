@@ -5698,6 +5698,14 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 			/* `case A = ;`: php's parse error where the value should begin (a value
 			 * the parse refused has said so already) */
 			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
+		}else if( rc == SXRET_OK
+		 && (pGen->nErr < 1 || (bRefused && pGen->bFatalHeld && pGen->nErr == 1))
+		 && ( (pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0)
+		   || (pGen->pIn >= pGen->pEnd && GenStateMemberErrorToken(pGen)
+		    && (GenStateMemberErrorToken(pGen)->nType & PH7_TK_SEMI) == 0) ) ){
+			/* ...and its value ends the case: `case A = 1, B = 2;` and `case A = 1 }`
+			 * are php's parse error at what follows it */
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),"\";\"");
 		}
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
