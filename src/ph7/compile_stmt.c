@@ -6373,6 +6373,7 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 	SyToken *pEnd,*pTmp;
 	sxi32 iNest = 0;
 	sxi32 iQuesty = 0;  /* `?`s opened in the case expression and still unclosed */
+	sxi32 iBrace = 0;   /* a closure's or a match's body inside the label */
 	sxi32 rc;
 	/* Delimit the expression. The `:` that ends a case label is the one standing
 	 * outside every paren AND outside every open ternary: php reads the whole
@@ -6400,8 +6401,15 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 				break;
 			}
 			iQuesty--;
-		}else if( (pEnd->nType & PH7_TK_SEMI/*';'*/) && iNest < 1 ){
+		}else if( (pEnd->nType & PH7_TK_SEMI/*';'*/) && iNest < 1 && iBrace < 1 ){
 			break;
+		}else if( pEnd->nType & PH7_TK_OCB ){
+			iBrace++;
+		}else if( pEnd->nType & PH7_TK_CCB ){
+			if( iBrace < 1 && iNest < 1 ){
+				break;   /* the switch body's own `}` (`case 1 }`): the label ends there */
+			}
+			iBrace--;
 		}
 		pEnd++;
 	}
