@@ -4482,25 +4482,29 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		pGen->pIn++;   /* Skip '(' */
 		PH7_DelimitNestedTokens(pGen->pIn,pTmp,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
 		pEnd = pClose; /* Stop at ')' */
-		if( pClose >= pTmp ){
-			char cOpen;
-			sxu32 nOpenLine;
+		{
 			SyToken *pSemi;
 			int nBrace = 0;
-			for( pSemi = pGen->pIn ; pSemi < pTmp ; pSemi++ ){
+			for( pSemi = pGen->pIn ; pSemi < pClose && pSemi < pTmp ; pSemi++ ){
 				if( pSemi->nType & PH7_TK_OCB ){
 					nBrace++;
 				}else if( (pSemi->nType & PH7_TK_CCB) && nBrace > 0 ){
 					nBrace--;
 				}else if( nBrace == 0 && (pSemi->nType & PH7_TK_SEMI) ){
-					/* A `;` inside the list, outside any body: php's parser meets it
-					 * where an operand could still go on, before its scanner ever
-					 * reaches the end of the file. */
-					rc = PH7_GenSyntaxError(&(*pGen),pSemi,PH7_UNSET_TAIL);
+					/* A `;` inside the list, outside any body (`unset($a ; $b)`):
+					 * php's parser meets it where the list could still go on, before
+					 * anything after it -- wanting a variable's continuation after
+					 * one, the list's `)` after a comma, nothing right after the `(`. */
+					rc = PH7_GenSyntaxError(&(*pGen),pSemi,(pSemi[-1].nType & PH7_TK_LPAREN) ? 0
+						: (pSemi[-1].nType & PH7_TK_COMMA) ? "\")\"" : PH7_UNSET_TAIL);
 					pGen->pIn = pGen->pEnd = pTmp;
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
+		}
+		if( pClose >= pTmp ){
+			char cOpen;
+			sxu32 nOpenLine;
 			if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 				/* The FILE ran out inside the list: php's scanner names the
 				 * bracket still open before its parser can judge the list. */
