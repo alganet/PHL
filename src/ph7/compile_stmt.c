@@ -3089,10 +3089,12 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 		if( pGen->pIn < pNext ){
 			pGen->pEnd = pNext;
 			if( (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"global: Expected variable name");
-				if( rc == SXERR_ABORT ){
-					return SXERR_ABORT;
-				}
+				/* `global $a, 1;`: after the comma php's grammar wants another
+				 * variable, and names what stands there */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"variable or \"$\"");
+				pGen->pEnd = pTmp;
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}else if( &pGen->pIn[1] < pGen->pEnd
 			 && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 			 && pGen->pIn[1].sData.nByte == sizeof("this")-1
