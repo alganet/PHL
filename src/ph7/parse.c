@@ -3419,6 +3419,20 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		 int bInQuesty;
 		 iCur = ExprFirstAdjacentOperand(apNode,nToken,&bInQuesty);
 		 if( iCur >= 0 ){
+			 sxi32 j;
+			 for( j = 0 ; j < iCur ; ++j ){
+				 /* A match's arms, a closure's or an anonymous class's body before
+				  * it are read first: built only when compiled, they are judged
+				  * here for their grammar alone (`match ($x) { 1, } 2`). */
+				 if( apNode[j] && apNode[j]->pOp == 0
+				  && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
+				    || apNode[j]->xCode == PH7_CompileAnnonClass ) ){
+					 rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
+					 if( rc != SXRET_OK ){
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
+				 }
+			 }
 			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
 			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		 }

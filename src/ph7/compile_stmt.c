@@ -2471,7 +2471,7 @@ static sxi32 GenStateForeachStoreTarget(
  * a match or an anonymous class in it read as a declaration CHECK (bDeclCheck).
  * Answers SXERR_ABORT, SXERR_SYNTAX when it reported an error, else SXRET_OK.
  */
-static sxi32 GenStateProbeExprSyntax(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser)
+PH7_PRIVATE sxi32 PH7_GenProbeExprSyntax(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser)
 {
 	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
 	const char *zSaveCloser = pGen->zClauseCloser;
@@ -2650,7 +2650,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		 * iterated expression compiles, since php parses the whole header first,
 		 * and after the expression's own syntax, which its parser reads before
 		 * them (`foreach ($a $v $k => & as)` names the `$v`). */
-		rc = GenStateProbeExprSyntax(&(*pGen),pGen->pIn,pCur,0);
+		rc = PH7_GenProbeExprSyntax(&(*pGen),pGen->pIn,pCur,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
