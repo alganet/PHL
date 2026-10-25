@@ -4373,6 +4373,23 @@ static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc)
 	return 1;
 }
 /*
+ * A class-like body the chunk ended in -- a `?>` between its members, not the
+ * end of the file: php reads the tag as a `;`, which no member starts with, and
+ * names it wanting a member. Only when the body stands between members there
+ * (after the `{`, a `;` or a `}`): a member the tag itself terminated is
+ * followed by the inline HTML php names instead. Answers 1, with *pRc.
+ */
+static int GenStateBodyCutByCloseTag(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	const SyToken *pLast = pGen->pEnd > pGen->pIn ? &pGen->pEnd[-1] : &pGen->pIn[-1];
+	if( (pLast->nType & (PH7_TK_SEMI|PH7_TK_CCB|PH7_TK_OCB)) == 0 ){
+		return 0;
+	}
+	*pRc = PH7_GenCompileError(pGen,E_PARSE,pLast->nLine,
+		"syntax error, unexpected token \";\", expecting \"function\"");
+	return 1;
+}
+/*
  * Compile an object interface.
  *  According to the PHP language reference manual
  *   Object Interfaces:
@@ -4544,6 +4561,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 		sxu32 nOpenLine;
 		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 			/* Syntax error */
+			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing '}' after interface '%z' definition",pName);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 			if( rc == SXERR_ABORT ){
@@ -7700,6 +7718,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		sxu32 nOpenLine;
 		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 			/* Syntax error */
+			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces'}' after class '%z' definition",pName);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 			if( rc == SXERR_ABORT ){
@@ -8847,6 +8866,7 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 		char cOpen;
 		sxu32 nOpenLine;
 		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces '}' after trait '%z' definition",pName);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
 			if( rc == SXERR_ABORT ){
