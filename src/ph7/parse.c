@@ -3362,9 +3362,13 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 }
 			 iCur++;
 		 }
-		 if( iCur - iLeft == 1 && iCur < nToken ){
+		 if( iCur - iLeft == 1 && iCur < nToken
+		  && !( iLeft > 0 && apNode[iLeft-1] && apNode[iLeft-1]->pOp && apNode[iLeft-1]->pLeft == 0
+		     && ( apNode[iLeft-1]->pOp->iOp == EXPR_OP_ARROW || apNode[iLeft-1]->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+		       || apNode[iLeft-1]->pOp->iOp == EXPR_OP_DC ) ) ){
 			 /* `()` holding nothing: a grouping paren always holds an expression,
-			 * so php's parser names the `)` (`();`, `if (()) {}`, `f(())`) */
+			 * so php's parser names the `)` (`();`, `if (()) {}`, `f(())`) -- but
+			 * after `->` it wanted the member's name, and names the `(` (below) */
 			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,0);
 			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		 }
