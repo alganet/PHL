@@ -2465,6 +2465,50 @@ static sxi32 GenStateForeachStoreTarget(
 	return SXRET_OK;
 }
 /*
+ * Read [pStart,pEnd) as an expression for its syntax alone, before what php's
+ * parser reads after it is judged: compiled into a scratch container nothing
+ * runs, with nothing but its grammar allowed to complain (nParseOnly), a closure,
+ * a match or an anonymous class in it read as a declaration CHECK (bDeclCheck).
+ * Answers SXERR_ABORT, SXERR_SYNTAX when it reported an error, else SXRET_OK.
+ */
+static sxi32 GenStateProbeExprSyntax(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser)
+{
+	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+	const char *zSaveCloser = pGen->zClauseCloser;
+	sxu32 nErrBefore = pGen->nErr;
+	SySet aScratch;
+	SySet *pInstrContainer;
+	GenBlock *pScratchBlock = 0;
+	sxi32 rc;
+	pGen->pIn = pStart;
+	pGen->pEnd = pEnd;
+	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
+	if( rc == SXRET_OK ){
+		int bDeclCheck = pGen->bDeclCheck;
+		sxu32 nAnonSeq = pGen->pVm->nAnonSeq;
+		pGen->zClauseCloser = zCloser;
+		pGen->nParseOnly++;
+		pGen->bDeclCheck = 1;
+		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+		pGen->bDeclCheck = bDeclCheck;
+		pGen->pVm->nAnonSeq = nAnonSeq;
+		pGen->nParseOnly--;
+		GenStateLeaveBlock(&(*pGen),0);
+	}
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	SySetRelease(&aScratch);
+	pGen->zClauseCloser = zSaveCloser;
+	pGen->pIn = pSaveIn;
+	pGen->pEnd = pSaveEnd;
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	return pGen->nErr != nErrBefore ? SXERR_SYNTAX : SXRET_OK;
+}
+/*
  * Compile the 'foreach' statement.
  * According to the PHP language reference
  *  The foreach construct simply gives an easy way to iterate over arrays. foreach works
@@ -2603,7 +2647,16 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	}
 	if( pCur < pEnd ){
 		/* The targets after `as`, judged as php's parser reads them -- before the
-		 * iterated expression compiles, since php parses the whole header first. */
+		 * iterated expression compiles, since php parses the whole header first,
+		 * and after the expression's own syntax, which its parser reads before
+		 * them (`foreach ($a $v $k => & as)` names the `$v`). */
+		rc = GenStateProbeExprSyntax(&(*pGen),pGen->pIn,pCur,0);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( rc != SXRET_OK ){
+			goto Synchronize;
+		}
 		rc = GenStateForeachTargetsParse(&(*pGen),&pCur[1],pEnd,nLine);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
