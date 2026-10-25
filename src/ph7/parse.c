@@ -395,6 +395,7 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 static int ExprTokenEndsOperand(const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
+static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -616,6 +617,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				 * side by side before it are php's error first (`$a b : 1`). */
 				int bInQuesty;
 				sxi32 iAdj = ExprFirstAdjacentOperand(apNode,i,&bInQuesty);
+				rc = ExprProbeBodiesBefore(&(*pGen),apNode,iAdj >= 0 ? iAdj : i);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),iAdj >= 0 ? apNode[iAdj]->pStart : apNode[i]->pStart,
 					(iAdj >= 0 && bInQuesty) ? 0 : ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
@@ -3345,6 +3350,27 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
  * an operand of its own), or -1. *pbInQuesty: it stands inside a ternary's
  * middle, where php names no closer.
  */
+/*
+ * A match's arms, a closure's, an arrow function's or an anonymous class's
+ * body among apNode[0..iUpTo) is read by php's parser before anything after it:
+ * built here only when compiled, each is judged for its grammar alone first
+ * (`match ($x) { 1, } 2`, `fn () {} : 1`). SXRET_OK when none of them spoke.
+ */
+static sxi32 ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
+{
+	sxi32 j,rc;
+	for( j = 0 ; j < iUpTo ; ++j ){
+		if( apNode[j] && apNode[j]->pOp == 0
+		 && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
+		   || apNode[j]->xCode == PH7_CompileAnnonClass || apNode[j]->xCode == PH7_CompileArrowFunc ) ){
+			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+	}
+	return SXRET_OK;
+}
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
 {
 	sxi32 iPrevTerm = -1;
@@ -3421,19 +3447,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		 int bInQuesty;
 		 iCur = ExprFirstAdjacentOperand(apNode,nToken,&bInQuesty);
 		 if( iCur >= 0 ){
-			 sxi32 j;
-			 for( j = 0 ; j < iCur ; ++j ){
-				 /* A match's arms, a closure's or an anonymous class's body before
-				  * it are read first: built only when compiled, they are judged
-				  * here for their grammar alone (`match ($x) { 1, } 2`). */
-				 if( apNode[j] && apNode[j]->pOp == 0
-				  && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
-				    || apNode[j]->xCode == PH7_CompileAnnonClass ) ){
-					 rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
-					 if( rc != SXRET_OK ){
-						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-					 }
-				 }
+			 rc = ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
+			 if( rc != SXRET_OK ){
+				 return rc;
 			 }
 			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
 			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
