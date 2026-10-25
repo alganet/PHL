@@ -4985,8 +4985,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			    && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			    && ExprTokenEndsOperand(&pPrev->pStart[-1]) ) ){
 				/* `$i = , 0`, `! , 1`: the operator still wants its operand, and
-				 * php's parser names the comma standing there */
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+				 * php's parser names the comma standing there -- after `->`/`?->`
+				 * wanting the member's name (`f($c->, d)`) */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,
+					(pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW)
+						? "identifier or variable or \"{\" or \"$\"" : 0);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( iLastWasTerm && !bAfterMemberOp && SySetUsed(pExprNode) > 0
