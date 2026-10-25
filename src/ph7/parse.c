@@ -3412,11 +3412,37 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			  * stray token there carries no "expecting" tail. */
 			 const char *zSaveCloser = pGen->zClauseCloser;
 			 int nSaveCommaOk = pGen->nCommaExprOk;
+			 sxi32 iComma = -1, iInner = 0;
+			 if( !( iLeft > 0 && apNode[iLeft-1] && apNode[iLeft-1]->pOp && apNode[iLeft-1]->pLeft == 0
+			     && ( apNode[iLeft-1]->pOp->iOp == EXPR_OP_ARROW || apNode[iLeft-1]->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+			       || apNode[iLeft-1]->pOp->iOp == EXPR_OP_DC ) ) ){
+				 /* `($a, $b)`: a group holds ONE expression, even in a for() clause
+				  * whose own list takes commas. php's parser reads what stands
+				  * before the group's first comma, then names the comma. */
+				 for( j = iLeft + 1 ; j < iCur ; ++j ){
+					 if( apNode[j] == 0 ){
+						 continue;
+					 }
+					 if( apNode[j]->pStart->nType & PH7_TK_LPAREN ){
+						 iInner++;
+					 }else if( apNode[j]->pStart->nType & PH7_TK_RPAREN ){
+						 iInner--;
+					 }else if( iInner == 0 && (apNode[j]->pStart->nType & PH7_TK_COMMA) ){
+						 iComma = j;
+						 break;
+					 }
+				 }
+			 }
 			 pGen->zClauseCloser = 0;
 			 pGen->nCommaExprOk = 0;
-			 rc = ExprMakeTree(&(*pGen),&apNode[iLeft + 1],iCur - iLeft - 1);
+			 rc = iComma == iLeft + 1 ? SXRET_OK
+				 : ExprMakeTree(&(*pGen),&apNode[iLeft + 1],(iComma >= 0 ? iComma : iCur) - iLeft - 1);
 			 pGen->zClauseCloser = zSaveCloser;
 			 pGen->nCommaExprOk = nSaveCommaOk;
+			 if( rc == SXRET_OK && iComma >= 0 ){
+				 rc = PH7_GenSyntaxError(&(*pGen),apNode[iComma]->pStart,0);
+				 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			 }
 			 if( rc != SXRET_OK ){
 				 return rc;
 			 }
