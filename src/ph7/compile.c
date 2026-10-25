@@ -6304,6 +6304,85 @@ PH7_PRIVATE int GenStateDqInterpolates(SyString *pStr)
 	}
 	return 0;
 }
+/* php's label bytes (LEX_LABEL_START / LEX_LABEL_PART in lex.c) */
+#define GEN_DQ_LABEL_START(c) ( (unsigned char)(c) >= 0x80 || SyisAlpha(c) || (c) == '_' )
+#define GEN_DQ_LABEL_PART(c)  ( GEN_DQ_LABEL_START(c) || SyisDigit(c) )
+/*
+ * A double-quoted string the input ran out in because a `{$name` in it never
+ * closed: this lexer nests the brace and runs on to the end, where php's scanner,
+ * in code after the variable, reads on as code -- and its parser stops on the
+ * first token that cannot continue the chain: the would-be closing quote, which
+ * opens a string of its own (a whole literal when a later quote closes it, else a
+ * bare double-quote mark), or a word or number written there (`{$b c"`). Answers
+ * 1, with *pRc, when it reported.
+ */
+static int GenStateDqCurlyRanOut(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc)
+{
+	const char *z = pTok->sData.zString,*zEnd = &z[pTok->sData.nByte],*zStop;
+	const char *zTail = "\"->\" or \"?->\" or \"[\"";
+	SyString sLit;
+	sxu32 nLine;
+	/* the first `{$`, escapes skipped */
+	while( z < zEnd && !(z[0] == '{' && &z[1] < zEnd && z[1] == '$') ){
+		z += (z[0] == '\\' && &z[1] < zEnd) ? 2 : 1;
+	}
+	if( z >= zEnd || &z[2] >= zEnd || !GEN_DQ_LABEL_START(z[2]) ){
+		return 0;
+	}
+	/* the variable chain: names, `->name`, `[...]` */
+	for( z += 2 ; z < zEnd ; ){
+		if( GEN_DQ_LABEL_PART(z[0]) ){
+			z++;
+		}else if( z[0] == '-' && &z[1] < zEnd && z[1] == '>' ){
+			z += 2;
+		}else if( z[0] == '[' ){
+			while( z < zEnd && z[0] != ']' && z[0] != '"' ){
+				z++;
+			}
+			if( z >= zEnd || z[0] == '"' ){
+				zTail = "\"]\"";
+				break;
+			}
+			z++;
+		}else{
+			break;
+		}
+	}
+	while( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r') ){
+		z++;
+	}
+	if( z >= zEnd ){
+		return 0;
+	}
+	nLine = pTok->nLine;
+	for( zStop = pTok->sData.zString ; zStop < z ; zStop++ ){
+		if( zStop[0] == '\n' ){
+			nLine++;
+		}
+	}
+	if( z[0] == '"' ){
+		for( zStop = &z[1] ; zStop < zEnd && zStop[0] != '"' ; ){
+			zStop += (zStop[0] == '\\' && &zStop[1] < zEnd) ? 2 : 1;
+		}
+		SyStringInitFromBuf(&sLit,&z[1],(sxu32)(zStop - &z[1]));
+		*pRc = ( zStop >= zEnd || GenStateDqInterpolates(&sLit) )
+			? PH7_GenCompileError(pGen,E_PARSE,nLine,
+				"syntax error, unexpected double-quote mark, expecting %s",zTail)
+			: PH7_GenCompileError(pGen,E_PARSE,nLine,
+				"syntax error, unexpected double-quoted string \"%z\", expecting %s",&sLit,zTail);
+		return 1;
+	}
+	if( GEN_DQ_LABEL_START(z[0]) || SyisDigit(z[0]) ){
+		int bWord = GEN_DQ_LABEL_START(z[0]);
+		for( zStop = z ; zStop < zEnd && (bWord ? GEN_DQ_LABEL_PART(zStop[0]) : SyisDigit(zStop[0])) ; zStop++ ){
+		}
+		SyStringInitFromBuf(&sLit,z,(sxu32)(zStop - z));
+		*pRc = PH7_GenCompileError(pGen,E_PARSE,nLine,
+			"syntax error, unexpected %s \"%z\", expecting %s",bWord ? "identifier" : "integer",&sLit,zTail);
+		return 1;
+	}
+	return 0;
+}
 /*
  * Compile a Raw PHP chunk.
  * If something goes wrong while compiling the PHP chunk,this function
@@ -6490,7 +6569,12 @@ static sxi32 PH7_CompilePHP(
 						"syntax error, unexpected string content \"%z\"",&pTok->sData);
 				}
 				if( pTok->nType & PH7_TK_DSTR ){
-					const char *zExp = pTok->sData.nByte < 1
+					const char *zExp;
+					sxi32 rcDq;
+					if( GenStateDqCurlyRanOut(pGen,pTok,&rcDq) ){
+						return rcDq;
+					}
+					zExp = pTok->sData.nByte < 1
 						? "variable or string content or \"${\" or \"{$\""
 						: (GenStateDqInterpolates(&pTok->sData) ? 0
 						                                       : "variable or \"${\" or \"{$\"");
