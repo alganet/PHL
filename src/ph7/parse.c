@@ -1981,7 +1981,11 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 		return zTail;
 	}
 	if( iLastWasTerm ){
-		/* the enclosing construct's closer, below */
+		/* the enclosing construct's closer, below -- or an argument list's, after
+		 * an operand its token does not show (a bare `yield`) */
+		if( ExprInCallArguments(pGen,pTok) || ExprInIssetArguments(pGen,pTok) ){
+			return "\")\"";
+		}
 	}else if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}else if( (pTok[-1].nType & PH7_TK_COMMA) == 0
@@ -4385,6 +4389,12 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
   * When errors,PH7 take care of generating the appropriate error message.
   * This is the public interface used by the most code generator routines.
   */
+/* ExprNoNodeTail for the compilers: the tail for a token no expression takes,
+ * with or without an operand ended right before it. */
+PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand)
+{
+	return ExprNoNodeTail(pGen,pTok,bAfterOperand);
+}
 /* php's refusal of a token no expression takes where collecting stopped: named,
  * wanting what the construct around it wanted there (ExprNoNodeTail). */
 static sxi32 ExprStrayToken(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)

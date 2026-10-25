@@ -8047,6 +8047,8 @@ PH7_PRIVATE void PH7_DelimitNestedTokens(SyToken *pIn,SyToken *pEnd,sxu32 nTokSt
 PH7_PRIVATE int PH7_TokenOpensArrowFunc(SyToken *pStart,SyToken *pTok,SyToken *pEnd);
 /* TRUE when a name token touches the `$` before it (`$x`, not `$ x`). */
 PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
+/* What a token no expression takes is refused wanting, by its position. */
+PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand);
 /* Past one declaration-header name (`A`, `A\B`, `\A\B`) at p, or 0 when there is none. */
 PH7_PRIVATE SyToken * PH7_GenSkipHeaderName(SyToken *p,SyToken *pEnd);
 /* The `->`/`?->`/`::`/`[`/`(` written after the `)` of an isset/empty/eval/exit at pKw, or 0. */

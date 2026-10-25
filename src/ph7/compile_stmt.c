@@ -3515,6 +3515,13 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		pSplit = 0;
 	}
 	pTmp = pGen->pEnd;
+	if( pSplit == pGen->pIn ){
+		/* `yield => $v`: no key before it, so php's grammar never took the
+		 * arrow -- it names it after the bare yield, a whole operand */
+		rc = PH7_GenSyntaxError(pGen,pSplit,PH7_ExprStrayTokenTail(pGen,pSplit,1));
+		pGen->pIn = pTmp;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	if( pSplit ){
 		/* yield $key => $value */
 		pGen->pEnd = pSplit;

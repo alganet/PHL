@@ -1626,7 +1626,9 @@ PH7_PRIVATE SyToken * GenStateFindTopLevelArrow(SyToken *pStart,SyToken *pEnd)
 		&& (sxu32)SX_PTR_TO_INT(pStart->pUserData) == PH7_TKWRD_YIELD
 		&& !(&pStart[1] < pEnd && (pStart[1].nType & PH7_TK_ID)
 			&& pStart[1].sData.nByte == 4
-			&& SyStrnicmp(pStart[1].sData.zString, "from", 4) == 0);
+			&& SyStrnicmp(pStart[1].sData.zString, "from", 4) == 0)
+		/* ...and only with a key: `[yield => 1]` is a bare yield keyed to 1 */
+		&& !(&pStart[1] < pEnd && (pStart[1].nType & PH7_TK_ARRAY_OP));
 	while( pCur < pEnd ){
 		if( (pCur->nType & PH7_TK_ARRAY_OP) && iNest <= 0 ){
 			if( bYieldOwnsArrow ){
