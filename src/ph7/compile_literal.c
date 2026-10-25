@@ -795,6 +795,8 @@ static sxu32 GenStateStringEscLine(ph7_gen_state *pGen,const char *zPos,int bHer
  */
 #define GEN_STRING_LABEL_START(c) \
 	( (unsigned char)(c) >= 0x80 || SyisAlpha(c) || (c) == '_' )
+/* ...and any byte of one after its first */
+#define GEN_STRING_LABEL_PART(c) ( GEN_STRING_LABEL_START(c) || SyisDigit(c) )
 /*
  * Advance *pz over a php LABEL — the name half of "$name" and of the "->name"
  * accessor inside a double-quoted string or a heredoc body. php's label is
@@ -1065,6 +1067,87 @@ static ph7_value * GenStateNewStrObj(ph7_gen_state *pGen,sxi32 *pCount)
  */
 /* bHeredoc: php strips the backslash from '\"' only when '"' is the active
  * quote character; a heredoc has none, so '\"' stays verbatim there. */
+/*
+ * What php's parser wants after the `{$...` of an interpolation that never
+ * closed, when it is a plain variable chain (`{$name`, `{$o->p`): the chain's
+ * continuation, or a subscript's `]` when one is still open (`{$a[1`). 0 for
+ * anything else, which is the expression compile's to judge. [zExpr,zEnd) is
+ * what followed the `{`.
+ */
+static const char * GenStateCurlyChainTail(const char *zExpr,const char *zEnd)
+{
+	const char *zE = zEnd,*zC;
+	while( zE > zExpr && (zE[-1] == ' ' || zE[-1] == '\t' || zE[-1] == '\n' || zE[-1] == '\r') ){
+		zE--;
+	}
+	if( zExpr >= zE || zExpr[0] != '$' || &zExpr[1] >= zE || !GEN_STRING_LABEL_START(zExpr[1]) ){
+		return 0;
+	}
+	for( zC = &zExpr[1] ; zC < zE ; ){
+		if( GEN_STRING_LABEL_PART(zC[0]) ){
+			zC++;
+		}else if( zC[0] == '-' && &zC[1] < zE && zC[1] == '>' ){
+			zC += 2;
+		}else if( zC[0] == '[' ){
+			while( zC < zE && zC[0] != ']' ){
+				zC++;
+			}
+			if( zC >= zE ){
+				return "\"]\"";
+			}
+			zC++;
+		}else if( zC[0] == '(' ){
+			/* a call on the chain (`{$f("x")`), an open one wanting its `)` */
+			int iDepth = 0;
+			while( zC < zE ){
+				if( zC[0] == '(' ){
+					iDepth++;
+				}else if( zC[0] == ')' && --iDepth == 0 ){
+					break;
+				}
+				zC++;
+			}
+			if( zC >= zE ){
+				return "\")\"";
+			}
+			zC++;
+		}else{
+			return 0;
+		}
+	}
+	return "\"->\" or \"?->\" or \"[\"";
+}
+/*
+ * ...and its sentence: the heredoc's closing label, on the marker's line, the
+ * identifier php's parser meets there. zEnd is the body's end in the source,
+ * the marker line after its line terminator.
+ */
+static sxi32 GenStateHeredocCurlyUnclosed(ph7_gen_state *pGen,const char *zEnd,const char *zTail)
+{
+	const char *z = zEnd,*zLabel,*zLimit = zEnd + 512;   /* the marker is on the next line */
+	SyString sLabel;
+	sxu32 nLine;
+	if( z < zLimit && z[0] == '\r' ){
+		z++;
+	}
+	if( z < zLimit && z[0] == '\n' ){
+		z++;
+	}
+	while( z < zLimit && (z[0] == ' ' || z[0] == '\t') ){
+		z++;
+	}
+	zLabel = z;
+	while( z < zLimit && GEN_STRING_LABEL_PART(z[0]) ){
+		z++;
+	}
+	SyStringInitFromBuf(&sLabel,zLabel,(sxu32)(z - zLabel));
+	nLine = GenStateStringEscLine(&(*pGen),zLabel,1);
+	if( zTail ){
+		return PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
+			"syntax error, unexpected identifier \"%z\", expecting %s",&sLabel,zTail);
+	}
+	return PH7_GenCompileError(&(*pGen),E_PARSE,nLine,"syntax error, unexpected identifier \"%z\"",&sLabel);
+}
 static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 {
 	SyString *pStr = &pGen->pIn->sData; /* Raw token value */
@@ -1315,6 +1398,26 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 					}
 				}
 				zIn++;
+			}
+			if( zIn >= zEnd && bHeredoc && (pGen->pIn->nType & PH7_TK_UNTERM) == 0 ){
+				/* `{$name` with no `}` before the heredoc's end: php's scanner reads
+				 * on as code, past the body, and its parser meets the closing label
+				 * as an identifier where the expression could still go on -- unless
+				 * the expression itself was refused first (`{$a + 1`). */
+				const char *zTail = GenStateCurlyChainTail(zExpr,zEnd);
+				if( zTail == 0 ){
+					sxu32 nErr = pGen->nErr;
+					rc = GenStateProcessStringExpression(&(*pGen),
+						GenStateStringEscLine(&(*pGen),zExpr,bHeredoc),zExpr,zIn,1);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					if( pGen->nErr > nErr ){
+						return SXERR_SYNTAX;
+					}
+				}
+				rc = GenStateHeredocCurlyUnclosed(&(*pGen),zEnd,zTail);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			/* Process the expression */
 			rc = GenStateProcessStringExpression(&(*pGen),GenStateStringEscLine(&(*pGen),zExpr,bHeredoc),zExpr,zIn,1);
