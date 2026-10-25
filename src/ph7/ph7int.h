@@ -8051,6 +8051,8 @@ PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok);
 /* What a token no expression takes is refused wanting, by its position. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand);
+/* Whether pTok can open an operand: what a prefix construct needs on its right. */
+PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok);
 /* Read [pStart,pEnd) as an expression for its syntax alone; SXERR_SYNTAX when it spoke. */
 PH7_PRIVATE sxi32 PH7_GenProbeExprSyntax(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser);
 /* Past one declaration-header name (`A`, `A\B`, `\A\B`) at p, or 0 when there is none. */

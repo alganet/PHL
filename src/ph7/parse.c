@@ -1487,7 +1487,7 @@ PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok)
 	return PH7_RSV_NONE;
 }
 /* Whether pTok can open an operand: what a prefix construct needs on its right. */
-static int ExprTokenOpensOperand(const SyToken *pTok)
+PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok)
 {
 	if( pTok->nType & (PH7_TK_OSB|PH7_TK_LPAREN) ){
 		return 1;   /* also lexed as the subscript / call operator */
@@ -2025,7 +2025,7 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		}
 		break;
 	case PH7_RSV_PREFIX:
-		bOk = pNext && ExprTokenOpensOperand(pNext);
+		bOk = pNext && PH7_ExprTokenOpensOperand(pNext);
 		break;
 	case PH7_RSV_STATIC:
 		/* `static::`, `static fn`, `new static`: only a call's argument asks. */

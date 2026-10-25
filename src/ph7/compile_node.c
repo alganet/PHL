@@ -957,6 +957,23 @@ static int GenStateMatchSemiRefused(ph7_gen_state *pGen,SyToken *pStart,SyToken 
 	return 1;
 }
 /*
+ * A condition opening on a token no expression starts with (`{ < 2 =>`,
+ * `{ 1, & $a =>`, `{ 1, { =>`): php's parser names it, wanting what the arm list
+ * wanted there -- the body's `}` before an arm's first condition, the `=>`
+ * after a comma. Answers 1, with *pRc, when it did.
+ */
+static int GenStateMatchCondOpensNothing(ph7_gen_state *pGen,SyToken *pCond,int bFirst,sxi32 *pRc)
+{
+	if( (pCond->nType & PH7_TK_OCB) == 0 && PH7_ExprTokenOpensOperand(pCond) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pCond,bFirst ? "\"}\"" : "\"=>\"");
+	if( *pRc != SXERR_ABORT ){
+		*pRc = SXERR_SYNTAX;
+	}
+	return 1;
+}
+/*
  * A match() whose arms hold a `yield` of the enclosing generator's own is
  * compiled INLINE, in the function's bytecode: OP_YIELD suspends by pc, and an
  * arm's own sub-bytecode -- run by a nested VmLocalExec -- has no pc a generator
@@ -1144,6 +1161,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 						pCondStart == pGen->pIn ? "\"}\"" : "\"=>\"");
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
+				if( GenStateMatchCondOpensNothing(pGen,pCondStart,pCondStart == pGen->pIn,&rc) ){
+					return rc;
+				}
 				if( GenStateMatchSemiRefused(pGen,pCondStart,pArrow,pCondStart == pGen->pIn ? 0 : 1,&rc) ){
 					return rc;
 				}
@@ -1163,6 +1183,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				}
 				pArrow = GenStateMatchScanTopLevel(pCondStart,pBodyEnd,
 					PH7_TK_ARRAY_OP|PH7_TK_COMMA);
+			}
+			if( pCondStart < pArrow
+			 && GenStateMatchCondOpensNothing(pGen,pCondStart,pCondStart == pGen->pIn,&rc) ){
+				return rc;
 			}
 			if( GenStateMatchSemiRefused(pGen,pCondStart,pArrow,pCondStart == pGen->pIn ? 0 : 1,&rc) ){
 				return rc;   /* ahead of the arrow it may be missing */
