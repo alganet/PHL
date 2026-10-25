@@ -387,6 +387,8 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 	const char *zPrefix;
 	const char *z, *zEnd;
 	char *zBuf, *zDst;
+	sxi32 iInterp = 0;   /* the depth of an interpolation still open at a line's end */
+	int bHeredoc = (pGen->pIn->nType & PH7_TK_HEREDOC) != 0;
 	if( nIndent == 0 ){
 		/* Legacy column-0 marker: zero-copy fast path */
 		*pOut = *pIn;
@@ -417,12 +419,36 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 		const char *zLine = z;
 		sxu32 nLine;
 		int bEmpty;
+		int bInCode = iInterp > 0;   /* the line starts inside an open `{$...}` */
 		while( z < zEnd && z[0] != '\n' ){
 			z++;
 		}
 		nLine = (sxu32)(z - zLine);
 		bEmpty = (nLine == 0) || (nLine == 1 && zLine[0] == '\r');
-		if( !bEmpty ){
+		if( bHeredoc ){
+			/* php dedents the LITERAL text only: a line that starts inside an
+			 * interpolated expression is code, kept whole and never judged */
+			const char *zs;
+			for( zs = zLine ; zs < &zLine[nLine] ; zs++ ){
+				if( iInterp == 0 ){
+					if( zs[0] == '\\' ){
+						zs++;
+					}else if( (zs[0] == '{' && &zs[1] < &zLine[nLine] && zs[1] == '$')
+					       || (zs[0] == '$' && &zs[1] < &zLine[nLine] && zs[1] == '{') ){
+						iInterp = 1;
+						zs++;
+					}
+				}else if( zs[0] == '{' ){
+					iInterp++;
+				}else if( zs[0] == '}' ){
+					iInterp--;
+				}
+			}
+		}
+		if( bInCode && !bEmpty ){
+			SyMemcpy((const void *)zLine, (void *)zDst, nLine);
+			zDst += nLine;
+		}else if( !bEmpty ){
 			sxu32 i;
 			/* php's scanner refuses the LINE that breaks the indentation, as a
 			 * parse error: the body starts on the line after `<<<`. */
