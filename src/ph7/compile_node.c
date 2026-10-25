@@ -976,7 +976,8 @@ static int GenStateMatchSemiRefused(ph7_gen_state *pGen,SyToken *pStart,SyToken 
  */
 static int GenStateMatchCondOpensNothing(ph7_gen_state *pGen,SyToken *pCond,int bFirst,sxi32 *pRc)
 {
-	if( (pCond->nType & PH7_TK_OCB) == 0 && PH7_ExprTokenOpensOperand(pCond) ){
+	if( (pCond->nType & PH7_TK_OCB) == 0 && PH7_ExprTokenOpensOperand(pCond)
+	 && PH7_ReservedWordKind(pCond) != PH7_RSV_STRAY   /* `{ 1, default =>` */ ){
 		return 0;
 	}
 	*pRc = PH7_GenSyntaxError(pGen,pCond,bFirst ? "\"}\"" : "\"=>\"");
