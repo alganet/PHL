@@ -7758,6 +7758,14 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 				"syntax error, unexpected double-quote mark");
 		}
 		zNoun = (pTok->nType & PH7_TK_SSTR) ? "single-quoted string" : "double-quoted string";
+	}else if( pTok->nType & PH7_TK_BSTR ){
+		/* A shell-exec string is no one token to php's scanner either: the
+		 * opening backtick comes on its own, and is what the parser names. */
+		if( zExpecting ){
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,
+				"syntax error, unexpected token \"`\", expecting %s",zExpecting);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected token \"`\"");
 	}else if( pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
 		/* php names the OPENING marker -- `<<<EOT`, or `<<<'EOT` for a nowdoc, the
 		 * closing quote dropped because the token text ends at the label -- and
