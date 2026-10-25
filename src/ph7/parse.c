@@ -4011,6 +4011,12 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					  * after `->` wanting a name, a variable or a braced expression,
 					  * after `::` naming no expectation. */
 					 SyToken *pBad = &pNode->pStart[1];   /* the token after the operator, a bracket included */
+					 if( (pBad->nType & PH7_TK_OCB) && PH7_ExprTokenInStream(pGen,&pBad[1])
+					  && (pBad[1].nType & PH7_TK_CCB) ){
+						 /* `$a->{}`: the braces want an expression, and php names their `}` */
+						 rc = PH7_GenSyntaxError(pGen,&pBad[1],0);
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 rc = PH7_GenSyntaxError(pGen,pBad,pNode->pOp->iOp == EXPR_OP_DC ? 0
 						 : "identifier or variable or \"{\" or \"$\"");
 					 if( rc != SXERR_ABORT ){
