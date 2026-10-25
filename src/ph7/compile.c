@@ -4600,6 +4600,16 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				}
 				continue;
 			}
+			if( (pGen->pIn[-1].nType & PH7_TK_COMMA)
+			 && (pGen->pIn->nType & (PH7_TK_DOLLAR|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN
+			                           |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_OSB|PH7_TK_HEREDOC|PH7_TK_NOWDOC)) == 0 ){
+				/* `unset($a, 1)`: an element after a comma opens on what no variable
+				 * starts with, and php names it wanting the list's `)` -- the list
+				 * may close after a trailing comma */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
+				pGen->pEnd = pTmp;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			pGen->pEnd = pNext;
 			{
 				/* php's unset_variable is a `variable`, after which it wants a
