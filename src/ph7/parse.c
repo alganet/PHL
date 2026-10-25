@@ -3226,8 +3226,10 @@ static int ExprNotDereferencable(const ph7_expr_node *pNode,sxi32 iOp)
 	if( pNode->xCode == PH7_CompileNumLiteral || pNode->xCode == PH7_CompileHereDoc
 	 || pNode->xCode == PH7_CompileNowDoc
 	 /* A closure LITERAL is no `dereferencable` either, which is why every IIFE
-	  * in the wild is written `(function () {…})()`. */
-	 || pNode->xCode == PH7_CompileAnnonFunc || pNode->xCode == PH7_CompileArrowFunc ){
+	  * in the wild is written `(function () {…})()`; nor is a match, an `expr`
+	  * of its own in php's grammar (`match (1) { … }[0]`). */
+	 || pNode->xCode == PH7_CompileAnnonFunc || pNode->xCode == PH7_CompileArrowFunc
+	 || pNode->xCode == PH7_CompileMatch ){
 		return TRUE;
 	}
 	if( (iOp != EXPR_OP_FUNC_CALL && iOp != EXPR_OP_DC)
