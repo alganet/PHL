@@ -7656,24 +7656,53 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		&& (pGen->pIn->nType & PH7_TK_COLON /* ':' */) ){
 		/* Backed enum: `enum Name: int|string` (PHP 8.1) */
 		pGen->pIn++; /* Jump ':' */
-		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD)
-			&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_INT ){
-			pClass->nEnumBacking = MEMOBJ_INT;
-			pGen->pIn++;
-		}else if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD)
-			&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_STRING ){
-			pClass->nEnumBacking = MEMOBJ_STRING;
-			pGen->pIn++;
-		}else{
-			SyToken *pTok = pGen->pIn;
-			if( pTok >= pGen->pEnd ){ pTok--; }
-			rc = PH7_GenCompileError(pGen,E_ERROR,pTok->nLine,
-				"Enum backing type must be int or string, %z given",&pTok->sData);
+		{
+			/* php reads a whole type there, then refuses any but `int` and
+			 * `string`, naming it as its messages spell a type (`?int`,
+			 * `string|int`, `self` as the enum) */
+			sxu32 nBackType = 0;
+			SyString sBackClass,sBackText;
+			SySet aBackAlts;
+			sxi32 iBackFlags = 0;
+			sxu32 nBackLine = pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : nLine;
+			SyStringInitFromBuf(&sBackClass,0,0);
+			SyStringInitFromBuf(&sBackText,0,0);
+			SySetInit(&aBackAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
+			{
+				/* read in the enum's own scope: `self` is the enum, which has no
+				 * parent */
+				ph7_class *pSaveCur = pGen->pCurClass;
+				ph7_class *pSaveBase = pGen->pCurBase;
+				sxi32 iSaveScope = pGen->iSigScope;
+				pGen->pCurClass = pClass;
+				pGen->pCurBase = 0;
+				pGen->iSigScope = PH7_SIGSCOPE_MEMBER;
+				rc = GenStateParseUnionTypeDecl(pGen,&nBackType,&sBackClass,&aBackAlts,&iBackFlags,&sBackText,
+					PH7_CLASS_ATTR_NULLABLE,PH7_CLASS_ATTR_UNION,/* bAllowVoid */ 0,
+					/* bParamCtx */ 0,"\"{\"",nBackLine);
+				pGen->pCurClass = pSaveCur;
+				pGen->pCurBase = pSaveBase;
+				pGen->iSigScope = iSaveScope;
+			}
+			SySetRelease(&aBackAlts);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
-			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
-				pGen->pIn++; /* Skip the bogus type token */
+			if( rc == SXRET_OK && (iBackFlags & (PH7_CLASS_ATTR_NULLABLE|PH7_CLASS_ATTR_UNION)) == 0
+			 && (nBackType == MEMOBJ_INT || nBackType == MEMOBJ_STRING) ){
+				pClass->nEnumBacking = nBackType;
+			}else if( rc == SXRET_OK ){
+				char zBack[192];
+				rc = PH7_GenCompileError(pGen,E_ERROR,nBackLine,
+					"Enum backing type must be int or string, %s given",
+					VmHintTextResolvedEx(pGen->pVm,&sBackText,pClass,PH7_HINT_TEXT_ITERABLE,zBack,sizeof(zBack)));
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}
+			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OCB) == 0
+			 && !( (pGen->pIn->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_IMPLEMENTS ) ){
+				pGen->pIn++; /* what a refused type left */
 			}
 		}
 	}

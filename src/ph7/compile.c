@@ -5944,10 +5944,30 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 	}else if( nDecl == PH7_TKWRD_INTERFACE ){
 		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_EXTENDS,1,&pAt);
 	}else if( nDecl != PH7_TKWRD_TRAIT ){
-		/* an enum: its backing type, then what it implements */
+		/* an enum: its backing type -- a whole type to php's parser, refused
+		 * by the compiler unless `int` or `string` -- then what it implements */
 		if( p < pEnd && (p->nType & PH7_TK_COLON) ){
 			pAt = &p[1];
-			p = GenStateSkipHeaderName(&p[1],pEnd);
+			p = &p[1];
+			if( p < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '?' ){
+				p++;   /* (only the whole type's) */
+			}
+			for(;;){
+				pAt = p;   /* where a missing part is named */
+				if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
+					SyToken *pClose;
+					PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+					p = pClose < pEnd ? &pClose[1] : 0;
+				}else{
+					p = GenStateSkipHeaderClassName(p,pEnd);
+				}
+				if( p && p < pEnd && ( (p->nType & PH7_TK_AMPER)
+				 || ((p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '|') ) ){
+					p++;
+					continue;
+				}
+				break;
+			}
 		}
 		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_IMPLEMENTS,1,&pAt);
 	}
