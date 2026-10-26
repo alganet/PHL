@@ -5908,10 +5908,32 @@ static SyToken * GenStateSkipHeaderName(SyToken *p,SyToken *pEnd)
 	}
 	return p;
 }
+/*
+ * Whether pTok is the word `enum` where php's scanner makes it its T_ENUM token:
+ * before another name, unless that name is `extends` or `implements`. Such a
+ * word names nothing (`class enum E`, `extends enum B`).
+ */
+PH7_PRIVATE int PH7_TokIsEnumKeyword(const SyToken *pTok,const SyToken *pEnd)
+{
+	if( (pTok->nType & PH7_TK_ID) == 0 || (pTok->nType & PH7_TK_OP)
+	 || pTok->sData.nByte != sizeof("enum")-1 || SyStrnicmp(pTok->sData.zString,"enum",sizeof("enum")-1) != 0
+	 || &pTok[1] >= pEnd || (pTok[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		return 0;
+	}
+	if( (pTok[1].nType & PH7_TK_KEYWORD)
+	 && ( SX_PTR_TO_INT(pTok[1].pUserData) == PH7_TKWRD_EXTENDS
+	   || SX_PTR_TO_INT(pTok[1].pUserData) == PH7_TKWRD_IMPLEMENTS ) ){
+		return 0;
+	}
+	return 1;
+}
 /* A parent, an interface or a trait a declaration names: php's class_name, so a
  * bare `static` too (refused by name later, `extends static`). */
 static SyToken * GenStateSkipHeaderClassName(SyToken *p,SyToken *pEnd)
 {
+	if( p < pEnd && PH7_TokIsEnumKeyword(p,pEnd) ){
+		return 0;   /* `extends enum B` */
+	}
 	if( p < pEnd && (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC
 	 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
 		return &p[1];
@@ -5952,6 +5974,12 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 {
 	SyToken *p = &pName[1];
 	SyToken *pAt = 0;
+	if( PH7_TokIsEnumKeyword(pName,pEnd) ){
+		/* `class enum E`: php's T_ENUM where the name belongs */
+		*ppBad = pName;
+		*pzWant = "identifier";
+		return 1;
+	}
 	if( nDecl == PH7_TKWRD_CLASS ){
 		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_EXTENDS,0,&pAt);       /* one parent */
 		p = GenStateSkipHeaderList(p,pEnd,PH7_TKWRD_IMPLEMENTS,1,&pAt);
@@ -8238,6 +8266,12 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
 			zExpecting ? "syntax error, unexpected token \"%z\", expecting %s"
 			           : "syntax error, unexpected token \"%z\"",pCast,zExpecting);
+	}
+	if( pGen->pTokenSet && PH7_TokIsEnumKeyword(pTok,
+	      &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)]) ){
+		/* `enum` before a name is php's T_ENUM token, named in lower case */
+		return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected token \"enum\"%s%s",
+			zExpecting ? ", expecting " : "",zExpecting ? zExpecting : "");
 	}
 	if( PH7_ReservedWordKind(pTok) != PH7_RSV_NONE ){
 		/* A reserved word is a TOKEN to php, named by its grammar name -- lower

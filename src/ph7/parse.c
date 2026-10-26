@@ -2494,7 +2494,8 @@ static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo)
 static int ExprReservedWordIsStray(ph7_gen_state *pGen,SyToken *pCur)
 {
 	SyToken *pNext = &pCur[1] < pGen->pEnd ? &pCur[1] : 0;
-	if( PH7_ReservedWordKind(pCur) != PH7_RSV_STRAY ){
+	if( PH7_ReservedWordKind(pCur) != PH7_RSV_STRAY
+	 && !( !ExprWordIsMemberOrVariableName(pGen,pCur) && PH7_TokIsEnumKeyword(pCur,pGen->pEnd) ) ){
 		return 0;
 	}
 	if( pNext && (pNext->nType & PH7_TK_NSSEP)
@@ -2515,6 +2516,10 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 	const char *zWant = 0;
 	int iKind = PH7_ReservedWordKind(pCur);
 	int bOk;
+	if( iKind == PH7_RSV_NONE && !ExprWordIsMemberOrVariableName(pGen,pCur)
+	 && PH7_TokIsEnumKeyword(pCur,pGen->pEnd) ){
+		iKind = PH7_RSV_STRAY;   /* `echo enum E`: php's T_ENUM opens no operand */
+	}
 	if( iKind == PH7_RSV_NONE || iKind == PH7_RSV_OPERAND || iKind == PH7_RSV_MAGIC ){
 		return SXRET_OK;
 	}
