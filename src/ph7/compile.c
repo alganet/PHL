@@ -8232,6 +8232,13 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			pGen->pUntermStr = 0;
 			return GenStateUntermStrEof(pGen,pStr);
 		}
+		if( !pGen->bChunkAtEof ){
+			/* the chunk a `?>` ended: php's scanner hands the tag over as a `;` */
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,
+				zExpecting ? "syntax error, unexpected token \";\", expecting %s"
+				           : "syntax error, unexpected token \";\"",
+				zExpecting);
+		}
 		return PH7_GenCompileError(pGen,E_PARSE,nLine,
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
