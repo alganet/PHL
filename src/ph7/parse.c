@@ -6842,6 +6842,21 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			bAfterMemberOp = ( pNode->pOp && pNode->pOp->iVmOp == PH7_OP_MEMBER );
 			/* Save the extracted node */
 			SySetPut(pExprNode,(const void *)&pNode);
+			if( pNode->pOp && pNode->pOp->iPrec == 18 && SySetUsed(pExprNode) > 1 ){
+				/* A write to a constant is php's error the moment its operator is
+				 * read, ahead of anything extracted after it (`P = new class (1)
+				 * extends $o {`) */
+				const char *zTail = 0;
+				sxi32 nSeen = (sxi32)SySetUsed(pExprNode);
+				sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),nSeen,&zTail);
+				if( iAssign == nSeen - 1 ){
+					rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),iAssign);
+					if( rc == SXRET_OK ){
+						rc = PH7_GenSyntaxError(&(*pGen),pNode->pStart,zTail);
+					}
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			if( pNode->pOp == 0 && pNode->xCode && SySetUsed(pExprNode) > 1 ){
 				/* A term right after a term or a closer: two operands side by side
 				 * are php's error at the second, ahead of what an extraction after
