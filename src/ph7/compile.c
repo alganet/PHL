@@ -3209,7 +3209,15 @@ static sxi32 GenStateEmitExprCode(
 	 * right operand (OP_SWAP puts the two back in the operator's order), which is what
 	 * "read it at the operator" means in a stack machine. Both arms are gated on the right
 	 * operand being able to run something, so an ordinary `$a . $b` emits neither. */
-	if( GenStateBinOpReadsBothOperands(iVmOp) && pNode->pLeft && pNode->pRight
+	if( ( GenStateBinOpReadsBothOperands(iVmOp)
+	   /* ...and so does a property read through a computed name (`$o->{g()}`),
+	    * as the subscript above does through its index */
+	   || ( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_ARROW
+	     && (iFlags & (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_UNSET
+	                  |EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET_BASE|EXPR_FLAG_MEMBER_WRITE
+	                  |EXPR_FLAG_RMW_LOAD|EXPR_FLAG_QUIET_VAR|EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_DEFER_ARG
+	                  |EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER|EXPR_FLAG_RETURN_REF)) == 0 ) )
+	 && pNode->pLeft && pNode->pRight
 	 && GenStateArgRunsCode(pNode->pRight) ){
 		if( GenStateNodeIsSimpleVar(pNode->pLeft) ){
 			VmInstr *pLhsLoad = PH7_VmPeekInstr(pGen->pVm);
