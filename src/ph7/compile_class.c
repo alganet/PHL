@@ -5730,8 +5730,12 @@ static int GenStateIsScopeWord(const SyString *pWord)
 static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind)
 {
 	sxi32 rc = SXRET_OK;
-	if( pGen->pIn < pGen->pEnd && PH7_GenFqScopeWordRefused(pGen,pGen->pIn,pGen->pEnd,&rc) && rc == SXERR_ABORT ){
-		return SXERR_ABORT;
+	int bRefused = 0;
+	if( pGen->pIn < pGen->pEnd && PH7_GenFqScopeWordRefused(pGen,pGen->pIn,pGen->pEnd,&rc) ){
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		bRefused = 1;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 	 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP))
@@ -5745,6 +5749,12 @@ static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const ch
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
+		bRefused = 1;
+	}
+	if( bRefused && pGen->bFatalHeld ){
+		/* a refusal php makes once the file parsed: the declaration is read on
+		 * in step with its grammar, and a syntax error in it is php's answer */
+		pGen->bFatalArmed = 1;
 	}
 	return GenStateParseClassReference(pGen,pFqn);
 }

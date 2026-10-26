@@ -16,6 +16,9 @@ $cases = [
     'class A { use parent; }',
     'trait T { use static; }',
     'class A extends self\\B {}',
+    'class A extends self { function f( }',
+    'class A { use \\self; function f( }',
+    'class A implements \\parent { 1 }',
 ];
 
 $n = 0;
@@ -48,3 +51,9 @@ trait T { use static; }
     Cannot use "static" as trait name, as it is reserved (line 2)
 class A extends self\B {}
     accepted
+class A extends self { function f( }
+    Unclosed '(' does not match '}' (line 2)
+class A { use \self; function f( }
+    Unclosed '(' does not match '}' (line 2)
+class A implements \parent { 1 }
+    syntax error, unexpected integer "1", expecting "function" (line 2)
