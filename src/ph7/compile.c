@@ -2221,7 +2221,13 @@ static sxi32 GenStateEmitExprCode(
 	if( pNode->pOp->iOp == EXPR_OP_QUESTY ){
 		sxu32 nJz,nJmp;
 		sxu32 nTernaryNsBase;
-		/* Ternary operator require special handling */
+		/* Ternary operator require special handling. Its operands are READ, as
+		 * php's are wherever the answer goes (`$a ? 1 : 2;` dropped at a
+		 * statement's root warns for an undefined $a): no context but a write
+		 * one may vivify them. */
+		if( (iFlags & (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE|EXPR_FLAG_MEMBER_REFSRC)) == 0 ){
+			iFlags |= EXPR_FLAG_RDONLY_LOAD;
+		}
 		/* Phase#1: Compile the condition */
 		nTernaryNsBase = SySetUsed(&pGen->aNullsafeJmp);
 		rc = GenStateEmitExprCode(&(*pGen),pNode->pCond,iFlags);
