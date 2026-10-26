@@ -3137,6 +3137,24 @@ PH7_PRIVATE sxi32 GenStateJudgeModifierRun(ph7_gen_state *pGen,SyToken *pIn,SyTo
 	return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
+ * A property in an enum: php's compile fatal, raised only once the file has
+ * parsed, so the property is read on (`public $p l;` is the `l`) and a parse
+ * error anywhere after it displaces the refusal. Answers SXRET_OK while the
+ * refusal is held, else the refusal's code.
+ */
+static sxi32 GenStateEnumPropertyRefused(ph7_gen_state *pGen,ph7_class *pClass,sxu32 nLine)
+{
+	sxi32 rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Enum %z cannot include properties",&pClass->sDisp);
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( pGen->bFatalHeld ){
+		pGen->bFatalArmed = 1;
+		return SXRET_OK;
+	}
+	return SXERR_SYNTAX;
+}
+/*
  * The run, judged against the KIND of declaration it turned out to modify:
  * php's parser rules first (GenStateJudgeModifierRun), then the two a PROPERTY
  * declaration's compile adds.
@@ -3154,8 +3172,7 @@ static sxi32 GenStateScreenMemberMods(ph7_gen_state *pGen,const GenMemberMods *p
 	if( pClass->iFlags & PH7_CLASS_ENUM ){
 		/* The first thing php's property compile asks, so it is reported at the
 		 * property, ahead of anything a later member breaks. */
-		rc = PH7_GenCompileError(pGen,E_ERROR,pMods->nLine,"Enum %z cannot include properties",&pClass->sDisp);
-		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+		return GenStateEnumPropertyRefused(pGen,pClass,pMods->nLine);
 	}
 	if( pMods->bFinal && (pClass->iFlags & PH7_CLASS_INTERFACE) ){
 		/* php words the interface case as the PROPERTY's problem rather than
@@ -3423,8 +3440,10 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( pClass->iFlags & PH7_CLASS_ENUM ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Enum %z cannot include properties",&pClass->sDisp);
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			rc = GenStateEnumPropertyRefused(pGen,pClass,pGen->pIn->nLine);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
 		}
 		iKind = GEN_MEMBER_PROP;
 	}else{
