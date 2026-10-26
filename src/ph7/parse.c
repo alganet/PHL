@@ -1574,6 +1574,20 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 				rc = PH7_GenSyntaxError(&(*pGen),p,0);   /* `"k" => )` */
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+		}else if( (pPiece->nType & PH7_TK_AMPER) && &pPiece[1] < p
+		       && (pPiece[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece[1].pUserData) == PH7_TKWRD_LIST ){
+			/* `& list(...)`: a nested destructuring is no reference target */
+			rc = PH7_GenSyntaxError(&(*pGen),&pPiece[1],0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}else if( (pPiece->nType & PH7_TK_AMPER) && &pPiece[1] < p && (pPiece[1].nType & PH7_TK_OSB) ){
+			/* `& [ , $b ]`: an array literal is a reference target only once
+			 * dereferenced -- php wants that after its `]` */
+			SyToken *pClose;
+			PH7_DelimitNestedTokens(&pPiece[2],p,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+			if( pClose < p && &pClose[1] == p ){
+				rc = PH7_GenSyntaxError(&(*pGen),p,"\"->\" or \"?->\" or \"[\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else if( !( (pPiece->nType & PH7_TK_AMPER)
 		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
 			rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,"\")\"");
