@@ -2030,9 +2030,10 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 	return 0;
 }
 /*
- * Whether the innermost bracket still open before pTok is isset()'s `(`.
+ * Whether the innermost bracket still open before pTok is the `(` of the
+ * construct keyword nKw (isset, unset).
  */
-static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok)
+static int ExprInKeywordArguments(ph7_gen_state *pGen,const SyToken *pTok,sxu32 nKw)
 {
 	const SyToken *pBase,*pCur;
 	sxi32 iDepth = 0;
@@ -2053,12 +2054,16 @@ static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok)
 			}
 			return (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_KEYWORD)
 				&& (pCur[-1].nType & PH7_TK_MEMBER_NAME) == 0
-				&& SX_PTR_TO_INT(pCur[-1].pUserData) == PH7_TKWRD_ISSET;
+				&& (sxu32)SX_PTR_TO_INT(pCur[-1].pUserData) == nKw;
 		}else if( iDepth == 0 && (pCur->nType & PH7_TK_SEMI) ){
 			return 0;
 		}
 	}
 	return 0;
+}
+static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	return ExprInKeywordArguments(pGen,pTok,PH7_TKWRD_ISSET);
 }
 /*
  * Whether pTok opens a call's ARGUMENT -- it follows the call's `(` or one of
@@ -2132,8 +2137,11 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
 	 && PH7_ReservedWordKind(pPrev) != PH7_RSV_OPERAND ){   /* a bare `yield`, `exit` is one */
 		return 0;
 	}
-	/* isset()'s list is not a call's, but php's parser wants its `)` the same way */
-	return (ExprInCallArguments(pGen,pTok) || ExprInIssetArguments(pGen,pTok)) ? "\")\"" : 0;
+	/* isset()'s list is not a call's, but php's parser wants its `)` the same way;
+	 * unset()'s after a comma (after a variable it wants the variable to go on) */
+	return ( ExprInCallArguments(pGen,pTok) || ExprInIssetArguments(pGen,pTok)
+	      || ( (pPrev->nType & PH7_TK_COMMA) && ExprInKeywordArguments(pGen,pTok,PH7_TKWRD_UNSET) ) )
+		? "\")\"" : 0;
 }
 /*
  * An array literal -- `[` or `array(`/`list(`, opened at pOpen -- whose closer
