@@ -2369,6 +2369,39 @@ static sxi32 GenStateEmitListRefBind(ph7_gen_state *pGen,SyToken *pTarget,SyToke
 	return SXRET_OK;
 }
 /*
+ * Whether a nested level (`[`/`list(` at pTarget, its element ending at pNext)
+ * is the whole element. Tokens after its closer make a short one a plain
+ * expression element (`[[$b] + 1]`, refused as one), and a `list()` one php's
+ * syntax error at the first of them, wanting the enclosing level's closer
+ * (`list(list($b) ?)`) -- unless they assign to it, which is an expression too.
+ * Answers SXRET_OK with *pbWhole set, or the refusal's code.
+ */
+static sxi32 GenStateNestedListWhole(ph7_gen_state *pGen,SyToken *pTarget,SyToken *pNext,int *pbWhole)
+{
+	SyToken *pClose,*pTail;
+	ph7_expr_op *pOp;
+	sxi32 rc;
+	*pbWhole = 1;
+	if( pTarget->nType & PH7_TK_OSB ){
+		PH7_DelimitNestedTokens(&pTarget[1],pNext,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+	}else if( &pTarget[1] < pNext && (pTarget[1].nType & PH7_TK_LPAREN) ){
+		PH7_DelimitNestedTokens(&pTarget[2],pNext,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+	}else{
+		return SXRET_OK;
+	}
+	pTail = &pClose[1];
+	if( pTail >= pNext ){
+		return SXRET_OK;
+	}
+	*pbWhole = 0;
+	pOp = (pTail->nType & PH7_TK_OP) ? (ph7_expr_op *)pTail->pUserData : 0;
+	if( (pTarget->nType & PH7_TK_OSB) || (pOp && pOp->iVmOp == PH7_OP_STORE) ){
+		return SXRET_OK;
+	}
+	rc = PH7_GenSyntaxError(&(*pGen),pTail,pGen->zClauseCloser);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
  * Compile the body of a *keyed* list/short-list destructuring (PHP 7.1), where
  * every entry has the form `keyExpr => target`. The source array is on the stack
  * top on entry and remains there on exit, mirroring the positional LOAD_LIST
@@ -2385,6 +2418,7 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 	SyString sTmp = { 0, 0 };
 	SyToken *pNext,*pScanIn;
 	int bAnyRef = 0;
+	int bNested;
 	sxi32 rc;
 	/* Does any entry bind BY REFERENCE? If so the source is fetched through a NAME
 	 * (GenStateNameListSource) rather than off the stack, for the reason recorded
@@ -2453,9 +2487,16 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_IDX,1,
 			(GenStateListTargetStyle(pTarget,pNext) && PH7_GenStateListSpanHasRef(pTarget,pNext))
 			? (pGen->bListSrcCall ? VM_IDX_CTX_LIST_W_CALL : 1) : 7,0,0);
-		if( pTarget < pNext && ( (pTarget->nType & PH7_TK_OSB)
+		bNested = pTarget < pNext && ( (pTarget->nType & PH7_TK_OSB)
 			|| ( (pTarget->nType & PH7_TK_KEYWORD)
-				&& SX_PTR_TO_INT(pTarget->pUserData) == PH7_TKWRD_LIST ) ) ){
+				&& SX_PTR_TO_INT(pTarget->pUserData) == PH7_TKWRD_LIST ) );
+		if( bNested ){
+			rc = GenStateNestedListWhole(&(*pGen),pTarget,pNext,&bNested);
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
+		if( bNested ){
 			/* Nested destructuring:  ["k" => [ ... ]]  or  ["k" => list( ... )].
 			 * Treat source[key] as the inner body's source, then drop the
 			 * leftover it leaves behind (mirrors the positional nested path). */
@@ -2528,6 +2569,12 @@ static sxi32 GenStateCompileSeqListBody(ph7_gen_state *pGen)
 		bShort = (pTarget->nType & PH7_TK_OSB) != 0;
 		bNested = bShort || ( (pTarget->nType & PH7_TK_KEYWORD)
 			&& SX_PTR_TO_INT(pTarget->pUserData) == PH7_TKWRD_LIST );
+		if( bNested ){
+			rc = GenStateNestedListWhole(&(*pGen),pTarget,pNext,&bNested);
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
 		if( bNested && PH7_GenStateListSpanHasRef(pTarget,pNext) ){
 			/* A nested level that binds by reference is a WRITE position for php as
 			 * much as a `&` target is: the bind below has to reach this element. */
