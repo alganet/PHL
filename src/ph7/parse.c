@@ -2746,6 +2746,41 @@ static int ExprAmpOpensReference(ph7_gen_state *pGen,const SyToken *pAmp)
 	}
 	return 0;
 }
+/*
+ * Whether pColon is a `:` no ternary `?` before it at its own level opened
+ * (`$c : ? 1`): php's parser stops on that colon, before anything after it.
+ * The walk back ends at the bracket that opens the level, or a `;`/`,` there.
+ */
+static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon)
+{
+	const SyToken *pBase,*p;
+	sxi32 iDepth = 0, nQ = 0, nC = 0;
+	if( pColon == 0 || (pColon->nType & PH7_TK_COLON) == 0 || pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( &pColon[-1] > pBase && (pColon[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+	 && (pColon[-2].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+		return 0;   /* a named argument's label (`f(a: * 1)`) */
+	}
+	for( p = &pColon[-1] ; p >= pBase ; p-- ){
+		if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				break;
+			}
+		}else if( iDepth == 0 && (p->nType & (PH7_TK_SEMI|PH7_TK_COMMA)) ){
+			break;
+		}else if( iDepth == 0 && (p->nType & PH7_TK_COLON) ){
+			nC++;
+		}else if( iDepth == 0 && (p->nType & PH7_TK_OP) && p->pUserData
+		       && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_QUESTY ){
+			nQ++;
+		}
+	}
+	return nQ <= nC;
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
 	ph7_expr_node *pNode;
@@ -2785,6 +2820,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		}
 		if( pBin->iPrec >= 5 && pBin->iOp != EXPR_OP_BAND && pBin->iOp != EXPR_OP_REF
 		 && pBin->iOp != EXPR_OP_COMMA && pBin->iOp != EXPR_OP_ADD && pBin->iOp != EXPR_OP_SUB
+		 && !ExprColonIsStray(&(*pGen),pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? &pCur[-1] : 0)
 		 && !( pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 		       && (pCur[-1].nType & (PH7_TK_KEYWORD|PH7_TK_ID))
 		       && pCur[-1].sData.nByte == sizeof("yield")-1
