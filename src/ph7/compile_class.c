@@ -5803,7 +5803,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		}
 		/* Compile the backing value expression into the case's own container
 		 * (same technique as class constants). */
-		bNoValue = pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI);
+		bNoValue = pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA));
 		pValStart = pGen->pIn;
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&pCase->aByteCode);
@@ -5814,7 +5814,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 			pGen->zClauseCloser = zSaveCloser;
 		}
 		if( rc == SXERR_EMPTY && bNoValue ){
-			/* `case A = ;`: php's parse error where the value should begin (a value
+			/* `case A = ;`, `case A = , "a"`: php's parse error where the value should begin (a value
 			 * the parse refused has said so already) */
 			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
 		}else if( rc == SXRET_OK
