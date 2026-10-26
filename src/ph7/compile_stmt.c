@@ -4909,7 +4909,13 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 	int bGroup;
 	const char *zAfter = 0;  /* php's closer for a token left over at the statement's end */
 	SyToken *pFirstDecl,*pDeclStart = 0; /* the first declaration, and this one */
-	SyBlob sNoEffect;        /* non-compound names to warn about once the statement parsed */
+	/* The declarations, imported once the statement has PARSED (php parses the
+	 * whole file before it compiles any of it): their paths, NUL-separated, and
+	 * one UseDecl each */
+	SyBlob sPaths;
+	SySet aDecl;
+	struct UseDecl { sxu32 nOff,nLen; SyString sAlias; int bNoEffect; } sDecl,*aUse;
+	sxu32 n;
 	sxu32 nErrEntry = pGen->nErr;
 	nLine = pGen->pIn->nLine;
 	/* A top statement only: elsewhere this imported the name for the rest of
@@ -4937,7 +4943,8 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		}
 	}
 	SyBlobInit(&sPath,&pGen->pVm->sAllocator);
-	SyBlobInit(&sNoEffect,&pGen->pVm->sAllocator);
+	SyBlobInit(&sPaths,&pGen->pVm->sAllocator);
+	SySetInit(&aDecl,&pGen->pVm->sAllocator,sizeof(struct UseDecl));
 	pFirstDecl = pGen->pIn;
 	/* Process one or more use declarations separated by commas */
 	for(;;){
@@ -4947,13 +4954,13 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			 * could still have taken `function`/`const`, so it lists nothing. */
 			rc = PH7_GenSyntaxError(&(*pGen),0,(iUseType == 0 && pGen->pIn == pFirstDecl) ? 0
 				: "identifier or fully qualified name or namespaced name");
-			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+			SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
 		pDeclStart = pGen->pIn;
 		SyBlobReset(&sPath);
 		if( GenStateUseRejectNsRelName(&(*pGen),nLine,"",&rc) ){
-			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+			SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 			GenStateSkipToStatementEnd(&(*pGen));
 			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
@@ -4973,7 +4980,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			/* `use A\ B;` -- php's parser is past the separator and wants the brace,
 			 * so it names what stood there instead. */
 			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn + 1 < pGen->pEnd ? &pGen->pIn[1] : 0,"\"{\"");
-			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+			SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 			GenStateSkipToStatementEnd(&(*pGen));
 			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 		}
@@ -4983,7 +4990,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			 * so the members close the statement. */
 			rc = GenStateCompileGroupUse(&(*pGen),&sPath,iUseType,nLine);
 			if( rc == SXERR_ABORT ){
-				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+				SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 				return SXERR_ABORT;
 			}
 			zAfter = "\";\"";   /* a group closes the statement */
@@ -4998,7 +5005,7 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) ){
 				/* the statement's own `;` is no name either (`use function ;`) */
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,zAfter);
-				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+				SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 				return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 			}
 			break;
@@ -5011,24 +5018,21 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			sxu32 nSepPos;
 			/* Check for explicit alias: use Foo\Bar as Baz */
 			if( GenStateCollectImportAlias(pGen,&sAlias,&rc) ){
-				SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
+				SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 				GenStateSkipToStatementEnd(&(*pGen));
 				return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 			}
-			if( pGen->pIn == pBeforeAlias && SyBlobLength(&pGen->sNamespace) == 0
-			 && SyByteFind((const char *)SyBlobData(&sPath),SyBlobLength(&sPath),'\\',&nSepPos) != SXRET_OK ){
-				/* In the global namespace a name with no `\` imports itself: php
-				 * says so, and goes on -- once the statement has PARSED, so the
-				 * warning waits for its end (NUL-separated names). */
-				SyBlobAppend(&sNoEffect,SyBlobData(&sPath),SyBlobLength(&sPath));
-				SyBlobAppend(&sNoEffect,"\0",1);
-			}
+			/* In the global namespace a name with no `\` imports itself: php
+			 * says so, and goes on */
+			sDecl.bNoEffect = pGen->pIn == pBeforeAlias && SyBlobLength(&pGen->sNamespace) == 0
+			 && SyByteFind((const char *)SyBlobData(&sPath),SyBlobLength(&sPath),'\\',&nSepPos) != SXRET_OK;
 		}
-		rc = GenStateAddImport(&(*pGen),iUseType,&sPath,&sAlias,nLine);
-		if( rc == SXERR_ABORT ){
-			SyBlobRelease(&sPath); SyBlobRelease(&sNoEffect);
-			return SXERR_ABORT;
-		}
+		sDecl.nOff = SyBlobLength(&sPaths);
+		sDecl.nLen = SyBlobLength(&sPath);
+		sDecl.sAlias = sAlias;
+		SyBlobAppend(&sPaths,SyBlobData(&sPath),SyBlobLength(&sPath));
+		SyBlobAppend(&sPaths,"\0",1);
+		SySetPut(&aDecl,(const void *)&sDecl);
 		/* Check for comma (multiple use declarations) */
 		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
 			pGen->pIn++;
@@ -5036,30 +5040,36 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 			break;
 		}
 	}
-	SyBlobRelease(&sPath);
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,zAfter);
 		if( rc == SXERR_ABORT ){
-			SyBlobRelease(&sNoEffect);
+			SyBlobRelease(&sPath); SyBlobRelease(&sPaths); SySetRelease(&aDecl);
 			return SXERR_ABORT;
 		}
 	}
-	if( pGen->nErr == nErrEntry ){
-		const char *zName = (const char *)SyBlobData(&sNoEffect);
-		const char *zStop = zName + SyBlobLength(&sNoEffect);
-		while( zName < zStop ){
-			sxu32 nName = (sxu32)SyStrlen(zName);
+	/* Each declaration in turn: its warning, then the import, whose refusal
+	 * (`use Foo, mixed;`) comes after the warnings before it */
+	rc = SXRET_OK;
+	aUse = (struct UseDecl *)SySetBasePtr(&aDecl);
+	for( n = 0 ; pGen->nErr == nErrEntry && n < SySetUsed(&aDecl) ; ++n ){
+		const char *zName = (const char *)SyBlobData(&sPaths) + aUse[n].nOff;
+		if( aUse[n].bNoEffect ){
 			rc = PH7_GenCompileError(&(*pGen),E_WARNING,nLine,
-				"The use statement with non-compound name '%.*s' has no effect",(int)nName,zName);
+				"The use statement with non-compound name '%.*s' has no effect",(int)aUse[n].nLen,zName);
 			if( rc == SXERR_ABORT ){
-				SyBlobRelease(&sNoEffect);
-				return SXERR_ABORT;
+				break;
 			}
-			zName += nName + 1;
+		}
+		SyBlobReset(&sPath);
+		SyBlobAppend(&sPath,zName,aUse[n].nLen);
+		rc = GenStateAddImport(&(*pGen),iUseType,&sPath,&aUse[n].sAlias,nLine);
+		if( rc == SXERR_ABORT ){
+			break;
 		}
 	}
-	SyBlobRelease(&sNoEffect);
-	return SXRET_OK;
+	SyBlobRelease(&sPath);
+	SyBlobRelease(&sPaths); SySetRelease(&aDecl);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 }
 /*
  * Compile the stupid 'declare' language construct.
