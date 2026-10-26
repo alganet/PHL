@@ -3200,8 +3200,9 @@ static sxi32 GenStateBodySyntaxError(ph7_gen_state *pGen,SyToken *pTok,const cha
 	}
 	return PH7_GenSyntaxError(pGen,p < pGen->pEnd ? p : 0,zWant);
 }
-/* A word that can be (part of) a type name: any name php does not reserve, and
- * the two reserved words a type may be. */
+/* A word that can be (part of) a PROPERTY's type name: any name php does not
+ * reserve, and the two reserved words such a type may be (`static` is a return
+ * type's alone). */
 static int GenStateIsTypeWord(SyToken *p)
 {
 	if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
@@ -3211,8 +3212,7 @@ static int GenStateIsTypeWord(SyToken *p)
 	 || (p->sData.nByte == sizeof("callable")-1 && SyStrnicmp(p->sData.zString,"callable",sizeof("callable")-1) == 0) ){
 		return 1;
 	}
-	return (p->nType & PH7_TK_KEYWORD)
-		&& ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_ARRAY || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC );
+	return (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_ARRAY;
 }
 /*
  * After a member's modifier run php's grammar reads an optional property TYPE

@@ -1859,7 +1859,8 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
  */
 static sxi32 GenStateParsePart(
 	ph7_gen_state *pGen, PhlTypeAtom *aAtoms, int *pnAtoms, sxu32 iGroup,
-	int *pnMembers, int *pbParen, sxu32 nLine, int bInUnion, const char *zAfter)
+	int *pnMembers, int *pbParen, sxu32 nLine, int bInUnion, const char *zAfter,
+	int bNoStatic /* `static` is no type here (a parameter's, a property's) */)
 {
 	sxi32 rc;
 	int nMembers = 0;
@@ -1881,6 +1882,14 @@ static sxi32 GenStateParsePart(
 				rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 			}
+		}
+		if( bParen && bNoStatic && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD)
+		 && SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_STATIC
+		 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)) ){
+			/* php's grammar refuses it as it reads the group (`(A&static) $x`),
+			 * before the group's own ending is judged */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 		}
 		if( *pnAtoms >= PHL_UNION_MAX_ALTS ){
 			rc = PH7_GenCompileError(pGen, E_ERROR, nLine,
@@ -2054,7 +2063,8 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	{
 		int nMembers, bParen;
 		sxu32 iGroup = 0;
-		rc = GenStateParsePart(pGen, aAtoms, &nAtoms, iGroup, &nMembers, &bParen, nLine, 0, zAfter);
+		rc = GenStateParsePart(pGen, aAtoms, &nAtoms, iGroup, &nMembers, &bParen, nLine, 0, zAfter,
+			bParamCtx || pGen->iTypeOwner == 1);
 		if( rc != SXRET_OK ){
 			return rc;
 		}
@@ -2086,7 +2096,8 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 			}
 			pGen->pIn++; /* skip `|` */
-			rc = GenStateParsePart(pGen, aAtoms, &nAtoms, ++iGroup, &nMembers, &bParen, nLine, 1, zAfter);
+			rc = GenStateParsePart(pGen, aAtoms, &nAtoms, ++iGroup, &nMembers, &bParen, nLine, 1, zAfter,
+				bParamCtx || pGen->iTypeOwner == 1);
 			if( rc != SXRET_OK ){
 				return rc;
 			}
@@ -2162,11 +2173,11 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 			if( zKw == 0 ){
 				continue;
 			}
-			if( bParamCtx && zKw[0] == 's' && zKw[1] == 't' ){
-				/* GRAMMAR, not scope: `static` is no parameter type at all, so a
-				 * CLOSURE is not exempt from this one. The modifier run ahead of this
-				 * parser already catches the bare and `&` spellings; `?static` and
-				 * `int|static` reach here. */
+			if( (bParamCtx || pGen->iTypeOwner == 1) && zKw[0] == 's' && zKw[1] == 't' ){
+				/* GRAMMAR, not scope: `static` is no parameter type at all, nor a
+				 * property's, so a CLOSURE is not exempt from this one. The modifier
+				 * run ahead of this parser already catches the bare and `&`
+				 * spellings; `?static` and `int|static` reach here. */
 				PH7_GenCompileError(pGen, E_PARSE, nLine,
 					"syntax error, unexpected token \"static\"");
 				return SXERR_SYNTAX;
