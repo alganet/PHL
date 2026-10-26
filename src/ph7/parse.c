@@ -392,6 +392,7 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty);
 static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail);
 static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iCloser);
+static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo);
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
@@ -4822,6 +4823,22 @@ static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **ap
 	rc = PH7_GenSyntaxError(&(*pGen),apNode[iAssign]->pStart,zTail);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/*
+ * The first `:` over apNode[0..iTo) that no `?` and no named argument's label
+ * opened (`f ( : a 1`): php's parser stops on it before two operands side by
+ * side after it. Answers its slot, or -1.
+ */
+static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo)
+{
+	sxi32 j;
+	for( j = 0 ; j < iTo ; ++j ){
+		if( apNode[j] && apNode[j]->pEnd == &apNode[j]->pStart[1]
+		 && (apNode[j]->pStart->nType & PH7_TK_COLON) && ExprColonIsStray(pGen,apNode[j]->pStart) ){
+			return j;
+		}
+	}
+	return -1;
+}
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
 {
 	sxi32 iPrevTerm = -1;
@@ -4912,8 +4929,15 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 /* (a write to a constant before them is refused first, `FOO = 1 2`) */
 			 const char *zTail = bInQuesty ? 0 : ExprStrayCloser(pGen);
 			 sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iCur,&zTail);
+			 sxi32 iColon;
 			 if( iAssign >= 0 ){
 				 iCur = iAssign;
+			 }
+			 iColon = ExprStrayColonBefore(&(*pGen),apNode,iCur);
+			 if( iColon >= 0 ){
+				 /* (`( : a 1 )`: the colon no `?` opened is php's error first) */
+				 iCur = iColon;
+				 zTail = ExprNoNodeTail(pGen,apNode[iColon]->pStart,ExprTokenEndsOperand(&apNode[iColon]->pStart[-1]));
 			 }
 			 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
 			 if( rc != SXRET_OK ){
@@ -6841,8 +6865,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					if( iAdj >= 0 ){
 						/* (a write to a constant before them is refused first, `FOO = 1 2`) */
 						sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apSeen,iAdj,&zTail);
+						sxi32 iColon;
 						if( iAssign >= 0 ){
 							iAdj = iAssign;
+						}
+						iColon = ExprStrayColonBefore(&(*pGen),apSeen,iAdj);
+						if( iColon >= 0 ){
+							/* (`f ( : a 1`: the colon no `?` opened is php's error first) */
+							iAdj = iColon;
+							zTail = ExprNoNodeTail(pGen,apSeen[iColon]->pStart,ExprTokenEndsOperand(&apSeen[iColon]->pStart[-1]));
 						}
 						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
 						if( rc == SXRET_OK ){
