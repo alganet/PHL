@@ -2448,9 +2448,9 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		}
 		if( !bHasNonNull && bExplicitNull ){
 			if( bShortNullable ){
-				/* `?null` is not a valid type — PHP rejects the shorthand. */
+				/* `?null` is not a valid type -- php's own sentence */
 				PH7_GenCompileError(pGen, E_ERROR, nLine,
-					"Null can not be used as a standalone type");
+					"null cannot be marked as nullable");
 				return SXERR_SYNTAX;
 			}
 			/* Bare `null` standalone type (PHP 8.2): represent it as the null
