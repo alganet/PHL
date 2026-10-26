@@ -6177,6 +6177,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
+			   || ( (pGen->pIn->nType & PH7_TK_OP) && pGen->pIn->pUserData
+			     && ( ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_LOGNOT
+			       || ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_BITNOT
+			       || ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_ALT
+			       || ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_TYPECAST ) )
 			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && (pGen->pIn[-1].nType & PH7_TK_NUM) )
 			   || ( (pGen->pIn[-1].nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR)) && (pGen->pIn->nType & PH7_TK_OP)
 			     && pGen->pIn->pUserData
@@ -6186,7 +6191,8 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			     && ExprNotDereferencable(pPrev,(pGen->pIn->nType & PH7_TK_LPAREN) ? EXPR_OP_FUNC_CALL : EXPR_OP_SUBSCRIPT) )
 			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
 			     && pPrev && pPrev->pOp && (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR) ) ) ){
-				/* After an operand a `...` spreads nothing (`$a ...`), and a number
+				/* After an operand a `...` spreads nothing (`$a ...`), a prefix-only
+				 * operator opens nothing (`$o ! &&`), and a number
 				 * is no callee nor container (`2 (`, `1 [ , 2]`) nor a literal a
 				 * variable to increment (`0 -- $j`), nor an increment's result a container or a
 				 * callee (`$i++[0]`, `$i++(0)`), nor a closure or a match literal, a
