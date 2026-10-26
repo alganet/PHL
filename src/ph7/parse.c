@@ -610,6 +610,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return ExprCloserRefused(pGen,apNode[i]->pStart);
 			}
 			if( iParen <= 0 ){
+				/* (what php's parser read before the stray closer speaks first:
+				 * `[ 1 , => 2 ] ]`) */
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
@@ -629,6 +633,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return ExprCloserRefused(pGen,apNode[i]->pStart);
 			}
 			if( iSquare <= 0 ){
+				/* (what php's parser read before the stray closer speaks first:
+				 * `[ 1 , => 2 ] ]`) */
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
@@ -4045,7 +4053,8 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
  */
 /*
  * A match's arms, a closure's, an arrow function's or an anonymous class's
- * body among apNode[0..iUpTo) is read by php's parser before anything after it:
+ * body, or an array literal's entries, among apNode[0..iUpTo) is read by php's
+ * parser before anything after it:
  * built here only when compiled, each is judged for its grammar alone first
  * (`match ($x) { 1, } 2`, `fn () {} : 1`). SXRET_OK when none of them spoke.
  */
@@ -4055,7 +4064,8 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 	for( j = 0 ; j < iUpTo ; ++j ){
 		if( apNode[j] && apNode[j]->pOp == 0
 		 && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
-		   || apNode[j]->xCode == PH7_CompileAnnonClass || apNode[j]->xCode == PH7_CompileArrowFunc ) ){
+		   || apNode[j]->xCode == PH7_CompileAnnonClass || apNode[j]->xCode == PH7_CompileArrowFunc
+		   || apNode[j]->xCode == PH7_CompileShortArray || apNode[j]->xCode == PH7_CompileArray ) ){
 			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
 			if( rc != SXRET_OK ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
