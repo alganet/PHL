@@ -1945,6 +1945,19 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 					return SXERR_ABORT;
 				}
 				if( pGen->nParseOnly == 0 ){
+					if( pGen->bFatalHeld && pGen->pIn < pGen->pEnd ){
+						/* php refuses it compiling, once the file parsed: the rest of
+						 * the literal is read for its syntax, and an error there is
+						 * php's answer instead (`[ , 1 2 ]` is the 2) */
+						pGen->bFatalArmed = 1;
+						const SyToken *pCloser = PH7_ExprTokenInStream(pGen,pGen->pEnd);
+						rc = PH7_GenProbeListElements(&(*pGen),pGen->pIn,pGen->pEnd,
+							PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,
+							(pCloser && (pCloser->nType & PH7_TK_RPAREN)) ? "\")\"" : "\"]\"");
+						if( rc == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+					}
 					return SXRET_OK;
 				}
 				/* Read for its syntax alone: php's parser takes the empty element
