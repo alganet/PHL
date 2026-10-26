@@ -3024,6 +3024,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( (pCur[-1].nType & PH7_TK_COMMA) && pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		 && (pCur[-2].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+			/* `f( , ...)`: the argument before the comma is nothing, and php names
+			 * that comma -- wanting the list's `)` after an earlier one */
+			rc = PH7_GenSyntaxError(pGen,&pCur[-1],(pCur[-2].nType & PH7_TK_COMMA) ? "\")\"" : 0);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN)
 		 && !(pCur[-1].nType & PH7_TK_LPAREN) ){
 			/* `f(1, ...)`, `f(a: ...)`: only a lone `...` makes a first-class
