@@ -6504,6 +6504,16 @@ static int GenStateTraitHasMethod(ph7_class *pTrait,const SyString *pName)
 	return !PH7_ClassMethodIsHook(pName->zString,pName->nByte)
 		&& PH7_ClassExtractMethod(pTrait,pName->zString,pName->nByte) != 0;
 }
+/* A word an adaptation rule may name a method or an alias with: any name, a
+ * reserved word included (`list as lst`, `f as new`) -- the ones this lexer
+ * makes operators of (`new`, `and`...) too. */
+static int GenStateTraitRuleWord(const SyToken *pTok)
+{
+	if( (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (pTok->nType & PH7_TK_OP) == 0 ){
+		return 1;
+	}
+	return (pTok->nType & PH7_TK_OP) && pTok->sData.nByte > 0 && SyisAlpha(pTok->sData.zString[0]);
+}
 /* One exclusion an `insteadof` rule made: pTrait's sMethod. */
 typedef struct TraitRuleExcl TraitRuleExcl;
 struct TraitRuleExcl {
@@ -6690,7 +6700,7 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 				sxi32 nRKwrd;
 				while( pR < pEnd && (pR->nType & PH7_TK_SEMI) ){ pR++; }
 				if( pR >= pEnd ) break;
-				if( (pR->nType & PH7_TK_ID) == 0 ){
+				if( !GenStateTraitRuleWord(pR) ){
 					goto next_rule;
 				}
 				sMethod = pR->sData;
@@ -6700,7 +6710,7 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 					sTrait = sMethod;
 					hasQual = 1;
 					pR++;
-					if( pR >= pEnd || (pR->nType & PH7_TK_ID) == 0 ){
+					if( pR >= pEnd || !GenStateTraitRuleWord(pR) ){
 						goto next_rule;
 					}
 					sMethod = pR->sData;
@@ -6777,7 +6787,7 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 						}
 						pR++;
 					}
-					if( pR < pEnd && (pR->nType & PH7_TK_ID) ){
+					if( pR < pEnd && GenStateTraitRuleWord(pR) ){
 						sAlias = pR->sData;
 					}
 					if( pTrait ){
@@ -6946,7 +6956,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					if( pR >= pUse->pResolvEnd ) break;
 					SyStringInitFromBuf(&sTrait,"",0);
 					SyStringInitFromBuf(&sMethod,"",0);
-					if( (pR->nType & PH7_TK_ID) == 0 ){ pR++; continue; }
+					if( !GenStateTraitRuleWord(pR) ){ pR++; continue; }
 					sMethod = pR->sData;
 					pR++;
 					if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_OP) ){
@@ -6954,7 +6964,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 						if( pOp && pOp->iOp == EXPR_OP_DC ){
 							sTrait = sMethod;
 							pR++;
-							if( pR >= pUse->pResolvEnd || (pR->nType & PH7_TK_ID) == 0 ) break;
+							if( pR >= pUse->pResolvEnd || !GenStateTraitRuleWord(pR) ) break;
 							sMethod = pR->sData;
 							pR++;
 						}
@@ -7020,7 +7030,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					SyStringInitFromBuf(&sTrait,"",0);
 					SyStringInitFromBuf(&sMethod,"",0);
 					SyStringInitFromBuf(&sAlias,"",0);
-					if( (pR->nType & PH7_TK_ID) == 0 ){ pR++; continue; }
+					if( !GenStateTraitRuleWord(pR) ){ pR++; continue; }
 					sMethod = pR->sData;
 					pR++;
 					if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_OP) ){
@@ -7029,7 +7039,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 							sTrait = sMethod;
 							hasQual = 1;
 							pR++;
-							if( pR >= pUse->pResolvEnd || (pR->nType & PH7_TK_ID) == 0 ) break;
+							if( pR >= pUse->pResolvEnd || !GenStateTraitRuleWord(pR) ) break;
 							sMethod = pR->sData;
 							pR++;
 						}
@@ -7049,7 +7059,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 								pR++;
 							}
 						}
-						if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_ID) ){
+						if( pR < pUse->pResolvEnd && GenStateTraitRuleWord(pR) && (pR->nType & PH7_TK_SEMI) == 0 ){
 							sAlias = pR->sData;
 							pR++;
 						}
