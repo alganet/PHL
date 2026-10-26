@@ -1549,6 +1549,23 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 				rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 				goto Synchronize;
 			}
+		}else if( PH7_ExprTokenInStream(pGen,pEnd) && (pEnd->nType & PH7_TK_SEMI) ){
+			/* The statement's `;` cuts the subject short (`match ( $y ;`): the
+			 * subject's own walk names it, an empty one alone (`match ( ;`) */
+			SyToken *pScan;
+			sxi32 iInner = 0;
+			for( pScan = &pOpen[1] ; pScan < pEnd ; pScan++ ){
+				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iInner++;
+				}else if( (pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && iInner > 0 ){
+					iInner--;
+				}
+			}
+			/* (the subject is a group to php: with nothing nested left open the `;`
+			 * wants nothing) */
+			rc = iInner == 0 ? PH7_GenSyntaxError(pGen,pEnd,0) : ExprUnterminatedList(&(*pGen),pOpen);
+			rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			goto Synchronize;
 		}
 	}
 	/* Optional '{' arms '}' */
