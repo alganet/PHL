@@ -2640,6 +2640,12 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 		 * but a closure after it heads its own production wherever it stands
 		 * (`static fn int`) */
 		if( pNext && PH7_ReservedWordKind(pNext) == PH7_RSV_FUNC ){
+			if( ExprFollowsNew(pGen,pCur) ){
+				/* `new static fn`: the class is `static`, and the word stands
+				 * beside it */
+				sxi32 rc = PH7_GenSyntaxError(&(*pGen),pNext,ExprNoNodeTail(pGen,pNext,1));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			return ExprReservedOperand(&(*pGen),pNext);
 		}
 		if( !ExprAtArgumentStart(pGen,pCur) ){
