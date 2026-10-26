@@ -393,6 +393,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
+static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon);
 static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
@@ -6191,6 +6192,14 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				if( !bOk && pPrev && pPrev->pOp
 				 && (pPrev->pOp->iOp == EXPR_OP_NEW || pPrev->pOp->iOp == EXPR_OP_INSTOF) ){
 					bOk = 1;
+				}
+				if( !bOk && &pNode->pStart[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && ExprColonIsStray(pGen,&pNode->pStart[-1]) ){
+					/* a stray `:` before it is php's error first (`= null : static`) */
+					rc = PH7_GenSyntaxError(pGen,&pNode->pStart[-1],
+						ExprNoNodeTail(pGen,&pNode->pStart[-1],ExprTokenEndsOperand(&pNode->pStart[-2])));
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				if( !bOk ){
 					rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"::\"");
