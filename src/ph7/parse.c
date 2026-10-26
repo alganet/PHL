@@ -390,6 +390,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 /* Forward declarations */
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty);
+static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail);
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
@@ -684,6 +685,16 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				 * side by side before it are php's error first (`$a b : 1`). */
 				int bInQuesty;
 				sxi32 iAdj = ExprFirstAdjacentOperand(apNode,i,&bInQuesty);
+				const char *zAssignTail = 0;
+				sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apNode,i,&zAssignTail);
+				if( iAssign >= 0 && (iAdj < 0 || iAssign < iAdj) ){
+					/* `FOO = : 1`: the write to a constant is refused first */
+					rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAssign);
+					if( rc == SXRET_OK ){
+						rc = PH7_GenSyntaxError(&(*pGen),apNode[iAssign]->pStart,zAssignTail);
+					}
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAdj >= 0 ? iAdj : i);
 				if( rc != SXRET_OK ){
 					return rc;
@@ -4560,6 +4571,61 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 	}
 	return SXRET_OK;
 }
+/*
+ * The first assignment over apNode[0..iTo) whose left operand is a lone term
+ * that is no variable (`FOO = `, `1 += `, `A::K = `, `"s" = `): php refuses it
+ * at the operator, before anything after it. A member's name (`$o->p = `) is
+ * the end of a variable. Answers its slot, or -1, and in *pzTail what the
+ * bracket around it wants: a call's `)`, a `[`'s `]`, nothing for a group, the
+ * construct's own closer at the top.
+ */
+static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail)
+{
+	sxi32 aOpen[32];
+	sxi32 j,iPrev = -1,iPrev2 = -1;
+	sxi32 nOpen = 0;
+	for( j = 0 ; j < iTo ; ++j ){
+		const ph7_expr_node *pNode = apNode[j];
+		if( pNode == 0 ){
+			continue;
+		}
+		if( pNode->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( nOpen < (sxi32)SX_ARRAYSIZE(aOpen) ){
+				aOpen[nOpen] = j;
+			}
+			nOpen++;
+		}else if( pNode->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			nOpen--;
+		}else if( pNode->pOp && pNode->pOp->iPrec == 18
+		 && pNode->pOp->iOp != EXPR_OP_REF && iPrev >= 0 && nOpen <= (sxi32)SX_ARRAYSIZE(aOpen) ){
+			const ph7_expr_node *pLeft = apNode[iPrev];
+			const ph7_expr_node *pBefore = iPrev2 >= 0 ? apNode[iPrev2] : 0;
+			if( pLeft->pOp == 0 && pLeft->xCode != PH7_CompileVariable
+			 && (pLeft->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+			 && (pLeft->iFlags & EXPR_NODE_PARENS) == 0
+			 && !( pBefore && pBefore->pOp && ( pBefore->pOp->iOp == EXPR_OP_ARROW
+			       || pBefore->pOp->iOp == EXPR_OP_NULLSAFE_ARROW ) ) ){
+				*pzTail = ExprStrayCloser(pGen);
+				if( nOpen > 0 ){
+					sxi32 iAt = aOpen[nOpen - 1];
+					const ph7_expr_node *pBy = iAt > 0 ? apNode[iAt - 1] : 0;
+					if( apNode[iAt]->pStart->nType & PH7_TK_OSB ){
+						*pzTail = "\"]\"";
+					}else{
+						*pzTail = ( (apNode[iAt]->pStart->nType & PH7_TK_LPAREN) && pBy
+							&& ( (pBy->pOp == 0 && pBy->xCode)
+							  || (pBy->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) )
+							? "\")\"" : 0;
+					}
+				}
+				return j;
+			}
+		}
+		iPrev2 = iPrev;
+		iPrev = j;
+	}
+	return -1;
+}
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
 {
 	sxi32 iPrevTerm = -1;
@@ -4647,11 +4713,17 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		 int bInQuesty;
 		 iCur = ExprFirstAdjacentOperand(apNode,nToken,&bInQuesty);
 		 if( iCur >= 0 ){
+			 /* (a write to a constant before them is refused first, `FOO = 1 2`) */
+			 const char *zTail = bInQuesty ? 0 : ExprStrayCloser(pGen);
+			 sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iCur,&zTail);
+			 if( iAssign >= 0 ){
+				 iCur = iAssign;
+			 }
 			 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
 			 if( rc != SXRET_OK ){
 				 return rc;
 			 }
-			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
+			 rc = PH7_GenSyntaxError(&(*pGen),apNode[iCur]->pStart,zTail);
 			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		 }
 	 }
@@ -6530,6 +6602,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 						}
 					}
 					if( iAdj >= 0 ){
+						/* (a write to a constant before them is refused first, `FOO = 1 2`) */
+						sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apSeen,iAdj,&zTail);
+						if( iAssign >= 0 ){
+							iAdj = iAssign;
+						}
 						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
 						if( rc == SXRET_OK ){
 							rc = ExprProbeParensBefore(&(*pGen),apSeen,iAdj);
