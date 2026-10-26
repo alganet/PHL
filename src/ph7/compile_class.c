@@ -1004,6 +1004,7 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 {
 	sxi32 nFatalEntry = pGen->nFatal;   /* (a fatal this member raised, see Synchronize) */
 	SyToken *pMemberStart = pGen->pIn;
+	int bRealLit = 0;     /* the value is a bare real literal (`= 1.0`) */
 	SyToken *pValStart;   /* where the value after `=` begins */
 	sxu32 nLine = pGen->pIn->nLine;
 	sxu32 nNameLine;      /* php's line for the group: its first name's */
@@ -1203,6 +1204,7 @@ loop:
 	 * the declaration list's `,` or `;`, and an empty one is php's parse error at
 	 * the token where the value should begin. */
 	pValStart = pGen->pIn;
+	bRealLit = (iTypeFlags & PH7_CLASS_ATTR_TYPED) && GenStateConstInitIsRealLiteral(pGen);
 	{
 		const char *zSaveCloser = pGen->zClauseCloser;
 		pGen->zClauseCloser = "\",\" or \";\"";
@@ -1227,6 +1229,35 @@ loop:
 	if( rc != SXRET_OK ){
 		PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
+	}
+	if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) && SySetUsed(&pCons->aByteCode) > 0 ){
+		/* php judges a value its compiler FOLDED against the declared type here,
+		 * before the class links (`class A extends Missing { const X X = 1; }` is
+		 * the constant's fatal, not the parent's); one it could not fold waits for
+		 * the class to resolve. A whole real literal is a float (see the property
+		 * default's twin of this). */
+		ph7_value sVal;
+		PH7_MemObjInit(pGen->pVm,&sVal);
+		if( PH7_ClassFoldDefaultCompile(pGen->pVm,&pCons->aByteCode,&sVal,
+				SyBlobLength(&pGen->sNamespace) > 0,pClass) ){
+			SyBlob sMsg;
+			if( bRealLit && (sVal.iFlags & MEMOBJ_REAL) ){
+				sVal.iFlags &= ~MEMOBJ_INT;
+			}
+			SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
+			if( VmConstantTypeRefusal(pGen->pVm,pClass,pCons,&sVal,&sMsg) ){
+				SyBlobNullAppend(&sMsg);
+				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"%s",(const char *)SyBlobData(&sMsg));
+				SyBlobRelease(&sMsg);
+				PH7_MemObjRelease(&sVal);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				goto Synchronize;
+			}
+			SyBlobRelease(&sMsg);
+		}
+		PH7_MemObjRelease(&sVal);
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA /*','*/) ){
 		/* Multiple constants declarations [i.e: const min=-1,max = 10] */

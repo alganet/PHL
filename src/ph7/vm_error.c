@@ -3870,6 +3870,31 @@ PH7_PRIVATE int VmTypedDefaultRefusal(ph7_vm *pVm,ph7_class *pClass,ph7_class_at
 	return 1;
 }
 /*
+ * The same judgement for a typed CLASS CONSTANT's folded value, which php makes
+ * when it compiles the declaration (zend_compile_class_const_decl) -- before
+ * the class links, so before a parent is looked for. Returns TRUE with php's
+ * sentence appended to pMsg, or FALSE when the value fits.
+ */
+PH7_PRIVATE int VmConstantTypeRefusal(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue,SyBlob *pMsg)
+{
+	char zBuf[128],zType[192];
+	const char *zGiven;
+	const char *zTypeText;
+	if( VmCheckTypedDefault(&(*pVm),pClass,pAttr,pValue) == SXRET_OK ){
+		return 0;
+	}
+	zTypeText = VmHintTextResolved(pVm,&pAttr->sTypeName,
+		VmHintScopeDeclared(pAttr->pDeclClass ? pAttr->pDeclClass : pClass),zType,sizeof(zType));
+	if( pValue->iFlags & MEMOBJ_OBJ ){
+		zGiven = VmFormatValueClassName(pValue,zBuf,sizeof(zBuf));
+	}else{
+		zGiven = ph7_type_name(pValue);
+	}
+	SyBlobFormat(pMsg,"Cannot use %s as value for class constant %z::%z of type %s",
+		zGiven,&pClass->sDisp,&pAttr->sName,zTypeText);
+	return 1;
+}
+/*
  * One declared type atom against a FOLDED default, php's ZEND_TYPE_CONTAINS_CODE:
  * the value's own type is in the atom, and nothing coerces. No predicate runs --
  * `callable` holds no folded value (php: `callable $f = "strlen"` is refused), and a
