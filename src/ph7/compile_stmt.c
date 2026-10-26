@@ -5390,6 +5390,20 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			 * read on as the next statement, may hold the file's syntax error
 			 * (not the `:` form, whose body this does not read) */
 			pGen->bFatalArmed = 1;
+			if( bStmtForm ){
+				/* ...as the declare's own statement, as the other directives'
+				 * is below: `declare(strict_types=1) public;` is the `public`
+				 * with nothing wanted, not a stray at the file's top level */
+				rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_STD,PH7_VmInstrLength(pGen->pVm),0,0);
+				if( rc != SXRET_OK ){
+					return SXERR_ABORT;
+				}
+				rc = PH7_CompileBlock(&(*pGen),0);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				GenStateLeaveBlock(&(*pGen),0);
+			}
 		}
 		return SXRET_OK;
 	}
