@@ -5591,6 +5591,10 @@ static const char * GenStateEofExpecting(SyToken *pStmt,SyToken *pLast)
 		return 0;
 	}
 	nKw = (sxu32)SX_PTR_TO_INT(pStmt->pUserData);
+	if( nKw == PH7_TKWRD_USE && pLast && (pLast->nType & PH7_TK_KEYWORD)
+	 && SX_PTR_TO_INT(pLast->pUserData) == PH7_TKWRD_AS ){
+		return "identifier";   /* `use A\B as`: the alias is still owed */
+	}
 	if( nKw == PH7_TKWRD_ECHO || nKw == PH7_TKWRD_GLOBAL || nKw == PH7_TKWRD_STATIC
 	 || nKw == PH7_TKWRD_CONST || nKw == PH7_TKWRD_USE ){
 		return "\",\" or \";\"";
