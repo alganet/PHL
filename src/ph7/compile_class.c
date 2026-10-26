@@ -9,7 +9,7 @@
  * helpers ahead of GenStateCompileClassEx; used by the interface/trait
  * compilers that precede them in this file). */
 static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKind,sxi32 *pRc);
-static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn);
+static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind);
 /*
  * Section:
  *    Class/OO compilation: classes, interfaces, traits, enums, anonymous
@@ -4580,7 +4580,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 				ph7_class *pParent,*pFoundParent;
 				nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 				SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-				if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
+				if( GenStateParseDeclClassRef(pGen,&sResolved,"interface") != SXRET_OK ){
 					SyBlobRelease(&sResolved);
 					rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 						"Expected 'interface_name' after 'extends' keyword inside interface '%z'",
@@ -5709,14 +5709,35 @@ PH7_PRIVATE sxi32 GenStateParseClassReference(ph7_gen_state *pGen,SyBlob *pFqn)
 }
 /*
  * A class reference a declaration names -- its parent, an interface, a trait --
- * read as GenStateParseClassReference() does, after php's refusal of a fully
- * qualified scope word there (`extends \self`), which goes on reading.
+ * read as GenStateParseClassReference() does, after php's refusals of a scope
+ * word there, which go on reading: a fully qualified one (`extends \self`), and
+ * a bare one (`implements self`), named with the kind of name it stood for.
  */
-static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn)
+/* `self`, `parent` or `static`, any case */
+static int GenStateIsScopeWord(const SyString *pWord)
 {
-	sxi32 rc;
+	return (pWord->nByte == sizeof("self")-1 && SyStrnicmp(pWord->zString,"self",sizeof("self")-1) == 0)
+	    || (pWord->nByte == sizeof("parent")-1 && SyStrnicmp(pWord->zString,"parent",sizeof("parent")-1) == 0)
+	    || (pWord->nByte == sizeof("static")-1 && SyStrnicmp(pWord->zString,"static",sizeof("static")-1) == 0);
+}
+static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind)
+{
+	sxi32 rc = SXRET_OK;
 	if( pGen->pIn < pGen->pEnd && PH7_GenFqScopeWordRefused(pGen,pGen->pIn,pGen->pEnd,&rc) && rc == SXERR_ABORT ){
 		return SXERR_ABORT;
+	}
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+	 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP))
+	 && GenStateIsScopeWord(&pGen->pIn->sData) ){
+		SyString sWord = pGen->pIn->sData;
+		if( sWord.nByte == sizeof("static")-1 && SyStrnicmp(sWord.zString,"static",sWord.nByte) == 0 ){
+			SyStringInitFromBuf(&sWord,"static",sizeof("static")-1);   /* its token's name */
+		}
+		rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
+			"Cannot use \"%z\" as %s name, as it is reserved",&sWord,zKind);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 	}
 	return GenStateParseClassReference(pGen,pFqn);
 }
@@ -7682,7 +7703,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			pGen->pIn++; /* Advance past 'extends' */
 			nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 			SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-			if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
+			if( GenStateParseDeclClassRef(pGen,&sResolved,"class") != SXRET_OK ){
 				SyBlobRelease(&sResolved);
 				rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 					"Expected 'class_name' after 'extends' keyword inside class '%z'",
@@ -7757,7 +7778,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				sxu32 nRefLine;
 				nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 				SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-				if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
+				if( GenStateParseDeclClassRef(pGen,&sResolved,"interface") != SXRET_OK ){
 					SyBlobRelease(&sResolved);
 					rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 						"Expected 'interface_name' after 'implements' keyword inside class '%z' declaration",
@@ -7964,7 +7985,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					 * namespace/import resolution) instead of a single-identifier read, which
 					 * choked on the first '\'. */
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-					if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
+					if( GenStateParseDeclClassRef(pGen,&sResolved,"trait") != SXRET_OK ){
 						SyBlobRelease(&sResolved);
 						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
 						if( pGen->bFatalHeld ){
@@ -9091,7 +9112,7 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 					SyString sUsedName;
 					sxu32 nUseLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-					if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
+					if( GenStateParseDeclClassRef(pGen,&sResolved,"trait") != SXRET_OK ){
 						SyBlobRelease(&sResolved);
 						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
 						if( pGen->bFatalHeld ){

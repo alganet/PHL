@@ -5894,10 +5894,20 @@ static SyToken * GenStateSkipHeaderName(SyToken *p,SyToken *pEnd)
 	}
 	return p;
 }
-/* GenStateSkipHeaderName for the class body's trait `use` list. */
+/* A parent, an interface or a trait a declaration names: php's class_name, so a
+ * bare `static` too (refused by name later, `extends static`). */
+static SyToken * GenStateSkipHeaderClassName(SyToken *p,SyToken *pEnd)
+{
+	if( p < pEnd && (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC
+	 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+		return &p[1];
+	}
+	return GenStateSkipHeaderName(p,pEnd);
+}
+/* GenStateSkipHeaderClassName for the class body's trait `use` list. */
 PH7_PRIVATE SyToken * PH7_GenSkipHeaderName(SyToken *p,SyToken *pEnd)
 {
-	return GenStateSkipHeaderName(p,pEnd);
+	return GenStateSkipHeaderClassName(p,pEnd);
 }
 /*
  * A class-like declaration's header -- its name, an enum's `: type`, the
@@ -5917,7 +5927,7 @@ static SyToken * GenStateSkipHeaderList(SyToken *p,SyToken *pEnd,sxu32 nKw,int b
 	p++;
 	for(;;){
 		*ppAt = p;
-		p = GenStateSkipHeaderName(p,pEnd);
+		p = GenStateSkipHeaderClassName(p,pEnd);
 		if( p == 0 || !bMany || p >= pEnd || (p->nType & PH7_TK_COMMA) == 0 ){
 			return p;
 		}
