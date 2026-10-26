@@ -6346,6 +6346,35 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 								zTail = bInQuesty ? 0
 									: (apSeen[iOpen]->pStart->nType & PH7_TK_OSB) ? (bCallee ? "\"]\"" : 0)
 									: bCallee ? "\")\"" : 0;
+								{
+									/* ...after an empty argument before it, in this call or one
+									 * nested in it, whose comma php names first (`f( , 1 2 )`,
+									 * `f( g( , 1 ) 2 )`) */
+									sxi32 aLvl[32];
+									sxi32 m,nLvl = 0;
+									for( m = iOpen ; m < iAdj ; m++ ){
+										const SyToken *pT = apSeen[m]->pStart;
+										if( pT->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+											if( nLvl < (sxi32)SX_ARRAYSIZE(aLvl) ){
+												aLvl[nLvl] = m;
+											}
+											nLvl++;
+										}else if( pT->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+											nLvl--;
+										}else if( (pT->nType & PH7_TK_COMMA) && nLvl > 0 && nLvl <= (sxi32)SX_ARRAYSIZE(aLvl) ){
+											sxi32 iAt = aLvl[nLvl-1];
+											const ph7_expr_node *pBy = iAt > 0 ? apSeen[iAt - 1] : 0;
+											if( (apSeen[iAt]->pStart->nType & PH7_TK_LPAREN)
+											 && pBy && ( (pBy->pOp == 0 && pBy->xCode)
+											   || (pBy->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) )
+											 && (m == iAt + 1 || (apSeen[m-1]->pStart->nType & PH7_TK_COMMA)) ){
+												iAdj = m;
+												zTail = m == iAt + 1 ? 0 : "\")\"";
+												break;
+											}
+										}
+									}
+								}
 							}
 						}
 					}
