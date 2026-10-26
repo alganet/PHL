@@ -1983,8 +1983,10 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		}
 	}
 	/* Compile the loop body — OUTSIDE the comma window (the body is ordinary
-	 * php, so `(1, 2)` inside it is the parse error it should be). */
+	 * php, so `(1, 2)` inside it is the parse error it should be), and with
+	 * no clause's closer still wanted (`for (;;) { if ($x $x) }`). */
 	pGen->nCommaExprOk--;
+	pGen->zClauseCloser = 0;
 	pGen->pIn  = &pEnd[1]; /* Jump the trailing parenthesis ')' */
 	pGen->pEnd = pTmp;
 	nCvBody = PH7_GenCvMark(pGen);
