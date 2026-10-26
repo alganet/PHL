@@ -1131,8 +1131,12 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 				if( !bClosed ){
 					/* php names the offending token and what it expected there; if the
 					 * list simply ran off the end of the slice, that token sits just
-					 * past it. */
+					 * past it, and what was wanted is the list's state there (`use ( &
+					 * ;` a variable) */
 					SyToken *pBad = pUse < pEnd ? pUse : (pEnd < pGen->pEnd ? pEnd : 0);
+					if( pUse >= pEnd ){
+						zWant = bAmp ? "variable" : (iAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\"");
+					}
 					rc = PH7_GenSyntaxError(&(*pGen),pBad,zWant);
 					if( rc != SXERR_ABORT ){
 						rc = SXERR_SYNTAX;
