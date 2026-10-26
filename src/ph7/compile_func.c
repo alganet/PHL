@@ -2552,7 +2552,21 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
 	}
 	pGen->pIn++; /* Skip ':' */
 	if( pGen->pIn >= pGen->pEnd ){
-		return SXRET_OK;
+		/* The slice ends where the type belongs (`fn () : : int`, the second
+		 * colon cutting it): php names what stands there, wanting nothing */
+		if( PH7_GenSyntaxError(pGen,0,0) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		return SXERR_SYNTAX;
+	}
+	if( (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN)) == 0
+	 && !((pGen->pIn->nType & PH7_TK_OP) && pGen->pIn->sData.nByte == 1 && pGen->pIn->sData.zString[0] == '?') ){
+		/* No type opens there (`: :`, `: ;`): php's parser names the token,
+		 * wanting nothing it could list -- whatever follows a whole type */
+		if( PH7_GenSyntaxError(pGen,pGen->pIn,0) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		return SXERR_SYNTAX;
 	}
 	nLine = pGen->pIn->nLine;
 	rc = GenStateParseUnionTypeDecl(

@@ -1167,7 +1167,14 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 		 * php names the token that actually follows (the ';'), which is still in the
 		 * raw stream just past our slice. Peek at it rather than claiming EOF. */
 		SyToken *pBad = pIn < pEnd ? pIn : (pEnd < pGen->pEnd ? pEnd : 0);
-		rc = PH7_GenSyntaxError(&(*pGen),pBad,"\"{\"");
+		/* ...right after a return type's `:` the TYPE is what is missing
+		 * (`function () : : int {}`), and php names the token wanting nothing */
+		{
+			const SyToken *pLast = pBad ? &pBad[-1] : &pEnd[-1];
+			rc = PH7_GenSyntaxError(&(*pGen),pBad,
+				pLast >= (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pLast->nType & PH7_TK_COLON)
+					? 0 : "\"{\"");
+		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
