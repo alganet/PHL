@@ -19,6 +19,8 @@ $cases = [
     'class A implements I, \parent {}',
     'interface I extends \self {}',
     'class A { use \self; }',
+    '#[\self] function g() {}',
+    '#[A, \parent] class C {}',
     'echo \self::class;',
     'echo \self;',
     'new \self\A;',
@@ -60,6 +62,10 @@ interface I extends \self {}
     '\self' is an invalid class name (line 2)
 class A { use \self; }
     '\self' is an invalid class name (line 2)
+#[\self] function g() {}
+    '\self' is an invalid class name (line 2)
+#[A, \parent] class C {}
+    '\parent' is an invalid class name (line 2)
 echo \self::class;
     accepted
 echo \self;

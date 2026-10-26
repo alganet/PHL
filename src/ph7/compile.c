@@ -5192,6 +5192,9 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 		ph7_attribute sAttr;
 		SyBlob sFQN;
 		int bAbsolute = 0;
+		if( PH7_GenFqScopeWordRefused(pGen,pIn,pEnd,&rc) ){
+			break;   /* `#[\self]` */
+		}
 		SyZero(&sAttr,sizeof(sAttr));
 		SySetInit(&sAttr.aArgs,&pGen->pVm->sAllocator,sizeof(ph7_attr_arg));
 		sAttr.nLine = pIn->nLine;
@@ -5343,7 +5346,7 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 	pGen->pEnd = pSavedEnd;
 	pGen->pTokenSet = pSavedTokens;
 	pGen->bChunkAtEof = bSavedAtEof;
-	return SXRET_OK;
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 }
 /*
  * Hand the pending attribute groups (if any) to a declaration: compile
