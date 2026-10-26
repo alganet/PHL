@@ -1220,6 +1220,13 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 	if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
 		SyToken *pArgs = &pIn[1];
 		pIn++; /* Jump '(' */
+		/* `new class ( ( ) extends P {`: an argument php's parser refuses before a
+		 * crossed closer its scanner would */
+		rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pIn,pEnd,PH7_PROBE_SPLIT_COMMA,"\")\"");
+		if( rc != SXRET_OK ){
+			*ppCur = pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
 		if( pIn < pEnd ){
 			pIn++; /* Jump ')' */
@@ -1239,6 +1246,15 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 				   || ( (pScan->nType & PH7_TK_KEYWORD)
 				     && ( SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_EXTENDS
 				       || SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_IMPLEMENTS ) ) ) ){
+					if( pScan > pArgs ){
+						/* (what the arguments before it hold is read first: `( 1 int
+						 * extends` is the `int`) */
+						rc = PH7_GenProbeListElements(&(*pGen),pArgs,pScan,PH7_PROBE_SPLIT_COMMA,"\")\"");
+						if( rc != SXRET_OK ){
+							*ppCur = pScan;
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
 					if( pScan > pArgs && ExprTokenEndsOperand(&pScan[-1]) ){
 						rc = PH7_GenSyntaxError(&(*pGen),pScan,"\")\"");
 						*ppCur = pScan;
