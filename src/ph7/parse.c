@@ -3715,6 +3715,38 @@ static sxi32 ExprRightOperandMissing(ph7_gen_state *pGen,ph7_expr_node *pOp)
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
+ * Whether pNode has the shape of php's `variable` (or a destructuring list), the
+ * only left side its grammar takes before an assignment operator: a variable, a
+ * subscript, a member, a call, a static property. A literal, a constant (a class
+ * one too), a match, a closure, `new`, an operator's result or anything in
+ * parentheses is not -- php's parser stops on the `=` after one.
+ */
+static int ExprNodeHasVariableShape(const ph7_expr_node *pNode)
+{
+	if( pNode == 0 || (pNode->iFlags & EXPR_NODE_PARENS) ){
+		return 0;
+	}
+	if( pNode->pOp == 0 ){
+		return pNode->xCode == PH7_CompileVariable || pNode->xCode == PH7_CompileShortArray
+			|| pNode->xCode == PH7_CompileArray || pNode->xCode == PH7_CompileList
+			|| pNode->xCode == PH7_CompileShortList;
+	}
+	switch( pNode->pOp->iOp ){
+	case EXPR_OP_SUBSCRIPT: case EXPR_OP_ARROW: case EXPR_OP_NULLSAFE_ARROW: case EXPR_OP_FUNC_CALL:
+		return 1;
+	case EXPR_OP_DC:
+		/* `A::$p`, not `A::B` */
+		return pNode->pRight && pNode->pRight->pOp == 0 && pNode->pRight->xCode == PH7_CompileVariable;
+	case EXPR_OP_LOGNOT: case EXPR_OP_BITNOT: case EXPR_OP_UMINUS: case EXPR_OP_UPLUS:
+	case EXPR_OP_TYPECAST: case EXPR_OP_ALT: case EXPR_OP_CLONE:
+		/* a prefix operator takes a whole expression to php: `!$a = 1` is
+		 * `!($a = 1)`, so its operand is what the `=` follows */
+		return ExprNodeHasVariableShape(pNode->pLeft ? pNode->pLeft : pNode->pRight);
+	default:
+		return 0;
+	}
+}
+/*
  *   the operand RIGHT of the operator (`--A::K`, `$r =& "s"`, `unset(GK)`) — it
  *   was shifted as a `constant`/`dereferencable_scalar`, so php runs past it and
  *   stops on whatever FOLLOWS, still expecting the dereference that would have
@@ -5514,6 +5546,11 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 iLeft--;
 			 }
 			 if( iRight < 0 && iLeft >= 0 && NODE_ISTERM(iLeft) ){
+				 if( !ExprNodeHasVariableShape(apNode[iLeft]) ){
+					 /* `1 = ;`, `match (1) { ... } =`: php stops on the operator */
+					 sxi32 rcV = PH7_GenSyntaxError(pGen,pNode->pStart,0);
+					 return rcV == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				 }
 				 return ExprRightOperandMissing(pGen,pNode);
 			 }
 			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
