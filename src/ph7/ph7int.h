@@ -8114,6 +8114,8 @@ PH7_PRIVATE sxi32 PH7_GenParentHookMisplaced(ph7_gen_state *pGen,SyToken *pAt,co
 PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine);
 PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE int PH7_TokIsFqScopeWord(const SyToken *pSep,const SyToken *pEnd);
+PH7_PRIVATE int PH7_GenFqScopeWordRefused(ph7_gen_state *pGen,const SyToken *pSep,const SyToken *pEnd,sxi32 *pRc);
 PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok);
 #define PH7_PROBE_SPLIT_COMMA 1 /* PH7_GenProbeBeforeCrossedCloser: an element ends at a comma */
 #define PH7_PROBE_SPLIT_ARROW 2 /* ...and at a `=>` */

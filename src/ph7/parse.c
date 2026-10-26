@@ -3298,6 +3298,20 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 }
 		 ExprAssembleLiteral(&pCur,pGen->pEnd);
 		 pNode->xCode = PH7_CompileLiteral;
+		 if( pCur == &pNode->pStart[2] && (pNode->pStart->nType & PH7_TK_NSSEP) && pGen->nParseOnly == 0
+		  && ( ( pCur < pGen->pEnd && (pCur->nType & PH7_TK_OP) && pCur->sData.nByte == 2
+		      && SyMemcmp(pCur->sData.zString,"::",2) == 0
+		      && !( &pCur[1] < pGen->pEnd && pCur[1].sData.nByte == sizeof("class")-1
+		         && SyStrnicmp(pCur[1].sData.zString,"class",sizeof("class")-1) == 0 ) )
+		    || ( pNode->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pNode->pStart[-1].nType & PH7_TK_OP)
+		      && pNode->pStart[-1].pUserData
+		      && ( ((const ph7_expr_op *)pNode->pStart[-1].pUserData)->iOp == EXPR_OP_NEW
+		        || ((const ph7_expr_op *)pNode->pStart[-1].pUserData)->iOp == EXPR_OP_INSTOF ) ) )
+		  && PH7_GenFqScopeWordRefused(pGen,pNode->pStart,pGen->pEnd,&rc) ){
+			 /* a class reference: `new \self`, `$a instanceof \parent`, `\static::X` */
+			 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		 }
 	 }else{
 		 if( (pCur->nType & (PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_COMMA|PH7_TK_COLON|PH7_TK_CSB|PH7_TK_OCB|PH7_TK_CCB)) == 0 ){
 			 /* Point to the code generator routine */

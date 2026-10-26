@@ -7701,6 +7701,34 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 	}
 	return SXRET_OK;
 }
+/*
+ * php's refusal of `\self`, `\parent` or `\static` where a CLASS is named (`new
+ * \self`, `extends \parent`, `\static::X`): a scope word is relative to where it
+ * is written, and a fully qualified one names nothing. pSep is the leading `\`,
+ * the word after it alone (`\self\A` is a name). Answers TRUE when it reported,
+ * *pRc then holding what the report answered.
+ */
+PH7_PRIVATE int PH7_TokIsFqScopeWord(const SyToken *pSep,const SyToken *pEnd)
+{
+	const SyString *pWord;
+	if( (pSep->nType & PH7_TK_NSSEP) == 0 || &pSep[1] >= pEnd
+	 || (pSep[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || (&pSep[2] < pEnd && (pSep[2].nType & PH7_TK_NSSEP)) ){
+		return 0;
+	}
+	pWord = &pSep[1].sData;
+	return (pWord->nByte == sizeof("self")-1 && SyStrnicmp(pWord->zString,"self",sizeof("self")-1) == 0)
+	    || (pWord->nByte == sizeof("parent")-1 && SyStrnicmp(pWord->zString,"parent",sizeof("parent")-1) == 0)
+	    || (pWord->nByte == sizeof("static")-1 && SyStrnicmp(pWord->zString,"static",sizeof("static")-1) == 0);
+}
+PH7_PRIVATE int PH7_GenFqScopeWordRefused(ph7_gen_state *pGen,const SyToken *pSep,const SyToken *pEnd,sxi32 *pRc)
+{
+	if( !PH7_TokIsFqScopeWord(pSep,pEnd) ){
+		return 0;
+	}
+	*pRc = PH7_GenCompileError(pGen,E_ERROR,pSep->nLine,"'\\%z' is an invalid class name",&pSep[1].sData);
+	return 1;
+}
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 {
 	SyToken *pBad = 0;

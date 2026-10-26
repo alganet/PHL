@@ -5694,6 +5694,7 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 	SyToken *pEnd = pGen->pEnd;
 	SyToken *p = &pKw[1];
 	int bScopeWord = 0;
+	SyToken *pFqScope = 0;   /* a `\self` before any bare scope word */
 	sxi32 rc;
 	if( p >= pEnd || (p->nType & PH7_TK_LPAREN) == 0 ){
 		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"(\"");
@@ -5709,10 +5710,13 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 			rc = PH7_GenSyntaxError(pGen,pName < pEnd ? pName : 0,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( pName != p && !bScopeWord && pFqScope == 0 && PH7_TokIsFqScopeWord(pName,pEnd) ){
+			pFqScope = pName;   /* `catch (\self $e)`, refused once the clause parsed */
+		}
 		if( pName == p && (p->nType & PH7_TK_KEYWORD)
 		 && ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_SELF
 		   || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_PARENT ) ){
-			bScopeWord = 1;
+			bScopeWord = pFqScope == 0;
 		}else if( pName == p && PH7_ReservedWordKind(p) != PH7_RSV_NONE
 		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
 			/* `catch (finally $e)`, `catch (A | fn $e)`: a reserved word names no
@@ -5746,6 +5750,9 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 	p++;
 	if( p >= pEnd || (p->nType & PH7_TK_OCB) == 0 ){
 		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"{\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pFqScope && PH7_GenFqScopeWordRefused(pGen,pFqScope,pEnd,&rc) ){
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( bScopeWord ){

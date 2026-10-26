@@ -9,6 +9,7 @@
  * helpers ahead of GenStateCompileClassEx; used by the interface/trait
  * compilers that precede them in this file). */
 static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKind,sxi32 *pRc);
+static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn);
 /*
  * Section:
  *    Class/OO compilation: classes, interfaces, traits, enums, anonymous
@@ -4572,7 +4573,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 				ph7_class *pParent,*pFoundParent;
 				nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 				SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-				if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
+				if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
 					SyBlobRelease(&sResolved);
 					rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 						"Expected 'interface_name' after 'extends' keyword inside interface '%z'",
@@ -5698,6 +5699,19 @@ PH7_PRIVATE sxi32 GenStateParseClassReference(ph7_gen_state *pGen,SyBlob *pFqn)
 	}
 	SyBlobRelease(&sName);
 	return SXRET_OK;
+}
+/*
+ * A class reference a declaration names -- its parent, an interface, a trait --
+ * read as GenStateParseClassReference() does, after php's refusal of a fully
+ * qualified scope word there (`extends \self`), which goes on reading.
+ */
+static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn)
+{
+	sxi32 rc;
+	if( pGen->pIn < pGen->pEnd && PH7_GenFqScopeWordRefused(pGen,pGen->pIn,pGen->pEnd,&rc) && rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	return GenStateParseClassReference(pGen,pFqn);
 }
 /*
  * Return TRUE if pInterface is Throwable or transitively extends Throwable.
@@ -7661,7 +7675,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			pGen->pIn++; /* Advance past 'extends' */
 			nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 			SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-			if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
+			if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
 				SyBlobRelease(&sResolved);
 				rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 					"Expected 'class_name' after 'extends' keyword inside class '%z'",
@@ -7736,7 +7750,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				sxu32 nRefLine;
 				nRefLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 				SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-				if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
+				if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
 					SyBlobRelease(&sResolved);
 					rc = PH7_GenCompileError(pGen,E_PARSE,nLine,
 						"Expected 'interface_name' after 'implements' keyword inside class '%z' declaration",
@@ -7943,7 +7957,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					 * namespace/import resolution) instead of a single-identifier read, which
 					 * choked on the first '\'. */
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-					if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
+					if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
 						SyBlobRelease(&sResolved);
 						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
 						if( pGen->bFatalHeld ){
@@ -9070,7 +9084,7 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 					SyString sUsedName;
 					sxu32 nUseLine = (pGen->pIn < pGen->pEnd) ? pGen->pIn->nLine : nLine;
 					SyBlobInit(&sResolved,&pGen->pVm->sAllocator);
-					if( GenStateParseClassReference(pGen,&sResolved) != SXRET_OK ){
+					if( GenStateParseDeclClassRef(pGen,&sResolved) != SXRET_OK ){
 						SyBlobRelease(&sResolved);
 						/* php's grammar wants a trait's name there (`use ;`, `use T, ;`) */
 						if( pGen->bFatalHeld ){
