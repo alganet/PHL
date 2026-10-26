@@ -5031,6 +5031,12 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 		}
 		if( p->nType & PH7_TK_NSSEP ){
 			p++;
+		}else if( p < pEnd && PH7_ReservedWordKind(p) != PH7_RSV_NONE && PH7_ReservedWordKind(p) != PH7_RSV_STATIC
+		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+			/* a bare reserved word names no class (`#[default]`); `static` is
+			 * php's class_name, `\default` and `default\A` are names */
+			rc = PH7_GenSyntaxError(pGen,p,bFirst ? 0 : "\"]\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 			rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,bFirst ? 0 : "\"]\"");
