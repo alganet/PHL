@@ -1087,6 +1087,19 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			rc = SXERR_SYNTAX;
 			goto Synchronize;
 		}
+	}else if( pIn < pEnd && PH7_ExprSpanCrossesBrackets(&pParams[-1],pIn) ){
+		/* ...as they do when the `)` that closed them crosses a bracket opened
+		 * inside (`function ( $y use ( & $y ) { return )`), as for a named
+		 * function's */
+		SyToken *pSaveIn = pGen->pIn;
+		int bFailed;
+		pGen->pIn = pParams;
+		bFailed = GenStateParamsRanOutFail(pGen);
+		pGen->pIn = pSaveIn;
+		if( bFailed ){
+			rc = SXERR_SYNTAX;
+			goto Synchronize;
+		}
 	}
 	if( pIn >= pEnd || &pIn[1] >= pEnd ){
 		/* Two different failures used to share this arm and both claimed the body was
@@ -1500,7 +1513,30 @@ static sxi32 ExprAssembleArrowFunc(ph7_gen_state *pGen,SyToken **ppCur,SyToken *
 		goto Synchronize;
 	}
 	SXUNUSED(nLine);
-	SXUNUSED(pGen);
+	{
+		/* A parameter list whose `)` crosses a bracket opened inside it (`fn ( $y
+		 * use ( & $y ) { return )`): php's parser stops on its parameters first,
+		 * as for a closure's */
+		SyToken *pParen = &pIn[1];
+		if( pParen < pEnd && (pParen->nType & PH7_TK_AMPER) ){
+			pParen++;
+		}
+		if( pParen < pEnd && (pParen->nType & PH7_TK_LPAREN) ){
+			SyToken *pClose;
+			PH7_DelimitNestedTokens(&pParen[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			if( pClose < pEnd && PH7_ExprSpanCrossesBrackets(pParen,pClose) ){
+				SyToken *pSaveIn = pGen->pIn;
+				int bFailed;
+				pGen->pIn = &pParen[1];
+				bFailed = GenStateParamsRanOutFail(pGen);
+				pGen->pIn = pSaveIn;
+				if( bFailed ){
+					rc = SXERR_SYNTAX;
+					goto Synchronize;
+				}
+			}
+		}
+	}
 	/* The compile phase (PH7_CompileArrowFunc) performs the authoritative
 	 * structural validation and emits PHP-compatible parse errors. Here we
 	 * just scan token boundaries so the expression node's pEnd covers the
