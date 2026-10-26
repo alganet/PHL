@@ -977,8 +977,33 @@ static SyToken * GenStateMemberErrorToken(ph7_gen_state *pGen)
 {
 	return GenStateTokenOrEnd(pGen,pGen->pIn);
 }
+/*
+ * A member refused by a fatal php raises only once the file parsed (a constant
+ * expression, a default's type): when that refusal is this member's and the
+ * member ran to its `;`, what the class body says next is php's answer instead
+ * (SXRET_OK: the body goes on; else SXERR_CORRUPT, the member's failure).
+ */
+static sxi32 GenStateArmMemberFatal(ph7_gen_state *pGen,SyToken *pMemberStart,sxi32 nFatalEntry)
+{
+	const SyToken *p;
+	for( p = pMemberStart ; p < pGen->pIn ; p++ ){
+		if( p->nType & (PH7_TK_OCB|PH7_TK_CCB) ){
+			/* a body inside the member (a closure, a hook list): the `;` reached
+			 * may be one of its own, not the member's end */
+			return SXERR_CORRUPT;
+		}
+	}
+	if( pGen->bFatalHeld && pGen->nFatal > nFatalEntry
+	 && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+		pGen->bFatalArmed = 1;
+		return SXRET_OK;   /* ...and the body is read on */
+	}
+	return SXERR_CORRUPT;
+}
 static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,sxi32 iFlags,ph7_class *pClass)
 {
+	sxi32 nFatalEntry = pGen->nFatal;   /* (a fatal this member raised, see Synchronize) */
+	SyToken *pMemberStart = pGen->pIn;
 	SyToken *pValStart;   /* where the value after `=` begins */
 	sxu32 nLine = pGen->pIn->nLine;
 	sxu32 nNameLine;      /* php's line for the group: its first name's */
@@ -1235,7 +1260,7 @@ Synchronize:
 	while(pGen->pIn < pGen->pEnd && ((pGen->pIn->nType & PH7_TK_SEMI/*';'*/) == 0) ){
 		pGen->pIn++;
 	}
-	return SXERR_CORRUPT;
+	return GenStateArmMemberFatal(pGen,pMemberStart,nFatalEntry);
 }
 /*
  * complie a class attribute or Properties in the PHP jargon.
@@ -1534,6 +1559,8 @@ PH7_PRIVATE sxi32 GenStateSetVisFlag(sxi32 nKw)
 }
 static sxi32 GenStateCompileClassAttr(ph7_gen_state *pGen,sxi32 iProtection,sxi32 iFlags,ph7_class *pClass)
 {
+	sxi32 nFatalEntry = pGen->nFatal;   /* (a fatal this member raised, see Synchronize) */
+	SyToken *pMemberStart = pGen->pIn;
 	sxu32 nLine = pGen->pIn->nLine;
 	ph7_class_attr *pAttr;
 	SyString *pName;
@@ -1953,7 +1980,7 @@ Synchronize:
 	}
 	SySetRelease(&aUnionAlts);
 	SySetRelease(&aGroupAttrs);
-	return SXERR_CORRUPT;
+	return GenStateArmMemberFatal(pGen,pMemberStart,nFatalEntry);
 }
 /*
  * php validates a magic method's DECLARATION at compile time
