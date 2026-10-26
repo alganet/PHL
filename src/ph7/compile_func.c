@@ -1310,6 +1310,7 @@ static sxi32 GenStateScreenTypeName(
 	}
 	return SXRET_OK;
 }
+static int GenStateIsPhpReservedWord(const SyString *pWord);
 static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 {
 	SyToken *pIn = pGen->pIn;
@@ -1417,6 +1418,13 @@ static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 		/* Identifier — `null`, `void`, `never`, or class name (possibly
 		 * namespaced as a\b\c). Match the well-known names case-insensitively. */
 		SyString *pT = &pIn->sData;
+		if( !bQualified && ( GenStateIsReadonly(pIn) || (GenStateIsPhpReservedWord(pT)
+		 && !(pT->nByte == sizeof("callable")-1
+		      && SyStrnicmp(pT->zString,"callable",sizeof("callable")-1) == 0)) ) ){
+			/* A word php's scanner reserves and PHL's lexes as a name is none:
+			 * `int|readonly $x`, `int|new $x`, `int|__LINE__ $x` */
+			return SXERR_SYNTAX;
+		}
 		if( !bQualified && pT->nByte == 4 && SyMemcmpNoCase(pT->zString, "null", 4) == 0 ){
 			pOut->nType = UTA_NULL_FLAG; pOut->zCanon = "null"; pOut->nCanon = 4;
 			pIn++;
