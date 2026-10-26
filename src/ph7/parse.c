@@ -1126,6 +1126,18 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 		 * php names the token that actually comes next, which lives just past the
 		 * expression slice, still in the raw stream. */
 		SyToken *pBad = pEnd < pGen->pEnd ? pEnd : 0;
+		if( pIn >= pEnd ){
+			/* (the parameters read first: `function ( ; )` wants a variable) */
+			SyToken *pSaveIn = pGen->pIn;
+			int bFailed;
+			pGen->pIn = pParams;
+			bFailed = GenStateParamsRanOutFail(pGen);
+			pGen->pIn = pSaveIn;
+			if( bFailed ){
+				rc = SXERR_SYNTAX;
+				goto Synchronize;
+			}
+		}
 		rc = PH7_GenSyntaxError(&(*pGen),pBad,pIn >= pEnd ? "\")\"" : "\"{\"");
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
