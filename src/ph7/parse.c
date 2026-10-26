@@ -2616,6 +2616,18 @@ static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo)
 {
 	SyToken *p;
 	for( p = pFrom ; p < pTo ; p++ ){
+		if( (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
+		 && !( p > pFrom && (p[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p[-1].pUserData) == PH7_TKWRD_LIST ) ){
+			/* a bracket that is no nested level's -- a call's arguments, a
+			 * subscript (`$b ( , list )`) -- holds no target: its own reading
+			 * judges what is inside */
+			SyToken *pClose;
+			sxu32 nOpen = p->nType & PH7_TK_LPAREN ? PH7_TK_LPAREN : (p->nType & PH7_TK_OSB ? PH7_TK_OSB : PH7_TK_OCB);
+			sxu32 nClose = nOpen == PH7_TK_LPAREN ? PH7_TK_RPAREN : (nOpen == PH7_TK_OSB ? PH7_TK_CSB : PH7_TK_CCB);
+			PH7_DelimitNestedTokens(&p[1],pTo,nOpen,nClose,&pClose);
+			p = pClose < pTo ? pClose : &pTo[-1];
+			continue;
+		}
 		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST
 		 && PH7_ReservedWordKind(p) == PH7_RSV_PAREN
 		 && !(p > pFrom && ((p[-1].nType & PH7_TK_DOLLAR) || GenStateTokIsArrowOrDc(&p[-1])
