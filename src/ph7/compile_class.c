@@ -128,6 +128,13 @@ static int GenStateRefuseReservedName(ph7_gen_state *pGen,const SyString *pName,
 	    && (pGen->pIn->nType & (PH7_TK_OCB/*'{'*/|PH7_TK_SEMI/*';'*/)) == 0 ){
 		pGen->pIn++;
 	}
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_OCB) ){
+		/* ...and past the body, whose members are no statements of the file's
+		 * (`class int { const C = 1; public function f() {} }`) */
+		SyToken *pClose;
+		PH7_DelimitNestedTokens(&pGen->pIn[1],pGen->pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+		pGen->pIn = pClose < pGen->pEnd ? &pClose[1] : pGen->pEnd;
+	}
 	return 1;
 }
 /*
