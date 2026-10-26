@@ -4765,6 +4765,18 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 			if( rc != SXRET_OK ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+		}else if( apNode[j] && apNode[j]->pOp == 0 && &apNode[j]->pStart[1] < apNode[j]->pEnd
+		 && ( apNode[j]->xCode == PH7_CompileYield || apNode[j]->xCode == PH7_CompileThrowExpr
+		   || apNode[j]->xCode == PH7_CompileLangConstruct ) ){
+			/* ...and so is a `throw`'s, a `print`'s or a construct's (`print $a $b
+			 * )`, `?? throw new E "x" )`), and a `yield`'s on each side of its
+			 * `=>` */
+			rc = PH7_GenProbeListElements(&(*pGen),&apNode[j]->pStart[1],apNode[j]->pEnd,
+				apNode[j]->xCode == PH7_CompileYield ? PH7_PROBE_SPLIT_ARROW : 0,
+				ExprLevelCloser(pGen,apOpen,iDepth,(sxi32)SX_ARRAYSIZE(apOpen)));
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}
 	}
 	return SXRET_OK;
