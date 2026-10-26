@@ -8116,6 +8116,7 @@ PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_TokIsFqScopeWord(const SyToken *pSep,const SyToken *pEnd);
 PH7_PRIVATE int PH7_TokIsEnumKeyword(const SyToken *pTok,const SyToken *pEnd);
+PH7_PRIVATE int GenStateTokensGlued(SyToken *pA,SyToken *pB);
 PH7_PRIVATE int PH7_GenFqScopeWordRefused(ph7_gen_state *pGen,const SyToken *pSep,const SyToken *pEnd,sxi32 *pRc);
 PH7_PRIVATE int PH7_GenCloserRefused(ph7_gen_state *pGen,SyToken *pTok);
 #define PH7_PROBE_SPLIT_COMMA 1 /* PH7_GenProbeBeforeCrossedCloser: an element ends at a comma */

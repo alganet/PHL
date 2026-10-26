@@ -5267,7 +5267,7 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 			}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_DSTR
 				|PH7_TK_SSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC|PH7_TK_NSSEP) ){
 				int iKind = PH7_ReservedWordKind(p);
-				if( iKind != PH7_RSV_NONE && !(p + 1 < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+				if( iKind != PH7_RSV_NONE && !(p + 1 < pEnd && (p[1].nType & PH7_TK_NSSEP) && GenStateTokensGlued(p,&p[1])) ){
 					if( iKind == PH7_RSV_STRAY ){
 						/* `declare(ticks = public 1)`: no value opens with the word */
 						return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
@@ -5768,9 +5768,10 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 		   || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_PARENT ) ){
 			bScopeWord = pFqScope == 0;
 		}else if( pName == p && PH7_ReservedWordKind(p) != PH7_RSV_NONE
-		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)
+		      && p->sData.zString + p->sData.nByte == p[1].sData.zString) ){
 			/* `catch (finally $e)`, `catch (A | fn $e)`: a reserved word names no
-			 * class (`\finally` and `namespace\A` are names) */
+			 * class (`\finally` and `namespace\A` are names, `public \A` is not) */
 			rc = PH7_GenSyntaxError(pGen,p,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}

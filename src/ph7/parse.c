@@ -2603,7 +2603,7 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 			}
 		}
 		if( bOk && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE
-		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_NSSEP)) ){
+		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_NSSEP) && GenStateTokensGlued(pNext,&pNext[1])) ){
 			/* A class reference is a name, `static`, or an anonymous class: any
 			 * other reserved word is refused AT the word, `new new` and `new and`
 			 * included. */
@@ -5924,7 +5924,7 @@ static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const c
 	}else if( (p->nType & PH7_TK_NSSEP) || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0) ){
 		if( (p->nType & PH7_TK_NSSEP) == 0 && PH7_ReservedWordKind(p) != PH7_RSV_NONE
 		 && PH7_ReservedWordKind(p) != PH7_RSV_STATIC
-		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP) && GenStateTokensGlued(p,&p[1])) ){
 			return p;   /* a reserved word names no class (`namespace\A` is a name) */
 		}
 		while( p < pEnd && ((p->nType & PH7_TK_NSSEP) || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0)) ){
