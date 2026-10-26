@@ -1008,7 +1008,7 @@ static int GenStateOperatorWantsOperand(const SyToken *pTok)
 }
 static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind)
 {
-	struct { char c; sxu32 nLine; int bGroup; } aNest[PHL_HEAD_NEST];
+	struct { char c; sxu32 nLine; int bGroup; int bList; } aNest[PHL_HEAD_NEST];
 	SyToken *pLimit = pGen->pEnd; /* Where the scanner's walk ends */
 	SyToken *pStop;
 	const char *zExpect = 0;
@@ -1029,6 +1029,7 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 	aNest[0].c = '(';
 	aNest[0].nLine = pOpen->nLine;
 	aNest[0].bGroup = 0;
+	aNest[0].bList = 0;
 	for( pStop = &pOpen[1] ; pStop < pLimit ; pStop++ ){
 		sxu32 nType = pStop->nType;
 		char cOpen = 0,cClose = 0;
@@ -1086,6 +1087,21 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			}
 			break;
 		}
+		if( nNest > 1 && nNest <= PHL_HEAD_NEST && aNest[nNest-1].c != '{'
+		 && (pStop[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA))
+		 && (nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_ARRAY_OP))
+		 && (nType & (PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_OSB|PH7_TK_CSB|PH7_TK_AMPER)) == 0
+		 && !PH7_ExprTokenOpensOperand(pStop) ){
+			/* An operator with nothing on its left where an element or an argument
+			 * opens (`for (f( =`, `while ([ = 1`): php's parser stops on it, wanting
+			 * the list's closer -- a call's only after a comma, a group's never */
+			const char *zWant = "\"]\"";
+			if( aNest[nNest-1].c == '(' ){
+				zWant = ( aNest[nNest-1].bList
+				       || (!aNest[nNest-1].bGroup && (pStop[-1].nType & PH7_TK_COMMA)) ) ? "\")\"" : 0;
+			}
+			return PH7_GenSyntaxError(&(*pGen),pStop,zWant);
+		}
 		if( (cOpen == '(' || cOpen == '[')
 		 && ( (pStop[-1].nType & PH7_TK_NUM)
 		   || ( (GenStateTokIsText(&pStop[-1],"++",2) || GenStateTokIsText(&pStop[-1],"--",2))
@@ -1114,6 +1130,10 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 					                         |PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
 					  || ((pStop[-1].nType & PH7_TK_OP) && (pStop[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB)) == 0
 					     && (pStop[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0) );
+				/* an `array(`/`list(` literal's own list */
+				aNest[nNest].bList = cOpen == '(' && (pStop[-1].nType & PH7_TK_KEYWORD)
+					&& ( SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_ARRAY
+					  || SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_LIST );
 			}
 			nNest++;
 		}else if( cClose ){

@@ -2061,6 +2061,29 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	aNestLine[0] = pOpen->nLine;
 	apNestOpen[0] = pOpen;
 	for( pCur = &pOpen[1] ; pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ; pCur++ ){
+		if( aNest[nNest-1] != '{' && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA))
+		 && (pCur->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_ARRAY_OP))
+		 && (pCur->nType & (PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_OSB|PH7_TK_CSB|PH7_TK_AMPER)) == 0
+		 && !PH7_ExprTokenOpensOperand(pCur) ){
+			/* An operator with nothing on its left where an element or an argument
+			 * opens (`[ = 1`, `[ f( 1, * 2`): php's parser stops on it, wanting the
+			 * list's closer -- a call's only after a comma, a group's never */
+			const SyToken *pLevel = apNestOpen[nNest-1];
+			const char *zWant = "\"]\"";
+			if( aNest[nNest-1] == '(' ){
+				const SyToken *pWord = pLevel > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? &pLevel[-1] : 0;
+				if( pWord && (pWord->nType & PH7_TK_KEYWORD)
+				 && ( SX_PTR_TO_INT(pWord->pUserData) == PH7_TKWRD_ARRAY || SX_PTR_TO_INT(pWord->pUserData) == PH7_TKWRD_LIST ) ){
+					zWant = "\")\"";
+				}else if( pWord && ExprTokenEndsOperand(pWord) && (pCur[-1].nType & PH7_TK_COMMA) ){
+					zWant = "\")\"";
+				}else{
+					zWant = 0;
+				}
+			}
+			rc = PH7_GenSyntaxError(pGen,pCur,zWant);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		/* A closure's, match's or anonymous class's body nests here too: its
 		 * statements end in `;` and any `{` inside it opens a block. */
 		if( pCur->nType & PH7_TK_CCB ){
