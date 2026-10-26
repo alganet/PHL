@@ -1535,11 +1535,12 @@ Synchronize:
  * `=>` is php's error at what stands there, and a nested `list(...)` or a `&`
  * target is the list's own to judge when it compiles.
  */
-static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo)
+static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo,int bShort)
 {
 	SyToken *p,*pPiece = pFrom;
 	sxi32 nOpen = 0;
 	int bKeyed = 0;   /* the element read so far had its `=>` */
+	const char *zCloser = bShort ? "\"]\"" : "\")\"";   /* the list's own */
 	sxi32 rc;
 	for( p = pFrom ; p <= pUpTo ; p++ ){
 		if( p < pUpTo && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) ){
@@ -1558,12 +1559,12 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 			 * before it has read */
 			if( pPiece < p && !( (pPiece->nType & PH7_TK_AMPER)
 			 || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
-				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,"\")\"");
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,zCloser);
 				if( rc != SXRET_OK ){
 					return rc;
 				}
 			}
-			rc = PH7_GenSyntaxError(&(*pGen),p,"\")\"");
+			rc = PH7_GenSyntaxError(&(*pGen),p,zCloser);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( p < pUpTo ){
@@ -1589,8 +1590,9 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}else if( !( (pPiece->nType & PH7_TK_AMPER)
-		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
-			rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,"\")\"");
+		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST)
+		          || (bShort && (pPiece->nType & PH7_TK_OSB)) ) ){   /* (a nested `[...]` target) */
+			rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,zCloser);
 			if( rc != SXRET_OK ){
 				return rc;
 			}
@@ -3144,6 +3146,9 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			ph7_expr_op *pOp = (ph7_expr_op *)pCur->pUserData;
 			if( pOp && pOp->iVmOp == PH7_OP_STORE ){
 				rc = ExprBareNestedList(&(*pGen),&pNode->pStart[1],&pCur[-1]);
+				if( rc == SXRET_OK ){
+					rc = ExprProbeListTargets(&(*pGen),&pNode->pStart[1],&pCur[-1],1);
+				}
 				if( rc != SXRET_OK ){
 					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
@@ -3340,7 +3345,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 pNode->xCode = (nKeyword == PH7_TKWRD_LIST) ? PH7_CompileList : PH7_CompileArray;
 				 if( pNode->xCode == PH7_CompileList ){
 					 /* the list is read before what follows it (`list ( "k" => ) $d`) */
-					 rc = ExprProbeListTargets(&(*pGen),&pListOpen[1],&pCur[-1]);
+					 rc = ExprProbeListTargets(&(*pGen),&pListOpen[1],&pCur[-1],0);
 					 if( rc != SXRET_OK ){
 						 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
