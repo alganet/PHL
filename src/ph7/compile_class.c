@@ -817,6 +817,18 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 			if( p == pStart || !GenStateTokenIsMemberOp(&p[-1]) ){
 				return "New expressions are not supported in this context";
 			}
+		}else if( bAllowNew && (p->nType & PH7_TK_OP) && p->pUserData
+			&& ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NEW
+			&& (p == pStart || !GenStateTokenIsMemberOp(&p[-1])) ){
+			/* ...and where `new` stands, an ANONYMOUS class still does not (a
+			 * global `const`, a parameter default, an attribute argument) */
+			SyToken *pCls = &p[1];
+			if( pCls < pStop && GenStateIsReadonly(pCls) ){
+				pCls++;
+			}
+			if( pCls < pStop && (pCls->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCls->pUserData) == PH7_TKWRD_CLASS ){
+				return "Cannot use anonymous class in constant expression";
+			}
 		}
 		p++;
 	}

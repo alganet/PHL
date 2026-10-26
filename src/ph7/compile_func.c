@@ -454,7 +454,9 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 						break;
 					}
 					if( iNest <= 0 && (pDefend->nType & PH7_TK_KEYWORD)
-						&& SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_FUNCTION ){
+						&& ( SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_FUNCTION
+						  || SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_CLASS ) ){
+						/* (an anonymous class's body is a body too: `= new class {}`) */
 						bFuncSeen = 1;
 					}else if( iNest <= 0 && (pDefend->nType & PH7_TK_OCB) ){
 						if( !bFuncSeen ){
