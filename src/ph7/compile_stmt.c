@@ -4673,7 +4673,7 @@ static SyToken * GenStateCollectNsPath(ph7_gen_state *pGen,SyBlob *pOut)
 			if( (pGen->pIn->nType & PH7_TK_KEYWORD) == 0 ){
 				break;
 			}
-			if( !bAfterSep
+			if( !bAfterSep && !GenStateKeywordIsPhpLabel(pGen->pIn)   /* `use int;` is a name */
 			 && !(pGen->pIn + 1 < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)
 				&& GenStateTokensGlued(pGen->pIn,&pGen->pIn[1])) ){
 				break;
