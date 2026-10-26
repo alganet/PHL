@@ -4818,6 +4818,7 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 		int iMemberType = iUseType;
 		SyString sAlias;
 		SyToken *pLast;
+		const char *zWant;   /* what php wanted where the member's name belongs */
 		/* `function`/`const` may qualify a single member, but only inside a
 		 * group that is not itself typed (php rejects `use function A\{const C}`). */
 		if( iUseType == 0 && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD) ){
@@ -4830,10 +4831,15 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 				pGen->pIn++;
 			}
 		}
+		/* a kind word is followed by a name alone; else, after a comma, php
+		 * names only the `}` a trailing comma allows */
+		zWant = iMemberType != iUseType ? ", expecting identifier or namespaced name"
+			: bAfterComma ? ", expecting \"}\""
+			: iUseType == 0 ? ", expecting identifier or namespaced name or \"function\" or \"const\""
+			: ", expecting identifier or namespaced name";
 		SyBlobReset(&sPath);
 		SyBlobAppend(&sPath,SyBlobData(pPrefix),SyBlobLength(pPrefix));
-		if( GenStateUseRejectNsRelName(&(*pGen),nLine,
-				", expecting identifier or namespaced name or \"function\" or \"const\"",&rc) ){
+		if( GenStateUseRejectNsRelName(&(*pGen),nLine,zWant,&rc) ){
 			GenStateSkipToGroupEnd(&(*pGen));
 			break;
 		}
@@ -4844,9 +4850,7 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 			 * wants a member there -- or, after a comma, the `}` a trailing comma
 			 * allows. */
 			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,
-				bAfterComma ? "\"}\""
-				: iUseType == 0 ? "identifier or namespaced name or \"function\" or \"const\""
-				: "identifier or namespaced name");
+				&zWant[sizeof(", expecting ")-1]);
 			GenStateSkipToGroupEnd(&(*pGen));
 			break;
 		}
