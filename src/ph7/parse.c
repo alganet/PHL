@@ -2885,6 +2885,45 @@ static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWo
 		  || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0) );
 }
 /*
+ * Whether the `=>` at pArrow is an arrow function's (`fn ($x) =>`, `fn &(): int
+ * =>`): its parameter list's `)` -- past a return type -- closes one `fn` opens.
+ */
+static int ExprArrowOpensFnBody(const SyToken *pBase,const SyToken *pArrow)
+{
+	const SyToken *p = &pArrow[-1];
+	sxi32 iDepth;
+	if( p >= pBase && (p->nType & PH7_TK_RPAREN) == 0 ){
+		/* a return type: its names and `?`/`|`/`&`/groups back to the `:` */
+		while( p >= pBase && ( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_AMPER|PH7_TK_LPAREN|PH7_TK_RPAREN))
+		 || ((p->nType & PH7_TK_OP) && p->sData.nByte == 1 && (p->sData.zString[0] == '?' || p->sData.zString[0] == '|')) ) ){
+			p--;
+		}
+		if( p < pBase || (p->nType & PH7_TK_COLON) == 0 ){
+			return 0;
+		}
+		p--;
+	}
+	if( p < pBase || (p->nType & PH7_TK_RPAREN) == 0 ){
+		return 0;
+	}
+	for( iDepth = 0 ; p >= pBase ; p-- ){
+		if( p->nType & PH7_TK_RPAREN ){
+			iDepth++;
+		}else if( (p->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+			break;
+		}
+	}
+	if( p <= pBase ){
+		return 0;
+	}
+	p--;
+	if( (p->nType & PH7_TK_AMPER) && p > pBase ){
+		p--;   /* `fn &(` */
+	}
+	return (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && p->sData.nByte == sizeof("fn")-1
+		&& SyStrnicmp(p->sData.zString,"fn",sizeof("fn")-1) == 0;
+}
+/*
  * Whether a `&` opening an operand at pAmp takes a reference php's grammar
  * knows: after `=` (`=&`), an entry's `=>`, foreach's `as`, or as an entry
  * of an array or list literal (`[&$a]`, `array(&$a)`, `list(, &$b)`). Any
@@ -2900,6 +2939,9 @@ static int ExprAmpOpensReference(ph7_gen_state *pGen,const SyToken *pAmp)
 	}
 	pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
 	pPrev = &pAmp[-1];
+	if( (pPrev->nType & PH7_TK_ARRAY_OP) && ExprArrowOpensFnBody(pBase,pPrev) ){
+		return 0;   /* `fn() => &$x`: an arrow function's body is no reference */
+	}
 	if( pPrev->nType & (PH7_TK_EQUAL|PH7_TK_ARRAY_OP|PH7_TK_OSB) ){
 		return 1;
 	}
