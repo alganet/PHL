@@ -1343,6 +1343,8 @@ struct ph7_gen_state
 	sxu32 nChunkEofLine;     /* Line the chunk's end-of-input sits on -- its last line, which is
 	                          * NOT the last TOKEN's line when trailing blank lines follow. php
 	                          * reports `unexpected end of file` at the former. */
+	SyToken *pUntermStr;     /* A quoted string the input ends inside (0: none), whose own sentence
+	                          * waits for the parse to reach it (GenStateUntermStrEof) */
 	SyToken *pBlockCloser;   /* The `}` of the brace block the statement being compiled was cut
 	                          * at (PH7_CompileBlock): a statement with no `;` before it is php's
 	                          * parse error AT that brace. 0 outside such a statement. */

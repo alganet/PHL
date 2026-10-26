@@ -6621,6 +6621,45 @@ static void PH7_GenFlushCastDepr(ph7_gen_state *pGen,int bParse,sxu32 nLine)
 	pGen->bCastFlush = 0;
 	SySetReset(&pGen->aCastDepr);
 }
+/*
+ * php's sentence for a quoted string the input ends inside, once its parser has
+ * read up to it: a single-quoted one is handed over as the CONTENT read, a
+ * double-quoted one wants what could still come before its quote.
+ */
+static sxi32 GenStateUntermStrEof(ph7_gen_state *pGen,SyToken *pTok)
+{
+	const char *zExp;
+	PH7_GenFlushCastDepr(pGen,0,0);
+	if( pTok->nType & PH7_TK_SSTR ){
+		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			"syntax error, unexpected string content \"%z\"",&pTok->sData);
+	}
+	zExp = pTok->sData.nByte < 1
+		? "variable or string content or \"${\" or \"{$\""
+		: (GenStateDqInterpolates(&pTok->sData) ? 0
+		                                       : "variable or \"${\" or \"{$\"");
+	return zExp
+		? PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			"syntax error, unexpected end of file, expecting %s",zExp)
+		: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			"syntax error, unexpected end of file");
+}
+/* The parse ran through without the string's end coming up: its sentence now,
+ * ahead of a compile fatal held for the end (nothing else was refused). */
+static void GenStateUntermStrAfter(ph7_gen_state *pGen)
+{
+	SyToken *pTok = pGen->pUntermStr;
+	if( pTok == 0 ){
+		return;
+	}
+	pGen->pUntermStr = 0;
+	if( pGen->nErr == 0 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal) ){
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
+		GenStateUntermStrEof(pGen,pTok);
+	}
+}
 static sxi32 PH7_CompilePHP(
 	ph7_gen_state *pGen,  /* Code generator state */
 	SySet *pTokenSet,     /* Token set */
@@ -6641,6 +6680,7 @@ static sxi32 PH7_CompilePHP(
 	pGen->pTokenSet = &(*pTokenSet);
 	/* Advance the stream cursor */
 	pGen->pRawIn++;
+	pGen->pUntermStr = 0;
 	/* Tokenize the PHP chunk first */
 	PH7_TokenizePHP(SyStringData(&pScript->sData),SyStringLength(&pScript->sData),pScript->nLine,&(*pTokenSet),&pGen->aTrivia);
 	/* The raw tokenizer marked whether this chunk was closed by a `?>`; only one
@@ -6722,27 +6762,18 @@ static sxi32 PH7_CompilePHP(
 				 * lexeme's body and RUN the program (`<?php echo 'a` printed `a`).
 				 * The wording is php's own per shape -- its scanner reports what it
 				 * was still waiting for. */
-				if( pTok->nType & PH7_TK_SSTR ){
-					/* php's single-quoted scanner hands the parser the CONTENT it
-					 * had read, and the parser names that. */
-					return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-						"syntax error, unexpected string content \"%z\"",&pTok->sData);
-				}
-				if( pTok->nType & PH7_TK_DSTR ){
-					const char *zExp;
+				if( pTok->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
 					sxi32 rcDq;
-					if( GenStateDqCurlyRanOut(pGen,pTok,&rcDq) ){
+					if( (pTok->nType & PH7_TK_DSTR) && GenStateDqCurlyRanOut(pGen,pTok,&rcDq) ){
 						return rcDq;
 					}
-					zExp = pTok->sData.nByte < 1
-						? "variable or string content or \"${\" or \"{$\""
-						: (GenStateDqInterpolates(&pTok->sData) ? 0
-						                                       : "variable or \"${\" or \"{$\"");
-					return zExp
-						? PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-							"syntax error, unexpected end of file, expecting %s",zExp)
-						: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-							"syntax error, unexpected end of file");
+					/* php's parser reads up to the string first: one it refuses
+					 * where it stands (`1 "abc`) is named there, a bracket left
+					 * open at the end is the scanner's, and only a string the parse
+					 * reaches cleanly ends in its own sentence (GenStateUntermStrEof),
+					 * raised when the parse runs out -- or after it. */
+					pGen->pUntermStr = pTok;
+					continue;
 				}
 				if( pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
 					/* An EMPTY body, or one that interpolates, leaves php's parser
@@ -6768,6 +6799,7 @@ static sxi32 PH7_CompilePHP(
 			/* A simple expression,compile it */
 			rc = PH7_CompileExpr(pGen,0,0);
 		}
+		GenStateUntermStrAfter(pGen);
 		PH7_GenFlushCastDepr(pGen,0,0);
 		/* Emit the DONE instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
@@ -6800,6 +6832,7 @@ static sxi32 PH7_CompilePHP(
 	}
 	/* Compile the PHP chunk */
 	rc = GenStateCompileChunk(pGen,0);
+	GenStateUntermStrAfter(pGen);
 	PH7_GenFlushCastDepr(pGen,0,0);
 	/* Fix exceptions jumps */
 	GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
@@ -7979,6 +8012,12 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			}
 			return PH7_GenCompileError(pGen,E_PARSE,nLine,"Unclosed '%c'",cOpen);
 		}
+		if( pGen->pUntermStr ){
+			/* the input ended inside a quoted string the parse had reached */
+			SyToken *pStr = pGen->pUntermStr;
+			pGen->pUntermStr = 0;
+			return GenStateUntermStrEof(pGen,pStr);
+		}
 		return PH7_GenCompileError(pGen,E_PARSE,nLine,
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
@@ -8103,7 +8142,10 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		 * the token already holds here. A double-quoted string that INTERPOLATES is
 		 * not one token in php at all: its scanner emits the opening quote on its
 		 * own, so the parser has nothing to quote and the noun stands alone. */
-		if( (pTok->nType & PH7_TK_DSTR) && GenStateDqInterpolates(&pTok->sData) ){
+		if( (pTok->nType & PH7_TK_DSTR)
+		 && ( GenStateDqInterpolates(&pTok->sData) || (pTok->nType & PH7_TK_UNTERM) ) ){
+			/* (nor is one the input ends inside: its closing quote never came,
+			 * `ph"p else: endif;`) */
 			if( zExpecting ){
 				return PH7_GenCompileError(pGen,E_PARSE,nLine,
 					"syntax error, unexpected double-quote mark, expecting %s",zExpecting);
@@ -8111,7 +8153,9 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			return PH7_GenCompileError(pGen,E_PARSE,nLine,
 				"syntax error, unexpected double-quote mark");
 		}
-		zNoun = (pTok->nType & PH7_TK_SSTR) ? "single-quoted string" : "double-quoted string";
+		zNoun = (pTok->nType & PH7_TK_SSTR)
+			? ((pTok->nType & PH7_TK_UNTERM) ? "string content" : "single-quoted string")
+			: "double-quoted string";
 	}else if( pTok->nType & PH7_TK_BSTR ){
 		/* A shell-exec string is no one token to php's scanner either: the
 		 * opening backtick comes on its own, and is what the parser names. */
