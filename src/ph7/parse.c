@@ -2259,7 +2259,8 @@ static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo)
 	for( p = pFrom ; p < pTo ; p++ ){
 		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_LIST
 		 && PH7_ReservedWordKind(p) == PH7_RSV_PAREN
-		 && !(p > pFrom && ((p[-1].nType & PH7_TK_DOLLAR) || GenStateTokIsArrowOrDc(&p[-1])))
+		 && !(p > pFrom && ((p[-1].nType & PH7_TK_DOLLAR) || GenStateTokIsArrowOrDc(&p[-1])
+		                    || ExprTokenEndsOperand(&p[-1])))   /* `[$b list` is adjacency, named as such */
 		 && !(&p[1] < pTo && (p[1].nType & (PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_COLON))) ){
 			return ExprNameNextToken(&(*pGen),&p[1] < pGen->pEnd ? &p[1] : 0,"\"(\"");
 		}
