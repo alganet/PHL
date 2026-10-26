@@ -7767,7 +7767,8 @@ PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *p
 /*
  * Read the elements of a list over [pFrom,pUpTo) for their syntax alone, each
  * ending at a comma (or a `=>`, as iSplit says) outside every bracket opened
- * in the list. Answers the first refusal, else SXRET_OK.
+ * in the list, and an argument's past its label when iSplit allows one.
+ * Answers the first refusal, else SXRET_OK.
  */
 PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo,int iSplit,const char *zCloser)
 {
@@ -7787,6 +7788,13 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 		}
 		if( bSplit || &p[1] == pUpTo ){
 			SyToken *pPieceEnd = bSplit ? p : &p[1];
+			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] < pPieceEnd
+			 && (pPiece->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (pPiece[1].nType & PH7_TK_COLON) ){
+				pPiece += 2;   /* `a: 1` */
+			}
+			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] == pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
+				pPiece = pPieceEnd;   /* `f(...)`, the callable form */
+			}
 			if( pPiece < pPieceEnd ){
 				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pPieceEnd,zCloser);
 				if( rc != SXRET_OK ){

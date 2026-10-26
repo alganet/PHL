@@ -1276,6 +1276,15 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 		}
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
 		if( pIn < pEnd ){
+			if( pIn > pArgs ){
+				/* ...and is read before the header after it is judged
+				 * (`new class ( extends ) 1 P {` is the `)`, wanting the label's `:`) */
+				rc = PH7_GenProbeListElements(&(*pGen),pArgs,pIn,PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS,"\")\"");
+				if( rc != SXRET_OK ){
+					*ppCur = pIn;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			pIn++; /* Jump ')' */
 		}else{
 			/* The argument list never closes: php's parser reads it as one and
