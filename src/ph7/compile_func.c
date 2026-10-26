@@ -1938,6 +1938,13 @@ static sxi32 GenStateParsePart(
 				pGen->pIn++;
 				continue;
 			}
+			if( pNext < pGen->pEnd && (pNext->nType & (PH7_TK_DOLLAR|PH7_TK_ELLIPSIS)) == 0 ){
+				/* Nor is one before anything but a variable or a `...` the
+				 * by-reference marker (`: int & {`): the member is missing, and
+				 * php names what stands in its place */
+				rc = PH7_GenSyntaxError(pGen,pNext,0);
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
 		}
 		break;
 	}
