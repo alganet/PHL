@@ -80,6 +80,12 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
 		if( zCErr ){
 			sxi32 rcErr = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"%s",zCErr);
 			RE_SWAP_DELIMITER(pGen);
+			if( pGen->bFatalHeld ){
+				/* php compiles the default once the file parsed: the parameters
+				 * after it are read on, and a parse error there is its answer
+				 * (`f( $a = $b , 1 )` is the `1`) */
+				pGen->bFatalArmed = 1;
+			}
 			return rcErr == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
