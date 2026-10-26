@@ -793,6 +793,19 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 		}
 		iLimit = iAdj >= 0 ? iAdj : nNode;
+		{
+			/* a write to a constant before it all is php's error first (`( (
+			 * ticks = 1 ) { echo 1 ;`) */
+			const char *zAssignTail = 0;
+			sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iLimit,&zAssignTail);
+			if( iAssign >= 0 ){
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAssign);
+				if( rc == SXRET_OK ){
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[iAssign]->pStart,zAssignTail);
+				}
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		for( i = 0 ; i < iLimit ; ++i ){
 			const ph7_expr_op *pMember = apNode[i]->pOp;
 			if( pMember && apNode[i]->pLeft == 0
