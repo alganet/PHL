@@ -3198,20 +3198,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		       && pCur[-1].pUserData
 		       && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
 		         || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
-			SyToken *pBad = pCur;
-			const char *zTail = ExprStrayWordTail(pGen,pCur);
-			if( pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
-			 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
-			 && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_NEW
-			   || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_CLONE )
-			 && ExprTokenEndsOperand(&pCur[-2]) && (pCur[-2].nType & PH7_TK_KEYWORD) == 0
-			 && ( (pCur[-2].nType & PH7_TK_OP) == 0 || (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ){
-				/* `$a new = 1`: a `new` (or `clone`) right after an operand is
-				 * php's error itself, before the operator after it */
-				pBad = &pCur[-1];
-				zTail = ExprNoNodeTail(pGen,pBad,1);
-			}
-			rc = PH7_GenSyntaxError(pGen,pBad,zTail);
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
@@ -6619,8 +6606,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( iLastWasTerm && !bAfterMemberOp && SySetUsed(pExprNode) > 0
-			 && (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) && (pGen->pIn->nType & PH7_TK_OP) == 0
-			 && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE
+			 && ( ( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) && (pGen->pIn->nType & PH7_TK_OP) == 0
+			     && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE )
+			   /* (`new` and `clone` are operator tokens here, and prefix ones) */
+			   || ( (pGen->pIn->nType & PH7_TK_OP) && pGen->pIn->pUserData
+			     && ( ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_NEW
+			       || ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_CLONE ) ) )
 			 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)) ){
 				/* `null public function m()`: a reserved word right after an operand
 				 * is the second of two side by side -- the operator words (`and`,
