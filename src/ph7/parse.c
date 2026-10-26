@@ -2662,9 +2662,11 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 * own (`yield * 1` is `(yield) * 1`), and after a `++`/`--` the operator
 		 * may well be the postfix one's right side. */
 		const ph7_expr_op *pBin = (const ph7_expr_op *)pCur->pUserData;
-		if( (pBin->iOp == EXPR_OP_BAND || pBin->iOp == EXPR_OP_REF) && !ExprAmpOpensReference(&(*pGen),pCur)
-		 && !ExprInCallArguments(pGen,pCur) ){
-			/* `echo &$a`, `if (&$a)`, `for (;; &$a)`: no reference opens there */
+		if( pBin->iOp == EXPR_OP_REF
+		 || (pBin->iOp == EXPR_OP_BAND && !ExprAmpOpensReference(&(*pGen),pCur) && !ExprInCallArguments(pGen,pCur)) ){
+			/* `echo &$a`, `if (&$a)`, `for (;; &$a)`: no reference opens there --
+			 * and a glued `=&` opens none anywhere (`f(=& $a)`, `[=& $a]`), its
+			 * `=` being the token php names */
 			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
