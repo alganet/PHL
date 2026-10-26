@@ -3703,21 +3703,35 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 			 * "unexpected" with nothing expected. The body is ONE expression,
 			 * so an empty one (`set => ;`) or a top-level comma is that same
 			 * bare "unexpected" at the `;` or the `,`. */
-			sxi32 iNest = 0;
+			sxi32 iNest = 0, nBrace = 0;
 			SyToken *pBody = &pIn[1];
 			for( pIn++ ; pIn < pEnd ; pIn++ ){
 				if( pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 					iNest++;
+					nBrace += (pIn->nType & PH7_TK_OCB) ? 1 : 0;
 				}else if( pIn->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 					if( iNest <= 0 ){
 						break;
 					}
 					iNest--;
-				}else if( iNest <= 0 && (pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA)) ){
+					nBrace -= (pIn->nType & PH7_TK_CCB) && nBrace > 0 ? 1 : 0;
+				}else if( (iNest <= 0 && (pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA)))
+				       || (nBrace == 0 && (pIn->nType & PH7_TK_SEMI)) ){
+					/* (a `;` with a bracket still open ends the body too, outside a
+					 * closure's braces: `get => ( 1 ;` is php's bare "unexpected"
+					 * there) */
 					break;
 				}
 			}
-			if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 || pIn == pBody ){
+			if( pIn < pEnd && (pIn->nType & PH7_TK_SEMI) && iNest > 0 ){
+				/* the body cut short inside a bracket: its own read names the `;`
+				 * with what that bracket wanted (`get => [1 ;`) */
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pBody,pIn,0);
+				if( rc != SXRET_OK ){
+					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+				}
+			}
+			if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 || pIn == pBody || iNest > 0 ){
 				pErr = pIn;
 				goto Syntax;
 			}
