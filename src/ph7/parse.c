@@ -2095,6 +2095,9 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 			if( pPrev > pBase && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
 				return 1;   /* `$fn(`, `$list(`: a variable's name, whatever its word */
 			}
+			if( pPrev->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
+				return 1;   /* `"strlen"(`: a string names the callable */
+			}
 			if( pPrev > pBase && (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 			 && (pPrev[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pPrev[-1]) ){
 				return 1;   /* `A::and(`, `$o->list(`: a member's name, whatever its word */
