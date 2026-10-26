@@ -2683,6 +2683,14 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 				pGen->pIn = pGen->pEnd;
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}
+			if( pArrow >= pNext && (pGen->pIn->nType & PH7_TK_ELLIPSIS) ){
+				/* `[ $a, ...$b ] = $src`: php's compile fatal for the entry, ahead
+				 * of the keyed/positional rules */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+					"Spread operator is not supported in assignments");
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( pArrow < pNext ){
 				nKeyed++;
 				bConflict |= (iFirst == 2);
