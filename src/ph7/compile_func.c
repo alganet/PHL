@@ -147,6 +147,26 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
  */
 static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx);
 /*
+ * A promoted property outside a constructor: php's compile fatal, raised only
+ * once the file has parsed, so the list is read on (`function f( public $x, $y
+ * $z )` is the `$z`) and a parse error after it displaces the refusal. Answers
+ * SXRET_OK while the refusal is held, else the refusal's code.
+ */
+static sxi32 GenStatePromotionRefused(ph7_gen_state *pGen,sxu32 nLine,int bAbstractCtx)
+{
+	sxi32 rc = PH7_GenCompileError(pGen,E_ERROR,nLine,bAbstractCtx
+		? "Cannot declare promoted property in an abstract constructor"
+		: "Cannot declare promoted property outside a constructor");
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( pGen->bFatalHeld ){
+		pGen->bFatalArmed = 1;
+		return SXRET_OK;
+	}
+	return SXERR_SYNTAX;
+}
+/*
  * The parameter list of pFunc. Its defaults compile before the function's own
  * block is entered, so the function they belong to is lent to the magic
  * constants (pSigFunc): `function f($x = __FUNCTION__)` is "f" in php.
@@ -166,6 +186,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 	SyToken *pIn;  /* Token stream */
 	SyToken *pAmp; /* the by-reference `&` of the parameter being read */
 	int bTyped;    /* ...and whether a type came before it */
+	int bPromoRefused;   /* ...and whether its promotion was refused already */
 	SyBlob sSig;         /* Function signature */
 	char *zDup;          /* Copy of argument name */
 	int bSeenVariadic = 0; /* a `...$x` was declared already: php refuses what follows */
@@ -184,6 +205,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 		}
 		nArgLine = pIn->nLine;
 		bTyped = 0;
+		bPromoRefused = 0;
 		SyZero(&sArg,sizeof(ph7_vm_func_arg));
 		SySetInit(&sArg.aByteCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
 		SySetInit(&sArg.aUnionAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
@@ -269,22 +291,17 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				if( !bCtorCtx && pGen->nParseOnly == 0 ){
 					/* (a read for the syntax alone goes on: php refuses this only
 					 * once the list has parsed) */
-					if( bAbstractCtx ){
-						rc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,
-							"Cannot declare promoted property in an abstract constructor");
-					}else{
-						rc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,
-							"Cannot declare promoted property outside a constructor");
+					rc = GenStatePromotionRefused(pGen,pIn->nLine,bAbstractCtx);
+					if( rc != SXRET_OK ){
+						return rc;
 					}
-					if( rc == SXERR_ABORT ){
-						return SXERR_ABORT;
+					bPromoRefused = 1;
+				}else{
+					sArg.iFlags |= VM_FUNC_ARG_PROMOTED;
+					sArg.iPromoteVis = iVis;
+					if( bReadonly ){
+						sArg.iFlags |= VM_FUNC_ARG_READONLY;
 					}
-					return SXERR_SYNTAX;
-				}
-				sArg.iFlags |= VM_FUNC_ARG_PROMOTED;
-				sArg.iPromoteVis = iVis;
-				if( bReadonly ){
-					sArg.iFlags |= VM_FUNC_ARG_READONLY;
 				}
 			}
 		}
@@ -613,16 +630,14 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				 * compiles it once it has minted the property; here it is only
 				 * delimited. */
 				SyToken *pClose;
-				if( (sArg.iFlags & VM_FUNC_ARG_PROMOTED) == 0 ){
-					if( !bCtorCtx ){
-						rc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,bAbstractCtx
-							? "Cannot declare promoted property in an abstract constructor"
-							: "Cannot declare promoted property outside a constructor");
-						if( rc == SXERR_ABORT ){
-							return SXERR_ABORT;
+				if( (sArg.iFlags & VM_FUNC_ARG_PROMOTED) == 0 && !bCtorCtx ){
+					if( !bPromoRefused ){
+						rc = GenStatePromotionRefused(pGen,pIn->nLine,bAbstractCtx);
+						if( rc != SXRET_OK ){
+							return rc;
 						}
-						return SXERR_SYNTAX;
 					}
+				}else if( (sArg.iFlags & VM_FUNC_ARG_PROMOTED) == 0 ){
 					sArg.iFlags |= VM_FUNC_ARG_PROMOTED;
 					sArg.iPromoteVis = PH7_CLASS_PROT_PUBLIC;
 				}
