@@ -2329,6 +2329,11 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
 			break;   /* nor is a number a callee (`[2 (`) */
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD) && (pCur->nType & PH7_TK_OP) == 0
+		 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
+		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1]) ){
+			break;   /* ...nor a reserved word no operator is (`[2 global ;`) */
+		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD)
 		 && PH7_ReservedWordKind(pCur) == PH7_RSV_STRAY
 		 && (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA))
