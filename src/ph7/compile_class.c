@@ -2474,6 +2474,12 @@ static sxi32 GenStateCompileClassMethod(
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	if( pGen->bFatalHeld ){
+		/* The rest of the header and the body are read on in step with php's
+		 * grammar: a syntax error there (`abstract function f(): ;` in a plain
+		 * class) is php's answer ahead of the declaration fatal just held */
+		pGen->bFatalArmed = 1;
+	}
 	iFlags = pMeth->iFlags;
 	{
 		int bIsCtor = 0;
