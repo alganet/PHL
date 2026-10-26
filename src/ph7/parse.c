@@ -2136,6 +2136,11 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok)
 	if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}
+	if( (pTok[-1].nType & PH7_TK_LPAREN) && &pTok[-1] > pBase && (pTok[-2].nType & PH7_TK_KEYWORD)
+	 && ( SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_ARRAY
+	   || SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_LIST ) ){
+		return "\")\"";   /* an `array(`/`list(` may close at once (`array(*`) */
+	}
 	if( pTok[-1].nType & (PH7_TK_SEMI|PH7_TK_LPAREN) ){
 		/* the start of a `for` clause, which may stay empty: its own closer */
 		const SyToken *pBack;
