@@ -12,6 +12,10 @@ foreach ([
     'function f( ?>x',
     'while ?>x',
     'if ($a): elseif ?>x',
+    'if ($a): ?>x',
+    'while ($a): ?>x',
+    'if ($a): else: ?>x',
+    'if ($a): ?>html<?php elseif ($b): ?>x<php else: endif;',
 ] as $src) {
     try {
         eval($src);
@@ -28,4 +32,8 @@ echo "\n";
 "function f( ?>x": syntax error, unexpected token ";", expecting variable @1
 "while ?>x": syntax error, unexpected token ";", expecting "(" @1
 "if ($a): elseif ?>x": syntax error, unexpected token ";", expecting "(" @1
+"if ($a): ?>x": syntax error, unexpected end of file, expecting "elseif" or "else" or "endif" @1
+"while ($a): ?>x": syntax error, unexpected end of file @1
+"if ($a): else: ?>x": syntax error, unexpected end of file @1
+"if ($a): ?>html<?php elseif ($b): ?>x<php else: endif;": syntax error, unexpected end of file, expecting "elseif" or "else" or "endif" @1
 ok

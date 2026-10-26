@@ -902,6 +902,7 @@ Consume:
 		 * `<?php if (1): ?>A<?php endif` wants its `;` in php. */
 		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pGen->pRawIn->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
+		pGen->bInputDone = 0;
 		/* Advance the stream cursor */
 		pGen->pRawIn++;
 		{
@@ -945,6 +946,7 @@ Consume:
 	}else{
 		/* No more chunks to process */
 		pGen->pIn = pGen->pEnd;
+		pGen->bInputDone = 1;
 		return SXERR_EOF;
 	}
 	return SXRET_OK;

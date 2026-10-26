@@ -6905,6 +6905,7 @@ static sxi32 PH7_CompilePHP(
 	 * that met the end of the FILE can leave a statement unterminated. */
 	pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pScript->pUserData) & 1) == 0);
 	pGen->bChunkLast = pGen->bChunkAtEof;
+	pGen->bInputDone = 0;
 	/* Point to the head and tail of the token stream. */
 	pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
 	pGen->pEnd = &pGen->pIn[SySetUsed(pTokenSet)];
@@ -8272,7 +8273,7 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			pGen->pUntermStr = 0;
 			return GenStateUntermStrEof(pGen,pStr);
 		}
-		if( !pGen->bChunkAtEof ){
+		if( !pGen->bChunkAtEof && !pGen->bInputDone ){
 			/* the chunk a `?>` ended: php's scanner hands the tag over as a `;` */
 			return PH7_GenCompileError(pGen,E_PARSE,nLine,
 				zExpecting ? "syntax error, unexpected token \";\", expecting %s"
