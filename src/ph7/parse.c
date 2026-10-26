@@ -4599,6 +4599,11 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				return iCur;
 			}
 			iPrevTerm = iCur;
+		}else if( iPrevTerm >= 0 && iPrevTerm == iCur - 1 && apNode[iCur]->pOp && apNode[iCur]->pLeft == 0
+		       && (apNode[iCur]->pOp->iOp == EXPR_OP_INCR || apNode[iCur]->pOp->iOp == EXPR_OP_DECR) ){
+			/* a `++`/`--` straight after a term is its postfix, and the term goes
+			 * on: `$x -- $x` is two operands side by side to php (a second one,
+			 * `$i ++ --`, is its own error) */
 		}else{
 			iPrevTerm = -1;
 		}
