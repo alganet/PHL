@@ -1043,7 +1043,19 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 				for( n = 1 ; n < nNest && n < PHL_HEAD_NEST && aNest[n].c != '{' ; n++ );
 				if( nNest > 1 && n >= nNest ){
 					/* Inside a bracket that is not a closure's body no `as` is
-					 * the foreach's own: `foreach (([] as $v)`. */
+					 * the foreach's own: `foreach (([] as $v)`. Opening a call's
+					 * argument it is a named argument's label, wanting its `:`
+					 * (`foreach ($arr( as $k`); an `array(`'s element wants the
+					 * `)`. */
+					if( nNest <= PHL_HEAD_NEST && aNest[nNest-1].c == '(' && !aNest[nNest-1].bGroup
+					 && (pStop[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+						if( aNest[nNest-1].bList ){
+							return PH7_GenSyntaxError(&(*pGen),pStop,"\")\"");
+						}
+						if( &pStop[1] < pLimit && (pStop[1].nType & PH7_TK_COLON) == 0 ){
+							return PH7_GenSyntaxError(&(*pGen),&pStop[1],"\":\"");
+						}
+					}
 					break;
 				}
 				bAs = (nNest == 1);
