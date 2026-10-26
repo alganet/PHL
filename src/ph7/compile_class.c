@@ -2310,6 +2310,22 @@ static sxi32 GenStateJudgeMethodDecl(ph7_gen_state *pGen,ph7_class *pClass,ph7_c
 	return SXRET_OK;
 }
 static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc);
+/* A `;` in [p,pEnd) outside every brace (a closure's body may hold one): no
+ * parameter list takes it, and php's parser stops on it (`f ( int ; )`). */
+static int GenStateSpanHoldsStraySemi(SyToken *p,SyToken *pEnd)
+{
+	sxi32 nBrace = 0;
+	for( ; p < pEnd ; p++ ){
+		if( p->nType & PH7_TK_OCB ){
+			nBrace++;
+		}else if( (p->nType & PH7_TK_CCB) && nBrace > 0 ){
+			nBrace--;
+		}else if( nBrace == 0 && (p->nType & PH7_TK_SEMI) ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static int GenStateClassBodyRunsOut(ph7_gen_state *pGen);
 /*
  * Compile a class method.
@@ -2405,7 +2421,8 @@ static sxi32 GenStateCompileClassMethod(
 		}
 		goto Synchronize;
 	}
-	if( (pEnd >= pGen->pEnd || PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],pEnd))
+	if( (pEnd >= pGen->pEnd || PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],pEnd)
+	     || GenStateSpanHoldsStraySemi(pGen->pIn,pEnd))
 	 && GenStateParamsRanOutFail(pGen) ){
 		/* The parameter list never closes, or a bracket crosses inside it: php's
 		 * parser reads the parameters down to what stops it, and that is the
