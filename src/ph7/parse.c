@@ -2463,8 +2463,9 @@ static int ExprReservedWordIsStray(ph7_gen_state *pGen,SyToken *pCur)
 	if( PH7_ReservedWordKind(pCur) != PH7_RSV_STRAY ){
 		return 0;
 	}
-	if( pNext && (pNext->nType & PH7_TK_NSSEP) ){
-		return 0;
+	if( pNext && (pNext->nType & PH7_TK_NSSEP)
+	 && pCur->sData.zString + pCur->sData.nByte == pNext->sData.zString ){
+		return 0;   /* `default\A`: one name to php (`catch \A` is two tokens) */
 	}
 	if( ExprAtArgumentStart(pGen,pCur) ){
 		return 0;   /* a named argument's label, or the token after it is named */
@@ -2483,7 +2484,8 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 	if( iKind == PH7_RSV_NONE || iKind == PH7_RSV_OPERAND || iKind == PH7_RSV_MAGIC ){
 		return SXRET_OK;
 	}
-	if( pNext && (pNext->nType & PH7_TK_NSSEP) ){
+	if( pNext && (pNext->nType & PH7_TK_NSSEP)
+	 && pCur->sData.zString + pCur->sData.nByte == pNext->sData.zString ){
 		return SXRET_OK;   /* `namespace\f()`, `list\Item`: one name to php */
 	}
 	if( pNext && (pNext->nType & PH7_TK_COLON) && pCur->sData.nByte != sizeof("__halt_compiler")-1
