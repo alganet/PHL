@@ -3136,7 +3136,14 @@ static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon)
 			nC++;
 		}else if( iDepth == 0 && (p->nType & PH7_TK_OP) && p->pUserData
 		       && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_QUESTY ){
-			nQ++;
+			/* (a parameter's nullable type is no ternary: `? string $b = null :`) */
+			const SyToken *q = &p[1];
+			while( q < pColon && (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP)) ){
+				q++;
+			}
+			if( !( q > &p[1] && q < pColon && (q->nType & (PH7_TK_DOLLAR|PH7_TK_AMPER|PH7_TK_ELLIPSIS)) ) ){
+				nQ++;
+			}
 		}
 	}
 	return nQ <= nC;
