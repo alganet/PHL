@@ -7584,7 +7584,7 @@ PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
  */
 /*
  * A token no expression can OPEN with -- a binary or assignment operator, `=>`, a
- * member or scope operator, the ternary's `?` and `:`, a comma. A statement that
+ * member or scope operator, the ternary's `?` and `:`, a comma, a `...`. A statement that
  * starts with one is php's parse error right there. (A unary operator, a cast, an
  * opening bracket and the reserved words are not here: they open expressions, or
  * have their own rules.)
@@ -7598,6 +7598,9 @@ static int GenStateTokenOpensNoStatement(SyToken *pTok)
 		"|=", "^=", "<<=", ">>=", 0
 	};
 	sxu32 n;
+	if( pTok->nType & PH7_TK_ELLIPSIS ){
+		return 1;   /* `... $a;`: a spread stands only in a call or an array literal */
+	}
 	if( (pTok->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_COLON|PH7_TK_ARRAY_OP|PH7_TK_AMPER|PH7_TK_OTHER)) == 0
 	 || (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 		return 0;
