@@ -6496,6 +6496,20 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				bStrayWord = 1;
 				break;
 			}
+			if( (pGen->pIn->nType & PH7_TK_OSB) && SySetUsed(pExprNode) > 0 ){
+				SyToken *pClose;
+				PH7_DelimitNestedTokens(&pGen->pIn[1],pGen->pEnd,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+				if( pClose >= pGen->pEnd ){
+					/* a `[` with no closer in the slice is refused when extracted,
+					 * but a body read before it speaks first (`[ list $b ] ] = [ 1
+					 * , 2 ]`, cut at the comma) */
+					rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),
+						(sxi32)SySetUsed(pExprNode));
+					if( rc != SXRET_OK ){
+						return rc;
+					}
+				}
+			}
 			rc = ExprExtractNode(&(*pGen),&pNode,iLastWasTerm,bAfterMemberOp);
 			if( rc != SXRET_OK ){
 				return rc;
