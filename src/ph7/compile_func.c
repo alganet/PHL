@@ -512,7 +512,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 						}
 					}
 					if( pSemi < pDefend ){
-						rc = pSemi > pIn ? PH7_GenProbeExprSyntax(&(*pGen),pIn,pSemi,0) : SXRET_OK;
+						rc = pSemi > pIn ? PH7_GenProbeExprSyntax(&(*pGen),pIn,pSemi,"\")\"") : SXRET_OK;
 						if( rc == SXRET_OK ){
 							rc = PH7_GenSyntaxError(pGen,pSemi,pSemi > pIn ? "\")\"" : 0);
 						}
