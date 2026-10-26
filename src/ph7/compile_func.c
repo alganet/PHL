@@ -266,7 +266,9 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				sArg.iFlags |= VM_FUNC_ARG_FINAL;
 			}
 			if( bVisSeen || bReadonly || bFinal ){
-				if( !bCtorCtx ){
+				if( !bCtorCtx && pGen->nParseOnly == 0 ){
+					/* (a read for the syntax alone goes on: php refuses this only
+					 * once the list has parsed) */
 					if( bAbstractCtx ){
 						rc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,
 							"Cannot declare promoted property in an abstract constructor");
@@ -2642,6 +2644,12 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	pGen->pIn++;
 	/* Delimit the function signature */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN /* '(' */,PH7_TK_RPAREN /* ')' */,&pEnd);
+	if( pEnd < pGen->pEnd && PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],pEnd) && GenStateParamsRanOutFail(pGen) ){
+		/* `function f(public } $v)`: php's parser reads the parameters down to
+		 * the `}` its scanner refuses, ahead of anything the list would compile */
+		pGen->pIn = pGen->pEnd;
+		return SXRET_OK;
+	}
 	if( pEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;

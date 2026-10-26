@@ -8009,6 +8009,7 @@ PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode);
 PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const char **pzTail);
 PH7_PRIVATE SyToken * PH7_ExprTokenOpensNoVariable(SyToken *pMin,SyToken *pMax,const char **pzTail);
+PH7_PRIVATE int PH7_ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose);
 PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOperand);
 /* OP_STORE_REF / OP_STORE_IDX_REF iP1 bit 1: the reference SOURCE was written as a
  * CALL. php's compiler records the same thing (ZEND_RETURNS_FUNCTION) so the bind

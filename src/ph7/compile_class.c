@@ -2398,6 +2398,14 @@ static sxi32 GenStateCompileClassMethod(
 		}
 		goto Synchronize;
 	}
+	if( (pEnd >= pGen->pEnd || PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],pEnd))
+	 && GenStateParamsRanOutFail(pGen) ){
+		/* The parameter list never closes, or a bracket crosses inside it: php's
+		 * parser reads the parameters down to what stops it, and that is the
+		 * answer -- php's scanner's refusal of a `}` crossing the `(` included
+		 * (`( public } $v )`). */
+		goto Synchronize;
+	}
 	if( pEnd >= pGen->pEnd ){
 		/* The parameter list never closes. php stops at the first `{`, `}` or `;`
 		 * in it, and where a parameter could still begin there (after the `(`, a

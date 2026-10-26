@@ -399,7 +399,6 @@ static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int
 static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken);
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
-static int ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
 /*
  * Make sure we are dealing with a valid expression tree.
@@ -2822,7 +2821,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		pCur++; /* Skip the opening '[' */
 		PH7_DelimitNestedTokens(pCur,pGen->pEnd,PH7_TK_OSB,PH7_TK_CSB,&pCur);
 		if( pCur < pGen->pEnd ){
-			if( pNode->pStart != pGen->pArrayProbe && ExprSpanCrossesBrackets(pNode->pStart,pCur) ){
+			if( pNode->pStart != pGen->pArrayProbe && PH7_ExprSpanCrossesBrackets(pNode->pStart,pCur) ){
 				/* `[ $a, { $b ]`: php's scanner refuses a crossed closer only once
 				 * its parser has read every token before it, and that parser
 				 * stops on the `{` no array entry opens with. Read the literal
@@ -3577,7 +3576,7 @@ static int ExprIsUngroupedBinary(const ph7_expr_node *pNode)
  * closer that does not match the innermost bracket open before it. Deeper
  * than the stack kept, they are taken to pair.
  */
-static int ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose)
+PH7_PRIVATE int PH7_ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose)
 {
 	sxu32 aOpen[64];
 	sxi32 nOpen = 0;
