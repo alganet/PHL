@@ -6024,7 +6024,10 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			  * does anything that tests a nullsafe call and captures a value in one
 			  * condition. When the left operand is such a NEIGHBOUR the spine walk
 			  * below settles the target and asks the same question of it. */
-			 if( ExprChainHasNullsafe(apNode[iLeft]) ){
+			 if( ExprChainHasNullsafe(apNode[iLeft])
+			  /* (a CALL target is asked about first: `$a?->b() = 1` is php's
+			   * "Can't use method return value", GenStateWriteTargetCheck's) */
+			  && !(apNode[iLeft]->pOp && apNode[iLeft]->pOp->iOp == EXPR_OP_FUNC_CALL) ){
 				 rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
 					 "Can't use nullsafe operator in write context");
 				 if( rc != SXERR_ABORT ){
@@ -6085,6 +6088,19 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 /* The spine ends on the target php would take. A `?->` in ITS chain
 					  * is the write refusal the head of this function makes for a target
 					  * standing alone -- `$q && $a?->b = 1` is `$q && ($a?->b = 1)`. */
+					 if( ExprChainHasNullsafe(pParent->pRight)
+					  && pParent->pRight->pOp && pParent->pRight->pOp->iOp == EXPR_OP_FUNC_CALL ){
+						 /* ...asked about the call first, as php does (`$q && $a?->b() = 1`) */
+						 const ph7_expr_node *pCallee = pParent->pRight->pLeft;
+						 int bMethod = pCallee && pCallee->pOp
+							 && ( pCallee->pOp->iOp == EXPR_OP_ARROW || pCallee->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+							   || pCallee->pOp->iOp == EXPR_OP_DC )
+							 && (pCallee->iFlags & EXPR_NODE_PARENS) == 0;
+						 rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,bMethod
+							 ? "Can't use method return value in write context"
+							 : "Can't use function return value in write context");
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 if( ExprChainHasNullsafe(pParent->pRight) ){
 						 rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
 							 "Can't use nullsafe operator in write context");
