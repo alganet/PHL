@@ -5082,6 +5082,25 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
+			{
+				/* `#[A(...$a)]`: php's attribute compiler refuses an unpacking where an
+				 * argument opens, at the list's own level (a first-class callable
+				 * deeper, `strlen(...)`, is no argument of the attribute) */
+				SyToken *pArg;
+				sxi32 iLvl = 0;
+				for( pArg = &p[1] ; pArg < pClose ; pArg++ ){
+					if( pArg->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iLvl++;
+					}else if( pArg->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iLvl--;
+					}else if( iLvl == 0 && (pArg->nType & PH7_TK_ELLIPSIS)
+					 && (pArg == &p[1] || (pArg[-1].nType & PH7_TK_COMMA)) ){
+						rc = PH7_GenCompileError(pGen,E_ERROR,pArg->nLine,
+							"Cannot use unpacking in attribute argument list");
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+			}
 			p = &pClose[1];
 		}
 		if( p >= pEnd ){
