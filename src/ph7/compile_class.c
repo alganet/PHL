@@ -7374,6 +7374,11 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 		}
 		bMethodOnly = pIn == &pRef[1] && PH7_ReservedWordKind(pRef) != PH7_RSV_NONE;
 		if( TA_IS(pIn,"::") ){
+			if( bMethodOnly ){
+				/* `fn::f as g`: a reserved word is a method's name, never the class
+				 * a `::` qualifies -- php wants its `as` */
+				TA_FAIL(pIn,"\"as\"")
+			}
 			pIn++;
 			if( !TA_MWORD(pIn) ){
 				TA_FAIL(pIn,0)
@@ -7403,6 +7408,10 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 			for(;;){
 				if( !TA_WORD(pIn) && !(pIn < pEnd && (pIn->nType & PH7_TK_NSSEP)) ){
 					TA_FAIL(pIn,0)
+				}
+				if( TA_WORD(pIn) && PH7_ReservedWordKind(pIn) != PH7_RSV_NONE
+				 && !(&pIn[1] < pEnd && (pIn[1].nType & PH7_TK_NSSEP)) ){
+					TA_FAIL(pIn,0)   /* `insteadof fn`: a reserved word names no trait */
 				}
 				while( pIn < pEnd && (TA_WORD(pIn) || (pIn->nType & PH7_TK_NSSEP)) ){
 					pIn++;
