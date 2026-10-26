@@ -1454,6 +1454,7 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 {
 	ph7_expr_node *pBase = pTarget;
 	const char *zMsg = 0;
+	int bNotWritable = 0;   /* a verdict a list() element words php's own way */
 	sxi32 rc;
 	if( pTarget == 0 ){
 		return SXRET_OK;
@@ -1523,6 +1524,7 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		zMsg = (iCtx & PH7_WTC_REFSRC)
 			? "Cannot take reference of a nullsafe chain"
 			: "Can't use nullsafe operator in write context";
+		bNotWritable = (iCtx & PH7_WTC_REFSRC) == 0;
 	}else{
 		/* Walk to the base of the access chain; the links themselves are writable. */
 		while( pBase && pBase->pOp ){
@@ -1551,6 +1553,7 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		if( pBase->pOp == 0 ){
 			if( pBase->xCode != PH7_CompileVariable ){
 				zMsg = "Cannot use temporary expression in write context";
+				bNotWritable = 1;
 			}
 		}else if( pBase->pOp->iOp == EXPR_OP_FUNC_CALL ){
 			/* php refuses a write through the result of a call it SPECIALIZED into
@@ -1576,10 +1579,17 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		}else{
 			/* `new`, and every other computed base. */
 			zMsg = "Cannot use temporary expression in write context";
+			bNotWritable = 1;
 		}
 	}
 	if( zMsg == 0 ){
 		return SXRET_OK;
+	}
+	if( bNotWritable && (iCtx & PH7_WTC_LIST) ){
+		/* php's list() asks "is it a variable" of the whole element before it
+		 * compiles one: a temporary or nullsafe base never gets as far as its own
+		 * sentence (`[$a, [1][0]] =`, `[$a, $o?->p] =`); a call result does */
+		zMsg = "Assignments can only happen to writable values";
 	}
 	rc = PH7_GenCompileError(&(*pGen),E_ERROR,
 		pTarget->pStart ? pTarget->pStart->nLine : 0,"%s",zMsg);
