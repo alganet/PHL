@@ -1623,13 +1623,14 @@ Synchronize:
  * `=>` is php's error at what stands there, and a nested `list(...)` or a `&`
  * target is the list's own to judge when it compiles.
  */
-static int ExprNestedListTail(SyToken *pList,SyToken *pPieceEnd,SyToken **ppTail)
+static int ExprNestedListTail(SyToken *pList,SyToken *pPieceEnd,SyToken **ppTail,SyToken **ppClose)
 {
 	SyToken *pClose;
 	PH7_DelimitNestedTokens(&pList[2],pPieceEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
 	if( pClose >= pPieceEnd ){
 		return 0;
 	}
+	*ppClose = pClose;
 	/* the first token after the level's `)` inside the element, or the
 	 * element's own end when that is a `=>` (the level as a key) */
 	*ppTail = &pClose[1] < pPieceEnd ? &pClose[1]
@@ -1640,6 +1641,7 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 {
 	SyToken *p,*pPiece = pFrom;
 	SyToken *pTail = 0;   /* what follows a nested level inside its element */
+	SyToken *pInnerClose = 0;   /* ...and that level's `)` */
 	sxi32 nOpen = 0;
 	int bKeyed = 0;   /* the element read so far had its `=>` */
 	const char *zCloser = bShort ? "\"]\"" : "\")\"";   /* the list's own */
@@ -1679,14 +1681,22 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 			}
 		}else if( (pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST
 		       && &pPiece[1] < p && (pPiece[1].nType & PH7_TK_LPAREN)
-		       && ExprNestedListTail(pPiece,p,&pTail) && pTail
-		       && !( (pTail->nType & PH7_TK_OP) && pTail->pUserData
-		          && ((const ph7_expr_op *)pTail->pUserData)->iVmOp == PH7_OP_STORE ) ){
-			/* `list ( $a , list ( , $b ) $arr`: tokens after a nested level's
-			 * `)` (but an assignment to it) are php's error at the first,
-			 * wanting this list's closer -- and so is a `=>` making it a key */
-			rc = PH7_GenSyntaxError(&(*pGen),pTail,zCloser);
-			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		       && ExprNestedListTail(pPiece,p,&pTail,&pInnerClose) ){
+			/* a nested level is read first, for its own elements (`list ( , $b
+			 * = )`), then what follows its `)`: tokens there (but an assignment
+			 * to it) are php's error at the first, wanting this list's closer --
+			 * and so is a `=>` making it a key */
+			if( &pPiece[2] < pInnerClose ){
+				rc = ExprProbeListTargets(&(*pGen),&pPiece[2],pInnerClose,0);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+			if( pTail && !( (pTail->nType & PH7_TK_OP) && pTail->pUserData
+			   && ((const ph7_expr_op *)pTail->pUserData)->iVmOp == PH7_OP_STORE ) ){
+				rc = PH7_GenSyntaxError(&(*pGen),pTail,zCloser);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else if( (pPiece->nType & PH7_TK_AMPER) && &pPiece[1] < p
 		       && (pPiece[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece[1].pUserData) == PH7_TKWRD_LIST ){
 			/* `& list(...)`: a nested destructuring is no reference target */
