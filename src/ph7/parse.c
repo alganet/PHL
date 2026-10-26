@@ -4372,6 +4372,72 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
  * built here only when compiled, each is judged for its grammar alone first
  * (`match ($x) { 1, } 2`, `fn () {} : 1`). SXRET_OK when none of them spoke.
  */
+/*
+ * A paren closed among apNode[0..iUpTo) -- a group, or a call's arguments -- is
+ * read by php's parser whole, before anything after it: each is read for its
+ * syntax alone first (`( $c ? : ) ?? $e $d` is the group's `)`, `f( 1 + ) 2`
+ * the argument's). SXRET_OK when none of them spoke.
+ */
+static sxi32 ExprProbeParensBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
+{
+	sxi32 j,k,iDepth,rc;
+	for( j = 0 ; j < iUpTo ; ++j ){
+		const ph7_expr_node *pBy;
+		if( apNode[j] == 0 || apNode[j]->pEnd != &apNode[j]->pStart[1]
+		 || (apNode[j]->pStart->nType & PH7_TK_LPAREN) == 0 ){
+			continue;
+		}
+		pBy = j > 0 ? apNode[j-1] : 0;
+		for( iDepth = 0, k = j + 1 ; k < iUpTo ; ++k ){
+			if( apNode[k] && apNode[k]->pEnd == &apNode[k]->pStart[1] ){
+				if( apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					if( iDepth-- == 0 ){
+						break;
+					}
+				}
+			}
+		}
+		if( k >= iUpTo ){
+			return SXRET_OK;   /* not closed before: the level is still open */
+		}
+		if( &apNode[j]->pStart[1] < apNode[k]->pStart ){
+			if( pBy && ( (pBy->pOp == 0 && pBy->xCode)
+			   || (pBy->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ){
+				/* a call's arguments, each an expression of its own past a
+				 * named argument's label; `f(...)` is none */
+				SyToken *pA,*pPiece = &apNode[j]->pStart[1];
+				SyToken *pClose = apNode[k]->pStart;
+				sxi32 nLvl = 0;
+				rc = SXRET_OK;
+				for( pA = pPiece ; pA <= pClose && rc == SXRET_OK ; pA++ ){
+					if( pA < pClose && (pA->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) ){
+						nLvl++;
+					}else if( pA < pClose && (pA->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ){
+						nLvl--;
+					}else if( pA == pClose || (nLvl == 0 && (pA->nType & PH7_TK_COMMA)) ){
+						if( &pPiece[1] < pA && (pPiece->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+						 && (pPiece[1].nType & PH7_TK_COLON) ){
+							pPiece += 2;   /* `a: 1` */
+						}
+						if( pPiece < pA && !(&pPiece[1] == pA && (pPiece->nType & PH7_TK_ELLIPSIS)) ){
+							rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pA,"\")\"");
+						}
+						pPiece = &pA[1];
+					}
+				}
+			}else{
+				rc = PH7_GenProbeExprSyntax(&(*pGen),&apNode[j]->pStart[1],apNode[k]->pStart,0);
+			}
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		j = k;
+	}
+	return SXRET_OK;
+}
 PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
 {
 	sxi32 j,rc;
@@ -6380,6 +6446,9 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					}
 					if( iAdj >= 0 ){
 						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
+						if( rc == SXRET_OK ){
+							rc = ExprProbeParensBefore(&(*pGen),apSeen,iAdj);
+						}
 						if( rc == SXRET_OK ){
 							rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,zTail);
 						}
