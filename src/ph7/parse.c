@@ -6179,6 +6179,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				iStrayTerm = 1;
 				break;
 			}
+			if( (pGen->pIn->nType & PH7_TK_AMPER) && pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pGen->pIn[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA))
+			 && ExprInCallArguments(pGen,pGen->pIn) && !ExprAmpOpensReference(&(*pGen),pGen->pIn) ){
+				/* `f(& ...)`, `f(& a: 1)`: an argument opening on `&` is php's
+				 * error at the `&` before anything after it (call-time
+				 * pass-by-reference left its grammar in 5.4) */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprArgumentTail(&(*pGen),pGen->pIn));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( !bAfterMemberOp && !iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID))
 			 && ExprReservedWordIsStray(&(*pGen),pGen->pIn) ){
