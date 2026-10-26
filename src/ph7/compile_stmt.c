@@ -5232,6 +5232,17 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				}
 			}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_DSTR
 				|PH7_TK_SSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC|PH7_TK_NSSEP) ){
+				int iKind = PH7_ReservedWordKind(p);
+				if( iKind != PH7_RSV_NONE && !(p + 1 < pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+					if( iKind == PH7_RSV_STRAY ){
+						/* `declare(ticks = public 1)`: no value opens with the word */
+						return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
+					}
+					if( iKind == PH7_RSV_FUNC && !(p + 1 < pEnd && (p[1].nType & (PH7_TK_LPAREN|PH7_TK_AMPER))) ){
+						/* `declare(ticks = fn)`: a closure's `(` belongs after it */
+						return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p + 1 < pEnd ? &p[1] : 0,"\"(\""));
+					}
+				}
 				p++;
 				/* `A\B`, `A::B`, `C::class` */
 				while( p + 1 < pEnd && ((p->nType & PH7_TK_NSSEP)
