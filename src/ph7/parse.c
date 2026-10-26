@@ -4288,6 +4288,15 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 if( rc != SXRET_OK ){
 				 return rc;
 			 }
+			 if( apNode[iLeft + 1] && apNode[iLeft]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			  && (apNode[iLeft]->pStart[-1].nType & PH7_TK_OP) && apNode[iLeft]->pStart[-1].pUserData
+			  && ((const ph7_expr_op *)apNode[iLeft]->pStart[-1].pUserData)->iOp == EXPR_OP_DC
+			  && !( iCur < nToken && apNode[iCur] && PH7_ExprTokenInStream(pGen,&apNode[iCur]->pStart[1])
+			     && (apNode[iCur]->pStart[1].nType & PH7_TK_LPAREN) ) ){
+				 /* `C::{$k}`: the braces make the name a VALUE naming a constant,
+				  * where `C::$k` is a static property (`C::{$m}()` stays a method's) */
+				 apNode[iLeft + 1]->iFlags |= EXPR_NODE_BRACED;
+			 }
 		 }
 		 /* Drop the enclosing delimiters; the extraction set frees them. */
 		 apNode[iLeft] = 0;

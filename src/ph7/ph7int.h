@@ -1091,6 +1091,8 @@ struct ph7_expr_node
 #define EXPR_NODE_SPREAD      0x02 /* Argument unpacking: ...$expr */
 #define EXPR_NODE_NAMED_ARG   0x04 /* Named argument: name: $expr */
 #define EXPR_NODE_PARENS      0x08 /* Root of a parenthesized sub-expression */
+#define EXPR_NODE_BRACED      0x40 /* The name after `::` written in braces (`C::{$k}`, php 8.3): an
+                                    * expression whose VALUE names a class constant */
 #define EXPR_NODE_DROPPED     0x20 /* A comma whose RIGHT operand's answer is dropped too: the
                                     * comma list is a statement (a `for` init or step clause) */
 #define EXPR_NODE_FCC         0x10 /* First-class callable marker: a lone `...` as the

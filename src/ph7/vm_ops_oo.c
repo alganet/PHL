@@ -2955,6 +2955,31 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				 * a class that exists warns and then reports `Access to undeclared
 				 * static property C::$Array`. A `::` METHOD name is refused the same way
 				 * an instance one is -- once the class is known. */
+				if( !pInstr->p3 && pInstr->iP1 == 3 && (pTos->iFlags & MEMOBJ_STRING) == 0 ){
+					/* `C::{$k}` (php 8.3): the name a dynamic class-constant fetch
+					 * computed is used as it is, and only a string names one */
+					SyBlob sErrK;
+					const char *zType = PH7_MemObjTypeDump(pTos);
+					sxi32 rcK;
+					if( zType[0] == 'd' ){
+						zType = "float";   /* php's word for a double */
+					}
+					SyBlobInit(&sErrK,&pVm->sAllocator);
+					SyBlobFormat(&sErrK,"Cannot use value of type %s as class constant name",zType);
+					VmPopOperand(&pTos,1);
+					PH7_MemObjRelease(pTos);
+					MemObjSetType(pTos,MEMOBJ_NULL);
+					pTos->nIdx = SXU32_HIGH;
+					if( pThis ){
+						PH7_ClassInstanceUnref(pThis);
+						pThis = 0;
+					}
+					rcK = VmThrowFromVm(&(*pVm),"TypeError",(const char *)SyBlobData(&sErrK),SyBlobLength(&sErrK));
+					SyBlobRelease(&sErrK);
+					if( rcK == SXERR_ABORT ){ VM_EXIT_ABORT; }
+					rc = rcK;
+					PH7_THROW_ROUTE_MIDEXPR(rc)
+				}
 				if( !pInstr->p3 ){
 					if( pInstr->iP2 == PH7_MEMBER_METHOD ){
 						if( (pTos->iFlags & MEMOBJ_STRING) == 0 ){

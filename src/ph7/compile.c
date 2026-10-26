@@ -3501,12 +3501,20 @@ static sxi32 GenStateEmitExprCode(
 		}else if( iVmOp == PH7_OP_MEMBER){
 			/* Prevent constant expansion for member/property names.
 			 * The right child (member name) was just compiled — its LOADC
-			 * should not trigger constant lookup. */
+			 * should not trigger constant lookup. (`C::{K}` reads the constant K
+			 * itself: its value is the name.) */
+			int bBraced = pNode->pOp->iOp == EXPR_OP_DC && pNode->pRight
+				&& (pNode->pRight->iFlags & EXPR_NODE_BRACED);
 			pInstr = PH7_VmPeekInstr(pGen->pVm);
-			if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
+			if( pInstr && pInstr->iOp == PH7_OP_LOADC && !bBraced ){
 				pInstr->iP1 = 0;
 			}
-			if( pNode->pOp->iOp == EXPR_OP_DC /* '::' */){
+			if( bBraced ){
+				/* `C::{$k}` (php 8.3): the computed name stays on the stack, the
+				 * shape of `C::K`, and names a class constant -- one that must be a
+				 * string (iP1 == 3, OP_MEMBER) */
+				iP1 = 3;
+			}else if( pNode->pOp->iOp == EXPR_OP_DC /* '::' */){
 				/* Static member access,remember that */
 				iP1 = 1;
 				pInstr = PH7_VmPeekInstr(pGen->pVm);
