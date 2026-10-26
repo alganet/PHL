@@ -6373,10 +6373,17 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			}else while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
 				pGen->pIn++;
 			}
-			if( !bTerminated && bStmtWantsSemi && pGen->nErr < 1 && GenStateAtChunkEof(&(*pGen))
+			if( !bTerminated && bStmtWantsSemi
+			 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal))
+			 && GenStateAtChunkEof(&(*pGen))
 			 && pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
 				/* (GenStateAtChunkEof already answered no for a NULL token set.) */
-				/* Ran out of input with the statement still open. */
+				/* Ran out of input with the statement still open -- php's parse
+				 * error ahead of a compile fatal held from an earlier statement
+				 * (`yield 1; $v = 2` outside a function) */
+				if( pGen->bFatalHeld ){
+					pGen->bFatalArmed = 1;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),0,GenStateEofExpecting(pStmtStart,&pGen->pIn[-1]));
 				if( rc == SXERR_ABORT ){
 					break;
