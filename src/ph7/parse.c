@@ -5294,14 +5294,21 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				  * left operand is a (non-lvalue) binary/comparison/logical subtree, walk
 				  * its right spine down to the deepest modifiable lvalue and reparent the
 				  * assignment there, leaving the binary operator as the outer node.
-				  * Covers the very common `while (false !== $p = strpos(...))` idiom. */
-				 if( pSuppress == 0 && apNode[iLeft]->pOp && apNode[iLeft]->pRight ){
+				  * Covers the very common `while (false !== $p = strpos(...))` idiom.
+				  * A PARENTHESISED subtree is one operand to php (`($a + $b) = 1`,
+				  * `($a ?: $b) = 1`, `$a + ($b) = 1`): no spine runs through it. */
+				 if( pSuppress == 0 && apNode[iLeft]->pOp && apNode[iLeft]->pRight
+				  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
 					 ph7_expr_node *pHost = apNode[iLeft];
 					 ph7_expr_node *pParent = pHost;
 					 while( pParent->pRight && pParent->pRight->pOp && pParent->pRight->pRight
+						 && (pParent->pRight->iFlags & EXPR_NODE_PARENS) == 0
 						 && ExprIsAccessChainRoot(pParent->pRight) == FALSE
 						 && PH7_ExprIsModifiableValue(pParent->pRight) == FALSE ){
 						 pParent = pParent->pRight;
+					 }
+					 if( pParent->pRight && (pParent->pRight->iFlags & EXPR_NODE_PARENS) ){
+						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
 					 /* The spine ends on the target php would take. A `?->` in ITS chain
 					  * is the write refusal the head of this function makes for a target
