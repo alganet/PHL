@@ -208,6 +208,12 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						break; /* Unterminated string literal */
 					}
 					/* Fall through: consume the closing quote below */
+				}else if( d == '#' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '[' ){
+					/* An attribute nested in an argument (`#[A(#[B] static function () {})]`)
+					 * opens a group of its own, no comment */
+					nDepth++;
+					pStream->zText += 2;
+					continue;
 				}else if( d == '#' || (d == '/' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '/') ){
 					/* Inline comment inside the group */
 					while( pStream->zText < pStream->zEnd && pStream->zText[0] != '\n' ){
