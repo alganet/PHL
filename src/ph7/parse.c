@@ -699,6 +699,16 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				if( rc != SXRET_OK ){
 					return rc;
 				}
+				if( iAdj < 0 && ( i == 0 || ( apNode[i-1]->pOp && apNode[i-1]->pOp->iPrec != 2
+				 && (apNode[i-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+				 && !( (apNode[i-1]->pOp->iOp == EXPR_OP_INCR || apNode[i-1]->pOp->iOp == EXPR_OP_DECR)
+				    && i >= 2 && ( (apNode[i-2]->pOp == 0 && apNode[i-2]->xCode)
+				      || (apNode[i-2]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ) ) ) ){
+					/* where an operand was to start (`const A = : 1`), only a
+					 * position that may close at once names its closer */
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprNoNodeTail(pGen,apNode[i]->pStart,0));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),iAdj >= 0 ? apNode[iAdj]->pStart : apNode[i]->pStart,
 					(iAdj >= 0 && bInQuesty) ? 0 : ExprStrayCloser(pGen));
 				if( rc != SXERR_ABORT ){
