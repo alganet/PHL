@@ -3010,6 +3010,24 @@ static sxi32 GenStateEmitExprCode(
 			sxi32 iChildMask = GEN_ACCESS_NAME_MASK;
 			/* Recurse and generate bytecodes for array index */
 			apNode = (ph7_expr_node **)SySetBasePtr(&pNode->aNodeArgs);
+			if( SySetUsed(&pNode->aNodeArgs) == 1 && GenStateArgRunsCode(apNode[0])
+			 && GenStateNodeIsSimpleVar(pNode->pLeft)
+			 && (iFlags & (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_UNSET
+			              |EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET_BASE|EXPR_FLAG_MEMBER_WRITE
+			              |EXPR_FLAG_RMW_LOAD|EXPR_FLAG_QUIET_VAR|EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_DEFER_ARG
+			              |EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER|EXPR_FLAG_RETURN_REF)) == 0 ){
+				/* A subscript READ of a plain `$var` reads the variable at the fetch,
+				 * after an index that can run code (`$a[g()]` sees what g() stored in
+				 * $a, `$u[f()]` runs f() before `Undefined variable $u`): its load is
+				 * lifted past the index, as a binary operator's left one is (below) */
+				VmInstr *pLhsLoad = PH7_VmPeekInstr(pGen->pVm);
+				if( pLhsLoad && pLhsLoad->iOp == PH7_OP_LOAD
+				 && PH7_VmInstrLength(pGen->pVm) == nLhsFirst + 1 ){
+					sMovedLhs = *pLhsLoad;
+					(void)PH7_VmPopInstr(pGen->pVm);
+					bMoveLhs = 1;
+				}
+			}
 			for( n = 0 ; n < (sxi32)SySetUsed(&pNode->aNodeArgs) ; ++n ){
 				sxu32 nIdxNsBase = SySetUsed(&pGen->aNullsafeJmp);
 				rc = GenStateEmitExprCode(&(*pGen),apNode[n],iFlags&iChildMask);
