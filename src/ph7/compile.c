@@ -1491,6 +1491,12 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		 * (`Unsupported operand types: C + int`, `Cannot increment C`) -- which
 		 * this engine already words for any other object. */
 		zMsg = (iCtx & PH7_WTC_UNSET) ? "Cannot unset $this" : "Cannot re-assign $this";
+	}else if( pTarget->pOp && pTarget->pOp->iOp == EXPR_OP_FUNC_CALL && (iCtx & PH7_WTC_REFSRC)
+	       && SySetUsed(&pTarget->aNodeArgs) == 1
+	       && ((*(ph7_expr_node **)SySetBasePtr(&pTarget->aNodeArgs))->iFlags & EXPR_NODE_FCC) ){
+		/* `$f = &strlen(...)`: php compiles a first-class callable as a built-in's
+		 * result, which no reference is taken of */
+		zMsg = "Cannot use result of built-in function in write context";
 	}else if( pTarget->pOp && pTarget->pOp->iOp == EXPR_OP_FUNC_CALL
 	       && (iCtx & PH7_WTC_REFSRC) == 0 ){
 		/* The target is the call itself (`f() = 5`, `f()++`, `unset(f())`,
