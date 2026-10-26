@@ -3781,6 +3781,14 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
 				}
 			}
+			if( pIn < pEnd && (pIn->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && pIn > pBody ){
+				/* a closer ending the body: what stands before it is read first
+				 * (`get => $this -> }` wants the member's name there) */
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pBody,pIn,0);
+				if( rc != SXRET_OK ){
+					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+				}
+			}
 			if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 || pIn == pBody || iNest > 0 ){
 				pErr = pIn;
 				goto Syntax;
