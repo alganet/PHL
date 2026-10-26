@@ -393,6 +393,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
+static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int bComma);
@@ -880,7 +881,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,ExprTokenEndsOperand(&pStop[-1])
+		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,(ExprTokenEndsOperand(&pStop[-1])
+			   && !ExprYieldFromAt(pGen,&pStop[-1]))   /* `yield from` still wants its operand */
 			|| ( (pStop[-1].nType & PH7_TK_OP) && pStop[-1].pUserData   /* a postfix `++`/`--` */
 			  && ( ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_INCR
 			    || ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_DECR )
@@ -1954,6 +1956,13 @@ static int ExprAtArgumentStart(ph7_gen_state *pGen,const SyToken *pTok)
  * operator it still wants an argument, and names no tail.
  */
 /* Does pTok END an operand: a name or variable, a literal, a closing bracket? */
+/* Whether pTok is the `from` of a `yield from`, one token to php's scanner. */
+static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	return pTok->sData.nByte == sizeof("from")-1 && SyStrnicmp(pTok->sData.zString,"from",sizeof("from")-1) == 0
+		&& pGen->pTokenSet && pTok > (const SyToken *)SySetBasePtr(pGen->pTokenSet)
+		&& (pTok[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_YIELD;
+}
 static int ExprTokenEndsOperand(const SyToken *pTok)
 {
 	return (pTok->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
@@ -1995,7 +2004,8 @@ static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok)
 		return 0;
 	}
 	pPrev = &pTok[-1];
-	if( (pPrev->nType & PH7_TK_COMMA) == 0 && !ExprTokenEndsOperand(pPrev) ){
+	if( (pPrev->nType & PH7_TK_COMMA) == 0 && (!ExprTokenEndsOperand(pPrev) || ExprYieldFromAt(pGen,pPrev))
+	 && PH7_ReservedWordKind(pPrev) != PH7_RSV_OPERAND ){   /* a bare `yield`, `exit` is one */
 		return 0;
 	}
 	/* isset()'s list is not a call's, but php's parser wants its `)` the same way */
@@ -2085,7 +2095,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				zWant = "\")\"";   /* after a parameter (`[fn ($a ;`) */
 			}else if( (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && PH7_ReservedWordKind(&pCur[-1]) != PH7_RSV_NONE
 			 && (pCur[-2].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,&pCur[-1]) ){
-				zWant = "\":\"";
+				/* (a bare `yield`/`exit` or a magic constant is an argument whole) */
+				zWant = ( PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_OPERAND
+				       || PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_MAGIC ) ? "\")\"" : "\":\"";
 			}
 			if( zWant ){
 				rc = PH7_GenSyntaxError(pGen,pCur,zWant);
@@ -2193,7 +2205,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			/* A list's own level -- this one, or an `array(`/`list(`/`[` inside
 			 * it: an element, a comma or nothing read so far leaves php wanting
 			 * the closer. */
-			if( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA)) || ExprTokenEndsOperand(&pCur[-1]) ){
+			if( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA))
+			 || (ExprTokenEndsOperand(&pCur[-1]) && !ExprYieldFromAt(pGen,&pCur[-1]))
+			 || PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_OPERAND ){   /* a bare `yield`, `exit` */
 				zTail = aNest[nNest-1] == '[' ? "\"]\"" : "\")\"";
 			}
 		}else{
