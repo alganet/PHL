@@ -5767,11 +5767,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			}
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
-			   || ( (pGen->pIn->nType & PH7_TK_LPAREN) && (pGen->pIn[-1].nType & PH7_TK_NUM) )
+			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && (pGen->pIn[-1].nType & PH7_TK_NUM) )
 			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
 			     && pPrev && pPrev->pOp && (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR) ) ) ){
 				/* After an operand a `...` spreads nothing (`$a ...`), and a number
-				 * is no callee (`2 (`), nor an increment's result a container or a
+				 * is no callee nor container (`2 (`, `1 [ , 2]`), nor an increment's result a container or a
 				 * callee (`$i++[0]`, `$i++(0)`): php's parser stops on the token */
 				pStray = pGen->pIn;
 				iStrayTerm = 1;
