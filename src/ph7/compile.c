@@ -6144,6 +6144,24 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	sxu32 nKw;
 	if( iFlags & PH7_COMPILE_BARE_BODY ){
 		int bDecl = 0;
+		if( (pIn->nType & PH7_TK_CCB) && pGen->pTokenSet ){
+			/* `{ if ($x) echo 1; else }`: a `}` that closes a brace opened before
+			 * it ends no statement, and php's parser names it where the body
+			 * should start (one with nothing to close is its scanner's) */
+			const SyToken *p;
+			sxi32 nDepth = 0;
+			for( p = (const SyToken *)SySetBasePtr(pGen->pTokenSet) ; p < pIn ; p++ ){
+				if( p->nType & PH7_TK_OCB ){
+					nDepth++;
+				}else if( p->nType & PH7_TK_CCB ){
+					nDepth--;
+				}
+			}
+			if( nDepth > 0 ){
+				*pRc = PH7_GenSyntaxError(pGen,pIn,0);
+				return 1;
+			}
+		}
 		if( pIn->nType & PH7_TK_KEYWORD ){
 			nKw = (sxu32)SX_PTR_TO_INT(pIn->pUserData);
 			if( nKw == PH7_TKWRD_FUNCTION ){
