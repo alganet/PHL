@@ -5312,17 +5312,32 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
  */
 PH7_PRIVATE sxi32 GenStateConsumeAttrs(ph7_gen_state *pGen,SySet *pOut)
 {
-	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aPendingAttrs);
+	SySet aMine;
+	ph7_trivia *aT;
 	sxu32 n;
-	sxi32 rc;
+	sxi32 rc = SXRET_OK;
+	if( SySetUsed(&pGen->aPendingAttrs) < 1 ){
+		return SXRET_OK;
+	}
+	/* The groups are this declaration's alone: take them off the pending list
+	 * BEFORE compiling them, or a closure in their own arguments
+	 * (`#[A(function () {})]`) took them as ITS attributes and compiled them
+	 * again, without end -- a stack overflow. */
+	SySetInit(&aMine,&pGen->pVm->sAllocator,sizeof(ph7_trivia));
+	aT = (ph7_trivia *)SySetBasePtr(&pGen->aPendingAttrs);
 	for( n = 0 ; n < SySetUsed(&pGen->aPendingAttrs) ; n++ ){
-		rc = GenStateCompileAttrSpan(&(*pGen),&aT[n],pOut);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
-		}
+		SySetPut(&aMine,(const void *)&aT[n]);
 	}
 	SySetReset(&pGen->aPendingAttrs);
-	return SXRET_OK;
+	aT = (ph7_trivia *)SySetBasePtr(&aMine);
+	for( n = 0 ; n < SySetUsed(&aMine) ; n++ ){
+		rc = GenStateCompileAttrSpan(&(*pGen),&aT[n],pOut);
+		if( rc == SXERR_ABORT ){
+			break;
+		}
+	}
+	SySetRelease(&aMine);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 }
 /*
  * Compile the attribute groups keyed to the given token (a parameter's
