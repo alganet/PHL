@@ -2242,6 +2242,18 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				break;
 			}
 		}
+		if( (pCur->nType & PH7_TK_COMMA) && nNest > 1 && aNest[nNest-1] == '(' ){
+			/* A comma directly in a grouping paren nested in the literal (`[ ( $a
+			 * , 1`): no callee before its `(`, and php's parser names the comma */
+			const SyToken *pPrev = &apNestOpen[nNest-1][-1];
+			if( (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR
+			                     |PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_DOLLAR)) == 0
+			 || ((pPrev->nType & PH7_TK_OP) && (pPrev->nType & (PH7_TK_RPAREN|PH7_TK_CSB)) == 0
+			    && (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0) ){
+				rc = PH7_GenSyntaxError(pGen,pCur,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
