@@ -4838,17 +4838,9 @@ PH7_PRIVATE int PH7_IsClassNameToken(const SyToken *pTok)
 		 * They reach here carrying both flags, and were accepted as names. */
 		return 0;
 	}
-	{
-		/* Two more php keywords that PHL treats as context-sensitive identifiers. */
-		static const char *const azNo[] = { "callable", "readonly" };
-		sxu32 i;
-		for( i = 0 ; i < SX_ARRAYSIZE(azNo) ; ++i ){
-			if( GenStateNameIs(&pTok->sData,azNo[i]) ){
-				return 0;
-			}
-		}
-	}
-	return 1;
+	/* The words php reserves that PHL lexes as identifiers: `callable`,
+	 * `readonly`, `__halt_compiler`, the magic constants. */
+	return PH7_ReservedWordKind(pTok) == PH7_RSV_NONE;
 }
 /*
  * php's zend_is_reserved_class_name: a word its scanner DOES hand over as an
@@ -8166,6 +8158,12 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			zLow[n] = (char)SyToLower(pTok->sData.zString[n]);
 		}
 		SyStringInitFromBuf(&sLow,zLow,n);
+		if( PH7_ReservedWordKind(pTok) == PH7_RSV_MAGIC ){
+			/* a magic constant's grammar name is upper case (`__LINE__`) */
+			for( n = 0 ; n < sLow.nByte ; ++n ){
+				zLow[n] = (char)SyToUpper(zLow[n]);
+			}
+		}
 		if( n == sizeof("die")-1 && SyMemcmp(zLow,"die",n) == 0 ){
 			SyStringInitFromBuf(&sLow,"exit",sizeof("exit")-1);   /* one token, T_EXIT */
 		}

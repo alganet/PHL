@@ -126,8 +126,10 @@ Loop:
 	 * names and the scope words. The word OPERATORS (`and`, `or`, `xor`, `new`,
 	 * `clone`, `instanceof`) are reserved too — the lexer types those ID|OP rather
 	 * than KEYWORD, which is why the test reads both bits. */
-	if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_OP))
-	 && !GenStateConstNameKeywordOk(pName) ){
+	if( ( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_OP)) && !GenStateConstNameKeywordOk(pName) )
+	 || ( (pGen->pIn->nType & PH7_TK_ID) && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE ) ){
+		/* (`callable`, `readonly`, `__halt_compiler` and the magic constants are
+		 * reserved words this lexer reads as identifiers) */
 		rc = PH7_GenSyntaxError(pGen,pGen->pIn,"identifier");
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -4676,6 +4678,10 @@ static SyToken * GenStateCollectNsPath(ph7_gen_state *pGen,SyBlob *pOut)
 				&& GenStateTokensGlued(pGen->pIn,&pGen->pIn[1])) ){
 				break;
 			}
+		}else if( PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE && !bAfterSep
+		 && !(pGen->pIn + 1 < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)
+			&& GenStateTokensGlued(pGen->pIn,&pGen->pIn[1])) ){
+			break;   /* the reserved words this lexer reads as names: `use new;` */
 		}
 		pLast = pGen->pIn;
 		if( SyBlobLength(pOut) > 0 ){
@@ -4730,26 +4736,14 @@ static int GenStateUseRejectNsRelName(ph7_gen_state *pGen,sxu32 nLine,const char
 /*
  * TRUE when pTok is a PHL IDENTIFIER that php's lexer nevertheless reserves. The
  * alpha operators (`and`, `or`, `xor`, `new`, `clone`, `instanceof`) reach the
- * parser here as PH7_TK_ID|PH7_TK_OP, and `readonly`/`callable` are
- * context-sensitive identifiers — php has a real token for every one of them, so
- * none may stand where its grammar asks for a T_STRING.
+ * parser here as PH7_TK_ID|PH7_TK_OP, and `readonly`/`callable`,
+ * `__halt_compiler` and the magic constants as identifiers — php has a real
+ * token for every one of them, so none may stand where its grammar asks for a
+ * T_STRING.
  */
 static int GenStateIdIsPhpKeyword(SyToken *pTok)
 {
-	static const char *azWords[] = {
-		"and","or","xor","new","clone","instanceof","readonly","callable"
-	};
-	sxu32 i;
-	if( (pTok->nType & PH7_TK_ID) == 0 ){
-		return 0;
-	}
-	for( i = 0 ; i < SX_ARRAYSIZE(azWords) ; i++ ){
-		sxu32 n = (sxu32)SyStrlen(azWords[i]);
-		if( pTok->sData.nByte == n && SyStrnicmp(pTok->sData.zString,azWords[i],n) == 0 ){
-			return 1;
-		}
-	}
-	return 0;
+	return (pTok->nType & PH7_TK_ID) && PH7_ReservedWordKind(pTok) != PH7_RSV_NONE;
 }
 /*
  * Consume the optional `as Alias` clause, leaving *pAlias untouched when absent.
@@ -4785,33 +4779,9 @@ static int GenStateCollectImportAlias(ph7_gen_state *pGen,SyString *pAlias,sxi32
 			pGen->pIn++;
 			return 0;
 		}
-		{
-			/* php prints a reserved word LOWER-CASED in this message, whatever the
-			 * source spelled: `use A\Q as Default;` reads `unexpected token
-			 * "default"`. Longest reserved word here is `include_once` (12). */
-			char zLower[16];
-			SyString sTok = pGen->pIn->sData;
-			sxu32 i;
-			int bKeyword = ( (pGen->pIn->nType & PH7_TK_KEYWORD) != 0
-				|| GenStateIdIsPhpKeyword(pGen->pIn) );
-			int bWord = ( (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
-				&& sTok.nByte <= sizeof(zLower) );
-			for( i = 0 ; bWord && i < sTok.nByte ; i++ ){
-				unsigned char c = (unsigned char)sTok.zString[i];
-				zLower[i] = (char)((c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c);
-			}
-			if( bWord ){
-				SyStringInitFromBuf(&sTok,zLower,sTok.nByte);
-			}
-			/* `die` and `exit` are the same token to php, and it names it `exit`. */
-			if( bWord && sTok.nByte == 3 && SyMemcmp(sTok.zString,"die",3) == 0 ){
-				SyStringInitFromBuf(&sTok,"exit",sizeof("exit")-1);
-			}
-			*pRc = bKeyword
-				? PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine,
-					"syntax error, unexpected token \"%z\", expecting identifier",&sTok)
-				: PH7_GenSyntaxError(&(*pGen),pGen->pIn,"identifier");
-		}
+		/* a reserved word by its grammar name, whatever the source spelled:
+		 * `use A\Q as Default;` reads `unexpected token "default"` */
+		*pRc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"identifier");
 		return 1;
 	}
 	return 0;

@@ -1778,6 +1778,9 @@ static const struct {
 	{ "throw", PH7_RSV_PREFIX },
 	{ "static", PH7_RSV_STATIC },
 	{ "exit", PH7_RSV_OPERAND }, { "die", PH7_RSV_OPERAND }, { "yield", PH7_RSV_OPERAND },
+	{ "__line__", PH7_RSV_MAGIC }, { "__file__", PH7_RSV_MAGIC }, { "__dir__", PH7_RSV_MAGIC },
+	{ "__function__", PH7_RSV_MAGIC }, { "__class__", PH7_RSV_MAGIC }, { "__method__", PH7_RSV_MAGIC },
+	{ "__namespace__", PH7_RSV_MAGIC }, { "__trait__", PH7_RSV_MAGIC }, { "__property__", PH7_RSV_MAGIC },
 };
 PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok)
 {
@@ -2382,7 +2385,7 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 	const char *zWant = 0;
 	int iKind = PH7_ReservedWordKind(pCur);
 	int bOk;
-	if( iKind == PH7_RSV_NONE || iKind == PH7_RSV_OPERAND ){
+	if( iKind == PH7_RSV_NONE || iKind == PH7_RSV_OPERAND || iKind == PH7_RSV_MAGIC ){
 		return SXRET_OK;
 	}
 	if( pNext && (pNext->nType & PH7_TK_NSSEP) ){

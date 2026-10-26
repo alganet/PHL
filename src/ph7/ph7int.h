@@ -8004,6 +8004,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc);
 #define PH7_RSV_PREFIX  5  /* takes an operand on its right */
 #define PH7_RSV_STATIC  6  /* static: '::', `new static`, a static closure */
 #define PH7_RSV_OPERAND 7  /* exit / die / yield: an operand of its own */
+#define PH7_RSV_MAGIC   8  /* __LINE__, __CLASS__...: a constant of its own, never a name */
 PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr_node **ppRoot);
 PH7_PRIVATE int PH7_ExprContainsNullsafe(ph7_expr_node *pNode);
