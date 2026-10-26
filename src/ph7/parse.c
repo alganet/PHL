@@ -6451,7 +6451,8 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 		ph7_expr_node *pPrev = 0;
 		while( pGen->pIn < pGen->pEnd ){
 			if( bAfterMemberOp && pPrev && pPrev->pOp
-			 && (pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW)
+			 && (pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+			   || pPrev->pOp->iOp == EXPR_OP_DC)
 			 && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0
 			 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			 && ( ExprTokenEndsOperand(&pPrev->pStart[-1])
@@ -6460,7 +6461,8 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * name opens, and php's parser names the token in its place before
 				 * reading on (an operator with no object before it, `f( -> , 1)`, is
 				 * the error itself, named later) */
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"identifier or variable or \"{\" or \"$\"");
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,pPrev->pOp->iOp == EXPR_OP_DC ? 0
+					: "identifier or variable or \"{\" or \"$\"");   /* (`::` names it bare: `Cls :: 1 sm`) */
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( !bAfterMemberOp && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_ARRAY_OP)) ){
