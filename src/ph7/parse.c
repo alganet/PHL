@@ -3200,6 +3200,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( (pCur[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pCur[-1]) ){
+			/* `f( A :: ... )`: a member's name belongs there, and php names the
+			 * `...` standing in its place */
+			rc = PH7_GenSyntaxError(pGen,pCur,pCur[-1].sData.zString[0] == ':' ? 0
+				: "identifier or variable or \"{\" or \"$\"");
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN)
 		 && !(pCur[-1].nType & PH7_TK_LPAREN) ){
 			/* `f(1, ...)`, `f(a: ...)`: only a lone `...` makes a first-class
