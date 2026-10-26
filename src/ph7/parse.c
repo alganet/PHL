@@ -400,6 +400,7 @@ static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToke
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
+static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -1254,6 +1255,15 @@ static sxi32 ExprAssembleAnnonClass(ph7_gen_state *pGen,SyToken **ppCur,SyToken 
 					}
 					break;
 				}
+			}
+			if( pScan >= pEnd ){
+				/* ...or on the statement's end (`new class ( 1 ;`): the list's own
+				 * walk names that, with what its innermost bracket wanted */
+				rc = pEnd == pArgs
+					? PH7_GenSyntaxError(&(*pGen),PH7_ExprTokenInStream(pGen,pEnd),0)   /* `new class ( ;` */
+					: ExprUnterminatedList(&(*pGen),&pArgs[-1]);
+				*ppCur = pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
 	}
