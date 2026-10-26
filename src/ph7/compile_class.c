@@ -2297,8 +2297,15 @@ static sxi32 GenStateJudgeMethodDecl(ph7_gen_state *pGen,ph7_class *pClass,ph7_c
 				"%s function %z::%z() cannot contain body",zKind,&pClass->sDisp,pName);
 		}
 	}else if( !bHasBody ){
-		return PH7_GenCompileError(pGen,E_ERROR,nLine,
+		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 			"Non-abstract method %z::%z() must contain body",&pClass->sDisp,pName);
+		if( pGen->bFatalHeld ){
+			/* The header ended on its `;` in step with php's grammar: what the
+			 * class body's parse says next (`function f() ; :`) is php's answer
+			 * ahead of this compile fatal */
+			pGen->bFatalArmed = 1;
+		}
+		return rc;
 	}
 	return SXRET_OK;
 }
