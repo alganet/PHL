@@ -5790,14 +5790,23 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"{\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	if( pFqScope && PH7_GenFqScopeWordRefused(pGen,pFqScope,pEnd,&rc) ){
-		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-	}
-	if( bScopeWord ){
+	if( pFqScope ){
+		PH7_GenFqScopeWordRefused(pGen,pFqScope,pEnd,&rc);
+	}else if( bScopeWord ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,pKw->nLine,"Bad class name in the catch statement");
-		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}else{
+		return SXRET_OK;
 	}
-	return SXRET_OK;
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( pGen->bFatalHeld ){
+		/* php's refusal once the file parsed: the clause is well formed, so it is
+		 * read on, and a syntax error after it is php's answer instead */
+		pGen->bFatalArmed = 1;
+		return SXRET_OK;
+	}
+	return SXERR_SYNTAX;
 }
 static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *pCatch)
 {
