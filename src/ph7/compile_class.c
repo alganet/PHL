@@ -3245,10 +3245,12 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 		bOwed = 1;
 	}
 	for( ;; ){
+		int bGroupPart = 0;
 		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
 			/* A DNF group, `(A&B)`: two names or more joined by `&`, as the type
 			 * parser reads it (`public ( set ) int` is one name alone) */
 			int nMembers = 0;
+			bGroupPart = 1;
 			p++;
 			for( ;; ){
 				if( p < pEnd && (p->nType & PH7_TK_NSSEP) ){ p++; }
@@ -3285,6 +3287,11 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 			break;   /* no type part here: owed if `?`/`|`/`&` asked for one */
 		}
 		bOwed = 0;
+		if( p < pEnd && (p->nType & PH7_TK_AMPER) && &p[1] < pEnd && (p[1].nType & (PH7_TK_DOLLAR|PH7_TK_ELLIPSIS)) ){
+			/* php's by-reference `&` (one token with the `$` after it): no
+			 * property is one, and after a group only a `|` goes on */
+			return GenStateBodySyntaxError(pGen,p,bGroupPart ? "\"|\"" : "variable");
+		}
 		if( p < pEnd && ( ((p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '|')
 		               || (p->nType & PH7_TK_AMPER) ) ){
 			p++;
