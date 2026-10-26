@@ -477,6 +477,29 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					rc = PH7_GenSyntaxError(pGen,pIn < pEnd ? pIn : pEnd,0);
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
+				{
+					/* A `;` in the value outside a closure's braces (`$a = 1 ; 2`,
+					 * `$a = ;`): php's parser stops on it -- what stands before it is
+					 * read first, a whole value wanting the list's `)` */
+					SyToken *pSemi;
+					sxi32 nBr = 0;
+					for( pSemi = pIn ; pSemi < pDefend ; pSemi++ ){
+						if( pSemi->nType & PH7_TK_OCB ){
+							nBr++;
+						}else if( (pSemi->nType & PH7_TK_CCB) && nBr > 0 ){
+							nBr--;
+						}else if( nBr == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+							break;
+						}
+					}
+					if( pSemi < pDefend ){
+						rc = pSemi > pIn ? PH7_GenProbeExprSyntax(&(*pGen),pIn,pSemi,0) : SXRET_OK;
+						if( rc == SXRET_OK ){
+							rc = PH7_GenSyntaxError(pGen,pSemi,pSemi > pIn ? "\")\"" : 0);
+						}
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
 				/* Process default value */
 				rc = GenStateProcessArgValue(&(*pGen),&sArg,pIn,pDefend);
 				if( rc != SXRET_OK ){
