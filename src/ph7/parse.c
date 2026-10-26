@@ -1539,6 +1539,7 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 {
 	SyToken *p,*pPiece = pFrom;
 	sxi32 nOpen = 0;
+	int bKeyed = 0;   /* the element read so far had its `=>` */
 	sxi32 rc;
 	for( p = pFrom ; p <= pUpTo ; p++ ){
 		if( p < pUpTo && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) ){
@@ -1551,6 +1552,22 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 		}
 		if( p < pUpTo && (nOpen != 0 || (p->nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP)) == 0) ){
 			continue;
+		}
+		if( p < pUpTo && (p->nType & PH7_TK_ARRAY_OP) && bKeyed ){
+			/* a second `=>` in one element (`"k" => $d =>`), once what stands
+			 * before it has read */
+			if( pPiece < p && !( (pPiece->nType & PH7_TK_AMPER)
+			 || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,"\")\"");
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+			rc = PH7_GenSyntaxError(&(*pGen),p,"\")\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( p < pUpTo ){
+			bKeyed = (p->nType & PH7_TK_ARRAY_OP) != 0;
 		}
 		if( pPiece == p ){
 			if( pPiece > pFrom && (pPiece[-1].nType & PH7_TK_ARRAY_OP) ){
