@@ -1097,12 +1097,20 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 				int bClosed = 0;
 				/* What php wanted where it stopped: a variable or `&` before the first
 				 * entry, a variable after an `&`, and `)` after an entry or a comma
-				 * (a trailing comma is allowed). The empty list is the compiler's to
-				 * refuse. */
+				 * (a trailing comma is allowed) -- the `)` itself where the list ends
+				 * empty or on an `&`. */
 				int iAt = 0, bAmp = 0;
 				const char *zWant = "\")\"";
 				while( pUse < pEnd ){
-					if( pUse->nType & PH7_TK_RPAREN ){ bClosed = 1; break; }
+					if( pUse->nType & PH7_TK_RPAREN ){
+						/* (named before anything after it: `use ( & ) $y {`) */
+						if( bAmp || iAt == 0 ){
+							zWant = bAmp ? "variable" : "variable or \"&\" or token \"&\"";
+							break;
+						}
+						bClosed = 1;
+						break;
+					}
 					if( iAt == 2 ){
 						if( pUse->nType & PH7_TK_COMMA ){ iAt = 1; pUse++; continue; }
 						break;
