@@ -4389,8 +4389,21 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 				pGen->bRetNotVar = (sxi8)!GenStateNodeIsRefSource(pRoot);
 				iFlags |= pGen->bRetNotVar ? EXPR_FLAG_RDONLY_LOAD
 				                           : (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
+				if( !pGen->bRetNotVar && pRoot->pOp
+				 && ( pRoot->pOp->iOp == EXPR_OP_SUBSCRIPT || pRoot->pOp->iOp == EXPR_OP_ARROW
+				   || pRoot->pOp->iOp == EXPR_OP_NULLSAFE_ARROW || pRoot->pOp->iOp == EXPR_OP_DC ) ){
+					/* ...and in write context php refuses a chain a reference cannot
+					 * be taken through (`return C[3];`, `yield (new A)->p;`,
+					 * `return $a?->b;`), as it does an `=&` source */
+					sxi32 rcW = GenStateWriteTargetCheck(&(*pGen),pRoot,PH7_WTC_REFSRC);
+					if( rcW != SXRET_OK ){
+						rc = rcW == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
+					}
+				}
 			}
-			if( rc != SXERR_ABORT ){
+			if( rc == SXERR_INVALID ){
+				/* refused above: nothing to emit */
+			}else if( rc != SXERR_ABORT ){
 				/* Generate code for the given tree */
 				rc = GenStateEmitExprCode(&(*pGen),pRoot,iFlags);
 				/* Patch any unresolved nullsafe jumps emitted by this
