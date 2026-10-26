@@ -4645,6 +4645,13 @@ static sxi32 ExprProbeParensBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sx
 						if( &pPiece[1] < pA && (pPiece->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 						 && (pPiece[1].nType & PH7_TK_COLON) ){
 							pPiece += 2;   /* `a: 1` */
+							if( pPiece == pA ){
+								/* `g ( c : )`: the label's value is missing, and php
+								 * names what stands in its place */
+								rc = PH7_GenSyntaxError(&(*pGen),pA,0);
+								rc = rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								break;
+							}
 						}
 						if( pPiece < pA && !(&pPiece[1] == pA && (pPiece->nType & PH7_TK_ELLIPSIS)) ){
 							rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pA,"\")\"");
