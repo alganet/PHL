@@ -1914,8 +1914,23 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 				}
 				return 1;
 			}
-			if( pPrev->nType & (PH7_TK_CSB|PH7_TK_CCB) ){
+			if( pPrev->nType & PH7_TK_CSB ){
 				return 1;
+			}
+			if( pPrev->nType & PH7_TK_CCB ){
+				/* a `}` is a callee only closing a braced name (`$o->{$m}(`, `${$f}(`):
+				 * after a block, a closure's or a match's body the `(` opens a group */
+				const SyToken *pOpen;
+				sxi32 iBack = 0;
+				for( pOpen = &pPrev[-1] ; pOpen >= pBase ; pOpen-- ){
+					if( pOpen->nType & PH7_TK_CCB ){
+						iBack++;
+					}else if( (pOpen->nType & PH7_TK_OCB) && iBack-- == 0 ){
+						break;
+					}
+				}
+				return pOpen > pBase && ( (pOpen[-1].nType & PH7_TK_DOLLAR)
+					|| ((pOpen[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pOpen[-1])) );
 			}
 			if( pPrev > pBase && (pPrev[-1].nType & PH7_TK_DOLLAR) ){
 				return 1;   /* `$fn(`, `$list(`: a variable's name, whatever its word */
