@@ -3198,7 +3198,20 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		       && pCur[-1].pUserData
 		       && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
 		         || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
-			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
+			SyToken *pBad = pCur;
+			const char *zTail = ExprStrayWordTail(pGen,pCur);
+			if( pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+			 && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_NEW
+			   || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_CLONE )
+			 && ExprTokenEndsOperand(&pCur[-2]) && (pCur[-2].nType & PH7_TK_KEYWORD) == 0
+			 && ( (pCur[-2].nType & PH7_TK_OP) == 0 || (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ){
+				/* `$a new = 1`: a `new` (or `clone`) right after an operand is
+				 * php's error itself, before the operator after it */
+				pBad = &pCur[-1];
+				zTail = ExprNoNodeTail(pGen,pBad,1);
+			}
+			rc = PH7_GenSyntaxError(pGen,pBad,zTail);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
