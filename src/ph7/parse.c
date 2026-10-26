@@ -4358,7 +4358,19 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
 {
 	sxi32 j,rc;
+	const SyToken *apOpen[32];   /* brackets open before apNode[j] */
+	sxi32 iDepth = 0;
 	for( j = 0 ; j < iUpTo ; ++j ){
+		if( apNode[j] && apNode[j]->pEnd == &apNode[j]->pStart[1] ){
+			if( apNode[j]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+				if( iDepth < (sxi32)SX_ARRAYSIZE(apOpen) ){
+					apOpen[iDepth] = apNode[j]->pStart;
+				}
+				iDepth++;
+			}else if( (apNode[j]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && iDepth > 0 ){
+				iDepth--;
+			}
+		}
 		if( apNode[j] && apNode[j]->pOp == 0
 		 && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
 		   || apNode[j]->xCode == PH7_CompileAnnonClass || apNode[j]->xCode == PH7_CompileArrowFunc
@@ -4367,7 +4379,25 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 		  * `match ($y) { 1 ) , 2 => 3 }`) */
 		 && !(apNode[j]->pEnd > apNode[j]->pStart
 		      && PH7_ExprSpanCrossesBrackets(apNode[j]->pStart,&apNode[j]->pEnd[-1])) ){
-			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
+			/* (an arrow function's body runs to the clause's end at the
+			 * expression's own level: `echo fn() => a $n )` wants the echo's
+			 * "," or ";") */
+			const char *zCloser = 0;
+			if( apNode[j]->xCode == PH7_CompileArrowFunc ){
+				if( iDepth == 0 ){
+					zCloser = pGen->zClauseCloser;
+				}else if( iDepth <= (sxi32)SX_ARRAYSIZE(apOpen) ){
+					/* ...or the bracket it stands in: a call's or a subscript's */
+					const SyToken *pOpen = apOpen[iDepth-1];
+					if( pOpen->nType & PH7_TK_OSB ){
+						zCloser = "\"]\"";
+					}else if( (pOpen->nType & PH7_TK_LPAREN) && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+					       && ExprTokenEndsOperand(&pOpen[-1]) ){
+						zCloser = "\")\"";
+					}
+				}
+			}
+			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,zCloser);
 			if( rc != SXRET_OK ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
