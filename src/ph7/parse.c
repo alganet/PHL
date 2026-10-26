@@ -2540,6 +2540,13 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
 					  || SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST ) ) ? "\")\"" : 0;
 			}
+		}else if( iDepth == 0 && (pBack->nType & PH7_TK_OCB) && pBack > pBase
+		       && ( (pBack[-1].nType & PH7_TK_DOLLAR)
+		         || ((pBack[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pBack[-1])) ) ){
+			/* a member's or a variable's name in braces (`$a -> { b ;`): what it
+			 * holds is an expression of its own, wanting nothing of the
+			 * statement's */
+			return 0;
 		}else if( iDepth == 0 && (pBack->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) ){
 			break;
 		}
