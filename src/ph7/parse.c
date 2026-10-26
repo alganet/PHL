@@ -1991,6 +1991,31 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( (pCur->nType & PH7_TK_SEMI) && aNest[nNest-1] == '{' ){
 			continue;
 		}
+		if( (pCur->nType & PH7_TK_SEMI) && aNest[nNest-1] == '(' && nNest > 1 ){
+			/* The `;` cuts a list nested in the literal short, and what php's
+			 * parser wanted there is that list's: a closure's parameter list
+			 * a variable (`[fn (;`), a call's argument opening on a reserved
+			 * word the named argument's `:` (`[f( continue ;`). */
+			const SyToken *pParen = apNestOpen[nNest-1];
+			const SyToken *pWord = pParen > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? &pParen[-1] : 0;
+			const char *zWant = 0;
+			if( pWord && (pWord->nType & PH7_TK_AMPER) && pWord > (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+				pWord--;   /* `fn &(` */
+			}
+			if( pWord && PH7_ReservedWordKind(pWord) == PH7_RSV_FUNC
+			 && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+				zWant = "variable";
+			}else if( pWord && PH7_ReservedWordKind(pWord) == PH7_RSV_FUNC && ExprTokenEndsOperand(&pCur[-1]) ){
+				zWant = "\")\"";   /* after a parameter (`[fn ($a ;`) */
+			}else if( (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && PH7_ReservedWordKind(&pCur[-1]) != PH7_RSV_NONE
+			 && (pCur[-2].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,&pCur[-1]) ){
+				zWant = "\":\"";
+			}
+			if( zWant ){
+				rc = PH7_GenSyntaxError(pGen,pCur,zWant);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
@@ -2425,6 +2450,16 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
  * names one (`return =>` its `;`, `$a[=>` its `]`); after an operator, or
  * where an expression is required (`echo =>`, `f(=>`), nothing.
  */
+/* Whether the `(` at pParen opens a closure's parameter list: `fn (`,
+ * `function (`, their by-reference `&` between. */
+static int ExprParenOpensParams(const SyToken *pBase,const SyToken *pParen)
+{
+	const SyToken *pWord = pParen > pBase ? &pParen[-1] : 0;
+	if( pWord && (pWord->nType & PH7_TK_AMPER) && pWord > pBase ){
+		pWord--;
+	}
+	return pWord && PH7_ReservedWordKind(pWord) == PH7_RSV_FUNC;
+}
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)
 {
 	SyToken *pBase,*pBack;
@@ -2460,6 +2495,8 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 	       && ( SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_ARRAY
 	         || SX_PTR_TO_INT(pTok[-2].pUserData) == PH7_TKWRD_LIST ) ){
 		return "\")\"";   /* an `array(`/`list(` may stay empty (`array({`) */
+	}else if( (pTok[-1].nType & PH7_TK_LPAREN) && ExprParenOpensParams(pBase,&pTok[-1]) ){
+		return "variable";   /* a closure's parameter list (`f(fn (;`) */
 	}else if( (pTok[-1].nType & PH7_TK_COMMA) == 0
 	       && (pTok[-1].nType & (PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_EQUAL|PH7_TK_COLON|PH7_TK_ARRAY_OP)) ){
 		/* after an operator, or an entry's `=>` that still wants its value (a
@@ -2486,6 +2523,11 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 						}
 					}
 					return nSemi < 2 ? "\";\"" : "\")\"";
+				}
+				if( ExprParenOpensParams(pBase,pBack) && ((pTok[-1].nType & PH7_TK_COMMA) || iLastWasTerm) ){
+					/* a closure's parameter list: another parameter after a comma
+					 * (`fn ($a, ;`), the list's `)` after one (`fn ($a ;`) */
+					return iLastWasTerm ? "\")\"" : "variable";
 				}
 				if( iLastWasTerm && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
 				 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_UNSET ){
