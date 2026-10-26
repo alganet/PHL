@@ -5804,6 +5804,14 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					  * both a class CONSTANT and the nullsafe `?->` form, so no extra
 					  * PH7_OP_MEMBER guard is needed here. The runtime member
 					  * ref-store is emitted by the STORE_REF codegen below. */
+					 if( (apNode[iLeft]->xCode == PH7_CompileShortArray || apNode[iLeft]->xCode == PH7_CompileShortList)
+					  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+						 /* `[ $c ] =& $arr`: a `[...]` destructuring is a target php's `=`
+						  * takes, and the `&` after it is what no list assignment has
+						  * (as for `list($c) =& $arr`) */
+						 rc = PH7_GenCompileError(pGen,E_PARSE,pNode->pStart->nLine,"syntax error, unexpected token \"&\"");
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 if( PH7_ExprIsModifiableValue(apNode[iLeft]) == FALSE ){
 						 /* The bind TARGET is not a variable: php stops at the `=`. */
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
