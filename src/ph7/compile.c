@@ -5059,6 +5059,29 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 				rc = PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' does not match ']'");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			{
+				/* `#[A(1 ; 2)]`: php's parser reads the arguments as a call's and
+				 * stops on a `;` outside a closure's braces, once the arguments
+				 * before it have stood */
+				SyToken *pSemi;
+				sxi32 nBr = 0;
+				for( pSemi = &p[1] ; pSemi < pClose ; pSemi++ ){
+					if( pSemi->nType & PH7_TK_OCB ){
+						nBr++;
+					}else if( (pSemi->nType & PH7_TK_CCB) && nBr > 0 ){
+						nBr--;
+					}else if( nBr == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+						break;
+					}
+				}
+				if( pSemi < pClose ){
+					rc = PH7_GenProbeListElements(&(*pGen),&p[1],pSemi,PH7_PROBE_SPLIT_COMMA,"\")\"");
+					if( rc == SXRET_OK ){
+						rc = PH7_GenSyntaxError(pGen,pSemi,(pSemi[-1].nType & PH7_TK_LPAREN) ? 0 : "\")\"");
+					}
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			p = &pClose[1];
 		}
 		if( p >= pEnd ){
