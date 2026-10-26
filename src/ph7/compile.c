@@ -5229,6 +5229,14 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 			const char *zName = (const char *)SyBlobData(&sFQN);
 			sxu32 nName = SyBlobLength(&sFQN);
 			char *zDup = 0;
+			if( !bAbsolute && nName == sizeof("static")-1 && SyStrnicmp(zName,"static",nName) == 0 ){
+				/* php's token for it, `static` however it was spelled */
+				zName = "static";
+				bAbsolute = 1;
+			}else if( !bAbsolute && ( (nName == sizeof("self")-1 && SyStrnicmp(zName,"self",nName) == 0)
+			 || (nName == sizeof("parent")-1 && SyStrnicmp(zName,"parent",nName) == 0) ) ){
+				bAbsolute = 1;   /* a scope word resolves to nothing: kept as written */
+			}
 			if( !bAbsolute ){
 				/* An attribute name resolves exactly the way every other class name
 				 * does -- the LEADING segment through the use imports, else the
