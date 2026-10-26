@@ -2437,7 +2437,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			 * the closer. */
 			if( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA))
 			 || (ExprTokenEndsOperand(&pCur[-1]) && !ExprYieldFromAt(pGen,&pCur[-1]))
-			 || PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_OPERAND ){   /* a bare `yield`, `exit` */
+			 || PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_OPERAND   /* a bare `yield`, `exit` */
+			 || ( (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			   && ExprWordIsMemberOrVariableName(pGen,&pCur[-1]) ) ){   /* `A::class`, `$o->list` */
 				zTail = aNest[nNest-1] == '[' ? "\"]\"" : "\")\"";
 			}
 		}else{
