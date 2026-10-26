@@ -2266,6 +2266,45 @@ static int GenStateTokIsArrowOrDc(const SyToken *pTok)
 	return (pTok->sData.nByte == 2 && (SyMemcmp(pTok->sData.zString,"->",2) == 0 || SyMemcmp(pTok->sData.zString,"::",2) == 0))
 		|| (pTok->sData.nByte == 3 && SyMemcmp(pTok->sData.zString,"?->",3) == 0);
 }
+/*
+ * Whether the assignment operator at pOp has a literal, a constant or a
+ * parenthesised group right before it -- no variable php's grammar writes to
+ * (`3 =`, `FOO =`, `A::K =`, `( $d ) =`), read off the tokens.
+ */
+static int ExprTokenWritesNoVariable(ph7_gen_state *pGen,const SyToken *pOp)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	const SyToken *pPrev;
+	if( pOp <= pBase ){
+		return 0;
+	}
+	pPrev = &pOp[-1];
+	if( pPrev->nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR) ){
+		return 1;
+	}
+	if( (pPrev->nType & PH7_TK_ID) && (pPrev->nType & (PH7_TK_KEYWORD|PH7_TK_OP)) == 0 ){
+		/* a name: a constant, unless it is a variable's or a property's */
+		return !( pPrev > pBase && ( (pPrev[-1].nType & PH7_TK_DOLLAR)
+		       || ( (pPrev[-1].nType & PH7_TK_OP) && pPrev[-1].sData.nByte >= 2
+		         && pPrev[-1].sData.zString[pPrev[-1].sData.nByte-1] == '>' ) ) );
+	}
+	if( pPrev->nType & PH7_TK_RPAREN ){
+		/* a group: no callee before its `(` */
+		const SyToken *p;
+		sxi32 iDepth = 0;
+		for( p = &pPrev[-1] ; p >= pBase ; p-- ){
+			if( p->nType & PH7_TK_RPAREN ){
+				iDepth++;
+			}else if( p->nType & PH7_TK_LPAREN ){
+				if( iDepth-- == 0 ){
+					break;
+				}
+			}
+		}
+		return p > pBase && !ExprTokenEndsOperand(&p[-1]) && (p[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) == 0;
+	}
+	return 0;
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -2379,6 +2418,12 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
 			break;   /* nor is a number a callee (`[2 (`) */
+		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_OP) && pCur->pUserData
+		 && ((const ph7_expr_op *)pCur->pUserData)->iPrec == 18
+		 && ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_REF
+		 && ExprTokenWritesNoVariable(pGen,pCur) ){
+			break;   /* ...nor is a literal, a constant or a group written to (`[2, 3 =`) */
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD) && (pCur->nType & PH7_TK_OP) == 0
 		 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
