@@ -5537,6 +5537,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 							 }
 						 }
 						 if(  PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE ){
+							 ph7_expr_node *pNewSrc;
 							 /* The SOURCE has to be a variable too, and php's `&new` /
 							  * `&clone` legacy productions each stop somewhere of their
 							  * own: `$r =& clone $o` names the `clone` keyword (nothing
@@ -5551,16 +5552,23 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 								 rc = PH7_GenSyntaxError(pGen,apNode[iRight]->pStart,0);
 								 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 							 }
-							 if( apNode[iRight]->pOp
-								 && apNode[iRight]->pOp->iOp == EXPR_OP_NEW ){
+							 pNewSrc = apNode[iRight];
+							 while( ExprIsUngroupedBinary(pNewSrc) ){
+								 pNewSrc = pNewSrc->pLeft;   /* `$r =& new A(1) + 1` */
+							 }
+							 if( pNewSrc->pOp && pNewSrc->pOp->iOp == EXPR_OP_NEW ){
+								 /* (a class in parentheses is no argument list,
+								  * `new (f())`; an anonymous class is a whole
+								  * `new` and wants the dereference, `new class {}`) */
+								 const ph7_expr_node *pClass = pNewSrc->pLeft;
+								 int bArgs = pClass && ( pClass->xCode == PH7_CompileAnnonClass
+									 || ( pClass->pOp && pClass->pOp->iOp == EXPR_OP_FUNC_CALL
+									   && (pClass->iFlags & EXPR_NODE_PARENS) == 0 ) );
 								 SyToken *pNMin = 0, *pNMax = 0;
-								 PH7_ExprSubtreeSpan(apNode[iRight],&pNMin,&pNMax);
-								 if( pNMax == 0 || pNMax <= apNode[iRight]->pStart
-								  || (pNMax[-1].nType & PH7_TK_RPAREN) == 0 ){
-									 rc = PH7_GenSyntaxError(pGen,
-										 PH7_ExprTokenInStream(pGen,pNMax),"\"(\"");
-									 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-								 }
+								 PH7_ExprSubtreeSpan(pNewSrc,&pNMin,&pNMax);
+								 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pNMax),
+									 bArgs ? "\"->\" or \"?->\" or \"[\"" : "\"(\"");
+								 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 							 }
 							 return PH7_ExprOperandNotAVariable(pGen,apNode[iRight]);
 						 }
