@@ -4580,14 +4580,29 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 while( iLeft < nToken && apNode[iLeft] == 0 ){
 				 iLeft++;
 			 }
-			 if( iLeft >= nToken || !NODE_ISTERM(iLeft) ){
-				  /* Syntax error */
-				 rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"'%z': Expecting class constructor call",
-					 &pNode->pOp->sOp);
-				 if( rc != SXERR_ABORT ){
-					 rc = SXERR_SYNTAX;
+			 {
+				 /* An operand right before the operator (`$x new match(1){}`, `E new
+				  * throw`): php's parser stops on the `new`/`clone` itself */
+				 sxi32 iPrev = iCur - 1;
+				 while( iPrev >= 0 && apNode[iPrev] == 0 ){
+					 iPrev--;
 				 }
-				 return rc;
+				 if( iPrev >= 0 && NODE_ISTERM(iPrev)
+				  && pNode->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				  && ExprTokenEndsOperand(&pNode->pStart[-1]) ){
+					 /* (the term must END right there: a ternary's `:` is no operand,
+					  * `$a ?: new X`) */
+					 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprStrayCloser(pGen));
+					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				 }
+			 }
+			 if( iLeft >= nToken || !NODE_ISTERM(iLeft) ){
+				 /* Nothing it takes after it (`clone public $o`): php names what
+				  * stands there, `new` wanting a class */
+				 rc = PH7_GenSyntaxError(pGen,iLeft < nToken ? apNode[iLeft]->pStart
+					 : PH7_ExprTokenInStream(pGen,&pNode->pStart[1]),
+					 pNode->pOp->iOp == EXPR_OP_NEW ? "\"class\"" : 0);
+				 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			 }
 			 /* Make sure the operand are of a valid type. CLONE takes ANY expression —
 			  * php's grammar is `clone expr`, and what that expression evaluates to is a
