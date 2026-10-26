@@ -1086,6 +1086,24 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			}
 			break;
 		}
+		if( (cOpen == '(' || cOpen == '[')
+		 && ( (pStop[-1].nType & PH7_TK_NUM)
+		   || ( (GenStateTokIsText(&pStop[-1],"++",2) || GenStateTokIsText(&pStop[-1],"--",2))
+		     && !GenStateOperatorWantsOperand(&pStop[-1]) ) ) ){
+			/* The parser's refusal on the way: a number or an increment's result
+			 * is no callee nor container (`for ($i = 0 (`, `if ($i++ [`), named
+			 * with what the list around it wanted next -- a `for` clause its
+			 * closer, a call's or a subscript's its own, a group nothing */
+			const char *zWant = 0;
+			if( nNest == 1 ){
+				zWant = iKind == PHL_HEAD_FOR ? (nSemi < 2 ? "\";\"" : "\")\"") : 0;
+			}else if( nNest <= PHL_HEAD_NEST && aNest[nNest-1].c == '[' ){
+				zWant = "\"]\"";
+			}else if( nNest <= PHL_HEAD_NEST && aNest[nNest-1].c == '(' && !aNest[nNest-1].bGroup ){
+				zWant = "\")\"";
+			}
+			return PH7_GenSyntaxError(&(*pGen),pStop,zWant);
+		}
 		if( cOpen ){
 			if( nNest < PHL_HEAD_NEST ){
 				aNest[nNest].c = cOpen;
