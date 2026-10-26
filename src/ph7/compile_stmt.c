@@ -1064,6 +1064,12 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			}
 			continue;
 		}
+		if( (nType & PH7_TK_COMMA) && nNest > 1 && pStop > pGen->pIn
+		 && (pStop[-1].nType & PH7_TK_OP) && GenStateOperatorWantsOperand(&pStop[-1]) ){
+			/* A comma right after an operator still wanting its operand
+			 * (`for (; ; $i ( ++ , $j -- ) {`): the parser's refusal there */
+			return PH7_GenSyntaxError(&(*pGen),pStop,0);
+		}
 		if( (nType & PH7_TK_COMMA) && nNest > 1 && nNest <= PHL_HEAD_NEST
 		 && aNest[nNest-1].c == '(' && aNest[nNest-1].bGroup ){
 			/* A comma directly in a grouping paren of the head (`for ($i = (0, 1;`):
