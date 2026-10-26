@@ -5869,13 +5869,16 @@ static SyToken * GenStateSkipHeaderName(SyToken *p,SyToken *pEnd)
 		return &p[1];
 	}
 	if( p < pEnd && (p->nType & PH7_TK_NSSEP) ){
+		/* after a `\` any word is a segment: `\list`, `A\static` are names */
 		p++;
-	}
-	if( p >= pEnd || !GenStateIsNameSegment(p,pEnd) ){
+		if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+			return 0;
+		}
+	}else if( p >= pEnd || !GenStateIsNameSegment(p,pEnd) ){
 		return 0;
 	}
 	p++;
-	while( &p[1] < pEnd && (p->nType & PH7_TK_NSSEP) && GenStateIsNameSegment(&p[1],pEnd) ){
+	while( &p[1] < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 		p += 2;
 	}
 	return p;
