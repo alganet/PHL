@@ -7970,6 +7970,27 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		}
 	}
 	if( (pTok->nType & PH7_TK_OP) && pTok->pUserData
+	 && ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_REF ){
+		/* `=&` is two tokens to php's scanner, `=` and `&`, which this lexer glues
+		 * together (`= &` too). After an operand's end the `=` was php's to take
+		 * and the `&` is what it refuses (`function f($b =& null)`, `list($a)
+		 * =& $b`): named alone -- unless what the site wants after that operand
+		 * is a dereference (`"{$a =& $b}"`, `unset($a =& $b)`), the `=` being
+		 * refused then. Anywhere else the `=` itself is refused (`echo =& $a`),
+		 * wanting what the caller says. */
+		const SyToken *pBefore = pGen->pTokenSet && pTok > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? &pTok[-1] : 0;
+		if( pBefore && !(zExpecting && SyStrncmp(zExpecting,"\"->\"",sizeof("\"->\"")-1) == 0)
+		 && ( (pBefore->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
+		  || ( (pBefore->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (pBefore->nType & PH7_TK_OP) == 0
+		    && ( PH7_ReservedWordKind(pBefore) == PH7_RSV_NONE
+		      || ( pBefore > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pBefore[-1].nType & PH7_TK_DOLLAR) ) ) ) ) ){
+			return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected token \"&\"");
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,nLine,
+			zExpecting ? "syntax error, unexpected token \"=\", expecting %s"
+			           : "syntax error, unexpected token \"=\"",zExpecting);
+	}
+	if( (pTok->nType & PH7_TK_OP) && pTok->pUserData
 	 && ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_TYPECAST ){
 		/* php names a cast by its token, which is the canonical spelling
 		 * whatever was written: `( INT )` and `(integer)` are both "(int)". */
