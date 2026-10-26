@@ -2890,6 +2890,12 @@ static sxi32 GenStateEmitExprCode(
 							return rc;
 						}
 					}
+					if( bNewCallee && bNodeFcc ){
+						/* `new A(...)`: an object is no closure to take */
+						rc = PH7_GenCompileError(&(*pGen),E_ERROR,pNode->pStart ? pNode->pStart->nLine : 0,
+							"Cannot create Closure for new expression");
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					if( bNewCallee ){
 						/* A `new`'s operand: the screen is OP_NEW itself, run with no
 						 * arguments on the stack (iP1 = -1). It asks every refusal the

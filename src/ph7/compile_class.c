@@ -8704,6 +8704,12 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			}
 		}
 	}
+	if( pArgStart && &pArgStart[1] == pArgEnd && (pArgStart->nType & PH7_TK_ELLIPSIS) ){
+		/* `new class(...) {}`: an object is no closure to take, as for a named
+		 * class (the body was php's to compile first) */
+		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTokKw->nLine,"Cannot create Closure for new expression");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Emit the instantiation. OP_NEW expects the class name on the stack top
 	 * with the constructor arguments beneath it, so push the args first.
 	 *
