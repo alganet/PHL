@@ -4475,6 +4475,14 @@ PH7_PRIVATE ProcNodeConstruct PH7_GetNodeHandler(sxu32 nNodeType)
 static sxi32 GenStateUnsetValidator(ph7_gen_state *pGen, ph7_expr_node *pNode)
 {
 	sxi32 rc;
+	if( pNode ){
+		/* a literal's own body is read before it is refused as no variable
+		 * (`unset([$b 1])` names the 1) */
+		rc = PH7_ExprProbeBodiesBefore(&(*pGen),&pNode,1);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
 	rc = GenStateWriteTargetCheck(&(*pGen),pNode,PH7_WTC_UNSET);
 	if( rc != SXRET_OK ){
 		return rc;
