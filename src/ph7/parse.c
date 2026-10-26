@@ -4170,7 +4170,11 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 		if( apNode[j] && apNode[j]->pOp == 0
 		 && ( apNode[j]->xCode == PH7_CompileMatch || apNode[j]->xCode == PH7_CompileAnnonFunc
 		   || apNode[j]->xCode == PH7_CompileAnnonClass || apNode[j]->xCode == PH7_CompileArrowFunc
-		   || apNode[j]->xCode == PH7_CompileShortArray || apNode[j]->xCode == PH7_CompileArray ) ){
+		   || apNode[j]->xCode == PH7_CompileShortArray || apNode[j]->xCode == PH7_CompileArray )
+		 /* (one a stray closer cut short is the scanner's crossing to name:
+		  * `match ($y) { 1 ) , 2 => 3 }`) */
+		 && !(apNode[j]->pEnd > apNode[j]->pStart
+		      && PH7_ExprSpanCrossesBrackets(apNode[j]->pStart,&apNode[j]->pEnd[-1])) ){
 			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,0);
 			if( rc != SXRET_OK ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
