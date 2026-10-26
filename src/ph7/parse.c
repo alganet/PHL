@@ -1524,6 +1524,45 @@ Synchronize:
  * and emits PHP-compatible parse errors. Here we just advance past the
  * closing '}' so the expression node's pEnd covers the entire span.
  */
+/*
+ * A `list(...)`'s elements [pFrom,pUpTo) for their syntax alone, in order: each
+ * key and target is an expression of its own, a key with no target after its
+ * `=>` is php's error at what stands there, and a nested `list(...)` or a `&`
+ * target is the list's own to judge when it compiles.
+ */
+static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pUpTo)
+{
+	SyToken *p,*pPiece = pFrom;
+	sxi32 nOpen = 0;
+	sxi32 rc;
+	for( p = pFrom ; p <= pUpTo ; p++ ){
+		if( p < pUpTo && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) ){
+			nOpen++;
+			continue;
+		}
+		if( p < pUpTo && (p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ){
+			nOpen--;
+			continue;
+		}
+		if( p < pUpTo && (nOpen != 0 || (p->nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP)) == 0) ){
+			continue;
+		}
+		if( pPiece == p ){
+			if( pPiece > pFrom && (pPiece[-1].nType & PH7_TK_ARRAY_OP) ){
+				rc = PH7_GenSyntaxError(&(*pGen),p,0);   /* `"k" => )` */
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}else if( !( (pPiece->nType & PH7_TK_AMPER)
+		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
+			rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,"\")\"");
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+		}
+		pPiece = &p[1];
+	}
+	return SXRET_OK;
+}
 static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd)
 {
 	SyToken *pIn = *ppCur;
@@ -3221,6 +3260,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 					 return rc;
 				 }
 				 pNode->xCode = (nKeyword == PH7_TKWRD_LIST) ? PH7_CompileList : PH7_CompileArray;
+				 if( pNode->xCode == PH7_CompileList ){
+					 /* the list is read before what follows it (`list ( "k" => ) $d`) */
+					 rc = ExprProbeListTargets(&(*pGen),&pListOpen[1],&pCur[-1]);
+					 if( rc != SXRET_OK ){
+						 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
+				 }
 				 if( pNode->xCode == PH7_CompileList ){
 					 ph7_expr_op *pOp = (pCur < pGen->pEnd) ? (ph7_expr_op *)pCur->pUserData : 0;
 					 if( pCur >= pGen->pEnd || (pCur->nType & PH7_TK_OP) == 0  || pOp == 0 || pOp->iVmOp != PH7_OP_STORE /*'='*/){
