@@ -6286,7 +6286,8 @@ static sxi32 ExprStrayToken(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm)
 }
 /*
  * A comma read while the innermost bracket collected so far is a GROUPING paren
- * (one no callee stands before): php's parser names it there. What stands
+ * (one no callee stands before) or a braced member name: php's parser names it
+ * there. What stands
  * before it in the group is built first -- on a copy, the tree's own passes
  * relink the nodes -- so an error in it is the one reported. Answers SXRET_OK
  * when the comma is no group's.
@@ -6312,10 +6313,14 @@ static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken 
 			}
 		}
 	}
-	if( iOpen < 0 || (apSeen[iOpen]->pStart->nType & PH7_TK_LPAREN) == 0 || n - iOpen - 1 > (sxi32)SX_ARRAYSIZE(apCopy) ){
+	if( iOpen < 0 || (apSeen[iOpen]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OCB)) == 0
+	 || n - iOpen - 1 > (sxi32)SX_ARRAYSIZE(apCopy) ){
 		return SXRET_OK;
 	}
-	if( apSeen[iOpen]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	/* (a braced member name, `$a->{b, 1}` -- the only `{` collected here -- holds
+	 * one expression, as a group does) */
+	if( (apSeen[iOpen]->pStart->nType & PH7_TK_LPAREN)
+	 && apSeen[iOpen]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 	 && (apSeen[iOpen]->pStart[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&apSeen[iOpen]->pStart[-1]) ){
 		/* `$d :: ( E , 1 )`: no member's name opens on the `(`, which php names
 		 * before it reads into it */
@@ -6323,7 +6328,7 @@ static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken 
 			apSeen[iOpen]->pStart[-1].sData.zString[0] == ':' ? 0 : "identifier or variable or \"{\" or \"$\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	if( iOpen == 0 && apSeen[0]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+	if( iOpen == 0 && (apSeen[0]->pStart->nType & PH7_TK_LPAREN) && apSeen[0]->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
 		/* the slice opens on the `(`: a statement's own word before it, outside the
 		 * slice, may make it a call's (`exit(1, 2);`) */
 		const SyToken *pWord = &apSeen[0]->pStart[-1];
@@ -6333,7 +6338,7 @@ static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken 
 			return SXRET_OK;
 		}
 	}
-	if( iOpen > 0 ){
+	if( iOpen > 0 && (apSeen[iOpen]->pStart->nType & PH7_TK_LPAREN) ){
 		/* a callee before the `(` makes it a call's: a term, a closer, or one of the
 		 * words php reads as a call (`clone(`, `exit(`) */
 		const ph7_expr_node *pBefore = apSeen[iOpen - 1];
