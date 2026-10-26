@@ -1562,8 +1562,16 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 				}
 			}
 			/* (the subject is a group to php: with nothing nested left open the `;`
-			 * wants nothing) */
-			rc = iInner == 0 ? PH7_GenSyntaxError(pGen,pEnd,0) : ExprUnterminatedList(&(*pGen),pOpen);
+			 * wants nothing -- once the subject itself read, `match ( $y { };` being
+			 * its `{`) */
+			if( iInner == 0 ){
+				rc = &pOpen[1] == pEnd ? SXRET_OK : PH7_GenProbeExprSyntax(&(*pGen),&pOpen[1],pEnd,0);
+				if( rc == SXRET_OK ){
+					rc = PH7_GenSyntaxError(pGen,pEnd,0);
+				}
+			}else{
+				rc = ExprUnterminatedList(&(*pGen),pOpen);
+			}
 			rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 			goto Synchronize;
 		}
