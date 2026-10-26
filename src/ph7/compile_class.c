@@ -3203,9 +3203,29 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 	}
 	for( ;; ){
 		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
-			while( p < pEnd && (p->nType & PH7_TK_RPAREN) == 0 ){ p++; }
-			if( p >= pEnd ){
+			/* A DNF group, `(A&B)`: two names or more joined by `&`, as the type
+			 * parser reads it (`public ( set ) int` is one name alone) */
+			int nMembers = 0;
+			p++;
+			for( ;; ){
+				if( p < pEnd && (p->nType & PH7_TK_NSSEP) ){ p++; }
+				if( p >= pEnd || !GenStateIsTypeWord(p) ){
+					return GenStateBodySyntaxError(pGen,p < pEnd ? p : 0,0);
+				}
+				p++;
+				while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					p += 2;
+				}
+				nMembers++;
+				if( p < pEnd && (p->nType & PH7_TK_AMPER) ){
+					p++;
+					continue;
+				}
 				break;
+			}
+			if( p >= pEnd || (p->nType & PH7_TK_RPAREN) == 0 || nMembers < 2 ){
+				return GenStateBodySyntaxError(pGen,p < pEnd ? p : 0,
+					nMembers < 2 ? "token \"&\"" : "token \"&\" or \")\"");
 			}
 			p++;
 		}else if( p < pEnd && ((p->nType & PH7_TK_NSSEP) || GenStateIsTypeWord(p)) ){
