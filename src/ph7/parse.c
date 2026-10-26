@@ -4538,6 +4538,30 @@ static sxi32 ExprProbeParensBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sx
 	}
 	return SXRET_OK;
 }
+/*
+ * What the level apNode stands at wants after a whole operand: the clause's
+ * own closer at the top, or the bracket's -- a call's `)`, a subscript's `]`
+ * (a group's names none).
+ */
+static const char * ExprLevelCloser(ph7_gen_state *pGen,const SyToken * const *apOpen,sxi32 iDepth,sxi32 nKept)
+{
+	const SyToken *pOpen;
+	if( iDepth == 0 ){
+		return pGen->zClauseCloser;
+	}
+	if( iDepth > nKept ){
+		return 0;
+	}
+	pOpen = apOpen[iDepth-1];
+	if( pOpen->nType & PH7_TK_OSB ){
+		return "\"]\"";
+	}
+	if( (pOpen->nType & PH7_TK_LPAREN) && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && ExprTokenEndsOperand(&pOpen[-1]) ){
+		return "\")\"";
+	}
+	return 0;
+}
 PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo)
 {
 	sxi32 j,rc;
@@ -4564,23 +4588,22 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 		      && PH7_ExprSpanCrossesBrackets(apNode[j]->pStart,&apNode[j]->pEnd[-1])) ){
 			/* (an arrow function's body runs to the clause's end at the
 			 * expression's own level: `echo fn() => a $n )` wants the echo's
-			 * "," or ";") */
+			 * "," or ";", or the call's or the subscript's it stands in) */
 			const char *zCloser = 0;
 			if( apNode[j]->xCode == PH7_CompileArrowFunc ){
-				if( iDepth == 0 ){
-					zCloser = pGen->zClauseCloser;
-				}else if( iDepth <= (sxi32)SX_ARRAYSIZE(apOpen) ){
-					/* ...or the bracket it stands in: a call's or a subscript's */
-					const SyToken *pOpen = apOpen[iDepth-1];
-					if( pOpen->nType & PH7_TK_OSB ){
-						zCloser = "\"]\"";
-					}else if( (pOpen->nType & PH7_TK_LPAREN) && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet)
-					       && ExprTokenEndsOperand(&pOpen[-1]) ){
-						zCloser = "\")\"";
-					}
-				}
+				zCloser = ExprLevelCloser(pGen,apOpen,iDepth,(sxi32)SX_ARRAYSIZE(apOpen));
 			}
 			rc = PH7_GenProbeExprSyntax(&(*pGen),apNode[j]->pStart,apNode[j]->pEnd,zCloser);
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		if( apNode[j] && apNode[j]->pOp == 0 && apNode[j]->xCode == PH7_CompileYield
+		 && &apNode[j]->pStart[2] < apNode[j]->pEnd && ExprYieldFromAt(pGen,&apNode[j]->pStart[1]) ){
+			/* a `yield from` operand is one expression, no `key =>` pair
+			 * (`yield from gen => )`, `yield from gen $k )`) */
+			rc = PH7_GenProbeExprSyntax(&(*pGen),&apNode[j]->pStart[2],apNode[j]->pEnd,
+				ExprLevelCloser(pGen,apOpen,iDepth,(sxi32)SX_ARRAYSIZE(apOpen)));
 			if( rc != SXRET_OK ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
