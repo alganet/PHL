@@ -659,6 +659,10 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return ExprCloserRefused(pGen,apNode[i]->pStart);
 			}
 			if( iBraces <= 0 ){
+				/* ...once a body before it has been read (`new class { function
+				 * f() } }` is the method's missing body) */
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
