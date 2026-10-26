@@ -14,6 +14,10 @@ foreach ([
     '$a = (FOO = 1 2);',
     '$o->p = 1 2;',
     '$a = 1 2; FOO = 1;',
+    'list ( $a ) = $arr $arr ;',
+    '[ $a ] = 1 2 ;',
+    '[ $a ] = : 1;',
+    'array ( $a ) = 1 2 ;',
 ] as $src) {
     try {
         eval($src);
@@ -30,3 +34,7 @@ foreach ([
 "$a = (FOO = 1 2);": syntax error, unexpected token "=" @1
 "$o->p = 1 2;": syntax error, unexpected integer "2" @1
 "$a = 1 2; FOO = 1;": syntax error, unexpected integer "2" @1
+"list ( $a ) = $arr $arr ;": syntax error, unexpected variable "$arr" @1
+"[ $a ] = 1 2 ;": syntax error, unexpected integer "2" @1
+"[ $a ] = : 1;": syntax error, unexpected token ":" @1
+"array ( $a ) = 1 2 ;": syntax error, unexpected token "=" @1

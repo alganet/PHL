@@ -4706,7 +4706,8 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 }
 /*
  * The first assignment over apNode[0..iTo) whose left operand is a lone term
- * that is no variable (`FOO = `, `1 += `, `A::K = `, `"s" = `): php refuses it
+ * that is no variable nor a destructuring list (`FOO = `, `1 += `, `A::K = `,
+ * `"s" = `, `array($a) = `): php refuses it
  * at the operator, before anything after it. A member's name (`$o->p = `) is
  * the end of a variable. Answers its slot, or -1, and in *pzTail what the
  * bracket around it wants: a call's `)`, a `[`'s `]`, nothing for a group, the
@@ -4734,6 +4735,9 @@ static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,s
 			const ph7_expr_node *pLeft = apNode[iPrev];
 			const ph7_expr_node *pBefore = iPrev2 >= 0 ? apNode[iPrev2] : 0;
 			if( pLeft->pOp == 0 && pLeft->xCode != PH7_CompileVariable
+			 /* (a destructuring target is one too: `list($a) =`, `[$a] =`) */
+			 && pLeft->xCode != PH7_CompileList && pLeft->xCode != PH7_CompileShortList
+			 && pLeft->xCode != PH7_CompileShortArray
 			 && (pLeft->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
 			 && (pLeft->iFlags & EXPR_NODE_PARENS) == 0
 			 && !( pBefore && pBefore->pOp && ( pBefore->pOp->iOp == EXPR_OP_ARROW
