@@ -2813,9 +2813,30 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 			pGen->iSigScope = iSavedSig;
 			if( rcRt == SXERR_ABORT ){
 				return SXERR_ABORT;
+			}else if( rcRt == SXERR_SYNTAX && pGen->bFatalHeld ){
+				/* The type was refused, not misspelt (`: static` with no class): the
+				 * rest of it is stepped over, and what follows it read as php's
+				 * parser would -- a body, or the token standing in its place */
+				while( pGen->pIn < pGen->pEnd
+				 && ( (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_AMPER))
+				   || ((pGen->pIn->nType & PH7_TK_OP) && pGen->pIn->sData.nByte == 1
+				       && (pGen->pIn->sData.zString[0] == '|' || pGen->pIn->sData.zString[0] == '?')) ) ){
+					pGen->pIn++;
+				}
+				if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
+					pGen->bFatalArmed = 1;
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"{\"");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 			}else if( rcRt == SXERR_SYNTAX ){
 				return SXERR_SYNTAX;
 			}
+		}
+		if( pGen->bFatalHeld ){
+			/* A signature refused (`function f(public $x)`) is php's refusal once
+			 * the file parsed: the body is read on in step with its grammar, and a
+			 * syntax error there is php's answer instead */
+			pGen->bFatalArmed = 1;
 		}
 	}
 	/* php's #[\NoDiscard] declaration rules, which want the return type. A
