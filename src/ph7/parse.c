@@ -6179,6 +6179,20 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				iStrayTerm = 1;
 				break;
 			}
+			if( !bAfterMemberOp && (pGen->pIn->nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(pGen->pIn)
+			 && pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && !ExprTokenEndsOperand(&pGen->pIn[-1])
+			 && (pGen->pIn[-1].nType & (PH7_TK_DOLLAR|PH7_TK_HEREDOC|PH7_TK_NOWDOC|PH7_TK_BSTR)) == 0
+			 && !( (pGen->pIn[-1].nType & (PH7_TK_KEYWORD|PH7_TK_ID))
+			    && ( PH7_ReservedWordKind(&pGen->pIn[-1]) == PH7_RSV_NONE
+			      || PH7_ReservedWordKind(&pGen->pIn[-1]) == PH7_RSV_STATIC
+			      || ExprWordIsMemberOrVariableName(pGen,&pGen->pIn[-1]) ) ) ){   /* `$class->` */
+				/* `return -> $this value`: a member operator with no object before
+				 * it is php's error the moment it is read, wanting what its
+				 * position wanted */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprNoNodeTail(&(*pGen),pGen->pIn,0));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( (pGen->pIn->nType & PH7_TK_AMPER) && pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			 && (pGen->pIn[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA))
 			 && ExprInCallArguments(pGen,pGen->pIn) && !ExprAmpOpensReference(&(*pGen),pGen->pIn) ){
