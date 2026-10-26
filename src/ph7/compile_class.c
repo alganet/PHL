@@ -3793,6 +3793,12 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 				pErr = pIn;
 				goto Syntax;
 			}
+			/* ...and one its `;` ends is read before the next hook is looked at
+			 * (`get => $this -> x => set ;` is the second `=>`) */
+			rc = PH7_GenProbeExprSyntax(&(*pGen),pBody,pIn,0);
+			if( rc != SXRET_OK ){
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
 			pIn++;
 		}else{
 			pErr = pIn;
