@@ -2639,7 +2639,23 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 			 * holds is an expression of its own, wanting nothing of the
 			 * statement's */
 			return 0;
-		}else if( iDepth == 0 && (pBack->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) ){
+		}else if( iDepth == 0 && (pBack->nType & PH7_TK_CCB) ){
+			/* a body inside the expression -- a closure's, a match's -- is stepped
+			 * over (`$a[function () {} (`); any other brace ends the walk */
+			const SyToken *pOpen = pBack;
+			sxi32 nBrace = 0;
+			for( ; pOpen >= pBase ; pOpen-- ){
+				if( pOpen->nType & PH7_TK_CCB ){
+					nBrace++;
+				}else if( (pOpen->nType & PH7_TK_OCB) && --nBrace == 0 ){
+					break;
+				}
+			}
+			if( pOpen < pBase || !ExprBraceOpensBody(pOpen,pBase) ){
+				break;
+			}
+			pBack = (SyToken *)pOpen;
+		}else if( iDepth == 0 && (pBack->nType & (PH7_TK_SEMI|PH7_TK_OCB)) ){
 			break;
 		}
 	}
@@ -5940,11 +5956,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			if( iLastWasTerm && SySetUsed(pExprNode) > 0
 			 && ( (pGen->pIn->nType & PH7_TK_ELLIPSIS)
 			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && (pGen->pIn[-1].nType & PH7_TK_NUM) )
+			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && pPrev
+			     && ExprNotDereferencable(pPrev,(pGen->pIn->nType & PH7_TK_LPAREN) ? EXPR_OP_FUNC_CALL : EXPR_OP_SUBSCRIPT) )
 			   || ( (pGen->pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
 			     && pPrev && pPrev->pOp && (pPrev->pOp->iOp == EXPR_OP_INCR || pPrev->pOp->iOp == EXPR_OP_DECR) ) ) ){
 				/* After an operand a `...` spreads nothing (`$a ...`), and a number
 				 * is no callee nor container (`2 (`, `1 [ , 2]`), nor an increment's result a container or a
-				 * callee (`$i++[0]`, `$i++(0)`): php's parser stops on the token */
+				 * callee (`$i++[0]`, `$i++(0)`), nor a closure or a match literal, a
+				 * heredoc or a magic constant what php's grammar would not reach into
+				 * (`function () {} (`): php's parser stops on the token */
 				pStray = pGen->pIn;
 				iStrayTerm = 1;
 				break;
