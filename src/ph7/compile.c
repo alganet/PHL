@@ -5087,8 +5087,30 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 				 * argument opens, at the list's own level (a first-class callable
 				 * deeper, `strlen(...)`, is no argument of the attribute) */
 				SyToken *pArg;
-				sxi32 iLvl = 0;
+				SyToken *apNamed[16];
+				sxi32 iLvl = 0, nNamed = 0, k;
 				for( pArg = &p[1] ; pArg < pClose ; pArg++ ){
+					int bStart = iLvl == 0 && (pArg == &p[1] || (pArg[-1].nType & PH7_TK_COMMA));
+					if( bStart && (pArg->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &pArg[1] < pClose
+					 && (pArg[1].nType & PH7_TK_COLON) ){
+						/* a named argument: its name once only (`#[A(a: 1, a: 2)]`) */
+						for( k = 0 ; k < nNamed ; k++ ){
+							if( apNamed[k]->sData.nByte == pArg->sData.nByte
+							 && SyMemcmp(apNamed[k]->sData.zString,pArg->sData.zString,pArg->sData.nByte) == 0 ){
+								rc = PH7_GenCompileError(pGen,E_ERROR,pArg->nLine,
+									"Duplicate named parameter $%z",&pArg->sData);
+								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							}
+						}
+						if( nNamed < (sxi32)SX_ARRAYSIZE(apNamed) ){
+							apNamed[nNamed++] = pArg;
+						}
+					}else if( bStart && nNamed > 0 && (pArg->nType & PH7_TK_ELLIPSIS) == 0 ){
+						/* `#[A(a: 1, 2)]` */
+						rc = PH7_GenCompileError(pGen,E_ERROR,pArg->nLine,
+							"Cannot use positional argument after named argument");
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					if( pArg->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 						iLvl++;
 					}else if( pArg->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
