@@ -391,6 +391,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty);
 static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail);
+static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iCloser);
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
@@ -615,8 +616,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			if( iParen <= 0 ){
 				/* (what php's parser read before the stray closer speaks first:
-				 * `[ 1 , => 2 ] ]`) */
-				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				 * `[ 1 , => 2 ] ]`, `FOO = 1 )`) */
+				rc = ExprRefusedBeforeStrayCloser(&(*pGen),apNode,i);
 				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
@@ -638,8 +639,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			if( iSquare <= 0 ){
 				/* (what php's parser read before the stray closer speaks first:
-				 * `[ 1 , => 2 ] ]`) */
-				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				 * `[ 1 , => 2 ] ]`, `FOO = 1 )`) */
+				rc = ExprRefusedBeforeStrayCloser(&(*pGen),apNode,i);
 				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
@@ -663,7 +664,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			if( iBraces <= 0 ){
 				/* ...once a body before it has been read (`new class { function
 				 * f() } }` is the method's missing body) */
-				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,i);
+				rc = ExprRefusedBeforeStrayCloser(&(*pGen),apNode,i);
 				if( rc == SXRET_OK )
 				rc = PH7_GenUnmatchedCloser(&(*pGen),apNode[i]->pStart);
 				if( rc != SXERR_ABORT ){
@@ -4793,6 +4794,26 @@ static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,s
 		iPrev = j;
 	}
 	return -1;
+}
+/*
+ * What php's parser refuses among apNode[0..iCloser) before its scanner meets
+ * the stray closer at iCloser: a body's error, then a write to a constant
+ * (`FOO = 1 )`). Answers SXRET_OK when nothing there is refused.
+ */
+static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iCloser)
+{
+	const char *zTail = 0;
+	sxi32 iAssign;
+	sxi32 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCloser);
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iCloser,&zTail);
+	if( iAssign < 0 ){
+		return SXRET_OK;
+	}
+	rc = PH7_GenSyntaxError(&(*pGen),apNode[iAssign]->pStart,zTail);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
 {
