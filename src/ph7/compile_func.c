@@ -2738,6 +2738,10 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		 * bracket still open. */
 		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
 			rc = GenStateParamsRanOutFail(pGen) ? SXRET_OK : PH7_GenSyntaxError(pGen,0,0);
+		}else if( GenStateParamsRanOutFail(pGen) ){
+			/* ...and when it did not (`function f ( $a = 1 ; }`), they are still
+			 * what php's parser reads first */
+			rc = SXRET_OK;
 		}else{
 			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"variable");
 		}
