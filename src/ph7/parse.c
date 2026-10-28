@@ -3299,7 +3299,8 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	}
 	/* Start collecting tokens */
 	if( (pCur->nType & PH7_TK_ELLIPSIS)
-	 && !(&pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN))   /* the `(...)` forms: below */
+	 && !(&pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_RPAREN)  /* the `(...)` forms: below */
+	   && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)))         /* (`f($a = ...)` is none) */
 	 && (pCur[-1].nType & PH7_TK_COLON) == 0
 	 && !ExprSpreadAllowed(&(*pGen),pCur) ){
 		/* `echo ...$a`, `$x = ...$a`, `return ...$a`: a spread stands only where a
