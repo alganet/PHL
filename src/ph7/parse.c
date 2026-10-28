@@ -1103,6 +1103,21 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 	SyToken *pIn = *ppCur;
 	SyToken *pParams;
 	sxi32 rc;
+	if( (pIn->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pIn->pUserData) == PH7_TKWRD_FUNCTION
+	 && pGen->pTokenSet && &pIn[-2] >= (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && ( ((pIn[-1].nType & PH7_TK_OP) && pIn[-1].sData.nByte == 2
+	       && SyMemcmp(pIn[-1].sData.zString,"=&",2) == 0)   /* the assignment's `= &`, joined */
+	   || ( (pIn[-1].nType & PH7_TK_AMPER)
+	     && ( (pIn[-2].nType & (PH7_TK_EQUAL|PH7_TK_ARRAY_OP|PH7_TK_OSB|PH7_TK_COMMA))
+	       || ((pIn[-2].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pIn[-2].pUserData) == PH7_TKWRD_AS) ) ) ) ){
+		/* `$g = & function (`: a reference takes a variable, and php names the
+		 * word before the closure's own grammar is read */
+		rc = PH7_GenSyntaxError(&(*pGen),pIn,0);
+		if( rc != SXERR_ABORT ){
+			rc = SXERR_SYNTAX;
+		}
+		goto Synchronize;
+	}
 	/* Jump the leading keyword. The caller may hand us either `function (...)` or
 	 * `static function (...)`, so a 'function' keyword still sitting here belongs to
 	 * the static form and is jumped too. An IDENTIFIER, on the other hand, is not a
