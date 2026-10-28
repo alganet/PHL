@@ -5454,8 +5454,8 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 					goto ProbeValue; /* `new`, `match`, a closure...: a construct */
 				}
 				p++;
-				/* `A\B`, `A::B`, `C::class` */
-				while( p + 1 < pEnd && ((p->nType & PH7_TK_NSSEP)
+				/* `A\B`, `A::B`, `C::class` (not after a number: `1::b`) */
+				while( !(p[-1].nType & (PH7_TK_INTEGER|PH7_TK_REAL)) && p + 1 < pEnd && ((p->nType & PH7_TK_NSSEP)
 				 || ((p->nType & PH7_TK_OP) && p->sData.nByte == 2 && p->sData.zString[0] == ':'))
 				 && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p += 2;
@@ -5468,13 +5468,18 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 			if( p >= pEnd ){
 				return DECLARE_UNCLOSED(nOpenLine);
 			}
-			if( ((p->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
-			 || ((p->nType & PH7_TK_OP) && p->pUserData
-			  && ( ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ARROW
-			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
-			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_DC
-			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_QUESTY ))) ){
-				goto ProbeValue; /* a call, a subscript, a member, a ternary */
+			if( !(p[-1].nType & (PH7_TK_INTEGER|PH7_TK_REAL)) && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) ){
+				goto ProbeValue; /* a call, a subscript (a number takes neither) */
+			}
+			if( (p->nType & PH7_TK_OP) && p->pUserData
+			 && ( ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ARROW
+			   || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
+			   || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_QUESTY
+			   || ( ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_DC
+			     && !(p[-1].nType & (PH7_TK_INTEGER|PH7_TK_REAL)) ) ) ){
+				/* a member, a ternary (a number takes no `::`: the list's "," or
+				 * ")" is wanted there) */
+				goto ProbeValue;
 			}
 			if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_ID) == 0
 			 && ((const ph7_expr_op *)p->pUserData)->iPrec >= 5
