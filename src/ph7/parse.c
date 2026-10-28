@@ -714,16 +714,35 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 					return rc;
 				}
 				{
-					/* an empty group before it (`if ( ( ) :`) is php's error at its
-					 * `)`, read first -- a call's `()` follows a term instead */
-					sxi32 j;
+					/* a group before it is read first, inside out: an empty one
+					 * (`if ( ( ) :`) is php's error at its `)`, a broken one
+					 * (`( -- ) :`) where its own reading stops -- a call's `()`
+					 * follows a term instead */
+					sxi32 j,m,nDepth;
 					for( j = 0 ; j + 1 < i ; ++j ){
 						if( (apNode[j]->pStart->nType & PH7_TK_LPAREN) && apNode[j]->pOp == 0
-						 && (apNode[j+1]->pStart->nType & PH7_TK_RPAREN)
 						 && (j == 0 || (apNode[j-1]->pOp && apNode[j-1]->pLeft == 0 && apNode[j-1]->pRight == 0
 						               && (apNode[j-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0)) ){
-							rc = PH7_GenSyntaxError(&(*pGen),apNode[j+1]->pStart,0);
-							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							for( m = j + 1, nDepth = 0 ; m < i ; ++m ){
+								if( apNode[m]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+									nDepth++;
+								}else if( apNode[m]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+									if( nDepth-- == 0 ){
+										break;
+									}
+								}
+							}
+							if( m >= i || (apNode[m]->pStart->nType & PH7_TK_RPAREN) == 0 ){
+								continue;
+							}
+							if( m == j + 1 ){
+								rc = PH7_GenSyntaxError(&(*pGen),apNode[m]->pStart,0);
+								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							}
+							rc = PH7_GenProbeExprSyntax(&(*pGen),&apNode[j]->pStart[1],apNode[m]->pStart,0);
+							if( rc != SXRET_OK ){
+								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							}
 						}
 					}
 				}
