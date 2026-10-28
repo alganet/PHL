@@ -6029,6 +6029,7 @@ PH7_PRIVATE sxi32 PH7_CompileThrowExpr(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	sxu32 nLine = pGen->pIn->nLine;
 	GenBlock *pBlock;
 	sxu32 nIdx;
+	sxu32 nErrBefore;
 	sxi32 rc;
 	(void)iCompileFlag;
 	pGen->pIn++; /* Skip 'throw' */
@@ -6040,11 +6041,15 @@ PH7_PRIVATE sxi32 PH7_CompileThrowExpr(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		}
 		return SXRET_OK;
 	}
+	nErrBefore = pGen->nErr;
 	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
-	if( rc == SXERR_EMPTY ){
+	if( rc == SXERR_EMPTY && pGen->nErr == nErrBefore ){
+		/* (an operand whose own syntax error was reported left nothing to compile:
+		 * that error is the answer -- a fatal of PHL's own after it turned eval()'s
+		 * ParseError into an uncatchable one) */
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
 			"throw: Expecting an exception class instance");
 		if( rc == SXERR_ABORT ){
