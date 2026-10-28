@@ -1209,6 +1209,8 @@ struct ph7_gen_state
 	ph7_expr_node **apStoreKey; /* the parked name expressions, in push order -- the emitting
 	                             * frame's own array, borrowed for the length of that emission */
 	int nStoreKey;       /* how many are parked (0 = no assignment target is being emitted) */
+	ph7_expr_node *pStoreBase; /* ...and which of them is the chain's BASE (`o()->p`,
+	                            * `c()::$h`), read back before any container is pushed */
 	int bInFramelessNsArgs; /* 1 while compiling the ARGUMENTS of an unqualified namespaced
 	                      * call php makes frameless: a namespaced call inside is marked
 	                      * never-frameless (VmCallArgMap.bNotFrameless), php's

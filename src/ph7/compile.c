@@ -1846,20 +1846,31 @@ static ph7_expr_node * GenStateAccessNameNode(ph7_expr_node *pAccess)
  * order. The ceiling is a real one and it is set well past anything written: it takes NINE
  * running subscripts on a single assignment target to reach it.
  */
-static int GenStateCollectStoreNames(ph7_expr_node *pTarget,ph7_expr_node **apOut)
+static int GenStateCollectStoreNames(ph7_expr_node *pTarget,ph7_expr_node **apOut,ph7_expr_node **ppBase)
 {
 	ph7_expr_node *apChain[32];
 	ph7_expr_node *p = pTarget;
 	int nChain = 0;
 	int nOut = 0;
 	int n;
+	*ppBase = 0;
 	while( p && p->pOp && (p->pOp->iOp == EXPR_OP_SUBSCRIPT
-	    || p->pOp->iOp == EXPR_OP_ARROW || p->pOp->iOp == EXPR_OP_NULLSAFE_ARROW) ){
+	    || p->pOp->iOp == EXPR_OP_ARROW || p->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+	    || p->pOp->iOp == EXPR_OP_DC) ){
 		if( nChain >= (int)SX_ARRAYSIZE(apChain) ){
 			return -1;
 		}
 		apChain[nChain++] = p;
 		p = p->pLeft;
+	}
+	if( nChain > 0 && p && GenStateArgRunsCode(p) && apChain[nChain-1]->pOp->iOp != EXPR_OP_SUBSCRIPT ){
+		/* ...and before them the chain's BASE when it runs (`o()->p = v()`,
+		 * `c()::$h = v()`): php compiles a call there where it is written, ahead of
+		 * the value, as it does a dynamic name. A plain `$var` it fetches at the
+		 * write, after the value. (A subscripted base, `f()[0] = v()`, is a write
+		 * into a temporary whose type screen its own load raises: left in place.) */
+		apOut[nOut++] = p;
+		*ppBase = p;
 	}
 	/* The chain was walked outermost-first; php names them base-first. */
 	for( n = nChain - 1 ; n >= 0 ; --n ){
@@ -2100,6 +2111,7 @@ static sxi32 GenStateEmitExprCode(
 	int nParked = 0;                          /* assignment target names parked on the stack */
 	int nOuterParked = 0;                     /* ...and what an enclosing emission had parked */
 	ph7_expr_node **apOuterParked = 0;
+	ph7_expr_node *pOuterBase = 0, *pParkedBase = 0;
 	ph7_expr_node *apParked[PH7_STORE_KEY_MAX];
 	iFlags &= ~EXPR_FLAG_NEW_CALLEE;
 	if( pGen->nStoreKey > 0 ){
@@ -2109,8 +2121,9 @@ static sxi32 GenStateEmitExprCode(
 		int iSlot;
 		for( iSlot = 0 ; iSlot < pGen->nStoreKey ; ++iSlot ){
 			if( pGen->apStoreKey[iSlot] == pNode ){
+				/* (the base is read back before any container sits above the value) */
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_PICK,
-					GEN_STORE_KEY_DEPTH(pGen->nStoreKey,iSlot),0,0,0);
+					GEN_STORE_KEY_DEPTH(pGen->nStoreKey,iSlot) - (pNode == pGen->pStoreBase ? 1 : 0),0,0,0);
 				return SXRET_OK;
 			}
 		}
@@ -2443,7 +2456,7 @@ static sxi32 GenStateEmitExprCode(
 	 && pNode->pLeft && pNode->pRight
 	 && pNode->pRight->xCode != PH7_CompileList
 	 && pNode->pRight->xCode != PH7_CompileShortList ){
-		nParked = GenStateCollectStoreNames(pNode->pRight,apParked);
+		nParked = GenStateCollectStoreNames(pNode->pRight,apParked,&pParkedBase);
 		if( nParked > 0 ){
 			int nAt;
 			for( nAt = 0 ; nAt < nParked ; ++nAt ){
@@ -3310,8 +3323,10 @@ static sxi32 GenStateEmitExprCode(
 			 * itself through this save and the restore below. */
 			apOuterParked = pGen->apStoreKey;
 			nOuterParked = pGen->nStoreKey;
+			pOuterBase = pGen->pStoreBase;
 			pGen->apStoreKey = apParked;
 			pGen->nStoreKey = nParked;
+			pGen->pStoreBase = pParkedBase;
 		}
 		if( iVmOp == PH7_OP_STORE && pNode->pRight
 		 && (pNode->pRight->xCode == PH7_CompileList
@@ -3341,6 +3356,7 @@ static sxi32 GenStateEmitExprCode(
 		if( nParked > 0 ){
 			pGen->apStoreKey = apOuterParked;
 			pGen->nStoreKey = nOuterParked;
+			pGen->pStoreBase = pOuterBase;
 		}
 		if( !bIsChainOp ){
 			/* Non-chain parent: RHS nullsafe chain ends here, before the
