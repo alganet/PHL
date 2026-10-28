@@ -6417,6 +6417,9 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			 * directive: it's now too late for declare(strict_types=1). */
 			pGen->bStrictTypesLocked = 1;
 		}
+		if( !bStmtIsDeclare && pGen->pCurrent == &pGen->sGlobal ){
+			pGen->bEncodingLocked = 1;
+		}
 		if( pGen->pCurrent == &pGen->sGlobal && pGen->bNsBracketed && !pGen->bInNsBlock
 		 && !bStmtIsNamespace && !bStmtIsNop && !GenStateIsHaltCompiler(pGen->pIn,pGen->pEnd)
 		 && !GenStateIsStrayKeyword(&(*pGen)) ){
@@ -7104,6 +7107,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	int is_expr;
 	sxi8 bSavedStrict;
 	sxi8 bSavedStrictLocked;
+	sxi8 bSavedEncodingLocked;
 	sxi32 nSavedTicks;
 	sxi8 bSavedNsNamed,bSavedNsBracketed,bSavedInNsBlock;
 	sxi8 bSavedHalted,bSavedHaltSeen;
@@ -7150,8 +7154,10 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	pSavedEnd = pCodeGen->pEnd;
 	bSavedStrict = pCodeGen->bStrictTypes;
 	bSavedStrictLocked = pCodeGen->bStrictTypesLocked;
+	bSavedEncodingLocked = pCodeGen->bEncodingLocked;
 	pCodeGen->bStrictTypes = 0;
 	pCodeGen->bStrictTypesLocked = 0;
+	pCodeGen->bEncodingLocked = 0;
 	/* ...and so is declare(ticks): an included file, and eval()'d code, start
 	 * without it. */
 	nSavedTicks = pCodeGen->nTicks;
@@ -7260,6 +7266,16 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 				 * text between later chunks included. */
 				break;
 			}
+			{
+				/* The `?>` that ended the chunk is php's `;`: an empty statement of
+				 * its own unless it ended the last one -- after a `;`, a `}` or no
+				 * statement at all -- and declare(encoding) allows none before it. */
+				SyToken *pTok = (SyToken *)SySetBasePtr(&aPhpToken);
+				sxu32 nTok = SySetUsed(&aPhpToken);
+				if( nTok == 0 || (pTok[nTok-1].nType & (PH7_TK_SEMI|PH7_TK_CCB)) ){
+					pCodeGen->bEncodingLocked = 1;
+				}
+			}
 			continue;
 		}
 		/* Raw chunk: [i.e: HTML, XML, etc.] */
@@ -7300,6 +7316,9 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 			 * there is text: an empty run between `?>` and `<?php` is no statement */
 			if( nRawLen > 0 ){
 				GenStateEmitTick(pCodeGen);
+				/* ...and code: a declare after it comes too late */
+				pCodeGen->bStrictTypesLocked = 1;
+				pCodeGen->bEncodingLocked = 1;
 			}
 		}
 	}
@@ -7314,6 +7333,7 @@ cleanup:
 	/* Restore outer file's strict_types scope */
 	pCodeGen->bStrictTypes = bSavedStrict;
 	pCodeGen->bStrictTypesLocked = bSavedStrictLocked;
+	pCodeGen->bEncodingLocked = bSavedEncodingLocked;
 	pCodeGen->nTicks = nSavedTicks;
 	pCodeGen->bNsNamed = bSavedNsNamed;
 	pCodeGen->bNsBracketed = bSavedNsBracketed;
@@ -7506,6 +7526,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->bInGenerator = 0;
 	pGen->bStrictTypes = 0;
 	pGen->bStrictTypesLocked = 0;
+	pGen->bEncodingLocked = 0;
 	pGen->bNsNamed = 0;
 	pGen->bNsBracketed = 0;
 	pGen->bInNsBlock = 0;

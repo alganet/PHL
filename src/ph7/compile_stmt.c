@@ -5429,6 +5429,26 @@ ValueDone:
 #undef DECLARE_REFUSED
 #undef DECLARE_UNCLOSED
 }
+/*
+ * What php's compiler says of a directive that is neither ticks nor
+ * strict_types: an encoding past the file's first statement is fatal, any
+ * other name a warning. SXERR_SYNTAX when the fatal was raised.
+ */
+static sxi32 DeclareOtherDirective(ph7_gen_state *pGen,SyString *pName,sxu32 nLine)
+{
+	sxi32 rc;
+	if( DeclareNameIs(pName,"encoding",sizeof("encoding")-1) ){
+		if( pGen->pCurrent == &pGen->sGlobal && !pGen->bEncodingLocked ){
+			return SXRET_OK;  /* its warning was its parser's */
+		}
+		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
+			"Encoding declaration pragma must be the very first statement in the script");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	/* Any other name is php's E_COMPILE_WARNING, spelled as written. */
+	PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,"Unsupported declare '%z'",pName);
+	return SXRET_OK;
+}
 PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 {
 	sxu32 nLine = pGen->pIn->nLine;
@@ -5472,13 +5492,19 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	 * read (zend_handle_encoding_declaration): before the statement after it,
 	 * and before any other directive's compile-time refusal. */
 	for( pCursor = pBodyStart ; pCursor < pBodyEnd ; pCursor = &DeclareValueEnd(&pCursor[2],pBodyEnd)[1] ){
-		if( DeclareNameIs(&pCursor->sData,"encoding",sizeof("encoding")-1)
-		 && !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
+		if( !DeclareNameIs(&pCursor->sData,"encoding",sizeof("encoding")-1) ){
+			continue;
+		}
+		if( !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
 			/* raised from the parser, so no stack trace follows */
 			pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Encoding must be a literal");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
+		/* php always ignores declare(encoding=...) unless it was built with Zend
+		 * multibyte, and says so in these exact words (an E_COMPILE_WARNING) */
+		PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
+			"declare(encoding=...) ignored because Zend multibyte feature is turned off by settings");
 	}
 	if( pGen->pIn >= pGen->pEnd && GenStateAtChunkEofStmt(pGen) ){
 		/* Ran out of input: php's parser has an unfinished statement and names
@@ -5507,11 +5533,22 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		}
 	}
 	if( bHasStrictTypes ){
+		/* ...and when its own rules will refuse it, what the directives before
+		 * it say is said first */
 		SyToken *pStrict = pCursor;
+		int bStrictRefused = bBlockForm || !bPlacementOk;
 		for( pCursor = pBodyStart ; pCursor <= pStrict ; pCursor = &DeclareValueEnd(&pCursor[2],pBodyEnd)[1] ){
 			if( !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
 				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"declare(%z) value must be a literal",&pCursor->sData);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+			if( bStrictRefused && pCursor < pStrict
+			 && !DeclareNameIs(&pCursor->sData,"ticks",sizeof("ticks")-1)
+			 && !DeclareNameIs(&pCursor->sData,"strict_types",sizeof("strict_types")-1) ){
+				rc = DeclareOtherDirective(&(*pGen),&pCursor->sData,nLine);
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 			}
 		}
 	}
@@ -5604,12 +5641,6 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 				return SXRET_OK;
 			}
 			pGen->bStrictTypes = (sxi8)iStrictValue;
-		}else if( DeclareNameIs(pDirName, "encoding", sizeof("encoding")-1) ){
-			/* php always ignores declare(encoding=...) unless it was built with
-			 * Zend multibyte, and says so in these exact words. */
-			/* php's E_COMPILE_WARNING (probe-verified against 8.5). */
-			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
-				"declare(encoding=...) ignored because Zend multibyte feature is turned off by settings");
 		}else if( DeclareNameIs(pDirName, "ticks", sizeof("ticks")-1) ){
 			/* php's zval_get_long() of the literal. The tick instructions are
 			 * emitted by the statement loop (GenStateEmitTick); this sets what
@@ -5653,9 +5684,10 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 				bTicks = 1;
 			}
 		}else{
-			/* Any other name is php's E_COMPILE_WARNING, spelled as written. */
-			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
-				"Unsupported declare '%z'",pDirName);
+			rc = DeclareOtherDirective(&(*pGen),pDirName,nLine);
+			if( rc != SXRET_OK ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 		}
 		pCursor = DeclareValueEnd(pValTok,pBodyEnd);
 		/* Consume separating comma (or end). */
