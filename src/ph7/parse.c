@@ -1670,6 +1670,22 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 		if( p < pUpTo && (nOpen != 0 || (p->nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP)) == 0) ){
 			continue;
 		}
+		if( p < pUpTo && (p->nType & PH7_TK_ARRAY_OP) && &pPiece[1] < p && (pPiece->nType & PH7_TK_AMPER) ){
+			/* `&$d =>`: a by-reference element is a variable to the end, and
+			 * php's parser wanted it to go on -- key or value alike (`& 1` is no
+			 * variable: its `1` is named first) */
+			if( (pPiece[1].nType & (PH7_TK_DOLLAR|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP
+			                       |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_OSB|PH7_TK_LPAREN)) == 0 ){
+				rc = PH7_GenSyntaxError(&(*pGen),&pPiece[1],0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			rc = PH7_GenProbeExprSyntax(&(*pGen),&pPiece[1],p,zCloser);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+			rc = PH7_GenSyntaxError(&(*pGen),p,"\"->\" or \"?->\" or \"[\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( p < pUpTo && (p->nType & PH7_TK_ARRAY_OP) && bKeyed ){
 			/* a second `=>` in one element (`"k" => $d =>`), once what stands
 			 * before it has read */
@@ -1680,7 +1696,10 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 					return rc;
 				}
 			}
-			rc = PH7_GenSyntaxError(&(*pGen),p,zCloser);
+			/* (right after the first, `"k" => =>` or `"k" => & =>`, no value has
+			 * begun: nothing php could list is wanted) */
+			rc = PH7_GenSyntaxError(&(*pGen),p,
+				(pPiece < p && !(&pPiece[1] == p && (pPiece->nType & PH7_TK_AMPER))) ? zCloser : 0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( p < pUpTo ){
