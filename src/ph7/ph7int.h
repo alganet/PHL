@@ -8118,6 +8118,7 @@ PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd);
 PH7_PRIVATE sxi32 PH7_GenParentHookMisplaced(ph7_gen_state *pGen,SyToken *pAt,const SyString *pProp,const SyString *pKind);
 PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine);
 PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen);
+PH7_PRIVATE int GenStateParamsReadFail(ph7_gen_state *pGen,SyToken *pListEnd);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_TokIsFqScopeWord(const SyToken *pSep,const SyToken *pEnd);
 PH7_PRIVATE int PH7_TokIsEnumKeyword(const SyToken *pTok,const SyToken *pEnd);

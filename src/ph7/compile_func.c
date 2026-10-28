@@ -2691,6 +2691,17 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
  */
 PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen)
 {
+	/* The list runs to the end of the FILE, past whatever slice the caller had
+	 * (an arrow function's or a closure's node stops at the statement's `;`). */
+	return GenStateParamsReadFail(pGen,
+		&((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)]);
+}
+/*
+ * The same read of a parameter list at pIn that ends at pListEnd -- its `)`, or
+ * the end of the file for one the input ran out in. Answers 1 when it refused.
+ */
+PH7_PRIVATE int GenStateParamsReadFail(ph7_gen_state *pGen,SyToken *pListEnd)
+{
 	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
 	sxu32 nErr = pGen->nErr;
 	ph7_vm_func sScratch;
@@ -2700,9 +2711,7 @@ PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen)
 	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
-	/* The list runs to the end of the FILE, past whatever slice the caller had
-	 * (an arrow function's or a closure's node stops at the statement's `;`). */
-	pGen->pEnd = &((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)];
+	pGen->pEnd = pListEnd;
 	pGen->nParseOnly++;
 	GenStateCollectFuncArgs(&sScratch,&(*pGen),pGen->pEnd,0,0);
 	pGen->nParseOnly--;

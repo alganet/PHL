@@ -1277,8 +1277,27 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			 * `function (...) use (...) : int {` */
 			ExprSkipReturnType(&pIn,pEnd);
 		}else{
+			goto NoBody;
+		}
+	}else if( pIn < pEnd && (pIn->nType & PH7_TK_OCB) == 0 ){
+NoBody:
+		{
+			/* What stands after the parameter list is no `use` and no body: the
+			 * parameters were read first (`function ( use ) (`, the `use` named) */
+			SyToken *pSaveIn = pGen->pIn,*pClose = 0;
+			int bFailed;
+			PH7_DelimitNestedTokens(pParams,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			pGen->pIn = pParams;
+			bFailed = pClose < pEnd && GenStateParamsReadFail(pGen,pClose);
+			pGen->pIn = pSaveIn;
+			if( bFailed ){
+				rc = SXERR_SYNTAX;
+				goto Synchronize;
+			}
+		}
+		if( pIn < pEnd && (pIn->nType & PH7_TK_KEYWORD) ){
 			/* Syntax error */
-			rc = PH7_GenSyntaxError(&(*pGen),pIn < pEnd ? pIn : 0,"\"{\"");
+			rc = PH7_GenSyntaxError(&(*pGen),pIn,"\"{\"");
 			if( rc != SXERR_ABORT ){
 				rc = SXERR_SYNTAX;
 			}
