@@ -5448,6 +5448,18 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				if( pClose >= pEnd ){
 					return DECLARE_UNCLOSED(p->nLine);
 				}
+				{
+					/* an empty group (`( )`, `( ( ) )`) is php's error at its `)`;
+					 * a call's `()` follows a name, a variable or a closer */
+					SyToken *q;
+					for( q = p ; q < pClose ; q++ ){
+						if( (q->nType & PH7_TK_LPAREN) && (q[1].nType & PH7_TK_RPAREN)
+						 && (q == p ? nIn == PH7_TK_LPAREN
+						    : (q[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_SSTR|PH7_TK_DSTR)) == 0) ){
+							return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),&q[1],0));
+						}
+					}
+				}
 				bList = nIn == PH7_TK_OSB;
 				p = &pClose[1];
 			}else if( p->nType & PH7_TK_DOLLAR ){
@@ -5486,7 +5498,7 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				 && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p += 2;
 				}
-			}else if( p->nType & (PH7_TK_OP|PH7_TK_AMPER|PH7_TK_BSTR) ){
+			}else if( (p->nType & (PH7_TK_OP|PH7_TK_AMPER|PH7_TK_BSTR)) && (p->nType & PH7_TK_COMMA) == 0 ){
 				goto ProbeValue; /* `&`, `@`, `++`, a shell string... */
 			}else{
 				return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
