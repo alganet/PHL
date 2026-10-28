@@ -2623,6 +2623,24 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				pEmpty = pCur;
 				break;
 			}
+			if( (pCur->nType & PH7_TK_RPAREN) && nNest > 1 && &pCur[1] < pStreamEnd
+			 && apNestOpen[nNest-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
+			 && SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_LIST
+			 && (pCur[1].nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_EQUAL)) == 0
+			 && !((pCur[1].nType & PH7_TK_OP) && pCur[1].pUserData
+			     && ((const ph7_expr_op *)pCur[1].pUserData)->iOp == EXPR_OP_ASSIGN) ){
+				/* A nested list() closed inside the literal (`list ( $a , list ( $b ) (`):
+				 * the token after it is php's error, wanting the enclosing list's
+				 * closer -- a pair ends there */
+				const SyToken *pOuter = apNestOpen[nNest-2];
+				nNest--;
+				rc = PH7_GenSyntaxError(pGen,&pCur[1],aNest[nNest-1] == '[' ? "\"]\""
+					: (pOuter > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pOuter[-1].nType & PH7_TK_KEYWORD)
+					   && ( SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_LIST
+					     || SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_ARRAY )) ? "\")\"" : 0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			nNest--;
 		}
 	}
