@@ -903,6 +903,12 @@ Consume:
 		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pGen->pRawIn->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
 		pGen->bInputDone = 0;
+		if( pGen->bChunkAtEof && pGen->pEnd > pGen->pIn && (pGen->pEnd[-1].nType & PH7_TK_UNTERM)
+		 && (pGen->pEnd[-1].nType & (PH7_TK_SSTR|PH7_TK_DSTR)) ){
+			/* a quoted string the input ends inside, as PH7_CompilePHP marks one in
+			 * a file's first chunk: its sentence once the parse reaches it */
+			pGen->pUntermStr = &pGen->pEnd[-1];
+		}
 		/* Advance the stream cursor */
 		pGen->pRawIn++;
 		{
