@@ -1291,6 +1291,19 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 						break;
 					}
 				}
+				if( pBack > pOpen && (pBack->nType & PH7_TK_LPAREN)
+				 && ( (pBack[-1].nType & PH7_TK_ARRAY_OP)
+				   || ((pBack[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_AS) ) ){
+					/* the target is a bare group, whose inside php reads first, as an
+					 * expression (`as ( & $v ) {` is its error at the `&`) */
+					if( &pBack[1] == &pStop[-1] ){
+						return PH7_GenSyntaxError(&(*pGen),&pStop[-1],0);
+					}
+					rc = PH7_GenProbeExprSyntax(&(*pGen),&pBack[1],&pStop[-1],0);
+					if( rc != SXRET_OK ){
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+					}
+				}
 				if( pBack > pOpen && (pBack[-1].nType & PH7_TK_KEYWORD)
 				 && SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_LIST ){
 					SyToken *pScan;
@@ -2400,7 +2413,20 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 				 * still wanting the dereference. */
 				SyToken *pClose = p;
 				if( p->nType & PH7_TK_LPAREN ){
+					SyToken *pInnerEnd;
 					pClose = GenStateSkipBalanced(p,pStop);
+					/* ...whose inside php reads first, as an expression (`( & $v )`
+					 * is its error at the `&`) */
+					pInnerEnd = (pClose > &p[1] && (pClose[-1].nType & PH7_TK_RPAREN)) ? &pClose[-1] : pClose;
+					if( pInnerEnd > &p[1] ){
+						rc = PH7_GenProbeExprSyntax(&(*pGen),&p[1],pInnerEnd,0);
+						if( rc != SXRET_OK ){
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}else if( pInnerEnd < pStop ){
+						rc = PH7_GenSyntaxError(pGen,pInnerEnd,0);   /* `( )` holds nothing */
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 				}else if( p->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
 					pClose = &p[1];
 				}else{
