@@ -4198,9 +4198,15 @@ PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok)
  * past the operator -- a group's `)`, an argument's `)`, a then-branch's `:` --
  * where it wanted the right operand, not on the end of the whole statement.
  */
-static sxi32 ExprRightOperandMissing(ph7_gen_state *pGen,ph7_expr_node *pOp)
+static sxi32 ExprRightOperandMissing(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iOp,ph7_expr_node *pOp)
 {
-	sxi32 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pOp->pEnd),0);
+	/* (a body before the operator -- a match's, a closure's -- is read first:
+	 * `match(1) { 1 , 2 ; } >` is the `;` in it) */
+	sxi32 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iOp);
+	if( rc != SXRET_OK ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pOp->pEnd),0);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
@@ -5902,7 +5908,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 }
 			 }
 			 if( iR < 0 && iL >= 0 && NODE_ISTERM(iL) ){
-				 return ExprRightOperandMissing(pGen,pNode);
+				 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
 			 }
 			 if( iR < 0 || iL < 0 || !NODE_ISTERM(iR) || !NODE_ISTERM(iL) ){
 				 rc = PH7_GenSyntaxError(pGen,0,0);
@@ -5973,7 +5979,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 }
 				 if( (iRight >= nToken || (apNode[iRight]->pOp == 0 && (apNode[iRight]->pStart->nType & PH7_TK_COLON)))
 				  && iLeft >= 0 && NODE_ISTERM(iLeft) ){
-					 return ExprRightOperandMissing(pGen,pNode);
+					 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
@@ -6173,7 +6179,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 iLeft--;
 			 }
 			 if( iRight < 0 && iLeft >= 0 && NODE_ISTERM(iLeft) ){
-				 return ExprRightOperandMissing(pGen,pNode);
+				 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
 			 }
 			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 				 rc = PH7_GenSyntaxError(pGen,0,0);
@@ -6317,7 +6323,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 sxi32 rcV = PH7_GenSyntaxError(pGen,pNode->pStart,0);
 					 return rcV == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				 }
-				 return ExprRightOperandMissing(pGen,pNode);
+				 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
 			 }
 			 if( iLeft < 0 || iRight < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 				 /* Syntax error */
@@ -6511,7 +6517,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 if( rc != SXRET_OK ){
 						 return rc;
 					 }
-					 return ExprRightOperandMissing(pGen,pNode);
+					 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
 				 }
 				 if( iRight >= nToken || iLeft < 0 || !NODE_ISTERM(iRight) || !NODE_ISTERM(iLeft) ){
 					 /* Syntax error */
