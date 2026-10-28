@@ -2203,6 +2203,10 @@ static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok)
 }
 static int ExprTokenEndsOperand(const SyToken *pTok)
 {
+	if( (pTok->nType & (PH7_TK_KEYWORD|PH7_TK_ID|PH7_TK_OP)) == PH7_TK_KEYWORD
+	 && PH7_ReservedWordKind(pTok) == PH7_RSV_NONE ){
+		return 1;   /* a word this lexer keys that php reserves not (`int`, `string`): a name */
+	}
 	return (pTok->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
 		&& ((pTok->nType & PH7_TK_OP) == 0 || (pTok->nType & PH7_TK_RPAREN));
 }
