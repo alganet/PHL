@@ -701,6 +701,20 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				if( rc != SXRET_OK ){
 					return rc;
 				}
+				{
+					/* an empty group before it (`if ( ( ) :`) is php's error at its
+					 * `)`, read first -- a call's `()` follows a term instead */
+					sxi32 j;
+					for( j = 0 ; j + 1 < i ; ++j ){
+						if( (apNode[j]->pStart->nType & PH7_TK_LPAREN) && apNode[j]->pOp == 0
+						 && (apNode[j+1]->pStart->nType & PH7_TK_RPAREN)
+						 && (j == 0 || (apNode[j-1]->pOp && apNode[j-1]->pLeft == 0 && apNode[j-1]->pRight == 0
+						               && (apNode[j-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0)) ){
+							rc = PH7_GenSyntaxError(&(*pGen),apNode[j+1]->pStart,0);
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
+				}
 				if( iAdj < 0 && ( i == 0 || (apNode[i-1]->pStart->nType & PH7_TK_OSB)
 				 || ( apNode[i-1]->pOp && apNode[i-1]->pOp->iPrec != 2
 				 && (apNode[i-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
