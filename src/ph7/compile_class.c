@@ -3839,6 +3839,12 @@ static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd
 			 * bare "unexpected" at the `;` or the `,`. */
 			sxi32 iNest = 0, nBrace = 0;
 			SyToken *pBody = &pIn[1];
+			if( pBody < pEnd && (pBody->nType & PH7_TK_AMPER) ){
+				/* `get => & $this->x`: no expression opens with a `&` -- a hook that
+				 * returns by reference says so before its name (`&get`) */
+				pErr = pBody;
+				goto Syntax;
+			}
 			for( pIn++ ; pIn < pEnd ; pIn++ ){
 				if( pIn->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 					iNest++;
