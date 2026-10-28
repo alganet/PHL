@@ -3947,6 +3947,12 @@ case PH7_OP_LOAD_FCC:{
 				/* A LITERAL `X::__construct(...)`: the class's constructor, as for the call
 				 * (vm_ops_oo.c) -- not a method lookup. */
 				zFccErr = VmFccCtorError(&(*pVm),pFccCls,&pRecvOut,zFccMsg,sizeof(zFccMsg));
+			}else if( pFccCls == 0 && pInstr->bDiscard
+			       && PH7_VmScopeKeywordRefusal(&(*pVm),(const char *)SyBlobData(&pTarget->sBlob),
+			             SyBlobLength(&pTarget->sBlob),FALSE,zFccMsg,sizeof(zFccMsg)) ){
+				/* a WRITTEN `static::m(...)` with no class scope is php's "Cannot
+				 * access"; one held in a variable is a class name, not found */
+				zFccErr = zFccMsg;
 			}else{
 				zFccErr = VmFccMemberError(&(*pVm),pFccCls,
 					(const char *)SyBlobData(&pTarget->sBlob),SyBlobLength(&pTarget->sBlob),
