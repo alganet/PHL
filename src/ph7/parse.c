@@ -6706,6 +6706,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				break;
 			}
 			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA)
+			 && &pGen->pIn[-3] >= (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pGen->pIn[-1].nType & PH7_TK_COLON) && (pGen->pIn[-2].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			 && (pGen->pIn[-3].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pGen->pIn) ){
+				/* `f ( b : , 2 3 )`: a named argument with nothing after its label
+				 * is php's error at the comma the moment it is read */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA)
 			 && (pGen->pIn[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pGen->pIn) ){
 				/* `f ( , list )`: a call's argument that is nothing is php's error at
 				 * its comma the moment it is read -- wanting the list's `)` after an
