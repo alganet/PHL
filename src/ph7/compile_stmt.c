@@ -5168,9 +5168,9 @@ static SyToken * DeclareValueEnd(SyToken *pVal,SyToken *pEnd)
 {
 	int iDepth = 0;
 	while( pVal < pEnd && !(iDepth == 0 && (pVal->nType & PH7_TK_COMMA)) ){
-		if( pVal->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+		if( pVal->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 			iDepth++;
-		}else if( pVal->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+		}else if( pVal->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 			iDepth--;
 		}
 		pVal++;
@@ -5281,7 +5281,7 @@ static int DeclareNameIs(SyString *pName, const char *zWant, sxu32 nWant)
  */
 static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken *pIn)
 {
-	SyToken *p = pIn, *pEnd = pGen->pEnd;
+	SyToken *p = pIn, *pEnd = pGen->pEnd, *pVal, *pValEnd;
 	sxu32 nOpenLine = pOpen->nLine;
 #define DECLARE_REFUSED(RC) ((RC) == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX)
 #define DECLARE_UNCLOSED(LINE) DECLARE_REFUSED((pGen->bChunkAtEof && pGen->nChunkEofLine > (LINE)) \
@@ -5302,8 +5302,31 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\"=\""));
 		}
 		p++;
+		/* Where the value ends, if a "," or ")" outside any bracket ends it: only
+		 * a closed value is handed to the expression reader below. */
+		pVal = p;
+		{
+			int iDepth = 0;
+			for( pValEnd = p ; pValEnd < pEnd ; pValEnd++ ){
+				if( pValEnd->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( pValEnd->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					if( iDepth == 0 ){
+						break;
+					}
+					iDepth--;
+				}else if( iDepth == 0 && (pValEnd->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) ){
+					break;
+				}
+			}
+			if( pValEnd >= pEnd || (pValEnd->nType & (PH7_TK_COMMA|PH7_TK_RPAREN)) == 0 ){
+				pValEnd = 0;  /* cut by a `;`, a stray closer or the input's end */
+			}
+		}
 		/* The value: operands joined by binary operators. */
 		for(;;){
+			int bVar = 0;  /* the operand is a variable: an assignment may follow */
+			int bList = 0; /* ...or a [...] that can be a destructuring target */
 			/* Prefix operators, then one operand. */
 			while( p < pEnd && (p->nType & PH7_TK_OP) && p->pUserData
 			 && ( ((const ph7_expr_op *)p->pUserData)->iPrec == 4
@@ -5322,12 +5345,14 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				if( pClose >= pEnd ){
 					return DECLARE_UNCLOSED(p->nLine);
 				}
+				bList = nIn == PH7_TK_OSB;
 				p = &pClose[1];
 			}else if( p->nType & PH7_TK_DOLLAR ){
 				p++;
 				if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p++;
 				}
+				bVar = 1;
 			}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_DSTR
 				|PH7_TK_SSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC|PH7_TK_NSSEP) ){
 				int iKind = PH7_ReservedWordKind(p);
@@ -5340,6 +5365,9 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 						/* `declare(ticks = fn)`: a closure's `(` belongs after it */
 						return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p + 1 < pEnd ? &p[1] : 0,"\"(\""));
 					}
+					if( pValEnd ){
+						goto ProbeValue; /* `new`, `match`, a closure...: a construct */
+					}
 				}
 				p++;
 				/* `A\B`, `A::B`, `C::class` */
@@ -5348,20 +5376,47 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				 && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p += 2;
 				}
+			}else if( pValEnd && (p->nType & (PH7_TK_OP|PH7_TK_AMPER|PH7_TK_BSTR)) ){
+				goto ProbeValue; /* `&`, `@`, `++`, a shell string... */
 			}else{
 				return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
 			}
 			if( p >= pEnd ){
 				return DECLARE_UNCLOSED(nOpenLine);
 			}
+			if( pValEnd && ((p->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
+			 || ((p->nType & PH7_TK_OP) && p->pUserData
+			  && ( ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ARROW
+			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
+			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_DC
+			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_QUESTY ))) ){
+				goto ProbeValue; /* a call, a subscript, a member, a ternary */
+			}
 			if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_ID) == 0
 			 && ((const ph7_expr_op *)p->pUserData)->iPrec >= 5
-			 && ((const ph7_expr_op *)p->pUserData)->iOp != EXPR_OP_COMMA ){
+			 && ((const ph7_expr_op *)p->pUserData)->iOp != EXPR_OP_COMMA
+			 && (((const ph7_expr_op *)p->pUserData)->iPrec != 18 || bVar
+			   || (bList && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ASSIGN)) ){
+				/* (an assignment continues only a variable or a destructuring
+				 * `[...] =`: `1 = 2` wants the list's "," or ")" at its `=`) */
 				p++;
 				continue;
 			}
 			break;
 		}
+		goto ValueDone;
+ProbeValue:
+		{
+			/* A construct this walk does not read, in a closed value: the value
+			 * is php's whole `expr`, so the expression reader judges it, wanting
+			 * the list's "," or ")" at a token that cannot continue it. */
+			sxi32 rc = PH7_GenProbeExprSyntax(&(*pGen),pVal,pValEnd,"\",\" or \")\"");
+			if( rc != SXRET_OK ){
+				return DECLARE_REFUSED(rc);
+			}
+			p = pValEnd;
+		}
+ValueDone:
 		if( p->nType & PH7_TK_COMMA ){
 			p++;
 			continue;
