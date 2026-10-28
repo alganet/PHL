@@ -753,6 +753,13 @@ static sxi32 GenStateProcessStringExpression(
 				SySetRelease(&sToken);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( k > 0 && k < nTok && (aTok[k].nType & PH7_TK_SEMI) ){
+				/* `{$;name}`: the `;` would end the run's statement, and the end
+				 * of that read as the end of the FILE -- php names the `;` */
+				rc = PH7_GenSyntaxError(pGen,&aTok[k],"variable or \"{\" or \"$\"");
+				SySetRelease(&sToken);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}
 		if( !GenStateCurlyIsVariable((SyToken *)SySetBasePtr(&sToken),SySetUsed(&sToken),&pBad) ){
 			SySet *pSavedSet = pGen->pTokenSet;
