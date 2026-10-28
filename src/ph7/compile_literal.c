@@ -2236,8 +2236,8 @@ PH7_PRIVATE int PH7_GenStateListSpanHasRef(SyToken *pStart,SyToken *pEnd)
 		if( (pTok->nType & PH7_TK_AMPER) == 0 || pTok == pStart ){
 			continue;
 		}
-		if( pTok[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA) ){
-			return 1;
+		if( pTok[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA|PH7_TK_ARRAY_OP) ){
+			return 1;   /* (the lexer's `=>` is PH7_TK_ARRAY_OP) */
 		}
 		if( (pTok[-1].nType & PH7_TK_OP) && pTok[-1].sData.nByte == 2
 		 && SyMemcmp((const void *)pTok[-1].sData.zString,(const void *)"=>",2) == 0 ){
