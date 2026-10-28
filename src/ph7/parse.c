@@ -679,6 +679,18 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			if( iQuesty > 0
 			 && ( iQuesty > (sxi32)SX_ARRAYSIZE(aQuestyDepth)
 			   || aQuestyDepth[iQuesty - 1] == iDepth ) ){
+				if( i > 0 && apNode[i-1]->pOp && apNode[i-1]->pLeft == 0 && apNode[i-1]->pRight == 0
+				 && (apNode[i-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+				 && (apNode[i-1]->pOp->iPrec == 3 || apNode[i-1]->pOp->iPrec == 4)
+				 && !( (apNode[i-1]->pOp->iOp == EXPR_OP_INCR || apNode[i-1]->pOp->iOp == EXPR_OP_DECR)
+				    && i >= 2 && ( (apNode[i-2]->pOp == 0 && apNode[i-2]->xCode)
+				      || (apNode[i-2]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ) ){
+					/* (a `++`/`--` after a term is its postfix form, `$b++ :`) */
+					/* `$a ? - : 1`: a prefix operator still wants its operand, and
+					 * php names the colon in its place */
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,0);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				iQuesty--;
 			}else if( iParen <= 0 ){
 				/* Colon outside parentheses with no matching '?' — syntax error.
