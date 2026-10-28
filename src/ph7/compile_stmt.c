@@ -3547,10 +3547,12 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 		 * variable, element or property operand for WRITING there, so an undefined
 		 * one is created, silently, and the reference handed out is to it -- and
 		 * what is no variable or call is php's compile-time "not a variable", the
-		 * notice OP_DONE raises (iP2 bit 2). */
+		 * notice OP_DONE raises (iP2 bit 2). A GENERATOR's `&` is its yields'
+		 * alone: its `return` hands a value to getReturn(), read as any other. */
 		pGen->bRetNotVar = 0;
 		rc = PH7_CompileExpr(&(*pGen),
-			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN)) ? EXPR_FLAG_RETURN_REF : EXPR_FLAG_RDONLY_LOAD,0);
+			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && !pGen->bInGenerator)
+				? EXPR_FLAG_RETURN_REF : EXPR_FLAG_RDONLY_LOAD,0);
 		pGen->zClauseCloser = zSave;
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
