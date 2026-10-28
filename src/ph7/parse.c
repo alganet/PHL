@@ -3582,6 +3582,15 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 					return rc;
 				}
+			}else if( iLastWasTerm ){
+				/* `$x $ = 1`: right after an operand the `$` is the second of two
+				 * side by side, and php names it, not what failed to follow it */
+				rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,1));
+				if( rc != SXERR_ABORT ){
+					rc = SXERR_SYNTAX;
+				}
+				SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+				return rc;
 			}else{
 				/* A '$' followed by anything else is a php syntax error naming that
 				 * token: `$(`, `$1`. This branch was MISSING, so the node silently
