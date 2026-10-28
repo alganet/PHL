@@ -5167,8 +5167,15 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 static SyToken * DeclareValueEnd(SyToken *pVal,SyToken *pEnd)
 {
 	int iDepth = 0;
-	while( pVal < pEnd && !(iDepth == 0 && (pVal->nType & PH7_TK_COMMA)) ){
+	int bClassHead = 0; /* `new class implements I, J {`: its commas are its own */
+	while( pVal < pEnd && !(iDepth == 0 && !bClassHead && (pVal->nType & PH7_TK_COMMA)) ){
+		if( iDepth == 0 && (pVal->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pVal->pUserData) == PH7_TKWRD_CLASS ){
+			bClassHead = 1;
+		}
 		if( pVal->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( pVal->nType & PH7_TK_OCB ){
+				bClassHead = 0;
+			}
 			iDepth++;
 		}else if( pVal->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 			iDepth--;
@@ -5279,6 +5286,61 @@ static int DeclareNameIs(SyString *pName, const char *zWant, sxu32 nWant)
  * the input ends. pIn is the token after the '('. SXRET_OK when the head is
  * well formed; otherwise the diagnostic's status.
  */
+/*
+ * Is the `{` at p, outside any bracket of a declare value starting at pVal, a
+ * token the value cannot go on with? It can after `->`, `::` or `$`, after
+ * the `)` of a match, closure, `use` or anonymous class header, and after a
+ * word once the value has named a `class`.
+ */
+static int DeclareBraceEndsValue(SyToken *pVal,SyToken *p)
+{
+	SyToken *pPrev = &p[-1],*q;
+	sxu32 nKw;
+	if( p <= pVal ){
+		return 0;
+	}
+	if( pPrev->nType & PH7_TK_DOLLAR ){
+		return 0;
+	}
+	if( (pPrev->nType & PH7_TK_OP) && pPrev->pUserData
+	 && ( ((const ph7_expr_op *)pPrev->pUserData)->iOp == EXPR_OP_ARROW
+	   || ((const ph7_expr_op *)pPrev->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
+	   || ((const ph7_expr_op *)pPrev->pUserData)->iOp == EXPR_OP_DC ) ){
+		return 0;
+	}
+	if( pPrev->nType & PH7_TK_RPAREN ){
+		int iDepth = 0;
+		for( q = pPrev ; q >= pVal ; q-- ){
+			if( q->nType & PH7_TK_RPAREN ){
+				iDepth++;
+			}else if( (q->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+				break;
+			}
+		}
+		if( q > pVal ){
+			q--;
+			if( (q->nType & PH7_TK_AMPER) && q > pVal ){
+				q--;  /* `function &(` */
+			}
+			if( q->nType & PH7_TK_KEYWORD ){
+				nKw = (sxu32)SX_PTR_TO_INT(q->pUserData);
+				if( nKw == PH7_TKWRD_MATCH || nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN
+				 || nKw == PH7_TKWRD_USE || nKw == PH7_TKWRD_CLASS ){
+					return 0;
+				}
+			}
+		}
+		return 1;
+	}
+	if( pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+		for( q = pVal ; q < p ; q++ ){
+			if( (q->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(q->pUserData) == PH7_TKWRD_CLASS ){
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
 static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken *pIn)
 {
 	SyToken *p = pIn, *pEnd = pGen->pEnd, *pVal, *pValEnd;
@@ -5307,15 +5369,24 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 		pVal = p;
 		{
 			int iDepth = 0;
+			int bClassHead = 0; /* `new class implements I, J {`: its commas are its own */
 			for( pValEnd = p ; pValEnd < pEnd ; pValEnd++ ){
+				if( iDepth == 0 && (pValEnd->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pValEnd->pUserData) == PH7_TKWRD_CLASS ){
+					bClassHead = 1;
+				}
 				if( pValEnd->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					if( pValEnd->nType & PH7_TK_OCB ){
+						bClassHead = 0;
+					}
 					iDepth++;
 				}else if( pValEnd->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 					if( iDepth == 0 ){
 						break;
 					}
 					iDepth--;
-				}else if( iDepth == 0 && (pValEnd->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) ){
+				}else if( iDepth == 0 && (pValEnd->nType & PH7_TK_SEMI) ){
+					break;
+				}else if( iDepth == 0 && !bClassHead && (pValEnd->nType & PH7_TK_COMMA) ){
 					break;
 				}
 			}
@@ -5348,9 +5419,18 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				bList = nIn == PH7_TK_OSB;
 				p = &pClose[1];
 			}else if( p->nType & PH7_TK_DOLLAR ){
-				p++;
+				while( p < pEnd && (p->nType & PH7_TK_DOLLAR) ){
+					p++;  /* `$$x` */
+				}
 				if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p++;
+				}else if( p < pEnd && (p->nType & PH7_TK_OCB) ){
+					SyToken *pClose = 0;
+					PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+					if( pClose >= pEnd ){
+						return DECLARE_UNCLOSED(p->nLine);
+					}
+					p = &pClose[1];  /* `${'name'}` */
 				}
 				bVar = 1;
 			}else if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_DSTR
@@ -5365,9 +5445,7 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 						/* `declare(ticks = fn)`: a closure's `(` belongs after it */
 						return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p + 1 < pEnd ? &p[1] : 0,"\"(\""));
 					}
-					if( pValEnd ){
-						goto ProbeValue; /* `new`, `match`, a closure...: a construct */
-					}
+					goto ProbeValue; /* `new`, `match`, a closure...: a construct */
 				}
 				p++;
 				/* `A\B`, `A::B`, `C::class` */
@@ -5376,7 +5454,7 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				 && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 					p += 2;
 				}
-			}else if( pValEnd && (p->nType & (PH7_TK_OP|PH7_TK_AMPER|PH7_TK_BSTR)) ){
+			}else if( p->nType & (PH7_TK_OP|PH7_TK_AMPER|PH7_TK_BSTR) ){
 				goto ProbeValue; /* `&`, `@`, `++`, a shell string... */
 			}else{
 				return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,0));
@@ -5384,7 +5462,7 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 			if( p >= pEnd ){
 				return DECLARE_UNCLOSED(nOpenLine);
 			}
-			if( pValEnd && ((p->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
+			if( ((p->nType & (PH7_TK_LPAREN|PH7_TK_OSB))
 			 || ((p->nType & PH7_TK_OP) && p->pUserData
 			  && ( ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ARROW
 			    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
@@ -5410,7 +5488,39 @@ ProbeValue:
 			/* A construct this walk does not read, in a closed value: the value
 			 * is php's whole `expr`, so the expression reader judges it, wanting
 			 * the list's "," or ")" at a token that cannot continue it. */
-			sxi32 rc = PH7_GenProbeExprSyntax(&(*pGen),pVal,pValEnd,"\",\" or \")\"");
+			sxi32 rc;
+			if( pValEnd == 0 ){
+				/* cut short: read it up to the `;` outside any brace, a `{` it
+				 * cannot go on with, or the end of the input; whole, it wants the
+				 * list's "," or ")" there */
+				int iBrace = 0, iDepth = 0;
+				for( p = pVal ; p < pEnd ; p++ ){
+					if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+						iDepth++;
+					}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+						iDepth--;
+					}
+					if( p->nType & PH7_TK_OCB ){
+						if( iBrace <= 0 && iDepth <= 0 && DeclareBraceEndsValue(pVal,p) ){
+							break;  /* `declare(a = f() {`: the value is whole there */
+						}
+						iBrace++;
+					}else if( p->nType & PH7_TK_CCB ){
+						iBrace--;
+					}else if( iBrace <= 0 && (p->nType & PH7_TK_SEMI) ){
+						break;
+					}
+				}
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pVal,p,"\",\" or \")\"");
+				if( rc != SXRET_OK ){
+					return DECLARE_REFUSED(rc);
+				}
+				if( p >= pEnd ){
+					return DECLARE_UNCLOSED(nOpenLine);
+				}
+				return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\",\" or \")\""));
+			}
+			rc = PH7_GenProbeExprSyntax(&(*pGen),pVal,pValEnd,"\",\" or \")\"");
 			if( rc != SXRET_OK ){
 				return DECLARE_REFUSED(rc);
 			}
