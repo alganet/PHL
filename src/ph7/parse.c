@@ -5642,6 +5642,16 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 						 }
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
+					 if( apNode[iLeft]->pOp
+					  && (apNode[iLeft]->pOp->iOp == EXPR_OP_INCR || apNode[iLeft]->pOp->iOp == EXPR_OP_DECR)
+					  && apNode[iLeft]->pLeft && (apNode[iLeft]->pLeft->iFlags & EXPR_NODE_PARENS) == 0 ){
+						 /* `++ $j --`: the operand is a postfix one over a variable, and
+						  * php has read the whole `++$j` -- the postfix operator is what
+						  * it cannot go on with, named with what the context wants after
+						  * an expression (`f(++$j--)`: the `)`) */
+						 rc = PH7_GenSyntaxError(pGen,apNode[iLeft]->pStart,ExprNoNodeTail(pGen,apNode[iLeft]->pStart,1));
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 return PH7_ExprOperandNotAVariable(pGen,apNode[iLeft]);
 			 }
 			 /* Link the node to the tree */
