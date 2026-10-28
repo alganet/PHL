@@ -5179,14 +5179,70 @@ static SyToken * DeclareValueEnd(SyToken *pVal,SyToken *pEnd)
 }
 /*
  * Is a directive's value a LITERAL to php -- one number or string, however many
- * parentheses wrap it? A sign, a constant, `true`, an array, an expression or a
- * string with a variable in it is not.
+ * parentheses wrap it, or literals joined by `.` (php's parser folds a concat of
+ * two literals into one, zend_ast_create_concat_op)? A sign, a constant, `true`,
+ * an array, any other operator or a string with a variable in it is not.
  */
-static int DeclareValueIsLiteral(SyToken *pVal,SyToken *pEnd)
+/*
+ * A value with the parentheses that wrap all of it taken off: its first token,
+ * and *ppEnd moved to the end of what they held.
+ */
+static SyToken * DeclareValueUnwrap(SyToken *pVal,SyToken **ppEnd)
 {
-	while( pEnd - pVal >= 3 && (pVal->nType & PH7_TK_LPAREN) && (pEnd[-1].nType & PH7_TK_RPAREN) ){
+	SyToken *pEnd = *ppEnd;
+	for(;;){
+		SyToken *pClose = 0;
+		if( pEnd - pVal < 3 || (pVal->nType & PH7_TK_LPAREN) == 0 ){
+			break;
+		}
+		PH7_DelimitNestedTokens(&pVal[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+		if( pClose != &pEnd[-1] ){
+			break;  /* `(1) . (2)`: the first ( closes before the end */
+		}
 		pVal++;
 		pEnd--;
+	}
+	*ppEnd = pEnd;
+	return pVal;
+}
+/*
+ * An integer literal's value, in any base, its `_` separators dropped.
+ */
+static sxi64 DeclareIntegerValue(const SyToken *pTok)
+{
+	char zDigits[64];
+	SyString sDigits;
+	sxu32 k,nDigits = 0;
+	for( k = 0 ; k < pTok->sData.nByte && nDigits < sizeof(zDigits) ; k++ ){
+		if( pTok->sData.zString[k] != '_' ){
+			zDigits[nDigits++] = pTok->sData.zString[k];
+		}
+	}
+	SyStringInitFromBuf(&sDigits,zDigits,nDigits);
+	return PH7_TokenValueToInt64(&sDigits);
+}
+static int DeclareValueIsLiteral(SyToken *pVal,SyToken *pEnd)
+{
+	SyToken *p,*pPiece;
+	int iDepth = 0;
+	pVal = DeclareValueUnwrap(pVal,&pEnd);
+	/* The `.` operators outside any bracket split the value into literals. */
+	pPiece = pVal;
+	for( p = pVal ; p < pEnd ; ++p ){
+		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
+			iDepth--;
+		}else if( iDepth == 0 && (p->nType & PH7_TK_OP) && p->pUserData
+		 && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_DOT ){
+			if( !DeclareValueIsLiteral(pPiece,p) ){
+				return 0;
+			}
+			pPiece = &p[1];
+		}
+	}
+	if( pPiece != pVal ){
+		return DeclareValueIsLiteral(pPiece,pEnd);
 	}
 	if( pEnd - pVal != 1 ){
 		return 0;
@@ -5357,6 +5413,18 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	/* Update the cursor past the closing ')'. pBodyStart..pBodyEnd (exclusive)
 	 * now delimits the comma-separated directive list. */
 	pGen->pIn = &pBodyEnd[1];
+	/* php judges an encoding directive from its parser, as soon as the `)` is
+	 * read (zend_handle_encoding_declaration): before the statement after it,
+	 * and before any other directive's compile-time refusal. */
+	for( pCursor = pBodyStart ; pCursor < pBodyEnd ; pCursor = &DeclareValueEnd(&pCursor[2],pBodyEnd)[1] ){
+		if( DeclareNameIs(&pCursor->sData,"encoding",sizeof("encoding")-1)
+		 && !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
+			/* raised from the parser, so no stack trace follows */
+			pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Encoding must be a literal");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
+	}
 	if( pGen->pIn >= pGen->pEnd && GenStateAtChunkEofStmt(pGen) ){
 		/* Ran out of input: php's parser has an unfinished statement and names
 		 * that, not a sentence about `declare` (the shared end-of-input check
@@ -5374,18 +5442,23 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	bStmtForm = bBlockForm && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_COLON)) == 0;
 	bPlacementOk = ( pGen->pCurrent == &pGen->sGlobal && !pGen->bStrictTypesLocked );
 	bHasStrictTypes = 0;
-	/* First pass: scan directive names to detect any strict_types occurrence.
-	 * PHP applies strict_types placement and block-form rules as long as the
-	 * directive appears anywhere in the list, before validating values. */
-	pCursor = pBodyStart;
-	while( pCursor < pBodyEnd ){
-		if( (pCursor->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0 ){
-			if( DeclareNameIs(&pCursor->sData, "strict_types", sizeof("strict_types")-1) ){
-				bHasStrictTypes = 1;
-				break;
+	/* First pass: find a strict_types directive. php compiles the directives in
+	 * order, each value's literal check first: the ones up to strict_types are
+	 * judged before its placement and block-form rules. */
+	for( pCursor = pBodyStart ; pCursor < pBodyEnd ; pCursor = &DeclareValueEnd(&pCursor[2],pBodyEnd)[1] ){
+		if( DeclareNameIs(&pCursor->sData, "strict_types", sizeof("strict_types")-1) ){
+			bHasStrictTypes = 1;
+			break;
+		}
+	}
+	if( bHasStrictTypes ){
+		SyToken *pStrict = pCursor;
+		for( pCursor = pBodyStart ; pCursor <= pStrict ; pCursor = &DeclareValueEnd(&pCursor[2],pBodyEnd)[1] ){
+			if( !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"declare(%z) value must be a literal",&pCursor->sData);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}
 		}
-		pCursor++;
 	}
 	if( bHasStrictTypes && bBlockForm ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
@@ -5450,22 +5523,24 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			return SXRET_OK;
 		}
 		pDirName = &pNameTok->sData;
+		if( !DeclareValueIsLiteral(pValTok,DeclareValueEnd(pValTok,pBodyEnd)) ){
+			/* php's first word on every directive (an encoding's was its parser's) */
+			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"declare(%z) value must be a literal",pDirName);
+			if( rc == SXERR_ABORT ) return SXERR_ABORT;
+			return SXRET_OK;
+		}
 		bIsStrict = DeclareNameIs(pDirName, "strict_types", sizeof("strict_types")-1);
 		if( bIsStrict ){
-			/* strict_types value must be a literal 0 or 1 (integer). PHP
-			 * distinguishes non-literal (bareword) from other bad values. */
-			if( (pValTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0 ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-					"declare(strict_types) value must be a literal");
-				if( rc == SXERR_ABORT ) return SXERR_ABORT;
-				return SXRET_OK;
-			}
+			/* strict_types value must be an integer 0 or 1, written in any base
+			 * (a `.` fold is a string) */
+			SyToken *pValEnd = DeclareValueEnd(pValTok,pBodyEnd);
+			SyToken *pLit = DeclareValueUnwrap(pValTok,&pValEnd);
 			iStrictValue = -1;
-			if( pValTok->nType & PH7_TK_INTEGER ){
-				const char *zv = SyStringData(&pValTok->sData);
-				sxu32 nv = SyStringLength(&pValTok->sData);
-				if( nv == 1 && zv[0] == '0' ) iStrictValue = 0;
-				else if( nv == 1 && zv[0] == '1' ) iStrictValue = 1;
+			if( pValEnd - pLit == 1 && (pLit->nType & PH7_TK_INTEGER) ){
+				sxi64 iVal = DeclareIntegerValue(pLit);
+				if( iVal == 0 || iVal == 1 ){
+					iStrictValue = (int)iVal;
+				}
 			}
 			if( iStrictValue != 0 && iStrictValue != 1 ){
 				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
@@ -5475,47 +5550,44 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			}
 			pGen->bStrictTypes = (sxi8)iStrictValue;
 		}else if( DeclareNameIs(pDirName, "encoding", sizeof("encoding")-1) ){
-			SyToken *pValEnd = DeclareValueEnd(pValTok,pBodyEnd);
-			if( pValEnd - pValTok == 1 && (pValTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
-				/* A constant NAME is the one value php's folder leaves unresolved.
-				 * php raises this one from its parser, so no stack trace follows. */
-				pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Encoding must be a literal");
-				if( rc == SXERR_ABORT ) return SXERR_ABORT;
-				return SXRET_OK;
-			}
 			/* php always ignores declare(encoding=...) unless it was built with
 			 * Zend multibyte, and says so in these exact words. */
 			/* php's E_COMPILE_WARNING (probe-verified against 8.5). */
 			PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
 				"declare(encoding=...) ignored because Zend multibyte feature is turned off by settings");
 		}else if( DeclareNameIs(pDirName, "ticks", sizeof("ticks")-1) ){
-			if( !DeclareValueIsLiteral(pValTok,DeclareValueEnd(pValTok,pBodyEnd)) ){
-				rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"declare(ticks) value must be a literal");
-				if( rc == SXERR_ABORT ) return SXERR_ABORT;
-				return SXRET_OK;
-			}
 			/* php's zval_get_long() of the literal. The tick instructions are
 			 * emitted by the statement loop (GenStateEmitTick); this sets what
 			 * they count to, for the body or for the rest of the file. */
 			{
-				SyToken *pLit = pValTok;
 				SyToken *pLitEnd = DeclareValueEnd(pValTok,pBodyEnd);
-				while( pLitEnd - pLit >= 3 && (pLit->nType & PH7_TK_LPAREN) ){
-					pLit++;
-					pLitEnd--;
-				}
-				if( pLit->nType & PH7_TK_INTEGER ){
-					char zDigits[64];
-					SyString sDigits;
-					sxu32 k,nDigits = 0;
-					for( k = 0 ; k < pLit->sData.nByte && nDigits < sizeof(zDigits) ; k++ ){
-						if( pLit->sData.zString[k] != '_' ){
-							zDigits[nDigits++] = pLit->sData.zString[k];
-						}
+				SyToken *pLit = DeclareValueUnwrap(pValTok,&pLitEnd);
+				if( pLitEnd - pLit > 1 ){
+					/* literals joined by `.`: the string php's parser folded them to */
+					SyToken *pTmpIn,*pTmpEnd;
+					SySet *pSaved = PH7_VmGetByteCodeContainer(pGen->pVm);
+					SySet sCode;
+					ph7_value sVal;
+					SySetInit(&sCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
+					PH7_VmSetByteCodeContainer(pGen->pVm,&sCode);
+					SWAP_DELIMITER(pGen,pLit,pLitEnd);
+					rc = PH7_CompileExpr(&(*pGen),0,0);
+					RE_SWAP_DELIMITER(pGen);
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
+					PH7_VmSetByteCodeContainer(pGen->pVm,pSaved);
+					if( rc == SXERR_ABORT ){
+						SySetRelease(&sCode);
+						return SXERR_ABORT;
 					}
-					SyStringInitFromBuf(&sDigits,zDigits,nDigits);
-					nTicks = (sxi32)PH7_TokenValueToInt64(&sDigits);
+					PH7_MemObjInit(pGen->pVm,&sVal);
+					if( PH7_VmEvalConstExpr(pGen->pVm,&sCode,&sVal) ){
+						PH7_MemObjToInteger(&sVal);
+						nTicks = (sxi32)sVal.x.iVal;
+					}
+					PH7_MemObjRelease(&sVal);
+					SySetRelease(&sCode);
+				}else if( pLit->nType & PH7_TK_INTEGER ){
+					nTicks = (sxi32)DeclareIntegerValue(pLit);
 				}else{
 					ph7_value sVal;
 					PH7_MemObjInitFromString(pGen->pVm,&sVal,&pLit->sData);
