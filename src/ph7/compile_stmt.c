@@ -6118,7 +6118,10 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		p++;
-		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+		/* one qualified name is one token to php's lexer: `static \A\B` is two
+		 * names side by side, the second named */
+		while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+		    && GenStateTokensGlued(&p[-1],p) ){
 			p += 2;
 		}
 		if( p < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '|' ){
