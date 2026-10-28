@@ -2177,6 +2177,9 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 				return nKw == PH7_TKWRD_STATIC || nKw == PH7_TKWRD_SELF || nKw == PH7_TKWRD_PARENT
 					|| (pPrev->nType & PH7_TK_MEMBER_NAME) != 0;
 			}
+			if( ExprYieldFromAt(pGen,pPrev) ){
+				return 0;   /* `yield from (`: the operand's group, no call */
+			}
 			return (pPrev->nType & PH7_TK_ID) && (pPrev->nType & PH7_TK_OP) == 0
 				&& ( PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE
 				  /* `readonly(...)` is a function call to php's parser (8.2+) */
