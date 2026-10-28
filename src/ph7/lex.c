@@ -96,6 +96,25 @@ static const char * LexCastToken(const unsigned char *zIn,const unsigned char *z
  * Get a single low-level token from the input file. Update the stream pointer so that
  * it points to the first character beyond the extracted token.
  */
+/*
+ * Is the text at the cursor a NAME by its place alone: a variable's, right after
+ * a `$` (`$b"x` is `$b` and a quote), or a property's after `->` or `?->`, where
+ * php's scanner reads a label whatever follows it? Then a `b` before a quote is
+ * no binary-string prefix.
+ */
+static int LexAfterNamePrefix(SyStream *pStream)
+{
+	SyToken *pPrev = pStream->pSet ? (SyToken *)SySetPeek(pStream->pSet) : 0;
+	if( pPrev == 0 ){
+		return 0;
+	}
+	if( (pPrev->nType & PH7_TK_DOLLAR)
+	 && (const unsigned char *)&pPrev->sData.zString[pPrev->sData.nByte] == pStream->zText ){
+		return 1;
+	}
+	return (pPrev->sData.nByte == 2 && SyMemcmp(pPrev->sData.zString,"->",2) == 0)
+	    || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0);
+}
 static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void *pCtxData)
 {
 	SyString *pStr;
@@ -126,6 +145,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 	 * single-quoted string`. The prefix is ADJACENT only: `b <<<'S'` and `bb'foo'`
 	 * are an identifier followed by a string, in php as here. */
 	if( (pStream->zText[0] == 'b' || pStream->zText[0] == 'B')
+	 && !LexAfterNamePrefix(pStream)
 	 && &pStream->zText[1] < pStream->zEnd
 	 && ( pStream->zText[1] == '\'' || pStream->zText[1] == '"'
 	   || ( pStream->zText[1] == '<' && &pStream->zText[3] < pStream->zEnd
