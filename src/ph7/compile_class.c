@@ -124,6 +124,13 @@ static int GenStateRefuseReservedName(ph7_gen_state *pGen,const SyString *pName,
 	}
 	*pRc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 		"Cannot use \"%z\" as %s name as it is reserved",pName,zKind);
+	if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
+		/* php refuses the name compiling, once the file parsed: the body is read
+		 * on, and a syntax error in it -- or a modifier its parser refuses
+		 * (`public private $y`) -- is php's answer instead */
+		pGen->bFatalArmed = 1;
+		return 0;
+	}
 	while( pGen->pIn < pGen->pEnd
 	    && (pGen->pIn->nType & (PH7_TK_OCB/*'{'*/|PH7_TK_SEMI/*';'*/)) == 0 ){
 		pGen->pIn++;
