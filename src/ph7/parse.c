@@ -3609,7 +3609,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 /* `list( { "k" => $d )`: an element php's parser refuses before a
 				  * crossed closer its scanner would */
 				 rc = PH7_GenProbeBeforeCrossedCloser(&(*pGen),pCur,pGen->pEnd,
-					 PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\")\"");
+					 PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,"\")\"");
 				 if( rc != SXRET_OK ){
 					 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;

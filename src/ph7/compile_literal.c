@@ -2040,6 +2040,21 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				return SXRET_OK;
 			}
 		}
+		if( pCur < pGen->pIn && (pCur->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_LIST
+		 && &pCur[1] < pGen->pIn && (pCur[1].nType & PH7_TK_LPAREN) ){
+			/* `[ list ( $b ) { ]`: a list() entry is a whole pair to php's grammar,
+			 * and a token after its `)` wants the literal's closer */
+			SyToken *pClose = 0;
+			PH7_DelimitNestedTokens(&pCur[2],pGen->pIn,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			if( pClose < pGen->pIn && &pClose[1] < pGen->pIn
+			 && !((pClose[1].nType & PH7_TK_OP) && pClose[1].pUserData
+			   && ((const ph7_expr_op *)pClose[1].pUserData)->iOp == EXPR_OP_ASSIGN) ){
+				/* (`[ list($b) = $v ]` is an assignment entry) */
+				rc = PH7_GenSyntaxError(&(*pGen),&pClose[1],(pGen->pEnd && (pGen->pEnd->nType & PH7_TK_CSB))
+					? "\"]\"" : "\")\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
 		/* Detect array unpack: '...$expr' as the entry value (PHP 7.4+, with
 		 * string-key support since PHP 8.1). The parser strips the '...' inside
 		 * ExprExtractNode; we only need to know it's there so we can emit

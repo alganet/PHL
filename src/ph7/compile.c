@@ -7867,6 +7867,24 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] == pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
 				pPiece = pPieceEnd;   /* `f(...)`, the callable form */
 			}
+			if( (iSplit & PH7_PROBE_TARGETS) && &pPiece[1] < pPieceEnd
+			 && (pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST
+			 && (pPiece[1].nType & PH7_TK_LPAREN) ){
+				/* a nested level: its elements are targets in turn, and a token
+				 * after its `)` wants the enclosing list's closer */
+				SyToken *pClose = 0;
+				PH7_DelimitNestedTokens(&pPiece[2],pPieceEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+				if( pClose < pPieceEnd ){
+					rc = PH7_GenProbeListElements(&(*pGen),&pPiece[2],pClose,iSplit,"\")\"");
+					if( rc != SXRET_OK ){
+						return rc;
+					}
+					if( &pClose[1] < pPieceEnd ){
+						return PH7_GenSyntaxError(&(*pGen),&pClose[1],zCloser);
+					}
+					pPiece = pPieceEnd;
+				}
+			}
 			if( pPiece < pPieceEnd ){
 				rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,pPieceEnd,zCloser);
 				if( rc != SXRET_OK ){
