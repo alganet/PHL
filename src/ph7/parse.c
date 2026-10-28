@@ -1684,6 +1684,11 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 		if( p < pUpTo && (nOpen != 0 || (p->nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP)) == 0) ){
 			continue;
 		}
+		if( p < pUpTo && (p->nType & PH7_TK_ARRAY_OP) && pPiece == p && !bKeyed ){
+			/* `[ => , $b ]`: a `=>` with no key before it, wanting the closer */
+			rc = PH7_GenSyntaxError(&(*pGen),p,zCloser);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( p < pUpTo && (p->nType & PH7_TK_ARRAY_OP) && &pPiece[1] < p && (pPiece->nType & PH7_TK_AMPER) ){
 			/* `&$d =>`: a by-reference element is a variable to the end, and
 			 * php's parser wanted it to go on -- key or value alike (`& 1` is no
