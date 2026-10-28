@@ -6781,6 +6781,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * name opens, and php's parser names the token in its place before
 				 * reading on (an operator with no object before it, `f( -> , 1)`, is
 				 * the error itself, named later) */
+				if( pPrev->pOp->iOp != EXPR_OP_DC && ExprFollowsNew(pGen,&pPrev->pStart[-1]) ){
+					/* ...but right after `new E`, no argument list written, php's
+					 * parser refuses the `->` itself (`new E ?-> "x"`), wanting what
+					 * the context does after a whole expression */
+					rc = PH7_GenSyntaxError(&(*pGen),pPrev->pStart,ExprNoNodeTail(pGen,pPrev->pStart,1));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,pPrev->pOp->iOp == EXPR_OP_DC ? 0
 					: "identifier or variable or \"{\" or \"$\"");   /* (`::` names it bare: `Cls :: 1 sm`) */
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
