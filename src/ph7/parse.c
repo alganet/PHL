@@ -2504,9 +2504,15 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			break;
 		}
 		if( (pCur->nType & PH7_TK_ARRAY_OP) && &pCur[1] < pStreamEnd
-		 && (pCur[1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
-			/* An entry's `=>` with no value after it (`[1, [2 => ]`): php stops on
-			 * the token in the value's place -- at a literal's own level only */
+		 && ( (pCur[1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA|PH7_TK_EQUAL))
+		   || ( (pCur[1].nType & PH7_TK_OP) && pCur[1].pUserData
+		     && (pCur[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_AMPER|PH7_TK_LPAREN|PH7_TK_OSB)) == 0
+		     && ((const ph7_expr_op *)pCur[1].pUserData)->iPrec > 4
+		     && ((const ph7_expr_op *)pCur[1].pUserData)->iOp != EXPR_OP_ADD
+		     && ((const ph7_expr_op *)pCur[1].pUserData)->iOp != EXPR_OP_SUB ) ) ){
+			/* An entry's `=>` with no value after it (`[1, [2 => ]`, `[1 => = 2`,
+			 * an operator no value opens with): php stops on the token in the
+			 * value's place -- at a literal's own level only */
 			SyToken *pLevel = apNestOpen[nNest-1];
 			if( nNest == 1
 			 || ( aNest[nNest-1] == '[' && !ExprTokenEndsOperand(&pLevel[-1]) )
