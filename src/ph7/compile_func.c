@@ -342,8 +342,9 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					 * want another type) */
 					PH7_GenSyntaxError(pGen,pIn,pIn == pTypeStart ? "variable" : 0);
 				}else{
-					PH7_GenCompileError(pGen,E_PARSE,nLineLocal,
-						"syntax error, unexpected end of file");
+					/* the list's `)` cut it short (`f( ? )`, `f( int| )`), or the
+					 * end of the input did */
+					PH7_GenSyntaxError(pGen,pEnd < pGen->pEnd ? pEnd : 0,0);
 				}
 				return SXERR_SYNTAX;
 			}
