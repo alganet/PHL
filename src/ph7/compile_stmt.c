@@ -2330,6 +2330,25 @@ static int GenStateForeachListHoldsSemi(ph7_gen_state *pGen,SyToken *pFrom,SyTok
 	}
 	return 0;
 }
+/*
+ * A destructuring target [pOpen, pAfter) whose closer stands where its last
+ * `=>` still owed the value (`as [ "k" => ] $v`): php's parser names the
+ * closer, once the elements before it have read, ahead of whatever follows.
+ * Answers 1, with *pRc, when it refused.
+ */
+static int GenStateForeachListValueOwed(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pAfter,const char *zCloser,sxi32 *pRc)
+{
+	SyToken *pClose = &pAfter[-1];
+	if( pClose <= pFrom || (pClose->nType & (PH7_TK_CSB|PH7_TK_RPAREN)) == 0 || (pClose[-1].nType & PH7_TK_ARRAY_OP) == 0 ){
+		return 0;
+	}
+	*pRc = PH7_GenProbeListElements(pGen,pFrom,pClose,
+		PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser);
+	if( *pRc == SXRET_OK ){
+		*pRc = PH7_GenSyntaxError(pGen,pClose,0);
+	}
+	return 1;
+}
 /* Does the token at p dereference what precedes it: `[`, `(`, `->`, `?->`, `::`? */
 static int GenStateForeachIsDeref(SyToken *p,SyToken *pEnd)
 {
@@ -2512,7 +2531,8 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			pAfter = GenStateSkipBalanced(&p[1],pStop);
 			zTail = "\"=>\" or \")\"";
 			bKeyList |= (nPart == 2 && i == 0);
-			if( GenStateForeachListHoldsSemi(pGen,&p[2],pAfter,"\")\"",&rc) ){
+			if( GenStateForeachListHoldsSemi(pGen,&p[2],pAfter,"\")\"",&rc)
+			 || GenStateForeachListValueOwed(pGen,&p[2],pAfter,"\")\"",&rc) ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}else if( (p->nType & PH7_TK_OSB) && GenStateForeachVarEnd(p,pStop) == p ){
@@ -2553,7 +2573,8 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			}
 			pAfter = GenStateSkipBalanced(p,pStop);
 			bKeyList |= (nPart == 2 && i == 0);
-			if( GenStateForeachListHoldsSemi(pGen,&p[1],pAfter,"\"]\"",&rc) ){
+			if( GenStateForeachListHoldsSemi(pGen,&p[1],pAfter,"\"]\"",&rc)
+			 || GenStateForeachListValueOwed(pGen,&p[1],pAfter,"\"]\"",&rc) ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}else{
