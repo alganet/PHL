@@ -5962,6 +5962,11 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 /* `2 -> ;`: a number takes no member operator at all */
 					 return ExprRefuseDereference(pGen,pNode);
 				 }
+				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && ExprNotDereferencable(apNode[iLeft],pNode->pOp->iOp) ){
+					 /* `__LINE__ :: ;`: an operand that takes no member operator is
+					  * refused at the operator, before the name it lacks */
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
 				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && !ExprNewOperandNotDereferencable(apNode,iLeft)
 				  && (iRight >= nToken || !NODE_ISTERM(iRight)
 				   || (pNode->pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0) ){
