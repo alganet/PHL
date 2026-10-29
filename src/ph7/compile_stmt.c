@@ -4484,6 +4484,22 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		return SXRET_OK;
 	}
 	pGen->pIn++; /* Jump the 'namespace' keyword */
+	{
+		/* `namespace #[A] N`, `namespace N #[A] {`: no attribute group goes in the
+		 * header, and php's parser names it wanting the `{` */
+		SyToken *pT;
+		for( pT = pGen->pIn ; pT < pGen->pEnd ; pT++ ){
+			if( (pT[-1].nType & PH7_TK_NSSEP) && PH7_GenAttrKeyedTo(pGen,pT) ){
+				break;   /* (`A\#[B]`: the name's dangling `\` is php's error first) */
+			}
+			if( PH7_GenAttrStrayAt(pGen,pT,"\"{\"",&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+			if( pT->nType & (PH7_TK_OCB|PH7_TK_SEMI) ){
+				break;
+			}
+		}
+	}
 	/* php's grammar has three shapes -- `namespace NAME;`, `namespace NAME { }`
 	 * and `namespace { }` -- and a bare `namespace;` is none of them. */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) ){
