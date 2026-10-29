@@ -7925,6 +7925,11 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	SyToken *pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
 	sxi32 rc;
+	if( pTok > pBase && pTok <= pStreamEnd && PH7_GenCloserRefused(pGen,&pTok[-1]) ){
+		/* a closer php's scanner refused before the group is its error first
+		 * (`$b = $c } #[A] ;`) */
+		return PH7_GenUnmatchedCloser(pGen,&pTok[-1]);
+	}
 	if( pTok > pBase && (pTok[-1].nType & PH7_TK_KEYWORD) && (pTok[-1].nType & PH7_TK_MEMBER_NAME) == 0
 	 && ( SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EMPTY
 	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_UNSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_LIST
