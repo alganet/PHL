@@ -2119,10 +2119,20 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nPushed,0,0,0);
 		}
 		bAliasable = bAliasable || GenStateArrayEntryMayAlias(pCur,pGen->pIn);
-		rc = GenStateCompileArrayEntry(&(*pGen),pCur,pGen->pIn,
-			iEmitRef ? (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC)
-			         : EXPR_FLAG_RDONLY_LOAD/*Do not create the variable if inexistant*/,
-			xValidator);
+		{
+			/* a by-reference entry is a `variable` to the end: a token that cannot
+			 * go on with it wants its dereference, not the literal's closer
+			 * (`[ & $a : 1 ]`) */
+			const char *zSaveCloser = pGen->zClauseCloser;
+			if( iEmitRef ){
+				pGen->zClauseCloser = "\"->\" or \"?->\" or \"[\"";
+			}
+			rc = GenStateCompileArrayEntry(&(*pGen),pCur,pGen->pIn,
+				iEmitRef ? (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC)
+				         : EXPR_FLAG_RDONLY_LOAD/*Do not create the variable if inexistant*/,
+				xValidator);
+			pGen->zClauseCloser = zSaveCloser;
+		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
