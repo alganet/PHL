@@ -2563,6 +2563,10 @@ static sxi32 GenStateCompileClassMethod(
 			 * after a bare `:`, wanting the type it names nothing for. */
 			SyToken *pTok = &pEnd[1];
 			const char *zWant = "\";\" or \"{\"";
+			if( GenStateParamsReadFail(pGen,pEnd) ){
+				/* (the parameters were read first: `function f($b = ) readonly`) */
+				goto Synchronize;
+			}
 			if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_COLON) ){
 				pTok++;
 				if( pTok >= pGen->pEnd ){
