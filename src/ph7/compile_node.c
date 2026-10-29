@@ -1181,6 +1181,14 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		SySetInit(&sArm.aResult,&pGen->pVm->sAllocator,sizeof(VmInstr));
 		/* 'default' arm? */
 		if( (pGen->pIn->nType & PH7_TK_KEYWORD)
+			&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_DEFAULT
+			&& SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+			/* `#[A] default =>`: a group in an arm opens a closure in its
+			 * condition, which no `default` is */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( (pGen->pIn->nType & PH7_TK_KEYWORD)
 			&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_DEFAULT ){
 			if( bHasDefault ){
 				rc = PH7_GenCompileError(pGen,E_ERROR,nArmLine,
