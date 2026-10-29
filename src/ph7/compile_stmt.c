@@ -6472,8 +6472,8 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 				PH7_GenAttrStrayAt(pGen,t,zWant,&rc);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
-			if( t->nType & (PH7_TK_OCB|PH7_TK_SEMI) ){
-				break;
+			if( (t->nType & (PH7_TK_OCB|PH7_TK_SEMI)) || (t == p && (t->nType & PH7_TK_LPAREN) == 0) ){
+				break;   /* (a missing `(` is named first: `catch E | F $e #[A] )`) */
 			}
 		}
 	}
