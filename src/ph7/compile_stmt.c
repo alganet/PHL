@@ -4528,8 +4528,10 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 			if( PH7_GenAttrStrayAt(pGen,pT,"\"{\"",&rc) ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}
-			if( pT->nType & (PH7_TK_OCB|PH7_TK_SEMI) ){
-				break;
+			if( (pT->nType & (PH7_TK_OCB|PH7_TK_SEMI))
+			 || ( (pT->nType & (PH7_TK_NSSEP|PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+			   || ((pT->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pT) != PH7_RSV_NONE) ) ){
+				break;   /* (the header ends with its name: `namespace N function` is the word's) */
 			}
 		}
 	}
