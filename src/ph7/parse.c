@@ -410,6 +410,7 @@ static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToke
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
+static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprDcInNewReference(ph7_gen_state *pGen,SyToken *pDc);
 static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc);
 static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok);
@@ -2375,6 +2376,39 @@ PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok)
 	return 1;
 }
 /*
+ * Is pWord -- `array`, `isset`, `match`, `readonly`... with no `(` after it --
+ * something other than a construct's name, inside the bracket pLevel opened?
+ * A member's name or a namespaced one, `new readonly class`, a named
+ * argument's label (`f( isset:`, the label's own rule), and a type: in a
+ * closure's parameter list or `use`, or `array` after a return type's `:`.
+ */
+static int ExprWordParenIsTypeAt(ph7_gen_state *pGen,const SyToken *pLevel,const SyToken *pWord)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( pWord <= pBase || GenStateTokIsArrowOrDc(&pWord[-1]) || (pWord[-1].nType & PH7_TK_NSSEP) ){
+		return 1;
+	}
+	if( ExprFollowsNew(pGen,pWord) ){
+		return 1;
+	}
+	if( (pWord[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pWord) ){
+		return 1;
+	}
+	if( (pLevel->nType & PH7_TK_LPAREN) && pLevel > pBase
+	 && ( PH7_ReservedWordKind(&pLevel[-1]) == PH7_RSV_FUNC
+	   || ( (pLevel[-1].nType & PH7_TK_AMPER) && &pLevel[-1] > pBase && PH7_ReservedWordKind(&pLevel[-2]) == PH7_RSV_FUNC )
+	   || ( (pLevel[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_USE ) ) ){
+		return 1;
+	}
+	if( pWord->sData.nByte == sizeof("array")-1 && SyStrnicmp(pWord->sData.zString,"array",sizeof("array")-1) == 0
+	 && ( (pWord[-1].nType & PH7_TK_COLON)
+	   || ( pWord[-1].sData.nByte == 1 && (pWord[-1].sData.zString[0] == '|'
+	     || (pWord[-1].sData.zString[0] == '?' && &pWord[-1] > pBase && (pWord[-2].nType & PH7_TK_COLON))) ) ) ){
+		return 1;
+	}
+	return 0;
+}
+/*
  * Whether pTok sits inside a call's argument list: the innermost bracket still
  * open before it is a call's `(`. The token before that `(` says whether it
  * is a call's: a name, a `)`/`]`/`}` result, or `static`/`self`/`parent`; a
@@ -3002,6 +3036,16 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		if( aNest[nNest-1] != '{' && &pCur[-1] > pOpen && PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_PAREN
+		 && (pCur->nType & PH7_TK_LPAREN) == 0
+		 && !ExprTokenEndsOperand(&pCur[-2]) && (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB)) == 0   /* (after an element the word is stray) */
+		 && !ExprWordParenIsTypeAt(pGen,apNestOpen[nNest-1],&pCur[-1]) ){
+			/* `[ isset 1 ;`, `[ readonly class`: in an element these words are
+			 * constructs (`readonly` a function's name), and php names what
+			 * stands where their `(` was wanted */
+			rc = PH7_GenSyntaxError(pGen,pCur,"\"(\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
@@ -3066,6 +3110,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD) && (pCur->nType & PH7_TK_OP) == 0
 		 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
 		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1])
+		 && !( PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_PAREN && ExprFollowsNew(pGen,&pCur[-1]) )   /* (`new readonly class`) */
 		 && !( ( (pCur->sData.nByte == sizeof("extends")-1 && SyStrnicmp(pCur->sData.zString,"extends",sizeof("extends")-1) == 0)
 		      || (pCur->sData.nByte == sizeof("implements")-1 && SyStrnicmp(pCur->sData.zString,"implements",sizeof("implements")-1) == 0) )
 		    && ExprAnonClassHeaderBefore(&pCur[-1],&pOpen[1]) )
