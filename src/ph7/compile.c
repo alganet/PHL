@@ -4671,9 +4671,11 @@ static sxi32 GenStateUnsetValidator(ph7_gen_state *pGen, ph7_expr_node *pNode)
 static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 {
 	SyToken *pTmp,*pEnd,*pNext = 0;
+	SyToken *pAttrAt = 0;  /* the first attribute group in the list, keyed to it */
 	const char *zOpenTail = 0;
 	sxu32 nIdx = 0;
 	SyString sName;
+	sxu32 nErr;
 	sxi32 rc;
 	/* Jump the 'unset' keyword */
 	pGen->pIn++;
@@ -4717,6 +4719,24 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				}
 			}
 		}
+		if( SySetUsed(&pGen->aTrivia) > 0 ){
+			/* `unset(#[A] $a)`: an attribute group opens no variable, nor goes on
+			 * one -- php names its `#[` with what the list wanted there, once the
+			 * elements before it have stood (the element loop, below) */
+			SyToken *pAt;
+			int nDepth = 0;
+			for( pAt = pGen->pIn ; pAt <= pClose && pAt < pTmp ; pAt++ ){
+				if( nDepth == 0 && PH7_GenAttrKeyedTo(pGen,pAt) ){
+					pAttrAt = pAt;
+					break;
+				}
+				if( pAt->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					nDepth++;
+				}else if( pAt->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					nDepth--;
+				}
+			}
+		}
 		if( pClose >= pTmp ){
 			char cOpen;
 			sxu32 nOpenLine;
@@ -4749,6 +4769,11 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 	}
 	/* Compile each comma-separated argument */
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pEnd,&pNext) ){
+		if( pAttrAt && pAttrAt <= pGen->pIn ){
+			/* (the group opens this element: the list wanted a variable there) */
+			break;
+		}
+		nErr = pGen->nErr;
 		if( pGen->pIn < pNext ){
 			/*
 			 * A PLAIN variable (`unset($x)`, exactly two tokens: '$' and the name) drops a
@@ -4804,6 +4829,9 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				}
 				SyStringInitFromBuf(pVarName,zDup,pGen->pIn[1].sData.nByte);
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,0,0,pVarName,0);
+				if( pAttrAt && pAttrAt <= pNext ){
+					break;   /* `unset($a #[A])`: the group after it, below */
+				}
 				pGen->pIn = pNext;
 				if( pGen->pIn < pEnd ){
 					pGen->pIn++; /* Jump the trailing comma */
@@ -4851,6 +4879,12 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 					GenStateAttachStrictFlag(pGen,0),0);
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
 			}
+			if( pAttrAt && pAttrAt <= pNext ){
+				if( pGen->nErr != nErr ){
+					pAttrAt = 0;   /* (the element's own refusal came first) */
+				}
+				break;
+			}
 		}
 		/* Jump the one comma that ends this element */
 		if( pNext < pEnd && (pNext->nType & PH7_TK_COMMA) ){
@@ -4863,13 +4897,26 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 		}
 		pGen->pIn = pNext;
 	}
+	if( pAttrAt ){
+		/* The group stood where the list wanted a variable (after its `(`, or a
+		 * comma that may also end it) or a variable's continuation */
+		PH7_GenAttrStrayAt(pGen,pAttrAt,(pAttrAt[-1].nType & PH7_TK_LPAREN) && pAttrAt <= pGen->pIn ? 0
+			: (pAttrAt[-1].nType & PH7_TK_COMMA) && pAttrAt <= pGen->pIn ? "\")\"" : PH7_UNSET_TAIL,&rc);
+		pGen->pIn = pGen->pEnd = pTmp;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Skip past the closing ')' if present */
 	if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_RPAREN) ){
 		pGen->pIn++;
 		/* php's unset is a statement, `unset(...) ;` and nothing else: a stray token
 		 * there is its parse error naming the token, where the loop compiled it as
 		 * the next statement. */
-		if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_SEMI) == 0
+		if( pGen->pIn < pTmp && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\";\"",&rc) ){
+			/* (`unset($a) #[A];`: the group is that stray token) */
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}else if( pGen->pIn < pTmp && (pGen->pIn->nType & PH7_TK_SEMI) == 0
 		 && PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\";\"") == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
