@@ -3893,6 +3893,10 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 			goto Syntax;
 		}
 		pIn++; /* the hook's name */
+		if( pIn <= pEnd && PH7_GenAttrStrayAt(pGen,pIn,"\"=>\" or \";\" or \"{\"",&rc) ){
+			/* `get #[A] =>`: a hook's groups come before its name */
+			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
 			SyToken *pRp = 0;
 			PH7_DelimitNestedTokens(&pIn[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pRp);
@@ -3986,6 +3990,12 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 			zExpect = "\"=>\" or \";\" or \"{\"";
 			goto Syntax;
 		}
+	}
+	if( pIn <= pEnd && PH7_GenAttrKeyedTo(pGen,pIn) ){
+		/* `get => 1; #[A] }`: a group opens a hook, whose name php wants there */
+		pErr = pIn;
+		zExpect = "identifier";
+		goto Syntax;
 	}
 	return SXRET_OK;
 Syntax:
