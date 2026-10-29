@@ -2860,7 +2860,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		}else if( aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COLON) && pCur->sData.nByte == 1 ){
 			if( aQuest[nNest-1] > 0 ){
 				aQuest[nNest-1]--;
-			}else if( (ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & (PH7_TK_CSB|PH7_TK_RPAREN)))
+			}else if( (ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & (PH7_TK_CSB|PH7_TK_RPAREN|PH7_TK_OSB|PH7_TK_COMMA)))
 			       && !ExprColonOpensReturnTypeAt(pGen,pCur) ){
 				/* `[ 1 : 2`: a `:` no `?` opened, after an element, is php's
 				 * error at it, wanting the bracket's `]` (a closure's return
@@ -2938,9 +2938,11 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			rc = PH7_GenSyntaxError(pGen,pCur,(pCur[-1].nType & PH7_TK_COMMA) ? "\")\"" : 0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB))
+		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA))
 		 && (pCur[-1].nType & (PH7_TK_OP|PH7_TK_EQUAL))
-		 && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_AMPER)) == 0
+		 && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA|PH7_TK_RPAREN|PH7_TK_CSB)) == 0
+		 && ( (pCur[-1].nType & PH7_TK_AMPER) == 0   /* (a binary `&` owes its operand too: `[ $x & ,`) */
+		   || (&pCur[-1] > pOpen && ExprTokenEndsOperand(&pCur[-2])) )
 		 && !ExprTokenEndsOperand(&pCur[-1])
 		 && !( (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
 		    && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
