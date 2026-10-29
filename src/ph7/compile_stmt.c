@@ -2711,6 +2711,11 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		if( pAfter <= pStop && pAfter < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+		 && PH7_GenAttrStrayAt(pGen,pAfter,zTail,&rc) ){
+			/* `as $v #[A] )`: the group stands where the target could go on */
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( pAfter < pStop ){
 			if( i == 1 && (pAfter->nType & PH7_TK_ARRAY_OP) ){
 				zTail = "\")\"";
