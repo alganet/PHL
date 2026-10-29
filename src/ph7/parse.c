@@ -391,6 +391,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc)
 static const char * ExprArgumentTail(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty);
 static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail);
+static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail);
 static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iCloser);
 static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo);
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
@@ -5323,6 +5324,61 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 	return SXRET_OK;
 }
 /*
+ * A by-reference assignment over apNode[0..iTo) whose source opens no variable
+ * (`$s = & 1 $o`), or a postfix `++` on a term that is none (`a ++ $i`): php
+ * refuses that token before anything after it. When the
+ * source is a literal or a name php is still reading as a variable's start
+ * (`$s = & "a" $o`), the token at iTo is named wanting it to go on. Answers
+ * the slot to name, or -1, with its tail in *pzTail.
+ */
+static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo,const char **pzTail)
+{
+	sxi32 j,k,iPrev = -1;
+	for( j = 0 ; j < iTo ; ++j ){
+		const ph7_expr_node *pNode = apNode[j];
+		if( pNode == 0 ){
+			continue;
+		}
+		if( (pNode->pOp && pNode->pOp->iOp == EXPR_OP_REF)
+		 || ( (pNode->pStart->nType & PH7_TK_AMPER) && iPrev >= 0 && apNode[iPrev]->pOp
+		   && (apNode[iPrev]->pStart->nType & PH7_TK_EQUAL) ) ){
+			k = j + 1;
+			while( k < iTo && apNode[k] == 0 ){
+				k++;
+			}
+			if( k >= iTo ){
+				return -1;
+			}
+			if( PH7_ExprByRefOperandRefused(apNode[k]->pStart,pGen->pEnd) ){
+				*pzTail = 0;
+				return k;
+			}
+			if( k + 1 == iTo && apNode[k]->pOp == 0
+			 && ( apNode[k]->xCode == PH7_CompileLiteral || apNode[k]->xCode == PH7_CompileSimpleString
+			   || apNode[k]->xCode == PH7_CompileString ) ){
+				*pzTail = "\"->\" or \"?->\" or \"[\"";
+				return iTo;
+			}
+		}
+		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_INCR || pNode->pOp->iOp == EXPR_OP_DECR)
+		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode != PH7_CompileVariable
+		 && (apNode[iPrev]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+		 && (apNode[iPrev]->iFlags & EXPR_NODE_PARENS) == 0 ){
+			/* `a ++ $i`: a postfix step on a term that is no variable (a name, a
+			 * literal) is refused at the `++`, wanting what the operand at its
+			 * place would (the tail already in *pzTail) */
+			for( k = iPrev - 1 ; k >= 0 && apNode[k] == 0 ; k-- ){
+			}
+			if( !( k >= 0 && apNode[k]->pOp && ( apNode[k]->pOp->iOp == EXPR_OP_ARROW
+			       || apNode[k]->pOp->iOp == EXPR_OP_NULLSAFE_ARROW ) ) ){
+				return j;
+			}
+		}
+		iPrev = j;
+	}
+	return -1;
+}
+/*
  * The first assignment over apNode[0..iTo) whose left operand is a lone term
  * that is no variable nor a destructuring list (`FOO = `, `1 += `, `A::K = `,
  * `"s" = `, `array($a) = `): php refuses it
@@ -5548,6 +5604,11 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 sxi32 iColon;
 			 if( iAssign >= 0 ){
 				 iCur = iAssign;
+			 }else{
+				 iAssign = ExprRefSourceRefusedBefore(&(*pGen),apNode,iCur,&zTail);
+				 if( iAssign >= 0 ){
+					 iCur = iAssign;
+				 }
 			 }
 			 iColon = ExprStrayColonBefore(&(*pGen),apNode,iCur);
 			 if( iColon >= 0 ){
@@ -7836,6 +7897,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 						sxi32 iColon;
 						if( iAssign >= 0 ){
 							iAdj = iAssign;
+						}else{
+							/* (...as is a by-ref source that is no variable, `$s = & 1 $o`) */
+							iAssign = ExprRefSourceRefusedBefore(&(*pGen),apSeen,iAdj,&zTail);
+							if( iAssign >= 0 ){
+								iAdj = iAssign;
+							}
 						}
 						iColon = ExprStrayColonBefore(&(*pGen),apSeen,iAdj);
 						if( iColon >= 0 ){
