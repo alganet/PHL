@@ -5157,6 +5157,38 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 				}
 			}
 			{
+				/* `#[A(1,,2)]`, `#[A(b: , 1)]`, `#[A(b:)]`: an empty argument is php's
+				 * parse error at the token in its place, before any of the attribute
+				 * compiler's refusals below; a comma wants the `)` once an argument
+				 * has been read, as a call's does; and an argument's syntax is read
+				 * before them too (`#[A(a: 1, 2, 1 +)]`) */
+				SyToken *pArg;
+				sxi32 iLvl = 0;
+				for( pArg = &p[1] ; pArg < pClose ; pArg++ ){
+					if( iLvl == 0 && (pArg == &p[1] || (pArg[-1].nType & PH7_TK_COMMA)) ){
+						if( pArg->nType & PH7_TK_COMMA ){
+							rc = PH7_GenSyntaxError(pGen,pArg,pArg == &p[1] ? 0 : "\")\"");
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+						if( (pArg->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &pArg[1] < pClose
+						 && (pArg[1].nType & PH7_TK_COLON)
+						 && (&pArg[2] == pClose || (pArg[2].nType & PH7_TK_COMMA)) ){
+							rc = PH7_GenSyntaxError(pGen,&pArg[2],0);
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
+					if( pArg->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iLvl++;
+					}else if( pArg->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iLvl--;
+					}
+				}
+				rc = PH7_GenProbeListElements(&(*pGen),&p[1],pClose,PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS,"\")\"");
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
+			{
 				/* `#[A(...$a)]`: php's attribute compiler refuses an unpacking where an
 				 * argument opens, at the list's own level (a first-class callable
 				 * deeper, `strlen(...)`, is no argument of the attribute) */
