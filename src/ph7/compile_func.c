@@ -2884,8 +2884,13 @@ PH7_PRIVATE int GenStateSigTailAttrStray(ph7_gen_state *pGen,SyToken *pFrom,cons
 {
 	SyToken *p;
 	sxi32 iDepth = 0;
+	int bColon = 0;   /* the return type's `:` was met: no second one goes on */
 	for( p = pFrom ; p < pGen->pEnd ; p++ ){
-		int bEnd = iDepth == 0 && (p->nType & (PH7_TK_OCB|PH7_TK_SEMI|PH7_TK_ARRAY_OP));
+		int bEnd = iDepth == 0 && ( (p->nType & (PH7_TK_OCB|PH7_TK_SEMI|PH7_TK_ARRAY_OP))
+		                         || (bColon && (p->nType & PH7_TK_COLON)) );
+		if( iDepth == 0 && (p->nType & PH7_TK_COLON) ){
+			bColon = 1;
+		}
 		if( !bEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_FQNAME|PH7_TK_COLON|PH7_TK_DOLLAR
 		                          |PH7_TK_AMPER|PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN)) == 0
 		 && !((p->nType & PH7_TK_OP) && p->sData.nByte == 1
