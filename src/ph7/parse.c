@@ -4023,6 +4023,11 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				break;
 			}
 		}
+		/* (a body read before it is php's to refuse first: `fn () : -> a => ] $x , ...`) */
+		rc = (pSeen && SySetUsed(pSeen) > 0)
+			? PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pSeen),(sxi32)SySetUsed(pSeen))
+			: SXRET_OK;
+		if( rc == SXRET_OK )
 		rc = PH7_GenSyntaxError(pGen,pBad,pBad == pCur ? ExprNoNodeTail(pGen,pCur,0) : 0);
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
