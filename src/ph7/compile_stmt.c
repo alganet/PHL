@@ -1090,6 +1090,11 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			 * the parser's refusal, met before the head runs out */
 			return PH7_GenSyntaxError(&(*pGen),pStop,0);
 		}
+		if( bAs && nNest == 1 && (nType & PH7_TK_COLON) && !GenStateTokIsText(pStop,"::",2) ){
+			/* `foreach ($a as $v : endforeach;`: no target goes on with a `:`, and
+			 * php's parser stops there, before the `;` this scan would reach */
+			break;
+		}
 		if( bAs && nNest == 1 && (nType & PH7_TK_AMPER) && &pStop[1] < pLimit
 		 && ( (pStop[-1].nType & PH7_TK_ARRAY_OP)
 		   || ((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) )
