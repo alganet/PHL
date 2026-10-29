@@ -4610,6 +4610,11 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 	SyBlobRelease(&sName);
 	/* A namespace statement is code for what follows: a declare after it is late. */
 	pGen->bStrictTypesLocked = 1;
+	if( pGen->bFatalHeld ){
+		/* php verifies the namespaces once the whole file has parsed: a syntax
+		 * error in the block after the header is its answer instead */
+		pGen->bFatalArmed = 1;
+	}
 	if( bBracket ){
 		pGen->bNsBracketed = 1;
 		pGen->bInNsBlock = 1;
