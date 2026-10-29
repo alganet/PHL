@@ -928,6 +928,21 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		for( i = 1 ; i < iLimit ; ++i ){
+			const ph7_expr_node *pOpBefore = apNode[i-1];
+			if( (apNode[i]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB)) && apNode[i]->pLeft == 0
+			 && pOpBefore->pOp && pOpBefore->pLeft == 0 && pOpBefore->pRight == 0
+			 && (pOpBefore->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_COMMA)) == 0
+			 && pOpBefore->pOp->iVmOp != PH7_OP_MEMBER
+			 && !( (pOpBefore->pOp->iOp == EXPR_OP_INCR || pOpBefore->pOp->iOp == EXPR_OP_DECR)
+			    && i >= 2 && ( (apNode[i-2]->pOp == 0 && apNode[i-2]->xCode)
+			      || (apNode[i-2]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ) ){
+				/* ...or an operator still owed its operand met a closer (`( $c . )
+				 * array`): php's parser names the closer before it reaches the end */
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		for( i = 0 ; i < iLimit ; ++i ){
 			const SyToken *pWord = apNode[i]->pStart;
 			if( PH7_ReservedWordKind(pWord) == PH7_RSV_PREFIX
