@@ -3194,6 +3194,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			}
 			if( (pCur->nType & PH7_TK_RPAREN) && aNest[nNest-1] != '{'
 			 && (pCur[-1].nType & PH7_TK_LPAREN) && &pCur[-1] > pOpen
+			 && !( (pCur[-2].nType & PH7_TK_AMPER) && PH7_ReservedWordKind(&pCur[-3]) == PH7_RSV_FUNC )   /* (`function &()`) */
 			 && ( ExprParenWantsOperand(&pCur[-2])
 			   || ( ( ((pCur[-2].nType & PH7_TK_KEYWORD) == 0 && !ExprTokenEndsOperand(&pCur[-2]))
 			       || PH7_ReservedWordKind(&pCur[-2]) == PH7_RSV_PREFIX )   /* `print()`... */
