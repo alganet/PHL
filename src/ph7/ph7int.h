@@ -8074,6 +8074,7 @@ PH7_PRIVATE int PH7_TokenOpensArrowFunc(SyToken *pStart,SyToken *pTok,SyToken *p
 PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 /* Is an attribute group keyed to pTok, the token right after it? */
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE sxi32 PH7_GenInlineHtmlError(ph7_gen_state *pGen,const SyToken *pRaw,const char *zExpect);
 PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE ph7_trivia * PH7_GenAttrKeyedGroup(ph7_gen_state *pGen,SyToken *pTok);
 /* What a token no expression takes is refused wanting, by its position. */

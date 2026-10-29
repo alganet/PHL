@@ -4597,12 +4597,20 @@ static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc)
  * end of the file: php reads the tag as a `;`, which no member starts with, and
  * names it wanting a member. Only when the body stands between members there
  * (after the `{`, a `;` or a `}`): a member the tag itself terminated is
- * followed by the inline HTML php names instead. Answers 1, with *pRc.
+ * followed by the inline HTML php names instead, when there is some. Answers
+ * 1, with *pRc.
  */
 static int GenStateBodyCutByCloseTag(ph7_gen_state *pGen,sxi32 *pRc)
 {
 	const SyToken *pLast = pGen->pEnd > pGen->pIn ? &pGen->pEnd[-1] : &pGen->pIn[-1];
 	if( (pLast->nType & (PH7_TK_SEMI|PH7_TK_CCB|PH7_TK_OCB)) == 0 ){
+		if( pGen->pRawIn < pGen->pRawEnd && pGen->pRawIn->nType != PH7_TOKEN_PHP
+		 && pGen->pRawIn->sData.nByte > 0 ){
+			/* `use U ?> x`: the tag ended the member, and the HTML after it is
+			 * what php's parser names */
+			*pRc = PH7_GenInlineHtmlError(pGen,pGen->pRawIn,"\"function\"");
+			return 1;
+		}
 		return 0;
 	}
 	*pRc = PH7_GenCompileError(pGen,E_PARSE,pLast->nLine,

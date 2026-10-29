@@ -7086,9 +7086,7 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 				}
 				if( pGen->pRawIn < pGen->pRawEnd && pGen->pRawIn->nType != PH7_TOKEN_PHP
 				 && pGen->pRawIn->sData.nByte > 0 ){
-					rc = PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pRawIn->nLine,
-						"syntax error, unexpected T_INLINE_HTML \"%z\", expecting %s",
-						&pGen->pRawIn->sData,pGen->pCurrent->zInnerTail);
+					rc = PH7_GenInlineHtmlError(&(*pGen),pGen->pRawIn,pGen->pCurrent->zInnerTail);
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}

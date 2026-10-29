@@ -8344,6 +8344,26 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
 	*pnLine = aL[nNest-1];
 	return 1;
 }
+/*
+ * php's parse error at a run of inline HTML (`?> x` where its grammar takes no
+ * statement): the token's text up to its first newline, cut to 30 bytes and
+ * "..." past 33, on the line the token ENDS on.
+ */
+PH7_PRIVATE sxi32 PH7_GenInlineHtmlError(ph7_gen_state *pGen,const SyToken *pRaw,const char *zExpect)
+{
+	const char *zText = pRaw->sData.zString;
+	sxu32 nLen = pRaw->sData.nByte, nLine = pRaw->nLine, nShow, i;
+	SyString sShow;
+	for( i = 0 ; i < nLen ; i++ ){
+		if( zText[i] == '\n' ){
+			nLine++;
+		}
+	}
+	for( nShow = 0 ; nShow < nLen && zText[nShow] != '\n' ; nShow++ ){}
+	SyStringInitFromBuf(&sShow,zText,nShow > 33 ? 30 : nShow);
+	return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected T_INLINE_HTML \"%z%s\", expecting %s",
+		&sShow,nShow > 33 ? "..." : "",zExpect);
+}
 PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	ph7_gen_state *pGen,   /* Code generator state */
 	SyToken *pTok,         /* Offending token, or NULL for end of file */
