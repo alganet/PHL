@@ -935,6 +935,16 @@ Consume:
 		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pGen->pRawIn->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
 		pGen->bInputDone = 0;
+		{
+			/* (a `{` this chunk leaves open across a `?>`: the chunks after it join
+			 * its stream; the cursor steps past the last of them below) */
+			SyToken *pChunk = pGen->pRawIn;
+			pGen->pRawIn++;
+			PH7_GenMergeOpenChunks(pGen,pTokenSet,pChunk);
+			pGen->pRawIn--;
+			pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
+			pGen->pEnd = &pGen->pIn[SySetUsed(pTokenSet)];
+		}
 		if( pGen->bChunkAtEof && pGen->pEnd > pGen->pIn && (pGen->pEnd[-1].nType & PH7_TK_UNTERM)
 		 && (pGen->pEnd[-1].nType & (PH7_TK_SSTR|PH7_TK_DSTR)) ){
 			/* a quoted string the input ends inside, as PH7_CompilePHP marks one in

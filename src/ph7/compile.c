@@ -6787,6 +6787,27 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 		}
 		pStmtStart = pGen->pIn; /* The keyword this statement opened with, for the
 		                         * end-of-input check below */
+		if( PH7_TokenIsInlineText(pGen->pIn) ){
+			/* Text between a `?>` and a `<?php` a merged stream carries (php's
+			 * T_INLINE_HTML): an echo statement of its own, ticking like one */
+			ph7_value *pObj;
+			sxu32 nIdx;
+			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+			if( pObj == 0 ){
+				PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Fatal, PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromString(pGen->pVm,pObj,&pGen->pIn->sData);
+			nIdx = GenStateShareStrLiteral(pGen,nIdx);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_CONSUME,1,0,0,0);
+			GenStateEmitTick(&(*pGen));
+			pGen->pIn++;
+			if( iFlags & PH7_COMPILE_SINGLE_STMT ){
+				break;
+			}
+			continue;
+		}
 		/* Bind a directly-preceding docblock to this statement */
 		GenStateSetPendingDoc(&(*pGen));
 		if( SySetUsed(&pGen->aPendingAttrs) > 0 ){
@@ -7347,6 +7368,94 @@ static sxi32 GenStateUntermStrEof(ph7_gen_state *pGen,SyToken *pTok)
 		: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
 			"syntax error, unexpected end of file");
 }
+/*
+ * Inline text a merged stream carries (PH7_GenMergeOpenChunks): a PH7_TK_OTHER
+ * token whose pUserData is this marker and whose text is the run between a `?>`
+ * and the next `<?php`, php's T_INLINE_HTML.
+ */
+static const int aInlineTextMark = 0;
+PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok)
+{
+	return (pTok->nType & PH7_TK_OTHER) && pTok->pUserData == (void *)&aInlineTextMark;
+}
+/*
+ * A chunk that leaves a `{` open -- a class body, a closure's, an anonymous
+ * class's around a method that prints a template (`function f() { ?>x<?php }`)
+ * -- has its body delimited inside ONE token stream, and php's grammar runs
+ * through the `?>` as if it were a `;` and the text after it as an echo
+ * statement. Append the chunks that follow to this one's stream, each `?>` as
+ * a `;` and each run of text as an inline-text token, until the braces close
+ * (or the file ends). Only before any pointer into the set is taken: it grows.
+ */
+PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,const SyToken *pChunk)
+{
+	SyToken *pTok;
+	sxi32 nNet = 0;
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pTokenSet) ; n++ ){
+		pTok = &((SyToken *)SySetBasePtr(pTokenSet))[n];
+		if( pTok->nType & PH7_TK_OCB ){
+			nNet++;
+		}else if( pTok->nType & PH7_TK_CCB ){
+			nNet--;
+		}
+	}
+	while( nNet > 0 && (SX_PTR_TO_INT(pChunk->pUserData) & 1) && pGen->pRawIn < pGen->pRawEnd ){
+		SyToken *pRaw = pGen->pRawIn;
+		SyToken sTok;
+		sxu32 nBase;
+		while( pRaw < pGen->pRawEnd && pRaw->nType != PH7_TOKEN_PHP ){
+			pRaw++;
+		}
+		/* the `?>`: php's `;` */
+		SyZero(&sTok,sizeof(SyToken));
+		sTok.nType = PH7_TK_SEMI;
+		SyStringInitFromBuf(&sTok.sData,";",1);
+		sTok.nLine = SySetUsed(pTokenSet) > 0
+			? ((SyToken *)SySetPeek(pTokenSet))->nLine : pChunk->nLine;
+		SySetPut(pTokenSet,(const void *)&sTok);
+		for( ; pGen->pRawIn < pRaw ; pGen->pRawIn++ ){
+			if( pGen->pRawIn->sData.nByte < 1 ){
+				continue;   /* an empty run prints nothing, and is no statement */
+			}
+			SyZero(&sTok,sizeof(SyToken));
+			sTok.nType = PH7_TK_OTHER;
+			sTok.pUserData = (void *)&aInlineTextMark;
+			sTok.sData = pGen->pRawIn->sData;
+			sTok.nLine = pGen->pRawIn->nLine;
+			SySetPut(pTokenSet,(const void *)&sTok);
+		}
+		if( pRaw >= pGen->pRawEnd ){
+			/* the file ends in text: the stream is the file's last, and the
+			 * brace still open is php's `Unclosed '{'` at its end */
+			pGen->bChunkAtEof = pGen->bChunkLast = 1;
+			break;
+		}
+		nBase = SySetUsed(pTokenSet);
+		PH7_TokenizePHP(SyStringData(&pRaw->sData),SyStringLength(&pRaw->sData),pRaw->nLine,pTokenSet,&pGen->aTrivia);
+		if( (SX_PTR_TO_INT(pRaw->pUserData) & 2) && nBase < SySetUsed(pTokenSet) ){
+			/* `<?=`: its `=` opens an echo statement (PH7_CompilePHP) */
+			pTok = &((SyToken *)SySetBasePtr(pTokenSet))[nBase];
+			if( pTok->nType & PH7_TK_EQUAL ){
+				pTok->nType = PH7_TK_KEYWORD;
+				pTok->pUserData = SX_INT_TO_PTR(PH7_TKWRD_ECHO);
+				SyStringInitFromBuf(&pTok->sData,"echo",sizeof("echo")-1);
+			}
+		}
+		for( n = nBase ; n < SySetUsed(pTokenSet) ; n++ ){
+			pTok = &((SyToken *)SySetBasePtr(pTokenSet))[n];
+			if( pTok->nType & PH7_TK_OCB ){
+				nNet++;
+			}else if( pTok->nType & PH7_TK_CCB ){
+				nNet--;
+			}
+		}
+		pChunk = pRaw;
+		pGen->pRawIn = &pRaw[1];
+		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pRaw->pUserData) & 1) == 0);
+		pGen->bChunkLast = pGen->bChunkAtEof;
+	}
+}
 /* The parse ran through without the string's end coming up: its sentence now,
  * ahead of a compile fatal held for the end (nothing else was refused). */
 static void GenStateUntermStrAfter(ph7_gen_state *pGen)
@@ -7409,6 +7518,9 @@ static sxi32 PH7_CompilePHP(
 	pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pScript->pUserData) & 1) == 0);
 	pGen->bChunkLast = pGen->bChunkAtEof;
 	pGen->bInputDone = 0;
+	if( !is_expr ){
+		PH7_GenMergeOpenChunks(pGen,pTokenSet,pScript);   /* (a `{` left open across a `?>`) */
+	}
 	/* Point to the head and tail of the token stream. */
 	pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
 	pGen->pEnd = &pGen->pIn[SySetUsed(pTokenSet)];
@@ -8823,8 +8935,8 @@ PH7_PRIVATE sxi32 PH7_GenInlineHtmlError(ph7_gen_state *pGen,const SyToken *pRaw
 	}
 	for( nShow = 0 ; nShow < nLen && zText[nShow] != '\n' ; nShow++ ){}
 	SyStringInitFromBuf(&sShow,zText,nShow > 33 ? 30 : nShow);
-	return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected T_INLINE_HTML \"%z%s\", expecting %s",
-		&sShow,nShow > 33 ? "..." : "",zExpect);
+	return PH7_GenCompileError(pGen,E_PARSE,nLine,"syntax error, unexpected T_INLINE_HTML \"%z%s\"%s%s",
+		&sShow,nShow > 33 ? "..." : "",zExpect ? ", expecting " : "",zExpect ? zExpect : "");
 }
 PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 	ph7_gen_state *pGen,   /* Code generator state */
@@ -8844,6 +8956,10 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		 * end of the file, not a token (only THIS stream's end: an interpolated
 		 * string's tokens live in a stream of their own) */
 		pTok = 0;
+	}
+	if( pTok && PH7_TokenIsInlineText(pTok) ){
+		/* text a merged stream carries is php's T_INLINE_HTML */
+		return PH7_GenInlineHtmlError(pGen,pTok,zExpecting);
 	}
 	if( pTok == 0 && pGen->pTokenSet ){
 		/* The caller ran out of tokens inside its own slice — but a statement's slice stops

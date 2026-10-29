@@ -8153,6 +8153,8 @@ PH7_PRIVATE sxi32 PH7_GenProbeBeforeCrossedCloser(ph7_gen_state *pGen,SyToken *p
 PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const char *zWant);
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen);
+PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,const SyToken *pChunk);
+PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);
 /* constant.c function prototypes */
 PH7_PRIVATE void PH7_RegisterBuiltInConstant(ph7_vm *pVm);
