@@ -761,7 +761,9 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 						}
 					}
 				}
-				if( iAdj < 0 && ( i == 0 || (apNode[i-1]->pStart->nType & PH7_TK_OSB)
+				if( iAdj < 0 && ( i == 0
+				 || ( (apNode[i-1]->pStart->nType & PH7_TK_OSB)   /* (a `[...]` literal is an operand) */
+				   && apNode[i-1]->xCode != PH7_CompileShortArray && apNode[i-1]->xCode != PH7_CompileShortList )
 				 || ( apNode[i-1]->pOp && apNode[i-1]->pOp->iPrec != 2
 				 && (apNode[i-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
 				 && !( (apNode[i-1]->pOp->iOp == EXPR_OP_INCR || apNode[i-1]->pOp->iOp == EXPR_OP_DECR)
