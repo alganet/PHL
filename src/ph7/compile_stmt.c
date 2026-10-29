@@ -1785,6 +1785,13 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"while\"",&rc) ){
+		/* `do {} #[A] while`: the group stands where the `while` was wanted */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn >= pGen->pEnd || pGen->pIn->nType != PH7_TK_KEYWORD ||
 		SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_WHILE ){
 			/* Missing 'while' statement */
@@ -1816,6 +1823,13 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	}
 	/* Jump the 'while' keyword */
 	pGen->pIn++;
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `while #[A] (` closing a do: the condition's `(` was wanted there */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
 		/* php's parse error names the token it found instead */
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"(\"");
@@ -1882,10 +1896,18 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
 	/* php reads `do ... while (cond) ;` and nothing else: a stray token there is its
-	 * parse error naming the token, where the loop compiled it as the next statement. */
-	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0
-	 && PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\";\"") == SXERR_ABORT ){
-		return SXERR_ABORT;
+	 * parse error naming the token, where the loop compiled it as the next statement
+	 * (a group keyed to it, `) #[A] ;`, first) */
+	{
+		SyToken *pAt = pGen->pIn < pGen->pEnd ? pGen->pIn : PH7_ExprTokenInStream(pGen,pGen->pEnd);
+		if( pAt && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pAt,"\";\"",&rc) ){
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}else if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0
+		 && PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\";\"") == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
 	}
 	/* Emit the true jump to the beginning of the loop */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JNZ,0,pDoBlock->nFirstInstr,0,0);
