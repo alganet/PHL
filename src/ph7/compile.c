@@ -1569,7 +1569,11 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 			 * file), so hHostFunction has no `strlen` to find. */
 			SyString sName;
 			GenStateCallBuiltinName(pBase->pLeft,&sName);
-			if( GenStateCallIsSpecialized(&(*pGen),pBase,&sName) ){
+			if( GenStateCallIsSpecialized(&(*pGen),pBase,&sName)
+			 || ( SySetUsed(&pBase->aNodeArgs) == 1
+			   && ((*(ph7_expr_node **)SySetBasePtr(&pBase->aNodeArgs))->iFlags & EXPR_NODE_FCC) ) ){
+				/* (a first-class callable, `f(...)->x = 1`, is a built-in's result
+				 * to php whatever it names) */
 				zMsg = "Cannot use result of built-in function in write context";
 			}
 		}else if( pBase->pOp->iOp == EXPR_OP_CLONE ){
