@@ -235,6 +235,14 @@ static int GenStateParamAttrStray(ph7_gen_state *pGen,SyToken *pParamStart,SyTok
 			  || ((pScan[-1].nType & PH7_TK_OP) && pScan[-1].sData.nByte == 1
 			      && (pScan[-1].sData.zString[0] == '?' || pScan[-1].sData.zString[0] == '&')) ) ) ? 0
 			: "variable";
+		if( pScan > pParamStart && &pScan[-1] == pParamStart   /* (after a type it is an intersection's) */
+		 && (pScan[-1].nType & PH7_TK_AMPER) && SySetUsed(&pGen->aTrivia) > 0
+		 && PH7_GenAttrKeyedTo(pGen,pScan) ){
+			/* `& #[A] $b`: php's scanner makes an `&` before no variable its other
+			 * token, which no parameter takes -- named wanting the variable */
+			*pRc = PH7_GenSyntaxError(pGen,&pScan[-1],"variable");
+			return 1;
+		}
 		if( pScan > pParamStart && PH7_GenAttrStrayAt(pGen,pScan,zWant,pRc) ){
 			return 1;
 		}
