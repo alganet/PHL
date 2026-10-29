@@ -3548,6 +3548,8 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 			return ExprNameNextToken(pGen,pNext,"\":\"");
 		}else if( iKind == PH7_RSV_STRAY ){
 			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
+		}else if( zWant == 0 && iKind == PH7_RSV_PREFIX && PH7_GenOperandGroupRefused(pGen,pNext,&rc) ){
+			/* `print #[A] ;`: the operand owed could only be a closure there */
 		}else{
 			return ExprNameNextToken(pGen,pNext,zWant);
 		}

@@ -524,6 +524,10 @@ PH7_PRIVATE sxi32 PH7_CompileContinue(ph7_gen_state *pGen)
 	iLevel = 0;
 	/* Jump the 'continue' keyword */
 	pGen->pIn++;
+	if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI))
+	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `continue #[A] ;` */
+	}
 	rc = GenStateJumpLevelArg(&(*pGen),"continue",&nLineLocal,&iRawLevel);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
@@ -630,6 +634,10 @@ PH7_PRIVATE sxi32 PH7_CompileBreak(ph7_gen_state *pGen)
 	nLineLocal = pGen->pIn->nLine;
 	/* Jump the 'break' keyword */
 	pGen->pIn++;
+	if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI))
+	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `break #[A] ;` */
+	}
 	rc = GenStateJumpLevelArg(&(*pGen),"break",&nLineLocal,&iRawLevel);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
@@ -3707,6 +3715,10 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 	}
 	/* Jump the 'return' keyword */
 	pGen->pIn++;
+	if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI))
+	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `return #[A] ;` */
+	}
 	nInstrBefore = PH7_VmInstrLength(pGen->pVm);
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_VOID_CAST) ){
 		/* php's `(void)` cast is a STATEMENT prefix, so `return (void) f();` is a
@@ -4063,6 +4075,10 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 	}
 	/* Restore token stream */
 	pGen->pEnd = pTmp;
+	if( (nExpr == 0 || bExpectMore)
+	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `echo #[A] ;` */
+	}
 	if( nExpr == 0 || bExpectMore ){
 		/* `echo ;` or `echo expr, ;` — php rejects both, and names the end of the
 		 * file when the list ran into it rather than into a `;` or a `?>`. A `{`
@@ -6280,6 +6296,9 @@ PH7_PRIVATE sxi32 PH7_CompileThrow(ph7_gen_state *pGen)
 	pGen->pIn++; /* Jump the 'throw' keyword */
 	/* Compile the expression */
 	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
+	if( rc == SXERR_EMPTY && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `throw #[A] ;` */
+	}
 	if( rc == SXERR_EMPTY ){
 		/* php's grammar wants the operand: it names the token standing there. */
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);

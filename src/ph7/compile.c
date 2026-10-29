@@ -5218,6 +5218,27 @@ PH7_PRIVATE int PH7_GenAttrStrayAt(ph7_gen_state *pGen,SyToken *pTok,const char 
 		zWant ? ", expecting " : "",zWant ? zWant : "");
 	return 1;
 }
+/*
+ * An attribute group standing where a statement's operand was owed and none
+ * came (`return #[A] ;`, `echo #[A] ;`): it can only open a closure there, and
+ * php names the token after it wanting one. pTok is that token, or 0 for the
+ * one just past the slice. Answers 1, with *pRc, when it refused.
+ */
+PH7_PRIVATE int PH7_GenOperandGroupRefused(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc)
+{
+	SyToken *pAt = pTok;
+	if( pAt == 0 && pGen->pTokenSet ){
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		if( pGen->pEnd >= pBase && pGen->pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
+			pAt = pGen->pEnd;
+		}
+	}
+	if( pAt == 0 || SySetUsed(&pGen->aTrivia) < 1 || !PH7_GenAttrKeyedTo(pGen,pAt) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pAt,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+	return 1;
+}
 /* Whether an attribute group is keyed to pTok (PH7_GenAttrKeyedGroup). */
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
 {
