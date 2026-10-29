@@ -7308,6 +7308,7 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				 /* (php's grammar gives the assignment the operand right before it:
 				  * `$a + $b =` is `$a + ($b = ...`, still owed its value) */
 				 while( !ExprNodeHasVariableShape(pTarget) && pTarget->pOp
+				  && (pTarget->iFlags & EXPR_NODE_PARENS) == 0   /* (a group is whole: `( $c ?: $d ) =`) */
 				  && pTarget->pOp->iOp != EXPR_OP_INSTOF ){   /* (its right is a class reference) */
 					 if( pTarget->pRight ){
 						 pTarget = pTarget->pRight;
@@ -7322,7 +7323,7 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				 }
 				 if( !ExprNodeHasVariableShape(pTarget) ){
 					 /* `1 = ;`, `match (1) { ... } =`: php stops on the operator */
-					 sxi32 rcV = PH7_GenSyntaxError(pGen,pNode->pStart,0);
+					 sxi32 rcV = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,1));
 					 return rcV == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				 }
 				 return ExprRightOperandMissing(pGen,apNode,iCur,pNode);
