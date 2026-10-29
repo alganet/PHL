@@ -4119,44 +4119,6 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
  * The role of these constructs is to terminate execution of the script.
  * Shutdown functions will always be executed even if exit() is called.
  */
-/*
- * Whether the parenthesized list at pOpen has a CALL's shape no single operand
- * has: a comma at its top level, a spread opening an argument, a named
- * argument's label (`exit(1, 2)`, `exit(...$a)`, `exit(status: 1)`).
- */
-static int GenStateExitArgsAreCall(SyToken *pOpen,SyToken *pEnd)
-{
-	SyToken *p, *pArg = &pOpen[1];
-	sxi32 iDepth = 0;
-	for( p = &pOpen[1] ; p < pEnd ; p++ ){
-		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
-			iDepth++;
-		}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
-			if( iDepth-- == 0 ){
-				return 0;
-			}
-		}else if( iDepth == 0 && (p->nType & PH7_TK_COMMA) ){
-			return 1;
-		}
-		if( iDepth == 0 && p == pArg ){
-			if( p->nType & PH7_TK_ELLIPSIS ){
-				return 1;   /* `exit(...$a)`, and `exit(...)`: the closure php makes of it */
-			}
-			if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &p[1] < pEnd && (p[1].nType & PH7_TK_COLON)
-			 && !(&p[2] < pEnd && (p[2].nType & PH7_TK_COLON)) ){
-				return 1;   /* `exit(status: 1)` */
-			}
-		}
-	}
-	return 0;
-}
-/* Whether the `(...)` at pOpen is followed by more of the statement than its end. */
-static int GenStateExitCallGoesOn(SyToken *pOpen,SyToken *pEnd)
-{
-	SyToken *pClose = 0;
-	PH7_DelimitNestedTokens(&pOpen[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
-	return pClose && pClose < pEnd && &pClose[1] < pEnd && (pClose[1].nType & PH7_TK_SEMI) == 0;
-}
 PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 {
 	sxi32 nExpr = 0;
@@ -4167,23 +4129,6 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 		rc = PH7_GenSyntaxError(&(*pGen),pDeref,0);
 		pGen->pIn = pGen->pEnd;
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
-	}
-	if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_LPAREN)
-	 && ( GenStateExitArgsAreCall(&pGen->pIn[1],pGen->pEnd) || GenStateExitCallGoesOn(&pGen->pIn[1],pGen->pEnd) ) ){
-		/* php 8.4's exit() is a function: `exit(1, 2)` is a call to it (whose
-		 * ArgumentCountError is php's), and so are a spread and a named
-		 * argument -- and `exit("a") . "b"` is a call whose result an operator
-		 * never sees, not `exit` over `("a") . "b"`. Compile the name as the
-		 * function's. */
-		pGen->pIn->nType = PH7_TK_ID;
-		pGen->pIn->pUserData = 0;
-		rc = PH7_CompileExpr(&(*pGen),0,0);
-		if( rc == SXERR_ABORT ){
-			return SXERR_ABORT;
-		}else if( rc != SXERR_EMPTY ){
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
-		}
-		return SXRET_OK;
 	}
 	/* Jump the die/exit keyword */
 	pGen->pIn++;
@@ -4201,10 +4146,20 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
-	if( &pGen->pIn[1] < pGen->pEnd && pGen->pIn->nType == PH7_TK_LPAREN && (pGen->pIn[1].nType & PH7_TK_RPAREN)
-	 && (&pGen->pIn[2] >= pGen->pEnd || (pGen->pIn[2].nType & PH7_TK_SEMI)) ){
-		/* `exit();`: the call form with no argument, not an empty group */
-		pGen->pIn += 2;
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_LPAREN) ){
+		/* php 8.4's exit() is a function, and `exit(...)` a call to it: its
+		 * ArgumentCountError (`exit(1, 2)`), its TypeError (`exit([])`), a
+		 * spread, a named argument and `exit(...)`'s closure are php's, and
+		 * `exit("a") . "b"` is a call whose result an operator never sees, not
+		 * `exit` over `("a") . "b"`. Compile the statement as that expression. */
+		pGen->pIn--;
+		rc = PH7_CompileExpr(&(*pGen),0,0);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}else if( rc != SXERR_EMPTY ){
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+		}
+		return SXRET_OK;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		/* Compile the expression */
