@@ -2048,6 +2048,39 @@ static int ExprTokenIsInfixOnly(SyToken *pTok)
 		return 1;
 	}
 }
+/*
+ * Whether the `:` at pColon begins a closure's return type: right after the
+ * `)` of a `function`/`fn` parameter list or a `use` list (`yield function ()
+ * use ($c): int {}`). pFloor bounds the walk back to that list's `(`.
+ */
+static int ExprColonOpensReturnType(const SyToken *pColon,const SyToken *pFloor)
+{
+	const SyToken *p = &pColon[-1];
+	sxi32 iDepth = 0;
+	sxu32 nKw;
+	if( pColon <= pFloor || (p->nType & PH7_TK_RPAREN) == 0 ){
+		return 0;
+	}
+	for( ; p >= pFloor ; p-- ){
+		if( p->nType & PH7_TK_RPAREN ){
+			iDepth++;
+		}else if( (p->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+			break;
+		}
+	}
+	if( p <= pFloor ){
+		return 0;
+	}
+	p--;
+	if( (p->nType & PH7_TK_AMPER) && p > pFloor ){
+		p--;   /* `function &(` */
+	}
+	if( (p->nType & PH7_TK_KEYWORD) == 0 ){
+		return 0;
+	}
+	nKw = (sxu32)SX_PTR_TO_INT(p->pUserData);
+	return nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN || nKw == PH7_TKWRD_USE;
+}
 static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd,int bWordLogicEnds)
 {
 	SyToken *pCur = pIn;
@@ -2084,7 +2117,7 @@ static void ExprDelimitKeywordOperand(SyToken *pIn,SyToken *pEnd,SyToken **ppEnd
 		if( iNest <= 1 && (pCur->nType & PH7_TK_OP)
 		 && pCur->sData.nByte == 1 && pCur->sData.zString[0] == '?' ){
 			iQuesty++;
-		}else if( iNest <= 1 && (pCur->nType & PH7_TK_COLON) ){
+		}else if( iNest <= 1 && (pCur->nType & PH7_TK_COLON) && !ExprColonOpensReturnType(pCur,pIn) ){
 			if( iQuesty < 1 ){
 				break;
 			}
