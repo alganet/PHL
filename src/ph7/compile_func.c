@@ -537,8 +537,14 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}
+					return SXERR_SYNTAX;
 				}
-				return SXERR_SYNTAX;
+				if( !pGen->bFatalHeld ){
+					return SXERR_SYNTAX;
+				}
+				/* ...and a held refusal lets the list be read on: a syntax error
+				 * in a later parameter is php's answer instead */
+				pGen->bFatalArmed = 1;
 			}
 		}
 		if( pIn < pEnd ){
@@ -2347,9 +2353,17 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 			}
 			pScope = ( pGen->iSigScope == PH7_SIGSCOPE_FUNC ) ? 0 : pGen->pCurClass;
 			if( pScope == 0 ){
-				PH7_GenCompileError(pGen, E_ERROR, nLine,
-					"Cannot use \"%s\" when no class scope is active", zKw);
-				return SXERR_SYNTAX;
+				if( PH7_GenCompileError(pGen, E_ERROR, nLine,
+					"Cannot use \"%s\" when no class scope is active", zKw) == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				if( !pGen->bFatalHeld ){
+					return SXERR_SYNTAX;
+				}
+				/* held: the signature reads on, a syntax error after it speaking
+				 * instead (`function g() : static iterable {`) */
+				pGen->bFatalArmed = 1;
+				continue;
 			}
 			if( zKw[0] == 'p' && pGen->pCurBase == 0
 			 && (pScope->iFlags & (PH7_CLASS_TRAIT|PH7_CLASS_LINT_UNBOUND)) == 0 ){
@@ -3202,7 +3216,13 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 								/* php names the LIST's line: where its first import is */
 								rc = PH7_GenCompileError(pGen,E_ERROR,aEnv[0].nLine,
 									"Cannot use lexical variable $%z as a parameter name",&aEnv[k].sName);
-								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								if( rc == SXERR_ABORT || !pGen->bFatalHeld ){
+									return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								}
+								/* held: what follows the use list still parses first */
+								pGen->bFatalArmed = 1;
+								k = SySetUsed(&pFunc->aClosureEnv);
+								break;
 							}
 						}
 					}
