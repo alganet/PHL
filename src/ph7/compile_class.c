@@ -3417,7 +3417,14 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 	GenStateReadMemberMods(&(*pGen),&sMods);
 	if( pGen->pIn >= pGen->pEnd ){
 		/* A modifier run the body's `}` ends (`public }`): php's parser names the
-		 * brace, wanting the property a modifier may still open */
+		 * brace, wanting the property a modifier may still open -- once it has
+		 * judged the run, as a property's (`public private }`) */
+		if( sMods.bAny ){
+			rc = GenStateJudgeModifierRun(pGen,sMods.pStart,pGen->pIn,pGen->pEnd,GEN_MODTARGET_PROPERTY);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+		}
 		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),sMods.bAny ? "variable" : 0);
 		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 	}
