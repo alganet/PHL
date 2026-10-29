@@ -2620,8 +2620,8 @@ static sxi32 GenStateCompileClassMethod(
 				bIsCtor = 1;
 			}
 		}
-		if( pGen->pIn < pEnd ){
-			/* Collect method arguments */
+		if( pGen->pIn < pEnd || (pGen->pIn == pEnd && PH7_GenAttrKeyedTo(pGen,pEnd)) ){
+			/* Collect method arguments (a group alone, `( #[A] )`, is read too) */
 			rc = GenStateCollectFuncArgs(&pMeth->sFunc,&(*pGen),pEnd,bIsCtor,bAbstractCtor);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;

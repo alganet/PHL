@@ -649,7 +649,7 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	sxu32 nErrSig = pGen->nErr;   /* errors before the parameters are read */
 	pGen->iSigScope = PH7_SIGSCOPE_CLOSURE;
 	/* Collect function arguments */
-	if( pGen->pIn < pSigEnd ){
+	if( pGen->pIn < pSigEnd || (pGen->pIn == pSigEnd && PH7_GenAttrKeyedTo(pGen,pSigEnd)) ){
 		rc = GenStateCollectFuncArgs(pFunc,&(*pGen),pSigEnd,0,0);
 		if( rc == SXERR_ABORT ){
 			pGen->iSigScope = iSavedSig;

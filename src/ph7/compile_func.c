@@ -271,6 +271,15 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 	for(;;){
 		if( pIn >= pEnd ){
 			/* No more arguments to process (the last one is screened here) */
+			if( pIn == pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pEnd)
+			 && (pParamStart == 0 || (pIn[-1].nType & PH7_TK_COMMA)) ){
+				/* `f( #[A] )`, `f( $a, #[A] )`: a group opens a parameter, and php
+				 * names the list's `)` standing where its variable belongs */
+				rc = PH7_GenSyntaxError(pGen,pEnd,"variable");
+				SyBlobRelease(&sSig);
+				SyBlobRelease(&sImplicit);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			if( pParamStart && GenStateParamAttrStray(pGen,pParamStart,pIn,pEnd,&rc) ){
 				SyBlobRelease(&sSig);
 				SyBlobRelease(&sImplicit);
@@ -3038,8 +3047,8 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		int iSavedSig = pGen->iSigScope;
 		sxu32 nErrSig = pGen->nErr;   /* errors before the parameters are read */
 		pGen->iSigScope = bHandleClosure ? PH7_SIGSCOPE_CLOSURE : PH7_SIGSCOPE_FUNC;
-		if( pGen->pIn < pEnd ){
-			/* Collect function arguments */
+		if( pGen->pIn < pEnd || (pGen->pIn == pEnd && PH7_GenAttrKeyedTo(pGen,pEnd)) ){
+			/* Collect function arguments (a group alone, `( #[A] )`, is read too) */
 			rc = GenStateCollectFuncArgs(pFunc,&(*pGen),pEnd,0,0);
 			if( rc == SXERR_ABORT ){
 				/* Don't worry about freeing memory, everything will be released shortly */
