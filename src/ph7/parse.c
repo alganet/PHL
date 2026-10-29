@@ -4280,6 +4280,19 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					}
 				}
+				{
+					/* (...so was a term refused before it: `$a = 1 -> $b = =`) */
+					const char *zRefTail = 0;
+					sxi32 nSeen = (sxi32)SySetUsed(pSeen);
+					sxi32 iRef = ExprRefSourceRefusedBefore(&(*pGen),apSeen,nSeen,&zRefTail);
+					if( iRef >= 0 && (iColon < 0 || iRef < iColon) ){
+						SyToken *pAt = iRef < nSeen ? apSeen[iRef]->pStart : pCur;
+						rc = PH7_GenSyntaxError(pGen,pAt,(zRefTail == 0 && GenStateTokIsArrowOrDc(pAt))
+							? ExprNoNodeTail(pGen,pAt,1) : zRefTail);   /* (a number's member operator wants what follows an expression) */
+						SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
 				if( iColon >= 0 ){
 					SyToken *pColon = apSeen[iColon]->pStart;
 					rc = PH7_GenSyntaxError(pGen,pColon,ExprNoNodeTail(pGen,pColon,
