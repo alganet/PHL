@@ -784,8 +784,10 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'goto' keyword */
 	if( pGen->pIn >= pGen->pEnd ){
-		/* Missing label */
-		rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"goto: expecting a 'label_name'");
+		/* Missing label: php names what stands in its place (the end of the
+		 * file, or the bracket the scanner finds unclosed there) */
+		rc = PH7_GenSyntaxError(pGen,pGen->pIn < (SyToken *)SySetBasePtr(pGen->pTokenSet) + SySetUsed(pGen->pTokenSet)
+			? pGen->pIn : 0,"identifier");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;

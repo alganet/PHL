@@ -5983,6 +5983,9 @@ static const char * GenStateEofExpecting(SyToken *pStmt,SyToken *pLast)
 		 || nKw == PH7_TKWRD_END4EACH || nKw == PH7_TKWRD_ENDSWITCH || nKw == PH7_TKWRD_ENDDEC ){
 			return "\";\"";
 		}
+		if( nKw == PH7_TKWRD_GOTO ){
+			return "identifier";   /* `goto` at the end: its label is still owed */
+		}
 	}
 	if( pStmt == 0 || (pStmt->nType & PH7_TK_KEYWORD) == 0 ){
 		return 0;
