@@ -7596,6 +7596,7 @@ static int GenStateTraitUseHeadFails(ph7_gen_state *pGen,sxi32 *pRc)
 static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd,sxi32 *pRc)
 {
 	static const char *azMod[] = { "public","protected","private","static","abstract","final","readonly",0 };
+	SyToken *pRef0 = pIn;
 	*pRc = SXRET_OK;
 #define TA_WORD(T) ((T) < pEnd && ((T)->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && ((T)->nType & PH7_TK_OP) == 0)
 	/* A method's name or alias may be any word, the ones this lexer makes
@@ -7683,11 +7684,33 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 		}
 		pIn++;
 	}
+	/* Well formed: what php's compiler then refuses of an alias's modifier
+	 * (zend_add_trait_alias) -- a compile fatal, raised once the file parsed */
+	for( pIn = pRef0 ; pIn + 1 < pEnd ; pIn++ ){
+		const char *zMsg = 0;
+		if( !TA_IS(pIn,"as") ){
+			continue;
+		}
+		if( TA_IS(&pIn[1],"static") ){
+			zMsg = "Cannot use \"static\" as method modifier in trait alias";
+		}else if( TA_IS(&pIn[1],"abstract") ){
+			zMsg = "Cannot use \"abstract\" as method modifier in trait alias";
+		}else if( TA_IS(&pIn[1],"readonly") ){
+			zMsg = "Cannot use the readonly modifier on a method";
+		}
+		if( zMsg ){
+			*pRc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,"%s",zMsg);
+			if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			break;
+		}
+	}
 #undef TA_WORD
 #undef TA_MWORD
 #undef TA_IS
 #undef TA_FAIL
-	return 0;
+	return *pRc == SXERR_ABORT;
 }
 static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	SyString *pAnonName,SyToken **ppArgStart,SyToken **ppArgEnd)
