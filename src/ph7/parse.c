@@ -8464,6 +8464,17 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 							iAdj = iColon;
 							zTail = ExprNoNodeTail(pGen,apSeen[iColon]->pStart,ExprTokenEndsOperand(&apSeen[iColon]->pStart[-1]));
 						}
+						{
+							/* (a member name's braces holding nothing are php's error
+							 * first: `$o -> { } $m`) */
+							SyToken *pT;
+							for( pT = apSeen[0]->pStart ; &pT[2] < apSeen[iAdj]->pStart ; pT++ ){
+								if( GenStateTokIsArrowOrDc(pT) && (pT[1].nType & PH7_TK_OCB) && (pT[2].nType & PH7_TK_CCB) ){
+									rc = PH7_GenSyntaxError(&(*pGen),&pT[2],0);
+									return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+								}
+							}
+						}
 						rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAdj);
 						if( rc == SXRET_OK ){
 							rc = ExprProbeParensBefore(&(*pGen),apSeen,iAdj);
