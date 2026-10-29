@@ -3888,6 +3888,11 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
+		if( pGen->bFatalHeld ){
+			/* the operand parsed whole: a syntax error read after it (the next
+			 * element of the list it stands in, `echo yield 1 , 2 3 ;`) is php's */
+			pGen->bFatalArmed = 1;
+		}
 		rc = SXRET_OK;
 	}
 	return rc;
