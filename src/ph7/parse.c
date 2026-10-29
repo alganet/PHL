@@ -2632,8 +2632,8 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			 * that way, so php's parser stops on it, ahead of any `;` further on. */
 			break;
 		}
-		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_LPAREN) && (pCur[-1].nType & PH7_TK_NUM) ){
-			break;   /* nor is a number a callee (`[2 (`) */
+		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && (pCur[-1].nType & PH7_TK_NUM) ){
+			break;   /* nor is a number a callee or subscripted (`[2 (`, `[2 [`) */
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 		 && ((const ph7_expr_op *)pCur->pUserData)->iPrec == 18
