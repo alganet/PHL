@@ -1092,6 +1092,10 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			 * and php names a token that opens none */
 			return PH7_GenSyntaxError(&(*pGen),&pStop[1],0);
 		}
+		if( (nType & PH7_TK_RPAREN) && pStop > &pOpen[1] && PH7_ExprEmptyGroupAt(pGen,&pStop[-1]) ){
+			/* `for ( ; ; ( ) {`: a group holding nothing is php's error at its `)` */
+			return PH7_GenSyntaxError(&(*pGen),pStop,0);
+		}
 		if( nType & PH7_TK_LPAREN ){
 			cOpen = '(';
 		}else if( nType & PH7_TK_OSB ){

@@ -7005,6 +7005,25 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 	rc = PH7_GenSyntaxError(pGen,pTok < pStreamEnd ? pTok : 0,"\"function\" or \"fn\" or \"static\" or \"#[\"");
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/*
+ * Whether pOpen is the `(` of a group holding nothing (`( )`): one no operand
+ * comes before (a call's), nor a construct whose `(` may stand empty (`array()`,
+ * `function ()`, `exit()`). isset() and empty() take no empty list either.
+ */
+PH7_PRIVATE int PH7_ExprEmptyGroupAt(ph7_gen_state *pGen,const SyToken *pOpen)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	if( (pOpen->nType & PH7_TK_LPAREN) == 0 || (pOpen[1].nType & PH7_TK_RPAREN) == 0 ){
+		return 0;
+	}
+	if( pOpen <= pBase ){
+		return 1;
+	}
+	if( (pOpen[-1].nType & PH7_TK_KEYWORD) && (pOpen[-1].nType & PH7_TK_OP) == 0 ){
+		return ExprParenWantsOperand(&pOpen[-1]);
+	}
+	return !ExprTokenEndsOperand(&pOpen[-1]) && (pOpen[-1].nType & PH7_TK_AMPER) == 0;
+}
 /* ExprNoNodeTail for the compilers: the tail for a token no expression takes,
  * with or without an operand ended right before it. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand)

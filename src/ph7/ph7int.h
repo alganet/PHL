@@ -8085,6 +8085,7 @@ PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTo
 PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iUpTo);
 /* Whether pTok can open an operand: what a prefix construct needs on its right. */
 PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok);
+PH7_PRIVATE int PH7_ExprEmptyGroupAt(ph7_gen_state *pGen,const SyToken *pOpen);
 PH7_PRIVATE int PH7_ExprByRefOperandRefused(const SyToken *pTok,const SyToken *pEnd);
 /* Read [pStart,pEnd) as an expression for its syntax alone; SXERR_SYNTAX when it spoke. */
 PH7_PRIVATE sxi32 PH7_GenProbeExprSyntax(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,const char *zCloser);
