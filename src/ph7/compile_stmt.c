@@ -1537,6 +1537,16 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 				sxi32 nKwrd;
 				/* Keyword found */
 				nKwrd = SX_PTR_TO_INT(pGen->pIn->pUserData);
+				if( (nKwrd == nKeywordEnd || (nKeywordEnd == PH7_TKWRD_ENDIF && (nKwrd == PH7_TKWRD_ELSE || nKwrd == PH7_TKWRD_ELIF)))
+				 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+					/* `: #[A] endforeach`: a group opens a declaration, which the word
+					 * is not -- php's parser names it, listing nothing */
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					break;
+				}
 				if( nKeywordEnd == PH7_TKWRD_ENDIF && !bIfBody && (nKwrd == PH7_TKWRD_ELSE || nKwrd == PH7_TKWRD_ELIF) ){
 					/* An else body is closed by its `endif` alone (`else: else:`):
 					 * php's parser names the word, listing nothing */
@@ -7122,6 +7132,22 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 	bSemi = 0;
 	for(;;){
 		sxu32 nKwrd;
+		if( pGen->pIn < pGen->pEnd && bHead && PH7_GenAttrStrayAt(pGen,pGen->pIn,pGen->pCurrent->zInnerTail,&rc) ){
+			/* `switch (1): #[A] endswitch`: a case list takes no attribute group */
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			break;
+		}
+		if( pGen->pIn < pGen->pEnd && !bHead && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+			/* ...and after a case's statements a group opens a declaration, which
+			 * the `case` or the `}` is not: php names the token */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			break;
+		}
 		if( pGen->pIn >= pGen->pEnd ){
 			if( bHead ){
 				/* A `?>` before the first case is php's `;` there -- the one its
