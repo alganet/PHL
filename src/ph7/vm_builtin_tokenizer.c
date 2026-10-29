@@ -327,6 +327,7 @@ struct tok_state {
 	const unsigned char *zEnd;   /* one past end */
 	int          iLine;    /* current 1-based line at the cursor */
 	int          bProp;    /* one-shot: next identifier is a member name -> T_STRING */
+	int          bArrow;   /* ...set by `->`/`?->` alone: php's LOOKING_FOR_PROPERTY, where `#[` is a comment */
 	int          bCaseName;/* one-shot: next identifier may be an enum case name (after 'case') */
 	int          bParse;   /* TOKEN_PARSE flag: apply php's semi-reserved re-tagging */
 	int          bStop;    /* __halt_compiler seen: stop scanning entirely */
@@ -1191,7 +1192,7 @@ static int tok_lex_one(tok_state *ts){
 	 * A LINE ending is any of "\n", "\r" and "\r\n" -- a bare CR ends a line comment in php too,
 	 * so a CR-only file (old Mac endings) is a stream of comments and code there and was ONE
 	 * comment running to the end of the file here. */
-	if( c=='#' && !(z+1 < ts->zEnd && z[1]=='[') ){
+	if( c=='#' && (!(z+1 < ts->zEnd && z[1]=='[') || ts->bArrow) ){
 		const unsigned char *z0 = z;
 		int iLine = ts->iLine;
 		ts->z++;
@@ -1232,6 +1233,7 @@ static int tok_lex_one(tok_state *ts){
 	bWasProp = ts->bProp;
 	bWasCase = ts->bCaseName;
 	ts->bProp = 0;
+	ts->bArrow = 0;
 	ts->bCaseName = 0;
 	/* Close tag. */
 	if( c=='?' && z+1 < ts->zEnd && z[1]=='>' ){
@@ -1535,12 +1537,14 @@ static int tok_lex_one(tok_state *ts){
 		tok_tok(ts,T_NULLSAFE_OBJECT_OPERATOR,"?->",3,ts->iLine);
 		ts->z += 3;
 		ts->bProp = 1;
+		ts->bArrow = 1;
 		return 0;
 	}
 	if( c=='-' && z+1 < ts->zEnd && z[1]=='>' ){
 		tok_tok(ts,T_OBJECT_OPERATOR,"->",2,ts->iLine);
 		ts->z += 2;
 		ts->bProp = 1;
+		ts->bArrow = 1;
 		return 0;
 	}
 	/* Under TOKEN_PARSE, php re-tags a reserved word used as a member name after
@@ -1695,6 +1699,7 @@ static void tok_run(tok_state *ts){
 		}
 		/* PHP mode until a close tag or EOF. */
 		ts->bProp = 0;
+		ts->bArrow = 0;
 		while( ts->z < ts->zEnd && !ts->bOOM ){
 			int eff = tok_lex_one(ts);
 			if( eff < 0 ){ break; }
