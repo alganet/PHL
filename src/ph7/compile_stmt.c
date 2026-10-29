@@ -6659,6 +6659,54 @@ PH7_PRIVATE sxi32 PH7_CompileThrowExpr(ph7_gen_state *pGen, sxi32 iCompileFlag)
  * compile error propagated from the parser.
  */
 /*
+ * Whether the catch header from its `(` at pOpen reads well up to pTo -- names
+ * joined by `|`, an optional variable, the `)` -- so that an attribute group
+ * keyed to pTo is the first thing php's parser refuses there.
+ */
+static int GenStateCatchHeadCleanTo(SyToken *pOpen,SyToken *pTo)
+{
+	SyToken *p;
+	int iState = 0;   /* 0 a name wanted, 1 after a name, 2 after the variable, 3 after `)` */
+	if( pOpen >= pTo || (pOpen->nType & PH7_TK_LPAREN) == 0 ){
+		return 1;
+	}
+	for( p = &pOpen[1] ; p < pTo ; p++ ){
+		if( p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP) ){
+			if( iState == 0 || (iState == 1 && ((p->nType & PH7_TK_NSSEP) || (p[-1].nType & PH7_TK_NSSEP))) ){
+				iState = 1;
+				continue;
+			}
+			return 0;
+		}
+		if( p->sData.nByte == 1 && p->sData.zString[0] == '|' ){
+			if( iState != 1 ){
+				return 0;
+			}
+			iState = 0;
+			continue;
+		}
+		if( p->nType & PH7_TK_DOLLAR ){
+			if( iState != 1 ){
+				return 0;
+			}
+			if( &p[1] < pTo ){
+				p++;
+			}
+			iState = 2;
+			continue;
+		}
+		if( p->nType & PH7_TK_RPAREN ){
+			if( iState != 1 && iState != 2 ){
+				return 0;
+			}
+			iState = 3;
+			continue;
+		}
+		return 0;
+	}
+	return 1;
+}
+/*
  * php's grammar for a catch header, `catch ( Name ( | Name )* [ $var ] ) {`,
  * judged from the `catch` keyword at pKw before the header is compiled. A
  * missing `(` wants one; where a name must start (first, or after `|`) a
@@ -6682,7 +6730,11 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 		SyToken *t;
 		for( t = p ; t < pEnd ; t++ ){
 			if( PH7_GenAttrKeyedTo(pGen,t) ){
-				const char *zWant = t == p ? "\"(\"" : ((t->nType & PH7_TK_OCB) ? "\"{\""
+				const char *zWant;
+				if( !GenStateCatchHeadCleanTo(p,t) ){
+					break;   /* a token before the group is the parser's error first (`catch ( E F $e #[A] )`) */
+				}
+				zWant = t == p ? "\"(\"" : ((t->nType & PH7_TK_OCB) ? "\"{\""
 					: ( ((t[-1].nType & PH7_TK_LPAREN) || (t[-1].sData.nByte == 1 && t[-1].sData.zString[0] == '|')) ? 0 : "\")\"" ));
 				PH7_GenAttrStrayAt(pGen,t,zWant,&rc);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
