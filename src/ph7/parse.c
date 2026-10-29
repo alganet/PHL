@@ -4218,6 +4218,23 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
+	if( !bAfterMemberOp && (pCur->nType & PH7_TK_OSB) && PH7_ExprTokenInStream(pGen,pCur) == pCur
+	 && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_FQNAME)) ){
+		/* `new E [ ( )`: a class NAME takes no subscript, php's error at the `[`
+		 * before it reads into it (`new $e[0]` names a class by a variable) */
+		SyToken *pName = &pCur[-1];
+		while( pName > &((SyToken *)SySetBasePtr(pGen->pTokenSet))[1] && (pName[-1].nType & PH7_TK_NSSEP) ){
+			pName--;
+			if( pName[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+				pName--;
+			}
+		}
+		if( ExprFollowsNew(pGen,pName) && (pName->nType & PH7_TK_MEMBER_NAME) == 0 ){
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,1));
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( !bAfterMemberOp && (pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && PH7_ExprTokenInStream(pGen,pCur) == pCur
 	 && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pCur[-1].nType & PH7_TK_RPAREN) ){
 		/* `isset ( $a ) ( unset ;`: a construct's result takes no call and no
