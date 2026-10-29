@@ -2274,6 +2274,32 @@ static SyToken * GenStateSkipBalanced(SyToken *pOpen,SyToken *pEnd)
 	}
 	return pEnd;
 }
+/*
+ * A destructuring target's elements, [pFrom, pAfter) up to and including its
+ * closer: a `;` among them (outside a closure's braces) is php's parse error,
+ * wanting the closer of the innermost list around it (`as [ $b , ; ]`), once
+ * the elements before it have stood. Answers 1, with *pRc, when it refused.
+ */
+static int GenStateForeachListHoldsSemi(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pAfter,const char *zCloser,sxi32 *pRc)
+{
+	SyToken *q;
+	sxi32 nBrace = 0;
+	for( q = pFrom ; q < pAfter ; q++ ){
+		if( q->nType & PH7_TK_OCB ){
+			nBrace++;
+		}else if( (q->nType & PH7_TK_CCB) && nBrace > 0 ){
+			nBrace--;
+		}else if( nBrace == 0 && (q->nType & PH7_TK_SEMI) ){
+			*pRc = q > pFrom ? PH7_GenProbeListElements(pGen,pFrom,q,
+				PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser) : SXRET_OK;
+			if( *pRc == SXRET_OK ){
+				*pRc = PH7_GenSyntaxError(pGen,q,zCloser);
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
 /* Does the token at p dereference what precedes it: `[`, `(`, `->`, `?->`, `::`? */
 static int GenStateForeachIsDeref(SyToken *p,SyToken *pEnd)
 {
@@ -2456,6 +2482,9 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			pAfter = GenStateSkipBalanced(&p[1],pStop);
 			zTail = "\"=>\" or \")\"";
 			bKeyList |= (nPart == 2 && i == 0);
+			if( GenStateForeachListHoldsSemi(pGen,&p[2],pAfter,"\")\"",&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else if( (p->nType & PH7_TK_OSB) && GenStateForeachVarEnd(p,pStop) == p ){
 			{
 				/* A short list nothing closes before the head's `)` (`as [ $b , $c )`):
@@ -2494,6 +2523,9 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			}
 			pAfter = GenStateSkipBalanced(p,pStop);
 			bKeyList |= (nPart == 2 && i == 0);
+			if( GenStateForeachListHoldsSemi(pGen,&p[1],pAfter,"\"]\"",&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else{
 			if( ( ((p->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(p) != PH7_RSV_NONE)
 			   || ((p->nType & PH7_TK_OP) && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_AMPER)) == 0) )
