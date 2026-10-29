@@ -5790,6 +5790,28 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			 continue;
 		 }
 		 pNode = apNode[iCur];
+		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0
+		  && iLeft >= 0 && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS)
+		  && pNode->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		  && (pNode->pStart[-1].nType & PH7_TK_RPAREN) ){
+			 /* `($b)++`: a group is no variable, and php's parser names the
+			  * operator right after it -- wanting the dereference that could make
+			  * it one when a prefix `++`/`--` is waiting for a variable (`++ ($j)
+			  * --`), else what the context wants after an expression */
+			 sxi32 iBefore = iLeft - 1;
+			 const char *zTail;
+			 while( iBefore >= 0 && apNode[iBefore] == 0 ){
+				 iBefore--;
+			 }
+			 if( iBefore >= 0 && apNode[iBefore]->pOp && apNode[iBefore]->pOp->iPrec == 3
+			  && apNode[iBefore]->pLeft == 0 && apNode[iBefore]->pRight == 0 ){
+				 zTail = "\"->\" or \"?->\" or \"[\"";
+			 }else{
+				 zTail = ExprNoNodeTail(pGen,pNode->pStart,1);
+			 }
+			 rc = PH7_GenSyntaxError(pGen,pNode->pStart,zTail);
+			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		 }
 		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0){
 			 if( iLeft >= 0 && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0
 				 && ((apNode[iLeft]->pOp && apNode[iLeft]->pOp->iPrec == 2 /* Postfix */
