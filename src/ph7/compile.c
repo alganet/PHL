@@ -8274,6 +8274,13 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] == pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
 				pPiece = pPieceEnd;   /* `f(...)`, the callable form */
 			}
+			if( pPiece < pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
+				if( &pPiece[1] == pPieceEnd ){
+					/* `[1, , ...]`: a spread of nothing, and php names what follows */
+					return PH7_GenSyntaxError(&(*pGen),PH7_ExprTokenInStream(pGen,pPieceEnd),0);
+				}
+				pPiece++;   /* `...$b`: an element or an argument spread, its operand read */
+			}
 			if( (iSplit & PH7_PROBE_TARGETS) && &pPiece[1] < pPieceEnd
 			 && (pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST
 			 && (pPiece[1].nType & PH7_TK_LPAREN) ){
