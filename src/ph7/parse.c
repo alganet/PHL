@@ -396,6 +396,7 @@ static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
+static int ExprTokenIsPostfixStep(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon);
 static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo);
 static int ExprSeenColonIsStray(SySet *pSeen,const SyToken *pColon);
@@ -1004,10 +1005,7 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		}
 		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,(ExprTokenEndsOperand(&pStop[-1])
 			   && !ExprYieldFromAt(pGen,&pStop[-1]))   /* `yield from` still wants its operand */
-			|| ( (pStop[-1].nType & PH7_TK_OP) && pStop[-1].pUserData   /* a postfix `++`/`--` */
-			  && ( ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_INCR
-			    || ((const ph7_expr_op *)pStop[-1].pUserData)->iOp == EXPR_OP_DECR )
-			  && &pStop[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pStop[-2]) )) : 0);
+			|| ExprTokenIsPostfixStep(pGen,&pStop[-1])) : 0);
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_SYNTAX;
 		}
@@ -2432,6 +2430,15 @@ static int ExprTokenEndsOperand(const SyToken *pTok)
 	return (pTok->nType & (PH7_TK_ID|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
 		&& ((pTok->nType & PH7_TK_OP) == 0 || (pTok->nType & PH7_TK_RPAREN));
 }
+/* Is pTok a postfix `++`/`--` (`$i++`): one right after an operand, so it ends
+ * that operand too? */
+static int ExprTokenIsPostfixStep(ph7_gen_state *pGen,const SyToken *pTok)
+{
+	return (pTok->nType & PH7_TK_OP) && pTok->pUserData
+		&& ( ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_INCR
+		  || ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_DECR )
+		&& pTok > (const SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pTok[-1]);
+}
 /*
  * Does the `{` at pBrace open a BODY inside an expression -- a closure's
  * (`function () {`, `fn` never has one, `use ($a) {`, `): int {`), a `match`'s
@@ -3693,6 +3700,15 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( pCur->nType & PH7_TK_ELLIPSIS ){
+		if( &pCur[1] < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,&pCur[1]) ){
+			/* `f(... #[A] $a)`: the spread's operand is read with the `...`, so its
+			 * group is looked at here */
+			rc = ExprAttrTargetRefused(pGen,&pCur[1]);
+			if( rc != SXRET_OK ){
+				SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+				return rc;
+			}
+		}
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_OCB) ){
 			/* `strlen ( ... { )`: no operand opens with a `{`, and php's parser
 			 * names it before its scanner meets the closer crossing it */
@@ -3894,6 +3910,12 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		/* Isolate variable */
 		while( pCur < pGen->pEnd && (pCur->nType & PH7_TK_DOLLAR) ){
 			pCur++; /* Variable variable */
+			if( pCur < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+			 && PH7_GenAttrStrayAt(pGen,pCur,"variable or \"{\" or \"$\"",&rc) ){
+				/* `$#[A] $a`: the group stands where the name was wanted */
+				SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}
 		if( pCur < pGen->pEnd ){
 			if( (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !PH7_TokenFollowsDollar(pCur) ){
@@ -7094,7 +7116,29 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 			"syntax error, unexpected token \"#[\"%s",bStatic ? ", expecting \"::\"" : "");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	if( pTok > pBase && ExprTokenEndsOperand(&pTok[-1]) ){
+	if( pTok > pBase && (pTok[-1].nType & PH7_TK_OP) && pTok[-1].pUserData
+	 && ( ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW
+	   || ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_INSTOF
+	   || ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_REF
+	   || ( (((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_INCR
+	      || ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_DECR) && !ExprTokenIsPostfixStep(pGen,&pTok[-1]) )
+	   || ( (pTok[-1].nType & PH7_TK_AMPER) && &pTok[-1] > pBase && (pTok[-2].nType & PH7_TK_EQUAL) ) ) ){
+		/* No closure is the operand of these: after `new` php wanted the
+		 * anonymous `class` there (and names the token); after `++`, `=&` and
+		 * `instanceof` the group is a stray token itself */
+		ph7_trivia *pGroup;
+		if( ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW ){
+			if( (pTok->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok->pUserData) == PH7_TKWRD_CLASS ){
+				return SXRET_OK;
+			}
+			rc = PH7_GenSyntaxError(pGen,pTok < pStreamEnd ? pTok : 0,"\"class\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,"syntax error, unexpected token \"#[\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pTok > pBase && (ExprTokenEndsOperand(&pTok[-1]) || ExprTokenIsPostfixStep(pGen,&pTok[-1])) ){
 		/* `$x = 1 #[A];`, `f(1 #[A])`: right after an operand the group is a stray
 		 * token itself, named with what the context wants after an operand */
 		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
