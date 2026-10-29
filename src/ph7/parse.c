@@ -1858,9 +1858,19 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 				rc = PH7_GenSyntaxError(&(*pGen),p,"\"->\" or \"?->\" or \"[\"");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+		}else if( bShort && (pPiece->nType & PH7_TK_OSB) ){
+			/* a nested `[...]` target: a level of targets in turn, read for its
+			 * own elements when its `]` ends the element (`[ [ $b 3 ] ] =`) */
+			SyToken *pClose;
+			PH7_DelimitNestedTokens(&pPiece[1],p,PH7_TK_OSB,PH7_TK_CSB,&pClose);
+			if( pClose < p && &pClose[1] == p && &pPiece[1] < pClose ){
+				rc = ExprProbeListTargets(&(*pGen),&pPiece[1],pClose,1);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
 		}else if( !( (pPiece->nType & PH7_TK_AMPER)
-		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST)
-		          || (bShort && (pPiece->nType & PH7_TK_OSB)) ) ){   /* (a nested `[...]` target) */
+		          || ((pPiece->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece->pUserData) == PH7_TKWRD_LIST) ) ){
 			rc = PH7_GenProbeExprSyntax(&(*pGen),pPiece,p,zCloser);
 			if( rc != SXRET_OK ){
 				return rc;
