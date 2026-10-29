@@ -2322,7 +2322,8 @@ static int GenStateForeachListHoldsSemi(ph7_gen_state *pGen,SyToken *pFrom,SyTok
 			*pRc = q > pFrom ? PH7_GenProbeListElements(pGen,pFrom,q,
 				PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser) : SXRET_OK;
 			if( *pRc == SXRET_OK ){
-				*pRc = PH7_GenSyntaxError(pGen,q,zCloser);
+				/* (right after an `=>` the value was owed: `as [ "k" => ; ]`) */
+				*pRc = PH7_GenSyntaxError(pGen,q,(q > pFrom && (q[-1].nType & PH7_TK_ARRAY_OP)) ? 0 : zCloser);
 			}
 			return 1;
 		}
