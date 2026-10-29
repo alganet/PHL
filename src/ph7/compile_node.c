@@ -1314,6 +1314,11 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			rc = PH7_GenSyntaxError(pGen,pResEnd,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( pResStart->nType & PH7_TK_AMPER ){
+			/* `1 => & $a`: a result is an expression, never a reference */
+			rc = PH7_GenSyntaxError(pGen,pResStart,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( bInline ){
 			sxu32 nNext = 0,nEnd = 0;
 			if( !sArm.bDefault ){
