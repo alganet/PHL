@@ -5137,6 +5137,21 @@ PH7_PRIVATE ph7_trivia * PH7_GenAttrKeyedGroup(ph7_gen_state *pGen,SyToken *pTok
 	}
 	return 0;
 }
+/*
+ * An attribute group written where a declaration's grammar takes none (`function
+ * f #[A] ()`, `int #[A] $a`): php's parser names its `#[`, wanting what that
+ * position wanted. Answers 1 with *pRc when the group keyed to pTok was refused.
+ */
+PH7_PRIVATE int PH7_GenAttrStrayAt(ph7_gen_state *pGen,SyToken *pTok,const char *zWant,sxi32 *pRc)
+{
+	ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+	if( pGroup == 0 ){
+		return 0;
+	}
+	*pRc = PH7_GenCompileError(pGen,E_PARSE,pGroup->nLine,"syntax error, unexpected token \"#[\"%s%s",
+		zWant ? ", expecting " : "",zWant ? zWant : "");
+	return 1;
+}
 /* Whether an attribute group is keyed to pTok (PH7_GenAttrKeyedGroup). */
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
 {

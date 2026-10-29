@@ -581,6 +581,9 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		iFlags |= VM_FUNC_REF_RETURN;
 		pGen->pIn++;
 	}
+	if( pGen->pIn < pGen->pEnd && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;   /* `fn #[A] ()` */
+	}
 	/* Expect '(' */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
 		/* php names the token that stands there -- past this node's slice when
@@ -643,6 +646,7 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * scope-keyword screen, exactly as `function () {}`'s is (see iSigScope). */
 	{
 	int iSavedSig = pGen->iSigScope;
+	sxu32 nErrSig = pGen->nErr;   /* errors before the parameters are read */
 	pGen->iSigScope = PH7_SIGSCOPE_CLOSURE;
 	/* Collect function arguments */
 	if( pGen->pIn < pSigEnd ){
@@ -654,6 +658,10 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	/* Point past ')' and parse optional return type */
 	pGen->pIn = &pSigEnd[1];
+	if( pGen->nErr == nErrSig && GenStateSigTailAttrStray(pGen,&pSigEnd[1],"\"=>\"",&rc) ){
+		pGen->iSigScope = iSavedSig;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	rc = GenStateParseReturnType(pGen,pFunc,"\"=>\"");
 	pGen->iSigScope = iSavedSig;
 	}

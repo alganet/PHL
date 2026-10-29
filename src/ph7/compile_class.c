@@ -2494,6 +2494,13 @@ static sxi32 GenStateCompileClassMethod(
 	if( GenStateCheckAttrPlacement(&(*pGen),&pMeth->sFunc.aAttrs,nKwLine,4,4,0,0) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	if( PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `function m #[A] ()` */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	/* Jump the left parenthesis '(' */
 	pGen->pIn++;
 	pEnd = 0; /* cc warning */
@@ -2607,6 +2614,12 @@ static sxi32 GenStateCompileClassMethod(
 	}
 	/* Point past ')' and parse optional return type ': type' */
 	pGen->pIn = &pEnd[1];
+	if( GenStateSigTailAttrStray(pGen,&pEnd[1],"\";\" or \"{\"",&rc) ){
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	{
 		sxi32 rcRt = GenStateParseReturnType(pGen, &pMeth->sFunc, "\";\" or \"{\"");
 		if( rcRt == SXERR_ABORT ){

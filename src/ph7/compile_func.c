@@ -218,6 +218,36 @@ PH7_PRIVATE sxi32 GenStateCollectFuncArgs(ph7_vm_func *pFunc,ph7_gen_state *pGen
 	pGen->pSigFunc = pSaved;
 	return rc;
 }
+/*
+ * An attribute group inside a parameter read (`int #[A] $a`, `$a #[A] )`): php
+ * names its `#[`, wanting the variable before the name and the list's `)` after
+ * it. A default value's groups are its expression's to judge. pLast is the token
+ * the parameter ended at (its comma, or the list's end).
+ */
+static int GenStateParamAttrStray(ph7_gen_state *pGen,SyToken *pParamStart,SyToken *pLast,SyToken *pEnd,sxi32 *pRc)
+{
+	SyToken *pScan;
+	int bAfterVar = 0;
+	for( pScan = pParamStart ; pScan <= pLast && pScan <= pEnd ; pScan++ ){
+		/* (after a `?` or a `&` php's parser wants more than it lists) */
+		const char *zWant = bAfterVar ? "\")\""
+			: ( pScan > pParamStart && ( (pScan[-1].nType & PH7_TK_AMPER)
+			  || ((pScan[-1].nType & PH7_TK_OP) && pScan[-1].sData.nByte == 1
+			      && (pScan[-1].sData.zString[0] == '?' || pScan[-1].sData.zString[0] == '&')) ) ) ? 0
+			: "variable";
+		if( pScan > pParamStart && PH7_GenAttrStrayAt(pGen,pScan,zWant,pRc) ){
+			return 1;
+		}
+		if( pScan->nType & PH7_TK_EQUAL ){
+			break;
+		}
+		if( pScan->nType & PH7_TK_DOLLAR ){
+			bAfterVar = 1;
+			pScan++;   /* (the name after the `$`) */
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,SyToken *pEnd,int bCtorCtx,int bAbstractCtx)
 {
 	ph7_vm_func_arg sArg; /* Current processed argument */
@@ -229,19 +259,27 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 	char *zDup;          /* Copy of argument name */
 	int bSeenVariadic = 0; /* a `...$x` was declared already: php refuses what follows */
 	sxu32 nArgLine;      /* the line the current parameter starts on */
+	SyToken *pParamStart;  /* ...and its first token */
 	SyBlob sImplicit;    /* one byte per parameter: 1 for php's implicit-nullable form */
 	sxi32 rc;
 
 	pIn = pGen->pIn;
 	SyBlobInit(&sSig,&pGen->pVm->sAllocator);
 	SyBlobInit(&sImplicit,&pGen->pVm->sAllocator);
+	pParamStart = 0;
 	/* Process arguments one after one */
 	for(;;){
 		if( pIn >= pEnd ){
-			/* No more arguments to process */
+			/* No more arguments to process (the last one is screened here) */
+			if( pParamStart && GenStateParamAttrStray(pGen,pParamStart,pIn,pEnd,&rc) ){
+				SyBlobRelease(&sSig);
+				SyBlobRelease(&sImplicit);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			break;
 		}
 		nArgLine = pIn->nLine;
+		pParamStart = pIn;
 		bTyped = 0;
 		bPromoRefused = 0;
 		SyZero(&sArg,sizeof(ph7_vm_func_arg));
@@ -715,6 +753,9 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				pIn = &pClose[1];
+			}
+			if( GenStateParamAttrStray(pGen,pParamStart,pIn,pEnd,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pIn < pEnd && (pIn->nType & PH7_TK_COMMA) == 0 ){
 				/* `f($a $b)`: php's parse error at the token after the parameter */
@@ -2804,6 +2845,48 @@ PH7_PRIVATE int GenStateParamsReadFail(ph7_gen_state *pGen,SyToken *pListEnd)
 	pGen->pEnd = pSaveEnd;
 	return pGen->nErr != nErr;
 }
+/*
+ * An attribute group in a signature's tail, between the parameter list's `)`
+ * and the body (`function f() #[A] {}`, `): int #[A] {`): php names its `#[`,
+ * wanting the body's opener -- or nothing it can list right after a type's
+ * `:`, `?`, `|` or `&`. The scan stops at the body and at any token no
+ * signature takes (that one is the signature reader's to name). Answers 1 with
+ * *pRc when it refused.
+ */
+PH7_PRIVATE int GenStateSigTailAttrStray(ph7_gen_state *pGen,SyToken *pFrom,const char *zBodyWant,sxi32 *pRc)
+{
+	SyToken *p;
+	sxi32 iDepth = 0;
+	for( p = pFrom ; p < pGen->pEnd ; p++ ){
+		int bEnd = iDepth == 0 && (p->nType & (PH7_TK_OCB|PH7_TK_SEMI|PH7_TK_ARRAY_OP));
+		if( !bEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_FQNAME|PH7_TK_COLON|PH7_TK_DOLLAR
+		                          |PH7_TK_AMPER|PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN)) == 0
+		 && !((p->nType & PH7_TK_OP) && p->sData.nByte == 1
+		      && (p->sData.zString[0] == '?' || p->sData.zString[0] == '|' || p->sData.zString[0] == '&')) ){
+			return 0;
+		}
+		if( iDepth == 0 ){
+			const char *zWant = zBodyWant;
+			if( p > pFrom && ( (p[-1].nType & (PH7_TK_COLON|PH7_TK_AMPER|PH7_TK_LPAREN))
+			  || ((p[-1].nType & PH7_TK_OP) && p[-1].sData.nByte == 1
+			      && (p[-1].sData.zString[0] == '?' || p[-1].sData.zString[0] == '|' || p[-1].sData.zString[0] == '&')) ) ){
+				zWant = 0;
+			}
+			if( PH7_GenAttrStrayAt(pGen,p,zWant,pRc) ){
+				return 1;
+			}
+		}
+		if( bEnd ){
+			return 0;
+		}
+		if( p->nType & PH7_TK_LPAREN ){
+			iDepth++;
+		}else if( (p->nType & PH7_TK_RPAREN) && iDepth > 0 ){
+			iDepth--;
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE sxi32 GenStateCompileFunc(
 	ph7_gen_state *pGen, /* Code generator state */
 	SyString *pName,     /* Function name. NULL otherwise */
@@ -2820,6 +2903,12 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	sxi32 rc;
 	/* Extract line number */
 	nLine = pGen->pIn->nLine;
+	if( PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `function f #[A] ()`: no attribute group goes between the name and
+		 * the parameter list */
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* Jump the left parenthesis '(' */
 	pGen->pIn++;
 	/* Delimit the function signature */
@@ -2915,6 +3004,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	 * written inside a method body. */
 	{
 		int iSavedSig = pGen->iSigScope;
+		sxu32 nErrSig = pGen->nErr;   /* errors before the parameters are read */
 		pGen->iSigScope = bHandleClosure ? PH7_SIGSCOPE_CLOSURE : PH7_SIGSCOPE_FUNC;
 		if( pGen->pIn < pEnd ){
 			/* Collect function arguments */
@@ -2927,6 +3017,11 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		}
 		/* Point past ')' and parse optional return type ': type' */
 		pGen->pIn = &pEnd[1];
+		if( pGen->nErr == nErrSig && GenStateSigTailAttrStray(pGen,&pEnd[1],"\"{\"",&rc) ){
+			pGen->iSigScope = iSavedSig;
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		{
 			sxi32 rcRt = GenStateParseReturnType(pGen, pFunc, "\"{\"");
 			pGen->iSigScope = iSavedSig;
@@ -3243,6 +3338,11 @@ PH7_PRIVATE sxi32 PH7_CompileFunction(ph7_gen_state *pGen)
 		iFlags |= VM_FUNC_REF_RETURN;
 		/* Jump the '&' token */
 		pGen->pIn++;
+	}
+	if( pGen->pIn < pGen->pEnd && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `function #[A] f()`: php wants an anonymous function's `(` there */
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 		/* Invalid function name */
