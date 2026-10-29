@@ -7701,6 +7701,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 								const ph7_expr_node *pCallee = iOpen > 0 ? apSeen[iOpen - 1] : 0;
 								int bCallee = pCallee && ( (pCallee->pOp == 0 && pCallee->xCode)
 									|| (pCallee->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) );
+								if( bCallee && (pCallee->pStart->nType & PH7_TK_KEYWORD)
+								 && ( SX_PTR_TO_INT(pCallee->pStart->pUserData) == PH7_TKWRD_EMPTY
+								   || SX_PTR_TO_INT(pCallee->pStart->pUserData) == PH7_TKWRD_EVAL ) ){
+									/* empty() and eval() take one expression, which goes on in
+									 * too many ways for php to list any */
+									bCallee = 0;
+								}
 								iAdj = iOpen + 1 + r;
 								zTail = bInQuesty ? 0
 									: (apSeen[iOpen]->pStart->nType & PH7_TK_OSB) ? (bCallee ? "\"]\"" : 0)
