@@ -6135,7 +6135,10 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 				if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
 					SyToken *pClose;
 					PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
-					p = pClose < pEnd ? &pClose[1] : 0;
+					if( pClose >= pEnd ){
+						return 0;   /* a group nothing closes: the type reader's to word */
+					}
+					p = &pClose[1];
 				}else{
 					p = GenStateSkipHeaderClassName(p,pEnd);
 				}
