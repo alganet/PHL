@@ -4518,7 +4518,10 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 			 * prefix, which the tree took whole, have stood too. */
 			rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(&sExprNode),(sxi32)SySetUsed(&sExprNode));
 			if( rc == SXRET_OK ){
-				rc = PH7_GenSyntaxError(&(*pGen),pTopComma,pGen->zClauseCloser);
+				/* (right after a `$` the comma stands where its name was wanted:
+				 * `$b = $ , $c`) */
+				rc = PH7_GenSyntaxError(&(*pGen),pTopComma,(pTopComma[-1].nType & PH7_TK_DOLLAR)
+					? "variable or \"{\" or \"$\"" : pGen->zClauseCloser);
 			}
 			pGen->pEnd = pTmp;
 			PH7_ExprFreeTree(&(*pGen),&sExprNode);
