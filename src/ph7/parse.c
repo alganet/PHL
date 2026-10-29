@@ -3168,6 +3168,13 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			rc = PH7_GenSyntaxError(pGen,pCur,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( nNest > 1 && aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COMMA)
+		 && !ExprLevelIsLiteral(pGen,apNestOpen[nNest-1]) ){
+			/* `[ $x [ , 1`: a subscript holds one expression, and php names a
+			 * comma in it wanting its `]` */
+			rc = PH7_GenSyntaxError(pGen,pCur,"\"]\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && PH7_ReservedWordKind(pCur) == PH7_RSV_STATIC && &pCur[1] < pStreamEnd
 		 && !GenStateTokIsArrowOrDc(&pCur[1]) && PH7_ReservedWordKind(&pCur[1]) != PH7_RSV_FUNC
 		 && !ExprFollowsNew(pGen,pCur) && !GenStateTokIsArrowOrDc(&pCur[-1])
