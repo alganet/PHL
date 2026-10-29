@@ -7870,6 +7870,47 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 	static const char *azMod[] = { "public","protected","private","static","abstract","final","readonly",0 };
 	SyToken *pRef0 = pIn;
 	*pRc = SXRET_OK;
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* An attribute group anywhere in the block (`f #[A] as g`): php names
+		 * its `#[` with what that position wanted -- nothing where a reference,
+		 * an alias or a trait list begins, `::` after a reference's first name,
+		 * `as` after `T::m` in an insteadof rule, and `;` after an alias or the
+		 * last excluded trait */
+		static const char *azModW[] = { "public","protected","private","static","abstract","final","readonly",0 };
+		SyToken *t;
+		for( t = pIn ; t <= pEnd ; t++ ){
+			const char *zW = 0;
+			const SyToken *q = &t[-1];
+			int k, bMod = 0;
+			if( !PH7_GenAttrKeyedTo(pGen,t) ){
+				continue;
+			}
+			for( k = 0 ; azModW[k] ; k++ ){
+				bMod |= GenStateTokenIsWord(q,azModW[k]);
+			}
+			if( bMod ){
+				zW = "\";\"";
+			}else if( (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !GenStateTokenIsWord(q,"as") && !GenStateTokenIsWord(q,"insteadof") ){
+				const SyToken *b = &q[-1];   /* what came before the name */
+				int bAfterMod = 0;
+				for( k = 0 ; azModW[k] ; k++ ){
+					bAfterMod |= GenStateTokenIsWord(b,azModW[k]);
+				}
+				if( bAfterMod || GenStateTokenIsWord(b,"as") || GenStateTokenIsWord(b,"insteadof") || (b->nType & PH7_TK_COMMA) ){
+					zW = "\";\"";
+				}else if( b->sData.nByte == 2 && b->sData.zString[0] == ':' && b->sData.zString[1] == ':' ){
+					zW = "\"as\"";
+				}else{
+					zW = "\"::\"";
+				}
+			}
+			PH7_GenAttrStrayAt(pGen,t,zW,pRc);
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			return 1;
+		}
+	}
 #define TA_WORD(T) ((T) < pEnd && ((T)->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && ((T)->nType & PH7_TK_OP) == 0)
 	/* A method's name or alias may be any word, the ones this lexer makes
 	 * operators of (`new`, `clone`, `and`, `instanceof`...) included */
