@@ -5085,6 +5085,20 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
 	const char *zOpenerTail;
 	SyToken *pMin = 0, *pMax = 0;
 	sxi32 rc;
+	if( pOperand && pOperand->pOp == 0 && (pOperand->iFlags & EXPR_NODE_PARENS) == 0
+	 && pOperand->xCode == PH7_CompileShortArray && pOperand->pEnd > &pOperand->pStart[1]
+	 && (pOperand->pEnd[-1].nType & PH7_TK_CSB) ){
+		/* An array literal's elements are read before the dereference it
+		 * lacks is wanted: `& [ $a 0 ]` is the `0` */
+		rc = PH7_GenProbeListElements(pGen,&pOperand->pStart[1],&pOperand->pEnd[-1],
+			PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\"]\"");
+		if( rc == SXRET_OK && (pOperand->pEnd[-2].nType & PH7_TK_ARRAY_OP) ){
+			rc = PH7_GenSyntaxError(pGen,&pOperand->pEnd[-1],0);   /* (`[ 1 => ]`: the value owed) */
+		}
+		if( rc != SXRET_OK ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	pOpener = PH7_ExprTargetOpensNoVariable(pOperand,&zOpenerTail);
 	if( pOpener ){
 		/* `--print 1`, `unset(isset($a))`: no variable opens with it */
