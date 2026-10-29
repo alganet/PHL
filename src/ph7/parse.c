@@ -4684,7 +4684,19 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			if( (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !PH7_TokenFollowsDollar(pCur) ){
 				/* `$ x`: php's scanner makes a variable of a name only when it touches
 				 * its `$`; apart, they are a lone '$' and a name its grammar has no
-				 * place for. */
+				 * place for. Right after an operand the lone `$` is the token php's
+				 * parser refuses first (`$b $ x`). */
+				SyToken *pDollar = pNode->pStart;
+				if( pGen->pTokenSet && pDollar > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && PH7_ExprTokenInStream(pGen,pDollar) == pDollar
+				 && (ExprTokenEndsOperand(&pDollar[-1]) || ExprTokenIsPostfixStep(pGen,&pDollar[-1])) ){
+					rc = PH7_GenSyntaxError(pGen,pDollar,ExprNoNodeTail(pGen,pDollar,1));
+					if( rc != SXERR_ABORT ){
+						rc = SXERR_SYNTAX;
+					}
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return rc;
+				}
 				rc = PH7_GenSyntaxError(pGen,pCur,"variable or \"{\" or \"$\"");
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
