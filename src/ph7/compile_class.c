@@ -910,6 +910,17 @@ PH7_PRIVATE const char * PH7_GenStateConstExprError(ph7_gen_state *pGen,int bAll
 		 * (`const C = $a $b;`) is the answer, and it has been reported */
 		return 0;
 	}
+	if( zErr ){
+		/* php's constant folding walks the whole initializer before the screen
+		 * judges it, and an append there (`$z[]`) is its fatal first */
+		SyToken *p;
+		for( p = pFrom ; &p[1] < pStop ; p++ ){
+			if( (p->nType & PH7_TK_OSB) && (p[1].nType & PH7_TK_CSB) && p > pFrom
+			 && (p[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_RPAREN|PH7_TK_SSTR|PH7_TK_DSTR)) ){
+				return "Cannot use [] for reading";
+			}
+		}
+	}
 	return zErr;
 }
 /*
