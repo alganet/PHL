@@ -4878,6 +4878,34 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				pGen->pEnd = pTmp;
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			{
+				/* `unset($a + )`, `unset($a->b &, $c)`: after the variable php wants a
+				 * dereference, and an operator there is its error -- named before
+				 * the expression could miss the operand the operator owes */
+				SyToken *t;
+				sxi32 nDepth = 0;
+				for( t = pGen->pIn ; t < pNext ; t++ ){
+					if( t->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						nDepth++;
+					}else if( t->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						nDepth--;
+					}else if( t == pGen->pIn ){
+						continue;
+					}else if( nDepth == 0 && (t->nType & (PH7_TK_DOLLAR|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
+					 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN))
+					 && (t[-1].nType & PH7_TK_OP) == 0 ){
+						break;   /* `unset($a $d = 1)`: two operands side by side, the compile's to name */
+					}else if( nDepth == 0 && (t->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_AMPER))
+					 && (t->nType & PH7_TK_DOLLAR) == 0
+					 && !(t->sData.nByte == 2 && (SyMemcmp(t->sData.zString,"->",2) == 0 || SyMemcmp(t->sData.zString,"::",2) == 0))
+					 && !(t->sData.nByte == 3 && SyMemcmp(t->sData.zString,"?->",3) == 0)
+					 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN)) ){
+						rc = PH7_GenSyntaxError(&(*pGen),t,PH7_UNSET_TAIL);
+						pGen->pEnd = pTmp;
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+			}
 			pGen->pEnd = pNext;
 			{
 				/* php's unset_variable is a `variable`, after which it wants a
