@@ -6712,8 +6712,19 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					bAttrTarget = 1;
 				}
 			}
+			int bUnbraced = (iFlags & PH7_COMPILE_BARE_BODY) != 0;
+			if( bUnbraced && bAttrTarget
+			 && ( (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
+			   || ( SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_FUNCTION
+			     && SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_STATIC
+			     && SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_FN ) ) ){
+				bAttrTarget = 0;   /* an unbraced body holds no declaration */
+			}
 			if( !bAttrTarget ){
-				rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+				/* (in a control structure's unbraced body, a `statement`, the group
+				 * can only open a closure: `if (1) #[A] echo 1;` wants one) */
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,bUnbraced
+					? "\"function\" or \"fn\" or \"static\" or \"#[\"" : 0);
 				if( rc == SXERR_ABORT ){
 					break;
 				}
