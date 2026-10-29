@@ -5665,7 +5665,7 @@ static sxi32 ExprProbeParensBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sx
 			}
 		}
 		if( k >= iUpTo ){
-			return SXRET_OK;   /* not closed before: the level is still open */
+			continue;   /* not closed before: the level is still open (a paren inside it may be) */
 		}
 		if( &apNode[j]->pStart[1] < apNode[k]->pStart ){
 			if( pBy && ( (pBy->pOp == 0 && pBy->xCode)
