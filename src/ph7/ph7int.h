@@ -1353,6 +1353,8 @@ struct ph7_gen_state
 	sxi8 bChunkLast;         /* The same fact with nothing standing it down: bChunkAtEof is
 	                          * cleared while a `{` is open, and a bracket the input never
 	                          * closes still has to know the input ended. */
+	sxu32 nChunkCloseLine;   /* Line the `?>` that closed the chunk sits on (0: the input's end
+	                          * closed it): where php names the `;` that tag stands for */
 	sxu32 nChunkEofLine;     /* Line the chunk's end-of-input sits on -- its last line, which is
 	                          * NOT the last TOKEN's line when trailing blank lines follow. php
 	                          * reports `unexpected end of file` at the former. */
@@ -8156,6 +8158,7 @@ PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const 
 PH7_PRIVATE const char *PH7_GenStrayStatementTail(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,const SyToken *pChunk);
+PH7_PRIVATE sxu32 PH7_GenChunkCloseLine(const SyToken *pRaw);
 PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);
 /* constant.c function prototypes */

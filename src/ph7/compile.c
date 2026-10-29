@@ -7403,6 +7403,29 @@ PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok)
 {
 	return (pTok->nType & PH7_TK_OTHER) && pTok->pUserData == (void *)&aInlineTextMark;
 }
+/* The line a raw PHP chunk's closing `?>` sits on: its first line plus the
+ * newlines in its text and in the blank run the splitter trimmed off before
+ * the tag (0 when the input's end closed it). */
+PH7_PRIVATE sxu32 PH7_GenChunkCloseLine(const SyToken *pRaw)
+{
+	const char *z = pRaw->sData.zString;
+	sxu32 n, nLine = pRaw->nLine;
+	if( (SX_PTR_TO_INT(pRaw->pUserData) & 1) == 0 || z == 0 ){
+		return 0;
+	}
+	for( n = 0 ; n < pRaw->sData.nByte ; n++ ){
+		if( z[n] == '\n' ){
+			nLine++;
+		}
+	}
+	/* (the chunk's bytes are a slice of the script, and its `?>` follows) */
+	for( z += pRaw->sData.nByte ; z[0] == ' ' || z[0] == '\t' || z[0] == '\r' || z[0] == '\n' ; z++ ){
+		if( z[0] == '\n' ){
+			nLine++;
+		}
+	}
+	return nLine;
+}
 /*
  * A chunk that leaves a `{` open -- a class body, a closure's, an anonymous
  * class's around a method that prints a template (`function f() { ?>x<?php }`)
@@ -7437,8 +7460,11 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 		SyZero(&sTok,sizeof(SyToken));
 		sTok.nType = PH7_TK_SEMI;
 		SyStringInitFromBuf(&sTok.sData,";",1);
-		sTok.nLine = SySetUsed(pTokenSet) > 0
-			? ((SyToken *)SySetPeek(pTokenSet))->nLine : pChunk->nLine;
+		sTok.nLine = PH7_GenChunkCloseLine(pChunk);   /* (the `?>`'s own line) */
+		if( sTok.nLine == 0 ){
+			sTok.nLine = SySetUsed(pTokenSet) > 0
+				? ((SyToken *)SySetPeek(pTokenSet))->nLine : pChunk->nLine;
+		}
 		SySetPut(pTokenSet,(const void *)&sTok);
 		for( ; pGen->pRawIn < pRaw ; pGen->pRawIn++ ){
 			if( pGen->pRawIn->sData.nByte < 1 ){
@@ -7480,6 +7506,7 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 		pGen->pRawIn = &pRaw[1];
 		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pRaw->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
+		pGen->nChunkCloseLine = PH7_GenChunkCloseLine(pRaw);
 	}
 }
 /* The parse ran through without the string's end coming up: its sentence now,
@@ -7543,6 +7570,7 @@ static sxi32 PH7_CompilePHP(
 	 * that met the end of the FILE can leave a statement unterminated. */
 	pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pScript->pUserData) & 1) == 0);
 	pGen->bChunkLast = pGen->bChunkAtEof;
+	pGen->nChunkCloseLine = PH7_GenChunkCloseLine(pScript);
 	pGen->bInputDone = 0;
 	if( !is_expr ){
 		PH7_GenMergeOpenChunks(pGen,pTokenSet,pScript);   /* (a `{` left open across a `?>`) */
@@ -9013,6 +9041,10 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 		}
 	}
 	nLine = pTok ? pTok->nLine : (pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet) ? pGen->pIn[-1].nLine : 1);
+	if( pTok == 0 && !pGen->bChunkAtEof && pGen->nChunkCloseLine > 0 ){
+		/* The slice ran to a `?>`: php names the `;` it stands for on its line */
+		nLine = pGen->nChunkCloseLine;
+	}
 	if( pTok == 0 && pGen->bChunkAtEof && pGen->nChunkEofLine > nLine ){
 		/* End of INPUT is reported where it sits, not where the last token ended. */
 		nLine = pGen->nChunkEofLine;

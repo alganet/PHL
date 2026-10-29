@@ -934,6 +934,7 @@ Consume:
 		 * `<?php if (1): ?>A<?php endif` wants its `;` in php. */
 		pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pGen->pRawIn->pUserData) & 1) == 0);
 		pGen->bChunkLast = pGen->bChunkAtEof;
+		pGen->nChunkCloseLine = PH7_GenChunkCloseLine(pGen->pRawIn);
 		pGen->bInputDone = 0;
 		{
 			/* (a `{` this chunk leaves open across a `?>`: the chunks after it join
@@ -4293,7 +4294,8 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 		rc = (pGen->pIn >= pGen->pEnd && (pGen->bChunkAtEof
 		       || (pGen->bChunkLast && GenStateAtStreamEnd(pGen))))
 			? PH7_GenSyntaxError(&(*pGen),0,0)
-			: PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
+			: PH7_GenCompileError(&(*pGen),E_PARSE,
+				(pGen->pIn >= pGen->pEnd && !pGen->bChunkAtEof && pGen->nChunkCloseLine > 0) ? pGen->nChunkCloseLine : nLine,
 				"syntax error, unexpected token \";\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
