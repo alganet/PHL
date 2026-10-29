@@ -7409,7 +7409,13 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			      || ExprWordIsMemberOrVariableName(pGen,&pGen->pIn[-1]) ) ) ){   /* `$class->` */
 				/* `return -> $this value`: a member operator with no object before
 				 * it is php's error the moment it is read, wanting what its
-				 * position wanted */
+				 * position wanted -- after a stray `:` before it, which php's
+				 * parser stopped on first (`= : :: H`) */
+				if( (pGen->pIn[-1].nType & PH7_TK_COLON) && ExprSeenColonIsStray(pExprNode,&pGen->pIn[-1]) ){
+					rc = PH7_GenSyntaxError(&(*pGen),&pGen->pIn[-1],ExprNoNodeTail(&(*pGen),&pGen->pIn[-1],
+						&pGen->pIn[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pGen->pIn[-2])));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprNoNodeTail(&(*pGen),pGen->pIn,0));
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
