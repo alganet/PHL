@@ -1075,7 +1075,7 @@ static sxi32 GenStateEmptyHeadError(ph7_gen_state *pGen,SyToken *pClose)
 }
 static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind)
 {
-	struct { char c; sxu32 nLine; int bGroup; int bList; } aNest[PHL_HEAD_NEST];
+	struct { char c; sxu32 nLine; int bGroup; int bList; int bArrow; } aNest[PHL_HEAD_NEST];
 	SyToken *pLimit = pGen->pEnd; /* Where the scanner's walk ends */
 	SyToken *pStop;
 	const char *zExpect = 0;
@@ -1097,6 +1097,7 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 	aNest[0].nLine = pOpen->nLine;
 	aNest[0].bGroup = 0;
 	aNest[0].bList = 0;
+	aNest[0].bArrow = 0;
 	for( pStop = &pOpen[1] ; pStop < pLimit ; pStop++ ){
 		sxu32 nType = pStop->nType;
 		char cOpen = 0,cClose = 0;
@@ -1105,6 +1106,8 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			if( nKey == PH7_TKWRD_FUNCTION || nKey == PH7_TKWRD_MATCH
 			 || (nKey == PH7_TKWRD_CLASS && !GenStateTokIsText(&pStop[-1],"::",2)) ){
 				nOwed++;
+			}else if( (nKey == PH7_TKWRD_FN || nKey == PH7_TKWRD_YIELD) && nNest <= PHL_HEAD_NEST ){
+				aNest[nNest-1].bArrow = 1;   /* a `=>` of its own follows */
 			}else if( nKey == PH7_TKWRD_AS ){
 				sxi32 n;
 				for( n = 1 ; n < nNest && n < PHL_HEAD_NEST && aNest[n].c != '{' ; n++ );
@@ -1133,6 +1136,12 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 		 && (pStop[-1].nType & PH7_TK_OP) && GenStateOperatorWantsOperand(&pStop[-1]) ){
 			/* A comma right after an operator still wanting its operand
 			 * (`for (; ; $i ( ++ , $j -- ) {`): the parser's refusal there */
+			return PH7_GenSyntaxError(&(*pGen),pStop,0);
+		}
+		if( (nType & PH7_TK_ARRAY_OP) && nNest > 1 && nNest <= PHL_HEAD_NEST
+		 && aNest[nNest-1].c == '(' && aNest[nNest-1].bGroup && !aNest[nNest-1].bArrow ){
+			/* A `=>` directly in a grouping paren no arrow function or yield
+			 * owns (`foreach ($m as [ ( "k" => $v ]`): the parser's refusal */
 			return PH7_GenSyntaxError(&(*pGen),pStop,0);
 		}
 		if( (nType & PH7_TK_COMMA) && nNest > 1 && nNest <= PHL_HEAD_NEST
@@ -1233,6 +1242,7 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 					  || ((pStop[-1].nType & PH7_TK_OP) && (pStop[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB)) == 0
 					     && (pStop[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0) );
 				/* an `array(`/`list(` literal's own list */
+				aNest[nNest].bArrow = 0;
 				aNest[nNest].bList = cOpen == '(' && (pStop[-1].nType & PH7_TK_KEYWORD)
 					&& ( SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_ARRAY
 					  || SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_LIST );
