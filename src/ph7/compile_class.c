@@ -4788,6 +4788,16 @@ static int GenStateParamsRanOut(ph7_gen_state *pGen,sxi32 *pRc)
  * followed by the inline HTML php names instead, when there is some. Answers
  * 1, with *pRc.
  */
+/*
+ * A class-like body (its first token at pIn, its `{` before) that no `}` closes
+ * because a bracket inside it crosses (`{ function f ( $b ] ) { }`): its members
+ * are read to the end, as for one the file ends in, and the scanner's crossing
+ * is the answer.
+ */
+static int GenStateBodyCrossesBracket(ph7_gen_state *pGen)
+{
+	return pGen->pIn < pGen->pEnd && PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],&pGen->pEnd[-1]);
+}
 static int GenStateBodyCutByCloseTag(ph7_gen_state *pGen,sxi32 *pRc)
 {
 	const SyToken *pLast = pGen->pEnd > pGen->pIn ? &pGen->pEnd[-1] : &pGen->pIn[-1];
@@ -4975,7 +4985,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	if( pEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;
-		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) && !GenStateBodyCrossesBracket(pGen) ){
 			/* Syntax error */
 			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing '}' after interface '%z' definition",pName);
@@ -8256,7 +8266,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 	if( pEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;
-		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) && !GenStateBodyCrossesBracket(pGen) ){
 			/* Syntax error */
 			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces'}' after class '%z' definition",pName);
@@ -8719,7 +8729,10 @@ static int GenStateClassBodyRunsOut(ph7_gen_state *pGen)
 	if( pBodyEnd < pGen->pEnd ){
 		return 0;
 	}
-	return PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine);
+	/* (...or meets a bracket crossing first, `{ function f ( $b ] ) { }`: the
+	 * members up to it are read, and the scanner's crossing is the answer) */
+	return PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine)
+		|| (&pScan[1] < pGen->pEnd && PH7_ExprSpanCrossesBrackets(pScan,&pGen->pEnd[-1]));
 }
 /* A class body, linked under its own variance-obligation set (see
  * GenStateObligeOpen). */
@@ -9426,7 +9439,7 @@ static sxi32 GenStateCompileTraitBody(ph7_gen_state *pGen)
 	if( pEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;
-		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
+		if( !PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) && !GenStateBodyCrossesBracket(pGen) ){
 			if( !GenStateBodyCutByCloseTag(pGen,&rc) )
 			rc = PH7_GenCompileError(pGen,E_PARSE,nLine,"Missing closing braces '}' after trait '%z' definition",pName);
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pClass);
