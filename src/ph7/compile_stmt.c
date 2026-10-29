@@ -6460,6 +6460,23 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 	int bScopeWord = 0;
 	SyToken *pFqScope = 0;   /* a `\self` before any bare scope word */
 	sxi32 rc;
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* No attribute group stands anywhere in a catch header: php names the
+		 * first, wanting what that position wanted (`catch #[A] (` its `(`, after
+		 * a name its `)`, after the `)` the body's `{`) */
+		SyToken *t;
+		for( t = p ; t < pEnd ; t++ ){
+			if( PH7_GenAttrKeyedTo(pGen,t) ){
+				const char *zWant = t == p ? "\"(\"" : ((t->nType & PH7_TK_OCB) ? "\"{\""
+					: ( ((t[-1].nType & PH7_TK_LPAREN) || (t[-1].sData.nByte == 1 && t[-1].sData.zString[0] == '|')) ? 0 : "\")\"" ));
+				PH7_GenAttrStrayAt(pGen,t,zWant,&rc);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			if( t->nType & (PH7_TK_OCB|PH7_TK_SEMI) ){
+				break;
+			}
+		}
+	}
 	if( p >= pEnd || (p->nType & PH7_TK_LPAREN) == 0 ){
 		rc = PH7_GenSyntaxError(pGen,p < pEnd ? p : 0,"\"(\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
@@ -6706,6 +6723,11 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 		SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_FINALLY ){
 		GenBlock *pFinBlk;
 		pGen->pIn++; /* Jump 'finally' */
+		if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+		 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"{\"",&rc) ){
+			pGen->pIn = pGen->pEnd;   /* `finally #[A] {`: only the block may follow */
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		pException->iFinallyPc = PH7_VmInstrLength(pGen->pVm);
 		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_EXCEPTION|GEN_BLOCK_FINALLY,
 			PH7_VmInstrLength(pGen->pVm),0,&pFinBlk);
@@ -7002,6 +7024,11 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 		SySet *pInstrContainer;
 		GenBlock *pFinBlock;
 		pGen->pIn++; /* Jump the 'finally' keyword */
+		if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+		 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"{\"",&rc) ){
+			pGen->pIn = pGen->pEnd;   /* `finally #[A] {`: only the block may follow */
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
 			/* php's grammar takes only a block after it (`finally;`, `finally
 			 * finally {}`): it names what stands there */
