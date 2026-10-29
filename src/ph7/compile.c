@@ -8345,6 +8345,20 @@ PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 	char cTop = 0,cClose;
 	sxu32 nTopLine = 0;
 	int iRefused = GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine);
+	if( iRefused && pGen->pTokenSet ){
+		/* ...unless the parser stopped before it, on the `)` of a group holding
+		 * nothing earlier in the same statement (`( ) bool ) $c . ( match )`) */
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		SyToken *pScan, *pFirst = 0;
+		for( pScan = &pBad[-1] ; pScan > pBase && (pScan->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) == 0 ; pScan-- ){
+			if( (pScan->nType & PH7_TK_LPAREN) && &pScan[1] < pBad && PH7_ExprEmptyGroupAt(pGen,pScan) ){
+				pFirst = &pScan[1];
+			}
+		}
+		if( pFirst ){
+			return PH7_GenCompileError(pGen,E_PARSE,pFirst->nLine,"syntax error, unexpected token \")\"");
+		}
+	}
 	if( iRefused ){
 		cClose = (pBad->nType & PH7_TK_RPAREN) ? ')' : ((pBad->nType & PH7_TK_CSB) ? ']' : '}');
 		if( iRefused == 1 ){
