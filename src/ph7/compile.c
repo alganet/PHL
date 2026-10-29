@@ -8373,22 +8373,35 @@ PH7_PRIVATE int PH7_GenFqScopeWordRefused(ph7_gen_state *pGen,const SyToken *pSe
 	*pRc = PH7_GenCompileError(pGen,E_ERROR,pSep->nLine,"'\\%z' is an invalid class name",&pSep[1].sData);
 	return 1;
 }
+/*
+ * The `)` of the first group holding nothing (`( )`, PH7_ExprEmptyGroupAt) in
+ * the statement before pTok, or 0: php's parser stops on it before anything
+ * after it.
+ */
+PH7_PRIVATE SyToken * PH7_GenEmptyGroupBefore(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBase, *pScan, *pFirst = 0;
+	if( pGen->pTokenSet == 0 || pTok == 0 ){
+		return 0;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	for( pScan = &pTok[-1] ; pScan > pBase && (pScan->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) == 0 ; pScan-- ){
+		if( (pScan->nType & PH7_TK_LPAREN) && &pScan[1] < pTok && PH7_ExprEmptyGroupAt(pGen,pScan) ){
+			pFirst = &pScan[1];
+		}
+	}
+	return pFirst;
+}
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 {
 	SyToken *pBad = 0;
 	char cTop = 0,cClose;
 	sxu32 nTopLine = 0;
 	int iRefused = GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine);
-	if( iRefused && pGen->pTokenSet ){
+	if( iRefused ){
 		/* ...unless the parser stopped before it, on the `)` of a group holding
 		 * nothing earlier in the same statement (`( ) bool ) $c . ( match )`) */
-		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
-		SyToken *pScan, *pFirst = 0;
-		for( pScan = &pBad[-1] ; pScan > pBase && (pScan->nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB)) == 0 ; pScan-- ){
-			if( (pScan->nType & PH7_TK_LPAREN) && &pScan[1] < pBad && PH7_ExprEmptyGroupAt(pGen,pScan) ){
-				pFirst = &pScan[1];
-			}
-		}
+		SyToken *pFirst = PH7_GenEmptyGroupBefore(pGen,pBad);
 		if( pFirst ){
 			return PH7_GenCompileError(pGen,E_PARSE,pFirst->nLine,"syntax error, unexpected token \")\"");
 		}

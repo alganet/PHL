@@ -3358,7 +3358,9 @@ static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok)
 /* Name the token after a reserved word as php's parser met it (PH7_GenNameLookahead). */
 static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zWant)
 {
-	sxi32 rc = PH7_GenNameLookahead(pGen,pNext,zWant);
+	/* (a `( )` holding nothing before it is php's error first: `( ) . ( array array`) */
+	SyToken *pEmpty = PH7_GenEmptyGroupBefore(pGen,pNext ? pNext : PH7_ExprTokenInStream(pGen,pGen->pEnd));
+	sxi32 rc = pEmpty ? PH7_GenSyntaxError(pGen,pEmpty,0) : PH7_GenNameLookahead(pGen,pNext,zWant);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*

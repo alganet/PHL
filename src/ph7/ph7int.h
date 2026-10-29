@@ -8078,6 +8078,7 @@ PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_GenAttrStrayAt(ph7_gen_state *pGen,SyToken *pTok,const char *zWant,sxi32 *pRc);
 PH7_PRIVATE int PH7_GenOperandGroupRefused(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc);
+PH7_PRIVATE SyToken * PH7_GenEmptyGroupBefore(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_GenInlineHtmlError(ph7_gen_state *pGen,const SyToken *pRaw,const char *zExpect);
 PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd);
 PH7_PRIVATE ph7_trivia * PH7_GenAttrKeyedGroup(ph7_gen_state *pGen,SyToken *pTok);
