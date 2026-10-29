@@ -6544,7 +6544,23 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 iLeft--;
 			 }
 			 if( iRight < 0 && iLeft >= 0 && NODE_ISTERM(iLeft) ){
-				 if( !ExprNodeHasVariableShape(apNode[iLeft]) ){
+				 const ph7_expr_node *pTarget = apNode[iLeft];
+				 /* (php's grammar gives the assignment the operand right before it:
+				  * `$a + $b =` is `$a + ($b = ...`, still owed its value) */
+				 while( !ExprNodeHasVariableShape(pTarget) && pTarget->pOp
+				  && pTarget->pOp->iOp != EXPR_OP_INSTOF ){   /* (its right is a class reference) */
+					 if( pTarget->pRight ){
+						 pTarget = pTarget->pRight;
+					 }else if( pTarget->pLeft
+					  && ( pTarget->pOp->iOp == EXPR_OP_UMINUS || pTarget->pOp->iOp == EXPR_OP_UPLUS
+					    || pTarget->pOp->iOp == EXPR_OP_LOGNOT || pTarget->pOp->iOp == EXPR_OP_BITNOT
+					    || pTarget->pOp->iOp == EXPR_OP_TYPECAST || pTarget->pOp->iOp == EXPR_OP_ALT ) ){
+						 pTarget = pTarget->pLeft;   /* a prefix operator's operand (`-$a ** $b =`) */
+					 }else{
+						 break;
+					 }
+				 }
+				 if( !ExprNodeHasVariableShape(pTarget) ){
 					 /* `1 = ;`, `match (1) { ... } =`: php stops on the operator */
 					 sxi32 rcV = PH7_GenSyntaxError(pGen,pNode->pStart,0);
 					 return rcV == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
