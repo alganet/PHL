@@ -4096,6 +4096,30 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
+	if( !bAfterMemberOp && PH7_ExprTokenInStream(pGen,pCur) == pCur
+	 && &pCur[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && &pCur[1] <= pGen->pEnd
+	 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
+	 && ( ( (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+	     && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_REF )
+	   || ( (pCur[-1].nType & PH7_TK_AMPER) && &pCur[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	     && (pCur[-2].nType & PH7_TK_EQUAL) ) ) ){
+		/* `$s = & function`: a reference's source is a variable, and php names
+		 * a word opening none before it reads on (`static` reaches one only
+		 * through `::`) */
+		SyToken *pBad = 0;
+		const char *zWant = 0;
+		if( PH7_ExprByRefOperandRefused(pCur,pGen->pEnd) ){
+			pBad = pCur;
+		}else if( PH7_ReservedWordKind(pCur) == PH7_RSV_STATIC && !(&pCur[1] < pGen->pEnd && GenStateTokIsArrowOrDc(&pCur[1])) ){
+			pBad = &pCur[1] < pGen->pEnd ? &pCur[1] : 0;
+			zWant = "\"::\"";
+		}
+		if( pBad || zWant ){
+			rc = PH7_GenSyntaxError(pGen,pBad,zWant);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( !bAfterMemberOp && !iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && (pCur->nType & PH7_TK_ID) == 0 ){
 		/* A BINARY-only operator where an operand belongs (`$x = * 2;`, `[* 1]`):
