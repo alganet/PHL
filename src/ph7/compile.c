@@ -6163,6 +6163,26 @@ static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 			"__HALT_COMPILER() can only be used from the outermost scope");
 	}
 	pGen->pIn++;
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* An attribute group among its `(`, `)` and `;`: php names its `#[`
+		 * wanting the token that stands after it */
+		sxi32 rc;
+		SyToken *pTok = pGen->pIn;
+		static const char *azWant[] = { "\"(\"", "\")\"", "\";\"" };
+		int i;
+		for( i = 0 ; i < 3 ; i++, pTok++ ){
+			SyToken *pAt = pTok < pGen->pEnd ? pTok : PH7_ExprTokenInStream(pGen,pGen->pEnd);
+			if( pAt == 0 ){
+				break;
+			}
+			if( PH7_GenAttrStrayAt(pGen,pAt,azWant[i],&rc) ){
+				return rc;
+			}
+			if( pTok >= pGen->pEnd ){
+				break;
+			}
+		}
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_LPAREN) == 0 ){
 		return PH7_GenSyntaxError(&(*pGen),
 			pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"(\"");
