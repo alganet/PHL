@@ -2918,6 +2918,15 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
+		if( aNest[nNest-1] != '{' && PH7_ReservedWordKind(pCur) == PH7_RSV_STATIC && &pCur[1] < pStreamEnd
+		 && !GenStateTokIsArrowOrDc(&pCur[1]) && PH7_ReservedWordKind(&pCur[1]) != PH7_RSV_FUNC
+		 && !ExprFollowsNew(pGen,pCur) && !GenStateTokIsArrowOrDc(&pCur[-1])
+		 && !ExprTokenEndsOperand(&pCur[-1])   /* (after an element it is a stray word) */
+		 && !( (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pCur) ) ){
+			/* `[ static $x ;`: the scope word reaches a value only through `::` */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],"\"::\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_ELLIPSIS) && &pCur[1] < pStreamEnd
 		 && (pCur[1].nType & PH7_TK_COMMA) && (pCur[-1].nType & (PH7_TK_COMMA|PH7_TK_OSB|PH7_TK_LPAREN)) ){
 			/* `[ 1 , ... , 2`: a spread of nothing, and php names the comma */
