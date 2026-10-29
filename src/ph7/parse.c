@@ -828,13 +828,13 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				zAdjTail = bInQuesty ? 0 : ExprStrayCloser(pGen);
 			}
 			for( k = 0 ; k < nNode ; ++k ){
-				if( (apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && apNode[k]->pLeft == 0
+				if( (apNode[k]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && apNode[k]->pLeft == 0
 				 && apNode[k]->xCode != PH7_CompileShortArray && apNode[k]->xCode != PH7_CompileShortList ){
 					if( nUnclosed < (sxi32)SX_ARRAYSIZE(aUnclosed) ){
 						aUnclosed[nUnclosed] = k;
 					}
 					nUnclosed++;
-				}else if( (apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB)) && apNode[k]->pLeft == 0 ){
+				}else if( (apNode[k]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && apNode[k]->pLeft == 0 ){
 					nUnclosed--;
 				}
 			}
@@ -843,7 +843,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				sxi32 r = ExprFirstAdjacentOperand(&apNode[iOpen + 1],nNode - iOpen - 1,&bInQuesty);
 				if( r >= 0 && (iAdj < 0 || iOpen + 1 + r < iAdj) ){
 					iAdj = iOpen + 1 + r;
-					zAdjTail = (bInQuesty || ((apNode[iOpen]->pStart->nType & PH7_TK_LPAREN) && apNode[iOpen]->pOp == 0))
+					zAdjTail = (bInQuesty || ((apNode[iOpen]->pStart->nType & PH7_TK_LPAREN) && apNode[iOpen]->pOp == 0)
+					            || (apNode[iOpen]->pStart->nType & PH7_TK_OCB))   /* a braced name `->{` */
 						? 0 : ((apNode[iOpen]->pStart->nType & PH7_TK_LPAREN) ? "\")\"" : "\"]\"");
 				}
 			}
