@@ -2423,7 +2423,18 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			bKeyList |= (nPart == 2 && i == 0);
 		}else{
 			pAfter = GenStateForeachVarEnd(p,pStop);
-			if( pAfter == p && (p->nType & (PH7_TK_LPAREN|PH7_TK_ID|PH7_TK_NSSEP|PH7_TK_SSTR|PH7_TK_DSTR)) ){
+			if( pAfter == p && PH7_ReservedWordKind(p) == PH7_RSV_STATIC
+			 && !(&p[1] < pStop && GenStateTokIsText(&p[1],"::",2)) ){
+				/* `as static )`: the scope word reaches a variable only through `::` */
+				rc = PH7_GenSyntaxError(pGen,&p[1] < pGen->pEnd ? &p[1] : 0,"\"::\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			if( pAfter == p && ( (p->nType & (PH7_TK_LPAREN|PH7_TK_ID|PH7_TK_NSSEP|PH7_TK_SSTR|PH7_TK_DSTR))
+			   /* (a keyword php lexes as a name: `self`, `int`, `namespace\A`) */
+			   || ( (p->nType & PH7_TK_KEYWORD)
+			     && ( PH7_ReservedWordKind(p) == PH7_RSV_NONE
+			       || (SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_NAMESPACE && &p[1] < pStop
+			           && (p[1].nType & PH7_TK_NSSEP)) ) ) ) ){
 				/* A parenthesised group, a quoted string and a constant are a
 				 * variable's BASE only: php reads one and stops on what follows,
 				 * still wanting the dereference. */

@@ -1770,10 +1770,27 @@ static sxi32 GenStateArrayNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRoot
 			if( rc != SXERR_ABORT ){
 				rc = SXERR_INVALID;
 			}
+		}else if( pRoot->pOp->iOp == EXPR_OP_DC && pRoot->pRight && pRoot->pRight->pOp == 0
+		 && pRoot->pRight->xCode != PH7_CompileVariable ){
+			/* `[ & A::B ]`: a class constant is no variable either, and php's
+			 * parser wants the token after it to go on */
+			rc = PH7_GenSyntaxError(&(*pGen),pRoot->pRight->pEnd < pGen->pEnd ? pRoot->pRight->pEnd : 0,
+				"\"->\" or \"?->\" or \"[\"");
+			if( rc != SXERR_ABORT ){
+				rc = SXERR_INVALID;
+			}
 		}
 	}else if( pRoot->xCode != PH7_CompileVariable ){
-		/* Unexpected expression */
-		rc = PH7_GenSyntaxError(&(*pGen),pRoot->pStart,0);
+		if( pRoot->xCode == PH7_CompileLiteral || pRoot->xCode == PH7_CompileSimpleString || pRoot->xCode == PH7_CompileString
+		 || pRoot->xCode == PH7_CompileNowDoc || pRoot->xCode == PH7_CompileHereDoc
+		 || pRoot->xCode == PH7_CompileShortArray || pRoot->xCode == PH7_CompileArray ){
+			/* `[ & A ]`, `[ & "s" ]`: a name or a literal opens a variable php's
+			 * parser is still reading, and the token after it wants it to go on */
+			rc = PH7_GenSyntaxError(&(*pGen),pRoot->pEnd < pGen->pEnd ? pRoot->pEnd : 0,"\"->\" or \"?->\" or \"[\"");
+		}else{
+			/* Unexpected expression */
+			rc = PH7_GenSyntaxError(&(*pGen),pRoot->pStart,0);
+		}
 		if( rc != SXERR_ABORT ){
 			rc = SXERR_INVALID;
 		}
