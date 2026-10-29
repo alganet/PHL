@@ -4042,6 +4042,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				return rc;
 			}
 		}
+		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pCur[1]) ){
+			/* `f( ... :: 1 ] )`: a member operator opens no operand, and php's
+			 * parser names it before its scanner meets the crossing closer */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_OCB) ){
 			/* `strlen ( ... { )`: no operand opens with a `{`, and php's parser
 			 * names it before its scanner meets the closer crossing it */
