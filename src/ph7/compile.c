@@ -6396,6 +6396,7 @@ PH7_PRIVATE int PH7_GenAnonClassHeaderFails(ph7_gen_state *pGen,SyToken *pLast,S
 	SyToken *pBad = 0;
 	const char *zWant = 0;
 	SyToken *p;
+	int bMiss;
 	if( (pLast->nType & PH7_TK_RPAREN) && SySetUsed(&pGen->aTrivia) > 0 ){
 		/* (the arguments' `(` stands where the `{` was wanted too: `class #[A] (1)`) */
 		sxi32 iDepth = 0;
@@ -6410,20 +6411,30 @@ PH7_PRIVATE int PH7_GenAnonClassHeaderFails(ph7_gen_state *pGen,SyToken *pLast,S
 			return 1;
 		}
 	}
+	bMiss = GenStateHeaderMissesBrace(pLast,pEnd,PH7_TKWRD_CLASS,&pBad,&zWant);
 	for( p = &pLast[1] ; p < pEnd && SySetUsed(&pGen->aTrivia) > 0 ; p++ ){
 		/* `new class implements Q #[A] {`: a group in the header is php's error
 		 * at its `#[`, wanting the `{` in the brace's place (and right after the
-		 * `class` or its arguments), nothing it lists in between */
+		 * `class` or its arguments), nothing it lists in between -- up to a token
+		 * the header refuses, which php meets first (`new class 1 ) ... #[A]`) */
 		if( PH7_GenAttrStrayAt(pGen,p,((p->nType & PH7_TK_OCB) || p == &pLast[1] || GenStateTokEndsHeaderName(&p[-1]))
 			? "\"{\"" : 0,pRc) ){
 			return 1;
 		}
-		if( p->nType & PH7_TK_OCB ){
+		if( (p->nType & PH7_TK_OCB) || (bMiss && p == pBad) ){
 			break;
 		}
 	}
-	if( !GenStateHeaderMissesBrace(pLast,pEnd,PH7_TKWRD_CLASS,&pBad,&zWant) ){
+	if( !bMiss ){
 		return 0;
+	}
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* (one keyed to the token past the slice stands in the brace's place too:
+		 * `new class extends P #[A] ;`) */
+		SyToken *pAt = pBad ? pBad : PH7_ExprTokenInStream(pGen,pEnd);
+		if( pAt && pAt >= pEnd && PH7_GenAttrStrayAt(pGen,pAt,"\"{\"",pRc) ){
+			return 1;
+		}
 	}
 	*pRc = PH7_GenSyntaxError(pGen,pBad ? pBad : PH7_ExprTokenInStream(pGen,pEnd),zWant);
 	return 1;
