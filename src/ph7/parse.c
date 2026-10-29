@@ -1085,6 +1085,16 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 		if( rc != SXRET_OK ){
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		{
+			/* ...and so is a term refused before it (`f( 0 -> ;`: a number takes
+			 * no member operator) */
+			const char *zRefTail = 0;
+			sxi32 iRef = ExprRefSourceRefusedBefore(&(*pGen),apNode,nNode,&zRefTail);
+			if( iRef >= 0 && iRef < nNode && GenStateTokIsArrowOrDc(apNode[iRef]->pStart) ){
+				rc = PH7_GenSyntaxError(&(*pGen),apNode[iRef]->pStart,ExprNoNodeTail(pGen,apNode[iRef]->pStart,1));
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,(ExprTokenEndsOperand(&pStop[-1])
 			   && !ExprYieldFromAt(pGen,&pStop[-1]))   /* `yield from` still wants its operand */
 			|| ExprTokenIsPostfixStep(pGen,&pStop[-1])) : 0);
@@ -3172,6 +3182,16 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			/* `[ $i < < 3`: an operator no operand opens, right after one that
 			 * still owes its right side -- php's parser names it */
 			rc = PH7_GenSyntaxError(pGen,pCur,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(pCur)
+		 && (pCur[-1].nType & PH7_TK_NUM) && &pCur[-1] > pOpen ){
+			/* `$a [ 0 -> ;`: a number takes no member operator, php's error at it
+			 * wanting the level's closer (nothing in a group) */
+			const SyToken *pLevel = apNestOpen[nNest-1];
+			const char *zWant = aNest[nNest-1] == '[' ? "\"]\""
+				: ( (pLevel > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pLevel[-1])) ? "\")\"" : 0 );
+			rc = PH7_GenSyntaxError(pGen,pCur,zWant);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( nNest > 1 && aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COMMA)
