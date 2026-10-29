@@ -2626,6 +2626,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	char aNest[32];
 	sxu32 aNestLine[32];
 	SyToken *apNestOpen[32];
+	unsigned char aPair[32];   /* per level: 1 = the element's `=>` read, 2 = a fn/yield owns the next */
 	sxi32 nNest = 1;
 	if( pGen->pTokenSet ){
 		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
@@ -2656,7 +2657,33 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	aNest[0] = (pOpen->nType & PH7_TK_LPAREN) ? '(' : '[';
 	aNestLine[0] = pOpen->nLine;
 	apNestOpen[0] = pOpen;
+	aPair[0] = 0;
 	for( pCur = &pOpen[1] ; pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ; pCur++ ){
+		if( aNest[nNest-1] != '{' && ( ExprLevelIsLiteral(pGen,apNestOpen[nNest-1])
+		   || ( (apNestOpen[nNest-1]->nType & PH7_TK_LPAREN) && apNestOpen[nNest-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		     && (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
+		     && SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_LIST ) ) ){
+			/* An element of a literal is ONE `key => value` pair: a second `=>`
+			 * is php's error, wanting the literal's closer (`[ "a" => $x => ;`)
+			 * -- unless an arrow function or a `yield` before it owns one */
+			if( pCur->nType & PH7_TK_COMMA ){
+				aPair[nNest-1] = 0;
+			}else if( ( (pCur->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_YIELD
+			         && !(&pCur[1] < pStreamEnd && ExprYieldFromAt(pGen,&pCur[1])) )
+			       || ( pCur->sData.nByte == 2 && SyStrnicmp(pCur->sData.zString,"fn",2) == 0
+			         && PH7_ReservedWordKind(pCur) == PH7_RSV_FUNC ) ){
+				aPair[nNest-1] |= 2;
+			}else if( pCur->nType & PH7_TK_ARRAY_OP ){
+				if( aPair[nNest-1] & 2 ){
+					aPair[nNest-1] &= ~2;
+				}else if( aPair[nNest-1] & 1 ){
+					rc = PH7_GenSyntaxError(pGen,pCur,aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}else{
+					aPair[nNest-1] |= 1;
+				}
+			}
+		}
 		if( aNest[nNest-1] != '{' && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA))
 		 && (pCur->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_ARRAY_OP))
 		 && (pCur->nType & (PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_OSB|PH7_TK_CSB|PH7_TK_AMPER)) == 0
@@ -2725,6 +2752,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		 && (aNest[nNest-1] == '{' || ExprBraceOpensBody(pCur,&pOpen[1])) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
+			aPair[nNest] = 0;
 			aNest[nNest++] = '{';
 			continue;
 		}
@@ -2847,6 +2875,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB) ){
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
+			aPair[nNest] = 0;
 			aNest[nNest++] = (pCur->nType & PH7_TK_LPAREN) ? '(' : '[';
 		}else if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
 			if( aNest[nNest-1] != ((pCur->nType & PH7_TK_RPAREN) ? '(' : '[') ){
