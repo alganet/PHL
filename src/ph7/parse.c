@@ -1181,6 +1181,7 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 				}
 			}else if( pIn < pEnd
 			 && ((pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) || (pIn->nType & PH7_TK_NSSEP))
+			 && (pIn->nType & PH7_TK_OP) == 0   /* (nor does a word operator: `: new ? int`) */
 			 && !( (pIn->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pIn) != PH7_RSV_NONE
 			    && PH7_ReservedWordKind(pIn) != PH7_RSV_STATIC
 			    && !(pIn->sData.nByte == sizeof("array")-1 && SyStrnicmp(pIn->sData.zString,"array",sizeof("array")-1) == 0) ) ){
