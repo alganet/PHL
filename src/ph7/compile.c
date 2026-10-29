@@ -7676,13 +7676,8 @@ static sxi32 PH7_CompilePHP(
 	PH7_GenFlushCastDepr(pGen,0,0);
 	/* Fix exceptions jumps */
 	GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
-	/* Fix gotos now, the jump destination is resolved */
-	if( SXERR_ABORT == GenStateFixGoto(&(*pGen),0) ){
-		rc = SXERR_ABORT;
-	}
-	/* Reset container */
-	SySetReset(&pGen->aGoto);
-	SySetReset(&pGen->aLabel);
+	/* (the gotos are fixed once the whole script has compiled: a label may stand
+	 * in a later `<?php` block, `goto a; ?>x<?php a:`) */
 	SySetReset(&pGen->aNullsafeJmp);
 	/* Compilation result */
 	return rc;
@@ -7717,6 +7712,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	const char *zSavedScriptBase;
 	const char *zFileBase;
 	SyToken *pSavedIn,*pSavedEnd;
+	sxu32 nGotoBase,nLabelBase;   /* this script's own gotos and labels start here */
 	sxi32 rc;
 	sxu32 nBaseLine = 1;
 	if( pScript->nByte < 1 ){
@@ -7844,6 +7840,8 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	}
 	rc = PH7_OK;
 	pCodeGen->nCompiling++;
+	nGotoBase = SySetUsed(&pCodeGen->aGoto);
+	nLabelBase = SySetUsed(&pCodeGen->aLabel);
 	if( is_expr ){
 		/* Compile the expression */
 		rc = PH7_CompilePHP(pCodeGen,&aPhpToken,TRUE);
@@ -7923,6 +7921,13 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 		}
 	}
 cleanup:
+	/* Fix the gotos now: every label of the script is known, whichever `<?php`
+	 * block it stands in */
+	if( rc != SXERR_ABORT && GenStateFixGoto(pCodeGen,nGotoBase) == SXERR_ABORT ){
+		rc = SXERR_ABORT;
+	}
+	SySetTruncate(&pCodeGen->aGoto,nGotoBase);
+	SySetTruncate(&pCodeGen->aLabel,nLabelBase);
 	PH7_GenFlushHeldFatal(pCodeGen);
 	pCodeGen->nCompiling--;
 	/* Drop the cursor into the token set BEFORE the set is freed (see above). */
