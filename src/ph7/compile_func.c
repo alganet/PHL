@@ -2942,6 +2942,8 @@ PH7_PRIVATE int GenStateSigTailAttrStray(ph7_gen_state *pGen,SyToken *pFrom,cons
 			  || ((p[-1].nType & PH7_TK_OP) && p[-1].sData.nByte == 1
 			      && (p[-1].sData.zString[0] == '?' || p[-1].sData.zString[0] == '|' || p[-1].sData.zString[0] == '&')) ) ){
 				zWant = 0;
+			}else if( p > pFrom && (p[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p[-1].pUserData) == PH7_TKWRD_USE ){
+				zWant = "\"(\"";   /* `use #[A] (`: the import list's `(` was wanted */
 			}
 			if( PH7_GenAttrStrayAt(pGen,p,zWant,pRc) ){
 				return 1;
