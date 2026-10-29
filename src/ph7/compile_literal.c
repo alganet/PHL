@@ -2068,6 +2068,12 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				}
 				return SXRET_OK;
 			}
+			if( PH7_ExprByRefOperandRefused(pCur,pGen->pIn) ){
+				/* `[ & -1 ]`, `[ & clone $x ]`: no variable opens there, and php
+				 * names the token */
+				rc = PH7_GenSyntaxError(&(*pGen),pCur,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 		}
 		if( pCur < pGen->pIn && (pCur->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_LIST
 		 && &pCur[1] < pGen->pIn && (pCur[1].nType & PH7_TK_LPAREN) ){

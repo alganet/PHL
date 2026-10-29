@@ -2146,6 +2146,45 @@ PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok)
 	}
 	return PH7_RSV_NONE;
 }
+/*
+ * Whether pTok, right after a by-reference `&` (an array entry's, a foreach
+ * value's), opens no php `variable`: a number, an operator other than `new`, a
+ * cast, a reserved word that names nothing (`function`, `match`, `clone`,
+ * `isset`...). php's parser names it bare. A name, `$`, a group, a literal
+ * array or string, `static`, a magic constant and `namespace\A` all open one,
+ * and what follows them is their own paths' to judge. pEnd bounds the look at
+ * the token after `namespace`.
+ */
+PH7_PRIVATE int PH7_ExprByRefOperandRefused(const SyToken *pTok,const SyToken *pEnd)
+{
+	if( pTok->nType & (PH7_TK_DOLLAR|PH7_TK_NSSEP|PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_FQNAME
+	                   |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
+		return (pTok->nType & PH7_TK_OP) && pTok->pUserData
+			&& ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_TYPECAST;   /* `(int)` */
+	}
+	if( pTok->nType & (PH7_TK_NUM|PH7_TK_AMPER|PH7_TK_BSTR) ){
+		return 1;
+	}
+	if( pTok->nType & PH7_TK_OP ){
+		return !(pTok->pUserData && ((const ph7_expr_op *)pTok->pUserData)->iOp == EXPR_OP_NEW);
+	}
+	switch( PH7_ReservedWordKind(pTok) ){
+	case PH7_RSV_NONE: case PH7_RSV_NEW: case PH7_RSV_STATIC: case PH7_RSV_MAGIC:
+		return 0;
+	case PH7_RSV_PAREN:
+		/* `array(...)` is a literal, `readonly` a function's name */
+		return !( (pTok->sData.nByte == sizeof("array")-1
+		           && SyStrnicmp(pTok->sData.zString,"array",sizeof("array")-1) == 0)
+		       || (pTok->sData.nByte == sizeof("readonly")-1
+		           && SyStrnicmp(pTok->sData.zString,"readonly",sizeof("readonly")-1) == 0) );
+	case PH7_RSV_STRAY:
+		return !( pTok->sData.nByte == sizeof("namespace")-1
+		       && SyStrnicmp(pTok->sData.zString,"namespace",sizeof("namespace")-1) == 0
+		       && &pTok[1] < pEnd && (pTok[1].nType & PH7_TK_NSSEP) );
+	default:
+		return 1;
+	}
+}
 /* Whether pTok can open an operand: what a prefix construct needs on its right. */
 PH7_PRIVATE int PH7_ExprTokenOpensOperand(const SyToken *pTok)
 {
@@ -2445,6 +2484,19 @@ static int ExprTokenWritesNoVariable(ph7_gen_state *pGen,const SyToken *pOp)
 	}
 	return 0;
 }
+/* Whether the bracket pOpen opens an array literal: a `[` no operand comes
+ * right before (a subscript's has one), or the `(` of `array(`. */
+static int ExprLevelIsLiteral(ph7_gen_state *pGen,const SyToken *pOpen)
+{
+	if( pOpen <= (const SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return (pOpen->nType & PH7_TK_OSB) != 0;
+	}
+	if( pOpen->nType & PH7_TK_OSB ){
+		return !ExprTokenEndsOperand(&pOpen[-1]);
+	}
+	return (pOpen->nType & PH7_TK_LPAREN) && (pOpen[-1].nType & PH7_TK_KEYWORD)
+		&& SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_ARRAY;
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -2510,6 +2562,16 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				}
 			}
 			rc = PH7_GenSyntaxError(pGen,pCur,zWant);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_AMPER) && &pCur[1] < pStreamEnd
+		 && ( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_COMMA|PH7_TK_ARRAY_OP))
+		   || ((pCur[-1].nType & PH7_TK_LPAREN) && aNest[nNest-1] == '(') )
+		 && ExprLevelIsLiteral(pGen,apNestOpen[nNest-1])
+		 && PH7_ExprByRefOperandRefused(&pCur[1],pStreamEnd) ){
+			/* `[ & function ( ;`: a by-reference entry is a variable, and php's
+			 * parser names a token that opens none before it reads on */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		/* A closure's, match's or anonymous class's body nests here too: its

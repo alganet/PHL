@@ -1083,6 +1083,14 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			 * the parser's refusal, met before the head runs out */
 			return PH7_GenSyntaxError(&(*pGen),pStop,0);
 		}
+		if( bAs && nNest == 1 && (nType & PH7_TK_AMPER) && &pStop[1] < pLimit
+		 && ( (pStop[-1].nType & PH7_TK_ARRAY_OP)
+		   || ((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) )
+		 && PH7_ExprByRefOperandRefused(&pStop[1],pLimit) ){
+			/* `foreach ($x as & function (`: the value's reference is a variable's,
+			 * and php names a token that opens none */
+			return PH7_GenSyntaxError(&(*pGen),&pStop[1],0);
+		}
 		if( nType & PH7_TK_LPAREN ){
 			cOpen = '(';
 		}else if( nType & PH7_TK_OSB ){
@@ -2374,6 +2382,12 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 		}
 		if( p >= pStop ){
 			rc = PH7_GenSyntaxError(pGen,pStop < pGen->pEnd ? pStop : 0,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( bAmp && PH7_ExprByRefOperandRefused(p,pStop) ){
+			/* `as & clone $x`: the reference is a variable's, and php names a token
+			 * that opens none */
+			rc = PH7_GenSyntaxError(pGen,p,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( bAmp && (p->nType & PH7_TK_OSB) ){
