@@ -7813,6 +7813,14 @@ static int GenStateTraitUseHeadFails(ph7_gen_state *pGen,sxi32 *pRc)
 			break;
 		}
 		p = pNext;
+		if( SySetUsed(&pGen->aTrivia) > 0 && GenStateTokenOrEnd(pGen,p)
+		 && PH7_GenAttrStrayAt(pGen,GenStateTokenOrEnd(pGen,p),zWant,pRc) ){
+			/* `use T #[A] ;`: the group stands where the list went on or ended */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			return 1;
+		}
 		if( p < pGen->pEnd && (p->nType & PH7_TK_COMMA) ){
 			p++;
 			continue;
