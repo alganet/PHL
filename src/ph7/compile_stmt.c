@@ -2636,6 +2636,10 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 					}
 				}
 				if( q >= pStop && nNest > 0 && pStop < pGen->pEnd && (pStop->nType & PH7_TK_RPAREN) ){
+					if( GenStateForeachListHoldsSemi(pGen,&p[1],pStop,"\"]\"",&rc) ){
+						/* `as [ $b ; )`: the parser stops on the `;` first */
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					rc = &p[1] < pStop ? PH7_GenProbeListElements(&(*pGen),&p[1],pStop,
 						PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,"\"]\"") : SXRET_OK;
 					if( rc == SXRET_OK ){
