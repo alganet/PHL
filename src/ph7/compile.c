@@ -7008,8 +7008,15 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				 * statement of its own, which ends an `if` body (php refuses the
 				 * `else` after `if ($x) f(); ;`). */
 				pGen->pIn++;
-			}else while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
-				pGen->pIn++;
+			}else{
+				SyToken *pFirstSemi = pGen->pIn;
+				while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+					if( (pGen->pIn > pFirstSemi || !bTerminated || !bStmtWantsSemi) && SySetUsed(&pGen->aTrivia) > 0
+					 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+						break;   /* `echo 1; #[A] ;`: an empty statement a group opens, the loop's to refuse */
+					}
+					pGen->pIn++;
+				}
 			}
 			if( !bTerminated && bStmtWantsSemi
 			 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal))
