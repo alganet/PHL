@@ -3842,8 +3842,22 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	 && !ExprSpreadAllowed(&(*pGen),pCur) ){
 		/* `echo ...$a`, `$x = ...$a`, `return ...$a`: a spread stands only where a
 		 * call's argument or an array literal's entry opens -- php's parser names
-		 * it anywhere else */
-		rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,0));
+		 * it anywhere else, after a comma eval()/empty() took none for first
+		 * (`empty($a, ...$b)`) */
+		SyToken *pBad = pCur,*pBack;
+		sxi32 iBack = 0;
+		for( pBack = &pCur[-1] ; pBack > (SyToken *)SySetBasePtr(pGen->pTokenSet) ; pBack-- ){
+			if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				iBack++;
+			}else if( (pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iBack-- == 0 ){
+				SyToken *pComma = (pBack->nType & PH7_TK_LPAREN) ? ExprConstructListRefused(pGen,&pBack[-1]) : 0;
+				if( pComma && pComma < pCur ){
+					pBad = pComma;
+				}
+				break;
+			}
+		}
+		rc = PH7_GenSyntaxError(pGen,pBad,pBad == pCur ? ExprNoNodeTail(pGen,pCur,0) : 0);
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
