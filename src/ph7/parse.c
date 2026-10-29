@@ -1294,6 +1294,10 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 				rc = SXERR_SYNTAX;
 				goto Synchronize;
 			}
+		}else if( ExprClosureParamsFail(pGen,pParams,pEnd) ){
+			/* (...and those a `)` closed: `function ( 1 ) ;` names the 1) */
+			rc = SXERR_SYNTAX;
+			goto Synchronize;
 		}
 		rc = PH7_GenSyntaxError(&(*pGen),pBad,pIn >= pEnd ? "\")\"" : "\"{\"");
 		if( rc != SXERR_ABORT ){
