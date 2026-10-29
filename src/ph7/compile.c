@@ -6340,13 +6340,21 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
  * refused that token (a group before it is php's error first). Answers 1 with
  * *pRc when it refused.
  */
+/* Does pTok end a name in a class header's `extends`/`implements` list, after
+ * which php's parser lists only the `{`? */
+static int GenStateTokEndsHeaderName(const SyToken *pTok)
+{
+	return (pTok->nType & PH7_TK_ID) && PH7_ReservedWordKind(pTok) == PH7_RSV_NONE
+		&& !(pTok->sData.nByte == sizeof("extends")-1 && SyStrnicmp(pTok->sData.zString,"extends",sizeof("extends")-1) == 0)
+		&& !(pTok->sData.nByte == sizeof("implements")-1 && SyStrnicmp(pTok->sData.zString,"implements",sizeof("implements")-1) == 0);
+}
 static int GenStateHeaderAttrStray(ph7_gen_state *pGen,SyToken *pName,SyToken *pBad,sxi32 *pRc)
 {
 	SyToken *p;
 	for( p = pName ; p < pGen->pEnd ; p++ ){
 		/* (right after the name php lists only the `{`, `extends` standing there) */
 		if( PH7_GenAttrStrayAt(pGen,p,p == pName ? "identifier"
-			: ((p->nType & PH7_TK_OCB) || p == &pName[1]) ? "\"{\"" : 0,pRc) ){
+			: ((p->nType & PH7_TK_OCB) || p == &pName[1] || GenStateTokEndsHeaderName(&p[-1])) ? "\"{\"" : 0,pRc) ){
 			return 1;
 		}
 		if( p == pBad || (p->nType & PH7_TK_OCB) ){
@@ -6385,7 +6393,8 @@ PH7_PRIVATE int PH7_GenAnonClassHeaderFails(ph7_gen_state *pGen,SyToken *pLast,S
 		/* `new class implements Q #[A] {`: a group in the header is php's error
 		 * at its `#[`, wanting the `{` in the brace's place (and right after the
 		 * `class` or its arguments), nothing it lists in between */
-		if( PH7_GenAttrStrayAt(pGen,p,((p->nType & PH7_TK_OCB) || p == &pLast[1]) ? "\"{\"" : 0,pRc) ){
+		if( PH7_GenAttrStrayAt(pGen,p,((p->nType & PH7_TK_OCB) || p == &pLast[1] || GenStateTokEndsHeaderName(&p[-1]))
+			? "\"{\"" : 0,pRc) ){
 			return 1;
 		}
 		if( p->nType & PH7_TK_OCB ){
