@@ -2577,6 +2577,15 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			 || GenStateForeachListValueOwed(pGen,&p[1],pAfter,"\"]\"",&rc) ){
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( pAfter < pStop && (pAfter->nType & (PH7_TK_CSB|PH7_TK_CCB)) && &p[1] < &pAfter[-1] ){
+				/* a closer crossing the head right after the list (`as [ $b $c ] ]`):
+				 * php's parser read the elements before its scanner met it */
+				rc = PH7_GenProbeListElements(&(*pGen),&p[1],&pAfter[-1],
+					PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,"\"]\"");
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 		}else{
 			if( PH7_ReservedWordKind(p) == PH7_RSV_NEW && &p[1] < pStop ){
 				/* `as new $k =>`: a `new` target is a call's result only once its
