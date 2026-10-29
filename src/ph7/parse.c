@@ -1967,6 +1967,11 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 				rc = PH7_GenSyntaxError(&(*pGen),p,0);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( pTail == 0 && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,p,zCloser,&rc) ){
+				/* `list ( list ( $b ) #[A] )`: the group stands where the element
+				 * ended */
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else if( (pPiece->nType & PH7_TK_AMPER) && &pPiece[1] < p
 		       && (pPiece[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece[1].pUserData) == PH7_TKWRD_LIST ){
 			/* `& list(...)`: a nested destructuring is no reference target */
@@ -8033,6 +8038,22 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 		 * token itself, named with what the context wants after an operand */
 		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
 		const char *zTail = ExprNoNodeTail(pGen,pTok,1);
+		if( pTok[-1].nType & PH7_TK_RPAREN ){
+			/* (a `list(...)` is a target only: its `=` was wanted there) */
+			const SyToken *pOpen;
+			sxi32 iDepth = 0;
+			for( pOpen = &pTok[-1] ; pOpen > pBase ; pOpen-- ){
+				if( pOpen->nType & PH7_TK_RPAREN ){
+					iDepth++;
+				}else if( (pOpen->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+					break;
+				}
+			}
+			if( iDepth == 0 && pOpen > pBase && (pOpen[-1].nType & PH7_TK_KEYWORD)
+			 && SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_LIST ){
+				zTail = "\"=\"";
+			}
+		}
 		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
 			"syntax error, unexpected token \"#[\"%s%s",zTail ? ", expecting " : "",zTail ? zTail : "");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
