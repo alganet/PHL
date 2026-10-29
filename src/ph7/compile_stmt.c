@@ -4216,6 +4216,46 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 	/* Jump the static keyword */
 	nLine = pGen->pIn->nLine;
 	pGen->pIn++;
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* An attribute group in a static declaration: keyed to `static` it wanted
+		 * a closure there (`#[A] static $s` names the `$s`); before a declarator
+		 * it stands where the variable was wanted, after a declarator's name
+		 * where its `=`, `,` or `;` was */
+		SyToken *p = pGen->pIn;
+		int bAfterComma = 0;
+		if( PH7_GenAttrKeyedTo(pGen,&pGen->pIn[-1]) ){
+			rc = PH7_GenSyntaxError(&(*pGen),p < pGen->pEnd ? p : 0,"\"function\" or \"fn\"");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			goto Synchronize;
+		}
+		while( p < pGen->pEnd ){
+			sxi32 nDepth = 0;
+			if( PH7_GenAttrStrayAt(pGen,p,bAfterComma ? "variable" : "\"::\"",&rc)
+			 || ( (p->nType & PH7_TK_DOLLAR) && &p[2] <= pGen->pEnd && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			   && PH7_GenAttrStrayAt(pGen,&p[2] < pGen->pEnd ? &p[2] : PH7_ExprTokenInStream(pGen,pGen->pEnd),"\",\" or \";\"",&rc) ) ){
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				goto Synchronize;
+			}
+			for( ; p < pGen->pEnd ; p++ ){
+				if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					nDepth++;
+				}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					nDepth--;
+				}else if( nDepth == 0 && (p->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) ){
+					break;
+				}
+			}
+			if( p >= pGen->pEnd || (p->nType & PH7_TK_COMMA) == 0 ){
+				break;
+			}
+			p++;
+			bAfterComma = 1;
+		}
+	}
 	/* Extract the enclosing function if any */
 	pBlock = pGen->pCurrent;
 	while( pBlock ){
