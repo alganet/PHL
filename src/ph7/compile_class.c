@@ -7814,6 +7814,13 @@ static int GenStateTraitUseHeadFails(ph7_gen_state *pGen,sxi32 *pRc)
 	SyToken *pNext;
 	const char *zWant = "\",\" or \";\" or \"{\"";
 	for(;;){
+		if( p < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,p,0,pRc) ){
+			/* `use #[A] T`: a trait's name was wanted where the group stands */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			return 1;
+		}
 		pNext = PH7_GenSkipHeaderName(p,pGen->pEnd);
 		if( pNext == 0 ){
 			zWant = 0;   /* no name where one belongs */
