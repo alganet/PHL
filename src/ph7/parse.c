@@ -7603,9 +7603,12 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 		/* `isset #[A] (`: the construct wants its `(` there; `exit` its operand */
 		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
 		sxu32 nKw = (sxu32)SX_PTR_TO_INT(pTok[-1].pUserData);
+		const char *zExitTail = (nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE)
+			? ExprNoNodeTail(pGen,pTok,1) : 0;   /* (a bare exit is an operand whole: `f(exit #[A])`) */
 		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
-			"syntax error, unexpected token \"#[\"%s",
-			(nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE) ? "" : ", expecting \"(\"");
+			"syntax error, unexpected token \"#[\"%s%s",
+			(nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE) ? (zExitTail ? ", expecting " : "") : ", expecting \"(\"",
+			zExitTail ? zExitTail : "");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( pTok > pBase && ( ((pTok[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pTok[-1]))
