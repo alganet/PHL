@@ -2647,6 +2647,16 @@ static sxi32 GenStateEmitExprCode(
 				&& (iLeftFlags & EXPR_FLAG_MEMBER_WRITE) ){
 				iLeftFlags &= ~EXPR_FLAG_MEMBER_WRITE;
 				iLeftFlags |= EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER;
+			}else if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_SUBSCRIPT
+				&& (iLeftFlags & (EXPR_FLAG_MEMBER_WRITE|EXPR_FLAG_LOAD_IDX_UNSET_BASE))
+				   == (EXPR_FLAG_MEMBER_WRITE|EXPR_FLAG_LOAD_IDX_UNSET_BASE)
+				&& pNode->pLeft && pNode->pLeft->pOp && pNode->pLeft->pOp->iOp == EXPR_OP_ARROW ){
+				/* `unset($a->b['x'])`: the property an unset()'s subscript reaches
+				 * through stays the unset container it was made above (bRefSrc 5),
+				 * not a write base -- php's UNSET fetch answers null for a
+				 * non-object there, where a write throws */
+				iLeftFlags &= ~EXPR_FLAG_MEMBER_WRITE;
+				iLeftFlags |= EXPR_FLAG_MEMBER_REFSRC|EXPR_FLAG_MEMBER_CONTAINER;
 			}
 			/* `++`/`--` mutate their operand in place — the operand is a write
 			 * lvalue exactly like a compound assign's (`$o->m[0]++` must tag the
