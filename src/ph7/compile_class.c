@@ -5062,7 +5062,10 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 			if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_NSSEP) ){
 				pTok++;
 			}
-			if( pTok >= pGen->pEnd || (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+			if( pTok >= pGen->pEnd || (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+			 || ( (pTok->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pTok) != PH7_RSV_NONE
+			   && PH7_ReservedWordKind(pTok) != PH7_RSV_STATIC ) ){
+				/* (a reserved word names no trait: `use const C = 1;`) */
 				rc = GenStateBodySyntaxError(pGen,pTok < pGen->pEnd ? pTok : 0,0);
 			}else{
 				sxu32 nNameLine = pTok->nLine;   /* php's line is the name list's */
