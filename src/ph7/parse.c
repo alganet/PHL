@@ -3708,7 +3708,12 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	if( !bAfterMemberOp && !iLastWasTerm && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 	 && (pCur[-1].nType & PH7_TK_COLON) && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
 	 && ExprSeenColonIsStray(pSeen,&pCur[-1]) ){
-		/* a stray `:` before the word is php's error first (`f() : function {`) */
+		/* a stray `:` before the word is php's error first (`f() : function {`),
+		 * after a body read before it (`fn ( , $x ) ) : array`) */
+		rc = SySetUsed(pSeen) > 0
+			? PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pSeen),(sxi32)SySetUsed(pSeen))
+			: SXRET_OK;
+		if( rc == SXRET_OK )
 		rc = PH7_GenSyntaxError(pGen,&pCur[-1],ExprNoNodeTail(pGen,&pCur[-1],ExprTokenEndsOperand(&pCur[-2])));
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
