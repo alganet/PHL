@@ -2078,7 +2078,14 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				/* `array(1 => )`: php names the token that SHOULD have started the value —
 				 * the next entry's ',' (`[1 => , 2]`), or the ')' or ']' closing the
 				 * literal — not the '=>' it just read. Passing 0 makes the helper reach
-				 * for the token past this entry's slice. */
+				 * for the token past this entry's slice. The key is read before it
+				 * (`[ "k" 2 => , 3 ]` is the `2`). */
+				const char *zClose = (pGen->pEnd && (pGen->pEnd->nType & PH7_TK_CSB))
+					? "\"]\"" : "\")\"";
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pKey,pCur,zClose);
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
