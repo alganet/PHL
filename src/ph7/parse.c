@@ -709,6 +709,12 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				sxi32 iAdj = ExprFirstAdjacentOperand(apNode,i,&bInQuesty);
 				const char *zAssignTail = 0;
 				sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),apNode,i,&zAssignTail);
+				if( iAssign < 0 ){
+					/* (...as are a by-ref source or a postfix step on no variable,
+					 * `a ++ $i :`) */
+					zAssignTail = ExprStrayCloser(pGen);
+					iAssign = ExprRefSourceRefusedBefore(&(*pGen),apNode,iAdj >= 0 ? iAdj : i,&zAssignTail);
+				}
 				if( iAssign >= 0 && (iAdj < 0 || iAssign < iAdj) ){
 					/* `FOO = : 1`: the write to a constant is refused first */
 					rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iAssign);
@@ -5369,8 +5375,11 @@ static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNo
 			}
 		}
 		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_INCR || pNode->pOp->iOp == EXPR_OP_DECR)
-		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode != PH7_CompileVariable
-		 && (apNode[iPrev]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0
+		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode
+		 && apNode[iPrev]->xCode != PH7_CompileVariable
+		 && ( apNode[iPrev]->xCode == PH7_CompileShortArray   /* (a `[...]` literal is a term) */
+		   || (apNode[iPrev]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB
+		                                       |PH7_TK_COMMA|PH7_TK_COLON|PH7_TK_SEMI)) == 0 )
 		 && (apNode[iPrev]->iFlags & EXPR_NODE_PARENS) == 0 ){
 			/* `a ++ $i`: a postfix step on a term that is no variable (a name, a
 			 * literal) is refused at the `++`, wanting what the operand at its
