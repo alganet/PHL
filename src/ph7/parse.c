@@ -5740,6 +5740,11 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 						 "variable or \"$\"");
 					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				 }
+				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && apNode[iLeft]->pOp == 0
+				  && apNode[iLeft]->xCode == PH7_CompileNumLiteral && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+					 /* `2 -> ;`: a number takes no member operator at all */
+					 return ExprRefuseDereference(pGen,pNode);
+				 }
 				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && !ExprNewOperandNotDereferencable(apNode,iLeft)
 				  && (iRight >= nToken || !NODE_ISTERM(iRight)
 				   || (pNode->pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0) ){
@@ -7164,6 +7169,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				 * name opens, and php's parser names the token in its place before
 				 * reading on (an operator with no object before it, `f( -> , 1)`, is
 				 * the error itself, named later) */
+				if( pPrev->pStart[-1].nType & PH7_TK_NUM ){
+					/* `2 -> 1`: a number takes no member operator, and php's parser
+					 * refuses the operator itself */
+					rc = PH7_GenSyntaxError(&(*pGen),pPrev->pStart,ExprNoNodeTail(pGen,pPrev->pStart,1));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( pPrev->pOp->iOp != EXPR_OP_DC && ExprFollowsNew(pGen,&pPrev->pStart[-1]) ){
 					/* ...but right after `new E`, no argument list written, php's
 					 * parser refuses the `->` itself (`new E ?-> "x"`), wanting what
