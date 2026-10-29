@@ -7510,6 +7510,23 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				  /* Link the node to the tree */
 				  pNode->pRight = apNode[iRight + 1];
 				  apNode[iRight + 1] =  apNode[iRight] = 0;
+				  if( pNode->pRight && pNode->pRight->pOp && pNode->pRight->pOp->iOp == EXPR_OP_QUESTY
+				   && (pNode->pRight->iFlags & EXPR_NODE_PARENS) == 0
+				   && !(pNode->pLeft == 0 && pNode->pRight->pLeft == 0) ){
+					  /* php's ternary is left-associative, and since 8.0 it refuses
+					   * to guess: `a ? b : c ? d : e` (its `(a ? b : c) ? d : e`, this
+					   * tree's `a ? b : (c ? d : e)`) is a compile error. Only a run of
+					   * `?:` alone is harmless: either grouping gives the same value. */
+					  const char *zShape = pNode->pLeft == 0
+						  ? "Unparenthesized `a ?: b ? c : d` is not supported. Use either `(a ?: b) ? c : d` or `a ?: (b ? c : d)`"
+						  : (pNode->pRight->pLeft == 0
+							  ? "Unparenthesized `a ? b : c ?: d` is not supported. Use either `(a ? b : c) ?: d` or `a ? b : (c ?: d)`"
+							  : "Unparenthesized `a ? b : c ? d : e` is not supported. Use either `(a ? b : c) ? d : e` or `a ? b : (c ? d : e)`");
+					  rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"%s",zShape);
+					  if( rc == SXERR_ABORT ){
+						  return SXERR_ABORT;
+					  }
+				  }
 			  }else{
 				  /* A `:` with no else expression: php's parse error on the token
 				   * past the `:`. */
