@@ -397,6 +397,7 @@ static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWo
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
 static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon);
+static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo);
 static int ExprSeenColonIsStray(SySet *pSeen,const SyToken *pColon);
 static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
@@ -3613,6 +3614,18 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		       && pCur[-1].pUserData
 		       && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
 		         || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
+			if( pSeen && SySetUsed(pSeen) > 0 ){
+				/* (a stray `:` before it was php's error first: `$y : ( $c ? =`) */
+				ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pSeen);
+				sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,(sxi32)SySetUsed(pSeen));
+				if( iColon >= 0 ){
+					SyToken *pColon = apSeen[iColon]->pStart;
+					rc = PH7_GenSyntaxError(pGen,pColon,ExprNoNodeTail(pGen,pColon,
+						pColon > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pColon[-1])));
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
@@ -7581,7 +7594,16 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 				sxi32 nSeen = (sxi32)SySetUsed(pExprNode);
 				sxi32 iAssign = ExprAssignToTermBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),nSeen,&zTail);
 				if( iAssign == nSeen - 1 ){
-					rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pExprNode),iAssign);
+					/* (a stray `:` before it was php's error first: `$y : ( 1 = 2 )`) */
+					ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+					sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,iAssign);
+					if( iColon >= 0 ){
+						SyToken *pColon = apSeen[iColon]->pStart;
+						rc = PH7_GenSyntaxError(&(*pGen),pColon,ExprNoNodeTail(pGen,pColon,
+							pColon > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pColon[-1])));
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+					rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAssign);
 					if( rc == SXRET_OK ){
 						rc = PH7_GenSyntaxError(&(*pGen),pNode->pStart,zTail);
 					}
