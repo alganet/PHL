@@ -397,6 +397,7 @@ static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi
 static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWord);
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
+static int ExprLevelIsLiteral(ph7_gen_state *pGen,const SyToken *pOpen);
 static int ExprTokenIsPostfixStep(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon);
 static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iTo);
@@ -3733,7 +3734,11 @@ static int ExprAmpOpensReference(ph7_gen_state *pGen,const SyToken *pAmp)
 	if( (pPrev->nType & PH7_TK_ARRAY_OP) && ExprArrowOpensFnBody(pBase,pPrev) ){
 		return 0;   /* `fn() => &$x`: an arrow function's body is no reference */
 	}
-	if( pPrev->nType & (PH7_TK_EQUAL|PH7_TK_ARRAY_OP|PH7_TK_OSB) ){
+	if( pPrev->nType & PH7_TK_OSB ){
+		/* (a literal's `[`, not a subscript's: `$r[& $a]` takes no reference) */
+		return ExprLevelIsLiteral(pGen,pPrev);
+	}
+	if( pPrev->nType & (PH7_TK_EQUAL|PH7_TK_ARRAY_OP) ){
 		return 1;
 	}
 	if( (pPrev->nType & PH7_TK_OP) && pPrev->pUserData
@@ -3754,7 +3759,7 @@ static int ExprAmpOpensReference(ph7_gen_state *pGen,const SyToken *pAmp)
 		}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 			if( iDepth-- == 0 ){
 				if( pBack->nType & PH7_TK_OSB ){
-					return 1;
+					return ExprLevelIsLiteral(pGen,pBack);
 				}
 				return (pBack->nType & PH7_TK_LPAREN) && pBack > pBase && (pBack[-1].nType & PH7_TK_KEYWORD)
 					&& ( SX_PTR_TO_INT(pBack[-1].pUserData) == PH7_TKWRD_ARRAY
