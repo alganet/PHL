@@ -3762,7 +3762,7 @@ static const ph7_trivia * GenStateAttrBefore(ph7_gen_state *pGen,SyToken *pTok)
 	}
 	return 0;
 }
-static sxi32 GenStateScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
+PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
 {
 	SyToken *pErr = 0;          /* the token php names; 0 = the end of the input */
 	const char *zExpect = 0;
@@ -3978,7 +3978,7 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 	sxi32 rc;
 	int bRefsSelf = 0;
 	pGen->pIn++; /* Jump '{' */
-	rc = GenStateScanHookList(&(*pGen),pGen->pIn,pGen->pEnd);
+	rc = PH7_GenScanHookList(&(*pGen),pGen->pIn,pGen->pEnd);
 	if( rc != SXRET_OK ){
 		return rc;
 	}

@@ -173,6 +173,38 @@ static sxi32 GenStatePromotionRefused(ph7_gen_state *pGen,sxu32 nLine,int bAbstr
 	return SXERR_SYNTAX;
 }
 /*
+ * Whether pTok, the first token of a parameter's hook list, opens none: php
+ * reads a hook's name (any identifier), its `&`, a member modifier (refused
+ * later, by the hook compiler) or an attribute there, or the list's `}`.
+ */
+static int GenStateHookListOpenRefused(ph7_gen_state *pGen,SyToken *pTok)
+{
+	static const char *azMod[] = { "final", "abstract", "public", "protected", "private", "static", "readonly" };
+	sxu32 n;
+	if( pTok->nType & (PH7_TK_AMPER|PH7_TK_CCB) ){
+		return 0;
+	}
+	if( (pTok->nType & PH7_TK_OP) && pTok->sData.nByte == 1 && pTok->sData.zString[0] == '&' ){
+		return 0;
+	}
+	if( PH7_GenAttrKeyedTo(pGen,pTok) ){
+		return 0;   /* `{ #[A] get` */
+	}
+	if( (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		return 1;
+	}
+	if( PH7_ReservedWordKind(pTok) == PH7_RSV_NONE ){
+		return 0;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(azMod) ; n++ ){
+		sxu32 nLen = (sxu32)SyStrlen(azMod[n]);
+		if( pTok->sData.nByte == nLen && SyStrnicmp(pTok->sData.zString,azMod[n],nLen) == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
  * The parameter list of pFunc. Its defaults compile before the function's own
  * block is entered, so the function they belong to is lent to the magic
  * constants (pSigFunc): `function f($x = __FUNCTION__)` is "f" in php.
@@ -645,6 +677,13 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				 * compiles it once it has minted the property; here it is only
 				 * delimited. */
 				SyToken *pClose;
+				if( &pIn[1] < pEnd && GenStateHookListOpenRefused(pGen,&pIn[1]) ){
+					/* `$a { , $b`: a hook list opens with a hook's name, its `&`, a
+					 * modifier or an attribute -- php's parser names anything else,
+					 * before any refusal of the promotion itself */
+					rc = PH7_GenSyntaxError(pGen,&pIn[1],"identifier");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( (sArg.iFlags & VM_FUNC_ARG_PROMOTED) == 0 && !bCtorCtx ){
 					if( !bPromoRefused ){
 						rc = GenStatePromotionRefused(pGen,pIn->nLine,bAbstractCtx);
@@ -659,8 +698,20 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				sArg.pHooks = pIn;
 				PH7_DelimitNestedTokens(&pIn[1],pEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
 				if( pClose >= pEnd ){
-					rc = PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,
-						"syntax error, unexpected end of file");
+					/* Nothing closes the list in the parameter's reach: php reads its
+					 * hooks until one refuses a token (`{ get , $b )`), and at the
+					 * input's end the scanner names the `{` */
+					SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+					rc = PH7_GenScanHookList(pGen,&pIn[1],pEnd);
+					if( rc == SXRET_OK || pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ){
+						if( rc == SXRET_OK ){
+							rc = PH7_GenSyntaxError(pGen,pEnd < &pBase[SySetUsed(pGen->pTokenSet)] ? pEnd : 0,0);
+						}
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+					rc = (pGen->bChunkAtEof && pGen->nChunkEofLine > pIn->nLine)
+						? PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,"Unclosed '{' on line %u",pIn->nLine)
+						: PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,"Unclosed '{'");
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				pIn = &pClose[1];
