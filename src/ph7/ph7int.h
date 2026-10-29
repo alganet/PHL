@@ -8770,6 +8770,7 @@ PH7_PRIVATE sxi32 PH7_VmFatalHalt(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmObIsShutdownCaller(const SyString *pName);
 PH7_PRIVATE sxi32 VmRecursionFatal(ph7_vm *pVm);
 PH7_PRIVATE int VmValueIsLossyToInt(ph7_value *pVal);
+PH7_PRIVATE int PH7_VmExitStatusOf(ph7_value *pVal,sxi32 *piStatus);
 PH7_PRIVATE sxi32 VmRejectFloatOperand(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE sxi32 VmThrowArgNotPassed(ph7_vm *pVm,ph7_class *pOwnerClass,SyString *pFuncName, ph7_vm_func *pCallee,sxu32 nArg,SyString *pArgName);
 PH7_PRIVATE sxi32 VmThrowBuiltinError(ph7_vm *pVm,const char *zClass,sxu32 nClass,SyBlob *pMsg);

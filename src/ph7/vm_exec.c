@@ -2849,9 +2849,13 @@ case PH7_OP_HALT:
 				VmTrackOutput(pVm, SyBlobLength(&pTos->sBlob));
 				xCons(SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob),pUser);
 			}
-		}else if(pTos->iFlags & MEMOBJ_INT ){
-			/* Record exit status */
-			pVm->iExitStatus = (sxi32)pTos->x.iVal;
+		}else{
+			/* Record exit status (a bool and an integral float coerce, as
+			 * php's `string|int $status` does) */
+			sxi32 iStatus;
+			if( PH7_VmExitStatusOf(pTos,&iStatus) ){
+				pVm->iExitStatus = iStatus;
+			}
 		}
 		VmPopOperand(&pTos,1);
 	}else if( sState.pLastRef ){

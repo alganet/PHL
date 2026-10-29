@@ -1441,19 +1441,39 @@ PH7_PRIVATE int vm_builtin_print(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * Return
  *  NULL
  */
+/*
+ * The exit status a non-string `exit()` operand gives (php's `string|int
+ * $status`, coerced): an int as it is, a bool as 0 or 1, a float that loses
+ * nothing as its int. Answers 0 for an operand that sets none (left as it was).
+ */
+PH7_PRIVATE int PH7_VmExitStatusOf(ph7_value *pVal,sxi32 *piStatus)
+{
+	if( pVal->iFlags & MEMOBJ_INT ){
+		*piStatus = (sxi32)pVal->x.iVal;
+		return 1;
+	}
+	if( pVal->iFlags & MEMOBJ_BOOL ){
+		*piStatus = pVal->x.iVal ? 1 : 0;
+		return 1;
+	}
+	if( (pVal->iFlags & MEMOBJ_REAL) && !VmValueIsLossyToInt(pVal) ){
+		*piStatus = (sxi32)(sxi64)pVal->rVal;
+		return 1;
+	}
+	return 0;
+}
 PH7_PRIVATE int vm_builtin_exit(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	if( nArg > 0 ){
+		sxi32 iExitStatus;
 		if( ph7_value_is_string(apArg[0]) ){
 			const char *zData;
 			int iLen = 0;
 			/* Print exit message */
 			zData = ph7_value_to_string(apArg[0],&iLen);
 			ph7_context_output(pCtx,zData,iLen);
-		}else if(ph7_value_is_int(apArg[0]) ){
-			sxi32 iExitStatus;
+		}else if( PH7_VmExitStatusOf(apArg[0],&iExitStatus) ){
 			/* Record exit status code */
-			iExitStatus = ph7_value_to_int(apArg[0]);
 			pCtx->pVm->iExitStatus = iExitStatus;
 		}
 	}
