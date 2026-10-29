@@ -3564,6 +3564,17 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 	pTmp = pGen->pEnd;
 	nExpr = 0;
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pTmp,&pNext) ){
+		if( pGen->pIn < pNext && SySetUsed(&pGen->aTrivia) > 0 ){
+			/* `global $g #[A] ;`, `global $g , #[A] $h`: a group stands where a
+			 * variable, or the list's `,` or `;`, was wanted */
+			SyToken *pAfter = pNext < pTmp ? pNext : PH7_ExprTokenInStream(pGen,pTmp);
+			if( PH7_GenAttrStrayAt(pGen,pGen->pIn,"variable or \"$\"",&rc)
+			 || (pAfter && PH7_GenAttrStrayAt(pGen,pAfter,"\",\" or \";\"",&rc)) ){
+				pGen->pEnd = pTmp;
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
 		if( pGen->pIn < pNext ){
 			pGen->pEnd = pNext;
 			if( (pGen->pIn->nType & PH7_TK_DOLLAR) == 0 ){
