@@ -2918,6 +2918,12 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_ELLIPSIS) && &pCur[1] < pStreamEnd
+		 && (pCur[1].nType & PH7_TK_COMMA) && (pCur[-1].nType & (PH7_TK_COMMA|PH7_TK_OSB|PH7_TK_LPAREN)) ){
+			/* `[ 1 , ... , 2`: a spread of nothing, and php names the comma */
+			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_ELLIPSIS)
 		 && (ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & (PH7_TK_CSB|PH7_TK_RPAREN))) ){
 			/* `[ $b ... ;`: after an element a `...` spreads nothing, and php
