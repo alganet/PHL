@@ -5163,7 +5163,7 @@ PH7_PRIVATE sxi32 PH7_ExprProbeBodiesBefore(ph7_gen_state *pGen,ph7_expr_node **
 		   || apNode[j]->xCode == PH7_CompileShortArray || apNode[j]->xCode == PH7_CompileArray )
 		 /* (one a stray closer cut short is the scanner's crossing to name:
 		  * `match ($y) { 1 ) , 2 => 3 }`) */
-		 && !(apNode[j]->pEnd > apNode[j]->pStart
+		 && !(apNode[j]->xCode != PH7_CompileAnnonClass && apNode[j]->pEnd > apNode[j]->pStart
 		      && PH7_ExprSpanCrossesBrackets(apNode[j]->pStart,&apNode[j]->pEnd[-1])) ){
 			/* (an arrow function's body runs to the clause's end at the
 			 * expression's own level: `echo fn() => a $n )` wants the echo's
