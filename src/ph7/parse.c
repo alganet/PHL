@@ -2921,7 +2921,49 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	}else if( pMember ){
 		rc = PH7_GenSyntaxError(pGen,pMember,ExprNoNodeTail(pGen,pMember,0));
 	}else if( pBad ){
-		rc = PH7_GenUnmatchedCloser(pGen,pBad);
+		/* (in a `list(`/`array(` literal around the bracket, the elements before
+		 * it are read first, and an `=>` with no key ends that: `list ( , => [ )`
+		 * names the `=>`) */
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		SyToken *pEnc = 0,*pScan;
+		sxi32 iDepth = 0;
+		rc = SXRET_OK;
+		for( pScan = &pOpen[-1] ; pScan > pBase ; pScan-- ){
+			if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				iDepth++;
+			}else if( (pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
+				pEnc = pScan;
+				break;
+			}
+		}
+		if( pEnc && (pEnc->nType & PH7_TK_LPAREN) && (pEnc[-1].nType & PH7_TK_KEYWORD)
+		 && ( SX_PTR_TO_INT(pEnc[-1].pUserData) == PH7_TKWRD_LIST
+		   || SX_PTR_TO_INT(pEnc[-1].pUserData) == PH7_TKWRD_ARRAY ) ){
+			SyToken *pKeyless = 0;
+			iDepth = 0;
+			for( pScan = &pEnc[1] ; pScan < pOpen ; pScan++ ){
+				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					iDepth--;
+				}else if( iDepth == 0 && (pScan->nType & PH7_TK_ARRAY_OP)
+				       && (pScan[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+					pKeyless = pScan;
+					break;
+				}
+			}
+			if( pKeyless ){
+				rc = &pEnc[1] < pKeyless ? PH7_GenProbeListElements(pGen,&pEnc[1],pKeyless,
+					PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\")\"") : SXRET_OK;
+				if( rc == SXRET_OK ){
+					rc = PH7_GenSyntaxError(pGen,pKeyless,"\")\"");
+				}
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		if( rc == SXRET_OK ){
+			rc = PH7_GenUnmatchedCloser(pGen,pBad);
+		}
 	}else if( pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
 		/* The parser met the statement's `;` or a `{` inside the literal: php
 		 * names it, expecting the innermost list's closer once an element (or
