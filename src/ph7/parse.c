@@ -5319,7 +5319,9 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 		if( (apNode[iCur]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB))
 		 && apNode[iCur]->pLeft == 0 ){
 			if( (apNode[iCur]->pStart->nType & PH7_TK_RPAREN) && iCur > 0 && apNode[iCur-1]
-			 && (apNode[iCur-1]->pStart->nType & PH7_TK_LPAREN) && apNode[iCur-1]->pOp == 0 ){
+			 && (apNode[iCur-1]->pStart->nType & PH7_TK_LPAREN) && apNode[iCur-1]->pOp == 0
+			 && !(iCur >= 2 && apNode[iCur-2] && ExprTokenEndsOperand(&apNode[iCur-1]->pStart[-1])) ){
+				/* (a call's `( )`, its operator not marked yet, is no group) */
 				/* `() f`: an empty group is php's error at its `)`, met first (the
 				 * paren pass names it) */
 				return -1;
@@ -7168,6 +7170,17 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					 * the context does after a whole expression */
 					rc = PH7_GenSyntaxError(&(*pGen),pPrev->pStart,ExprNoNodeTail(pGen,pPrev->pStart,1));
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+				{
+					/* ...after two operands side by side ahead of it (`b ( ) c ?-> ??`),
+					 * which php's parser met first */
+					ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+					int bInQuesty;
+					sxi32 iAdj = ExprFirstAdjacentOperand(apSeen,(sxi32)SySetUsed(pExprNode),&bInQuesty);
+					if( iAdj >= 0 ){
+						rc = PH7_GenSyntaxError(&(*pGen),apSeen[iAdj]->pStart,bInQuesty ? 0 : ExprStrayCloser(pGen));
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,pPrev->pOp->iOp != EXPR_OP_DC
 					? "identifier or variable or \"{\" or \"$\""
