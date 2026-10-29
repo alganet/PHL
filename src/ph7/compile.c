@@ -8251,6 +8251,11 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 		                       || ((iSplit & PH7_PROBE_SPLIT_ARROW) && (p->nType & PH7_TK_ARRAY_OP)) ) ){
 			bSplit = 1;
 		}
+		if( bSplit && (p->nType & PH7_TK_ARRAY_OP) && pPiece == p && p > pFrom && (p[-1].nType & PH7_TK_ARRAY_OP) ){
+			/* `"b" => => $y`: a value owed between two arrows, and php names the
+			 * second wanting nothing */
+			return PH7_GenSyntaxError(&(*pGen),p,0);
+		}
 		if( bSplit || &p[1] == pUpTo ){
 			SyToken *pPieceEnd = bSplit ? p : &p[1];
 			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] < pPieceEnd

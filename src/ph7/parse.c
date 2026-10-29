@@ -2702,7 +2702,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				if( aPair[nNest-1] & 2 ){
 					aPair[nNest-1] &= ~2;
 				}else if( aPair[nNest-1] & 1 ){
-					rc = PH7_GenSyntaxError(pGen,pCur,aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
+					/* (wanting nothing right after the first: `"b" => =>`) */
+					rc = PH7_GenSyntaxError(pGen,pCur,!ExprTokenEndsOperand(&pCur[-1]) ? 0
+						: aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}else{
 					aPair[nNest-1] |= 1;
