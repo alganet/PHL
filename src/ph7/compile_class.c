@@ -3951,7 +3951,8 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 		if( pIn < pEnd && (pIn->nType & PH7_TK_AMPER) ){
 			pIn++;
 		}
-		if( pIn >= pEnd || (pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		if( pIn >= pEnd || (pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+		 || PH7_ReservedWordKind(pIn) != PH7_RSV_NONE ){   /* (a hook's name is no reserved word) */
 			pErr = pIn;
 			zExpect = "identifier";
 			goto Syntax;
