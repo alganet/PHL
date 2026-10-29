@@ -6921,7 +6921,21 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			if( pPrev && (pGen->pIn->nType & PH7_TK_COMMA)
 			 && ExprCommaInSubscript(pGen,pGen->pIn,((ph7_expr_node **)SySetBasePtr(pExprNode))[0]->pStart) ){
 				/* `$b[$a, 1]`: a subscript holds one expression, and php's parser
-				 * names the comma, wanting the `]` */
+				 * names the comma, wanting the `]` -- once a literal before it has
+				 * been read (`[ $c = ] [ 1 , 2 ]` is the `]` in the literal) */
+				ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pExprNode);
+				sxu32 nSeen;
+				for( nSeen = 0 ; nSeen < SySetUsed(pExprNode) ; ++nSeen ){
+					ph7_expr_node *pLit = apSeen[nSeen];
+					if( pLit && pLit->pOp == 0 && pLit->xCode == PH7_CompileShortArray
+					 && (pLit->pStart->nType & PH7_TK_OSB) && &pLit->pStart[1] < &pLit->pEnd[-1] ){
+						rc = PH7_GenProbeListElements(&(*pGen),&pLit->pStart[1],&pLit->pEnd[-1],
+							PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,"\"]\"");
+						if( rc != SXRET_OK ){
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"]\"");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
