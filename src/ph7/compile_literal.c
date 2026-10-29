@@ -2037,6 +2037,17 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				}
 				return SXRET_OK;
 			}
+			if( pKey->nType & PH7_TK_ELLIPSIS ){
+				/* `[ ... $b => 2 ]`: a spread is a whole element, no key -- php names
+				 * the `=>` wanting the literal's closer, once the operand has read */
+				const char *zClose = (pGen->pEnd && (pGen->pEnd->nType & PH7_TK_CSB))
+					? "\"]\"" : "\")\"";
+				rc = &pKey[1] < pCur ? PH7_GenProbeExprSyntax(&(*pGen),&pKey[1],pCur,zClose) : SXRET_OK;
+				if( rc == SXRET_OK ){
+					rc = PH7_GenSyntaxError(&(*pGen),pCur,&pKey[1] < pCur ? zClose : 0);
+				}
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( &pCur[1] >= pGen->pIn ){
 				/* `array(1 => )`: php names the token that SHOULD have started the value —
 				 * the next entry's ',' (`[1 => , 2]`), or the ')' or ']' closing the
