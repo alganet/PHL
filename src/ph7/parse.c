@@ -406,6 +406,7 @@ static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen);
+static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -2463,6 +2464,18 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		rc = PH7_GenSyntaxError(pGen,pOpen,(pOpen[-1].sData.nByte == 2 && pOpen[-1].sData.zString[0] == ':')
 			? 0 : "identifier or variable or \"{\" or \"$\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pGen->pTokenSet && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && (pOpen->nType & PH7_TK_LPAREN) && (pOpen[-1].nType & PH7_TK_KEYWORD)
+	 && SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_LIST ){
+		/* `list ( $a , list ;`: a nested `list` with no `(` after it wants one,
+		 * named before the end the statement's `;` cut the list short at */
+		SyToken *pTo;
+		for( pTo = &pOpen[1] ; pTo < pStreamEnd && (pTo->nType & PH7_TK_SEMI) == 0 ; pTo++ ){}
+		rc = ExprBareNestedList(&(*pGen),&pOpen[1],pTo < pStreamEnd ? &pTo[1] : pTo);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
 	}
 	aNest[0] = (pOpen->nType & PH7_TK_LPAREN) ? '(' : '[';
 	aNestLine[0] = pOpen->nLine;
