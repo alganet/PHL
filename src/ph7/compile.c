@@ -7384,8 +7384,9 @@ PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok)
  * -- has its body delimited inside ONE token stream, and php's grammar runs
  * through the `?>` as if it were a `;` and the text after it as an echo
  * statement. Append the chunks that follow to this one's stream, each `?>` as
- * a `;` and each run of text as an inline-text token, until the braces close
- * (or the file ends). Only before any pointer into the set is taken: it grows.
+ * a `;` and each run of text as an inline-text token, until the brackets close
+ * (or the file ends) -- a `(` or `[` left open too, where that `;` is php's
+ * error. Only before any pointer into the set is taken: it grows.
  */
 PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,const SyToken *pChunk)
 {
@@ -7394,9 +7395,9 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 	sxu32 n;
 	for( n = 0 ; n < SySetUsed(pTokenSet) ; n++ ){
 		pTok = &((SyToken *)SySetBasePtr(pTokenSet))[n];
-		if( pTok->nType & PH7_TK_OCB ){
+		if( pTok->nType & (PH7_TK_OCB|PH7_TK_LPAREN|PH7_TK_OSB) ){
 			nNet++;
-		}else if( pTok->nType & PH7_TK_CCB ){
+		}else if( pTok->nType & (PH7_TK_CCB|PH7_TK_RPAREN|PH7_TK_CSB) ){
 			nNet--;
 		}
 	}
@@ -7444,9 +7445,9 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 		}
 		for( n = nBase ; n < SySetUsed(pTokenSet) ; n++ ){
 			pTok = &((SyToken *)SySetBasePtr(pTokenSet))[n];
-			if( pTok->nType & PH7_TK_OCB ){
+			if( pTok->nType & (PH7_TK_OCB|PH7_TK_LPAREN|PH7_TK_OSB) ){
 				nNet++;
-			}else if( pTok->nType & PH7_TK_CCB ){
+			}else if( pTok->nType & (PH7_TK_CCB|PH7_TK_RPAREN|PH7_TK_CSB) ){
 				nNet--;
 			}
 		}
