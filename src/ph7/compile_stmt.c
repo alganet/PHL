@@ -3983,10 +3983,25 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	/* `yield from <iterable>` — generator delegation (PHP 7.0). 'from' is a
 	 * contextual identifier, not a keyword; a variable named $from lexes as
 	 * PH7_TK_DOLLAR, never PH7_TK_ID, so `yield $from` cannot match here. */
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn)
+	 && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_FUNC && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_STATIC ){
+		/* `yield #[A] from`, `yield from #[A] h`: a group opens the operand, and
+		 * only a closure does that -- php names the token after it (the `from`
+		 * too: with a group between them, `yield from` is no single token) */
+		rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_ID)
 		&& pGen->pIn->sData.nByte == 4
 		&& SyStrnicmp(pGen->pIn->sData.zString, "from", 4) == 0 ){
 		pGen->pIn++; /* Skip 'from' */
+		if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn)
+		 && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_FUNC && PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_STATIC ){
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( (iValFlags & EXPR_FLAG_RETURN_REF) && pGen->pIn < pGen->pEnd ){
 			/* php refuses the delegation in a by-reference generator before it
 			 * compiles the operand (`yield from [ , 3 ]` is this, not the empty
