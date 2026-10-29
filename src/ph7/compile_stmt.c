@@ -5499,6 +5499,25 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 				sxu32 nOut = nIn == PH7_TK_LPAREN ? PH7_TK_RPAREN : PH7_TK_CSB;
 				PH7_DelimitNestedTokens(&p[1],pEnd,nIn,nOut,&pClose);
 				if( pClose >= pEnd ){
+					/* Nothing closes it: the value is php's expression to read as
+					 * far as its scanner and parser go together -- a crossing closer
+					 * (`declare(a = [1 );`), a `;` the innermost bracket refuses
+					 * (`[f(1 ;`), the input's end */
+					SyToken *pCut = pVal;
+					sxi32 rc, nBr = 0;
+					for( ; pCut < pEnd ; pCut++ ){
+						if( pCut->nType & PH7_TK_OCB ){
+							nBr++;
+						}else if( (pCut->nType & PH7_TK_CCB) && nBr > 0 ){
+							nBr--;
+						}else if( nBr == 0 && (pCut->nType & PH7_TK_SEMI) ){
+							break;
+						}
+					}
+					rc = PH7_GenProbeExprSyntax(&(*pGen),pVal,pCut,0);
+					if( rc != SXRET_OK ){
+						return DECLARE_REFUSED(rc);
+					}
 					return DECLARE_UNCLOSED(p->nLine);
 				}
 				{
