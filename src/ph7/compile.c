@@ -3762,9 +3762,19 @@ static sxi32 GenStateEmitExprCode(
  * pArgs->p3 may arrive non-NULL — the callee's own namespace qualification builds the
  * VmCallArgMap first now — and every allocation site below reuses it.
  */
-/* Does the member chain ending in pNode go through a nullsafe `?->` anywhere? */
+/*
+ * Does the member chain of the first-class callable whose callee is pNode go
+ * through a nullsafe `?->`? php asks a METHOD's object only: a static callee
+ * (`$a?->b::f(...)`) is no short-circuited chain, and a class constant ends one
+ * (`$a?->b::C->g(...)`); a static call or a static property inside it does not
+ * (`$a?->b::f()->g(...)`, `$a?->b::$c->f(...)`).
+ */
 static int GenStateChainHasNullsafe(ph7_expr_node *pNode)
 {
+	int bInCall = 0;   /* pNode is the callee of the call node just walked */
+	if( pNode && pNode->pOp && pNode->pOp->iOp == EXPR_OP_DC ){
+		return 0;
+	}
 	while( pNode && pNode->pOp ){
 		if( pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW ){
 			return 1;
@@ -3773,6 +3783,11 @@ static int GenStateChainHasNullsafe(ph7_expr_node *pNode)
 		 && pNode->pOp->iOp != EXPR_OP_FUNC_CALL && pNode->pOp->iOp != EXPR_OP_SUBSCRIPT ){
 			return 0;
 		}
+		if( pNode->pOp->iOp == EXPR_OP_DC && !bInCall
+		 && !(pNode->pRight && pNode->pRight->pOp == 0 && pNode->pRight->xCode == PH7_CompileVariable) ){
+			return 0;   /* a class constant */
+		}
+		bInCall = pNode->pOp->iOp == EXPR_OP_FUNC_CALL;
 		pNode = pNode->pLeft;
 	}
 	return 0;
