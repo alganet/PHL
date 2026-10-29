@@ -1827,6 +1827,12 @@ static sxi32 ExprProbeListTargets(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pU
 				rc = PH7_GenSyntaxError(&(*pGen),pTail,zCloser);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
+			if( pTail && &pTail[1] == p ){
+				/* `list ( , $b ) = )`: an assignment to the nested level with
+				 * nothing after its `=` -- php names what stands there */
+				rc = PH7_GenSyntaxError(&(*pGen),p,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 		}else if( (pPiece->nType & PH7_TK_AMPER) && &pPiece[1] < p
 		       && (pPiece[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPiece[1].pUserData) == PH7_TKWRD_LIST ){
 			/* `& list(...)`: a nested destructuring is no reference target */
