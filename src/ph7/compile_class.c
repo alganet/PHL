@@ -6161,7 +6161,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 			 * the parse refused has said so already) */
 			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
 		}else if( rc == SXRET_OK
-		 && (pGen->nErr < 1 || (bRefused && pGen->bFatalHeld && pGen->nErr == 1))
+		 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal))
 		 && ( (pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0)
 		   || (pGen->pIn >= pGen->pEnd && GenStateMemberErrorToken(pGen)
 		    && (GenStateMemberErrorToken(pGen)->nType & PH7_TK_SEMI) == 0) ) ){
