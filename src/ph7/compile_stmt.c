@@ -2423,6 +2423,41 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			zTail = "\"=>\" or \")\"";
 			bKeyList |= (nPart == 2 && i == 0);
 		}else if( (p->nType & PH7_TK_OSB) && GenStateForeachVarEnd(p,pStop) == p ){
+			{
+				/* A short list nothing closes before the head's `)` (`as [ $b , $c )`):
+				 * php's scanner refuses that `)`, once its parser has read the
+				 * elements before it */
+				SyToken *q;
+				char aNest[32];
+				sxi32 nNest = 0;
+				for( q = p ; q < pStop && nNest >= 0 ; q++ ){
+					if( q->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						if( nNest >= (sxi32)sizeof(aNest) ){
+							break;
+						}
+						aNest[nNest++] = (q->nType & PH7_TK_LPAREN) ? '(' : ((q->nType & PH7_TK_OSB) ? '[' : '{');
+					}else if( q->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						char cClose = (q->nType & PH7_TK_RPAREN) ? ')' : ((q->nType & PH7_TK_CSB) ? ']' : '}');
+						char cWant = aNest[nNest-1] == '(' ? ')' : (aNest[nNest-1] == '[' ? ']' : '}');
+						if( cClose != cWant ){
+							break;   /* a crossing inside: the probe below names what it should */
+						}
+						if( --nNest == 0 ){
+							break;
+						}
+					}
+				}
+				if( q >= pStop && nNest > 0 && pStop < pGen->pEnd && (pStop->nType & PH7_TK_RPAREN) ){
+					rc = &p[1] < pStop ? PH7_GenProbeListElements(&(*pGen),&p[1],pStop,
+						PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,"\"]\"") : SXRET_OK;
+					if( rc == SXRET_OK ){
+						rc = (aNest[nNest-1] == '[' && p->nLine != pStop->nLine && nNest == 1)
+							? PH7_GenCompileError(pGen,E_PARSE,pStop->nLine,"Unclosed '[' on line %u does not match ')'",p->nLine)
+							: PH7_GenCompileError(pGen,E_PARSE,pStop->nLine,"Unclosed '%c' does not match ')'",aNest[nNest-1]);
+					}
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			pAfter = GenStateSkipBalanced(p,pStop);
 			bKeyList |= (nPart == 2 && i == 0);
 		}else{
