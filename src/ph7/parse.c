@@ -5766,6 +5766,13 @@ static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNo
 				return iTo;
 			}
 		}
+		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_INCR || pNode->pOp->iOp == EXPR_OP_DECR)
+		 && iPrev >= 1 && apNode[iPrev]->pOp
+		 && (apNode[iPrev]->pOp->iOp == EXPR_OP_INCR || apNode[iPrev]->pOp->iOp == EXPR_OP_DECR)
+		 && apNode[iPrev-1] && apNode[iPrev-1]->pOp == 0 && apNode[iPrev-1]->xCode == PH7_CompileVariable ){
+			/* `$i ++ ++ 3`: an increment's result is no variable to step again */
+			return j;
+		}
 		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_DC || pNode->pOp->iOp == EXPR_OP_ARROW
 		                || pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW)
 		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode == PH7_CompileNumLiteral
@@ -6677,6 +6684,20 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 						  * an expression (`f(++$j--)`: the `)`) */
 						 rc = PH7_GenSyntaxError(pGen,apNode[iLeft]->pStart,ExprNoNodeTail(pGen,apNode[iLeft]->pStart,1));
 						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
+					 {
+						 /* `$i ++ ++ 3`: right after a postfix step this one is a step of
+						  * its own over an increment's result, php's error at it, wanting
+						  * what follows a whole expression */
+						 sxi32 iBefore = iCur - 1;
+						 while( iBefore >= 0 && apNode[iBefore] == 0 ){
+							 iBefore--;
+						 }
+						 if( iBefore >= 0 && apNode[iBefore]->pOp && apNode[iBefore]->pLeft
+						  && (apNode[iBefore]->pOp->iOp == EXPR_OP_INCR || apNode[iBefore]->pOp->iOp == EXPR_OP_DECR) ){
+							 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,1));
+							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						 }
 					 }
 					 return PH7_ExprOperandNotAVariable(pGen,apNode[iLeft]);
 			 }
