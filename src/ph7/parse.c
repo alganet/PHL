@@ -3713,7 +3713,11 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 						}
 					}
 					if( pSemi < pGen->pEnd ){
-						rc = PH7_GenSyntaxError(pGen,pSemi,0);
+						/* ...once what stands before it has read (`${ x = ;` is the `=`) */
+						rc = pSemi > pNameStart ? PH7_GenProbeExprSyntax(&(*pGen),pNameStart,pSemi,0) : SXRET_OK;
+						if( rc == SXRET_OK ){
+							rc = PH7_GenSyntaxError(pGen,pSemi,0);
+						}
 						SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					}
