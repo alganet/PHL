@@ -662,13 +662,17 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 							SyBlobNullAppend(&sMsg);
 							rc = PH7_GenCompileError(&(*pGen),E_ERROR,sArg.nLine,"%s",(const char *)SyBlobData(&sMsg));
 							SyBlobRelease(&sMsg);
-							if( rc == SXERR_ABORT || !pGen->bFatalHeld ){
+							if( rc == SXERR_ABORT || (!pGen->bFatalHeld && pGen->nParseOnly == 0) ){
 								PH7_MemObjRelease(&sVal);
 								return SXERR_ABORT;
 							}
 							/* php compiles the file once it has parsed: the refusal is held
-							 * and the parse reads on, a syntax error after it speaking instead */
-							pGen->bFatalArmed = 1;
+							 * and the parse reads on, a syntax error after it speaking instead
+							 * (a parse-only probe never raised it: it reads on as well, where
+							 * an abort ended its caller in silence) */
+							if( pGen->bFatalHeld ){
+								pGen->bFatalArmed = 1;
+							}
 						}else{
 							SyBlobRelease(&sMsg);
 						}
@@ -728,10 +732,19 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 							sCls = ((ph7_class *)pFunc->pUserData)->sDisp;
 							zSep = "::";
 						}
-						PH7_GenCompileError(&(*pGen),E_ERROR,pIn->nLine,
+						if( PH7_GenCompileError(&(*pGen),E_ERROR,pIn->nLine,
 							"%z%s%z(): Cannot use null as the default for non-nullable parameter $%z; write the explicit ?T type instead",
-							&sCls,zSep,&pFunc->sName,&sArg.sName);
-						return SXERR_ABORT;
+							&sCls,zSep,&pFunc->sName,&sArg.sName) == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+						/* A compile refusal, raised once the file has parsed: the
+						 * declaration is read on (as nullable), and a syntax error
+						 * further on is the answer -- aborting here also ended a
+						 * parse-only probe's caller in silence, with nothing said */
+						if( pGen->bFatalHeld ){
+							pGen->bFatalArmed = 1;
+						}
+						sArg.iFlags |= VM_FUNC_ARG_NULLABLE;
 					}
 				}
 				/* Point beyond the default value */
