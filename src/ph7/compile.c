@@ -8288,6 +8288,12 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 		                       || ((iSplit & PH7_PROBE_SPLIT_ARROW) && (p->nType & PH7_TK_ARRAY_OP)) ) ){
 			bSplit = 1;
 		}
+		if( bSplit && (p->nType & PH7_TK_COMMA) && p == pFrom
+		 && (iSplit & (PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS)) == 0 ){
+			/* `isset ( , $b`: an argument list opening on a comma (a list() and a
+			 * literal may hold an empty element; a call's list may not) */
+			return PH7_GenSyntaxError(&(*pGen),p,0);
+		}
 		if( bSplit && (p->nType & PH7_TK_ARRAY_OP) && pPiece == p && p > pFrom && (p[-1].nType & PH7_TK_ARRAY_OP) ){
 			/* `"b" => => $y`: a value owed between two arrows, and php names the
 			 * second wanting nothing */

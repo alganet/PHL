@@ -530,6 +530,30 @@ static sxi32 ExprCloserRefused(ph7_gen_state *pGen,SyToken *pCloser)
 			break;
 		}
 	}
+	{
+		/* `isset ( , $b [ 0 )`: a call's or a construct's list opening on a comma,
+		 * anywhere among the brackets still open, is php's error at it */
+		SyToken *pOuter, *pComma = 0;
+		sxi32 iOut = 0;
+		for( pOuter = &pCloser[-1] ; pOuter > pBase && (pOuter->nType & (PH7_TK_SEMI)) == 0 ; pOuter-- ){
+			if( pOuter->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				iOut++;
+			}else if( (pOuter->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iOut-- == 0 ){
+				iOut = 0;   /* (an unclosed one: look past it too) */
+				if( (pOuter->nType & PH7_TK_LPAREN) && (pOuter[1].nType & PH7_TK_COMMA)
+				 && ( (ExprTokenEndsOperand(&pOuter[-1]) && (pOuter[-1].nType & PH7_TK_KEYWORD) == 0)
+				   || ( (pOuter[-1].nType & PH7_TK_KEYWORD)
+				     && ( SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_UNSET
+				       || SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_EMPTY ) ) ) ){
+					pComma = &pOuter[1];
+				}
+			}
+		}
+		if( pComma ){
+			rc = PH7_GenSyntaxError(&(*pGen),pComma,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( pOpen > pBase && &pOpen[1] < pCloser
 	 && ( ((pOpen->nType & PH7_TK_LPAREN) && ExprTokenEndsOperand(&pOpen[-1]) && (pOpen[-1].nType & PH7_TK_KEYWORD) == 0)
 	   || ((pOpen->nType & PH7_TK_OSB) && ExprLevelIsLiteral(pGen,pOpen)) ) ){
