@@ -6888,7 +6888,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					break;
 				}
 			}else if( !bTerminated && bStmtWantsSemi && pGen->pIn > pStmtStart
-			 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == 1))
+			 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal))
 			 && GenStateBlockCloserAhead(&(*pGen)) ){
 				if( pGen->bFatalHeld ){
 					/* php had not got as far as compiling (`{ break }` outside a
