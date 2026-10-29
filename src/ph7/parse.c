@@ -2587,6 +2587,27 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			rc = PH7_GenSyntaxError(pGen,&pCur[1],0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( aNest[nNest-1] == '(' && (pCur->nType & PH7_TK_COMMA)
+		 && ( ((pCur[-1].nType & PH7_TK_LPAREN) && &pCur[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		       && ExprTokenEndsOperand(&pCur[-2]))
+		   || ((pCur[-1].nType & PH7_TK_COMMA) && ExprTokenEndsOperand(&apNestOpen[nNest-1][-1])) ) ){
+			/* `[ $a ( , 1 ;`: a call's argument that is nothing is php's error at
+			 * its comma, wanting the list's `)` after an earlier comma */
+			rc = PH7_GenSyntaxError(pGen,pCur,(pCur[-1].nType & PH7_TK_COMMA) ? "\")\"" : 0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB))
+		 && (pCur[-1].nType & (PH7_TK_OP|PH7_TK_EQUAL))
+		 && (pCur[-1].nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_COMMA|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_AMPER)) == 0
+		 && !ExprTokenEndsOperand(&pCur[-1])
+		 && !( (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+		    && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
+		      || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
+			/* `list ( , $b = )`: an operator still owed its operand, and php's
+			 * parser names the closer standing in its place */
+			rc = PH7_GenSyntaxError(pGen,pCur,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		/* A closure's, match's or anonymous class's body nests here too: its
 		 * statements end in `;` and any `{` inside it opens a block. */
 		if( pCur->nType & PH7_TK_CCB ){
