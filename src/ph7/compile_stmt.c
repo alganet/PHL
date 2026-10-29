@@ -3688,6 +3688,19 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		&& pGen->pIn->sData.nByte == 4
 		&& SyStrnicmp(pGen->pIn->sData.zString, "from", 4) == 0 ){
 		pGen->pIn++; /* Skip 'from' */
+		if( (iValFlags & EXPR_FLAG_RETURN_REF) && pGen->pIn < pGen->pEnd ){
+			/* php refuses the delegation in a by-reference generator before it
+			 * compiles the operand (`yield from [ , 3 ]` is this, not the empty
+			 * element) -- read on, so a syntax error in it still wins */
+			rc = PH7_GenCompileError(pGen, E_ERROR, nYieldLine,
+				"Cannot use \"yield from\" inside a by-reference generator");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+		}
 		rc = PH7_CompileExpr(pGen, 0, 0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -3697,14 +3710,6 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 			 * should begin -- ahead of the compile fatal below, which it never
 			 * reaches */
 			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-		}else if( iValFlags & EXPR_FLAG_RETURN_REF ){
-			/* php delegates by value only, and refuses the delegation outright in a
-			 * generator that yields by reference: a compile fatal. */
-			rc = PH7_GenCompileError(pGen, E_ERROR, nYieldLine,
-				"Cannot use \"yield from\" inside a by-reference generator");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
