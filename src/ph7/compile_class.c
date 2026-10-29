@@ -5081,6 +5081,28 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 				rc = PH7_GenCompileError(pGen,E_ERROR,nNameLine,
 					"Cannot use traits inside of interfaces. %.*s is used in %z",
 					(int)SyBlobLength(pTrait),(const char *)SyBlobData(pTrait),&pClass->sDisp);
+				if( rc != SXERR_ABORT && pGen->bFatalHeld ){
+					/* php's compiler says that once the file has parsed: the body
+					 * is read on past the statement (its `;`, or an adaptation
+					 * block), and a syntax error further on is the answer */
+					SyToken *pAt = &pGen->pIn[1];
+					sxi32 nDepth = 0;
+					for( ; pAt < pGen->pEnd ; pAt++ ){
+						if( pAt->nType & PH7_TK_OCB ){
+							nDepth++;
+						}else if( (pAt->nType & PH7_TK_CCB) && nDepth > 0 ){
+							if( --nDepth == 0 ){
+								pAt++;
+								break;
+							}
+						}else if( nDepth == 0 && (pAt->nType & PH7_TK_SEMI) ){
+							break;
+						}
+					}
+					pGen->pIn = pAt;
+					pGen->bFatalArmed = 1;
+					continue;
+				}
 			}
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
