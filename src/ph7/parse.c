@@ -535,12 +535,23 @@ static sxi32 ExprCloserRefused(ph7_gen_state *pGen,SyToken *pCloser)
 		/* `isset ( , $b [ 0 )`: a call's or a construct's list opening on a comma,
 		 * anywhere among the brackets still open, is php's error at it */
 		SyToken *pOuter, *pComma = 0;
-		sxi32 iOut = 0;
+		sxi32 iOut = 0, nUnclosed = 0;
 		for( pOuter = &pCloser[-1] ; pOuter > pBase && (pOuter->nType & (PH7_TK_SEMI)) == 0 ; pOuter-- ){
 			if( pOuter->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
 				iOut++;
 			}else if( (pOuter->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iOut-- == 0 ){
 				iOut = 0;   /* (an unclosed one: look past it too) */
+				if( ++nUnclosed == 2 && pOuter != pOpen && (pOuter->nType & PH7_TK_LPAREN) && pOuter < pOpen
+				 && (pOuter[-1].nType & PH7_TK_KEYWORD)
+				 && ( SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_UNSET
+				   || SX_PTR_TO_INT(pOuter[-1].pUserData) == PH7_TKWRD_EMPTY ) ){
+					/* `isset ( $a , , $b [ 0 )`: the construct's arguments before the
+					 * crossed bracket are read first */
+					rc = PH7_GenProbeListElements(&(*pGen),&pOuter[1],pOpen,PH7_PROBE_SPLIT_COMMA,"\")\"");
+					if( rc != SXRET_OK ){
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
 				if( (pOuter->nType & PH7_TK_LPAREN) && (pOuter[1].nType & PH7_TK_COMMA)
 				 && ( (ExprTokenEndsOperand(&pOuter[-1]) && (pOuter[-1].nType & PH7_TK_KEYWORD) == 0)
 				   || ( (pOuter[-1].nType & PH7_TK_KEYWORD)
@@ -557,6 +568,9 @@ static sxi32 ExprCloserRefused(ph7_gen_state *pGen,SyToken *pCloser)
 	}
 	if( pOpen > pBase && &pOpen[1] < pCloser
 	 && ( ((pOpen->nType & PH7_TK_LPAREN) && ExprTokenEndsOperand(&pOpen[-1]) && (pOpen[-1].nType & PH7_TK_KEYWORD) == 0)
+	   || ( (pOpen->nType & PH7_TK_LPAREN) && (pOpen[-1].nType & PH7_TK_KEYWORD)
+	     && ( SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_UNSET
+	       || SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_EMPTY ) )
 	   || ((pOpen->nType & PH7_TK_OSB) && ExprLevelIsLiteral(pGen,pOpen)) ) ){
 		rc = PH7_GenProbeListElements(&(*pGen),&pOpen[1],pCloser,(pOpen->nType & PH7_TK_LPAREN)
 			? PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS : PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,

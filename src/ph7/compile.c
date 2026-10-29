@@ -8527,6 +8527,13 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 			 * literal may hold an empty element; a call's list may not) */
 			return PH7_GenSyntaxError(&(*pGen),p,0);
 		}
+		if( bSplit && (p->nType & PH7_TK_COMMA) && pPiece == p && p > pFrom
+		 && (iSplit & (PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS)) == 0 ){
+			/* `isset ( $a , , $b`: an argument owed between two commas, and php
+			 * names the second wanting the list's `)` (every list split on commas
+			 * alone is a parenthesised one) */
+			return PH7_GenSyntaxError(&(*pGen),p,"\")\"");
+		}
 		if( bSplit && (p->nType & PH7_TK_ARRAY_OP) && pPiece == p && p > pFrom && (p[-1].nType & PH7_TK_ARRAY_OP) ){
 			/* `"b" => => $y`: a value owed between two arrows, and php names the
 			 * second wanting nothing */
