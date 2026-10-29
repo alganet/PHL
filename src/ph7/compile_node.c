@@ -1135,8 +1135,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	if( pBodyEnd >= pGen->pEnd ){
 		char cOpen;
 		sxu32 nOpenLine;
-		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine) ){
-			/* The FILE ended in the arm list: the arms are read down to the end */
+		if( PH7_GenOpenBracketAtEof(pGen,&cOpen,&nOpenLine)
+		 || (pGen->pIn < pGen->pEnd && PH7_ExprSpanCrossesBrackets(&pGen->pIn[-1],&pGen->pEnd[-1])) ){
+			/* The FILE ended in the arm list, or a bracket crossing inside it cut
+			 * it short (`{ 1 => ) }`): the arms are read down to the end */
 			pBodyEnd = pGen->pEnd;
 			bRanOut = 1;
 		}else
