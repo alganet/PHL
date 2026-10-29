@@ -1128,6 +1128,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	}
 	pGen->pEnd = pSavedEnd;
 	pGen->pIn = &pSubjEnd[1]; /* Jump ')' */
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"{\"",&rc) ){
+		/* `match ( $x ) #[A] {`: the arms' `{` was wanted where the group stands */
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Expect '{' */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_OCB) == 0 ){
 		return GenStateMatchError(pGen,
@@ -1189,6 +1193,12 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			/* php's `default possible_comma =>`: one trailing comma is allowed */
 			if( pGen->pIn < pBodyEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
 				pGen->pIn++;
+			}
+			if( pGen->pIn < pBodyEnd && SySetUsed(&pGen->aTrivia) > 0
+			 && ( PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"=>\"",&rc)
+			   || ((pGen->pIn[-1].nType & PH7_TK_COMMA) && PH7_GenAttrStrayAt(pGen,&pGen->pIn[-1],"\"=>\"",&rc)) ) ){
+				/* `default #[A] =>`: the arrow was wanted where the group stands */
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pGen->pIn >= pBodyEnd || (pGen->pIn->nType & PH7_TK_ARRAY_OP) == 0 ){
 				rc = PH7_GenSyntaxError(pGen,pGen->pIn,"\"=>\"");
