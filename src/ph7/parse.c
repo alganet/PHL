@@ -2705,6 +2705,24 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			 || ( (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 			   && ExprWordIsMemberOrVariableName(pGen,&pCur[-1]) ) ){   /* `A::class`, `$o->list` */
 				zTail = aNest[nNest-1] == '[' ? "\"]\"" : "\")\"";
+				if( ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & PH7_TK_DOLLAR) ){
+					/* ...but after a by-reference entry (`[ 1 => & $y ;`) php is
+					 * still reading a variable, and wants it to go on */
+					const SyToken *pBack;
+					sxi32 iDepth = 0;
+					for( pBack = &pCur[-1] ; pBack > pLevel ; pBack-- ){
+						if( pBack->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+							iDepth++;
+						}else if( pBack->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+							iDepth--;
+						}else if( iDepth == 0 && (pBack->nType & (PH7_TK_COMMA|PH7_TK_ARRAY_OP)) ){
+							break;
+						}
+					}
+					if( iDepth == 0 && (pBack[1].nType & PH7_TK_AMPER) ){
+						zTail = "\"->\" or \"?->\" or \"[\"";
+					}
+				}
 			}
 		}else{
 			zTail = ExprArgumentTail(pGen,pCur);
