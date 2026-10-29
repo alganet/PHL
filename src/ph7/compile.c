@@ -9053,9 +9053,12 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		 * only E_ERROR let a parse error print its diagnostic and then fall through
 		 * into execution with a 0 exit status. */
 		pGen->nErr++;
-		if( nErrType == E_ERROR ){
+		if( nErrType == E_ERROR && pGen->nErr == (sxu32)pGen->nFatal + 1 ){
 			/* php's E_COMPILE_ERROR: an uncatchable fatal, where a parse error is a
-			 * catchable ParseError. The include path reads this to tell them apart. */
+			 * catchable ParseError. The include path reads this to tell them apart.
+			 * Only while every refusal so far was one: after a parse error, php
+			 * never compiled, and a fatal this generator's recovery meets later
+			 * (`$x = ; goto nowhere;`) must not turn that ParseError into one. */
 			pGen->nFatal++;
 		}
 		if( pGen->nErr == 1 ){
