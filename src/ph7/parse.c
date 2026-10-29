@@ -5736,6 +5736,13 @@ static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNo
 				return iTo;
 			}
 		}
+		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_DC || pNode->pOp->iOp == EXPR_OP_ARROW
+		                || pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW)
+		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode == PH7_CompileNumLiteral
+		 && (apNode[iPrev]->iFlags & EXPR_NODE_PARENS) == 0 ){
+			/* `1 :: b c`: a number takes no member operator, refused at it */
+			return j;
+		}
 		if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_INCR || pNode->pOp->iOp == EXPR_OP_DECR)
 		 && iPrev >= 0 && apNode[iPrev]->pOp == 0 && apNode[iPrev]->xCode
 		 && apNode[iPrev]->xCode != PH7_CompileVariable
