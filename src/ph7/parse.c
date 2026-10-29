@@ -1387,12 +1387,15 @@ NoBody:
 			rc = SXERR_SYNTAX;
 			goto Synchronize;
 		}
-		/* ...right after a return type's `:` the TYPE is what is missing
-		 * (`function () : : int {}`), and php names the token wanting nothing */
+		/* ...right after a return type's `:` (or its `?`, `|`, `&`) the TYPE is what
+		 * is missing (`function () : : int {}`), and php names the token wanting nothing */
 		{
 			const SyToken *pLast = pBad ? &pBad[-1] : &pEnd[-1];
 			rc = PH7_GenSyntaxError(&(*pGen),pBad,
-				pLast >= (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pLast->nType & PH7_TK_COLON)
+				pLast >= (SyToken *)SySetBasePtr(pGen->pTokenSet) && pLast >= pParams
+				 && ( (pLast->nType & PH7_TK_COLON)
+				   || (pLast->sData.nByte == 1 && (pLast->sData.zString[0] == '?' || pLast->sData.zString[0] == '|'
+				                                || pLast->sData.zString[0] == '&')) )
 					? 0 : "\"{\"");
 		}
 		if( rc == SXERR_ABORT ){
