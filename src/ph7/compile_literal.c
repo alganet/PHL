@@ -2018,9 +2018,27 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 						 * php's answer instead (`[ , 1 2 ]` is the 2) */
 						pGen->bFatalArmed = 1;
 						const SyToken *pCloser = PH7_ExprTokenInStream(pGen,pGen->pEnd);
-						rc = PH7_GenProbeListElements(&(*pGen),pGen->pIn,pGen->pEnd,
-							PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,
-							(pCloser && (pCloser->nType & PH7_TK_RPAREN)) ? "\")\"" : "\"]\"");
+						const char *zClose = (pCloser && (pCloser->nType & PH7_TK_RPAREN)) ? "\")\"" : "\"]\"";
+						SyToken *pArrow, *pUpTo = pGen->pEnd;
+						sxi32 nDepth = 0;
+						for( pArrow = pGen->pIn ; pArrow < pGen->pEnd ; pArrow++ ){
+							/* (an element opening on `=>`, `[ , => 2 ]`, is php's error
+							 * at it, once the elements before it have read) */
+							if( pArrow->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+								nDepth++;
+							}else if( pArrow->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+								nDepth--;
+							}else if( nDepth == 0 && (pArrow->nType & PH7_TK_ARRAY_OP)
+							       && (pArrow == pGen->pIn || (pArrow[-1].nType & PH7_TK_COMMA)) ){
+								pUpTo = pArrow;
+								break;
+							}
+						}
+						rc = pGen->pIn < pUpTo ? PH7_GenProbeListElements(&(*pGen),pGen->pIn,pUpTo,
+							PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,zClose) : SXRET_OK;
+						if( rc == SXRET_OK && pUpTo < pGen->pEnd ){
+							rc = PH7_GenSyntaxError(&(*pGen),pUpTo,zClose);
+						}
 						if( rc == SXERR_ABORT ){
 							return SXERR_ABORT;
 						}
