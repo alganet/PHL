@@ -4203,6 +4203,18 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
+	if( !bAfterMemberOp && (pCur->nType & PH7_TK_OP) && pCur->pUserData
+	 && ( ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_INCR || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_DECR )
+	 && PH7_ExprTokenInStream(pGen,pCur) == pCur && &pCur[-2] >= (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+	 && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR )
+	 && ( ExprTokenEndsOperand(&pCur[-2]) || (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) ){
+		/* `$i ++ ++ ::`: a step right after a postfix one is php's error the
+		 * moment it is read -- an increment's result is no variable */
+		rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,1));
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( !bAfterMemberOp && iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && ((const ph7_expr_op *)pCur->pUserData)->iOp >= EXPR_OP_ASSIGN
 	 && ((const ph7_expr_op *)pCur->pUserData)->iOp <= EXPR_OP_NULLC_ASSIGN
