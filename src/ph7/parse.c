@@ -2725,6 +2725,51 @@ static int ExprColonOpensReturnTypeAt(ph7_gen_state *pGen,const SyToken *pColon)
 	return PH7_ReservedWordKind(p) == PH7_RSV_FUNC
 		|| ((p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_USE);
 }
+/*
+ * An `=>` with no key before pOpen in the `list(`/`array(` literal around it
+ * (`list ( , => [ )`, `list ( => $x , [ $y $z`): php's parser reads the
+ * elements before the bracket first, and names that `=>` wanting the `)`.
+ * Answers 1, with *pRc, when it refused.
+ */
+static int ExprKeylessArrowBefore(ph7_gen_state *pGen,SyToken *pOpen,sxi32 *pRc)
+{
+	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	SyToken *pEnc = 0,*pScan,*pKeyless = 0;
+	sxi32 iDepth = 0;
+	for( pScan = &pOpen[-1] ; pScan > pBase ; pScan-- ){
+		if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( (pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
+			pEnc = pScan;
+			break;
+		}
+	}
+	if( pEnc == 0 || (pEnc->nType & PH7_TK_LPAREN) == 0 || pEnc <= pBase || (pEnc[-1].nType & PH7_TK_KEYWORD) == 0
+	 || ( SX_PTR_TO_INT(pEnc[-1].pUserData) != PH7_TKWRD_LIST && SX_PTR_TO_INT(pEnc[-1].pUserData) != PH7_TKWRD_ARRAY ) ){
+		return 0;
+	}
+	iDepth = 0;
+	for( pScan = &pEnc[1] ; pScan < pOpen ; pScan++ ){
+		if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iDepth++;
+		}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth--;
+		}else if( iDepth == 0 && (pScan->nType & PH7_TK_ARRAY_OP)
+		       && (pScan[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
+			pKeyless = pScan;
+			break;
+		}
+	}
+	if( pKeyless == 0 ){
+		return 0;
+	}
+	*pRc = &pEnc[1] < pKeyless ? PH7_GenProbeListElements(pGen,&pEnc[1],pKeyless,
+		PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\")\"") : SXRET_OK;
+	if( *pRc == SXRET_OK ){
+		*pRc = PH7_GenSyntaxError(pGen,pKeyless,"\")\"");
+	}
+	return 1;
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -2741,6 +2786,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	unsigned char aPair[32];   /* per level: 1 = the element's `=>` read, 2 = a fn/yield owns the next */
 	unsigned char aQuest[32];  /* per level: the `?` still waiting for their `:` */
 	sxi32 nNest = 1;
+	if( pGen->pTokenSet && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprKeylessArrowBefore(pGen,pOpen,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pGen->pTokenSet ){
 		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 		if( pGen->pEnd >= pBase && pGen->pEnd <= &pBase[SySetUsed(pGen->pTokenSet)] ){
@@ -3101,46 +3149,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	}else if( pMember ){
 		rc = PH7_GenSyntaxError(pGen,pMember,ExprNoNodeTail(pGen,pMember,0));
 	}else if( pBad ){
-		/* (in a `list(`/`array(` literal around the bracket, the elements before
-		 * it are read first, and an `=>` with no key ends that: `list ( , => [ )`
-		 * names the `=>`) */
-		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
-		SyToken *pEnc = 0,*pScan;
-		sxi32 iDepth = 0;
 		rc = SXRET_OK;
-		for( pScan = &pOpen[-1] ; pScan > pBase ; pScan-- ){
-			if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
-				iDepth++;
-			}else if( (pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
-				pEnc = pScan;
-				break;
-			}
-		}
-		if( pEnc && (pEnc->nType & PH7_TK_LPAREN) && (pEnc[-1].nType & PH7_TK_KEYWORD)
-		 && ( SX_PTR_TO_INT(pEnc[-1].pUserData) == PH7_TKWRD_LIST
-		   || SX_PTR_TO_INT(pEnc[-1].pUserData) == PH7_TKWRD_ARRAY ) ){
-			SyToken *pKeyless = 0;
-			iDepth = 0;
-			for( pScan = &pEnc[1] ; pScan < pOpen ; pScan++ ){
-				if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
-					iDepth++;
-				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
-					iDepth--;
-				}else if( iDepth == 0 && (pScan->nType & PH7_TK_ARRAY_OP)
-				       && (pScan[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) ){
-					pKeyless = pScan;
-					break;
-				}
-			}
-			if( pKeyless ){
-				rc = &pEnc[1] < pKeyless ? PH7_GenProbeListElements(pGen,&pEnc[1],pKeyless,
-					PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,"\")\"") : SXRET_OK;
-				if( rc == SXRET_OK ){
-					rc = PH7_GenSyntaxError(pGen,pKeyless,"\")\"");
-				}
-				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-			}
-		}
 		if( rc == SXRET_OK ){
 			rc = PH7_GenUnmatchedCloser(pGen,pBad);
 		}
