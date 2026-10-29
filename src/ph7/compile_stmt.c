@@ -7267,6 +7267,12 @@ static sxi32 GenStateCompileCaseExpr(ph7_gen_state *pGen,ph7_case_expr *pExpr)
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	if( pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal && pEnd < pTmp
+	 && (pEnd->nType & (PH7_TK_COLON|PH7_TK_SEMI)) ){
+		/* the label ended in step with the grammar: a fatal held in it (`case
+		 * yield 1 :` outside a function) gives way to php's parse error after */
+		pGen->bFatalArmed = 1;
+	}
 	return SXRET_OK;
 }
 /*
