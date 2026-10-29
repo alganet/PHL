@@ -3829,7 +3829,19 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 || (pBin->iOp == EXPR_OP_BAND && !ExprAmpOpensReference(&(*pGen),pCur) && !ExprInCallArguments(pGen,pCur)) ){
 			/* `echo &$a`, `if (&$a)`, `for (;; &$a)`: no reference opens there --
 			 * and a glued `=&` opens none anywhere (`f(=& $a)`, `[=& $a]`), its
-			 * `=` being the token php names */
+			 * `=` being the token php names (after a stray `:` before it, which
+			 * is php's error first: `$s : =& $o`) */
+			if( pSeen && SySetUsed(pSeen) > 0 ){
+				ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pSeen);
+				sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,(sxi32)SySetUsed(pSeen));
+				if( iColon >= 0 ){
+					SyToken *pColon = apSeen[iColon]->pStart;
+					rc = PH7_GenSyntaxError(pGen,pColon,ExprNoNodeTail(pGen,pColon,
+						pColon > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pColon[-1])));
+					SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			rc = PH7_GenSyntaxError(pGen,pCur,ExprStrayWordTail(pGen,pCur));
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
