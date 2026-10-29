@@ -1358,6 +1358,9 @@ struct ph7_gen_state
 	                          * reports `unexpected end of file` at the former. */
 	SyToken *pUntermStr;     /* A quoted string the input ends inside (0: none), whose own sentence
 	                          * waits for the parse to reach it (GenStateUntermStrEof) */
+	sxu32 nUntermComment;    /* Line of a block comment the input ends inside (0: none): php's
+	                          * scanner says so only when the parser asks for a token past the
+	                          * last one, so a refusal at a real token goes first */
 	SyToken *pBlockCloser;   /* The `}` of the brace block the statement being compiled was cut
 	                          * at (PH7_CompileBlock): a statement with no `;` before it is php's
 	                          * parse error AT that brace. 0 outside such a statement. */

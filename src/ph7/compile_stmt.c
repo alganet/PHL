@@ -930,6 +930,13 @@ Consume:
 			/* a quoted string the input ends inside, as PH7_CompilePHP marks one in
 			 * a file's first chunk: its sentence once the parse reaches it */
 			pGen->pUntermStr = &pGen->pEnd[-1];
+		}else if( pGen->bChunkAtEof && pGen->pEnd > pGen->pIn && (pGen->pEnd[-1].nType & PH7_TK_UNTERM)
+		 && (pGen->pEnd[-1].nType & PH7_TK_OTHER) ){
+			/* a block comment it ends inside: no token, but a sentence for the
+			 * parse that asks past the last one (PH7_CompilePHP) */
+			pGen->nUntermComment = pGen->pEnd[-1].nLine;
+			pGen->pEnd--;
+			SySetTruncate(pTokenSet,(sxu32)(pGen->pEnd - pGen->pIn));
 		}
 		/* Advance the stream cursor */
 		pGen->pRawIn++;

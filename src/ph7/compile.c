@@ -7326,6 +7326,22 @@ static void GenStateUntermStrAfter(ph7_gen_state *pGen)
 		GenStateUntermStrEof(pGen,pTok);
 	}
 }
+/* Likewise a block comment the input ends inside. */
+static void GenStateUntermCommentAfter(ph7_gen_state *pGen)
+{
+	sxu32 nLine = pGen->nUntermComment;
+	if( nLine == 0 ){
+		return;
+	}
+	pGen->nUntermComment = 0;
+	if( pGen->nErr == 0 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal) ){
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
+		PH7_GenFlushCastDepr(pGen,0,0);
+		PH7_GenCompileError(pGen,E_PARSE,nLine,"Unterminated comment starting line %u",nLine);
+	}
+}
 static sxi32 PH7_CompilePHP(
 	ph7_gen_state *pGen,  /* Code generator state */
 	SySet *pTokenSet,     /* Token set */
@@ -7347,6 +7363,7 @@ static sxi32 PH7_CompilePHP(
 	/* Advance the stream cursor */
 	pGen->pRawIn++;
 	pGen->pUntermStr = 0;
+	pGen->nUntermComment = 0;
 	/* Tokenize the PHP chunk first */
 	PH7_TokenizePHP(SyStringData(&pScript->sData),SyStringLength(&pScript->sData),pScript->nLine,&(*pTokenSet),&pGen->aTrivia);
 	pGen->pTriviaSet = &(*pTokenSet);
@@ -7455,9 +7472,13 @@ static sxi32 PH7_CompilePHP(
 						: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
 							"syntax error, unexpected end of file");
 				}
-				/* A block comment, whose sentence names where it began. */
-				return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-					"Unterminated comment starting line %u",pTok->nLine);
+				/* A block comment, whose sentence names where it began -- once the
+				 * parse asks for a token past the last (`$a = + ;` before it is the `;`).
+				 * The scanner left it last: it is no token of the stream. */
+				pGen->nUntermComment = pTok->nLine;
+				SySetTruncate(pTokenSet,(sxu32)(pTok - pGen->pIn));
+				pGen->pEnd = pTok;
+				break;
 			}
 		}
 	}
@@ -7468,6 +7489,7 @@ static sxi32 PH7_CompilePHP(
 			rc = PH7_CompileExpr(pGen,0,0);
 		}
 		GenStateUntermStrAfter(pGen);
+		GenStateUntermCommentAfter(pGen);
 		PH7_GenFlushCastDepr(pGen,0,0);
 		/* Emit the DONE instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
@@ -7501,6 +7523,7 @@ static sxi32 PH7_CompilePHP(
 	/* Compile the PHP chunk */
 	rc = GenStateCompileChunk(pGen,0);
 	GenStateUntermStrAfter(pGen);
+	GenStateUntermCommentAfter(pGen);
 	PH7_GenFlushCastDepr(pGen,0,0);
 	/* Fix exceptions jumps */
 	GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
@@ -9064,6 +9087,27 @@ PH7_PRIVATE void PH7_GenAppendFatalTrace(ph7_vm *pVm,SyBlob *pOut,int iTraceKind
 	PH7_VmTraceToString(&(*pVm),pTrace,TRUE,pOut);
 	ph7_release_value(&(*pVm),pTrace);
 }
+/*
+ * Is zFormat a refusal at the end of the input -- one the parser met asking
+ * for a token past the last: `unexpected end of file`, or the scanner's
+ * `Unclosed '('` (not its `does not match`, which stands at a closer)?
+ */
+static int GenFormatIsAtEof(const char *zFormat)
+{
+	const char *z;
+	if( SyStrncmp(zFormat,"syntax error, unexpected end of file",sizeof("syntax error, unexpected end of file")-1) == 0 ){
+		return 1;
+	}
+	if( SyStrncmp(zFormat,"Unclosed '",sizeof("Unclosed '")-1) != 0 ){
+		return 0;
+	}
+	for( z = zFormat ; *z ; z++ ){
+		if( SyStrncmp(z,"does not match",sizeof("does not match")-1) == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
 PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 nLine,const char *zFormat,...)
 {
 	SyBlob *pWorker = &pGen->sErrBuf;
@@ -9077,6 +9121,13 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	if( pGen->nParseOnly > 0 && nErrType != E_PARSE && nErrType != PH7_E_COMPILE_THROW ){
 		/* Code php never compiles: nothing but its grammar may be refused. */
 		return SXRET_OK;
+	}
+	if( nErrType == E_PARSE && pGen->nUntermComment > 0 && GenFormatIsAtEof(zFormat) ){
+		/* The input ran out inside a block comment: where the parse wanted a
+		 * token past the last, php's scanner said that instead. */
+		sxu32 nComment = pGen->nUntermComment;
+		pGen->nUntermComment = 0;
+		return PH7_GenCompileError(pGen,E_PARSE,nComment,"Unterminated comment starting line %u",nComment);
 	}
 	if( SySetUsed(&pGen->aCastDepr) > 0 && !pGen->bCastFlush ){
 		/* The casts the scanner announced before getting here (PH7_GenFlushCastDepr). */
