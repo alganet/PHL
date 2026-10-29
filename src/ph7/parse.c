@@ -2508,6 +2508,36 @@ static int ExprTokenIsPostfixStep(ph7_gen_state *pGen,const SyToken *pTok)
  * arm list or an anonymous class's (`class {`, `class (1) {`) -- rather than
  * stand where php's parser would refuse it? pFloor bounds the look back.
  */
+/*
+ * Do the tokens back from pPrev (to pFloor) make an anonymous class's header
+ * so far -- `class`, its constructor arguments, `extends`/`implements` and the
+ * names and commas after them (`class (1) extends P implements Q, R`)?
+ */
+static int ExprAnonClassHeaderBefore(const SyToken *pPrev,const SyToken *pFloor)
+{
+	const SyToken *p = pPrev;
+	while( p > pFloor && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_COMMA)) ){
+		if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_CLASS ){
+			return 1;
+		}
+		if( (p->nType & PH7_TK_ID) && p > pFloor && (p[-1].nType & PH7_TK_DOLLAR) ){
+			return 0;   /* a variable */
+		}
+		p--;
+	}
+	if( p > pFloor && (p->nType & PH7_TK_RPAREN) ){
+		sxi32 iDepth = 0;
+		for( ; p > pFloor ; p-- ){
+			if( p->nType & PH7_TK_RPAREN ){
+				iDepth++;
+			}else if( (p->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+				break;
+			}
+		}
+		return p > pFloor && (p[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p[-1].pUserData) == PH7_TKWRD_CLASS;
+	}
+	return (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_CLASS;
+}
 static int ExprBraceOpensBody(const SyToken *pBrace,const SyToken *pFloor)
 {
 	const SyToken *pPrev = &pBrace[-1];
@@ -2519,6 +2549,9 @@ static int ExprBraceOpensBody(const SyToken *pBrace,const SyToken *pFloor)
 	}
 	if( (pPrev->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_CLASS ){
 		return 1;
+	}
+	if( ExprAnonClassHeaderBefore(pPrev,pFloor) ){
+		return 1;   /* `class (1) extends P implements Q, R {` */
 	}
 	/* A return type: walk back over its names and `?`/`|`/`&` to the `:` after `)`. */
 	while( pPrev > pFloor && ( (pPrev->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP))
@@ -2908,7 +2941,12 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD) && (pCur->nType & PH7_TK_OP) == 0
 		 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
-		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1]) ){
+		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1])
+		 && !( ( (pCur->sData.nByte == sizeof("extends")-1 && SyStrnicmp(pCur->sData.zString,"extends",sizeof("extends")-1) == 0)
+		      || (pCur->sData.nByte == sizeof("implements")-1 && SyStrnicmp(pCur->sData.zString,"implements",sizeof("implements")-1) == 0) )
+		    && ExprAnonClassHeaderBefore(&pCur[-1],&pOpen[1]) )
+		 && !( (pCur->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_USE
+		    && ExprColonOpensReturnTypeAt(pGen,pCur) ) ){   /* (a closure's `use`, `function () use (`) */
 			break;   /* ...nor a reserved word no operator is (`[2 global ;`) */
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_KEYWORD)
