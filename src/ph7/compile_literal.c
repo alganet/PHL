@@ -2002,8 +2002,15 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		{
 			int nSkip = 0;
 			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
+				if( (nSkip > 0 || nPair < 1) && PH7_GenOperandGroupRefused(pGen,pGen->pIn,&rc) ){
+					/* `[1, #[A], 2]`: an empty element holding only a group */
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 				nSkip++;
 				pGen->pIn++;
+			}
+			if( pGen->pIn >= pGen->pEnd && (nSkip > 0 || nPair < 1) && PH7_GenOperandGroupRefused(pGen,0,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `[1, #[A]]`, `[#[A]]` */
 			}
 			if( nSkip > 1 || (nSkip > 0 && nPair < 1) ){
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn[-1].nLine,

@@ -1237,7 +1237,7 @@ loop:
 		pGen->zClauseCloser = zSaveCloser;
 	}
 	if( rc == SXERR_EMPTY ){
-		rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
+		rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -1890,7 +1890,7 @@ loop:
 		pGen->iInMemberDefault--;
 		if( rc == SXERR_EMPTY ){
 			/* `public $a = ;`: php's parse error at what stands where the value belongs */
-			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
+			rc = PH7_GenEmptyValueError(pGen,GenStateMemberErrorToken(pGen));
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -6301,7 +6301,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		if( rc == SXERR_EMPTY && bNoValue ){
 			/* `case A = ;`, `case A = , "a"`: php's parse error where the value should begin (a value
 			 * the parse refused has said so already) */
-			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
+			rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
 		}else if( rc == SXRET_OK
 		 && (pGen->nErr < 1 || (pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal))
 		 && ( (pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0)

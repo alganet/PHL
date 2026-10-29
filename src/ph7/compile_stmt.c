@@ -205,7 +205,7 @@ Loop:
 	/* An empty initializer (`const A = ;`, or a `,B=` list hole) is php's parse
 	 * error at the token where the value should begin. */
 	if( rc == SXERR_EMPTY ){
-		if( PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0) == SXERR_ABORT ){
+		if( PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 		goto Next;
@@ -3773,7 +3773,13 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 			 * should begin (`global $a,, $b;`, `global $a,;`) */
 			pGen->pIn++;
 			if( pGen->pIn >= pTmp || (pGen->pIn->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) ){
+				SyToken *pAt = pGen->pIn < pTmp ? pGen->pIn : PH7_ExprTokenInStream(pGen,pTmp);
 				pGen->pEnd = pTmp;
+				if( pAt && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pAt,"variable or \"$\"",&rc) ){
+					/* `global $a, #[A];`: the group stands where the variable was wanted */
+					pGen->pIn = pTmp;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pTmp ? pGen->pIn : 0,"variable or \"$\"");
 				pGen->pIn = pTmp;
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
@@ -3861,9 +3867,9 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 	}
 	/* Jump the 'return' keyword */
 	pGen->pIn++;
-	if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI))
+	if( (pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_SEMI|PH7_TK_COMMA)))
 	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
-		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `return #[A] ;` */
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `return #[A] ;`, `return #[A] , 1;` */
 	}
 	nInstrBefore = PH7_VmInstrLength(pGen->pVm);
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_VOID_CAST) ){
@@ -4254,6 +4260,9 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 		/* Jump trailing commas (php: exactly one between expressions; a
 		 * dangling or doubled comma is a parse error, enforced below) */
 		while( pNext < pTmp && (pNext->nType & PH7_TK_COMMA) ){
+			if( bExpectMore && PH7_GenOperandGroupRefused(pGen,pNext,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `echo 1, #[A], 2;` */
+			}
 			if( bExpectMore ){
 				/* two commas in a row */
 				rc = PH7_GenCompileError(&(*pGen),E_PARSE,pNext->nLine,
@@ -4514,7 +4523,7 @@ Declarator:
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 		if( rc == SXERR_EMPTY ){
 			/* `static $x = ;` -- php's parse error where the value should begin */
-			rc = PH7_GenSyntaxError(pGen,pValStart < pGen->pEnd ? pValStart : 0,0);
+			rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -6554,6 +6563,10 @@ PH7_PRIVATE sxi32 PH7_CompileThrow(ph7_gen_state *pGen)
 	sxu32 nIdx;
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'throw' keyword */
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA)
+	 && PH7_GenOperandGroupRefused(pGen,pGen->pIn,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `throw #[A] , 1;` */
+	}
 	/* Compile the expression */
 	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
 	if( rc == SXERR_EMPTY && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){

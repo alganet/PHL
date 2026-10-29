@@ -601,7 +601,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				if( pIn >= pDefend ){
 					/* `f($a = )`: php's parse error at whatever stands where the value
 					 * belongs (the list's `,` or `)`) */
-					rc = PH7_GenSyntaxError(pGen,pIn < pEnd ? pIn : pEnd,0);
+					rc = PH7_GenEmptyValueError(pGen,pIn < pEnd ? pIn : pEnd);
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 				{

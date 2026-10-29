@@ -5242,6 +5242,19 @@ PH7_PRIVATE int PH7_GenOperandGroupRefused(ph7_gen_state *pGen,SyToken *pTok,sxi
 	*pRc = PH7_GenSyntaxError(pGen,pAt,"\"function\" or \"fn\" or \"static\" or \"#[\"");
 	return 1;
 }
+/*
+ * A value owed and none written (`const A = ;`): php's error at the token there,
+ * which wants a closure when only an attribute group stood before it
+ * (`const A = #[A] ;`). pTok is that token, or 0 for the one past the slice.
+ */
+PH7_PRIVATE sxi32 PH7_GenEmptyValueError(ph7_gen_state *pGen,SyToken *pTok)
+{
+	sxi32 rc;
+	if( PH7_GenOperandGroupRefused(pGen,pTok,&rc) ){
+		return rc;
+	}
+	return PH7_GenSyntaxError(pGen,pTok,0);
+}
 /* Whether an attribute group is keyed to pTok (PH7_GenAttrKeyedGroup). */
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
 {
