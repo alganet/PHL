@@ -6636,6 +6636,23 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 	return SXRET_OK;
 }
 /*
+ * An attribute group right before a try's `catch` or `finally` (`} #[A] catch`):
+ * php's grammar ends the try there, its clauses being optional, and takes the
+ * group for a statement's -- which no `catch` opens, so it names the word. Answers
+ * 1, with *pRc, when it refused; the cursor is past the try's block.
+ */
+static int GenStateTryClauseAfterGroup(ph7_gen_state *pGen,sxi32 *pRc)
+{
+	if( pGen->pIn >= pGen->pEnd || SySetUsed(&pGen->aTrivia) == 0 || (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
+	 || ( SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_CATCH && SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_FINALLY )
+	 || !PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+		return 0;
+	}
+	*pRc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+	pGen->pIn = pGen->pEnd;
+	return 1;
+}
+/*
  * ROOT C: compile try/catch/finally INLINE into the current (function) bytecode
  * container. Used only for generator bodies so a `yield` inside a catch/finally
  * suspends correctly (the legacy path runs them via a detached VmLocalExec whose
@@ -6672,6 +6689,9 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 	pGen->pIn++; /* Jump the 'try' keyword */
 	rc = PH7_CompileBlock(&(*pGen),0);
 	if( rc == SXERR_ABORT ){ return SXERR_ABORT; }
+	if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	GenStateFixJumps(pTry,-1,PH7_VmInstrLength(pGen->pVm));
 	iLpop = PH7_VmInstrLength(pGen->pVm);
 	/* LOAD_EXCEPTION landing pad = post-try-body (drives inject-drain + break-pop) */
@@ -6689,6 +6709,9 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 			ph7_exception_block sCatch;
 			GenBlock *pCatchBlk;
 			sxu32 idxJmp = 0;
+			if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
 				|| SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_CATCH ){
 				break;
@@ -6722,6 +6745,9 @@ static sxi32 PH7_CompileTryInline(ph7_gen_state *pGen, ph7_exception *pException
 			if( rc != SXRET_OK ){ return SXERR_ABORT; }
 			k++;
 		}
+	}
+	if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	/* Finally (inline) */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD) &&
@@ -7001,6 +7027,10 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
+	if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+		GenStateLeaveBlock(&(*pGen),0);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* Fix forward jumps now the destination is resolved */
 	GenStateFixJumps(pTry,-1,PH7_VmInstrLength(pGen->pVm));
 	/* Emit the 'POP_EXCEPTION' instruction */
@@ -7012,6 +7042,9 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 		SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_CATCH ){
 		/* Compile one or more catch blocks */
 		for(;;){
+			if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_KEYWORD) == 0
 				|| SX_PTR_TO_INT(pGen->pIn->pUserData) != PH7_TKWRD_CATCH ){
 					break;
@@ -7022,6 +7055,9 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 			}
 			bCatchWritten = 1;
 		}
+	}
+	if( GenStateTryClauseAfterGroup(pGen,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	/* Compile optional finally block */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD) &&
