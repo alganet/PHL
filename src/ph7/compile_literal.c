@@ -2865,6 +2865,11 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 			pGen->pIn = pGen->pEnd;
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
+		if( pGen->pIn >= pNext && PH7_GenOperandGroupRefused(pGen,pNext < pGen->pEnd ? pNext : 0,&rc) ){
+			/* `list($a, #[A])`: an empty slot holding only a group */
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		if( pGen->pIn >= pNext ){
 			nEmpty++;
 			bConflict |= (iFirst == 1);
@@ -2910,6 +2915,12 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 		pGen->pIn = &pNext[1];
 	}
 	pGen->pIn = pClassifyIn;
+	if( (pClassifyIn >= pGen->pEnd || (pGen->pEnd[-1].nType & PH7_TK_COMMA))
+	 && PH7_GenOperandGroupRefused(pGen,0,&rc) ){
+		/* `list(#[A])`, `[$a, #[A]]`: the last slot holds only a group */
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	if( nKeyed < 1 && nPositional < 1 ){
 		/* `[, ,] = $src` fills nothing: php refuses the whole construct rather than
 		 * running a destructure with no targets, which is what this used to do. */

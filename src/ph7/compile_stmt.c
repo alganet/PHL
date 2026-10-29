@@ -1063,6 +1063,16 @@ static int GenStateOperatorWantsOperand(const SyToken *pTok)
 	}
 	return 1;
 }
+/* A construct's head holding nothing (`if ()`) is php's error at its `)`; one
+ * holding only an attribute group (`if ( #[A] )`) wants a closure there. */
+static sxi32 GenStateEmptyHeadError(ph7_gen_state *pGen,SyToken *pClose)
+{
+	sxi32 rc;
+	if( PH7_GenOperandGroupRefused(pGen,pClose,&rc) ){
+		return rc;
+	}
+	return PH7_GenSyntaxError(pGen,pClose,0);
+}
 static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind)
 {
 	struct { char c; sxu32 nLine; int bGroup; int bList; } aNest[PHL_HEAD_NEST];
@@ -1706,7 +1716,7 @@ PH7_PRIVATE sxi32 PH7_CompileWhile(ph7_gen_state *pGen)
 	if( pGen->pIn == pEnd ){
 		/* Empty condition. php reports the token that actually stopped it -- for
 		 * `while ()` that is the ')' -- not a hand-written "expected expression". */
-		rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+		rc = GenStateEmptyHeadError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -1873,7 +1883,7 @@ PH7_PRIVATE sxi32 PH7_CompileDoWhile(ph7_gen_state *pGen)
 	if( pGen->pIn == pEnd ){
 		/* Empty condition. php reports the token that actually stopped it -- for
 		 * `while ()` that is the ')' -- not a hand-written "expected expression". */
-		rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+		rc = GenStateEmptyHeadError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -2042,6 +2052,9 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	}else if( rc != SXERR_EMPTY ){
 		GenStateMarkDiscardedCall(&(*pGen));
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+	}else if( pGen->pIn < pGen->pEnd && PH7_GenOperandGroupRefused(pGen,pGen->pIn,&rc) ){
+		/* `for ( #[A] ; ;`: a clause holding only a group */
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	if( (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		/* Syntax error */
@@ -2083,6 +2096,8 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_JZ,0,0,0,&nFalseJump);
 		/* Save the instruction index so we can fix it later when the jump destination is resolved */
 		GenStateNewJumpFixup(pForBlock,PH7_OP_JZ,nFalseJump);
+	}else if( pGen->pIn < pGen->pEnd && PH7_GenOperandGroupRefused(pGen,pGen->pIn,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `for ( ; #[A] ;` */
 	}
 	if( (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
 		/* Syntax error */
@@ -2097,6 +2112,9 @@ PH7_PRIVATE sxi32 PH7_CompileFor(ph7_gen_state *pGen)
 	pGen->pIn++;
 	/* Save the post condition stream */
 	pPostStart = pGen->pIn;
+	if( pPostStart >= pEnd && PH7_GenOperandGroupRefused(pGen,pEnd,&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `for ( ; ; #[A] )` */
+	}
 	if( pPostStart < pEnd ){
 		/* php parses the third clause before the body it compiles after: a token
 		 * its parser cannot take there (`for (;;1 2) { $x = ; }`) is the answer,
@@ -2530,9 +2548,10 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 		SyToken *pAfter;
 		sxi32 rc;
 		int bAmp = 0;
-		if( p < pStop && ( PH7_GenAttrStrayAt(pGen,p,0,&rc)
-		 || ((p->nType & PH7_TK_AMPER) && &p[1] < pStop && PH7_GenAttrStrayAt(pGen,&p[1],0,&rc)) ) ){
-			/* `as #[A] $k`, `as & #[A] $v`: no attribute group goes in a target */
+		if( (p < pStop && ( PH7_GenAttrStrayAt(pGen,p,0,&rc)
+		  || ((p->nType & PH7_TK_AMPER) && &p[1] <= pStop && PH7_GenAttrStrayAt(pGen,&p[1],0,&rc)) ))
+		 || (p == pStop && PH7_GenAttrStrayAt(pGen,p,0,&rc)) ){
+			/* `as #[A] $k`, `as & #[A] $v`, `as #[A] )`: no attribute group goes in a target */
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( p < pStop && (p->nType & PH7_TK_AMPER) ){
@@ -2971,7 +2990,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 		 * the parser's to refuse. */
 		rc = pEnd >= pGen->pEnd
 			? GenStateUnclosedHead(&(*pGen),&pGen->pIn[-1],PHL_HEAD_FOREACH)
-			: PH7_GenSyntaxError(&(*pGen),pEnd,0);
+			: GenStateEmptyHeadError(&(*pGen),pEnd);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
 			return SXERR_ABORT;
@@ -3034,7 +3053,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 				goto Synchronize;
 			}
 		}
-		rc = PH7_GenSyntaxError(&(*pGen),pCur,0);
+		rc = pCur <= pGen->pIn ? GenStateEmptyHeadError(&(*pGen),pCur) : PH7_GenSyntaxError(&(*pGen),pCur,0);
 		if( rc == SXERR_ABORT ){
 			/* Don't worry about freeing memory, everything will be released shortly */
 			return SXERR_ABORT;
@@ -3470,7 +3489,7 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 			 * and a stale `)` read as this head's closer. */
 			rc = pEnd >= pGen->pEnd
 				? GenStateUnclosedHead(&(*pGen),&pToken[-1],PHL_HEAD_COND)
-				: PH7_GenSyntaxError(&(*pGen),pEnd,0);
+				: GenStateEmptyHeadError(&(*pGen),pEnd);
 			if( rc == SXERR_ABORT ){
 				/* Error count limit reached,abort immediately */
 				return SXERR_ABORT;
@@ -7539,7 +7558,7 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN /* '(' */,PH7_TK_RPAREN /* ')' */,&pEnd);
 	if( pGen->pIn == pEnd && pEnd < pGen->pEnd ){
 		/* `switch ()`: php names the ')' */
-		rc = PH7_GenSyntaxError(&(*pGen),pEnd,0);
+		rc = GenStateEmptyHeadError(&(*pGen),pEnd);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}

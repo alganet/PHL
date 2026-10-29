@@ -2043,8 +2043,11 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 		PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pIn);
 		if( pIn < pEnd ){
 			if( pIn == &pOpen[1] ){
-				/* `match()`: php's parser names the `)` where the subject belongs */
-				rc = PH7_GenSyntaxError(pGen,pIn,0);
+				/* `match()`: php's parser names the `)` where the subject belongs
+				 * (wanting a closure after a lone attribute group: `match (#[A])`) */
+				if( !PH7_GenOperandGroupRefused(pGen,pIn,&rc) ){
+					rc = PH7_GenSyntaxError(pGen,pIn,0);
+				}
 				rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 				goto Synchronize;
 			}
