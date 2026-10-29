@@ -2585,14 +2585,14 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				if( nAtoms > 1 ){
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"Void can only be used as a standalone type");
-					return SXERR_SYNTAX;
+					return SXERR_CORRUPT;   /* (reported: no "no type here" on top) */
 				}
 				if( bShortNullable ){
 					/* `?void` is `void|null`, a union, refused as any other -- and
 					 * before the position is asked, as php does. */
 					PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"Void can only be used as a standalone type");
-					return SXERR_SYNTAX;
+					return SXERR_CORRUPT;
 				}
 				if( !bAllowVoid ){
 					/* php names the position when it is a parameter's type, and the
@@ -2817,6 +2817,15 @@ PH7_PRIVATE sxi32 GenStateParseReturnType(ph7_gen_state *pGen, ph7_vm_func *pFun
 		nLine);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
+	}
+	if( rc == SXERR_CORRUPT && pGen->bFatalHeld && pGen->nErr == (sxu32)pGen->nFatal ){
+		/* A compile fatal held back (`: ?void`): php had parsed the declaration,
+		 * so read on past the type -- a syntax error after it is php's answer */
+		while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_SEMI|PH7_TK_ARRAY_OP)) == 0 ){
+			pGen->pIn++;
+		}
+		pGen->bFatalArmed = 1;
+		return SXRET_OK;
 	}
 	if( rc == SXERR_CORRUPT ){
 		/* Error already reported */
