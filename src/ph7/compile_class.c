@@ -4026,6 +4026,12 @@ static sxi32 GenStateCheckVirtualAsym(ph7_gen_state *pGen,ph7_class *pClass,ph7_
 }
 /* A refusal of php's zend_compile_property_hooks: a compile fatal that ends the list. */
 #define GEN_HOOK_REFUSE(RC) return ((RC) == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT
+/* ...or one raised once the file has parsed: held, and the hooks compile on so
+ * a syntax error in a body is php's answer instead (PH7_GenFlushHeldFatal) */
+#define GEN_HOOK_HOLD(RC) do{ sxi32 rcHold_ = (RC); \
+	if( rcHold_ == SXERR_ABORT ){ return SXERR_ABORT; } \
+	if( !pGen->bFatalHeld ){ return SXERR_CORRUPT; } \
+	pGen->bFatalArmed = 1; }while(0)
 /*
  * A hook's own attributes: php compiles a hook as a METHOD, so its #[...]
  * groups are that method's -- getHook()->getAttributes() lists them, and the
@@ -4280,14 +4286,13 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 						zWhy = "must not have a default value";
 					}
 					if( zWhy ){
-						GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
 							"Parameter $%z of %z hook %z::$%z %s",
 							&pV->sName,pWritten,&pClass->sDisp,&pAttr->sName,zWhy));
-					}
-					if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != (pV->sTypeName.nByte > 0)
+					}else if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != (pV->sTypeName.nByte > 0)
 					 || ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
 					  && !PH7_ClassHookParamCheck(pGen,pClass,pAttr,pMeth)) ){
-						GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
 							"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
 							&pV->sName,&pClass->sDisp,&pAttr->sName));
 					}
