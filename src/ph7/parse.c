@@ -2055,7 +2055,14 @@ static sxi32 ExprAssembleMatch(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			if( pIn >= pEnd || (pIn->nType & PH7_TK_OCB) == 0 ){
 				/* Only the arm list may follow the subject: whatever stands there
 				 * -- the statement's `;`, an operator, the `)` of an enclosing call,
-				 * the end of the file -- is php's parse error, wanting the `{`. */
+				 * the end of the file -- is php's parse error, wanting the `{`.
+				 * The subject is read first: an error in it is php's answer
+				 * (`match ( 1 2 ) $d`). */
+				rc = PH7_GenProbeExprSyntax(&(*pGen),&pOpen[1],&pIn[-1],0);
+				if( rc != SXRET_OK ){
+					rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+					goto Synchronize;
+				}
 				rc = PH7_GenSyntaxError(pGen,pIn < pEnd ? pIn : 0,"\"{\"");
 				rc = (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 				goto Synchronize;
