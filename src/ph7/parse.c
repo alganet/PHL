@@ -8175,6 +8175,14 @@ static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken 
 			return SXRET_OK;
 		}
 	}
+	{
+		/* (a `( )` holding nothing before it is php's error first: `( ) $a . ( string , )`) */
+		SyToken *pEmpty = PH7_GenEmptyGroupBefore(pGen,pComma);
+		if( pEmpty ){
+			rc = PH7_GenSyntaxError(pGen,pEmpty,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( iOpen > 0 ){
 		/* (a stray `:` before the group is php's error first: `$f = : ( $a , $b )`) */
 		sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,iOpen);
