@@ -3979,6 +3979,18 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 				pIn = pEnd;
 				goto Syntax;
 			}
+			{
+				/* ...and one that closes is read too, before what follows it
+				 * (`set ( ( $v ) {` is the `$v`) */
+				SyToken *pSaveIn = pGen->pIn;
+				int bFailed;
+				pGen->pIn = &pIn[1];
+				bFailed = GenStateParamsReadFail(pGen,pRp);
+				pGen->pIn = pSaveIn;
+				if( bFailed ){
+					return SXERR_CORRUPT;
+				}
+			}
 			pIn = &pRp[1];
 		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_SEMI) ){
