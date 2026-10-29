@@ -2862,6 +2862,21 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
 		}
+		if( aNest[nNest-1] != '{' && (pCur->nType & PH7_TK_ELLIPSIS)
+		 && (ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & (PH7_TK_CSB|PH7_TK_RPAREN))) ){
+			/* `[ $b ... ;`: after an element a `...` spreads nothing, and php
+			 * names it wanting the list's closer (a call's `)`) */
+			const SyToken *pLevel = apNestOpen[nNest-1];
+			const char *zWant = aNest[nNest-1] == '[' ? "\"]\"" : 0;
+			if( aNest[nNest-1] == '(' && pLevel > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && ( ExprTokenEndsOperand(&pLevel[-1])
+			   || ( (pLevel[-1].nType & PH7_TK_KEYWORD)
+			     && ( SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_ARRAY || SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_LIST ) ) ) ){
+				zWant = "\")\"";
+			}
+			rc = PH7_GenSyntaxError(pGen,pCur,zWant);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && ExprTokenIsEnumKeyword(pGen,pCur,pStreamEnd) ){
 			/* `[ enum E {`: no element opens on the enum keyword */
 			const SyToken *pLevel = apNestOpen[nNest-1];
