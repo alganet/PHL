@@ -5006,29 +5006,47 @@ static int GenStateIsStrayKeyword(ph7_gen_state *pGen)
  * intervening non-declaration statements.
  */
 /*
- * Is an attribute group keyed to pTok -- the token right after it? A group
+ * The first attribute group keyed to pTok -- the token right after it -- or 0. A group
  * keyed to a list's END (the `}` of a block, the end of the token stream) is one
  * nothing follows. pTok may be one past the stream's last token.
  */
-PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
+PH7_PRIVATE ph7_trivia * PH7_GenAttrKeyedGroup(ph7_gen_state *pGen,SyToken *pTok)
 {
 	SyToken *pBase;
 	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
 	sxu32 n,nIdx;
-	if( pGen->pTokenSet == 0 || SySetUsed(&pGen->aTrivia) < 1 ){
-		return 0;
+	if( pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet || SySetUsed(&pGen->aTrivia) < 1 ){
+		return 0;   /* (a re-tokenized span's indexes count in a set of its own) */
 	}
 	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	if( pTok < pBase || pTok > &pBase[SySetUsed(pGen->pTokenSet)] ){
 		return 0;   /* a re-tokenized substream */
 	}
 	nIdx = (sxu32)(pTok - pBase);
-	for( n = 0 ; n < SySetUsed(&pGen->aTrivia) ; n++ ){
-		if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_ATTR ){
-			return 1;
+	{
+		/* the lexer appends the records in token order: the first keyed at or
+		 * after nIdx, then each keyed to it (an expression asks per node) */
+		sxu32 nLo = 0, nHi = SySetUsed(&pGen->aTrivia);
+		while( nLo < nHi ){
+			sxu32 nMid = nLo + (nHi - nLo) / 2;
+			if( aT[nMid].nTokIdx < nIdx ){
+				nLo = nMid + 1;
+			}else{
+				nHi = nMid;
+			}
+		}
+		for( n = nLo ; n < SySetUsed(&pGen->aTrivia) && aT[n].nTokIdx == nIdx ; n++ ){
+			if( aT[n].iKind == PH7_TRIVIA_ATTR ){
+				return &aT[n];
+			}
 		}
 	}
 	return 0;
+}
+/* Whether an attribute group is keyed to pTok (PH7_GenAttrKeyedGroup). */
+PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok)
+{
+	return PH7_GenAttrKeyedGroup(pGen,pTok) != 0;
 }
 PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen)
 {
@@ -6982,6 +7000,7 @@ static sxi32 PH7_CompilePHP(
 	pGen->pUntermStr = 0;
 	/* Tokenize the PHP chunk first */
 	PH7_TokenizePHP(SyStringData(&pScript->sData),SyStringLength(&pScript->sData),pScript->nLine,&(*pTokenSet),&pGen->aTrivia);
+	pGen->pTriviaSet = &(*pTokenSet);
 	/* The raw tokenizer marked whether this chunk was closed by a `?>`; only one
 	 * that met the end of the FILE can leave a statement unterminated. */
 	pGen->bChunkAtEof = (sxi8)((SX_PTR_TO_INT(pScript->pUserData) & 1) == 0);
@@ -7466,6 +7485,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	SySetReset(&pGen->aGoto);
 	SySetReset(&pGen->aNullsafeJmp);
 	SySetReset(&pGen->aTrivia);
+	pGen->pTriviaSet = 0;
 	SySetReset(&pGen->aPendingAttrs);
 	SySetReset(&pGen->aCastDepr);
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
@@ -7554,6 +7574,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyBlobInit(&pGen->sWorker,&pVm->sAllocator);
+	pGen->pTriviaSet = 0;   /* (the fresh sidecar indexes nothing yet) */
 	SyBlobInit(&pGen->sErrBuf,&pVm->sAllocator);
 	SyBlobInit(&pGen->sFirstErr,&pVm->sAllocator);
 	SyBlobInit(&pGen->sNamespace,&pVm->sAllocator);

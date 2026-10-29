@@ -895,6 +895,7 @@ Consume:
 		/* Tokenize input */
 		PH7_TokenizePHP(SyStringData(&pGen->pRawIn->sData),SyStringLength(&pGen->pRawIn->sData),
 			pGen->pRawIn->nLine,pTokenSet,&pGen->aTrivia);
+		pGen->pTriviaSet = pTokenSet;
 		/* Point to the fresh token stream */
 		pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
 		pGen->pEnd = &pGen->pIn[SySetUsed(pTokenSet)];

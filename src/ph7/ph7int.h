@@ -1393,6 +1393,8 @@ struct ph7_gen_state
 	                          * legacy detached-mini-program path. Saved/restored across nested funcs. */
 	SySet aTrivia;       /* Trivia sidecar for the current chunk (ph7_trivia records from the
 	                      * main-chunk tokenize calls; reset with the token set) */
+	SySet *pTriviaSet;   /* The token set aTrivia's indexes count in: a re-tokenized span
+	                      * (an attribute group's arguments) has none of its own */
 	SySet aCastDepr;     /* The chunk's non-canonical casts (GenCastDepr), held until php's
 	                      * scanner would have reached them: a parse error before one
 	                      * means it is never announced (GenFlushCastDepr). */
@@ -8070,6 +8072,7 @@ PH7_PRIVATE int PH7_TokenOpensArrowFunc(SyToken *pStart,SyToken *pTok,SyToken *p
 PH7_PRIVATE int PH7_TokenFollowsDollar(SyToken *pName);
 /* Is an attribute group keyed to pTok, the token right after it? */
 PH7_PRIVATE int PH7_GenAttrKeyedTo(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE ph7_trivia * PH7_GenAttrKeyedGroup(ph7_gen_state *pGen,SyToken *pTok);
 /* What a token no expression takes is refused wanting, by its position. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand);
 /* Read every match, closure, arrow function or anonymous class body among apNode[0..iUpTo) for its grammar. */

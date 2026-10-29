@@ -407,6 +407,7 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprDcInNewReference(ph7_gen_state *pGen,SyToken *pDc);
 static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc);
+static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok);
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen);
 static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo);
 /*
@@ -6871,6 +6872,45 @@ static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc)
 	}
 	return FALSE;
 }
+/*
+ * An attribute group written inside an expression (`f(#[A] 1)`) may only open
+ * a closure: `function`, `fn`, `static` and one of them, or another group
+ * (the next group is keyed to the same token). Anything else is php's parse
+ * error at that token. `new #[A] class` is the anonymous class's own.
+ */
+static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	SyToken *pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
+	sxi32 rc;
+	if( pTok > pBase && ExprTokenEndsOperand(&pTok[-1]) ){
+		/* `$x = 1 #[A];`, `f(1 #[A])`: right after an operand the group is a stray
+		 * token itself, named with what the context wants after an operand */
+		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+		const char *zTail = ExprNoNodeTail(pGen,pTok,1);
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
+			"syntax error, unexpected token \"#[\"%s%s",zTail ? ", expecting " : "",zTail ? zTail : "");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	switch( PH7_ReservedWordKind(pTok) ){
+	case PH7_RSV_FUNC:
+		return SXRET_OK;
+	case PH7_RSV_STATIC:
+		if( &pTok[1] < pStreamEnd && PH7_ReservedWordKind(&pTok[1]) == PH7_RSV_FUNC ){
+			return SXRET_OK;
+		}
+		rc = PH7_GenSyntaxError(pGen,&pTok[1] < pStreamEnd ? &pTok[1] : 0,"\"function\" or \"fn\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	default:
+		break;
+	}
+	if( (pTok->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok->pUserData) == PH7_TKWRD_CLASS
+	 && pTok > pBase && ExprFollowsNew(pGen,pTok) ){
+		return SXRET_OK;
+	}
+	rc = PH7_GenSyntaxError(pGen,pTok < pStreamEnd ? pTok : 0,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
 /* ExprNoNodeTail for the compilers: the tail for a token no expression takes,
  * with or without an operand ended right before it. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand)
@@ -7027,6 +7067,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 		int bAfterMemberOp = 0; /* TRUE iff the previous node was -> / ?-> / :: */
 		ph7_expr_node *pPrev = 0;
 		while( pGen->pIn < pGen->pEnd ){
+			if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+				rc = ExprAttrTargetRefused(pGen,pGen->pIn);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
 			if( bAfterMemberOp && pPrev && pPrev->pOp
 			 && (pPrev->pOp->iOp == EXPR_OP_ARROW || pPrev->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
 			   || pPrev->pOp->iOp == EXPR_OP_DC)
@@ -7469,6 +7515,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
+		}
+	}
+	if( pStray == 0 && pGen->pIn >= pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrKeyedTo(pGen,pGen->pEnd) ){
+		/* ...and one keyed to the expression's end, after its last token
+		 * (`$x = #[A];`, `f(1 #[A])`) */
+		rc = ExprAttrTargetRefused(pGen,pGen->pEnd);
+		if( rc != SXRET_OK ){
+			return rc;
 		}
 	}
 	if( SySetUsed(pExprNode) < 1 ){
