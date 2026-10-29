@@ -2288,9 +2288,10 @@ static SyToken * GenStateSkipBalanced(SyToken *pOpen,SyToken *pEnd)
 }
 /*
  * A destructuring target's elements, [pFrom, pAfter) up to and including its
- * closer: a `;` among them (outside a closure's braces) is php's parse error,
- * wanting the closer of the innermost list around it (`as [ $b , ; ]`), once
- * the elements before it have stood. Answers 1, with *pRc, when it refused.
+ * closer: a `;` among them (outside a closure's braces), or an `=>` with no key,
+ * is php's parse error, wanting the closer of the innermost list around it
+ * (`as [ $b , ; ]`, `as [ => $v ]`), once the elements before it have stood.
+ * Answers 1, with *pRc, when it refused.
  */
 static int GenStateForeachListHoldsSemi(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pAfter,const char *zCloser,sxi32 *pRc)
 {
@@ -2301,6 +2302,15 @@ static int GenStateForeachListHoldsSemi(ph7_gen_state *pGen,SyToken *pFrom,SyTok
 			nBrace++;
 		}else if( (q->nType & PH7_TK_CCB) && nBrace > 0 ){
 			nBrace--;
+		}else if( nBrace == 0 && (q->nType & PH7_TK_ARRAY_OP)
+		       && (q == pFrom || (q[-1].nType & (PH7_TK_COMMA|PH7_TK_OSB|PH7_TK_LPAREN))) ){
+			/* (an `=>` with no key comes first: `as [ => ; $v ]`) */
+			*pRc = q > pFrom ? PH7_GenProbeListElements(pGen,pFrom,q,
+				PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser) : SXRET_OK;
+			if( *pRc == SXRET_OK ){
+				*pRc = PH7_GenSyntaxError(pGen,q,zCloser);
+			}
+			return 1;
 		}else if( nBrace == 0 && (q->nType & PH7_TK_SEMI) ){
 			*pRc = q > pFrom ? PH7_GenProbeListElements(pGen,pFrom,q,
 				PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser) : SXRET_OK;
