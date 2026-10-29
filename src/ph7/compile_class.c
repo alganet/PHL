@@ -4170,10 +4170,13 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_CCB) ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,pAttr->nLine,"Property hook list must not be empty");
-		if( rc != SXERR_ABORT && pGen->bFatalHeld ){
+		if( rc != SXERR_ABORT && (pGen->bFatalHeld || pGen->nParseOnly > 0) ){
 			/* php refuses it compiling, once the file parsed: the class is read on,
-			 * and a syntax error after the list (`{ } =>`) is php's answer instead */
-			pGen->bFatalArmed = 1;
+			 * and a syntax error after the list (`{ } =>`) is php's answer instead
+			 * (a parse-only read, of a body the file ends in, says nothing of it) */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
 			pGen->pIn++;   /* past the list's `}` */
 			return SXRET_OK;
 		}
