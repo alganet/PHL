@@ -2638,6 +2638,35 @@ static int ExprTokenIsEnumKeyword(ph7_gen_state *pGen,SyToken *pTok,SyToken *pEn
 	}
 	return !( (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pTok) );
 }
+/*
+ * Is the `:` at pColon a closure's or an arrow function's return-type colon --
+ * right after the `)` of its parameter list or of its `use` list?
+ */
+static int ExprColonOpensReturnTypeAt(ph7_gen_state *pGen,const SyToken *pColon)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	const SyToken *p = &pColon[-1];
+	sxi32 iDepth = 0;
+	if( p <= pBase || (p->nType & PH7_TK_RPAREN) == 0 ){
+		return 0;
+	}
+	for( ; p > pBase ; p-- ){
+		if( p->nType & PH7_TK_RPAREN ){
+			iDepth++;
+		}else if( (p->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+			break;
+		}
+	}
+	if( p <= pBase ){
+		return 0;
+	}
+	p--;
+	if( (p->nType & PH7_TK_AMPER) && p > pBase ){
+		p--;   /* `function &(` */
+	}
+	return PH7_ReservedWordKind(p) == PH7_RSV_FUNC
+		|| ((p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_USE);
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -2652,6 +2681,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	sxu32 aNestLine[32];
 	SyToken *apNestOpen[32];
 	unsigned char aPair[32];   /* per level: 1 = the element's `=>` read, 2 = a fn/yield owns the next */
+	unsigned char aQuest[32];  /* per level: the `?` still waiting for their `:` */
 	sxi32 nNest = 1;
 	if( pGen->pTokenSet ){
 		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
@@ -2683,7 +2713,22 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	aNestLine[0] = pOpen->nLine;
 	apNestOpen[0] = pOpen;
 	aPair[0] = 0;
+	aQuest[0] = 0;
 	for( pCur = &pOpen[1] ; pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ; pCur++ ){
+		if( aNest[nNest-1] != '{' && pCur->sData.nByte == 1 && pCur->sData.zString[0] == '?' ){
+			aQuest[nNest-1]++;
+		}else if( aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COLON) && pCur->sData.nByte == 1 ){
+			if( aQuest[nNest-1] > 0 ){
+				aQuest[nNest-1]--;
+			}else if( (ExprTokenEndsOperand(&pCur[-1]) || (pCur[-1].nType & (PH7_TK_CSB|PH7_TK_RPAREN)))
+			       && !ExprColonOpensReturnTypeAt(pGen,pCur) ){
+				/* `[ 1 : 2`: a `:` no `?` opened, after an element, is php's
+				 * error at it, wanting the bracket's `]` (a closure's return
+				 * type is its own: `[function (): int {`) */
+				rc = PH7_GenSyntaxError(pGen,pCur,"\"]\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( aNest[nNest-1] != '{' && ( ExprLevelIsLiteral(pGen,apNestOpen[nNest-1])
 		   || ( (apNestOpen[nNest-1]->nType & PH7_TK_LPAREN) && apNestOpen[nNest-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 		     && (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
@@ -2780,6 +2825,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
 			aPair[nNest] = 0;
+			aQuest[nNest] = 0;
 			aNest[nNest++] = '{';
 			continue;
 		}
@@ -2916,6 +2962,7 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			aNestLine[nNest] = pCur->nLine;
 			apNestOpen[nNest] = pCur;
 			aPair[nNest] = 0;
+			aQuest[nNest] = 0;
 			aNest[nNest++] = (pCur->nType & PH7_TK_LPAREN) ? '(' : '[';
 		}else if( pCur->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
 			if( aNest[nNest-1] != ((pCur->nType & PH7_TK_RPAREN) ? '(' : '[') ){
