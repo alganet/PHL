@@ -1113,10 +1113,32 @@ static const char * GenStateCurlyChainTail(const char *zExpr,const char *zEnd)
 	while( zE > zExpr && (zE[-1] == ' ' || zE[-1] == '\t' || zE[-1] == '\n' || zE[-1] == '\r') ){
 		zE--;
 	}
-	if( zExpr >= zE || zExpr[0] != '$' || &zExpr[1] >= zE || !GEN_STRING_LABEL_START(zExpr[1]) ){
+	if( zExpr >= zE || zExpr[0] != '$' || &zExpr[1] >= zE ){
 		return 0;
 	}
-	for( zC = &zExpr[1] ; zC < zE ; ){
+	zC = &zExpr[1];
+	while( zC < zE && zC[0] == '$' ){
+		zC++;   /* `{$$name` */
+	}
+	if( zC < zE && zC[0] == '{' && zC[-1] == '$' ){
+		/* `{${name}`: a variable named by an expression, then the chain */
+		int iDepth = 0;
+		while( zC < zE ){
+			if( zC[0] == '{' ){
+				iDepth++;
+			}else if( zC[0] == '}' && --iDepth == 0 ){
+				break;
+			}
+			zC++;
+		}
+		if( zC >= zE ){
+			return 0;
+		}
+		zC++;
+	}else if( zC >= zE || !GEN_STRING_LABEL_START(zC[0]) ){
+		return 0;
+	}
+	for( ; zC < zE ; ){
 		if( GEN_STRING_LABEL_PART(zC[0]) ){
 			zC++;
 		}else if( zC[0] == '-' && &zC[1] < zE && zC[1] == '>' ){
