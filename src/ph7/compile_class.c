@@ -4005,6 +4005,10 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 				}
 			}
 			pIn = &pRp[1];
+			if( pIn <= pEnd && PH7_GenAttrStrayAt(pGen,pIn,"\"=>\" or \";\" or \"{\"",&rc) ){
+				/* `set ( $v ) #[A] {`: the hook's body was wanted there */
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
 		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_SEMI) ){
 			pIn++;
