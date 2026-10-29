@@ -637,13 +637,19 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 						}
 						if( bRefused ){
 							SyBlobNullAppend(&sMsg);
-							PH7_MemObjRelease(&sVal);
-							PH7_GenCompileError(&(*pGen),E_ERROR,sArg.nLine,"%s",(const char *)SyBlobData(&sMsg));
+							rc = PH7_GenCompileError(&(*pGen),E_ERROR,sArg.nLine,"%s",(const char *)SyBlobData(&sMsg));
 							SyBlobRelease(&sMsg);
-							return SXERR_ABORT;
+							if( rc == SXERR_ABORT || !pGen->bFatalHeld ){
+								PH7_MemObjRelease(&sVal);
+								return SXERR_ABORT;
+							}
+							/* php compiles the file once it has parsed: the refusal is held
+							 * and the parse reads on, a syntax error after it speaking instead */
+							pGen->bFatalArmed = 1;
+						}else{
+							SyBlobRelease(&sMsg);
 						}
-						SyBlobRelease(&sMsg);
-						if( VmArgDefaultWidens(&sArg,&sVal) ){
+						if( !bRefused && VmArgDefaultWidens(&sArg,&sVal) ){
 							/* php stores the int it let into a float AS a float, so the
 							 * default itself (reflection, the export) reads float(1):
 							 * cast it ahead of the trailing DONE. */
