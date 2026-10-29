@@ -2746,9 +2746,13 @@ static sxi32 GenStateEmitExprCode(
 		if( rc != SXRET_OK ){
 			return rc;
 		}
-		if( !bIsChainOp ){
+		if( !bIsChainOp
+		 || ( pNode->pOp->iOp == EXPR_OP_DC && !bDcIsCallee && pNode->pRight && pNode->pRight->pOp == 0
+		   && pNode->pRight->xCode != PH7_CompileVariable ) ){
 			/* Non-chain parent: any nullsafe jumps produced by the LHS sub-tree
-			 * target the end of that LHS chain, which is right here. */
+			 * target the end of that LHS chain, which is right here. A class
+			 * constant or `::class` is one too: php's short-circuit stops at its
+			 * class operand, so `$a?->b::C` with $a null is `null::C`. */
 			GenStatePatchNullsafeJumps(pGen, nLhsNsBase);
 		}
 		if( iVmOp == PH7_OP_CALL ){
