@@ -7589,7 +7589,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 		int bAfterMemberOp = 0; /* TRUE iff the previous node was -> / ?-> / :: */
 		ph7_expr_node *pPrev = 0;
 		while( pGen->pIn < pGen->pEnd ){
-			if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+			if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn)
+			 && !( SySetUsed(pExprNode) == 0   /* (an expression OPENING on a closure owns its groups) */
+			    && ( PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_FUNC
+			      || ( PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_STATIC && &pGen->pIn[1] < pGen->pEnd
+			        && PH7_ReservedWordKind(&pGen->pIn[1]) == PH7_RSV_FUNC ) ) ) ){
 				rc = ExprAttrTargetRefused(pGen,pGen->pIn);
 				if( rc != SXRET_OK ){
 					return rc;
