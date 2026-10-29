@@ -2515,6 +2515,17 @@ static sxi32 GenStateEmitExprCode(
 		pGen->pCalleeDc = pNode->pLeft;   /* a static call's `::`: see bDcIsCallee */
 	}
 	nLhsFirst = PH7_VmInstrLength(pGen->pVm);
+	if( pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft && pNode->pLeft->pOp == 0
+	 && pNode->pLeft->xCode == PH7_CompileLiteral && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) == 0 ){
+		/* `null::E`, `true::f()`: before `::` the word is a class NAME to php,
+		 * never the value -- a plain identifier, as a member name is */
+		SyToken *pWord = pNode->pLeft->pStart;
+		if( (pWord->sData.nByte == 4 && (SyStrnicmp(pWord->sData.zString,"null",4) == 0
+		                              || SyStrnicmp(pWord->sData.zString,"true",4) == 0))
+		 || (pWord->sData.nByte == 5 && SyStrnicmp(pWord->sData.zString,"false",5) == 0) ){
+			pWord->nType |= PH7_TK_MEMBER_NAME;
+		}
+	}
 	/* Generate code for the left tree */
 	if( pNode->pLeft ){
 		sxu32 nLhsNsBase = SySetUsed(&pGen->aNullsafeJmp);
