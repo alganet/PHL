@@ -3798,6 +3798,13 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 			rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pTmp),0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
+		if( pGen->pIn->nType & PH7_TK_AMPER ){
+			/* `yield 1 => & $x`: a yielded value is an expression, which no `&`
+			 * opens -- php's parser names it */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+			pGen->pIn = pTmp;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		pGen->bRetNotVar = 0;
 		rc = PH7_CompileExpr(pGen, iValFlags, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
