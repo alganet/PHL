@@ -4121,7 +4121,6 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
  */
 PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 {
-	sxi32 nExpr = 0;
 	sxi32 rc;
 	SyToken *pDeref = PH7_ExprConstructDereferenced(pGen,pGen->pIn);
 	if( pDeref ){
@@ -4162,16 +4161,20 @@ PH7_PRIVATE sxi32 PH7_CompileHalt(ph7_gen_state *pGen)
 		return SXRET_OK;
 	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0 ){
-		/* Compile the expression */
+		/* A bare `exit` an operator goes on from (`exit || f();`, `exit . "x";`):
+		 * the expression, where the bare word is exit()'s call -- and a value
+		 * written after it is the expression's syntax error (`exit 1;`) */
+		pGen->pIn--;
 		rc = PH7_CompileExpr(&(*pGen),0,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
-		}else if(rc != SXERR_EMPTY ){
-			nExpr = 1;
+		}else if( rc != SXERR_EMPTY ){
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
 		}
+		return SXRET_OK;
 	}
 	/* Emit the HALT instruction */
-	PH7_VmEmitInstr(pGen->pVm,PH7_OP_HALT,nExpr,0,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_HALT,0,0,0,0);
 	return SXRET_OK;
 }
 /*

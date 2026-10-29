@@ -1515,6 +1515,29 @@ PH7_PRIVATE sxi32 PH7_CompileLangConstruct(ph7_gen_state *pGen,sxi32 iCompileFla
 	return SXRET_OK;
 }
 /*
+ * A bare `exit`/`die` operand: a call to php's exit() with no argument.
+ */
+PH7_PRIVATE sxi32 PH7_CompileBareExit(ph7_gen_state *pGen,sxi32 iCompileFlag)
+{
+	SyString sName;
+	sxu32 nIdx = 0;
+	SXUNUSED(iCompileFlag);
+	SyStringInitFromBuf(&sName,"exit",sizeof("exit")-1);
+	pGen->pIn++; /* Jump the exit/die keyword */
+	if( SXRET_OK != GenStateFindLiteral(&(*pGen),&sName,&nIdx) ){
+		ph7_value *pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+		if( pObj == 0 ){
+			PH7_GenCompileError(&(*pGen),E_ERROR,1,"Fatal, PH7 engine is running out of memory");
+			return SXERR_ABORT;
+		}
+		PH7_MemObjInitFromString(pGen->pVm,pObj,&sName);
+		GenStateInstallLiteral(&(*pGen),pObj,nIdx);
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL,0,0,GenStateAttachStrictFlag(pGen,0),0);
+	return SXRET_OK;
+}
+/*
  * The class __CLASS__ names at compile time, as php's compiler resolves it: the
  * method's class (closures and arrow functions are transparent, a named
  * function is a boundary that answers none), the class body's own for a

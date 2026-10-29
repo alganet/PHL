@@ -4601,7 +4601,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			pNode->xCode = PH7_CompileShortArray;
 		}
 	}else if( !bAfterMemberOp && (pCur->nType & (PH7_TK_KEYWORD|PH7_TK_ID))
-		&& &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_COLON) ){
+		&& &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_COLON)
+		/* (a bare `exit` after a `?` is its call: `$a ? exit : 2`) */
+		&& !( (pCur->nType & PH7_TK_KEYWORD)
+		   && ( SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_DIE )
+		   && pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && PH7_ExprTokenInStream(pGen,pCur) == pCur
+		   && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+		   && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_QUESTY ) ){
 		/* A RESERVED WORD immediately followed by a single ':' is a named-argument
 		 * LABEL — php accepts all 73 of them there, since a parameter may be called
 		 * anything (`function f($new, $print, $and)`). Sixteen of them were claimed
@@ -4912,6 +4918,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 pCur++; /* Skip 'throw' */
 			 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur,0);
 			 pNode->xCode = PH7_CompileThrowExpr;
+		 }else if( (nKeyword == PH7_TKWRD_EXIT || nKeyword == PH7_TKWRD_DIE)
+			&& !(&pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_LPAREN)) ){
+			 /* A bare `exit` (`$ok or die;`): php's exit() called with no
+			  * argument, whatever operator follows it (`exit(` is the call's
+			  * name, a literal) */
+			 pCur++;
+			 pNode->xCode = PH7_CompileBareExit;
 		 }else if( PH7_IsLangConstruct(nKeyword,FALSE) == TRUE && &pCur[1] < pGen->pEnd ){
 			 /* Language constructs [i.e: print,echo,die...] require special handling.
 			  * Each of the six that reach here takes exactly ONE operand. */
@@ -5777,7 +5790,9 @@ static int ExprNotDereferencable(const ph7_expr_node *pNode,sxi32 iOp)
 	  * in the wild is written `(function () {…})()`; nor is a match, an `expr`
 	  * of its own in php's grammar (`match (1) { … }[0]`). */
 	 || pNode->xCode == PH7_CompileAnnonFunc || pNode->xCode == PH7_CompileArrowFunc
-	 || pNode->xCode == PH7_CompileMatch ){
+	 || pNode->xCode == PH7_CompileMatch
+	 /* nor a bare `exit` (`exit[0]`) */
+	 || pNode->xCode == PH7_CompileBareExit ){
 		return TRUE;
 	}
 	if( (iOp != EXPR_OP_FUNC_CALL && iOp != EXPR_OP_DC)
