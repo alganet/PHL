@@ -5177,7 +5177,13 @@ static int ExprNodeHasVariableShape(const ph7_expr_node *pNode)
 			|| pNode->xCode == PH7_CompileShortList;
 	}
 	switch( pNode->pOp->iOp ){
-	case EXPR_OP_SUBSCRIPT: case EXPR_OP_ARROW: case EXPR_OP_NULLSAFE_ARROW: case EXPR_OP_FUNC_CALL:
+	case EXPR_OP_FUNC_CALL:
+		/* ...not a construct's own call, `isset($a)`, `empty($a)`, `eval("")` */
+		return !( pNode->pLeft && pNode->pLeft->pOp == 0
+		       && PH7_ReservedWordKind(pNode->pLeft->pStart) == PH7_RSV_PAREN
+		       && !(pNode->pLeft->pStart->sData.nByte == sizeof("readonly")-1
+		         && SyStrnicmp(pNode->pLeft->pStart->sData.zString,"readonly",sizeof("readonly")-1) == 0) );
+	case EXPR_OP_SUBSCRIPT: case EXPR_OP_ARROW: case EXPR_OP_NULLSAFE_ARROW:
 		return 1;
 	case EXPR_OP_DC:
 		/* `A::$p`, not `A::B` */
@@ -7507,6 +7513,13 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 					 rc = SXERR_SYNTAX;
 				 }
 				 return rc;
+			 }
+			 if( apNode[iLeft]->pOp && apNode[iLeft]->pOp->iOp == EXPR_OP_FUNC_CALL
+			  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 && !ExprNodeHasVariableShape(apNode[iLeft]) ){
+				 /* `isset ( $a ) = 1`: a construct's result is a whole expression
+				  * before the operator comes up, and php names the operator */
+				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,1));
+				 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			 }
 			 /* PHP 8.0: reject any nullsafe link in an assignment LHS,
 			  * including deeper chains like $a?->b->c = 1 and
