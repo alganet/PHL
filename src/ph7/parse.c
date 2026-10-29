@@ -3005,6 +3005,11 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		}else{
 			zTail = ExprArgumentTail(pGen,pCur);
 		}
+		if( (pCur[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pCur[-1]) && (pCur->nType & PH7_TK_OCB) == 0 ){
+			/* right after `->`/`?->` php wanted the member's name (`[ "a $b" -> ;`);
+			 * after `::` it names no expectation */
+			zTail = pCur[-1].sData.zString[0] == ':' ? 0 : "identifier or variable or \"{\" or \"$\"";
+		}
 		rc = PH7_GenSyntaxError(pGen,pCur,zTail);
 	}else if( nNest > 0 && nNest < (sxi32)sizeof(aNest) ){
 		/* The input ended with the literal open. */
