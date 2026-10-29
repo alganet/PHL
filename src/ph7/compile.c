@@ -6264,6 +6264,29 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 	return 1;
 }
 /*
+ * An attribute group inside a class-like declaration's header (`class #[A] C`,
+ * `class C #[A] {`, `extends #[A] B`): php names its `#[`, wanting the name in
+ * the name's place and the `{` in the brace's, nothing it lists in between. The
+ * scan runs from the name to the `{`, or through pBad when the header screen
+ * refused that token (a group before it is php's error first). Answers 1 with
+ * *pRc when it refused.
+ */
+static int GenStateHeaderAttrStray(ph7_gen_state *pGen,SyToken *pName,SyToken *pBad,sxi32 *pRc)
+{
+	SyToken *p;
+	for( p = pName ; p < pGen->pEnd ; p++ ){
+		/* (right after the name php lists only the `{`, `extends` standing there) */
+		if( PH7_GenAttrStrayAt(pGen,p,p == pName ? "identifier"
+			: ((p->nType & PH7_TK_OCB) || p == &pName[1]) ? "\"{\"" : 0,pRc) ){
+			return 1;
+		}
+		if( p == pBad || (p->nType & PH7_TK_OCB) ){
+			break;
+		}
+	}
+	return 0;
+}
+/*
  * The same screen for an anonymous class, whose header follows its `class`
  * keyword or the `)` of its constructor arguments (pLast): `new class 1 {}` is
  * php's `expecting "{"` at the 1, and an `extends` naming nothing is refused on
@@ -6395,8 +6418,12 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		return 1;
 	}
 	if( GenStateStartsEnumDecl(pIn,pGen->pEnd) ){
-		SyToken *pBad;
-		if( pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant) ){
+		SyToken *pBad = 0;
+		int bMiss = pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant);
+		if( pNext && GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,pRc) ){
+			return 1;
+		}
+		if( bMiss ){
 			*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
 			return 1;
 		}
@@ -6429,10 +6456,22 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		if( iMods == 0 ){
 			return 0;
 		}
+		{
+			/* `abstract #[A] class`: no group goes inside the modifier run */
+			SyToken *pT;
+			for( pT = &pIn[1] ; pT <= pRun && pT < pGen->pEnd ; pT++ ){
+				if( PH7_GenAttrStrayAt(pGen,pT,"\"abstract\" or \"final\" or \"readonly\" or \"class\"",pRc) ){
+					return 1;
+				}
+			}
+		}
 		if( pRun < pGen->pEnd && (pRun->nType & PH7_TK_KEYWORD)
 		 && SX_PTR_TO_INT(pRun->pUserData) == PH7_TKWRD_CLASS ){
 			/* A modified class: its own handler, once its header is whole. */
 			SyToken *pBad;
+			if( &pRun[1] < pGen->pEnd && GenStateHeaderAttrStray(pGen,&pRun[1],0,pRc) ){
+				return 1;
+			}
 			if( &pRun[1] < pGen->pEnd && GenStateDeclNameIsQualified(pGen,pRun,&pRun[1],pRc) ){
 				return 1;
 			}
@@ -6462,8 +6501,12 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		    || ( (pNext->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && PH7_ReservedWordKind(pNext) == PH7_RSV_NONE ) ) ){
 			/* A name to php's grammar -- `int` too, whose refusal comes later --
 			 * whose header has to reach its `{` first. */
-			SyToken *pBad;
-			if( GenStateHeaderMissesBrace(pNext,pGen->pEnd,nKw,&pBad,&zWant) ){
+			SyToken *pBad = 0;
+			int bMiss = GenStateHeaderMissesBrace(pNext,pGen->pEnd,nKw,&pBad,&zWant);
+			if( GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,pRc) ){
+				return 1;
+			}
+			if( bMiss ){
 				*pRc = PH7_GenNameLookahead(pGen,pBad,zWant);
 				return 1;
 			}

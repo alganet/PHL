@@ -3421,6 +3421,53 @@ static sxi32 GenStateBodySemicolon(ph7_gen_state *pGen)
 	}
 	return GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"") == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/*
+ * An attribute group inside a property's or a constant's declaration, past the
+ * token the member starts at (`public int #[A] $p`, `public $p #[A];`, `const
+ * int X #[A] = 1`): php names its `#[`, wanting the variable before a property's
+ * name and its `,` or `;` after it, a typed constant's `=` after its name, and
+ * nothing it lists inside a type or before an untyped constant's `=`. Answers 1
+ * with *pRc when it refused.
+ */
+static int GenStateMemberAttrStray(ph7_gen_state *pGen,int iKind,sxi32 *pRc)
+{
+	SyToken *p;
+	if( iKind == GEN_MEMBER_PROP ){
+		int bAfterVar = (pGen->pIn->nType & PH7_TK_DOLLAR) != 0;   /* (`public $p #[A]`) */
+		for( p = bAfterVar ? &pGen->pIn[2] : &pGen->pIn[1] ; p < pGen->pEnd ; p++ ){
+			const char *zWant = bAfterVar ? "\",\" or \";\""
+				: ( (p[-1].nType & (PH7_TK_AMPER|PH7_TK_LPAREN))
+				 || ((p[-1].nType & PH7_TK_OP) && p[-1].sData.nByte == 1
+				     && (p[-1].sData.zString[0] == '?' || p[-1].sData.zString[0] == '|')) ) ? 0 : "variable";
+			if( PH7_GenAttrStrayAt(pGen,p,zWant,pRc) ){
+				return 1;
+			}
+			if( p->nType & (PH7_TK_SEMI|PH7_TK_COMMA|PH7_TK_EQUAL|PH7_TK_OCB) ){
+				break;
+			}
+			if( p->nType & PH7_TK_DOLLAR ){
+				bAfterVar = 1;
+				p++;   /* (the name after the `$`) */
+			}
+		}
+		return 0;
+	}
+	if( iKind == GEN_MEMBER_CONST ){
+		sxi32 nWord = 0;
+		for( p = &pGen->pIn[1] ; p < pGen->pEnd ; p++ ){
+			if( (p->nType & PH7_TK_EQUAL) || (p->nType & PH7_TK_SEMI) ){
+				return PH7_GenAttrStrayAt(pGen,p,(nWord >= 2 && (p->nType & PH7_TK_EQUAL)) ? "\"=\"" : 0,pRc);
+			}
+			if( PH7_GenAttrStrayAt(pGen,p,0,pRc) ){
+				return 1;
+			}
+			if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !(&p[1] < pGen->pEnd && (p[1].nType & PH7_TK_NSSEP)) ){
+				nWord++;
+			}
+		}
+	}
+	return 0;
+}
 static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 {
 	SyString *pName = &pClass->sName;
@@ -3428,6 +3475,16 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 	int iKind;
 	sxi32 rc;
 	GenStateReadMemberMods(&(*pGen),&sMods);
+	if( sMods.bAny ){
+		/* An attribute group inside the modifier run or right after it (`public
+		 * #[A] int $p`, `public #[A] function`): php wants the property's variable */
+		SyToken *pT;
+		for( pT = &sMods.pStart[1] ; pT <= pGen->pIn && pT < pGen->pEnd ; pT++ ){
+			if( PH7_GenAttrStrayAt(pGen,pT,"variable",&rc) ){
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+	}
 	if( pGen->pIn >= pGen->pEnd ){
 		/* A modifier run the body's `}` ends (`public }`): php's parser names the
 		 * brace, wanting the property a modifier may still open -- once it has
@@ -3474,6 +3531,9 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 				: GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
 			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+	}
+	if( GenStateMemberAttrStray(pGen,iKind,&rc) ){
+		return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( iKind == GEN_MEMBER_VAR ){
 		/* `var $x` is the pre-5.0 spelling of `public $x` and takes NO other
@@ -5981,6 +6041,15 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 	SyString *pName;
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'case' keyword */
+	if( (pGen->pIn < pGen->pEnd && PH7_GenAttrStrayAt(pGen,pGen->pIn,0,&rc))
+	 || (&pGen->pIn[1] < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+	     && PH7_GenAttrStrayAt(pGen,&pGen->pIn[1],"\";\"",&rc)) ){
+		/* `case #[A] A`, `case A #[A] = 1`: no attribute group goes inside a case */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 		/* No case name: php's parse error at that token, with no expectation */
 		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
@@ -8177,6 +8246,15 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					pGen->bFatalArmed = 1;
 				}
 				continue;
+			}
+			if( nKwrd == PH7_TKWRD_USE && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+				/* `#[A] use T;`: a trait use takes no attribute, and php's parser
+				 * names the `use`, wanting the method a group may open */
+				rc = GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				goto done;
 			}
 			if( nKwrd == PH7_TKWRD_USE ){
 				/* Trait use: use TraitA, TraitB [{ ... }]; */
