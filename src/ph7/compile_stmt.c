@@ -7663,6 +7663,13 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 				}
 			}
 			pGen->pIn++; /* Jump the 'default' keyword */
+			if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+			 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\":\" or \";\"",&rc) ){
+				/* `default #[A] :`: the label's `:` was wanted where the group stands */
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}else
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_COLON|PH7_TK_SEMI)) == 0 ){
 				/* `default default:`, `default x:`: php's parser wants the label's
 				 * `:` (or the `;` it still takes) and names what stands there */
