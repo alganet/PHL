@@ -1032,6 +1032,17 @@ PH7_PRIVATE sxi32 GenStateValidateGeneratorReturnType(ph7_gen_state *pGen,ph7_vm
 	}
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 }
+/* Whether the `yield` at pTok is a member's NAME (`$this->yield(...)`, `C::yield()`),
+ * which opens no yield. */
+static int GenStateYieldIsMemberName(const SyToken *pTok,const SyToken *pFloor)
+{
+	const SyToken *pPrev = &pTok[-1];
+	if( pTok <= pFloor || (pPrev->nType & PH7_TK_OP) == 0 ){
+		return 0;
+	}
+	return (pPrev->sData.nByte == 2 && (SyMemcmp(pPrev->sData.zString,"->",2) == 0 || SyMemcmp(pPrev->sData.zString,"::",2) == 0))
+		|| (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0);
+}
 static int GenStateFuncBodyHasYield(ph7_gen_state *pGen)
 {
 	SyToken *pIn = pGen->pIn;   /* expected at the body's opening '{' */
@@ -1044,7 +1055,7 @@ static int GenStateFuncBodyHasYield(ph7_gen_state *pGen)
 		if( t & PH7_TK_CCB ){ iDepth--; pIn++; if( bStarted && iDepth <= 0 ){ break; } continue; }
 		if( t & PH7_TK_KEYWORD ){
 			int kw = SX_PTR_TO_INT(pIn->pUserData);
-			if( kw == PH7_TKWRD_YIELD ){ return TRUE; }
+			if( kw == PH7_TKWRD_YIELD && !GenStateYieldIsMemberName(pIn,pGen->pIn) ){ return TRUE; }
 			if( kw == PH7_TKWRD_FUNCTION ){ pIn = GenStateSkipNestedFunc(pIn,pEnd); continue; }
 			/* An arrow body is a single EXPRESSION, but php takes a `yield` in one --
 			 * `fn() => yield 7` is a generator, whose yield belongs to the ARROW. Skip
@@ -1062,10 +1073,11 @@ static int GenStateFuncBodyHasYield(ph7_gen_state *pGen)
  */
 PH7_PRIVATE int GenStateRangeHasOwnYield(SyToken *pIn, SyToken *pEnd)
 {
+	SyToken *pFloor = pIn;
 	while( pIn < pEnd ){
 		if( pIn->nType & PH7_TK_KEYWORD ){
 			int kw = SX_PTR_TO_INT(pIn->pUserData);
-			if( kw == PH7_TKWRD_YIELD ){ return TRUE; }
+			if( kw == PH7_TKWRD_YIELD && !GenStateYieldIsMemberName(pIn,pFloor) ){ return TRUE; }
 			if( kw == PH7_TKWRD_FUNCTION ){ pIn = GenStateSkipNestedFunc(pIn,pEnd); continue; }
 			if( kw == PH7_TKWRD_FN ){ pIn = GenStateSkipArrowBody(pIn,pEnd); continue; }
 		}
@@ -1087,6 +1099,7 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 	GenBlock *pBlock;
 	sxu32 nGotoOfft;
 	sxi32 rc;
+	int bGenTypeChecked = 0;   /* the generator's return type was judged before the body */
 	/* Attach the new function */
 	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,PH7_VmInstrLength(pGen->pVm),pFunc,&pBlock);
 	if( rc != SXRET_OK ){
@@ -1173,6 +1186,18 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 		int bSavedFl = pGen->bInFramelessNsArgs;
 		pGen->bInGenerator = (sxi8)GenStateFuncBodyHasYield(&(*pGen));
 		pGen->bInFramelessNsArgs = 0;
+		if( pGen->bInGenerator ){
+			/* php judges a generator's return type before its body compiles: a
+			 * refusal there comes first (held, so a parse error in the body still
+			 * takes its place) */
+			bGenTypeChecked = 1;
+			if( SXERR_ABORT == GenStateValidateGeneratorReturnType(&(*pGen),pFunc) ){
+				return SXERR_ABORT;
+			}
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+		}
 		/* Compile the body */
 		PH7_CompileBlock(&(*pGen),0);
 		pGen->bInGenerator = bSavedGen;
@@ -1206,7 +1231,7 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 			}
 		}
 	}
-	if( pFunc->iFlags & VM_FUNC_GENERATOR ){
+	if( (pFunc->iFlags & VM_FUNC_GENERATOR) && !bGenTypeChecked ){
 		/* php-exact definition-time check; see the helper's block comment. */
 		if( SXERR_ABORT == GenStateValidateGeneratorReturnType(&(*pGen),pFunc) ){
 			return SXERR_ABORT;
