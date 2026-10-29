@@ -2527,6 +2527,22 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}else{
+			if( PH7_ReservedWordKind(p) == PH7_RSV_NEW && &p[1] < pStop ){
+				/* `as new $k =>`: a `new` target is a call's result only once its
+				 * arguments' `(` follows the class -- php names what stands there */
+				SyToken *q = &p[1];
+				if( (q->nType & PH7_TK_DOLLAR) && &q[1] < pStop && (q[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+					q += 2;
+				}else{
+					while( q < pStop && ((q->nType & (PH7_TK_NSSEP|PH7_TK_ID)) || ((q->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(q) == PH7_RSV_NONE)) ){
+						q++;
+					}
+				}
+				if( q > &p[1] && (q >= pStop || (q->nType & PH7_TK_LPAREN) == 0) ){
+					rc = PH7_GenSyntaxError(pGen,q < pGen->pEnd ? q : 0,"\"(\"");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+			}
 			if( ( ((p->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(p) != PH7_RSV_NONE)
 			   || ((p->nType & PH7_TK_OP) && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_AMPER)) == 0) )
 			 && PH7_ExprByRefOperandRefused(p,pStop) ){
