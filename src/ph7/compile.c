@@ -6438,8 +6438,12 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 			zAttrWant = "identifier";
 		}else if( nKw == PH7_TKWRD_GLOBAL ){
 			zAttrWant = "variable or \"$\"";
-		}else if( nKw == PH7_TKWRD_UNSET || nKw == PH7_TKWRD_LIST ){
-			zAttrWant = "\"(\"";
+		}else if( nKw == PH7_TKWRD_UNSET || nKw == PH7_TKWRD_LIST
+		       || nKw == PH7_TKWRD_IF || nKw == PH7_TKWRD_SWITCH || nKw == PH7_TKWRD_WHILE
+		       || nKw == PH7_TKWRD_FOR || nKw == PH7_TKWRD_FOREACH || nKw == PH7_TKWRD_DECLARE ){
+			zAttrWant = "\"(\"";   /* (`if #[A] (`: the head's `(` was wanted) */
+		}else if( nKw == PH7_TKWRD_TRY ){
+			zAttrWant = "\"{\"";
 		}else{
 			bAttr = 0;
 		}

@@ -1456,6 +1456,12 @@ PH7_PRIVATE sxi32 PH7_CompileBlock(
 	sxi32 iTopList = pGen->bTopListNext ? GEN_BLOCK_TOPLIST : 0;
 	pGen->bTopListNext = 0;
 	if( pGen->pIn->nType & PH7_TK_OCB /* '{' */ ){
+		if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+			/* `else #[A] {`: a body's groups may only open a closure, and php
+			 * names the brace wanting one */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		nLine = pGen->pIn->nLine;
 		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_STD|iTopList,PH7_VmInstrLength(pGen->pVm),0,0);
 		if( rc != SXRET_OK ){
@@ -3369,6 +3375,12 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 			pGen->pIn++; /* Jump the 'else' keyword */
 		}
 		pGen->pIn++; /* Jump the 'elseif/if' keyword */
+		if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+		 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+			/* `elseif #[A] (`: the condition's `(` was wanted there */
+			GenStateLeaveBlock(pGen,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		/* Synchronize cursors */
 		pToken = pGen->pIn;
 		/* Fix the false jump */
@@ -7185,6 +7197,14 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 	}
 	pGen->pIn  = &pEnd[1];
 	pGen->pEnd = pTmp;
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\":\" or \"{\"",&rc) ){
+		/* `switch (1) #[A] {`: the case list's opener was wanted there */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_OCB/*'{'*/|PH7_TK_COLON/*:*/)) == 0 ){
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\":\" or \"{\"");
 		if( rc == SXERR_ABORT ){

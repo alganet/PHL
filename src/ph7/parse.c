@@ -7344,7 +7344,8 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 	if( pTok > pBase && (pTok[-1].nType & PH7_TK_KEYWORD) && (pTok[-1].nType & PH7_TK_MEMBER_NAME) == 0
 	 && ( SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EMPTY
 	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_UNSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_LIST
-	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_DIE ) ){
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_DIE
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_MATCH ) ){
 		/* `isset #[A] (`: the construct wants its `(` there; `exit` its operand */
 		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
 		sxu32 nKw = (sxu32)SX_PTR_TO_INT(pTok[-1].pUserData);

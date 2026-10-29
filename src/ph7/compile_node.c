@@ -1079,6 +1079,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			"syntax error, unexpected %s, expecting \"(\"",
 			pGen->pIn < pGen->pEnd ? "token" : "end of file");
 	}
+	if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `match #[A] (`: the subject's `(` was wanted where the group stands */
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	pGen->pIn++; /* Jump '(' */
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSubjEnd);
 	if( pSubjEnd >= pGen->pEnd ){
