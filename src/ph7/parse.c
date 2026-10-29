@@ -4602,9 +4602,10 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		}
 	}else if( !bAfterMemberOp && (pCur->nType & (PH7_TK_KEYWORD|PH7_TK_ID))
 		&& &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_COLON)
-		/* (a bare `exit` after a `?` is its call: `$a ? exit : 2`) */
+		/* (a bare `exit` or `yield` after a `?` is its own operand: `$a ? exit : 2`) */
 		&& !( (pCur->nType & PH7_TK_KEYWORD)
-		   && ( SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_DIE )
+		   && ( SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_DIE
+		     || SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_YIELD )
 		   && pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && PH7_ExprTokenInStream(pGen,pCur) == pCur
 		   && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
 		   && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_QUESTY ) ){
