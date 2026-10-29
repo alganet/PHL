@@ -2584,6 +2584,15 @@ static sxi32 GenStateEmitExprCode(
 				iLeftFlags &= ~(EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY);
 				iLeftFlags |= EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_QUIET_VAR;
 			}
+			if( (iLeftFlags & EXPR_FLAG_LOAD_IDX_UNSET) && pNode->pOp && pNode->pOp->iOp == EXPR_OP_ARROW
+			 && pNode->pLeft && pNode->pLeft->pOp == 0 && pNode->pLeft->xCode == PH7_CompileVariable
+			 && !GenStateNodeIsThis(pNode->pLeft) ){
+				/* `unset($a->p)`, `unset($$n->p)`: php's UNSET_OBJ fetches its object
+				 * as an UNSET operand, so an undefined variable there is skipped in
+				 * silence (a deeper `unset($a->b->c)` still reads `$a`, and warns;
+				 * so does the name of a variable-variable) */
+				iLeftFlags |= EXPR_FLAG_QUIET_VAR;
+			}
 			if( pNode->pLeft && pNode->pLeft->pOp
 				&& (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW
 					|| pNode->pLeft->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
