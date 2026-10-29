@@ -1798,6 +1798,27 @@ static sxi32 GenStateArrayNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRoot
 	return rc;
 }
 /*
+ * A `=>` after a by-ref entry's variable (`[ & $x => 2 ]`, `[ 1 => & $y => 3 ]`):
+ * php's grammar ends the element at `& variable`, so it reads the variable
+ * from pStart and names the token that stops it -- the `=>` at pArrow, wanting
+ * the variable to go on, unless a token before it was refused first.
+ */
+static sxi32 GenStateByRefBeforeArrow(ph7_gen_state *pGen,SyToken *pStart,SyToken *pArrow)
+{
+	sxu32 nErr = pGen->nErr;
+	sxi32 rc;
+	if( PH7_ExprByRefOperandRefused(pStart,pArrow) ){
+		return PH7_GenSyntaxError(&(*pGen),pStart,0);
+	}
+	pGen->nParseOnly++;
+	rc = GenStateCompileArrayEntry(&(*pGen),pStart,pArrow,EXPR_FLAG_RDONLY_LOAD,GenStateArrayNodeValidator);
+	pGen->nParseOnly--;
+	if( rc != SXERR_ABORT && pGen->nErr == nErr ){
+		rc = PH7_GenSyntaxError(&(*pGen),pArrow,"\"->\" or \"?->\" or \"[\"");
+	}
+	return rc;
+}
+/*
  * Find the top-level '=>' (PH7_TK_ARRAY_OP) that separates an array/list entry's
  * key from its value within [pStart,pEnd). The scan skips any '=>' nested inside
  * brackets/parens/braces, inside an arrow-function signature (fn(...) =>), or
@@ -2037,6 +2058,11 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				}
 				return SXRET_OK;
 			}
+			if( (pKey->nType & PH7_TK_AMPER) && &pKey[1] < pCur ){
+				/* `[ & $x => 2 ]`: a by-ref entry is a whole element too, no key */
+				rc = GenStateByRefBeforeArrow(&(*pGen),&pKey[1],pCur);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( pKey->nType & PH7_TK_ELLIPSIS ){
 				/* `[ ... $b => 2 ]`: a spread is a whole element, no key -- php names
 				 * the `=>` wanting the literal's closer, once the operand has read */
@@ -2100,6 +2126,11 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				/* `[ & -1 ]`, `[ & clone $x ]`: no variable opens there, and php
 				 * names the token */
 				rc = PH7_GenSyntaxError(&(*pGen),pCur,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+			if( GenStateFindTopLevelArrow(pCur,pGen->pIn) < pGen->pIn ){
+				/* `[ 1 => & $y => 3 ]`: the by-ref value is the element's end */
+				rc = GenStateByRefBeforeArrow(&(*pGen),pCur,GenStateFindTopLevelArrow(pCur,pGen->pIn));
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 			}
 		}
@@ -2545,6 +2576,11 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD,0,0,(void *)SyStringData(&sTmp),0);
 		}else{
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_DUP,0,0,0,0);
+		}
+		if( (pGen->pIn->nType & PH7_TK_AMPER) && &pGen->pIn[1] < pArrow ){
+			/* `[ & $k => $v ] = $src`: a by-ref entry takes no key */
+			rc = GenStateByRefBeforeArrow(&(*pGen),&pGen->pIn[1],pArrow);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 		/* Compile the key expression; it is pushed above the DUP'd source */
 		rc = GenStateCompileArrayEntry(&(*pGen),pGen->pIn,pArrow,EXPR_FLAG_RDONLY_LOAD,0);
