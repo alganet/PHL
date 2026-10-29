@@ -8253,6 +8253,13 @@ PH7_PRIVATE sxi32 PH7_GenNameLookahead(ph7_gen_state *pGen,SyToken *pNext,const 
 	if( pTok && (pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && PH7_GenCloserRefused(pGen,pTok) ){
 		return PH7_GenUnmatchedCloser(pGen,pTok);
 	}
+	if( pTok && SySetUsed(&pGen->aTrivia) > 0 ){
+		/* an attribute group keyed to it stands there first (`array #[A] ;`) */
+		sxi32 rc;
+		if( PH7_GenAttrStrayAt(pGen,pTok,zWant,&rc) ){
+			return rc;
+		}
+	}
 	return PH7_GenSyntaxError(pGen,pNext,zWant);
 }
 /*

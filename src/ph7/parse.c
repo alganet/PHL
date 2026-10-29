@@ -3126,8 +3126,8 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		 && !ExprWordParenIsTypeAt(pGen,apNestOpen[nNest-1],&pCur[-1]) ){
 			/* `[ isset 1 ;`, `[ readonly class`: in an element these words are
 			 * constructs (`readonly` a function's name), and php names what
-			 * stands where their `(` was wanted */
-			rc = PH7_GenSyntaxError(pGen,pCur,"\"(\"");
+			 * stands where their `(` was wanted (a group keyed there first) */
+			rc = PH7_GenNameLookahead(pGen,pCur,"\"(\"");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
