@@ -727,7 +727,8 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 					for( j = 0 ; j + 1 < i ; ++j ){
 						if( (apNode[j]->pStart->nType & PH7_TK_LPAREN) && apNode[j]->pOp == 0
 						 && (j == 0 || (apNode[j-1]->pOp && apNode[j-1]->pLeft == 0 && apNode[j-1]->pRight == 0
-						               && (apNode[j-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0)) ){
+						               && (apNode[j-1]->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0)
+						            || (apNode[j-1]->pOp == 0 && (apNode[j-1]->pStart->nType & PH7_TK_COLON))) ){
 							for( m = j + 1, nDepth = 0 ; m < i ; ++m ){
 								if( apNode[m]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 									nDepth++;
@@ -5282,6 +5283,32 @@ static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **ap
 			 * its `)`, met before the stray closer (a call's `(` is marked by now) */
 			rc = PH7_GenSyntaxError(&(*pGen),apNode[j+1]->pStart,0);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	{
+		/* ...and so is what a group or a call's list read before it holds
+		 * (`( $c ? ) )`, `f( 1 + ) )`): each one at this level, in order */
+		sxi32 iOpen = -1, iDepth = 0;
+		for( j = 0 ; j < iCloser ; ++j ){
+			if( apNode[j] == 0 || apNode[j]->pLeft ){
+				continue;
+			}
+			if( (apNode[j]->pStart->nType & PH7_TK_LPAREN) && apNode[j]->pEnd == &apNode[j]->pStart[1] ){
+				if( iDepth++ == 0 ){
+					iOpen = j;
+				}
+			}else if( (apNode[j]->pStart->nType & PH7_TK_RPAREN) && iDepth > 0 && --iDepth == 0 && iOpen >= 0 ){
+				SyToken *pIn = &apNode[iOpen]->pStart[1], *pClose = apNode[j]->pStart;
+				if( pIn < pClose ){
+					rc = (apNode[iOpen]->pOp && apNode[iOpen]->pOp->iOp == EXPR_OP_FUNC_CALL)
+						? PH7_GenProbeListElements(&(*pGen),pIn,pClose,PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS,"\")\"")
+						: PH7_GenProbeExprSyntax(&(*pGen),pIn,pClose,0);
+					if( rc != SXRET_OK ){
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+				iOpen = -1;
+			}
 		}
 	}
 	iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iCloser,&zTail);
