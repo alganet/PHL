@@ -6372,13 +6372,16 @@ static int GenStateTokEndsHeaderName(const SyToken *pTok)
 		&& !(pTok->sData.nByte == sizeof("extends")-1 && SyStrnicmp(pTok->sData.zString,"extends",sizeof("extends")-1) == 0)
 		&& !(pTok->sData.nByte == sizeof("implements")-1 && SyStrnicmp(pTok->sData.zString,"implements",sizeof("implements")-1) == 0);
 }
-static int GenStateHeaderAttrStray(ph7_gen_state *pGen,SyToken *pName,SyToken *pBad,sxi32 *pRc)
+static int GenStateHeaderAttrStray(ph7_gen_state *pGen,SyToken *pName,SyToken *pBad,int bEnum,sxi32 *pRc)
 {
 	SyToken *p;
 	for( p = pName ; p < pGen->pEnd ; p++ ){
-		/* (right after the name php lists only the `{`, `extends` standing there) */
-		if( PH7_GenAttrStrayAt(pGen,p,p == pName ? "identifier"
-			: ((p->nType & PH7_TK_OCB) || p == &pName[1] || GenStateTokEndsHeaderName(&p[-1])) ? "\"{\"" : 0,pRc) ){
+		/* (right after the name php lists only the `{`, `extends` standing there;
+		 * an enum's `enum` is a keyword only before a name, so a group there is
+		 * named bare, and after its backing type only the `{` is listed) */
+		if( PH7_GenAttrStrayAt(pGen,p,p == pName ? (bEnum ? 0 : "identifier")
+			: ((p->nType & PH7_TK_OCB) || p == &pName[1] || GenStateTokEndsHeaderName(&p[-1])
+			   || (bEnum && p > &pName[1] && (p[-2].nType & PH7_TK_COLON))) ? "\"{\"" : 0,pRc) ){
 			return 1;
 		}
 		if( p == pBad || (p->nType & PH7_TK_OCB) ){
@@ -6583,7 +6586,7 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	if( GenStateStartsEnumDecl(pIn,pGen->pEnd) ){
 		SyToken *pBad = 0;
 		int bMiss = pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant);
-		if( pNext && GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,pRc) ){
+		if( pNext && GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,1,pRc) ){
 			return 1;
 		}
 		if( bMiss ){
@@ -6632,7 +6635,7 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 		 && SX_PTR_TO_INT(pRun->pUserData) == PH7_TKWRD_CLASS ){
 			/* A modified class: its own handler, once its header is whole. */
 			SyToken *pBad;
-			if( &pRun[1] < pGen->pEnd && GenStateHeaderAttrStray(pGen,&pRun[1],0,pRc) ){
+			if( &pRun[1] < pGen->pEnd && GenStateHeaderAttrStray(pGen,&pRun[1],0,0,pRc) ){
 				return 1;
 			}
 			if( &pRun[1] < pGen->pEnd && GenStateDeclNameIsQualified(pGen,pRun,&pRun[1],pRc) ){
@@ -6666,7 +6669,7 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 			 * whose header has to reach its `{` first. */
 			SyToken *pBad = 0;
 			int bMiss = GenStateHeaderMissesBrace(pNext,pGen->pEnd,nKw,&pBad,&zWant);
-			if( GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,pRc) ){
+			if( GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,0,pRc) ){
 				return 1;
 			}
 			if( bMiss ){
