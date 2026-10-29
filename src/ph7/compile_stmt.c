@@ -1407,6 +1407,10 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
  */
 static sxi32 GenStateEndKeywordSemi(ph7_gen_state *pGen)
 {
+	sxi32 rc;
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\";\"",&rc) ){
+		return rc;   /* `endwhile #[A] ;`: the group stands where the `;` was wanted */
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_SEMI) ){
 		return SXRET_OK;
 	}
