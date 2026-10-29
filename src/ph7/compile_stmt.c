@@ -2380,6 +2380,11 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 		SyToken *pAfter;
 		sxi32 rc;
 		int bAmp = 0;
+		if( p < pStop && ( PH7_GenAttrStrayAt(pGen,p,0,&rc)
+		 || ((p->nType & PH7_TK_AMPER) && &p[1] < pStop && PH7_GenAttrStrayAt(pGen,&p[1],0,&rc)) ) ){
+			/* `as #[A] $k`, `as & #[A] $v`: no attribute group goes in a target */
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( p < pStop && (p->nType & PH7_TK_AMPER) ){
 			p++;
 			bAmp = 1;
