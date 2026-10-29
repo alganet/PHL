@@ -7963,6 +7963,15 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					}
 					rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,iAssign);
 					if( rc == SXRET_OK ){
+						/* (a `( )` holding nothing before it is php's error first:
+						 * `$x = ( ) + FOO = 1`) */
+						sxi32 k;
+						for( k = 0 ; k < iAssign ; ++k ){
+							if( PH7_ExprEmptyGroupAt(pGen,apSeen[k]->pStart) ){
+								rc = PH7_GenSyntaxError(&(*pGen),&apSeen[k]->pStart[1],0);
+								return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+							}
+						}
 						rc = PH7_GenSyntaxError(&(*pGen),pNode->pStart,zTail);
 					}
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
