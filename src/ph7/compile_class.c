@@ -3858,6 +3858,54 @@ static const ph7_trivia * GenStateAttrBefore(ph7_gen_state *pGen,SyToken *pTok)
 	}
 	return 0;
 }
+/*
+ * Read a hook's `{ ... }` body (pOpen at its `{`, pClose at its `}`) with nothing
+ * but the grammar allowed to speak, into scratch code: php parses a hook's body
+ * before the list goes on (`set { $x = 1 } ;` is the `}`, ahead of the `;`).
+ * Answers 1 when it refused.
+ */
+static int GenStateHookBodyFails(ph7_gen_state *pGen,SyToken *pOpen,SyToken *pClose)
+{
+	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
+	sxu32 nErrBefore = pGen->nErr;
+	ph7_vm_func sScratch;
+	SySet aScratch;
+	SySet *pInstrContainer;
+	GenBlock *pScratchBlock = 0;
+	SyToken *p;
+	for( p = &pOpen[1] ; p < pClose ; p++ ){
+		if( PH7_ReservedWordKind(p) == PH7_RSV_FUNC
+		 || ((p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_CLASS) ){
+			/* a closure or a class declares itself as it compiles: the body is
+			 * left to its own compile, which reads it all the same */
+			return 0;
+		}
+	}
+	pGen->pIn = pOpen;
+	pGen->pEnd = &pClose[1];
+	PH7_VmInitFuncState(pGen->pVm,&sScratch,"",0,0,0);
+	SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+	if( GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,&sScratch,&pScratchBlock) == SXRET_OK ){
+		pGen->nParseOnly++;
+		PH7_CompileBlock(&(*pGen),0);
+		pGen->nParseOnly--;
+		GenStateLeaveBlock(&(*pGen),0);
+	}
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	SySetRelease(&aScratch);
+	SySetRelease(&sScratch.aArgs);
+	SySetRelease(&sScratch.aStatic);
+	SySetRelease(&sScratch.aByteCode);
+	SySetRelease(&sScratch.aClosureEnv);
+	SySetRelease(&sScratch.aCvSrc);
+	SySetRelease(&sScratch.aReturnUnion);
+	SySetRelease(&sScratch.aAttrs);
+	pGen->pIn = pSaveIn;
+	pGen->pEnd = pSaveEnd;
+	return pGen->nErr != nErrBefore;
+}
 PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
 {
 	SyToken *pErr = 0;          /* the token php names; 0 = the end of the input */
@@ -3940,6 +3988,9 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 			if( pCloser >= pEnd ){
 				pIn = pEnd;
 				goto Syntax;
+			}
+			if( GenStateHookBodyFails(pGen,pIn,pCloser) ){
+				return SXERR_CORRUPT;
 			}
 			pIn = &pCloser[1];
 		}else if( pIn < pEnd && (pIn->nType & PH7_TK_ARRAY_OP) ){
