@@ -397,6 +397,7 @@ static int ExprWordIsMemberOrVariableName(ph7_gen_state *pGen,const SyToken *pWo
 static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWasTerm);
 static int ExprTokenEndsOperand(const SyToken *pTok);
 static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon);
+static int ExprSeenColonIsStray(SySet *pSeen,const SyToken *pColon);
 static int ExprYieldFromAt(ph7_gen_state *pGen,const SyToken *pTok);
 static const char * ExprStrayCloser(ph7_gen_state *pGen);
 static int ExprInIssetArguments(ph7_gen_state *pGen,const SyToken *pTok);
@@ -3489,8 +3490,49 @@ static int ExprColonIsStray(ph7_gen_state *pGen,const SyToken *pColon)
 	}
 	return nQ <= nC;
 }
+/*
+ * Whether the last node extracted so far is a `:` no ternary `?` before it at
+ * its own level opened (`f() : function {`). Walks the expression's own nodes,
+ * where a closure is one term and a `?` is its own operator: a `case`'s or a
+ * label's colon before the expression, or a closure's return type, is none.
+ */
+static int ExprSeenColonIsStray(SySet *pSeen,const SyToken *pColon)
+{
+	ph7_expr_node **apNode;
+	sxi32 j, n, iDepth = 0, nQ = 0, nC = 0;
+	if( pSeen == 0 || (n = (sxi32)SySetUsed(pSeen)) < 1 ){
+		return 0;
+	}
+	apNode = (ph7_expr_node **)SySetBasePtr(pSeen);
+	if( apNode[n-1]->pStart != pColon || apNode[n-1]->pOp ){
+		return 0;
+	}
+	if( n >= 2 && apNode[n-2]->pOp == 0 && (apNode[n-2]->pStart->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+	 && (n == 2 || (apNode[n-3]->pStart->nType & (PH7_TK_LPAREN|PH7_TK_COMMA))) ){
+		return 0;   /* a named argument's label (`f(a: function {`) */
+	}
+	for( j = n - 2 ; j >= 0 ; j-- ){
+		const ph7_expr_node *pNode = apNode[j];
+		if( (pNode->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && pNode->pOp == 0 ){
+			iDepth++;
+		}else if( (pNode->pStart->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB))
+		 && pNode->xCode != PH7_CompileShortArray && pNode->xCode != PH7_CompileShortList ){
+			if( iDepth-- == 0 ){
+				break;
+			}
+		}else if( iDepth == 0 && (pNode->pStart->nType & PH7_TK_COMMA) ){
+			break;
+		}else if( iDepth == 0 && pNode->pOp && pNode->pOp->iOp == EXPR_OP_QUESTY ){
+			nQ++;
+		}else if( iDepth == 0 && pNode->pOp == 0 && (pNode->pStart->nType & PH7_TK_COLON) ){
+			nC++;
+		}
+	}
+	return nQ <= nC;
+}
 static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLastWasTerm,int bAfterMemberOp)
 {
+	SySet *pSeen;
 	ph7_expr_node *pNode;
 	SyToken *pCur;
 	sxi32 rc;
@@ -3507,6 +3549,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	SySetInit(&pNode->aNodeArgs,&pGen->pVm->sAllocator,sizeof(ph7_expr_node **));
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
+	pSeen = pGen->pExprSeen;   /* (a probe below may extract an expression of its own) */
 	if( !bAfterMemberOp && !iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && (pCur->nType & PH7_TK_ID) == 0 ){
 		/* A BINARY-only operator where an operand belongs (`$x = * 2;`, `[* 1]`):
@@ -3542,6 +3585,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+	}
+	if( !bAfterMemberOp && !iLastWasTerm && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && (pCur[-1].nType & PH7_TK_COLON) && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
+	 && ExprSeenColonIsStray(pSeen,&pCur[-1]) ){
+		/* a stray `:` before the word is php's error first (`f() : function {`) */
+		rc = PH7_GenSyntaxError(pGen,&pCur[-1],ExprNoNodeTail(pGen,&pCur[-1],ExprTokenEndsOperand(&pCur[-2])));
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( !bAfterMemberOp && !iLastWasTerm ){
 		rc = ExprReservedOperand(&(*pGen),pCur);
@@ -7314,6 +7365,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					}
 				}
 			}
+			pGen->pExprSeen = pExprNode;
 			rc = ExprExtractNode(&(*pGen),&pNode,iLastWasTerm,bAfterMemberOp);
 			if( rc != SXRET_OK ){
 				return rc;
@@ -7567,6 +7619,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			/* the word's extraction says what php says about it */
 			ph7_expr_node *pWord = 0;
 			pGen->pIn = pStray;
+			pGen->pExprSeen = 0;   /* (a lone word: no colon of its own before it) */
 			rc = ExprExtractNode(&(*pGen),&pWord,0,0);
 			if( rc == SXRET_OK ){
 				SySetPut(pExprNode,(const void *)&pWord);   /* freed with the others */

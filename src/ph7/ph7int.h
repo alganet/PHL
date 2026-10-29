@@ -1218,6 +1218,8 @@ struct ph7_gen_state
 	int nCommaExprOk;    /* > 0 while compiling a for() clause, the ONLY place php's grammar
 	                      * allows a comma-separated expression list (PH7's comma OPERATOR
 	                      * is otherwise a PH7-ism php rejects, and we remove) */
+	SySet *pExprSeen;    /* The nodes extracted so far of the expression being collected
+	                      * (set before each ExprExtractNode, which reads it on entry) */
 	const char *zClauseCloser; /* When an expression has a trailing token the grammar can't
 	                      * absorb, the tree builder names it and, if this is set, says what
 	                      * the enclosing construct expected: `;` after `return`, `,`/`;`
