@@ -2484,6 +2484,13 @@ static sxi32 GenStateCompileClassMethod(
 		}
 		goto Synchronize;
 	}
+	if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,0,&rc) ){
+		/* `function #[A] f`: the method's name was wanted where the group stands */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	/* Peek method name */
 	pName = &pGen->pIn->sData;
 	nLine = pGen->pIn->nLine;
