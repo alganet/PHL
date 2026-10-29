@@ -115,6 +115,15 @@ static int LexAfterNamePrefix(SyStream *pStream)
 	return (pPrev->sData.nByte == 2 && SyMemcmp(pPrev->sData.zString,"->",2) == 0)
 	    || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0);
 }
+/* Whether the previous token is `->` or `?->`: php's scanner then looks for a
+ * property name, and a `#` there opens a line comment, `#[` included. */
+static int LexAfterMemberArrow(SyStream *pStream)
+{
+	SyToken *pPrev = pStream->pSet ? (SyToken *)SySetPeek(pStream->pSet) : 0;
+	return pPrev != 0
+	    && ( (pPrev->sData.nByte == 2 && SyMemcmp(pPrev->sData.zString,"->",2) == 0)
+	      || (pPrev->sData.nByte == 3 && SyMemcmp(pPrev->sData.zString,"?->",3) == 0) );
+}
 static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void *pCtxData)
 {
 	SyString *pStr;
@@ -188,7 +197,8 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 	}else{
 		sxi32 c;
 		/* Non-alpha stream */
-		if( pStream->zText[0] == '#' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '[' ){
+		if( pStream->zText[0] == '#' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '['
+		 && !LexAfterMemberArrow(pStream) ){
 			sxu32 nDepth = 1;
 			/* PHP 8 attribute group '#[ ... ]': skip the whole balanced group as
 			 * trivia (attributes are not stored yet). Brackets inside string

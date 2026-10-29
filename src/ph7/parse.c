@@ -7071,6 +7071,17 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	SyToken *pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
 	sxi32 rc;
+	if( pTok > pBase && ( ((pTok[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pTok[-1]))
+	   || PH7_ReservedWordKind(&pTok[-1]) == PH7_RSV_STATIC ) ){
+		/* `$o::#[A] C`: after `::` the group is a stray token itself; after a bare
+		 * `static` (`static #[A] ::`, `static #[A] fn`) php wanted the `::` -- a
+		 * static closure's groups come before its `static` */
+		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+		int bStatic = PH7_ReservedWordKind(&pTok[-1]) == PH7_RSV_STATIC;
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
+			"syntax error, unexpected token \"#[\"%s",bStatic ? ", expecting \"::\"" : "");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pTok > pBase && ExprTokenEndsOperand(&pTok[-1]) ){
 		/* `$x = 1 #[A];`, `f(1 #[A])`: right after an operand the group is a stray
 		 * token itself, named with what the context wants after an operand */
@@ -7276,6 +7287,16 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 		while( pGen->pIn < pGen->pEnd ){
 			if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
 				rc = ExprAttrTargetRefused(pGen,pGen->pIn);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+			if( SySetUsed(&pGen->aTrivia) > 0 && &pGen->pIn[1] < pGen->pEnd
+			 && PH7_ReservedWordKind(pGen->pIn) == PH7_RSV_STATIC
+			 && PH7_GenAttrKeyedTo(pGen,&pGen->pIn[1]) ){
+				/* `static #[A] fn`: the static closure is read as one node, so its
+				 * second token is looked at here */
+				rc = ExprAttrTargetRefused(pGen,&pGen->pIn[1]);
 				if( rc != SXRET_OK ){
 					return rc;
 				}
