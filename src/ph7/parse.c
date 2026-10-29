@@ -6912,7 +6912,9 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 						  * php has read the whole `++$j` -- the postfix operator is what
 						  * it cannot go on with, named with what the context wants after
 						  * an expression (`f(++$j--)`: the `)`) */
-						 rc = PH7_GenSyntaxError(pGen,apNode[iLeft]->pStart,ExprNoNodeTail(pGen,apNode[iLeft]->pStart,1));
+						 rc = PH7_GenSyntaxError(pGen,apNode[iLeft]->pStart,(apNode[iLeft]->iFlags & EXPR_NODE_PRE_INCR)
+							 ? 0   /* (`++ ++ $a`: a prefix step over a prefix step, named where it stands) */
+							 : ExprNoNodeTail(pGen,apNode[iLeft]->pStart,1));
 						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					 }
 					 {
