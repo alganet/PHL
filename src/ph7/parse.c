@@ -3065,6 +3065,25 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		if( aNest[nNest-1] != '{' && &pCur[-1] > pOpen && (pCur->nType & PH7_TK_OP) && pCur->pUserData
+		 && (pCur->nType & (PH7_TK_ID|PH7_TK_COLON)) == 0
+		 && ((const ph7_expr_op *)pCur->pUserData)->iPrec >= 5
+		 && ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_REF
+		 && ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_COMMA
+		 && ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_ADD
+		 && ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_SUB
+		 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+		 && (pCur[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COLON|PH7_TK_COMMA|PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_ARRAY_OP)) == 0
+		 && !GenStateTokIsArrowOrDc(&pCur[-1]) && PH7_ReservedWordKind(&pCur[-1]) != PH7_RSV_NEW
+		 && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp != EXPR_OP_INCR
+		 && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp != EXPR_OP_DECR
+		 && ( ((const ph7_expr_op *)pCur->pUserData)->iOp != EXPR_OP_BAND   /* (only `=` takes a `&`) */
+		   || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp != EXPR_OP_ASSIGN ) ){
+			/* `[ $i < < 3`: an operator no operand opens, right after one that
+			 * still owes its right side -- php's parser names it */
+			rc = PH7_GenSyntaxError(pGen,pCur,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && PH7_ReservedWordKind(pCur) == PH7_RSV_STATIC && &pCur[1] < pStreamEnd
 		 && !GenStateTokIsArrowOrDc(&pCur[1]) && PH7_ReservedWordKind(&pCur[1]) != PH7_RSV_FUNC
 		 && !ExprFollowsNew(pGen,pCur) && !GenStateTokIsArrowOrDc(&pCur[-1])
