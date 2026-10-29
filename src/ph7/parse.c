@@ -4189,14 +4189,14 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	}
 	if( !bAfterMemberOp && PH7_ExprTokenInStream(pGen,pCur) == pCur
 	 && &pCur[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && &pCur[1] <= pGen->pEnd
-	 && PH7_ReservedWordKind(pCur) != PH7_RSV_NONE
+	 && (PH7_ReservedWordKind(pCur) != PH7_RSV_NONE || (pCur->nType & PH7_TK_NUM))
 	 && ( ( (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
 	     && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_REF )
 	   || ( (pCur[-1].nType & PH7_TK_AMPER) && &pCur[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 	     && (pCur[-2].nType & PH7_TK_EQUAL) ) ) ){
 		/* `$s = & function`: a reference's source is a variable, and php names
-		 * a word opening none before it reads on (`static` reaches one only
-		 * through `::`) */
+		 * a word (or a number) opening none before it reads on (`static`
+		 * reaches one only through `::`) */
 		SyToken *pBad = 0;
 		const char *zWant = 0;
 		if( PH7_ExprByRefOperandRefused(pCur,pGen->pEnd) ){
