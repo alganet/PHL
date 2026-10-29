@@ -7924,6 +7924,16 @@ static sxi32 ExprGroupCommaRefused(ph7_gen_state *pGen,SySet *pExprNode,SyToken 
 			return SXRET_OK;
 		}
 	}
+	if( iOpen > 0 ){
+		/* (a stray `:` before the group is php's error first: `$f = : ( $a , $b )`) */
+		sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,iOpen);
+		if( iColon >= 0 ){
+			SyToken *pColon = apSeen[iColon]->pStart;
+			rc = PH7_GenSyntaxError(pGen,pColon,ExprNoNodeTail(pGen,pColon,
+				pColon > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pColon[-1])));
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	rc = SXRET_OK;
 	if( n - iOpen - 1 > 0 ){
 		const char *zSaveCloser = pGen->zClauseCloser;
