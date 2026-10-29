@@ -2409,6 +2409,89 @@ static int ExprWordParenIsTypeAt(ph7_gen_state *pGen,const SyToken *pLevel,const
 	return 0;
 }
 /*
+ * Is the assignment operator at pOp written right after a by-reference source,
+ * the variable after `=&` (`$s = & $o -> p = 1`)? php's `variable = & variable`
+ * is an expression no operator writes to, so its parser names pOp.
+ */
+static int ExprAssignAfterByRefSource(ph7_gen_state *pGen,const SyToken *pOp)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	const SyToken *q = &pOp[-1];
+	if( PH7_ExprTokenInStream(pGen,(SyToken *)pOp) != pOp ){
+		return 0;   /* (a synthesized slice: a promoted parameter's assignment) */
+	}
+	for(;;){
+		if( q <= pBase ){
+			return 0;
+		}
+		if( q->nType & (PH7_TK_CSB|PH7_TK_RPAREN|PH7_TK_CCB) ){
+			sxi32 iDepth = 0;
+			for( ; q > pBase ; q-- ){
+				if( q->nType & (PH7_TK_CSB|PH7_TK_RPAREN|PH7_TK_CCB) ){
+					iDepth++;
+				}else if( (q->nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_OCB)) && --iDepth == 0 ){
+					break;
+				}
+			}
+			if( q <= pBase ){
+				return 0;
+			}
+			q--;   /* (what the subscript, the call or the braced name hangs off) */
+			if( q->nType & PH7_TK_DOLLAR ){
+				break;   /* `${...}` */
+			}
+			if( GenStateTokIsArrowOrDc(q) ){
+				q--;
+			}
+			continue;
+		}
+		if( (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && GenStateTokIsArrowOrDc(&q[-1]) ){
+			q -= 2;
+			continue;
+		}
+		if( (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (q[-1].nType & PH7_TK_DOLLAR) ){
+			q--;
+			while( q > pBase && (q[-1].nType & PH7_TK_DOLLAR) ){
+				q--;
+			}
+			if( q > &pBase[1] && GenStateTokIsArrowOrDc(&q[-1]) && (q[-1].sData.zString[0] == ':') ){
+				q -= 2;   /* `A::$p`, `\N\A::$p`, `$o::$p` */
+				if( q->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+					while( q > &pBase[1] && (q[-1].nType & PH7_TK_NSSEP) ){
+						q--;
+						if( q[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+							q--;
+						}
+					}
+					if( q > pBase && (q[-1].nType & PH7_TK_DOLLAR) ){
+						continue;   /* (`$o::$p`: the object's own name) */
+					}
+					break;
+				}
+				continue;
+			}
+			break;
+		}
+		if( q->nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+			/* a function's or a class's name heads the chain (`f() -> p`, `A::f()`) */
+			while( q > &pBase[1] && (q[-1].nType & PH7_TK_NSSEP) ){
+				q--;
+				if( q[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+					q--;
+				}
+			}
+			break;
+		}
+		return 0;
+	}
+	if( q <= &pBase[1] ){
+		return 0;
+	}
+	return ( (q[-1].nType & PH7_TK_OP) && q[-1].pUserData
+	      && ((const ph7_expr_op *)q[-1].pUserData)->iOp == EXPR_OP_REF )
+	    || ( (q[-1].nType & PH7_TK_AMPER) && (q[-2].nType & PH7_TK_EQUAL) );
+}
+/*
  * Whether pTok sits inside a call's argument list: the innermost bracket still
  * open before it is a call's `(`. The token before that `(` says whether it
  * is a call's: a name, a `)`/`]`/`}` result, or `static`/`self`/`parent`; a
@@ -4119,6 +4202,15 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+	}
+	if( !bAfterMemberOp && iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
+	 && ((const ph7_expr_op *)pCur->pUserData)->iOp >= EXPR_OP_ASSIGN
+	 && ((const ph7_expr_op *)pCur->pUserData)->iOp <= EXPR_OP_NULLC_ASSIGN
+	 && ExprAssignAfterByRefSource(pGen,pCur) ){
+		/* `$s = & $o = 1`: no operator writes to a reference assignment */
+		rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,1));
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	if( !bAfterMemberOp && !iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && (pCur->nType & PH7_TK_ID) == 0 ){
