@@ -2613,6 +2613,31 @@ static int ExprLevelIsLiteral(ph7_gen_state *pGen,const SyToken *pOpen)
 	return (pOpen->nType & PH7_TK_LPAREN) && (pOpen[-1].nType & PH7_TK_KEYWORD)
 		&& SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_ARRAY;
 }
+/*
+ * Is pTok the `enum` php's scanner makes the declaration's keyword -- `enum`
+ * apart from a name after it, not `extends`/`implements` -- where an operand
+ * belongs? No expression takes it (`$x = enum E;`); a qualified `\enum`, a
+ * member's name, `new enum` and a named argument's label are others' to judge.
+ */
+static int ExprTokenIsEnumKeyword(ph7_gen_state *pGen,SyToken *pTok,SyToken *pEnd)
+{
+	SyToken *pNext = &pTok[1];
+	if( (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 || pTok->sData.nByte != sizeof("enum")-1
+	 || SyStrnicmp(pTok->sData.zString,"enum",sizeof("enum")-1) != 0
+	 || pNext >= pEnd || (pNext->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || pNext->sData.zString <= &pTok->sData.zString[pTok->sData.nByte]   /* (apart: `enum E`) */
+	 || pTok <= (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	if( (pNext->sData.nByte == sizeof("extends")-1 && SyStrnicmp(pNext->sData.zString,"extends",sizeof("extends")-1) == 0)
+	 || (pNext->sData.nByte == sizeof("implements")-1 && SyStrnicmp(pNext->sData.zString,"implements",sizeof("implements")-1) == 0) ){
+		return 0;
+	}
+	if( (pTok[-1].nType & PH7_TK_NSSEP) || GenStateTokIsArrowOrDc(&pTok[-1]) || ExprFollowsNew(pGen,pTok) ){
+		return 0;
+	}
+	return !( (pTok[-1].nType & (PH7_TK_LPAREN|PH7_TK_COMMA)) && ExprInCallArguments(pGen,pTok) );
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -2788,6 +2813,19 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 		}
 		if( pCur->nType & (PH7_TK_SEMI|PH7_TK_OCB) ){
 			break;
+		}
+		if( aNest[nNest-1] != '{' && ExprTokenIsEnumKeyword(pGen,pCur,pStreamEnd) ){
+			/* `[ enum E {`: no element opens on the enum keyword */
+			const SyToken *pLevel = apNestOpen[nNest-1];
+			const char *zWant = aNest[nNest-1] == '[' ? "\"]\"" : 0;
+			if( aNest[nNest-1] == '(' && pLevel > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pLevel[-1].nType & PH7_TK_KEYWORD)
+			 && ( SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_ARRAY || SX_PTR_TO_INT(pLevel[-1].pUserData) == PH7_TKWRD_LIST ) ){
+				zWant = "\")\"";
+			}
+			rc = PH7_GenCompileError(pGen,E_PARSE,pCur->nLine,"syntax error, unexpected token \"enum\"%s%s",
+				zWant ? ", expecting " : "",zWant ? zWant : "");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		if( aNest[nNest-1] != '{' && (pCur->nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_DOLLAR))
 		 && (pCur[-1].nType & PH7_TK_KEYWORD) == 0 && ExprTokenEndsOperand(&pCur[-1]) ){
@@ -3766,6 +3804,15 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
 	pSeen = pGen->pExprSeen;   /* (a probe below may extract an expression of its own) */
+	if( !bAfterMemberOp && ExprTokenIsEnumKeyword(pGen,pCur,pGen->pEnd) ){
+		/* `$x = enum E;`: php's scanner reads `enum` before a name as the enum
+		 * declaration's keyword, which no expression takes */
+		const char *zTail = ExprStrayWordTail(pGen,pCur);
+		rc = PH7_GenCompileError(pGen,E_PARSE,pCur->nLine,"syntax error, unexpected token \"enum\"%s%s",
+			zTail ? ", expecting " : "",zTail ? zTail : "");
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( !bAfterMemberOp && !iLastWasTerm && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && (pCur->nType & PH7_TK_ID) == 0 ){
 		/* A BINARY-only operator where an operand belongs (`$x = * 2;`, `[* 1]`):
