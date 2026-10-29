@@ -1124,6 +1124,20 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 	}
 	*ppIn = pIn;
 }
+/*
+ * Did the closure's parameter list at pParams (its `(` just before) refuse on
+ * a parse-only read? php's parser reads it before what comes after its `)`.
+ */
+static int ExprClosureParamsFail(ph7_gen_state *pGen,SyToken *pParams,SyToken *pEnd)
+{
+	SyToken *pSaveIn = pGen->pIn,*pClose = 0;
+	int bFailed;
+	PH7_DelimitNestedTokens(pParams,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+	pGen->pIn = pParams;
+	bFailed = pClose < pEnd && GenStateParamsReadFail(pGen,pClose);
+	pGen->pIn = pSaveIn;
+	return bFailed;
+}
 static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd)
 {
 	SyToken *pIn = *ppCur;
@@ -1238,6 +1252,11 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 		/* Check if we are dealing with a closure */
 		if( nKey == PH7_TKWRD_USE ){
 			pIn++; /* Jump the 'use' keyword */
+			if( (pIn >= pEnd || (pIn->nType & PH7_TK_LPAREN) == 0) && ExprClosureParamsFail(pGen,pParams,pEnd) ){
+				/* (the parameters were read first: `function ( , ) use $c`) */
+				rc = SXERR_SYNTAX;
+				goto Synchronize;
+			}
 			if( pIn >= pEnd || (pIn->nType & PH7_TK_LPAREN) == 0 ){
 				/* Syntax error */
 				rc = PH7_GenSyntaxError(&(*pGen),pIn < pEnd ? pIn : 0,"\"(\"");
@@ -1293,6 +1312,11 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 					 * past it, and what was wanted is the list's state there (`use ( &
 					 * ;` a variable) */
 					SyToken *pBad = pUse < pEnd ? pUse : (pEnd < pGen->pEnd ? pEnd : 0);
+					if( ExprClosureParamsFail(pGen,pParams,pEnd) ){
+						/* (the parameters were read first: `function ( , ) use ( 1 )`) */
+						rc = SXERR_SYNTAX;
+						goto Synchronize;
+					}
 					if( pUse >= pEnd ){
 						zWant = bAmp ? "variable" : (iAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\"");
 					}
@@ -1307,6 +1331,10 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			if( &pIn[1] >= pEnd ){
 				/* `use (...)` closed but nothing follows: the body '{' is missing. */
 				SyToken *pBad = pEnd < pGen->pEnd ? pEnd : 0;
+				if( ExprClosureParamsFail(pGen,pParams,pEnd) ){
+					rc = SXERR_SYNTAX;
+					goto Synchronize;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pBad,"\"{\"");
 				if( rc != SXERR_ABORT ){
 					rc = SXERR_SYNTAX;
@@ -1325,13 +1353,7 @@ NoBody:
 		{
 			/* What stands after the parameter list is no `use` and no body: the
 			 * parameters were read first (`function ( use ) (`, the `use` named) */
-			SyToken *pSaveIn = pGen->pIn,*pClose = 0;
-			int bFailed;
-			PH7_DelimitNestedTokens(pParams,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
-			pGen->pIn = pParams;
-			bFailed = pClose < pEnd && GenStateParamsReadFail(pGen,pClose);
-			pGen->pIn = pSaveIn;
-			if( bFailed ){
+			if( ExprClosureParamsFail(pGen,pParams,pEnd) ){
 				rc = SXERR_SYNTAX;
 				goto Synchronize;
 			}
@@ -1360,6 +1382,11 @@ NoBody:
 		 * php names the token that actually follows (the ';'), which is still in the
 		 * raw stream just past our slice. Peek at it rather than claiming EOF. */
 		SyToken *pBad = pIn < pEnd ? pIn : (pEnd < pGen->pEnd ? pEnd : 0);
+		if( ExprClosureParamsFail(pGen,pParams,pEnd) ){
+			/* (the parameters were read first: `function ( $a int ) : ,`) */
+			rc = SXERR_SYNTAX;
+			goto Synchronize;
+		}
 		/* ...right after a return type's `:` the TYPE is what is missing
 		 * (`function () : : int {}`), and php names the token wanting nothing */
 		{
