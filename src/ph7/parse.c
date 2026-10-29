@@ -4001,8 +4001,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	pSeen = pGen->pExprSeen;   /* (a probe below may extract an expression of its own) */
 	if( !bAfterMemberOp && ExprTokenIsEnumKeyword(pGen,pCur,pGen->pEnd) ){
 		/* `$x = enum E;`: php's scanner reads `enum` before a name as the enum
-		 * declaration's keyword, which no expression takes */
+		 * declaration's keyword, which no expression takes (a closer it refused
+		 * earlier, `) enum E {}`, never let the parser get that far) */
 		const char *zTail = ExprStrayWordTail(pGen,pCur);
+		if( PH7_GenCloserRefused(pGen,pCur) ){
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return PH7_GenUnmatchedCloser(pGen,pCur);
+		}
 		rc = PH7_GenCompileError(pGen,E_PARSE,pCur->nLine,"syntax error, unexpected token \"enum\"%s%s",
 			zTail ? ", expecting " : "",zTail ? zTail : "");
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
