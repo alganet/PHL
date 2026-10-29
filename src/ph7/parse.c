@@ -7392,10 +7392,12 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					const ph7_expr_op *pOp = (const ph7_expr_op *)pGen->pIn->pUserData;
 					bOk = ( pOp && pOp->iOp == EXPR_OP_DC );
 				}
-				if( !bOk && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON) ){
+				if( !bOk && pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON)
+				 && ExprAtArgumentStart(pGen,pNode->pStart) ){
 					/* `f(static: true)` -- a NAMED ARGUMENT may carry any semi-reserved
 					 * word as its label, `static` included, and the label is the
-					 * keyword token followed by a single colon. */
+					 * keyword token followed by a single colon (where an argument
+					 * opens: `echo static :` wants the `::`). */
 					bOk = 1;
 				}
 				if( !bOk && pPrev && pPrev->pOp
