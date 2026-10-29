@@ -405,6 +405,8 @@ static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToke
 static int GenStateTokIsArrowOrDc(const SyToken *pTok);
 static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
 static int ExprFollowsNew(ph7_gen_state *pGen,const SyToken *pTok);
+static int ExprDcInNewReference(ph7_gen_state *pGen,SyToken *pDc);
+static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc);
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen);
 static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo);
 /*
@@ -5599,6 +5601,13 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 				 while( iRight < nToken && apNode[iRight] == 0 ){
 					 iRight++;
 				 }
+				 if( iRight >= nToken && pNode->pOp->iOp == EXPR_OP_DC
+				  && ExprDcInNewReference(pGen,pNode->pStart) ){
+					 /* `new E :: ;`: php wants the static property's variable */
+					 rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,&pNode->pStart[1]) ? &pNode->pStart[1] : 0,
+						 "variable or \"$\"");
+					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				 }
 				 if( iLeft >= 0 && NODE_ISTERM(iLeft) && !ExprNewOperandNotDereferencable(apNode,iLeft)
 				  && (iRight >= nToken || !NODE_ISTERM(iRight)
 				   || (pNode->pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0) ){
@@ -6735,6 +6744,65 @@ static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const c
 	}
 	return 0;
 }
+/*
+ * Whether the `::` at pDc continues the class_name_reference of a `new` with no
+ * argument list yet (`new E ::`, `new $c ::`, `new E::$x ::`): php's grammar
+ * reaches only a static property's variable there, and wants one.
+ */
+static int ExprDcInNewReference(ph7_gen_state *pGen,SyToken *pDc)
+{
+	SyToken *pBase,*p,*pBad;
+	const char *zWant;
+	sxi32 iDepth = 0;
+	if( pGen->pTokenSet == 0 ){
+		return FALSE;
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	for( p = &pDc[-1] ; p >= pBase ; p-- ){
+		if( p->nType & (PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( p->nType & (PH7_TK_OSB|PH7_TK_OCB) ){
+			if( iDepth-- == 0 ){
+				return FALSE;
+			}
+		}else if( iDepth > 0 ){
+			continue;
+		}else if( (p->nType & PH7_TK_OP) && p->pUserData
+		 && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NEW ){
+			break;
+		}else if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_FQNAME|PH7_TK_DOLLAR)) == 0
+		 && !((p->nType & PH7_TK_OP) && p->pUserData
+		   && (((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_ARROW
+		    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW
+		    || ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_DC)) ){
+			return FALSE;
+		}
+	}
+	if( p < pBase ){
+		return FALSE;
+	}
+	pBad = ExprInstanceofRefuses(pGen,&p[1],&zWant);
+	return zWant != 0 && (pBad == &pDc[1] || (pBad == 0 && &pDc[1] >= pGen->pEnd));
+}
+/* Whether the `::` at pDc follows the group of a `new (expr)`, which takes no
+ * `::` at all: the tree refuses the operator itself (`new (E) :: 1`). */
+static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc)
+{
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	const SyToken *pOpen = &pDc[-1];
+	sxi32 iDepth = 0;
+	if( pDc <= pBase || (pDc[-1].nType & PH7_TK_RPAREN) == 0 ){
+		return FALSE;
+	}
+	for( ; pOpen >= pBase ; pOpen-- ){
+		if( pOpen->nType & PH7_TK_RPAREN ){
+			iDepth++;
+		}else if( (pOpen->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+			return ExprFollowsNew(pGen,pOpen);
+		}
+	}
+	return FALSE;
+}
 /* ExprNoNodeTail for the compilers: the tail for a token no expression takes,
  * with or without an operand ended right before it. */
 PH7_PRIVATE const char * PH7_ExprStrayTokenTail(ph7_gen_state *pGen,SyToken *pTok,int bAfterOperand)
@@ -6897,7 +6965,8 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			 && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0
 			 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			 && ( ExprTokenEndsOperand(&pPrev->pStart[-1])
-			   || (pPrev->pStart[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) ) ){
+			   || (pPrev->pStart[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) )
+			 && !(pPrev->pOp->iOp == EXPR_OP_DC && ExprDcAfterNewGroup(pGen,pPrev->pStart)) ){
 				/* `$a ?-> 1 c`, `$a ?-> ( c(), $d )`: after `->`/`?->` only a member's
 				 * name opens, and php's parser names the token in its place before
 				 * reading on (an operator with no object before it, `f( -> , 1)`, is
@@ -6909,8 +6978,10 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 					rc = PH7_GenSyntaxError(&(*pGen),pPrev->pStart,ExprNoNodeTail(pGen,pPrev->pStart,1));
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,pPrev->pOp->iOp == EXPR_OP_DC ? 0
-					: "identifier or variable or \"{\" or \"$\"");   /* (`::` names it bare: `Cls :: 1 sm`) */
+				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,pPrev->pOp->iOp != EXPR_OP_DC
+					? "identifier or variable or \"{\" or \"$\""
+					/* (`::` names it bare: `Cls :: 1 sm`, but after `new E` wants the variable) */
+					: ExprDcInNewReference(pGen,pPrev->pStart) ? "variable or \"$\"" : 0);
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( !bAfterMemberOp && (pGen->pIn->nType & (PH7_TK_OCB|PH7_TK_ARRAY_OP)) ){
