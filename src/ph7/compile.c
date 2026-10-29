@@ -7354,6 +7354,18 @@ static sxi32 GenStateUntermStrEof(ph7_gen_state *pGen,SyToken *pTok)
 {
 	const char *zExp;
 	PH7_GenFlushCastDepr(pGen,0,0);
+	if( pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
+		/* An EMPTY body, or one that interpolates, leaves php's parser with
+		 * nothing to expect but the end it just met. */
+		int bSet = pTok->sData.nByte > 0
+			&& !((pTok->nType & PH7_TK_HEREDOC) && GenStateDqInterpolates(&pTok->sData));
+		return bSet
+			? PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+				"syntax error, unexpected end of file, "
+				"expecting variable or heredoc end or \"${\" or \"{$\"")
+			: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+				"syntax error, unexpected end of file");
+	}
 	if( pTok->nType & PH7_TK_SSTR ){
 		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
 			"syntax error, unexpected string content \"%z\"",&pTok->sData);
@@ -7611,16 +7623,11 @@ static sxi32 PH7_CompilePHP(
 					continue;
 				}
 				if( pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
-					/* An EMPTY body, or one that interpolates, leaves php's parser
-					 * with nothing to expect but the end it just met. */
-					int bSet = pTok->sData.nByte > 0
-						&& !((pTok->nType & PH7_TK_HEREDOC) && GenStateDqInterpolates(&pTok->sData));
-					return bSet
-						? PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-							"syntax error, unexpected end of file, "
-							"expecting variable or heredoc end or \"${\" or \"{$\"")
-						: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
-							"syntax error, unexpected end of file");
+					/* ...and a heredoc: its sentence once the parse reaches it, a
+					 * refusal before it (another heredoc's indentation, a stray
+					 * token) going first (GenStateUntermStrEof) */
+					pGen->pUntermStr = pTok;
+					continue;
 				}
 				/* A block comment, whose sentence names where it began -- once the
 				 * parse asks for a token past the last (`$a = + ;` before it is the `;`).
