@@ -2446,6 +2446,25 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 					 * is its error at the `&`) */
 					pInnerEnd = (pClose > &p[1] && (pClose[-1].nType & PH7_TK_RPAREN)) ? &pClose[-1] : pClose;
 					if( pInnerEnd > &p[1] ){
+						/* (a `;` outside a body stops php's parser there: `( $a ; )`) */
+						SyToken *pSemi;
+						sxi32 nBr = 0;
+						for( pSemi = &p[1] ; pSemi < pInnerEnd ; pSemi++ ){
+							if( pSemi->nType & PH7_TK_OCB ){
+								nBr++;
+							}else if( (pSemi->nType & PH7_TK_CCB) && nBr > 0 ){
+								nBr--;
+							}else if( nBr == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+								break;
+							}
+						}
+						if( pSemi < pInnerEnd ){
+							rc = pSemi > &p[1] ? PH7_GenProbeExprSyntax(&(*pGen),&p[1],pSemi,0) : SXRET_OK;
+							if( rc == SXRET_OK ){
+								rc = PH7_GenSyntaxError(pGen,pSemi,0);
+							}
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
 						rc = PH7_GenProbeExprSyntax(&(*pGen),&p[1],pInnerEnd,0);
 						if( rc != SXRET_OK ){
 							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
