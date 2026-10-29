@@ -726,7 +726,8 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 	while( p < pStop ){
 		if( (p->nType & PH7_TK_KEYWORD) && (p->nType & PH7_TK_MEMBER_NAME) == 0 ){
 			sxu32 nKw = (sxu32)SX_PTR_TO_INT(p->pUserData);
-			if( nKw == PH7_TKWRD_FN ){
+			if( nKw == PH7_TKWRD_FN || nKw == PH7_TKWRD_YIELD ){
+				/* (a `yield` is no constant expression either: `const C = yield 1`) */
 				return "Constant expression contains invalid operations";
 			}
 			if( nKw == PH7_TKWRD_FUNCTION ){
