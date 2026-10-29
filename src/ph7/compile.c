@@ -8271,8 +8271,9 @@ PH7_PRIVATE sxi32 PH7_GenProbeListElements(ph7_gen_state *pGen,SyToken *pFrom,Sy
 			 && (pPiece->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (pPiece[1].nType & PH7_TK_COLON) ){
 				pPiece += 2;   /* `a: 1` */
 			}
-			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] == pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
-				pPiece = pPieceEnd;   /* `f(...)`, the callable form */
+			if( (iSplit & PH7_PROBE_LABELS) && &pPiece[1] == pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS)
+			 && pPiece == pFrom && pPieceEnd == pUpTo ){
+				pPiece = pPieceEnd;   /* `f(...)`, the callable form: the whole list */
 			}
 			if( pPiece < pPieceEnd && (pPiece->nType & PH7_TK_ELLIPSIS) ){
 				if( &pPiece[1] == pPieceEnd ){

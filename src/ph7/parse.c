@@ -518,7 +518,29 @@ static int ExprCloserCrosses(const char *aOpen,sxi32 *pnOpen,char cOpen)
 /* php's scanner refuses that closer the moment it reads it. */
 static sxi32 ExprCloserRefused(ph7_gen_state *pGen,SyToken *pCloser)
 {
-	sxi32 rc = PH7_GenSyntaxError(&(*pGen),pCloser,0);
+	const SyToken *pBase = (const SyToken *)SySetBasePtr(pGen->pTokenSet);
+	SyToken *pOpen;
+	sxi32 iDepth = 0, rc;
+	/* ...once its parser has read the elements of a call's or a literal's list
+	 * the closer crosses (`printf("%d", ..., 1 ])` is the `,`) */
+	for( pOpen = &pCloser[-1] ; pOpen > pBase ; pOpen-- ){
+		if( pOpen->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( (pOpen->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && iDepth-- == 0 ){
+			break;
+		}
+	}
+	if( pOpen > pBase && &pOpen[1] < pCloser
+	 && ( ((pOpen->nType & PH7_TK_LPAREN) && ExprTokenEndsOperand(&pOpen[-1]) && (pOpen[-1].nType & PH7_TK_KEYWORD) == 0)
+	   || ((pOpen->nType & PH7_TK_OSB) && ExprLevelIsLiteral(pGen,pOpen)) ) ){
+		rc = PH7_GenProbeListElements(&(*pGen),&pOpen[1],pCloser,(pOpen->nType & PH7_TK_LPAREN)
+			? PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS : PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,
+			(pOpen->nType & PH7_TK_LPAREN) ? "\")\"" : "\"]\"");
+		if( rc != SXRET_OK ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	rc = PH7_GenSyntaxError(&(*pGen),pCloser,0);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nNode)
