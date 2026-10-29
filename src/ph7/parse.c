@@ -3288,6 +3288,8 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 		if( ExprInCallArguments(pGen,pTok) || ExprInIssetArguments(pGen,pTok) ){
 			return "\")\"";
 		}
+	}else if( ExprYieldFromAt(pGen,&pTok[-1]) ){
+		return 0;   /* `yield from` still wants its operand (`return yield from ->`) */
 	}else if( pTok[-1].nType & PH7_TK_OSB ){
 		return "\"]\"";
 	}else if( (pTok[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pTok[-1]) ){
