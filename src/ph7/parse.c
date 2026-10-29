@@ -5269,10 +5269,20 @@ static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,s
 static sxi32 ExprRefusedBeforeStrayCloser(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iCloser)
 {
 	const char *zTail = 0;
-	sxi32 iAssign;
+	sxi32 iAssign, j;
 	sxi32 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCloser);
 	if( rc != SXRET_OK ){
 		return rc;
+	}
+	for( j = 0 ; j + 1 < iCloser ; ++j ){
+		if( apNode[j] && apNode[j+1] && apNode[j]->pOp == 0 && apNode[j]->pLeft == 0
+		 && (apNode[j]->pStart->nType & PH7_TK_LPAREN) && apNode[j]->pEnd == &apNode[j]->pStart[1]
+		 && (apNode[j+1]->pStart->nType & PH7_TK_RPAREN) && apNode[j+1]->pLeft == 0 ){
+			/* `new ( ) )`, `f( ( ) ) )`: a group holding nothing is php's error at
+			 * its `)`, met before the stray closer (a call's `(` is marked by now) */
+			rc = PH7_GenSyntaxError(&(*pGen),apNode[j+1]->pStart,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 	}
 	iAssign = ExprAssignToTermBefore(&(*pGen),apNode,iCloser,&zTail);
 	if( iAssign < 0 ){
