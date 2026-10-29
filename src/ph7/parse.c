@@ -992,6 +992,12 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 			}
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		/* a body read before the end is php's to refuse first (`new class {
+		 * function } ( ;`) */
+		rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,nNode);
+		if( rc != SXRET_OK ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		rc = PH7_GenSyntaxError(&(*pGen),0,pStop ? ExprNoNodeTail(pGen,pStop,(ExprTokenEndsOperand(&pStop[-1])
 			   && !ExprYieldFromAt(pGen,&pStop[-1]))   /* `yield from` still wants its operand */
 			|| ( (pStop[-1].nType & PH7_TK_OP) && pStop[-1].pUserData   /* a postfix `++`/`--` */
