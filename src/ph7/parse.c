@@ -2586,6 +2586,7 @@ static int ExprInCallArguments(ph7_gen_state *pGen,const SyToken *pTok)
 						  && ExprFollowsNew(pGen,&pPrev[-1]) );
 				}
 				return nKw == PH7_TKWRD_STATIC || nKw == PH7_TKWRD_SELF || nKw == PH7_TKWRD_PARENT
+					|| nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE   /* (`exit(` is a call to php 8.4+) */
 					|| (pPrev->nType & PH7_TK_MEMBER_NAME) != 0
 					|| PH7_ReservedWordKind(pPrev) == PH7_RSV_NONE;   /* (a word php reads as a name: `int (`) */
 			}
