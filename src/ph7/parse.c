@@ -5706,6 +5706,18 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
   * If successful, the root of the tree is stored in apNode[0].
   * When errors,PH7 take care of generating the appropriate error message.
   */
+/*
+ * A binary operator node this table folds before a `=&` (precedence 5 to 12,
+ * a comparison included), not parenthesised: one whose right operand a bind
+ * written after it takes as its target (ExprMakeTree's EXPR_OP_REF arm).
+ */
+static int ExprRefHostOperator(const ph7_expr_node *pNode)
+{
+	return pNode && pNode->pOp && pNode->pLeft && pNode->pRight
+		&& pNode->pOp->iPrec >= 5 && pNode->pOp->iPrec <= 12
+		&& pNode->pOp->iOp != EXPR_OP_INSTOF && pNode->pOp->iOp != EXPR_OP_REF
+		&& (pNode->iFlags & EXPR_NODE_PARENS) == 0;
+}
  static sxi32 ExprMakeTree(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nToken)
  {
 	 /* The binary passes, tightest first. php 8 put `.` BELOW `+`/`-` and the
@@ -6568,7 +6580,8 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 			  && pNode->pOp->iOp != EXPR_OP_NULLC /* its own pass, below */ ){
 				 ph7_expr_node *pRefUn = 0;      /* `=&` under a prefix unary */
 				 ph7_expr_node *pRefUnOuter = 0;
-				 ph7_expr_node *pRefCmp = 0;     /* comparison to re-hang a `=&` under */
+				 ph7_expr_node *pRefCmp = 0;     /* binary chain to re-hang a `=&` under */
+				 ph7_expr_node *pRefCmpHost = 0; /* ...the node of it whose right operand it takes */
 				 ph7_expr_node *pRefSrcHost = 0; /* binary chain a `=&` SOURCE was folded into */
 				 ph7_expr_node *pRefSrcParent = 0;
 				 /* Get the right node */
@@ -6616,12 +6629,17 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					  * the finished bind back under it, which is the tree php builds.
 					  * Parenthesised groups are left alone: `($a === $b) =& $c` really is
 					  * a refusal. */
-					 if( iLeft >= 0 && apNode[iLeft] && apNode[iLeft]->pOp
-					  && (apNode[iLeft]->pOp->iPrec == 10 || apNode[iLeft]->pOp->iPrec == 11)
-					  && apNode[iLeft]->pRight != 0
-					  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+					 /* Every binary operator this table folds before the bind takes
+					  * the same way (`$a & $s =& $b`, `$a + $b * $s =& $c`): php's
+					  * assignment is a whole operand there, so the bind's target is
+					  * the RIGHTMOST operand of the chain to its left. */
+					 if( iLeft >= 0 && apNode[iLeft] && ExprRefHostOperator(apNode[iLeft]) ){
 						 pRefCmp = apNode[iLeft];
-						 apNode[iLeft] = pRefCmp->pRight;
+						 pRefCmpHost = pRefCmp;
+						 while( ExprRefHostOperator(pRefCmpHost->pRight) ){
+							 pRefCmpHost = pRefCmpHost->pRight;
+						 }
+						 apNode[iLeft] = pRefCmpHost->pRight;
 					 }
 					 /* Reference operator [i.e: '&=' ]*/
 					 /* A prefix unary covers the whole BIND too — `@$a[0] =& $x` is
@@ -6677,7 +6695,7 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
 					 if( apNode[iLeft]->pOp == 0 || apNode[iLeft]->pOp->iOp != EXPR_OP_SUBSCRIPT /*$a[] =& 14*/) {
-						 if( PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE && pRefUn == 0 && pRefCmp == 0 ){
+						 if( PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE && pRefUn == 0 ){
 							 /* The source php binds is a `variable`, so the bind ends
 							  * where the variable does: `$r =& $a + 1` is
 							  * `($r =& $a) + 1`. Every binary operator tighter than
@@ -6753,8 +6771,8 @@ static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *p
 					 apNode[iCur] = pRefSrcHost;
 				 }
 				 if( pRefCmp ){
-					 /* Re-hang: the comparison now compares against the bind's value. */
-					 pRefCmp->pRight = apNode[iCur] ? apNode[iCur] : pNode;
+					 /* Re-hang: the chain now operates on the bind's value. */
+					 pRefCmpHost->pRight = apNode[iCur] ? apNode[iCur] : pNode;
 					 apNode[iCur] = pRefCmp;
 				 }
 			 }
