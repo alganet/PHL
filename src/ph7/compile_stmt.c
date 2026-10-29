@@ -834,6 +834,10 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 		}
 	}
 	pGen->pIn++; /* Jump the label name */
+	if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\";\"",&rc) ){
+		/* `goto a #[A] ;`: the group stands where the `;` was wanted */
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* php reads `goto LABEL ;` and nothing else: a stray token there is its parse
 	 * error naming the token, where this said so in a sentence of its own. */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) == 0
