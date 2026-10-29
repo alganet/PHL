@@ -2027,23 +2027,24 @@ static int GenStateCalleeIsConstruct(ph7_expr_node *pCallee)
  * "Illegal class name". A folded string is still a run-time lookup, and so is
  * anything php's folder gives up on (`1 / 0`). pOpen is the group's '('.
  */
-static sxi32 GenStateNewOperandScreen(ph7_gen_state *pGen,sxu32 nFirst,SyToken *pOpen)
+/*
+ * Fold the operand compiled from instruction nFirst on as php's compiler does:
+ * literals, engine constants and pure operators, a cast only when bCastsFold.
+ * Answers 1 with *pOut set (the caller releases it) when it folded.
+ */
+static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,ph7_value *pOut)
 {
 	SySet sBc;
 	VmInstr sDone;
-	ph7_value sVal;
 	sxu32 n;
-	int bIllegal;
-	int bCast = 0;
-	sxi32 rc;
+	int bCast = 0, bFolded;
+	PH7_MemObjInit(pGen->pVm,pOut);
 	if( nFirst >= PH7_VmInstrLength(pGen->pVm) || !GenStateInstanceofFoldsLhs(pGen,nFirst) ){
-		return SXRET_OK;
+		return 0;
 	}
 	SySetInit(&sBc,&pGen->pVm->sAllocator,sizeof(VmInstr));
 	for( n = nFirst ; n < PH7_VmInstrLength(pGen->pVm) ; ++n ){
 		VmInstr *pIn = PH7_VmGetInstr(pGen->pVm,n);
-		/* php's folder leaves a cast alone: `new ((int) "5")` is the run-time
-		 * refusal, `new (-1)` the compile-time one. */
 		switch( pIn->iOp ){
 		case PH7_OP_CVT_INT: case PH7_OP_CVT_STR: case PH7_OP_CVT_REAL:
 		case PH7_OP_CVT_BOOL: case PH7_OP_CVT_NUMC: case PH7_OP_CVT_NULL:
@@ -2058,29 +2059,48 @@ static sxi32 GenStateNewOperandScreen(ph7_gen_state *pGen,sxu32 nFirst,SyToken *
 	sDone.iOp = PH7_OP_DONE;
 	sDone.iP1 = 1;
 	SySetPut(&sBc,(const void *)&sDone);
-	PH7_MemObjInit(pGen->pVm,&sVal);
 	/* GenStateInstanceofFoldsLhs admitted literals, engine constants and pure
 	 * operators only, so the run below is the fold php's compiler makes. */
-	bIllegal = !bCast && PH7_VmEvalConstExpr(pGen->pVm,&sBc,&sVal)
-		&& (sVal.iFlags & MEMOBJ_STRING) == 0;
-	PH7_MemObjRelease(&sVal);
+	bFolded = (bCastsFold || !bCast) && PH7_VmEvalConstExpr(pGen->pVm,&sBc,pOut);
 	SySetRelease(&sBc);
-	if( bIllegal ){
-		/* php names the line the operand ENDS on: the folded value carries the
-		 * line its last token was read at, not the `new`. */
-		SyToken *pLast = pOpen;
-		if( pOpen < pGen->pEnd && (pOpen->nType & PH7_TK_LPAREN) ){
-			SyToken *pClose;
-			PH7_DelimitNestedTokens(&pOpen[1],pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
-			pLast = &pClose[-1];
-			/* A folded operand cannot end in a call or a subscript, so every ')'
-			 * or ']' before the group's own closes a redundant group or an array
-			 * literal, and php's folded value carries its last ELEMENT's line. */
-			while( pLast > pOpen && (pLast->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
-				pLast--;
-			}
+	return bFolded;
+}
+/* The line php names for a folded operand starting at pOpen: the line its last
+ * token was read at (a redundant group's or an array literal's closers aside). */
+static sxu32 GenStateFoldedOperandLine(ph7_gen_state *pGen,SyToken *pOpen)
+{
+	SyToken *pLast = pOpen;
+	if( pOpen < pGen->pEnd && (pOpen->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) ){
+		SyToken *pClose;
+		PH7_DelimitNestedTokens(&pOpen[1],pGen->pEnd,(pOpen->nType & PH7_TK_LPAREN) ? PH7_TK_LPAREN : PH7_TK_OSB,
+			(pOpen->nType & PH7_TK_LPAREN) ? PH7_TK_RPAREN : PH7_TK_CSB,&pClose);
+		pLast = &pClose[-1];
+		/* A folded operand cannot end in a call or a subscript, so every ')'
+		 * or ']' before the group's own closes a redundant group or an array
+		 * literal, and php's folded value carries its last ELEMENT's line. */
+		while( pLast > pOpen && (pLast->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_COMMA)) ){
+			pLast--;
 		}
-		rc = PH7_GenCompileError(pGen,E_ERROR,pLast->nLine,"Illegal class name");
+	}
+	return pLast->nLine;
+}
+/*
+ * php folds a `new (expr)` class operand -- compiled here from instruction
+ * nFirst on -- at compile time, and one that folds to anything but a string
+ * (`new (1)`, `new (null)`, `new ([])`, `new (2 * 3)`) is its compile fatal
+ * "Illegal class name". A folded string is still a run-time lookup, and so is
+ * anything php's folder gives up on (`1 / 0`). pOpen is the group's '('. The
+ * folder leaves a cast alone under `new` (`new ((int) "5")` is the run-time
+ * refusal); a `::` constant's class operand folds one (bCastsFold).
+ */
+static sxi32 GenStateNewOperandScreen(ph7_gen_state *pGen,sxu32 nFirst,SyToken *pOpen,int bCastsFold)
+{
+	ph7_value sVal;
+	int bIllegal = GenStateFoldOperand(pGen,nFirst,bCastsFold,&sVal) && (sVal.iFlags & MEMOBJ_STRING) == 0;
+	sxi32 rc;
+	PH7_MemObjRelease(&sVal);
+	if( bIllegal ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,GenStateFoldedOperandLine(pGen,pOpen),"Illegal class name");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	return SXRET_OK;
@@ -2112,6 +2132,9 @@ static sxi32 GenStateEmitExprCode(
 	/* Consumed here so it describes THIS node only — the direct operand of a `new` —
 	 * and never travels down into the operand's own sub-expressions. */
 	int bNewCallee = (iFlags & EXPR_FLAG_NEW_CALLEE) != 0;
+	/* ...and whether this `::` is a call's callee, read before anything below
+	 * compiles a call of its own */
+	int bDcIsCallee = pGen->pCalleeDc != 0 && pGen->pCalleeDc == pNode;
 	int nParked = 0;                          /* assignment target names parked on the stack */
 	int nOuterParked = 0;                     /* ...and what an enclosing emission had parked */
 	ph7_expr_node **apOuterParked = 0;
@@ -2487,6 +2510,10 @@ static sxi32 GenStateEmitExprCode(
 		}
 	}
 	bIsChainOp = GEN_IS_CHAIN_OP(pNode->pOp->iOp);
+	if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pLeft && pNode->pLeft->pOp
+	 && pNode->pLeft->pOp->iOp == EXPR_OP_DC ){
+		pGen->pCalleeDc = pNode->pLeft;   /* a static call's `::`: see bDcIsCallee */
+	}
 	nLhsFirst = PH7_VmInstrLength(pGen->pVm);
 	/* Generate code for the left tree */
 	if( pNode->pLeft ){
@@ -2902,7 +2929,7 @@ static sxi32 GenStateEmitExprCode(
 						 * same folded value it is without arguments. */
 						SyToken *pGroupMin = 0, *pGroupMax = 0;
 						PH7_ExprSubtreeSpan(pNode->pLeft,&pGroupMin,&pGroupMax);
-						rc = GenStateNewOperandScreen(&(*pGen),nLhsFirst,pGroupMin);
+						rc = GenStateNewOperandScreen(&(*pGen),nLhsFirst,pGroupMin,0);
 						if( rc != SXRET_OK ){
 							return rc;
 						}
@@ -3135,6 +3162,43 @@ static sxi32 GenStateEmitExprCode(
 	}
 	rc = SXRET_OK;
 	nJmpIdx = 0;
+	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft
+	 && ( (pNode->pLeft->iFlags & EXPR_NODE_PARENS)
+	   || (pNode->pLeft->pOp == 0 && (pNode->pLeft->xCode == PH7_CompileShortArray
+	                               || pNode->pLeft->xCode == PH7_CompileArray)) ) ){
+		/* `(2)::B`, `[1]::$p`: php folds the class operand of `::` as it does a
+		 * `new (expr)`'s, and refuses one that folds to anything but a string. A
+		 * constant's fold takes a cast too (`((int) "1")::B`), a property's or a
+		 * call's not; `::class` names the folded type, but for a lone number */
+		SyToken *pGroupMin = 0, *pGroupMax = 0;
+		int bClassName = pNode->pRight && pNode->pRight->pStart && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
+			&& SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS;
+		int bConst = !bClassName && !bDcIsCallee && pNode->pRight && pNode->pRight->pOp == 0
+			&& pNode->pRight->xCode != PH7_CompileVariable;
+		PH7_ExprSubtreeSpan(pNode->pLeft,&pGroupMin,&pGroupMax);
+		if( bClassName && !(pNode->pLeft->pOp == 0 && pNode->pLeft->xCode == PH7_CompileNumLiteral) ){
+			ph7_value sVal;
+			const char *zType = 0;
+			if( GenStateFoldOperand(pGen,nLhsFirst,0,&sVal) && (sVal.iFlags & MEMOBJ_STRING) == 0 ){
+				zType = (sVal.iFlags & MEMOBJ_NULL) ? "null"
+					: (sVal.iFlags & MEMOBJ_BOOL) ? (sVal.x.iVal ? "true" : "false")
+					: (sVal.iFlags & MEMOBJ_INT) ? "int"
+					: (sVal.iFlags & MEMOBJ_REAL) ? "float"
+					: (sVal.iFlags & MEMOBJ_HASHMAP) ? "array" : 0;
+			}
+			PH7_MemObjRelease(&sVal);
+			if( zType ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,GenStateFoldedOperandLine(pGen,pGroupMin),
+					"Cannot use \"::class\" on %s",zType);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}else{
+			rc = GenStateNewOperandScreen(&(*pGen),nLhsFirst,pGroupMin,bConst);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+		}
+	}
 	/* For :: (static member access), namespace-qualify the class name (left operand).
 	 * The left child was just compiled; its LOADC is the last instruction.
 	 * Skip self/static/parent — these are keywords, not class names. */
@@ -3177,7 +3241,7 @@ static sxi32 GenStateEmitExprCode(
 		}
 	}
 	if( iVmOp == PH7_OP_NEW && bNewValueOperand ){
-		rc = GenStateNewOperandScreen(&(*pGen),nLhsFirst,&pNode->pStart[1]); /* the group's '(' after `new` */
+		rc = GenStateNewOperandScreen(&(*pGen),nLhsFirst,&pNode->pStart[1],0); /* the group's '(' after `new` */
 		if( rc != SXRET_OK ){
 			return rc;
 		}
