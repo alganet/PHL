@@ -900,8 +900,9 @@ PH7_PRIVATE const char * PH7_GenStateConstExprError(ph7_gen_state *pGen,int bAll
 	SyToken *pStop = GenStateConstExprEnd(pGen->pIn,pGen->pEnd);
 	const char *zErr = GenStateConstExprSpan(pGen->pIn,pStop,bAllowNew,0);
 	SyToken *pFrom = pGen->pIn;
-	if( pFrom < pGen->pEnd && (pFrom->nType & PH7_TK_EQUAL) ){
-		pFrom++;   /* a property's scan starts on its '=' */
+	if( pFrom < pGen->pEnd && (pFrom->nType & PH7_TK_EQUAL)
+	 && !( pFrom > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pFrom[-1].nType & PH7_TK_EQUAL) ) ){
+		pFrom++;   /* a property's scan starts on its '=' (a constant's is past it: `const C = = 1`) */
 	}
 	/* the grammar reads to the statement's own end, not the screen's: the
 	 * screen stops at a `{` that php's parser takes for an error */
