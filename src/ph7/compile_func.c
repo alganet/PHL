@@ -3089,6 +3089,12 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 				iUseAt = 0;
 				while( pGen->pIn < pGen->pEnd ){
 					int iFlagsLocal = 0;
+					if( PH7_GenAttrStrayAt(pGen,pGen->pIn,iUseAt == 0 ? "variable or \"&\" or token \"&\"" : "\")\"",&rc)
+					 || ( (pGen->pIn->nType & PH7_TK_AMPER) && &pGen->pIn[1] < pGen->pEnd
+					   && PH7_GenAttrStrayAt(pGen,&pGen->pIn[1],"variable",&rc) ) ){
+						/* `use ( #[A] $c`: a captured variable takes no attribute group */
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					if( pGen->pIn->nType & PH7_TK_RPAREN ){
 						if( iUseAt == 0 ){
 							rc = PH7_GenSyntaxError(pGen,pGen->pIn,"variable or \"&\" or token \"&\"");
