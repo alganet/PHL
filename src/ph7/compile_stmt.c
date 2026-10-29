@@ -3468,6 +3468,13 @@ PH7_PRIVATE sxi32 PH7_CompileIf(ph7_gen_state *pGen)
 		if( (nKeyID & (PH7_TKWRD_ELSE|PH7_TKWRD_ELIF)) == 0 ){
 			break;
 		}
+		if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn) ){
+			/* `} #[A] elseif`: php's grammar ended the if at the `}` and took the
+			 * group for the next statement's, which no `elseif`/`else` opens */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+			GenStateLeaveBlock(pGen,0);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		/* Emit the unconditional jump */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,0,0,&nJumpIdx);
 		/* Save the instruction index so we can fix it later when the jump destination is resolved */
