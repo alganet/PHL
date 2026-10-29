@@ -4203,6 +4203,28 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
+	if( !bAfterMemberOp && (pCur->nType & (PH7_TK_LPAREN|PH7_TK_OSB)) && PH7_ExprTokenInStream(pGen,pCur) == pCur
+	 && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pCur[-1].nType & PH7_TK_RPAREN) ){
+		/* `isset ( $a ) ( unset ;`: a construct's result takes no call and no
+		 * subscript, php's error at the bracket before it reads into it */
+		SyToken *pOpen;
+		sxi32 iDepth = 0;
+		for( pOpen = &pCur[-1] ; pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet) ; pOpen-- ){
+			if( pOpen->nType & PH7_TK_RPAREN ){
+				iDepth++;
+			}else if( (pOpen->nType & PH7_TK_LPAREN) && --iDepth == 0 ){
+				break;
+			}
+		}
+		if( iDepth == 0 && pOpen > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pOpen[-1].nType & PH7_TK_KEYWORD)
+		 && ( SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_EMPTY
+		   || SX_PTR_TO_INT(pOpen[-1].pUserData) == PH7_TKWRD_EVAL )
+		 && !( &pOpen[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && GenStateTokIsArrowOrDc(&pOpen[-2]) ) ){
+			rc = PH7_GenSyntaxError(pGen,pCur,ExprNoNodeTail(pGen,pCur,1));
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( !bAfterMemberOp && (pCur->nType & PH7_TK_OP) && pCur->pUserData
 	 && ( ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_INCR || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_DECR )
 	 && PH7_ExprTokenInStream(pGen,pCur) == pCur && &pCur[-2] >= (SyToken *)SySetBasePtr(pGen->pTokenSet)
