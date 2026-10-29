@@ -2091,8 +2091,15 @@ static sxi32 GenStateParsePart(
 				pGen->pIn++; /* skip '&' */
 				continue;
 			}
+			if( bParen && pNext < pGen->pEnd && (pNext->nType & (PH7_TK_DOLLAR|PH7_TK_ELLIPSIS)) ){
+				/* `(A & $a)`: php's scanner makes an `&` before a variable or a
+				 * `...` the by-reference token, which no group takes -- named
+				 * wanting the intersection's own */
+				rc = PH7_GenSyntaxError(pGen,pGen->pIn,nMembers < 2 ? "token \"&\"" : "token \"&\" or \")\"");
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_CORRUPT;
+			}
 			if( bParen ){
-				/* Inside a group an `&` is always the intersection's: the member
+				/* Inside a group an `&` is otherwise the intersection's: the member
 				 * after it is missing (`(A&)`) */
 				pGen->pIn++;
 				continue;
