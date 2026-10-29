@@ -5176,6 +5176,13 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 							rc = PH7_GenSyntaxError(pGen,&pArg[2],0);
 							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 						}
+						if( (pArg->nType & PH7_TK_ELLIPSIS) && (&pArg[1] == pClose || (pArg[1].nType & PH7_TK_COMMA))
+						 && !(pArg == &p[1] && &pArg[1] == pClose) ){
+							/* `#[A(1, ...)]`, `#[A(..., 1)]`: the callable form is a whole
+							 * list, and php names the token after it */
+							rc = PH7_GenSyntaxError(pGen,&pArg[1],0);
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
 					}
 					if( pArg->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 						iLvl++;
@@ -5223,8 +5230,9 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 						iLvl--;
 					}else if( iLvl == 0 && (pArg->nType & PH7_TK_ELLIPSIS)
 					 && (pArg == &p[1] || (pArg[-1].nType & PH7_TK_COMMA)) ){
-						rc = PH7_GenCompileError(pGen,E_ERROR,pArg->nLine,
-							"Cannot use unpacking in attribute argument list");
+						rc = PH7_GenCompileError(pGen,E_ERROR,pArg->nLine,&pArg[1] == pClose
+							? "Cannot create Closure as attribute argument"   /* `#[A(...)]` */
+							: "Cannot use unpacking in attribute argument list");
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					}
 				}
