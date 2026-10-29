@@ -3817,6 +3817,16 @@ PH7_PRIVATE sxi32 PH7_GenScanHookList(ph7_gen_state *pGen,SyToken *pIn,SyToken *
 			SyToken *pRp = 0;
 			PH7_DelimitNestedTokens(&pIn[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pRp);
 			if( pRp >= pEnd ){
+				/* a parameter list nothing closes before the hooks end: php reads
+				 * its parameters first (`set ( => 1; }` wants a variable) */
+				SyToken *pSaveIn = pGen->pIn;
+				int bFailed;
+				pGen->pIn = &pIn[1];
+				bFailed = GenStateParamsReadFail(pGen,pEnd);
+				pGen->pIn = pSaveIn;
+				if( bFailed ){
+					return SXERR_CORRUPT;
+				}
 				pIn = pEnd;
 				goto Syntax;
 			}
