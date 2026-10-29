@@ -4863,7 +4863,9 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 }else if( nKeyword == PH7_TKWRD_YIELD ){
 			 /* yield expression: collect tokens for the yielded value(s) */
 			 pCur++; /* Skip 'yield' keyword */
-			 if( pCur >= pGen->pEnd || !ExprTokenIsInfixOnly(pCur) ){
+			 if( pCur >= pGen->pEnd || ( !ExprTokenIsInfixOnly(pCur)
+			   /* (a word that opens no operand leaves the yield bare: `return yield use`) */
+			   && PH7_ReservedWordKind(pCur) != PH7_RSV_STRAY ) ){
 				 ExprDelimitKeywordOperand(pCur,pGen->pEnd,&pCur,1);
 			 }
 			 pNode->xCode = PH7_CompileYield;
