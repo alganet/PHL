@@ -104,8 +104,9 @@ PH7_PRIVATE sxi32 PH7_CompileConstant(ph7_gen_state *pGen)
 	 * PH7_CompileExpr(EXPR_FLAG_COMMA_STATEMENT) stops each value at the first
 	 * top-level comma so the next pair starts cleanly. */
 Loop:
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
-		/* Invalid constant name */
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		/* Invalid constant name -- a quoted string included: php's grammar takes
+		 * an identifier only (`const "C" = 1` is its syntax error) */
 		rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"identifier");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
