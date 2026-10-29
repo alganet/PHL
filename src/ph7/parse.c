@@ -1156,8 +1156,11 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 					pIn++; /* ')' */
 				}
 			}else if( pIn < pEnd
-			 && ((pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) || (pIn->nType & PH7_TK_NSSEP)) ){
-				/* ['\']Name('\'Name)* */
+			 && ((pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) || (pIn->nType & PH7_TK_NSSEP))
+			 && !( (pIn->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pIn) != PH7_RSV_NONE
+			    && PH7_ReservedWordKind(pIn) != PH7_RSV_STATIC
+			    && !(pIn->sData.nByte == sizeof("array")-1 && SyStrnicmp(pIn->sData.zString,"array",sizeof("array")-1) == 0) ) ){
+				/* ['\']Name('\'Name)* -- a reserved word names no type (`: ? function`) */
 				if( pIn->nType & PH7_TK_NSSEP ){ pIn++; }
 				if( pIn < pEnd && (pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) ){
 					pIn++;
@@ -1420,8 +1423,11 @@ NoBody:
 			}
 		}
 		if( pIn < pEnd && (pIn->nType & PH7_TK_KEYWORD) ){
-			/* Syntax error */
-			rc = PH7_GenSyntaxError(&(*pGen),pIn,"\"{\"");
+			/* Syntax error (right after a return type's `:`, `?`, `|` or `&` the
+			 * type is what was owed, and php names the word wanting nothing) */
+			rc = PH7_GenSyntaxError(&(*pGen),pIn,( (pIn[-1].nType & (PH7_TK_COLON|PH7_TK_AMPER))
+				|| (pIn[-1].sData.nByte == 1 && (pIn[-1].sData.zString[0] == '?' || pIn[-1].sData.zString[0] == '|')) )
+				? 0 : "\"{\"");
 			if( rc != SXERR_ABORT ){
 				rc = SXERR_SYNTAX;
 			}
