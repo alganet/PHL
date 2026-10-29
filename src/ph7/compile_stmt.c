@@ -5817,9 +5817,14 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 #define DECLARE_UNCLOSED(LINE) DECLARE_REFUSED((pGen->bChunkAtEof && pGen->nChunkEofLine > (LINE)) \
 	? PH7_GenCompileError(&(*pGen),E_PARSE,pGen->nChunkEofLine,"Unclosed '(' on line %u",(LINE)) \
 	: PH7_GenCompileError(&(*pGen),E_PARSE,(LINE),"Unclosed '('"))
+	sxi32 rcAttr;
+	int bAttr = SySetUsed(&pGen->aTrivia) > 0;   /* (a group anywhere in the head is php's error at it) */
 	for(;;){
 		if( p >= pEnd ){
 			return DECLARE_UNCLOSED(nOpenLine);
+		}
+		if( bAttr && PH7_GenAttrStrayAt(pGen,p,"identifier",&rcAttr) ){
+			return DECLARE_REFUSED(rcAttr);
 		}
 		if( (p->nType & PH7_TK_ID) == 0 || PH7_ReservedWordKind(p) != PH7_RSV_NONE ){
 			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"identifier"));
@@ -5828,10 +5833,18 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 		if( p >= pEnd ){
 			return DECLARE_UNCLOSED(nOpenLine);
 		}
+		if( bAttr && PH7_GenAttrStrayAt(pGen,p,"\"=\"",&rcAttr) ){
+			return DECLARE_REFUSED(rcAttr);
+		}
 		if( (p->nType & PH7_TK_EQUAL) == 0 ){
 			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\"=\""));
 		}
 		p++;
+		if( bAttr && p < pEnd && PH7_GenAttrKeyedTo(pGen,p)
+		 && PH7_ReservedWordKind(p) != PH7_RSV_FUNC && PH7_ReservedWordKind(p) != PH7_RSV_STATIC ){
+			/* `= #[A] 1`: a group in the value opens a closure there */
+			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"\"function\" or \"fn\" or \"static\" or \"#[\""));
+		}
 		/* Where the value ends, if a "," or ")" outside any bracket ends it: only
 		 * a closed value is handed to the expression reader below. */
 		pVal = p;
@@ -6031,6 +6044,9 @@ ProbeValue:
 			p = pValEnd;
 		}
 ValueDone:
+		if( bAttr && PH7_GenAttrStrayAt(pGen,p,"\",\" or \")\"",&rcAttr) ){
+			return DECLARE_REFUSED(rcAttr);
+		}
 		if( p->nType & PH7_TK_COMMA ){
 			p++;
 			continue;
@@ -6102,6 +6118,17 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 	/* Update the cursor past the closing ')'. pBodyStart..pBodyEnd (exclusive)
 	 * now delimits the comma-separated directive list. */
 	pGen->pIn = &pBodyEnd[1];
+	if( SySetUsed(&pGen->aTrivia) > 0 ){
+		/* `declare(...) #[A] ;`: the group opens the body's statement, which only
+		 * a closure takes -- php names the token after it */
+		SyToken *pAt = pGen->pIn < pGen->pEnd ? pGen->pIn : PH7_ExprTokenInStream(pGen,pGen->pEnd);
+		if( pAt && PH7_GenAttrKeyedTo(pGen,pAt)
+		 && PH7_ReservedWordKind(pAt) != PH7_RSV_FUNC && PH7_ReservedWordKind(pAt) != PH7_RSV_STATIC ){
+			rc = PH7_GenSyntaxError(pGen,pAt,"\"function\" or \"fn\" or \"static\" or \"#[\"");
+			pGen->pIn = pGen->pEnd;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
+	}
 	/* php judges an encoding directive from its parser, as soon as the `)` is
 	 * read (zend_handle_encoding_declaration): before the statement after it,
 	 * and before any other directive's compile-time refusal. */
