@@ -1107,7 +1107,12 @@ loop:
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
-		goto Synchronize;
+		if( !pGen->bFatalHeld ){
+			goto Synchronize;
+		}
+		/* php's compiler says that once the file has parsed: the declaration is
+		 * read on, and a syntax error in it (`const class X`) is the answer */
+		pGen->bFatalArmed = 1;
 	}
 	/* No reserved-CONSTANT check here: true/false/null are reserved GLOBAL constant
 	 * names (compile_stmt.c still rejects `const true = 1`), but `C::true` addresses a
