@@ -707,6 +707,12 @@ static ph7_vm_func * GenStateOwningFunc(ph7_gen_state *pGen)
 PH7_PRIVATE sxi32 PH7_CompileLabel(ph7_gen_state *pGen)
 {
 	Label sLabel;
+	sxi32 rcAttr;
+	if( &pGen->pIn[1] < pGen->pEnd && PH7_GenAttrStrayAt(pGen,&pGen->pIn[1],0,&rcAttr) ){
+		/* `a #[A] :`: no group goes between a label's name and its colon */
+		pGen->pIn = pGen->pEnd;
+		return rcAttr == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	/* php places almost NO restriction on where a label may be DEFINED — inside a loop, a
 	 * switch or a try{} is all fine; the one rule is that a name may not be declared twice
 	 * in the same function (below). The rest is on the jump: you may not goto INTO a loop
@@ -5154,6 +5160,53 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		return SXRET_OK;
 	}
 	pGen->pIn++; /* Jump the 'use' keyword */
+	{
+		/* An attribute group inside the statement (`use C\D #[A] as E`): php names
+		 * its `#[` wanting what its position wanted -- nothing right after `use`,
+		 * the alias after `as`, a name inside a group, else `,` or `;` */
+		SyToken *pT;
+		sxi32 iGroup = 0;
+		for( pT = pGen->pIn ; pT < pGen->pEnd ; pT++ ){
+			const SyToken *pPrev = &pT[-1];
+			const char *zWant;
+			if( (pPrev->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_USE ){
+				zWant = 0;
+			}else if( iGroup == 0 && ( (pPrev->nType & PH7_TK_COMMA) || ( (pPrev->nType & PH7_TK_KEYWORD)
+			   && ( SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_FUNCTION
+			     || SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_CONST ) ) ) ){
+				zWant = "identifier or fully qualified name or namespaced name";
+			}else if( (pPrev->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_AS ){
+				zWant = "identifier";
+			}else if( iGroup > 0 && (pPrev->nType & PH7_TK_COMMA) ){
+				zWant = "\"}\"";   /* (a group takes a trailing comma) */
+			}else if( iGroup > 0 && (pPrev->nType & PH7_TK_OCB) ){
+				zWant = "identifier or namespaced name or \"function\" or \"const\"";
+			}else if( iGroup > 0 && (pPrev->nType & PH7_TK_KEYWORD)
+			 && ( SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_FUNCTION
+			   || SX_PTR_TO_INT(pPrev->pUserData) == PH7_TKWRD_CONST ) ){
+				zWant = "identifier or namespaced name";
+			}else if( iGroup > 0 ){
+				zWant = "\"}\"";
+			}else if( pPrev->nType & PH7_TK_NSSEP ){
+				if( PH7_GenAttrKeyedTo(pGen,pT) ){
+					break;   /* (a dangling `\` is php's error first) */
+				}
+				continue;
+			}else{
+				zWant = "\",\" or \";\"";
+			}
+			if( PH7_GenAttrStrayAt(pGen,pT,zWant,&rc) ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+			if( pT->nType & PH7_TK_OCB ){
+				iGroup++;
+			}else if( pT->nType & PH7_TK_CCB ){
+				iGroup--;
+			}else if( iGroup == 0 && (pT->nType & PH7_TK_SEMI) ){
+				break;
+			}
+		}
+	}
 	/* Detect 'function' or 'const' keyword after 'use' (PHP 5.6+) */
 	iUseType = 0;
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD) ){

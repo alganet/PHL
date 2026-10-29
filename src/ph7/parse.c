@@ -7071,6 +7071,18 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	SyToken *pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
 	sxi32 rc;
+	if( pTok > pBase && (pTok[-1].nType & PH7_TK_KEYWORD) && (pTok[-1].nType & PH7_TK_MEMBER_NAME) == 0
+	 && ( SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_ISSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EMPTY
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_UNSET || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_LIST
+	   || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_EXIT || SX_PTR_TO_INT(pTok[-1].pUserData) == PH7_TKWRD_DIE ) ){
+		/* `isset #[A] (`: the construct wants its `(` there; `exit` its operand */
+		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+		sxu32 nKw = (sxu32)SX_PTR_TO_INT(pTok[-1].pUserData);
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
+			"syntax error, unexpected token \"#[\"%s",
+			(nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE) ? "" : ", expecting \"(\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pTok > pBase && ( ((pTok[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pTok[-1]))
 	   || PH7_ReservedWordKind(&pTok[-1]) == PH7_RSV_STATIC ) ){
 		/* `$o::#[A] C`: after `::` the group is a stray token itself; after a bare

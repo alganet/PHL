@@ -6358,6 +6358,26 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	SyToken *pNext = &pIn[1] < pGen->pEnd ? &pIn[1] : 0;
 	const char *zWant = 0;
 	sxu32 nKw;
+	if( pNext && (pIn->nType & PH7_TK_KEYWORD) && SySetUsed(&pGen->aTrivia) > 0 ){
+		/* An attribute group right after a statement word whose grammar takes none
+		 * there (`goto #[A] a`, `global #[A] $a`, `unset #[A] (`): php names its
+		 * `#[`, wanting what the word wanted */
+		const char *zAttrWant = 0;
+		int bAttr = 1;
+		nKw = (sxu32)SX_PTR_TO_INT(pIn->pUserData);
+		if( nKw == PH7_TKWRD_GOTO ){
+			zAttrWant = "identifier";
+		}else if( nKw == PH7_TKWRD_GLOBAL ){
+			zAttrWant = "variable or \"$\"";
+		}else if( nKw == PH7_TKWRD_UNSET || nKw == PH7_TKWRD_LIST ){
+			zAttrWant = "\"(\"";
+		}else{
+			bAttr = 0;
+		}
+		if( bAttr && PH7_GenAttrStrayAt(pGen,pNext,zAttrWant,pRc) ){
+			return 1;
+		}
+	}
 	if( iFlags & PH7_COMPILE_BARE_BODY ){
 		int bDecl = 0;
 		if( (pIn->nType & PH7_TK_CCB) && pGen->pTokenSet ){
