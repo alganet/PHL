@@ -6668,6 +6668,11 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			if( rc == SXERR_ABORT ){
 				break;
 			}
+			if( pGen->bFatalHeld ){
+				/* php verifies the namespaces once the whole file has parsed: a
+				 * syntax error anywhere after it is php's answer instead */
+				pGen->bFatalArmed = 1;
+			}
 		}
 		if( GenStateIsHaltCompiler(pGen->pIn,pGen->pEnd) ){
 			/* Everything from here on is DATA. php's own scanner stops in exactly
