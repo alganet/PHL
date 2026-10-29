@@ -5911,6 +5911,9 @@ static const char * GenStateEofExpecting(SyToken *pStmt,SyToken *pLast)
 	 && SX_PTR_TO_INT(pLast->pUserData) == PH7_TKWRD_AS ){
 		return "identifier";   /* `use A\B as`: the alias is still owed */
 	}
+	if( nKw == PH7_TKWRD_USE && pLast && (pLast->nType & PH7_TK_CCB) ){
+		return "\";\"";   /* `use A\{B, C}`: a group ends the clause list */
+	}
 	if( nKw == PH7_TKWRD_ECHO || nKw == PH7_TKWRD_GLOBAL || nKw == PH7_TKWRD_STATIC
 	 || nKw == PH7_TKWRD_CONST || nKw == PH7_TKWRD_USE ){
 		return "\",\" or \";\"";
@@ -6742,7 +6745,14 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 				if( xCons == PH7_CompileLabel
 				 || ( pGen->pTokenSet
 				   && pGen->pIn > (SyToken *)SySetBasePtr(pGen->pTokenSet)
-				   && (pGen->pIn[-1].nType & PH7_TK_CCB/*'}'*/) ) ){
+				   && (pGen->pIn[-1].nType & PH7_TK_CCB/*'}'*/)
+				   /* (a statement that takes an expression is no block: the `}` of
+				    * `return function () {}` or `echo match (1) {...}` ends the
+				    * expression, and the `;` is still owed) */
+				   && xCons != PH7_CompileReturn && xCons != PH7_CompileEcho
+				   && xCons != PH7_CompileThrow && xCons != PH7_CompileConstant
+				   && xCons != PH7_CompileStatic && xCons != PH7_CompileGlobal
+				   && xCons != PH7_CompileUse ) ){   /* (`use A\{B, C}` too) */
 					/* A label, and any construct that ends with its own block, close
 					 * themselves. (An EXPRESSION statement never does, which is why
 					 * this asks the construct and not just the last token: the `}` of
