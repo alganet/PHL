@@ -3526,7 +3526,15 @@ static sxi32 ExprNameNextToken(ph7_gen_state *pGen,SyToken *pNext,const char *zW
 {
 	/* (a `( )` holding nothing before it is php's error first: `( ) . ( array array`) */
 	SyToken *pEmpty = PH7_GenEmptyGroupBefore(pGen,pNext ? pNext : PH7_ExprTokenInStream(pGen,pGen->pEnd));
-	sxi32 rc = pEmpty ? PH7_GenSyntaxError(pGen,pEmpty,0) : PH7_GenNameLookahead(pGen,pNext,zWant);
+	sxi32 rc;
+	if( pEmpty == 0 && pGen->pExprSeen && SySetUsed(pGen->pExprSeen) > 0 ){
+		/* (...and a body collected before it: `new class { use T } ( function f`) */
+		rc = PH7_ExprProbeBodiesBefore(&(*pGen),(ph7_expr_node **)SySetBasePtr(pGen->pExprSeen),(sxi32)SySetUsed(pGen->pExprSeen));
+		if( rc != SXRET_OK ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	rc = pEmpty ? PH7_GenSyntaxError(pGen,pEmpty,0) : PH7_GenNameLookahead(pGen,pNext,zWant);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
