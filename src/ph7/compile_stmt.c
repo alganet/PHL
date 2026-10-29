@@ -104,6 +104,16 @@ PH7_PRIVATE sxi32 PH7_CompileConstant(ph7_gen_state *pGen)
 	 * PH7_CompileExpr(EXPR_FLAG_COMMA_STATEMENT) stops each value at the first
 	 * top-level comma so the next pair starts cleanly. */
 Loop:
+	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0
+	 && ( PH7_GenAttrStrayAt(pGen,pGen->pIn,"identifier",&rc)
+	   || (&pGen->pIn[1] < pGen->pEnd && PH7_GenAttrStrayAt(pGen,&pGen->pIn[1],"\"=\"",&rc)) ) ){
+		/* `const #[A] A = 1`, `const A #[A] = 1`: the group stands where the name
+		 * (its `=`) was wanted */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 		/* Invalid constant name -- a quoted string included: php's grammar takes
 		 * an identifier only (`const "C" = 1` is its syntax error) */
