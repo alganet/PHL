@@ -1162,6 +1162,12 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		ph7_match_arm sArm;
 		SyToken *pArrow,*pCondStart,*pResStart,*pResEnd;
 		sxu32 nArmLine = pGen->pIn->nLine;
+		if( pGen->bFatalHeld ){
+			/* an arm before this one held a compile fatal back (`self::A` with no
+			 * class): php had parsed it, and a syntax error in this arm is its
+			 * answer instead */
+			pGen->bFatalArmed = 1;
+		}
 		SyZero(&sArm,sizeof(ph7_match_arm));
 		SySetInit(&sArm.aConds,&pGen->pVm->sAllocator,sizeof(SySet));
 		SySetInit(&sArm.aResult,&pGen->pVm->sAllocator,sizeof(VmInstr));
