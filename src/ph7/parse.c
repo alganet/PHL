@@ -876,6 +876,21 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 		}
+		for( i = 0 ; i < iLimit ; ++i ){
+			if( apNode[i]->pOp == 0
+			 && ( apNode[i]->xCode == PH7_CompileThrowExpr || apNode[i]->xCode == PH7_CompileYield
+			   || apNode[i]->xCode == PH7_CompileLangConstruct ) ){
+				/* ...or a `throw`, `yield` or `print` whose operand ran over a `;`
+				 * (`$a -> { throw 1 ;`): php's parser stops on it */
+				SyToken *pSemi;
+				for( pSemi = apNode[i]->pStart ; pSemi < apNode[i]->pEnd ; pSemi++ ){
+					if( pSemi->nType & PH7_TK_SEMI ){
+						rc = PH7_GenSyntaxError(&(*pGen),pSemi,0);
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+			}
+		}
 		for( i = 0 ; i + 1 < iLimit ; ++i ){
 			if( (apNode[i]->pStart->nType == PH7_TK_LPAREN
 			     || ( (apNode[i]->pStart->nType & PH7_TK_LPAREN) && i > 0
@@ -3658,12 +3673,31 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				/* Variable name */
 				pCur++;
 			}else if( pCur->nType & PH7_TK_OCB /* '{' */ ){
+				SyToken *pNameStart = &pCur[1];
 				pCur++;
 				/* Dynamic variable name,Collect until the next non nested '}' */
 				PH7_DelimitNestedTokens(pCur,pGen->pEnd,PH7_TK_OCB, PH7_TK_CCB,&pCur);
 				if( pCur < pGen->pEnd ){
 					pCur++;
 				}else{
+					/* (the name is an expression, and a `;` inside it, outside any
+					 * brace of its own, is where php's parser stops: `${ 1 ;`) */
+					SyToken *pSemi;
+					sxi32 nBrace = 0;
+					for( pSemi = pNameStart ; pSemi < pGen->pEnd ; pSemi++ ){
+						if( pSemi->nType & PH7_TK_OCB ){
+							nBrace++;
+						}else if( pSemi->nType & PH7_TK_CCB ){
+							nBrace--;
+						}else if( nBrace <= 0 && (pSemi->nType & PH7_TK_SEMI) ){
+							break;
+						}
+					}
+					if( pSemi < pGen->pEnd ){
+						rc = PH7_GenSyntaxError(pGen,pSemi,0);
+						SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					/* Unterminated `${`. php names the token it ran out on (the ';'
 					 * in `${unclosed;`), not the '$' the node started at -- pointing
 					 * back at pNode->pStart reported a nameless variable "$". The
