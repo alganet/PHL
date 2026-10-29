@@ -774,6 +774,13 @@ static sxi32 ExprVerifyNodes(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 nN
 					rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,ExprNoNodeTail(pGen,apNode[i]->pStart,0));
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
+				if( iAdj < 0 && i > 0 && apNode[i-1]->pOp == 0 && apNode[i-1]->xCode == PH7_CompileYield
+				 && apNode[i-1]->pEnd > apNode[i-1]->pStart && ExprYieldFromAt(pGen,&apNode[i-1]->pEnd[-1]) ){
+					/* `yield from :`: the operand `yield from` takes is owed there,
+					 * and php names the colon wanting nothing */
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[i]->pStart,0);
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( iAdj < 0 && nOpen > 0 && nOpen <= (sxi32)sizeof(aOpen) && aOpen[nOpen-1] == '[' ){
 					/* after an operand inside a subscript or an array literal
 					 * (`$a[1 :]`, `[1 : 2]`) */
@@ -3290,6 +3297,9 @@ static const char * ExprNoNodeTail(ph7_gen_state *pGen,SyToken *pTok,int iLastWa
 	zTail = ExprArgumentTail(pGen,pTok);   /* an operand or a comma before it */
 	if( zTail ){
 		return zTail;
+	}
+	if( iLastWasTerm && ExprYieldFromAt(pGen,&pTok[-1]) ){
+		iLastWasTerm = 0;   /* `from` ends no operand: `yield from` still wants one */
 	}
 	if( iLastWasTerm ){
 		/* the enclosing construct's closer, below -- or an argument list's, after
