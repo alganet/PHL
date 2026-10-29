@@ -6742,6 +6742,18 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					xCons = PH7_ErrorRecover;
 				}
 			}
+			if( xCons == 0 && (pGen->pIn->nType & PH7_TK_OP) && pGen->pIn->pUserData
+			 && ((const ph7_expr_op *)pGen->pIn->pUserData)->iOp == EXPR_OP_REF ){
+				/* `= & $o;`: this lexer's `=&` is php's `=` then `&`, and php names the
+				 * `=` with the statement position's tail */
+				const char *zTail = PH7_GenStrayStatementTail(pGen);
+				rc = PH7_GenCompileError(pGen,E_PARSE,pGen->pIn->nLine,"syntax error, unexpected token \"=\"%s%s",
+					zTail ? ", expecting " : "",zTail ? zTail : "");
+				if( rc == SXERR_ABORT ){
+					break;
+				}
+				xCons = PH7_ErrorRecover;
+			}
 			if( xCons == 0 && GenStateTokenOpensNoStatement(pGen->pIn) ){
 				/* An operator no expression can open with (`= 2;`, `=> $x`, `, $a`,
 				 * `?-> b`): php's parser names it with the statement position's
