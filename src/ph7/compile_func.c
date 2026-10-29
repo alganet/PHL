@@ -3418,6 +3418,12 @@ PH7_PRIVATE sxi32 PH7_CompileFunction(ph7_gen_state *pGen)
 	nKwLine = nLine; /* Line of the 'function' keyword (Reflection getStartLine) */
 	pGen->pIn++; /* Jump the 'function' keyword */
 	iFlags = 0;
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		/* `function #[A] & f()`: a group before the `&` too */
+		pGen->pIn = pGen->pEnd;
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) ){
 		/* Return by reference,remember that */
 		iFlags |= VM_FUNC_REF_RETURN;

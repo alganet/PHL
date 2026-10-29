@@ -2470,6 +2470,14 @@ static sxi32 GenStateCompileClassMethod(
 		}
 		goto Synchronize;
 	}
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrStrayAt(pGen,pGen->pIn,0,&rc) ){
+		/* `function #[A] & f`: a group before the `&` too */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) ){
 		/* Return by reference,remember that */
 		iFuncFlags |= VM_FUNC_REF_RETURN;

@@ -147,6 +147,10 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * function does, and the `&` sits in the same place. Nothing consumed it here,
 	 * so every by-ref closure was `syntax error, unexpected token "&", expecting
 	 * "("`; the arrow form already read its own. */
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;   /* `function #[A] &` */
+	}
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) ){
 		iFlags |= VM_FUNC_REF_RETURN;
 		pGen->pIn++;
@@ -576,6 +580,10 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		return SXERR_SYNTAX;
 	}
 	pGen->pIn++; /* Jump 'fn' */
+	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) && SySetUsed(&pGen->aTrivia) > 0
+	 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"(\"",&rc) ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;   /* `fn #[A] &` */
+	}
 	/* Optional '&' — return by reference */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_AMPER) ){
 		iFlags |= VM_FUNC_REF_RETURN;
