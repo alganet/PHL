@@ -4003,9 +4003,18 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		       && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
 		         || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR ) ) ){
 			if( pSeen && SySetUsed(pSeen) > 0 ){
-				/* (a stray `:` before it was php's error first: `$y : ( $c ? =`) */
+				/* (a stray `:` before it was php's error first: `$y : ( $c ? =`;
+				 * so was a `( )` holding nothing: `( ( ) $c . .`) */
 				ph7_expr_node **apSeen = (ph7_expr_node **)SySetBasePtr(pSeen);
 				sxi32 iColon = ExprStrayColonBefore(&(*pGen),apSeen,(sxi32)SySetUsed(pSeen));
+				sxi32 k;
+				for( k = 0 ; iColon < 0 && k < (sxi32)SySetUsed(pSeen) ; ++k ){
+					if( PH7_ExprEmptyGroupAt(pGen,apSeen[k]->pStart) ){
+						rc = PH7_GenSyntaxError(pGen,&apSeen[k]->pStart[1],0);
+						SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
 				if( iColon >= 0 ){
 					SyToken *pColon = apSeen[iColon]->pStart;
 					rc = PH7_GenSyntaxError(pGen,pColon,ExprNoNodeTail(pGen,pColon,
