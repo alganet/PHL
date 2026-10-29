@@ -3692,19 +3692,19 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
-		if( iValFlags & EXPR_FLAG_RETURN_REF ){
+		if( rc == SXERR_EMPTY ){
+			/* `yield from;`: php's parser names the token where the iterable
+			 * should begin -- ahead of the compile fatal below, which it never
+			 * reaches */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}else if( iValFlags & EXPR_FLAG_RETURN_REF ){
 			/* php delegates by value only, and refuses the delegation outright in a
 			 * generator that yields by reference: a compile fatal. */
 			rc = PH7_GenCompileError(pGen, E_ERROR, nYieldLine,
 				"Cannot use \"yield from\" inside a by-reference generator");
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
-		}
-		if( rc == SXERR_EMPTY ){
-			/* `yield from;`: php's parser names the token where the iterable
-			 * should begin */
-			rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
