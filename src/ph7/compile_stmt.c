@@ -2487,6 +2487,14 @@ static sxi32 GenStateForeachTargetsParse(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			pAfter = GenStateSkipBalanced(p,pStop);
 			bKeyList |= (nPart == 2 && i == 0);
 		}else{
+			if( ( ((p->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(p) != PH7_RSV_NONE)
+			   || ((p->nType & PH7_TK_OP) && (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_AMPER)) == 0) )
+			 && PH7_ExprByRefOperandRefused(p,pStop) ){
+				/* `as match [`, `=> clone $v`: a reserved word or an operator that
+				 * opens no variable is php's error itself, before what follows it */
+				rc = PH7_GenSyntaxError(pGen,p,0);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
 			pAfter = GenStateForeachVarEnd(p,pStop);
 			if( pAfter == p && PH7_ReservedWordKind(p) == PH7_RSV_STATIC
 			 && !(&p[1] < pStop && GenStateTokIsText(&p[1],"::",2)) ){
