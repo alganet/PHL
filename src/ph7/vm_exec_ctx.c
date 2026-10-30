@@ -3277,6 +3277,11 @@ PH7_PRIVATE int vm_builtin_Fiber_construct(ph7_context *pCtx, int nArg, ph7_valu
 	/* Store callable in $this->__callable for deferred resolution at start() */
 	SyStringInitFromBuf(&sAttrName, "__callable", 10);
 	pAttr = PH7_ClassInstanceFetchAttr(pThis, &sAttrName);
+	if( pAttr && (pAttr->iFlags & MEMOBJ_NULL) == 0 ){
+		/* php asks once the argument is parsed: a fiber holds the callable it was
+		 * built with for good */
+		return PH7_VmThrowException(pCtx, "FiberError", "Cannot call constructor twice");
+	}
 	if( pAttr ){
 		PH7_MemObjStore(apArg[0], pAttr);
 	}
