@@ -2663,14 +2663,15 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		apSpec[3] = pIdx;
 		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl);
 	}
-	if( pDeclArgs ){
-		ph7_value *pFlags = ph7_array_fetch(pDeclArgs, "0", -1);
-		if( pFlags == 0 ){
-			pFlags = ph7_array_fetch(pDeclArgs, "flags", -1);
-		}
-		if( pFlags ){
-			iFlags = ph7_value_to_int64(pFlags);
-		}
+	if( pDeclArgs && ph7_value_is_array(pDeclArgs)
+	 && ((ph7_hashmap *)pDeclArgs->x.pOther)->nEntry > 0 ){
+		/* php reads the mask from the FIRST argument, whatever name it was given
+		 * (zend_attribute_attribute_get_flags takes argument 0) */
+		ph7_value sFlags;
+		PH7_MemObjInit(pVm, &sFlags);
+		PH7_HashmapExtractNodeValue(((ph7_hashmap *)pDeclArgs->x.pOther)->pFirst, &sFlags, FALSE);
+		iFlags = ph7_value_to_int64(&sFlags);
+		PH7_MemObjRelease(&sFlags);
 	}
 	iTarget = (int)PH7_NativeAttrInt(pThis, RA_TARGET);
 	/* php's INTERNAL attributes carry a validator beside their mask, and the
