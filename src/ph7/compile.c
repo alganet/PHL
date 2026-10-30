@@ -6727,7 +6727,15 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	}
 	if( GenStateStartsEnumDecl(pIn,pGen->pEnd) ){
 		SyToken *pBad = 0;
-		int bMiss = pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant);
+		int bMiss;
+		if( pNext && PH7_ReservedWordKind(pNext) != PH7_RSV_NONE ){
+			/* `enum clone E {}`: the word after `enum` is its name, and a reserved
+			 * one is none -- php's parser stops on it, wanting an identifier, before
+			 * it reads on to the brace */
+			*pRc = PH7_GenNameLookahead(pGen,pNext,"identifier");
+			return 1;
+		}
+		bMiss = pNext && GenStateHeaderMissesBrace(pNext,pGen->pEnd,0,&pBad,&zWant);
 		if( pNext && GenStateHeaderAttrStray(pGen,pNext,bMiss ? pBad : 0,1,pRc) ){
 			return 1;
 		}
