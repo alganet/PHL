@@ -685,6 +685,80 @@ static int GenStateConstExprTernary(SyToken *pStart,SyToken *pStop,int bAllowNew
 	return 1;
 }
 /*
+ * Does the postfix chain opening at p -- a name, a variable or a group, then any
+ * `->`, `?->`, `::`, call, subscript or brace links -- end in `::class` applied to
+ * anything but a bare class name? (`C::class` and `\A\B::class` are php's
+ * compile-time names; `self::A::class`, `$o::class`, `f()::class` and
+ * `(C)::class` are not.)
+ */
+static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
+{
+	int nSeg = 0;
+	int bBare = 1;
+	while( p < pStop ){
+		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			int iNest = 0;
+			for( ; p < pStop ; p++ ){
+				if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iNest++;
+				}else if( (p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) && --iNest == 0 ){
+					break;
+				}
+			}
+			if( p >= pStop ){
+				return 0;
+			}
+			p++;
+			bBare = 0;
+		}else if( nSeg > 0 && GenStateTokenIsMemberOp(&p[-1]) && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			p++;   /* a member name */
+		}else if( p->nType & PH7_TK_DOLLAR ){
+			p++;
+			if( p < pStop && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				p++;
+			}
+			bBare = 0;
+		}else if( nSeg == 0 && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP))
+		       && ((p->nType & PH7_TK_OP) == 0 || p->pUserData == 0) ){
+			/* a (qualified) name: `C`, `\A\B`, `namespace\B`, `self` */
+			if( (p->nType & PH7_TK_NSSEP) == 0 ){
+				p++;
+			}
+			while( p < pStop && (p->nType & PH7_TK_NSSEP) && &p[1] < pStop && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				p += 2;
+			}
+		}else{
+			return 0;
+		}
+		nSeg++;
+		if( p >= pStop ){
+			return 0;
+		}
+		while( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & PH7_TK_KEYWORD)
+		 && SX_PTR_TO_INT(p[1].pUserData) == PH7_TKWRD_CLASS ){
+			if( !bBare || nSeg != 1 ){
+				return 1;
+			}
+			/* `C::class` itself is fine; what it is a link of goes on */
+			bBare = 0;
+			nSeg++;
+			p += 2;
+			if( p >= pStop ){
+				return 0;
+			}
+		}
+		if( GenStateTokenIsMemberOp(p) ){
+			bBare = 0;
+			p++;   /* the member: a name, `$s` or `{expr}` */
+			continue;
+		}
+		if( (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) == 0 ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
  * Every compile-time rule php applies to a CONSTANT EXPRESSION, over one token span,
  * as a single left-to-right walk that answers with the FIRST offender's sentence --
  * which is exactly the one php prints, because php walks the same expression in the
@@ -727,6 +801,12 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 		return 0; /* php folds it and this cannot: leave the span alone */
 	}
 	while( p < pStop ){
+		if( GenStateChainIsDynClassName(p,pStop) ){
+			/* `self::A::class`, `$o::class`, `(C)::class`: php resolves ::class at
+			 * compile time only on a bare class name, and judges the ::class node
+			 * before the operand it is applied to */
+			return "(expression)::class cannot be used in constant expressions";
+		}
 		if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_MEMBER_NAME) == 0
 		 && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
 			sxi32 iOp = ((const ph7_expr_op *)p->pUserData)->iOp;
