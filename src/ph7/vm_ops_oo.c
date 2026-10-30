@@ -3151,6 +3151,31 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							ph7_class_method *pCallStaticMagic = pMagicThis
 								? PH7_ClassExtractMethod(pMagicThis->pClass,"__call",sizeof("__call")-1)
 								: PH7_ClassExtractMethod(pClass,"__callStatic",sizeof("__callStatic")-1);
+							if( pCallStaticMagic && pMagicThis == 0
+							 && (pCallStaticMagic->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+								/* an abstract (or interface) __callStatic has no body to
+								 * run: php refuses the call, naming the method asked for */
+								SyBlob sErrM;
+								sxi32 rcErr;
+								SyBlobInit(&sErrM,&pVm->sAllocator);
+								SyBlobFormat(&sErrM,"Cannot call abstract method %z::%z()",
+									&pClass->sDisp,&sName);
+								if( !pInstr->p3 ){
+									VmPopOperand(&pTos,1);
+								}
+								PH7_MemObjRelease(pTos);
+								pTos->nIdx = SXU32_HIGH;
+								if( pThis ){
+									PH7_ClassInstanceUnref(pThis);
+									pThis = 0;
+								}
+								rcErr = VmThrowFromVm(&(*pVm),"Error",(const char *)SyBlobData(&sErrM),
+									SyBlobLength(&sErrM));
+								SyBlobRelease(&sErrM);
+								if( rcErr == SXERR_ABORT ){ VM_EXIT_ABORT; }
+								rc = rcErr;
+								PH7_THROW_ROUTE_MIDEXPR(rc)
+							}
 							if( pCallStaticMagic ){
 								/* php: C::missing(...) dispatches __callStatic($name,$args)
 								 * through the packing body (see the instance twin) — or
