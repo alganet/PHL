@@ -797,6 +797,43 @@ static int VmStaticThroughInstanceVisible(ph7_vm *pVm,ph7_class *pClass,
 		&& PH7_VmMemberOwnerClass(pShadow->pDeclClass,pScope) == pScope;
 }
 /*
+ * `$o->p =& $x` where only a user __get answers for p (missing, or out of scope):
+ * php's get_property_ptr_ptr has no slot to hand out, so it falls back to
+ * read_property -- __get RUNS, a by-value answer is the indirect-modification
+ * notice -- and the bind is then refused. Parks the throw (or __get's own).
+ * VmRefTargetIsOverloaded asks whether this route applies.
+ */
+static int VmRefTargetIsOverloaded(ph7_vm *pVm,ph7_class *pClass,ph7_class_instance *pThis,
+	const SyString *pName)
+{
+	ph7_class_method *pGet = PH7_ClassExtractMethod(pClass,"__get",sizeof("__get")-1);
+	return pGet != 0 && (pGet->sFunc.iFlags & VM_FUNC_NATIVE) == 0
+		&& !VmMagicGuardHeld(pVm,(void *)pThis,pName,'g');
+}
+static void VmRefTargetOverloaded(ph7_vm *pVm,ph7_class *pClass,ph7_class_instance *pThis,
+	const SyString *pName)
+{
+	ph7_class_method *pGet = PH7_ClassExtractMethod(pClass,"__get",sizeof("__get")-1);
+	ph7_value sRet;
+	SyBlob sErr;
+	PH7_MemObjInit(pVm,&sRet);
+	VmMagicGuardPush(pVm,(void *)pThis,pName,'g');
+	PH7_ClassInstanceCallMagicMethod(&(*pVm),pClass,pThis,"__get",sizeof("__get")-1,pName,&sRet);
+	VmMagicGuardPop(pVm);
+	if( pVm->nBoundaryRc != 0 ){
+		PH7_MemObjRelease(&sRet);
+		return;
+	}
+	if( pGet && (pGet->sFunc.iFlags & VM_FUNC_REF_RETURN) == 0 ){
+		PH7_VmOverloadedPropNotice(&(*pVm),pClass,pName,&sRet);
+	}
+	PH7_MemObjRelease(&sRet);
+	SyBlobInit(&sErr,&pVm->sAllocator);
+	SyBlobAppend(&sErr,"Cannot assign by reference to overloaded object",
+		sizeof("Cannot assign by reference to overloaded object")-1);
+	VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErr));
+}
+/*
  * OP_MEMBER: body moved verbatim from the OP_MEMBER arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -1592,6 +1629,18 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * creating and then bound a fresh variable of its own -- a write
 					 * through the reference never reached the object. */
 					int bRefSrcMiss = VmMemberFetchIsRefSource(pInstr);
+					if( pInstr->iP2 == PH7_MEMBER_REF_TARGET
+					 && VmRefTargetIsOverloaded(&(*pVm),pClass,pThis,&sName) ){
+						/* `$o->missing =& $x` on a class with __get: refused, not created. */
+						VmRefTargetOverloaded(&(*pVm),pClass,pThis,&sName);
+						pVm->pRefTargetAttr = 0;
+						pVm->pRefTargetThis = 0;
+						pVm->pRefTargetStaticAttr = 0;
+						VmPopOperand(&pTos,1);    /* pop the attribute name */
+						PH7_MemObjRelease(pTos);  /* release the object slot */
+						pTos->nIdx = SXU32_HIGH;
+						VM_EXIT_BREAK;
+					}
 					if( pInstr->iP2 == PH7_MEMBER_WRITE || pInstr->iP2 == PH7_MEMBER_LIST_TARGET
 					 || VmMemberNextIsWrite(pNext) || bRefSrcMiss ){
 						ph7_class_attr *pDecl = PH7_ClassScopedAttribute(&(*pVm),pThis->pClass,sName.zString,sName.nByte);
@@ -2101,7 +2150,26 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * below — a reference bind neither reads the value nor triggers
 					 * get/set hooks or an uninitialized-typed Error. pThis stays retained
 					 * (the iRef++ above); OP_STORE_REF releases it. */
-					if( pObjAttr && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOWRITE) ){
+					if( pObjAttr && !PH7_VmClassAttrAccess(&(*pVm),pClass,pObjAttr->pAttr,FALSE) ){
+						/* An out-of-scope protected/private target: php resolves the slot
+						 * through the same visibility check a read gets, so the bind is
+						 * the read's refusal -- PHL skipped the check and rebound it.
+						 * A user __get answers first, as it does for the read. */
+						if( VmRefTargetIsOverloaded(&(*pVm),pClass,pThis,&sName) ){
+							VmRefTargetOverloaded(&(*pVm),pClass,pThis,&sName);
+						}else{
+							SyBlob sErrMsg;
+							SyBlobInit(&sErrMsg,&pVm->sAllocator);
+							SyBlobFormat(&sErrMsg,"Cannot access %s property %z::$%z",
+								pObjAttr->pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ? "private" : "protected",
+								&pClass->sDisp,&sName);
+							VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
+						}
+						pVm->pRefTargetAttr = 0;
+						pVm->pRefTargetThis = 0;
+						pVm->pRefTargetStaticAttr = 0;
+						PH7_ClassInstanceUnref(pThis);
+					}else if( pObjAttr && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOWRITE) ){
 						/* A reference bind is a WRITE, and php's refusing handler answers
 						 * it with the same sentence a plain store gets. */
 						VmBoundaryPark(&(*pVm),
@@ -3590,6 +3658,17 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								pVm->pRefTargetThis = 0;
 								pTos->nIdx = pAttr->nIdx;
 							}else{
+								if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
+									/* Out of scope: the bind is refused as a read is
+									 * (PHL dropped it silently). */
+									SyBlob sErrVis;
+									SyBlobInit(&sErrVis,&pVm->sAllocator);
+									SyBlobFormat(&sErrVis,"Cannot access %s property %z::$%z",
+										pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ? "private" : "protected",
+										&pClass->sDisp,&pAttr->sName);
+									VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",
+										sizeof("Error")-1,&sErrVis));
+								}
 								pVm->pRefTargetStaticAttr = 0;
 								pVm->pRefTargetAttr = 0;
 								pVm->pRefTargetThis = 0;
