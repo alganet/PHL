@@ -2966,6 +2966,28 @@ static int ExprKeylessArrowBefore(ph7_gen_state *pGen,SyToken *pOpen,sxi32 *pRc)
 	}
 	return 1;
 }
+/*
+ * Does the `]` at pClose end an ARRAY LITERAL (`[3, 4]`), not a subscript (`$a[0]`)?
+ * Its `[` opens a literal when what stands before it ends no operand.
+ */
+static int ExprClosedLiteralBefore(ph7_gen_state *pGen,SyToken *pClose)
+{
+	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	SyToken *p = pClose;
+	sxi32 iDepth = 0;
+	for( ; p >= pBase ; p-- ){
+		if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iDepth++;
+		}else if( (p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB)) && --iDepth == 0 ){
+			break;
+		}
+	}
+	if( p < pBase || (p->nType & PH7_TK_OSB) == 0 ){
+		return 0;
+	}
+	return p == pBase || ( !ExprTokenEndsOperand(&p[-1])
+		&& (p[-1].nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) == 0 );
+}
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 {
 	SyToken *pCur;
@@ -3017,6 +3039,17 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 	aPair[0] = 0;
 	aQuest[0] = 0;
 	for( pCur = &pOpen[1] ; pCur < pStreamEnd && nNest > 0 && nNest < (sxi32)sizeof(aNest) ; pCur++ ){
+		if( aNest[nNest-1] != '{' && ExprLevelIsLiteral(pGen,apNestOpen[nNest-1])
+		 && pCur->sData.nByte == 2 && (pCur->sData.zString[0] == '+' || pCur->sData.zString[0] == '-')
+		 && pCur->sData.zString[1] == pCur->sData.zString[0]
+		 && ( (pCur[-1].nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
+		   || ( (pCur[-1].nType & PH7_TK_CSB) && nNest < (sxi32)sizeof(aNest) - 1
+		     && pCur[-1].pUserData == 0 && ExprClosedLiteralBefore(pGen,&pCur[-1]) ) ) ){
+			/* `[ 1 , 2 ++ ;`: an increment of a value no variable holds is php's
+			 * error at the `++`, met before the cut, wanting the literal's closer */
+			rc = PH7_GenSyntaxError(pGen,pCur,aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && pCur->sData.nByte == 1 && pCur->sData.zString[0] == '?' ){
 			aQuest[nNest-1]++;
 		}else if( aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COLON) && pCur->sData.nByte == 1 ){
@@ -3433,6 +3466,9 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			 * the closer. */
 			if( (pCur[-1].nType & (PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_COMMA))
 			 || (ExprTokenEndsOperand(&pCur[-1]) && !ExprYieldFromAt(pGen,&pCur[-1]))
+			 || ( pCur[-1].sData.nByte == 2 && (pCur[-1].sData.zString[0] == '+' || pCur[-1].sData.zString[0] == '-')
+			   && pCur[-1].sData.zString[1] == pCur[-1].sData.zString[0] && &pCur[-1] > pLevel
+			   && (ExprTokenEndsOperand(&pCur[-2]) || (pCur[-2].nType & (PH7_TK_RPAREN|PH7_TK_CSB))) )   /* `$a ++` */
 			 || PH7_ReservedWordKind(&pCur[-1]) == PH7_RSV_OPERAND   /* a bare `yield`, `exit` */
 			 || ( (pCur[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
 			   && ExprWordIsMemberOrVariableName(pGen,&pCur[-1]) ) ){   /* `A::class`, `$o->list` */
