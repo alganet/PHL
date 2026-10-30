@@ -416,10 +416,22 @@ static int VmSleepWalk(ph7_value *pKey, ph7_value *pName, void *pUserData)
 	ph7_value *pVal;
 	const char *zName;
 	int nName;
-	if( pData->err || pData->exc || !ph7_value_is_string(pName) ){ return PH7_OK; }
+	if( pData->err || pData->exc ){ return PH7_OK; }
+	if( !ph7_value_is_string(pName) ){
+		/* php warns, then looks the name up as the string it converts to */
+		SyString *pCls = &pS->pThis->pClass->sDisp;
+		ph7_context_throw_error_format(pData->pCtx,PH7_CTX_WARNING,
+			"%.*s::__sleep() should return an array only containing the names of "
+			"instance-variables to serialize",(int)pCls->nByte,pCls->zString);
+	}
 	zName = ph7_value_to_string(pName,&nName);
 	pHE = SyHashGet(&pS->pThis->hAttr,zName,(sxu32)nName);
-	if( pHE == 0 ){ return PH7_OK; } /* PHP notices a missing prop; we skip it */
+	if( pHE == 0 ){
+		ph7_context_throw_error_format(pData->pCtx,PH7_CTX_WARNING,
+			"\"%.*s\" returned as member variable from __sleep() but does not exist",
+			nName,zName);
+		return PH7_OK;
+	}
 	pVmAttr = (VmClassAttr *)pHE->pUserData;
 	if( !VmAttrIsProperty(pVmAttr) ){ return PH7_OK; }
 	VmSerializePropKey(pData->pOut,pVmAttr->pAttr,pS->pThis->pClass);
@@ -477,6 +489,7 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 	VmClassAttr *pVmAttr;
 	SyBlob sBody, *pSave;
 	sxu32 nCount = 0;
+	int bSleepNull = 0;   /* __sleep() answered no array: the object is written as N; */
 	if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST)
 	 && (PH7_ClassInstanceLazyOptions(pVm,pThis) & PH7_LAZY_SKIP_SERIALIZE) == 0 ){
 		/* php serializes what a lazy ghost becomes -- unless it was made with
@@ -589,7 +602,12 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 		PH7_MemObjInit(pVm,&sRes);
 		rc = PH7_VmCallMagicMethod(pVm,pThis,pMethod,&sRes,0,0);
 		if( rc == PH7_EXCEPTION ){ pData->exc = 1; }
-		else if( !ph7_value_is_array(&sRes) ){ pData->err = 1; }
+		else if( !ph7_value_is_array(&sRes) ){
+			/* php's TypeError, not a quiet failure */
+			PH7_VmThrowException(pData->pCtx,"TypeError","%.*s::__serialize() must return an array",
+				(int)pThis->pClass->sDisp.nByte,pThis->pClass->sDisp.zString);
+			pData->exc = 1;
+		}
 		else {
 			nCount = ph7_array_count(&sRes);
 			VmSerializeMapEntries((ph7_hashmap *)sRes.x.pOther,pData);
@@ -610,6 +628,13 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 			sleepCtx.pData = pData; sleepCtx.pThis = pThis; sleepCtx.nCount = 0;
 			ph7_array_walk(&sRes,VmSleepWalk,&sleepCtx);
 			nCount = sleepCtx.nCount;
+		}else{
+			/* php warns and writes the object as a null */
+			ph7_context_throw_error_format(pData->pCtx,PH7_CTX_WARNING,
+				"%.*s::__sleep() should return an array only containing the names of "
+				"instance-variables to serialize",(int)pThis->pClass->sDisp.nByte,
+				pThis->pClass->sDisp.zString);
+			bSleepNull = 1;
 		}
 		PH7_MemObjRelease(&sRes);
 		goto done;
@@ -645,7 +670,11 @@ done:
 	pData->depth--;
 	pData->pOut = pSave;
 	if( !pData->exc && !pData->err ){
-		VmSerializeObjectHeader(pData->pOut,pClassName,nCount,&sBody);
+		if( bSleepNull ){
+			SyBlobAppend(pData->pOut,"N;",2);
+		}else{
+			VmSerializeObjectHeader(pData->pOut,pClassName,nCount,&sBody);
+		}
 	}
 	SyBlobRelease(&sBody);
 	return pData->exc ? PH7_EXCEPTION : PH7_OK;
