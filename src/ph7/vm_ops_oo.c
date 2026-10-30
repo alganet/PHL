@@ -1096,6 +1096,9 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * class (not a trait user itself) and granted to an unrelated class
 					 * that happened to use the same trait. */
 					ph7_class *pOwner = 0;
+					if( !bFwdCall ){
+						pMeth = PH7_VmParentPrivateMethod(&(*pVm),pClass,pMeth,sName.zString,sName.nByte);
+					}
 					if( !bFwdCall && pMeth->iProtection != PH7_CLASS_PROT_PUBLIC
 					 && !PH7_VmClassMemberAccess(&(*pVm),
 						(pOwner = PH7_VmMethodScopeName(&(*pVm),pClass,pMeth)),

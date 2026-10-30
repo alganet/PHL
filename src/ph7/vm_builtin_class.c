@@ -1416,6 +1416,30 @@ PH7_PRIVATE ph7_class * PH7_VmClosureFuncScope(ph7_vm *pVm,ph7_vm_func *pFunc,ph
 	return pScope;
 }
 /*
+ * php's zend_get_parent_private_method: code in class S calling `$this->m()` (or a
+ * `[$this, 'm']` callable) on an instance of a SUBCLASS reaches S's OWN private m(),
+ * whatever the subclass declares under that name -- a public override included
+ * (`Bar::pub()` calls `Bar::priv()` on a `Foo` that redeclares a public priv()).
+ * Answers the method to call: S's private one, or pMeth as found.
+ */
+PH7_PRIVATE ph7_class_method * PH7_VmParentPrivateMethod(ph7_vm *pVm,ph7_class *pClass,
+	ph7_class_method *pMeth,const char *zName,sxu32 nName)
+{
+	ph7_class *pScope = PH7_VmCallerScope(&(*pVm));
+	ph7_class_method *pOwn;
+	if( pScope == 0 || pScope == pClass || pMeth == 0
+	 || (ph7_class *)pMeth->sFunc.pUserData == pScope || !PH7_VmInstanceOf(pClass,pScope) ){
+		return pMeth;
+	}
+	pOwn = PH7_ClassExtractMethod(pScope,zName,nName);
+	/* (a trait's private method belongs to the class that composed it) */
+	if( pOwn && pOwn != pMeth && pOwn->iProtection == PH7_CLASS_PROT_PRIVATE
+	 && PH7_VmMethodScopeName(&(*pVm),pScope,pOwn) == pScope ){
+		return pOwn;
+	}
+	return pMeth;
+}
+/*
  * The DECLARING-side twin of PH7_VmCallerScope: the class php NAMES as a method's
  * owner. php composes a trait INTO the class that uses it — the composed method's scope
  * IS that class — so `trait T { private function p(){} } class C { use T; }` refuses with

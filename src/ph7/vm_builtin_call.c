@@ -3301,6 +3301,10 @@ static sxi32 VmCallUserFunctionMapped(
 			 * ReflectionMethod::getClosure). */
 			if( nMeth > 0 && (pVm->bClosureScreened || !PH7_ClassMethodIsHook(zMeth,nMeth)) ){
 				pMethod = PH7_ClassExtractMethod(pClass,zMeth,nMeth);
+				if( pMethod && pThis && rcQual == 0 ){
+					/* `[$this, 'priv']` from S reaches S's own private priv() */
+					pMethod = PH7_VmParentPrivateMethod(&(*pVm),pClass,pMethod,zMeth,(sxu32)nMeth);
+				}
 			}
 		}
 		if( pMethod == 0
