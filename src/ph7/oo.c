@@ -3663,6 +3663,17 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 				}
 				continue;
 			}
+			if( pHave->iFlags & PH7_CLASS_ATTR_ENUMCASE ){
+				/* An enum CASE is no constant a trait may define alongside, equal
+				 * or not: php refuses the trait by name. */
+				rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+					"Cannot use trait %z, because %z::%z conflicts with enum case %z::%z",
+					&pTrait->sDisp,&pTrait->sDisp,pName,&pClass->sDisp,pName);
+				if( rc == SXERR_ABORT ){
+					goto cleanup;
+				}
+				continue;
+			}
 			if( !VmTraitConstDefsMatch(pGen->pVm,pAttr,pHave) ){
 				/* php names the FIRST definition, as the property path does. */
 				if( pHolder == 0 || pHolder == pClass ){
