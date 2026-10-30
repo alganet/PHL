@@ -958,6 +958,28 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 				continue;
 			}
 			if( nKw == PH7_TKWRD_STATIC && &p[1] < pStop
+				&& GenStateTokenIsDoubleColon(&p[1]) && &p[2] < pStop ){
+				/* A CALL through `static::` -- `static::m()`, `static::$f()`,
+				 * `static::{'m'}()` -- is no constant operation at all, which php
+				 * says first; only its first-class-callable form gets as far as the
+				 * class, where `static` is refused by name. */
+				SyToken *pAfter = &p[3];
+				if( (p[2].nType & PH7_TK_DOLLAR) && &p[3] < pStop ){
+					pAfter = &p[4];
+				}else if( p[2].nType & PH7_TK_OCB ){
+					SyToken *pClose = 0;
+					PH7_DelimitNestedTokens(&p[3],pStop,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+					pAfter = pClose ? &pClose[1] : pStop;
+				}
+				if( pAfter < pStop && (pAfter->nType & PH7_TK_LPAREN) ){
+					if( &pAfter[2] < pStop && (pAfter[1].nType & PH7_TK_ELLIPSIS)
+					 && (pAfter[2].nType & PH7_TK_RPAREN) ){
+						return "\"static\" is not allowed in compile-time constants";
+					}
+					return "Constant expression contains invalid operations";
+				}
+			}
+			if( nKw == PH7_TKWRD_STATIC && &p[1] < pStop
 				&& GenStateTokenIsDoubleColon(&p[1])
 				&& !(&p[2] < pStop && (p[2].nType & PH7_TK_DOLLAR)) ){
 				/* `static::$p` is excluded above: it is a property fetch, which the
