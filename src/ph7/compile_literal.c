@@ -406,6 +406,19 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 	}else{
 		zPrefix += 1;
 	}
+	{
+		/* The closing marker's own indentation is one kind of whitespace: php's
+		 * scanner refuses a mix there before any body line is judged against it,
+		 * naming the line the body starts on. */
+		sxu32 i;
+		for( i = 1 ; i < nIndent ; i++ ){
+			if( zPrefix[i] != zPrefix[0] ){
+				PH7_GenCompileError(&(*pGen),E_PARSE,pGen->pIn->nLine + 1,
+					"Invalid indentation - tabs and spaces cannot be mixed");
+				return SXERR_ABORT;
+			}
+		}
+	}
 	/* Allocate scratch buffer sized to the original body (always enough). */
 	zBuf = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator, pIn->nByte + 1);
 	if( zBuf == 0 ){
