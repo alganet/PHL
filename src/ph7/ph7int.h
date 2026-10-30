@@ -3637,7 +3637,10 @@ struct VmInstr
 	                * operand is the WRITTEN keyword self/static/parent. php resolves
 	                * the three only there -- the same string held in a variable is a
 	                * class name nothing can be called (`Class "self" not found`).
-	                * OP_IS_A says the same in its iP1. */
+	                * OP_IS_A says the same in its iP1. On an INSTANCE PH7_OP_MEMBER
+	                * (iP1 == 0) it is a third thing: the fetch belongs to a constant
+	                * expression, which reads an enum case's property and no other
+	                * object's (PH7_GenMarkConstExpr). */
 	sxu8  bRefSrc; /* PH7_OP_MEMBER only. 3: the container of a read-modify-write, which warns
 	                * before it creates a name (on a READ or a PH7_MEMBER_WRITE fetch); 4: the
 	                * object any other property write reaches through; 5: the object an

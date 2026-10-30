@@ -2096,9 +2096,11 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
  * (zend_ast_evaluate), and that walker's array literal spreads an ARRAY only:
  * a Traversable from `new`, an enum case or a constant holding null is "Only
  * arrays can be unpacked in constant expression" where ordinary code would walk
- * the iterator or name the type. Mark every LOAD_MAP an initializer emitted from
- * nFirst on; a closure body inside it compiled into a container of its own and
- * stays ordinary code.
+ * the iterator or name the type. Its property fetch reads an ENUM case's and
+ * nothing else's: any other object is "Fetching properties on non-enums in
+ * constant expressions is not allowed". Mark every LOAD_MAP and instance member
+ * fetch an initializer emitted from nFirst on; a closure body inside it compiled
+ * into a container of its own and stays ordinary code.
  */
 PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
 {
@@ -2107,6 +2109,8 @@ PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
 		VmInstr *pI = PH7_VmGetInstr(pGen->pVm,n);
 		if( pI->iOp == PH7_OP_LOAD_MAP ){
 			pI->iP2 |= PH7_LOADMAP_CONSTEXPR;
+		}else if( pI->iOp == PH7_OP_MEMBER && pI->iP1 == 0 ){
+			pI->bDiscard = 1;   /* VmInstr::bDiscard's third meaning */
 		}
 	}
 }

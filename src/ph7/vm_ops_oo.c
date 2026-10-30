@@ -1200,6 +1200,20 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				 * DOES have -- one for a by-value binding, one for a by-reference one --
 				 * are exactly what the rail exists to tell apart. */
 				int bDeferUninit = 0;
+				if( pInstr->bDiscard && (pClass->iFlags & PH7_CLASS_ENUM) == 0 ){
+					/* a constant expression's `->` reads an enum case and nothing else
+					 * (zend_ast_evaluate), asked before the property is looked up */
+					sxi32 rcEnum;
+					VmPopOperand(&pTos,1);   /* pop the attribute name */
+					PH7_MemObjRelease(pTos); /* the object slot becomes the NULL answer */
+					pTos->nIdx = SXU32_HIGH;
+					rcEnum = VmThrowFromVm(&(*pVm),"Error",
+						"Fetching properties on non-enums in constant expressions is not allowed",
+						sizeof("Fetching properties on non-enums in constant expressions is not allowed")-1);
+					if( rcEnum == SXERR_ABORT ){ VM_EXIT_ABORT; }
+					rc = rcEnum;
+					PH7_THROW_ROUTE_MIDEXPR(rc)
+				}
 				if( sName.nByte > 0 && sName.zString[0] == 0
 				 && !PH7_VmIsIncompleteClass(&(*pVm),pClass) ){
 					/* php refuses a property name beginning with a NUL outright:
