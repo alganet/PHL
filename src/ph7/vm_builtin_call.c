@@ -2460,8 +2460,9 @@ PH7_PRIVATE sxi32 VmRaiseNotCallable(ph7_vm *pVm, ph7_class_instance *pThis)
 	sxi32 rc;
 	nMsg = SyBufferFormat(zMsg,sizeof(zMsg),
 		"Object of type %.*s is not callable",
-		(int)pThis->pClass->sName.nByte,
-		pThis->pClass->sName.zString);
+		/* the display name: php's %s stops at an anonymous class's NUL */
+		(int)pThis->pClass->sDisp.nByte,
+		pThis->pClass->sDisp.zString);
 	pErrorClass = PH7_VmExtractClass(pVm,"Error",sizeof("Error")-1,TRUE,0);
 	if( pErrorClass ){
 		pErrInst = PH7_NewClassInstance(pVm,pErrorClass);

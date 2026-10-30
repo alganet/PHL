@@ -5214,7 +5214,9 @@ static int vm_builtin_ReflectionClass_getMethod(ph7_context *pCtx, int nArg, ph7
 	pEntry = PH7_ClassMethodIsHook(zName, (sxu32)nName) ? 0 : ReflectFindMethodEntry(pClass, zName, nName);
 	if( pEntry == 0 ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
-			"Method %z::%.*s() does not exist", &pClass->sDisp, nName, zName);
+			/* php's %S: the class's whole identity, an anonymous one's NUL and path
+			 * included */
+			"Method %z::%.*s() does not exist", &pClass->sName, nName, zName);
 	}
 	/* The reported name is the DECLARED spelling, whatever case was asked for. */
 	SyStringInitFromBuf(&sFound, (const char *)pEntry->pKey, pEntry->nKeyLen);
@@ -7939,7 +7941,7 @@ static int vm_builtin_ReflectionMethod_construct(ph7_context *pCtx, int nArg, ph
 		? 0 : ReflectFindMethodEntry(pClass, zMethod, nMethod);
 	if( pEntry == 0 ){
 		rc = PH7_VmThrowException(pCtx, "ReflectionException",
-			"Method %z::%.*s() does not exist", &pClass->sDisp, nMethod, zMethod);
+			"Method %z::%.*s() does not exist", &pClass->sName, nMethod, zMethod);
 		goto Done;
 	}
 	if( ((ph7_class_method *)pEntry->pUserData)->iFlags & PH7_CLASS_ATTR_FABRICATED ){
@@ -7950,7 +7952,7 @@ static int vm_builtin_ReflectionMethod_construct(ph7_context *pCtx, int nArg, ph
 		 * ReflectionClass door, which is the nReflectFactory window. */
 		if( (sClass.iFlags & MEMOBJ_OBJ) == 0 && pVm->nReflectFactory < 1 ){
 			rc = PH7_VmThrowException(pCtx, "ReflectionException",
-				"Method %z::%.*s() does not exist", &pClass->sDisp, nMethod, zMethod);
+				"Method %z::%.*s() does not exist", &pClass->sName, nMethod, zMethod);
 			goto Done;
 		}
 		if( sClass.iFlags & MEMOBJ_OBJ ){
