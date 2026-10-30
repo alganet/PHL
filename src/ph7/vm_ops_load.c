@@ -296,7 +296,9 @@ static int VmOffsetTypeRejected(ph7_vm *pVm,ph7_value *pKey,int iCtx,SyBlob *pMs
 	if( pKey->iFlags & MEMOBJ_OBJ ){
 		ph7_class_instance *pInst = (ph7_class_instance *)pKey->x.pOther;
 		if( pInst && pInst->pClass ){
-			pClass = &pInst->pClass->sName;
+			/* the display name: php formats the identity with %s, which stops at
+			 * an anonymous class's NUL ("class@anonymous") */
+			pClass = &pInst->pClass->sDisp;
 		}
 		zType = "object";
 	}else if( pKey->iFlags & MEMOBJ_HASHMAP ){
