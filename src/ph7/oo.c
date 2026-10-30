@@ -3087,6 +3087,20 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 					SySetRelease(&aInherited);
 					return SXERR_ABORT;
 				}
+			}else if( ((ph7_class_attr *)pOwn->pUserData)->iProtection > pAttr->iProtection ){
+				/* A constant may not narrow what it overrides (`public` to `protected`),
+				 * named for the class or interface that declared it */
+				static const char *azProt[] = { "", "public", "protected", "private" };
+				ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pBase);
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pSub->nLine,
+					"Access level to %z::%z must be %s (as in %s %z)%s",
+					&pSub->sDisp,pName,azProt[pAttr->iProtection & 3],
+					(pOwner->iFlags & PH7_CLASS_INTERFACE) ? "interface" : "class",&pOwner->sDisp,
+					pAttr->iProtection == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
+				if( rc == SXERR_ABORT ){
+					SySetRelease(&aInherited);
+					return SXERR_ABORT;
+				}
 			}
 			continue;
 		}

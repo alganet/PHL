@@ -7194,6 +7194,44 @@ static sxi32 GenStateEmitDeferredClass(ph7_gen_state *pGen,sxi32 iFlags,int bAno
 	return SXRET_OK;
 }
 /*
+ * A class constant overriding one of an interface it implements: php refuses
+ * it when the interface's is final, and when it narrows it (an interface
+ * constant is public) -- naming the interface that declared it, which an
+ * interface's parent may have.
+ */
+static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface)
+{
+	SyHashEntry *pEntry;
+	SyHashResetLoopCursor(&pIface->hConst);
+	while( (pEntry = SyHashGetNextEntry(&pIface->hConst)) != 0 ){
+		ph7_class_attr *pIC = (ph7_class_attr *)pEntry->pUserData;
+		SyHashEntry *pOwnEntry = SyHashGet(&pClass->hConst,pIC->sName.zString,pIC->sName.nByte);
+		ph7_class_attr *pOwn;
+		ph7_class *pOwner;
+		sxi32 rc = SXRET_OK;
+		if( pOwnEntry == 0 || (pOwn = (ph7_class_attr *)pOwnEntry->pUserData) == pIC ){
+			continue;
+		}
+		pOwner = PH7_VmMemberOwnerClass(pIC->pDeclClass,pIface);
+		if( pIC->iFlags & PH7_CLASS_ATTR_FINAL ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+				"%z::%z cannot override final constant %z::%z",
+				&pClass->sDisp,&pIC->sName,&pOwner->sDisp,&pIC->sName);
+		}else if( pOwn->iProtection > PH7_CLASS_PROT_PUBLIC ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+				"Access level to %z::%z must be public (as in interface %z)",
+				&pClass->sDisp,&pIC->sName,&pOwner->sDisp);
+		}
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( rc != SXRET_OK || pGen->bFatalHeld ){
+			return SXERR_SYNTAX;
+		}
+	}
+	return SXRET_OK;
+}
+/*
  * Deferral gate shared by the named-declaration compilers: scan the
  * declaration at pGen->pIn; when a dependency is missing, capture + emit the
  * deferred record and return TRUE (the caller returns immediately — the
@@ -8994,6 +9032,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		apInterface = (ph7_class **)SySetBasePtr(&aInterfaces);
 		for( n = 0 ; n < SySetUsed(&aInterfaces) ; n++ ){
 			/* Implements one or more interface */
+			if( rc == SXRET_OK && GenStateCheckInterfaceConsts(&(*pGen),pClass,apInterface[n]) == SXERR_ABORT ){
+				SySetRelease(&aOvMeth);
+				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
+				return SXERR_ABORT;
+			}
 			rc = PH7_ClassImplement(pClass,apInterface[n]);
 			if( rc != SXRET_OK ){
 				break;
