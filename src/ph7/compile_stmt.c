@@ -1067,6 +1067,84 @@ static int GenStateOperatorWantsOperand(const SyToken *pTok)
 	}
 	return 1;
 }
+/*
+ * Past a bracketed group at pT (`[`, `{` or `(`) to the token after its closer, or
+ * pStop when it does not close before pStop.
+ */
+static SyToken * GenStateSkipGroup(SyToken *pT,SyToken *pStop)
+{
+	sxi32 iDepth = 0;
+	for( ; pT < pStop ; pT++ ){
+		if( pT->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iDepth++;
+		}else if( pT->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			if( --iDepth == 0 ){
+				return &pT[1];
+			}
+		}
+	}
+	return pStop;
+}
+/*
+ * Past one `foreach` target at pT -- `&`, then a variable and its dereferences, a
+ * `list(...)` or a `[...]` -- to the first token that goes on with none of it.
+ * *pbList says the target was a `list(...)`, which php dereferences no further.
+ * Answers 0 for a shape it does not walk.
+ */
+static SyToken * GenStateForeachTargetEnd(SyToken *pT,SyToken *pStop,int *pbList)
+{
+	*pbList = 0;
+	if( pT < pStop && (pT->nType & PH7_TK_AMPER) ){
+		pT++;
+	}
+	if( pT >= pStop ){
+		return 0;
+	}
+	if( (pT->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pT->pUserData) == PH7_TKWRD_LIST ){
+		if( pT + 1 >= pStop || (pT[1].nType & PH7_TK_LPAREN) == 0 ){
+			return 0;
+		}
+		*pbList = 1;
+		return GenStateSkipGroup(&pT[1],pStop);
+	}
+	if( pT->nType & PH7_TK_OSB ){
+		pT = GenStateSkipGroup(pT,pStop);
+	}else if( pT->nType & PH7_TK_DOLLAR ){
+		while( pT < pStop && (pT->nType & PH7_TK_DOLLAR) ){
+			pT++;
+		}
+		if( pT < pStop && (pT->nType & PH7_TK_OCB) ){
+			pT = GenStateSkipGroup(pT,pStop);
+		}else if( pT < pStop && (pT->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			pT++;
+		}else{
+			return 0;
+		}
+	}else{
+		return 0;
+	}
+	while( pT < pStop ){
+		if( pT->nType & (PH7_TK_OSB|PH7_TK_OCB|PH7_TK_LPAREN) ){
+			pT = GenStateSkipGroup(pT,pStop);
+		}else if( GenStateTokIsText(pT,"->",2) || GenStateTokIsText(pT,"?->",3)
+		 || GenStateTokIsText(pT,"::",2) ){
+			pT++;
+			while( pT < pStop && (pT->nType & PH7_TK_DOLLAR) ){
+				pT++;
+			}
+			if( pT < pStop && (pT->nType & PH7_TK_OCB) ){
+				pT = GenStateSkipGroup(pT,pStop);
+			}else if( pT < pStop && (pT->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				pT++;
+			}else{
+				return 0;
+			}
+		}else{
+			break;
+		}
+	}
+	return pT;
+}
 /* A construct's head holding nothing (`if ()`) is php's error at its `)`; one
  * holding only an attribute group (`if ( #[A] )`) wants a closure there. */
 static sxi32 GenStateEmptyHeadError(ph7_gen_state *pGen,SyToken *pClose)
@@ -1404,6 +1482,39 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			}
 		}
 	}else if( iKind == PHL_HEAD_FOREACH ){
+		if( bAs ){
+			/* A token after a target that goes on with none of it (`as $v X {`,
+			 * `as $k => $v 1 {`): php's parser stops on it, wanting a dereference
+			 * (or, after a `list(...)`, what a list is followed by) */
+			SyToken *pAs = &pOpen[1];
+			sxi32 iDepth = 0;
+			for( ; pAs < pStop ; pAs++ ){
+				if( pAs->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth++;
+				}else if( pAs->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					iDepth--;
+				}else if( iDepth == 0 && (pAs->nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pAs->pUserData) == PH7_TKWRD_AS ){
+					break;
+				}
+			}
+			if( pAs < pStop ){
+				int bList;
+				int bKeyed = 0;
+				SyToken *pEndT = GenStateForeachTargetEnd(&pAs[1],pStop,&bList);
+				if( pEndT && pEndT < pStop && (pEndT->nType & PH7_TK_ARRAY_OP) ){
+					bKeyed = 1;
+					pEndT = GenStateForeachTargetEnd(&pEndT[1],pStop,&bList);
+				}
+				if( pEndT && pEndT < pStop && (pEndT->nType & PH7_TK_RPAREN) == 0 ){
+					/* (a second `=>` after a key and its value wants the `)`) */
+					return PH7_GenSyntaxError(&(*pGen),pEndT,
+						bList ? (bKeyed ? "\")\"" : "\"=>\" or \")\"")
+						: (bKeyed && (pEndT->nType & PH7_TK_ARRAY_OP)) ? "\")\""
+						: "\"->\" or \"?->\" or \"[\"");
+				}
+			}
+		}
 		if( bAs && !(pStop[-1].nType & PH7_TK_ARRAY_OP)
 		 && !((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) ){
 			zExpect = "\"->\" or \"?->\" or \"[\"";
