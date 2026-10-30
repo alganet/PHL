@@ -705,6 +705,42 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				ph7_value sNullKey;
 				ph7_value *apArg[2];
 				if( pInstr->iOp == PH7_OP_STORE_IDX_REF ){
+					pMeth = PH7_ClassExtractMethod(pInst->pClass,"offsetGet",sizeof("offsetGet")-1);
+					if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+						/* `$o[k] =& $x` on a user ArrayAccess: php fetches the
+						 * dimension for WRITING, which is offsetGet (NULL for `$o[]`);
+						 * an answer that is neither a reference nor an object draws
+						 * the indirect-modification notice, and the bind is then
+						 * refused with a catchable Error. PHL raised a non-fatal
+						 * message in other words and carried on. */
+						ph7_value sGot;
+						const char *zRef = "Cannot assign by reference to an array dimension of an object";
+						PH7_MemObjInit(&(*pVm),&sGot);
+						if( pKey == 0 ){
+							PH7_MemObjInit(&(*pVm),&sNullKey);
+						}
+						apArg[0] = pKey ? pKey : &sNullKey;
+						pInst->iRef++;
+						PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sGot,1,apArg);
+						PH7_ClassInstanceUnref(pInst);
+						if( pKey ){ PH7_MemObjRelease(pKey); }else{ PH7_MemObjRelease(&sNullKey); }
+						VmPopOperand(&pTos,2); /* container + value */
+						if( pVm->nBoundaryRc != 0 ){
+							/* offsetGet threw: that is the answer */
+							PH7_MemObjRelease(&sGot);
+							VM_EXIT_BREAK;
+						}
+						if( (pMeth->sFunc.iFlags & VM_FUNC_REF_RETURN) == 0
+						 && (sGot.iFlags & MEMOBJ_OBJ) == 0 ){
+							VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,
+								"Indirect modification of overloaded element of %z has no effect",
+								&pInst->pClass->sDisp);
+						}
+						PH7_MemObjRelease(&sGot);
+						rc = VmThrowFromVm(pVm,"Error",zRef,(sxu32)SyStrlen(zRef));
+						if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
+						PH7_THROW_ROUTE_MIDEXPR(rc)
+					}
 					PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,
 						"Cannot assign by reference to overloaded object");
 					if( pKey ){ PH7_MemObjRelease(pKey); }
