@@ -557,6 +557,14 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		}
 		VmPopOperand(&pTos,1);
 	}
+	if( pInfo->iFlags & PH7_4EACH_STEP_VALSRC ){
+		pTos->nIdx = SXU32_HIGH;   /* a value: nothing the walk may write back into */
+		if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && (pTos->iFlags & MEMOBJ_HASHMAP) ){
+			/* ...and an array it shares with the slot it came from is separated
+			 * before the walk aliases its elements (php's FE_FETCH_RW) */
+			(void)PH7_HashmapCowSeparate(&(*pVm),pTos);
+		}
+	}
 	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && (pTos->iFlags & MEMOBJ_AUX_STROFFSET) ){
 		/* `foreach ($s[0] as &$v)`: the subject is a string OFFSET and the loop wants
 		 * to ALIAS its elements. php screens that before it asks whether the subject is

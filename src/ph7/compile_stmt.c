@@ -3194,6 +3194,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	sxu32 nFalseJump;
 	sxu32 nContainerEnd = 0; /* instruction count just after the iterated expression */
 	SyToken *pSrcName = 0;   /* the iterated expression is a plain `$name`: the name */
+	int bSrcNullsafe = 0;    /* ...or a chain a `?->` may cut short: a value, never a variable */
 	VmInstr *pInstr;
 	sxu32 nLine;
 	sxi32 rc;
@@ -3332,6 +3333,25 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			 * by name. */
 			iCFlags = pSrcName ? EXPR_FLAG_RDONLY_LOAD
 				: (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
+			{
+				/* ...unless a `?->` may cut the chain short: php cannot write
+				 * through one (zend_can_write_to_variable), so it reads the
+				 * container as an expression -- an undefined base warns */
+				SyToken *pScan;
+				sxi32 iDepth = 0;
+				for( pScan = pGen->pIn ; pScan < pCur ; pScan++ ){
+					if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iDepth++;
+					}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iDepth--;
+					}else if( iDepth == 0 && (pScan->nType & PH7_TK_OP) && pScan->pUserData
+					       && ((const ph7_expr_op *)pScan->pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW ){
+						iCFlags = EXPR_FLAG_RDONLY_LOAD;
+						bSrcNullsafe = 1;
+						break;
+					}
+				}
+			}
 		}
 		rc = PH7_CompileExpr(&(*pGen),iCFlags,0);
 	}
@@ -3535,7 +3555,10 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			pInfo->iFlags |= PH7_4EACH_STEP_VARSRC;
 		}
 	}
-	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && nContainerEnd > 0 ){
+	if( bSrcNullsafe ){
+		pInfo->iFlags |= PH7_4EACH_STEP_VALSRC;
+	}
+	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && nContainerEnd > 0 && !bSrcNullsafe ){
 		VmInstr *pContainer = PH7_VmGetInstr(pGen->pVm,nContainerEnd - 1);
 		if( pContainer && pContainer->iOp == PH7_OP_MEMBER
 		 && pContainer->iP2 == PH7_MEMBER_READ ){

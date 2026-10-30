@@ -982,6 +982,9 @@ struct ph7_foreach_step
                                        * the copy a write separates for it from where it was
                                        * (HashmapCowMoveSteps) */
 #define PH7_4EACH_STEP_NOHOLD   0x100 /* The step holds no reference on its map (array_walk's) */
+#define PH7_4EACH_STEP_VALSRC   0x200 /* The subject is a VALUE even if it was read out of a slot (a
+                                       * `?->` chain, which php reads as an expression): a by-reference
+                                       * walk aliases a copy, never the slot it came from */
 /*
  * Each PH7 engine is identified by an instance of the following structure.
  * Please refer to the official documentation for more information
