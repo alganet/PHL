@@ -2624,7 +2624,8 @@ PH7_PRIVATE ph7_class *VmResolveTypeClass(ph7_vm *pVm, const SyString *pCN, ph7_
 		}
 		return pSelf ? pSelf->pBase : 0;
 	}
-	return PH7_VmExtractClass(pVm,pCN->zString,pCN->nByte,FALSE,0);
+	/* never the autoloader: php checks a type against the classes it HAS */
+	return PH7_VmLookupClass(pVm,pCN->zString,pCN->nByte);
 }
 /*
  * Is *pCN* one of the three SCOPE KEYWORDS rather than a class name? Those are
@@ -2660,9 +2661,9 @@ static int VmHintIsScopeKeyword(const SyString *pCN)
  * compile time, so any object passes — but a class hint still demands an object.
  *
  * Null never reaches here: a nullable hint accepts it at every call site before
- * the class branch. The resolution AUTOLOADS (PH7_VmExtractClass), so a
- * not-yet-loaded class is loaded and genuinely checked; only a name no
- * autoloader can produce fails.
+ * the class branch. The resolution does NOT autoload (php's type check asks with
+ * ZEND_FETCH_CLASS_NO_AUTOLOAD): an object can only be an instance of classes
+ * already loaded, so an unloaded name is simply a mismatch.
  */
 PH7_PRIVATE int VmClassHintMatches(ph7_vm *pVm,const SyString *pName,ph7_class *pScope,
 	ph7_value *pVal,ph7_class **ppResolved)
@@ -8182,10 +8183,12 @@ Rethrow:
 			nNames = SySetUsed(&aCatch[j].aClasses);
 			matched = 0;
 			for( k = 0 ; k < nNames ; ++k ){
-				/* Extract the target class or interface (iLoadable=FALSE so
-				 * interfaces like Throwable are resolvable as catch targets).
-				 * Traits are never instance-compatible, so skip them explicitly. */
-				pClass = PH7_VmExtractClass(&(*pVm),aNames[k].zString,aNames[k].nByte,FALSE,0);
+				/* Extract the target class or interface (interfaces like Throwable
+				 * are catch targets). Never through the autoloader: php's catch
+				 * asks ZEND_FETCH_CLASS_NO_AUTOLOAD -- an exception can only be an
+				 * instance of a loaded class. Traits are never instance-compatible,
+				 * so skip them explicitly. */
+				pClass = PH7_VmLookupClass(&(*pVm),aNames[k].zString,aNames[k].nByte);
 				if( pClass == 0 || (pClass->iFlags & PH7_CLASS_TRAIT) ){
 					/* No such class, or trait — cannot match */
 					continue;

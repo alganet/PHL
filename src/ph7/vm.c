@@ -11861,6 +11861,23 @@ PH7_PRIVATE ph7_class * PH7_VmExtractClass(
 	return VmFilterLoadableClass(pClass,iLoadable);
 }
 /*
+ * PH7_VmExtractClass without the autoloader: php's ZEND_FETCH_CLASS_NO_AUTOLOAD,
+ * which every RELATION question asks -- `instanceof`, a type declaration's class
+ * check, the class argument of is_a() and is_subclass_of(). Nothing can be an
+ * instance of a class that is not loaded yet, so the answer is the same either way;
+ * what the autoloader would add is a call php never makes.
+ */
+PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	SyHashEntry *pEntry;
+	PH7_VmClassNameAnchor(&zName,&nByte);
+	if( nByte < 1 ){
+		return 0;
+	}
+	pEntry = PH7_VmClassEntry(pVm,zName,nByte);
+	return pEntry ? VmFilterLoadableClass((ph7_class *)pEntry->pUserData,FALSE) : 0;
+}
+/*
  * Reference Table Implementation
  * Status: stable <chm@symisc.net>
  * Intro

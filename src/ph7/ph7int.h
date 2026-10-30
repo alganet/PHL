@@ -6628,6 +6628,7 @@ PH7_PRIVATE void PH7_VmApplyEngineIni(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmGetIncludePath(ph7_vm *pVm,SyBlob *pOut);
 PH7_PRIVATE int PH7_VmExecutingDir(ph7_vm *pVm,SyString *pOut);
 PH7_PRIVATE ph7_class * PH7_VmExtractClass(ph7_vm *pVm,const char *zName,sxu32 nByte,sxi32 iLoadable,sxi32 iNest);
+PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmHideClasses(ph7_vm *pVm,sxu32 nMark);
 PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass);
 /* One link-time deprecation kept for the declaration point (ph7_class::pDeclDiag). */

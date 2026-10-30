@@ -2175,6 +2175,23 @@ static int VmSubclassOf(ph7_class *pClass,ph7_class *pBase)
 	return FALSE;
 }
 /*
+ * The CLASS argument of is_a() and is_subclass_of(): php looks it up with
+ * ZEND_FETCH_CLASS_NO_AUTOLOAD -- the object-or-class argument is the only one
+ * it will autoload -- so a name that is not loaded is simply no match.
+ */
+static ph7_class * VmRelationClassArg(ph7_vm *pVm,ph7_value *pArg)
+{
+	if( ph7_value_is_object(pArg) ){
+		return ((ph7_class_instance *)pArg->x.pOther)->pClass;
+	}
+	if( ph7_value_is_string(pArg) ){
+		int nLen;
+		const char *zClass = ph7_value_to_string(pArg,&nLen);
+		return nLen > 0 ? PH7_VmLookupClass(pVm,zClass,(sxu32)nLen) : 0;
+	}
+	return 0;
+}
+/*
  * bool is_a(object|string $object_or_class,string $class,bool $allow_string = false)
  *   Checks if the object/class is of this class or has this class (or interface)
  *   as one of its parents.
@@ -2207,8 +2224,8 @@ PH7_PRIVATE int vm_builtin_is_a(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			pThisClass = PH7_VmExtractClassFromValue(pCtx->pVm,apArg[0]);
 		}
 		if( pThisClass ){
-			/* Extract the given class */
-			ph7_class *pClass = PH7_VmExtractClassFromValue(pCtx->pVm,apArg[1]);
+			/* Extract the given class (never autoloaded: see VmRelationClassArg) */
+			ph7_class *pClass = VmRelationClassArg(pCtx->pVm,apArg[1]);
 			if( pClass ){
 				/* Perform the query — instanceof, so the class ITSELF matches
 				 * (unlike is_subclass_of, which excludes self). */
@@ -2371,8 +2388,8 @@ PH7_PRIVATE int vm_builtin_is_subclass_of(ph7_context *pCtx,int nArg,ph7_value *
 			pClass = PH7_VmExtractClassFromValue(pCtx->pVm,apArg[0]);
 		}
 		if( pClass ){
-			/* Extract the target class */
-			ph7_class *pMain = PH7_VmExtractClassFromValue(pCtx->pVm,apArg[1]);
+			/* Extract the target class (never autoloaded: see VmRelationClassArg) */
+			ph7_class *pMain = VmRelationClassArg(pCtx->pVm,apArg[1]);
 			if( pMain ){
 				/* Perform the query — subclass-only (excludes self, unlike is_a). */
 				res = VmSubclassOf(pClass,pMain);

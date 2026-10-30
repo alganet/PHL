@@ -3439,7 +3439,8 @@ case PH7_OP_IS_A:{
 			pClass = ((ph7_class_instance *)pTos->x.pOther)->pClass;
 		}else if( pTos->iFlags & MEMOBJ_STRING && SyBlobLength(&pTos->sBlob) > 0 ){
 			/* self/static/parent, through the shared rail (PH7_VmResolveScopeName), and
-			 * an ordinary name through the same non-autoloading extract as before.
+			 * an ordinary name through the non-autoloading lookup (php never
+			 * autoloads for instanceof; PH7_VmExtractClass here did).
 			 *
 			 * This handler open-coded the three keywords and answered `self` with the
 			 * DECLARING class, which for a trait method is the TRAIT — and no object is
@@ -3459,8 +3460,8 @@ case PH7_OP_IS_A:{
 			pClass = pInstr->iP1
 				? PH7_VmResolveScopeName(&(*pVm),
 					(const char *)SyBlobData(&pTos->sBlob),(sxu32)SyBlobLength(&pTos->sBlob))
-				: PH7_VmExtractClass(&(*pVm),
-					(const char *)SyBlobData(&pTos->sBlob),(sxu32)SyBlobLength(&pTos->sBlob),FALSE,0);
+				: PH7_VmLookupClass(&(*pVm),
+					(const char *)SyBlobData(&pTos->sBlob),(sxu32)SyBlobLength(&pTos->sBlob));
 		}
 		if( pClass ){
 			/* Perform the query */
