@@ -4933,6 +4933,11 @@ PH7_PRIVATE int vm_builtin_Generator_next(ph7_context *pCtx, int nArg, ph7_value
 	if( pRecv == 0 ) return PH7_OK;
 	pGen = VmGeneratorExtractCtx(pCtx->pVm, pRecv);
 	if( pGen == 0 ) return PH7_OK;
+	if( pGen->pCtx->iState == PH7_CTX_STATE_RUNNING ){
+		/* the body asking to advance itself: throw()'s refusal, php's for all three */
+		return PH7_VmThrowException(pCtx, "Error",
+			"Cannot resume an already running generator");
+	}
 	/* PRIMING is not the advance: php runs a never-executed body to its first
 	 * yield and then still resumes past it, so `$g->next()` on a fresh generator
 	 * lands on the SECOND element. Treating the start as the advance handed the
@@ -4961,6 +4966,10 @@ PH7_PRIVATE int vm_builtin_Generator_send(ph7_context *pCtx, int nArg, ph7_value
 	if( pRecv == 0 ) return PH7_OK;
 	pGen = VmGeneratorExtractCtx(pCtx->pVm, pRecv);
 	if( pGen == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
+	if( pGen->pCtx->iState == PH7_CTX_STATE_RUNNING ){
+		return PH7_VmThrowException(pCtx, "Error",
+			"Cannot resume an already running generator");
+	}
 	pSendVal = (nArg > 0) ? apArg[0] : 0;
 	/* php PRIMES a never-executed generator and THEN resumes it with the value, so
 	 * a first `send('S')` reaches the first `yield`'s left-hand side and answers the
