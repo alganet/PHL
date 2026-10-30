@@ -4363,7 +4363,7 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 	SyToken *pValStart;   /* where the value after `=` begins */
 	ph7_vm_func_static_var sStatic; /* Structure describing the static variable */
 	ph7_vm_func *pFunc;             /* Enclosing function */
-	GenBlock *pBlock;
+	GenBlock *pBlock,*pInitBlock;
 	SyString *pName;
 	char *zDup;
 	sxu32 nLine;
@@ -4554,6 +4554,14 @@ Declarator:
 		 */
 		pGen->pIn++; /* Jump the equal '=' sign */
 		pValStart = pGen->pIn;
+		/* The initializer is its own program: a `throw` in it must land at ITS end,
+		 * and must not leave a fixup in the body's table pointing at this local
+		 * container (the body fixes its throws long after this frame is gone). */
+		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,pFunc,&pInitBlock);
+		if( rc != SXRET_OK ){
+			PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
+			return SXERR_ABORT;
+		}
 		/* Swap bytecode container */
 		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
 		PH7_VmSetByteCodeContainer(pGen->pVm,&sStatic.aByteCode);
@@ -4567,9 +4575,11 @@ Declarator:
 				pGen->zClauseCloser = zSaveCloser;
 			}
 		/* Emit the done instruction */
+		GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 		/* Restore default bytecode container */
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+		GenStateLeaveBlock(&(*pGen),0);
 		if( rc == SXERR_EMPTY ){
 			/* `static $x = ;` -- php's parse error where the value should begin */
 			rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
