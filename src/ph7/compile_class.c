@@ -5893,14 +5893,15 @@ static sxi32 GenStateCheckInterfaceSignatures(ph7_gen_state *pGen,ph7_class *pCl
  * Serializable -- itself or through its parent or an interface -- and does not
  * also have both __serialize() and __unserialize() is deprecated, once per class
  * that links it. An explicitly abstract class is spared (its concrete children
- * are not), and so is an interface.
+ * are not), and so is an interface. An enum is not: it is said before the
+ * enum's own refusal of the interface.
  */
 static sxi32 GenStateSerializableDeprecation(ph7_gen_state *pGen,ph7_class *pClass)
 {
 	ph7_class *pSer;
 	int bQuiet;
 	sxi32 rc;
-	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ABSTRACT|PH7_CLASS_ENUM) ){
+	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ABSTRACT) ){
 		return SXRET_OK;
 	}
 	pSer = PH7_VmExtractClass(pGen->pVm,"Serializable",sizeof("Serializable")-1,FALSE,0);
@@ -9604,6 +9605,22 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		if( rc == SXRET_OK ){
 			sxi32 rcCheck = GenStateCheckAbstractMethods(&(*pGen),pClass);
 			if( rcCheck == SXERR_ABORT ){
+				SySetRelease(&aUseEntries);
+				SySetRelease(&aInterfaces);
+				SySetRelease(&aOvMeth);
+				SySetRelease(&aOvProp);
+				pGen->pDeclDefer = 0;
+				pGen->pAnonDefer = 0;
+				return SXERR_ABORT;
+			}
+		}
+		/* php: "Enum %s cannot implement the Serializable interface" -- directly or
+		 * through an interface extending it -- once the class is linked and its
+		 * abstract methods are answered (zend_verify_enum_interfaces) */
+		if( rc == SXRET_OK && pGen->nErr == nErrEntry && (pClass->iFlags & PH7_CLASS_ENUM)
+		 && GenStateClassHasInterface(pClass,"Serializable",0) ){
+			if( PH7_GenCompileError(pGen,E_ERROR,nLine,
+				"Enum %z cannot implement the Serializable interface",&pClass->sDisp) == SXERR_ABORT ){
 				SySetRelease(&aUseEntries);
 				SySetRelease(&aInterfaces);
 				SySetRelease(&aOvMeth);
