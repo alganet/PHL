@@ -7388,6 +7388,19 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 					 * never ticks -- however it binds. One inside an `if` does. */
 					bTickless = 1;
 				}
+				if( pGen->pCurClass && (xCons == PH7_CompileClass || xCons == PH7_CompileClassInterface
+				   || xCons == PH7_CompileTrait || xCons == PH7_CompileEnum || xCons == PH7_CompileClassModifiers) ){
+					/* a named class-like declaration in a class's method (or a closure
+					 * or a hook in one): php's compile fatal; the declaration is read
+					 * on, so a syntax error after it is the answer instead */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"Class declarations may not be nested");
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					if( pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
+				}
 				rc = xCons(&(*pGen));
 				if( xCons == PH7_CompileLabel
 				 || ( pGen->pTokenSet
