@@ -765,7 +765,10 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 						}
 						if( PH7_GenCompileError(&(*pGen),E_ERROR,pIn->nLine,
 							"%z%s%z(): Cannot use null as the default for non-nullable parameter $%z; write the explicit ?T type instead",
-							&sCls,zSep,&pFunc->sName,&sArg.sName) == SXERR_ABORT ){
+							&sCls,zSep,
+							/* a closure is php's `{closure:...}`, not its internal name */
+							SyStringLength(&pFunc->sClosureName) > 0 ? &pFunc->sClosureName : &pFunc->sName,
+							&sArg.sName) == SXERR_ABORT ){
 							return SXERR_ABORT;
 						}
 						/* A compile refusal, raised once the file has parsed: the
