@@ -2714,7 +2714,10 @@ case PH7_OP_DONE:
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
 	 && !(VmSkipExceptionFrames(pVm->pFrame)->iFlags & VM_FRAME_THROW)
-	 && ( !(pInstr->iP1 && pTos >= pStack) || pTos->nIdx == SXU32_HIGH
+	 && ( !(pInstr->iP1 && pTos >= pStack)
+	   /* (a by-reference function's answer is php's reference already -- the callee
+	    * said its notice if it had no variable -- so passing it on says nothing) */
+	   || (pTos->nIdx == SXU32_HIGH && (pTos->iFlags & MEMOBJ_AUX_REFRET) == 0)
 	   || (pInstr->iP2 & 2) /* the compiler saw no variable (EXPR_FLAG_RETURN_REF) */ ) ){
 		/* A `return` reports on its own line; falling off the END of the body has no
 		 * return to report on, and php names the closing brace there. */
