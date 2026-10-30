@@ -764,6 +764,18 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 	}
 	return 0;
 }
+/* Is the cast token pCast `(object)` (its spelling may space the word)? */
+static int GenStateCastIsObject(const SyToken *pCast)
+{
+	const char *z = pCast->sData.zString;
+	sxu32 n = pCast->sData.nByte,i;
+	for( i = 0 ; i + 6 <= n ; i++ ){
+		if( SyStrnicmp(&z[i],"object",6) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 /*
  * Every compile-time rule php applies to a CONSTANT EXPRESSION, over one token span,
  * as a single left-to-right walk that answers with the FIRST offender's sentence --
@@ -935,6 +947,12 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 			if( iDepth > 0 ){
 				iDepth--;
 			}
+		}else if( !bAllowNew && (p->nType & PH7_TK_OP) && p->pUserData
+			&& ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_TYPECAST
+			&& GenStateCastIsObject(p) ){
+			/* php has no constant-expression node for an object cast: `(object) []`
+			 * is refused where `new` is (a property default, a class constant) */
+			return "Object casts are not supported in this context";
 		}else if( !bAllowNew && (p->nType & PH7_TK_OP) && p->pUserData
 			&& ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NEW ){
 			/* `new` is lexed as an alpha-stream operator (PH7_TK_ID|PH7_TK_OP) whose
