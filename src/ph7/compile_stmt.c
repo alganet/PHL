@@ -1369,6 +1369,44 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 		if( bAs && !(pStop[-1].nType & PH7_TK_ARRAY_OP)
 		 && !((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) ){
 			zExpect = "\"->\" or \"?->\" or \"[\"";
+			{
+				/* An operator after the target (`as $v ? {`, `as $k => $v + 1 {`):
+				 * php's parser stops on the first one, wanting a dereference */
+				SyToken *pT = &pStop[-1];
+				sxi32 iDepth = 0;
+				for( ; pT > pOpen ; pT-- ){
+					if( pT->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iDepth++;
+					}else if( pT->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iDepth--;
+					}else if( iDepth == 0 && ( (pT->nType & PH7_TK_ARRAY_OP)
+					 || ((pT->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pT->pUserData) == PH7_TKWRD_AS) ) ){
+						break;
+					}
+				}
+				const char *zOpWant = zExpect;
+				int bAfterAs = (pT->nType & PH7_TK_KEYWORD) != 0;
+				pT++;
+				if( pT < pStop && (pT->nType & PH7_TK_AMPER) ){
+					pT++;   /* a by-reference target's `&` */
+				}
+				if( pT < pStop && (pT->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pT->pUserData) == PH7_TKWRD_LIST ){
+					/* a `list(...)` target dereferences nothing: a key's `=>`, or the `)` */
+					zOpWant = bAfterAs ? "\"=>\" or \")\"" : "\")\"";
+				}
+				for( iDepth = 0 ; pT < pStop ; pT++ ){
+					if( pT->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iDepth++;
+					}else if( pT->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iDepth--;
+					}else if( iDepth == 0 && (pT->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_AMPER))
+					 && (pT->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+					 && !GenStateTokIsText(pT,"->",2) && !GenStateTokIsText(pT,"?->",3)
+					 && !GenStateTokIsText(pT,"::",2) ){
+						return PH7_GenSyntaxError(&(*pGen),pT,zOpWant);
+					}
+				}
+			}
 			if( pStop[-1].nType & PH7_TK_RPAREN ){
 				/* A `list(...)` target is no variable to dereference: it wants the
 				 * `=>` a key takes, or the head's `)` -- only that after a `=>` */
