@@ -1360,8 +1360,10 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 					SyStringInitFromBuf(&sSeq,zIn,(sxu32)(zPtr-zIn));
 					/* php's E_COMPILE_WARNING (probe-verified against 8.5: hidden by
 					 * `E_ALL & ~E_COMPILE_WARNING`, never offered to a user handler). */
+					pGen->bScanDiag = 1;   /* (php's scanner says it, as it meets the string) */
 					PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,GenStateStringEscLine(&(*pGen),zIn,bHeredoc),
 						"Octal escape sequence overflow \\%z is greater than \\377",&sSeq);
+					pGen->bScanDiag = 0;
 					c &= 0xFF;
 				}
 				cOut = (char)c; /* value byte, independent of host endianness */

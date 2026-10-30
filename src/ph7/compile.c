@@ -7380,6 +7380,30 @@ static int GenStateDqCurlyRanOut(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc)
  * takes care of generating the appropriate error message.
  */
 /* One non-canonical cast the chunk's token pass found (aCastDepr). */
+/* A compile-phase diagnostic held to the end of its unit (ph7_gen_state::aHeldDiag) */
+typedef struct GenHeldDiag {
+	sxi32 iPhpErr;        /* php's error_reporting bit */
+	const char *zLabel;   /* "Warning", "Deprecated"... */
+	char *zText;          /* the body: sentence, location */
+	sxu32 nText;
+	sxu32 nBare;          /* where the sentence ends in zText */
+	sxu32 nLine;
+} GenHeldDiag;
+/* Say (or, after a parse error, drop) the diagnostics held since nBase. */
+static void GenFlushHeldDiag(ph7_gen_state *pGen,sxu32 nBase,int bDrop)
+{
+	GenHeldDiag *aHeld = (GenHeldDiag *)SySetBasePtr(&pGen->aHeldDiag);
+	sxu32 n;
+	for( n = nBase ; n < SySetUsed(&pGen->aHeldDiag) ; ++n ){
+		if( !bDrop ){
+			PH7_VmEmitCompileDiagnostic(pGen->pVm,aHeld[n].iPhpErr,aHeld[n].zLabel,
+				aHeld[n].zText,aHeld[n].nText,aHeld[n].zText,aHeld[n].nBare,aHeld[n].nLine);
+			aHeld = (GenHeldDiag *)SySetBasePtr(&pGen->aHeldDiag);
+		}
+		SyMemBackendFree(&pGen->pVm->sAllocator,aHeld[n].zText);
+	}
+	SySetTruncate(&pGen->aHeldDiag,nBase);
+}
 typedef struct GenCastDepr {
 	sxu32 nLine;      /* The token's line */
 	sxu32 nIdx;       /* Its index in the chunk's token set */
@@ -7856,6 +7880,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	const char *zFileBase;
 	SyToken *pSavedIn,*pSavedEnd;
 	sxu32 nGotoBase,nLabelBase;   /* this script's own gotos and labels start here */
+	sxu32 nHeldDiagBase,nSavedParseErr;   /* this script's held diagnostics start here */
 	sxi32 rc;
 	sxu32 nBaseLine = 1;
 	if( pScript->nByte < 1 ){
@@ -7983,6 +8008,9 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	}
 	rc = PH7_OK;
 	pCodeGen->nCompiling++;
+	nHeldDiagBase = SySetUsed(&pCodeGen->aHeldDiag);
+	nSavedParseErr = pCodeGen->nParseErr;
+	pCodeGen->nParseErr = 0;
 	nGotoBase = SySetUsed(&pCodeGen->aGoto);
 	nLabelBase = SySetUsed(&pCodeGen->aLabel);
 	if( is_expr ){
@@ -8071,6 +8099,8 @@ cleanup:
 	}
 	SySetTruncate(&pCodeGen->aGoto,nGotoBase);
 	SySetTruncate(&pCodeGen->aLabel,nLabelBase);
+	GenFlushHeldDiag(pCodeGen,nHeldDiagBase,pCodeGen->nParseErr > 0);
+	pCodeGen->nParseErr = nSavedParseErr;
 	PH7_GenFlushHeldFatal(pCodeGen);
 	pCodeGen->nCompiling--;
 	/* Drop the cursor into the token set BEFORE the set is freed (see above). */
@@ -8119,6 +8149,7 @@ PH7_PRIVATE sxi32 PH7_InitCodeGenerator(
 	SySetInit(&pGen->aNullsafeJmp,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
 	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
+	SySetInit(&pGen->aHeldDiag,&pVm->sAllocator,sizeof(GenHeldDiag));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyHashInit(&pGen->hLiteral,&pVm->sAllocator,0,0);
 	SyHashInit(&pGen->hNumLiteral,&pVm->sAllocator,0,0);
@@ -8241,6 +8272,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	SySetInit(&pGen->aScope,&pVm->sAllocator,sizeof(GenScope));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
 	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
+	SySetInit(&pGen->aHeldDiag,&pVm->sAllocator,sizeof(GenHeldDiag));
 	SySetInit(&pGen->aPendingAttrs,&pVm->sAllocator,sizeof(ph7_trivia));
 	SyBlobInit(&pGen->sWorker,&pVm->sAllocator);
 	pGen->pTriviaSet = 0;   /* (the fresh sidecar indexes nothing yet) */
@@ -8321,6 +8353,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved)
 	SySetRelease(&pGen->aScope);
 	SySetRelease(&pGen->aTrivia);
 	SySetRelease(&pGen->aCastDepr);
+	SySetRelease(&pGen->aHeldDiag);
 	SySetRelease(&pGen->aPendingAttrs);
 	SyBlobRelease(&pGen->sWorker);
 	SyBlobRelease(&pGen->sErrBuf);
@@ -9543,6 +9576,9 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			SyBlobReset(pWorker);
 		}
 	}
+	if( nErrType == E_PARSE && !pGen->bFatalReplay ){
+		pGen->nParseErr++;   /* (the held compile-phase diagnostics are dropped) */
+	}
 	if( (nErrType == E_ERROR || nErrType == E_PARSE || nErrType == PH7_E_COMPILE_THROW)
 	 && !pGen->bFatalReplay ){
 		/* Increment the error counter. A PARSE error is every bit as fatal as an
@@ -9670,9 +9706,27 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		case E_PARSE: iPhpErr = 4  /* E_PARSE */;         break;
 		default:      iPhpErr = nErrType;                 break;
 		}
-		PH7_VmEmitCompileDiagnostic(pGen->pVm,iPhpErr,zErr,
-			(const char *)SyBlobData(pWorker),SyBlobLength(pWorker),
-			(const char *)SyBlobData(pWorker),nBare,nLine);
+		if( pGen->nCompiling > 0 && !pGen->bCastFlush && !pGen->bScanDiag
+		 && (nErrType == E_WARNING || nErrType == E_NOTICE || nErrType == 8192 || nErrType == 128) ){
+			/* a compile-phase diagnostic: said at the end of the unit, unless a
+			 * parse error shows php never compiled it (GenFlushHeldDiag) */
+			GenHeldDiag sHeld;
+			sHeld.iPhpErr = iPhpErr;
+			sHeld.zLabel = zErr;
+			sHeld.nText = SyBlobLength(pWorker);
+			sHeld.nBare = nBare;
+			sHeld.nLine = nLine;
+			sHeld.zText = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sHeld.nText + 1);
+			if( sHeld.zText ){
+				SyMemcpy(SyBlobData(pWorker),sHeld.zText,sHeld.nText);
+				sHeld.zText[sHeld.nText] = 0;
+				SySetPut(&pGen->aHeldDiag,(const void *)&sHeld);
+			}
+		}else{
+			PH7_VmEmitCompileDiagnostic(pGen->pVm,iPhpErr,zErr,
+				(const char *)SyBlobData(pWorker),SyBlobLength(pWorker),
+				(const char *)SyBlobData(pWorker),nBare,nLine);
+		}
 	}
 	if( bLocal ){
 		SyBlobRelease(&sLocal);

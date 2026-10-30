@@ -1408,6 +1408,11 @@ struct ph7_gen_state
 	                      * scanner would have reached them: a parse error before one
 	                      * means it is never announced (GenFlushCastDepr). */
 	sxi8 bCastFlush;     /* 1 while GenFlushCastDepr is emitting the held casts */
+	SySet aHeldDiag;     /* Compile-phase warnings/deprecations of the units compiling
+	                      * (GenHeldDiag): php compiles only a file that PARSED, so a
+	                      * parse error anywhere in the unit means none of them is said */
+	sxu32 nParseErr;     /* Parse errors the unit compiling has met */
+	sxi8 bScanDiag;      /* 1 while a diagnostic of php's SCANNER is raised (said as met) */
 	SyString sPendingDoc;/* Docblock immediately preceding the statement being dispatched;
 	                      * consumed by the declaration compilers, discarded at the next
 	                      * statement boundary (points into the raw script buffer) */
