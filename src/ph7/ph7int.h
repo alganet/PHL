@@ -4880,6 +4880,15 @@ struct ph7_vm
 	                             * so the outermost, opcode-level evaluation raises it instead. */
 	ph7_class_attr *pConstCycleAttr;  /* Self-referencing constant detected during evaluation */
 	ph7_class *pConstCycleClass;      /* ...and the class it belongs to (for the Error message) */
+	ph7_class_attr *pConstRootAttr;   /* The constant the OUTERMOST evaluation runs: php reaches it
+	                                   * without marking it visited (zend_update_class_constant), so
+	                                   * one re-entry of it is a nested evaluation, not the cycle */
+	sxi8 bConstRootAgain;             /* ...and that re-entry has happened */
+	const char *zConstRefCls;         /* The class as WRITTEN in the `X::C` reference being
+	                                   * resolved (`self`, `Foo`), 0 for an object operand */
+	sxu32 nConstRefCls;
+	char zConstCycleCls[128];         /* ...copied where the cycle was found: php names it so */
+	sxu32 nConstCycleCls;
 	SyBlob sMagicCallName;      /* Pending original method name (stable copy) */
 	ph7_user_func *pMagicCallFunc; /* The __call/__callStatic packing body's function record, built on
 	                             * first use (PH7_VmMagicCallFunc) and NOT registered in

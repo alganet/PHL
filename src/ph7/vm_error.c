@@ -1483,8 +1483,15 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm)
 	pVm->pConstCycleAttr = 0;
 	pVm->pConstCycleClass = 0;
 	SyBlobInit(&sMsg,&pVm->sAllocator);
-	SyBlobFormat(&sMsg,"Cannot declare self-referencing constant %z::%z",
-		pOwner ? &pOwner->sDisp : &pAttr->sName,&pAttr->sName);
+	if( pVm->nConstCycleCls > 0 ){
+		/* php names the reference that closed the cycle as it is written */
+		SyBlobFormat(&sMsg,"Cannot declare self-referencing constant %.*s::%z",
+			(int)pVm->nConstCycleCls,pVm->zConstCycleCls,&pAttr->sName);
+	}else{
+		SyBlobFormat(&sMsg,"Cannot declare self-referencing constant %z::%z",
+			pOwner ? &pOwner->sDisp : &pAttr->sName,&pAttr->sName);
+	}
+	pVm->nConstCycleCls = 0;
 	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 }
 /*
@@ -1511,6 +1518,7 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 		/* `case A = self::A->value` — record the cycle; the outermost
 		 * evaluation raises it (see VmConstCycleThrow). */
 		if( pVm->pConstCycleAttr == 0 ){
+			pVm->nConstCycleCls = 0;   /* (an enum case's sentence names its class) */
 			pVm->pConstCycleAttr = pCase;
 			pVm->pConstCycleClass = pClass;
 		}
@@ -1738,13 +1746,19 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		|| (pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE) != 0 ){
 		return SXRET_OK;
 	}
-	if( pAttr->iFlags & PH7_CLASS_ATTR_EVALING ){
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_EVALING)
+	 && (pAttr != pVm->pConstRootAttr || pVm->bConstRootAgain) ){
 		/* Cycle: record it for the OUTERMOST evaluation to raise
 		 * (VmConstCycleThrow) — a throw at this inner level would be lost
 		 * inside the initializer mini-exec. Loads NULL benignly here. */
 		if( pVm->pConstCycleAttr == 0 ){
 			pVm->pConstCycleAttr = pAttr;
 			pVm->pConstCycleClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+			pVm->nConstCycleCls = 0;
+			if( pVm->zConstRefCls && pVm->nConstRefCls > 0 && pVm->nConstRefCls < sizeof(pVm->zConstCycleCls) ){
+				SyMemcpy(pVm->zConstRefCls,pVm->zConstCycleCls,pVm->nConstRefCls);
+				pVm->nConstCycleCls = pVm->nConstRefCls;
+			}
 		}
 		return SXRET_OK;
 	}
@@ -1769,10 +1783,19 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		ph7_class *pSaveCtx = pVm->pConstEvalClass;
 		void *pSaveFrame = pVm->pConstEvalFrame;
 		ph7_class_attr *pSaveCycle = pVm->pConstCycleAttr;
+		ph7_class_attr *pSaveRoot = pVm->pConstRootAttr;
+		sxi8 bSaveRootAgain = pVm->bConstRootAgain;
+		int bWasEvaling = (pAttr->iFlags & PH7_CLASS_ATTR_EVALING) != 0;
 		sxu32 nSaveLazyLine;
 		sxi32 nSaveLazyDepth;
 		sxu32 nSlot;
 		sxi32 rcExec;
+		if( bWasEvaling ){
+			pVm->bConstRootAgain = 1;    /* the root's one unvisited re-entry */
+		}else if( pVm->nConstEvalDepth == 0 ){
+			pVm->pConstRootAttr = pAttr;
+			pVm->bConstRootAgain = 0;
+		}
 		pAttr->iFlags |= PH7_CLASS_ATTR_EVALING;
 		pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 		/* Mark the frame current at eval start: while it stays current, self::/
@@ -1792,7 +1815,11 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		pVm->nLazyInitDepth = nSaveLazyDepth;
 		pVm->pConstEvalClass = pSaveCtx;
 		pVm->pConstEvalFrame = pSaveFrame;
-		pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
+		if( !bWasEvaling ){
+			pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
+		}
+		pVm->pConstRootAttr = pSaveRoot;
+		pVm->bConstRootAgain = bSaveRootAgain;
 		nSlot = pMemObj->nIdx; /* the pool can move below; address the slot by index */
 		if( rcExec == PH7_EXCEPTION || rcExec == PH7_ABORT
 		 || pVm->pConstCycleAttr != pSaveCycle ){

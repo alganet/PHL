@@ -2873,6 +2873,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			 * after the method name is pushed. */
 			int bForwardingCall = 0;
 			ph7_class *pForwardLsb = 0;
+			/* The class operand as WRITTEN (`self`, `Foo`): a self-referencing
+			 * constant's Error names it so. Copied, since the evaluation that may
+			 * need it can move the operand stack. */
+			char zWrittenCls[128];
+			sxu32 nWrittenCls = 0;
 			/* Same rail snapshot as OP_NEW: the lookup below can run an autoloader that
 			 * throws, and php then reports that exception and nothing else. */
 			sxi32 nMbBrc = pVm->nBoundaryRc;
@@ -2887,6 +2892,10 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				if( SyBlobLength(&pNos->sBlob) > 0 ){
 					const char *zCls = (const char *)SyBlobData(&pNos->sBlob);
 					sxu32 nCls = (sxu32)SyBlobLength(&pNos->sBlob);
+					if( nCls < sizeof(zWrittenCls) ){
+						SyMemcpy(zCls,zWrittenCls,nCls);
+						nWrittenCls = nCls;
+					}
 					/* Handle self/static/parent keywords -- WRITTEN ones only
 					 * (VmInstr::bDiscard): `$c::m()` over `$c = 'self'` looks the
 					 * name up as a class, and php finds none. */
@@ -3734,7 +3743,13 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 												rcEnum = VmEnumMaterialize(&(*pVm),pClass);
 											}
 										}else{
+											const char *zSaveRef = pVm->zConstRefCls;
+											sxu32 nSaveRef = pVm->nConstRefCls;
+											pVm->zConstRefCls = nWrittenCls ? zWrittenCls : 0;
+											pVm->nConstRefCls = nWrittenCls;
 											rcEnum = VmClassConstEvalOnDemand(&(*pVm),pClass,pAttr);
+											pVm->zConstRefCls = zSaveRef;
+											pVm->nConstRefCls = nSaveRef;
 										}
 										if( rcEnum != SXRET_OK ){
 											VmBoundaryPark(&(*pVm),rcEnum);
