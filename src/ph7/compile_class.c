@@ -4613,8 +4613,39 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 			/* Parameter list: explicit `set(Type $v)` or the implicit `$value` */
 			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_LPAREN) ){
 				SyToken *pRp = 0;
+				ph7_params_shape sShape;
 				pGen->pIn++;
 				PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pRp);
+				/* php's rules for an explicit list -- one plain parameter, typed
+				 * exactly when the property is -- are its tree's, asked before any
+				 * type of it compiles (`set(int|int $v, $w)` is the count) */
+				SyZero(&sShape,sizeof(sShape));
+				if( pGen->pIn < pRp && GenStateParamsShape(pGen,pRp,&sShape) ){
+					return SXERR_CORRUPT;   /* its grammar was refused: php's answer */
+				}
+				if( sShape.nArg != 1 ){
+					GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+						"%z hook of property %z::$%z must accept exactly one parameters",
+						pWritten,&pClass->sDisp,&pAttr->sName));
+				}else{
+					const char *zWhy = 0;
+					if( sShape.iFlags & VM_FUNC_ARG_BY_REF ){
+						zWhy = "must not be pass-by-reference";
+					}else if( sShape.iFlags & VM_FUNC_ARG_VARIADIC ){
+						zWhy = "must not be variadic";
+					}else if( sShape.bDefault ){
+						zWhy = "must not have a default value";
+					}
+					if( zWhy ){
+						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+							"Parameter $%z of %z hook %z::$%z %s",
+							&sShape.sName,pWritten,&pClass->sDisp,&pAttr->sName,zWhy));
+					}else if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != sShape.bTyped ){
+						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+							"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
+							&sShape.sName,&pClass->sDisp,&pAttr->sName));
+					}
+				}
 				if( pGen->pIn < pRp ){
 					rc = GenStateCollectFuncArgs(&pMeth->sFunc,&(*pGen),pRp,0,0);
 					if( rc == SXERR_ABORT ){
@@ -4622,33 +4653,14 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 					}
 				}
 				pGen->pIn = &pRp[1];
-				/* php's rules for an explicit list: one plain parameter, typed
-				 * exactly when the property is */
-				if( SySetUsed(&pMeth->sFunc.aArgs) != 1 ){
-					GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
-						"%z hook of property %z::$%z must accept exactly one parameters",
-						pWritten,&pClass->sDisp,&pAttr->sName));
-				}else{
+				/* ...and, the type compiled, whether it is the property's */
+				if( SySetUsed(&pMeth->sFunc.aArgs) == 1 && sShape.bTyped
+				 && (pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
+				 && !PH7_ClassHookParamCheck(pGen,pClass,pAttr,pMeth) ){
 					ph7_vm_func_arg *pV = (ph7_vm_func_arg *)SySetBasePtr(&pMeth->sFunc.aArgs);
-					const char *zWhy = 0;
-					if( pV->iFlags & VM_FUNC_ARG_BY_REF ){
-						zWhy = "must not be pass-by-reference";
-					}else if( pV->iFlags & VM_FUNC_ARG_VARIADIC ){
-						zWhy = "must not be variadic";
-					}else if( (pV->iFlags & VM_FUNC_ARG_HAS_DEF) || SySetUsed(&pV->aByteCode) > 0 ){
-						zWhy = "must not have a default value";
-					}
-					if( zWhy ){
-						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
-							"Parameter $%z of %z hook %z::$%z %s",
-							&pV->sName,pWritten,&pClass->sDisp,&pAttr->sName,zWhy));
-					}else if( ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0) != (pV->sTypeName.nByte > 0)
-					 || ((pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
-					  && !PH7_ClassHookParamCheck(pGen,pClass,pAttr,pMeth)) ){
-						GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
-							"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
-							&pV->sName,&pClass->sDisp,&pAttr->sName));
-					}
+					GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+						"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
+						&pV->sName,&pClass->sDisp,&pAttr->sName));
 				}
 			}
 			if( SySetUsed(&pMeth->sFunc.aArgs) < 1 ){

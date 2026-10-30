@@ -422,8 +422,12 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			if( rc == SXERR_SYNTAX && pGen->nParseOnly > 0 && pGen->nErr == nErrBefore
 			 && pGen->nParseOnlyFatal > nDropBefore ){
 				/* a grammar-only read (a hook list's `set(int|int $v)`): the type
-				 * was read whole, the refusal is the compile's to make */
+				 * was read whole, the refusal is the compile's to make -- and the
+				 * parameter is still a typed one */
 				rc = SXRET_OK;
+				if( SyStringLength(&sArg.sTypeName) == 0 ){
+					sArg.sTypeName = pTypeStart->sData;
+				}
 			}
 			if( rc == SXERR_SYNTAX && pGen->bFatalHeld && pGen->nErr > nErrBefore ){
 				/* a type php refuses COMPILING (`never $p`, `void|int $p`): the
@@ -552,23 +556,29 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
-				if( pGen->bFatalHeld && pIn < pEnd && (pIn->nType & (PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_OCB)) == 0 ){
+				if( (pGen->bFatalHeld || pGen->nParseOnly > 0) && pIn < pEnd
+				 && (pIn->nType & (PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_OCB)) == 0 ){
 					/* php refuses the parameter compiling it, once the whole file
 					 * parsed: a stray token after its name (`string $a $b`) is the
-					 * file's error, named wanting the list's `)` */
-					pGen->bFatalArmed = 1;
+					 * file's error, named wanting the list's `)` -- a grammar-only
+					 * read (`set ( $this $v )`) included */
+					if( pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
 					rc = PH7_GenSyntaxError(&(*pGen),pIn,"\")\"");
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}
 					return SXERR_SYNTAX;
 				}
-				if( !pGen->bFatalHeld ){
+				if( !pGen->bFatalHeld && pGen->nParseOnly == 0 ){
 					return SXERR_SYNTAX;
 				}
 				/* ...and a held refusal lets the list be read on: a syntax error
 				 * in a later parameter is php's answer instead */
-				pGen->bFatalArmed = 1;
+				if( pGen->bFatalHeld ){
+					pGen->bFatalArmed = 1;
+				}
 			}
 		}
 		if( pIn < pEnd ){
@@ -2994,6 +3004,15 @@ PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen)
  */
 PH7_PRIVATE int GenStateParamsReadFail(ph7_gen_state *pGen,SyToken *pListEnd)
 {
+	return GenStateParamsShape(pGen,pListEnd,0);
+}
+/*
+ * ...and what that read found, into *pShape when it is not 0: the count of
+ * parameters and the first one's flags and type -- what php's tree says of a
+ * list before any type of it compiles (a set hook's rules ask it first).
+ */
+PH7_PRIVATE int GenStateParamsShape(ph7_gen_state *pGen,SyToken *pListEnd,ph7_params_shape *pShape)
+{
 	SyToken *pSaveIn = pGen->pIn,*pSaveEnd = pGen->pEnd;
 	sxu32 nErr = pGen->nErr;
 	ph7_vm_func sScratch;
@@ -3007,6 +3026,17 @@ PH7_PRIVATE int GenStateParamsReadFail(ph7_gen_state *pGen,SyToken *pListEnd)
 	pGen->nParseOnly++;
 	GenStateCollectFuncArgs(&sScratch,&(*pGen),pGen->pEnd,0,0);
 	pGen->nParseOnly--;
+	if( pShape ){
+		SyZero(pShape,sizeof(*pShape));
+		pShape->nArg = SySetUsed(&sScratch.aArgs);
+		if( pShape->nArg > 0 ){
+			ph7_vm_func_arg *pA = (ph7_vm_func_arg *)SySetBasePtr(&sScratch.aArgs);
+			pShape->iFlags = pA->iFlags;
+			pShape->bTyped = pA->sTypeName.nByte > 0;
+			pShape->bDefault = (pA->iFlags & VM_FUNC_ARG_HAS_DEF) || SySetUsed(&pA->aByteCode) > 0;
+			pShape->sName = pA->sName;
+		}
+	}
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 	SySetRelease(&aScratch);
 	SySetRelease(&sScratch.aArgs);
