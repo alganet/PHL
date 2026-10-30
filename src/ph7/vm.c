@@ -11733,16 +11733,37 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	ph7_class *pClass;
 	sxu32 n,nEntry;
 	sxi32 rc;
+	SyBlob sKey;
 	nEntry = SySetUsed(&pVm->aAutoload);
 	if( nEntry < 1 ){
 		return 0;
 	}
-	/* Reentrancy guard: check if this class is already being autoloaded */
-	if( SyHashGet(&pVm->hAutoloadActive,(const void *)zName,nByte) != 0 ){
+	for( n = 0 ; n < nByte ; ++n ){
+		/* php's zend_is_valid_class_name: a name holding anything but label bytes
+		 * and namespace separators (`new $s` over "../BUG") is no class any loader
+		 * could declare, and is never handed to one */
+		unsigned char c = (unsigned char)zName[n];
+		if( !(c >= 0x80 || SyisAlphaNum(c) || c == '_' || c == '\\') ){
+			return 0;
+		}
+	}
+	/* Reentrancy guard: check if this class is already being autoloaded. Keyed
+	 * case-INSENSITIVELY, as php's in-progress table is: a loader that asks
+	 * class_exists() for its own class in another spelling is not called again. */
+	SyBlobInit(&sKey,&pVm->sAllocator);
+	SyBlobAppend(&sKey,(const void *)zName,nByte);
+	for( n = 0 ; n < nByte ; ++n ){
+		char *zK = (char *)SyBlobData(&sKey);
+		if( zK[n] >= 'A' && zK[n] <= 'Z' ){
+			zK[n] = (char)(zK[n] + ('a' - 'A'));
+		}
+	}
+	if( SyHashGet(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte) != 0 ){
+		SyBlobRelease(&sKey);
 		return 0; /* Already in progress, prevent infinite recursion */
 	}
 	/* Mark this class as being autoloaded */
-	SyHashInsert(&pVm->hAutoloadActive,(const void *)zName,nByte,0);
+	SyHashInsert(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,0);
 	/* Prepare the class name argument */
 	PH7_MemObjInit(pVm,&sArg);
 	PH7_MemObjInit(pVm,&sResult);
@@ -11793,7 +11814,8 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	PH7_MemObjRelease(&sArg);
 	PH7_MemObjRelease(&sResult);
 	/* Remove reentrancy guard */
-	SyHashDeleteEntry(&pVm->hAutoloadActive,(const void *)zName,nByte,0);
+	SyHashDeleteEntry(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,0);
+	SyBlobRelease(&sKey);
 	return pClass;
 }
 /*
