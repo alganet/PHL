@@ -2140,8 +2140,17 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 				pBlock = pBlock->pParent;
 			}
 			if( pBlock == 0 && pGen->pSigFunc == 0 ){
-				/* Called in the global scope,load NULL */
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,0,0,0);
+				/* Outside every function -- the script's top level, a class constant or
+				 * a property default -- both are php's empty STRING (PH7 loaded NULL). */
+				SyString sEmpty;
+				pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+				if( pObj == 0 ){
+					PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+					return SXERR_ABORT;
+				}
+				SyStringInitFromBuf(&sEmpty,"",0);
+				PH7_MemObjInitFromString(pGen->pVm,pObj,&sEmpty);
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			}else{
 				/* Extract the target function/method -- a parameter default's is the
 				 * function whose signature is compiling. */
