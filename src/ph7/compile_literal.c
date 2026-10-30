@@ -1992,6 +1992,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 	 * only when something pushed can actually be a view, which a literal-only list never
 	 * is. */
 	sxi32 nPushed = 0;   /* stack slots this literal has pushed */
+	sxu32 nValFirst = 0; /* where the entry's value starts in the bytecode */
 	int bAliasable = 0;  /* ...and whether any of them can be a view of live storage */
 	xValidator = 0;
 	for(;;){
@@ -2216,6 +2217,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nPushed,0,0,0);
 		}
 		bAliasable = bAliasable || GenStateArrayEntryMayAlias(pCur,pGen->pIn);
+		nValFirst = PH7_VmInstrLength(pGen->pVm);
 		{
 			/* a by-reference entry is a `variable` to the end: a token that cannot
 			 * go on with it wants its dereference, not the literal's closer
@@ -2232,6 +2234,32 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
+		}
+		if( iSpread ){
+			/* `[... 1]`, `[... "a" . "b"]`: php folds the literal while compiling
+			 * and refuses an operand that folds to anything but an array there --
+			 * its compile fatal, ahead of every statement of the script */
+			ph7_value sFold;
+			if( PH7_GenFoldOperand(&(*pGen),nValFirst,1,&sFold) ){
+				if( (sFold.iFlags & MEMOBJ_HASHMAP) == 0 ){
+					char zGiven[64];
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pCur->nLine,
+						"Only arrays and Traversables can be unpacked, %s given",
+						VmValueGivenName(&sFold,zGiven,sizeof(zGiven)));
+					PH7_MemObjRelease(&sFold);
+					if( rc != SXERR_ABORT && pGen->nParseOnly == 0 && pGen->bFatalHeld && pGen->pIn < pGen->pEnd ){
+						/* php folds once the file parsed: the rest of the literal is
+						 * read for its syntax first (`[ ... 2, [ 3, = ] ]` is the `=`) */
+						const SyToken *pCloser = PH7_ExprTokenInStream(pGen,pGen->pEnd);
+						pGen->bFatalArmed = 1;
+						rc = PH7_GenProbeListElements(&(*pGen),pGen->pIn,pGen->pEnd,
+							PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW,
+							(pCloser && (pCloser->nType & PH7_TK_RPAREN)) ? "\")\"" : "\"]\"");
+					}
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
+				PH7_MemObjRelease(&sFold);
+			}
 		}
 		nPushed++;
 		if( iSpread ){

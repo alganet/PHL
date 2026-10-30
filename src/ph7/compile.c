@@ -2065,6 +2065,11 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
 	SySetRelease(&sBc);
 	return bFolded;
 }
+/* GenStateFoldOperand for the other compiler units (an array literal's spread). */
+PH7_PRIVATE int PH7_GenFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,ph7_value *pOut)
+{
+	return GenStateFoldOperand(pGen,nFirst,bCastsFold,pOut);
+}
 /* The line php names for a folded operand starting at pOpen: the line its last
  * token was read at (a redundant group's or an array literal's closers aside). */
 static sxu32 GenStateFoldedOperandLine(ph7_gen_state *pGen,SyToken *pOpen)
