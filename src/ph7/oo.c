@@ -3216,7 +3216,20 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 					pOwn->pUserData = (void *)pMeth;
 					continue;
 				}
-				if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE ){
+				if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE && (pMeth->iFlags & PH7_CLASS_ATTR_FINAL)
+				 && pName->nByte == sizeof("__construct")-1
+				 && SyStrnicmp(pName->zString,"__construct",sizeof("__construct")-1) == 0 ){
+					/* ...except a CONSTRUCTOR, the one private method php still holds
+					 * to its `final` (do_inheritance_check_on_method's ZEND_ACC_CTOR):
+					 * a `private final function __construct()` is how a class forbids
+					 * its subclasses their own */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,((ph7_class_method *)pOwn->pUserData)->nLine,
+						"Cannot override final method %z::%z()",&pBase->sDisp,&pOwnMeth->sFunc.sName);
+					if( rc == SXERR_ABORT ){
+						SySetRelease(&aOrd);
+						return SXERR_ABORT;
+					}
+				}else if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE ){
 					/* php: a base's PRIVATE method is never overridden — the child's
 					 * declaration is an independent member of the same name, so neither
 					 * the final rule nor the signature-compatibility rule applies to it
@@ -3235,7 +3248,7 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 					/* php: "Cannot override final method A::test()" */
 					rc = PH7_GenCompileError(&(*pGen),E_ERROR,((ph7_class_method *)pOwn->pUserData)->nLine,
 						"Cannot override final method %z::%z()",
-						&pBase->sDisp,pName);
+						&pBase->sDisp,&pOwnMeth->sFunc.sName);   /* (the child's spelling) */
 					(void)pSub;
 					if( rc == SXERR_ABORT ){
 						SySetRelease(&aOrd);
