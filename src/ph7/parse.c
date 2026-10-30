@@ -5183,6 +5183,24 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		 if( (pCur->nType & (PH7_TK_LPAREN|PH7_TK_RPAREN|PH7_TK_COMMA|PH7_TK_COLON|PH7_TK_CSB|PH7_TK_OCB|PH7_TK_CCB)) == 0 ){
 			 /* Point to the code generator routine */
 			 pNode->xCode = PH7_GetNodeHandler(pCur->nType);
+			 if( pNode->xCode == 0 && (pCur->nType & PH7_TK_SEMI) && pGen->pTokenSet ){
+				 /* `A :: { ( ) ;`: an empty group earlier in the statement, which no
+				  * call owns, is php's error first -- at its `)` */
+				 SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+				 SyToken *pFrom = pCur,*p;
+				 while( pFrom > pBase && (pFrom[-1].nType & PH7_TK_SEMI) == 0 ){
+					 pFrom--;
+				 }
+				 for( p = pFrom ; p + 1 < pCur ; p++ ){
+					 if( (p->nType & PH7_TK_LPAREN) && (p[1].nType & PH7_TK_RPAREN)
+					  && (p == pFrom || ( !ExprTokenEndsOperand(&p[-1])   /* (no callee: `fn()`, `array()`) */
+					      && (p[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 )) ){
+						 rc = PH7_GenSyntaxError(pGen,&p[1],0);
+						 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
+				 }
+			 }
 			 if( pNode->xCode == 0 ){
 				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,iLastWasTerm));
 				 if( rc != SXERR_ABORT ){
