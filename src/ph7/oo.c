@@ -3534,6 +3534,16 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 		SyHashEntry *pExisting;
 		pAttr = (ph7_class_attr *)pEntry->pUserData;
 		pName = &pAttr->sName;
+		if( (pClass->iFlags & PH7_CLASS_READONLY)
+		 && (pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
+			/* a readonly class's properties are all readonly: a trait's plain (or
+			 * static) one is php's refusal, on the class's line */
+			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+				"Readonly class %z cannot use trait with a non-readonly property %z::$%z",
+				&pClass->sDisp,&pTrait->sDisp,pName);
+			pTrait->iFlags &= ~PH7_CLASS_TRAIT_VISITING;
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
 		pExisting = SyHashGet(&pClass->hAttr,(const void *)pName->zString,pName->nByte);
 		if( pExisting != 0 ){
 			/* The name is taken. What decides is the definition ALREADY standing --
