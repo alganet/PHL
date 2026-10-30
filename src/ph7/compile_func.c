@@ -3314,7 +3314,13 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 				 * so an unconditional call would wipe a type parsed at the
 				 * legacy pre-use position. */
 				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON) ){
-					sxi32 rcRt2 = GenStateParseReturnType(&(*pGen),pFunc,"\"{\"");
+					/* still the closure's signature: its scope words are exempt
+					 * (`function () use ($b): self {}` is php's, anywhere) */
+					int iSavedSig2 = pGen->iSigScope;
+					sxi32 rcRt2;
+					pGen->iSigScope = PH7_SIGSCOPE_CLOSURE;
+					rcRt2 = GenStateParseReturnType(&(*pGen),pFunc,"\"{\"");
+					pGen->iSigScope = iSavedSig2;
 					if( rcRt2 == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}else if( rcRt2 == SXERR_SYNTAX ){
