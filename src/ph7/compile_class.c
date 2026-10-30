@@ -833,6 +833,34 @@ static int GenStateCastIsObject(const SyToken *pCast)
 	return 0;
 }
 /*
+ * Is p an INSTANCE method call -- `->m(`, `?->m(`, `->{expr}(`, `->$m(` -- its
+ * first-class-callable form `->m(...)` included? php has no constant-expression
+ * node for one (only a static call's first-class callable is allowed).
+ */
+static int GenStateIsInstanceCallAt(SyToken *p,SyToken *pStop)
+{
+	sxi32 iOp;
+	SyToken *q;
+	if( p >= pStop || (p->nType & PH7_TK_OP) == 0 || p->pUserData == 0 ){
+		return 0;
+	}
+	iOp = ((const ph7_expr_op *)p->pUserData)->iOp;
+	if( iOp != EXPR_OP_ARROW && iOp != EXPR_OP_NULLSAFE_ARROW ){
+		return 0;
+	}
+	q = &p[1];
+	if( q < pStop && (q->nType & PH7_TK_OCB) ){
+		SyToken *pClose = 0;
+		PH7_DelimitNestedTokens(&q[1],pStop,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+		q = pClose ? &pClose[1] : pStop;
+	}else if( q < pStop && (q->nType & PH7_TK_DOLLAR) ){
+		q += 2;
+	}else{
+		q++;
+	}
+	return q < pStop && (q->nType & PH7_TK_LPAREN);
+}
+/*
  * Every compile-time rule php applies to a CONSTANT EXPRESSION, over one token span,
  * as a single left-to-right walk that answers with the FIRST offender's sentence --
  * which is exactly the one php prints, because php walks the same expression in the
@@ -886,6 +914,36 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 			 * compile time only on a bare class name, and judges the ::class node
 			 * before the operand it is applied to */
 			return "(expression)::class cannot be used in constant expressions";
+		}
+		if( GenStateIsInstanceCallAt(p,pStop) ){
+			/* an instance method call -- `->m(...)` too */
+			return "Constant expression contains invalid operations";
+		}
+		if( (p->nType & PH7_TK_LPAREN) || ((p->nType & PH7_TK_OP) && p->pUserData
+		 && ((const ph7_expr_op *)p->pUserData)->iOp == EXPR_OP_NEW
+		 && (p == pStart || !GenStateTokenIsMemberOp(&p[-1]))) ){
+			/* php judges the OUTER node first: `(new Foo)->m(...)` and
+			 * `new Foo()->m()` are the method call's refusal before the `new`
+			 * inside them is looked at. Find where this operand ends and ask. */
+			SyToken *q = p;
+			if( p->nType & PH7_TK_LPAREN ){
+				SyToken *pClose = 0;
+				PH7_DelimitNestedTokens(&p[1],pStop,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+				q = pClose ? &pClose[1] : pStop;
+			}else{
+				q = &p[1];
+				while( q < pStop && (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP)) ){
+					q++;
+				}
+				if( q < pStop && (q->nType & PH7_TK_LPAREN) ){
+					SyToken *pClose = 0;
+					PH7_DelimitNestedTokens(&q[1],pStop,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+					q = pClose ? &pClose[1] : pStop;
+				}
+			}
+			if( GenStateIsInstanceCallAt(q,pStop) ){
+				return "Constant expression contains invalid operations";
+			}
 		}
 		if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_MEMBER_NAME) == 0
 		 && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
