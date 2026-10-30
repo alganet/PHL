@@ -4350,9 +4350,11 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	if( pSplit ){
-		/* yield $key => $value */
+		/* yield $key => $value -- both read like any other value, so a variable
+		 * that does not exist warns (only a `function &` generator's value is
+		 * fetched by reference) */
 		pGen->pEnd = pSplit;
-		rc = PH7_CompileExpr(pGen, 0, 0);
+		rc = PH7_CompileExpr(pGen, EXPR_FLAG_RDONLY_LOAD, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		pGen->pIn = pSplit + 1; /* Skip '=>' */
 		pGen->pEnd = pTmp;
@@ -4370,14 +4372,14 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 		pGen->bRetNotVar = 0;
-		rc = PH7_CompileExpr(pGen, iValFlags, 0);
+		rc = PH7_CompileExpr(pGen, iValFlags ? iValFlags : EXPR_FLAG_RDONLY_LOAD, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		iP1 = 1;
 		iP2 = 1;
 	}else{
 		/* yield $value */
 		pGen->bRetNotVar = 0;
-		rc = PH7_CompileExpr(pGen, iValFlags, 0);
+		rc = PH7_CompileExpr(pGen, iValFlags ? iValFlags : EXPR_FLAG_RDONLY_LOAD, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		if( rc != SXERR_EMPTY ){
 			iP1 = 1;
