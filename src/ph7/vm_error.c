@@ -5712,6 +5712,13 @@ static sxi32 VmEnforceReturnTypeCheck(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_value
 		VmMaterializeIntTyped(pValue,pFunc->nReturnType);
 		return SXRET_OK;
 	}
+	/* `: object` admits an object and nothing else: no scalar converts to
+	 * one (VmEnforceScalarType's object cast would wrap it in a stdClass). */
+	if( pFunc->nReturnType == MEMOBJ_OBJ ){
+		return VmThrowTypeErrorForReturn(pVm,pFunc,
+			VmScalarTypeName(pFunc->nReturnType,&pFunc->sReturnTypeName,zTypeBuf,sizeof(zTypeBuf)),
+			VmValueGivenName(pValue,zBuf,sizeof(zBuf)));
+	}
 	/* Object->scalar is never compatible, EXCEPT an object with __toString()
 	 * returned as a `string`: php coerces it in weak mode. Fall through to
 	 * VmEnforceScalarType below, which invokes __toString in weak mode and
