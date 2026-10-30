@@ -138,8 +138,12 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 {
 	SyString *pStr;
 	sxi32 rc;
-	/* Ignore leading white spaces */
-	while( pStream->zText < pStream->zEnd && pStream->zText[0] < 0xc0 && SyisSpace(pStream->zText[0]) ){
+	/* Ignore leading white spaces -- php's four (its WHITESPACE rule): a vertical
+	 * tab or a form feed is no space to php's scanner but a bad character, which
+	 * the parser then names (C's isspace() took both). */
+	while( pStream->zText < pStream->zEnd
+	 && (pStream->zText[0] == ' ' || pStream->zText[0] == '\t'
+	  || pStream->zText[0] == '\n' || pStream->zText[0] == '\r') ){
 		/* Advance the stream cursor */
 		if( pStream->zText[0] == '\n' ){
 			/* Update line counter */
@@ -1610,8 +1614,9 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 		if( zIn >= zEnd ){
 			break;
 		}
-		/* Ignore leading white space */
-		while( zIn < zEnd && (unsigned char)zIn[0] < 0xc0 && SyisSpace(zIn[0]) ){
+		/* Ignore leading white space (php's four: a vertical tab or a form feed is
+		 * a bad character the parser must still see) */
+		while( zIn < zEnd && (zIn[0] == ' ' || zIn[0] == '\t' || zIn[0] == '\n' || zIn[0] == '\r') ){
 			if( zIn[0] == '\n' ){
 				nLine++;
 			}
@@ -1733,7 +1738,15 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 			sToken.nType = PH7_TOKEN_PHP;
 			sToken.pUserData = SX_INT_TO_PTR((zIn < zEnd ? 1 : 0) | (bShortEcho ? 2 : 0));
 			SyStringInitFromBuf(&sToken.sData,zCur,zIn-zCur);
-			SyStringRightTrim(&sToken.sData); /* Trim trailing white spaces */
+			/* Trim trailing white spaces -- php's four only: a trailing vertical tab
+			 * or form feed is a bad character the parser must still see */
+			while( sToken.sData.nByte > 0
+			 && ( sToken.sData.zString[sToken.sData.nByte-1] == ' '
+			   || sToken.sData.zString[sToken.sData.nByte-1] == '\t'
+			   || sToken.sData.zString[sToken.sData.nByte-1] == '\n'
+			   || sToken.sData.zString[sToken.sData.nByte-1] == '\r' ) ){
+				sToken.sData.nByte--;
+			}
 			rc = SySetPut(&(*pOut),(const void *)&sToken);
 			if( rc != SXRET_OK ){
 				return rc;

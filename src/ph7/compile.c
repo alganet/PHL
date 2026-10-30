@@ -7243,6 +7243,19 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 	return 1;
 }
 /*
+ * A byte php's scanner has no rule for -- a control byte other than tab, newline
+ * and carriage return, or DEL -- which it hands the parser as T_BAD_CHARACTER.
+ */
+static int GenStateIsBadCharacter(const SyToken *pTok)
+{
+	unsigned char c;
+	if( pTok == 0 || pTok->sData.nByte != 1 ){
+		return 0;
+	}
+	c = (unsigned char)pTok->sData.zString[0];
+	return (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F;
+}
+/*
  * php's zend_emit_tick(), after a statement compiled under `declare(ticks=N)`.
  * Not when the statement's last instruction already is a tick, php's own rule:
  * an `if` whose body ended in one does not tick again, and a declaration that
@@ -7311,6 +7324,17 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			if( iFlags & PH7_COMPILE_SINGLE_STMT ){
 				break;
 			}
+			continue;
+		}
+		if( GenStateIsBadCharacter(pGen->pIn) ){
+			/* A statement cannot start with a byte php has no token for; at the top
+			 * level php's parser wanted the end of the file there. */
+			rc = PH7_GenSyntaxError(pGen,pGen->pIn,
+				pGen->pCurrent == &pGen->sGlobal && !pGen->bInNsBlock ? "end of file" : 0);
+			if( rc == SXERR_ABORT ){
+				break;
+			}
+			pGen->pIn++;
 			continue;
 		}
 		/* Bind a directly-preceding docblock to this statement */
@@ -9695,6 +9719,14 @@ PH7_PRIVATE sxi32 PH7_GenSyntaxError(
 			zExpecting ? "syntax error, unexpected end of file, expecting %s"
 			           : "syntax error, unexpected end of file",
 			zExpecting);
+	}
+	if( GenStateIsBadCharacter(pTok) ){
+		/* php's T_BAD_CHARACTER is named by its code rather than quoted (PHL
+		 * quoted the raw control byte). */
+		return PH7_GenCompileError(pGen,E_PARSE,nLine,
+			zExpecting ? "syntax error, unexpected character 0x%02X, expecting %s"
+			           : "syntax error, unexpected character 0x%02X",
+			(unsigned int)(unsigned char)pTok->sData.zString[0],zExpecting);
 	}
 	{
 		SyString sQual;
