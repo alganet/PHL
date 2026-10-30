@@ -3802,39 +3802,8 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 			pExecCtx->pFrame->pThis = pClosureThis;
 		}
 	}
-	/* Install static variables -- the FUNCTION's, as an ordinary call does (see
-	 * OP_CALL): php's statics belong to the function (a closure's to that closure),
-	 * so every generator or fiber body it starts sees the same ones. Each used to
-	 * get a fresh slot behind the frame's back, which the compiled-variable bindings
-	 * never saw: `static $s = 0; yield ++$s;` yielded garbage, the same every call. */
-	if( SySetUsed(&pFunc->aStatic) > 0 ){
-		ph7_vm_func_static_var *aStatic;
-		ph7_value *pVal;
-		aStatic = (ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic);
-		for( n = 0; n < SySetUsed(&pFunc->aStatic); ++n ){
-			ph7_vm_func_static_var *pStatic = &aStatic[n];
-			if( pStatic->nIdx == SXU32_HIGH ){
-				pVal = (pFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(pVm, &pStatic->nIdx)
-					: VmReserveMemObj(pVm, &pStatic->nIdx);
-				if( pVal == 0 ){
-					continue;
-				}
-				PH7_MemObjInit(pVm, pVal);
-				if( SySetUsed(&pStatic->aByteCode) > 0 ){
-					VmLocalExec(pVm, &pStatic->aByteCode, pVal,FALSE);
-				}
-				pVal->nIdx = pStatic->nIdx;
-				/* As OP_CALL pins it: counted for a closure's own copy */
-				if( pFunc->iFlags & VM_FUNC_CLOSURE ){
-					VmPinMemObjSlotCounted(pVm, pStatic->nIdx);
-				}else{
-					VmPinMemObjSlot(pVm, pStatic->nIdx);
-				}
-			}
-			PH7_VmBindVarSlot(pVm, pExecCtx->pFrame, SyStringData(&pStatic->sName),
-				SyStringLength(&pStatic->sName), pStatic->nIdx);
-		}
-	}
+	/* (a static variable is bound where its `static` statement runs, as in an
+	 * ordinary call: OP_STATIC finds the function through the body frame) */
 	/* Install arguments with type casting and default values (matching OP_CALL) */
 	aFormalArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
 	nFormal = SySetUsed(&pFunc->aArgs);

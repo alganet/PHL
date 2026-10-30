@@ -78,6 +78,71 @@ PH7_PRIVATE VmOpRc VmExecOpConsume(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 }
 
 /*
+ * OP_STATIC: bind the running function's static variable iP2 where its
+ * `static` statement runs. The first time, the static's slot is created and its
+ * initializer (its own bytecode, any expression since php 8.3) evaluated into
+ * it; a throw there gives the slot back, so the static stays uninitialized and
+ * the next run tries again, as php's does. The slot belongs to the function (a
+ * closure's to that closure) and is pinned for good once it holds a value.
+ */
+PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
+{
+	ph7_value *pTos = pState->pTos;
+	ph7_value *pStack = pState->pStack;
+	VmInstr *aInstr = pState->aInstr;
+	sxi32 pc = pState->pc;
+	sxi32 rc;
+	VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
+	ph7_vm_func *pFunc = pFrame ? (ph7_vm_func *)pFrame->pUserData : 0;
+	ph7_vm_func_static_var *pStatic;
+	SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
+	if( pFunc == 0 || (sxu32)pInstr->iP2 >= SySetUsed(&pFunc->aStatic) ){
+		VM_EXIT_BREAK;
+	}
+	pStatic = &((ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic))[pInstr->iP2];
+	if( pStatic->nIdx == SXU32_HIGH ){
+		/* A closure's copy takes a slot it gives back when it goes, so it reuses
+		 * one: an appended slot per closure per static is what the pool grew by.
+		 * A named function's static is reserved once. */
+		sxu32 nIdx = SXU32_HIGH;
+		ph7_value *pObj = (pFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
+			: VmReserveMemObj(&(*pVm),&nIdx);
+		if( pObj == 0 ){
+			VM_EXIT_BREAK;
+		}
+		PH7_MemObjInit(&(*pVm),pObj);
+		if( SySetUsed(&pStatic->aByteCode) > 0 ){
+			const void *pResumeBefore = (const void *)pVm->pResumeFrame;
+			const void *pInlineBefore = (const void *)pVm->pInlineInstr;
+			rc = VmLocalExec(&(*pVm),&pStatic->aByteCode,pObj,FALSE);
+			if( rc == PH7_ABORT ){
+				VM_EXIT_ABORT;
+			}
+			if( VmLocalExecThrew(pVm,rc,pResumeBefore,pInlineBefore) ){
+				PH7_VmUnsetMemObj(&(*pVm),nIdx,TRUE);
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
+		}
+		pObj->nIdx = nIdx;
+		pStatic->nIdx = nIdx;
+		/* The storage outlives every call: for good, for a named function; for a
+		 * closure's own copy, a COUNTED pin the closure gives back when it goes
+		 * (VmFreeRuntimeClosure), so the value dies with it -- and a `use (&$s)`
+		 * of it elsewhere is one more count, not a free ride. */
+		if( pFunc->iFlags & VM_FUNC_CLOSURE ){
+			VmPinMemObjSlotCounted(&(*pVm),nIdx);
+		}else{
+			VmPinMemObjSlot(&(*pVm),nIdx);
+		}
+	}
+	/* A REGISTERED binding, so the reference table sees the static shared with
+	 * the name (`[&$s]`, `unset($s)` drops only the name) */
+	PH7_VmBindVarSlot(&(*pVm),pFrame,SyStringData(&pStatic->sName),
+		SyStringLength(&pStatic->sName),pStatic->nIdx);
+	VM_EXIT_BREAK;
+}
+
+/*
  * OP_MATCH: body moved verbatim from the OP_MATCH arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */

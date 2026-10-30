@@ -6462,6 +6462,25 @@ case PH7_OP_MATCH: {
 	break;
 					  }
 /*
+ * OP_STATIC * P2 *
+ *  Bind the running function's static variable P2 where its `static`
+ *  statement runs, initializing it the first time (see VmExecOpStatic).
+ */
+case PH7_OP_STATIC: {
+	VmOpRc rcOp;
+	sState.pTos = pTos;
+	sState.pc = pc;
+	rcOp = VmExecOpStatic(&(*pVm),&sState,pInstr);
+	pTos = sState.pTos;
+	pc = sState.pc;
+	if( rcOp == VM_OP_ABORT ){
+		goto Abort;
+	}else if( rcOp == VM_OP_EXCEPTION ){
+		goto Exception;
+	}
+	break;
+					  }
+/*
  * OP_YIELD P1 P2 *
  *  Yield a value from a generator function.
  *  P1=1 if value on stack, P1=0 for bare yield.
@@ -8515,67 +8534,7 @@ CalleeByName:
 				}
 			}
 		}
-		if( SySetUsed(&pVmFunc->aStatic) > 0 ){
-			ph7_vm_func_static_var *pStatic,*aStatic;
-			/* Install static variables */
-			aStatic = (ph7_vm_func_static_var *)SySetBasePtr(&pVmFunc->aStatic);
-			for( n = 0 ; n < SySetUsed(&pVmFunc->aStatic) ; ++n ){
-				pStatic = &aStatic[n];
-				if( pStatic->nIdx == SXU32_HIGH ){
-					/* Initialize the static variables */
-					/* A closure's copy takes a slot it gives back when it goes, so it
-					 * reuses one: an appended slot per closure per static is what the
-					 * pool grew by. A named function's static is reserved once. */
-					pObj = (pVmFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(&(*pVm),&pStatic->nIdx)
-						: VmReserveMemObj(&(*pVm),&pStatic->nIdx);
-					if( pObj ){
-						/* Assume a NULL initialization value */
-						PH7_MemObjInit(&(*pVm),pObj);
-						if( SySetUsed(&pStatic->aByteCode) > 0 ){
-							/* Evaluate initialization expression (Any complex expression).
-							 * A static's initializer is the one initializer php does NOT
-							 * treat as a compile-time constant: it runs inside the call,
-							 * so `static $x = static::class;` is LATE-bound to the runtime
-							 * class. The aSelf push that PH7_VmPeekTopClass answers from
-							 * happens further down (this frame is still being built), so
-							 * stand it up for the eval and take it straight back --
-							 * without it `static::` found no class at all. */
-							int bSelfPushed = 0;
-							if( pSelf ){
-								SySetPut(&pVm->aSelf,(const void *)&pSelf);
-								bSelfPushed = 1;
-							}
-							VmLocalExec(&(*pVm),&pStatic->aByteCode,pObj,FALSE);
-							if( bSelfPushed ){
-								(void)SySetPop(&pVm->aSelf);
-							}
-						}
-						pObj->nIdx = pStatic->nIdx;
-						/* The storage outlives every call: for good, for a named function;
-						 * for a closure's own copy, a COUNTED pin the closure gives back when
-						 * it goes (VmFreeRuntimeClosure), so the value dies with it -- and a
-						 * `use (&$s)` of it elsewhere is one more count, not a free ride. */
-						if( pVmFunc->iFlags & VM_FUNC_CLOSURE ){
-							VmPinMemObjSlotCounted(&(*pVm),pStatic->nIdx);
-						}else{
-							VmPinMemObjSlot(&(*pVm),pStatic->nIdx);
-						}
-					}else{
-						continue;
-					}
-				}
-				/* Install in the current frame — a REGISTERED binding, and the slot is
-				 * PINNED: the static's storage belongs to the function, not to this
-				 * call, so neither the frame teardown nor an unset of the NAME may
-				 * recycle it. Poking hVar directly left the binding invisible to the
-				 * reference table, so an array element sharing the static (`[&$s]`)
-				 * did not count as a reference and `unset($s)` destroyed the storage —
-				 * the next call started over from the initializer. The pin is taken ONCE,
-				 * where the slot is created (above). */
-				PH7_VmBindVarSlot(&(*pVm),pFrame,SyStringData(&pStatic->sName),
-					SyStringLength(&pStatic->sName),pStatic->nIdx);
-			}
-		}
+		/* (a static variable is bound where its `static` statement runs: OP_STATIC) */
 		/* Push arguments in the local frame */
 		{
 		VmCallArgMap *pCallMap3 = pEffCallMap;

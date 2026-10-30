@@ -11336,6 +11336,7 @@ static const char * VmInstrToString(sxi32 nOp)
 	case PH7_OP_CLASS_DECLARE:zOp = "CLASS_DECLARE"; break;
 	case PH7_OP_CONST_DECL: zOp = "CONST_DECL "; break;
 	case PH7_OP_TICKS:      zOp = "TICKS      "; break;
+	case PH7_OP_STATIC:     zOp = "STATIC     "; break;
 	case PH7_OP_LOAD_EXCEPTION:
 		                    zOp = "LOAD_EXCEP "; break;
 	case PH7_OP_POP_EXCEPTION:

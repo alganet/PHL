@@ -4589,8 +4589,10 @@ Declarator:
 			goto Synchronize;
 		}
 	}
-	/* Finally save the compiled static variable in the appropriate container */
+	/* Finally save the compiled static variable in the appropriate container, and
+	 * bind it where the statement runs */
 	SySetPut(&pFunc->aStatic,(const void *)&sStatic);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_STATIC,0,(sxi32)SySetUsed(&pFunc->aStatic) - 1,0,0);
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
 		pGen->pIn++; /* Jump the comma and take the next declarator */
 		goto Declarator;

@@ -5856,6 +5856,12 @@ enum ph7_vm_op {
                          * rules: not after a block, a label or an empty statement, and not
                          * when the statement's last instruction already is a tick). Every
                          * P1th tick runs the register_tick_function() callbacks. */
+  ,PH7_OP_STATIC        /* Bind the running function's static variable P2 where its `static`
+                         * statement RUNS, evaluating its initializer the first time. php
+                         * binds one there (BIND_STATIC): before the statement the name is
+                         * an ordinary undefined local, a static in a branch not taken is
+                         * never bound, and an initializer that throws leaves the static
+                         * uninitialized for the next call to try again. */
 };
 /*
  * PH7_OP_CATCH_JMP.iP1 payload. Both halves are nesting depths of the source, never
@@ -8714,6 +8720,7 @@ PH7_PRIVATE VmOpRc VmExecOpLoadList(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 PH7_PRIVATE VmOpRc VmExecOpUnsetVar(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpConsume(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpMatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
+PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpClone(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpThrow(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
 PH7_PRIVATE VmOpRc VmExecOpNullcStore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
