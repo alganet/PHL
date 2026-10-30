@@ -1940,6 +1940,18 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		}
 		VM_EXIT_BREAK;
 	}
+	if( (pTos->iFlags & MEMOBJ_OBJ) && pInstr->bDiscard ){
+		/* a constant expression's `[]` on an object: php refuses it outright, since
+		 * an offsetGet would run arbitrary code (zend_ast_evaluate) */
+		rc = VmThrowFromVm(pVm,"Error","Cannot use [] on objects in constant expression",
+			sizeof("Cannot use [] on objects in constant expression")-1);
+		if( pIdx ){ PH7_MemObjRelease(pIdx); }
+		PH7_MemObjRelease(pTos);
+		MemObjSetType(pTos,MEMOBJ_NULL);
+		pTos->nIdx = SXU32_HIGH;
+		if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
+		PH7_THROW_ROUTE_MIDEXPR(rc)
+	}
 	if( pTos->iFlags & MEMOBJ_OBJ ){
 		/* Object subscript: ArrayAccess dispatch.
 		 * iP2 codes:
