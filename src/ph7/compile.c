@@ -6183,8 +6183,18 @@ static int GenStateMentionsHalt(const char *zIn,sxu32 nIn)
  * insensitively, as php's own scanner does. */
 static int GenStateIsHaltCompiler(SyToken *pTok,SyToken *pEnd)
 {
-	return pTok < pEnd
-	    && (pTok->nType & PH7_TK_ID)
+	return pTok < pEnd && PH7_TokIsHaltCompiler(pTok);
+}
+/*
+ * The same question for one token. php's scanner makes `__halt_compiler` a token of
+ * its own wherever it does not read a plain name, and that token is the one word
+ * its `identifier` rule leaves out: a class constant, an enum case, a method, an
+ * adaptation's method or alias and a name after `::` cannot be called it (after
+ * `->` the scanner reads a plain name, and a property can).
+ */
+PH7_PRIVATE int PH7_TokIsHaltCompiler(const SyToken *pTok)
+{
+	return (pTok->nType & PH7_TK_ID)
 	    && pTok->sData.nByte == sizeof("__halt_compiler")-1
 	    && SyStrnicmp(pTok->sData.zString,"__halt_compiler",sizeof("__halt_compiler")-1) == 0;
 }

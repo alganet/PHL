@@ -4236,6 +4236,15 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
 	pSeen = pGen->pExprSeen;   /* (a probe below may extract an expression of its own) */
+	if( bAfterMemberOp && PH7_TokIsHaltCompiler(pCur) && pGen->pTokenSet
+	 && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+	 && ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DC ){
+		/* `C::__halt_compiler`: the one word no `::` member is called (after
+		 * `->` php's scanner reads a plain name) */
+		rc = PH7_GenSyntaxError(pGen,pCur,0);
+		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( !bAfterMemberOp && pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 	 && PH7_ExprTokenInStream(pGen,pCur) == pCur
 	 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData

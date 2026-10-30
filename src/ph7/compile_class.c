@@ -1221,6 +1221,14 @@ loop:
 		 * read on, and a syntax error in it (`const class X`) is the answer */
 		pGen->bFatalArmed = 1;
 	}
+	if( PH7_TokIsHaltCompiler(pGen->pIn) ){
+		/* the one word no constant is named (PH7_TokIsHaltCompiler) */
+		rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	/* No reserved-CONSTANT check here: true/false/null are reserved GLOBAL constant
 	 * names (compile_stmt.c still rejects `const true = 1`), but `C::true` addresses a
 	 * class constant and php accepts the declaration like any other reserved word. The
@@ -2609,6 +2617,14 @@ static sxi32 GenStateCompileClassMethod(
 	}
 	if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,0,&rc) ){
 		/* `function #[A] f`: the method's name was wanted where the group stands */
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
+	if( PH7_TokIsHaltCompiler(pGen->pIn) ){
+		/* the one word no method is named */
+		rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -6427,6 +6443,14 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		}
 		goto Synchronize;
 	}
+	if( PH7_TokIsHaltCompiler(pGen->pIn) ){
+		/* the one word no case is named */
+		rc = PH7_GenSyntaxError(pGen,pGen->pIn,0);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		goto Synchronize;
+	}
 	pName = &pGen->pIn->sData;
 	nNameLine = pGen->pIn->nLine;
 	bClassName = (pGen->pIn->nType & PH7_TK_KEYWORD)
@@ -8146,8 +8170,8 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 #define TA_WORD(T) ((T) < pEnd && ((T)->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && ((T)->nType & PH7_TK_OP) == 0)
 	/* A method's name or alias may be any word, the ones this lexer makes
 	 * operators of (`new`, `clone`, `and`, `instanceof`...) included */
-#define TA_MWORD(T) (TA_WORD(T) || ((T) < pEnd && ((T)->nType & PH7_TK_OP) && (T)->sData.nByte > 0 \
-		&& SyisAlpha((T)->sData.zString[0])))
+#define TA_MWORD(T) ( ( TA_WORD(T) || ((T) < pEnd && ((T)->nType & PH7_TK_OP) && (T)->sData.nByte > 0 \
+		&& SyisAlpha((T)->sData.zString[0])) ) && !PH7_TokIsHaltCompiler(T) )
 #define TA_IS(T,Z) ((T) < pEnd && GenStateTokenIsWord((T),(Z)))
 #define TA_FAIL(T,W) { if( pGen->bFatalHeld ){ pGen->bFatalArmed = 1; } \
 		*pRc = PH7_GenSyntaxError(pGen,(T) < pEnd ? (T) : PH7_ExprTokenInStream(pGen,pEnd),W); return 1; }

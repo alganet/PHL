@@ -8046,6 +8046,7 @@ PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode);
 PH7_PRIVATE SyToken * PH7_ExprTokenInStream(ph7_gen_state *pGen,SyToken *pTok);
+PH7_PRIVATE int PH7_TokIsHaltCompiler(const SyToken *pTok);
 PH7_PRIVATE SyToken * PH7_ExprTargetOpensNoVariable(ph7_expr_node *pTarget,const char **pzTail);
 PH7_PRIVATE SyToken * PH7_ExprTokenOpensNoVariable(SyToken *pMin,SyToken *pMax,const char **pzTail);
 PH7_PRIVATE int PH7_ExprSpanCrossesBrackets(const SyToken *pOpen,const SyToken *pClose);
