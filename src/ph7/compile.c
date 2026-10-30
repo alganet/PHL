@@ -1719,6 +1719,13 @@ struct GenCallArgs {
 };
 static sxi32 GenStateEmitCallArgs(ph7_gen_state *pGen,ph7_expr_node *pNode,sxi32 iFlags,
 	GenCallArgs *pArgs);
+/* Is literal nLit the scope keyword `parent` (the compiler stores it lower-case)? */
+static int GenStateLitIsParent(ph7_gen_state *pGen,sxu32 nLit)
+{
+	ph7_value *pLit = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,nLit);
+	return pLit && (pLit->iFlags & MEMOBJ_STRING) && SyBlobLength(&pLit->sBlob) == 6
+		&& SyMemcmp(SyBlobData(&pLit->sBlob),"parent",6) == 0;
+}
 /*
  * TRUE when literal nLit is the keyword `self`, `static` or `parent` -- the
  * class operand of `self::`, `new static`, `$x instanceof parent`. php resolves the
@@ -1742,6 +1749,29 @@ static int GenStateLitIsScopeKeyword(ph7_gen_state *pGen,sxu32 nLit)
 	return (n == 4 && SyMemcmp(z,"self",4) == 0)
 		|| (n == 6 && SyMemcmp(z,"static",6) == 0)
 		|| (n == 6 && SyMemcmp(z,"parent",6) == 0);
+}
+/*
+ * TRUE while a CLASS-BODY constant expression compiles -- a class constant, a
+ * property default, a parameter default of a method -- rather than code inside
+ * a method body: no function block stands between here and the block the class
+ * body was entered from.
+ */
+static int GenStateInClassConstExpr(ph7_gen_state *pGen)
+{
+	GenBlock *pBlock = pGen->pCurrent;
+	if( pGen->pCurClass == 0 ){
+		return 0;
+	}
+	if( pGen->iInMemberDefault > 0 ){
+		return 1;
+	}
+	while( pBlock && pBlock != pGen->pCurClassBlock ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			return 0;
+		}
+		pBlock = pBlock->pParent;
+	}
+	return 1;
 }
 /*
  * php's COMPILE-time refusal of a written `self`/`parent`/`static` class operand
@@ -3461,6 +3491,22 @@ static sxi32 GenStateEmitExprCode(
 					&& (pNode->pLeft->pStart->nType & PH7_TK_NSSEP));
 				if( !isSpecial && !bAbsolute ){
 					pInstr->iP2 = (sxi32)GenStateNsQualifyName(pGen,(sxu32)pInstr->iP2,&pGen->hUseImports,0);
+				}
+			}
+			if( isSpecial && pNode->pRight && pNode->pRight->pStart
+			 && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
+			 && SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS
+			 && GenStateLitIsParent(&(*pGen),(sxu32)pInstr->iP2)
+			 && GenStateInClassConstExpr(&(*pGen))
+			 && (pGen->pCurClass->iFlags & (PH7_CLASS_TRAIT|PH7_CLASS_LINT_UNBOUND)) == 0
+			 && pGen->pCurBase == 0 ){
+				/* php resolves `parent::class` in a constant expression while it
+				 * compiles, so a class with no parent is refused there and then */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pNode->pLeft && pNode->pLeft->pStart
+					? pNode->pLeft->pStart->nLine : pNode->pStart->nLine,
+					"Cannot use \"parent\" when current class scope has no parent");
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
 				}
 			}
 			/* Foo::class — resolve at compile time. The LOADC already holds the
