@@ -1187,9 +1187,24 @@ static void ExprAssembleLiteral(SyToken **ppCur,SyToken *pEnd)
  * authoritative type parse, so this must accept every shape it does
  * (unions, 8.1 intersections, 8.2 DNF).
  */
+static void ExprSkipReturnTypeEx(SyToken **ppIn,SyToken *pEnd,SyToken **ppBad,const char **pzWant);
 static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 {
+	ExprSkipReturnTypeEx(ppIn,pEnd,0,0);
+}
+/*
+ * ...and, with ppBad, the token a DNF group that never closes stands on wrong
+ * (`: ( A {`): php's parser stops on it, wanting a class name after the `(` or an
+ * `&`, and after one the `&` -- or the `)` once two were read. *ppBad stays 0 when
+ * the type has no such group.
+ */
+static void ExprSkipReturnTypeEx(SyToken **ppIn,SyToken *pEnd,SyToken **ppBad,const char **pzWant)
+{
 	SyToken *pIn = *ppIn;
+	if( ppBad ){
+		*ppBad = 0;
+		*pzWant = 0;
+	}
 	if( pIn < pEnd && (pIn->nType & PH7_TK_COLON) ){
 		pIn++; /* Skip ':' */
 		for(;;){
@@ -1202,10 +1217,33 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 			if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) && !bNullable ){
 				/* (a group takes no `?`: `?(A&B)` is php's error at the `(`) */
 				/* Parenthesized DNF group '(A&B)' */
+				SyToken *pGroup = &pIn[1];
 				pIn++;
 				PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
 				if( pIn < pEnd ){
 					pIn++; /* ')' */
+				}else if( ppBad ){
+					SyToken *p = pGroup;
+					int bName = 0,nName = 0;
+					while( p < pEnd ){
+						if( !bName && ( (p->nType & PH7_TK_NSSEP)
+						   || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0) ) ){
+							if( p->nType & PH7_TK_NSSEP ){ p++; }
+							if( p < pEnd && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){ p++; }
+							while( p + 1 < pEnd && (p->nType & PH7_TK_NSSEP) && (p[1].nType & PH7_TK_ID) ){
+								p += 2;
+							}
+							bName = 1;
+							nName++;
+						}else if( bName && (p->nType & PH7_TK_AMPER) ){
+							bName = 0;
+							p++;
+						}else{
+							*ppBad = p;
+							*pzWant = !bName ? 0 : nName >= 2 ? "token \"&\" or \")\"" : "token \"&\"";
+							break;
+						}
+					}
 				}
 			}else if( pIn < pEnd
 			 && ((pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) || (pIn->nType & PH7_TK_NSSEP))
@@ -1363,7 +1401,22 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 	}
 	pIn++; /* Jump the trailing parenthesis */
 	/* Skip optional return type declaration (legacy pre-use position) */
-	ExprSkipReturnType(&pIn,pEnd);
+	{
+		SyToken *pBadType;
+		const char *zTypeWant;
+		ExprSkipReturnTypeEx(&pIn,pEnd,&pBadType,&zTypeWant);
+		if( pBadType ){
+			/* (the parameters were read first) */
+			if( !ExprClosureParamsFail(pGen,pParams,pEnd) ){
+				rc = PH7_GenSyntaxError(&(*pGen),pBadType,zTypeWant);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}
+			rc = SXERR_SYNTAX;
+			goto Synchronize;
+		}
+	}
 	if( pIn < pEnd && (pIn->nType & PH7_TK_KEYWORD) ){
 		sxu32 nKey = SX_PTR_TO_INT(pIn->pUserData);
 		/* Check if we are dealing with a closure */
@@ -1461,7 +1514,21 @@ static sxi32 ExprAssembleAnnon(ph7_gen_state *pGen,SyToken **ppCur,SyToken *pEnd
 			pIn++;
 			/* php 7.1+: the return type may also follow the use clause —
 			 * `function (...) use (...) : int {` */
-			ExprSkipReturnType(&pIn,pEnd);
+			{
+				SyToken *pBadType;
+				const char *zTypeWant;
+				ExprSkipReturnTypeEx(&pIn,pEnd,&pBadType,&zTypeWant);
+				if( pBadType ){
+					if( !ExprClosureParamsFail(pGen,pParams,pEnd) ){
+						rc = PH7_GenSyntaxError(&(*pGen),pBadType,zTypeWant);
+						if( rc == SXERR_ABORT ){
+							return SXERR_ABORT;
+						}
+					}
+					rc = SXERR_SYNTAX;
+					goto Synchronize;
+				}
+			}
 		}else{
 			goto NoBody;
 		}
