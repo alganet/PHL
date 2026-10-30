@@ -5738,6 +5738,13 @@ static sxi32 GenStateCompileGroupUse(ph7_gen_state *pGen,SyBlob *pPrefix,int iUs
 			GenStateSkipToGroupEnd(&(*pGen));
 			break;
 		}
+		if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_NSSEP) ){
+			/* `use A\{\B}`: a member is relative to the prefix, and a fully
+			 * qualified name is php's error, named whole */
+			rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,&zWant[sizeof(", expecting ")-1]);
+			GenStateSkipToGroupEnd(&(*pGen));
+			break;
+		}
 		pLast = GenStateCollectNsPath(pGen,&sPath);
 		if( pLast == 0 ){
 			/* No member name: `use A\{};` or a stray token.  Report once, then
