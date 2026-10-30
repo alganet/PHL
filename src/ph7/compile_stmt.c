@@ -2417,6 +2417,32 @@ static int GenStateForeachListValueOwed(ph7_gen_state *pGen,SyToken *pFrom,SyTok
 	if( pClose <= pFrom || (pClose->nType & (PH7_TK_CSB|PH7_TK_RPAREN)) == 0 || (pClose[-1].nType & PH7_TK_ARRAY_OP) == 0 ){
 		return 0;
 	}
+	{
+		/* `as [ "k" => $v => ]`: the element already had its key, so its second
+		 * `=>` is the token php refuses, wanting the closer */
+		SyToken *p, *pSecond = 0;
+		sxi32 nDepth = 0, nArrow = 0;
+		for( p = pFrom ; p < pClose ; p++ ){
+			if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+				nDepth++;
+			}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				nDepth--;
+			}else if( nDepth == 0 && (p->nType & PH7_TK_COMMA) ){
+				nArrow = 0;
+				pSecond = 0;
+			}else if( nDepth == 0 && (p->nType & PH7_TK_ARRAY_OP) && ++nArrow == 2 ){
+				pSecond = p;
+			}
+		}
+		if( pSecond && pSecond > pFrom && (pSecond[-1].nType & PH7_TK_ARRAY_OP) == 0 ){
+			*pRc = PH7_GenProbeListElements(pGen,pFrom,pSecond,
+				PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser);
+			if( *pRc == SXRET_OK ){
+				*pRc = PH7_GenSyntaxError(pGen,pSecond,zCloser);
+			}
+			return 1;
+		}
+	}
 	*pRc = PH7_GenProbeListElements(pGen,pFrom,pClose,
 		PH7_PROBE_SPLIT_COMMA|PH7_PROBE_SPLIT_ARROW|PH7_PROBE_TARGETS,zCloser);
 	if( *pRc == SXRET_OK ){
