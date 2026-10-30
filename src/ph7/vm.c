@@ -5975,6 +5975,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 				pAttr->nIdx = SXU32_HIGH;
 				pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
 			}
+			pClass->iFlags &= ~PH7_CLASS_CONSTS_DONE;
 		}
 		SyHashResetLoopCursor(&pVm->hClass);
 		while( (pEntry = SyHashGetNextEntry(&pVm->hClass)) != 0 ){

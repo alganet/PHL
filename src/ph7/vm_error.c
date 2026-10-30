@@ -4075,7 +4075,56 @@ PH7_PRIVATE int PH7_VmClassResolving(ph7_class *pClass)
 	for( pScan = pClass ; pScan ; pScan = pScan->pBase ){
 		pScan->iFlags |= PH7_CLASS_RESOLVED;
 	}
-	return VmClassStaticDeferPending(pClass);
+	return (pClass->iFlags & PH7_CLASS_CONSTS_DONE) == 0 || VmClassStaticDeferPending(pClass);
+}
+/*
+ * The constant half of php's class resolution: zend_update_class_constants
+ * evaluates EVERY class constant the first time the class resolves -- the base's
+ * first, then the class's own table, inherited entries included -- so a broken
+ * initializer (`const C = UNDEF;`, an enum case used as an array key) raises at
+ * `new C` or at the first static-property access, not only where C::C is read.
+ * A chain that evaluated whole is marked PH7_CLASS_CONSTS_DONE; a failure leaves
+ * the mark clear and the next resolution raises again, as php's does.
+ */
+static sxi32 VmEvalClassConstants(ph7_vm *pVm,ph7_class *pClass)
+{
+	SySet aPend; /* ph7_class_attr * , declaration order */
+	ph7_class_attr **apPend;
+	SyHashEntry *pEntry;
+	sxu32 n;
+	sxi32 rc = SXRET_OK;
+	if( pClass->iFlags & PH7_CLASS_CONSTS_DONE ){
+		return SXRET_OK;
+	}
+	if( pClass->pBase ){
+		rc = VmEvalClassConstants(&(*pVm),pClass->pBase);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
+	SySetInit(&aPend,&pVm->sAllocator,sizeof(ph7_class_attr *));
+	SyHashResetLoopCursor(&pClass->hConst);
+	while( (pEntry = SyHashGetNextEntry(&pClass->hConst)) != 0 ){
+		ph7_class_attr *pAttr = (ph7_class_attr *)pEntry->pUserData;
+		if( pAttr->nIdx == SXU32_HIGH && pAttr->pNativeValue == 0
+		 && (pAttr->iFlags & (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_ENUMCASE)) == PH7_CLASS_ATTR_CONSTANT
+		 && SySetUsed(&pAttr->aByteCode) > 0 ){
+			SySetPut(&aPend,(const void *)&pAttr);
+		}
+	}
+	/* collected first: an initializer can run code that touches the table */
+	apPend = (ph7_class_attr **)SySetBasePtr(&aPend);
+	for( n = 0 ; n < SySetUsed(&aPend) ; ++n ){
+		rc = VmClassConstEvalOnDemand(&(*pVm),pClass,apPend[n]);
+		if( rc != SXRET_OK ){
+			break;
+		}
+	}
+	SySetRelease(&aPend);
+	if( rc == SXRET_OK ){
+		pClass->iFlags |= PH7_CLASS_CONSTS_DONE;
+	}
+	return rc;
 }
 PH7_PRIVATE int VmClassStaticDeferPending(ph7_class *pClass)
 {
@@ -4355,7 +4404,11 @@ PH7_PRIVATE void PH7_VmResolvedDefault(ph7_vm *pVm,ph7_class *pClass,ph7_class_a
 PH7_PRIVATE sxi32 PH7_VmMaterializeClassStatics(ph7_vm *pVm,ph7_class *pClass)
 {
 	int bLeft = 0;
-	sxi32 rc = VmCheckInstanceDefaults(&(*pVm),pClass);
+	sxi32 rc = VmEvalClassConstants(&(*pVm),pClass);
+	if( rc != SXRET_OK || !VmClassStaticDeferPending(pClass) ){
+		return rc;   /* the static table was whole already */
+	}
+	rc = VmCheckInstanceDefaults(&(*pVm),pClass);
 	if( rc == SXRET_OK ){
 		rc = VmEvalDeferredStaticDefaults(&(*pVm),pClass,&bLeft);
 	}

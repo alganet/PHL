@@ -2993,6 +2993,10 @@ struct ph7_class
                                          * asked for -- PH7_VmMaterializeClassStatics). Before
                                          * that, Reflection's export prints an unfolded default as
                                          * its EXPRESSION (`= K`), after it as the value. */
+#define PH7_CLASS_CONSTS_DONE  0x8000000 /* Every class constant of this class (its base's included)
+                                         * has been evaluated: the first resolution of the class does
+                                         * it, as zend_update_class_constants does, and a failure leaves
+                                         * the flag clear so the next resolution raises again */
 #define PH7_CLASS_NOINSTANTIATE 0x1000 /* `new C` is refused by the OBJECT-CREATION step, before the
                                      * constructor's visibility is ever consulted — php's
                                      * "Instantiation of class %s is not allowed", which its
