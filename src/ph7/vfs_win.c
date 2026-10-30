@@ -2209,4 +2209,19 @@ PH7_PRIVATE const ph7_io_stream sWinFileStream = {
 	WinFile_Sync,  /* xSeek */
 	WinFile_Stat   /* xStat */
 };
+/*
+ * The native stack the calling thread (or fiber) compiles on: the region its
+ * stack was reserved as, from its allocation base up to the address of a local
+ * here. Answers 0 when unknown.
+ */
+PH7_PRIVATE int PH7_OsStackBounds(const char **pzLow,const char **pzHigh)
+{
+	MEMORY_BASIC_INFORMATION sInfo;
+	if( VirtualQuery((LPCVOID)&sInfo,&sInfo,sizeof(sInfo)) == 0 || sInfo.AllocationBase == 0 ){
+		return 0;
+	}
+	*pzLow = (const char *)sInfo.AllocationBase;
+	*pzHigh = (const char *)&sInfo;
+	return 1;
+}
 #endif /* __WINNT__ */

@@ -6542,6 +6542,9 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 	 ph7_expr_node *pUnOuter = 0;
 	 sxi32 iCur;
 	 sxi32 rc;
+	 if( PH7_GenStackExhausted(pGen,0) ){
+		 return SXERR_ABORT;
+	 }
 	 if( nToken <= 0 || (nToken == 1 && apNode[0]->xCode) ){
 		 /* TICKET 1433-17: self evaluating node */
 		 return SXRET_OK;

@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <sys/ipc.h>
@@ -1069,4 +1070,25 @@ PH7_PRIVATE const ph7_io_stream sUnixFileStream = {
 	UnixFile_Sync,  /* xSeek */
 	UnixFile_Stat   /* xStat */
 };
+/*
+ * The native stack the calling thread compiles on, as far as the process can
+ * know it: from the address of a local here down by the stack's resource limit
+ * (the main thread's; a thread or a coroutine stack lies elsewhere, and the
+ * caller checks it is inside before trusting it). Answers 0 when unknown.
+ */
+PH7_PRIVATE int PH7_OsStackBounds(const char **pzLow,const char **pzHigh)
+{
+	struct rlimit sLimit;
+	const char *zHere = (const char *)__builtin_frame_address(0);
+	rlim_t nSize = 8u << 20;
+	if( getrlimit(RLIMIT_STACK,&sLimit) == 0 && sLimit.rlim_cur != RLIM_INFINITY && sLimit.rlim_cur > 0 ){
+		nSize = sLimit.rlim_cur;
+	}
+	if( (rlim_t)(zHere - (const char *)0) <= nSize ){
+		return 0;
+	}
+	*pzHigh = zHere;
+	*pzLow = zHere - nSize;
+	return 1;
+}
 #endif /* __UNIXES__ */

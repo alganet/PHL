@@ -2110,6 +2110,53 @@ static sxi32 GenStateNewOperandScreen(ph7_gen_state *pGen,sxu32 nFirst,SyToken *
 	}
 	return SXRET_OK;
 }
+/*
+ * Has the compile recursed so deep that the native stack is nearly gone? php's
+ * parser keeps a stack of its own, and a source nested past it is its "memory
+ * exhausted" parse error -- or, where only its compiler recurses (a long chain
+ * of a left-associative operator), its "Maximum call stack size" fatal. PHL's
+ * parser and compiler recurse on the C stack instead, and one nested deep enough
+ * crashed. Asked at the recursive steps; once it said so (bStackOut) every one
+ * answers yes, and the compile unwinds. A thread or a coroutine stack outside
+ * the one the first compile found is not judged.
+ */
+PH7_PRIVATE int PH7_GenStackExhausted(ph7_gen_state *pGen,int bCompiling)
+{
+#if defined(__GNUC__)
+	/* the FRAME's address: a local's or a parameter's is not on this stack at all
+	 * under AddressSanitizer's fake stack, and the guard then never judged */
+	const char *zHere = (const char *)__builtin_frame_address(0);
+#else
+	const char *zHere = (const char *)&pGen;
+#endif
+	sxu32 nLine = 0;
+	if( pGen->bStackOut ){
+		return 1;
+	}
+	if( pGen->zStackLow == 0 || zHere >= pGen->zStackFloor || zHere < pGen->zStackLow ){
+		return 0;
+	}
+	pGen->bStackOut = 1;
+	if( pGen->pTokenSet && SySetUsed(pGen->pTokenSet) > 0 ){
+		/* the token being read, which a sub-slice's end may already have passed */
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		SyToken *pLast = &pBase[SySetUsed(pGen->pTokenSet) - 1];
+		SyToken *pAt = pGen->pIn;
+		if( pAt == 0 || pAt < pBase || pAt > pLast ){
+			pAt = pLast;
+		}
+		nLine = pAt->nLine;
+	}
+	if( bCompiling ){
+		PH7_GenCompileError(pGen,E_ERROR,nLine,
+			"Maximum call stack size of %u bytes (zend.max_allowed_stack_size - zend.reserved_stack_size)"
+			" reached during compilation. Try splitting expression",
+			(sxu32)(pGen->zStackHigh - pGen->zStackLow) - (48u << 10));
+	}else{
+		PH7_GenCompileError(pGen,E_PARSE,nLine,"memory exhausted");
+	}
+	return 1;
+}
 static sxi32 GenStateEmitExprCode(
 	ph7_gen_state *pGen,  /* Code generator state */
 	ph7_expr_node *pNode, /* Root of the expression tree */
@@ -2123,6 +2170,10 @@ static sxi32 GenStateEmitExprCode(
 	void *p3  = 0;
 	sxi32 iVmOp;
 	sxi32 rc;
+	if( PH7_GenStackExhausted(pGen,pNode && pNode->pOp && pNode->pLeft && pNode->pRight
+	   && pNode->pOp->iAssoc == 0x01 /* parse.c's EXPR_OP_ASSOC_LEFT */) ){
+		return SXERR_ABORT;
+	}
 	int bIsChainOp = 0; /* Set below once we know pNode->pOp */
 	int bFcc = 0;       /* First-class callable `f(...)`: emit OP_LOAD_FCC, not OP_CALL */
 	int bFccInstance = 0; /* a first-class callable of an instance method: `$o->m(...)` */
@@ -4541,6 +4592,9 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 	sxi32 iNest;
 	sxi32 rc;
 	sxu32 nNullsafeBase;
+	if( PH7_GenStackExhausted(pGen,0) ){
+		return SXERR_ABORT;
+	}
 	/* Initialize worker variables */
 	nExpr = 0;
 	pRoot = 0;
@@ -8101,6 +8155,15 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	/* Each compiled file has its own strict_types scope. Save the outer
 	 * file's flags so include/require restore them on return. */
 	pCodeGen = &pVm->sCodeGen;
+#if defined(__UNIXES__) || defined(__WINNT__)
+	if( pCodeGen->zStackLow == 0 && PH7_OsStackBounds(&pCodeGen->zStackLow,&pCodeGen->zStackHigh)
+	 && pCodeGen->zStackHigh - pCodeGen->zStackLow > (512 << 10) ){
+		/* what the refusal leaves for itself: the message and the unwinding */
+		pCodeGen->zStackFloor = pCodeGen->zStackLow + (192 << 10);
+	}else if( pCodeGen->zStackFloor == 0 ){
+		pCodeGen->zStackLow = 0;
+	}
+#endif
 	/* aPhpToken below is a LOCAL token set: once it is released at `cleanup`, any
 	 * pGen->pIn/pEnd still pointing into it DANGLE. PH7_VmEmitInstr reads pIn to stamp
 	 * each instruction's source line, and instructions are still emitted after this

@@ -1308,6 +1308,10 @@ struct ph7_gen_state
 	                      * uncaught). A refusal of E_ERROR severity still prints at once. */
 	SyToken *pArrayProbe; /* The `[` of the short array literal being read for its syntax
 	                      * alone, ahead of a crossed bracket inside it (0: none). */
+	const char *zStackLow;   /* The native stack the compiler recurses on, as the first compile */
+	const char *zStackHigh;  /* found it (zStackLow 0: unknown)... */
+	const char *zStackFloor; /* ...and the floor below which it recurses no deeper, refusing */
+	int bStackOut;       /* ...which it has done: everything unwinds now */
 	int nParseOnly;      /* > 0 while an operand php PARSES but never compiles is read (a
 	                      * `break`/`continue` level): only its parse errors are php's, so
 	                      * every other diagnostic the generator would raise is dropped. */
@@ -8170,6 +8174,8 @@ struct ph7_params_shape {
 	SyString sName; /* ...its name (the list's own tokens) */
 };
 PH7_PRIVATE int GenStateParamsShape(ph7_gen_state *pGen,SyToken *pListEnd,ph7_params_shape *pShape);
+PH7_PRIVATE int PH7_OsStackBounds(const char **pzLow,const char **pzHigh);
+PH7_PRIVATE int PH7_GenStackExhausted(ph7_gen_state *pGen,int bCompiling);
 PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE int PH7_TokIsFqScopeWord(const SyToken *pSep,const SyToken *pEnd);
 PH7_PRIVATE int PH7_TokIsEnumKeyword(const SyToken *pTok,const SyToken *pEnd);
