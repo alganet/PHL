@@ -3656,7 +3656,10 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 	/* What the run modifies. A '$' -- or a TYPE followed by one -- is a property;
 	 * the three keywords are each their own declaration. */
 	if( (pGen->pIn->nType & PH7_TK_DOLLAR)
-	 || GenStateLooksLikeTypedProperty(pGen->pIn,pGen->pEnd) ){
+	 || ( GenStateLooksLikeTypedProperty(pGen->pIn,pGen->pEnd)
+	   && !( !sMods.bAny && (pGen->pIn->nType & PH7_TK_KEYWORD)
+	      && SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_CASE ) ) ){
+		/* (`case $x` is a case with no name, not a property typed `case`) */
 		iKind = GEN_MEMBER_PROP;
 		if( !sMods.bAny ){
 			/* A property takes at least one modifier in php's grammar (`var` is
@@ -3678,9 +3681,51 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 			iKind = GEN_MEMBER_VAR;
 		}else if( nKw == PH7_TKWRD_CASE && !sMods.bAny ){
 			/* php's grammar takes an enum case in ANY class body; its compile is
-			 * what refuses one outside an enum (whose loop consumes its own). */
+			 * what refuses one outside an enum (whose loop consumes its own). The
+			 * refusal is held, as compile fatals are: php parsed the case -- `case
+			 * NAME [= expr];`, any word a name -- and the rest of the file first, so
+			 * a syntax error anywhere after is its answer. */
+			SyToken *pName = &pGen->pIn[1];
+			SyToken *p;
 			rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Case can only be used in enums");
-			return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			if( pName >= pGen->pEnd || (pName->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+				rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pName),0);
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			p = &pName[1];
+			if( p < pGen->pEnd && (p->nType & PH7_TK_EQUAL) ){
+				SyToken *pSemi;
+				sxi32 iDepth = 0;
+				for( pSemi = &p[1] ; pSemi < pGen->pEnd ; pSemi++ ){
+					if( pSemi->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+						iDepth++;
+					}else if( pSemi->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+						iDepth--;
+					}else if( iDepth == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+						break;
+					}
+				}
+				if( pSemi == &p[1] ){
+					rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pSemi),0);
+					return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+				if( GenStateSpanParseFails(&(*pGen),&p[1],pSemi,"\";\"") ){
+					return SXERR_SYNTAX;
+				}
+				p = pSemi;
+			}
+			if( p >= pGen->pEnd || (p->nType & PH7_TK_SEMI) == 0 ){
+				rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,p),"\";\"");
+				return (rc == SXERR_ABORT) ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			pGen->pIn = p;   /* the body loop takes the `;` */
+			return SXRET_OK;
 		}else{
 			rc = sMods.bAny ? GenStateMemberWantsVariable(pGen,sMods.pStart,pGen->pIn)
 				: GenStateBodySyntaxError(pGen,pGen->pIn,"\"function\"");
