@@ -6435,11 +6435,15 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 			"strict_types declaration must not use block mode");
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
-		if( pGen->bFatalHeld && !(pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON)) ){
+		if( pGen->bFatalHeld ){
 			/* php compiles the declare after the whole file parsed: its body,
-			 * read on as the next statement, may hold the file's syntax error
-			 * (not the `:` form, whose body this does not read) */
+			 * read on as the next statement, may hold the file's syntax error */
 			pGen->bFatalArmed = 1;
+			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_COLON) ){
+				/* the `:` form's body, down to its `enddeclare` */
+				rc = PH7_CompileBlock(&(*pGen),PH7_TKWRD_ENDDEC);
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			if( bStmtForm ){
 				/* ...as the declare's own statement, as the other directives'
 				 * is below: `declare(strict_types=1) public;` is the `public`
