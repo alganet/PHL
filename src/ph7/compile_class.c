@@ -1173,8 +1173,9 @@ static sxi32 GenStateCompileClassConstant(ph7_gen_state *pGen,sxi32 iProtection,
 		}else if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}else if( rc != SXRET_OK ){
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-				"Invalid type for class constant inside class '%z'",&pClass->sDisp);
+			/* a word the type cannot take (`const ? = 1`, `const ?| X`): php's
+			 * parse error at it */
+			rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),0);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
