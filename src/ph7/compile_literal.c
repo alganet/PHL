@@ -2344,7 +2344,8 @@ static sxi32 GenStateListNodeValidator(ph7_gen_state *pGen,ph7_expr_node *pRoot)
 	}
 	if( pRoot->pOp ){
 		if( pRoot->pOp->iOp != EXPR_OP_SUBSCRIPT /* $a[] */ && pRoot->pOp->iOp != EXPR_OP_ARROW /* -> */
-			&& pRoot->pOp->iOp != EXPR_OP_DC /* :: */ ){
+			&& (pRoot->pOp->iOp != EXPR_OP_DC /* C::$s, but not C::K or $a::class */
+			 || PH7_ExprNodeIsClassConst(pRoot)) ){
 				/* Unexpected expression */
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pRoot->pStart? pRoot->pStart->nLine : 0,
 					"Assignments can only happen to writable values");
