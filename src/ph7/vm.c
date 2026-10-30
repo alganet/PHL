@@ -3140,7 +3140,22 @@ static sxi32 VmMountUserClassAttrs(
 					/* Typed class constant (PHP 8.3): enforce the computed value
 					 * against the declared type. A mismatch is a non-catchable
 					 * fatal, raised here at definition time (matching PHP). */
-					sxi32 rcType = VmEnforceConstantType(&(*pVm),pClass,pAttr,pMemObj,0 /* at the declaration */);
+					sxi32 rcType;
+					if( pAttr->iFlags & PH7_CLASS_ATTR_TYPE_LAZY ){
+						/* php did not fold it: a mismatch is the first READ's TypeError,
+						 * so the slot is given back and the on-demand path re-runs it */
+						SyBlob sMsg;
+						int bRefused;
+						SyBlobInit(&sMsg,&pVm->sAllocator);
+						bRefused = VmConstantTypeRefusal(&(*pVm),pClass,pAttr,pMemObj,&sMsg);
+						SyBlobRelease(&sMsg);
+						if( bRefused ){
+							PH7_MemObjRelease(pMemObj);
+							VmMemPoolFreeSlot(&pVm->aMemObj,pMemObj->nIdx);
+							continue;
+						}
+					}
+					rcType = VmEnforceConstantType(&(*pVm),pClass,pAttr,pMemObj,0 /* at the declaration */);
 					if( rcType != SXRET_OK ){
 						return rcType;
 					}

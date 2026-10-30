@@ -1301,6 +1301,10 @@ loop:
 				goto Synchronize;
 			}
 			SyBlobRelease(&sMsg);
+		}else{
+			/* `const int X = self::Y;` with Y further down: php could not fold it,
+			 * so it judges the type at the first read (a TypeError there) */
+			pCons->iFlags |= PH7_CLASS_ATTR_TYPE_LAZY;
 		}
 		PH7_MemObjRelease(&sVal);
 	}

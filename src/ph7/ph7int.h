@@ -3190,6 +3190,9 @@ struct ph7_class_attr
  * predicate and the teardown paths deregister on it, so the two must never
  * disagree.
  */
+#define PH7_CLASS_ATTR_TYPE_LAZY   0x40000000 /* A TYPED constant whose initializer php's compiler could not
+                                           * fold: its type is judged when it is first READ, a TypeError
+                                           * there -- never the declaration-time fatal */
 #define PH7_ATTR_STORE_FILTERED(pAttr) \
 	(((pAttr)->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_NATIVE_SET \
 	                     |PH7_CLASS_ATTR_NATIVE_NOWRITE)) != 0)
