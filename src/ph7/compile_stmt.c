@@ -1183,6 +1183,15 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 			 && !GenStateTokIsText(&pStop[-1],"?->",3)
 			 && !GenStateTokIsText(&pStop[-1],"::",2) ){
 				break;
+			}else if( (pStop[-1].nType & PH7_TK_DOLLAR) == 0 && &pStop[-2] > pOpen
+			 && ( (pStop[-2].nType & PH7_TK_NUM)
+			   || ( (GenStateTokIsText(&pStop[-2],"++",2) || GenStateTokIsText(&pStop[-2],"--",2))
+			     && !GenStateOperatorWantsOperand(&pStop[-2]) ) ) ){
+				/* `$i++ -> {`: an increment's result (or a number) has no member,
+				 * and php's parser stops on the `->` itself, wanting what the
+				 * clause takes next */
+				return PH7_GenSyntaxError(&(*pGen),&pStop[-1],nNest == 1 && iKind == PHL_HEAD_FOR
+					? (nSemi < 2 ? "\";\"" : "\")\"") : 0);
 			}
 			cOpen = '{';
 		}else if( nType & PH7_TK_RPAREN ){
@@ -1365,6 +1374,35 @@ static sxi32 GenStateUnclosedHead(ph7_gen_state *pGen,SyToken *pOpen,sxi32 iKind
 		}
 	}else if( iKind == PHL_HEAD_FOR ){
 		zExpect = nSemi < 2 ? "\";\"" : "\")\"";
+		if( nNest == 1 ){
+			/* php's parser was reading one expression of a clause when it met
+			 * pStop: a token that expression cannot take is its answer first
+			 * (`$i++ = {` names the `=`), and one still owed after a comma is
+			 * pStop wanting nothing */
+			SyToken *pSeg = pStop;
+			sxi32 iDepth = 0;
+			while( pSeg > &pOpen[1] ){
+				SyToken *pPrev = &pSeg[-1];
+				if( pPrev->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+					iDepth++;
+				}else if( pPrev->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+					iDepth--;
+				}else if( iDepth == 0 && (pPrev->nType & (PH7_TK_SEMI|PH7_TK_COMMA)) ){
+					break;
+				}
+				pSeg--;
+			}
+			if( pSeg == pStop ){
+				if( pSeg > &pOpen[1] && (pSeg[-1].nType & PH7_TK_COMMA) ){
+					return PH7_GenSyntaxError(&(*pGen),pStop,0);
+				}
+			}else{
+				rc = PH7_GenProbeExprSyntax(&(*pGen),pSeg,pStop,zExpect);
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+				}
+			}
+		}
 	}else if( iKind == PHL_HEAD_FOREACH ){
 		if( bAs && !(pStop[-1].nType & PH7_TK_ARRAY_OP)
 		 && !((pStop[-1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pStop[-1].pUserData) == PH7_TKWRD_AS) ){
