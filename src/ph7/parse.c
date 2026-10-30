@@ -5647,6 +5647,14 @@ static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7
 				&& apNode[iNode]->xCode == PH7_CompileLiteral
 				&& apNode[iNode+1]
 				&& (apNode[iNode+1]->pStart->nType & PH7_TK_COLON) ){
+				SyToken *pLabel = apNode[iNode]->pStart;
+				if( pGen->pTokenSet && pLabel > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && PH7_ExprTokenInStream(pGen,pLabel) == pLabel && (pLabel[-1].nType & PH7_TK_ELLIPSIS) ){
+					/* `f(... b : 2)`: a spread's operand is no label -- the `b` is a
+					 * constant and its `:` is php's error, wanting the list's `)` */
+					rc = PH7_GenSyntaxError(&(*pGen),apNode[iNode+1]->pStart,"\")\"");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				/* Named argument detected: save the name and drop the label and
 				 * colon nodes from the working copy. Dropping is all a fold ever
 				 * does now -- the extraction set frees them (PH7_ExprFreeTree). */
