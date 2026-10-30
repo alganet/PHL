@@ -1093,6 +1093,15 @@ static int RangeEndpointZpp(ph7_context *pCtx,ph7_value *pIn,int iArg,const char
 {
 	SXUNUSED(pbNullCoerced); /* php coerces null to 0 with a deprecation; PHL rejects it */
 	*pRc = PH7_OK;
+	if( (pIn->iFlags & MEMOBJ_OBJ) && !PH7_MemObjIsNotStringable(pIn) ){
+		/* weak mode: a Stringable object is the union's string (`range(1, $s)`) */
+		sxi32 rcS = PH7_MemObjToStringUV(pIn);
+		if( rcS != SXRET_OK ){
+			*pRc = rcS;
+			return FALSE;
+		}
+		return TRUE;
+	}
 	if( pIn->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ|MEMOBJ_RES) ){
 		char zType[80];
 		*pRc = PH7_VmThrowException(pCtx,"TypeError",
