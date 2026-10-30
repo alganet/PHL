@@ -4745,9 +4745,12 @@ Declarator:
 		}
 		goto Synchronize;
 	}
-	if( GenStateStaticNameTaken(&pFunc->aStatic,sizeof(ph7_vm_func_static_var),pName) ){
+	if( GenStateStaticNameTaken(&pFunc->aStatic,sizeof(ph7_vm_func_static_var),pName)
+	 || ( (pFunc->iFlags & VM_FUNC_ARROW) == 0
+	   && GenStateStaticNameTaken(&pFunc->aClosureEnv,sizeof(ph7_vm_func_closure_env),pName) ) ){
 		/* `static $s; ... static $s;` in one body: php's compile fatal at the second
-		 * (the declarator is still read: a syntax error in it is php's answer) */
+		 * (the declarator is still read: a syntax error in it is php's answer) -- and
+		 * a closure's `use ($s)` already declared it, the same way */
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
 			"Duplicate declaration of static variable $%z",pName);
 		if( rc == SXERR_ABORT ){
