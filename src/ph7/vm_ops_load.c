@@ -713,7 +713,10 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				}
 				pMeth = PH7_ClassExtractMethod(pInst->pClass,
 					"offsetSet",sizeof("offsetSet")-1);
-				/* Pop container; pTos now points to the value */
+				/* Pop container; pTos now points to the value. The slot may have held
+				 * the object's LAST reference -- a temporary offsetGet() answered, as in
+				 * `$o[0]['k'] = v` over a proxy -- so the call keeps one of its own. */
+				pInst->iRef++;
 				VmPopOperand(&pTos,1);
 				if( pKey == 0 ){
 					PH7_MemObjInit(&(*pVm),&sNullKey);
@@ -725,6 +728,7 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				if( pMeth ){
 					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,0,2,apArg);
 				}
+				PH7_ClassInstanceUnref(pInst);
 				if( pKey ){
 					PH7_MemObjRelease(pKey);
 				}else{
