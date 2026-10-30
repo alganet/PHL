@@ -7783,6 +7783,17 @@ static SyToken * GenStateCaseListCutOf(SyToken *pIn,SyToken *pEnd)
 	}
 	return 0;
 }
+/*
+ * php 8.5 deprecates the `;` a case or default label still takes in place of
+ * its `:`, said when the switch compiles, at the label's expression (the
+ * `default` keyword's line for a default).
+ */
+static sxi32 GenStateCaseSemicolonDeprecated(ph7_gen_state *pGen,sxu32 nLine)
+{
+	sxi32 rc = PH7_GenCompileError(&(*pGen),8192 /* E_DEPRECATED */,nLine,
+		"Case statements followed by a semicolon (;) are deprecated, use a colon (:) instead");
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
 static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 {
 	sxi32 rc = SXRET_OK;
@@ -8223,6 +8234,12 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 					return SXERR_ABORT;
 				}
 			}
+			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+				rc = GenStateCaseSemicolonDeprecated(&(*pGen),pGen->pIn->nLine);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}
 			/* Compile the default block */
 			rc = GenStateCompileSwitchBlock(pGen,&pSwitch->nDefault);
 			if( rc == SXERR_ABORT){
@@ -8230,14 +8247,22 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 			}
 		}else if( nKwrd == PH7_TKWRD_CASE ){
 			ph7_case_expr sCase;
+			sxu32 nExprLine;
 			/* Standard case block */
 			pGen->pIn++; /* Jump the 'case' keyword */
+			nExprLine = pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : 0;
 			/* initialize the structure */
 			SySetInit(&sCase.aByteCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
 			/* Compile the case expression */
 			rc = GenStateCompileCaseExpr(pGen,&sCase);
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
+			}
+			if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+				rc = GenStateCaseSemicolonDeprecated(&(*pGen),nExprLine ? nExprLine : pGen->pIn->nLine);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
 			}
 			/* Compile the case block */
 			rc = GenStateCompileSwitchBlock(pGen,&sCase.nStart);
