@@ -3200,6 +3200,23 @@ SkipToStringType:
 		}
 		return SXRET_OK;
 	}
+	if( pClass->iFlags & PH7_CLASS_ENUM ){
+		/* An enum's own cases() -- and a backed one's from() and tryFrom() -- are
+		 * php's, declared before the body: one the body writes is a redeclaration,
+		 * named in lower case on the enum's line (a trait's is not refused) */
+		static const char *azOwn[] = { "cases", "from", "tryfrom" };
+		sxu32 k;
+		for( k = 0 ; k < (pClass->nEnumBacking ? 3u : 1u) ; k++ ){
+			if( pName->nByte == SyStrlen(azOwn[k]) && SyStrnicmp(pName->zString,azOwn[k],pName->nByte) == 0 ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+					"Cannot redeclare %z::%s()",&pClass->sDisp,azOwn[k]);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				return SXRET_OK;
+			}
+		}
+	}
 	/* The magic-method rule this declaration broke (decided above, with the
 	 * signature in hand). It is raised HERE because php raises it last of the
 	 * declaration's fatals: a redeclaration, an abstract method in a class that
@@ -6673,7 +6690,7 @@ static sxi32 GenStateCompileEnumMethods(ph7_gen_state *pGen,ph7_class *pClass)
  */
 static const char *azEnumBannedMagic[] = {
 	"__construct","__destruct","__clone","__get","__set","__isset","__unset",
-	"__toString","__sleep","__wakeup","__serialize","__unserialize","__set_state"
+	"__toString","__debugInfo","__sleep","__wakeup","__serialize","__unserialize","__set_state"
 };
 /*
  * Enum post-body validation + synthesis: reject declared properties (including
