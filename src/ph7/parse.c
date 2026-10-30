@@ -4694,6 +4694,22 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 * or, right after a member operator (`$a->(...)`), the `(` standing
 			 * where the member's name belongs */
 			if( (pCur[-1].nType & PH7_TK_LPAREN) && pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+			 && (pCur[-2].nType & PH7_TK_COLON) && pSeen && ExprColonIsStray(pGen,&pCur[-2]) ){
+				/* ...unless a stray `:` of this expression's own opened the group
+				 * (`echo 1 : (...)`), which php's parser met first (a `case`'s colon
+				 * stands before the expression) */
+				ph7_expr_node **apSeenN = (ph7_expr_node **)SySetBasePtr(pSeen);
+				sxu32 k;
+				for( k = 0 ; k < SySetUsed(pSeen) ; ++k ){
+					if( apSeenN[k] && apSeenN[k]->pStart == &pCur[-2] ){
+						const char *zTail = ExprArgumentTail(pGen,&pCur[-2]);
+						rc = PH7_GenSyntaxError(pGen,&pCur[-2],zTail ? zTail : ExprStrayCloser(pGen));
+						SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+			}
+			if( (pCur[-1].nType & PH7_TK_LPAREN) && pCur - 1 > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			 && (pCur[-2].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pCur[-2]) ){
 				rc = PH7_GenSyntaxError(pGen,&pCur[-1],pCur[-2].sData.zString[0] == ':' ? 0
 					: "identifier or variable or \"{\" or \"$\"");
