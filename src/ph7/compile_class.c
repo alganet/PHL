@@ -10,6 +10,7 @@
  * compilers that precede them in this file). */
 static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKind,sxi32 *pRc);
 static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind);
+static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
 /*
  * Section:
  *    Class/OO compilation: classes, interfaces, traits, enums, anonymous
@@ -5462,6 +5463,26 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	 * none of them, so `interface B extends A { public function f(): int; }` over
 	 * `A::f(): string` compiled in silence. */
 	if( pGen->nErr == nErrEntry ){
+		/* `interface B extends A, A`: one parent named twice */
+		ph7_class **apExtra = (ph7_class **)SySetBasePtr(&aExtraParents);
+		sxu32 nX,nY;
+		for( nX = 0 ; nX < SySetUsed(&aExtraParents) ; ++nX ){
+			int bTwice = apExtra[nX] == pBase;
+			for( nY = 0 ; nY < nX && !bTwice ; ++nY ){
+				bTwice = apExtra[nY] == apExtra[nX];
+			}
+			if( bTwice ){
+				if( GenStateInterfaceTwice(&(*pGen),pClass,apExtra[nX]) == SXERR_ABORT ){
+					SySetRelease(&aOvMeth);
+					SySetRelease(&aOvProp);
+					SySetRelease(&aExtraParents);
+					return SXERR_ABORT;
+				}
+				break;
+			}
+		}
+	}
+	if( pGen->nErr == nErrEntry ){
 		if( pBase && PH7_ClassInterfaceCheckRedeclare(&(*pGen),pClass,pBase) == SXERR_ABORT ){
 			SySetRelease(&aOvMeth);
 			SySetRelease(&aOvProp);
@@ -6462,6 +6483,27 @@ static int GenStateInterfaceIsThrowable(ph7_class *pInterface)
 {
 	return GenStateInterfaceIsThrowableAt(pInterface,0);
 }
+/* Is pInterface BackedEnum, or an interface extending it? */
+static int GenStateInterfaceIsBackedEnum(ph7_class *pInterface,int iDepth)
+{
+	ph7_class **apParent;
+	sxu32 n;
+	while( pInterface && iDepth <= PH7_THROWABLE_WALK_MAX_DEPTH ){
+		if( pInterface->sName.nByte == sizeof("BackedEnum")-1 &&
+			SyMemcmp(pInterface->sName.zString,"BackedEnum",sizeof("BackedEnum")-1) == 0 ){
+			return TRUE;
+		}
+		apParent = (ph7_class **)SySetBasePtr(&pInterface->aInterface);
+		for( n = 0 ; n < SySetUsed(&pInterface->aInterface) ; ++n ){
+			if( GenStateInterfaceIsBackedEnum(apParent[n],iDepth+1) ){
+				return TRUE;
+			}
+		}
+		pInterface = pInterface->pBase;
+		iDepth++;
+	}
+	return FALSE;
+}
 /*
  * Return TRUE if pBase is (or transitively extends) the Exception or Error
  * base class. Used to enforce that user classes can only acquire Throwable
@@ -7209,6 +7251,20 @@ static sxi32 GenStateEmitDeferredClass(ph7_gen_state *pGen,sxi32 iFlags,int bAno
 	/* Skip the declaration: the statement cursor lands past its '}' */
 	pGen->pIn = &pBodyEnd[1];
 	return SXRET_OK;
+}
+/*
+ * php's "X cannot implement previously implemented interface I": a class, an
+ * enum or an interface naming one interface twice among those it implements
+ * or extends. Answers SXERR_ABORT, or SXERR_SYNTAX once said.
+ */
+static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface)
+{
+	sxi32 rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+		"%s %z cannot implement previously implemented interface %z",
+		(pClass->iFlags & PH7_CLASS_INTERFACE) ? "Interface"
+		: (pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Class",
+		&pClass->sDisp,&pIface->sDisp);
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
 /*
  * A class constant overriding one of an interface it implements: php refuses
@@ -9048,6 +9104,43 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		}
 		apInterface = (ph7_class **)SySetBasePtr(&aInterfaces);
 		for( n = 0 ; n < SySetUsed(&aInterfaces) ; n++ ){
+			/* `implements A, A` -- or, for an enum, the UnitEnum (and a backed one's
+			 * BackedEnum) it implements already */
+			sxu32 m;
+			int bTwice = 0;
+			if( pClass->iFlags & PH7_CLASS_ENUM ){
+				const SyString *pIN = &apInterface[n]->sName;
+				bTwice = (pIN->nByte == sizeof("UnitEnum")-1 && SyStrnicmp(pIN->zString,"UnitEnum",pIN->nByte) == 0)
+					|| (pClass->nEnumBacking && pIN->nByte == sizeof("BackedEnum")-1
+					    && SyStrnicmp(pIN->zString,"BackedEnum",pIN->nByte) == 0);
+			}
+			for( m = 0 ; m < n && !bTwice ; m++ ){
+				bTwice = apInterface[m] == apInterface[n];
+			}
+			if( !bTwice && rc == SXRET_OK && (pClass->iFlags & PH7_CLASS_ENUM) && pClass->nEnumBacking == 0
+			 && GenStateInterfaceIsBackedEnum(apInterface[n],0) ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+					"Non-backed enum %z cannot implement interface BackedEnum",&pClass->sDisp);
+				if( rc == SXERR_ABORT ){
+					SySetRelease(&aOvMeth);
+					SySetRelease(&aOvProp);
+					pGen->pDeclDefer = 0;
+					pGen->pAnonDefer = 0;
+					return SXERR_ABORT;
+				}
+				rc = SXERR_SYNTAX;
+				break;
+			}
+			if( bTwice && rc == SXRET_OK ){
+				if( GenStateInterfaceTwice(&(*pGen),pClass,apInterface[n]) == SXERR_ABORT ){
+					SySetRelease(&aOvMeth);
+					SySetRelease(&aOvProp);
+					pGen->pDeclDefer = 0;
+					pGen->pAnonDefer = 0;
+					return SXERR_ABORT;
+				}
+				break;
+			}
 			/* Implements one or more interface */
 			if( rc == SXRET_OK && GenStateCheckInterfaceConsts(&(*pGen),pClass,apInterface[n]) == SXERR_ABORT ){
 				SySetRelease(&aOvMeth);
