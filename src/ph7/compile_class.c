@@ -6756,6 +6756,16 @@ Synchronize:
  */
 static sxi32 GenStateCompileEnumMethods(ph7_gen_state *pGen,ph7_class *pClass)
 {
+	/* php's own methods win over a trait's of the same name (the body's own is
+	 * refused where it is declared): a trait's cases() is dropped, not called */
+	static const char *azOwn[] = { "cases", "from", "tryFrom" };
+	sxu32 k;
+	for( k = 0 ; k < (pClass->nEnumBacking ? 3u : 1u) ; k++ ){
+		sxu32 nOwn = SyStrlen(azOwn[k]);
+		while( SyHashGet(&pClass->hMethod,(const void *)azOwn[k],nOwn) != 0 ){
+			SyHashDeleteEntry(&pClass->hMethod,(const void *)azOwn[k],nOwn,0);
+		}
+	}
 	if( PH7_InstallEnumInterfaceMethods(pGen->pVm,pClass) != SXRET_OK ){
 		PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
