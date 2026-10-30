@@ -1723,6 +1723,39 @@ static int GenAtomMaskKind(const PhlTypeAtom *pAtom)
 	if( p->nByte == 8 && SyStrnicmp(p->zString,"iterable",8) == 0 ) return GEN_ATOM_ITERABLE;
 	return GEN_ATOM_PLAIN;
 }
+/*
+ * A class atom's name as php compares it in a union: `self` and `parent` resolved in
+ * a class's own scope (a trait's and a closure's signature keep the word), `static`
+ * spelled lower case, any other name as the type reader already resolved it.
+ */
+static void GenAtomResolvedName(ph7_gen_state *pGen,const PhlTypeAtom *pA,SyBlob *pOut)
+{
+	const SyString *pName = &pA->sClass;
+	int bClosure = pGen->iSigScope == PH7_SIGSCOPE_CLOSURE;
+	ph7_class *pCur = pGen->pCurClass;
+	if( pName->nByte == 4 && SyStrnicmp(pName->zString,"self",4) == 0 ){
+		if( pCur && !bClosure && (pCur->iFlags & PH7_CLASS_TRAIT) == 0 ){
+			SyBlobAppend(pOut,pCur->sName.zString,pCur->sName.nByte);
+		}else{
+			SyBlobAppend(pOut,pName->zString,pName->nByte);
+		}
+		return;
+	}
+	if( pName->nByte == 6 && SyStrnicmp(pName->zString,"parent",6) == 0 ){
+		if( pGen->pCurBase && !bClosure && pCur && (pCur->iFlags & PH7_CLASS_TRAIT) == 0 ){
+			SyBlobAppend(pOut,pGen->pCurBase->sName.zString,pGen->pCurBase->sName.nByte);
+		}else{
+			SyBlobAppend(pOut,pName->zString,pName->nByte);
+		}
+		return;
+	}
+	if( pName->nByte == 6 && SyStrnicmp(pName->zString,"static",6) == 0 ){
+		SyBlobAppend(pOut,"static",6);
+		return;
+	}
+	/* any other name was resolved when the type was read */
+	SyBlobAppend(pOut,pName->zString,pName->nByte);
+}
 /* Emit one class-like atom: when *bExpandIterable*, `iterable` contributes only
  * its Traversable half here (the `array` half rides the built-in pass). php
  * expands it only in a COMPOUND type — a standalone `iterable`/`?iterable` keeps
@@ -2537,7 +2570,26 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					}
 				}
 				if( aAtoms[i].nType == aAtoms[j].nType ){
-					if( aAtoms[i].nType == SXU32_HIGH ){
+					if( aAtoms[i].nType == SXU32_HIGH
+					 && GenAtomMaskKind(&aAtoms[i]) == GEN_ATOM_PLAIN && GenAtomMaskKind(&aAtoms[j]) == GEN_ATOM_PLAIN ){
+						/* two class names: php compares them RESOLVED -- `self|B` in B,
+						 * `parent|PARENT`, `B|\N\B` -- and names the type that way */
+						SyBlob sI,sJ;
+						SyBlobInit(&sI,&pGen->pVm->sAllocator);
+						SyBlobInit(&sJ,&pGen->pVm->sAllocator);
+						GenAtomResolvedName(pGen,&aAtoms[i],&sI);
+						GenAtomResolvedName(pGen,&aAtoms[j],&sJ);
+						if( SyBlobLength(&sI) == SyBlobLength(&sJ)
+						 && SyMemcmpNoCase((const char *)SyBlobData(&sI),(const char *)SyBlobData(&sJ),SyBlobLength(&sI)) == 0 ){
+							PH7_GenCompileError(pGen, E_ERROR, nLine,"Duplicate type %.*s is redundant",
+								(int)SyBlobLength(&sI),(const char *)SyBlobData(&sI));
+							SyBlobRelease(&sI);
+							SyBlobRelease(&sJ);
+							return SXERR_SYNTAX;
+						}
+						SyBlobRelease(&sI);
+						SyBlobRelease(&sJ);
+					}else if( aAtoms[i].nType == SXU32_HIGH ){
 						if( aAtoms[i].sClass.nByte == aAtoms[j].sClass.nByte
 						 && SyMemcmpNoCase(aAtoms[i].sClass.zString,
 								aAtoms[j].sClass.zString,
