@@ -2714,13 +2714,58 @@ static sxi32 GenStateCompileClassMethod(
 				goto Synchronize;
 			}
 			if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_COLON) ){
+				/* Walk the return type as php's grammar reads it -- `?` and one
+				 * name, or names and `(...)` groups joined by `|`/`&` -- and stop
+				 * where it ends: a token there wants the `;` or `{`, one where a
+				 * type was still owed wants nothing listed */
+				int bNullable = 0;
+				char cJoin = 0;   /* the members' joiner: one kind per type */
 				pTok++;
-				if( pTok >= pGen->pEnd ){
-					zWant = 0;
-				}
-				while( pTok < pGen->pEnd
-				 && (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_OP|PH7_TK_LPAREN|PH7_TK_RPAREN)) ){
+				if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_OP) && pTok->sData.nByte == 1 && pTok->sData.zString[0] == '?' ){
+					bNullable = 1;
 					pTok++;
+				}
+				for(;;){
+					if( pTok < pGen->pEnd && (pTok->nType & PH7_TK_LPAREN) && !bNullable ){
+						sxi32 iDepth = 0;
+						for( ; pTok < pGen->pEnd ; pTok++ ){
+							if( pTok->nType & PH7_TK_LPAREN ){
+								iDepth++;
+							}else if( (pTok->nType & PH7_TK_RPAREN) && --iDepth == 0 ){
+								break;
+							}
+						}
+						if( pTok < pGen->pEnd ){
+							pTok++;
+						}
+					}else if( pTok < pGen->pEnd && (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP))
+					 && ((pTok->nType & PH7_TK_OP) == 0 || (pTok->nType & PH7_TK_NSSEP)) ){
+						if( pTok->nType & PH7_TK_NSSEP ){
+							pTok++;
+						}
+						if( pTok < pGen->pEnd && (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+							pTok++;
+						}
+						while( &pTok[1] < pGen->pEnd && (pTok->nType & PH7_TK_NSSEP)
+						 && (pTok[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+							pTok += 2;
+						}
+					}else{
+						zWant = 0;   /* a type was owed here */
+						break;
+					}
+					if( bNullable || pTok >= pGen->pEnd ){
+						break;
+					}
+					{
+						char cNext = (pTok->nType & PH7_TK_AMPER) ? '&'
+							: ((pTok->nType & PH7_TK_OP) && pTok->sData.nByte == 1 && pTok->sData.zString[0] == '|') ? '|' : 0;
+						if( cNext == 0 || (cJoin && cNext != cJoin) ){
+							break;   /* (`A|B &`: the other joiner ends it) */
+						}
+						cJoin = cNext;
+					}
+					pTok++;   /* `|` or `&`: another member */
 				}
 			}
 			rc = PH7_GenSyntaxError(pGen,GenStateTokenOrEnd(pGen,pTok),zWant);
