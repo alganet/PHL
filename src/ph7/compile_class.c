@@ -4361,8 +4361,10 @@ static sxi32 GenStateCheckVirtualAsym(ph7_gen_state *pGen,ph7_class *pClass,ph7_
  * a syntax error in a body is php's answer instead (PH7_GenFlushHeldFatal) */
 #define GEN_HOOK_HOLD(RC) do{ sxi32 rcHold_ = (RC); \
 	if( rcHold_ == SXERR_ABORT ){ return SXERR_ABORT; } \
-	if( !pGen->bFatalHeld ){ return SXERR_CORRUPT; } \
-	pGen->bFatalArmed = 1; }while(0)
+	if( !pGen->bFatalHeld && pGen->nParseOnly == 0 ){ return SXERR_CORRUPT; } \
+	if( pGen->bFatalHeld ){ pGen->bFatalArmed = 1; } }while(0)
+/* (a parse-only read -- a body the file ends in -- says nothing of a compile rule,
+ * and reads on for the syntax error php's parser meets first) */
 /*
  * A hook's own attributes: php compiles a hook as a METHOD, so its #[...]
  * groups are that method's -- getHook()->getAttributes() lists them, and the
