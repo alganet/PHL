@@ -7361,6 +7361,8 @@ static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,
 			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 				"Access level to %z::%z must be public (as in interface %z)",
 				&pClass->sDisp,&pIC->sName,&pOwner->sDisp);
+		}else{
+			rc = PH7_ClassConstTypeCheck(pGen,pClass,pOwner,pIC,pOwn);
 		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;

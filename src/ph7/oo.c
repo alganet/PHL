@@ -1652,7 +1652,7 @@ static void OvRecordOblige(ph7_gen_state *pGen,ph7_class *pBase,ph7_class *pSub,
 	sRec.pSub = pSub;
 	sRec.pParent = pParent;
 	sRec.pChild = pChild;
-	sRec.bProp = (sxu8)bProp;   /* 0 a method's pair, 1 a property's, 2 a set hook's */
+	sRec.bProp = (sxu8)bProp;   /* 0 a method's pair, 1 a property's, 2 a set hook's, 3 a constant's */
 	sRec.bCtorExempt = (sxu8)bCtorExempt;
 	SySetPut(&pGen->pOblige->aOblige,(const void *)&sRec);
 }
@@ -2418,6 +2418,52 @@ static sxi32 OoPropSetLevel(const ph7_class_attr *pAttr)
 	return 0;
 }
 /*
+ * A class constant against the TYPED one it overrides: php's rule is covariant --
+ * the child's type under the parent's -- and a child that declares no type is
+ * refused under any parent that does. pOwner is the class that declared the
+ * parent constant.
+ */
+PH7_PRIVATE sxi32 PH7_ClassConstTypeCheck(ph7_gen_state *pGen,ph7_class *pSub,ph7_class *pOwner,
+	ph7_class_attr *pParent,ph7_class_attr *pChild)
+{
+	ph7_vm *pVm = pGen->pVm;
+	ph7_class *pPScope,*pCScope;
+	OvType sP, sC;
+	char zType[192];
+	int iRes;
+	if( (pParent->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+		return SXRET_OK;
+	}
+	pPScope = VmHintScopeDeclared(pParent->pDeclClass);
+	pCScope = PH7_VmMemberOwnerClass(pChild->pDeclClass,pSub);
+	OvFromDecl(pVm,pPScope,&sP,pParent->nType,&pParent->sClass,&pParent->aUnionAlts,
+		(pParent->iFlags & PH7_CLASS_ATTR_NULLABLE) != 0);
+	if( pChild->iFlags & PH7_CLASS_ATTR_TYPED ){
+		OvFromDecl(pVm,pCScope,&sC,pChild->nType,&pChild->sClass,&pChild->aUnionAlts,
+			(pChild->iFlags & PH7_CLASS_ATTR_NULLABLE) != 0);
+	}else{
+		OvInit(&sC);
+		sC.bAbsent = 1;
+	}
+	iRes = OvCheck(&sP,&sC,1,pPScope,pCScope);
+	if( iRes == OV_OK ){
+		return SXRET_OK;
+	}
+	if( iRes == OV_UNRES && !pGen->bObligeRun ){
+		/* a class not loaded yet decides it: php's obligation, asked again where
+		 * the declaration runs (with no set to keep it, a lint, it stands) */
+		if( pGen->pOblige ){
+			OvNoteUnres(&(*pGen),&sC,&sP);
+			OvRecordOblige(&(*pGen),pOwner,pSub,(void *)pParent,(void *)pChild,3,0);
+		}
+		return SXRET_OK;
+	}
+	return PH7_GenCompileError(&(*pGen),E_ERROR,pSub->nLine,
+		"Type of %z::%z must be compatible with %z::%z of type %s",
+		&pSub->sDisp,&pChild->sName,&pOwner->sDisp,&pParent->sName,
+		VmHintTextResolved(pVm,&pParent->sTypeName,pPScope,zType,sizeof(zType)));
+}
+/*
  * php's do_inherit_property screen for a property the subclass REDECLARES over a
  * non-private one of its base, in php's order: static-ness, readonly-ness, the
  * set access level, the access level, then the declared type. A child may add a
@@ -2684,6 +2730,10 @@ static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 					"Type of parameter $%z of hook %z::$%z::set must be compatible with property type",
 					&pV->sName,&aRec[n].pSub->sDisp,&pAttr->sName);
 			}
+		}else if( aRec[n].bProp == 3 ){
+			/* a typed class constant's pair */
+			rc = PH7_ClassConstTypeCheck(&(*pGen),aRec[n].pSub,aRec[n].pBase,
+				(ph7_class_attr *)aRec[n].pParent,(ph7_class_attr *)aRec[n].pChild);
 		}else if( aRec[n].bProp ){
 			rc = OoCheckPropRedeclare(&(*pGen),aRec[n].pSub,aRec[n].pBase,
 				(ph7_class_attr *)aRec[n].pParent,(ph7_class_attr *)aRec[n].pChild);
@@ -3097,6 +3147,13 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 					&pSub->sDisp,pName,azProt[pAttr->iProtection & 3],
 					(pOwner->iFlags & PH7_CLASS_INTERFACE) ? "interface" : "class",&pOwner->sDisp,
 					pAttr->iProtection == PH7_CLASS_PROT_PUBLIC ? "" : " or weaker");
+				if( rc == SXERR_ABORT ){
+					SySetRelease(&aInherited);
+					return SXERR_ABORT;
+				}
+			}else{
+				ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pBase);
+				rc = PH7_ClassConstTypeCheck(&(*pGen),pSub,pOwner,pAttr,(ph7_class_attr *)pOwn->pUserData);
 				if( rc == SXERR_ABORT ){
 					SySetRelease(&aInherited);
 					return SXERR_ABORT;
