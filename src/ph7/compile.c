@@ -2177,8 +2177,10 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
  * the iterator or name the type. Its property fetch reads an ENUM case's and
  * nothing else's: any other object is "Fetching properties on non-enums in
  * constant expressions is not allowed", and its `[]` takes no object at all
- * ("Cannot use [] on objects in constant expression"). Mark every LOAD_MAP,
- * instance member fetch and subscript an initializer emitted from nFirst on; a
+ * ("Cannot use [] on objects in constant expression"). Its class-constant fetch
+ * names a missing constant by the class AS WRITTEN (`Undefined constant self::B`).
+ * Mark every LOAD_MAP, member fetch and subscript an initializer emitted from
+ * nFirst on; a
  * closure body inside it compiled into a container of its own and stays
  * ordinary code.
  */
@@ -2191,6 +2193,8 @@ PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
 			pI->iP2 |= PH7_LOADMAP_CONSTEXPR;
 		}else if( (pI->iOp == PH7_OP_MEMBER && pI->iP1 == 0) || pI->iOp == PH7_OP_LOAD_IDX ){
 			pI->bDiscard = 1;   /* VmInstr::bDiscard's third meaning */
+		}else if( pI->iOp == PH7_OP_MEMBER && pI->p3 == 0 && pI->iP1 != 2 && pI->bRefSrc == 0 ){
+			pI->bRefSrc = 6;    /* a CLASS CONSTANT fetch of a constant expression */
 		}
 	}
 }

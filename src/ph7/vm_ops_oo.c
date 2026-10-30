@@ -3639,7 +3639,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							if( bConstForm || !VmMemberCtxIsLookup(pInstr->iP2) ){
 								SyBlob sErrMsg;
 								SyBlobInit(&sErrMsg,&pVm->sAllocator);
-								if( bConstForm ){
+								if( bConstForm && pInstr->bRefSrc == 6 && pInstr->bDiscard /* written keyword */
+								 && ((nWrittenCls == 4 && SyStrnicmp(zWrittenCls,"self",4) == 0)
+								  || (nWrittenCls == 6 && SyStrnicmp(zWrittenCls,"parent",6) == 0)) ){
+									/* php's constant-expression evaluator names the
+									 * scope keyword it was given, not the class it
+									 * stands for (ordinary code says the class). */
+									SyBlobFormat(&sErrMsg,"Undefined constant %.*s::%z",
+										(int)nWrittenCls,zWrittenCls,&sName);
+								}else if( bConstForm ){
 									SyBlobFormat(&sErrMsg,"Undefined constant %z::%z",
 										&pClass->sDisp,&sName);
 								}else{

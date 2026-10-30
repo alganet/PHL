@@ -3649,7 +3649,9 @@ struct VmInstr
 	                * belongs to a constant expression, which reads an enum case's
 	                * property and no other object's, and subscripts no object at all
 	                * (PH7_GenMarkConstExpr). */
-	sxu8  bRefSrc; /* PH7_OP_MEMBER only. 3: the container of a read-modify-write, which warns
+	sxu8  bRefSrc; /* PH7_OP_MEMBER only. 6, on a static class-CONSTANT fetch: it belongs to a
+	                * constant expression (PH7_GenMarkConstExpr), whose "Undefined constant"
+	                * names the class as written. 3: the container of a read-modify-write, which warns
 	                * before it creates a name (on a READ or a PH7_MEMBER_WRITE fetch); 4: the
 	                * object any other property write reaches through; 5: the object an
 	                * unset() reaches through, silent on a non-object. All are 1's
