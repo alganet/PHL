@@ -2411,9 +2411,15 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 		}
 		for( i = 0; i < nAtoms; i++ ){
 			if( i == iMixed && aGroupCount[aAtoms[i].nGroup] < 2 ){
-				PH7_GenCompileError(pGen, E_ERROR, nLine,
-					"Type mixed can only be used as a standalone type");
-				return SXERR_SYNTAX;
+				if( PH7_GenCompileError(pGen, E_ERROR, nLine,
+					"Type mixed can only be used as a standalone type") == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				if( !pGen->bFatalHeld ){
+					return SXERR_SYNTAX;
+				}
+				pGen->bFatalArmed = 1;   /* held, as above */
+				continue;
 			}
 			/* Intersection members must be class/interface types (PHP rejects
 			 * scalars, `object`, and the pseudo-types `iterable`/`callable`/
@@ -2462,10 +2468,18 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					}else{
 						zName = aAtoms[i].zCanon; nName = aAtoms[i].nCanon;
 					}
-					PH7_GenCompileError(pGen, E_ERROR, nLine,
+					if( PH7_GenCompileError(pGen, E_ERROR, nLine,
 						"Type %.*s cannot be part of an intersection type",
-						(int)nName, zName);
-					return SXERR_SYNTAX;
+						(int)nName, zName) == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					if( !pGen->bFatalHeld ){
+						return SXERR_SYNTAX;
+					}
+					/* held: the declaration reads on, a syntax error after the
+					 * type speaking instead (`const int & X = 1;` is the `=`) */
+					pGen->bFatalArmed = 1;
+					continue;
 				}
 			}
 			if( aAtoms[i].nType == UTA_NULL_FLAG ){
