@@ -3458,7 +3458,15 @@ static sxi32 GenStateEmitExprCode(
 			 && GenStateNodeIsSimpleVar(pNode->pRight) && !GenStateNodeIsThis(pNode->pRight) ){
 				iRhsFlags |= EXPR_FLAG_QUIET_VAR; /* see EXPR_NODE_DROPPED */
 			}
-			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
+			{
+				sxu32 nRhsFirst = PH7_VmInstrLength(pGen->pVm);
+				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
+				if( rc == SXRET_OK && iVmOp == PH7_OP_IS_A && (pNode->pRight->iFlags & EXPR_NODE_PARENS) ){
+					/* `$a instanceof (1)`: php folds a parenthesised class operand as
+					 * it does `new`'s, and anything but a string is its compile fatal */
+					rc = GenStateNewOperandScreen(&(*pGen),nRhsFirst,pNode->pRight->pStart,0);
+				}
+			}
 		}
 		if( nParked > 0 ){
 			pGen->apStoreKey = apOuterParked;
