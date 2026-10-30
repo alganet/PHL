@@ -13,6 +13,7 @@ static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const ch
 static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
 static int GenStateClassHasInterface(ph7_class *pClass,const char *zName,int iDepth);
 static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
+static sxi32 GenStateCheckInheritedIfaceMethods(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
 /*
  * Section:
  *    Class/OO compilation: classes, interfaces, traits, enums, anonymous
@@ -5721,7 +5722,8 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 		ph7_class **apExtra = (ph7_class **)SySetBasePtr(&aExtraParents);
 		sxu32 nExtra;
 		for( nExtra = 0 ; rc == SXRET_OK && nExtra < SySetUsed(&aExtraParents) ; ++nExtra ){
-			if( GenStateCheckInterfaceConsts(&(*pGen),pClass,apExtra[nExtra]) == SXERR_ABORT ){
+			if( GenStateCheckInterfaceConsts(&(*pGen),pClass,apExtra[nExtra]) == SXERR_ABORT
+			 || GenStateCheckInheritedIfaceMethods(&(*pGen),pClass,apExtra[nExtra]) == SXERR_ABORT ){
 				SySetRelease(&aOvMeth);
 				SySetRelease(&aOvProp);
 				SySetRelease(&aExtraParents);
@@ -7539,6 +7541,37 @@ static sxi32 GenStateTraversableRules(ph7_gen_state *pGen,ph7_class *pClass)
 		pGen->bErrLocUnknown = 0;
 	}
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
+/*
+ * An interface extending several: a method it INHERITED from an earlier parent and
+ * one of the same name a later parent brings are judged against each other, the
+ * inherited one as the child (php's do_interface_implementation) -- `interface A
+ * extends D, C` with D::m(): ?int and C::m(): int is "Declaration of D::m(): ?int
+ * must be compatible with C::m(): int". The interface's OWN declarations were
+ * judged against every parent already (PH7_ClassInterfaceCheckRedeclare), and the
+ * very same method reached through two parents is no conflict.
+ */
+static sxi32 GenStateCheckInheritedIfaceMethods(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface)
+{
+	SyHashEntry *pEntry;
+	SyHashResetLoopCursor(&pIface->hMethod);
+	while( (pEntry = SyHashGetNextEntry(&pIface->hMethod)) != 0 ){
+		ph7_class_method *pNew = (ph7_class_method *)pEntry->pUserData;
+		SyHashEntry *pHave = SyHashGet(&pClass->hMethod,pEntry->pKey,pEntry->nKeyLen);
+		ph7_class_method *pOld;
+		if( pHave == 0 ){
+			continue;
+		}
+		pOld = (ph7_class_method *)pHave->pUserData;
+		if( pOld == pNew || (ph7_class *)pOld->sFunc.pUserData == pClass ){
+			continue;
+		}
+		if( PH7_ClassCheckOverrideCompat(&(*pGen),pIface,(ph7_class *)pOld->sFunc.pUserData,
+			pNew,pOld,0) == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+	}
+	return SXRET_OK;
 }
 /*
  * A class constant overriding one of an interface it implements: php refuses
