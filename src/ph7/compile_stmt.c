@@ -5167,6 +5167,15 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"{\"");
 		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 	}
+	if( pGen->pIn->sData.nByte == sizeof("namespace")-1
+	 && SyStrnicmp(pGen->pIn->sData.zString,"namespace",sizeof("namespace")-1) == 0
+	 && &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)
+	 && GenStateTokensGlued(pGen->pIn,&pGen->pIn[1]) ){
+		/* `namespace namespace\A;` -- a namespace-relative name, where the
+		 * grammar wants a plain one: php names the whole token */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"{\"");
+		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+	}
 	SyBlobInit(&sName,&pGen->pVm->sAllocator);
 	if( pGen->pIn->nType & PH7_TK_NSSEP ){
 		/* `namespace \A;` -- php lexed a fully-qualified name where its grammar
