@@ -6332,6 +6332,40 @@ static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNo
 	return -1;
 }
 /*
+ * Is the `(` at apNode[iOpen] a `clone (` php's parser has not yet told apart:
+ * the clone() call's argument list or the operator's parenthesized operand?
+ * Only a comma at its own level (before iTo) decides it is a list -- until
+ * then a stray token in it is named wanting nothing (`clone ( $a $b )`). A
+ * method named clone (`$o->clone(`) is an ordinary call.
+ */
+static int ExprCloneParenUndecided(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi32 iOpen,sxi32 iTo)
+{
+	const ph7_expr_node *pCallee = iOpen > 0 ? apNode[iOpen - 1] : 0;
+	sxi32 m,iLvl = 0;
+	if( pCallee == 0 || pCallee->pOp || pCallee->pStart->sData.nByte != sizeof("clone")-1
+	 || SyStrnicmp(pCallee->pStart->sData.zString,"clone",sizeof("clone")-1) != 0 ){
+		return 0;
+	}
+	if( pCallee->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet) && GenStateTokIsArrowOrDc(&pCallee->pStart[-1]) ){
+		return 0;
+	}
+	for( m = iOpen + 1 ; m < iTo ; m++ ){
+		const SyToken *pT;
+		if( apNode[m] == 0 || apNode[m]->xCode == PH7_CompileShortArray || apNode[m]->xCode == PH7_CompileShortList ){
+			continue;
+		}
+		pT = apNode[m]->pStart;
+		if( pT->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			iLvl++;
+		}else if( pT->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			iLvl--;
+		}else if( (pT->nType & PH7_TK_COMMA) && iLvl == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
  * The first assignment over apNode[0..iTo) whose left operand is a lone term
  * that is no variable nor a destructuring list (`FOO = `, `1 += `, `A::K = `,
  * `"s" = `, `array($a) = `): php refuses it
@@ -6378,7 +6412,8 @@ static sxi32 ExprAssignToTermBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,s
 					}else{
 						*pzTail = ( (apNode[iAt]->pStart->nType & PH7_TK_LPAREN) && pBy
 							&& ( (pBy->pOp == 0 && pBy->xCode)
-							  || (pBy->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ) )
+							  || (pBy->pStart->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) )
+							&& !ExprCloneParenUndecided(pGen,apNode,iAt,j) )
 							? "\")\"" : 0;
 					}
 				}
@@ -9033,6 +9068,9 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 									/* empty() and eval() take one expression, which goes on in
 									 * too many ways for php to list any */
 									bCallee = 0;
+								}
+								if( bCallee && ExprCloneParenUndecided(pGen,apSeen,iOpen,iOpen + 1 + r) ){
+									bCallee = 0;   /* (`clone ( $a $b )`) */
 								}
 								iAdj = iOpen + 1 + r;
 								zTail = bInQuesty ? 0
