@@ -6607,6 +6607,28 @@ case PH7_OP_YIELD_FROM: {
 		}else if( pTos->iFlags & MEMOBJ_OBJ ){
 			ph7_class_instance *pThis = (ph7_class_instance *)pTos->x.pOther;
 			ph7_class *pIterCls = PH7_VmExtractClass(&(*pVm),"Iterator",sizeof("Iterator")-1,FALSE,0);
+			ph7_generator *pNewGen = (pVm->pGeneratorClass && PH7_VmInstanceOf(pThis->pClass,pVm->pGeneratorClass))
+				? VmGeneratorExtractCtx(&(*pVm),pTos) : 0;
+			ph7_generator *pLeaf = pNewGen;
+			sxu32 nHop = 0;
+			/* follow the source's own delegation to its leaf, the generator a resume
+			 * of it would actually run */
+			while( pLeaf && pLeaf != pGenFrom && pLeaf->pCtx && pLeaf->pCtx->iDelegateState == 3
+			 && nHop++ < 100000 ){
+				pLeaf = VmGeneratorExtractCtx(&(*pVm),&pLeaf->pCtx->sDelegate);
+			}
+			if( pNewGen && ((pNewGen->pCtx && pNewGen->pCtx->iState == PH7_CTX_STATE_RUNNING)
+			 || pLeaf == pGenFrom) ){
+				/* the generator running now -- or one whose delegation chain ends at
+				 * it -- cannot be its own source (zend_generator_get_current): a
+				 * cycle of delegations would have no generator left to run */
+				VmPopOperand(&pTos,1);
+				rc = VmThrowFromVm(&(*pVm),"Error",
+					"Impossible to yield from the Generator being currently run",
+					sizeof("Impossible to yield from the Generator being currently run")-1);
+				rcm = (rc == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+				goto yf_propagate;
+			}
 			if( pVm->pGeneratorClass && PH7_VmInstanceOf(pThis->pClass,pVm->pGeneratorClass) ){
 				PH7_MemObjStore(pTos,&pCtxFrom->sDelegate);
 				pCtxFrom->iDelegateState = 3;
