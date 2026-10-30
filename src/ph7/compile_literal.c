@@ -508,6 +508,26 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 	return SXRET_OK;
 }
 /*
+ * php's SCANNER judges a heredoc's indentation, so a bad one is refused before
+ * its parser meets anything after the heredoc -- a crossed bracket included.
+ * Asked by the bracket-matching scan for every heredoc before the closer it
+ * refuses: answers 1 with *pRc when pTok's indentation was refused.
+ */
+PH7_PRIVATE int PH7_GenHeredocIndentRefused(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc)
+{
+	SyToken *pSaveIn = pGen->pIn;
+	SyString sStripped;
+	sxu32 nErr = pGen->nErr;
+	if( (pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC)) == 0 || (pTok->nType & PH7_TK_UNTERM)
+	 || SX_PTR_TO_INT(pTok->pUserData) == 0 ){
+		return 0;
+	}
+	pGen->pIn = pTok;
+	*pRc = GenStateStripHeredocIndent(pGen,&sStripped);
+	pGen->pIn = pSaveIn;
+	return pGen->nErr != nErr;
+}
+/*
  * Compile a nowdoc string.
  * According to the PHP language reference manual:
  *

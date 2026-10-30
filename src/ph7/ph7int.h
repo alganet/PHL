@@ -8178,6 +8178,7 @@ struct ph7_params_shape {
 	int bDefault;   /* ...it has a default value */
 	SyString sName; /* ...its name (the list's own tokens) */
 };
+PH7_PRIVATE int PH7_GenHeredocIndentRefused(ph7_gen_state *pGen,SyToken *pTok,sxi32 *pRc);
 PH7_PRIVATE int GenStateParamsShape(ph7_gen_state *pGen,SyToken *pListEnd,ph7_params_shape *pShape);
 PH7_PRIVATE int PH7_OsStackBounds(const char **pzLow,const char **pzHigh);
 PH7_PRIVATE int PH7_GenStackExhausted(ph7_gen_state *pGen,int bCompiling);

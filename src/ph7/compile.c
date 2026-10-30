@@ -9083,6 +9083,16 @@ PH7_PRIVATE sxi32 PH7_GenUnmatchedCloser(ph7_gen_state *pGen,SyToken *pTok)
 	char cTop = 0,cClose;
 	sxu32 nTopLine = 0;
 	int iRefused = GenFirstRefusedCloser(pGen,pTok,&pBad,&cTop,&nTopLine);
+	if( iRefused && pGen->pTokenSet ){
+		/* a heredoc before it whose indentation php's scanner refuses comes first */
+		SyToken *pScan;
+		sxi32 rcHd;
+		for( pScan = (SyToken *)SySetBasePtr(pGen->pTokenSet) ; pScan < pBad ; pScan++ ){
+			if( PH7_GenHeredocIndentRefused(pGen,pScan,&rcHd) ){
+				return rcHd;
+			}
+		}
+	}
 	if( iRefused ){
 		/* ...unless the parser stopped before it, on the `)` of a group holding
 		 * nothing earlier in the same statement (`( ) bool ) $c . ( match )`) */
