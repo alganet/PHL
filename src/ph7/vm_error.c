@@ -6013,7 +6013,8 @@ static void VmRenderUncaughtEntry(
 	SyString *pFile;
 	SyString *pCallFile;
 	int bParseErr,bCompileErr;
-	if( nThrowLine == 0 ){
+	if( nThrowLine == 0 && pExc == 0 ){
+		/* an instance's own `line` is printed as it stands, 0 included */
 		nThrowLine = pVm->nCurLine ? pVm->nCurLine : 1;
 	}
 	if( nCallLine == 0 ){
@@ -6044,8 +6045,8 @@ static void VmRenderUncaughtEntry(
 	 * CALL SITE, which is the caller's file, not the throw's. */
 	pCallFile = (SyString *)SySetPeek(&pVm->aFiles);
 	pFile = pCallFile;
-	if( pThrowFile && pThrowFile->nByte > 0 ){
-		pFile = pThrowFile;
+	if( pThrowFile && (pThrowFile->nByte > 0 || pExc) ){
+		pFile = pThrowFile;   /* ...and its `file`, an emptied one included */
 	}else{
 		SyString *pUnit = PH7_VmExecutingUnitFile(&(*pVm));
 		if( pUnit && pUnit->nByte > 0 ){
@@ -6131,6 +6132,13 @@ static void VmRenderUncaughtEntry(
 			bFrame ? sizeof("#1 {main}")-1 : sizeof("#0 {main}")-1);
 	}
 	if( bLast ){
+		SyString sUnknown;
+		if( pFile && pFile->nByte == 0 ){
+			/* php's error report names an EMPTY file "Unknown", in the display and
+			 * in error_get_last() alike; the header above printed the property */
+			SyStringInitFromBuf(&sUnknown,"Unknown",sizeof("Unknown")-1);
+			pFile = &sUnknown;
+		}
 		if( pFile ){
 			SyBlobAppend(pOut,"\n  thrown",sizeof("\n  thrown")-1);
 		}
