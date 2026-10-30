@@ -963,29 +963,55 @@ static int GenStateOffsetIsCanonicalInt(const char *z,const char *zEnd,int bNeg)
  * first byte php would refuse; iExpect picks which of php's "expecting" tails
  * applies -- 1 after an otherwise good offset, 2 after a lone '-', 0 at the
  * offset's start. Always returns SXERR_ABORT so the caller can just pass it on.
+ *
+ * The UNEXPECTED half is the one token php's offset state (ST_VAR_OFFSET) scans
+ * at zBad: a label is an identifier, `$name` a variable, a digit run a number,
+ * and whitespace, a backslash, a quote or a '#' its deliberate EMPTY string
+ * content (the rule that exists only to make this error); anything else is that
+ * one character. An empty offset names the ']' zEnd points at -- unless bit 2 of
+ * bHeredoc says the BODY ended inside the brackets, when zEnd is that end and php
+ * names it: the closing double-quote mark, or a heredoc's newline (its empty
+ * string content).
  */
 static sxi32 GenStateOffsetSyntaxError(ph7_gen_state *pGen,const char *zBad,const char *zEnd,int iExpect,int bHeredoc)
 {
+	static const char *azTail[] = {
+		"\"-\" or identifier or variable or number", "\"]\"", "number"
+	};
+	const char *zKind = "token";
+	const char *zTokEnd;
 	SyString sTok;
-	sxu32 n = (sxu32)(zEnd - zBad);
-	if( n < 1 ){
-		/* Empty offset: name the ']' that zEnd points at */
-		n = 1;
-	}
-	if( n > 16 ){
-		n = 16;
-	}
-	SyStringInitFromBuf(&sTok,zBad,n);
-	if( iExpect == 1 ){
-		PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zBad,bHeredoc),
-			"syntax error, unexpected token \"%z\", expecting \"]\"",&sTok);
-	}else if( iExpect == 2 ){
-		PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zBad,bHeredoc),
-			"syntax error, unexpected token \"%z\", expecting number",&sTok);
+	if( zBad >= zEnd && (bHeredoc & 2) && (bHeredoc & 1) == 0 ){
+		PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zEnd,0),
+			"syntax error, unexpected double-quote mark, expecting %s",
+			azTail[iExpect == 1 ? 1 : iExpect == 2 ? 2 : 0]);
+		return SXERR_ABORT;
+	}else if( zBad >= zEnd && (bHeredoc & 2) ){
+		zKind = "string content";
+		zTokEnd = zBad;
+	}else if( zBad >= zEnd ){
+		zTokEnd = zBad + 1;
+	}else if( zBad[0] == ' ' || zBad[0] == '\t' || zBad[0] == '\n' || zBad[0] == '\r'
+	       || zBad[0] == '\\' || zBad[0] == '\'' || zBad[0] == '#' ){
+		zKind = "string content";
+		zTokEnd = zBad;
+	}else if( GEN_STRING_LABEL_START(zBad[0]) ){
+		zKind = "identifier";
+		zTokEnd = zBad;
+		GenStateSkipStringLabel(&zTokEnd,zEnd);
+	}else if( zBad[0] == '$' && &zBad[1] < zEnd && GEN_STRING_LABEL_START(zBad[1]) ){
+		zKind = "variable";
+		zTokEnd = &zBad[1];
+		GenStateSkipStringLabel(&zTokEnd,zEnd);
+	}else if( GenStateIsBaseDigit((unsigned char)zBad[0],10) ){
+		zKind = "number";
+		zTokEnd = GenStateScanOffsetNumber(zBad,zEnd);
 	}else{
-		PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zBad,bHeredoc),
-			"syntax error, unexpected token \"%z\", expecting \"-\" or identifier or variable or number",&sTok);
+		zTokEnd = zBad + 1;
 	}
+	SyStringInitFromBuf(&sTok,zBad,(sxu32)(zTokEnd - zBad));
+	PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zBad,bHeredoc & 1),
+		"syntax error, unexpected %s \"%z\", expecting %s",zKind,&sTok,azTail[iExpect == 1 ? 1 : iExpect == 2 ? 2 : 0]);
 	return SXERR_ABORT;
 }
 /*
@@ -1631,11 +1657,18 @@ static sxi32 GenStateCompileString(ph7_gen_state *pGen,int bHeredoc)
 					zBr++;
 				}
 				if( zIn <= zBr || zIn[-1] != ']' ){
-					/* Unterminated: the body ended inside the brackets. php names the
-					  * closing quote it reached instead; there is no offending TOKEN to
-					  * quote here, and zIn is one past the body, so never read it. */
-					PH7_GenCompileError(&(*pGen),E_PARSE,GenStateStringEscLine(&(*pGen),zBr,bHeredoc),
-						"syntax error, unexpected end of string, expecting \"-\" or identifier or variable or number");
+					/* Unterminated: the body ended inside the brackets. php's offset
+					 * grammar still runs over what is there -- its first bad token is
+					 * the answer -- and an offset that is fine so far meets the END
+					 * of the body where it wanted the ']'. zIn is one past the body,
+					 * so it is never read. */
+					SyBlobInit(&sSub,&pGen->pVm->sAllocator);
+					rc = GenStateCompileStringOffset(&(*pGen),zBr < zIn ? &zBr[1] : zIn,zIn,&sSub,
+						(bHeredoc ? 1 : 0) | 2);
+					SyBlobRelease(&sSub);
+					if( rc == SXRET_OK ){
+						GenStateOffsetSyntaxError(&(*pGen),zIn,zIn,1,(bHeredoc ? 1 : 0) | 2);
+					}
 					return SXERR_ABORT;
 				}
 				SyBlobInit(&sSub,&pGen->pVm->sAllocator);
