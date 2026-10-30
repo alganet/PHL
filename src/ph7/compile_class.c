@@ -2290,6 +2290,37 @@ Synchronize:
 	SySetRelease(&aGroupAttrs);
 	return GenStateArmMemberFatal(pGen,pMemberStart,nFatalEntry);
 }
+/* Does the declared type of pArg admit a value of the builtin type nNeed? An
+ * untyped parameter, `mixed`, a union naming it, and `iterable` for an array do. */
+static int GenStateArgAdmits(ph7_vm_func_arg *pArg,sxu32 nNeed)
+{
+	sxu32 nUnion = SySetUsed(&pArg->aUnionAlts);
+	sxu32 i;
+	if( SyStringLength(&pArg->sTypeName) == 0 ){
+		return 1;
+	}
+	if( nUnion > 0 ){
+		ph7_type_alt *aAlt = (ph7_type_alt *)SySetBasePtr(&pArg->aUnionAlts);
+		for( i = 0 ; i < nUnion ; ++i ){
+			if( aAlt[i].nType == SXU32_HIGH ){
+				const SyString *pC = &aAlt[i].sClass;
+				if( (pC->nByte == 5 && SyStrnicmp(pC->zString,"mixed",5) == 0)
+				 || (nNeed == MEMOBJ_HASHMAP && pC->nByte == 8 && SyStrnicmp(pC->zString,"iterable",8) == 0) ){
+					return 1;
+				}
+			}else if( aAlt[i].nType & nNeed ){
+				return 1;
+			}
+		}
+		return 0;
+	}
+	if( pArg->nType == SXU32_HIGH || pArg->nType == 0 ){
+		const SyString *pC = &pArg->sClass;
+		return (pC->nByte == 5 && SyStrnicmp(pC->zString,"mixed",5) == 0)
+			|| (nNeed == MEMOBJ_HASHMAP && pC->nByte == 8 && SyStrnicmp(pC->zString,"iterable",8) == 0);
+	}
+	return (pArg->nType & nNeed) != 0;
+}
 /*
  * php validates a magic method's DECLARATION at compile time
  * (zend_check_magic_method_implementation): the ENGINE builds the arguments and
@@ -2443,6 +2474,38 @@ static sxi32 GenStateCheckMagicMethod(
 		SyBufferFormat(zErr,nErrBuf,"Method %z::%z() %s be static",
 			&pClass->sDisp,pName,pRule->bStatic ? "must" : "cannot");
 		return E_ERROR;
+	}
+	{
+		/* The parameters the engine passes a value of a known type: one declared
+		 * must ADMIT it (`string|int $name`, `mixed`, `iterable` for an array) --
+		 * zend_check_magic_method_arg_type's sentence. */
+		static const struct { const char *zName; sxu32 aNeed[2]; } aArgRule[] = {
+			{ "__get",         { MEMOBJ_STRING, 0 } },
+			{ "__set",         { MEMOBJ_STRING, 0 } },
+			{ "__isset",       { MEMOBJ_STRING, 0 } },
+			{ "__unset",       { MEMOBJ_STRING, 0 } },
+			{ "__call",        { MEMOBJ_STRING, MEMOBJ_HASHMAP } },
+			{ "__callstatic",  { MEMOBJ_STRING, MEMOBJ_HASHMAP } },
+			{ "__unserialize", { MEMOBJ_HASHMAP, 0 } },
+			{ "__set_state",   { MEMOBJ_HASHMAP, 0 } },
+		};
+		sxu32 k,a;
+		for( k = 0 ; k < SX_ARRAYSIZE(aArgRule) ; ++k ){
+			if( pName->nByte != SyStrlen(aArgRule[k].zName)
+			 || SyStrnicmp(pName->zString,aArgRule[k].zName,pName->nByte) != 0 ){
+				continue;
+			}
+			for( a = 0 ; a < 2 && aArgRule[k].aNeed[a] ; ++a ){
+				ph7_vm_func_arg *pArg = (ph7_vm_func_arg *)SySetAt(&pMeth->sFunc.aArgs,a);
+				if( pArg && !GenStateArgAdmits(pArg,aArgRule[k].aNeed[a]) ){
+					SyBufferFormat(zErr,nErrBuf,"%z::%z(): Parameter #%u ($%z) must be of type %s when declared",
+						&pClass->sDisp,pName,a + 1,&pArg->sName,
+						aArgRule[k].aNeed[a] == MEMOBJ_STRING ? "string" : "array");
+					return E_ERROR;
+				}
+			}
+			break;
+		}
 	}
 	/* Visibility. This one is a WARNING: php names the declaration and then
 	 * dispatches the method anyway, because the engine calling `__get` is not
