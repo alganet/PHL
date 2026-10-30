@@ -1076,10 +1076,10 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 			if( pPrev->sFile.nByte > 0 ){
 				PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 					"Cannot redeclare %s %z (previously declared in %.*s:%u)",
-					zKind,&pClass->sDisp,pPrev->sFile.nByte,pPrev->sFile.zString,pPrev->nLine);
+					zKind,&pPrev->sDisp,pPrev->sFile.nByte,pPrev->sFile.zString,pPrev->nLine);
 			}else{
 				PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
-					"Cannot redeclare %s %z",zKind,&pClass->sDisp);
+					"Cannot redeclare %s %z",zKind,&pPrev->sDisp);
 			}
 			pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
 			pGen->nErr = nErr;

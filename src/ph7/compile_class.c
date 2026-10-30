@@ -208,11 +208,11 @@ static sxi32 GenStateGuardClassRedeclaration(ph7_gen_state *pGen,ph7_class *pCla
 					if( pPrev->sFile.nByte > 0 ){
 						PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 							"Cannot redeclare %s %z (previously declared in %.*s:%u)",
-							GenStateClassKind(pPrev),&pClass->sDisp,
+							GenStateClassKind(pPrev),&pPrev->sDisp,
 							pPrev->sFile.nByte,pPrev->sFile.zString,pPrev->nLine);
 					}else{
 						PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
-							"Cannot redeclare %s %z",GenStateClassKind(pPrev),&pClass->sDisp);
+							"Cannot redeclare %s %z",GenStateClassKind(pPrev),&pPrev->sDisp);
 					}
 					return SXERR_ABORT;
 				}
@@ -251,11 +251,11 @@ static sxi32 GenStateGuardClassRedeclaration(ph7_gen_state *pGen,ph7_class *pCla
 				if( pPrev->sFile.nByte > 0 ){
 					PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 						"Cannot redeclare %s %z (previously declared in %.*s:%u)",
-						GenStateClassKind(pPrev),&pClass->sDisp,
+						GenStateClassKind(pPrev),&pPrev->sDisp,
 						pPrev->sFile.nByte,pPrev->sFile.zString,pPrev->nLine);
 				}else{
 					PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
-						"Cannot redeclare %s %z",GenStateClassKind(pPrev),&pClass->sDisp);
+						"Cannot redeclare %s %z",GenStateClassKind(pPrev),&pPrev->sDisp);
 				}
 				return SXERR_ABORT;
 			}
