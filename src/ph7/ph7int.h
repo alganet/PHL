@@ -5888,6 +5888,10 @@ enum ph7_vm_op {
 	((sxi32)((((sxu32)(CROSS)) << 16) | ((sxu32)(LEVELS) & 0xFFFFu)))
 #define PH7_CATCH_JMP_LEVELS(P1) ((sxu16)((sxu32)(P1) & 0xFFFFu))
 #define PH7_CATCH_JMP_CROSS(P1)  ((sxu16)(((sxu32)(P1) >> 16) & 0xFFFFu))
+/* LOAD_MAP.iP2 bit flags */
+#define PH7_LOADMAP_CONSTEXPR 0x01 /* The literal is part of a CONSTANT EXPRESSION: php evaluates it
+                                    * by its own walker, which spreads an array and nothing else
+                                    * (see PH7_GenMarkConstExpr) */
 /* LOADC.iP1 bit flags */
 #define PH7_LOADC_EXPAND   0x01 /* Candidate for constant/function/class expansion */
 #define PH7_LOADC_NOKEY    0x04 /* The nil this pushes is an ABSENT array-literal key (auto-index),
@@ -8203,6 +8207,7 @@ PH7_PRIVATE void PH7_GenCarryBraces(ph7_gen_state *pGen);
 PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,const SyToken *pChunk);
 PH7_PRIVATE sxu32 PH7_GenChunkCloseLine(const SyToken *pRaw);
 PH7_PRIVATE int PH7_GenFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,ph7_value *pOut);
+PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst);
 PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);
 /* constant.c function prototypes */

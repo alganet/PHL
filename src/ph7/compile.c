@@ -2088,6 +2088,25 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
 	SySetRelease(&sBc);
 	return bFolded;
 }
+/*
+ * php evaluates a constant expression that did not fold by walking its AST
+ * (zend_ast_evaluate), and that walker's array literal spreads an ARRAY only:
+ * a Traversable from `new`, an enum case or a constant holding null is "Only
+ * arrays can be unpacked in constant expression" where ordinary code would walk
+ * the iterator or name the type. Mark every LOAD_MAP an initializer emitted from
+ * nFirst on; a closure body inside it compiled into a container of its own and
+ * stays ordinary code.
+ */
+PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
+{
+	sxu32 n;
+	for( n = nFirst ; n < PH7_VmInstrLength(pGen->pVm) ; ++n ){
+		VmInstr *pI = PH7_VmGetInstr(pGen->pVm,n);
+		if( pI->iOp == PH7_OP_LOAD_MAP ){
+			pI->iP2 |= PH7_LOADMAP_CONSTEXPR;
+		}
+	}
+}
 /* GenStateFoldOperand for the other compiler units (an array literal's spread). */
 PH7_PRIVATE int PH7_GenFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,ph7_value *pOut)
 {
@@ -6010,6 +6029,7 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 						rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
 						pGen->zClauseCloser = zSaveCloser;
 					}
+					PH7_GenMarkConstExpr(&(*pGen),0);
 					PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 					PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
 					if( rc == SXERR_ABORT ){

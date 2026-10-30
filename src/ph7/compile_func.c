@@ -102,6 +102,7 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
 		pGen->zClauseCloser = zSaveCloser;
 	}
 	pGen->iInMemberDefault--;
+	PH7_GenMarkConstExpr(&(*pGen),0);
 	/* Emit the done instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);

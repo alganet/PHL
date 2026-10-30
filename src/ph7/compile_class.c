@@ -1474,6 +1474,7 @@ loop:
 			return SXERR_ABORT;
 		}
 	}
+	PH7_GenMarkConstExpr(&(*pGen),0);
 	/* Emit the done instruction */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
@@ -2137,6 +2138,7 @@ loop:
 				return SXERR_ABORT;
 			}
 		}
+		PH7_GenMarkConstExpr(&(*pGen),0);
 		/* Emit the done instruction */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,1,0,0,0);
 		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);

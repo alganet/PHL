@@ -196,9 +196,11 @@ Loop:
 	pValStart = pGen->pIn;
 	{
 		const char *zSaveConst = pGen->zClauseCloser;
+		sxu32 nValFirst = PH7_VmInstrLength(pGen->pVm);
 		pGen->zClauseCloser = "\",\" or \";\"";
 		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
 		pGen->zClauseCloser = zSaveConst;
+		PH7_GenMarkConstExpr(&(*pGen),nValFirst);
 	}
 	if( rc == SXERR_ABORT ){
 		/* Don't worry about freeing memory, everything will be released shortly */

@@ -2730,6 +2730,11 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 						rcSpread = PH7_ABORT;
 						break;
 					}
+				}else if( pInstr->iP2 & PH7_LOADMAP_CONSTEXPR ){
+					/* a constant expression's walker spreads arrays only */
+					rcSpread = VmThrowFixedError(&(*pVm),"Error",
+						"Only arrays can be unpacked in constant expression");
+					break;
 				}else if( VmValueIsTraversable(pVm,&pEntry[1]) ){
 					/* Traversable unpacking (PHP 8.1): walk it into the map using the
 					 * same key rules as array spread (string keys kept, int renumbered). */
