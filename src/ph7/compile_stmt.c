@@ -4013,7 +4013,21 @@ PH7_PRIVATE sxi32 PH7_CompileYield(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	while( pBlock && ((pBlock->iFlags & GEN_BLOCK_FUNC) == 0 || pBlock->pUserData == 0) ){
 		pBlock = pBlock->pParent;
 	}
+	{
+	sxu32 nParseIn = pGen->nParseErr;
 	rc = GenStateCompileYieldBody(pGen,iCompileFlag);
+	if( pBlock == 0 && rc != SXERR_ABORT && nErrIn == 0 && pGen->nErr > 0
+	 && pGen->nParseErr == nParseIn && pGen->bFatalHeld && !pGen->bFatalArmed ){
+		/* php raises the scope fatal BEFORE it compiles the operand: a compile
+		 * fatal of the operand's own (`yield from f() = $v`, a write to a call)
+		 * is never reached. Only a held one can be replaced -- nothing printed yet */
+		SyBlobReset(&pGen->sFirstErr);
+		SyBlobAppend(&pGen->sFirstErr,"The \"yield\" expression can only be used inside a function",
+			sizeof("The \"yield\" expression can only be used inside a function")-1);
+		pGen->nFirstErrLine = nLine;
+		rc = SXRET_OK;
+	}
+	}
 	if( pBlock == 0 && rc != SXERR_ABORT && pGen->nErr == nErrIn ){
 		/* The scope fatal comes AFTER the operand: php parses a whole file
 		 * before it compiles any of it, so a parse error in the operand (`yield
