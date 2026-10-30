@@ -5675,6 +5675,43 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 			ph7_value sResult;
 			PH7_MemObjInit(pThis->pVm,&sResult);
 			PH7_VmCallMagicMethod(pThis->pVm,pThis,pDbg,&sResult,0,0);
+			if( (sResult.iFlags & (MEMOBJ_HASHMAP|MEMOBJ_NULL)) == 0 ){
+				/* php: a debug table that is neither an array nor null is the
+				 * engine's fatal (zend_std_get_debug_info), not a fallback */
+				PH7_MemObjRelease(&sResult);
+				pThis->iFlags &= ~VM_INSTANCE_DUMPING;
+				PH7_VmFatalError(pThis->pVm,"__debuginfo() must return an array");
+				return PH7_VmFatalHalt(pThis->pVm);
+			}
+			if( sResult.iFlags & MEMOBJ_NULL ){
+				/* ...and null is an empty one, which php 8.5 deprecates */
+				{
+					SyBlob sDep;
+					SyBlobInit(&sDep,&pThis->pVm->sAllocator);
+					SyBlobFormat(&sDep,"Returning null from %z::__debugInfo() is deprecated, "
+						"return an empty array instead",&pThis->pClass->sDisp);
+					SyBlobNullAppend(&sDep);
+					PH7_VmThrowError(pThis->pVm,0,E_DEPRECATED,(const char *)SyBlobData(&sDep));
+					SyBlobRelease(&sDep);
+				}
+				DumpClassInstanceHeader(&(*pOut),pThis,ShowType,0);
+				if( !ShowType ){
+					for( i = 0 ; i < nTab ; i++ ){
+						SyBlobAppend(&(*pOut)," ",sizeof(char));
+					}
+					SyBlobAppend(&(*pOut),"(\n",sizeof("(\n")-1);
+				}
+				for( i = 0 ; i < nTab ; i++ ){
+					SyBlobAppend(&(*pOut)," ",sizeof(char));
+				}
+				if( ShowType ){
+					SyBlobAppend(&(*pOut),"}",sizeof(char));
+				}else{
+					SyBlobAppend(&(*pOut),")\n",sizeof(")\n")-1);
+				}
+				pThis->iFlags &= ~VM_INSTANCE_DUMPING;
+				return SXRET_OK;
+			}
 			if( sResult.iFlags & MEMOBJ_HASHMAP ){
 				ph7_hashmap *pMap = (ph7_hashmap *)sResult.x.pOther;
 				/* Header count is the debug array's entry count. */

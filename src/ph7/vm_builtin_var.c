@@ -765,6 +765,11 @@ PH7_PRIVATE int vm_builtin_var_dump(ph7_context *pCtx,int nArg,ph7_value **apArg
 		SyBlobReset(&sDump);
 		/* Dump the given expression */
 		PH7_MemObjDump(&sDump,pObj,TRUE,0,0,0);
+		if( pCtx->pVm->bFatalBailout ){
+			/* the dump raised php's fatal (a __debugInfo() answering no array) */
+			SyBlobRelease(&sDump);
+			return PH7_ABORT;
+		}
 		/* Output */
 		if( SyBlobLength(&sDump) > 0 ){
 			ph7_context_output(pCtx,(const char *)SyBlobData(&sDump),(int)SyBlobLength(&sDump));
@@ -802,6 +807,10 @@ PH7_PRIVATE int vm_builtin_print_r(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Generate dump */
 	PH7_MemObjDump(&sDump,apArg[0],FALSE,0,0,0);
+	if( pCtx->pVm->bFatalBailout ){
+		SyBlobRelease(&sDump);
+		return PH7_ABORT;
+	}
 	if( !ret_string ){
 		/* Output dump */
 		ph7_context_output(pCtx,(const char *)SyBlobData(&sDump),(int)SyBlobLength(&sDump));
