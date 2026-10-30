@@ -610,17 +610,30 @@ PH7_PRIVATE int vm_builtin_class_alias(ph7_context *pCtx,int nArg,ph7_value **ap
 	{
 		/* php's zend_assert_valid_class_name, ahead of the redeclaration test: a
 		 * reserved word is an uncatchable fatal, quoting the alias as given. */
+		/* (the alias's last segment is judged, and `array` and `callable` are
+		 * reserved here too: `A\int`, `Array`) */
 		SyString sAlias;
-		SyStringInitFromBuf(&sAlias,zNew,nNew);
-		if( PH7_IsReservedClassName(&sAlias) ){
-			/* php quotes the LOWERCASED name, the key it was about to file. */
-			char zLow[16];
-			sxu32 k;
-			for( k = 0 ; k < nNew && k < sizeof(zLow)-1 ; ++k ){
-				zLow[k] = (char)SyToLower((unsigned char)zNew[k]);
+		sxu32 k,iLast = 0;
+		for( k = 0 ; k < nNew ; ++k ){
+			if( zNew[k] == '\\' ){
+				iLast = k + 1;
 			}
-			zLow[k] = 0;
-			PH7_VmFatalError(pCtx->pVm,"Cannot use \"%s\" as a class alias as it is reserved",zLow);
+		}
+		SyStringInitFromBuf(&sAlias,&zNew[iLast],nNew - iLast);
+		if( PH7_IsReservedClassName(&sAlias)
+		 || (sAlias.nByte == sizeof("array")-1 && SyStrnicmp(sAlias.zString,"array",sAlias.nByte) == 0)
+		 || (sAlias.nByte == sizeof("callable")-1 && SyStrnicmp(sAlias.zString,"callable",sAlias.nByte) == 0) ){
+			/* php quotes the LOWERCASED name, the key it was about to file. */
+			SyBlob sLow;
+			SyBlobInit(&sLow,&pCtx->pVm->sAllocator);
+			for( k = 0 ; k < nNew ; ++k ){
+				char c = (char)SyToLower((unsigned char)zNew[k]);
+				SyBlobAppend(&sLow,&c,1);
+			}
+			SyBlobNullAppend(&sLow);
+			PH7_VmFatalError(pCtx->pVm,"Cannot use \"%s\" as a class alias as it is reserved",
+				(const char *)SyBlobData(&sLow));
+			SyBlobRelease(&sLow);
 			PH7_VmFatalHalt(pCtx->pVm);
 			return PH7_ABORT;
 		}
