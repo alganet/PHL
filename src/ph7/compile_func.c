@@ -2391,7 +2391,9 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					"syntax error, unexpected token \"static\"");
 				return SXERR_SYNTAX;
 			}
-			if( pGen->iSigScope == PH7_SIGSCOPE_CLOSURE ){
+			if( pGen->iSigScope == PH7_SIGSCOPE_CLOSURE || pGen->nParseOnly > 0 ){
+				/* (a scope rule is the compiler's: a grammar-only read of the list,
+				 * a hook's `set(parent $v)`, has nothing to say about it) */
 				continue;
 			}
 			pScope = ( pGen->iSigScope == PH7_SIGSCOPE_FUNC ) ? 0 : pGen->pCurClass;
