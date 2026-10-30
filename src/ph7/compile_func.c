@@ -2410,9 +2410,15 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 			}
 			if( zKw[0] == 'p' && pGen->pCurBase == 0
 			 && (pScope->iFlags & (PH7_CLASS_TRAIT|PH7_CLASS_LINT_UNBOUND)) == 0 ){
-				PH7_GenCompileError(pGen, E_ERROR, nLine,
-					"Cannot use \"parent\" when current class scope has no parent");
-				return SXERR_SYNTAX;
+				if( PH7_GenCompileError(pGen, E_ERROR, nLine,
+					"Cannot use \"parent\" when current class scope has no parent") == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				if( !pGen->bFatalHeld ){
+					return SXERR_SYNTAX;
+				}
+				pGen->bFatalArmed = 1;   /* held, as above (`: parent void`) */
+				continue;
 			}
 		}
 		for( i = 0; i < nAtoms; i++ ){
