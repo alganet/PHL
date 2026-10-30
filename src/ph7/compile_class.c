@@ -11,6 +11,7 @@
 static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKind,sxi32 *pRc);
 static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind);
 static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
+static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
 /*
  * Section:
  *    Class/OO compilation: classes, interfaces, traits, enums, anonymous
@@ -5515,6 +5516,12 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 		ph7_class **apExtra = (ph7_class **)SySetBasePtr(&aExtraParents);
 		sxu32 nExtra;
 		for( nExtra = 0 ; rc == SXRET_OK && nExtra < SySetUsed(&aExtraParents) ; ++nExtra ){
+			if( GenStateCheckInterfaceConsts(&(*pGen),pClass,apExtra[nExtra]) == SXERR_ABORT ){
+				SySetRelease(&aOvMeth);
+				SySetRelease(&aOvProp);
+				SySetRelease(&aExtraParents);
+				return SXERR_ABORT;
+			}
 			rc = PH7_ClassImplement(pClass,apExtra[nExtra]);
 		}
 	}
@@ -7337,7 +7344,16 @@ static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,
 			continue;
 		}
 		pOwner = PH7_VmMemberOwnerClass(pIC->pDeclClass,pIface);
-		if( pIC->iFlags & PH7_CLASS_ATTR_FINAL ){
+		if( PH7_VmMemberOwnerClass(pOwn->pDeclClass,pClass) != pClass ){
+			/* not this class's own: two declarations it inherits, neither overriding
+			 * the other (`implements I1, I2`, a parent's and an interface's) */
+			ph7_class *pFirst = PH7_VmMemberOwnerClass(pOwn->pDeclClass,pClass);
+			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+				"%s %z inherits both %z::%z and %z::%z, which is ambiguous",
+				(pClass->iFlags & PH7_CLASS_INTERFACE) ? "Interface"
+				: (pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Class",
+				&pClass->sDisp,&pFirst->sDisp,&pIC->sName,&pOwner->sDisp,&pIC->sName);
+		}else if( pIC->iFlags & PH7_CLASS_ATTR_FINAL ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 				"%z::%z cannot override final constant %z::%z",
 				&pClass->sDisp,&pIC->sName,&pOwner->sDisp,&pIC->sName);
