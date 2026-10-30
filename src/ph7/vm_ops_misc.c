@@ -78,7 +78,8 @@ PH7_PRIVATE VmOpRc VmExecOpConsume(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 }
 
 /*
- * OP_STATIC: bind the running function's static variable iP2 where its
+ * OP_STATIC: bind the running function's static variable iP2 (or, at the top
+ * level of a script, include or eval, the static p3 carries) where its
  * `static` statement runs. The first time, the static's slot is created and its
  * initializer (its own bytecode, any expression since php 8.3) evaluated into
  * it; a throw there gives the slot back, so the static stays uninitialized and
@@ -96,16 +97,22 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	ph7_vm_func *pFunc = pFrame ? (ph7_vm_func *)pFrame->pUserData : 0;
 	ph7_vm_func_static_var *pStatic;
 	SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
-	if( pFunc == 0 || (sxu32)pInstr->iP2 >= SySetUsed(&pFunc->aStatic) ){
+	if( pInstr->p3 ){
+		/* A top-level static: the compiled unit's own (it may run in a function's
+		 * frame, as an include), kept like a named function's. */
+		pStatic = (ph7_vm_func_static_var *)pInstr->p3;
+		pFunc = 0;
+	}else if( pFunc == 0 || (sxu32)pInstr->iP2 >= SySetUsed(&pFunc->aStatic) ){
 		VM_EXIT_BREAK;
+	}else{
+		pStatic = &((ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic))[pInstr->iP2];
 	}
-	pStatic = &((ph7_vm_func_static_var *)SySetBasePtr(&pFunc->aStatic))[pInstr->iP2];
 	if( pStatic->nIdx == SXU32_HIGH ){
 		/* A closure's copy takes a slot it gives back when it goes, so it reuses
 		 * one: an appended slot per closure per static is what the pool grew by.
 		 * A named function's static is reserved once. */
 		sxu32 nIdx = SXU32_HIGH;
-		ph7_value *pObj = (pFunc->iFlags & VM_FUNC_CLOSURE) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
+		ph7_value *pObj = (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
 			: VmReserveMemObj(&(*pVm),&nIdx);
 		if( pObj == 0 ){
 			VM_EXIT_BREAK;
@@ -129,7 +136,7 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * closure's own copy, a COUNTED pin the closure gives back when it goes
 		 * (VmFreeRuntimeClosure), so the value dies with it -- and a `use (&$s)`
 		 * of it elsewhere is one more count, not a free ride. */
-		if( pFunc->iFlags & VM_FUNC_CLOSURE ){
+		if( pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE) ){
 			VmPinMemObjSlotCounted(&(*pVm),nIdx);
 		}else{
 			VmPinMemObjSlot(&(*pVm),nIdx);

@@ -4581,6 +4581,56 @@ static int GenStateStaticNameTaken(SySet *pSet,sxu32 nStride,const SyString *pNa
 	return 0;
 }
 /*
+ * Compile a `static` declarator's `= value` (pGen->pIn is on the `=`) into its own
+ * program, pCode. TICKET 1433-014: Symisc extension to the PHP programming language
+ * Static variable can take any complex expression including function call as their
+ * initialization value (`static $var = foo(1,4+5,bar());`) -- php 8.3 agrees.
+ * Answers SXERR_ABORT, SXERR_SYNTAX when the statement is to be skipped, or SXRET_OK.
+ */
+static sxi32 GenStateStaticInit(ph7_gen_state *pGen,ph7_vm_func *pFunc,SySet *pCode,sxu32 nLine)
+{
+	SyToken *pValStart;   /* where the value after `=` begins */
+	GenBlock *pInitBlock;
+	SySet *pInstrContainer;
+	const char *zSaveCloser;
+	sxi32 rc;
+	pGen->pIn++; /* Jump the equal '=' sign */
+	pValStart = pGen->pIn;
+	/* The initializer is its own program: a `throw` in it must land at ITS end,
+	 * and must not leave a fixup in the body's table pointing at this local
+	 * container (the body fixes its throws long after this frame is gone). */
+	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,pFunc,&pInitBlock);
+	if( rc != SXRET_OK ){
+		PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
+		return SXERR_ABORT;
+	}
+	/* Swap bytecode container */
+	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pCode);
+	/* Compile the expression. EXPR_FLAG_COMMA_STATEMENT stops it at the first
+	 * top-level comma so the declarator after it is left for the loop. A
+	 * declarator that runs on is php's `expecting "," or ";"`. */
+	zSaveCloser = pGen->zClauseCloser;
+	pGen->zClauseCloser = "\",\" or \";\"";
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+	pGen->zClauseCloser = zSaveCloser;
+	/* Emit the done instruction */
+	GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
+	/* Restore default bytecode container */
+	PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+	GenStateLeaveBlock(&(*pGen),0);
+	if( rc == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( rc == SXERR_EMPTY ){
+		/* `static $x = ;` -- php's parse error where the value should begin */
+		rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	return SXRET_OK;
+}
+/*
  * Compile the static statement.
  * According to the PHP language reference
  *  Another important feature of variable scoping is the static variable.
@@ -4596,10 +4646,9 @@ static int GenStateStaticNameTaken(SySet *pSet,sxu32 nStride,const SyString *pNa
  */
 PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 {
-	SyToken *pValStart;   /* where the value after `=` begins */
 	ph7_vm_func_static_var sStatic; /* Structure describing the static variable */
 	ph7_vm_func *pFunc;             /* Enclosing function */
-	GenBlock *pBlock,*pInitBlock;
+	GenBlock *pBlock;
 	SyString *pName;
 	char *zDup;
 	sxu32 nLine;
@@ -4726,19 +4775,49 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 					goto Synchronize;
 				}
 			}
-			/* Compile the expression holding the variable */
-			{
+			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				/* A real static of the script (or of the included file, or the
+				 * eval'd code): php gives every compiled unit its own, initialized
+				 * the FIRST time the statement runs and kept from then on -- a
+				 * plain assignment re-ran the initializer on every pass, so a
+				 * `static $n = 0;` in a top-level loop never counted. The
+				 * structure rides on the instruction, not on whatever function's
+				 * frame an include may run in. */
+				ph7_vm_func_static_var *pMain;
+				SyString *pMName = &pGen->pIn[1].sData;
+				pMain = (ph7_vm_func_static_var *)SyMemBackendAlloc(&pGen->pVm->sAllocator,
+					sizeof(ph7_vm_func_static_var));
+				zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pMName->zString,pMName->nByte);
+				if( pMain == 0 || zDup == 0 ){
+					PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
+					return SXERR_ABORT;
+				}
+				SySetInit(&pMain->aByteCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
+				pMain->nIdx = SXU32_HIGH;
+				SyStringInitFromBuf(&pMain->sName,zDup,pMName->nByte);
+				pGen->pIn += 2; /* the `$` and the name */
+				if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_EQUAL) ){
+					rc = GenStateStaticInit(&(*pGen),0,&pMain->aByteCode,nLine);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}else if( rc != SXRET_OK ){
+						goto Synchronize;
+					}
+				}
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_STATIC,0,0,(void *)pMain,0);
+			}else{
+				/* Compile the expression holding the variable */
 				/* A declarator that runs on is php's `expecting "," or ";"`. */
 				const char *zSaveCloser = pGen->zClauseCloser;
 				pGen->zClauseCloser = "\",\" or \";\"";
 				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
 				pGen->zClauseCloser = zSaveCloser;
-			}
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}else if( rc != SXERR_EMPTY ){
-				/* Emit the POP instruction */
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}else if( rc != SXERR_EMPTY ){
+					/* Emit the POP instruction */
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+				}
 			}
 			if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & PH7_TK_COMMA) == 0 ){
 				break;
@@ -4820,47 +4899,10 @@ Declarator:
 	SyStringInitFromBuf(&sStatic.sName,zDup,pName->nByte);
 	/* Check if we have an expression to compile */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_EQUAL) ){
-		SySet *pInstrContainer;
-		/* TICKET 1433-014: Symisc extension to the PHP programming language
-		 * Static variable can take any complex expression including function
-		 * call as their initialization value.
-		 * Example:
-		 *		static $var = foo(1,4+5,bar());
-		 */
-		pGen->pIn++; /* Jump the equal '=' sign */
-		pValStart = pGen->pIn;
-		/* The initializer is its own program: a `throw` in it must land at ITS end,
-		 * and must not leave a fixup in the body's table pointing at this local
-		 * container (the body fixes its throws long after this frame is gone). */
-		rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,pFunc,&pInitBlock);
-		if( rc != SXRET_OK ){
-			PH7_GenCompileError(&(*pGen),E_ERROR,nLine,"Fatal, PH7 engine is running out of memory");
+		rc = GenStateStaticInit(&(*pGen),pFunc,&sStatic.aByteCode,nLine);
+		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
-		}
-		/* Swap bytecode container */
-		pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
-		PH7_VmSetByteCodeContainer(pGen->pVm,&sStatic.aByteCode);
-		/* Compile the expression. EXPR_FLAG_COMMA_STATEMENT stops it at the first
-		 * top-level comma so the declarator after it is left for the loop. */
-		{
-				/* A declarator that runs on is php's `expecting "," or ";"`. */
-				const char *zSaveCloser = pGen->zClauseCloser;
-				pGen->zClauseCloser = "\",\" or \";\"";
-				rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
-				pGen->zClauseCloser = zSaveCloser;
-			}
-		/* Emit the done instruction */
-		GenStateFixJumps(pGen->pCurrent,PH7_OP_THROW,PH7_VmInstrLength(pGen->pVm));
-		PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,(rc != SXERR_EMPTY ? 1 : 0),0,0,0);
-		/* Restore default bytecode container */
-		PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
-		GenStateLeaveBlock(&(*pGen),0);
-		if( rc == SXERR_EMPTY ){
-			/* `static $x = ;` -- php's parse error where the value should begin */
-			rc = PH7_GenEmptyValueError(pGen,pValStart < pGen->pEnd ? pValStart : 0);
-			if( rc == SXERR_ABORT ){
-				return SXERR_ABORT;
-			}
+		}else if( rc != SXRET_OK ){
 			goto Synchronize;
 		}
 	}
