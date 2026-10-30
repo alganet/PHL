@@ -1373,8 +1373,10 @@ loop:
 		PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
 	}
-	if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) && SySetUsed(&pCons->aByteCode) > 0 ){
-		/* php judges a value its compiler FOLDED against the declared type here,
+	if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) && SySetUsed(&pCons->aByteCode) > 0 && pGen->nErr == 0 ){
+		/* (Not once the file is refused: a value cut short by a syntax error is
+		 * half its bytecode, which no evaluation may run -- `= [ : ]`.)
+		 * php judges a value its compiler FOLDED against the declared type here,
 		 * before the class links (`class A extends Missing { const X X = 1; }` is
 		 * the constant's fatal, not the parent's); one it could not fold waits for
 		 * the class to resolve. A whole real literal is a float (see the property
@@ -2043,8 +2045,10 @@ loop:
 		PH7_GenCompileError(pGen,E_ERROR,nLine,"Fatal, PH7 is running out of memory");
 		return SXERR_ABORT;
 	}
-	if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) && SySetUsed(&pAttr->aByteCode) > 0 ){
-		/* php holds a default its compiler FOLDED to the declared type at compile
+	if( (iTypeFlags & PH7_CLASS_ATTR_TYPED) && SySetUsed(&pAttr->aByteCode) > 0 && pGen->nErr == 0 ){
+		/* (Not once the file is refused: a default cut short by a syntax error
+		 * is half its bytecode, which no evaluation may run -- `= [ : ]`.)
+		 * php holds a default its compiler FOLDED to the declared type at compile
 		 * time, before the class is ever instantiated. A whole-valued real literal
 		 * (`= 1.0`) folds dual-flagged here; it is a float to php, so it is judged
 		 * as one -- the literal shape is the only signal that separates it from a
