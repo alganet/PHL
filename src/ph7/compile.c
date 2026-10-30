@@ -3929,6 +3929,8 @@ static sxi32 GenStateEmitCallArgs(
 	sxu32 aReadSend[16];  /* the positional reads emitted, patched with whichever map the call ends with */
 	sxu32 nReadSend = 0;
 	int bFramelessSite = 0; /* php would compile this call as a frameless instruction */
+	const char *zOrderBad = 0; /* the first argument the order rules refuse, and which */
+	sxi32 nOrderBad = -1;
 	/* Recurse and generate bytecodes for function arguments */
 	apNode = (ph7_expr_node **)SySetBasePtr(&pNode->aNodeArgs);
 	nArgs = (sxi32)SySetUsed(&pNode->aNodeArgs);
@@ -3947,11 +3949,16 @@ static sxi32 GenStateEmitCallArgs(
 		}
 	}
 	/* Validate argument order like php: no positional argument after a
-	 * named one OR after unpacking, and `name: ...$x` is a parse error. */
+	 * named one OR after unpacking, and `name: ...$x` is a parse error. php
+	 * makes the order rules as it compiles each argument, so the first one
+	 * refused is only RECORDED here and raised when the loop below reaches it:
+	 * a compile fatal in an earlier argument (`f(yield 1, b: 2, ...$c)`) is
+	 * php's answer. */
 	{
 		int seenNamed = 0;
 		int seenSpread = 0;
 		for( n = 0; n < nArgs; ++n ){
+			const char *zBad = 0;
 			if( apNode[n]->iFlags & EXPR_NODE_SPREAD ){
 				bAnySpread = 1;
 				seenSpread = 1;
@@ -3966,21 +3973,19 @@ static sxi32 GenStateEmitCallArgs(
 					 * and reported whatever the runtime binder made of the flattened
 					 * list -- a different sentence, raised too late, on a program php
 					 * never starts. */
-					rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,
-						"Cannot use argument unpacking after named arguments");
-					return SXERR_SYNTAX;
+					zBad = "Cannot use argument unpacking after named arguments";
 				}
 			}else if( apNode[n]->iFlags & EXPR_NODE_NAMED_ARG ){
 				seenNamed = 1;
 				hasNamed = 1;
 			}else if( seenNamed ){
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,
-					"Cannot use positional argument after named argument");
-				return SXERR_SYNTAX;
+				zBad = "Cannot use positional argument after named argument";
 			}else if( seenSpread ){
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,
-					"Cannot use positional argument after argument unpacking");
-				return SXERR_SYNTAX;
+				zBad = "Cannot use positional argument after argument unpacking";
+			}
+			if( zBad && zOrderBad == 0 ){
+				zOrderBad = zBad;
+				nOrderBad = n;
 			}
 		}
 	}
@@ -4077,6 +4082,11 @@ static sxi32 GenStateEmitCallArgs(
 		sxu32 nArgNsBase = SySetUsed(&pGen->aNullsafeJmp);
 		sxi32 iArgFlags = iFlags & ~(EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE
 			|EXPR_FLAG_MEMBER_REFSRC);
+		if( zOrderBad && n == nOrderBad ){
+			/* the argument the order rules refused, now that the ones before it compiled */
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,"%s",zOrderBad);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		/* For a by-ref argument position, drop the read-only flag so the
 		 * variable is created if absent (PH7_OP_LOAD iP1=0 => bCreate), and
 		 * set write-context so a subscript target (preg_match($p,$s,$a['k']))
