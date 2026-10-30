@@ -762,7 +762,20 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 			pToken->nType = PH7_TK_NSSEP;
 			if( (const unsigned char *)pStr->zString > pStream->zInput
 			 && LEX_LABEL_BYTE(((const unsigned char *)pStr->zString)[-1]) ){
-				break; /* a segment separator */
+				/* a segment separator -- and the segment before it is a NAME
+				 * whatever word it spells: php's `{LABEL}("\"{LABEL})+` takes a
+				 * reserved one too, so `implements\A` and `echo\strlen` are names
+				 * (`namespace\A` is the namespace-relative form, its own token) */
+				SyToken *pPrev = (SyToken *)SySetPeek(pStream->pSet);
+				if( pPrev && (pPrev->nType & (PH7_TK_KEYWORD|PH7_TK_OP))
+				 && (const char *)&pPrev->sData.zString[pPrev->sData.nByte] == pStr->zString
+				 && pPrev->sData.nByte > 0 && LEX_LABEL_START(((const unsigned char *)pPrev->sData.zString)[0])
+				 && !( pPrev->sData.nByte == sizeof("namespace")-1
+				    && SyStrnicmp(pPrev->sData.zString,"namespace",sizeof("namespace")-1) == 0 ) ){
+					pPrev->nType = PH7_TK_ID;
+					pPrev->pUserData = 0;
+				}
+				break;
 			}
 			{
 				SyToken *pPrev = (SyToken *)SySetPeek(pStream->pSet);
