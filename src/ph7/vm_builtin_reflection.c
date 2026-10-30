@@ -2710,6 +2710,33 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		return PH7_VmThrowException(pCtx, "Error",
 			"Attribute \"%z\" must not be repeated", &pClass->sDisp);
 	}
+	if( iTarget == 1 && SyStringLength(&pClass->sDisp) < 64 ){
+		/* An internal attribute's CLASS-KIND rule (#[\Attribute] on an interface,
+		 * #[\AllowDynamicProperties] on a readonly class): the compiler judges it,
+		 * unless #[\DelayedTargetValidation] sent it here. */
+		ph7_value *pSpec = PH7_NativeAttr(pThis, RA_SPEC);
+		char zAttr[64];
+		SyMemcpy(SyStringData(&pClass->sDisp), zAttr, SyStringLength(&pClass->sDisp));
+		zAttr[SyStringLength(&pClass->sDisp)] = 0;
+		if( pSpec && (pSpec->iFlags & MEMOBJ_HASHMAP)
+		 && ((ph7_hashmap *)pSpec->x.pOther)->nEntry > 1 ){
+			ph7_value sTarget;
+			ph7_class *pOn;
+			PH7_MemObjInit(pVm, &sTarget);
+			PH7_HashmapExtractNodeValue(((ph7_hashmap *)pSpec->x.pOther)->pFirst->pPrev, &sTarget, FALSE);
+			pOn = (sTarget.iFlags & MEMOBJ_STRING)
+				? PH7_VmLookupClass(pVm, (const char *)SyBlobData(&sTarget.sBlob), SyBlobLength(&sTarget.sBlob))
+				: 0;
+			PH7_MemObjRelease(&sTarget);
+			if( pOn ){
+				const char *zRefused = PH7_GenAttrClassRefusal(zAttr, pOn->iFlags);
+				if( zRefused ){
+					return PH7_VmThrowException(pCtx, "Error",
+						"Cannot apply #[\\%s] to %s %z", zAttr, zRefused, &pOn->sDisp);
+				}
+			}
+		}
+	}
 	return ReflectAttrInstantiate(pCtx, pNameVal, ReflectAttrOwnArgs(pCtx, pThis));
 }
 /*

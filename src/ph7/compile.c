@@ -6292,6 +6292,12 @@ static const char * GenStateAttrClassRefusal(const char *zAttr,sxi32 iFlags)
 	}
 	return "class";   /* #[\Deprecated] on any other class kind */
 }
+/* The same rule for ReflectionAttribute::newInstance(), where a
+ * #[\DelayedTargetValidation] declaration has it judged instead. */
+PH7_PRIVATE const char * PH7_GenAttrClassRefusal(const char *zAttr,sxi32 iFlags)
+{
+	return GenStateAttrClassRefusal(zAttr,iFlags);
+}
 /*
  * Validate one declaration's attribute set against php's placement rules.
  *
@@ -6312,6 +6318,18 @@ PH7_PRIVATE sxi32 GenStateCheckAttrPlacement(ph7_gen_state *pGen,SySet *pAttrs,s
 {
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(pAttrs);
 	sxu32 n,k;
+	int bDelayed = 0;
+	for( n = 0 ; n < SySetUsed(pAttrs) ; ++n ){
+		/* php 8.5's #[\DelayedTargetValidation]: the internal attributes' TARGET
+		 * rules -- placement and the class-kind refusals -- move to
+		 * ReflectionAttribute::newInstance(), and a misplaced one simply has no
+		 * effect. Repetition is still the compiler's. */
+		SyString *pD = &aAttr[n].sName;
+		if( pD->nByte == sizeof("DelayedTargetValidation")-1
+		 && SyStrnicmp(pD->zString,"DelayedTargetValidation",pD->nByte) == 0 ){
+			bDelayed = 1;
+		}
+	}
 	for( n = 0 ; n < SySetUsed(pAttrs) ; ++n ){
 		SyString *pName = &aAttr[n].sName;
 		sxu32 iRow;
@@ -6324,7 +6342,7 @@ PH7_PRIVATE sxi32 GenStateCheckAttrPlacement(ph7_gen_state *pGen,SySet *pAttrs,s
 		if( iRow >= SX_ARRAYSIZE(aGenInternalAttr) ){
 			continue;   /* a userland attribute: judged at newInstance(), not here */
 		}
-		if( (aGenInternalAttr[iRow].iMask & iAccept) == 0 ){
+		if( (aGenInternalAttr[iRow].iMask & iAccept) == 0 && !bDelayed ){
 			SyBlob sAllowed;
 			int iBit;
 			sxi32 rc;
@@ -6361,7 +6379,7 @@ PH7_PRIVATE sxi32 GenStateCheckAttrPlacement(ph7_gen_state *pGen,SySet *pAttrs,s
 					"Attribute \"%z\" must not be repeated",pName);
 			}
 		}
-		if( iTarget == 1 && pClassName ){
+		if( iTarget == 1 && pClassName && !bDelayed ){
 			const char *zRefused = GenStateAttrClassRefusal(aGenInternalAttr[iRow].zName,
 				iClassFlags);
 			if( zRefused ){
