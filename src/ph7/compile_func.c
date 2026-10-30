@@ -2858,6 +2858,20 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	return SXRET_OK;
 }
 
+/* Is zName one of the magic methods whose return value php never uses -- the ones
+ * its declaration screen types `void` (__destruct, __clone, __set, __unset,
+ * __unserialize, __wakeup)? */
+static int GenStateMagicReturnsVoid(const SyString *pName)
+{
+	static const char *azVoid[] = { "__destruct","__clone","__set","__unset","__unserialize","__wakeup" };
+	sxu32 k;
+	for( k = 0 ; k < SX_ARRAYSIZE(azVoid) ; k++ ){
+		if( pName->nByte == SyStrlen(azVoid[k]) && SyStrnicmp(pName->zString,azVoid[k],pName->nByte) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 /*
  * php 8.5's `#[\NoDiscard]`, decided where the declaration is WRITTEN.
  *
@@ -2879,7 +2893,8 @@ PH7_PRIVATE sxi32 GenStateApplyNoDiscard(ph7_gen_state *pGen,ph7_vm_func *pFunc,
 		 || SyStrnicmp(SyStringData(&aAttr[n].sName),"NoDiscard",sizeof("NoDiscard")-1) != 0 ){
 			continue;
 		}
-		if( bCtor ){
+		if( bCtor || (pClass && GenStateMagicReturnsVoid(&pFunc->sName)) ){
+			/* (a magic method whose return php discards by its nature) */
 			return PH7_GenCompileError(&(*pGen),E_ERROR,pFunc->nLine,
 				"Method %z::%z cannot be #[\\NoDiscard]",&pClass->sDisp,&pFunc->sName);
 		}
