@@ -2102,13 +2102,21 @@ loop:
 			/* `readonly` promises one write, a hook decides what a write MEANS, and
 			 * php will not have both -- a rule the declaration screen never had, so
 			 * `public readonly int $p { get => 1; }` compiled here and does not in
-			 * php (in a readonly CLASS too, where the modifier is implied). */
+			 * php (in a readonly CLASS too, where the modifier is implied). It is a
+			 * compile rule: held while the hook list is read on, so a modifier the
+			 * PARSER refuses in it (`{ public get`) and a syntax error later in the
+			 * file are php's answer instead. */
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Hooked properties cannot be readonly");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
-			goto Synchronize;
+			if( !pGen->bFatalHeld && pGen->nParseOnly == 0 ){
+				goto Synchronize;
+			}
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
 		}
 		rc = GenStateCompilePropertyHooks(&(*pGen),pClass,pAttr);
 		if( rc == SXERR_ABORT ){
@@ -3094,12 +3102,18 @@ SkipToStringType:
 				SyToken *pSavedIn = pGen->pIn, *pSavedEnd = pGen->pEnd;
 				SyToken *pClose;
 				if( iAttrFlags & PH7_CLASS_ATTR_READONLY ){
+					/* (held while the hook list is read on, as a property's is) */
 					rc = PH7_GenCompileError(pGen,E_ERROR,nPLine,
 						"Hooked properties cannot be readonly");
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
 					}
-					goto Synchronize;
+					if( !pGen->bFatalHeld && pGen->nParseOnly == 0 ){
+						goto Synchronize;
+					}
+					if( pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
 				}
 				PH7_DelimitNestedTokens(&pArg->pHooks[1],pSavedEnd,PH7_TK_OCB,PH7_TK_CCB,&pClose);
 				pGen->pIn = pArg->pHooks;
