@@ -2519,6 +2519,23 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 				if( !bSameGroup && !bBothSingleton ) continue;
 				const char *zHalf = 0; /* the half of `iterable` repeated */
 				const PhlTypeAtom *pTrav = 0;
+				if( bBothSingleton ){
+					/* `bool|false`, `true|bool`: the literal type is in `bool` already,
+					 * and php names it; `true|false` is `bool` spelt twice */
+					int kI = GenAtomMaskKind(&aAtoms[i]), kJ = GenAtomMaskKind(&aAtoms[j]);
+					int bLitI = aAtoms[i].nType == SXU32_HIGH && (kI == GEN_ATOM_TRUE || kI == GEN_ATOM_FALSE);
+					int bLitJ = aAtoms[j].nType == SXU32_HIGH && (kJ == GEN_ATOM_TRUE || kJ == GEN_ATOM_FALSE);
+					if( (bLitI && aAtoms[j].nType == MEMOBJ_BOOL) || (bLitJ && aAtoms[i].nType == MEMOBJ_BOOL) ){
+						PH7_GenCompileError(pGen, E_ERROR, nLine,"Duplicate type %s is redundant",
+							((bLitI ? kI : kJ) == GEN_ATOM_TRUE) ? "true" : "false");
+						return SXERR_SYNTAX;
+					}
+					if( bLitI && bLitJ && kI != kJ ){
+						PH7_GenCompileError(pGen, E_ERROR, nLine,
+							"Type contains both true and false, bool must be used instead");
+						return SXERR_SYNTAX;
+					}
+				}
 				if( aAtoms[i].nType == aAtoms[j].nType ){
 					if( aAtoms[i].nType == SXU32_HIGH ){
 						if( aAtoms[i].sClass.nByte == aAtoms[j].sClass.nByte
