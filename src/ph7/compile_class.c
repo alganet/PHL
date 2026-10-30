@@ -695,7 +695,8 @@ static int GenStateConstExprTernary(SyToken *pStart,SyToken *pStop,int bAllowNew
  * `->`, `?->`, `::`, call, subscript or brace links -- end in `::class` applied to
  * anything but a bare class name? (`C::class` and `\A\B::class` are php's
  * compile-time names; `self::A::class`, `$o::class`, `f()::class` and
- * `(C)::class` are not.)
+ * `(C)::class` are not.) Answers 1 for that, and 2 for a class CONSTANT taken
+ * of anything but a bare class name (`$x::C`, `a->b::c`).
  */
 static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 {
@@ -752,6 +753,10 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 			if( p >= pStop ){
 				return 0;
 			}
+		}
+		if( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+		 && (p[1].nType & PH7_TK_DOLLAR) == 0 && (!bBare || nSeg != 1) ){
+			return 2;   /* `$x::C`, `a->b::c`, `C::A::B`: a constant of no class name */
 		}
 		if( GenStateTokenIsMemberOp(p) ){
 			bBare = 0;
@@ -819,7 +824,13 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 		return 0; /* php folds it and this cannot: leave the span alone */
 	}
 	while( p < pStop ){
-		if( GenStateChainIsDynClassName(p,pStop) ){
+		int iDyn = GenStateChainIsDynClassName(p,pStop);
+		if( iDyn == 2 ){
+			/* php compiles a class constant reference only on a class NAME, and
+			 * judges the reference before the operand it is applied to */
+			return "Dynamic class names are not allowed in compile-time class constant references";
+		}
+		if( iDyn ){
 			/* `self::A::class`, `$o::class`, `(C)::class`: php resolves ::class at
 			 * compile time only on a bare class name, and judges the ::class node
 			 * before the operand it is applied to */
