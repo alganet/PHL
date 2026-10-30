@@ -4233,6 +4233,33 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 	/* Point to the head of the token stream */
 	pCur = pNode->pStart = pGen->pIn;
 	pSeen = pGen->pExprSeen;   /* (a probe below may extract an expression of its own) */
+	if( !bAfterMemberOp && pGen->pTokenSet && pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+	 && PH7_ExprTokenInStream(pGen,pCur) == pCur
+	 && (pCur[-1].nType & PH7_TK_OP) && pCur[-1].pUserData
+	 && ( ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_INCR
+	   || ((const ph7_expr_op *)pCur[-1].pUserData)->iOp == EXPR_OP_DECR )
+	 && !ExprTokenIsPostfixStep(pGen,&pCur[-1]) ){
+		/* After a PREFIX `++`/`--` php's grammar takes a variable only: a word no
+		 * variable opens with is named before anything after it (`-- function $j`,
+		 * `-- list $j`), as is a number; a `static` closure wants the `::` */
+		sxu32 nKw = (pCur->nType & PH7_TK_KEYWORD) ? (sxu32)SX_PTR_TO_INT(pCur->pUserData) : 0;
+		SyToken *pBad = 0;
+		const char *zWant = 0;
+		if( nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN || nKw == PH7_TKWRD_LIST || nKw == PH7_TKWRD_MATCH
+		 || nKw == PH7_TKWRD_ISSET || nKw == PH7_TKWRD_EMPTY || nKw == PH7_TKWRD_EXIT || nKw == PH7_TKWRD_DIE
+		 || (pCur->nType & PH7_TK_NUM) ){
+			pBad = pCur;
+		}else if( nKw == PH7_TKWRD_STATIC && &pCur[1] < pGen->pEnd && (pCur[1].nType & PH7_TK_KEYWORD)
+		 && ( SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_FUNCTION || SX_PTR_TO_INT(pCur[1].pUserData) == PH7_TKWRD_FN ) ){
+			pBad = &pCur[1];
+			zWant = "\"::\"";
+		}
+		if( pBad ){
+			rc = PH7_GenSyntaxError(pGen,pBad,zWant);
+			SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
 	if( (pCur->nType & PH7_TK_NUM) && (pCur->nType & PH7_TK_UNTERM) ){
 		/* `08`: the octal literal php's scanner refuses (the lexer marks it) */
 		rc = PH7_GenCompileError(pGen,E_PARSE,pCur->nLine,"Invalid numeric literal");
