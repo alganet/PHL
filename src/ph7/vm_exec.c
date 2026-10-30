@@ -1216,6 +1216,9 @@ static sxi32 VmResolvePathByValue(ph7_vm *pVm,VmDeferredPath *pPath,ph7_value *p
 		/* The accessor already ran, where php runs it: a by-VALUE argument simply takes
 		 * what it answered, in silence. */
 		PH7_MemObjStore(&pPath->sPrefetch,&cur);
+	}else if( pPath->nStep > 0 && pPath->aStep[0].bAppend ){
+		/* `f($a[])`: php's read refuses the `[]` before it looks at $a at all, so an
+		 * undefined variable says nothing; the walk below raises the Error */
 	}else if( pPath->eRoot == 1 ){
 		ph7_value *pRoot = VmExtractMemObj(&(*pVm),&pPath->sRootName,FALSE,FALSE);
 		if( pRoot == 0 ){
