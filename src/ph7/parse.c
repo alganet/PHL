@@ -8901,6 +8901,11 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 						}
 					}
 				}
+				/* ...and a body read before it (`$g[fn() => = $x, 1]` is the `=`) */
+				rc = PH7_ExprProbeBodiesBefore(&(*pGen),apSeen,(sxi32)SySetUsed(pExprNode));
+				if( rc != SXRET_OK ){
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				{
 					/* ...wanting nothing when an operator before it still owes its
 					 * operand (`$f[0 . ,`) */
