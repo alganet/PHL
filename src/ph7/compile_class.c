@@ -7557,6 +7557,31 @@ static sxi32 GenStateTraitRuleRefused(ph7_gen_state *pGen,ph7_class *pClass,cons
 	SyBlobRelease(&sFqn);
 	return rc;
 }
+/*
+ * The trait of apTrait a rule's class name names: by its spelling, or -- for a
+ * name an import gave it (`use X\T as U; ... U::m`) -- by what the name resolves
+ * to. 0 when it is none of them.
+ */
+static ph7_class * GenStateTraitByRuleName(ph7_gen_state *pGen,ph7_class **apTrait,sxu32 nTraits,
+	const SyString *pName)
+{
+	ph7_class *pFound = GenStateTraitRuleTarget(apTrait,nTraits,pName);
+	SyBlob sFqn;
+	sxu32 n;
+	if( pFound ){
+		return pFound;
+	}
+	SyBlobInit(&sFqn,&pGen->pVm->sAllocator);
+	GenStateResolveName(pGen,pName,&sFqn);
+	pFound = PH7_VmExtractClass(pGen->pVm,(const char *)SyBlobData(&sFqn),SyBlobLength(&sFqn),FALSE,0);
+	SyBlobRelease(&sFqn);
+	for( n = 0 ; pFound && n < nTraits ; n++ ){
+		if( apTrait[n] == pFound ){
+			return pFound;
+		}
+	}
+	return 0;
+}
 /* Does pTrait declare zName (a hook's hidden method is no name a rule can reach)? */
 static int GenStateTraitHasMethod(ph7_class *pTrait,const SyString *pName)
 {
@@ -8044,15 +8069,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					nRKwrd = SX_PTR_TO_INT(pR->pUserData);
 					pR++;
 					if( nRKwrd == PH7_TKWRD_INSTEADOF && sTrait.nByte > 0 ){
-						pSrcTrait = 0;
-						for( nT = 0 ; nT < nTraits ; nT++ ){
-							SyString *pTN = &apTrait[nT]->sName;
-							if( pTN->nByte >= sTrait.nByte &&
-								SyMemcmp(&pTN->zString[pTN->nByte - sTrait.nByte],sTrait.zString,sTrait.nByte) == 0 ){
-								pSrcTrait = apTrait[nT];
-								break;
-							}
-						}
+						pSrcTrait = GenStateTraitByRuleName(pGen,apTrait,nTraits,&sTrait);
 						if( pSrcTrait ){
 							pMeth = PH7_ClassExtractMethod(pSrcTrait,sMethod.zString,sMethod.nByte);
 							if( pMeth ){
@@ -8138,15 +8155,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 						}
 						pMeth = 0;
 						if( hasQual ){
-							pSrcTrait = 0;
-							for( nT = 0 ; nT < nTraits ; nT++ ){
-								SyString *pTN = &apTrait[nT]->sName;
-								if( pTN->nByte >= sTrait.nByte &&
-									SyMemcmp(&pTN->zString[pTN->nByte - sTrait.nByte],sTrait.zString,sTrait.nByte) == 0 ){
-									pSrcTrait = apTrait[nT];
-									break;
-								}
-							}
+							pSrcTrait = GenStateTraitByRuleName(pGen,apTrait,nTraits,&sTrait);
 							if( pSrcTrait ){
 								pMeth = PH7_ClassExtractMethod(pSrcTrait,sMethod.zString,sMethod.nByte);
 							}
