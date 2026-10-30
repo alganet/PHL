@@ -1014,7 +1014,11 @@ PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass)
 		if( pDiag->nLine ){
 			pVm->nCurLine = pDiag->nLine;
 		}
-		PH7_VmThrowError(&(*pVm),0,E_DEPRECATED,pDiag->zMsg);
+		if( pDiag->pTrait ){
+			PH7_VmDeprecatedAttrNotice(&(*pVm),&pDiag->pTrait->aAttrs,pDiag->zMsg);
+		}else{
+			PH7_VmThrowError(&(*pVm),0,E_DEPRECATED,pDiag->zMsg);
+		}
 		pVm->nCurLine = nSavedLine;
 		SyMemBackendFree(&pVm->sAllocator,pDiag);
 		pDiag = pNext;

@@ -6644,8 +6644,13 @@ struct ph7_decl_diag
 {
 	ph7_decl_diag *pNext;
 	sxu32 nLine;
+	ph7_class *pTrait; /* a #[\Deprecated] trait's use: E_USER_DEPRECATED, its attribute's
+	                    * "since"/message clauses appended when said; 0 for E_DEPRECATED */
 	char zMsg[1];
 };
+PH7_PRIVATE sxi32 PH7_GenTraitDeprecation(ph7_gen_state *pGen,ph7_class *pUser,ph7_class *pTrait);
+PH7_PRIVATE void PH7_VmDeprecatedAttrNotice(ph7_vm *pVm,SySet *pAttrs,const char *zBase);
+PH7_PRIVATE void PH7_VmDeprecatedAttrClauses(ph7_vm *pVm,SySet *pAttrs,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass);
 PH7_PRIVATE SyHashEntry * PH7_VmClassEntry(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmClassNameAnchor(const char **pzName,sxu32 *pnByte);

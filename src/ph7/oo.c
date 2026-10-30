@@ -3548,6 +3548,10 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 	}
 	pTrait->iFlags |= PH7_CLASS_TRAIT_VISITING;
 	rc = SXRET_OK;
+	if( PH7_GenTraitDeprecation(&(*pGen),pClass,pTrait) == SXERR_ABORT ){
+		pTrait->iFlags &= ~PH7_CLASS_TRAIT_VISITING;
+		return SXERR_ABORT;
+	}
 	/* Copy attributes from the trait */
 	SyHashResetLoopCursor(&pTrait->hAttr);
 	while((pEntry = SyHashGetNextEntry(&pTrait->hAttr)) != 0 ){

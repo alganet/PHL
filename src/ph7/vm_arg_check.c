@@ -3652,6 +3652,47 @@ static void VmDeprecatedEmit(ph7_vm *pVm,SyBlob *pOut,
 	VmThrowUserDeprecatedFmt(pVm,"%.*s",(int)SyBlobLength(pOut),(const char *)SyBlobData(pOut));
 }
 /*
+ * Append a #[\Deprecated] attribute's " since X" and ", message" clauses to pOut,
+ * for a sentence the COMPILER says (a trait composed while its file compiles).
+ */
+PH7_PRIVATE void PH7_VmDeprecatedAttrClauses(ph7_vm *pVm,SySet *pAttrs,SyBlob *pOut)
+{
+	ph7_value sMsg,sSince;
+	int bMsg = 0,bSince = 0;
+	PH7_MemObjInit(pVm,&sMsg);
+	PH7_MemObjInit(pVm,&sSince);
+	VmDeprecatedAttrExtract(pVm,pAttrs,&sMsg,&bMsg,&sSince,&bSince);
+	if( bSince && SyBlobLength(&sSince.sBlob) > 0 ){
+		SyBlobFormat(pOut," since %.*s",(int)SyBlobLength(&sSince.sBlob),
+			(const char *)SyBlobData(&sSince.sBlob));
+	}
+	if( bMsg && SyBlobLength(&sMsg.sBlob) > 0 ){
+		SyBlobFormat(pOut,", %.*s",(int)SyBlobLength(&sMsg.sBlob),
+			(const char *)SyBlobData(&sMsg.sBlob));
+	}
+	PH7_MemObjRelease(&sMsg);
+	PH7_MemObjRelease(&sSince);
+}
+/*
+ * The #[\Deprecated] notice for a subject whose sentence the caller built
+ * ("Trait T used by C is deprecated"): its clauses appended, E_USER_DEPRECATED.
+ */
+PH7_PRIVATE void PH7_VmDeprecatedAttrNotice(ph7_vm *pVm,SySet *pAttrs,const char *zBase)
+{
+	ph7_value sMsg,sSince;
+	SyBlob sOut;
+	int bMsg = 0,bSince = 0;
+	PH7_MemObjInit(pVm,&sMsg);
+	PH7_MemObjInit(pVm,&sSince);
+	VmDeprecatedAttrExtract(pVm,pAttrs,&sMsg,&bMsg,&sSince,&bSince);
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	SyBlobAppend(&sOut,zBase,(sxu32)SyStrlen(zBase));
+	VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince);
+	SyBlobRelease(&sOut);
+	PH7_MemObjRelease(&sMsg);
+	PH7_MemObjRelease(&sSince);
+}
+/*
  * Generic #[\Deprecated] notice for a named subject:
  * "<Kind> [Qual::]Name is deprecated[ since X][, message]".
  */

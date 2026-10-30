@@ -10075,6 +10075,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		if( pDiag ){
 			pDiag->pNext = 0;
 			pDiag->nLine = nLine;
+			pDiag->pTrait = 0;
 			SyMemcpy(SyBlobData(&sMsg),pDiag->zMsg,SyBlobLength(&sMsg));
 			pDiag->zMsg[SyBlobLength(&sMsg)] = 0;
 			for( ppTail = &pDefer->pDeclDiag ; *ppTail ; ppTail = &(*ppTail)->pNext ){
@@ -10216,6 +10217,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	case E_USER_WARNING: zErr = "User warning"; break;
 	case E_USER_NOTICE:  zErr = "User notice";  break;
 	case 8192 /* E_DEPRECATED */: zErr = "Deprecated"; break;
+	case 16384 /* E_USER_DEPRECATED */: zErr = "Deprecated"; break;
 	default:
 		break;
 	}
@@ -10260,7 +10262,8 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		default:      iPhpErr = nErrType;                 break;
 		}
 		if( pGen->nCompiling > 0 && !pGen->bCastFlush && !pGen->bScanDiag
-		 && (nErrType == E_WARNING || nErrType == E_NOTICE || nErrType == 8192 || nErrType == 128) ){
+		 && (nErrType == E_WARNING || nErrType == E_NOTICE || nErrType == 8192 || nErrType == 16384
+		  || nErrType == 128) ){
 			/* a compile-phase diagnostic: said at the end of the unit, unless a
 			 * parse error shows php never compiled it (GenFlushHeldDiag) */
 			GenHeldDiag sHeld;
@@ -10285,4 +10288,55 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		SyBlobRelease(&sLocal);
 	}
 	return rc;
+}
+/*
+ * php 8.5's #[\Deprecated] trait: composing it is "Trait T used by C is deprecated",
+ * an E_USER_DEPRECATED with the attribute's "since"/message clauses, raised where
+ * the using class LINKS -- at run time for a class php links where its declaration
+ * runs (queued on it, like the link's other deprecations), else now. The clauses are
+ * the attribute's arguments, evaluated when the notice is said.
+ */
+PH7_PRIVATE sxi32 PH7_GenTraitDeprecation(ph7_gen_state *pGen,ph7_class *pUser,ph7_class *pTrait)
+{
+	ph7_attribute *aA = (ph7_attribute *)SySetBasePtr(&pTrait->aAttrs);
+	ph7_class *pDefer = pGen->pDeclDefer ? pGen->pDeclDefer : pGen->pAnonDefer;
+	SyBlob sMsg;
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pTrait->aAttrs) ; ++n ){
+		SyString *pN = &aA[n].sName;
+		if( pN->nByte == sizeof("Deprecated")-1
+		 && SyStrnicmp(pN->zString,"Deprecated",sizeof("Deprecated")-1) == 0 ){
+			break;
+		}
+	}
+	if( n >= SySetUsed(&pTrait->aAttrs) ){
+		return SXRET_OK;
+	}
+	SyBlobInit(&sMsg,&pGen->pVm->sAllocator);
+	SyBlobFormat(&sMsg,"Trait %z used by %z is deprecated",&pTrait->sDisp,&pUser->sDisp);
+	if( pDefer ){
+		ph7_decl_diag *pDiag,**ppTail;
+		pDiag = (ph7_decl_diag *)SyMemBackendAlloc(&pGen->pVm->sAllocator,
+			(sxu32)(sizeof(ph7_decl_diag) + SyBlobLength(&sMsg)));
+		if( pDiag ){
+			pDiag->pNext = 0;
+			pDiag->nLine = pUser->nLine;
+			pDiag->pTrait = pTrait;
+			SyMemcpy(SyBlobData(&sMsg),pDiag->zMsg,SyBlobLength(&sMsg));
+			pDiag->zMsg[SyBlobLength(&sMsg)] = 0;
+			for( ppTail = &pDefer->pDeclDiag ; *ppTail ; ppTail = &(*ppTail)->pNext ){
+			}
+			*ppTail = pDiag;
+		}
+	}else{
+		/* linked while the file compiles: the compiler's own diagnostic */
+		PH7_VmDeprecatedAttrClauses(pGen->pVm,&pTrait->aAttrs,&sMsg);
+		if( PH7_GenCompileError(pGen,16384 /* E_USER_DEPRECATED */,pUser->nLine,"%.*s",
+			(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg)) == SXERR_ABORT ){
+			SyBlobRelease(&sMsg);
+			return SXERR_ABORT;
+		}
+	}
+	SyBlobRelease(&sMsg);
+	return SXRET_OK;
 }
