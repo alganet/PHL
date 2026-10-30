@@ -76,6 +76,13 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 		ph7_hashmap_node *pEntry = pMap->pLast;
 		ph7_value *pElem;
 		sxu32 n = 0;
+		if( PH7_VmCStackExhausted(pMap->pVm,PH7_WALK_STACK_SLACK) ){
+			/* nested past the native stack: the caller raises php's Error (2) */
+			if( pCycleDetected ){
+				*pCycleDetected = 2;
+			}
+			return 0;
+		}
 		/* Mark this map as being counted */
 		pMap->iFlags |= HASHMAP_COUNTING;
 		for(;;){
@@ -89,11 +96,14 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 					ph7_hashmap *pSub = (ph7_hashmap *)pElem->x.pOther;
 					if( pSub->iFlags & HASHMAP_COUNTING ){
 						/* Cycle detected — skip this entry */
-						if( pCycleDetected ){
+						if( pCycleDetected && *pCycleDetected != 2 ){
 							*pCycleDetected = TRUE;
 						}
 					}else{
 						iCount += HashmapCount(pSub,TRUE,pCycleDetected);
+						if( pCycleDetected && *pCycleDetected == 2 ){
+							break;
+						}
 					}
 				}
 			}

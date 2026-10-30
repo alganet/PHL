@@ -1143,22 +1143,43 @@ PH7_PRIVATE int VmRecursionExceeded(ph7_vm *pVm)
  */
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm)
 {
+	if( pVm->nVmExecDepth >= pVm->nMaxNativeDepth ){
+		return 1;
+	}
+	/* ...and the stack itself: a C->PHP->C loop whose native half is deep (a
+	 * jsonSerialize() answering a fresh object re-enters the encoder at every
+	 * hop) runs the stack out long before the entry count does. */
+	return PH7_VmCStackExhausted(pVm,0);
+}
+/*
+ * Is the native stack nearly gone? Asked by the C routines that recurse on a
+ * value's own depth (a recursive count(), array_walk_recursive()) and by the
+ * nesting guard above. The bounds are the ones the first compile found
+ * (PH7_GenStackExhausted); a coroutine's own stack lies outside them and is not
+ * judged. nSlack moves the floor up: a walker that answers with php's catchable
+ * Error asks before the VM-entry guard's fatal would.
+ */
+PH7_PRIVATE int PH7_VmCStackExhausted(ph7_vm *pVm,sxu32 nSlack)
+{
 #if defined(__GNUC__)
 	/* the real frame: a sanitizer may keep locals on a heap "fake stack" */
 	const char *zHere = (const char *)__builtin_frame_address(0);
 #else
 	const char *zHere = (const char *)&pVm;
 #endif
-	if( pVm->nVmExecDepth >= pVm->nMaxNativeDepth ){
-		return 1;
-	}
-	/* ...and the stack itself: a C->PHP->C loop whose native half is deep (a
-	 * jsonSerialize() answering a fresh object re-enters the encoder at every
-	 * hop) runs the stack out long before the entry count does. The bounds are
-	 * the ones the first compile found (PH7_GenStackExhausted); a coroutine's
-	 * own stack lies outside them and is not judged. */
 	return pVm->sCodeGen.zStackLow != 0
-		&& zHere >= pVm->sCodeGen.zStackLow && zHere < pVm->sCodeGen.zStackFloor;
+		&& zHere >= pVm->sCodeGen.zStackLow && zHere < pVm->sCodeGen.zStackFloor + nSlack;
+}
+/* php's catchable answer when a recursion runs its stack out
+ * (zend_call_stack_size_error), with the size its CLI reports. */
+PH7_PRIVATE sxi32 PH7_VmThrowStackSizeError(ph7_vm *pVm)
+{
+	SyBlob sMsg;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SyBlobFormat(&sMsg,"Maximum call stack size of %u bytes (zend.max_allowed_stack_size - "
+		"zend.reserved_stack_size) reached. Infinite recursion?",
+		(sxu32)(pVm->sCodeGen.zStackHigh - pVm->sCodeGen.zStackLow) - (48u << 10));
+	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 }
 /*
  * The halt every fatal error -- php's bailing E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR

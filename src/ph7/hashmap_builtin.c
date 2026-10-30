@@ -130,6 +130,9 @@ PH7_PRIVATE int ph7_hashmap_count(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Count */
 	iCount = HashmapCount((ph7_hashmap *)apArg[0]->x.pOther,bRecursive,&bCycleDetected);
+	if( bCycleDetected == 2 ){
+		return PH7_VmThrowStackSizeError(pCtx->pVm);
+	}
 	if( bCycleDetected ){
 		/* Named as written, like the refusal above: `sizeof(): Recursion detected`. */
 		char zMsg[64];
@@ -6022,6 +6025,10 @@ static sxi32 HashmapWalkLive(
 	ph7_value *apCbArg[3];
 	ph7_value *pValue,sKey;
 	sxi32 rc = PH7_OK;
+	if( bRecursive && PH7_VmCStackExhausted(pVm,PH7_WALK_STACK_SLACK) ){
+		/* nested past the native stack: php's Error, before this level starts */
+		return PH7_VmThrowStackSizeError(pVm);
+	}
 	PH7_MemObjInit(pVm,&sKey);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
 	SyZero(&sStep,sizeof(sStep));
