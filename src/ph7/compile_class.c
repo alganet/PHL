@@ -3375,6 +3375,11 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 	if( p < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '?' ){
 		p++;
 		bOwed = 1;
+		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
+			/* `public ? ( A`: the `?` takes one type NAME, and a group after it is
+			 * php's error at its `(`, before the group's own contents */
+			return GenStateBodySyntaxError(pGen,p,0);
+		}
 	}
 	for( ;; ){
 		int bGroupPart = 0;
