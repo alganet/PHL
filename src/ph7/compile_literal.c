@@ -2941,6 +2941,15 @@ static sxi32 GenStateCompileListBody(ph7_gen_state *pGen)
 				bConflict |= (iFirst == 1);
 				iFirst = iFirst ? iFirst : 2;
 			}
+			if( &pTarget[1] == pNext && (pTarget->nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_ID|PH7_TK_KEYWORD)) ){
+				/* `list(1, [$y])`, `["a" => "k", ...]`: php judges each element in
+				 * turn, and a literal or a bare name is no variable -- refused ahead
+				 * of a style mix in a later element */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,
+					"Assignments can only happen to writable values");
+				pGen->pIn = pGen->pEnd;
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
 			iStyle = bConflict ? 0 : GenStateListTargetStyle(pTarget,pNext);
 			if( iStyle == 3 || (iStyle && iStyle != (pGen->pEnd->nType & PH7_TK_CSB ? 2 : 1)) ){
 				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,iStyle == 3
