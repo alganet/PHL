@@ -8644,7 +8644,17 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 						}
 					}
 				}
-				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"]\"");
+				{
+					/* ...wanting nothing when an operator before it still owes its
+					 * operand (`$f[0 . ,`) */
+					const SyToken *pB = &pGen->pIn[-1];
+					int bOwed = (pB->nType & PH7_TK_OP) && pB->pUserData
+						&& (pB->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_OSB|PH7_TK_LPAREN|PH7_TK_OCB)) == 0
+						&& !ExprTokenEndsOperand(pB)
+						&& !(pB->sData.nByte == 2 && (pB->sData.zString[0] == '+' || pB->sData.zString[0] == '-')
+						     && pB->sData.zString[1] == pB->sData.zString[0]);
+					rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,bOwed ? 0 : "\"]\"");
+				}
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pGen->nCommaExprOk > 0 && pPrev == 0 && (pGen->pIn->nType & PH7_TK_COMMA) ){
