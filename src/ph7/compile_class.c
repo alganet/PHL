@@ -3861,6 +3861,18 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
 		 * one is GenStateCompileClassAttr's own "Interfaces may only include
 		 * hooked properties"). */
 		if( iKind == GEN_MEMBER_PROP ){
+			if( sMods.bAbstract ){
+				/* ...which the WRITTEN modifier may not say: php's first property
+				 * rule there, ahead of the hooks one (held: the declaration reads on) */
+				rc = PH7_GenCompileError(pGen,E_ERROR,sMods.nLine,
+					"Property in interface cannot be explicitly abstract. All interface members are implicitly abstract");
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				if( pGen->bFatalHeld ){
+					pGen->bFatalArmed = 1;
+				}
+			}
 			sMods.iFlags |= PH7_CLASS_ATTR_ABSTRACT;
 		}
 	}
