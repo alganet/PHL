@@ -410,6 +410,27 @@ PH7_PRIVATE int GenStateJumpScope(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo,int 
 	return TRUE;
 }
 /*
+ * Does a jump from scope nFrom to a label in scope nTo land inside a `finally`
+ * the jump is not in -- php's one refusal of a jump INTO a block?
+ */
+static int GenStateJumpEntersFinally(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
+{
+	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+	sxu32 nUsed = SySetUsed(&pGen->aScope);
+	sxu32 nCur;
+	for( nCur = nTo ; nCur != 0 && nCur <= nUsed ; nCur = aScope[nCur - 1].nParent ){
+		sxu32 nAnc;
+		for( nAnc = nFrom ; nAnc != 0 && nAnc <= nUsed && nAnc != nCur ; nAnc = aScope[nAnc - 1].nParent ){}
+		if( nAnc == nCur ){
+			return 0;   /* the scope both are in: nothing below it was entered */
+		}
+		if( aScope[nCur - 1].iKind == GEN_SCOPE_FINALLY ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
  * Pick the jump opcode for a crossing described by GenStateJumpScope, and its iP1.
  * Shared by break/continue (which know their target at emit time) and goto (which
  * settles this in GenStateFixGoto, once the label fixes the counts).
@@ -542,7 +563,9 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		 * skip a finally, or land in a foreign array. */
 		if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross) ){
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pJump->nLine,
-				"'goto' into a try, catch or finally block is disallowed");
+				GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId)
+				? "jump into a finally block is disallowed"   /* (php's own sentence) */
+				: "'goto' into a try, catch or finally block is disallowed");
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
