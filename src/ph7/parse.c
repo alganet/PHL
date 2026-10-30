@@ -5650,6 +5650,19 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
 		SyToken *pFirstTok = 0;
 		sxi32 iOp = pOperand->pOp->iOp;
 		sxu32 i;
+		if( iOp == EXPR_OP_NEW ){
+			/* `unset(new A())`: php 8.4 reads `new A()` as the head of a
+			 * dereference, and names what stands where the dereference is wanted
+			 * -- or, with no argument list, where its `(` is */
+			SyToken *pNMin = 0,*pNMax = 0;
+			PH7_ExprSubtreeSpan(pOperand,&pNMin,&pNMax);
+			if( pNMax ){
+				int bArgs = (pNMax[-1].nType & (PH7_TK_RPAREN|PH7_TK_CCB)) != 0;   /* (an anonymous class's body ends it too) */
+				rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pNMax),
+					bArgs ? "\"->\" or \"?->\" or \"[\"" : "\"(\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
 		if( iOp == EXPR_OP_ARROW || iOp == EXPR_OP_NULLSAFE_ARROW || iOp == EXPR_OP_DC
 		 || iOp == EXPR_OP_SUBSCRIPT || iOp == EXPR_OP_FUNC_CALL ){
 			break;
