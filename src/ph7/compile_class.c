@@ -1067,6 +1067,29 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 			if( pCls < pStop && (pCls->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCls->pUserData) == PH7_TKWRD_CLASS ){
 				return "Cannot use anonymous class in constant expression";
 			}
+			/* php asks the `new` before its class operand (zend_compile_const_expr_new):
+			 * a variable there is a dynamic name, and `static` is no compile-time class */
+			if( pCls < pStop && (pCls->nType & PH7_TK_DOLLAR) ){
+				return "Cannot use dynamic class name in constant expression";
+			}
+			if( pCls < pStop && (pCls->nType & PH7_TK_LPAREN) ){
+				/* `new (expr)`: a group php cannot fold to a name -- one that reads
+				 * a variable, or that this screen would refuse on its own -- is
+				 * dynamic too */
+				SyToken *pClose = 0,*q;
+				PH7_DelimitNestedTokens(&pCls[1],pStop,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+				for( q = &pCls[1] ; pClose && q < pClose ; ++q ){
+					if( q->nType & PH7_TK_DOLLAR ){
+						return "Cannot use dynamic class name in constant expression";
+					}
+				}
+				if( pClose && GenStateConstExprSpan(&pCls[1],pClose,bAllowNew,nDepth + 1) ){
+					return "Cannot use dynamic class name in constant expression";
+				}
+			}
+			if( pCls < pStop && (pCls->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pCls->pUserData) == PH7_TKWRD_STATIC ){
+				return "\"static\" is not allowed in compile-time constants";
+			}
 		}
 		p++;
 	}
