@@ -5509,6 +5509,11 @@ PH7_PRIVATE sxi32 PH7_ExprOperandNotAVariable(ph7_gen_state *pGen,ph7_expr_node 
 		 * tokens: `A::K` and `(1+2)` each named an inner token otherwise. The
 		 * span's max is already one past the last token. */
 		PH7_ExprSubtreeSpan(pOperand,&pMin,&pMax);
+		if( pMax && pOperand && pOperand->pOp && pOperand->pOp->iOp == EXPR_OP_DC
+		 && pOperand->pRight && pOperand->pRight->pStart
+		 && (pOperand->pRight->pStart[-1].nType & PH7_TK_OCB) && (pMax->nType & PH7_TK_CCB) ){
+			pMax++;   /* `C::{"A"}`: the fetch's own `}` is part of it */
+		}
 		rc = PH7_GenSyntaxError(pGen,PH7_ExprTokenInStream(pGen,pMax),
 			"\"->\" or \"?->\" or \"[\"");
 	}
