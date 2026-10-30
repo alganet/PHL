@@ -8099,6 +8099,13 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
   * When errors,PH7 take care of generating the appropriate error message.
   * This is the public interface used by the most code generator routines.
   */
+/* Is pTok `->` or `?->`? */
+static int ExprTokIsObjectOp(const SyToken *pTok)
+{
+	return (pTok->nType & PH7_TK_OP)
+		&& ( (pTok->sData.nByte == 2 && SyMemcmp(pTok->sData.zString,"->",2) == 0)
+		  || (pTok->sData.nByte == 3 && SyMemcmp(pTok->sData.zString,"?->",3) == 0) );
+}
 /*
  * php's class_name_reference after `instanceof`: a class name (`A`, `\A\B`,
  * `static`), a variable reached with no call (`$c`, `$o->p`, `$a[0]`, `A::$p`)
@@ -8110,13 +8117,26 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const char **pzWant)
 {
 	SyToken *pEnd = pGen->pEnd,*p = pTok,*pClose;
+	int bName = 0;   /* the reference is a class NAME so far: only a `::` goes on */
 	*pzWant = 0;
-	if( p >= pEnd || (p->nType & PH7_TK_LPAREN) ){
-		return 0;   /* nothing (the tree's to name), or `( expr )` */
+	if( p >= pEnd ){
+		return 0;   /* nothing (the tree's to name) */
+	}
+	if( p->nType & PH7_TK_LPAREN ){
+		/* `( expr )`, which nothing dereferences: `instanceof (A)->b` is php's
+		 * error at the `->` */
+		PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+		p = pClose < pEnd ? &pClose[1] : pEnd;
+		if( p < pEnd && ( (p->nType & PH7_TK_OSB) || ExprTokIsObjectOp(p) ) ){
+			return p;
+		}
+		return 0;
 	}
 	if( p->nType & PH7_TK_FQNAME ){
 		p++;
+		bName = 1;
 	}else if( (p->nType & PH7_TK_NSSEP) || ((p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (p->nType & PH7_TK_OP) == 0) ){
+		bName = 1;
 		if( (p->nType & PH7_TK_NSSEP) == 0 && PH7_ReservedWordKind(p) != PH7_RSV_NONE
 		 && PH7_ReservedWordKind(p) != PH7_RSV_STATIC
 		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP) && GenStateTokensGlued(p,&p[1])) ){
@@ -8142,6 +8162,9 @@ static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const c
 		return p;
 	}
 	while( p < pEnd ){
+		if( bName && ( (p->nType & PH7_TK_OSB) || ExprTokIsObjectOp(p) ) ){
+			return p;   /* `instanceof A->b`, `instanceof A[0]`: a name is no variable */
+		}
 		if( p->nType & PH7_TK_OSB ){
 			PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_OSB,PH7_TK_CSB,&pClose);
 			p = pClose < pEnd ? &pClose[1] : pEnd;
@@ -8160,6 +8183,7 @@ static SyToken * ExprInstanceofRefuses(ph7_gen_state *pGen,SyToken *pTok,const c
 			}
 		}else if( (p->nType & PH7_TK_OP) && p->sData.nByte == 2 && SyMemcmp(p->sData.zString,"::",2) == 0 ){
 			p++;
+			bName = 0;
 			if( p >= pEnd || (p->nType & PH7_TK_DOLLAR) == 0 ){
 				*pzWant = "variable or \"$\"";
 				return p < pEnd ? p : 0;
