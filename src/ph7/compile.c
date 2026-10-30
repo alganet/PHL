@@ -7736,7 +7736,7 @@ static sxi32 PH7_CompilePHP(
 				 * only these three yield.) Leave it to the compile below. */
 				continue;
 			}
-			if( pTok->nType & PH7_TK_UNTERM ){
+			if( (pTok->nType & PH7_TK_UNTERM) && (pTok->nType & PH7_TK_NUM) == 0 ){
 				/* Every cast the scanner met on its way here is announced first. */
 				PH7_GenFlushCastDepr(pGen,0,0);
 				/* A quote, heredoc or block comment the input ran out under. php

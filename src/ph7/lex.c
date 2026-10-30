@@ -91,6 +91,16 @@ static const char * LexCastToken(const unsigned char *zIn,const unsigned char *z
 	}
 	return 0;
 }
+/* Does an exponent follow the `e`/`E` at the cursor -- a digit, or a sign and a
+ * digit? php's scanner reads `1e` as the integer 1 and the name `e`. */
+static int LexExponentFollows(SyStream *pStream)
+{
+	const unsigned char *z = &pStream->zText[1];
+	if( z < pStream->zEnd && (z[0] == '+' || z[0] == '-') ){
+		z++;
+	}
+	return z < pStream->zEnd && z[0] < 0xc0 && SyisDigit(z[0]);
+}
 /*
  * Tokenize a raw PHP input.
  * Get a single low-level token from the input file. Update the stream pointer so that
@@ -386,7 +396,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 					}
 					if( pStream->zText < pStream->zEnd ){
 						c = pStream->zText[0];
-						if( c=='e' || c=='E' ){
+						if( (c=='e' || c=='E') && LexExponentFollows(pStream) ){
 							pStream->zText++;
 							if( pStream->zText < pStream->zEnd ){
 								c = pStream->zText[0];
@@ -408,7 +418,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						}
 					}
 					pToken->nType = PH7_TK_REAL;
-				}else if( c=='e' || c=='E' ){
+				}else if( (c=='e' || c=='E') && LexExponentFollows(pStream) ){
 					SXUNUSED(pUserData); /* Prevent compiler warning */
 					SXUNUSED(pCtxData);
 					pStream->zText++;
@@ -495,6 +505,19 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 			 * `.5` two tokens later where php complains about the `_`. */
 			/* Record token length */
 			pStr->nByte = (sxu32)((const char *)pStream->zText-pStr->zString);
+			if( pToken->nType == PH7_TK_INTEGER && pStr->nByte > 1 && pStr->zString[0] == '0'
+			 && (SyisDigit(pStr->zString[1]) || pStr->zString[1] == '_') ){
+				/* `08`, `0778`: a leading 0 makes the literal octal, and php's scanner
+				 * refuses an 8 or a 9 in one ("Invalid numeric literal") -- marked
+				 * here, refused where the parse reaches it */
+				sxu32 n;
+				for( n = 1 ; n < pStr->nByte ; n++ ){
+					if( pStr->zString[n] == '8' || pStr->zString[n] == '9' ){
+						pToken->nType |= PH7_TK_UNTERM;
+						break;
+					}
+				}
+			}
 			return SXRET_OK;
 		}else if( pStream->zText[0] == '.' && &pStream->zText[1] < pStream->zEnd
 			&& pStream->zText[1] < 0xc0 && SyisDigit(pStream->zText[1]) ){
