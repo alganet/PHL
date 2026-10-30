@@ -616,6 +616,18 @@ static void VmExcFrameStr(SyBlob *pOut,ph7_value *pVal)
 		SyBlobAppend(pOut,SyBlobData(&pVal->sBlob),SyBlobLength(&pVal->sBlob));
 	}
 }
+/* ...as a C string: up to its first NUL, which is where php's renderer stops an
+ * anonymous class's name (`class@anonymous`, never the file:line tail behind it). */
+static void VmExcFrameCStr(SyBlob *pOut,ph7_value *pVal)
+{
+	if( pVal && (pVal->iFlags & MEMOBJ_STRING) ){
+		const char *z = (const char *)SyBlobData(&pVal->sBlob);
+		sxu32 n = SyBlobLength(&pVal->sBlob), i;
+		for( i = 0 ; i < n && z[i] != 0 ; ++i ){
+		}
+		SyBlobAppend(pOut,z,i);
+	}
+}
 /* A slot's string form, taken through a COPY: converting the value in place
  * would rewrite the exception's own state. */
 static void VmExcValueStr(ph7_vm *pVm,ph7_value *pVal,SyBlob *pOut)
@@ -696,7 +708,7 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 			}else{
 				SyBlobAppend(pOut,"[internal function]: ",sizeof("[internal function]: ")-1);
 			}
-			VmExcFrameStr(pOut,VmExcFrameField(&(*pVm),pFrame,"class"));
+			VmExcFrameCStr(pOut,VmExcFrameField(&(*pVm),pFrame,"class"));
 			VmExcFrameStr(pOut,VmExcFrameField(&(*pVm),pFrame,"type"));
 			VmExcFrameStr(pOut,VmExcFrameField(&(*pVm),pFrame,"function"));
 			SyBlobAppend(pOut,"(",sizeof("(")-1);
