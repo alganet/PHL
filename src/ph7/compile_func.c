@@ -583,7 +583,13 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 						  || SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_CLASS ) ){
 						/* (an anonymous class's body is a body too: `= new class {}`) */
 						bFuncSeen = 1;
-					}else if( iNest <= 0 && (pDefend->nType & PH7_TK_OCB) ){
+					}else if( iNest <= 0 && (pDefend->nType & PH7_TK_OCB)
+					       && !( pDefend > pIn && (pDefend[-1].nType & PH7_TK_OP) && pDefend[-1].pUserData
+					          && ( ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_DC
+					            || ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_ARROW
+					            || ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW ) ) ){
+						/* (`= C::{"A"}`: a brace after a member operator names the
+						 * member, and is the value's own) */
 						if( !bFuncSeen ){
 							break;
 						}

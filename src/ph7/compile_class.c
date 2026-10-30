@@ -518,7 +518,9 @@ static SyToken * GenStateConstExprEnd(SyToken *pStart,SyToken *pEnd)
 			GenStateInitSkipFuncConstruct(&p,pEnd,&iDepth);
 			continue;
 		}
-		if( iDepth == 0 && (p->nType & (PH7_TK_SEMI|PH7_TK_COMMA|PH7_TK_OCB)) ){
+		if( iDepth == 0 && (p->nType & (PH7_TK_SEMI|PH7_TK_COMMA|PH7_TK_OCB))
+		 && !((p->nType & PH7_TK_OCB) && p > pStart && GenStateTokenIsMemberOp(&p[-1])) ){
+			/* (`C::{"A"}` is a dynamic member, no hook list) */
 			break;
 		}
 		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
@@ -1957,7 +1959,10 @@ loop:
 					iNest++;
 				}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB) ){
 					iNest--;
-				}else if( iNest <= 0 && (pScan->nType & PH7_TK_OCB) ){
+				}else if( iNest <= 0 && (pScan->nType & PH7_TK_OCB)
+				       && !(pScan > pGen->pIn && GenStateTokenIsMemberOp(&pScan[-1])) ){
+					/* (`= C::{"A"}`: a brace after a member operator names the
+					 * member, and is the value's own) */
 					if( !bFuncSeen ){
 						break; /* the hook list */
 					}
