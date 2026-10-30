@@ -5362,11 +5362,10 @@ case PH7_OP_CAT_STORE:{
 #endif
 	/* php refuses a compound assignment THROUGH a string offset. */
 	PH7_REJECT_STROFFSET_ASSIGNOP()
-	/* The right operand must be a string to append it (user-visible) */
-	{
-		sxi32 rcSv = PH7_MemObjToStringUV(pNos);
-		PH7_DISPATCH_TOSTRING_RC(rcSv)
-	}
+	/* Both operands become strings (user-visible), the LEFT one first, as php's
+	 * concat_function converts them: `$arr .= $obj` warns "Array to string
+	 * conversion" before the object's Error, `$obj .= $arr` throws without the
+	 * warning -- and an operand that throws leaves the variable as it was. */
 	nIdx = pTos->nIdx;
 	/* Fast path: append straight into the lvalue's own (geometrically grown) buffer
 	 * instead of copy-on-write-dup'ing the read-only-aliased stack value and then
@@ -5384,10 +5383,26 @@ case PH7_OP_CAT_STORE:{
 	 && (pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx)) != 0
 	 && !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
 		/* e.g. $x = 5; $x .= "a";  ->  "5a" (user-visible: warns if $x is an array,
-		 * throws if it is a not-stringable object — and then the lvalue keeps
-		 * holding that object, since the throw abandons the coercion) */
-		{
-			sxi32 rcSv = PH7_MemObjToStringUV(pObj);
+		 * throws if it is a not-stringable object -- and then the lvalue keeps
+		 * holding what it held, since the throw abandons the coercion). A
+		 * non-string lvalue is converted as a COPY, so the right operand's own
+		 * refusal leaves it untouched too. */
+		if( (pObj->iFlags & MEMOBJ_STRING) == 0 ){
+			ph7_value sLhs;
+			sxi32 rcSv;
+			PH7_MemObjInit(&(*pVm),&sLhs);
+			PH7_MemObjStore(pObj,&sLhs);
+			rcSv = PH7_MemObjToStringUV(&sLhs);
+			if( rcSv == SXRET_OK ){
+				rcSv = PH7_MemObjToStringUV(pNos);
+			}
+			if( rcSv == SXRET_OK ){
+				PH7_MemObjStore(&sLhs,pObj);
+			}
+			PH7_MemObjRelease(&sLhs);
+			PH7_DISPATCH_TOSTRING_RC(rcSv)
+		}else{
+			sxi32 rcSv = PH7_MemObjToStringUV(pNos);
 			PH7_DISPATCH_TOSTRING_RC(rcSv)
 		}
 		if( SyBlobLength(&pNos->sBlob) > 0 ){
@@ -5421,9 +5436,14 @@ case PH7_OP_CAT_STORE:{
 		break;
 	}
 	/* Slow path: read-only/typed/constant-attribute/self-aliasing lvalues. */
-	/* Force a string cast (user-visible: warns if the lvalue is an array) */
+	/* Force a string cast (user-visible: warns if the lvalue is an array), the
+	 * left operand -- a stack copy here -- first */
 	{
 		sxi32 rcSv = PH7_MemObjToStringUV(pTos);
+		PH7_DISPATCH_TOSTRING_RC(rcSv)
+	}
+	{
+		sxi32 rcSv = PH7_MemObjToStringUV(pNos);
 		PH7_DISPATCH_TOSTRING_RC(rcSv)
 	}
 	/* Perform the concatenation (Reverse order) */
