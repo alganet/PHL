@@ -6630,6 +6630,10 @@ static int GenStateHeaderMissesBrace(SyToken *pName,SyToken *pEnd,sxu32 nDecl,Sy
 						return 0;   /* a group nothing closes: the type reader's to word */
 					}
 					p = &pClose[1];
+				}else if( p < pEnd && ( ((p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_ARRAY)
+				 || ( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && p->sData.nByte == sizeof("callable")-1
+				   && SyStrnicmp(p->sData.zString,"callable",sizeof("callable")-1) == 0 ) ) ){
+					p++;   /* a type no class names, which the compiler refuses there */
 				}else{
 					p = GenStateSkipHeaderClassName(p,pEnd);
 				}

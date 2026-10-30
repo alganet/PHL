@@ -8447,7 +8447,23 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			SyStringInitFromBuf(&sBackClass,0,0);
 			SyStringInitFromBuf(&sBackText,0,0);
 			SySetInit(&aBackAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
-			{
+			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			 && ( (pGen->pIn[1].nType & PH7_TK_OCB)
+			   || ((pGen->pIn[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pGen->pIn[1].pUserData) == PH7_TKWRD_IMPLEMENTS) )
+			 && ( (pGen->pIn->sData.nByte == 4 && SyStrnicmp(pGen->pIn->sData.zString,"void",4) == 0)
+			   || (pGen->pIn->sData.nByte == 5 && SyStrnicmp(pGen->pIn->sData.zString,"never",5) == 0) ) ){
+				/* a lone `void` or `never` is a type there too, and refused as one:
+				 * the type reader's own sentences are for other positions */
+				rc = PH7_GenCompileError(pGen,E_ERROR,nBackLine,
+					"Enum backing type must be int or string, %s given",
+					pGen->pIn->sData.nByte == 4 ? "void" : "never");
+				if( rc == SXERR_ABORT ){
+					SySetRelease(&aBackAlts);
+					return SXERR_ABORT;
+				}
+				pGen->pIn++;
+				rc = SXERR_CORRUPT;
+			}else{
 				/* read in the enum's own scope: `self` is the enum, which has no
 				 * parent */
 				ph7_class *pSaveCur = pGen->pCurClass;
