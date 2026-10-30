@@ -416,6 +416,7 @@ static int ExprDcAfterNewGroup(ph7_gen_state *pGen,const SyToken *pDc);
 static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok);
 static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen);
 static sxi32 ExprBareNestedList(ph7_gen_state *pGen,SyToken *pFrom,SyToken *pTo);
+static int GenStateListIsArrayElement(ph7_gen_state *pGen,SyToken *pOpen);
 /*
  * Make sure we are dealing with a valid expression tree.
  * This function check for balanced parenthesis,braces,brackets and so on.
@@ -5054,6 +5055,18 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 }
 				 if( pNode->xCode == PH7_CompileList ){
 					 ph7_expr_op *pOp = (pCur < pGen->pEnd) ? (ph7_expr_op *)pCur->pUserData : 0;
+					 if( pCur >= pGen->pEnd && GenStateListIsArrayElement(pGen,pListOpen) ){
+						 /* `[list($a)]`, `["k" => list($a)]`: php's grammar takes a list()
+						  * as an array element, and its compiler refuses one the array
+						  * is no destructuring target for */
+						 rc = PH7_GenCompileError(pGen,E_ERROR,pListOpen[-1].nLine,
+							 "Cannot use list() as standalone expression");
+						 if( rc != SXERR_ABORT && pGen->bFatalHeld ){
+							 pGen->bFatalArmed = 1;
+						 }
+						 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					 }
 					 if( pCur >= pGen->pEnd || (pCur->nType & PH7_TK_OP) == 0  || pOp == 0 || pOp->iVmOp != PH7_OP_STORE /*'='*/){
 						 /* php names the token that stopped it (the ';' after `list($a,$b)`),
 						  * not the `list` the construct started at. */
@@ -5807,6 +5820,27 @@ static sxi32 ExprFirstStrayMark(ph7_expr_node **apNode,sxi32 iFrom,sxi32 iTo,int
 		}
 	}
 	return -1;
+}
+/*
+ * Is the `list(` whose `(` is pOpen a whole array element -- right after an
+ * array literal's `[`, an `array(`, a `,` or a key's `=>`, with the element
+ * ending at the slice's end on the literal's `,`, `]` or `)`?
+ */
+static int GenStateListIsArrayElement(ph7_gen_state *pGen,SyToken *pOpen)
+{
+	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	SyToken *pStreamEnd = &pBase[SySetUsed(pGen->pTokenSet)];
+	const SyToken *pBefore;
+	if( pOpen - 2 < pBase || pGen->pEnd >= pStreamEnd
+	 || (pGen->pEnd->nType & (PH7_TK_COMMA|PH7_TK_CSB|PH7_TK_RPAREN)) == 0 ){
+		return 0;
+	}
+	pBefore = &pOpen[-2];
+	if( pBefore->nType & (PH7_TK_OSB|PH7_TK_COMMA|PH7_TK_ARRAY_OP) ){
+		return 1;
+	}
+	return (pBefore->nType & PH7_TK_LPAREN) && pBefore > pBase && (pBefore[-1].nType & PH7_TK_KEYWORD)
+		&& SX_PTR_TO_INT(pBefore[-1].pUserData) == PH7_TKWRD_ARRAY;
 }
 static sxi32 ExprProcessFuncArguments(ph7_gen_state *pGen,ph7_expr_node *pOp,ph7_expr_node **apNode,sxi32 nToken)
 {
