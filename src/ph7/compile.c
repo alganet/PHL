@@ -6695,7 +6695,14 @@ static int GenStateRefuseHeadWord(ph7_gen_state *pGen,sxi32 iFlags,sxi32 *pRc)
 			bDecl = nKw == PH7_TKWRD_ABSTRACT || nKw == PH7_TKWRD_FINAL || nKw == PH7_TKWRD_CLASS
 				|| nKw == PH7_TKWRD_TRAIT || nKw == PH7_TKWRD_INTERFACE || nKw == PH7_TKWRD_USE;
 		}else if( GenStateIsReadonly(pIn) ){
-			bDecl = !(pNext && (pNext->nType & PH7_TK_LPAREN));
+			if( !(pNext && (pNext->nType & PH7_TK_LPAREN)) ){
+				/* no class can be declared here, so php's scanner left `readonly` the
+				 * NAME its `readonly()` compatibility keeps, and a name wants the
+				 * call's `(` (`if ($a) readonly;` names the `;`) */
+				SyToken *pAfter = PH7_ExprTokenInStream(pGen,&pIn[1]);
+				*pRc = PH7_GenSyntaxError(pGen,pAfter && pAfter < pGen->pEnd ? pAfter : pNext,"\"(\"");
+				return 1;
+			}
 		}else if( GenStateStartsEnumDecl(pIn,pGen->pEnd)
 		 || ( (pIn->nType & PH7_TK_ID) && (pIn->nType & PH7_TK_OP) == 0
 		   && pIn->sData.nByte == sizeof("enum")-1 && SyStrnicmp(pIn->sData.zString,"enum",4) == 0
