@@ -114,9 +114,11 @@ Loop:
 		}
 		goto Synchronize;
 	}
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || PH7_TokIsEnumKeyword(pGen->pIn,pGen->pEnd) ){
 		/* Invalid constant name -- a quoted string included: php's grammar takes
-		 * an identifier only (`const "C" = 1` is its syntax error) */
+		 * an identifier only (`const "C" = 1` is its syntax error), and `enum`
+		 * before a name is php's T_ENUM token */
 		rc = PH7_GenSyntaxError(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"identifier");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -813,7 +815,8 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 		return SXRET_OK;
 	}
 	if( (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0
-	 || PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE ){   /* `goto fn;`: a label is no reserved word */
+	 || PH7_ReservedWordKind(pGen->pIn) != PH7_RSV_NONE   /* `goto fn;`: a label is no reserved word */
+	 || PH7_TokIsEnumKeyword(pGen->pIn,pGen->pEnd) ){      /* (nor `goto enum E;`'s T_ENUM) */
 		rc = PH7_GenSyntaxError(pGen,pGen->pIn,"identifier");
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
@@ -5550,6 +5553,11 @@ PH7_PRIVATE sxi32 PH7_CompileUse(ph7_gen_state *pGen)
 		return SXRET_OK;
 	}
 	pGen->pIn++; /* Jump the 'use' keyword */
+	if( pGen->pIn < pGen->pEnd && PH7_TokIsEnumKeyword(pGen->pIn,pGen->pEnd) ){
+		/* `use enum E;`: php's T_ENUM, where a name belongs */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,0);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+	}
 	{
 		/* An attribute group inside the statement (`use C\D #[A] as E`): php names
 		 * its `#[` wanting what its position wanted -- nothing right after `use`,

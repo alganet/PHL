@@ -3449,7 +3449,8 @@ PH7_PRIVATE sxi32 PH7_CompileFunction(ph7_gen_state *pGen)
 		pGen->pIn = pGen->pEnd;
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
-	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || PH7_TokIsEnumKeyword(pGen->pIn,pGen->pEnd) /* (`function enum E`: php's T_ENUM) */ ){
 		/* Invalid function name */
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"(\"");
 		if( rc == SXERR_ABORT ){

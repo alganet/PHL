@@ -350,6 +350,9 @@ static int GenStateClassConstHasType(ph7_gen_state *pGen)
 		return 0;
 	}
 	p0 = pGen->pIn;
+	if( PH7_TokIsEnumKeyword(p0,pGen->pEnd) ){
+		return 0;   /* `const enum E = 1`: php's T_ENUM names the constant, no type */
+	}
 	/* A leading '\' (namespaced class type), '?' (nullable) or '(' (a DNF type's
 	 * first intersection group) always starts a type -- none of the three can begin
 	 * a constant NAME. */
@@ -1171,7 +1174,8 @@ loop:
 		 * comma (`const A = 1, B;`), or when no type could be spelled so
 		 * (`const const;`). */
 		rc = PH7_GenSyntaxError(pGen,GenStateMemberErrorToken(pGen),
-			((iTypeFlags & PH7_CLASS_ATTR_TYPED) || bListed || GenStateConstWordIsNameOnly(&pGen->pIn[-1]))
+			((iTypeFlags & PH7_CLASS_ATTR_TYPED) || bListed || GenStateConstWordIsNameOnly(&pGen->pIn[-1])
+			  || PH7_TokIsEnumKeyword(&pGen->pIn[-1],pGen->pEnd) /* (`const enum E`: T_ENUM is no type) */)
 				? "\"=\"" : 0);
 		if( rc == SXERR_ABORT ){
 			/* Error count limit reached,abort immediately */
