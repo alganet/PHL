@@ -8600,6 +8600,7 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			 && pPrev->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
 			 && ( ExprTokenEndsOperand(&pPrev->pStart[-1])
 			   || (pPrev->pStart[-1].nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR)) )
+			 && !ExprYieldFromAt(pGen,&pPrev->pStart[-1])   /* (`yield from ?->`: no object) */
 			 && !(pPrev->pOp->iOp == EXPR_OP_DC && ExprDcAfterNewGroup(pGen,pPrev->pStart)) ){
 				/* `$a ?-> 1 c`, `$a ?-> ( c(), $d )`: after `->`/`?->` only a member's
 				 * name opens, and php's parser names the token in its place before
