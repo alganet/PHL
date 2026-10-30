@@ -3823,8 +3823,12 @@ PH7_PRIVATE sxi32 PH7_CompileGlobal(ph7_gen_state *pGen)
 					PH7_GenNoteCvName(pGen,pGen->pIn);   /* `global $a` names a CV */
 				}
 				if( pGen->pIn >= pGen->pEnd ){
-					/* Emit a warning */
-					PH7_GenCompileError(&(*pGen),E_WARNING,pGen->pIn[-1].nLine,"global: Empty variable name");
+					/* `global $ ;`: a `$` with no name is php's parse error at what
+					 * follows it, wanting the variable */
+					rc = PH7_GenSyntaxError(&(*pGen),PH7_ExprTokenInStream(pGen,pGen->pEnd),"variable or \"{\" or \"$\"");
+					pGen->pEnd = pTmp;
+					pGen->pIn = pGen->pEnd;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 				}else if( (pGen->pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && &pGen->pIn[1] >= pGen->pEnd ){
 					/* A plain name, loaded as the literal it is. Compiled as an
 					 * expression, a variable spelled like a keyword was read as that
