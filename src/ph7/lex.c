@@ -823,8 +823,10 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						}
 						zCur++;
 					}
-					if( zCur < pStream->zEnd && zCur[0] == '&' ){
-						/* Current operator: =& */
+					if( zCur < pStream->zEnd && zCur[0] == '&'
+					 && !(&zCur[1] < pStream->zEnd && zCur[1] == '&') ){
+						/* Current operator: =& (php's scanner takes `&&` whole first:
+						 * `= &&` is `=` then the `&&` it names) */
 						pToken->nType &= ~PH7_TK_EQUAL;
 						SyStringInitFromBuf(pStr,"=&",sizeof("=&")-1);
 						/* Update token stream */
