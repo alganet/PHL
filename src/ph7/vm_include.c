@@ -1163,6 +1163,8 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	/* The stream layer's sentence. Raised through the VM rather than the call
 	 * context, because the context's own prefix is `name(): ` and php's here
 	 * carries the path inside the parentheses. */
+	sxi32 nBrcBefore = pVm->nBoundaryRc;
+	const void *pResBefore = (const void *)pVm->pResumeFrame;
 	if( pFile->zString == pVm->zBasedirTail && SyBlobLength(&pVm->sBasedirName) > 0 ){
 		/* open_basedir refused what the include_path walk RESOLVED it to */
 		PH7_VmThrowWarningFmt(pVm,"%s(%s): Failed to open stream: %s",
@@ -1171,6 +1173,13 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	}else{
 		PH7_VmThrowWarningFmt(pVm,"%s(%z): Failed to open stream: %s",
 			ph7_function_name(pCtx),pFile,zWhy ? zWhy : "operation failed");
+	}
+	if( PH7_VmClassLookupRaised(pVm,nBrcBefore,pResBefore) ){
+		/* A handler THREW on the stream's warning: that exception is the
+		 * construct's end, and php raises nothing after it -- neither the include
+		 * warning nor the require Error. */
+		PH7_VmIncFramePop(pVm);
+		return PH7_OK;
 	}
 	SyBlobInit(&sIncPath,&pVm->sAllocator);
 	PH7_VmGetIncludePath(pVm,&sIncPath);
