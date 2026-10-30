@@ -1263,6 +1263,8 @@ PH7_PRIVATE sxi32 VmStringOffsetWrite(ph7_vm *pVm,ph7_value *pStr,sxi64 iRawOfft
 		iOfft += nLen;
 		if( iOfft < 0 ){
 			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Illegal string offset %qd",iRawOfft);
+			/* nothing was written, and the assignment's value is null */
+			PH7_MemObjRelease(pVal);
 			return SXRET_OK;
 		}
 	}
@@ -1272,11 +1274,15 @@ PH7_PRIVATE sxi32 VmStringOffsetWrite(ph7_vm *pVm,ph7_value *pStr,sxi64 iRawOfft
 		 * the store. */
 		return SXERR_INVALID;
 	}
-	zVal = (const char *)SyBlobData(&pVal->sBlob);
 	if( SyBlobLength(&pVal->sBlob) > 1 ){
 		VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
 			"Only the first byte will be assigned to the string offset");
+		/* ...and the assignment's VALUE is the byte that was written: `$b = $s[3] =
+		 * 'xyz'` gives $b "x", and a chained `$s[3] = $s[5] = 'xyz'` warns once.
+		 * pVal is the caller's string-coerced temporary. */
+		pVal->sBlob.nByte = 1;
 	}
+	zVal = (const char *)SyBlobData(&pVal->sBlob);
 	if( iOfft >= nLen ){
 		/* php PADS WITH SPACES up to the offset. PH7 simply appended the byte, so
 		 * "abc" with [6]="Z" became "abcZ" rather than "abc   Z" -- a silently
