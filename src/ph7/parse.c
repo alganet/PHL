@@ -4710,9 +4710,7 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 				 * place for. Right after an operand the lone `$` is the token php's
 				 * parser refuses first (`$b $ x`). */
 				SyToken *pDollar = pNode->pStart;
-				if( pGen->pTokenSet && pDollar > (SyToken *)SySetBasePtr(pGen->pTokenSet)
-				 && PH7_ExprTokenInStream(pGen,pDollar) == pDollar
-				 && (ExprTokenEndsOperand(&pDollar[-1]) || ExprTokenIsPostfixStep(pGen,&pDollar[-1])) ){
+				if( iLastWasTerm ){   /* (an operand of this expression right before it) */
 					rc = PH7_GenSyntaxError(pGen,pDollar,ExprNoNodeTail(pGen,pDollar,1));
 					if( rc != SXERR_ABORT ){
 						rc = SXERR_SYNTAX;
