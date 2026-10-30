@@ -3370,6 +3370,15 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			pMember = pCur;   /* a member operator with no object (`[:: x`) */
 			break;
 		}
+		if( aNest[nNest-1] != '{' && (pCur[-1].nType & PH7_TK_OP)
+		 && ( (pCur[-1].sData.nByte == 2 && SyMemcmp(pCur[-1].sData.zString,"->",2) == 0)
+		   || (pCur[-1].sData.nByte == 3 && SyMemcmp(pCur[-1].sData.zString,"?->",3) == 0) )
+		 && (pCur->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_OCB)) == 0 ){
+			/* `list ( $a , $b -> = `: an object operator wants the member's name,
+			 * and php's parser names what stands there instead */
+			rc = PH7_GenSyntaxError(pGen,pCur,"identifier or variable or \"{\" or \"$\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( (pCur->nType & PH7_TK_ARRAY_OP) && nNest > 1 && aNest[nNest-1] == '('
 		 && !( (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
 		    && ( SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_ARRAY
