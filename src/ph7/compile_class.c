@@ -11,6 +11,7 @@
 static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKind,sxi32 *pRc);
 static sxi32 GenStateParseDeclClassRef(ph7_gen_state *pGen,SyBlob *pFqn,const char *zKind);
 static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
+static int GenStateClassHasInterface(ph7_class *pClass,const char *zName,int iDepth);
 static sxi32 GenStateCheckInterfaceConsts(ph7_gen_state *pGen,ph7_class *pClass,ph7_class *pIface);
 /*
  * Section:
@@ -9292,6 +9293,25 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			}
 			for( m = 0 ; m < n && !bTwice ; m++ ){
 				bTwice = apInterface[m] == apInterface[n];
+			}
+			if( !bTwice && rc == SXRET_OK && (pClass->iFlags & PH7_CLASS_ENUM) == 0
+			 && GenStateClassHasInterface(apInterface[n],"UnitEnum",0) ){
+				/* only an enum is one: a class implementing UnitEnum or BackedEnum --
+				 * directly or through an interface -- is php's refusal */
+				rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+					"Non-enum class %z cannot implement interface %s",&pClass->sDisp,
+					(apInterface[n]->sName.nByte == sizeof("BackedEnum")-1
+					 && SyStrnicmp(apInterface[n]->sName.zString,"BackedEnum",sizeof("BackedEnum")-1) == 0)
+					? "BackedEnum" : "UnitEnum");
+				if( rc == SXERR_ABORT ){
+					SySetRelease(&aOvMeth);
+					SySetRelease(&aOvProp);
+					pGen->pDeclDefer = 0;
+					pGen->pAnonDefer = 0;
+					return SXERR_ABORT;
+				}
+				rc = SXERR_SYNTAX;
+				break;
 			}
 			if( !bTwice && rc == SXRET_OK && (pClass->iFlags & PH7_CLASS_ENUM) && pClass->nEnumBacking == 0
 			 && GenStateInterfaceIsBackedEnum(apInterface[n],0) ){
