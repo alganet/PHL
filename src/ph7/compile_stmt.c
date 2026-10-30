@@ -4311,7 +4311,7 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 				pGen->bFatalArmed = 1;
 			}
 		}
-		rc = PH7_CompileExpr(pGen, 0, 0);
+		rc = PH7_CompileExpr(pGen, EXPR_FLAG_RDONLY_LOAD, 0)   /* (a missing variable warns) */;
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
@@ -6915,7 +6915,7 @@ PH7_PRIVATE sxi32 PH7_CompileThrow(ph7_gen_state *pGen)
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `throw #[A] , 1;` */
 	}
 	/* Compile the expression */
-	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,GenStateThrowNodeValidator);
 	if( rc == SXERR_EMPTY && PH7_GenOperandGroupRefused(pGen,pGen->pIn < pGen->pEnd ? pGen->pIn : 0,&rc) ){
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `throw #[A] ;` */
 	}
@@ -6967,7 +6967,7 @@ PH7_PRIVATE sxi32 PH7_CompileThrowExpr(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		return SXRET_OK;
 	}
 	nErrBefore = pGen->nErr;
-	rc = PH7_CompileExpr(&(*pGen),0,GenStateThrowNodeValidator);
+	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,GenStateThrowNodeValidator);
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
