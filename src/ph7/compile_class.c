@@ -770,6 +770,55 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 	}
 	return 0;
 }
+/*
+ * Does a first-class callable taken of no function name open at p -- a variable
+ * (`$f(...)`) or a group (`(Name)(...)`) followed by the lone-ellipsis list?
+ * A group right after a name or a closer is a call's argument list, not a callee.
+ * Answers 1 for such a callable, 2 for a group holding a number (php's "Illegal
+ * function name"), and 0 otherwise -- a group holding a string names a function.
+ */
+static int GenStateDynamicCallableAt(SyToken *p,SyToken *pStart,SyToken *pStop)
+{
+	SyToken *q = p;
+	int iKind = 1;
+	if( p > pStart && GenStateTokenIsMemberOp(&p[-1]) ){
+		return 0;
+	}
+	if( p->nType & PH7_TK_DOLLAR ){
+		q = &p[1];
+		if( q < pStop && (q->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+			q++;
+		}else{
+			return 0;
+		}
+	}else if( (p->nType & PH7_TK_LPAREN)
+	 && !(p > pStart && (p[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_DOLLAR))) ){
+		int iNest = 0;
+		for( ; q < pStop ; q++ ){
+			if( q->nType & PH7_TK_LPAREN ){
+				iNest++;
+			}else if( (q->nType & PH7_TK_RPAREN) && --iNest == 0 ){
+				break;
+			}
+		}
+		if( q >= pStop ){
+			return 0;
+		}
+		if( q == &p[2] && (p[1].nType & (PH7_TK_SSTR|PH7_TK_DSTR)) ){
+			iKind = 0;   /* `("strlen")(...)`: a string IS a function name */
+		}else if( q == &p[2] && (p[1].nType & PH7_TK_NUM) ){
+			iKind = 2;   /* `(0)(...)`: php's "Illegal function name" */
+		}
+		q++;
+	}else{
+		return 0;
+	}
+	if( &q[2] < pStop && (q->nType & PH7_TK_LPAREN) && (q[1].nType & PH7_TK_ELLIPSIS)
+	 && (q[2].nType & PH7_TK_RPAREN) ){
+		return iKind;
+	}
+	return 0;
+}
 /* Is the cast token pCast `(object)` (its spelling may space the word)? */
 static int GenStateCastIsObject(const SyToken *pCast)
 {
@@ -899,6 +948,17 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 		}
 		if( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & PH7_TK_DOLLAR) ){
 			return "Constant expression contains invalid operations";
+		}
+		{
+			int iCallable = GenStateDynamicCallableAt(p,pStart,pStop);
+			if( iCallable == 2 ){
+				return "Illegal function name";
+			}
+			if( iCallable ){
+				/* `$f(...)`, `(Name)(...)`: a first-class callable of no function
+				 * name, which php judges before the callee it is taken of */
+				return "Cannot use dynamic function name in constant expression";
+			}
 		}
 		if( (p->nType & PH7_TK_DOLLAR) && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
 			/* A VARIABLE: php has no constant-expression node for one. (After `::`
