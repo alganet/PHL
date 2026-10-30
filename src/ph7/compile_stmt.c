@@ -6064,7 +6064,9 @@ static sxi32 GenStateDeclareHeadScan(ph7_gen_state *pGen,SyToken *pOpen,SyToken 
 		if( bAttr && PH7_GenAttrStrayAt(pGen,p,"identifier",&rcAttr) ){
 			return DECLARE_REFUSED(rcAttr);
 		}
-		if( (p->nType & PH7_TK_ID) == 0 || PH7_ReservedWordKind(p) != PH7_RSV_NONE ){
+		if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 || PH7_ReservedWordKind(p) != PH7_RSV_NONE ){
+			/* (a word this lexer keeps as a keyword php does not reserve -- `int`,
+			 * `self` -- names a directive like any other) */
 			return DECLARE_REFUSED(PH7_GenSyntaxError(&(*pGen),p,"identifier"));
 		}
 		p++;
