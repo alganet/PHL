@@ -1221,16 +1221,23 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * the ordinary undefined-method Error — so this sits in the
 					 * attribute branch only. */
 					const char *zNulMagic;
+					int cNulGuard;
 					if( pInstr->iP2 == PH7_MEMBER_UNSET ){
 						zNulMagic = "__unset";
+						cNulGuard = 'u';
 					}else if( pInstr->iP2 == PH7_MEMBER_LIST_TARGET
 					       || VmMemberNextIsWrite(pInstr + 1) ){
 						zNulMagic = "__set";
+						cNulGuard = 's';
 					}else{
 						zNulMagic = "__get";
+						cNulGuard = 'g';
 					}
+					/* ...and inside that accessor, for that same name, the recursion
+					 * guard keeps php from dispatching it again: the refusal stands */
 					if( !VmMemberCtxIsLookup(pInstr->iP2)
-					 && PH7_ClassExtractMethod(pClass,zNulMagic,(sxu32)SyStrlen(zNulMagic)) == 0 ){
+					 && (PH7_ClassExtractMethod(pClass,zNulMagic,(sxu32)SyStrlen(zNulMagic)) == 0
+					  || VmMagicGuardHeld(pVm,(void *)pThis,&sName,cNulGuard)) ){
 						SyBlob sNulErr;
 						sxi32 rcNul;
 						SyBlobInit(&sNulErr,&pVm->sAllocator);
