@@ -7591,7 +7591,11 @@ static sxi32 GenStateCompileSwitchBlock(ph7_gen_state *pGen,sxu32 *pBlockStart)
 				pGen->pEnd = pSaveEnd;
 			}
 			pGen->pBlockCloser = pSaveCloser;
-			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI) ){
+			while( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_SEMI)
+			 && !(SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrKeyedTo(pGen,pGen->pIn)) ){
+				/* (a `;` an attribute group stands before is a statement the group
+				 * wanted a declaration for: `echo 1; #[A] ;` is compiled, and
+				 * refused) */
 				pGen->pIn++;
 			}
 		}
