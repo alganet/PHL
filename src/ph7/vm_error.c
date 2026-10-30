@@ -1143,7 +1143,22 @@ PH7_PRIVATE int VmRecursionExceeded(ph7_vm *pVm)
  */
 PH7_PRIVATE int VmNativeNestingExceeded(ph7_vm *pVm)
 {
-	return pVm->nVmExecDepth >= pVm->nMaxNativeDepth;
+#if defined(__GNUC__)
+	/* the real frame: a sanitizer may keep locals on a heap "fake stack" */
+	const char *zHere = (const char *)__builtin_frame_address(0);
+#else
+	const char *zHere = (const char *)&pVm;
+#endif
+	if( pVm->nVmExecDepth >= pVm->nMaxNativeDepth ){
+		return 1;
+	}
+	/* ...and the stack itself: a C->PHP->C loop whose native half is deep (a
+	 * jsonSerialize() answering a fresh object re-enters the encoder at every
+	 * hop) runs the stack out long before the entry count does. The bounds are
+	 * the ones the first compile found (PH7_GenStackExhausted); a coroutine's
+	 * own stack lies outside them and is not judged. */
+	return pVm->sCodeGen.zStackLow != 0
+		&& zHere >= pVm->sCodeGen.zStackLow && zHere < pVm->sCodeGen.zStackFloor;
 }
 /*
  * The halt every fatal error -- php's bailing E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR
