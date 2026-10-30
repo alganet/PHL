@@ -1184,6 +1184,9 @@ struct ph7_gen_state
 	                       *                          scope is decided when it is bound
 	                       *   PH7_SIGSCOPE_FUNC    -- a named function: NO class scope, even
 	                       *                          written inside a method body */
+	int nNoConstSubst;    /* > 0 while compiling a PARAMETER default: php substitutes no named
+	                       * constant there, its engine's own included (only true, false and
+	                       * null fold), so Reflection can still name the constant */
 	int iInMemberDefault; /* > 0 while compiling a property/parameter DEFAULT value. Such a
 	                       * const-expression belongs to pCurClass, never to a lexically-
 	                       * enclosing method, so __TRAIT__ reads pCurClass directly rather than

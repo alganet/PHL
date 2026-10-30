@@ -1776,6 +1776,9 @@ static int GenStateLoadsEngineConstant(ph7_gen_state *pGen,VmInstr *pIn)
 	if( nName > 2 && zName[0] == '_' && zName[1] == '_' ){
 		return 0; /* a magic constant left to the run time (a trait's __CLASS__) */
 	}
+	if( pGen->nNoConstSubst > 0 ){
+		return 0; /* a parameter default: ZEND_COMPILE_NO_PERSISTENT_CONSTANT_SUBSTITUTION */
+	}
 	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }
@@ -8596,6 +8599,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;
 	return SXRET_OK;
@@ -8683,6 +8687,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
