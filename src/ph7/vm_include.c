@@ -324,7 +324,44 @@ PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDefe
 	sxu32 n;
 	*ppMissing = 0;
 	if( pDefer->bDone ){
-		return SXRET_OK;
+		ph7_class *pClass;
+		ph7_gen_state *pGen = &pVm->sCodeGen;
+		ProcConsumer xSavedErr;
+		void *pSavedErrData;
+		sxu32 nErr;
+		const char *zKind;
+		if( pDefer->sAnonName.nByte > 0 ){
+			return SXRET_OK;   /* one anonymous class per site, however often it runs */
+		}
+		pClass = PH7_VmExtractClass(&(*pVm),pDefer->sSelfName.zString,pDefer->sSelfName.nByte,FALSE,0);
+		if( pClass == 0 ){
+			return SXRET_OK;
+		}
+		/* A named declaration run a second time (`function f() { class A {} }`
+		 * called twice): php's fatal, naming the first run's declaration */
+		zKind = (pClass->iFlags & PH7_CLASS_INTERFACE) ? "interface"
+			: (pClass->iFlags & PH7_CLASS_TRAIT) ? "trait"
+			: (pClass->iFlags & PH7_CLASS_ENUM) ? "enum" : "class";
+		xSavedErr = pGen->xErr;
+		pSavedErrData = pGen->pErrData;
+		nErr = pGen->nErr;
+		pGen->xErr = pVm->pEngine->xConf.xErr;
+		pGen->pErrData = pVm->pEngine->xConf.pErrData;
+		pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
+		if( pClass->sFile.nByte > 0 ){
+			PH7_GenCompileError(pGen,E_ERROR,pDefer->nLine,
+				"Cannot redeclare %s %z (previously declared in %.*s:%u)",
+				zKind,&pClass->sDisp,pClass->sFile.nByte,pClass->sFile.zString,pClass->nLine);
+		}else{
+			PH7_GenCompileError(pGen,E_ERROR,pDefer->nLine,
+				"Cannot redeclare %s %z",zKind,&pClass->sDisp);
+		}
+		pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
+		pGen->nErr = nErr;
+		pGen->xErr = xSavedErr;
+		pGen->pErrData = pSavedErrData;
+		PH7_VmFatalHalt(pVm);
+		return SXERR_ABORT;
 	}
 	aReq = (VmDeferredReq *)SySetBasePtr(&pDefer->aRequired);
 	for( n = 0 ; n < SySetUsed(&pDefer->aRequired) ; ++n ){
