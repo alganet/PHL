@@ -4201,6 +4201,11 @@ static sxi32 GenStateRewriteParentHookCalls(ph7_gen_state *pGen,SySet *pCopy,
 			char zName[384];
 			sxu32 nName;
 			char *zDup;
+			if( &p[8] < pEnd && (p[7].nType & PH7_TK_ELLIPSIS) && (p[8].nType & PH7_TK_RPAREN) ){
+				/* `parent::$x::get(...)`: php makes no closure of a parent hook */
+				(void)PH7_GenCompileError(&(*pGen),E_ERROR,p[0].nLine,
+					"Cannot create Closure for parent property hook call");
+			}
 			/* `parent` `::` */
 			SySetPut(pCopy,(const void *)&p[0]);
 			SySetPut(pCopy,(const void *)&p[1]);

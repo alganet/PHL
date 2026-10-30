@@ -3348,6 +3348,17 @@ static sxi32 GenStateEmitExprCode(
 		if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
 			int isSpecial = GenStateLitIsScopeKeyword(&(*pGen),(sxu32)pInstr->iP2);
 			bScopeKw = isSpecial;
+			if( isSpecial && pGen->pCurClass == 0 && pNode->pLeft && pNode->pLeft->pStart
+			 && GenStateIsParentHookCallAt(pNode->pLeft->pStart,pGen->pEnd) ){
+				/* `parent::$x::get()` names the hook of the class being compiled, so
+				 * php asks for one right here, wherever the call stands
+				 * (zend_compile_parent_property_hook_call) */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pNode->pLeft->pStart->nLine,
+					"Cannot use \"parent\" when no class scope is active");
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+			}
 			/* `parent::$x::get()` is not screened: php compiles it whatever the
 			 * class, and refuses a missing parent when the call runs. */
 			if( isSpecial && !(pNode->pRight && pNode->pRight->pStart
