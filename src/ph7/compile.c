@@ -7750,14 +7750,53 @@ static sxi32 GenStateUntermStrEof(ph7_gen_state *pGen,SyToken *pTok)
 	PH7_GenFlushCastDepr(pGen,0,0);
 	if( pTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC) ){
 		/* An EMPTY body, or one that interpolates, leaves php's parser with
-		 * nothing to expect but the end it just met. */
-		int bSet = pTok->sData.nByte > 0
-			&& !((pTok->nType & PH7_TK_HEREDOC) && GenStateDqInterpolates(&pTok->sData));
+		 * nothing to expect but the end it just met -- the body php read being
+		 * the RAW rest of the input from its first byte: this lexer's stream
+		 * drops a final line end and the body's own last one is stripped, so the
+		 * token text alone comes back empty for a body of blank lines. The error
+		 * is on the line the input ends on. */
+		const char *zBody = pTok->sData.zString;
+		const char *zOpen = 0,*zScan;
+		sxu32 nEofLine = pTok->nLine + 1;
+		int bSet;
+		if( pGen->zScriptEnd && pGen->zScriptBase && zBody >= pGen->zScriptBase && zBody <= pGen->zScriptEnd ){
+			/* the `<<<` the token began at, a label and a line end before the body */
+			for( zScan = zBody ; zScan - 3 >= pGen->zScriptBase && zBody - zScan < 512 ; zScan-- ){
+				if( zScan[-1] == '<' && zScan[-2] == '<' && zScan[-3] == '<' ){
+					zOpen = zScan;
+					break;
+				}
+			}
+		}
+		if( zOpen ){
+			const char *zAfterLabel = zOpen;
+			nEofLine = pTok->nLine;
+			while( zAfterLabel < pGen->zScriptEnd && zAfterLabel[0] != '\n' ){
+				zAfterLabel++;
+			}
+			if( zAfterLabel < pGen->zScriptEnd ){
+				zAfterLabel++;
+			}
+			for( zScan = zOpen ; zScan < pGen->zScriptEnd ; zScan++ ){
+				if( zScan[0] == '\n' ){
+					nEofLine++;
+				}
+			}
+			bSet = zAfterLabel < pGen->zScriptEnd;
+		}else{
+			for( zScan = zBody ; zScan < &zBody[pTok->sData.nByte] ; zScan++ ){
+				if( zScan[0] == '\n' ){
+					nEofLine++;
+				}
+			}
+			bSet = pTok->sData.nByte > 0;
+		}
+		bSet = bSet && !((pTok->nType & PH7_TK_HEREDOC) && GenStateDqInterpolates(&pTok->sData));
 		return bSet
-			? PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			? PH7_GenCompileError(pGen,E_PARSE,nEofLine,
 				"syntax error, unexpected end of file, "
 				"expecting variable or heredoc end or \"${\" or \"{$\"")
-			: PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+			: PH7_GenCompileError(pGen,E_PARSE,nEofLine,
 				"syntax error, unexpected end of file");
 	}
 	if( pTok->nType & PH7_TK_SSTR ){
@@ -8139,7 +8178,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	sxu32 aSavedBraceCarry[PHL_BRACE_CARRY];
 	sxi32 nSavedBraceCarry;
 	sxu32 nSavedHaltOffset;
-	const char *zSavedScriptBase;
+	const char *zSavedScriptBase,*zSavedScriptEnd;
 	const char *zFileBase;
 	SyToken *pSavedIn,*pSavedEnd;
 	sxu32 nGotoBase,nLabelBase;   /* this script's own gotos and labels start here */
@@ -8210,10 +8249,12 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	bSavedHaltSeen = pCodeGen->bHaltSeen;
 	nSavedHaltOffset = pCodeGen->nHaltOffset;
 	zSavedScriptBase = pCodeGen->zScriptBase;
+	zSavedScriptEnd = pCodeGen->zScriptEnd;
 	pCodeGen->bHalted = 0;
 	pCodeGen->bHaltSeen = 0;
 	pCodeGen->nHaltOffset = 0;
 	pCodeGen->zScriptBase = zFileBase;
+	pCodeGen->zScriptEnd = &pScript->zString[pScript->nByte];
 	/* So is the scanner's bracket stack. */
 	SyMemcpy((const void *)pCodeGen->aBraceCarry,(void *)aSavedBraceCarry,sizeof(aSavedBraceCarry));
 	nSavedBraceCarry = pCodeGen->nBraceCarry;
@@ -8393,6 +8434,7 @@ cleanup:
 	pCodeGen->bHaltSeen = bSavedHaltSeen;
 	pCodeGen->nHaltOffset = nSavedHaltOffset;
 	pCodeGen->zScriptBase = zSavedScriptBase;
+	pCodeGen->zScriptEnd = zSavedScriptEnd;
 	SyMemcpy((const void *)aSavedBraceCarry,(void *)pCodeGen->aBraceCarry,sizeof(aSavedBraceCarry));
 	pCodeGen->nBraceCarry = nSavedBraceCarry;
 	return rc;

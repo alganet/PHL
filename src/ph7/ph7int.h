@@ -1397,6 +1397,7 @@ struct ph7_gen_state
 	                          * this compiler skipped included, since php counts from the first
 	                          * byte on disk. Meaningful only while bHaltSeen. */
 	const char *zScriptBase; /* First byte of the whole script, for the offset above. */
+	const char *zScriptEnd;  /* ...and one past its last */
 	sxi8 bListSrcNotRef;     /* 1 while compiling the TARGET list of an assignment whose SOURCE
 	                          * cannot hold a reference (`[&$r] = [7];`). php checks this at
 	                          * compile time, where it still knows what the right-hand side was
