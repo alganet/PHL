@@ -1264,6 +1264,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				pCondStart = &pArrow[1]; /* Skip ',' */
 				if( pCondStart < pBodyEnd && (pCondStart->nType & PH7_TK_ARRAY_OP) ){
 					pArrow = pCondStart; /* the trailing comma: `cond, =>` */
+					if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenOperandGroupRefused(pGen,pArrow,&rc) ){
+						/* `1, #[A] =>`: a group there opens a closure, and none follows */
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 					break;
 				}
 				pArrow = GenStateMatchScanTopLevel(pCondStart,pBodyEnd,
@@ -1285,6 +1289,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			if( pCondStart >= pArrow && SySetUsed(&sArm.aConds) == 0 ){
+				if( SySetUsed(&pGen->aTrivia) > 0 && PH7_GenOperandGroupRefused(pGen,pArrow,&rc) ){
+					/* `{ #[A] => …`: the group wanted the closure it opens */
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_GenSyntaxError(pGen,pArrow,"\"}\""); /* `{ => …`: no condition at all */
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
