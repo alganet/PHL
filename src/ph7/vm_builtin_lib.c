@@ -1197,9 +1197,26 @@ static int vm_builtin_AttrMarker_construct(ph7_context *pCtx,int nArg,ph7_value 
 }
 /* SensitiveParameterValue::__construct(mixed $value) / getValue() / __debugInfo() */
 #define SPV_SLOT "value"
+/*
+ * A readonly property php's own constructor writes through the ordinary property
+ * handler: calling `__construct` a second time meets the initialized slot and is
+ * "Cannot modify readonly property C::$p". Answers 1 (thrown) when zProp is set.
+ */
+static int VmNativeReadonlyTaken(ph7_context *pCtx,ph7_class_instance *pThis,const char *zProp)
+{
+	if( PH7_NativeAttrIsUninit(pThis,zProp) ){
+		return 0;
+	}
+	PH7_VmThrowException(pCtx,"Error","Cannot modify readonly property %z::$%s",
+		&pThis->pClass->sDisp,zProp);
+	return 1;
+}
 static int vm_builtin_SensitiveParameterValue_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( pThis && VmNativeReadonlyTaken(pCtx,pThis,SPV_SLOT) ){
+		return PH7_OK;
+	}
 	if( pThis && nArg > 0 ){
 		PH7_NativeSetProp(pCtx->pVm,pThis,SPV_SLOT,sizeof(SPV_SLOT)-1,apArg[0]);
 	}
@@ -1258,7 +1275,7 @@ static int vm_builtin_NoDiscard_construct(ph7_context *pCtx,int nArg,ph7_value *
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value sVal;
-	if( pThis == 0 ){
+	if( pThis == 0 || VmNativeReadonlyTaken(pCtx,pThis,"message") ){
 		return PH7_OK;
 	}
 	PH7_MemObjInit(pCtx->pVm,&sVal);
@@ -1279,6 +1296,9 @@ static int vm_builtin_Deprecated_construct(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	for( n = 0 ; n < 2 ; n++ ){
 		ph7_value sVal;
+		if( VmNativeReadonlyTaken(pCtx,pThis,azSlot[n]) ){
+			return PH7_OK;
+		}
 		PH7_MemObjInit(pCtx->pVm,&sVal);
 		if( n < nArg ){
 			PH7_MemObjStore(apArg[n],&sVal);
