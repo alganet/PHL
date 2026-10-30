@@ -8244,6 +8244,7 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 					TA_FAIL(pIn,0)
 				}
 				if( TA_WORD(pIn) && PH7_ReservedWordKind(pIn) != PH7_RSV_NONE
+				 && PH7_ReservedWordKind(pIn) != PH7_RSV_STATIC   /* (a class name's grammar) */
 				 && !(&pIn[1] < pEnd && (pIn[1].nType & PH7_TK_NSSEP)) ){
 					TA_FAIL(pIn,0)   /* `insteadof fn`: a reserved word names no trait */
 				}
@@ -8271,10 +8272,11 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 	 * (zend_add_trait_alias) -- a compile fatal, raised once the file parsed */
 	for( pIn = pRef0 ; pIn + 1 < pEnd ; pIn++ ){
 		const char *zMsg = 0;
-		if( (pIn == pRef0 || (pIn[-1].nType & PH7_TK_SEMI)) && TA_WORD(pIn) && TA_IS(&pIn[1],"::")
-		 && GenStateIsScopeWord(&pIn->sData) ){
-			/* `self::m insteadof T`: a scope word names no trait (the rule's
-			 * class reference, as an `extends` or `implements` one) */
+		if( TA_WORD(pIn) && GenStateIsScopeWord(&pIn->sData)
+		 && ( ((pIn == pRef0 || (pIn[-1].nType & PH7_TK_SEMI)) && TA_IS(&pIn[1],"::"))
+		   || TA_IS(&pIn[-1],"insteadof") || (pIn > pRef0 && (pIn[-1].nType & PH7_TK_COMMA)) ) ){
+			/* `self::m insteadof T`, `T::m insteadof self`: a scope word names no
+			 * trait (the rule's class references, as an `extends` or `implements` one) */
 			SyString sWord = pIn->sData;
 			if( sWord.nByte == sizeof("static")-1 && SyStrnicmp(sWord.zString,"static",sWord.nByte) == 0 ){
 				SyStringInitFromBuf(&sWord,"static",sizeof("static")-1);   /* its token's name */
