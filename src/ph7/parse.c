@@ -7910,7 +7910,11 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 							 pInnerUn = pUn;
 							 pUn = pUn->pLeft;
 						 }
-						 if( pInnerUn && PH7_ExprIsModifiableValue(pUn)
+						 if( pInnerUn
+							 && ( PH7_ExprIsModifiableValue(pUn)
+							   || ( pNode->pOp->iVmOp == PH7_OP_STORE && pUn->pOp == 0
+							     && (pUn->iFlags & EXPR_NODE_PARENS) == 0
+							     && (pUn->xCode == PH7_CompileList || pUn->xCode == PH7_CompileShortList) ) )
 							 && PH7_ExprContainsNullsafe(pUn) == 0 ){
 							 pNode->pLeft = apNode[iRight]; /* assignment RHS value */
 							 pNode->pRight = pUn;           /* the extracted lvalue */
@@ -7921,7 +7925,14 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 							 continue;
 						 }
 					 }
-					 if( pParent->pRight && PH7_ExprIsModifiableValue(pParent->pRight)
+					 if( pParent->pRight
+						 && ( PH7_ExprIsModifiableValue(pParent->pRight)
+						   /* ...or a destructuring pattern, for a plain `=`: `false !== [$a, $b]
+						    * = f()` is `false !== ([$a, $b] = f())` */
+						   || ( pNode->pOp->iVmOp == PH7_OP_STORE && pParent->pRight->pOp == 0
+						     && (pParent->pRight->iFlags & EXPR_NODE_PARENS) == 0
+						     && ( pParent->pRight->xCode == PH7_CompileList
+						       || pParent->pRight->xCode == PH7_CompileShortList ) ) )
 						 && PH7_ExprContainsNullsafe(pParent->pRight) == 0 ){
 						 pNode->pLeft = apNode[iRight];   /* assignment RHS value */
 						 pNode->pRight = pParent->pRight; /* the extracted lvalue */
