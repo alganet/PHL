@@ -7489,6 +7489,45 @@ static ph7_class * GenStateTraitRuleTarget(ph7_class **apTrait,sxu32 nTraits,con
 	}
 	return 0;
 }
+/*
+ * A rule naming a class its spelling matched to none of the traits this class
+ * uses: resolved through the namespace and its imports, it may still be one of
+ * them (`use X\T as U; ... U::m`), answered through *ppTrait. Otherwise php's
+ * refusal for it -- no such class, a class that is no trait, or a trait the class
+ * did not add. Answers what PH7_GenCompileError did.
+ */
+static sxi32 GenStateTraitRuleRefused(ph7_gen_state *pGen,ph7_class *pClass,const SyString *pName,
+	ph7_class **apAll,sxu32 nAll,ph7_class **ppTrait)
+{
+	SyBlob sFqn;
+	ph7_class *pFound;
+	sxi32 rc;
+	sxu32 n;
+	*ppTrait = 0;
+	SyBlobInit(&sFqn,&pGen->pVm->sAllocator);
+	GenStateResolveName(pGen,pName,&sFqn);
+	pFound = PH7_VmExtractClass(pGen->pVm,(const char *)SyBlobData(&sFqn),SyBlobLength(&sFqn),FALSE,0);
+	for( n = 0 ; pFound && n < nAll ; n++ ){
+		if( apAll[n] == pFound ){
+			*ppTrait = pFound;
+			SyBlobRelease(&sFqn);
+			return SXRET_OK;
+		}
+	}
+	if( pFound == 0 ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,"Could not find trait %.*s",
+			(int)SyBlobLength(&sFqn),(const char *)SyBlobData(&sFqn));
+	}else if( (pFound->iFlags & PH7_CLASS_TRAIT) == 0 ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+			"Class %z is not a trait, Only traits may be used in 'as' and 'insteadof' statements",
+			&pFound->sDisp);
+	}else{
+		rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,"Required Trait %z wasn't added to %z",
+			&pFound->sDisp,&pClass->sDisp);
+	}
+	SyBlobRelease(&sFqn);
+	return rc;
+}
 /* Does pTrait declare zName (a hook's hidden method is no name a rule can reach)? */
 static int GenStateTraitHasMethod(ph7_class *pTrait,const SyString *pName)
 {
@@ -7715,8 +7754,15 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 				if( hasQual ){
 					pTrait = GenStateTraitRuleTarget(apAll,nAll,&sTrait);
 					if( pTrait == 0 ){
-						bUnresolved = 1;
-						goto next_rule;
+						if( (iPass == 0 && nRKwrd == PH7_TKWRD_INSTEADOF) || (iPass == 1 && nRKwrd == PH7_TKWRD_AS) ){
+							rc = GenStateTraitRuleRefused(pGen,pClass,&sTrait,apAll,nAll,&pTrait);
+							if( pTrait == 0 ){
+								break;
+							}
+						}else{
+							bUnresolved = 1;
+							goto next_rule;
+						}
 					}
 				}
 				if( iPass == 0 && nRKwrd == PH7_TKWRD_INSTEADOF && pTrait ){
@@ -7739,8 +7785,10 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 						if( pR < pEnd && (pR->nType & PH7_TK_COMMA) ) pR++;
 						pExcl = GenStateTraitRuleTarget(apAll,nAll,&sExcl);
 						if( pExcl == 0 ){
-							bUnresolved = 1;
-							continue;
+							rc = GenStateTraitRuleRefused(pGen,pClass,&sExcl,apAll,nAll,&pExcl);
+							if( pExcl == 0 ){
+								break;
+							}
 						}
 						for( n = 0 ; n < SySetUsed(&aExcl) ; n++ ){
 							if( aEx[n].pTrait == pExcl && aEx[n].sMethod.nByte == sMethod.nByte
