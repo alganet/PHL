@@ -9445,6 +9445,14 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		pGen->pIn = pSavedIn;
 		pGen->pEnd = pSavedEnd;
 	}
+	if( pArgEnd && SySetUsed(&pGen->aTrivia) > 0
+	 && (pArgStart == pArgEnd || (pArgEnd[-1].nType & PH7_TK_COMMA))
+	 && PH7_GenOperandGroupRefused(pGen,pArgEnd,&rc) ){
+		/* `new class(#[A]) {}`, `new class(1, #[A]) {}`: a group where an argument
+		 * would start opens only a closure, as in any call */
+		SySetRelease(&aArgName);
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	/* Load the synthesized class name */
 	pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
 	if( pObj == 0 ){
