@@ -7013,6 +7013,21 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 			 rc = PH7_GenSyntaxError(pGen,pNode->pStart,zTail);
 			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		 }
+		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0 && iLeft >= 0
+		  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0
+		  && apNode[iLeft]->pOp && apNode[iLeft]->pOp->iOp == EXPR_OP_FUNC_CALL && apNode[iLeft]->pLeft
+		  && (apNode[iLeft]->pLeft->pStart->nType & PH7_TK_KEYWORD)
+		  && ( SX_PTR_TO_INT(apNode[iLeft]->pLeft->pStart->pUserData) == PH7_TKWRD_ISSET
+		    || SX_PTR_TO_INT(apNode[iLeft]->pLeft->pStart->pUserData) == PH7_TKWRD_EMPTY
+		    || SX_PTR_TO_INT(apNode[iLeft]->pLeft->pStart->pUserData) == PH7_TKWRD_EXIT
+		    || SX_PTR_TO_INT(apNode[iLeft]->pLeft->pStart->pUserData) == PH7_TKWRD_DIE
+		    || SX_PTR_TO_INT(apNode[iLeft]->pLeft->pStart->pUserData) == PH7_TKWRD_EVAL ) ){
+			 /* `isset($b) ++`: a construct's call is a whole expression to php's
+			  * grammar, never a variable, and the step after it is the token it
+			  * refuses -- wanting what follows an expression */
+			 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,1));
+			 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		 }
 		 if( pNode->pOp && pNode->pOp->iPrec == 3 && pNode->pLeft == 0){
 			 if( iLeft >= 0 && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0
 				 && ((apNode[iLeft]->pOp && apNode[iLeft]->pOp->iPrec == 2 /* Postfix */
