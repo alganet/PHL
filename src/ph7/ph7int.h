@@ -4159,6 +4159,8 @@ struct ph7_exception_block
 	                  * JumpFixup, resolved long after PH7_CompileCatch returned and after
 	                  * sEntry grew (both would move an embedded SySet). */
 	sxu32 iHandlerPc;/* ROOT C: inline PC where this catch body begins (0 = not inlined) */
+	sxu32 nLine;     /* the `catch` keyword's line: where php's ZEND_CATCH binds the variable
+	                  * (a destructor the binding runs is called from there) */
 };
 /*
  * Context for the exception mechanism.

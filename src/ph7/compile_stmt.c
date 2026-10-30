@@ -7498,6 +7498,7 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 	}
 	/* Zero the structure */
 	SyZero(&sCatch,sizeof(ph7_exception_block));
+	sCatch.nLine = pGen->pIn[-1].nLine; /* (the `catch` keyword, jumped above) */
 	/* Initialize fields */
 	SySetInit(&sCatch.aClasses,&pException->pVm->sAllocator,sizeof(SyString));
 	/* The catch body gets its own bytecode array, allocated (not embedded) so its address

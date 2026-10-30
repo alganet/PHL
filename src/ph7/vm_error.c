@@ -8125,6 +8125,7 @@ static sxi32 VmThrowExceptionStep(
 	ph7_exception_block *pCatch; /* Catch block to execute */
 	ph7_exception **apException;
 	ph7_exception *pException;
+	ph7_class_instance *pBindThrew = 0; /* pPendingException before a catch binds */
 	*ppNext = 0;
 Rethrow:
 	/* Unwinding to the next outer handler loops back here instead of the old
@@ -8448,6 +8449,7 @@ Rethrow:
 			/* sThis empty => PHP 8.0 non-capturing catch: caught, not bound. */
 			pObj = (pCatch->sThis.nByte > 0)
 				? VmExtractMemObj(&(*pVm),&pCatch->sThis,FALSE,TRUE) : 0;
+			pBindThrew = pVm->pPendingException;   /* (the snapshot; see below) */
 			if( pObj ){
 				/* The catch variable now resolves in the (shared) enclosing frame,
 				 * so it may already hold a value from a prior catch or assignment.
@@ -8455,15 +8457,29 @@ Rethrow:
 				 * (runs its __destruct / frees the old value) before rebinding —
 				 * iRef++ first keeps a re-thrown same exception alive across the
 				 * release. Mirrors PH7_MemObjStore's overwrite-then-release. */
+				sxu32 nSavedLine = pVm->nCurLine;
+				if( pCatch->nLine ){
+					pVm->nCurLine = pCatch->nLine;   /* php binds at the `catch` line */
+				}
 				pThis->iRef++;
 				PH7_MemObjRelease(pObj);
 				pObj->x.pOther = pThis;
 				MemObjSetType(pObj,MEMOBJ_OBJ);
+				pVm->nCurLine = nSavedLine;
 			}
-			/* Execute the catch block, at the try owner's late-static-binding depth. */
-			VmParkSelfForHandler(&(*pVm),pException,&sParkSelf);
-			rc = VmLocalExec(&(*pVm),pCatch->pByteCode,0,TRUE);
-			VmUnparkSelfForHandler(&(*pVm),&sParkSelf);
+			/* The release above may run a destructor, and one that THROWS leaves the
+			 * catch before its body: binding the variable is the catch's first act
+			 * in php. That throw is deferred like any the body raises (outer handlers
+			 * are hidden here), so the body is skipped and the finally and the
+			 * propagation below proceed as if its first statement had thrown. */
+			if( pVm->pPendingException != pBindThrew ){
+				rc = SXRET_OK;
+			}else{
+				/* Execute the catch block, at the try owner's late-static-binding depth. */
+				VmParkSelfForHandler(&(*pVm),pException,&sParkSelf);
+				rc = VmLocalExec(&(*pVm),pCatch->pByteCode,0,TRUE);
+				VmUnparkSelfForHandler(&(*pVm),&sParkSelf);
+			}
 			/* Leave the frame (sets pVm->pFrame = pCatchBody via the re-parent), then
 			 * restore the real throw-site frame so the unwind continues normally.
 			 * Guarded like VmExecFinallyInOwner's wrapper teardown: a catch body

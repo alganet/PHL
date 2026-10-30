@@ -555,11 +555,25 @@ PH7_PRIVATE VmOpRc VmExecOpCatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 		ph7_value *pObj = VmExtractMemObj(&(*pVm),&pCatch->sThis,FALSE,TRUE);
 		if( pObj ){
 			/* Overwrite-then-release (mirrors PH7_MemObjStore): pin the new instance,
-			 * free the slot's prior contents, then rebind. */
+			 * free the slot's prior contents, then rebind. The release may run a
+			 * destructor, and one that THROWS leaves the catch at once in php -- the
+			 * binding is the catch's first act, so its body never runs. */
+			sxi32 nBrcBefore = pVm->nBoundaryRc;
+			const void *pResBefore = (const void *)pVm->pResumeFrame;
 			pBind->iRef++;
 			PH7_MemObjRelease(pObj);
 			pObj->x.pOther = pBind;
 			MemObjSetType(pObj,MEMOBJ_OBJ);
+			if( PH7_VmClassLookupRaised(pVm,nBrcBefore,pResBefore) ){
+				PH7_ClassInstanceUnref(pBind);
+				if( pExc ){
+					pExc->pInflight = 0;
+				}
+				if( pVm->nBoundaryRc != nBrcBefore ){
+					VM_EXIT_BREAK;   /* parked: the next fetch routes it */
+				}
+				VM_EXIT_EXCEPTION;
+			}
 		}
 	}
 	if( pBind ){
