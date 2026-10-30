@@ -4345,6 +4345,24 @@ PH7_PRIVATE sxi32 PH7_CompileEcho(ph7_gen_state *pGen)
 	return SXRET_OK;
 }
 /*
+ * Is a `static` NAME already declared in this list? The entries are either a
+ * function's ph7_vm_func_static_var or the main script's SyString, and both begin
+ * with the name (the stride says which). Names compare case-sensitively, as php's
+ * variables do.
+ */
+static int GenStateStaticNameTaken(SySet *pSet,sxu32 nStride,const SyString *pName)
+{
+	const unsigned char *zBase = (const unsigned char *)SySetBasePtr(pSet);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pSet) ; n++ ){
+		const SyString *pSeen = (const SyString *)&zBase[n * nStride];
+		if( pSeen->nByte == pName->nByte && SyMemcmp(pSeen->zString,pName->zString,pName->nByte) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
  * Compile the static statement.
  * According to the PHP language reference
  *  Another important feature of variable scoping is the static variable.
@@ -4455,6 +4473,19 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 			}
 			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 				PH7_GenNoteCvName(pGen,&pGen->pIn[1]);   /* `static $s` names a CV */
+				if( GenStateStaticNameTaken(&pGen->aMainStatic,sizeof(SyString),&pGen->pIn[1].sData) ){
+					/* the main script's statics are one list, as a function's are */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn[1].nLine,
+						"Duplicate declaration of static variable $%z",&pGen->pIn[1].sData);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					if( pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
+				}else{
+					SySetPut(&pGen->aMainStatic,(const void *)&pGen->pIn[1].sData);
+				}
 				if( &pGen->pIn[2] < pGen->pEnd
 				 && (pGen->pIn[2].nType & (PH7_TK_EQUAL|PH7_TK_COMMA|PH7_TK_SEMI)) == 0 ){
 					/* A declarator is `$name` or `$name = value`, here as in a
@@ -4522,6 +4553,18 @@ Declarator:
 			return SXERR_ABORT;
 		}
 		goto Synchronize;
+	}
+	if( GenStateStaticNameTaken(&pFunc->aStatic,sizeof(ph7_vm_func_static_var),pName) ){
+		/* `static $s; ... static $s;` in one body: php's compile fatal at the second
+		 * (the declarator is still read: a syntax error in it is php's answer) */
+		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,
+			"Duplicate declaration of static variable $%z",pName);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
 	}
 	pGen->pIn++; /* Jump the var name */
 	if( pGen->pIn < pGen->pEnd

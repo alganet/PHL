@@ -8155,6 +8155,7 @@ PH7_PRIVATE sxi32 PH7_InitCodeGenerator(
 	SySetInit(&pGen->aScope,&pVm->sAllocator,sizeof(GenScope));
 	pGen->nLoopId = pGen->nCurLoopId = 0;
 	SySetInit(&pGen->aNullsafeJmp,&pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&pGen->aMainStatic,&pVm->sAllocator,sizeof(SyString));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
 	SySetInit(&pGen->aCastDepr,&pVm->sAllocator,sizeof(GenCastDepr));
 	SySetInit(&pGen->aHeldDiag,&pVm->sAllocator,sizeof(GenHeldDiag));
@@ -8192,6 +8193,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	SySetReset(&pGen->aLabel);
 	SySetReset(&pGen->aGoto);
 	SySetReset(&pGen->aNullsafeJmp);
+	SySetReset(&pGen->aMainStatic);
 	SySetReset(&pGen->aTrivia);
 	pGen->pTriviaSet = 0;
 	SySetReset(&pGen->aPendingAttrs);
@@ -8276,6 +8278,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	SySetInit(&pGen->aLabel,&pVm->sAllocator,sizeof(Label));
 	SySetInit(&pGen->aGoto,&pVm->sAllocator,sizeof(JumpFixup));
 	SySetInit(&pGen->aNullsafeJmp,&pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&pGen->aMainStatic,&pVm->sAllocator,sizeof(SyString));
 	SySetInit(&pGen->aLoopParent,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pGen->aScope,&pVm->sAllocator,sizeof(GenScope));
 	SySetInit(&pGen->aTrivia,&pVm->sAllocator,sizeof(ph7_trivia));
@@ -8357,6 +8360,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved)
 	SySetRelease(&pGen->aLabel);
 	SySetRelease(&pGen->aGoto);
 	SySetRelease(&pGen->aNullsafeJmp);
+	SySetRelease(&pGen->aMainStatic);
 	SySetRelease(&pGen->aLoopParent);
 	SySetRelease(&pGen->aScope);
 	SySetRelease(&pGen->aTrivia);

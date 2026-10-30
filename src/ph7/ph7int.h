@@ -1200,6 +1200,8 @@ struct ph7_gen_state
 	SySet aLabel;        /* Label table */
 	SySet aGoto;         /* Gotos table */
 	SySet aNullsafeJmp;  /* Pending NULLSAFE_JMP instruction indices (sxu32) */
+	SySet aMainStatic;   /* The main script's `static` names (SyString): a second one is php's
+	                      * "Duplicate declaration", as it is in a function (ph7_vm_func::aStatic) */
 	/* An assignment whose TARGET carries dynamic subscript/property names evaluates them
 	 * before the assigned value (php's order) by pushing them first and emitting the access
 	 * chain last; while that chain is being emitted these nodes must not be compiled again,
