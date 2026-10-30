@@ -3903,6 +3903,109 @@ static int GenStateChainHasNullsafe(ph7_expr_node *pNode)
 	}
 	return 0;
 }
+static int GenStateArgChainAppends(ph7_expr_node *pArg)
+{
+	/* `$a[]`, `$a->b[]`, `$a[][0]`, `$a[]->p`: a `[]` anywhere on the chain the
+	 * argument fetch walks */
+	while( pArg && pArg->pOp && (pArg->pOp->iOp == EXPR_OP_SUBSCRIPT || pArg->pOp->iOp == EXPR_OP_ARROW) ){
+		if( pArg->pOp->iOp == EXPR_OP_SUBSCRIPT && SySetUsed(&pArg->aNodeArgs) == 0 ){
+			return 1;
+		}
+		pArg = pArg->pLeft;
+	}
+	return 0;
+}
+/*
+ * Is argument n of this call one php compiles as a READ? php knows the callee while
+ * the call compiles when it is an internal function, or one declared unconditionally
+ * earlier on, named so that no namespace fallback stands between (global code, or a
+ * fully qualified name) -- and then a by-value parameter makes `f($a[])` its compile
+ * fatal. Answers 0 whenever the callee is not known yet: that call is php's runtime
+ * Error instead.
+ */
+static int GenStateCallArgKnownByValue(ph7_gen_state *pGen,ph7_expr_node *pCall,int n)
+{
+	SyString sName;
+	SyHashEntry *pEntry;
+	SyToken *pFirst = pCall->pLeft ? pCall->pLeft->pStart : 0;
+	const char *zSig;
+	char zLow[64];
+	sxu32 k;
+	int iParam,iDepth;
+	GenStateCallBuiltinName(pCall->pLeft,&sName);
+	if( sName.nByte == 0 || sName.nByte >= sizeof(zLow) ){
+		return 0;
+	}
+	if( SyBlobLength(&pGen->sNamespace) > 0 && (pFirst == 0 || (pFirst->nType & PH7_TK_NSSEP) == 0) ){
+		return 0;
+	}
+	pEntry = SyHashGet(&pGen->pVm->hFunction,(const void *)sName.zString,sName.nByte);
+	if( pEntry ){
+		ph7_vm_func *pFunc = (ph7_vm_func *)pEntry->pUserData;
+		ph7_vm_func_arg *aArg;
+		sxu32 nArg;
+		if( (pFunc->iFlags & VM_FUNC_BOUND) == 0 || pFunc->pNextName ){
+			return 0;
+		}
+		aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+		nArg = SySetUsed(&pFunc->aArgs);
+		if( (sxu32)n < nArg ){
+			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) == 0;
+		}
+		if( nArg > 0 && (aArg[nArg - 1].iFlags & VM_FUNC_ARG_VARIADIC) ){
+			return (aArg[nArg - 1].iFlags & VM_FUNC_ARG_BY_REF) == 0;
+		}
+		return 1; /* past the list: passed by value */
+	}
+	for( k = 0 ; k < sName.nByte ; k++ ){
+		zLow[k] = (char)SyToLower(sName.zString[k]);
+	}
+	zSig = PH7_VmBuiltinSigLookup(zLow,sName.nByte,0);
+	if( zSig == 0 ){
+		return 0;
+	}
+	/* the n-th parameter of the signature text (the last, when it is variadic) */
+	iParam = 0;
+	iDepth = 0;
+	for( ;; ){
+		const char *zStart = zSig;
+		int bRef = 0,bVariadic = 0;
+		char cQuote = 0;
+		while( *zSig ){
+			if( cQuote ){
+				if( *zSig == '\\' && zSig[1] ){
+					zSig++;
+				}else if( *zSig == cQuote ){
+					cQuote = 0;
+				}
+			}else if( *zSig == '"' || *zSig == '\'' ){
+				cQuote = *zSig;
+			}else if( *zSig == '[' || *zSig == '(' ){
+				iDepth++;
+			}else if( *zSig == ']' || *zSig == ')' ){
+				iDepth--;
+			}else if( *zSig == ',' && iDepth == 0 ){
+				break;
+			}else if( *zSig == '&' && iDepth == 0 ){
+				bRef = 1;
+			}else if( *zSig == '.' && zSig[1] == '.' && zSig[2] == '.' && iDepth == 0 ){
+				bVariadic = 1;
+			}
+			zSig++;
+		}
+		if( zSig == zStart && *zSig == 0 ){
+			return 1; /* no parameter at all */
+		}
+		if( iParam == n || bVariadic ){
+			return !bRef;
+		}
+		if( *zSig == 0 ){
+			return 1; /* past the list: passed by value */
+		}
+		zSig++;
+		iParam++;
+	}
+}
 static sxi32 GenStateEmitCallArgs(
 	ph7_gen_state *pGen,  /* Code generator state */
 	ph7_expr_node *pNode, /* The call node */
@@ -4085,6 +4188,15 @@ static sxi32 GenStateEmitCallArgs(
 		if( zOrderBad && n == nOrderBad ){
 			/* the argument the order rules refused, now that the ones before it compiled */
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,"%s",zOrderBad);
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( !bAnySpread && !hasNamed && GenStateArgChainAppends(apNode[n])
+		 && (iFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET)) == 0
+		 && GenStateCallArgKnownByValue(&(*pGen),pNode,(int)n) ){
+			/* `f($a[])` for a callee php already knows, by value there: the
+			 * argument compiles as a read, which `[]` cannot be */
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,
+				apNode[n]->pStart ? apNode[n]->pStart->nLine : 0,"Cannot use [] for reading");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		/* For a by-ref argument position, drop the read-only flag so the
