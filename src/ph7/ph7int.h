@@ -1311,6 +1311,8 @@ struct ph7_gen_state
 	int nParseOnly;      /* > 0 while an operand php PARSES but never compiles is read (a
 	                      * `break`/`continue` level): only its parse errors are php's, so
 	                      * every other diagnostic the generator would raise is dropped. */
+	sxu32 nParseOnlyFatal; /* ...and how many compile fatals were dropped that way: a reader
+	                      * told "refused" learns whether the grammar was (`int|int $v`). */
 	struct VmClassObligeSet *pOblige; /* Where the class being linked records a variance
 	                      * pair only a class nothing has loaded can decide (0: nowhere, and
 	                      * the pair is accepted). php declares such a class when its

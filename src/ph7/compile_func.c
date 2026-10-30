@@ -410,6 +410,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 			sArg.nLine = ( (pIn->nType & PH7_TK_OP) && pIn->sData.nByte == 1
 				&& pIn->sData.zString[0] == '?' && pIn + 1 < pEnd ) ? pIn[1].nLine : nLineLocal;
 			sxu32 nErrBefore = pGen->nErr;
+			sxu32 nDropBefore = pGen->nParseOnlyFatal;
 			pGen->pIn = pIn;
 			rc = GenStateParseUnionTypeDecl(
 				pGen, &sArg.nType, &sArg.sClass, &sArg.aUnionAlts,
@@ -418,6 +419,12 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 				/* bAllowVoid */ 0, /* bParamCtx */ 1, "variable",
 						nLineLocal);
 			pIn = pGen->pIn;
+			if( rc == SXERR_SYNTAX && pGen->nParseOnly > 0 && pGen->nErr == nErrBefore
+			 && pGen->nParseOnlyFatal > nDropBefore ){
+				/* a grammar-only read (a hook list's `set(int|int $v)`): the type
+				 * was read whole, the refusal is the compile's to make */
+				rc = SXRET_OK;
+			}
 			if( rc == SXERR_SYNTAX && pGen->bFatalHeld && pGen->nErr > nErrBefore ){
 				/* a type php refuses COMPILING (`never $p`, `void|int $p`): the
 				 * parameter is read on, and a syntax error in the rest of the file

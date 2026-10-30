@@ -9555,6 +9555,9 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	sxi32 rc;
 	if( pGen->nParseOnly > 0 && nErrType != E_PARSE && nErrType != PH7_E_COMPILE_THROW ){
 		/* Code php never compiles: nothing but its grammar may be refused. */
+		if( nErrType == E_ERROR ){
+			pGen->nParseOnlyFatal++;
+		}
 		return SXRET_OK;
 	}
 	if( nErrType == E_PARSE && pGen->nUntermComment > 0 && GenFormatIsAtEof(zFormat) ){
