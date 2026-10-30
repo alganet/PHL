@@ -931,6 +931,28 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 					&& SX_PTR_TO_INT(p[-1].pUserData) == PH7_TKWRD_STATIC) ){
 					return "Closures in constant expressions must be static";
 				}
+				{
+					/* a static closure capturing by `use` reads variables, which no
+					 * constant expression has */
+					SyToken *pUse = &p[1];
+					if( pUse < pStop && (pUse->nType & PH7_TK_AMPER) ){
+						pUse++;
+					}
+					if( pUse < pStop && (pUse->nType & PH7_TK_LPAREN) ){
+						int iNest = 0;
+						for( ; pUse < pStop ; pUse++ ){
+							if( pUse->nType & PH7_TK_LPAREN ){
+								iNest++;
+							}else if( (pUse->nType & PH7_TK_RPAREN) && --iNest == 0 ){
+								break;
+							}
+						}
+						if( pUse < pStop && &pUse[1] < pStop && (pUse[1].nType & PH7_TK_KEYWORD)
+						 && SX_PTR_TO_INT(pUse[1].pUserData) == PH7_TKWRD_USE ){
+							return "Cannot use(...) variables in constant expression";
+						}
+					}
+				}
 				GenStateInitSkipFuncConstruct(&p,pStop,&iDepth);
 				continue;
 			}
