@@ -4414,6 +4414,7 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 	sxu32 nHookEnd = nLine;   /* the line that ends the last hook compiled */
 	sxi32 rc;
 	int bRefsSelf = 0;
+	int nAbstractHooks = 0;   /* bodiless hooks: what an abstract property owes */
 	pGen->pIn++; /* Jump '{' */
 	rc = PH7_GenScanHookList(&(*pGen),pGen->pIn,pGen->pEnd);
 	if( rc != SXRET_OK ){
@@ -4482,6 +4483,7 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 			pBody = &pRp[1];
 		}
 		bBodyless = (pBody->nType & PH7_TK_SEMI) != 0;
+		nAbstractHooks += bBodyless;
 		/* php's zend_compile_property_hooks, in the order it asks: each rule is
 		 * a compile fatal at the hook's name. An abstract property's hook WITH a
 		 * body is an ordinary concrete hook; only an interface refuses one. */
@@ -4920,6 +4922,15 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 				return rc;
 			}
 		}
+	}
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_ABSTRACT) && (pClass->iFlags & PH7_CLASS_INTERFACE) == 0
+	 && nAbstractHooks == 0 ){
+		/* every hook has a body: the abstract property declares nothing for a
+		 * child to implement (php's check after its hooks compiled and their
+		 * virtual-default rule, at the end of the last one) */
+		GEN_HOOK_HOLD(PH7_GenCompileError(pGen,E_ERROR,nHookEnd,
+			"Abstract property %z::$%z must specify at least one abstract hook",
+			&pClass->sDisp,&pAttr->sName));
 	}
 	if( pGen->pCurBase == 0
 	 && GenStateCheckAttrPlacement(&(*pGen),&pAttr->aAttrs,nHookEnd,8,8,0,0) == SXERR_ABORT ){
