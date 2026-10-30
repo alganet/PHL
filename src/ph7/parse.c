@@ -1193,11 +1193,14 @@ static void ExprSkipReturnType(SyToken **ppIn,SyToken *pEnd)
 	if( pIn < pEnd && (pIn->nType & PH7_TK_COLON) ){
 		pIn++; /* Skip ':' */
 		for(;;){
+			int bNullable = 0;
 			/* Optional '?' nullable prefix */
 			if( pIn < pEnd && (pIn->nType & PH7_TK_OP) && pIn->sData.nByte == 1 && pIn->sData.zString[0] == '?' ){
 				pIn++;
+				bNullable = 1;
 			}
-			if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) ){
+			if( pIn < pEnd && (pIn->nType & PH7_TK_LPAREN) && !bNullable ){
+				/* (a group takes no `?`: `?(A&B)` is php's error at the `(`) */
 				/* Parenthesized DNF group '(A&B)' */
 				pIn++;
 				PH7_DelimitNestedTokens(pIn,pEnd,PH7_TK_LPAREN/*'('*/,PH7_TK_RPAREN/*')'*/,&pIn);
