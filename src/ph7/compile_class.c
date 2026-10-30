@@ -9871,6 +9871,7 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SyString sName;
 	SyToken *pArgStart,*pArgEnd;
 	SyToken *pTokKw;
+	SyToken *pAttrKey;
 	sxi32 iAnonFlags = 0;
 	int bRecompile = 0;
 	ph7_value *pObj;
@@ -9878,6 +9879,8 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	sxu32 nIdx,nLen;
 	sxi32 nArg,rc;
 	SXUNUSED(iCompileFlag);
+	pAttrKey = pGen->pIn; /* `new #[A] readonly class`: the groups are keyed to the
+	                       * modifier, the first token after them */
 	if( GenStateIsReadonly(pGen->pIn) && &pGen->pIn[1] < pGen->pEnd ){
 		/* `new readonly class …` (PHP 8.3). Step over the modifier so everything
 		 * below sees the cursor on `class`, where it has always been, and carry
@@ -9990,7 +9993,7 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				ph7_class *pAnonClass = pGen->bDeclCheck ? 0
 					: PH7_VmExtractClass(pGen->pVm,sName.zString,nLen,FALSE,0);
 				if( pAnonClass
-				 && GenStateCollectParamAttrs(&(*pGen),pTokKw,&pAnonClass->aAttrs) == SXERR_ABORT ){
+				 && GenStateCollectParamAttrs(&(*pGen),pAttrKey,&pAnonClass->aAttrs) == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
 				/* ...judged by the same placement rules as a named class's, which

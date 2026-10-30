@@ -8485,6 +8485,15 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 			"syntax error, unexpected token \"#[\"%s",bStatic ? ", expecting \"::\"" : "");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
+	if( &pTok[-1] > pBase && GenStateIsReadonly(&pTok[-1]) && (pTok[-2].nType & PH7_TK_OP)
+	 && pTok[-2].pUserData && ((const ph7_expr_op *)pTok[-2].pUserData)->iOp == EXPR_OP_NEW ){
+		/* `new readonly #[A] class`: the groups come before the modifier, so php
+		 * wanted the `class` where this one stands */
+		ph7_trivia *pGroup = PH7_GenAttrKeyedGroup(pGen,pTok);
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGroup ? pGroup->nLine : pTok[-1].nLine,
+			"syntax error, unexpected token \"#[\", expecting \"class\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
 	if( pTok > pBase && (pTok[-1].nType & PH7_TK_OP) && pTok[-1].pUserData
 	 && ( ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW
 	   || ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_INSTOF
@@ -8499,6 +8508,16 @@ static sxi32 ExprAttrTargetRefused(ph7_gen_state *pGen,SyToken *pTok)
 		if( ((const ph7_expr_op *)pTok[-1].pUserData)->iOp == EXPR_OP_NEW ){
 			if( (pTok->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok->pUserData) == PH7_TKWRD_CLASS ){
 				return SXRET_OK;
+			}
+			/* the anonymous class's modifier stands between its groups and `class`,
+			 * which php wants right after it */
+			if( GenStateIsReadonly(pTok) ){
+				if( &pTok[1] < pStreamEnd
+				 && (pTok[1].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pTok[1].pUserData) == PH7_TKWRD_CLASS ){
+					return SXRET_OK;
+				}
+				rc = PH7_GenSyntaxError(pGen,&pTok[1] < pStreamEnd ? &pTok[1] : 0,"\"class\"");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			rc = PH7_GenSyntaxError(pGen,pTok < pStreamEnd ? pTok : 0,"\"class\"");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
@@ -8759,6 +8778,14 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 			 && PH7_GenAttrKeyedTo(pGen,&pGen->pIn[1]) ){
 				/* `static #[A] fn`: the static closure is read as one node, so its
 				 * second token is looked at here */
+				rc = ExprAttrTargetRefused(pGen,&pGen->pIn[1]);
+				if( rc != SXRET_OK ){
+					return rc;
+				}
+			}
+			if( SySetUsed(&pGen->aTrivia) > 0 && &pGen->pIn[1] < pGen->pEnd
+			 && GenStateIsReadonly(pGen->pIn) && PH7_GenAttrKeyedTo(pGen,&pGen->pIn[1]) ){
+				/* `new readonly #[A] class`: the same for the anonymous class */
 				rc = ExprAttrTargetRefused(pGen,&pGen->pIn[1]);
 				if( rc != SXRET_OK ){
 					return rc;
