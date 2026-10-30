@@ -8961,9 +8961,12 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					if( GenStateInterfaceIsThrowable(pInterface) &&
 						!GenStateClassIsExceptionOrError(pBase) &&
 						!bIsExceptionOrError ){
-						rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
-							"Class %z cannot implement interface Throwable, extend Exception or Error instead",
-							&pClass->sDisp);
+						rc = ((pClass->iFlags | iFlags) & PH7_CLASS_ENUM)
+							? PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
+								"Enum %z cannot implement interface Throwable",&pClass->sDisp)
+							: PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
+								"Class %z cannot implement interface Throwable, extend Exception or Error instead",
+								&pClass->sDisp);
 						if( rc == SXERR_ABORT ){
 							SyBlobRelease(&sResolved);
 							return SXERR_ABORT;
