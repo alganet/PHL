@@ -510,6 +510,7 @@ static SyToken * GenStateConstExprEnd(SyToken *pStart,SyToken *pEnd)
 	int iDepth = 0;
 	while( p < pEnd ){
 		if( (p->nType & PH7_TK_KEYWORD) && (p->nType & PH7_TK_MEMBER_NAME) == 0
+			&& !(p > pStart && GenStateTokenIsMemberOp(&p[-1]))   /* (`self::function` names a constant) */
 			&& ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FUNCTION
 				|| SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FN ) ){
 			/* A closure's BODY brace is not a hook list: skip the construct whole,
@@ -633,6 +634,7 @@ static int GenStateConstExprTernary(SyToken *pStart,SyToken *pStop,int bAllowNew
 	int iDepth = 0, iNest = 0, iTruth;
 	while( p < pStop ){
 		if( (p->nType & PH7_TK_KEYWORD) && (p->nType & PH7_TK_MEMBER_NAME) == 0
+			&& !(p > pStart && GenStateTokenIsMemberOp(&p[-1]))
 			&& ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FUNCTION
 				|| SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FN ) ){
 			/* A ternary inside a closure body -- or an ARROW function's whole body,
