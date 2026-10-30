@@ -4706,6 +4706,36 @@ static sxi32 GenStateUnsetValidator(ph7_gen_state *pGen, ph7_expr_node *pNode)
 	return SXRET_OK;
 }
 /*
+ * The operator after an unset() element's variable (`unset($a + )`): php wants a
+ * dereference there, and names the operator. Answers it, or 0 (two operands side
+ * by side are the compile's to name).
+ */
+static SyToken * GenStateUnsetOperatorAt(SyToken *pStart,SyToken *pEnd)
+{
+	SyToken *t;
+	sxi32 nDepth = 0;
+	for( t = pStart ; t < pEnd ; t++ ){
+		if( t->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			nDepth++;
+		}else if( t->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			nDepth--;
+		}else if( t == pStart ){
+			continue;
+		}else if( nDepth == 0 && (t->nType & (PH7_TK_DOLLAR|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
+		 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN))
+		 && (t[-1].nType & PH7_TK_OP) == 0 ){
+			return 0;   /* `unset($a $d = 1)` */
+		}else if( nDepth == 0 && (t->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_AMPER))
+		 && (t->nType & PH7_TK_DOLLAR) == 0
+		 && !(t->sData.nByte == 2 && (SyMemcmp(t->sData.zString,"->",2) == 0 || SyMemcmp(t->sData.zString,"::",2) == 0))
+		 && !(t->sData.nByte == 3 && SyMemcmp(t->sData.zString,"?->",3) == 0)
+		 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN)) ){
+			return t;
+		}
+	}
+	return 0;
+}
+/*
  * Compile an unset() statement.
  * unset($var, $arr[$key], ...);
  * Each argument is compiled with EXPR_FLAG_LOAD_IDX_STORE so that
@@ -4755,6 +4785,27 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 					 * anything after it -- wanting a variable's continuation after
 					 * one, the list's `)` after a comma, nothing right after the `(` --
 					 * once the elements before it have stood (`unset($a[1] $c ;`) */
+					{
+						/* (an operator after an element's variable first, as the
+						 * element loop below would name it: `unset($a . ;`) */
+						SyToken *pEl = pGen->pIn, *pScan, *pOp = 0;
+						sxi32 nDepth = 0;
+						for( pScan = pGen->pIn ; pScan <= pSemi && pOp == 0 ; pScan++ ){
+							if( pScan->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+								nDepth++;
+							}else if( pScan->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+								nDepth--;
+							}else if( pScan == pSemi || (nDepth == 0 && (pScan->nType & PH7_TK_COMMA)) ){
+								pOp = GenStateUnsetOperatorAt(pEl,pScan);
+								pEl = &pScan[1];
+							}
+						}
+						if( pOp ){
+							rc = PH7_GenSyntaxError(&(*pGen),pOp,PH7_UNSET_TAIL);
+							pGen->pIn = pGen->pEnd = pTmp;
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
 					rc = PH7_GenProbeListElements(&(*pGen),pGen->pIn,pSemi,PH7_PROBE_SPLIT_COMMA,PH7_UNSET_TAIL);
 					if( rc == SXRET_OK )
 					rc = PH7_GenSyntaxError(&(*pGen),pSemi,(pSemi[-1].nType & PH7_TK_LPAREN) ? 0
@@ -4966,28 +5017,11 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				/* `unset($a + )`, `unset($a->b &, $c)`: after the variable php wants a
 				 * dereference, and an operator there is its error -- named before
 				 * the expression could miss the operand the operator owes */
-				SyToken *t;
-				sxi32 nDepth = 0;
-				for( t = pGen->pIn ; t < pNext ; t++ ){
-					if( t->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
-						nDepth++;
-					}else if( t->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
-						nDepth--;
-					}else if( t == pGen->pIn ){
-						continue;
-					}else if( nDepth == 0 && (t->nType & (PH7_TK_DOLLAR|PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
-					 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN))
-					 && (t[-1].nType & PH7_TK_OP) == 0 ){
-						break;   /* `unset($a $d = 1)`: two operands side by side, the compile's to name */
-					}else if( nDepth == 0 && (t->nType & (PH7_TK_OP|PH7_TK_EQUAL|PH7_TK_AMPER))
-					 && (t->nType & PH7_TK_DOLLAR) == 0
-					 && !(t->sData.nByte == 2 && (SyMemcmp(t->sData.zString,"->",2) == 0 || SyMemcmp(t->sData.zString,"::",2) == 0))
-					 && !(t->sData.nByte == 3 && SyMemcmp(t->sData.zString,"?->",3) == 0)
-					 && (t[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_CSB|PH7_TK_CCB|PH7_TK_RPAREN)) ){
-						rc = PH7_GenSyntaxError(&(*pGen),t,PH7_UNSET_TAIL);
-						pGen->pEnd = pTmp;
-						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
-					}
+				SyToken *t = GenStateUnsetOperatorAt(pGen->pIn,pNext);
+				if( t ){
+					rc = PH7_GenSyntaxError(&(*pGen),t,PH7_UNSET_TAIL);
+					pGen->pEnd = pTmp;
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
 			pGen->pEnd = pNext;
