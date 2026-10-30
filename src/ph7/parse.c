@@ -5211,6 +5211,13 @@ PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode)
 		/* Not linked yet / nothing to look at: keep the old permissive answer. */
 		return FALSE;
 	}
+	if( (pNode->pRight->pStart[-1].nType & PH7_TK_OCB)
+	 && (pNode->pRight->pStart[-2].nType & PH7_TK_OP) && pNode->pRight->pStart[-2].pUserData
+	 && ((const ph7_expr_op *)pNode->pRight->pStart[-2].pUserData)->iOp == EXPR_OP_DC ){
+		/* `C::{$p}`: php 8.3's dynamic CONSTANT fetch, whatever the braces hold --
+		 * the operand starts inside them */
+		return TRUE;
+	}
 	return (pNode->pRight->pStart->nType & PH7_TK_DOLLAR) == 0;
 }
 /*
@@ -7840,7 +7847,8 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				  * A PARENTHESISED subtree is one operand to php (`($a + $b) = 1`,
 				  * `($a ?: $b) = 1`, `$a + ($b) = 1`): no spine runs through it. */
 				 if( pSuppress == 0 && apNode[iLeft]->pOp && apNode[iLeft]->pRight
-				  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0 ){
+				  && (apNode[iLeft]->iFlags & EXPR_NODE_PARENS) == 0
+				  && apNode[iLeft]->pOp->iOp != EXPR_OP_DC /* `C::{$p} = 1`: a fetch, no host */ ){
 					 ph7_expr_node *pHost = apNode[iLeft];
 					 ph7_expr_node *pParent = pHost;
 					 while( pParent->pRight && pParent->pRight->pOp && pParent->pRight->pRight
