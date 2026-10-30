@@ -3356,10 +3356,17 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 				 * `public $v = self::K` read F::K when `new` ran in F::make(). */
 				ph7_class *pSaveCtx = pVm->pConstEvalClass;
 				void *pSaveFrame = pVm->pConstEvalFrame;
+				/* The default may run user code (an autoloader, a __toString) that
+				 * instantiates THIS class again, walking the same table with its one
+				 * shared cursor -- which a finished walk resets to the FIRST entry, so
+				 * this walk would start over and evaluate every default a second time.
+				 * Keep this walk's place. */
+				SyHashEntry_Pr *pSaveCursor = pClass->hAttr.pCurrent;
 				sxi32 rcExec;
 				pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 				pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
 				rcExec = VmLocalExecIntoObj(&(*pVm),&pAttr->aByteCode,&pMemObj,FALSE);
+				pClass->hAttr.pCurrent = pSaveCursor;
 				pVm->pConstEvalClass = pSaveCtx;
 				pVm->pConstEvalFrame = pSaveFrame;
 				if( rcExec == PH7_EXCEPTION || rcExec == PH7_ABORT ){
