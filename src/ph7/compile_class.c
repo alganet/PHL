@@ -8109,12 +8109,17 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					pR++;
 					if( nRKwrd == PH7_TKWRD_AS ){
 						sxi32 iNewVis = -1;
-						if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_KEYWORD) ){
+						int bNewFinal = 0;   /* `as final`, `as final bar`: the copy is final */
+						while( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_KEYWORD) ){
 							sxi32 nAK = SX_PTR_TO_INT(pR->pUserData);
 							if( nAK == PH7_TKWRD_PUBLIC || nAK == PH7_TKWRD_PROTECTED || nAK == PH7_TKWRD_PRIVATE ){
 								iNewVis = nAK;
-								pR++;
+							}else if( nAK == PH7_TKWRD_FINAL ){
+								bNewFinal = 1;
+							}else{
+								break;
 							}
+							pR++;
 						}
 						if( pR < pUse->pResolvEnd && GenStateTraitRuleWord(pR) && (pR->nType & PH7_TK_SEMI) == 0 ){
 							sAlias = pR->sData;
@@ -8197,9 +8202,12 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 										else if( iNewVis == PH7_TKWRD_PROTECTED ) pAlias->iProtection = PH7_CLASS_PROT_PROTECTED;
 										else pAlias->iProtection = PH7_CLASS_PROT_PRIVATE;
 									}
+									if( bNewFinal ){
+										pAlias->iFlags |= PH7_CLASS_ATTR_FINAL;
+									}
 									SyHashInsert(&pClass->hMethod,(const void *)zAliasDup,sAlias.nByte,pAlias);
 								}
-							}else if( sAlias.nByte == 0 && iNewVis >= 0 ){
+							}else if( sAlias.nByte == 0 && (iNewVis >= 0 || bNewFinal) ){
 								/* Visibility-only change (no alias name): also needs a copy.
 								 * It changes the trait's method only where that method is the
 								 * one installed: a class-body method, or another trait's that
@@ -8213,7 +8221,10 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									SyMemcpy(pMeth,pCopy,sizeof(ph7_class_method));
 									if( iNewVis == PH7_TKWRD_PUBLIC ) pCopy->iProtection = PH7_CLASS_PROT_PUBLIC;
 									else if( iNewVis == PH7_TKWRD_PROTECTED ) pCopy->iProtection = PH7_CLASS_PROT_PROTECTED;
-									else pCopy->iProtection = PH7_CLASS_PROT_PRIVATE;
+									else if( iNewVis == PH7_TKWRD_PRIVATE ) pCopy->iProtection = PH7_CLASS_PROT_PRIVATE;
+									if( bNewFinal ){
+										pCopy->iFlags |= PH7_CLASS_ATTR_FINAL;
+									}
 									/* Replace the method in the class hash */
 									SyHashDeleteEntry(&pClass->hMethod,(const void *)pMN->zString,pMN->nByte,0);
 									SyHashInsert(&pClass->hMethod,(const void *)pMN->zString,pMN->nByte,pCopy);
