@@ -5556,6 +5556,20 @@ static const char * ExprStrayWordTail(ph7_gen_state *pGen,const SyToken *pTok);
  * expression tree (pLeft set for binary ops, or pCond+pRight for a fully
  * linked ternary/elvis node). */
 #define NODE_ISTERM(NODE) (apNode[NODE] && (!apNode[NODE]->pOp || apNode[NODE]->pLeft || (apNode[NODE]->pCond && apNode[NODE]->pRight) ))
+/*
+ * Is the node after apNode[iTerm] an unlinked `++`/`--` -- a postfix step that php
+ * applies to the term before an outer `clone` takes it (`clone $i++`)?
+ */
+static int ExprPostfixStepFollows(ph7_expr_node **apNode,sxi32 nToken,sxi32 iTerm)
+{
+	sxi32 iNext = iTerm + 1;
+	while( iNext < nToken && apNode[iNext] == 0 ){
+		iNext++;
+	}
+	return iNext < nToken && apNode[iNext]->pOp && apNode[iNext]->pOp->iPrec == 3
+		&& apNode[iNext]->pLeft == 0
+		&& (apNode[iTerm]->iFlags & EXPR_NODE_PARENS) == 0;
+}
 static SyToken * ExprSubtreeFirstToken(ph7_expr_node *pNode);
 /*
  * Two operands side by side in apNode[0..iTo) -- `$i++ $j` -- that a refusal
@@ -6952,6 +6966,15 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 					 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				 }
 			 }
+			 if( pNode->pOp->iOp == EXPR_OP_CLONE && iLeft < nToken
+			  && ( (apNode[iLeft]->pOp && apNode[iLeft]->pLeft == 0
+			     && (apNode[iLeft]->pOp->iPrec == 3 || apNode[iLeft]->pOp->iPrec == 4))
+			    || (NODE_ISTERM(iLeft) && ExprPostfixStepFollows(apNode,nToken,iLeft)) ) ){
+				 /* `clone -$b`, `clone (int)$o`, `clone $i++`: php's operand is a whole
+				  * unary expression, so the clone is linked once the unary pass has
+				  * built it (below) */
+				 continue;
+			 }
 			 if( iLeft >= nToken || !NODE_ISTERM(iLeft) ){
 				 /* Nothing it takes after it (`clone public $o`): php names what
 				  * stands there, `new` wanting a class */
@@ -7188,6 +7211,19 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 	  for( iCur = nToken -  1 ; iCur >= 0 ; iCur-- ){
 		  if( apNode[iCur] ){
 			  pNode = apNode[iCur];
+			  if( pNode->pOp && pNode->pOp->iOp == EXPR_OP_CLONE && pNode->pLeft == 0 ){
+				  /* a clone the prefix pass left for its unary operand: everything to
+				   * its right is linked by now */
+				  if( iLeft > 0 && NODE_ISTERM(iLeft) ){
+					  pNode->pLeft = apNode[iLeft];
+					  apNode[iLeft] = 0;
+					  pNode->pRight = 0;
+				  }else{
+					  rc = PH7_GenSyntaxError(pGen,iLeft > 0 ? apNode[iLeft]->pStart
+						  : PH7_ExprTokenInStream(pGen,&pNode->pStart[1]),0);
+					  return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				  }
+			  }
 			  if( pNode->pOp && pNode->pOp->iPrec == 4 && pNode->pLeft == 0){
 				  if( iLeft > 0 ){
 					  /* Link the node to the tree */
