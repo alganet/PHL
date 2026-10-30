@@ -6645,6 +6645,15 @@ static void GenStateScanHaltOffset(ph7_gen_state *pGen,SySet *pRawToken,const ch
 static sxi32 GenStateCompileHaltCompiler(ph7_gen_state *pGen)
 {
 	sxu32 nLine = pGen->pIn->nLine;
+	if( pGen->bInNsBlock && pGen->pCurrent->pParent == &pGen->sGlobal
+	 && pGen->nNsBraceLine > 0 ){
+		/* A braced namespace's body is php's top-level statement list, so the
+		 * construct is legal there -- and php's scanner stops at it with the
+		 * namespace's `{` still open, which is its parse error. */
+		return PH7_GenCompileError(&(*pGen),E_PARSE,nLine,
+			pGen->nNsBraceLine != nLine ? "Unclosed '{' on line %u" : "Unclosed '{'",
+			pGen->nNsBraceLine);
+	}
 	if( pGen->pCurrent != &pGen->sGlobal ){
 		/* php's own sentence: a FATAL rather than a parse error, and one its
 		 * PARSER makes -- so it prints no stack trace under it. */

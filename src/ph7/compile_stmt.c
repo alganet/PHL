@@ -5351,6 +5351,7 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 	if( bBracket ){
 		pGen->bNsBracketed = 1;
 		pGen->bInNsBlock = 1;
+		pGen->nNsBraceLine = pGen->pIn < pGen->pEnd ? pGen->pIn->nLine : 0;
 		pGen->bTopListNext = 1;
 		rc = PH7_CompileBlock(&(*pGen),0);
 		pGen->bInNsBlock = 0;

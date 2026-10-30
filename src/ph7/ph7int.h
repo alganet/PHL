@@ -1359,6 +1359,7 @@ struct ph7_gen_state
 	sxi8 bNsNamed;           /* php's FC(current_namespace): a NAMED namespace is in effect */
 	sxi8 bNsBracketed;       /* php's FC(has_bracketed_namespaces): this file used `namespace X { }` */
 	sxi8 bInNsBlock;         /* php's FC(in_namespace): the cursor is inside such a block */
+	sxu32 nNsBraceLine;      /* ...and the line of that block's `{` */
 	sxi8 bTopListNext;       /* the brace block PH7_CompileBlock opens next is GEN_BLOCK_TOPLIST */
 	sxi8 bChunkAtEof;        /* 1 when the PHP chunk being compiled ran into the end of the
 	                          * FILE rather than being closed by a `?>`. php reads the closing
