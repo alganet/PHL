@@ -1691,6 +1691,23 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * rather than out of the extension's state). */
 							pDecl = 0;
 						}
+						if( pDecl && (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0
+						 && ( ( pNext->iOp == PH7_OP_STORE && pNext->iP2 != 0
+						     && PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0
+						     && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,'s') )
+						   || ( pInstr->iP2 == PH7_MEMBER_WRITE && pNext->iOp == PH7_OP_NULLC_JMP
+						     && PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0 )
+						   || ( VmMemberNextIsRmw(pNext) && VmMagicRmwEligible(pVm,pClass,pThis,&sName) ) ) ){
+							/* A DECLARED property the object unset() is php's undefined
+							 * slot with its "uninitialized" mark cleared, so the accessors
+							 * answer for it like a missing name's -- a plain store goes to
+							 * __set, `??=` too, and `++`/`.=` through the magic pair -- where
+							 * PHL recreated the property and wrote past them. Only forms
+							 * the branch below takes through an accessor, so a declared
+							 * name is never handed to its dynamic-creation fallback (a
+							 * `??=` with no __set writes the declared slot in php too). */
+							pDecl = 0;
+						}
 						if( pDecl && (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
 							VmRecreateDeclaredAttr(&(*pVm),pThis,pDecl,&pObjAttr);
 						}else{
