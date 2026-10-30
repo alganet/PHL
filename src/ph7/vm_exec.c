@@ -5110,8 +5110,14 @@ case PH7_OP_BXOR:{
 		char zBwOp[2];
 		zBwOp[0] = (char)cBwOp; zBwOp[1] = 0;
 		/* Anything else is php's arithmetic operand contract, named for this
-		 * operator (`array & int`), not a silent integer cast. */
-		PH7_BITWISE_ARITH_CONTRACT(pNos,pTos,zBwOp,1)
+		 * operator (`array & int`), not a silent integer cast -- in the order php's
+		 * VM holds the operands, which the compiler marks when it swapped them
+		 * (iP2 1, see GenStateOperandRank) */
+		if( pInstr->iP2 == 1 ){
+			PH7_BITWISE_ARITH_CONTRACT(pTos,pNos,zBwOp,0)
+		}else{
+			PH7_BITWISE_ARITH_CONTRACT(pNos,pTos,zBwOp,0)
+		}
 	}
 	/* Force the operands to be integer (php deprecates a lossy float here) */
 	rc = VmRejectFloatOperand(&(*pVm),pNos);

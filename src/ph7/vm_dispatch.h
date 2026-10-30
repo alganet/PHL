@@ -304,14 +304,13 @@
  * number. cOpArg is php's spelling of the operator; the stack effect on the
  * throw mirrors the arithmetic sites (pop one, settle the survivor to NULL).
  *
- * bOffenderFirstArg selects php's operand ORDER in the message, which is not
- * uniform (probed value-for-value): the plain `&`/`|`/`^` name a RESOURCE
- * operand first, then an OBJECT one, whichever side it is actually on — `1 & $o`
- * is "P & int", `$o & $res` and `$res & $o` are both "resource & P" — because
- * zend reaches the message through op2's do_operation attempt, which hands the
- * operands over in that order. The COMPOUND ASSIGNMENTS (`$x &= $o` is
- * "int & BsocP") and the SHIFTS (`1 << $o` is "int << P") have their own error
- * paths and stay positional, as do all the arithmetic operators. Pass 0 there.
+ * The message names the operands in the order php's VM holds them: positional,
+ * except that the plain `&`/`|`/`^` (and `*`) are COMMUTATIVE opcodes whose
+ * operands php swaps when the first is a lower kind than the second
+ * (GenStateOperandRank: `1 & $o` and `f() & $o` are "stdClass & int", `$i & $o`
+ * "int & stdClass") -- the caller passes them in that order. bOffenderFirstArg
+ * names a resource or object operand first, whichever side it is on; no caller
+ * asks for it any more.
  * Must be used directly inside a case of the main switch.
  */
 #define PH7_BITWISE_ARITH_CONTRACT(pLeftArg,pRightArg,cOpArg,bOffenderFirstArg) \

@@ -1348,9 +1348,11 @@ PH7_PRIVATE VmOpRc VmExecOpMulStore(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		 * MULTIPLICATION is commutative and the RESULT does not care which operand is
 		 * which, but the MESSAGE does: it names them in SOURCE order, and a compound
 		 * assign puts its lvalue on the TOP of the stack (`$x *= [1]` is `int * array`,
-		 * the way `$x * [1]` is). */
-		ph7_value *pMulL = (pInstr->iOp == PH7_OP_MUL_STORE) ? pTos : pNos;
-		ph7_value *pMulR = (pInstr->iOp == PH7_OP_MUL_STORE) ? pNos : pTos;
+		 * the way `$x * [1]` is) -- unless php's VM swapped them, which the compiler
+		 * marks (iP2 1: `2 * $o` is "stdClass * int", see GenStateOperandRank). */
+		int bMulSwap = (pInstr->iOp == PH7_OP_MUL_STORE) || (pInstr->iOp == PH7_OP_MUL && pInstr->iP2 == 1);
+		ph7_value *pMulL = bMulSwap ? pTos : pNos;
+		ph7_value *pMulR = bMulSwap ? pNos : pTos;
 		SyBlob sArMsg;
 		SyBlobInit(&sArMsg,&pVm->sAllocator);
 		rcNa = VmArithOperandStep(&(*pVm),pMulL,pMulR,"*",pNos,&zArCls,&sArMsg);

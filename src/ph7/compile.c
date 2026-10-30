@@ -1108,6 +1108,84 @@ static int GenStateNodeIsThis(ph7_expr_node *pNode)
  * the left one has already been consumed by the short-circuit test. Everything else here
  * is either unary, an assignment (whose operands parse.c has swapped), or an access.
  */
+/*
+ * The kind php's compiler gives an operand -- IS_CONST 1, IS_TMP_VAR 2, IS_VAR 4,
+ * IS_CV 16 -- as far as one written operand decides it: a literal (or one folded
+ * from literals) is a constant, a plain variable a CV, a call or a fetch through
+ * a property, a subscript or a static property a VAR, and anything else a
+ * temporary. php's VM swaps a COMMUTATIVE operator's operands when the first
+ * ranks below the second (zend_vm_set_opcode_handler), and a refusal then names
+ * them in that order: `1 & $o` and `f() & $o` are "stdClass & int", `$i & $o` is
+ * "int & stdClass".
+ */
+static int GenStateTokenIsEngineConstant(ph7_gen_state *pGen,SyToken *pTok,int bAbsolute)
+{
+	SyHashEntry *pEntry;
+	if( (pTok->nType & PH7_TK_ID) == 0 || (!bAbsolute && SyBlobLength(&pGen->sNamespace) > 0) ){
+		return 0;   /* (unqualified in a namespace, it may name the namespace's own) */
+	}
+	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)pTok->sData.zString,pTok->sData.nByte);
+	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
+}
+static int GenStateOperandRank(ph7_gen_state *pGen,ph7_expr_node *pNode)
+{
+	if( pNode == 0 ){
+		return 2;
+	}
+	if( pNode->pOp == 0 ){
+		SyToken *pTok = pNode->pStart;
+		if( GenStateNodeIsSimpleVar(pNode) ){
+			return GenStateNodeIsThis(pNode) ? 2 : 16;
+		}
+		if( pTok && pNode->pEnd == &pTok[1] ){
+			if( pTok->nType & (PH7_TK_INTEGER|PH7_TK_REAL|PH7_TK_SSTR|PH7_TK_NOWDOC) ){
+				return 1;
+			}
+			if( (pTok->nType & PH7_TK_DSTR)
+			 && SyByteFind(pTok->sData.zString,pTok->sData.nByte,'$',0) != SXRET_OK ){
+				return 1;   /* no interpolation */
+			}
+			if( (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			 && ( (pTok->sData.nByte == 4 && (SyStrnicmp(pTok->sData.zString,"true",4) == 0
+			                                || SyStrnicmp(pTok->sData.zString,"null",4) == 0))
+			   || (pTok->sData.nByte == 5 && SyStrnicmp(pTok->sData.zString,"false",5) == 0) ) ){
+				return 1;
+			}
+			if( GenStateTokenIsEngineConstant(pGen,pTok,0) ){
+				return 1;   /* php substitutes the engine's own constants (PHP_INT_MAX) */
+			}
+		}
+		if( pTok && pNode->pEnd == &pTok[2] && (pTok->nType & PH7_TK_NSSEP)
+		 && GenStateTokenIsEngineConstant(pGen,&pTok[1],1) ){
+			return 1;   /* `\PHP_EOL` */
+		}
+		if( (pNode->xCode == PH7_CompileShortArray || pNode->xCode == PH7_CompileArray) && pTok ){
+			/* an array of literals is one constant */
+			SyToken *p;
+			for( p = pTok ; p < pNode->pEnd ; p++ ){
+				if( p->nType & (PH7_TK_DOLLAR|PH7_TK_LPAREN|PH7_TK_DSTR|PH7_TK_HEREDOC|PH7_TK_ID) ){
+					return 2;
+				}
+			}
+			return 1;
+		}
+		return 2;
+	}
+	switch( pNode->pOp->iOp ){
+	case EXPR_OP_FUNC_CALL: case EXPR_OP_NEW:
+	case EXPR_OP_ARROW: case EXPR_OP_NULLSAFE_ARROW: case EXPR_OP_SUBSCRIPT:
+		return 4;
+	case EXPR_OP_DC:
+		return PH7_ExprNodeIsClassConst(pNode) ? 2 : 4;
+	case EXPR_OP_UMINUS: case EXPR_OP_UPLUS:
+		return GenStateOperandRank(pGen,pNode->pLeft) == 1 ? 1 : 2;
+	case EXPR_OP_ADD: case EXPR_OP_SUB: case EXPR_OP_MUL: case EXPR_OP_DOT:
+		/* folded from two constants */
+		return (GenStateOperandRank(pGen,pNode->pLeft) == 1 && GenStateOperandRank(pGen,pNode->pRight) == 1) ? 1 : 2;
+	default:
+		return 2;
+	}
+}
 static int GenStateBinOpReadsBothOperands(sxi32 iVmOp)
 {
 	switch( iVmOp ){
@@ -3904,6 +3982,12 @@ static sxi32 GenStateEmitExprCode(
 		}
 		/* Finally,emit the VM instruction associated with this operator */
 		PH7_VmEmitInstr(pGen->pVm,iVmOp,iP1,iP2,p3,0);
+		if( (iVmOp == PH7_OP_MUL || iVmOp == PH7_OP_BAND || iVmOp == PH7_OP_BOR || iVmOp == PH7_OP_BXOR)
+		 && iP2 == 0 && pNode->pLeft && pNode->pRight
+		 && GenStateOperandRank(pGen,pNode->pLeft) < GenStateOperandRank(pGen,pNode->pRight) ){
+			/* php's VM runs this one with its operands swapped (GenStateOperandRank) */
+			PH7_VmPeekInstr(pGen->pVm)->iP2 = 1;
+		}
 		if( iVmOp == PH7_OP_LOAD_FCC && bFccInstance ){
 			/* `$o->m(...)`: the receiver must be an object, whatever else it is
 			 * (OP_LOAD_FCC reads bRefSrc 1) */
