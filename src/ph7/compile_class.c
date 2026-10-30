@@ -724,6 +724,26 @@ static const char * GenStateConstExprSpan(SyToken *pStart,SyToken *pStop,int bAl
 		return 0; /* php folds it and this cannot: leave the span alone */
 	}
 	while( p < pStop ){
+		if( (p->nType & PH7_TK_OP) && p->pUserData && (p->nType & PH7_TK_MEMBER_NAME) == 0
+		 && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
+			sxi32 iOp = ((const ph7_expr_op *)p->pUserData)->iOp;
+			if( iOp == EXPR_OP_ALT || iOp == EXPR_OP_CLONE || iOp == EXPR_OP_INSTOF
+			 || iOp == EXPR_OP_INCR || iOp == EXPR_OP_DECR ){
+				/* `@`, `clone`, `instanceof`, `++`: no constant-expression node */
+				return "Constant expression contains invalid operations";
+			}
+		}
+		if( (p->nType & PH7_TK_KEYWORD) && (p->nType & PH7_TK_MEMBER_NAME) == 0
+		 && !(p > pStart && GenStateTokenIsDoubleColon(&p[-1])) ){
+			sxu32 nKw = (sxu32)SX_PTR_TO_INT(p->pUserData);
+			if( nKw == PH7_TKWRD_PRINT || nKw == PH7_TKWRD_INCLUDE || nKw == PH7_TKWRD_INCONCE
+			 || nKw == PH7_TKWRD_REQUIRE || nKw == PH7_TKWRD_REQONCE || nKw == PH7_TKWRD_EXIT
+			 || nKw == PH7_TKWRD_DIE || nKw == PH7_TKWRD_THROW || nKw == PH7_TKWRD_ISSET
+			 || nKw == PH7_TKWRD_EMPTY || nKw == PH7_TKWRD_MATCH || nKw == PH7_TKWRD_EVAL ){
+				/* language constructs with no constant-expression node */
+				return "Constant expression contains invalid operations";
+			}
+		}
 		if( (p->nType & PH7_TK_KEYWORD) && (p->nType & PH7_TK_MEMBER_NAME) == 0 ){
 			sxu32 nKw = (sxu32)SX_PTR_TO_INT(p->pUserData);
 			if( nKw == PH7_TKWRD_FN || nKw == PH7_TKWRD_YIELD ){
