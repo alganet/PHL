@@ -6360,6 +6360,7 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 	SySet *pInstrContainer;
 	ph7_class_attr *pCase;
 	SyString *pName;
+	int bClassName;       /* the case is named `class` */
 	sxi32 rc;
 	pGen->pIn++; /* Jump the 'case' keyword */
 	if( (pGen->pIn < pGen->pEnd && PH7_GenAttrStrayAt(pGen,pGen->pIn,0,&rc))
@@ -6381,6 +6382,8 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 	}
 	pName = &pGen->pIn->sData;
 	nNameLine = pGen->pIn->nLine;
+	bClassName = (pGen->pIn->nType & PH7_TK_KEYWORD)
+		&& (sxu32)SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_CLASS;
 	/* Cases share the class-constant namespace (php: "Cannot redefine class constant") */
 	if( SyHashGet(&pClass->hConst,(const void *)pName->zString,pName->nByte) != 0 ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,
@@ -6489,6 +6492,17 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 				"Case %z of backed enum %z must have a value",pName,&pClass->sDisp);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
+	}
+	if( bClassName ){
+		/* a case IS a class constant, and `class` names none: php's refusal where
+		 * it declares the constant, after the value's own rules (held, the body
+		 * goes on) */
+		rc = PH7_GenCompileError(pGen,E_ERROR,nNameLine,
+			"A class constant must not be called 'class'; it is reserved for class name fetching");
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 	}
 	rc = PH7_ClassInstallAttr(pClass,pCase);
 	if( rc != SXRET_OK ){
