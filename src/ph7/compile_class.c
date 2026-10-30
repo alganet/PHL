@@ -8192,7 +8192,8 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 				break;
 			}
 		}
-		bMethodOnly = pIn == &pRef[1] && PH7_ReservedWordKind(pRef) != PH7_RSV_NONE;
+		bMethodOnly = pIn == &pRef[1] && PH7_ReservedWordKind(pRef) != PH7_RSV_NONE
+			&& PH7_ReservedWordKind(pRef) != PH7_RSV_STATIC;   /* (`static::m` is a class name's grammar) */
 		if( TA_IS(pIn,"::") ){
 			if( bMethodOnly ){
 				/* `fn::f as g`: a reserved word is a method's name, never the class
@@ -8257,6 +8258,21 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 	 * (zend_add_trait_alias) -- a compile fatal, raised once the file parsed */
 	for( pIn = pRef0 ; pIn + 1 < pEnd ; pIn++ ){
 		const char *zMsg = 0;
+		if( (pIn == pRef0 || (pIn[-1].nType & PH7_TK_SEMI)) && TA_WORD(pIn) && TA_IS(&pIn[1],"::")
+		 && GenStateIsScopeWord(&pIn->sData) ){
+			/* `self::m insteadof T`: a scope word names no trait (the rule's
+			 * class reference, as an `extends` or `implements` one) */
+			SyString sWord = pIn->sData;
+			if( sWord.nByte == sizeof("static")-1 && SyStrnicmp(sWord.zString,"static",sWord.nByte) == 0 ){
+				SyStringInitFromBuf(&sWord,"static",sizeof("static")-1);   /* its token's name */
+			}
+			*pRc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,
+				"Cannot use \"%z\" as trait name, as it is reserved",&sWord);
+			if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			break;
+		}
 		if( !TA_IS(pIn,"as") ){
 			continue;
 		}
