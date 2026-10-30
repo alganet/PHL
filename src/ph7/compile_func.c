@@ -3472,6 +3472,28 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 			pGen->pIn < pGen->pEnd ? pGen->pIn : PH7_ExprTokenInStream(pGen,pGen->pEnd),"\"{\"");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
+	if( (pFunc->iFlags & VM_FUNC_CLOSURE) == 0 && !bHandleClosure && !pGen->pVm->bCompilingBuiltin ){
+		/* php's assert() is a construct the compiler knows by name: a function of
+		 * that name, in any namespace, is its compile fatal (the body is read on) */
+		const char *zShort = pFunc->sName.zString;
+		sxu32 nShort = pFunc->sName.nByte,k;
+		for( k = 0 ; k < pFunc->sName.nByte ; k++ ){
+			if( pFunc->sName.zString[k] == '\\' ){
+				zShort = &pFunc->sName.zString[k + 1];
+				nShort = pFunc->sName.nByte - k - 1;
+			}
+		}
+		if( nShort == sizeof("assert")-1 && SyStrnicmp(zShort,"assert",nShort) == 0 ){
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pFunc->nLine,
+				"Defining a custom assert() function is not allowed, as the function has special semantics");
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+		}
+	}
 	/* Compile the body */
 	rc = GenStateCompileFuncBody(&(*pGen),pFunc);
 	if( rc == SXERR_ABORT ){
