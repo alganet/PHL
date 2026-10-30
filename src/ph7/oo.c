@@ -2189,6 +2189,9 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 	if( !bBad && OvReqArgs(pCF) > OvReqArgs(pPF) ){
 		bBad = 1;  /* the child DEMANDS an argument the parent's callers do not pass */
 	}
+	if( !bBad && (pPF->iFlags & VM_FUNC_REF_RETURN) && (pCF->iFlags & VM_FUNC_REF_RETURN) == 0 ){
+		bBad = 1;  /* a by-reference return is covariant: the child must keep it */
+	}
 	if( !bBad && !bCVar && nCArg < nPArg ){
 		bBad = 1;  /* ...and it must still ACCEPT every one they do */
 	}
