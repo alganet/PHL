@@ -3553,7 +3553,9 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 			 * `class M { use TA, TB; public $p = 3; }` said nothing when TA arrived
 			 * (no trait held the name yet) and then blamed the wrong pair when TB did. */
 			ph7_class_attr *pClassAttr = (ph7_class_attr *)pExisting->pUserData;
-			if( !VmTraitPropDefsMatch(pGen->pVm,pAttr,pClassAttr) ){
+			int bHooked = ((pAttr->iFlags | pClassAttr->iFlags)
+				& (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET)) != 0;
+			if( bHooked || !VmTraitPropDefsMatch(pGen->pVm,pAttr,pClassAttr) ){
 				/* php names the FIRST definition rather than the standing one: when the
 				 * holder is the composing class itself, it walks the traits applied so
 				 * far and names the first that declares the property, so the same class
@@ -3573,7 +3575,15 @@ PH7_PRIVATE sxi32 PH7_ClassUseTrait(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 						}
 					}
 				}
-				rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+				rc = bHooked
+					/* php refuses ANY pair once a hook is on either side, the same
+					 * definition included: there is no resolution for hooks yet */
+					? PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+					"%z and %z define the same hooked property ($%z) in the composition of %z. "
+					"Conflict resolution between hooked properties is currently not supported. "
+					"Class was composed",
+					&pHolder->sDisp,&pTrait->sDisp,pName,&pClass->sDisp)
+					: PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
 					"%z and %z define the same property ($%z) in the composition of %z. "
 					"However, the definition differs and is considered incompatible. "
 					"Class was composed",
