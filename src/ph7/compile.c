@@ -7687,8 +7687,11 @@ static void PH7_GenFlushHeldFatal(ph7_gen_state *pGen)
 	SyBlobDup(&pGen->sFirstErr,&sMsg);
 	pGen->bFatalReplay = 1;
 	pGen->iFatalTrace = pGen->iHeldTrace;
+	pGen->bErrLocUnknown = pGen->bHeldLocUnknown;
 	PH7_GenCompileError(pGen,E_ERROR,pGen->nFirstErrLine,"%.*s",
 		(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
+	pGen->bErrLocUnknown = 0;
+	pGen->bHeldLocUnknown = 0;
 	pGen->bFatalReplay = 0;
 	SyBlobRelease(&sMsg);
 }
@@ -9769,6 +9772,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			pDefer->zDeclFatal = SyMemBackendStrDup(&pGen->pVm->sAllocator,
 				(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));
 			pDefer->nDeclFatalLine = nLine;
+			pDefer->bDeclFatalUnknown = pGen->bErrLocUnknown;
 			SyBlobRelease(&sMsg);
 		}
 		return SXRET_OK;
@@ -9876,6 +9880,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 				pGen->bFatalHeld = 1;
 				pGen->bFatalArmed = 0;
 				pGen->iHeldTrace = pGen->iFatalTrace;
+				pGen->bHeldLocUnknown = pGen->bErrLocUnknown;
 				pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
 				if( pGen->xErr == 0 ){
 					va_start(ap,zFormat);
@@ -9947,7 +9952,9 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	 * user handler and error_get_last() get the sentence and the line as
 	 * separate fields, the way a runtime diagnostic hands them over. */
 	nBare = SyBlobLength(pWorker);
-	if( pFile ){
+	if( pGen->bErrLocUnknown ){
+		SyBlobAppend(pWorker," in Unknown on line 0",sizeof(" in Unknown on line 0")-1);
+	}else if( pFile ){
 		SyBlobFormat(pWorker," in %.*s on line %u",pFile->nByte,pFile->zString,nLine);
 	}
 	if( nErrType == E_ERROR ){

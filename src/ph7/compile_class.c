@@ -7266,6 +7266,57 @@ static sxi32 GenStateInterfaceTwice(ph7_gen_state *pGen,ph7_class *pClass,ph7_cl
 		&pClass->sDisp,&pIface->sDisp);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
+/* Does pClass -- through its interfaces, their parents and its base classes --
+ * implement the interface named zName? */
+static int GenStateClassHasInterface(ph7_class *pClass,const char *zName,int iDepth)
+{
+	sxu32 nName = SyStrlen(zName);
+	while( pClass && iDepth <= PH7_THROWABLE_WALK_MAX_DEPTH ){
+		ph7_class **apIface = (ph7_class **)SySetBasePtr(&pClass->aInterface);
+		sxu32 n;
+		if( (pClass->iFlags & PH7_CLASS_INTERFACE) && pClass->sName.nByte == nName
+		 && SyStrnicmp(pClass->sName.zString,zName,nName) == 0 ){
+			return TRUE;
+		}
+		for( n = 0 ; n < SySetUsed(&pClass->aInterface) ; ++n ){
+			if( GenStateClassHasInterface(apIface[n],zName,iDepth + 1) ){
+				return TRUE;
+			}
+		}
+		pClass = pClass->pBase;
+		iDepth++;
+	}
+	return FALSE;
+}
+/*
+ * php's two rules for a class that is Traversable, asked once its interfaces
+ * are in: it is so through Iterator or IteratorAggregate -- never both -- and a
+ * class that can be instantiated is so through one of them, not Traversable
+ * alone (that refusal php words "in Unknown on line 0").
+ */
+static sxi32 GenStateTraversableRules(ph7_gen_state *pGen,ph7_class *pClass)
+{
+	sxi32 rc = SXRET_OK;
+	int bIter,bAggr;
+	if( pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT) ){
+		return SXRET_OK;
+	}
+	bIter = GenStateClassHasInterface(pClass,"Iterator",0);
+	bAggr = GenStateClassHasInterface(pClass,"IteratorAggregate",0);
+	if( bIter && bAggr ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,pClass->nLine,
+			"%s %z cannot implement both Iterator and IteratorAggregate at the same time",
+			(pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Class",&pClass->sDisp);
+	}else if( !bIter && !bAggr && (pClass->iFlags & PH7_CLASS_ABSTRACT) == 0
+	 && GenStateClassHasInterface(pClass,"Traversable",0) ){
+		pGen->bErrLocUnknown = 1;
+		rc = PH7_GenCompileError(pGen,E_ERROR,0,
+			"%s %z must implement interface Traversable as part of either Iterator or IteratorAggregate",
+			(pClass->iFlags & PH7_CLASS_ENUM) ? "Enum" : "Class",&pClass->sDisp);
+		pGen->bErrLocUnknown = 0;
+	}
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+}
 /*
  * A class constant overriding one of an interface it implements: php refuses
  * it when the interface's is final, and when it narrows it (an interface
@@ -9153,6 +9204,14 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 			if( rc != SXRET_OK ){
 				break;
 			}
+		}
+		if( rc == SXRET_OK && !pGen->pVm->bCompilingBuiltin
+		 && GenStateTraversableRules(&(*pGen),pClass) == SXERR_ABORT ){
+			SySetRelease(&aOvMeth);
+			SySetRelease(&aOvProp);
+			pGen->pDeclDefer = 0;
+			pGen->pAnonDefer = 0;
+			return SXERR_ABORT;
 		}
 		/* Auto-implement UnitEnum (and BackedEnum for backed enums) — php 8.1:
 		 * every enum satisfies `instanceof UnitEnum` implicitly. */

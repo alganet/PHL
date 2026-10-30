@@ -1044,8 +1044,10 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 		pGen->xErr = pVm->pEngine->xConf.xErr;
 		pGen->pErrData = pVm->pEngine->xConf.pErrData;
 		pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
+		pGen->bErrLocUnknown = pClass->bDeclFatalUnknown;
 		PH7_GenCompileError(pGen,E_ERROR,pClass->nDeclFatalLine ? pClass->nDeclFatalLine : pClass->nLine,
 			"%s",pClass->zDeclFatal);
+		pGen->bErrLocUnknown = 0;
 		pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
 		pGen->nErr = nErr;
 		pGen->xErr = xSavedErr;

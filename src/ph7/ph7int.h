@@ -1265,6 +1265,7 @@ struct ph7_gen_state
 	                      * what the parse says from here is php's and may displace it; a
 	                      * complaint made while recovering inside that statement may not. */
 	int iHeldTrace;      /* The held fatal's iFatalTrace */
+	sxu8 bHeldLocUnknown; /* ...and its bErrLocUnknown */
 	int nCompiling;      /* PH7_CompileScript activations open: only inside one is a fatal held */
 	sxi8 bRetNotVar;     /* The last EXPR_FLAG_RETURN_REF operand was no variable or call */
 	sxi8 iTypeOwner;     /* What the type being parsed declares: 1 a property, 2 a class constant
@@ -1312,6 +1313,8 @@ struct ph7_gen_state
 	const char *zStackHigh;  /* found it (zStackLow 0: unknown)... */
 	const char *zStackFloor; /* ...and the floor below which it recurses no deeper, refusing */
 	int bStackOut;       /* ...which it has done: everything unwinds now */
+	sxu8 bErrLocUnknown; /* The next diagnostic's location is php's "in Unknown on line 0" (a
+	                      * class link refusal php raises with no file in hand) */
 	int nParseOnly;      /* > 0 while an operand php PARSES but never compiles is read (a
 	                      * `break`/`continue` level): only its parse errors are php's, so
 	                      * every other diagnostic the generator would raise is dropped. */
@@ -2687,6 +2690,7 @@ struct ph7_class
 	                       * RUNS (a class it does not early-bind): the sentence, raised
 	                       * by PH7_VmDeclareHiddenClass. NULL when there is none. */
 	sxu32 nDeclFatalLine; /* ...and the line php names for it */
+	sxu8 bDeclFatalUnknown; /* ...and that php words it "in Unknown on line 0" */
 	struct ph7_decl_diag *pDeclDiag; /* The link-time DEPRECATIONS of a class php links where
 	                       * its declaration RUNS (a non-early-bound top-level class, an
 	                       * anonymous one), in the order its link raised them. Said there,
