@@ -5213,6 +5213,32 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 						 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 					 }
 				 }
+				 {
+					 /* `$o -> { : 1 ;`: a braced name the `;` ran into unclosed is an
+					  * expression of its own, and its own error comes first */
+					 SyToken *pOpen = 0;
+					 sxi32 nDepth = 0;
+					 for( p = &pCur[-1] ; p >= pFrom ; p-- ){
+						 if( p->nType & PH7_TK_CCB ){
+							 nDepth++;
+						 }else if( p->nType & PH7_TK_OCB ){
+							 if( nDepth == 0 ){
+								 pOpen = p;
+								 break;
+							 }
+							 nDepth--;
+						 }
+					 }
+					 if( pOpen && pOpen > pBase && &pOpen[1] < pCur && pGen->nParseOnly == 0
+					  && ( (pOpen[-1].nType & PH7_TK_DOLLAR)
+					    || ((pOpen[-1].nType & PH7_TK_OP) && GenStateTokIsArrowOrDc(&pOpen[-1])) ) ){
+						 rc = PH7_GenProbeExprSyntax(pGen,&pOpen[1],pCur,0);
+						 if( rc != SXRET_OK ){
+							 SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
+							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						 }
+					 }
+				 }
 			 }
 			 if( pNode->xCode == 0 ){
 				 rc = PH7_GenSyntaxError(pGen,pNode->pStart,ExprNoNodeTail(pGen,pNode->pStart,iLastWasTerm));
