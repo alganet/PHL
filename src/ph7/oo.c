@@ -1021,12 +1021,16 @@ static void OoDeclDefault(ph7_vm *pVm,ph7_class *pScope,SySet *pByteCode,SyBlob 
 /*
  * `Owner::name` as a variance sentence prints it. A property HOOK is compiled into
  * a hidden method, and php names it after its property instead -- `J::$p::get`,
- * never `J::__phl_hook_get_p`.
+ * never `J::__phl_hook_get_p`. A method that returns BY REFERENCE is `& Owner::name`
+ * (zend_get_function_declaration's prefix).
  */
 static void OoMethodQualName(const SyString *pOwner,ph7_vm_func *pFunc,SyBlob *pOut)
 {
 	SyString sProp;
 	const char *zKind;
+	if( pFunc->iFlags & VM_FUNC_REF_RETURN ){
+		SyBlobAppend(pOut,"& ",sizeof("& ")-1);
+	}
 	if( PH7_VmHookSplitName(&pFunc->sName,&sProp,&zKind) ){
 		SyBlobFormat(pOut,"%z::$%z::%s",pOwner,&sProp,zKind);
 	}else{
