@@ -274,7 +274,13 @@ static sxi32 VmHashVarWalker(SyHashEntry *pEntry,void *pUserData)
 			 * safely move underneath it — see HashmapInsertIntKey/BlobKey). */
 			SyStringInitFromBuf(&sName,pEntry->pKey,pEntry->nKeyLen);
 			PH7_MemObjInitFromString(pVm,&sKey,&sName);
-			ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
+			if( PH7_VmSlotHolderCount(pVm,nIdx) >= 2 ){
+				/* a REFERENCE (`$r = &$x`, `global $g`, `static $s`): php copies the
+				 * symbol table, and a reference stays one in the copy */
+				PH7_HashmapInsertByRef((ph7_hashmap *)pArray->x.pOther,&sKey,nIdx);
+			}else{
+				ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
+			}
 			PH7_MemObjRelease(&sKey);
 		}
 	}
@@ -333,7 +339,13 @@ PH7_PRIVATE int vm_builtin_get_defined_vars(ph7_context *pCtx,int nArg,ph7_value
 			}
 			PH7_MemObjInit(pVm,&sKey);
 			PH7_HashmapExtractNodeKey(pNode,&sKey);
-			ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
+			if( PH7_VmSlotHolderCount(pVm,pNode->nValIdx) >= 3 ){
+				/* a REFERENCE stays one in the copy, as in a function -- here a plain
+				 * global already has two holders, its name and its $GLOBALS entry */
+				PH7_HashmapInsertByRef((ph7_hashmap *)pArray->x.pOther,&sKey,pNode->nValIdx);
+			}else{
+				ph7_array_add_elem(pArray,&sKey/*Will make it's own copy*/,pObj);
+			}
 			PH7_MemObjRelease(&sKey);
 		}
 	}else{
