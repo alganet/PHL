@@ -5031,6 +5031,13 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn < pGen->pEnd ? pGen->pIn : 0,"\"{\"");
 		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
 	}
+	if( PH7_TokIsHaltCompiler(pGen->pIn)
+	 && !(&pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & PH7_TK_NSSEP)) ){
+		/* `namespace __halt_compiler;`: the one word that is no name (a qualified
+		 * `__halt_compiler\A` is one name token to php) */
+		rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\"{\"");
+		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXRET_OK;
+	}
 	SyBlobInit(&sName,&pGen->pVm->sAllocator);
 	if( pGen->pIn->nType & PH7_TK_NSSEP ){
 		/* `namespace \A;` -- php lexed a fully-qualified name where its grammar
