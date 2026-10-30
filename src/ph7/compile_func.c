@@ -580,7 +580,12 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 					}
 					if( iNest <= 0 && (pDefend->nType & PH7_TK_KEYWORD)
 						&& ( SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_FUNCTION
-						  || SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_CLASS ) ){
+						  || SX_PTR_TO_INT(pDefend->pUserData) == PH7_TKWRD_CLASS )
+						&& !( pDefend > pIn && (pDefend[-1].nType & PH7_TK_OP) && pDefend[-1].pUserData
+						   && ( ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_DC
+						     || ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_ARROW
+						     || ((const ph7_expr_op *)pDefend[-1].pUserData)->iOp == EXPR_OP_NULLSAFE_ARROW ) ) ){
+						/* (after `::` a keyword names a member: `= self::function { get; }`) */
 						/* (an anonymous class's body is a body too: `= new class {}`) */
 						bFuncSeen = 1;
 					}else if( iNest <= 0 && (pDefend->nType & PH7_TK_OCB)

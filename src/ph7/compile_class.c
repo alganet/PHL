@@ -1958,7 +1958,8 @@ loop:
 			int bFuncSeen = 0; /* a `function` keyword stands at depth 0 */
 			while( pScan < pGen->pEnd ){
 				if( (pScan->nType & PH7_TK_KEYWORD) && iNest <= 0
-					&& SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_FUNCTION ){
+					&& SX_PTR_TO_INT(pScan->pUserData) == PH7_TKWRD_FUNCTION
+					&& !(pScan > pGen->pIn && GenStateTokenIsMemberOp(&pScan[-1])) /* (`self::function` names a constant) */ ){
 					/* The next depth-0 '{' is this CLOSURE's body, not a hook list:
 					 * `public $p = static function(){ … };` is php-legal (a static
 					 * closure is a constant expression) and its brace was read as
