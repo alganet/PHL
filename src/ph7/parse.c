@@ -7877,6 +7877,11 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 					 if( pParent->pRight && (pParent->pRight->iFlags & EXPR_NODE_PARENS) ){
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
+					 if( pParent->pOp && pParent->pOp->iOp == EXPR_OP_INSTOF ){
+						 /* `$a instanceof $g = 1`: a class reference is no target, and
+						  * php's parser stops on the operator after it */
+						 return ExprWriteTargetNotAVariable(pGen,pNode);
+					 }
 					 /* The spine ends on the target php would take. A `?->` in ITS chain
 					  * is the write refusal the head of this function makes for a target
 					  * standing alone -- `$q && $a?->b = 1` is `$q && ($a?->b = 1)`. */
