@@ -8625,6 +8625,20 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 						&pGen->pIn[-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pGen->pIn[-2])));
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
+				if( ExprTokenIsPostfixStep(&(*pGen),&pGen->pIn[-1]) ){
+					/* after a postfix step the expression is whole (`echo $a ++ ->`,
+					 * named with what follows one) -- unless the step itself had no
+					 * variable to step (`A ++ ::`, `1 ++ ->`), php's error first */
+					SyToken *pOp = &pGen->pIn[-1];
+					SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+					int bBare = (&pOp[-1] >= pBase) && ( (pOp[-1].nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_DSTR))
+						|| ( (pOp[-1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && (pOp[-1].nType & PH7_TK_MEMBER_NAME) == 0
+						  && !(&pOp[-2] >= pBase && (pOp[-2].nType & PH7_TK_DOLLAR))
+						  && !(&pOp[-2] >= pBase && GenStateTokIsArrowOrDc(&pOp[-2])) ) );
+					rc = bBare ? PH7_GenSyntaxError(&(*pGen),pOp,ExprNoNodeTail(&(*pGen),pOp,1))
+					           : PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprNoNodeTail(&(*pGen),pGen->pIn,1));
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,ExprNoNodeTail(&(*pGen),pGen->pIn,0));
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
