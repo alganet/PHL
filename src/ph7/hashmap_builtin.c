@@ -2069,6 +2069,18 @@ static void HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter)
 	/* Unlink pNode from the end of the list */
 	pMap->pLast = pNode->pNext;
 	pMap->pLast->pPrev = 0;
+	if( pMap->pActiveSteps ){
+		/* The append re-armed a by-reference walk parked past the end onto this
+		 * node (the worklist rule); moved in ahead of the element that walk stands
+		 * on, it is behind it now -- php advances its iterators past what was
+		 * prepended -- so the walk goes back to the end. */
+		ph7_foreach_step *pStep;
+		for( pStep = pMap->pActiveSteps ; pStep ; pStep = pStep->pNextActive ){
+			if( pStep->pCursor == pNode ){
+				pStep->pCursor = 0;
+			}
+		}
+	}
 	/* Insert pNode after pAfter in iteration order */
 	if( pAfter == 0 ){
 		/* Insert at the very beginning, before pFirst */
