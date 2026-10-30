@@ -3521,7 +3521,11 @@ static sxi32 GenStateEmitExprCode(
 			 * anonymous value on the stack. Carry the answer to it. */
 			sxi8 bSavedSrcRef = pGen->bListSrcNotRef;
 			sxi8 bSavedSrcCall = pGen->bListSrcCall;
-			pGen->bListSrcNotRef = (sxi8)!GenStateNodeIsRefSource(pNode->pLeft);
+			/* A source that can hold one is still refused when a `?->` in its
+			 * access chain may cut it short (zend_assert_not_short_circuited):
+			 * 2 carries that second answer. */
+			pGen->bListSrcNotRef = (sxi8)(!GenStateNodeIsRefSource(pNode->pLeft) ? 1
+				: PH7_ExprChainHasNullsafe(pNode->pLeft) ? 2 : 0);
 			pGen->bListSrcCall = (sxi8)(pNode->pLeft && pNode->pLeft->pOp
 				&& pNode->pLeft->pOp->iOp == EXPR_OP_FUNC_CALL);
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);

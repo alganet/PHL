@@ -2553,7 +2553,8 @@ static sxi32 GenStateEmitListRefBind(ph7_gen_state *pGen,SyToken *pTarget,SyToke
 		 * side was written: a value with no slot behind it cannot be referenced,
 		 * and the whole statement is refused rather than binding to a temporary. */
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,
-			"Cannot assign reference to non referenceable value");
+			pGen->bListSrcNotRef == 2 ? "Cannot take reference of a nullsafe chain"
+			: "Cannot assign reference to non referenceable value");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
 	}
 	rc = GenStateCompileArrayEntry(&(*pGen),pTarget,pEnd,EXPR_FLAG_LOAD_IDX_STORE,

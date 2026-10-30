@@ -5348,6 +5348,10 @@ static int ExprChainHasNullsafe(ph7_expr_node *pNode)
 	}
 	return 0;
 }
+PH7_PRIVATE int PH7_ExprChainHasNullsafe(ph7_expr_node *pNode)
+{
+	return ExprChainHasNullsafe(pNode);
+}
 PH7_PRIVATE int PH7_ExprContainsNullsafe(ph7_expr_node *pNode)
 {
 	if( pNode == 0 ){

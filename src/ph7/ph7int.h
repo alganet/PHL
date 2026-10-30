@@ -1403,7 +1403,9 @@ struct ph7_gen_state
 	                          * compile time, where it still knows what the right-hand side was
 	                          * written as; by the time a by-ref entry is emitted the source is
 	                          * an anonymous value on the stack, so the answer is carried here.
-	                          * A foreach `as` list has no such source and leaves it clear. */
+	                          * 2: it can, but a `?->` in its chain may cut it short
+	                          * (`[&$r] = $o?->p;`). A foreach `as` list has no such source and
+	                          * leaves it clear. */
 	sxi8 bListSrcCall;       /* 1 while compiling the TARGET list of an assignment whose SOURCE is
 	                          * a CALL: php compiles it, but each by-reference fetch out of a
 	                          * value that is no reference notices and reads instead
@@ -8053,6 +8055,7 @@ PH7_PRIVATE int PH7_IsLangConstruct(sxu32 nKeyID,sxu8 bCheckFunc);
 PH7_PRIVATE int PH7_ReservedWordKind(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr_node **ppRoot);
 PH7_PRIVATE int PH7_ExprContainsNullsafe(ph7_expr_node *pNode);
+PH7_PRIVATE int PH7_ExprChainHasNullsafe(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprNodeIsThis(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprNodeIsClassConst(ph7_expr_node *pNode);
 PH7_PRIVATE int PH7_ExprIsModifiableValue(ph7_expr_node *pNode);
