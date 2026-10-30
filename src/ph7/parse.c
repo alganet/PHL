@@ -3050,6 +3050,28 @@ static sxi32 ExprUnterminatedList(ph7_gen_state *pGen,SyToken *pOpen)
 			rc = PH7_GenSyntaxError(pGen,pCur,aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
+		if( aNest[nNest-1] != '{' && &pCur[-1] > pOpen
+		 && ExprTokenEndsOperand(&pCur[-1]) && (pCur[-1].nType & PH7_TK_CCB) == 0
+		 && ( ExprLevelIsLiteral(pGen,apNestOpen[nNest-1])
+		   || ( (apNestOpen[nNest-1]->nType & PH7_TK_LPAREN) && apNestOpen[nNest-1] > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+		     && (apNestOpen[nNest-1][-1].nType & PH7_TK_KEYWORD)
+		     && ( SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_LIST
+		       || SX_PTR_TO_INT(apNestOpen[nNest-1][-1].pUserData) == PH7_TKWRD_ARRAY ) ) )
+		 && ( ( (pCur->nType & PH7_TK_OP) && pCur->pUserData
+		     && ( ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_NEW
+		       || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_CLONE
+		       || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_BITNOT
+		       || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_TYPECAST
+		       || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_ALT
+		       || ((const ph7_expr_op *)pCur->pUserData)->iOp == EXPR_OP_LOGNOT ) )
+		   || ( (pCur->nType & PH7_TK_KEYWORD) && ( SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_SELF
+		     || SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_PARENT ) ) ) ){
+			/* `[ 1 , 2 clone ;`, `[ 1 , 2 ! ;`, `[ 1 , 2 self ;`: a word or a prefix
+			 * operator right after a whole element goes on with none of it, and
+			 * php's parser stops on it, wanting the literal's closer */
+			rc = PH7_GenSyntaxError(pGen,pCur,aNest[nNest-1] == '[' ? "\"]\"" : "\")\"");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
 		if( aNest[nNest-1] != '{' && pCur->sData.nByte == 1 && pCur->sData.zString[0] == '?' ){
 			aQuest[nNest-1]++;
 		}else if( aNest[nNest-1] == '[' && (pCur->nType & PH7_TK_COLON) && pCur->sData.nByte == 1 ){
