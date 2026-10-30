@@ -834,6 +834,37 @@ static void VmRefTargetOverloaded(ph7_vm *pVm,ph7_class *pClass,ph7_class_instan
 	VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErr));
 }
 /*
+ * php's `Accessing static property C::$s as non static`, for an instance access
+ * that reached a declared static. Silent where php is silent: isset()/empty(), and
+ * any class that declares the MAGIC accessor this context would dispatch (php passes
+ * `silent = ce->__get/__set/__unset != NULL` to its property-offset lookup). Once per
+ * access, too: the deferred call-argument PRE-PASS (PH7_MEMBER_DEFPATH) re-runs this
+ * op for the same source `$o->s` and the value pass carries the notice -- the BY-REF
+ * form has no value pass and notices at its own site (VmBindPropByRef). A PRESENT
+ * property (bPresent: a dynamic one beside the static) is never re-walked, so its
+ * pre-pass is the only pass and notices.
+ */
+static void VmStaticAsInstanceNotice(ph7_vm *pVm,const VmInstr *pInstr,ph7_class *pClass,
+	ph7_class_attr *pAttr,int bPresent)
+{
+	const char *zMagic;
+	if( VmMemberCtxIsLookup(pInstr->iP2) || (pInstr->iP2 == PH7_MEMBER_DEFPATH && !bPresent) ){
+		return;
+	}
+	if( pInstr->iP2 == PH7_MEMBER_UNSET ){
+		zMagic = "__unset";
+	}else if( pInstr->iP2 == PH7_MEMBER_LIST_TARGET || VmMemberNextIsWrite(pInstr + 1) ){
+		zMagic = "__set";
+	}else{
+		zMagic = "__get";
+	}
+	if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic)) == 0 ){
+		VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,
+			"Accessing static property %z::$%z as non static",
+			&pClass->sDisp,&pAttr->sName);
+	}
+}
+/*
  * OP_MEMBER: body moved verbatim from the OP_MEMBER arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -1351,33 +1382,20 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * (statics share the class slot), so `$o->s` used to READ and — far
 					 * worse — WRITE the class's own static in silence. isset()/empty()
 					 * pass silently, as php's do. */
-					if( !VmMemberCtxIsLookup(pInstr->iP2)
-					 && pInstr->iP2 != PH7_MEMBER_DEFPATH ){
-						/* Silent where php is silent: isset()/empty(), and any class
-						 * that declares the MAGIC accessor this context would dispatch
-						 * (php passes `silent = ce->__get/__set/__unset != NULL` to its
-						 * property-offset lookup). Once per access, too: the deferred
-						 * call-argument PRE-PASS (PH7_MEMBER_DEFPATH) re-runs this op for
-						 * the same source `$o->s` and the value pass carries the notice
-						 * — the BY-REF form has no value pass and notices at its own
-						 * site (VmBindPropByRef). */
-						const char *zMagic;
-						if( pInstr->iP2 == PH7_MEMBER_UNSET ){
-							zMagic = "__unset";
-						}else if( pInstr->iP2 == PH7_MEMBER_LIST_TARGET
-						       || VmMemberNextIsWrite(pInstr + 1) ){
-							zMagic = "__set";
-						}else{
-							zMagic = "__get";
-						}
-						if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic)) == 0 ){
-							VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,
-								"Accessing static property %z::$%z as non static",
-								&pClass->sDisp,&pObjAttr->pAttr->sName);
-						}
-					}
+					VmStaticAsInstanceNotice(&(*pVm),pInstr,pClass,pObjAttr->pAttr,0);
 					pEntry = 0;
 					pObjAttr = 0;
+				}else if( pObjAttr && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC)
+				 && SyHashTotalEntry(&pClass->hAttr) > 0 ){
+					/* ...and php asks the CLASS first on every access, so once a write
+					 * has made a dynamic property beside the static of that name, each
+					 * later access still notices before it reaches the dynamic one. */
+					ph7_class_attr *pDecl = PH7_ClassExtractAttribute(pClass,sName.zString,sName.nByte);
+					if( pDecl && (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT))
+					     == PH7_CLASS_ATTR_STATIC
+					 && VmStaticThroughInstanceVisible(&(*pVm),pClass,pDecl,&sName) ){
+						VmStaticAsInstanceNotice(&(*pVm),pInstr,pClass,pDecl,1);
+					}
 				}
 				/* ...and a LAZY SLOT is the second door into the same handler: the
 				 * name IS on the object from `new`, in its declared position and
