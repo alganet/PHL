@@ -4865,6 +4865,67 @@ static sxi32 PH7_CompileUnset(ph7_gen_state *pGen)
 				}
 				continue;
 			}
+			{
+				/* `unset($$n)`, `unset(${"a" . $b})`: a variable named at run time is
+				 * unset by that NAME, exactly as a plain `unset($x)` is (the unset()
+				 * builtin only ever sees the value's slot, and freeing that left the
+				 * name bound to it -- the next read of the variable crashed). The
+				 * element is the whole variable: `$`s, then a name or a `{...}`. */
+				SyToken *pName = pGen->pIn, *pNameEnd = pNext;
+				while( pName < pNext && (pName->nType & PH7_TK_DOLLAR) ){
+					pName++;
+				}
+				if( pGen->pIn->nType & PH7_TK_DOLLAR ){
+					if( pName == &pGen->pIn[1] && pName < pNext && (pName->nType & PH7_TK_OCB)
+					 && (pNext[-1].nType & PH7_TK_CCB) && &pName[1] < &pNext[-1] ){
+						SyToken *pClose = 0;
+						PH7_DelimitNestedTokens(&pName[1],pNext,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+						if( pClose == &pNext[-1] ){
+							pName = &pName[1];      /* `${expr}`: the name is expr */
+							pNameEnd = pClose;
+						}else{
+							pName = 0;
+						}
+					}else if( pName > &pGen->pIn[1] && pName < pNext
+					 && ( (&pName[1] == pNext && (pName->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && PH7_TokenFollowsDollar(pName))
+					   || (pName->nType & PH7_TK_OCB) ) ){
+						SyToken *pClose = 0;
+						if( pName->nType & PH7_TK_OCB ){
+							PH7_DelimitNestedTokens(&pName[1],pNext,PH7_TK_OCB,PH7_TK_CCB,&pClose);
+						}
+						if( (pName->nType & PH7_TK_OCB) == 0 || pClose == &pNext[-1] ){
+							pName = &pGen->pIn[1];   /* `$$n`: the name is `$n`'s value */
+						}else{
+							pName = 0;
+						}
+					}else{
+						pName = 0;
+					}
+				}else{
+					pName = 0;
+				}
+				if( pName && pName < pNameEnd ){
+					SyToken *pSaveEnd = pGen->pEnd;
+					pGen->pIn = pName;
+					pGen->pEnd = pNameEnd;
+					rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+					pGen->pEnd = pSaveEnd;
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_UNSET_VAR,1/* name on the stack */,0,0,0);
+					pGen->pIn = pNext;
+					if( pGen->pIn < pEnd ){
+						pGen->pIn++; /* Jump the trailing comma */
+						if( pGen->pIn < pEnd && (pGen->pIn->nType & PH7_TK_COMMA) ){
+							rc = PH7_GenSyntaxError(&(*pGen),pGen->pIn,"\")\"");
+							pGen->pEnd = pTmp;
+							return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						}
+					}
+					continue;
+				}
+			}
 			if( (pGen->pIn->nType & (PH7_TK_DOLLAR|PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP|PH7_TK_LPAREN
 			                           |PH7_TK_SSTR|PH7_TK_DSTR|PH7_TK_OSB|PH7_TK_HEREDOC|PH7_TK_NOWDOC)) == 0
 			 || PH7_ExprTokenOpensNoVariable(pGen->pIn,pNext,&zOpenTail) ){

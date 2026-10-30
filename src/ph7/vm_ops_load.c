@@ -3099,8 +3099,19 @@ PH7_PRIVATE VmOpRc VmExecOpUnsetVar(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 	sxi32 pc = pState->pc;
 	sxi32 rc;
 	SXUNUSED(pInstr); SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
-	/* unset($name): p3 is the variable name. Drops the NAME only — see VmUnsetVarByName */
+	/* unset($name): p3 is the variable name. Drops the NAME only — see VmUnsetVarByName.
+	 * With iP1 set the name was computed (`unset($$n)`, `unset(${"a" . $b})`): it is
+	 * the string on top of the stack, popped here. */
 	SyString *pName = (SyString *)pInstr->p3;
+	SyString sDyn;
+	if( pInstr->iP1 ){
+		if( pTos < pStack ){
+			VM_EXIT_ABORT;
+		}
+		PH7_MemObjToString(pTos);
+		SyStringInitFromBuf(&sDyn,SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob));
+		pName = &sDyn;
+	}
 	if( pName && pVm->pFrame ){
 		/* Inside a try{} the VM pushes an EXCEPTION frame; variables live in the body
 		 * frame below it, so skip past it exactly as every other variable path does.
@@ -3122,6 +3133,9 @@ PH7_PRIVATE VmOpRc VmExecOpUnsetVar(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 			}
 			PH7_THROW_ROUTE_MIDEXPR(rc)
 		}
+	}
+	if( pInstr->iP1 ){
+		VmPopOperand(&pTos,1);
 	}
 	VM_EXIT_BREAK;
 	VM_EXIT_BREAK;
