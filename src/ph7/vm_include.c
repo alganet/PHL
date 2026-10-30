@@ -95,6 +95,12 @@ PH7_PRIVATE void PH7_VmIncFramePop(ph7_vm *pVm)
 {
 	(void)SySetPop(&pVm->aIncFrame);
 }
+/* The frame of a construct still OPENING its file (no unit loaded yet). */
+PH7_PRIVATE void PH7_VmIncFramePushOpening(ph7_vm *pVm,const char *zName)
+{
+	PH7_VmIncFramePush(&(*pVm),zName,0);
+	((VmIncFrame *)SySetPeek(&pVm->aIncFrame))->bOpening = 1;
+}
 /*
  * Compile and evaluate a PHP chunk at run-time.
  * Refer to the eval() language construct implementation for more
@@ -713,6 +719,14 @@ static sxi32 VmExecIncludedFile(
 	SyBlobInit(&sContents,&pVm->sAllocator);
 	isNew = 0;
 	bFellBack = 0;
+	/* php's construct is ACTIVE while it opens the file: whatever runs meanwhile --
+	 * a stream wrapper's stream_open(), an error handler hearing the open's warnings
+	 * -- sees its frame, path-less since no unit is loaded yet. (An auto_prepend/
+	 * auto_append file has none: the SAPI opens it.) */
+	int bOpenFrame = !pVm->bAutoFileLoad;
+	if( bOpenFrame ){
+		PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
+	}
 	/* Extract the associated stream. The lookup ADVANCES the pointer past the
 	 * scheme, so it walks a copy: advancing the caller's SyString left its nByte
 	 * describing the whole url and its zString seven bytes in, and the failure
@@ -743,6 +757,9 @@ static sxi32 VmExecIncludedFile(
 				if( pzWhy ){
 					*pzWhy = "no suitable wrapper could be found";
 				}
+				if( bOpenFrame ){
+					PH7_VmIncFramePop(pVm);
+				}
 				return SXERR_IO;
 			}
 			if( nScheme > 0
@@ -766,6 +783,9 @@ static sxi32 VmExecIncludedFile(
 		 */
 		pHandle = PH7_StreamOpenHandle(pVm,pStream,zOpen,PH7_IO_OPEN_RDONLY,TRUE,0,TRUE,&isNew,ph7_function_name(pCtx));
 	}
+	if( bOpenFrame ){
+		PH7_VmIncFramePop(pVm);   /* (VmIncludeFailure puts it back for its warnings) */
+	}
 	if( pHandle == 0 ){
 		/* The reason belongs to THIS open and nothing else: read it before any
 		 * other stream operation can re-arm it. A wrapper that logged one of its
@@ -775,9 +795,15 @@ static sxi32 VmExecIncludedFile(
 			 * own, plus the _once forms' extra resolve. And the reason is the
 			 * plain-files wrapper's, not the scheme's -- php has stopped talking
 			 * about the wrapper by the time it words the failure. */
+			if( bOpenFrame ){
+				PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
+			}
 			VfsThrowUnknownWrapperWarning(pCtx,pPath->zString);
 			if( IncludeOnce ){
 				VfsThrowUnknownWrapperWarning(pCtx,pPath->zString);
+			}
+			if( bOpenFrame ){
+				PH7_VmIncFramePop(pVm);
 			}
 			if( pzWhy ){
 				*pzWhy = PH7_VfsOpenStrerror(ENOENT);
@@ -1130,6 +1156,10 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 		PH7_VmFatalHalt(pVm);
 		return PH7_ABORT;
 	}
+	/* Both warnings are raised while the construct is still active, so a handler
+	 * sees its frame; the Error a `require` throws is the construct's own, and its
+	 * trace starts at the frame that wrote it. */
+	PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
 	/* The stream layer's sentence. Raised through the VM rather than the call
 	 * context, because the context's own prefix is `name(): ` and php's here
 	 * carries the path inside the parentheses. */
@@ -1146,11 +1176,13 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	PH7_VmGetIncludePath(pVm,&sIncPath);
 	SyStringInitFromBuf(&sPath,(const char *)SyBlobData(&sIncPath),SyBlobLength(&sIncPath));
 	if( bRequire ){
+		PH7_VmIncFramePop(pVm);
 		rc = PH7_VmThrowException(pCtx,"Error",
 			"Failed opening required '%z' (include_path='%z')",pFile,&sPath);
 	}else{
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 			"Failed opening '%z' for inclusion (include_path='%z')",pFile,&sPath);
+		PH7_VmIncFramePop(pVm);
 	}
 	SyBlobRelease(&sIncPath);
 	return rc;

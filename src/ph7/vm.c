@@ -1354,6 +1354,9 @@ PH7_PRIVATE SyString * PH7_VmExecutingUnitFile(ph7_vm *pVm)
 		pFrame = pFrame->pParent;
 	}
 	nInc = SySetUsed(&pVm->aIncFrame);
+	while( nInc > 0 && ((VmIncFrame *)SySetAt(&pVm->aIncFrame,nInc - 1))->bOpening ){
+		nInc--;   /* a construct still opening its file runs no unit yet */
+	}
 	if( nInc > 0 ){
 		VmIncFrame *pInc = (VmIncFrame *)SySetAt(&pVm->aIncFrame,nInc - 1);
 		if( pInc && pInc->pFrame == (void *)pFrame ){

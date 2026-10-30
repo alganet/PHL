@@ -1486,6 +1486,9 @@ struct VmIncFrame
 	SyString sPath;    /* the unit being loaded: php's single argument for the frame, rendered
 	                    * as `'...'`. Empty for eval(), which php shows argument-less. */
 	const char *zName; /* "include" / "include_once" / "require" / "require_once" / "eval" */
+	sxu8 bOpening;     /* the construct is still OPENING its file: a frame for what runs
+	                    * meanwhile (a wrapper's stream_open(), a warning's handler), not
+	                    * a unit whose top-level code is running (PH7_VmExecutingUnitFile) */
 	struct VmNativeCall *pNat; /* the running INTERNAL function that loaded the unit itself
 	                    * (spl_autoload()), or 0 for a construct. php has no include frame
 	                    * then -- the builtin, and whatever internal call reached for it,
@@ -8973,6 +8976,7 @@ PH7_PRIVATE ph7_vm_func * PH7_VmPreludeBuiltinFrame(ph7_vm *pVm,SyString **ppFil
 PH7_PRIVATE const char * PH7_CtxDiagFuncName(ph7_context *pCtx,char *zBuf,int nBuf);
 PH7_PRIVATE void PH7_VmIncFramePush(ph7_vm *pVm,const char *zName,SyString *pPath);
 PH7_PRIVATE void PH7_VmIncFramePop(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmIncFramePushOpening(ph7_vm *pVm,const char *zName);
 PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDeferredReq **ppMissing);
 PH7_PRIVATE ph7_user_func * PH7_VmMagicCallFunc(ph7_vm *pVm);
 PH7_PRIVATE int vm_builtin_eval(ph7_context *pCtx,int nArg,ph7_value **apArg);
