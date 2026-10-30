@@ -4664,7 +4664,18 @@ PH7_PRIVATE sxi32 PH7_CompileStatic(ph7_gen_state *pGen)
 			}
 			if( &pGen->pIn[1] < pGen->pEnd && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 				PH7_GenNoteCvName(pGen,&pGen->pIn[1]);   /* `static $s` names a CV */
-				if( GenStateStaticNameTaken(&pGen->aMainStatic,sizeof(SyString),&pGen->pIn[1].sData) ){
+				if( pGen->pIn[1].sData.nByte == sizeof("this")-1
+				 && SyMemcmp(pGen->pIn[1].sData.zString,"this",sizeof("this")-1) == 0 ){
+					/* as in a function: `$this` is no slot a static may own */
+					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn[1].nLine,
+						"Cannot use $this as static variable");
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
+					}
+					if( pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
+				}else if( GenStateStaticNameTaken(&pGen->aMainStatic,sizeof(SyString),&pGen->pIn[1].sData) ){
 					/* the main script's statics are one list, as a function's are */
 					rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn[1].nLine,
 						"Duplicate declaration of static variable $%z",&pGen->pIn[1].sData);
@@ -7195,6 +7206,17 @@ static sxi32 GenStateParseCatchHeader(ph7_gen_state *pGen, ph7_exception_block *
 	}
 	pGen->pIn++; /* '$' */
 	PH7_GenNoteCvName(pGen,pGen->pIn);   /* php's CV slot for the catch variable */
+	if( pGen->pIn->sData.nByte == sizeof("this")-1
+	 && SyMemcmp(pGen->pIn->sData.zString,"this",sizeof("this")-1) == 0 ){
+		/* `catch (E $this)`: the catch variable is assigned, and $this never is */
+		sxi32 rcThis = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Cannot re-assign $this");
+		if( rcThis == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
+	}
 	pName = &pGen->pIn->sData;
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
 	if( zDup == 0 ){ return SXERR_ABORT; }
@@ -7486,6 +7508,17 @@ static sxi32 PH7_CompileCatch(ph7_gen_state *pGen,ph7_exception *pException)
 	}
 	pGen->pIn++; /* Jump the dollar sign */
 	PH7_GenNoteCvName(pGen,pGen->pIn);   /* php's CV slot for the catch variable */
+	if( pGen->pIn->sData.nByte == sizeof("this")-1
+	 && SyMemcmp(pGen->pIn->sData.zString,"this",sizeof("this")-1) == 0 ){
+		/* `catch (E $this)`: the catch variable is assigned, and $this never is */
+		sxi32 rcThis = PH7_GenCompileError(pGen,E_ERROR,pGen->pIn->nLine,"Cannot re-assign $this");
+		if( rcThis == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		if( pGen->bFatalHeld ){
+			pGen->bFatalArmed = 1;
+		}
+	}
 	/* Duplicate instance name */
 	pName = &pGen->pIn->sData;
 	zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,pName->zString,pName->nByte);
