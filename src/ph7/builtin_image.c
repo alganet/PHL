@@ -2391,8 +2391,12 @@ static int ImgSizeCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFromS
 			VfsThrowNoDeviceWarning(pCtx,zName,FALSE);
 			ph7_result_bool(pCtx,0);
 		}else{
+			/* php opens it STREAM_MUST_SEEK, which a userland wrapper reads in
+			 * stream_open()'s $options */
+			pCtx->pVm->iUwrapOpenExtra = 0x10;
 			pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zName,PH7_IO_OPEN_RDONLY,
 				FALSE,0,FALSE,0,ph7_function_name(pCtx));
+			pCtx->pVm->iUwrapOpenExtra = 0;
 			if( pHandle == 0 ){
 				VfsThrowOpenWarning(pCtx,zName);
 				ph7_result_bool(pCtx,0);

@@ -1607,6 +1607,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	int rc;
 	pVm->bOpenForInclude = 0;
 	pVm->bUwrapInclude = (sxu8)(bForInclude != 0);
+	pVm->bUwrapUsePath = (sxu8)(use_include != 0);
 	if( pStream == 0 ){
 		/* No such stream device. The armed context describes THIS open and
 		 * nothing else, so it is dropped on every exit — a caller that armed one
@@ -8736,6 +8737,7 @@ static void UwrapClose(void *pHandle)
 static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResource,void **ppHandle)
 {
 	uwrap_slot *pSlot = &g_aUwrap[iSlot];
+	int iOpenOptions;
 	ph7_vm *pVm = pResource ? pResource->pVm : 0;
 	ph7_class *pClass;
 	uwrap_handle *pH;
@@ -8762,6 +8764,18 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->nWriteChunk = 8192;
 	pH->bInclude = pVm->bUwrapInclude;
 	pVm->bUwrapInclude = 0;
+	{
+		/* php hands stream_open() the opener's own options, less REPORT_ERRORS:
+		 * USE_PATH (1) for an fopen()/file_get_contents()/file() asked to search
+		 * the include_path, and every include, require, parse_ini_file() and
+		 * highlight_file() opens with USE_PATH|STREAM_OPEN_FOR_INCLUDE (128)|
+		 * STREAM_OPEN_FOR_ZEND_STREAM (65536). getimagesize() and the zlib
+		 * stream add theirs through iUwrapOpenExtra. */
+		iOpenOptions = pH->bInclude ? (0x1|0x80|0x10000) : (pVm->bUwrapUsePath ? 0x1 : 0);
+		iOpenOptions |= (int)pVm->iUwrapOpenExtra;
+		pVm->bUwrapUsePath = 0;
+		pVm->iUwrapOpenExtra = 0;
+	}
 	pH->pObj = PH7_NewClassInstance(pVm,pClass);
 	if( pH->pObj == 0 ){
 		SyMemBackendFree(&pVm->sAllocator,pH);
@@ -8826,7 +8840,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		char zSpell[sizeof(pVm->zOpenMode)];
 		ph7_value_string(&sMode,zSpell,PH7_StreamOpenModeSpelling(pVm,iMode,zSpell,(int)sizeof(zSpell)));
 	}
-	ph7_value_int(&sOpts,0);
+	ph7_value_int(&sOpts,iOpenOptions);
 	apArg[0] = &sPath;
 	apArg[1] = &sMode;
 	apArg[2] = &sOpts;

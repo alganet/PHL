@@ -1488,9 +1488,14 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 	if( pVm->bZlibDirect ){
 		pVm->nOpenDepth--;
 	}
+	/* php opens the file under a zlib stream STREAM_MUST_SEEK|STREAM_WILL_CAST,
+	 * keeping the outer open's USE_PATH, and a userland wrapper serving it is
+	 * handed all three in stream_open()'s $options. */
+	pVm->iUwrapOpenExtra = 0x10|0x20|(pVm->bUwrapUsePath ? 0x1 : 0);
 	pInner->pHandle = pInnerDev
 		? PH7_StreamOpenHandle(pVm,pInnerDev,zPath,iInnerMode,FALSE,0,FALSE,0,0)
 		: 0;
+	pVm->iUwrapOpenExtra = 0;
 	if( pVm->bZlibDirect ){
 		pVm->nOpenDepth++;
 	}else{

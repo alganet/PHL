@@ -4955,6 +4955,10 @@ struct ph7_vm
 	sxu8 bUwrapInclude;               /* the open PH7_StreamOpenHandle is making is an include's: a
 	                                   * userland wrapper serving it is called from the include
 	                                   * line, not from an internal function */
+	sxu8 bUwrapUsePath;               /* ...and was asked to search the include_path: both are
+	                                   * bits of stream_open()'s $options */
+	sxu32 iUwrapOpenExtra;            /* more of those bits, set around the one open that asks for
+	                                   * them: STREAM_MUST_SEEK (16), STREAM_WILL_CAST (32) */
 	sxu8 bInShutClose;                /* the end of the run is closing the streams it still holds
 	                                   * (PH7_StreamShutdownClose): php's resource shutdown */
 	sxu32 nCbScreen;                  /* > 0 while a callback ARGUMENT is screened: php's
