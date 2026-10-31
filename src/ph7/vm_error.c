@@ -5539,7 +5539,15 @@ static void VmReturnFuncName(ph7_vm *pVm,ph7_vm_func *pFunc,SyBlob *pOut)
 	{
 		const char *zShow = 0;
 		int nShow = PH7_VmFuncDisplayName(pVm,pFunc,&zShow);
+		/* A closure written in a class is that class's in php's name for it
+		 * (`C::{closure:C::m():5}()`), the prefix its ARGUMENT twin prints too. */
+		VmArgOwnerPrefix(&(*pVm),pOut,0,pFunc);
 		if( zShow && nShow > 0 ){
+			/* (cut at a NUL, as php's %s cuts an anonymous class's closure name) */
+			sxu32 nPos;
+			if( SyByteFind(zShow,(sxu32)nShow,0,&nPos) == SXRET_OK ){
+				nShow = (int)nPos;
+			}
 			SyBlobAppend(pOut,zShow,(sxu32)nShow);
 		}
 	}
