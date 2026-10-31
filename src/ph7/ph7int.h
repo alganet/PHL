@@ -4844,6 +4844,9 @@ struct ph7_vm
 	sxi32 iResumeStackDepth;    /* Operand-stack base (0-based TOS index) of the catching try, recorded
 	                             * with the resume target. Used only by Generator::throw() inject-at-yield
 	                             * to drain abandoned mid-expression operands before landing at iResumePc. */
+	sxi32 iResumeDrainDepth;    /* ...and the same base once VmRecordedResume has CONSUMED the target
+	                             * (which clears iResumeStackDepth with the rest): what a resuming
+	                             * exec drains its abandoned operands down to */
 	/* ROOT C inline redirect: set by VmThrowException when a throw is caught by an INLINE
 	 * try (generator body). The throw site checks the pair (pInlineInstr, pInlineFrame)
 	 * against its own (aInstr, pEntryFrame), drains the operand stack to iInlineDrain, and

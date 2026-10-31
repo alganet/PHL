@@ -41,7 +41,7 @@
 	}
 /*
  * Drain the abandoned mid-expression operand slots back to the catching try's
- * base after VmRecordedResume matched (iResumeStackDepth was recorded with the
+ * base after VmRecordedResume matched (iResumeDrainDepth: iResumeStackDepth, recorded with the
  * resume target — the try-entry depth). Everything above it is dead: the ops
  * that would have consumed those slots were abandoned by the throw, and the
  * landing pad expects the try-entry depth. NOT draining leaks one slot per
@@ -51,7 +51,7 @@
  * which have always drained.
  */
 #define PH7_RESUME_DRAIN() \
-	while( (sxi32)(pTos - pStack) > pVm->iResumeStackDepth ){ PH7_MemObjRelease(pTos); pTos--; }
+	while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){ PH7_MemObjRelease(pTos); pTos--; }
 /*
  * Route a throw raised by the VM in the MIDDLE of an expression (an opcode that is not a
  * call boundary: OP_LOADC, OP_LOAD_IDX, ...). Mirrors OP_THROW's tail, which is the only

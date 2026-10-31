@@ -323,7 +323,7 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 			 * leaving them leaks one slot per caught throw (`try { $a = 1 + f(); }`
 			 * in a loop overflowed the operand stack). */
 			VmPopOperand(&pCaller->pTos,1);
-			while( (sxi32)(pCaller->pTos - pCaller->pStack) > pVm->iResumeStackDepth ){
+			while( (sxi32)(pCaller->pTos - pCaller->pStack) > pVm->iResumeDrainDepth ){
 				PH7_MemObjRelease(pCaller->pTos);
 				pCaller->pTos--;
 			}
@@ -2524,7 +2524,7 @@ static sxi32 VmByteCodeExecBody(
 			 * catching try's base, then land at its pad (iResumePc is landing-1 for the
 			 * dispatcher's trailing pc++; the loop below fetches at pc with no leading pc++,
 			 * so add 1 to land on the pad itself). */
-			while( (sxi32)(pTos - pStack) > pVm->iResumeStackDepth ){
+			while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){
 				PH7_MemObjRelease(pTos);
 				pTos--;
 			}
@@ -2649,7 +2649,7 @@ VmLoopFetch:
 						 * operands to the catching try's base and land at its pad
 						 * (iBrPc is landing-1 for the dispatcher's trailing pc++;
 						 * pre-fetch here, so +1 lands on the pad itself). */
-						while( (sxi32)(pTos - pStack) > pVm->iResumeStackDepth ){
+						while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){
 							PH7_MemObjRelease(pTos);
 							pTos--;
 						}

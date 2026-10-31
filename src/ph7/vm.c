@@ -2451,6 +2451,12 @@ PH7_PRIVATE int VmRecordedResume(ph7_vm *pVm,sxi32 *pResumePc,VmFrame *pEntryFra
 			VmLeaveFrame(&(*pVm));
 		}
 		*pResumePc = (sxi32)sTarget.iPc - 1;
+		/* The drain that follows reads the base from here: the record it was in has
+		 * just been cleared, and a cleared depth is 0 -- one slot ABOVE an empty
+		 * stack's -1, so every caught throw left the bottom operand standing (an
+		 * object there lived on past its catch and, in the main script, never
+		 * destructed). */
+		pVm->iResumeDrainDepth = sTarget.iStackDepth;
 	}
 	/* Landing at the catch pad consumes any C-boundary parked copy of the same
 	 * in-flight throw (VmBoundaryPark): the status is routed now, so the fetch-
