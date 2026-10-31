@@ -3078,6 +3078,17 @@ static sxi32 GenStateEmitExprCode(
 				iLeftFlags &= ~(EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY);
 				iLeftFlags |= EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_QUIET_VAR;
 			}
+			if( (iLeftFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY))
+				&& pNode->pOp && GEN_IS_ACCESS_OP(pNode->pOp->iOp)
+				&& pNode->pLeft && pNode->pLeft->pOp == 0
+				&& GenStateNodeIsThis(pNode->pLeft) ){
+				/* `isset($this->a)`, `empty($this[0])`: only a BARE `isset($this)` is
+				 * php's silent question. As a base `$this` is FETCH_THIS, which throws
+				 * "Using $this when not in object context" -- `??`'s quiet read, the
+				 * one that still refuses a missing receiver. */
+				iLeftFlags &= ~(EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY);
+				iLeftFlags |= EXPR_FLAG_QUIET_VAR;
+			}
 			if( (iLeftFlags & EXPR_FLAG_LOAD_IDX_UNSET) && pNode->pOp && pNode->pOp->iOp == EXPR_OP_ARROW
 			 && pNode->pLeft && pNode->pLeft->pOp == 0 && pNode->pLeft->xCode == PH7_CompileVariable
 			 && !GenStateNodeIsThis(pNode->pLeft) ){
