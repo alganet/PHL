@@ -1577,26 +1577,41 @@ static ph7_value * VmUnserializeEnumCase(unserialize_data *ud)
 		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 		return 0;
 	}
-	/* Split "Class:CASE" at the LAST ':' (class names never contain ':') */
-	nCls = 0;
-	for( i = nLen ; i > 0 ; i-- ){
-		if( zBody[i-1] == ':' ){ nCls = i - 1; break; }
+	/* php splits "Class:CASE" at the FIRST ':' (memchr), and refuses in this order:
+	 * no colon, a class that is not there, a class that is no enum -- all three at
+	 * the token's start -- then, with the cursor moved past `";`, a name that is no
+	 * constant of the enum and a constant that is no case (var_unserializer.re). */
+	nCls = nLen;
+	for( i = 0 ; i < nLen ; i++ ){
+		if( zBody[i] == ':' ){ nCls = i; break; }
 	}
-	if( nCls == 0 || nCls + 1 >= nLen ){ return 0; }
-	pClass = PH7_VmExtractClass(ud->pVm,zBody,nCls,FALSE,0);
-	while( pClass && (pClass->iFlags & PH7_CLASS_ENUM) == 0 ){
-		pClass = pClass->pNextName;
-	}
-	if( pClass == 0 ){
-		/* php names the class it could not find before the generic offset report.
-		 * An enum has no incomplete-object fallback: the case IDENTITY is the whole
-		 * point of the E: tag, so there is nothing to stand in for it. */
+	if( nCls == nLen ){
 		ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,
-			"Class '%.*s' not found",(int)nCls,zBody);
+			"Invalid enum name '%.*s' (missing colon)",(int)nLen,zBody);
 		return 0;
 	}
+	pClass = nCls > 0 ? PH7_VmExtractClass(ud->pVm,zBody,nCls,FALSE,0) : 0;
+	{
+		ph7_class *pFirst = pClass;
+		while( pClass && (pClass->iFlags & PH7_CLASS_ENUM) == 0 ){
+			pClass = pClass->pNextName;
+		}
+		if( pClass == 0 ){
+			/* An enum has no incomplete-object fallback: the case IDENTITY is the
+			 * whole point of the E: tag, so there is nothing to stand in for it. */
+			ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,
+				pFirst ? "Class '%.*s' is not an enum" : "Class '%.*s' not found",(int)nCls,zBody);
+			return 0;
+		}
+	}
 	pAttr = PH7_ClassExtractConstant(pClass,&zBody[nCls+1],nLen - nCls - 1);
-	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE) == 0 ){ return 0; }
+	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE) == 0 ){
+		ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,
+			pAttr ? "%.*s::%.*s is not an enum case" : "Undefined constant %.*s::%.*s",
+			(int)nCls,zBody,(int)(nLen - nCls - 1),&zBody[nCls+1]);
+		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+		return 0;
+	}
 	if( PH7_VmMaterializeClassConst(ud->pVm,pClass,pAttr) != SXRET_OK ){
 		ud->exc = 1;
 		return 0;
