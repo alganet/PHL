@@ -3740,6 +3740,12 @@ case PH7_OP_LOAD:{
 			sxi32 rcSv = PH7_MemObjToStringUV(pTos);
 			PH7_DISPATCH_TOSTRING_RC(rcSv)
 		}
+		if( pTos->sBlob.nFlags & SXBLOB_RDONLY ){
+			/* The name only BORROWS the bytes of the variable it was read from, and
+			 * the warning a read-modify-write raises (`$$x++` on an undefined one)
+			 * runs a handler that can assign that very variable: own them first. */
+			SyBlobMakePrivate(&pTos->sBlob);
+		}
 		SyStringInitFromBuf(&sName,SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob));
 		if( pInstr->iP1 == 0 && sName.nByte == sizeof("this")-1
 		 && SyMemcmp(sName.zString,"this",sizeof("this")-1) == 0
