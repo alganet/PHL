@@ -6563,6 +6563,9 @@ PH7_PRIVATE sxi32 GenStateConsumeAttrs(ph7_gen_state *pGen,SySet *pOut)
 	sxu32 n;
 	sxi32 rc = SXRET_OK;
 	if( SySetUsed(&pGen->aPendingAttrs) < 1 ){
+		/* (the hint is one-shot: a declaration with no attributes spends it too,
+		 * or a class written later inside this function's body took its line) */
+		pGen->nAttrLineHint = 0;
 		return SXRET_OK;
 	}
 	/* The groups are this declaration's alone: take them off the pending list
