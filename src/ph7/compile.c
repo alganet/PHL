@@ -1955,6 +1955,50 @@ static SyToken * GenStateNodeFirstToken(ph7_expr_node *pNode)
 	}
 	return pFirst;
 }
+/*
+ * The line a call (or a `new`) is stamped with, which is the line its backtrace
+ * frame names. php takes it from the token that NAMES what is called: a function
+ * name (`foo` in `foo\n(`), the member after `->`, `?->` or `::` (its first token,
+ * `$m` or the braced expression's), the class after `new`. A callee that is an
+ * expression -- `$f`, a string, a closure, anything parenthesised -- names nothing,
+ * and the call stands on its `(`.
+ */
+static sxu32 GenStateCallSiteLine(ph7_expr_node *pNode,sxi32 iVmOp)
+{
+	ph7_expr_node *pCallee = pNode->pLeft;
+	SyToken *pTok;
+	if( iVmOp == PH7_OP_NEW ){
+		if( pCallee && pCallee->pOp && pCallee->pOp->iOp == EXPR_OP_FUNC_CALL ){
+			pCallee = pCallee->pLeft;
+		}
+		pTok = GenStateNodeFirstToken(pCallee);
+		if( pTok && pTok > pNode->pStart && !(pTok->nType & PH7_TK_KEYWORD) ){
+			return pTok->nLine;
+		}
+		return pNode->pStart->nLine;
+	}
+	if( pNode->pOp == 0 || pNode->pOp->iOp != EXPR_OP_FUNC_CALL || pCallee == 0 ){
+		return pNode->pStart->nLine;
+	}
+	if( pCallee->pOp && (pCallee->pOp->iOp == EXPR_OP_ARROW
+	 || pCallee->pOp->iOp == EXPR_OP_NULLSAFE_ARROW || pCallee->pOp->iOp == EXPR_OP_DC) ){
+		pTok = GenStateNodeFirstToken(pCallee->pRight);
+		return (pTok && pTok < pNode->pStart) ? pTok->nLine : pNode->pStart->nLine;
+	}
+	if( pCallee->pOp == 0 && pCallee->pStart && pCallee->pStart < pNode->pStart ){
+		/* a plain name: nothing but name pieces between it and the `(` */
+		for( pTok = &pNode->pStart[-1] ; pTok >= pCallee->pStart ; --pTok ){
+			if( !(pTok->nType & (PH7_TK_ID|PH7_TK_NSSEP))
+			 && !(pTok == pCallee->pStart && (pTok->nType & PH7_TK_KEYWORD)
+			  && (pTok[1].nType & PH7_TK_NSSEP)) ){
+				/* (`namespace\f` is a name too) */
+				return pNode->pStart->nLine;
+			}
+		}
+		return pCallee->pStart->nLine;
+	}
+	return pNode->pStart->nLine;
+}
 /* Is the expression written in braces, `{(1)}` too (the parentheses are skipped)? */
 static int GenStateNodeBraced(ph7_gen_state *pGen,ph7_expr_node *pNode)
 {
@@ -3235,7 +3279,7 @@ static sxi32 GenStateEmitExprCode(
 					 * for a call spanning several lines is its closing ')'. Same rule,
 					 * same source, as the OP_CALL/OP_NEW stamp further down. */
 					if( pInstr->iOp == PH7_OP_MEMBER && pNode->pStart ){
-						pInstr->nLine = pNode->pStart->nLine;
+						pInstr->nLine = GenStateCallSiteLine(pNode,PH7_OP_CALL);
 					}
 					/* A static call with a DYNAMIC method name (`C::$m(...)`): the
 					 * static-`::` codegen folded the variable NAME into OP_MEMBER->p3
@@ -3353,9 +3397,11 @@ static sxi32 GenStateEmitExprCode(
 						nNewClassInstr = PH7_VmInstrLength(pGen->pVm);
 						if( nCallArg > 0 ){
 							PH7_VmEmitInstr(pGen->pVm,PH7_OP_NEW,-1,0,0,0);
-							if( PH7_VmPeekInstr(pGen->pVm) && pNode->pStart ){
-								/* (php's NEW stands on the expression's first line) */
-								PH7_VmPeekInstr(pGen->pVm)->nLine = pNode->pStart->nLine;
+							SyToken *pClassTok = GenStateNodeFirstToken(pNode->pLeft);
+							if( PH7_VmPeekInstr(pGen->pVm) && (pClassTok || pNode->pStart) ){
+								/* (php's NEW stands on the line its class is named on) */
+								PH7_VmPeekInstr(pGen->pVm)->nLine = pClassTok
+									? pClassTok->nLine : pNode->pStart->nLine;
 							}
 						}
 					}else if( nCallArg > 0 && !bTwoSlot && !bNodeFcc ){
@@ -3370,7 +3416,7 @@ static sxi32 GenStateEmitExprCode(
 						 * thing to run and already reports the callee's line. */
 						sxu32 nInitIdx = PH7_VmInstrLength(pGen->pVm);
 						sxu32 nCalleeLine = pNode->pStart
-							? pNode->pStart->nLine : (pInstr ? pInstr->nLine : 0);
+							? GenStateCallSiteLine(pNode,PH7_OP_CALL) : (pInstr ? pInstr->nLine : 0);
 						PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL_INIT,0,
 							((p3 && ((VmCallArgMap *)p3)->bIsNamespaced)
 								? PH7_CALLINIT_NAMESPACED : 0)
@@ -4360,7 +4406,7 @@ static sxi32 GenStateEmitExprCode(
 			 * and php records its first. */
 			VmInstr *pCallInstr = PH7_VmPeekInstr(pGen->pVm);
 			if( pCallInstr ){
-				pCallInstr->nLine = pNode->pStart->nLine;
+				pCallInstr->nLine = GenStateCallSiteLine(pNode,iVmOp);
 				if( iVmOp == PH7_OP_CALL && pNode->pLeft && pNode->pLeft->pOp == 0
 				 && pNode->pLeft->pStart && (pNode->pLeft->pStart->nType & PH7_TK_KEYWORD)
 				 && SX_PTR_TO_INT(pNode->pLeft->pStart->pUserData) == PH7_TKWRD_EVAL
