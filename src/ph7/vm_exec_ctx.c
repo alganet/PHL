@@ -3551,6 +3551,7 @@ static sxi32 VmGenArgThrowStatus(ph7_vm *pVm, sxi32 rcThrow)
 PH7_PRIVATE sxi32 VmEnforceArgType(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_arg *pFormal,
 	sxu32 nArgPos, ph7_value *pVal, int bStrict, ph7_class *pSelfHint)
 {
+	pVm->nBindAt = nArgPos > 0 ? nArgPos - 1 : 0;   /* (for a trace taken mid-binding) */
 	if( pFormal->iFlags & VM_FUNC_ARG_UNION ){
 		if( VmCoerceToUnion(pVm,pVal,&pFormal->aUnionAlts,
 			(pFormal->iFlags & VM_FUNC_ARG_NULLABLE) ? 1 : 0,bStrict,pSelfHint) != SXRET_OK ){

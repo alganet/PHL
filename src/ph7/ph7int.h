@@ -5099,6 +5099,15 @@ struct ph7_vm
 	                            * evaluates the expression. 0 = not in one, or the access site
 	                            * was internal (prelude) code whose line means nothing in the
 	                            * file the stamp names. See PH7_VmStampThrowableSite. */
+	ph7_value *pBindArgs;      /* While OP_CALL binds a user function's arguments: the ACTUALS
+	                            * on the operand stack, nBindArgs of them, and the callee's
+	                            * frame (pBindFrame). A trace taken then -- an argument's
+	                            * TypeError -- lists them where the frame's slots are not
+	                            * installed yet; php sent them all before its RECV checks. */
+	sxu32 nBindArgs;
+	sxu32 nBindAt;             /* ...and the argument being checked: those before it are
+	                            * already moved into the frame's slots */
+	void *pBindFrame;
 	sxu32 nArgSiteLine;        /* ONE-SHOT site for the next Throwable stamped: an argument
 	                            * refusal is raised inside the callee, on the refused
 	                            * parameter's declaration line and in the callee's file, even

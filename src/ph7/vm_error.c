@@ -1505,6 +1505,39 @@ PH7_PRIVATE ph7_value * VmEnumCaseBackingValue(ph7_vm *pVm,ph7_class_attr *pCase
 	return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,((VmClassAttr *)pEntry->pUserData)->nIdx);
 }
 /*
+ * The actual arguments of a frame OP_CALL is still binding (pVm->pBindFrame): the
+ * ones before the argument being checked (nBindAt) were already MOVED into the
+ * frame's slots -- a variadic tail into its packed array -- and the rest are
+ * still on the operand stack. php sent them all before checking any, so its
+ * trace lists every one.
+ */
+static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
+{
+	ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
+	VmSlot *aSlot = (VmSlot *)SySetBasePtr(&pFrame->sArg);
+	sxu32 nSlot = SySetUsed(&pFrame->sArg);
+	sxu32 nFormal, i;
+	if( pFunc == 0 ){
+		return 0;
+	}
+	nFormal = SySetUsed(&pFunc->aArgs);
+	if( nFormal > 0
+	 && (((ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs))[nFormal-1].iFlags & VM_FUNC_ARG_VARIADIC) ){
+		return 0;   /* (a variadic collects into a local the slots do not hold yet) */
+	}
+	for( i = 0 ; i < pVm->nBindArgs ; i++ ){
+		ph7_value *pVal = &pVm->pBindArgs[i];
+		if( i < pVm->nBindAt && i < nSlot ){
+			ph7_value *pSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[i].nIdx);
+			if( pSlot ){
+				pVal = pSlot;
+			}
+		}
+		ph7_array_add_elem(pOut,0,pVal);
+	}
+	return 1;
+}
+/*
  * Raise the pending self-referencing-constant Error recorded by an inner
  * initializer evaluation (pConstCycleAttr). Called only at nConstEvalDepth 0 —
  * a throw inside an initializer mini-exec cannot be routed to a user catch
@@ -7149,8 +7182,15 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 			if( pArg ){
 				/* The arguments the caller actually PASSED, which is not the same
 				 * list as the frame's installed slots -- see PH7_VmFrameActualArgs
-				 * (shared with func_get_args()). */
-				PH7_VmFrameActualArgs(&(*pVm),pFrame,pArg,1);
+				 * (shared with func_get_args()). A frame still BINDING them (an
+				 * argument's TypeError) has no slots yet: its actuals are the
+				 * operand-stack values OP_CALL published. */
+				if( pFrame == (VmFrame *)pVm->pBindFrame && pVm->pBindArgs
+				 && VmBindingFrameArgs(&(*pVm),pFrame,pArg) ){
+					/* (listed from the binding) */
+				}else{
+					PH7_VmFrameActualArgs(&(*pVm),pFrame,pArg,1);
+				}
 				ph7_array_add_strkey_elem(pEntry,"args",pArg);
 				ph7_release_value(&(*pVm),pArg);
 			}

@@ -8660,6 +8660,10 @@ CalleeByName:
 		 * A #4): sArg over-counts (defaulted params installed, variadic packed
 		 * as one entry) so php's answers can't be derived from it. */
 		pFrame->nActualArgs = (int)(pTos - pArg);
+		pVm->pBindArgs = pArg;
+		pVm->nBindArgs = (sxu32)(pTos - pArg);
+		pVm->nBindAt = 0;
+		pVm->pBindFrame = (void *)pFrame;
 		if( pThis && ((pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) || bClosureThis) ){
 			/* Install the '$this' variable (a method call, or a bound plain closure — Increment 2). */
 			static const SyString sThis = { "this" , sizeof("this") - 1 };
@@ -8696,6 +8700,12 @@ CalleeByName:
 		/* Push arguments in the local frame */
 		{
 		VmCallArgMap *pCallMap3 = pEffCallMap;
+		if( pCallMap3 && pCallMap3->bHasNamed ){
+			/* (named arguments sit on the stack in written order, not php's
+			 * parameter order: a trace keeps the frame's own answer) */
+			pVm->pBindFrame = 0;
+			pVm->pBindArgs = 0;
+		}
 		/* Caller file's strict_types mode — governs parameter coercion
 		 * (but NOT return coercion, which uses the callee's file). */
 		/* A compiled call in a strict file always carries a map with bStrict set
@@ -9612,6 +9622,9 @@ CalleeByName:
 			break;
 		}
 SkipFuncBody:
+		pVm->pBindFrame = 0;   /* (the binding is over, either way) */
+		pVm->pBindArgs = 0;
+		pVm->nBindArgs = 0;
 		if( pSelf ){
 			/* Push class name */
 			SySetPut(&pVm->aSelf,(const void *)&pSelf);
