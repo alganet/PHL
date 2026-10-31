@@ -1445,6 +1445,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 		: (pVm->nOpenDepth > 0 || pVm->bZlibDirect) ? pVm->zOpenCaller : 0;
 	int rc;
 	pVm->bOpenForInclude = 0;
+	pVm->bUwrapInclude = (sxu8)(bForInclude != 0);
 	if( pStream == 0 ){
 		/* No such stream device. The armed context describes THIS open and
 		 * nothing else, so it is dropped on every exit — a caller that armed one
@@ -7873,6 +7874,7 @@ struct uwrap_handle
 	ph7_class_instance *pObj; /* the wrapper instance (one per open stream) */
 	int iSlot;
 	int bEof;
+	int bInclude;             /* opened by include/require: its methods run at that line */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
 /*
@@ -7995,6 +7997,23 @@ static ph7_class_instance * IoPrivateUwrapObject(io_private *pDev)
 	return ((uwrap_handle *)pDev->pHandle)->pObj;
 }
 /* Call $obj->$zMethod(...) and copy the result into pResult (may be 0) */
+/*
+ * Call a userland wrapper's method. The INTERNAL function doing the IO is what
+ * calls it, so php gives it no call site -- `[internal function]:
+ * W->stream_open()`, then the fopen() as a frame of its own. An include is not a
+ * function: what it opens runs its methods at the include line.
+ */
+static sxi32 UwrapInvoke(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_method *pMeth,
+	ph7_value *pResult,int nArg,ph7_value **apArg,int bInclude)
+{
+	sxi32 rc;
+	if( !bInclude ){
+		pVm->bCallbackWeak = 1;
+	}
+	rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,pResult,nArg,apArg);
+	pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
+	return rc;
+}
 static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **apArg,
 	ph7_value *pResult)
 {
@@ -8007,7 +8026,7 @@ static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **a
 		return -1;
 	}
 	{
-		sxi32 rc = PH7_VmCallClassMethod(pH->pVm,pH->pObj,pMeth,pResult,nArg,apArg);
+		sxi32 rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,pResult,nArg,apArg,pH->bInclude);
 		if( rc != SXRET_OK ){
 			if( PH7_CALLBACK_UNWOUND(rc) ){
 				pH->pVm->rcUwrapUnwound = rc;
@@ -8157,6 +8176,8 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
+	pH->bInclude = pVm->bUwrapInclude;
+	pVm->bUwrapInclude = 0;
 	pH->pObj = PH7_NewClassInstance(pVm,pClass);
 	if( pH->pObj == 0 ){
 		SyMemBackendFree(&pVm->sAllocator,pH);
@@ -8329,7 +8350,7 @@ PH7_PRIVATE void PH7_StreamUserCast(ph7_context *pCtx,const ph7_io_stream *pStre
 		PH7_MemObjInit(pH->pVm,&sRet);
 		ph7_value_int(&sAs,PH7_STREAM_CAST_AS_STREAM);
 		apArg[0] = &sAs;
-		PH7_VmCallClassMethod(pH->pVm,pH->pObj,pMeth,&sRet,1,apArg);
+		UwrapInvoke(pH->pVm,pH->pObj,pMeth,&sRet,1,apArg,pH->bInclude);
 		PH7_MemObjRelease(&sAs);
 		PH7_MemObjRelease(&sRet);
 	}
@@ -8384,7 +8405,7 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 	for( i = 0 ; i < nExtra ; ++i ){
 		apArg[i+1] = apExtra[i];
 	}
-	rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,&sRet,nExtra+1,apArg);
+	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,nExtra+1,apArg,0);
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		iRet = rc;
 	}else if( rc == SXRET_OK ){
@@ -8463,7 +8484,7 @@ PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iF
 	ph7_value_int(&sFlags,iFlags);
 	apArg[0] = &sUrl;
 	apArg[1] = &sFlags;
-	rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,&sRet,2,apArg);
+	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,2,apArg,0);
 	iRet = PHL_URLSTAT_FAIL;
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		/* The wrapper THREW. That is not a "the path is missing" answer: php lets
@@ -8539,6 +8560,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
+	pH->bInclude = 0;
 	pH->pObj = UwrapNewInstance(pVm,pSlot,pVm->pOpenCtx);
 	if( pH->pObj == 0 ){
 		SyMemBackendFree(&pVm->sAllocator,pH);
