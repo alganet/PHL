@@ -2064,6 +2064,14 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						if( pIssetMagic && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,'i') ){
 							ph7_value sIssetRet;
 							int bSet;
+							/* A dynamic name only BORROWS the bytes of the variable it was
+							 * read from (PH7_MemObjLoad), and __isset can assign that very
+							 * variable before __get is handed the same name (`$o->$n ?? d`).
+							 * Both calls get a copy of their own, gone when this answers. */
+							SyBlob sNameCopy;
+							SyBlobInit(&sNameCopy,&pVm->sAllocator);
+							SyBlobAppend(&sNameCopy,(const void *)sName.zString,sName.nByte);
+							SyStringInitFromBuf(&sName,(const char *)SyBlobData(&sNameCopy),SyBlobLength(&sNameCopy));
 							PH7_MemObjInit(pVm,&sIssetRet);
 							VmMagicGuardPush(pVm,(void *)pThis,&sName,'i');
 							PH7_ClassInstanceCallMagicMethod(&(*pVm),pClass,pThis,"__isset",sizeof("__isset")-1,&sName,&sIssetRet);
@@ -2091,6 +2099,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								pTos->nIdx = SXU32_HIGH;
 								PH7_MemObjRelease(&sEmptyVal);
 								PH7_ClassInstanceUnref(pThis);
+								SyBlobRelease(&sNameCopy);
 								VM_EXIT_BREAK;
 							}
 							/* isset(): the truth of __isset IS the answer — push a non-null
@@ -2104,6 +2113,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							}
 							pTos->nIdx = SXU32_HIGH;
 							PH7_ClassInstanceUnref(pThis);
+							SyBlobRelease(&sNameCopy);
 							VM_EXIT_BREAK;
 						}
 					}

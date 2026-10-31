@@ -2221,6 +2221,12 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				VM_EXIT_BREAK;
 			}
 			PH7_MemObjInit(&(*pVm),&sResult);
+			if( pIdx && (pIdx->sBlob.nFlags & SXBLOB_RDONLY) ){
+				/* The key only BORROWS a variable's bytes, and offsetExists() can
+				 * rewrite that variable before offsetGet() is handed the same key
+				 * (`$o[$k] ?? d`): own them for both calls. */
+				SyBlobMakePrivate(&pIdx->sBlob);
+			}
 			if( iP2 == 4 || iP2 == 6 || iP2 == 3 || iP2 == 8 ){
 				/* isset, empty, ??= and `??` all start with offsetExists. */
 				pMeth = PH7_ClassExtractMethod(pInst->pClass,

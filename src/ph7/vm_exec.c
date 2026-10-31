@@ -5513,6 +5513,19 @@ case PH7_OP_CAT:{
 		PH7_DISPATCH_TOSTRING_RC(rcSv)
 	}
 	pCur = &pNos[1];
+	if( pNos->sBlob.nFlags & SXBLOB_RDONLY ){
+		/* The left operand may only BORROW a variable's bytes, and converting an
+		 * object on the right runs user code (__toString, and through its output an
+		 * ob callback) that can rewrite that variable. Own them first -- the first
+		 * append would have copied them anyway. */
+		ph7_value *pScan;
+		for( pScan = pCur ; pScan <= pTos ; pScan++ ){
+			if( pScan->iFlags & MEMOBJ_OBJ ){
+				SyBlobMakePrivate(&pNos->sBlob);
+				break;
+			}
+		}
+	}
 	{
 		/* rcSv leaves the loop with the coercion status: the routing macro expands
 		 * to a bare `break` here, which inside the while would fall THROUGH to the
@@ -10404,6 +10417,26 @@ NativeCall:
 				 * call into a direct one and needs the arity at compile time, which a
 				 * runtime unpack does not give it. */
 				pVm->pNativeFrameName = &pFunc->sName;
+			}
+			{
+				/* A string argument may only BORROW a variable's bytes, and the
+				 * builtin's own conversion of an OBJECT argument runs user code
+				 * (__toString) that can rewrite that variable before the string is
+				 * read -- `explode(new S, &$v)` through call_user_func_array. php's
+				 * arguments hold their strings; when an object is among them, make
+				 * the borrowed ones own their bytes. */
+				ph7_value **apA = (ph7_value **)SySetBasePtr(&aArg);
+				int iA,bObj = 0;
+				for( iA = 0 ; iA < nGiven ; iA++ ){
+					if( apA[iA]->iFlags & MEMOBJ_OBJ ){ bObj = 1; break; }
+				}
+				if( bObj ){
+					for( iA = 0 ; iA < nGiven ; iA++ ){
+						if( apA[iA]->sBlob.nFlags & SXBLOB_RDONLY ){
+							SyBlobMakePrivate(&apA[iA]->sBlob);
+						}
+					}
+				}
 			}
 			/* Call the foreign function */
 			rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
