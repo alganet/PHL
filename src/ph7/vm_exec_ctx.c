@@ -3765,6 +3765,41 @@ PH7_PRIVATE sxi32 VmCtxThrowNamedHole(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_class
  * those out of the call's argument count and hands them to the variadic KEYED by the
  * name they were passed under. Every other entry has an empty name.
  */
+/*
+ * The frame a trace taken while a generator's or fiber's arguments bind lists
+ * (VmFiberSetupFrame publishes a private copy of the actuals): an entry becomes the
+ * local it was installed into, so it shows the coerced value -- or the default a
+ * hole took -- as php's frame does.
+ */
+static void VmFiberBindVecSet(ph7_vm *pVm, ph7_exec_ctx *pExecCtx, sxu32 n, ph7_value *pVal)
+{
+	if( pVm->pBindFrame == (void *)pExecCtx->pFrame && pVm->apBindArgv && n < pVm->nBindArgs ){
+		pVm->apBindArgv[n] = pVal;
+	}
+}
+/*
+ * A default evaluated while the arguments bind. A call it makes (`= new P`)
+ * publishes, then clears, a binding of its own: the one this frame's trace reads
+ * is put back.
+ */
+static sxi32 VmFiberDefaultExec(ph7_vm *pVm, SySet *pByteCode, ph7_value *pObj)
+{
+	ph7_value *pSavedArgs = pVm->pBindArgs;
+	ph7_value **apSavedArgv = pVm->apBindArgv;
+	const SyString *aSavedName = pVm->aBindName;
+	ph7_hashmap *pSavedVariadic = pVm->pBindVariadic;
+	sxu32 nSavedArgs = pVm->nBindArgs, nSavedAt = pVm->nBindAt;
+	void *pSavedFrame = pVm->pBindFrame;
+	sxi32 rc = VmLocalExec(pVm, pByteCode, pObj, FALSE);
+	pVm->pBindArgs = pSavedArgs;
+	pVm->apBindArgv = apSavedArgv;
+	pVm->aBindName = aSavedName;
+	pVm->pBindVariadic = pSavedVariadic;
+	pVm->nBindArgs = nSavedArgs;
+	pVm->nBindAt = nSavedAt;
+	pVm->pBindFrame = pSavedFrame;
+	return rc;
+}
 static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	ph7_class_instance *pClosureThis, int nArg, ph7_value **apArg,
 	const SyString *aArgName,
@@ -3824,6 +3859,25 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 		 * Prelude builtins are included — VmThrowBuiltinTooFewArgs words them
 		 * as php words an internal callable. */
 	nReqGF = VmFuncRequiredArgCount(pFunc,&nNonVarGF);
+	}
+	/* php fills a named call's holes before it checks any argument
+	 * (zend_handle_undef_args): each default below the highest formal named is
+	 * evaluated first, `new` and all, and the loop below installs it in order.
+	 * (A hole with no default was refused before the frame was set up.) */
+	for( n = 0; n < nFormal && n < (sxu32)nPos; n++ ){
+		ph7_value *pObj;
+		if( apArg[n] != 0 || (aFormalArg[n].iFlags & VM_FUNC_ARG_VARIADIC)
+		 || n < nReqGF || SySetUsed(&aFormalArg[n].aByteCode) == 0 ){
+			continue;
+		}
+		pObj = VmExtractMemObj(pVm, &aFormalArg[n].sName, FALSE, TRUE);
+		if( pObj ){
+			rc = VmFiberDefaultExec(pVm, &aFormalArg[n].aByteCode, pObj);
+			if( rc == SXERR_ABORT ){
+				return rc;
+			}
+			VmFiberBindVecSet(pVm, pExecCtx, n, pObj);
+		}
 	}
 	for( n = 0; n < nFormal; n++ ){
 		ph7_value *pObj;
@@ -3931,6 +3985,7 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 			pObj = VmExtractMemObj(pVm, &aFormalArg[n].sName, FALSE, TRUE);
 			if( pObj ){
 				PH7_MemObjStore(apArg[n], pObj);
+				VmFiberBindVecSet(pVm, pExecCtx, n, pObj);
 				if( (aFormalArg[n].iFlags & VM_FUNC_ARG_VARIADIC) == 0 ){
 					rc = VmEnforceArgType(pVm,pFunc,&aFormalArg[n],n+1,pObj,bStrict,pSelfHint);
 					if( rc != SXRET_OK ){
@@ -3951,13 +4006,15 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 					: VmThrowTooFewArgs(pVm,pSelfHint,&pFunc->sName,pFunc,
 						(sxu32)nPos,nReqGF,nNonVarGF,bCallSiteInMsg));
 		}else if( SySetUsed(&aFormalArg[n].aByteCode) > 0 ){
-			/* Default value */
+			/* Default value (a hole's was evaluated before the loop) */
 			pObj = VmExtractMemObj(pVm, &aFormalArg[n].sName, FALSE, TRUE);
-			if( pObj ){
-				rc = VmLocalExec(pVm, &aFormalArg[n].aByteCode, pObj,FALSE);
+			if( pObj && !(n < (sxu32)nPos && apArg[n] == 0) ){
+				rc = VmFiberDefaultExec(pVm, &aFormalArg[n].aByteCode, pObj);
 				if( rc == SXERR_ABORT ){
 					return rc;
 				}
+			}
+			if( pObj ){
 				sSlot.nIdx = pObj->nIdx;
 				sSlot.pUserData = 0;
 				SySetPut(&pExecCtx->pFrame->sArg, &sSlot);
@@ -4068,9 +4125,12 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	VmFrame *pFrame = pExecCtx->pFrame;
 	int bMark = !bCallSiteInMsg && (pFrame->iFlags & VM_FRAME_NATIVE_CALLER) == 0;
 	/* A trace taken while the arguments bind lists them all, as OP_CALL's does (see
-	 * VmBindingFrameArgs). The vector is only copied from, so it holds every actual
-	 * throughout -- a variadic tail's included. Not for a call naming a parameter:
-	 * the vector is in the order written, not in php's. */
+	 * VmBindingFrameArgs): a copy of the vector, whose entries the binder points at
+	 * the locals it installs (VmFiberBindVecSet). It is in php's frame order already
+	 * -- a named call's holes are NULL entries (listed as NULL until a default fills
+	 * them), its extras come last, named. */
+	ph7_value **apVec;
+	ph7_value sUnpassed;
 	ph7_value *pSavedArgs = pVm->pBindArgs;
 	ph7_value **apSavedArgv = pVm->apBindArgv;
 	ph7_hashmap *pSavedVariadic = pVm->pBindVariadic;
@@ -4088,13 +4148,18 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	if( bMark ){
 		pFrame->iFlags |= VM_FRAME_NATIVE_CALLER;
 	}
+	PH7_MemObjInit(pVm,&sUnpassed);
+	apVec = nArg > 0 ? (ph7_value **)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nArg * sizeof(ph7_value *)) : 0;
+	for( k = 0 ; apVec && k < nArg ; ++k ){
+		apVec[k] = apArg[k] ? apArg[k] : &sUnpassed;
+	}
 	pVm->pBindArgs = 0;
-	pVm->apBindArgv = (nArg > 0 && !bNamed) ? apArg : 0;
+	pVm->apBindArgv = apVec;
 	pVm->pBindVariadic = 0;
-	pVm->aBindName = 0;
+	pVm->aBindName = bNamed ? aArgName : 0;
 	pVm->nBindArgs = (sxu32)nArg;
 	pVm->nBindAt = 0;
-	pVm->pBindFrame = pVm->apBindArgv ? (void *)pFrame : 0;
+	pVm->pBindFrame = apVec ? (void *)pFrame : 0;
 	rc = VmFiberBindFrame(pVm,pExecCtx,pClosureThis,nArg,apArg,aArgName,
 		bStrict,pSelfHint,bCallSiteInMsg,bAliasByRef);
 	pVm->pBindArgs = pSavedArgs;
@@ -4104,6 +4169,9 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	pVm->nBindArgs = nSavedArgs;
 	pVm->nBindAt = nSavedAt;
 	pVm->pBindFrame = pSavedFrame;
+	if( apVec ){
+		SyMemBackendFree(&pVm->sAllocator,apVec);
+	}
 	if( bMark ){
 		pFrame->iFlags &= ~VM_FRAME_NATIVE_CALLER;
 	}
