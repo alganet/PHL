@@ -2684,6 +2684,7 @@ static void OpenDirScandirErrno(ph7_context *pCtx,int iErr)
  */
 PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	phl_stream_ctx *pDirCtx;
 	const ph7_io_stream *pStream;
 	const char *zPath,*zAsked;
 	io_private *pDev;
@@ -2694,10 +2695,17 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* php refuses a resource that is not a stream-context. Nothing CONSUMES it
-	 * here — dir_opendir() over a userland wrapper is not dispatched (recorded
-	 * slice-2 (e)) — but the refusal is the argument's contract. */
-	PH7_StreamCtxFromArg(pCtx,nArg,apArg,1,"$context",0,&bThrew);
+	/* php refuses a resource that is not a stream-context, and hands the one it
+	 * resolved to a userland wrapper's dir_opendir() as `$context`: the default
+	 * context when none was given -- except to scandir(), which passes its own
+	 * argument along and so hands over NULL. */
+	{
+		char zFn[64];
+		const char *zName = PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn));
+		int bScandir = zName != 0 && SyStrncmp(zName,"scandir",sizeof("scandir")-1) == 0
+			&& zName[sizeof("scandir")-1] == 0;
+		pDirCtx = PH7_StreamCtxFromArg(pCtx,nArg,apArg,1,"$context",bScandir,&bThrew);
+	}
 	if( bThrew ){
 		return PH7_OK;
 	}
@@ -2761,8 +2769,10 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 			pCtx->pVm->zDirOpenErr = "Operation not permitted";
 			bBasedir = 1;
 		}else{
+			PH7_StreamCtxArm(pCtx->pVm,pDirCtx);
 			rc = pStream->xOpenDir(zPath,pRes,&pDev->pHandle);
 			iErr = errno;
+			pCtx->pVm->pOpenCtx = 0;
 		}
 		if( pRes == &sDummy ){
 			PH7_MemObjRelease(&sDummy);
