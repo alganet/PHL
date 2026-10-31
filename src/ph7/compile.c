@@ -4447,7 +4447,37 @@ static int GenStateCallArgKnownByValue(ph7_gen_state *pGen,ph7_expr_node *pCall,
 	char zLow[64];
 	sxu32 k;
 	int iParam,iDepth;
+	char zQual[256];
 	GenStateCallBuiltinName(pCall->pLeft,&sName);
+	if( sName.nByte == 0 && pFirst && (pFirst->nType & PH7_TK_NSSEP) && pCall->pLeft->pEnd ){
+		/* `\N\test($a[])`: a fully qualified name of several segments names one
+		 * user function and no fallback, so php knows it as well once it is
+		 * declared earlier on (no internal function lives in a namespace) */
+		SyToken *p = &pFirst[1];
+		sxu32 nQual = 0;
+		int bName = 1;
+		for( ; p < pCall->pLeft->pEnd ; ++p ){
+			if( bName && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && nQual + p->sData.nByte < sizeof(zQual) ){
+				SyMemcpy(p->sData.zString,&zQual[nQual],p->sData.nByte);
+				nQual += p->sData.nByte;
+				bName = 0;
+			}else if( !bName && (p->nType & PH7_TK_NSSEP) && nQual + 1 < sizeof(zQual) ){
+				zQual[nQual++] = '\\';
+				bName = 1;
+			}else{
+				return 0;
+			}
+		}
+		if( bName || nQual == 0 ){
+			return 0;
+		}
+		pEntry = SyHashGet(&pGen->pVm->hFunction,(const void *)zQual,nQual);
+		if( pEntry == 0 ){
+			return 0;
+		}
+		sName.zString = zQual;
+		sName.nByte = nQual;
+	}
 	if( sName.nByte == 0 || sName.nByte >= sizeof(zLow) ){
 		return 0;
 	}
