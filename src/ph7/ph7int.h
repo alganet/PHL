@@ -1344,6 +1344,8 @@ struct ph7_gen_state
 	SyHash hSeenFunc;        /* FQNs of the functions DECLARED so far in this compile unit
 	                          * (both: php refuses an import a declaration already took —
 	                          * these outlive a namespace switch, unlike the import tables) */
+	SyHash hSeenConst;       /* ...and the `const` declarations, keyed CASE-SENSITIVELY on
+	                          * the FQN as written (see GenStateAddImport) */
 	SyToken *pIn;        /* Current processed token */
 	SyToken *pEnd;       /* Last token in the stream */
 	sxu32 nErr;          /* Total number of compilation error */

@@ -240,6 +240,7 @@ Loop:
 			SyBlobRelease(&sFQN);
 			return SXERR_ABORT;
 		}
+		GenStateRecordDeclaredName(pGen,2,&sFQNStr);
 		/* The instruction outlives this blob: keep the name in VM-lifetime storage. */
 		{
 			char *zFQN = SyMemBackendStrDup(&pGen->pVm->sAllocator,sFQNStr.zString,sFQNStr.nByte);
@@ -5411,11 +5412,13 @@ PH7_PRIVATE void GenStateInitSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 {
 	SyHashInit(&pGen->hSeenClass,&pVm->sAllocator,SyStrHash,SyStrnmicmp);
 	SyHashInit(&pGen->hSeenFunc,&pVm->sAllocator,SyStrHash,SyStrnmicmp);
+	SyHashInit(&pGen->hSeenConst,&pVm->sAllocator,0,0);
 }
 PH7_PRIVATE void GenStateReleaseSeenSymbols(ph7_gen_state *pGen)
 {
 	SyHashRelease(&pGen->hSeenClass);
 	SyHashRelease(&pGen->hSeenFunc);
+	SyHashRelease(&pGen->hSeenConst);
 }
 PH7_PRIVATE void GenStateResetSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 {
@@ -5423,12 +5426,12 @@ PH7_PRIVATE void GenStateResetSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 	GenStateInitSeenSymbols(&(*pGen),&(*pVm));
 }
 /*
- * Record one declared CLASS (bFunc = 0) or FUNCTION (bFunc = 1) FQN so a later
- * `use` in this compile unit can see that the name is taken.
+ * Record one declared CLASS (iKind = 0), FUNCTION (1) or CONSTANT (2) FQN so a
+ * later `use` in this compile unit can see that the name is taken.
  */
-PH7_PRIVATE void GenStateRecordDeclaredName(ph7_gen_state *pGen,int bFunc,const SyString *pFqn)
+PH7_PRIVATE void GenStateRecordDeclaredName(ph7_gen_state *pGen,int iKind,const SyString *pFqn)
 {
-	SyHash *pHash = bFunc ? &pGen->hSeenFunc : &pGen->hSeenClass;
+	SyHash *pHash = iKind == 2 ? &pGen->hSeenConst : iKind == 1 ? &pGen->hSeenFunc : &pGen->hSeenClass;
 	char *zDup;
 	if( pFqn->nByte < 1 || SyHashGet(pHash,pFqn->zString,pFqn->nByte) != 0 ){
 		return;
@@ -5572,9 +5575,38 @@ static sxi32 GenStateAddImport(
 	/* …and refuses one whose name a DECLARATION in this compile unit already took
 	 * (`class Cee {} use A\Cee;`), unless the import names that very declaration.
 	 * The name an import occupies is the alias in the CURRENT namespace, which is
-	 * what the seen tables key on. php runs this check for classes and functions
-	 * only — a `const` declaration followed by its own `use const` is accepted. */
-	if( iUseType != 2 ){
+	 * what the seen tables key on. php asks it of a constant too, but looks the
+	 * name up with the namespace LOWERCASED while the declaration recorded it as
+	 * written (zend_compile_use against zend_compile_const_decl): `const bar = 1;
+	 * use const foo\bar;` is refused at the top level and in `namespace ab;`,
+	 * accepted in `namespace Ab;`. */
+	if( iUseType == 2 ){
+		SyBlob sTaken;
+		sxu32 nNs = SyBlobLength(&pGen->sNamespace), i;
+		SyBlobInit(&sTaken,&pGen->pVm->sAllocator);
+		for( i = 0 ; i < nNs ; i++ ){
+			char c = ((const char *)SyBlobData(&pGen->sNamespace))[i];
+			c = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+			SyBlobAppend(&sTaken,(const void *)&c,1);
+		}
+		if( nNs > 0 ){
+			SyBlobAppend(&sTaken,"\\",1);
+		}
+		SyBlobAppend(&sTaken,pAlias->zString,pAlias->nByte);
+		if( SyHashGet(&pGen->hSeenConst,SyBlobData(&sTaken),SyBlobLength(&sTaken)) != 0
+		 && (SyBlobLength(&sTaken) != SyBlobLength(pPath)
+			|| SyStrnicmp((const char *)SyBlobData(&sTaken),(const char *)SyBlobData(pPath),
+				(sxu32)SyBlobLength(&sTaken)) != 0) ){
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
+				"Cannot use %s%.*s as %z because the name is already in use",
+				zKind,(int)SyBlobLength(pPath),(const char *)SyBlobData(pPath),pAlias);
+			if( rc == SXERR_ABORT ){
+				SyBlobRelease(&sTaken);
+				return SXERR_ABORT;
+			}
+		}
+		SyBlobRelease(&sTaken);
+	}else{
 		SyBlob sTaken;
 		SyBlobInit(&sTaken,&pGen->pVm->sAllocator);
 		GenStateBuildFQN(&(*pGen),pAlias,&sTaken);
