@@ -3943,8 +3943,8 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 		pObj = VmExtractMemObj(pVm, &aFormalArg[n].sName, FALSE, TRUE);
 		if( pObj ){
 			rc = VmFiberDefaultExec(pVm, &aFormalArg[n].aByteCode, pObj);
-			if( rc == SXERR_ABORT ){
-				return rc;
+			if( rc == SXERR_ABORT || rc == PH7_EXCEPTION ){
+				return rc;   /* (a default that throws ends the call: no body) */
 			}
 			VmFiberBindVecSet(pVm, pExecCtx, n, pObj);
 		}
@@ -4080,8 +4080,8 @@ static sxi32 VmFiberBindFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 			pObj = VmExtractMemObj(pVm, &aFormalArg[n].sName, FALSE, TRUE);
 			if( pObj && !(n < (sxu32)nPos && apArg[n] == 0) ){
 				rc = VmFiberDefaultExec(pVm, &aFormalArg[n].aByteCode, pObj);
-				if( rc == SXERR_ABORT ){
-					return rc;
+				if( rc == SXERR_ABORT || rc == PH7_EXCEPTION ){
+					return rc;   /* (as above) */
 				}
 			}
 			if( pObj ){

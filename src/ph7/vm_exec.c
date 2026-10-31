@@ -9021,6 +9021,19 @@ CalleeByName:
 							rc = VmLocalExec(&(*pVm),&aFormalArg[n].aByteCode,pObj,FALSE);
 							VmDefaultScopeLeave(&(*pVm),&sDefScope);
 							if( rc == PH7_ABORT ) goto Abort;
+							if( rc == PH7_EXCEPTION ){
+								/* The default's own evaluation threw (a `new` whose
+								 * constructor or __toString did): php never enters
+								 * the body. */
+								SyMemBackendFree(&pVm->sAllocator, aSlot);
+								for( i = 0; i < nActual; i++ ){
+									PH7_MemObjRelease(&pArg[i]);
+								}
+								PH7_MemObjRelease(pTos);
+								pTos = &pTos[-nCallArgs];
+								pFrameStack = 0;
+								goto SkipFuncBody;
+							}
 							apBindVec[n] = pObj;
 							aUsed[n] = 2;
 						}
@@ -9190,6 +9203,17 @@ CalleeByName:
 								rc = VmLocalExec(&(*pVm),&aFormalArg[n].aByteCode,pObj,FALSE);
 								VmDefaultScopeLeave(&(*pVm),&sDefScope);
 								if( rc == PH7_ABORT ) goto Abort;
+								if( rc == PH7_EXCEPTION ){
+									/* (the default threw: no body, as above) */
+									SyMemBackendFree(&pVm->sAllocator, aSlot);
+									for( i = 0; i < nActual; i++ ){
+										PH7_MemObjRelease(&pArg[i]);
+									}
+									PH7_MemObjRelease(pTos);
+									pTos = &pTos[-nCallArgs];
+									pFrameStack = 0;
+									goto SkipFuncBody;
+								}
 							}
 							sArg.nIdx = pObj->nIdx;
 							sArg.pUserData = 0;
@@ -9745,6 +9769,15 @@ CalleeByName:
 					VmDefaultScopeLeave(&(*pVm),&sDefScope);
 					if( rc == PH7_ABORT ){
 						goto Abort;
+					}
+					if( rc == PH7_EXCEPTION ){
+						/* The default's own evaluation threw (a `new` whose
+						 * constructor or __toString did): php never enters the
+						 * body, exactly as when a passed argument's type refuses. */
+						PH7_MemObjRelease(pTos);
+						pTos = &pTos[-nCallArgs];
+						pFrameStack = 0;
+						goto SkipFuncBody;
 					}
 					/* Insert argument index */
 					sArg.nIdx = pObj->nIdx;
