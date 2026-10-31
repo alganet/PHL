@@ -4144,7 +4144,7 @@ PH7_PRIVATE void PH7_VmNewObjIdUnwind(ph7_vm *pVm,const ph7_value *pStack,sxi32 
 		(void)SySetPop(&pVm->aNewObjId);
 	}
 }
-static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass)
+static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass,int bHandle)
 {
 	ph7_class_instance *pThis;
 	/* Allocate a new instance */
@@ -4158,7 +4158,9 @@ static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass)
 	pThis->iRef = 1;
 	pThis->pVm = pVm;
 	pThis->pClass = pClass;
-	pThis->nObjId = PH7_VmTakeObjHandle(pVm);
+	if( bHandle ){
+		pThis->nObjId = PH7_VmTakeObjHandle(pVm);
+	}
 	/* Size the property table to the class, not to the VM's default of sixteen
 	 * buckets. An object holds the attributes its class declares -- the frame
 	 * builder files one record per entry of pClass->hAttr and nothing else -- so
@@ -4186,7 +4188,13 @@ PH7_PRIVATE ph7_class_instance * PH7_NewClassInstance(ph7_vm *pVm,ph7_class *pCl
 {
 	ph7_class_instance *pNew;
 	sxi32 rc;
-	pNew = NewClassInstance(&(*pVm),&(*pClass));
+	/* php resolves the class's default property values BEFORE it allocates the
+	 * object (object_init_ex), so whatever that runs -- an autoloader a constant
+	 * expression reaches, and the objects IT makes -- holds its handles first. The
+	 * handle a `new` parked for this object waits out the frame build. */
+	sxu32 nTaken = pVm->nTakenObjId;
+	pVm->nTakenObjId = 0;
+	pNew = NewClassInstance(&(*pVm),&(*pClass),0);
 	if( pNew == 0 ){
 		return 0;
 	}
@@ -4196,6 +4204,8 @@ PH7_PRIVATE ph7_class_instance * PH7_NewClassInstance(ph7_vm *pVm,ph7_class *pCl
 		SyMemBackendPoolFree(&pVm->sAllocator,pNew);
 		return 0;
 	}
+	pVm->nTakenObjId = nTaken;
+	pNew->nObjId = PH7_VmTakeObjHandle(pVm);
 	/* php stamps a Throwable's file/line at CREATION, not in its constructor, so a
 	 * subclass that overrides __construct without calling parent::__construct still
 	 * reports the right site. Every instantiation path lands here. */
@@ -4771,7 +4781,7 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 	sxi32 rc;
 	/* Allocate a new instance */
 	pVm = pSrc->pVm;
-	pClone = NewClassInstance(pVm,pSrc->pClass);
+	pClone = NewClassInstance(pVm,pSrc->pClass,1);
 	if( pClone == 0 ){
 		return 0;
 	}
