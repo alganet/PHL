@@ -53,6 +53,8 @@ static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
 static int IoPrivateReadBuffered(io_private *pDev);
 static void IoPrivateUwrapLowerEof(io_private *pDev);
 static int IoPrivateUwrapNoSeek(io_private *pDev);
+static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 *aVal);
+static void UwrapLatchEof(io_private *pDev);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -3064,6 +3066,12 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	 * nothing, >0 = at most that many bytes. The nMaxlen==0 case falls straight
 	 * through to the empty-string result below. */
 	nRead = 0;
+	if( (nMaxlen < 0 || nMaxlen >= 4*8192) && IoPrivateIsUwrap(pStream) ){
+		/* php sizes a whole-stream read by the stream's stat first, and a
+		 * userland wrapper sees the stream_stat() call. */
+		ph7_int64 aVal[13];
+		(void)UwrapStreamStat(pStream,pHandle,aVal);
+	}
 	while( nMaxlen != 0 ){
 		/* Cap the chunk to the bytes STILL wanted (nMaxlen - nRead), not to the
 		 * whole nMaxlen: with a limit above the buffer size the final chunk would
@@ -3757,6 +3765,16 @@ PH7_PRIVATE int PH7_builtin_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		 */
 		return PH7_OK;
 	}
+	if( IoPrivateReadBuffered(pDev) ){
+		/* php's file() reads the WHOLE stream first (_php_stream_copy_to_mem):
+		 * a stat to size it, then reads until one answers nothing, whatever
+		 * stream_eof() said -- and only then cuts lines from what it holds. */
+		ph7_int64 aVal[13];
+		(void)UwrapStreamStat(pStream,pDev->pHandle,aVal);
+		while( IoPrivateBufferFill(pDev,0) > 0 ){
+		}
+		UwrapLatchEof(pDev);
+	}
 	/* Perform the requested operation */
 	for(;;){
 		/* Try to extract a line */
@@ -4120,6 +4138,17 @@ PH7_PRIVATE int PH7_builtin_fstat(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pDev = PH7_StreamUnwrap(pDev);
 	/* Point to the target IO stream device */
 	pStream = pDev->pStream;
+	if( !pDev->bDir && IoPrivateIsUwrap(pStream) ){
+		/* A userland wrapper answers through stream_stat(), before any value
+		 * of the answer exists: running its code moves the VM's values. */
+		ph7_int64 aVal[13];
+		if( UwrapStreamStat(pStream,pDev->pHandle,aVal) != 0 ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		PH7_VfsUserStatResult(pCtx,PH7_STAT_ASK_STAT,aVal);
+		return PH7_OK;
+	}
 	if( pDev->bDir || pStream == 0 || pStream->xStat == 0 ){
 		/* php's fstat() on a stream with no stat -- a directory handle, an
 		 * http:// body, php://output -- is FALSE and no diagnostic. */
@@ -5365,6 +5394,11 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 	ph7_result_string(pCtx,"",0); /* seed an empty string result */
 	nLimit = nMax;
 	pDst = zBuf;
+	if( (nLimit < 0 || nLimit >= 4*8192) && IoPrivateReadBuffered(pDev) ){
+		/* php sizes a whole-stream read by the stream's stat first */
+		ph7_int64 aVal[13];
+		(void)UwrapStreamStat(pStream,pDev->pHandle,aVal);
+	}
 	if( nLimit > (ph7_int64)sizeof(zBuf) && nLimit < 4*8192 && IoPrivateReadBuffered(pDev) ){
 		/* Below four chunks php reads a userland stream asking for everything
 		 * still wanted each time, and asks whether it is at its end before
@@ -8241,6 +8275,16 @@ static int UwrapHandleAtEof(uwrap_handle *pH)
 	return pH->bEof;
 }
 /*
+ * Raise a userland stream's end-of-file flag once a whole-stream read has had
+ * its empty answer, so the line reader that cuts what was read stops there.
+ */
+static void UwrapLatchEof(io_private *pDev)
+{
+	if( pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream) ){
+		((uwrap_handle *)pDev->pHandle)->bEof = 1;
+	}
+}
+/*
  * Lower a userland stream's end-of-file flag, as every php seek does.
  */
 static void IoPrivateUwrapLowerEof(io_private *pDev)
@@ -8789,6 +8833,61 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 	return iRet;
 }
 /*
+ * php's statbuf_from_array(): the thirteen NAMED fields of the array a wrapper's
+ * url_stat() or stream_stat() answered (the numeric half a wrapper usually merges
+ * in is IGNORED, and a field it omits reads 0).
+ */
+static void UwrapStatRecord(ph7_value *pArr,ph7_int64 *aVal)
+{
+	static const char * const azField[] = {
+		"dev","ino","mode","nlink","uid","gid","rdev","size",
+		"atime","mtime","ctime","blksize","blocks"
+	};
+	int i;
+	for( i = 0 ; i < (int)SX_ARRAYSIZE(azField) ; ++i ){
+		ph7_value *pField = ph7_array_fetch(pArr,azField[i],-1);
+		aVal[i] = pField ? ph7_value_to_int64(pField) : 0;
+	}
+#ifdef __WINNT__
+	/* php's Windows stat record has neither field, so it never reads the
+	 * wrapper's two and reports -1 for both, as on every other stream. */
+	aVal[11] = -1;
+	aVal[12] = -1;
+#endif
+}
+/*
+ * php's stat op for an open userland stream: streamWrapper::stream_stat(), read
+ * the way url_stat() is. Answers 0 with aVal filled, -1 when the wrapper threw or
+ * answered anything but an array (silently), or has no such method (php's
+ * `is not implemented!` warning), and -2 when the handle is not a userland one.
+ * Only plain integers come back, for the same reason as url_stat().
+ */
+static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 *aVal)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	ph7_value sRet;
+	int rc;
+	if( pH == 0 || !IoPrivateIsUwrap(pStream) ){
+		return -2;
+	}
+	if( pH->pObj == 0 ){
+		return -1;
+	}
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_stat",sizeof("stream_stat")-1) == 0 ){
+		UwrapWarn(pH,"%z::stream_stat is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sRet);
+	rc = UwrapCall(pH,"stream_stat",0,0,&sRet);
+	if( rc == 0 && ph7_value_is_array(&sRet) ){
+		UwrapStatRecord(&sRet,aVal);
+	}else{
+		rc = -1;
+	}
+	PH7_MemObjRelease(&sRet);
+	return rc;
+}
+/*
  * php's streamWrapper::url_stat(): the STAT door of a userland wrapper.
  *
  * PHL's stat family went straight to the OS VFS for every path, so a path a script's
@@ -8813,17 +8912,13 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iFlags,
 	ph7_int64 *aVal)
 {
-	static const char * const azField[] = {
-		"dev","ino","mode","nlink","uid","gid","rdev","size",
-		"atime","mtime","ctime","blksize","blocks"
-	};
 	ph7_vm *pVm;
 	uwrap_slot *pSlot;
 	ph7_class_instance *pObj;
 	ph7_class_method *pMeth;
 	ph7_value sUrl,sFlags,sRet;
 	ph7_value *apArg[2];
-	int i,rc,iRet;
+	int rc,iRet;
 	if( pCtx == 0 || zPath == 0 ){
 		return PHL_URLSTAT_NOWRAP;
 	}
@@ -8864,16 +8959,7 @@ PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iF
 		 * no channel of their own. */
 		iRet = rc;
 	}else if( rc == SXRET_OK && ph7_value_is_array(&sRet) ){
-		for( i = 0 ; i < (int)SX_ARRAYSIZE(azField) ; ++i ){
-			ph7_value *pField = ph7_array_fetch(&sRet,azField[i],-1);
-			aVal[i] = pField ? ph7_value_to_int64(pField) : 0;
-		}
-#ifdef __WINNT__
-		/* php's Windows stat record has neither field, so it never reads the
-		 * wrapper's two and reports -1 for both, as on every other stream. */
-		aVal[11] = -1;
-		aVal[12] = -1;
-#endif
+		UwrapStatRecord(&sRet,aVal);
 		iRet = PHL_URLSTAT_OK;
 	}
 	PH7_MemObjRelease(&sUrl);
