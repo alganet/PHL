@@ -4557,6 +4557,22 @@ static sxi32 LazyInitProxy(ph7_vm *pVm,ph7_class_instance *pThis,VmLazyRec *pRec
 	}
 	PH7_MemObjStore(&sRet,&pRec->sInst);   /* the record's own reference */
 	PH7_MemObjRelease(&pRec->sInit);
+	{
+		/* php unsets every slot of the proxy now (a write the factory made to it
+		 * included): from here on each one forwards */
+		VmLazySlot *aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+		sxu32 n;
+		for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+			if( (aSlot[n].pSlot->iState & VM_CLASS_ATTR_LAZY) == 0 ){
+				ph7_value *pVal = PH7_MemObjAt(&pVm->aMemObj,aSlot[n].pSlot->nIdx);
+				if( pVal ){
+					PH7_MemObjRelease(pVal);
+				}
+				aSlot[n].pSlot->iState = aSlot[n].iState;
+				LazyMarkSlot(aSlot[n].pSlot);
+			}
+		}
+	}
 	PH7_MemObjRelease(&sRet);
 	PH7_MemObjRelease(&sThis);
 	return SXRET_OK;

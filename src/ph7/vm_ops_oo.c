@@ -1211,6 +1211,19 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			}
 			if( (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
 			 && pInstr->iP2 != PH7_MEMBER_METHOD
+			 && PH7_ClassInstanceLazyTarget(&(*pVm),pThis) == pThis ){
+				/* A proxy whose factory is RUNNING is no lazy object to php: a write
+				 * lands on its own slot, which shows from then on (and stays if the
+				 * factory fails; a factory that succeeds wipes it). */
+				VmClassAttr *pOwnSlot = VmLazyScopedSlot(&(*pVm),pThis,&sName);
+				if( pOwnSlot && (pOwnSlot->iState & VM_CLASS_ATTR_LAZY)
+				 && (pInstr->iP2 == PH7_MEMBER_WRITE || VmMemberNextIsWrite(pInstr + 1)
+				  || VmMemberFetchForWrite(pInstr)) ){
+					pOwnSlot->iState &= ~(VM_CLASS_ATTR_LAZY|VM_CLASS_ATTR_UNSEEN);
+				}
+			}
+			if( (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
+			 && pInstr->iP2 != PH7_MEMBER_METHOD
 			 && !VmLazyAccessSkips(&(*pVm),pThis,pClass,pInstr,&sName,
 					VmLazyScopedSlot(&(*pVm),pThis,&sName)) ){
 				/* An initialized lazy PROXY holds no property of its own: php forwards
