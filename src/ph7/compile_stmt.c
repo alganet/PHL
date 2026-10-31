@@ -5336,9 +5336,11 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 			return SXERR_ABORT;
 		}
 	}
-	/* Switch namespace and clear the previous imports */
+	/* Switch namespace and clear the previous imports, and with them the names
+	 * declared so far (zend_reset_import_tables cleans seen_symbols too) */
 	SyBlobReset(&pGen->sNamespace);
 	GenStateResetUseImports(&(*pGen),pGen->pVm);
+	GenStateResetSeenSymbols(&(*pGen),pGen->pVm);
 	if( SyBlobLength(&sName) > 0 ){
 		SyBlobAppend(&pGen->sNamespace,SyBlobData(&sName),SyBlobLength(&sName));
 	}
@@ -5362,6 +5364,7 @@ PH7_PRIVATE sxi32 PH7_CompileNamespace(ph7_gen_state *pGen)
 		 * whatever comes after it outside a block is refused by the dispatcher. */
 		SyBlobReset(&pGen->sNamespace);
 		GenStateResetUseImports(&(*pGen),pGen->pVm);
+		GenStateResetSeenSymbols(&(*pGen),pGen->pVm);
 		pGen->bNsNamed = 0;
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -5401,12 +5404,12 @@ PH7_PRIVATE void GenStateResetUseImports(ph7_gen_state *pGen,ph7_vm *pVm)
 	GenStateInitUseImports(&(*pGen),&(*pVm));
 }
 /*
- * The two DECLARED-name tables (classes and functions declared so far in this
- * compile unit). php refuses an import whose name a declaration already took, and
- * the check is per COMPILE UNIT and case-INSENSITIVE — a class declared by a file
- * this one later `require`s is invisible to it, because that file compiles after
- * this one has finished. Both tables key on the FQN, so they survive a namespace
- * switch (which clears only the imports).
+ * The DECLARED-name tables (classes, functions and constants declared so far in
+ * this compile unit). php refuses an import whose name a declaration already took,
+ * and the check is per COMPILE UNIT — a class declared by a file this one later
+ * `require`s is invisible to it, because that file compiles after this one has
+ * finished — and per NAMESPACE: a namespace switch clears them with the imports
+ * (`namespace { class bar {} } namespace { use foo\bar; }` is accepted).
  */
 PH7_PRIVATE void GenStateInitSeenSymbols(ph7_gen_state *pGen,ph7_vm *pVm)
 {

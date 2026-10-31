@@ -1342,8 +1342,8 @@ struct ph7_gen_state
 	SyHash hUseConstImports; /* use const imports: short alias -> FQN */
 	SyHash hSeenClass;       /* FQNs of the classes DECLARED so far in this compile unit */
 	SyHash hSeenFunc;        /* FQNs of the functions DECLARED so far in this compile unit
-	                          * (both: php refuses an import a declaration already took —
-	                          * these outlive a namespace switch, unlike the import tables) */
+	                          * (both: php refuses an import a declaration already took;
+	                          * a namespace switch clears them with the import tables) */
 	SyHash hSeenConst;       /* ...and the `const` declarations, keyed CASE-SENSITIVELY on
 	                          * the FQN as written (see GenStateAddImport) */
 	SyToken *pIn;        /* Current processed token */
