@@ -973,7 +973,21 @@ static sxu32 GenStateByRefBuiltinMask(SyString *pName)
 #define GEN_ARG_LVALUE   0
 #define GEN_ARG_TEMPCALL 1
 #define GEN_ARG_NONE     2
-static int GenStateArgShape(ph7_expr_node *pNode)
+static void GenStateCallBuiltinName(ph7_expr_node *pLeft, SyString *pOut);
+static int GenStateCallIsSpecialized(ph7_gen_state *pGen,ph7_expr_node *pCall,SyString *pName);
+/* A call php compiles to an opcode of its own -- a specialized built-in, or a
+ * first-class callable -- whose result is a temporary, not a call's VAR */
+static int GenStateCallYieldsTemp(ph7_gen_state *pGen,ph7_expr_node *pCall)
+{
+	SyString sName;
+	if( SySetUsed(&pCall->aNodeArgs) == 1
+	 && ((*(ph7_expr_node **)SySetBasePtr(&pCall->aNodeArgs))->iFlags & EXPR_NODE_FCC) ){
+		return 1;
+	}
+	GenStateCallBuiltinName(pCall->pLeft,&sName);
+	return GenStateCallIsSpecialized(pGen,pCall,&sName);
+}
+static int GenStateArgShape(ph7_gen_state *pGen,ph7_expr_node *pNode)
 {
 	if( pNode == 0 ){
 		return GEN_ARG_NONE;
@@ -996,6 +1010,9 @@ static int GenStateArgShape(ph7_expr_node *pNode)
 		      && pNode->pRight->xCode == PH7_CompileVariable )
 			? GEN_ARG_LVALUE : GEN_ARG_NONE;
 	case EXPR_OP_FUNC_CALL:
+		/* ...but `strlen("d")`, `count($a)`, `strlen(...)` are compiled to an
+		 * opcode of their own, whose temporary no reference can be taken of */
+		return GenStateCallYieldsTemp(pGen,pNode) ? GEN_ARG_NONE : GEN_ARG_TEMPCALL;
 	case EXPR_OP_NEW:
 		return GEN_ARG_TEMPCALL;
 	case EXPR_OP_REF:
@@ -1018,7 +1035,7 @@ static int GenStateArgShape(ph7_expr_node *pNode)
  * constant, an operator's result) is "Cannot use temporary expression in write
  * context". A call's or `new`'s result is a variable to php, and so is a property.
  */
-static int GenStateArgIsTempDim(ph7_expr_node *pNode)
+static int GenStateArgIsTempDim(ph7_gen_state *pGen,ph7_expr_node *pNode)
 {
 	if( pNode == 0 || pNode->pOp == 0 || pNode->pOp->iOp != EXPR_OP_SUBSCRIPT
 	 || (pNode->iFlags & EXPR_NODE_SPREAD) != 0 ){
@@ -1030,7 +1047,7 @@ static int GenStateArgIsTempDim(ph7_expr_node *pNode)
 			return 0;
 		}
 	}
-	return GenStateArgShape(pNode) == GEN_ARG_NONE && !PH7_ExprContainsNullsafe(pNode);
+	return GenStateArgShape(pGen,pNode) == GEN_ARG_NONE && !PH7_ExprContainsNullsafe(pNode);
 }
 /*
  * Is this argument a string php's compiler can read -- a quoted literal with nothing
@@ -1621,10 +1638,9 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		 * this engine already words for any other object. */
 		zMsg = (iCtx & PH7_WTC_UNSET) ? "Cannot unset $this" : "Cannot re-assign $this";
 	}else if( pTarget->pOp && pTarget->pOp->iOp == EXPR_OP_FUNC_CALL && (iCtx & PH7_WTC_REFSRC)
-	       && SySetUsed(&pTarget->aNodeArgs) == 1
-	       && ((*(ph7_expr_node **)SySetBasePtr(&pTarget->aNodeArgs))->iFlags & EXPR_NODE_FCC) ){
-		/* `$f = &strlen(...)`: php compiles a first-class callable as a built-in's
-		 * result, which no reference is taken of */
+	       && GenStateCallYieldsTemp(&(*pGen),pTarget) ){
+		/* `$f = &strlen(...)`, `$r =& strlen("x")`: php compiles a first-class
+		 * callable and a specialized built-in to a result no reference is taken of */
 		zMsg = "Cannot use result of built-in function in write context";
 	}else if( pTarget->pOp && pTarget->pOp->iOp == EXPR_OP_FUNC_CALL
 	       && (iCtx & PH7_WTC_REFSRC) == 0 ){
@@ -4836,11 +4852,11 @@ static sxi32 GenStateEmitCallArgs(
 		sxu32 nConstStr = 0;
 		sxu32 nTempDim = 0;
 		for( n = 0 ; n < nArgs ; ++n ){
-			int iShape = GenStateArgShape(apNode[n]);
+			int iShape = GenStateArgShape(pGen,apNode[n]);
 			if( GenStateArgIsConstString(apNode[n]) ){
 				nConstStr |= (1u << n);
 			}
-			if( GenStateArgIsTempDim(apNode[n]) ){
+			if( GenStateArgIsTempDim(pGen,apNode[n]) ){
 				nTempDim |= (1u << n);
 			}
 			if( iShape == GEN_ARG_NONE ){
