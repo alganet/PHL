@@ -2783,10 +2783,16 @@ case PH7_OP_DONE:
 		 * raise a spurious "Return value must be of type X" over the real
 		 * exception. */
 		ph7_value *pRetVal = 0;
+		sxu32 nSavedLine = pVm->nCurLine;
 		if( pInstr->iP1 && pTos >= pStack ){
 			pRetVal = pTos;
+		}else if( sState.pEnforceRetFunc->nEndLine > 0 ){
+			/* Falling off the END of the body has no return to report on: php
+			 * names the closing brace (the implicit return's line) */
+			pVm->nCurLine = sState.pEnforceRetFunc->nEndLine;
 		}
 		rc = VmEnforceReturnType(&(*pVm), sState.pEnforceRetFunc, pRetVal);
+		pVm->nCurLine = nSavedLine;
 		if( rc == PH7_ABORT ) goto Abort;
 		if( rc == PH7_EXCEPTION ){
 			if( pInstr->iP1 && pTos >= pStack ){
