@@ -4736,6 +4736,8 @@ struct ph7_vm
 	SySet aShutdown;            /* Stack of shutdown user callbacks */
 	SySet aTick;                /* register_tick_function() callbacks (VmTickCB), in order */
 	sxu32 nTickCount;           /* php's EG(ticks_count): ticks since the callbacks last ran */
+	sxu32 nFiberSwitchBlock;    /* php's zend_fiber_switch_blocking: tick functions and signal
+	                             * handlers running, during which no fiber may switch */
 	sxu32 nTickNextId;          /* VmTickCB.nId of the next registration */
 	int bFatalNoTrace;          /* the next PH7_VmFatalError prints no stack trace (a startup
 	                             * E_ERROR that php raises from an ini update handler) */

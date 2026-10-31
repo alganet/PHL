@@ -3228,6 +3228,16 @@ PH7_PRIVATE void PH7_VmBindCallbackScope(ph7_vm *pVm, ph7_value *pCallback, ph7_
  * Fiber::suspend($value = null) — static method.
  * Suspends the currently running fiber and passes $value to the caller.
  */
+/*
+ * php blocks every fiber switch while a tick function or a signal handler runs
+ * (zend_fiber_switch_block around ZEND_TICKS and pcntl_signal_dispatch): start(),
+ * resume(), throw() and suspend() all refuse with this.
+ */
+static int VmFiberSwitchBlocked(ph7_context *pCtx)
+{
+	return PH7_VmThrowException(pCtx, "FiberError",
+		"Cannot switch fibers in current execution context");
+}
 PH7_PRIVATE int vm_builtin_Fiber_suspend(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -3246,6 +3256,9 @@ PH7_PRIVATE int vm_builtin_Fiber_suspend(ph7_context *pCtx, int nArg, ph7_value 
 			/* a finally run by the graceful exit tried to park the fiber again */
 			return PH7_VmThrowException(pCtx, "FiberError",
 				"Cannot suspend in a force-closed fiber");
+		}
+		if( pVm->nFiberSwitchBlock > 0 ){
+			return VmFiberSwitchBlocked(pCtx);
 		}
 		if( nArg > 0 ){
 			PH7_MemObjStore(apArg[0], &pFiber->sSuspendValue);
@@ -4351,6 +4364,9 @@ PH7_PRIVATE int vm_builtin_Fiber_start(ph7_context *pCtx, int nArg, ph7_value **
 		return PH7_VmThrowException(pCtx, "FiberError", "Fiber::start() requires $this");
 	}
 	pThis = (ph7_class_instance *)pRecv->x.pOther;
+	if( pVm->nFiberSwitchBlock > 0 ){
+		return VmFiberSwitchBlocked(pCtx);
+	}
 	/* Check if already started (has a __ctx) */
 	pExecCtx = VmFiberExtractCtx(pVm, pRecv);
 	if( pExecCtx != 0 ){
@@ -4514,6 +4530,9 @@ PH7_PRIVATE int vm_builtin_Fiber_resume(ph7_context *pCtx, int nArg, ph7_value *
 		ph7_context_throw_error(pCtx, PH7_CTX_ERR, "Fiber::resume() requires $this");
 		return PH7_OK;
 	}
+	if( pVm->nFiberSwitchBlock > 0 ){
+		return VmFiberSwitchBlocked(pCtx);
+	}
 	pExecCtx = VmFiberExtractCtx(pVm, pRecv);
 	if( pExecCtx == 0 || pExecCtx->iState != PH7_CTX_STATE_SUSPENDED ){
 		/* (a fiber never started has no context yet: it is not suspended either) */
@@ -4569,6 +4588,9 @@ PH7_PRIVATE int vm_builtin_Fiber_throw(ph7_context *pCtx, int nArg, ph7_value **
 	}
 	if( (apArg[0]->iFlags & MEMOBJ_OBJ) == 0 ){
 		return PH7_OK; /* the declared `Throwable $exception` screen already spoke */
+	}
+	if( pVm->nFiberSwitchBlock > 0 ){
+		return VmFiberSwitchBlocked(pCtx);
 	}
 	pExecCtx = VmFiberExtractCtx(pVm, pRecv);
 	if( pExecCtx == 0 || pExecCtx->iState != PH7_CTX_STATE_SUSPENDED ){

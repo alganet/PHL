@@ -447,6 +447,7 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 		return SXRET_OK;
 	}
 	pS->bDraining = 1;
+	pVm->nFiberSwitchBlock++;   /* (php: no fiber switch while handlers run) */
 	PH7_PcntlAsyncPending = 0;
 	/* SNAPSHOT the tail. php detaches the whole queue before it runs anything
 	 * (`PCNTL_G(head) = NULL`) precisely so that a handler which raises the
@@ -505,6 +506,7 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 		rc = SXRET_OK;
 	}
 	pS->bDraining = 0;
+	pVm->nFiberSwitchBlock--;
 	/* A delivery that landed DURING the drain is past the snapshot and raised
 	 * the flag from the C handler itself, so it needs nothing from here. */
 	return rcUnwind;

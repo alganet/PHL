@@ -3361,7 +3361,9 @@ case PH7_OP_TICKS:
 	if( ++pVm->nTickCount >= (sxu32)pInstr->iP1 ){
 		pVm->nTickCount = 0;
 		if( SySetUsed(&pVm->aTick) > 0 ){
+			pVm->nFiberSwitchBlock++;
 			rc = PH7_VmRunTicks(&(*pVm));
+			pVm->nFiberSwitchBlock--;
 			if( rc == SXERR_ABORT ){
 				goto Abort;
 			}
