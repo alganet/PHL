@@ -2398,6 +2398,16 @@ static sxi32 GenStateResolveNamespaceLiteral(ph7_gen_state *pGen)
 					PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,2,0,0);
 					return SXRET_OK;
 				}
+				if( pGen->bHaltSeen && sPath.nByte == sizeof("__COMPILER_HALT_OFFSET__")-1
+				 && SyStrnicmp(sPath.zString,"__COMPILER_HALT_OFFSET__",sizeof("__COMPILER_HALT_OFFSET__")-1) == 0 ){
+					/* `\__COMPILER_HALT_OFFSET__` is the same compile-time value the
+					 * bare name folds to (PH7_CompileLiteral) */
+					if( GenStateIntLiteralSlot(pGen,(sxi64)pGen->nHaltOffset,&nIdx) != SXRET_OK ){
+						return SXERR_ABORT;
+					}
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
+					return SXRET_OK;
+				}
 			}
 			/* Install in the literal table */
 			if( SXRET_OK != GenStateFindLiteral(&(*pGen),&sPath,&nIdx) ){
