@@ -5125,6 +5125,9 @@ struct ph7_vm
 	ph7_value **apBindArgv;    /* ...the same actuals as a pointer vector, for a frame bound
 	                            * from one (a generator's or a fiber's): read instead of
 	                            * pBindArgs, which is 0 then */
+	const SyString *aBindName; /* ...and, for a call naming a parameter, a name per entry of
+	                            * apBindArgv (empty for a positional one): the vector is the
+	                            * whole frame then, slots and all */
 	ph7_hashmap *pBindVariadic;/* ...and a variadic tail collected so far: the actuals at and
 	                            * past the variadic formal that nBindAt passed are in it, no
 	                            * longer on the stack (0 when they still are) */

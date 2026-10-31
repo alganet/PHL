@@ -1530,6 +1530,22 @@ static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
 			pNode = pVm->pBindVariadic->pFirst;
 		}
 	}
+	if( pVm->aBindName && pVm->apBindArgv ){
+		for( i = 0 ; i < pVm->nBindArgs ; i++ ){
+			if( pVm->apBindArgv[i] == 0 ){
+				continue;
+			}
+			if( pVm->aBindName[i].nByte > 0 ){
+				ph7_value sKey;
+				PH7_MemObjInitFromString(pVm,&sKey,&pVm->aBindName[i]);
+				ph7_array_add_elem(pOut,&sKey,pVm->apBindArgv[i]);
+				PH7_MemObjRelease(&sKey);
+			}else{
+				ph7_array_add_elem(pOut,0,pVm->apBindArgv[i]);
+			}
+		}
+		return 1;
+	}
 	for( i = 0 ; i < pVm->nBindArgs ; i++ ){
 		ph7_value *pVal = pVm->apBindArgv ? pVm->apBindArgv[i] : &pVm->pBindArgs[i];
 		if( i < pVm->nBindAt && i < nFixed && i < nSlot ){

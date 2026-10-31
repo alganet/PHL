@@ -4074,6 +4074,7 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	ph7_value *pSavedArgs = pVm->pBindArgs;
 	ph7_value **apSavedArgv = pVm->apBindArgv;
 	ph7_hashmap *pSavedVariadic = pVm->pBindVariadic;
+	const SyString *aSavedName = pVm->aBindName;
 	sxu32 nSavedArgs = pVm->nBindArgs, nSavedAt = pVm->nBindAt;
 	void *pSavedFrame = pVm->pBindFrame;
 	int bNamed = 0, k;
@@ -4090,6 +4091,7 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	pVm->pBindArgs = 0;
 	pVm->apBindArgv = (nArg > 0 && !bNamed) ? apArg : 0;
 	pVm->pBindVariadic = 0;
+	pVm->aBindName = 0;
 	pVm->nBindArgs = (sxu32)nArg;
 	pVm->nBindAt = 0;
 	pVm->pBindFrame = pVm->apBindArgv ? (void *)pFrame : 0;
@@ -4098,6 +4100,7 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 	pVm->pBindArgs = pSavedArgs;
 	pVm->apBindArgv = apSavedArgv;
 	pVm->pBindVariadic = pSavedVariadic;
+	pVm->aBindName = aSavedName;
 	pVm->nBindArgs = nSavedArgs;
 	pVm->nBindAt = nSavedAt;
 	pVm->pBindFrame = pSavedFrame;

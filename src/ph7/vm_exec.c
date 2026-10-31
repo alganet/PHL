@@ -2298,12 +2298,26 @@ static int VmSprintfFolds(const VmInstr *pInstr,const ph7_value *pArg,int nCallA
  * may CALL something that evaluates defaults of its own.
  */
 typedef struct VmDefaultScope VmDefaultScope;
-struct VmDefaultScope { ph7_class *pClass; void *pFrame; };
+struct VmDefaultScope {
+	ph7_class *pClass; void *pFrame;
+	/* A default runs while the arguments bind, and a call it makes (`= new P`)
+	 * publishes -- then clears -- its own binding: the one a later argument's
+	 * trace reads is put back (see VmBindingFrameArgs) */
+	ph7_value *pBindArgs; ph7_value **apBindArgv; const SyString *aBindName;
+	ph7_hashmap *pBindVariadic; sxu32 nBindArgs, nBindAt; void *pBindFrame;
+};
 static void VmDefaultScopeEnter(ph7_vm *pVm,VmFrame *pFrame,ph7_vm_func *pVmFunc,
 	ph7_class *pSelf,VmDefaultScope *pSave)
 {
 	pSave->pClass = pVm->pConstEvalClass;
 	pSave->pFrame = pVm->pConstEvalFrame;
+	pSave->pBindArgs = pVm->pBindArgs;
+	pSave->apBindArgv = pVm->apBindArgv;
+	pSave->aBindName = pVm->aBindName;
+	pSave->pBindVariadic = pVm->pBindVariadic;
+	pSave->nBindArgs = pVm->nBindArgs;
+	pSave->nBindAt = pVm->nBindAt;
+	pSave->pBindFrame = pVm->pBindFrame;
 	if( pVmFunc && (pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) && pVmFunc->pUserData ){
 		pVm->pConstEvalClass = PH7_VmMemberOwnerClass((ph7_class *)pVmFunc->pUserData,
 			pSelf ? pSelf : (ph7_class *)pVmFunc->pUserData);
@@ -2314,6 +2328,13 @@ static void VmDefaultScopeLeave(ph7_vm *pVm,VmDefaultScope *pSave)
 {
 	pVm->pConstEvalClass = pSave->pClass;
 	pVm->pConstEvalFrame = pSave->pFrame;
+	pVm->pBindArgs = pSave->pBindArgs;
+	pVm->apBindArgv = pSave->apBindArgv;
+	pVm->aBindName = pSave->aBindName;
+	pVm->pBindVariadic = pSave->pBindVariadic;
+	pVm->nBindArgs = pSave->nBindArgs;
+	pVm->nBindAt = pSave->nBindAt;
+	pVm->pBindFrame = pSave->pBindFrame;
 }
 static sxi32 VmByteCodeExecBody(
 	ph7_vm *pVm,         /* Target VM */
@@ -8687,6 +8708,7 @@ CalleeByName:
 		pVm->pBindFrame = (void *)pFrame;
 		pVm->apBindArgv = 0;
 		pVm->pBindVariadic = 0;
+		pVm->aBindName = 0;
 		if( pThis && ((pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) || bClosureThis) ){
 			/* Install the '$this' variable (a method call, or a bound plain closure — Increment 2). */
 			static const SyString sThis = { "this" , sizeof("this") - 1 };
@@ -8725,7 +8747,7 @@ CalleeByName:
 		VmCallArgMap *pCallMap3 = pEffCallMap;
 		if( pCallMap3 && pCallMap3->bHasNamed ){
 			/* (named arguments sit on the stack in written order, not php's
-			 * parameter order: a trace keeps the frame's own answer) */
+			 * parameter order: the named path below publishes its own) */
 			pVm->pBindFrame = 0;
 			pVm->pBindArgs = 0;
 		}
@@ -8759,6 +8781,10 @@ CalleeByName:
 			sxu32 nNonVariadic;
 			sxi32 *aSlot;
 			sxu8  *aUsed;
+			ph7_value **apBindVec; /* the actuals in php's frame order, for a trace */
+			SyString *aBindVecName;
+			ph7_value sUnpassed;   /* (what such a trace lists for a hole not passed) */
+			sxu32 nVecOff;
 			sxu32 i;
 			/* Find variadic parameter index */
 			for( i = 0; i < nFormal; i++ ){
@@ -8769,13 +8795,18 @@ CalleeByName:
 			}
 			nNonVariadic = iVariadicIdx >= 0 ? (sxu32)iVariadicIdx : nFormal;
 			/* Allocate mapping arrays */
-			aSlot = (sxi32 *)SyMemBackendAlloc(&pVm->sAllocator,
-				nActual * sizeof(sxi32) + nNonVariadic * sizeof(sxu8));
+			nVecOff = (sxu32)(nActual * sizeof(sxi32) + nNonVariadic * sizeof(sxu8));
+			nVecOff = (nVecOff + 15) & ~(sxu32)15;
+			aSlot = (sxi32 *)SyMemBackendAlloc(&pVm->sAllocator,nVecOff
+				+ (nActual + nNonVariadic) * (sizeof(ph7_value *) + sizeof(SyString)));
 			if( aSlot == 0 ){
 				VmErrorFormat(&(*pVm),PH7_CTX_ERR,"Out of memory during named argument resolution");
 				goto Abort;
 			}
 			aUsed = (sxu8 *)&aSlot[nActual];
+			apBindVec = (ph7_value **)&((char *)aSlot)[nVecOff];
+			aBindVecName = (SyString *)&apBindVec[nActual + nNonVariadic];
+			PH7_MemObjInit(&(*pVm),&sUnpassed);
 			/* Resolve named arguments to formal parameters. php raises every error
 			 * this can throw at the CALL SITE, before the callee is entered, so its
 			 * trace has no frame for the function being called; the frame is already
@@ -8872,6 +8903,81 @@ CalleeByName:
 						pFrameStack = 0;
 						rc = PH7_EXCEPTION;
 						goto SkipFuncBody;
+					}
+				}
+			}
+			{
+				/* php fills every hole below the highest formal a name binds before
+				 * it checks any argument (zend_handle_undef_args): a default is
+				 * evaluated there -- `new` and all -- and a hole with none is refused
+				 * `not passed` ahead of an earlier argument's TypeError. The loop
+				 * below installs the defaults evaluated here (aUsed 2) in order.
+				 * The frame php then holds -- formals in order up to the highest
+				 * bound, then the variadic's positional and named extras -- is what
+				 * a trace taken while they bind lists (VmBindingFrameArgs). */
+				sxu32 nVec = 0;
+				for( n = 0; n < nMaxFilled && n < nNonVariadic; n++ ){
+					apBindVec[nVec] = &sUnpassed;
+					for( i = 0; i < nActual; i++ ){
+						if( aSlot[i] == (sxi32)n ){
+							apBindVec[nVec] = &pArg[i];
+							break;
+						}
+					}
+					SyStringInitFromBuf(&aBindVecName[nVec],0,0);
+					nVec++;
+				}
+				for( i = 0; i < nActual; i++ ){
+					if( aSlot[i] < 0 && (i >= pCallMap3->nTotal || pCallMap3->aNames[i].nByte == 0) ){
+						apBindVec[nVec] = &pArg[i];
+						SyStringInitFromBuf(&aBindVecName[nVec],0,0);
+						nVec++;
+					}
+				}
+				for( i = 0; i < nActual && i < pCallMap3->nTotal; i++ ){
+					if( aSlot[i] < 0 && pCallMap3->aNames[i].nByte > 0 ){
+						apBindVec[nVec] = &pArg[i];
+						aBindVecName[nVec] = pCallMap3->aNames[i];
+						nVec++;
+					}
+				}
+				pVm->pBindArgs = 0;
+				pVm->apBindArgv = apBindVec;
+				pVm->aBindName = aBindVecName;
+				pVm->pBindVariadic = 0;
+				pVm->nBindArgs = nVec;
+				pVm->nBindAt = 0;
+				pVm->pBindFrame = (void *)pFrame;
+				for( n = 0; n < nMaxFilled && n < nNonVariadic; n++ ){
+					if( aUsed[n] ){
+						continue;
+					}
+					if( n < nReqNamed ){
+						rc = VmThrowArgNotPassed(&(*pVm),pSelfHint,&pVmFunc->sName,pVmFunc,n+1,&aFormalArg[n].sName);
+						SyMemBackendFree(&pVm->sAllocator, aSlot);
+						for( i = 0; i < nActual; i++ ){
+							PH7_MemObjRelease(&pArg[i]);
+						}
+						if( rc == PH7_ABORT ){
+							goto Abort;
+						}
+						PH7_MemObjRelease(pTos);
+						pTos = &pTos[-nCallArgs];
+						pFrameStack = 0;
+						rc = PH7_EXCEPTION;
+						goto SkipFuncBody;
+					}
+					if( SySetUsed(&aFormalArg[n].aByteCode) > 0 ){
+						pObj = VmExtractMemObj(&(*pVm),&aFormalArg[n].sName,FALSE,TRUE);
+						if( pObj ){
+							VmDefaultScope sDefScope;
+							VmDefaultScopeEnter(&(*pVm),pFrame,pVmFunc,pSelf,&sDefScope);
+							rc = VmLocalExec(&(*pVm),&aFormalArg[n].aByteCode,pObj,FALSE);
+							VmDefaultScopeLeave(&(*pVm),&sDefScope);
+							if( rc == PH7_ABORT ) goto Abort;
+							apBindVec[n] = pObj;
+							aUsed[n] = 2;
+						}
 					}
 				}
 			}
@@ -9032,11 +9138,13 @@ CalleeByName:
 					}else if( SySetUsed(&aFormalArg[n].aByteCode) > 0 ){
 						pObj = VmExtractMemObj(&(*pVm),&aFormalArg[n].sName,FALSE,TRUE);
 						if( pObj ){
-							VmDefaultScope sDefScope;
-							VmDefaultScopeEnter(&(*pVm),pFrame,pVmFunc,pSelf,&sDefScope);
-							rc = VmLocalExec(&(*pVm),&aFormalArg[n].aByteCode,pObj,FALSE);
-							VmDefaultScopeLeave(&(*pVm),&sDefScope);
-							if( rc == PH7_ABORT ) goto Abort;
+							if( n >= nMaxFilled || aUsed[n] != 2 ){
+								VmDefaultScope sDefScope;
+								VmDefaultScopeEnter(&(*pVm),pFrame,pVmFunc,pSelf,&sDefScope);
+								rc = VmLocalExec(&(*pVm),&aFormalArg[n].aByteCode,pObj,FALSE);
+								VmDefaultScopeLeave(&(*pVm),&sDefScope);
+								if( rc == PH7_ABORT ) goto Abort;
+							}
 							sArg.nIdx = pObj->nIdx;
 							sArg.pUserData = 0;
 							SySetPut(&pFrame->sArg,(const void *)&sArg);
@@ -9219,6 +9327,9 @@ CalleeByName:
 				}
 			}
 			/* Release all stack arguments */
+			pVm->pBindFrame = 0;
+			pVm->apBindArgv = 0;
+			pVm->aBindName = 0;
 			for( i = 0; i < nActual; i++ ){
 				PH7_MemObjRelease(&pArg[i]);
 			}
@@ -9653,6 +9764,8 @@ SkipFuncBody:
 		pVm->pBindArgs = 0;
 		pVm->nBindArgs = 0;
 		pVm->pBindVariadic = 0;
+		pVm->apBindArgv = 0;
+		pVm->aBindName = 0;
 		if( pSelf ){
 			/* Push class name */
 			SySetPut(&pVm->aSelf,(const void *)&pSelf);
