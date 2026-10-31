@@ -52,6 +52,7 @@ static void StreamSeekRefused(io_private *pDev);
 static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
 static int IoPrivateReadBuffered(io_private *pDev);
 static void IoPrivateUwrapLowerEof(io_private *pDev);
+static int IoPrivateUwrapNoSeek(io_private *pDev);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -80,7 +81,8 @@ static void StreamSeedPosition(io_private *pDev)
 static void StreamSeekLanded(io_private *pDev,ph7_int64 iOfft,int whence)
 {
 	pDev->bPosSeeded = 1;
-	if( whence == 0 /* SEEK_SET */ ){
+	if( whence == 0 /* SEEK_SET */ && !IoPrivateIsUwrap(pDev->pStream) ){
+		/* (a userland wrapper says where it landed: UwrapSeek) */
 		pDev->iPos = iOfft;
 	}else if( pDev->pStream && pDev->pStream->xTell ){
 		pDev->iPos = pDev->pStream->xTell(pDev->pHandle);
@@ -111,15 +113,22 @@ static void StreamSeekRefused(io_private *pDev)
 static void StreamSeekBackForWrite(io_private *pDev)
 {
 	sxu32 nAhead = StreamAheadBytes(pDev);
-	if( nAhead > 0 && IoPrivateReadBuffered(pDev) && pDev->pStream->xSeek ){
+	if( nAhead > 0 && IoPrivateReadBuffered(pDev) ){
 		/* A userland wrapper is told the logical position itself, as an
 		 * ABSOLUTE seek: a relative one would be the wrapper's to interpret,
-		 * and a step back over bytes it never knew were held back. */
+		 * and a step back over bytes it never knew were held back. One that
+		 * cannot seek keeps its buffer, and the write lands where it is. */
 		ph7_int64 iHere = PH7_StreamLogicalTell(pDev);
-		pDev->pStream->xSeek(pDev->pHandle,iHere,0/*SEEK_SET*/);
+		if( IoPrivateUwrapNoSeek(pDev) ){
+			return;
+		}
 		ResetIOPrivate(pDev);
-		pDev->bPosSeeded = 1;
-		pDev->iPos = iHere;
+		if( pDev->pStream->xSeek(pDev->pHandle,iHere,0/*SEEK_SET*/) == PH7_OK ){
+			StreamSeekLanded(pDev,iHere,0/*SEEK_SET*/);
+		}else{
+			pDev->bPosSeeded = 1;
+			pDev->iPos = iHere;
+		}
 		return;
 	}
 	if( nAhead > 0 && pDev->pStream && pDev->pStream->xSeek ){
@@ -605,6 +614,29 @@ PH7_PRIVATE int PH7_builtin_fseek(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_OK;
 		}
 	}
+	if( IoPrivateUwrapNoSeek(pDev) ){
+		/* An unseekable wrapper: php emulates a FORWARD relative seek by
+		 * reading the bytes and dropping them, and refuses anything else. */
+		if( whence == 1 /* SEEK_CUR */ && iOfft >= 0 ){
+			char zSkip[1024];
+			while( iOfft > 0 ){
+				ph7_int64 nGot = PH7_StreamRead(pDev,zSkip,
+					iOfft < (ph7_int64)sizeof(zSkip) ? iOfft : (ph7_int64)sizeof(zSkip));
+				if( nGot <= 0 ){
+					ph7_result_int(pCtx,-1);
+					return PH7_OK;
+				}
+				iOfft -= nGot;
+			}
+			pDev->bEof = 0;
+			IoPrivateUwrapLowerEof(pDev);
+			ph7_result_int(pCtx,0);
+			return PH7_OK;
+		}
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Stream does not support seeking");
+		ph7_result_int(pCtx,-1);
+		return PH7_OK;
+	}
 	if( whence == 1 /* SEEK_CUR */ ){
 		/* A relative seek is resolved against the position the STREAM LAYER
 		 * holds and handed to the device as an absolute one -- php's own
@@ -672,8 +704,10 @@ PH7_PRIVATE int PH7_builtin_ftell(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * less the unconsumed remainder — ftell() after fgets("abcdefghij\nrest")
 	 * is php's 11, not the 15 the device already read. */
 	iOfft = PH7_StreamLogicalTell(pDev);
-	if( iOfft < 0 ){
-		/* The device does not know where it is -- php's answer for a stream
+	if( iOfft == -1 || (iOfft < 0 && !IoPrivateIsUwrap(pDev->pStream)) ){
+		/* (php's ftell() is false for -1 alone: a userland wrapper's stream_tell()
+		 * may have answered any other negative, and that is the position.)
+		 * The device does not know where it is -- php's answer for a stream
 		 * whose last seek FAILED (PDO's blob handle refuses one past its own
 		 * end and leaves the position unknown until a seek succeeds). */
 		ph7_result_bool(pCtx,0);
@@ -8048,6 +8082,8 @@ struct uwrap_handle
 	int bEof;
 	int bInclude;             /* opened by include/require: its methods run at that line */
 	int bWritten;             /* a write took bytes since the last flush (php's WAS_WRITTEN) */
+	int bNoSeek;              /* the class has no stream_seek(): php's NO_SEEK, for good */
+	ph7_int64 iTold;          /* what stream_tell() answered after the last seek */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
 /*
@@ -8387,14 +8423,31 @@ static int UwrapSync(void *pHandle)
 	PH7_MemObjRelease(&sRet);
 	return rc;
 }
+/*
+ * php's seek op for a userland stream. The position is not the stream layer's to
+ * compute: after a stream_seek() that answers truthy, php asks stream_tell() and
+ * takes an INT answer as the new position -- anything else fails the seek, and a
+ * class without the method is a warning. A class with no stream_seek() at all is
+ * marked unseekable for the rest of the stream's life, silently; the caller
+ * reports "Stream does not support seeking". UwrapTell answers what the last
+ * seek learned, and the wrapper is never asked otherwise: php's ftell() reads its
+ * own counter, which starts at 0.
+ */
 static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 {
 	uwrap_handle *pH = (uwrap_handle *)pHandle;
 	ph7_value sOfft,sWhence,sRet;
 	ph7_value *apArg[2];
 	int rc;
-	if( pH == 0 ){
+	if( pH == 0 || pH->pObj == 0 ){
 		return -1;
+	}
+	if( pH->bNoSeek ){
+		return SXERR_NOTIMPLEMENTED;
+	}
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_seek",sizeof("stream_seek")-1) == 0 ){
+		pH->bNoSeek = 1;
+		return SXERR_NOTIMPLEMENTED;
 	}
 	PH7_MemObjInit(pH->pVm,&sOfft);
 	PH7_MemObjInit(pH->pVm,&sWhence);
@@ -8411,24 +8464,38 @@ static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 	PH7_MemObjRelease(&sOfft);
 	PH7_MemObjRelease(&sWhence);
 	PH7_MemObjRelease(&sRet);
+	if( rc != PH7_OK ){
+		return rc;
+	}
+	/* now determine where we are */
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_tell",sizeof("stream_tell")-1) == 0 ){
+		UwrapWarn(pH,"%z::stream_tell is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sRet);
+	rc = UwrapCall(pH,"stream_tell",0,0,&sRet);
+	if( rc == 0 && (sRet.iFlags & MEMOBJ_INT) ){
+		pH->iTold = ph7_value_to_int64(&sRet);
+		rc = PH7_OK;
+	}else{
+		rc = -1;
+	}
+	PH7_MemObjRelease(&sRet);
 	return rc;
 }
 static ph7_int64 UwrapTell(void *pHandle)
 {
 	uwrap_handle *pH = (uwrap_handle *)pHandle;
-	ph7_value sRet;
-	ph7_int64 n;
-	if( pH == 0 ){
-		return -1;
-	}
-	PH7_MemObjInit(pH->pVm,&sRet);
-	if( UwrapCall(pH,"stream_tell",0,0,&sRet) != 0 ){
-		PH7_MemObjRelease(&sRet);
-		return -1;
-	}
-	n = ph7_value_to_int64(&sRet);
-	PH7_MemObjRelease(&sRet);
-	return n;
+	return pH ? pH->iTold : -1;
+}
+/*
+ * Whether a userland stream is unseekable for good (its class has no
+ * stream_seek()): php then emulates a forward relative seek by reading.
+ */
+static int IoPrivateUwrapNoSeek(io_private *pDev)
+{
+	return pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream)
+		&& ((uwrap_handle *)pDev->pHandle)->bNoSeek;
 }
 static void UwrapClose(void *pHandle)
 {
@@ -8471,6 +8538,8 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
 	pH->bWritten = 0;
+	pH->bNoSeek = 0;
+	pH->iTold = 0;
 	pH->bInclude = pVm->bUwrapInclude;
 	pVm->bUwrapInclude = 0;
 	pH->pObj = PH7_NewClassInstance(pVm,pClass);
@@ -8558,6 +8627,11 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		PH7_ClassInstanceUnref(pH->pObj);
 		SyMemBackendFree(&pVm->sAllocator,pH);
 		return -1;
+	}
+	if( iMode & PH7_IO_OPEN_APPEND ){
+		/* php revises its idea of where an APPEND stream starts by asking the
+		 * wrapper: stream_seek(0, SEEK_CUR), then stream_tell(). */
+		(void)UwrapSeek(pH,0,1/*SEEK_CUR*/);
 	}
 	*ppHandle = (void *)pH;
 	return PH7_OK;
@@ -8856,6 +8930,8 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
 	pH->bWritten = 0;
+	pH->bNoSeek = 0;
+	pH->iTold = 0;
 	pH->bInclude = 0;
 	pH->pObj = UwrapNewInstance(pVm,pSlot,pVm->pOpenCtx);
 	if( pH->pObj == 0 ){
