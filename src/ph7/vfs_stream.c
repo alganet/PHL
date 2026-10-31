@@ -3452,10 +3452,11 @@ PH7_PRIVATE int PH7_VfsAppendFile(ph7_context *pCtx,const char *zFile,const void
 		VfsThrowOpenWarning(pCtx,zFile);
 		return -1;
 	}
-	/* php opens for WRITING only here ("ab"), and nothing reads back through the
-	 * handle -- which is also the mode string a userland wrapper is handed. */
+	/* php opens for WRITING only here, with its plain "a" -- not "ab": the text
+	 * flag only spells the mode, which is what a userland wrapper is handed (php
+	 * opens every plain file binary anyway). Nothing reads back through it. */
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,
-		PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND,FALSE,0,FALSE,0,ph7_function_name(pCtx));
+		PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND|PH7_IO_OPEN_TEXT,FALSE,0,FALSE,0,ph7_function_name(pCtx));
 	if( pHandle == 0 ){
 		VfsThrowOpenWarning(pCtx,zFile);
 		return -1;
