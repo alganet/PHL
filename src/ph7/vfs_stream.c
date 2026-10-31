@@ -50,6 +50,8 @@ static void StreamSeedPosition(io_private *pDev);
 static void StreamSeekLanded(io_private *pDev,ph7_int64 iOfft,int whence);
 static void StreamSeekRefused(io_private *pDev);
 static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
+static int IoPrivateReadBuffered(io_private *pDev);
+static void IoPrivateUwrapLowerEof(io_private *pDev);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -109,6 +111,17 @@ static void StreamSeekRefused(io_private *pDev)
 static void StreamSeekBackForWrite(io_private *pDev)
 {
 	sxu32 nAhead = StreamAheadBytes(pDev);
+	if( nAhead > 0 && IoPrivateReadBuffered(pDev) && pDev->pStream->xSeek ){
+		/* A userland wrapper is told the logical position itself, as an
+		 * ABSOLUTE seek: a relative one would be the wrapper's to interpret,
+		 * and a step back over bytes it never knew were held back. */
+		ph7_int64 iHere = PH7_StreamLogicalTell(pDev);
+		pDev->pStream->xSeek(pDev->pHandle,iHere,0/*SEEK_SET*/);
+		ResetIOPrivate(pDev);
+		pDev->bPosSeeded = 1;
+		pDev->iPos = iHere;
+		return;
+	}
 	if( nAhead > 0 && pDev->pStream && pDev->pStream->xSeek ){
 		pDev->pStream->xSeek(pDev->pHandle,-(ph7_int64)nAhead,1/*SEEK_CUR*/);
 		ResetIOPrivate(pDev);
@@ -176,6 +189,7 @@ PH7_PRIVATE int PH7_StreamSeekWrapped(io_private *pDev,ph7_int64 iOfft,int whenc
 		StreamSeekLanded(pDev,iOfft,whence);
 		SyBlobReset(&pDev->sBuffer);
 		pDev->nOfft = 0;
+		pDev->nRdWritePos = 0;
 		SyBlobReset(&pDev->sFilt);
 		pDev->nFiltOfft = 0;
 		pDev->bFiltDone = 0;
@@ -572,6 +586,25 @@ PH7_PRIVATE int PH7_builtin_fseek(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_int(pCtx,rc == PH7_OK ? 0 : - 1);
 		return PH7_OK;
 	}
+	if( IoPrivateReadBuffered(pDev) && (whence == 0 || whence == 1) ){
+		/* php serves a FORWARD seek that lands inside what its read buffer holds
+		 * by moving along the buffer: the wrapper's stream_seek() is never
+		 * called, and the end flag comes down as for any seek. */
+		ph7_int64 iHere = PH7_StreamLogicalTell(pDev);
+		ph7_int64 nAhead = (ph7_int64)SyBlobLength(&pDev->sBuffer) - (ph7_int64)pDev->nOfft;
+		ph7_int64 nMove = whence == 1 ? iOfft : iOfft - iHere;
+		if( iHere >= 0 && nMove > 0 && nMove <= nAhead ){
+			pDev->nOfft += (sxu32)nMove;
+			if( pDev->nOfft >= SyBlobLength(&pDev->sBuffer) ){
+				SyBlobReset(&pDev->sBuffer);
+				pDev->nOfft = 0;
+			}
+			pDev->bEof = 0;
+			IoPrivateUwrapLowerEof(pDev);
+			ph7_result_int(pCtx,0);
+			return PH7_OK;
+		}
+	}
 	if( whence == 1 /* SEEK_CUR */ ){
 		/* A relative seek is resolved against the position the STREAM LAYER
 		 * holds and handed to the device as an absolute one -- php's own
@@ -797,6 +830,7 @@ PH7_PRIVATE int PH7_builtin_fsync(ph7_context *pCtx,int nArg,ph7_value **apArg)
  */
 static int IoPrivateUwrapEof(io_private *pDev,int *pAnswer);
 static int IoPrivateUwrapAtLatchedEof(io_private *pDev);
+static int UwrapStreamAtEof(const ph7_io_stream *pStream,void *pHandle);
 static int StreamEofCommon(io_private *pDev,int bLive)
 {
 	int bEof;
@@ -1121,6 +1155,58 @@ PH7_PRIVATE int PH7_VfsRawReadFailed(ph7_context *pCtx,const ph7_io_stream *pStr
 	}
 	return 1;
 }
+/*
+ * php reads a userland stream through its READ BUFFER, and the wrapper sees it:
+ * stream_read() is asked for what one fill of that buffer wants, never for what
+ * the script asked -- `fread($f, 10)`, fgetc() and fgets($f, 5) all cost the
+ * wrapper one read of 8192 and leave the rest buffered. (The zip member stream
+ * is buffered too, with rules of its own: IoPrivateDeviceEndsShort.)
+ */
+static int IoPrivateReadBuffered(io_private *pDev)
+{
+	return pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream);
+}
+/*
+ * One fill of php's read buffer (_php_stream_fill_read_buffer), appended to
+ * sBuffer. What it asks for is the buffer's free space, which php keeps as a
+ * length and a write position: a fill compacts the buffer -- down to the nHeld
+ * bytes php still holds unread -- when less than a chunk is free, and grows it
+ * by a chunk when that is still not enough. fread() and the line reader fill
+ * only once php's buffer is empty, so the ask is one chunk on a fresh buffer
+ * (and the whole length again once stream_set_chunk_size() has shrunk the chunk
+ * below it); stream_get_line() fills while it holds a window, and grows it.
+ */
+static ph7_int64 IoPrivateBufferFill(io_private *pDev,sxu32 nHeld)
+{
+	char zStack[8192];
+	char *zFill = zStack;
+	sxu32 nChunk = pDev->nChunk > 0 ? pDev->nChunk : 8192;
+	ph7_int64 nAsk,n;
+	if( pDev->nRdBufLen < pDev->nRdWritePos || pDev->nRdBufLen - pDev->nRdWritePos < nChunk ){
+		pDev->nRdWritePos = nHeld;
+	}
+	if( pDev->nRdBufLen - pDev->nRdWritePos < nChunk ){
+		pDev->nRdBufLen += nChunk;
+	}
+	nAsk = (ph7_int64)(pDev->nRdBufLen - pDev->nRdWritePos);
+	if( nAsk > (ph7_int64)sizeof(zStack) ){
+		zFill = (char *)SyMemBackendAlloc(pDev->sBuffer.pAllocator,(sxu32)nAsk);
+		if( zFill == 0 ){
+			return -1;
+		}
+	}
+	n = IoPrivateDeviceRead(pDev,zFill,nAsk);
+	if( n > 0 ){
+		pDev->nRdWritePos += (sxu32)n;
+		if( SyBlobAppend(&pDev->sBuffer,zFill,(sxu32)n) != SXRET_OK ){
+			n = -1;
+		}
+	}
+	if( zFill != zStack ){
+		SyMemBackendFree(pDev->sBuffer.pAllocator,zFill);
+	}
+	return n;
+}
 PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
 	char *zBuf = (char *)pBuf;
@@ -1176,6 +1262,31 @@ PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		}
 		SyMemcpy(zFill,zBuf,(sxu32)nRead);
 		return n + nRead;
+	}
+	if( IoPrivateReadBuffered(pDev) ){
+		/* What the buffer held is taken above; php then fills it ONCE and
+		 * answers with what that brought, however much more was asked. */
+		ph7_int64 nGot;
+		if( n < 0 ){
+			n = 0;
+		}
+		nGot = IoPrivateBufferFill(pDev,0);
+		if( nGot < 1 ){
+			if( nGot == 0 ){
+				pDev->bEof = 1;
+			}
+			return n > 0 ? n : nGot;
+		}
+		if( nGot > nLen ){
+			nGot = nLen;
+		}
+		SyMemcpy(SyBlobDataAt(&pDev->sBuffer,pDev->nOfft),zBuf,(sxu32)nGot);
+		pDev->nOfft += (sxu32)nGot;
+		if( pDev->nOfft >= SyBlobLength(&pDev->sBuffer) ){
+			SyBlobReset(&pDev->sBuffer);
+			pDev->nOfft = 0;
+		}
+		return n + nGot;
 	}
 	/* Read without buffering */
 	nRead = IoPrivateDeviceRead(pDev,zBuf,nLen);
@@ -1330,7 +1441,17 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 			n = 0;
 			break;
 		}
-		{
+		if( IoPrivateReadBuffered(pDev) ){
+			/* The fill asks what php's buffer has room for, whatever the line's
+			 * length limit; it lands in sBuffer itself. */
+			n = IoPrivateBufferFill(pDev,0);
+			if( n == 0 ){
+				pDev->bEof = 1;
+			}
+			if( n < 1 ){
+				break;
+			}
+		}else{
 			/* php fills its read buffer one CHUNK at a time, and
 			 * stream_set_chunk_size() is how a script asks for a smaller one. */
 			ph7_int64 nAsk = (ph7_int64)sizeof(zBuf);
@@ -1352,8 +1473,10 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 			/* EOF or IO error */
 			break;
 		}
-		/* Append the data just read */
-		SyBlobAppend(&pDev->sBuffer,zBuf,(sxu32)n);
+		if( !IoPrivateReadBuffered(pDev) ){
+			/* Append the data just read */
+			SyBlobAppend(&pDev->sBuffer,zBuf,(sxu32)n);
+		}
 		/* Try to extract a line */
 		rc = GetLine(pDev,&n,pzData);
 		if( rc == SXRET_OK ){
@@ -2075,16 +2198,21 @@ PH7_PRIVATE int PH7_builtin_stream_get_line(ph7_context *pCtx,int nArg,ph7_value
 			}
 			return PH7_OK;
 		}
-		n = IoPrivateDeviceRead(pDev,zBuf,(ph7_int64)sizeof(zBuf));
+		if( IoPrivateReadBuffered(pDev) ){
+			/* php fills with the window still held, so its buffer grows */
+			n = IoPrivateBufferFill(pDev,(sxu32)nAvail);
+		}else{
+			n = IoPrivateDeviceRead(pDev,zBuf,(ph7_int64)sizeof(zBuf));
+			if( n > 0 && SXRET_OK != SyBlobAppend(&pDev->sBuffer,zBuf,(sxu32)n) ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+		}
 		if( n < 1 ){
 			bEof = 1;
 			if( n == 0 ){
 				pDev->bEof = 1;
 			}
 			continue;
-		}
-		if( SXRET_OK != SyBlobAppend(&pDev->sBuffer,zBuf,(sxu32)n) ){
-			return PH7_ContextMemoryError(pCtx);
 		}
 	}
 }
@@ -2905,13 +3033,24 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	while( nMaxlen != 0 ){
 		/* Cap the chunk to the bytes STILL wanted (nMaxlen - nRead), not to the
 		 * whole nMaxlen: with a limit above the buffer size the final chunk would
-		 * otherwise overshoot and append past $length. */
+		 * otherwise overshoot and append past $length. A userland wrapper is the
+		 * exception: php reads it through its buffer, so it is always asked for
+		 * a whole chunk and what the length leaves over is never handed out --
+		 * and below four chunks php asks whether it is at the end before every
+		 * read (_php_stream_copy_to_mem). */
 		ph7_int64 nAsk = (ph7_int64)sizeof(zBuf);
-		if( nMaxlen > 0 && (nMaxlen - nRead) < nAsk ){
+		int bUser = IoPrivateIsUwrap(pStream);
+		if( bUser && nMaxlen > 0 && nMaxlen < 4*8192 && UwrapStreamAtEof(pStream,pHandle) > 0 ){
+			break;
+		}
+		if( !bUser && nMaxlen > 0 && (nMaxlen - nRead) < nAsk ){
 			nAsk = nMaxlen - nRead;
 		}
 		errno = 0;
 		n = pStream->xRead(pHandle,zBuf,nAsk);
+		if( bUser && nMaxlen > 0 && n > nMaxlen - nRead ){
+			n = nMaxlen - nRead;
+		}
 		if( n < 0 ){
 			/* php reads the whole file in ONE request and names its size: the
 			 * $length asked for, else what the file holds past the offset plus
@@ -4786,6 +4925,8 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 	pOut->pShutVm = 0;
 	pOut->bUnlinkOnClose = 0;
 	pOut->nChunk = 8192; /* php's own default, and what stream_set_chunk_size() reports first */
+	pOut->nRdBufLen = 0;
+	pOut->nRdWritePos = 0;
 	pOut->bNonBlock = 0;
 	pOut->bHasTimeout = 0;
 	pOut->bTimedOut = 0;
@@ -5101,6 +5242,7 @@ static void ResetIOPrivate(io_private *pDev)
 {
 	SyBlobReset(&pDev->sBuffer);
 	pDev->nOfft = 0;
+	pDev->nRdWritePos = 0;
 	/* A seek moves the DEVICE, so whatever the read chain had already produced
 	 * from the old position is not what the new one answers. */
 	SyBlobReset(&pDev->sFilt);
@@ -5144,7 +5286,9 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 	const ph7_io_stream *pStream;
 	io_private *pDev;
 	ph7_int64 nMax = -1;
+	ph7_int64 nLimit;
 	char zBuf[4096];
+	char *pDst;
 	ph7_int64 nRead;
 	int rc;
 	if( nArg < 1 ){
@@ -5185,8 +5329,26 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 		}
 	}
 	ph7_result_string(pCtx,"",0); /* seed an empty string result */
+	nLimit = nMax;
+	pDst = zBuf;
+	if( nLimit > (ph7_int64)sizeof(zBuf) && nLimit < 4*8192 && IoPrivateReadBuffered(pDev) ){
+		/* Below four chunks php reads a userland stream asking for everything
+		 * still wanted each time, and asks whether it is at its end before
+		 * every read (_php_stream_copy_to_mem): where those questions fall
+		 * against the buffer is what the wrapper sees. */
+		pDst = (char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)nLimit);
+		if( pDst == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+	}
 	while( nMax != 0 ){
 		ph7_int64 nAsk = (ph7_int64)sizeof(zBuf);
+		if( nLimit > 0 && nLimit < 4*8192 && IoPrivateReadBuffered(pDev) ){
+			if( PH7_StreamAtEof(pDev) ){
+				break;
+			}
+			nAsk = nMax;
+		}
 		if( nMax > 0 && nMax < nAsk ){
 			nAsk = nMax;
 		}
@@ -5197,7 +5359,7 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 		 * line reader had already drained to its end, that is the WHOLE
 		 * remainder, so the everyday "read the first line, then take the rest"
 		 * idiom answered "" and the position it left behind was wrong too. */
-		nRead = PH7_StreamRead(pDev,zBuf,nAsk);
+		nRead = PH7_StreamRead(pDev,pDst,nAsk);
 		if( nRead < 1 ){
 			if( nRead == 0 ){
 				pDev->bEof = 1;
@@ -5205,10 +5367,13 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 			StreamReportReadFailure(pCtx,pDev);
 			break;
 		}
-		ph7_result_string(pCtx,zBuf,(int)nRead); /* appends */
+		ph7_result_string(pCtx,pDst,(int)nRead); /* appends */
 		if( nMax > 0 ){
 			nMax -= nRead;
 		}
+	}
+	if( pDst != zBuf ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator,pDst);
 	}
 	return PH7_OK;
 }
@@ -7990,25 +8155,38 @@ static void UwrapWarn(uwrap_handle *pH,const char *zFmt,...)
  * than the read op's: the answer must be a BOOL, and anything else is a warning
  * and an end.
  */
+static int UwrapHandleAtEof(uwrap_handle *pH);
 static int IoPrivateUwrapEof(io_private *pDev,int *pAnswer)
 {
-	uwrap_handle *pH;
-	ph7_class_method *pMeth;
-	ph7_value sRet;
 	if( pDev == 0 || pDev->pHandle == 0 || !IoPrivateIsUwrap(pDev->pStream) ){
 		return 0;
 	}
-	pH = (uwrap_handle *)pDev->pHandle;
+	*pAnswer = UwrapHandleAtEof((uwrap_handle *)pDev->pHandle);
+	return 1;
+}
+/*
+ * The same question for a userland handle read without a stream around it
+ * (file_get_contents()): -1 when pStream is not a userland wrapper.
+ */
+static int UwrapStreamAtEof(const ph7_io_stream *pStream,void *pHandle)
+{
+	if( pHandle == 0 || !IoPrivateIsUwrap(pStream) ){
+		return -1;
+	}
+	return UwrapHandleAtEof((uwrap_handle *)pHandle);
+}
+static int UwrapHandleAtEof(uwrap_handle *pH)
+{
+	ph7_class_method *pMeth;
+	ph7_value sRet;
 	if( pH->bEof || pH->pObj == 0 ){
-		*pAnswer = pH->bEof;
-		return 1;
+		return pH->bEof;
 	}
 	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_eof",sizeof("stream_eof")-1);
 	if( pMeth == 0 ){
 		UwrapWarn(pH,
 			"%z::stream_eof is not implemented! Assuming EOF",&pH->pObj->pClass->sDisp);
 		pH->bEof = 1;
-		*pAnswer = 1;
 		return 1;
 	}
 	PH7_MemObjInit(pH->pVm,&sRet);
@@ -8024,8 +8202,16 @@ static int IoPrivateUwrapEof(io_private *pDev,int *pAnswer)
 		pH->bEof = 1;
 	}
 	PH7_MemObjRelease(&sRet);
-	*pAnswer = pH->bEof;
-	return 1;
+	return pH->bEof;
+}
+/*
+ * Lower a userland stream's end-of-file flag, as every php seek does.
+ */
+static void IoPrivateUwrapLowerEof(io_private *pDev)
+{
+	if( pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream) ){
+		((uwrap_handle *)pDev->pHandle)->bEof = 0;
+	}
 }
 /*
  * Whether a userland stream's end-of-file flag is up: php's line reader stops
@@ -8119,6 +8305,9 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	zData = ph7_value_to_string(&sRet,&nData);
 	if( nData > 0 ){
 		if( (ph7_int64)nData > nRead ){
+			UwrapWarn(pH,
+				"%z::stream_read - read %qd bytes more data than requested (%d read, %qd max) - excess data will be lost",
+				&pH->pObj->pClass->sDisp,(ph7_int64)nData - nRead,nData,nRead);
 			nData = (int)nRead;
 		}
 		SyMemcpy(zData,pBuffer,(sxu32)nData);

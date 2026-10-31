@@ -7702,6 +7702,8 @@ struct io_private
 	char zMode[16];  /* the mode string, php's own field width */
 	/* Per-handle settings the stream_set_* family writes. */
 	sxu32 nChunk;    /* stream_set_chunk_size(), php's 8192 by default */
+	sxu32 nRdBufLen; /* php's readbuflen and writepos for a device read through php's */
+	sxu32 nRdWritePos;/* read buffer (IoPrivateBufferFill): they decide what one fill asks */
 	sxu8 bNonBlock;  /* stream_set_blocking(false) took effect at the descriptor */
 	sxu8 bHasTimeout;/* stream_set_timeout() armed one, so an EAGAIN read EXPIRED */
 	sxu8 bTimedOut;  /* the last read expired; php's meta `timed_out`, cleared by the next */
