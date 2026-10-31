@@ -10182,6 +10182,8 @@ NativeCall:
 		sNativeCall.pPrev = pVm->pNativeCall;
 		sNativeCall.apArg = 0;
 		sNativeCall.nArg = 0;
+		sNativeCall.aArgName = 0;
+		sNativeCall.nArgAll = 0;
 		/* Bind `name:` arguments to the callee's declared POSITIONS before anything
 		 * reads the vector — the arity screen, the ZPP screen and the C body all take
 		 * it positionally. A host function has no compiled parameter records for
@@ -10240,6 +10242,11 @@ NativeCall:
 		 * argument (php's ZPP never counts it). */
 		sNativeCall.apArg = (ph7_value **)SySetBasePtr(&aArg);
 		sNativeCall.nArg = nGiven - nExtraNamed;
+		if( nExtraNamed > 0 && sTailMap.aNames && sTailMap.nTotal >= (sxu32)nGiven ){
+			/* (php's frame lists them after the positionals, `name: value`) */
+			sNativeCall.aArgName = sTailMap.aNames;
+			sNativeCall.nArgAll = nGiven;
+		}
 		/* PHP-8 arity enforcement (band A #5): a builtin declaring a minimum
 		 * argument count (aBuiltinArity[]) throws a catchable ArgumentCountError
 		 * before the C routine runs when called with too few arguments — instead

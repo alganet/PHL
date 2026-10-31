@@ -1658,6 +1658,9 @@ struct VmNativeCall
 	                         * frame's (a by-reference array shows what the body did to it
 	                         * so far); 0 until the screens above the C body are passed */
 	int nArg;
+	const SyString *aArgName; /* ...and, when a variadic took named extras, a name per entry
+	                         * of apArg (empty for a positional one): nArgAll entries then */
+	int nArgAll;
 };
 #define VM_FRAME_EXCEPTION  0x01 /* Special Exception frame */
 #define VM_FRAME_THROW      0x02 /* An exception was thrown */

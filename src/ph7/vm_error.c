@@ -6802,8 +6802,16 @@ static void VmTraceNativeArgs(ph7_vm *pVm,sxi32 iOptions,VmNativeCall *pNat,ph7_
 	if( pArg == 0 ){
 		return;
 	}
-	for( i = 0 ; pNat && i < pNat->nArg ; i++ ){
-		if( pNat->apArg[i] ){
+	for( i = 0 ; pNat && i < (pNat->aArgName ? pNat->nArgAll : pNat->nArg) ; i++ ){
+		if( pNat->apArg[i] == 0 ){
+			continue;
+		}
+		if( pNat->aArgName && pNat->aArgName[i].nByte > 0 ){
+			ph7_value sKey;
+			PH7_MemObjInitFromString(pVm,&sKey,&pNat->aArgName[i]);
+			ph7_array_add_elem(pArg,&sKey,pNat->apArg[i]);
+			PH7_MemObjRelease(&sKey);
+		}else{
 			ph7_array_add_elem(pArg,0,pNat->apArg[i]);
 		}
 	}
