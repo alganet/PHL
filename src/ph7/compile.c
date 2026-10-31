@@ -1659,10 +1659,13 @@ PH7_PRIVATE sxi32 GenStateWriteTargetCheck(ph7_gen_state *pGen,ph7_expr_node *pT
 		zMsg = bMethod
 			? "Can't use method return value in write context"
 			: "Can't use function return value in write context";
-	}else if( pTarget->pOp && pTarget->pOp->iOp == EXPR_OP_PIPE && (iCtx & PH7_WTC_REFSRC) == 0 ){
-		/* `[$a |> f] = $v`: a pipe is a call to php (zend_is_call), and its
-		 * write-context refusal is the function one; the grammar keeps a pipe out
-		 * of every other write position */
+	}else if( pTarget->pOp && (iCtx & PH7_WTC_REFSRC) == 0
+	       && ( pTarget->pOp->iOp == EXPR_OP_PIPE
+	         || (pTarget->pOp->iOp == EXPR_OP_CLONE && (iCtx & PH7_WTC_LIST)) ) ){
+		/* `[$a |> f] = $v`, `[clone $a] = $v`: a pipe is a call to php
+		 * (zend_is_call), and so is `clone` since it became a function in 8.5;
+		 * the write-context refusal is the function one. The grammar keeps both
+		 * out of every other write position. */
 		zMsg = "Can't use function return value in write context";
 	}else if( PH7_ExprContainsNullsafe(pTarget) ){
 		/* php asks this AFTER the call question (`$o?->m()++` is a method return
