@@ -1778,6 +1778,7 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm)
 			pVm->aConstExprSite[pVm->nConstExprSite].pFrame = (void *)pInner;
 			pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
 			pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
+			pVm->aConstExprSite[pVm->nConstExprSite].pNat = (void *)pVm->pNativeCall;
 			pVm->nConstExprSite++;
 			bSite = 1;
 		}
@@ -2061,6 +2062,7 @@ PH7_PRIVATE int VmConstExprSitePush(ph7_vm *pVm,SySet *pByteCode,int bAlways)
 	pVm->aConstExprSite[pVm->nConstExprSite].pFrame = (void *)pInner;
 	pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
 	pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
+	pVm->aConstExprSite[pVm->nConstExprSite].pNat = (void *)pVm->pNativeCall;
 	pVm->nConstExprSite++;
 	return 1;
 }
@@ -7244,12 +7246,35 @@ static VmFrame * VmTraceSkipFrames(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,sxi32
  * zend.exception_ignore_args is On -- then its frame shape is
  * file/line/function[/class/type].
  */
+/* One `[constant expression]()` pseudo-frame of the trace (aConstExprSite[iCx]). */
+static void VmTraceConstExprSite(ph7_vm *pVm,sxu32 iCx,ph7_value *pValue,ph7_value *pList)
+{
+	ph7_value *pCxEntry = ph7_new_array(&(*pVm));
+	if( pCxEntry == 0 ){
+		return;
+	}
+	if( pVm->aConstExprSite[iCx].pFile && SyStringLength(pVm->aConstExprSite[iCx].pFile) > 0 ){
+		ph7_value_string(pValue,pVm->aConstExprSite[iCx].pFile->zString,
+			(int)pVm->aConstExprSite[iCx].pFile->nByte);
+		ph7_array_add_strkey_elem(pCxEntry,"file",pValue);
+		ph7_value_reset_string_cursor(pValue);
+	}
+	ph7_value_int(pValue,(int)pVm->aConstExprSite[iCx].nLine);
+	ph7_array_add_strkey_elem(pCxEntry,"line",pValue);
+	ph7_value_string(pValue,"[constant expression]",-1);
+	ph7_array_add_strkey_elem(pCxEntry,"function",pValue);
+	ph7_value_reset_string_cursor(pValue);
+	/* (php's pseudo-frame carries no `args`, kept or not) */
+	ph7_array_add_elem(pList,0,pCxEntry);
+	ph7_release_value(&(*pVm),pCxEntry);
+}
 PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_value *pList)
 {
 	SyString *pFile;
 	VmFrame *pFrame;
 	ph7_value *pValue;
 	sxi32 nDone = 0;
+	sxu32 nCxDone = 0;   /* the sites already emitted inside an internal call */
 	pValue = ph7_new_scalar(&(*pVm));
 	if( pValue == 0 ){
 		return;
@@ -7274,6 +7299,20 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 		while( pNat && pNat->pFrame == (void *)pVm->pFrame
 		    && pNat->nIncDepth == SySetUsed(&pVm->aIncFrame) ){
 			ph7_value *pNatEntry;
+			sxu32 iCx;
+			/* A class initializer an INTERNAL call evaluated (`constant('C::K')`) is
+			 * inner to that call: its pseudo-frame comes first */
+			for( iCx = pVm->nConstExprSite ; iCx > 0 ; ){
+				iCx--;
+				if( pVm->aConstExprSite[iCx].pNat == (void *)pNat ){
+					if( iLimit != 0 && nDone >= iLimit ){
+						break;
+					}
+					nDone++;
+					nCxDone |= (sxu32)1 << iCx;
+					VmTraceConstExprSite(&(*pVm),iCx,pValue,pList);
+				}
+			}
 			if( iLimit != 0 && nDone >= iLimit ){
 				break;
 			}
@@ -7335,33 +7374,15 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 		{
 			sxu32 iCx = pVm->nConstExprSite;
 			while( iCx > 0 ){
-				ph7_value *pCxEntry;
 				iCx--;
-				if( pVm->aConstExprSite[iCx].pFrame != (void *)pFrame ){
+				if( pVm->aConstExprSite[iCx].pFrame != (void *)pFrame || ((nCxDone >> iCx) & 1) ){
 					continue;
 				}
 				if( iLimit != 0 && nDone >= iLimit ){
 					break;
 				}
-				pCxEntry = ph7_new_array(&(*pVm));
-				if( pCxEntry == 0 ){
-					break;
-				}
 				nDone++;
-				if( pVm->aConstExprSite[iCx].pFile && SyStringLength(pVm->aConstExprSite[iCx].pFile) > 0 ){
-					ph7_value_string(pValue,pVm->aConstExprSite[iCx].pFile->zString,
-						(int)pVm->aConstExprSite[iCx].pFile->nByte);
-					ph7_array_add_strkey_elem(pCxEntry,"file",pValue);
-					ph7_value_reset_string_cursor(pValue);
-				}
-				ph7_value_int(pValue,(int)pVm->aConstExprSite[iCx].nLine);
-				ph7_array_add_strkey_elem(pCxEntry,"line",pValue);
-				ph7_value_string(pValue,"[constant expression]",-1);
-				ph7_array_add_strkey_elem(pCxEntry,"function",pValue);
-				ph7_value_reset_string_cursor(pValue);
-				/* (php's pseudo-frame carries no `args`, kept or not) */
-				ph7_array_add_elem(pList,0,pCxEntry);
-				ph7_release_value(&(*pVm),pCxEntry);
+				VmTraceConstExprSite(&(*pVm),iCx,pValue,pList);
 			}
 		}
 		/* The include/require/eval activations started from THIS frame come first:
