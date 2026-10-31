@@ -1511,6 +1511,88 @@ PH7_PRIVATE ph7_value * VmEnumCaseBackingValue(ph7_vm *pVm,ph7_class_attr *pCase
  * still on the operand stack. php sent them all before checking any, so its
  * trace lists every one.
  */
+/*
+ * Does a parameter carry php's `#[\SensitiveParameter]`? (Its record holds the
+ * name as resolved at compile time.)
+ */
+static int VmParamIsSensitive(ph7_vm_func_arg *pFormal)
+{
+	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pFormal->aAttrs);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pFormal->aAttrs) ; ++n ){
+		const char *zName = SyStringData(&aAttr[n].sName);
+		sxu32 nName = SyStringLength(&aAttr[n].sName);
+		if( nName > 0 && zName[0] == '\\' ){
+			zName++;
+			nName--;
+		}
+		if( nName == sizeof("SensitiveParameter")-1
+		 && SyStrnicmp(zName,"SensitiveParameter",nName) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * php's backtrace never shows an argument bound to a `#[\SensitiveParameter]`
+ * parameter: each is boxed in a SensitiveParameterValue as the trace is taken --
+ * every one a variadic so marked collected, its named extras included. Exception
+ * traces and debug_backtrace() alike.
+ */
+static void VmRedactSensitiveArgs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_value *pArgs)
+{
+	ph7_vm_func_arg *aFormal;
+	ph7_hashmap_node *pNode;
+	ph7_class *pBox = 0;
+	sxu32 nFormal, i;
+	int bAny = 0;
+	if( pFunc == 0 || (pArgs->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return;
+	}
+	aFormal = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+	nFormal = SySetUsed(&pFunc->aArgs);
+	for( i = 0 ; i < nFormal && !bAny ; ++i ){
+		bAny = VmParamIsSensitive(&aFormal[i]);
+	}
+	if( !bAny ){
+		return;
+	}
+	i = 0;
+	for( pNode = ((ph7_hashmap *)pArgs->x.pOther)->pFirst ; pNode ; pNode = pNode->pPrev, ++i ){
+		sxu32 iFormal = i;
+		ph7_value *pVal;
+		ph7_class_instance *pThis;
+		if( iFormal >= nFormal || pNode->iType == HASHMAP_BLOB_NODE ){
+			/* (past the formals, or named: the variadic's, if there is one) */
+			if( nFormal == 0 || (aFormal[nFormal-1].iFlags & VM_FUNC_ARG_VARIADIC) == 0 ){
+				continue;
+			}
+			iFormal = nFormal - 1;
+		}
+		if( !VmParamIsSensitive(&aFormal[iFormal]) ){
+			continue;
+		}
+		pVal = HashmapExtractNodeValue(pNode);
+		if( pVal == 0 ){
+			continue;
+		}
+		if( pBox == 0 ){
+			pBox = PH7_VmExtractClass(pVm,"SensitiveParameterValue",
+				sizeof("SensitiveParameterValue")-1,FALSE,0);
+			if( pBox == 0 ){
+				return;
+			}
+		}
+		pThis = PH7_NewClassInstance(pVm,pBox);
+		if( pThis == 0 ){
+			return;
+		}
+		PH7_NativeSetProp(pVm,pThis,"value",sizeof("value")-1,pVal);
+		PH7_MemObjRelease(pVal);
+		pVal->x.pOther = pThis;
+		MemObjSetType(pVal,MEMOBJ_OBJ);
+	}
+}
 static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
 {
 	ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
@@ -7317,6 +7399,7 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 				}else{
 					PH7_VmFrameActualArgs(&(*pVm),pFrame,pArg,1);
 				}
+				VmRedactSensitiveArgs(&(*pVm),(ph7_vm_func *)pFrame->pUserData,pArg);
 				ph7_array_add_strkey_elem(pEntry,"args",pArg);
 				ph7_release_value(&(*pVm),pArg);
 			}
