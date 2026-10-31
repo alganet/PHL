@@ -4593,6 +4593,94 @@ PH7_PRIVATE void PH7_ClassInstanceLazyDrop(ph7_vm *pVm,ph7_class_instance *pThis
 	PH7_ClassInstanceLazyForget(pVm,pThis);
 }
 /*
+ * php snapshots the WHOLE object before a ghost's initializer runs and puts all of
+ * it back when the initializer fails (zend_lazy_object_revert_init): the slots
+ * that were not waiting too -- one set through setRawValueWithoutLazyInitialization()
+ * keeps that value, not what the initializer wrote -- and a dynamic property the
+ * initializer added goes.
+ */
+typedef struct VmLazySnap VmLazySnap;
+struct VmLazySnap {
+	VmClassAttr *pSlot;
+	ph7_value sVal;
+	sxi32 iState;
+};
+static void LazySnapTake(ph7_vm *pVm,ph7_class_instance *pThis,SySet *pSnap)
+{
+	SyHashEntry *pEntry;
+	SySetInit(pSnap,&pVm->sAllocator,sizeof(VmLazySnap));
+	SyHashResetLoopCursor(&pThis->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+		VmClassAttr *pSlot = (VmClassAttr *)pEntry->pUserData;
+		VmLazySnap sSnap;
+		ph7_value *pVal;
+		if( pSlot == 0 || PH7_VmAttrInst(pSlot) != pThis ){
+			continue;   /* a class-level member: not the object's */
+		}
+		sSnap.pSlot = pSlot;
+		sSnap.iState = pSlot->iState;
+		PH7_MemObjInit(pVm,&sSnap.sVal);
+		pVal = PH7_MemObjAt(&pVm->aMemObj,pSlot->nIdx);
+		if( pVal ){
+			PH7_MemObjStore(pVal,&sSnap.sVal);
+		}
+		if( SySetPut(pSnap,(const void *)&sSnap) != SXRET_OK ){
+			PH7_MemObjRelease(&sSnap.sVal);
+		}
+	}
+}
+static void LazySnapRestore(ph7_vm *pVm,ph7_class_instance *pThis,SySet *pSnap)
+{
+	VmLazySnap *aSnap = (VmLazySnap *)SySetBasePtr(pSnap);
+	SyHashEntry *pEntry;
+	SySet aDrop;
+	sxu32 n,i;
+	SySetInit(&aDrop,&pVm->sAllocator,sizeof(SyHashEntry *));
+	SyHashResetLoopCursor(&pThis->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pThis->hAttr)) != 0 ){
+		VmClassAttr *pSlot = (VmClassAttr *)pEntry->pUserData;
+		int bKnown = 0;
+		if( pSlot == 0 || PH7_VmAttrInst(pSlot) != pThis ){
+			continue;
+		}
+		for( i = 0 ; i < SySetUsed(pSnap) ; ++i ){
+			if( aSnap[i].pSlot == pSlot ){
+				bKnown = 1;
+				break;
+			}
+		}
+		if( !bKnown && pSlot->pAttr && (pSlot->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) ){
+			SySetPut(&aDrop,(const void *)&pEntry);
+		}
+	}
+	for( n = 0 ; n < SySetUsed(&aDrop) ; ++n ){
+		SyHashEntry *pDrop = ((SyHashEntry **)SySetBasePtr(&aDrop))[n];
+		PH7_VmReleaseInstanceAttr(pVm,(VmClassAttr *)pDrop->pUserData);
+		PH7_ClassInstanceDeleteAttrEntry(pThis,pDrop);
+	}
+	SySetRelease(&aDrop);
+	for( i = 0 ; i < SySetUsed(pSnap) ; ++i ){
+		ph7_value *pVal;
+		if( aSnap[i].pSlot->iState & VM_CLASS_ATTR_LAZY ){
+			continue;   /* (none is, yet: the waiting slots are put back by the caller) */
+		}
+		pVal = PH7_MemObjAt(&pVm->aMemObj,aSnap[i].pSlot->nIdx);
+		if( pVal ){
+			PH7_MemObjStore(&aSnap[i].sVal,pVal);
+		}
+		aSnap[i].pSlot->iState = aSnap[i].iState;
+	}
+}
+static void LazySnapRelease(SySet *pSnap)
+{
+	VmLazySnap *aSnap = (VmLazySnap *)SySetBasePtr(pSnap);
+	sxu32 i;
+	for( i = 0 ; i < SySetUsed(pSnap) ; ++i ){
+		PH7_MemObjRelease(&aSnap[i].sVal);
+	}
+	SySetRelease(pSnap);
+}
+/*
  * Initialize a ghost: every slot still waiting gets its default back, the object
  * stops being lazy, and -- unless markLazyObjectAsInitialized() asked -- the
  * initializer runs with it. php's revert on a throw: every slot that was lazy
@@ -4603,6 +4691,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 	VmLazyRec *pRec;
 	VmLazySlot *aSlot;
 	ph7_value sThis,sRet,*apArg[1];
+	SySet aSnap;
 	sxu32 n;
 	sxi32 rc;
 	if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
@@ -4629,6 +4718,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 		PH7_ClassInstanceLazyForget(pVm,pThis);
 		return SXRET_OK;
 	}
+	LazySnapTake(pVm,pThis,&aSnap);
 	PH7_MemObjInit(pVm,&sThis);
 	sThis.x.pOther = pThis;
 	MemObjSetType(&sThis,MEMOBJ_OBJ);
@@ -4664,6 +4754,9 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 		/* the record is still the one this object had: nothing ran that could drop it */
 		pRec = LazyRecOf(pVm,pThis);
 		if( pRec ){
+			/* everything else the initializer touched goes back too: the slots
+			 * that were not waiting, and the dynamic properties it added */
+			LazySnapRestore(pVm,pThis,&aSnap);
 			aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
 			for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
 				if( aSlot[n].bWaiting ){
@@ -4673,9 +4766,11 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 			}
 			pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
 		}
+		LazySnapRelease(&aSnap);
 		PH7_MemObjRelease(&sThis);
 		return rc;
 	}
+	LazySnapRelease(&aSnap);
 	PH7_ClassInstanceLazyForget(pVm,pThis);
 	PH7_MemObjRelease(&sThis);
 	return SXRET_OK;
