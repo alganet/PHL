@@ -1763,7 +1763,36 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm)
 			pOwner ? &pOwner->sDisp : &pAttr->sName,&pAttr->sName);
 	}
 	pVm->nConstCycleCls = 0;
-	return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+	{
+		/* php throws where the cycle closes, inside the evaluation the access
+		 * started: the Error carries the line of the reference that met it, and
+		 * the trace the `[constant expression]()` frame of that evaluation, at the
+		 * access (VmConstExprSitePush, which an outermost single reference skips) */
+		VmFrame *pInner = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
+		int bSite = 0;
+		sxi32 rc;
+		if( pInner && pVm->nConstExprSite < SX_ARRAYSIZE(pVm->aConstExprSite)
+		 && (pVm->nConstExprSite == 0
+		  || pVm->aConstExprSite[pVm->nConstExprSite - 1].pFrame != (void *)pInner)
+		 && !(pInner->pUserData && ((ph7_vm_func *)pInner->pUserData)->sFile.nByte == 0) ){
+			pVm->aConstExprSite[pVm->nConstExprSite].pFrame = (void *)pInner;
+			pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
+			pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
+			pVm->nConstExprSite++;
+			bSite = 1;
+		}
+		if( pVm->nConstCycleLine && bSite ){
+			pVm->nArgSiteLine = pVm->nConstCycleLine;
+			pVm->pArgSiteFile = 0;
+		}
+		pVm->nConstCycleLine = 0;
+		rc = VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+		pVm->nArgSiteLine = 0;
+		if( bSite ){
+			pVm->nConstExprSite--;
+		}
+		return rc;
+	}
 }
 /*
  * Materialize ONE case singleton of an enum class. php 8.1 semantics: cases
@@ -1801,6 +1830,7 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			}
 			pVm->pConstCycleAttr = pCase;
 			pVm->pConstCycleClass = pClass;
+			pVm->nConstCycleLine = pVm->nCurLine;
 		}
 		return SXRET_OK;
 	}
@@ -2105,6 +2135,7 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		if( pVm->pConstCycleAttr == 0 ){
 			pVm->pConstCycleAttr = pAttr;
 			pVm->pConstCycleClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+			pVm->nConstCycleLine = pVm->nCurLine;
 			pVm->nConstCycleCls = 0;
 			if( pVm->zConstRefCls && pVm->nConstRefCls > 0 && pVm->nConstRefCls < sizeof(pVm->zConstCycleCls) ){
 				SyMemcpy(pVm->zConstRefCls,pVm->zConstCycleCls,pVm->nConstRefCls);

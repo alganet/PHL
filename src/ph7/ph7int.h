@@ -4939,6 +4939,7 @@ struct ph7_vm
 	sxu32 nConstRefCls;
 	char zConstCycleCls[128];         /* ...copied where the cycle was found: php names it so */
 	sxu32 nConstCycleCls;
+	sxu32 nConstCycleLine;            /* ...and the line of that reference: php throws THERE */
 	SyBlob sMagicCallName;      /* Pending original method name (stable copy) */
 	ph7_user_func *pMagicCallFunc; /* The __call/__callStatic packing body's function record, built on
 	                             * first use (PH7_VmMagicCallFunc) and NOT registered in
