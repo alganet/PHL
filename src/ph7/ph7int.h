@@ -1899,6 +1899,9 @@ struct ph7_exec_ctx
 	                                * the suspended yield on the next resume, or NULL. One-shot:
 	                                * consumed (cleared) by the loop-top inject check. Holds a
 	                                * reference for the duration of the resume. */
+	sxu8 bNoFrameClose;            /* ...and that close came from the shutdown pass, with no PHP
+	                                * frame under it: php's trace names the body's resumer
+	                                * `[internal function]` (VmGeneratorStampEntry) */
 	sxu8 bClosing;                 /* Set while VmCloseCtx force-drives this suspended generator's
 	                                * pending `finally` blocks at destruction (unset / out-of-scope
 	                                * / GC before completion). The body-resume entry redirects into
@@ -5374,6 +5377,9 @@ struct ph7_vm
 								* throwable. php's phase runs under one zend_try, so the first
 								* bailout abandons every destructor still owed -- the flag is
 								* what carries that decision across the two passes. */
+	sxu8 bDtorNoFrame;         /* Set while a destructor the shutdown pass reached is called:
+	                            * a NATIVE one (Generator's) runs with no PHP frame under it,
+	                            * which its own trace has to say */
 	sxu8 bInShutdownDtor;      /* Set while the shutdown destructor pass runs (php's
 								* zend_call_destructors, between the shutdown callbacks and
 								* the output-buffer flush). php reads this state as

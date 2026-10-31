@@ -5059,7 +5059,12 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 				 * shows a shutdown function. */
 				pVm->bCallbackWeak = 1;
 			}
-			rc = PH7_VmCallMethodUnchecked(pVm,pThis,pDestr,0,0,0);
+			{
+				sxu8 bSavedNoFrame = pVm->bDtorNoFrame;
+				pVm->bDtorNoFrame = bPhase;
+				rc = PH7_VmCallMethodUnchecked(pVm,pThis,pDestr,0,0,0);
+				pVm->bDtorNoFrame = bSavedNoFrame;
+			}
 			pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
 			if( pVm->pResumeFrame == 0 ){
 				VmRestoreResumeTarget(pVm,&sSaveResume);

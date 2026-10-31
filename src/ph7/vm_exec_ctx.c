@@ -882,6 +882,10 @@ static void VmGeneratorStampEntry(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 		pCtx->pFrame->iFlags |= VM_FRAME_NATIVE_CALLER;
 		pCtx->pFrame->pNativeCaller = pNat->pName;
 		pCtx->pFrame->pNativeCallerThis = 0;
+	}else if( pCtx->bClosing && pCtx->bNoFrameClose ){
+		pCtx->pFrame->iFlags |= VM_FRAME_NATIVE_CALLER;
+		pCtx->pFrame->pNativeCaller = 0;
+		pCtx->pFrame->pNativeCallerThis = 0;
 	}else{
 		pCtx->pFrame->iFlags &= ~VM_FRAME_NATIVE_CALLER;
 		pCtx->pFrame->pNativeCaller = 0;
@@ -5273,7 +5277,14 @@ PH7_PRIVATE int vm_builtin_Generator_destruct(ph7_context *pCtx, int nArg, ph7_v
 			if( pRec && pRec->pClass == pCtx->pVm->pGeneratorClass ){
 				pRec->bElided = 1;
 			}
+			/* Reached from the shutdown pass, the handler has no PHP frame under it
+			 * at all, so the body's resumer is `[internal function]`. */
+			pGen->pCtx->bNoFrameClose = pCtx->pVm->bDtorNoFrame;
+			pCtx->pVm->bDtorNoFrame = 0;
 			rcClose = VmCloseCtx(pCtx->pVm, pGen->pCtx);
+			if( pGen->pCtx ){
+				pGen->pCtx->bNoFrameClose = 0;
+			}
 		}
 		VmReleaseGenerator(pCtx->pVm, pGen);
 		if( pRecv->iFlags & MEMOBJ_OBJ ){
