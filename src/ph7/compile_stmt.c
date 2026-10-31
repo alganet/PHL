@@ -6693,11 +6693,14 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			}
 		}
 	}
-	if( bHasStrictTypes && bBlockForm ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-			"strict_types declaration must not use block mode");
+	/* php asks where the declaration stands before how it is written
+	 * (zend_compile_declare: zend_is_first_statement, then the block test) */
+	if( bHasStrictTypes && (bBlockForm || !bPlacementOk) ){
+		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,!bPlacementOk
+			? "strict_types declaration must be the very first statement in the script"
+			: "strict_types declaration must not use block mode");
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
-		if( pGen->bFatalHeld ){
+		if( bBlockForm && pGen->bFatalHeld ){
 			/* php compiles the declare after the whole file parsed: its body,
 			 * read on as the next statement, may hold the file's syntax error */
 			pGen->bFatalArmed = 1;
@@ -6721,12 +6724,6 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 				GenStateLeaveBlock(&(*pGen),0);
 			}
 		}
-		return SXRET_OK;
-	}
-	if( bHasStrictTypes && !bPlacementOk ){
-		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-			"strict_types declaration must be the very first statement in the script");
-		if( rc == SXERR_ABORT ) return SXERR_ABORT;
 		return SXRET_OK;
 	}
 	/* Second pass: iterate comma-separated directives and apply each. */
