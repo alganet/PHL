@@ -1944,6 +1944,11 @@ struct ph7_exec_ctx
 	                                  * is a switch, not a return. */
 	sxu8 bCoroDone;                  /* The body ran off its end: the stack is spent and must
 	                                  * not be switched into again. */
+	sxu8 bCoroGraceful;              /* ...and the unwind is php's graceful exit, run by the
+	                                  * Fiber object's own destructor: the parked suspend
+	                                  * throws a VM_INSTANCE_GRACEFUL_EXIT instead, so the
+	                                  * body's finally blocks run. A suspend reached from one
+	                                  * of them is refused (Fiber::suspend). */
 	sxu8 bCoroKill;                  /* Set by the teardown before the last switch in: the
 	                                  * suspend the fiber is parked on returns PH7_ABORT instead
 	                                  * of a value, so its C frames unwind and free what they own
@@ -3621,6 +3626,11 @@ struct ph7_class_instance
  * 0x800 because the bits below are claimed by unrelated readers of this word.
  */
 #define VM_INSTANCE_LAZY_GHOST 0x800
+/* The throwable a force-closed fiber is unwound with: php's "graceful exit", which
+ * runs every finally on the way out and is matched by no catch (VmThrowExceptionStep
+ * skips the scan, and no finally's new exception takes it as its previous). It never
+ * leaves the fiber: the release that raised it drops it there. */
+#define VM_INSTANCE_GRACEFUL_EXIT 0x4000
 /*
  * Is this instance slot kept OUT of every surface that shows the object? Two
  * unrelated reasons say yes: the class calls it an engine slot

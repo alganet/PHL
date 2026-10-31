@@ -8505,6 +8505,7 @@ Rethrow:
 	 * base, so it is not chained, matching PHP. VmExceptionLinkPrevious is a no-op
 	 * if pThis already carries a previous, so re-entry across propagation is safe. */
 	if( pVm->pInflightException && pThis && pThis != pVm->pInflightException
+	 && (pVm->pInflightException->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0
 	 && SySetUsed(&pVm->aException) <= pVm->nInflightExcBase ){
 		VmExceptionLinkPrevious(pThis,pVm->pInflightException);
 	}
@@ -8537,7 +8538,8 @@ Rethrow:
 		/* ROOT C: a handler re-pushed for the duration of a catch body (iInCatch) does
 		 * NOT re-match its own catches — a throw inside the catch runs the finally then
 		 * propagates. Skip the class scan so pCatch stays 0. */
-		for( j = 0 ; !pException->iInCatch && j < SySetUsed(&pException->sEntry) ; ++j ){
+		for( j = 0 ; !pException->iInCatch && (pThis->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0
+			&& j < SySetUsed(&pException->sEntry) ; ++j ){
 			/* Iterate over all class names in this catch block (multi-catch support) */
 			aNames = (SyString *)SySetBasePtr(&aCatch[j].aClasses);
 			nNames = SySetUsed(&aCatch[j].aClasses);

@@ -535,9 +535,16 @@ static void VmCoroStateSwap(ph7_vm *pVm, VmCoroVmState *pOut, VmCoroVmState *pIn
  */
 static sxi32 VmCoroRun(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 {
+	/* The running internal call is the resumer's again once the fiber switches
+	 * back: the fiber's own records chain to the call that STARTED it, which may
+	 * have returned long ago, and a body that ends leaves its outermost one's
+	 * pPrev behind (a destructor the body's last frame releases stamps a trace
+	 * from there). */
+	VmNativeCall *pResumerCall = pVm->pNativeCall;
 	VmCoroStateSwap(pVm, &pCtx->sHost, &pCtx->sSaved);
 	VmCoroEnter(pCtx->pCoro);
 	VmCoroStateSwap(pVm, &pCtx->sSaved, &pCtx->sHost);
+	pVm->pNativeCall = pResumerCall;
 	return pCtx->bCoroDone ? pCtx->iCoroRc : PH7_SUSPEND;
 }
 /*
@@ -603,6 +610,32 @@ static sxi32 VmCoroSuspend(ph7_context *pCallCtx, ph7_exec_ctx *pCtx)
 	ph7_vm *pVm = pCtx->pVm;
 	VmCoroLeave(pCtx->pCoro);
 	/* Resumed. */
+	if( pCtx->bCoroKill && pCtx->bCoroGraceful ){
+		/* The Fiber object was destroyed while suspended here: php unwinds it with a
+		 * graceful exit, which runs every finally on the way out and is caught by
+		 * nobody. Raised at this suspension point, the way Fiber::throw() is. */
+		ph7_class *pErr = PH7_VmExtractClass(pVm,"Error",sizeof("Error")-1,TRUE,0);
+		ph7_class_instance *pExit = pErr ? PH7_NewClassInstance(pVm,pErr) : 0;
+		VmFrame *pFrame;
+		sxi32 rc;
+		if( pExit == 0 ){
+			return PH7_ABORT;
+		}
+		pExit->iFlags |= VM_INSTANCE_GRACEFUL_EXIT;
+		pFrame = pVm->pFrame;
+		if( pFrame ){
+			pFrame = VmSkipExceptionFrames(pFrame);
+			pFrame->iFlags |= VM_FRAME_THROW;
+		}
+		rc = VmThrowException(pVm, pExit);
+		PH7_ClassInstanceUnref(pExit);
+		if( rc == SXERR_ABORT ){
+			pCallCtx->nThrowRc = PH7_ABORT;
+			return PH7_ABORT;
+		}
+		pCallCtx->nThrowRc = PH7_EXCEPTION;
+		return PH7_EXCEPTION;
+	}
 	if( pCtx->bCoroKill ){
 		/* The Fiber object died while we were parked here. Unwinding is the whole
 		 * point of coming back: every C frame between here and the body entry gets
@@ -3203,6 +3236,11 @@ PH7_PRIVATE int vm_builtin_Fiber_suspend(ph7_context *pCtx, int nArg, ph7_value 
 		 * body the call sits in) stays standing where it is. */
 		ph7_exec_ctx *pFiber = pVm->pActiveCtx;
 		sxi32 rc;
+		if( pFiber->bCoroKill ){
+			/* a finally run by the graceful exit tried to park the fiber again */
+			return PH7_VmThrowException(pCtx, "FiberError",
+				"Cannot suspend in a force-closed fiber");
+		}
 		if( nArg > 0 ){
 			PH7_MemObjStore(apArg[0], &pFiber->sSuspendValue);
 		}else{
@@ -4665,6 +4703,31 @@ PH7_PRIVATE int vm_builtin_Fiber_destruct(ph7_context *pCtx, int nArg, ph7_value
 	}
 	pExecCtx = VmFiberExtractCtx(pVm, pRecv);
 	if( pExecCtx ){
+		ph7_class_instance *pRaise = 0;
+#ifdef PH7_CORO_STACK
+		if( pExecCtx->pCoro && pExecCtx->iState == PH7_CTX_STATE_SUSPENDED
+		 && !pExecCtx->bCoroDone ){
+			/* php destroys a suspended fiber by resuming it with a graceful exit:
+			 * its finally blocks run, its catch blocks do not. What a finally
+			 * throws instead leaves the fiber and is raised here, where the
+			 * Fiber object died; the exit itself is dropped. */
+			pExecCtx->bCoroKill = 1;
+			pExecCtx->bCoroGraceful = 1;
+			if( pExecCtx->pFrame ){
+				/* (the body is resumed by no call php could name: `[internal function]`) */
+				pExecCtx->pFrame->pNativeCallerRec = 0;
+				pExecCtx->pFrame->pNativeCaller = 0;
+				pExecCtx->pFrame->pNativeCallerThis = 0;
+			}
+			(void)VmResumeCtx(pVm, pExecCtx, 0, 0);
+			pExecCtx->bCoroGraceful = 0;
+			if( pExecCtx->pEscaped
+			 && (pExecCtx->pEscaped->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0 ){
+				pRaise = pExecCtx->pEscaped;
+				pExecCtx->pEscaped = 0;
+			}
+		}
+#endif
 		VmReleaseExecCtx(pVm, pExecCtx);
 		/* Clear the attribute so double-free is prevented */
 		if( pRecv->iFlags & MEMOBJ_OBJ ){
@@ -4676,6 +4739,18 @@ PH7_PRIVATE int vm_builtin_Fiber_destruct(ph7_context *pCtx, int nArg, ph7_value
 			if( pAttr ){
 				PH7_MemObjRelease(pAttr);
 			}
+		}
+		if( pRaise ){
+			VmFrame *pFrame = pVm->pFrame;
+			sxi32 rc;
+			if( pFrame ){
+				pFrame = VmSkipExceptionFrames(pFrame);
+				pFrame->iFlags |= VM_FRAME_THROW;
+			}
+			rc = VmThrowException(pVm, pRaise);
+			PH7_ClassInstanceUnref(pRaise);
+			pCtx->nThrowRc = rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+			return pCtx->nThrowRc;
 		}
 	}
 	return PH7_OK;
