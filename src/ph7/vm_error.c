@@ -3692,7 +3692,50 @@ PH7_PRIVATE sxi32 PH7_VmNativeSetSlot(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue)
 	}
 	return VmRunNativeSet(pVm,pVmAttr,pValue);
 }
+static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags);
+/*
+ * The typed-property store check, with the OBJECT held across it: coercing the
+ * value can run user code (__toString), and that code can drop the last other
+ * reference to the very object being written (`global $a; $a = null;`). php holds
+ * it too, and when the hold turns out to be the last reference the object is
+ * released and the store refused with "Object was released while assigning to
+ * property C::$p".
+ */
 PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags)
+{
+	ph7_class_instance *pHold = 0;
+	ph7_class_attr *pHoldAttr = 0;
+	sxi32 rc;
+	if( PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		SyHashEntry *pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+		VmClassAttr *pVmAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
+		if( pVmAttr && pVmAttr->pHolder && (pVmAttr->iState & VM_CLASS_ATTR_CLASSHELD) == 0
+		 && (pValue->iFlags & MEMOBJ_OBJ) ){
+			pHold = (ph7_class_instance *)pVmAttr->pHolder;
+			pHoldAttr = pVmAttr->pAttr;
+			pHold->iRef++;
+		}
+	}
+	rc = VmEnforcePropertyTypeOnStoreBody(pVm,nIdx,pValue,iStoreFlags);
+	if( pHold ){
+		if( pHold->iRef == 1 ){
+			ph7_class *pDecl = pHoldAttr ? pHoldAttr->pDeclClass : 0;
+			SyString sCls = pDecl ? pDecl->sDisp : pHold->pClass->sDisp;
+			SyString sProp = pHoldAttr ? pHoldAttr->sName : sCls;
+			SyBlob sMsg;
+			PH7_ClassInstanceUnref(pHold);
+			if( rc == PH7_ABORT || rc == PH7_EXCEPTION ){
+				return rc;
+			}
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"Object was released while assigning to property %z::$%z",&sCls,&sProp);
+			return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+		}
+		pHold->iRef--;
+	}
+	return rc;
+}
+static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags)
 {
 	int bViaRef = (iStoreFlags & VM_TYPED_STORE_VIA_REF) != 0;
 	int bCloneInit = (iStoreFlags & VM_TYPED_STORE_CLONE_INIT) != 0;
