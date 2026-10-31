@@ -10286,6 +10286,7 @@ NativeCall:
 		sNativeCall.bFrameless = bFramelessCallee;
 		pVm->bElideNativeCall = 0;
 		sNativeCall.pPrev = pVm->pNativeCall;
+		sNativeCall.pCoroSide = (void *)pVm->pCoroCtx;
 		sNativeCall.apArg = 0;
 		sNativeCall.nArg = 0;
 		sNativeCall.aArgName = 0;

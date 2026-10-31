@@ -544,9 +544,29 @@ static sxi32 VmCoroRun(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	 * pPrev behind (a destructor the body's last frame releases stamps a trace
 	 * from there). */
 	VmNativeCall *pResumerCall = pVm->pNativeCall;
+	if( pCtx->pCoroNativeTop ){
+		/* ...and the other way round: the records frozen on the fiber's stack chain,
+		 * at their outermost, to the call that STARTED the fiber -- a record on the
+		 * resumer's stack that returned long ago. A trace built inside the fiber
+		 * (an exception made there) walks into it. php's trace past a fiber names
+		 * the call resuming it NOW, so re-link the outermost fiber record to that. */
+		VmNativeCall *pRec = pCtx->pCoroNativeTop;
+		while( pRec && pRec->pCoroSide == (void *)pCtx ){
+			/* (found by IDENTITY: the record it points at may be gone -- that is the
+			 * point -- so it is compared, never read) */
+			if( pRec->pPrev == pCtx->pCoroLinkedTo ){
+				pRec->pPrev = pResumerCall;
+				break;
+			}
+			pRec = pRec->pPrev;
+		}
+	}
+	pCtx->pCoroLinkedTo = pResumerCall;
 	VmCoroStateSwap(pVm, &pCtx->sHost, &pCtx->sSaved);
 	VmCoroEnter(pCtx->pCoro);
 	VmCoroStateSwap(pVm, &pCtx->sSaved, &pCtx->sHost);
+	/* (where the fiber's own chain stands, for the next switch in) */
+	pCtx->pCoroNativeTop = pCtx->bCoroDone ? 0 : pVm->pNativeCall;
 	pVm->pNativeCall = pResumerCall;
 	return pCtx->bCoroDone ? pCtx->iCoroRc : PH7_SUSPEND;
 }

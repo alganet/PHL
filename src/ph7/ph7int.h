@@ -1652,6 +1652,9 @@ struct VmNativeCall
 	                         * names the builtin, but the callee binds in the caller's mode
 	                         * and its diagnostics name the call site (PH7_VmCallUserFunction) */
 	VmNativeCall *pPrev;    /* the internal call this one was made from, or 0 */
+	void *pCoroSide;        /* the fiber context whose stack the record was made on
+	                         * (pVm->pCoroCtx at entry; 0 on the main stack): VmCoroRun
+	                         * re-links the outermost one of a fiber to its resumer */
 	sxu32 nIncDepth;        /* how many include/require/eval activations were running at
 	                         * entry. Code an INTERNAL function loads (spl_autoload()) runs in
 	                         * its caller's activation, so two records sharing pFrame are one
@@ -1940,6 +1943,10 @@ struct ph7_exec_ctx
 	                                  * crosses a C frame), and neither does a fiber on a build
 	                                  * with no stack-switch primitive. */
 	VmCoroVmState sSaved;            /* The fiber side's VM state while the resumer runs */
+	VmNativeCall *pCoroNativeTop;    /* The fiber's innermost internal-call record when it
+	                                  * last switched out (VmCoroRun re-links its chain) */
+	VmNativeCall *pCoroLinkedTo;     /* ...and the resumer record its outermost one chains to:
+	                                  * the one current at the last switch in */
 	VmCoroVmState sHost;             /* The resumer's, while the fiber runs */
 	VmFrame *pCoroTop;               /* pVm->pFrame at the suspend the fiber is parked on --
 	                                  * its innermost callee or open-try wrapper, which the
