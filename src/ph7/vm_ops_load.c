@@ -1004,7 +1004,24 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	 * vivification, when the base is not yet a hashmap). HashmapInsert /
 	 * HashmapInsertByRef both then cast NULL->"". A null pKey==0 (an append, no key)
 	 * is not a null OFFSET and is left alone. */
+	if( pMap ){
+		/* The deprecation runs the user's error handler, which can drop the array
+		 * this store is about to write into (`$GLOBALS['a'] = null`). php's write
+		 * then lands in an array nobody holds any more, and is lost with it: hold
+		 * it across the call, and drop the store when the handler orphaned it. */
+		pMap->iRef++;
+	}
 	PH7_VmNullOffsetDeprecate(&(*pVm),pKey);
+	if( pMap ){
+		if( pMap->iRef == 1 ){
+			PH7_HashmapUnref(pMap);
+			if( pKey ){
+				PH7_MemObjRelease(pKey);
+			}
+			VM_EXIT_BREAK;
+		}
+		pMap->iRef--;
+	}
 	if( pInstr->iOp == PH7_OP_STORE_IDX_REF
 	 && (pInstr->iP1 & PH7_STOREREF_CALLSRC)
 	 && (pTos->iFlags & MEMOBJ_AUX_STROFFSET) == 0
