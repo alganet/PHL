@@ -1941,6 +1941,45 @@ static int GenStateLoadsEngineConstant(ph7_gen_state *pGen,VmInstr *pIn)
 	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }
+/*
+ * The first token an expression node was written with: a binary operator's node
+ * starts at its operator, so its left operand is followed down.
+ */
+static SyToken * GenStateNodeFirstToken(ph7_expr_node *pNode)
+{
+	SyToken *pFirst = pNode ? pNode->pStart : 0;
+	while( pNode && pNode->pOp && pNode->pLeft && pNode->pLeft->pStart
+	 && pFirst && pNode->pLeft->pStart < pFirst ){
+		pNode = pNode->pLeft;
+		pFirst = pNode->pStart;
+	}
+	return pFirst;
+}
+/* Is the expression written in braces, `{(1)}` too (the parentheses are skipped)? */
+static int GenStateNodeBraced(ph7_gen_state *pGen,ph7_expr_node *pNode)
+{
+	SyToken *p = GenStateNodeFirstToken(pNode);
+	SyToken *pBase = pGen->pTokenSet ? (SyToken *)SySetBasePtr(pGen->pTokenSet) : 0;
+	if( p == 0 ){
+		return 0;
+	}
+	if( pBase && p >= pBase && p <= &pBase[SySetUsed(pGen->pTokenSet)] ){
+		/* the walk back stops at the unit's first token: an expression that
+		 * starts the unit (`f(...)->x = 1;`) has nothing before it */
+		while( p > pBase ){
+			--p;
+			if( (p->nType & PH7_TK_LPAREN) == 0 ){
+				return (p->nType & PH7_TK_OCB) != 0;
+			}
+		}
+		return 0;
+	}
+	--p;
+	while( p->nType & PH7_TK_LPAREN ){
+		--p;
+	}
+	return (p->nType & PH7_TK_OCB) != 0;
+}
 static int GenStateFoldsFrom(ph7_gen_state *pGen,sxu32 nFirst,int bSpread)
 {
 	sxu32 n;
@@ -2838,6 +2877,11 @@ static sxi32 GenStateEmitExprCode(
 	if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pLeft && pNode->pLeft->pOp
 	 && pNode->pLeft->pOp->iOp == EXPR_OP_DC ){
 		pGen->pCalleeDc = pNode->pLeft;   /* a static call's `::`: see bDcIsCallee */
+	}
+	if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pLeft && pNode->pLeft->pOp
+	 && (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW || pNode->pLeft->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+	  || pNode->pLeft->pOp->iOp == EXPR_OP_DC) ){
+		pGen->pCalleeMember = pNode->pLeft;
 	}
 	nLhsFirst = PH7_VmInstrLength(pGen->pVm);
 	if( pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft && pNode->pLeft->pOp == 0
@@ -3901,6 +3945,22 @@ static sxi32 GenStateEmitExprCode(
 					rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"%s",bNameStr
 						? "Illegal class name" : "Class name must be a valid object or a string");
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
+				if( rc == SXRET_OK && iVmOp == PH7_OP_MEMBER && pNode == pGen->pCalleeMember
+				 && GenStateNodeBraced(pGen,pNode->pRight) ){
+					/* `$o->{0}()`, `C::{true}()`: a written method name php's compiler
+					 * folds to a constant that is not a string is refused before the
+					 * script runs; one that does not fold -- a cast among them -- is
+					 * the run-time Error */
+					ph7_value sName;
+					int bNotStr = GenStateFoldOperand(pGen,nRhsFirst,0,&sName)
+						&& (sName.iFlags & MEMOBJ_STRING) == 0;
+					PH7_MemObjRelease(&sName);
+					if( bNotStr ){
+						rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
+							"Method name must be a string");
+						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
 				}
 				if( rc == SXRET_OK && iVmOp == PH7_OP_IS_A && (pNode->pRight->iFlags & EXPR_NODE_PARENS) ){
 					/* `$a instanceof (1)`: php folds a parenthesised class operand as

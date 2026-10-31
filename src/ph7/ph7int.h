@@ -1236,6 +1236,9 @@ struct ph7_gen_state
 	int nCommaExprOk;    /* > 0 while compiling a for() clause, the ONLY place php's grammar
 	                      * allows a comma-separated expression list (PH7's comma OPERATOR
 	                      * is otherwise a PH7-ism php rejects, and we remove) */
+	const ph7_expr_node *pCalleeMember; /* The `->`, `?->` or `::` a call being emitted takes
+	                                 * as its callee: a braced NAME php folds to anything but a
+	                                 * string is its compile fatal (zend_compile_method_call) */
 	const ph7_expr_node *pCalleeDc; /* The `::` a call being emitted takes as its callee
 	                      * (GenStateEmitExprCode reads it on entry) */
 	SySet *pExprSeen;    /* The nodes extracted so far of the expression being collected
