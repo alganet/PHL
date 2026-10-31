@@ -1608,12 +1608,17 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			ph7_class *pSaveCtx = pVm->pConstEvalClass;
 			void *pSaveFrame = pVm->pConstEvalFrame;
 			sxi32 rcExec;
+			int bCxSite;
 			pVm->pConstEvalClass = pClass;
 			pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
 			pCase->iFlags |= PH7_CLASS_ATTR_EVALING;
+			bCxSite = VmConstExprSitePush(&(*pVm),&pCase->aByteCode,1);
 			pVm->nConstEvalDepth++;
 			rcExec = VmLocalExec(&(*pVm),&pCase->aByteCode,&sBacking,FALSE);
 			pVm->nConstEvalDepth--;
+			if( bCxSite ){
+				pVm->nConstExprSite--;
+			}
 			pCase->iFlags &= ~PH7_CLASS_ATTR_EVALING;
 			pVm->pConstEvalClass = pSaveCtx;
 			pVm->pConstEvalFrame = pSaveFrame;
@@ -1764,6 +1769,40 @@ PH7_PRIVATE ph7_class * VmExtractEnumClass(ph7_vm *pVm,ph7_value *pName)
  * line numbers belong to an embedded source that PH7_VmStampThrowableSite will
  * not name, so reporting one would pair a foreign line with the user's file.
  */
+/*
+ * php evaluates a class initializer that is more than one constant reference
+ * (zend_ast_evaluate) inside a frame of its own, `[constant expression]()`, at
+ * the line of the access that asked for it. Record one for the trace builder;
+ * answers whether it did (the caller pops it after the evaluation).
+ */
+PH7_PRIVATE int VmConstExprSitePush(ph7_vm *pVm,SySet *pByteCode,int bAlways)
+{
+	VmInstr *aIn = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 nIn = SySetUsed(pByteCode);
+	VmFrame *pInner = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
+	if( pInner == 0 || pVm->nConstExprSite >= SX_ARRAYSIZE(pVm->aConstExprSite) ){
+		return 0;
+	}
+	if( pVm->nConstExprSite > 0
+	 && pVm->aConstExprSite[pVm->nConstExprSite - 1].pFrame == (void *)pInner ){
+		return 0;   /* (one evaluation reached for another: still php's one frame) */
+	}
+	if( pInner->pUserData && ((ph7_vm_func *)pInner->pUserData)->sFile.nByte == 0 ){
+		return 0;   /* (asked for by internal code: no userland access site) */
+	}
+	while( nIn > 0 && aIn[nIn - 1].iOp == PH7_OP_DONE ){
+		nIn--;
+	}
+	if( !bAlways && nIn == 1 && aIn[0].iOp == PH7_OP_LOADC && (aIn[0].iP1 & PH7_LOADC_EXPAND) ){
+		return 0;   /* a lone constant reference: php reads it without a frame (an
+		             * enum case's value it always evaluates as an expression) */
+	}
+	pVm->aConstExprSite[pVm->nConstExprSite].pFrame = (void *)pInner;
+	pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
+	pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
+	pVm->nConstExprSite++;
+	return 1;
+}
 static sxu32 VmLazyInitLineHere(ph7_vm *pVm,SySet *pByteCode)
 {
 	VmFrame *pInner = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
@@ -1871,6 +1910,7 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		sxi32 nSaveLazyDepth;
 		sxu32 nSlot;
 		sxi32 rcExec;
+		int bCxSite;
 		if( bWasEvaling ){
 			pVm->bConstRootAgain = 1;    /* the root's one unvisited re-entry */
 		}else if( pVm->nConstEvalDepth == 0 ){
@@ -1889,9 +1929,13 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		nSaveLazyDepth = pVm->nLazyInitDepth;
 		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1; /* the activation VmLocalExec is about to push */
+		bCxSite = VmConstExprSitePush(&(*pVm),&pAttr->aByteCode,0);
 		pVm->nConstEvalDepth++;
 		rcExec = VmLocalExecIntoObj(&(*pVm),&pAttr->aByteCode,&pMemObj,FALSE);
 		pVm->nConstEvalDepth--;
+		if( bCxSite ){
+			pVm->nConstExprSite--;
+		}
 		pVm->nLazyInitLine = nSaveLazyLine;
 		pVm->nLazyInitDepth = nSaveLazyDepth;
 		pVm->pConstEvalClass = pSaveCtx;
@@ -4338,6 +4382,7 @@ static sxi32 VmEvalDeferredStaticDefaults(ph7_vm *pVm,ph7_class *pClass,int *pbL
 		sxi32 nSaveLazyDepth;
 		ph7_value *pMemObj;
 		sxi32 rcExec;
+		int bCxSite;
 		if( (pAttr->iFlags & PH7_CLASS_ATTR_STATIC_DEFER) == 0 ){
 			continue; /* the base pass already ran this shared slot */
 		}
@@ -4361,9 +4406,13 @@ static sxi32 VmEvalDeferredStaticDefaults(ph7_vm *pVm,ph7_class *pClass,int *pbL
 		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1; /* the activation VmLocalExec is about to push */
 		pAttr->iFlags |= PH7_CLASS_ATTR_EVALING; /* cycle guard, as at mount */
+		bCxSite = VmConstExprSitePush(&(*pVm),&pAttr->aByteCode,0);
 		pVm->nConstEvalDepth++;
 		rcExec = VmLocalExecIntoObj(&(*pVm),&pAttr->aByteCode,&pMemObj,FALSE);
 		pVm->nConstEvalDepth--;
+		if( bCxSite ){
+			pVm->nConstExprSite--;
+		}
 		pVm->nLazyInitLine = nSaveLazyLine;
 		pVm->nLazyInitDepth = nSaveLazyDepth;
 		pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
@@ -4460,13 +4509,18 @@ static sxi32 VmCheckInstanceDefaults(ph7_vm *pVm,ph7_class *pClass)
 		sxi32 nSaveLazyDepth = pVm->nLazyInitDepth;
 		ph7_value sValue;
 		sxi32 rcExec;
+		int bCxSite;
 		PH7_MemObjInit(&(*pVm),&sValue);
 		/* The evaluation context `new` gives an instance default, at THIS line. */
 		pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 		pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
 		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1;
+		bCxSite = VmConstExprSitePush(&(*pVm),&pAttr->aByteCode,0);
 		rcExec = VmLocalExec(&(*pVm),&pAttr->aByteCode,&sValue,FALSE);
+		if( bCxSite ){
+			pVm->nConstExprSite--;
+		}
 		pVm->nLazyInitLine = nSaveLazyLine;
 		pVm->nLazyInitDepth = nSaveLazyDepth;
 		pVm->pConstEvalClass = pSaveCtx;
@@ -6991,6 +7045,40 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 	pFrame = pFrame
 		? VmTraceSkipFrames(&(*pVm),iOptions,iLimit,&nDone,pFrame,pFile,pValue,pList) : 0;
 	while( pFrame ){
+		/* A class initializer evaluated from THIS frame comes before everything it
+		 * started: php's `[constant expression]()`, at the access's file and line */
+		{
+			sxu32 iCx = pVm->nConstExprSite;
+			while( iCx > 0 ){
+				ph7_value *pCxEntry;
+				iCx--;
+				if( pVm->aConstExprSite[iCx].pFrame != (void *)pFrame ){
+					continue;
+				}
+				if( iLimit != 0 && nDone >= iLimit ){
+					break;
+				}
+				pCxEntry = ph7_new_array(&(*pVm));
+				if( pCxEntry == 0 ){
+					break;
+				}
+				nDone++;
+				if( pVm->aConstExprSite[iCx].pFile && SyStringLength(pVm->aConstExprSite[iCx].pFile) > 0 ){
+					ph7_value_string(pValue,pVm->aConstExprSite[iCx].pFile->zString,
+						(int)pVm->aConstExprSite[iCx].pFile->nByte);
+					ph7_array_add_strkey_elem(pCxEntry,"file",pValue);
+					ph7_value_reset_string_cursor(pValue);
+				}
+				ph7_value_int(pValue,(int)pVm->aConstExprSite[iCx].nLine);
+				ph7_array_add_strkey_elem(pCxEntry,"line",pValue);
+				ph7_value_string(pValue,"[constant expression]",-1);
+				ph7_array_add_strkey_elem(pCxEntry,"function",pValue);
+				ph7_value_reset_string_cursor(pValue);
+				/* (php's pseudo-frame carries no `args`, kept or not) */
+				ph7_array_add_elem(pList,0,pCxEntry);
+				ph7_release_value(&(*pVm),pCxEntry);
+			}
+		}
 		/* The include/require/eval activations started from THIS frame come first:
 		 * they are still running, so they are inner to whatever called the frame.
 		 * php shows each as a frame whose function is the construct's name, whose

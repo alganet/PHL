@@ -5097,6 +5097,14 @@ struct ph7_vm
 	int nExcCtorDepth;         /* Engine-raised throws whose exception __construct is running
 	                            * (VmExcCtorEnter): caps the self-feeding case where building
 	                            * an exception throws again. */
+	struct {
+		void *pFrame;           /* the frame current when the evaluation began */
+		SyString *pFile;        /* ...and the file and line of the access there */
+		sxu32 nLine;
+	} aConstExprSite[8];       /* The class initializers being evaluated right now that php
+	                            * gives a `[constant expression]()` trace frame of their own:
+	                            * every one but a lone constant reference (innermost last) */
+	sxu32 nConstExprSite;
 	sxu32 nLazyInitLine;       /* While a LAZY class initializer runs (a static property's
 	                            * deferred default, a class constant's on-demand evaluation):
 	                            * the line of the ACCESS that triggered it. A Throwable born
@@ -8857,6 +8865,7 @@ PH7_PRIVATE sxi32 VmEnterFrame(ph7_vm *pVm,void *pUserData,ph7_class_instance *p
 PH7_PRIVATE void VmExcRelease(ph7_vm *pVm,ph7_exception *pExc);
 PH7_PRIVATE void VmClearFramePending(VmFrame *pFrame);
 PH7_PRIVATE sxi32 VmDrainCrossedTrys(ph7_vm *pVm,sxu32 nCross,sxu32 nFloor);
+PH7_PRIVATE int VmConstExprSitePush(ph7_vm *pVm,SySet *pByteCode,int bAlways);
 PH7_PRIVATE sxi32 VmLocalExecIntoObj(ph7_vm *pVm,SySet *pByteCode,ph7_value **ppMemObj,int bReturnPropagates);
 
 PH7_PRIVATE sxi32 VmArithOperandCheck(ph7_vm *pVm,ph7_value *pLeft,ph7_value *pRight,const char *zOp,SyBlob *pMsgOut);

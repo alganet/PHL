@@ -3363,9 +3363,14 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 				 * Keep this walk's place. */
 				SyHashEntry_Pr *pSaveCursor = pClass->hAttr.pCurrent;
 				sxi32 rcExec;
+				int bCxSite;
 				pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 				pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
+				bCxSite = VmConstExprSitePush(&(*pVm),&pAttr->aByteCode,0);   /* (php's `[constant expression]()`) */
 				rcExec = VmLocalExecIntoObj(&(*pVm),&pAttr->aByteCode,&pMemObj,FALSE);
+				if( bCxSite ){
+					pVm->nConstExprSite--;
+				}
 				pClass->hAttr.pCurrent = pSaveCursor;
 				pVm->pConstEvalClass = pSaveCtx;
 				pVm->pConstEvalFrame = pSaveFrame;
