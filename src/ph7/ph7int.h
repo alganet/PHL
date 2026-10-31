@@ -1190,6 +1190,10 @@ struct ph7_gen_state
 	int nNoConstSubst;    /* > 0 while compiling a PARAMETER default: php substitutes no named
 	                       * constant there, its engine's own included (only true, false and
 	                       * null fold), so Reflection can still name the constant */
+	int nConstExpr;       /* > 0 while compiling a CONSTANT EXPRESSION (a constant's value, a
+	                       * default, an attribute argument, a case's backing value) outside
+	                       * any function body inside it: php folds a `::` operand there
+	                       * before it judges it (zend_compile_const_expr_class_const) */
 	int iInMemberDefault; /* > 0 while compiling a property/parameter DEFAULT value. Such a
 	                       * const-expression belongs to pCurClass, never to a lexically-
 	                       * enclosing method, so __TRAIT__ reads pCurClass directly rather than

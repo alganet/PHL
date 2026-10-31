@@ -704,6 +704,7 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 {
 	int nSeg = 0;
 	int bBare = 1;
+	int bGroupsOnly = 1;   /* every link so far a group or a subscript: php may fold it */
 	while( p < pStop ){
 		if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
 			int iNest = 0;
@@ -721,7 +722,9 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 			bBare = 0;
 		}else if( nSeg > 0 && GenStateTokenIsMemberOp(&p[-1]) && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 			p++;   /* a member name */
+			bGroupsOnly = 0;
 		}else if( p->nType & PH7_TK_DOLLAR ){
+			bGroupsOnly = 0;
 			p++;
 			if( p < pStop && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
 				p++;
@@ -730,6 +733,7 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 		}else if( nSeg == 0 && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_NSSEP))
 		       && ((p->nType & PH7_TK_OP) == 0 || p->pUserData == 0) ){
 			/* a (qualified) name: `C`, `\A\B`, `namespace\B`, `self` */
+			bGroupsOnly = 0;
 			if( (p->nType & PH7_TK_NSSEP) == 0 ){
 				p++;
 			}
@@ -756,12 +760,16 @@ static int GenStateChainIsDynClassName(SyToken *p,SyToken *pStop)
 				return 0;
 			}
 		}
-		if( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+		if( GenStateTokenIsDoubleColon(p) && &p[1] < pStop && (p[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD|PH7_TK_OCB))
 		 && (p[1].nType & PH7_TK_DOLLAR) == 0 && (!bBare || nSeg != 1) ){
-			return 2;   /* `$x::C`, `a->b::c`, `C::A::B`: a constant of no class name */
+			/* `$x::C`, `a->b::c`, `C::A::B`: a constant of no class name. php
+			 * folds a group's or a literal's first (`[]::C`, `(1+1)::C`,
+			 * `("a"."b")::C`), so the compile judges those once folded. */
+			return bGroupsOnly ? 0 : 2;
 		}
 		if( GenStateTokenIsMemberOp(p) ){
 			bBare = 0;
+			bGroupsOnly = 0;
 			p++;   /* the member: a name, `$s` or `{expr}` */
 			continue;
 		}
@@ -1569,7 +1577,9 @@ loop:
 	{
 		const char *zSaveCloser = pGen->zClauseCloser;
 		pGen->zClauseCloser = "\",\" or \";\"";
+		pGen->nConstExpr++;
 		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		pGen->nConstExpr--;
 		pGen->zClauseCloser = zSaveCloser;
 	}
 	if( rc == SXERR_EMPTY ){
@@ -2229,7 +2239,9 @@ loop:
 			pGen->zClauseCloser = "\",\" or \";\""; /* the declaration list's */
 			pGen->pDeclProp = &pAttr->sName;
 			pGen->pDeclPropBlock = pGen->pCurrent;
+			pGen->nConstExpr++;
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+			pGen->nConstExpr--;
 			pGen->zClauseCloser = zSaveCloser;
 			pGen->pDeclProp = pSaveProp;
 			pGen->pDeclPropBlock = pSavePropBlock;
@@ -6944,7 +6956,9 @@ static sxi32 GenStateCompileEnumCase(ph7_gen_state *pGen,ph7_class *pClass)
 		{
 			const char *zSaveCloser = pGen->zClauseCloser;
 			pGen->zClauseCloser = "\";\""; /* a case declares one name */
+			pGen->nConstExpr++;
 			rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+			pGen->nConstExpr--;
 			pGen->zClauseCloser = zSaveCloser;
 		}
 		if( rc == SXERR_EMPTY && bNoValue ){

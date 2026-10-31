@@ -198,7 +198,9 @@ Loop:
 		const char *zSaveConst = pGen->zClauseCloser;
 		sxu32 nValFirst = PH7_VmInstrLength(pGen->pVm);
 		pGen->zClauseCloser = "\",\" or \";\"";
+		pGen->nConstExpr++;
 		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+		pGen->nConstExpr--;
 		pGen->zClauseCloser = zSaveConst;
 		PH7_GenMarkConstExpr(&(*pGen),nValFirst);
 	}

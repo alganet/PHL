@@ -2345,6 +2345,7 @@ static sxi32 GenStateEmitExprCode(
 	sxu32 nRhsNsBase = 0;
 	sxi32 iRhsFlags = 0; /* control flags the RIGHT operand is compiled under */
 	sxu32 nLhsFirst = 0; /* instruction index the LEFT operand starts at */
+	int bCeBadClass = 0;  /* a constant expression's `X::{name}` of a folded non-string X */
 	int bMoveLhs = 0;    /* the LEFT operand's load was lifted past the RIGHT one */
 	int bNewValueOperand = 0; /* a `new` whose whole operand is a `( expr )` group */
 	VmInstr sMovedLhs;   /* ...and this is it, verbatim */
@@ -3415,7 +3416,39 @@ static sxi32 GenStateEmitExprCode(
 	}
 	rc = SXRET_OK;
 	nJmpIdx = 0;
-	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft
+	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft && pGen->nConstExpr > 0
+	 && !bDcIsCallee && pNode->pRight
+	 && ( (pNode->pRight->pOp == 0 && pNode->pRight->xCode != PH7_CompileVariable)
+	   || (pNode->pRight->iFlags & EXPR_NODE_BRACED) )
+	 && !(pNode->pRight->pStart && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
+	      && SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS)
+	 && !(pNode->pLeft->pOp == 0 && pNode->pLeft->xCode == PH7_CompileLiteral
+	      && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) == 0) ){
+		/* A class constant of a constant expression, taken of no class name
+		 * (`[]::A`, `(1+1)::{A}`, `(new C)::A`): php folds the operand first
+		 * (zend_eval_const_expr), and one that did not fold is a dynamic class
+		 * name; one that folded to anything but a string is "Illegal class name"
+		 * when the constant's name folded too, the run-time sentence when it
+		 * did not (zend_compile_const_expr_class_const). */
+		ph7_value sVal;
+		int bFolded = GenStateFoldOperand(pGen,nLhsFirst,1,&sVal);
+		int bString = bFolded && (sVal.iFlags & MEMOBJ_STRING);
+		SyToken *pGroupMin = 0, *pGroupMax = 0;
+		PH7_MemObjRelease(&sVal);
+		PH7_ExprSubtreeSpan(pNode->pLeft,&pGroupMin,&pGroupMax);
+		if( !bFolded ){
+			rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
+				"Dynamic class names are not allowed in compile-time class constant references");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( !bString ){
+			if( (pNode->pRight->iFlags & EXPR_NODE_BRACED) == 0 ){
+				rc = PH7_GenCompileError(pGen,E_ERROR,GenStateFoldedOperandLine(pGen,pGroupMin),"Illegal class name");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			bCeBadClass = 1;   /* judged once the name is compiled */
+		}
+	}else if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft
 	 && ( (pNode->pLeft->iFlags & EXPR_NODE_PARENS)
 	   || (pNode->pLeft->pOp == 0 && (pNode->pLeft->xCode == PH7_CompileShortArray
 	                               || pNode->pLeft->xCode == PH7_CompileArray)) ) ){
@@ -3706,6 +3739,14 @@ static sxi32 GenStateEmitExprCode(
 			{
 				sxu32 nRhsFirst = PH7_VmInstrLength(pGen->pVm);
 				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
+				if( rc == SXRET_OK && bCeBadClass ){
+					ph7_value sName;
+					int bNameStr = GenStateFoldOperand(pGen,nRhsFirst,1,&sName) && (sName.iFlags & MEMOBJ_STRING);
+					PH7_MemObjRelease(&sName);
+					rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"%s",bNameStr
+						? "Illegal class name" : "Class name must be a valid object or a string");
+					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+				}
 				if( rc == SXRET_OK && iVmOp == PH7_OP_IS_A && (pNode->pRight->iFlags & EXPR_NODE_PARENS) ){
 					/* `$a instanceof (1)`: php folds a parenthesised class operand as
 					 * it does `new`'s, and anything but a string is its compile fatal */
@@ -6180,7 +6221,9 @@ static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SyS
 						/* a stray token: php wants the argument list's `)` */
 						const char *zSaveCloser = pGen->zClauseCloser;
 						pGen->zClauseCloser = "\")\"";
+						pGen->nConstExpr++;
 						rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_COMMA_STATEMENT,0);
+						pGen->nConstExpr--;
 						pGen->zClauseCloser = zSaveCloser;
 					}
 					PH7_GenMarkConstExpr(&(*pGen),0);
@@ -8801,6 +8844,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->nConstExpr = 0;
 	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;
@@ -8889,6 +8933,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->pCurClass = 0;
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
+	pGen->nConstExpr = 0;
 	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;

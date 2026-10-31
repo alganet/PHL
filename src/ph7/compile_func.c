@@ -99,7 +99,9 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
 	{
 		const char *zSaveCloser = pGen->zClauseCloser;
 		pGen->zClauseCloser = "\")\""; /* a stray token: php wants the parameter list's `)` */
+		pGen->nConstExpr++;
 		rc = PH7_CompileExpr(&(*pGen),0,0);
+		pGen->nConstExpr--;
 		pGen->zClauseCloser = zSaveCloser;
 	}
 	pGen->nNoConstSubst--;
@@ -3544,7 +3546,13 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 		}
 	}
 	/* Compile the body */
-	rc = GenStateCompileFuncBody(&(*pGen),pFunc);
+	{
+		/* a closure's body in a constant expression is ordinary code */
+		int nSaveConstExpr = pGen->nConstExpr;
+		pGen->nConstExpr = 0;
+		rc = GenStateCompileFuncBody(&(*pGen),pFunc);
+		pGen->nConstExpr = nSaveConstExpr;
+	}
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
