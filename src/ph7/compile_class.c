@@ -4853,6 +4853,12 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 				GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
 					"Abstract property hook cannot have body"));
 			}
+			if( pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ){
+				/* a private property's hooks are private, and an abstract one could
+				 * never be implemented */
+				GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
+					"Property hook cannot be both abstract and private"));
+			}
 			if( bFinal ){
 				GEN_HOOK_REFUSE(PH7_GenCompileError(pGen,E_ERROR,nHLine,
 					"Property hook cannot be both abstract and final"));
