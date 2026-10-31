@@ -4431,14 +4431,14 @@ static int GenStateArgChainAppends(ph7_expr_node *pArg)
 	return 0;
 }
 /*
- * Is argument n of this call one php compiles as a READ? php knows the callee while
- * the call compiles when it is an internal function, or one declared unconditionally
- * earlier on, named so that no namespace fallback stands between (global code, or a
- * fully qualified name) -- and then a by-value parameter makes `f($a[])` its compile
- * fatal. Answers 0 whenever the callee is not known yet: that call is php's runtime
- * Error instead.
+ * How does php compile argument n of this call? It knows the callee while the call
+ * compiles when it is an internal function, or one declared unconditionally earlier
+ * on, named so that no namespace fallback stands between (global code, or a fully
+ * qualified name). Answers 1 for a by-value parameter (`f($a[])` is then its compile
+ * fatal), 2 for a by-reference one (`f([0][0])` is), and 0 whenever the callee is not
+ * known yet: that call is php's runtime Error instead.
  */
-static int GenStateCallArgKnownByValue(ph7_gen_state *pGen,ph7_expr_node *pCall,int n)
+static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int n)
 {
 	SyString sName;
 	SyHashEntry *pEntry;
@@ -4495,10 +4495,10 @@ static int GenStateCallArgKnownByValue(ph7_gen_state *pGen,ph7_expr_node *pCall,
 		aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
 		nArg = SySetUsed(&pFunc->aArgs);
 		if( (sxu32)n < nArg ){
-			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) == 0;
+			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
 		}
 		if( nArg > 0 && (aArg[nArg - 1].iFlags & VM_FUNC_ARG_VARIADIC) ){
-			return (aArg[nArg - 1].iFlags & VM_FUNC_ARG_BY_REF) == 0;
+			return (aArg[nArg - 1].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
 		}
 		return 1; /* past the list: passed by value */
 	}
@@ -4542,7 +4542,7 @@ static int GenStateCallArgKnownByValue(ph7_gen_state *pGen,ph7_expr_node *pCall,
 			return 1; /* no parameter at all */
 		}
 		if( iParam == n || bVariadic ){
-			return !bRef;
+			return bRef ? 2 : 1;
 		}
 		if( *zSig == 0 ){
 			return 1; /* past the list: passed by value */
@@ -4737,11 +4737,23 @@ static sxi32 GenStateEmitCallArgs(
 		}
 		if( !bAnySpread && !hasNamed && GenStateArgChainAppends(apNode[n])
 		 && (iFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET)) == 0
-		 && GenStateCallArgKnownByValue(&(*pGen),pNode,(int)n) ){
+		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n) == 1 ){
 			/* `f($a[])` for a callee php already knows, by value there: the
 			 * argument compiles as a read, which `[]` cannot be */
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,
 				apNode[n]->pStart ? apNode[n]->pStart->nLine : 0,"Cannot use [] for reading");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( !bAnySpread && !hasNamed && GenStateArgIsTempDim(&(*pGen),apNode[n])
+		 && (iFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET)) == 0
+		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n) == 2 ){
+			/* `f([0][0])`, `sort([3, 1][0])`: by reference to a callee php already
+			 * knows, the argument compiles as a WRITE fetch of an element of a
+			 * temporary -- its compile fatal (the run-time screen answers the
+			 * calls it does not know: VmCallArgMap.nTempDimMask) */
+			rc = PH7_GenCompileError(&(*pGen),E_ERROR,
+				apNode[n]->pStart ? apNode[n]->pStart->nLine : 0,
+				"Cannot use temporary expression in write context");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 		/* For a by-ref argument position, drop the read-only flag so the
