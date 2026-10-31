@@ -2696,6 +2696,24 @@ case PH7_OP_DONE:
 		 * first (nested try/finally inside the catch), which may overwrite the same
 		 * frame's slot (finally-over-catch). */
 		VmFrame *pTgt = VmSkipExceptionFrames(pVm->pFrame);
+		ph7_vm_func *pTgtFunc = pTgt->pParent ? (ph7_vm_func *)pTgt->pUserData : 0;
+		if( pTgtFunc && (pTgtFunc->iFlags & VM_FUNC_GENERATOR) == 0 && VmFuncHasReturnType(pTgtFunc) ){
+			/* php verifies the declared return type AT the return statement
+			 * (ZEND_VERIFY_RETURN_TYPE comes before the finally call), so the
+			 * value parked here is checked -- and coerced -- now, and a refusal
+			 * is thrown from inside this catch/finally like any other throw. The
+			 * body's terminal check never sees a parked return. */
+			rc = VmEnforceReturnType(&(*pVm),pTgtFunc,(pInstr->iP1 && pTos >= pStack) ? pTos : 0);
+			if( rc == PH7_ABORT ){
+				goto Abort;
+			}
+			if( rc == PH7_EXCEPTION ){
+				if( pInstr->iP1 && pTos >= pStack ){
+					VmPopOperand(&pTos,1);
+				}
+				goto Exception;
+			}
+		}
 		if( pInstr->iP1 && pTos >= pStack ){
 			PH7_MemObjStore(pTos,&pTgt->sRet);
 			VmPopOperand(&pTos,1);
