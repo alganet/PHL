@@ -6433,11 +6433,23 @@ PH7_PRIVATE sxi32 GenStateConsumeAttrs(ph7_gen_state *pGen,SySet *pOut)
 	}
 	SySetReset(&pGen->aPendingAttrs);
 	aT = (ph7_trivia *)SySetBasePtr(&aMine);
-	for( n = 0 ; n < SySetUsed(&aMine) ; n++ ){
-		rc = GenStateCompileAttrSpan(&(*pGen),&aT[n],pOut);
-		if( rc == SXERR_ABORT ){
-			break;
+	{
+		/* php compiles the groups with the DECLARATION's line current, and a
+		 * compile error in their arguments names it (not the group's own) */
+		sxu32 nSaveLine = pGen->nAttrTargetLine;
+		if( pGen->nAttrLineHint ){
+			pGen->nAttrTargetLine = pGen->nAttrLineHint;
+		}else if( pGen->pIn < pGen->pEnd ){
+			pGen->nAttrTargetLine = pGen->pIn->nLine;
 		}
+		pGen->nAttrLineHint = 0;
+		for( n = 0 ; n < SySetUsed(&aMine) ; n++ ){
+			rc = GenStateCompileAttrSpan(&(*pGen),&aT[n],pOut);
+			if( rc == SXERR_ABORT ){
+				break;
+			}
+		}
+		pGen->nAttrTargetLine = nSaveLine;
 	}
 	SySetRelease(&aMine);
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
@@ -6461,7 +6473,12 @@ PH7_PRIVATE sxi32 GenStateCollectParamAttrs(ph7_gen_state *pGen,SyToken *pTok,Sy
 	nIdx = (sxu32)(pTok - pBase);
 	for( n = 0 ; n < nT ; n++ ){
 		if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_ATTR ){
+			/* (the parameter's, closure's or class's own first token: its line is
+			 * the one php's compile errors in the group name) */
+			sxu32 nSaveLine = pGen->nAttrTargetLine;
+			pGen->nAttrTargetLine = pTok->nLine;
 			rc = GenStateCompileAttrSpan(&(*pGen),&aT[n],pOut);
+			pGen->nAttrTargetLine = nSaveLine;
 			if( rc == SXERR_ABORT ){
 				return SXERR_ABORT;
 			}
@@ -9007,6 +9024,8 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
 	pGen->nConstExpr = 0;
+	pGen->nAttrTargetLine = 0;
+	pGen->nAttrLineHint = 0;
 	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;
@@ -9096,6 +9115,8 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->pCurClassBlock = 0;
 	pGen->iInMemberDefault = 0;
 	pGen->nConstExpr = 0;
+	pGen->nAttrTargetLine = 0;
+	pGen->nAttrLineHint = 0;
 	pGen->nNoConstSubst = 0;
 	pGen->pDeclProp = 0;
 	pGen->pDeclPropBlock = 0;
@@ -10269,6 +10290,9 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 	va_list ap;
 	sxu32 nBare = 0;
 	sxi32 rc;
+	if( pGen->nAttrTargetLine && nErrType == E_ERROR ){
+		nLine = pGen->nAttrTargetLine;   /* (an attribute argument's compile error) */
+	}
 	if( pGen->nParseOnly > 0 && nErrType != E_PARSE && nErrType != PH7_E_COMPILE_THROW ){
 		/* Code php never compiles: nothing but its grammar may be refused. */
 		if( nErrType == E_ERROR ){

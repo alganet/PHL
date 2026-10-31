@@ -3257,6 +3257,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	 * 'function'/'fn' keyword overwrite this with the exact PHP getStartLine. */
 	pFunc->nLine = nLine;
 	GenStateConsumeDoc(&(*pGen),&pFunc->sDoc);
+	pGen->nAttrLineHint = nKwLine;   /* (the `function` keyword's line) */
 	if( GenStateConsumeAttrs(&(*pGen),&pFunc->aAttrs) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
@@ -3550,9 +3551,12 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	{
 		/* a closure's body in a constant expression is ordinary code */
 		int nSaveConstExpr = pGen->nConstExpr;
+		sxu32 nSaveAttrLine = pGen->nAttrTargetLine;   /* (its statements have their own lines) */
 		pGen->nConstExpr = 0;
+		pGen->nAttrTargetLine = 0;
 		rc = GenStateCompileFuncBody(&(*pGen),pFunc);
 		pGen->nConstExpr = nSaveConstExpr;
+		pGen->nAttrTargetLine = nSaveAttrLine;
 	}
 	if( rc == SXERR_ABORT ){
 		return SXERR_ABORT;

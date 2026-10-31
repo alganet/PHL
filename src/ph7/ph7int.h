@@ -1190,6 +1190,12 @@ struct ph7_gen_state
 	int nNoConstSubst;    /* > 0 while compiling a PARAMETER default: php substitutes no named
 	                       * constant there, its engine's own included (only true, false and
 	                       * null fold), so Reflection can still name the constant */
+	sxu32 nAttrLineHint;  /* ONE-SHOT: the declaration's line for the next GenStateConsumeAttrs
+	                       * when its current token is not where it starts (a function's
+	                       * name, its `function` keyword a line above) */
+	sxu32 nAttrTargetLine; /* while a declaration's attribute groups compile: its own line,
+	                       * which php's compile errors in their arguments name
+	                       * (CG(zend_lineno) stands on the declaration then) */
 	int nConstExpr;       /* > 0 while compiling a CONSTANT EXPRESSION (a constant's value, a
 	                       * default, an attribute argument, a case's backing value) outside
 	                       * any function body inside it: php folds a `::` operand there
