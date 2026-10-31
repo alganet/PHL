@@ -7875,6 +7875,7 @@ struct uwrap_handle
 	int iSlot;
 	int bEof;
 	int bInclude;             /* opened by include/require: its methods run at that line */
+	int bWritten;             /* a write took bytes since the last flush (php's WAS_WRITTEN) */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
 /*
@@ -8093,9 +8094,34 @@ static ph7_int64 UwrapWrite(void *pHandle,const void *pBuf,ph7_int64 nWrite)
 		}
 	}
 	n = ph7_value_to_int64(&sRet);
+	if( n > 0 ){
+		pH->bWritten = 1;
+	}
 	PH7_MemObjRelease(&sArg);
 	PH7_MemObjRelease(&sRet);
 	return n;
+}
+/*
+ * fflush(): the wrapper's stream_flush(), whose truth is the answer -- a wrapper
+ * with no such method answers FALSE, silently. Any flush settles the writes so far,
+ * so a close after it has nothing left to flush.
+ */
+static int UwrapSync(void *pHandle)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	ph7_value sRet;
+	int rc;
+	if( pH == 0 ){
+		return -1;
+	}
+	pH->bWritten = 0;
+	PH7_MemObjInit(pH->pVm,&sRet);
+	rc = UwrapCall(pH,"stream_flush",0,0,&sRet);
+	if( rc == 0 ){
+		rc = ph7_value_to_bool(&sRet) ? PH7_OK : -1;
+	}
+	PH7_MemObjRelease(&sRet);
+	return rc;
 }
 static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 {
@@ -8146,6 +8172,10 @@ static void UwrapClose(void *pHandle)
 	if( pH == 0 ){
 		return;
 	}
+	if( pH->bWritten ){
+		/* php's close saves what was written first (_php_stream_free) */
+		(void)UwrapSync(pH);
+	}
 	UwrapCall(pH,"stream_close",0,0,0);
 	if( pH->pObj ){
 		PH7_ClassInstanceUnref(pH->pObj);
@@ -8176,6 +8206,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
+	pH->bWritten = 0;
 	pH->bInclude = pVm->bUwrapInclude;
 	pVm->bUwrapInclude = 0;
 	pH->pObj = PH7_NewClassInstance(pVm,pClass);
@@ -8560,6 +8591,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->bEof = 0;
+	pH->bWritten = 0;
 	pH->bInclude = 0;
 	pH->pObj = UwrapNewInstance(pVm,pSlot,pVm->pOpenCtx);
 	if( pH->pObj == 0 ){
@@ -8800,6 +8832,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 		pSlot->sStream.xClose = UwrapClose;
 		pSlot->sStream.xRead = UwrapRead;
 		pSlot->sStream.xWrite = UwrapWrite;
+		pSlot->sStream.xSync = UwrapSync;
 		pSlot->sStream.xSeek = UwrapSeek;
 		pSlot->sStream.xTell = UwrapTell;
 		/* A slot is REUSED once its wrapper has been unregistered, and both the
