@@ -2341,6 +2341,7 @@ static sxi32 VmByteCodeExecBody(
 	 * VmOperandStackRecycle walks to it instead of walking the whole buffer. */
 	ph7_value *pHigh;
 	SySet aArg;
+	ph7_vm_func *pRefNoticeFunc; /* OP_DONE: the by-ref function owed php's notice */
 	VmCallFrame *pCallTop = 0; /* Top of this invocation's in-loop call-record
 	                            * stack (BYTECODE stage 2); NULL = executing the
 	                            * bottom activation. */
@@ -2754,7 +2755,10 @@ case PH7_OP_DONE:
 	 * went on to take the answer by reference or by value. Falling off the end and
 	 * a bare `return;` count too -- both leave it with no variable. The
 	 * VM_FRAME_THROW guard is the one the return-type check below uses: a function
-	 * unwinding through this terminal OP_DONE never returned anything. */
+	 * unwinding through this terminal OP_DONE never returned anything. php says it
+	 * AFTER verifying the return type (ZEND_VERIFY_RETURN_TYPE precedes
+	 * ZEND_RETURN_BY_REF), so a value the type refuses gets no notice. */
+	pRefNoticeFunc = 0;
 	if( sState.pEnforceRetFunc
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
@@ -2764,21 +2768,7 @@ case PH7_OP_DONE:
 	    * said its notice if it had no variable -- so passing it on says nothing) */
 	   || (pTos->nIdx == SXU32_HIGH && (pTos->iFlags & MEMOBJ_AUX_REFRET) == 0)
 	   || (pInstr->iP2 & 2) /* the compiler saw no variable (EXPR_FLAG_RETURN_REF) */ ) ){
-		/* A `return` reports on its own line; falling off the END of the body has no
-		 * return to report on, and php names the closing brace there. */
-		sxu32 nSavedLine = pVm->nCurLine;
-		if( !(pInstr->iP1 && pTos >= pStack) && sState.pEnforceRetFunc->nEndLine > 0 ){
-			pVm->nCurLine = sState.pEnforceRetFunc->nEndLine;
-		}
-		PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
-			"Only variable references should be returned by reference");
-		pVm->nCurLine = nSavedLine;
-		if( (pInstr->iP2 & 2) && pInstr->iP1 && pTos >= pStack ){
-			/* A temporary: an operand's slot index may still ride on it (`$a && $b`
-			 * answers on $a's stack entry), and a caller binding by reference must
-			 * get the answer, not that variable. */
-			pTos->nIdx = SXU32_HIGH;
-		}
+		pRefNoticeFunc = sState.pEnforceRetFunc;   /* said below, once the type passed */
 	}
 	/* Return-type enforcement: only the user-function CALL handler (and
 	 * the fiber start/resume paths) set sState.pEnforceRetFunc, so this branch is
@@ -2809,6 +2799,23 @@ case PH7_OP_DONE:
 		 * OP_DONEs (it shouldn't — compilers emit one terminal DONE — but
 		 * defensively we clear the pointer after a successful check). */
 		sState.pEnforceRetFunc = 0;
+	}
+	if( pRefNoticeFunc ){
+		/* A `return` reports on its own line; falling off the END of the body has no
+		 * return to report on, and php names the closing brace there. */
+		sxu32 nSavedLine = pVm->nCurLine;
+		if( !(pInstr->iP1 && pTos >= pStack) && pRefNoticeFunc->nEndLine > 0 ){
+			pVm->nCurLine = pRefNoticeFunc->nEndLine;
+		}
+		PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
+			"Only variable references should be returned by reference");
+		pVm->nCurLine = nSavedLine;
+		if( (pInstr->iP2 & 2) && pInstr->iP1 && pTos >= pStack ){
+			/* A temporary: an operand's slot index may still ride on it (`$a && $b`
+			 * answers on $a's stack entry), and a caller binding by reference must
+			 * get the answer, not that variable. */
+			pTos->nIdx = SXU32_HIGH;
+		}
 	}
 	if( pInstr->iP1 && pTos >= pStack ){
 		if( sState.pLastRef ){
