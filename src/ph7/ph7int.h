@@ -4157,6 +4157,9 @@ struct VmRefObj
 	sxi32 iFlags;      /* Configuration flags */
 };
 #define VM_REF_IDX_KEEP  0x001 /* Do not restore the memory object to the free list */
+#define VM_REF_WAS_SHARED 0x002 /* Two holders (names, or a name and a counted pin) once
+                                * shared the slot: php's IS_REFERENCE, which stays a
+                                * reference after the second holder goes */
 /*
  * apRefObj[nIdx] is ONE TAGGED WORD, not a pointer to a record.
  *
@@ -8437,6 +8440,7 @@ PH7_PRIVATE int VmDropFrameLocalSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void VmDropFrameRefEntry(ph7_vm *pVm,sxu32 nIdx,SyHashEntry *pEntry);
 PH7_PRIVATE sxu32 PH7_VmSlotHolderCount(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE int PH7_VmSlotSelfPinned(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE int PH7_VmSlotWasShared(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmRebindVarSlot(ph7_vm *pVm,VmFrame *pFrame,SyHashEntry *pEntry,

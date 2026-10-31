@@ -10857,7 +10857,10 @@ struct VmShutdownName
  */
 static int VmSlotHeldByOneName(ph7_vm *pVm,sxu32 nIdx)
 {
-	if( PH7_VmSlotSelfPinned(&(*pVm),nIdx) ){
+	if( PH7_VmSlotSelfPinned(&(*pVm),nIdx) || PH7_VmSlotWasShared(&(*pVm),nIdx) ){
+		/* A name that was ever a reference (`global $g` in a function, `$r = &$g`)
+		 * stays one in php after the other holder goes: the walk sees IS_REFERENCE,
+		 * not IS_OBJECT, and leaves it to the object-store pass. */
 		return 0;
 	}
 	return PH7_VmSlotEntryCount(&(*pVm),nIdx) == 1;
@@ -12165,6 +12168,7 @@ static VmRefSpill * VmRefSpillGet(ph7_vm *pVm,VmRefObj *pRef)
  * RE-BOUND to the same slot any number of times, and a table that only ever grew made
  * both the install and the holder count O(rows).
  */
+static sxu32 VmRefEntryCount(VmRefObj *pRef);
 static void VmRefAddEntry(ph7_vm *pVm,VmRefObj *pRef,SyHashEntry *pEntry)
 {
 	VmRefSpill *pSpill;
@@ -12175,8 +12179,12 @@ static void VmRefAddEntry(ph7_vm *pVm,VmRefObj *pRef,SyHashEntry *pEntry)
 	}
 	if( pRef->pEntry0 == 0 ){
 		pRef->pEntry0 = pEntry;
+		if( VmRefEntryCount(pRef) > 1 || pRef->nPin > 0 ){
+			pRef->iFlags |= VM_REF_WAS_SHARED;
+		}
 		return;
 	}
+	pRef->iFlags |= VM_REF_WAS_SHARED;
 	pSpill = VmRefSpillGet(&(*pVm),pRef);
 	if( pSpill == 0 ){
 		return;
@@ -12556,6 +12564,16 @@ PH7_PRIVATE sxu32 PH7_VmSlotHolderCount(ph7_vm *pVm,sxu32 nIdx)
  * property itself -- an array ELEMENT, which is its own first holder in the table,
  * asks the same question with a threshold of two.
  */
+/* Was the slot ever shared by two holders -- php's sticky IS_REFERENCE? */
+PH7_PRIVATE int PH7_VmSlotWasShared(ph7_vm *pVm,sxu32 nIdx)
+{
+	VmRefObj *pRef;
+	if( nIdx == SXU32_HIGH ){
+		return 0;
+	}
+	pRef = VmRefFull(&(*pVm),nIdx);
+	return pRef != 0 && (pRef->iFlags & VM_REF_WAS_SHARED) != 0;
+}
 PH7_PRIVATE int PH7_VmSlotSelfPinned(ph7_vm *pVm,sxu32 nIdx)
 {
 	return PH7_VmSlotPinCount(&(*pVm),nIdx) > 0 || PH7_VmSlotKeepPinned(&(*pVm),nIdx);
@@ -12850,6 +12868,9 @@ PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx)
 	}
 	if( pRef ){
 		pRef->nPin++;
+		if( VmRefEntryCount(pRef) > 0 ){
+			pRef->iFlags |= VM_REF_WAS_SHARED;
+		}
 	}
 }
 /*
