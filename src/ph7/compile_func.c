@@ -1943,6 +1943,57 @@ static int GenScreenDnfRedundant(ph7_gen_state *pGen,const PhlTypeAtom *aAtoms,
 	return 0;
 }
 /*
+ * The BUILT-IN members of a type, in php's canonical order, after whatever the
+ * caller has already appended (*pbFirst says whether that was nothing). A slot is
+ * filled either by a plain atom of that MEMOBJ_* type or by a class-name atom of the
+ * matching kind; the `array` slot also takes `iterable`'s second half. Members of an
+ * intersection group (aGroupCount >= 2) are the caller's, never a slot's.
+ */
+static void GenAppendBuiltinsInOrder(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms,
+	int nNonNull, const sxu32 *aGroupCount, int *pbFirst)
+{
+	int i;
+	static const struct {
+		sxu32 nType;        /* plain atom type, 0 when kind-only */
+		int nKind;          /* GEN_ATOM_* atom, GEN_ATOM_PLAIN when type-only */
+		const char *zText;
+		sxu32 nText;
+	} aOrder[] = {
+		{ 0,               GEN_ATOM_CALLABLE, "callable", sizeof("callable")-1 },
+		{ MEMOBJ_OBJ,      GEN_ATOM_PLAIN,    "object",   sizeof("object")-1 },
+		{ MEMOBJ_HASHMAP,  GEN_ATOM_ITERABLE, "array",    sizeof("array")-1 },
+		{ MEMOBJ_STRING,   GEN_ATOM_PLAIN,    "string",   sizeof("string")-1 },
+		{ MEMOBJ_INT,      GEN_ATOM_PLAIN,    "int",      sizeof("int")-1 },
+		{ MEMOBJ_REAL,     GEN_ATOM_PLAIN,    "float",    sizeof("float")-1 },
+		{ MEMOBJ_BOOL,     GEN_ATOM_PLAIN,    "bool",     sizeof("bool")-1 },
+		{ 0,               GEN_ATOM_FALSE,    "false",    sizeof("false")-1 },
+		{ 0,               GEN_ATOM_TRUE,     "true",     sizeof("true")-1 },
+		/* `void` and `never` are RETURN-only and may not share a type with
+		 * anything, so their place in the order is never observable -- what
+		 * matters is that they have one. Missing here, the canonical text of
+		 * `: void` came out EMPTY, and every reader of it had to name the two
+		 * back from nReturnType (Reflection's getReturnType did, the generator
+		 * fatal did, and the declaration renderer would have had to). */
+		{ UTA_VOID_FLAG,   GEN_ATOM_PLAIN,    "void",     sizeof("void")-1 },
+		{ UTA_NEVER_FLAG,  GEN_ATOM_PLAIN,    "never",    sizeof("never")-1 }
+	};
+	int k;
+	for( k = 0; k < (int)(sizeof(aOrder)/sizeof(aOrder[0])); k++ ){
+		for( i = 0; i < nAtoms; i++ ){
+			int bHit = (aOrder[k].nType != 0 && aAtoms[i].nType == aOrder[k].nType)
+				|| (aOrder[k].nKind != GEN_ATOM_PLAIN
+				    && GenAtomMaskKind(&aAtoms[i]) == aOrder[k].nKind
+				    && (aOrder[k].nKind != GEN_ATOM_ITERABLE || nNonNull > 1));
+			if( !bHit ) continue;
+			if( aAtoms[i].nGroup < PHL_UNION_MAX_ALTS && aGroupCount[aAtoms[i].nGroup] >= 2 ) continue;
+			if( !*pbFirst ) SyBlobAppend(pBlob, "|", 1);
+			SyBlobAppend(pBlob, aOrder[k].zText, aOrder[k].nText);
+			*pbFirst = 0;
+			break;
+		}
+	}
+}
+/*
  * Build the canonical PHP-formatted type text into pBlob from a list of
  * atoms. Order matches PHP's `zend_type` rendering:
  *   classes (in declaration order)
@@ -1990,6 +2041,20 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 			 * counted in nGroups). So `A&B` stays bare but `(A&B)|null` keeps its
 			 * parens, matching PHP's canonical text. */
 			bWrap = (aGroupCount[g] >= 2 && (nGroups > 1 || bNullable));
+			if( aGroupCount[g] < 2 ){
+				/* A lone member: a CLASS keeps its declared place among the groups,
+				 * a built-in takes its canonical slot after all of them (php renders
+				 * `int|(A&B)` as `(A&B)|int`). */
+				int bBuiltin = 1;
+				for( i = 0; i < nAtoms; i++ ){
+					int nKind;
+					if( aAtoms[i].nType == UTA_NULL_FLAG || aAtoms[i].nGroup != g ) continue;
+					nKind = GenAtomMaskKind(&aAtoms[i]);
+					bBuiltin = !(aAtoms[i].nType == SXU32_HIGH && nKind != GEN_ATOM_CALLABLE
+						&& nKind != GEN_ATOM_FALSE && nKind != GEN_ATOM_TRUE);
+				}
+				if( bBuiltin ) continue;
+			}
 			if( !bFirstGroup ) SyBlobAppend(pBlob, "|", 1);
 			if( bWrap ) SyBlobAppend(pBlob, "(", 1);
 			for( i = 0; i < nAtoms; i++ ){
@@ -2005,15 +2070,10 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 			if( bWrap ) SyBlobAppend(pBlob, ")", 1);
 			bFirstGroup = 0;
 		}
-		/* `iterable` printed its Traversable half in place; its `array` half goes
-		 * last, as php does (`(I1&I2)|iterable` reads `(I1&I2)|Traversable|array`). */
-		for( i = 0; i < nAtoms; i++ ){
-			if( GenAtomMaskKind(&aAtoms[i]) == GEN_ATOM_ITERABLE ){
-				SyBlobAppend(pBlob, "|", 1);
-				SyBlobAppend(pBlob, "array", sizeof("array")-1);
-				break;
-			}
-		}
+		/* ...then the built-ins in php's canonical order -- `iterable` printed its
+		 * Traversable half in place and its `array` half takes the array slot
+		 * (`(I1&I2)|iterable` reads `(I1&I2)|Traversable|array`). */
+		GenAppendBuiltinsInOrder(pBlob, aAtoms, nAtoms, nNonNull, aGroupCount, &bFirstGroup);
 		if( bNullable ){
 			SyBlobAppend(pBlob, "|", 1);
 			SyBlobAppend(pBlob, "null", 4);
@@ -2048,49 +2108,8 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 			GenAppendClassAtom(pBlob, &aAtoms[i], nNonNull > 1);
 			bFirst = 0;
 		}
-		/* 2) Built-ins in php's canonical order. A slot is filled either by a
-		 * plain atom of that MEMOBJ_* type or by a class-name atom of the matching
-		 * kind; the `array` slot also takes `iterable`'s second half. */
-		{
-			static const struct {
-				sxu32 nType;        /* plain atom type, 0 when kind-only */
-				int nKind;          /* GEN_ATOM_* atom, GEN_ATOM_PLAIN when type-only */
-				const char *zText;
-				sxu32 nText;
-			} aOrder[] = {
-				{ 0,               GEN_ATOM_CALLABLE, "callable", sizeof("callable")-1 },
-				{ MEMOBJ_OBJ,      GEN_ATOM_PLAIN,    "object",   sizeof("object")-1 },
-				{ MEMOBJ_HASHMAP,  GEN_ATOM_ITERABLE, "array",    sizeof("array")-1 },
-				{ MEMOBJ_STRING,   GEN_ATOM_PLAIN,    "string",   sizeof("string")-1 },
-				{ MEMOBJ_INT,      GEN_ATOM_PLAIN,    "int",      sizeof("int")-1 },
-				{ MEMOBJ_REAL,     GEN_ATOM_PLAIN,    "float",    sizeof("float")-1 },
-				{ MEMOBJ_BOOL,     GEN_ATOM_PLAIN,    "bool",     sizeof("bool")-1 },
-				{ 0,               GEN_ATOM_FALSE,    "false",    sizeof("false")-1 },
-				{ 0,               GEN_ATOM_TRUE,     "true",     sizeof("true")-1 },
-				/* `void` and `never` are RETURN-only and may not share a type with
-				 * anything, so their place in the order is never observable -- what
-				 * matters is that they have one. Missing here, the canonical text of
-				 * `: void` came out EMPTY, and every reader of it had to name the two
-				 * back from nReturnType (Reflection's getReturnType did, the generator
-				 * fatal did, and the declaration renderer would have had to). */
-				{ UTA_VOID_FLAG,   GEN_ATOM_PLAIN,    "void",     sizeof("void")-1 },
-				{ UTA_NEVER_FLAG,  GEN_ATOM_PLAIN,    "never",    sizeof("never")-1 }
-			};
-			int k;
-			for( k = 0; k < (int)(sizeof(aOrder)/sizeof(aOrder[0])); k++ ){
-				for( i = 0; i < nAtoms; i++ ){
-					int bHit = (aOrder[k].nType != 0 && aAtoms[i].nType == aOrder[k].nType)
-						|| (aOrder[k].nKind != GEN_ATOM_PLAIN
-						    && GenAtomMaskKind(&aAtoms[i]) == aOrder[k].nKind
-						    && (aOrder[k].nKind != GEN_ATOM_ITERABLE || nNonNull > 1));
-					if( !bHit ) continue;
-					if( !bFirst ) SyBlobAppend(pBlob, "|", 1);
-					SyBlobAppend(pBlob, aOrder[k].zText, aOrder[k].nText);
-					bFirst = 0;
-					break;
-				}
-			}
-		}
+		/* 2) Built-ins in php's canonical order. */
+		GenAppendBuiltinsInOrder(pBlob, aAtoms, nAtoms, nNonNull, aGroupCount, &bFirst);
 		/* 3) null suffix */
 		if( bNullable ){
 			if( !bFirst ) SyBlobAppend(pBlob, "|", 1);
