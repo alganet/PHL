@@ -2066,6 +2066,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 	sxu32 nErrBefore = pGen->nErr;
 	sxu32 nBadLine = 0;  /* the first spread that folded to a non-array, if any */
 	char zBadGiven[64];
+	SyToken *pLastElem = 0; /* the first token of the element compiled last */
 	zBadGiven[0] = 0;
 	xValidator = 0;
 	for(;;){
@@ -2087,7 +2088,11 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;   /* `[1, #[A]]`, `[#[A]]` */
 			}
 			if( nSkip > 1 || (nSkip > 0 && nPair < 1) ){
-				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn[-1].nLine,
+				/* php raises it compiling the elements, on the line the element
+				 * before the hole left current (its first token); a hole that
+				 * leads the literal has its own */
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,
+					pLastElem ? pLastElem->nLine : pGen->pIn[-1].nLine,
 					"Cannot use empty array elements in arrays");
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
@@ -2138,6 +2143,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		if( pCur >= pGen->pIn ){
 			continue;
 		}
+		pLastElem = pCur;
 		/* Compile the key if available */
 		pKey = pCur;
 		pCur = GenStateFindTopLevelArrow(pCur,pGen->pIn);
