@@ -4470,6 +4470,85 @@ static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int
 	sxu32 k;
 	int iParam,iDepth;
 	char zQual[256];
+	ph7_vm_func *pKnown = 0;
+	if( pCall->pLeft && pCall->pLeft->pOp && pCall->pLeft->pOp->iOp == EXPR_OP_DC ){
+		/* `C::m(...)`: php knows a static callee's method when the class is one it
+		 * BOUND while compiling (an early-bound declaration earlier in the file, see
+		 * PH7_CLASS_EARLY_BOUND), or the class being compiled (`self::m()`), and the
+		 * method is declared by then and callable from here. */
+		ph7_expr_node *pCls = pCall->pLeft->pLeft, *pMeth = pCall->pLeft->pRight;
+		ph7_class *pClass = 0;
+		ph7_class_method *pMethod;
+		if( pCls == 0 || pCls->pOp != 0 || pCls->pStart == 0 || pMeth == 0 || pMeth->pOp != 0
+		 || pMeth->pStart == 0 || pMeth->pEnd != &pMeth->pStart[1]
+		 || (pMeth->pStart->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+		 || (pMeth->pStart > pCall->pLeft->pStart && (pMeth->pStart[-1].nType & PH7_TK_OCB)) ){
+			return 0;
+		}
+		if( (pCls->pStart->nType & PH7_TK_KEYWORD)
+		 && SX_PTR_TO_INT(pCls->pStart->pUserData) == PH7_TKWRD_SELF ){
+			if( pCls->pEnd == &pCls->pStart[1] && pGen->pCurClass
+			 && (pGen->pCurClass->iFlags & PH7_CLASS_TRAIT) == 0 ){
+				pClass = pGen->pCurClass;
+			}
+		}else{
+			SyToken *p = pCls->pStart;
+			sxu32 nQual = 0;
+			int bAbs = (p->nType & PH7_TK_NSSEP) != 0, bName = 1;
+			if( bAbs ){
+				p++;
+			}else if( SyHashGet(&pGen->hUseImports,(const void *)p->sData.zString,p->sData.nByte) ){
+				return 0;   /* (a name an import resolves: left to run time) */
+			}else if( SyBlobLength(&pGen->sNamespace) > 0 ){
+				/* a class name has no global fallback: it IS the namespace's */
+				nQual = SyBlobLength(&pGen->sNamespace);
+				if( nQual + 1 >= sizeof(zQual) ){
+					return 0;
+				}
+				SyMemcpy(SyBlobData(&pGen->sNamespace),zQual,nQual);
+				zQual[nQual++] = '\\';
+			}
+			for( ; p < pCls->pEnd ; ++p ){
+				if( bName && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && nQual + p->sData.nByte < sizeof(zQual) ){
+					SyMemcpy(p->sData.zString,&zQual[nQual],p->sData.nByte);
+					nQual += p->sData.nByte;
+					bName = 0;
+				}else if( !bName && (p->nType & PH7_TK_NSSEP) && nQual + 1 < sizeof(zQual) ){
+					zQual[nQual++] = '\\';
+					bName = 1;
+				}else{
+					return 0;
+				}
+			}
+			if( bName || nQual == 0 ){
+				return 0;
+			}
+			pClass = PH7_VmExtractClass(pGen->pVm,zQual,nQual,FALSE,0);
+			if( pClass && (pClass->iFlags & PH7_CLASS_EARLY_BOUND) == 0 ){
+				pClass = 0;
+			}
+		}
+		if( pClass == 0 ){
+			return 0;
+		}
+		pMethod = PH7_ClassExtractMethod(pClass,pMeth->pStart->sData.zString,pMeth->pStart->sData.nByte);
+		if( pMethod == 0 || (pMethod->sFunc.iFlags & VM_FUNC_NATIVE)
+		 || (pMethod->iProtection != PH7_CLASS_PROT_PUBLIC && pClass != pGen->pCurClass) ){
+			return 0;
+		}
+		pKnown = &pMethod->sFunc;
+	}
+	if( pKnown ){
+		ph7_vm_func_arg *aArg = (ph7_vm_func_arg *)SySetBasePtr(&pKnown->aArgs);
+		sxu32 nArg = SySetUsed(&pKnown->aArgs);
+		if( (sxu32)n < nArg ){
+			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
+		}
+		if( nArg > 0 && (aArg[nArg - 1].iFlags & VM_FUNC_ARG_VARIADIC) ){
+			return (aArg[nArg - 1].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
+		}
+		return 1;
+	}
 	GenStateCallBuiltinName(pCall->pLeft,&sName);
 	if( sName.nByte == 0 && pFirst && (pFirst->nType & PH7_TK_NSSEP) && pCall->pLeft->pEnd ){
 		/* `\N\test($a[])`: a fully qualified name of several segments names one

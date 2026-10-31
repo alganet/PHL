@@ -2927,6 +2927,10 @@ struct ph7_class
 #define PH7_CLASS_HIDDEN      0x800000 /* ...and its unit has finished compiling while that statement has not
                                      * run: it keeps its hClass slot, but no lookup by name finds it
                                      * (PH7_VmClassEntry). Both flags clear when it is declared. */
+#define PH7_CLASS_EARLY_BOUND 0x10000000 /* php binds this declaration while the file COMPILES (top level,
+                                         * unconditional, no interface/trait/enum/__toString, a parent
+                                         * itself early-bound or internal): a call naming it is known
+                                         * then (GenStateCallArgKnownMode) */
 #define PH7_CLASS_TOPLEVEL    0x200000 /* Declared UNCONDITIONALLY at file top level. php runs such a
                                      * declaration whatever else is in the file, so two of them under one
                                      * name is a redeclaration even when neither was early-bound -- which

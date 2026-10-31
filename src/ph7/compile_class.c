@@ -9679,6 +9679,13 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 		rcDone = SXERR_ABORT;
 		goto done;
 	}
+	if( (pClass->iFlags & PH7_CLASS_TOPLEVEL)
+	 && SySetUsed(&aInterfaces) == 0 && SySetUsed(&aUseEntries) == 0
+	 && (pClass->iFlags & PH7_CLASS_ENUM) == 0
+	 && SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1) == 0
+	 && (pBase == 0 || (pBase->iFlags & (PH7_CLASS_EARLY_BOUND|PH7_CLASS_INTERNAL))) ){
+		pClass->iFlags |= PH7_CLASS_EARLY_BOUND;
+	}
 	/* Install the class */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
 	pGen->pDeclDefer = bWhereRun ? pClass : 0;
