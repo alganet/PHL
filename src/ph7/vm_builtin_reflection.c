@@ -9109,7 +9109,8 @@ static int vm_builtin_ReflectionParameter_getAttributes(ph7_context *pCtx, int n
 	ph7_value *pT, *pM;
 	const char *zMember = 0;
 	int nMember = 0;
-	if( pThis == 0 || !ReflectParamOwner(pCtx, &sRef, &sDesc) || sDesc.pArg == 0 ){
+	const SyString *pOwnName = 0;
+	if( pThis == 0 || !ReflectParamOwner(pCtx, &sRef, &sDesc) ){
 		ph7_result_value(pCtx, ph7_context_new_array(pCtx));
 		return PH7_OK;
 	}
@@ -9118,6 +9119,32 @@ static int vm_builtin_ReflectionParameter_getAttributes(ph7_context *pCtx, int n
 	if( pM && (pM->iFlags & MEMOBJ_STRING) ){
 		zMember = (const char *)SyBlobData(&pM->sBlob);
 		nMember = (int)SyBlobLength(&pM->sBlob);
+	}
+	if( sRef.pMeth == 0 ){
+		pOwnName = sRef.pHost ? &sRef.pHost->sName
+			: (sRef.pFunc && (sRef.pFunc->iFlags & VM_FUNC_INTERNAL) ? &sRef.pFunc->sName : 0);
+	}
+	if( (sDesc.pArg == 0 || SySetUsed(&sDesc.pArg->aAttrs) == 0)
+	 && PH7_BuiltinParamIsSensitive(pOwnName, (sxu32)sDesc.iPos) ){
+		/* php's own functions declare `#[\SensitiveParameter]` on a password or a
+		 * key; PHL's carry no attribute records, so the one php declares is made
+		 * here (it has no arguments to reopen). */
+		SySet sOne;
+		ph7_attribute sRec;
+		int rc;
+		SyZero(&sRec, sizeof(sRec));
+		SyStringInitFromBuf(&sRec.sName, "SensitiveParameter", sizeof("SensitiveParameter")-1);
+		SySetInit(&sRec.aArgs, &pCtx->pVm->sAllocator, sizeof(ph7_attr_arg));
+		SySetInit(&sOne, &pCtx->pVm->sAllocator, sizeof(ph7_attribute));
+		SySetPut(&sOne, (const void *)&sRec);
+		rc = ReflectBuildAttrs(pCtx, &sOne, "param", pT, zMember, nMember,
+			(int)PH7_NativeAttrInt(pThis, RP_P), 32, nArg, apArg);
+		SySetRelease(&sOne);
+		return rc;
+	}
+	if( sDesc.pArg == 0 ){
+		ph7_result_value(pCtx, ph7_context_new_array(pCtx));
+		return PH7_OK;
 	}
 	/* 32 = Attribute::TARGET_PARAMETER */
 	return ReflectBuildAttrs(pCtx, &sDesc.pArg->aAttrs, "param", pT, zMember, nMember,

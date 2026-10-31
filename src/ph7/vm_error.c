@@ -1512,9 +1512,106 @@ PH7_PRIVATE ph7_value * VmEnumCaseBackingValue(ph7_vm *pVm,ph7_class_attr *pCase
  * trace lists every one.
  */
 /*
- * Does a parameter carry php's `#[\SensitiveParameter]`? (Its record holds the
- * name as resolved at compile time.)
+ * The parameters php's own functions declare `#[\SensitiveParameter]`, as a bit
+ * per position. Derived from php's reflection -- every internal function's
+ * parameter whose getAttributes('SensitiveParameter') is not empty -- and kept to
+ * the functions PHL ships; a function added from that list needs its row.
  */
+static const struct { const char *zName; sxu32 iMask; } aSensitiveBuiltin[] = {
+	{ "crypt", 0x1 },
+	{ "hash_equals", 0x3 },
+	{ "hash_hkdf", 0x2 },
+	{ "hash_hmac", 0x4 },
+	{ "hash_hmac_file", 0x4 },
+	{ "hash_init", 0x4 },
+	{ "hash_pbkdf2", 0x2 },
+	{ "openssl_cms_decrypt", 0xc },
+	{ "openssl_cms_sign", 0x8 },
+	{ "openssl_csr_new", 0x2 },
+	{ "openssl_csr_sign", 0x4 },
+	{ "openssl_decrypt", 0x4 },
+	{ "openssl_dh_compute_key", 0x2 },
+	{ "openssl_encrypt", 0x5 },
+	{ "openssl_get_privatekey", 0x3 },
+	{ "openssl_open", 0xa },
+	{ "openssl_pbkdf2", 0x1 },
+	{ "openssl_pkcs12_export", 0xc },
+	{ "openssl_pkcs12_export_to_file", 0xc },
+	{ "openssl_pkcs12_read", 0x4 },
+	{ "openssl_pkcs7_decrypt", 0xc },
+	{ "openssl_pkcs7_sign", 0x8 },
+	{ "openssl_pkey_derive", 0x2 },
+	{ "openssl_pkey_export", 0x5 },
+	{ "openssl_pkey_export_to_file", 0x5 },
+	{ "openssl_pkey_get_private", 0x3 },
+	{ "openssl_private_decrypt", 0x6 },
+	{ "openssl_private_encrypt", 0x5 },
+	{ "openssl_public_decrypt", 0x2 },
+	{ "openssl_public_encrypt", 0x1 },
+	{ "openssl_seal", 0x1 },
+	{ "openssl_sign", 0x4 },
+	{ "openssl_spki_new", 0x1 },
+	{ "openssl_x509_check_private_key", 0x2 },
+	{ "password_hash", 0x1 },
+	{ "password_verify", 0x1 },
+};
+/*
+ * Is position iPos of the internal function pName `#[\SensitiveParameter]`? Read
+ * by the trace builders and by ReflectionParameter::getAttributes().
+ */
+PH7_PRIVATE int PH7_BuiltinParamIsSensitive(const SyString *pName,sxu32 iPos)
+{
+	sxu32 n;
+	if( pName == 0 || iPos >= 32 ){
+		return 0;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(aSensitiveBuiltin) ; ++n ){
+		if( SyStringLength(pName) == SyStrlen(aSensitiveBuiltin[n].zName)
+		 && SyStrnicmp(SyStringData(pName),aSensitiveBuiltin[n].zName,SyStringLength(pName)) == 0 ){
+			return (aSensitiveBuiltin[n].iMask >> iPos) & 1;
+		}
+	}
+	return 0;
+}
+/*
+ * Box one trace argument in a SensitiveParameterValue, in place. pBox caches the
+ * class across a frame's arguments. Answers 0 when it cannot.
+ */
+static int VmSensitiveBox(ph7_vm *pVm,ph7_value *pVal,ph7_class **ppBox)
+{
+	ph7_class_instance *pThis;
+	if( *ppBox == 0 ){
+		*ppBox = PH7_VmExtractClass(pVm,"SensitiveParameterValue",
+			sizeof("SensitiveParameterValue")-1,FALSE,0);
+		if( *ppBox == 0 ){
+			return 0;
+		}
+	}
+	pThis = PH7_NewClassInstance(pVm,*ppBox);
+	if( pThis == 0 ){
+		return 0;
+	}
+	PH7_NativeSetProp(pVm,pThis,"value",sizeof("value")-1,pVal);
+	PH7_MemObjRelease(pVal);
+	pVal->x.pOther = pThis;
+	MemObjSetType(pVal,MEMOBJ_OBJ);
+	return 1;
+}
+/*
+ * Does a parameter carry php's `#[\SensitiveParameter]`? (Its record holds the
+ * name as resolved at compile time; an embedded-PHP builtin has none, and php's
+ * own declaration answers for it.)
+ */
+static int VmParamIsSensitive(ph7_vm_func_arg *pFormal);
+static int VmParamIsSensitiveAt(ph7_vm_func *pFunc,sxu32 iFormal)
+{
+	ph7_vm_func_arg *pFormal = (ph7_vm_func_arg *)SySetAt(&pFunc->aArgs,iFormal);
+	if( (pFunc->iFlags & VM_FUNC_INTERNAL) && (pFunc->iFlags & VM_FUNC_CLASS_METHOD) == 0
+	 && PH7_BuiltinParamIsSensitive(&pFunc->sName,iFormal) ){
+		return 1;
+	}
+	return pFormal ? VmParamIsSensitive(pFormal) : 0;
+}
 static int VmParamIsSensitive(ph7_vm_func_arg *pFormal)
 {
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pFormal->aAttrs);
@@ -1552,7 +1649,7 @@ static void VmRedactSensitiveArgs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_value *pArg
 	aFormal = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
 	nFormal = SySetUsed(&pFunc->aArgs);
 	for( i = 0 ; i < nFormal && !bAny ; ++i ){
-		bAny = VmParamIsSensitive(&aFormal[i]);
+		bAny = VmParamIsSensitiveAt(pFunc,i);
 	}
 	if( !bAny ){
 		return;
@@ -1561,7 +1658,6 @@ static void VmRedactSensitiveArgs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_value *pArg
 	for( pNode = ((ph7_hashmap *)pArgs->x.pOther)->pFirst ; pNode ; pNode = pNode->pPrev, ++i ){
 		sxu32 iFormal = i;
 		ph7_value *pVal;
-		ph7_class_instance *pThis;
 		if( iFormal >= nFormal || pNode->iType == HASHMAP_BLOB_NODE ){
 			/* (past the formals, or named: the variadic's, if there is one) */
 			if( nFormal == 0 || (aFormal[nFormal-1].iFlags & VM_FUNC_ARG_VARIADIC) == 0 ){
@@ -1569,28 +1665,13 @@ static void VmRedactSensitiveArgs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_value *pArg
 			}
 			iFormal = nFormal - 1;
 		}
-		if( !VmParamIsSensitive(&aFormal[iFormal]) ){
+		if( !VmParamIsSensitiveAt(pFunc,iFormal) ){
 			continue;
 		}
 		pVal = HashmapExtractNodeValue(pNode);
-		if( pVal == 0 ){
-			continue;
-		}
-		if( pBox == 0 ){
-			pBox = PH7_VmExtractClass(pVm,"SensitiveParameterValue",
-				sizeof("SensitiveParameterValue")-1,FALSE,0);
-			if( pBox == 0 ){
-				return;
-			}
-		}
-		pThis = PH7_NewClassInstance(pVm,pBox);
-		if( pThis == 0 ){
+		if( pVal && !VmSensitiveBox(pVm,pVal,&pBox) ){
 			return;
 		}
-		PH7_NativeSetProp(pVm,pThis,"value",sizeof("value")-1,pVal);
-		PH7_MemObjRelease(pVal);
-		pVal->x.pOther = pThis;
-		MemObjSetType(pVal,MEMOBJ_OBJ);
 	}
 }
 static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
@@ -6876,6 +6957,7 @@ PH7_PRIVATE sxi32 PH7_CmpRefusalRaiseCtx(ph7_context *pCtx)
 static void VmTraceNativeArgs(ph7_vm *pVm,sxi32 iOptions,VmNativeCall *pNat,ph7_value *pEntry)
 {
 	ph7_value *pArg;
+	ph7_class *pBox = 0;
 	int i;
 	if( (iOptions & 2 /*DEBUG_BACKTRACE_IGNORE_ARGS*/) != 0 ){
 		return;
@@ -6895,6 +6977,14 @@ static void VmTraceNativeArgs(ph7_vm *pVm,sxi32 iOptions,VmNativeCall *pNat,ph7_
 			PH7_MemObjRelease(&sKey);
 		}else{
 			ph7_array_add_elem(pArg,0,pNat->apArg[i]);
+		}
+		if( pNat->pClass == 0 && PH7_BuiltinParamIsSensitive(pNat->pName,(sxu32)i) ){
+			/* (php's own `#[\SensitiveParameter]`: see VmRedactSensitiveArgs) */
+			ph7_hashmap *pMap = (ph7_hashmap *)pArg->x.pOther;
+			ph7_value *pLast = pMap && pMap->pLast ? HashmapExtractNodeValue(pMap->pLast) : 0;
+			if( pLast ){
+				VmSensitiveBox(pVm,pLast,&pBox);
+			}
 		}
 	}
 	ph7_array_add_strkey_elem(pEntry,"args",pArg);
