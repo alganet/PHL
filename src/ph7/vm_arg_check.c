@@ -3457,11 +3457,33 @@ PH7_PRIVATE sxi32 PH7_CheckCallbackArg(
 	int bNullable        /* TRUE when php's text says "or null" */
 	)
 {
-	sxi32 rcDep = PH7_VmCallableDeprecation(pCtx->pVm,pCb);
+	ph7_vm *pVm = pCtx->pVm;
+	sxi32 rcDep, rc;
+	PH7_VmCbScreenEnter(pVm);
+	rcDep = PH7_VmCallableDeprecation(pVm,pCb);
 	if( rcDep != PH7_OK ){
-		return rcDep; /* the handler threw on the deprecation: that is the refusal */
+		rc = rcDep; /* the handler threw on the deprecation: that is the refusal */
+	}else{
+		rc = PH7_CheckCallbackReason(pCtx,pCb,iArg,zParam,bNullable);
 	}
-	return PH7_CheckCallbackReason(pCtx,pCb,iArg,zParam,bNullable);
+	PH7_VmCbScreenLeave(pVm);
+	return rc;
+}
+/*
+ * One callback screen, one autoload of a class nothing loads (see nCbScreen): php's
+ * zend_is_callable_ex resolves the callable once, where PHL's screen asks twice.
+ */
+PH7_PRIVATE void PH7_VmCbScreenEnter(ph7_vm *pVm)
+{
+	if( pVm->nCbScreen++ == 0 ){
+		pVm->nCbMiss = 0;
+	}
+}
+PH7_PRIVATE void PH7_VmCbScreenLeave(ph7_vm *pVm)
+{
+	if( pVm->nCbScreen > 0 && --pVm->nCbScreen == 0 ){
+		pVm->nCbMiss = 0;
+	}
 }
 /*
  * The same screen, with the scope deprecation already raised by the caller.

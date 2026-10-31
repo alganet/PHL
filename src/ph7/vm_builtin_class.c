@@ -2473,17 +2473,17 @@ static sxi32 VmForwardScreen(ph7_context *pCtx,ph7_value *pCb)
 	if( (pCtx->iFlags & PH7_CTX_CALL_CT_BOUND) == 0 ){
 		return PH7_CheckCallbackArg(pCtx,pCb,1,"callback",0);
 	}
+	PH7_VmCbScreenEnter(pCtx->pVm);
 	rc = PH7_VmCallableDeprecationFenced(pCtx->pVm,pCb,&pExc);
 	if( pExc ){
 		rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"TypeError",
 			"%s(): Argument #1 ($callback) must be a valid callback, (null)",ph7_function_name(pCtx));
 		PH7_ClassInstanceUnref(pExc);
-		return rc;
+	}else if( rc == PH7_OK ){
+		rc = PH7_CheckCallbackReason(pCtx,pCb,1,"callback",0);
 	}
-	if( rc != PH7_OK ){
-		return rc;
-	}
-	return PH7_CheckCallbackReason(pCtx,pCb,1,"callback",0);
+	PH7_VmCbScreenLeave(pCtx->pVm);
+	return rc;
 }
 /*
  * Does the code that called this internal function run in a class scope? php asks it of

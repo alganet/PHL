@@ -3098,6 +3098,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 		ph7_result_value(pCtx, apArg[0]); /* already a Closure: idempotent */
 		return PH7_OK;
 	}
+	PH7_VmCbScreenEnter(pVm);   /* (one resolution of the callable: see nCbScreen) */
 	{
 		ph7_class_instance *pExc;
 		rc = PH7_VmCallableDeprecationFenced(pVm, apArg[0], &pExc);
@@ -3105,9 +3106,11 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 			/* The error handler threw on the deprecation: php's refusal, with no reason. */
 			rc = PH7_VmThrowExceptionPrev(pCtx, pExc, "TypeError", "Failed to create closure from callable");
 			PH7_ClassInstanceUnref(pExc);
+			PH7_VmCbScreenLeave(pVm);
 			return rc;
 		}
 		if( rc != PH7_OK ){
+			PH7_VmCbScreenLeave(pVm);
 			return rc;
 		}
 	}
@@ -3122,6 +3125,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 		 * path, where the value IS callable and the reason is 0. */
 		char zWhy[192];
 		const char *zReason = PH7_VmCallableReason(pVm, apArg[0], zWhy, sizeof(zWhy));
+		PH7_VmCbScreenLeave(pVm);
 		if( zReason ){
 			return PH7_VmThrowException(pCtx, "TypeError",
 				"Failed to create closure from callable: %s", zReason);
@@ -3129,6 +3133,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 		return PH7_VmThrowException(pCtx, "TypeError",
 			"Failed to create closure from callable");
 	}
+	PH7_VmCbScreenLeave(pVm);
 	return VmClosureResult(pCtx, pClosure);
 }
 /*

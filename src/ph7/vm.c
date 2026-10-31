@@ -11785,6 +11785,11 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 		SyBlobRelease(&sKey);
 		return 0; /* Already in progress, prevent infinite recursion */
 	}
+	if( pVm->nCbScreen > 0 && pVm->nCbMiss == nByte
+	 && SyMemcmp(pVm->zCbMiss,SyBlobData(&sKey),nByte) == 0 ){
+		SyBlobRelease(&sKey);
+		return 0; /* (the screen already asked, and nothing loaded it) */
+	}
 	/* Mark this class as being autoloaded */
 	SyHashInsert(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,0);
 	/* Prepare the class name argument */
@@ -11836,6 +11841,10 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	}
 	PH7_MemObjRelease(&sArg);
 	PH7_MemObjRelease(&sResult);
+	if( pClass == 0 && pVm->nCbScreen > 0 && nByte < sizeof(pVm->zCbMiss) ){
+		SyMemcpy(SyBlobData(&sKey),pVm->zCbMiss,nByte);
+		pVm->nCbMiss = nByte;
+	}
 	/* Remove reentrancy guard */
 	SyHashDeleteEntry(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,0);
 	SyBlobRelease(&sKey);

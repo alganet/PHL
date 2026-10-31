@@ -4944,6 +4944,12 @@ struct ph7_vm
 	char zConstCycleCls[128];         /* ...copied where the cycle was found: php names it so */
 	sxu32 nConstCycleCls;
 	sxu32 nConstCycleLine;            /* ...and the line of that reference: php throws THERE */
+	sxu32 nCbScreen;                  /* > 0 while a callback ARGUMENT is screened: php's
+	                                   * zend_is_callable_ex is one pass, PHL's screen asks twice
+	                                   * (the deprecation, then the reason), so a class the
+	                                   * autoloader failed to load in it is not asked for again */
+	char zCbMiss[128];                /* ...that class, lower-cased */
+	sxu32 nCbMiss;
 	SyBlob sMagicCallName;      /* Pending original method name (stable copy) */
 	ph7_user_func *pMagicCallFunc; /* The __call/__callStatic packing body's function record, built on
 	                             * first use (PH7_VmMagicCallFunc) and NOT registered in
@@ -8491,6 +8497,8 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 PH7_PRIVATE void PH7_GenAppendFatalTrace(ph7_vm *pVm,SyBlob *pOut,int iTraceKind);
 PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMarker,SyBlob *pOut);
 PH7_PRIVATE int PH7_VmAppendTraceScalar(ph7_vm *pVm,SyBlob *pOut,ph7_value *pArg,sxi64 nMax);
+PH7_PRIVATE void PH7_VmCbScreenEnter(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmCbScreenLeave(ph7_vm *pVm);
 PH7_PRIVATE int PH7_BuiltinParamIsSensitive(const SyString *pName,sxu32 iPos);
 PH7_PRIVATE void PH7_VmFrameActualArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pArray,int bNamedExtras);
 /* vm_builtin_error.c function prototypes (rows stay in vm.c's aVmFunc[]) */
