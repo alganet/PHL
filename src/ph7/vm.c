@@ -13206,13 +13206,37 @@ PH7_PRIVATE ph7_io_stream * PH7_VmFindStreamDevice(ph7_vm *pVm,const char *zName
 	if( nName < 0 ){
 		nName = (int)SyStrlen(zName);
 	}
+	/* php's php_stream_locate_url_wrapper(): the name AS WRITTEN first, and only
+	 * when nothing is registered under it, the name lowercased -- so a protocol a
+	 * script registered as `WW` answers `WW://` alone, and `Ww://` reaches `ww`.
+	 * Every built-in is registered lowercase, which makes the second pass the
+	 * case-insensitive match it always was for them. The LIVE entry is the last. */
 	for( n = 0 ; n < nEntry ; n++ ){
 		ph7_io_stream *pStream = apStream[n];
 		if( (int)SyStrlen(pStream->zName) != nName
-		 || SyStrnicmp(pStream->zName,zName,(sxu32)nName) != 0 ){
+		 || SyMemcmp(pStream->zName,zName,(sxu32)nName) != 0 ){
 			continue;
 		}
 		if( PH7_VmStreamDeviceSuppressed(pVm,pStream) ){
+			continue;
+		}
+		pHit = pStream;
+	}
+	if( pHit ){
+		return pHit;
+	}
+	for( n = 0 ; n < nEntry ; n++ ){
+		ph7_io_stream *pStream = apStream[n];
+		int i;
+		if( (int)SyStrlen(pStream->zName) != nName ){
+			continue;
+		}
+		for( i = 0 ; i < nName ; i++ ){
+			if( pStream->zName[i] != (char)SyToLower(zName[i]) ){
+				break;
+			}
+		}
+		if( i < nName || PH7_VmStreamDeviceSuppressed(pVm,pStream) ){
 			continue;
 		}
 		pHit = pStream;

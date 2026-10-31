@@ -8830,11 +8830,19 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		 * bare path would have given it. */
 		ph7_value_string(&sPath,zName,-1);
 	}else{
-		SyBlob sUrl;
-		SyBlobInit(&sUrl,&pVm->sAllocator);
-		SyBlobFormat(&sUrl,"%s://%s",pSlot->zScheme,zName);
-		ph7_value_string(&sPath,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
-		SyBlobRelease(&sUrl);
+		/* The url the SCRIPT wrote, its scheme spelled as written (php's lookup
+		 * lowercases a scheme only to find the wrapper): the lookup recorded it,
+		 * and zName is the tail it handed this open. Rebuilt from the registered
+		 * name for an open nested inside another, whose url was not recorded. */
+		if( zName == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
+			ph7_value_string(&sPath,pVm->zOpenUri,pVm->nOpenUri);
+		}else{
+			SyBlob sUrl;
+			SyBlobInit(&sUrl,&pVm->sAllocator);
+			SyBlobFormat(&sUrl,"%s://%s",pSlot->zScheme,zName);
+			ph7_value_string(&sPath,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+			SyBlobRelease(&sUrl);
+		}
 	}
 	{
 		char zSpell[sizeof(pVm->zOpenMode)];
@@ -9230,11 +9238,19 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	 && SyStrnicmp(pSlot->zScheme,"file",sizeof("file")-1) == 0 ){
 		ph7_value_string(&sPath,zName,-1);
 	}else{
-		SyBlob sUrl;
-		SyBlobInit(&sUrl,&pVm->sAllocator);
-		SyBlobFormat(&sUrl,"%s://%s",pSlot->zScheme,zName);
-		ph7_value_string(&sPath,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
-		SyBlobRelease(&sUrl);
+		/* The url the SCRIPT wrote, its scheme spelled as written (php's lookup
+		 * lowercases a scheme only to find the wrapper): the lookup recorded it,
+		 * and zName is the tail it handed this open. Rebuilt from the registered
+		 * name for an open nested inside another, whose url was not recorded. */
+		if( zName == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
+			ph7_value_string(&sPath,pVm->zOpenUri,pVm->nOpenUri);
+		}else{
+			SyBlob sUrl;
+			SyBlobInit(&sUrl,&pVm->sAllocator);
+			SyBlobFormat(&sUrl,"%s://%s",pSlot->zScheme,zName);
+			ph7_value_string(&sPath,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+			SyBlobRelease(&sUrl);
+		}
 	}
 	ph7_value_int(&sOpts,0);
 	apArg[0] = &sPath;
@@ -9430,8 +9446,10 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 				continue; /* unregistered: the name is free again, which is the
 				           * whole point of "replace file:// with my own" */
 			}
+			/* php's registry is keyed by the name AS WRITTEN: `WW` is a protocol of
+			 * its own beside `ww`, reached only by a url that spells it so. */
 			if( (int)SyStrlen(apDev[n]->zName) == nScheme
-			 && SyStrnicmp(apDev[n]->zName,zScheme,(sxu32)nScheme) == 0 ){
+			 && SyMemcmp(apDev[n]->zName,zScheme,(sxu32)nScheme) == 0 ){
 				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 					"Protocol %.*s:// is already defined.",nScheme,zScheme);
 				ph7_result_bool(pCtx,0);
