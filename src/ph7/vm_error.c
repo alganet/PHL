@@ -2534,9 +2534,33 @@ static sxi32 VmThrowSetVisibilityError(ph7_vm *pVm,ph7_class *pClass,ph7_class_a
 	return VmThrowSetVisibilityErrorEx(pVm,pClass,pAttr,VM_SETVIS_MODIFY);
 }
 /*
+ * The class that FIRST declared this property along pDecl's ancestry -- php's
+ * prototype->ce: a redeclaration keeps its parent's prototype, a private one
+ * starts none.
+ */
+static ph7_class * VmPropPrototypeClass(ph7_class *pDecl,ph7_class_attr *pAttr)
+{
+	ph7_class *pRoot = pDecl,*pWalk;
+	for( pWalk = pDecl ? pDecl->pBase : 0 ; pWalk ; pWalk = pWalk->pBase ){
+		SyHashEntry *pE = SyHashGet(&pWalk->hAttr,(const void *)SyStringData(&pAttr->sName),
+			SyStringLength(&pAttr->sName));
+		ph7_class_attr *pBaseAttr = pE ? (ph7_class_attr *)pE->pUserData : 0;
+		if( pBaseAttr == 0 || pBaseAttr->iProtection == PH7_CLASS_PROT_PRIVATE
+		 || (pBaseAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT))
+		 != (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
+			break;
+		}
+		pRoot = pWalk;
+	}
+	return pRoot;
+}
+/*
  * Check the PHP 8.4 asymmetric set-visibility of a property write against the
- * active class scope. private(set): only the DECLARING class scope may write
- * (subclasses excluded); protected(set): the declaring class or a subclass.
+ * active class scope (php's zend_asymmetric_property_has_set_access). The
+ * declaring class may always write; private(set) admits no one else, and
+ * protected(set) admits any scope related either way to the property's PROTOTYPE
+ * class -- so two siblings that both inherit it from one parent write each
+ * other's, as they read each other's protected ones.
  * Returns SXRET_OK when allowed, else the throw status.
  */
 PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_attr *pAttr)
@@ -2544,10 +2568,14 @@ PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_a
 	ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pOwner);
 	ph7_class *pActive = PH7_VmCallerScope(pVm);
 	int bOk;
-	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
-		bOk = (pActive != 0 && pActive == pDecl);
+	if( pActive != 0 && pActive == pDecl ){
+		bOk = 1;
+	}else if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
+		bOk = 0;
 	}else{
-		bOk = (pActive != 0 && pDecl != 0 && PH7_VmInstanceOf(pActive,pDecl));
+		ph7_class *pProto = VmPropPrototypeClass(pDecl,pAttr);
+		bOk = (pActive != 0 && pProto != 0
+			&& (PH7_VmInstanceOf(pActive,pProto) || PH7_VmInstanceOf(pProto,pActive)));
 	}
 	if( !bOk ){
 		return VmThrowSetVisibilityError(pVm,pOwner,pAttr);
