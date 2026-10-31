@@ -3757,6 +3757,9 @@ struct VmCallArgMap
 	sxu32 nTempCallMask; /* bit N: argument N is the RESULT of a call or a `new` — php's
 						  * SEND_VAR_NO_REF: an E_NOTICE ("Only variables should be passed
 						  * by reference") and then it operates on the temporary. */
+	sxu32 nTempDimMask;  /* bit N: argument N is an ELEMENT of a temporary (`[1][0]`, `K[0]`):
+						  * a by-ref parameter fetches it for writing, which php refuses
+						  * with "Cannot use temporary expression in write context" */
 	sxu32 nConstStrMask; /* bit N: argument N is a string LITERAL with nothing interpolated
 						  * -- php's ZEND_AST_ZVAL string, which its compiler can read. Its
 						  * sprintf() fold keys on the format being one (see bFoldedCallee). */
@@ -8883,6 +8886,7 @@ PH7_PRIVATE sxi32 VmRejectFloatOperand(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE sxi32 VmThrowArgNotPassed(ph7_vm *pVm,ph7_class *pOwnerClass,SyString *pFuncName, ph7_vm_func *pCallee,sxu32 nArg,SyString *pArgName);
 PH7_PRIVATE sxi32 VmThrowBuiltinError(ph7_vm *pVm,const char *zClass,sxu32 nClass,SyBlob *pMsg);
 PH7_PRIVATE sxi32 PH7_VmThrowCallSiteError(ph7_vm *pVm,ph7_vm_func *pCallee,SyBlob *pMsg);
+PH7_PRIVATE sxi32 PH7_VmTempDimByRef(ph7_vm *pVm,ph7_vm_func *pCallee,VmCallArgMap *pMap,sxu32 nPos);
 PH7_PRIVATE sxi32 VmThrowBuiltinErrorCode(ph7_vm *pVm,const char *zClass,sxu32 nClass,
 	SyBlob *pMsg,sxi32 iCode);
 PH7_PRIVATE sxi32 VmThrowFixedError(ph7_vm *pVm, const char *zClass, const char *zMsg);

@@ -1012,6 +1012,27 @@ static int GenStateArgShape(ph7_expr_node *pNode)
 	}
 }
 /*
+ * Is this argument an ELEMENT of a temporary -- `[1, 2][0]`, `"abc"[0]`, `K[0]`,
+ * `C::K[0][1]`? Its shape is an lvalue's, but php fetches a by-reference argument
+ * for WRITING, and a write into a container that is no variable (a literal, a
+ * constant, an operator's result) is "Cannot use temporary expression in write
+ * context". A call's or `new`'s result is a variable to php, and so is a property.
+ */
+static int GenStateArgIsTempDim(ph7_expr_node *pNode)
+{
+	if( pNode == 0 || pNode->pOp == 0 || pNode->pOp->iOp != EXPR_OP_SUBSCRIPT
+	 || (pNode->iFlags & EXPR_NODE_SPREAD) != 0 ){
+		return 0;
+	}
+	while( pNode->pOp && pNode->pOp->iOp == EXPR_OP_SUBSCRIPT ){   /* (a group is no node to php) */
+		pNode = pNode->pLeft;
+		if( pNode == 0 ){
+			return 0;
+		}
+	}
+	return GenStateArgShape(pNode) == GEN_ARG_NONE && !PH7_ExprContainsNullsafe(pNode);
+}
+/*
  * Is this argument a string php's compiler can read -- a quoted literal with nothing
  * interpolated? A double-quoted or heredoc body is one only when it names no `$` at
  * all (an escaped `\$` is refused too, which errs towards "not a constant").
@@ -4807,10 +4828,14 @@ static sxi32 GenStateEmitCallArgs(
 		sxu32 nNonLval = 0;
 		sxu32 nTempCall = 0;
 		sxu32 nConstStr = 0;
+		sxu32 nTempDim = 0;
 		for( n = 0 ; n < nArgs ; ++n ){
 			int iShape = GenStateArgShape(apNode[n]);
 			if( GenStateArgIsConstString(apNode[n]) ){
 				nConstStr |= (1u << n);
+			}
+			if( GenStateArgIsTempDim(apNode[n]) ){
+				nTempDim |= (1u << n);
 			}
 			if( iShape == GEN_ARG_NONE ){
 				nNonLval |= (1u << n);
@@ -4831,6 +4856,7 @@ static sxi32 GenStateEmitCallArgs(
 			((VmCallArgMap *)p3)->nNonLvalMask = nNonLval;
 			((VmCallArgMap *)p3)->nTempCallMask = nTempCall;
 			((VmCallArgMap *)p3)->nConstStrMask = nConstStr;
+			((VmCallArgMap *)p3)->nTempDimMask = nTempDim;
 		}
 	}
 	for( n = 0 ; n < (sxi32)nReadSend ; ++n ){

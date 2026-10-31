@@ -3047,6 +3047,7 @@ PH7_PRIVATE sxi32 PH7_VmBindNamedArgsToSig(
 		pTail->bArgShapes = 0;
 		pTail->nNonLvalMask = 0;
 		pTail->nTempCallMask = 0;
+		pTail->nTempDimMask = 0;
 		pTail->nTotal = nName;
 		pTail->aNames = aName;
 		pTail->aRun = 0; /* the bound vector is one run: every extra is after the positionals */
@@ -3254,7 +3255,7 @@ PH7_PRIVATE sxi32 PH7_VmScreenByRefArgShapes(
 	if( pMap == 0 || !pMap->bArgShapes || pMap->bHasNamed ){
 		return SXRET_OK;
 	}
-	if( (pMap->nNonLvalMask | pMap->nTempCallMask) == 0 ){
+	if( (pMap->nNonLvalMask | pMap->nTempCallMask | pMap->nTempDimMask) == 0 ){
 		return SXRET_OK;
 	}
 	if( VmBuiltinPrefersRef(&pFunc->sName) ){
@@ -3264,6 +3265,10 @@ PH7_PRIVATE sxi32 PH7_VmScreenByRefArgShapes(
 	for( n = 0 ; n < nGiven && n < 31 ; ++n ){
 		if( (pFunc->nByRefMask & (1u << n)) == 0 ){
 			continue;
+		}
+		if( pMap->nTempDimMask & (1u << n) ){
+			/* `sort([3, 1][0])`: an element of a temporary, fetched for writing */
+			return PH7_VmThrowException(pCtx,"Error","Cannot use temporary expression in write context");
 		}
 		if( (pMap->nNonLvalMask & (1u << n)) == 0 ){
 			/* Not a refusal — but a CALL result in this position is php's notice,

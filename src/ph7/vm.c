@@ -9781,6 +9781,7 @@ static int VmBuildEffectiveArgMap(ph7_vm *pVm, VmCallArgMap *pCompile,
 	pEff->bArgShapes = 0;
 	pEff->nNonLvalMask = 0;
 	pEff->nTempCallMask = 0;
+	pEff->nTempDimMask = 0;
 	if( pCompile ){
 		pEff->sAssertSrc = pCompile->sAssertSrc;
 	}else{

@@ -1275,6 +1275,27 @@ PH7_PRIVATE int PH7_VmArgRefusedByRef(VmCallArgMap *pMap,sxu32 nPos,ph7_value *p
 	    && (pVal->iFlags & MEMOBJ_AUX_CUFVAL) == 0;
 }
 /*
+ * An ELEMENT of a temporary (`[1, 2][0]`, `K[0]`) bound to a by-reference parameter
+ * (VmCallArgMap.nTempDimMask). php fetches such an argument for writing, and a write
+ * into a container that is no variable is "Cannot use temporary expression in write
+ * context" -- thrown as the argument is sent, before the callee runs. (php refuses it
+ * at compile time instead when it already knows the callee.) Answers 0 when the
+ * position is not one, else the throw's status.
+ */
+PH7_PRIVATE sxi32 PH7_VmTempDimByRef(ph7_vm *pVm,ph7_vm_func *pCallee,VmCallArgMap *pMap,sxu32 nPos)
+{
+	SyBlob sMsg;
+	sxi32 rc;
+	if( pMap == 0 || !pMap->bArgShapes || nPos >= 31 || (pMap->nTempDimMask & (1u << nPos)) == 0 ){
+		return 0;
+	}
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SyBlobAppend(&sMsg,"Cannot use temporary expression in write context",
+		sizeof("Cannot use temporary expression in write context")-1);
+	rc = PH7_VmThrowCallSiteError(&(*pVm),pCallee,&sMsg);
+	return rc == PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+}
+/*
  * The same call site's OTHER answer: the argument is the RESULT of a call or of `new`.
  *
  * php cannot know at compile time whether the callee returns a reference, so it defers
@@ -1350,6 +1371,12 @@ static sxi32 VmScreenGenByRefArgs(ph7_vm *pVm,ph7_vm_func *pFunc,VmCallArgMap *p
 		}
 		if( n >= nFormal || (aFormal[n].iFlags & VM_FUNC_ARG_BY_REF) == 0 ){
 			continue;
+		}
+		{
+			sxi32 rcTd = PH7_VmTempDimByRef(&(*pVm),pFunc,pMap,i);
+			if( rcTd ){
+				return rcTd;
+			}
 		}
 		if( PH7_VmArgRefusedByRef(pMap,i,&pArg[i]) ){
 			sxi32 rcT = VmThrowByRefRefusal(&(*pVm),
@@ -8841,6 +8868,21 @@ CalleeByName:
 							rc = PH7_EXCEPTION;
 							goto SkipFuncBody;
 						}
+						{
+							/* `f([1][0])`: an element of a temporary, fetched for writing */
+							sxi32 rcTd = PH7_VmTempDimByRef(&(*pVm),pVmFunc,pCallMap3,(sxu32)iSrc);
+							if( rcTd == PH7_ABORT ){
+								goto Abort;
+							}
+							if( rcTd ){
+								SyMemBackendFree(&pVm->sAllocator, aSlot);
+								PH7_MemObjRelease(pTos);
+								pTos = &pTos[-nCallArgs];
+								pFrameStack = 0;
+								rc = PH7_EXCEPTION;
+								goto SkipFuncBody;
+							}
+						}
 						if( PH7_VmArgRefusedByRef(pCallMap3,(sxu32)iSrc,pVal) ){
 							/* php refuses a by-ref argument whose EXPRESSION is not a variable, at
 							 * the call and before the callee runs. Deciding it from the VALUE that
@@ -9032,6 +9074,18 @@ CalleeByName:
 									 * php says `Argument #N could not be passed by reference` and stops
 									 * there. Nothing screened this arm at all — the branch that collects
 									 * a variadic runs before the by-ref binder ever sees a formal. */
+									sxi32 rcTd = PH7_VmTempDimByRef(&(*pVm),pVmFunc,pCallMap3,i);
+									if( rcTd == PH7_ABORT ){
+										goto Abort;
+									}
+									if( rcTd ){
+										SyMemBackendFree(&pVm->sAllocator, aSlot);
+										PH7_MemObjRelease(pTos);
+										pTos = &pTos[-nCallArgs];
+										pFrameStack = 0;
+										rc = PH7_EXCEPTION;
+										goto SkipFuncBody;
+									}
 									if( PH7_VmArgRefusedByRef(pCallMap3,i,&pArg[i]) ){
 										SyBlob sMsgV;
 										sxi32 rcV;
@@ -9161,6 +9215,17 @@ CalleeByName:
 								 * php refuses a non-variable collected into a by-ref variadic tail,
 								 * in its no-name wording. */
 								sxu32 nPosV = (sxu32)(pArg - pArgBase);
+								sxi32 rcTd = PH7_VmTempDimByRef(&(*pVm),pVmFunc,pCallMap3,nPosV);
+								if( rcTd == PH7_ABORT ){
+									goto Abort;
+								}
+								if( rcTd ){
+									PH7_MemObjRelease(pTos);
+									pTos = &pTos[-nCallArgs];
+									pFrameStack = 0;
+									rc = PH7_EXCEPTION;
+									goto SkipFuncBody;
+								}
 								if( PH7_VmArgRefusedByRef(pCallMap3,nPosV,pArg) ){
 									SyBlob sMsgV;
 									sxi32 rcV;
@@ -9248,6 +9313,20 @@ CalleeByName:
 						pFrameStack = 0;
 						rc = PH7_EXCEPTION;
 						goto SkipFuncBody;
+					}
+					{
+						/* `f([1][0])`: an element of a temporary, fetched for writing */
+						sxi32 rcTd = PH7_VmTempDimByRef(&(*pVm),pVmFunc,pCallMap3,(sxu32)n);
+						if( rcTd == PH7_ABORT ){
+							goto Abort;
+						}
+						if( rcTd ){
+							PH7_MemObjRelease(pTos);
+							pTos = &pTos[-nCallArgs];
+							pFrameStack = 0;
+							rc = PH7_EXCEPTION;
+							goto SkipFuncBody;
+						}
 					}
 					if( PH7_VmArgRefusedByRef(pCallMap3,(sxu32)n,pArg) ){
 						/* php's refusal, decided from the argument's compile-time SHAPE (the
