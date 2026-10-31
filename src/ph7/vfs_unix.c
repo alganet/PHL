@@ -80,6 +80,7 @@ static int UnixVfs_mkdir(const char *zPath,int mode,int recursive)
 /* int (*xRmdir)(const char *) */
 static int UnixVfs_rmdir(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	int rc;
 	rc = rmdir(zPath);
@@ -88,6 +89,7 @@ static int UnixVfs_rmdir(const char *zPath)
 /* int (*xIsdir)(const char *) */
 static int UnixVfs_isdir(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -101,6 +103,7 @@ static int UnixVfs_isdir(const char *zPath)
 /* int (*xRename)(const char *,const char *) */
 static int UnixVfs_Rename(const char *zOld,const char *zNew)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zOld = UnixVfsLocalPath(zOld);
 	zNew = UnixVfsLocalPath(zNew);
 	int rc;
@@ -135,6 +138,7 @@ static int UnixVfs_Sleep(unsigned int uSec)
 /* int (*xUnlink)(const char *) */
 static int UnixVfs_unlink(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	int rc;
 	rc = unlink(zPath);
@@ -172,6 +176,7 @@ static ph7_int64 UnixVfs_TotalSpace(const char *zPath)
 }
 static ph7_int64 UnixVfs_FileSize(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -184,6 +189,7 @@ static ph7_int64 UnixVfs_FileSize(const char *zPath)
 /* int (*xTouch)(const char *,ph7_int64,ph7_int64) */
 static int UnixVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct utimbuf ut;
 	int rc;
@@ -215,6 +221,7 @@ static int UnixVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access
  *  owns accepts and an explicit stamp does not. */
 static int UnixVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time,int iFlags)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct utimbuf ut;
 	if( access(zPath,F_OK) != 0 ){
@@ -247,6 +254,7 @@ static int UnixVfs_Ftok(const char *zPath,int iProj,ph7_int64 *pKey)
 /* ph7_int64 (*xFileAtime)(const char *) */
 static ph7_int64 UnixVfs_FileAtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -259,6 +267,7 @@ static ph7_int64 UnixVfs_FileAtime(const char *zPath)
 /* ph7_int64 (*xFileMtime)(const char *) */
 static ph7_int64 UnixVfs_FileMtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -271,6 +280,7 @@ static ph7_int64 UnixVfs_FileMtime(const char *zPath)
 /* ph7_int64 (*xFileCtime)(const char *) */
 static ph7_int64 UnixVfs_FileCtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -283,6 +293,7 @@ static ph7_int64 UnixVfs_FileCtime(const char *zPath)
 /* int (*xStat)(const char *,ph7_value *,ph7_value *) */
 static int UnixVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -331,6 +342,7 @@ static int UnixVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 /* int (*xlStat)(const char *,ph7_value *,ph7_value *) */
 static int UnixVfs_lStat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -379,6 +391,7 @@ static int UnixVfs_lStat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 /* int (*xChmod)(const char *,int) */
 static int UnixVfs_Chmod(const char *zPath,int mode)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
     int rc;
     rc = chmod(zPath,(mode_t)mode);
@@ -392,6 +405,7 @@ static int UnixVfs_Chmod(const char *zPath,int mode)
  *  call that does not follow, so a dangling link answers true. */
 static int UnixVfs_Owner(const char *zPath,const char *zName,ph7_int64 iId,int iFlags)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 #ifndef PH7_UNIX_STATIC_BUILD
   uid_t uid = (uid_t)-1;
@@ -438,16 +452,19 @@ static int UnixVfsOwnerByString(const char *zPath,const char *zName,int iFlags)
 /* int (*xChown)(const char *,const char *) */
 static int UnixVfs_Chown(const char *zPath,const char *zUser)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	return UnixVfsOwnerByString(zPath,zUser,0);
 }
 /* int (*xChgrp)(const char *,const char *) */
 static int UnixVfs_Chgrp(const char *zPath,const char *zGroup)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	return UnixVfsOwnerByString(zPath,zGroup,PH7_VFS_OWNER_GROUP);
 }
 /* int (*xIsfile)(const char *) */
 static int UnixVfs_isfile(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -461,6 +478,7 @@ static int UnixVfs_isfile(const char *zPath)
 /* int (*xIslink)(const char *) */
 static int UnixVfs_islink(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -501,6 +519,7 @@ static int UnixVfs_isexecutable(const char *zPath)
 /* int (*xFiletype)(const char *,ph7_context *) */
 static int UnixVfs_Filetype(const char *zPath,ph7_context *pCtx)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = UnixVfsLocalPath(zPath);
 	struct stat st;
 	int rc;
@@ -791,6 +810,7 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int UnixFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,void **ppHandle)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	int iOpen = O_RDONLY;
 	int fd;
 	/* Set the desired flags according to the open mode */
@@ -893,6 +913,7 @@ static void UnixDir_Rewind(void *pUserData)
 /* ph7_int64 (*xRead)(void *,void *,ph7_int64); */
 static ph7_int64 UnixFile_Read(void *pUserData,void *pBuffer,ph7_int64 nDatatoRead)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	ssize_t nRd;
 	nRd = read(SX_PTR_TO_INT(pUserData),pBuffer,(size_t)nDatatoRead);
 	if( nRd < 0 ){
@@ -908,6 +929,7 @@ static ph7_int64 UnixFile_Read(void *pUserData,void *pBuffer,ph7_int64 nDatatoRe
 /* ph7_int64 (*xWrite)(void *,const void *,ph7_int64); */
 static ph7_int64 UnixFile_Write(void *pUserData,const void *pBuffer,ph7_int64 nWrite)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	const char *zData = (const char *)pBuffer;
 	int fd = SX_PTR_TO_INT(pUserData);
 	ph7_int64 nCount;
@@ -1000,6 +1022,7 @@ static int UnixFile_Trunc(void *pUserData,ph7_int64 nOfft)
 /* int (*xSync)(void *); */
 static int UnixFile_Sync(void *pUserData)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	int rc;
 	rc = fsync(SX_PTR_TO_INT(pUserData));
 	return rc == 0 ? PH7_OK : - 1;

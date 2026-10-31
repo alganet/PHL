@@ -393,6 +393,9 @@ static ph7_int64 PHPStreamData_Read(void *pHandle,void *pBuffer,ph7_int64 nDatat
 	if( pData == 0 ){
 		return -1;
 	}
+	if( pData->iType >= PH7_IO_STREAM_STDIN && pData->iType <= PH7_IO_STREAM_STDERR ){
+		PH7_VfsStatChanged(); /* php's stdio read: see PH7_VfsStatEpoch */
+	}
 	if( pData->iType == PH7_IO_STREAM_FILTER ){
 		/* Through the shared reader, which is where the chain runs. */
 		return PH7_StreamRead(pData->pInner,pBuffer,nDatatoRead);
@@ -452,6 +455,9 @@ static ph7_int64 PHPStreamData_Write(void *pHandle,const void *pBuf,ph7_int64 nW
 	ph7_stream_data *pData = (ph7_stream_data *)pHandle;
 	if( pData == 0 ){
 		return -1;
+	}
+	if( pData->iType >= PH7_IO_STREAM_STDIN && pData->iType <= PH7_IO_STREAM_STDERR ){
+		PH7_VfsStatChanged(); /* php's stdio write: see PH7_VfsStatEpoch */
 	}
 	if( pData->iType == PH7_IO_STREAM_FILTER ){
 		return PH7_StreamWrite(pData->pInner,pBuf,nWrite);
@@ -1170,6 +1176,7 @@ static void PipeStream_Close(void *pHandle)
  */
 static ph7_int64 PipeStream_Read(void *pHandle, void *pBuffer, ph7_int64 nDatatoRead)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	pipe_private *pPipe = (pipe_private *)pHandle;
 	size_t nRead;
 	if( pPipe == 0 || pPipe->pFile == 0 ){
@@ -1193,6 +1200,7 @@ static ph7_int64 PipeStream_Read(void *pHandle, void *pBuffer, ph7_int64 nDatato
  */
 static ph7_int64 PipeStream_Write(void *pHandle, const void *pBuf, ph7_int64 nWrite)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	pipe_private *pPipe = (pipe_private *)pHandle;
 	size_t nWritten;
 	if( pPipe == 0 || pPipe->pFile == 0 ){

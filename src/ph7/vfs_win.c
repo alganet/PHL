@@ -282,6 +282,7 @@ static int WinVfs_mkdir(const char *zPath,int mode,int recursive)
 /* int (*xRmdir)(const char *) */
 static int WinVfs_rmdir(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	void * pConverted;
 	BOOL rc;
 	sxu32 nPath = SyStrlen(zPath);
@@ -307,6 +308,7 @@ static int WinVfs_rmdir(const char *zPath)
 /* int (*xIsdir)(const char *) */
 static int WinVfs_isdir(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	void * pConverted;
 	DWORD dwAttr;
@@ -361,6 +363,7 @@ PH7_PRIVATE unsigned long PH7_WinRenameReason(char *zBuf,int nBuf)
  * across volumes copies. A plain MoveFile refused the first two outright. */
 static int WinVfs_Rename(const char *zOld,const char *zNew)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	void *pOld,*pNew;
 	BOOL rc = 0;
 	dwRenameErr = 0;
@@ -553,6 +556,7 @@ static int WinVfs_Sleep(unsigned int uSec)
 /* int (*xUnlink)(const char *) */
 static int WinVfs_unlink(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	void * pConverted;
 	BOOL rc;
 	if( !WinVfsPathOk(zPath) ){
@@ -581,6 +585,7 @@ static int WinVfs_unlink(const char *zPath)
 /* int (*xChmod)(const char *,int) */
 static int WinVfs_chmod(const char *zPath,int mode)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	void * pConverted;
 	int rc;
 	if( !WinVfsPathOk(zPath) ){
@@ -774,6 +779,7 @@ static int WinStatMode(DWORD dwAttr,const char *zPath)
 /* ph7_int64 (*xFileSize)(const char *) */
 static ph7_int64 WinVfs_FileSize(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	DWORD dwLow,dwHigh;
 	void * pConverted;
@@ -829,6 +835,7 @@ static void convertUnixTimeToWindowsTime(ph7_int64 nUnixtime,LPFILETIME pOut)
 /* int (*xTouch)(const char *,ph7_int64,ph7_int64) */
 static int WinVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	FILETIME sTouch,sAccess;
 	void *pConverted;
 	void *pHandle;
@@ -881,6 +888,7 @@ static int WinVfs_Touch(const char *zPath,ph7_int64 touch_time,ph7_int64 access_
  *  then stamped (-2). NOW is the current system time. */
 static int WinVfs_TouchEx(const char *zPath,ph7_int64 touch_time,ph7_int64 access_time,int iFlags)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	FILETIME sTouch,sAccess;
 	void *pConverted;
 	HANDLE pHandle;
@@ -973,6 +981,7 @@ static int WinVfs_Ftok(const char *zPath,int iProj,ph7_int64 *pKey)
 /* ph7_int64 (*xFileAtime)(const char *) */
 static ph7_int64 WinVfs_FileAtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	BY_HANDLE_FILE_INFORMATION sInfo;
 	void * pConverted;
@@ -1002,6 +1011,7 @@ static ph7_int64 WinVfs_FileAtime(const char *zPath)
 /* ph7_int64 (*xFileMtime)(const char *) */
 static ph7_int64 WinVfs_FileMtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	BY_HANDLE_FILE_INFORMATION sInfo;
 	void * pConverted;
@@ -1031,6 +1041,7 @@ static ph7_int64 WinVfs_FileMtime(const char *zPath)
 /* ph7_int64 (*xFileCtime)(const char *) */
 static ph7_int64 WinVfs_FileCtime(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	BY_HANDLE_FILE_INFORMATION sInfo;
 	void * pConverted;
@@ -1171,15 +1182,18 @@ static int WinVfsStatImpl(const char *zPath,ph7_value *pArray,ph7_value *pWorker
 }
 static int WinVfs_Stat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	return WinVfsStatImpl(zPath,pArray,pWorker,0);
 }
 static int WinVfs_lStat(const char *zPath,ph7_value *pArray,ph7_value *pWorker)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	return WinVfsStatImpl(zPath,pArray,pWorker,1);
 }
 /* int (*xIsfile)(const char *) */
 static int WinVfs_isfile(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	void * pConverted;
 	DWORD dwAttr;
@@ -1197,6 +1211,7 @@ static int WinVfs_isfile(const char *zPath)
 /* int (*xIslink)(const char *) */
 static int WinVfs_islink(const char *zPath)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	void * pConverted;
 	DWORD dwAttr;
@@ -1272,6 +1287,7 @@ static int WinVfs_isexecutable(const char *zPath)
 /* int (*xFiletype)(const char *,ph7_context *) */
 static int WinVfs_Filetype(const char *zPath,ph7_context *pCtx)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	zPath = WinVfsLocalPath(zPath);
 	void * pConverted;
 	DWORD dwAttr;
@@ -1690,6 +1706,7 @@ PH7_PRIVATE const ph7_vfs sWinVfs = {
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int WinFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,void **ppHandle)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	DWORD dwType = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS;
 	DWORD dwAccess = GENERIC_READ;
 	DWORD dwShare,dwCreate;
@@ -1966,6 +1983,7 @@ static void WinDir_RewindDir(void *pUserData)
 /* ph7_int64 (*xRead)(void *,void *,ph7_int64); */
 static ph7_int64 WinFile_Read(void *pOS,void *pBuffer,ph7_int64 nDatatoRead)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	HANDLE pHandle = (HANDLE)pOS;
 	DWORD nRd;
 	BOOL rc;
@@ -1979,6 +1997,7 @@ static ph7_int64 WinFile_Read(void *pOS,void *pBuffer,ph7_int64 nDatatoRead)
 /* ph7_int64 (*xWrite)(void *,const void *,ph7_int64); */
 static ph7_int64 WinFile_Write(void *pOS,const void *pBuffer,ph7_int64 nWrite)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	const char *zData = (const char *)pBuffer;
 	HANDLE pHandle = (HANDLE)pOS;
 	ph7_int64 nCount;
@@ -2108,6 +2127,7 @@ static int WinFile_Trunc(void *pUserData,ph7_int64 nOfft)
 /* int (*xSync)(void *); */
 static int WinFile_Sync(void *pUserData)
 {
+	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
 	HANDLE pHandle = (HANDLE)pUserData;
 	BOOL rc;
 	rc = FlushFileBuffers(pHandle);

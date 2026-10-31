@@ -4074,6 +4074,9 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sOpenBasedir,&pVm->sAllocator);
 	SyBlobInit(&pVm->sMaxMemLimit,&pVm->sAllocator);
 	SyBlobInit(&pVm->sBasedirName,&pVm->sAllocator);
+	SyBlobInit(&pVm->aStatCacheKey[0],&pVm->sAllocator);
+	SyBlobInit(&pVm->aStatCacheKey[1],&pVm->sAllocator);
+	pVm->aStatCacheEpoch[0] = pVm->aStatCacheEpoch[1] = 0;
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
@@ -5687,6 +5690,33 @@ PH7_PRIVATE void PH7_VmResourceForget(ph7_vm *pVm,void *pRes)
 	if( SyHashDeleteEntry(&pVm->hResourceId,(const void *)&pRes,sizeof(void *),&pRec) == SXRET_OK && pRec ){
 		SyMemBackendPoolFree(&pVm->sAllocator,pRec);
 	}
+}
+/*
+ * php's stat cache (php_stat in ext/standard/filestat.c) holds ONE answer for a
+ * stat and one for an lstat, keyed by the name asked, and drops them whenever the
+ * plain-files layer does something that may have changed one: a plain stream is
+ * opened, read, written or flushed, a plain path is unlinked, renamed, removed,
+ * touched or has its owner or mode changed -- and a plain path's own stat takes
+ * the entry over. A userland wrapper's unlink() or rename() drops NOTHING, which
+ * is why php answers is_file('vfs://f') TRUE after unlink('vfs://f') until
+ * clearstatcache().
+ *
+ * PHL serves only the WRAPPER half from a cache (the plain files answer from the
+ * system every time), so all those events collapse into one counter that the
+ * plain layer bumps and the cache compares against: a bump can only cost an
+ * extra url_stat() call, never an answer php would not give.
+ */
+static sxu32 g_nPhlStatEpoch = 1;
+PH7_PRIVATE void PH7_VfsStatChanged(void)
+{
+	g_nPhlStatEpoch++;
+	if( g_nPhlStatEpoch == 0 ){
+		g_nPhlStatEpoch = 1;
+	}
+}
+PH7_PRIVATE sxu32 PH7_VfsStatEpoch(void)
+{
+	return g_nPhlStatEpoch;
 }
 /*
  * php opened a stream here that it never hands to the script -- a

@@ -1109,7 +1109,49 @@ PH7_PRIVATE int PH7_VfsUserStatFields(ph7_context *pCtx,const char *zPath,int eA
 	if( VfsAskIsQuiet(eAsk) ){
 		iFlags |= PH7_URL_STAT_QUIET;
 	}
-	return PH7_StreamUserUrlStat(pCtx,zPath,iFlags,aVal);
+	if( zPath == 0 ){
+		return PH7_StreamUserUrlStat(pCtx,zPath,iFlags,aVal);
+	}
+	{
+		/* php's stat cache (see PH7_VfsStatEpoch): the same NAME asked again, with
+		 * nothing in the plain-files layer having moved since, is answered from the
+		 * last url_stat() without asking the wrapper -- however the wrapper's own
+		 * files changed meanwhile. A stat and an lstat each keep their own entry,
+		 * and an lstat whose answer is not a link fills both. */
+		ph7_vm *pVm = pCtx->pVm;
+		int iSlot = (iFlags & PH7_URL_STAT_LINK) ? 1 : 0;
+		sxu32 nPath = SyStrlen(zPath);
+		SyBlob sKey;
+		int rc;
+		if( pVm->aStatCacheEpoch[iSlot] != 0 && pVm->aStatCacheEpoch[iSlot] == PH7_VfsStatEpoch()
+		 && SyBlobLength(&pVm->aStatCacheKey[iSlot]) == nPath
+		 && SyMemcmp(SyBlobData(&pVm->aStatCacheKey[iSlot]),zPath,nPath) == 0 ){
+			SyMemcpy((const void *)pVm->aStatCache[iSlot],(void *)aVal,sizeof(pVm->aStatCache[iSlot]));
+			return PHL_URLSTAT_OK;
+		}
+		/* (the name is copied first: the wrapper is php code, and running it can
+		 * move the value zPath points into) */
+		SyBlobInit(&sKey,&pVm->sAllocator);
+		SyBlobAppend(&sKey,zPath,nPath);
+		rc = PH7_StreamUserUrlStat(pCtx,zPath,iFlags,aVal);
+		if( rc == PHL_URLSTAT_OK ){
+			int i;
+			for( i = 0 ; i < 2 ; i++ ){
+				if( i == 0 && iSlot == 1 && (aVal[2] & PH7_S_IFMT) == PH7_S_IFLNK ){
+					continue;   /* a link's lstat answers nothing about its target */
+				}
+				if( i == 1 && iSlot == 0 ){
+					continue;
+				}
+				SyBlobReset(&pVm->aStatCacheKey[i]);
+				SyBlobAppend(&pVm->aStatCacheKey[i],SyBlobData(&sKey),SyBlobLength(&sKey));
+				SyMemcpy((const void *)aVal,(void *)pVm->aStatCache[i],sizeof(pVm->aStatCache[i]));
+				pVm->aStatCacheEpoch[i] = PH7_VfsStatEpoch();
+			}
+		}
+		SyBlobRelease(&sKey);
+		return rc;
+	}
 }
 /*
  * Answer one question from a filled record. Shared with SplFileInfo, whose
@@ -4044,6 +4086,20 @@ static int PH7_vfs_putenv(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * Return
  *  TRUE on success or FALSE on failure.
 */
+/*
+ * void clearstatcache(bool $clear_realpath_cache = false, string $filename = '')
+ *  Drop php's stat cache -- the half PHL keeps, a userland wrapper's last stat and
+ *  lstat (see PH7_VfsStatEpoch). php drops both entries whatever $filename names,
+ *  and PHL keeps no realpath cache to clear.
+ */
+static int PH7_vfs_clearstatcache(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	PH7_VfsStatChanged();
+	ph7_result_null(pCtx);
+	return PH7_OK;
+}
 static int PH7_vfs_touch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_int64 nTime,nAccess;
@@ -6750,6 +6806,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"setenv",      PH7_vfs_putenv   },
 		{"putenv",      PH7_vfs_putenv   },
 		{"touch",       PH7_vfs_touch    },
+		{"clearstatcache", PH7_vfs_clearstatcache },
 		{"link",        PH7_vfs_link     },
 		{"symlink",     PH7_vfs_symlink  },
 		{"readlink",    PH7_vfs_readlink },

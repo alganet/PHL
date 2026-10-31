@@ -733,6 +733,7 @@ static const struct VmBuiltinSig {
 	{ "chown", "string $filename, string|int $user", "bool" },
 	{ "chr", "int $codepoint", "string" },
 	{ "chroot", "string $directory", "bool" },
+	{ "clearstatcache", "bool $clear_realpath_cache = false, string $filename = ''", "void" },
 	{ "chunk_split", "string $string, int $length = 76, string $separator = \"\\r\\n\"", "string" },
 	{ "class_alias", "string $class, string $alias, bool $autoload = true", "bool" },
 	{ "class_exists", "string $class, bool $autoload = true", "bool" },
@@ -2028,6 +2029,7 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		/* Metadata / mutation */
 		{ "unlink",            6, 1u<<0 },
 		{ "touch",             5, 1u<<0 },
+		{ "clearstatcache",   14, 1u<<1 },
 		{ "chmod",             5, 1u<<0 },
 		{ "chgrp",             5, 1u<<0 },
 		{ "chown",             5, 1u<<0 },

@@ -5034,6 +5034,10 @@ struct ph7_vm
 	                            * (empty: no restriction). See PH7_VmBasedirAllows(). */
 	int nBasedirOff;           /* >0 while the engine opens a file of its OWN (a temporary
 	                            * file php makes with open(2), past the stream layer) */
+	SyBlob aStatCacheKey[2];   /* php's stat cache, as far as PHL keeps one: the userland
+	                            * wrapper path last stat'ed [0] and lstat'ed [1] ... */
+	ph7_int64 aStatCache[2][13];/* ... what url_stat() answered for it ... */
+	sxu32 aStatCacheEpoch[2];  /* ... and PH7_VfsStatEpoch() then (0 = empty) */
 	SyBlob sBasedirName;       /* the include_path candidate open_basedir refused: php
 	                            * RESOLVES before it opens, and its failure names that */
 	const char *zBasedirTail;  /* ...for the open that was handed this name */
@@ -6782,6 +6786,8 @@ PH7_PRIVATE void PH7_VmResourceBorn(ph7_vm *pVm,void *pRes);
 PH7_PRIVATE void PH7_VmResourceOpened(ph7_vm *pVm,const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE void PH7_VmResourceUnopened(ph7_vm *pVm,void *pHandle);
 PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VfsStatChanged(void);
+PH7_PRIVATE sxu32 PH7_VfsStatEpoch(void);
 PH7_PRIVATE void PH7_VmResourceForget(ph7_vm *pVm,void *pRes);
 PH7_PRIVATE int PH7_StreamOpenIds(const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,const char *zFormat,...);

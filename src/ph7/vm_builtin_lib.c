@@ -222,8 +222,9 @@
     * as prelude wrappers over stat() three of them said nothing on a failed stat
     * and the fourth raised trigger_error, whose errno is E_USER_WARNING's 512 and
     * whose line is this chunk's rather than the caller's. */\
-   "/* PH7 keeps no stat cache, so this is a no-op like php on a clean cache. */"\
-   "function clearstatcache(bool $clear_realpath_cache = false, string $filename = ''): void {}"\
+   /* clearstatcache() moved to C (vfs.c): the userland-wrapper half of php's stat
+    * cache is kept now, and this drops it. A build with no disk IO keeps none and
+    * declares the no-op below. */\
    /* mb_ucfirst/mb_lcfirst moved to C (builtin_mb.c): as prelude wrappers they
     * dropped $encoding, UPPER-cased where php title-cases ('ß' -> 'SS' for php's
     * 'Ss') and lowered a leading Σ with nothing after it, which is php's FINAL
@@ -1491,5 +1492,14 @@ PH7_PRIVATE sxi32 PH7_VmInstallBuiltinLib(ph7_vm *pVm)
 	SyStringInitFromBuf(&sBuiltin,PH7_BUILTIN_LIB,sizeof(PH7_BUILTIN_LIB)-1);
 	/* Compile the built-in library */
 	VmEvalChunk(&(*pVm),0,&sBuiltin,PH7_PHP_ONLY,FALSE);
+#ifdef PH7_DISABLE_DISK_IO
+	{
+		/* no stat cache without the file layer: php's answer on a clean cache */
+		static const char zNoDisk[] =
+			"function clearstatcache(bool $clear_realpath_cache = false, string $filename = ''): void {}";
+		SyStringInitFromBuf(&sBuiltin,zNoDisk,sizeof(zNoDisk)-1);
+		VmEvalChunk(&(*pVm),0,&sBuiltin,PH7_PHP_ONLY,FALSE);
+	}
+#endif
 	return SXRET_OK;
 }
