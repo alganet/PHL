@@ -317,9 +317,31 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 			 * method-call visibility check — rather than pClass, whose hAttr lookup
 			 * for a method name always misses and falls to a wrong exact-class test. */
 			ph7_class *pCtorDecl = pCons->sFunc.pUserData ? (ph7_class *)pCons->sFunc.pUserData : pClass;
+			int bCtorOk;
+			if( pVm->bReflectBypass ){
+				bCtorOk = 1;
+			}else if( pCons->iProtection == PH7_CLASS_PROT_PROTECTED
+			       && (pCtorDecl->iFlags & PH7_CLASS_TRAIT) == 0 ){
+				/* A constructor has no prototype in php unless it overrides an ABSTRACT
+				 * one, so the class its protected access is judged against is the one
+				 * declaring it -- not the ancestor that first declared a method of
+				 * that name, which is what lets a SIBLING call an ordinary protected
+				 * method (`new C4` from B4, both under A4, is refused) */
+				ph7_class *pRoot = pCtorDecl, *pUp, *pScope = PH7_VmCallerScope(&(*pVm));
+				for( pUp = pCtorDecl->pBase ; pUp ; pUp = pUp->pBase ){
+					ph7_class_method *pUpCtor = PH7_ClassExtractMethod(pUp,"__construct",sizeof("__construct")-1);
+					if( pUpCtor == 0 || (pUpCtor->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
+						break;
+					}
+					pRoot = pUpCtor->sFunc.pUserData ? (ph7_class *)pUpCtor->sFunc.pUserData : pUp;
+				}
+				bCtorOk = pScope != 0 && (PH7_VmInstanceOf(pScope,pRoot) || PH7_VmInstanceOf(pRoot,pScope));
+			}else{
+				bCtorOk = PH7_VmClassMemberAccess(&(*pVm),pCtorDecl,&pCons->sFunc.sName,pCons->iProtection,FALSE);
+			}
 			if( pVm->bReflectBypass ){
 				pVm->bReflectBypass = 0;
-			}else if( !PH7_VmClassMemberAccess(&(*pVm),pCtorDecl,&pCons->sFunc.sName,pCons->iProtection,FALSE) ){
+			}else if( !bCtorOk ){
 				SyBlob sErrMsg;
 				const char *zVis = pCons->iProtection == PH7_CLASS_PROT_PRIVATE ? "private" : "protected";
 				/* php NAMES the calling scope when there is one (see the method twin in
