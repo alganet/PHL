@@ -4085,8 +4085,13 @@ static sxi32 GenStateEmitExprCode(
 			 * itself: its value is the name.) */
 			int bBraced = pNode->pOp->iOp == EXPR_OP_DC && pNode->pRight
 				&& (pNode->pRight->iFlags & EXPR_NODE_BRACED);
+			/* ...and any name written in braces is an expression whose VALUE is
+			 * the name: `$o->{M}`, `$o->{M}()`, `C::{M}()` read the constant M */
+			int bBracedExpr = pNode->pRight && pNode->pRight->pOp == 0 && pNode->pRight->pStart
+				/* (the member operator always stands before the name's token) */
+				&& (pNode->pRight->pStart[-1].nType & PH7_TK_OCB);
 			pInstr = PH7_VmPeekInstr(pGen->pVm);
-			if( pInstr && pInstr->iOp == PH7_OP_LOADC && !bBraced ){
+			if( pInstr && pInstr->iOp == PH7_OP_LOADC && !bBraced && !bBracedExpr ){
 				pInstr->iP1 = 0;
 			}
 			if( bBraced ){
