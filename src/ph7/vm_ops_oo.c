@@ -2268,6 +2268,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				PH7_MemObjRelease(pTos);
 				pTos->nIdx = SXU32_HIGH; /* Assume we are loading a constant */
 				if( pInstr->iP2 == PH7_MEMBER_REF_TARGET ){
+					sxi32 rcRefInd = SXRET_OK;
 					/* `$o->p =& $x`: stash the resolved instance property slot for the
 					 * following member-marked OP_STORE_REF, which rebinds it to alias the
 					 * source variable. Do NOT run the read/hook/magic/uninit machinery
@@ -2289,6 +2290,21 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								&pClass->sDisp,&sName);
 							VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
 						}
+						pVm->pRefTargetAttr = 0;
+						pVm->pRefTargetThis = 0;
+						pVm->pRefTargetStaticAttr = 0;
+						PH7_ClassInstanceUnref(pThis);
+					}else if( pObjAttr && (pObjAttr->pAttr->iFlags
+					  & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+					 && (rcRefInd = PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pObjAttr->pAttr)) != SXRET_OK ){
+						/* `$o->ro =& $x`, `foreach (... as &$o->ro)`: a readonly property
+						 * never becomes a reference -- every write through the alias would
+						 * skip the once-only check -- and an asymmetric one only from a
+						 * scope its set-visibility admits. php refuses the bind with its
+						 * indirect-modification sentence (PH7_VmCheckIndirectModify has
+						 * just raised it); PHL rebound the slot, and an enum case's
+						 * `value` changed under every holder of the case. */
+						VmBoundaryPark(&(*pVm),rcRefInd);
 						pVm->pRefTargetAttr = 0;
 						pVm->pRefTargetThis = 0;
 						pVm->pRefTargetStaticAttr = 0;

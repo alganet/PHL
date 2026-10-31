@@ -2570,20 +2570,25 @@ static ph7_class * VmPropPrototypeClass(ph7_class *pDecl,ph7_class_attr *pAttr)
  * other's, as they read each other's protected ones.
  * Returns SXRET_OK when allowed, else the throw status.
  */
-PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_attr *pAttr)
+static int VmSetVisibilityAllows(ph7_vm *pVm,ph7_class *pOwner,ph7_class_attr *pAttr)
 {
 	ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pOwner);
 	ph7_class *pActive = PH7_VmCallerScope(pVm);
-	int bOk;
 	if( pActive != 0 && pActive == pDecl ){
-		bOk = 1;
-	}else if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
-		bOk = 0;
-	}else{
-		ph7_class *pProto = VmPropPrototypeClass(pDecl,pAttr);
-		bOk = (pActive != 0 && pProto != 0
-			&& (PH7_VmInstanceOf(pActive,pProto) || PH7_VmInstanceOf(pProto,pActive)));
+		return 1;
 	}
+	if( pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET ){
+		return 0;
+	}
+	{
+		ph7_class *pProto = VmPropPrototypeClass(pDecl,pAttr);
+		return pActive != 0 && pProto != 0
+			&& (PH7_VmInstanceOf(pActive,pProto) || PH7_VmInstanceOf(pProto,pActive));
+	}
+}
+PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_attr *pAttr)
+{
+	int bOk = VmSetVisibilityAllows(pVm,pOwner,pAttr);
 	if( !bOk ){
 		return VmThrowSetVisibilityError(pVm,pOwner,pAttr);
 	}
@@ -2734,7 +2739,6 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 {
 	SyHashEntry *pSlot;
 	VmClassAttr *pVmAttr;
-	ph7_class_attr *pAttr;
 	if( nIdx == SXU32_HIGH || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
 		return SXRET_OK;
 	}
@@ -2743,15 +2747,24 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 		return SXRET_OK;
 	}
 	pVmAttr = (VmClassAttr *)pSlot->pUserData;
-	pAttr = pVmAttr->pAttr;
-	if( pAttr == 0 ){
+	if( pVmAttr->pAttr == 0 ){
 		return SXRET_OK;
 	}
+	return PH7_VmCheckIndirectModifyAttr(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr);
+}
+/*
+ * The same question asked of the DECLARATION, for a site that holds the property
+ * itself: a slot that is already a reference (bound from inside the class) is no
+ * longer the one the typed-slot table knows, and the refusal belongs to the
+ * property, not to whatever its slot aliases now.
+ */
+PH7_PRIVATE sxi32 PH7_VmCheckIndirectModifyAttr(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr)
+{
 	if( pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOWRITE ){
-		return VmThrowNativeNoWrite(pVm,PH7_VmAttrOwner(pVmAttr),pAttr);
+		return VmThrowNativeNoWrite(pVm,pClass,pAttr);
 	}
 	if( pAttr->iFlags & PH7_CLASS_ATTR_READONLY ){
-		ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
+		ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 		SyBlob sMsg;
 		SyBlobInit(&sMsg,&pVm->sAllocator);
 		SyBlobFormat(&sMsg,"Cannot indirectly modify readonly property %z::$%z",
@@ -2759,18 +2772,12 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 		return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 	}
 	/* An asymmetric set-visibility (PHP 8.4) gates the indirect write exactly as
-	 * readonly does, and from the same scopes: `$o->arr['k'] = v` on a
-	 * `public private(set) array $arr` is refused outside the declaring class.
-	 * Only readonly was screened here, so that write landed in SILENCE. */
-	if( pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET) ){
-		ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
-		ph7_class *pActive = PH7_VmCallerScope(pVm);
-		int bOk = (pAttr->iFlags & PH7_CLASS_ATTR_PRIVATE_SET)
-			? (pActive != 0 && pActive == pDecl)
-			: (pActive != 0 && pDecl != 0 && PH7_VmInstanceOf(pActive,pDecl));
-		if( !bOk ){
-			return VmThrowSetVisibilityErrorEx(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,VM_SETVIS_INDIRECT);
-		}
+	 * readonly does, and from the same scopes as a store (VmSetVisibilityAllows):
+	 * `$o->arr['k'] = v` on a `public private(set) array $arr` is refused outside
+	 * the declaring class. */
+	if( (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+	 && !VmSetVisibilityAllows(pVm,pClass,pAttr) ){
+		return VmThrowSetVisibilityErrorEx(pVm,pClass,pAttr,VM_SETVIS_INDIRECT);
 	}
 	return SXRET_OK;
 }
