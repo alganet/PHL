@@ -582,16 +582,24 @@ PH7_PRIVATE int vm_builtin_constant(ph7_context *pCtx,int nArg,ph7_value **apArg
 				return VmClassConstError(pCtx,iRc,zName,nLen,iSep,pAttr);
 			}
 			if( pAttr->nIdx == SXU32_HIGH ){
-				/* Unmaterialized: enum case → materialize the singletons
-				 * (all of them: constant("S::A") is a direct access, like
-				 * OP_MEMBER); plain constant → run its initializer. Unlike
-				 * defined(), reading the value has to force this. */
+				/* Unmaterialized: enum case → materialize THAT singleton (php's
+				 * zend_get_class_constant_ex updates the one constant it fetches;
+				 * only the opcode's access updates the whole class, so a broken
+				 * sibling case does not throw here); plain constant → run its
+				 * initializer. Unlike defined(), reading the value has to force
+				 * this. */
 				sxi32 rcEnum;
+				sxi8 bSaveVisits = pCtx->pVm->bConstFetchVisits;
+				/* php fetches it through zend_get_class_constant_ex, which marks it
+				 * visited first: a cycle back to it is seen at once (the opcode's
+				 * access is evaluated once more before that) */
+				pCtx->pVm->bConstFetchVisits = 1;
 				if( pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE ){
-					rcEnum = VmEnumMaterialize(pCtx->pVm,pClass);
+					rcEnum = VmEnumMaterializeCase(pCtx->pVm,pClass,pAttr);
 				}else{
 					rcEnum = VmClassConstEvalOnDemand(pCtx->pVm,pClass,pAttr);
 				}
+				pCtx->pVm->bConstFetchVisits = bSaveVisits;
 				if( rcEnum != SXRET_OK ){
 					return rcEnum;
 				}

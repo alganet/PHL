@@ -1828,7 +1828,7 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 				pVm->bConstRootAgain = 1;    /* the root's one unvisited re-entry */
 			}else if( pVm->nConstEvalDepth == 0 ){
 				pVm->pConstRootAttr = pCase;
-				pVm->bConstRootAgain = 0;
+				pVm->bConstRootAgain = pVm->bConstFetchVisits;
 			}
 			pVm->pConstEvalClass = pClass;
 			pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
@@ -2146,7 +2146,7 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 			pVm->bConstRootAgain = 1;    /* the root's one unvisited re-entry */
 		}else if( pVm->nConstEvalDepth == 0 ){
 			pVm->pConstRootAttr = pAttr;
-			pVm->bConstRootAgain = 0;
+			pVm->bConstRootAgain = pVm->bConstFetchVisits;
 		}
 		pAttr->iFlags |= PH7_CLASS_ATTR_EVALING;
 		pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);

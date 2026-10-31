@@ -4928,6 +4928,9 @@ struct ph7_vm
 	                                   * without marking it visited (zend_update_class_constant), so
 	                                   * one re-entry of it is a nested evaluation, not the cycle */
 	sxi8 bConstRootAgain;             /* ...and that re-entry has happened */
+	sxi8 bConstFetchVisits;           /* The access starting an evaluation is constant(): php's
+	                                   * zend_get_class_constant_ex marks the constant visited
+	                                   * as it fetches it, so its root has no re-entry left */
 	const char *zConstRefCls;         /* The class as WRITTEN in the `X::C` reference being
 	                                   * resolved (`self`, `Foo`), 0 for an object operand */
 	sxu32 nConstRefCls;
