@@ -962,8 +962,14 @@ static void OoDeclDefault(ph7_vm *pVm,ph7_class *pScope,SySet *pByteCode,SyBlob 
 		VmInstr *pIn = (VmInstr *)SySetAt(pByteCode,0);
 		if( pIn && pIn->iOp == PH7_OP_LOADC && (pIn->iP1 & PH7_LOADC_EXPAND)
 		 && OoDeclLiteral(pVm,pIn,&sOne) ){
-			/* A constant NAME, exactly as the source wrote it. */
-			SyBlobAppend(pOut,SyStringData(&sOne),SyStringLength(&sOne));
+			/* A constant NAME, as php's compiler resolved it: an unqualified one
+			 * names its `use const` import or `current-namespace\NAME` (the
+			 * candidate the instruction carries in p3), a qualified one itself. */
+			if( pIn->p3 ){
+				SyBlobAppend(pOut,(const char *)pIn->p3,SyStrlen((const char *)pIn->p3));
+			}else{
+				SyBlobAppend(pOut,SyStringData(&sOne),SyStringLength(&sOne));
+			}
 			return;
 		}
 	}
