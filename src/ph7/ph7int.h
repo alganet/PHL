@@ -4957,6 +4957,10 @@ struct ph7_vm
 	                                   * line, not from an internal function */
 	sxu8 bUwrapUsePath;               /* ...and was asked to search the include_path: both are
 	                                   * bits of stream_open()'s $options */
+	sxu8 bUwrapOpened;                /* the userland stream_open() just made assigned a STRING to
+	                                   * its &$opened_path -- php's name for what was opened,
+	                                   * which an include registers the file under -- kept in */
+	SyBlob sUwrapOpened;              /* ...this, for PH7_StreamOpenHandle to consume */
 	sxu32 iUwrapOpenExtra;            /* more of those bits, set around the one open that asks for
 	                                   * them: STREAM_MUST_SEEK (16), STREAM_WILL_CAST (32) */
 	sxu8 bInShutClose;                /* the end of the run is closing the streams it still holds

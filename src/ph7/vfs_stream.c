@@ -1609,6 +1609,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	pVm->bOpenForInclude = 0;
 	pVm->bUwrapInclude = (sxu8)(bForInclude != 0);
 	pVm->bUwrapUsePath = (sxu8)(use_include != 0);
+	pVm->bUwrapOpened = 0;
 	if( pStream == 0 ){
 		/* No such stream device. The armed context describes THIS open and
 		 * nothing else, so it is dropped on every exit — a caller that armed one
@@ -1733,6 +1734,12 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 					if( zPush == pVm->zOpenUriTail && pVm->zOpenUri != 0 ){
 						zPush = pVm->zOpenUri;
 						nPush = (sxu32)pVm->nOpenUri;
+					}
+					if( pVm->bUwrapOpened ){
+						/* ...or the name a userland wrapper said it opened */
+						zPush = (const char *)SyBlobData(&pVm->sUwrapOpened);
+						nPush = SyBlobLength(&pVm->sUwrapOpened);
+						pVm->bUwrapOpened = 0;
 					}
 					PH7_VmPushFilePath(pVm,zPush,nPush,FALSE,pNew);
 				}
@@ -8889,6 +8896,17 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	rc = UwrapCall(pH,"stream_open",4,apArg,&sRet);
 	if( rc == 0 && !ph7_value_to_bool(&sRet) ){
 		rc = -1;
+	}
+	if( rc == 0 ){
+		/* php takes a STRING the wrapper put in &$opened_path as the name of what
+		 * it opened: an include registers the file under it -- __FILE__, the
+		 * include_once identity, get_included_files() -- rather than the url. */
+		ph7_value *pOut = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,sOpened.nIdx);
+		if( pOut && (pOut->iFlags & MEMOBJ_STRING) ){
+			SyBlobReset(&pVm->sUwrapOpened);
+			SyBlobAppend(&pVm->sUwrapOpened,SyBlobData(&pOut->sBlob),SyBlobLength(&pOut->sBlob));
+			pVm->bUwrapOpened = 1;
+		}
 	}
 	PH7_MemObjRelease(&sPath);
 	PH7_MemObjRelease(&sMode);

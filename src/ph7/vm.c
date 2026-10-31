@@ -4074,6 +4074,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sOpenBasedir,&pVm->sAllocator);
 	SyBlobInit(&pVm->sMaxMemLimit,&pVm->sAllocator);
 	SyBlobInit(&pVm->sBasedirName,&pVm->sAllocator);
+	SyBlobInit(&pVm->sUwrapOpened,&pVm->sAllocator);
 	SyBlobInit(&pVm->aStatCacheKey[0],&pVm->sAllocator);
 	SyBlobInit(&pVm->aStatCacheKey[1],&pVm->sAllocator);
 	pVm->aStatCacheEpoch[0] = pVm->aStatCacheEpoch[1] = 0;
