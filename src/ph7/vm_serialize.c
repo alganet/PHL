@@ -1497,13 +1497,28 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		VmUnRefBind(ud,nPropMe,nSlot,(ph7_value *)PH7_MemObjAt(&ud->pVm->aMemObj,nSlot),pVmAttr);
 		pVal = VmUnserializeValue(ud,nPropMe);
 		if( pVal == 0 ){ goto fail; }
+		if( !bIncomplete && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
+		 && (pVal->iFlags & MEMOBJ_REAL) ){
+			/* `d:2;` is a float to php, which no int property takes; PHL's whole
+			 * real also answers to int, which the check below would accept */
+			MemObjSetType(pVal,MEMOBJ_REAL);
+		}
+		if( !bIncomplete && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
+		 && VmEnforceTypedDefault(ud->pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr,pVal) != SXRET_OK ){
+			/* php holds a declared property to its type here, STRICTLY (`"12"` is no
+			 * int): "Cannot assign string to property A::$x of type int", and the
+			 * object is given up -- marked as destructed, as a throwing __wakeup()'s
+			 * is, so its __destruct() never runs */
+			PH7_ClassInstanceCtorFailed(pThis);
+			ud->exc = 1;
+			goto fail;
+		}
 		pSlot = (ph7_value *)PH7_MemObjAt(&ud->pVm->aMemObj,pVmAttr->nIdx);
 		if( pSlot ){ PH7_MemObjStore(pVal,pSlot); }
-		/* php's unserialize() bypasses the property type-check but the value IS
-		 * now set, so a typed property must no longer read as "uninitialized" —
-		 * clear the per-instance UNINIT latch directly (routing through
-		 * VmEnforcePropertyTypeOnStore would wrongly apply readonly/scope checks
-		 * from global scope). */
+		/* The value IS now set (its type held above), so a typed property must no
+		 * longer read as "uninitialized" — clear the per-instance UNINIT latch
+		 * directly (routing through VmEnforcePropertyTypeOnStore would wrongly
+		 * apply readonly/scope checks from global scope). */
 		pVmAttr->iState &= ~VM_CLASS_ATTR_UNINIT;
 		/* The pKey/pVal temporaries are not released per property (bulk-reclaimed
 		 * at context teardown) — see the O(N^2) note in VmUnserializeMapEntry. */
