@@ -8979,7 +8979,10 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 				break;
 			}
 		}else{
-			TA_FAIL(pIn,(bAbs || bMethodOnly) ? "\"as\"" : "\"::\"")
+			/* a lone `static` with no `::` after it was a method's name all along
+			 * (php's LALR takes the reserved word, not the class name) */
+			TA_FAIL(pIn,(bAbs || bMethodOnly
+				|| (pIn == &pRef[1] && PH7_ReservedWordKind(pRef) == PH7_RSV_STATIC)) ? "\"as\"" : "\"::\"")
 		}
 		if( pIn >= pEnd || (pIn->nType & PH7_TK_SEMI) == 0 ){
 			TA_FAIL(pIn,"\";\"")
