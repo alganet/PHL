@@ -1689,7 +1689,11 @@ PH7_PRIVATE sxi32 PH7_VmRunTicks(ph7_vm *pVm)
 		}
 		pEntry->bCalling = 1;
 		nId = pEntry->nId;
-		rc = PH7_VmCallUserFunction(&(*pVm),bInvoke ? &sInvoke : &sCallback,nArg,apArg,0);
+		/* The VM calls a tick function, not an internal function: php's trace has
+		 * no `[internal function]` frame for it, only the line that ticked, and the
+		 * call binds in that file's mode (PH7_VmCallUserFunction would make it an
+		 * internal function's weakly bound callback). */
+		rc = PH7_VmCallUserFunctionWithMap(&(*pVm),bInvoke ? &sInvoke : &sCallback,nArg,apArg,0,0);
 		/* The same entry, wherever it is now (one before it may have gone), and the
 		 * round goes on from the entry after it. */
 		for( i = 0 ; i < (int)SySetUsed(&pVm->aTick) ; i++ ){
