@@ -11512,6 +11512,17 @@ struct stream_select_ctx
 	int bBadEntry;     /* an entry that is not a stream at all */
 	int bBadClosed;    /* ... and whether it was a CLOSED one (php words the two apart) */
 	ph7_value *pOut;   /* the rebuilt array, while harvesting */
+	SySet aEnt;        /* the descriptor each entry of the array being walked resolved to
+	                    * (stream_select_ent), worked out BEFORE the walk that uses them */
+	sxu32 iEnt;        /* that walk's position in aEnt */
+	sxi32 rcThrow;     /* a stream_cast() that threw ends the call with this status */
+	int bThrew;
+};
+typedef struct stream_select_ent stream_select_ent;
+struct stream_select_ent
+{
+	io_private *pDev;  /* the entry's stream, 0 for one that is not an open stream */
+	ph7_int64 h;       /* its descriptor, or -1 */
 };
 /*
  * What a select can WAIT on for this handle: the POSIX descriptor, or the
@@ -11531,6 +11542,104 @@ static ph7_int64 IoPrivateSelectHandle(io_private *pDev)
 #endif
 	fd = PH7_StreamPosixFd(pDev);
 	return fd < 0 ? -1 : (ph7_int64)fd;
+}
+/*
+ * The descriptor select() waits on for one stream, the way php_stream_cast()
+ * finds it -- and with its warning when there is none, which php raises on BOTH
+ * of its walks: building the sets, and reading them back after the wait.
+ *
+ * A userland wrapper has no descriptor of its own: php asks its
+ * stream_cast(STREAM_CAST_FOR_SELECT) for a stream that has one, and that answer
+ * is cast in turn (its own warning first, then the wrapper's). A falsy answer is
+ * no descriptor; one that is not a stream resource is php's TypeError; the stream
+ * itself is php's `must not return itself`; a class without the method is php's
+ * `is not implemented!`. Answers -2 when the call must stop (a throw, the
+ * TypeError) with pSel->rcThrow set.
+ */
+static ph7_int64 StreamSelectResolve(stream_select_ctx *pSel,io_private *pDev,int nDepth);
+static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nDepth)
+{
+	uwrap_handle *pH = (uwrap_handle *)pDev->pHandle;
+	ph7_class_method *pMeth;
+	ph7_value sAs,sRet;
+	ph7_value *apArg[1];
+	ph7_int64 h = -1;
+	sxi32 rc;
+	if( pH->pObj == 0 ){
+		return -1;
+	}
+	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_cast",sizeof("stream_cast")-1);
+	if( pMeth == 0 ){
+		ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
+			"%z::stream_cast is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sAs);
+	PH7_MemObjInit(pH->pVm,&sRet);
+	ph7_value_int(&sAs,3/*STREAM_CAST_FOR_SELECT*/);
+	apArg[0] = &sAs;
+	rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,&sRet,1,apArg,pH->bInclude);
+	if( PH7_CALLBACK_UNWOUND(rc) ){
+		pSel->rcThrow = rc;
+		pSel->bThrew = 1;
+		h = -2;
+	}else if( !ph7_value_is_resource(&sRet) && !ph7_value_to_bool(&sRet) ){
+		/* (the resource test comes first: ph7_value_to_bool() converts in place) */
+		h = -1;
+	}else{
+		io_private *pInner = ph7_value_is_resource(&sRet) ? (io_private *)ph7_value_to_resource(&sRet) : 0;
+		if( pInner == 0 || IO_PRIVATE_INVALID(pInner) ){
+			pSel->rcThrow = PH7_VmThrowException(pSel->pCtx,"TypeError",
+				"%s(): supplied %s is not a valid stream resource",ph7_function_name(pSel->pCtx),
+				pInner == 0 ? "argument" : "resource");
+			pSel->bThrew = 1;
+			h = -2;
+		}else if( pInner == pDev ){
+			ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
+				"%z::stream_cast must not return itself",&pH->pObj->pClass->sDisp);
+		}else if( nDepth < 8 ){
+			h = StreamSelectResolve(pSel,pInner,nDepth + 1);
+		}
+	}
+	PH7_MemObjRelease(&sAs);
+	PH7_MemObjRelease(&sRet);
+	return h;
+}
+static ph7_int64 StreamSelectResolve(stream_select_ctx *pSel,io_private *pDev,int nDepth)
+{
+	ph7_int64 h;
+	if( pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream) ){
+		h = UwrapSelectCast(pSel,pDev,nDepth);
+		if( h == -2 ){
+			return -2;
+		}
+	}else{
+		h = IoPrivateSelectHandle(pDev);
+	}
+	if( h < 0 ){
+		const char *zWrapper,*zLabel;
+		IoPrivateStreamLabels(pDev,&zWrapper,&zLabel);
+		ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
+			"Cannot represent a stream of type %s as a select()able descriptor",zLabel);
+	}
+	return h;
+}
+/* Collect the entries of one argument, in order, running nothing. */
+static int StreamSelectGather(ph7_value *pKey,ph7_value *pValue,void *pUserData)
+{
+	stream_select_ctx *pSel = (stream_select_ctx *)pUserData;
+	stream_select_ent sEnt;
+	SXUNUSED(pKey);
+	sEnt.pDev = 0;
+	sEnt.h = -1;
+	if( ph7_value_is_resource(pValue) ){
+		io_private *pDev = (io_private *)ph7_value_to_resource(pValue);
+		if( !IO_PRIVATE_INVALID(pDev) ){
+			sEnt.pDev = pDev;
+		}
+	}
+	SySetPut(&pSel->aEnt,(const void *)&sEnt);
+	return PH7_OK;
 }
 /* Bytes this handle has already pulled off the device and not yet handed over. */
 static sxu32 IoPrivateUnread(io_private *pDev)
@@ -11591,6 +11700,7 @@ static int StreamSelectWalk(ph7_value *pKey,ph7_value *pValue,void *pUserData)
 	stream_select_ctx *pSel = (stream_select_ctx *)pUserData;
 	io_private *pDev;
 	ph7_int64 h;
+	pSel->iEnt++;
 	if( !ph7_value_is_resource(pValue) ){
 		pSel->bBadEntry = 1;
 		/* php words a value that is not a resource apart from a resource that is
@@ -11617,14 +11727,15 @@ static int StreamSelectWalk(ph7_value *pKey,ph7_value *pValue,void *pUserData)
 		}
 		return PH7_OK;
 	}
-	h = IoPrivateSelectHandle(pDev);
-	if( h < 0 ){
-		if( pSel->iMode == SELM_COLLECT ){
-			const char *zWrapper,*zLabel;
-			IoPrivateStreamLabels(pDev,&zWrapper,&zLabel);
-			ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
-				"Cannot represent a stream of type %s as a select()able descriptor",zLabel);
+	h = -1;
+	if( pSel->iMode == SELM_COLLECT || pSel->iMode == SELM_READY ){
+		/* worked out (and warned about) before this walk -- see StreamSelectEach */
+		stream_select_ent *pEnt = (stream_select_ent *)SySetAt(&pSel->aEnt,pSel->iEnt - 1);
+		if( pEnt && pEnt->pDev == pDev ){
+			h = pEnt->h;
 		}
+	}
+	if( h < 0 ){
 		return PH7_OK;
 	}
 	if( pSel->iMode == SELM_COLLECT ){
@@ -11679,8 +11790,34 @@ static void StreamSelectEach(stream_select_ctx *pSel,ph7_value **apArg,int nArg,
 	if( iArg >= nArg || apArg[iArg] == 0 || !ph7_value_is_array(apArg[iArg]) ){
 		return;
 	}
+	if( pSel->bThrew ){
+		return;
+	}
 	pSel->iWhich = iWhich;
 	pSel->iMode = iMode;
+	SySetReset(&pSel->aEnt);
+	pSel->iEnt = 0;
+	if( iMode == SELM_COLLECT || iMode == SELM_READY ){
+		/* The descriptors are worked out first, outside the walk: a userland
+		 * wrapper's stream_cast() is php code, and php code must not run while
+		 * this engine walks an array or builds the one it answers. */
+		sxu32 i;
+		ph7_array_walk(apArg[iArg],StreamSelectGather,pSel);
+		for( i = 0 ; i < SySetUsed(&pSel->aEnt) ; i++ ){
+			stream_select_ent *pEnt = (stream_select_ent *)SySetAt(&pSel->aEnt,i);
+			if( pEnt->pDev == 0 ){
+				continue;
+			}
+			if( IO_PRIVATE_INVALID(pEnt->pDev) ){
+				pEnt->pDev = 0;   /* closed meanwhile, by a cast before it */
+				continue;
+			}
+			pEnt->h = StreamSelectResolve(pSel,pEnt->pDev,0);
+			if( pEnt->h == -2 ){
+				return;
+			}
+		}
+	}
 	ph7_array_walk(apArg[iArg],StreamSelectWalk,pSel);
 }
 /* Rebuild one argument from the entries that came back ready. php REPLACES the
@@ -11702,36 +11839,37 @@ static int StreamSelectStore(stream_select_ctx *pSel,ph7_value **apArg,int nArg,
 	pSel->pOut = 0;
 	return PH7_OK;
 }
-PH7_PRIVATE int PH7_builtin_stream_select(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/* stream_select()'s body, over a context the entry point owns (and releases). */
+static int StreamSelectRun(stream_select_ctx *pSel,ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	stream_select_ctx sSel;
 	ph7_int64 iSec = 0,iUsec = 0;
 	int bBlock = 1,iErrno = 0,rc,i;
-	SyZero(&sSel,sizeof(sSel));
-	sSel.pCtx = pCtx;
-	sSel.iMaxFd = -1;
 #ifdef STREAM_SELECT_OK
 	for( i = 0 ; i < 3 ; i++ ){
-		FD_ZERO(&sSel.aSet[i]);
+		FD_ZERO(&pSel->aSet[i]);
 	}
 #endif
-	StreamSelectEach(&sSel,apArg,nArg,0,SEL_READ,SELM_COLLECT);
-	StreamSelectEach(&sSel,apArg,nArg,1,SEL_WRITE,SELM_COLLECT);
-	StreamSelectEach(&sSel,apArg,nArg,2,SEL_EXCEPT,SELM_COLLECT);
-	if( sSel.nSelectable < 1 ){
+	StreamSelectEach(pSel,apArg,nArg,0,SEL_READ,SELM_COLLECT);
+	StreamSelectEach(pSel,apArg,nArg,1,SEL_WRITE,SELM_COLLECT);
+	StreamSelectEach(pSel,apArg,nArg,2,SEL_EXCEPT,SELM_COLLECT);
+	if( pSel->bThrew ){
+		/* a stream_cast() threw, or answered what is not a stream */
+		return pSel->rcThrow;
+	}
+	if( pSel->nSelectable < 1 ){
 		/* php's own wording, and it carries no function name. It is the answer
 		 * for three NULLs, for empty arrays, and for arrays holding nothing
 		 * this engine can wait on — the caller asked to wait for nothing. */
 		return PH7_VmThrowException(pCtx,"ValueError","No stream arrays were passed");
 	}
-	if( sSel.bBadEntry ){
+	if( pSel->bBadEntry ){
 		/* Raised only once the arrays are known to hold something to wait on —
 		 * the empty-arrays Error wins over it — and BEFORE the timeout is
 		 * looked at, which is the order php's own pending-exception check
 		 * produces. */
 		return PH7_VmThrowException(pCtx,"TypeError",
 			"%s(): supplied %s is not a valid stream resource",
-			ph7_function_name(pCtx),sSel.bBadClosed ? "resource" : "argument");
+			ph7_function_name(pCtx),pSel->bBadClosed ? "resource" : "argument");
 	}
 	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
 		iSec = ph7_value_to_int64(apArg[3]);
@@ -11772,19 +11910,19 @@ PH7_PRIVATE int PH7_builtin_stream_select(ph7_context *pCtx,int nArg,ph7_value *
 	 * would say about its descriptor — the device has nothing left to report.
 	 * COUNTED first and stored second, because the count is what decides
 	 * whether the arrays are rewritten from the buffers or from the wait. */
-	StreamSelectEach(&sSel,apArg,nArg,0,SEL_READ,SELM_BUFFERED);
-	if( sSel.nReady > 0 ){
-		sSel.nReady = 0;
-		if( StreamSelectStore(&sSel,apArg,nArg,0,SEL_READ,SELM_BUFFERED) != PH7_OK
+	StreamSelectEach(pSel,apArg,nArg,0,SEL_READ,SELM_BUFFERED);
+	if( pSel->nReady > 0 ){
+		pSel->nReady = 0;
+		if( StreamSelectStore(pSel,apArg,nArg,0,SEL_READ,SELM_BUFFERED) != PH7_OK
 		/* php answers only the readable ones then, and empties the other two. */
-		 || StreamSelectStore(&sSel,apArg,nArg,1,SEL_WRITE,SELM_CLEAR) != PH7_OK
-		 || StreamSelectStore(&sSel,apArg,nArg,2,SEL_EXCEPT,SELM_CLEAR) != PH7_OK ){
+		 || StreamSelectStore(pSel,apArg,nArg,1,SEL_WRITE,SELM_CLEAR) != PH7_OK
+		 || StreamSelectStore(pSel,apArg,nArg,2,SEL_EXCEPT,SELM_CLEAR) != PH7_OK ){
 			return PH7_ContextMemoryError(pCtx);
 		}
-		ph7_result_int(pCtx,sSel.nReady);
+		ph7_result_int(pCtx,pSel->nReady);
 		return PH7_OK;
 	}
-	rc = StreamSelectWait(&sSel,iSec,iUsec,bBlock,&iErrno);
+	rc = StreamSelectWait(pSel,iSec,iUsec,bBlock,&iErrno);
 	if( rc < 0 ){
 #if defined(__WINNT__) && defined(PH7_ENABLE_NET)
 		const char *zErr = PH7_NetStrError(iErrno);
@@ -11792,19 +11930,34 @@ PH7_PRIVATE int PH7_builtin_stream_select(ph7_context *pCtx,int nArg,ph7_value *
 		const char *zErr = VfsStrerror(iErrno);
 #endif
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to select [%d]: %s (max_fd=%d)",
-			iErrno,zErr,sSel.iMaxFd);
+			iErrno,zErr,pSel->iMaxFd);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( StreamSelectStore(&sSel,apArg,nArg,0,SEL_READ,SELM_READY) != PH7_OK
-	 || StreamSelectStore(&sSel,apArg,nArg,1,SEL_WRITE,SELM_READY) != PH7_OK
-	 || StreamSelectStore(&sSel,apArg,nArg,2,SEL_EXCEPT,SELM_READY) != PH7_OK ){
+	if( StreamSelectStore(pSel,apArg,nArg,0,SEL_READ,SELM_READY) != PH7_OK
+	 || StreamSelectStore(pSel,apArg,nArg,1,SEL_WRITE,SELM_READY) != PH7_OK
+	 || StreamSelectStore(pSel,apArg,nArg,2,SEL_EXCEPT,SELM_READY) != PH7_OK ){
 		return PH7_ContextMemoryError(pCtx);
+	}
+	if( pSel->bThrew ){
+		return pSel->rcThrow;
 	}
 	/* The COUNT is select()'s own, not the entries kept: two array members can
 	 * name one descriptor, and php answers what the OS said. */
 	ph7_result_int(pCtx,rc);
 	return PH7_OK;
+}
+PH7_PRIVATE int PH7_builtin_stream_select(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	stream_select_ctx sSel;
+	int rc;
+	SyZero(&sSel,sizeof(sSel));
+	sSel.pCtx = pCtx;
+	sSel.iMaxFd = -1;
+	SySetInit(&sSel.aEnt,&pCtx->pVm->sAllocator,sizeof(stream_select_ent));
+	rc = StreamSelectRun(&sSel,pCtx,nArg,apArg);
+	SySetRelease(&sSel.aEnt);
+	return rc;
 }
 /*
  * bool|int stream_socket_enable_crypto(resource $stream, bool $enable,
