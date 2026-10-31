@@ -723,6 +723,11 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 							SyBlobAppend(pOut,", ",sizeof(", ")-1);
 						}
 						bFirst = 0;
+						if( pArg->iType == HASHMAP_BLOB_NODE ){
+							/* a named extra a variadic collected: php writes it `name: value` */
+							SyBlobAppend(pOut,SyBlobData(&pArg->xKey.sKey),SyBlobLength(&pArg->xKey.sKey));
+							SyBlobAppend(pOut,": ",sizeof(": ")-1);
+						}
 						VmExcTraceArg(&(*pVm),pOut,
 							(ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nValIdx),nMax);
 					}
