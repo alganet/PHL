@@ -932,6 +932,71 @@ static void VmStaticAsInstanceNotice(ph7_vm *pVm,const VmInstr *pInstr,ph7_class
  * OP_MEMBER: body moved verbatim from the OP_MEMBER arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
+/* The slot the executing scope means by pName on pThis (a parent's private is keyed
+ * under its own mangled name), or 0. */
+static VmClassAttr * VmLazyScopedSlot(ph7_vm *pVm,ph7_class_instance *pThis,SyString *pName)
+{
+	SyHashEntry *pEntry = PH7_ClassInstanceScopedAttrEntry(&(*pVm),pThis,pName->zString,pName->nByte,
+		pName->nByte > 0 ? SyHashKey(&pThis->hAttr,(const void *)pName->zString,pName->nByte) : 0);
+	return pEntry ? (VmClassAttr *)pEntry->pUserData : 0;
+}
+/*
+ * Does an access to a LAZY object (an uninitialized one, or an initialized proxy)
+ * stop short of the backing store? php reaches for it last: a name the class
+ * declares with HOOKS runs its hook (whose own backing access is what initializes
+ * or forwards), and a name it does not declare goes to the magic method first when
+ * there is one -- __get for a read, __set for a write, __isset for
+ * isset()/empty()/??, __unset for unset() -- unless that method's guard is up.
+ */
+static int VmLazyAccessSkips(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pClass,
+	VmInstr *pInstr,SyString *pName,VmClassAttr *pLzSlot)
+{
+	int bLzSkip = 0;
+	SyString sName = *pName;
+	{
+		ph7_class_attr *pLzDecl = PH7_ClassExtractAttribute(pClass,sName.zString,sName.nByte);
+		int bLzWrite = pInstr->iP2 == PH7_MEMBER_WRITE
+			|| pInstr->iP2 == PH7_MEMBER_REF_TARGET
+			|| pInstr->iP2 == PH7_MEMBER_LIST_TARGET
+			|| VmMemberNextIsWrite(pInstr + 1)
+			|| VmMemberFetchForWrite(pInstr);
+		if( pLzDecl && (pLzDecl->iFlags & PH7_CLASS_ATTR_STATIC) == 0
+		 && (pLzDecl->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL
+		     | (bLzWrite ? PH7_CLASS_ATTR_HOOK_SET : PH7_CLASS_ATTR_HOOK_GET)))
+		 && !VmHookGuardHeld(pVm,(void *)pThis,pLzDecl) ){
+			/* (inside the property's own hook it is the backing store) */
+			bLzSkip = 1;
+		}else if( pLzSlot == 0 && sName.nByte > 0 ){
+			const char *zLzMagic;
+			sxu8 cLzGuard;
+			if( pInstr->iP2 == PH7_MEMBER_UNSET ){
+				zLzMagic = "__unset"; cLzGuard = 'u';
+			}else if( pInstr->iP2 == PH7_MEMBER_ISSET || pInstr->iP2 == PH7_MEMBER_EMPTY
+			       || pInstr->iP2 == PH7_MEMBER_COALESCE ){
+				zLzMagic = "__isset"; cLzGuard = 'i';
+			}else if( bLzWrite ){
+				zLzMagic = "__set"; cLzGuard = 's';
+			}else{
+				zLzMagic = "__get"; cLzGuard = 'g';
+			}
+			/* (inside that very magic method its guard is up, and the name
+			 * reaches the backing store -- which initializes) */
+			if( PH7_ClassExtractMethod(pClass,zLzMagic,(sxu32)SyStrlen(zLzMagic))
+			 && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,cLzGuard) ){
+				bLzSkip = 1;
+				if( (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY ){
+					/* ...and an initialized proxy whose REAL INSTANCE is inside that
+					 * magic method already forwards straight to it (GH-21478) */
+					ph7_class_instance *pReal = PH7_ClassInstanceLazyTarget(pVm,pThis);
+					if( pReal != pThis && VmMagicGuardHeld(pVm,(void *)pReal,&sName,cLzGuard) ){
+						bLzSkip = 0;
+					}
+				}
+			}
+		}
+	}
+	return bLzSkip;
+}
 PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	ph7_value *pTos = pState->pTos;
@@ -1124,7 +1189,8 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					sName.zString,sName.nByte,
 					sName.nByte > 0 ? SyHashKey(&pThis->hAttr,(const void *)sName.zString,sName.nByte) : 0);
 				VmClassAttr *pLzSlot = pLzEntry ? (VmClassAttr *)pLzEntry->pUserData : 0;
-				if( pLzSlot == 0 || (pLzSlot->iState & VM_CLASS_ATTR_LAZY) ){
+				int bLzSkip = VmLazyAccessSkips(&(*pVm),pThis,pClass,pInstr,&sName,pLzSlot);
+				if( !bLzSkip && (pLzSlot == 0 || (pLzSlot->iState & VM_CLASS_ATTR_LAZY)) ){
 					sxi32 rcLz;
 					pThis->iRef++;   /* the initializer may drop every other holder */
 					rcLz = PH7_ClassInstanceLazyInit(&(*pVm),pThis,1);
@@ -1144,7 +1210,9 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}
 			}
 			if( (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
-			 && pInstr->iP2 != PH7_MEMBER_METHOD ){
+			 && pInstr->iP2 != PH7_MEMBER_METHOD
+			 && !VmLazyAccessSkips(&(*pVm),pThis,pClass,pInstr,&sName,
+					VmLazyScopedSlot(&(*pVm),pThis,&sName)) ){
 				/* An initialized lazy PROXY holds no property of its own: php forwards
 				 * every access to the real instance it was given. Re-target the object
 				 * slot and carry on down the ordinary path against that instance. */

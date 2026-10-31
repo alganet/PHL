@@ -9962,7 +9962,25 @@ static int VmGuardHeldIn(ph7_vm *pVm,void *pThis,const SyString *pName,void *pSc
 }
 PH7_PRIVATE int VmMagicGuardHeld(ph7_vm *pVm,void *pThis,const SyString *pName,sxu8 cKind)
 {
-	return VmGuardHeldIn(&(*pVm),pThis,pName,0,cKind);
+	VmMagicGuard *aG;
+	sxu32 n;
+	if( VmGuardHeldIn(&(*pVm),pThis,pName,0,cKind) ){
+		return TRUE;
+	}
+	/* An access a lazy PROXY forwarded to its real instance from inside the
+	 * proxy's own magic method carries that method's guard over (php's
+	 * forward_write_to_lazy_object): the instance's magic is not entered again. */
+	aG = (VmMagicGuard *)SySetBasePtr(&pVm->aMagicGuard);
+	for( n = 0; n < SySetUsed(&pVm->aMagicGuard); ++n ){
+		ph7_class_instance *pG = (ph7_class_instance *)aG[n].pThis;
+		if( aG[n].cKind == cKind && aG[n].pScope == 0 && pG != 0 && pG != (ph7_class_instance *)pThis
+		 && (pG->iFlags & VM_INSTANCE_LAZY_PROXY)
+		 && PH7_ClassInstanceLazyTarget(&(*pVm),pG) == (ph7_class_instance *)pThis
+		 && aG[n].nNameHash == SyBinHash((const void *)pName->zString,pName->nByte) ){
+			return TRUE;
+		}
+	}
+	return FALSE;
 }
 static void VmGuardPushIn(ph7_vm *pVm,void *pThis,const SyString *pName,void *pScope,sxu8 cKind)
 {
@@ -10059,7 +10077,27 @@ static void * VmHookScope(ph7_class_attr *pAttr)
  * `$this->x` addresses the raw backing store for BOTH reads and writes — so
  * every hook-dispatch decision checks both guard kinds, not just its own.
  */
+static int VmHookGuardHeldOne(ph7_vm *pVm,void *pThis,ph7_class_attr *pAttr);
 PH7_PRIVATE int VmHookGuardHeld(ph7_vm *pVm,void *pThis,ph7_class_attr *pAttr)
+{
+	VmFrame *pFrame;
+	if( VmHookGuardHeldOne(&(*pVm),pThis,pAttr) ){
+		return TRUE;
+	}
+	/* A lazy PROXY's hook ran on the proxy, and the backing access it made was
+	 * forwarded to the real instance: there it is still the backing store. */
+	pFrame = pVm->pFrame;
+	while( pFrame && pFrame->pParent && (pFrame->iFlags & (VM_FRAME_EXCEPTION|VM_FRAME_CATCH)) ){
+		pFrame = pFrame->pParent;
+	}
+	if( pFrame && pFrame->pThis && pFrame->pThis != (ph7_class_instance *)pThis
+	 && (pFrame->pThis->iFlags & VM_INSTANCE_LAZY_PROXY)
+	 && PH7_ClassInstanceLazyTarget(&(*pVm),pFrame->pThis) == (ph7_class_instance *)pThis ){
+		return VmHookGuardHeldOne(&(*pVm),(void *)pFrame->pThis,pAttr);
+	}
+	return FALSE;
+}
+static int VmHookGuardHeldOne(ph7_vm *pVm,void *pThis,ph7_class_attr *pAttr)
 {
 	static const sxu32 nPfx = sizeof("__phl_hook_get_")-1;
 	const SyString *pName = &pAttr->sName;
