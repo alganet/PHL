@@ -1392,6 +1392,12 @@ static int OvAtomLE(const OvAtom *pC,const OvAtom *pP,ph7_class *pSubScope,int b
 		return bHope;
 	}
 	if( pP->nBit == OVB_OBJECT ){
+		if( pC->nBit == OVB_CLS && pC->pCls == 0 ){
+			/* Any class is an object, but php still LOOKS the name up (for named
+			 * types that may one day be no class), so one nothing has loaded is
+			 * unresolved under `object` too: "Could not check compatibility" */
+			return bHope;
+		}
 		return pC->nBit == OVB_OBJECT || pC->nBit == OVB_CLS || pC->nBit == OVB_STATIC;
 	}
 	if( pP->nBit == OVB_BOOL ){
@@ -2026,12 +2032,25 @@ static int OoNativeReturnBad(ph7_gen_state *pGen,ph7_user_func *pNative,
 	SyString aPiece[OV_MAX_ATOM];
 	OvType sP, sC;
 	int iRes;
-	if( zRet == 0 || zRet[0] == 0 || zRet[0] == '@' ){
+	int bTentative = zRet != 0 && zRet[0] == '@';
+	if( zRet == 0 || zRet[0] == 0 || (bTentative && zRet[1] == 0) ){
 		return 0;
+	}
+	if( bTentative ){
+		/* A TENTATIVE type php refuses is the deprecation OoTentativeReturnCheck
+		 * words -- but one it cannot decide without a class nothing loaded is the
+		 * same "Could not check compatibility" a real one would be */
+		zRet++;
 	}
 	OvFromText(pVm,pParentOwner,&sP,zRet,(int)SyStrlen(zRet),aPiece);
 	OvFromReturn(pVm,pChildOwner,pCF,&sC);
+	if( bTentative && sC.bAbsent ){
+		return 0;
+	}
 	iRes = OvCheck(&sP,&sC,/* bCovariant */ 1,pParentOwner,pChildOwner);
+	if( bTentative && iRes == OV_BAD ){
+		return 0;
+	}
 	if( iRes == OV_UNRES ){
 		if( *ppUnres == 0 ){
 			*ppUnres = OvFirstUnres(&sC,&sP);
@@ -2171,8 +2190,13 @@ PH7_PRIVATE sxi32 PH7_ClassCheckOverrideCompat(ph7_gen_state *pGen, ph7_class *p
 		}
 		bBad = OoNativeParamsBad(&(*pGen),pPF->pNative,pParentOwner,pCF,pChildOwner,&pUnres);
 		if( !bBad && pUnres == 0 && pPF->pNative->zRet && pPF->pNative->zRet[0] == '@' ){
-			return OoTentativeReturnCheck(&(*pGen),pParentName,pParentOwner,pPF,
-				pChildName,pChildOwner,pChild);
+			/* (an undecidable tentative return is the unresolved verdict below; a
+			 * refused one is the deprecation) */
+			(void)OoNativeReturnBad(&(*pGen),pPF->pNative,pParentOwner,pCF,pChildOwner,&pUnres);
+			if( pUnres == 0 ){
+				return OoTentativeReturnCheck(&(*pGen),pParentName,pParentOwner,pPF,
+					pChildName,pChildOwner,pChild);
+			}
 		}
 		if( !bBad ){
 			bBad = OoNativeReturnBad(&(*pGen),pPF->pNative,pParentOwner,pCF,pChildOwner,&pUnres);
