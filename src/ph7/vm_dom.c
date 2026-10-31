@@ -7107,15 +7107,41 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	ph7_vm *pVm = pCtx->pVm;
 	const ph7_io_stream *pStream;
 	void *pHandle;
-	int bBasedir;
-	if( bVerbatim ){
+	int bBasedir,bAbsent = 0;
+	int nScheme = PH7_VmUrlSchemeLen(zFile,nFile);
+	if( bVerbatim || (nScheme > 0
+	 && !(nScheme == (int)sizeof("file")-1 && SyStrnicmp(zFile,"file",sizeof("file")-1) == 0)) ){
+		/* (a url is libxml's name for itself, never a path to make absolute) */
 		SyBlobInit(pPath,&pVm->sAllocator);
 		SyBlobAppend(pPath,zFile,(sxu32)nFile);
 		SyBlobNullAppend(pPath);
 	}else{
 		DomAbsPath(pCtx,zFile,pPath);
 	}
-	pStream = PH7_VmGetStreamDevice(pVm,&zFile,nFile);
+	{
+		/* php's libxml opener stats a READ quietly before it opens anything, through
+		 * the wrapper's own url_stat(): a userland wrapper that answers no is a file
+		 * that is not there -- libxml's warning alone, no open -- one without the
+		 * method is php's `is not implemented!` and the same, and one that throws
+		 * ends the load with nothing more said. (Not the stat family's call: it
+		 * neither reads nor fills the stat cache.) The name is copied first: the
+		 * wrapper is php code, and running it can move the value zFile is in. */
+		ph7_int64 aVal[13];
+		SyBlob sAsked;
+		int rcU;
+		SyBlobInit(&sAsked,&pVm->sAllocator);
+		SyBlobAppend(&sAsked,zFile,(sxu32)nFile);
+		SyBlobNullAppend(&sAsked);
+		rcU = PH7_StreamUserUrlStat(pCtx,(const char *)SyBlobData(&sAsked),PH7_URL_STAT_QUIET,aVal);
+		SyBlobRelease(&sAsked);
+		if( PH7_CALLBACK_UNWOUND(rcU) ){
+			SyBlobRelease(pPath);
+			return 0;
+		}
+		bAbsent = rcU == PHL_URLSTAT_FAIL;
+	}
+	/* (and a scheme no wrapper answers to is named, the plain files taking it) */
+	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nFile);
 	/* php hands its document loaders the context libxml_set_streams_context()
 	 * left, which is what lets a `load('http://…')` carry a script's own headers
 	 * and user agent. The slot was stored and answered and READ BY NOTHING until
@@ -7125,16 +7151,19 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	/* php's libxml opener stats a plain name QUIETLY first, so a name
 	 * open_basedir refuses reads as one that is not there */
 	bBasedir = pStream == pVm->pDefStream && !PH7_VmBasedirAllows(pVm,zFile);
-	pHandle = (pStream && pStream->xRead && !bBasedir) ? PH7_StreamOpenHandle(pVm,pStream,zFile,
+	pHandle = (pStream && pStream->xRead && !bBasedir && !bAbsent) ? PH7_StreamOpenHandle(pVm,pStream,zFile,
 		PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx)) : 0;
 	if( pHandle == 0 ){
 		/* php's stream layer says nothing about a file that is simply absent --
 		 * only libxml does, in its own words and with no source location. A file
-		 * that IS there and would not open (a mode, a lock) gets both. */
+		 * that IS there and would not open (a mode, a lock) gets both, and so does
+		 * any wrapper but the plain files' that refused the open. */
 		const ph7_vfs *pVfs = pVm->pEngine->pVfs;
 		SyBlob sMsg;
 		sxu32 nMark;
-		if( !bBasedir && pVfs && pVfs->xFileExists && pVfs->xFileExists(zFile) == PH7_OK ){
+		if( !bBasedir && !bAbsent && pStream && pStream != pVm->pDefStream ){
+			VfsThrowOpenWarning(pCtx,zFile);
+		}else if( !bBasedir && !bAbsent && pVfs && pVfs->xFileExists && pVfs->xFileExists(zFile) == PH7_OK ){
 			VfsThrowOpenWarning(pCtx,zFile);
 		}
 		SyBlobInit(&sMsg,&pVm->sAllocator);
