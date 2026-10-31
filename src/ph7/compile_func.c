@@ -1599,7 +1599,8 @@ static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 		}
 		SyBlobRelease(&sRel);
 	}
-	if( (pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+	if( (pIn->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || PH7_TokIsEnumKeyword(pIn,pGen->pEnd) /* (`enum int $p`: php's T_ENUM names no type) */ ){
 		return SXERR_SYNTAX;
 	}
 	/* php's lexer matches `{LABEL}("\\"{LABEL})+` as ONE T_NAME_QUALIFIED token

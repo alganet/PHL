@@ -3852,9 +3852,10 @@ static sxi32 GenStateBodySyntaxError(ph7_gen_state *pGen,SyToken *pTok,const cha
 /* A word that can be (part of) a PROPERTY's type name: any name php does not
  * reserve, and the two reserved words such a type may be (`static` is a return
  * type's alone). */
-static int GenStateIsTypeWord(SyToken *p)
+static int GenStateIsTypeWord(SyToken *p,SyToken *pEnd)
 {
-	if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+	if( (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0
+	 || PH7_TokIsEnumKeyword(p,pEnd) /* (`public enum int $p`: php's T_ENUM) */ ){
 		return 0;
 	}
 	if( PH7_ReservedWordKind(p) == PH7_RSV_NONE
@@ -3900,7 +3901,7 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 			p++;
 			for( ;; ){
 				if( p < pEnd && (p->nType & PH7_TK_NSSEP) ){ p++; }
-				if( p >= pEnd || !GenStateIsTypeWord(p) ){
+				if( p >= pEnd || !GenStateIsTypeWord(p,pEnd) ){
 					return GenStateBodySyntaxError(pGen,p < pEnd ? p : 0,0);
 				}
 				p++;
@@ -3919,7 +3920,7 @@ static sxi32 GenStateMemberWantsVariable(ph7_gen_state *pGen,SyToken *pRun,SyTok
 					nMembers < 2 ? "token \"&\"" : "token \"&\" or \")\"");
 			}
 			p++;
-		}else if( p < pEnd && ((p->nType & PH7_TK_NSSEP) || GenStateIsTypeWord(p)) ){
+		}else if( p < pEnd && ((p->nType & PH7_TK_NSSEP) || GenStateIsTypeWord(p,pEnd)) ){
 			if( p->nType & PH7_TK_NSSEP ){ p++; }
 			if( p >= pEnd || (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
 				bOwed = 1;

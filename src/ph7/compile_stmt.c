@@ -7208,9 +7208,10 @@ static sxi32 GenStateCatchHeaderGrammar(ph7_gen_state *pGen,SyToken *pKw)
 		 && ( SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_STATIC || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_SELF
 		   || SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_PARENT ) ){
 			bScopeWord = pFqScope == 0;
-		}else if( pName == p && PH7_ReservedWordKind(p) != PH7_RSV_NONE
-		 && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)
-		      && p->sData.zString + p->sData.nByte == p[1].sData.zString) ){
+		}else if( pName == p && ( PH7_TokIsEnumKeyword(p,pEnd)   /* (`catch (enum E $e)`: T_ENUM) */
+		  || ( PH7_ReservedWordKind(p) != PH7_RSV_NONE
+		    && !(&p[1] < pEnd && (p[1].nType & PH7_TK_NSSEP)
+		         && p->sData.zString + p->sData.nByte == p[1].sData.zString) ) ) ){
 			/* `catch (finally $e)`, `catch (A | fn $e)`: a reserved word names no
 			 * class (`\finally` and `namespace\A` are names, `public \A` is not) */
 			rc = PH7_GenSyntaxError(pGen,p,0);
