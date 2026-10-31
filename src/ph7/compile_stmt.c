@@ -8133,9 +8133,41 @@ PH7_PRIVATE sxi32 PH7_CompileSwitch(ph7_gen_state *pGen)
 	}
 	/* Swap token streams */
 	pTmp = pGen->pEnd;
-	pGen->pEnd = pEnd;
-	/* Compile the expression */
-	rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
+	{
+		/* php reads a plain `$var` subject only from its CASE comparisons: with no
+		 * `case` in the body at all, an undefined one is never read and never
+		 * warned about (`switch ($u) { default: }`). Anything else is evaluated
+		 * as usual. (A `case` of a NESTED switch keeps the ordinary read.) */
+		sxi32 iSubjFlags = EXPR_FLAG_RDONLY_LOAD;
+		if( pEnd == &pGen->pIn[2] && (pGen->pIn[0].nType & PH7_TK_DOLLAR)
+		 && (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+		 && !(pGen->pIn[1].sData.nByte == sizeof("this")-1
+		   && SyMemcmp(pGen->pIn[1].sData.zString,"this",sizeof("this")-1) == 0) ){
+			SyToken *pScan, *pBodyEnd = pTmp;
+			int bCase = 0, bAlt = 0;
+			if( &pEnd[1] < pTmp && (pEnd[1].nType & PH7_TK_OCB) ){
+				PH7_DelimitNestedTokens(&pEnd[2],pTmp,PH7_TK_OCB,PH7_TK_CCB,&pBodyEnd);
+			}else{
+				bAlt = 1;   /* `switch (...):` runs to its `endswitch` */
+			}
+			for( pScan = &pEnd[1] ; pScan < pBodyEnd ; ++pScan ){
+				sxi32 nKw = (pScan->nType & PH7_TK_KEYWORD) ? SX_PTR_TO_INT(pScan->pUserData) : 0;
+				if( bAlt && nKw == PH7_TKWRD_ENDSWITCH ){
+					break;
+				}
+				if( nKw == PH7_TKWRD_CASE || (bAlt && nKw == PH7_TKWRD_SWITCH) ){
+					bCase = 1;   /* (a nested alternative switch: read as before) */
+					break;
+				}
+			}
+			if( !bCase ){
+				iSubjFlags |= EXPR_FLAG_LOAD_IDX_ISSET;
+			}
+		}
+		pGen->pEnd = pEnd;
+		/* Compile the expression */
+		rc = PH7_CompileExpr(&(*pGen),iSubjFlags,0);
+	}
 	if( rc == SXERR_ABORT ){
 		/* Expression handler request an operation abort [i.e: Out-of-memory] */
 		return SXERR_ABORT;
