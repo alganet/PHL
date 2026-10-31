@@ -10740,10 +10740,12 @@ static void VmInvokeShutdownCallbacks(ph7_vm *pVm)
 					apArg[i] = &pEntry->aArg[i];
 				}
 			}
-			/* Invoke the callback */
+			/* Invoke the callback -- with no PHP frame under it */
+			pVm->bNoActiveFile = 1;
 			rc = PH7_VmCallUserFunction(&(*pVm),
 				(pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,
 				nArg,apArg,0);
+			pVm->bNoActiveFile = 0;
 			if( apArg ){
 				SyMemBackendFree(&pVm->sAllocator,apArg);
 			}

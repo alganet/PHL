@@ -7328,7 +7328,7 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 			 * so is a C function a fiber runs AS its body: its record sits on the fiber
 			 * trampoline's transparent frame, called by Fiber->start() rather than by
 			 * any bytecode. */
-			if( !VmNativeCallSameNest(VmNativeCallPrev(pNat),pNat)
+			if( !VmNativeCallSameNest(VmNativeCallPrev(pNat),pNat) && !pNat->bSiteless
 			 && (pVm->pFrame->iFlags & (VM_FRAME_FIBER|VM_FRAME_EXCEPTION))
 					!= (VM_FRAME_FIBER|VM_FRAME_EXCEPTION) ){
 				SyString *pNatFile = PH7_VmExecutingUnitFile(&(*pVm));
@@ -7644,6 +7644,7 @@ PH7_PRIVATE void PH7_VmStampThrowableSite(ph7_vm *pVm,ph7_class_instance *pThis)
 	SyString *pFile;
 	SyString *pSiteFile;
 	sxu32 nPreLine;
+	int bLineZero = 0;
 	sxu32 n;
 	if( pThis == 0 || pThis->pClass == 0 ){
 		return;
@@ -7692,6 +7693,14 @@ PH7_PRIVATE void PH7_VmStampThrowableSite(ph7_vm *pVm,ph7_class_instance *pThis)
 		pVm->nArgSiteLine = 0;
 		pVm->pArgSiteFile = 0;
 	}
+	if( pVm->pNativeCall && pVm->pNativeCall->bSiteless
+	 && pVm->pNativeCall->pFrame == (void *)pVm->pFrame ){
+		/* raised by an internal function the engine called with no PHP frame under
+		 * it: php has no active file to name */
+		static SyString sNoFile = { "[no active file]", sizeof("[no active file]")-1 };
+		pSiteFile = &sNoFile;
+		bLineZero = 1;
+	}
 	for( n = 0 ; n < SX_ARRAYSIZE(azField) ; ++n ){
 		SyHashEntry *pEntry;
 		VmClassAttr *pVmAttr;
@@ -7728,7 +7737,7 @@ PH7_PRIVATE void PH7_VmStampThrowableSite(ph7_vm *pVm,ph7_class_instance *pThis)
 			 * constant's evaluation — which report their own lines in both engines.
 			 * (Enum cases never set it: php reports the CASE's own line there, and
 			 * PHL already matches.) */
-			sxu32 nLine = nPreLine ? nPreLine
+			sxu32 nLine = bLineZero ? 0 : nPreLine ? nPreLine
 				: (pVm->nLazyInitLine && pVm->nVmExecDepth == pVm->nLazyInitDepth)
 				? pVm->nLazyInitLine
 				: (pVm->nCurLine ? pVm->nCurLine : 1);
@@ -8298,7 +8307,9 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		PH7_MemObjRelease(&pVm->sExceptionCB);
 		MemObjSetType(&pVm->sExceptionCB,MEMOBJ_NULL);
 		bHandled = ph7_value_is_callable(&sRunning);
+		pVm->bNoActiveFile = 1;   /* (the script is over: no PHP frame under it) */
 		rc = PH7_VmCallUserFunction(&(*pVm),&sRunning,nArg,apArg,0);
+		pVm->bNoActiveFile = 0;
 		if( !ph7_value_is_callable(&pVm->sExceptionCB) ){
 			VmHandlerSlot *pTop = bPushed ? (VmHandlerSlot *)SySetPop(&pVm->aExceptionCBSaved) : 0;
 			PH7_MemObjRelease(&pVm->sExceptionCB);

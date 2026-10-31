@@ -1664,6 +1664,10 @@ struct VmNativeCall
 	const SyString *aArgName; /* ...and, when a variadic took named extras, a name per entry
 	                         * of apArg (empty for a positional one): nArgAll entries then */
 	int nArgAll;
+	int bSiteless;          /* called by the engine with NO PHP frame under it (a shutdown
+	                         * function, the exception handler, named as an internal
+	                         * function): php's `[internal function]` with no file or line,
+	                         * and what it raises is `in [no active file]:0` */
 };
 #define VM_FRAME_EXCEPTION  0x01 /* Special Exception frame */
 #define VM_FRAME_THROW      0x02 /* An exception was thrown */
@@ -4944,6 +4948,8 @@ struct ph7_vm
 	char zConstCycleCls[128];         /* ...copied where the cycle was found: php names it so */
 	sxu32 nConstCycleCls;
 	sxu32 nConstCycleLine;            /* ...and the line of that reference: php throws THERE */
+	sxu8 bNoActiveFile;               /* ONE-SHOT: the next call is made by the engine with no PHP
+	                                   * frame under it (VmNativeCall::bSiteless) */
 	sxu32 nCbScreen;                  /* > 0 while a callback ARGUMENT is screened: php's
 	                                   * zend_is_callable_ex is one pass, PHL's screen asks twice
 	                                   * (the deprecation, then the reason), so a class the

@@ -7523,6 +7523,10 @@ case PH7_OP_CALL: {
 	 * (an internal function invoking a userland callback binds its arguments weakly),
 	 * and a call the callback body makes must not inherit it. */
 	int bCallbackWeak = pVm->bCallbackWeak;
+	/* ...and the engine's "no PHP frame under this call" one (VmNativeCall::bSiteless),
+	 * which only the call it was armed for may read */
+	int bSiteless = pVm->bNoActiveFile;
+	pVm->bNoActiveFile = 0;
 	/* ...and the autoloader's trace-only one (VM_FRAME_NATIVE_TRACE): an autoloader
 	 * that is itself a builtin has no frame to mark, and whatever the file it
 	 * includes calls first must not be marked in its place. */
@@ -10197,6 +10201,7 @@ NativeCall:
 		sNativeCall.nArg = 0;
 		sNativeCall.aArgName = 0;
 		sNativeCall.nArgAll = 0;
+		sNativeCall.bSiteless = bSiteless;
 		/* Bind `name:` arguments to the callee's declared POSITIONS before anything
 		 * reads the vector — the arity screen, the ZPP screen and the C body all take
 		 * it positionally. A host function has no compiled parameter records for

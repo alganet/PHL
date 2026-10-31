@@ -1263,6 +1263,7 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 	sRec.nArg = pRecArg ? 2 : 1;
 	sRec.aArgName = 0;
 	sRec.nArgAll = 0;
+	sRec.bSiteless = 0;
 	apCall[0] = pSlot;
 	apCall[1] = pExtra;
 	pVm->pNativeCall = &sRec;
