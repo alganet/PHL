@@ -501,6 +501,8 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 			return rcLz;
 		}
 	}
+	/* ...and a lazy proxy writes its real instance */
+	pThis = PH7_ClassInstanceLazyTarget(pVm,pThis);
 	/* Anonymous classes cannot be serialized (PHP throws an Exception). php names
 	 * the class in the refusal, so an anonymous subclass of Base reports
 	 * `Base@anonymous` -- the DISPLAY half of the name, which is also what makes

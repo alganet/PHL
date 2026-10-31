@@ -1130,10 +1130,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					rcLz = PH7_ClassInstanceLazyInit(&(*pVm),pThis,1);
 					PH7_ClassInstanceUnref(pThis);
 					if( rcLz == SXERR_INVALID ){
-						static const char zLzRet[] = "Lazy object initializer must return NULL or no value";
-						rcLz = VmThrowFromVm(&(*pVm),"TypeError",zLzRet,sizeof(zLzRet)-1);
-						if( rcLz == SXERR_ABORT ){ VM_EXIT_ABORT; }
-						rcLz = PH7_EXCEPTION;
+						rcLz = PH7_ClassInstanceLazyThrow(&(*pVm),0);
 					}
 					if( rcLz == PH7_ABORT ){ VM_EXIT_ABORT; }
 					if( rcLz == PH7_EXCEPTION ){
@@ -1144,6 +1141,21 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						rc = rcLz;
 						PH7_THROW_ROUTE_MIDEXPR(rc)
 					}
+				}
+			}
+			if( (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
+			 && pInstr->iP2 != PH7_MEMBER_METHOD ){
+				/* An initialized lazy PROXY holds no property of its own: php forwards
+				 * every access to the real instance it was given. Re-target the object
+				 * slot and carry on down the ordinary path against that instance. */
+				ph7_class_instance *pReal = PH7_ClassInstanceLazyTarget(&(*pVm),pThis);
+				if( pReal && pReal != pThis ){
+					ph7_class_instance *pProxy = pThis;
+					pReal->iRef++;
+					pNos->x.pOther = pReal;
+					PH7_ClassInstanceUnref(pProxy);
+					pThis = pReal;
+					pClass = pReal->pClass;
 				}
 			}
 			if( pInstr->iP2 == PH7_MEMBER_METHOD ){
@@ -4164,7 +4176,11 @@ PH7_PRIVATE VmOpRc VmExecOpClone(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 		}
 	}
 	/* Perform the clone operation */
-	pClone = PH7_CloneClassInstance(pSrc);
+	if( (pSrc->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY ){
+		pClone = PH7_ClassInstanceLazyCloneProxy(&(*pVm),pSrc);
+	}else{
+		pClone = PH7_CloneClassInstance(pSrc);
+	}
 	PH7_MemObjRelease(pTos);
 	if( pClone == 0 ){
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_ERR,

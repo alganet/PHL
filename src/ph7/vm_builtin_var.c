@@ -990,6 +990,10 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 			 * throw stays pending; this walk has no door to raise it through) */
 			PH7_ClassInstanceLazyTouch(pVal->pVm,0,pThis);
 		}
+		if( pVal->pVm ){
+			/* a lazy proxy exports its real instance's properties */
+			pThis = PH7_ClassInstanceLazyTarget(pVal->pVm,pThis);
+		}
 		if( pThis->pClass->iFlags & PH7_CLASS_ENUM ){
 			/* php 8.1: an enum case exports as `\S::A` */
 			ph7_value *pName = PH7_EnumCaseNameValue(pThis);

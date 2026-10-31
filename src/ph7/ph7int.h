@@ -3646,6 +3646,13 @@ struct ph7_class_instance
  * 0x800 because the bits below are claimed by unrelated readers of this word.
  */
 #define VM_INSTANCE_LAZY_GHOST 0x800
+/*
+ * ph7_class_instance::iFlags bit: php 8.4's LAZY PROXY (ReflectionClass::newLazyProxy).
+ * Set for the proxy's whole life; VM_INSTANCE_LAZY_GHOST beside it means "not yet
+ * initialized", as it does for a ghost. An initialized proxy's record holds the real
+ * instance, and every property access is forwarded to it.
+ */
+#define VM_INSTANCE_LAZY_PROXY 0x1000
 /* The throwable a force-closed fiber is unwound with: php's "graceful exit", which
  * runs every finally on the way out and is matched by no catch (VmThrowExceptionStep
  * skips the scan, and no finally's new exception takes it as its previous). It never
@@ -4794,6 +4801,8 @@ struct ph7_vm
 	sxu8 bSessOpened;           /* a userland handler's open() has run for this session */
 	SyBlob sSessData;           /* the payload the store last handed back or was handed: what
 	                             * session.lazy_write compares the next write against */
+	char zLazyErr[512];         /* the Error a lazy initialization refused with (PH7_ClassInstanceLazyThrow) */
+	const char *zLazyErrClass;  /* ...and its class: "TypeError" or "Error" */
 	SyHash hLazy;               /* instance pointer bytes -> VmLazyRec* (a lazy ghost's initializer
 	                             * and the defaults it restores; PH7_ClassInstanceRelease drops it) */
 	SyHash hWeakCell;           /* instance pointer bytes -> VmWeakCell* (weak-reference registry;
@@ -9933,6 +9942,10 @@ PH7_PRIVATE void PH7_ClassInstanceDeleteAttrEntry(ph7_class_instance *pThis,SyHa
 #define PH7_LAZY_SKIP_SERIALIZE 8 /* ReflectionClass::SKIP_INITIALIZATION_ON_SERIALIZE */
 PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThis,int bCallInit);
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions);
+PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyTarget(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyThrow(ph7_vm *pVm,ph7_context *pCtx);
+PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7_class_instance *pSrc);
 PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bKeepValue);
 PH7_PRIVATE ph7_value * PH7_ClassInstanceLazyInitializer(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_class_instance *pThis);

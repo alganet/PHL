@@ -592,6 +592,8 @@ static sxi32 VmJsonEncode(
 					return rcLz;
 				}
 			}
+			/* ...and a lazy proxy encodes its real instance */
+			pThis = PH7_ClassInstanceLazyTarget(pVm,pThis);
 			/* An object the encoder is already inside of is php's
 			 * JSON_ERROR_RECURSION, checked BEFORE the jsonSerialize dispatch
 			 * (PHL used to re-dispatch until the C stack ran out — a segfault

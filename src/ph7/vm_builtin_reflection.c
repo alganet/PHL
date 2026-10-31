@@ -5906,21 +5906,6 @@ static int vm_builtin_ReflectionClass_toString(ph7_context *pCtx, int nArg, ph7_
 	SXUNUSED(apArg);
 	return ReflectExportClassSelf(pCtx);
 }
-/* ---- lazy objects: PHL has none (recorded) ---- */
-static int ReflectNoLazy(ph7_context *pCtx, const char *zWho)
-{
-	return PH7_VmThrowException(pCtx, "Error",
-		"%s is not supported by PHL (no lazy objects)", zWho);
-}
-#define REFLECT_NO_LAZY(NAME,TEXT) \
-	static int NAME(ph7_context *pCtx, int nArg, ph7_value **apArg) \
-	{ \
-		SXUNUSED(nArg); \
-		SXUNUSED(apArg); \
-		return ReflectNoLazy(pCtx, TEXT); \
-	}
-REFLECT_NO_LAZY(vm_builtin_ReflectionClass_newLazyProxy,"ReflectionClass::newLazyProxy()")
-REFLECT_NO_LAZY(vm_builtin_ReflectionClass_resetAsLazyProxy,"ReflectionClass::resetAsLazyProxy()")
 /*
  * php 8.4's lazy GHOSTS (the core is oo.c's). newLazyGhost() builds the
  * instance without its constructor and makes every declared slot wait; the
@@ -5928,8 +5913,9 @@ REFLECT_NO_LAZY(vm_builtin_ReflectionClass_resetAsLazyProxy,"ReflectionClass::re
  * is refused (stdClass excepted, as php does), and so is an option the ghost
  * door does not take.
  */
-static int vm_builtin_ReflectionClass_newLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
+static int ReflectNewLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, int bProxy)
 {
+	const char *zFn = bProxy ? "newLazyProxy" : "newLazyGhost";
 	ph7_class *pClass = ReflectClassOf(pCtx);
 	ph7_class_instance *pObj;
 	sxi64 iOpt = nArg > 1 ? ph7_value_to_int64(apArg[1]) : 0;
@@ -5940,11 +5926,11 @@ static int vm_builtin_ReflectionClass_newLazyGhost(ph7_context *pCtx, int nArg, 
 	}
 	if( iOpt & ~(sxi64)(PH7_LAZY_SKIP_SERIALIZE|16) ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
-			"ReflectionClass::newLazyGhost(): Argument #2 ($options) contains invalid flags");
+			"ReflectionClass::%s(): Argument #2 ($options) contains invalid flags", zFn);
 	}
 	if( iOpt & 16 ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
-			"ReflectionClass::newLazyGhost(): Argument #2 ($options) does not accept ReflectionClass::SKIP_DESTRUCTOR");
+			"ReflectionClass::%s(): Argument #2 ($options) does not accept ReflectionClass::SKIP_DESTRUCTOR", zFn);
 	}
 	if( (pClass->iFlags & PH7_CLASS_INTERNAL) && pClass != pCtx->pVm->pStdClass ){
 		return PH7_VmThrowException(pCtx, "Error",
@@ -5964,11 +5950,20 @@ static int vm_builtin_ReflectionClass_newLazyGhost(ph7_context *pCtx, int nArg, 
 	if( pObj == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
-	if( PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt) != SXRET_OK ){
+	if( (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt)
+	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt)) != SXRET_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return PH7_ContextMemoryError(pCtx);
 	}
 	return ReflectResultObject(pCtx, pObj);
+}
+static int vm_builtin_ReflectionClass_newLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectNewLazy(pCtx, nArg, apArg, 0);
+}
+static int vm_builtin_ReflectionClass_newLazyProxy(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectNewLazy(pCtx, nArg, apArg, 1);
 }
 static ph7_class_instance * ReflectLazyArg(ph7_context *pCtx, int nArg, ph7_value **apArg, const char *zFn, sxi32 *pRc);
 /*
@@ -5977,18 +5972,20 @@ static ph7_class_instance * ReflectLazyArg(ph7_context *pCtx, int nArg, ph7_valu
  * dynamic properties dropped -- and every declared slot waits for the new
  * initializer. An object already lazy is php's own refusal.
  */
-static int vm_builtin_ReflectionClass_resetAsLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
+static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, int bProxy)
 {
+	const char *zFn = bProxy ? "resetAsLazyProxy" : "resetAsLazyGhost";
+	int bWasProxy;
 	sxi64 iOpt = nArg > 2 ? ph7_value_to_int64(apArg[2]) : 0;
 	ph7_class_instance *pObj;
 	sxi32 rc;
-	pObj = ReflectLazyArg(pCtx, nArg, apArg, "resetAsLazyGhost", &rc);
+	pObj = ReflectLazyArg(pCtx, nArg, apArg, zFn, &rc);
 	if( pObj == 0 || nArg < 2 ){
 		return rc;
 	}
 	if( iOpt & ~(sxi64)(PH7_LAZY_SKIP_SERIALIZE|16) ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
-			"ReflectionClass::resetAsLazyGhost(): Argument #3 ($options) contains invalid flags");
+			"ReflectionClass::%s(): Argument #3 ($options) contains invalid flags", zFn);
 	}
 	if( pObj->iFlags & VM_INSTANCE_LAZY_GHOST ){
 		return PH7_VmThrowException(pCtx, "ReflectionException", "Object is already lazy");
@@ -5998,7 +5995,12 @@ static int vm_builtin_ReflectionClass_resetAsLazyGhost(ph7_context *pCtx, int nA
 			"Cannot make instance of internal class lazy: %z is internal", &pObj->pClass->sDisp);
 	}
 	pObj->iRef++;
-	if( (iOpt & 16) == 0 ){
+	/* An initialized PROXY is still a lazy object to php: resetting it lets its
+	 * real instance go and runs no destructor of its own. */
+	bWasProxy = (pObj->iFlags & VM_INSTANCE_LAZY_PROXY) != 0;
+	if( bWasProxy ){
+		PH7_ClassInstanceLazyForget(pCtx->pVm, pObj);
+	}else if( (iOpt & 16) == 0 ){
 		rc = PH7_ClassInstanceCallDestructor(pObj);
 		/* a reset object is a new one: its destructor may run again */
 		pObj->iFlags &= ~CLASS_INSTANCE_DTOR_CALLED;
@@ -6008,12 +6010,21 @@ static int vm_builtin_ReflectionClass_resetAsLazyGhost(ph7_context *pCtx, int nA
 		}
 	}
 	if( PH7_ClassInstanceResetToDefaults(pCtx->pVm, pObj) != SXRET_OK
-	 || PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE)) != SXRET_OK ){
+	 || (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE))
+	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE))) != SXRET_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return PH7_ContextMemoryError(pCtx);
 	}
 	PH7_ClassInstanceUnref(pObj);
 	return PH7_OK;
+}
+static int vm_builtin_ReflectionClass_resetAsLazyGhost(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectResetAsLazy(pCtx, nArg, apArg, 0);
+}
+static int vm_builtin_ReflectionClass_resetAsLazyProxy(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	return ReflectResetAsLazy(pCtx, nArg, apArg, 1);
 }
 /* The object argument of the four queries: php's TypeError for one that is no
  * instance of the reflected class. */
@@ -6034,6 +6045,18 @@ static ph7_class_instance * ReflectLazyArg(ph7_context *pCtx, int nArg, ph7_valu
 	}
 	return pObj;
 }
+/* What initializeLazyObject()/markLazyObjectAsInitialized() answer: the object, or
+ * for a proxy the real instance it now forwards to. */
+static int ReflectLazyResultTarget(ph7_context *pCtx, ph7_class_instance *pObj)
+{
+	ph7_class_instance *pTarget = PH7_ClassInstanceLazyTarget(pCtx->pVm, pObj);
+	ph7_value sRet;
+	PH7_MemObjInit(pCtx->pVm, &sRet);
+	sRet.x.pOther = pTarget;
+	MemObjSetType(&sRet, MEMOBJ_OBJ);
+	ph7_result_value(pCtx, &sRet);   /* takes its own reference */
+	return PH7_OK;
+}
 static int vm_builtin_ReflectionClass_isUninitializedLazyObject(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	sxi32 rc;
@@ -6053,13 +6076,12 @@ static int vm_builtin_ReflectionClass_initializeLazyObject(ph7_context *pCtx, in
 	}
 	rc = PH7_ClassInstanceLazyInit(pCtx->pVm, pObj, 1);
 	if( rc == SXERR_INVALID ){
-		return PH7_VmThrowException(pCtx, "TypeError", "Lazy object initializer must return NULL or no value");
+		return PH7_ClassInstanceLazyThrow(pCtx->pVm, pCtx);
 	}
 	if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
 		return rc;
 	}
-	ph7_result_value(pCtx, apArg[0]);
-	return PH7_OK;
+	return ReflectLazyResultTarget(pCtx, pObj);
 }
 static int vm_builtin_ReflectionClass_markLazyObjectAsInitialized(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
@@ -6069,8 +6091,7 @@ static int vm_builtin_ReflectionClass_markLazyObjectAsInitialized(ph7_context *p
 		return rc;
 	}
 	PH7_ClassInstanceLazyInit(pCtx->pVm, pObj, 0);
-	ph7_result_value(pCtx, apArg[0]);
-	return PH7_OK;
+	return ReflectLazyResultTarget(pCtx, pObj);
 }
 static int vm_builtin_ReflectionClass_getLazyInitializer(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {

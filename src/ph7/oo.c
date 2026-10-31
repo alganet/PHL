@@ -4248,6 +4248,7 @@ struct VmLazyRec {
 	ph7_value sInit;          /* the initializer */
 	sxi32 iOptions;           /* ReflectionClass::SKIP_* */
 	SySet aSlots;             /* VmLazySlot */
+	ph7_class_instance *pInstance; /* an initialized PROXY's real instance (one reference) */
 };
 static VmLazyRec * LazyRecOf(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -4267,13 +4268,16 @@ static void LazyRecFree(ph7_vm *pVm,VmLazyRec *pRec)
 	}
 	SySetRelease(&pRec->aSlots);
 	PH7_MemObjRelease(&pRec->sInit);
+	if( pRec->pInstance ){
+		PH7_ClassInstanceUnref(pRec->pInstance);
+	}
 	SyMemBackendFree(&pVm->sAllocator,pRec);
 }
 /* Drop the record: the object is initialized, or going away. */
 PH7_PRIVATE void PH7_ClassInstanceLazyForget(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	void *pData = 0;
-	pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+	pThis->iFlags &= ~(VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY);
 	if( SyHashTotalEntry(&pVm->hLazy) == 0 ){
 		return;
 	}
@@ -4334,6 +4338,100 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 	pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
 	return SXRET_OK;
 }
+/* A lazy PROXY waits exactly as a ghost does; its initializer is a factory. */
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions)
+{
+	sxi32 rc = PH7_ClassInstanceMakeLazyGhost(pVm,pThis,pInit,iOptions);
+	if( rc == SXRET_OK ){
+		pThis->iFlags |= VM_INSTANCE_LAZY_PROXY;
+	}
+	return rc;
+}
+/*
+ * The object a property access on pThis really reaches: an initialized proxy's
+ * real instance (followed down a chain of proxies), anything else itself.
+ */
+PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyTarget(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	int nGuard = 0;
+	while( pThis && (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
+	 && nGuard++ < 64 ){
+		VmLazyRec *pRec = LazyRecOf(pVm,pThis);
+		if( pRec == 0 || pRec->pInstance == 0 ){
+			break;
+		}
+		pThis = pRec->pInstance;
+	}
+	return pThis;
+}
+/*
+ * clone of an initialized PROXY: php clones both -- a new proxy, waiting as the
+ * first one does, and a clone of the real instance (its __clone runs there), which
+ * the new proxy forwards to. The proxy itself is made first, as php makes it.
+ */
+PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7_class_instance *pSrc)
+{
+	VmLazyRec *pRec = LazyRecOf(pVm,pSrc);
+	ph7_class_instance *pNew,*pRealClone;
+	ph7_value sNoInit;
+	if( pRec == 0 || pRec->pInstance == 0 ){
+		return 0;
+	}
+	pNew = PH7_NewClassInstance(pVm,pSrc->pClass);
+	if( pNew == 0 ){
+		return 0;
+	}
+	PH7_MemObjInit(pVm,&sNoInit);
+	if( PH7_ClassInstanceMakeLazyProxy(pVm,pNew,&sNoInit,pRec->iOptions) != SXRET_OK ){
+		PH7_ClassInstanceUnref(pNew);
+		return 0;
+	}
+	pRealClone = PH7_CloneClassInstance(pRec->pInstance);
+	pRec = LazyRecOf(pVm,pNew);
+	if( pRealClone == 0 || pRec == 0 ){
+		if( pRealClone ){
+			PH7_ClassInstanceUnref(pRealClone);
+		}
+		PH7_ClassInstanceUnref(pNew);
+		return 0;
+	}
+	pRec->pInstance = pRealClone;   /* the clone's one reference */
+	pNew->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+	return pNew;
+}
+/* Park the Error an initialization refused with, for the caller to raise. */
+static void LazySetErr(ph7_vm *pVm,const char *zClass,const char *zFmt,...)
+{
+	va_list ap;
+	SyBlob sMsg;
+	sxu32 nLen;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	va_start(ap,zFmt);
+	SyBlobFormatAp(&sMsg,zFmt,ap);
+	va_end(ap);
+	nLen = SyBlobLength(&sMsg);
+	if( nLen >= sizeof(pVm->zLazyErr) ){
+		nLen = sizeof(pVm->zLazyErr) - 1;
+	}
+	SyMemcpy(SyBlobData(&sMsg),pVm->zLazyErr,nLen);
+	pVm->zLazyErr[nLen] = 0;
+	SyBlobRelease(&sMsg);
+	pVm->zLazyErrClass = zClass;
+}
+/*
+ * Raise what PH7_ClassInstanceLazyInit refused with (SXERR_INVALID): through the
+ * builtin's context when there is one, else from where the VM stands.
+ */
+PH7_PRIVATE sxi32 PH7_ClassInstanceLazyThrow(ph7_vm *pVm,ph7_context *pCtx)
+{
+	const char *zClass = pVm->zLazyErrClass ? pVm->zLazyErrClass : "TypeError";
+	sxi32 rc;
+	if( pCtx ){
+		return PH7_VmThrowException(pCtx,zClass,"%s",pVm->zLazyErr);
+	}
+	rc = VmThrowFromVm(pVm,zClass,pVm->zLazyErr,(sxu32)SyStrlen(pVm->zLazyErr));
+	return rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+}
 /* Give one lazy slot its pre-lazy state and default back. */
 static void LazyRestoreSlot(ph7_vm *pVm,VmLazySlot *pLz)
 {
@@ -4342,6 +4440,94 @@ static void LazyRestoreSlot(ph7_vm *pVm,VmLazySlot *pLz)
 		PH7_MemObjStore(&pLz->sVal,pVal);
 	}
 	pLz->pSlot->iState = pLz->iState;
+}
+/* php's zend_lazy_object_compatible: the same class, or a parent the proxy's class
+ * adds no property to and keeps the destructor and __clone of. */
+static int LazyProxyCompatible(ph7_class *pReal,ph7_class *pProxy)
+{
+	if( pReal == pProxy ){
+		return 1;
+	}
+	if( !PH7_VmInstanceOf(pProxy,pReal) ){
+		return 0;
+	}
+	if( SyHashTotalEntry(&pProxy->hAttr) != SyHashTotalEntry(&pReal->hAttr) ){
+		return 0;
+	}
+	return PH7_ClassExtractMethod(pProxy,"__destruct",sizeof("__destruct")-1)
+	        == PH7_ClassExtractMethod(pReal,"__destruct",sizeof("__destruct")-1)
+	    && PH7_ClassExtractMethod(pProxy,"__clone",sizeof("__clone")-1)
+	        == PH7_ClassExtractMethod(pReal,"__clone",sizeof("__clone")-1);
+}
+/*
+ * Initialize a PROXY: the factory is called with it and answers the real instance,
+ * which the proxy holds from then on. The proxy's own slots stay waiting for good --
+ * every access to one is forwarded (PH7_ClassInstanceLazyTarget). A factory that
+ * throws, or answers something unusable, leaves the proxy lazy as it was.
+ */
+static sxi32 LazyInitProxy(ph7_vm *pVm,ph7_class_instance *pThis,VmLazyRec *pRec)
+{
+	ph7_value sThis,sRet,sInit,*apArg[1];
+	ph7_class_instance *pReal;
+	char zGiven[96];
+	sxi32 rc;
+	pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;   /* no re-entrant initialization */
+	PH7_MemObjInit(pVm,&sThis);
+	sThis.x.pOther = pThis;
+	MemObjSetType(&sThis,MEMOBJ_OBJ);
+	pThis->iRef++;
+	PH7_MemObjInit(pVm,&sRet);
+	PH7_MemObjInit(pVm,&sInit);
+	PH7_MemObjStore(&pRec->sInit,&sInit);   /* the record may go while it runs */
+	apArg[0] = &sThis;
+	{
+		VmNativeCall *pNat = pVm->pNativeCall;
+		while( pNat && pNat->bElided ){
+			pNat = pNat->pPrev;
+		}
+		if( pNat && pNat->pFrame == (void *)pVm->pFrame && pNat->nIncDepth == SySetUsed(&pVm->aIncFrame) ){
+			rc = PH7_VmCallUserFunction(pVm,&sInit,1,apArg,&sRet);
+		}else{
+			rc = PH7_VmCallUserFunctionWithMap(pVm,&sInit,1,apArg,&sRet,0);
+		}
+	}
+	PH7_MemObjRelease(&sInit);
+	pRec = LazyRecOf(pVm,pThis);
+	if( rc == PH7_EXCEPTION || rc == PH7_ABORT || pRec == 0 ){
+		if( pRec ){
+			pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
+		}
+		PH7_MemObjRelease(&sRet);
+		PH7_MemObjRelease(&sThis);
+		return rc == PH7_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	}
+	pReal = (sRet.iFlags & MEMOBJ_OBJ) ? (ph7_class_instance *)sRet.x.pOther : 0;
+	rc = SXERR_INVALID;
+	if( pReal == 0 ){
+		LazySetErr(pVm,"TypeError","Lazy proxy factory must return an instance of a class compatible with %z, %s returned",
+			&pThis->pClass->sDisp,VmValueGivenName(&sRet,zGiven,sizeof(zGiven)));
+	}else if( !LazyProxyCompatible(pReal->pClass,pThis->pClass) ){
+		LazySetErr(pVm,"TypeError","The real instance class %z is not compatible with the proxy class %z. "
+			"The proxy must be a instance of the same class as the real instance, or a sub-class with no "
+			"additional properties, and no overrides of the __destructor or __clone methods.",
+			&pReal->pClass->sDisp,&pThis->pClass->sDisp);
+	}else if( pReal == pThis || (pReal->iFlags & (VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY)) ){
+		LazySetErr(pVm,"Error","Lazy proxy factory must return a non-lazy object");
+	}else{
+		rc = SXRET_OK;
+	}
+	if( rc != SXRET_OK ){
+		pThis->iFlags |= VM_INSTANCE_LAZY_GHOST;
+		PH7_MemObjRelease(&sRet);
+		PH7_MemObjRelease(&sThis);
+		return rc;
+	}
+	pReal->iRef++;
+	pRec->pInstance = pReal;
+	PH7_MemObjRelease(&pRec->sInit);
+	PH7_MemObjRelease(&sRet);
+	PH7_MemObjRelease(&sThis);
+	return SXRET_OK;
 }
 /*
  * Initialize a ghost: every slot still waiting gets its default back, the object
@@ -4361,8 +4547,11 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 	}
 	pRec = LazyRecOf(pVm,pThis);
 	if( pRec == 0 ){
-		pThis->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
+		pThis->iFlags &= ~(VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY);
 		return SXRET_OK;
+	}
+	if( bCallInit && (pThis->iFlags & VM_INSTANCE_LAZY_PROXY) ){
+		return LazyInitProxy(pVm,pThis,pRec);
 	}
 	aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
 	for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
@@ -4400,6 +4589,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 		}
 	}
 	if( rc != PH7_EXCEPTION && rc != PH7_ABORT && !ph7_value_is_null(&sRet) ){
+		LazySetErr(pVm,"TypeError","Lazy object initializer must return NULL or no value");
 		/* php: a ghost's initializer answers nothing. The object goes back to
 		 * waiting, and the CALLER raises `Lazy object initializer must return
 		 * NULL or no value` -- it is the one that knows how to throw from where
@@ -4466,7 +4656,6 @@ PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis
  */
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_class_instance *pThis)
 {
-	static const char zRet[] = "Lazy object initializer must return NULL or no value";
 	sxi32 rc;
 	if( pThis == 0 || (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
 		return SXRET_OK;
@@ -4475,11 +4664,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_c
 	rc = PH7_ClassInstanceLazyInit(pVm,pThis,1);
 	PH7_ClassInstanceUnref(pThis);
 	if( rc == SXERR_INVALID ){
-		if( pCtx ){
-			return PH7_VmThrowException(pCtx,"TypeError","%s",zRet);
-		}
-		rc = VmThrowFromVm(pVm,"TypeError",zRet,sizeof(zRet)-1);
-		return rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+		return PH7_ClassInstanceLazyThrow(pVm,pCtx);
 	}
 	return rc;
 }
@@ -5023,9 +5208,10 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 	 * an object with no __destruct at all has to come back flagged too. */
 	pThis->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
 	pVm = pThis->pVm;
-	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+	if( pThis->iFlags & (VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY) ){
 		/* A ghost never initialized never ran a constructor either: php skips its
-		 * destructor (zend_objects_destroy_object) */
+		 * destructor (zend_objects_destroy_object) -- and a proxy's, initialized
+		 * or not: the real instance has its own */
 		return SXRET_OK;
 	}
 	if( pVm->bFatalBailout ){
@@ -5376,6 +5562,9 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCmp(ph7_class_instance *pLeft,ph7_class_insta
 		if( pRight->iFlags & VM_INSTANCE_LAZY_GHOST ){
 			PH7_ClassInstanceLazyTouch(pRight->pVm,0,pRight);
 		}
+		/* ...and a proxy's properties are its real instance's */
+		pLeft = PH7_ClassInstanceLazyTarget(pLeft->pVm,pLeft);
+		pRight = PH7_ClassInstanceLazyTarget(pRight->pVm,pRight);
 	}
 	sxi32 rc;
 	/*
@@ -5575,7 +5764,9 @@ static void DumpClassInstanceHeader(SyBlob *pOut,ph7_class_instance *pThis,int S
 	if( ShowType ){
 		/* var_dump: `object(C)#id (n) {` -- `lazy ghost object(...)` for a ghost
 		 * still waiting, which php names before the type */
-		if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		if( pThis->iFlags & VM_INSTANCE_LAZY_PROXY ){
+			SyBlobAppend(&(*pOut),"lazy proxy ",sizeof("lazy proxy ")-1);
+		}else if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
 			SyBlobAppend(&(*pOut),"lazy ghost ",sizeof("lazy ghost ")-1);
 		}
 		SyBlobFormat(&(*pOut),"object(%z)#%u (%u) {",&pClass->sDisp,nObjId,nCount);
@@ -5758,7 +5949,24 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 			}
 		}
 		if( (sPresent.iFlags & MEMOBJ_HASHMAP)
-		 && PH7_ClassInstancePresent(pThis,&sPresent,1) ){
+		 && (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY ){
+			/* An initialized lazy PROXY shows the one thing it holds, php's
+			 * zend_lazy_object_debug_info: ["instance"] => the real instance. */
+			VmLazyRec *pRec = LazyRecOf(pThis->pVm,pThis);
+			if( pRec && pRec->pInstance ){
+				ph7_value sInst;
+				PH7_MemObjInit(pThis->pVm,&sInst);
+				sInst.x.pOther = pRec->pInstance;
+				MemObjSetType(&sInst,MEMOBJ_OBJ);
+				pRec->pInstance->iRef++;
+				ph7_array_add_strkey_elem(&sPresent,"instance",&sInst);
+				PH7_MemObjRelease(&sInst);
+			}
+		}
+		if( (sPresent.iFlags & MEMOBJ_HASHMAP)
+		 && (((pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
+		      && ((ph7_hashmap *)sPresent.x.pOther)->nEntry > 0)
+		  || PH7_ClassInstancePresent(pThis,&sPresent,1)) ){
 			ph7_hashmap *pMap = (ph7_hashmap *)sPresent.x.pOther;
 			DumpClassInstanceHeader(&(*pOut),pThis,ShowType,pMap->nEntry);
 			if( !ShowType ){
@@ -6109,6 +6317,9 @@ PH7_PRIVATE ph7_value * PH7_ClassInstanceExtractAttrValue(ph7_class_instance *pT
  */
 PH7_PRIVATE sxi32 PH7_ClassInstanceToHashmap(ph7_class_instance *pThis,ph7_hashmap *pMap)
 {
+	/* The cast initializes no lazy object (php reads the table as it stands), but
+	 * an initialized proxy's table is its real instance's. */
+	pThis = PH7_ClassInstanceLazyTarget(pThis->pVm,pThis);
 	{
 		/* php's get_properties handler, which is what the (array) cast reads: a
 		 * DateTime casts to date/timezone_type/timezone, not to the hidden slots

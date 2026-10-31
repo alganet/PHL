@@ -670,6 +670,19 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			}
 		}
 	}
+	if( (pTos->iFlags & MEMOBJ_OBJ)
+	 && (((ph7_class_instance *)pTos->x.pOther)->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST))
+	    == VM_INSTANCE_LAZY_PROXY ){
+		/* an initialized lazy proxy's properties are its real instance's: walk that */
+		ph7_class_instance *pProxy = (ph7_class_instance *)pTos->x.pOther;
+		ph7_class_instance *pReal = PH7_ClassInstanceLazyTarget(&(*pVm),pProxy);
+		ph7_class *pTrav = PH7_VmExtractClass(&(*pVm),"Traversable",sizeof("Traversable")-1,FALSE,0);
+		if( pReal != pProxy && (pTrav == 0 || !PH7_VmInstanceOf(pProxy->pClass,pTrav)) ){
+			pReal->iRef++;
+			pTos->x.pOther = pReal;
+			PH7_ClassInstanceUnref(pProxy);
+		}
+	}
 	/* Make sure we are dealing with a hashmap aka 'array' or an object */
 	if( (pTos->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0 || SyStringLength(&pInfo->sValue) < 1 ){
 		/* Jump out of the loop */

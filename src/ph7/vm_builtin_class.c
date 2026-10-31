@@ -1916,6 +1916,8 @@ PH7_PRIVATE int vm_builtin_get_object_vars(ph7_context *pCtx,int nArg,ph7_value 
 			return rcLz;
 		}
 	}
+	/* a lazy proxy's properties are its real instance's */
+	pThis = PH7_ClassInstanceLazyTarget(pCtx->pVm,pThis);
 	/* Create a new array  */
 	pArray = ph7_context_new_array(pCtx);
 	pName = ph7_context_new_scalar(pCtx);
