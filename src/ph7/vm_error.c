@@ -1731,11 +1731,23 @@ PH7_PRIVATE ph7_class * VmExtractEnumClass(ph7_vm *pVm,ph7_value *pName)
  * line numbers belong to an embedded source that PH7_VmStampThrowableSite will
  * not name, so reporting one would pair a foreign line with the user's file.
  */
-static sxu32 VmLazyInitLineHere(ph7_vm *pVm)
+static sxu32 VmLazyInitLineHere(ph7_vm *pVm,SySet *pByteCode)
 {
 	VmFrame *pInner = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
+	VmInstr *aIn = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 nIn = SySetUsed(pByteCode);
 	if( pInner && pInner->pUserData
 	 && ((ph7_vm_func *)pInner->pUserData)->sFile.nByte == 0 ){
+		return 0;
+	}
+	/* ...and only for an initializer that is ONE constant reference (`= UNDEF`):
+	 * php evaluates any other expression with its line overridden to the node
+	 * that throws (zend_ast_evaluate's lineno_override), which is the line this
+	 * initializer's own instructions carry (`= [\n UNDEF ]`, `= self::B`) */
+	while( nIn > 0 && aIn[nIn - 1].iOp == PH7_OP_DONE ){
+		nIn--;
+	}
+	if( nIn != 1 || aIn[0].iOp != PH7_OP_LOADC || (aIn[0].iP1 & PH7_LOADC_EXPAND) == 0 ){
 		return 0;
 	}
 	return pVm->nCurLine;
@@ -1842,7 +1854,7 @@ PH7_PRIVATE sxi32 VmClassConstEvalOnDemand(ph7_vm *pVm,ph7_class *pClass,ph7_cla
 		 * throw out of its own bytecode carries. */
 		nSaveLazyLine = pVm->nLazyInitLine;
 		nSaveLazyDepth = pVm->nLazyInitDepth;
-		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm));
+		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1; /* the activation VmLocalExec is about to push */
 		pVm->nConstEvalDepth++;
 		rcExec = VmLocalExecIntoObj(&(*pVm),&pAttr->aByteCode,&pMemObj,FALSE);
@@ -4313,7 +4325,7 @@ static sxi32 VmEvalDeferredStaticDefaults(ph7_vm *pVm,ph7_class *pClass,int *pbL
 		 * for a throw out of its own bytecode (see PH7_VmStampThrowableSite). */
 		nSaveLazyLine = pVm->nLazyInitLine;
 		nSaveLazyDepth = pVm->nLazyInitDepth;
-		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm));
+		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1; /* the activation VmLocalExec is about to push */
 		pAttr->iFlags |= PH7_CLASS_ATTR_EVALING; /* cycle guard, as at mount */
 		pVm->nConstEvalDepth++;
@@ -4419,7 +4431,7 @@ static sxi32 VmCheckInstanceDefaults(ph7_vm *pVm,ph7_class *pClass)
 		/* The evaluation context `new` gives an instance default, at THIS line. */
 		pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 		pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
-		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm));
+		pVm->nLazyInitLine = VmLazyInitLineHere(&(*pVm),&pAttr->aByteCode);
 		pVm->nLazyInitDepth = pVm->nVmExecDepth + 1;
 		rcExec = VmLocalExec(&(*pVm),&pAttr->aByteCode,&sValue,FALSE);
 		pVm->nLazyInitLine = nSaveLazyLine;
