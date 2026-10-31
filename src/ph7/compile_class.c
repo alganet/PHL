@@ -4256,24 +4256,76 @@ static int GenStateHookBodyRefsProp(SyToken *pStart,SyToken *pEnd,const SyString
 	return 0;
 }
 /*
- * True when p opens php 8.4's parent-hook call form
- * `parent :: $ NAME :: get|set (` (7 tokens through the '(').
+ * Is this the literal a braced property name may be in php's parent-hook call --
+ * one its parser hands over as a VALUE (`${"a"}`, `${0}`), which the call takes
+ * as the name it stringifies to? A string whose text needs no unescaping, or a
+ * plain decimal integer, so that the token's text IS that name.
  */
-PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
+static int GenStateHookNameLiteral(const SyToken *p)
 {
-	return p + 6 < pEnd
+	sxu32 i;
+	if( p->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
+		for( i = 0 ; i < p->sData.nByte ; i++ ){
+			if( p->sData.zString[i] == '\\' || ((p->nType & PH7_TK_DSTR) && p->sData.zString[i] == '$') ){
+				return 0;
+			}
+		}
+		return 1;
+	}
+	if( (p->nType & PH7_TK_INTEGER) == 0 || p->sData.nByte < 1
+	 || (p->sData.nByte > 1 && p->sData.zString[0] == '0') ){
+		return 0;
+	}
+	for( i = 0 ; i < p->sData.nByte ; i++ ){
+		if( !SyisDigit(p->sData.zString[i]) ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
+ * php 8.4's parent-hook call opening at p: `parent :: $ NAME :: get|set (`, the
+ * name also written as a literal in braces (`parent::${"a"}::get(`). Answers the
+ * offset of the '(' (6, or 8 for the braced name) with *pProp the property's name
+ * and *ppKind the hook's token, or 0 when p opens no such call.
+ */
+PH7_PRIVATE int GenStateParentHookCallShape(SyToken *p,SyToken *pEnd,SyString *pProp,SyToken **ppKind)
+{
+	SyToken *pK;
+	if( !( p + 6 < pEnd
 	 && (p->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
 	 && p->sData.nByte == sizeof("parent")-1
 	 && SyStrnicmp(p->sData.zString,"parent",sizeof("parent")-1) == 0
 	 && GenStateTokenIsMemberOp(&p[1])
-	 && (p[2].nType & PH7_TK_DOLLAR) != 0
-	 && (p[3].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
-	 && GenStateTokenIsMemberOp(&p[4])
-	 && (p[5].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
-	 && p[5].sData.nByte == 3
-	 && (SyStrnicmp(p[5].sData.zString,"get",3) == 0
-	  || SyStrnicmp(p[5].sData.zString,"set",3) == 0)
-	 && (p[6].nType & PH7_TK_LPAREN) != 0;
+	 && (p[2].nType & PH7_TK_DOLLAR) != 0 ) ){
+		return 0;
+	}
+	if( p[3].nType & (PH7_TK_ID|PH7_TK_KEYWORD) ){
+		pK = &p[4];
+	}else if( (p[3].nType & PH7_TK_OCB) && p + 8 < pEnd && (p[5].nType & PH7_TK_CCB)
+	       && GenStateHookNameLiteral(&p[4]) ){
+		pK = &p[6];
+	}else{
+		return 0;
+	}
+	if( !( GenStateTokenIsMemberOp(pK)
+	 && (pK[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) != 0
+	 && pK[1].sData.nByte == 3
+	 && (SyStrnicmp(pK[1].sData.zString,"get",3) == 0
+	  || SyStrnicmp(pK[1].sData.zString,"set",3) == 0)
+	 && (pK[2].nType & PH7_TK_LPAREN) != 0 ) ){
+		return 0;
+	}
+	*pProp = pK == &p[4] ? p[3].sData : p[4].sData;
+	*ppKind = &pK[1];
+	return (int)(&pK[2] - p);
+}
+/* True when p opens a parent-hook call (GenStateParentHookCallShape). */
+PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd)
+{
+	SyString sProp;
+	SyToken *pKind;
+	return GenStateParentHookCallShape(p,pEnd,&sProp,&pKind) != 0;
 }
 /*
  * Rewrite php 8.4 `parent::$x::get(...)` / `parent::$x::set(...)` calls in a
@@ -4289,12 +4341,15 @@ static sxi32 GenStateRewriteParentHookCalls(ph7_gen_state *pGen,SySet *pCopy,
 {
 	SyToken *p = pStart;
 	while( p < pEnd ){
-		if( GenStateIsParentHookCallAt(p,pEnd) ){
+		SyString sProp;
+		SyToken *pKind;
+		int nOpen = GenStateParentHookCallShape(p,pEnd,&sProp,&pKind);
+		if( nOpen ){
 			SyToken sTok;
 			char zName[384];
 			sxu32 nName;
 			char *zDup;
-			if( &p[8] < pEnd && (p[7].nType & PH7_TK_ELLIPSIS) && (p[8].nType & PH7_TK_RPAREN) ){
+			if( &p[nOpen+2] < pEnd && (p[nOpen+1].nType & PH7_TK_ELLIPSIS) && (p[nOpen+2].nType & PH7_TK_RPAREN) ){
 				/* `parent::$x::get(...)`: php makes no closure of a parent hook */
 				(void)PH7_GenCompileError(&(*pGen),E_ERROR,p[0].nLine,
 					"Cannot create Closure for parent property hook call");
@@ -4303,7 +4358,7 @@ static sxi32 GenStateRewriteParentHookCalls(ph7_gen_state *pGen,SySet *pCopy,
 			SySetPut(pCopy,(const void *)&p[0]);
 			SySetPut(pCopy,(const void *)&p[1]);
 			nName = SyBufferFormat(zName,sizeof(zName),"__phl_hook_%.3s_%.*s",
-				p[5].sData.zString,(int)p[3].sData.nByte,p[3].sData.zString);
+				pKind->sData.zString,(int)sProp.nByte,sProp.zString);
 			zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,zName,nName);
 			if( zDup == 0 ){
 				return SXERR_MEM;
@@ -4313,7 +4368,7 @@ static sxi32 GenStateRewriteParentHookCalls(ph7_gen_state *pGen,SySet *pCopy,
 			SyStringInitFromBuf(&sTok.sData,zDup,nName);
 			sTok.pUserData = 0;
 			SySetPut(pCopy,(const void *)&sTok);
-			p += 6; /* continue at the '(' — arguments copy through unchanged */
+			p += nOpen; /* continue at the '(' — arguments copy through unchanged */
 			continue;
 		}
 		SySetPut(pCopy,(const void *)p);

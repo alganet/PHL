@@ -4962,8 +4962,10 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 			 * refusal. (Without a class, `parent` itself is what php refuses.) */
 			SyToken *pScan;
 			for( pScan = pGen->pIn ; pScan < pEnd ; pScan++ ){
-				if( pScan->sData.nByte == sizeof("parent")-1 && GenStateIsParentHookCallAt(pScan,pEnd) ){
-					rc = PH7_GenParentHookMisplaced(&(*pGen),pScan,&pScan[3].sData,&pScan[5].sData);
+				SyString sHProp;
+				SyToken *pHKind;
+				if( pScan->sData.nByte == sizeof("parent")-1 && GenStateParentHookCallShape(pScan,pEnd,&sHProp,&pHKind) ){
+					rc = PH7_GenParentHookMisplaced(&(*pGen),pScan,&sHProp,&pHKind->sData);
 					if( rc != 0 ){
 						SySetRelease(&sExprNode);
 						pGen->pIn = pEnd;

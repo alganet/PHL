@@ -8220,6 +8220,7 @@ PH7_PRIVATE void PH7_CompilerRestoreState(ph7_vm *pVm,ph7_gen_state *pSaved);
 PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 nLine,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_GenSyntaxError(ph7_gen_state *pGen,SyToken *pTok,const char *zExpecting);
 PH7_PRIVATE int GenStateIsParentHookCallAt(SyToken *p,SyToken *pEnd);
+PH7_PRIVATE int GenStateParentHookCallShape(SyToken *p,SyToken *pEnd,SyString *pProp,SyToken **ppKind);
 PH7_PRIVATE sxi32 PH7_GenParentHookMisplaced(ph7_gen_state *pGen,SyToken *pAt,const SyString *pProp,const SyString *pKind);
 PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *pnLine);
 PH7_PRIVATE int GenStateParamsRanOutFail(ph7_gen_state *pGen);
