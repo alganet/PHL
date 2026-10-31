@@ -5623,6 +5623,12 @@ PH7_PRIVATE void PH7_VmWarnByRefValueGiven(ph7_vm *pVm,ph7_class *pOwnerClass,
 {
 	const char *zShow = 0;
 	int nShow = PH7_VmFuncDisplayName(&(*pVm),pCallee,&zShow);
+	if( pOwnerClass && pCallee && (pCallee->iFlags & VM_FUNC_CLASS_METHOD) && pCallee->pUserData
+	 && (((ph7_class *)pCallee->pUserData)->iFlags & PH7_CLASS_TRAIT) == 0 ){
+		/* php names the method's DECLARING class (`P::cb()` reached through a child
+		 * instance); a trait's method is named for the class that uses it */
+		pOwnerClass = (ph7_class *)pCallee->pUserData;
+	}
 	/* A NULL pArgName omits the ` ($name)` clause, php's wording for an element
 	 * collected by a by-ref VARIADIC tail: many values share one formal, so no
 	 * single name applies (the refusal message splits the same way). */
