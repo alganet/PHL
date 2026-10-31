@@ -55,6 +55,7 @@ static void IoPrivateUwrapLowerEof(io_private *pDev);
 static int IoPrivateUwrapNoSeek(io_private *pDev);
 static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 *aVal);
 static void UwrapLatchEof(io_private *pDev);
+static int UwrapLockOp(void *pHandle,int iOp);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -3594,6 +3595,24 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		SyBlobRelease(&sJoin);
 		return PH7_OK;
 	}
+	if( (iFlags & 2/* LOCK_EX */) && (iFlags & 0x08/* FILE_APPEND */) == 0 ){
+		/* php locks only a REGULAR file this way: any name with a scheme but
+		 * file:// is refused before anything is opened. */
+		int nAsked,i;
+		const char *zAsked = ph7_value_to_string(apArg[0],&nAsked);
+		for( i = 0 ; i + 3 <= nAsked ; i++ ){
+			if( zAsked[i] == ':' && zAsked[i+1] == '/' && zAsked[i+2] == '/' ){
+				break;
+			}
+		}
+		if( i + 3 <= nAsked
+		 && (nAsked < (int)sizeof("file://")-1 || SyStrnicmp(zAsked,"file://",sizeof("file://")-1) != 0) ){
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Exclusive locks may only be set for regular files");
+			ph7_result_bool(pCtx,0);
+			SyBlobRelease(&sJoin);
+			return PH7_OK;
+		}
+	}
 	PH7_StreamCtxArm(pCtx->pVm,pCtxRes);
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,iOpenFlags,use_include,
 		nArg > 3 ? apArg[3] : 0,FALSE,FALSE,ph7_function_name(pCtx));
@@ -3602,6 +3621,23 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		ph7_result_bool(pCtx,0);
 		SyBlobRelease(&sJoin);
 		return PH7_OK;
+	}
+	if( iFlags & 2/* LOCK_EX */ ){
+		/* php asks whether the stream can lock at all, then takes the lock,
+		 * and refuses the write when either says no. */
+		int bLocked;
+		if( IoPrivateIsUwrap(pStream) ){
+			bLocked = UwrapLockOp(pHandle,0) == 0 && UwrapLockOp(pHandle,2) == 0;
+		}else{
+			bLocked = pStream->xLock != 0 && pStream->xLock(pHandle,PH7_IO_LOCK_EX) == PH7_OK;
+		}
+		if( !bLocked ){
+			PH7_StreamCloseHandle(pStream,pHandle);
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Exclusive locks are not supported for this stream");
+			ph7_result_bool(pCtx,0);
+			SyBlobRelease(&sJoin);
+			return PH7_OK;
+		}
 	}
 	if( bScalarBad ){
 		/* Opened and truncated, then refused — php's answer, and its order. */
@@ -3624,10 +3660,6 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	}
 	if( pStream->xWrite ){
 		ph7_int64 n;
-		if( (iFlags & 2/* LOCK_EX, php's value */) && pStream->xLock ){
-			/* Try to acquire an exclusive lock */
-			pStream->xLock(pHandle,1/* LOCK_EX */);
-		}
 		/* Perform the write operation */
 		errno = 0;
 		n = pStream->xWrite(pHandle,(const void *)zData,nLen);
@@ -4329,6 +4361,14 @@ PH7_PRIVATE int PH7_builtin_flock(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pDev = PH7_StreamUnwrap(pDev);
 	/* Point to the target IO stream device */
 	pStream = pDev->pStream;
+	if( pStream != 0 && pDev->pHandle != 0 && IoPrivateIsUwrap(pStream) ){
+		/* A userland wrapper is handed php's own operation value, the action
+		 * and LOCK_NB alone -- `flock($f, -1)` asks for 7, LOCK_UN|LOCK_NB. */
+		rc = UwrapLockOp(pDev->pHandle,(nLock & 3) | (nLock & 4));
+		FlockStoreWouldBlock(pCtx,nArg,apArg,0);
+		ph7_result_bool(pCtx,rc == 0);
+		return PH7_OK;
+	}
 	if( pStream == 0  || pStream->xLock == 0){
 		/* php returns FALSE silently when the stream does not support locking
 		 * (php://memory & co) — no warning. It still writes $would_block. */
@@ -8533,6 +8573,58 @@ static ph7_int64 UwrapTell(void *pHandle)
 	return pH ? pH->iTold : -1;
 }
 /*
+ * php's locking option for a userland stream: streamWrapper::stream_lock() handed
+ * php's OWN operation value -- LOCK_SH 1, LOCK_EX 2, LOCK_UN 3, each | LOCK_NB 4 --
+ * or 0, which is php_stream_supports_lock() asking whether the stream can lock at
+ * all. Answers php's option result: 0 for a true answer, 1 for false, -2 for any
+ * other value, -1 for a throw or a missing method (php's `is not implemented!`
+ * warning), except that a class without the method passes the support question.
+ */
+static int UwrapLockOp(void *pHandle,int iOp)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	ph7_value sOp,sRet;
+	ph7_value *apArg[1];
+	int rc;
+	if( pH == 0 || pH->pObj == 0 ){
+		return -1;
+	}
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_lock",sizeof("stream_lock")-1) == 0 ){
+		if( iOp == 0 ){
+			return 0;
+		}
+		UwrapWarn(pH,"%z::stream_lock is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sOp);
+	PH7_MemObjInit(pH->pVm,&sRet);
+	ph7_value_int(&sOp,iOp);
+	apArg[0] = &sOp;
+	if( UwrapCall(pH,"stream_lock",1,apArg,&sRet) != 0 ){
+		rc = -1;
+	}else if( sRet.iFlags & MEMOBJ_BOOL ){
+		rc = ph7_value_to_bool(&sRet) ? 0 : 1;
+	}else{
+		rc = -2;
+	}
+	PH7_MemObjRelease(&sOp);
+	PH7_MemObjRelease(&sRet);
+	return rc;
+}
+/* The xLock door, from the engine's lock value space to php's operation. */
+static int UwrapLock(void *pHandle,int nLock)
+{
+	int iOp;
+	switch( nLock ){
+	case PH7_IO_LOCK_SH:    iOp = 1; break;
+	case PH7_IO_LOCK_EX:    iOp = 2; break;
+	case PH7_IO_LOCK_SH_NB: iOp = 1|4; break;
+	case PH7_IO_LOCK_EX_NB: iOp = 2|4; break;
+	default:                iOp = 3; break;
+	}
+	return UwrapLockOp(pHandle,iOp) == 0 ? PH7_OK : -1;
+}
+/*
  * Whether a userland stream is unseekable for good (its class has no
  * stream_seek()): php then emulates a forward relative seek by reading.
  */
@@ -9261,6 +9353,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 		pSlot->sStream.xSync = UwrapSync;
 		pSlot->sStream.xSeek = UwrapSeek;
 		pSlot->sStream.xTell = UwrapTell;
+		pSlot->sStream.xLock = UwrapLock;
 		/* A slot is REUSED once its wrapper has been unregistered, and both the
 		 * suppression set and the VM's device list still name it -- so lift the
 		 * suppression and install the device only if it is not already there,
