@@ -8611,6 +8611,50 @@ static int UwrapLockOp(void *pHandle,int iOp)
 	PH7_MemObjRelease(&sRet);
 	return rc;
 }
+/*
+ * php's truncation option for a userland stream: streamWrapper::stream_truncate(),
+ * whose ABSENCE is the stream not supporting truncation at all (the caller's
+ * "Can't truncate this stream!", and no warning of the wrapper's own). A true
+ * answer succeeds; false and a throw fail silently; any other answer is php's
+ * `value must be of type bool` warning and a failure.
+ */
+static int UwrapTrunc(void *pHandle,ph7_int64 nSize)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	ph7_value sSize,sRet;
+	ph7_value *apArg[1];
+	int rc;
+	if( pH == 0 || pH->pObj == 0 ){
+		return -1;
+	}
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_truncate",sizeof("stream_truncate")-1) == 0 ){
+		return SXERR_NOTIMPLEMENTED;
+	}
+	if( nSize < 0
+#ifdef __WINNT__
+	 || nSize > 2147483647 /* php's LONG_MAX, 32 bits wide on Windows */
+#endif
+	 ){
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sSize);
+	PH7_MemObjInit(pH->pVm,&sRet);
+	ph7_value_int64(&sSize,nSize);
+	apArg[0] = &sSize;
+	if( UwrapCall(pH,"stream_truncate",1,apArg,&sRet) != 0 ){
+		rc = -1;
+	}else if( sRet.iFlags & MEMOBJ_BOOL ){
+		rc = ph7_value_to_bool(&sRet) ? PH7_OK : -1;
+	}else{
+		char zGiven[64];
+		UwrapWarn(pH,"%z::stream_truncate value must be of type bool, %s given",
+			&pH->pObj->pClass->sDisp,VmValueGivenName(&sRet,zGiven,sizeof(zGiven)));
+		rc = -1;
+	}
+	PH7_MemObjRelease(&sSize);
+	PH7_MemObjRelease(&sRet);
+	return rc;
+}
 /* The xLock door, from the engine's lock value space to php's operation. */
 static int UwrapLock(void *pHandle,int nLock)
 {
@@ -9354,6 +9398,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 		pSlot->sStream.xSeek = UwrapSeek;
 		pSlot->sStream.xTell = UwrapTell;
 		pSlot->sStream.xLock = UwrapLock;
+		pSlot->sStream.xTrunc = UwrapTrunc;
 		/* A slot is REUSED once its wrapper has been unregistered, and both the
 		 * suppression set and the VM's device list still name it -- so lift the
 		 * suppression and install the device only if it is not already there,
