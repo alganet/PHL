@@ -1555,7 +1555,21 @@ PH7_PRIVATE sxi32 VmFrameLink(ph7_vm *pVm,SyString *pName)
 		}
 	}
 	/* Bind the name in the calling frame to that slot — a REBIND when the frame
-	 * already has a local of the same name, which php's `global` also replaces. */
+	 * already has a local of the same name, which php's `global` also replaces.
+	 * A NEW binding keeps its name as the table's key, and a dynamic one
+	 * (`global ${f()}`) is only on loan from an operand that is about to be
+	 * popped: give it a copy of its own that goes with the activation, as a
+	 * variable created by name gets. */
+	if( SyHashGet(&pTarget->hVar,(const void *)pName->zString,pName->nByte) == 0 ){
+		char *zDup = SyMemBackendStrDup(&pVm->sAllocator,pName->zString,pName->nByte);
+		if( zDup == 0 ){
+			return SXERR_MEM;
+		}
+		SySetPut(&pTarget->aDupName,(const void *)&zDup);
+		PH7_VmBindVarSlot(&(*pVm),pTarget,zDup,pName->nByte,
+			(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
+		return SXRET_OK;
+	}
 	PH7_VmBindVarSlot(&(*pVm),pTarget,pName->zString,pName->nByte,
 		(sxu32)SX_PTR_TO_INT(pEntry->pUserData));
 	return SXRET_OK;
