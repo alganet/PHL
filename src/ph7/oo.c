@@ -4248,8 +4248,14 @@ struct VmLazyRec {
 	ph7_value sInit;          /* the initializer */
 	sxi32 iOptions;           /* ReflectionClass::SKIP_* */
 	SySet aSlots;             /* VmLazySlot */
-	ph7_class_instance *pInstance; /* an initialized PROXY's real instance (one reference) */
+	ph7_value sInst;          /* an initialized PROXY's real instance (a value, so the
+	                           * cycle collector can see and cut the edge) */
 };
+/* The real instance an initialized proxy's record holds, or 0. */
+static ph7_class_instance * LazyRecInstance(VmLazyRec *pRec)
+{
+	return (pRec->sInst.iFlags & MEMOBJ_OBJ) ? (ph7_class_instance *)pRec->sInst.x.pOther : 0;
+}
 static VmLazyRec * LazyRecOf(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	SyHashEntry *pEntry;
@@ -4268,9 +4274,7 @@ static void LazyRecFree(ph7_vm *pVm,VmLazyRec *pRec)
 	}
 	SySetRelease(&pRec->aSlots);
 	PH7_MemObjRelease(&pRec->sInit);
-	if( pRec->pInstance ){
-		PH7_ClassInstanceUnref(pRec->pInstance);
-	}
+	PH7_MemObjRelease(&pRec->sInst);
 	SyMemBackendFree(&pVm->sAllocator,pRec);
 }
 /* Drop the record: the object is initialized, or going away. */
@@ -4307,6 +4311,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 	pRec->pObj = pThis;
 	pRec->iOptions = iOptions;
 	PH7_MemObjInit(pVm,&pRec->sInit);
+	PH7_MemObjInit(pVm,&pRec->sInst);
 	PH7_MemObjStore(pInit,&pRec->sInit);
 	SySetInit(&pRec->aSlots,&pVm->sAllocator,sizeof(VmLazySlot));
 	SyHashResetLoopCursor(&pThis->hAttr);
@@ -4357,10 +4362,10 @@ PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyTarget(ph7_vm *pVm,ph7_cla
 	while( pThis && (pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
 	 && nGuard++ < 64 ){
 		VmLazyRec *pRec = LazyRecOf(pVm,pThis);
-		if( pRec == 0 || pRec->pInstance == 0 ){
+		if( pRec == 0 || LazyRecInstance(pRec) == 0 ){
 			break;
 		}
-		pThis = pRec->pInstance;
+		pThis = LazyRecInstance(pRec);
 	}
 	return pThis;
 }
@@ -4374,7 +4379,7 @@ PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7
 	VmLazyRec *pRec = LazyRecOf(pVm,pSrc);
 	ph7_class_instance *pNew,*pRealClone;
 	ph7_value sNoInit;
-	if( pRec == 0 || pRec->pInstance == 0 ){
+	if( pRec == 0 || LazyRecInstance(pRec) == 0 ){
 		return 0;
 	}
 	pNew = PH7_NewClassInstance(pVm,pSrc->pClass);
@@ -4386,7 +4391,7 @@ PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7
 		PH7_ClassInstanceUnref(pNew);
 		return 0;
 	}
-	pRealClone = PH7_CloneClassInstance(pRec->pInstance);
+	pRealClone = PH7_CloneClassInstance(LazyRecInstance(pRec));
 	pRec = LazyRecOf(pVm,pNew);
 	if( pRealClone == 0 || pRec == 0 ){
 		if( pRealClone ){
@@ -4395,9 +4400,31 @@ PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7
 		PH7_ClassInstanceUnref(pNew);
 		return 0;
 	}
-	pRec->pInstance = pRealClone;   /* the clone's one reference */
+	pRec->sInst.x.pOther = pRealClone;   /* the clone's one reference */
+	MemObjSetType(&pRec->sInst,MEMOBJ_OBJ);
 	pNew->iFlags &= ~VM_INSTANCE_LAZY_GHOST;
 	return pNew;
+}
+/*
+ * The values a lazy object's record holds -- its initializer, and an initialized
+ * proxy's real instance -- for the cycle collector: a closure that captures the
+ * object it initializes is a cycle through the record (php's zend_lazy_object_get_gc).
+ * Fills apOut (two rows) and answers how many.
+ */
+PH7_PRIVATE int PH7_ClassInstanceLazyEdges(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value **apOut)
+{
+	VmLazyRec *pRec;
+	int n = 0;
+	if( (pThis->iFlags & (VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY)) == 0 ){
+		return 0;
+	}
+	pRec = LazyRecOf(pVm,pThis);
+	if( pRec == 0 ){
+		return 0;
+	}
+	apOut[n++] = &pRec->sInit;
+	apOut[n++] = &pRec->sInst;
+	return n;
 }
 /* Park the Error an initialization refused with, for the caller to raise. */
 static void LazySetErr(ph7_vm *pVm,const char *zClass,const char *zFmt,...)
@@ -4522,8 +4549,7 @@ static sxi32 LazyInitProxy(ph7_vm *pVm,ph7_class_instance *pThis,VmLazyRec *pRec
 		PH7_MemObjRelease(&sThis);
 		return rc;
 	}
-	pReal->iRef++;
-	pRec->pInstance = pReal;
+	PH7_MemObjStore(&sRet,&pRec->sInst);   /* the record's own reference */
 	PH7_MemObjRelease(&pRec->sInit);
 	PH7_MemObjRelease(&sRet);
 	PH7_MemObjRelease(&sThis);
@@ -5953,14 +5979,8 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 			/* An initialized lazy PROXY shows the one thing it holds, php's
 			 * zend_lazy_object_debug_info: ["instance"] => the real instance. */
 			VmLazyRec *pRec = LazyRecOf(pThis->pVm,pThis);
-			if( pRec && pRec->pInstance ){
-				ph7_value sInst;
-				PH7_MemObjInit(pThis->pVm,&sInst);
-				sInst.x.pOther = pRec->pInstance;
-				MemObjSetType(&sInst,MEMOBJ_OBJ);
-				pRec->pInstance->iRef++;
-				ph7_array_add_strkey_elem(&sPresent,"instance",&sInst);
-				PH7_MemObjRelease(&sInst);
+			if( pRec && LazyRecInstance(pRec) ){
+				ph7_array_add_strkey_elem(&sPresent,"instance",&pRec->sInst);
 			}
 		}
 		if( (sPresent.iFlags & MEMOBJ_HASHMAP)

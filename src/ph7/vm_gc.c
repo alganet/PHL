@@ -276,6 +276,19 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 			pEntry = pNext;
 		}
 		VmGcWalkClosureEnv(pCtx,pThis,xVisit);
+		if( pThis->iFlags & (VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY) ){
+			/* A lazy object's record: its initializer and a proxy's real instance
+			 * are this object's own edges, held nowhere else on its behalf. */
+			ph7_value *apLz[2];
+			int nLz = PH7_ClassInstanceLazyEdges(&(*pVm),pThis,apLz);
+			int i;
+			for( i = 0 ; i < nLz ; ++i ){
+				pChild = VmGcValueTarget(apLz[i],&bChildMap);
+				if( pChild && VmGcCollectable(&(*pVm),pChild,bChildMap) ){
+					xVisit(pCtx,pChild,bChildMap,apLz[i]);
+				}
+			}
+		}
 	}
 }
 /* ------------------------------------------------------------------- buffering */
