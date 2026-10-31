@@ -4105,6 +4105,19 @@ case PH7_OP_LOAD_FCC:{
 			}
 			if( pRecvOut ){
 				pFccRecv = pRecvOut; /* the receiver php binds into a `C::m(...)` callable */
+			}else if( zFccErr == 0 && pInstr->bRefSrc == 2 && pFccCls && pInstr->iP2 != 2
+			 && (pTarget->iFlags & MEMOBJ_STRING) ){
+				/* In a constant expression php makes the callable from the method it
+				 * resolves and nothing else: a name only __callStatic answers is
+				 * refused there */
+				ph7_class_method *pFccM = PH7_ClassExtractMethod(pFccCls,
+					SyStringData(&sName),SyStringLength(&sName));
+				if( pFccM == 0 || (pFccM->iProtection != PH7_CLASS_PROT_PUBLIC
+				 && !PH7_VmClassMemberAccess(&(*pVm),PH7_VmMethodScopeName(&(*pVm),pFccCls,pFccM),
+					&pFccM->sFunc.sName,pFccM->iProtection,FALSE)) ){
+					zFccErr = "Creating a callable for the magic __callStatic() method is not "
+						"supported in constant expressions";
+				}
 			}
 		}
 		if( zFccErr ){

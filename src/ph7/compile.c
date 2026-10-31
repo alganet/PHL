@@ -4309,6 +4309,14 @@ static sxi32 GenStateEmitExprCode(
 			if( pFcc ){
 				pFcc->bRefSrc = 1;
 			}
+		}else if( iVmOp == PH7_OP_LOAD_FCC && iP1 == 2 && pGen->nConstExpr > 0 ){
+			/* `const C = Foo::m(...)`: a static callable made in a constant
+			 * expression, which php refuses to route through __callStatic
+			 * (OP_LOAD_FCC reads bRefSrc 2) */
+			VmInstr *pFcc = PH7_VmPeekInstr(pGen->pVm);
+			if( pFcc ){
+				pFcc->bRefSrc = 2;
+			}
 		}
 		if( iVmOp == PH7_OP_MEMBER && iP1 == 0 && iP2 == PH7_MEMBER_WRITE
 		 && (iFlags & EXPR_FLAG_RMW_LOAD) ){
