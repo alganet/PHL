@@ -6241,8 +6241,8 @@ static int PH7_vfs_tmpfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		SetIOPrivateOpenedAs(pDev,ph7_value_to_string(pPath,0),nDir,"r+b",3);
 		/* the end-of-run list names it only while it is OPEN (its close takes
 		 * it off), and a closed struct is all a free ever reaches */
-		pDev->pUnlinkVm = pCtx->pVm;
-		SySetPut(&pCtx->pVm->aTmpFile,(const void *)&pDev);
+		pDev->bUnlinkOnClose = 1;
+		PH7_StreamShutdownWatch(pCtx->pVm,pDev);
 		ph7_result_resource(pCtx,pDev);
 	}
 	SyBlobRelease(&sDir);

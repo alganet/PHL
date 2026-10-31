@@ -4859,8 +4859,10 @@ struct ph7_vm
 	void *pInlineFrame;         /* Body frame that owns that try (the activation's identity) */
 	sxu32 iInlinePc;            /* 0-based target pc (iHandlerPc or iFinallyPc) */
 	sxi32 iInlineDrain;         /* Operand-stack base to drain to before landing (0-based TOS idx) */
-	SySet aTmpFile;             /* io_private* of every OPEN tmpfile() stream (its close takes
-	                             * it off), closed (and so deleted) at the end of the run */
+	SySet aShutClose;           /* io_private* of every OPEN stream whose close the script can
+	                             * see -- a tmpfile() (closing deletes it) and a userland
+	                             * wrapper's (stream_close) -- in open order; its close takes it
+	                             * off, and the end of the run closes the rest, newest first */
 	SySet aMagicGuard;          /* In-flight magic-accessor guard (php's property guard):
 	                             * {instance, property-name hash, kind} entries pushed around a
 	                             * __get dispatch so a self-recursive read of the same property
@@ -4950,6 +4952,8 @@ struct ph7_vm
 	sxu32 nConstCycleLine;            /* ...and the line of that reference: php throws THERE */
 	sxu8 bNoActiveFile;               /* ONE-SHOT: the next call is made by the engine with no PHP
 	                                   * frame under it (VmNativeCall::bSiteless) */
+	sxu8 bInShutClose;                /* the end of the run is closing the streams it still holds
+	                                   * (PH7_StreamShutdownClose): php's resource shutdown */
 	sxu32 nCbScreen;                  /* > 0 while a callback ARGUMENT is screened: php's
 	                                   * zend_is_callable_ex is one pass, PHL's screen asks twice
 	                                   * (the deprecation, then the reason), so a class the
@@ -7722,10 +7726,13 @@ struct io_private
 	ph7_int64 iPos;
 	sxu8 bPosSeeded; /* the device was asked where it started */
 	sxu8 bPersist;   /* opened PERSISTENTLY: get_resource_type() names it apart */
+	/* The VM whose end-of-run list (aShutClose) names this stream while it is
+	 * open; 0 for a stream nothing at the end of the run can observe closing. */
+	ph7_vm *pShutVm;
 	/* tmpfile(): php deletes the file when the stream closes, which is the last
-	 * holder going or the end of the script as much as an fclose(). Set, this
-	 * is the VM whose VFS removes sUri then; 0 for every other stream. */
-	ph7_vm *pUnlinkVm;
+	 * holder going or the end of the script as much as an fclose(). Set, the
+	 * close removes sUri through pShutVm's VFS. */
+	sxu8 bUnlinkOnClose;
 	/* The stream CONTEXT this handle carries (phl_stream_ctx*), owned by the VM
 	 * registry. php attaches the opener's context to a TRANSPORT stream and to
 	 * nothing else, and creates one on demand for a
@@ -8007,7 +8014,9 @@ PH7_PRIVATE io_private * PH7_StreamHandleArg(ph7_context *pCtx,ph7_value *pArg,i
 	const char *zName,int *pRc);
 PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_private *pOut);
 PH7_PRIVATE void SetIOPrivateOpenedAs(io_private *pDev,const char *zUri,int nUriLen,const char *zMode,int nModeLen);
-PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm);
+PH7_PRIVATE void PH7_StreamShutdownClose(ph7_vm *pVm);
+PH7_PRIVATE void PH7_StreamShutdownWatch(ph7_vm *pVm,io_private *pDev);
+PH7_PRIVATE void PH7_StreamShutdownInstances(ph7_vm *pVm,SySet *pOut);
 PH7_PRIVATE int PH7_builtin_glob(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE void PH7_RegisterPsTitleFunctions(ph7_vm *pVm);
 PH7_PRIVATE const char * PH7_StreamWrapperLabel(ph7_vm *pVm,const ph7_io_stream *pStream);

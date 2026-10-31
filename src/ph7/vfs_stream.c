@@ -49,6 +49,7 @@ static sxu32 StreamAheadBytes(io_private *pDev);
 static void StreamSeedPosition(io_private *pDev);
 static void StreamSeekLanded(io_private *pDev,ph7_int64 iOfft,int whence);
 static void StreamSeekRefused(io_private *pDev);
+static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -2653,6 +2654,7 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 				PH7_StreamValueUnref(pOld);
 			}
 		}
+		PH7_StreamShutdownWatch(pCtx->pVm,pDev);
 		/* Return the handle as a resource */
 		ph7_result_resource(pCtx,pDev);
 	}
@@ -4773,7 +4775,8 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 	pOut->iLastReadErr = 0;
 	pOut->bDir = 0;
 	pOut->bPersist = 0;
-	pOut->pUnlinkVm = 0;
+	pOut->pShutVm = 0;
+	pOut->bUnlinkOnClose = 0;
 	pOut->nChunk = 8192; /* php's own default, and what stream_set_chunk_size() reports first */
 	pOut->bNonBlock = 0;
 	pOut->bHasTimeout = 0;
@@ -5006,13 +5009,15 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
 	 * a pointer to a closed device; every close path releases the chains before
 	 * the device goes, and this is the backstop for one that forgets. */
 	PH7_StreamFilterReleaseChains(pDev);
-	if( pDev->pUnlinkVm ){
-		/* A tmpfile() stream: closing it is what deletes the file -- and takes
-		 * it off the end-of-run list, so its struct can go with its last value */
-		ph7_vm *pUVm = pDev->pUnlinkVm;
-		io_private **apDev = (io_private **)SySetBasePtr(&pUVm->aTmpFile);
-		sxu32 n,nUsed = SySetUsed(&pUVm->aTmpFile);
-		if( SyBlobLength(&pDev->sUri) > 0 ){
+	if( pDev->pShutVm ){
+		/* Closed before the end of the run: off the end-of-run list, so its
+		 * struct can go with its last value. The list is in open order, which
+		 * is the order the end of the run closes in, so the rest keep theirs. */
+		ph7_vm *pUVm = pDev->pShutVm;
+		io_private **apDev = (io_private **)SySetBasePtr(&pUVm->aShutClose);
+		sxu32 n,nUsed = SySetUsed(&pUVm->aShutClose);
+		if( pDev->bUnlinkOnClose && SyBlobLength(&pDev->sUri) > 0 ){
+			/* A tmpfile() stream: closing it is what deletes the file */
 			const ph7_vfs *pVfs = pUVm->pEngine->pVfs;
 			SyBlobNullAppend(&pDev->sUri);
 			if( pVfs && pVfs->xUnlink ){
@@ -5021,12 +5026,14 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
 		}
 		for( n = 0 ; n < nUsed ; ++n ){
 			if( apDev[n] == pDev ){
-				apDev[n] = apDev[nUsed-1];
-				SySetTruncate(&pUVm->aTmpFile,nUsed-1);
+				for( ; n + 1 < nUsed ; ++n ){
+					apDev[n] = apDev[n+1];
+				}
+				SySetTruncate(&pUVm->aShutClose,nUsed-1);
 				break;
 			}
 		}
-		pDev->pUnlinkVm = 0;
+		pDev->pShutVm = 0;
 	}
 	SyBlobRelease(&pDev->sBuffer);
 	SyBlobRelease(&pDev->sFilt);
@@ -5035,30 +5042,49 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
 	pDev->iMagic = IO_PRIVATE_CLOSED_MAGIC;
 }
 /*
- * The end of the run: close each tmpfile() stream the script left open, which
- * deletes its file -- php closes every resource it still holds once the
- * request's shutdown functions, destructors and buffers are done.
+ * The end of the run: close each stream on the end-of-run list the script left
+ * open -- php closes every resource it still holds once the request's shutdown
+ * functions, destructors and buffers are done, NEWEST first
+ * (zend_close_rsrc_list walks the list in reverse). For a tmpfile() that
+ * deletes its file; for a userland wrapper it is the stream_close() (or
+ * dir_closedir()) call, made on an instance whose destructor has already run.
  */
-PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm)
+/* Put a stream just opened on the end-of-run list when its close is something
+ * the script can see: a tmpfile() (bUnlinkOnClose) or a userland wrapper's. */
+PH7_PRIVATE void PH7_StreamShutdownWatch(ph7_vm *pVm,io_private *pDev)
+{
+	if( pDev->pShutVm == 0 && !pDev->bPersist && pDev->pHandle
+	 && (pDev->bUnlinkOnClose || IoPrivateIsUwrap(pDev->pStream)) ){
+		pDev->pShutVm = pVm;
+		SySetPut(&pVm->aShutClose,(const void *)&pDev);
+	}
+}
+PH7_PRIVATE void PH7_StreamShutdownClose(ph7_vm *pVm)
 {
 	/* Each close takes its stream off the list (MarkIOPrivateClosed), so the
-	 * walk always takes the LAST entry. */
-	while( SySetUsed(&pVm->aTmpFile) > 0 ){
-		io_private **apDev = (io_private **)SySetBasePtr(&pVm->aTmpFile);
-		sxu32 nUsed = SySetUsed(&pVm->aTmpFile);
+	 * walk always takes the LAST entry -- which is also how a stream a close
+	 * opened is the next to go, as php's walk restarts from the newest. */
+	pVm->bInShutClose = 1;
+	while( SySetUsed(&pVm->aShutClose) > 0 ){
+		io_private **apDev = (io_private **)SySetBasePtr(&pVm->aShutClose);
+		sxu32 nUsed = SySetUsed(&pVm->aShutClose);
 		io_private *pDev = apDev[nUsed-1];
-		if( pDev->iMagic != IO_PRIVATE_MAGIC || pDev->pUnlinkVm == 0 || pDev->pStream == 0 ){
-			SySetTruncate(&pVm->aTmpFile,nUsed-1);
+		if( pDev->iMagic != IO_PRIVATE_MAGIC || pDev->pShutVm == 0 || pDev->pStream == 0 ){
+			SySetTruncate(&pVm->aShutClose,nUsed-1);
 			continue;
 		}
 		PH7_StreamFilterReleaseChains(pDev);
-		PH7_StreamCloseHandle(pDev->pStream,pDev->pHandle);
-		MarkIOPrivateClosed(pDev);
-		if( SySetUsed(&pVm->aTmpFile) == nUsed ){
-			SySetTruncate(&pVm->aTmpFile,nUsed-1);   /* (never: the close took it off) */
+		if( pDev->bDir ){
+			if( pDev->pStream->xCloseDir ){
+				pDev->pStream->xCloseDir(pDev->pHandle);
+			}
+		}else{
+			PH7_StreamCloseHandle(pDev->pStream,pDev->pHandle);
 		}
+		MarkIOPrivateClosed(pDev);
 	}
-	SySetReset(&pVm->aTmpFile);
+	pVm->bInShutClose = 0;
+	SySetReset(&pVm->aShutClose);
 }
 /*
  * Reset the IO private structure.
@@ -5210,7 +5236,6 @@ PH7_PRIVATE int PH7_builtin_stream_get_wrappers(ph7_context *pCtx,int nArg,ph7_v
 	return PH7_OK;
 }
 /* The userland-wrapper pool is declared further down this file. */
-static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
 static ph7_class_instance * IoPrivateUwrapObject(io_private *pDev);
 /*
  * php names TWO things in a stream's metadata: the WRAPPER that opened it
@@ -7900,6 +7925,25 @@ static int IoPrivateIsUwrap(const ph7_io_stream *pStream)
  * withdrawn userland wrapper from a built-in, and a withdrawn slot has already
  * had its pVm cleared.
  */
+/*
+ * The wrapper instances serving the streams still on the end-of-run list. They
+ * sit in no PHP value -- the stream holds them -- yet php's store reaches them, so
+ * the shutdown destructor pass calls their __destruct before the streams close.
+ */
+PH7_PRIVATE void PH7_StreamShutdownInstances(ph7_vm *pVm,SySet *pOut)
+{
+	io_private **apDev = (io_private **)SySetBasePtr(&pVm->aShutClose);
+	sxu32 n,nUsed = SySetUsed(&pVm->aShutClose);
+	for( n = 0 ; n < nUsed ; ++n ){
+		io_private *pDev = apDev[n];
+		if( pDev->iMagic == IO_PRIVATE_MAGIC && pDev->pHandle && IoPrivateIsUwrap(pDev->pStream) ){
+			uwrap_handle *pH = (uwrap_handle *)pDev->pHandle;
+			if( pH->pObj && (pH->pObj->iFlags & CLASS_INSTANCE_DTOR_CALLED) == 0 ){
+				SySetPut(pOut,(const void *)&pH->pObj);
+			}
+		}
+	}
+}
 static int UwrapIsSlotDevice(const ph7_io_stream *pStream)
 {
 	int i;
@@ -11316,6 +11360,7 @@ PH7_PRIVATE io_private * PH7_StreamOpenPath(ph7_context *pCtx,ph7_value *pPath,
 		}
 		SetIOPrivateOpenedAs(pDev,zOrig,nUri,zMeta,nMeta);
 	}
+	PH7_StreamShutdownWatch(pCtx->pVm,pDev);
 	return pDev;
 }
 PH7_PRIVATE int PH7_builtin_fopen(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -11427,8 +11472,11 @@ PH7_PRIVATE int PH7_builtin_fclose(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the VM that own this context */
 	pVm = pCtx->pVm;
-	/* TICKET 1433-62: Keep the STDIN/STDOUT/STDERR handles open */
-	if( pDev != pVm->pStdin && pDev != pVm->pStdout && pDev != pVm->pStderr ){
+	/* TICKET 1433-62: Keep the STDIN/STDOUT/STDERR handles open. And while the
+	 * end of the run is closing streams, php ignores every free that does not
+	 * come from its resource list (_php_stream_free): fclose() answers TRUE and
+	 * the stream closes in its own turn. */
+	if( pDev != pVm->pStdin && pDev != pVm->pStdout && pDev != pVm->pStderr && !pVm->bInShutClose ){
 		/* The WRITE chain gets its closing call while the device is still open:
 		 * a filter that buffers has nowhere else to put its tail, and php's own
 		 * close flushes before it closes. */
@@ -11734,9 +11782,14 @@ PH7_PRIVATE void PH7_StreamValueUnref(void *pResource)
 {
 	SXUNUSED(pResource);
 }
-/* No tmpfile() either, but the end of every run calls this. */
-PH7_PRIVATE void PH7_StreamTmpfileShutdown(ph7_vm *pVm)
+/* No tmpfile() either, but the end of every run calls these. */
+PH7_PRIVATE void PH7_StreamShutdownClose(ph7_vm *pVm)
 {
 	SXUNUSED(pVm);
+}
+PH7_PRIVATE void PH7_StreamShutdownInstances(ph7_vm *pVm,SySet *pOut)
+{
+	SXUNUSED(pVm);
+	SXUNUSED(pOut);
 }
 #endif /* PH7_DISABLE_DISK_IO */

@@ -4095,7 +4095,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	pVm->nResourceIdNext = PH7_RES_ID_FIRST;
 	SySetInit(&pVm->aException,&pVm->sAllocator,sizeof(ph7_exception *));
 	SySetInit(&pVm->aMagicGuard,&pVm->sAllocator,sizeof(VmMagicGuard));
-	SySetInit(&pVm->aTmpFile,&pVm->sAllocator,sizeof(io_private *));
+	SySetInit(&pVm->aShutClose,&pVm->sAllocator,sizeof(io_private *));
 	pVm->pMagicSetThis = 0;
 	SyBlobInit(&pVm->sMagicSetName,&pVm->sAllocator);
 	pVm->pHookSetThis = 0;
@@ -5896,7 +5896,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->pConstCycleAttr = 0;
 	pVm->pConstCycleClass = 0;
 	SySetReset(&pVm->aMagicGuard);
-	SySetReset(&pVm->aTmpFile);
+	SySetReset(&pVm->aShutClose);
 	{
 		/* Drop any pending write-back entries (each owns one instance ref;
 		 * MAGIC entries own a name blob; scratch slots die with aMemObj) */
@@ -10936,6 +10936,8 @@ static void VmShutdownObjectPass(ph7_vm *pVm)
 				}
 			}
 		}
+		/* ...and the userland stream wrappers, which only their streams hold */
+		PH7_StreamShutdownInstances(&(*pVm),&aObj);
 		nUsed = SySetUsed(&aObj);
 		if( nUsed < 1 ){
 			SySetRelease(&aObj);
@@ -11191,7 +11193,7 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	}
 	/* Then php's resource list goes, and with it every stream the script left
 	 * open; for a tmpfile() that is when its file is deleted. */
-	PH7_StreamTmpfileShutdown(&(*pVm));
+	PH7_StreamShutdownClose(&(*pVm));
 	/*
 	 * TICKET 1433-100: Do not remove the PH7_VM_EXEC magic number
 	 * so that any following call to [ph7_vm_exec()] without calling
