@@ -8788,6 +8788,16 @@ Rethrow:
 				return SXRET_OK;
 			}
 		}
+		/* Nothing is left to catch it, so it leaves here rather than looping back to
+		 * Rethrow -- where a throw out of a finally takes the exception in flight as
+		 * its $previous once it has unwound past the finally's own tries. A miss in
+		 * a try INSIDE that finally unwound it there just now: link it the same way
+		 * (php's uncaught report is then the in-flight one and "Next" this one). */
+		if( pVm->pInflightException && pThis && pThis != pVm->pInflightException
+		 && (pVm->pInflightException->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0
+		 && SySetUsed(&pVm->aException) <= pVm->nInflightExcBase ){
+			VmExceptionLinkPrevious(pThis,pVm->pInflightException);
+		}
 #ifdef PH7_CORO_STACK
 		if( pVm->pCoroCtx && pThis && pVm->pCoroCtx->pEscaped == 0 ){
 			/* Not uncaught -- OUT OF A FIBER. A fiber running on its own native
