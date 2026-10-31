@@ -2391,6 +2391,61 @@ PH7_PRIVATE int PH7_GenFoldsCompiled(ph7_gen_state *pGen,SySet *pBc,ph7_value *p
 	return bFolded;
 }
 /*
+ * Is pName written as a property name's EXPRESSION -- `$o->{e}`, `C::${e}`? (A
+ * subscript key is in `[ ]`, a plain name is no expression at all.)
+ */
+static int GenStateIsPropNameExpr(ph7_gen_state *pGen,ph7_expr_node *pName)
+{
+	SyToken *p;
+	if( pName == 0 ){
+		return 0;
+	}
+	if( GenStateNodeBraced(pGen,pName) ){
+		return 1;
+	}
+	p = pName->pStart;
+	return p && (p->nType & PH7_TK_DOLLAR) && (p[1].nType & PH7_TK_OCB);
+}
+/*
+ * A variable or property name written as an expression, compiled from instruction
+ * nFirst on: php's compiler turns one it can fold into a string while it compiles,
+ * so an ARRAY there is "Array", with the conversion's warning raised before the
+ * script runs (at nLine) and none at run time.
+ */
+PH7_PRIVATE sxi32 PH7_GenNameFoldArray(ph7_gen_state *pGen,sxu32 nFirst,sxu32 nLine)
+{
+	ph7_value sName;
+	sxi32 rc = SXRET_OK;
+	if( GenStateFoldOperand(pGen,nFirst,0,&sName) && (sName.iFlags & MEMOBJ_HASHMAP) ){
+		SyString sArray = { "Array", sizeof("Array")-1 };
+		ph7_value *pConst;
+		sxu32 nIdx;
+		rc = PH7_GenCompileError(pGen,E_WARNING,nLine,"Array to string conversion");
+		if( rc != SXERR_ABORT ){
+			while( PH7_VmInstrLength(pGen->pVm) > nFirst ){
+				(void)PH7_VmPopInstr(pGen->pVm);
+			}
+			pConst = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+			if( pConst == 0 ){
+				PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+				rc = SXERR_ABORT;
+			}else{
+				PH7_MemObjInitFromString(pGen->pVm,pConst,&sArray);
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nIdx,0,0);
+				rc = SXRET_OK;
+			}
+		}
+	}
+	PH7_MemObjRelease(&sName);
+	return rc;
+}
+/* (the same, for a property name: its warning stands on the expression's first line) */
+static sxi32 GenStatePropNameFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_expr_node *pName)
+{
+	SyToken *pTok = GenStateNodeFirstToken(pName);
+	return PH7_GenNameFoldArray(pGen,nFirst,pTok ? pTok->nLine : 0);
+}
+/*
  * php evaluates a constant expression that did not fold by walking its AST
  * (zend_ast_evaluate), and that walker's array literal spreads an ARRAY only:
  * a Traversable from `new`, an enum case or a constant holding null is "Only
@@ -2922,9 +2977,13 @@ static sxi32 GenStateEmitExprCode(
 				 * the access's own contexts masked off, and the reference-source
 				 * marker with them -- the target emission strips that before it
 				 * reaches a name too, since a name is never the source of a bind. */
+				sxu32 nParkFirst = PH7_VmInstrLength(pGen->pVm);
 				rc = GenStateEmitExprCode(&(*pGen),apParked[nAt],
 					(iFlags & GEN_ACCESS_NAME_MASK & ~EXPR_FLAG_MEMBER_REFSRC)
 						|EXPR_FLAG_RDONLY_LOAD);
+				if( rc == SXRET_OK && GenStateIsPropNameExpr(pGen,apParked[nAt]) ){
+					rc = GenStatePropNameFold(&(*pGen),nParkFirst,apParked[nAt]);   /* (`$o->{[]} = v`) */
+				}
 				if( rc != SXRET_OK ){
 					return rc;
 				}
@@ -4028,6 +4087,13 @@ static sxi32 GenStateEmitExprCode(
 						rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,
 							"Method name must be a string");
 						return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+					}
+				}
+				if( rc == SXRET_OK && iVmOp == PH7_OP_MEMBER && pNode != pGen->pCalleeMember
+				 && GenStateIsPropNameExpr(pGen,pNode->pRight) ){
+					rc = GenStatePropNameFold(&(*pGen),nRhsFirst,pNode->pRight);
+					if( rc == SXERR_ABORT ){
+						return SXERR_ABORT;
 					}
 				}
 				if( rc == SXRET_OK && iVmOp == PH7_OP_IS_A && (pNode->pRight->iFlags & EXPR_NODE_PARENS) ){

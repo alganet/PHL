@@ -1841,11 +1841,16 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			 * `}`, too many to list, so a stray token there names no tail. */
 			const char *zSaveCloser = pGen->zClauseCloser;
 			int nSaveComma = pGen->nCommaExprOk;
+			sxu32 nNameFirst = PH7_VmInstrLength(pGen->pVm);
+			sxu32 nNameLine = pGen->pIn->nLine;
 			pGen->zClauseCloser = 0;
 			pGen->nCommaExprOk = 0;
 			rc = PH7_CompileExpr(&(*pGen),iNameFlags,0);
 			pGen->zClauseCloser = zSaveCloser;
 			pGen->nCommaExprOk = nSaveComma;
+			if( rc == SXRET_OK && pGen->pIn >= pGen->pEnd ){
+				rc = PH7_GenNameFoldArray(&(*pGen),nNameFirst,nNameLine);   /* (`${[]}`) */
+			}
 		}
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
