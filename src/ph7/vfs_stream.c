@@ -10976,6 +10976,67 @@ PH7_PRIVATE void PH7_StreamCloseExported(io_private *pDev)
  * Windows php's plain-files device has no O_NONBLOCK to set, so every such
  * stream (a file, a pipe, php://stdin) answers FALSE there.
  */
+/*
+ * php's set_option for a userland stream: streamWrapper::stream_set_option($option,
+ * $arg1, $arg2) with php's option number (1 blocking, 2 read buffer, 3 write
+ * buffer, 4 read timeout) and its two values -- $arg2 NULL for the blocking mode.
+ * A truthy answer is success, and anything else (a throw included) is failure; a
+ * class without the method is php's `is not implemented!` warning. Answers 0 or
+ * -1, or -2 when the handle is not a userland stream -- php never falls back to
+ * its own handling for one, so the read buffer stays whatever the wrapper says.
+ */
+static int UwrapSetOption(io_private *pDev,int iOption,ph7_int64 iArg1,ph7_int64 iArg2,int bArg2Null)
+{
+	uwrap_handle *pH;
+	ph7_value aArg[3];
+	ph7_value *apArg[3];
+	ph7_value sRet;
+	int i,rc;
+	if( pDev->pHandle == 0 || !IoPrivateIsUwrap(pDev->pStream) ){
+		return -2;
+	}
+	pH = (uwrap_handle *)pDev->pHandle;
+	if( pH->pObj == 0 ){
+		return -1;
+	}
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_set_option",sizeof("stream_set_option")-1) == 0 ){
+		UwrapWarn(pH,"%z::stream_set_option is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
+	for( i = 0 ; i < 3 ; i++ ){
+		PH7_MemObjInit(pH->pVm,&aArg[i]);
+		apArg[i] = &aArg[i];
+	}
+	ph7_value_int(&aArg[0],iOption);
+	ph7_value_int64(&aArg[1],iArg1);
+	if( !bArg2Null ){
+		ph7_value_int64(&aArg[2],iArg2);
+	}
+	PH7_MemObjInit(pH->pVm,&sRet);
+	rc = UwrapCall(pH,"stream_set_option",3,apArg,&sRet);
+	if( rc == 0 && !ph7_value_to_bool(&sRet) ){
+		rc = -1;
+	}
+	for( i = 0 ; i < 3 ; i++ ){
+		PH7_MemObjRelease(&aArg[i]);
+	}
+	PH7_MemObjRelease(&sRet);
+	return rc == 0 ? 0 : -1;
+}
+/*
+ * php's read/write buffer setters: a size of 0 asks for no buffering with the C
+ * library's BUFSIZ beside it, anything else for a full buffer of that size.
+ */
+static int UwrapSetBufferOption(io_private *pDev,int iOption,ph7_int64 nSize)
+{
+#ifdef __WINNT__
+	const ph7_int64 nBufSiz = 512;
+#else
+	const ph7_int64 nBufSiz = 8192;
+#endif
+	return nSize == 0 ? UwrapSetOption(pDev,iOption,0/*NONE*/,nBufSiz,0)
+		: UwrapSetOption(pDev,iOption,2/*FULL*/,nSize,0);
+}
 PH7_PRIVATE int PH7_builtin_stream_set_blocking(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	io_private *pDev;
@@ -10990,6 +11051,11 @@ PH7_PRIVATE int PH7_builtin_stream_set_blocking(ph7_context *pCtx,int nArg,ph7_v
 		return rc;
 	}
 	bEnable = ph7_value_to_bool(apArg[1]);
+	rc = UwrapSetOption(pDev,1/*BLOCKING*/,bEnable ? 1 : 0,0,1);
+	if( rc != -2 ){
+		ph7_result_bool(pCtx,rc == 0);
+		return PH7_OK;
+	}
 	pSock = IoPrivateSocket(pDev);
 	if( pSock ){
 #ifdef PH7_ENABLE_NET
@@ -11049,6 +11115,22 @@ PH7_PRIVATE int PH7_builtin_stream_set_timeout(ph7_context *pCtx,int nArg,ph7_va
 	pDev = StreamSettingArg(pCtx,apArg[0],&rc);
 	if( pDev == 0 ){
 		return rc;
+	}
+	{
+		/* php folds whole seconds out of the microseconds (C division, so the
+		 * signs carry) and hands a userland wrapper both halves. */
+		ph7_int64 iSec = ph7_value_to_int64(apArg[1]);
+		ph7_int64 iUsec = 0;
+		if( nArg > 2 ){
+			ph7_int64 iMicro = ph7_value_to_int64(apArg[2]);
+			iUsec = iMicro % 1000000;
+			iSec += iMicro / 1000000;
+		}
+		rc = UwrapSetOption(pDev,4/*READ_TIMEOUT*/,iSec,iUsec,0);
+		if( rc != -2 ){
+			ph7_result_bool(pCtx,rc == 0);
+			return PH7_OK;
+		}
 	}
 	pSock = IoPrivateSocket(pDev);
 	if( pSock == 0 ){
@@ -11121,26 +11203,38 @@ PH7_PRIVATE int PH7_builtin_stream_set_chunk_size(ph7_context *pCtx,int nArg,ph7
  */
 PH7_PRIVATE int PH7_builtin_stream_set_read_buffer(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	io_private *pDev;
 	int rc = PH7_OK;
 	if( nArg < 2 ){
 		ph7_result_int(pCtx,-1);
 		return PH7_OK;
 	}
-	if( StreamSettingArg(pCtx,apArg[0],&rc) == 0 ){
+	if( (pDev = StreamSettingArg(pCtx,apArg[0],&rc)) == 0 ){
 		return rc;
+	}
+	rc = UwrapSetBufferOption(pDev,2/*READ_BUFFER*/,ph7_value_to_int64(apArg[1]));
+	if( rc != -2 ){
+		ph7_result_int(pCtx,rc);
+		return PH7_OK;
 	}
 	ph7_result_int(pCtx,0);
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_stream_set_write_buffer(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	io_private *pDev;
 	int rc = PH7_OK;
 	if( nArg < 2 ){
 		ph7_result_int(pCtx,-1);
 		return PH7_OK;
 	}
-	if( StreamSettingArg(pCtx,apArg[0],&rc) == 0 ){
+	if( (pDev = StreamSettingArg(pCtx,apArg[0],&rc)) == 0 ){
 		return rc;
+	}
+	rc = UwrapSetBufferOption(pDev,3/*WRITE_BUFFER*/,ph7_value_to_int64(apArg[1]));
+	if( rc != -2 ){
+		ph7_result_int(pCtx,rc);
+		return PH7_OK;
 	}
 	ph7_result_int(pCtx,-1);
 	return PH7_OK;
