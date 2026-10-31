@@ -9638,6 +9638,12 @@ CalleeByName:
 			nReq = VmFuncRequiredArgCount(pVmFunc,&nNonVar);
 			if( n < nReq ){
 				sxu32 nPassed = pFrame->nActualArgs >= 0 ? (sxu32)pFrame->nActualArgs : n;
+				/* Every passed argument is in the frame's slots by now, and the
+				 * operand-stack copies were released: a trace taken for this error
+				 * reads the slots. Only a TYPED parameter's check moved nBindAt, so
+				 * an untyped f($a, $b) called f(1) listed the released value -- php's
+				 * `f(1)` was `f(NULL)`. */
+				pVm->nBindAt = n;
 				if( pVmFunc->iFlags & VM_FUNC_INTERNAL ){
 					rc = VmThrowBuiltinTooFewArgs(&(*pVm),pSelfHint,&pVmFunc->sName,
 						nPassed,nReq,SySetUsed(&pVmFunc->aArgs));
