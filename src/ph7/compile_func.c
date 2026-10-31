@@ -72,6 +72,31 @@ static sxi32 GenStateProcessArgValue(ph7_gen_state *pGen,ph7_vm_func_arg *pArg,S
 	sxi32 rc;
 	/* Swap token stream */
 	SWAP_DELIMITER(pGen,pIn,pEnd);
+	/* `self::class`, `parent::class` and `static::class` are resolved while the default
+	 * compiles (zend_compile_const_expr_class_name), and a named function has no class
+	 * scope to resolve them in -- not even one declared inside a method -- so php
+	 * refuses them there before any other rule (zend_ensure_valid_class_fetch_type).
+	 * A closure is bound later and a method has its class; `self::X` waits for run
+	 * time in every one of them. */
+	if( pGen->iSigScope == PH7_SIGSCOPE_FUNC && pGen->nParseOnly == 0 ){
+		SyToken *p;
+		for( p = pGen->pIn ; &p[2] < pGen->pEnd ; ++p ){
+			sxi32 nKw = (p->nType & PH7_TK_KEYWORD) ? SX_PTR_TO_INT(p->pUserData) : 0;
+			const char *zKw = nKw == PH7_TKWRD_SELF ? "self"
+				: nKw == PH7_TKWRD_PARENT ? "parent" : nKw == PH7_TKWRD_STATIC ? "static" : 0;
+			if( zKw && (p[1].nType & PH7_TK_OP) && p[1].pUserData
+			 && ((const ph7_expr_op *)p[1].pUserData)->iOp == EXPR_OP_DC
+			 && (p[2].nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p[2].pUserData) == PH7_TKWRD_CLASS ){
+				sxi32 rcErr = PH7_GenCompileError(pGen,E_ERROR,p->nLine,
+					"Cannot use \"%s\" when no class scope is active",zKw);
+				RE_SWAP_DELIMITER(pGen);
+				if( pGen->bFatalHeld ){
+					pGen->bFatalArmed = 1;
+				}
+				return rcErr == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+			}
+		}
+	}
 	/* A parameter default is a constant expression: php applies the same rules here
 	 * as to a class constant, minus `new` (PHP 8.1 allows `new` in an initializer).
 	 * The swap above has left pGen->pIn/pEnd spanning exactly this default. */
