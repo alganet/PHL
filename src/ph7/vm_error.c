@@ -1776,11 +1776,20 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 	if( pCase->nIdx != SXU32_HIGH ){
 		return SXRET_OK;
 	}
-	if( pCase->iFlags & PH7_CLASS_ATTR_EVALING ){
+	if( (pCase->iFlags & PH7_CLASS_ATTR_EVALING)
+	 && (pCase != pVm->pConstRootAttr || pVm->bConstRootAgain) ){
 		/* `case A = self::A->value` — record the cycle; the outermost
-		 * evaluation raises it (see VmConstCycleThrow). */
+		 * evaluation raises it (see VmConstCycleThrow). A case is a class
+		 * constant to php, and the one an access started from is evaluated
+		 * once more before the cycle is seen (VmClassConstEvalOnDemand's
+		 * root rule): `case A = self::B; case B = self::A;` names self::B. The
+		 * reference is named as it is written. */
 		if( pVm->pConstCycleAttr == 0 ){
-			pVm->nConstCycleCls = 0;   /* (an enum case's sentence names its class) */
+			pVm->nConstCycleCls = 0;
+			if( pVm->zConstRefCls && pVm->nConstRefCls > 0 && pVm->nConstRefCls < sizeof(pVm->zConstCycleCls) ){
+				SyMemcpy(pVm->zConstRefCls,pVm->zConstCycleCls,pVm->nConstRefCls);
+				pVm->nConstCycleCls = pVm->nConstRefCls;
+			}
 			pVm->pConstCycleAttr = pCase;
 			pVm->pConstCycleClass = pClass;
 		}
@@ -1800,8 +1809,18 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			 * that method's frame is still the current one). */
 			ph7_class *pSaveCtx = pVm->pConstEvalClass;
 			void *pSaveFrame = pVm->pConstEvalFrame;
+			ph7_class_attr *pSaveCycle = pVm->pConstCycleAttr;
+			ph7_class_attr *pSaveRoot = pVm->pConstRootAttr;
+			sxi8 bSaveRootAgain = pVm->bConstRootAgain;
+			int bWasEvaling = (pCase->iFlags & PH7_CLASS_ATTR_EVALING) != 0;
 			sxi32 rcExec;
 			int bCxSite;
+			if( bWasEvaling ){
+				pVm->bConstRootAgain = 1;    /* the root's one unvisited re-entry */
+			}else if( pVm->nConstEvalDepth == 0 ){
+				pVm->pConstRootAttr = pCase;
+				pVm->bConstRootAgain = 0;
+			}
 			pVm->pConstEvalClass = pClass;
 			pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
 			pCase->iFlags |= PH7_CLASS_ATTR_EVALING;
@@ -1812,7 +1831,11 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			if( bCxSite ){
 				pVm->nConstExprSite--;
 			}
-			pCase->iFlags &= ~PH7_CLASS_ATTR_EVALING;
+			if( !bWasEvaling ){
+				pCase->iFlags &= ~PH7_CLASS_ATTR_EVALING;
+			}
+			pVm->pConstRootAttr = pSaveRoot;
+			pVm->bConstRootAgain = bSaveRootAgain;
 			pVm->pConstEvalClass = pSaveCtx;
 			pVm->pConstEvalFrame = pSaveFrame;
 			if( rcExec == PH7_EXCEPTION || rcExec == PH7_ABORT ){
@@ -1824,6 +1847,12 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			if( pVm->pConstCycleAttr && pVm->nConstEvalDepth == 0 ){
 				PH7_MemObjRelease(&sBacking);
 				return VmConstCycleThrow(&(*pVm));
+			}
+			if( pVm->pConstCycleAttr != pSaveCycle ){
+				/* (a cycle below: this case is not made, and the outermost
+				 * evaluation raises it -- the value it read is no answer) */
+				PH7_MemObjRelease(&sBacking);
+				return SXRET_OK;
 			}
 		}
 		if( (sBacking.iFlags & pClass->nEnumBacking) == 0 ){

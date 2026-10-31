@@ -3865,7 +3865,13 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 											 * (nConstEvalDepth > 0) evaluates only the
 											 * requested case. */
 											if( pVm->nConstEvalDepth > 0 ){
+												const char *zSaveRef = pVm->zConstRefCls;
+												sxu32 nSaveRef = pVm->nConstRefCls;
+												pVm->zConstRefCls = nWrittenCls ? zWrittenCls : 0;
+												pVm->nConstRefCls = nWrittenCls;
 												rcEnum = VmEnumMaterializeCase(&(*pVm),pClass,pAttr);
+												pVm->zConstRefCls = zSaveRef;
+												pVm->nConstRefCls = nSaveRef;
 											}else{
 												rcEnum = VmEnumMaterialize(&(*pVm),pClass);
 											}
