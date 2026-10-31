@@ -2167,6 +2167,24 @@ static int GenStateCalleeIsConstruct(ph7_expr_node *pCallee)
  * anything php's folder gives up on (`1 / 0`). pOpen is the group's '('.
  */
 /*
+ * Is this node a LITERAL to php's parser -- a number or a string with nothing
+ * interpolated, or a concatenation of two such, which zend_ast_create_concat_op
+ * joins while it parses? (A string that interpolates never folds anyway.)
+ */
+static int GenStateNodeIsLiteralValue(ph7_expr_node *pNode)
+{
+	if( pNode == 0 ){
+		return 0;
+	}
+	if( pNode->pOp == 0 ){
+		return pNode->xCode == PH7_CompileNumLiteral || pNode->xCode == PH7_CompileString
+			|| pNode->xCode == PH7_CompileSimpleString || pNode->xCode == PH7_CompileHereDoc
+			|| pNode->xCode == PH7_CompileNowDoc;
+	}
+	return pNode->pOp->iOp == EXPR_OP_DOT
+		&& GenStateNodeIsLiteralValue(pNode->pLeft) && GenStateNodeIsLiteralValue(pNode->pRight);
+}
+/*
  * Fold the operand compiled from instruction nFirst on as php's compiler does:
  * literals, engine constants and pure operators, a cast only when bCastsFold.
  * Answers 1 with *pOut set (the caller releases it) when it folded.
@@ -3490,10 +3508,56 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}
 	}
+	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft
+	 && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) && pNode->pRight && pNode->pRight->pStart
+	 && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
+	 && SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS ){
+		/* `("C")::class`, `("A" . "B")::class`: php folds the group, and a string
+		 * it folded to is a class name resolved right here -- fully qualified, a
+		 * leading `\` dropped, the namespace not applied (zend_compile_class_name) */
+		ph7_value sVal;
+		if( GenStateFoldOperand(pGen,nLhsFirst,0,&sVal) && (sVal.iFlags & MEMOBJ_STRING)
+		 && !GenStateNodeIsLiteralValue(pNode->pLeft) ){
+			/* ...but only a LITERAL is a value already in php's tree (its parser
+			 * joins a literal concatenation too); a constant it folds while
+			 * compiling the group (`(PHP_EOL)::class`) is refused right there */
+			PH7_MemObjRelease(&sVal);
+			rc = PH7_GenCompileError(pGen,E_ERROR,pNode->pStart->nLine,"Cannot use \"::class\" on string");
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+		if( sVal.iFlags & MEMOBJ_STRING ){
+			SyString sName;
+			ph7_value *pName;
+			sxu32 nNameIdx;
+			SyStringInitFromBuf(&sName,SyBlobData(&sVal.sBlob),SyBlobLength(&sVal.sBlob));
+			if( sName.nByte > 0 && sName.zString[0] == '\\' ){
+				sName.zString++;
+				sName.nByte--;
+			}
+			while( PH7_VmInstrLength(pGen->pVm) > nLhsFirst ){
+				(void)PH7_VmPopInstr(pGen->pVm);
+			}
+			pName = PH7_ReserveConstObj(pGen->pVm,&nNameIdx);
+			if( pName == 0 ){
+				PH7_MemObjRelease(&sVal);
+				PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromString(pGen->pVm,pName,&sName);
+			PH7_MemObjRelease(&sVal);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nNameIdx,0,0);
+			return SXRET_OK;
+		}
+		PH7_MemObjRelease(&sVal);
+	}
 	/* For :: (static member access), namespace-qualify the class name (left operand).
 	 * The left child was just compiled; its LOADC is the last instruction.
-	 * Skip self/static/parent — these are keywords, not class names. */
-	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC ){
+	 * Skip self/static/parent — these are keywords, not class names. A
+	 * PARENTHESISED name is no class name either: `(K)::A` reads the constant
+	 * K and takes the class its value names (php compiles the group as an
+	 * expression), `(self)::A` the constant "self". */
+	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC
+	 && !(pNode->pLeft && (pNode->pLeft->iFlags & EXPR_NODE_PARENS)) ){
 		pInstr = PH7_VmPeekInstr(pGen->pVm);
 		if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
 			int isSpecial = GenStateLitIsScopeKeyword(&(*pGen),(sxu32)pInstr->iP2);
