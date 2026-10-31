@@ -3177,9 +3177,26 @@ case PH7_OP_CLASS_DEFER: {
 	if( pMissing ){
 		static const char *azDeferKind[] = { "Class", "Interface", "Trait" };
 		char zDeclMsg[520];
-		sxu32 nDeclMsg = SyBufferFormat(zDeclMsg,sizeof(zDeclMsg),"%s \"%.*s\" not found",
-			azDeferKind[pMissing->cKind < 3 ? pMissing->cKind : 0],
-			(int)pMissing->sName.nByte,pMissing->sName.zString);
+		sxu32 nDeclMsg;
+		if( rcDecl == SXERR_NOTFOUND ){
+			/* `use B;` where B is a class, an interface or an enum */
+			ph7_class *pNot = PH7_VmExtractClass(&(*pVm),pMissing->sName.zString,
+				pMissing->sName.nByte,FALSE,0);
+			sxu32 nSelf = 0;
+			/* (an anonymous class's name stops at its NUL, as php's %s does) */
+			while( nSelf < pDefer->sSelfName.nByte && pDefer->sSelfName.zString[nSelf] != 0 ){
+				nSelf++;
+			}
+			nDeclMsg = SyBufferFormat(zDeclMsg,sizeof(zDeclMsg),"%.*s cannot use %.*s - it is not a trait",
+				(int)nSelf,pDefer->sSelfName.zString,
+				pNot ? (int)pNot->sDisp.nByte : (int)pMissing->sName.nByte,
+				pNot ? pNot->sDisp.zString : pMissing->sName.zString);
+			rcDecl = SXRET_OK;
+		}else{
+			nDeclMsg = SyBufferFormat(zDeclMsg,sizeof(zDeclMsg),"%s \"%.*s\" not found",
+				azDeferKind[pMissing->cKind < 3 ? pMissing->cKind : 0],
+				(int)pMissing->sName.nByte,pMissing->sName.zString);
+		}
 		rc = VmThrowFromVm(&(*pVm),"Error",zDeclMsg,nDeclMsg);
 		if( rc == SXERR_ABORT ){
 			goto Abort;

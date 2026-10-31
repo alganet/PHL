@@ -7381,6 +7381,18 @@ static sxi32 GenStateScanDeferDeps(ph7_gen_state *pGen,int bAnon,int iSelfKind,
 				pFound = bNoAutoload
 					? GenStateFindDeclaredClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte)
 					: PH7_VmExtractClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+				if( pFound && aReq[n].cKind == PH7_DEFER_KIND_TRAIT ){
+					/* A `use` naming a class that is no trait is php's run-time Error
+					 * ("A cannot use B - it is not a trait"), raised where the
+					 * declaration links: defer it there like a missing name. */
+					ph7_class *pT = pFound;
+					while( pT && (pT->iFlags & PH7_CLASS_TRAIT) == 0 ){
+						pT = pT->pNextName;
+					}
+					if( pT == 0 ){
+						pFound = 0;
+					}
+				}
 				if( pFound == 0 ){
 					SySetPut(pMissing,(const void *)&aReq[n]);
 				}
