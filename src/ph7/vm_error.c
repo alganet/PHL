@@ -1516,22 +1516,36 @@ static int VmBindingFrameArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pOut)
 	ph7_vm_func *pFunc = (ph7_vm_func *)pFrame->pUserData;
 	VmSlot *aSlot = (VmSlot *)SySetBasePtr(&pFrame->sArg);
 	sxu32 nSlot = SySetUsed(&pFrame->sArg);
-	sxu32 nFormal, i;
+	ph7_hashmap_node *pNode = 0;
+	sxu32 nFixed, i;
 	if( pFunc == 0 ){
 		return 0;
 	}
-	nFormal = SySetUsed(&pFunc->aArgs);
-	if( nFormal > 0
-	 && (((ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs))[nFormal-1].iFlags & VM_FUNC_ARG_VARIADIC) ){
-		return 0;   /* (a variadic collects into a local the slots do not hold yet) */
+	nFixed = SySetUsed(&pFunc->aArgs);
+	if( nFixed > 0
+	 && (((ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs))[nFixed-1].iFlags & VM_FUNC_ARG_VARIADIC) ){
+		/* (a variadic tail is collected into a local the slots do not hold yet) */
+		nFixed--;
+		if( pVm->pBindVariadic ){
+			pNode = pVm->pBindVariadic->pFirst;
+		}
 	}
 	for( i = 0 ; i < pVm->nBindArgs ; i++ ){
-		ph7_value *pVal = &pVm->pBindArgs[i];
-		if( i < pVm->nBindAt && i < nSlot ){
+		ph7_value *pVal = pVm->apBindArgv ? pVm->apBindArgv[i] : &pVm->pBindArgs[i];
+		if( i < pVm->nBindAt && i < nFixed && i < nSlot ){
 			ph7_value *pSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[i].nIdx);
 			if( pSlot ){
 				pVal = pSlot;
 			}
+		}else if( i < pVm->nBindAt && i >= nFixed && pNode ){
+			ph7_value *pElem = HashmapExtractNodeValue(pNode);
+			if( pElem ){
+				pVal = pElem;
+			}
+			pNode = pNode->pPrev;   /* (insertion order) */
+		}
+		if( pVal == 0 ){
+			continue;
 		}
 		ph7_array_add_elem(pOut,0,pVal);
 	}
@@ -7273,7 +7287,7 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 				 * (shared with func_get_args()). A frame still BINDING them (an
 				 * argument's TypeError) has no slots yet: its actuals are the
 				 * operand-stack values OP_CALL published. */
-				if( pFrame == (VmFrame *)pVm->pBindFrame && pVm->pBindArgs
+				if( pFrame == (VmFrame *)pVm->pBindFrame && (pVm->pBindArgs || pVm->apBindArgv)
 				 && VmBindingFrameArgs(&(*pVm),pFrame,pArg) ){
 					/* (listed from the binding) */
 				}else{

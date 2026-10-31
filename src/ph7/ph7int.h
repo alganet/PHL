@@ -5122,6 +5122,12 @@ struct ph7_vm
 	sxu32 nBindAt;             /* ...and the argument being checked: those before it are
 	                            * already moved into the frame's slots */
 	void *pBindFrame;
+	ph7_value **apBindArgv;    /* ...the same actuals as a pointer vector, for a frame bound
+	                            * from one (a generator's or a fiber's): read instead of
+	                            * pBindArgs, which is 0 then */
+	ph7_hashmap *pBindVariadic;/* ...and a variadic tail collected so far: the actuals at and
+	                            * past the variadic formal that nBindAt passed are in it, no
+	                            * longer on the stack (0 when they still are) */
 	sxu32 nArgSiteLine;        /* ONE-SHOT site for the next Throwable stamped: an argument
 	                            * refusal is raised inside the callee, on the refused
 	                            * parameter's declaration line and in the callee's file, even

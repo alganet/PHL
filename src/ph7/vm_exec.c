@@ -8685,6 +8685,8 @@ CalleeByName:
 		pVm->nBindArgs = (sxu32)(pTos - pArg);
 		pVm->nBindAt = 0;
 		pVm->pBindFrame = (void *)pFrame;
+		pVm->apBindArgv = 0;
+		pVm->pBindVariadic = 0;
 		if( pThis && ((pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) || bClosureThis) ){
 			/* Install the '$this' variable (a method call, or a bound plain closure — Increment 2). */
 			static const SyString sThis = { "this" , sizeof("this") - 1 };
@@ -9247,7 +9249,10 @@ CalleeByName:
 					nVariadicIdx = pObj->nIdx;
 					{
 						ph7_hashmap *pMap = (ph7_hashmap *)pObj->x.pOther;
+						/* (a trace taken while the tail is collected lists what it holds) */
+						pVm->pBindVariadic = pMap;
 						while( pArg < pTos ){
+							pVm->nBindAt = (sxu32)(pArg - pArgBase);
 							/* Per-element type check + weak coercion (shared helper,
 							 * also used by the named-argument path). The argument
 							 * number is the element's overall 1-based call position
@@ -9320,6 +9325,7 @@ CalleeByName:
 							PH7_MemObjRelease(pArg);
 							pArg++;
 						}
+						pVm->pBindVariadic = 0;
 					}
 					sArg.nIdx = nVariadicIdx; /* the saved index (see above; redundant since P1) */
 					sArg.pUserData = 0;
@@ -9646,6 +9652,7 @@ SkipFuncBody:
 		pVm->pBindFrame = 0;   /* (the binding is over, either way) */
 		pVm->pBindArgs = 0;
 		pVm->nBindArgs = 0;
+		pVm->pBindVariadic = 0;
 		if( pSelf ){
 			/* Push class name */
 			SySetPut(&pVm->aSelf,(const void *)&pSelf);

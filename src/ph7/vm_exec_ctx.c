@@ -4067,12 +4067,40 @@ PH7_PRIVATE sxi32 VmFiberSetupFrame(ph7_vm *pVm, ph7_exec_ctx *pExecCtx,
 {
 	VmFrame *pFrame = pExecCtx->pFrame;
 	int bMark = !bCallSiteInMsg && (pFrame->iFlags & VM_FRAME_NATIVE_CALLER) == 0;
+	/* A trace taken while the arguments bind lists them all, as OP_CALL's does (see
+	 * VmBindingFrameArgs). The vector is only copied from, so it holds every actual
+	 * throughout -- a variadic tail's included. Not for a call naming a parameter:
+	 * the vector is in the order written, not in php's. */
+	ph7_value *pSavedArgs = pVm->pBindArgs;
+	ph7_value **apSavedArgv = pVm->apBindArgv;
+	ph7_hashmap *pSavedVariadic = pVm->pBindVariadic;
+	sxu32 nSavedArgs = pVm->nBindArgs, nSavedAt = pVm->nBindAt;
+	void *pSavedFrame = pVm->pBindFrame;
+	int bNamed = 0, k;
 	sxi32 rc;
+	for( k = 0 ; aArgName && k < nArg ; ++k ){
+		if( aArgName[k].nByte > 0 ){
+			bNamed = 1;
+			break;
+		}
+	}
 	if( bMark ){
 		pFrame->iFlags |= VM_FRAME_NATIVE_CALLER;
 	}
+	pVm->pBindArgs = 0;
+	pVm->apBindArgv = (nArg > 0 && !bNamed) ? apArg : 0;
+	pVm->pBindVariadic = 0;
+	pVm->nBindArgs = (sxu32)nArg;
+	pVm->nBindAt = 0;
+	pVm->pBindFrame = pVm->apBindArgv ? (void *)pFrame : 0;
 	rc = VmFiberBindFrame(pVm,pExecCtx,pClosureThis,nArg,apArg,aArgName,
 		bStrict,pSelfHint,bCallSiteInMsg,bAliasByRef);
+	pVm->pBindArgs = pSavedArgs;
+	pVm->apBindArgv = apSavedArgv;
+	pVm->pBindVariadic = pSavedVariadic;
+	pVm->nBindArgs = nSavedArgs;
+	pVm->nBindAt = nSavedAt;
+	pVm->pBindFrame = pSavedFrame;
 	if( bMark ){
 		pFrame->iFlags &= ~VM_FRAME_NATIVE_CALLER;
 	}
