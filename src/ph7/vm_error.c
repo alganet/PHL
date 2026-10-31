@@ -8474,6 +8474,17 @@ Rethrow:
 				pObj->x.pOther = pThis;
 				MemObjSetType(pObj,MEMOBJ_OBJ);
 				pVm->nCurLine = nSavedLine;
+			}else if( pThis->iRef == 1 ){
+				/* A catch with no variable releases the exception as its first act
+				 * (ZEND_CATCH), so an exception nothing else holds is destructed
+				 * before the body runs. Its memory goes with the throw's own
+				 * reference later; the destructor is not run twice. */
+				sxu32 nSavedLine = pVm->nCurLine;
+				if( pCatch->nLine ){
+					pVm->nCurLine = pCatch->nLine;
+				}
+				PH7_ClassInstanceCallDestructor(pThis);
+				pVm->nCurLine = nSavedLine;
 			}
 			/* The release above may run a destructor, and one that THROWS leaves the
 			 * catch before its body: binding the variable is the catch's first act
