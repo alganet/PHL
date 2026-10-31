@@ -796,6 +796,7 @@ PH7_PRIVATE int PH7_builtin_fsync(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * set wherever a read here comes back with nothing and cleared by every seek.
  */
 static int IoPrivateUwrapEof(io_private *pDev,int *pAnswer);
+static int IoPrivateUwrapAtLatchedEof(io_private *pDev);
 static int StreamEofCommon(io_private *pDev,int bLive)
 {
 	int bEof;
@@ -1322,7 +1323,7 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 	 * limit is reached.
 	 */
 	for(;;){
-		if( pDev->bEof && IoPrivateDeviceEndsShort(pDev) ){
+		if( (pDev->bEof && IoPrivateDeviceEndsShort(pDev)) || IoPrivateUwrapAtLatchedEof(pDev) ){
 			/* The zip member already said it was spent: php's line reader does not
 			 * fill a buffer at end of file, and a read past the last byte of a
 			 * member with a bad CRC is a warning. */
@@ -7967,30 +7968,73 @@ static int UwrapIsSlotDevice(const ph7_io_stream *pStream)
 static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **apArg,
 	ph7_value *pResult);
 /*
- * Ask a userland wrapper whether it is at end of file — php's own
- * streamWrapper::stream_eof(), which PHL used to leave undispatched, inferring
- * the answer from a zero-length read instead. Returns 0 when the handle is not
- * a userland stream (nothing written to *pAnswer).
+ * A warning from inside a userland stream op, under the builtin that drove it --
+ * fread(), feof(), file_get_contents() -- the way php's php_error_docref names it.
+ */
+static void UwrapWarn(uwrap_handle *pH,const char *zFmt,...)
+{
+	va_list ap;
+	va_start(ap,zFmt);
+	PH7_VmThrowErrorAp(pH->pVm,pH->pVm->pCalleeName,PH7_CTX_WARNING,zFmt,ap);
+	va_end(ap);
+}
+/*
+ * php's end-of-file flag for a userland stream (bEof): the wrapper cannot raise it
+ * itself, so php asks streamWrapper::stream_eof() after EVERY read (UwrapRead),
+ * and feof() asks once more only while the flag is down -- its liveness check --
+ * and latches a yes. A seek lowers it. Returns 0 when the handle is not a
+ * userland stream (nothing written to *pAnswer).
+ *
+ * stream_get_meta_data() asks the same question: a userland stream has no meta
+ * data of its own for php to copy the flag from. The liveness check is stricter
+ * than the read op's: the answer must be a BOOL, and anything else is a warning
+ * and an end.
  */
 static int IoPrivateUwrapEof(io_private *pDev,int *pAnswer)
 {
 	uwrap_handle *pH;
+	ph7_class_method *pMeth;
 	ph7_value sRet;
 	if( pDev == 0 || pDev->pHandle == 0 || !IoPrivateIsUwrap(pDev->pStream) ){
 		return 0;
 	}
 	pH = (uwrap_handle *)pDev->pHandle;
-	PH7_MemObjInit(pH->pVm,&sRet);
-	if( UwrapCall(pH,"stream_eof",0,0,&sRet) != 0 ){
-		/* php's streamWrapper requires the method; a class without one keeps
-		 * the read-derived answer rather than being called into. */
-		PH7_MemObjRelease(&sRet);
+	if( pH->bEof || pH->pObj == 0 ){
 		*pAnswer = pH->bEof;
 		return 1;
 	}
-	*pAnswer = ph7_value_to_bool(&sRet) ? 1 : 0;
+	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_eof",sizeof("stream_eof")-1);
+	if( pMeth == 0 ){
+		UwrapWarn(pH,
+			"%z::stream_eof is not implemented! Assuming EOF",&pH->pObj->pClass->sDisp);
+		pH->bEof = 1;
+		*pAnswer = 1;
+		return 1;
+	}
+	PH7_MemObjInit(pH->pVm,&sRet);
+	if( UwrapCall(pH,"stream_eof",0,0,&sRet) != 0 ){
+		pH->bEof = 1;   /* it threw: php's "no" from a liveness check */
+	}else if( sRet.iFlags & MEMOBJ_BOOL ){
+		pH->bEof = ph7_value_to_bool(&sRet) ? 1 : 0;
+	}else{
+		char zGiven[64];
+		UwrapWarn(pH,
+			"%z::stream_eof value must be of type bool, %s given",&pH->pObj->pClass->sDisp,
+			VmValueGivenName(&sRet,zGiven,sizeof(zGiven)));
+		pH->bEof = 1;
+	}
 	PH7_MemObjRelease(&sRet);
+	*pAnswer = pH->bEof;
 	return 1;
+}
+/*
+ * Whether a userland stream's end-of-file flag is up: php's line reader stops
+ * there, with nothing buffered, rather than reading again.
+ */
+static int IoPrivateUwrapAtLatchedEof(io_private *pDev)
+{
+	return pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream)
+		&& ((uwrap_handle *)pDev->pHandle)->bEof;
 }
 /*
  * The wrapper INSTANCE serving an open userland stream (php's `wrapper_data`),
@@ -8050,8 +8094,14 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	const char *zData;
 	int nData = 0;
 	ph7_int64 n = 0;
-	if( pH == 0 || pH->bEof ){
-		return 0;
+	int rc;
+	/* php's read op calls stream_read() whatever the end flag says; the flag
+	 * only stops the LINE reader. A class without the method fails the read
+	 * silently -- php's "is not implemented" check sits behind the one for a
+	 * call that produced nothing, and never fires -- and so does a false
+	 * answer or a throw. */
+	if( pH == 0 || pH->pObj == 0 ){
+		return -1;
 	}
 	PH7_MemObjInit(pH->pVm,&sArg);
 	PH7_MemObjInit(pH->pVm,&sRet);
@@ -8059,11 +8109,12 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	{
 		ph7_value *apArg[1];
 		apArg[0] = &sArg;
-		if( UwrapCall(pH,"stream_read",1,apArg,&sRet) != 0 ){
-			PH7_MemObjRelease(&sArg);
-			PH7_MemObjRelease(&sRet);
-			return -1;
-		}
+		rc = UwrapCall(pH,"stream_read",1,apArg,&sRet);
+	}
+	if( rc != 0 || ((sRet.iFlags & MEMOBJ_BOOL) && !ph7_value_to_bool(&sRet)) ){
+		PH7_MemObjRelease(&sArg);
+		PH7_MemObjRelease(&sRet);
+		return -1;
 	}
 	zData = ph7_value_to_string(&sRet,&nData);
 	if( nData > 0 ){
@@ -8072,10 +8123,28 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 		}
 		SyMemcpy(zData,pBuffer,(sxu32)nData);
 		n = nData;
-	}else{
-		pH->bEof = 1;
 	}
 	PH7_MemObjRelease(&sArg);
+	PH7_MemObjRelease(&sRet);
+	/* The wrapper has no way to raise the end flag itself, so php asks after
+	 * every read: any truthy answer raises it, a missing method is a warning
+	 * and an end, and either failure fails the READ, bytes and all. */
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_eof",sizeof("stream_eof")-1) == 0 ){
+		UwrapWarn(pH,
+			"%z::stream_eof is not implemented! Assuming EOF",&pH->pObj->pClass->sDisp);
+		pH->bEof = 1;
+		return -1;
+	}
+	PH7_MemObjInit(pH->pVm,&sRet);
+	rc = UwrapCall(pH,"stream_eof",0,0,&sRet);
+	if( rc != 0 ){
+		PH7_MemObjRelease(&sRet);
+		pH->bEof = 1;
+		return -1;
+	}
+	if( ph7_value_to_bool(&sRet) ){
+		pH->bEof = 1;
+	}
 	PH7_MemObjRelease(&sRet);
 	return n;
 }
