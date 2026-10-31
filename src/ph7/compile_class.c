@@ -8947,6 +8947,18 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 				}
 			}
 			if( azMod[n] ){
+				if( TA_IS(pIn,"readonly") ){
+					/* php refuses the modifier as its parser REDUCES it (its action
+					 * asks zend_modifier_token_to_flag for a method), ahead of
+					 * whatever stands after it */
+					pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;   /* (a CompileError its parser throws) */
+					*pRc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,pIn->nLine,
+						"Cannot use the readonly modifier on a method");
+					if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
+						pGen->bFatalArmed = 1;
+					}
+					return 1;
+				}
 				pIn++;
 				if( TA_MWORD(pIn) ){
 					pIn++;
