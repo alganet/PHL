@@ -2555,6 +2555,10 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					const char *zName; sxu32 nName;
 					if( bLowerKw == 2 ){
 						zName = "mixed"; nName = sizeof("mixed")-1;
+					}else if( aAtoms[i].nType == SXU32_HIGH && aAtoms[i].sClass.nByte == 8
+					 && SyMemcmpNoCase(aAtoms[i].sClass.zString,"iterable",8) == 0 ){
+						/* php has already expanded the alias by then */
+						zName = "Traversable|array"; nName = sizeof("Traversable|array")-1;
 					}else if( bLowerKw ){
 						zName = "static"; nName = sizeof("static")-1;
 					}else if( aAtoms[i].nType == SXU32_HIGH ){
