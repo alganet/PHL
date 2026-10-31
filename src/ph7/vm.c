@@ -11817,9 +11817,23 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 		 * the caller's. Consume-once, so put back whatever a loader never reached. */
 		pSavedTrace = pVm->pNativeTraceName;
 		pVm->pNativeTraceName = PH7_VmReachingNativeName(pVm);
-		rc = PH7_VmCallUserFunctionWithMap(pVm,
-				(pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,
-				1,apArg,&sResult,0);
+		{
+			/* A constant expression that reached for a class (`const C = D::X`) has
+			 * no frame of its own in the loader's trace: php's loader is called from
+			 * the ACCESS that started the evaluation, at its line. */
+			VmFrame *pInner = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
+			sxu32 nSavedSite = pVm->nConstExprSite, nSavedLine = pVm->nCurLine;
+			if( pInner && pVm->nConstExprSite > 0
+			 && pVm->aConstExprSite[pVm->nConstExprSite - 1].pFrame == (void *)pInner ){
+				pVm->nCurLine = pVm->aConstExprSite[pVm->nConstExprSite - 1].nLine;
+				pVm->nConstExprSite--;
+			}
+			rc = PH7_VmCallUserFunctionWithMap(pVm,
+					(pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,
+					1,apArg,&sResult,0);
+			pVm->nConstExprSite = nSavedSite;
+			pVm->nCurLine = nSavedLine;
+		}
 		pVm->pNativeTraceName = pSavedTrace;
 		if( PH7_CALLBACK_UNWOUND(rc) ){
 			/* The loader threw or exited: php stops the chain there, so no later
