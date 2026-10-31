@@ -4193,7 +4193,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	/* Default assertion flags: zend.assertions defaults to -1 on the php CLI, so
 	 * assert() is compiled out (a no-op) unless -d zend.assertions=1 turns it on.
 	 * ASSERT_ACTIVE (PH7_ASSERT_DISABLE) stays independently enabled, matching php. */
-	pVm->iAssertFlags = PH7_ASSERT_ZEND_OFF;
+	pVm->iAssertFlags = PH7_ASSERT_ZEND_OFF|PH7_ASSERT_ZEND_GONE;
 	/* JSON return status */
 	pVm->json_rc = JSON_ERROR_NONE;
 	/* PRNG context */
@@ -8519,9 +8519,12 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 			sxi64 iZend = 0;
 			SyStrToInt64(zValue,nValue,(void *)&iZend,0);
 			if( iZend >= 1 ){
-				pVm->iAssertFlags &= ~PH7_ASSERT_ZEND_OFF;
-			}else{
+				pVm->iAssertFlags &= ~(PH7_ASSERT_ZEND_OFF|PH7_ASSERT_ZEND_GONE);
+			}else if( iZend == 0 ){
 				pVm->iAssertFlags |= PH7_ASSERT_ZEND_OFF;
+				pVm->iAssertFlags &= ~PH7_ASSERT_ZEND_GONE;
+			}else{
+				pVm->iAssertFlags |= PH7_ASSERT_ZEND_OFF|PH7_ASSERT_ZEND_GONE;
 			}
 		}else if( nName == sizeof("display_errors")-1
 		 && SyMemcmp(zName,"display_errors",nName) == 0 ){

@@ -4295,6 +4295,8 @@ struct ph7_match
 #define PH7_ASSERT_QUIET_EVAL 0x08  /* Not used */
 #define PH7_ASSERT_CALLBACK   0x10  /* Callback to call on failed assertions */
 #define PH7_ASSERT_ZEND_OFF   0x20  /* zend.assertions < 1: assert() compiled out (php CLI default -1) */
+#define PH7_ASSERT_ZEND_GONE  0x40  /* zend.assertions -1 itself: php's compiler emits no call at all,
+                                     * only the constant true (0 keeps the call and skips it) */
 /*
  * error_log() consumer function signature.
  * Refer to the [PH7_VM_CONFIG_ERR_LOG_HANDLER] configuration directive

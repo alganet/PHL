@@ -1427,6 +1427,7 @@ static int GenStateInFunction(ph7_gen_state *pGen)
                                   * what the program actually gets */
 #define SPECFN_FORMAT_ARG0  0x08 /* …and `sprintf` also needs php's format arithmetic
                                   * (implies SPECFN_LITERAL_ARG0) */
+#define SPECFN_ASSERT       0x10 /* only while zend.assertions is -1 (PH7_ASSERT_ZEND_GONE) */
 static const struct {
 	const char *zName;
 	int nMinArg;   /* inclusive */
@@ -1453,8 +1454,10 @@ static const struct {
 	{ "sprintf",          1, -1, SPECFN_LITERAL_ARG0|SPECFN_FORMAT_ARG0 },
 	/* php compiles assert() to its own opcode pair "independently of compiler
 	 * flags", in zend_compile_call BEFORE the special-func table is consulted —
-	 * so every arity counts and an unpacked argument does not exempt it. */
-	{ "assert",           0, -1, SPECFN_ANY_ARGS },
+	 * so every arity counts and an unpacked argument does not exempt it. Its
+	 * result is a temporary only when zend.assertions is -1 and the call is
+	 * compiled out to `true`; under 0 or 1 a real call stays (SPECFN_ASSERT). */
+	{ "assert",           0, -1, SPECFN_ANY_ARGS|SPECFN_ASSERT },
 };
 /*
  * TRUE when this call node is one php compiles to an opcode of its own, so a
@@ -1492,6 +1495,9 @@ static int GenStateCallIsSpecialized(ph7_gen_state *pGen,ph7_expr_node *pCall,Sy
 			}
 		}
 		if( (aSpecialFunc[i].iFlags & SPECFN_IN_FUNC) && !GenStateInFunction(pGen) ){
+			return 0;
+		}
+		if( (aSpecialFunc[i].iFlags & SPECFN_ASSERT) && (pGen->pVm->iAssertFlags & PH7_ASSERT_ZEND_GONE) == 0 ){
 			return 0;
 		}
 		/* `defined` and `sprintf` specialize only over a LITERAL first argument;
