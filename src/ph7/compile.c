@@ -1941,7 +1941,7 @@ static int GenStateLoadsEngineConstant(ph7_gen_state *pGen,VmInstr *pIn)
 	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)zName,nName);
 	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
 }
-static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
+static int GenStateFoldsFrom(ph7_gen_state *pGen,sxu32 nFirst,int bSpread)
 {
 	sxu32 n;
 	sxu32 nLen = PH7_VmInstrLength(pGen->pVm);
@@ -1949,6 +1949,9 @@ static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
 		VmInstr *pIn = PH7_VmGetInstr(pGen->pVm,n);
 		if( pIn == 0 ){
 			return 0;
+		}
+		if( bSpread && pIn->iOp == PH7_OP_FLAG_SPREAD ){
+			continue;   /* (an array literal's own `...` marker) */
 		}
 		switch( pIn->iOp ){
 		case PH7_OP_LOADC:
@@ -1980,6 +1983,20 @@ static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
 		}
 	}
 	return nLen > nFirst;
+}
+static int GenStateInstanceofFoldsLhs(ph7_gen_state *pGen,sxu32 nFirst)
+{
+	return GenStateFoldsFrom(pGen,nFirst,0);
+}
+/*
+ * Is everything compiled from instruction nFirst on a value php's compiler holds
+ * as a constant -- literals, engine constants, pure operators, nested array
+ * literals and their spreads? zend_try_ct_eval_array folds an array literal
+ * only then, and only then refuses a spread of a non-array at compile time.
+ */
+PH7_PRIVATE int PH7_GenRangeIsConstant(ph7_gen_state *pGen,sxu32 nFirst)
+{
+	return GenStateFoldsFrom(pGen,nFirst,1);
 }
 /*
  * The child flags a subscript/property NAME is compiled under: whatever the access itself
