@@ -128,6 +128,7 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		}
 		nStep--;
 	}
+StepHashmap:
 	if( pStep->iFlags & PH7_4EACH_STEP_HASHMAP ){
 		ph7_hashmap_node *pNode;
 		if( pStep->iFlags & PH7_4EACH_STEP_VARSRC ){
@@ -323,6 +324,69 @@ PH7_PRIVATE VmOpRc VmExecOpForeachStep(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		ph7_class_instance *pThis = pStep->xIter.pThis;
 		VmClassAttr *pVmAttr = 0; /* Stupid cc -06 warning */
 		SyHashEntry *pEntry;
+		if( pStep->iFlags & PH7_4EACH_STEP_VARSRC ){
+			ph7_value *pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pStep->nSrcSlot);
+			if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) && (ph7_class_instance *)pSrc->x.pOther == pThis ){
+				pSrc = 0;   /* the variable still holds the object being walked */
+			}else if( pSrc ){
+				/* As the hashmap step: believe the slot only while the name names it */
+				ph7_value *pVar = VmExtractMemObj(&(*pVm),&pInfo->sSrc,FALSE,FALSE);
+				if( pVar == 0 || pVar != pSrc ){
+					pStep->iFlags &= ~PH7_4EACH_STEP_VARSRC;
+					pSrc = 0;
+				}
+			}
+			if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) ){
+				/* The variable was given another object: its PROPERTIES are walked from
+				 * the first (an Iterator's too -- this is no longer the walk that asked
+				 * it), a lazy ghost initialized first as the start of a walk does. */
+				ph7_class_instance *pNewObj = (ph7_class_instance *)pSrc->x.pOther;
+				if( pNewObj == 0 ){
+					pStep->iFlags &= ~PH7_4EACH_STEP_VARSRC;
+				}else{
+					PH7_ClassInstanceIterClose(pThis,&pStep->sAttrIter);
+					pNewObj->iRef++;
+					PH7_ClassInstanceUnref(pThis);
+					pThis = pNewObj;
+					pStep->xIter.pThis = pThis;
+					if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+						rc = PH7_ClassInstanceLazyTouch(&(*pVm),0,pThis);
+						if( rc == PH7_ABORT || rc == PH7_EXCEPTION ){
+							VmForeachStepUnlink(pInfo,pStep);
+							SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+							PH7_ClassInstanceUnref(pThis);
+							PH7_DISPATCH_ITER_RC(rc,0)
+						}
+					}
+					PH7_ClassInstanceIterOpen(pThis,&pStep->sAttrIter);
+				}
+			}else if( pSrc && (pSrc->iFlags & MEMOBJ_HASHMAP) ){
+				/* An array: the walk moves onto it at its INTERNAL pointer, separated,
+				 * and goes on as the hashmap step it now is */
+				ph7_hashmap *pNewMap;
+				PH7_ClassInstanceIterClose(pThis,&pStep->sAttrIter);
+				PH7_HashmapCowSeparate(&(*pVm),pSrc);
+				pNewMap = (ph7_hashmap *)pSrc->x.pOther;
+				pNewMap->iRef++;
+				pStep->iFlags = (pStep->iFlags & ~PH7_4EACH_STEP_OBJECT) | PH7_4EACH_STEP_HASHMAP;
+				pStep->xIter.pMap = pNewMap;
+				PH7_HashmapRegisterForeachStep(pNewMap,pStep);
+				pStep->pCursor = pNewMap->bCurOff ? 0 : pNewMap->pCur;
+				PH7_ClassInstanceUnref(pThis);
+				goto StepHashmap;
+			}else if( pSrc ){
+				/* No longer an array or an object: php warns and leaves the loop */
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
+					"foreach() argument must be of type array|object, %s given",
+					VmArithValueName(pSrc));
+				pc = pInstr->iP2 - 1;
+				PH7_ClassInstanceIterClose(pThis,&pStep->sAttrIter);
+				VmForeachStepUnlink(pInfo,pStep);
+				SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+				PH7_ClassInstanceUnref(pThis);
+				VM_EXIT_BREAK;
+			}
+		}
 		/* Point to the next attribute (this loop's own cursor) */
 		while((pEntry = PH7_ClassInstanceIterNext(&pStep->sAttrIter)) != 0 ){
 			pVmAttr = (VmClassAttr *)pEntry->pUserData;
@@ -868,6 +932,13 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						pStep->xIter.pThis = pThis;
 						pThis->iRef++;
 						PH7_ClassInstanceIterOpen(pThis,&pStep->sAttrIter);
+						if( (pStep->iFlags & PH7_4EACH_STEP_VARSRC) && pTos->nIdx != SXU32_HIGH ){
+							/* By reference, php walks the VARIABLE here too (the hashmap
+							 * step's rule): remember its slot */
+							pStep->nSrcSlot = pTos->nIdx;
+						}else{
+							pStep->iFlags &= ~PH7_4EACH_STEP_VARSRC;
+						}
 					}
 				}
 			}
