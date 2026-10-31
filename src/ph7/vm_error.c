@@ -6973,12 +6973,21 @@ static sxi32 VmReportUncaughtToString(ph7_vm *pVm,ph7_class_instance *pThis,ph7_
 PH7_PRIVATE void VmCoalesceDisarm(ph7_vm *pVm)
 {
 	if( pVm->bCoalesceArmed ){
-		if( pVm->pCoalesceObj ){
-			PH7_ClassInstanceUnref(pVm->pCoalesceObj);
-		}
+		/* Detach first, release after: dropping the object or the KEY can run a
+		 * destructor (`$o[new D] ??= v`), and one that throws reaches this very
+		 * function again from the throw path -- which, with the slot still armed,
+		 * released both a second time. */
+		ph7_class_instance *pObj = pVm->pCoalesceObj;
+		ph7_value sKey;
+		PH7_MemObjInit(pVm,&sKey);
+		PH7_MemObjStore(&pVm->sCoalesceKey,&sKey);
 		PH7_MemObjRelease(&pVm->sCoalesceKey);
 		pVm->pCoalesceObj = 0;
 		pVm->bCoalesceArmed = 0;
+		if( pObj ){
+			PH7_ClassInstanceUnref(pObj);
+		}
+		PH7_MemObjRelease(&sKey);
 	}
 }
 /*
