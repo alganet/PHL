@@ -1516,12 +1516,12 @@ static sxi32 GenStateScreenTypeName(
 			}
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"Type declaration '%.*s' must be unqualified",(int)i,zLower);
-			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_SYNTAX;
+			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_CORRUPT; /* (reported) */
 		}
 		if( GenStateIsRelativeClassWord(pLastSeg) ){
 			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 				"'\\%z' is an invalid class name",pLastSeg);
-			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_SYNTAX;
+			return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_CORRUPT; /* (reported) */
 		}
 	}
 	if( GenStateIsBuiltinTypeWord(pLastSeg) || GenStateIsRelativeClassWord(pLastSeg)
@@ -1529,7 +1529,7 @@ static sxi32 GenStateScreenTypeName(
 	 || (pLastSeg->nByte == 8 && SyStrnicmp(pLastSeg->zString,"callable",8) == 0) ){
 		rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 			"Cannot use \"%z\" as a type name as it is reserved",pResolved);
-		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_SYNTAX;
+		return ( rc == SXERR_ABORT ) ? SXERR_ABORT : SXERR_CORRUPT; /* (reported) */
 	}
 	return SXRET_OK;
 }
