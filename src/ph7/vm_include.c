@@ -726,6 +726,8 @@ static sxi32 VmExecIncludedFile(
 	ph7_vm *pVm;
 	int isNew;
 	int bFellBack;
+	SyString sIncTop;
+	int bIncTopHid = 0;
 	/* Initialize fields */
 	pVm = pCtx->pVm;
 	SyBlobInit(&sContents,&pVm->sAllocator);
@@ -828,14 +830,32 @@ static sxi32 VmExecIncludedFile(
 		return SXERR_IO;
 	}
 	rc = SXRET_OK; /* Stupid cc warning */
+	/* The stream is the engine's before the file is anything's: what a userland
+	 * wrapper is asked between the open and the compile -- its read-buffer option,
+	 * its stat, its reads -- reports from the INCLUDING file, as php's does. The
+	 * path the open pushed is set aside meanwhile. */
+	if( SySetUsed(&pVm->aFiles) > 0 ){
+		sIncTop = *(SyString *)SySetPeek(&pVm->aFiles);
+		(void)SySetPop(&pVm->aFiles);
+		bIncTopHid = 1;
+	}
 	if( IncludeOnce && !isNew ){
 		/* Already included. php resolves the path and stops there, opening
 		 * nothing, so the open made to find that out takes no resource number. */
+		PH7_StreamForZend(pHandle,pStream);
+		if( bIncTopHid ){
+			SySetPut(&pVm->aFiles,(const void *)&sIncTop);
+			bIncTopHid = 0;
+		}
 		PH7_VmResourceUnopened(pVm,pHandle);
 		rc = SXERR_EXISTS;
 	}else{
 		/* Read the whole file contents */
-		rc = PH7_StreamReadWholeFile(pHandle,pStream,&sContents);
+		rc = PH7_StreamReadForInclude(pHandle,pStream,&sContents);
+		if( bIncTopHid ){
+			SySetPut(&pVm->aFiles,(const void *)&sIncTop);
+			bIncTopHid = 0;
+		}
 		/* php closes the file once it is compiled, so nothing the script then
 		 * does finds it still open: an archive a phar:// include came from is
 		 * not in use while the included code runs. */

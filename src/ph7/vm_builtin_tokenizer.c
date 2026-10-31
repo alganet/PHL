@@ -1806,7 +1806,7 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_OK;
 	}
 	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
-	PH7_StreamReadWholeFile(pHandle,pStream,&sSrc);
+	PH7_StreamReadForInclude(pHandle,pStream,&sSrc);
 	PH7_StreamCloseHandle(pStream,pHandle);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 	{
@@ -2003,7 +2003,7 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 		return PH7_OK;
 	}
 	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
-	PH7_StreamReadWholeFile(pHandle,pStream,&sSrc);
+	PH7_StreamReadForInclude(pHandle,pStream,&sSrc);
 	PH7_StreamCloseHandle(pStream,pHandle);
 	if( nArg > 1 && ph7_value_to_bool(apArg[1]) ){
 		SyBlob sOut;

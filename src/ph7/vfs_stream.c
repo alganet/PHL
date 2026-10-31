@@ -11040,17 +11040,18 @@ PH7_PRIVATE void PH7_StreamCloseExported(io_private *pDev)
  * -1, or -2 when the handle is not a userland stream -- php never falls back to
  * its own handling for one, so the read buffer stays whatever the wrapper says.
  */
-static int UwrapSetOption(io_private *pDev,int iOption,ph7_int64 iArg1,ph7_int64 iArg2,int bArg2Null)
+static int UwrapSetOptionOn(const ph7_io_stream *pStream,void *pHandle,int iOption,
+	ph7_int64 iArg1,ph7_int64 iArg2,int bArg2Null)
 {
 	uwrap_handle *pH;
 	ph7_value aArg[3];
 	ph7_value *apArg[3];
 	ph7_value sRet;
 	int i,rc;
-	if( pDev->pHandle == 0 || !IoPrivateIsUwrap(pDev->pStream) ){
+	if( pHandle == 0 || !IoPrivateIsUwrap(pStream) ){
 		return -2;
 	}
-	pH = (uwrap_handle *)pDev->pHandle;
+	pH = (uwrap_handle *)pHandle;
 	if( pH->pObj == 0 ){
 		return -1;
 	}
@@ -11078,19 +11079,74 @@ static int UwrapSetOption(io_private *pDev,int iOption,ph7_int64 iArg1,ph7_int64
 	PH7_MemObjRelease(&sRet);
 	return rc == 0 ? 0 : -1;
 }
+static int UwrapSetOption(io_private *pDev,int iOption,ph7_int64 iArg1,ph7_int64 iArg2,int bArg2Null)
+{
+	return UwrapSetOptionOn(pDev->pStream,pDev->pHandle,iOption,iArg1,iArg2,bArg2Null);
+}
+#ifdef __WINNT__
+#define PHL_C_BUFSIZ 512   /* the C library's BUFSIZ, which php hands along */
+#else
+#define PHL_C_BUFSIZ 8192
+#endif
 /*
  * php's read/write buffer setters: a size of 0 asks for no buffering with the C
  * library's BUFSIZ beside it, anything else for a full buffer of that size.
  */
 static int UwrapSetBufferOption(io_private *pDev,int iOption,ph7_int64 nSize)
 {
-#ifdef __WINNT__
-	const ph7_int64 nBufSiz = 512;
-#else
-	const ph7_int64 nBufSiz = 8192;
-#endif
-	return nSize == 0 ? UwrapSetOption(pDev,iOption,0/*NONE*/,nBufSiz,0)
+	return nSize == 0 ? UwrapSetOption(pDev,iOption,0/*NONE*/,PHL_C_BUFSIZ,0)
 		: UwrapSetOption(pDev,iOption,2/*FULL*/,nSize,0);
+}
+/*
+ * Read what an include -- or parse_ini_file(), highlight_file(),
+ * php_strip_whitespace(), which open the same way -- is about to compile.
+ *
+ * php hands the opened stream to the engine (php_stream_open_for_zend_ex), and a
+ * userland wrapper sees all of it: the read buffer is switched off first
+ * (stream_set_option(2, 0, BUFSIZ)), the engine asks the stream's size
+ * (stream_stat()), and with a size it reads exactly that much -- a stat that says 5
+ * compiles the first five bytes, whatever follows -- and without one it reads until
+ * a read answers nothing. Either method missing is php's `is not implemented!`
+ * warning, under the construct's name. Every other stream is read whole.
+ */
+PH7_PRIVATE void PH7_StreamForZend(void *pHandle,const ph7_io_stream *pStream)
+{
+	if( pHandle != 0 && IoPrivateIsUwrap(pStream) ){
+		/* php_stream_open_for_zend_ex(): "Disable buffering to avoid double
+		 * buffering between PHP and Zend streams" -- done to every stream it
+		 * opens, the one a repeated include_once closes unread included. */
+		(void)UwrapSetOptionOn(pStream,pHandle,2/*READ_BUFFER*/,0/*NONE*/,PHL_C_BUFSIZ,0);
+	}
+}
+PH7_PRIVATE sxi32 PH7_StreamReadForInclude(void *pHandle,const ph7_io_stream *pStream,SyBlob *pOut)
+{
+	ph7_int64 aVal[13];
+	ph7_int64 nSize = 0;
+	ph7_int64 nRead = 0;
+	char zBuf[8192];
+	if( !IoPrivateIsUwrap(pStream) || pHandle == 0 ){
+		return PH7_StreamReadWholeFile(pHandle,pStream,pOut);
+	}
+	PH7_StreamForZend(pHandle,pStream);
+	if( UwrapStreamStat(pStream,pHandle,aVal) == 0 && aVal[7] > 0 ){
+		nSize = aVal[7];
+	}
+	for(;;){
+		if( nSize > 0 && (ph7_int64)SyBlobLength(pOut) >= nSize ){
+			break;
+		}
+		nRead = pStream->xRead(pHandle,zBuf,sizeof(zBuf));
+		if( nRead < 1 ){
+			break;
+		}
+		if( nSize > 0 && nRead > nSize - (ph7_int64)SyBlobLength(pOut) ){
+			nRead = nSize - (ph7_int64)SyBlobLength(pOut);
+		}
+		if( SyBlobAppend(pOut,zBuf,(sxu32)nRead) != SXRET_OK ){
+			break;
+		}
+	}
+	return (SyBlobLength(pOut) > 0 || nRead == 0) ? SXRET_OK : -1;
 }
 PH7_PRIVATE int PH7_builtin_stream_set_blocking(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -12497,7 +12553,7 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	SyBlobInit(&sContents,&pCtx->pVm->sAllocator);
 	/* Read the whole file */
-	PH7_StreamReadWholeFile(pHandle,pStream,&sContents);
+	PH7_StreamReadForInclude(pHandle,pStream,&sContents);
 	if( SyBlobLength(&sContents) < 1 ){
 		/* Empty buffer,return FALSE */
 		ph7_result_bool(pCtx,0);
