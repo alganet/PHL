@@ -1971,6 +1971,21 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * nothing, and php says nothing for either. */
 							VmErrorFormat(&(*pVm),PH7_CTX_WARNING,"Undefined property: %z::$%z",
 								&pClass->sDisp,&sName);
+							{
+								/* The warning ran the user's error handler, which may have
+								 * unset the name again and freed this record. php's slot
+								 * survives that (it only goes back to undefined), so the
+								 * write still lands: ask the table again, and make the
+								 * property once more if it is gone. */
+								SyHashEntry *pAgain = SyHashGet(&pThis->hAttr,
+									(const void *)sName.zString,sName.nByte);
+								if( pAgain ){
+									pObjAttr = (VmClassAttr *)pAgain->pUserData;
+								}else{
+									pObjAttr = 0;
+									PH7_VmCreateDynamicAttr(&(*pVm),pThis,sName.zString,sName.nByte,&pObjAttr);
+								}
+							}
 						}
 					}
 				}
