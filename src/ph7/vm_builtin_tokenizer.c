@@ -1765,6 +1765,7 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 	void *pHandle;
 	SyBlob sSrc,sOut;
 	tok_state ts;
+	int iCapture;
 	int nLen = 0;
 	if( nArg < 1 ){
 		return PH7_VmThrowException(pCtx,"ArgumentCountError",
@@ -1796,19 +1797,25 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 			return PH7_OK;
 		}
 	}
-	/* The include opener: the include_path, and allow_url_include. */
+	/* The include opener: the include_path, and allow_url_include. php's own
+	 * output buffer is already started (iCapture): what the open and the read
+	 * print -- a userland wrapper's echo, its warnings -- leads the answer. */
+	iCapture = PH7_VmObCaptureBegin(pCtx->pVm);
 	pCtx->pVm->bOpenForInclude = 1;
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,TRUE,0,FALSE,0,
 		ph7_function_name(pCtx));
 	if( pHandle == 0 ){
 		VfsThrowOpenWarning(pCtx,zFile);
+		PH7_VmObCaptureEnd(pCtx->pVm,iCapture,0);
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
 	}
 	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
 	PH7_StreamReadForInclude(pHandle,pStream,&sSrc);
-	PH7_StreamCloseHandle(pStream,pHandle);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	PH7_VmObCaptureEnd(pCtx->pVm,iCapture,&sOut);
+	/* ...and the file is closed after the answer is taken */
+	PH7_StreamCloseHandle(pStream,pHandle);
 	{
 		const unsigned char *zIn = (const unsigned char *)SyBlobData(&sSrc);
 		sxu32 nIn = SyBlobLength(&sSrc);
@@ -1960,6 +1967,7 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	int nLen = 0,nAsked = 0;
 	void *pHandle = 0;
 	SyBlob sSrc;
+	int bReturn,iCapture;
 	int rc;
 	if( nArg < 1 ){
 		return PH7_VmThrowException(pCtx,"ArgumentCountError",
@@ -1977,6 +1985,12 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 		return PH7_OK;
 	}
 	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
+	/* Asked to RETURN it, php starts its own output buffer before the file is
+	 * opened: a userland wrapper's echo, the warnings of the open and the read and
+	 * of the close all land in the answer -- or reach the output in order, when
+	 * the open fails and the buffer is flushed. */
+	bReturn = nArg > 1 && ph7_value_to_bool(apArg[1]);
+	iCapture = bReturn ? PH7_VmObCaptureBegin(pCtx->pVm) : -1;
 	if( pStream != 0 ){
 		const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
 		if( pStream == pCtx->pVm->pDefStream && pVfs && pVfs->xIsdir
@@ -1999,22 +2013,29 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( pHandle == 0 ){
 		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Failed opening '%.*s' for highlighting",
 			ph7_function_name(pCtx),nAsked,zAsked);
+		PH7_VmObCaptureEnd(pCtx->pVm,iCapture,0);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	SyBlobInit(&sSrc,&pCtx->pVm->sAllocator);
 	PH7_StreamReadForInclude(pHandle,pStream,&sSrc);
-	PH7_StreamCloseHandle(pStream,pHandle);
-	if( nArg > 1 && ph7_value_to_bool(apArg[1]) ){
+	/* php closes the file only once the highlighted text is out, so what the
+	 * close prints follows it -- inside the answer, when one is returned. */
+	if( bReturn ){
 		SyBlob sOut;
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		PH7_VmObCaptureEnd(pCtx->pVm,iCapture,&sOut);
 		rc = PH7_HighlightFileText(pCtx,(const unsigned char *)SyBlobData(&sSrc),SyBlobLength(&sSrc),TRUE,&sOut);
+		iCapture = PH7_VmObCaptureBegin(pCtx->pVm);
+		PH7_StreamCloseHandle(pStream,pHandle);
+		PH7_VmObCaptureEnd(pCtx->pVm,iCapture,&sOut);
 		if( rc ){
 			ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 		}
 		SyBlobRelease(&sOut);
 	}else{
 		rc = PH7_HighlightFileOut(pCtx,(const unsigned char *)SyBlobData(&sSrc),SyBlobLength(&sSrc),TRUE);
+		PH7_StreamCloseHandle(pStream,pHandle);
 		if( rc ){
 			ph7_result_bool(pCtx,1);
 		}

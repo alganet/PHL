@@ -997,6 +997,55 @@ static int VmObStartupHandler(ph7_vm *pVm)
 	}
 	return 1;
 }
+/*
+ * php_output_start_default() / php_output_end() / php_output_discard() for a C
+ * builtin that renders its answer through the output layer: php_strip_whitespace()
+ * and highlight_file($f, true) start php's default buffer BEFORE they open the file,
+ * so whatever runs meanwhile -- a userland wrapper's own echo, the warnings of its
+ * open and read -- lands in their answer. Begin answers the level to hand back to
+ * End, or -1. End with a blob TAKES the contents and drops the buffer (php's
+ * get_contents + discard); with none it flushes them to the level below (php's
+ * output_end, the failure path).
+ */
+PH7_PRIVATE int PH7_VmObCaptureBegin(ph7_vm *pVm)
+{
+	VmObEntry sOb;
+	ph7_output_consumer *pCons = &pVm->sVmConsumer;
+	SyZero(&sOb,sizeof(sOb));
+	PH7_MemObjInit(pVm,&sOb.sCallback);
+	SyBlobInit(&sOb.sOB,&pVm->sAllocator);
+	sOb.iFlags = PH7_OB_STDFLAGS;
+	sOb.nChunk = 0;
+	sOb.nSize = VmObInitSize(&sOb);
+	if( SySetPut(&pVm->aOB,(const void *)&sOb) != SXRET_OK ){
+		PH7_MemObjRelease(&sOb.sCallback);
+		return -1;
+	}
+	if( pCons->xConsumer != VmObConsumer ){
+		pCons->xDef = pCons->xConsumer;
+		pCons->pDefData = pCons->pUserData;
+		pCons->xConsumer = VmObConsumer;
+		pCons->pUserData = pVm;
+	}
+	return (int)SySetUsed(&pVm->aOB) - 1;
+}
+PH7_PRIVATE void PH7_VmObCaptureEnd(ph7_vm *pVm,int iLevel,SyBlob *pTake)
+{
+	ph7_class_instance *pExc = 0;
+	sxu32 nUsed = SySetUsed(&pVm->aOB);
+	if( iLevel < 0 || nUsed != (sxu32)iLevel + 1 ){
+		/* Not ours on top any more (the code that ran started or ended a buffer
+		 * of its own and left it): leave the stack to its owner. */
+		return;
+	}
+	if( pTake ){
+		VmObEntry *pEntry = (VmObEntry *)SySetAt(&pVm->aOB,nUsed - 1);
+		SyBlobAppend(pTake,SyBlobData(&pEntry->sOB),SyBlobLength(&pEntry->sOB));
+	}else{
+		(void)VmObPerform(pVm,nUsed - 1,PH7_OB_FINAL,0,&pExc);
+	}
+	VmObPop(pVm);
+}
 PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm)
 {
 	VmObEntry sOb;
