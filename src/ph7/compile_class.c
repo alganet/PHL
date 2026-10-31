@@ -10249,6 +10249,9 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					 * touches no stack (iP1 == -2). The check itself is the same routine
 					 * the instantiation runs, so the two can never disagree. */
 					PH7_VmEmitInstr(pGen->pVm,PH7_OP_NEW,-2,0,(void *)pAnonClass,0);
+					if( PH7_VmPeekInstr(pGen->pVm) ){
+						PH7_VmPeekInstr(pGen->pVm)->nLine = nLine;   /* (the expression's first line) */
+					}
 				}
 			}
 		}
@@ -10451,6 +10454,14 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	 * spread flag the effective-argument-map builder keys on. */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_NEW,nArg,hasSpread ? 1 : 0,
 		GenStateAttachStrictFlag(pGen,p3),0);
+	{
+		/* ...on the line the expression BEGINS, as php's NEW (its line is its
+		 * class declaration's), not where the argument list or the body closed */
+		VmInstr *pNew = PH7_VmPeekInstr(pGen->pVm);
+		if( pNew ){
+			pNew->nLine = nLine;
+		}
+	}
 	}
 	return SXRET_OK;
 }

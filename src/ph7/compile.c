@@ -3290,6 +3290,10 @@ static sxi32 GenStateEmitExprCode(
 						nNewClassInstr = PH7_VmInstrLength(pGen->pVm);
 						if( nCallArg > 0 ){
 							PH7_VmEmitInstr(pGen->pVm,PH7_OP_NEW,-1,0,0,0);
+							if( PH7_VmPeekInstr(pGen->pVm) && pNode->pStart ){
+								/* (php's NEW stands on the expression's first line) */
+								PH7_VmPeekInstr(pGen->pVm)->nLine = pNode->pStart->nLine;
+							}
 						}
 					}else if( nCallArg > 0 && !bTwoSlot && !bNodeFcc ){
 						/* This screen is where a `Call to undefined function` is
