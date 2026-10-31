@@ -921,6 +921,12 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 		return PH7_VmFatalHalt(&(*pVm));
 	}
 	nMsg = (sxu32)SyStrlen(zMessage);
+	if( pVm->pConstCycleAttr && pVm->nConstEvalDepth > 0 && iErr != PH7_CTX_ERR ){
+		/* A constant expression that met a self-referencing constant goes on with
+		 * a null where php has already thrown (VmConstCycleThrow raises it at the
+		 * outermost evaluation): what the rest of it would say never happened. */
+		return SXRET_OK;
+	}
 	if( pVm->nSpeculative > 0 ){
 		/* Speculative evaluation (PH7_VmEvalConstExpr): the value is being LOOKED at,
 		 * not produced, so this diagnostic never happened. Count it -- the caller reads
@@ -1304,6 +1310,9 @@ static sxi32 VmThrowErrorAp(
 		/* See PH7_VmThrowError: nothing a speculative evaluation raises is observable. */
 		pVm->nSpecDiag++;
 		return SXRET_OK;
+	}
+	if( pVm->pConstCycleAttr && pVm->nConstEvalDepth > 0 && iErr != PH7_CTX_ERR ){
+		return SXRET_OK;   /* (see PH7_VmThrowError) */
 	}
 	if( VmMemLimitMessage(&(*pVm),zMemMsg,sizeof(zMemMsg)) ){
 		PH7_VmFatalError(&(*pVm),"%s",zMemMsg);
