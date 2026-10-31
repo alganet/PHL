@@ -56,6 +56,7 @@ static int IoPrivateUwrapNoSeek(io_private *pDev);
 static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 *aVal);
 static void UwrapLatchEof(io_private *pDev);
 static int UwrapLockOp(void *pHandle,int iOp);
+static sxi32 UwrapConstruct(ph7_vm *pVm,ph7_class_instance *pObj);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -8826,6 +8827,16 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 			}
 		}
 	}
+	{
+		/* the constructor, before anything is asked of the instance */
+		sxi32 rcCtor = UwrapConstruct(pVm,pH->pObj);
+		if( rcCtor != 0 ){
+			pVm->rcUwrapUnwound = rcCtor;
+			PH7_ClassInstanceUnref(pH->pObj);
+			SyMemBackendFree(&pVm->sAllocator,pH);
+			return -1;
+		}
+	}
 	/* php hands stream_open the FULL url, scheme included */
 	PH7_MemObjInit(pVm,&sPath);
 	PH7_MemObjInit(pVm,&sMode);
@@ -8901,8 +8912,36 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	return PH7_OK;
 }
 /*
+ * php's user_stream_create_object() runs the class's constructor, with no
+ * arguments, on every instance it makes -- once `$context` is set, so the
+ * constructor sees it, and whatever its visibility. A constructor that throws (a
+ * required parameter is the ArgumentCountError) leaves no instance: the operation
+ * it was made for does not happen, and the exception is the only answer. Answers
+ * 0, or the unwound status.
+ */
+static sxi32 UwrapConstruct(ph7_vm *pVm,ph7_class_instance *pObj)
+{
+	ph7_class_method *pCtor = PH7_ClassExtractMethod(pObj->pClass,"__construct",sizeof("__construct")-1);
+	ph7_value sRet;
+	sxi32 rc;
+	if( pCtor == 0 ){
+		return 0;
+	}
+	PH7_MemObjInit(pVm,&sRet);
+	/* php calls it as a KNOWN method of the instance, past any visibility: a
+	 * private constructor runs too (bClosureScreened is the engine's consume-once
+	 * "this dispatch is already screened"). */
+	pVm->bClosureScreened = 1;
+	rc = UwrapInvoke(pVm,pObj,pCtor,&sRet,0,0,0);
+	pVm->bClosureScreened = 0;
+	PH7_MemObjRelease(&sRet);
+	return PH7_CALLBACK_UNWOUND(rc) ? rc : 0;
+}
+/*
  * Instantiate the wrapper class of a userland slot and set php's `$context` on it,
- * the way every dispatch of the protocol does. Answers 0 when the class is gone.
+ * the way every dispatch of the protocol does, and run its constructor. Answers 0
+ * when the class is gone or its constructor threw (pVm->rcUwrapUnwound then
+ * says so).
  */
 static ph7_class_instance * UwrapNewInstance(ph7_vm *pVm,uwrap_slot *pSlot,void *pStreamCtx)
 {
@@ -8926,6 +8965,14 @@ static ph7_class_instance * UwrapNewInstance(ph7_vm *pVm,uwrap_slot *pSlot,void 
 			ph7_value_resource(pCtxSlot,pStreamCtx);
 		}else{
 			ph7_value_null(pCtxSlot);
+		}
+	}
+	{
+		sxi32 rc = UwrapConstruct(pVm,pObj);
+		if( rc != 0 ){
+			pVm->rcUwrapUnwound = rc;
+			PH7_ClassInstanceUnref(pObj);
+			return 0;
 		}
 	}
 	return pObj;
