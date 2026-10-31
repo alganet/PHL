@@ -1932,7 +1932,12 @@ PH7_PRIVATE const char * PH7_VmScopeKeywordRefusal(ph7_vm *pVm,const char *zCls,
 	}else{
 		return 0;
 	}
-	if( bClassName ){
+	if( bClassName == 2 ){
+		/* `X::class` inside a constant expression: zend_ast_evaluate's CLASS_NAME
+		 * asks for a scope before it looks at the word, and names `self` for
+		 * every one of the three */
+		SyBufferFormat(zBuf,nBuf,"Cannot use \"self\" when no class scope is active");
+	}else if( bClassName ){
 		SyBufferFormat(zBuf,nBuf,"Cannot use \"%s\" in the global scope",zKw);
 	}else{
 		SyBufferFormat(zBuf,nBuf,"Cannot access \"%s\" when no class scope is active",zKw);

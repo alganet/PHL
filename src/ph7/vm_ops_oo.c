@@ -3061,9 +3061,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							&& SyBlobLength(&pTos->sBlob) == sizeof("class")-1
 							&& SyStrnicmp((const char *)SyBlobData(&pTos->sBlob),"class",
 								sizeof("class")-1) == 0);
+						/* (a constant expression's `self::class` is php's const-expr
+						 * evaluation, which words it as zend_fetch_class does) */
 						zKwWhy = PH7_VmScopeKeywordRefusal(&(*pVm),
 							(const char *)SyBlobData(&pNos->sBlob),SyBlobLength(&pNos->sBlob),
-							bClassName,zKwBuf,(int)sizeof(zKwBuf));
+							bClassName && pInstr->bRefSrc == 6 ? 2 : bClassName,zKwBuf,(int)sizeof(zKwBuf));
 					}
 					if( zKwWhy ){
 						SyBlobAppend(&sErrM,zKwWhy,(sxu32)SyStrlen(zKwWhy));
