@@ -8157,6 +8157,7 @@ struct uwrap_handle
 	int bInclude;             /* opened by include/require: its methods run at that line */
 	int bWritten;             /* a write took bytes since the last flush (php's WAS_WRITTEN) */
 	int bNoSeek;              /* the class has no stream_seek(): php's NO_SEEK, for good */
+	sxu32 nWriteChunk;        /* the stream's chunk size: php writes a userland stream in pieces of it */
 	ph7_int64 iTold;          /* what stream_tell() answered after the last seek */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
@@ -8457,33 +8458,71 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	PH7_MemObjRelease(&sRet);
 	return n;
 }
-static ph7_int64 UwrapWrite(void *pHandle,const void *pBuf,ph7_int64 nWrite)
+/*
+ * php's write op for a userland stream: one stream_write($data). A false answer, a
+ * throw or a class without the method (php's `is not implemented!` warning) fails
+ * the write; anything else is taken as an int (true is 1, "2" is 2, "abc" is 0), and
+ * an answer past what was handed over is php's `wrote N bytes more data than
+ * requested` warning and the length itself.
+ */
+static ph7_int64 UwrapWriteOnce(uwrap_handle *pH,const char *zBuf,ph7_int64 nWrite)
 {
-	uwrap_handle *pH = (uwrap_handle *)pHandle;
 	ph7_value sArg,sRet;
+	ph7_value *apArg[1];
 	ph7_int64 n;
-	if( pH == 0 ){
+	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_write",sizeof("stream_write")-1) == 0 ){
+		UwrapWarn(pH,"%z::stream_write is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
 	PH7_MemObjInit(pH->pVm,&sArg);
 	PH7_MemObjInit(pH->pVm,&sRet);
-	ph7_value_string(&sArg,(const char *)pBuf,(int)nWrite);
-	{
-		ph7_value *apArg[1];
-		apArg[0] = &sArg;
-		if( UwrapCall(pH,"stream_write",1,apArg,&sRet) != 0 ){
-			PH7_MemObjRelease(&sArg);
-			PH7_MemObjRelease(&sRet);
-			return -1;
+	ph7_value_string(&sArg,zBuf,(int)nWrite);
+	apArg[0] = &sArg;
+	if( UwrapCall(pH,"stream_write",1,apArg,&sRet) != 0
+	 || ((sRet.iFlags & MEMOBJ_BOOL) && !ph7_value_to_bool(&sRet)) ){
+		n = -1;
+	}else{
+		n = ph7_value_to_int64(&sRet);
+		if( n > nWrite ){
+			UwrapWarn(pH,"%z::stream_write wrote %qd bytes more data than requested (%qd written, %qd max)",
+				&pH->pObj->pClass->sDisp,n - nWrite,n,nWrite);
+			n = nWrite;
 		}
-	}
-	n = ph7_value_to_int64(&sRet);
-	if( n > 0 ){
-		pH->bWritten = 1;
 	}
 	PH7_MemObjRelease(&sArg);
 	PH7_MemObjRelease(&sRet);
 	return n;
+}
+/*
+ * php writes a userland stream in pieces of the stream's chunk size, and goes on
+ * while each piece is taken at least in part: a wrapper that answers 1 is asked
+ * again for the rest. The first answer of 0 or less ends it -- the bytes written
+ * so far, or that answer when there were none.
+ */
+static ph7_int64 UwrapWrite(void *pHandle,const void *pBuf,ph7_int64 nWrite)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	const char *zBuf = (const char *)pBuf;
+	ph7_int64 nDone = 0;
+	if( pH == 0 || pH->pObj == 0 ){
+		return -1;
+	}
+	while( nWrite > 0 ){
+		ph7_int64 nPiece = nWrite;
+		ph7_int64 n;
+		if( pH->nWriteChunk > 0 && nPiece > (ph7_int64)pH->nWriteChunk ){
+			nPiece = (ph7_int64)pH->nWriteChunk;
+		}
+		n = UwrapWriteOnce(pH,zBuf,nPiece);
+		if( n <= 0 ){
+			return nDone > 0 ? nDone : (n < 0 ? -1 : 0);
+		}
+		pH->bWritten = 1;
+		zBuf += n;
+		nWrite -= n;
+		nDone += n;
+	}
+	return nDone;
 }
 /*
  * fflush(): the wrapper's stream_flush(), whose truth is the answer -- a wrapper
@@ -8720,6 +8759,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
 	pH->iTold = 0;
+	pH->nWriteChunk = 8192;
 	pH->bInclude = pVm->bUwrapInclude;
 	pVm->bUwrapInclude = 0;
 	pH->pObj = PH7_NewClassInstance(pVm,pClass);
@@ -9154,6 +9194,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
 	pH->iTold = 0;
+	pH->nWriteChunk = 8192;
 	pH->bInclude = 0;
 	pH->pObj = UwrapNewInstance(pVm,pSlot,pVm->pOpenCtx);
 	if( pH->pObj == 0 ){
@@ -11190,6 +11231,9 @@ PH7_PRIVATE int PH7_builtin_stream_set_chunk_size(ph7_context *pCtx,int nArg,ph7
 	}
 	ph7_result_int64(pCtx,(ph7_int64)pDev->nChunk);
 	pDev->nChunk = (sxu32)nSize;
+	if( pDev->pHandle != 0 && IoPrivateIsUwrap(pDev->pStream) ){
+		((uwrap_handle *)pDev->pHandle)->nWriteChunk = (sxu32)nSize;
+	}
 	return PH7_OK;
 }
 /*
