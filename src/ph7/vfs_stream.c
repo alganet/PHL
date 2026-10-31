@@ -8124,11 +8124,22 @@ PH7_PRIVATE const ph7_io_stream sTCP_Stream = {
  * Userland stream wrappers (stream_wrapper_register). The engine's device
  * callbacks receive no device pointer, so each registered wrapper needs its
  * OWN xOpen thunk: PHL keeps a bounded pool of PHL_UWRAP_MAX slots, each with
- * a static thunk that knows its index (recorded limit; php has no cap).
+ * a static thunk that knows its index (recorded limit; php has no cap). The
+ * thunks are listed by PHL_UWRAP_EACH, so raising the limit is one more row.
  * The handle carries the userland object, and every stream op dispatches the
  * php streamWrapper protocol method on it.
  */
-#define PHL_UWRAP_MAX 8
+#define PHL_UWRAP_MAX 64
+/* X(n) for every slot index */
+#define PHL_UWRAP_EACH(X) \
+	X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) \
+	X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) \
+	X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) \
+	X(24) X(25) X(26) X(27) X(28) X(29) X(30) X(31) \
+	X(32) X(33) X(34) X(35) X(36) X(37) X(38) X(39) \
+	X(40) X(41) X(42) X(43) X(44) X(45) X(46) X(47) \
+	X(48) X(49) X(50) X(51) X(52) X(53) X(54) X(55) \
+	X(56) X(57) X(58) X(59) X(60) X(61) X(62) X(63)
 typedef struct uwrap_slot uwrap_slot;
 struct uwrap_slot
 {
@@ -9170,18 +9181,11 @@ PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iF
 #define PHL_UWRAP_THUNK(N) \
 	static int UwrapOpen##N(const char *zName,int iMode,ph7_value *pResource,void **ppHandle) \
 	{ return UwrapOpenSlot(N,zName,iMode,pResource,ppHandle); }
-PHL_UWRAP_THUNK(0)
-PHL_UWRAP_THUNK(1)
-PHL_UWRAP_THUNK(2)
-PHL_UWRAP_THUNK(3)
-PHL_UWRAP_THUNK(4)
-PHL_UWRAP_THUNK(5)
-PHL_UWRAP_THUNK(6)
-PHL_UWRAP_THUNK(7)
+PHL_UWRAP_EACH(PHL_UWRAP_THUNK)
 /* Slot index -> its own opener */
+#define PHL_UWRAP_OPEN_NAME(N) UwrapOpen##N,
 static int (* const g_aUwrapOpen[PHL_UWRAP_MAX])(const char *,int,ph7_value *,void **) = {
-	UwrapOpen0,UwrapOpen1,UwrapOpen2,UwrapOpen3,
-	UwrapOpen4,UwrapOpen5,UwrapOpen6,UwrapOpen7
+	PHL_UWRAP_EACH(PHL_UWRAP_OPEN_NAME)
 };
 /*
  * php's DIRECTORY door for a userland wrapper: dir_opendir(), dir_readdir(),
@@ -9274,17 +9278,10 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 #define PHL_UWRAP_DIR_THUNK(N) \
 	static int UwrapOpenDir##N(const char *zName,ph7_value *pResource,void **ppHandle) \
 	{ return UwrapOpenDirSlot(N,zName,pResource,ppHandle); }
-PHL_UWRAP_DIR_THUNK(0)
-PHL_UWRAP_DIR_THUNK(1)
-PHL_UWRAP_DIR_THUNK(2)
-PHL_UWRAP_DIR_THUNK(3)
-PHL_UWRAP_DIR_THUNK(4)
-PHL_UWRAP_DIR_THUNK(5)
-PHL_UWRAP_DIR_THUNK(6)
-PHL_UWRAP_DIR_THUNK(7)
+PHL_UWRAP_EACH(PHL_UWRAP_DIR_THUNK)
+#define PHL_UWRAP_OPENDIR_NAME(N) UwrapOpenDir##N,
 static int (* const g_aUwrapOpenDir[PHL_UWRAP_MAX])(const char *,ph7_value *,void **) = {
-	UwrapOpenDir0,UwrapOpenDir1,UwrapOpenDir2,UwrapOpenDir3,
-	UwrapOpenDir4,UwrapOpenDir5,UwrapOpenDir6,UwrapOpenDir7
+	PHL_UWRAP_EACH(PHL_UWRAP_OPENDIR_NAME)
 };
 /*
  * One entry. The VFS contract reports a name by WRITING the call context's result,
