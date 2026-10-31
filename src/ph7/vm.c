@@ -3909,24 +3909,28 @@ PH7_PRIVATE sxi32 VmMemPoolTruncate(VmMemPool *pPool,sxu32 nNewSize)
 PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcIdx)
 {
 	sxu32 nOldIdx = pVmAttr->nIdx;
+	sxi32 bWasBound;
 	if( nOldIdx == nSrcIdx ){
 		return;
 	}
-	if( pVmAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN) ){
+	bWasBound = (pVmAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) != 0;
+	if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
 		/* A SOURCE (`$r =& $o->p; $o->p =& $y;`) still owns its declaration, so
 		 * its enforcement entry goes with the repoint. */
-		if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
-			PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
-		}
-		VmUnpinMemObjSlot(&(*pVm),nOldIdx);
-	}else{
 		PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
-		PH7_VmUnsetMemObj(&(*pVm),nOldIdx,TRUE);
 	}
+	/* Bind FIRST, give the old value back after: releasing it can run its
+	 * destructor, and php's property already names the new reference by then --
+	 * a destructor writing the property writes the bound variable. */
 	pVmAttr->nIdx = nSrcIdx;
 	pVmAttr->iState |= VM_CLASS_ATTR_REFBOUND;
 	pVmAttr->iState &= ~(VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_REFSRCPIN);
 	VmPinMemObjSlotCounted(&(*pVm),nSrcIdx);
+	if( bWasBound ){
+		VmUnpinMemObjSlot(&(*pVm),nOldIdx);
+	}else{
+		PH7_VmUnsetMemObj(&(*pVm),nOldIdx,TRUE);
+	}
 }
 /*
  * The way back: a property at either end of a reference takes a slot of its own

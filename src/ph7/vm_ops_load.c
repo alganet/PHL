@@ -99,6 +99,13 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				}
 			}
 		}
+		if( nSrcIdx != SXU32_HIGH ){
+			/* The operand's copy of the source is a second hold php does not have
+			 * (its operand IS the variable): a destructor the bind runs that writes
+			 * the property must free what it overwrites right there. The value is
+			 * read back from the slot below. */
+			PH7_MemObjRelease(pSrc);
+		}
 		if( nSrcIdx == SXU32_HIGH ){
 			/* Reservation failed: nothing to bind to. */
 		}else if( pVmAttr ){
@@ -112,21 +119,24 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				 * ordinary array COPY then shared (`$d = $a; $d[0] = 99;` wrote through
 				 * to `$a[0]`, silently), since "is this element a reference" is answered
 				 * by who still holds it. */
-				if( pStAttr->iFlags & (PH7_CLASS_ATTR_REFBOUND|PH7_CLASS_ATTR_REFSRCPIN) ){
-					if( (pStAttr->iFlags & PH7_CLASS_ATTR_REFBOUND) == 0 ){
-						PH7_VmStoreFilterDrop(&(*pVm),pStAttr,nOldIdx);
-					}
-					VmUnpinMemObjSlot(&(*pVm),nOldIdx);
-				}else{
-					/* The static's own (unshared) slot. A reference-bound property bypasses
-					 * typed coercion in php, so drop any typed-slot enforcement entry too. */
+				sxi32 bWasBound = (pStAttr->iFlags & (PH7_CLASS_ATTR_REFBOUND|PH7_CLASS_ATTR_REFSRCPIN)) != 0;
+				if( (pStAttr->iFlags & PH7_CLASS_ATTR_REFBOUND) == 0 ){
+					/* A reference-bound property bypasses typed coercion in php, so
+					 * the typed-slot enforcement entry goes too. */
 					PH7_VmStoreFilterDrop(&(*pVm),pStAttr,nOldIdx);
-					PH7_VmUnsetMemObj(&(*pVm),nOldIdx,TRUE);
 				}
+				/* Bind first, then give the old slot back: its value's destructor
+				 * may write the static, which must reach the new reference. */
 				pStAttr->nIdx = nSrcIdx;
 				pStAttr->iFlags |= PH7_CLASS_ATTR_REFBOUND;
 				pStAttr->iFlags &= ~PH7_CLASS_ATTR_REFSRCPIN;
 				VmPinMemObjSlotCounted(&(*pVm),nSrcIdx);
+				if( bWasBound ){
+					VmUnpinMemObjSlot(&(*pVm),nOldIdx);
+				}else{
+					/* The static's own (unshared) slot. */
+					PH7_VmUnsetMemObj(&(*pVm),nOldIdx,TRUE);
+				}
 			}
 		}
 		if( pVm->pRefTargetThis ){
@@ -135,8 +145,17 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		pVm->pRefTargetAttr = 0;
 		pVm->pRefTargetStaticAttr = 0;
 		pVm->pRefTargetThis = 0;
-		/* Pop the member-result; leave the source as the expression value. */
+		/* Pop the member-result; leave the source as the expression value -- read
+		 * again from the slot now bound: releasing the property's OLD value can run
+		 * a destructor that writes the property, which writes that very slot. */
 		VmPopOperand(&pTos,1);
+		if( nSrcIdx != SXU32_HIGH ){
+			ph7_value *pBound = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
+			if( pBound && pBound != pTos ){
+				PH7_MemObjStore(pBound,pTos);
+				pTos->nIdx = nSrcIdx;
+			}
+		}
 		VM_EXIT_BREAK;
 	}
 	if( pInstr->p3 == 0 ){
@@ -237,8 +256,23 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 			if( pEntry ){
 				/* php RE-BINDS a name that already exists (`$y = 2; $y = &$x;`, and the
 				 * `$r = &$a[$k]` idiom from the second loop step on) — the old binding
-				 * goes, its value with it if nothing else holds it. */
+				 * goes, its value with it if nothing else holds it. The operand's copy
+				 * of the source goes first: php's operand IS the variable, so a
+				 * destructor the rebind runs frees what it overwrites right there. */
+				PH7_MemObjRelease(pTos);
 				PH7_VmRebindVarSlot(&(*pVm),pFrameLocal,pEntry,sName.zString,sName.nByte,nIdx);
+				{
+					/* The rebind released the name's OLD value, which can run its
+					 * destructor -- and one that writes the variable writes the slot
+					 * just bound (`$GLOBALS['a'] = null` nulls $tmp too). php's
+					 * `$a = &$tmp` answers the VARIABLE, read after all that: take
+					 * the expression's value from the slot again. */
+					ph7_value *pBound = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
+					if( pBound && pBound != pTos ){
+						PH7_MemObjStore(pBound,pTos);
+						pTos->nIdx = nIdx;
+					}
+				}
 				if( pInstr->p3 == 0 && sName.zString ){
 					/* The name was duplicated for a symbol-table key this rebind does
 					 * not need — the entry keeps the key it was created with. */
