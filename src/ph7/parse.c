@@ -4424,7 +4424,13 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 		SyMemBackendPoolFree(&pGen->pVm->sAllocator,pNode);
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
-	if( !bAfterMemberOp && ExprTokenIsEnumKeyword(pGen,pCur,pGen->pEnd) ){
+	if( !bAfterMemberOp
+	 /* (the word after it may stand past this slice: `foreach (enum as $v)`) */
+	 && ExprTokenIsEnumKeyword(pGen,pCur,&((SyToken *)SySetBasePtr(pGen->pTokenSet))[SySetUsed(pGen->pTokenSet)])
+	 /* ...and after a whole operand it is a stray like any word there, which the
+	  * generic refusal names with what the operand's context wanted (`echo $a
+	  * enum b` wants its "," or ";") */
+	 && !(pCur > (SyToken *)SySetBasePtr(pGen->pTokenSet) && ExprTokenEndsOperand(&pCur[-1])) ){
 		/* `$x = enum E;`: php's scanner reads `enum` before a name as the enum
 		 * declaration's keyword, which no expression takes (a closer it refused
 		 * earlier, `) enum E {}`, never let the parser get that far) */
