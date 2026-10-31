@@ -4500,11 +4500,8 @@ PH7_PRIVATE int vm_builtin_Fiber_resume(ph7_context *pCtx, int nArg, ph7_value *
 		return PH7_OK;
 	}
 	pExecCtx = VmFiberExtractCtx(pVm, pRecv);
-	if( pExecCtx == 0 ){
-		ph7_context_throw_error(pCtx, PH7_CTX_ERR, "Invalid Fiber object");
-		return PH7_OK;
-	}
-	if( pExecCtx->iState != PH7_CTX_STATE_SUSPENDED ){
+	if( pExecCtx == 0 || pExecCtx->iState != PH7_CTX_STATE_SUSPENDED ){
+		/* (a fiber never started has no context yet: it is not suspended either) */
 		return PH7_VmThrowException(pCtx, "FiberError",
 			"Cannot resume a fiber that is not suspended");
 	}
