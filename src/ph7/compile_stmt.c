@@ -4378,10 +4378,19 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 	if( pSplit ){
 		/* yield $key => $value -- both read like any other value, so a variable
 		 * that does not exist warns (only a `function &` generator's value is
-		 * fetched by reference) */
-		pGen->pEnd = pSplit;
-		rc = PH7_CompileExpr(pGen, EXPR_FLAG_RDONLY_LOAD, 0);
-		if( rc == SXERR_ABORT ) return SXERR_ABORT;
+		 * fetched by reference). A plain `$var` KEY php reads inside the yield
+		 * itself, after the value: its load follows the value's, and a swap puts
+		 * the pair back in the operator's order. */
+		SyToken *pKeyStart = pGen->pIn;
+		int bKeyVar = pSplit == &pGen->pIn[2] && (pGen->pIn[0].nType & PH7_TK_DOLLAR)
+			&& (pGen->pIn[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD))
+			&& !(pGen->pIn[1].sData.nByte == sizeof("this")-1
+			  && SyMemcmp(pGen->pIn[1].sData.zString,"this",sizeof("this")-1) == 0);
+		if( !bKeyVar ){
+			pGen->pEnd = pSplit;
+			rc = PH7_CompileExpr(pGen, EXPR_FLAG_RDONLY_LOAD, 0);
+			if( rc == SXERR_ABORT ) return SXERR_ABORT;
+		}
 		pGen->pIn = pSplit + 1; /* Skip '=>' */
 		pGen->pEnd = pTmp;
 		if( pGen->pIn >= pTmp ){
@@ -4400,6 +4409,16 @@ static sxi32 GenStateCompileYieldBody(ph7_gen_state *pGen, sxi32 iCompileFlag)
 		pGen->bRetNotVar = 0;
 		rc = PH7_CompileExpr(pGen, iValFlags ? iValFlags : EXPR_FLAG_RDONLY_LOAD, 0);
 		if( rc == SXERR_ABORT ) return SXERR_ABORT;
+		if( bKeyVar ){
+			SyToken *pAfterValue = pGen->pIn;
+			pGen->pIn = pKeyStart;
+			pGen->pEnd = pSplit;
+			rc = PH7_CompileExpr(pGen, EXPR_FLAG_RDONLY_LOAD, 0);
+			if( rc == SXERR_ABORT ) return SXERR_ABORT;
+			pGen->pIn = pAfterValue;
+			pGen->pEnd = pTmp;
+			PH7_VmEmitInstr(pGen->pVm, PH7_OP_SWAP, 0, 0, 0, 0);
+		}
 		iP1 = 1;
 		iP2 = 1;
 	}else{
