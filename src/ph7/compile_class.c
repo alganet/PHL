@@ -8841,6 +8841,15 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 		int bMethodOnly;   /* a reserved word: a method's name, never a class's */
 		SyToken *pRef = pIn;
 		sxu32 n;
+		if( PH7_TokIsShortEcho(pIn) ){
+			/* `x as y ?><?= as e;`: the tag's `?>` ended the alias, and its echo
+			 * starts a method reference, which php takes as a name and refuses */
+			if( pGen->bFatalHeld ){
+				pGen->bFatalArmed = 1;
+			}
+			*pRc = PH7_GenCompileError(pGen,E_PARSE,pIn->nLine,"Cannot use \"<?=\" as an identifier");
+			return 1;
+		}
 		/* The method reference: a name, or a qualified class name, `::` and a name */
 		if( !TA_MWORD(pIn) && !(pIn->nType & PH7_TK_NSSEP) ){
 			TA_FAIL(pIn,0)

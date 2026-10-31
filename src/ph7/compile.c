@@ -6733,6 +6733,17 @@ PH7_PRIVATE int PH7_TokIsHaltCompiler(const SyToken *pTok)
 	    && SyStrnicmp(pTok->sData.zString,"__halt_compiler",sizeof("__halt_compiler")-1) == 0;
 }
 /*
+ * The `echo` a `<?=` tag stands for (PH7_GenMergeOpenChunks spells it with this very
+ * buffer). php's scanner makes it T_ECHO with the text "<?=", and a grammar rule
+ * that takes a reserved word as a name refuses that one: "Cannot use "<?=" as an
+ * identifier" (zend_lex_tstring).
+ */
+static const char zShortEchoWord[] = "echo";
+PH7_PRIVATE int PH7_TokIsShortEcho(const SyToken *pTok)
+{
+	return pTok->sData.zString == zShortEchoWord;
+}
+/*
  * The pre-scan behind `__COMPILER_HALT_OFFSET__`: find the halt statement in
  * whichever PHP chunk holds it and remember the byte just past its `;`. The
  * chunks are tokenized a second time here -- the compile below tokenizes each
@@ -8278,7 +8289,7 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 			if( pTok->nType & PH7_TK_EQUAL ){
 				pTok->nType = PH7_TK_KEYWORD;
 				pTok->pUserData = SX_INT_TO_PTR(PH7_TKWRD_ECHO);
-				SyStringInitFromBuf(&pTok->sData,"echo",sizeof("echo")-1);
+				SyStringInitFromBuf(&pTok->sData,zShortEchoWord,sizeof(zShortEchoWord)-1);
 			}
 		}
 		for( n = nBase ; n < SySetUsed(pTokenSet) ; n++ ){
