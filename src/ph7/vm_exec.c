@@ -3229,8 +3229,23 @@ case PH7_OP_CLASS_DEFER: {
 	VmDeferredClass *pDefer = (VmDeferredClass *)pInstr->p3;
 	VmDeferredReq *pMissing = 0;
 	sxi32 rcDecl = SXRET_OK;
+	sxi32 nDeferBrc = pVm->nBoundaryRc;
+	const void *pDeferRes = (const void *)pVm->pResumeFrame;
 	if( pDefer ){
 		rcDecl = VmExecDeferredClass(&(*pVm),pDefer,&pMissing);
+	}
+	if( rcDecl != SXERR_ABORT && PH7_VmClassLookupRaised(&(*pVm),nDeferBrc,pDeferRes) ){
+		/* An autoloader asked for a requirement THREW: php's declaration ends
+		 * there with that exception, and no "not found" Error is piled on top --
+		 * one that came back uncaught, and left the engine unable to ask the
+		 * loader again when the declaration ran a second time */
+		sxi32 rcAuto = pVm->nBoundaryRc;
+		pVm->nBoundaryRc = 0;
+		if( rcAuto == PH7_ABORT ){
+			goto Abort;
+		}
+		rc = PH7_EXCEPTION;
+		PH7_THROW_ROUTE_MIDEXPR(rc)
 	}
 	if( pMissing ){
 		static const char *azDeferKind[] = { "Class", "Interface", "Trait" };
