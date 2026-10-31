@@ -2279,6 +2279,11 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				 * `??` (8) needs the identical shape: NULL on a miss so the
 				 * coalesce takes the default, the real value on a hit. */
 				int bExists = ph7_value_to_bool(&sResult);
+				/* offsetExists() may have dropped every other reference to the
+				 * container (`$GLOBALS['obj'] = 24`): the slot below was the last,
+				 * and offsetGet() still has to be found on and called with it. Hold
+				 * our own across the release, as the plain read below does. */
+				pInst->iRef++;
 				PH7_MemObjRelease(&sResult);
 				PH7_MemObjRelease(pTos);
 				pTos->nIdx = SXU32_HIGH;
@@ -2296,6 +2301,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					PH7_MemObjStore(&sValue,pTos);
 					PH7_MemObjRelease(&sValue);
 				}
+				PH7_ClassInstanceUnref(pInst);
 				if( pIdx ){ PH7_MemObjRelease(pIdx); }
 				VM_EXIT_BREAK; /* skip the duplicate sResult release below */
 			}else if( iP2 == 3 ){
@@ -2307,6 +2313,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				int bExists = ph7_value_to_bool(&sResult);
 				int bShouldArm = !bExists;
 				ph7_value sValue;
+				pInst->iRef++;   /* (as the empty()/`??` arm above) */
 				PH7_MemObjRelease(&sResult);
 				/* Reset any prior arming defensively */
 				VmCoalesceDisarm(pVm);
@@ -2339,6 +2346,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					PH7_MemObjStore(&sValue,pTos);
 				}
 				PH7_MemObjRelease(&sValue);
+				PH7_ClassInstanceUnref(pInst);
 				if( pIdx ){ PH7_MemObjRelease(pIdx); }
 				VM_EXIT_BREAK;
 			}else{
