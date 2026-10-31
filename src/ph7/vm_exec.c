@@ -10114,6 +10114,12 @@ NativeCall:
 		if( !bFoldedCallee && !pFunc->bConstruct ){
 			pVm->pNativeCall = &sNativeCall;
 		}
+		/* The frame's arguments, for a trace's `args`: php's frame holds them before
+		 * its ZPP runs, so an arity or type refusal from the screens below names
+		 * them too (`str_repeat('a', 'x')`). An unknown-name extra is no positional
+		 * argument (php's ZPP never counts it). */
+		sNativeCall.apArg = (ph7_value **)SySetBasePtr(&aArg);
+		sNativeCall.nArg = nGiven - nExtraNamed;
 		/* PHP-8 arity enforcement (band A #5): a builtin declaring a minimum
 		 * argument count (aBuiltinArity[]) throws a catchable ArgumentCountError
 		 * before the C routine runs when called with too few arguments — instead
@@ -10184,11 +10190,6 @@ NativeCall:
 				 * runtime unpack does not give it. */
 				pVm->pNativeFrameName = &pFunc->sName;
 			}
-			/* Only the C body can reach for a callback, so only it can be asked for
-			 * a trace that shows its arguments. An unknown-name extra is no positional
-			 * argument (php's ZPP never counts it). */
-			sNativeCall.apArg = (ph7_value **)SySetBasePtr(&aArg);
-			sNativeCall.nArg = nGiven - nExtraNamed;
 			/* Call the foreign function */
 			rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
 			if( pVm->sAllocator.nMemTried != 0 && rc != PH7_ABORT ){
