@@ -9386,6 +9386,11 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 	}
 	zScheme = ph7_value_to_string(apArg[0],&nScheme);
 	zClass  = ph7_value_to_string(apArg[1],&nClass);
+	/* php registers the wrapper as a resource ("stream factory") before it
+	 * checks the protocol, so every call takes a resource number -- one that
+	 * fails as a duplicate or a bad scheme included -- and the streams opened
+	 * after it are numbered one further on. */
+	PH7_VmResourceSkip(pCtx->pVm);
 	if( nScheme < 1 || nScheme >= (int)sizeof(g_aUwrap[0].zScheme)
 	 || nClass < 1 || nClass >= (int)sizeof(g_aUwrap[0].zClass) ){
 		ph7_result_bool(pCtx,0);
