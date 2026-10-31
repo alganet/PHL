@@ -453,7 +453,7 @@ static void VmCoroLeaveFinal(VmCoro *pCoro)
 	_(pCalleeName) _(pNativeFrameName) _(bHostDiscard) _(nErrSuppress) \
 	_(nExceptDepth) _(nExcCtorDepth) _(nMuteThrow) _(nSpeculative) \
 	_(nConstEvalDepth) _(nLazyInitLine) _(nLazyInitDepth) \
-	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx)
+	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx) _(pActiveCtx)
 /*
  * Seed the fiber side for a body that has not run yet: three empty stacks of
  * its own, a C stack nothing is live on, and every other scalar inherited from
@@ -483,8 +483,11 @@ static void VmCoroStateInit(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	pS->bHostDiscard = 0;
 	pS->nLazyInitLine = 0;
 	pS->nLazyInitDepth = 0;
-	/* ...and this side IS the fiber. */
+	/* ...and this side IS the fiber, which is also the context it starts in -- a
+	 * generator the body resumes is the active one only while it runs, and a
+	 * suspend from inside it must find that generator active again at the resume. */
 	pS->pCoroCtx = pCtx;
+	pS->pActiveCtx = pCtx;
 }
 /*
  * Release what the fiber side owns. Its three stacks die with the body: at a
@@ -3228,18 +3231,16 @@ PH7_PRIVATE void PH7_VmBindCallbackScope(ph7_vm *pVm, ph7_value *pCallback, ph7_
 PH7_PRIVATE int vm_builtin_Fiber_suspend(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	if( pVm->pActiveCtx == 0 ){
-		return PH7_VmThrowException(pCtx, "FiberError",
-			"Cannot suspend outside of a fiber");
-	}
 #ifdef PH7_CORO_STACK
-	if( pVm->pActiveCtx->pCoro ){
+	if( pVm->pCoroCtx ){
 		/* The fiber has a stack of its own, so this is not a return code that has
 		 * to be threaded back out through every activation between here and the
 		 * body -- it is one switch, and everything above it (this builtin's own C
 		 * frame, the array_map/usort loop that called into PHP, the eval or catch
-		 * body the call sits in) stays standing where it is. */
-		ph7_exec_ctx *pFiber = pVm->pActiveCtx;
+		 * body the call sits in, a GENERATOR the fiber is running) stays standing
+		 * where it is. The fiber is the one whose stack this is, not the active
+		 * context: inside a generator that is the generator. */
+		ph7_exec_ctx *pFiber = pVm->pCoroCtx;
 		sxi32 rc;
 		if( pFiber->bCoroKill ){
 			/* a finally run by the graceful exit tried to park the fiber again */
@@ -3260,6 +3261,15 @@ PH7_PRIVATE int vm_builtin_Fiber_suspend(ph7_context *pCtx, int nArg, ph7_value 
 		return PH7_OK;
 	}
 #endif
+	if( pVm->pActiveCtx == 0 || (pVm->pActiveCtx->pPrivate && pVm->pCurFiber == 0) ){
+		/* (a generator is no fiber: php's suspend outside one) */
+		return PH7_VmThrowException(pCtx, "FiberError",
+			"Cannot suspend outside of a fiber");
+	}
+	if( pVm->pActiveCtx->pPrivate ){
+		return PH7_VmThrowException(pCtx, "FiberError",
+			"Cannot suspend across an internal call boundary");
+	}
 	/* Stage 4 scoped divergence: the trampoline only makes PHP->PHP CALLs
 	 * iterative. Every OTHER re-entry runs on a fresh native VmByteCodeExec
 	 * activation (nVmExecDepth bumped) that PH7_SUSPEND cannot unwind across

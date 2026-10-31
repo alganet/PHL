@@ -1849,6 +1849,8 @@ struct VmCoroVmState
 	sxu32 nObActive;
 	VmFrame *pObFrame;
 	ph7_exec_ctx *pCoroCtx;      /* which fiber's stack this side is (NULL for a resumer) */
+	ph7_exec_ctx *pActiveCtx;    /* the context running on this side: the fiber, or a
+	                              * generator it was inside when it suspended */
 };
 #endif /* PH7_CORO_STACK */
 struct ph7_exec_ctx
