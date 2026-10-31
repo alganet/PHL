@@ -5913,6 +5913,28 @@ static int vm_builtin_ReflectionClass_toString(ph7_context *pCtx, int nArg, ph7_
  * is refused (stdClass excepted, as php does), and so is an option the ghost
  * door does not take.
  */
+/* php's zend_object_make_lazy refusal: an internal class (stdClass excepted) or a
+ * class with one among its parents cannot be lazy. */
+static sxi32 ReflectLazyInternalRefusal(ph7_context *pCtx, ph7_class *pClass)
+{
+	ph7_class *pStd = pCtx->pVm->pStdClass;
+	ph7_class *pParent;
+	if( pClass == 0 ){
+		return PH7_OK;
+	}
+	if( (pClass->iFlags & PH7_CLASS_INTERNAL) && pClass != pStd ){
+		return PH7_VmThrowException(pCtx, "Error",
+			"Cannot make instance of internal class lazy: %z is internal", &pClass->sDisp);
+	}
+	for( pParent = pClass->pBase ; pParent ; pParent = pParent->pBase ){
+		if( (pParent->iFlags & PH7_CLASS_INTERNAL) && pParent != pStd ){
+			return PH7_VmThrowException(pCtx, "Error",
+				"Cannot make instance of internal class lazy: %z inherits internal class %z",
+				&pClass->sDisp, &pParent->sDisp);
+		}
+	}
+	return PH7_OK;
+}
 static int ReflectNewLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, int bProxy)
 {
 	const char *zFn = bProxy ? "newLazyProxy" : "newLazyGhost";
@@ -5932,9 +5954,9 @@ static int ReflectNewLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, int bP
 		return PH7_VmThrowException(pCtx, "ReflectionException",
 			"ReflectionClass::%s(): Argument #2 ($options) does not accept ReflectionClass::SKIP_DESTRUCTOR", zFn);
 	}
-	if( (pClass->iFlags & PH7_CLASS_INTERNAL) && pClass != pCtx->pVm->pStdClass ){
-		return PH7_VmThrowException(pCtx, "Error",
-			"Cannot make instance of internal class lazy: %z is internal", &pClass->sDisp);
+	rc = ReflectLazyInternalRefusal(pCtx, pClass);
+	if( rc != PH7_OK ){
+		return rc;
 	}
 	rc = PH7_VmCheckInstantiable(pCtx, pClass);
 	if( rc != PH7_OK ){
@@ -5990,9 +6012,9 @@ static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, in
 	if( pObj->iFlags & VM_INSTANCE_LAZY_GHOST ){
 		return PH7_VmThrowException(pCtx, "ReflectionException", "Object is already lazy");
 	}
-	if( (pObj->pClass->iFlags & PH7_CLASS_INTERNAL) && pObj->pClass != pCtx->pVm->pStdClass ){
-		return PH7_VmThrowException(pCtx, "Error",
-			"Cannot make instance of internal class lazy: %z is internal", &pObj->pClass->sDisp);
+	rc = ReflectLazyInternalRefusal(pCtx, ReflectClassOf(pCtx));
+	if( rc != PH7_OK ){
+		return rc;
 	}
 	pObj->iRef++;
 	/* An initialized PROXY is still a lazy object to php: resetting it lets its
@@ -10352,19 +10374,44 @@ static VmClassAttr * ReflectLazySlot(ph7_context *pCtx, int nArg, ph7_value **ap
 {
 	ReflectMemberRef sRef;
 	ph7_class_instance *pObj;
+	int bCheck = zFn[0] != 'i';   /* isLazy() only asks */
 	*pRc = PH7_OK;
 	*ppObj = 0;
 	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || nArg < 1 ){
 		return 0;
 	}
+	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) && !bCheck ){
+		return 0;
+	}
 	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
+		ph7_class *pDecl = sRef.pAttr->pDeclClass ? sRef.pAttr->pDeclClass : sRef.pClass;
+		*pRc = PH7_VmThrowException(pCtx, "ReflectionException",
+			"Can not use %s on static property %z::$%z", zFn, &pDecl->sDisp, &sRef.pAttr->sName);
 		return 0;
 	}
 	*pRc = ReflectPropReceiver(pCtx, &sRef, apArg[0], &pObj, zFn);
 	if( *pRc != PH7_OK || pObj == 0 ){
 		return 0;
 	}
+	/* an initialized proxy answers for its real instance */
+	pObj = PH7_ClassInstanceLazyTarget(pCtx->pVm, pObj);
 	*ppObj = pObj;
+	if( bCheck ){
+		/* php's reflection_property_check_lazy_compatible: refused for any object,
+		 * lazy or not */
+		if( sRef.pAttr == 0 ){
+			*pRc = PH7_VmThrowException(pCtx, "ReflectionException",
+				"Can not use %s on dynamic property %z::$%.*s", zFn, &sRef.pClass->sDisp,
+				sRef.nName, sRef.zName);
+			return 0;
+		}
+		if( sRef.pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+			ph7_class *pDecl = PH7_VmMemberOwnerClass(sRef.pAttr->pDeclClass, pObj->pClass);
+			*pRc = PH7_VmThrowException(pCtx, "ReflectionException",
+				"Can not use %s on virtual property %z::$%z", zFn, &pDecl->sDisp, &sRef.pAttr->sName);
+			return 0;
+		}
+	}
 	if( (pObj->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
 		return 0;
 	}
@@ -10403,6 +10450,20 @@ static int vm_builtin_ReflectionProperty_setRawValueLazy(ph7_context *pCtx, int 
 	if( pSlot ){
 		/* the slot stops waiting, keeping the state the write is about to settle */
 		PH7_ClassInstanceLazySkip(pCtx->pVm, pObj, pSlot, 1);
+	}
+	if( pObj && nArg > 0 && (apArg[0]->iFlags & MEMOBJ_OBJ) && apArg[0]->x.pOther != (void *)pObj ){
+		/* an initialized proxy: the write lands on its real instance */
+		ph7_value sReal, *apReal[2];
+		sxi32 rcSet;
+		PH7_MemObjInit(pCtx->pVm, &sReal);
+		sReal.x.pOther = pObj;
+		MemObjSetType(&sReal, MEMOBJ_OBJ);
+		pObj->iRef++;
+		apReal[0] = &sReal;
+		apReal[1] = nArg > 1 ? apArg[1] : 0;
+		rcSet = ReflectPropSet(pCtx, nArg, apReal, REFLECT_WRITE_LAZY);
+		PH7_MemObjRelease(&sReal);
+		return rcSet;
 	}
 	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_LAZY);
 }
