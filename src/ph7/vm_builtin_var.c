@@ -611,11 +611,14 @@ PH7_PRIVATE int vm_builtin_settype(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	       || (nLen == 7 && SyStrnicmp(zType,"boolean",7) == 0) ){
 		PH7_MemObjToBool(pNew);
 	}else if( nLen == 5 && SyStrnicmp(zType,"array",5) == 0 ){
+		PH7_MemObjNanCoercionWarn(pNew,"array");
 		PH7_MemObjToHashmap(pNew);
 	}else if( nLen == 6 && SyStrnicmp(zType,"object",6) == 0 ){
+		PH7_MemObjNanCoercionWarn(pNew,"object");
 		PH7_MemObjToObject(pNew);
 	}else{
 		/* "null" — the only validated name left */
+		PH7_MemObjNanCoercionWarn(pNew,"null");
 		PH7_MemObjToNull(pNew);
 	}
 	PH7_VmStoreArgByRef(pCtx->pVm,apArg[0],pNew);

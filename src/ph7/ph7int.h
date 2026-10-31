@@ -6720,6 +6720,7 @@ PH7_PRIVATE sxi32 PH7_MemObjToNull(ph7_value *pObj);
 PH7_PRIVATE sxi32 PH7_MemObjToReal(ph7_value *pObj);
 PH7_PRIVATE sxi32 PH7_MemObjToInteger(ph7_value *pObj);
 PH7_PRIVATE sxi32 PH7_MemObjToBool(ph7_value *pObj);
+PH7_PRIVATE void PH7_MemObjNanCoercionWarn(ph7_value *pObj,const char *zType);
 PH7_PRIVATE int PH7_RealFitsInt64(double r);
 PH7_PRIVATE sxi64 PH7_RealToInt64(double r);
 PH7_PRIVATE void PH7_RealWarnIntCast(ph7_vm *pVm,double r);

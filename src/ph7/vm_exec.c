@@ -3476,6 +3476,7 @@ case PH7_OP_CVT_ARRAY:
 	}
 #endif
 	/* Force a hashmap cast */
+	PH7_MemObjNanCoercionWarn(pTos,"array");
 	rc = PH7_MemObjToHashmap(pTos);
 	if( rc != SXRET_OK ){
 		/* Not so fatal,emit a simple warning */
@@ -3496,6 +3497,7 @@ case PH7_OP_CVT_OBJ:
 #endif
 	if( (pTos->iFlags & MEMOBJ_OBJ) == 0 ){
 		/* Force a 'stdClass()' cast */
+		PH7_MemObjNanCoercionWarn(pTos,"object");
 		PH7_MemObjToObject(pTos);
 	}
 	break;

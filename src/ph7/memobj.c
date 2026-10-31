@@ -990,6 +990,18 @@ static sxi32 MemObjToBoolQuiet(ph7_value *pObj)
  * A COMPARISON is not one of them: `NAN == true` is silent in php, and it
  * reaches the same conversion, which is why the quiet form above exists.
  */
+/*
+ * php 8.5's warning for a NaN a cast turns into something that cannot hold it:
+ * `(array) NAN`, `(object) NAN`, settype() to array, object or null
+ * (zend_nan_coerced_to_type_warning). zType is the target's name.
+ */
+PH7_PRIVATE void PH7_MemObjNanCoercionWarn(ph7_value *pObj,const char *zType)
+{
+	if( (pObj->iFlags & (MEMOBJ_REAL|MEMOBJ_INT|MEMOBJ_STRING|MEMOBJ_BOOL|MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == MEMOBJ_REAL
+	 && pObj->pVm && PH7_IS_NAN(pObj->rVal) ){
+		VmErrorFormat(pObj->pVm,PH7_CTX_WARNING,"unexpected NAN value was coerced to %s",zType);
+	}
+}
 PH7_PRIVATE sxi32 PH7_MemObjToBool(ph7_value *pObj)
 {
 	if( (pObj->iFlags & (MEMOBJ_BOOL|MEMOBJ_REAL)) == MEMOBJ_REAL
