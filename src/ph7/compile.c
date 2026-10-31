@@ -4014,9 +4014,12 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}else if( iVmOp == PH7_OP_IS_A ){
 			/* instanceof: right operand is a class name, not a constant.
-			 * Namespace-qualify it, but skip self/static/parent and absolute refs. */
+			 * Namespace-qualify it, but skip self/static/parent and absolute refs.
+			 * A parenthesised name is a constant: `$o instanceof (K)` takes the
+			 * class K's value names. */
 			pInstr = PH7_VmPeekInstr(pGen->pVm);
-			if( pInstr && pInstr->iOp == PH7_OP_LOADC ){
+			if( pInstr && pInstr->iOp == PH7_OP_LOADC
+			 && !(pNode->pRight && (pNode->pRight->iFlags & EXPR_NODE_PARENS)) ){
 				int bAbsolute = (pInstr->iP1 & PH7_LOADC_ABSOLUTE) != 0;
 				int isSpecialIs = GenStateLitIsScopeKeyword(&(*pGen),(sxu32)pInstr->iP2);
 				if( isSpecialIs && GenStateScreenScopeKeyword(&(*pGen),(sxu32)pInstr->iP2,
