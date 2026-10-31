@@ -9089,7 +9089,9 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		iRet = rc;
 	}else if( rc == SXRET_OK ){
-		*pbAnswer = ph7_value_to_bool(&sRet);
+		/* php takes a BOOL answer and nothing else: 1, "yes" or an object is a
+		 * failure, silently (its own TODO asks whether that should warn). */
+		*pbAnswer = (sRet.iFlags & MEMOBJ_BOOL) != 0 && sRet.x.iVal != 0;
 		iRet = PHL_URLSTAT_OK;
 	}else{
 		iRet = PHL_URLSTAT_FAIL;
