@@ -4452,6 +4452,20 @@ static int GenStateArgChainAppends(ph7_expr_node *pArg)
 	}
 	return 0;
 }
+/* The position of the formal parameter a named argument names, or -1 (php's
+ * parameter names are case-sensitive). A name only a variadic collects is -1 too. */
+static int GenStateFormalByName(ph7_vm_func *pFunc,const SyString *pName)
+{
+	ph7_vm_func_arg *aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
+	sxu32 k;
+	for( k = 0 ; k < SySetUsed(&pFunc->aArgs) ; ++k ){
+		if( (aArg[k].iFlags & VM_FUNC_ARG_VARIADIC) == 0 && aArg[k].sName.nByte == pName->nByte
+		 && SyMemcmp(aArg[k].sName.zString,pName->zString,pName->nByte) == 0 ){
+			return (int)k;
+		}
+	}
+	return -1;
+}
 /*
  * How does php compile argument n of this call? It knows the callee while the call
  * compiles when it is an internal function, or one declared unconditionally earlier
@@ -4460,7 +4474,7 @@ static int GenStateArgChainAppends(ph7_expr_node *pArg)
  * fatal), 2 for a by-reference one (`f([0][0])` is), and 0 whenever the callee is not
  * known yet: that call is php's runtime Error instead.
  */
-static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int n)
+static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int n,const SyString *pArgName)
 {
 	SyString sName;
 	SyHashEntry *pEntry;
@@ -4541,6 +4555,12 @@ static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int
 	if( pKnown ){
 		ph7_vm_func_arg *aArg = (ph7_vm_func_arg *)SySetBasePtr(&pKnown->aArgs);
 		sxu32 nArg = SySetUsed(&pKnown->aArgs);
+		if( pArgName && pArgName->nByte > 0 ){
+			n = GenStateFormalByName(pKnown,pArgName);
+			if( n < 0 ){
+				return 0;
+			}
+		}
 		if( (sxu32)n < nArg ){
 			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
 		}
@@ -4595,6 +4615,12 @@ static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int
 		}
 		aArg = (ph7_vm_func_arg *)SySetBasePtr(&pFunc->aArgs);
 		nArg = SySetUsed(&pFunc->aArgs);
+		if( pArgName && pArgName->nByte > 0 ){
+			n = GenStateFormalByName(pFunc,pArgName);
+			if( n < 0 ){
+				return 0;
+			}
+		}
 		if( (sxu32)n < nArg ){
 			return (aArg[n].iFlags & VM_FUNC_ARG_BY_REF) ? 2 : 1;
 		}
@@ -4640,13 +4666,23 @@ static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int
 			zSig++;
 		}
 		if( zSig == zStart && *zSig == 0 ){
-			return 1; /* no parameter at all */
+			return pArgName && pArgName->nByte > 0 ? 0 : 1; /* no parameter at all */
 		}
-		if( iParam == n || bVariadic ){
+		if( pArgName && pArgName->nByte > 0 ){
+			/* a named argument: the parameter whose `$name` it is (one only a
+			 * variadic would collect is left to run time) */
+			const char *z;
+			for( z = zStart ; z + pArgName->nByte < zSig ; ++z ){
+				if( *z == '$' && SyMemcmp(&z[1],pArgName->zString,pArgName->nByte) == 0
+				 && !SyisAlphaNum((unsigned char)z[1 + pArgName->nByte]) && z[1 + pArgName->nByte] != '_' ){
+					return bVariadic ? 0 : (bRef ? 2 : 1);
+				}
+			}
+		}else if( iParam == n || bVariadic ){
 			return bRef ? 2 : 1;
 		}
 		if( *zSig == 0 ){
-			return 1; /* past the list: passed by value */
+			return pArgName && pArgName->nByte > 0 ? 0 : 1; /* past the list: passed by value */
 		}
 		zSig++;
 		iParam++;
@@ -4836,18 +4872,18 @@ static sxi32 GenStateEmitCallArgs(
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[n]->pStart->nLine,"%s",zOrderBad);
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		if( !bAnySpread && !hasNamed && GenStateArgChainAppends(apNode[n])
+		if( !bAnySpread && GenStateArgChainAppends(apNode[n])
 		 && (iFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET)) == 0
-		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n) == 1 ){
+		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n,&apNode[n]->sArgName) == 1 ){
 			/* `f($a[])` for a callee php already knows, by value there: the
 			 * argument compiles as a read, which `[]` cannot be */
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,
 				apNode[n]->pStart ? apNode[n]->pStart->nLine : 0,"Cannot use [] for reading");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
-		if( !bAnySpread && !hasNamed && GenStateArgIsTempDim(&(*pGen),apNode[n])
+		if( !bAnySpread && GenStateArgIsTempDim(&(*pGen),apNode[n])
 		 && (iFlags & (EXPR_FLAG_LOAD_IDX_ISSET|EXPR_FLAG_LOAD_IDX_EMPTY|EXPR_FLAG_LOAD_IDX_UNSET)) == 0
-		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n) == 2 ){
+		 && GenStateCallArgKnownMode(&(*pGen),pNode,(int)n,&apNode[n]->sArgName) == 2 ){
 			/* `f([0][0])`, `sort([3, 1][0])`: by reference to a callee php already
 			 * knows, the argument compiles as a WRITE fetch of an element of a
 			 * temporary -- its compile fatal (the run-time screen answers the
