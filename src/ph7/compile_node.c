@@ -1066,6 +1066,46 @@ static int GenStateMatchDefaultOnly(SyToken *pOpen,SyToken *pEnd)
 	pCur = GenStateMatchScanTopLevel(&pCur[1],pBodyEnd,PH7_TK_COMMA);
 	return pCur >= pBodyEnd || &pCur[1] == pBodyEnd;
 }
+/*
+ * Is the condition [p, pEnd) one php's match may put in its jump table: a single
+ * integer literal (a negated one folds to one) or a string literal?
+ */
+static int GenStateMatchCondJumpable(SyToken *p,SyToken *pEnd)
+{
+	if( &p[1] < pEnd && (p->nType & PH7_TK_OP) && p->sData.nByte == 1 && p->sData.zString[0] == '-' ){
+		p++;   /* `-1` */
+		if( (p->nType & PH7_TK_INTEGER) == 0 ){
+			return 0;
+		}
+	}
+	if( &p[1] != pEnd ){
+		return 0;
+	}
+	if( p->nType & PH7_TK_INTEGER ){
+		return 1;
+	}
+	if( p->nType & (PH7_TK_SSTR|PH7_TK_DSTR) ){
+		sxu32 nPos;
+		if( (p->nType & PH7_TK_DSTR) && SyByteFind(p->sData.zString,p->sData.nByte,'$',&nPos) == SXRET_OK ){
+			return 0;   /* (an interpolated string is no literal) */
+		}
+		return 1;   /* (match compares strictly: a numeric string hashes like any) */
+	}
+	return 0;
+}
+/*
+ * The line php's MATCH_ERROR stands on: it is emitted after the conditions
+ * compiled, at whatever line the compiler last stood on -- the `match` keyword's
+ * when a jump table replaced them (two or more int/string literals), else the
+ * last condition's.
+ */
+static sxu32 GenStateMatchErrorLine(sxu32 nMatchLine,sxu32 nConds,int bAllJumpable,sxu32 nLastCondLine)
+{
+	if( nConds == 0 || (bAllJumpable && nConds >= 2) || nLastCondLine == 0 ){
+		return nMatchLine;
+	}
+	return nLastCondLine;
+}
 static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
 	int bRanOut = 0;     /* the FILE ended inside the arm list (see PH7_CompileMatch) */
@@ -1077,6 +1117,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	const char *zSaveCloser = pGen->zClauseCloser; /* the arms set their own, then put it back */
 	int bHasDefault = 0;
 	sxu32 nLine;
+	sxu32 nConds = 0;        /* conditions read, for php's jump-table question... */
+	int bAllJumpable = 1;    /* ...whether every one is an int or string literal... */
+	sxu32 nLastCondLine = 0; /* ...and where the last one stands */
 	sxi32 rc;
 	SXUNUSED(iCompileFlag);
 	nLine = pGen->pIn->nLine;
@@ -1261,6 +1304,11 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					return SXERR_ABORT;
 				}
 				SySetPut(&sArm.aConds,(const void *)&sCondBc);
+				nConds++;
+				nLastCondLine = pCondStart->nLine;
+				if( !GenStateMatchCondJumpable(pCondStart,pArrow) ){
+					bAllJumpable = 0;
+				}
 				pCondStart = &pArrow[1]; /* Skip ',' */
 				if( pCondStart < pBodyEnd && (pCondStart->nType & PH7_TK_ARRAY_OP) ){
 					pArrow = pCondStart; /* the trailing comma: `cond, =>` */
@@ -1307,6 +1355,11 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 					return SXERR_ABORT;
 				}
 				SySetPut(&sArm.aConds,(const void *)&sCondBc);
+				nConds++;
+				nLastCondLine = pCondStart->nLine;
+				if( !GenStateMatchCondJumpable(pCondStart,pArrow) ){
+					bAllJumpable = 0;
+				}
 			}
 			pGen->pIn = &pArrow[1]; /* Jump '=>' */
 		}
@@ -1383,6 +1436,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		}
 		SySetReset(&pMatch->aArms);
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
+		if( PH7_VmPeekInstr(pGen->pVm) ){
+			PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nLine,nConds,bAllJumpable,nLastCondLine);
+		}
 		GenStateMatchPatch(pGen,&aEnds);
 		SySetRelease(&aHits);
 		SySetRelease(&aEnds);
@@ -1391,6 +1447,9 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SySetRelease(&aHits);
 	SySetRelease(&aEnds);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
+	if( PH7_VmPeekInstr(pGen->pVm) ){
+		PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nLine,nConds,bAllJumpable,nLastCondLine);
+	}
 	return SXRET_OK;
 }
 /*
