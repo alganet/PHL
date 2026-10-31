@@ -5448,6 +5448,58 @@ static int vm_builtin_ReflectionClass_getProperty(ph7_context *pCtx, int nArg, p
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0], &nName);
+	{
+		/* `Base::prop`: php's fully qualified property name. The class is looked up
+		 * (the autoloader asked), must be this class or one it extends, and the
+		 * property is that class's -- a private of a parent included. */
+		int i;
+		for( i = 0 ; i + 1 < nName ; ++i ){
+			if( zName[i] == ':' && zName[i+1] == ':' ){
+				break;
+			}
+		}
+		if( i + 1 < nName ){
+			const char *zCls = zName;
+			int nCls = i;
+			ph7_class *pBase;
+			if( nCls > 0 && zCls[0] == '\\' ){
+				zCls++;
+				nCls--;
+			}
+			pBase = nCls > 0 ? PH7_VmExtractClass(pCtx->pVm, zCls, (sxu32)nCls, FALSE, 0) : 0;
+			if( pBase == 0 ){
+				return PH7_VmThrowException(pCtx, "ReflectionException",
+					"Class \"%.*s\" does not exist", nCls, zCls);
+			}
+			if( !PH7_VmInstanceOf(pClass, pBase) ){
+				return PH7_VmThrowException(pCtx, "ReflectionException",
+					"Fully qualified property name %z::$%.*s does not specify a base class of %z",
+					&pBase->sDisp, nName - i - 2, &zName[i + 2], &pClass->sDisp);
+			}
+			zName += i + 2;
+			nName -= i + 2;
+			SySetInit(&aMembers, &pCtx->pVm->sAllocator, sizeof(ReflectMember));
+			ReflectMembers(pCtx->pVm, pBase, &aMembers, 0);
+			for( n = 0 ; n < SySetUsed(&aMembers) && !bFound ; n++ ){
+				ReflectMember *pM = (ReflectMember *)SySetAt(&aMembers, n);
+				if( pM->iKind == REFLECT_MEMBER_PROP && ReflectKeyIs(pM, zName, nName) ){
+					sFound = pM->sKey;
+					bFound = 1;
+				}
+			}
+			SySetRelease(&aMembers);
+			if( bFound ){
+				ph7_value sSelf;
+				int rc;
+				PH7_MemObjInitFromString(pCtx->pVm, &sSelf, &pBase->sName);
+				rc = ReflectResultMember(pCtx, "ReflectionProperty", &sSelf, &sFound);
+				PH7_MemObjRelease(&sSelf);
+				return rc;
+			}
+			return PH7_VmThrowException(pCtx, "ReflectionException",
+				"Property %z::$%.*s does not exist", &pBase->sDisp, nName, zName);
+		}
+	}
 	SySetInit(&aMembers, &pCtx->pVm->sAllocator, sizeof(ReflectMember));
 	ReflectMembers(pCtx->pVm, pClass, &aMembers, 0);
 	for( n = 0 ; n < SySetUsed(&aMembers) && !bFound ; n++ ){
