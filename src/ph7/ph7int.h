@@ -8372,6 +8372,7 @@ PH7_PRIVATE void PH7_GenMergeOpenChunks(ph7_gen_state *pGen,SySet *pTokenSet,con
 PH7_PRIVATE sxu32 PH7_GenChunkCloseLine(const SyToken *pRaw);
 PH7_PRIVATE int PH7_GenFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,ph7_value *pOut);
 PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst);
+PH7_PRIVATE int PH7_GenFoldsCompiled(ph7_gen_state *pGen,SySet *pBc,ph7_value *pOut);
 PH7_PRIVATE int PH7_GenRangeIsConstant(ph7_gen_state *pGen,sxu32 nFirst);
 PH7_PRIVATE int PH7_TokenIsInlineText(const SyToken *pTok);
 PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);

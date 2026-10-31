@@ -2369,6 +2369,28 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
 	return bFolded;
 }
 /*
+ * The same question of an expression compiled into a container of its own (pBc,
+ * ended by the OP_DONE its compiler appends): does php's compiler fold it, and to
+ * what? A match condition is one (see GenStateMatchNoteCond).
+ */
+PH7_PRIVATE int PH7_GenFoldsCompiled(ph7_gen_state *pGen,SySet *pBc,ph7_value *pOut)
+{
+	SySet *pSave = PH7_VmGetByteCodeContainer(pGen->pVm);
+	VmInstr *aIn = (VmInstr *)SySetBasePtr(pBc);
+	SySet sProg;
+	sxu32 n;
+	int bFolded;
+	SySetInit(&sProg,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	for( n = 0 ; n < SySetUsed(pBc) && aIn[n].iOp != PH7_OP_DONE ; ++n ){
+		SySetPut(&sProg,(const void *)&aIn[n]);
+	}
+	PH7_VmSetByteCodeContainer(pGen->pVm,&sProg);
+	bFolded = GenStateFoldOperand(pGen,0,0,pOut);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pSave);
+	SySetRelease(&sProg);
+	return bFolded;
+}
+/*
  * php evaluates a constant expression that did not fold by walking its AST
  * (zend_ast_evaluate), and that walker's array literal spreads an ARRAY only:
  * a Traversable from `new`, an enum case or a constant holding null is "Only

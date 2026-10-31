@@ -1095,16 +1095,83 @@ static int GenStateMatchCondJumpable(SyToken *p,SyToken *pEnd)
 }
 /*
  * The line php's MATCH_ERROR stands on: it is emitted after the conditions
- * compiled, at whatever line the compiler last stood on -- the `match` keyword's
- * when a jump table replaced them (two or more int/string literals), else the
- * last condition's.
+ * compiled, at whatever line the compiler last stood on -- the subject's when a
+ * jump table replaced them (two or more that fold to an int or a string), else the
+ * last condition's (GenStateMatchNoteCond).
  */
-static sxu32 GenStateMatchErrorLine(sxu32 nMatchLine,sxu32 nConds,int bAllJumpable,sxu32 nLastCondLine)
+static sxu32 GenStateMatchErrorLine(sxu32 nSubjLine,sxu32 nConds,int bAllJumpable,sxu32 nLastCondLine)
 {
 	if( nConds == 0 || (bAllJumpable && nConds >= 2) || nLastCondLine == 0 ){
-		return nMatchLine;
+		return nSubjLine;
 	}
 	return nLastCondLine;
+}
+/*
+ * The line php's compiler stands on once it has compiled [pStart, pEnd): each node
+ * it enters moves it to that node's line, and the last one entered is the rightmost
+ * operand -- the last token that closes nothing.
+ */
+static sxu32 GenStateMatchLastLine(SyToken *pStart,SyToken *pEnd)
+{
+	SyToken *p = &pEnd[-1];
+	while( p > pStart && (p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB)) ){
+		p--;
+	}
+	if( (p->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_YIELD ){
+		return p[1].nLine;   /* a bare `yield` is made when the parser has read past it */
+	}
+	return p->nLine;
+}
+/*
+ * One condition [pStart, pEnd), compiled into pBc (0 for the inline form), as
+ * php's jump-table question sees it. Before it compiles anything, php FOLDS each
+ * condition in turn (can_match_use_jumptable), stopping after the first that is not
+ * an int or a string: a folded one is a fresh literal stamped with the line the
+ * compiler then stood on, the subject's, and compiling it later does not move the
+ * line. A literal as written keeps its own; anything else moves the line to its
+ * own last operand. *pbChain says whether the folding still runs.
+ */
+/* Literals joined by `.`, which php's parser makes ONE (zend_ast_create_concat_op) */
+static int GenStateMatchConcatLiteral(SyToken *pStart,SyToken *pEnd)
+{
+	SyToken *p;
+	if( ((pEnd - pStart) & 1) == 0 || &pStart[1] == pEnd ){
+		return 0;
+	}
+	for( p = pStart ; p < pEnd ; p += 2 ){
+		if( !GenStateMatchCondJumpable(p,&p[1]) && (p->nType & PH7_TK_REAL) == 0 ){
+			return 0;
+		}
+		if( &p[1] < pEnd && !((p[1].nType & PH7_TK_OP) && p[1].sData.nByte == 1 && p[1].sData.zString[0] == '.') ){
+			return 0;
+		}
+	}
+	return 1;
+}
+static void GenStateMatchNoteCond(ph7_gen_state *pGen,SyToken *pStart,SyToken *pEnd,SySet *pBc,
+	sxu32 nSubjLine,int *pbChain,sxu32 *pnLastLine)
+{
+	int bJumpable = 0, bReplaced = 0;
+	if( &pStart[1] == pEnd && (GenStateMatchCondJumpable(pStart,pEnd) || (pStart->nType & PH7_TK_REAL)) ){
+		bJumpable = (pStart->nType & PH7_TK_REAL) == 0;
+	}else if( GenStateMatchConcatLiteral(pStart,pEnd) ){
+		/* a string, stamped with the line the parser had read on to: the token after it */
+		*pnLastLine = pEnd->nLine;
+		return;
+	}else if( *pbChain && pBc ){
+		ph7_value sVal;
+		if( PH7_GenFoldsCompiled(pGen,pBc,&sVal) ){
+			bReplaced = 1;
+			bJumpable = (sVal.iFlags & (MEMOBJ_INT|MEMOBJ_STRING)) != 0;
+		}
+		PH7_MemObjRelease(&sVal);
+	}else if( !pBc ){
+		bJumpable = GenStateMatchCondJumpable(pStart,pEnd);
+	}
+	*pnLastLine = bReplaced ? nSubjLine : GenStateMatchLastLine(pStart,pEnd);
+	if( !bJumpable ){
+		*pbChain = 0;
+	}
 }
 static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 {
@@ -1113,13 +1180,14 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SySet aHits,aEnds;   /* inline form: an arm's condition jumps, the arms' exits */
 	sxu32 nDefault = 0;  /* inline form: where the default arm's body starts */
 	int bInline;
-	SyToken *pSubjEnd,*pBodyEnd,*pSavedEnd;
+	SyToken *pSubjStart,*pSubjEnd,*pBodyEnd,*pSavedEnd;
 	const char *zSaveCloser = pGen->zClauseCloser; /* the arms set their own, then put it back */
 	int bHasDefault = 0;
 	sxu32 nLine;
 	sxu32 nConds = 0;        /* conditions read, for php's jump-table question... */
-	int bAllJumpable = 1;    /* ...whether every one is an int or string literal... */
+	int bAllJumpable = 1;    /* ...whether every one folds to an int or a string... */
 	sxu32 nLastCondLine = 0; /* ...and where the last one stands */
+	sxu32 nSubjLine;         /* where php's compiler stands once the subject compiled */
 	sxi32 rc;
 	SXUNUSED(iCompileFlag);
 	nLine = pGen->pIn->nLine;
@@ -1135,6 +1203,7 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	pGen->pIn++; /* Jump '(' */
+	pSubjStart = pGen->pIn;
 	PH7_DelimitNestedTokens(pGen->pIn,pGen->pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pSubjEnd);
 	if( pSubjEnd >= pGen->pEnd ){
 		char cOpen;
@@ -1178,6 +1247,7 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		return SXERR_ABORT;
 	}
 	pGen->pEnd = pSavedEnd;
+	nSubjLine = GenStateMatchLastLine(pSubjStart,pSubjEnd);
 	pGen->pIn = &pSubjEnd[1]; /* Jump ')' */
 	if( pGen->pIn < pGen->pEnd && SySetUsed(&pGen->aTrivia) > 0 && PH7_GenAttrStrayAt(pGen,pGen->pIn,"\"{\"",&rc) ){
 		/* `match ( $x ) #[A] {`: the arms' `{` was wanted where the group stands */
@@ -1303,12 +1373,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
+				GenStateMatchNoteCond(pGen,pCondStart,pArrow,bInline ? 0 : &sCondBc,
+					nSubjLine,&bAllJumpable,&nLastCondLine);
 				SySetPut(&sArm.aConds,(const void *)&sCondBc);
 				nConds++;
-				nLastCondLine = pCondStart->nLine;
-				if( !GenStateMatchCondJumpable(pCondStart,pArrow) ){
-					bAllJumpable = 0;
-				}
 				pCondStart = &pArrow[1]; /* Skip ',' */
 				if( pCondStart < pBodyEnd && (pCondStart->nType & PH7_TK_ARRAY_OP) ){
 					pArrow = pCondStart; /* the trailing comma: `cond, =>` */
@@ -1354,12 +1422,10 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
+				GenStateMatchNoteCond(pGen,pCondStart,pArrow,bInline ? 0 : &sCondBc,
+					nSubjLine,&bAllJumpable,&nLastCondLine);
 				SySetPut(&sArm.aConds,(const void *)&sCondBc);
 				nConds++;
-				nLastCondLine = pCondStart->nLine;
-				if( !GenStateMatchCondJumpable(pCondStart,pArrow) ){
-					bAllJumpable = 0;
-				}
 			}
 			pGen->pIn = &pArrow[1]; /* Jump '=>' */
 		}
@@ -1437,7 +1503,7 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		SySetReset(&pMatch->aArms);
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
 		if( PH7_VmPeekInstr(pGen->pVm) ){
-			PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nLine,nConds,bAllJumpable,nLastCondLine);
+			PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nSubjLine,nConds,bAllJumpable,nLastCondLine);
 		}
 		GenStateMatchPatch(pGen,&aEnds);
 		SySetRelease(&aHits);
@@ -1448,7 +1514,7 @@ static sxi32 GenStateCompileMatchBody(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SySetRelease(&aEnds);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_MATCH,0,0,pMatch,0);
 	if( PH7_VmPeekInstr(pGen->pVm) ){
-		PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nLine,nConds,bAllJumpable,nLastCondLine);
+		PH7_VmPeekInstr(pGen->pVm)->nLine = GenStateMatchErrorLine(nSubjLine,nConds,bAllJumpable,nLastCondLine);
 	}
 	return SXRET_OK;
 }
