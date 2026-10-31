@@ -11881,7 +11881,15 @@ static int SplDirConstructVal(ph7_context *pCtx,const char *zClass,const char *z
 				zClass,zTail,(const char *)SyBlobData(&pVm->sOpenBasedir));
 		}
 	}
+	pVm->rcUwrapUnwound = 0;
 	if( SplDirOpen(pVm,pThis,zPath,nPath) == 0 ){
+		if( pVm->rcUwrapUnwound != 0 ){
+			/* The wrapper's dir_opendir threw: that exception is the answer,
+			 * and php raises nothing of its own over a pending one. */
+			sxi32 rcU = pVm->rcUwrapUnwound;
+			pVm->rcUwrapUnwound = 0;
+			return rcU;
+		}
 		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 			"%s::__construct(%.*s): Failed to open directory: %s",zClass,nPath,zPath,
 			pVm->zDirOpenErr ? pVm->zDirOpenErr : VfsStrerror(errno));

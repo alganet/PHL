@@ -1168,6 +1168,12 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 		PH7_VmFatalHalt(pVm);
 		return PH7_ABORT;
 	}
+	if( PH7_CALLBACK_UNWOUND(pVm->nBoundaryRc) ){
+		/* A wrapper's stream_open() threw: php says nothing more while an
+		 * exception is pending -- no stream warning, no include warning, and no
+		 * require Error in place of the wrapper's own exception. */
+		return PH7_OK;
+	}
 	/* Both warnings are raised while the construct is still active, so a handler
 	 * sees its frame; the Error a `require` throws is the construct's own, and its
 	 * trace starts at the frame that wrote it. */

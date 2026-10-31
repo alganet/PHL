@@ -2612,11 +2612,15 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 		 * stream_open() is reported. */
 		char zWhy[160];
 		char zFn[64];
+		/* ...unless dir_opendir() THREW: php shows no wrapper error while an
+		 * exception is pending, though scandir()'s own errno warning after it
+		 * is not a wrapper error and still comes out. */
+		int bQuiet = PH7_CALLBACK_UNWOUND(pCtx->pVm->nBoundaryRc);
 		const char *zReason = pCtx->pVm->zDirOpenErr ? pCtx->pVm->zDirOpenErr
 			: PH7_StreamUserDirReason(pCtx->pVm,pStream,zWhy,(int)sizeof(zWhy))
 			? zWhy : VfsStrerror(iErr);
 #ifdef __WINNT__
-		if( pStream == &sWinFileStream && !bBasedir ){
+		if( pStream == &sWinFileStream && !bBasedir && !bQuiet ){
 			/* php's plain-files opener on Windows warns with the system's own
 			 * reason first, and only then fails the way every platform does. */
 			char zSys[256];
@@ -2632,8 +2636,10 @@ PH7_PRIVATE int PH7_builtin_opendir(ph7_context *pCtx,int nArg,ph7_value **apArg
 		/* php names scandir() here, not the opendir() this engine writes its body
 		 * in terms of -- see PH7_CtxDiagFuncName. dir() reaches this door as a host
 		 * builtin of its own and keeps its own name either way. */
-		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Failed to open directory: %s",
-			PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),zAsked,zReason);
+		if( !bQuiet ){
+			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Failed to open directory: %s",
+				PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),zAsked,zReason);
+		}
 		OpenDirScandirErrno(pCtx,iErr);
 		ReleaseIOPrivate(pCtx,pDev);
 		ph7_result_bool(pCtx,0);
