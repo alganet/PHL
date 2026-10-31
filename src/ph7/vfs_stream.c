@@ -9357,18 +9357,24 @@ static int UwrapReadDir(void *pHandle,ph7_context *pCtx)
 	if( pH == 0 ){
 		return -1;
 	}
+	if( pH->pObj && PH7_ClassExtractMethod(pH->pObj->pClass,"dir_readdir",sizeof("dir_readdir")-1) == 0 ){
+		UwrapWarn(pH,"%z::dir_readdir is not implemented!",&pH->pObj->pClass->sDisp);
+		return -1;
+	}
 	PH7_MemObjInit(pH->pVm,&sRet);
 	if( UwrapCall(pH,"dir_readdir",0,0,&sRet) != 0 ){
 		PH7_MemObjRelease(&sRet);
 		return -1;
 	}
-	if( (sRet.iFlags & MEMOBJ_BOOL) && sRet.x.iVal == 0 ){
-		/* php's end of the walk. */
+	if( sRet.iFlags & MEMOBJ_BOOL ){
+		/* php's end of the walk is ANY bool -- true as well as false */
 		PH7_MemObjRelease(&sRet);
 		return -1;
 	}
-	zName = ph7_value_to_string(&sRet,&nName);
-	if( nName < 1 ){
+	/* Anything else is a name, cast as php casts it: an empty string is an
+	 * entry, an array is "Array" with its warning, and an object that cannot
+	 * be a string is the Error that ends the walk. */
+	if( PH7_ValueToStringUV(pCtx,&sRet,&zName,&nName) != PH7_OK ){
 		PH7_MemObjRelease(&sRet);
 		return -1;
 	}
