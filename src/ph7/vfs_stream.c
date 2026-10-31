@@ -9507,7 +9507,16 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 		 * listed twice). */
 		UwrapUnsuppressDevice(pCtx->pVm,&pSlot->sStream);
 		if( !UwrapDeviceInstalled(pCtx->pVm,&pSlot->sStream) ){
-			ph7_vm_config(pCtx->pVm,PH7_VM_CONFIG_IO_STREAM,&pSlot->sStream);
+			if( nScheme == 0 ){
+				/* php registers an EMPTY protocol (and lists and unregisters it),
+				 * though no url can reach it: a scheme needs two characters to be
+				 * recognised. The public install refuses a nameless device, so this
+				 * one goes into the list directly. */
+				const ph7_io_stream *pDev = &pSlot->sStream;
+				SySetPut(&pCtx->pVm->aIOstream,(const void *)&pDev);
+			}else{
+				ph7_vm_config(pCtx->pVm,PH7_VM_CONFIG_IO_STREAM,&pSlot->sStream);
+			}
 		}
 	}
 	ph7_result_bool(pCtx,1);
