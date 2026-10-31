@@ -3616,6 +3616,24 @@ case PH7_OP_LOAD:{
 			PH7_DISPATCH_TOSTRING_RC(rcSv)
 		}
 		SyStringInitFromBuf(&sName,SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob));
+		if( pInstr->iP1 == 0 && sName.nByte == sizeof("this")-1
+		 && SyMemcmp(sName.zString,"this",sizeof("this")-1) == 0
+		 && ( VmMemberNextIsWrite(pInstr + 1)
+		   || (pInstr + 1)->iOp == PH7_OP_STORE_IDX || (pInstr + 1)->iOp == PH7_OP_STORE_IDX_REF
+		   || (pInstr + 1)->iOp == PH7_OP_STORE_REF ) ){
+			/* A variable-variable fetched to be WRITTEN (`$$n .= 'x'`, `$$n[] = 1`,
+			 * `$$n++`, a reference target) that names `this`: php's BP_VAR_W fetch
+			 * refuses it outright. */
+			PH7_MemObjRelease(pTos);
+			MemObjSetType(pTos,MEMOBJ_NULL);
+			pTos->nIdx = SXU32_HIGH;
+			rc = VmThrowFromVm(&(*pVm),"Error","Cannot re-assign $this",
+				sizeof("Cannot re-assign $this")-1);
+			if( rc == SXERR_ABORT ){
+				goto Abort;
+			}
+			PH7_THROW_ROUTE_MIDEXPR(rc)
+		}
 	}else{
 		if( pInstr->nAux == 0 ){
 			/* Measured once: the name is a compile-time buffer that never changes.
@@ -3643,7 +3661,10 @@ case PH7_OP_LOAD:{
 	 * name is a string on the stack and gets the plain door. */
 	int bThis = ( sName.nByte == sizeof("this")-1
 	           && SyMemcmp(sName.zString,"this",sizeof("this")-1) == 0
-	           && pInstr->iP2 != 1 /* isset()/empty() ask a QUESTION -- see below */ );
+	           && pInstr->iP2 != 1 /* isset()/empty() ask a QUESTION -- see below */
+	           && pInstr->p3 != 0  /* a variable-variable naming `this` is an ordinary
+	                                * symbol-table lookup in php: undefined (a warning)
+	                                * in a function, the receiver in a method */ );
 	if( bThis || pInstr->iP2 == 2 ){
 		/* One PEEK (no create) answers both questions below -- `$this` in a frame
 		 * with no receiver, and php's read-before-write warning -- where two
@@ -4150,6 +4171,19 @@ case PH7_OP_STORE: {
 			goto Abort;
 		}
 #endif
+		if( sName.nByte == sizeof("this")-1
+		 && SyMemcmp(sName.zString,"this",sizeof("this")-1) == 0 ){
+			/* `$$n = v` naming `this`: php's store refuses it (a literal `$this = v`
+			 * is the compile-time refusal) */
+			PH7_MemObjRelease(&pTos[1]);
+			VmPopOperand(&pTos,1);
+			rc = VmThrowFromVm(&(*pVm),"Error","Cannot re-assign $this",
+				sizeof("Cannot re-assign $this")-1);
+			if( rc == SXERR_ABORT ){
+				goto Abort;
+			}
+			PH7_THROW_ROUTE_MIDEXPR(rc)
+		}
 	}else{
 		if( pInstr->nAux == 0 ){
 			/* Measured once, like OP_LOAD's: the name is a compile-time buffer.
