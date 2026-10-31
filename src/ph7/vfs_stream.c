@@ -9380,18 +9380,41 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 {
 	const char *zScheme,*zClass;
 	int nScheme,nClass,i,iFree = -1;
+	ph7_class *pClass;
 	if( nArg < 2 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	zScheme = ph7_value_to_string(apArg[0],&nScheme);
+	/* php's `C` parameter: a name that does not resolve (autoload included) to a
+	 * class, interface, trait or enum is its TypeError, before anything else. */
+	pClass = PH7_VmExtractClassFromValue(pCtx->pVm,apArg[1]);
+	if( pClass == 0 ){
+		zClass = ph7_value_to_string(apArg[1],&nClass);
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #2 ($class) must be a valid class name, %.*s given",
+			ph7_function_name(pCtx),nClass,zClass);
+	}
 	zClass  = ph7_value_to_string(apArg[1],&nClass);
 	/* php registers the wrapper as a resource ("stream factory") before it
 	 * checks the protocol, so every call takes a resource number -- one that
 	 * fails as a duplicate or a bad scheme included -- and the streams opened
 	 * after it are numbered one further on. */
 	PH7_VmResourceSkip(pCtx->pVm);
-	if( nScheme < 1 || nScheme >= (int)sizeof(g_aUwrap[0].zScheme)
+	for( i = 0 ; i < nScheme ; i++ ){
+		/* php_stream_wrapper_scheme_validate(): letters, digits, `+`, `-`, `.` --
+		 * and nothing else, though an EMPTY name passes and registers. */
+		int c = (unsigned char)zScheme[i];
+		if( !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		 || c == '+' || c == '-' || c == '.') ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Invalid protocol scheme specified. Unable to register wrapper class %z to %.*s://",
+				&pClass->sDisp,nScheme,zScheme);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+	}
+	if( nScheme < 0 || nScheme >= (int)sizeof(g_aUwrap[0].zScheme)
 	 || nClass < 1 || nClass >= (int)sizeof(g_aUwrap[0].zClass) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -9526,7 +9549,8 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_unregister(ph7_context *pCtx,int nArg
 		return PH7_OK;
 	}
 	zScheme = ph7_value_to_string(apArg[0],&nScheme);
-	if( nScheme > 0 && UwrapSuppressDevice(pCtx->pVm,zScheme,nScheme) ){
+	/* (an empty protocol is one php registers, so it can be unregistered too) */
+	if( nScheme >= 0 && UwrapSuppressDevice(pCtx->pVm,zScheme,nScheme) ){
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
