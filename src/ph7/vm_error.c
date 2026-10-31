@@ -732,6 +732,13 @@ static sxu32 VmDiagnosticWhere(ph7_vm *pVm,SyString **ppFile)
 		*ppFile = &sNoFrame;
 		return 0;
 	}
+	if( pVm->nRecvLine && pVm->pRecvFrame == (void *)pVm->pFrame ){
+		/* a parameter's coercion (VmEnforceArgType): php's RECV is the callee's */
+		if( pVm->pRecvFile && SyStringLength(pVm->pRecvFile) > 0 ){
+			*ppFile = (SyString *)pVm->pRecvFile;
+		}
+		return pVm->nRecvLine;
+	}
 	{
 		/* A prelude builtin has no frame at all in php -- it is an INTERNAL
 		 * function there -- so a diagnostic raised under one is reported at the

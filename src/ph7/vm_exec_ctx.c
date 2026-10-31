@@ -3638,7 +3638,32 @@ static sxi32 VmGenArgThrowStatus(ph7_vm *pVm, sxi32 rcThrow)
 	}
 	return rcThrow;
 }
+static sxi32 VmEnforceArgTypeBody(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_arg *pFormal,
+	sxu32 nArgPos, ph7_value *pVal, int bStrict, ph7_class *pSelfHint);
+/*
+ * Bind one argument to its parameter's type. A diagnostic the COERCION raises (a
+ * NaN to bool, a float-string to int) is php's RECV talking, from inside the callee:
+ * it names the parameter's line in the callee's file, not the call's.
+ */
 PH7_PRIVATE sxi32 VmEnforceArgType(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_arg *pFormal,
+	sxu32 nArgPos, ph7_value *pVal, int bStrict, ph7_class *pSelfHint)
+{
+	sxu32 nSavedLine = pVm->nRecvLine;
+	const SyString *pSavedFile = pVm->pRecvFile;
+	void *pSavedFrame = pVm->pRecvFrame;
+	sxi32 rc;
+	if( pFormal && pFormal->nLine && pFunc ){
+		pVm->nRecvLine = pFormal->nLine;
+		pVm->pRecvFile = &pFunc->sFile;
+		pVm->pRecvFrame = (void *)pVm->pFrame;
+	}
+	rc = VmEnforceArgTypeBody(pVm,pFunc,pFormal,nArgPos,pVal,bStrict,pSelfHint);
+	pVm->nRecvLine = nSavedLine;
+	pVm->pRecvFile = pSavedFile;
+	pVm->pRecvFrame = pSavedFrame;
+	return rc;
+}
+static sxi32 VmEnforceArgTypeBody(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_arg *pFormal,
 	sxu32 nArgPos, ph7_value *pVal, int bStrict, ph7_class *pSelfHint)
 {
 	pVm->nBindAt = nArgPos > 0 ? nArgPos - 1 : 0;   /* (for a trace taken mid-binding) */

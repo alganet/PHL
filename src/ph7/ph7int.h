@@ -5426,6 +5426,12 @@ struct ph7_vm
 								* global-scope destructors before (release nuked the arena),
 								* so this preserves prior semantics while staying crash-safe.
 								* Engine-level instance memory is still reclaimed. */
+	sxu32 nRecvLine;           /* A parameter's binding is php's RECV, which runs IN the callee:
+	                            * a diagnostic its coercion raises names this line (the
+	                            * parameter's) and pRecvFile -- while pRecvFrame is still the
+	                            * running frame, so user code the coercion calls keeps its own */
+	const SyString *pRecvFile;
+	void *pRecvFrame;
 	sxu8 bNoFrameLoc;          /* Set around a diagnostic raised with NO php frame under it.
 								* php then has no file and no line to name and reports the
 								* location as `in Unknown on line 0` (its
