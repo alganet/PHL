@@ -263,6 +263,18 @@ PH7_PRIVATE int vm_builtin_property_exists(ph7_context *pCtx,int nArg,ph7_value 
 					if( pObjAttr && pObjAttr->pAttr
 					 && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) ){
 						res = 1;
+					}else if( pThis && nLen > 0 ){
+						/* An object is asked through has_property, in the CALLING scope:
+						 * from inside the class that declared it, a base's private is the
+						 * object's own property (its mangled slot) -- there unless it is
+						 * unset or an uninitialized typed one. */
+						SyHashEntry *pScE = PH7_ClassInstanceScopedAttrEntry(pCtx->pVm,pThis,
+							zName,(sxu32)nLen,SyHashKey(&pThis->hAttr,(const void *)zName,(sxu32)nLen));
+						VmClassAttr *pScAttr = pScE ? (VmClassAttr *)pScE->pUserData : 0;
+						if( pScAttr && pScAttr != pObjAttr
+						 && (pScAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
+							res = 1;
+						}
 					}
 					if( res == 0 && pThis ){
 						/* php asks the class's has_property handler here too, which
@@ -343,10 +355,12 @@ PH7_PRIVATE int vm_builtin_method_exists(ph7_context *pCtx,int nArg,ph7_value **
 					 * answers false — the same shape property_exists() had. Nothing
 					 * about the CALLING scope enters into it: php answers false for the
 					 * child from inside the BASE too. A trait's method belongs to the
-					 * class that COMPOSED it. */
+					 * class that COMPOSED it. The rule is for a class NAME only: asked
+					 * about an OBJECT, php answers for every method in the table. */
 					ph7_class_method *pMeth = (ph7_class_method *)pEntry->pUserData;
 					res = 1;
-					if( pMeth->iProtection == PH7_CLASS_PROT_PRIVATE
+					if( (apArg[0]->iFlags & MEMOBJ_OBJ) == 0
+					 && pMeth->iProtection == PH7_CLASS_PROT_PRIVATE
 					 && PH7_VmMethodScopeName(pCtx->pVm,pClass,pMeth) != pClass ){
 						res = 0;
 					}
