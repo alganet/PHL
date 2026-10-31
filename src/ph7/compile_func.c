@@ -2305,6 +2305,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 	int nAtoms = 0;
 	int bShortNullable = 0;
 	int bExplicitNull = 0;
+	int bInterRefused = 0; /* an intersection member was refused (held) */
 	sxi32 rc;
 	*pnType = 0;
 	if( pClass ) SyStringInitFromBuf(pClass, 0, 0);
@@ -2577,6 +2578,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					/* held: the declaration reads on, a syntax error after the
 					 * type speaking instead (`const int & X = 1;` is the `=`) */
 					pGen->bFatalArmed = 1;
+					bInterRefused = 1;
 					continue;
 				}
 			}
@@ -2707,7 +2709,10 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 			 * beside it -- `static`, `self` and an intersection group included --
 			 * naming the type as it prints it. */
 			int bObject = 0, bClass = 0, k;
-			for( k = 0; k < nAtoms; k++ ){
+			for( k = 0; k < nAtoms && !bInterRefused; k++ ){
+				/* (an intersection member already refused -- held -- is that
+				 * declaration's answer: no later screen may turn it into a
+				 * syntax error, which would discard it) */
 				if( aAtoms[k].nType == MEMOBJ_OBJ ){
 					bObject = 1;
 				}else if( aAtoms[k].nType == SXU32_HIGH
@@ -2775,7 +2780,7 @@ PH7_PRIVATE sxi32 GenStateParseUnionTypeDecl(
 					return SXERR_SYNTAX;
 				}
 			}
-			if( aAtoms[i].nType == UTA_NEVER_FLAG ){
+			if( aAtoms[i].nType == UTA_NEVER_FLAG && !bInterRefused ){
 				/* `never` is a bottom type usable only as a standalone RETURN
 				 * type (never = the function does not return). Mirrors the void
 				 * validation above; accepted here and enforced at compile time
