@@ -44,6 +44,31 @@ static int VmAnonAbstractGapFatal(ph7_vm *pVm,ph7_class *pClass)
 	SyBlobRelease(&sMsg);
 	return bGap;
 }
+/*
+ * A `new`'s screen pass: php's object exists before the constructor arguments run, so
+ * it holds its HANDLE before anything they create -- `new A(new B)` is A #1 and B #2.
+ * Take the handle now and park it for the real pass, keyed to the slot the arguments
+ * start at (VmNewObjId). A reservation still parked on this stack ABOVE that slot is
+ * one whose `new` a throw abandoned without a catch draining it (php freed that object
+ * while unwinding): its handle goes back first.
+ */
+static void VmNewTakeObjId(ph7_vm *pVm,ph7_value *pStack,sxu32 nSlot,int bAnon)
+{
+	VmNewObjId sTaken;
+	while( SySetUsed(&pVm->aNewObjId) > 0 ){
+		VmNewObjId *pTop = (VmNewObjId *)SySetPeek(&pVm->aNewObjId);
+		if( pTop->pStack != pStack || pTop->nSlot <= nSlot ){
+			break;
+		}
+		SySetPut(&pVm->aFreeObjId,(const void *)&pTop->nObjId);
+		(void)SySetPop(&pVm->aNewObjId);
+	}
+	sTaken.pStack = pStack;
+	sTaken.nSlot = nSlot;
+	sTaken.bAnon = bAnon;
+	sTaken.nObjId = PH7_VmTakeObjHandle(&(*pVm));
+	SySetPut(&pVm->aNewObjId,(const void *)&sTaken);
+}
 PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	ph7_value *pTos = pState->pTos;
@@ -73,6 +98,8 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 		if( pInstr->p3 && VmAnonAbstractGapFatal(&(*pVm),(ph7_class *)pInstr->p3) ){
 			VM_EXIT_ABORT;
 		}
+		/* (its arguments go on above this top, and the class name above them) */
+		VmNewTakeObjId(&(*pVm),pStack,(sxu32)(pTos + 1 - pStack),1);
 		VM_EXIT_BREAK;
 	}
 	sxi32 nCtorArgs = bScreenOnly ? 0
@@ -377,7 +404,12 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 		}
 		if( bScreenOnly ){
 			/* Every refusal above has been asked. Leave the class name standing for
-			 * the real pass and let the arguments run. */
+			 * the real pass and let the arguments run.
+			 *
+			 * php's object exists from here on, so it holds its HANDLE before anything
+			 * the arguments create: `new A(new B)` is A #1 and B #2, the order
+			 * var_dump's `#N` and spl_object_id() show (VmNewTakeObjId). */
+			VmNewTakeObjId(&(*pVm),pStack,(sxu32)(pTos - pStack),0);
 			VM_EXIT_BREAK;
 		}
 		if( nCtorArgs > 0 ){
@@ -453,8 +485,18 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 				}
 			}
 		}
-		/* Create a new class instance */
+		/* Create a new class instance -- under the handle its screen pass took, when
+		 * one of this kind is parked for the slot its first argument stands on */
+		if( SySetUsed(&pVm->aNewObjId) > 0 ){
+			VmNewObjId *pTop = (VmNewObjId *)SySetPeek(&pVm->aNewObjId);
+			if( pTop->pStack == pStack && pTop->nSlot == (sxu32)(pTos - nCtorArgs - pStack)
+			 && pTop->bAnon == ((pClass->iFlags & PH7_CLASS_ANON) != 0) ){
+				pVm->nTakenObjId = pTop->nObjId;
+				(void)SySetPop(&pVm->aNewObjId);
+			}
+		}
 		pNew = PH7_NewClassInstance(&(*pVm),pClass);
+		pVm->nTakenObjId = 0;
 		if( pNew == 0 ){
 			VmErrorFormat(&(*pVm),PH7_CTX_ERR,
 				"Cannot create new class '%z' instance due to a memory failure,PH7 is loading NULL",

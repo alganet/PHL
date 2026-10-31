@@ -51,7 +51,8 @@
  * which have always drained.
  */
 #define PH7_RESUME_DRAIN() \
-	while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){ PH7_MemObjRelease(pTos); pTos--; }
+	while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){ PH7_MemObjRelease(pTos); pTos--; } \
+	if( SySetUsed(&pVm->aNewObjId) > 0 ){ PH7_VmNewObjIdUnwind(pVm,pStack,pVm->iResumeDrainDepth); }
 /*
  * Route a throw raised by the VM in the MIDDLE of an expression (an opcode that is not a
  * call boundary: OP_LOADC, OP_LOAD_IDX, ...). Mirrors OP_THROW's tail, which is the only

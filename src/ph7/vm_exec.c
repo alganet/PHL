@@ -99,6 +99,15 @@ static int VmGrowOperandStack(ph7_vm *pVm, sxu32 nNeed,
 	/* Fix up every pointer into the old buffer (delta = pNew - pOld). */
 	*ppTos = pNew + (*ppTos - pOld);
 	*ppStack = pNew;
+	{
+		/* a `new` parked on this activation's stack finds it again by its base */
+		VmNewObjId *aTaken = (VmNewObjId *)SySetBasePtr(&pVm->aNewObjId);
+		for( i = 0; i < SySetUsed(&pVm->aNewObjId); i++ ){
+			if( aTaken[i].pStack == pState->pStack ){
+				aTaken[i].pStack = pNew + (pState->pStack - pOld);
+			}
+		}
+	}
 	pState->pStack = pNew + (pState->pStack - pOld);
 	pState->pTos = pNew + (pState->pTos - pOld);
 	pState->nStackCap = nNewCap;
@@ -312,6 +321,9 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 				PH7_MemObjRelease(pCaller->pTos);
 				pCaller->pTos--;
 			}
+			if( SySetUsed(&pVm->aNewObjId) > 0 ){
+				PH7_VmNewObjIdUnwind(pVm,pCaller->pStack,pVm->iInlineDrain);
+			}
 			pCaller->pc = (sxi32)pVm->iInlinePc - 1;
 			pVm->pInlineInstr = 0;
 			pVm->pInlineFrame = 0;
@@ -326,6 +338,9 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 			while( (sxi32)(pCaller->pTos - pCaller->pStack) > pVm->iResumeDrainDepth ){
 				PH7_MemObjRelease(pCaller->pTos);
 				pCaller->pTos--;
+			}
+			if( SySetUsed(&pVm->aNewObjId) > 0 ){
+				PH7_VmNewObjIdUnwind(pVm,pCaller->pStack,pVm->iResumeDrainDepth);
 			}
 			pCaller->pc = iResumePc;
 			rc = PH7_OK;
@@ -2513,6 +2528,9 @@ static sxi32 VmByteCodeExecBody(
 				PH7_MemObjRelease(pTos);
 				pTos--;
 			}
+			if( SySetUsed(&pVm->aNewObjId) > 0 ){
+				PH7_VmNewObjIdUnwind(pVm,pStack,pVm->iInlineDrain);
+			}
 			pc = (sxi32)pVm->iInlinePc;
 			pVm->pInlineInstr = 0;
 			pVm->pInlineFrame = 0;
@@ -2527,6 +2545,9 @@ static sxi32 VmByteCodeExecBody(
 			while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){
 				PH7_MemObjRelease(pTos);
 				pTos--;
+			}
+			if( SySetUsed(&pVm->aNewObjId) > 0 ){
+				PH7_VmNewObjIdUnwind(pVm,pStack,pVm->iResumeDrainDepth);
 			}
 			pc = iResumePc + 1;
 		}else{
@@ -2639,6 +2660,9 @@ VmLoopFetch:
 						PH7_MemObjRelease(pTos);
 						pTos--;
 					}
+					if( SySetUsed(&pVm->aNewObjId) > 0 ){
+						PH7_VmNewObjIdUnwind(pVm,pStack,pVm->iInlineDrain);
+					}
 					pc = (sxi32)pVm->iInlinePc;
 					pVm->pInlineInstr = 0;
 					pVm->pInlineFrame = 0;
@@ -2652,6 +2676,9 @@ VmLoopFetch:
 						while( (sxi32)(pTos - pStack) > pVm->iResumeDrainDepth ){
 							PH7_MemObjRelease(pTos);
 							pTos--;
+						}
+						if( SySetUsed(&pVm->aNewObjId) > 0 ){
+							PH7_VmNewObjIdUnwind(pVm,pStack,pVm->iResumeDrainDepth);
 						}
 						pc = iBrPc + 1;
 					}else{

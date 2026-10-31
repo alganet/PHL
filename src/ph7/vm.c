@@ -4023,6 +4023,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SySetInit(&pVm->aEffArgName,&pVm->sAllocator,sizeof(SyString));
 	SySetInit(&pVm->aEffArgRun,&pVm->sAllocator,sizeof(sxu32));
 	SySetInit(&pVm->aFreeObjId,&pVm->sAllocator,sizeof(sxu32));
+	SySetInit(&pVm->aNewObjId,&pVm->sAllocator,sizeof(VmNewObjId));
 	SySetInit(&pVm->aMainCvSrc,&pVm->sAllocator,sizeof(VmCvSrc));
 	SyHashInit(&pVm->hMainCvRank,&pVm->sAllocator,0,0);
 	/* Virtual machine internal containers */
@@ -5169,6 +5170,8 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 	/* First object handle id handed out is 1 (matches PHP's first userland object #1) */
 	pVm->nNextObjId = 1;
 	SySetReset(&pVm->aFreeObjId);
+	SySetReset(&pVm->aNewObjId);
+	pVm->nTakenObjId = 0;
 	/* VM is ready for bytecode execution */
 	return SXRET_OK;
 }
@@ -6146,6 +6149,8 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	 * looks like a fresh process, matching PH7_VmMakeReady(). */
 	pVm->nNextObjId = 1;
 	SySetReset(&pVm->aFreeObjId);
+	SySetReset(&pVm->aNewObjId);
+	pVm->nTakenObjId = 0;
 	/* Set the ready flag */
 	pVm->nMagic = PH7_VM_RUN;
 	return SXRET_OK;

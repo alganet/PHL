@@ -5231,6 +5231,8 @@ struct ph7_vm
 	int bLcgSeeded;            /* ...and whether that has happened yet */
 	sxu32 nNextObjId;          /* Next object handle id never handed out (reset to 1 per exec
 	                            * so a reused VM looks like a fresh process). See ph7_class_instance.nObjId */
+	sxu32 nTakenObjId;         /* A handle the next PH7_VmTakeObjHandle answers with instead of
+	                            * taking one (0: none) -- a `new` hands over its reserved one */
 	SySet aMainCvSrc;          /* VmCvSrc: the MAIN script's variable names as its parser met them
 	                            * (PH7_GenNoteCvName outside any function) -- php attaches them all
 	                            * to the global symbol table before the script runs, so they hold
@@ -5240,6 +5242,8 @@ struct ph7_vm
 	sxu32 nGlobalsHead;        /* $GLOBALS entries PH7_VmArrangeGlobals left at the front */
 	SySet aFreeObjId;          /* sxu32: handles of freed objects, the LAST freed on top -- php's
 	                            * object-store free list, which a new object takes from first */
+	SySet aNewObjId;           /* VmNewObjId: handles a `new`'s screen pass took for the object its
+	                            * real pass will create, innermost on top (see VmExecOpNew) */
 	ProcErrLog xErrLog;        /* error_log() consumer [refer to PH7_VM_CONFIG_ERR_LOG_HANDLER] */
 	sxu32 nOutputLen;          /* Total number of generated output */
 	ph7_output_consumer sVmConsumer; /* Registered output consumer callback */
@@ -9859,6 +9863,20 @@ PH7_PRIVATE sxi32 PH7_ClassInterfaceCheckRedeclare(ph7_gen_state *pGen,ph7_class
 PH7_PRIVATE sxi32 PH7_ClassImplement(ph7_class *pMain,ph7_class *pInterface);
 PH7_PRIVATE ph7_class_instance * PH7_NewClassInstance(ph7_vm *pVm,ph7_class *pClass);
 PH7_PRIVATE sxu32 PH7_VmTakeObjHandle(ph7_vm *pVm);
+/* One handle a `new` took before its constructor arguments ran: the operand stack it
+ * stands on and the slot its arguments start at, which is where the real pass finds it
+ * again. A named class's name stands in that slot until the arguments run; an anonymous
+ * class's name is pushed after them, so its slot is the first argument's -- the slot a
+ * `new` written AS that argument stands on too, and only the kind tells them apart. */
+typedef struct VmNewObjId VmNewObjId;
+struct VmNewObjId
+{
+	const ph7_value *pStack; /* The operand stack of the activation running the `new` */
+	sxu32 nSlot;             /* Its class-name slot on that stack */
+	sxu32 nObjId;            /* The handle */
+	int bAnon;               /* Taken by an anonymous class's screen (see above) */
+};
+PH7_PRIVATE void PH7_VmNewObjIdUnwind(ph7_vm *pVm,const ph7_value *pStack,sxi32 iDepth);
 PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc);
 /* The two clone questions that follow php's HANDLER inheritance rather than the
  * class's own row: a user subclass of an uncloneable class is uncloneable

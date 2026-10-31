@@ -4113,12 +4113,36 @@ PH7_PRIVATE sxi32 PH7_ClassImplement(ph7_class *pMain,ph7_class *pInterface)
  */
 PH7_PRIVATE sxu32 PH7_VmTakeObjHandle(ph7_vm *pVm)
 {
+	if( pVm->nTakenObjId ){
+		/* the one a `new` took before its arguments ran (VmExecOpNew) */
+		sxu32 nId = pVm->nTakenObjId;
+		pVm->nTakenObjId = 0;
+		return nId;
+	}
 	if( SySetUsed(&pVm->aFreeObjId) > 0 ){
 		sxu32 nId = *(sxu32 *)SySetPeek(&pVm->aFreeObjId);
 		(void)SySetPop(&pVm->aFreeObjId);
 		return nId;
 	}
 	return pVm->nNextObjId++;
+}
+/*
+ * A catch is resuming on pStack with its operands drained down to iDepth: every `new`
+ * parked above that slot, and every one parked by an activation the throw
+ * left (they were parked later, so they sit on top), was abandoned. php freed each of
+ * those objects while unwinding, after the arguments it had already sent, so their
+ * handles go back to the free list now -- after the drain released the arguments.
+ */
+PH7_PRIVATE void PH7_VmNewObjIdUnwind(ph7_vm *pVm,const ph7_value *pStack,sxi32 iDepth)
+{
+	while( SySetUsed(&pVm->aNewObjId) > 0 ){
+		VmNewObjId *pTop = (VmNewObjId *)SySetPeek(&pVm->aNewObjId);
+		if( pTop->pStack == pStack && (sxi32)pTop->nSlot <= iDepth ){
+			break;
+		}
+		SySetPut(&pVm->aFreeObjId,(const void *)&pTop->nObjId);
+		(void)SySetPop(&pVm->aNewObjId);
+	}
 }
 static ph7_class_instance * NewClassInstance(ph7_vm *pVm,ph7_class *pClass)
 {

@@ -437,6 +437,9 @@ PH7_PRIVATE VmOpRc VmExecOpThrow(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 				PH7_MemObjRelease(pTos);
 				pTos--;
 			}
+			if( SySetUsed(&pVm->aNewObjId) > 0 ){
+				PH7_VmNewObjIdUnwind(pVm,pStack,pTopExc->iStackDepth);
+			}
 		}
 	}
 	pc = nJump - 1;
