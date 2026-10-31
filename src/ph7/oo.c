@@ -4373,7 +4373,22 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThi
 	pThis->iRef++;
 	PH7_MemObjInit(pVm,&sRet);
 	apArg[0] = &sThis;
-	rc = PH7_VmCallUserFunction(pVm,&pRec->sInit,1,apArg,&sRet);
+	{
+		/* A builtin that reached for the object (json_encode(), initializeLazyObject())
+		 * calls the initializer back as any internal function does: php's trace puts
+		 * the closure in an `[internal function]` frame under it. An access the VM
+		 * itself made -- a property, a foreach, a clone -- has no internal frame
+		 * between: the initializer is called from that line, in its file's mode. */
+		VmNativeCall *pNat = pVm->pNativeCall;
+		while( pNat && pNat->bElided ){
+			pNat = pNat->pPrev;
+		}
+		if( pNat && pNat->pFrame == (void *)pVm->pFrame && pNat->nIncDepth == SySetUsed(&pVm->aIncFrame) ){
+			rc = PH7_VmCallUserFunction(pVm,&pRec->sInit,1,apArg,&sRet);
+		}else{
+			rc = PH7_VmCallUserFunctionWithMap(pVm,&pRec->sInit,1,apArg,&sRet,0);
+		}
+	}
 	if( rc != PH7_EXCEPTION && rc != PH7_ABORT && !ph7_value_is_null(&sRet) ){
 		/* php: a ghost's initializer answers nothing. The object goes back to
 		 * waiting, and the CALLER raises `Lazy object initializer must return
