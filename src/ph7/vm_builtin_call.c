@@ -256,7 +256,19 @@ PH7_PRIVATE void PH7_VmFrameActualArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pA
 		 * not the defaulted $b behind it. */
 		nActual -= (int)VmCountNamedVariadicArgs(pVm,pFrame);
 		for( n = 0; n < (sxu32)nActual && n < nHead && n < SySetUsed(&pFrame->sArg); n++ ){
-			pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[n].nIdx);
+			/* php reads a declared parameter's VARIABLE as it is now: an unset() one
+			 * is NULL, a re-bound one its new value. The slot recorded at the call
+			 * is gone after an unset -- back in the pool, and reused by whatever was
+			 * made next, which this used to hand out as the argument. */
+			SyHashEntry *pVarE = SyHashGet(&pFrame->hVar,
+				(const void *)SyStringData(&aFormal[n].sName),SyStringLength(&aFormal[n].sName));
+			if( pVarE == 0 ){
+				ph7_value sNull;
+				PH7_MemObjInit(pVm,&sNull);
+				ph7_array_add_elem(pArray,0,&sNull);
+				continue;
+			}
+			pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,(sxu32)SX_PTR_TO_INT(pVarE->pUserData));
 			if( pObj ){
 				ph7_array_add_elem(pArray,0,pObj);
 			}
