@@ -1541,6 +1541,13 @@ PH7_PRIVATE sxi32 PH7_CompileLangConstruct(ph7_gen_state *pGen,sxi32 iCompileFla
 		sxu32 nIdx = 0;
 		char zCanon[sizeof("include_once")-1];
 		SyString sCanon;
+		/* php's include/require node takes the line its OPERAND starts on (the
+		 * operand's own first token, inside any parentheses): the line a failed
+		 * include warns on and an included unit's frame names */
+		SyToken *pOperand = pGen->pIn;
+		while( pOperand < pGen->pEnd && (pOperand->nType & PH7_TK_LPAREN) ){
+			pOperand++;
+		}
 		rc = PH7_CompileExpr(&(*pGen),EXPR_FLAG_RDONLY_LOAD,0);
 		if( rc == SXERR_ABORT ){
 			return SXERR_ABORT;
@@ -1582,6 +1589,10 @@ PH7_PRIVATE sxi32 PH7_CompileLangConstruct(ph7_gen_state *pGen,sxi32 iCompileFla
 		 * site and nothing a script spells (PH7_VmGetHostFunction). */
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL,nArg,PH7_CALL_CONSTRUCT,
 			GenStateAttachStrictFlag(pGen,0),0);
+		if( nArg > 0 && pOperand < pGen->pEnd && PH7_VmPeekInstr(pGen->pVm) ){
+			PH7_VmPeekInstr(pGen->pVm)->nLine = pOperand->nLine
+				+ ((pOperand->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC)) ? 1 : 0);
+		}
 	}
 	/* Node successfully compiled */
 	return SXRET_OK;

@@ -4361,6 +4361,20 @@ static sxi32 GenStateEmitExprCode(
 			VmInstr *pCallInstr = PH7_VmPeekInstr(pGen->pVm);
 			if( pCallInstr ){
 				pCallInstr->nLine = pNode->pStart->nLine;
+				if( iVmOp == PH7_OP_CALL && pNode->pLeft && pNode->pLeft->pOp == 0
+				 && pNode->pLeft->pStart && (pNode->pLeft->pStart->nType & PH7_TK_KEYWORD)
+				 && SX_PTR_TO_INT(pNode->pLeft->pStart->pUserData) == PH7_TKWRD_EVAL
+				 && SySetUsed(&pNode->aNodeArgs) == 1 ){
+					/* `eval` is no call to php: its node takes the line its OPERAND
+					 * starts on, which is the site an eval()'d unit names */
+					SyToken *pArgTok = GenStateNodeFirstToken(
+						*(ph7_expr_node **)SySetBasePtr(&pNode->aNodeArgs));
+					if( pArgTok ){
+						/* (a heredoc's string starts on the line after its `<<<`) */
+						pCallInstr->nLine = pArgTok->nLine
+							+ ((pArgTok->nType & (PH7_TK_HEREDOC|PH7_TK_NOWDOC)) ? 1 : 0);
+					}
+				}
 			}
 		}
 	}
