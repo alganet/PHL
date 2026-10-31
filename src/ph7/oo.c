@@ -4336,6 +4336,12 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 		}
 		LazyMarkSlot(pSlot);
 	}
+	if( SySetUsed(&pRec->aSlots) < 1 ){
+		/* php: an object with no property to wait is initialized from the start
+		 * (zend_object_make_lazy's lazy_properties_count of zero) */
+		LazyRecFree(pVm,pRec);
+		return SXRET_OK;
+	}
 	if( SyHashInsert(&pVm->hLazy,(const void *)&pRec->pObj,sizeof(void *),pRec) != SXRET_OK ){
 		LazyRecFree(pVm,pRec);
 		return SXERR_MEM;
@@ -4347,7 +4353,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions)
 {
 	sxi32 rc = PH7_ClassInstanceMakeLazyGhost(pVm,pThis,pInit,iOptions);
-	if( rc == SXRET_OK ){
+	if( rc == SXRET_OK && (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) ){
 		pThis->iFlags |= VM_INSTANCE_LAZY_PROXY;
 	}
 	return rc;
@@ -4554,6 +4560,37 @@ static sxi32 LazyInitProxy(ph7_vm *pVm,ph7_class_instance *pThis,VmLazyRec *pRec
 	PH7_MemObjRelease(&sRet);
 	PH7_MemObjRelease(&sThis);
 	return SXRET_OK;
+}
+/*
+ * Stop an initialized PROXY being one (resetAsLazy*() on it): its slots, waiting for
+ * good since the factory ran, get their pre-lazy state and default back, and the
+ * record goes -- the real instance with it.
+ */
+PH7_PRIVATE void PH7_ClassInstanceLazyDrop(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	VmLazyRec *pRec = LazyRecOf(pVm,pThis);
+	ph7_value sInst;
+	PH7_MemObjInit(pVm,&sInst);
+	if( pRec ){
+		/* php's order: the object stops being lazy and lets the instance go FIRST
+		 * -- a destructor that looks at the proxy then finds its slots still
+		 * empty -- and only then are the slots put back */
+		PH7_MemObjStore(&pRec->sInst,&sInst);
+		PH7_MemObjRelease(&pRec->sInst);
+		pThis->iFlags &= ~(VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY);
+		PH7_MemObjRelease(&sInst);
+		pRec = LazyRecOf(pVm,pThis);
+	}
+	if( pRec ){
+		VmLazySlot *aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+		sxu32 n;
+		for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+			if( aSlot[n].pSlot->iState & VM_CLASS_ATTR_LAZY ){
+				LazyRestoreSlot(pVm,&aSlot[n]);
+			}
+		}
+	}
+	PH7_ClassInstanceLazyForget(pVm,pThis);
 }
 /*
  * Initialize a ghost: every slot still waiting gets its default back, the object

@@ -5999,7 +5999,7 @@ static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, in
 	 * real instance go and runs no destructor of its own. */
 	bWasProxy = (pObj->iFlags & VM_INSTANCE_LAZY_PROXY) != 0;
 	if( bWasProxy ){
-		PH7_ClassInstanceLazyForget(pCtx->pVm, pObj);
+		PH7_ClassInstanceLazyDrop(pCtx->pVm, pObj);
 	}else if( (iOpt & 16) == 0 ){
 		rc = PH7_ClassInstanceCallDestructor(pObj);
 		/* a reset object is a new one: its destructor may run again */
