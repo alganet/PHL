@@ -254,24 +254,35 @@ PH7_PRIVATE void PH7_HashmapUnlinkNode(ph7_hashmap_node *pNode,int bRestore)
 	if( bRestore ){
 		/* Remove the ph7_value associated with this node from the reference table */
 		PH7_VmRefObjRemove(pVm,pNode->nValIdx,0,pNode);
-		/* Restore to the freelist — but only if this node was the LAST holder. A
-		 * node's own value can be held by a name too (`$r = &$a[0]; unset($a);`
-		 * must leave $r reading 7, not destroy it), and a FOREIGN node may be the
-		 * last thing holding a slot whose frame is already gone (that frame left it
-		 * standing for this very node), which nothing else would ever free. */
-		PH7_VmReleaseUnheldSlot(pVm,pNode->nValIdx);
 	}
-	if( pNode->iType == HASHMAP_BLOB_NODE ){
-		SyBlobRelease(&pNode->xKey.sKey);
-	}
-	SyMemBackendPoolFree(&pVm->sAllocator,pNode);
-	pMap->nEntry--;
-	if( pMap->nEntry < 1 && pMap != pVm->pGlobal ){
-		/* Free the hash-bucket */
-		SyMemBackendFree(&pVm->sAllocator,pMap->apBucket);
-		pMap->apBucket = 0;
-		pMap->nSize = 0;
-		pMap->pFirst = pMap->pLast = pMap->pCur = 0;
+	{
+		sxu32 nValIdx = pNode->nValIdx;
+		if( pNode->iType == HASHMAP_BLOB_NODE ){
+			SyBlobRelease(&pNode->xKey.sKey);
+		}
+		SyMemBackendPoolFree(&pVm->sAllocator,pNode);
+		pMap->nEntry--;
+		if( pMap->nEntry < 1 && pMap != pVm->pGlobal ){
+			/* Free the hash-bucket */
+			SyMemBackendFree(&pVm->sAllocator,pMap->apBucket);
+			pMap->apBucket = 0;
+			pMap->nSize = 0;
+			pMap->pFirst = pMap->pLast = pMap->pCur = 0;
+		}
+		if( bRestore ){
+			/* Restore to the freelist — but only if this node was the LAST holder. A
+			 * node's own value can be held by a name too (`$r = &$a[0]; unset($a);`
+			 * must leave $r reading 7, not destroy it), and a FOREIGN node may be the
+			 * last thing holding a slot whose frame is already gone (that frame left it
+			 * standing for this very node), which nothing else would ever free.
+			 *
+			 * LAST, once the array no longer counts the element: releasing the value
+			 * can run its destructor, and php's (zend_hash_del) runs with the element
+			 * already gone -- a destructor that counts or dumps the array sees it
+			 * without the entry, where it used to walk a list one node shorter than
+			 * the count it read. */
+			PH7_VmReleaseUnheldSlot(pVm,nValIdx);
+		}
 	}
 }
 #define HASHMAP_FILL_FACTOR 3
