@@ -3864,6 +3864,13 @@ static sxi32 ExprReservedOperand(ph7_gen_state *pGen,SyToken *pCur)
 	case PH7_RSV_NEW:
 		bOk = pNext && ( (pNext->nType & (PH7_TK_KEYWORD|PH7_TK_DOLLAR|PH7_TK_LPAREN|PH7_TK_NSSEP|PH7_TK_FQNAME))
 		                 || (pNext->nType & PH7_TK_ID) );
+		if( bOk && (pNext->nType & PH7_TK_KEYWORD) && SX_PTR_TO_INT(pNext->pUserData) == PH7_TKWRD_NAMESPACE
+		 && !(&pNext[1] < pGen->pEnd && (pNext[1].nType & PH7_TK_NSSEP)) ){
+			/* `namespace` starts a class name only as `namespace\X`; alone it is
+			 * the word php's grammar refuses after `new` (and an argument's `new`
+			 * a named argument's label, whose `:` it wants) */
+			bOk = 0;
+		}
 		zWant = "\"class\"";
 		if( bOk ){
 			/* php's grammar takes ANY run of abstract/final/readonly after `new` as
