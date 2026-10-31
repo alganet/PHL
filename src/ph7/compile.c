@@ -2700,6 +2700,25 @@ static sxi32 GenStateEmitExprCode(
 		pPipeMap->bArgShapes = 1;
 		pPipeMap->nNonLvalMask = 1;
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_CALL,1,0,GenStateAttachStrictFlag(pGen,pPipeMap),0);
+		if( pNode->pRight && PH7_VmPeekInstr(pGen->pVm) ){
+			/* the call stands on its callable's (last) line, not wherever the
+			 * chain ends */
+			SyToken *pMin = 0, *pMax = 0;
+			PH7_ExprSubtreeSpan(pNode->pRight,&pMin,&pMax);
+			if( pNode->pRight->pOp && pNode->pRight->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pRight->pStart ){
+				/* a first-class callable is a call node: the name's line */
+				PH7_VmPeekInstr(pGen->pVm)->nLine = pNode->pRight->pStart->nLine;
+			}else if( pMax ){
+				/* (pMax is one past the last token; a group's own `)` is not the
+				 * callable's) */
+				SyToken *pLast = (pMin && pMax > pMin) ? &pMax[-1] : pMax;
+				if( (pNode->pRight->iFlags & EXPR_NODE_PARENS) && pLast > pMin
+				 && (pLast->nType & PH7_TK_RPAREN) ){
+					pLast--;
+				}
+				PH7_VmPeekInstr(pGen->pVm)->nLine = pLast->nLine;
+			}
+		}
 		return SXRET_OK;
 	}
 	/*
