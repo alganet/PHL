@@ -1250,6 +1250,9 @@ static void ExprSkipReturnTypeEx(SyToken **ppIn,SyToken *pEnd,SyToken **ppBad,co
 			 && ((pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) || (pIn->nType & PH7_TK_NSSEP))
 			 && (pIn->nType & PH7_TK_OP) == 0   /* (nor does a word operator: `: new ? int`) */
 			 && !PH7_TokIsEnumKeyword(pIn,pEnd)  /* (nor php's T_ENUM: `: enum int`) */
+			 && !( pIn->sData.nByte == sizeof("readonly")-1   /* (nor its T_READONLY) */
+			    && SyStrnicmp(pIn->sData.zString,"readonly",sizeof("readonly")-1) == 0
+			    && !(&pIn[1] < pEnd && (pIn[1].nType & PH7_TK_NSSEP)) )
 			 && !( (pIn->nType & PH7_TK_KEYWORD) && PH7_ReservedWordKind(pIn) != PH7_RSV_NONE
 			    && PH7_ReservedWordKind(pIn) != PH7_RSV_STATIC
 			    && !(pIn->sData.nByte == sizeof("array")-1 && SyStrnicmp(pIn->sData.zString,"array",sizeof("array")-1) == 0) ) ){
