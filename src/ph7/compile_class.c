@@ -8847,6 +8847,7 @@ static int GenStateTraitUseHeadFails(ph7_gen_state *pGen,sxi32 *pRc)
  */
 static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd,sxi32 *pRc)
 {
+	sxu32 nUseLine;
 	static const char *azMod[] = { "public","protected","private","static","abstract","final","readonly",0 };
 	SyToken *pRef0 = pIn;
 	*pRc = SXRET_OK;
@@ -9004,7 +9005,19 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 		pIn++;
 	}
 	/* Well formed: what php's compiler then refuses of an alias's modifier
-	 * (zend_add_trait_alias) -- a compile fatal, raised once the file parsed */
+	 * (zend_add_trait_alias) -- a compile fatal, raised once the file parsed,
+	 * on the line of the `use` statement it compiles (not the adaptation's) --
+	 * its first trait's, where php's statement node takes its line */
+	{
+		SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+		SyToken *pUse = &pRef0[-1];
+		while( pUse > pBase && !((pUse->nType & PH7_TK_KEYWORD)
+		       && SX_PTR_TO_INT(pUse->pUserData) == PH7_TKWRD_USE) ){
+			pUse--;
+		}
+		/* (the statement's line is its first child's: the trait list's) */
+		nUseLine = &pUse[1] < pRef0 ? pUse[1].nLine : pUse->nLine;
+	}
 	for( pIn = pRef0 ; pIn + 1 < pEnd ; pIn++ ){
 		const char *zMsg = 0;
 		if( TA_WORD(pIn) && GenStateIsScopeWord(&pIn->sData)
@@ -9016,7 +9029,7 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 			if( sWord.nByte == sizeof("static")-1 && SyStrnicmp(sWord.zString,"static",sWord.nByte) == 0 ){
 				SyStringInitFromBuf(&sWord,"static",sizeof("static")-1);   /* its token's name */
 			}
-			*pRc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,
+			*pRc = PH7_GenCompileError(pGen,E_ERROR,nUseLine,
 				"Cannot use \"%z\" as trait name, as it is reserved",&sWord);
 			if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
 				pGen->bFatalArmed = 1;
@@ -9034,7 +9047,7 @@ static int GenStateTraitAdaptationsFail(ph7_gen_state *pGen,SyToken *pIn,SyToken
 			zMsg = "Cannot use the readonly modifier on a method";
 		}
 		if( zMsg ){
-			*pRc = PH7_GenCompileError(pGen,E_ERROR,pIn->nLine,"%s",zMsg);
+			*pRc = PH7_GenCompileError(pGen,E_ERROR,nUseLine,"%s",zMsg);
 			if( *pRc != SXERR_ABORT && pGen->bFatalHeld ){
 				pGen->bFatalArmed = 1;
 			}
