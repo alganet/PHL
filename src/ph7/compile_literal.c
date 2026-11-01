@@ -433,11 +433,11 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 		sxu32 nLine;
 		int bEmpty;
 		int bInCode = iInterp > 0;   /* the line starts inside an open `{$...}` */
-		while( z < zEnd && z[0] != '\n' ){
+		while( z < zEnd && z[0] != '\n' && z[0] != '\r' ){
 			z++;
 		}
 		nLine = (sxu32)(z - zLine);
-		bEmpty = (nLine == 0) || (nLine == 1 && zLine[0] == '\r');
+		bEmpty = nLine == 0;
 		if( bHeredoc ){
 			/* php dedents the LITERAL text only: a line that starts inside an
 			 * interpolated expression is code, kept whole and never judged */
@@ -468,7 +468,7 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 			sxu32 nBadLine = pGen->pIn->nLine + 1;
 			const char *zScan;
 			for( zScan = pIn->zString ; zScan < zLine ; zScan++ ){
-				if( zScan[0] == '\n' ){
+				if( zScan[0] == '\n' || (zScan[0] == '\r' && zScan[1] != '\n') ){
 					nBadLine++;
 				}
 			}
@@ -494,13 +494,13 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 			}
 			SyMemcpy((const void *)(zLine + nIndent), (void *)zDst, nLine - nIndent);
 			zDst += nLine - nIndent;
-		}else if( nLine == 1 ){
-			/* Preserve the stray '\r' on an otherwise empty line */
-			*zDst++ = '\r';
+		}
+		/* the line end is kept as written: `\r\n`, `\n` or a lone `\r` */
+		if( z < zEnd && z[0] == '\r' && &z[1] < zEnd && z[1] == '\n' ){
+			*zDst++ = *z++;
 		}
 		if( z < zEnd ){
-			*zDst++ = '\n';
-			z++;
+			*zDst++ = *z++;
 		}
 	}
 	pOut->zString = zBuf;

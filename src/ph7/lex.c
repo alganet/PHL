@@ -1395,10 +1395,11 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 	}else if( zIn < zEnd && (zIn[0] == '"' || zIn[0] == '\'') ){
 		return SXERR_CONTINUE;
 	}
+	/* php's line end is `\r\n`, `\n` or a lone `\r` */
 	if( zIn < zEnd && zIn[0] == '\r' && &zIn[1] < zEnd && zIn[1] == '\n' ){
 		zIn++;   /* a CRLF line end */
 	}
-	if( zIn < zEnd && zIn[0] != '\n' ){
+	if( zIn < zEnd && zIn[0] != '\n' && zIn[0] != '\r' ){
 		/* (the end of the input right after the label is the unterminated
 		 * heredoc below: the chunk's stream stops before a final line end) */
 		return SXERR_CONTINUE;
@@ -1415,7 +1416,7 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 		pToken->pUserData = SX_INT_TO_PTR(0);
 		return SXRET_OK;
 	}
-	if( sDelim.nByte <= 0 || zIn >= zEnd || zIn[0] != '\n' ){
+	if( sDelim.nByte <= 0 || zIn >= zEnd || (zIn[0] != '\n' && zIn[0] != '\r') ){
 		/* Invalid syntax */
 		return SXERR_CONTINUE;
 	}
@@ -1452,7 +1453,10 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 				}
 			}
 			/* Not the closing marker on this line; walk to next newline */
-			while( zIn < zEnd && zIn[0] != '\n' ){
+			while( zIn < zEnd && zIn[0] != '\n' && zIn[0] != '\r' ){
+				zIn++;
+			}
+			if( zIn < zEnd && zIn[0] == '\r' && &zIn[1] < zEnd && zIn[1] == '\n' ){
 				zIn++;
 			}
 			if( zIn >= zEnd ){
@@ -1481,6 +1485,9 @@ static sxi32 LexExtractHeredoc(SyStream *pStream,SyToken *pToken)
 				&& pToken->sData.zString[pToken->sData.nByte - 1] == '\r' ){
 				pToken->sData.nByte--;
 			}
+		}else if( pToken->sData.nByte > 0
+			&& pToken->sData.zString[pToken->sData.nByte - 1] == '\r' ){
+			pToken->sData.nByte--;   /* a lone CR line end */
 		}
 		pToken->pUserData = SX_INT_TO_PTR(nIndent);
 	}
