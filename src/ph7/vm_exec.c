@@ -8747,11 +8747,17 @@ CalleeByName:
 				pSelf = (ph7_class *)pVmFunc->pLsbClass;
 			}
 		}
-		if( SySetUsed(&pVmFunc->aAttrs) > 0 ){
-			/* php 8.4 #[\Deprecated] runtime notice — once per call, before
-			 * execution (generators: at the g(...) call site, like php). */
-			VmDeprecatedAttrNotice(&(*pVm),pVmFunc,
-				(pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) ? pSelfHint : 0);
+		{
+			/* (the handler a __call dispatch is entering consumes its latch) */
+			SyString sCalledAs = pVm->sDeprecCalled;
+			SyStringInitFromBuf(&pVm->sDeprecCalled,0,0);
+			if( SySetUsed(&pVmFunc->aAttrs) > 0 ){
+				/* php 8.4 #[\Deprecated] runtime notice — once per call, before
+				 * execution (generators: at the g(...) call site, like php). */
+				VmDeprecatedAttrNoticeAs(&(*pVm),pVmFunc,
+					(pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) ? pSelfHint : 0,
+					sCalledAs.nByte > 0 ? &sCalledAs : 0);
+			}
 		}
 		/* php 8.5 #[\NoDiscard]: the CALL SITE decided this answer is thrown away
 		 * (the codegen's bDiscard, php's !RETURN_VALUE_USED), and a `(void)` cast

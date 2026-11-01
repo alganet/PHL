@@ -3953,6 +3953,13 @@ PH7_PRIVATE void PH7_VmDeprecatedCallNotice(ph7_vm *pVm,const ph7_deprecated_nam
 }
 PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass)
 {
+	VmDeprecatedAttrNoticeAs(pVm,pFunc,pDeclClass,0);
+}
+/* ...naming pCalled instead of the function itself: a call __call or __callStatic
+ * answered is named by the method the program asked for (`Clazz::test()`). */
+PH7_PRIVATE void VmDeprecatedAttrNoticeAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass,
+	const SyString *pCalled)
+{
 	ph7_value sMsg,sSince;
 	SyBlob sOut;
 	int bMsg,bSince,iGot;
@@ -3979,7 +3986,8 @@ PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class
 				&pFunc->sName.zString[sizeof("__phl_hook_get_")-1],
 				&pFunc->sName.zString[sizeof("__phl_hook_")-1]);
 		}else if( pDeclClass ){
-			SyBlobFormat(&sOut,"Method %z::%z() is deprecated",&pDeclClass->sDisp,&pFunc->sName);
+			SyBlobFormat(&sOut,"Method %z::%z() is deprecated",&pDeclClass->sDisp,
+				pCalled ? pCalled : &pFunc->sName);
 		}else{
 			SyBlobFormat(&sOut,"Function %z() is deprecated",&pFunc->sName);
 		}

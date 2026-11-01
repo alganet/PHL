@@ -5007,6 +5007,7 @@ struct ph7_vm
 	                             * so the outermost, opcode-level evaluation raises it instead. */
 	ph7_class_attr *pConstCycleAttr;  /* Self-referencing constant detected during evaluation */
 	ph7_class *pConstCycleClass;      /* ...and the class it belongs to (for the Error message) */
+	SyString sDeprecCalled;      /* A __call/__callStatic about to run: the method that was called */
 	sxu32 nDeprecArgLine;        /* While a #[\Deprecated] attribute's arguments evaluate: its line */
 	sxu32 nDeprecAccessLine;     /* ...and the line of the access that asked for the notice */
 	void *pDeprecatingConst;     /* The constant (ph7_class_attr or ph7_constant) whose #[\Deprecated] notice is being
@@ -9157,6 +9158,8 @@ PH7_PRIVATE void PH7_VmArgTempCallNotice(ph7_vm *pVm,VmCallArgMap *pMap,sxu32 nP
 PH7_PRIVATE int PH7_ArgSatisfiesString(ph7_value *pArg);
 PH7_PRIVATE int PH7_ArgIsUnstringableObject(ph7_value *pArg);
 PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass);
+PH7_PRIVATE void VmDeprecatedAttrNoticeAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass,
+	const SyString *pCalled);
 PH7_PRIVATE void PH7_MarkDeprecatedFunctions(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmDeprecatedCallNotice(ph7_vm *pVm,const ph7_deprecated_name *pDep);
 /* vm_exec_ctx.c — Fiber/Generator/Closure engine shared with vm.c */

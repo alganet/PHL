@@ -3184,8 +3184,12 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 	 * declared the handler — php's called scope, which an object receiver carries on its
 	 * own and a static one does not. A FORWARDING call (`parent::m()`) names the caller's
 	 * called class instead, pLsb, exactly as it does for a method that exists. */
+	/* ...and a #[\Deprecated] on the handler names the method the program called
+	 * (php's `Method C::test() is deprecated`): one-shot, read by the handler's entry */
+	SyStringInitFromBuf(&pVm->sDeprecCalled,zName,nName);
 	rc = PH7_VmCallMagicMethodLsb(&(*pVm),pThis ? 0 : (pLsb ? pLsb : pClass),pThis,pMagic,
 		pResult,2,apMagic);
+	SyStringInitFromBuf(&pVm->sDeprecCalled,0,0);
 	PH7_MemObjRelease(&sName);
 	PH7_MemObjRelease(&sArgs); /* frees the packed argument map */
 	return rc;
