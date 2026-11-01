@@ -6417,8 +6417,8 @@ static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 				&pClass->sDisp,&pMeth->sFunc.sName);
 		}
 	}
-	/* ...then the hooks: one overrides a parent's hook of its kind, or a parent
-	 * property with no hooks at all, whose plain read or write it replaces. */
+	/* ...then the hooks: one overrides a parent's hook of its kind, or a BACKED
+	 * parent property's implicit one, whose plain read or write it replaces. */
 	for( n = SySetUsed(pMeths) ; n > 0 ; --n ){
 		ph7_class_method *pMeth = apMeth[n - 1];
 		SyString *pHook = &pMeth->sFunc.sName;
@@ -6434,7 +6434,9 @@ static sxi32 GenStateCheckOverrides(ph7_gen_state *pGen,ph7_class *pClass,
 		for( pWalk = pClass->pBase ; !bOk && pWalk ; pWalk = pWalk->pBase ){
 			ph7_class_attr *pParent = PH7_ClassExtractAttribute(pWalk,sProp.zString,sProp.nByte);
 			if( pParent && pParent->iProtection != PH7_CLASS_PROT_PRIVATE ){
-				bOk = (pParent->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET)) == 0;
+				/* a BACKED parent property has both hooks, its own or the implicit
+				 * plain read/write; a virtual one has only those it declares */
+				bOk = (pParent->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) == 0;
 				break;
 			}
 		}
