@@ -3114,20 +3114,30 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 				"Cannot use positional argument after named argument",
 				sizeof("Cannot use positional argument after named argument") - 1);
 		}
+	}
+	for( i = 0 ; i < nArg * 2 ; ++i ){
 		/* php packs the catch-all's $args with the NAMES the call was made with:
 		 * `$o->m(a: 1)`, `$o->m(...['a'=>1])` and `$cb(a: 1)` all arrive as ['a' => 1].
 		 * Every argument used to go in at an auto index, so a handler reading
 		 * $args['a'] found nothing and one reading $args[0] was handed a value php
 		 * would never have put there. The map is the call site's EFFECTIVE one, and it
-		 * has to be: a string-keyed unpack contributes names no compile-time map has. */
-		if( pArgMap && pArgMap->bHasNamed && i < (int)pArgMap->nTotal
-		 && pArgMap->aNames[i].nByte > 0 ){
+		 * has to be: a string-keyed unpack contributes names no compile-time map has.
+		 * The positional ones go first and the named after them, whatever order they
+		 * were written in (`...['a'=>1], ...[2]` is [0 => 2, 'a' => 1]): php's
+		 * trampoline takes its numbered arguments, then its extra named ones. */
+		int j = i < nArg ? i : i - nArg;
+		int bNamed = pArgMap && pArgMap->bHasNamed && j < (int)pArgMap->nTotal
+			&& pArgMap->aNames[j].nByte > 0;
+		if( bNamed != (i >= nArg) ){
+			continue;
+		}
+		if( bNamed ){
 			ph7_value sKey;
-			PH7_MemObjInitFromString(pVm,&sKey,&pArgMap->aNames[i]);
-			PH7_HashmapInsert(pArgs,&sKey,apArg[i]);
+			PH7_MemObjInitFromString(pVm,&sKey,&pArgMap->aNames[j]);
+			PH7_HashmapInsert(pArgs,&sKey,apArg[j]);
 			PH7_MemObjRelease(&sKey);
 		}else{
-			PH7_HashmapInsert(pArgs,0,apArg[i]);
+			PH7_HashmapInsert(pArgs,0,apArg[j]);
 		}
 	}
 	PH7_MemObjInit(pVm,&sName);
