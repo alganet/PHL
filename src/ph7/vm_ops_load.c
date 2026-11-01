@@ -1614,6 +1614,43 @@ PH7_PRIVATE void PH7_VmOverloadedElemNotice(ph7_vm *pVm,ph7_class *pClass,ph7_va
 	}
 }
 /*
+ * php's warning for an array key that was not there to read: `Undefined array
+ * key` (an int bare, a string quoted, by the lookup's own fold), or -- on the
+ * live $GLOBALS -- `Undefined global variable`. pIdx may be retyped in place.
+ */
+static void VmIdxMissWarn(ph7_vm *pVm,ph7_value *pTos,ph7_value *pIdx)
+{
+	SyBlob sMsg;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	if( (ph7_hashmap *)pTos->x.pOther == pVm->pGlobal ){
+		/* $GLOBALS is the symbol table, so a key that is not there is a VARIABLE
+		 * that is not there, and php says so: `Undefined global variable $x`,
+		 * with the subscript spelled RAW after the `$` ($GLOBALS[5] reads
+		 * `$5`) rather than folded and quoted the way an array key is. Only the
+		 * LIVE map takes this wording — a copy of $GLOBALS is a by-value
+		 * snapshot (memobj.c) and warns as the ordinary array it is. */
+		SyString sName;
+		if( (pIdx->iFlags & MEMOBJ_STRING) == 0 ){
+			PH7_MemObjToString(pIdx);
+		}
+		SyStringInitFromBuf(&sName,SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
+		SyBlobFormat(&sMsg,"Undefined global variable $%z",&sName);
+	}else if( PH7_HashmapKeyIsInt(pIdx) ){
+		if( (pIdx->iFlags & MEMOBJ_INT) == 0 ){
+			PH7_MemObjToInteger(pIdx);
+		}
+		SyBlobFormat(&sMsg,"Undefined array key %qd",pIdx->x.iVal);
+	}else{
+		/* Not an integer key: PH7_HashmapKeyIsInt left it a printable string. */
+		SyString sKey;
+		SyStringInitFromBuf(&sKey,SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
+		SyBlobFormat(&sMsg,"Undefined array key \"%z\"",&sKey);
+	}
+	SyBlobNullAppend(&sMsg);
+	PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+	SyBlobRelease(&sMsg);
+}
+/*
  * OP_LOAD_IDX: body moved verbatim from the OP_LOAD_IDX arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -1665,7 +1702,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	 * the single thing that separates the two: php READ the element first, so a key
 	 * that was not there to read WARNS before it is created. */
 	int bRmwFetch = (pInstr->iP2 == VM_IDX_CTX_RMW);
-	int bRmwMiss = 0;
+	int bRmwThrew = 0;
 	int bBaseStrOff = 0;
 	sxi32 iP2 = (pInstr->iP2 == 9) ? 0 : (bRmwFetch ? 1
 		: (pInstr->iP2 == VM_IDX_CTX_LIST_W_CALL ? pVm->iListFetchCtx : (sxi32)pInstr->iP2));
@@ -2707,13 +2744,18 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * every INTERMEDIATE behind -- `unset($a["y"]["z"])` grew an empty
 		 * $a["y"]. The COW separation the unset context needs happened above and
 		 * does not depend on this insert. */
-		if( bRmwFetch && rc != SXRET_OK ){
-			/* php's read half missed. Record it BEFORE the vivification below
-			 * overwrites rc — the warning is about what was not there to read, and
-			 * it is emitted after the slot exists, exactly as php does it. */
-			bRmwMiss = 1;
+		if( bRmwFetch && rc != SXRET_OK && pIdx && !VmIdxFeedsCoalesce(pInstr) ){
+			/* php's read half missed, and php says so BEFORE it creates the key
+			 * (zend_undefined_offset_write): a handler that throws on the warning
+			 * leaves the array as it was. Warning after the vivification below kept
+			 * the new NULL element -- and a new global -- behind the exception. */
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			VmIdxMissWarn(&(*pVm),pTos,pIdx);
+			if( pVm->nBoundaryRc != nBrcIn ){
+				bRmwThrew = 1; /* the throw is parked: create nothing */
+			}
 		}
-		if( rc != SXRET_OK && (iP2 == 1 || iP2 == 3) ){
+		if( rc != SXRET_OK && !bRmwThrew && (iP2 == 1 || iP2 == 3) ){
 			/* Create a new empty entry */
 			rc = PH7_HashmapInsert(pMap,pIdx,0);
 			if( rc == SXRET_OK ){
@@ -2732,7 +2774,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			}
 		}
 	}
-	if( pIdx && (bRmwMiss || (rc != SXRET_OK && (iP2 == 2 || iP2 == 7 || iP2 == 0)))
+	if( pIdx && rc != SXRET_OK && (iP2 == 2 || iP2 == 7 || iP2 == 0)
 	 && (pTos->iFlags & MEMOBJ_HASHMAP)
 	 && !VmIdxFeedsCoalesce(pInstr) ){
 		/* `$a['k'] ?? $d` compiles its LHS as a plain read (iP2 == 0) followed
@@ -2740,8 +2782,8 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * silent (same guard the magic-accessor read path uses). */
 		/* php warns when a missing key is READ (iP2 == 0), destructured -- both
 		 * positionally (iP2 == 2) and by KEY (iP2 == 7, which used to stay silent
-		 * where php says `Undefined array key "k"` for `['k' => $v] = []`) -- or
-		 * read by the READ half of a read-modify-write (bRmwMiss).
+		 * where php says `Undefined array key "k"` for `['k' => $v] = []`). The
+		 * READ half of a read-modify-write warned above, before its insert.
 		 * isset/empty/??/unset (iP2 3-6) and plain write-context
 		 * vivification (iP2 == 1) stay silent, as does a read on a non-array
 		 * base (already diagnosed above). php prints an INT key bare and a
@@ -2751,35 +2793,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * quoting every string and, worse, printing `$a[false]` as the "" key it
 		 * never looked in (false is the integer key 0). The canonical-numeric rule
 		 * is the hashmap's own, so ask it rather than re-derive it. */
-		SyBlob sMsg;
-		SyBlobInit(&sMsg,&pVm->sAllocator);
-		if( (ph7_hashmap *)pTos->x.pOther == pVm->pGlobal ){
-			/* $GLOBALS is the symbol table, so a key that is not there is a VARIABLE
-			 * that is not there, and php says so: `Undefined global variable $x`,
-			 * with the subscript spelled RAW after the `$` ($GLOBALS[5] reads
-			 * `$5`) rather than folded and quoted the way an array key is. Only the
-			 * LIVE map takes this wording — a copy of $GLOBALS is a by-value
-			 * snapshot (memobj.c) and warns as the ordinary array it is. */
-			SyString sName;
-			if( (pIdx->iFlags & MEMOBJ_STRING) == 0 ){
-				PH7_MemObjToString(pIdx);
-			}
-			SyStringInitFromBuf(&sName,SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
-			SyBlobFormat(&sMsg,"Undefined global variable $%z",&sName);
-		}else if( PH7_HashmapKeyIsInt(pIdx) ){
-			if( (pIdx->iFlags & MEMOBJ_INT) == 0 ){
-				PH7_MemObjToInteger(pIdx);
-			}
-			SyBlobFormat(&sMsg,"Undefined array key %qd",pIdx->x.iVal);
-		}else{
-			/* Not an integer key: PH7_HashmapKeyIsInt left it a printable string. */
-			SyString sKey;
-			SyStringInitFromBuf(&sKey,SyBlobData(&pIdx->sBlob),SyBlobLength(&pIdx->sBlob));
-			SyBlobFormat(&sMsg,"Undefined array key \"%z\"",&sKey);
-		}
-		SyBlobNullAppend(&sMsg);
-		PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
-		SyBlobRelease(&sMsg);
+		VmIdxMissWarn(&(*pVm),pTos,pIdx);
 	}
 	if( (pTos->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_STRING|MEMOBJ_OBJ)) == 0
 	 && iP2 == 0
