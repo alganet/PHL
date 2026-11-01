@@ -2546,6 +2546,52 @@ static int VmForwardArm(ph7_context *pCtx,const ph7_value *pCallable)
 	return 0;
 }
 /*
+ * The bound forward's reason, with the throw an AUTOLOADER raises while the screen
+ * looks for the class held back: ZEND_INIT_USER_CALL raises its own TypeError whatever
+ * is already pending, so the autoloader's exception comes out as that TypeError's
+ * previous. (A function's parameter screen stops at the autoloader's throw instead.)
+ */
+static sxi32 VmForwardReasonFenced(ph7_context *pCtx,ph7_value *pCb)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	sxi32 nBrcIn = pVm->nBoundaryRc;
+	sxu32 nFenceIn = pVm->nThrowFence;
+	ph7_class_instance *pExcIn = pVm->pFencedExc;
+	ph7_class_instance *pExc;
+	char zReason[256];
+	const char *zWhy;
+	sxi32 rc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	zWhy = PH7_VmCallableReason(pVm,pCb,zReason,sizeof(zReason));
+	pVm->nThrowFence = nFenceIn;
+	pExc = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	if( pVm->nBoundaryRc == PH7_ABORT && nBrcIn != PH7_ABORT ){
+		if( pExc ){
+			PH7_ClassInstanceUnref(pExc);
+		}
+		return PH7_ABORT;
+	}
+	if( pExc == 0 ){
+		if( zWhy == 0 ){
+			return PH7_OK;
+		}
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #1 ($callback) must be a valid callback, %s",ph7_function_name(pCtx),zWhy);
+	}
+	pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place: nothing to route */
+	if( zWhy == 0 ){
+		/* (the class came after all: the exception leaves alone) */
+		rc = VmThrowException(pVm,pExc);
+	}else{
+		rc = PH7_VmThrowExceptionPrev(pCtx,pExc,"TypeError",
+			"%s(): Argument #1 ($callback) must be a valid callback, %s",ph7_function_name(pCtx),zWhy);
+	}
+	PH7_ClassInstanceUnref(pExc);
+	return rc;
+}
+/*
  * Screen a forward's callback. A call php's compiler bound (PH7_CTX_CALL_CT_BOUND) is
  * compiled into ZEND_INIT_USER_CALL, and it is that opcode which resolves the callable: an
  * error handler throwing on the scope deprecation leaves no reason behind, so php raises
@@ -2573,7 +2619,7 @@ static sxi32 VmForwardScreen(ph7_context *pCtx,ph7_value *pCb)
 			"%s(): Argument #1 ($callback) must be a valid callback, (null)",ph7_function_name(pCtx));
 		PH7_ClassInstanceUnref(pExc);
 	}else if( rc == PH7_OK ){
-		rc = PH7_CheckCallbackReason(pCtx,pCb,1,"callback",0);
+		rc = VmForwardReasonFenced(pCtx,pCb);
 	}
 	PH7_VmCbScreenLeave(pCtx->pVm);
 	return rc;

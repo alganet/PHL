@@ -3526,9 +3526,16 @@ PH7_PRIVATE sxi32 PH7_CheckCallbackReason(ph7_context *pCtx,ph7_value *pCb,int i
 {
 	char zReason[256];
 	const char *zWhy;
+	sxi32 nBrc = pCtx->pVm->nBoundaryRc;
+	const void *pRes = (const void *)pCtx->pVm->pResumeFrame;
 	zWhy = PH7_VmCallableReason(pCtx->pVm,pCb,zReason,sizeof(zReason));
 	if( zWhy == 0 ){
 		return PH7_OK;
+	}
+	if( PH7_VmClassLookupRaised(pCtx->pVm,nBrc,pRes) ){
+		/* an autoloader asked for the class threw: that exception is the refusal,
+		 * and php's parameter screen adds no TypeError of its own */
+		return PH7_EXCEPTION;
 	}
 	if( zParam ){
 		return PH7_VmThrowException(pCtx,"TypeError",
