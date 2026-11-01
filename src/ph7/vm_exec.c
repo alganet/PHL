@@ -4559,8 +4559,14 @@ case PH7_OP_INCR:
 					 * PH7_MemObjToNumeric calls SyBlobRelease on a STRING
 					 * pObj. Force pTos to take ownership of its blob first
 					 * so its old-value view survives the coercion. */
+					ph7_value sTyOld;
+					int bTyped = VmIncDecTypedCheck(&(*pVm),pTos->nIdx);
 					if( pInstr->iP1 == 0 && (pTos->iFlags & MEMOBJ_STRING) ){
 						SyBlobNullAppend(&pTos->sBlob);
+					}
+					if( bTyped ){
+						PH7_MemObjInit(pVm,&sTyOld);
+						PH7_MemObjStore(pObj,&sTyOld);
 					}
 					/* Force a numeric cast on the variable */
 					PH7_MemObjToNumeric(pObj);
@@ -4593,6 +4599,22 @@ case PH7_OP_INCR:
 						}else{
 							pObj->x.iVal = r;
 						}
+					}
+					if( bTyped ){
+						/* a typed property takes the new value as an assignment would:
+						 * coerced in weak mode (a `string` one gets "101" back), refused
+						 * in strict mode, the value then staying what it was */
+						sxi32 rcTy = VmEnforcePropertyTypeOnStore(&(*pVm),pTos->nIdx,pObj,
+							PH7_VmSlotWasShared(pVm,pTos->nIdx) ? VM_TYPED_STORE_VIA_REF : 0);
+						if( rcTy != SXRET_OK ){
+							PH7_MemObjStore(&sTyOld,pObj);
+							PH7_MemObjRelease(&sTyOld);
+							VmBoundaryPark(&(*pVm),rcTy);
+							VmHookRmwDropTop(&(*pVm));
+							pTos->nIdx = SXU32_HIGH;
+							break;
+						}
+						PH7_MemObjRelease(&sTyOld);
 					}
 					if( pInstr->iP1 ){
 						/* Pre-increment: result is the new value. */
@@ -4727,8 +4749,14 @@ case PH7_OP_DECR:
 					 * post-decrement must preserve pTos's original value, which
 					 * may alias pObj's blob via SXBLOB_RDONLY (PH7_MemObjLoad).
 					 * Force pTos to own its blob before coercing pObj. */
+					ph7_value sTyOld;
+					int bTyped = VmIncDecTypedCheck(&(*pVm),pTos->nIdx);
 					if( pInstr->iP1 == 0 && (pTos->iFlags & MEMOBJ_STRING) ){
 						SyBlobNullAppend(&pTos->sBlob);
+					}
+					if( bTyped ){
+						PH7_MemObjInit(pVm,&sTyOld);
+						PH7_MemObjStore(pObj,&sTyOld);
 					}
 					PH7_MemObjToNumeric(pObj);
 					if( pObj->iFlags & MEMOBJ_REAL ){
@@ -4760,6 +4788,20 @@ case PH7_OP_DECR:
 						}else{
 							pObj->x.iVal = r;
 						}
+					}
+					if( bTyped ){
+						/* see OP_INCR: the typed property's own coercion or refusal */
+						sxi32 rcTy = VmEnforcePropertyTypeOnStore(&(*pVm),pTos->nIdx,pObj,
+							PH7_VmSlotWasShared(pVm,pTos->nIdx) ? VM_TYPED_STORE_VIA_REF : 0);
+						if( rcTy != SXRET_OK ){
+							PH7_MemObjStore(&sTyOld,pObj);
+							PH7_MemObjRelease(&sTyOld);
+							VmBoundaryPark(&(*pVm),rcTy);
+							VmHookRmwDropTop(&(*pVm));
+							pTos->nIdx = SXU32_HIGH;
+							break;
+						}
+						PH7_MemObjRelease(&sTyOld);
 					}
 					if( pInstr->iP1 ){
 						/* Pre-decrement: result is the new value. */

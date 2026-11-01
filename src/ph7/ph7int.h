@@ -9977,6 +9977,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_c
 PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pScope);
 PH7_PRIVATE int PH7_ClassInstanceLazyIniting(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE int PH7_VmReadonlyObjectByCopy(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE int VmIncDecTypedCheck(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_ClassInstanceLazySkipDone(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bFailed);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyOptions(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE void PH7_ClassInstanceLazyForget(ph7_vm *pVm,ph7_class_instance *pThis);

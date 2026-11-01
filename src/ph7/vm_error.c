@@ -2346,6 +2346,25 @@ static sxi32 VmThrowPropertyTypeError(ph7_vm *pVm,VmClassAttr *pVmAttr,const cha
  * held by" the property when its slot is a reference -- one php keeps as such
  * after the other holder goes. SXRET_OK when the overflow may stand.
  */
+/*
+ * Does `++`/`--` on this slot owe the property's type check on its result?
+ * A typed declared property does; a readonly one is settled by its own mutate
+ * check (which a __clone re-initialization spends), and a native one by its
+ * write handler after the step (PH7_NATIVE_SET_AFTER_MUTATE).
+ */
+PH7_PRIVATE int VmIncDecTypedCheck(ph7_vm *pVm,sxu32 nIdx)
+{
+	SyHashEntry *pSlot;
+	VmClassAttr *pVmAttr;
+	if( nIdx == SXU32_HIGH || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return 0;
+	}
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	pVmAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
+	return pVmAttr && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
+		&& (pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_NATIVE_SET
+		                              |PH7_CLASS_ATTR_NATIVE_NOWRITE)) == 0;
+}
 PH7_PRIVATE sxi32 VmIncDecTypedOverflow(ph7_vm *pVm,sxu32 nIdx,int bInc)
 {
 	SyHashEntry *pSlot;
