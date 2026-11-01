@@ -1788,7 +1788,17 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * appending a dynamic one at the end. The seven other
 							 * presentation surfaces leave an uninitialized property out,
 							 * which is what made the delete look right. */
-							ph7_value *pUnsSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pObjAttr->nIdx);
+							ph7_value *pUnsSlot;
+							if( pObjAttr->iState & VM_CLASS_ATTR_REFSRCPIN ){
+								/* the SOURCE of a reference (`$x =& $this->p`): php's
+								 * unset breaks the reference -- $x keeps its value and
+								 * loses the property's type -- so the property takes a
+								 * slot of its own before it goes uninitialized */
+								ph7_value sUnsNull;
+								PH7_MemObjInit(pVm,&sUnsNull);
+								PH7_VmUnbindAttrRef(&(*pVm),pObjAttr,&sUnsNull);
+							}
+							pUnsSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pObjAttr->nIdx);
 							if( pUnsSlot ){
 								PH7_MemObjRelease(pUnsSlot);
 								MemObjSetType(pUnsSlot,MEMOBJ_NULL);
