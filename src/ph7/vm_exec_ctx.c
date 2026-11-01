@@ -3219,7 +3219,18 @@ static int VmCallbackNeedsScope(ph7_vm *pVm, ph7_value *pCallback)
 		}
 	}
 	pMethod = PH7_ClassExtractMethod(pCls, zMeth, nMeth);
-	return pMethod != 0 && pMethod->iProtection != PH7_CLASS_PROT_PUBLIC;
+	if( pMethod == 0 ){
+		return 0;
+	}
+	if( pMethod->iProtection != PH7_CLASS_PROT_PUBLIC ){
+		return 1;
+	}
+	/* A NON-static method named through its class (`'C::m'`, `[C::class, 'm']`) from a
+	 * method whose $this is a C: php's registration-time resolution binds that $this,
+	 * so the call made later still has it. */
+	return (pMethod->iFlags & PH7_CLASS_ATTR_STATIC) == 0
+		&& (pCallback->iFlags & MEMOBJ_HASHMAP ? zCls != 0 : 1)
+		&& PH7_VmCallerThisFor(pVm, pCls) != 0;
 }
 /*
  * A callback STORED to run later -- register_shutdown_function(), spl_autoload_register() --
