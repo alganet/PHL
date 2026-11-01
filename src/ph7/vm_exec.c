@@ -7732,6 +7732,20 @@ case PH7_OP_CALL: {
 			PH7_VmMemoryError(&(*pVm));
 			goto Abort;
 		}
+		if( bResultDropped && pVm->pMagicCallClass ){
+			/* php 8.5 #[\NoDiscard] on the __call/__callStatic that answers: the
+			 * warning names the method the program called, before the body runs */
+			ph7_class_method *pMagicM = PH7_ClassExtractMethod(pVm->pMagicCallClass,
+				pVm->pMagicCallThis ? "__call" : "__callStatic",
+				pVm->pMagicCallThis ? sizeof("__call")-1 : sizeof("__callStatic")-1);
+			if( pMagicM && (pMagicM->sFunc.iFlags & VM_FUNC_NODISCARD) ){
+				SyString sCalled;
+				SyStringInitFromBuf(&sCalled,SyBlobData(&pVm->sMagicCallName),
+					SyBlobLength(&pVm->sMagicCallName));
+				VmNoDiscardWarnAs(&(*pVm),&pMagicM->sFunc,
+					PH7_VmMethodScopeName(&(*pVm),pVm->pMagicCallClass,pMagicM),&sCalled);
+			}
+		}
 		/* D1: the packing body declares no by-ref parameter (php hands __call a packed
 		 * ARRAY), so every deferred argument materializes by value, exactly as it did
 		 * through the named trampoline's zero by-ref mask. */

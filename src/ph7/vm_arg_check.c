@@ -3924,6 +3924,13 @@ PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class
  */
 PH7_PRIVATE void VmNoDiscardWarn(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass)
 {
+	VmNoDiscardWarnAs(&(*pVm),pFunc,pDeclClass,0);
+}
+/* ...naming pCalled instead of the function itself: a call __call or __callStatic
+ * answered is named by the method the program asked for (`Clazz::test()`). */
+PH7_PRIVATE void VmNoDiscardWarnAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass,
+	const SyString *pCalled)
+{
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pFunc->aAttrs);
 	const SyString *pName = &pFunc->sName;
 	ph7_value sMsg;
@@ -3934,6 +3941,9 @@ PH7_PRIVATE void VmNoDiscardWarn(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDecl
 	 * diagnostic that names one. */
 	if( SyStringLength(&pFunc->sClosureName) > 0 ){
 		pName = &pFunc->sClosureName;
+	}
+	if( pCalled ){
+		pName = pCalled;
 	}
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	if( pDeclClass ){
