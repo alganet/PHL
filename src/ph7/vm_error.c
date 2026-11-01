@@ -3536,6 +3536,11 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 		}
 		if( bHasString ){
 			if( pValue->iFlags & (MEMOBJ_BOOL|MEMOBJ_INT|MEMOBJ_REAL) ){
+				if( (pValue->iFlags & MEMOBJ_REAL) && PH7_IS_NAN(pValue->rVal) ){
+					/* the union's string member warns for a NaN as a lone `string`
+					 * does (VmEnforceScalarType) */
+					VmErrorFormat(pVm,PH7_CTX_WARNING,"unexpected NAN value was coerced to string");
+				}
 				PH7_MemObjToString(pValue);
 				return SXRET_OK;
 			}
