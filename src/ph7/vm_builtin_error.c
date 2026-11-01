@@ -237,6 +237,14 @@ PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value 
 		pVm->iErrMask = (sxi32)nNew;
 		pVm->bErrReport = nNew != 0;
 		pVm->bErrMaskSet = 1;
+		if( pVm->nErrSuppress > 0 && (nNew & ~4437) != 0 ){
+			/* php's '@' IS the level, masked to the fatal errors and given back
+			 * at its end only when it still is (ZEND_END_SILENCE): a level set
+			 * inside the call it covers stands, and ends the silence there --
+			 * `@f()` whose f() says error_reporting(E_ALL) shows f's warnings,
+			 * and the level outlives the '@'. */
+			pVm->nErrSuppress = 0;
+		}
 		{
 			/* php writes the new level into the directive as its number, so
 			 * ini_get('error_reporting') reads it back. */
