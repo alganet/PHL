@@ -9293,9 +9293,12 @@ Rethrow:
 				*ppNext = pReThrow;
 				return SXRET_OK;
 			}
-			/* Swallowed by the catch/finally's return: drop the deferred exception. */
+			/* Swallowed by the catch/finally's return: drop the deferred exception.
+			 * The owner returns normally now, so it is no longer unwinding (the
+			 * no-catch path above clears the same mark) */
 			PH7_ClassInstanceUnref(pVm->pPendingException);
 			pVm->pPendingException = 0;
+			pOwner->iFlags &= ~VM_FRAME_THROW;
 		}
 		/* The catch (and finally) ran in place and control did NOT unwind past this
 		 * try (no PH7_EXCEPTION/ABORT return above). Record the resume target so the
