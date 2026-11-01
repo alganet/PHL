@@ -5889,6 +5889,15 @@ static sxi32 HashmapWalkObject(
 	SyHashEntry *pEntry;
 	ph7_value sKey;
 	sxi32 rc = PH7_OK;
+	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		/* php's get_properties initializes a lazy object first */
+		rc = PH7_ClassInstanceLazyTouch(pVm,pCtx,pThis);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
+	/* ...and a lazy proxy's properties are its real instance's */
+	pThis = PH7_ClassInstanceLazyTarget(pVm,pThis);
 	PH7_MemObjInitFromString(pVm,&sKey,0);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
 	PH7_ClassInstanceIterOpen(pThis,&sIter);
