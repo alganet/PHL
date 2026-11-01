@@ -2382,6 +2382,7 @@ static sxi32 VmByteCodeExecBody(
 	ph7_value *pHigh;
 	SySet aArg;
 	ph7_vm_func *pRefNoticeFunc; /* OP_DONE: the by-ref function owed php's notice */
+	sxu32 nRetSlot;              /* OP_DONE: the variable a by-ref return names, across its finally */
 	VmCallFrame *pCallTop = 0; /* Top of this invocation's in-loop call-record
 	                            * stack (BYTECODE stage 2); NULL = executing the
 	                            * bottom activation. */
@@ -2927,9 +2928,25 @@ case PH7_OP_DONE:
 	 * block can override it (the finally writes this body frame's sRet slot,
 	 * materialized below).
 	 */
+	nRetSlot = SXU32_HIGH;
+	if( SySetUsed(&pVm->aException) > sState.nExceptionBase && sState.pEnforceRetFunc
+	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
+	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
+	 && sState.pLastRef ){
+		/* a by-REFERENCE return hands out the variable (recorded just above), so
+		 * what a finally then writes into it is what the caller gets */
+		nRetSlot = *sState.pLastRef;
+	}
 	rc = VmDrainFinally(&(*pVm),sState.nExceptionBase);
 	if( rc == SXERR_ABORT ){
 		goto Abort;
+	}
+	if( rc == SXRET_OK && nRetSlot != SXU32_HIGH && sState.pResult
+	 && !sState.pEntryFrame->bHasRet ){
+		ph7_value *pSlotNow = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nRetSlot);
+		if( pSlotNow ){
+			PH7_MemObjStore(pSlotNow,sState.pResult);
+		}
 	}
 	if( rc == PH7_EXCEPTION ){
 		/* A drained finally threw past itself, discarding the value this OP_DONE
