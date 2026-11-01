@@ -3110,6 +3110,27 @@ PH7_PRIVATE sxi32 PH7_ClassInherit(ph7_gen_state *pGen,ph7_class *pSub,ph7_class
 			if( (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
 				ph7_class_attr *pOwn = (ph7_class_attr *)pEntry->pUserData;
 				OoInheritPropertyHooks(pBase,pAttr,pOwn);
+				if( (pOwn->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
+				     == (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET) ){
+					/* backed now, over the parent's slot: a by-reference get hook would
+					 * let every write through the reference bypass the set hook, and php
+					 * refuses the pair when it verifies the linked property */
+					char zGetName[128];
+					sxu32 nGetName = SyBufferFormat(zGetName,sizeof(zGetName),"__phl_hook_get_%z",pName);
+					ph7_class_method *pGetHook = PH7_ClassExtractMethod(pSub,zGetName,nGetName);
+					if( pGetHook == 0 ){
+						pGetHook = PH7_ClassExtractMethod(pBase,zGetName,nGetName);
+					}
+					if( pGetHook && (pGetHook->sFunc.iFlags & VM_FUNC_REF_RETURN) ){
+						rc = PH7_GenCompileError(&(*pGen),E_ERROR,pSub->nLine,
+							"Get hook of backed property %z::%z with set hook may not return by reference",
+							&pSub->sDisp,pName);
+						if( rc == SXERR_ABORT ){
+							SySetRelease(&aInherited);
+							return SXERR_ABORT;
+						}
+					}
+				}
 				SyHashDeleteEntry(&pSub->hAttr,(const void *)pName->zString,pName->nByte,0);
 				rc = SySetPut(&aInherited,(const void *)&pOwn);
 				if( rc != SXRET_OK ){
