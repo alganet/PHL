@@ -8880,7 +8880,9 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		MemObjSetType(&pVm->sExceptionCB,MEMOBJ_NULL);
 		bHandled = ph7_value_is_callable(&sRunning);
 		pVm->bNoActiveFile = 1;   /* (the script is over: no PHP frame under it) */
+		pVm->bEntryNoLoc = 1;
 		rc = PH7_VmCallUserFunction(&(*pVm),&sRunning,nArg,apArg,0);
+		pVm->bEntryNoLoc = 0;
 		pVm->bNoActiveFile = 0;
 		if( !ph7_value_is_callable(&pVm->sExceptionCB) ){
 			VmHandlerSlot *pTop = bPushed ? (VmHandlerSlot *)SySetPop(&pVm->aExceptionCBSaved) : 0;

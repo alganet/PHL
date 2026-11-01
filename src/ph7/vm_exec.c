@@ -8750,8 +8750,13 @@ CalleeByName:
 		{
 			/* (the handler a __call dispatch is entering consumes its latch) */
 			SyString sCalledAs = pVm->sDeprecCalled;
+			sxu8 bEntryNoLoc = pVm->bEntryNoLoc;
+			sxu8 bSaveNoLoc = pVm->bNoFrameLoc;
 			SyStringInitFromBuf(&pVm->sDeprecCalled,0,0);
+			pVm->bEntryNoLoc = 0;
 			if( SySetUsed(&pVmFunc->aAttrs) > 0 ){
+				/* (the exception handler is entered with no PHP frame under it) */
+				pVm->bNoFrameLoc = bEntryNoLoc ? 1 : bSaveNoLoc;
 				/* php 8.4 #[\Deprecated] runtime notice — once per call, before
 				 * execution (generators: at the g(...) call site, like php). */
 				/* (a closure with a scope is named as a method of it, php's
@@ -8762,6 +8767,7 @@ CalleeByName:
 					   && bClosureUnbound != PH7_CLOSURE_UNSCOPED
 					   ? (pClosureScope ? pClosureScope : (ph7_class *)pVmFunc->pLsbClass) : 0),
 					sCalledAs.nByte > 0 ? &sCalledAs : 0);
+				pVm->bNoFrameLoc = bSaveNoLoc;
 			}
 		}
 		/* php 8.5 #[\NoDiscard]: the CALL SITE decided this answer is thrown away
