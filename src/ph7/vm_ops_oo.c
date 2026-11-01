@@ -1960,11 +1960,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						     && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,'s') )
 						   || ( pInstr->iP2 == PH7_MEMBER_WRITE && pNext->iOp == PH7_OP_NULLC_JMP
 						     && PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0 )
-						   || ( VmMemberNextIsRmw(pNext) && VmMagicRmwEligible(pVm,pClass,pThis,&sName) ) ) ){
+						   || ( VmMemberNextIsRmw(pNext) && VmMagicRmwEligible(pVm,pClass,pThis,&sName) )
+						   || ( VmMemberFetchForWrite(pInstr)
+						     && PH7_ClassExtractMethod(pClass,"__get",sizeof("__get")-1) != 0
+						     && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,'g') ) ) ){
 							/* A DECLARED property the object unset() is php's undefined
 							 * slot with its "uninitialized" mark cleared, so the accessors
 							 * answer for it like a missing name's -- a plain store goes to
-							 * __set, `??=` too, and `++`/`.=` through the magic pair -- where
+							 * __set, `??=` too, `++`/`.=` through the magic pair, and a
+							 * write fetch (`$r = &$o->p`, `$o->p[] = v`) to __get -- where
 							 * PHL recreated the property and wrote past them. Only forms
 							 * the branch below takes through an accessor, so a declared
 							 * name is never handed to its dynamic-creation fallback (a
