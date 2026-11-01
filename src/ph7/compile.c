@@ -4080,7 +4080,15 @@ static sxi32 GenStateEmitExprCode(
 			}
 			{
 				sxu32 nRhsFirst = PH7_VmInstrLength(pGen->pVm);
+				sxu32 nRhsNsBase = SySetUsed(&pGen->aNullsafeJmp);
 				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
+				if( iVmOp == PH7_OP_MEMBER ){
+					/* A member NAME written as an expression (`T::{$n?->m}()`,
+					 * `$o->{$n?->p}`) is its own nullsafe scope, as a subscript's
+					 * index is: a `?->` cut short in it answers null for the NAME,
+					 * which the access then refuses -- it does not skip the access. */
+					GenStatePatchNullsafeJumps(pGen,nRhsNsBase);
+				}
 				if( rc == SXRET_OK && bCeBadClass ){
 					ph7_value sName;
 					int bNameStr = GenStateFoldOperand(pGen,nRhsFirst,1,&sName) && (sName.iFlags & MEMOBJ_STRING);

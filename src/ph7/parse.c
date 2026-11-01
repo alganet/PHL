@@ -5422,6 +5422,12 @@ PH7_PRIVATE int PH7_ExprContainsNullsafe(ph7_expr_node *pNode)
 	if( PH7_ExprContainsNullsafe(pNode->pLeft) ){
 		return 1;
 	}
+	if( pNode->pOp && (pNode->pOp->iOp == EXPR_OP_ARROW || pNode->pOp->iOp == EXPR_OP_DC) ){
+		/* The right of `->`/`::` is the member's NAME: a `?->` inside a braced one
+		 * (`$o->{$n?->p} = 1`) is read for the name, and not a link of the chain
+		 * being written. */
+		return 0;
+	}
 	if( PH7_ExprContainsNullsafe(pNode->pRight) ){
 		return 1;
 	}
