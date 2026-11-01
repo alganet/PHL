@@ -726,8 +726,11 @@ static int VmMagicRmwEligible(ph7_vm *pVm,ph7_class *pClass,ph7_class_instance *
 		 * through write_property, with no magic accessor involved either way. */
 		return 1;
 	}
+	/* ...or __get alone on a class that may grow the property: php's write half is
+	 * then the ordinary one, which creates it */
 	return PH7_ClassExtractMethod(pClass,"__get",sizeof("__get")-1) != 0
-	    && PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0
+	    && (PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0
+	     || ((pThis->pClass->iFlags & PH7_CLASS_READONLY) == 0 && VmClassAllowsDynamicProps(pVm,pThis->pClass)))
 	    && !VmMagicGuardHeld(pVm,(void *)pThis,pName,'g');
 }
 /*

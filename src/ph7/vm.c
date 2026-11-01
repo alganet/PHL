@@ -10429,10 +10429,25 @@ PH7_PRIVATE sxi32 VmHookRmwConsume(ph7_vm *pVm,sxu32 nIdx)
 	if( pVm->nBoundaryRc == 0 ){
 		if( sEnt.iKind == VM_HOOK_PEND_RMW_MAGIC ){
 			/* Overloaded property: the write side is __set($name, $computed) —
-			 * php's second half of `$o->n++` on a class with both accessors. */
+			 * php's second half of `$o->n++` on a class with both accessors. With
+			 * __get alone it is the ordinary write, which makes the property. */
 			SyString sPropName;
 			SyStringInitFromBuf(&sPropName,SyBlobData(&sEnt.sName),SyBlobLength(&sEnt.sName));
-			VmMagicSetDispatch(&(*pVm),sEnt.pThis,&sPropName,&sVal);
+			if( PH7_ClassExtractMethod(sEnt.pThis->pClass,"__set",sizeof("__set")-1) == 0
+			 && !PH7_ClassNativePropOwns(sEnt.pThis,&sPropName) ){
+				SyHashEntry *pHas = SyHashGet(&sEnt.pThis->hAttr,(const void *)sPropName.zString,sPropName.nByte);
+				ph7_value *pDst = 0;
+				if( pHas ){
+					pDst = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,((VmClassAttr *)pHas->pUserData)->nIdx);
+				}else{
+					pDst = PH7_VmCreateDynamicAttr(&(*pVm),sEnt.pThis,sPropName.zString,sPropName.nByte,0);
+				}
+				if( pDst ){
+					PH7_MemObjStore(&sVal,pDst);
+				}
+			}else{
+				VmMagicSetDispatch(&(*pVm),sEnt.pThis,&sPropName,&sVal);
+			}
 		}else if( sEnt.iKind == VM_HOOK_PEND_RMW_DIM ){
 			/* ArrayAccess element: php's ASSIGN_DIM_OP writes the computed value
 			 * back through offsetSet($key, $value). */
