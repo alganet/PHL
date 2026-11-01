@@ -1964,6 +1964,12 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 		if( pCurFrame->pParent && (pCurFrame->iFlags & VM_FRAME_EXCEPTION) == 0 ){
 			VmSlot  *aSlot;
 			sxu32 n;
+			sxu32 nSaveLine = pVm->nCurLine;
+			if( pCurFrame->nCallLine ){
+				/* php frees a function's locals once its frame is left: a destructor
+				 * that runs for one is called from the CALLER's line */
+				pVm->nCurLine = pCurFrame->nCallLine;
+			}
 			/* Remove this frame's NAME bindings from the reference table FIRST: a local
 			 * is a holder of its own slot, and the release decision below counts holders
 			 * (it also stops the record keeping pointers to hash entries this teardown
@@ -1990,6 +1996,7 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 				/* Unset the local variable */
 				PH7_VmUnsetMemObj(&(*pVm),aSlot[n].nIdx,FALSE);
 			}
+			pVm->nCurLine = nSaveLine;
 		}
 		/* Release internal containers */
 		SyHashRelease(&pCurFrame->hVar);
