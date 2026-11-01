@@ -6430,6 +6430,14 @@ case PH7_OP_CATCH_JMP: {
 			/* A drained finally threw past itself — it supersedes the jump. */
 			goto Exception;
 		}
+		if( VmSkipExceptionFrames(pVm->pFrame)->bHasRet ){
+			/* ...and so does a `return` one of them made: the body returns (the
+			 * main script ends) instead of landing on the target */
+			if( !sState.bReturnPropagates ){
+				VmMaterializeCatchReturn(&(*pVm),sState.pResult,sState.pEntryFrame);
+			}
+			goto Done;
+		}
 		pc = (sxi32)pInstr->iP2 - 1;
 		break;
 	}
