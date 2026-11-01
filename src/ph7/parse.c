@@ -7830,7 +7830,10 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 						 /* The bind TARGET is not a variable: php stops at the `=`. */
 						 return ExprWriteTargetNotAVariable(pGen,pNode);
 					 }
-					 if( apNode[iLeft]->pOp == 0 || apNode[iLeft]->pOp->iOp != EXPR_OP_SUBSCRIPT /*$a[] =& 14*/) {
+					 /* (a SUBSCRIPT target is no exception: `$a[0] =& $x + $z =& $w` is
+					  * `($a[0] =& $x) + ($z =& $w)`, and `$a[0] =& new A` is php's
+					  * refusal, exactly as for a plain variable) */
+					 {
 						 if( PH7_ExprIsModifiableValue(apNode[iRight]) == FALSE && pRefUn == 0 ){
 							 /* The source php binds is a `variable`, so the bind ends
 							  * where the variable does: `$r =& $a + 1` is
