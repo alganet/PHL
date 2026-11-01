@@ -7693,6 +7693,7 @@ PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmPrecisionParse(const char *zVal,sxu32 nVal,int *piPrecision);
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName);
+PH7_PRIVATE sxi64 PH7_VmIniFiberStackSize(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault);

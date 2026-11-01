@@ -125,6 +125,9 @@ static const struct {
 	 * difference matters: an unset directive writes no header at all, while an
 	 * ini_set() to the EMPTY string writes `From: ` -- which is not how
 	 * user_agent below behaves. */
+	/* No default: an untouched one is the engine's own fiber stack, while an
+	 * ini_set() to the empty string reads as 0 bytes (Fiber::start refuses). */
+	{ "fiber.stack_size",         0,            VM_INI_ALL },
 	{ "from",                     0,            VM_INI_ALL },
 	{ "highlight.comment",        "#FF8000",    VM_INI_ALL },
 	{ "highlight.default",        "#0000BB",    VM_INI_ALL },
@@ -383,7 +386,7 @@ static sxi64 IqParse(const char *zStr,sxu32 nStr,SyBlob *pErr);
  * quantity with rules of its own and is not one of them here.
  */
 static const char *const azIniQuantity[] = {
-	"bcmath.scale", "default_socket_timeout", "max_input_nesting_level", "max_input_time",
+	"bcmath.scale", "default_socket_timeout", "fiber.stack_size", "max_input_nesting_level", "max_input_time",
 	"max_input_vars", "mbstring.regex_retry_limit", "mbstring.regex_stack_limit",
 	"output_buffering", "pcre.backtrack_limit", "pcre.recursion_limit", "post_max_size",
 	"realpath_cache_size", "realpath_cache_ttl", "session.cache_expire",
@@ -1295,6 +1298,19 @@ static int IniValueAccepted(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 
 		 * taken, which is not what most of php's word-valued directives do. */
 		return 0;
 	}
+	if( IniNameIs(pSlot,"fiber.stack_size") ){
+		/* php's OnUpdateFiberStackSize: a negative quantity is refused, and says so
+		 * unprefixed */
+		SyBlob sIgnore;
+		sxi64 iSize;
+		SyBlobInit(&sIgnore,&pVm->sAllocator);
+		iSize = IqParse(zVal,nVal,&sIgnore);
+		SyBlobRelease(&sIgnore);
+		if( iSize < 0 ){
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,"fiber.stack_size must be a positive number");
+			return 0;
+		}
+	}
 	if( IniNameIs(pSlot,"zend.exception_string_param_max_len") ){
 		/* php bounds it to 0..1000000 and refuses anything outside in silence; a
 		 * NON-numeric value is taken, as bcmath.scale's is, and reads as 0. */
@@ -1945,6 +1961,25 @@ PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut)
  * show a RAW value ask -- ini_get() answers the empty string for one either
  * way, which is why the question has to be put separately.
  */
+/*
+ * fiber.stack_size as php's EG(fiber_stack_size) holds it: -1 while the directive
+ * has never been written (the engine's own stack), else the quantity it reads as.
+ */
+PH7_PRIVATE sxi64 PH7_VmIniFiberStackSize(ph7_vm *pVm)
+{
+	SyBlob sVal,sIgnore;
+	sxi64 iSize;
+	if( PH7_VmIniIsUnset(pVm,"fiber.stack_size") ){
+		return -1;
+	}
+	SyBlobInit(&sVal,&pVm->sAllocator);
+	SyBlobInit(&sIgnore,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"fiber.stack_size",&sVal);
+	iSize = IqParse((const char *)SyBlobData(&sVal),SyBlobLength(&sVal),&sIgnore);
+	SyBlobRelease(&sIgnore);
+	SyBlobRelease(&sVal);
+	return iSize;
+}
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName)
 {
 	VmIniSlot *pSlot;
@@ -2229,6 +2264,7 @@ PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName){
 	(void)pVm; (void)zName; return 0;
 }
+PH7_PRIVATE sxi64 PH7_VmIniFiberStackSize(ph7_vm *pVm){ (void)pVm; return -1; }
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef){
 	(void)pVm; (void)zName; (void)nName; (void)piAccess;

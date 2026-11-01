@@ -4506,6 +4506,15 @@ PH7_PRIVATE int vm_builtin_Fiber_start(ph7_context *pCtx, int nArg, ph7_value **
 	if( pFunc == 0 ){
 		return PH7_EXCEPTION;
 	}
+	{
+		/* php allocates the fiber's C stack here, from fiber.stack_size, and refuses
+		 * one under its floor before the body is bound or run */
+		sxi64 iStack = PH7_VmIniFiberStackSize(pVm);
+		if( iStack >= 0 && iStack < 8192 ){
+			return PH7_VmThrowException(pCtx, "Exception",
+				"Fiber stack size is too small, it needs to be at least 8192 bytes");
+		}
+	}
 #ifdef PH7_CORO_STACK
 	if( pFunc == &sFiberTrampFunc ){
 		return VmFiberStartTramp(pCtx, pThis, nArg, apArg);
