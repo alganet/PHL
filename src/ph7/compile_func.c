@@ -1277,8 +1277,11 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 			 * copied), so it must outlive the function — never free it. The
 			 * buffer is null-terminated because PH7_OP_LOAD reads the variable
 			 * name via SyStrlen() on the token's sData pointer. */
+			/* A by-REFERENCE parameter promotes into a property bound to the
+			 * argument (`public array &$a`): `$this->NAME = &$NAME` */
+			int bRefPromote = (pArg->iFlags & VM_FUNC_ARG_BY_REF) != 0;
 			nName = SyStringLength(&pArg->sName);
-			nSrc = (sizeof("$this->") - 1) + nName + (sizeof(" = $") - 1) + nName;
+			nSrc = (sizeof("$this->") - 1) + nName + (sizeof(" = $") - 1) + nName + (bRefPromote ? 1 : 0);
 			zSrc = (char *)SyMemBackendAlloc(&pGen->pVm->sAllocator,nSrc + 1);
 			if( zSrc == 0 ){
 				PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
@@ -1292,8 +1295,13 @@ PH7_PRIVATE sxi32 GenStateCompileFuncBody(
 				z += sizeof("$this->")-1;
 				SyMemcpy(SyStringData(&pArg->sName),z,nName);
 				z += nName;
-				SyMemcpy(" = $",z,sizeof(" = $")-1);
-				z += sizeof(" = $")-1;
+				if( bRefPromote ){
+					SyMemcpy(" = &$",z,sizeof(" = &$")-1);
+					z += sizeof(" = &$")-1;
+				}else{
+					SyMemcpy(" = $",z,sizeof(" = $")-1);
+					z += sizeof(" = $")-1;
+				}
 				SyMemcpy(SyStringData(&pArg->sName),z,nName);
 				z += nName;
 				*z = 0;
