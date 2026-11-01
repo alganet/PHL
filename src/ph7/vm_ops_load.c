@@ -3133,11 +3133,17 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 				}
 			}else if( pEntry[1].iFlags & MEMOBJ_REFERENCE ){
 				/* Insertion by reference */
-				PH7_HashmapInsertByRef(pMap,
+				sxi32 rcIns = PH7_HashmapInsertByRef(pMap,
 					(pEntry->iFlags & MEMOBJ_NULL) ? 0 /* Automatic index assign */ : pEntry,
 					(sxu32)pEntry[1].x.iVal
 					);
+				if( rcIns == PH7_EXCEPTION || rcIns == PH7_ABORT ){
+					/* an append past PHP_INT_MAX threw: the literal ends there */
+					rcSpread = rcIns;
+					break;
+				}
 			}else{
+				sxi32 rcIns;
 				/* An explicit key in an array LITERAL gets the same php diagnostics a
 				 * subscript does — a float key that truncates deprecates, and so does an
 				 * explicit null key. Only the subscript sites (LOAD_IDX/STORE_IDX) used to
@@ -3171,10 +3177,14 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 						}
 					}
 				/* Standard insertion */
-				PH7_HashmapInsert(pMap,
+				rcIns = PH7_HashmapInsert(pMap,
 					(pEntry->iFlags & MEMOBJ_AUX_NOKEY) ? 0 /* Automatic index assign */ : pEntry,
 					&pEntry[1]
 				);
+				if( rcIns == PH7_EXCEPTION || rcIns == PH7_ABORT ){
+					rcSpread = rcIns;
+					break;
+				}
 			}
 			/* Next pair on the stack */
 			pEntry += 2;
