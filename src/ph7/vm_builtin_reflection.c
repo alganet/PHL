@@ -1672,7 +1672,8 @@ static ph7_class * ReflectAttrClosureScope(ph7_vm *pVm, ph7_value *pFn, ph7_vm_f
 	return PH7_VmClosureFuncScope(pVm, pFunc,
 		PH7_VmClosureScopeClass(pVm, (ph7_class_instance *)pFn->x.pOther), 0, 0);
 }
-static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc)
+static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc,
+	sxu32 *pnLine)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SySet *pAttrs = 0;
@@ -1735,6 +1736,9 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 	if( pAttrs == 0 || (pAttrRec = (ph7_attribute *)SySetAt(pAttrs, nAttrIdx)) == 0
 	 || (pOut = ph7_context_new_array(pCtx)) == 0 ){
 		return 0;
+	}
+	if( pnLine ){
+		*pnLine = pAttrRec->nLine;
 	}
 	for( n = 0 ; n < SySetUsed(&pAttrRec->aArgs) ; n++ ){
 		ph7_attr_arg *pArgRec = (ph7_attr_arg *)SySetAt(&pAttrRec->aArgs, n);
@@ -2601,13 +2605,14 @@ static int ReflectAttrSpec(ph7_context *pCtx, ph7_class_instance *pThis, ph7_val
 }
 /* The receiver's evaluated arguments, or an empty array when the target no
  * longer resolves (what the chunk's `$a === null ? array() : $a` said). */
-static ph7_value * ReflectAttrOwnArgs(ph7_context *pCtx, ph7_class_instance *pThis, sxi32 *pRc)
+static ph7_value * ReflectAttrOwnArgs(ph7_context *pCtx, ph7_class_instance *pThis, sxi32 *pRc,
+	sxu32 *pnLine)
 {
 	ph7_value *apSpec[4];
 	ph7_value *pArgs = 0;
 	*pRc = PH7_OK;
 	if( pThis && ReflectAttrSpec(pCtx, pThis, apSpec) ){
-		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), pRc);
+		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), pRc, pnLine);
 		if( *pRc != PH7_OK ){
 			return 0;
 		}
@@ -2646,7 +2651,7 @@ static int vm_builtin_ReflectionAttribute_isRepeated(ph7_context *pCtx, int nArg
 static int vm_builtin_ReflectionAttribute_getArguments(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	sxi32 rcArgs;
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx), &rcArgs);
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx), &rcArgs, 0);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( rcArgs != PH7_OK ){
@@ -2718,7 +2723,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		apSpec[1] = pNameVal;
 		apSpec[2] = pMem;
 		apSpec[3] = pIdx;
-		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl, &rcDecl);
+		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl, &rcDecl, 0);
 		if( rcDecl != PH7_OK ){
 			return rcDecl;   /* the #[Attribute(...)] flags expression threw */
 		}
@@ -2812,12 +2817,20 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		}
 	}
 	{
-		sxi32 rcArgs;
-		ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs);
+		sxi32 rcArgs, rcNew;
+		sxu32 nAttrLine = 0, nSaveLine = pCtx->pVm->nCurLine;
+		ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, &nAttrLine);
 		if( rcArgs != PH7_OK ){
 			return rcArgs;
 		}
-		return ReflectAttrInstantiate(pCtx, pNameVal, pArgs);
+		if( nAttrLine > 0 ){
+			/* php calls the constructor from the attribute: its argument diagnostics
+			 * (`passed in`, `called in`) name the line the attribute is written on */
+			pCtx->pVm->nCurLine = nAttrLine;
+		}
+		rcNew = ReflectAttrInstantiate(pCtx, pNameVal, pArgs);
+		pCtx->pVm->nCurLine = nSaveLine;
+		return rcNew;
 	}
 }
 /*
@@ -2830,7 +2843,7 @@ static int vm_builtin_ReflectionAttribute_toString(ph7_context *pCtx, int nArg, 
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	sxi32 rcArgs;
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs);
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, 0);
 	const char *zName = "";
 	int nName = 0;
 	SyBlob sOut;
