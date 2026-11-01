@@ -2747,6 +2747,31 @@ static int VmClosureUsesBoundThis(ph7_vm *pVm, ph7_class_instance *pClosure)
 	return 0;
 }
 /*
+ * Was this Closure made from a FUNCTION -- `strlen(...)`, Closure::fromCallable('f'),
+ * ReflectionFunction::getClosure() -- rather than written as one? Its $__fn then names
+ * the function itself (a host function, or a user one that is no closure body), and php
+ * counts it a "fake closure" whose scope stays where the function's is: none.
+ */
+static int VmClosureIsFakeFunction(ph7_vm *pVm, ph7_class_instance *pClosure)
+{
+	SyString sAttr;
+	ph7_value *pVal;
+	SyHashEntry *pEntry;
+	if( pClosure->iFlags & VM_INSTANCE_FCC_METHOD ){
+		return 0;
+	}
+	SyStringInitFromBuf(&sAttr, "__fn", 4);
+	pVal = PH7_ClassInstanceFetchAttr(pClosure, &sAttr);
+	if( pVal == 0 || (pVal->iFlags & MEMOBJ_STRING) == 0 || SyBlobLength(&pVal->sBlob) == 0 ){
+		return 0;
+	}
+	pEntry = SyHashGet(&pVm->hFunction, SyBlobData(&pVal->sBlob), SyBlobLength(&pVal->sBlob));
+	/* (a written closure is any of three: VM_FUNC_CLOSURE marks only one that
+	 * captures, and a capture-less static one carries VM_FUNC_STATIC_CL alone) */
+	return pEntry == 0 || (((ph7_vm_func *)pEntry->pUserData)->iFlags
+		& (VM_FUNC_CLOSURE|VM_FUNC_ARROW|VM_FUNC_STATIC_CL)) == 0;
+}
+/*
  * php's refusals for a rebind (zend_valid_closure_binding), in php's order. A closure
  * created from a METHOD is a "fake closure": it wraps a resolved function, so its `$this` may
  * only move WITHIN the class that declared it and its scope may not move at all. PHL applied
@@ -2810,6 +2835,11 @@ static int VmClosureBindAllowed(ph7_vm *pVm, ph7_class_instance *pClosure,
 				"Cannot rebind scope of closure created from method, this will be an error in PHP 9");
 			return 0;
 		}
+	}else if( pScope && pScope->nByte && VmClosureIsFakeFunction(pVm, pClosure) ){
+		/* a function's closure has no scope, and may be given none */
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+			"Cannot rebind scope of closure created from function, this will be an error in PHP 9");
+		return 0;
 	}
 	return 1;
 }
