@@ -3941,10 +3941,21 @@ PH7_PRIVATE void VmDeprecatedAttrNotice(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class
 {
 	ph7_value sMsg,sSince;
 	SyBlob sOut;
-	int bMsg,bSince;
+	int bMsg,bSince,iGot;
+	ph7_class *pSaveCtx = pVm->pConstEvalClass;
+	void *pSaveFrame = pVm->pConstEvalFrame;
 	PH7_MemObjInit(pVm,&sMsg);
 	PH7_MemObjInit(pVm,&sSince);
-	if( VmDeprecatedAttrExtract(pVm,&pFunc->aAttrs,&sMsg,&bMsg,&sSince,&bSince) > 0 ){
+	if( pDeclClass ){
+		/* a method's attribute arguments are constant expressions of its class:
+		 * `#[\Deprecated(parent::WHY)]` reads the parent's constant */
+		pVm->pConstEvalClass = pDeclClass;
+		pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
+	}
+	iGot = VmDeprecatedAttrExtract(pVm,&pFunc->aAttrs,&sMsg,&bMsg,&sSince,&bSince);
+	pVm->pConstEvalClass = pSaveCtx;
+	pVm->pConstEvalFrame = pSaveFrame;
+	if( iGot > 0 ){
 		SyBlobInit(&sOut,&pVm->sAllocator);
 		if( pDeclClass && PH7_ClassMethodIsHook(pFunc->sName.zString,pFunc->sName.nByte)
 		 && pFunc->sName.nByte > sizeof("__phl_hook_get_")-1 ){
