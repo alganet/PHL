@@ -7693,6 +7693,7 @@ PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmPrecisionParse(const char *zVal,sxu32 nVal,int *piPrecision);
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName);
+PH7_PRIVATE sxi32 VmMagicGetTypeCheck(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pValue,int bStrict);
 PH7_PRIVATE sxi64 PH7_VmIniFiberStackSize(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);
@@ -8828,6 +8829,8 @@ PH7_PRIVATE void VmRestoreResumeTarget(ph7_vm *pVm,const VmResumeTarget *pSave);
  * itself, which is a sentence of its own in php. */
 #define VM_TYPED_STORE_CLONE_INIT 0x01
 #define VM_TYPED_STORE_VIA_REF    0x02
+#define VM_TYPED_STORE_MAGIC_GET  0x04 /* not a store: __get's answer for an unset typed
+                                        * property, held to the type alone */
 PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags);
 PH7_PRIVATE sxi32 PH7_VmNativeSetSlot(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue);
 PH7_PRIVATE sxi32 PH7_VmStoreFilterRegister(ph7_vm *pVm,VmClassAttr *pVmAttr);

@@ -1058,6 +1058,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	ph7_value *pNos;
 	SyString sName;
 	int bStaticHidden = 0; /* a `::$name` already refused for VISIBILITY */
+	VmClassAttr *pUnsetTyped = 0; /* a typed property unset() emptied, which __get answers for */
 	if( !pInstr->iP1 ){
 		pNos = &pTos[-1];
 #ifdef UNTRUST
@@ -1599,7 +1600,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				    == (VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET)
 				 && VmMemberMagicAnswers(&(*pVm),pThis,pClass,pInstr,&sName) ){
 					/* a typed property unset() emptied: php asks the magic method, as
-					 * for a property the object does not have */
+					 * for a property the object does not have -- and holds its answer
+					 * to the property's type */
+					if( pObjAttr->pAttr && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) ){
+						pUnsetTyped = pObjAttr;
+					}
 					pEntry = 0;
 					pObjAttr = 0;
 				}
@@ -2333,6 +2338,8 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						sxu32 nGetRef = SXU32_HIGH;
 						int bGetRef = (pGetMagic->sFunc.iFlags & VM_FUNC_REF_RETURN) != 0
 							&& (VmMemberFetchForWrite(pInstr) || pInstr->iP2 == PH7_MEMBER_DEFPATH);
+						sxi32 nGetBrc = pVm->nBoundaryRc;
+						const void *pGetRes = (const void *)pVm->pResumeFrame;
 						PH7_MemObjInit(pVm,&sMagicRet);
 						VmMagicGuardPush(pVm,(void *)pThis,&sName,'g');
 						pVm->pMethodLastRef = bGetRef ? &nGetRef : 0;
@@ -2349,6 +2356,23 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							PH7_MemObjRelease(&sMagicRet);
 							PH7_ClassInstanceUnref(pThis);
 							VM_EXIT_BREAK;
+						}
+						if( pUnsetTyped && pVm->nBoundaryRc == nGetBrc
+						 && (const void *)pVm->pResumeFrame == pGetRes ){
+							sxi32 rcGt = VmMagicGetTypeCheck(&(*pVm),pUnsetTyped,&sMagicRet,
+								pGetMagic->sFunc.bStrictTypes);
+							if( rcGt != SXRET_OK ){
+								VmPopOperand(&pTos,1);
+								pThis->iRef++;
+								PH7_MemObjRelease(pTos);
+								MemObjSetType(pTos,MEMOBJ_NULL);
+								pTos->nIdx = SXU32_HIGH;
+								PH7_MemObjRelease(&sMagicRet);
+								PH7_ClassInstanceUnref(pThis);
+								if( rcGt == PH7_ABORT ){ VM_EXIT_ABORT; }
+								rc = rcGt;
+								PH7_THROW_ROUTE_MIDEXPR(rc)
+							}
 						}
 						if( VmMemberFetchForWrite(pInstr) ){
 							/* php's indirect-modification notice, and the separation

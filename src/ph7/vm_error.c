@@ -2332,6 +2332,17 @@ static sxi32 VmThrowPropertyTypeError(ph7_vm *pVm,VmClassAttr *pVmAttr,const cha
 	const char *zWhat = bViaRef ? "reference held by property" : "property";
 	SyBlob sMsg;
 	SyBlobInit(&sMsg,&pVm->sAllocator);
+	if( bViaRef == 2 ){
+		/* __get's answer for a typed property unset() emptied (php's
+		 * zend_magic_get_property_type_inconsistency_error: the declaring
+		 * class names both the method and the property) */
+		ph7_class *pDecl = pAttr->pDeclClass ? pAttr->pDeclClass : pOwner;
+		SyBlobFormat(&sMsg,"Value of type %s returned from %z::__get() must be compatible "
+			"with unset property %z::$%z of type %s",zGiven,
+			pDecl ? &pDecl->sDisp : &pAttr->sName,pDecl ? &pDecl->sDisp : &pAttr->sName,
+			&pAttr->sName,zTypeText);
+		return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
+	}
 	/* Prefer the declaring class over the runtime instance class so that an
 	 * inherited typed property reports its original owner, matching PHP. */
 	if( pOwner ){
@@ -2342,6 +2353,24 @@ static sxi32 VmThrowPropertyTypeError(ph7_vm *pVm,VmClassAttr *pVmAttr,const cha
 			zGiven,zWhat,&pAttr->sName,zTypeText);
 	}
 	return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
+}
+static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags);
+/*
+ * php's check on what __get answered for a typed property unset() emptied
+ * (zend_verify_prop_assignable_by_ref_ex, MAGIC_GET context): the property's own
+ * type, under the strict_types of the file __get is declared in, coercing the
+ * answer in place. The slot stays as unset() left it.
+ */
+PH7_PRIVATE sxi32 VmMagicGetTypeCheck(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pValue,int bStrict)
+{
+	sxi32 iState = pVmAttr->iState;
+	sxu8 bSaveStrict = pVm->bCurStrict;
+	sxi32 rc;
+	pVm->bCurStrict = (sxu8)(bStrict ? 1 : 0);
+	rc = VmEnforcePropertyTypeOnStoreBody(pVm,pVmAttr->nIdx,pValue,VM_TYPED_STORE_MAGIC_GET);
+	pVm->bCurStrict = bSaveStrict;
+	pVmAttr->iState = iState;
+	return rc;
 }
 /*
  * php's refusal for `++`/`--` that would leave an int past its range in a typed
@@ -3934,7 +3963,8 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
 }
 static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags)
 {
-	int bViaRef = (iStoreFlags & VM_TYPED_STORE_VIA_REF) != 0;
+	int bMagicGet = (iStoreFlags & VM_TYPED_STORE_MAGIC_GET) != 0;
+	int bViaRef = bMagicGet ? 2 : (iStoreFlags & VM_TYPED_STORE_VIA_REF) != 0;
 	int bCloneInit = (iStoreFlags & VM_TYPED_STORE_CLONE_INIT) != 0;
 	SyHashEntry *pSlot;
 	VmClassAttr *pVmAttr;
@@ -3957,6 +3987,14 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 	pAttr = pVmAttr->pAttr;
 	if( pAttr == 0 ){
 		return SXRET_OK;
+	}
+	if( bMagicGet && (pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+		return SXRET_OK;
+	}
+	if( bMagicGet ){
+		/* (no write: the readonly, set-scope and write-handler rules do not apply) */
+		pHintScope = VmHintScopeClass(pVm,pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
+		goto TypeOnly;
 	}
 	if( pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_NOWRITE ){
 		/* php's write_property handler for this class refuses outright, and its
@@ -4035,6 +4073,7 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 			return VmThrowReadonlyError(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,0);
 		}
 	}
+TypeOnly:
 	/* Union type: dispatch to the shared coercion helper, under the mode of the
 	 * file the ASSIGNMENT is written in — php applies strict_types to a typed
 	 * property store exactly as to an argument (`$o->u = 1.5` on an `int|string`
