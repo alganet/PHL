@@ -2347,6 +2347,33 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						PH7_ClassInstanceCallMagicMethod(&(*pVm),pClass,pThis,"__get",sizeof("__get")-1,&sName,&sMagicRet);
 						pVm->pMethodLastRef = 0;
 						VmMagicGuardPop(pVm);
+						if( bGetRef && pUnsetTyped && pVm->nBoundaryRc == nGetBrc
+						 && (const void *)pVm->pResumeFrame == pGetRes ){
+							/* the reference answered for a typed property unset() emptied
+							 * is held to its type as well, and a weak-mode coercion lands
+							 * in the variable it refers to */
+							sxu32 iTypeBits = sMagicRet.iFlags & MEMOBJ_ALL;
+							sxi32 rcGt = VmMagicGetTypeCheck(&(*pVm),pUnsetTyped,&sMagicRet,
+								pGetMagic->sFunc.bStrictTypes);
+							if( rcGt != SXRET_OK ){
+								VmPopOperand(&pTos,1);
+								pThis->iRef++;
+								PH7_MemObjRelease(pTos);
+								MemObjSetType(pTos,MEMOBJ_NULL);
+								pTos->nIdx = SXU32_HIGH;
+								PH7_MemObjRelease(&sMagicRet);
+								PH7_ClassInstanceUnref(pThis);
+								if( rcGt == PH7_ABORT ){ VM_EXIT_ABORT; }
+								rc = rcGt;
+								PH7_THROW_ROUTE_MIDEXPR(rc)
+							}
+							if( nGetRef != SXU32_HIGH && (sMagicRet.iFlags & MEMOBJ_ALL) != iTypeBits ){
+								ph7_value *pRefd = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nGetRef);
+								if( pRefd ){
+									PH7_MemObjStore(&sMagicRet,pRefd);
+								}
+							}
+						}
 						if( bGetRef ){
 							VmPopOperand(&pTos,1);
 							pThis->iRef++;
