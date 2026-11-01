@@ -50,6 +50,7 @@ static void StreamSeedPosition(io_private *pDev);
 static void StreamSeekLanded(io_private *pDev,ph7_int64 iOfft,int whence);
 static void StreamSeekRefused(io_private *pDev);
 static int IoPrivateIsUwrap(const ph7_io_stream *pStream);
+static int UwrapIsSlotDevice(const ph7_io_stream *pStream);
 static int IoPrivateReadBuffered(io_private *pDev);
 static void IoPrivateUwrapLowerEof(io_private *pDev);
 static int IoPrivateUwrapNoSeek(io_private *pDev);
@@ -8241,24 +8242,14 @@ PH7_PRIVATE int PH7_StreamIsUrlWrapper(const ph7_io_stream *pStream)
 }
 /*
  * Is this device one of the userland wrapper slots? php labels every such
- * stream `user-space` rather than by its protocol.
+ * stream `user-space` rather than by its protocol. A WITHDRAWN slot counts too:
+ * a stream opened before stream_wrapper_unregister() keeps its wrapper instance
+ * and goes on working through it in php, so its handle is still the wrapper's.
  */
 static int IoPrivateIsUwrap(const ph7_io_stream *pStream)
 {
-	int i;
-	for( i = 0 ; i < PHL_UWRAP_MAX ; i++ ){
-		if( g_aUwrap[i].pVm && &g_aUwrap[i].sStream == pStream ){
-			return 1;
-		}
-	}
-	return 0;
+	return UwrapIsSlotDevice(pStream);
 }
-/*
- * Is this device one of the registration slots at all? Unlike IoPrivateIsUwrap()
- * this does NOT ask whether the slot is still live -- restore() has to tell a
- * withdrawn userland wrapper from a built-in, and a withdrawn slot has already
- * had its pVm cleared.
- */
 /*
  * The wrapper instances serving the streams still on the end-of-run list. They
  * sit in no PHP value -- the stream holds them -- yet php's store reaches them, so
@@ -8278,6 +8269,11 @@ PH7_PRIVATE void PH7_StreamShutdownInstances(ph7_vm *pVm,SySet *pOut)
 		}
 	}
 }
+/*
+ * Is this device one of the registration slots at all, live or withdrawn? A
+ * withdrawn slot has had its pVm cleared, and restore() has to tell a withdrawn
+ * userland wrapper from a built-in.
+ */
 static int UwrapIsSlotDevice(const ph7_io_stream *pStream)
 {
 	int i;
