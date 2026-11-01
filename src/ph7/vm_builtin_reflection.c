@@ -1638,6 +1638,27 @@ static ph7_generator * ReflectGeneratorCtx(ph7_vm *pVm, ph7_value *pVal)
  * The values are evaluated HERE rather than when the reflector was built:
  * `#[Attr(self::SOME)]` runs php code, and php runs it at getArguments() time.
  */
+/* A trait member's attributes are the USING class's once the trait is composed:
+ * self:: in them names the class the reflector reached the member through. */
+static ph7_class * ReflectAttrTraitScope(ph7_vm *pVm, ph7_class *pDecl, ph7_value *pVia)
+{
+	ph7_class *pVia2;
+	if( pDecl == 0 || (pDecl->iFlags & PH7_CLASS_TRAIT) == 0 || pVia == 0 ){
+		return pDecl;
+	}
+	pVia2 = ReflectResolveClass(pVm, pVia);
+	return (pVia2 && (pVia2->iFlags & PH7_CLASS_TRAIT) == 0) ? pVia2 : pDecl;
+}
+/* A closure's attributes run in the closure's scope -- the one a bindTo() gave it. */
+static ph7_class * ReflectAttrClosureScope(ph7_vm *pVm, ph7_value *pFn, ph7_vm_func *pFunc)
+{
+	if( (pFn->iFlags & MEMOBJ_OBJ) == 0 || pVm->pClosureClass == 0
+	 || ((ph7_class_instance *)pFn->x.pOther)->pClass != pVm->pClosureClass ){
+		return (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) ? (ph7_class *)pFunc->pUserData : 0;
+	}
+	return PH7_VmClosureFuncScope(pVm, pFunc,
+		PH7_VmClosureScopeClass(pVm, (ph7_class_instance *)pFn->x.pOther), 0, 0);
+}
 static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -1676,14 +1697,19 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 			pFunc = pMeth ? &pMeth->sFunc : 0;
 		}
 		if( pFunc ){ pAttrs = &pFunc->aAttrs; pDeclCls = (ph7_class *)pFunc->pUserData; }
+		pDeclCls = ReflectAttrTraitScope(pVm, pDeclCls, apArg[1]);
 	}else if( nKind == 2 && SyMemcmp(zKind, "fn", 2) == 0 ){
 		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], 0, 0, 0, 0, 0);
-		if( pFunc ){ pAttrs = &pFunc->aAttrs; }
+		if( pFunc ){ pAttrs = &pFunc->aAttrs; pDeclCls = ReflectAttrClosureScope(pVm, apArg[1], pFunc); }
 	}else if( nKind == 5 && SyMemcmp(zKind, "param", 5) == 0 ){
 		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], apArg[2], 0, 0, 0, 0);
 		ph7_vm_func_arg *pParam = pFunc
 			? (ph7_vm_func_arg *)SySetAt(&pFunc->aArgs, (sxu32)ph7_value_to_int(apArg[3])) : 0;
-		if( pParam ){ pAttrs = &pParam->aAttrs; pDeclCls = (ph7_class *)pFunc->pUserData; }
+		if( pParam ){
+			pAttrs = &pParam->aAttrs;
+			pDeclCls = (apArg[1]->iFlags & MEMOBJ_OBJ) ? ReflectAttrClosureScope(pVm, apArg[1], pFunc)
+				: ReflectAttrTraitScope(pVm, (ph7_class *)pFunc->pUserData, apArg[1]);
+		}
 	}else if( nKind == 5 && SyMemcmp(zKind, "const", 5) == 0 ){
 		/* Global constant (php 8.5 attributes on `const` statements) */
 		const char *zCName;
