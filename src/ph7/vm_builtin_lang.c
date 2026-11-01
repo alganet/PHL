@@ -1480,11 +1480,20 @@ PH7_PRIVATE int vm_builtin_exit(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg > 0 ){
 		sxi32 iExitStatus;
 		if( ph7_value_is_string(apArg[0]) ){
+			ph7_vm *pVm = pCtx->pVm;
+			sxi32 nBrc = pVm->nBoundaryRc;
+			const void *pResume = (const void *)pVm->pResumeFrame;
 			const char *zData;
 			int iLen = 0;
 			/* Print exit message */
 			zData = ph7_value_to_string(apArg[0],&iLen);
 			ph7_context_output(pCtx,zData,iLen);
+			if( PH7_VmClassLookupRaised(pVm,nBrc,pResume) ){
+				/* An output handler threw while the message went out: php's
+				 * exit() returns with that exception instead of exiting (zif_exit),
+				 * so a try around it catches it and the script goes on. */
+				return PH7_OK;
+			}
 		}else if( PH7_VmExitStatusOf(apArg[0],&iExitStatus) ){
 			/* Record exit status code */
 			pCtx->pVm->iExitStatus = iExitStatus;
