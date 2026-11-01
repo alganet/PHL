@@ -5542,6 +5542,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 	SySet aOvMeth,aOvProp;   /* the #[\Override] claims this interface DECLARED */
 	SySet aExtraParents;     /* `extends A, S, T`: every parent after the first */
 	sxu32 nErrEntry = pGen->nErr; /* errors already reported when this one started */
+	int bOwnToString;        /* the body declares __toString: it extends Stringable */
 	sxi32 nKwrd;
 	sxi32 rc;
 	{
@@ -5879,6 +5880,11 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 			}
 		}
 	}
+	/* An interface that declares __toString itself extends Stringable (php 8.0),
+	 * after the parents it names; one inheriting the method gets it through them */
+	bOwnToString = SyHashGet(&pClass->hMethod,"__toString",sizeof("__toString")-1) != 0
+		&& !(pClass->sName.nByte == sizeof("Stringable")-1
+		  && SyMemcmp(pClass->sName.zString,"Stringable",sizeof("Stringable")-1) == 0);
 	/* Install the interface */
 	rc = PH7_VmInstallClass(pGen->pVm,pClass);
 	if( rc == SXRET_OK && pBase ){
@@ -5899,6 +5905,12 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 				return SXERR_ABORT;
 			}
 			rc = PH7_ClassImplement(pClass,apExtra[nExtra]);
+		}
+	}
+	if( rc == SXRET_OK && bOwnToString ){
+		ph7_class *pStringable = PH7_VmExtractClass(pGen->pVm,"Stringable",sizeof("Stringable")-1,FALSE,0);
+		if( pStringable && !PH7_VmInstanceOf(pClass,pStringable) ){
+			rc = PH7_ClassImplement(pClass,pStringable);
 		}
 	}
 	SySetRelease(&aExtraParents);
