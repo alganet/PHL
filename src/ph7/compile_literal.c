@@ -2337,8 +2337,15 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		}
 		nPushed++;
 		if( iSpread ){
-			/* Mark the value on TOS as a spread source; LOAD_MAP merges it. */
-			PH7_VmEmitInstr(pGen->pVm,PH7_OP_FLAG_SPREAD,0,0,0,0);
+			/* Mark the value on TOS as a spread source; LOAD_MAP merges it. It
+			 * runs as php's ADD_ARRAY_UNPACK, at the `...` token's line. */
+			sxu32 nSpreadIdx;
+			if( PH7_VmEmitInstr(pGen->pVm,PH7_OP_FLAG_SPREAD,0,0,0,&nSpreadIdx) == SXRET_OK ){
+				VmInstr *pSpreadInstr = PH7_VmGetInstr(pGen->pVm,nSpreadIdx);
+				if( pSpreadInstr ){
+					pSpreadInstr->nLine = pCur->nLine;
+				}
+			}
 		}else if( iEmitRef && !pGen->bRefElemIsThis ){
 			/* Emit the load reference instruction */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_REF,0,0,0,0);

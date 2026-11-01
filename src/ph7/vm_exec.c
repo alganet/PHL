@@ -6142,6 +6142,36 @@ case PH7_OP_FLAG_SPREAD: {
 		goto Abort;
 	}
 #endif
+	if( pInstr->iP1 == 0 && (pTos->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		/* php unpacks as the element is reached (ADD_ARRAY_UNPACK), before the
+		 * entries after it are evaluated: a Traversable is walked into an array
+		 * right here -- its keys under the 8.1 rules -- and anything else that is
+		 * no array is refused here. (A constant expression's walker leaves both
+		 * to OP_LOAD_MAP, which spreads arrays only.) */
+		if( VmValueIsTraversable(pVm,pTos) ){
+			ph7_hashmap *pSpreadMap = PH7_NewHashmap(&(*pVm),0,0);
+			sxi32 rcW;
+			if( pSpreadMap == 0 ){
+				goto Abort;
+			}
+			rcW = PH7_VmIteratorWalk(&(*pVm),pTos,VmSpreadMergeStep,pSpreadMap);
+			if( rcW == PH7_EXCEPTION || rcW == PH7_ABORT ){
+				sxi32 rcRoute = SXRET_OK; /* the throw already happened; route it */
+				PH7_HashmapRelease(pSpreadMap,TRUE);
+				if( rcW == PH7_ABORT ){ goto Abort; }
+				PH7_THROW_ROUTE_MIDEXPR(rcRoute)
+			}
+			PH7_MemObjRelease(pTos);
+			pTos->x.pOther = pSpreadMap;
+			MemObjSetType(pTos,MEMOBJ_HASHMAP);
+			pTos->nIdx = SXU32_HIGH;
+		}else{
+			sxi32 rcBad = VmThrowSpreadError(&(*pVm),pTos,0);
+			sxi32 rcRoute = SXRET_OK;
+			if( rcBad == SXERR_ABORT || rcBad == PH7_ABORT ){ goto Abort; }
+			PH7_THROW_ROUTE_MIDEXPR(rcRoute)
+		}
+	}
 	pTos->iFlags |= MEMOBJ_AUX_SPREAD;
 	break;
 }

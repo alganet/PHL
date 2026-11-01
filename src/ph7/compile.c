@@ -2519,6 +2519,8 @@ PH7_PRIVATE void PH7_GenMarkConstExpr(ph7_gen_state *pGen,sxu32 nFirst)
 		VmInstr *pI = PH7_VmGetInstr(pGen->pVm,n);
 		if( pI->iOp == PH7_OP_LOAD_MAP ){
 			pI->iP2 |= PH7_LOADMAP_CONSTEXPR;
+		}else if( pI->iOp == PH7_OP_FLAG_SPREAD ){
+			pI->iP1 = 1;        /* (the walker unpacks it, arrays only) */
 		}else if( (pI->iOp == PH7_OP_MEMBER && pI->iP1 == 0) || pI->iOp == PH7_OP_LOAD_IDX ){
 			pI->bDiscard = 1;   /* VmInstr::bDiscard's third meaning */
 		}else if( pI->iOp == PH7_OP_MEMBER && pI->p3 == 0 && pI->iP1 != 2 && pI->bRefSrc == 0 ){
