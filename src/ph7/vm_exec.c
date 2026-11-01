@@ -1419,6 +1419,34 @@ static sxi32 VmResolveRaisedRc(ph7_vm *pVm,sxi32 nBrcBefore)
 	return PH7_EXCEPTION;
 }
 /*
+ * A host function's by-reference mask over the STACK slots of one call: a named
+ * actual is by-reference when the parameter its NAME picks is (PH7_VmSigNamedParam),
+ * not the one at its stack position -- `is_callable('f', callable_name: $n)` is slot
+ * 1 and parameter 2. A name no declared parameter takes binds by value.
+ */
+static sxu32 VmHostSlotByRefMask(const ph7_user_func *pFunc,const VmCallArgMap *pMap,sxu32 nSlot)
+{
+	sxu32 nMask = 0, n;
+	if( pMap == 0 || !pMap->bHasNamed ){
+		return pFunc->nByRefMask;
+	}
+	for( n = 0 ; n < nSlot && n < 31 ; ++n ){
+		sxu32 iPos = n;
+		if( n < pMap->nTotal && pMap->aNames[n].nByte > 0 ){
+			int bVariadic;
+			int iNamed = PH7_VmSigNamedParam(pFunc->zSig,&pMap->aNames[n],&bVariadic);
+			if( iNamed < 0 ){
+				continue;
+			}
+			iPos = (sxu32)iNamed;
+		}
+		if( iPos < 31 && (pFunc->nByRefMask & (1u << iPos)) ){
+			nMask |= 1u << n;
+		}
+	}
+	return nMask;
+}
+/*
  * D1: resolve deferred call arguments in [pArg, pTos) before the callee consumes them.
  *
  * A plain `$var` call argument whose callee signature is unknown at compile time is
@@ -7729,7 +7757,8 @@ case PH7_OP_NAMED_SEND: {
 	if( (pInstr->iP2 & (PH7_ROT_READ|PH7_ROT_SPREAD)) == PH7_ROT_READ && !bSendNoCtor ){
 		/* The name passed, and a later argument can run code: read the operand now. */
 		sxi32 rcRead = PH7_VmResolveDeferredArgs(&(*pVm),&pTos[-pInstr->iP1],&pTos[1],
-			aSendFormal,nSendFormal,pSendHost ? pSendHost->nByRefMask : 0,0,0,pSendMap);
+			aSendFormal,nSendFormal,
+			pSendHost ? VmHostSlotByRefMask(pSendHost,pSendMap,(sxu32)pInstr->iP1 + 1) : 0,0,0,pSendMap);
 		PH7_DISPATCH_ENFORCE_RC(rcRead)
 	}
 	break;
@@ -10489,7 +10518,8 @@ SkipFuncBody:
 		 * compile-time mask no longer sees it. Every other (by-value) arg warns + passes
 		 * NULL, which is also what call_user_func & friends want. pVm->pFrame is the caller. */
 		{
-			sxi32 rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,pFunc->nByRefMask,0,0,pEffCallMap);
+			sxi32 rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
+				VmHostSlotByRefMask(pFunc,pEffCallMap,(sxu32)(pTos - pArg)),0,0,pEffCallMap);
 			PH7_DISPATCH_ENFORCE_RC(rcDA)
 		}
 		/* Host function (builtin): build the effective spread-key map so the
