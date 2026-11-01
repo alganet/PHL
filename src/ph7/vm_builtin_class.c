@@ -2350,9 +2350,22 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"Error",
 			"Trying to clone an uncloneable object of class %z",&pSrc->pClass->sDisp);
 	}
-	pClone = PH7_CloneClassInstance(pSrc);
+	/* A lazy object is cloned as the operator clones it (VmExecOpClone): a ghost is
+	 * initialized first, and a proxy's copy is made through its real instance. */
+	if( pSrc->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		sxi32 rcLz = PH7_ClassInstanceLazyTouch(pVm,0,pSrc);
+		if( rcLz == PH7_ABORT || rcLz == PH7_EXCEPTION ){
+			return rcLz;
+		}
+	}
+	if( (pSrc->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY ){
+		pClone = PH7_ClassInstanceLazyCloneProxy(pVm,pSrc);
+	}else{
+		pClone = PH7_CloneClassInstance(pSrc);
+	}
 	if( pClone == 0 ){
-		return PH7_VmMemoryError(pVm);
+		/* (a proxy's initializer that threw leaves no copy, and is the answer) */
+		return pVm->nBoundaryRc != 0 ? PH7_EXCEPTION : PH7_VmMemoryError(pVm);
 	}
 	/* Hand the clone to the caller BEFORE the updates run: an update that throws
 	 * leaves the object owned by the return slot, which releases it. */
