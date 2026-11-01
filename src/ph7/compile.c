@@ -4171,7 +4171,10 @@ static sxi32 GenStateEmitExprCode(
 					}
 				}
 				if( rc == SXRET_OK && iVmOp == PH7_OP_MEMBER && pNode != pGen->pCalleeMember
-				 && GenStateIsPropNameExpr(pGen,pNode->pRight) ){
+				 && GenStateIsPropNameExpr(pGen,pNode->pRight)
+				 /* (a class CONSTANT's `C::{e}` is no property name: php takes its
+				  * value as it is, and refuses one that is not a string) */
+				 && !(pNode->pOp->iOp == EXPR_OP_DC && (pNode->pRight->iFlags & EXPR_NODE_BRACED)) ){
 					rc = GenStatePropNameFold(&(*pGen),nRhsFirst,pNode->pRight);
 					if( rc == SXERR_ABORT ){
 						return SXERR_ABORT;
