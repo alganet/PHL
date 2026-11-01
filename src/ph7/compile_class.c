@@ -4782,6 +4782,20 @@ static sxi32 GenStateTakeHookAttrs(ph7_gen_state *pGen,ph7_class_method *pMeth,S
 {
 	ph7_attribute *aA = (ph7_attribute *)SySetBasePtr(pAttrs);
 	sxu32 n;
+	int bDelayed = 0;
+	for( n = 0 ; n < SySetUsed(pAttrs) ; ++n ){
+		/* php 8.5's #[\DelayedTargetValidation] moves the internal attributes'
+		 * target rules to newInstance(): a #[\NoDiscard] beside it does nothing */
+		const SyString *pN = &aA[n].sName;
+		const char *z = pN->zString;
+		sxu32 nz = pN->nByte;
+		if( nz > 0 && z[0] == '\\' ){
+			z++; nz--;
+		}
+		if( nz == sizeof("DelayedTargetValidation")-1 && SyStrnicmp(z,"DelayedTargetValidation",nz) == 0 ){
+			bDelayed = 1;
+		}
+	}
 	for( n = 0 ; n < SySetUsed(pAttrs) ; ++n ){
 		const SyString *pN = &aA[n].sName;
 		const char *z = pN->zString;
@@ -4789,7 +4803,7 @@ static sxi32 GenStateTakeHookAttrs(ph7_gen_state *pGen,ph7_class_method *pMeth,S
 		if( nz > 0 && z[0] == '\\' ){
 			z++; nz--;
 		}
-		if( nz == sizeof("NoDiscard")-1 && SyStrnicmp(z,"NoDiscard",nz) == 0 ){
+		if( !bDelayed && nz == sizeof("NoDiscard")-1 && SyStrnicmp(z,"NoDiscard",nz) == 0 ){
 			/* A hook's value is the property's: php refuses to mark it. */
 			return PH7_GenCompileError(&(*pGen),E_ERROR,nLine,
 				"#[\\NoDiscard] is not supported for property hooks");
