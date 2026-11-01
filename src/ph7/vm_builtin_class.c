@@ -1624,11 +1624,20 @@ PH7_PRIVATE int PH7_VmClassMemberAccess(
 				SyHashEntry *pAncAttrE = SyHashGet(&pAnc->hAttr,(const void *)pAttrName->zString,pAttrName->nByte);
 				ph7_class_attr *pAncAttr = pAncAttrE ? (ph7_class_attr *)pAncAttrE->pUserData : 0;
 				int bHere = 0;
+				int bPrivate = 0;
 				if( pAncMeth && (ph7_class *)pAncMeth->sFunc.pUserData == pAnc ){
 					bHere = 1;
+					bPrivate = pAncMeth->iProtection == PH7_CLASS_PROT_PRIVATE;
 				}
 				if( pAncAttr && (pAncAttr->pDeclClass == pAnc || pAncAttr->pDeclClass == 0) ){
 					bHere = 1;
+					bPrivate = bPrivate || pAncAttr->iProtection == PH7_CLASS_PROT_PRIVATE;
+				}
+				if( bHere && bPrivate && pAnc != pClass ){
+					/* a PRIVATE declaration is no prototype: the protected member
+					 * below it is introduced where it was redeclared, and the chain
+					 * stops here (php's zend_get_function_root_class) */
+					break;
 				}
 				if( bHere ){
 					pIntro = pAnc; /* keep climbing: the LAST (highest) match wins */
