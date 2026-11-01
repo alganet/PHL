@@ -683,6 +683,15 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 			/* Double quoted string */
 			pStr->zString++;
 			while( pStream->zText < pStream->zEnd ){
+				/* An escape is one unit: the `{` of `\{` never opens `{$`, and the
+				 * `"` of `\"` never closes the string. */
+				if( pStream->zText[0] == '\\' && &pStream->zText[1] < pStream->zEnd ){
+					if( pStream->zText[1] == '\n' ){
+						pStream->nLine++;
+					}
+					pStream->zText += 2;
+					continue;
+				}
 				if( pStream->zText[0] == '{' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '$'){
 					iNest = 1;
 					pStream->zText++;
@@ -704,21 +713,10 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 					if( pStream->zText >= pStream->zEnd ){
 						break;
 					}
+					continue;
 				}
 				if( pStream->zText[0] == '"' ){
-					if( pStream->zText[-1] != '\\' ){
-						break;
-					}else{
-						const unsigned char *zPtr = &pStream->zText[-2];
-						sxi32 i = 1;
-						while( zPtr > pStream->zInput && zPtr[0] == '\\' ){
-							zPtr--;
-							i++;
-						}
-						if((i&1)==0){
-							break;
-						}
-					}
+					break;
 				}
 				if( pStream->zText[0] == '\n' ){
 					pStream->nLine++;
