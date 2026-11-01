@@ -2942,15 +2942,31 @@ static int ReflectBuildAttrs(ph7_context *pCtx, SySet *pAttrs, const char *zKind
 	if( pOut == 0 || pSpec == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
+	if( nArg > 1 && (ph7_value_to_int64(apArg[1]) & ~(sxi64)2) ){
+		/* php's screen: IS_INSTANCEOF is the one filter flag there is. The method
+		 * php names is the one that DECLARES getAttributes() for this target. */
+		const char *zWho = iTargetBit == 1 ? "ReflectionClass"
+			: (iTargetBit == 2 || iTargetBit == 4) ? "ReflectionFunctionAbstract"
+			: iTargetBit == 8 ? "ReflectionProperty"
+			: iTargetBit == 16 ? "ReflectionClassConstant"
+			: iTargetBit == 32 ? "ReflectionParameter" : "ReflectionConstant";
+		return PH7_VmThrowException(pCtx, "ValueError",
+			"%s::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag", zWho);
+	}
 	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
 		zFilter = ph7_value_to_string(apArg[0], &nFilter);
 		if( nFilter < 1 ){
 			zFilter = 0;
 		}
 		/* IS_INSTANCEOF: keep a SUBCLASS of the named attribute too. The exact
-		 * name still matches on its own, so this only has to answer for the rest. */
+		 * name still matches on its own, so this only has to answer for the rest.
+		 * The class must exist (autoloaded if need be): php's Error otherwise. */
 		if( zFilter && nArg > 1 && (ph7_value_to_int(apArg[1]) & 2) ){
 			pFilter = ReflectResolveClass(pVm, apArg[0]);
+			if( pFilter == 0 ){
+				return PH7_VmThrowException(pCtx, "Error", "Class \"%.*s\" not found",
+					nFilter, zFilter);
+			}
 		}
 	}
 	{
