@@ -1381,6 +1381,18 @@ static void OvFromReturn(ph7_vm *pVm,ph7_class *pScope,ph7_vm_func *pF,OvType *p
  * nothing except another `static` is under IT, since the called class may be a
  * subclass nobody has written yet.
  */
+/* pC is under the class pP: an instance of it, or -- for Stringable -- a class
+ * declaring __toString, which php makes Stringable from its declaration on
+ * (this linker adds the interface after the class's own overrides are checked) */
+static int OvClassUnder(ph7_class *pC,ph7_class *pP)
+{
+	if( PH7_VmInstanceOf(pC,pP) ){
+		return 1;
+	}
+	return pP->sName.nByte == sizeof("Stringable")-1
+		&& SyStrnicmp(pP->sName.zString,"Stringable",sizeof("Stringable")-1) == 0
+		&& SyHashGet(&pC->hMethod,"__toString",sizeof("__toString")-1) != 0;
+}
 static int OvAtomLE(const OvAtom *pC,const OvAtom *pP,ph7_class *pSubScope,int bHope)
 {
 	if( pP->nBit == OVB_CLS && pC->nBit == OVB_CLS && (pP->pCls == 0 || pC->pCls == 0) ){
@@ -1430,13 +1442,13 @@ static int OvAtomLE(const OvAtom *pC,const OvAtom *pP,ph7_class *pSubScope,int b
 	}
 	if( pP->nBit == OVB_CLS ){
 		if( pC->nBit == OVB_CLS ){
-			return PH7_VmInstanceOf(pC->pCls,pP->pCls) ? 1 : 0;
+			return OvClassUnder(pC->pCls,pP->pCls);
 		}
 		if( pC->nBit == OVB_STATIC ){
 			if( pP->pCls == 0 ){
 				return bHope;
 			}
-			return (pSubScope && PH7_VmInstanceOf(pSubScope,pP->pCls)) ? 1 : 0;
+			return (pSubScope && OvClassUnder(pSubScope,pP->pCls)) ? 1 : 0;
 		}
 		return 0;
 	}
