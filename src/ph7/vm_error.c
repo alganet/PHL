@@ -2808,6 +2808,32 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 	return PH7_VmCheckIndirectModifyAttr(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr);
 }
 /*
+ * php's one way past that refusal: an initialized readonly property holding an
+ * OBJECT is fetched for writing as a COPY (read_property in W mode -- an object
+ * is a handle, so writing through the copy cannot change the property), so
+ * `$r = &$o->obj` binds a temporary and says nothing.
+ */
+PH7_PRIVATE int PH7_VmReadonlyObjectByCopy(ph7_vm *pVm,sxu32 nIdx)
+{
+	SyHashEntry *pSlot;
+	VmClassAttr *pVmAttr;
+	ph7_value *pVal;
+	if( nIdx == SXU32_HIGH || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return 0;
+	}
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	if( pSlot == 0 ){
+		return 0;
+	}
+	pVmAttr = (VmClassAttr *)pSlot->pUserData;
+	if( pVmAttr->pAttr == 0 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) == 0
+	 || (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) ){
+		return 0;
+	}
+	pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
+	return pVal != 0 && (pVal->iFlags & MEMOBJ_OBJ) != 0;
+}
+/*
  * The same question asked of the DECLARATION, for a site that holds the property
  * itself: a slot that is already a reference (bound from inside the class) is no
  * longer the one the typed-slot table knows, and the refusal belongs to the

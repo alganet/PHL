@@ -212,6 +212,11 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		PH7_THROW_ROUTE_MIDEXPR(rc)
 	}
 	nIdx = pTos->nIdx;
+	if( PH7_VmReadonlyObjectByCopy(&(*pVm),nIdx) ){
+		/* a readonly property's object binds as a copy (see the helper) */
+		nIdx = SXU32_HIGH;
+		pTos->nIdx = SXU32_HIGH;
+	}
 	{
 		/* `$r = &$o->p` on a property no write may reach: php refuses the BIND,
 		 * because the alias would let a later write through $r reach the property

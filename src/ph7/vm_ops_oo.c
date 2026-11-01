@@ -2802,7 +2802,8 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							int bBaseW = bUnsetBase
 								|| (pInstr->iP2 == PH7_MEMBER_WRITE
 								    && !bStoreI && !bCoalI && !VmMemberNextIsWrite(pNextI));
-							if( bBaseW ){
+							if( bBaseW && !PH7_VmReadonlyObjectByCopy(&(*pVm),pObjAttr->nIdx) ){
+								/* (an object it holds takes the subscript write itself) */
 								sxi32 rcInd = PH7_VmCheckIndirectModify(&(*pVm),pObjAttr->nIdx);
 								if( rcInd != SXRET_OK ){
 									VmBoundaryPark(&(*pVm),rcInd);

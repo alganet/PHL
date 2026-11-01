@@ -1521,7 +1521,11 @@ PH7_PRIVATE sxi32 PH7_VmResolveDeferredArgs(
 			 * handler refuses every write, with nothing in the way. This is the one
 			 * place both kinds of callee agree on: a user function's formals and a
 			 * builtin's signature-derived mask both arrive here. */
-			if( bByRef ){
+			if( bByRef && PH7_VmReadonlyObjectByCopy(&(*pVm),p->nIdx) ){
+				/* a readonly property's object goes to the callee as a copy */
+				p->nIdx = SXU32_HIGH;
+				p->iFlags |= MEMOBJ_AUX_CUFVAL;
+			}else if( bByRef ){
 				sxi32 rcInd = PH7_VmCheckIndirectModify(&(*pVm),p->nIdx);
 				if( rcInd != SXRET_OK ){
 					return rcInd;
