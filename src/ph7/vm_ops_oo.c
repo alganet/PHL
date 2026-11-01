@@ -932,6 +932,42 @@ static void VmStaticAsInstanceNotice(ph7_vm *pVm,const VmInstr *pInstr,ph7_class
 	}
 }
 /*
+ * Would a magic method answer this access to pName? The method php asks depends on
+ * the access: __unset for unset(), __get for a read and for a fetch that writes
+ * THROUGH the property (a subscript or a reference), __isset for isset()/empty()/??,
+ * __set for a store -- each only while its own guard for that name is down. A quiet
+ * read whose __isset is absent or busy is __get's.
+ */
+static int VmMemberMagicAnswers(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pClass,
+	VmInstr *pInstr,SyString *pName)
+{
+	const char *zMagic;
+	sxu8 cGuard;
+	if( pName->nByte == 0 ){
+		return 0;
+	}
+	if( pInstr->iP2 == PH7_MEMBER_UNSET ){
+		zMagic = "__unset"; cGuard = 'u';
+	}else if( VmMemberFetchForWrite(pInstr) ){
+		zMagic = "__get"; cGuard = 'g';
+	}else if( pInstr->iP2 == PH7_MEMBER_ISSET || pInstr->iP2 == PH7_MEMBER_EMPTY
+	       || pInstr->iP2 == PH7_MEMBER_COALESCE ){
+		zMagic = "__isset"; cGuard = 'i';
+	}else if( pInstr->iP2 == PH7_MEMBER_WRITE || pInstr->iP2 == PH7_MEMBER_REF_TARGET
+	       || pInstr->iP2 == PH7_MEMBER_LIST_TARGET || VmMemberNextIsWrite(pInstr + 1) ){
+		zMagic = "__set"; cGuard = 's';
+	}else{
+		zMagic = "__get"; cGuard = 'g';
+	}
+	if( pInstr->iP2 == PH7_MEMBER_COALESCE
+	 && !(PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic))
+	   && !VmMagicGuardHeld(pVm,(void *)pThis,pName,cGuard)) ){
+		zMagic = "__get"; cGuard = 'g';
+	}
+	return PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic)) != 0
+		&& !VmMagicGuardHeld(pVm,(void *)pThis,pName,cGuard);
+}
+/*
  * OP_MEMBER: body moved verbatim from the OP_MEMBER arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -1559,6 +1595,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					pObjAttr = (VmClassAttr *)pEntry->pUserData;
 				}
 				if( pObjAttr
+				 && (pObjAttr->iState & (VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET))
+				    == (VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET)
+				 && VmMemberMagicAnswers(&(*pVm),pThis,pClass,pInstr,&sName) ){
+					/* a typed property unset() emptied: php asks the magic method, as
+					 * for a property the object does not have */
+					pEntry = 0;
+					pObjAttr = 0;
+				}
+				if( pObjAttr
 				 && (pObjAttr->pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT))
 				 && !VmStaticThroughInstanceVisible(&(*pVm),pClass,pObjAttr->pAttr,&sName) ){
 					/* A private static this scope may not touch. When it is an INHERITED
@@ -1803,7 +1848,9 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								PH7_MemObjRelease(pUnsSlot);
 								MemObjSetType(pUnsSlot,MEMOBJ_NULL);
 							}
-							pObjAttr->iState |= VM_CLASS_ATTR_UNINIT;
+							/* ...and UNSET, which is not quite uninitialized: the magic
+							 * methods answer for it now (VmMemberMagicAnswers) */
+							pObjAttr->iState |= VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET;
 						}else{
 							PH7_VmReleaseInstanceAttr(&(*pVm),pObjAttr);
 							/* Through the instance's own door: a `foreach`/`array_walk`

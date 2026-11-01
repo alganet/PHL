@@ -3959,6 +3959,11 @@ struct VmClassAttr
 /* Per-instance slot state: this slot of a lazy ghost is still waiting for the
  * initializer (presented as php presents an unset slot -- a typed one reads as
  * uninitialized, an untyped one is not there at all). */
+#define VM_CLASS_ATTR_UNSET   0x400 /* With UNINIT: a typed property unset() emptied, which php keeps
+                                    * apart from one never written -- both read "must not be
+                                    * accessed before initialization", but the magic methods are
+                                    * asked about an unset one (the lazy-initialization idiom).
+                                    * Meaningless without UNINIT, so any store retires it. */
 #define VM_CLASS_ATTR_LAZY    0x100
 #define VM_CLASS_ATTR_REINIT  0x80  /* A readonly property __clone() may still re-initialize, once
                                      * (php's IS_PROP_REINITABLE): set on the clone's initialized
