@@ -5197,6 +5197,12 @@ static sxi32 ExprExtractNode(ph7_gen_state *pGen,ph7_expr_node **ppNode,int iLas
 			 pNode->xCode = PH7_CompileLangConstruct;
 		 }else{
 			 /* Assume a literal */
+			 if( nKeyword == PH7_TKWRD_DIE ){
+				 /* `die(...)` is php's exit(): one token, T_EXIT, so the call its
+				  * diagnostics and its first-class callable name is exit() -- the
+				  * `die` function only answers to a call by NAME (`$f = 'die'`) */
+				 SyStringInitFromBuf(&pCur->sData,"exit",sizeof("exit")-1);
+			 }
 			 ExprAssembleLiteral(&pCur,pGen->pEnd);
 			 pNode->xCode = PH7_CompileLiteral;
 		 }
