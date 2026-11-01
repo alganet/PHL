@@ -788,6 +788,13 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						}
 					}
 				}
+				if( (pStep->iFlags & PH7_4EACH_STEP_REF) && pTos->nIdx == SXU32_HIGH ){
+					/* A TEMPORARY can still share its array with a variable -- a
+					 * function's by-value answer, a constant -- and php's by-reference
+					 * walk (FE_RESET_RW) separates it first: the elements it aliases
+					 * are the copy's, never the sharer's. */
+					pTos->x.pOther = PH7_HashmapCowSeparate(&(*pVm),pTos);
+				}
 				pMap = (ph7_hashmap *)pTos->x.pOther;
 				pIterMap = pMap;
 				if( pMap == pVm->pGlobal && (pStep->iFlags & PH7_4EACH_STEP_REF) == 0 ){
