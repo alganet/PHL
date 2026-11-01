@@ -3081,6 +3081,28 @@ PH7_PRIVATE int PH7_VmEvalConstExpr(ph7_vm *pVm,SySet *pByteCode,ph7_value *pOut
  * VmMountUserClass() so that ph7_vm_reset() can rebuild these slots on a VM
  * reuse without re-installing the (compile-time) methods.
  */
+/*
+ * Does a constant initializer need the running engine -- a class member fetch, an
+ * object, a closure, a call -- rather than what php's compiler folds?
+ */
+static int VmConstInitIsDeferred(SySet *pByteCode)
+{
+	VmInstr *aI = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(pByteCode) ; n++ ){
+		switch( aI[n].iOp ){
+		case PH7_OP_MEMBER:
+		case PH7_OP_NEW:
+		case PH7_OP_LOAD_CLOSURE:
+		case PH7_OP_LOAD_FCC:
+		case PH7_OP_CALL:
+			return 1;
+		default:
+			break;
+		}
+	}
+	return 0;
+}
 static sxi32 VmMountUserClassAttrs(
 	ph7_vm *pVm,      /* Target VM */
 	ph7_class *pClass /* Class whose static/const attributes are mounted */
@@ -3114,6 +3136,17 @@ static sxi32 VmMountUserClassAttrs(
 			 * mounted later in hash order silently read NULL. TYPED constants
 			 * stay eager: php validates them at DECLARATION time ("Cannot use
 			 * %s as value for class constant" fatal without any access). */
+			continue;
+		}
+		if( (pAttr->iFlags & (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_TYPED))
+				== (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_TYPED)
+		 && VmConstInitIsDeferred(&pAttr->aByteCode) ){
+			/* ...but only one php could fold while compiling: a typed constant
+			 * whose value reads another class's member (`const E X = E::A`) or
+			 * builds an object is php's AST, evaluated -- and type-checked -- on
+			 * first access like any other. Evaluating it here built an enum case
+			 * or a closure before the script ran, taking an object handle the
+			 * script's first object should have had. */
 			continue;
 		}
 		if( (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_TYPED))
@@ -5238,6 +5271,13 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 	 * that exited 255 with no diagnostic at all (mount runs before bErrReport).
 	 * The passes are independent — attribute initializers reference constants and
 	 * enum cases, which materialize on demand, never a method table. */
+	/* First object handle id handed out is 1 (matches PHP's first userland object #1),
+	 * set before the mount: a default that builds an object (`public static $f =
+	 * static function () {}`) takes its handle there, and took #0. */
+	pVm->nNextObjId = 1;
+	SySetReset(&pVm->aFreeObjId);
+	SySetReset(&pVm->aNewObjId);
+	pVm->nTakenObjId = 0;
 	SyHashResetLoopCursor(&pVm->hClass);
 	while((pEntry = SyHashGetNextEntry(&pVm->hClass)) != 0 ){
 		rc = VmMountUserClassMethods(&(*pVm),(ph7_class *)pEntry->pUserData);
@@ -5252,12 +5292,6 @@ PH7_PRIVATE sxi32 PH7_VmMakeReady(
 			return rc;
 		}
 	}
-	/* Random number betwwen 0 and 1023 used to generate unique ID */
-	/* First object handle id handed out is 1 (matches PHP's first userland object #1) */
-	pVm->nNextObjId = 1;
-	SySetReset(&pVm->aFreeObjId);
-	SySetReset(&pVm->aNewObjId);
-	pVm->nTakenObjId = 0;
 	/* VM is ready for bytecode execution */
 	return SXRET_OK;
 }
@@ -6122,6 +6156,13 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 			}
 			pClass->iFlags &= ~PH7_CLASS_CONSTS_DONE;
 		}
+		/* Restart object handle ids per exec so a reused VM (e.g. the -S server)
+		 * looks like a fresh process, matching PH7_VmMakeReady() -- before the
+		 * remount, whose defaults can build objects. */
+		pVm->nNextObjId = 1;
+		SySetReset(&pVm->aFreeObjId);
+		SySetReset(&pVm->aNewObjId);
+		pVm->nTakenObjId = 0;
 		SyHashResetLoopCursor(&pVm->hClass);
 		while( (pEntry = SyHashGetNextEntry(&pVm->hClass)) != 0 ){
 			sxi32 rc = VmMountUserClassAttrs(&(*pVm),(ph7_class *)pEntry->pUserData);
@@ -6231,12 +6272,6 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->pCoalesceObj = 0;
 	pVm->bCoalesceArmed = 0;
 	VmReinitMemObj(&(*pVm),&pVm->sCoalesceKey);
-	/* Restart object handle ids per exec so a reused VM (e.g. the -S server)
-	 * looks like a fresh process, matching PH7_VmMakeReady(). */
-	pVm->nNextObjId = 1;
-	SySetReset(&pVm->aFreeObjId);
-	SySetReset(&pVm->aNewObjId);
-	pVm->nTakenObjId = 0;
 	/* Set the ready flag */
 	pVm->nMagic = PH7_VM_RUN;
 	return SXRET_OK;
