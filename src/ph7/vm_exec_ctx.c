@@ -483,6 +483,9 @@ static void VmCoroStateInit(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	pS->bHostDiscard = 0;
 	pS->nLazyInitLine = 0;
 	pS->nLazyInitDepth = 0;
+	/* php starts a fiber at the ini error_reporting, not at the level of the
+	 * call starting it: an `@` around start() does not silence the body. */
+	pS->nErrSuppress = 0;
 	/* ...and this side IS the fiber, which is also the context it starts in -- a
 	 * generator the body resumes is the active one only while it runs, and a
 	 * suspend from inside it must find that generator active again at the resume. */
