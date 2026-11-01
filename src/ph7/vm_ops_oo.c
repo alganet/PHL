@@ -3141,7 +3141,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			SyStringInitFromBuf(&sName,pInstr->p3,SyStrlen((const char *)pInstr->p3));
 		}
 		if( (pNos->iFlags & MEMOBJ_OBJ) == 0 && !pInstr->bDiscard
-		 && pInstr->p3 == 0 && pInstr->iP1 != 2
+		 && pInstr->p3 == 0 && pInstr->iP1 != 2 && pInstr->iP2 != PH7_MEMBER_METHOD
 		 && sName.nByte == sizeof("class")-1
 		 && SyStrnicmp(sName.zString,"class",sizeof("class")-1) == 0 ){
 			/* `$expr::class` takes an OBJECT and nothing else: php compiles it to

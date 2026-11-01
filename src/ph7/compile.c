@@ -2607,6 +2607,10 @@ static sxi32 GenStateEmitExprCode(
 	ph7_expr_node *pOuterBase = 0, *pParkedBase = 0;
 	ph7_expr_node *apParked[PH7_STORE_KEY_MAX];
 	iFlags &= ~EXPR_FLAG_NEW_CALLEE;
+	if( bDcIsCallee ){
+		/* (spent: a later tree's node may be allocated at the same address) */
+		pGen->pCalleeDc = 0;
+	}
 	if( pGen->nStoreKey > 0 ){
 		/* This node is a target name that was already compiled and parked, ahead of the
 		 * assigned value; its access is being emitted now, so read it back rather than
@@ -3776,7 +3780,7 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}
 	}
-	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft
+	if( iVmOp == PH7_OP_MEMBER && pNode->pOp->iOp == EXPR_OP_DC && pNode->pLeft && !bDcIsCallee
 	 && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) && pNode->pRight && pNode->pRight->pStart
 	 && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
 	 && SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS ){
@@ -3880,8 +3884,9 @@ static sxi32 GenStateEmitExprCode(
 				}
 			}
 			/* Foo::class — resolve at compile time. The LOADC already holds the
-			 * namespace-qualified name. self/static/parent need runtime resolution. */
-			if( !isSpecial && pNode->pRight && pNode->pRight->pStart ){
+			 * namespace-qualified name. self/static/parent need runtime resolution.
+			 * `Foo::class()` is no name: it calls the method named class. */
+			if( !isSpecial && !bDcIsCallee && pNode->pRight && pNode->pRight->pStart ){
 				SyToken *pRightTok = pNode->pRight->pStart;
 				if( (pRightTok->nType & PH7_TK_KEYWORD) &&
 				    SX_PTR_TO_INT(pRightTok->pUserData) == PH7_TKWRD_CLASS ){
