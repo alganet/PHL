@@ -1004,6 +1004,34 @@ PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_valu
 	return 0;
 }
 /*
+ * `$o[]` on a container whose own dimension handler refuses an absent offset:
+ * php's WeakMap says `Cannot append to WeakMap` and SplFixedArray `[] operator
+ * not supported for SplFixedArray`, for a store, a by-reference store and a
+ * fetch for writing alike -- before any accessor runs. A userland zMethod
+ * (offsetGet or offsetSet) override is called with NULL instead, as php does.
+ * Answers the Error's message, or 0.
+ */
+PH7_PRIVATE const char * PH7_SplAppendRefusal(ph7_vm *pVm,ph7_class_instance *pInst,const char *zMethod)
+{
+	ph7_class_method *pMeth;
+	ph7_class *pCls;
+	if( pInst == 0 ){
+		return 0;
+	}
+	pMeth = PH7_ClassExtractMethod(pInst->pClass,zMethod,(sxu32)SyStrlen(zMethod));
+	if( pMeth == 0 || (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+		return 0;
+	}
+	if( PH7_NativeAttr(pInst,WM_VALS) != 0 ){
+		return "Cannot append to WeakMap";
+	}
+	pCls = PH7_VmExtractClass(pVm,"SplFixedArray",sizeof("SplFixedArray")-1,FALSE,0);
+	if( pCls && PH7_VmInstanceOf(pInst->pClass,pCls) ){
+		return "[] operator not supported for SplFixedArray";
+	}
+	return 0;
+}
+/*
  * `$this->__d = $array` for the constructor and exchangeArray(), with php's refusal.
  *
  * php DECLARES `object|array $array` — which is what Reflection prints — and then words the
@@ -14133,6 +14161,11 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,sxu32 nRefIdx)
 {
 	(void)pVm; (void)pThis; (void)pKey; (void)nRefIdx;
+	return 0;
+}
+PH7_PRIVATE const char * PH7_SplAppendRefusal(ph7_vm *pVm,ph7_class_instance *pInst,const char *zMethod)
+{
+	(void)pVm; (void)pInst; (void)zMethod;
 	return 0;
 }
 /* The cycle collector asks every key object for its WeakMap entries; with no WeakMap

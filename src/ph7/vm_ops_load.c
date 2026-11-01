@@ -765,6 +765,25 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				ph7_value *apArg[2];
 				if( pInstr->iOp == PH7_OP_STORE_IDX_REF ){
 					pMeth = PH7_ClassExtractMethod(pInst->pClass,"offsetGet",sizeof("offsetGet")-1);
+					if( pKey == 0 && pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) ){
+						/* `$o[] =& $x`: php's fetch has nothing to hand back. WeakMap and
+						 * SplFixedArray refuse the append outright; ArrayObject answers
+						 * no element, which is the notice and then the bind's Error.
+						 * No accessor runs. */
+						const char *zNoAppend = PH7_SplAppendRefusal(&(*pVm),pInst,"offsetGet");
+						if( zNoAppend == 0 && PH7_VmDimFetchWritable(pInst->pClass) ){
+							VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,
+								"Indirect modification of overloaded element of %z has no effect",
+								&pInst->pClass->sDisp);
+							zNoAppend = "Cannot assign by reference to an array dimension of an object";
+						}
+						if( zNoAppend ){
+							VmPopOperand(&pTos,2); /* container + value */
+							rc = VmThrowFromVm(pVm,"Error",zNoAppend,(sxu32)SyStrlen(zNoAppend));
+							if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
+							PH7_THROW_ROUTE_MIDEXPR(rc)
+						}
+					}
 					if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE)
 					 && PH7_VmDimFetchWritable(pInst->pClass)
 					 && PH7_SplDimBindRef(&(*pVm),pInst,pKey,pTos[-1].nIdx) ){
@@ -816,6 +835,16 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 					if( pKey ){ PH7_MemObjRelease(pKey); }
 					VmPopOperand(&pTos,2); /* container + value */
 					VM_EXIT_BREAK;
+				}
+				if( pKey == 0 ){
+					/* `$o[] = v` where the class's own handler refuses an append */
+					const char *zNoAppend = PH7_SplAppendRefusal(&(*pVm),pInst,"offsetSet");
+					if( zNoAppend ){
+						VmPopOperand(&pTos,2); /* container + value */
+						rc = VmThrowFromVm(pVm,"Error",zNoAppend,(sxu32)SyStrlen(zNoAppend));
+						if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
+						PH7_THROW_ROUTE_MIDEXPR(rc)
+					}
 				}
 				pMeth = PH7_ClassExtractMethod(pInst->pClass,
 					"offsetSet",sizeof("offsetSet")-1);
@@ -2320,6 +2349,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			ph7_class_method *pMeth;
 			ph7_value sResult;
 			ph7_value sNullIdx;
+			int bNoKeyFetch = 0; /* `$o[]` on a native container: no accessor runs */
 			ph7_value *apArg[1];
 			if( pIdx && VmDimFastFetchCtx(pInstr,iP2) && PH7_VmDimFetchWritable(pInst->pClass)
 			 && pInst->iRef > 1 ){
@@ -2385,12 +2415,36 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * php hands the accessors NULL for the absent offset (its
 					 * read_dimension substitutes one), so passing NO argument
 					 * turned an assignment php performs into an
-					 * ArgumentCountError against the class's own offsetGet. */
+					 * ArgumentCountError against the class's own offsetGet.
+					 *
+					 * Only a USERLAND accessor, though. php's own containers answer
+					 * the absent offset in their handler: WeakMap and SplFixedArray
+					 * refuse it, and ArrayObject hands back nothing at all -- no
+					 * `null` key deprecation, no undefined-key warning. */
+					const char *zNoAppend = PH7_SplAppendRefusal(&(*pVm),pInst,"offsetGet");
+					if( zNoAppend ){
+						char zUse[256];
+						if( iP2 == 1 && VmNextIsCompoundAssign(pInstr + 1) ){
+							/* `$o[] op= v`: the read answered nothing, so php's
+							 * assign-op reports the object as no array (as above) */
+							SyString *pName = &pInst->pClass->sName;
+							SyBufferFormat(zUse,sizeof(zUse),"Cannot use object of type %.*s as array",
+								(int)pName->nByte,pName->zString);
+							zNoAppend = zUse;
+						}
+						PH7_MemObjRelease(pTos);
+						pTos->nIdx = SXU32_HIGH;
+						rc = VmThrowFromVm(pVm,"Error",zNoAppend,(sxu32)SyStrlen(zNoAppend));
+						if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
+						PH7_THROW_ROUTE_MIDEXPR(rc)
+					}
+					bNoKeyFetch = pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE)
+						&& PH7_VmDimFetchWritable(pInst->pClass);
 					PH7_MemObjInit(&(*pVm),&sNullIdx);
 					pIdx = &sNullIdx;
 				}
 				apArg[0] = pIdx;
-				if( pMeth ){
+				if( pMeth && !bNoKeyFetch ){
 					/* `&offsetGet()` fetched for writing hands out the variable it
 					 * returned, as `&__get` does (pMethodLastRef) */
 					pVm->pMethodLastRef = ((pMeth->sFunc.iFlags & VM_FUNC_REF_RETURN)
@@ -2532,7 +2586,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					VmDimRmwArm(&(*pVm),pInst,pIdx,pTos,
 						(void *)pStack,(void *)aInstr,(sxu32)(pc + 1));
 				}else if( VmIdxFetchForWrite(pInstr,iP2)
-				       && !PH7_VmDimFetchWritable(pInst->pClass) ){
+				       && (bNoKeyFetch || !PH7_VmDimFetchWritable(pInst->pClass)) ){
 					PH7_VmOverloadedElemNotice(&(*pVm),pInst->pClass,pTos);
 				}else if( VmIdxFetchForWrite(pInstr,iP2) ){
 					/* the accessor handed the element out BY REFERENCE (`&offsetGet()`):
