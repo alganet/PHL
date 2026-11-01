@@ -2492,6 +2492,7 @@ static sxi32 VmByteCodeExecBody(
 	ph7_value *pHigh;
 	SySet aArg;
 	ph7_vm_func *pRefNoticeFunc; /* OP_DONE: the by-ref function owed php's notice */
+	ph7_vm_func *pDoneFunc;      /* OP_DONE: the function returning, kept past its type check */
 	sxu32 nRetSlot;              /* OP_DONE: the variable a by-ref return names, across its finally */
 	VmCallFrame *pCallTop = 0; /* Top of this invocation's in-loop call-record
 	                            * stack (BYTECODE stage 2); NULL = executing the
@@ -2941,6 +2942,7 @@ case PH7_OP_DONE:
 	 * AFTER verifying the return type (ZEND_VERIFY_RETURN_TYPE precedes
 	 * ZEND_RETURN_BY_REF), so a value the type refuses gets no notice. */
 	pRefNoticeFunc = 0;
+	pDoneFunc = sState.pEnforceRetFunc;
 	if( sState.pEnforceRetFunc
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
 	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
@@ -3061,9 +3063,9 @@ case PH7_OP_DONE:
 	 * materialized below).
 	 */
 	nRetSlot = SXU32_HIGH;
-	if( SySetUsed(&pVm->aException) > sState.nExceptionBase && sState.pEnforceRetFunc
-	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
-	 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_GENERATOR) == 0
+	if( SySetUsed(&pVm->aException) > sState.nExceptionBase && pDoneFunc
+	 && (pDoneFunc->iFlags & VM_FUNC_REF_RETURN)
+	 && (pDoneFunc->iFlags & VM_FUNC_GENERATOR) == 0
 	 && sState.pLastRef ){
 		/* a by-REFERENCE return hands out the variable (recorded just above), so
 		 * what a finally then writes into it is what the caller gets */
@@ -3078,6 +3080,14 @@ case PH7_OP_DONE:
 		ph7_value *pSlotNow = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nRetSlot);
 		if( pSlotNow ){
 			PH7_MemObjStore(pSlotNow,sState.pResult);
+			if( VmFuncHasReturnType(pDoneFunc) ){
+				/* ...and that is the value php's type check sees: a finally that
+				 * wrote a string into the variable makes `: int` refuse it */
+				rc = VmEnforceReturnType(&(*pVm),pDoneFunc,sState.pResult);
+				if( rc == PH7_ABORT ){
+					goto Abort;
+				}
+			}
 		}
 	}
 	if( rc == PH7_EXCEPTION ){
