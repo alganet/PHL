@@ -6201,6 +6201,19 @@ static int GenStateOverridesMethod(ph7_class *pClass,const SyString *pName)
 		}
 		return 1;
 	}
+	{
+		/* ...and an ABSTRACT method of a trait the class uses: php counts it as the
+		 * method being implemented, as it does an interface's */
+		ph7_class **apTrait = (ph7_class **)SySetBasePtr(&pClass->aTrait);
+		sxu32 k;
+		for( k = 0 ; k < SySetUsed(&pClass->aTrait) ; ++k ){
+			ph7_class_method *pTm = apTrait[k]
+				? PH7_ClassExtractMethod(apTrait[k],pName->zString,pName->nByte) : 0;
+			if( pTm && (pTm->iFlags & PH7_CLASS_ATTR_ABSTRACT) ){
+				return 1;
+			}
+		}
+	}
 	return GenStateIfaceDeclaresMethod(pClass,pName);
 }
 /* Is there a parent PROPERTY this one may claim to override? Interfaces declare
