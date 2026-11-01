@@ -2341,7 +2341,9 @@ struct ph7_vm_func_closure_env
                                     * PH7_CompileVariable. What it decides: a closure that uses its
                                     * `$this` refuses to be unbound, one that does not drops it. */
 #define VM_FUNC_ARG_PUB_SET 0x2000000 /* Promoted property is public(set) (PHP 8.4) */
-/* next free bit: 0x4000000 */
+#define VM_FUNC_METHOD_STATIC 0x4000000 /* A method declared `static`: a call through an object
+                                         * binds no `$this` in its frame */
+/* next free bit: 0x8000000 */
 /*
  * Each user defined function is parsed out and stored in an instance
  * of the following structure.

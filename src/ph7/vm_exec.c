@@ -8768,6 +8768,18 @@ CalleeByName:
 			 * which is the only way to say which class composed a static TRAIT method. */
 			pFrame->pSelfClass = pSelf;
 		}
+		if( rc == SXRET_OK && pFrame && pFrame->pThis && !bClosureThis ){
+			/* A STATIC method reached through an object (`$o->sm()`, `[$o,'sm']`):
+			 * the object names the called class and nothing more -- php binds no
+			 * `$this` in a static body. The frame does not own a method call's
+			 * receiver (the stack does), so it is simply not handed over. */
+			if( pVmFunc->iFlags & VM_FUNC_METHOD_STATIC ){
+				if( pSelf == 0 ){
+					pFrame->pSelfClass = pFrame->pThis->pClass;
+				}
+				pFrame->pThis = 0;
+			}
+		}
 		if( rc != SXRET_OK ){
 			/* Raise exception: Out of memory */
 			VmErrorFormat(&(*pVm),PH7_CTX_ERR,
@@ -8806,8 +8818,10 @@ CalleeByName:
 		pVm->apBindArgv = 0;
 		pVm->pBindVariadic = 0;
 		pVm->aBindName = 0;
-		if( pThis && ((pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) || bClosureThis) ){
-			/* Install the '$this' variable (a method call, or a bound plain closure — Increment 2). */
+		if( pThis && (((pVmFunc->iFlags & (VM_FUNC_CLASS_METHOD|VM_FUNC_METHOD_STATIC)) == VM_FUNC_CLASS_METHOD)
+		              || bClosureThis) ){
+			/* Install the '$this' variable (a method call, or a bound plain closure — Increment 2).
+			 * Not for a STATIC method reached through an object: php binds no `$this` there. */
 			static const SyString sThis = { "this" , sizeof("this") - 1 };
 			pObj = VmExtractMemObj(&(*pVm),&sThis,FALSE,TRUE);
 			if( pObj ){

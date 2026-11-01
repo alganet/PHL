@@ -163,7 +163,8 @@ PH7_PRIVATE ph7_class_method * PH7_NewClassMethod(ph7_vm *pVm,ph7_class *pClass,
 	pMeth->iFlags = iFlags;
 	pMeth->nLine = nLine;
 	PH7_VmInitFuncState(&(*pVm),&pMeth->sFunc,&zName[sizeof(char)*4/*[__@*/+SyStringLength(&pClass->sName)],
-		pName->nByte,iFuncFlags|VM_FUNC_CLASS_METHOD,pClass);
+		pName->nByte,iFuncFlags|VM_FUNC_CLASS_METHOD
+			|((iFlags & PH7_CLASS_ATTR_STATIC) ? VM_FUNC_METHOD_STATIC : 0),pClass);
 	return pMeth;
 }
 /*
