@@ -3339,6 +3339,7 @@ PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclar
 {
 	const char *z;
 	sxu32 n, i = 0, nAt = 0;
+	int bCut = 0;
 	if( nBuf == 0 ){
 		return "";
 	}
@@ -3384,6 +3385,18 @@ PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclar
 				/* (an anonymous class has no name a type could spell: php keeps
 				 * the keyword -- `of type self` on a class@anonymous property) */
 				pOut = &pRes->sName;
+			}else if( pRes && (iFlags & PH7_HINT_TEXT_ANON) ){
+				/* ...except where php resolves the type against the function's
+				 * scope as it reports it: an argument's or a return value's
+				 * `self|string` reads `class@anonymous|string`. php cuts the
+				 * anonymous name at its NUL for self and parent, but appends the
+				 * called scope's name WHOLE for static, so the message it prints
+				 * ends there: `static|int` reads `class@anonymous`. */
+				pOut = &pRes->sDisp;
+				if( sTok.nByte == sizeof("static")-1
+				 && SyStrnicmp(sTok.zString,"static",sizeof("static")-1) == 0 ){
+					bCut = 1;
+				}
 			}
 		}
 		nCopy = pOut->nByte;
@@ -3393,6 +3406,9 @@ PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclar
 		if( nCopy > 0 ){
 			SyMemcpy(pOut->zString,&zBuf[nAt],nCopy);
 			nAt += nCopy;
+		}
+		if( bCut ){
+			break;
 		}
 	}
 	zBuf[nAt] = 0;
@@ -5969,8 +5985,8 @@ PH7_PRIVATE sxi32 VmVariadicElementTypeCheck(ph7_vm *pVm,ph7_class *pSelfHint,ph
 				zGiven = VmValueGivenName(pVal,zBuf,sizeof(zBuf));
 			}
 			if( SyStringLength(&pFormal->sTypeName) > 0 ){
-				zExpected = VmHintTextResolved(&(*pVm),&pFormal->sTypeName,pSelfHint,
-					zTypeBuf,sizeof(zTypeBuf));
+				zExpected = VmHintTextResolvedEx(&(*pVm),&pFormal->sTypeName,pSelfHint,
+					PH7_HINT_TEXT_ITERABLE|PH7_HINT_TEXT_STATIC|PH7_HINT_TEXT_ANON,zTypeBuf,sizeof(zTypeBuf));
 			}
 			rc = VmThrowTypeErrorForArg(&(*pVm),pSelfHint,pCallee,nArgPos,0,zExpected,zGiven);
 			return (rc == PH7_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
@@ -6613,8 +6629,9 @@ static sxi32 VmEnforceReturnTypeCheck(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_value
 	if( pValue == 0 ){
 		const char *zExpected = "value";
 		if( SyStringLength(&pFunc->sReturnTypeName) > 0 ){
-			zExpected = VmHintTextResolved(pVm,&pFunc->sReturnTypeName,
-				VmHintScopeClass(pVm,PH7_VmPeekDeclaringClass(pVm),0),zTypeBuf,sizeof(zTypeBuf));
+			zExpected = VmHintTextResolvedEx(pVm,&pFunc->sReturnTypeName,
+				VmHintScopeClass(pVm,PH7_VmPeekDeclaringClass(pVm),0),
+				PH7_HINT_TEXT_ITERABLE|PH7_HINT_TEXT_STATIC|PH7_HINT_TEXT_ANON,zTypeBuf,sizeof(zTypeBuf));
 		}
 		/* php's word for "no value at all" is `none`, not `null` — `null returned`
 		 * is what it says for an explicit `return null;`, a different program. */
@@ -6677,8 +6694,8 @@ static sxi32 VmEnforceReturnTypeCheck(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_value
 			zGiven = VmValueGivenName(pValue,zBuf,sizeof(zBuf));
 		}
 		if( SyStringLength(&pFunc->sReturnTypeName) > 0 ){
-			zExpected = VmHintTextResolved(pVm,&pFunc->sReturnTypeName,pHintScope,
-				zTypeBuf,sizeof(zTypeBuf));
+			zExpected = VmHintTextResolvedEx(pVm,&pFunc->sReturnTypeName,pHintScope,
+				PH7_HINT_TEXT_ITERABLE|PH7_HINT_TEXT_STATIC|PH7_HINT_TEXT_ANON,zTypeBuf,sizeof(zTypeBuf));
 		}
 		return VmThrowTypeErrorForReturn(pVm,pFunc,zExpected,zGiven);
 	}

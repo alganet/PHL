@@ -3771,8 +3771,8 @@ static sxi32 VmEnforceArgTypeBody(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_a
 				zGiven = VmValueGivenName(pVal,zBuf,sizeof(zBuf));
 			}
 			if( SyStringLength(&pFormal->sTypeName) > 0 ){
-				zExpected = VmHintTextResolved(pVm,&pFormal->sTypeName,pSelfHint,
-					zTypeBuf,sizeof(zTypeBuf));
+				zExpected = VmHintTextResolvedEx(pVm,&pFormal->sTypeName,pSelfHint,
+					PH7_HINT_TEXT_ITERABLE|PH7_HINT_TEXT_STATIC|PH7_HINT_TEXT_ANON,zTypeBuf,sizeof(zTypeBuf));
 			}
 			return VmGenArgThrowStatus(pVm,VmThrowTypeErrorForArg(&(*pVm),pSelfHint,pFunc,(int)nArgPos,
 				&pFormal->sName,zExpected,zGiven));

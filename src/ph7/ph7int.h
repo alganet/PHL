@@ -8868,6 +8868,7 @@ PH7_PRIVATE const char *VmHintTextResolved(ph7_vm *pVm,const SyString *pDeclared
 	char *zBuf,sxu32 nBuf);
 #define PH7_HINT_TEXT_ITERABLE 0x1 /* expand a standalone `iterable` to Traversable|array */
 #define PH7_HINT_TEXT_STATIC   0x2 /* resolve `static` beside `self`/`parent` */
+#define PH7_HINT_TEXT_ANON     0x4 /* name an anonymous class too (its display name) */
 PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclared,ph7_class *pScope,
 	int iFlags,char *zBuf,sxu32 nBuf);
 PH7_PRIVATE ph7_class *VmHintScopeDeclared(ph7_class *pDecl);
