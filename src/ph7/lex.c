@@ -26,6 +26,10 @@
 	( (unsigned char)(c) >= 0x80 || SyisAlpha(c) || (c) == '_' )
 #define LEX_LABEL_BYTE(c) \
 	( (unsigned char)(c) >= 0x80 || SyisAlphaNum(c) || (c) == '_' )
+/* php's line end is `\n`, `\r\n` or a lone `\r`: TRUE at the byte that ends a
+ * line, which for a `\r\n` is its `\n` alone */
+#define LEX_LINE_END(z,zEnd) \
+	( (z)[0] == '\n' || ((z)[0] == '\r' && (&(z)[1] >= (zEnd) || (z)[1] != '\n')) )
 /* Forward declaration */
 static sxu32 KeywordCode(const char *z, int n);
 static sxu32 KeywordCodeCI(const char *zRaw, int n);
@@ -159,7 +163,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 	 && (pStream->zText[0] == ' ' || pStream->zText[0] == '\t'
 	  || pStream->zText[0] == '\n' || pStream->zText[0] == '\r') ){
 		/* Advance the stream cursor */
-		if( pStream->zText[0] == '\n' ){
+		if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 			/* Update line counter */
 			pStream->nLine++;
 		}
@@ -253,7 +257,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 					pStream->zText++;
 					while( pStream->zText < pStream->zEnd ){
 						if( pStream->zText[0] == '\\' && &pStream->zText[1] < pStream->zEnd ){
-							if( pStream->zText[1] == '\n' ){
+							if( LEX_LINE_END(&pStream->zText[1],pStream->zEnd) ){
 								pStream->nLine++;
 							}
 							pStream->zText += 2;
@@ -262,7 +266,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						if( pStream->zText[0] == d ){
 							break;
 						}
-						if( pStream->zText[0] == '\n' ){
+						if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 							pStream->nLine++;
 						}
 						pStream->zText++;
@@ -279,7 +283,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 					continue;
 				}else if( d == '#' || (d == '/' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '/') ){
 					/* Inline comment inside the group */
-					while( pStream->zText < pStream->zEnd && pStream->zText[0] != '\n' ){
+					while( pStream->zText < pStream->zEnd && pStream->zText[0] != '\n' && pStream->zText[0] != '\r' ){
 						pStream->zText++;
 					}
 					continue; /* Let the outer loop count the newline */
@@ -291,13 +295,13 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 							pStream->zText += 2;
 							break;
 						}
-						if( pStream->zText[0] == '\n' ){
+						if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 							pStream->nLine++;
 						}
 						pStream->zText++;
 					}
 					continue;
-				}else if( d == '\n' ){
+				}else if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 					pStream->nLine++;
 				}
 				pStream->zText++;
@@ -321,8 +325,8 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 		}else if( pStream->zText[0] == '#' ||
 			( pStream->zText[0] == '/' &&  &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '/') ){
 				pStream->zText++;
-				/* Inline comments */
-				while( pStream->zText < pStream->zEnd && pStream->zText[0] != '\n' ){
+				/* Inline comments, to the line end */
+				while( pStream->zText < pStream->zEnd && pStream->zText[0] != '\n' && pStream->zText[0] != '\r' ){
 					pStream->zText++;
 				}
 				/* Tell the upper-layer to ignore this token */
@@ -345,7 +349,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						break;
 					}
 				}
-				if( pStream->zText[0] == '\n' ){
+				if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 					pStream->nLine++;
 				}
 				pStream->zText++;
@@ -661,7 +665,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 						}
 					}
 				}
-				if( pStream->zText[0] == '\n' ){
+				if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 					pStream->nLine++;
 				}
 				pStream->zText++;
@@ -686,7 +690,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				/* An escape is one unit: the `{` of `\{` never opens `{$`, and the
 				 * `"` of `\"` never closes the string. */
 				if( pStream->zText[0] == '\\' && &pStream->zText[1] < pStream->zEnd ){
-					if( pStream->zText[1] == '\n' ){
+					if( LEX_LINE_END(&pStream->zText[1],pStream->zEnd) ){
 						pStream->nLine++;
 					}
 					pStream->zText += 2;
@@ -705,7 +709,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 								pStream->zText++;
 								break;
 							}
-						}else if( pStream->zText[0] == '\n' ){
+						}else if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 							pStream->nLine++;
 						}
 						pStream->zText++;
@@ -718,7 +722,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				if( pStream->zText[0] == '"' ){
 					break;
 				}
-				if( pStream->zText[0] == '\n' ){
+				if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 					pStream->nLine++;
 				}
 				pStream->zText++;
@@ -741,7 +745,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				if( pStream->zText[0] == '`' && pStream->zText[-1] != '\\' ){
 					break;
 				}
-				if( pStream->zText[0] == '\n' ){
+				if( LEX_LINE_END(pStream->zText,pStream->zEnd) ){
 					pStream->nLine++;
 				}
 				pStream->zText++;
@@ -852,7 +856,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 					const unsigned char *zCur = pStream->zText;
 					sxu32 nLine = 0;
 					while( zCur < pStream->zEnd && zCur[0] < 0xc0 && SyisSpace(zCur[0]) ){
-						if( zCur[0] == '\n' ){
+						if( LEX_LINE_END(zCur,pStream->zEnd) ){
 							nLine++;
 						}
 						zCur++;
@@ -1619,7 +1623,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 					}
 				}
 			}else{
-				if( zIn[0] == '\n' ){
+				if( LEX_LINE_END(zIn,zEnd) ){
 					nLine++;
 				}
 				zIn++;
@@ -1641,7 +1645,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 		/* Ignore leading white space (php's four: a vertical tab or a form feed is
 		 * a bad character the parser must still see) */
 		while( zIn < zEnd && (zIn[0] == ' ' || zIn[0] == '\t' || zIn[0] == '\n' || zIn[0] == '\r') ){
-			if( zIn[0] == '\n' ){
+			if( LEX_LINE_END(zIn,zEnd) ){
 				nLine++;
 			}
 			zIn++;
@@ -1663,7 +1667,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 				( (zIn[0] == '#' && !(zIn+1 < zEnd && zIn[1] == '[')) ||
 				  (zIn[0] == '/' && zIn+1 < zEnd && zIn[1] == '/') ) ){
 				zIn += (zIn[0] == '#') ? 1 : 2;
-				while( zIn < zEnd && zIn[0] != '\n' ){
+				while( zIn < zEnd && zIn[0] != '\n' && zIn[0] != '\r' ){
 					if( (sxu32)(zEnd - zIn) >= sCtag.nByte
 						&& SyMemcmp(zIn,sCtag.zString,sCtag.nByte) == 0 ){
 						break; /* the closing tag terminates the line comment */
@@ -1680,7 +1684,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 						zIn += 2;
 						break;
 					}
-					if( zIn[0] == '\n' ){
+					if( LEX_LINE_END(zIn,zEnd) ){
 						nLine++;
 					}
 					zIn++;
@@ -1700,21 +1704,21 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 				zIn++;
 				while( zIn < zEnd ){
 					if( zIn[0] == '\\' && zIn + 1 < zEnd ){
-						if( zIn[1] == '\n' ){ nLine++; }
+						if( LEX_LINE_END(&zIn[1],zEnd) ){ nLine++; }
 						zIn += 2;
 						continue;
 					}
 					if( zIn[0] == qch ){ zIn++; break; }
-					if( zIn[0] == '\n' ){ nLine++; }
+					if( LEX_LINE_END(zIn,zEnd) ){ nLine++; }
 					zIn++;
 				}
 				continue;
 			}
-			if( zIn[0] == '\n' ){
+			if( LEX_LINE_END(zIn,zEnd) ){
 				nLine++;
 				if( iNest > 0 ){
 					zIn++;
-					while( zIn < zEnd && (unsigned char)zIn[0] < 0xc0 && SyisSpace(zIn[0]) && zIn[0] != '\n' ){
+					while( zIn < zEnd && (unsigned char)zIn[0] < 0xc0 && SyisSpace(zIn[0]) && zIn[0] != '\n' && zIn[0] != '\r' ){
 						zIn++;
 					}
 					zPtr = zIn;
@@ -1784,7 +1788,7 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 			if( zIn < zEnd && zIn[0] == '\r' && zIn + 1 < zEnd && zIn[1] == '\n' ){
 				zIn += 2;
 				nLine++;
-			}else if( zIn < zEnd && zIn[0] == '\n' ){
+			}else if( zIn < zEnd && (zIn[0] == '\n' || zIn[0] == '\r') ){
 				zIn++;
 				nLine++;
 			}
