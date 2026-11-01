@@ -1649,6 +1649,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	ph7_hashmap_node *pNode = 0; /* cc warning */
 	ph7_hashmap *pMap = 0;
 	ph7_value *pIdx;
+	sxu32 nGetRef = SXU32_HIGH;  /* the variable a `&offsetGet()` returned, if any */
 	/* D1 commit 2: iP2==9 is the deferred-record mode. It behaves exactly like a plain read
 	 * (iP2==0) for base dispatch / the read tail, EXCEPT the dedicated block right after the
 	 * index is popped, which — on a lookup MISS with a reachable base — captures the lvalue
@@ -2301,6 +2302,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				VM_EXIT_BREAK;
 			}
 			PH7_MemObjInit(&(*pVm),&sResult);
+			nGetRef = SXU32_HIGH;
 			if( pIdx && (pIdx->sBlob.nFlags & SXBLOB_RDONLY) ){
 				/* The key only BORROWS a variable's bytes, and offsetExists() can
 				 * rewrite that variable before offsetGet() is handed the same key
@@ -2336,7 +2338,12 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}
 				apArg[0] = pIdx;
 				if( pMeth ){
+					/* `&offsetGet()` fetched for writing hands out the variable it
+					 * returned, as `&__get` does (pMethodLastRef) */
+					pVm->pMethodLastRef = ((pMeth->sFunc.iFlags & VM_FUNC_REF_RETURN)
+						&& VmIdxFetchForWrite(pInstr,iP2)) ? &nGetRef : 0;
 					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
+					pVm->pMethodLastRef = 0;
 				}
 			}
 			if( iP2 == 4 ){
@@ -2466,8 +2473,11 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}else if( VmIdxFetchForWrite(pInstr,iP2) ){
 					/* the accessor handed the element out BY REFERENCE (`&offsetGet()`):
 					 * the write that follows lands in it, and the store must not take
-					 * this slotless value for a temporary to separate */
+					 * this value for a temporary to separate */
 					pTos->iFlags |= MEMOBJ_AUX_REFRET;
+					if( nGetRef != SXU32_HIGH ){
+						pTos->nIdx = nGetRef;   /* the very variable it returned */
+					}
 				}else if( pInstr->iP2 == 9 ){
 					/* A deferred call ARGUMENT. The accessor has just run — php runs it
 					 * where the subscript is written, whatever the parameter turns out to
