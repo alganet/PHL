@@ -99,14 +99,16 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				}
 			}
 		}
-		if( nSrcIdx != SXU32_HIGH && pVmAttr && pVmAttr->nIdx != nSrcIdx
-		 && PH7_VM_STORE_FILTERED(pVm,pVmAttr->nIdx) ){
+		if( nSrcIdx != SXU32_HIGH && (pVmAttr || pStAttr)
+		 && (pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx) != nSrcIdx
+		 && PH7_VM_STORE_FILTERED(pVm,pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx) ){
 			/* php checks the VARIABLE against a typed property as the reference is
 			 * made: coerced in place where the mode allows (`"123"` becomes int 123
 			 * in the variable itself), refused as an assignment would be otherwise,
-			 * and then nothing is bound */
+			 * and then nothing is bound. A static property is checked the same way. */
 			ph7_value *pSrcVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
-			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnStore(&(*pVm),pVmAttr->nIdx,pSrcVal,0) : SXRET_OK;
+			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnStore(&(*pVm),
+				pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx,pSrcVal,0) : SXRET_OK;
 			if( rcT != SXRET_OK ){
 				if( pVm->pRefTargetThis ){
 					PH7_ClassInstanceUnref(pVm->pRefTargetThis);
