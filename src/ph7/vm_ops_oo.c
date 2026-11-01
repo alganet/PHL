@@ -2601,10 +2601,35 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						 * routes it through the same handler) -- except from inside
 						 * one of its own hooks, where `$this->p` is the backing store. */
 						SyBlob sErrMsg;
+						sxi32 iHookFlags = pObjAttr->pAttr->iFlags;
+						int bHookThrew = 0;
 						SyBlobInit(&sErrMsg,&pVm->sAllocator);
-						SyBlobAppend(&sErrMsg,"Cannot assign by reference to overloaded object",
-							sizeof("Cannot assign by reference to overloaded object")-1);
-						VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
+						if( (iHookFlags & PH7_CLASS_ATTR_NATIVE_SET) == 0
+						 && (iHookFlags & PH7_CLASS_ATTR_HOOK_GET) == 0 ){
+							/* a set hook alone: php's write fetch refuses the property
+							 * itself, before anything is asked */
+							SyBlobFormat(&sErrMsg,"Indirect modification of %z::$%z is not allowed",
+								&pThis->pClass->sDisp,&pObjAttr->pAttr->sName);
+						}else{
+							if( (iHookFlags & PH7_CLASS_ATTR_NATIVE_SET) == 0 ){
+								/* ...and with a get hook, php's write fetch asks it first
+								 * (it is what answers the property) and refuses what it
+								 * hands back */
+								ph7_value sHookVal;
+								sxi32 nHookBrc = pVm->nBoundaryRc;
+								PH7_MemObjInit(pVm,&sHookVal);
+								PH7_VmHookGetAttrValue(pThis,pObjAttr,&sHookVal);
+								PH7_MemObjRelease(&sHookVal);
+								bHookThrew = pVm->nBoundaryRc != nHookBrc;
+							}
+							SyBlobAppend(&sErrMsg,"Cannot assign by reference to overloaded object",
+								sizeof("Cannot assign by reference to overloaded object")-1);
+						}
+						if( !bHookThrew ){
+							VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg));
+						}else{
+							SyBlobRelease(&sErrMsg);
+						}
 						pVm->pRefTargetAttr = 0;
 						pVm->pRefTargetThis = 0;
 						pVm->pRefTargetStaticAttr = 0;
