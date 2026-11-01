@@ -2906,11 +2906,24 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * `public array $table;` is filled exactly that way. */
 							if( (pInstr + 1)->iOp == PH7_OP_NULLC_JMP ){
 								bIsLhs = 1;   /* `$o->p ??= v` assigns over the unset slot */
-							}else if( pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc >= 3 ){
+							}else if( pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc == 3 ){
+								/* The container of a read-modify-write (`$o->p->q += 1`,
+								 * `$o->p->q++`) is READ first, and php's read of an
+								 * uninitialized typed property is the Error below. */
+							}else if( pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc >= 4 ){
 								/* The OBJECT a property write reaches through: php's write
 								 * fetch of an uninitialized typed property answers its
 								 * undefined value and initializes nothing, so the write
-								 * after it is `Attempt to assign property ... on null`. */
+								 * after it is `Attempt to assign property ... on null` --
+								 * unless the property is readonly, whose write fetch is
+								 * refused outright (zend_std_read_property, BP_VAR_W). */
+								if( pInstr->bRefSrc == 4 && pObjAttr->pAttr
+								 && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ){
+									VmBoundaryPark(&(*pVm),
+										PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pObjAttr->pAttr));
+									PH7_ClassInstanceUnref(pThis);
+									VM_EXIT_BREAK;
+								}
 								bIsLhs = 1;
 							}else if( VmMemberFetchIsRefSource(pInstr) ){
 								/* A REFERENCE fetch has a rule of its own: php seeds NULL
