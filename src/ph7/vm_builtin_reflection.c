@@ -6913,6 +6913,11 @@ static int ReflectFuncNamePart(ph7_context *pCtx, int iWhat)
 		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
 	}
 	iCut = ReflectNsCut(zName, nName);
+	if( nName >= (int)sizeof("{closure")-1 && SyMemcmp(zName, "{closure", sizeof("{closure")-1) == 0 ){
+		/* a real closure is in no namespace: its name -- `{closure:Ns\C::m():6}` --
+		 * spells where it was written, and the whole of it is the short name */
+		iCut = -1;
+	}
 	if( iWhat == 0 ){
 		ph7_result_bool(pCtx, iCut >= 0);
 	}else if( iWhat == 1 ){
