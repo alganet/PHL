@@ -2897,9 +2897,10 @@ static int VmSigParams(const char *zSig,VmSigParam *aOut,int nMax)
  * the same thing at both doors, and this one used to carry a smaller reader of
  * its own -- see the note over PH7_VmSigDefaultToValue for what the two
  * disagreed about. Two cases stay here: `[]`, whose value is a hashmap rather
- * than a scalar, and the `= ?` marker (~50 rows the table cannot state, recorded),
- * which answers 0 so the caller reports the parameter as not passed rather than
- * inventing a value.
+ * than a scalar, and the `= ?` marker -- php's UNKNOWN default, every one of them
+ * (isDefaultValueAvailable() is false for all, swept 1 Nov 2026) -- which answers 0
+ * so the caller raises php's `must be passed explicitly` rather than inventing a
+ * value.
  */
 static int VmSigDefaultValue(ph7_context *pCtx,const VmSigParam *pParam,ph7_value *pOut)
 {
@@ -3052,6 +3053,12 @@ PH7_PRIVATE sxi32 PH7_VmBindNamedArgsToSig(
 			if( pDef == 0 || !VmSigDefaultValue(pCtx,&aParam[i],pDef) ){
 				SyString sName;
 				SyStringInitFromBuf(&sName,aParam[i].zName,(sxu32)aParam[i].nName);
+				if( aParam[i].nDef == 1 && aParam[i].zDef[0] == '?' ){
+					/* optional, but with no default php can state (its stub's UNKNOWN) */
+					return PH7_VmThrowException(pCtx,"ArgumentCountError",
+						"%z(): Argument #%d ($%z) must be passed explicitly, because the default value is not known",
+						&pFunc->sName,i + 1,&sName);
+				}
 				return PH7_VmThrowException(pCtx,"ArgumentCountError",
 					"%z(): Argument #%d ($%z) not passed",&pFunc->sName,i + 1,&sName);
 			}
