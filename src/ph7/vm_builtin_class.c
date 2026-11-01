@@ -2352,6 +2352,13 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				nName = SyBlobLength(&pNode->xKey.sKey);
 			}
 			pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+			if( pVal && PH7_VmSlotHolderCount(pVm,pNode->nValIdx) > 1 ){
+				/* an element that is a live reference (`['x' => &$v]`): php refuses
+				 * to bind a property to it -- one whose other holder has gone is a
+				 * plain value again and goes through */
+				return PH7_VmThrowException(pCtx,"Error",
+					"Cannot assign by reference when cloning with updated properties");
+			}
 			if( pVal ){
 				/* Snapshot the update value first: applying it may create a dynamic
 				 * property, whose slot reservation used to reallocate pVm->aMemObj
