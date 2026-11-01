@@ -493,16 +493,25 @@ static sxi32 VmJsonEncode(
 				 * 1.0 -> 1, -0.0 -> -0. */
 				JSON_EMIT(pData,VmJsonEmitReal(pCtx,rVal,iFlags));
 			}else{
-				const char *zNum;
-				/* Get a string representation of the number */
-				zNum = ph7_value_to_string(pIn,&nByte);
+				/* Format the integer without touching the value: a cast in place
+				 * turned the value it was read from -- an int-backed enum case's
+				 * `value` among them -- into a string for good. */
+				char zNum[32];
+				nByte = (int)SyBufferFormat(zNum,sizeof(zNum),"%qd",ph7_value_to_int64(pIn));
 				JSON_EMIT(pData,ph7_result_string(pCtx,zNum,nByte));
 			}
 		}else if( ph7_value_is_string(pIn) ){
 			if( (iFlags & JSON_NUMERIC_CHECK) &&  ph7_value_is_numeric(pIn) ){
-				/* Encodes numeric strings as numbers (same float shapes). */
-				PH7_MemObjToReal(pIn); /* Force a numeric cast */
-				JSON_EMIT(pData,VmJsonEmitReal(pCtx,ph7_value_to_double(pIn),iFlags));
+				/* Encodes numeric strings as numbers (same float shapes), cast on
+				 * a COPY: the string a string-backed enum case holds is its own. */
+				ph7_value sNum;
+				double rNum;
+				PH7_MemObjInit(pCtx->pVm,&sNum);
+				PH7_MemObjLoad(pIn,&sNum);
+				PH7_MemObjToReal(&sNum);
+				rNum = ph7_value_to_double(&sNum);
+				PH7_MemObjRelease(&sNum);
+				JSON_EMIT(pData,VmJsonEmitReal(pCtx,rNum,iFlags));
 			}else{
 				const char *zIn;
 				/* Encode the string */
