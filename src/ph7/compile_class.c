@@ -8589,6 +8589,11 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					ph7_class_attr *pAR;
 					SyHashEntry *pER;
 					SyString *pNR;
+					/* a #[\Deprecated] trait is reported however it is composed */
+					if( PH7_GenTraitDeprecation(&(*pGen),pClass,pTR) == SXERR_ABORT ){
+						rc = SXERR_ABORT;
+						break;
+					}
 					SyHashResetLoopCursor(&pTR->hAttr);
 					while((pER = SyHashGetNextEntry(&pTR->hAttr)) != 0 ){
 						pAR = (ph7_class_attr *)pER->pUserData;
