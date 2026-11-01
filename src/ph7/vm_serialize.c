@@ -1290,8 +1290,13 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	ph7_value *pObjVal, *pArrVal = 0;
 	int bIncomplete = 0;   /* build the carrier instead of the named class */
 	int bStampName = 0;    /* ... and remember the payload's name on it */
+	/* `C:<n>:"Class":<len>:{<data>}` -- a Serializable class's own payload,
+	 * handed to its unserialize() whole: the same header as `O:`, with the
+	 * member count replaced by the data's length */
+	int bCustom = ud->zCur < ud->zEnd && ud->zCur[0] == 'C';
+	ph7_class *pSerializable = 0;
 	const char *zLen;
-	if( !VmUnExpect(ud,'O') || !VmUnExpect(ud,':') ){ return 0; }
+	if( !VmUnExpect(ud,bCustom ? 'C' : 'O') || !VmUnExpect(ud,':') ){ return 0; }
 	zLen = ud->zCur;
 	if( !VmUnParseUInt(ud,&nLen) ){ return 0; }
 	if( !VmUnExpect(ud,':') || !VmUnExpect(ud,'"') ){ return 0; }
@@ -1439,6 +1444,33 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(ud->pVm,pClass);
 		if( rcMat != SXRET_OK ){ ud->exc = 1; return 0; }
 	}
+	if( bCustom ){
+		/* php's object_custom(): the data must fit, and end at its `}`, before
+		 * the class sees any of it */
+		if( count >= (sxu32)(ud->zEnd - ud->zCur) ){
+			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,
+				"Insufficient data for unserializing - %u required, %u present",
+				count,(sxu32)(ud->zEnd - ud->zCur));
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+		if( ud->zCur[count] != '}' ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur + count; }
+			return 0;
+		}
+		if( !bIncomplete ){
+			pSerializable = PH7_VmLookupClass(ud->pVm,"Serializable",sizeof("Serializable")-1);
+			if( pSerializable && !PH7_VmInstanceOf(pClass,pSerializable) ){
+				pSerializable = 0;
+			}
+		}
+		if( pSerializable == 0 ){
+			/* a class that is not Serializable has nothing to read the data with:
+			 * php warns and builds the object empty (the carrier included) */
+			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,
+				"Class %z has no unserializer",&pClass->sDisp);
+		}
+	}
 	pThis = PH7_NewClassInstance(ud->pVm,pClass);
 	if( pThis == 0 ){ return 0; }
 	pObjVal = ph7_context_new_scalar(ud->pCtx);
@@ -1457,6 +1489,31 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		VmUnserializeIncompleteProp(ud,pThis,
 			PH7_INCOMPLETE_MAGIC_MEMBER,sizeof(PH7_INCOMPLETE_MAGIC_MEMBER)-1,&sName);
 		PH7_MemObjRelease(&sName);
+	}
+	if( bCustom ){
+		const char *zData = ud->zCur;
+		if( pSerializable ){
+			/* Serializable::unserialize($data) on the new object; no __wakeup() */
+			ph7_class_method *pUn = PH7_ClassExtractMethod(pClass,"unserialize",sizeof("unserialize")-1);
+			if( pUn ){
+				ph7_value sData, sRes, *apArg[1];
+				sxi32 rc;
+				PH7_MemObjInit(ud->pVm,&sData);
+				PH7_MemObjInit(ud->pVm,&sRes);
+				PH7_MemObjStringAppend(&sData,zData,count);
+				apArg[0] = &sData;
+				rc = PH7_VmCallClassMethod(ud->pVm,pThis,pUn,&sRes,1,apArg);
+				PH7_MemObjRelease(&sRes);
+				PH7_MemObjRelease(&sData);
+				if( rc == PH7_EXCEPTION || rc == PH7_ABORT || ud->pVm->nBoundaryRc != 0 ){
+					ud->exc = 1;
+					ph7_context_release_value(ud->pCtx,pObjVal);
+					return 0;
+				}
+			}
+		}
+		ud->zCur = zData + count + 1; /* the data and its `}` */
+		return pObjVal;
 	}
 	/* Does the class define __unserialize()? Then collect the pairs into an array.
 	 * The carrier consults NO magic method: php calls neither __unserialize() nor
@@ -1742,6 +1799,7 @@ static ph7_value * VmUnserializeValueBody(unserialize_data *ud,sxu32 nMe)
 	case 'a':
 		return VmUnserializeArray(ud,nMe);
 	case 'O':
+	case 'C':
 		return VmUnserializeObject(ud,nMe);
 	case 'E':
 		return VmUnserializeEnumCase(ud);
