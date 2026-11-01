@@ -6444,7 +6444,14 @@ case PH7_OP_CATCH_JMP: {
 			goto Abort;
 		}
 		if( rc == PH7_EXCEPTION ){
-			/* A drained finally threw past itself — it supersedes the jump. */
+			/* A drained finally threw past itself — it supersedes the jump. An
+			 * enclosing try in THIS function that caught it in place resumes at its
+			 * landing pad (where a return its catch made is materialized). */
+			sxi32 iResumePc;
+			if( VmRecordedResume(pVm,&iResumePc,sState.pEntryFrame,aInstr) ){
+				pc = iResumePc;
+				break;
+			}
 			goto Exception;
 		}
 		if( VmSkipExceptionFrames(pVm->pFrame)->bHasRet ){
