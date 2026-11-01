@@ -6947,27 +6947,41 @@ static ph7_class_instance * VmExceptionGetPrevious(ph7_class_instance *pThis)
 	return pPrev;
 }
 /*
- * Link pPrev as the `$previous` of pThis, but ONLY if pThis has no previous
- * yet (PHP keeps an explicitly-constructed previous and never overrides it).
- * pThis takes a ref on pPrev so it outlives the superseded exception; the
- * slot is released by the normal instance teardown. No-op on any miss.
+ * php's zend_exception_set_previous: hang pPrev (the exception a new throw
+ * supersedes) at the END of pThis's chain -- an explicitly constructed previous
+ * is kept and pPrev goes below it -- unless pPrev's own chain already reaches the
+ * link being extended (`throw $e` out of a finally run for an exception chained
+ * on $e), where it is dropped, so no chain ever loops. The link takes a ref on
+ * pPrev; the slot is released by the normal instance teardown.
  */
 static void VmExceptionLinkPrevious(ph7_class_instance *pThis,ph7_class_instance *pPrev)
 {
-	ph7_value *pValue;
+	ph7_class_instance *pEx = pThis;
 	if( pThis == 0 || pPrev == 0 || pThis == pPrev ){
 		return;
 	}
-	pValue = PH7_ClassInstanceFetchAttr(pThis,&sExcPrevName);
-	if( pValue == 0 || (pValue->iFlags & MEMOBJ_OBJ) != 0 ){
-		return; /* No slot (not our Exception/Error model), or pThis already has a previous — keep it */
-	}
-	pPrev->iRef++;
-	/* The slot is non-OBJ here, but may hold a scalar (a subclass that wrote a
-	 * non-Throwable); release frees any such buffer before the overwrite. */
-	PH7_MemObjRelease(pValue);
-	pValue->x.pOther = pPrev;
-	MemObjSetType(pValue,MEMOBJ_OBJ);
+	do{
+		ph7_class_instance *pAnc;
+		ph7_value *pValue;
+		for( pAnc = VmExceptionGetPrevious(pPrev) ; pAnc ; pAnc = VmExceptionGetPrevious(pAnc) ){
+			if( pAnc == pEx ){
+				return;
+			}
+		}
+		pValue = PH7_ClassInstanceFetchAttr(pEx,&sExcPrevName);
+		if( pValue == 0 ){
+			return; /* (not the Exception/Error model) */
+		}
+		if( (pValue->iFlags & MEMOBJ_OBJ) == 0 ){
+			pPrev->iRef++;
+			/* (a scalar a subclass wrote is released before the overwrite) */
+			PH7_MemObjRelease(pValue);
+			pValue->x.pOther = pPrev;
+			MemObjSetType(pValue,MEMOBJ_OBJ);
+			return;
+		}
+		pEx = VmExceptionGetPrevious(pEx);
+	}while( pEx && pEx != pPrev );
 }
 /*
  * Append the message of the exception instance pThis to pOut by invoking its
