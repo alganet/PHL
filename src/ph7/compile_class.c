@@ -6230,8 +6230,30 @@ static int GenStateOverridesMethod(ph7_class *pClass,const SyString *pName)
 	}
 	return GenStateIfaceDeclaresMethod(pClass,pName);
 }
-/* Is there a parent PROPERTY this one may claim to override? Interfaces declare
- * none, so this is the base chain alone. */
+/* Does this interface, or one it extends, declare an instance property of the name? */
+static int GenStateIfaceDeclaresProp(ph7_class *pIface,const SyString *pName,int nDepth)
+{
+	ph7_class_attr *pAttr;
+	ph7_class **apUp;
+	sxu32 n;
+	if( pIface == 0 || nDepth > 64 ){
+		return 0;
+	}
+	pAttr = PH7_ClassExtractAttribute(pIface,pName->zString,pName->nByte);
+	if( pAttr && (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
+		return 1;
+	}
+	apUp = (ph7_class **)SySetBasePtr(&pIface->aInterface);
+	for( n = 0 ; n < SySetUsed(&pIface->aInterface) ; ++n ){
+		if( GenStateIfaceDeclaresProp(apUp[n],pName,nDepth + 1) ){
+			return 1;
+		}
+	}
+	return GenStateIfaceDeclaresProp(pIface->pBase,pName,nDepth + 1);
+}
+/* Is there a parent PROPERTY this one may claim to override? The base chain, and
+ * since php 8.4 an interface's property too -- one the class's own interfaces or
+ * an ancestor's declare (an interface that extends others carries theirs). */
 static int GenStateOverridesProp(ph7_class *pClass,const SyString *pName)
 {
 	ph7_class *pWalk;
@@ -6239,6 +6261,15 @@ static int GenStateOverridesProp(ph7_class *pClass,const SyString *pName)
 		ph7_class_attr *pAttr = PH7_ClassExtractAttribute(pWalk,pName->zString,pName->nByte);
 		if( pAttr && pAttr->iProtection != PH7_CLASS_PROT_PRIVATE ){
 			return 1;
+		}
+	}
+	for( pWalk = pClass ; pWalk ; pWalk = pWalk->pBase ){
+		ph7_class **apIface = (ph7_class **)SySetBasePtr(&pWalk->aInterface);
+		sxu32 n;
+		for( n = 0 ; n < SySetUsed(&pWalk->aInterface) ; ++n ){
+			if( GenStateIfaceDeclaresProp(apIface[n],pName,0) ){
+				return 1;
+			}
 		}
 	}
 	return 0;
