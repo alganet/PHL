@@ -3969,6 +3969,66 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
 	}
 	return rc;
 }
+/*
+ * Binding typed property slot nIdx to the reference in slot nSrcIdx (php's
+ * zend_verify_prop_assignable_by_ref_ex). A reference that already carries a
+ * typed property's type cannot be coerced for a second one: a value of the
+ * target's type binds, one the target's check would CONVERT is refused as
+ * "Reference with value of type T held by property A::$a of type X is not
+ * compatible with property B::$b of type Y", and anything else gets the plain
+ * assignment refusal. Any other source is checked -- and coerced in place --
+ * as an assignment would be.
+ */
+PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnRefBind(ph7_vm *pVm,sxu32 nIdx,sxu32 nSrcIdx,ph7_value *pValue)
+{
+	SyHashEntry *pSlot;
+	VmClassAttr *pSrcAttr, *pTgtAttr;
+	ph7_value sTmp;
+	sxi32 iState;
+	sxi32 rc;
+	if( nSrcIdx == SXU32_HIGH || !PH7_VM_STORE_FILTERED(pVm,nSrcIdx)
+	 || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return VmEnforcePropertyTypeOnStore(pVm,nIdx,pValue,0);
+	}
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nSrcIdx,sizeof(sxu32));
+	pSrcAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	pTgtAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
+	if( pSrcAttr == 0 || pSrcAttr->pAttr == 0 || (pSrcAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0
+	 || pTgtAttr == 0 || pTgtAttr->pAttr == 0 || (pTgtAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+		return VmEnforcePropertyTypeOnStore(pVm,nIdx,pValue,0);
+	}
+	iState = pTgtAttr->iState;
+	PH7_MemObjInit(&(*pVm),&sTmp);
+	PH7_MemObjStore(pValue,&sTmp);
+	rc = VmEnforcePropertyTypeOnStore(pVm,nIdx,&sTmp,0);
+	if( rc == SXRET_OK && (sTmp.iFlags & MEMOBJ_ALL) != (pValue->iFlags & MEMOBJ_ALL) ){
+		ph7_class_attr *pA = pSrcAttr->pAttr, *pB = pTgtAttr->pAttr;
+		ph7_class *pOwnA = PH7_VmMemberOwnerClass(pA->pDeclClass,PH7_VmAttrOwner(pSrcAttr));
+		ph7_class *pOwnB = PH7_VmMemberOwnerClass(pB->pDeclClass,PH7_VmAttrOwner(pTgtAttr));
+		char zTypeA[192], zTypeB[192], zGiven[128];
+		const char *zTA = VmHintTextResolved(pVm,&pA->sTypeName,VmHintScopeDeclared(pA->pDeclClass),
+			zTypeA,sizeof(zTypeA));
+		const char *zTB = VmHintTextResolved(pVm,&pB->sTypeName,VmHintScopeDeclared(pB->pDeclClass),
+			zTypeB,sizeof(zTypeB));
+		/* php names the value's TYPE here (zend_zval_type_name): bool, not true */
+		const char *zG = (pValue->iFlags & MEMOBJ_BOOL) ? "bool"
+			: VmValueGivenName(pValue,zGiven,sizeof(zGiven));
+		SyBlob sMsg;
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobFormat(&sMsg,"Reference with value of type %s held by property %z::$%z of type %s "
+			"is not compatible with property %z::$%z of type %s",zG,
+			pOwnA ? &pOwnA->sDisp : &pA->sName,&pA->sName,zTA,
+			pOwnB ? &pOwnB->sDisp : &pB->sName,&pB->sName,zTB);
+		rc = VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
+	}
+	PH7_MemObjRelease(&sTmp);
+	if( rc != SXRET_OK ){
+		/* nothing is bound: a property the check called initialized is not */
+		pTgtAttr->iState = iState;
+	}
+	return rc;
+}
 static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *pValue,int iStoreFlags)
 {
 	int bMagicGet = (iStoreFlags & VM_TYPED_STORE_MAGIC_GET) != 0;

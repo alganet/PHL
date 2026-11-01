@@ -107,8 +107,8 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 			 * in the variable itself), refused as an assignment would be otherwise,
 			 * and then nothing is bound. A static property is checked the same way. */
 			ph7_value *pSrcVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
-			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnStore(&(*pVm),
-				pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx,pSrcVal,0) : SXRET_OK;
+			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnRefBind(&(*pVm),
+				pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx,nSrcIdx,pSrcVal) : SXRET_OK;
 			if( rcT != SXRET_OK ){
 				if( pVm->pRefTargetThis ){
 					PH7_ClassInstanceUnref(pVm->pRefTargetThis);
