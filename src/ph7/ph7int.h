@@ -5007,6 +5007,8 @@ struct ph7_vm
 	                             * so the outermost, opcode-level evaluation raises it instead. */
 	ph7_class_attr *pConstCycleAttr;  /* Self-referencing constant detected during evaluation */
 	ph7_class *pConstCycleClass;      /* ...and the class it belongs to (for the Error message) */
+	ph7_class_attr *pDeprecatingConst; /* The class constant whose #[\Deprecated] notice is being
+	                              * built: its own arguments naming it do not warn again */
 	ph7_class_attr *pConstRootAttr;   /* The constant the OUTERMOST evaluation runs: php reaches it
 	                                   * without marking it visited (zend_update_class_constant), so
 	                                   * one re-entry of it is a nested evaluation, not the cycle */
