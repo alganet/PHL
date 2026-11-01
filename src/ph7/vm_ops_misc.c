@@ -559,6 +559,13 @@ PH7_PRIVATE VmOpRc VmExecOpCatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 	ph7_exception_block *pCatch = (ph7_exception_block *)SySetAt(&pExcC->sEntry,(sxu32)pInstr->iP1);
 	ph7_class_instance *pBind = pExc ? pExc->pInflight : 0;
 	VmFrame *pBody = VmSkipExceptionFrames(pVm->pFrame);
+	/* The hold VmThrowInline took is this op's from here on: the binding below
+	 * can run a destructor whose throw unwinds this try and FREES the activation
+	 * (VmExcRelease, which would drop the hold a second time), so nothing may
+	 * reach the activation after it. */
+	if( pExc ){
+		pExc->pInflight = 0;
+	}
 	pBody->iFlags &= ~VM_FRAME_THROW;
 	if( pCatch && pBind && pCatch->sThis.nByte > 0 ){
 		/* sThis empty => PHP 8.0 non-capturing catch (catch (Type) {}): the
@@ -577,9 +584,6 @@ PH7_PRIVATE VmOpRc VmExecOpCatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 			MemObjSetType(pObj,MEMOBJ_OBJ);
 			if( PH7_VmClassLookupRaised(pVm,nBrcBefore,pResBefore) ){
 				PH7_ClassInstanceUnref(pBind);
-				if( pExc ){
-					pExc->pInflight = 0;
-				}
 				if( pVm->nBoundaryRc != nBrcBefore ){
 					VM_EXIT_BREAK;   /* parked: the next fetch routes it */
 				}
@@ -590,9 +594,6 @@ PH7_PRIVATE VmOpRc VmExecOpCatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 	if( pBind ){
 		/* Drop the hold VmThrowInline took across the redirect. */
 		PH7_ClassInstanceUnref(pBind);
-	}
-	if( pExc ){
-		pExc->pInflight = 0;
 	}
 	VM_EXIT_BREAK;
 	VM_EXIT_BREAK;
