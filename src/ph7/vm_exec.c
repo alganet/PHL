@@ -3628,6 +3628,24 @@ case PH7_OP_IS_A:{
 		if( pClass ){
 			/* Perform the query */
 			iRes = PH7_VmInstanceOf(pThis->pClass,pClass);
+		}else if( pInstr->iP1 && (pTos->iFlags & MEMOBJ_STRING) ){
+			/* a written self/static/parent with no class to name: php fetches the
+			 * class for an object subject, and the fetch refuses */
+			char zWhy[96];
+			const char *zRefusal = PH7_VmScopeKeywordRefusal(&(*pVm),
+				(const char *)SyBlobData(&pTos->sBlob),(sxu32)SyBlobLength(&pTos->sBlob),0,
+				zWhy,(int)sizeof(zWhy));
+			if( zRefusal ){
+				VmPopOperand(&pTos,1);
+				PH7_MemObjRelease(pTos);
+				MemObjSetType(pTos,MEMOBJ_NULL);
+				pTos->nIdx = SXU32_HIGH;
+				rc = VmThrowFromVm(&(*pVm),"Error",zRefusal,(sxu32)SyStrlen(zRefusal));
+				if( rc == SXERR_ABORT ){
+					goto Abort;
+				}
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
 		}
 	}
 	/* Push result */
