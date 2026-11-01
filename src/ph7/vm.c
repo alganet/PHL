@@ -11133,6 +11133,26 @@ static void VmShutdownObjectPass(ph7_vm *pVm)
 		}
 		/* ...and the userland stream wrappers, which only their streams hold */
 		PH7_StreamShutdownInstances(&(*pVm),&aObj);
+		/* ...and the objects a `const`/define() holds, whose value lives outside the
+		 * pool (`const FOO = new Foo;`) */
+		{
+			SyHashEntry *pCEntry;
+			SyHashResetLoopCursor(&pVm->hConstant);
+			while( (pCEntry = SyHashGetNextEntry(&pVm->hConstant)) != 0 ){
+				ph7_constant *pCons = (ph7_constant *)pCEntry->pUserData;
+				ph7_value *pCVal;
+				if( pCons == 0 || pCons->xExpand != VmExpandUserConstant || pCons->pUserData == 0 ){
+					continue;
+				}
+				pCVal = (ph7_value *)pCons->pUserData;
+				if( (pCVal->iFlags & MEMOBJ_OBJ) && pCVal->x.pOther ){
+					ph7_class_instance *pThis = (ph7_class_instance *)pCVal->x.pOther;
+					if( (pThis->iFlags & CLASS_INSTANCE_DTOR_CALLED) == 0 ){
+						SySetPut(&aObj,(const void *)&pThis);
+					}
+				}
+			}
+		}
 		nUsed = SySetUsed(&aObj);
 		if( nUsed < 1 ){
 			SySetRelease(&aObj);
