@@ -3261,12 +3261,12 @@ static sxi32 VmMountUserClassMethods(
 	ph7_class_method *pMeth;
 	SyHashEntry *pEntry;
 	sxi32 rc;
-	/* Install class methods */
-	if( pClass->iFlags & PH7_CLASS_TRAIT ){
-		/* Do not mount trait methods since they are not directly invocable.
-		 */
-		return SXRET_OK;
-	}
+	/* Install class methods. A TRAIT's are mounted too: php still runs `T::m()` called
+	 * on the trait itself (a deprecated spelling, but no refusal), and the method key
+	 * the static resolution pushed must then name an installed function -- it reported
+	 * "Call to undefined function [__T@m_...]()" for a trait no class had composed. A
+	 * class composing the trait shares the method by pointer, so mounting it again
+	 * there is a no-op. */
 	/* PHP-4-style constructors (a method named like the class) were REMOVED in
 	 * PHP 8.0: such a method is now a plain method, never the constructor. We used
 	 * to alias it to __construct here, which made `new C` on `class C{function c(){}}`
