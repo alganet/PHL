@@ -5379,13 +5379,25 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 	pMethod = PH7_ClassExtractMethod(pClone->pClass,"__clone",sizeof("__clone")-1);
 	if( pMethod ){
 		if( pMethod->iCloneDepth < 16 ){
+			SyHashEntry *pRe;
 			pMethod->iCloneDepth++;
 			/* PHP 8.3: __clone() may re-initialize the clone's readonly
-			 * properties. Flag the instance so the readonly store guard allows
-			 * it for the duration of the call. */
+			 * properties, each once. Flag the instance so the readonly store
+			 * guard allows it for the duration of the call. */
 			pClone->iFlags |= VM_INSTANCE_CLONING;
+			SyHashResetLoopCursor(&pClone->hAttr);
+			while( (pRe = SyHashGetNextEntry(&pClone->hAttr)) != 0 ){
+				VmClassAttr *pReSlot = (VmClassAttr *)pRe->pUserData;
+				if( pReSlot->pAttr && (pReSlot->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ){
+					pReSlot->iState |= VM_CLASS_ATTR_REINIT;
+				}
+			}
 			PH7_VmCallClassMethod(pVm,pClone,pMethod,0,0,0);
 			pClone->iFlags &= ~VM_INSTANCE_CLONING;
+			SyHashResetLoopCursor(&pClone->hAttr);
+			while( (pRe = SyHashGetNextEntry(&pClone->hAttr)) != 0 ){
+				((VmClassAttr *)pRe->pUserData)->iState &= ~VM_CLASS_ATTR_REINIT;
+			}
 		}else{
 			/* Nesting limit reached */
 			PH7_VmThrowError(pVm,0,PH7_CTX_ERR,"Object clone limit reached,no more call to __clone()");

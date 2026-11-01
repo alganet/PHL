@@ -3952,6 +3952,9 @@ struct VmClassAttr
  * initializer (presented as php presents an unset slot -- a typed one reads as
  * uninitialized, an untyped one is not there at all). */
 #define VM_CLASS_ATTR_LAZY    0x100
+#define VM_CLASS_ATTR_REINIT  0x80  /* A readonly property __clone() may still re-initialize, once
+                                     * (php's IS_PROP_REINITABLE): set on the clone's initialized
+                                     * readonly slots for the call, spent by the first write */
 #define VM_CLASS_ATTR_REFTYPED 0x200 /* A REFBOUND typed property registered the store filter on the
                                       * slot it is bound to (`$o->n = &$x` keeps checking writes
                                       * through $x). Keyed by this attribute's own nIdx, so whoever
@@ -4655,6 +4658,8 @@ struct ph7_vm
 	                            * one refused opened its file, and says only that it failed */
 	sxu32 *pMethodLastRef;      /* consume-once: the next engine method dispatch writes here
 	                            * the slot a by-reference return bound (&__get) */
+	VmClassAttr *pReinitSpent;  /* the readonly slot a __clone() write just spent its one
+	                            * re-initialization on: given back when the write fails */
 	int bFromCallableString;    /* Closure::fromCallable() is resolving a 'C::m' STRING: php's
 	                            * static lookup there sees no caller `$this` to route a
 	                            * missing name to __call through */

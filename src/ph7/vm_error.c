@@ -2861,6 +2861,13 @@ PH7_PRIVATE sxi32 VmCheckReadonlyMutate(ph7_vm *pVm,sxu32 nIdx)
 		return VmThrowNativeNoWrite(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr);
 	}
 	if( pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ){
+		/* ...but __clone() may re-initialize it once, `++` included */
+		VmFrame *pCloneFr = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
+		if( pCloneFr && pCloneFr->pThis && (pCloneFr->pThis->iFlags & VM_INSTANCE_CLONING)
+		 && (pVmAttr->iState & VM_CLASS_ATTR_REINIT) ){
+			pVmAttr->iState &= ~VM_CLASS_ATTR_REINIT;
+			return SXRET_OK;
+		}
 		return VmThrowReadonlyError(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr,1);
 	}
 	if( pVmAttr->pAttr
@@ -3787,7 +3794,12 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
 			pHold->iRef++;
 		}
 	}
+	pVm->pReinitSpent = 0;
 	rc = VmEnforcePropertyTypeOnStoreBody(pVm,nIdx,pValue,iStoreFlags);
+	if( rc != SXRET_OK && pVm->pReinitSpent ){
+		pVm->pReinitSpent->iState |= VM_CLASS_ATTR_REINIT;
+	}
+	pVm->pReinitSpent = 0;
 	if( pHold ){
 		if( pHold->iRef == 1 ){
 			ph7_class *pDecl = pHoldAttr ? pHoldAttr->pDeclClass : 0;
@@ -3869,9 +3881,14 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 			 *     flagged VM_INSTANCE_CLONING) may re-initialize its readonly props. */
 			VmFrame *pCloneFr = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
 			if( !(pCloneFr && pCloneFr->pThis
-				&& (pCloneFr->pThis->iFlags & VM_INSTANCE_CLONING)) ){
+				&& (pCloneFr->pThis->iFlags & VM_INSTANCE_CLONING)
+				&& (pVmAttr->iState & VM_CLASS_ATTR_REINIT)) ){
 				return VmThrowReadonlyError(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,1);
 			}
+			/* ...once: the re-initialization is spent -- by a write that lands
+			 * (the caller gives it back when this one is refused) */
+			pVmAttr->iState &= ~VM_CLASS_ATTR_REINIT;
+			pVm->pReinitSpent = pVmAttr;
 		}
 	}
 	if( pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET) ){
