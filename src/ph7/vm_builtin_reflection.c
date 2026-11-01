@@ -2789,6 +2789,28 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		return PH7_VmThrowException(pCtx, "Error",
 			"Attribute \"%z\" must not be repeated", &pClass->sDisp);
 	}
+	if( iTarget == 4 && SyStringLength(&pClass->sName) == sizeof("NoDiscard")-1
+	 && SyStrnicmp(SyStringData(&pClass->sName), "NoDiscard", sizeof("NoDiscard")-1) == 0 ){
+		/* NoDiscard's own validator, which #[\DelayedTargetValidation] sends here:
+		 * a property hook's value is the property's, and php refuses to mark it.
+		 * A hook is the METHOD target named `$p::get`. */
+		ph7_value *pSpec = PH7_NativeAttr(pThis, RA_SPEC);
+		if( pSpec && (pSpec->iFlags & MEMOBJ_HASHMAP)
+		 && ((ph7_hashmap *)pSpec->x.pOther)->nEntry > 2 ){
+			ph7_value sMember;
+			int bHook;
+			PH7_MemObjInit(pVm, &sMember);
+			PH7_HashmapExtractNodeValue(((ph7_hashmap *)pSpec->x.pOther)->pFirst->pPrev->pPrev,
+				&sMember, FALSE);
+			bHook = (sMember.iFlags & MEMOBJ_STRING) && SyBlobLength(&sMember.sBlob) > 0
+				&& ((const char *)SyBlobData(&sMember.sBlob))[0] == '$';
+			PH7_MemObjRelease(&sMember);
+			if( bHook ){
+				return PH7_VmThrowException(pCtx, "Error",
+					"#[\\NoDiscard] is not supported for property hooks");
+			}
+		}
+	}
 	if( iTarget == 1 && SyStringLength(&pClass->sDisp) < 64 ){
 		/* An internal attribute's CLASS-KIND rule (#[\Attribute] on an interface,
 		 * #[\AllowDynamicProperties] on a readonly class): the compiler judges it,
