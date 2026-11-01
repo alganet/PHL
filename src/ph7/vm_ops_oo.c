@@ -3004,10 +3004,14 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								 * after it is `Attempt to assign property ... on null` --
 								 * unless the property is readonly, whose write fetch is
 								 * refused outright (zend_std_read_property, BP_VAR_W). */
+								sxi32 rcCont = SXRET_OK;
 								if( pInstr->bRefSrc == 4 && pObjAttr->pAttr
-								 && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) ){
-									VmBoundaryPark(&(*pVm),
-										PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pObjAttr->pAttr));
+								 && (pObjAttr->pAttr->iFlags
+								     & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+								 && (rcCont = PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pObjAttr->pAttr)) != SXRET_OK ){
+									/* (and an asymmetric one's, from a scope its
+									 * set-visibility excludes: php's indirect sentence) */
+									VmBoundaryPark(&(*pVm),rcCont);
 									PH7_ClassInstanceUnref(pThis);
 									VM_EXIT_BREAK;
 								}
