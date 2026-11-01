@@ -1100,6 +1100,22 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			rc = PH7_HashmapInsertByRef(pMap,pKey,pTos->nIdx);
 		}
 	}else{
+		if( pKey && SyHashTotalEntry(&pVm->hTypedSlot) > 0 ){
+			/* An element that IS a typed property's slot (`$a[0] = &$o->i`): php
+			 * enforces the declared type on this store as on `$o->i = v`, in the
+			 * "reference held by property" sentence, and the assignment answers the
+			 * coerced value. PHL wrote through it unchecked. */
+			ph7_hashmap_node *pTypedNode = 0;
+			if( PH7_HashmapLookup(pMap,pKey,&pTypedNode) == SXRET_OK && pTypedNode
+			 && PH7_VM_STORE_FILTERED(pVm,pTypedNode->nValIdx) ){
+				sxi32 rcT = VmEnforcePropertyTypeOnStore(&(*pVm),pTypedNode->nValIdx,pTos,
+					VM_TYPED_STORE_VIA_REF);
+				if( rcT != SXRET_OK ){
+					PH7_MemObjRelease(pKey);
+					PH7_DISPATCH_ENFORCE_RC(rcT)
+				}
+			}
+		}
 		rc = PH7_HashmapInsert(pMap,pKey,pTos);
 	}
 	if( pKey ){
