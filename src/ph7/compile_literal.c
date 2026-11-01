@@ -372,11 +372,11 @@ PH7_PRIVATE sxi32 PH7_CompileSimpleString(ph7_gen_state *pGen,sxi32 iCompileFlag
  * original source buffer — the buffer is stable through compilation.
  *
  * For each body line, we remove exactly `nIndent` leading bytes that must
- * byte-for-byte match the marker's prefix. Empty lines (0 bytes or bare \r)
- * bypass validation. Mismatches raise the exact PHP 7.3+ parse errors:
+ * byte-for-byte match the marker's prefix; a line that ends before the
+ * prefix does is whitespace only and comes out empty. Mismatches raise the
+ * exact PHP 7.3+ parse errors:
  *   - "Invalid body indentation level (expecting an indentation level of
- *     at least N)" — line too short, or first differing byte is not
- *     whitespace.
+ *     at least N)" — the first differing byte is not whitespace.
  *   - "Invalid indentation - tabs and spaces cannot be mixed" — first
  *     differing byte is whitespace but differs from the marker prefix.
  */
@@ -472,13 +472,9 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 					nBadLine++;
 				}
 			}
-			if( nLine < nIndent ){
-				PH7_GenCompileError(&(*pGen),E_PARSE,nBadLine,
-					"Invalid body indentation level (expecting an indentation level of at least %u)",
-					nIndent);
-				return SXERR_ABORT;
-			}
-			for( i = 0; i < nIndent; i++ ){
+			/* A line that ends inside the indentation is whitespace only, and
+			 * php takes it as an empty line however short it is */
+			for( i = 0; i < nIndent && i < nLine; i++ ){
 				if( zLine[i] != zPrefix[i] ){
 					unsigned char c = (unsigned char)zLine[i];
 					if( c == ' ' || c == '\t' ){
@@ -492,8 +488,10 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 					return SXERR_ABORT;
 				}
 			}
-			SyMemcpy((const void *)(zLine + nIndent), (void *)zDst, nLine - nIndent);
-			zDst += nLine - nIndent;
+			if( nLine > nIndent ){
+				SyMemcpy((const void *)(zLine + nIndent), (void *)zDst, nLine - nIndent);
+				zDst += nLine - nIndent;
+			}
 		}
 		/* the line end is kept as written: `\r\n`, `\n` or a lone `\r` */
 		if( z < zEnd && z[0] == '\r' && &z[1] < zEnd && z[1] == '\n' ){
