@@ -2620,6 +2620,11 @@ PH7_PRIVATE sxi32 VmRefUninitTypedProperty(ph7_vm *pVm,ph7_class *pClass,VmClass
 		return SXRET_OK;
 	}
 	pAttr = pVmAttr->pAttr;
+	if( PH7_VmPropertyRefusesReference(pVm,pVmAttr) ){
+		/* a property no reference can reach is refused before anything else --
+		 * nullable or not, and before the slot is made NULL */
+		return PH7_VmCheckIndirectModifyAttr(pVm,pClass,pAttr);
+	}
 	if( VmAttrTypeAcceptsNull(pAttr) ){
 		if( pSlot ){
 			PH7_MemObjRelease(pSlot);
