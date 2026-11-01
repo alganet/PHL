@@ -981,6 +981,13 @@ static int VmLazyAccessSkips(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pC
 			}
 			/* (inside that very magic method its guard is up, and the name
 			 * reaches the backing store -- which initializes) */
+			if( pInstr->iP2 == PH7_MEMBER_COALESCE
+			 && !(PH7_ClassExtractMethod(pClass,zLzMagic,(sxu32)SyStrlen(zLzMagic))
+			   && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,cLzGuard)) ){
+				/* a quiet READ (`$o->p[k] ?? d`, `isset($o->p[k])`) whose __isset is
+				 * absent or busy is __get's to answer, as it is on a plain object */
+				zLzMagic = "__get"; cLzGuard = 'g';
+			}
 			if( PH7_ClassExtractMethod(pClass,zLzMagic,(sxu32)SyStrlen(zLzMagic))
 			 && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,cLzGuard) ){
 				bLzSkip = 1;
