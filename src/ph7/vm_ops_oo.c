@@ -3089,7 +3089,8 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 									/* Load attribute index */
 									pTos->nIdx = pObjAttr->nIdx;
 									if( VmMemberFetchIsRefSource(pInstr)
-									 && (pObjAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) == 0 ){
+									 && (pObjAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) == 0
+									 && !PH7_VmPropertyRefusesReference(&(*pVm),pObjAttr) ){
 										/* This fetch is about to become a reference, so php makes
 										 * THIS property a reference too. The table cannot name a
 										 * property as a holder, so without a pin of its own the
@@ -3097,7 +3098,10 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										 * `$q->p =& $o->p` followed by $q's death freed the value
 										 * and left $o->p reading NULL. One counted pin, given back
 										 * when the property is released; the bit makes it
-										 * idempotent, so a source fetched in a loop pins once. */
+										 * idempotent, so a source fetched in a loop pins once.
+										 * A property no reference can reach is no source: its
+										 * bind copies or refuses, and a pin there kept the
+										 * value alive past its owner. */
 										pObjAttr->iState |= VM_CLASS_ATTR_REFSRCPIN;
 										VmPinMemObjSlotCounted(&(*pVm),pObjAttr->nIdx);
 									}

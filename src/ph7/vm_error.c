@@ -2958,6 +2958,24 @@ PH7_PRIVATE int PH7_VmReadonlyObjectByCopy(ph7_vm *pVm,sxu32 nIdx)
 	return pVal != 0 && (pVal->iFlags & MEMOBJ_OBJ) != 0;
 }
 /*
+ * Can a reference to this property ever be made from here? Not to a readonly one,
+ * a native one no write may reach, or one whose set-visibility the scope lacks:
+ * the bind takes an object by copy (above) and refuses anything else, so the
+ * property never becomes the source of a reference.
+ */
+PH7_PRIVATE int PH7_VmPropertyRefusesReference(ph7_vm *pVm,VmClassAttr *pVmAttr)
+{
+	ph7_class_attr *pAttr = pVmAttr->pAttr;
+	if( pAttr == 0 ){
+		return 0;
+	}
+	if( pAttr->iFlags & (PH7_CLASS_ATTR_READONLY|PH7_CLASS_ATTR_NATIVE_NOWRITE) ){
+		return 1;
+	}
+	return (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+		&& !VmSetVisibilityAllows(pVm,PH7_VmAttrOwner(pVmAttr),pAttr);
+}
+/*
  * The same question asked of the DECLARATION, for a site that holds the property
  * itself: a slot that is already a reference (bound from inside the class) is no
  * longer the one the typed-slot table knows, and the refusal belongs to the
