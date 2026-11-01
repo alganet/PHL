@@ -96,6 +96,8 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
 	ph7_vm_func *pFunc = pFrame ? (ph7_vm_func *)pFrame->pUserData : 0;
 	ph7_vm_func_static_var *pStatic;
+	ph7_value *pObj = 0;
+	sxu32 nIdx = SXU32_HIGH;
 	SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
 	if( pInstr->p3 ){
 		/* A top-level static: the compiled unit's own (it may run in a function's
@@ -111,8 +113,7 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		/* A closure's copy takes a slot it gives back when it goes, so it reuses
 		 * one: an appended slot per closure per static is what the pool grew by.
 		 * A named function's static is reserved once. */
-		sxu32 nIdx = SXU32_HIGH;
-		ph7_value *pObj = (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
+		pObj = (pFunc && (pFunc->iFlags & VM_FUNC_CLOSURE)) ? PH7_ReserveMemObjIdx(&(*pVm),&nIdx)
 			: VmReserveMemObj(&(*pVm),&nIdx);
 		if( pObj == 0 ){
 			VM_EXIT_BREAK;
@@ -130,6 +131,8 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				PH7_THROW_ROUTE_MIDEXPR(rc)
 			}
 		}
+	}
+	if( pObj && pStatic->nIdx == SXU32_HIGH ){
 		pObj->nIdx = nIdx;
 		pStatic->nIdx = nIdx;
 		/* The storage outlives every call: for good, for a named function; for a
@@ -141,6 +144,11 @@ PH7_PRIVATE VmOpRc VmExecOpStatic(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		}else{
 			VmPinMemObjSlot(&(*pVm),nIdx);
 		}
+	}else if( pObj ){
+		/* The initializer re-entered this function (`static $a = f($i + 1);`) and the
+		 * inner run initialized the static first: php keeps that value and drops
+		 * this one, so every frame of the recursion sees the innermost result. */
+		PH7_VmUnsetMemObj(&(*pVm),nIdx,TRUE);
 	}
 	/* A REGISTERED binding, so the reference table sees the static shared with
 	 * the name (`[&$s]`, `unset($s)` drops only the name) */
