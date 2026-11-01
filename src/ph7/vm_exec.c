@@ -6804,6 +6804,17 @@ case PH7_OP_YIELD: {
 		/* A `function &` generator hands out the VARIABLE it yields, and php says
 		 * so when there is none -- a literal, a temporary, a by-value call --
 		 * whoever walks it and however. A bare `yield` has nothing to say. */
+		if( pTos->iFlags & MEMOBJ_AUX_STROFFSET ){
+			/* a string OFFSET is fetched for writing there, which php refuses as
+			 * every other reference to one (OP_LOAD_REF, a by-reference return) */
+			rc = VmThrowFromVm(&(*pVm),"Error","Cannot create references to/from string offsets",
+				sizeof("Cannot create references to/from string offsets")-1);
+			if( rc == PH7_ABORT || rc == SXERR_ABORT ) goto Abort;
+			VmPopOperand(&pTos,(pInstr->iP2 & 1) ? 2 : 1);
+			/* raised mid-statement in the generator's body: a try around the
+			 * yield there catches it */
+			PH7_THROW_ROUTE_MIDEXPR(rc)
+		}
 		if( (pInstr->iP2 & 2) || pTos->nIdx == SXU32_HIGH ){
 			PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
 				"Only variable references should be yielded by reference");
