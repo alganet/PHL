@@ -2512,7 +2512,7 @@ static int GenStateEntryBindsRef(SyToken *pStart,SyToken *pEnd)
  *
  * The source stays on the stack, where the caller's teardown expects it.
  */
-static sxi32 GenStateNameListSource(ph7_gen_state *pGen,SyString *pOut)
+static sxi32 GenStateNameListSource(ph7_gen_state *pGen,SyString *pOut,int bByRef)
 {
 	static int iListSrcCnt = 0;
 	char zTmp[64];
@@ -2526,6 +2526,13 @@ static sxi32 GenStateNameListSource(ph7_gen_state *pGen,SyString *pOut)
 		return SXERR_ABORT;
 	}
 	SyStringInitFromBuf(pOut,zDup,nLen);
+	if( !bByRef ){
+		/* No entry binds by reference: the name holds a COPY, as php's list
+		 * reads one -- a target that overwrites the source variable (`[$$n, $b]
+		 * = $a` naming $a) must not change what the later entries read. */
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_STORE,0,0,zDup,0);
+		return SXRET_OK;
+	}
 	/* STORE_REF binds the name and leaves the source where it was. */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_STORE_REF,pGen->bListSrcCall ? PH7_STOREREF_LISTSRC : 0,0,zDup,0);
 	return SXRET_OK;
@@ -2694,7 +2701,7 @@ static sxi32 GenStateCompileKeyedListBody(ph7_gen_state *pGen)
 		pGen->pIn = &pNext[1];
 	}
 	pGen->pIn = pScanIn;
-	if( bAnyRef && GenStateNameListSource(pGen,&sTmp) != SXRET_OK ){
+	if( bAnyRef && GenStateNameListSource(pGen,&sTmp,1) != SXRET_OK ){
 		return SXERR_ABORT;
 	}
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pNext) ){
@@ -2810,7 +2817,7 @@ static sxi32 GenStateCompileSeqListBody(ph7_gen_state *pGen)
 	SyToken *pNext;
 	sxi32 nIndex = 0;
 	sxi32 rc;
-	if( GenStateNameListSource(pGen,&sTmp) != SXRET_OK ){
+	if( GenStateNameListSource(pGen,&sTmp,GenStateEntryBindsRef(pGen->pIn,pGen->pEnd)) != SXRET_OK ){
 		return SXERR_ABORT;
 	}
 	while( SXRET_OK == PH7_GetNextExpr(pGen->pIn,pGen->pEnd,&pNext) ){
