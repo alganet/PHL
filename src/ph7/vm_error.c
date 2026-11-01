@@ -9358,8 +9358,13 @@ Rethrow:
 			 * a normally-handled catch leaves nothing in flight => B->previous null). */
 			ph7_class_instance *pSaveInflight = pVm->pInflightException;
 			sxu32 nSaveBase = pVm->nInflightExcBase;
+			/* ...and while it runs, the deferral is the in-flight exception only:
+			 * a throw out of the finally that an outer try takes in place must not
+			 * find it pending and re-throw it there (it is that throw's $previous) */
+			ph7_class_instance *pSavePending = pVm->pPendingException;
 			pException->iFinallyDone = 1;
 			pVm->pInflightException = pVm->pPendingException;
+			pVm->pPendingException = 0;
 			pVm->nInflightExcBase = nExcBefore;
 			/* Stage 2b: the finally runs in the owner's scope, like the catch. */
 			VmParkSelfForHandler(&(*pVm),pException,&sParkSelf);
@@ -9367,6 +9372,11 @@ Rethrow:
 			VmUnparkSelfForHandler(&(*pVm),&sParkSelf);
 			pVm->pInflightException = pSaveInflight;
 			pVm->nInflightExcBase = nSaveBase;
+			if( pVm->pPendingException == 0 ){
+				pVm->pPendingException = pSavePending;
+			}else if( pSavePending ){
+				PH7_ClassInstanceUnref(pSavePending);
+			}
 			if( rcf == SXERR_ABORT ){
 				VmExcRelease(&(*pVm),pException);
 				return SXERR_ABORT;
