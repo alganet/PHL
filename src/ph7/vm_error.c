@@ -3426,6 +3426,13 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 				}
 			}
 		}
+		if( !bStrict && bHasString
+		 && PH7_ClassExtractMethod(((ph7_class_instance *)pValue->x.pOther)->pClass,
+				"__toString",sizeof("__toString")-1) != 0 ){
+			/* weak mode: a Stringable object takes the union's `string` */
+			PH7_MemObjToString(pValue);
+			return (pValue->iFlags & MEMOBJ_STRING) ? SXRET_OK : SXERR_INVALID;
+		}
 		return SXERR_INVALID;
 	}
 	/* Array handling */
@@ -3488,6 +3495,20 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 			if( kind == 1 ){
 				PH7_MemObjToInteger(pValue);
 				return SXRET_OK;
+			}
+			if( kind == 2 && !bHasFloat ){
+				/* a float-shaped numeric string with no float to take it: `int`
+				 * has it when its value is whole ("42.0" -> 42) */
+				ph7_value sNum;
+				PH7_MemObjInit(pVm,&sNum);
+				PH7_MemObjStore(pValue,&sNum);
+				PH7_MemObjToReal(&sNum);
+				if( PH7_RealFitsInt64((double)sNum.rVal) && sNum.rVal == (ph7_real)(sxi64)sNum.rVal ){
+					PH7_MemObjRelease(&sNum);
+					PH7_MemObjToInteger(pValue);
+					return SXRET_OK;
+				}
+				PH7_MemObjRelease(&sNum);
 			}
 		}
 		if( bHasFloat ){
