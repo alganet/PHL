@@ -743,6 +743,23 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 			pNode = pNode->pPrev;   /* insertion order */
 		}
 	}
+	if( pCons && pCons->iProtection != PH7_CLASS_PROT_PUBLIC ){
+		/* The constructor is called from where newInstance() is: a non-public one is
+		 * refused in the words `new` uses for it ("Call to private C::__construct()"),
+		 * not a method call's. */
+		ph7_class *pDecl = pCons->sFunc.pUserData ? (ph7_class *)pCons->sFunc.pUserData : pClass;
+		if( !PH7_VmClassMemberAccess(pVm, pDecl, &pCons->sFunc.sName, pCons->iProtection, FALSE) ){
+			const char *zVis = pCons->iProtection == PH7_CLASS_PROT_PRIVATE ? "private" : "protected";
+			ph7_class *pScope = PH7_VmCallerScope(pVm);
+			ph7_class *pName = PH7_VmMethodScopeName(pVm, pClass, pCons);
+			if( pScope ){
+				return PH7_VmThrowException(pCtx, "Error", "Call to %s %z::__construct() from scope %z",
+					zVis, &pName->sDisp, &pScope->sDisp);
+			}
+			return PH7_VmThrowException(pCtx, "Error", "Call to %s %z::__construct() from global scope",
+				zVis, &pName->sDisp);
+		}
+	}
 	pThis = PH7_NewClassInstance(pVm, pClass);
 	if( pThis == 0 ){
 		ph7_result_null(pCtx);
