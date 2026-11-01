@@ -4520,7 +4520,15 @@ case PH7_OP_INCR:
 						/* PHP promotes PHP_INT_MAX++ to float; the integer-only
 						 * build wraps like OP_POW's OMIT path. */
 						sxi64 r;
-						if( PH7_ADD_OVERFLOW64(pObj->x.iVal,1,&r) ){
+						sxi32 rcOv = SXRET_OK;
+						if( PH7_ADD_OVERFLOW64(pObj->x.iVal,1,&r)
+						 && (rcOv = VmIncDecTypedOverflow(&(*pVm),pTos->nIdx,1)) != SXRET_OK ){
+							/* a typed int property refuses the overflow; the value stays */
+							VmBoundaryPark(&(*pVm),rcOv);
+							VmHookRmwDropTop(&(*pVm));
+							pTos->nIdx = SXU32_HIGH;
+							break;
+						}else if( PH7_ADD_OVERFLOW64(pObj->x.iVal,1,&r) ){
 #ifndef PH7_OMIT_FLOATING_POINT
 							pObj->rVal = (ph7_real)pObj->x.iVal + 1.0;
 							MemObjSetType(pObj,MEMOBJ_REAL);
@@ -4679,7 +4687,15 @@ case PH7_OP_DECR:
 						/* PHP promotes PHP_INT_MIN-- to float; the integer-only
 						 * build wraps like OP_POW's OMIT path. */
 						sxi64 r;
-						if( PH7_SUB_OVERFLOW64(pObj->x.iVal,1,&r) ){
+						sxi32 rcOv = SXRET_OK;
+						if( PH7_SUB_OVERFLOW64(pObj->x.iVal,1,&r)
+						 && (rcOv = VmIncDecTypedOverflow(&(*pVm),pTos->nIdx,0)) != SXRET_OK ){
+							/* a typed int property refuses the overflow; the value stays */
+							VmBoundaryPark(&(*pVm),rcOv);
+							VmHookRmwDropTop(&(*pVm));
+							pTos->nIdx = SXU32_HIGH;
+							break;
+						}else if( PH7_SUB_OVERFLOW64(pObj->x.iVal,1,&r) ){
 #ifndef PH7_OMIT_FLOATING_POINT
 							pObj->rVal = (ph7_real)pObj->x.iVal - 1.0;
 							MemObjSetType(pObj,MEMOBJ_REAL);

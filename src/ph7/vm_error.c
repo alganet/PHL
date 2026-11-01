@@ -2340,6 +2340,61 @@ static sxi32 VmThrowPropertyTypeError(ph7_vm *pVm,VmClassAttr *pVmAttr,const cha
 	return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
 }
 /*
+ * php's refusal for `++`/`--` that would leave an int past its range in a typed
+ * property whose type has no float in it (zend_incdec_typed_prop and _ref): the
+ * TypeError, and the value stays the int it was. The sentence names "a reference
+ * held by" the property when its slot is a reference -- one php keeps as such
+ * after the other holder goes. SXRET_OK when the overflow may stand.
+ */
+PH7_PRIVATE sxi32 VmIncDecTypedOverflow(ph7_vm *pVm,sxu32 nIdx,int bInc)
+{
+	SyHashEntry *pSlot;
+	VmClassAttr *pVmAttr;
+	ph7_class_attr *pAttr;
+	ph7_class *pOwner;
+	const char *zT,*zEnd;
+	char zType[192];
+	const char *zTypeText;
+	SyBlob sMsg;
+	if( !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return SXRET_OK;
+	}
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	pVmAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
+	pAttr = pVmAttr ? pVmAttr->pAttr : 0;
+	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+		return SXRET_OK;
+	}
+	/* does the declared type hold a float? (`float`, `mixed`, or a union with one) */
+	zT = pAttr->sTypeName.zString;
+	zEnd = zT + pAttr->sTypeName.nByte;
+	while( zT < zEnd ){
+		const char *zW;
+		while( zT < zEnd && !((zT[0] >= 'a' && zT[0] <= 'z') || (zT[0] >= 'A' && zT[0] <= 'Z')) ){
+			zT++;
+		}
+		zW = zT;
+		while( zT < zEnd && ((zT[0] >= 'a' && zT[0] <= 'z') || (zT[0] >= 'A' && zT[0] <= 'Z')
+		 || (zT[0] >= '0' && zT[0] <= '9') || zT[0] == '_' || zT[0] == '\\') ){
+			zT++;
+		}
+		if( (zT - zW == 5 && SyStrnicmp(zW,"float",5) == 0)
+		 || (zT - zW == 5 && SyStrnicmp(zW,"mixed",5) == 0) ){
+			return SXRET_OK;
+		}
+	}
+	pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
+	zTypeText = VmHintTextResolved(pVm,&pAttr->sTypeName,
+		VmHintScopeDeclared(pAttr->pDeclClass),zType,sizeof(zType));
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SyBlobFormat(&sMsg,"Cannot %s %sproperty %z::$%z of type %s past its %s value",
+		bInc ? "increment" : "decrement",
+		PH7_VmSlotWasShared(pVm,nIdx) ? "a reference held by " : "",
+		pOwner ? &pOwner->sDisp : &PH7_VmAttrOwner(pVmAttr)->sDisp,&pAttr->sName,zTypeText,
+		bInc ? "maximal" : "minimal");
+	return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
+}
+/*
  * Of the pseudo-types a property may be declared with, the two whose mask holds
  * an array. `object` does not, and neither does any real class or interface --
  * php looks at the type MASK, so `ArrayAccess` and `Traversable` are refused

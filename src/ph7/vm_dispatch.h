@@ -171,7 +171,8 @@
  */
 #define PH7_ENFORCE_TYPED_STORE(nIdxArg, pSrcArg) \
 	{ \
-		sxi32 _rcT = VmEnforcePropertyTypeOnStore(&(*pVm),(nIdxArg),(pSrcArg),0); \
+		sxi32 _rcT = VmEnforcePropertyTypeOnStore(&(*pVm),(nIdxArg),(pSrcArg), \
+			PH7_VmSlotWasShared(&(*pVm),(nIdxArg)) ? VM_TYPED_STORE_VIA_REF : 0); \
 		PH7_DISPATCH_ENFORCE_RC(_rcT) \
 	}
 /*

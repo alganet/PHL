@@ -12217,7 +12217,9 @@ static void VmRefAddEntry(ph7_vm *pVm,VmRefObj *pRef,SyHashEntry *pEntry)
 	}
 	if( pRef->pEntry0 == 0 ){
 		pRef->pEntry0 = pEntry;
-		if( VmRefEntryCount(pRef) > 1 || pRef->nPin > 0 ){
+		if( VmRefEntryCount(pRef) > 1 || pRef->nPin > 0 || (pRef->iFlags & VM_REF_IDX_KEEP) ){
+			/* (a name on a slot something else keeps -- a property's own slot --
+			 * is the second holder too: `$r = &$o->p`) */
 			pRef->iFlags |= VM_REF_WAS_SHARED;
 		}
 		return;
@@ -12888,6 +12890,15 @@ PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx)
 		sxu32 nPin = VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ? VmRefMarkPin(pWord)
 			: (VmRefFull(&(*pVm),nIdx) ? VmRefFull(&(*pVm),nIdx)->nPin : 0);
 		if( nPin == 0 ){
+			/* ...but it IS a second holder now (`$o->a = &$o->b`, `C::$r = &C::$s`):
+			 * the slot is a reference from here on, as php's stays */
+			pRef = VmRefFull(&(*pVm),nIdx);
+			if( pRef == 0 ){
+				pRef = VmRefMaterialize(&(*pVm),nIdx);
+			}
+			if( pRef ){
+				pRef->iFlags |= VM_REF_WAS_SHARED;
+			}
 			return;
 		}
 	}
