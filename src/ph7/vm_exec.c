@@ -1490,7 +1490,7 @@ PH7_PRIVATE sxi32 PH7_VmResolveDeferredArgs(
 		int bByRef = 0;
 		int bDeferred = (p->iFlags & (MEMOBJ_AUX_DEFERRED|MEMOBJ_AUX_DEFPATH)) != 0;
 		SyString sName;
-		if( !bDeferred
+		if( !bDeferred && (p->iFlags & MEMOBJ_AUX_STROFFSET) == 0
 		 && (bAllByValue || SyHashTotalEntry(&pVm->hTypedSlot) == 0) ){
 			/* Nothing deferred in this position, and no slot in the VM could refuse
 			 * being aliased -- the ordinary case, out through one test. */
@@ -1549,6 +1549,16 @@ PH7_PRIVATE sxi32 PH7_VmResolveDeferredArgs(
 			 * handler refuses every write, with nothing in the way. This is the one
 			 * place both kinds of callee agree on: a user function's formals and a
 			 * builtin's signature-derived mask both arrive here. */
+			if( bByRef && (p->iFlags & MEMOBJ_AUX_STROFFSET)
+			 && !(pCallMap && pCallMap->bArgShapes && n < 31 && (pCallMap->nTempDimMask & (1u << n))) ){
+				/* a string OFFSET -- of a variable or of a call's result (`f(g()[0])`)
+				 * -- is no slot to bind, and php refuses it as every reference
+				 * to one (a LITERAL's, `"abc"[0]`, is the temporary-expression
+				 * refusal PH7_VmTempDimByRef raises at the bind) */
+				sxi32 rcSo = VmThrowFromVm(&(*pVm),"Error","Cannot create references to/from string offsets",
+					sizeof("Cannot create references to/from string offsets")-1);
+				return (rcSo == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+			}
 			if( bByRef && PH7_VmReadonlyObjectByCopy(&(*pVm),p->nIdx) ){
 				/* a readonly property's object goes to the callee as a copy */
 				p->nIdx = SXU32_HIGH;
