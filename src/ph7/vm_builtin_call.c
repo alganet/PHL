@@ -908,9 +908,7 @@ static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,
 	sxu32 nMagic = (sxu32)SyStrlen(zMagic);
 	ph7_class_method *pMethod;
 	SyString sName;
-	if( nMethod < 1 ){
-		return FALSE;
-	}
+	/* (an EMPTY name is a name like any other: only a catch-all answers it) */
 	/* A property hook's hidden method is no method in php: the name answers as
 	 * undeclared, so only a catch-all makes it callable. */
 	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
@@ -959,10 +957,6 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 	ph7_class_method *pMethod;
 	ph7_class *pOwner;
 	SyString sDecl;
-	if( nMethod < 1 ){
-		SyBufferFormat(zBuf,nBuf,"class %z does not have a method \"\"",&pClass->sDisp);
-		return zBuf;
-	}
 	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
 	if( pMethod == 0 ){
 		if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic))
@@ -1116,7 +1110,7 @@ PH7_PRIVATE int PH7_VmIsCallable(ph7_vm *pVm,ph7_value *pValue,int CallInvoke)
 		ph7_value *pName = 0;
 		if( PH7_VmArrayCallableParts(pVm,pMap,&pTarget,&pName) ){
 			ph7_class *pClass = VmCallbackTargetClass(pVm,pTarget);
-			if( pClass && (pName->iFlags & MEMOBJ_STRING) && SyBlobLength(&pName->sBlob) > 0 ){
+			if( pClass && (pName->iFlags & MEMOBJ_STRING) ){
 				/* A class-NAME target names the method statically; an object target
 				 * carries its own $this, so the static/visibility rules differ. */
 				const char *zMeth = 0,*zWhy = 0;
@@ -1150,18 +1144,18 @@ PH7_PRIVATE int PH7_VmIsCallable(ph7_vm *pVm,ph7_value *pValue,int CallInvoke)
 			PH7_VmGetHostFunction(&(*pVm),(const void *)zFn,nFn,FALSE) != 0 ){
 				/* Function is callable */
 				res = 1;
-		}else if( nLen > 3 ){
+		}else{
 			/* php's "Class::method" static-callable string: the same rules as the
 			 * `['Class','method']` array form (static-or-compatible-$this, visibility,
-			 * no abstract, __callStatic). */
-			int i;
-			for( i = 1 ; i + 2 < nLen ; ++i ){
-				if( zName[i] == ':' && zName[i+1] == ':' ){
-					ph7_class *pClass = PH7_VmResolveCallableScope(pVm,zName,(sxu32)i);
-					if( pClass ){
-						res = VmMethodIsCallable(pVm,pClass,&zName[i+2],(sxu32)(nLen-(i+2)),TRUE);
-					}
-					break;
+			 * no abstract, __callStatic), split on the LAST "::" as php's own scan does
+			 * -- and an empty method name is a name, which only a catch-all answers. */
+			const char *zIcCls,*zIcMeth;
+			sxu32 nIcCls,nIcMeth;
+			if( PH7_VmCallableStringParts(zName,(sxu32)nLen,&zIcCls,&nIcCls,&zIcMeth,&nIcMeth)
+			 && nIcCls > 0 ){
+				ph7_class *pClass = PH7_VmResolveCallableScope(pVm,zIcCls,nIcCls);
+				if( pClass ){
+					res = VmMethodIsCallable(pVm,pClass,zIcMeth,nIcMeth,TRUE);
 				}
 			}
 		}
@@ -3413,8 +3407,9 @@ static sxi32 VmCallUserFunctionMapped(
 			 * the receiver rule: a class-NAME pair still reaches __call, on the CALLER's own
 			 * $this, when that object is an instance of the class (php binds it into the
 			 * callable; PH7_VmStaticFallbackThis is the shared rule). Only a callback binds
-			 * it — the direct `$cb()` spelling is refused before it gets here. */
-			if( nMeth > 0 ){
+			 * it — the direct `$cb()` spelling is refused before it gets here. (An
+			 * empty name is one too: `['C','']` reaches __callStatic with "".) */
+			{
 				/* An object reached through ANOTHER class takes the class-name route for a
 				 * MISSING name; an inaccessible one still asks the object's __call. */
 				rc = PH7_VmDispatchMagicCall(&(*pVm),pClass,pCalled,
