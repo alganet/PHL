@@ -4230,6 +4230,43 @@ static sxi32 GenStateCompileMember(ph7_gen_state *pGen,ph7_class *pClass)
  * On entry pGen->pIn sits on '{'; on success it sits just past '}'.
  */
 /*
+ * The end of a function nested in a hook body -- a closure, an arrow function, an
+ * anonymous class -- which php compiles as a function of its own: a `$this->NAME`
+ * inside one is that function's, never the hook's backing reference. p sits on the
+ * `function`, `fn` or `class` keyword; the answer is the first token past it.
+ */
+static SyToken * GenStateHookSkipNested(SyToken *p,SyToken *pEnd)
+{
+	sxi32 nKw = SX_PTR_TO_INT(p->pUserData);
+	int nDepth = 0;
+	p++;
+	if( nKw == PH7_TKWRD_FN ){
+		/* the arrow body runs to the `;`, `,` or unbalanced closer that ends it */
+		for( ; p < pEnd ; p++ ){
+			if( p->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+				nDepth++;
+			}else if( p->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+				if( nDepth == 0 ){
+					return p;
+				}
+				nDepth--;
+			}else if( nDepth == 0 && (p->nType & (PH7_TK_SEMI|PH7_TK_COMMA)) ){
+				return p;
+			}
+		}
+		return pEnd;
+	}
+	/* a closure or a class: through its brace-delimited body */
+	for( ; p < pEnd ; p++ ){
+		if( p->nType & PH7_TK_OCB ){
+			nDepth++;
+		}else if( (p->nType & PH7_TK_CCB) && nDepth > 0 && --nDepth == 0 ){
+			return p + 1;
+		}
+	}
+	return pEnd;
+}
+/*
  * Whether any token in [pStart, pEnd) spells `$this->NAME` (this property's own
  * name; `?->` and `::` member ops count too). php 8.4's virtual-vs-backed rule:
  * a hooked property is BACKED iff any of its OWN hook bodies references it by
@@ -4240,6 +4277,15 @@ static int GenStateHookBodyRefsProp(SyToken *pStart,SyToken *pEnd,const SyString
 {
 	SyToken *p;
 	for( p = pStart ; p + 1 < pEnd ; p++ ){
+		if( p->nType & PH7_TK_KEYWORD ){
+			sxi32 nKw = SX_PTR_TO_INT(p->pUserData);
+			if( nKw == PH7_TKWRD_FUNCTION || nKw == PH7_TKWRD_FN
+			 || (nKw == PH7_TKWRD_CLASS && p > pStart && (p[-1].nType & PH7_TK_KEYWORD)
+			     && SX_PTR_TO_INT(p[-1].pUserData) == PH7_TKWRD_NEW) ){
+				p = GenStateHookSkipNested(p,pEnd) - 1;
+				continue;
+			}
+		}
 		if( (p->nType & PH7_TK_DOLLAR) == 0 ){
 			continue;
 		}
