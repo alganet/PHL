@@ -905,7 +905,17 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				pMap = (ph7_hashmap *)pTos->x.pOther;
 			}
 		}else{
-			pMap = (ph7_hashmap *)pTos->x.pOther;
+			/* No slot behind it: a TEMPORARY (`f()[0] = 1` on an array f() returned by
+			 * value). It may share its map with whatever it was copied from -- the
+			 * property, static or variable the callee returned -- and the write must
+			 * not reach that: separate the temporary's own copy, which dies with it. */
+			if( pTos->iFlags & (MEMOBJ_AUX_REFRET|MEMOBJ_AUX_NATIVEPROP) ){
+				/* ...unless it IS the array somebody handed out by reference (a
+				 * `&offsetGet()`, a native handler's element): that one is written */
+				pMap = (ph7_hashmap *)pTos->x.pOther;
+			}else{
+				pMap = PH7_HashmapCowSeparate(&(*pVm),pTos);
+			}
 		}
 		if( pMap->iRef < 2 ){
 			/* TICKET 1433-48: Prevent garbage collection during insertion.
@@ -2433,6 +2443,11 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}else if( VmIdxFetchForWrite(pInstr,iP2)
 				       && !PH7_VmDimFetchWritable(pInst->pClass) ){
 					PH7_VmOverloadedElemNotice(&(*pVm),pInst->pClass,pTos);
+				}else if( VmIdxFetchForWrite(pInstr,iP2) ){
+					/* the accessor handed the element out BY REFERENCE (`&offsetGet()`):
+					 * the write that follows lands in it, and the store must not take
+					 * this slotless value for a temporary to separate */
+					pTos->iFlags |= MEMOBJ_AUX_REFRET;
 				}else if( pInstr->iP2 == 9 ){
 					/* A deferred call ARGUMENT. The accessor has just run — php runs it
 					 * where the subscript is written, whatever the parameter turns out to
