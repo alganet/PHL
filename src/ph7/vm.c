@@ -1951,6 +1951,70 @@ PH7_PRIVATE void VmFrameReleaseForeignSlot(ph7_vm *pVm,VmFrame *pFrame,sxu32 nId
 	}
 	PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
 }
+/*
+ * Free a finished activation's locals, php's i_free_compiled_variables: its NAME
+ * bindings leave the reference table first, then every local whose last holder
+ * the frame was goes, in compiled-variable order, each destructor running with
+ * the throws before it held back and chained (see PH7_HashmapRelease). Both sets
+ * are emptied, so a later VmLeaveFrame of the same frame frees nothing twice.
+ * Answers the newest exception the destructors threw (one reference), or 0.
+ */
+PH7_PRIVATE ph7_class_instance * PH7_VmFrameDropLocals(ph7_vm *pVm,VmFrame *pFrame)
+{
+	VmSlot *aSlot;
+	sxu32 n;
+	sxu32 nFenceIn;
+	ph7_class_instance *pExcIn;
+	ph7_class_instance *pThrown = 0;
+	/* Remove this frame's NAME bindings from the reference table FIRST: a local
+	 * is a holder of its own slot, and the release decision below counts holders
+	 * (it also stops the record keeping pointers to hash entries this teardown
+	 * is about to free). */
+	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sRef);
+	for(n = 0 ; n < SySetUsed(&pFrame->sRef) ; ++n ){
+		PH7_VmRefObjRemove(&(*pVm),aSlot[n].nIdx,(SyHashEntry *)aSlot[n].pUserData,0);
+		VmFrameReleaseForeignSlot(&(*pVm),pFrame,aSlot[n].nIdx);
+	}
+	/* Restore local variable to the free pool so that they can be reused again,
+	 * in php's compiled-variable order. Every local goes even when a destructor
+	 * throws: its throw is held back from the outer handlers, the next one
+	 * chains onto it, and the newest leaves once all are gone -- as an array's
+	 * release does it (PH7_HashmapRelease). */
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	VmOrderFrameLocals(&(*pVm),pFrame);
+	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
+	for(n = 0 ; n < SySetUsed(&pFrame->sLocal) ; ++n ){
+		if( PH7_VmSlotHolderCount(&(*pVm),aSlot[n].nIdx) > 0 ){
+			/* Something OUTSIDE this frame refers to the local: an array element
+			 * bound to it (`function f(){ $v = 9; return [1, &$v]; }`) or another
+			 * name. php keeps the VALUE for whoever is left holding it — PH7 tore
+			 * down the slot and the reference table took the holders with it, so
+			 * the returned array came back one element SHORT. The last holder to
+			 * die releases the slot (PH7_VmReleaseUnheldSlot). */
+			continue;
+		}
+		/* Unset the local variable */
+		PH7_VmUnsetMemObj(&(*pVm),aSlot[n].nIdx,FALSE);
+		if( pVm->pFencedExc ){
+			ph7_class_instance *pNew = pVm->pFencedExc;
+			pVm->pFencedExc = 0;
+			if( pThrown ){
+				PH7_VmExceptionChainPrevious(pNew,pThrown);
+				PH7_ClassInstanceUnref(pThrown);
+			}
+			pThrown = pNew; /* (the fence's reference) */
+		}
+		aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal); /* (a destructor may grow it) */
+	}
+	pVm->nThrowFence = nFenceIn;
+	pVm->pFencedExc = pExcIn;
+	SySetReset(&pFrame->sRef);
+	SySetReset(&pFrame->sLocal);
+	return pThrown;
+}
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 {
 		VmFrame *pCurFrame = pVm->pFrame;
@@ -1962,60 +2026,14 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 		 * the instance. */
 		VmReleaseFrameForeachSteps(&(*pVm),pCurFrame);
 		if( pCurFrame->pParent && (pCurFrame->iFlags & VM_FRAME_EXCEPTION) == 0 ){
-			VmSlot  *aSlot;
-			sxu32 n;
+			ph7_class_instance *pThrown;
 			sxu32 nSaveLine = pVm->nCurLine;
 			if( pCurFrame->nCallLine ){
 				/* php frees a function's locals once its frame is left: a destructor
 				 * that runs for one is called from the CALLER's line */
 				pVm->nCurLine = pCurFrame->nCallLine;
 			}
-			/* Remove this frame's NAME bindings from the reference table FIRST: a local
-			 * is a holder of its own slot, and the release decision below counts holders
-			 * (it also stops the record keeping pointers to hash entries this teardown
-			 * is about to free). */
-			aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sRef);
-			for(n = 0 ; n < SySetUsed(&pCurFrame->sRef) ; ++n ){
-				PH7_VmRefObjRemove(&(*pVm),aSlot[n].nIdx,(SyHashEntry *)aSlot[n].pUserData,0);
-				VmFrameReleaseForeignSlot(&(*pVm),pCurFrame,aSlot[n].nIdx);
-			}
-			/* Restore local variable to the free pool so that they can be reused again,
-			 * in php's compiled-variable order. Every local goes even when a destructor
-			 * throws: its throw is held back from the outer handlers, the next one
-			 * chains onto it, and the newest leaves once all are gone -- as an array's
-			 * release does it (PH7_HashmapRelease). */
-			sxu32 nFenceIn = pVm->nThrowFence;
-			ph7_class_instance *pExcIn = pVm->pFencedExc;
-			ph7_class_instance *pThrown = 0;
-			pVm->pFencedExc = 0;
-			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
-			VmOrderFrameLocals(&(*pVm),pCurFrame);
-			aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sLocal);
-			for(n = 0 ; n < SySetUsed(&pCurFrame->sLocal) ; ++n ){
-				if( PH7_VmSlotHolderCount(&(*pVm),aSlot[n].nIdx) > 0 ){
-					/* Something OUTSIDE this frame refers to the local: an array element
-					 * bound to it (`function f(){ $v = 9; return [1, &$v]; }`) or another
-					 * name. php keeps the VALUE for whoever is left holding it — PH7 tore
-					 * down the slot and the reference table took the holders with it, so
-					 * the returned array came back one element SHORT. The last holder to
-					 * die releases the slot (PH7_VmReleaseUnheldSlot). */
-					continue;
-				}
-				/* Unset the local variable */
-				PH7_VmUnsetMemObj(&(*pVm),aSlot[n].nIdx,FALSE);
-				if( pVm->pFencedExc ){
-					ph7_class_instance *pNew = pVm->pFencedExc;
-					pVm->pFencedExc = 0;
-					if( pThrown ){
-						PH7_VmExceptionChainPrevious(pNew,pThrown);
-						PH7_ClassInstanceUnref(pThrown);
-					}
-					pThrown = pNew; /* (the fence's reference) */
-				}
-				aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sLocal); /* (a destructor may grow it) */
-			}
-			pVm->nThrowFence = nFenceIn;
-			pVm->pFencedExc = pExcIn;
+			pThrown = PH7_VmFrameDropLocals(&(*pVm),pCurFrame);
 			if( pThrown ){
 				VmBoundaryPark(pVm,VmThrowException(pVm,pThrown));
 				PH7_ClassInstanceUnref(pThrown);
@@ -10685,6 +10703,46 @@ PH7_PRIVATE void VmReleaseFrameForeachSteps(ph7_vm *pVm, VmFrame *pFrame)
 			continue;
 		}
 		VmForeachStepRelease(&(*pVm),pStep->pInfo,pStep);
+	}
+}
+/*
+ * The uncaught-exception unwind's share of the above: only a foreach whose subject is a
+ * SUSPENDED generator is ended early (php frees the loop's iterator as the frame unwinds,
+ * running the generator's pending finally before the report). Every other walk -- one the
+ * throw may have come from the middle of, a generator it is running -- is left for the
+ * frame's own teardown.
+ */
+PH7_PRIVATE void VmReleaseFrameSuspendedGenSteps(ph7_vm *pVm, VmFrame *pFrame)
+{
+	ph7_foreach_step **ppStep;
+	if( pFrame == 0 || pVm->pGeneratorClass == 0 ){
+		return;
+	}
+	ppStep = &pFrame->pForeachSteps;
+	while( *ppStep ){
+		ph7_foreach_step *pStep = *ppStep;
+		if( (pStep->iFlags & (PH7_4EACH_STEP_OBJECT|PH7_4EACH_STEP_ITERATOR)) && pStep->xIter.pThis
+		 && pStep->xIter.pThis->pClass == pVm->pGeneratorClass ){
+			ph7_value sGen;
+			ph7_generator *pGen;
+			SyZero(&sGen,sizeof(sGen));
+			sGen.iFlags = MEMOBJ_OBJ;
+			sGen.x.pOther = pStep->xIter.pThis;
+			pGen = VmGeneratorExtractCtx(&(*pVm),&sGen);
+			if( pGen && pGen->pCtx && pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED ){
+				*ppStep = pStep->pNextFrameStep;
+				pStep->pNextFrameStep = 0;
+				if( pStep->pInfo == 0 ){
+					SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+				}else{
+					VmForeachStepRelease(&(*pVm),pStep->pInfo,pStep);
+				}
+				/* (the release may have run user code: walk again from the head) */
+				ppStep = &pFrame->pForeachSteps;
+				continue;
+			}
+		}
+		ppStep = &pStep->pNextFrameStep;
 	}
 }
 PH7_PRIVATE void VmForeachStepAbandon(ph7_vm *pVm,ph7_foreach_info *pInfo,ph7_foreach_step *pStep,ph7_class_instance *pThis)

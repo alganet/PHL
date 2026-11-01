@@ -9423,7 +9423,67 @@ Rethrow:
 			return PH7_EXCEPTION;
 		}
 #endif
-		/* Truly uncaught */
+		/* Truly uncaught. php unwinds every activation before it reports one (each
+		 * frame's live temporaries -- a foreach's iterator -- and each call's locals
+		 * go, their destructors and a suspended generator's finally running first),
+		 * and a destructor that throws there chains the uncaught exception as its
+		 * previous: the report is then the newest, with "Next". The globals stay for
+		 * the shutdown phase. VmLeaveFrame finds those frames already emptied. */
+		if( pThis && (pThis->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0 ){
+			ph7_class_instance *pNewest = 0;
+			VmFrame *pUf;
+			VmFrame *pTopFrame = pVm->pFrame;
+			sxu32 nTopLine = pVm->nCurLine;
+			for( pUf = pTopFrame ; pUf ; pUf = pUf->pParent ){
+				/* (each frame's teardown runs as VmLeaveFrame's would: from its
+				 * caller, at the line it was called from) */
+				pVm->pFrame = pUf->pParent ? pUf->pParent : pUf;
+				if( pUf->nCallLine ){
+					pVm->nCurLine = pUf->nCallLine;
+				}
+				ph7_class_instance *pT = 0;
+				sxu32 nFenceIn = pVm->nThrowFence;
+				ph7_class_instance *pExcIn = pVm->pFencedExc;
+				pVm->pFencedExc = 0;
+				pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+				VmReleaseFrameSuspendedGenSteps(&(*pVm),pUf);
+				pT = pVm->pFencedExc;
+				pVm->nThrowFence = nFenceIn;
+				pVm->pFencedExc = pExcIn;
+				if( pT ){
+					if( pNewest ){
+						VmExceptionLinkPrevious(pT,pNewest);
+						PH7_ClassInstanceUnref(pNewest);
+					}
+					pNewest = pT;
+				}
+				if( pUf->pParent && (pUf->iFlags & VM_FRAME_EXCEPTION) == 0 ){
+					pT = PH7_VmFrameDropLocals(&(*pVm),pUf);
+					if( pT ){
+						if( pNewest ){
+							VmExceptionLinkPrevious(pT,pNewest);
+							PH7_ClassInstanceUnref(pNewest);
+						}
+						pNewest = pT;
+					}
+				}
+			}
+			pVm->pFrame = pTopFrame;
+			pVm->nCurLine = nTopLine;
+			if( pNewest ){
+				VmExceptionLinkPrevious(pNewest,pThis);
+				rc = VmUncaughtException(&(*pVm),pNewest);
+				PH7_ClassInstanceUnref(pNewest);
+				if( rc == SXRET_OK && pException ){
+					VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
+					if( pException->pFrame == pFrame ){
+						pFrame->iFlags &= ~VM_FRAME_THROW;
+					}
+				}
+				VmExcRelease(&(*pVm),pException);
+				return rc;
+			}
+		}
 		rc = VmUncaughtException(&(*pVm),pThis);
 		if( rc == SXRET_OK && pException ){
 			VmFrame *pFrame = pVm->pFrame;
