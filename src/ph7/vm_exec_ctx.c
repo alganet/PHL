@@ -3751,9 +3751,15 @@ static sxi32 VmEnforceArgTypeBody(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_a
 {
 	pVm->nBindAt = nArgPos > 0 ? nArgPos - 1 : 0;   /* (for a trace taken mid-binding) */
 	if( pFormal->iFlags & VM_FUNC_ARG_UNION ){
+		sxi32 nBrcCast = pVm->nBoundaryRc;
+		const void *pResCast = (const void *)pVm->pResumeFrame;
 		if( VmCoerceToUnion(pVm,pVal,&pFormal->aUnionAlts,
 			(pFormal->iFlags & VM_FUNC_ARG_NULLABLE) ? 1 : 0,bStrict,pSelfHint) != SXRET_OK ){
 			const char *zGiven;
+			if( PH7_VmClassLookupRaised(pVm,nBrcCast,pResCast) ){
+				/* the string member's __toString() threw: that is the call's answer */
+				return VmGenArgThrowStatus(pVm,PH7_EXCEPTION);
+			}
 			const char *zExpected = "union";
 			char zBuf[128];
 			char zTypeBuf[128];
