@@ -208,7 +208,7 @@ PH7_PRIVATE int vm_builtin_defined(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 	}
 	/* Perform the lookup */
-	if( nLen > 0 && PH7_VmConstantFetch(pCtx->pVm,zName,(sxu32)nLen,1) != 0 ){
+	if( PH7_VmConstantFetch(pCtx->pVm,zName,(sxu32)nLen,1) != 0 ){
 		/* Already defined */
 		res = 1;
 	}
@@ -281,18 +281,18 @@ PH7_PRIVATE int vm_builtin_define(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return SXRET_OK;
 	}
+	if( !ph7_value_is_string(apArg[0]) && (apArg[0]->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) ){
+		/* the name is a weak-mode `string`: `define(1, ...)` names the constant "1" */
+		PH7_MemObjToString(apArg[0]);
+	}
 	if( !ph7_value_is_string(apArg[0]) ){
 		ph7_context_throw_error(pCtx,PH7_CTX_NOTICE,"Invalid constant name");
 		ph7_result_bool(pCtx,0);
 		return SXRET_OK;
 	}
-	/* Extract constant name */
+	/* Extract constant name -- "" included: php defines a constant of that name,
+	 * which only constant('') can then read */
 	zName = ph7_value_to_string(apArg[0],&nLen);
-	if( nLen < 1 ){
-		ph7_context_throw_error(pCtx,PH7_CTX_NOTICE,"Empty constant name");
-		ph7_result_bool(pCtx,0);
-		return SXRET_OK;
-	}
 	/* php's refusals, in its order: a class-constant name throws, the retired third
 	 * argument only warns, and a name already taken answers FALSE under a warning
 	 * and KEEPS the first value -- engine constants (M_PI, E_ALL) included. */
@@ -555,6 +555,9 @@ PH7_PRIVATE int vm_builtin_constant(ph7_context *pCtx,int nArg,ph7_value **apArg
 	const char *zName; /* Constant name */
 	ph7_value sVal;    /* Constant value */
 	int nLen;
+	if( nArg > 0 && !ph7_value_is_string(apArg[0]) && (apArg[0]->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) ){
+		PH7_MemObjToString(apArg[0]);   /* weak-mode `string $name` */
+	}
 	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
 		/* Invallid argument,return NULL */
 		ph7_context_throw_error(pCtx,PH7_CTX_NOTICE,"Missing/Invalid constant name");

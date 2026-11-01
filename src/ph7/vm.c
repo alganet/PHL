@@ -212,7 +212,8 @@ PH7_PRIVATE SyHashEntry * PH7_VmConstantFetch(ph7_vm *pVm,const char *zName,sxu3
 		nName--;
 	}
 	if( nName < 1 ){
-		return 0;
+		/* "" is a name define() accepts, and only constant()/defined() can ask for it */
+		return SyHashGet(&pVm->hConstant,(const void *)"",0);
 	}
 	if( (nName == 4 && (SyStrnicmp(zName,"true",4) == 0 || SyStrnicmp(zName,"null",4) == 0))
 	 || (nName == 5 && SyStrnicmp(zName,"false",5) == 0) ){
