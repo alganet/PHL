@@ -3506,7 +3506,13 @@ PH7_PRIVATE VmOpRc VmExecOpUnsetVar(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		if( pTos < pStack ){
 			VM_EXIT_ABORT;
 		}
-		PH7_MemObjToString(pTos);
+		{
+			/* the user-visible cast: an array warns, and a __toString() that throws
+			 * ends the unset there -- php unsets nothing, where the silent cast
+			 * went on to unset `${""}` */
+			sxi32 rcSv = PH7_MemObjToStringUV(pTos);
+			PH7_DISPATCH_TOSTRING_RC(rcSv)
+		}
 		SyStringInitFromBuf(&sDyn,SyBlobData(&pTos->sBlob),SyBlobLength(&pTos->sBlob));
 		pName = &sDyn;
 	}
