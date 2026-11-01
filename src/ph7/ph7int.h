@@ -3053,6 +3053,10 @@ struct ph7_class
                                          * has been evaluated: the first resolution of the class does
                                          * it, as zend_update_class_constants does, and a failure leaves
                                          * the flag clear so the next resolution raises again */
+#define PH7_CLASS_ENUM_VALID  0x20000000 /* Every case of this enum has been made and checked
+                                         * (backing types, no duplicate value). A failure leaves it
+                                         * clear: php re-runs the whole check on every access, so
+                                         * the error is raised again each time. */
 #define PH7_CLASS_NOINSTANTIATE 0x1000 /* `new C` is refused by the OBJECT-CREATION step, before the
                                      * constructor's visibility is ever consulted — php's
                                      * "Instantiation of class %s is not allowed", which its
@@ -8514,6 +8518,7 @@ PH7_PRIVATE void VmNoDiscardWarn(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDecl
 PH7_PRIVATE void VmNoDiscardWarnAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_class *pDeclClass,const SyString *pCalled);
 PH7_PRIVATE ph7_value * VmEnumCaseBackingValue(ph7_vm *pVm,ph7_class_attr *pCase);
 PH7_PRIVATE sxi32 VmEnumMaterialize(ph7_vm *pVm,ph7_class *pClass);
+PH7_PRIVATE sxi32 VmEnumMaterializeAll(ph7_vm *pVm,ph7_class *pClass);
 PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_value *pOut);
 PH7_PRIVATE sxi32 VmExpandConstantOnce(ph7_vm *pVm,ph7_constant *pCons,ph7_value *pOut);
 PH7_PRIVATE SyHashEntry * PH7_VmConstantFetch(ph7_vm *pVm,const char *zName,sxu32 nName,int bStripLead);

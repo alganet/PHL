@@ -4235,8 +4235,14 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										 * every access re-warns. */
 										VmDeprecatedConstNotice(&(*pVm),pClass,pAttr);
 									}
-									if( pAttr->nIdx == SXU32_HIGH ){
-										/* Unmaterialized slot. Enum case: first access
+									/* php updates an enum's constants (and checks its
+									 * backing values) at any of its constant fetches until
+									 * one pass is clean: a failed check raises again. */
+									int bEnumCheck = (pClass->iFlags & (PH7_CLASS_ENUM|PH7_CLASS_ENUM_VALID)) == PH7_CLASS_ENUM
+										&& (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT)
+										&& pVm->nConstEvalDepth == 0;
+									if( pAttr->nIdx == SXU32_HIGH || bEnumCheck ){
+										/* Unmaterialized slot, or an unchecked enum. Enum case: first access
 										 * materializes ALL the singletons. Plain constant: its
 										 * initializer hasn't run yet (mount-order-dependent
 										 * cross-constant reference) — evaluate on demand. A
@@ -4268,9 +4274,13 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 											sxu32 nSaveRef = pVm->nConstRefCls;
 											pVm->zConstRefCls = nWrittenCls ? zWrittenCls : 0;
 											pVm->nConstRefCls = nWrittenCls;
-											rcEnum = VmClassConstEvalOnDemand(&(*pVm),pClass,pAttr);
+											rcEnum = pAttr->nIdx == SXU32_HIGH
+												? VmClassConstEvalOnDemand(&(*pVm),pClass,pAttr) : SXRET_OK;
 											pVm->zConstRefCls = zSaveRef;
 											pVm->nConstRefCls = nSaveRef;
+											if( rcEnum == SXRET_OK && bEnumCheck ){
+												rcEnum = VmEnumMaterialize(&(*pVm),pClass);
+											}
 										}
 										if( rcEnum != SXRET_OK ){
 											VmBoundaryPark(&(*pVm),rcEnum);

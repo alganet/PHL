@@ -369,7 +369,7 @@ PH7_PRIVATE int vm_builtin_enum_cases(ph7_context *pCtx,int nArg,ph7_value **apA
 		ph7_result_null(pCtx);
 		return SXRET_OK;
 	}
-	rc = VmEnumMaterialize(pVm,pClass);
+	rc = VmEnumMaterializeAll(pVm,pClass);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
@@ -468,11 +468,13 @@ static int VmEnumFromCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bTr
 		ph7_result_null(pCtx);
 		return SXRET_OK;
 	}
-	rc = VmEnumMaterialize(pVm,pClass);
+	/* php checks the argument's type before the cases are made */
+	rc = VmEnumCoerceNeedle(pCtx,pClass,apArg[1],&sNeedle);
 	if( rc != SXRET_OK ){
+		PH7_MemObjRelease(&sNeedle);
 		return rc;
 	}
-	rc = VmEnumCoerceNeedle(pCtx,pClass,apArg[1],&sNeedle);
+	rc = VmEnumMaterialize(pVm,pClass);
 	if( rc != SXRET_OK ){
 		PH7_MemObjRelease(&sNeedle);
 		return rc;

@@ -1814,11 +1814,9 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm)
  */
 PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pCase)
 {
-	ph7_class_attr **apCase;
 	ph7_class_instance *pObj;
 	ph7_value *pSlot;
 	ph7_value sBacking,sPropVal;
-	sxu32 i;
 	if( pCase->nIdx != SXU32_HIGH ){
 		return SXRET_OK;
 	}
@@ -1902,63 +1900,10 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 				return SXRET_OK;
 			}
 		}
-		if( (sBacking.iFlags & pClass->nEnumBacking) == 0 ){
-			/* php: TypeError, checked lazily at first case access */
-			SyBlob sMsg;
-			const char *zGiven = ph7_type_name(&sBacking);
-			PH7_MemObjRelease(&sBacking);
-			SyBlobInit(&sMsg,&pVm->sAllocator);
-			SyBlobFormat(&sMsg,"Enum case type %s does not match enum backing type %s",
-				zGiven,(pClass->nEnumBacking == MEMOBJ_INT) ? "int" : "string");
-			return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
-		}
-		if( pClass->nEnumBacking == MEMOBJ_INT ){
-			/* Normalize a whole-real (PHL flags them MEMOBJ_REAL|MEMOBJ_INT,
-			 * the typed-constant leniency) to a genuine int. */
-			PH7_MemObjToInteger(&sBacking);
-		}else{
-			PH7_MemObjToString(&sBacking);
-		}
-		/* php: two cases sharing one backing value are an Error — compared
-		 * against already-materialized cases only (php registers values as
-		 * each case evaluates). */
-		apCase = (ph7_class_attr **)SySetBasePtr(&pClass->aEnumCases);
-		for( i = 0 ; i < SySetUsed(&pClass->aEnumCases) ; i++ ){
-			ph7_value *pPrev;
-			int bDup = 0;
-			if( apCase[i] == pCase ){
-				continue;
-			}
-			pPrev = VmEnumCaseBackingValue(&(*pVm),apCase[i]);
-			if( pPrev ){
-				if( pClass->nEnumBacking == MEMOBJ_INT ){
-					bDup = (pPrev->x.iVal == sBacking.x.iVal);
-				}else{
-					bDup = SyBlobLength(&pPrev->sBlob) == SyBlobLength(&sBacking.sBlob)
-						&& SyMemcmp(SyBlobData(&pPrev->sBlob),SyBlobData(&sBacking.sBlob),
-							SyBlobLength(&sBacking.sBlob)) == 0;
-				}
-			}
-			if( bDup ){
-				/* php prints the two cases in DECLARATION order regardless of
-				 * which one is being evaluated. */
-				ph7_class_attr *pFirst = apCase[i], *pSecond = pCase;
-				SyBlob sMsg;
-				sxu32 j;
-				for( j = 0 ; j < SySetUsed(&pClass->aEnumCases) ; j++ ){
-					if( apCase[j] == pCase ){ break; }
-				}
-				if( j < i ){
-					pFirst = pCase;
-					pSecond = apCase[i];
-				}
-				PH7_MemObjRelease(&sBacking);
-				SyBlobInit(&sMsg,&pVm->sAllocator);
-				SyBlobFormat(&sMsg,"Duplicate value in enum %z for cases %z and %z",
-					&pClass->sDisp,&pFirst->sName,&pSecond->sName);
-				return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
-			}
-		}
+		/* No check here: php makes a case from whatever its initializer
+		 * produced (cases() hands out an int enum's 'x' case), and only the
+		 * class update (VmEnumMaterialize) refuses a wrong type or a
+		 * duplicate value. */
 	}
 	/* Create the singleton and fill its readonly props */
 	pObj = PH7_NewClassInstance(&(*pVm),pClass);
@@ -1993,11 +1938,10 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 	return SXRET_OK;
 }
 /*
- * Materialize EVERY case singleton of [pClass], in declaration order — the
- * cases()/from()/tryFrom() entry point (php equally evaluates all cases
- * there, so a broken case surfaces its error at the same point).
+ * Make EVERY case singleton of [pClass], in declaration order, unchecked --
+ * php's cases(), which evaluates each case constant and nothing more.
  */
-PH7_PRIVATE sxi32 VmEnumMaterialize(ph7_vm *pVm,ph7_class *pClass)
+PH7_PRIVATE sxi32 VmEnumMaterializeAll(ph7_vm *pVm,ph7_class *pClass)
 {
 	ph7_class_attr **apCase;
 	sxu32 n;
@@ -2011,6 +1955,63 @@ PH7_PRIVATE sxi32 VmEnumMaterialize(ph7_vm *pVm,ph7_class *pClass)
 			return rc;
 		}
 	}
+	return SXRET_OK;
+}
+/*
+ * php's class update of an enum (zend_update_class_constants, then
+ * zend_enum_build_backed_enum_table): make every case, then walk them in
+ * declaration order refusing a value of the wrong type and a value an earlier
+ * case already holds. Reached by a class-constant fetch and by from()/tryFrom().
+ * Only a clean pass latches PH7_CLASS_ENUM_VALID, so a broken enum raises again
+ * at every access, as php's does.
+ */
+PH7_PRIVATE sxi32 VmEnumMaterialize(ph7_vm *pVm,ph7_class *pClass)
+{
+	ph7_class_attr **apCase;
+	sxu32 n,i;
+	sxi32 rc;
+	if( (pClass->iFlags & (PH7_CLASS_ENUM|PH7_CLASS_ENUM_VALID)) != PH7_CLASS_ENUM ){
+		return SXRET_OK;
+	}
+	rc = VmEnumMaterializeAll(&(*pVm),pClass);
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	apCase = (ph7_class_attr **)SySetBasePtr(&pClass->aEnumCases);
+	for( n = 0 ; pClass->nEnumBacking != 0 && n < SySetUsed(&pClass->aEnumCases) ; n++ ){
+		ph7_value *pVal = VmEnumCaseBackingValue(&(*pVm),apCase[n]);
+		SyBlob sMsg;
+		if( pVal == 0 ){
+			/* (a cycle below left this case unmade: its owner raises) */
+			return SXRET_OK;
+		}
+		if( (pClass->nEnumBacking == MEMOBJ_INT)
+			? (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL)) != MEMOBJ_INT
+			: (pVal->iFlags & MEMOBJ_STRING) == 0 ){
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"Enum case type %s does not match enum backing type %s",
+				ph7_type_name(pVal),(pClass->nEnumBacking == MEMOBJ_INT) ? "int" : "string");
+			return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
+		}
+		for( i = 0 ; i < n ; i++ ){
+			ph7_value *pPrev = VmEnumCaseBackingValue(&(*pVm),apCase[i]);
+			int bDup;
+			if( pClass->nEnumBacking == MEMOBJ_INT ){
+				bDup = pPrev->x.iVal == pVal->x.iVal;
+			}else{
+				bDup = SyBlobLength(&pPrev->sBlob) == SyBlobLength(&pVal->sBlob)
+					&& SyMemcmp(SyBlobData(&pPrev->sBlob),SyBlobData(&pVal->sBlob),
+						SyBlobLength(&pVal->sBlob)) == 0;
+			}
+			if( bDup ){
+				SyBlobInit(&sMsg,&pVm->sAllocator);
+				SyBlobFormat(&sMsg,"Duplicate value in enum %z for cases %z and %z",
+					&pClass->sDisp,&apCase[i]->sName,&apCase[n]->sName);
+				return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+			}
+		}
+	}
+	pClass->iFlags |= PH7_CLASS_ENUM_VALID;
 	return SXRET_OK;
 }
 /*
