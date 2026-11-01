@@ -6567,8 +6567,15 @@ case PH7_OP_POP_EXCEPTION: {
 		if( rc == PH7_EXCEPTION ){
 			/* An outer finally threw: the return is discarded, and dropped, as at a
 			 * `return` statement's own drain (OP_DONE above). */
+			sxi32 iRpF;
 			if( pBodyFrame->bHasRet && pBodyFrame->nRetGen == nParkedGen ){
 				VmClearFramePending(pBodyFrame);
+			}
+			if( VmRecordedResume(pVm,&iRpF,sState.pEntryFrame,aInstr) ){
+				/* ...and a catch of THIS body already took it in place: the body
+				 * goes on after that catch */
+				pc = iRpF;
+				break;
 			}
 			goto Exception;
 		}
