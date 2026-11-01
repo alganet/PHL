@@ -4851,9 +4851,33 @@ PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis
 			bLeft = 1;
 		}
 	}
-	if( !bLeft ){
+	if( !bLeft && bKeepValue != 2 ){
 		PH7_ClassInstanceLazyForget(pVm,pThis);
 	}
+}
+/*
+ * The end of a raw write that PH7_ClassInstanceLazySkip(..., 2) opened: a write
+ * that threw left the slot as unset as it was, so it waits again (php marks it
+ * lazy once more); otherwise the object is realized when nothing else waits.
+ */
+PH7_PRIVATE void PH7_ClassInstanceLazySkipDone(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bFailed)
+{
+	VmLazyRec *pRec = LazyRecOf(pVm,pThis);
+	VmLazySlot *aSlot;
+	sxu32 n;
+	if( pRec == 0 || (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) == 0 ){
+		return;
+	}
+	aSlot = (VmLazySlot *)SySetBasePtr(&pRec->aSlots);
+	for( n = 0 ; n < SySetUsed(&pRec->aSlots) ; ++n ){
+		if( aSlot[n].pSlot == pSlot && bFailed ){
+			LazyMarkSlot(pSlot);
+		}
+		if( aSlot[n].pSlot->iState & VM_CLASS_ATTR_LAZY ){
+			return;
+		}
+	}
+	PH7_ClassInstanceLazyForget(pVm,pThis);
 }
 /*
  * The doors that touch a ghost without naming a property -- foreach, clone,

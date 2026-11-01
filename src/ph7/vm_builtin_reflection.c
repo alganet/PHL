@@ -10563,30 +10563,40 @@ static int vm_builtin_ReflectionProperty_isLazy(ph7_context *pCtx, int nArg, ph7
 static int vm_builtin_ReflectionProperty_setRawValueLazy(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_class_instance *pObj;
+	int bWasLazy = 0;
 	sxi32 rc;
 	VmClassAttr *pSlot = ReflectLazySlot(pCtx, nArg, apArg, "setRawValueWithoutLazyInitialization", &pObj, &rc);
 	if( rc != PH7_OK ){
 		return rc;
 	}
 	if( pSlot ){
-		/* the slot stops waiting, keeping the state the write is about to settle */
-		PH7_ClassInstanceLazySkip(pCtx->pVm, pObj, pSlot, 1);
+		/* the slot stops waiting, keeping the state the write is about to settle;
+		 * the object is realized only once the write has (php's order) */
+		bWasLazy = (pSlot->iState & VM_CLASS_ATTR_LAZY) != 0;
+		pObj->iRef++;
+		PH7_ClassInstanceLazySkip(pCtx->pVm, pObj, pSlot, 2);
 	}
 	if( pObj && nArg > 0 && (apArg[0]->iFlags & MEMOBJ_OBJ) && apArg[0]->x.pOther != (void *)pObj ){
 		/* an initialized proxy: the write lands on its real instance */
 		ph7_value sReal, *apReal[2];
-		sxi32 rcSet;
 		PH7_MemObjInit(pCtx->pVm, &sReal);
 		sReal.x.pOther = pObj;
 		MemObjSetType(&sReal, MEMOBJ_OBJ);
 		pObj->iRef++;
 		apReal[0] = &sReal;
 		apReal[1] = nArg > 1 ? apArg[1] : 0;
-		rcSet = ReflectPropSet(pCtx, nArg, apReal, REFLECT_WRITE_LAZY);
+		rc = ReflectPropSet(pCtx, nArg, apReal, REFLECT_WRITE_LAZY);
 		PH7_MemObjRelease(&sReal);
-		return rcSet;
+	}else{
+		rc = ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_LAZY);
 	}
-	return ReflectPropSet(pCtx, nArg, apArg, REFLECT_WRITE_LAZY);
+	if( pSlot ){
+		/* (only a slot that WAS waiting waits again: one skipped or written before
+		 * keeps what it has) */
+		PH7_ClassInstanceLazySkipDone(pCtx->pVm, pObj, pSlot, rc != PH7_OK && bWasLazy);
+		PH7_ClassInstanceUnref(pObj);
+	}
+	return rc;
 }
 static int vm_builtin_ReflectionProperty_isInitialized(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
