@@ -708,6 +708,8 @@ Install:
  * Refer to the implementation of the include(),include_once() language
  * constructs for more information.
  */
+/* The reason an include failed when a read filter refused its opened file */
+static const char zIncludeReadRefused[] = "read filter refused";
 static sxi32 VmExecIncludedFile(
 	 ph7_context *pCtx,   /* Call Context */
 	 SyString *pPath,     /* Script path or URL*/
@@ -850,6 +852,7 @@ static sxi32 VmExecIncludedFile(
 		PH7_VmResourceUnopened(pVm,pHandle);
 		rc = SXERR_EXISTS;
 	}else{
+		sxu32 nRefusals = pVm->nReadFilterRefusals;
 		/* Read the whole file contents */
 		rc = PH7_StreamReadForInclude(pHandle,pStream,&sContents);
 		if( bIncTopHid ){
@@ -868,7 +871,10 @@ static sxi32 VmExecIncludedFile(
 			 * errno. `include '/etc'` says "No such file or directory" there
 			 * and "Is a directory" here. */
 			if( pzWhy ){
-				*pzWhy = PH7_VfsOpenStrerror(ENOENT);
+				/* ...but a read FILTER that refused failed a file php had opened:
+				 * there is no open to report, only the include */
+				*pzWhy = pVm->nReadFilterRefusals != nRefusals ? zIncludeReadRefused
+					: PH7_VfsOpenStrerror(ENOENT);
 			}
 		}
 		if( rc == SXRET_OK ){
@@ -1203,7 +1209,9 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	 * carries the path inside the parentheses. */
 	sxi32 nBrcBefore = pVm->nBoundaryRc;
 	const void *pResBefore = (const void *)pVm->pResumeFrame;
-	if( pFile->zString == pVm->zBasedirTail && SyBlobLength(&pVm->sBasedirName) > 0 ){
+	if( zWhy == zIncludeReadRefused ){
+		/* the file opened, and its filter said why reading it failed */
+	}else if( pFile->zString == pVm->zBasedirTail && SyBlobLength(&pVm->sBasedirName) > 0 ){
 		/* open_basedir refused what the include_path walk RESOLVED it to */
 		PH7_VmThrowWarningFmt(pVm,"%s(%s): Failed to open stream: %s",
 			ph7_function_name(pCtx),(const char *)SyBlobData(&pVm->sBasedirName),

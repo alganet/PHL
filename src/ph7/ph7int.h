@@ -4651,6 +4651,8 @@ struct ph7_vm
 	                            * ph7_vm_reset(), so the VM cannot run the script again */
 	int bAutoFileLoad;          /* the next include is an auto_prepend_file/auto_append_file:
 	                            * php shows no trace frame for it (consumed on use) */
+	sxu32 nReadFilterRefusals;  /* read filters that refused so far: an include whose read
+	                            * one refused opened its file, and says only that it failed */
 	int bMainPhpOnly;           /* the main program was compiled PH7_PHP_ONLY (`phl -r`): php
 	                            * runs no auto_prepend_file / auto_append_file around it */
 	int bSyntaxCheck;           /* TRUE for a `phl -l` compile (PH7_SYNTAX_CHECK): the unit is only

@@ -1055,6 +1055,7 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 			 * reader's, so the failure waits behind it. */
 			pDev->bFiltDone = 1;
 			pDev->bFiltErr = 1;
+			pChain->pVm->nReadFilterRefusals++;
 			break;
 		}
 	}
