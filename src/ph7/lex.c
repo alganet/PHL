@@ -127,6 +127,20 @@ static int LexAfterNamePrefix(SyStream *pStream)
 }
 /* Whether the previous token is `->` or `?->`: php's scanner then looks for a
  * property name, and a `#` there opens a line comment, `#[` included. */
+/* Is the `clone` just read followed by `( ... )` -- php 8.5's first-class callable
+ * syntax for the clone() function -- blanks allowed between the tokens? */
+static int LexCloneIsCallable(SyStream *pStream)
+{
+	const unsigned char *z = pStream->zText, *zEnd = pStream->zEnd;
+	while( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r') ){ z++; }
+	if( z >= zEnd || z[0] != '(' ){ return 0; }
+	z++;
+	while( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r') ){ z++; }
+	if( zEnd - z < 3 || z[0] != '.' || z[1] != '.' || z[2] != '.' ){ return 0; }
+	z += 3;
+	while( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r') ){ z++; }
+	return z < zEnd && z[0] == ')';
+}
 static int LexAfterMemberArrow(SyStream *pStream)
 {
 	SyToken *pPrev = pStream->pSet ? (SyToken *)SySetPeek(pStream->pSet) : 0;
@@ -192,6 +206,11 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 		/* Record token length */
 		pStr->nByte = (sxu32)((const char *)pStream->zText-pStr->zString);
 		nKeyword = KeywordCodeCI(pStr->zString,(int)pStr->nByte);
+		if( nKeyword == PH7_TKWRD_CLONE && LexCloneIsCallable(pStream) ){
+			/* php 8.5's `clone(...)`: the first-class callable of the clone()
+			 * function, a NAME here and not the operator */
+			nKeyword = PH7_TK_ID;
+		}
 		if( nKeyword != PH7_TK_ID ){
 			if( nKeyword &
 				(PH7_TKWRD_NEW|PH7_TKWRD_CLONE|PH7_TKWRD_AND|PH7_TKWRD_XOR|PH7_TKWRD_OR|PH7_TKWRD_INSTANCEOF) ){
