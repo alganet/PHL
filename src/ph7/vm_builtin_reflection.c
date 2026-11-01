@@ -2717,8 +2717,22 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		ph7_value sFlags;
 		PH7_MemObjInit(pVm, &sFlags);
 		PH7_HashmapExtractNodeValue(((ph7_hashmap *)pDeclArgs->x.pOther)->pFirst, &sFlags, FALSE);
+		if( (sFlags.iFlags & MEMOBJ_INT) == 0 ){
+			/* php's own screen on the mask (zend_attribute_attribute_get_flags): no
+			 * coercion, whatever the file's mode */
+			char zGiven[64];
+			sxi32 rcF = PH7_VmThrowException(pCtx, "Error",
+				"Attribute::__construct(): Argument #1 ($flags) must be of type int, %s given",
+				VmValueGivenName(&sFlags, zGiven, sizeof(zGiven)));
+			PH7_MemObjRelease(&sFlags);
+			return rcF;
+		}
 		iFlags = ph7_value_to_int64(&sFlags);
 		PH7_MemObjRelease(&sFlags);
+		if( (sxu32)iFlags & ~(sxu32)255 ){
+			/* a bit past Attribute::TARGET_ALL | Attribute::IS_REPEATABLE */
+			return PH7_VmThrowException(pCtx, "Error", "Invalid attribute flags specified");
+		}
 	}
 	iTarget = (int)PH7_NativeAttrInt(pThis, RA_TARGET);
 	/* php's INTERNAL attributes carry a validator beside their mask, and the
