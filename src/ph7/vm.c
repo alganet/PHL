@@ -11852,6 +11852,18 @@ static ph7_class * VmFilterLoadableClass(ph7_class *pClass,sxi32 iLoadable)
  * Returns a pointer to the class on success, NULL on failure.
  * Uses hAutoloadActive to prevent infinite recursion.
  */
+/* How many activations deep the VM is, exception bookkeeping frames not counted. */
+static sxu32 VmAutoloadDepth(ph7_vm *pVm)
+{
+	VmFrame *pFrame;
+	sxu32 nDepth = 0;
+	for( pFrame = pVm->pFrame ; pFrame ; pFrame = pFrame->pParent ){
+		if( (pFrame->iFlags & (VM_FRAME_EXCEPTION|VM_FRAME_CATCH)) == 0 ){
+			nDepth++;
+		}
+	}
+	return nDepth;
+}
 static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,sxi32 iLoadable)
 {
 	VmAutoloadCB *pEntry;
@@ -11886,17 +11898,27 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 			zK[n] = (char)(zK[n] + ('a' - 'A'));
 		}
 	}
-	if( SyHashGet(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte) != 0 ){
-		SyBlobRelease(&sKey);
-		return 0; /* Already in progress, prevent infinite recursion */
+	{
+		SyHashEntry *pActive = SyHashGet(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte);
+		if( pActive != 0 ){
+			/* Already in progress -- while the loader's activation is still on the frame
+			 * chain. A loader that THREW is not: the catch that took its exception runs
+			 * at the throw site here, with the guard still registered, and php (whose
+			 * stack is unwound by then) asks the loaders again. */
+			if( VmAutoloadDepth(pVm) > (sxu32)SX_PTR_TO_INT(pActive->pUserData) ){
+				SyBlobRelease(&sKey);
+				return 0;
+			}
+			SyHashDeleteEntry2(pActive);
+		}
 	}
 	if( pVm->nCbScreen > 0 && pVm->nCbMiss == nByte
 	 && SyMemcmp(pVm->zCbMiss,SyBlobData(&sKey),nByte) == 0 ){
 		SyBlobRelease(&sKey);
 		return 0; /* (the screen already asked, and nothing loaded it) */
 	}
-	/* Mark this class as being autoloaded */
-	SyHashInsert(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,0);
+	/* Mark this class as being autoloaded, at the frame depth the loaders are called from */
+	SyHashInsert(&pVm->hAutoloadActive,SyBlobData(&sKey),nByte,SX_INT_TO_PTR(VmAutoloadDepth(pVm)));
 	/* Prepare the class name argument */
 	PH7_MemObjInit(pVm,&sArg);
 	PH7_MemObjInit(pVm,&sResult);
