@@ -1849,6 +1849,7 @@ static const char * VmFccMemberError(ph7_vm *pVm,ph7_class *pClass,
 		return zBuf;
 	}
 	if( pMethod->iProtection != PH7_CLASS_PROT_PUBLIC
+	 && !(!bStaticForm && PH7_VmScopeOwnsPrivateMethod(&(*pVm),pClass,pMethod))
 	 && !PH7_VmClassMemberAccess(&(*pVm),PH7_VmMethodScopeName(&(*pVm),pClass,pMethod),
 			&sDecl,pMethod->iProtection,FALSE) ){
 		/* Inaccessible: the catch-all answers for it, on the same receiver a call would use. */
@@ -8656,6 +8657,12 @@ CalleeByName:
 						 * $this->pr(); }` was a fatal php runs. Identity for every non-trait
 						 * method. */
 						pOwnerClass = PH7_VmMethodScopeName(&(*pVm),pSelf,pMeth);
+						if( pThis && PH7_VmScopeOwnsPrivateMethod(&(*pVm),pSelf,pMeth) ){
+							/* the caller's OWN private method, composed into its class and
+							 * the receiver's alike (a trait both use): php reaches it, and
+							 * its `__CLASS__` names the caller's class */
+							pMemberFoundIn = PH7_VmCallerScope(&(*pVm));
+						}else
 						if( !PH7_VmClassMemberAccess(&(*pVm),pOwnerClass,&pVmFunc->sName,pMeth->iProtection,FALSE) ){
 							/* php throws a CATCHABLE Error here. The old code merely PRINTED an
 							 * uncaught-exception report and aborted, so `try { $o->priv(); }

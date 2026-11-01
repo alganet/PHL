@@ -1401,8 +1401,13 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * class (not a trait user itself) and granted to an unrelated class
 					 * that happened to use the same trait. */
 					ph7_class *pOwner = 0;
+					ph7_class *pPrivScope = 0; /* the caller's class, when its OWN private answered */
 					if( !bFwdCall ){
+						ph7_class_method *pFound = pMeth;
 						pMeth = PH7_VmParentPrivateMethod(&(*pVm),pClass,pMeth,sName.zString,sName.nByte);
+						if( pMeth != pFound ){
+							pPrivScope = PH7_VmCallerScope(&(*pVm));
+						}
 					}
 					if( !bFwdCall && pMeth->iProtection != PH7_CLASS_PROT_PUBLIC
 					 && !PH7_VmClassMemberAccess(&(*pVm),
@@ -1420,9 +1425,16 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							if( pCallerFunc && (pCallerFunc->iFlags & VM_FUNC_CLASS_METHOD) && pCallerFunc->pUserData ){
 								ph7_class *pScope = (ph7_class *)pCallerFunc->pUserData;
 								ph7_class_method *pOwn = PH7_ClassExtractMethod(pScope,sName.zString,sName.nByte);
+								/* (a trait's private method is the composing class's own:
+								 * `use T` in both the scope and the instance's class
+								 * shares one method entry) */
 								if( pOwn && pOwn->iProtection == PH7_CLASS_PROT_PRIVATE
-								 && (ph7_class *)pOwn->sFunc.pUserData == pScope ){
+								 && PH7_VmMethodScopeName(&(*pVm),pScope,pOwn) == pScope
+								 /* (only on an instance of the scope: php's
+								  * zend_get_parent_private_method) */
+								 && PH7_VmInstanceOf(pClass,pScope) ){
 									pMeth = pOwn;
+									pPrivScope = pScope;
 									bRebound = 1;
 								}
 							}
@@ -1489,7 +1501,10 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						SyBlobAppend(&pTos->sBlob,SyStringData(&pMeth->sVmName),SyStringLength(&pMeth->sVmName));
 						MemObjSetType(pTos,MEMOBJ_STRING);
 						pTos->iFlags |= MEMOBJ_AUX_MEMBERCALL;
-						pTos->x.pOther = 0;   /* (reached through the receiver: see the static twin) */
+						/* (reached through the receiver: see the static twin) -- unless the
+						 * caller's own private method answered, whose trait composition is
+						 * the CALLER's class: `__CLASS__` there names it, not the receiver's */
+						pTos->x.pOther = pPrivScope;
 					}
 				}
 				pTos->nIdx = SXU32_HIGH;

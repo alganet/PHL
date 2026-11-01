@@ -901,6 +901,26 @@ static int VmStaticFormFallback(ph7_vm *pVm,ph7_class *pClass,int bStaticForm)
  * (`[$b,'A::m']`, PH7_VmQualifiedCallableMethod): the object is there to run a non-static
  * method on, but a missing name takes the class-name catch-all, as php's static lookup does.
  */
+/*
+ * php's zend_get_parent_private_method, asked of an OBJECT callable after the plain
+ * lookup was refused: code in class S calling a private m() on an instance of a
+ * subclass reaches S's OWN private m(). PH7_VmParentPrivateMethod already swaps in a
+ * private m() S declares; this is the case it cannot see -- a trait both S and the
+ * subclass use composes ONE method entry into each, so the lookup through the
+ * subclass found the very method S owns, and judged it by the subclass.
+ */
+PH7_PRIVATE int PH7_VmScopeOwnsPrivateMethod(ph7_vm *pVm,ph7_class *pClass,ph7_class_method *pMethod)
+{
+	ph7_class *pScope;
+	if( pMethod->iProtection != PH7_CLASS_PROT_PRIVATE ){
+		return FALSE;
+	}
+	pScope = PH7_VmCallerScope(&(*pVm));
+	return pScope && pScope != pClass && PH7_VmInstanceOf(pClass,pScope)
+		&& PH7_ClassExtractMethod(pScope,SyStringData(&pMethod->sFunc.sName),
+			SyStringLength(&pMethod->sFunc.sName)) == pMethod
+		&& PH7_VmMethodScopeName(&(*pVm),pScope,pMethod) == pScope;
+}
 static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,sxu32 nMethod,int bStaticForm)
 {
 	/* The catch-all that answers for a name this class cannot reach directly */
@@ -922,8 +942,13 @@ static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,
 	if( pMethod->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
 		return FALSE;
 	}
+	if( bStaticForm == 0 ){
+		/* `[$this, 'm']` from S reaches S's own private m() */
+		pMethod = PH7_VmParentPrivateMethod(&(*pVm),pClass,pMethod,zMethod,nMethod);
+	}
 	SyStringInitFromBuf(&sName,SyStringData(&pMethod->sFunc.sName),SyStringLength(&pMethod->sFunc.sName));
 	if( pMethod->iProtection != PH7_CLASS_PROT_PUBLIC
+		&& !(bStaticForm == 0 && PH7_VmScopeOwnsPrivateMethod(&(*pVm),pClass,pMethod))
 		&& !PH7_VmClassMemberAccess(&(*pVm),
 			/* The OWNING class decides, not the instance's: a child method may not reach a
 			 * base PRIVATE it merely inherited. Same argument the dispatch path in
@@ -974,6 +999,9 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 	 * inherited from C1 reads `cannot access private method D1::pv2()`. The method name is
 	 * the identity the class REGISTERED, so a trait alias reports the alias (`Dv::pHi`),
 	 * not the struct's `hi`. */
+	if( bStaticForm == 0 ){
+		pMethod = PH7_VmParentPrivateMethod(&(*pVm),pClass,pMethod,zMethod,nMethod);
+	}
 	pOwner = PH7_VmMethodScopeName(&(*pVm),pClass,pMethod);
 	PH7_ClassMethodRegisteredName(pClass,zMethod,nMethod,&sDecl);
 	if( pMethod->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
@@ -990,6 +1018,7 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 		return zBuf;
 	}
 	if( pMethod->iProtection != PH7_CLASS_PROT_PUBLIC
+	 && !(bStaticForm == 0 && PH7_VmScopeOwnsPrivateMethod(&(*pVm),pClass,pMethod))
 	 && !PH7_VmClassMemberAccess(&(*pVm),pOwner,&sDecl,pMethod->iProtection,FALSE) ){
 		if( PH7_ClassExtractMethod(pClass,bStaticForm == 1 ? "__callStatic" : "__call",
 				bStaticForm == 1 ? sizeof("__callStatic")-1 : sizeof("__call")-1)
@@ -3068,7 +3097,7 @@ PH7_PRIVATE sxi32 PH7_VmCufDropByRefArgs(ph7_context *pCtx,ph7_value *pCallable,
 PH7_PRIVATE int PH7_VmCallableMethodAccessible(ph7_vm *pVm,ph7_class *pClass,ph7_class_method *pMethod)
 {
 	SyString sName;
-	if( pMethod->iProtection == PH7_CLASS_PROT_PUBLIC ){
+	if( pMethod->iProtection == PH7_CLASS_PROT_PUBLIC || PH7_VmScopeOwnsPrivateMethod(&(*pVm),pClass,pMethod) ){
 		return TRUE;
 	}
 	SyStringInitFromBuf(&sName,SyStringData(&pMethod->sFunc.sName),
