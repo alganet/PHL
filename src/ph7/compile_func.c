@@ -1472,7 +1472,7 @@ static int GenStateIsReservedTypeWord(const SyString *pName)
 {
 	static const char *azWords[] = {
 		"false","true","mixed","iterable","callable","null","void","never",
-		"bool","boolean","int","integer","float","double","string","array",
+		"bool","int","float","string","array",
 		"object","self","static","parent"
 	};
 	sxu32 i;
@@ -1578,6 +1578,7 @@ static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 	int bQualified;
 	int bMulti = 0;         /* the written name had more than one segment */
 	int bFQ = 0;            /* written absolute or `namespace\`-relative */
+	int bConfusable;        /* `integer`/`boolean`: lexed as a keyword, a class name to php */
 	sxi32 rcScreen;
 	SyStringInitFromBuf(&sLastSeg, 0, 0);
 	SyZero(pOut, sizeof(*pOut));
@@ -1651,7 +1652,12 @@ static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 	bQualified = ( pIn + 1 < pGen->pEnd && (pIn[1].nType & PH7_TK_NSSEP)
 		&& GenStateTokensGlued(pIn,&pIn[1]) );
 	sLastSeg = pIn->sData;
-	if( (pIn->nType & PH7_TK_KEYWORD) && !bQualified ){
+	/* PHL's lexer reads `integer` and `boolean` as the int/bool keywords (they are
+	 * cast spellings), but php has no such TYPES: as a type they are class names */
+	bConfusable = (pIn->nType & PH7_TK_KEYWORD) && pIn->sData.nByte == 7
+		&& (SyStrnicmp(pIn->sData.zString,"integer",7) == 0
+		 || SyStrnicmp(pIn->sData.zString,"boolean",7) == 0);
+	if( (pIn->nType & PH7_TK_KEYWORD) && !bQualified && !bConfusable ){
 		sxu32 nKey = (sxu32)(SX_PTR_TO_INT(pIn->pUserData));
 		if( nKey & PH7_TKWRD_ARRAY ){
 			pOut->nType = MEMOBJ_HASHMAP; pOut->zCanon = "array"; pOut->nCanon = 5;
@@ -1731,8 +1737,44 @@ static sxi32 GenStateParseOneTypeAtom(ph7_gen_state *pGen, PhlTypeAtom *pOut)
 			if( !bAbsolute
 			 && !(pLast == pFirst && GenStateIsReservedTypeWord(&pOut->sClass)) ){
 				SyBlob sFqn;
+				SyString sWritten = pOut->sClass;
 				SyBlobInit(&sFqn,&pGen->pVm->sAllocator);
 				GenStateResolveName(pGen,&pOut->sClass,&sFqn);
+				if( pLast == pFirst ){
+					/* php's zend_is_confusable_type: an unqualified, unimported name that
+					 * reads like a scalar type warns that it is a CLASS name */
+					static const struct { const char *zName; const char *zMeant; } aConf[] = {
+						{ "boolean", "bool" }, { "integer", "int" }, { "double", "float" },
+						{ "resource", 0 }
+					};
+					sxu32 c;
+					for( c = 0 ; c < SX_ARRAYSIZE(aConf) ; c++ ){
+						sxu32 nConf = (sxu32)SyStrlen(aConf[c].zName);
+						/* (case-SENSITIVE, as php's: `Integer` is likely meant as a class) */
+						if( sWritten.nByte == nConf && SyMemcmp(sWritten.zString,aConf[c].zName,nConf) == 0
+						 && SyHashGet(&pGen->hUseImports,(const void *)sWritten.zString,sWritten.nByte) == 0 ){
+							const char *zExtra = SyBlobLength(&pGen->sNamespace) > 0
+								? " or import the class with \"use\"" : "";
+							sxi32 rcW;
+							if( aConf[c].zMeant ){
+								rcW = PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
+									"\"%z\" will be interpreted as a class name. Did you mean \"%s\"? "
+									"Write \"\\%.*s\"%s to suppress this warning",&sWritten,aConf[c].zMeant,
+									(int)SyBlobLength(&sFqn),(const char *)SyBlobData(&sFqn),zExtra);
+							}else{
+								rcW = PH7_GenCompileError(&(*pGen),128 /* E_COMPILE_WARNING */,nLine,
+									"\"%z\" is not a supported builtin type and will be interpreted as a "
+									"class name. Write \"\\%.*s\"%s to suppress this warning",&sWritten,
+									(int)SyBlobLength(&sFqn),(const char *)SyBlobData(&sFqn),zExtra);
+							}
+							if( rcW == SXERR_ABORT ){
+								SyBlobRelease(&sFqn);
+								return SXERR_ABORT;
+							}
+							break;
+						}
+					}
+				}
 				if( SyBlobLength(&sFqn) != pOut->sClass.nByte
 				 || SyMemcmp(SyBlobData(&sFqn),(const void *)pOut->sClass.zString,pOut->sClass.nByte) != 0 ){
 					char *zDup = SyMemBackendStrDup(&pGen->pVm->sAllocator,

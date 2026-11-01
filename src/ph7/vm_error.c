@@ -3754,7 +3754,15 @@ PH7_PRIVATE const char *VmScalarTypeName(sxu32 nType, SyString *pDeclared, char 
 PH7_PRIVATE const char *VmClassHintTypeName(const SyString *pAsWritten,ph7_class *pResolved,
 	int bNullable,char *zBuf,sxu32 nBuf)
 {
-	const SyString *pName = pResolved ? &pResolved->sName : pAsWritten;
+	/* php prints a class type AS WRITTEN (namespace-resolved, written case:
+	 * `integer $x` with a class Integer declared reads "of type integer", an alias
+	 * reads the alias); only the three scope words are replaced by their class */
+	int bScopeWord = pAsWritten && pAsWritten->zString
+		&& ((pAsWritten->nByte == 4 && SyStrnicmp(pAsWritten->zString,"self",4) == 0)
+		 || (pAsWritten->nByte == 6 && (SyStrnicmp(pAsWritten->zString,"parent",6) == 0
+		                             || SyStrnicmp(pAsWritten->zString,"static",6) == 0)));
+	const SyString *pName = (pResolved && (bScopeWord || pAsWritten == 0 || pAsWritten->nByte == 0))
+		? &pResolved->sName : pAsWritten;
 	sxu32 nCopy;
 	sxu32 nAt = 0;
 	if( nBuf == 0 ){
