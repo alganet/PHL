@@ -4173,6 +4173,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						PH7_MemObjRelease(pTos);
 						pTos->nIdx = SXU32_HIGH;
 						if( pInstr->iP2 == PH7_MEMBER_REF_TARGET ){
+							sxi32 rcStRefInd = SXRET_OK;
 							/* `self::$s =& $x` / `C::$s =& $x`: stash the static property slot
 							 * for the following member-marked OP_STORE_REF (class-level, shared
 							 * across instances — matches php). Skip the read machinery below. */
@@ -4204,6 +4205,16 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								}
 							}
 							if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_STATIC)
+							 && PH7_VmClassAttrAccess(&(*pVm),pClass,pAttr,FALSE)
+							 && (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+							 && (rcStRefInd = PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pAttr)) != SXRET_OK ){
+								/* (a static, too, becomes a reference only from a scope its
+								 * set-visibility admits: the instance rule) */
+								VmBoundaryPark(&(*pVm),rcStRefInd);
+								pVm->pRefTargetStaticAttr = 0;
+								pVm->pRefTargetAttr = 0;
+								pVm->pRefTargetThis = 0;
+							}else if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_STATIC)
 							 && PH7_VmClassAttrAccess(&(*pVm),pClass,pAttr,FALSE) ){
 								pVm->pRefTargetStaticAttr = pAttr;
 								pVm->pRefTargetAttr = 0;
@@ -4264,6 +4275,27 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								}
 								/* Check if the access to the attribute is allowed */
 								if( PH7_VmClassAttrAccess(&(*pVm),pClass,pAttr,FALSE) ){
+									if( (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == PH7_CLASS_ATTR_STATIC
+									 && (pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET))
+									 && (VmMemberFetchForWrite(pInstr) || VmMemberNextIsRmw(pInstr + 1))
+									 && !(pInstr->iP2 == PH7_MEMBER_READ && pInstr->bRefSrc >= 4
+									      && pAttr->nIdx != SXU32_HIGH
+									      && (((ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pAttr->nIdx))->iFlags & MEMOBJ_OBJ)) ){
+										/* php's write fetch of a static (`C::$p++`, `C::$p .= x`,
+										 * `C::$a[] = v`, `$r = &C::$p`) is refused by its
+										 * set-visibility as an INDIRECT modification, before
+										 * anything is read; a plain store keeps its own sentence.
+										 * An OBJECT it holds is a handle, and writing one of ITS
+										 * properties (`C::$o->p = v`) modifies nothing here. */
+										sxi32 rcInd = PH7_VmCheckIndirectModifyAttr(&(*pVm),pClass,pAttr);
+										if( rcInd != SXRET_OK ){
+											VmBoundaryPark(&(*pVm),rcInd);
+											if( pThis ){
+												PH7_ClassInstanceUnref(pThis);
+											}
+											VM_EXIT_BREAK;
+										}
+									}
 									/* PHP 7.4+: uninitialized typed static read.
 									 * Same LHS-of-store peek as the instance path. */
 									if( (pAttr->iFlags & PH7_CLASS_ATTR_TYPED) != 0
