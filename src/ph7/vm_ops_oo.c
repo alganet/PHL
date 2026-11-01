@@ -1248,6 +1248,35 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					PH7_ClassInstanceUnref(pProxy);
 					pThis = pReal;
 					pClass = pReal->pClass;
+					if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+						/* the real instance was itself made lazy again (reset behind
+						 * its proxy): the access initializes it in turn, and goes on
+						 * to whatever that gave */
+						sxi32 rcLz;
+						pThis->iRef++;
+						rcLz = PH7_ClassInstanceLazyInit(&(*pVm),pThis,1);
+						PH7_ClassInstanceUnref(pThis);
+						if( rcLz == SXERR_INVALID ){
+							rcLz = PH7_ClassInstanceLazyThrow(&(*pVm),0);
+						}
+						if( rcLz == PH7_ABORT ){ VM_EXIT_ABORT; }
+						if( rcLz == PH7_EXCEPTION ){
+							VmPopOperand(&pTos,1);
+							PH7_MemObjRelease(pTos);
+							MemObjSetType(pTos,MEMOBJ_NULL);
+							pTos->nIdx = SXU32_HIGH;
+							rc = rcLz;
+							PH7_THROW_ROUTE_MIDEXPR(rc)
+						}
+						pReal = PH7_ClassInstanceLazyTarget(&(*pVm),pThis);
+						if( pReal && pReal != pThis ){
+							pReal->iRef++;
+							pNos->x.pOther = pReal;
+							PH7_ClassInstanceUnref(pThis);
+							pThis = pReal;
+							pClass = pReal->pClass;
+						}
+					}
 				}
 			}
 			if( pInstr->iP2 == PH7_MEMBER_METHOD ){
