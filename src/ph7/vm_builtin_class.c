@@ -1859,9 +1859,17 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 					PH7_VmMaterializeClassConst(pCtx->pVm,pClass,pAttr);
 					pValue = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pAttr->nIdx);
 				}else if( SySetUsed(&pAttr->aByteCode) > 0 ){
+					ph7_class *pSaveCtx = pCtx->pVm->pConstEvalClass;
+					void *pSaveFrame = pCtx->pVm->pConstEvalFrame;
 					PH7_MemObjRelease(&sValue);
-					/* Compute default value (any complex expression) associated with this attribute */
+					/* Compute default value (any complex expression) associated with this
+					 * attribute, as `new` does: self:: and parent:: in it name the class
+					 * that declared the property, whatever scope asks */
+					pCtx->pVm->pConstEvalClass = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+					pCtx->pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pCtx->pVm->pFrame);
 					VmLocalExec(pCtx->pVm,&pAttr->aByteCode,&sValue,FALSE);
+					pCtx->pVm->pConstEvalClass = pSaveCtx;
+					pCtx->pVm->pConstEvalFrame = pSaveFrame;
 					PH7_VmResolvedDefault(pCtx->pVm,pClass,pAttr,&sValue);
 					pValue = &sValue;
 				}
