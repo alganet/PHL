@@ -1488,6 +1488,17 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		pVmAttr = bIncomplete ? VmUnserializePropAttrRaw(ud,pThis,zKey,(sxu32)nKey)
 		                      : VmUnserializeTargetAttr(ud,pThis,zKey,nKey);
 		if( pVmAttr == 0 || pVmAttr->nIdx == SXU32_HIGH ){ goto fail; }
+		if( !bIncomplete && pVmAttr->pAttr
+		 && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) ){
+			/* a virtual property has no store for a payload to fill: php says so,
+			 * and the payload then fails where its value starts */
+			ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,
+				"Cannot unserialize value for virtual property %z::$%z",
+				&PH7_VmMemberOwnerClass(pVmAttr->pAttr->pDeclClass,pThis->pClass)->sDisp,
+				&pVmAttr->pAttr->sName);
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			goto fail;
+		}
 		if( VmUnPeekBackRef(ud) ){
 			/* Two properties that shared one reference when the payload was
 			 * written share one slot again. */
