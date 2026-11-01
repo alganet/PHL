@@ -2027,10 +2027,25 @@ static int GenScreenDnfRedundant(ph7_gen_state *pGen,const PhlTypeAtom *aAtoms,
  * matching kind; the `array` slot also takes `iterable`'s second half. Members of an
  * intersection group (aGroupCount >= 2) are the caller's, never a slot's.
  */
+static int GenAtomIsStatic(const PhlTypeAtom *pAtom)
+{
+	return pAtom->nType == SXU32_HIGH && pAtom->sClass.nByte == 6
+		&& SyStrnicmp(pAtom->sClass.zString,"static",6) == 0;
+}
 static void GenAppendBuiltinsInOrder(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms,
 	int nNonNull, const sxu32 *aGroupCount, int *pbFirst)
 {
 	int i;
+	/* `static` is a bit of php's type mask, not a name in its class list: it
+	 * prints after every class and before the first built-in */
+	for( i = 0; i < nAtoms; i++ ){
+		if( GenAtomIsStatic(&aAtoms[i]) ){
+			if( !*pbFirst ) SyBlobAppend(pBlob, "|", 1);
+			SyBlobAppend(pBlob, "static", sizeof("static")-1);
+			*pbFirst = 0;
+			break;
+		}
+	}
 	static const struct {
 		sxu32 nType;        /* plain atom type, 0 when kind-only */
 		int nKind;          /* GEN_ATOM_* atom, GEN_ATOM_PLAIN when type-only */
@@ -2129,7 +2144,8 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 					if( aAtoms[i].nType == UTA_NULL_FLAG || aAtoms[i].nGroup != g ) continue;
 					nKind = GenAtomMaskKind(&aAtoms[i]);
 					bBuiltin = !(aAtoms[i].nType == SXU32_HIGH && nKind != GEN_ATOM_CALLABLE
-						&& nKind != GEN_ATOM_FALSE && nKind != GEN_ATOM_TRUE);
+						&& nKind != GEN_ATOM_FALSE && nKind != GEN_ATOM_TRUE
+						&& !GenAtomIsStatic(&aAtoms[i]));
 				}
 				if( bBuiltin ) continue;
 			}
@@ -2163,7 +2179,9 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 		for( i = 0; i < nAtoms; i++ ){
 			if( aAtoms[i].nType == UTA_NULL_FLAG ) continue;
 			SyBlobAppend(pBlob, "?", 1);
-			if( aAtoms[i].nType == SXU32_HIGH ){
+			if( GenAtomIsStatic(&aAtoms[i]) ){
+				SyBlobAppend(pBlob, "static", sizeof("static")-1);
+			}else if( aAtoms[i].nType == SXU32_HIGH ){
 				SyBlobAppend(pBlob, aAtoms[i].sClass.zString, aAtoms[i].sClass.nByte);
 			}else{
 				SyBlobAppend(pBlob, aAtoms[i].zCanon, aAtoms[i].nCanon);
@@ -2179,7 +2197,8 @@ static void GenBuildUnionTypeText(SyBlob *pBlob, PhlTypeAtom *aAtoms, int nAtoms
 			int nKind;
 			if( aAtoms[i].nType != SXU32_HIGH ) continue;
 			nKind = GenAtomMaskKind(&aAtoms[i]);
-			if( nKind == GEN_ATOM_CALLABLE || nKind == GEN_ATOM_FALSE || nKind == GEN_ATOM_TRUE ){
+			if( nKind == GEN_ATOM_CALLABLE || nKind == GEN_ATOM_FALSE || nKind == GEN_ATOM_TRUE
+			 || GenAtomIsStatic(&aAtoms[i]) ){
 				continue;
 			}
 			if( !bFirst ) SyBlobAppend(pBlob, "|", 1);
