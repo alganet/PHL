@@ -7860,6 +7860,9 @@ case PH7_OP_CALL: {
 	 * visibility against the entry it chose, so the screen below must stand down. */
 	int bMemberScreened = (pTos->iFlags & MEMOBJ_AUX_MEMBERCALL) != 0
 		|| pVm->bClosureScreened;
+	/* ...and the class a STATIC member resolution found the method in (0 otherwise) */
+	ph7_class *pMemberFoundIn = (pTos->iFlags & MEMOBJ_AUX_MEMBERCALL)
+		? (ph7_class *)pTos->x.pOther : 0;
 	/* ...and whether the NAME in that slot is one of the engine's own function-table
 	 * keys rather than something the program spelled: an OP_MEMBER method resolution
 	 * pushes the method's `sVmName` (`[__Class@meth_xxxxxxxxxx]`), and so do the two
@@ -9059,6 +9062,14 @@ CalleeByName:
 			 * receiver's for an instance call, and the named class for a static one --
 			 * which is the only way to say which class composed a static TRAIT method. */
 			pFrame->pSelfClass = pSelf;
+		}
+		if( rc == SXRET_OK && pFrame && pMemberFoundIn && (pVmFunc->iFlags & VM_FUNC_CLASS_METHOD)
+		 && pVmFunc->pUserData && (((ph7_class *)pVmFunc->pUserData)->iFlags & PH7_CLASS_TRAIT) ){
+			/* ...but a FORWARDED static call (`parent::m()`, `self::m()`) keeps the LSB
+			 * class on aSelf, and a trait method reached that way was composed into the
+			 * class the lookup FOUND it in: the walk for its self/parent/__CLASS__
+			 * starts there */
+			pFrame->pSelfClass = pMemberFoundIn;
 		}
 		if( rc == SXRET_OK && pFrame && pFrame->pThis && !bClosureThis ){
 			/* A STATIC method reached through an object (`$o->sm()`, `[$o,'sm']`):

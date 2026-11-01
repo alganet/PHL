@@ -1489,6 +1489,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						SyBlobAppend(&pTos->sBlob,SyStringData(&pMeth->sVmName),SyStringLength(&pMeth->sVmName));
 						MemObjSetType(pTos,MEMOBJ_STRING);
 						pTos->iFlags |= MEMOBJ_AUX_MEMBERCALL;
+						pTos->x.pOther = 0;   /* (reached through the receiver: see the static twin) */
 					}
 				}
 				pTos->nIdx = SXU32_HIGH;
@@ -3921,6 +3922,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						SyBlobAppend(&pTos->sBlob,SyStringData(&pMeth->sVmName),SyStringLength(&pMeth->sVmName));
 						MemObjSetType(pTos,MEMOBJ_STRING);
 						pTos->iFlags |= MEMOBJ_AUX_MEMBERCALL;
+						/* ...with the class the method was FOUND in: a trait method is shared
+						 * by pointer, and `parent::m()` reaching the base's composed copy
+						 * must run as the base's (OP_CALL's pSelfClass), whatever the
+						 * forwarded LSB class is */
+						pTos->x.pOther = (void *)pClass;
 					}
 					pTos->nIdx = SXU32_HIGH;
 					/* Forwarding call (self::/parent::/static::): overwrite the receiver

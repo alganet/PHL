@@ -1911,7 +1911,14 @@ PH7_PRIVATE ph7_class * PH7_VmPeekSelfClass(ph7_vm *pVm)
 {
 	ph7_class *pSelf = PH7_VmPeekDeclaringClass(&(*pVm));
 	if( pSelf && (pSelf->iFlags & PH7_CLASS_TRAIT) ){
-		return PH7_VmTraitUsingClass(&(*pVm),pSelf,PH7_VmPeekTopClass(&(*pVm)));
+		/* a METHOD's activation knows the class it was reached through (pSelfClass),
+		 * which a forwarded `parent::m()` sets apart from the LSB class on aSelf */
+		VmFrame *pFrame = VmSkipExceptionFrames(pVm->pFrame);
+		ph7_vm_func *pFunc = pFrame ? (ph7_vm_func *)pFrame->pUserData : 0;
+		ph7_class *pFrom = (pFrame && pFrame->pSelfClass && pFrame->pBoundScope == 0
+			&& pFunc && (pFunc->iFlags & VM_FUNC_CLASS_METHOD) && pFunc->pUserData == (void *)pSelf)
+			? pFrame->pSelfClass : PH7_VmPeekTopClass(&(*pVm));
+		return PH7_VmTraitUsingClass(&(*pVm),pSelf,pFrom);
 	}
 	return pSelf;
 }
