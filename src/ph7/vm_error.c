@@ -2533,6 +2533,26 @@ PH7_PRIVATE sxi32 VmAutoInitArrayProperty(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_v
 	return SXRET_OK;
 }
 /*
+ * The same rule for a typed property that HOLDS a value a dimension write would
+ * turn into an array -- null or false (php's promotes_to_array): refused with the
+ * auto-initialize TypeError when the declared type has no room for an array, and
+ * SXRET_OK (the write goes on as before) otherwise.
+ */
+PH7_PRIVATE sxi32 VmAutoInitArrayRefused(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pSlot)
+{
+	if( pVmAttr->pAttr == 0 || pSlot == 0 ){
+		return SXRET_OK;
+	}
+	if( (pSlot->iFlags & MEMOBJ_NULL)
+	 || ((pSlot->iFlags & (MEMOBJ_BOOL|MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_STRING|MEMOBJ_HASHMAP|MEMOBJ_OBJ))
+	       == MEMOBJ_BOOL && pSlot->x.iVal == 0) ){
+		if( !VmAttrTypeAcceptsArray(pVmAttr->pAttr) ){
+			return VmThrowAutoInitArrayError(pVm,pVmAttr);
+		}
+	}
+	return SXRET_OK;
+}
+/*
  * TRUE when a property's declared type admits NULL, which is what decides whether a
  * REFERENCE fetch of an uninitialized one may bind at all. `?T` and a `T|null` union
  * both carry the nullable flag; `mixed` is the one type that admits null without it.

@@ -3029,6 +3029,20 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								VM_EXIT_EXCEPTION;
 							}
 						}
+						if( (pObjAttr->iState & VM_CLASS_ATTR_UNINIT) == 0
+						 && pInstr->iP2 == PH7_MEMBER_WRITE && VmMemberFetchForWrite(pInstr)
+						 && (pObjAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) ){
+							/* A dimension write promotes null and false to an array too, and
+							 * php holds that to the declared type just as for an
+							 * uninitialized property (zend_handle_fetch_obj_flags) */
+							sxi32 rcAI = VmAutoInitArrayRefused(&(*pVm),pObjAttr,
+								(ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pObjAttr->nIdx));
+							if( rcAI != SXRET_OK ){
+								VmBoundaryPark(&(*pVm),rcAI);
+								PH7_ClassInstanceUnref(pThis);
+								VM_EXIT_BREAK;
+							}
+						}
 						/* Load attribute */
 						pValue = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pObjAttr->nIdx);
 						if( pValue ){
@@ -4305,6 +4319,17 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 														}
 													}
 													VM_EXIT_EXCEPTION;
+												}
+											}else if( pV && pInstr->iP2 == PH7_MEMBER_WRITE && VmMemberFetchForWrite(pInstr) ){
+												/* null and false promote to an array as well (see the instance path) */
+												sxi32 rcAI = VmAutoInitArrayRefused(&(*pVm),pV,
+													(ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pAttr->nIdx));
+												if( rcAI != SXRET_OK ){
+													VmBoundaryPark(&(*pVm),rcAI);
+													if( pThis ){
+														PH7_ClassInstanceUnref(pThis);
+													}
+													VM_EXIT_BREAK;
 												}
 											}
 										}
