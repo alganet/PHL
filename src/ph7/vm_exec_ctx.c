@@ -3137,6 +3137,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 			return rc;
 		}
 	}
+	pVm->bFromCallableString = (apArg[0]->iFlags & MEMOBJ_STRING) != 0;
 	pClosure = VmFccWrapValue(pVm, apArg[0], TRUE);
 	if( pClosure == 0 ){
 		/* php says WHY, with the same reason taxonomy every callback argument uses —
@@ -3148,6 +3149,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 		 * path, where the value IS callable and the reason is 0. */
 		char zWhy[192];
 		const char *zReason = PH7_VmCallableReason(pVm, apArg[0], zWhy, sizeof(zWhy));
+		pVm->bFromCallableString = 0;
 		PH7_VmCbScreenLeave(pVm);
 		if( zReason ){
 			return PH7_VmThrowException(pCtx, "TypeError",
@@ -3156,6 +3158,7 @@ PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7
 		return PH7_VmThrowException(pCtx, "TypeError",
 			"Failed to create closure from callable");
 	}
+	pVm->bFromCallableString = 0;
 	PH7_VmCbScreenLeave(pVm);
 	return VmClosureResult(pCtx, pClosure);
 }

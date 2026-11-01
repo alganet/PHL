@@ -4655,6 +4655,9 @@ struct ph7_vm
 	                            * one refused opened its file, and says only that it failed */
 	sxu32 *pMethodLastRef;      /* consume-once: the next engine method dispatch writes here
 	                            * the slot a by-reference return bound (&__get) */
+	int bFromCallableString;    /* Closure::fromCallable() is resolving a 'C::m' STRING: php's
+	                            * static lookup there sees no caller `$this` to route a
+	                            * missing name to __call through */
 	int bMainPhpOnly;           /* the main program was compiled PH7_PHP_ONLY (`phl -r`): php
 	                            * runs no auto_prepend_file / auto_append_file around it */
 	int bSyntaxCheck;           /* TRUE for a `phl -l` compile (PH7_SYNTAX_CHECK): the unit is only

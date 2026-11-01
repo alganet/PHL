@@ -877,6 +877,13 @@ PH7_PRIVATE ph7_class_instance * PH7_VmStaticFallbackThis(ph7_vm *pVm,ph7_class 
 	}
 	return pThis;
 }
+/* A missing (or unreachable) method named through a class NAME is __call's on the
+ * caller's own `$this` when that is an instance of the class -- php's fcc->object;
+ * Closure::fromCallable() resolving a 'C::m' string is the one door that sees none. */
+static int VmStaticFormFallback(ph7_vm *pVm,ph7_class *pClass,int bStaticForm)
+{
+	return bStaticForm == 1 && !pVm->bFromCallableString && PH7_VmStaticFallbackThis(pVm,pClass) != 0;
+}
 /*
  * php's callability rule for one resolved class + method NAME, probed value-for-value
  * against 8.5.8. `bStaticForm` distinguishes naming the method through a class name
@@ -908,8 +915,11 @@ static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,
 	 * undeclared, so only a catch-all makes it callable. */
 	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
 	if( pMethod == 0 ){
-		/* No such method: the magic catch-all makes any name callable */
-		return PH7_ClassExtractMethod(pClass,zMagic,nMagic) ? TRUE : FALSE;
+		/* No such method: the magic catch-all makes any name callable -- and a
+		 * class NAME the caller's `$this` is an instance of names that object,
+		 * whose __call answers (php's fcc->object) */
+		return PH7_ClassExtractMethod(pClass,zMagic,nMagic)
+			|| VmStaticFormFallback(pVm,pClass,bStaticForm) ? TRUE : FALSE;
 	}
 	if( pMethod->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
 		return FALSE;
@@ -927,7 +937,8 @@ static int VmMethodIsCallable(ph7_vm *pVm,ph7_class *pClass,const char *zMethod,
 			 * routes inaccessible names through __call/__callStatic, exactly as the
 			 * dispatch path does. An object target, however reached, asks __call. */
 			return PH7_ClassExtractMethod(pClass,bStaticForm == 1 ? "__callStatic" : "__call",
-				bStaticForm == 1 ? sizeof("__callStatic")-1 : sizeof("__call")-1) ? TRUE : FALSE;
+				bStaticForm == 1 ? sizeof("__callStatic")-1 : sizeof("__call")-1)
+				|| VmStaticFormFallback(pVm,pClass,bStaticForm) ? TRUE : FALSE;
 	}
 	if( bStaticForm == 1 && (pMethod->iFlags & PH7_CLASS_ATTR_STATIC) == 0
 		&& !VmCallerThisIsA(pVm,pClass) ){
@@ -954,7 +965,8 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 	}
 	pMethod = PH7_ClassMethodIsHook(zMethod,nMethod) ? 0 : PH7_ClassExtractMethod(pClass,zMethod,nMethod);
 	if( pMethod == 0 ){
-		if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic)) ){
+		if( PH7_ClassExtractMethod(pClass,zMagic,(sxu32)SyStrlen(zMagic))
+		 || VmStaticFormFallback(pVm,pClass,bStaticForm) ){
 			return 0; /* the catch-all answers for any name */
 		}
 		SyBufferFormat(zBuf,nBuf,"class %z does not have a method \"%.*s\"",
@@ -986,7 +998,8 @@ static const char * VmMethodCallableReason(ph7_vm *pVm,ph7_class *pClass,
 	if( pMethod->iProtection != PH7_CLASS_PROT_PUBLIC
 	 && !PH7_VmClassMemberAccess(&(*pVm),pOwner,&sDecl,pMethod->iProtection,FALSE) ){
 		if( PH7_ClassExtractMethod(pClass,bStaticForm == 1 ? "__callStatic" : "__call",
-				bStaticForm == 1 ? sizeof("__callStatic")-1 : sizeof("__call")-1) ){
+				bStaticForm == 1 ? sizeof("__callStatic")-1 : sizeof("__call")-1)
+		 || VmStaticFormFallback(pVm,pClass,bStaticForm) ){
 			return 0; /* inaccessible, but the catch-all answers for it */
 		}
 		SyBufferFormat(zBuf,nBuf,"cannot access %s method %z::%z()",
