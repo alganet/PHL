@@ -2946,7 +2946,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								 * BP_VAR_UNSET fetch answers the undefined value) */
 								bBaseW = 0;
 							}
-							if( bBaseW && !PH7_VmReadonlyObjectByCopy(&(*pVm),pObjAttr->nIdx) ){
+							if( bBaseW && !PH7_VmGuardedObjectByCopy(&(*pVm),pObjAttr->nIdx) ){
 								/* (an object it holds takes the subscript write itself) */
 								sxi32 rcInd = PH7_VmCheckIndirectModify(&(*pVm),pObjAttr->nIdx);
 								if( rcInd != SXRET_OK ){

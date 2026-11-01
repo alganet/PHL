@@ -255,8 +255,8 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 		PH7_THROW_ROUTE_MIDEXPR(rc)
 	}
 	nIdx = pTos->nIdx;
-	if( PH7_VmReadonlyObjectByCopy(&(*pVm),nIdx) ){
-		/* a readonly property's object binds as a copy (see the helper) */
+	if( PH7_VmGuardedObjectByCopy(&(*pVm),nIdx) ){
+		/* a readonly or set-guarded property's object binds as a copy (see the helper) */
 		nIdx = SXU32_HIGH;
 		pTos->nIdx = SXU32_HIGH;
 	}

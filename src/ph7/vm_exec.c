@@ -1559,8 +1559,8 @@ PH7_PRIVATE sxi32 PH7_VmResolveDeferredArgs(
 					sizeof("Cannot create references to/from string offsets")-1);
 				return (rcSo == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
 			}
-			if( bByRef && PH7_VmReadonlyObjectByCopy(&(*pVm),p->nIdx) ){
-				/* a readonly property's object goes to the callee as a copy */
+			if( bByRef && PH7_VmGuardedObjectByCopy(&(*pVm),p->nIdx) ){
+				/* a readonly or set-guarded property's object goes to the callee as a copy */
 				p->nIdx = SXU32_HIGH;
 				p->iFlags |= MEMOBJ_AUX_CUFVAL;
 			}else if( bByRef ){

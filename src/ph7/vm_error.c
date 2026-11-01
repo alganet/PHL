@@ -2935,9 +2935,10 @@ PH7_PRIVATE int PH7_VmSlotIsUninitProperty(ph7_vm *pVm,sxu32 nIdx)
  * php's one way past that refusal: an initialized readonly property holding an
  * OBJECT is fetched for writing as a COPY (read_property in W mode -- an object
  * is a handle, so writing through the copy cannot change the property), so
- * `$r = &$o->obj` binds a temporary and says nothing.
+ * `$r = &$o->obj` binds a temporary and says nothing. A private(set) or
+ * protected(set) property the scope may not write takes the same way.
  */
-PH7_PRIVATE int PH7_VmReadonlyObjectByCopy(ph7_vm *pVm,sxu32 nIdx)
+PH7_PRIVATE int PH7_VmGuardedObjectByCopy(ph7_vm *pVm,sxu32 nIdx)
 {
 	SyHashEntry *pSlot;
 	VmClassAttr *pVmAttr;
@@ -2950,8 +2951,12 @@ PH7_PRIVATE int PH7_VmReadonlyObjectByCopy(ph7_vm *pVm,sxu32 nIdx)
 		return 0;
 	}
 	pVmAttr = (VmClassAttr *)pSlot->pUserData;
-	if( pVmAttr->pAttr == 0 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) == 0
-	 || (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) ){
+	if( pVmAttr->pAttr == 0 || (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) ){
+		return 0;
+	}
+	if( (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY) == 0
+	 && ((pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_PRIVATE_SET|PH7_CLASS_ATTR_PROTECTED_SET)) == 0
+	  || VmSetVisibilityAllows(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr)) ){
 		return 0;
 	}
 	pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
