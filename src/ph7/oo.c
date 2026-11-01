@@ -2647,7 +2647,7 @@ static sxi32 OoCheckPropRedeclare(ph7_gen_state *pGen,ph7_class *pSub,ph7_class 
 		}
 		iCo = iVariance == 2 ? OV_OK : OvCheck(&sP,&sC,1,pPScope,pChildOwner);
 		iContra = iVariance == 1 ? OV_OK : sC.bAbsent ? OV_BAD : OvCheck(&sP,&sC,0,pPScope,pChildOwner);
-		if( iVariance != 0 && iCo != OV_BAD && iContra != OV_BAD
+		if( iCo != OV_BAD && iContra != OV_BAD
 		 && (iCo == OV_UNRES || iContra == OV_UNRES) && !pGen->bObligeRun ){
 			/* A variant pair a later class may still answer: php's obligation,
 			 * settled where the declaration runs (and refused there, in this same
