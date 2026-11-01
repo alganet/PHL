@@ -4430,6 +4430,20 @@ PH7_PRIVATE sxi32 VmEnforceConstantType(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 	}
 	/* Union type: reuse the shared coercion helper in strict mode. */
 	if( pAttr->iFlags & PH7_CLASS_ATTR_UNION ){
+		/* a `static` arm is the class the constant is evaluated for, which no
+		 * frame names while a constant expression runs (see the lone `static`
+		 * branch below) */
+		if( pClass != 0 && (pValue->iFlags & MEMOBJ_OBJ)
+		 && PH7_VmInstanceOf(((ph7_class_instance *)pValue->x.pOther)->pClass,pClass) ){
+			ph7_type_alt *aAlts = (ph7_type_alt *)SySetBasePtr(&pAttr->aUnionAlts);
+			sxu32 i;
+			for( i = 0; i < SySetUsed(&pAttr->aUnionAlts); i++ ){
+				if( aAlts[i].nType == SXU32_HIGH && aAlts[i].sClass.nByte == 6
+				 && SyStrnicmp(aAlts[i].sClass.zString,"static",6) == 0 ){
+					return SXRET_OK;
+				}
+			}
+		}
 		if( VmCoerceToUnion(&(*pVm),pValue,&pAttr->aUnionAlts,bNullable,1 /* strict */,
 			VmHintScopeClass(pVm,pAttr->pDeclClass,pClass)) == SXRET_OK ){
 			return SXRET_OK;
