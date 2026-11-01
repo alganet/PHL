@@ -670,6 +670,23 @@ PH7_PRIVATE int VmStringOffsetResolve(ph7_vm *pVm,ph7_value *pIdx,int iLevel,sxi
 	return VM_STROFF_REJECT;
 }
 /*
+ * `$a[] =& v` on an array whose next index is already taken: php's fetch of the
+ * new element throws ("Cannot add element to the array as the next element is
+ * already occupied") before the bind can say anything about its source.
+ */
+static int VmAppendSlotTaken(ph7_hashmap *pMap)
+{
+	ph7_value sKey;
+	int bTaken;
+	if( pMap->iNextIdx != SXI64_HIGH ){
+		return 0;
+	}
+	PH7_MemObjInitFromInt(pMap->pVm,&sKey,SXI64_HIGH);
+	bTaken = PH7_HashmapLookup(pMap,&sKey,0) == SXRET_OK;
+	PH7_MemObjRelease(&sKey);
+	return bTaken;
+}
+/*
  * OP_STORE_IDX_REF: body moved verbatim from the OP_STORE_IDX_REF arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -1134,7 +1151,8 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	if( pInstr->iOp == PH7_OP_STORE_IDX_REF
 	 && (pInstr->iP1 & PH7_STOREREF_CALLSRC)
 	 && (pTos->iFlags & MEMOBJ_AUX_STROFFSET) == 0
-	 && pTos->nIdx == SXU32_HIGH ){
+	 && pTos->nIdx == SXU32_HIGH
+	 && !(pKey == 0 && pMap && VmAppendSlotTaken(pMap)) ){
 		/* `$a[] =& f()` / `$a[$k] =& f()`: the source was written as a CALL and the
 		 * callee did not return by reference, so php binds the value it answered and
 		 * says so. Same notice the plain `$r =& f()` bind raises. */
