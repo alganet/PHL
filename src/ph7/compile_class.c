@@ -3229,7 +3229,9 @@ static sxi32 GenStateCompileClassMethod(
 		ph7_vm_func *pTsFunc = &pMeth->sFunc;
 		int bTsDeclared = pTsFunc->nReturnType > 0 || SySetUsed(&pTsFunc->aReturnUnion) > 0;
 		if( bTsDeclared ){
-			if( pTsFunc->nReturnType != MEMOBJ_STRING
+			/* `never` is a subtype of every type, string's included: php accepts it
+			 * (a __toString that only ever throws) */
+			if( (pTsFunc->nReturnType != MEMOBJ_STRING && pTsFunc->nReturnType != MEMOBJ_NEVER)
 			 || SySetUsed(&pTsFunc->aReturnUnion) > 0
 			 || (pTsFunc->iFlags & VM_FUNC_RETURN_NULLABLE) ){
 				/* php raises this one AFTER the magic rules, so a parked
