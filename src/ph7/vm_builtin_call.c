@@ -3083,6 +3083,8 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 	ph7_hashmap *pArgs;
 	ph7_value sName,sArgs;
 	ph7_value *apMagic[2];
+	int bSeenNamed = 0;
+	sxu32 nNamedRun = 0;  /* the written argument the last name came from */
 	sxi32 rc;
 	int i;
 	if( pMagic == 0 ){
@@ -3093,6 +3095,25 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 		return SXERR_MEM;
 	}
 	for( i = 0 ; i < nArg ; ++i ){
+		int bNamed = pArgMap && pArgMap->bHasNamed && i < (int)pArgMap->nTotal
+			&& pArgMap->aNames[i].nByte > 0;
+		if( bNamed ){
+			bSeenNamed = 1;
+			nNamedRun = pArgMap->aRun ? pArgMap->aRun[i] : 0;
+		}else if( bSeenNamed && (pArgMap->aRun == 0 || pArgMap->aRun[i] == nNamedRun) ){
+			/* the catch-all takes its arguments through the same send php checks
+			 * every call's order at: a positional one after a name in the same
+			 * array (call_user_func_array(), one unpack) is refused */
+			PH7_HashmapRelease(pArgs,TRUE);
+			if( pArgMap->bFromUnpack ){
+				return VmThrowNamedArgError(&(*pVm),
+					"Cannot use positional argument after named argument during unpacking",
+					sizeof("Cannot use positional argument after named argument during unpacking") - 1);
+			}
+			return VmThrowNamedArgError(&(*pVm),
+				"Cannot use positional argument after named argument",
+				sizeof("Cannot use positional argument after named argument") - 1);
+		}
 		/* php packs the catch-all's $args with the NAMES the call was made with:
 		 * `$o->m(a: 1)`, `$o->m(...['a'=>1])` and `$cb(a: 1)` all arrive as ['a' => 1].
 		 * Every argument used to go in at an auto index, so a handler reading
