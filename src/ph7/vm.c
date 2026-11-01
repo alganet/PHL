@@ -12085,6 +12085,46 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	return pClass;
 }
 /*
+ * A class whose declaration is LINKING -- its parent, traits or interfaces being
+ * autoloaded -- sits in php's class table unlinked, and a lookup of it answers
+ * nothing without asking a loader (zend_lookup_class_ex): `new ReflectionClass(
+ * A::class)` inside the loader asked for A's interface throws "Class "A" does not
+ * exist". The in-progress guard says the same thing to every loader below this
+ * frame. Answers whether this call took the name (it may already be in progress:
+ * a loader for A itself is what is declaring it), which is what the release needs.
+ */
+PH7_PRIVATE char * PH7_VmAutoloadHoldLinking(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	char *zKey;
+	sxu32 n;
+	if( nByte == 0 ){
+		return 0;
+	}
+	/* (the table keeps the key's POINTER: it lives until the release) */
+	zKey = (char *)SyMemBackendAlloc(&pVm->sAllocator,nByte);
+	if( zKey == 0 ){
+		return 0;
+	}
+	for( n = 0 ; n < nByte ; ++n ){
+		char c = zName[n];
+		zKey[n] = (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+	}
+	if( SyHashGet(&pVm->hAutoloadActive,zKey,nByte) != 0
+	 || SyHashInsert(&pVm->hAutoloadActive,zKey,nByte,SX_INT_TO_PTR(VmAutoloadDepth(pVm))) != SXRET_OK ){
+		SyMemBackendFree(&pVm->sAllocator,zKey);
+		return 0;
+	}
+	return zKey;
+}
+PH7_PRIVATE void PH7_VmAutoloadReleaseLinking(ph7_vm *pVm,char *zKey,sxu32 nByte)
+{
+	SyHashEntry *pEntry = SyHashGet(&pVm->hAutoloadActive,zKey,nByte);
+	if( pEntry && pEntry->pKey == (const void *)zKey ){
+		SyHashDeleteEntry2(pEntry);
+	}
+	SyMemBackendFree(&pVm->sAllocator,zKey);
+}
+/*
  * Trigger autoload for external callers (e.g. class_exists).
  * Same as VmTriggerAutoload but exposed as PH7_PRIVATE.
  */

@@ -370,22 +370,35 @@ PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDefe
 		return SXERR_ABORT;
 	}
 	aReq = (VmDeferredReq *)SySetBasePtr(&pDefer->aRequired);
-	for( n = 0 ; n < SySetUsed(&pDefer->aRequired) ; ++n ){
-		ph7_class *pReq = PH7_VmExtractClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
-		if( pReq == 0 ){
-			*ppMissing = &aReq[n];
-			return SXRET_OK; /* caller throws */
-		}
-		if( aReq[n].cKind == PH7_DEFER_KIND_TRAIT ){
-			ph7_class *pT = pReq;
-			while( pT && (pT->iFlags & PH7_CLASS_TRAIT) == 0 ){
-				pT = pT->pNextName;
-			}
-			if( pT == 0 ){
-				/* found, but no trait: the caller's other sentence */
+	{
+		/* (the class being declared is linking: no loader below is asked for it) */
+		char *zHeld = pDefer->sAnonName.nByte == 0
+			? PH7_VmAutoloadHoldLinking(&(*pVm),pDefer->sSelfName.zString,pDefer->sSelfName.nByte) : 0;
+		sxi32 rcReq = SXRET_OK;
+		for( n = 0 ; n < SySetUsed(&pDefer->aRequired) ; ++n ){
+			ph7_class *pReq = PH7_VmExtractClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+			if( pReq == 0 ){
 				*ppMissing = &aReq[n];
-				return SXERR_NOTFOUND;
+				break; /* caller throws */
 			}
+			if( aReq[n].cKind == PH7_DEFER_KIND_TRAIT ){
+				ph7_class *pT = pReq;
+				while( pT && (pT->iFlags & PH7_CLASS_TRAIT) == 0 ){
+					pT = pT->pNextName;
+				}
+				if( pT == 0 ){
+					/* found, but no trait: the caller's other sentence */
+					*ppMissing = &aReq[n];
+					rcReq = SXERR_NOTFOUND;
+					break;
+				}
+			}
+		}
+		if( zHeld ){
+			PH7_VmAutoloadReleaseLinking(&(*pVm),zHeld,pDefer->sSelfName.nByte);
+		}
+		if( *ppMissing ){
+			return rcReq;
 		}
 	}
 	if( pDefer->sAnonName.nByte > 0 ){
