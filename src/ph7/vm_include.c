@@ -1905,6 +1905,17 @@ static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_cla
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	{
+		/* php's trampoline for the absent hook is an internal function with a fixed
+		 * arity -- get() takes nothing and set() exactly the value -- and it counts
+		 * before it looks at the property at all. */
+		int nWant = zKind[0] == 'g' ? 0 : 1;
+		if( nArg != nWant ){
+			return PH7_VmThrowException(pCtx,"ArgumentCountError",
+				"%z::$%z::%s() expects exactly %d argument%s, %d given",
+				&pClass->sDisp,&sProp,zKind,nWant,nWant == 1 ? "" : "s",nArg);
+		}
+	}
 	pDecl = PH7_ClassExtractAttribute(pClass,sProp.zString,sProp.nByte);
 	if( pDecl == 0 || (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
 		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
