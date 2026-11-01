@@ -6128,12 +6128,14 @@ static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, in
 		PH7_ClassInstanceLazyDrop(pCtx->pVm, pObj);
 	}else if( (iOpt & 16) == 0 ){
 		rc = PH7_ClassInstanceCallDestructor(pObj);
-		/* a reset object is a new one: its destructor may run again */
-		pObj->iFlags &= ~CLASS_INSTANCE_DTOR_CALLED;
 		if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+			/* the reset stops there, and the object stays destructed: letting
+			 * it go later runs no second destructor */
 			PH7_ClassInstanceUnref(pObj);
 			return rc;
 		}
+		/* a reset object is a new one: its destructor may run again */
+		pObj->iFlags &= ~CLASS_INSTANCE_DTOR_CALLED;
 	}
 	if( PH7_ClassInstanceResetToDefaults(pCtx->pVm, pObj, ReflectClassOf(pCtx)) != SXRET_OK
 	 || (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE), ReflectClassOf(pCtx))
