@@ -4140,6 +4140,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sAutoloadExt,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sAutoloadExt,PH7_SPL_AUTOLOAD_EXT,sizeof(PH7_SPL_AUTOLOAD_EXT)-1);
 	SyHashInit(&pVm->hAutoloadActive,&pVm->sAllocator,0,0);
+	SyHashInit(&pVm->hInternName,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hLazy,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hWeakCell,&pVm->sAllocator,0,0);
 	SySetInit(&pVm->aWeakMap,&pVm->sAllocator,sizeof(ph7_class_instance *));
@@ -12123,6 +12124,33 @@ PH7_PRIVATE void PH7_VmAutoloadReleaseLinking(ph7_vm *pVm,char *zKey,sxu32 nByte
 		SyHashDeleteEntry2(pEntry);
 	}
 	SyMemBackendFree(&pVm->sAllocator,zKey);
+}
+/*
+ * A NUL-terminated copy of a name, kept for the VM's life and shared by every
+ * caller asking for the same bytes: what a stack marker can point at when the
+ * name it carries was computed at run time (a variable-variable deferred as a
+ * call argument) and the value holding it is about to be released. 0 on OOM.
+ */
+PH7_PRIVATE const char * PH7_VmInternName(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	SyHashEntry *pEntry;
+	char *zCopy;
+	if( nByte == 0 ){
+		return "";
+	}
+	pEntry = SyHashGet(&pVm->hInternName,zName,nByte);
+	if( pEntry ){
+		return (const char *)pEntry->pUserData;
+	}
+	zCopy = SyMemBackendStrDup(&pVm->sAllocator,zName,nByte);
+	if( zCopy == 0 ){
+		return 0;
+	}
+	if( SyHashInsert(&pVm->hInternName,zCopy,nByte,zCopy) != SXRET_OK ){
+		SyMemBackendFree(&pVm->sAllocator,zCopy);
+		return 0;
+	}
+	return zCopy;
 }
 /*
  * Trigger autoload for external callers (e.g. class_exists).

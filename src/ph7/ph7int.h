@@ -4856,6 +4856,7 @@ struct ph7_vm
 	                             * observable -- it is what decides which of two files
 	                             * with the same base name defines the class. */
 	SyHash hAutoloadActive;     /* Classes currently being autoloaded (reentrancy guard) */
+	SyHash hInternName;         /* Run-time variable names kept for the VM's life (PH7_VmInternName) */
 	SyHash hTypedSlot;          /* memobj nIdx -> VmClassAttr* for every slot a store must be
 	                             * FILTERED through: a declared TYPE to enforce, a native
 	                             * class's write handler, or both (PH7_ATTR_STORE_FILTERED).
@@ -6826,6 +6827,7 @@ PH7_PRIVATE int PH7_VmExecutingDir(ph7_vm *pVm,SyString *pOut);
 PH7_PRIVATE ph7_class * PH7_VmExtractClass(ph7_vm *pVm,const char *zName,sxu32 nByte,sxi32 iLoadable,sxi32 iNest);
 PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE ph7_class * PH7_VmNearlyLinkedClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
+PH7_PRIVATE const char * PH7_VmInternName(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE sxi32 PH7_ClassObligeNearUsed(ph7_vm *pVm,ph7_class *pNear);
 PH7_PRIVATE char * PH7_VmAutoloadHoldLinking(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmAutoloadReleaseLinking(ph7_vm *pVm,char *zKey,sxu32 nByte);

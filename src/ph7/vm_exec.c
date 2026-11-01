@@ -4020,8 +4020,13 @@ case PH7_OP_LOAD:{
 			 * yield NULL silently, which hid typo'd names. iP2 marks the reads
 			 * that must stay quiet (isset/empty — see PH7_CompileVariable);
 			 * vivifying contexts never get here because they pass iP1 = 0. */
+			const char *zDeferName = (const char *)pInstr->p3;
 			if( pInstr->iP2 == 0 ){
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
+			}
+			if( pInstr->iP2 == 3 && zDeferName == 0 ){
+				/* a variable-variable's name lives in the value released below */
+				zDeferName = PH7_VmInternName(&(*pVm),sName.zString,sName.nByte);
 			}
 			/* Variable not found,load NULL */
 			if( !pInstr->p3 ){
@@ -4037,7 +4042,7 @@ case PH7_OP_LOAD:{
 				 * (a VM-lifetime bytecode string, nothing to free) so OP_CALL's
 				 * PH7_VmResolveDeferredArgs can decide once the callee is resolved. */
 				pTos->iFlags |= MEMOBJ_AUX_DEFERRED;
-				pTos->x.pOther = pInstr->p3;
+				pTos->x.pOther = (void *)zDeferName;
 			}
 			break;
 		}else{

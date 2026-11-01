@@ -1943,14 +1943,10 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		 * emit the deferred load (iP1 stays 1 = no create, iP2 = 3): an undefined
 		 * variable is left uncreated and silent, carrying a lazy-lvalue marker that
 		 * OP_CALL resolves against the callee's by-ref flags. A variable-variable
-		 * ($$x) computes its name on the stack (p3 == 0), so it cannot carry the
-		 * marker — fall back to the historical eager create (iP1 = 0), which keeps
-		 * its by-ref binding working exactly as before. */
-		if( iVv == 0 ){
-			iP2 = 3;
-		}else{
-			iP1 = 0;
-		}
+		 * ($$x) computes its name on the stack (p3 == 0): OP_LOAD keeps a copy of
+		 * it for the marker (PH7_VmInternName), so a by-value parameter warns about
+		 * the name it computed and a by-reference one creates it. */
+		iP2 = 3;
 	}
 	/* Emit the load instruction(s). For a variable-variable ($$x, $$$x, ...) every
 	 * load EXCEPT the final dereference resolves a NAME: a pure read that warns on an
