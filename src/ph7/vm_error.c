@@ -1786,6 +1786,7 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm)
 			pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
 			pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
 			pVm->aConstExprSite[pVm->nConstExprSite].pNat = (void *)pVm->pNativeCall;
+			pVm->aConstExprSite[pVm->nConstExprSite].pInitFile = 0;
 			pVm->nConstExprSite++;
 			bSite = 1;
 		}
@@ -2071,6 +2072,8 @@ PH7_PRIVATE int VmConstExprSitePush(ph7_vm *pVm,SySet *pByteCode,int bAlways)
 	pVm->aConstExprSite[pVm->nConstExprSite].pFile = PH7_VmExecutingUnitFile(pVm);
 	pVm->aConstExprSite[pVm->nConstExprSite].nLine = pVm->nCurLine;
 	pVm->aConstExprSite[pVm->nConstExprSite].pNat = (void *)pVm->pNativeCall;
+	pVm->aConstExprSite[pVm->nConstExprSite].pInitFile = pVm->pConstEvalClass
+		&& pVm->pConstEvalClass->sFile.nByte > 0 ? &pVm->pConstEvalClass->sFile : 0;
 	pVm->nConstExprSite++;
 	return 1;
 }
@@ -7574,6 +7577,20 @@ static void VmTraceConstExprSite(ph7_vm *pVm,sxu32 iCx,ph7_value *pValue,ph7_val
 	ph7_array_add_elem(pList,0,pCxEntry);
 	ph7_release_value(&(*pVm),pCxEntry);
 }
+/* php drops the pseudo-frame a throw would print as #0 when it names the very
+ * file and line the throw is stamped with -- the initializer's own: an access on
+ * the line it was written on (`class C { const K = 1 + X; } C::K;`) traces
+ * nothing for it. */
+static int VmTraceConstExprIsThrowSite(ph7_vm *pVm,sxu32 iCx,sxi32 iOptions,sxi32 nDone)
+{
+	SyString *pInit = pVm->aConstExprSite[iCx].pInitFile;
+	SyString *pAt = pVm->aConstExprSite[iCx].pFile;
+	if( nDone != 0 || (iOptions & 8) == 0 || pInit == 0 || pAt == 0
+	 || pVm->aConstExprSite[iCx].nLine != pVm->nCurLine ){
+		return 0;
+	}
+	return SyStringCmp(pInit,pAt,SyMemcmp) == 0;
+}
 PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_value *pList)
 {
 	SyString *pFile;
@@ -7614,8 +7631,11 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 					if( iLimit != 0 && nDone >= iLimit ){
 						break;
 					}
-					nDone++;
 					nCxDone |= (sxu32)1 << iCx;
+					if( VmTraceConstExprIsThrowSite(&(*pVm),iCx,iOptions,nDone) ){
+						continue;
+					}
+					nDone++;
 					VmTraceConstExprSite(&(*pVm),iCx,pValue,pList);
 				}
 			}
@@ -7686,6 +7706,9 @@ PH7_PRIVATE void VmBuildBacktrace(ph7_vm *pVm,sxi32 iOptions,sxi32 iLimit,ph7_va
 				}
 				if( iLimit != 0 && nDone >= iLimit ){
 					break;
+				}
+				if( VmTraceConstExprIsThrowSite(&(*pVm),iCx,iOptions,nDone) ){
+					continue;
 				}
 				nDone++;
 				VmTraceConstExprSite(&(*pVm),iCx,pValue,pList);

@@ -5225,6 +5225,7 @@ struct ph7_vm
 		sxu32 nLine;
 		void *pNat;             /* ...and the internal call running then (`constant()`): the
 		                         * pseudo-frame is INNER to it */
+		SyString *pInitFile;    /* the file the initializer was written in (0 = unknown) */
 	} aConstExprSite[8];       /* The class initializers being evaluated right now that php
 	                            * gives a `[constant expression]()` trace frame of their own:
 	                            * every one but a lone constant reference (innermost last) */
