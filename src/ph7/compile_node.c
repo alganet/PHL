@@ -1948,6 +1948,19 @@ PH7_PRIVATE sxi32 PH7_CompileVariable(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		 * the name it computed and a by-reference one creates it. */
 		iP2 = 3;
 	}
+	if( (iCompileFlag & EXPR_FLAG_MEMBER_CONTAINER) && iVv == 0 ){
+		/* The OBJECT a property write reaches through (`$u->a = v`, `$u->a[] = v`,
+		 * `unset($u->a)`): php's write fetch of a compiled variable never creates
+		 * it -- an undefined one is a null that the property op refuses, and it
+		 * stays undefined afterwards. A read-modify-write still warns first (iP2
+		 * 2), and so does the root of a deeper unset() chain (`unset($u->p->q)`,
+		 * whose UNSET fetch reads it); any other such base is silent (iP2 6). A
+		 * variable-variable is a symbol-table fetch, which does create its name. */
+		iP1 = 1;
+		if( iP2 == 0 && (iCompileFlag & EXPR_FLAG_LOAD_IDX_UNSET_BASE) == 0 ){
+			iP2 = 6;
+		}
+	}
 	/* Emit the load instruction(s). For a variable-variable ($$x, $$$x, ...) every
 	 * load EXCEPT the final dereference resolves a NAME: a pure read that warns on an
 	 * undefined name (php) and never creates it. Only the last load is the actual
