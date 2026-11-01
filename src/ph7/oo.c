@@ -1404,6 +1404,15 @@ static int OvAtomLE(const OvAtom *pC,const OvAtom *pP,ph7_class *pSubScope,int b
 	if( pP->nBit == OVB_BOOL ){
 		return pC->nBit == OVB_BOOL || pC->nBit == OVB_FALSE || pC->nBit == OVB_TRUE;
 	}
+	if( pP->nBit == OVB_CALLABLE && pC->nBit == OVB_CLS ){
+		/* Closure is the one class php puts under `callable` -- not one with an
+		 * __invoke() -- and an unloaded name is whatever bHope says */
+		if( pC->pCls == 0 ){
+			return bHope;
+		}
+		return pC->pCls->sName.nByte == sizeof("Closure")-1
+			&& SyStrnicmp(pC->pCls->sName.zString,"Closure",sizeof("Closure")-1) == 0;
+	}
 	if( pP->nBit == OVB_STATIC ){
 		if( pC->nBit == OVB_STATIC ){
 			return 1;
