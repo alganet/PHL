@@ -7504,8 +7504,12 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 	  * 7-16) which runs AFTER unary — leaving it there lets `!` capture $x first
 	  * and yields the wrong `(!$x) instanceof C`. Collapse each `$obj instanceof
 	  * Class` into a term here (left = object expr, right = class-name term) so a
-	  * preceding `!`/`~`/cast then operates on the whole subtree. The generic
-	  * pass below skips it (pLeft != 0). */
+	  * preceding `!` then operates on the whole subtree. The generic pass below
+	  * skips it (pLeft != 0).
+	  *
+	  * `!` is the ONLY prefix operator below instanceof, though: php ranks `~`,
+	  * the casts, `@` and unary `-`/`+` above it, so `(object)1 instanceof C` is
+	  * `((object)1) instanceof C`. Those bind to the left operand first. */
 	 iLeft = -1;
 	 for( iCur = 0 ; iCur < nToken ; ++iCur ){
 		 if( apNode[iCur] == 0 ){
@@ -7523,6 +7527,21 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 					 rc = SXERR_SYNTAX;
 				 }
 				 return rc;
+			 }
+			 for(;;){
+				 sxi32 iPre = iLeft - 1;
+				 ph7_expr_node *pPre;
+				 while( iPre >= 0 && apNode[iPre] == 0 ){
+					 iPre--;
+				 }
+				 pPre = iPre >= 0 ? apNode[iPre] : 0;
+				 if( pPre == 0 || pPre->pOp == 0 || pPre->pOp->iPrec != 4 || pPre->pLeft
+				  || pPre->pOp->iOp == EXPR_OP_LOGNOT ){
+					 break;
+				 }
+				 pPre->pLeft = apNode[iLeft];
+				 apNode[iLeft] = 0;
+				 iLeft = iPre;
 			 }
 			 pNode->pLeft = apNode[iLeft];
 			 pNode->pRight = apNode[iRight];
