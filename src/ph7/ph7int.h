@@ -9953,9 +9953,11 @@ PH7_PRIVATE void PH7_ClassInstanceIterClose(ph7_class_instance *pThis,PH7_AttrIt
 PH7_PRIVATE void PH7_ClassInstanceDeleteAttrEntry(ph7_class_instance *pThis,SyHashEntry *pEntry);
 /* php 8.4 lazy ghosts (oo.c) */
 #define PH7_LAZY_SKIP_SERIALIZE 8 /* ReflectionClass::SKIP_INITIALIZATION_ON_SERIALIZE */
-PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions);
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions,
+	ph7_class *pScope);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyInit(ph7_vm *pVm,ph7_class_instance *pThis,int bCallInit);
-PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions);
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions,
+	ph7_class *pScope);
 PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyTarget(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyThrow(ph7_vm *pVm,ph7_context *pCtx);
 PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7_class_instance *pSrc);
@@ -9964,7 +9966,7 @@ PH7_PRIVATE void PH7_ClassInstanceLazyDrop(ph7_vm *pVm,ph7_class_instance *pThis
 PH7_PRIVATE void PH7_ClassInstanceLazySkip(ph7_vm *pVm,ph7_class_instance *pThis,VmClassAttr *pSlot,int bKeepValue);
 PH7_PRIVATE ph7_value * PH7_ClassInstanceLazyInitializer(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_class_instance *pThis);
-PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pScope);
 PH7_PRIVATE sxi32 PH7_ClassInstanceLazyOptions(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE void PH7_ClassInstanceLazyForget(ph7_vm *pVm,ph7_class_instance *pThis);
 PH7_PRIVATE void PH7_ClassInstanceAttrAppended(ph7_class_instance *pThis,SyHashEntry *pEntry);

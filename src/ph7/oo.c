@@ -4300,7 +4300,35 @@ static void LazyMarkSlot(VmClassAttr *pSlot)
 		pSlot->iState |= VM_CLASS_ATTR_UNSEEN;
 	}
 }
-PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions)
+/*
+ * Whether resetAsLazy*() through pScope reaches pSlot. php empties the REFLECTED
+ * class's property table only (zend_object_make_lazy walks reflection_ce's), so a
+ * property a subclass declares keeps its value and never waits -- unless it
+ * redeclares one the reflected class has, which is the same slot. And an
+ * initialized readonly property is left as it is when the object's class or the
+ * property is final. pScope 0 reaches every slot (a fresh lazy object).
+ */
+static int LazyResetReaches(ph7_class_instance *pThis,ph7_class *pScope,VmClassAttr *pSlot)
+{
+	ph7_class_attr *pAttr = pSlot->pAttr;
+	if( pScope == 0 || pAttr == 0 ){
+		return 1;
+	}
+	if( pAttr->pDeclClass && !PH7_VmInstanceOf(pScope,pAttr->pDeclClass) ){
+		ph7_class_attr *pUp = PH7_ClassExtractAttribute(pScope,pAttr->sName.zString,pAttr->sName.nByte);
+		if( pUp == 0 || pUp->iProtection == PH7_CLASS_PROT_PRIVATE
+		 || pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ){
+			return 0;
+		}
+	}
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) && (pSlot->iState & VM_CLASS_ATTR_UNINIT) == 0
+	 && ((pThis->pClass->iFlags & PH7_CLASS_FINAL) || (pAttr->iFlags & PH7_CLASS_ATTR_FINAL)) ){
+		return 0;
+	}
+	return 1;
+}
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions,
+	ph7_class *pScope)
 {
 	VmLazyRec *pRec;
 	SyHashEntry *pEntry;
@@ -4322,6 +4350,9 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 		ph7_value *pVal;
 		if( PH7_ATTR_UNPRESENTED(pSlot) ){
 			continue;   /* an engine slot, or the class's own: not the object's to wait */
+		}
+		if( !LazyResetReaches(pThis,pScope,pSlot) ){
+			continue;   /* keeps its value, and nothing waits on it */
 		}
 		sLz.pSlot = pSlot;
 		sLz.iState = pSlot->iState;
@@ -4351,9 +4382,10 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyGhost(ph7_vm *pVm,ph7_class_instance 
 	return SXRET_OK;
 }
 /* A lazy PROXY waits exactly as a ghost does; its initializer is a factory. */
-PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions)
+PH7_PRIVATE sxi32 PH7_ClassInstanceMakeLazyProxy(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pInit,sxi32 iOptions,
+	ph7_class *pScope)
 {
-	sxi32 rc = PH7_ClassInstanceMakeLazyGhost(pVm,pThis,pInit,iOptions);
+	sxi32 rc = PH7_ClassInstanceMakeLazyGhost(pVm,pThis,pInit,iOptions,pScope);
 	if( rc == SXRET_OK && (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) ){
 		pThis->iFlags |= VM_INSTANCE_LAZY_PROXY;
 	}
@@ -4394,7 +4426,7 @@ PH7_PRIVATE ph7_class_instance * PH7_ClassInstanceLazyCloneProxy(ph7_vm *pVm,ph7
 		return 0;
 	}
 	PH7_MemObjInit(pVm,&sNoInit);
-	if( PH7_ClassInstanceMakeLazyProxy(pVm,pNew,&sNoInit,pRec->iOptions) != SXRET_OK ){
+	if( PH7_ClassInstanceMakeLazyProxy(pVm,pNew,&sNoInit,pRec->iOptions,0) != SXRET_OK ){
 		PH7_ClassInstanceUnref(pNew);
 		return 0;
 	}
@@ -4850,7 +4882,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceLazyTouch(ph7_vm *pVm,ph7_context *pCtx,ph7_c
  * off a throwaway instance of the same class, which is the one place they are
  * evaluated; it is marked destructed so letting it go runs no user code.
  */
-PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis)
+PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pScope)
 {
 	ph7_class_instance *pFresh = PH7_NewClassInstance(pVm,pThis->pClass);
 	SyHashEntry *pEntry;
@@ -4871,6 +4903,8 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instanc
 		pDef = SyHashGet(&pFresh->hAttr,pEntry->pKey,pEntry->nKeyLen);
 		if( pDef == 0 ){
 			SySetPut(&aDrop,(const void *)&pEntry);   /* a dynamic property */
+		}else if( !LazyResetReaches(pThis,pScope,pSlot) ){
+			/* out of the reflected class's reach: kept as it is */
 		}else{
 			VmClassAttr *pDefSlot = (VmClassAttr *)pDef->pUserData;
 			ph7_value *pTo = PH7_MemObjAt(&pVm->aMemObj,pSlot->nIdx);

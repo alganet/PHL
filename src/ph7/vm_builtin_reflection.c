@@ -6073,8 +6073,8 @@ static int ReflectNewLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, int bP
 	if( pObj == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
-	if( (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt)
-	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt)) != SXRET_OK ){
+	if( (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt, 0)
+	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[0], (sxi32)iOpt, 0)) != SXRET_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return PH7_ContextMemoryError(pCtx);
 	}
@@ -6132,9 +6132,9 @@ static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, in
 			return rc;
 		}
 	}
-	if( PH7_ClassInstanceResetToDefaults(pCtx->pVm, pObj) != SXRET_OK
-	 || (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE))
-	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE))) != SXRET_OK ){
+	if( PH7_ClassInstanceResetToDefaults(pCtx->pVm, pObj, ReflectClassOf(pCtx)) != SXRET_OK
+	 || (bProxy ? PH7_ClassInstanceMakeLazyProxy(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE), ReflectClassOf(pCtx))
+	           : PH7_ClassInstanceMakeLazyGhost(pCtx->pVm, pObj, apArg[1], (sxi32)(iOpt & PH7_LAZY_SKIP_SERIALIZE), ReflectClassOf(pCtx))) != SXRET_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return PH7_ContextMemoryError(pCtx);
 	}
