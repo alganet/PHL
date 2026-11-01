@@ -3056,8 +3056,10 @@ static sxi32 GenStateEmitExprCode(
 	}
 	bIsChainOp = GEN_IS_CHAIN_OP(pNode->pOp->iOp);
 	if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pLeft && pNode->pLeft->pOp
-	 && pNode->pLeft->pOp->iOp == EXPR_OP_DC ){
-		pGen->pCalleeDc = pNode->pLeft;   /* a static call's `::`: see bDcIsCallee */
+	 && pNode->pLeft->pOp->iOp == EXPR_OP_DC && (pNode->pLeft->iFlags & EXPR_NODE_PARENS) == 0 ){
+		/* a static call's `::`: see bDcIsCallee. A PARENTHESISED one is a value
+		 * the call invokes (`(A::class)(...)`, `new (A::class)(...)`), not a method */
+		pGen->pCalleeDc = pNode->pLeft;
 	}
 	if( pNode->pOp->iOp == EXPR_OP_FUNC_CALL && pNode->pLeft && pNode->pLeft->pOp
 	 && (pNode->pLeft->pOp->iOp == EXPR_OP_ARROW || pNode->pLeft->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
