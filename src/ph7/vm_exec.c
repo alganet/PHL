@@ -9017,6 +9017,34 @@ CalleeByName:
 					}
 				}
 			}
+			for( i = 0; i < nActual && i < pCallMap3->nTotal; i++ ){
+				/* php SENDS each argument before it fills a hole: a non-variable given
+				 * BY NAME to a by-reference parameter is refused at its send, ahead of
+				 * an earlier parameter's `not passed` */
+				sxi32 iFormal = aSlot[i];
+				if( iFormal >= 0 && (sxu32)iFormal < nNonVariadic && pCallMap3->aNames[i].nByte > 0
+				 && (aFormalArg[iFormal].iFlags & VM_FUNC_ARG_BY_REF)
+				 && PH7_VmArgRefusedByRef(pCallMap3,i,&pArg[i]) ){
+					SyBlob sMsgR;
+					sxu32 k;
+					SyBlobInit(&sMsgR,&pVm->sAllocator);
+					SyBlobFormat(&sMsgR,"%z(): Argument #%d ($%z) could not be passed by reference",
+						&pVmFunc->sName,iFormal + 1,&aFormalArg[iFormal].sName);
+					rc = PH7_VmThrowCallSiteError(&(*pVm),pVmFunc,&sMsgR);
+					SyMemBackendFree(&pVm->sAllocator, aSlot);
+					for( k = 0; k < nActual; k++ ){
+						PH7_MemObjRelease(&pArg[k]);
+					}
+					if( rc == PH7_ABORT ){
+						goto Abort;
+					}
+					PH7_MemObjRelease(pTos);
+					pTos = &pTos[-nCallArgs];
+					pFrameStack = 0;
+					rc = PH7_EXCEPTION;
+					goto SkipFuncBody;
+				}
+			}
 			{
 				/* php fills every hole below the highest formal a name binds before
 				 * it checks any argument (zend_handle_undef_args): a default is
