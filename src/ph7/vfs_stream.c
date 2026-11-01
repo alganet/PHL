@@ -8924,7 +8924,24 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	PH7_MemObjRelease(&sPath);
 	PH7_MemObjRelease(&sMode);
 	PH7_MemObjRelease(&sOpts);
-	PH7_MemObjRelease(&sOpened);
+	{
+		/* ...and give the $opened_path slot back: every open of a userland stream
+		 * kept one for the rest of the run. A stream_open() that took it by
+		 * reference registered it, and the holder rule decides (a wrapper that
+		 * bound something to it keeps it); one that declared no such parameter
+		 * never touched it, and the slot goes straight back to the pool. */
+		sxu32 nOpenedIdx = sOpened.nIdx;
+		PH7_MemObjRelease(&sOpened);
+		if( PH7_VmSlotRegistered(pVm,nOpenedIdx) ){
+			PH7_VmReleaseUnheldSlot(pVm,nOpenedIdx);
+		}else{
+			ph7_value *pOpenedSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nOpenedIdx);
+			if( pOpenedSlot ){
+				PH7_MemObjRelease(pOpenedSlot);
+			}
+			VmMemPoolFreeSlot(&pVm->aMemObj,nOpenedIdx);
+		}
+	}
 	PH7_MemObjRelease(&sRet);
 	if( rc != 0 ){
 		/* php's own wording for a wrapper that declined: the call it made, not
