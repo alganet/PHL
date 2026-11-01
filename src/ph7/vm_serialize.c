@@ -490,6 +490,7 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 	SyBlob sBody, *pSave;
 	sxu32 nCount = 0;
 	int bSleepNull = 0;   /* __sleep() answered no array: the object is written as N; */
+	int bCustom = 0;      /* Serializable::serialize() answered: sBody is its data, written C: */
 	if( (pThis->iFlags & VM_INSTANCE_LAZY_GHOST)
 	 && (PH7_ClassInstanceLazyOptions(pVm,pThis) & PH7_LAZY_SKIP_SERIALIZE) == 0
 	 && PH7_ClassExtractMethod(pThis->pClass,"__serialize",sizeof("__serialize")-1) == 0 ){
@@ -619,6 +620,35 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 		PH7_MemObjRelease(&sRes);
 		goto done;
 	}
+	/* (1b) Serializable: its serialize() writes the body, as php's C: format --
+	 * a string is the data, null writes the object as N;, anything else is php's
+	 * Exception (zend_user_serialize). __serialize() above wins over it. */
+	{
+		ph7_class *pSer = PH7_VmLookupClass(pVm,"Serializable",sizeof("Serializable")-1);
+		pMethod = (pSer && PH7_VmInstanceOf(pThis->pClass,pSer))
+			? PH7_ClassExtractMethod(pThis->pClass,"serialize",sizeof("serialize")-1) : 0;
+	}
+	if( pMethod ){
+		ph7_value sRes;
+		sxi32 rc;
+		PH7_MemObjInit(pVm,&sRes);
+		rc = PH7_VmCallMagicMethod(pVm,pThis,pMethod,&sRes,0,0);
+		if( rc == PH7_EXCEPTION ){
+			pData->exc = 1;
+		}else if( sRes.iFlags & MEMOBJ_NULL ){
+			bSleepNull = 1;
+		}else if( (sRes.iFlags & MEMOBJ_STRING)
+		       && (sRes.iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL|MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0 ){
+			SyBlobAppend(&sBody,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
+			bCustom = 1;
+		}else{
+			PH7_VmThrowException(pData->pCtx,"Exception","%.*s::serialize() must return a string or NULL",
+				(int)pThis->pClass->sDisp.nByte,pThis->pClass->sDisp.zString);
+			pData->exc = 1;
+		}
+		PH7_MemObjRelease(&sRes);
+		goto done;
+	}
 	/* (2) __sleep(): emit the named properties in the array's order. */
 	pMethod = PH7_ClassExtractMethod(pThis->pClass,"__sleep",sizeof("__sleep")-1);
 	if( pMethod ){
@@ -676,6 +706,14 @@ done:
 	if( !pData->exc && !pData->err ){
 		if( bSleepNull ){
 			SyBlobAppend(pData->pOut,"N;",2);
+		}else if( bCustom ){
+			SyBlobFormat(pData->pOut,"C:%u:\"",(unsigned)pClassName->nByte);
+			SyBlobAppend(pData->pOut,pClassName->zString,pClassName->nByte);
+			SyBlobFormat(pData->pOut,"\":%u:{",(unsigned)SyBlobLength(&sBody));
+			if( SyBlobLength(&sBody) > 0 ){
+				SyBlobAppend(pData->pOut,SyBlobData(&sBody),SyBlobLength(&sBody));
+			}
+			SyBlobAppend(pData->pOut,"}",1);
 		}else{
 			VmSerializeObjectHeader(pData->pOut,pClassName,nCount,&sBody);
 		}
