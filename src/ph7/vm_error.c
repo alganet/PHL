@@ -3937,7 +3937,10 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 		if( pDecl && (pDecl->iFlags & PH7_CLASS_TRAIT) && PH7_VmAttrOwner(pVmAttr) ){
 			pDecl = PH7_VmAttrOwner(pVmAttr);
 		}
-		if( pActive == 0 || pDecl == 0 || !PH7_VmInstanceOf(pActive,pDecl) ){
+		if( pActive == 0 || pDecl == 0
+		 || (!PH7_VmInstanceOf(pActive,pDecl) && !PH7_VmInstanceOf(pDecl,pActive)) ){
+			/* (php's protected check runs both ways up the hierarchy: an ANCESTOR
+			 * may initialize a property a child declares, a sibling may not) */
 			return VmThrowReadonlyError(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,0);
 		}
 	}
