@@ -524,7 +524,17 @@ static int vm_builtin_WeakMap_offsetExists(ph7_context *pCtx,int nArg,ph7_value 
 	if( pThis == 0 || iId < 0 ){
 		return PH7_OK;
 	}
-	ph7_result_bool(pCtx,WmNodeTarget(WmFind(pVm,WmStore(pVm,pThis,WM_REFS),iId)) == pObj);
+	if( WmNodeTarget(WmFind(pVm,WmStore(pVm,pThis,WM_REFS),iId)) != pObj ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	{
+		/* php's zend_weakmap_has_dimension, which the method calls too: an entry
+		 * whose value is NULL is not set. */
+		ph7_hashmap_node *pNode = WmFind(pVm,WmStore(pVm,pThis,WM_VALS),iId);
+		ph7_value *pVal = pNode ? HashmapExtractNodeValue(pNode) : 0;
+		ph7_result_bool(pCtx,pVal != 0 && (pVal->iFlags & MEMOBJ_NULL) == 0);
+	}
 	return PH7_OK;
 }
 static int vm_builtin_WeakMap_offsetUnset(ph7_context *pCtx,int nArg,ph7_value **apArg)

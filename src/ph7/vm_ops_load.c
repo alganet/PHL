@@ -2404,6 +2404,17 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				 * right truth value AND skips its "Expecting a variable not
 				 * a constant" warning (keyed on MEMOBJ_BOOL). */
 				int bExists = ph7_value_to_bool(&sResult);
+				if( bExists && pIdx && pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) ){
+					/* php's spl_array has_dimension: with its own offsetExists, isset()
+					 * also asks the stored VALUE, and a NULL one is not set -- while
+					 * the offsetExists() METHOD still says the key is there. */
+					sxu32 nElem = PH7_SplDimElemSlot(&(*pVm),pInst,pIdx,0);
+					ph7_value *pElem = (nElem == SXU32_HIGH) ? 0
+						: (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nElem);
+					if( pElem && (pElem->iFlags & MEMOBJ_NULL) ){
+						bExists = 0;
+					}
+				}
 				PH7_MemObjRelease(pTos);
 				pTos->nIdx = SXU32_HIGH;
 				if( bExists ){
