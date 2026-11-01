@@ -2710,12 +2710,31 @@ static sxi32 VmByRefArgsGivenValue(ph7_vm *pVm,ph7_class *pOwner,ph7_vm_func *pF
 	ph7_vm_func_arg *aFormal;
 	sxi32 nBrcIn = pVm->nBoundaryRc;
 	sxi32 rcNow;
+	ph7_vm_func *pShow;
 	int i,nFormal;
 	if( nArg < 1 ){
 		return SXRET_OK;
 	}
 	if( pFunc == 0 && pCallable ){
 		pFunc = VmCallableCalleeFunc(&(*pVm),pCallable,&pOwner);
+	}
+	pShow = pFunc;
+	if( pFunc && (pFunc->iFlags & VM_FUNC_NATIVE) && pFunc->pNative
+	 && pFunc->pNative->xFunc == vm_builtin_Closure_invoke && pCallable ){
+		/* `[$closure, '__invoke']`: php's __invoke carries the closure's own parameter
+		 * list, so the closure's formals decide -- under the name Closure::__invoke. */
+		ph7_value *pTarget = pCallable, *pIgnName = 0;
+		ph7_class *pIgnOwner = 0;
+		ph7_vm_func *pInner;
+		if( pCallable->iFlags & MEMOBJ_HASHMAP ){
+			pTarget = 0;
+			PH7_VmArrayCallableParts(&(*pVm),(ph7_hashmap *)pCallable->x.pOther,&pTarget,&pIgnName);
+		}
+		pInner = (pTarget && VmValueIsClosure(&(*pVm),pTarget))
+			? VmCallableCalleeFunc(&(*pVm),pTarget,&pIgnOwner) : 0;
+		if( pInner ){
+			pFunc = pInner;
+		}
 	}
 	if( pFunc == 0 ){
 		/* A host builtin (`call_user_func_array('sort', [$a])`): its by-ref positions
@@ -2831,7 +2850,7 @@ static sxi32 VmByRefArgsGivenValue(ph7_vm *pVm,ph7_class *pOwner,ph7_vm_func *pF
 		}
 		/* php numbers a POSITIONAL element by its own place (a variadic tail's
 			 * elements each get one) and a NAMED one by the formal it picked. */
-		PH7_VmWarnByRefValueGiven(&(*pVm),pOwner,pFunc,(sxu32)((bNamed ? idx : i) + 1),
+		PH7_VmWarnByRefValueGiven(&(*pVm),pOwner,pShow,(sxu32)((bNamed ? idx : i) + 1),
 			(aFormal[idx].iFlags & VM_FUNC_ARG_VARIADIC) ? 0 : &aFormal[idx].sName);
 		rcNow = pVm->nBoundaryRc;
 		if( rcNow != nBrcIn && PH7_CALLBACK_UNWOUND(rcNow) ){
