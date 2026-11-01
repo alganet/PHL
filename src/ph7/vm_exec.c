@@ -1209,7 +1209,20 @@ static sxi32 VmResolvePathByRef(ph7_vm *pVm,VmDeferredPath *pPath,ph7_value *pSl
 		return (rcT == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
 	}
 	if( pPath->eRoot == 1 ){
-		ph7_value *pRoot = VmExtractMemObj(&(*pVm),&pPath->sRootName,FALSE,TRUE); /* vivify $a */
+		ph7_value *pRoot;
+		if( pPath->nStep > 0 && pPath->aStep[0].isProp
+		 && VmExtractMemObj(&(*pVm),&pPath->sRootName,FALSE,FALSE) == 0 ){
+			/* `f($u->a)` with no $u: php's write fetch of a compiled variable does not
+			 * create it for a PROPERTY step (a subscript does) -- the null it reads is
+			 * refused as the object to modify, and $u stays undefined. */
+			SyBlob sMsg;
+			sxi32 rcM;
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"Attempt to modify property \"%z\" on null",&pPath->aStep[0].sProp);
+			rcM = VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsg);
+			return (rcM == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+		}
+		pRoot = VmExtractMemObj(&(*pVm),&pPath->sRootName,FALSE,TRUE); /* vivify $a */
 		if( pRoot == 0 ){
 			return SXRET_OK;
 		}
