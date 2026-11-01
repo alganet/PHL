@@ -2843,7 +2843,21 @@ case PH7_OP_DONE:
 			 * names the closing brace (the implicit return's line) */
 			pVm->nCurLine = sState.pEnforceRetFunc->nEndLine;
 		}
-		rc = VmEnforceReturnType(&(*pVm), sState.pEnforceRetFunc, pRetVal);
+		{
+			sxi32 iRetFlags = pRetVal ? pRetVal->iFlags : 0;
+			rc = VmEnforceReturnType(&(*pVm), sState.pEnforceRetFunc, pRetVal);
+			if( rc == SXRET_OK && pRetVal && pRetVal->iFlags != iRetFlags
+			 && (sState.pEnforceRetFunc->iFlags & VM_FUNC_REF_RETURN)
+			 && pRetVal->nIdx != SXU32_HIGH ){
+				/* a by-REFERENCE return is coerced in the variable it names (php
+				 * verifies the reference itself): `return $abc;` from a `: string`
+				 * function turns the caller's int into "123" */
+				ph7_value *pRefd = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pRetVal->nIdx);
+				if( pRefd && pRefd != pRetVal ){
+					PH7_MemObjStore(pRetVal,pRefd);
+				}
+			}
+		}
 		pVm->nCurLine = nSavedLine;
 		if( rc == PH7_ABORT ) goto Abort;
 		if( rc == PH7_EXCEPTION ){
