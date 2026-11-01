@@ -2709,6 +2709,30 @@ PH7_PRIVATE sxi32 VmEnforceBuiltinArgTypes(
 					zType = "array";
 					nType = (int)sizeof("array")-1;
 				}
+				if( pFunc->aSigParam ){
+					/* php's ZPP parses the arguments IN ORDER: a `callable` parameter
+					 * ahead of this one is judged first (`array_map("nope", 0)` names
+					 * the callback, not the array). PHL leaves a callable to the
+					 * builtin's own check, which a refusal here would never reach. */
+					int iCb;
+					for( iCb = 0 ; iCb < iArg && iCb < (int)pFunc->nSigParam ; ++iCb ){
+						VmArgScreenParam *pCbP = &pFunc->aSigParam[iCb];
+						if( (pCbP->nMask & VMSIG_CALLABLE) && !pCbP->bStub
+						 && !((apArg[iCb]->iFlags & MEMOBJ_NULL)
+						      && (pCbP->zType[0] == '?' || (pCbP->nMask & VMSIG_NULL))) ){
+							char zCbName[64];
+							sxi32 rcCb;
+							int nCb = pCbP->nName < (int)sizeof(zCbName) - 1 ? pCbP->nName : (int)sizeof(zCbName) - 1;
+							SyMemcpy(pCbP->zName,zCbName,(sxu32)nCb);
+							zCbName[nCb] = 0;
+							rcCb = PH7_CheckCallbackArg(pCtx,apArg[iCb],iCb + 1,zCbName,
+								pCbP->zType[0] == '?' || (pCbP->nMask & VMSIG_NULL));
+							if( rcCb != PH7_OK ){
+								return rcCb;
+							}
+						}
+					}
+				}
 				return PH7_VmThrowException(pCtx,"TypeError",
 					"%z(): Argument #%d ($%.*s) must be of type %.*s, %s given",
 					&pFunc->sName,iArg + 1,nName,zName,nType,zType,zGiven);
