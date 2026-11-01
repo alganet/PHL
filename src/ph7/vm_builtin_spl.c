@@ -258,7 +258,13 @@ static ph7_hashmap * WmStore(ph7_vm *pVm,ph7_class_instance *pWm,const char *zSl
 			return 0;
 		}
 	}
-	return PH7_HashmapCowSeparate(pVm,pSlot);
+	{
+		ph7_hashmap *pMap = PH7_HashmapCowSeparate(pVm,pSlot);
+		if( pMap && zSlot[2] == WM_VALS[2] ){
+			pMap->iFlags |= HASHMAP_EPHEMERON; /* see PH7_WeakMapValueNode */
+		}
+		return pMap;
+	}
 }
 /* The entry for an object id, or NULL. */
 static ph7_hashmap_node * WmFind(ph7_vm *pVm,ph7_hashmap *pMap,sxi64 iId)
@@ -302,6 +308,60 @@ static ph7_class_instance * WmNodeTarget(ph7_hashmap_node *pNode)
 	}
 	pCell = WkCellOf((ph7_class_instance *)pVal->x.pOther);
 	return pCell ? pCell->pObj : 0;
+}
+/*
+ * The cycle collector's view of a WeakMap. php treats an entry as an EPHEMERON:
+ * its value lives while its key does, so `$map[$o] = $o` (or a value that leads
+ * back to its key) is garbage once nothing else holds the key. Here the value is
+ * an element of the private __v array, which the collector saw as the MAP holding
+ * it -- an outside hold that kept such an entry, and its key, alive for good.
+ *
+ * So the __v array is HASHMAP_EPHEMERON (vm_gc.c never walks it) and the collector
+ * asks this instead, from the key: the node holding the value pMap keeps for
+ * pKey, or NULL. Read-only -- no separation, no pruning. *ppVals is the array the
+ * node is in, which a clone may share with its original.
+ */
+PH7_PRIVATE ph7_hashmap_node * PH7_WeakMapValueNode(ph7_vm *pVm,ph7_class_instance *pMap,
+	ph7_class_instance *pKey,ph7_hashmap **ppVals)
+{
+	ph7_value *pRefs = PH7_NativeAttr(pMap,WM_REFS);
+	ph7_value *pVals = PH7_NativeAttr(pMap,WM_VALS);
+	ph7_hashmap_node *pNode;
+	if( pRefs == 0 || pVals == 0 || (pRefs->iFlags & MEMOBJ_HASHMAP) == 0
+	 || (pVals->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return 0;
+	}
+	pNode = WmFind(pVm,(ph7_hashmap *)pRefs->x.pOther,(sxi64)pKey->nObjId);
+	if( pNode == 0 || WmNodeTarget(pNode) != pKey ){
+		return 0; /* not a key here, or the entry of a dead key whose id it reuses */
+	}
+	*ppVals = (ph7_hashmap *)pVals->x.pOther;
+	return WmFind(pVm,*ppVals,(sxi64)pKey->nObjId);
+}
+/* Enter a map in the registry the collector reads, once. */
+static void WmRegister(ph7_vm *pVm,ph7_class_instance *pWm)
+{
+	ph7_class_instance **apMap = (ph7_class_instance **)SySetBasePtr(&pVm->aWeakMap);
+	sxu32 n;
+	for( n = 0 ; n < SySetUsed(&pVm->aWeakMap) ; ++n ){
+		if( apMap[n] == pWm ){
+			return;
+		}
+	}
+	SySetPut(&pVm->aWeakMap,(const void *)&pWm);
+}
+/* xRelease: the map is going away, so it leaves the registry. */
+static void WmRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_class_instance **apMap = (ph7_class_instance **)SySetBasePtr(&pVm->aWeakMap);
+	sxu32 n, nUsed = SySetUsed(&pVm->aWeakMap);
+	for( n = 0 ; n < nUsed ; ++n ){
+		if( apMap[n] == pThis ){
+			apMap[n] = apMap[nUsed - 1];
+			(void)SySetPop(&pVm->aWeakMap);
+			return;
+		}
+	}
 }
 /* Forget every entry whose key has died. php prunes on count() and on iteration,
  * which is the only reason a WeakMap's size ever changes on its own. */
@@ -432,6 +492,7 @@ static int vm_builtin_WeakMap_offsetSet(ph7_context *pCtx,int nArg,ph7_value **a
 		}
 	}
 	WmPut(pVm,pVals,iId,nArg > 1 ? apArg[1] : 0);
+	WmRegister(pVm,pThis);
 	return PH7_OK;
 }
 static int vm_builtin_WeakMap_offsetGet(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -623,7 +684,7 @@ static sxi32 VmInstallWeak(ph7_vm *pVm)
 		 * indirect modification through it lands (PH7_CLASS_DIM_WRITABLE). */
 		{ "WeakMap", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOSERIALIZE|PH7_CLASS_DIM_WRITABLE,
 		  aMapMethod, SX_ARRAYSIZE(aMapMethod), 0, 0, aMapProp, SX_ARRAYSIZE(aMapProp),
-		  0, &sWmIterVtab, WmPresent },
+		  WmRelease, &sWmIterVtab, WmPresent },
 	};
 	static const char *azMapIface[] = { "ArrayAccess", "Countable", "IteratorAggregate" };
 	ph7_class *pMap;
@@ -14011,6 +14072,14 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 {
 	(void)pVm; (void)pThis; (void)pKey; (void)bCreate;
 	return SXU32_HIGH;
+}
+/* The cycle collector asks every key object for its WeakMap entries; with no WeakMap
+ * in this build no object is a key anywhere. */
+PH7_PRIVATE ph7_hashmap_node * PH7_WeakMapValueNode(ph7_vm *pVm,ph7_class_instance *pMap,
+	ph7_class_instance *pKey,ph7_hashmap **ppVals)
+{
+	(void)pVm; (void)pMap; (void)pKey; (void)ppVals;
+	return 0;
 }
 /* Same reasoning for the dual-iterator method forward: OP_MEMBER asks it on every
  * missing method, and with no SPL classes in this build the answer is always "not

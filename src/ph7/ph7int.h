@@ -889,6 +889,10 @@ struct ph7_hashmap
                                * array_walk_recursive() on every NESTED map it is inside
                                * (php leaves the top one unmarked), so a map that is its
                                * own descendant throws php's "Recursion detected". */
+#define HASHMAP_EPHEMERON 0x10 /* A WeakMap's value store: each element is held for its KEY
+                               * object, not for the map (php's ephemeron), so the cycle
+                               * collector walks it from the key (PH7_WeakMapValueNode) and
+                               * never from here. */
 /* An instance of the following structure is the context
  * for the FOREACH_STEP/FOREACH_INIT VM instructions.
  * Those instructions are used to implement the 'foreach'
@@ -4825,6 +4829,9 @@ struct ph7_vm
 	                             * and the defaults it restores; PH7_ClassInstanceRelease drops it) */
 	SyHash hWeakCell;           /* instance pointer bytes -> VmWeakCell* (weak-reference registry;
 	                             * PH7_ClassInstanceRelease kills matching cells on free) */
+	SySet aWeakMap;             /* ph7_class_instance*: every WeakMap that has held an entry, NOT
+	                             * owned (the class's xRelease drops it) -- how the cycle collector
+	                             * finds the entries a key object holds alive */
 	SyHash hDirHandle;          /* instance pointer bytes -> VmDirHandle* (the open DIR* behind a
 	                             * DirectoryIterator; the class's xRelease closes and unregisters) */
 	SySet aAutoload;            /* Stack of spl_autoload callbacks */
@@ -9118,6 +9125,8 @@ PH7_PRIVATE int vm_builtin_Closure_bindTo(ph7_context *pCtx, int nArg, ph7_value
 PH7_PRIVATE int vm_builtin_Closure_call(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Closure_construct(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Closure_invoke(ph7_context *pCtx, int nArg, ph7_value **apArg);
+PH7_PRIVATE ph7_hashmap_node * PH7_WeakMapValueNode(ph7_vm *pVm,ph7_class_instance *pMap,
+	ph7_class_instance *pKey,ph7_hashmap **ppVals);
 PH7_PRIVATE int vm_builtin_Closure_fromCallable(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Closure_getCurrent(ph7_context *pCtx, int nArg, ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_Fiber_construct(ph7_context *pCtx, int nArg, ph7_value **apArg);

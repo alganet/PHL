@@ -4135,6 +4135,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyHashInit(&pVm->hAutoloadActive,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hLazy,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hWeakCell,&pVm->sAllocator,0,0);
+	SySetInit(&pVm->aWeakMap,&pVm->sAllocator,sizeof(ph7_class_instance *));
 	SyHashInit(&pVm->hDirHandle,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hTypedSlot,&pVm->sAllocator,0,0);
 	SyHashInit(&pVm->hResourceId,&pVm->sAllocator,0,0);

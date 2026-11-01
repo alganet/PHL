@@ -186,6 +186,23 @@ struct VmGcCtx
 	ph7_vm *pVm;
 	SySet *pWork;  /* the worklist this phase is draining */
 	SySet *pDead;  /* where the collect phase files what it found */
+	SyHash *pClaim; /* WeakMap entry node -> VmGcClaim (see VmGcEntryVisit) */
+	int iEph;       /* VM_GC_EPH_*: what a walk does with a WeakMap entry this phase */
+};
+#define VM_GC_EPH_CLAIM 0 /* mark: subtract an entry once, from the first walk over it */
+#define VM_GC_EPH_PUSH  1 /* scan / collect: a white side hands its entries on */
+#define VM_GC_EPH_SKIP  2 /* everything else: entries are settled from the claim table */
+/* One WeakMap entry the mark phase subtracted, and the two sides that hold it. */
+typedef struct VmGcClaim VmGcClaim;
+struct VmGcClaim
+{
+	ph7_hashmap_node *pNode;  /* also the claim table's key bytes (SyHash keeps the pointer) */
+	ph7_hashmap *pVals;       /* the map side: the value array the entry lives in */
+	ph7_class_instance *pKey; /* the key side, or 0: no walk reached it, so it is held */
+	sxi64 iId;                /* the entry's key in pVals */
+	int bRestored;            /* the subtraction has been put back */
+	int bValsDead, bKeyDead;  /* sides in the dead set: pinned, so still safe to read */
+	ph7_value *pCut;          /* proof: the dead value's slot, uncounted and then cut */
 };
 typedef void (*ProcGcVisit)(VmGcCtx *pCtx,void *pChild,int bChildMap,ph7_value *pVal);
 
@@ -235,6 +252,206 @@ static void VmGcWalkClosureEnv(VmGcCtx *pCtx,ph7_class_instance *pThis,ProcGcVis
 		}
 	}
 }
+/*
+ * A WeakMap entry is an EPHEMERON (php's own rule): its value lives only while the
+ * map AND the key both do. `$map[$o] = $o` is garbage once nothing else holds the key,
+ * `$map[$o] = $map` once nothing else holds the map -- so the entry's one hold on its
+ * value is an edge of BOTH sides, subtracted once, and put back only if both sides
+ * survive. That is php's GC_FROM_WEAKMAP / GC_FROM_WEAKMAP_KEY pair, done here with a
+ * claim table:
+ *
+ *   mark     the first walk over an entry (the key's, or the map's value array, which
+ *            is HASHMAP_EPHEMERON) subtracts it and files a claim; the other side only
+ *            adds its name to it;
+ *   scan     a black side never puts an entry back by itself (VM_GC_EPH_SKIP), and a
+ *            white side hands it on to be scanned; afterwards VmGcEntrySettle puts
+ *            back every entry whose two sides both stayed black;
+ *   the rest the dead set's own walks skip entries, and the claim table settles them
+ *            once each: restored before the destructors, re-found by key afterwards
+ *            (a destructor may have unlinked one), uncounted and cut only when the
+ *            value is dead and so is one of its sides.
+ *
+ * Anything the table cannot account for is an outside hold: a missed reclaim, never a
+ * wrong one.
+ */
+static void VmGcEntryVisit(VmGcCtx *pCtx,ph7_hashmap *pVals,ph7_hashmap_node *pNode,
+	ph7_class_instance *pKey,ProcGcVisit xVisit)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyHashEntry *pEntry;
+	VmGcClaim *pRec;
+	ph7_value *pVal;
+	int bChildMap = 0;
+	void *pChild;
+	if( pCtx->iEph == VM_GC_EPH_SKIP || pCtx->pClaim == 0 ){
+		return;
+	}
+	pEntry = SyHashGet(pCtx->pClaim,(const void *)&pNode,sizeof(void *));
+	if( pCtx->iEph == VM_GC_EPH_CLAIM ){
+		if( pEntry ){
+			pRec = (VmGcClaim *)pEntry->pUserData;
+			if( pKey && pRec->pKey == 0 ){
+				pRec->pKey = pKey;
+			}
+			return;
+		}
+		if( !VmGcSlotOwned(&(*pVm),pNode->nValIdx,pNode) ){
+			return;
+		}
+	}else if( pEntry == 0 ){
+		return;
+	}
+	pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+	pChild = VmGcValueTarget(pVal,&bChildMap);
+	if( pChild == 0 || !VmGcCollectable(&(*pVm),pChild,bChildMap) ){
+		return;
+	}
+	if( pCtx->iEph == VM_GC_EPH_CLAIM ){
+		pRec = (VmGcClaim *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(VmGcClaim));
+		if( pRec == 0 ){
+			return;
+		}
+		SyZero(pRec,sizeof(VmGcClaim));
+		pRec->pNode = pNode;
+		pRec->pVals = pVals;
+		pRec->pKey = pKey;
+		pRec->iId = pNode->xKey.iKey;
+		if( SyHashInsert(pCtx->pClaim,(const void *)&pRec->pNode,sizeof(void *),pRec) != SXRET_OK ){
+			SyMemBackendFree(&pVm->sAllocator,pRec);
+			return;
+		}
+	}
+	xVisit(pCtx,pChild,bChildMap,pVal);
+}
+/* The entries this object holds alive as a KEY, in every WeakMap that has one. A
+ * clone shares its original's value array until either writes, and one shared node
+ * is one entry, not two. */
+static void VmGcWalkEphemerons(VmGcCtx *pCtx,ph7_class_instance *pKey,ProcGcVisit xVisit)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_instance **apMap = (ph7_class_instance **)SySetBasePtr(&pVm->aWeakMap);
+	sxu32 n, k, nMap = SySetUsed(&pVm->aWeakMap);
+	if( pCtx->iEph == VM_GC_EPH_SKIP ){
+		return;
+	}
+	for( n = 0 ; n < nMap ; ++n ){
+		ph7_hashmap *pVals = 0, *pSeen = 0;
+		ph7_hashmap_node *pNode = PH7_WeakMapValueNode(&(*pVm),apMap[n],pKey,&pVals);
+		if( pNode == 0 ){
+			continue;
+		}
+		for( k = 0 ; k < n ; ++k ){
+			if( PH7_WeakMapValueNode(&(*pVm),apMap[k],pKey,&pSeen) && pSeen == pVals ){
+				break;
+			}
+		}
+		if( k == n ){
+			VmGcEntryVisit(pCtx,pVals,pNode,pKey,xVisit);
+		}
+	}
+}
+/* The value a claim's node holds, as a container (no PHP may have run since the mark). */
+static void * VmGcClaimTarget(VmGcCtx *pCtx,VmGcClaim *pRec,int *pbMap)
+{
+	ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pRec->pNode->nValIdx);
+	return VmGcValueTarget(pVal,pbMap);
+}
+static void VmGcScanBlack(VmGcCtx *pCtx,void *pRoot,int bMap);
+/* After the scan: put back every entry both of whose sides stayed black. Blackening
+ * its value can blacken another entry's side, so run to a fixpoint. */
+static void VmGcEntrySettle(VmGcCtx *pCtx)
+{
+	int bChanged;
+	do{
+		SyHashEntry *pEntry;
+		bChanged = 0;
+		for( pEntry = SyHashFirstEntry(pCtx->pClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+			VmGcClaim *pRec = (VmGcClaim *)pEntry->pUserData;
+			int bChildMap = 0;
+			void *pChild;
+			if( pRec->bRestored || VmGcColor(pRec->pVals,1) == PH7_GC_WHITE
+			 || (pRec->pKey && VmGcColor(pRec->pKey,0) == PH7_GC_WHITE) ){
+				continue;
+			}
+			pRec->bRestored = 1;
+			bChanged = 1;
+			pChild = VmGcClaimTarget(pCtx,pRec,&bChildMap);
+			if( pChild ){
+				VmGcAddRef(pChild,bChildMap,1);
+				if( VmGcColor(pChild,bChildMap) != PH7_GC_BLACK ){
+					VmGcScanBlack(pCtx,pChild,bChildMap);
+				}
+			}
+		}
+	}while( bChanged );
+}
+/* Before the destructors: put back what is still subtracted, and note which sides are
+ * in the dead set -- the only ones the proof may read once PHP has run. */
+static void VmGcEntryRestore(VmGcCtx *pCtx)
+{
+	SyHashEntry *pEntry;
+	for( pEntry = SyHashFirstEntry(pCtx->pClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		VmGcClaim *pRec = (VmGcClaim *)pEntry->pUserData;
+		pRec->bValsDead = VmGcColor(pRec->pVals,1) == PH7_GC_DEAD;
+		pRec->bKeyDead = pRec->pKey && VmGcColor(pRec->pKey,0) == PH7_GC_DEAD;
+		if( !pRec->bRestored ){
+			int bChildMap = 0;
+			void *pChild = VmGcClaimTarget(pCtx,pRec,&bChildMap);
+			pRec->bRestored = 1;
+			if( pChild ){
+				VmGcAddRef(pChild,bChildMap,1);
+			}
+		}
+	}
+}
+/* The proof's view of an entry: if its value is dead and so is one of its sides, the
+ * slot holding it (found again from a side that cannot have been freed), else 0. */
+static ph7_value * VmGcEntryDeadSlot(VmGcCtx *pCtx,VmGcClaim *pRec,void **ppChild,int *pbMap)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_hashmap_node *pNode = 0;
+	ph7_value *pVal;
+	if( pRec->bValsDead ){
+		ph7_value sKey;
+		PH7_MemObjInitFromInt(pVm,&sKey,pRec->iId);
+		if( PH7_HashmapLookup(pRec->pVals,&sKey,&pNode) != SXRET_OK ){
+			pNode = 0;
+		}
+		PH7_MemObjRelease(&sKey);
+	}else if( pRec->bKeyDead ){
+		ph7_class_instance **apMap = (ph7_class_instance **)SySetBasePtr(&pVm->aWeakMap);
+		sxu32 n;
+		for( n = 0 ; n < SySetUsed(&pVm->aWeakMap) ; ++n ){
+			ph7_hashmap *pVals = 0;
+			ph7_hashmap_node *pFound = PH7_WeakMapValueNode(&(*pVm),apMap[n],pRec->pKey,&pVals);
+			if( pFound == pRec->pNode ){
+				pNode = pFound;
+				break;
+			}
+		}
+	}
+	if( pNode == 0 || pNode != pRec->pNode || !VmGcSlotOwned(&(*pVm),pNode->nValIdx,pNode) ){
+		return 0;
+	}
+	pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+	*ppChild = VmGcValueTarget(pVal,pbMap);
+	if( *ppChild == 0 || VmGcColor(*ppChild,*pbMap) != PH7_GC_DEAD ){
+		return 0;
+	}
+	return pVal;
+}
+static void VmGcClaimRelease(VmGcCtx *pCtx)
+{
+	SyHashEntry *pEntry;
+	if( pCtx->pClaim == 0 ){
+		return;
+	}
+	for( pEntry = SyHashFirstEntry(pCtx->pClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator,pEntry->pUserData);
+	}
+	SyHashRelease(pCtx->pClaim);
+	pCtx->pClaim = 0;
+}
 static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVisit)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -246,7 +463,10 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 		sxu32 n = pMap->nEntry;
 		while( n > 0 && pNode ){
 			ph7_hashmap_node *pNext = pNode->pPrev; /* reverse link -- insertion order */
-			if( VmGcSlotOwned(&(*pVm),pNode->nValIdx,pNode) ){
+			if( pMap->iFlags & HASHMAP_EPHEMERON ){
+				/* a WeakMap's value array: each element is an entry */
+				VmGcEntryVisit(pCtx,pMap,pNode,0,xVisit);
+			}else if( VmGcSlotOwned(&(*pVm),pNode->nValIdx,pNode) ){
 				ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
 				pChild = VmGcValueTarget(pVal,&bChildMap);
 				if( pChild && VmGcCollectable(&(*pVm),pChild,bChildMap) ){
@@ -276,6 +496,10 @@ static void VmGcWalkChildren(VmGcCtx *pCtx,void *pCont,int bMap,ProcGcVisit xVis
 			pEntry = pNext;
 		}
 		VmGcWalkClosureEnv(pCtx,pThis,xVisit);
+		if( SySetUsed(&pVm->aWeakMap) > 0
+		 && SyHashGet(&pVm->hWeakCell,(const void *)&pThis,sizeof(void *)) != 0 ){
+			VmGcWalkEphemerons(pCtx,pThis,xVisit);
+		}
 		if( pThis->iFlags & (VM_INSTANCE_LAZY_GHOST|VM_INSTANCE_LAZY_PROXY) ){
 			/* A lazy object's record: its initializer and a proxy's real instance
 			 * are this object's own edges, held nowhere else on its behalf. */
@@ -437,6 +661,8 @@ static void VmGcScanBlack(VmGcCtx *pCtx,void *pRoot,int bMap)
 	sSub.pVm = pCtx->pVm;
 	sSub.pDead = pCtx->pDead;
 	sSub.pWork = &pCtx->pVm->aGcAux;
+	sSub.pClaim = pCtx->pClaim;
+	sSub.iEph = VM_GC_EPH_SKIP; /* an entry comes back only through VmGcEntrySettle */
 	SySetReset(sSub.pWork);
 	VmGcSetColor(pRoot,bMap,PH7_GC_BLACK);
 	VmGcPush(sSub.pWork,pRoot,bMap);
@@ -564,8 +790,18 @@ static int VmGcVerifyDead(VmGcCtx *pCtx)
 	VmGcRef *aDead = (VmGcRef *)SySetBasePtr(pCtx->pDead);
 	sxu32 n, nDead = SySetUsed(pCtx->pDead);
 	int bOk = TRUE;
+	SyHashEntry *pEntry;
 	for( n = 0 ; n < nDead ; ++n ){
 		VmGcWalkChildren(pCtx,aDead[n].pPtr,aDead[n].bMap,VmGcUncountVisit);
+	}
+	for( pEntry = SyHashFirstEntry(pCtx->pClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		VmGcClaim *pRec = (VmGcClaim *)pEntry->pUserData;
+		void *pChild = 0;
+		int bChildMap = 0;
+		pRec->pCut = VmGcEntryDeadSlot(pCtx,pRec,&pChild,&bChildMap);
+		if( pRec->pCut ){
+			VmGcAddRef(pChild,bChildMap,-1);
+		}
 	}
 	for( n = 0 ; n < nDead ; ++n ){
 		if( VmGcRefCount(aDead[n].pPtr,aDead[n].bMap) != 1 ){
@@ -575,6 +811,14 @@ static int VmGcVerifyDead(VmGcCtx *pCtx)
 	}
 	for( n = 0 ; n < nDead ; ++n ){
 		VmGcWalkChildren(pCtx,aDead[n].pPtr,aDead[n].bMap,VmGcRecountVisit);
+	}
+	for( pEntry = SyHashFirstEntry(pCtx->pClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		VmGcClaim *pRec = (VmGcClaim *)pEntry->pUserData;
+		if( pRec->pCut ){
+			int bChildMap = 0;
+			void *pChild = VmGcValueTarget(pRec->pCut,&bChildMap);
+			VmGcAddRef(pChild,bChildMap,1);
+		}
 	}
 	return bOk;
 }
@@ -609,6 +853,7 @@ static void VmGcAdjustThreshold(ph7_vm *pVm,sxu32 nCollected,sxu32 nRoots)
 PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 {
 	VmGcCtx sCtx;
+	SyHash sClaim;
 	VmGcRef *aRoot, *aDead;
 	sxu32 n, nRoots, nDead, nCollected = 0;
 	pVm->bGcWanted = 0;
@@ -623,6 +868,9 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 	sCtx.pVm = pVm;
 	sCtx.pWork = &pVm->aGcWork;
 	sCtx.pDead = &pVm->aGcDead;
+	SyHashInit(&sClaim,&pVm->sAllocator,0,0);
+	sCtx.pClaim = &sClaim;
+	sCtx.iEph = VM_GC_EPH_CLAIM;
 	SySetReset(&pVm->aGcDead);
 
 	/* (1) mark: subtract every reference internal to the buffered subgraph */
@@ -634,6 +882,7 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 		}
 		VmGcMarkGrey(&sCtx,aRoot[n].pPtr,aRoot[n].bMap);
 	}
+	sCtx.iEph = VM_GC_EPH_PUSH;
 	/* (2) scan: put back what is still reachable from outside */
 	for( n = 0 ; n < nRoots ; ++n ){
 		aRoot = (VmGcRef *)SySetBasePtr(&pVm->aGcRoot);
@@ -642,6 +891,7 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 		}
 		VmGcScan(&sCtx,aRoot[n].pPtr,aRoot[n].bMap);
 	}
+	VmGcEntrySettle(&sCtx);
 	/* (3) gather what stayed white */
 	for( n = 0 ; n < nRoots ; ++n ){
 		aRoot = (VmGcRef *)SySetBasePtr(&pVm->aGcRoot);
@@ -672,6 +922,7 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 		/* Nothing was reclaimable. That is a full mark-and-scan spent, and the
 		 * threshold has to answer for it -- see VmGcAdjustThreshold. */
 		VmGcAdjustThreshold(pVm,0,nRoots);
+		VmGcClaimRelease(&sCtx);
 		pVm->bGcRunning = 0;
 		return 0;
 	}
@@ -684,7 +935,9 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 	for( n = 0 ; n < nDead ; ++n ){
 		VmGcAddRef(aDead[n].pPtr,aDead[n].bMap,1);
 	}
+	sCtx.iEph = VM_GC_EPH_SKIP;
 	VmGcRestoreDead(&sCtx);
+	VmGcEntryRestore(&sCtx);
 	for( n = 0 ; n < nDead ; ++n ){
 		aDead = (VmGcRef *)SySetBasePtr(&pVm->aGcDead);
 		if( aDead[n].bMap == 0 ){
@@ -696,9 +949,17 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 	}
 	/* (5) prove it, then break the edges inside the dead set */
 	if( VmGcVerifyDead(&sCtx) ){
+		SyHashEntry *pEntry;
 		aDead = (VmGcRef *)SySetBasePtr(&pVm->aGcDead);
 		for( n = 0 ; n < nDead ; ++n ){
 			VmGcWalkChildren(&sCtx,aDead[n].pPtr,aDead[n].bMap,VmGcCutVisit);
+		}
+		for( pEntry = SyHashFirstEntry(&sClaim) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+			VmGcClaim *pRec = (VmGcClaim *)pEntry->pUserData;
+			if( pRec->pCut ){
+				PH7_MemObjRelease(pRec->pCut); /* the value is pinned: drops the edge only */
+				pRec->pCut = 0;
+			}
 		}
 		nCollected = nDead;
 	}
@@ -727,6 +988,7 @@ PH7_PRIVATE sxu32 PH7_GcCollect(ph7_vm *pVm)
 	SySetReset(&pVm->aGcDead);
 	pVm->nGcCollected += nCollected;
 	VmGcAdjustThreshold(pVm,nCollected,nRoots);
+	VmGcClaimRelease(&sCtx);
 	pVm->bGcRunning = 0;
 	return nCollected;
 }
