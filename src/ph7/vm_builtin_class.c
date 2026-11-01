@@ -2671,6 +2671,8 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 	SyString *aNames = 0;     /* Name map, lazily allocated when a string key appears */
 	ph7_hashmap_node **apNode = 0; /* Per-position node: is this element a REFERENCE? */
 	sxu8 *aKeepRef = 0;       /* Per-position: a reference element a __call keeps whole */
+	ph7_value *aCopy = 0;     /* The plain elements' copies: php hands a callee a VALUE */
+	sxu32 nCopy = 0;
 	sxu32 nSlot = 0;          /* Number of collected arguments */
 	int bFolded;              /* php's compiler folded this forward (VmForwardFolded) */
 	sxi32 rc;
@@ -2712,6 +2714,12 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 						if( apNode ){
 							SyMemBackendFree(&pCtx->pVm->sAllocator,apNode);
 						}
+						if( aCopy ){
+							for( n = 0 ; n < nCopy ; n++ ){
+								PH7_MemObjRelease(&aCopy[n]);
+							}
+							SyMemBackendFree(&pCtx->pVm->sAllocator,aCopy);
+						}
 						return PH7_ContextMemoryError(pCtx);
 					}
 					SyZero(aNames,pMap->nEntry * sizeof(SyString));
@@ -2727,6 +2735,24 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 			}
 			if( apNode ){
 				apNode[nSlot] = pEntry;
+			}
+			if( !PH7_HashmapNodeIsRef(pEntry) ){
+				/* A plain element is passed as a COPY: a by-reference parameter (or a
+				 * builtin's prefer-ref one, array_multisort) works on that copy and the
+				 * caller's array is left alone. Only an element that is itself a
+				 * reference (`[&$v]`) reaches the callee as that reference. */
+				if( aCopy == 0 ){
+					aCopy = (ph7_value *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,
+						pMap->nEntry * sizeof(ph7_value));
+				}
+				if( aCopy ){
+					ph7_value *pCopy = &aCopy[nCopy++];
+					PH7_MemObjInit(pCtx->pVm,pCopy);
+					PH7_MemObjStore(pValue,pCopy);
+					pCopy->nIdx = SXU32_HIGH;
+					pCopy->iFlags |= MEMOBJ_AUX_CUFVAL; /* a copy made on purpose */
+					pValue = pCopy;
+				}
 			}
 			SySetPut(&aArg,(const void *)&pValue);
 			nSlot++;
@@ -2784,6 +2810,12 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 	}
 	if( aKeepRef ){
 		SyMemBackendFree(&pCtx->pVm->sAllocator,aKeepRef);
+	}
+	if( aCopy ){
+		for( n = 0 ; n < nCopy ; n++ ){
+			PH7_MemObjRelease(&aCopy[n]);
+		}
+		SyMemBackendFree(&pCtx->pVm->sAllocator,aCopy);
 	}
 	pCtx->pVm->bDiscardCallback = 0;   /* see the call_user_func sibling */
 	pCtx->pVm->bDynamicForward = 0;
