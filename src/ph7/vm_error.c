@@ -9601,10 +9601,33 @@ Rethrow:
 				if( pCatch->nLine ){
 					pVm->nCurLine = pCatch->nLine;   /* php binds at the `catch` line */
 				}
-				pThis->iRef++;
-				PH7_MemObjRelease(pObj);
-				pObj->x.pOther = pThis;
-				MemObjSetType(pObj,MEMOBJ_OBJ);
+				int bRefused = 0;
+				if( PH7_VM_STORE_FILTERED(pVm,pObj->nIdx) ){
+					/* The variable is a reference a typed property holds (`$r =
+					 * &$o->i; catch (Exception $r)`): the binding is a write like
+					 * any other, and php refuses one the property's type does not
+					 * take -- the variable keeps its value and the body never
+					 * runs (the refusal is deferred like a throw from the body). */
+					ph7_value sExcVal;
+					PH7_MemObjInit(pVm,&sExcVal);
+					sExcVal.x.pOther = pThis;
+					MemObjSetType(&sExcVal,MEMOBJ_OBJ);
+					sxu8 bSavedStrict = pVm->bCurStrict;
+					pThis->iRef++;
+					/* (php binds a catch variable strictly: a Stringable exception
+					 * is no string for it) */
+					pVm->bCurStrict = 1;
+					bRefused = VmEnforcePropertyTypeOnStore(&(*pVm),pObj->nIdx,&sExcVal,
+						VM_TYPED_STORE_VIA_REF) != SXRET_OK;
+					pVm->bCurStrict = bSavedStrict;
+					PH7_MemObjRelease(&sExcVal);
+				}
+				if( !bRefused ){
+					pThis->iRef++;
+					PH7_MemObjRelease(pObj);
+					pObj->x.pOther = pThis;
+					MemObjSetType(pObj,MEMOBJ_OBJ);
+				}
 				pVm->nCurLine = nSavedLine;
 			}else if( pThis->iRef == 1 ){
 				/* A catch with no variable releases the exception as its first act

@@ -578,6 +578,35 @@ PH7_PRIVATE VmOpRc VmExecOpCatch(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 			 * binding is the catch's first act, so its body never runs. */
 			sxi32 nBrcBefore = pVm->nBoundaryRc;
 			const void *pResBefore = (const void *)pVm->pResumeFrame;
+			if( PH7_VM_STORE_FILTERED(pVm,pObj->nIdx) ){
+				/* The variable is a reference a typed property holds (`$r = &$o->i;
+				 * catch (Exception $r)`): the binding is a write like any other,
+				 * and php refuses one the property's type does not take -- before
+				 * the catch body runs, leaving the variable as it was. */
+				ph7_value sExcVal;
+				sxi32 rcType;
+				PH7_MemObjInit(pVm,&sExcVal);
+				sExcVal.x.pOther = pBind;
+				MemObjSetType(&sExcVal,MEMOBJ_OBJ);
+				sxu8 bSavedStrict = pVm->bCurStrict;
+				pBind->iRef++;
+				/* (php binds a catch variable strictly: a Stringable exception
+				 * is no string for it) */
+				pVm->bCurStrict = 1;
+				rcType = VmEnforcePropertyTypeOnStore(&(*pVm),pObj->nIdx,&sExcVal,VM_TYPED_STORE_VIA_REF);
+				pVm->bCurStrict = bSavedStrict;
+				PH7_MemObjRelease(&sExcVal);
+				if( rcType != SXRET_OK ){
+					PH7_ClassInstanceUnref(pBind);
+					if( rcType == PH7_ABORT ){
+						VM_EXIT_ABORT;
+					}
+					if( pVm->nBoundaryRc != nBrcBefore ){
+						VM_EXIT_BREAK;   /* parked: the next fetch routes it */
+					}
+					VM_EXIT_EXCEPTION;
+				}
+			}
 			pBind->iRef++;
 			PH7_MemObjRelease(pObj);
 			pObj->x.pOther = pBind;
