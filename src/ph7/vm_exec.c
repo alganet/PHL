@@ -2863,7 +2863,9 @@ case PH7_OP_DONE:
 		 * return to report on, and php names the closing brace there. */
 		sxu32 nSavedLine = pVm->nCurLine;
 		if( !(pInstr->iP1 && pTos >= pStack) && pRefNoticeFunc->nEndLine > 0 ){
-			pVm->nCurLine = pRefNoticeFunc->nEndLine;
+			/* (a bare `return;` -- iP2 bit 1 -- reports on its own line) */
+			pVm->nCurLine = ((pInstr->iP2 & 1) && pInstr->nLine > 0) ? pInstr->nLine
+				: pRefNoticeFunc->nEndLine;
 		}
 		PH7_VmThrowError(&(*pVm),0,PH7_CTX_NOTICE,
 			"Only variable references should be returned by reference");
