@@ -2907,6 +2907,68 @@ PH7_PRIVATE int vm_builtin_Closure_call(ph7_context *pCtx, int nArg, ph7_value *
 	return rc;
 }
 /*
+ * php's compare handler for Closure (zend_closure_compare). Only closures made FROM a
+ * callable -- Closure::fromCallable(), `f(...)` -- compare, and they are equal when
+ * they run the same function on the same $this from the same scope; a real closure
+ * (`function () {}`) equals only itself, and any other pair is uncomparable. A
+ * scalar partner is php's cast rule, not this handler's.
+ */
+static int VmClosureAttrSame(ph7_class_instance *pA,ph7_class_instance *pB,const char *zAttr,
+	int bText)
+{
+	SyString sAttr;
+	ph7_value *pVa,*pVb;
+	int bNa,bNb;
+	SyStringInitFromBuf(&sAttr,zAttr,SyStrlen(zAttr));
+	pVa = PH7_ClassInstanceFetchAttr(pA,&sAttr);
+	pVb = PH7_ClassInstanceFetchAttr(pB,&sAttr);
+	bNa = pVa == 0 || (pVa->iFlags & MEMOBJ_NULL) || (bText && (pVa->iFlags & MEMOBJ_STRING)
+		&& SyBlobLength(&pVa->sBlob) == 0);
+	bNb = pVb == 0 || (pVb->iFlags & MEMOBJ_NULL) || (bText && (pVb->iFlags & MEMOBJ_STRING)
+		&& SyBlobLength(&pVb->sBlob) == 0);
+	if( bNa || bNb ){
+		return bNa && bNb;
+	}
+	if( !bText ){
+		/* an object: the very same one */
+		return (pVa->iFlags & MEMOBJ_OBJ) && (pVb->iFlags & MEMOBJ_OBJ) && pVa->x.pOther == pVb->x.pOther;
+	}
+	return (pVa->iFlags & MEMOBJ_STRING) && (pVb->iFlags & MEMOBJ_STRING)
+		&& SyBlobLength(&pVa->sBlob) == SyBlobLength(&pVb->sBlob)
+		&& SyStrnicmp((const char *)SyBlobData(&pVa->sBlob),(const char *)SyBlobData(&pVb->sBlob),
+			SyBlobLength(&pVa->sBlob)) == 0;
+}
+static int VmClosureIsFake(ph7_class_instance *pThis)
+{
+	SyString sAttr;
+	ph7_value *pFn;
+	SyStringInitFromBuf(&sAttr,"__fn",4);
+	pFn = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+	return pFn && (pFn->iFlags & MEMOBJ_STRING) && SyBlobLength(&pFn->sBlob) > 0
+		&& ((const char *)SyBlobData(&pFn->sBlob))[0] != '[';
+}
+static void VmClosureCompare(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *pCtx)
+{
+	ph7_class_instance *pOther = pCtx->pOther;
+	if( pOther == 0 ){
+		return; /* a scalar partner: php's cast rule */
+	}
+	pCtx->bAnswered = 1;
+	pCtx->iResult = 1; /* php's ZEND_UNCOMPARABLE */
+	if( pOther == pThis ){
+		pCtx->iResult = 0;
+		return;
+	}
+	if( pVm->pClosureClass == 0 || pOther->pClass != pVm->pClosureClass
+	 || !VmClosureIsFake(pThis) || !VmClosureIsFake(pOther) ){
+		return;
+	}
+	if( VmClosureAttrSame(pThis,pOther,"__fn",1) && VmClosureAttrSame(pThis,pOther,"__this",0)
+	 && VmClosureAttrSame(pThis,pOther,"__scope",1) && VmClosureAttrSame(pThis,pOther,"__called",1) ){
+		pCtx->iResult = 0;
+	}
+}
+/*
  * Closure — declared entirely from C.
  *
  * Its three methods were the first in the engine whose body is a C routine rather
@@ -2977,7 +3039,11 @@ PH7_PRIVATE sxi32 PH7_VmInstallClosureNative(ph7_vm *pVm)
 		aProp, SX_ARRAYSIZE(aProp),
 		VmClosureRelease, 0, PH7_ClosurePresent
 	};
-	return PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	if( rc == SXRET_OK ){
+		rc = PH7_NativeClassInstallCmpHook(&(*pVm),"Closure",VmClosureCompare);
+	}
+	return rc;
 }
 /*
  * Closure::bindTo($newThis, $scope='static') / Closure::bind($closure, $newThis, $scope='static').
