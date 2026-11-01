@@ -4040,9 +4040,14 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 	 * property store exactly as to an argument (`$o->u = 1.5` on an `int|string`
 	 * is its TypeError there), which this used to deny outright. */
 	if( pAttr->iFlags & PH7_CLASS_ATTR_UNION ){
+		sxi32 nBrcCast = pVm->nBoundaryRc;
+		const void *pResCast = (const void *)pVm->pResumeFrame;
 		sxi32 rc = VmCoerceToUnion(pVm, pValue, &pAttr->aUnionAlts,
 			(pAttr->iFlags & PH7_CLASS_ATTR_NULLABLE) ? 1 : 0,
 			bStrict,pHintScope);
+		if( rc != SXRET_OK && PH7_VmClassLookupRaised(pVm,nBrcCast,pResCast) ){
+			return PH7_EXCEPTION;   /* (the string member's __toString() threw) */
+		}
 		if( rc == SXRET_OK ){
 			pVmAttr->iState &= ~(VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_TYPE_DEFER);
 			return SXRET_OK;
@@ -4198,7 +4203,16 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 			 && !PH7_MemObjStringIsNumeric(pValue) ){
 				return VmThrowPropertyTypeError(pVm,pVmAttr,"string",bViaRef);
 			}
-			xCast(pValue);
+			{
+				/* A __toString() that throws leaves the object as it was: the
+				 * store is abandoned, never made with the uncoerced value */
+				sxi32 nBrcCast = pVm->nBoundaryRc;
+				const void *pResCast = (const void *)pVm->pResumeFrame;
+				xCast(pValue);
+				if( PH7_VmClassLookupRaised(pVm,nBrcCast,pResCast) ){
+					return PH7_EXCEPTION;
+				}
+			}
 		}
 	}else{
 		/* Mask matched — an int property accepting a whole-real must
