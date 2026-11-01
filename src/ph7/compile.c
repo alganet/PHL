@@ -3475,7 +3475,8 @@ static sxi32 GenStateEmitExprCode(
 						void *pDynName = pInstr->p3;
 						sxu8 bKwClass = pInstr->bDiscard;
 						(void)PH7_VmPopInstr(pGen->pVm);
-						PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD,0,0,pDynName,0);
+						/* (read, never made: OP_MEMBER warns for an undefined one) */
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD,1,1,pDynName,0);
 						PH7_VmEmitInstr(pGen->pVm,PH7_OP_MEMBER,1,PH7_MEMBER_METHOD,0,0);
 						PH7_VmPeekInstr(pGen->pVm)->bDiscard = bKwClass;
 					}

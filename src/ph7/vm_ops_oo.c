@@ -3510,6 +3510,20 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					if( pInstr->iP2 == PH7_MEMBER_METHOD ){
 						if( (pTos->iFlags & MEMOBJ_STRING) == 0 ){
 							sxi32 rcMn;
+							sxi32 nBrcIn = pVm->nBoundaryRc;
+							VmInstr *pNameLoad = pInstr > pState->aInstr ? pInstr - 1 : 0;
+							if( pNameLoad && pNameLoad->iOp == PH7_OP_LOAD && pNameLoad->p3
+							 && pNameLoad->iP1 == 1 && pNameLoad->iP2 == 1
+							 && (pTos->iFlags & MEMOBJ_NULL) ){
+								/* `C::$m()`: php reads the name only once the class is
+								 * known, so an undefined $m warns here, after a missing
+								 * class has had its say (the load was quiet) */
+								SyString sVar;
+								SyStringInitFromBuf(&sVar,pNameLoad->p3,SyStrlen((const char *)pNameLoad->p3));
+								if( PH7_VmExtractVarSlot(&(*pVm),&sVar,FALSE,pNameLoad->nSite,pState->aInstr) == 0 ){
+									VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sVar),&sVar);
+								}
+							}
 							VmPopOperand(&pTos,1);
 							PH7_MemObjRelease(pTos);
 							MemObjSetType(pTos,MEMOBJ_NULL);
@@ -3517,6 +3531,11 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							if( pThis ){
 								PH7_ClassInstanceUnref(pThis);
 								pThis = 0;
+							}
+							if( pVm->nBoundaryRc != nBrcIn ){
+								/* the warning's handler threw: that throw is parked, and
+								 * it is the one php raises */
+								VM_EXIT_BREAK;
 							}
 							rcMn = VmThrowFromVm(&(*pVm),"Error","Method name must be a string",
 								sizeof("Method name must be a string")-1);
