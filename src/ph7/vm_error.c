@@ -3491,6 +3491,14 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 					PH7_MemObjToInteger(pValue);
 					return SXRET_OK;
 				}
+				if( PH7_RealFitsInt64((double)r) ){
+					/* A fractional float that fits: php's `int` member TAKES it, behind
+					 * "Implicit conversion ... loses precision" (zend_parse_arg_long_weak
+					 * answers yes), so no later member is ever asked -- `int|string`
+					 * given 0.5 is int(0), not "0.5". The scope policy refuses that
+					 * deprecation, which refuses the whole union. */
+					return SXERR_INVALID;
+				}
 			}
 			if( kind == 1 ){
 				PH7_MemObjToInteger(pValue);
@@ -3507,6 +3515,11 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 					PH7_MemObjRelease(&sNum);
 					PH7_MemObjToInteger(pValue);
 					return SXRET_OK;
+				}
+				if( PH7_RealFitsInt64((double)sNum.rVal) ){
+					/* "0.5" into int|bool: the same deprecated take as a float (above) */
+					PH7_MemObjRelease(&sNum);
+					return SXERR_INVALID;
 				}
 				PH7_MemObjRelease(&sNum);
 			}
