@@ -656,15 +656,20 @@ PH7_PRIVATE int vm_builtin_class_alias(ph7_context *pCtx,int nArg,ph7_value **ap
 		/* The alias name is already a declared class/interface/trait/enum. php
 		 * refuses and — this is php's own quirk, not a slip — names the file and
 		 * line of the class being ALIASED, not of the name already taken. */
+		/* ...and words it with the ALIASED class's kind (zend_get_object_type):
+		 * aliasing an interface onto a taken name is "Cannot redeclare interface b" */
+		const char *zKind = (pClass->iFlags & PH7_CLASS_INTERFACE) ? "interface"
+			: (pClass->iFlags & PH7_CLASS_TRAIT) ? "trait"
+			: (pClass->iFlags & PH7_CLASS_ENUM) ? "enum" : "class";
 		if( pClass->sFile.nByte > 0 ){
 			VmErrorFormat(pCtx->pVm,PH7_CTX_WARNING,
-				"Cannot redeclare class %.*s (previously declared in %.*s:%u)",
-				nNewLen,zNewRaw,
+				"Cannot redeclare %s %.*s (previously declared in %.*s:%u)",
+				zKind,nNewLen,zNewRaw,
 				(int)pClass->sFile.nByte,pClass->sFile.zString,pClass->nLine);
 		}else{
 			/* No defining file: php's own wording for a class it did not compile. */
 			VmErrorFormat(pCtx->pVm,PH7_CTX_WARNING,
-				"Cannot redeclare class %.*s",nNewLen,zNewRaw);
+				"Cannot redeclare %s %.*s",zKind,nNewLen,zNewRaw);
 		}
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
