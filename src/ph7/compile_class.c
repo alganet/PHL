@@ -101,6 +101,17 @@ static ph7_class * GenStateLinkClass(ph7_gen_state *pGen,SyBlob *pName)
 	return PH7_VmExtractClass(pGen->pVm,
 		(const char *)SyBlobData(pName),(sxu32)SyBlobLength(pName),FALSE,0);
 }
+/* ...a PARENT or an INTERFACE, which may be a class still NEARLY LINKED (its
+ * variance pairs settling: PH7_VmNearlyLinkedClass) */
+static ph7_class * GenStateLinkClassNear(ph7_gen_state *pGen,SyBlob *pName)
+{
+	ph7_class *pNear;
+	if( pGen->bDeclCheck ){
+		return 0;
+	}
+	pNear = PH7_VmNearlyLinkedClass(pGen->pVm,(const char *)SyBlobData(pName),(sxu32)SyBlobLength(pName));
+	return pNear ? pNear : GenStateLinkClass(pGen,pName);
+}
 /*
  * A class name as php's `%s` prints it in a refusal: an ANONYMOUS class's name
  * carries a NUL and the declaring file after `@anonymous`, and the sentence stops
@@ -5691,7 +5702,7 @@ static sxi32 GenStateCompileInterfaceBody(ph7_gen_state *pGen)
 					}
 					return SXRET_OK;
 				}
-				pParent = GenStateLinkClass(pGen,&sResolved);
+				pParent = GenStateLinkClassNear(pGen,&sResolved);
 				pFoundParent = pParent;
 				SyStringInitFromBuf(&sBaseName,
 					(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));
@@ -7598,9 +7609,13 @@ static sxi32 GenStateScanDeferDeps(ph7_gen_state *pGen,int bAnon,int iSelfKind,
 				if( aReq[n].cKind != aLinkOrder[iPass] ){
 					continue;
 				}
-				pFound = bNoAutoload
-					? GenStateFindDeclaredClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte)
-					: PH7_VmExtractClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+				pFound = aReq[n].cKind != PH7_DEFER_KIND_TRAIT
+					? PH7_VmNearlyLinkedClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte) : 0;
+				if( pFound == 0 ){
+					pFound = bNoAutoload
+						? GenStateFindDeclaredClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte)
+						: PH7_VmExtractClass(pGen->pVm,aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+				}
 				if( pFound && aReq[n].cKind == PH7_DEFER_KIND_TRAIT ){
 					/* A `use` naming a class that is no trait is php's run-time Error
 					 * ("A cannot use B - it is not a trait"), raised where the
@@ -9440,7 +9455,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				}
 				return SXRET_OK;
 			}
-			pBase = GenStateLinkClass(pGen,&sResolved);
+			pBase = GenStateLinkClassNear(pGen,&sResolved);
 			pFoundBase = pBase;
 			SyStringInitFromBuf(&sBaseName,
 				(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));
@@ -9514,7 +9529,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					}
 					break;
 				}
-				pInterface = GenStateLinkClass(pGen,&sResolved);
+				pInterface = GenStateLinkClassNear(pGen,&sResolved);
 				pFoundInterface = pInterface;
 				SyStringInitFromBuf(&sIntName,
 					(const char *)SyBlobData(&sResolved),SyBlobLength(&sResolved));

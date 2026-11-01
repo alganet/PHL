@@ -376,7 +376,12 @@ PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDefe
 			? PH7_VmAutoloadHoldLinking(&(*pVm),pDefer->sSelfName.zString,pDefer->sSelfName.nByte) : 0;
 		sxi32 rcReq = SXRET_OK;
 		for( n = 0 ; n < SySetUsed(&pDefer->aRequired) ; ++n ){
-			ph7_class *pReq = PH7_VmExtractClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+			/* (a parent or an interface may be nearly linked: PH7_VmNearlyLinkedClass) */
+			ph7_class *pReq = aReq[n].cKind != PH7_DEFER_KIND_TRAIT
+				? PH7_VmNearlyLinkedClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte) : 0;
+			if( pReq == 0 ){
+				pReq = PH7_VmExtractClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte,FALSE,0);
+			}
 			if( pReq == 0 ){
 				*ppMissing = &aReq[n];
 				break; /* caller throws */
@@ -426,6 +431,19 @@ PH7_PRIVATE sxi32 VmExecDeferredClass(ph7_vm *pVm,VmDeferredClass *pDefer,VmDefe
 		return SXERR_ABORT;
 	}
 	pDefer->bDone = 1;
+	if( pVm->pSettling ){
+		/* a parent or an interface that was nearly linked settles now */
+		for( n = 0 ; n < SySetUsed(&pDefer->aRequired) ; ++n ){
+			ph7_class *pNear;
+			if( aReq[n].cKind == PH7_DEFER_KIND_TRAIT ){
+				continue;
+			}
+			pNear = PH7_VmNearlyLinkedClass(&(*pVm),aReq[n].sName.zString,aReq[n].sName.nByte);
+			if( pNear && PH7_ClassObligeNearUsed(&(*pVm),pNear) == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+		}
+	}
 	return SXRET_OK;
 }
 /*

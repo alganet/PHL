@@ -2717,21 +2717,28 @@ static void OoObligeLoaderFatal(ph7_vm *pVm,VmClassObligeSet *pSet,const SyStrin
  * which class they could not check against). The generator is the VM's own; a
  * refusal halts the script as the compile fatal it is.
  */
+static sxi32 OoCheckObligePairs(ph7_vm *pVm,VmClassObligeSet *pSet,int bFinal);
+static sxi32 OoSettleObligeNames(ph7_vm *pVm,VmClassObligeSet *pSet,int *pbExited);
 static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 {
-	ph7_gen_state *pGen = &pVm->sCodeGen;
-	VmClassOblige *aRec;
-	SyString *aName;
-	sxu32 n, nErr;
-	struct VmClassObligeSet *pSavedOblige;
-	ProcConsumer xSavedErr;
-	void *pSavedErrData;
-	int bSavedRun;
-	sxi32 rc = SXRET_OK;
+	int bExited = 0;
 	if( pSet->bDone ){
 		return SXRET_OK;
 	}
 	pSet->bDone = 1;
+	if( OoSettleObligeNames(&(*pVm),pSet,&bExited) == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
+	if( bExited ){
+		return SXRET_OK;
+	}
+	return OoCheckObligePairs(&(*pVm),pSet,1);
+}
+/* Autoload the names a set's pairs left open, in php's order. */
+static sxi32 OoSettleObligeNames(ph7_vm *pVm,VmClassObligeSet *pSet,int *pbExited)
+{
+	SyString *aName;
+	sxu32 n;
 	aName = (SyString *)SySetBasePtr(&pSet->aName);
 	for( n = 0 ; n < SySetUsed(&pSet->aName) ; ++n ){
 		sxi32 nBrc = pVm->nBoundaryRc;
@@ -2760,16 +2767,34 @@ static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 		}
 		if( PH7_VmClassLookupRaised(&(*pVm),nBrc,pResume) ){
 			/* The loader exited: no later name is asked for. */
+			*pbExited = 1;
 			return SXRET_OK;
 		}
 	}
+	return SXRET_OK;
+}
+/*
+ * Check a set's pairs. bFinal: nothing is left to hope for, so a pair naming a class
+ * still missing is refused; otherwise such a pair is passed for now and only one
+ * that can be decided already may refuse.
+ */
+static sxi32 OoCheckObligePairs(ph7_vm *pVm,VmClassObligeSet *pSet,int bFinal)
+{
+	ph7_gen_state *pGen = &pVm->sCodeGen;
+	VmClassOblige *aRec;
+	sxu32 n, nErr;
+	struct VmClassObligeSet *pSavedOblige;
+	ProcConsumer xSavedErr;
+	void *pSavedErrData;
+	int bSavedRun;
+	sxi32 rc = SXRET_OK;
 	pSavedOblige = pGen->pOblige;
 	bSavedRun = pGen->bObligeRun;
 	nErr = pGen->nErr;
 	xSavedErr = pGen->xErr;
 	pSavedErrData = pGen->pErrData;
 	pGen->pOblige = 0;
-	pGen->bObligeRun = 1;
+	pGen->bObligeRun = bFinal ? 1 : 0;
 	pGen->nErr = 0; /* a refusal is this statement's own, never a stale unit's next */
 	/* An eval() leaves the generator with no consumer; this refusal still prints,
 	 * and from the declaration's activation, which is on php's trace. */
@@ -2821,6 +2846,28 @@ static sxi32 OoSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 	return SXRET_OK;
 }
 /*
+ * The NEARLY LINKED class of that name (see below), or 0. php's link finds one as a
+ * PARENT or an INTERFACE (ZEND_FETCH_CLASS_ALLOW_NEARLY_LINKED), so the loader its
+ * own pairs triggered may declare a subclass of it -- `class C extends B` while B
+ * waits for C -- and nothing else sees it.
+ */
+PH7_PRIVATE ph7_class * PH7_VmNearlyLinkedClass(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	VmClassObligeSet *pSet;
+	if( nByte > 0 && zName[0] == '\\' ){
+		zName++;
+		nByte--;
+	}
+	for( pSet = pVm->pSettling ; pSet ; pSet = pSet->pOuter ){
+		ph7_class *pNear = pSet->pClass;
+		if( pNear && SyStringLength(&pNear->sName) == nByte
+		 && SyStrnicmp(SyStringData(&pNear->sName),zName,nByte) == 0 ){
+			return pNear;
+		}
+	}
+	return 0;
+}
+/*
  * While its pairs settle, the class is php's NEARLY LINKED one: filed where a
  * variance check reached through the autoloads it triggers can find it, so two
  * classes whose signatures name each other -- an adapter's getEnum() returning
@@ -2838,6 +2885,31 @@ PH7_PRIVATE sxi32 PH7_ClassSettleObligations(ph7_vm *pVm,VmClassObligeSet *pSet)
 	rc = OoSettleObligations(&(*pVm),pSet);
 	pVm->pSettling = pSet->pOuter;
 	return rc;
+}
+/*
+ * A class just LINKED with a NEARLY LINKED one as its parent or an interface: php
+ * settles the nearly linked class's pairs right there, with nothing left to hope
+ * for, inside whatever loader declared the new class -- so a refusal names that
+ * loader's frame, a class still missing is "Could not check compatibility", and
+ * nothing after the declaration runs. A later settlement of the set is a no-op.
+ */
+PH7_PRIVATE sxi32 PH7_ClassObligeNearUsed(ph7_vm *pVm,ph7_class *pNear)
+{
+	VmClassObligeSet *pSet;
+	for( pSet = pVm->pSettling ; pSet ; pSet = pSet->pOuter ){
+		if( pSet->pClass == pNear ){
+			/* php's load_delayed_classes and the checks, all of them, now */
+			int bExited = 0;
+			if( OoSettleObligeNames(&(*pVm),pSet,&bExited) == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			if( bExited ){
+				return SXRET_OK;
+			}
+			return OoCheckObligePairs(&(*pVm),pSet,1);
+		}
+	}
+	return SXRET_OK;
 }
 /*
  * php's do_interface_implementation runs the same screen for every property an
