@@ -1123,6 +1123,21 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		pMap = PH7_HashmapCowSeparate(&(*pVm),pObj);
 	}
 	VmPopOperand(&pTos,1);
+	if( pKey && pMap ){
+		/* The key screen above runs only on a base that is ALREADY an array. A null
+		 * one has just become an empty array here -- php creates it before it looks
+		 * at the key -- and an object or array key is then the same TypeError, not
+		 * a silent "Object"/"Array" string key. */
+		SyBlob sVivMsg;
+		if( VmOffsetTypeRejected(&(*pVm),pKey,0,&sVivMsg) ){
+			sxi32 rcViv;
+			PH7_MemObjRelease(pKey);
+			rcViv = VmThrowBuiltinError(&(*pVm),"TypeError",sizeof("TypeError")-1,&sVivMsg);
+			if( rcViv == SXERR_ABORT ){ VM_EXIT_ABORT; }
+			rc = rcViv;
+			PH7_THROW_ROUTE_MIDEXPR(rc)
+		}
+	}
 	/* Phase#2: Perform the insertion. A null key deprecates + normalizes to "" for
 	 * BOTH the by-value and the by-ref store — emitted HERE, after a null/false
 	 * container has auto-vivified to an array, so `$x[null]=v` and `$x[null]=&$y` on
