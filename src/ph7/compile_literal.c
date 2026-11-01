@@ -1903,21 +1903,28 @@ PH7_PRIVATE SyToken * GenStateFindTopLevelArrow(SyToken *pStart,SyToken *pEnd)
 	 * silence. A SECOND top-level '=>' is the entry separator again, which is what
 	 * makes `[yield 1 => 2 => 3]` parse. `yield from` takes an iterable and never a
 	 * pair, so its entry keeps the ordinary rule. */
-	int bYieldOwnsArrow = (pStart < pEnd) && (pStart->nType & PH7_TK_KEYWORD)
-		&& (sxu32)SX_PTR_TO_INT(pStart->pUserData) == PH7_TKWRD_YIELD
-		&& !(&pStart[1] < pEnd && (pStart[1].nType & PH7_TK_ID)
-			&& pStart[1].sData.nByte == 4
-			&& SyStrnicmp(pStart[1].sData.zString, "from", 4) == 0)
-		/* ...and only with a key: `[yield => 1]` is a bare yield keyed to 1 */
-		&& !(&pStart[1] < pEnd && (pStart[1].nType & PH7_TK_ARRAY_OP));
+	/* Every such yield owns one: in `yield 1 => yield 2 => 3` the second yield,
+	 * sitting in the first one's value, takes the second '=>' -- so a yield's own
+	 * operand that is itself `yield k => v` has no key to split off at all, and
+	 * `yield yield 1 => 2` yields 1 => 2 inside a bare yield. */
+	sxu32 nYieldOwed = 0;
 	while( pCur < pEnd ){
 		if( (pCur->nType & PH7_TK_ARRAY_OP) && iNest <= 0 ){
-			if( bYieldOwnsArrow ){
-				bYieldOwnsArrow = 0;
+			if( nYieldOwed > 0 ){
+				nYieldOwed--;
 				pCur++;
 				continue;
 			}
 			return pCur;
+		}
+		if( iNest == 0 && (pCur->nType & PH7_TK_KEYWORD)
+		 && (sxu32)SX_PTR_TO_INT(pCur->pUserData) == PH7_TKWRD_YIELD
+		 && !(&pCur[1] < pEnd && (pCur[1].nType & PH7_TK_ID)
+			&& pCur[1].sData.nByte == 4
+			&& SyStrnicmp(pCur[1].sData.zString, "from", 4) == 0)
+		 /* ...and only with a key: `[yield => 1]` is a bare yield keyed to 1 */
+		 && !(&pCur[1] < pEnd && (pCur[1].nType & PH7_TK_ARRAY_OP)) ){
+			nYieldOwed++;
 		}
 		/* Arrow function (PHP 7.4): 'fn(...) =>' or 'static fn(...) =>'.
 		 * The '=>' inside an arrow function introduces the expression body,
