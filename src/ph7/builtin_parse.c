@@ -2747,16 +2747,24 @@ PH7_PRIVATE int PH7_builtin_strip_tags(ph7_context *pCtx,int nArg,ph7_value **ap
 	SyBlob sTags;
 	int nTaglen = 0;
 	int nLen;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
-		/* Missing/Invalid arguments,return the empty string */
+	if( nArg < 1 ){
+		/* Missing arguments,return the empty string */
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
 	}
-	/* Point to the raw string */
+	/* The string, whatever scalar or stringable object it was handed as (the
+	 * signature screen has already refused anything else): `strip_tags(123)` is
+	 * "123", not the empty string. */
 	zString = ph7_value_to_string(apArg[0],&nLen);
 	SyBlobInit(&sTags,&pCtx->pVm->sAllocator);
-	if( nArg > 1 && ph7_value_is_string(apArg[1]) ){
-		/* Allowed tag */
+	if( nArg > 1 && ph7_value_is_object(apArg[1]) ){
+		/* a stringable object is the STRING spelling of the list */
+		sxi32 rcTl = PH7_ValueToStringUV(pCtx,apArg[1],&zTaglist,&nTaglen);
+		if( rcTl != SXRET_OK ){
+			return rcTl;
+		}
+	}else if( nArg > 1 && !ph7_value_is_array(apArg[1]) && !ph7_value_is_null(apArg[1]) ){
+		/* Allowed tag (a scalar is its string) */
 		zTaglist = ph7_value_to_string(apArg[1],&nTaglen);
 	}else if( nArg > 1 && ph7_value_is_array(apArg[1]) ){
 		/* php 7.4's ARRAY spelling of the same list: each entry is a bare tag
