@@ -10380,8 +10380,8 @@ static VmClassAttr * ReflectLazySlot(ph7_context *pCtx, int nArg, ph7_value **ap
 	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || nArg < 1 ){
 		return 0;
 	}
-	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) && !bCheck ){
-		return 0;
+	if( sRef.pAttr && (sRef.pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_HOOK_VIRTUAL)) && !bCheck ){
+		return 0;   /* isLazy(): a static or virtual property never is */
 	}
 	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_STATIC) ){
 		ph7_class *pDecl = sRef.pAttr->pDeclClass ? sRef.pAttr->pDeclClass : sRef.pClass;
