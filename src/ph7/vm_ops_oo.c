@@ -3434,7 +3434,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			SyStringInitFromBuf(&sName,pInstr->p3,SyStrlen((const char *)pInstr->p3));
 		}
 		if( (pNos->iFlags & MEMOBJ_OBJ) == 0 && !pInstr->bDiscard
-		 && pInstr->p3 == 0 && pInstr->iP1 != 2 && pInstr->iP2 != PH7_MEMBER_METHOD
+		 && pInstr->p3 == 0 && pInstr->iP1 != 2 && pInstr->iP1 != 3 && pInstr->iP2 != PH7_MEMBER_METHOD
 		 && sName.nByte == sizeof("class")-1
 		 && SyStrnicmp(sName.zString,"class",sizeof("class")-1) == 0 ){
 			/* `$expr::class` takes an OBJECT and nothing else: php compiles it to
@@ -3608,6 +3608,20 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					if( rcK == SXERR_ABORT ){ VM_EXIT_ABORT; }
 					rc = rcK;
 					PH7_THROW_ROUTE_MIDEXPR(rc)
+				}
+				if( !pInstr->p3 && pInstr->iP1 == 3 && SyBlobLength(&pTos->sBlob) == sizeof("class")-1
+				 && SyStrnicmp((const char *)SyBlobData(&pTos->sBlob),"class",sizeof("class")-1) == 0 ){
+					/* a COMPUTED name `class` (`C::{strtolower('CLASS')}`) is php's
+					 * class-name fetch: the class's own name, whatever case asked */
+					VmPopOperand(&pTos,1);
+					PH7_MemObjRelease(pTos);
+					PH7_MemObjInitFromString(pVm,pTos,&pClass->sDisp);
+					pTos->nIdx = SXU32_HIGH;
+					if( pThis ){
+						PH7_ClassInstanceUnref(pThis);
+						pThis = 0;
+					}
+					VM_EXIT_BREAK;
 				}
 				if( !pInstr->p3 ){
 					if( pInstr->iP2 == PH7_MEMBER_METHOD ){
