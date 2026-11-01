@@ -4091,7 +4091,10 @@ PH7_PRIVATE sxi32 VmCloneApplyUpdate(ph7_vm *pVm,ph7_class_instance *pClone,
 	ph7_class_attr *pAttr;
 	ph7_value *pSlot;
 	sxi32 rc;
-	pEntry = (nName > 0) ? SyHashGet(&pClone->hAttr,(const void *)zName,nName) : 0;
+	/* the slot the CALLING scope means: a parent's private is keyed under its own
+	 * mangled name, and is what `clone($this, ['c' => ...])` from that parent writes */
+	pEntry = (nName > 0) ? PH7_ClassInstanceScopedAttrEntry(pVm,pClone,zName,nName,
+		SyHashKey(&pClone->hAttr,(const void *)zName,nName)) : 0;
 	if( pEntry == 0 ){
 		/* Unknown property: php creates a dynamic property -- deprecated on a class
 		 * without #[AllowDynamicProperties], which the scope policy refuses here as
