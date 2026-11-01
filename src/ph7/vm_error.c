@@ -4030,10 +4030,33 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnStore(ph7_vm *pVm,sxu32 nIdx,ph7_value 
  * assignment refusal. Any other source is checked -- and coerced in place --
  * as an assignment would be.
  */
-PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnRefBind(ph7_vm *pVm,sxu32 nIdx,sxu32 nSrcIdx,ph7_value *pValue)
+static sxi32 VmEnforcePropertyTypeOnRefBindAs(ph7_vm *pVm,VmClassAttr *pTgtAttr,sxu32 nSrcIdx,ph7_value *pValue);
+PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnRefBind(ph7_vm *pVm,VmClassAttr *pTgtAttr,sxu32 nSrcIdx,ph7_value *pValue)
+{
+	/* The slot the property names now may be a reference ANOTHER typed property
+	 * registered (the property was bound into it before): the check is this
+	 * property's, so it stands in for that entry while the check runs. */
+	sxu32 nIdx = pTgtAttr->nIdx;
+	SyHashEntry *pEntry = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	void *pOwner = pEntry ? pEntry->pUserData : 0;
+	sxi32 rc;
+	if( pEntry && pOwner != (void *)pTgtAttr ){
+		pEntry->pUserData = (void *)pTgtAttr;
+	}
+	rc = VmEnforcePropertyTypeOnRefBindAs(pVm,pTgtAttr,nSrcIdx,pValue);
+	if( pEntry && pOwner != (void *)pTgtAttr ){
+		pEntry = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+		if( pEntry && pEntry->pUserData == (void *)pTgtAttr ){
+			pEntry->pUserData = pOwner;
+		}
+	}
+	return rc;
+}
+static sxi32 VmEnforcePropertyTypeOnRefBindAs(ph7_vm *pVm,VmClassAttr *pTgtAttr,sxu32 nSrcIdx,ph7_value *pValue)
 {
 	SyHashEntry *pSlot;
-	VmClassAttr *pSrcAttr, *pTgtAttr;
+	VmClassAttr *pSrcAttr;
+	sxu32 nIdx = pTgtAttr->nIdx;
 	ph7_value sTmp;
 	sxi32 iState;
 	sxi32 rc;
@@ -4043,10 +4066,8 @@ PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnRefBind(ph7_vm *pVm,sxu32 nIdx,sxu32 nS
 	}
 	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nSrcIdx,sizeof(sxu32));
 	pSrcAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
-	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
-	pTgtAttr = pSlot ? (VmClassAttr *)pSlot->pUserData : 0;
 	if( pSrcAttr == 0 || pSrcAttr->pAttr == 0 || (pSrcAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0
-	 || pTgtAttr == 0 || pTgtAttr->pAttr == 0 || (pTgtAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
+	 || pTgtAttr->pAttr == 0 || (pTgtAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0 ){
 		return VmEnforcePropertyTypeOnStore(pVm,nIdx,pValue,0);
 	}
 	iState = pTgtAttr->iState;

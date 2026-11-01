@@ -107,8 +107,24 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 			 * in the variable itself), refused as an assignment would be otherwise,
 			 * and then nothing is bound. A static property is checked the same way. */
 			ph7_value *pSrcVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
-			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnRefBind(&(*pVm),
-				pVmAttr ? pVmAttr->nIdx : pStAttr->nIdx,nSrcIdx,pSrcVal) : SXRET_OK;
+			VmClassAttr *pTgt = pVmAttr;
+			VmClassAttr sStTgt;
+			sxi32 rcT;
+			if( pTgt == 0 ){
+				/* a static's own enforcement entry, or -- when it gave that away to
+				 * a slot another property already filters -- a stand-in for it */
+				SyHashEntry *pStE = SyHashGet(&pVm->hTypedSlot,(const void *)&pStAttr->nIdx,sizeof(sxu32));
+				if( pStE && pStE->pUserData && ((VmClassAttr *)pStE->pUserData)->pAttr == pStAttr ){
+					pTgt = (VmClassAttr *)pStE->pUserData;
+				}else{
+					SyZero(&sStTgt,sizeof(sStTgt));
+					sStTgt.pAttr = pStAttr;
+					sStTgt.nIdx = pStAttr->nIdx;
+					PH7_VmAttrSetClass(&sStTgt,pStAttr->pDeclClass);
+					pTgt = &sStTgt;
+				}
+			}
+			rcT = pSrcVal ? VmEnforcePropertyTypeOnRefBind(&(*pVm),pTgt,nSrcIdx,pSrcVal) : SXRET_OK;
 			if( rcT != SXRET_OK ){
 				if( pVm->pRefTargetThis ){
 					PH7_ClassInstanceUnref(pVm->pRefTargetThis);
