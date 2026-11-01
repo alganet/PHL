@@ -2847,13 +2847,32 @@ case PH7_OP_DONE:
 		}
 		pTgt->bHasRet = 1;
 		pTgt->nRetGen++;
-		rc = VmDrainFinally(&(*pVm),sState.nExceptionBase);
-		if( rc == SXERR_ABORT ){
-			goto Abort;
-		}
-		if( rc == PH7_EXCEPTION ){
-			/* A drained finally threw past itself — it discards this return. */
-			goto Exception;
+		{
+			sxu32 nParkedGen = pTgt->nRetGen;
+			ph7_class_instance *pPendBefore = pVm->pPendingException;
+			rc = VmDrainFinally(&(*pVm),sState.nExceptionBase);
+			if( rc == SXERR_ABORT ){
+				goto Abort;
+			}
+			if( rc == SXRET_OK && pVm->pPendingException && pVm->pPendingException != pPendBefore
+			 && pTgt->bHasRet && pTgt->nRetGen == nParkedGen ){
+				/* Inside a catch body the finally's throw is DEFERRED (the handlers
+				 * above are hidden) and the drain answers OK: it still supersedes this
+				 * return, which the catch's completion would otherwise read as a
+				 * `return` swallowing it. */
+				VmClearFramePending(pTgt);
+			}
+			if( rc == PH7_EXCEPTION ){
+				/* A drained finally threw past itself — it discards this return. It
+				 * has to be DROPPED, not just stepped over: an outer finally running
+				 * for an earlier exception reads a parked return as its own `return`,
+				 * which swallows that exception, and the throw superseding both was
+				 * lost while the call answered the discarded value. */
+				if( pTgt->bHasRet && pTgt->nRetGen == nParkedGen ){
+					VmClearFramePending(pTgt);
+				}
+				goto Exception;
+			}
 		}
 		goto Done;
 	}
@@ -6489,11 +6508,22 @@ case PH7_OP_POP_EXCEPTION: {
 		 * outer finally blocks first, then — only in the real function body
 		 * (sState.pEntryFrame IS that body) — materialize; inside a mini-program (an inline
 		 * try within a catch/finally) propagate outward so the owning body returns. */
+		sxu32 nParkedGen = pBodyFrame->nRetGen;
+		ph7_class_instance *pPendBefore = pVm->pPendingException;
 		rc = VmDrainFinally(&(*pVm),sState.nExceptionBase);
 		if( rc == SXERR_ABORT ){
 			goto Abort;
 		}
+		if( rc == SXRET_OK && pVm->pPendingException && pVm->pPendingException != pPendBefore
+		 && pBodyFrame->bHasRet && pBodyFrame->nRetGen == nParkedGen ){
+			VmClearFramePending(pBodyFrame); /* a deferred throw supersedes it (above) */
+		}
 		if( rc == PH7_EXCEPTION ){
+			/* An outer finally threw: the return is discarded, and dropped, as at a
+			 * `return` statement's own drain (OP_DONE above). */
+			if( pBodyFrame->bHasRet && pBodyFrame->nRetGen == nParkedGen ){
+				VmClearFramePending(pBodyFrame);
+			}
 			goto Exception;
 		}
 		if( !sState.bReturnPropagates ){
