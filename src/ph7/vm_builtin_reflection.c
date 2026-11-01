@@ -1659,7 +1659,7 @@ static ph7_class * ReflectAttrClosureScope(ph7_vm *pVm, ph7_value *pFn, ph7_vm_f
 	return PH7_VmClosureFuncScope(pVm, pFunc,
 		PH7_VmClosureScopeClass(pVm, (ph7_class_instance *)pFn->x.pOther), 0, 0);
 }
-static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx)
+static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SySet *pAttrs = 0;
@@ -1731,7 +1731,16 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 			/* Evaluate under the attribute's declaring-class scope so `self::class`
 			 * / `self::CONST` / `parent::` resolve like php (else self:: would bind
 			 * to the reflection machinery's own class). */
-			PH7_VmExecAttrArg(pVm, &pArgRec->aByteCode, pDeclCls, &sValue);
+			sxi32 rcArg = PH7_VmExecAttrArg(pVm, &pArgRec->aByteCode, pDeclCls, &sValue);
+			if( rcArg == PH7_EXCEPTION || rcArg == PH7_ABORT ){
+				/* an argument threw (`#[A(Missing::C)]`): php's getArguments()
+				 * throws it, and nothing that asked for the arguments goes on */
+				PH7_MemObjRelease(&sValue);
+				if( pRc ){
+					*pRc = rcArg;
+				}
+				return 0;
+			}
 		}else if( pArgRec->pNativeValue ){
 			/* A NATIVE attribute (php's own `#[Attribute(...)]` on Attribute and
 			 * Deprecated): the argument is a literal, not byte-code. */
@@ -2579,12 +2588,16 @@ static int ReflectAttrSpec(ph7_context *pCtx, ph7_class_instance *pThis, ph7_val
 }
 /* The receiver's evaluated arguments, or an empty array when the target no
  * longer resolves (what the chunk's `$a === null ? array() : $a` said). */
-static ph7_value * ReflectAttrOwnArgs(ph7_context *pCtx, ph7_class_instance *pThis)
+static ph7_value * ReflectAttrOwnArgs(ph7_context *pCtx, ph7_class_instance *pThis, sxi32 *pRc)
 {
 	ph7_value *apSpec[4];
 	ph7_value *pArgs = 0;
+	*pRc = PH7_OK;
 	if( pThis && ReflectAttrSpec(pCtx, pThis, apSpec) ){
-		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX));
+		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), pRc);
+		if( *pRc != PH7_OK ){
+			return 0;
+		}
 	}
 	return pArgs ? pArgs : ph7_context_new_array(pCtx);
 }
@@ -2619,9 +2632,13 @@ static int vm_builtin_ReflectionAttribute_isRepeated(ph7_context *pCtx, int nArg
 }
 static int vm_builtin_ReflectionAttribute_getArguments(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx));
+	sxi32 rcArgs;
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx), &rcArgs);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( rcArgs != PH7_OK ){
+		return rcArgs;
+	}
 	if( pArgs == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
@@ -2674,6 +2691,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 	/* Its argument is the target mask: positional, or named `flags:`. */
 	{
 		ph7_value *apSpec[4];
+		sxi32 rcDecl = PH7_OK;
 		ph7_value *pKind = ph7_context_new_scalar(pCtx);
 		ph7_value *pMem  = ph7_context_new_scalar(pCtx);
 		ph7_value *pIdx  = ph7_context_new_scalar(pCtx);
@@ -2687,7 +2705,10 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		apSpec[1] = pNameVal;
 		apSpec[2] = pMem;
 		apSpec[3] = pIdx;
-		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl);
+		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl, &rcDecl);
+		if( rcDecl != PH7_OK ){
+			return rcDecl;   /* the #[Attribute(...)] flags expression threw */
+		}
 	}
 	if( pDeclArgs && ph7_value_is_array(pDeclArgs)
 	 && ((ph7_hashmap *)pDeclArgs->x.pOther)->nEntry > 0 ){
@@ -2763,7 +2784,14 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 			}
 		}
 	}
-	return ReflectAttrInstantiate(pCtx, pNameVal, ReflectAttrOwnArgs(pCtx, pThis));
+	{
+		sxi32 rcArgs;
+		ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs);
+		if( rcArgs != PH7_OK ){
+			return rcArgs;
+		}
+		return ReflectAttrInstantiate(pCtx, pNameVal, pArgs);
+	}
 }
 /*
  * php's export text. A bare `Attribute [ Name ]` when there are no arguments;
@@ -2774,13 +2802,17 @@ static int vm_builtin_ReflectionAttribute_toString(ph7_context *pCtx, int nArg, 
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis);
+	sxi32 rcArgs;
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs);
 	const char *zName = "";
 	int nName = 0;
 	SyBlob sOut;
 	sxu32 nCount = 0;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( rcArgs != PH7_OK ){
+		return rcArgs;
+	}
 	if( pThis ){
 		PH7_NativeAttrStr(pThis, RA_NAME, &zName, &nName);
 	}
