@@ -326,8 +326,11 @@ StepHashmap:
 		SyHashEntry *pEntry;
 		if( pStep->iFlags & PH7_4EACH_STEP_VARSRC ){
 			ph7_value *pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pStep->nSrcSlot);
-			if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) && (ph7_class_instance *)pSrc->x.pOther == pThis ){
-				pSrc = 0;   /* the variable still holds the object being walked */
+			if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ)
+			 && PH7_ClassInstanceLazyTarget(&(*pVm),(ph7_class_instance *)pSrc->x.pOther) == pThis ){
+				/* the variable still holds the object being walked (or the lazy proxy
+				 * whose real instance it is) */
+				pSrc = 0;
 			}else if( pSrc ){
 				/* As the hashmap step: believe the slot only while the name names it */
 				ph7_value *pVar = VmExtractMemObj(&(*pVm),&pInfo->sSrc,FALSE,FALSE);
@@ -357,6 +360,14 @@ StepHashmap:
 							PH7_ClassInstanceUnref(pThis);
 							PH7_DISPATCH_ITER_RC(rc,0)
 						}
+					}
+					if( PH7_ClassInstanceLazyTarget(&(*pVm),pThis) != pThis ){
+						/* a lazy proxy's properties are its real instance's */
+						ph7_class_instance *pReal = PH7_ClassInstanceLazyTarget(&(*pVm),pThis);
+						pReal->iRef++;
+						PH7_ClassInstanceUnref(pThis);
+						pThis = pReal;
+						pStep->xIter.pThis = pThis;
 					}
 					PH7_ClassInstanceIterOpen(pThis,&pStep->sAttrIter);
 				}

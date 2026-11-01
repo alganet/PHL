@@ -2067,6 +2067,8 @@ PH7_PRIVATE int vm_builtin_get_mangled_object_vars(ph7_context *pCtx,int nArg,ph
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	/* an initialized proxy's table is its real instance's (nothing is initialized) */
+	pThis = PH7_ClassInstanceLazyTarget(pCtx->pVm,pThis);
 	PH7_ClassInstanceToHashmapRaw(pThis,(ph7_hashmap *)pArray->x.pOther);
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
