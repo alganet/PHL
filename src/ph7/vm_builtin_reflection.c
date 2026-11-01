@@ -7361,6 +7361,25 @@ static int vm_builtin_ReflectionFunc_getParameters(ph7_context *pCtx, int nArg, 
 	ph7_result_value(pCtx, pOut);
 	return PH7_OK;
 }
+/*
+ * The value a `static $x = init;` shows before its first run: php folded the
+ * initializer at COMPILE time when it could -- literals, operators, the engine's
+ * own constants, an already declared class's constant -- and holds NULL until
+ * the static is bound otherwise (a user constant, an undefined one, a call).
+ */
+static void ReflectStaticFolded(ph7_vm *pVm, ph7_vm_func *pFunc, ph7_vm_func_static_var *pStatic,
+	ph7_value *pOut)
+{
+	ph7_class *pScope = (pFunc && (pFunc->iFlags & (VM_FUNC_CLOSURE|VM_FUNC_CLASS_METHOD)))
+		? (ph7_class *)pFunc->pUserData : 0;
+	if( SySetUsed(&pStatic->aByteCode) == 0 ){
+		return;
+	}
+	if( !PH7_ClassFoldDefaultCompile(pVm, &pStatic->aByteCode, pOut, 0, pScope) ){
+		PH7_MemObjRelease(pOut);
+		MemObjSetType(pOut, MEMOBJ_NULL);
+	}
+}
 static int vm_builtin_ReflectionFunc_getStaticVariables(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ReflectFuncRef sRef;
@@ -7422,9 +7441,7 @@ static int vm_builtin_ReflectionFunc_getStaticVariables(ph7_context *pCtx, int n
 		}
 		if( pVal == 0 ){
 			PH7_MemObjInit(pCtx->pVm, &sScratch);
-			if( SySetUsed(&aStatic[n].aByteCode) > 0 ){
-				VmLocalExec(pCtx->pVm, &aStatic[n].aByteCode, &sScratch, FALSE);
-			}
+			ReflectStaticFolded(pCtx->pVm, sRef.pFunc, &aStatic[n], &sScratch);
 			pVal = &sScratch;
 			bScratch = 1;
 		}
@@ -7635,9 +7652,7 @@ PH7_PRIVATE sxi32 PH7_ClosurePresent(ph7_vm *pVm, ph7_class_instance *pThis,
 				}
 				if( pVal == 0 ){
 					PH7_MemObjInit(pVm, &sScratch);
-					if( SySetUsed(&aStatic[n].aByteCode) > 0 ){
-						VmLocalExec(pVm, &aStatic[n].aByteCode, &sScratch, FALSE);
-					}
+					ReflectStaticFolded(pVm, sRef.pFunc, &aStatic[n], &sScratch);
 					pVal = &sScratch;
 					bScratch = 1;
 				}
