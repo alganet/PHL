@@ -142,9 +142,19 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				 * to `$a[0]`, silently), since "is this element a reference" is answered
 				 * by who still holds it. */
 				sxi32 bWasBound = (pStAttr->iFlags & (PH7_CLASS_ATTR_REFBOUND|PH7_CLASS_ATTR_REFSRCPIN)) != 0;
-				if( (pStAttr->iFlags & PH7_CLASS_ATTR_REFBOUND) == 0 ){
-					/* A reference-bound property bypasses typed coercion in php, so
-					 * the typed-slot enforcement entry goes too. */
+				VmClassAttr *pStSlot = 0;
+				if( PH7_VM_STORE_FILTERED(pVm,nOldIdx) ){
+					/* the static's enforcement entry, on its own slot or on the
+					 * reference it was bound to before (VM_CLASS_ATTR_REFTYPED) */
+					SyHashEntry *pSlotE = SyHashGet(&pVm->hTypedSlot,(const void *)&nOldIdx,sizeof(sxu32));
+					if( pSlotE && pSlotE->pUserData
+					 && ((VmClassAttr *)pSlotE->pUserData)->pAttr == pStAttr ){
+						pStSlot = (VmClassAttr *)pSlotE->pUserData;
+					}
+				}
+				if( pStSlot ){
+					/* it leaves the slot with the property; the key is its own nIdx,
+					 * so it is dropped before that changes */
 					PH7_VmStoreFilterDrop(&(*pVm),pStAttr,nOldIdx);
 				}
 				/* Bind first, then give the old slot back: its value's destructor
@@ -153,6 +163,21 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				pStAttr->iFlags |= PH7_CLASS_ATTR_REFBOUND;
 				pStAttr->iFlags &= ~PH7_CLASS_ATTR_REFSRCPIN;
 				VmPinMemObjSlotCounted(&(*pVm),nSrcIdx);
+				if( pStSlot ){
+					/* php's typed reference: a write through the variable it was bound
+					 * to is checked as one through the property ("Cannot assign string
+					 * to reference held by property C::$n"), as PH7_VmBindAttrRef does
+					 * for an instance. A slot another property already filters keeps
+					 * that one, and this entry is given back. */
+					pStSlot->nIdx = nSrcIdx;
+					pStSlot->iState &= ~(VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_REFSRCPIN);
+					if( !PH7_VM_STORE_FILTERED(pVm,nSrcIdx)
+					 && PH7_VmStoreFilterRegister(&(*pVm),pStSlot) == SXRET_OK ){
+						pStSlot->iState |= VM_CLASS_ATTR_REFTYPED;
+					}else{
+						SyMemBackendPoolFree(&pVm->sAllocator,pStSlot);
+					}
+				}
 				if( bWasBound ){
 					VmUnpinMemObjSlot(&(*pVm),nOldIdx);
 				}else{
