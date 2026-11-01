@@ -5050,6 +5050,21 @@ PH7_PRIVATE void GenStateResolveName(ph7_gen_state *pGen,const SyString *pName,S
 	const char *zName = pName->zString;
 	sxu32 nName = pName->nByte;
 	sxu32 nFirst = 0;
+	if( nName > 0 && zName[0] == '\\' ){
+		/* `\A\T` is fully qualified already */
+		SyBlobAppend(pOut,&zName[1],nName-1);
+		return;
+	}
+	if( nName > sizeof("namespace") && zName[sizeof("namespace")-1] == '\\'
+	 && SyStrnicmp(zName,"namespace",sizeof("namespace")-1) == 0 ){
+		/* `namespace\T` is the current namespace's T, no import applied */
+		if( SyBlobLength(&pGen->sNamespace) > 0 ){
+			SyBlobAppend(pOut,SyBlobData(&pGen->sNamespace),SyBlobLength(&pGen->sNamespace));
+			SyBlobAppend(pOut,"\\",1);
+		}
+		SyBlobAppend(pOut,&zName[sizeof("namespace")],nName-sizeof("namespace"));
+		return;
+	}
 	/* php resolves a name through use-imports on its LEADING segment: an
 	 * unqualified `C` maps the whole name (`use X\C;` -> X\C), while a QUALIFIED
 	 * `A\B\C` maps just `A` (`use X\A;` -> X\A\B\C) and keeps the `\B\C` tail.

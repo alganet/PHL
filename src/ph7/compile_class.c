@@ -7956,9 +7956,13 @@ static int GenStateMaybeDeferClass(ph7_gen_state *pGen,sxi32 iFlags,int iSelfKin
 static ph7_class * GenStateTraitRuleTarget(ph7_class **apTrait,sxu32 nTraits,const SyString *pName)
 {
 	sxu32 n;
+	if( SyByteFind(pName->zString,pName->nByte,'\\',&n) == SXRET_OK ){
+		return 0; /* a qualified name is resolved, never matched by its tail */
+	}
 	for( n = 0 ; n < nTraits ; n++ ){
 		SyString *pTN = &apTrait[n]->sName;
 		if( pTN->nByte >= pName->nByte &&
+			(pTN->nByte == pName->nByte || pTN->zString[pTN->nByte - pName->nByte - 1] == '\\') &&
 			SyMemcmp(&pTN->zString[pTN->nByte - pName->nByte],pName->zString,pName->nByte) == 0 ){
 			return apTrait[n];
 		}
@@ -8044,6 +8048,29 @@ static int GenStateTraitRuleWord(const SyToken *pTok)
 		return 1;
 	}
 	return (pTok->nType & PH7_TK_OP) && pTok->sData.nByte > 0 && SyisAlpha(pTok->sData.zString[0]);
+}
+/* A name an adaptation rule spells at *ppR -- `T`, `A\T`, `\A\T` or
+ * `namespace\T`, a glued run of segments -- taken whole into pName, *ppR moved
+ * past it. FALSE, nothing moved, when no name starts there. */
+static int GenStateTraitRuleName(SyToken **ppR,SyToken *pEnd,SyString *pName)
+{
+	SyToken *pR = *ppR, *pLast;
+	if( GenStateIsNsRelName(pR,pEnd) ){
+		pR += 2;
+	}else if( pR < pEnd && (pR->nType & PH7_TK_NSSEP) ){
+		pR++;
+	}
+	if( pR >= pEnd || !GenStateTraitRuleWord(pR) ){
+		return 0;
+	}
+	pLast = pR;
+	while( &pLast[2] < pEnd && (pLast[1].nType & PH7_TK_NSSEP) && GenStateTraitRuleWord(&pLast[2]) ){
+		pLast += 2;
+	}
+	SyStringInitFromBuf(pName,(*ppR)->sData.zString,
+		(sxu32)(&pLast->sData.zString[pLast->sData.nByte] - (*ppR)->sData.zString));
+	*ppR = &pLast[1];
+	return 1;
 }
 /* One exclusion an `insteadof` rule made: pTrait's sMethod. */
 typedef struct TraitRuleExcl TraitRuleExcl;
@@ -8231,11 +8258,9 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 				sxi32 nRKwrd;
 				while( pR < pEnd && (pR->nType & PH7_TK_SEMI) ){ pR++; }
 				if( pR >= pEnd ) break;
-				if( !GenStateTraitRuleWord(pR) ){
+				if( !GenStateTraitRuleName(&pR,pEnd,&sMethod) ){
 					goto next_rule;
 				}
-				sMethod = pR->sData;
-				pR++;
 				if( pR < pEnd && (pR->nType & PH7_TK_OP) && pR->pUserData
 				 && ((const ph7_expr_op *)pR->pUserData)->iOp == EXPR_OP_DC ){
 					sTrait = sMethod;
@@ -8273,12 +8298,11 @@ static sxi32 GenStateCheckTraitRules(ph7_gen_state *pGen,ph7_class *pClass,SySet
 							&pTrait->sDisp,&sMethod);
 						break;
 					}
-					while( pR < pEnd && (pR->nType & PH7_TK_ID) && rc == SXRET_OK ){
-						SyString sExcl = pR->sData;
+					SyString sExcl;
+					while( pR < pEnd && rc == SXRET_OK && GenStateTraitRuleName(&pR,pEnd,&sExcl) ){
 						ph7_class *pExcl;
 						TraitRuleExcl *aEx = (TraitRuleExcl *)SySetBasePtr(&aExcl);
 						TraitRuleExcl sNew;
-						pR++;
 						if( pR < pEnd && (pR->nType & (PH7_TK_COMMA|PH7_TK_SEMI)) == 0 ){
 							bUnresolved = 1;
 							break; /* a qualified name: left unresolved */
@@ -8496,9 +8520,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					if( pR >= pUse->pResolvEnd ) break;
 					SyStringInitFromBuf(&sTrait,"",0);
 					SyStringInitFromBuf(&sMethod,"",0);
-					if( !GenStateTraitRuleWord(pR) ){ pR++; continue; }
-					sMethod = pR->sData;
-					pR++;
+					if( !GenStateTraitRuleName(&pR,pUse->pResolvEnd,&sMethod) ){ pR++; continue; }
 					if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_OP) ){
 						const ph7_expr_op *pOp = (const ph7_expr_op *)pR->pUserData;
 						if( pOp && pOp->iOp == EXPR_OP_DC ){
@@ -8562,9 +8584,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 					SyStringInitFromBuf(&sTrait,"",0);
 					SyStringInitFromBuf(&sMethod,"",0);
 					SyStringInitFromBuf(&sAlias,"",0);
-					if( !GenStateTraitRuleWord(pR) ){ pR++; continue; }
-					sMethod = pR->sData;
-					pR++;
+					if( !GenStateTraitRuleName(&pR,pUse->pResolvEnd,&sMethod) ){ pR++; continue; }
 					if( pR < pUse->pResolvEnd && (pR->nType & PH7_TK_OP) ){
 						const ph7_expr_op *pOp = (const ph7_expr_op *)pR->pUserData;
 						if( pOp && pOp->iOp == EXPR_OP_DC ){
