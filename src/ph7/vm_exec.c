@@ -1961,6 +1961,70 @@ static const char * VmDirectArrayCallableError(ph7_vm *pVm,ph7_value *pTarget,ph
 		zBuf,nBuf);
 }
 /*
+ * php's Closure::__invoke is fabricated per closure FROM the closure's own function
+ * (zend_get_closure_invoke_method copies its arg_info), so `$c->__invoke($x)` binds
+ * a by-reference parameter exactly as `$c($x)` does. PHL's __invoke is one native
+ * method with no signature, whose by-ref mask is empty: every argument went by value,
+ * an undefined variable warned, and the callee's write never reached the caller.
+ *
+ * When pFn is that native method and pThis a Closure, answer the function the closure
+ * runs -- its $__fn, a method of the bound class for one made from a method -- or, for
+ * a C builtin, 0 with the builtin in *ppHost. Anything else answers pFn unchanged.
+ */
+static ph7_vm_func * VmClosureInvokeShape(ph7_vm *pVm,ph7_vm_func *pFn,ph7_class_instance *pThis,
+	ph7_user_func **ppHost)
+{
+	int nHop;
+	for( nHop = 0 ; nHop < 8 ; ++nHop ){
+		ph7_value *pName,*pBound;
+		SyString sAttr;
+		SyHashEntry *pEntry;
+		if( pFn == 0 || (pFn->iFlags & VM_FUNC_NATIVE) == 0 || pFn->pNative == 0
+		 || pFn->pNative->xFunc != vm_builtin_Closure_invoke
+		 || pThis == 0 || pThis->pClass != pVm->pClosureClass ){
+			return pFn;
+		}
+		SyStringInitFromBuf(&sAttr,"__fn",4);
+		pName = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+		if( pName == 0 || (pName->iFlags & MEMOBJ_STRING) == 0 ){
+			return pFn;
+		}
+		if( pThis->iFlags & VM_INSTANCE_FCC_METHOD ){
+			ph7_class *pClass = 0;
+			ph7_class_method *pMeth;
+			SyStringInitFromBuf(&sAttr,"__this",6);
+			pBound = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+			if( pBound && (pBound->iFlags & MEMOBJ_OBJ) && pBound->x.pOther ){
+				pClass = ((ph7_class_instance *)pBound->x.pOther)->pClass;
+			}else{
+				SyStringInitFromBuf(&sAttr,"__scope",7);
+				pBound = PH7_ClassInstanceFetchAttr(pThis,&sAttr);
+				pClass = pBound ? PH7_VmExtractClassFromValue(&(*pVm),pBound) : 0;
+				pBound = 0;
+			}
+			pMeth = pClass ? PH7_ClassExtractMethod(pClass,(const char *)SyBlobData(&pName->sBlob),
+				SyBlobLength(&pName->sBlob)) : 0;
+			if( pMeth == 0 ){
+				return pFn;
+			}
+			/* `$c->__invoke(...)` is a method closure whose method is __invoke again. */
+			pFn = &pMeth->sFunc;
+			pThis = pBound ? (ph7_class_instance *)pBound->x.pOther : 0;
+			continue;
+		}
+		pEntry = PH7_VmGetUserFunction(&(*pVm),(const void *)SyBlobData(&pName->sBlob),
+			SyBlobLength(&pName->sBlob),1);
+		if( pEntry ){
+			return (ph7_vm_func *)pEntry->pUserData;
+		}
+		pEntry = PH7_VmGetHostFunction(&(*pVm),(const void *)SyBlobData(&pName->sBlob),
+			SyBlobLength(&pName->sBlob),1);
+		*ppHost = pEntry ? (ph7_user_func *)pEntry->pUserData : 0;
+		return 0;
+	}
+	return pFn;
+}
+/*
  * The by-reference SHAPE of the callee an INDIRECT dispatch is about to reach — an
  * array callable VALUE (`$cb = [$o,'m']; $cb($a['k']);`) and an __invoke object.
  * Both go through a shared helper that hides the target from OP_CALL, so the two
@@ -1975,9 +2039,10 @@ static const char * VmDirectArrayCallableError(ph7_vm *pVm,ph7_value *pTarget,ph
  * __call/__callStatic (php packs those into an ARRAY, so they are by-value anyway) or
  * a pair the screen above is about to refuse.
  */
-static ph7_vm_func * VmIndirectCalleeFunc(ph7_vm *pVm,ph7_value *pCallable)
+static ph7_vm_func * VmIndirectCalleeFunc(ph7_vm *pVm,ph7_value *pCallable,ph7_user_func **ppHost)
 {
 	ph7_class_method *pMeth = 0;
+	ph7_class_instance *pRecv = 0;
 	if( pCallable->iFlags & MEMOBJ_HASHMAP ){
 		ph7_hashmap *pMap = (ph7_hashmap *)pCallable->x.pOther;
 		ph7_value *pTarget = 0,*pName = 0;
@@ -1993,14 +2058,18 @@ static ph7_vm_func * VmIndirectCalleeFunc(ph7_vm *pVm,ph7_value *pCallable)
 		}
 		pMeth = PH7_ClassExtractMethod(pClass,(const char *)SyBlobData(&pName->sBlob),
 			SyBlobLength(&pName->sBlob));
+		if( pTarget->iFlags & MEMOBJ_OBJ ){
+			pRecv = (ph7_class_instance *)pTarget->x.pOther;
+		}
 	}else if( pCallable->iFlags & MEMOBJ_OBJ ){
 		ph7_class_instance *pThis = (ph7_class_instance *)pCallable->x.pOther;
 		if( pThis == 0 ){
 			return 0;
 		}
 		pMeth = PH7_ClassExtractMethod(pThis->pClass,"__invoke",sizeof("__invoke")-1);
+		pRecv = pThis;
 	}
-	return pMeth ? &pMeth->sFunc : 0;
+	return pMeth ? VmClosureInvokeShape(&(*pVm),&pMeth->sFunc,pRecv,ppHost) : 0;
 }
 /*
  * Materialize an indirect dispatch's deferred arguments against that callee — the same
@@ -2011,9 +2080,11 @@ static ph7_vm_func * VmIndirectCalleeFunc(ph7_vm *pVm,ph7_value *pCallable)
 static sxi32 VmResolveIndirectArgs(ph7_vm *pVm,ph7_value *pCallable,ph7_value *pArg,ph7_value *pTos,
 	VmCallArgMap *pCallMap)
 {
-	ph7_vm_func *pFn = VmIndirectCalleeFunc(&(*pVm),pCallable);
+	ph7_user_func *pHost = 0;
+	ph7_vm_func *pFn = VmIndirectCalleeFunc(&(*pVm),pCallable,&pHost);
 	if( pFn == 0 ){
-		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,0,0,0,pCallMap);
+		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,pHost ? pHost->nByRefMask : 0,
+			0,0,pCallMap);
 	}
 	if( pFn->iFlags & VM_FUNC_NATIVE ){
 		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
@@ -7490,6 +7561,33 @@ case PH7_OP_NAMED_SEND: {
 			}
 		}
 	}
+	if( pSendFunc && (pSendFunc->iFlags & VM_FUNC_NATIVE) && !bSendNew ){
+		/* Closure::__invoke takes the closure's own parameters (VmClosureInvokeShape),
+		 * reached through the receiver the callee names. */
+		ph7_class_instance *pSendRecv = 0;
+		if( pSendCallee->iFlags & MEMOBJ_OBJ ){
+			pSendRecv = (ph7_class_instance *)pSendCallee->x.pOther;
+		}else if( pSendCallee->iFlags & MEMOBJ_HASHMAP ){
+			ph7_value *pPairObj = 0,*pPairName = 0;
+			if( PH7_VmArrayCallableParts(&(*pVm),(ph7_hashmap *)pSendCallee->x.pOther,&pPairObj,&pPairName)
+			 && (pPairObj->iFlags & MEMOBJ_OBJ) ){
+				pSendRecv = (ph7_class_instance *)pPairObj->x.pOther;
+			}
+		}else if( (pSendCallee->iFlags & MEMOBJ_AUX_MEMBERCALL) && pSendCallee > pStack
+		 && (pSendCallee[-1].iFlags & MEMOBJ_OBJ) ){
+			pSendRecv = (ph7_class_instance *)pSendCallee[-1].x.pOther;
+		}
+		if( pSendRecv ){
+			ph7_user_func *pSendInvHost = 0;
+			ph7_vm_func *pSendShape = VmClosureInvokeShape(&(*pVm),pSendFunc,pSendRecv,&pSendInvHost);
+			if( pSendShape != pSendFunc ){
+				pSendFunc = pSendShape;
+				if( pSendFunc == 0 ){
+					pSendHost = pSendInvHost;
+				}
+			}
+		}
+	}
 	if( pSendFunc && (pSendFunc->iFlags & VM_FUNC_NATIVE) ){
 		/* A C-bodied method: no compiled formals, and OP_CALL binds its names by the
 		 * signature its foreign body carries, exactly as it does a builtin's. */
@@ -8561,7 +8659,16 @@ CalleeByName:
 		 * rest (a signature string vs. compiled formal parameters). */
 		{
 			sxi32 rcDA;
-			if( pVmFunc->iFlags & VM_FUNC_NATIVE ){
+			ph7_user_func *pInvHost = 0;
+			ph7_vm_func *pShape = VmClosureInvokeShape(&(*pVm),pVmFunc,pThis,&pInvHost);
+			if( pShape != pVmFunc ){
+				/* Closure::__invoke: the closure's own parameter list. */
+				rcDA = pShape ? PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,
+					(ph7_vm_func_arg *)SySetBasePtr(&pShape->aArgs),SySetUsed(&pShape->aArgs),
+					0,0,0,pEffCallMap)
+					: PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
+						pInvHost ? pInvHost->nByRefMask : 0,0,0,pEffCallMap);
+			}else if( pVmFunc->iFlags & VM_FUNC_NATIVE ){
 				/* A native method declares no formal parameters to match against —
 				 * its by-ref positions come from the same signature-derived mask a
 				 * builtin uses, so resolve them the builtin way. Sharing this one
