@@ -2907,6 +2907,22 @@ PH7_PRIVATE int PH7_builtin_dir(ph7_context *pCtx,int nArg,ph7_value **apArg)
  *  The number of bytes read from the file on success or FALSE on failure.
  */
 /*
+ * A path parameter php declares `string`: in its weak mode a bool, int or float
+ * is converted (false is "", which the empty-path ValueError then answers), and
+ * only what cannot be converted is refused. TRUE when pArg holds a string now.
+ */
+static int VmPathArgString(ph7_value *pArg)
+{
+	if( ph7_value_is_string(pArg) ){
+		return 1;
+	}
+	if( pArg->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL) ){
+		PH7_MemObjToString(pArg);
+		return ph7_value_is_string(pArg);
+	}
+	return 0;
+}
+/*
  * php's IO failures are E_WARNINGs naming the function, the path and the system reason:
  *   file_get_contents(/nope): Failed to open stream: No such file or directory
  * PH7 raised an E_ERROR reading "func(): IO error while opening '/nope'" for every one of
@@ -2924,7 +2940,7 @@ PH7_PRIVATE int PH7_builtin_readfile(ph7_context *pCtx,int nArg,ph7_value **apAr
 	void *pHandle;
 	phl_stream_ctx *pCtxRes;
 	int rc,nLen,bThrew = 0;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -3019,7 +3035,7 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	phl_stream_ctx *pCtxRes;
 	int nLen,bThrew = 0;
 
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -3527,7 +3543,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	ph7_class *pOwed = 0;/* A $data element php stringifies to nothing and throws for */
 	int bScalarBad = 0;  /* Scalar $data php cannot stringify: FALSE, and no throw */
 
-	if( nArg < 2 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 2 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -3740,7 +3756,7 @@ PH7_PRIVATE int PH7_builtin_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	int iFlags;
 	int nLen,bThrew = 0;
 
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -3985,7 +4001,7 @@ PH7_PRIVATE int PH7_builtin_copy(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	phl_stream_ctx *pCtxRes;
 	ph7_int64 n;
 	int nLen,nDest = 0,bThrew = 0;
-	if( nArg < 2 || !ph7_value_is_string(apArg[0]) || !ph7_value_is_string(apArg[1])){
+	if( nArg < 2 || !VmPathArgString(apArg[0]) || !VmPathArgString(apArg[1])){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a source and a destination path");
 		ph7_result_bool(pCtx,0);
@@ -12486,7 +12502,7 @@ PH7_PRIVATE int PH7_builtin_fopen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	io_private *pDev;
 	phl_stream_ctx *pCtxRes;
 	int imLen,bThrew = 0,iErr;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path or URL");
 		ph7_result_bool(pCtx,0);
@@ -12639,7 +12655,7 @@ PH7_PRIVATE int PH7_builtin_md5_file(ph7_context *pCtx,int nArg,ph7_value **apAr
 	void *pHandle;
 	ph7_int64 n;
 	int nLen;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -12717,7 +12733,7 @@ PH7_PRIVATE int PH7_builtin_sha1_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	void *pHandle;
 	ph7_int64 n;
 	int nLen;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
@@ -12800,7 +12816,7 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 	int nLen;
 	int iMode = PH7_INI_SCANNER_NORMAL;
 	sxi32 rc = PH7_OK;
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
+	if( nArg < 1 || !VmPathArgString(apArg[0]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting a file path");
 		ph7_result_bool(pCtx,0);
