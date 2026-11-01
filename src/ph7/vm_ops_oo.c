@@ -2859,6 +2859,12 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							int bBaseW = bUnsetBase
 								|| (pInstr->iP2 == PH7_MEMBER_WRITE
 								    && !bStoreI && !bCoalI && !VmMemberNextIsWrite(pNextI));
+							if( bUnsetBase && (pObjAttr->iState & VM_CLASS_ATTR_UNINIT) ){
+								/* an unset() reaching through an uninitialized property
+								 * finds nothing to remove, and php says nothing (its
+								 * BP_VAR_UNSET fetch answers the undefined value) */
+								bBaseW = 0;
+							}
 							if( bBaseW && !PH7_VmReadonlyObjectByCopy(&(*pVm),pObjAttr->nIdx) ){
 								/* (an object it holds takes the subscript write itself) */
 								sxi32 rcInd = PH7_VmCheckIndirectModify(&(*pVm),pObjAttr->nIdx);

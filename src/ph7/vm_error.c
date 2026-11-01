@@ -2834,6 +2834,20 @@ PH7_PRIVATE sxi32 PH7_VmCheckIndirectModify(ph7_vm *pVm,sxu32 nIdx)
 	return PH7_VmCheckIndirectModifyAttr(pVm,PH7_VmAttrOwner(pVmAttr),pVmAttr->pAttr);
 }
 /*
+ * Is this slot an uninitialized typed property? An unset() reaching through one
+ * finds nothing to remove, and php's BP_VAR_UNSET fetch answers silently -- no
+ * indirect-modification refusal, readonly or not.
+ */
+PH7_PRIVATE int PH7_VmSlotIsUninitProperty(ph7_vm *pVm,sxu32 nIdx)
+{
+	SyHashEntry *pSlot;
+	if( nIdx == SXU32_HIGH || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return 0;
+	}
+	pSlot = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	return pSlot && (((VmClassAttr *)pSlot->pUserData)->iState & VM_CLASS_ATTR_UNINIT) != 0;
+}
+/*
  * php's one way past that refusal: an initialized readonly property holding an
  * OBJECT is fetched for writing as a COPY (read_property in W mode -- an object
  * is a handle, so writing through the copy cannot change the property), so

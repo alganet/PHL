@@ -1814,8 +1814,10 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		 * one, and for a native property whose handler takes no write. The write
 		 * shapes (`$o->p[$k] = v`, `$o->p[] = v`) are screened at OP_MEMBER, which
 		 * knows them from its own context tag; an unset BASE is tagged as an
-		 * ordinary read there and is only recognizable here. */
-		sxi32 rcInd = PH7_VmCheckIndirectModify(&(*pVm),pTos->nIdx);
+		 * ordinary read there and is only recognizable here. An uninitialized one
+		 * holds nothing to reach into, and php is silent. */
+		sxi32 rcInd = PH7_VmSlotIsUninitProperty(&(*pVm),pTos->nIdx) ? SXRET_OK
+			: PH7_VmCheckIndirectModify(&(*pVm),pTos->nIdx);
 		if( rcInd != SXRET_OK ){
 			if( pIdx ){
 				PH7_MemObjRelease(pIdx);
