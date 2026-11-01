@@ -3218,7 +3218,9 @@ PH7_PRIVATE const char *VmHintTextResolvedEx(ph7_vm *pVm,const SyString *pDeclar
 		   || sTok.nByte != sizeof("static")-1
 		   || SyStrnicmp(sTok.zString,"static",sizeof("static")-1) != 0 ) ){
 			ph7_class *pRes = VmResolveTypeClass(pVm,&sTok,pScope);
-			if( pRes ){
+			if( pRes && (pRes->iFlags & PH7_CLASS_ANON) == 0 ){
+				/* (an anonymous class has no name a type could spell: php keeps
+				 * the keyword -- `of type self` on a class@anonymous property) */
 				pOut = &pRes->sName;
 			}
 		}
