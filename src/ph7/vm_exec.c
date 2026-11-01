@@ -8754,8 +8754,13 @@ CalleeByName:
 			if( SySetUsed(&pVmFunc->aAttrs) > 0 ){
 				/* php 8.4 #[\Deprecated] runtime notice — once per call, before
 				 * execution (generators: at the g(...) call site, like php). */
+				/* (a closure with a scope is named as a method of it, php's
+				 * `Method C::{closure:...}()`) */
 				VmDeprecatedAttrNoticeAs(&(*pVm),pVmFunc,
-					(pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) ? pSelfHint : 0,
+					(pVmFunc->iFlags & VM_FUNC_CLASS_METHOD) ? pSelfHint
+					: (SyStringLength(&pVmFunc->sClosureName) > 0
+					   && bClosureUnbound != PH7_CLOSURE_UNSCOPED
+					   ? (pClosureScope ? pClosureScope : (ph7_class *)pVmFunc->pLsbClass) : 0),
 					sCalledAs.nByte > 0 ? &sCalledAs : 0);
 			}
 		}

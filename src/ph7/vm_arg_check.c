@@ -3987,9 +3987,12 @@ PH7_PRIVATE void VmDeprecatedAttrNoticeAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_cla
 				&pFunc->sName.zString[sizeof("__phl_hook_")-1]);
 		}else if( pDeclClass ){
 			SyBlobFormat(&sOut,"Method %z::%z() is deprecated",&pDeclClass->sDisp,
-				pCalled ? pCalled : &pFunc->sName);
+				pCalled ? pCalled
+				: SyStringLength(&pFunc->sClosureName) > 0 ? &pFunc->sClosureName : &pFunc->sName);
 		}else{
-			SyBlobFormat(&sOut,"Function %z() is deprecated",&pFunc->sName);
+			/* a closure is php's `{closure:SCOPE:LINE}`, as every diagnostic names it */
+			SyBlobFormat(&sOut,"Function %z() is deprecated",
+				SyStringLength(&pFunc->sClosureName) > 0 ? &pFunc->sClosureName : &pFunc->sName);
 		}
 		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince);
 		SyBlobRelease(&sOut);
