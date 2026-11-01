@@ -8727,6 +8727,15 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									if( bNewFinal ){
 										pAlias->iFlags |= PH7_CLASS_ATTR_FINAL;
 									}
+									if( bNewFinal && iNewVis < 0 && pAlias->iProtection == PH7_CLASS_PROT_PRIVATE
+									 && PH7_GenCompileError(pGen,128 /* E_COMPILE_WARNING */,pClass->nLine,
+										"Private methods cannot be final as they are never overridden by other classes")
+										== SXERR_ABORT ){
+										/* `priv as final` keeps a private method private and makes it
+										 * final: php's own warning. An `as` that also names a
+										 * visibility (`as private final`) is not warned about. */
+										rc = SXERR_ABORT;
+									}
 									SyHashInsert(&pClass->hMethod,(const void *)zAliasDup,sAlias.nByte,pAlias);
 								}
 							}else if( sAlias.nByte == 0 && (iNewVis >= 0 || bNewFinal) ){
@@ -8746,6 +8755,15 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									else if( iNewVis == PH7_TKWRD_PRIVATE ) pCopy->iProtection = PH7_CLASS_PROT_PRIVATE;
 									if( bNewFinal ){
 										pCopy->iFlags |= PH7_CLASS_ATTR_FINAL;
+									}
+									if( bNewFinal && iNewVis < 0 && pCopy->iProtection == PH7_CLASS_PROT_PRIVATE
+									 && PH7_GenCompileError(pGen,128 /* E_COMPILE_WARNING */,pClass->nLine,
+										"Private methods cannot be final as they are never overridden by other classes")
+										== SXERR_ABORT ){
+										/* `priv as final` keeps a private method private and makes it
+										 * final: php's own warning. An `as` that also names a
+										 * visibility (`as private final`) is not warned about. */
+										rc = SXERR_ABORT;
 									}
 									/* Replace the method in the class hash */
 									SyHashDeleteEntry(&pClass->hMethod,(const void *)pMN->zString,pMN->nByte,0);
