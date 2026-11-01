@@ -6151,6 +6151,10 @@ enum ph7_vm_op {
                                 * cannot produce a call site carrying it: every one of those
                                 * names is a lexer KEYWORD, so the only OP_CALL that can ever
                                 * name one comes from the construct codegen. */
+#define PH7_CALL_DYNAMIC   0x4 /* The callee is an expression php's compiler does not fold into
+                                * a name -- a cast, a ternary, `??`, a call, a constant in
+                                * parentheses -- so php makes the call dynamic
+                                * (ZEND_INIT_DYNAMIC_CALL) even when its value is a string. */
 /* CALL_INIT.iP2 — the same two compile-time questions, asked one instruction earlier.
  * (Its own bit names: the value is not a CALL's iP2 and the two never mix.) */
 #define PH7_CALLINIT_NAMESPACED 0x1 /* The callee name was written unqualified inside a namespace,

@@ -2331,6 +2331,58 @@ static int GenStateNodeIsLiteralValue(ph7_expr_node *pNode)
 		&& GenStateNodeIsLiteralValue(pNode->pLeft) && GenStateNodeIsLiteralValue(pNode->pRight);
 }
 /*
+ * Does php's compiler fold this callee expression into a constant? Literals and
+ * their concatenation fold while it parses, and chr()/ord()/strlen() of a literal
+ * are evaluated as they compile; a cast, a ternary, `??`, any other call and a
+ * user constant are left to run, which makes the call DYNAMIC (PH7_CALL_DYNAMIC).
+ */
+static int GenStateCalleeFolds(ph7_expr_node *pNode)
+{
+	ph7_expr_node **apArg;
+	SyString *pName;
+	if( GenStateNodeIsLiteralValue(pNode) ){
+		return 1;
+	}
+	if( pNode->pOp == 0 ){
+		return 0;
+	}
+	if( pNode->pOp->iOp == EXPR_OP_DOT ){
+		return GenStateCalleeFolds(pNode->pLeft) && GenStateCalleeFolds(pNode->pRight);
+	}
+	if( pNode->pOp->iOp != EXPR_OP_FUNC_CALL || pNode->pLeft == 0 || pNode->pLeft->pOp != 0
+	 || pNode->pLeft->xCode != PH7_CompileLiteral || pNode->pLeft->pStart == 0
+	 || SySetUsed(&pNode->aNodeArgs) != 1 ){
+		return 0;
+	}
+	apArg = (ph7_expr_node **)SySetBasePtr(&pNode->aNodeArgs);
+	if( apArg[0] == 0 || apArg[0]->iFlags & (EXPR_NODE_SPREAD|EXPR_NODE_NAMED_ARG|EXPR_NODE_FCC)
+	 || !GenStateNodeIsLiteralValue(apArg[0]) ){
+		return 0;
+	}
+	pName = &pNode->pLeft->pStart->sData;
+	return (pName->nByte == 3 && (SyStrnicmp(pName->zString,"chr",3) == 0
+			|| SyStrnicmp(pName->zString,"ord",3) == 0))
+		|| (pName->nByte == 6 && SyStrnicmp(pName->zString,"strlen",6) == 0);
+}
+static int GenStateCalleeIsDynamic(ph7_expr_node *pCallee)
+{
+	if( pCallee == 0 ){
+		return 0;
+	}
+	if( pCallee->pOp == 0 ){
+		/* `(NAME)(...)`: a constant, which php does not substitute */
+		return (pCallee->iFlags & EXPR_NODE_PARENS) && pCallee->xCode == PH7_CompileLiteral
+			&& pCallee->pStart && (pCallee->pStart->nType & PH7_TK_ID);
+	}
+	switch( pCallee->pOp->iOp ){
+	case EXPR_OP_TYPECAST: case EXPR_OP_QUESTY: case EXPR_OP_NULLC:
+	case EXPR_OP_FUNC_CALL: case EXPR_OP_DOT:
+		return !GenStateCalleeFolds(pCallee);
+	default:
+		return 0;
+	}
+}
+/*
  * Fold the operand compiled from instruction nFirst on as php's compiler does:
  * literals, engine constants and pure operators, a cast only when bCastsFold.
  * Answers 1 with *pOut set (the caller releases it) when it folded.
@@ -5176,7 +5228,8 @@ static sxi32 GenStateEmitCallArgs(
 	}
 	/* Total number of given arguments */
 	iP1 = nArgs;
-	iP2 = (hasSpread ? PH7_CALL_SPREAD : 0) | (bConstruct ? PH7_CALL_CONSTRUCT : 0);
+	iP2 = (hasSpread ? PH7_CALL_SPREAD : 0) | (bConstruct ? PH7_CALL_CONSTRUCT : 0)
+		| (GenStateCalleeIsDynamic(pNode->pLeft) ? PH7_CALL_DYNAMIC : 0);
 	/* Build VmCallArgMap if named arguments are present.
 	 * Deep-copy name strings so they survive token stream cleanup. */
 	if( hasNamed ){

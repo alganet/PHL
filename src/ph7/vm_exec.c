@@ -7861,7 +7861,7 @@ case PH7_OP_CALL: {
 	 * special case on the literal name, so `$g = "call_user_func"; $g("f");` does
 	 * not forward. The callee slot's nIdx says which spelling this is: a compiled
 	 * literal is marked constant, a variable read is not. */
-	int bLiteralCallee = (pTos->nIdx == SXU32_HIGH);
+	int bLiteralCallee = (pTos->nIdx == SXU32_HIGH) && (pInstr->iP2 & PH7_CALL_DYNAMIC) == 0;
 	/* php ELIDES a `call_user_func()`/`call_user_func_array()` frame only when its
 	 * compiler can prove the name is the global function -- written in the global
 	 * namespace, or fully qualified, or imported. An UNQUALIFIED call inside a
