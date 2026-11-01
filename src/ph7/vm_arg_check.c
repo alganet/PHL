@@ -3615,8 +3615,17 @@ PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_
 		VmErrorFormat(pVm,8192 /* E_DEPRECATED */,
 			"Constant %z is deprecated since %s",&pCons->sName,pCons->zDeprecated);
 	}
-	if( SySetUsed(&pCons->aAttrs) > 0 ){
+	if( SySetUsed(&pCons->aAttrs) > 0 && (void *)pCons != pVm->pDeprecatingConst ){
+		/* (its own message naming it does not warn a second time) */
+		void *pSaveDep = pVm->pDeprecatingConst;
+		sxu32 nSaveLine = pVm->nCurLine;
+		if( pVm->nDeprecArgLine > 0 ){
+			pVm->nCurLine = pVm->nDeprecAccessLine;
+		}
+		pVm->pDeprecatingConst = (void *)pCons;
 		VmDeprecatedAttrNoticeSubject(pVm,&pCons->aAttrs,"Constant",0,&pCons->sName);
+		pVm->pDeprecatingConst = pSaveDep;
+		pVm->nCurLine = nSaveLine;
 	}
 	VmExpandConstantOnce(pVm,pCons,pOut);
 }
@@ -3650,7 +3659,7 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 {
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(pAttrs);
 	sxu32 n;
-	sxu32 nSaveLine;
+	sxu32 nSaveLine,nSaveArgLine,nSaveAccessLine;
 	sxi32 nBrc = pVm->nBoundaryRc;
 	const void *pResume = (const void *)pVm->pResumeFrame;
 	*pbMsg = *pbSince = 0;
@@ -3663,12 +3672,13 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 			continue;
 		}
 		aArg = (ph7_attr_arg *)SySetBasePtr(&pAttr->aArgs);
-		/* php evaluates the arguments where the attribute is written: a deprecated
-		 * constant one of them names warns at THAT line */
+		/* A deprecated constant one of the arguments names warns too: a CLASS
+		 * constant at the attribute's line, a global one at the access's (php) */
 		nSaveLine = pVm->nCurLine;
-		if( pAttr->nLine > 0 ){
-			pVm->nCurLine = pAttr->nLine;
-		}
+		nSaveArgLine = pVm->nDeprecArgLine;
+		nSaveAccessLine = pVm->nDeprecAccessLine;
+		pVm->nDeprecArgLine = pAttr->nLine > 0 ? pAttr->nLine : nSaveLine;
+		pVm->nDeprecAccessLine = nSaveLine;
 		for( i = 0 ; i < SySetUsed(&pAttr->aArgs) ; ++i ){
 			ph7_attr_arg *pArg = &aArg[i];
 			int isMsg = 0,isSince = 0;
@@ -3704,6 +3714,8 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 				 * and the throw is the statement's -- parked for the site that asked,
 				 * which the argument's own evaluation unit no longer is */
 				pVm->nCurLine = nSaveLine;
+				pVm->nDeprecArgLine = nSaveArgLine;
+				pVm->nDeprecAccessLine = nSaveAccessLine;
 				if( pVm->nBoundaryRc == nBrc ){
 					VmBoundaryPark(pVm,PH7_EXCEPTION);
 				}
@@ -3711,6 +3723,8 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 			}
 		}
 		pVm->nCurLine = nSaveLine;
+		pVm->nDeprecArgLine = nSaveArgLine;
+		pVm->nDeprecAccessLine = nSaveAccessLine;
 		return 1;
 	}
 	return 0;
@@ -4084,18 +4098,24 @@ PH7_PRIVATE void VmDeprecatedConstNotice(ph7_vm *pVm,ph7_class *pClass,ph7_class
 	 * in `#[\Deprecated(self::WHY)]` is the class declaring the constant. */
 	ph7_class *pSaveCtx = pVm->pConstEvalClass;
 	void *pSaveFrame = pVm->pConstEvalFrame;
-	ph7_class_attr *pSaveDep = pVm->pDeprecatingConst;
-	if( pMember == pVm->pDeprecatingConst ){
+	void *pSaveDep = pVm->pDeprecatingConst;
+	sxu32 nSaveLine;
+	if( (void *)pMember == pVm->pDeprecatingConst ){
 		/* `#[\Deprecated(self::K)] const K`: the message reads the constant it
 		 * is about, which php does not warn for a second time */
 		return;
 	}
 	pVm->pConstEvalClass = pMember->pDeclClass ? pMember->pDeclClass : pClass;
 	pVm->pConstEvalFrame = (void *)VmSkipExceptionFrames(pVm->pFrame);
-	pVm->pDeprecatingConst = pMember;
+	pVm->pDeprecatingConst = (void *)pMember;
+	nSaveLine = pVm->nCurLine;
+	if( pVm->nDeprecArgLine > 0 ){
+		pVm->nCurLine = pVm->nDeprecArgLine;
+	}
 	VmDeprecatedAttrNoticeSubject(pVm,&pMember->aAttrs,
 		(pMember->iFlags & PH7_CLASS_ATTR_ENUMCASE) ? "Enum case" : "Constant",
 		&pClass->sName,&pMember->sName);
+	pVm->nCurLine = nSaveLine;
 	pVm->pDeprecatingConst = pSaveDep;
 	pVm->pConstEvalClass = pSaveCtx;
 	pVm->pConstEvalFrame = pSaveFrame;
