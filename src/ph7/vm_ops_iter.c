@@ -452,6 +452,30 @@ StepHashmap:
 				}
 			}
 			if( (pStep->iFlags & PH7_4EACH_STEP_REF)
+			 && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET) ){
+				/* ...except through a `&get` hook, which hands the loop variable
+				 * the variable it returned (a copy of its value when it had none) */
+				ph7_value sHookRef;
+				sxu32 nHookRef;
+				PH7_MemObjInit(pVm,&sHookRef);
+				if( PH7_VmHookGetAttrRef(pThis,pVmAttr,&sHookRef,&nHookRef) != SXERR_NOTFOUND ){
+					if( pVm->nBoundaryRc == 0 ){
+						if( nHookRef != SXU32_HIGH ){
+							PH7_VmBindVarSlot(&(*pVm),pFrameLocal,SyStringData(&pInfo->sValue),
+								SyStringLength(&pInfo->sValue),nHookRef);
+						}else{
+							pValue = VmExtractMemObj(&(*pVm),&pInfo->sValue,FALSE,TRUE);
+							if( pValue ){
+								PH7_MemObjStore(&sHookRef,pValue);
+							}
+						}
+					}
+					PH7_MemObjRelease(&sHookRef);
+					VM_EXIT_BREAK;
+				}
+				PH7_MemObjRelease(&sHookRef);
+			}
+			if( (pStep->iFlags & PH7_4EACH_STEP_REF)
 			 && (((pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET))
 			   && !VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr))
 			  || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY)) ){

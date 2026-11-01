@@ -10331,6 +10331,37 @@ PH7_PRIVATE sxi32 PH7_VmHookGetAttrValue(ph7_class_instance *pThis,VmClassAttr *
 	return rc;
 }
 /*
+ * The read above through a `&get` hook, for a fetch that writes or binds: *pnRef
+ * takes the variable the hook returned (SXU32_HIGH when it had none to give).
+ * SXERR_NOTFOUND -- nothing called -- when the property's get hook is no
+ * by-reference one, or when the plain getter would not run either.
+ */
+PH7_PRIVATE sxi32 PH7_VmHookGetAttrRef(ph7_class_instance *pThis,VmClassAttr *pVmAttr,ph7_value *pOut,sxu32 *pnRef)
+{
+	ph7_vm *pVm = pThis->pVm;
+	char zHName[384];
+	sxu32 nHName;
+	ph7_class_method *pGetHook;
+	sxi32 rc;
+	*pnRef = SXU32_HIGH;
+	if( (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET) == 0
+	 || VmHookGuardHeld(pVm,(void *)pThis,pVmAttr->pAttr)
+	 || pVm->nBoundaryRc != 0 ){
+		return SXERR_NOTFOUND;
+	}
+	nHName = SyBufferFormat(zHName,sizeof(zHName),"__phl_hook_get_%z",&pVmAttr->pAttr->sName);
+	pGetHook = PH7_ClassExtractMethod(VmHookMethodClass(pThis->pClass,pVmAttr->pAttr),zHName,nHName);
+	if( pGetHook == 0 || (pGetHook->sFunc.iFlags & VM_FUNC_REF_RETURN) == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	VmGuardPushIn(pVm,(void *)pThis,&pVmAttr->pAttr->sName,VmHookScope(pVmAttr->pAttr),'G');
+	pVm->pMethodLastRef = pnRef;
+	rc = PH7_VmCallClassMethod(&(*pVm),pThis,pGetHook,pOut,0,0);
+	pVm->pMethodLastRef = 0;
+	VmMagicGuardPop(pVm);
+	return rc;
+}
+/*
  * Hook-aware attribute WRITE for a C caller that is not an assignment opcode
  * -- ReflectionProperty::setValue(), which php sends through the set hook.
  * No set-visibility check: php writes there from the declaring class's own

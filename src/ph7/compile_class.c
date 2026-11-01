@@ -4837,6 +4837,7 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 	sxu32 nHookEnd = nLine;   /* the line that ends the last hook compiled */
 	sxi32 rc;
 	int bRefsSelf = 0;
+	int bRefGet = 0;          /* a `&get` hook: it hands out a reference */
 	int nAbstractHooks = 0;   /* bodiless hooks: what an abstract property owes */
 	pGen->pIn++; /* Jump '{' */
 	rc = PH7_GenScanHookList(&(*pGen),pGen->pIn,pGen->pEnd);
@@ -4865,6 +4866,7 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 		SyToken *pParams = 0;    /* an explicit parameter list's '(' */
 		SyToken *pBody;          /* the token after the name and its parameters */
 		int bGet, bFinal = 0, bBodyless, nTok;
+		int bRefHook = 0;        /* written `&get` */
 		sxu32 nHLine;
 		SySet aHookAttrs;        /* the hook's own #[...] groups, ahead of its first token */
 		SySetInit(&aHookAttrs,&pGen->pVm->sAllocator,sizeof(ph7_attribute));
@@ -4877,8 +4879,14 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 			pGen->pIn += nTok;
 		}
 		nHLine = pGen->pIn->nLine;
-		if( pGen->pIn->nType & PH7_TK_AMPER ){
-			/* by-reference get hook: not modeled (loud, recorded) */
+		if( (pGen->pIn->nType & PH7_TK_AMPER) && &pGen->pIn[1] < pGen->pEnd ){
+			bRefHook = 1;
+			pGen->pIn++;
+		}
+		pWritten = &pGen->pIn->sData;
+		if( bRefHook && !(pWritten->nByte == 3 && SyStrnicmp(pWritten->zString,"get",3) == 0) ){
+			/* `&set` returns nothing to reference: php's deprecation, which the
+			 * scope policy refuses */
 			rc = PH7_GenCompileError(pGen,E_ERROR,nHLine,
 				"By-reference property hooks are not supported for %z::$%z",
 				&pClass->sDisp,&pAttr->sName);
@@ -4887,7 +4895,6 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 			}
 			return SXERR_CORRUPT;
 		}
-		pWritten = &pGen->pIn->sData;
 		if( pWritten->nByte == 3 && SyStrnicmp(pWritten->zString,"get",3) == 0 ){
 			bGet = 1;
 		}else if( pWritten->nByte == 3 && SyStrnicmp(pWritten->zString,"set",3) == 0 ){
@@ -5020,6 +5027,11 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 		}
 		if( bGet ){
 			GenStateHookGetReturnType(&pMeth->sFunc,pAttr);
+		}
+		if( bRefHook ){
+			/* its body returns BY REFERENCE (compiled that way below) */
+			pMeth->sFunc.iFlags |= VM_FUNC_REF_RETURN;
+			bRefGet = 1;
 		}
 		if( !bGet ){
 			/* Parameter list: explicit `set(Type $v)` or the implicit `$value` */
@@ -5327,6 +5339,17 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 		goto HookSyntax;
 	}
 	pGen->pIn++; /* Jump '}' */
+	if( bRefGet && bRefsSelf && (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) ){
+		/* a backed property's set hook would be bypassed by every write through
+		 * the reference: php refuses the pair */
+		rc = PH7_GenCompileError(pGen,E_ERROR,nHookEnd,
+			"Get hook of backed property %z::%z with set hook may not return by reference",
+			&pClass->sDisp,&pAttr->sName);
+		if( rc == SXERR_ABORT ){
+			return SXERR_ABORT;
+		}
+		return SXERR_CORRUPT;
+	}
 	/* php judges the property's attributes after compiling its hooks, at the
 	 * line compiling them left behind: each hook is a function whose implicit
 	 * return sits on its LAST line, so a refusal blames the end of the last

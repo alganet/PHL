@@ -2563,14 +2563,30 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								 * by-reference foreach over it; bRefSrc 1 -- the CONTAINER of
 								 * a write, `$o->m->x = v`, reads through the get hook):
 								 * php's catchable Error, with
-								 * or without a set hook (only a by-ref `&get` hook would allow
-								 * it — a loud compile error in PHL). The op completes benignly
+								 * or without a set hook (a by-ref `&get` hook allows it, below).
+								 * The op completes benignly
 								 * with a null temp; the fetch-point router lands the throw.
 								 * A subscript write READS through the get hook first (php's
 								 * read_property in write mode): an OBJECT it answers is a
 								 * handle, and takes the write itself (`$o->coll[] = v` on an
 								 * ArrayAccess); only anything else is the Error. */
 								SyBlob sErrMsg;
+								{
+									/* a `&get` hook hands out a reference: the write, or
+									 * the bind, reaches the variable it returned */
+									ph7_value sHookRef;
+									sxu32 nHookRef;
+									PH7_MemObjInit(pVm,&sHookRef);
+									if( PH7_VmHookGetAttrRef(pThis,pObjAttr,&sHookRef,&nHookRef) != SXERR_NOTFOUND ){
+										PH7_MemObjStore(&sHookRef,pTos);
+										pTos->nIdx = nHookRef;
+										pTos->iFlags |= MEMOBJ_AUX_REFRET;
+										PH7_MemObjRelease(&sHookRef);
+										PH7_ClassInstanceUnref(pThis);
+										VM_EXIT_BREAK;
+									}
+									PH7_MemObjRelease(&sHookRef);
+								}
 								if( bSubscriptW ){
 									ph7_value sHookObj;
 									PH7_MemObjInit(pVm,&sHookObj);
@@ -2641,14 +2657,28 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								/* Read: dispatch __phl_hook_get_NAME (inheritance-aware) */
 								ph7_value sHookRet;
 								PH7_MemObjInit(pVm,&sHookRet);
+								if( pInstr->iP2 == PH7_MEMBER_DEFPATH ){
+									/* a deferred ARGUMENT through a `&get` hook: the
+									 * variable it returned is what a by-reference
+									 * parameter binds, and its value a by-value one's */
+									sxu32 nHookRef;
+									if( PH7_VmHookGetAttrRef(pThis,pObjAttr,&sHookRet,&nHookRef) != SXERR_NOTFOUND ){
+										PH7_MemObjStore(&sHookRet,pTos);
+										pTos->nIdx = nHookRef;
+										pTos->iFlags |= MEMOBJ_AUX_REFRET;
+										PH7_MemObjRelease(&sHookRet);
+										PH7_ClassInstanceUnref(pThis);
+										VM_EXIT_BREAK;
+									}
+								}
 								if( PH7_VmHookGetAttrValue(pThis,pObjAttr,&sHookRet) != SXERR_NOTFOUND ){
 									if( pInstr->iP2 == PH7_MEMBER_DEFPATH ){
 										/* A deferred call ARGUMENT of a HOOKED property. The
 										 * get hook has answered, as php's does; what a
 										 * by-REFERENCE parameter then gets is not a notice
-										 * but php's refusal — a hook has no slot to alias
-										 * and `&get` does not exist here — while a by-VALUE
-										 * one simply takes the hook's value. */
+										 * but php's refusal — a by-value hook has no slot
+										 * to alias (a `&get` one answered above) — while a
+										 * by-VALUE one simply takes the hook's value. */
 										VmDeferredPath *pPre = VmDeferPathNewPrefetch(&(*pVm),
 											VM_OVER_HOOK,pThis->pClass,&pObjAttr->pAttr->sName,&sHookRet);
 										if( pPre ){
