@@ -4205,24 +4205,42 @@ PH7_PRIVATE sxi32 PH7_ParseIniString(ph7_context *pCtx,const char *zIn,sxu32 nBy
 				while( zIn < zEnd && (unsigned char)zIn[0] < 0xc0 && zIn[0] != '\n' && SyisSpace(zIn[0]) ){
 					zIn++;
 				}
-				if( zIn < zEnd && zIn[0] != '\n' ){
+				if( zIn < zEnd && zIn[0] != '\n' && iScannerMode == PH7_INI_SCANNER_RAW ){
+					/* php's ST_RAW value: one walk to the end of the line. The first `;`
+					 * marks where the value would end; a `"` clears that mark, but only
+					 * for a value that STARTS with one (a single quote is no quote
+					 * here). Trailing blanks go, and a value both opened and closed by
+					 * `"` loses the pair. */
+					const char *zSemi = 0;
+					const char *zV;
+					zCur = zIn;
+					while( zIn < zEnd && zIn[0] != '\n' && zIn[0] != '\r' ){
+						if( zIn[0] == ';' ){
+							if( zSemi == 0 ){
+								zSemi = zIn;
+							}
+						}else if( zIn[0] == '"' && zCur[0] == '"' ){
+							zSemi = 0;
+						}
+						zIn++;
+					}
+					zV = zSemi ? zSemi : zIn;
+					while( zV > zCur && (zV[-1] == ' ' || zV[-1] == '\t') ){
+						zV--;
+					}
+					if( zV - zCur > 1 && zCur[0] == '"' && zV[-1] == '"' ){
+						zCur++;
+						zV--;
+					}
+					if( zV > zCur ){
+						ph7_value_string(pValue,zCur,(int)(zV - zCur));
+					}
+				}else if( zIn < zEnd && zIn[0] != '\n' ){
 					int bQuoted;
 					zCur = zIn;
 					c = zIn[0];
 					bQuoted = (c == '"' || c == '\'');
-					if( bQuoted && iScannerMode == PH7_INI_SCANNER_RAW ){
-						zIn++;
-						/* Delimit the value */
-						while( zIn < zEnd ){
-							if ( zIn[0] == c && zIn[-1] != '\\' ){
-								break;
-							}
-							zIn++;
-						}
-						if( zIn < zEnd ){
-							zIn++;
-						}
-					}else{
+					{
 						/* A quote pauses the `;` comment and the end of the
 						 * value, exactly as php's pushed ST_DOUBLE_QUOTES
 						 * state does: `a = "x" & "y"` is ONE value and not the
@@ -4270,12 +4288,7 @@ PH7_PRIVATE sxi32 PH7_ParseIniString(ph7_context *pCtx,const char *zIn,sxu32 nBy
 						SyStringTrimLeadingChar(&sEntry,c);
 						SyStringTrimTrailingChar(&sEntry,c);
 					}
-					if( iScannerMode == PH7_INI_SCANNER_RAW ){
-						/* RAW keeps even a bare word uninterpreted. */
-						if( sEntry.nByte > 0 ){
-							ph7_value_string(pValue,sEntry.zString,(int)sEntry.nByte);
-						}
-					}else{
+					{
 						VmIniVal sErr;
 						if( !VmIniInterpretValue(pCtx,&sEntry,iScannerMode,pValue,&sErr) ){
 							/* php discards the whole parse over one bad value */
