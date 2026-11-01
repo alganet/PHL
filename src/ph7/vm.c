@@ -10556,6 +10556,17 @@ PH7_PRIVATE sxi32 VmHookRmwConsume(ph7_vm *pVm,sxu32 nIdx)
 				ph7_value *pDst = 0;
 				if( pHas ){
 					pDst = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,((VmClassAttr *)pHas->pUserData)->nIdx);
+				}else if( (sEnt.pThis->pClass->iFlags & PH7_CLASS_READONLY)
+				 || !VmClassAllowsDynamicProps(&(*pVm),sEnt.pThis->pClass) ){
+					/* the write would make a dynamic property, which php only
+					 * deprecates and PHL refuses (the scope policy) -- AFTER __get
+					 * has answered, as php's own write comes after its read.
+					 * Parked: this runs at an op's tail, not a throw boundary. */
+					SyBlob sMsg;
+					SyBlobInit(&sMsg,&pVm->sAllocator);
+					SyBlobFormat(&sMsg,"Cannot create dynamic property %z::$%z",
+						&sEnt.pThis->pClass->sDisp,&sPropName);
+					VmBoundaryPark(&(*pVm),VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sMsg));
 				}else{
 					pDst = PH7_VmCreateDynamicAttr(&(*pVm),sEnt.pThis,sPropName.zString,sPropName.nByte,0);
 				}

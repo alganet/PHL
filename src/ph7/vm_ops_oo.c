@@ -726,11 +726,11 @@ static int VmMagicRmwEligible(ph7_vm *pVm,ph7_class *pClass,ph7_class_instance *
 		 * through write_property, with no magic accessor involved either way. */
 		return 1;
 	}
-	/* ...or __get alone on a class that may grow the property: php's write half is
-	 * then the ordinary one, which creates it */
+	/* ...or __get alone: php's write half is then the ordinary one, which creates
+	 * the property -- or, on a class that may not grow one, is the scope policy's
+	 * refusal, raised by the write-back AFTER __get answered (a __get that throws
+	 * is the whole answer) */
 	return PH7_ClassExtractMethod(pClass,"__get",sizeof("__get")-1) != 0
-	    && (PH7_ClassExtractMethod(pClass,"__set",sizeof("__set")-1) != 0
-	     || ((pThis->pClass->iFlags & PH7_CLASS_READONLY) == 0 && VmClassAllowsDynamicProps(pVm,pThis->pClass)))
 	    && !VmMagicGuardHeld(pVm,(void *)pThis,pName,'g');
 }
 /*
@@ -748,10 +748,10 @@ static int VmMagicRmwEligible(ph7_vm *pVm,ph7_class *pClass,ph7_class_instance *
  * place, and the entry makes that op's tail (PH7_HOOK_RMW_WRITEBACK) dispatch
  * __set with the computed value.
  *
- * BOTH accessors are required, which is php's own split: with only __get php
- * goes on to CREATE the property (PHL's scope policy refuses a dynamic property),
- * and with only __set it warns `Undefined property` and reads null — neither is
- * this path.
+ * __get is required: with only __set php warns `Undefined property` and reads
+ * null, which is not this path. With __get alone the write-back is the ordinary
+ * write, which creates the property (or, where PHL's scope policy refuses a
+ * dynamic property, raises that refusal after __get answered).
  *
  * *pOut takes __get's value and *pnScratch the slot the modify op must address;
  * the caller does its own stack surgery afterwards, because pName still aliases
