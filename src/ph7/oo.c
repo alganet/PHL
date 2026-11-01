@@ -4875,7 +4875,11 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instanc
 			VmClassAttr *pDefSlot = (VmClassAttr *)pDef->pUserData;
 			ph7_value *pTo = PH7_MemObjAt(&pVm->aMemObj,pSlot->nIdx);
 			ph7_value *pFrom = PH7_MemObjAt(&pVm->aMemObj,pDefSlot->nIdx);
-			if( pTo && pFrom ){
+			if( pFrom && (pSlot->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) ){
+				/* php unsets the property: a reference to it keeps its value, and
+				 * neither the property's type nor its default reaches it */
+				PH7_VmUnbindAttrRef(pVm,pSlot,pFrom);
+			}else if( pTo && pFrom ){
 				PH7_MemObjStore(pFrom,pTo);
 			}
 			pSlot->iState = pDefSlot->iState;
