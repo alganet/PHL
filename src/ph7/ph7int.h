@@ -1291,6 +1291,8 @@ struct ph7_gen_state
 	sxu8 bHeldLocUnknown; /* ...and its bErrLocUnknown */
 	int nCompiling;      /* PH7_CompileScript activations open: only inside one is a fatal held */
 	sxi8 bRetNotVar;     /* The last EXPR_FLAG_RETURN_REF operand was no variable or call */
+	sxi8 bRetVarOnly;    /* ...and it was a variable FETCH, not a call: php checks only a call's
+	                      * answer for being a reference at run time (ZEND_RETURNS_FUNCTION) */
 	sxi8 iTypeOwner;     /* What the type being parsed declares: 1 a property, 2 a class constant
 	                      * (GenStateParseUnionTypeDecl names it when refusing void/never) */
 	int bFirstErrCompile;/* ...and it is one php's PARSER throws as a CompileError (see

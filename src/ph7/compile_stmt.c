@@ -4152,6 +4152,7 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 		 * notice OP_DONE raises (iP2 bit 2). A GENERATOR's `&` is its yields'
 		 * alone: its `return` hands a value to getReturn(), read as any other. */
 		pGen->bRetNotVar = 0;
+		pGen->bRetVarOnly = 0;
 		rc = PH7_CompileExpr(&(*pGen),
 			(pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && !pGen->bInGenerator)
 				? EXPR_FLAG_RETURN_REF : EXPR_FLAG_RDONLY_LOAD,0);
@@ -4217,7 +4218,8 @@ PH7_PRIVATE sxi32 PH7_CompileReturn(ph7_gen_state *pGen)
 	 * than fall through. Terminal catch/finally DONEs keep iP2=0 (fall-through),
 	 * so the VM can tell a real `return` from the body simply ending. */
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_DONE,nRet,
-		1 | (nRet && pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && pGen->bRetNotVar ? 2 : 0),0,0);
+		1 | (nRet && pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && pGen->bRetNotVar ? 2 : 0)
+		  | (nRet && pFunc && (pFunc->iFlags & VM_FUNC_REF_RETURN) && pGen->bRetVarOnly ? 4 : 0),0,0);
 	return SXRET_OK;
 }
 /*

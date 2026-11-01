@@ -5636,6 +5636,8 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 				 * picks write context or a plain read (see EXPR_FLAG_RETURN_REF). */
 				iFlags &= ~EXPR_FLAG_RETURN_REF;
 				pGen->bRetNotVar = (sxi8)!GenStateNodeIsRefSource(pRoot);
+				pGen->bRetVarOnly = (sxi8)(!pGen->bRetNotVar
+					&& !(pRoot->pOp && pRoot->pOp->iOp == EXPR_OP_FUNC_CALL));
 				iFlags |= pGen->bRetNotVar ? EXPR_FLAG_RDONLY_LOAD
 				                           : (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
 				if( !pGen->bRetNotVar && pRoot->pOp

@@ -2937,7 +2937,10 @@ case PH7_OP_DONE:
 	 && ( !(pInstr->iP1 && pTos >= pStack)
 	   /* (a by-reference function's answer is php's reference already -- the callee
 	    * said its notice if it had no variable -- so passing it on says nothing) */
-	   || (pTos->nIdx == SXU32_HIGH && (pTos->iFlags & MEMOBJ_AUX_REFRET) == 0)
+	   /* (a variable FETCH that came back a value -- an overloaded property, a
+	    * miss -- is still no call: php asks that only of a call's answer, iP2 bit 4) */
+	   || (pTos->nIdx == SXU32_HIGH && (pTos->iFlags & MEMOBJ_AUX_REFRET) == 0
+	       && (pInstr->iP2 & 4) == 0)
 	   || (pInstr->iP2 & 2) /* the compiler saw no variable (EXPR_FLAG_RETURN_REF) */ ) ){
 		pRefNoticeFunc = sState.pEnforceRetFunc;   /* said below, once the type passed */
 	}
