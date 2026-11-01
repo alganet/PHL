@@ -99,6 +99,26 @@ PH7_PRIVATE VmOpRc VmExecOpStoreRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pIn
 				}
 			}
 		}
+		if( nSrcIdx != SXU32_HIGH && pVmAttr && pVmAttr->nIdx != nSrcIdx
+		 && PH7_VM_STORE_FILTERED(pVm,pVmAttr->nIdx) ){
+			/* php checks the VARIABLE against a typed property as the reference is
+			 * made: coerced in place where the mode allows (`"123"` becomes int 123
+			 * in the variable itself), refused as an assignment would be otherwise,
+			 * and then nothing is bound */
+			ph7_value *pSrcVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
+			sxi32 rcT = pSrcVal ? VmEnforcePropertyTypeOnStore(&(*pVm),pVmAttr->nIdx,pSrcVal,0) : SXRET_OK;
+			if( rcT != SXRET_OK ){
+				if( pVm->pRefTargetThis ){
+					PH7_ClassInstanceUnref(pVm->pRefTargetThis);
+				}
+				pVm->pRefTargetAttr = 0;
+				pVm->pRefTargetStaticAttr = 0;
+				pVm->pRefTargetThis = 0;
+				VmPopOperand(&pTos,1); /* the member result */
+				if( rcT == PH7_ABORT ){ VM_EXIT_ABORT; }
+				PH7_THROW_ROUTE_MIDEXPR(rcT)
+			}
+		}
 		if( nSrcIdx != SXU32_HIGH ){
 			/* The operand's copy of the source is a second hold php does not have
 			 * (its operand IS the variable): a destructor the bind runs that writes
