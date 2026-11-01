@@ -2670,6 +2670,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 	SySet aArg;               /* Argument value pointers */
 	SyString *aNames = 0;     /* Name map, lazily allocated when a string key appears */
 	ph7_hashmap_node **apNode = 0; /* Per-position node: is this element a REFERENCE? */
+	sxu8 *aKeepRef = 0;       /* Per-position: a reference element a __call keeps whole */
 	sxu32 nSlot = 0;          /* Number of collected arguments */
 	int bFolded;              /* php's compiler folded this forward (VmForwardFolded) */
 	sxi32 rc;
@@ -2739,6 +2740,18 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 		 * was the whole gap. Raised before the invoke, which is where php raises it. */
 	if( apNode ){
 		PH7_VmWarnByRefArgsGivenValue(pCtx->pVm,apArg[0],(int)nSlot,apNode,aNames);
+		for( n = 0 ; n < nSlot ; n++ ){
+			if( apNode[n] && PH7_HashmapNodeIsRef(apNode[n]) ){
+				if( aKeepRef == 0 ){
+					aKeepRef = (sxu8 *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,nSlot);
+					if( aKeepRef == 0 ){
+						break;
+					}
+					SyZero(aKeepRef,nSlot);
+				}
+				aKeepRef[n] = 1;
+			}
+		}
 		SyMemBackendFree(&pCtx->pVm->sAllocator,apNode);
 		apNode = 0;
 	}
@@ -2755,6 +2768,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 		sMap.bStrict = (bFolded && pCtx->pArgMap) ? pCtx->pArgMap->bStrict : 0;
 		sMap.nTotal = nSlot;
 		sMap.aNames = aNames;
+		sMap.aKeepRef = aKeepRef;
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],(int)nSlot,
 			(ph7_value **)SySetBasePtr(&aArg),&sResult,&sMap);
 		SyMemBackendFree(&pCtx->pVm->sAllocator,aNames);
@@ -2764,8 +2778,12 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 		VmCallArgMap sFwd;
 		SyZero(&sFwd,sizeof(sFwd));
 		sFwd.bStrict = (bFolded && pCtx->pArgMap && pCtx->pArgMap->bStrict) ? 1 : 0;
+		sFwd.aKeepRef = aKeepRef;
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],(int)nSlot,
 			(ph7_value **)SySetBasePtr(&aArg),&sResult,&sFwd);
+	}
+	if( aKeepRef ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator,aKeepRef);
 	}
 	pCtx->pVm->bDiscardCallback = 0;   /* see the call_user_func sibling */
 	pCtx->pVm->bDynamicForward = 0;

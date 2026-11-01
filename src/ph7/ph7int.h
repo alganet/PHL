@@ -3832,6 +3832,10 @@ struct VmCallArgMap
 						  * named argument's send-time screen (PH7_ROT_ANON) finds the
 						  * class here instead of below the argument region. {0,0}
 						  * everywhere else; bytes live in the map's own tail. */
+	const sxu8 *aKeepRef; /* call_user_func_array() only, one per slot: 1 where the array's
+						  * element is a REFERENCE. php's zend_call_function leaves a
+						  * reference whole for a __call/__callStatic trampoline, so the
+						  * catch-all's $args holds it (PH7_VmDispatchMagicCall). 0 elsewhere. */
 	SyString sAssertSrc; /* Direct assert() calls only: the first argument's rendered
 						  * source text (php's zend_ast_export shape, e.g. `1 == 2`),
 						  * captured at compile time so a failing assertion reports

@@ -3131,7 +3131,20 @@ PH7_PRIVATE sxi32 PH7_VmDispatchMagicCall(ph7_vm *pVm,ph7_class *pClass,ph7_clas
 		if( bNamed != (i >= nArg) ){
 			continue;
 		}
-		if( bNamed ){
+		if( pArgMap && pArgMap->aKeepRef && pArgMap->aKeepRef[j] && apArg[j]->nIdx != SXU32_HIGH ){
+			/* A REFERENCE handed to the catch-all through a callable door
+			 * (call_user_func_array([$o, 'm'], [&$v])): php's zend_call_function
+			 * does not separate references for a trampoline, so $args holds the
+			 * reference itself and a write through it reaches $v. */
+			if( bNamed ){
+				ph7_value sKey;
+				PH7_MemObjInitFromString(pVm,&sKey,&pArgMap->aNames[j]);
+				PH7_HashmapInsertByRef(pArgs,&sKey,apArg[j]->nIdx);
+				PH7_MemObjRelease(&sKey);
+			}else{
+				PH7_HashmapInsertByRef(pArgs,0,apArg[j]->nIdx);
+			}
+		}else if( bNamed ){
 			ph7_value sKey;
 			PH7_MemObjInitFromString(pVm,&sKey,&pArgMap->aNames[j]);
 			PH7_HashmapInsert(pArgs,&sKey,apArg[j]);
