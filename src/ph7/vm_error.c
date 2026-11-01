@@ -3157,6 +3157,11 @@ PH7_PRIVATE int VmClassHintMatches(ph7_vm *pVm,const SyString *pName,ph7_class *
 		return 0;
 	}
 	if( pExpected == 0 ){
+		/* `static` is checked at RUN time, and with no called scope (a closure
+		 * declared outside any class) php finds nothing for an object to be */
+		if( pName->nByte == 6 && SyStrnicmp(pName->zString,"static",6) == 0 ){
+			return 0;
+		}
 		return VmHintIsScopeKeyword(pName);
 	}
 	return PH7_VmInstanceOf(((ph7_class_instance *)pVal->x.pOther)->pClass,pExpected);
@@ -4309,6 +4314,15 @@ PH7_PRIVATE sxi32 VmEnforceConstantType(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 		 * self/parent resolve against the declaring class. */
 		{
 			ph7_class *pExpected = 0;
+			if( pAttr->sClass.nByte == 6 && SyStrnicmp(pAttr->sClass.zString,"static",6) == 0
+			 && pClass != 0 ){
+				/* a class constant's `static` is the class it is evaluated for */
+				if( (pValue->iFlags & MEMOBJ_OBJ) == 0
+				 || !PH7_VmInstanceOf(((ph7_class_instance *)pValue->x.pOther)->pClass,pClass) ){
+					return VmConstantTypeError(&(*pVm),pClass,pAttr,pValue,bLazy);
+				}
+				return SXRET_OK;
+			}
 			if( !VmClassHintMatches(pVm,&pAttr->sClass,
 				VmHintScopeClass(pVm,pAttr->pDeclClass,pClass),pValue,&pExpected) ){
 				return VmConstantTypeError(&(*pVm),pClass,pAttr,pValue,bLazy);
