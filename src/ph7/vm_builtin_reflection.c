@@ -6113,6 +6113,9 @@ static int ReflectResetAsLazy(ph7_context *pCtx, int nArg, ph7_value **apArg, in
 	if( pObj->iFlags & VM_INSTANCE_LAZY_GHOST ){
 		return PH7_VmThrowException(pCtx, "ReflectionException", "Object is already lazy");
 	}
+	if( PH7_ClassInstanceLazyIniting(pCtx->pVm, pObj) ){
+		return PH7_VmThrowException(pCtx, "Error", "Can not reset an object while it is being initialized");
+	}
 	rc = ReflectLazyInternalRefusal(pCtx, ReflectClassOf(pCtx));
 	if( rc != PH7_OK ){
 		return rc;

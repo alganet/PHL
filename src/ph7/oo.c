@@ -4928,6 +4928,23 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceResetToDefaults(ph7_vm *pVm,ph7_class_instanc
 	PH7_ClassInstanceUnref(pFresh);
 	return SXRET_OK;
 }
+/*
+ * TRUE while pThis's initializer (a ghost's) or factory (a proxy's) runs: the
+ * waiting mark is down, the record is still there, and a proxy holds no real
+ * instance yet.
+ */
+PH7_PRIVATE int PH7_ClassInstanceLazyIniting(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	VmLazyRec *pRec;
+	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+		return 0;
+	}
+	pRec = LazyRecOf(pVm,pThis);
+	if( pRec == 0 ){
+		return 0;
+	}
+	return (pThis->iFlags & VM_INSTANCE_LAZY_PROXY) == 0 || (pRec->sInst.iFlags & MEMOBJ_OBJ) == 0;
+}
 PH7_PRIVATE ph7_value * PH7_ClassInstanceLazyInitializer(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	VmLazyRec *pRec = (pThis->iFlags & VM_INSTANCE_LAZY_GHOST) ? LazyRecOf(pVm,pThis) : 0;
