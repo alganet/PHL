@@ -3952,6 +3952,10 @@ struct VmClassAttr
  * initializer (presented as php presents an unset slot -- a typed one reads as
  * uninitialized, an untyped one is not there at all). */
 #define VM_CLASS_ATTR_LAZY    0x100
+#define VM_CLASS_ATTR_REFTYPED 0x200 /* A REFBOUND typed property registered the store filter on the
+                                      * slot it is bound to (`$o->n = &$x` keeps checking writes
+                                      * through $x). Keyed by this attribute's own nIdx, so whoever
+                                      * rebinds, unbinds or frees it drops the entry first. */
 #define VM_CLASS_ATTR_UNINIT  0x01 /* Typed property never written (PHP 7.4+); also the
                                     * write-once latch for readonly properties (cleared on
                                     * the first successful write — see VmEnforcePropertyTypeOnStore) */

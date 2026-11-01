@@ -3915,6 +3915,11 @@ PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcId
 		return;
 	}
 	bWasBound = (pVmAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) != 0;
+	if( pVmAttr->iState & VM_CLASS_ATTR_REFTYPED ){
+		/* the filter this property registered on the slot it leaves */
+		PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
+		pVmAttr->iState &= ~VM_CLASS_ATTR_REFTYPED;
+	}
 	if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
 		/* A SOURCE (`$r =& $o->p; $o->p =& $y;`) still owns its declaration, so
 		 * its enforcement entry goes with the repoint. */
@@ -3927,6 +3932,13 @@ PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcId
 	pVmAttr->iState |= VM_CLASS_ATTR_REFBOUND;
 	pVmAttr->iState &= ~(VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_REFSRCPIN);
 	VmPinMemObjSlotCounted(&(*pVm),nSrcIdx);
+	if( PH7_ATTR_STORE_FILTERED(pVmAttr->pAttr) && !PH7_VM_STORE_FILTERED(pVm,nSrcIdx)
+	 && PH7_VmStoreFilterRegister(&(*pVm),pVmAttr) == SXRET_OK ){
+		/* php's typed reference: the reference now carries this property's type, so
+		 * a write through the variable it was bound to is checked as one through the
+		 * property ("Cannot assign string to reference held by property C::$n") */
+		pVmAttr->iState |= VM_CLASS_ATTR_REFTYPED;
+	}
 	if( bWasBound ){
 		VmUnpinMemObjSlot(&(*pVm),nOldIdx);
 	}else{
@@ -3947,6 +3959,10 @@ PH7_PRIVATE sxi32 PH7_VmUnbindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value
 	ph7_value *pMemObj;
 	if( (pVmAttr->iState & (VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN)) == 0 ){
 		return SXERR_INVALID;
+	}
+	if( pVmAttr->iState & VM_CLASS_ATTR_REFTYPED ){
+		PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
+		pVmAttr->iState &= ~VM_CLASS_ATTR_REFTYPED;
 	}
 	pMemObj = PH7_ReserveMemObj(&(*pVm));
 	if( pMemObj == 0 ){

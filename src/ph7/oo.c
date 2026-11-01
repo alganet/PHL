@@ -5238,7 +5238,8 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
 		 * would reset to uninitialized (losing the value's readiness) and a
 		 * readonly property would become writable again. */
 		if( pDestAttr ){
-			pDestAttr->iState = pSrcAttr->iState;
+			/* (the store filter on a bound slot stays the ORIGINAL's to drop) */
+			pDestAttr->iState = pSrcAttr->iState & ~VM_CLASS_ATTR_REFTYPED;
 			if( bShare ){
 				/* The clone holds the shared slot through its pin, never owns it */
 				pDestAttr->iState |= VM_CLASS_ATTR_REFBOUND;
@@ -5334,8 +5335,11 @@ PH7_PRIVATE void PH7_VmReleaseInstanceAttr(ph7_vm *pVm, VmClassAttr *pVmAttr)
 		 * pin back. The slot (and its value, which used to stay alive for the rest of the
 		 * script) goes if the property was the last thing holding it. A SOURCE still owns
 		 * its declaration, so its typed-slot enforcement entry goes with it. */
-		if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
+		if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0
+		 || (pVmAttr->iState & VM_CLASS_ATTR_REFTYPED) ){
+			/* (a bound property drops only the filter it registered itself) */
 			PH7_VmStoreFilterDrop(pVm,pVmAttr->pAttr,pVmAttr->nIdx);
+			pVmAttr->iState &= ~VM_CLASS_ATTR_REFTYPED;
 		}
 		VmUnpinMemObjSlot(pVm,pVmAttr->nIdx);
 	}else if( (pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
