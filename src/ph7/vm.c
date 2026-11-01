@@ -1980,7 +1980,15 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 				VmFrameReleaseForeignSlot(&(*pVm),pCurFrame,aSlot[n].nIdx);
 			}
 			/* Restore local variable to the free pool so that they can be reused again,
-			 * in php's compiled-variable order */
+			 * in php's compiled-variable order. Every local goes even when a destructor
+			 * throws: its throw is held back from the outer handlers, the next one
+			 * chains onto it, and the newest leaves once all are gone -- as an array's
+			 * release does it (PH7_HashmapRelease). */
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc;
+			ph7_class_instance *pThrown = 0;
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 			VmOrderFrameLocals(&(*pVm),pCurFrame);
 			aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sLocal);
 			for(n = 0 ; n < SySetUsed(&pCurFrame->sLocal) ; ++n ){
@@ -1995,6 +2003,22 @@ PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 				}
 				/* Unset the local variable */
 				PH7_VmUnsetMemObj(&(*pVm),aSlot[n].nIdx,FALSE);
+				if( pVm->pFencedExc ){
+					ph7_class_instance *pNew = pVm->pFencedExc;
+					pVm->pFencedExc = 0;
+					if( pThrown ){
+						PH7_VmExceptionChainPrevious(pNew,pThrown);
+						PH7_ClassInstanceUnref(pThrown);
+					}
+					pThrown = pNew; /* (the fence's reference) */
+				}
+				aSlot = (VmSlot *)SySetBasePtr(&pCurFrame->sLocal); /* (a destructor may grow it) */
+			}
+			pVm->nThrowFence = nFenceIn;
+			pVm->pFencedExc = pExcIn;
+			if( pThrown ){
+				VmBoundaryPark(pVm,VmThrowException(pVm,pThrown));
+				PH7_ClassInstanceUnref(pThrown);
 			}
 			pVm->nCurLine = nSaveLine;
 		}
