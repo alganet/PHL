@@ -10008,6 +10008,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceWalk(ph7_class_instance *pThis,
 PH7_PRIVATE ph7_value * PH7_ClassInstanceFetchAttr(ph7_class_instance *pThis,const SyString *pName);
 PH7_PRIVATE int PH7_VmDimFetchWritable(ph7_class *pClass);
 PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,int bCreate);
+PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,sxu32 nRefIdx);
 PH7_PRIVATE void PH7_SplDirVmRelease(ph7_vm *pVm);
 PH7_PRIVATE void PH7_SplDirClose(ph7_vm *pVm,ph7_class_instance *pThis);
 /* Called from the VM's reset and release paths, which every build has: the

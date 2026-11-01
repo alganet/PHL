@@ -949,6 +949,51 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 	return SXU32_HIGH;
 }
 /*
+ * `$o[k] =& $x` on one of the same containers: php's W fetch hands back the store's
+ * own element (creating a missing ArrayObject/ArrayIterator key, never a WeakMap
+ * one), and the assignment binds THAT to $x. Binds the store's element for pKey
+ * to the slot nRefIdx and answers 1, or answers 0 for every key the fast path
+ * above stands down for -- the caller then asks offsetGet, which words the
+ * refusal (WeakMap's not-contained Error among them). An append (pKey 0) is one
+ * of those: php's fetch has no element to hand back for `$ao[] =& $x`.
+ */
+PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,sxu32 nRefIdx)
+{
+	if( pThis == 0 || pKey == 0 || nRefIdx == SXU32_HIGH ){
+		return 0;
+	}
+	if( PH7_NativeAttr(pThis,SPL_D) != 0 ){
+		ph7_value *pSlot;
+		if( ((pKey->iFlags & (MEMOBJ_NULL|MEMOBJ_RES|MEMOBJ_OBJ|MEMOBJ_HASHMAP))
+		 || ((pKey->iFlags & MEMOBJ_REAL) && pKey->rVal != (ph7_real)(sxi64)pKey->rVal)) ){
+			return 0;
+		}
+		pSlot = SplStoreSlot(pVm,pThis);
+		if( pSlot == 0 || (pSlot->iFlags & MEMOBJ_HASHMAP) == 0 ){
+			return 0;
+		}
+		return PH7_HashmapInsertByRef((ph7_hashmap *)pSlot->x.pOther,pKey,nRefIdx) == SXRET_OK;
+	}
+	if( PH7_NativeAttr(pThis,WM_VALS) != 0 && (pKey->iFlags & MEMOBJ_OBJ) ){
+		ph7_class_instance *pObj = (ph7_class_instance *)pKey->x.pOther;
+		ph7_hashmap *pVals;
+		ph7_value sId;
+		sxi32 rc;
+		if( WmNodeTarget(WmFind(pVm,WmStore(pVm,pThis,WM_REFS),(sxi64)pObj->nObjId)) != pObj ){
+			return 0;
+		}
+		pVals = WmStore(pVm,pThis,WM_VALS);
+		if( pVals == 0 ){
+			return 0;
+		}
+		PH7_MemObjInitFromInt(pVm,&sId,(sxi64)pObj->nObjId);
+		rc = PH7_HashmapInsertByRef(pVals,&sId,nRefIdx);
+		PH7_MemObjRelease(&sId);
+		return rc == SXRET_OK;
+	}
+	return 0;
+}
+/*
  * `$this->__d = $array` for the constructor and exchangeArray(), with php's refusal.
  *
  * php DECLARES `object|array $array` — which is what Reflection prints — and then words the
@@ -14072,6 +14117,13 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 {
 	(void)pVm; (void)pThis; (void)pKey; (void)bCreate;
 	return SXU32_HIGH;
+}
+/* ...and its by-reference twin: nothing to bind into, so the store falls back to the
+ * offsetGet refusal. */
+PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,sxu32 nRefIdx)
+{
+	(void)pVm; (void)pThis; (void)pKey; (void)nRefIdx;
+	return 0;
 }
 /* The cycle collector asks every key object for its WeakMap entries; with no WeakMap
  * in this build no object is a key anywhere. */

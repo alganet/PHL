@@ -765,13 +765,24 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				ph7_value *apArg[2];
 				if( pInstr->iOp == PH7_OP_STORE_IDX_REF ){
 					pMeth = PH7_ClassExtractMethod(pInst->pClass,"offsetGet",sizeof("offsetGet")-1);
-					if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
-						/* `$o[k] =& $x` on a user ArrayAccess: php fetches the
+					if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE)
+					 && PH7_VmDimFetchWritable(pInst->pClass)
+					 && PH7_SplDimBindRef(&(*pVm),pInst,pKey,pTos[-1].nIdx) ){
+						/* ArrayObject, ArrayIterator, WeakMap: php's W fetch answers the
+						 * store's own element, and the reference binds to it. */
+						if( pKey ){ PH7_MemObjRelease(pKey); }
+						VmPopOperand(&pTos,1); /* the container; the value is the result */
+						VM_EXIT_BREAK;
+					}
+					if( pMeth ){
+						/* `$o[k] =& $x` on any other ArrayAccess: php fetches the
 						 * dimension for WRITING, which is offsetGet (NULL for `$o[]`);
 						 * an answer that is neither a reference nor an object draws
 						 * the indirect-modification notice, and the bind is then
 						 * refused with a catchable Error. PHL raised a non-fatal
-						 * message in other words and carried on. */
+						 * message in other words and carried on -- for the SPL
+						 * containers that keep php's standard handler (SplFixedArray,
+						 * SplDoublyLinkedList, SplObjectStorage) as for userland. */
 						ph7_value sGot;
 						const char *zRef = "Cannot assign by reference to an array dimension of an object";
 						PH7_MemObjInit(&(*pVm),&sGot);
