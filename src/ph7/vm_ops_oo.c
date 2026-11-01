@@ -2565,8 +2565,26 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 								 * php's catchable Error, with
 								 * or without a set hook (only a by-ref `&get` hook would allow
 								 * it — a loud compile error in PHL). The op completes benignly
-								 * with a null temp; the fetch-point router lands the throw. */
+								 * with a null temp; the fetch-point router lands the throw.
+								 * A subscript write READS through the get hook first (php's
+								 * read_property in write mode): an OBJECT it answers is a
+								 * handle, and takes the write itself (`$o->coll[] = v` on an
+								 * ArrayAccess); only anything else is the Error. */
 								SyBlob sErrMsg;
+								if( bSubscriptW ){
+									ph7_value sHookObj;
+									PH7_MemObjInit(pVm,&sHookObj);
+									if( PH7_VmHookGetAttrValue(pThis,pObjAttr,&sHookObj) != SXERR_NOTFOUND
+									 && (pVm->nBoundaryRc != 0 || (sHookObj.iFlags & MEMOBJ_OBJ)) ){
+										/* (a throw from the hook is parked: the router lands it) */
+										PH7_MemObjStore(&sHookObj,pTos);
+										pTos->nIdx = SXU32_HIGH;
+										PH7_MemObjRelease(&sHookObj);
+										PH7_ClassInstanceUnref(pThis);
+										VM_EXIT_BREAK;
+									}
+									PH7_MemObjRelease(&sHookObj);
+								}
 								SyBlobInit(&sErrMsg,&pVm->sAllocator);
 								SyBlobFormat(&sErrMsg,"Indirect modification of %z::$%z is not allowed",
 									&pThis->pClass->sDisp,&pObjAttr->pAttr->sName);
