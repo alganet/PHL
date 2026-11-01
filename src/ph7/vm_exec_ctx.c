@@ -453,7 +453,8 @@ static void VmCoroLeaveFinal(VmCoro *pCoro)
 	_(pCalleeName) _(pNativeFrameName) _(bHostDiscard) _(nErrSuppress) \
 	_(nExceptDepth) _(nExcCtorDepth) _(nMuteThrow) _(nSpeculative) \
 	_(nConstEvalDepth) _(nLazyInitLine) _(nLazyInitDepth) \
-	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx) _(pActiveCtx)
+	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx) _(pActiveCtx) \
+	_(nThrowFence) _(pFencedExc)
 /*
  * Seed the fiber side for a body that has not run yet: three empty stacks of
  * its own, a C stack nothing is live on, and every other scalar inherited from
@@ -486,6 +487,10 @@ static void VmCoroStateInit(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	/* php starts a fiber at the ini error_reporting, not at the level of the
 	 * call starting it: an `@` around start() does not silence the body. */
 	pS->nErrSuppress = 0;
+	/* A throw fence the starting site holds is a depth into ITS handler stack: the
+	 * body starts with none, and whatever it parks there is its own. */
+	pS->nThrowFence = 0;
+	pS->pFencedExc = 0;
 	/* ...and this side IS the fiber, which is also the context it starts in -- a
 	 * generator the body resumes is the active one only while it runs, and a
 	 * suspend from inside it must find that generator active again at the resume. */

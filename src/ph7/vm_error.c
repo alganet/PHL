@@ -7207,6 +7207,11 @@ static void VmExceptionLinkPrevious(ph7_class_instance *pThis,ph7_class_instance
 		pEx = VmExceptionGetPrevious(pEx);
 	}while( pEx && pEx != pPrev );
 }
+/* The same link for the callers outside this file. */
+PH7_PRIVATE void PH7_VmExceptionChainPrevious(ph7_class_instance *pThis,ph7_class_instance *pPrev)
+{
+	VmExceptionLinkPrevious(pThis,pPrev);
+}
 /*
  * Append the message of the exception instance pThis to pOut by invoking its
  * getMessage() (so a user override is honored). A no-op if the method is
@@ -9355,7 +9360,7 @@ Rethrow:
 			VmExcRelease(&(*pVm),pException);
 			return SXERR_ABORT;
 		}
-		if( pVm->nThrowFence > 0 && pThis ){
+		if( pVm->nThrowFence > 0 && pThis && (pThis->iFlags & VM_INSTANCE_GRACEFUL_EXIT) == 0 ){
 			/* Stopped at the fence: the handlers below it belong to the code that
 			 * called the fenced callback, and php leaves this exception pending for
 			 * THAT door to wrap rather than letting any of them catch it now. Carry

@@ -1860,6 +1860,9 @@ struct VmCoroVmState
 	ph7_exec_ctx *pCoroCtx;      /* which fiber's stack this side is (NULL for a resumer) */
 	ph7_exec_ctx *pActiveCtx;    /* the context running on this side: the fiber, or a
 	                              * generator it was inside when it suspended */
+	sxu32 nThrowFence;           /* the throw fence is a depth into THIS side's aException: */
+	ph7_class_instance *pFencedExc; /* one set around a release that resumes or destroys a
+	                              * fiber means nothing on the fiber's own handler stack */
 };
 #endif /* PH7_CORO_STACK */
 struct ph7_exec_ctx
@@ -8697,6 +8700,7 @@ PH7_PRIVATE int VmValueIsClosure(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE int PH7_VmFuncDisplayName(ph7_vm *pVm,ph7_vm_func *pFunc,const char **pzOut);
 PH7_PRIVATE sxi32 VmClosureUnwrap(ph7_vm *pVm,ph7_value *pVal,ph7_value *pOut);
 PH7_PRIVATE sxi32 VmThrowException(ph7_vm *pVm,ph7_class_instance *pThis);
+PH7_PRIVATE void PH7_VmExceptionChainPrevious(ph7_class_instance *pThis,ph7_class_instance *pPrev);
 PH7_PRIVATE sxi32 VmReportUncaughtException(ph7_vm *pVm,const char *zClass,sxu32 nClass,const char *zMsg,sxu32 nMsg,const char *zFuncName,int nFuncLen);
 PH7_PRIVATE ph7_value * VmNewOperandStack(ph7_vm *pVm,sxu32 nInstr);
 /* Fiber/generator trampoline state (BYTECODE stages 2-4); shared between

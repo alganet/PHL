@@ -2167,6 +2167,9 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 	ph7_hashmap_node *pEntry,*pNext;
 	ph7_vm *pVm = pMap->pVm;
 	sxu32 n;
+	sxu32 nFenceIn;
+	ph7_class_instance *pExcIn;
+	ph7_class_instance *pThrown = 0; /* what this release's destructors threw, newest */
 	if( pMap == pVm->pGlobal ){
 		/* Cannot delete the $GLOBALS array */
 		PH7_VmThrowError(pMap->pVm,0,PH7_CTX_NOTICE,"$GLOBALS is a read-only array,deletion is forbidden");
@@ -2184,7 +2187,15 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 			pStep->pCursor = 0;
 		}
 	}
-	/* Start the release process */
+	/* Start the release process. Every element is destroyed even when a destructor
+	 * throws: php runs each one with the exception before it pending and chains the
+	 * next throw onto it (zend_objects_destroy_object), then the newest one leaves
+	 * the release. A throw finding no handler inside its own destructor parks at
+	 * the fence instead of running an outer catch in the middle of the release. */
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 	n = 0;
 	pEntry = pMap->pFirst;
 	for(;;){
@@ -2197,6 +2208,15 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 		/* Restore the ph7_value to the free list if this node was its last holder
 		 * (PH7_HashmapUnlinkNode explains both halves) */
 		PH7_VmReleaseUnheldSlot(pVm,pEntry->nValIdx);
+		if( pVm->pFencedExc ){
+			ph7_class_instance *pNew = pVm->pFencedExc;
+			pVm->pFencedExc = 0;
+			if( pThrown ){
+				PH7_VmExceptionChainPrevious(pNew,pThrown);
+				PH7_ClassInstanceUnref(pThrown);
+			}
+			pThrown = pNew; /* (the fence's reference) */
+		}
 		/* Release the node */
 		if( pEntry->iType == HASHMAP_BLOB_NODE ){
 			SyBlobRelease(&pEntry->xKey.sKey);
@@ -2206,9 +2226,19 @@ PH7_PRIVATE sxi32 PH7_HashmapRelease(ph7_hashmap *pMap,int FreeDS)
 		pEntry = pNext;
 		n++;
 	}
+	pVm->nThrowFence = nFenceIn;
+	pVm->pFencedExc = pExcIn;
 	if( pMap->nEntry > 0 ){
 		/* Release the hash bucket */
 		SyMemBackendFree(&pVm->sAllocator,pMap->apBucket);
+	}
+	if( pThrown ){
+		/* Raised after the map is gone from under the caller's feet but before its
+		 * storage is reused: the throw is the release's own, from where it ran. */
+		/* (parked for the executor's fetch-point router, as a destructor's own
+		 * throw out of a release is: nothing here can route it) */
+		VmBoundaryPark(pVm,VmThrowException(pVm,pThrown));
+		PH7_ClassInstanceUnref(pThrown);
 	}
 	if( FreeDS ){
 		/* Free the whole instance -- and stop the collector's root buffer naming
