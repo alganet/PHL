@@ -2089,7 +2089,9 @@ PH7_PRIVATE sxi32 VmCallClassMethodLsb(
 	aInstr[1].nLine = 0;
 	{
 		sxu32 nStkCap = (sxu32)(2+nArg) + VM_STACK_GUARD; /* what VmNewOperandStack handed out */
-		rc = VmByteCodeExec(&(*pVm),aInstr,aStack,iCursor,pResult,0,TRUE,0,0,FALSE,0,&aStack,&nStkCap,nStkCap);
+		sxu32 *pLastRef = pVm->pMethodLastRef;
+		pVm->pMethodLastRef = 0;
+		rc = VmByteCodeExec(&(*pVm),aInstr,aStack,iCursor,pResult,pLastRef,TRUE,0,0,FALSE,0,&aStack,&nStkCap,nStkCap);
 	}
 	SyMemBackendFree(&pVm->sAllocator,aStack);
 	/* Propagate the real exec status (PH7_EXCEPTION / PH7_ABORT) so callers

@@ -971,6 +971,10 @@ static int VmLazyAccessSkips(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pC
 			sxu8 cLzGuard;
 			if( pInstr->iP2 == PH7_MEMBER_UNSET ){
 				zLzMagic = "__unset"; cLzGuard = 'u';
+			}else if( VmMemberFetchForWrite(pInstr) ){
+				/* a reference or a subscript write fetches the property itself, which
+				 * php asks __get for (get_property_ptr_ptr), never __set */
+				zLzMagic = "__get"; cLzGuard = 'g';
 			}else if( pInstr->iP2 == PH7_MEMBER_ISSET || pInstr->iP2 == PH7_MEMBER_EMPTY
 			       || pInstr->iP2 == PH7_MEMBER_COALESCE ){
 				zLzMagic = "__isset"; cLzGuard = 'i';
@@ -2231,10 +2235,32 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					}
 					if( pGetMagic && !VmMagicGuardHeld(pVm,(void *)pThis,&sName,'g') ){
 						ph7_value sMagicRet;
+						/* A `&__get` asked for a reference or a write hands out the slot
+						 * it returned: php's read_property answers that reference, and
+						 * the bind or the write lands in it. Its answer IS a reference
+						 * even when the method had no variable to give (it said so at
+						 * its return), so the indirect-modification notice, which is
+						 * about a by-value answer, never follows one. */
+						sxu32 nGetRef = SXU32_HIGH;
+						int bGetRef = (pGetMagic->sFunc.iFlags & VM_FUNC_REF_RETURN) != 0
+							&& (VmMemberFetchForWrite(pInstr) || pInstr->iP2 == PH7_MEMBER_DEFPATH);
 						PH7_MemObjInit(pVm,&sMagicRet);
 						VmMagicGuardPush(pVm,(void *)pThis,&sName,'g');
+						pVm->pMethodLastRef = bGetRef ? &nGetRef : 0;
 						PH7_ClassInstanceCallMagicMethod(&(*pVm),pClass,pThis,"__get",sizeof("__get")-1,&sName,&sMagicRet);
+						pVm->pMethodLastRef = 0;
 						VmMagicGuardPop(pVm);
+						if( bGetRef ){
+							VmPopOperand(&pTos,1);
+							pThis->iRef++;
+							PH7_MemObjRelease(pTos);
+							PH7_MemObjStore(&sMagicRet,pTos);
+							pTos->nIdx = nGetRef;
+							pTos->iFlags |= MEMOBJ_AUX_REFRET;
+							PH7_MemObjRelease(&sMagicRet);
+							PH7_ClassInstanceUnref(pThis);
+							VM_EXIT_BREAK;
+						}
 						if( VmMemberFetchForWrite(pInstr) ){
 							/* php's indirect-modification notice, and the separation
 							 * that makes the write it describes land nowhere. Raised
