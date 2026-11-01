@@ -729,12 +729,25 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 			return rcMat;
 		}
 	}
+	pCons = PH7_ClassExtractMethod(pClass, "__construct", sizeof("__construct")-1);
+	if( pCons == 0 && pArgs && ph7_value_is_array(pArgs) ){
+		/* No constructor to take them: php drops positional arguments in silence but
+		 * refuses a NAMED one, as a call would (`#[A(x: 1)]`). */
+		ph7_hashmap_node *pNode = ((ph7_hashmap *)pArgs->x.pOther)->pFirst;
+		sxu32 nLeft = ((ph7_hashmap *)pArgs->x.pOther)->nEntry;
+		while( pNode && nLeft-- > 0 ){
+			if( pNode->iType == HASHMAP_BLOB_NODE ){
+				return PH7_VmThrowException(pCtx, "Error", "Unknown named parameter $%.*s",
+					(int)SyBlobLength(&pNode->xKey.sKey), (const char *)SyBlobData(&pNode->xKey.sKey));
+			}
+			pNode = pNode->pPrev;   /* insertion order */
+		}
+	}
 	pThis = PH7_NewClassInstance(pVm, pClass);
 	if( pThis == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	pCons = PH7_ClassExtractMethod(pClass, "__construct", sizeof("__construct")-1);
 	if( pCons ){
 		SySet aArg;
 		sxi32 rc;
