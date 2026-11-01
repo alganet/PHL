@@ -2751,6 +2751,13 @@ PH7_PRIVATE sxi32 VmCheckReadonlyUnset(ph7_vm *pVm,ph7_class *pClass,VmClassAttr
 		return SXRET_OK;
 	}
 	pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) && (pVmAttr->iState & VM_CLASS_ATTR_REINIT) ){
+		/* inside __clone() php lets the copy's readonly property be re-initialized once
+		 * (IS_PROP_REINITABLE), and an unset() is that once: it spends the mark, and
+		 * the property is then empty and takes its next write as a first one */
+		pVmAttr->iState &= ~VM_CLASS_ATTR_REINIT;
+		return SXRET_OK;
+	}
 	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) && (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
 		SyBlobInit(&sMsg,&pVm->sAllocator);
 		SyBlobFormat(&sMsg,"Cannot unset readonly property %z::$%z",&pOwner->sDisp,&pAttr->sName);
