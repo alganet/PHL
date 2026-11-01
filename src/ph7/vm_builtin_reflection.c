@@ -12698,6 +12698,8 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 	/* ---- head ---- */
 	if( bIface ){
 		SyBlobAppend(pOut, "Interface [ <", sizeof("Interface [ <")-1);
+	}else if( pClass->iFlags & PH7_CLASS_TRAIT ){
+		SyBlobAppend(pOut, "Trait [ <", sizeof("Trait [ <")-1);
 	}else if( bEnum ){
 		SyBlobAppend(pOut, "Enum [ <", sizeof("Enum [ <")-1);
 	}else{
@@ -12729,6 +12731,8 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 	}
 	if( bIface ){
 		SyBlobFormat(pOut, "interface %z", &pClass->sName);
+	}else if( pClass->iFlags & PH7_CLASS_TRAIT ){
+		SyBlobFormat(pOut, "trait %z", &pClass->sName);
 	}else if( bEnum ){
 		SyBlobFormat(pOut, "enum %z", &pClass->sName);
 		if( pClass->nEnumBacking ){
@@ -12785,7 +12789,8 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 		}
 	}
 	/* ---- enum cases, then constants ---- */
-	if( bEnum ){
+	if( bEnum && SySetUsed(&pClass->aEnumCases) > 0 ){
+		/* (php prints the heading only when there are cases) */
 		rc = ReflectExportEnumCases(pCtx, pOut, pClass);
 		if( rc != SXRET_OK ){
 			goto done;
