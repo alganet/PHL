@@ -2294,6 +2294,27 @@ PH7_PRIVATE int vm_builtin_spl_object_id(ph7_context *pCtx,int nArg,ph7_value **
 	ph7_result_int64(pCtx,(ph7_int64)pThis->nObjId);
 	return PH7_OK;
 }
+/* Arm (bSet) or drop the one re-initialization each readonly property of a fresh
+ * clone gets while clone()'s updates are applied (see VM_CLASS_ATTR_REINIT). */
+static void VmCloneReinitMarks(ph7_class_instance *pClone,int bSet)
+{
+	SyHashEntry *pEntry;
+	for( pEntry = SyHashFirstEntry(&pClone->hAttr) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		VmClassAttr *pVmAttr = (VmClassAttr *)pEntry->pUserData;
+		if( pVmAttr && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_READONLY)
+		 && PH7_VmAttrInst(pVmAttr) == pClone ){
+			if( bSet ){
+				/* only an initialized one: an empty property's first write is its
+				 * initialization, and leaves it with no second chance */
+				if( (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
+					pVmAttr->iState |= VM_CLASS_ATTR_REINIT;
+				}
+			}else{
+				pVmAttr->iState &= ~VM_CLASS_ATTR_REINIT;
+			}
+		}
+	}
+}
 /*
  * object clone(object $object, array $withProperties = [])
  *  php 8.5's clone-with: `clone` is a real internal function there, so every
@@ -2342,7 +2363,13 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
 		ph7_hashmap_node *pNode = pMap->pFirst;
 		sxu32 n;
-		for( n = pMap->nEntry ; n > 0 && pNode ; --n ){
+		sxi32 rcUpd = SXRET_OK;
+		/* php gives every readonly property of the copy ONE re-initialization for
+		 * the updates, whatever __clone() did with its own: a set hook that writes
+		 * the property during an earlier update spends it, and a later update of
+		 * that property is then refused. */
+		VmCloneReinitMarks(pClone,1);
+		for( n = pMap->nEntry ; n > 0 && pNode && rcUpd == SXRET_OK ; --n ){
 			ph7_value *pVal,sVal;
 			const char *zName;
 			sxu32 nName;
@@ -2361,6 +2388,7 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				/* an element that is a live reference (`['x' => &$v]`): php refuses
 				 * to bind a property to it -- one whose other holder has gone is a
 				 * plain value again and goes through */
+				VmCloneReinitMarks(pClone,0);
 				return PH7_VmThrowException(pCtx,"Error",
 					"Cannot assign by reference when cloning with updated properties");
 			}
@@ -2374,10 +2402,15 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				rc = VmCloneApplyUpdate(pVm,pClone,zName,nName,&sVal);
 				PH7_MemObjRelease(&sVal);
 				if( rc != SXRET_OK ){
-					return rc;
+					rcUpd = rc;
+					break;
 				}
 			}
 			pNode = pNode->pPrev; /* pFirst -> pPrev is the forward link */
+		}
+		VmCloneReinitMarks(pClone,0);
+		if( rcUpd != SXRET_OK ){
+			return rcUpd;
 		}
 	}
 	return PH7_OK;

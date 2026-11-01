@@ -3982,7 +3982,7 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 		 * VM_CLASS_ATTR_UNINIT and that flag is cleared only by a *successful*
 		 * write below — making it the write-once latch (a type-rejected write
 		 * leaves it set, so a later valid initialization still works). */
-		if( !bCloneInit && (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
+		if( (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) == 0 ){
 			/* Already initialized: any further write is forbidden, any scope —
 			 * checked BEFORE the set-visibility scope, matching php's order.
 			 * Exceptions that fall through to the set-scope check below:
@@ -3990,8 +3990,11 @@ static sxi32 VmEnforcePropertyTypeOnStoreBody(ph7_vm *pVm,sxu32 nIdx,ph7_value *
 			 *   - PHP 8.3 __clone(): the object under clone (the executing $this,
 			 *     flagged VM_INSTANCE_CLONING) may re-initialize its readonly props. */
 			VmFrame *pCloneFr = pVm->pFrame ? VmSkipExceptionFrames(pVm->pFrame) : 0;
-			if( !(pCloneFr && pCloneFr->pThis
-				&& (pCloneFr->pThis->iFlags & VM_INSTANCE_CLONING)
+			/* clone-with's update and a __clone() write share the ONE
+			 * re-initialization each property gets: a set hook that wrote the
+			 * property first has spent it, and the update is then refused */
+			if( !((bCloneInit || (pCloneFr && pCloneFr->pThis
+				    && (pCloneFr->pThis->iFlags & VM_INSTANCE_CLONING)))
 				&& (pVmAttr->iState & VM_CLASS_ATTR_REINIT)) ){
 				return VmThrowReadonlyError(pVm,PH7_VmAttrOwner(pVmAttr),pAttr,1);
 			}
