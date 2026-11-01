@@ -5724,6 +5724,8 @@ static void PH7_ClassInstanceRelease(ph7_class_instance *pThis)
 		if( SyHashDeleteEntry(&pVm->hWeakCell,(const void *)&pThis,sizeof(void *),&pCellData) == SXRET_OK
 		 && pCellData ){
 			((VmWeakCell *)pCellData)->pObj = 0;
+			/* ...and a WeakMap entry keyed by it goes now, value and all */
+			PH7_WeakMapForgetCell(pVm,(VmWeakCell *)pCellData,(sxi64)pThis->nObjId);
 		}
 	}
 	if( SyHashTotalEntry(&pVm->hLazy) > 0 ){

@@ -338,6 +338,57 @@ PH7_PRIVATE ph7_hashmap_node * PH7_WeakMapValueNode(ph7_vm *pVm,ph7_class_instan
 	*ppVals = (ph7_hashmap *)pVals->x.pOther;
 	return WmFind(pVm,*ppVals,(sxi64)pKey->nObjId);
 }
+/*
+ * A key object is being freed: its entries go NOW, in every map that has one, as
+ * php's zend_weakrefs_notify drops them -- so a value's destructor runs where the
+ * key died (`unset($obj)`), not at the next count() or walk of the map. pCell is
+ * the key's cell, already dead (its pObj is 0, so a WeakReference::get() inside
+ * that destructor answers null), and iId the id the entries are filed under.
+ *
+ * The matching maps are gathered first and held: a value's destructor can create,
+ * free or rewrite maps, and can file a NEW object under the recycled id, which is
+ * why each entry is checked against the cell once more before it goes.
+ */
+PH7_PRIVATE void PH7_WeakMapForgetCell(ph7_vm *pVm,VmWeakCell *pCell,sxi64 iId)
+{
+	ph7_class_instance **apMap;
+	SySet aHit;
+	sxu32 n;
+	if( SySetUsed(&pVm->aWeakMap) == 0 ){
+		return;
+	}
+	SySetInit(&aHit,&pVm->sAllocator,sizeof(ph7_class_instance *));
+	pCell->nRef++; /* stays put while the entries go */
+	apMap = (ph7_class_instance **)SySetBasePtr(&pVm->aWeakMap);
+	for( n = 0 ; n < SySetUsed(&pVm->aWeakMap) ; ++n ){
+		ph7_value *pRefs = PH7_NativeAttr(apMap[n],WM_REFS);
+		ph7_hashmap_node *pNode;
+		ph7_value *pRef;
+		if( pRefs == 0 || (pRefs->iFlags & MEMOBJ_HASHMAP) == 0 ){
+			continue;
+		}
+		pNode = WmFind(pVm,(ph7_hashmap *)pRefs->x.pOther,iId);
+		pRef = pNode ? HashmapExtractNodeValue(pNode) : 0;
+		if( pRef && (pRef->iFlags & MEMOBJ_OBJ)
+		 && WkCellOf((ph7_class_instance *)pRef->x.pOther) == pCell ){
+			apMap[n]->iRef++;
+			SySetPut(&aHit,(const void *)&apMap[n]);
+		}
+	}
+	for( n = 0 ; n < SySetUsed(&aHit) ; ++n ){
+		ph7_class_instance *pMap = ((ph7_class_instance **)SySetBasePtr(&aHit))[n];
+		ph7_hashmap_node *pNode = WmFind(pVm,WmStore(pVm,pMap,WM_REFS),iId);
+		ph7_value *pRef = pNode ? HashmapExtractNodeValue(pNode) : 0;
+		if( pRef && (pRef->iFlags & MEMOBJ_OBJ)
+		 && WkCellOf((ph7_class_instance *)pRef->x.pOther) == pCell ){
+			PH7_HashmapUnlinkNode(pNode,TRUE);
+			WmErase(pVm,WmStore(pVm,pMap,WM_VALS),iId);
+		}
+		PH7_ClassInstanceUnref(pMap);
+	}
+	SySetRelease(&aHit);
+	WkCellDrop(pVm,pCell);
+}
 /* Enter a map in the registry the collector reads, once. */
 static void WmRegister(ph7_vm *pVm,ph7_class_instance *pWm)
 {
@@ -349,6 +400,13 @@ static void WmRegister(ph7_vm *pVm,ph7_class_instance *pWm)
 		}
 	}
 	SySetPut(&pVm->aWeakMap,(const void *)&pWm);
+}
+/* xClone: a copy holds the same entries (it shares both arrays until either writes),
+ * so it is in the registry from the start, not from its first offsetSet. */
+static void WmClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_instance *pSrc)
+{
+	SXUNUSED(pSrc);
+	WmRegister(pVm,pClone);
 }
 /* xRelease: the map is going away, so it leaves the registry. */
 static void WmRelease(ph7_vm *pVm,ph7_class_instance *pThis)
@@ -707,6 +765,7 @@ static sxi32 VmInstallWeak(ph7_vm *pVm)
 	if( pMap == 0 ){
 		return SXERR_NOTFOUND;
 	}
+	pMap->xClone = WmClone;
 	for( n = 0 ; n < SX_ARRAYSIZE(azMapIface) ; n++ ){
 		ph7_class *pIface = PH7_VmExtractClass(&(*pVm),azMapIface[n],
 			(sxu32)SyStrlen(azMapIface[n]),FALSE,0);
@@ -14167,6 +14226,10 @@ PH7_PRIVATE const char * PH7_SplAppendRefusal(ph7_vm *pVm,ph7_class_instance *pI
 {
 	(void)pVm; (void)pInst; (void)zMethod;
 	return 0;
+}
+PH7_PRIVATE void PH7_WeakMapForgetCell(ph7_vm *pVm,VmWeakCell *pCell,sxi64 iId)
+{
+	(void)pVm; (void)pCell; (void)iId;
 }
 /* The cycle collector asks every key object for its WeakMap entries; with no WeakMap
  * in this build no object is a key anywhere. */
