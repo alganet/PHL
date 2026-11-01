@@ -10244,6 +10244,28 @@ PH7_PRIVATE sxi32 VmHookSetDispatch(ph7_vm *pVm,ph7_class_instance *pHThis,ph7_c
 	return SXRET_OK;
 }
 /*
+ * clone($o, [...])'s write to a property with a SET hook, or a virtual one with
+ * none: php runs the hook (or raises the read-only Error) as an assignment would,
+ * and a throw stops the remaining updates -- so the answer is RETURNED here rather
+ * than parked on the boundary rail. SXERR_NOTFOUND: no hook applies, the caller
+ * writes the slot itself.
+ */
+PH7_PRIVATE sxi32 VmHookSetForCloneWith(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class_attr *pAttr,
+	ph7_value *pValue)
+{
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) == 0 ){
+		if( pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
+			SyBlob sErrMsg;
+			SyBlobInit(&sErrMsg,&pVm->sAllocator);
+			SyBlobFormat(&sErrMsg,"Property %z::$%z is read-only",
+				&pThis->pClass->sDisp,&pAttr->sName);
+			return VmThrowBuiltinError(&(*pVm),"Error",sizeof("Error")-1,&sErrMsg);
+		}
+		return SXERR_NOTFOUND;
+	}
+	return VmHookCallSet(&(*pVm),pThis,pAttr,pValue);
+}
+/*
  * Consume the top pending hook-RMW entry if it targets slot nIdx — called from
  * the tail of every read-modify-write opcode (++/--/compound-assign) with the
  * slot it just wrote. A non-matching top (an ordinary variable RMW running

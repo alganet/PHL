@@ -4131,6 +4131,15 @@ PH7_PRIVATE sxi32 VmCloneApplyUpdate(ph7_vm *pVm,ph7_class_instance *pClone,
 		SyBlobFormat(&sMsg,"Cannot access %s property %z::$%z",zProt,&pOwner->sDisp,&pAttr->sName);
 		return VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
 	}
+	/* A hooked property is written as an assignment writes it: through its set hook
+	 * (which stores to the backing slot itself), or php's read-only Error for a
+	 * virtual one without. */
+	if( pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_SET|PH7_CLASS_ATTR_HOOK_VIRTUAL) ){
+		rc = VmHookSetForCloneWith(pVm,pClone,pAttr,pValue);
+		if( rc != SXERR_NOTFOUND ){
+			return rc == PH7_EXCEPTION || rc == PH7_ABORT ? rc : SXRET_OK;
+		}
+	}
 	/* Typed + readonly (clone re-init) enforcement — may coerce pValue in place. */
 	rc = VmEnforcePropertyTypeOnStore(pVm,pVmAttr->nIdx,pValue,VM_TYPED_STORE_CLONE_INIT);
 	if( rc != SXRET_OK ){
