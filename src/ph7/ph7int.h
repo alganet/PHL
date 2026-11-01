@@ -9846,6 +9846,7 @@ PH7_PRIVATE int PH7_HashmapCowShared(ph7_vm *pVm,ph7_value *pValue);
  * mode, so it must stay outside the PH7_DISABLE_DISK_IO guard. */
 PH7_PRIVATE const char *VmValueGivenName(ph7_value *pVal,char *zBuf,sxu32 nBuf);
 PH7_PRIVATE sxi32 VmAutoInitArrayRefused(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value *pSlot);
+PH7_PRIVATE sxi32 VmAutoInitArrayRefusedRef(ph7_vm *pVm,sxu32 nIdx,ph7_value *pSlot);
 PH7_PRIVATE sxi32 VmEnforcePropertyTypeOnRefBind(ph7_vm *pVm,sxu32 nIdx,sxu32 nSrcIdx,ph7_value *pValue);
 PH7_PRIVATE void PH7_ReflectInterfacesOf(ph7_vm *pVm,ph7_class *pClass,SySet *pOut);
 /* Outcomes of php's STRING-container offset rules (VmStringOffsetResolve). */

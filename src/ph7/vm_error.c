@@ -2495,7 +2495,12 @@ static int VmAttrTypeAcceptsArray(ph7_class_attr *pAttr)
  * Throw php's TypeError for a dimension write that would have to auto-initialize
  * an array inside a property whose declared type has no room for one.
  */
+static sxi32 VmThrowAutoInitArrayErrorEx(ph7_vm *pVm,VmClassAttr *pVmAttr,int bViaRef);
 PH7_PRIVATE sxi32 VmThrowAutoInitArrayError(ph7_vm *pVm,VmClassAttr *pVmAttr)
+{
+	return VmThrowAutoInitArrayErrorEx(pVm,pVmAttr,0);
+}
+static sxi32 VmThrowAutoInitArrayErrorEx(ph7_vm *pVm,VmClassAttr *pVmAttr,int bViaRef)
 {
 	ph7_class_attr *pAttr = pVmAttr->pAttr;
 	ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,PH7_VmAttrOwner(pVmAttr));
@@ -2505,11 +2510,11 @@ PH7_PRIVATE sxi32 VmThrowAutoInitArrayError(ph7_vm *pVm,VmClassAttr *pVmAttr)
 	SyBlob sMsg;
 	SyBlobInit(&sMsg,&pVm->sAllocator);
 	if( pOwner ){
-		SyBlobFormat(&sMsg,"Cannot auto-initialize an array inside property %z::$%z of type %s",
-			&pOwner->sDisp,&pAttr->sName,zTypeText);
+		SyBlobFormat(&sMsg,"Cannot auto-initialize an array inside %sproperty %z::$%z of type %s",
+			bViaRef ? "a reference held by " : "",&pOwner->sDisp,&pAttr->sName,zTypeText);
 	}else{
-		SyBlobFormat(&sMsg,"Cannot auto-initialize an array inside property $%z of type %s",
-			&pAttr->sName,zTypeText);
+		SyBlobFormat(&sMsg,"Cannot auto-initialize an array inside %sproperty $%z of type %s",
+			bViaRef ? "a reference held by " : "",&pAttr->sName,zTypeText);
 	}
 	return VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg);
 }
@@ -2551,6 +2556,32 @@ PH7_PRIVATE sxi32 VmAutoInitArrayRefused(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_va
 		}
 	}
 	return SXRET_OK;
+}
+/*
+ * A dimension write into a VARIABLE about to promote its null or false to an
+ * array: when the variable is a reference a typed property holds, the array
+ * must fit that property's type (php's zend_verify_ref_array_assignable),
+ * refused as "Cannot auto-initialize an array inside a reference held by
+ * property C::$p of type T". SXRET_OK for any other slot.
+ */
+PH7_PRIVATE sxi32 VmAutoInitArrayRefusedRef(ph7_vm *pVm,sxu32 nIdx,ph7_value *pSlot)
+{
+	SyHashEntry *pEntry;
+	VmClassAttr *pVmAttr;
+	if( nIdx == SXU32_HIGH || pSlot == 0 || !PH7_VM_STORE_FILTERED(pVm,nIdx) ){
+		return SXRET_OK;
+	}
+	if( (pSlot->iFlags & MEMOBJ_NULL) == 0
+	 && !((pSlot->iFlags & (MEMOBJ_BOOL|MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_STRING|MEMOBJ_HASHMAP|MEMOBJ_OBJ))
+	       == MEMOBJ_BOOL && pSlot->x.iVal == 0) ){
+		return SXRET_OK;
+	}
+	pEntry = SyHashGet(&pVm->hTypedSlot,(const void *)&nIdx,sizeof(sxu32));
+	pVmAttr = pEntry ? (VmClassAttr *)pEntry->pUserData : 0;
+	if( pVmAttr == 0 || pVmAttr->pAttr == 0 || VmAttrTypeAcceptsArray(pVmAttr->pAttr) ){
+		return SXRET_OK;
+	}
+	return VmThrowAutoInitArrayErrorEx(pVm,pVmAttr,1);
 }
 /*
  * TRUE when a property's declared type admits NULL, which is what decides whether a

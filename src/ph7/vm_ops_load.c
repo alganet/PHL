@@ -1127,6 +1127,17 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 			/* php auto-vivifies false into an array with an 8.1 DEPRECATION; PHL
 			 * rejects any scalar base, false included (null still auto-vivifies). */
 			int bScalar = (pObj->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_RES|MEMOBJ_BOOL)) != 0;
+			sxi32 rcAI = VmAutoInitArrayRefusedRef(&(*pVm),nIdx,pObj);
+			if( rcAI != SXRET_OK ){
+				/* (a reference a typed property holds: the array must fit its type) */
+				if( pKey ){
+					PH7_MemObjRelease(pKey);
+				}
+				VmPopOperand(&pTos,1);
+				if( rcAI == PH7_ABORT ){ VM_EXIT_ABORT; }
+				rc = rcAI;
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
 			if( bScalar ){
 				sxi32 rcSc;
 				if( pKey ){
@@ -2745,6 +2756,19 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				/* php auto-converts false to an array with an 8.1 DEPRECATION; PHL
 				 * rejects it like any other scalar base (null still auto-vivifies —
 				 * it is not a bool). */
+				if( !VM_IDX_IS_UNSET(iP2) && pObj != pTos ){
+					/* (a reference a typed property holds: the array must fit its type) */
+					sxi32 rcAI = VmAutoInitArrayRefusedRef(&(*pVm),pTos->nIdx,pObj);
+					if( rcAI != SXRET_OK ){
+						VmBoundaryPark(&(*pVm),rcAI);
+						if( pIdx ){
+							PH7_MemObjRelease(pIdx);
+						}
+						PH7_MemObjRelease(pTos);
+						pTos->nIdx = SXU32_HIGH;
+						VM_EXIT_BREAK;
+					}
+				}
 				if( (pObj->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_RES|MEMOBJ_BOOL)) != 0 ){
 					/* unset() has its own wording for the same base: php's
 					 * "Cannot unset offset in a non-array variable". */
