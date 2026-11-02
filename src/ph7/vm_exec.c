@@ -5792,15 +5792,22 @@ case PH7_OP_CAT:{
 		PH7_DISPATCH_TOSTRING_RC(rcSv)
 	}
 	pCur = &pNos[1];
-	if( pNos->sBlob.nFlags & SXBLOB_RDONLY ){
-		/* The left operand may only BORROW a variable's bytes, and converting an
-		 * object on the right runs user code (__toString, and through its output an
-		 * ob callback) that can rewrite that variable. Own them first -- the first
+	{
+		/* An operand may only BORROW a variable's bytes, and converting an object
+		 * (__toString, and through its output an ob callback) or an array (its
+		 * warning reaches the error handler) runs user code that can rewrite that
+		 * variable and free the bytes. Every borrowed operand still to be read when
+		 * the first such conversion runs owns them first -- the left one's first
 		 * append would have copied them anyway. */
-		ph7_value *pScan;
+		ph7_value *pScan,*pOwn;
 		for( pScan = pCur ; pScan <= pTos ; pScan++ ){
-			if( pScan->iFlags & MEMOBJ_OBJ ){
+			if( pScan->iFlags & (MEMOBJ_OBJ|MEMOBJ_HASHMAP) ){
 				SyBlobMakePrivate(&pNos->sBlob);
+				for( pOwn = pScan + 1 ; pOwn <= pTos ; pOwn++ ){
+					if( pOwn->sBlob.nFlags & SXBLOB_RDONLY ){
+						SyBlobMakePrivate(&pOwn->sBlob);
+					}
+				}
 				break;
 			}
 		}
