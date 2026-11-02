@@ -1657,8 +1657,11 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 		 * sentence and names the URI -- while allow_url_include, off by default,
 		 * refuses only the open that would EXECUTE what came back, and that one
 		 * names the wrapper and the directive. */
+		/* The sentence names the builtin running, which for gzopen()'s own
+		 * open of its file is gzopen() -- the caller the open inherits. */
 		SyString sCaller;
-		SyStringInitFromBuf(&sCaller,zCaller ? zCaller : "",zCaller ? SyStrlen(zCaller) : 0);
+		SyStringInitFromBuf(&sCaller,zBasedirCaller ? zBasedirCaller : "",
+			zBasedirCaller ? SyStrlen(zBasedirCaller) : 0);
 		if( !PH7_VmIniGetBool(pVm,"allow_url_fopen",1) ){
 			/* TWO sentences, as php raises them: its own about the directive,
 			 * and then the caller's about an open that found no wrapper -- which
@@ -1676,7 +1679,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 				"%s:// wrapper is disabled in the server configuration by allow_url_fopen=0",
 				pStream->zName);
 			if( !bQuiet ){
-				PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+				PH7_VmThrowError(pVm,zBasedirCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
 			}
 			return 0;
 		}
@@ -1695,7 +1698,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 				"%s:// wrapper is disabled in the server configuration by allow_url_include=0",
 				pStream->zName);
 			if( !bQuiet ){
-				PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+				PH7_VmThrowError(pVm,zBasedirCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
 			}
 			return 0;
 		}
