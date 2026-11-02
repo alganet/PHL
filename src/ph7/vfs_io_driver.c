@@ -1713,6 +1713,9 @@ static sxi32 ShellRunCommand(ph7_context *pCtx,int iType,int nArg,ph7_value **ap
 			PH7_HashmapCowSeparate(pCtx->pVm,apArg[1]);
 			pArray = apArg[1];
 		}else{
+			/* emptied in the caller's variable first: a destructor the old value
+			 * runs reads it as null (php's zend_try_array_init) */
+			PH7_VmArrayInitArgByRef(pCtx,apArg[1]);
 			pOwned = pArray = ph7_context_new_array(pCtx);
 		}
 	}
@@ -2863,7 +2866,9 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		}
 		_exit(127); /* exec failed */
 	}
-	/* Parent: close the child ends, wrap the parent ends into $pipes */
+	/* Parent: close the child ends, wrap the parent ends into $pipes -- which
+	 * php empties first, so a destructor its old value runs reads null */
+	PH7_VmArrayInitArgByRef(pCtx,apArg[2]);
 	pPipes = ph7_context_new_array(pCtx);
 	for( i = 0 ; i < nDesc ; ++i ){
 		struct proc_desc *pD = &aDesc[i];

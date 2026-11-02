@@ -3467,6 +3467,62 @@ PH7_PRIVATE void PH7_VmStoreArgByRef(ph7_vm *pVm,ph7_value *pArg,ph7_value *pNew
 	PH7_MemObjStore(pNewVal,pArg);
 }
 /*
+ * php's zend_try_array_init(): a builtin that hands back an ARRAY through a
+ * by-reference parameter empties it as soon as its arguments are read, before it
+ * does any work. The variable holds NULL while its old value is released -- a
+ * destructor that reads it sees null -- and then an empty array, which is what a
+ * caller reads back when the builtin goes on to fail. The builtin still stores its
+ * answer with PH7_VmStoreArgByRef at the end. A typed property behind the
+ * reference keeps that one checked store.
+ */
+PH7_PRIVATE void PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_value sOld,sNull,sEmpty;
+	ph7_hashmap *pMap;
+	ph7_value *pObj;
+	if( pArg == 0 || pArg->nIdx == SXU32_HIGH || PH7_VM_STORE_FILTERED(pVm,pArg->nIdx) ){
+		return;
+	}
+	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+	if( pObj == 0 ){
+		return;
+	}
+	if( pObj->iFlags & MEMOBJ_STRING ){
+		/* Another argument may BORROW these bytes -- `parse_str($q, $q)` reads its
+		 * query straight out of $q -- so they move to a value the call owns, freed
+		 * when the builtin returns, as php's argument holds its own string. */
+		ph7_value *pKeep = ph7_context_new_scalar(pCtx);
+		if( pKeep ){
+			pKeep->sBlob = pObj->sBlob;
+			MemObjSetType(pKeep,MEMOBJ_STRING);
+			SyBlobInit(&pObj->sBlob,&pVm->sAllocator);
+		}
+	}
+	/* Hold the old value while the variable and the argument let go of it, so it
+	 * is released only once the variable already reads NULL. */
+	PH7_MemObjInit(pVm,&sOld);
+	PH7_MemObjStore(pObj,&sOld);
+	PH7_MemObjInit(pVm,&sNull);
+	PH7_MemObjStore(&sNull,pObj);
+	PH7_MemObjRelease(pArg);
+	PH7_MemObjRelease(&sOld);
+	pMap = PH7_NewHashmap(pVm,0,0);
+	if( pMap == 0 ){
+		return;
+	}
+	PH7_MemObjInit(pVm,&sEmpty);
+	sEmpty.x.pOther = pMap;
+	MemObjSetType(&sEmpty,MEMOBJ_HASHMAP);
+	/* the destructor may have rebound the slot; re-read it */
+	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+	if( pObj ){
+		PH7_MemObjStore(&sEmpty,pObj);
+	}
+	PH7_MemObjStore(&sEmpty,pArg);
+	PH7_MemObjRelease(&sEmpty);
+}
+/*
  * Raise an E_WARNING whose text is used VERBATIM.
  * ph7_context_throw_error_format() prepends "func(): " to whatever it is given, but php's
  * IO warnings put the offending path inside those parens -- "file_get_contents(/nope):

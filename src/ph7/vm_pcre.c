@@ -659,6 +659,10 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 		ph7_result_bool(pCtx, 0);
 		return PH7_OK;
 	}
+	if( nArg >= 3 ){
+		/* php empties $matches once the pattern compiles, before anything else */
+		PH7_VmArrayInitArgByRef(pCtx, apArg[2]);
+	}
 	/* php validates $flags AFTER the pattern compiles (a bad pattern warns first).
 	 * php 8.5 only rejects flag bits BELOW PREG_OFFSET_CAPTURE (the low byte); any
 	 * higher bit is ignored. preg_match permits none of those low bits. */
@@ -745,6 +749,10 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		 * caller cannot tell a refused pattern from "no matches" otherwise. */
 		ph7_result_bool(pCtx, 0);
 		return PH7_OK;
+	}
+	if( nArg >= 3 ){
+		/* php empties $matches once the pattern compiles, before anything else */
+		PH7_VmArrayInitArgByRef(pCtx, apArg[2]);
 	}
 	/* php validates $flags AFTER the pattern compiles (a bad pattern warns first).
 	 * php 8.5 rejects low-byte bits below PREG_OFFSET_CAPTURE EXCEPT the order flags,
@@ -2523,6 +2531,9 @@ static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"%s(): Argument #1 ($pattern) must not be empty",
 			bCase ? "mb_eregi" : "mb_ereg");
+	}
+	if( nArg > 2 ){
+		PH7_VmArrayInitArgByRef(pCtx,apArg[2]); /* php: before the pattern compiles */
 	}
 	zSub = ph7_value_to_string(apArg[1],&nSub);
 	if( MbReOptArg(pCtx,0,&iOpt,&iSyntax) != 0 ){

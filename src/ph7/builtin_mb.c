@@ -6810,6 +6810,7 @@ PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value 
 		/* Arity is enforced from aBuiltinSig[] before the call. */
 		return PH7_OK;
 	}
+	PH7_VmArrayInitArgByRef(pCtx,apArg[1]);
 	pArray = ph7_context_new_array(pCtx);
 	if( pArray == 0 ){
 		return PH7_ContextMemoryError(pCtx);
