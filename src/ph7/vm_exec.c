@@ -257,6 +257,25 @@ static void VmDiscardFinallyActions(ph7_vm *pVm, sxu32 nBase)
  * the caller, possibly at a redirected pc), PH7_ABORT, PH7_SUSPEND (the ctx
  * state was re-saved at the caller's level) or PH7_EXCEPTION.
  */
+/*
+ * A diagnostic is about to reach a USER error handler, which may rewrite any
+ * variable -- and the operands waiting below on this activation's stack may
+ * BORROW a variable's bytes (PH7_MemObjLoad), which the rewrite would free under
+ * them. php's operands there are snapshots, so they own their bytes first; with
+ * no handler set the diagnostic runs no code and nothing is copied.
+ */
+static void VmOwnBorrowedOperands(ph7_vm *pVm,ph7_value *pStack,ph7_value *pTop)
+{
+	ph7_value *p;
+	if( ph7_value_is_null(&pVm->sErrCB) ){
+		return;
+	}
+	for( p = pStack ; p < pTop ; p++ ){
+		if( p->sBlob.nFlags & SXBLOB_RDONLY ){
+			SyBlobMakePrivate(&p->sBlob);
+		}
+	}
+}
 static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee,sxi32 rc)
 {
 	/* Decrement nesting level */
@@ -4038,6 +4057,7 @@ case PH7_OP_LOAD:{
 				 * THEN seeds it. The load below still creates the slot the operator
 				 * needs. A plain `=` never gets here -- it writes without reading,
 				 * and stays silent, as php does. */
+				VmOwnBorrowedOperands(&(*pVm),pStack,pTos);
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
 		}
@@ -4056,6 +4076,7 @@ case PH7_OP_LOAD:{
 			 * vivifying contexts never get here because they pass iP1 = 0. */
 			const char *zDeferName = (const char *)pInstr->p3;
 			if( pInstr->iP2 == 0 ){
+				VmOwnBorrowedOperands(&(*pVm),pStack,pTos);
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
 			if( pInstr->iP2 == 3 && zDeferName == 0 ){
