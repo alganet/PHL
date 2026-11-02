@@ -8326,8 +8326,13 @@ PH7_PRIVATE void PH7_VmStampThrowableSite(ph7_vm *pVm,ph7_class_instance *pThis)
 		pVmAttr->iState &= ~VM_CLASS_ATTR_UNINIT;
 		if( n == 0 ){
 			if( pSiteFile ){
+				/* Re-initializing the slot in place zeroes its own index, which a
+				 * by-reference binding to it reads: array_walk()'s `&$v` over an
+				 * exception bound slot 0 -- $GLOBALS -- and was refused. */
+				sxu32 nSlot = pAttrValue->nIdx;
 				PH7_MemObjRelease(pAttrValue);
 				PH7_MemObjInitFromString(&(*pVm),pAttrValue,pSiteFile);
+				pAttrValue->nIdx = nSlot;
 			}
 		}else if( n == 1 ){
 			/* nLazyInitLine wins while a lazily-evaluated class initializer runs its
@@ -8342,8 +8347,10 @@ PH7_PRIVATE void PH7_VmStampThrowableSite(ph7_vm *pVm,ph7_class_instance *pThis)
 				: (pVm->nLazyInitLine && pVm->nVmExecDepth == pVm->nLazyInitDepth)
 				? pVm->nLazyInitLine
 				: (pVm->nCurLine ? pVm->nCurLine : 1);
+			sxu32 nSlot = pAttrValue->nIdx;
 			PH7_MemObjRelease(pAttrValue);
 			PH7_MemObjInitFromInt(&(*pVm),pAttrValue,(sxi64)nLine);
+			pAttrValue->nIdx = nSlot;
 		}else{
 			/* trace: php captures the FULL backtrace at the CREATION site (innermost
 			 * = the function that ran `new`, reported at its call site). Reuse the
