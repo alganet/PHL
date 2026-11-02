@@ -1380,8 +1380,14 @@ static sxi32 VmCloseCtx(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	 * state 2 (an Iterator, which for `yield from $aggregate` is the generator returned
 	 * by getIterator()); VmGeneratorExtractCtx returns 0 for a non-generator iterator,
 	 * so a plain Iterator/array delegate is skipped. Recurses for nested delegation;
-	 * the inner ends COMPLETED, so its own later __destruct close is a no-op. */
-	if( pCtx->iDelegateState >= 2 && (pCtx->sDelegate.iFlags & MEMOBJ_OBJ) ){
+	 * the inner ends COMPLETED, so its own later __destruct close is a no-op.
+	 * Only when this link is the inner's LAST reference, though: php's
+	 * zend_generator_dtor_storage just drops the link, and an inner generator the
+	 * program still holds (`$g = gen(); ... yield from $g`) stays suspended, to be
+	 * delegated to again -- or closed after this body when the outer's own
+	 * parameter was the other holder. */
+	if( pCtx->iDelegateState >= 2 && (pCtx->sDelegate.iFlags & MEMOBJ_OBJ)
+	 && pCtx->sDelegate.x.pOther && ((ph7_class_instance *)pCtx->sDelegate.x.pOther)->iRef <= 1 ){
 		ph7_generator *pInner = VmGeneratorExtractCtx(pVm, &pCtx->sDelegate);
 		if( pInner && pInner->pCtx ){
 			sxi32 rcInner = VmCloseCtx(pVm, pInner->pCtx);
