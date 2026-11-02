@@ -2516,6 +2516,15 @@ static void ReflectExportValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 			}
 			return;
 		}
+		if( ReflectValueClosure(pCtx->pVm, pVal) ){
+			/* php 8.5's closure in a constant expression is an op-array AST node,
+			 * which zend_ast_export writes as `Closure(<its name>)` */
+			ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, pVal, 0, 0, 0, 0, 0);
+			if( pFunc && pFunc->sClosureName.nByte > 0 ){
+				SyBlobFormat(pOut, "Closure(%z)", &pFunc->sClosureName);
+				return;
+			}
+		}
 		SyBlobFormat(pOut, "new \\%z(", &pObj->pClass->sName);
 		{
 			SyHashEntry *pEntry;
