@@ -359,18 +359,20 @@ static int vm_builtin_headers_sent(ph7_context *pCtx, int nArg, ph7_value **apAr
 		SyStringInitFromBuf(&sFile,"",0);
 		nLine = 0;
 	}
-	if( nArg > 0 ){
-		ph7_value *pVal = ph7_context_new_scalar(pCtx);
-		if( pVal ){
-			ph7_value_string(pVal,sFile.nByte > 0 ? sFile.zString : "",(int)sFile.nByte);
-			PH7_VmStoreArgByRef(pVm,apArg[0],pVal);
-		}
-	}
+	/* php answers $line first, then $filename: a destructor the old $filename
+	 * runs already reads the line */
 	if( nArg > 1 ){
 		ph7_value *pVal = ph7_context_new_scalar(pCtx);
 		if( pVal ){
 			ph7_value_int64(pVal,(ph7_int64)nLine);
 			PH7_VmStoreArgByRef(pVm,apArg[1],pVal);
+		}
+	}
+	if( nArg > 0 ){
+		ph7_value *pVal = ph7_context_new_scalar(pCtx);
+		if( pVal ){
+			ph7_value_string(pVal,sFile.nByte > 0 ? sFile.zString : "",(int)sFile.nByte);
+			PH7_VmStoreArgByRef(pVm,apArg[0],pVal);
 		}
 	}
 	ph7_result_bool(pCtx, pVm->bHeadersSent);
