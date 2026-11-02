@@ -5818,6 +5818,13 @@ struct ph7_vm
 	 * applies while nothing joins get_included_files(). Read and cleared as
 	 * the open starts. */
 	sxu8 bOpenForInclude;
+	/* The next PH7_StreamOpenHandle() is a wrapper's OWN open of what it
+	 * wraps (php://filter's resource, compress.zlib://'s file). php hands that
+	 * open the outer one's options minus REPORT_ERRORS, so a URL wrapper the
+	 * configuration turns off fails it without a word -- the outer open's
+	 * "operation failed" is all the script sees. Read and cleared as the open
+	 * starts. */
+	sxu8 bOpenInner;
 	char zOpenMode[16];        /* the mode string the open in flight was ASKED with, when a
 	                            * caller had one: php hands a userland wrapper's stream_open()
 	                            * the caller's own spelling ('rb', 'w+', 'x'), and PHL could

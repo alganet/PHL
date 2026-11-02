@@ -1492,6 +1492,12 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 	 * keeping the outer open's USE_PATH, and a userland wrapper serving it is
 	 * handed all three in stream_open()'s $options. */
 	pVm->iUwrapOpenExtra = 0x10|0x20|(pVm->bUwrapUsePath ? 0x1 : 0);
+	if( !pVm->bZlibDirect ){
+		/* A wrapper's inner open: the outer one's options (an include's
+		 * included) without REPORT_ERRORS. gzopen() opens with its own. */
+		pVm->bOpenForInclude = pVm->bUwrapInclude;
+		pVm->bOpenInner = 1;
+	}
 	pInner->pHandle = pInnerDev
 		? PH7_StreamOpenHandle(pVm,pInnerDev,zPath,iInnerMode,FALSE,0,FALSE,0,0)
 		: 0;

@@ -239,6 +239,11 @@ static int PHPStreamFilterOpen(const char *zSpec,int nSpec,int iMode,ph7_vm *pVm
 		const char *zPath = (const char *)SyBlobData(&sRes);
 		pInnerStream = PH7_VmGetStreamDevice(pVm,&zPath,nRes);
 		InitIOPrivate(pVm,pInnerStream,pInner);
+		/* php opens the resource with the outer open's own options, so an
+		 * include's resource is opened FOR an include -- allow_url_include
+		 * applies to a data:// or http:// one -- and without REPORT_ERRORS. */
+		pVm->bOpenForInclude = pVm->bUwrapInclude;
+		pVm->bOpenInner = 1;
 		pInner->pHandle = pInnerStream
 			? PH7_StreamOpenHandle(pVm,pInnerStream,zPath,iMode,FALSE,0,FALSE,0,0)
 			: 0;

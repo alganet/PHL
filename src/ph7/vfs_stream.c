@@ -1603,12 +1603,14 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 	SyString sFile;
 	ph7_value sDummy;
 	int bForInclude = bPushInclude || pVm->bOpenForInclude;
+	int bQuiet = pVm->bOpenInner;
 	/* an inner open (gzopen()'s file) names no caller of its own: open_basedir's
 	 * warning names the outer one, armed before this open re-arms it */
 	const char *zBasedirCaller = zCaller ? zCaller
 		: (pVm->nOpenDepth > 0 || pVm->bZlibDirect) ? pVm->zOpenCaller : 0;
 	int rc;
 	pVm->bOpenForInclude = 0;
+	pVm->bOpenInner = 0;
 	pVm->bUwrapInclude = (sxu8)(bForInclude != 0);
 	pVm->bUwrapUsePath = (sxu8)(use_include != 0);
 	pVm->bUwrapOpened = 0;
@@ -1673,7 +1675,9 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			SyBufferFormat(zMsg,sizeof(zMsg),
 				"%s:// wrapper is disabled in the server configuration by allow_url_fopen=0",
 				pStream->zName);
-			PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+			if( !bQuiet ){
+				PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+			}
 			return 0;
 		}
 		if( bForInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
@@ -1690,7 +1694,9 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			SyBufferFormat(zMsg,sizeof(zMsg),
 				"%s:// wrapper is disabled in the server configuration by allow_url_include=0",
 				pStream->zName);
-			PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+			if( !bQuiet ){
+				PH7_VmThrowError(pVm,zCaller ? &sCaller : 0,PH7_CTX_WARNING,zMsg);
+			}
 			return 0;
 		}
 	}
