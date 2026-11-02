@@ -1194,7 +1194,21 @@ static int GenStateTokenIsEngineConstant(ph7_gen_state *pGen,SyToken *pTok,int b
 		return 0;   /* (unqualified in a namespace, it may name the namespace's own) */
 	}
 	pEntry = SyHashGet(&pGen->pVm->hConstant,(const void *)pTok->sData.zString,pTok->sData.nByte);
-	return pEntry && ((ph7_constant *)pEntry->pUserData)->bUserDefined == 0;
+	if( pEntry == 0 || ((ph7_constant *)pEntry->pUserData)->bUserDefined ){
+		return 0;
+	}
+	/* ...and php substitutes only those it may (can_ct_eval_const): not a deprecated
+	 * one, and not one whose value is a resource -- STDIN, STDOUT and STDERR are
+	 * fetched when the code runs, a temporary like any other */
+	if( ((ph7_constant *)pEntry->pUserData)->zDeprecated ){
+		return 0;
+	}
+	if( (pTok->sData.nByte == 5 && SyMemcmp(pTok->sData.zString,"STDIN",5) == 0)
+	 || (pTok->sData.nByte == 6 && (SyMemcmp(pTok->sData.zString,"STDOUT",6) == 0
+	                             || SyMemcmp(pTok->sData.zString,"STDERR",6) == 0)) ){
+		return 0;
+	}
+	return 1;
 }
 static int GenStateOperandRank(ph7_gen_state *pGen,ph7_expr_node *pNode)
 {
