@@ -987,6 +987,37 @@ static int GenStateCallYieldsTemp(ph7_gen_state *pGen,ph7_expr_node *pCall)
 	GenStateCallBuiltinName(pCall->pLeft,&sName);
 	return GenStateCallIsSpecialized(pGen,pCall,&sName);
 }
+/*
+ * Does php stamp this call with the line its ARGUMENTS ended on? A builtin it
+ * compiles to an opcode of its own takes CG(zend_lineno) as the arguments left
+ * it, and so do call_user_func()/call_user_func_array(), whose INIT_USER_CALL and
+ * DO_FCALL get no line of their own -- `strlen(\n[]\n)` fails on the `[]` line.
+ * Only where the name is resolved while compiling: written `\strlen`, or outside
+ * any namespace. Every other call stands on its callee's name.
+ */
+static int GenStateCallStandsOnArgs(ph7_gen_state *pGen,ph7_expr_node *pCall)
+{
+	ph7_expr_node **apArg = (ph7_expr_node **)SySetBasePtr(&pCall->aNodeArgs);
+	sxu32 nArg = SySetUsed(&pCall->aNodeArgs), n;
+	SyString sName;
+	GenStateCallBuiltinName(pCall->pLeft,&sName);
+	if( sName.nByte < 1 || ((pCall->pLeft->pStart->nType & PH7_TK_NSSEP) == 0
+	 && SyBlobLength(&pGen->sNamespace) > 0) ){
+		return 0;
+	}
+	if( (sName.nByte == sizeof("call_user_func")-1
+	  && SyStrnicmp(sName.zString,"call_user_func",sName.nByte) == 0 && nArg >= 1)
+	 || (sName.nByte == sizeof("call_user_func_array")-1
+	  && SyStrnicmp(sName.zString,"call_user_func_array",sName.nByte) == 0 && nArg == 2) ){
+		for( n = 0 ; n < nArg ; ++n ){
+			if( apArg[n] && (apArg[n]->iFlags & (EXPR_NODE_SPREAD|EXPR_NODE_NAMED_ARG|EXPR_NODE_FCC)) ){
+				return 0;
+			}
+		}
+		return 1;
+	}
+	return GenStateCallIsSpecialized(&(*pGen),pCall,&sName);
+}
 static int GenStateArgShape(ph7_gen_state *pGen,ph7_expr_node *pNode)
 {
 	if( pNode == 0 ){
@@ -4590,6 +4621,10 @@ static sxi32 GenStateEmitExprCode(
 			VmInstr *pCallInstr = PH7_VmPeekInstr(pGen->pVm);
 			if( pCallInstr ){
 				pCallInstr->nLine = GenStateCallSiteLine(pNode,iVmOp);
+				if( iVmOp == PH7_OP_CALL && pGen->nExprLine > pCallInstr->nLine
+				 && GenStateCallStandsOnArgs(&(*pGen),pNode) ){
+					pCallInstr->nLine = pGen->nExprLine;
+				}
 				if( iVmOp == PH7_OP_CALL && pNode->pLeft && pNode->pLeft->pOp == 0
 				 && pNode->pLeft->pStart && (pNode->pLeft->pStart->nType & PH7_TK_KEYWORD)
 				 && SX_PTR_TO_INT(pNode->pLeft->pStart->pUserData) == PH7_TKWRD_EVAL
