@@ -8806,7 +8806,12 @@ static void UwrapClose(void *pHandle)
 		/* php's close saves what was written first (_php_stream_free) */
 		(void)UwrapSync(pH);
 	}
-	UwrapCall(pH,"stream_close",0,0,0);
+	if( pH->pVm->nBoundaryRc != PH7_EXCEPTION ){
+		/* (php calls no user code while an exception is in flight: a stream an
+		 * include closes because its stream_read() threw is closed in silence.
+		 * An exit() is no exception: the streams after it still close) */
+		UwrapCall(pH,"stream_close",0,0,0);
+	}
 	if( pH->pObj ){
 		PH7_ClassInstanceUnref(pH->pObj);
 	}
