@@ -2741,6 +2741,7 @@ static sxi32 VmByRefArgsGivenValue(ph7_vm *pVm,ph7_class *pOwner,ph7_vm_func *pF
 	sxi32 nBrcIn = pVm->nBoundaryRc;
 	sxi32 rcNow;
 	ph7_vm_func *pShow;
+	int bPreferRef;
 	int i,nFormal;
 	if( nArg < 1 ){
 		return SXRET_OK;
@@ -2790,11 +2791,11 @@ static sxi32 VmByRefArgsGivenValue(ph7_vm *pVm,ph7_class *pOwner,ph7_vm_func *pF
 			return SXRET_OK;
 		}
 		pHost = (ph7_user_func *)pEntry->pUserData;
-		if( VmBuiltinPrefersRef(&pHost->sName) ){
-			/* php's ZEND_SEND_PREFER_REF (extract, array_multisort) binds a value
-			 * WITHOUT a word — the notice belongs to the strict `&` rows only. */
-			return SXRET_OK;
-		}
+		/* php's ZEND_SEND_PREFER_REF (extract, array_multisort) binds a value
+		 * WITHOUT a word -- the notice belongs to the strict `&` rows only -- but
+		 * the value is still a COPY: `call_user_func('array_multisort', $a)` left
+		 * $a sorted. */
+		bPreferRef = VmBuiltinPrefersRef(&pHost->sName);
 		for( i = 0 ; i < nArg && i < 31 ; ++i ){
 			SyString sName;
 			int idx = i;
@@ -2823,14 +2824,16 @@ static sxi32 VmByRefArgsGivenValue(ph7_vm *pVm,ph7_class *pOwner,ph7_vm_func *pF
 			if( apNode && apNode[i] && PH7_HashmapNodeIsRef(apNode[i]) ){
 				continue; /* a REFERENCE element: php binds it and stays silent */
 			}
-			if( PH7_VmSigParamName(pHost->zSig,idx,&sName) ){
-				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
-					"%z(): Argument #%d ($%z) must be passed by reference, value given",
-					&pHost->sName,idx + 1,&sName);
-			}else{
-				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
-					"%z(): Argument #%d must be passed by reference, value given",
-					&pHost->sName,idx + 1);
+			if( !bPreferRef ){
+				if( PH7_VmSigParamName(pHost->zSig,idx,&sName) ){
+					VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
+						"%z(): Argument #%d ($%z) must be passed by reference, value given",
+						&pHost->sName,idx + 1,&sName);
+				}else{
+					VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
+						"%z(): Argument #%d must be passed by reference, value given",
+						&pHost->sName,idx + 1);
+				}
 			}
 			rcNow = pVm->nBoundaryRc;
 			if( rcNow != nBrcIn && PH7_CALLBACK_UNWOUND(rcNow) ){
@@ -2987,20 +2990,22 @@ PH7_PRIVATE sxi32 PH7_VmCallCallbackByValue(ph7_vm *pVm,ph7_value *pFunc,int nAr
 			SyHashEntry *pEntry = SyHashGet(&pVm->hHostFunction,SyBlobData(&pFunc->sBlob),
 				SyBlobLength(&pFunc->sBlob));
 			ph7_user_func *pHost = pEntry ? (ph7_user_func *)pEntry->pUserData : 0;
-			if( pHost == 0 || (pHost->nByRefMask & (1u << i)) == 0
-			 || VmBuiltinPrefersRef(&pHost->sName) ){
-				/* php's ZEND_SEND_PREFER_REF rows (extract, array_multisort) take a
-				 * value without a word; the notice belongs to the strict `&` rows. */
+			if( pHost == 0 || (pHost->nByRefMask & (1u << i)) == 0 ){
 				continue;
 			}
 			bByRef = 1;
-			if( PH7_VmSigParamName(pHost->zSig,i,&sHostName) ){
-				pName = &sHostName;
+			/* php's ZEND_SEND_PREFER_REF rows (extract, array_multisort) take a value
+			 * without a word -- the notice belongs to the strict `&` rows -- but still
+			 * a COPY: `array_map('array_multisort', $rows)` sorted $rows' elements. */
+			if( !VmBuiltinPrefersRef(&pHost->sName) ){
+				if( PH7_VmSigParamName(pHost->zSig,i,&sHostName) ){
+					pName = &sHostName;
+				}
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
+					pName ? "%z(): Argument #%d ($%z) must be passed by reference, value given"
+					      : "%z(): Argument #%d must be passed by reference, value given",
+					&pHost->sName,i + 1,pName);
 			}
-			VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
-				pName ? "%z(): Argument #%d ($%z) must be passed by reference, value given"
-				      : "%z(): Argument #%d must be passed by reference, value given",
-				&pHost->sName,i + 1,pName);
 		}
 		if( !bByRef ){
 			continue;
