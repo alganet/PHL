@@ -3501,9 +3501,9 @@ PH7_PRIVATE int vm_builtin_Fiber_construct(ph7_context *pCtx, int nArg, ph7_valu
 	/* Store callable in $this->__callable for deferred resolution at start() */
 	SyStringInitFromBuf(&sAttrName, "__callable", 10);
 	pAttr = PH7_ClassInstanceFetchAttr(pThis, &sAttrName);
-	if( pAttr && (pAttr->iFlags & MEMOBJ_NULL) == 0 ){
-		/* php asks once the argument is parsed: a fiber holds the callable it was
-		 * built with for good */
+	if( (pAttr && (pAttr->iFlags & MEMOBJ_NULL) == 0) || VmFiberExtractCtx(pCtx->pVm, pRecv) != 0 ){
+		/* php asks once the argument is parsed: a fiber was built once and for
+		 * good -- a finished one has let go of its callable, but it has run */
 		return PH7_VmThrowException(pCtx, "FiberError", "Cannot call constructor twice");
 	}
 	if( pAttr ){
@@ -3618,6 +3618,33 @@ static ph7_vm_func * VmFiberCallableBody(ph7_vm *pVm, ph7_value *pCallable,
 	}
 	*pzWhy = "callable is not a string, array or object";
 	return 0;
+}
+/*
+ * A fiber whose body has ENDED (returned, or let an exception out) lets go of its
+ * callable, as php's does the moment the function returns: a Closure that only
+ * the Fiber held goes then -- the values it captured are destroyed, a WeakReference
+ * to it answers null -- not when the Fiber object does. The context's hold on the
+ * function (which owns those captures) goes with it: nothing runs that body again.
+ * A suspended fiber keeps both.
+ */
+static void VmFiberReleaseEndedCallable(ph7_vm *pVm, ph7_class_instance *pFiber, ph7_exec_ctx *pExecCtx)
+{
+	SyString sAttrName;
+	ph7_value *pCallable;
+	if( pFiber == 0 || pExecCtx == 0
+	 || (pExecCtx->iState != PH7_CTX_STATE_COMPLETED && pExecCtx->iState != PH7_CTX_STATE_CLOSED) ){
+		return;
+	}
+	SyStringInitFromBuf(&sAttrName, "__callable", 10);
+	pCallable = PH7_ClassInstanceFetchAttr(pFiber, &sAttrName);
+	if( pCallable && (pCallable->iFlags & MEMOBJ_NULL) == 0 ){
+		PH7_MemObjRelease(pCallable);
+	}
+	if( pExecCtx->pFunc ){
+		ph7_vm_func *pFunc = pExecCtx->pFunc;
+		pExecCtx->pFunc = 0;
+		PH7_VmClosureFuncUnref(pVm, pFunc);
+	}
 }
 /*
  * Resolve the callable stored in a Fiber's $__callable attribute.
@@ -4489,6 +4516,7 @@ static int VmFiberStartTramp(ph7_context *pCtx, ph7_class_instance *pThis,
 		pVm->pCurFiber = pThis;
 		rc = VmStartCtx(pVm, pExecCtx, &sResult);
 		pVm->pCurFiber = pOldFiber;
+		VmFiberReleaseEndedCallable(pVm, pThis, pExecCtx);
 	}
 	pExecCtx->pTrampMap = 0;
 	if( rc == PH7_ABORT ){
@@ -4690,6 +4718,7 @@ PH7_PRIVATE int vm_builtin_Fiber_start(ph7_context *pCtx, int nArg, ph7_value **
 		pVm->pCurFiber = pThis;
 		rc = VmStartCtx(pVm, pExecCtx, &sResult);
 		pVm->pCurFiber = pOldFiber;
+		VmFiberReleaseEndedCallable(pVm, pThis, pExecCtx);
 	}
 	if( rc == PH7_ABORT ){
 		PH7_MemObjRelease(&sResult);
@@ -4741,6 +4770,7 @@ PH7_PRIVATE int vm_builtin_Fiber_resume(ph7_context *pCtx, int nArg, ph7_value *
 		pVm->pCurFiber = (ph7_class_instance *)pRecv->x.pOther;
 		VmFiberStampEntry(pExecCtx, &sFiberResumeName, pVm->pCurFiber);
 		rc = VmResumeCtx(pVm, pExecCtx, pResumeVal, &sResult);
+		VmFiberReleaseEndedCallable(pVm, pVm->pCurFiber, pExecCtx);
 		pVm->pCurFiber = pOldFiber;
 	}
 	if( rc == PH7_ABORT ){
@@ -4804,6 +4834,7 @@ PH7_PRIVATE int vm_builtin_Fiber_throw(ph7_context *pCtx, int nArg, ph7_value **
 		pVm->pCurFiber = (ph7_class_instance *)pRecv->x.pOther;
 		VmFiberStampEntry(pExecCtx, &sFiberThrowName, pVm->pCurFiber);
 		rc = VmResumeCtx(pVm, pExecCtx, 0, &sResult);
+		VmFiberReleaseEndedCallable(pVm, pVm->pCurFiber, pExecCtx);
 		pVm->pCurFiber = pOldFiber;
 	}
 	/* Normally consumed (cleared) at the loop top; clear it here too for the path
