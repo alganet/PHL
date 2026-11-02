@@ -1915,6 +1915,7 @@ PH7_PRIVATE sxi32 VmEnumMaterializeCase(ph7_vm *pVm,ph7_class *pClass,ph7_class_
 			&pClass->sDisp,&pCase->sName);
 		return PH7_ABORT;
 	}
+	pObj->nEnumOrd = ++pVm->nEnumCaseSeq;
 	PH7_MemObjInitFromString(pVm,&sPropVal,&pCase->sName);
 	PH7_NativeSetProp(&(*pVm),pObj,"name",sizeof("name")-1,&sPropVal);
 	PH7_MemObjRelease(&sPropVal);

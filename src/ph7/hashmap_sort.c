@@ -534,6 +534,43 @@ static sxi32 HashmapScalarFlagCmp(ph7_value *pA,ph7_value *pB,int base,int bFold
 	return rc;
 }
 /*
+ * The enum case a node holds, or 0.
+ */
+static ph7_class_instance * HashmapNodeEnumCase(ph7_hashmap_node *pNode)
+{
+	ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pNode->pMap->pVm->aMemObj,pNode->nValIdx);
+	ph7_class_instance *pInst;
+	if( pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0 || pVal->x.pOther == 0 ){
+		return 0;
+	}
+	pInst = (ph7_class_instance *)pVal->x.pOther;
+	return (pInst->pClass->iFlags & PH7_CLASS_ENUM) ? pInst : 0;
+}
+/*
+ * SORT_REGULAR's value comparison for the sorts and array_unique() -- php's
+ * php_array_data_compare_unstable_i, which is the standard comparison except
+ * where that calls an ENUM case on the right uncomparable (1). Two different
+ * cases then order by identity, so array_unique() can group equal ones, and any
+ * other value goes before the case ("shift enums to the end"). php orders by
+ * object address, which for case objects follows the order they were made.
+ */
+static sxi32 HashmapRegularValueCmp(ph7_hashmap_node *pA,ph7_hashmap_node *pB)
+{
+	sxi32 rc = HashmapNodeCmp(pA,pB,FALSE,0);
+	ph7_class_instance *pRight,*pLeft;
+	if( rc != 1 || (pRight = HashmapNodeEnumCase(pB)) == 0 ){
+		return rc;
+	}
+	pLeft = HashmapNodeEnumCase(pA);
+	if( pLeft == 0 ){
+		return -1;
+	}
+	if( pLeft == pRight ){
+		return 0;
+	}
+	return pLeft->nEnumOrd < pRight->nEnumOrd ? -1 : 1;
+}
+/*
  * Compare two node VALUES under php's sort_flags (base 0 = SORT_REGULAR uses the
  * standard value comparison; explicit flags route through HashmapScalarFlagCmp).
  */
@@ -545,7 +582,7 @@ static sxi32 HashmapFlagValueCmp(ph7_hashmap_node *pA,ph7_hashmap_node *pB,sxi32
 	sxi32 rc;
 	if( base == 0 ){
 		/* SORT_REGULAR */
-		return HashmapNodeCmp(pA,pB,FALSE,0);
+		return HashmapRegularValueCmp(pA,pB);
 	}
 	PH7_MemObjInit(pA->pMap->pVm,&sA);
 	PH7_MemObjInit(pA->pMap->pVm,&sB);
@@ -608,7 +645,7 @@ static sxi32 HashmapCmpCallback1(ph7_hashmap_node *pA,ph7_hashmap_node *pB,void 
 	sxi32 rc;
 	if( pCmpData == 0 ){
 		/* SORT_REGULAR fast path */
-		rc = HashmapNodeCmp(pA,pB,FALSE,0);
+		rc = HashmapRegularValueCmp(pA,pB);
 	}else{
 		rc = HashmapFlagValueCmp(pA,pB,SX_PTR_TO_INT(pCmpData));
 	}
@@ -702,7 +739,7 @@ static sxi32 HashmapCmpCallback3(ph7_hashmap_node *pA,ph7_hashmap_node *pB,void 
 	sxi32 rc;
 	if( pCmpData == 0 ){
 		/* SORT_REGULAR fast path, reversed */
-		rc = -HashmapNodeCmp(pA,pB,FALSE,0);
+		rc = -HashmapRegularValueCmp(pA,pB);
 	}else{
 		rc = -HashmapFlagValueCmp(pA,pB,SX_PTR_TO_INT(pCmpData));
 	}

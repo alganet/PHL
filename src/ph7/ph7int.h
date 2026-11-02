@@ -3608,6 +3608,9 @@ struct ph7_class_instance
 	                     * freed (pVm->aFreeObjId). Drives spl_object_id/hash + var_dump #N. */
 	sxu32 nGcRoot;      /* 1-based row in the collector's root buffer, 0 while unbuffered */
 	sxu8 iGcColor;      /* PH7_GC_* -- see vm_gc.c */
+	sxu32 nEnumOrd;     /* An enum case's creation rank (pVm->nEnumCaseSeq), 0 otherwise:
+	                     * the order php's sorts give two cases, which is their objects'
+	                     * addresses there. nObjId cannot stand in -- freed ids are reused. */
 	PH7_AttrIter *pActiveIters; /* Walks of hAttr currently in flight over this object
 	                     * (foreach, array_walk). A property removed under one of them
 	                     * advances its cursor; one appended re-arms an exhausted one. */
@@ -5306,6 +5309,7 @@ struct ph7_vm
 	int bLcgSeeded;            /* ...and whether that has happened yet */
 	sxu32 nNextObjId;          /* Next object handle id never handed out (reset to 1 per exec
 	                            * so a reused VM looks like a fresh process). See ph7_class_instance.nObjId */
+	sxu32 nEnumCaseSeq;        /* Enum case objects made so far (ph7_class_instance.nEnumOrd) */
 	sxu32 nTakenObjId;         /* A handle the next PH7_VmTakeObjHandle answers with instead of
 	                            * taking one (0: none) -- a `new` hands over its reserved one */
 	SySet aMainCvSrc;          /* VmCvSrc: the MAIN script's variable names as its parser met them
