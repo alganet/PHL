@@ -1497,6 +1497,11 @@ static void VmCtxFreeFinishedBody(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	if( pCtx->pFrame == 0 || pCtx->pParkedSegment != 0 ){
 		return;
 	}
+	if( pCtx->pPrivate && pCtx->pFrame->pClosureObj && pCtx->pHeldClosure == 0 ){
+		/* A generator's Closure outlives its body: hand the frame's hold over */
+		pCtx->pHeldClosure = pCtx->pFrame->pClosureObj;
+		pCtx->pFrame->pClosureObj = 0;
+	}
 	VmCtxFreeBodyFrame(pVm, pCtx);
 }
 /*
@@ -1595,6 +1600,11 @@ PH7_PRIVATE void VmReleaseExecCtx(ph7_vm *pVm, ph7_exec_ctx *pCtx)
 	}
 #endif
 	pCtx->iState = PH7_CTX_STATE_CLOSED;
+	if( pCtx->pHeldClosure ){
+		ph7_class_instance *pHeld = pCtx->pHeldClosure;
+		pCtx->pHeldClosure = 0;
+		PH7_ClassInstanceUnref(pHeld);
+	}
 	/* ...and give back the hold VmNewExecCtx took on the function this coroutine runs. */
 	if( pCtx->pFunc ){
 		PH7_VmClosureFuncUnref(pVm,pCtx->pFunc);

@@ -1929,6 +1929,10 @@ struct ph7_exec_ctx
 	                           * and this ctx's teardown asks PH7_VmReleaseUnheldSlot once
 	                           * its own names are gone. */
 	void *pPrivate;           /* Generator wrapper (ph7_generator*) or NULL for fibers */
+	ph7_class_instance *pHeldClosure; /* A FINISHED generator's Closure: php's generator keeps
+	                           * its function -- and so the Closure it was called through --
+	                           * until the Generator object goes, not until the body ends
+	                           * (a WeakReference to it still answers). One reference. */
 	ph7_class_instance *pInjected; /* Generator::throw() inject-at-yield: exception to raise at
 	                                * the suspended yield on the next resume, or NULL. One-shot:
 	                                * consumed (cleared) by the loop-top inject check. Holds a
