@@ -336,7 +336,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 		SyStringInitFromBuf(&sArg.sTypeName,0,0);
 		/* Parameter #[...] attributes: the group precedes the parameter's
 		 * first token inside the main token stream */
-		if( GenStateCollectParamAttrs(&(*pGen),pIn,&sArg.aAttrs) == SXERR_ABORT ){
+		if( GenStateCollectAttrsFor(&(*pGen),pFunc,pIn,&sArg.aAttrs) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 		/* Parse the promotion-modifier RUN (constructor property promotion, PHP
@@ -3352,7 +3352,7 @@ PH7_PRIVATE sxi32 GenStateCompileFunc(
 	pFunc->nLine = nLine;
 	GenStateConsumeDoc(&(*pGen),&pFunc->sDoc);
 	pGen->nAttrLineHint = nKwLine;   /* (the `function` keyword's line) */
-	if( GenStateConsumeAttrs(&(*pGen),&pFunc->aAttrs) == SXERR_ABORT ){
+	if( GenStateConsumeAttrsFor(&(*pGen),pFunc,&pFunc->aAttrs) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
 	if( GenStateCheckAttrPlacement(&(*pGen),&pFunc->aAttrs,nKwLine,2,2,0,0) == SXERR_ABORT ){

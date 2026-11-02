@@ -1178,6 +1178,12 @@ struct ph7_gen_state
 	ph7_class *pAnonDefer; /* ...and the ANONYMOUS class whose link is running: php links it
 	                       * where its `new` runs, so the deprecations its link raises are
 	                       * kept on it (pDeclDiag). Its fatals are not deferred here. */
+	struct ph7_vm_func *pAttrScope; /* the function, method or closure whose attributes (or
+	                       * whose parameters' attributes) are compiling: php compiles them
+	                       * in that function's op array, so a closure written in one is
+	                       * named after it -- `{closure:N\f():3}` -- while pCurrent is
+	                       * still pAttrBlock (GenStateClosureName) */
+	struct GenBlock *pAttrBlock;
 	sxu32 nExprLine;       /* php's CG(zend_lineno) inside a statement: the first line of the
 	                       * expression node compiled LAST. An op php emits after its operand
 	                       * stands there, not on the token past the operand (PH7_VmEmitInstr);

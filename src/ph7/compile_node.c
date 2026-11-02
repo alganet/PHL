@@ -40,6 +40,11 @@ static void GenStateClosureName(ph7_gen_state *pGen,sxu32 nLine)
 	GenBlock *pBlock = pGen->pCurrent;
 	SyBlob sName;
 	char *zDup;
+	if( pGen->pAttrScope && pGen->pCurrent == pGen->pAttrBlock ){
+		/* written in an attribute: the function the attribute belongs to */
+		pOuter = pGen->pAttrScope;
+		pBlock = 0;
+	}
 	/* Innermost REAL function block: a synthetic one (a match() arm's throw-fixup
 	 * block) carries no ph7_vm_func and is not a scope. */
 	while( pBlock ){
@@ -177,7 +182,7 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 		pAnnonFunc->nLine = nKwLine;
 		/* Expression-position attributes (`$f = #[A] function () {}`): the trivia
 		 * sidecar keys them to the closure's first keyword token. */
-		if( GenStateCollectParamAttrs(&(*pGen),pTokKw,&pAnnonFunc->aAttrs) == SXERR_ABORT ){
+		if( GenStateCollectAttrsFor(&(*pGen),pAnnonFunc,pTokKw,&pAnnonFunc->aAttrs) == SXERR_ABORT ){
 			return SXERR_ABORT;
 		}
 		if( GenStateCheckAttrPlacement(&(*pGen),&pAnnonFunc->aAttrs,nKwLine,2,2,0,0) == SXERR_ABORT ){
@@ -647,7 +652,7 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	pFunc->sClosureScope = pGen->sPendingClosureScope;
 	SyStringInitFromBuf(&pGen->sPendingClosureName,0,0);
 	/* Expression-position attributes (`$f = #[A] fn () => …`) */
-	if( GenStateCollectParamAttrs(&(*pGen),pTokKw,&pFunc->aAttrs) == SXERR_ABORT ){
+	if( GenStateCollectAttrsFor(&(*pGen),pFunc,pTokKw,&pFunc->aAttrs) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
 	if( GenStateCheckAttrPlacement(&(*pGen),&pFunc->aAttrs,nLine,2,2,0,0) == SXERR_ABORT ){

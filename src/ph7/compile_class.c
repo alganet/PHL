@@ -2974,7 +2974,7 @@ static sxi32 GenStateCompileClassMethod(
 	pMeth->sFunc.nLine = nKwLine;
 	GenStateConsumeDoc(&(*pGen),&pMeth->sFunc.sDoc);
 	pGen->nAttrLineHint = nKwLine;   /* (the `function` keyword's line) */
-	if( GenStateConsumeAttrs(&(*pGen),&pMeth->sFunc.aAttrs) == SXERR_ABORT ){
+	if( GenStateConsumeAttrsFor(&(*pGen),&pMeth->sFunc,&pMeth->sFunc.aAttrs) == SXERR_ABORT ){
 		return SXERR_ABORT;
 	}
 	if( GenStateCheckAttrPlacement(&(*pGen),&pMeth->sFunc.aAttrs,nKwLine,4,4,0,0) == SXERR_ABORT ){

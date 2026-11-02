@@ -7019,6 +7019,35 @@ PH7_PRIVATE sxi32 GenStateCollectParamAttrs(ph7_gen_state *pGen,SyToken *pTok,Sy
 	return SXRET_OK;
 }
 /*
+ * The same two collections, for the attributes of a function, a method or a closure
+ * and of their parameters: php compiles those in the function's own op array, so a
+ * closure written in one is named after the function (GenStateClosureName).
+ */
+PH7_PRIVATE sxi32 GenStateCollectAttrsFor(ph7_gen_state *pGen,ph7_vm_func *pScope,SyToken *pTok,SySet *pOut)
+{
+	ph7_vm_func *pSavedScope = pGen->pAttrScope;
+	GenBlock *pSavedBlock = pGen->pAttrBlock;
+	sxi32 rc;
+	pGen->pAttrScope = pScope;
+	pGen->pAttrBlock = pGen->pCurrent;
+	rc = GenStateCollectParamAttrs(&(*pGen),pTok,pOut);
+	pGen->pAttrScope = pSavedScope;
+	pGen->pAttrBlock = pSavedBlock;
+	return rc;
+}
+PH7_PRIVATE sxi32 GenStateConsumeAttrsFor(ph7_gen_state *pGen,ph7_vm_func *pScope,SySet *pOut)
+{
+	ph7_vm_func *pSavedScope = pGen->pAttrScope;
+	GenBlock *pSavedBlock = pGen->pAttrBlock;
+	sxi32 rc;
+	pGen->pAttrScope = pScope;
+	pGen->pAttrBlock = pGen->pCurrent;
+	rc = GenStateConsumeAttrs(&(*pGen),pOut);
+	pGen->pAttrScope = pSavedScope;
+	pGen->pAttrBlock = pSavedBlock;
+	return rc;
+}
+/*
  * ---------------------------------------------------------------------------
  * Where php's OWN attributes may be written.
  *
