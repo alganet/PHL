@@ -6495,7 +6495,7 @@ PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen)
 	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
 	sxu32 nT = SySetUsed(&pGen->aTrivia);
 	sxu32 nIdx, n;
-	if( nT < 1 || pGen->pTokenSet == 0
+	if( nT < 1 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet
 	 || pGen->pIn < pBase || pGen->pIn >= &pBase[SySetUsed(pGen->pTokenSet)] ){
 		/* Re-tokenized substream (string interpolation, synthesized code):
 		 * indexes do not map to the sidecar */
@@ -6994,8 +6994,12 @@ PH7_PRIVATE sxi32 GenStateCollectParamAttrs(ph7_gen_state *pGen,SyToken *pTok,Sy
 	sxu32 nT = SySetUsed(&pGen->aTrivia);
 	sxu32 nIdx, n;
 	sxi32 rc;
-	if( nT < 1 || pGen->pTokenSet == 0
+	if( nT < 1 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet
 	 || pTok < pBase || pTok >= &pBase[SySetUsed(pGen->pTokenSet)] ){
+		/* (a re-tokenized span -- an attribute group's own arguments -- counts its
+		 * tokens from 0 in a set of its own: matching its indexes against the
+		 * file's sidecar handed a closure in `#[\A(static function () {})]` the
+		 * group it sits in, and compiling that group again recursed forever) */
 		return SXRET_OK;
 	}
 	nIdx = (sxu32)(pTok - pBase);

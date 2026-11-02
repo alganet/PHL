@@ -4556,8 +4556,8 @@ static const ph7_trivia * GenStateAttrBefore(ph7_gen_state *pGen,SyToken *pTok)
 	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
 	sxu32 nT = SySetUsed(&pGen->aTrivia);
 	sxu32 nIdx, n;
-	if( nT < 1 || pGen->pTokenSet == 0 ){
-		return 0;
+	if( nT < 1 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet ){
+		return 0;   /* (a re-tokenized span's indexes count in a set of its own) */
 	}
 	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	if( pTok < pBase || pTok >= &pBase[SySetUsed(pGen->pTokenSet)] ){
@@ -7680,7 +7680,8 @@ static sxi32 GenStateEmitDeferredClass(ph7_gen_state *pGen,sxi32 iFlags,int bAno
 			SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 			aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
 			nT = SySetUsed(&pGen->aTrivia);
-			if( pGen->pTokenSet && pKw >= pBase && pKw < &pBase[SySetUsed(pGen->pTokenSet)] ){
+			if( pGen->pTokenSet && pGen->pTokenSet == pGen->pTriviaSet
+			 && pKw >= pBase && pKw < &pBase[SySetUsed(pGen->pTokenSet)] ){
 				sxu32 nIdx = (sxu32)(pKw - pBase);
 				for( n = 0 ; n < nT ; ++n ){
 					if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_ATTR ){
