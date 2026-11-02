@@ -1819,6 +1819,13 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 		if( pSlot ){
 			PH7_MemObjStore(pFilter->pStreamRes,pSlot);
 		}
+	}else if( pFilter->pDev ){
+		/* A php://filter chain was made before its handle was a resource; the
+		 * handle it sits on is the stream php hands over. */
+		ph7_value *pSlot = PH7_NativeAttr((ph7_class_instance *)pFilter->pObj,"stream");
+		if( pSlot ){
+			ph7_value_resource(pSlot,(void *)pFilter->pDev);
+		}
 	}
 	pSavedCall = pVm->pFilterCall;
 	pVm->pFilterCall = (void *)&pFilter->sOut;

@@ -249,6 +249,14 @@ static int PHPStreamFilterOpen(const char *zSpec,int nSpec,int iMode,ph7_vm *pVm
 			return -1;
 		}
 		SetIOPrivateOpenedAs(pInner,zRes,nRes,"r",1);
+		/* php's filter wrapper hands back the stream it opened, so the handle
+		 * a userland filter sees as `$this->stream` is the script's resource
+		 * under the same number: the inner open's, which the outer open passes
+		 * on. The proxy holds one count of its own, so a value made for a
+		 * filter call cannot close the handle when it goes. */
+		PH7_VmResourceBorn(pVm,(void *)pInner);
+		pVm->nOpenResId = PH7_VmResourceId(pVm,(void *)pInner);
+		pInner->nValRef = 1;
 	}
 	SyBlobRelease(&sRes);
 	pData->pInner = pInner;
@@ -552,14 +560,23 @@ static void PHPStreamData_Close(void *pHandle)
 	if( pData->iType == PH7_IO_STREAM_FILTER && pData->pInner ){
 		/* The write chain closes while the device below is still open. */
 		PH7_StreamFilterReleaseChains(pData->pInner);
-		if( pData->pInner->pStream ){
-			PH7_StreamCloseHandle(pData->pInner->pStream,pData->pInner->pHandle);
+		io_private *pIn = pData->pInner;
+		if( pIn->pStream ){
+			PH7_StreamCloseHandle(pIn->pStream,pIn->pHandle);
 		}
-		SyBlobRelease(&pData->pInner->sBuffer);
-		SyBlobRelease(&pData->pInner->sFilt);
-		SyBlobRelease(&pData->pInner->sUri);
-		SyMemBackendFree(&pVm->sAllocator,pData->pInner);
 		pData->pInner = 0;
+		if( pIn->nValRef > 1 ){
+			/* A filter kept its `$this->stream` past the call: the copy reads
+			 * closed, and its last value gives the struct back. */
+			MarkIOPrivateClosed(pIn);
+			pIn->nValRef--;
+		}else{
+			SyBlobRelease(&pIn->sBuffer);
+			SyBlobRelease(&pIn->sFilt);
+			SyBlobRelease(&pIn->sUri);
+			PH7_VmResourceForget(pVm,(void *)pIn);
+			SyMemBackendFree(&pVm->sAllocator,pIn);
+		}
 	}
 	SyBlobRelease(&pData->sMem);
 	/* Free the instance */
