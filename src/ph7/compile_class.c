@@ -5037,6 +5037,11 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 			if( bGet ){
 				GenStateHookGetReturnType(&pMeth->sFunc,pAttr);
 			}
+			if( bRefHook ){
+				/* `&get;` asks every implementation to hand out a reference: the
+				 * override check holds a by-value one to it */
+				pMeth->sFunc.iFlags |= VM_FUNC_REF_RETURN;
+			}
 			if( !bGet ){
 				/* The implicit `$value` formal keeps the stub's signature
 				 * compatible with concrete set-hook implementations (which
