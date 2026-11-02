@@ -4434,10 +4434,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										 * every access re-warns. */
 										VmDeprecatedConstNotice(&(*pVm),pClass,pAttr);
 									}
-									/* php updates an enum's constants (and checks its
+									/* php updates a BACKED enum's constants (and checks its
 									 * backing values) at any of its constant fetches until
-									 * one pass is clean: a failed check raises again. */
+									 * one pass is clean: a failed check raises again. A pure
+									 * enum has no table to build, so php evaluates only the
+									 * constant fetched -- each case is made at its own first
+									 * access, which is the order spl_object_id() and the
+									 * sorts see. */
 									int bEnumCheck = (pClass->iFlags & (PH7_CLASS_ENUM|PH7_CLASS_ENUM_VALID)) == PH7_CLASS_ENUM
+										&& pClass->nEnumBacking != 0
 										&& (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT)
 										&& pVm->nConstEvalDepth == 0;
 									if( pAttr->nIdx == SXU32_HIGH || bEnumCheck ){
@@ -4451,13 +4456,13 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										 * fetch-point router lands the throw. */
 										sxi32 rcEnum;
 										if( pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE ){
-											/* php: a DIRECT static access evaluates every case
-											 * of the enum (whole-class constant update) — a
-											 * broken sibling case throws here too. A reference
-											 * from inside another constant's initializer
-											 * (nConstEvalDepth > 0) evaluates only the
-											 * requested case. */
-											if( pVm->nConstEvalDepth > 0 ){
+											/* php: a DIRECT static access of a backed enum
+											 * evaluates every case (whole-class constant
+											 * update) — a broken sibling case throws here too.
+											 * A pure enum's, and a reference from inside
+											 * another constant's initializer (nConstEvalDepth
+											 * > 0), evaluates only the requested case. */
+											if( pVm->nConstEvalDepth > 0 || pClass->nEnumBacking == 0 ){
 												const char *zSaveRef = pVm->zConstRefCls;
 												sxu32 nSaveRef = pVm->nConstRefCls;
 												pVm->zConstRefCls = nWrittenCls ? zWrittenCls : 0;
