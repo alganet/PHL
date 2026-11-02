@@ -8287,6 +8287,7 @@ static int UwrapIsSlotDevice(const ph7_io_stream *pStream)
 /* Forward: the protocol dispatcher is defined just below. */
 static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **apArg,
 	ph7_value *pResult);
+static ph7_class_method * UwrapMethod(ph7_class *pClass,const char *zMethod);
 /*
  * A warning from inside a userland stream op, under the builtin that drove it --
  * fread(), feof(), file_get_contents() -- the way php's php_error_docref names it.
@@ -8337,7 +8338,7 @@ static int UwrapHandleAtEof(uwrap_handle *pH)
 	if( pH->bEof || pH->pObj == 0 ){
 		return pH->bEof;
 	}
-	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_eof",sizeof("stream_eof")-1);
+	pMeth = UwrapMethod(pH->pObj->pClass,"stream_eof");
 	if( pMeth == 0 ){
 		UwrapWarn(pH,
 			"%z::stream_eof is not implemented! Assuming EOF",&pH->pObj->pClass->sDisp);
@@ -8398,6 +8399,19 @@ static ph7_class_instance * IoPrivateUwrapObject(io_private *pDev)
 	}
 	return ((uwrap_handle *)pDev->pHandle)->pObj;
 }
+/*
+ * php reaches every wrapper method through zend_call_method_if_exists, which a class's
+ * __call answers for one it does not declare -- stream_open, url_stat and the rest
+ * alike. UwrapInvoke, told the name, makes the call __call's.
+ */
+static ph7_class_method * UwrapMethod(ph7_class *pClass,const char *zMethod)
+{
+	ph7_class_method *pMeth = PH7_ClassExtractMethod(pClass,zMethod,(sxu32)SyStrlen(zMethod));
+	if( pMeth == 0 ){
+		pMeth = PH7_ClassExtractMethod(pClass,"__call",sizeof("__call")-1);
+	}
+	return pMeth;
+}
 /* Call $obj->$zMethod(...) and copy the result into pResult (may be 0) */
 /*
  * Call a userland wrapper's method. The INTERNAL function doing the IO is what
@@ -8406,14 +8420,36 @@ static ph7_class_instance * IoPrivateUwrapObject(io_private *pDev)
  * function: what it opens runs its methods at the include line.
  */
 static sxi32 UwrapInvoke(ph7_vm *pVm,ph7_class_instance *pObj,ph7_class_method *pMeth,
-	ph7_value *pResult,int nArg,ph7_value **apArg,int bInclude)
+	const char *zMethod,ph7_value *pResult,int nArg,ph7_value **apArg,int bInclude)
 {
+	ph7_value sName,sArgs,*apMagic[2];
+	int bMagic = zMethod != 0 && pMeth->sFunc.sName.nByte == sizeof("__call")-1
+		&& SyStrnicmp(pMeth->sFunc.sName.zString,"__call",sizeof("__call")-1) == 0
+		&& SyStrnicmp(zMethod,"__call",sizeof("__call")) != 0;
 	sxi32 rc;
+	int i;
 	if( !bInclude ){
 		pVm->bCallbackWeak = 1;
 	}
-	rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,pResult,nArg,apArg);
-	pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
+	if( !bMagic ){
+		rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,pResult,nArg,apArg);
+		pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
+		return rc;
+	}
+	/* a method the class does not declare, answered by its __call($name, $args) */
+	PH7_MemObjInit(pVm,&sName);
+	PH7_MemObjInit(pVm,&sArgs);
+	ph7_value_string(&sName,zMethod,-1);
+	PH7_MemObjToHashmap(&sArgs);
+	for( i = 0 ; i < nArg ; ++i ){
+		ph7_array_add_elem(&sArgs,0,apArg[i]);
+	}
+	apMagic[0] = &sName;
+	apMagic[1] = &sArgs;
+	rc = PH7_VmCallClassMethod(pVm,pObj,pMeth,pResult,2,apMagic);
+	pVm->bCallbackWeak = 0;
+	PH7_MemObjRelease(&sName);
+	PH7_MemObjRelease(&sArgs);
 	return rc;
 }
 static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **apArg,
@@ -8423,12 +8459,12 @@ static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **a
 	if( pH == 0 || pH->pObj == 0 ){
 		return -1;
 	}
-	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,zMethod,(sxu32)SyStrlen(zMethod));
+	pMeth = UwrapMethod(pH->pObj->pClass,zMethod);
 	if( pMeth == 0 ){
 		return -1;
 	}
 	{
-		sxi32 rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,pResult,nArg,apArg,pH->bInclude);
+		sxi32 rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,zMethod,pResult,nArg,apArg,pH->bInclude);
 		if( rc != SXRET_OK ){
 			if( PH7_CALLBACK_UNWOUND(rc) ){
 				pH->pVm->rcUwrapUnwound = rc;
@@ -8483,7 +8519,7 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	/* The wrapper has no way to raise the end flag itself, so php asks after
 	 * every read: any truthy answer raises it, a missing method is a warning
 	 * and an end, and either failure fails the READ, bytes and all. */
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_eof",sizeof("stream_eof")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_eof") == 0 ){
 		UwrapWarn(pH,
 			"%z::stream_eof is not implemented! Assuming EOF",&pH->pObj->pClass->sDisp);
 		pH->bEof = 1;
@@ -8514,7 +8550,7 @@ static ph7_int64 UwrapWriteOnce(uwrap_handle *pH,const char *zBuf,ph7_int64 nWri
 	ph7_value sArg,sRet;
 	ph7_value *apArg[1];
 	ph7_int64 n;
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_write",sizeof("stream_write")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_write") == 0 ){
 		UwrapWarn(pH,"%z::stream_write is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
@@ -8612,7 +8648,7 @@ static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 	if( pH->bNoSeek ){
 		return SXERR_NOTIMPLEMENTED;
 	}
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_seek",sizeof("stream_seek")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_seek") == 0 ){
 		pH->bNoSeek = 1;
 		return SXERR_NOTIMPLEMENTED;
 	}
@@ -8635,7 +8671,7 @@ static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 		return rc;
 	}
 	/* now determine where we are */
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_tell",sizeof("stream_tell")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_tell") == 0 ){
 		UwrapWarn(pH,"%z::stream_tell is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
@@ -8672,7 +8708,7 @@ static int UwrapLockOp(void *pHandle,int iOp)
 	if( pH == 0 || pH->pObj == 0 ){
 		return -1;
 	}
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_lock",sizeof("stream_lock")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_lock") == 0 ){
 		if( iOp == 0 ){
 			return 0;
 		}
@@ -8710,7 +8746,7 @@ static int UwrapTrunc(void *pHandle,ph7_int64 nSize)
 	if( pH == 0 || pH->pObj == 0 ){
 		return -1;
 	}
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_truncate",sizeof("stream_truncate")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_truncate") == 0 ){
 		return SXERR_NOTIMPLEMENTED;
 	}
 	if( nSize < 0
@@ -8981,7 +9017,7 @@ static sxi32 UwrapConstruct(ph7_vm *pVm,ph7_class_instance *pObj)
 	 * private constructor runs too (bClosureScreened is the engine's consume-once
 	 * "this dispatch is already screened"). */
 	pVm->bClosureScreened = 1;
-	rc = UwrapInvoke(pVm,pObj,pCtor,&sRet,0,0,0);
+	rc = UwrapInvoke(pVm,pObj,pCtor,0,&sRet,0,0,0);
 	pVm->bClosureScreened = 0;
 	PH7_MemObjRelease(&sRet);
 	return PH7_CALLBACK_UNWOUND(rc) ? rc : 0;
@@ -9066,7 +9102,7 @@ PH7_PRIVATE void PH7_StreamUserCast(ph7_context *pCtx,const ph7_io_stream *pStre
 	if( pH->pObj == 0 ){
 		return;
 	}
-	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_cast",sizeof("stream_cast")-1);
+	pMeth = UwrapMethod(pH->pObj->pClass,"stream_cast");
 	if( pMeth == 0 ){
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 			"%z::stream_cast is not implemented!",&pH->pObj->pClass->sDisp);
@@ -9079,7 +9115,7 @@ PH7_PRIVATE void PH7_StreamUserCast(ph7_context *pCtx,const ph7_io_stream *pStre
 		PH7_MemObjInit(pH->pVm,&sRet);
 		ph7_value_int(&sAs,PH7_STREAM_CAST_AS_STREAM);
 		apArg[0] = &sAs;
-		UwrapInvoke(pH->pVm,pH->pObj,pMeth,&sRet,1,apArg,pH->bInclude);
+		UwrapInvoke(pH->pVm,pH->pObj,pMeth,"stream_cast",&sRet,1,apArg,pH->bInclude);
 		PH7_MemObjRelease(&sAs);
 		PH7_MemObjRelease(&sRet);
 	}
@@ -9120,7 +9156,7 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 	if( pObj == 0 ){
 		return PHL_URLSTAT_FAIL;
 	}
-	pMeth = PH7_ClassExtractMethod(pObj->pClass,zMethod,(sxu32)SyStrlen(zMethod));
+	pMeth = UwrapMethod(pObj->pClass,zMethod);
 	if( pMeth == 0 ){
 		PH7_ClassInstanceUnref(pObj);
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
@@ -9134,7 +9170,7 @@ PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const c
 	for( i = 0 ; i < nExtra ; ++i ){
 		apArg[i+1] = apExtra[i];
 	}
-	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,nExtra+1,apArg,0);
+	rc = UwrapInvoke(pVm,pObj,pMeth,zMethod,&sRet,nExtra+1,apArg,0);
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		iRet = rc;
 	}else if( rc == SXRET_OK ){
@@ -9191,7 +9227,7 @@ static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 
 	if( pH->pObj == 0 ){
 		return -1;
 	}
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_stat",sizeof("stream_stat")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_stat") == 0 ){
 		UwrapWarn(pH,"%z::stream_stat is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
@@ -9264,7 +9300,7 @@ static int StreamUserUrlStatEx(ph7_context *pCtx,const char *zPath,int iFlags,
 	if( pObj == 0 ){
 		return PHL_URLSTAT_FAIL;
 	}
-	pMeth = PH7_ClassExtractMethod(pObj->pClass,"url_stat",sizeof("url_stat")-1);
+	pMeth = UwrapMethod(pObj->pClass,"url_stat");
 	if( pMeth == 0 ){
 		/* php's own sentence, and it is raised even for a QUIET ask -- it reports the
 		 * wrapper's own incompleteness, not the path's absence. */
@@ -9280,7 +9316,7 @@ static int StreamUserUrlStatEx(ph7_context *pCtx,const char *zPath,int iFlags,
 	ph7_value_int(&sFlags,iFlags);
 	apArg[0] = &sUrl;
 	apArg[1] = &sFlags;
-	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,2,apArg,bInclude);
+	rc = UwrapInvoke(pVm,pObj,pMeth,"url_stat",&sRet,2,apArg,bInclude);
 	iRet = PHL_URLSTAT_FAIL;
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		/* The wrapper THREW. That is not a "the path is missing" answer: php lets
@@ -9350,7 +9386,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 		SyMemBackendFree(&pVm->sAllocator,pH);
 		return -1;
 	}
-	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"dir_opendir",sizeof("dir_opendir")-1);
+	pMeth = UwrapMethod(pH->pObj->pClass,"dir_opendir");
 	if( pMeth == 0 ){
 		PH7_ClassInstanceUnref(pH->pObj);
 		SyMemBackendFree(&pVm->sAllocator,pH);
@@ -9420,7 +9456,7 @@ static int UwrapReadDir(void *pHandle,ph7_context *pCtx)
 	if( pH == 0 ){
 		return -1;
 	}
-	if( pH->pObj && PH7_ClassExtractMethod(pH->pObj->pClass,"dir_readdir",sizeof("dir_readdir")-1) == 0 ){
+	if( pH->pObj && UwrapMethod(pH->pObj->pClass,"dir_readdir") == 0 ){
 		UwrapWarn(pH,"%z::dir_readdir is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
@@ -9483,7 +9519,7 @@ PH7_PRIVATE int PH7_StreamUserDirReason(ph7_vm *pVm,const ph7_io_stream *pStream
 		pClass = PH7_VmExtractClass(pVm,g_aUwrap[i].zClass,
 			(sxu32)g_aUwrap[i].nClass,TRUE,0);
 		bHas = pClass != 0
-			&& PH7_ClassExtractMethod(pClass,"dir_opendir",sizeof("dir_opendir")-1) != 0;
+			&& UwrapMethod(pClass,"dir_opendir") != 0;
 		SyBufferFormat(zBuf,(sxu32)nBuf,"\"%s::dir_opendir\" %s",g_aUwrap[i].zClass,
 			bHas ? "call failed" : "is not implemented");
 		return 1;
@@ -11237,7 +11273,7 @@ static int UwrapSetOptionOn(const ph7_io_stream *pStream,void *pHandle,int iOpti
 	if( pH->pObj == 0 ){
 		return -1;
 	}
-	if( PH7_ClassExtractMethod(pH->pObj->pClass,"stream_set_option",sizeof("stream_set_option")-1) == 0 ){
+	if( UwrapMethod(pH->pObj->pClass,"stream_set_option") == 0 ){
 		UwrapWarn(pH,"%z::stream_set_option is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
 	}
@@ -11750,7 +11786,7 @@ static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nD
 	if( pH->pObj == 0 ){
 		return -1;
 	}
-	pMeth = PH7_ClassExtractMethod(pH->pObj->pClass,"stream_cast",sizeof("stream_cast")-1);
+	pMeth = UwrapMethod(pH->pObj->pClass,"stream_cast");
 	if( pMeth == 0 ){
 		ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
 			"%z::stream_cast is not implemented!",&pH->pObj->pClass->sDisp);
@@ -11760,7 +11796,7 @@ static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nD
 	PH7_MemObjInit(pH->pVm,&sRet);
 	ph7_value_int(&sAs,3/*STREAM_CAST_FOR_SELECT*/);
 	apArg[0] = &sAs;
-	rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,&sRet,1,apArg,pH->bInclude);
+	rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,"stream_cast",&sRet,1,apArg,pH->bInclude);
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		pSel->rcThrow = rc;
 		pSel->bThrew = 1;
