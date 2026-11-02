@@ -3480,7 +3480,23 @@ PH7_PRIVATE void PH7_VmStoreArgByRef(ph7_vm *pVm,ph7_value *pArg,ph7_value *pNew
 			}
 			PH7_MemObjRelease(&sVal);
 		}else if( pObj ){
-			PH7_MemObjStore(pNewVal,pObj);
+			if( (pObj->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) && pNewVal != pArg
+			 && !((pNewVal->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) && pNewVal->x.pOther == pObj->x.pOther) ){
+				/* php's ZEND_TRY_ASSIGN_REF_*: the old value goes first, and a
+				 * destructor it runs reads the variable -- and the argument -- as
+				 * null; the answer is stored after. */
+				ph7_value sOld,sNull;
+				PH7_MemObjInit(pVm,&sOld);
+				PH7_MemObjStore(pObj,&sOld);
+				PH7_MemObjInit(pVm,&sNull);
+				PH7_MemObjStore(&sNull,pObj);
+				PH7_MemObjRelease(pArg);
+				PH7_MemObjRelease(&sOld);
+				pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+			}
+			if( pObj ){
+				PH7_MemObjStore(pNewVal,pObj);
+			}
 		}
 	}
 	PH7_MemObjStore(pNewVal,pArg);
