@@ -5161,6 +5161,28 @@ static sxi32 VmGeneratorEnsureInit(ph7_vm *pVm, ph7_generator *pGen)
 	return rc;
 }
 /*
+ * EnsureInit, then php's zend_generator_update_current: a generator suspended in a
+ * `yield from` over a generator that has since ENDED WITHOUT RETURNING -- it threw
+ * into another generator delegating to it -- is resumed the moment anything asks
+ * for its current state, and its yield from raises ClosedGeneratorException inside
+ * it (OP_YIELD_FROM). getReturn() and rewind() do not ask.
+ */
+static sxi32 VmGeneratorEnsureCurrent(ph7_vm *pVm, ph7_generator *pGen)
+{
+	ph7_generator *pInner;
+	sxi32 rc = VmGeneratorEnsureInit(pVm, pGen);
+	if( rc != PH7_OK || pGen->pCtx->iState != PH7_CTX_STATE_SUSPENDED
+	 || pGen->pCtx->iDelegateState != 3 ){
+		return rc;
+	}
+	pInner = VmGeneratorExtractCtx(pVm, &pGen->pCtx->sDelegate);
+	if( pInner == 0 || pInner->pCtx == 0 || pInner->pCtx->iState != PH7_CTX_STATE_CLOSED ){
+		return rc;
+	}
+	pGen->bAtFirstYield = 0;
+	return VmResumeCtx(pVm, pGen->pCtx, 0, 0);
+}
+/*
  * Fetch the ph7_generator behind a Generator INSTANCE (the ph7_value-taking
  * VmGeneratorExtractCtx is the same lookup from the other side).
  */
@@ -5262,7 +5284,7 @@ PH7_PRIVATE int vm_builtin_Generator_valid(ph7_context *pCtx, int nArg, ph7_valu
 	if( pRecv == 0 ){ ph7_result_bool(pCtx, 0); return PH7_OK; }
 	pGen = VmGeneratorExtractCtx(pCtx->pVm, pRecv);
 	if( pGen ){
-		sxi32 rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+		sxi32 rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 		if( rc == PH7_ABORT ) return PH7_ABORT;
 		if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	}
@@ -5283,7 +5305,7 @@ PH7_PRIVATE int vm_builtin_Generator_current(ph7_context *pCtx, int nArg, ph7_va
 	if( pRecv == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
 	pGen = VmGeneratorExtractCtx(pCtx->pVm, pRecv);
 	if( pGen == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
-	rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+	rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED ){
@@ -5307,7 +5329,7 @@ PH7_PRIVATE int vm_builtin_Generator_key(ph7_context *pCtx, int nArg, ph7_value 
 	if( pRecv == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
 	pGen = VmGeneratorExtractCtx(pCtx->pVm, pRecv);
 	if( pGen == 0 ){ ph7_result_null(pCtx); return PH7_OK; }
-	rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+	rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED ){
@@ -5339,7 +5361,7 @@ PH7_PRIVATE int vm_builtin_Generator_next(ph7_context *pCtx, int nArg, ph7_value
 	 * yield and then still resumes past it, so `$g->next()` on a fresh generator
 	 * lands on the SECOND element. Treating the start as the advance handed the
 	 * first one out twice. */
-	rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+	rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState != PH7_CTX_STATE_SUSPENDED ){
@@ -5372,7 +5394,7 @@ PH7_PRIVATE int vm_builtin_Generator_send(ph7_context *pCtx, int nArg, ph7_value
 	 * a first `send('S')` reaches the first `yield`'s left-hand side and answers the
 	 * SECOND yielded value. Stopping at the priming run dropped the value entirely
 	 * and answered the first — the whole point of a coroutine's first send. */
-	rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+	rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState != PH7_CTX_STATE_SUSPENDED ){
@@ -5444,7 +5466,7 @@ PH7_PRIVATE int vm_builtin_Generator_throw(ph7_context *pCtx, int nArg, ph7_valu
 	 * there (PHP). Start it first; if it suspended at a yield, fall through to inject; if
 	 * it ran to completion without yielding, drop through to the propagate path below. */
 	{
-		rc = VmGeneratorEnsureInit(pCtx->pVm, pGen);
+		rc = VmGeneratorEnsureCurrent(pCtx->pVm, pGen);
 		if( rc == PH7_ABORT ){ PH7_ClassInstanceUnref(pInj); return PH7_ABORT; }
 		if( rc == PH7_EXCEPTION ){ PH7_ClassInstanceUnref(pInj); return PH7_EXCEPTION; }
 	}

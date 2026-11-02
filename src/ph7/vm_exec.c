@@ -7409,6 +7409,17 @@ case PH7_OP_YIELD_FROM: {
 		PH7_MemObjInit(pVm,&sResult);
 		if( pCtxFrom->iDelegateState == 3 ){
 			ph7_generator *pInner = VmGeneratorExtractCtx(&(*pVm),&pCtxFrom->sDelegate);
+			if( pInner && pInner->pCtx && pInner->pCtx->iState != PH7_CTX_STATE_COMPLETED ){
+				/* The delegate ended without returning -- it threw into ANOTHER
+				 * generator delegating to it -- so this one has no value to take:
+				 * php's zend_generator_update_current raises it here */
+				rc = VmThrowFromVm(&(*pVm),"ClosedGeneratorException",
+					"Generator yielded from aborted, no return value available",
+					sizeof("Generator yielded from aborted, no return value available")-1);
+				rcm = (rc == SXERR_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+				PH7_MemObjRelease(&sResult);
+				goto yf_propagate;
+			}
 			if( pInner && pInner->pCtx ){
 				PH7_MemObjStore(&pInner->pCtx->sRetValue,&sResult);
 			}
