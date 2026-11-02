@@ -6263,6 +6263,12 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 	}
 	pMin = pNode->pStart;
 	pMax = pNode->pEnd;
+	if( (pNode->iFlags & EXPR_NODE_FCC) && pMax ){
+		/* A first-class callable's marker ends AT its `...` (the call's
+		 * argument list is that one token), where every other terminal ends
+		 * one token past itself. */
+		pMax++;
+	}
 	PH7_ExprSubtreeSpan(pNode->pLeft,&pCMin,&pCMax);
 	PH7_ExprSubtreeSpan(pNode->pRight,&pCMin,&pCMax);
 	PH7_ExprSubtreeSpan(pNode->pCond,&pCMin,&pCMax);
