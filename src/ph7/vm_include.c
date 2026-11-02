@@ -787,6 +787,42 @@ static sxi32 VmExecIncludedFile(
 	if( bOpenFrame ){
 		PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
 	}
+	SyString sResolvedPath;
+	SyBlob sResolved;
+	SyBlobInit(&sResolved,&pVm->sAllocator);
+	if( pPath->nByte > 0 && pPath->zString[0] != '/'
+	 && PH7_VmUrlSchemeLen(pPath->zString,(int)pPath->nByte) == 0
+	 && !(pPath->nByte > 1 && pPath->zString[0] == '.' && pPath->zString[1] == '/')
+	 && !(pPath->nByte > 2 && pPath->zString[0] == '.' && pPath->zString[1] == '.' && pPath->zString[2] == '/') ){
+		/* an include_path entry of a stream wrapper's resolves the name first */
+		sxi32 rcRes = PH7_VmIncludeWrapperResolve(pCtx,pPath->zString,(int)pPath->nByte,&sResolved,1);
+		if( rcRes == 0 && IncludeOnce ){
+			/* the _once forms resolve the name for their table, then the open, which
+			 * found nothing either, resolves it once more (php_stream_open_for_zend) */
+			rcRes = PH7_VmIncludeWrapperResolve(pCtx,pPath->zString,(int)pPath->nByte,&sResolved,1);
+		}
+		if( rcRes == PH7_EXCEPTION || rcRes == PH7_ABORT ){
+			SyBlobRelease(&sResolved);
+			if( bOpenFrame ){
+				PH7_VmIncFramePop(pVm);
+			}
+			return rcRes;
+		}
+		if( rcRes == 1 ){
+			SyBlobNullAppend(&sResolved);   /* (the opener reads it as a C string) */
+			SyStringInitFromBuf(&sResolvedPath,SyBlobData(&sResolved),SyBlobLength(&sResolved));
+			pPath = &sResolvedPath;
+			if( IncludeOnce && VmIsIncludedFile(&(*pVm),pPath) ){
+				/* php looks the RESOLVED name up before it opens anything: an
+				 * already included one is not opened again */
+				SyBlobRelease(&sResolved);
+				if( bOpenFrame ){
+					PH7_VmIncFramePop(pVm);
+				}
+				return SXERR_EXISTS;
+			}
+		}
+	}
 	/* Extract the associated stream. The lookup ADVANCES the pointer past the
 	 * scheme, so it walks a copy: advancing the caller's SyString left its nByte
 	 * describing the whole url and its zString seven bytes in, and the failure
@@ -820,6 +856,7 @@ static sxi32 VmExecIncludedFile(
 				if( bOpenFrame ){
 					PH7_VmIncFramePop(pVm);
 				}
+				SyBlobRelease(&sResolved);
 				return SXERR_IO;
 			}
 			if( nScheme > 0
@@ -841,7 +878,13 @@ static sxi32 VmExecIncludedFile(
 		 * Open the file or the URL [i.e: http://ph7.symisc.net/example/hello.php"]
 		 * in a read-only mode.
 		 */
+		/* a name the include_path resolved is opened as resolved: php's
+		 * STREAM_ASSUME_REALPATH in place of USE_PATH (stream_open()'s $options).
+		 * Not for the _once forms, which resolve it themselves and then hand
+		 * the URL to an ordinary USE_PATH open. */
+		pVm->bUwrapResolved = (sxu8)(pPath == &sResolvedPath && !IncludeOnce);
 		pHandle = PH7_StreamOpenHandle(pVm,pStream,zOpen,PH7_IO_OPEN_RDONLY,TRUE,0,TRUE,&isNew,ph7_function_name(pCtx));
+		pVm->bUwrapResolved = 0;
 	}
 	if( bOpenFrame ){
 		PH7_VmIncFramePop(pVm);   /* (VmIncludeFailure puts it back for its warnings) */
@@ -868,11 +911,13 @@ static sxi32 VmExecIncludedFile(
 			if( pzWhy ){
 				*pzWhy = PH7_VfsOpenStrerror(ENOENT);
 			}
+			SyBlobRelease(&sResolved);
 			return SXERR_IO;
 		}
 		if( pzWhy ){
 			*pzWhy = pVm->zOpenErr ? pVm->zOpenErr : PH7_VfsOpenStrerror(errno);
 		}
+		SyBlobRelease(&sResolved);
 		return SXERR_IO;
 	}
 	rc = SXRET_OK; /* Stupid cc warning */
@@ -963,6 +1008,7 @@ static sxi32 VmExecIncludedFile(
 	}
 	/* Release the working buffer */
 	SyBlobRelease(&sContents);
+	SyBlobRelease(&sResolved);
 #else
 	SXUNUSED(pCtx); /* cc warning */
 	SXUNUSED(pPath);
@@ -1017,7 +1063,18 @@ PH7_PRIVATE void PH7_VmSetIncludePath(ph7_vm *pVm,const char *zPath,sxu32 nByte)
 	zEnd = &zDup[nByte];
 	for(;;){
 		const char *zStart = z;
+		const char *p = z;
 		SyString sPath;
+		/* php's php_resolve_path reads a stream wrapper's entry -- `phar://lib.phar`,
+		 * a registered `test://dir` -- whole: the separator inside its `://` does not
+		 * end it (`..://` is no scheme) */
+		while( p < zEnd && (SyisAlphaNum(p[0]) || p[0] == '+' || p[0] == '-' || p[0] == '.') ){
+			p++;
+		}
+		if( p + 2 < zEnd && p[0] == ':' && p - zStart > 1 && p[1] == '/' && p[2] == '/'
+		 && (p[-1] != '.' || p[-2] != '.' || p - 2 != zStart) ){
+			z = p + 3;
+		}
 		while( z < zEnd && (int)z[0] != dir_sep ){ z++; }
 		SyStringInitFromBuf(&sPath,zStart,(sxu32)(z-zStart));
 		SySetPut(&pVm->aPaths,(const void *)&sPath);
@@ -1026,6 +1083,78 @@ PH7_PRIVATE void PH7_VmSetIncludePath(ph7_vm *pVm,const char *zPath,sxu32 nByte)
 		}
 		z++; /* skip the separator */
 	}
+}
+/*
+ * php's php_resolve_path over an include_path that holds a STREAM WRAPPER's entry
+ * (`phar://lib.phar`, a registered `test://dir`): the entries are tried in order, a
+ * plain directory by the file being there and a wrapper's by its url_stat() asked
+ * QUIETLY on `<entry>/<name>` -- a wrapper with none is passed over. Answers 1 with
+ * the URL in pOut when a wrapper's entry resolved the name, 2 when a plain entry came
+ * first (the open's own walk takes it), 0 when nothing answered, and PH7_EXCEPTION or
+ * PH7_ABORT when a url_stat() threw: php lets that out of the include, silently.
+ */
+PH7_PRIVATE sxi32 PH7_VmIncludeWrapperResolve(ph7_context *pCtx,const char *zFile,int nFile,SyBlob *pOut,
+	int bForInclude)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyString *aEntry = (SyString *)SySetBasePtr(&pVm->aPaths);
+	const ph7_vfs *pVfs = pVm->pEngine->pVfs;
+	SyBlob sTry;
+	sxu32 n;
+	sxi32 rc = 0;
+	int bAny = 0;
+	for( n = 0 ; n < SySetUsed(&pVm->aPaths) && !bAny ; n++ ){
+		int nScheme = PH7_VmUrlSchemeLen(aEntry[n].zString,(int)aEntry[n].nByte);
+		bAny = nScheme > 0 && !(nScheme == 4 && SyStrnicmp(aEntry[n].zString,"file",4) == 0);
+	}
+	if( !bAny ){
+		return 0;
+	}
+	SyBlobInit(&sTry,&pVm->sAllocator);
+	for( n = 0 ; n < SySetUsed(&pVm->aPaths) ; n++ ){
+		int nScheme = PH7_VmUrlSchemeLen(aEntry[n].zString,(int)aEntry[n].nByte);
+		const char *zTry;
+		SyBlobReset(&sTry);
+		SyBlobAppend(&sTry,aEntry[n].zString,aEntry[n].nByte);
+		SyBlobAppend(&sTry,"/",1);
+		SyBlobAppend(&sTry,zFile,(sxu32)nFile);
+		SyBlobNullAppend(&sTry);
+		zTry = (const char *)SyBlobData(&sTry);
+		if( nScheme > 0 && !(nScheme == 4 && SyStrnicmp(aEntry[n].zString,"file",4) == 0) ){
+			ph7_int64 aVal[13];
+			int iRc;
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+			if( SyStrnicmp(zTry,"phar://",sizeof("phar://")-1) == 0 ){
+				iRc = PH7_PharUrlStat(pVm,&zTry[sizeof("phar://")-1],aVal) == 0
+					? PHL_URLSTAT_OK : PHL_URLSTAT_FAIL;
+			}else
+#endif
+#ifndef PH7_DISABLE_DISK_IO
+			iRc = bForInclude ? PH7_StreamUserUrlStatForInclude(pCtx,zTry,PH7_URL_STAT_QUIET,aVal)
+				: PH7_StreamUserUrlStat(pCtx,zTry,PH7_URL_STAT_QUIET,aVal);
+#else
+			iRc = PHL_URLSTAT_NOWRAP;   /* (no userland wrappers without disk IO) */
+			SXUNUSED(bForInclude);
+			SXUNUSED(aVal);
+#endif
+			if( iRc == PHL_URLSTAT_OK ){
+				SyBlobAppend(pOut,zTry,(sxu32)SyStrlen(zTry));
+				rc = 1;
+				break;
+			}
+			if( iRc == PH7_EXCEPTION || iRc == PH7_ABORT ){
+				rc = iRc;
+				break;
+			}
+			continue;
+		}
+		if( pVfs && pVfs->xFileExists && pVfs->xFileExists(zTry) == PH7_OK ){
+			rc = 2;   /* the open's own walk finds this entry first */
+			break;
+		}
+	}
+	SyBlobRelease(&sTry);
+	return rc;
 }
 /*
  * php's LAST RESORT for a relative name the include_path did not answer: the

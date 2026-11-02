@@ -5047,6 +5047,9 @@ struct ph7_vm
 	                                   * line, not from an internal function */
 	sxu8 bUwrapUsePath;               /* ...and was asked to search the include_path: both are
 	                                   * bits of stream_open()'s $options */
+	sxu8 bUwrapResolved;              /* ...or opens a name its include_path already RESOLVED
+	                                   * (PH7_VmIncludeWrapperResolve): STREAM_ASSUME_REALPATH
+	                                   * (16384) then stands where USE_PATH would */
 	sxu8 bUwrapOpened;                /* the userland stream_open() just made assigned a STRING to
 	                                   * its &$opened_path -- php's name for what was opened,
 	                                   * which an include registers the file under -- kept in */
@@ -6850,6 +6853,7 @@ PH7_PRIVATE void PH7_VmSetIncludePath(ph7_vm *pVm,const char *zPath,sxu32 nByte)
 PH7_PRIVATE void PH7_VmApplyEngineIni(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmGetIncludePath(ph7_vm *pVm,SyBlob *pOut);
 PH7_PRIVATE int PH7_VmExecutingDir(ph7_vm *pVm,SyString *pOut);
+PH7_PRIVATE sxi32 PH7_VmIncludeWrapperResolve(ph7_context *pCtx,const char *zFile,int nFile,SyBlob *pOut,int bForInclude);
 PH7_PRIVATE ph7_class * PH7_VmExtractClass(ph7_vm *pVm,const char *zName,sxu32 nByte,sxi32 iLoadable,sxi32 iNest);
 PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE ph7_class * PH7_VmNearlyLinkedClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
@@ -10213,6 +10217,7 @@ PH7_PRIVATE int PH7_builtin_stream_get_wrappers(ph7_context *pCtx,int nArg,ph7_v
 PH7_PRIVATE int PH7_builtin_stream_isatty(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iFlags,ph7_int64 *aVal);
+PH7_PRIVATE int PH7_StreamUserUrlStatForInclude(ph7_context *pCtx,const char *zPath,int iFlags,ph7_int64 *aVal);
 PH7_PRIVATE void PH7_StreamUserCast(ph7_context *pCtx,const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE int PH7_StreamUserPathOp(ph7_context *pCtx,const char *zPath,const char *zMethod,void *pStreamCtx,ph7_value **apExtra,int nExtra,int *pbAnswer);
 PH7_PRIVATE void PH7_StreamArmOpenMode(ph7_vm *pVm,const char *zMode,int nMode);

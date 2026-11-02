@@ -8814,7 +8814,8 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		 * highlight_file() opens with USE_PATH|STREAM_OPEN_FOR_INCLUDE (128)|
 		 * STREAM_OPEN_FOR_ZEND_STREAM (65536). getimagesize() and the zlib
 		 * stream add theirs through iUwrapOpenExtra. */
-		iOpenOptions = pH->bInclude ? (0x1|0x80|0x10000) : (pVm->bUwrapUsePath ? 0x1 : 0);
+		iOpenOptions = pH->bInclude ? ((pVm->bUwrapResolved ? 0x4000 : 0x1)|0x80|0x10000)
+			: (pVm->bUwrapUsePath ? 0x1 : 0);
 		iOpenOptions |= (int)pVm->iUwrapOpenExtra;
 		pVm->bUwrapUsePath = 0;
 		pVm->iUwrapOpenExtra = 0;
@@ -9226,8 +9227,22 @@ static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 
  * `%s::url_stat is not implemented!` warning, raised whatever the QUIET flag says,
  * and then a failure; one that THREW hands the raw unwound status back.
  */
+static int StreamUserUrlStatEx(ph7_context *pCtx,const char *zPath,int iFlags,
+	ph7_int64 *aVal,int bInclude);
 PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iFlags,
 	ph7_int64 *aVal)
+{
+	return StreamUserUrlStatEx(pCtx,zPath,iFlags,aVal,0);
+}
+/* The same, asked by an include resolving its name along the include_path: an
+ * include is no function, so the wrapper's url_stat() runs at the include line. */
+PH7_PRIVATE int PH7_StreamUserUrlStatForInclude(ph7_context *pCtx,const char *zPath,int iFlags,
+	ph7_int64 *aVal)
+{
+	return StreamUserUrlStatEx(pCtx,zPath,iFlags,aVal,1);
+}
+static int StreamUserUrlStatEx(ph7_context *pCtx,const char *zPath,int iFlags,
+	ph7_int64 *aVal,int bInclude)
 {
 	ph7_vm *pVm;
 	uwrap_slot *pSlot;
@@ -9265,7 +9280,7 @@ PH7_PRIVATE int PH7_StreamUserUrlStat(ph7_context *pCtx,const char *zPath,int iF
 	ph7_value_int(&sFlags,iFlags);
 	apArg[0] = &sUrl;
 	apArg[1] = &sFlags;
-	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,2,apArg,0);
+	rc = UwrapInvoke(pVm,pObj,pMeth,&sRet,2,apArg,bInclude);
 	iRet = PHL_URLSTAT_FAIL;
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		/* The wrapper THREW. That is not a "the path is missing" answer: php lets

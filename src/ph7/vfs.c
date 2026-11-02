@@ -2081,6 +2081,20 @@ static int PH7_vfs_stream_resolve_include_path(ph7_context *pCtx,int nArg,ph7_va
 		VfsResolveTry(pVfs,pCtx,zPath);
 		return PH7_OK;
 	}
+	{
+		/* a stream wrapper's include_path entry answers through its url_stat() */
+		SyBlob sUrl;
+		sxi32 rcRes;
+		SyBlobInit(&sUrl,&pVm->sAllocator);
+		rcRes = PH7_VmIncludeWrapperResolve(pCtx,zPath,nPath,&sUrl,0);
+		if( rcRes == 1 ){
+			ph7_result_string(pCtx,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+		}
+		SyBlobRelease(&sUrl);
+		if( rcRes == 1 || rcRes == PH7_EXCEPTION || rcRes == PH7_ABORT ){
+			return rcRes == 1 ? PH7_OK : rcRes;
+		}
+	}
 	c = '/';
 #ifdef __WINNT__
 	c = '\\';
