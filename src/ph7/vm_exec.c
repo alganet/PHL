@@ -278,6 +278,7 @@ static void VmOwnBorrowedOperands(ph7_vm *pVm,ph7_value *pStack,ph7_value *pTop)
 }
 static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee,sxi32 rc)
 {
+	sxu32 nRetPin = SXU32_HIGH; /* the slot a by-reference return pinned (counted) */
 	/* Decrement nesting level */
 	pVm->nRecursionDepth--;
 	if( pCallee->bSelfPushed ){
@@ -297,13 +298,18 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 		 * `function &f($x){ $a = [$x]; return $a[0]; }` handed back NULL.
 		 * A return with nothing to bind is reported at the RETURN instead, in
 		 * php's own words -- see the terminal OP_DONE.
-		 * The pin is what a refcount would be: it never comes back, so a by-ref
-		 * return naming a fresh frame slot retains it for the run (~0.6 KB a call;
-		 * measured at ~0.6 KB). A slot that already outlives the frame -- a
-		 * static, a global, a property -- is pinned harmlessly: the flag only stops
-		 * its INDEX being recycled, and `unset($GLOBALS['G'])` still answers php's. */
-		if( pCallee->nLastRef != SXU32_HIGH ){
-			VmPinMemObjSlot(&(*pVm),pCallee->nLastRef);
+		 * The pin is COUNTED, and given back once the frame is gone (below) when
+		 * something else still holds the slot -- an element of the caller's array,
+		 * a global, the caller's variable. php's reference is a refcount the
+		 * discarded result gives back, and a pin kept for good is one more holder:
+		 * the element went on reading as a reference (`&` in var_dump) and a COPY
+		 * of its array shared it, so `$c2 = $c; $c2['k'] = 5;` wrote into $c.
+		 * A slot the frame owned alone (a local, an element of a local array) has
+		 * no other holder and keeps the pin for the run (~0.6 KB a call). A slot
+		 * pinned for good already -- a static, a property -- needs nothing. */
+		if( pCallee->nLastRef != SXU32_HIGH && !PH7_VmSlotKeepPinned(&(*pVm),pCallee->nLastRef) ){
+			VmPinMemObjSlotCounted(&(*pVm),pCallee->nLastRef);
+			nRetPin = pCallee->nLastRef;
 		}
 		pCaller->pTos->nIdx = pCallee->nLastRef;
 		/* The callee PROMISED a reference, whether or not it had one to give:
@@ -419,6 +425,12 @@ static sxi32 VmCallFinish(ph7_vm *pVm,VmExecState *pCaller,VmCallRecord *pCallee
 		}
 	}
 	VmLeaveFrame(&(*pVm));
+	if( nRetPin != SXU32_HIGH && PH7_VmSlotHolderCount(&(*pVm),nRetPin) > 1 ){
+		/* The frame is gone and the returned slot is still held by someone else:
+		 * the caller's operand names it by index, so that holder keeps it alive
+		 * until the result is bound or dropped. */
+		VmUnpinMemObjSlot(&(*pVm),nRetPin);
+	}
 	if( rc == PH7_ABORT ){
 		return PH7_ABORT;
 	}
