@@ -8948,9 +8948,12 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 		(int)SyStringLength(&sDesc.sName));
 	/* Record the CANONICAL target: the class the method really came through and
 	 * its declared spelling, so a re-resolve cannot land somewhere else. */
-	if( sRef.bFabricated && sRef.pClosure && sRef.pMeth ){
+	if( (sRef.bFabricated || (sRef.pHost && sRef.pMeth && (sRef.pMeth->iFlags & PH7_CLASS_ATTR_FABRICATED)))
+	 && sRef.pClosure && sRef.pMeth ){
 		/* Its target is the OBJECT plus the method name: re-resolving by class name
-		 * would find the empty class-level declaration instead of this closure. */
+		 * would find the empty class-level declaration instead of this closure --
+		 * a closure over a builtin (`strlen(...)`) included, which resolves through
+		 * the builtin's native host rather than a compiled function. */
 		PH7_NativeSetAttrObj(pVm, pThis, RP_T, sRef.pClosure);
 		PH7_NativeSetAttrStr(pVm, pThis, RP_M, SyStringData(&sRef.pMeth->sFunc.sName),
 			(int)SyStringLength(&sRef.pMeth->sFunc.sName));
