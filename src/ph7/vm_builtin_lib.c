@@ -271,13 +271,30 @@ static int VmExcReadSlot(ph7_context *pCtx,const char *zSlot,int iAs)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value *pVal = pThis ? PH7_NativeAttr(pThis,zSlot) : 0;
-	ph7_value sTmp;
+	ph7_value sTmp, sHook;
+	SyHashEntry *pEntry;
+	PH7_MemObjInit(pCtx->pVm,&sHook);
+	pEntry = pThis ? SyHashGet(&pThis->hAttr,(const void *)zSlot,SyStrlen(zSlot)) : 0;
+	if( pEntry ){
+		/* php's GET_PROPERTY is a property read: a subclass that redeclares the
+		 * slot with a get hook answers through it */
+		sxi32 rc = PH7_VmHookGetAttrValue(pThis,(VmClassAttr *)pEntry->pUserData,&sHook);
+		if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+			PH7_MemObjRelease(&sHook);
+			ph7_result_null(pCtx);
+			return PH7_OK;
+		}
+		if( rc == SXRET_OK ){
+			pVal = &sHook;
+		}
+	}
 	if( iAs == EXC_READ_RAW ){
 		if( pVal ){
 			ph7_result_value(pCtx,pVal);
 		}else{
 			ph7_result_null(pCtx);
 		}
+		PH7_MemObjRelease(&sHook);
 		return PH7_OK;
 	}
 	/* Through a COPY: converting the slot would rewrite the exception's state. */
@@ -285,6 +302,7 @@ static int VmExcReadSlot(ph7_context *pCtx,const char *zSlot,int iAs)
 	if( pVal ){
 		PH7_MemObjStore(pVal,&sTmp);
 	}
+	PH7_MemObjRelease(&sHook);
 	if( iAs == EXC_READ_INT ){
 		PH7_MemObjToInteger(&sTmp);
 	}else{
@@ -330,36 +348,96 @@ static int vm_builtin_ErrorException_getSeverity(ph7_context *pCtx,int nArg,ph7_
 	return VmExcReadSlot(pCtx,EXC_SEVERITY,EXC_READ_RAW);
 }
 /*
+ * php's zend_update_property_num_checked: a subclass may redeclare one of these
+ * slots as a HOOKED property, and then the constructor's write is an assignment --
+ * the set hook runs (or a virtual one's read-only Error), and a throw from it ends
+ * the constructor right there. Answers 1 when the write is done (or refused, the
+ * throw parked on the boundary rail: the caller stops), 0 when no hook applies and
+ * the caller writes the slot itself.
+ */
+static int VmExcHookedSet(ph7_vm *pVm,ph7_class_instance *pThis,const char *zSlot,
+	ph7_value *pValue,int *pStop)
+{
+	ph7_class_attr *pAttr = PH7_ClassExtractAttribute(pThis->pClass,zSlot,(sxu32)SyStrlen(zSlot));
+	sxi32 rc;
+	*pStop = 0;
+	if( pAttr == 0 || (pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_SET|PH7_CLASS_ATTR_HOOK_VIRTUAL)) == 0
+	 || VmHookGuardHeld(pVm,(void *)pThis,pAttr) ){
+		return 0;
+	}
+	rc = VmHookSetForCloneWith(pVm,pThis,pAttr,pValue);
+	if( rc == SXERR_NOTFOUND ){
+		return 0;
+	}
+	if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+		VmBoundaryPark(pVm,rc);
+		*pStop = 1;
+	}
+	return 1;
+}
+static int VmExcSetInt(ph7_vm *pVm,ph7_class_instance *pThis,const char *zSlot,sxi64 iVal)
+{
+	ph7_value sVal;
+	int bStop;
+	PH7_MemObjInitFromInt(pVm,&sVal,iVal);
+	if( !VmExcHookedSet(pVm,pThis,zSlot,&sVal,&bStop) ){
+		PH7_NativeSetAttrInt(pVm,pThis,zSlot,iVal);
+	}
+	PH7_MemObjRelease(&sVal);
+	return bStop;
+}
+static int VmExcSetStr(ph7_vm *pVm,ph7_class_instance *pThis,const char *zSlot,const char *zVal,int nVal)
+{
+	ph7_value sVal;
+	int bStop;
+	PH7_MemObjInit(pVm,&sVal);
+	PH7_MemObjStringAppend(&sVal,zVal,(sxu32)nVal);
+	if( !VmExcHookedSet(pVm,pThis,zSlot,&sVal,&bStop) ){
+		PH7_NativeSetAttrStr(pVm,pThis,zSlot,zVal,nVal);
+	}
+	PH7_MemObjRelease(&sVal);
+	return bStop;
+}
+/*
  * php's zend_update_exception_properties: each of the three is written only when
  * the caller actually supplied it — a message when the argument was PASSED (`""`
  * included), a code when it is NON-ZERO, a previous when it is an object. That is
  * not the same as writing the defaults: a subclass may redeclare
  * `protected $message = 'default'`, and php keeps it for `new Sub()`.
+ * Answers 1 when a hooked write threw and the constructor must stop.
  */
-static void VmExcInitProps(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
+static int VmExcInitProps(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 	ph7_value **apArg,int iPrev)
 {
 	if( nArg > 0 ){
 		int nMsg = 0;
 		const char *zMsg = ph7_value_to_string(apArg[0],&nMsg);
-		PH7_NativeSetAttrStr(pCtx->pVm,pThis,EXC_MESSAGE,zMsg,nMsg);
+		if( VmExcSetStr(pCtx->pVm,pThis,EXC_MESSAGE,zMsg,nMsg) ){
+			return 1;
+		}
 	}
 	if( nArg > 1 ){
 		ph7_value sCode;
+		int bStop = 0;
 		PH7_MemObjInit(pCtx->pVm,&sCode);
 		PH7_MemObjStore(apArg[1],&sCode);
 		PH7_MemObjToInteger(&sCode);
 		if( sCode.x.iVal != 0 ){
-			PH7_NativeSetAttrInt(pCtx->pVm,pThis,EXC_CODE,sCode.x.iVal);
+			bStop = VmExcSetInt(pCtx->pVm,pThis,EXC_CODE,sCode.x.iVal);
 		}
 		PH7_MemObjRelease(&sCode);
+		if( bStop ){
+			return 1;
+		}
 	}
 	/* php's `previous` is the LAST parameter of each constructor, and
-	 * ErrorException's is #5 rather than #2. */
+	 * ErrorException's is #5 rather than #2. (It is Exception's private, so no
+	 * subclass can hook it.) */
 	if( nArg > iPrev && (apArg[iPrev]->iFlags & MEMOBJ_OBJ) && apArg[iPrev]->x.pOther ){
 		PH7_NativeSetAttrObj(pCtx->pVm,pThis,EXC_PREVIOUS,
 			(ph7_class_instance *)apArg[iPrev]->x.pOther);
 	}
+	return 0;
 }
 static int vm_builtin_Exception_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -395,20 +473,25 @@ static int vm_builtin_ErrorException_construct(ph7_context *pCtx,int nArg,ph7_va
 	if( pThis == 0 ){
 		return PH7_OK;
 	}
-	VmExcInitProps(pCtx,pThis,nArg,apArg,5);
-	if( nArg > 2 ){
-		PH7_NativeSetAttrInt(pCtx->pVm,pThis,EXC_SEVERITY,ph7_value_to_int64(apArg[2]));
+	if( VmExcInitProps(pCtx,pThis,nArg,apArg,5) ){
+		return PH7_OK;
+	}
+	/* php writes the severity every time, its default E_ERROR included */
+	if( VmExcSetInt(pCtx->pVm,pThis,EXC_SEVERITY,nArg > 2 ? ph7_value_to_int64(apArg[2]) : 1) ){
+		return PH7_OK;
 	}
 	if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
 		int nFile = 0;
 		const char *zFile = ph7_value_to_string(apArg[3],&nFile);
-		PH7_NativeSetAttrStr(pCtx->pVm,pThis,EXC_FILE,zFile,nFile);
-		if( nArg < 5 || ph7_value_is_null(apArg[4]) ){
-			PH7_NativeSetAttrInt(pCtx->pVm,pThis,EXC_LINE,0);
+		if( VmExcSetStr(pCtx->pVm,pThis,EXC_FILE,zFile,nFile) ){
+			return PH7_OK;
 		}
 	}
 	if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
-		PH7_NativeSetAttrInt(pCtx->pVm,pThis,EXC_LINE,ph7_value_to_int64(apArg[4]));
+		(void)VmExcSetInt(pCtx->pVm,pThis,EXC_LINE,ph7_value_to_int64(apArg[4]));
+	}else if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
+		/* a filename without a line resets the line */
+		(void)VmExcSetInt(pCtx->pVm,pThis,EXC_LINE,0);
 	}
 	return PH7_OK;
 }
