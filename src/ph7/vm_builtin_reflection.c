@@ -7777,15 +7777,22 @@ PH7_PRIVATE sxi32 PH7_ClosurePresent(ph7_vm *pVm, ph7_class_instance *pThis,
 					 * is reported below, under `this`. */
 					continue;
 				}
+				PH7_MemObjInitFromString(pVm, &sKey, &aEnv[n].sName);
 				if( aEnv[n].nIdx != SXU32_HIGH ){
 					/* `use (&$x)`: the capture is an alias onto a pinned slot, and
-					 * php reports what the slot holds NOW, not the birth value. */
+					 * php reports what the slot holds NOW, not the birth value --
+					 * as the REFERENCE it is while the captured variable (or
+					 * anything else) still shares it, so var_dump shows `&`. */
 					ph7_value *pSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj, aEnv[n].nIdx);
+					if( pSlot && PH7_VmSlotHolderCount(pVm, aEnv[n].nIdx) >= 2 ){
+						PH7_HashmapInsertByRef((ph7_hashmap *)pMap->x.pOther, &sKey, aEnv[n].nIdx);
+						PH7_MemObjRelease(&sKey);
+						continue;
+					}
 					if( pSlot ){
 						pVal = pSlot;
 					}
 				}
-				PH7_MemObjInitFromString(pVm, &sKey, &aEnv[n].sName);
 				ph7_array_add_elem(pMap, &sKey, pVal);
 				PH7_MemObjRelease(&sKey);
 			}
