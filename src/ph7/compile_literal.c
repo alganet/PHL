@@ -3641,6 +3641,12 @@ PH7_PRIVATE void PH7_GenRenderAssertSpan(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			iPrev = ASRT_START;
 			continue;
 		}
+		if( (pTok->nType & PH7_TK_COLON) && (iHead & 0x0f) == ASRT_BR_CLASS && nNest == nHeadNest ){
+			/* An enum's backing type: `enum E: int`. */
+			SyBlobAppend(pOut,":",1);
+			iPrev = ASRT_COMMA;
+			continue;
+		}
 		if( (pTok->nType & PH7_TK_COLON) && bFuncHeader && pPrevTok && (pPrevTok->nType & PH7_TK_RPAREN) ){
 			/* A return type: `function (): int`. */
 			SyBlobAppend(pOut,":",1);
