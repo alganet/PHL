@@ -3861,12 +3861,6 @@ struct VmCallArgMap
 						  * element is a REFERENCE. php's zend_call_function leaves a
 						  * reference whole for a __call/__callStatic trampoline, so the
 						  * catch-all's $args holds it (PH7_VmDispatchMagicCall). 0 elsewhere. */
-	SyString sAssertSrc; /* Direct assert() calls only: the first argument's rendered
-						  * source text (php's zend_ast_export shape, e.g. `1 == 2`),
-						  * captured at compile time so a failing assertion reports
-						  * `assert(1 == 2)` like php instead of the evaluated value.
-						  * {0,0} for every other call site; bytes live in the VM
-						  * allocator. See PH7_GenRenderAssertSpan (compile_literal.c). */
 };
 /*
  * A class declaration whose parent/interface/trait could not be resolved at

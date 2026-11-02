@@ -9958,12 +9958,6 @@ static int VmBuildEffectiveArgMap(ph7_vm *pVm, VmCallArgMap *pCompile,
 	pEff->nNonLvalMask = 0;
 	pEff->nTempCallMask = 0;
 	pEff->nTempDimMask = 0;
-	if( pCompile ){
-		pEff->sAssertSrc = pCompile->sAssertSrc;
-	}else{
-		pEff->sAssertSrc.zString = 0;
-		pEff->sAssertSrc.nByte = 0;
-	}
 	pEff->nTotal = nActual;
 	pEff->aNames = (SyString *)SySetBasePtr(&pVm->aEffArgName);
 	pEff->aRun = (const sxu32 *)SySetBasePtr(&pVm->aEffArgRun);

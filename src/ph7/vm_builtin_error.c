@@ -27,7 +27,6 @@ PH7_PRIVATE int vm_builtin_assert(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	int iFlags,iResult;
-	const char *zDesc;
 	iFlags = pVm->iAssertFlags;
 	if( iFlags & (PH7_ASSERT_DISABLE|PH7_ASSERT_ZEND_OFF) ){
 		/* Assertion is disabled (assert.active=0) or compiled out
@@ -43,15 +42,17 @@ PH7_PRIVATE int vm_builtin_assert(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			"assert() expects at least 1 argument, 0 given"
 			);
 	}
-	/* PHP 8: No string evaluation.  All values are cast to boolean. */
-	iResult = ph7_value_to_bool(apArg[0]);
+	/* PHP 8: No string evaluation.  All values are cast to boolean -- on a COPY:
+	 * the argument slot is what a stack trace shows (`assert(0, ...)`). */
+	{
+		ph7_value sTruth;
+		PH7_MemObjInit(pVm,&sTruth);
+		PH7_MemObjStore(apArg[0],&sTruth);
+		iResult = ph7_value_to_bool(&sTruth);
+		PH7_MemObjRelease(&sTruth);
+	}
 	if( !iResult ){
 		/* Assertion failed */
-		/* Extract optional description */
-		zDesc = 0;
-		if( nArg > 1 && ph7_value_is_string(apArg[1]) ){
-			zDesc = ph7_value_to_string(apArg[1],0);
-		}
 		if( iFlags & PH7_ASSERT_CALLBACK ){
 			static const SyString sFileName = { ":Memory", sizeof(":Memory") - 1};
 			ph7_value sFile,sLine;
@@ -77,33 +78,32 @@ PH7_PRIVATE int vm_builtin_assert(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			/* Abort VM execution immediately */
 			return PH7_ABORT;
 		}
-		/* PHP 8: throw AssertionError by default */
-		if( zDesc && zDesc[0] != '\0' ){
-			return PH7_VmThrowException(pCtx,
-				"AssertionError",
-				"%s",
-				zDesc
-				);
-		}else{
-			/* php renders the assertion's compile-time SOURCE (`assert(1 == 2)`);
-			 * the compiler captured it in the call-site map. An
-			 * INDIRECT call (call_user_func, a callable string/variable) has no
-			 * source in php either — its AssertionError carries an EMPTY message
-			 * (probed php 8.5). */
-			VmCallArgMap *pMap = pCtx->pArgMap;
-			if( pMap && pMap->sAssertSrc.nByte > 0 ){
-				return PH7_VmThrowException(pCtx,
-					"AssertionError",
-					"assert(%z)",
-					&pMap->sAssertSrc
-					);
+		/* The description: a Throwable is thrown as it is; a string (an empty one
+		 * included) is the AssertionError's message; null or none at all is an
+		 * empty message. A direct call holding only the assertion was compiled with
+		 * its rendered source appended here (`'assert(1 == 2)'`); an INDIRECT one
+		 * (call_user_func, a callable variable) has no source and stays empty. */
+		if( nArg > 1 && (apArg[1]->iFlags & MEMOBJ_OBJ) ){
+			ph7_class_instance *pDesc = (ph7_class_instance *)apArg[1]->x.pOther;
+			ph7_class *pThrowable = PH7_VmExtractClass(pVm,"Throwable",sizeof("Throwable")-1,FALSE,0);
+			if( pDesc && pThrowable && PH7_VmInstanceOf(pDesc->pClass,pThrowable) ){
+				pDesc->iRef++; /* PH7_VmThrowInstance consumes one */
+				return PH7_VmThrowInstance(pCtx,pDesc);
 			}
-			return PH7_VmThrowException(pCtx,
-				"AssertionError",
-				"%s",
-				""
-				);
 		}
+		if( nArg > 1 && !(apArg[1]->iFlags & MEMOBJ_NULL) ){
+			ph7_value sDesc;
+			SyString sMsg;
+			sxi32 rc;
+			PH7_MemObjInit(pVm,&sDesc);
+			PH7_MemObjStore(apArg[1],&sDesc);
+			PH7_MemObjToString(&sDesc);
+			SyStringInitFromBuf(&sMsg,SyBlobData(&sDesc.sBlob),SyBlobLength(&sDesc.sBlob));
+			rc = PH7_VmThrowException(pCtx,"AssertionError","%z",&sMsg);
+			PH7_MemObjRelease(&sDesc);
+			return rc;
+		}
+		return PH7_VmThrowException(pCtx,"AssertionError","%s","");
 	}
 	/* Assertion passed */
 	ph7_result_bool(pCtx,1);

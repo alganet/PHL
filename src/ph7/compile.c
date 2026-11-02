@@ -4980,6 +4980,7 @@ static sxi32 GenStateEmitCallArgs(
 	int bFramelessSite = 0; /* php would compile this call as a frameless instruction */
 	const char *zOrderBad = 0; /* the first argument the order rules refuse, and which */
 	sxi32 nOrderBad = -1;
+	int bAssertDesc = 0;  /* assert(): the rendered source was appended as the description */
 	/* Recurse and generate bytecodes for function arguments */
 	apNode = (ph7_expr_node **)SySetBasePtr(&pNode->aNodeArgs);
 	nArgs = (sxi32)SySetUsed(&pNode->aNodeArgs);
@@ -5280,8 +5281,61 @@ static sxi32 GenStateEmitCallArgs(
 			hasSpread = 1;
 		}
 	}
+	/* assert(): php's compiler keeps a copy of the assertion's AST, and a call
+	 * holding only the assertion is compiled with its rendered SOURCE APPENDED as
+	 * the description argument (`assert(1 == 2)` runs as `assert(1 == 2,
+	 * 'assert(1 == 2)')`) -- a real argument, so a stack trace shows it, a named
+	 * assertion gets it as `description:` (and `assert(description: 'x')` then
+	 * names $description twice), and a spread assertion is refused as a
+	 * positional argument after unpacking. Only a DIRECT unqualified/absolute
+	 * call qualifies: an indirect one (call_user_func, a callable variable) has
+	 * no source and fails with an empty message. Under zend.assertions=-1 php
+	 * compiles no call at all, so nothing is appended or refused. */
+	if( nArgs == 1 && !bFcc && (pGen->pVm->iAssertFlags & PH7_ASSERT_ZEND_GONE) == 0 ){
+		SyString sCallee;
+		GenStateCallBuiltinName(pNode->pLeft,&sCallee);
+		if( sCallee.nByte == sizeof("assert")-1
+		 && SyStrnicmp(sCallee.zString,"assert",sizeof("assert")-1) == 0 ){
+			/* An operator root's pStart/pEnd name only the operator token
+			 * (`1 == 2` roots at `==`); the subtree walk recovers the whole
+			 * raw extent, re-adding parens the grouping pass consumed. */
+			SyToken *pSpanIn = 0;
+			SyToken *pSpanEnd = 0;
+			ph7_value *pDesc;
+			sxu32 nDescIdx;
+			SyBlob sSrc;
+			if( apNode[0]->iFlags & EXPR_NODE_SPREAD ){
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,apNode[0]->pStart->nLine,
+					"Cannot use positional argument after argument unpacking");
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+			PH7_ExprSubtreeSpan(apNode[0],&pSpanIn,&pSpanEnd);
+			SyBlobInit(&sSrc,&pGen->pVm->sAllocator);
+			SyBlobAppend(&sSrc,"assert(",sizeof("assert(")-1);
+			if( apNode[0]->iFlags & EXPR_NODE_NAMED_ARG ){
+				/* php renders the name too: `assert(assertion: 1 == 2)`. */
+				SyBlobAppend(&sSrc,apNode[0]->sArgName.zString,apNode[0]->sArgName.nByte);
+				SyBlobAppend(&sSrc,": ",2);
+			}
+			if( pSpanIn && pSpanEnd && pSpanIn < pSpanEnd ){
+				PH7_GenRenderAssertSpan(pGen,pSpanIn,pSpanEnd,&sSrc);
+			}
+			SyBlobAppend(&sSrc,")",1);
+			pDesc = PH7_ReserveConstObj(pGen->pVm,&nDescIdx);
+			if( pDesc == 0 ){
+				SyBlobRelease(&sSrc);
+				PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromString(pGen->pVm,pDesc,0);
+			PH7_MemObjStringAppend(pDesc,(const char *)SyBlobData(&sSrc),SyBlobLength(&sSrc));
+			SyBlobRelease(&sSrc);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nDescIdx,0,0);
+			bAssertDesc = 1;
+		}
+	}
 	/* Total number of given arguments */
-	iP1 = nArgs;
+	iP1 = nArgs + bAssertDesc;
 	iP2 = (hasSpread ? PH7_CALL_SPREAD : 0) | (bConstruct ? PH7_CALL_CONSTRUCT : 0)
 		| (GenStateCalleeIsDynamic(pNode->pLeft) ? PH7_CALL_DYNAMIC : 0);
 	/* Build VmCallArgMap if named arguments are present.
@@ -5295,7 +5349,8 @@ static sxi32 GenStateEmitCallArgs(
 			}
 		}
 		{
-		sxu32 mapSize = sizeof(VmCallArgMap) + nArgs * sizeof(SyString) + nStrBytes;
+		sxu32 mapSize = sizeof(VmCallArgMap) + (nArgs + bAssertDesc) * sizeof(SyString)
+			+ nStrBytes + (bAssertDesc ? sizeof("description")-1 : 0);
 		VmCallArgMap *pMap = (VmCallArgMap *)SyMemBackendAlloc(
 			&pGen->pVm->sAllocator, mapSize);
 		if( pMap ){
@@ -5318,9 +5373,9 @@ static sxi32 GenStateEmitCallArgs(
 				SyMemBackendFree(&pGen->pVm->sAllocator,pPrior);
 			}
 			pMap->bHasNamed = 1;
-			pMap->nTotal = (sxu32)nArgs;
+			pMap->nTotal = (sxu32)(nArgs + bAssertDesc);
 			pMap->aNames = (SyString *)&pMap[1];
-			zBuf = (char *)&pMap->aNames[nArgs]; /* string storage after SyString array */
+			zBuf = (char *)&pMap->aNames[nArgs + bAssertDesc]; /* string storage after SyString array */
 			for( n = 0; n < nArgs; ++n ){
 				if( apNode[n]->iFlags & EXPR_NODE_NAMED_ARG ){
 					sxu32 nb = (sxu32)apNode[n]->sArgName.nByte;
@@ -5330,6 +5385,12 @@ static sxi32 GenStateEmitCallArgs(
 				}
 				/* else: aNames[n] remains {NULL, 0} for positional */
 			}
+			if( bAssertDesc ){
+				/* php appends the source NAMED when the assertion was (mixing the
+				 * two kinds is not allowed). */
+				SyMemcpy("description",zBuf,sizeof("description")-1);
+				SyStringInitFromBuf(&pMap->aNames[nArgs],zBuf,sizeof("description")-1);
+			}
 			p3 = (void *)pMap;
 			for( n = 0 ; n < (sxi32)nNamedSend ; ++n ){
 				VmInstr *pSend = PH7_VmGetInstr(pGen->pVm,aNamedSend[n]);
@@ -5338,57 +5399,6 @@ static sxi32 GenStateEmitCallArgs(
 				}
 			}
 		}
-		}
-	}
-	/* assert(): php's compiler keeps a copy of the assertion's AST and a
-	 * failing assert reports its rendered SOURCE (`assert(1 == 2)`), not the
-	 * evaluated value. Render the first argument's token span
-	 * into the call map so vm_builtin_assert can echo it. Only a DIRECT
-	 * unqualified/absolute call qualifies — matching php, an indirect call
-	 * (call_user_func, a callable variable) has no source text and its
-	 * AssertionError carries an empty message. A spread first argument is
-	 * skipped (its span is the unpacked array, not the assertion). */
-	if( nArgs >= 1 && !bFcc
-	 && (apNode[0]->iFlags & EXPR_NODE_SPREAD) == 0 ){
-		SyString sCallee;
-		GenStateCallBuiltinName(pNode->pLeft,&sCallee);
-		if( sCallee.nByte == sizeof("assert")-1
-		 && SyStrnicmp(sCallee.zString,"assert",sizeof("assert")-1) == 0 ){
-			/* An operator root's pStart/pEnd name only the operator token
-			 * (`1 == 2` roots at `==`); the subtree walk recovers the whole
-			 * raw extent, re-adding parens the grouping pass consumed. */
-			SyToken *pSpanIn = 0;
-			SyToken *pSpanEnd = 0;
-			SyBlob sSrc;
-			PH7_ExprSubtreeSpan(apNode[0],&pSpanIn,&pSpanEnd);
-			SyBlobInit(&sSrc,&pGen->pVm->sAllocator);
-			if( pSpanIn && pSpanEnd && pSpanIn < pSpanEnd ){
-				if( apNode[0]->iFlags & EXPR_NODE_NAMED_ARG ){
-					/* php renders the name too: `assert(assertion: 1 == 2)`. */
-					SyBlobAppend(&sSrc,apNode[0]->sArgName.zString,apNode[0]->sArgName.nByte);
-					SyBlobAppend(&sSrc,": ",2);
-				}
-				PH7_GenRenderAssertSpan(pGen,pSpanIn,pSpanEnd,&sSrc);
-			}
-			if( SyBlobLength(&sSrc) > 0 ){
-				char *zDup = (char *)SyMemBackendDup(&pGen->pVm->sAllocator,
-					SyBlobData(&sSrc),SyBlobLength(&sSrc));
-				if( zDup ){
-					if( p3 == 0 ){
-						VmCallArgMap *pMap = (VmCallArgMap *)SyMemBackendAlloc(
-							&pGen->pVm->sAllocator,sizeof(VmCallArgMap));
-						if( pMap ){
-							SyZero(pMap,sizeof(VmCallArgMap));
-							p3 = (void *)pMap;
-						}
-					}
-					if( p3 ){
-						SyStringInitFromBuf(&((VmCallArgMap *)p3)->sAssertSrc,
-							zDup,SyBlobLength(&sSrc));
-					}
-				}
-			}
-			SyBlobRelease(&sSrc);
 		}
 	}
 	/* Record each argument's compile-time SHAPE so the by-ref binders can

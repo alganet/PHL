@@ -2696,8 +2696,8 @@ PH7_PRIVATE int vm_builtin_call_user_func(ph7_context *pCtx,int nArg,ph7_value *
 	if( pCtx->pArgMap && pCtx->pArgMap->bHasNamed && nArg > 1 ){
 		VmCallArgMap *pOuter = pCtx->pArgMap;
 		VmCallArgMap sInner;
-		/* Zero first: a field added to the map (sAssertSrc, ...) must read as
-		 * unset when forwarded, not as stack garbage. */
+		/* Zero first: a field added to the map must read as unset when
+		 * forwarded, not as stack garbage. */
 		SyZero(&sInner,sizeof(sInner));
 		sInner.bHasNamed = 1;
 		sInner.bIsNamespaced = 0;
