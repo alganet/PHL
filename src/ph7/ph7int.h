@@ -1856,6 +1856,7 @@ struct VmCoroVmState
 	SyString *pNativeFrameName;
 	int bHostDiscard;
 	int nErrSuppress;            /* '@' depth: a suspend inside `@f()` must not mute the resumer */
+	int nErrSilence;             /* '@' windows open (see ph7_vm.nErrSilence) */
 	int nExceptDepth;
 	int nExcCtorDepth;
 	int nMuteThrow;              /* the muted / speculative / const-eval windows: all three are */
@@ -4294,6 +4295,7 @@ struct ph7_exception
 	void *pOwnerInstr;/* Bytecode array (VmInstr*) this try was compiled into. iLandingPc
 					   * indexes THIS array; the resume only fires in the exec running it
 					   * (distinguishes a mini-program from the body that shares its frame). */
+	sxi32 iErrSilence; /* '@' windows open at try entry (ph7_vm.nErrSilence) */
 	sxi32 iErrSuppress;/* '@' suppression depth at try entry. A throw from inside `@expr`
 	                    * unwinds past the ERR_CTRL that would have closed the window, so
 	                    * the catch restores this snapshot instead of leaking the depth —
@@ -4588,6 +4590,9 @@ struct VmIniSlot
  * which is what decides the answer when two files with the same base name
  * both declare the class. */
 #define PH7_SPL_AUTOLOAD_EXT ".inc,.php"
+/* How many nested '@' keep the level they began with; one deeper still silences,
+ * and only gives nothing back at its end. */
+#define PH7_ERR_SILENCE_SAVED 32
 struct ph7_vm
 {
 	SyMemBackend sAllocator;	/* Memory backend */
@@ -5176,6 +5181,12 @@ struct ph7_vm
 	int nErrSuppress;          /* '@' error-control depth: >0 means the diagnostics raised
 	                            * while evaluating the suppressed expression are not printed
 	                            * (a user error handler is still invoked, as in php). Nests. */
+	int nErrSilence;           /* '@' WINDOWS open: what nErrSuppress counts until a fuller
+	                            * level set inside one ends its muting -- the window itself
+	                            * still ends where php's does, and gives its level back */
+	sxi32 aErrSilenceSaved[PH7_ERR_SILENCE_SAVED]; /* the level each open '@' began
+	                            * with, by window: what its end gives back (see
+	                            * PH7_VmErrSilenceUnwind) */
 	sxi32 rcUwrapUnwound;      /* the status of the last userland-wrapper method that
 	                            * THREW (or exited) -- the stream layer turns it into a
 	                            * plain failure, so a door that must not raise over the
@@ -8682,6 +8693,8 @@ PH7_PRIVATE int vm_builtin_debug_string_backtrace(ph7_context *pCtx,int nArg,ph7
 PH7_PRIVATE int vm_builtin_error_clear_last(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_error_get_last(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_error_log(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE void PH7_VmErrSilenceOpen(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmErrSilenceUnwind(ph7_vm *pVm,int nDepth);
 PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_get_error_handler(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_get_exception_handler(ph7_context *pCtx,int nArg,ph7_value **apArg);

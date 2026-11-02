@@ -3744,7 +3744,9 @@ case PH7_OP_ERR_CTRL:
 	 * the depth is reset on the exception path rather than decremented here.
 	 */
 	if( pInstr->iP1 ){
-		pVm->nErrSuppress++;
+		PH7_VmErrSilenceOpen(pVm);
+	}else if( pVm->nErrSilence > 0 ){
+		PH7_VmErrSilenceUnwind(pVm,pVm->nErrSilence - 1);
 	}else if( pVm->nErrSuppress > 0 ){
 		pVm->nErrSuppress--;
 	}

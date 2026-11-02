@@ -215,6 +215,72 @@ PH7_PRIVATE int vm_builtin_trigger_error(ph7_context *pCtx,int nArg,ph7_value **
  *   Returns the old error_reporting level or the current level if no level
  *   parameter is given.
  */
+/* Make nNew the reporting level, the way error_reporting() does: php also
+ * writes it into the directive as its number, so ini_get('error_reporting')
+ * reads it back. */
+static void VmErrSetLevel(ph7_vm *pVm,int nNew)
+{
+	char zNum[24];
+	int nNum;
+	pVm->iErrMask = (sxi32)nNew;
+	pVm->bErrReport = nNew != 0;
+	pVm->bErrMaskSet = 1;
+	nNum = SyBufferFormat(zNum,sizeof(zNum),"%d",nNew);
+	(void)PH7_VmIniSet(pVm,"error_reporting",sizeof("error_reporting")-1,
+		zNum,(sxu32)nNum,"error_reporting");
+}
+/* The level php's EG(error_reporting) holds right now: masked to the fatal
+ * errors while an '@' mutes. */
+static int VmErrLevelNow(ph7_vm *pVm)
+{
+	int nLevel = pVm->bErrReport ? (int)pVm->iErrMask : 0;
+	if( pVm->nErrSuppress > 0 ){
+		nLevel &= 4437;
+	}
+	return nLevel;
+}
+/*
+ * php's '@' is the reporting level itself: ZEND_BEGIN_SILENCE keeps the level
+ * it found and masks it down to the fatal errors (E_FATAL_ERRORS, 4437), and
+ * ZEND_END_SILENCE -- or the cleanup an exception runs for each '@' it leaves --
+ * gives the kept level back when the level is fatal-only by then and the kept
+ * one was not. So `@f()` whose f() says error_reporting(0) ends at the level f()
+ * found, while one whose f() set a fuller level keeps f()'s. Only the level
+ * changes: the directive keeps what error_reporting() last wrote.
+ *
+ * Here the level is not masked; a depth says it is (nErrSuppress), and a fuller
+ * level set inside zeroes that depth (vm_builtin_error_reporting). The windows
+ * themselves are counted apart (nErrSilence), so each still ends where php's
+ * does and asks php's question there.
+ */
+PH7_PRIVATE void PH7_VmErrSilenceOpen(ph7_vm *pVm)
+{
+	if( pVm->nErrSilence >= 0 && pVm->nErrSilence < PH7_ERR_SILENCE_SAVED ){
+		pVm->aErrSilenceSaved[pVm->nErrSilence] = (sxi32)VmErrLevelNow(pVm);
+	}
+	pVm->nErrSilence++;
+	pVm->nErrSuppress++;
+}
+PH7_PRIVATE void PH7_VmErrSilenceUnwind(ph7_vm *pVm,int nDepth)
+{
+	if( nDepth < 0 ){
+		nDepth = 0;
+	}
+	while( pVm->nErrSilence > nDepth ){
+		int nNow = VmErrLevelNow(pVm);
+		pVm->nErrSilence--;
+		if( pVm->nErrSuppress > 0 ){
+			pVm->nErrSuppress--;
+		}
+		if( pVm->nErrSilence < PH7_ERR_SILENCE_SAVED && (nNow & ~4437) == 0 ){
+			int nSaved = (int)pVm->aErrSilenceSaved[pVm->nErrSilence];
+			if( (nSaved & ~4437) != 0 ){
+				pVm->iErrMask = (sxi32)nSaved;
+				pVm->bErrReport = 1;
+			}
+		}
+	}
+}
 PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -234,9 +300,7 @@ PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value 
 		int nNew;
 		/* Keep the LEVEL, not just an on/off bit: php masks per-severity. */
 		nNew = ph7_value_to_int(apArg[0]);
-		pVm->iErrMask = (sxi32)nNew;
-		pVm->bErrReport = nNew != 0;
-		pVm->bErrMaskSet = 1;
+		VmErrSetLevel(pVm,nNew);
 		if( pVm->nErrSuppress > 0 && (nNew & ~4437) != 0 ){
 			/* php's '@' IS the level, masked to the fatal errors and given back
 			 * at its end only when it still is (ZEND_END_SILENCE): a level set
@@ -244,14 +308,6 @@ PH7_PRIVATE int vm_builtin_error_reporting(ph7_context *pCtx,int nArg,ph7_value 
 			 * `@f()` whose f() says error_reporting(E_ALL) shows f's warnings,
 			 * and the level outlives the '@'. */
 			pVm->nErrSuppress = 0;
-		}
-		{
-			/* php writes the new level into the directive as its number, so
-			 * ini_get('error_reporting') reads it back. */
-			char zNum[24];
-			int nNum = SyBufferFormat(zNum,sizeof(zNum),"%d",nNew);
-			(void)PH7_VmIniSet(pVm,"error_reporting",sizeof("error_reporting")-1,
-				zNum,(sxu32)nNum,"error_reporting");
 		}
 	}
 	/* Return the old level */

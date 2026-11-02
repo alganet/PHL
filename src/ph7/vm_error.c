@@ -9292,6 +9292,8 @@ Rethrow:
 	 * and on a Rethrow the outermost try that actually catches gets the last word. A
 	 * try/catch nested INSIDE an `@` correctly restores a non-zero depth. */
 	if( pException ){
+		/* each '@' the throw leaves gives its level back the way its end would */
+		PH7_VmErrSilenceUnwind(pVm,pException->iErrSilence);
 		pVm->nErrSuppress = pException->iErrSuppress;
 	}
 	/* ROOT C: an inline try (generator body) is not executed here — VmThrowException
