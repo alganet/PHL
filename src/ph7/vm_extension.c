@@ -444,6 +444,12 @@ PH7_PRIVATE int vm_builtin_get_extension_funcs(ph7_context *pCtx,int nArg,ph7_va
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
+	/* php's strncasecmp(name,"zend",sizeof("zend")) takes "zend" in any case as Core;
+	 * it compares the terminating NUL too, so a name cut at a NUL after it counts. */
+	if( nName >= 4 && SyStrnicmp(zName,"zend",4) == 0 && (nName == 4 || zName[4] == 0) ){
+		zName = "Core";
+		nName = 4;
+	}
 	iExt = PH7_VmExtensionLookup(zName,nName);
 	if( iExt < 0 ){
 		ph7_result_bool(pCtx,0);
