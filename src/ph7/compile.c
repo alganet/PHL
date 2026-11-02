@@ -4027,6 +4027,58 @@ static sxi32 GenStateEmitExprCode(
 		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nFalseIdx,0,0);
 		return SXRET_OK;
 	}
+	/* php's zend_compile_short_circuiting: a LEFT operand its compiler folds to a
+	 * constant that already decides the answer (`false && ...`, `true || ...`) is
+	 * the whole expression, a bool, and the RIGHT operand is never compiled -- a
+	 * compile error in it does not exist (`false && new class { public $p { get; } }`
+	 * runs) and nothing in it is declared. It is still PARSED, so it is read into a
+	 * scratch container where only the grammar may complain. */
+	if( (iVmOp == PH7_OP_LAND || iVmOp == PH7_OP_LOR) && pNode->pRight
+	 && nLhsFirst < PH7_VmInstrLength(pGen->pVm) ){
+		ph7_value sLhs;
+		int bDecided = 0, bTrue = 0;
+		if( GenStateFoldOperand(pGen,nLhsFirst,0,&sLhs) ){
+			bTrue = ph7_value_to_bool(&sLhs);
+			bDecided = bTrue == (iVmOp == PH7_OP_LOR);
+		}
+		PH7_MemObjRelease(&sLhs);
+		if( bDecided ){
+			ph7_value *pBool;
+			sxu32 nBoolIdx;
+			SySet aScratch;
+			SySet *pInstrContainer;
+			GenBlock *pScratchBlock = 0;
+			sxu32 nNsBase = SySetUsed(&pGen->aNullsafeJmp);
+			while( PH7_VmInstrLength(pGen->pVm) > nLhsFirst ){
+				(void)PH7_VmPopInstr(pGen->pVm);
+			}
+			pBool = PH7_ReserveConstObj(pGen->pVm,&nBoolIdx);
+			if( pBool == 0 ){
+				PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			PH7_MemObjInitFromBool(pGen->pVm,pBool,bTrue);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nBoolIdx,0,0);
+			SySetInit(&aScratch,&pGen->pVm->sAllocator,sizeof(VmInstr));
+			pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+			PH7_VmSetByteCodeContainer(pGen->pVm,&aScratch);
+			rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_PROTECTED|GEN_BLOCK_FUNC,0,0,&pScratchBlock);
+			if( rc == SXRET_OK ){
+				pGen->nParseOnly++;
+				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,
+					(iFlags & ~EXPR_FLAG_MEMBER_REFSRC)|EXPR_FLAG_RDONLY_LOAD);
+				pGen->nParseOnly--;
+				GenStateLeaveBlock(&(*pGen),0);
+			}
+			PH7_VmSetByteCodeContainer(pGen->pVm,pInstrContainer);
+			SySetRelease(&aScratch);
+			/* a `?->` in the dropped operand jumped inside the scratch code */
+			if( SySetUsed(&pGen->aNullsafeJmp) > nNsBase ){
+				SySetTruncate(&pGen->aNullsafeJmp,nNsBase);
+			}
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
+		}
+	}
 	/* An operand waiting on the stack BORROWS its source's string bytes: PH7_MemObjLoad
 	 * hands back a read-only view -- a pointer plus the length the source had at the push
 	 * -- so a right operand that can RUN (an assignment, a call, `++`, a fetch that may
