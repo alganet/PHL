@@ -10478,6 +10478,9 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonClass(ph7_gen_state *pGen,sxi32 iCompileFlag)
 			}
 		}
 	}
+	/* php's class compile puts CG(zend_lineno) back on the class's own line once the
+	 * body is done, and the constructor arguments compile after it */
+	pGen->nExprLine = pTokKw->nLine;
 	if( pArgStart && &pArgStart[1] == pArgEnd && (pArgStart->nType & PH7_TK_ELLIPSIS) ){
 		/* `new class(...) {}`: an object is no closure to take, as for a named
 		 * class (the body was php's to compile first) */
