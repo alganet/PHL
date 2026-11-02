@@ -3164,12 +3164,15 @@ PH7_PRIVATE sxi32 PH7_CompileShortList(ph7_gen_state *pGen,sxi32 iCompileFlag)
  *   - one space around binary operators, ", " between arguments/elements, no
  *     space inside ()/[] or around ->/?->/::/casts, `and`/`or` -> `&&`/`||`,
  *     a trailing comma is dropped, redundant OUTERMOST parens are dropped.
+ *   - a closure's or class's BODY is laid out a statement per line (see the
+ *     statement-layout block below), and class members carry php's canonical
+ *     modifiers.
  * Accepted divergences from zend_ast_export on exotic input (message text
  * only, never behavior): redundant INNER parens are kept (php re-derives
  * grouping from precedence), interpolated "$x" strings and heredocs render as
  * written (php exports its interpolation AST), `new C` does not grow php's
  * trailing `()`, and constant folding beyond single literals is not applied
- * (php renders `'' . ''` as `''`).
+ * (php renders `'' . ''` as `''`, `$o->{'p'}` as `$o->p`).
  */
 /* Spacing classes: a space is inserted between two tokens when either side
  * FORCEs one (binary operators, the slot after a comma) or both sides are
@@ -3192,6 +3195,108 @@ static const sxu8 aAsrtBefore[] = { ASRT_SP_NONE, ASRT_SP_WANT, ASRT_SP_FORCE, A
 	ASRT_SP_NONE, ASRT_SP_NONE, ASRT_SP_NONE, ASRT_SP_NONE };
 static const sxu8 aAsrtAfter[]  = { ASRT_SP_NONE, ASRT_SP_WANT, ASRT_SP_FORCE, ASRT_SP_NONE,
 	ASRT_SP_NONE, ASRT_SP_WANT, ASRT_SP_NONE, ASRT_SP_FORCE };
+/* Statement layout. A closure or anonymous class inside an assertion carries
+ * a statement BODY, and php's export lays a body out one statement per line,
+ * four spaces per brace level (`function () {\n    return 1;\n}`), with a
+ * blank line after a NAMED function or class declaration, `case X:` bodies one
+ * level deeper than their label, and every match arm on its own line ending in
+ * a comma. A brace's kind is what the token before it, or the head keyword
+ * that opened its construct, says it is; an EXPR brace (`$o->{...}`, `${...}`)
+ * stays inline. */
+#define ASRT_BR_EXPR   0
+#define ASRT_BR_BLOCK  1
+#define ASRT_BR_FUNC   2
+#define ASRT_BR_CLASS  3
+#define ASRT_BR_MATCH  4
+#define ASRT_BR_SWITCH 5
+#define ASRT_BR_DO     6
+#define ASRT_BR_NAMED  0x10 /* flag: a named function/class declaration */
+#define ASRT_BR_INCASE 0x20 /* flag: a switch whose case body is open */
+/* Case-insensitive "is this token's text exactly zWord". */
+static int AssertTokIs(const SyToken *pTok,const char *zWord)
+{
+	sxu32 n = (sxu32)SyStrlen(zWord);
+	return pTok->sData.nByte == n && SyStrnicmp(pTok->sData.zString,zWord,n) == 0;
+}
+/* A member-access token: the name or brace after it is not a construct head. */
+static int AssertTokIsAccess(const SyToken *pTok)
+{
+	return AssertTokIs(pTok,"->") || AssertTokIs(pTok,"?->") || AssertTokIs(pTok,"::");
+}
+/*
+ * A class-body statement's leading modifiers, in php's export order. The AST
+ * holds them as flags, so the export rewrites them canonically: a method and
+ * a constant always carry a visibility (`public` when none was written, the
+ * parser's default), a method then lists static/abstract/final, a constant
+ * drops `final`, and a property lists static and readonly after its
+ * visibility (`var` is `public`). Returns the first token past the written
+ * modifiers -- pIn when there were none, even if a default `public` was
+ * emitted -- and leaves asymmetric `private(set)` as written.
+ */
+#define ASRT_MOD_PUBLIC    0x01
+#define ASRT_MOD_PROTECTED 0x02
+#define ASRT_MOD_PRIVATE   0x04
+#define ASRT_MOD_STATIC    0x08
+#define ASRT_MOD_ABSTRACT  0x10
+#define ASRT_MOD_FINAL     0x20
+#define ASRT_MOD_READONLY  0x40
+#define ASRT_MOD_VAR       0x80
+static SyToken * AssertRenderMemberModifiers(SyToken *pIn,SyToken *pEnd,SyBlob *pOut)
+{
+	static const struct { const char *zName; int iFlag; } aMod[] = {
+		{ "public", ASRT_MOD_PUBLIC }, { "protected", ASRT_MOD_PROTECTED },
+		{ "private", ASRT_MOD_PRIVATE }, { "static", ASRT_MOD_STATIC },
+		{ "abstract", ASRT_MOD_ABSTRACT }, { "final", ASRT_MOD_FINAL },
+		{ "readonly", ASRT_MOD_READONLY }, { "var", ASRT_MOD_VAR },
+	};
+	SyToken *pAfter = pIn;
+	int iFlags = 0, bMethod, bConst;
+	sxu32 i;
+	for( ; pAfter < pEnd ; pAfter++ ){
+		int iFlag = 0;
+		for( i = 0 ; i < SX_ARRAYSIZE(aMod) ; i++ ){
+			if( AssertTokIs(pAfter,aMod[i].zName) ){
+				iFlag = aMod[i].iFlag;
+				break;
+			}
+		}
+		if( !iFlag ){
+			break;
+		}
+		iFlags |= iFlag;
+	}
+	if( pAfter >= pEnd || (pAfter->nType & PH7_TK_LPAREN) ){
+		return pIn;
+	}
+	bMethod = AssertTokIs(pAfter,"function");
+	bConst = AssertTokIs(pAfter,"const");
+	if( !bMethod && !bConst && iFlags == 0 ){
+		return pIn;
+	}
+	if( (bMethod || bConst || (iFlags & ASRT_MOD_VAR)) && !(iFlags & (ASRT_MOD_PROTECTED|ASRT_MOD_PRIVATE)) ){
+		iFlags |= ASRT_MOD_PUBLIC;
+	}
+	if( iFlags & ASRT_MOD_PUBLIC ) SyBlobAppend(pOut,"public ",sizeof("public ")-1);
+	if( iFlags & ASRT_MOD_PROTECTED ) SyBlobAppend(pOut,"protected ",sizeof("protected ")-1);
+	if( iFlags & ASRT_MOD_PRIVATE ) SyBlobAppend(pOut,"private ",sizeof("private ")-1);
+	if( !bConst ){
+		if( iFlags & ASRT_MOD_STATIC ) SyBlobAppend(pOut,"static ",sizeof("static ")-1);
+		if( iFlags & ASRT_MOD_ABSTRACT ) SyBlobAppend(pOut,"abstract ",sizeof("abstract ")-1);
+		if( iFlags & ASRT_MOD_FINAL ) SyBlobAppend(pOut,"final ",sizeof("final ")-1);
+		if( iFlags & ASRT_MOD_READONLY ) SyBlobAppend(pOut,"readonly ",sizeof("readonly ")-1);
+	}
+	/* The last modifier's trailing space is the one before the member. */
+	pOut->nByte--;
+	return pAfter;
+}
+/* Start a new line at nIndent levels (a blank line first when bBlank). */
+static void AssertRenderNewline(SyBlob *pOut,int nIndent,int bBlank)
+{
+	SyBlobAppend(pOut,bBlank ? "\n\n" : "\n",bBlank ? 2 : 1);
+	while( nIndent-- > 0 ){
+		SyBlobAppend(pOut,"    ",4);
+	}
+}
 /*
  * Append one PROCESSED string-value byte, re-escaped for a single-quoted
  * rendering: php's export escapes only backslash and the quote itself; every
@@ -3369,6 +3474,20 @@ PH7_PRIVATE void PH7_GenRenderAssertSpan(ph7_gen_state *pGen,SyToken *pIn,SyToke
 	sxu32 nParen = 0;
 	int iPrev = ASRT_START;
 	int bArrayOpen = 0; /* the next '(' belongs to a suppressed `array` keyword */
+	sxu8 aBrace[64];       /* ASRT_BR_* kind (+flags) of each open '{' */
+	sxu32 aBraceNest[64];  /* the ( [ nesting each '{' opened at */
+	sxu32 nBrace = 0;
+	sxu32 nSqb = 0;        /* open '[' count (aParen tracks the '(' ones) */
+	int nIndent = 0;
+	int bPendingNl = 0;    /* the next token starts a new statement line */
+	int bBlankLine = 0;    /* ... after a blank line (a named declaration ended) */
+	int iHead = 0;         /* the brace kind the next '{' opens (0 = BLOCK) */
+	sxu32 nHeadNest = 0;   /* ... at this ( [ nesting: a property hook's '{'
+	                        * inside a constructor's parameters is not the body */
+	int bFuncHeader = 0;   /* between `function`/`fn` and its body */
+	int bCaseHead = 0;     /* a `case`/`default` label awaits its ':' */
+	int bLastComma = 0;    /* the last emitted token was a ',' */
+	SyToken *pStart;
 	/* php drops every redundant paren when re-deriving source from the AST;
 	 * dropping the OUTERMOST pair(s) is the token-level equivalent for the
 	 * common `assert((...))` spelling. */
@@ -3390,12 +3509,206 @@ PH7_PRIVATE void PH7_GenRenderAssertSpan(ph7_gen_state *pGen,SyToken *pIn,SyToke
 		pIn++;
 		pEnd--;
 	}
+	pStart = pIn;
 	for( ; pIn < pEnd ; pIn++ ){
 		SyToken *pTok = pIn;
+		SyToken *pPrevTok = pIn > pStart ? &pIn[-1] : 0;
 		const char *zTxt = pTok->sData.zString;
 		sxu32 nTxt = pTok->sData.nByte;
+		sxu32 nNest = nParen + nSqb;
+		int iTop = nBrace > 0 && nBrace <= sizeof(aBrace) ? aBrace[nBrace-1] : -1;
+		int bAtLevel = iTop >= 0 && nNest == aBraceNest[nBrace-1];
+		int bKwParen = 0;
 		int iCls;
 		sxu32 nMark;
+		/* --- statement layout ------------------------------------------- */
+		if( pTok->nType & PH7_TK_OCB ){
+			int bHeadBody = iHead && nNest == nHeadNest;
+			int iKind = bHeadBody ? iHead : ASRT_BR_BLOCK;
+			if( pPrevTok && ((pPrevTok->nType & PH7_TK_DOLLAR) || AssertTokIsAccess(pPrevTok)) ){
+				iKind = ASRT_BR_EXPR;
+			}
+			if( nBrace < sizeof(aBrace) ){
+				aBrace[nBrace] = (sxu8)iKind;
+				aBraceNest[nBrace] = nNest;
+			}
+			nBrace++;
+			bLastComma = 0;
+			if( iKind == ASRT_BR_EXPR ){
+				SyBlobAppend(pOut,"{",1);
+				iPrev = ASRT_OPEN;
+				continue;
+			}
+			if( bHeadBody || !iHead ){
+				iHead = 0;
+				bFuncHeader = 0;
+			}
+			if( bPendingNl ){
+				AssertRenderNewline(pOut,nIndent,bBlankLine);
+				bPendingNl = bBlankLine = 0;
+			}else if( iPrev != ASRT_START ){
+				SyBlobAppend(pOut," ",1);
+			}
+			SyBlobAppend(pOut,"{",1);
+			nIndent++;
+			bPendingNl = 1;
+			iPrev = ASRT_OPEN;
+			continue;
+		}
+		if( (pTok->nType & PH7_TK_CCB) && nBrace > 0 ){
+			int iKind = iTop < 0 ? ASRT_BR_BLOCK : iTop;
+			SyToken *pNext = &pIn[1] < pEnd ? &pIn[1] : 0;
+			nBrace--;
+			if( iKind == ASRT_BR_EXPR ){
+				SyBlobAppend(pOut,"}",1);
+				iPrev = ASRT_CLOSE;
+				continue;
+			}
+			/* php ends every match arm, the last one included, with a comma. */
+			if( (iKind & 0x0f) == ASRT_BR_MATCH && !bLastComma ){
+				SyBlobAppend(pOut,",",1);
+			}
+			if( iKind & ASRT_BR_INCASE ){
+				nIndent--;
+			}
+			nIndent--;
+			AssertRenderNewline(pOut,nIndent,bBlankLine);
+			bPendingNl = bBlankLine = 0;
+			SyBlobAppend(pOut,"}",1);
+			bLastComma = 0;
+			iPrev = ASRT_OPERAND;
+			/* A closed statement body ends its line unless the construct goes
+			 * on (`} else`, `} catch`, do's `} while`) or the body was an
+			 * expression's (a closure followed by `;`, `)`, `,` ...). */
+			if( pNext && nBrace > 0 && nBrace <= sizeof(aBrace) && aBrace[nBrace-1] != ASRT_BR_EXPR
+			 && !(pNext->nType & (PH7_TK_SEMI|PH7_TK_RPAREN|PH7_TK_COMMA|PH7_TK_CSB|PH7_TK_CCB))
+			 && !AssertTokIsAccess(pNext)
+			 && !AssertTokIs(pNext,"else") && !AssertTokIs(pNext,"elseif")
+			 && !AssertTokIs(pNext,"catch") && !AssertTokIs(pNext,"finally")
+			 && !((iKind & 0x0f) == ASRT_BR_DO && AssertTokIs(pNext,"while")) ){
+				bPendingNl = 1;
+				bBlankLine = (iKind & ASRT_BR_NAMED) != 0;
+			}else if( pNext && (pNext->nType & PH7_TK_CCB) && (iKind & ASRT_BR_NAMED) ){
+				bBlankLine = 1; /* the enclosing '}' starts the line after it */
+			}
+			continue;
+		}
+		if( (pTok->nType & PH7_TK_SEMI) ){
+			SyBlobAppend(pOut,";",1);
+			bLastComma = 0;
+			if( bAtLevel && iTop != ASRT_BR_EXPR ){
+				bPendingNl = 1;
+				if( nNest == nHeadNest ){
+					/* A bodiless method is a declaration too: a blank line follows. */
+					bBlankLine = (iHead & ASRT_BR_NAMED) && (iHead & 0x0f) == ASRT_BR_FUNC;
+					iHead = 0;
+					bFuncHeader = 0;
+				}
+				iPrev = ASRT_START;
+			}else{
+				iPrev = ASRT_COMMA; /* a for-clause separator */
+			}
+			continue;
+		}
+		if( bPendingNl ){
+			/* A new statement line; a case label closes the previous body. */
+			if( bAtLevel && (iTop & 0x0f) == ASRT_BR_SWITCH && (iTop & ASRT_BR_INCASE)
+			 && (AssertTokIs(pTok,"case") || AssertTokIs(pTok,"default")) ){
+				nIndent--;
+				aBrace[nBrace-1] = (sxu8)(aBrace[nBrace-1] & ~ASRT_BR_INCASE);
+			}
+			AssertRenderNewline(pOut,nIndent,bBlankLine);
+			bPendingNl = bBlankLine = 0;
+			iPrev = ASRT_START;
+			if( bAtLevel && (iTop & 0x0f) == ASRT_BR_CLASS ){
+				sxu32 nBefore = SyBlobLength(pOut);
+				SyToken *pAfter = AssertRenderMemberModifiers(pIn,pEnd,pOut);
+				if( SyBlobLength(pOut) != nBefore ){
+					iPrev = ASRT_OPERAND;
+				}
+				if( pAfter != pIn ){
+					pIn = pAfter - 1;
+					continue;
+				}
+			}
+		}
+		if( (pTok->nType & PH7_TK_COLON) && bAtLevel && bCaseHead && (iTop & 0x0f) == ASRT_BR_SWITCH ){
+			SyBlobAppend(pOut,":",1);
+			bCaseHead = 0;
+			nIndent++;
+			aBrace[nBrace-1] = (sxu8)(aBrace[nBrace-1] | ASRT_BR_INCASE);
+			bPendingNl = 1;
+			iPrev = ASRT_START;
+			continue;
+		}
+		if( (pTok->nType & PH7_TK_COLON) && bFuncHeader && pPrevTok && (pPrevTok->nType & PH7_TK_RPAREN) ){
+			/* A return type: `function (): int`. */
+			SyBlobAppend(pOut,":",1);
+			iPrev = ASRT_COMMA;
+			continue;
+		}
+		if( (pTok->nType & PH7_TK_COMMA) && bAtLevel && (iTop & 0x0f) == ASRT_BR_MATCH ){
+			SyBlobAppend(pOut,",",1);
+			bLastComma = 1;
+			bPendingNl = 1;
+			iPrev = ASRT_START;
+			continue;
+		}
+		if( pTok->nType & PH7_TK_VOID_CAST ){
+			if( iPrev != ASRT_START && aAsrtAfter[iPrev] != ASRT_SP_NONE ){
+				SyBlobAppend(pOut," ",1);
+			}
+			SyBlobAppend(pOut,"(void)",sizeof("(void)")-1);
+			bLastComma = 0;
+			iPrev = ASRT_UNARY;
+			continue;
+		}
+		bLastComma = 0;
+		if( (pTok->nType & (PH7_TK_ID|PH7_TK_KEYWORD)) && !(pPrevTok && AssertTokIsAccess(pPrevTok)) ){
+			/* Construct heads: the kind of the brace their body opens. */
+			int bNamed = !(pPrevTok && AssertTokIs(pPrevTok,"new"));
+			int iWas = iHead;
+			if( AssertTokIs(pTok,"function") && !(pPrevTok && AssertTokIs(pPrevTok,"use")) ){
+				SyToken *pName = &pIn[1] < pEnd ? &pIn[1] : 0;
+				if( pName && (pName->nType & PH7_TK_AMPER) && &pIn[2] < pEnd ){
+					pName = &pIn[2];
+				}
+				iHead = ASRT_BR_FUNC | ((pName && !(pName->nType & PH7_TK_LPAREN)) ? ASRT_BR_NAMED : 0);
+				bFuncHeader = 1;
+			}else if( AssertTokIs(pTok,"fn") ){
+				bFuncHeader = 1;
+			}else if( AssertTokIs(pTok,"class") || AssertTokIs(pTok,"interface")
+				|| AssertTokIs(pTok,"trait") || AssertTokIs(pTok,"enum") ){
+				iHead = ASRT_BR_CLASS | (bNamed ? ASRT_BR_NAMED : 0);
+			}else if( AssertTokIs(pTok,"match") ){
+				iHead = ASRT_BR_MATCH;
+			}else if( AssertTokIs(pTok,"switch") ){
+				iHead = ASRT_BR_SWITCH;
+			}else if( AssertTokIs(pTok,"do") ){
+				iHead = ASRT_BR_DO;
+			}else if( bAtLevel && (iTop & 0x0f) == ASRT_BR_SWITCH
+				&& (AssertTokIs(pTok,"case") || AssertTokIs(pTok,"default")) ){
+				bCaseHead = 1;
+			}
+			if( iHead != iWas ){
+				nHeadNest = nNest;
+			}
+		}
+		if( (pTok->nType & PH7_TK_ARRAY_OP) && bFuncHeader && iHead == 0 ){
+			bFuncHeader = 0; /* an arrow function's body begins */
+		}
+		if( (pTok->nType & PH7_TK_LPAREN) && pPrevTok ){
+			/* php's export spaces a control keyword, and a closure's
+			 * `function`, from its parenthesis: `if (`, `function (`. */
+			bKwParen = AssertTokIs(pPrevTok,"if") || AssertTokIs(pPrevTok,"elseif")
+				|| AssertTokIs(pPrevTok,"while") || AssertTokIs(pPrevTok,"for")
+				|| AssertTokIs(pPrevTok,"foreach") || AssertTokIs(pPrevTok,"switch")
+				|| AssertTokIs(pPrevTok,"catch") || AssertTokIs(pPrevTok,"match")
+				|| AssertTokIs(pPrevTok,"function") || AssertTokIs(pPrevTok,"declare");
+			if( pIn - 1 > pStart && AssertTokIsAccess(&pIn[-2]) ){
+				bKwParen = 0; /* $o->match(...) is a method call */
+			}
+		}
 		/* --- classify + pre-token handling ------------------------------ */
 		if( pTok->nType & PH7_TK_LPAREN ){
 			iCls = ASRT_OPEN;
@@ -3464,6 +3777,11 @@ PH7_PRIVATE void PH7_GenRenderAssertSpan(ph7_gen_state *pGen,SyToken *pIn,SyToke
 			 * member names, '{'/'}' and anything unforeseen */
 			iCls = ASRT_OPERAND;
 		}
+		/* A nullable type in a function header: `(?int $a)`, `(): ?int`. */
+		if( iCls == ASRT_BINOP && nTxt == 1 && zTxt[0] == '?' && bFuncHeader && pPrevTok
+		 && (pPrevTok->nType & (PH7_TK_LPAREN|PH7_TK_COMMA|PH7_TK_COLON)) ){
+			iCls = ASRT_UNARY;
+		}
 		/* Elvis `? :` — php exports the two-token form as `?:`. */
 		if( iCls == ASRT_BINOP && nTxt == 1 && zTxt[0] == '?'
 		 && &pIn[1] < pEnd && (pIn[1].nType & PH7_TK_COLON) ){
@@ -3480,7 +3798,7 @@ PH7_PRIVATE void PH7_GenRenderAssertSpan(ph7_gen_state *pGen,SyToken *pIn,SyToke
 		if( iPrev != ASRT_START ){
 			int iAfter = aAsrtAfter[iPrev];
 			int iBefore = aAsrtBefore[iCls];
-			if( iAfter == ASRT_SP_FORCE || iBefore == ASRT_SP_FORCE
+			if( iAfter == ASRT_SP_FORCE || iBefore == ASRT_SP_FORCE || bKwParen
 			 || (iAfter == ASRT_SP_WANT && iBefore == ASRT_SP_WANT) ){
 				SyBlobAppend(pOut," ",1);
 			}
