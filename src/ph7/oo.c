@@ -5704,9 +5704,16 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis)
 			}
 			{
 				sxu8 bSavedNoFrame = pVm->bDtorNoFrame;
+				/* A release an INTERNAL function made -- the value a by-reference
+				 * answer replaced, an element its own cleanup dropped -- runs the body
+				 * as that function's call: php's trace shows it `[internal function]`
+				 * with the builtin as a frame of its own, as for a callback. */
+				SyString *pSavedNative = bPhase ? pVm->pNativeFrameName
+					: PH7_VmImplicitCallerArm(&(*pVm));
 				pVm->bDtorNoFrame = bPhase;
 				rc = PH7_VmCallMethodUnchecked(pVm,pThis,pDestr,0,0,0);
 				pVm->bDtorNoFrame = bSavedNoFrame;
+				pVm->pNativeFrameName = pSavedNative;
 			}
 			pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
 			if( pVm->pResumeFrame == 0 ){
