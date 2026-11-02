@@ -5886,6 +5886,22 @@ case PH7_OP_CAT_STORE:{
 			}
 			PH7_MemObjRelease(&sLhs);
 			PH7_DISPATCH_TOSTRING_RC(rcSv)
+		}else if( pNos->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ) ){
+			/* Converting an array or object runs user code -- the error handler
+			 * the "Array to string conversion" warning reaches, a __toString() --
+			 * and that code may write the variable. php concatenates onto the
+			 * string it read BEFORE, and the write is lost. The variable lends
+			 * out a read-only view of its own bytes meanwhile and takes the buffer
+			 * back after, so the append still copies nothing. */
+			SyBlob sKeep = pObj->sBlob;
+			sxi32 rcSv;
+			SyBlobReadOnly(&pObj->sBlob,SyBlobData(&sKeep),SyBlobLength(&sKeep));
+			rcSv = PH7_MemObjToStringUV(pNos);
+			PH7_MemObjRelease(pObj);
+			SyBlobRelease(&pObj->sBlob); /* a NULL written there kept its buffer */
+			pObj->sBlob = sKeep;
+			MemObjSetType(pObj,MEMOBJ_STRING);
+			PH7_DISPATCH_TOSTRING_RC(rcSv)
 		}else{
 			sxi32 rcSv = PH7_MemObjToStringUV(pNos);
 			PH7_DISPATCH_TOSTRING_RC(rcSv)
