@@ -1346,6 +1346,11 @@ static void SplStoreInsert(ph7_hashmap *pMap,ph7_value *pKey,ph7_value *pVal)
 {
 	sxu32 nBefore = pMap->nEntry;
 	int bPastEnd = pMap->pCur == 0;
+	if( pKey == 0 && PH7_HashmapAppendIsFull(pMap) ){
+		/* php's spl_array appends with zend_hash_next_index_insert and never reads
+		 * its answer: a full index drops the value in silence */
+		return;
+	}
 	PH7_HashmapInsert(pMap,pKey,pVal);
 	if( bPastEnd && pMap->nEntry > nBefore ){
 		pMap->pCur = pMap->pLast;

@@ -781,6 +781,15 @@ static sxi32 HashmapAppendIndexBusy(ph7_hashmap *pMap,sxi32 *pRc)
 	return FALSE;
 }
 /*
+ * The same question without the throw: would an append to pMap find its next index
+ * taken? For the doors php lets fail in silence (spl_array's zend_hash_next_index_insert
+ * result is never read).
+ */
+PH7_PRIVATE int PH7_HashmapAppendIsFull(ph7_hashmap *pMap)
+{
+	return pMap->iNextIdx == SXI64_HIGH && SXRET_OK == HashmapLookupIntKey(&(*pMap),pMap->iNextIdx,0);
+}
+/*
  * Insert a given key and it's associated value (if any) in the given
  * hashmap.
  * If a node with the given key already exists in the database
