@@ -9099,11 +9099,55 @@ static int vm_builtin_ReflectionParameter_getClass(ph7_context *pCtx, int nArg, 
 		zType++;
 		nType--;
 	}
-	if( ReflectTypeIsBuiltin(zType, nType) ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
+	{
+		/* php answers the class when the type holds exactly ONE class name, the
+		 * rest builtin atoms (`Traversable|array`, `?Foo`): its type then carries
+		 * a single name. Two classes, an intersection or a DNF group are a type
+		 * LIST, and the answer is null. */
+		const char *zClass = 0;
+		int nClass = 0, i, iAtom = 0;
+		for( i = 0 ; i < nType ; i++ ){
+			if( zType[i] == '&' || zType[i] == '(' ){
+				ph7_result_null(pCtx);
+				return PH7_OK;
+			}
+		}
+		for( i = 0 ; i <= nType ; i++ ){
+			if( i == nType || zType[i] == '|' ){
+				if( ReflectTypeNameIs(&zType[iAtom], i - iAtom, "iterable") ){
+					/* php 8.2's `iterable` IS `Traversable|array` */
+					if( zClass ){
+						ph7_result_null(pCtx);
+						return PH7_OK;
+					}
+					zClass = "Traversable";
+					nClass = (int)sizeof("Traversable")-1;
+				}else if( !ReflectTypeIsBuiltin(&zType[iAtom], i - iAtom) ){
+					if( zClass ){
+						ph7_result_null(pCtx);
+						return PH7_OK;
+					}
+					zClass = &zType[iAtom];
+					nClass = i - iAtom;
+				}
+				iAtom = i + 1;
+			}
+		}
+		if( zClass == 0 ){
+			ph7_result_null(pCtx);
+			return PH7_OK;
+		}
+		zType = zClass;
+		nType = nClass;
 	}
-	return ReflectResultClassOf(pCtx, PH7_VmExtractClass(pCtx->pVm, zType, (sxu32)nType, FALSE, 0));
+	{
+		ph7_class *pClass = PH7_VmExtractClass(pCtx->pVm, zType, (sxu32)nType, FALSE, 0);
+		if( pClass == 0 ){
+			return PH7_VmThrowException(pCtx, "ReflectionException",
+				"Class \"%.*s\" does not exist", nType, zType);
+		}
+		return ReflectResultClassOf(pCtx, pClass);
+	}
 }
 static int ReflectParamTypeIs(ph7_context *pCtx, const char *zWant)
 {
