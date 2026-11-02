@@ -1715,7 +1715,9 @@ static sxi32 ShellRunCommand(ph7_context *pCtx,int iType,int nArg,ph7_value **ap
 		}else{
 			/* emptied in the caller's variable first: a destructor the old value
 			 * runs reads it as null (php's zend_try_array_init) */
-			PH7_VmArrayInitArgByRef(pCtx,apArg[1]);
+			if( !PH7_VmArrayInitArgByRef(pCtx,apArg[1]) ){
+				return PH7_OK;
+			}
 			pOwned = pArray = ph7_context_new_array(pCtx);
 		}
 	}

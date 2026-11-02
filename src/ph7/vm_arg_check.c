@@ -3460,7 +3460,26 @@ PH7_PRIVATE void PH7_VmStoreArgByRef(ph7_vm *pVm,ph7_value *pArg,ph7_value *pNew
 {
 	if( pArg->nIdx != SXU32_HIGH ){
 		ph7_value *pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
-		if( pObj ){
+		if( pObj && PH7_VM_STORE_FILTERED(pVm,pArg->nIdx) ){
+			/* A typed property behind the reference: php's zend_try_assign_typed_ref
+			 * coerces the answer to the property's type or refuses it, and a refused
+			 * answer is not stored. The builtin itself carries on, as php's does
+			 * (its return value is lost to the exception). */
+			ph7_value sVal;
+			sxi32 rc;
+			PH7_MemObjInit(pVm,&sVal);
+			PH7_MemObjStore(pNewVal,&sVal);
+			rc = VmEnforcePropertyTypeOnStore(&(*pVm),pArg->nIdx,&sVal,VM_TYPED_STORE_VIA_REF);
+			if( rc == SXRET_OK ){
+				pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+				if( pObj ){
+					PH7_MemObjStore(&sVal,pObj);
+				}
+			}else{
+				VmBoundaryPark(&(*pVm),rc);
+			}
+			PH7_MemObjRelease(&sVal);
+		}else if( pObj ){
 			PH7_MemObjStore(pNewVal,pObj);
 		}
 	}
@@ -3472,21 +3491,47 @@ PH7_PRIVATE void PH7_VmStoreArgByRef(ph7_vm *pVm,ph7_value *pArg,ph7_value *pNew
  * does any work. The variable holds NULL while its old value is released -- a
  * destructor that reads it sees null -- and then an empty array, which is what a
  * caller reads back when the builtin goes on to fail. The builtin still stores its
- * answer with PH7_VmStoreArgByRef at the end. A typed property behind the
- * reference keeps that one checked store.
+ * answer with PH7_VmStoreArgByRef at the end.
+ *
+ * A typed property behind the reference takes the empty array through its type
+ * check instead, and one that refuses an array refuses it HERE: the TypeError is
+ * parked and the answer is FALSE, on which the builtin returns without doing its
+ * work (php's RETURN_THROWS).
  */
-PH7_PRIVATE void PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg)
+PH7_PRIVATE int PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_value sOld,sNull,sEmpty;
 	ph7_hashmap *pMap;
 	ph7_value *pObj;
-	if( pArg == 0 || pArg->nIdx == SXU32_HIGH || PH7_VM_STORE_FILTERED(pVm,pArg->nIdx) ){
-		return;
+	if( pArg == 0 || pArg->nIdx == SXU32_HIGH ){
+		return TRUE;
 	}
 	pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
 	if( pObj == 0 ){
-		return;
+		return TRUE;
+	}
+	if( PH7_VM_STORE_FILTERED(pVm,pArg->nIdx) ){
+		sxi32 rc;
+		pMap = PH7_NewHashmap(pVm,0,0);
+		if( pMap == 0 ){
+			return TRUE;
+		}
+		PH7_MemObjInit(pVm,&sEmpty);
+		sEmpty.x.pOther = pMap;
+		MemObjSetType(&sEmpty,MEMOBJ_HASHMAP);
+		rc = VmEnforcePropertyTypeOnStore(&(*pVm),pArg->nIdx,&sEmpty,VM_TYPED_STORE_VIA_REF);
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sEmpty);
+			VmBoundaryPark(&(*pVm),rc);
+			return FALSE;
+		}
+		pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
+		if( pObj ){
+			PH7_MemObjStore(&sEmpty,pObj);
+		}
+		PH7_MemObjRelease(&sEmpty);
+		return TRUE;
 	}
 	if( pObj->iFlags & MEMOBJ_STRING ){
 		/* Another argument may BORROW these bytes -- `parse_str($q, $q)` reads its
@@ -3509,7 +3554,7 @@ PH7_PRIVATE void PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg)
 	PH7_MemObjRelease(&sOld);
 	pMap = PH7_NewHashmap(pVm,0,0);
 	if( pMap == 0 ){
-		return;
+		return TRUE;
 	}
 	PH7_MemObjInit(pVm,&sEmpty);
 	sEmpty.x.pOther = pMap;
@@ -3521,6 +3566,7 @@ PH7_PRIVATE void PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg)
 	}
 	PH7_MemObjStore(&sEmpty,pArg);
 	PH7_MemObjRelease(&sEmpty);
+	return TRUE;
 }
 /*
  * Raise an E_WARNING whose text is used VERBATIM.

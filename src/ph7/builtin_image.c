@@ -2370,7 +2370,9 @@ static int ImgSizeCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFromS
 	/* php initialises the out-parameter BEFORE it opens anything, so a caller
 	 * that names one reads back an empty array even when the call fails. */
 	if( nArg > 1 ){
-		PH7_VmArrayInitArgByRef(pCtx,apArg[1]);
+		if( !PH7_VmArrayInitArgByRef(pCtx,apArg[1]) ){
+			return PH7_OK;
+		}
 		pInfo = ph7_context_new_array(pCtx);
 		if( pInfo == 0 ){
 			return PH7_OK;

@@ -6985,7 +6985,7 @@ PH7_PRIVATE int PH7_JisX0201KanaFromUni(sxu32 cp,int *piByte);
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
 PH7_PRIVATE const char * PH7_VmBuiltinSigLookup(const char *zName,sxu32 nLen,const char **pzRet);
 PH7_PRIVATE void PH7_VmStoreArgByRef(ph7_vm *pVm,ph7_value *pArg,ph7_value *pNewVal);
-PH7_PRIVATE void PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg);
+PH7_PRIVATE int PH7_VmArrayInitArgByRef(ph7_context *pCtx,ph7_value *pArg);
 PH7_PRIVATE sxi32 PH7_ValueToStringUV(ph7_context *pCtx,ph7_value *pValue,const char **pzData,int *pnLen);
 PH7_PRIVATE void PH7_ValueToStringUVOnce(ph7_context *pCtx,ph7_value *pValue,const char **pzData,int *pnLen);
 PH7_PRIVATE ph7_class *PH7_ValueToStringUVDefer(ph7_context *pCtx,ph7_value *pValue,const char **pzData,int *pnLen);

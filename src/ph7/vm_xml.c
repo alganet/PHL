@@ -1506,10 +1506,10 @@ static int vm_builtin_xml_parse_into_struct(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_OK;
 	}
 	/* php empties both by-ref answers before it parses: $index first */
-	if( nArg > 3 ){
-		PH7_VmArrayInitArgByRef(pCtx,apArg[3]);
+	if( (nArg > 3 && !PH7_VmArrayInitArgByRef(pCtx,apArg[3]))
+	 || !PH7_VmArrayInitArgByRef(pCtx,apArg[2]) ){
+		return PH7_OK;
 	}
-	PH7_VmArrayInitArgByRef(pCtx,apArg[2]);
 	zData = ph7_value_to_string(apArg[1],&nData);
 	pValues = ph7_context_new_array(pCtx);
 	if( nArg > 3 ){
