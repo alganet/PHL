@@ -3196,6 +3196,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	ph7_foreach_info *pInfo;
 	sxu32 nFalseJump;
 	sxu32 nContainerEnd = 0; /* instruction count just after the iterated expression */
+	sxu32 nSrcExprLine = 0;  /* ...and the line php's FE_RESET stands on, its last node's */
 	SyToken *pSrcName = 0;   /* the iterated expression is a plain `$name`: the name */
 	int bSrcNullsafe = 0;    /* ...or a chain a `?->` may cut short: a value, never a variable */
 	VmInstr *pInstr;
@@ -3367,6 +3368,7 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	 * by-reference walk fetches its container the way a reference bind does
 	 * (php's BP_VAR_W) -- so a missing property is created, not warned about. */
 	nContainerEnd = PH7_VmInstrLength(pGen->pVm);
+	nSrcExprLine = pGen->nExprLine;
 	/* Update token stream */
 	while(pGen->pIn < pCur ){
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pGen->pIn->nLine,"foreach: Unexpected token '%z'",&pGen->pIn->sData);
@@ -3568,7 +3570,9 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 			pContainer->bRefSrc = 1;
 		}
 	}
-	/* Emit the 'FOREACH_INIT' instruction */
+	/* Emit the 'FOREACH_INIT' instruction: php emits its FE_RESET before the targets
+	 * after `as` compile, so it stands on the iterated expression's last node */
+	pGen->nExprLine = nSrcExprLine;
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_INIT,0,0,pInfo,&nFalseJump);
 	/* Save the instruction index so we can fix it later when the jump destination is resolved */
 	GenStateNewJumpFixup(pForeachBlock,PH7_OP_FOREACH_INIT,nFalseJump);

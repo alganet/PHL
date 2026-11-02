@@ -1217,6 +1217,11 @@ PH7_PRIVATE sxi32 PH7_VmEmitInstr(
 		/* Past the end (statement tail): blame the last real token. */
 		sInstr.nLine = pGen->pEnd[-1].nLine;
 	}
+	if( pGen->nExprLine && pGen->nExprLine < sInstr.nLine ){
+		/* php stamps an op with the line of the expression it compiled last, which
+		 * for an op emitted after a multi-line operand is that operand's last node */
+		sInstr.nLine = pGen->nExprLine;
+	}
 	if( pIndex ){
 		/* Instruction index in the bytecode array */
 		*pIndex = SySetUsed(pVm->pByteContainer);

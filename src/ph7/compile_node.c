@@ -192,6 +192,9 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	/* Every anonymous function is a Closure object in PHP, so emit OP_LOAD_CLOSURE for
 	 * both real closures (per-instantiation captured env) and plain lambdas (no captures);
 	 * the handler wraps either in a Closure instance. */
+	/* php compiles the body, then leaves CG(zend_lineno) on its `}`, the node's
+	 * last token */
+	pGen->nExprLine = pGen->pEnd[-1].nLine;
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_CLOSURE,0,0,pAnnonFunc,0);
 	/* Node successfully compiled */
 	return SXRET_OK;

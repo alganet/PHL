@@ -2679,6 +2679,17 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}
 	}
+	if( pNode->pStart ){
+		/* php's zend_compile_expr: entering a node moves CG(zend_lineno) to it */
+		SyToken *pFirst = GenStateNodeFirstToken(pNode);
+		sxu32 nLine = pFirst ? pFirst->nLine : pNode->pStart->nLine;
+		/* php enters its nodes parent-first, left to right, so the line only grows;
+		 * a node phl comes back to after its operands (a parked assignment
+		 * target) does not move it back */
+		if( nLine > pGen->nExprLine ){
+			pGen->nExprLine = nLine;
+		}
+	}
 	if( pNode->xCode ){
 		SyToken *pTmpIn,*pTmpEnd;
 		/* Compile node */
@@ -8209,6 +8220,7 @@ PH7_PRIVATE sxi32 GenStateCompileChunk(
 			rc = GenStateCompileHaltCompiler(&(*pGen));
 			break;
 		}
+		pGen->nExprLine = 0;   /* (php's zend_compile_stmt restarts CG(zend_lineno)) */
 		if( pGen->pIn->nType & PH7_TK_OCB /* '{' */ ){
 			/* Compile block */
 			bStmtWantsSemi = 0;
