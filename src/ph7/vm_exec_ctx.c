@@ -5183,6 +5183,24 @@ static sxi32 VmGeneratorEnsureCurrent(ph7_vm *pVm, ph7_generator *pGen)
 	return VmResumeCtx(pVm, pGen->pCtx, 0, 0);
 }
 /*
+ * php's zend_generator_get_current: a generator suspended in `yield from` over
+ * another, still suspended, generator answers current()/key() from THAT one's
+ * position -- which a second generator delegating to the same one may have moved
+ * since this one last yielded.
+ */
+static ph7_generator * VmGeneratorLiveSource(ph7_vm *pVm, ph7_generator *pGen)
+{
+	while( pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED && pGen->pCtx->iDelegateState == 3 ){
+		ph7_generator *pInner = VmGeneratorExtractCtx(pVm, &pGen->pCtx->sDelegate);
+		if( pInner == 0 || pInner == pGen || pInner->pCtx == 0
+		 || pInner->pCtx->iState != PH7_CTX_STATE_SUSPENDED ){
+			break;
+		}
+		pGen = pInner;
+	}
+	return pGen;
+}
+/*
  * Fetch the ph7_generator behind a Generator INSTANCE (the ph7_value-taking
  * VmGeneratorExtractCtx is the same lookup from the other side).
  */
@@ -5309,7 +5327,7 @@ PH7_PRIVATE int vm_builtin_Generator_current(ph7_context *pCtx, int nArg, ph7_va
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED ){
-		ph7_result_value(pCtx, &pGen->sYieldValue);
+		ph7_result_value(pCtx, &VmGeneratorLiveSource(pCtx->pVm, pGen)->sYieldValue);
 	}else{
 		ph7_result_null(pCtx);
 	}
@@ -5333,7 +5351,7 @@ PH7_PRIVATE int vm_builtin_Generator_key(ph7_context *pCtx, int nArg, ph7_value 
 	if( rc == PH7_ABORT ) return PH7_ABORT;
 	if( rc == PH7_EXCEPTION ) return PH7_EXCEPTION;
 	if( pGen->pCtx->iState == PH7_CTX_STATE_SUSPENDED ){
-		ph7_result_value(pCtx, &pGen->sYieldKey);
+		ph7_result_value(pCtx, &VmGeneratorLiveSource(pCtx->pVm, pGen)->sYieldKey);
 	}else{
 		ph7_result_null(pCtx);
 	}
