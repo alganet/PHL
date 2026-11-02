@@ -760,10 +760,31 @@ static int VmExcIsArgError(ph7_vm *pVm,ph7_class_instance *pExc)
 	pType = PH7_VmExtractClass(&(*pVm),"ArgumentCountError",sizeof("ArgumentCountError")-1,FALSE,0);
 	return pType != 0 && pClass == pType;
 }
+/* php's TRACE_APPEND_KEY: a frame field that is there but not a string is
+ * warned about by name and printed as `[unknown]`; one that is not there at all
+ * prints nothing. */
+static void VmExcFrameKey(ph7_vm *pVm,SyBlob *pOut,ph7_hashmap *pFrame,const char *zKey)
+{
+	ph7_value *pVal = VmExcFrameField(&(*pVm),pFrame,zKey);
+	if( pVal == 0 ){
+		return;
+	}
+	if( (pVal->iFlags & MEMOBJ_STRING) == 0 ){
+		char zMsg[64];
+		SyBufferFormat(zMsg,sizeof(zMsg),"Value for %s is not a string",zKey);
+		PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,zMsg);
+		SyBlobAppend(pOut,"[unknown]",sizeof("[unknown]")-1);
+		return;
+	}
+	VmExcFrameCStr(pOut,pVal);
+}
 /*
  * php's zend_trace_to_string: one `#N file(line): Class->method(args)` line per
  * frame, then `#N {main}` with NO trailing newline. A frame with no `file` is
- * php's `[internal function]: `.
+ * php's `[internal function]: `. A trace a script rewrote (reflection reaches the
+ * private slot) is read the way php reads it: a frame that is not an array is
+ * skipped with a warning, and a field of the wrong type is warned about and
+ * stands in as `[unknown file]`, line 0 or `[unknown]`.
  */
 PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMarker,SyBlob *pOut)
 {
@@ -778,27 +799,44 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 			ph7_value *pFrameVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pEntry->nValIdx);
 			ph7_hashmap *pFrame;
 			ph7_value *pFile;
-			if( pFrameVal == 0 || (pFrameVal->iFlags & MEMOBJ_HASHMAP) == 0 ){
+			if( pFrameVal == 0 ){
+				continue;
+			}
+			if( (pFrameVal->iFlags & MEMOBJ_HASHMAP) == 0 ){
+				char zMsg[64];
+				SyBufferFormat(zMsg,sizeof(zMsg),"Expected array for frame %qd",
+					pEntry->iType == HASHMAP_INT_NODE ? pEntry->xKey.iKey : (sxi64)0);
+				PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,zMsg);
 				continue;
 			}
 			pFrame = (ph7_hashmap *)pFrameVal->x.pOther;
 			SyBlobFormat(pOut,"#%u ",nFrame);
 			pFile = VmExcFrameField(&(*pVm),pFrame,"file");
-			if( pFile && (pFile->iFlags & MEMOBJ_STRING) ){
+			if( pFile && (pFile->iFlags & MEMOBJ_STRING) == 0 ){
+				PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,"File name is not a string");
+				SyBlobAppend(pOut,"[unknown file]: ",sizeof("[unknown file]: ")-1);
+			}else if( pFile ){
 				ph7_value *pLine = VmExcFrameField(&(*pVm),pFrame,"line");
+				sxi64 iLine = 0;
+				if( pLine && (pLine->iFlags & MEMOBJ_INT) ){
+					iLine = pLine->x.iVal;
+				}else if( pLine ){
+					PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,"Line is not an int");
+				}
 				VmExcFrameStr(pOut,pFile);
-				SyBlobFormat(pOut,"(%qd): ",
-					(pLine && (pLine->iFlags & MEMOBJ_INT)) ? pLine->x.iVal : (sxi64)0);
+				SyBlobFormat(pOut,"(%qd): ",iLine);
 			}else{
 				SyBlobAppend(pOut,"[internal function]: ",sizeof("[internal function]: ")-1);
 			}
-			VmExcFrameCStr(pOut,VmExcFrameField(&(*pVm),pFrame,"class"));
-			VmExcFrameStr(pOut,VmExcFrameField(&(*pVm),pFrame,"type"));
-			VmExcFrameStr(pOut,VmExcFrameField(&(*pVm),pFrame,"function"));
+			VmExcFrameKey(&(*pVm),pOut,pFrame,"class");
+			VmExcFrameKey(&(*pVm),pOut,pFrame,"type");
+			VmExcFrameKey(&(*pVm),pOut,pFrame,"function");
 			SyBlobAppend(pOut,"(",sizeof("(")-1);
 			{
 				ph7_value *pArgs = VmExcFrameField(&(*pVm),pFrame,"args");
-				if( pArgs && (pArgs->iFlags & MEMOBJ_HASHMAP) && pArgs->x.pOther ){
+				if( pArgs && (pArgs->iFlags & MEMOBJ_HASHMAP) == 0 ){
+					PH7_VmThrowError(&(*pVm),0,PH7_CTX_WARNING,"args element is not an array");
+				}else if( pArgs && pArgs->x.pOther ){
 					ph7_hashmap *pArgMap = (ph7_hashmap *)pArgs->x.pOther;
 					ph7_hashmap_node *pArg;
 					int bFirst = 1;
