@@ -918,6 +918,12 @@ static int vm_builtin_Exception_toString(ph7_context *pCtx,int nArg,ph7_value **
 		SyBlobRelease(&sMsg);
 		SyBlobRelease(&sThis);
 	}
+	if( nChain > 0 ){
+		/* php keeps what it built in the private `string` slot, for an uncaught
+		 * handler to read back -- which var_export() and a (array) cast see. */
+		PH7_NativeSetAttrStr(pVm,apChain[0],EXC_STRING,(const char *)SyBlobData(&sOut),
+			(int)SyBlobLength(&sOut));
+	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 	SyBlobRelease(&sOut);
 	return PH7_OK;
