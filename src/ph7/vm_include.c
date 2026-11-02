@@ -273,7 +273,20 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 		{
 			const void *pResumeBefore = (const void *)pVm->pResumeFrame;
 			const void *pInlineBefore = (const void *)pVm->pInlineInstr;
+			VmFrame *pUnitFrame = pVm->pFrame;
+			ph7_foreach_step *pStepMark = pUnitFrame ? pUnitFrame->pForeachSteps : 0;
+			int bThrew;
 			rc = VmLocalExec(pVm,&aByteCode,&sResult,FALSE);
+			bThrew = rc != PH7_ABORT && VmLocalExecThrew(pVm,rc,pResumeBefore,pInlineBefore);
+			if( pVm->pFrame == pUnitFrame && !pVm->bFatalBailout
+			 && (rc == PH7_ABORT ? pVm->bHaltRequested : !bThrew) ){
+				/* a `return` (or exit) out of the unit's own loops ends them here,
+				 * a destructor that runs for one called from that line */
+				sxu32 nLine = pVm->nCurLine;
+				pVm->nCurLine = pVm->nExecEndLine;
+				VmReleaseFrameForeachStepsTo(pVm,pUnitFrame,pStepMark);
+				pVm->nCurLine = nLine;
+			}
 			if( pCtx ){
 				/* Set the execution result */
 				ph7_result_value(pCtx,&sResult);
@@ -284,7 +297,7 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 				 * php's fatal, a fatal error -- and the statement that loaded it must
 				 * not run on: php stops there. */
 				rcThrow = PH7_ABORT;
-			}else if( VmLocalExecThrew(pVm,rc,pResumeBefore,pInlineBefore) ){
+			}else if( bThrew ){
 				rcThrow = PH7_EXCEPTION;
 			}
 		}

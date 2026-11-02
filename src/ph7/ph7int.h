@@ -5486,6 +5486,8 @@ struct ph7_vm
 								* the two apart, so setting "long" does not forget the
 								* code point an error character still takes. */
 	sxi32 iExitStatus;         /* Script exit status */
+	sxu32 nExecEndLine;        /* the line the last VmByteCodeExec stood on when it returned:
+	                            * a unit's `return`/exit, for what is freed after it */
 	sxu8 bHaltRequested;       /* Set by exit/die (OP_HALT or the builtin) so the halt
 								* cascades out of nested execution units (include/require/
 								* eval chunks) instead of hard-exiting the process; the
@@ -8842,6 +8844,7 @@ PH7_PRIVATE sxi32 VmCoerceToUnion(ph7_vm *pVm, ph7_value *pValue, SySet *pAlts, 
 PH7_PRIVATE void VmMaterializeIntTyped(ph7_value *pVal, sxu32 nType);
 PH7_PRIVATE void VmDropResumeTarget(ph7_vm *pVm, VmFrame *pFrame);
 PH7_PRIVATE void VmReleaseFrameForeachSteps(ph7_vm *pVm, VmFrame *pFrame);
+PH7_PRIVATE void VmReleaseFrameForeachStepsTo(ph7_vm *pVm,VmFrame *pFrame,ph7_foreach_step *pKeep);
 PH7_PRIVATE void VmReleaseFrameSuspendedGenSteps(ph7_vm *pVm, VmFrame *pFrame);
 /* The in-place-catch resume record, moved as a whole. See its four fields in ph7_vm. */
 typedef struct VmResumeTarget {

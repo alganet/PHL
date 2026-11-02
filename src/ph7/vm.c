@@ -10735,10 +10735,21 @@ PH7_PRIVATE void VmForeachStepUnlink(ph7_foreach_info *pInfo,ph7_foreach_step *p
  */
 PH7_PRIVATE void VmReleaseFrameForeachSteps(ph7_vm *pVm, VmFrame *pFrame)
 {
+	VmReleaseFrameForeachStepsTo(&(*pVm),pFrame,0);
+}
+/*
+ * The same, for the walks a unit opened on a frame it SHARES: an included file's, an
+ * eval()'d chunk's or the main script's top level. php frees a loop's iterator where
+ * `return` (or exit) leaves the unit, so a walk over a temporary object destructs it
+ * there; the frame lives on, so only the steps above pKeep -- the head the frame had
+ * when the unit started -- are the unit's to end.
+ */
+PH7_PRIVATE void VmReleaseFrameForeachStepsTo(ph7_vm *pVm, VmFrame *pFrame, ph7_foreach_step *pKeep)
+{
 	if( pFrame == 0 ){
 		return;
 	}
-	while( pFrame->pForeachSteps ){
+	while( pFrame->pForeachSteps && pFrame->pForeachSteps != pKeep ){
 		ph7_foreach_step *pStep = pFrame->pForeachSteps;
 		/* Detach BEFORE releasing rather than letting the release do it. The release
 		 * runs teardown that can re-enter the VM (an instance losing its last retain
@@ -11512,6 +11523,13 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 		}
 		if( VmRunAutoFile(&(*pVm),"auto_prepend_file") ){
 			sxi32 rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
+			if( (rcMain != SXERR_ABORT || pVm->bHaltRequested) && !pVm->bFatalBailout ){
+				/* a top-level `return` or exit() inside a loop: php frees the loop's
+				 * iterator as it leaves the script, before the shutdown functions --
+				 * a destructor that runs for one is called from that line */
+				pVm->nCurLine = pVm->nExecEndLine;
+				VmReleaseFrameForeachSteps(&(*pVm),pVm->pFrame);
+			}
 			/* An exception nothing handled, a fatal or exit() ends the request
 			 * before php reaches the append file. */
 			if( rcMain != SXERR_ABORT && !pVm->bHaltRequested ){

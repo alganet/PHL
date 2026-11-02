@@ -540,6 +540,7 @@ PH7_PRIVATE sxi32 VmByteCodeExec(
 	rc = VmByteCodeExecBody(&(*pVm),aInstr,pStack,nTos,pResult,pLastRef,is_callback,nPc,
 		pEnforceRetFunc,bReturnPropagates,pAdoptSegment,ppBaseOwner,pnBaseCap,nStackOrig);
 	pVm->nVmExecDepth--;
+	pVm->nExecEndLine = pVm->nCurLine;
 	pVm->nCurLine = nSavedLine;
 	if( nSavedBrc != 0 && (nSavedBrc == PH7_ABORT || pVm->nBoundaryRc == 0) ){
 		pVm->nBoundaryRc = nSavedBrc;
