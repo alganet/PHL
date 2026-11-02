@@ -1857,6 +1857,8 @@ struct VmCoroVmState
 	int bHostDiscard;
 	int nErrSuppress;            /* '@' depth: a suspend inside `@f()` must not mute the resumer */
 	int nErrSilence;             /* '@' windows open (see ph7_vm.nErrSilence) */
+	sxi32 iErrMask;              /* php's fiber switch saves EG(error_reporting): each side */
+	int bErrReport;              /* keeps its own level, and a fiber starts at the caller's */
 	int nExceptDepth;
 	int nExcCtorDepth;
 	int nMuteThrow;              /* the muted / speculative / const-eval windows: all three are */

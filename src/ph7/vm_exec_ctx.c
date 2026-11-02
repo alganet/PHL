@@ -450,7 +450,7 @@ static void VmCoroLeaveFinal(VmCoro *pCoro)
 #define VM_CORO_STATE_FIELDS(_) \
 	_(aException) _(aFinallyAction) _(aSelf) \
 	_(nVmExecDepth) _(nRecursionDepth) _(nCurLine) _(nBoundaryRc) \
-	_(pCalleeName) _(pNativeFrameName) _(bHostDiscard) _(nErrSuppress) _(nErrSilence) \
+	_(pCalleeName) _(pNativeFrameName) _(bHostDiscard) _(nErrSuppress) _(nErrSilence) _(iErrMask) _(bErrReport) \
 	_(nExceptDepth) _(nExcCtorDepth) _(nMuteThrow) _(nSpeculative) \
 	_(nConstEvalDepth) _(nLazyInitLine) _(nLazyInitDepth) \
 	_(nObDepth) _(nObActive) _(pObFrame) _(pCoroCtx) _(pActiveCtx) \
