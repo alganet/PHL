@@ -1140,9 +1140,12 @@ PH7_PRIVATE int PH7_builtin_pcntl_async_signals(ph7_context *pCtx,int nArg,ph7_v
 /*
  * Read an array of signal numbers into a sigset_t. php screens each element
  * itself -- an int outside 1..NSIG-1 is a ValueError and a non-int is a
- * TypeError, both naming the ARRAY's parameter rather than the element.
+ * TypeError, both naming the ARRAY's parameter rather than the element -- and
+ * where the set is what the call waits on or changes (bNonEmpty), an empty one is
+ * a ValueError too: a wait on no signal never returns.
  */
-static int PcntlSigSet(ph7_context *pCtx,ph7_value *pArg,int iPos,const char *zParam,sigset_t *pSet)
+static int PcntlSigSet(ph7_context *pCtx,ph7_value *pArg,int iPos,const char *zParam,
+	int bNonEmpty,sigset_t *pSet)
 {
 	ph7_hashmap *pMap;
 	ph7_hashmap_node *pNode;
@@ -1152,6 +1155,11 @@ static int PcntlSigSet(ph7_context *pCtx,ph7_value *pArg,int iPos,const char *zP
 		return 1;
 	}
 	pMap = (ph7_hashmap *)pArg->x.pOther;
+	if( bNonEmpty && pMap->nEntry == 0 ){
+		PH7_VmThrowException(pCtx,"ValueError","%s(): Argument #%d ($%s) must not be empty",
+			ph7_function_name(pCtx),iPos,zParam);
+		return 0;
+	}
 	pMap->pCur = pMap->pFirst;
 	while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
 		ph7_value sVal;
@@ -1207,7 +1215,9 @@ PH7_PRIVATE int PH7_builtin_pcntl_sigprocmask(ph7_context *pCtx,int nArg,ph7_val
 			"%s(): Argument #1 ($mode) must be one of SIG_BLOCK, SIG_UNBLOCK, or SIG_SETMASK",
 			ph7_function_name(pCtx));
 	}
-	if( !PcntlSigSet(pCtx,apArg[1],2,"signals",&sSet) ){
+	/* SIG_SETMASK to an empty set clears the mask; blocking or unblocking nothing
+	 * is refused */
+	if( !PcntlSigSet(pCtx,apArg[1],2,"signals",iMode != SIG_SETMASK,&sSet) ){
 		return PH7_OK;
 	}
 	sigemptyset(&sOld);
@@ -1235,7 +1245,7 @@ static int PcntlSigWait(ph7_context *pCtx,int nArg,ph7_value **apArg,int bTimed)
 	sigset_t sSet;
 	siginfo_t sInfo;
 	int iSig;
-	if( !PcntlSigSet(pCtx,apArg[0],1,"signals",&sSet) ){
+	if( !PcntlSigSet(pCtx,apArg[0],1,"signals",TRUE,&sSet) ){
 		return PH7_OK;
 	}
 	SyZero(&sInfo,sizeof(sInfo));
