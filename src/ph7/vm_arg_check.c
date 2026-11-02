@@ -3758,6 +3758,84 @@ PH7_PRIVATE int PH7_VmQueryConstant(ph7_vm *pVm,const char *zName,sxu32 nName,ph
 	return 1;
 }
 /*
+ * php builds a #[\Deprecated] / #[\NoDiscard] attribute's OBJECT before it reads
+ * the message (zend_get_attribute_object calls the internal constructor), so the
+ * constructor's own refusals stand in for the diagnostic: a named argument it has
+ * no parameter for or that overwrites a positional one, then too many arguments.
+ * Raised and parked; answers FALSE then.
+ */
+static int VmAttrCtorArgsScreen(ph7_vm *pVm,ph7_attribute *pAttr,const char *zClass,
+	const char *const *azParam,sxu32 nParam)
+{
+	ph7_attr_arg *aArg = (ph7_attr_arg *)SySetBasePtr(&pAttr->aArgs);
+	sxu32 i,k,nPos = 0,nGiven = 0,mFilled = 0;
+	SyBlob sMsg;
+	for( i = 0 ; i < SySetUsed(&pAttr->aArgs) ; ++i ){
+		SyString *pName = &aArg[i].sName;
+		nGiven++;
+		if( SyStringLength(pName) == 0 ){
+			mFilled |= 1u << (nPos < 31 ? nPos : 31);
+			nPos++;
+			continue;
+		}
+		for( k = 0 ; k < nParam ; ++k ){
+			if( SyStringLength(pName) == SyStrlen(azParam[k])
+			 && SyMemcmp(SyStringData(pName),azParam[k],SyStringLength(pName)) == 0 ){
+				break;
+			}
+		}
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		if( k >= nParam ){
+			SyBlobFormat(&sMsg,"Unknown named parameter $%z",pName);
+		}else if( mFilled & (1u << k) ){
+			SyBlobFormat(&sMsg,"Named parameter $%z overwrites previous argument",pName);
+		}else{
+			SyBlobRelease(&sMsg);
+			mFilled |= 1u << k;
+			continue;
+		}
+		VmBoundaryPark(pVm,VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg));
+		return FALSE;
+	}
+	if( nPos > nParam ){
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobFormat(&sMsg,"%s::__construct() expects at most %u argument%s, %u given",
+			zClass,nParam,nParam == 1 ? "" : "s",nGiven);
+		VmBoundaryPark(pVm,VmThrowBuiltinError(pVm,"ArgumentCountError",
+			sizeof("ArgumentCountError")-1,&sMsg));
+		return FALSE;
+	}
+	return TRUE;
+}
+/*
+ * ...and the value a `?string $zParam` parameter (#iArg) takes: a string as it
+ * is, null as no clause, a scalar or a Stringable object converted, anything else
+ * (an array, an enum case, another object) refused with the constructor's
+ * TypeError, parked. Answers FALSE on the refusal.
+ */
+static int VmAttrCtorStringArg(ph7_vm *pVm,ph7_value *pVal,const char *zClass,
+	int iArg,const char *zParam)
+{
+	SyBlob sMsg;
+	if( (pVal->iFlags & MEMOBJ_HASHMAP)
+	 || ((pVal->iFlags & MEMOBJ_OBJ) && PH7_MemObjIsNotStringable(pVal)) ){
+		char zGiven[64];
+		SyBlobInit(&sMsg,&pVm->sAllocator);
+		SyBlobFormat(&sMsg,"%s::__construct(): Argument #%d ($%s) must be of type ?string, %s given",
+			zClass,iArg,zParam,VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		VmBoundaryPark(pVm,VmThrowBuiltinError(pVm,"TypeError",sizeof("TypeError")-1,&sMsg));
+		return FALSE;
+	}
+	if( (pVal->iFlags & MEMOBJ_STRING) == 0 ){
+		if( pVal->iFlags & MEMOBJ_OBJ ){
+			PH7_MemObjToStringUV(pVal);
+		}else{
+			PH7_MemObjToString(pVal);
+		}
+	}
+	return TRUE;
+}
+/*
  * Scan a declared-attribute set for #[\Deprecated]; when found, evaluate its
  * message:/since: arguments (positional #0 = message, #1 = since) into the
  * caller's values and return TRUE. The base subject text ("Function f()",
@@ -3779,6 +3857,12 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 		if( SyStringLength(&pAttr->sName) != sizeof("Deprecated")-1
 		 || SyStrnicmp(SyStringData(&pAttr->sName),"Deprecated",sizeof("Deprecated")-1) != 0 ){
 			continue;
+		}
+		{
+			static const char *const azDepParam[] = { "message", "since" };
+			if( !VmAttrCtorArgsScreen(pVm,pAttr,"Deprecated",azDepParam,2) ){
+				return -1;
+			}
 		}
 		aArg = (ph7_attr_arg *)SySetBasePtr(&pAttr->aArgs);
 		/* A deprecated constant one of the arguments names warns too: a CLASS
@@ -3804,16 +3888,10 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 			}
 			if( isMsg && !*pbMsg && SySetUsed(&pArg->aByteCode) > 0 ){
 				if( VmLocalExec(pVm,&pArg->aByteCode,pMsg,FALSE) == SXRET_OK ){
-					if( (pMsg->iFlags & MEMOBJ_STRING) == 0 ){
-						PH7_MemObjToString(pMsg);
-					}
 					*pbMsg = 1;
 				}
 			}else if( isSince && !*pbSince && SySetUsed(&pArg->aByteCode) > 0 ){
 				if( VmLocalExec(pVm,&pArg->aByteCode,pSince,FALSE) == SXRET_OK ){
-					if( (pSince->iFlags & MEMOBJ_STRING) == 0 ){
-						PH7_MemObjToString(pSince);
-					}
 					*pbSince = 1;
 				}
 			}
@@ -3834,6 +3912,11 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 		pVm->nCurLine = nSaveLine;
 		pVm->nDeprecArgLine = nSaveArgLine;
 		pVm->nDeprecAccessLine = nSaveAccessLine;
+		/* the constructor takes $message first, then $since */
+		if( (*pbMsg && !VmAttrCtorStringArg(pVm,pMsg,"Deprecated",1,"message"))
+		 || (*pbSince && !VmAttrCtorStringArg(pVm,pSince,"Deprecated",2,"since")) ){
+			return -1;
+		}
 		return 1;
 	}
 	return 0;
@@ -4160,6 +4243,14 @@ for( n = 0 ; !bMsg && n < SySetUsed(&pFunc->aAttrs) ; ++n ){
 				sizeof("NoDiscard")-1) != 0 ){
 			continue;
 		}
+		{
+			static const char *const azNdParam[] = { "message" };
+			if( !VmAttrCtorArgsScreen(pVm,&aAttr[n],"NoDiscard",azNdParam,1) ){
+				PH7_MemObjRelease(&sMsg);
+				SyBlobRelease(&sOut);
+				return;
+			}
+		}
 		aArg = (ph7_attr_arg *)SySetBasePtr(&aAttr[n].aArgs);
 		for( i = 0 ; i < SySetUsed(&aAttr[n].aArgs) ; ++i ){
 			ph7_attr_arg *pArg = &aArg[i];
@@ -4188,8 +4279,10 @@ for( n = 0 ; !bMsg && n < SySetUsed(&pFunc->aAttrs) ; ++n ){
 			}else{
 				continue;
 			}
-			if( (sMsg.iFlags & MEMOBJ_STRING) == 0 ){
-				PH7_MemObjToString(&sMsg);
+			if( !VmAttrCtorStringArg(pVm,&sMsg,"NoDiscard",1,"message") ){
+				PH7_MemObjRelease(&sMsg);
+				SyBlobRelease(&sOut);
+				return;
 			}
 			bMsg = 1;
 			break;
