@@ -2134,6 +2134,20 @@ static void HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter)
  * Return
  *   A new array consisting of the extracted elements.
  */
+static void SpliceRenumber(ph7_hashmap *pSrc)
+{
+	ph7_hashmap_node *pEntry = pSrc->pFirst;
+	sxu32 n = pSrc->nEntry;
+	pSrc->iNextIdx = 0;
+	while( n > 0 ){
+		if( pEntry->iType == HASHMAP_INT_NODE ){
+			HashmapRehashIntNode(pEntry);
+		}
+		pEntry = pEntry->pPrev; /* Reverse link */
+		n--;
+	}
+	pSrc->pCur = pSrc->pFirst;
+}
 PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	char zGiven[64];
@@ -2234,6 +2248,10 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Insert replacement elements at the correct position */
 	if( pRep ){
 		ph7_value sSafeVal;
+		/* php builds a NEW table, so the elements never meet the input's own next
+		 * index: renumber first, or an input holding PHP_INT_MAX would refuse the
+		 * appends below as a full index */
+		SpliceRenumber(pSrc);
 		while( (pRnode = PH7_HashmapGetNextEntry(pRep)) != 0 ){
 			pRvalue = HashmapExtractNodeValue(pRnode);
 			if( pRvalue ){
@@ -2254,19 +2272,7 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * (string keys preserved) — same pass as array_shift. Pre-fix the spliced
 	 * array kept its old keys, so inserts landed with out-of-sequence keys
 	 * and removals left gaps. */
-	{
-		ph7_hashmap_node *pEntry = pSrc->pFirst;
-		sxu32 n = pSrc->nEntry;
-		pSrc->iNextIdx = 0;
-		while( n > 0 ){
-			if( pEntry->iType == HASHMAP_INT_NODE ){
-				HashmapRehashIntNode(pEntry);
-			}
-			pEntry = pEntry->pPrev; /* Reverse link */
-			n--;
-		}
-		pSrc->pCur = pSrc->pFirst;
-	}
+	SpliceRenumber(pSrc);
 	/* Return the freshly created array */
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
