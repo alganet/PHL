@@ -575,7 +575,8 @@ static sxi32 MergeRecValue(ph7_context *pCtx,ph7_value *pDestVal,ph7_value *pSrc
 			pWalked ? &sFrame : pParent);
 	}else{
 		rc = PH7_HashmapInsert(pDestMap,0 /* automatic index */,&sSrc);
-		if( rc != SXRET_OK ){
+		if( rc != SXRET_OK && rc != PH7_EXCEPTION && rc != PH7_ABORT ){
+			/* (a full index is php's own Error, already thrown: it comes back as is) */
 			rc = PH7_ContextMemoryError(pCtx);
 		}
 	}
