@@ -6293,6 +6293,11 @@ PH7_PRIVATE void PH7_ExprSubtreeSpan(ph7_expr_node *pNode,SyToken **ppMin,SyToke
 		 * closer's node was consumed building the postfix op); token contiguity
 		 * puts the closer exactly at the extent, so widen one token past it. */
 		pMax++;
+		if( (pMax[-1].nType & PH7_TK_COMMA) && (pMax->nType & PH7_TK_RPAREN) ){
+			/* ...a trailing comma (`f(1, )`) stands between the last argument
+			 * and the closer: the extent stopped at the comma */
+			pMax++;
+		}
 	}
 	if( pMin && (*ppMin == 0 || pMin < *ppMin) ){
 		*ppMin = pMin;
