@@ -9497,9 +9497,12 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 					}
 				}
 			}else{
+				/* An anonymous class is named by its DISPLAY name, as php does. */
+				SyString sMsgName;
+				GenStateClassMsgName(pName,&sMsgName);
 				if( pBase->iFlags & PH7_CLASS_ENUM ){
 					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
-						"Class %z cannot extend enum %z",pName,&pBase->sDisp);
+						"Class %z cannot extend enum %z",&sMsgName,&pBase->sDisp);
 					if( rc == SXERR_ABORT ){
 						SyBlobRelease(&sResolved);
 						return SXERR_ABORT;
@@ -9508,7 +9511,7 @@ static sxi32 GenStateCompileClassBody(ph7_gen_state *pGen,sxi32 iFlags,
 				}else if( pBase->iFlags & PH7_CLASS_FINAL ){
 					rc = PH7_GenCompileError(pGen,E_ERROR,nLine,
 						/* php's wording, unquoted: "Class B cannot extend final class A". */
-						"Class %z cannot extend final class %z",pName,&pBase->sDisp);
+						"Class %z cannot extend final class %z",&sMsgName,&pBase->sDisp);
 					if( rc == SXERR_ABORT ){
 						SyBlobRelease(&sResolved);
 						return SXERR_ABORT;
