@@ -24,6 +24,8 @@ foreach ([
     'plain'    => 'O:4:"UdrP":2:{s:1:"a";i:9;s:1:"z";i:7;}',
     'readonly' => 'O:4:"UdrR":2:{s:1:"a";i:9;s:1:"z";i:7;}',
     'abandons' => 'a:2:{i:0;O:4:"UdrP":1:{s:1:"z";i:7;}i:1;s:2:"no";}',
+    /* a mangled key is named as php's deprecation names it: without the mangling */
+    'mangled'  => "O:4:\"UdrP\":1:{s:4:\"\0*\0x\";N;}",
 ] as $udrLabel => $udrPayload) {
     try { $udrOut = str_replace("\n", '', var_export(unserialize($udrPayload), true)); }
     catch (Throwable $e) { $udrOut = get_class($e) . ': ' . $e->getMessage(); }
@@ -34,5 +36,6 @@ foreach ([
 plain: Error: Cannot create dynamic property UdrP::$z
 readonly: Error: Cannot create dynamic property UdrR::$z
 abandons: Error: Cannot create dynamic property UdrP::$z
+mangled: Error: Cannot create dynamic property UdrP::$x
 --CLEAN--
 <?php

@@ -1499,8 +1499,12 @@ static VmClassAttr * VmUnserializeTargetAttr(unserialize_data *ud,ph7_class_inst
 		return pVmAttr;
 	}
 	if( (pClass->iFlags & PH7_CLASS_READONLY) != 0 || !VmClassAllowsDynamicProps(pVm,pClass) ){
+		/* php's own sentence for it (a deprecation there) names the property
+		 * without its visibility mangling: `Test::$x`, not `Test::$\0*\0x` */
+		const char *zShow; int nShow;
+		VmUnstripKey(zKey,nKey,&zShow,&nShow);
 		PH7_VmThrowException(ud->pCtx,"Error",
-			"Cannot create dynamic property %z::$%.*s",&pClass->sDisp,nKey,zKey);
+			"Cannot create dynamic property %z::$%.*s",&pClass->sDisp,nShow,zShow);
 		ud->exc = 1;
 		return 0;
 	}
