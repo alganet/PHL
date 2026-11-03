@@ -1315,6 +1315,26 @@ static int VfsPathArgUsable(ph7_value *pVal)
 	}
 	return ph7_value_is_object(pVal) && !PH7_MemObjIsNotStringable(pVal);
 }
+/*
+ * php's php_stat() refuses a path with a NUL byte before it asks anything: the stat
+ * family answers FALSE, with "Filename contains null byte" from every member but the
+ * EXISTS checks (file_exists, is_dir, is_file, is_link, is_readable, is_writable,
+ * is_executable), which say nothing. Here the C string ended at the NUL, so
+ * `filesize("/tmp\0x")` answered for /tmp. Answers 1 when it refused.
+ */
+static int VfsStatNulRefused(ph7_context *pCtx,ph7_value *pArg,int bExists)
+{
+	int nPath;
+	const char *zPath = ph7_value_to_string(pArg,&nPath);
+	if( nPath < 1 || memchr(zPath,0,(size_t)nPath) == 0 ){
+		return 0;
+	}
+	if( !bExists ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Filename contains null byte");
+	}
+	ph7_result_bool(pCtx,0);
+	return 1;
+}
 
 /*
  * bool chdir(string $directory)
@@ -1542,6 +1562,9 @@ static int PH7_vfs_is_dir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -2956,6 +2979,9 @@ static int PH7_vfs_file_exists(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_EXISTS) ){
@@ -3000,6 +3026,9 @@ static int PH7_vfs_file_size(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3056,6 +3085,9 @@ static int PH7_vfs_file_atime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_ATIME) ){
@@ -3108,6 +3140,9 @@ static int PH7_vfs_file_mtime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3164,6 +3199,9 @@ static int PH7_vfs_file_ctime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_CTIME) ){
@@ -3218,6 +3256,9 @@ static int PH7_vfs_is_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_IS_FILE) ){
@@ -3262,6 +3303,9 @@ static int PH7_vfs_is_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3310,6 +3354,9 @@ static int PH7_vfs_is_readable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_IS_R) ){
@@ -3354,6 +3401,9 @@ static int PH7_vfs_is_writable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3402,6 +3452,9 @@ static int PH7_vfs_is_executable(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],1) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_IS_X) ){
@@ -3446,6 +3499,9 @@ static int PH7_vfs_filetype(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return 'unknown' */
 		ph7_result_string(pCtx,"unknown",sizeof("unknown")-1);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3515,6 +3571,9 @@ static int PH7_vfs_stat(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg < 1 || !VfsPathArgUsable(apArg[0]) ){
 		/* Missing/Invalid argument,return FALSE */
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
@@ -3602,6 +3661,9 @@ static int PH7_vfs_lstat(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
+		return PH7_OK;
+	}
 	/* php asks the wrapper that owns the path before anything else
 	 * (php_stream_url_stat_path); the VFS answers only what none owns. */
 	if( VfsUserStat(pCtx,ph7_value_to_string(apArg[0],0),PH7_STAT_ASK_LSTAT) ){
@@ -3671,6 +3733,9 @@ static int VfsStatField(ph7_context *pCtx,int nArg,ph7_value **apArg,const char 
 	int rc;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( VfsStatNulRefused(pCtx,apArg[0],0) ){
 		return PH7_OK;
 	}
 	/* php asks the wrapper that owns the path before anything else
