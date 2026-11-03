@@ -2562,16 +2562,14 @@ PH7_PRIVATE int PH7_builtin_implode(ph7_context *pCtx,int nArg,ph7_value **apArg
 	 * The messages name the INVOKED function: php reports `join(): ...` for
 	 * join(), where this builtin used to hardcode `implode(): ...`.
 	 *
-	 * One divergence, twin-paired in
-	 * 002-integration/function/implode_separator_type{,_zend}.phpt. php 8.5 words
-	 * the three cases below through a SPECIALIZED handler that only a DIRECT,
-	 * compile-time-resolved `implode(...)` call reaches; join(),
-	 * `$f='implode'; $f(...)` and call_user_func('implode', ...) fall back to a
-	 * generic path that answers differently (`array|string` for the first, a #2
-	 * error for the second, and "ab" for the third). It is a call-FORM
-	 * specialization, not a semantic rule -- it does not change with opcache off
-	 * -- so PHL gives every call form the one contract php's direct calls use,
-	 * which is the form real code writes and the form the corpus pins.
+	 * That narrowed wording is php 8.5's SPECIALIZED handler, which only a
+	 * DIRECT, compile-time-resolved `implode(...)` call reaches. join() (an alias
+	 * gets no such handler) and a dynamic call (`$f(...)`, a callback) take php's
+	 * GENERIC path, which screens in parameter order first: #1 against the whole
+	 * `array|string`, #2 against `?array`, and `($pieces, null)` is the one-array
+	 * form ("ab", not a throw). PHL follows that split; the one form it cannot
+	 * tell apart is a literal call_user_func('implode', ...) or an unpacked
+	 * `implode(...$a)` -- generic in php, the direct wording here.
 	 */
 	const char *zName = ph7_function_name(pCtx);
 	int i = 1;
@@ -2587,6 +2585,25 @@ PH7_PRIVATE int PH7_builtin_implode(ph7_context *pCtx,int nArg,ph7_value **apArg
 	imp_data.nRecCount = 0;
 	imp_data.rc = SXRET_OK;
 	imp_data.rcThrow = SXRET_OK;
+	if( (pCtx->iFlags & PH7_CTX_CALL_DYNAMIC) || SyStrnicmp(zName,"join",sizeof("join")) == 0 ){
+		/* php's generic path: the parameters in order, then the arity rules below. */
+		char zBuf[64];
+		if( !ph7_value_is_array(apArg[0]) && (apArg[0]->iFlags & MEMOBJ_NULL) == 0
+		 && !PH7_ArgSatisfiesString(apArg[0]) ){
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"%s(): Argument #1 ($separator) must be of type array|string, %s given",
+				zName,VmValueGivenName(apArg[0],zBuf,sizeof(zBuf)));
+		}
+		if( nArg > 1 && !ph7_value_is_array(apArg[1]) && !ph7_value_is_null(apArg[1]) ){
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"%s(): Argument #2 ($array) must be of type ?array, %s given",
+				zName,VmValueGivenName(apArg[1],zBuf,sizeof(zBuf)));
+		}
+		if( nArg > 1 && ph7_value_is_array(apArg[0]) && ph7_value_is_null(apArg[1]) ){
+			/* `join($pieces, null)` is the one-array form */
+			nArg = 1;
+		}
+	}
 	if( !ph7_value_is_array(apArg[0]) ){
 		if( apArg[0]->iFlags & MEMOBJ_NULL ){
 			/* php only DEPRECATES null for the union parameter and coerces it to
