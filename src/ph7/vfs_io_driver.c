@@ -2751,6 +2751,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	int nEnv = 0;
 	proc_private *pProc;
 	pid_t pid;
+	int aExecErr[2];
 	int i, rc;
 	if( nArg < 3 || !ph7_value_is_array(apArg[1]) ){
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"proc_open() expects a command and a descriptor spec");
@@ -2761,19 +2762,43 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( ph7_value_is_array(apArg[0]) ){
 		ph7_hashmap *pCmdMap = (ph7_hashmap *)apArg[0]->x.pOther;
 		int nCount = (int)ph7_array_count(apArg[0]);
+		/* php's screen of an argv array, element by element and in this order: the
+		 * user-visible cast (an object with no __toString() throws, an array warns),
+		 * then a NUL byte, and -- right after the FIRST element, before the next is
+		 * even cast -- an empty program name. An empty array is refused first. */
+		if( nCount < 1 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"proc_open(): Argument #1 ($command) must not be empty");
+		}
 		azArgv = (char **)SyMemBackendAlloc(&pVm->sAllocator,sizeof(char *)*(nCount+1));
 		if( azArgv == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
 		pNode = pCmdMap->pFirst;
 		for( i = 0 ; i < nCount && pNode ; ++i ){
-			ph7_value *pv = (ph7_value *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(ph7_value));
+			ph7_value sArg;
 			int nLen; const char *zs;
-			PH7_MemObjInit(pVm,pv);
-			PH7_HashmapExtractNodeValue(pNode,pv,FALSE);
-			zs = ph7_value_to_string(pv,&nLen);
+			sxi32 rcRefuse = SXRET_OK;
+			PH7_MemObjInit(pVm,&sArg);
+			PH7_HashmapExtractNodeValue(pNode,&sArg,TRUE);
+			rcRefuse = PH7_MemObjToStringUV(&sArg);
+			zs = ph7_value_to_string(&sArg,&nLen);
+			if( rcRefuse == SXRET_OK && nLen > 0 && memchr(zs,0,(size_t)nLen) != 0 ){
+				rcRefuse = PH7_VmThrowException(pCtx,"ValueError",
+					"Command array element %d contains a null byte",i + 1);
+			}else if( rcRefuse == SXRET_OK && i == 0 && nLen < 1 ){
+				rcRefuse = PH7_VmThrowException(pCtx,"ValueError",
+					"First element must contain a non-empty program name");
+			}
+			if( rcRefuse != SXRET_OK ){
+				PH7_MemObjRelease(&sArg);
+				while( nArgv > 0 ){
+					SyMemBackendFree(&pVm->sAllocator,azArgv[--nArgv]);
+				}
+				SyMemBackendFree(&pVm->sAllocator,azArgv);
+				return rcRefuse;
+			}
 			azArgv[nArgv] = (char *)SyMemBackendDup(&pVm->sAllocator,zs,(sxu32)nLen+1);
 			if( azArgv[nArgv] ){ azArgv[nArgv][nLen] = 0; nArgv++; }
-			PH7_MemObjRelease(pv);
-			SyMemBackendFree(&pVm->sAllocator,pv);
+			PH7_MemObjRelease(&sArg);
 			pNode = pNode->pPrev; /* hashmap insertion-order walk */
 		}
 		azArgv[nArgv] = 0;
@@ -2922,6 +2947,14 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		pNode = pNode->pPrev;
 	}
 	/* --- Fork the child --- */
+	/* An argv array is exec'd directly, and php (posix_spawn) learns when that
+	 * fails: the child writes its errno down a close-on-exec pipe, which a
+	 * successful exec closes unread. */
+	aExecErr[0] = aExecErr[1] = -1;
+	if( azArgv && pipe(aExecErr) == 0 ){
+		fcntl(aExecErr[0],F_SETFD,FD_CLOEXEC);
+		fcntl(aExecErr[1],F_SETFD,FD_CLOEXEC);
+	}
 	pid = fork();
 	if( pid < 0 ){
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"fork() failed");
@@ -2930,6 +2963,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	}
 	if( pid == 0 ){
 		/* Child: wire up descriptors then exec */
+		if( aExecErr[0] >= 0 ){ close(aExecErr[0]); }
 		for( i = 0 ; i < nDesc ; ++i ){
 			struct proc_desc *pD = &aDesc[i];
 			if( pD->kind == 0 ){
@@ -2945,7 +2979,11 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		for( i = 0 ; i < nDesc ; ++i ){
 			if( aDesc[i].kind == 2 ){ dup2(aDesc[i].redirect_to,aDesc[i].child_fd); }
 		}
-		if( zCwd ){ if( chdir(zCwd) != 0 ){ _exit(127); } }
+		if( zCwd && chdir(zCwd) != 0 ){
+			int iErr = errno;
+			if( aExecErr[1] >= 0 && write(aExecErr[1],&iErr,sizeof(iErr)) < 0 ){ /* nothing to do */ }
+			_exit(127);
+		}
 		if( azEnv ){
 			if( azArgv ){ execve(azArgv[0],azArgv,azEnv); }
 			else{ char *av[4]; av[0]=(char*)"sh"; av[1]=(char*)"-c"; av[2]=(char*)zCmd; av[3]=0; execve("/bin/sh",av,azEnv); }
@@ -2953,7 +2991,44 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			if( azArgv ){ execvp(azArgv[0],azArgv); }
 			else{ execl("/bin/sh","sh","-c",zCmd,(char *)0); }
 		}
-		_exit(127); /* exec failed */
+		{
+			/* exec failed: tell the parent why */
+			int iErr = errno;
+			if( aExecErr[1] >= 0 && write(aExecErr[1],&iErr,sizeof(iErr)) < 0 ){ /* nothing to do */ }
+		}
+		_exit(127);
+	}
+	if( aExecErr[1] >= 0 ){
+		int iErr = 0;
+		ssize_t nGot;
+		close(aExecErr[1]);
+		do{
+			nGot = read(aExecErr[0],&iErr,sizeof(iErr));
+		}while( nGot < 0 && errno == EINTR );
+		close(aExecErr[0]);
+		if( nGot == (ssize_t)sizeof(iErr) ){
+			/* The program never ran: php's warning and false, with $pipes left
+			 * as it was. Reap the child and give back everything opened for it. */
+			int iStatus;
+			while( waitpid(pid,&iStatus,0) < 0 && errno == EINTR ){}
+			for( i = 0 ; i < nDesc ; ++i ){
+				if( aDesc[i].kind == 0 ){
+					close(aDesc[i].child_end);
+					close(aDesc[i].parent_end);
+				}else if( aDesc[i].kind == 1 && aDesc[i].file_fd >= 0 ){
+					close(aDesc[i].file_fd);
+				}
+			}
+			for( i = 0 ; i < nArgv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azArgv[i]); }
+			SyMemBackendFree(&pVm->sAllocator,azArgv);
+			if( azEnv ){
+				for( i = 0 ; i < nEnv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azEnv[i]); }
+				SyMemBackendFree(&pVm->sAllocator,azEnv);
+			}
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"posix_spawn() failed: %s",strerror(iErr));
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
 	}
 	/* Parent: close the child ends, wrap the parent ends into $pipes -- which
 	 * php empties first, so a destructor its old value runs reads null */
