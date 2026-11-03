@@ -3301,6 +3301,14 @@ static int VmIniValDollar(VmIniVal *p,SyBlob *pOut)
 		}
 		return 0;
 	}
+	if( z - zName == 1 && z < p->zEnd && z[0] == ':' ){
+		/* php's ST_VARNAME rule reads ONE name byte and, seeing `:-` right
+		 * behind it, jumps to the fallback rule without returning the name:
+		 * a one-byte name before `:-` is its "unexpected TC_FALLBACK". */
+		p->zErr = p->zCur = z;
+		p->zTok = "TC_FALLBACK, expecting TC_VARNAME";
+		return 0;
+	}
 	SyStringInitFromBuf(&sName,zName,(int)(z - zName));
 	SyStringFullTrim(&sName);
 	if( z < p->zEnd && z[0] == '}' ){
@@ -3656,7 +3664,8 @@ static int VmIniValUnary(VmIniVal *p,VmIniRes *pRes,int nDepth)
 		if( !VmIniValExpr(p,pRes,nDepth+1) ){
 			return 0;
 		}
-		if( p->zCur >= p->zEnd ){
+		if( p->zCur >= p->zEnd || p->zCur[0] == '=' ){
+			/* (an `=` ends the value: php's END_OF_LINE) */
 			p->zErr = p->zCur;
 			p->zTok = "END_OF_LINE, expecting '^' or '|' or '&' or ')'";
 			return 0;
@@ -3789,7 +3798,7 @@ static int VmIniInterpretValue(ph7_context *pCtx,const SyString *pRaw,int iMode,
 			if( z < p->zEnd ){
 				p->zCur = z;
 				p->zErr = z;
-				p->zTok = VmIniValTokName(p);
+				p->zTok = z[0] == '=' ? "'='" : VmIniValTokName(p);
 				return 0;
 			}
 			if( iMode == PH7_INI_SCANNER_TYPED ){
@@ -3807,13 +3816,25 @@ static int VmIniInterpretValue(ph7_context *pCtx,const SyString *pRaw,int iMode,
 	}
 	VmIniResInit(&sRes,pCtx);
 	if( !VmIniValExpr(p,&sRes,0) ){
+		/* An `=` in a value is php's END_OF_LINE (its scanner ends the value
+		 * there and rescans the `=` as a statement token). A value that is
+		 * EMPTY up to it is complete, so the parser trips on that `=` next. */
+		const char *z = pRaw->zString;
+		while( z < p->zErr && (z[0] == ' ' || z[0] == '\t') ){
+			z++;
+		}
+		if( p->zErr == z && p->zErr < p->zEnd && p->zErr[0] == '=' ){
+			p->zTok = "'='";
+		}
 		VmIniResRelease(&sRes);
 		return 0;
 	}
 	if( p->zCur < p->zEnd ){
-		/* A byte no production can take: `2)`, `hello!`, `something (note)` */
+		/* A byte no production can take: `2)`, `hello!`, `something (note)`.
+		 * An `=` after a complete value ends it, and is then the statement
+		 * token php's parser did not expect. */
 		p->zErr = p->zCur;
-		p->zTok = VmIniValTokName(p);
+		p->zTok = p->zCur[0] == '=' ? "'='" : VmIniValTokName(p);
 		VmIniResRelease(&sRes);
 		return 0;
 	}
