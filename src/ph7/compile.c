@@ -2220,6 +2220,45 @@ static int GenStateCollectStoreNames(ph7_expr_node *pTarget,ph7_expr_node **apOu
 	return nOut;
 }
 /*
+ * TRUE when a piece of an assignment target that can RUN is not among the names
+ * GenStateCollectStoreNames parked: a subscripted call base (`f()[0]`, written through as
+ * its own temporary), or a static property's computed name (`C::${f()}`, compiled into
+ * its access). A target compiled twice -- `??=`'s read and its write -- would run it twice.
+ */
+static int GenStateStoreChainUnparked(ph7_expr_node *pTarget,ph7_expr_node **apName,int nName)
+{
+	ph7_expr_node *p = pTarget;
+	int n;
+	while( p && p->pOp && (p->pOp->iOp == EXPR_OP_SUBSCRIPT
+	    || p->pOp->iOp == EXPR_OP_ARROW || p->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
+	    || p->pOp->iOp == EXPR_OP_DC) ){
+		if( p->pOp->iOp == EXPR_OP_DC ){
+			SyToken *pTok;
+			for( pTok = p->pRight ? p->pRight->pStart : 0 ; pTok && pTok < p->pRight->pEnd ; ++pTok ){
+				if( pTok->nType & (PH7_TK_OCB|PH7_TK_LPAREN) ){
+					return 1;
+				}
+			}
+		}else{
+			ph7_expr_node *pName = GenStateAccessNameNode(p);
+			if( pName && GenStateArgRunsCode(pName) ){
+				for( n = 0 ; n < nName && apName[n] != pName ; ++n );
+				if( n >= nName ){
+					return 1;
+				}
+			}
+		}
+		p = p->pLeft;
+	}
+	if( p && GenStateArgRunsCode(p) ){
+		for( n = 0 ; n < nName && apName[n] != p ; ++n );
+		if( n >= nName ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
  * Where the parked name at index iSlot sits, counted down from the top of the stack, at the
  * moment the access that owns it is emitted.
  *
@@ -2230,6 +2269,39 @@ static int GenStateCollectStoreNames(ph7_expr_node *pTarget,ph7_expr_node **apOu
  * the deepest.
  */
 #define GEN_STORE_KEY_DEPTH(nParked,iSlot)  ((sxi32)((nParked) + 1 - (iSlot)))
+static sxi32 GenStateEmitExprCode(ph7_gen_state *pGen,ph7_expr_node *pNode,sxi32 iFlags);
+static sxi32 GenStatePropNameFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_expr_node *pName);
+static int GenStateIsPropNameExpr(ph7_gen_state *pGen,ph7_expr_node *pName);
+/*
+ * Compile the names GenStateCollectStoreNames picked, in its order, each leaving its value
+ * on the stack: the run an assignment's access chain reads back with OP_PICK.
+ */
+static sxi32 GenStateParkStoreNames(ph7_gen_state *pGen,ph7_expr_node **apParked,int nParked,sxi32 iFlags)
+{
+	int nAt;
+	sxi32 rc = SXRET_OK;
+	for( nAt = 0 ; nAt < nParked ; ++nAt ){
+		sxu32 nParkNsBase = SySetUsed(&pGen->aNullsafeJmp);
+		/* The same flags the access arm would have compiled this name under:
+		 * the access's own contexts masked off, and the reference-source
+		 * marker with them -- the target emission strips that before it
+		 * reaches a name too, since a name is never the source of a bind. */
+		sxu32 nParkFirst = PH7_VmInstrLength(pGen->pVm);
+		rc = GenStateEmitExprCode(&(*pGen),apParked[nAt],
+			(iFlags & GEN_ACCESS_NAME_MASK & ~EXPR_FLAG_MEMBER_REFSRC)
+				|EXPR_FLAG_RDONLY_LOAD);
+		if( rc == SXRET_OK && GenStateIsPropNameExpr(pGen,apParked[nAt]) ){
+			rc = GenStatePropNameFold(&(*pGen),nParkFirst,apParked[nAt]);   /* (`$o->{[]} = v`) */
+		}
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+		/* Each name is its own nullsafe scope, exactly as it is where the
+		 * subscript arm compiles it. */
+		GenStatePatchNullsafeJumps(pGen, nParkNsBase);
+	}
+	return rc;
+}
 /*
  * Generate bytecode for a given expression tree.
  * If something goes wrong while generating bytecode
@@ -2701,6 +2773,8 @@ static sxi32 GenStateEmitExprCode(
 	 * compiles a call of its own */
 	int bDcIsCallee = pGen->pCalleeDc != 0 && pGen->pCalleeDc == pNode;
 	int nParked = 0;                          /* assignment target names parked on the stack */
+	int nPreParked = 0;                       /* ...by a `??=` before its read (it drops them) */
+	int iOuterLift = 0;
 	int nOuterParked = 0;                     /* ...and what an enclosing emission had parked */
 	ph7_expr_node **apOuterParked = 0;
 	ph7_expr_node *pOuterBase = 0, *pParkedBase = 0;
@@ -2719,7 +2793,8 @@ static sxi32 GenStateEmitExprCode(
 			if( pGen->apStoreKey[iSlot] == pNode ){
 				/* (the base is read back before any container sits above the value) */
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_PICK,
-					GEN_STORE_KEY_DEPTH(pGen->nStoreKey,iSlot) - (pNode == pGen->pStoreBase ? 1 : 0),0,0,0);
+					GEN_STORE_KEY_DEPTH(pGen->nStoreKey,iSlot) - (pNode == pGen->pStoreBase ? 1 : 0)
+						- pGen->iStoreKeyLift,0,0,0);
 				return SXRET_OK;
 			}
 		}
@@ -2807,6 +2882,73 @@ static sxi32 GenStateEmitExprCode(
 			rc = GenStateWriteTargetCheck(&(*pGen),pNode->pRight,0);
 			if( rc != SXRET_OK ){
 				return rc;
+			}
+			if( pNode->pLeft && pNode->pRight->pOp
+			 && (pNode->pRight->pOp->iOp == EXPR_OP_SUBSCRIPT || pNode->pRight->pOp->iOp == EXPR_OP_ARROW
+			  || pNode->pRight->pOp->iOp == EXPR_OP_DC) ){
+				/* php's zend_compile_assign_coalesce: the target is READ (BP_VAR_IS, `??`'s
+				 * quiet fetch), and only when that answers null is the value computed and
+				 * the target fetched again for the WRITE -- an ordinary assignment, after
+				 * the value. Nothing is created before the value runs: it sees the
+				 * container as it was (`$a[0] ??= $a`, `$a[k] ??= count($a)`), and a value
+				 * that throws leaves no key, and no array, behind. The target's names
+				 * that run code are compiled once, ahead of both fetches, and read back
+				 * by each (php memoizes them the same way). */
+				ph7_expr_node *apName[PH7_STORE_KEY_MAX];
+				ph7_expr_node *pNameBase = 0;
+				int nName = GenStateCollectStoreNames(pNode->pRight,apName,&pNameBase);
+				if( nName >= 0 && !GenStateStoreChainUnparked(pNode->pRight,apName,nName) ){
+					static const SyString sEq = { "=", sizeof(char) };
+					ph7_expr_node **apSavedKey = pGen->apStoreKey;
+					int nSavedKey = pGen->nStoreKey;
+					ph7_expr_node *pSavedBase = pGen->pStoreBase;
+					int iSavedLift = pGen->iStoreKeyLift;
+					ph7_expr_node sAssign;
+					int nAt;
+					if( nName > 0 ){
+						rc = GenStateParkStoreNames(&(*pGen),apName,nName,iFlags);
+						if( rc != SXRET_OK ){
+							return rc;
+						}
+						/* the read may run user code too (offsetGet, __get) */
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nName,0,0,0);
+					}
+					pGen->apStoreKey = apName;
+					pGen->nStoreKey = nName;
+					pGen->pStoreBase = pNameBase;
+					pGen->iStoreKeyLift = 1;
+					nNcNsBase = SySetUsed(&pGen->aNullsafeJmp);
+					rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,
+						(iFlags & GEN_ACCESS_NAME_MASK)|EXPR_FLAG_QUIET_VAR|EXPR_FLAG_MEMBER_COALESCE|EXPR_FLAG_RDONLY_LOAD);
+					GenStatePatchNullsafeJumps(pGen, nNcNsBase);
+					pGen->iStoreKeyLift = 0;
+					if( rc == SXRET_OK ){
+						/* set: that value is the answer; null: drop it and assign */
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_NULLC,0,0,0,&nJmp);
+						sAssign = *pNode;
+						sAssign.pOp = PH7_ExprExtractOperator((SyString *)&sEq,0);
+						pGen->pPreParked = nName > 0 ? pNode->pRight : 0;
+						rc = GenStateEmitExprCode(&(*pGen),&sAssign,iFlags);
+						pGen->pPreParked = 0;
+					}
+					pGen->apStoreKey = apSavedKey;
+					pGen->nStoreKey = nSavedKey;
+					pGen->pStoreBase = pSavedBase;
+					pGen->iStoreKeyLift = iSavedLift;
+					if( rc != SXRET_OK ){
+						return rc;
+					}
+					pInstrFix = PH7_VmGetInstr(pGen->pVm,nJmp);
+					if( pInstrFix ){
+						pInstrFix->iP2 = PH7_VmInstrLength(pGen->pVm);
+					}
+					/* both outcomes meet with the answer above the parked names */
+					for( nAt = 0 ; nAt < nName ; ++nAt ){
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_SWAP,0,0,0,0);
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_POP,1,0,0,0);
+					}
+					return SXRET_OK;
+				}
 			}
 			nNcNsBase = SySetUsed(&pGen->aNullsafeJmp);
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iFlags|EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_WRITE);
@@ -3082,34 +3224,27 @@ static sxi32 GenStateEmitExprCode(
 	 && pNode->pLeft && pNode->pRight
 	 && pNode->pRight->xCode != PH7_CompileList
 	 && pNode->pRight->xCode != PH7_CompileShortList ){
-		nParked = GenStateCollectStoreNames(pNode->pRight,apParked,&pParkedBase);
-		if( nParked > 0 ){
-			int nAt;
-			for( nAt = 0 ; nAt < nParked ; ++nAt ){
-				sxu32 nParkNsBase = SySetUsed(&pGen->aNullsafeJmp);
-				/* The same flags the access arm would have compiled this name under:
-				 * the access's own contexts masked off, and the reference-source
-				 * marker with them -- the target emission strips that before it
-				 * reaches a name too, since a name is never the source of a bind. */
-				sxu32 nParkFirst = PH7_VmInstrLength(pGen->pVm);
-				rc = GenStateEmitExprCode(&(*pGen),apParked[nAt],
-					(iFlags & GEN_ACCESS_NAME_MASK & ~EXPR_FLAG_MEMBER_REFSRC)
-						|EXPR_FLAG_RDONLY_LOAD);
-				if( rc == SXRET_OK && GenStateIsPropNameExpr(pGen,apParked[nAt]) ){
-					rc = GenStatePropNameFold(&(*pGen),nParkFirst,apParked[nAt]);   /* (`$o->{[]} = v`) */
-				}
+		if( pGen->pPreParked != 0 && pGen->pPreParked == pNode->pRight ){
+			/* the store half of a `??=`: its names were parked ahead of its read */
+			nParked = pGen->nStoreKey;
+			for( nPreParked = 0 ; nPreParked < nParked ; ++nPreParked ){
+				apParked[nPreParked] = pGen->apStoreKey[nPreParked];
+			}
+			pParkedBase = pGen->pStoreBase;
+			pGen->pPreParked = 0;
+		}else{
+			nParked = GenStateCollectStoreNames(pNode->pRight,apParked,&pParkedBase);
+			if( nParked > 0 ){
+				rc = GenStateParkStoreNames(&(*pGen),apParked,nParked,iFlags);
 				if( rc != SXRET_OK ){
 					return rc;
 				}
-				/* Each name is its own nullsafe scope, exactly as it is where the
-				 * subscript arm compiles it. */
-				GenStatePatchNullsafeJumps(pGen, nParkNsBase);
+				if( GenStateArgRunsCode(pNode->pLeft) ){
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nParked,0,0,0);
+				}
+			}else{
+				nParked = 0; /* nothing to park, or a chain longer than the parking area */
 			}
-			if( GenStateArgRunsCode(pNode->pLeft) ){
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nParked,0,0,0);
-			}
-		}else{
-			nParked = 0; /* nothing to park, or a chain longer than the parking area */
 		}
 	}
 	bIsChainOp = GEN_IS_CHAIN_OP(pNode->pOp->iOp);
@@ -4212,9 +4347,11 @@ static sxi32 GenStateEmitExprCode(
 			apOuterParked = pGen->apStoreKey;
 			nOuterParked = pGen->nStoreKey;
 			pOuterBase = pGen->pStoreBase;
+			iOuterLift = pGen->iStoreKeyLift;
 			pGen->apStoreKey = apParked;
 			pGen->nStoreKey = nParked;
 			pGen->pStoreBase = pParkedBase;
+			pGen->iStoreKeyLift = 0;
 		}
 		if( iVmOp == PH7_OP_STORE && pNode->pRight
 		 && (pNode->pRight->xCode == PH7_CompileList
@@ -4299,6 +4436,7 @@ static sxi32 GenStateEmitExprCode(
 			pGen->apStoreKey = apOuterParked;
 			pGen->nStoreKey = nOuterParked;
 			pGen->pStoreBase = pOuterBase;
+			pGen->iStoreKeyLift = iOuterLift;
 		}
 		if( !bIsChainOp ){
 			/* Non-chain parent: RHS nullsafe chain ends here, before the
@@ -4708,10 +4846,11 @@ static sxi32 GenStateEmitExprCode(
 			}
 		}
 	}
-	if( nParked > 0 ){
+	if( nParked > 0 && nPreParked == 0 ){
 		/* The store consumed the value and the target and left the assignment's own
 		 * result on top; the parked names are still under it. Lift the result over each
-		 * one and drop it -- php's temporaries are freed at the same point. */
+		 * one and drop it -- php's temporaries are freed at the same point. (A `??=`
+		 * that parked them drops them itself, where its two outcomes meet.) */
 		int nAt;
 		for( nAt = 0 ; nAt < nParked ; ++nAt ){
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_SWAP,0,0,0,0);

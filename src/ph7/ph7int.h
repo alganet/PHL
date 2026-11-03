@@ -1243,6 +1243,10 @@ struct ph7_gen_state
 	int nStoreKey;       /* how many are parked (0 = no assignment target is being emitted) */
 	ph7_expr_node *pStoreBase; /* ...and which of them is the chain's BASE (`o()->p`,
 	                            * `c()::$h`), read back before any container is pushed */
+	int iStoreKeyLift;   /* 1 while `??=` READS its target off the parked names: no
+	                      * assigned value sits above them yet, so each is one nearer */
+	ph7_expr_node *pPreParked; /* a `??=` target whose names its caller already parked:
+	                            * the assignment it compiles takes them as they are */
 	int bInFramelessNsArgs; /* 1 while compiling the ARGUMENTS of an unqualified namespaced
 	                      * call php makes frameless: a namespaced call inside is marked
 	                      * never-frameless (VmCallArgMap.bNotFrameless), php's
