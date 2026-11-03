@@ -2122,19 +2122,67 @@ static const char * VmUnserializeOptionType(ph7_value *pVal, char *zBuf, sxu32 n
 	}
 	return VmValueGivenName(pVal,zBuf,nBuf);
 }
-/* Reject a non-string member of an "allowed_classes" list. */
+/* The "allowed_classes" walk: php's checks per member, and the names it keeps. */
+typedef struct class_list_ctx class_list_ctx;
+struct class_list_ctx
+{
+	ph7_context *pCtx;
+	ph7_value *pNames;   /* the names, as strings: what the parse matches against */
+};
+/* zend_is_valid_class_name(): 0-9 a-z A-Z _ \ and every byte from 0x80 */
+static int VmUnserializeValidClassName(const char *z,int n)
+{
+	int i;
+	for( i = 0 ; i < n ; ++i ){
+		unsigned char c = (unsigned char)z[i];
+		if( !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		 || c == '_' || c == '\\' || c >= 0x80) ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
+ * One member of an "allowed_classes" list, php's way: a string, or an object
+ * cast to one (a Stringable works, any other is the cast's own Error), whose
+ * every byte a class name may hold -- else a ValueError quoting it. Anything
+ * else is the TypeError naming its type. The names are collected as strings,
+ * so the parse never casts the caller's array (or calls a __toString() again).
+ */
 static int VmUnserializeClassListWalker(ph7_value *pKey, ph7_value *pData, void *pUserData)
 {
-	ph7_context *pCtx = (ph7_context *)pUserData;
+	class_list_ctx *pList = (class_list_ctx *)pUserData;
+	ph7_context *pCtx = pList->pCtx;
 	char zGiven[64];
+	ph7_value sName;
+	const char *zName;
+	int nName, nShow;
 	SXUNUSED(pKey);
-	if( ph7_value_is_string(pData) ){
-		return PH7_OK;
+	if( !ph7_value_is_string(pData) && !ph7_value_is_object(pData) ){
+		PH7_VmThrowException(pCtx,"TypeError",
+			"unserialize(): Option \"allowed_classes\" must be an array of class names, "
+			"%s given",VmUnserializeOptionType(pData,zGiven,sizeof(zGiven)));
+		return SXERR_ABORT;
 	}
-	PH7_VmThrowException(pCtx,"TypeError",
-		"unserialize(): Option \"allowed_classes\" must be an array of class names, "
-		"%s given",VmUnserializeOptionType(pData,zGiven,sizeof(zGiven)));
-	return SXERR_ABORT;
+	PH7_MemObjInit(pCtx->pVm,&sName);
+	PH7_MemObjStore(pData,&sName);
+	if( PH7_MemObjToStringUV(&sName) != SXRET_OK ){
+		PH7_MemObjRelease(&sName);
+		return SXERR_ABORT;   /* the cast threw */
+	}
+	zName = ph7_value_to_string(&sName,&nName);
+	if( !VmUnserializeValidClassName(zName,nName) ){
+		/* php quotes it with %s: up to the first NUL */
+		for( nShow = 0 ; nShow < nName && zName[nShow] != 0 ; ++nShow ){}
+		PH7_VmThrowException(pCtx,"ValueError",
+			"unserialize(): Option \"allowed_classes\" must be an array of class names, "
+			"\"%.*s\" given",nShow,zName);
+		PH7_MemObjRelease(&sName);
+		return SXERR_ABORT;
+	}
+	ph7_array_add_elem(pList->pNames,0,&sName);
+	PH7_MemObjRelease(&sName);
+	return PH7_OK;
 }
 /*
  * Validate unserialize()'s $options array, php's way.
@@ -2165,10 +2213,16 @@ static sxi32 VmUnserializeCheckOptions(
 	pOpt = ph7_array_fetch(pOptions,"allowed_classes",sizeof("allowed_classes")-1);
 	if( pOpt ){
 		if( ph7_value_is_array(pOpt) ){
-			if( ph7_array_walk(pOpt,VmUnserializeClassListWalker,pCtx) != PH7_OK ){
+			class_list_ctx sList;
+			sList.pCtx = pCtx;
+			sList.pNames = ph7_context_new_array(pCtx);
+			if( sList.pNames == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			if( ph7_array_walk(pOpt,VmUnserializeClassListWalker,&sList) != PH7_OK ){
 				return PH7_EXCEPTION; /* the walker already threw */
 			}
-			*ppAllowedList = pOpt;
+			*ppAllowedList = sList.pNames;
 		}else if( !ph7_value_is_bool(pOpt) ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"unserialize(): Option \"allowed_classes\" must be of type array|bool, "
