@@ -1422,6 +1422,10 @@ PH7_PRIVATE int PH7_builtin_idate(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		/*	Day of the week (0 on Sunday) */
 		iVal = sTm.tm_wday;
 		break;
+	case 'N':
+		/* ISO-8601 day of the week, 1 (Monday) to 7 (Sunday): php 8.2's addition */
+		iVal = sTm.tm_wday == 0 ? 7 : sTm.tm_wday;
+		break;
 	case 'W':
 	case 'o': {
 		/* ISO-8601 week number / week-numbering year: both belong to the year
