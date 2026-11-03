@@ -845,11 +845,21 @@ PH7_PRIVATE sxi32 HashmapInsert(
 	}
 IntKey:
 	if( pKey ){
-		if((pKey->iFlags & MEMOBJ_INT) == 0 ){
+		sxi64 iKey;
+		if( pKey->iFlags & MEMOBJ_INT ){
+			iKey = pKey->x.iVal;
+		}else if( pKey->iFlags & MEMOBJ_STRING ){
+			/* A decimal-int string (screened above) is READ, not retyped: the key
+			 * may be a caller's own element -- array_flip()/array_fill_keys() pass
+			 * the source array's values -- and php leaves those strings alone. */
+			iKey = 0;
+			SyStrToInt64((const char *)SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob),(void *)&iKey,0);
+		}else{
 			/* Force an integer cast */
 			PH7_MemObjToInteger(pKey);
+			iKey = pKey->x.iVal;
 		}
-		if( SXRET_OK == HashmapLookupIntKey(&(*pMap),pKey->x.iVal,&pNode) ){
+		if( SXRET_OK == HashmapLookupIntKey(&(*pMap),iKey,&pNode) ){
 			/* Overwrite the old value */
 			ph7_value *pElem;
 			pElem = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,pNode->nValIdx);
@@ -867,11 +877,11 @@ IntKey:
 			/* php 8.1: an int key creates the global named by its decimal
 			 * form ($GLOBALS[7] = ... behaves like $GLOBALS['7'] = ...). */
 			char zKey[24];
-			sxu32 nKey = SyBufferFormat(zKey,sizeof(zKey),"%qd",pKey->x.iVal);
+			sxu32 nKey = SyBufferFormat(zKey,sizeof(zKey),"%qd",iKey);
 			return PH7_VmInstallGlobalVar(pMap->pVm,zKey,nKey,pVal,SXU32_HIGH);
 		}
 		/* Perform a 64-bit-int-key insertion */
-		rc = HashmapKeepIntKey(&(*pMap),pKey->x.iVal,&(*pVal),0,FALSE);
+		rc = HashmapKeepIntKey(&(*pMap),iKey,&(*pVal),0,FALSE);
 	}else{
 		if( pMap == pMap->pVm->pGlobal ){
 			/* php's catchable Error: Cannot append to $GLOBALS */
