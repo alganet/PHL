@@ -5428,11 +5428,15 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
  * dir_closedir()) call, made on an instance whose destructor has already run.
  */
 /* Put a stream just opened on the end-of-run list when its close is something
- * the script can see: a tmpfile() (bUnlinkOnClose) or a userland wrapper's. */
+ * the script can see: a tmpfile() (bUnlinkOnClose) or a userland wrapper's --
+ * or when nothing else would ever close it: a directory handle holds the C
+ * library's DIR, which the VM's wholesale release never reaches, so one still
+ * open at the end of the run (as the handle opendir() remembers always is)
+ * leaked it, and a reused VM leaked its descriptor too. */
 PH7_PRIVATE void PH7_StreamShutdownWatch(ph7_vm *pVm,io_private *pDev)
 {
 	if( pDev->pShutVm == 0 && !pDev->bPersist && pDev->pHandle
-	 && (pDev->bUnlinkOnClose || IoPrivateIsUwrap(pDev->pStream)) ){
+	 && (pDev->bUnlinkOnClose || pDev->bDir || IoPrivateIsUwrap(pDev->pStream)) ){
 		pDev->pShutVm = pVm;
 		SySetPut(&pVm->aShutClose,(const void *)&pDev);
 	}
@@ -5463,6 +5467,13 @@ PH7_PRIVATE void PH7_StreamShutdownClose(ph7_vm *pVm)
 	}
 	pVm->bInShutClose = 0;
 	SySetReset(&pVm->aShutClose);
+	if( pVm->pLastDir ){
+		/* opendir()'s remembered handle holds a count of its own, which nothing
+		 * else lets go of: closed by the walk above, its struct goes with it */
+		void *pLast = pVm->pLastDir;
+		pVm->pLastDir = 0;
+		PH7_StreamValueUnref(pLast);
+	}
 }
 /*
  * Reset the IO private structure.
