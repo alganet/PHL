@@ -776,9 +776,11 @@ static const VmExtName aExtClass[] = {
 	{"Random\\Engine\\Secure",PH7_EXT_RANDOM}, {"Random\\Randomizer",PH7_EXT_RANDOM},
 	{"Random\\IntervalBoundary",PH7_EXT_RANDOM},
 	/* uri */
-	{"Uri\\Rfc3986\\Uri",PH7_EXT_URI}, {"Uri\\UriComparisonMode",PH7_EXT_URI},
-	{"Uri\\UriException",PH7_EXT_URI}, {"Uri\\UriError",PH7_EXT_URI},
-	{"Uri\\InvalidUriException",PH7_EXT_URI},
+	{"Uri\\Rfc3986\\Uri",PH7_EXT_URI}, {"Uri\\WhatWg\\Url",PH7_EXT_URI},
+	{"Uri\\UriComparisonMode",PH7_EXT_URI}, {"Uri\\UriException",PH7_EXT_URI},
+	{"Uri\\UriError",PH7_EXT_URI}, {"Uri\\InvalidUriException",PH7_EXT_URI},
+	{"Uri\\WhatWg\\InvalidUrlException",PH7_EXT_URI}, {"Uri\\WhatWg\\UrlValidationError",PH7_EXT_URI},
+	{"Uri\\WhatWg\\UrlValidationErrorType",PH7_EXT_URI},
 	/* tokenizer */
 	{"PhpToken",PH7_EXT_TOKENIZER},
 	/* libxml */

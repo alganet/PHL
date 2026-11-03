@@ -439,6 +439,12 @@ static int VmExcInitProps(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 	}
 	return 0;
 }
+/* (for a native subclass whose own constructor lays the three out differently) */
+PH7_PRIVATE int PH7_ExceptionInitProps(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
+	ph7_value **apArg,int iPrev)
+{
+	return VmExcInitProps(pCtx,pThis,nArg,apArg,iPrev);
+}
 static int vm_builtin_Exception_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);

@@ -5054,7 +5054,7 @@ PH7_PRIVATE void PH7_VmMarkCtorStateClasses(ph7_vm *pVm)
 		"Random\\Engine\\PcgOneseq128XslRr64", "Random\\Engine\\Secure",
 		"Random\\Engine\\Xoshiro256StarStar", "Random\\Randomizer", "ReflectionFiber",
 		"ReflectionGenerator", "ReflectionReference", "Socket", "Uri\\Rfc3986\\Uri",
-		"WeakMap", "WeakReference", "XMLParser"
+		"Uri\\WhatWg\\Url", "WeakMap", "WeakReference", "XMLParser"
 	};
 	sxu32 n;
 	for( n = 0 ; n < SX_ARRAYSIZE(azName) ; ++n ){

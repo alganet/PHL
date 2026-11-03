@@ -6,12 +6,16 @@ The uri extension declares its classes, enum and exceptions the way php's does
 --FILE--
 <?php
 var_dump(extension_loaded('uri'));
-$classes = (new ReflectionExtension('uri'))->getClassNames();
-echo implode(", ", array_filter($classes, fn ($c) => !str_starts_with($c, 'Uri\\WhatWg\\'))), "\n";
-foreach (['Uri\UriException', 'Uri\UriError', 'Uri\InvalidUriException'] as $c) {
+echo implode(", ", (new ReflectionExtension('uri'))->getClassNames()), "\n";
+foreach (['Uri\UriException', 'Uri\UriError', 'Uri\InvalidUriException', 'Uri\WhatWg\InvalidUrlException'] as $c) {
     echo $c, " extends ", get_parent_class($c), "\n";
 }
 var_dump(Uri\UriComparisonMode::cases());
+echo implode(", ", array_map(fn ($c) => $c->name, Uri\WhatWg\UrlValidationErrorType::cases())), "\n";
+foreach (['Uri\WhatWg\Url', 'Uri\WhatWg\UrlValidationError'] as $c) {
+    $rc = new ReflectionClass($c);
+    echo $c, ": final ", var_export($rc->isFinal(), true), ", readonly ", var_export($rc->isReadOnly(), true), ", ", count($rc->getMethods()), " methods\n";
+}
 $r = new ReflectionClass(Uri\Rfc3986\Uri::class);
 var_dump($r->isFinal(), $r->isReadOnly(), $r->isInternal(), $r->getExtensionName(), count($r->getMethods()), $r->getProperties());
 echo $r->getMethod('equals'), $r->getMethod('parse');
@@ -28,16 +32,20 @@ try {
 }
 --EXPECT--
 bool(true)
-Uri\Rfc3986\Uri, Uri\UriComparisonMode, Uri\UriException, Uri\UriError, Uri\InvalidUriException
+Uri\Rfc3986\Uri, Uri\WhatWg\Url, Uri\UriComparisonMode, Uri\UriException, Uri\UriError, Uri\InvalidUriException, Uri\WhatWg\InvalidUrlException, Uri\WhatWg\UrlValidationError, Uri\WhatWg\UrlValidationErrorType
 Uri\UriException extends Exception
 Uri\UriError extends Error
 Uri\InvalidUriException extends Uri\UriException
+Uri\WhatWg\InvalidUrlException extends Uri\InvalidUriException
 array(2) {
   [0]=>
   enum(Uri\UriComparisonMode::IncludeFragment)
   [1]=>
   enum(Uri\UriComparisonMode::ExcludeFragment)
 }
+DomainToAscii, DomainToUnicode, DomainInvalidCodePoint, HostInvalidCodePoint, Ipv4EmptyPart, Ipv4TooManyParts, Ipv4NonNumericPart, Ipv4NonDecimalPart, Ipv4OutOfRangePart, Ipv6Unclosed, Ipv6InvalidCompression, Ipv6TooManyPieces, Ipv6MultipleCompression, Ipv6InvalidCodePoint, Ipv6TooFewPieces, Ipv4InIpv6TooManyPieces, Ipv4InIpv6InvalidCodePoint, Ipv4InIpv6OutOfRangePart, Ipv4InIpv6TooFewParts, InvalidUrlUnit, SpecialSchemeMissingFollowingSolidus, MissingSchemeNonRelativeUrl, InvalidReverseSoldius, InvalidCredentials, HostMissing, PortOutOfRange, PortInvalid, FileInvalidWindowsDriveLetter, FileInvalidWindowsDriveLetterHost
+Uri\WhatWg\Url: final true, readonly true, 26 methods
+Uri\WhatWg\UrlValidationError: final true, readonly true, 1 methods
 bool(true)
 bool(true)
 bool(true)

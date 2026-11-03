@@ -64,6 +64,8 @@ OBJECTS = \
 	$(BUILD_DIR)/src/ph7/builtin_syslog$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_uri$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/uri_rfc3986$(OBJ_SUFFIX) \
+	$(BUILD_DIR)/src/ph7/url_whatwg$(OBJ_SUFFIX) \
+	$(BUILD_DIR)/src/ph7/url_whatwg_idna$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/builtin_zlib$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/compile$(OBJ_SUFFIX) \
 	$(BUILD_DIR)/src/ph7/compile_class$(OBJ_SUFFIX) \
