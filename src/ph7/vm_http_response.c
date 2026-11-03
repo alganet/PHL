@@ -217,10 +217,6 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		VmHeadersAlreadySent(pCtx,0);
 		return PH7_OK;
 	}
-	if( !pVm->bHttpContext ){
-		/* CLI: php takes the header and prints nothing. */
-		return PH7_OK;
-	}
 	zHeader = ph7_value_to_string(apArg[0], &nLen);
 	/* php drops trailing whitespace from a header line before anything else. */
 	while( nLen > 0 && (zHeader[nLen-1] == ' ' || (zHeader[nLen-1] >= '\t' && zHeader[nLen-1] <= '\r')) ){
@@ -229,16 +225,26 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 	if( nLen < 1 ){
 		return PH7_OK;
 	}
-	/* Reject headers containing CR or LF (prevents response splitting) */
+	/* Reject headers containing CR or LF (prevents response splitting) or a NUL,
+	 * whichever comes first -- in every SAPI, the CLI included, as php does */
 	{
 		int k;
 		for( k = 0; k < nLen; k++ ){
 			if( zHeader[k] == '\r' || zHeader[k] == '\n' ){
-				ph7_context_throw_error(pCtx, PH7_CTX_WARNING,
+				/* (php's SAPI layer words both of these bare, no `header(): `) */
+				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
 					"Header may not contain more than a single header, new line detected");
 				return PH7_OK;
 			}
+			if( zHeader[k] == 0 ){
+				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,"Header may not contain NUL bytes");
+				return PH7_OK;
+			}
 		}
+	}
+	if( !pVm->bHttpContext ){
+		/* CLI: php takes the header and prints nothing. */
+		return PH7_OK;
 	}
 	if( nArg >= 2 ){
 		bReplace = ph7_value_to_bool(apArg[1]);
