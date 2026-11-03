@@ -8805,6 +8805,39 @@ PH7_PRIVATE void PH7_VmHoldException(ph7_vm *pVm,VmNativeCall *pNat,ph7_class_in
 	pVm->pHeldExc = pExc;
 	pVm->pHeldCall = pNat;
 }
+/*
+ * php's zval_get_string() inside a C body that carries on: the user-visible cast
+ * ("Array to string conversion" for an array), and an object that cannot be a
+ * string is an Error left PENDING for the running internal call while the value
+ * reads as "". Without an internal call to hold it on, the cast throws the
+ * ordinary way.
+ */
+PH7_PRIVATE void PH7_MemObjToStringHeld(ph7_vm *pVm,ph7_value *pVal)
+{
+	VmNativeCall *pNat = PH7_VmHoldingCall(pVm);
+	ph7_class_instance *pExcIn,*pExc;
+	sxi32 nBrcIn;
+	sxu32 nFenceIn;
+	if( pNat == 0 ){
+		PH7_MemObjToStringUV(pVal);
+		return;
+	}
+	nBrcIn = pVm->nBoundaryRc;
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	PH7_MemObjToStringUV(pVal);
+	pVm->nThrowFence = nFenceIn;
+	pExc = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	if( pExc ){
+		pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+		PH7_VmHoldException(pVm,pNat,pExc);
+		PH7_MemObjRelease(pVal);
+		ph7_value_string(pVal,"",0);
+	}
+}
 PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc)
 {
 	ph7_vm *pVm = pCtx->pVm;

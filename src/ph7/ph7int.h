@@ -6967,6 +6967,7 @@ PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance 
 PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc);
 PH7_PRIVATE VmNativeCall * PH7_VmHoldingCall(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmHoldException(ph7_vm *pVm,VmNativeCall *pNat,ph7_class_instance *pExc);
+PH7_PRIVATE void PH7_MemObjToStringHeld(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE sxi32 VmHostFuncThrowRc(ph7_context *pCtx,sxi32 rc);
 PH7_PRIVATE sxi32 PH7_VmThrowArrayNextIndexError(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_VmThrowGlobalsAppendError(ph7_vm *pVm);

@@ -3071,6 +3071,10 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 				PH7_HashmapExtractNodeKey(pNode,&sKey);
 				PH7_HashmapExtractNodeValue(pNode,&sVal,FALSE);
 				zk = ph7_value_to_string(&sKey,&nk);
+				/* php's zval_get_string(): an array warns and exports "Array", an
+				 * object with no __toString() is a pending Error and exports
+				 * nothing -- the process still starts */
+				PH7_MemObjToStringHeld(pVm,&sVal);
 				zv = ph7_value_to_string(&sVal,&nv);
 				/* php drops an entry whose stringified VALUE is empty rather than
 				 * exporting `NAME=`: the child's getenv() answers false for it and
