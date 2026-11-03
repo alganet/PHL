@@ -331,6 +331,12 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 	 * to drop it (zInput 0, nLen -1) before the throw. */
 	/* Start the format process */
 	for(;;){
+		if( (pCtx->iFlags & PH7_CTX_CALL_FOLDED) && pCtx->pVm->pFencedExc ){
+			/* A sprintf() php's compiler made a concatenation: its first throw
+			 * ends it there, nothing after it is converted (no "Array to string
+			 * conversion" for a later argument) */
+			break;
+		}
 		zCur = zIn;
 		while( zIn < zEnd && zIn[0] != '%' ){
 			zIn++;
