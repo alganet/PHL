@@ -84,6 +84,23 @@ PH7_PRIVATE sxi32 PH7_VmForbidDynamicCall(ph7_context *pCtx)
 	}
 	return PH7_OK;
 }
+/*
+ * The refusal of a func_*_args() call with no function frame to read. php's test
+ * is that the CALLER is code -- the main script, an include, an eval -- so a call
+ * the engine makes with no PHP frame under it at all (a shutdown function) passes
+ * it and meets the dynamic-call refusal instead: `register_shutdown_function(
+ * 'func_get_args')` is "Cannot call func_get_args() dynamically".
+ */
+static sxi32 VmFuncArgsScopeRefusal(ph7_context *pCtx,const char *zMsg)
+{
+	if( pCtx->pVm->pNativeCall && pCtx->pVm->pNativeCall->bSiteless ){
+		sxi32 rc = PH7_VmForbidDynamicCall(pCtx);
+		if( rc != PH7_OK ){
+			return rc;
+		}
+	}
+	return PH7_VmThrowException(pCtx,"Error","%s",zMsg);
+}
 PH7_PRIVATE int vm_builtin_func_num_args(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	VmFrame *pFrame;
@@ -100,7 +117,7 @@ PH7_PRIVATE int vm_builtin_func_num_args(ph7_context *pCtx,int nArg,ph7_value **
 		/* php raises a catchable Error here. Returning -1 was a silent wrong
 		 * answer: it is a perfectly usable int, so `func_num_args() > 0` and any
 		 * arithmetic on it quietly took the wrong branch instead of failing. */
-		return PH7_VmThrowException(pCtx,"Error",
+		return VmFuncArgsScopeRefusal(pCtx,
 			"func_num_args() must be called from a function context");
 	}
 	if( (rc = PH7_VmForbidDynamicCall(pCtx)) != PH7_OK ){
@@ -148,7 +165,7 @@ PH7_PRIVATE int vm_builtin_func_get_arg(ph7_context *pCtx,int nArg,ph7_value **a
 	}
 	if( nArg < 1 || pFrame->pParent == 0 ){
 		/* php raises a catchable Error rather than warning and yielding FALSE. */
-		return PH7_VmThrowException(pCtx,"Error",
+		return VmFuncArgsScopeRefusal(pCtx,
 			"func_get_arg() cannot be called from the global scope");
 	}
 	{
@@ -361,8 +378,7 @@ PH7_PRIVATE int vm_builtin_func_get_args(ph7_context *pCtx,int nArg,ph7_value **
 	pFrame = pCtx->pVm->pFrame;
 	pFrame = VmSkipExceptionFrames(pFrame);
 	if( pFrame->pParent == 0 ){
-		/* Global frame,return FALSE */
-		return PH7_VmThrowException(pCtx,"Error",
+		return VmFuncArgsScopeRefusal(pCtx,
 			"func_get_args() cannot be called from the global scope");
 	}
 	if( (rc = PH7_VmForbidDynamicCall(pCtx)) != PH7_OK ){
