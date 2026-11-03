@@ -707,9 +707,10 @@ PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile)
 	char zFn[64];
 	int nName;
 	if( PH7_CALLBACK_UNWOUND(pVm->nBoundaryRc) ){
-		/* The wrapper's own stream_open() threw: php shows no wrapper error while
-		 * an exception is pending (php_stream_display_wrapper_errors), so the
-		 * script sees the exception alone -- under `@` or not. */
+		/* The wrapper's own stream_open() threw -- or setting the wrapper up
+		 * did (UwrapSetContext): php shows no wrapper error while an exception
+		 * is pending (php_stream_display_wrapper_errors), so the script sees the
+		 * exception alone -- under `@` or not. */
 		return;
 	}
 	zWhy = PH7_VfsOpenFailure(pVm,zFile,&zName,&nName);

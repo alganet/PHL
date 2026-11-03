@@ -58,6 +58,7 @@ static int UwrapStreamStat(const ph7_io_stream *pStream,void *pHandle,ph7_int64 
 static void UwrapLatchEof(io_private *pDev);
 static int UwrapLockOp(void *pHandle,int iOp);
 static sxi32 UwrapConstruct(ph7_vm *pVm,ph7_class_instance *pObj);
+static sxi32 UwrapSetContext(ph7_vm *pVm,ph7_class_instance *pObj,void *pStreamCtx);
 /*
  * Ask the device where this handle STARTS, once. php does it with a single
  * lseek() as the stream is created and never asks again: from then on its own
@@ -9096,17 +9097,12 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		 * FILE_NO_DEFAULT_CONTEXT hand over php's NULL. Substituting the default
 		 * here would make that flag mean nothing.
 		 * The class need not declare the slot; php adds it either way. */
-		phl_stream_ctx *pOpenCtx = (phl_stream_ctx *)pVm->pOpenCtx;
-		ph7_value *pCtxSlot = PH7_NativeAttr(pH->pObj,"context");
-		if( pCtxSlot == 0 ){
-			pCtxSlot = PH7_VmCreateDynamicAttr(pVm,pH->pObj,"context",sizeof("context")-1,0);
-		}
-		if( pCtxSlot ){
-			if( pOpenCtx ){
-				ph7_value_resource(pCtxSlot,(void *)pOpenCtx);
-			}else{
-				ph7_value_null(pCtxSlot);
-			}
+		sxi32 rcCtx = UwrapSetContext(pVm,pH->pObj,pVm->pOpenCtx);
+		if( rcCtx != SXRET_OK ){
+			pVm->rcUwrapUnwound = rcCtx;
+			PH7_ClassInstanceUnref(pH->pObj);
+			SyMemBackendFree(&pVm->sAllocator,pH);
+			return -1;
 		}
 	}
 	{
@@ -9248,6 +9244,53 @@ static sxi32 UwrapConstruct(ph7_vm *pVm,ph7_class_instance *pObj)
 	return PH7_CALLBACK_UNWOUND(rc) ? rc : 0;
 }
 /*
+ * php's `$context` on a fresh wrapper instance: the stream context resource the
+ * opener resolved, or null. php writes it as an ordinary property assignment
+ * from the calling scope (add_property_resource), so a class that DECLARES the
+ * property gets that property's rules -- a type that cannot hold a resource
+ * (or null, for an opener with no context) is the TypeError, a readonly one
+ * refuses the write from outside -- and the operation is abandoned with it.
+ * The class need not declare the slot at all; php adds it either way.
+ */
+static sxi32 UwrapSetContext(ph7_vm *pVm,ph7_class_instance *pObj,void *pStreamCtx)
+{
+	SyHashEntry *pEntry = SyHashGet(&pObj->hAttr,(const void *)"context",sizeof("context")-1);
+	ph7_value *pCtxSlot;
+	if( pEntry != 0 ){
+		VmClassAttr *pVmAttr = (VmClassAttr *)pEntry->pUserData;
+		ph7_value sVal;
+		sxi32 rc;
+		PH7_MemObjInit(pVm,&sVal);
+		if( pStreamCtx ){
+			ph7_value_resource(&sVal,pStreamCtx);
+		}
+		rc = PH7_VmEnforcePropStore(pVm,pVmAttr->nIdx,&sVal);
+		if( rc != SXRET_OK ){
+			/* Parked exactly as a throw from one of the wrapper's own methods
+			 * is at its boundary: the opener fails without a word of its own. */
+			VmBoundaryPark(pVm,rc);
+			PH7_MemObjRelease(&sVal);
+			return rc;
+		}
+		pCtxSlot = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pVmAttr->nIdx);
+		if( pCtxSlot ){
+			PH7_MemObjStore(&sVal,pCtxSlot);
+			pVmAttr->iState &= ~VM_CLASS_ATTR_UNINIT;
+		}
+		PH7_MemObjRelease(&sVal);
+		return SXRET_OK;
+	}
+	pCtxSlot = PH7_VmCreateDynamicAttr(pVm,pObj,"context",sizeof("context")-1,0);
+	if( pCtxSlot ){
+		if( pStreamCtx ){
+			ph7_value_resource(pCtxSlot,pStreamCtx);
+		}else{
+			ph7_value_null(pCtxSlot);
+		}
+	}
+	return SXRET_OK;
+}
+/*
  * Instantiate the wrapper class of a userland slot and set php's `$context` on it,
  * the way every dispatch of the protocol does, and run its constructor. Answers 0
  * when the class is gone or its constructor threw (pVm->rcUwrapUnwound then
@@ -9257,7 +9300,6 @@ static ph7_class_instance * UwrapNewInstance(ph7_vm *pVm,uwrap_slot *pSlot,void 
 {
 	ph7_class *pClass = PH7_VmExtractClass(pVm,pSlot->zClass,(sxu32)pSlot->nClass,TRUE,0);
 	ph7_class_instance *pObj;
-	ph7_value *pCtxSlot;
 	if( pClass == 0 ){
 		return 0;
 	}
@@ -9265,16 +9307,12 @@ static ph7_class_instance * UwrapNewInstance(ph7_vm *pVm,uwrap_slot *pSlot,void 
 	if( pObj == 0 ){
 		return 0;
 	}
-	/* php adds the slot whether or not the class declares it. */
-	pCtxSlot = PH7_NativeAttr(pObj,"context");
-	if( pCtxSlot == 0 ){
-		pCtxSlot = PH7_VmCreateDynamicAttr(pVm,pObj,"context",sizeof("context")-1,0);
-	}
-	if( pCtxSlot ){
-		if( pStreamCtx ){
-			ph7_value_resource(pCtxSlot,pStreamCtx);
-		}else{
-			ph7_value_null(pCtxSlot);
+	{
+		sxi32 rcCtx = UwrapSetContext(pVm,pObj,pStreamCtx);
+		if( rcCtx != SXRET_OK ){
+			pVm->rcUwrapUnwound = rcCtx;
+			PH7_ClassInstanceUnref(pObj);
+			return 0;
 		}
 	}
 	{
