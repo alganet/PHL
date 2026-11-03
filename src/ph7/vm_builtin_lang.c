@@ -2510,7 +2510,9 @@ static int VmExtractBindVar(ph7_vm *pVm,const char *zName,sxu32 nByte,sxu32 nIdx
 	PH7_VmBindVarSlot(&(*pVm),pFrame,zDup,nByte,nIdx);
 	return TRUE;
 }
-static int VmExtractStoreVar(ph7_vm *pVm,const char *zName,sxu32 nByte,ph7_value *pValue)
+/* Answers TRUE when stored, FALSE when not, and the status of a throw (an
+ * exception code, never TRUE or FALSE) when a typed property refused it. */
+static sxi32 VmExtractStoreVar(ph7_vm *pVm,const char *zName,sxu32 nByte,ph7_value *pValue)
 {
 	ph7_value *pObj;
 	SyString sVar;
@@ -2519,6 +2521,27 @@ static int VmExtractStoreVar(ph7_vm *pVm,const char *zName,sxu32 nByte,ph7_value
 	pObj = VmExtractMemObj(pVm,&sVar,TRUE,TRUE);
 	if( pObj == 0 ){
 		return FALSE;
+	}
+	if( pObj->nIdx != SXU32_HIGH && PH7_VM_STORE_FILTERED(pVm,pObj->nIdx) ){
+		/* The variable is a reference held by a typed property: php's
+		 * ZEND_TRY_ASSIGN_COPY coerces the value to the property's type or
+		 * refuses it, and a refusal ends extract() there. */
+		sxu32 nIdx = pObj->nIdx;
+		ph7_value sVal;
+		sxi32 rc;
+		PH7_MemObjInit(pVm,&sVal);
+		PH7_MemObjStore(pValue,&sVal);
+		rc = VmEnforcePropertyTypeOnStore(&(*pVm),nIdx,&sVal,VM_TYPED_STORE_VIA_REF);
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sVal);
+			return rc;
+		}
+		pObj = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nIdx);
+		if( pObj ){
+			PH7_MemObjStore(&sVal,pObj);
+		}
+		PH7_MemObjRelease(&sVal);
+		return TRUE;
 	}
 	PH7_MemObjStore(pValue,pObj);
 	return TRUE;
@@ -2752,8 +2775,14 @@ PH7_PRIVATE int vm_builtin_extract(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			if( VmExtractBindVar(pVm,zFinal,nFinal,pEntry->nValIdx) ){
 				iCount++;
 			}
-		}else if( VmExtractStoreVar(pVm,zFinal,nFinal,&sValue) ){
-			iCount++;
+		}else{
+			sxi32 rcStore = VmExtractStoreVar(pVm,zFinal,nFinal,&sValue);
+			if( rcStore == TRUE ){
+				iCount++;
+			}else if( rcStore != FALSE ){
+				rc = rcStore;   /* a typed reference refused the value */
+				goto done;
+			}
 		}
 		continue;
 this_error:
