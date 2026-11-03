@@ -5209,6 +5209,9 @@ struct ph7_vm
 	sxi32 aErrSilenceSaved[PH7_ERR_SILENCE_SAVED]; /* the level each open '@' began
 	                            * with, by window: what its end gives back (see
 	                            * PH7_VmErrSilenceUnwind) */
+	void *pUnserializeOuter;   /* the unserialize() parse in progress (vm_serialize.c's
+	                            * unserialize_data), whose allowed_classes and max_depth a
+	                            * nested reader -- a Serializable payload's -- inherits */
 	sxi32 rcUwrapUnwound;      /* the status of the last userland-wrapper method that
 	                            * THREW (or exited) -- the stream layer turns it into a
 	                            * plain failure, so a door that must not raise over the

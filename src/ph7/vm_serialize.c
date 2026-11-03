@@ -2341,6 +2341,15 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	ud.allowAll = 1;
 	ud.pAllowedList = 0;
 	ud.pDelayed = 0;   /* a nested reader wakes each object as it completes */
+	if( pCtx->pVm->pUnserializeOuter ){
+		/* read on behalf of an unserialize() in progress (ArrayObject's or
+		 * SplObjectStorage's payload): php's nested read shares that call's
+		 * context, so its allowed_classes and max_depth hold here too */
+		unserialize_data *pOuter = (unserialize_data *)pCtx->pVm->pUnserializeOuter;
+		ud.allowAll = pOuter->allowAll;
+		ud.pAllowedList = pOuter->pAllowedList;
+		ud.maxDepth = pOuter->maxDepth;
+	}
 	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
 	pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
 	SySetRelease(&ud.aRef);
@@ -2473,7 +2482,12 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
 	SySetInit(&sDelayed,&pCtx->pVm->sAllocator,sizeof(VmUnDelayed));
 	ud.pDelayed = &sDelayed;
-	pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
+	{
+		void *pOuterIn = pCtx->pVm->pUnserializeOuter;
+		pCtx->pVm->pUnserializeOuter = (void *)&ud;
+		pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
+		pCtx->pVm->pUnserializeOuter = pOuterIn;
+	}
 	SySetRelease(&ud.aRef);
 	if( ud.exc ){
 		/* The parse itself threw (a Serializable's unserialize(), a class that
