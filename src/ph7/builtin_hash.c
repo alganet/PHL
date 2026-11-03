@@ -2074,13 +2074,19 @@ PH7_PRIVATE int PH7_builtin_password_verify(ph7_context *pCtx,int nArg,ph7_value
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( SyBcryptHash((const unsigned char *)zPwd,(sxu32)nPwd,(sxu32)iCost,aSalt,zComputed) != SXRET_OK ){
+	/* php verifies through crypt(): the password ends at its first NUL byte, the
+	 * hash is recomputed under its OWN variant ("$2x$" keeps the old sign bug,
+	 * "$2a$" its countermeasure), and the whole 60-byte string must come back --
+	 * so a salt whose last character is not the canonical one never verifies. */
+	for( i = 0; i < nPwd; i++ ){
+		if( zPwd[i] == 0 ){ nPwd = i; break; }
+	}
+	if( SyBcryptHashEx((const unsigned char *)zPwd,(sxu32)nPwd,(sxu32)iCost,aSalt,
+			(unsigned char)zHash[2],zComputed) != SXRET_OK ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Constant-time compare of the 31-char hash field [29..59] only — sidesteps
-	 * salt re-canonicalisation and any "$2a"/"$2y" prefix difference. */
-	for( i = 29; i < 60; i++ ){
+	for( i = 0; i < 60; i++ ){
 		vDiff |= (unsigned char)(zComputed[i] ^ zHash[i]);
 	}
 	ph7_result_bool(pCtx,vDiff == 0);
