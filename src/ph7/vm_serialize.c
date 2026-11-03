@@ -1769,6 +1769,19 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 				"Class %z has no unserializer",&pClass->sDisp);
 		}
 	}
+	if( !bIncomplete && !bCustom ){
+		/* A Serializable class reads only its own C: form: an O: payload for one
+		 * with no __unserialize() of its own is php's "Erroneous data format",
+		 * blamed just past the '{' */
+		ph7_class *pSer = PH7_VmLookupClass(ud->pVm,"Serializable",sizeof("Serializable")-1);
+		if( pSer && PH7_VmInstanceOf(pClass,pSer)
+		 && PH7_ClassExtractMethod(pClass,"__unserialize",sizeof("__unserialize")-1) == 0 ){
+			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,
+				"Erroneous data format for unserializing '%z'",&pClass->sDisp);
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+	}
 	if( !bIncomplete
 	 && (pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ENUM|PH7_CLASS_ABSTRACT)) ){
 		/* php's object_init_ex(): "Cannot instantiate abstract class C" (or
