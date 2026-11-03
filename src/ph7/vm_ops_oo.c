@@ -429,9 +429,12 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 				rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,0,0,0,pEffNewMap);
 			}else if( pCtorArgs->sFunc.iFlags & VM_FUNC_NATIVE ){
 				/* A native constructor has no compiled formals; its by-ref positions
-				 * come from the signature-derived mask, the builtin way. */
+				 * come from the signature-derived mask, the builtin way (a named
+				 * argument by the parameter its name picks). */
 				rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
-					pCtorArgs->sFunc.pNative ? pCtorArgs->sFunc.pNative->nByRefMask : 0,0,0,pEffNewMap);
+					pCtorArgs->sFunc.pNative
+						? PH7_VmHostSlotByRefMask(pCtorArgs->sFunc.pNative,pEffNewMap,(sxu32)(pTos - pArg)) : 0,
+					0,0,pEffNewMap);
 			}else{
 				rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,
 					(ph7_vm_func_arg *)SySetBasePtr(&pCtorArgs->sFunc.aArgs),

@@ -9426,6 +9426,7 @@ PH7_PRIVATE int PH7_builtin_nl_langinfo(ph7_context *pCtx,int nArg,ph7_value **a
 #endif
 /* (every build: the tiny one compiles their callers too) */
 PH7_PRIVATE void PH7_VmMarkCtorStateClasses(ph7_vm *pVm);
+PH7_PRIVATE sxu32 PH7_VmHostSlotByRefMask(const ph7_user_func *pFunc,const VmCallArgMap *pMap,sxu32 nSlot);
 PH7_PRIVATE int PH7_ExceptionInitProps(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,ph7_value **apArg,int iPrev);
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 PH7_PRIVATE int PH7_builtin_openlog(ph7_context *pCtx,int nArg,ph7_value **apArg);

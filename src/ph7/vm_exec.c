@@ -1491,6 +1491,10 @@ static sxu32 VmHostSlotByRefMask(const ph7_user_func *pFunc,const VmCallArgMap *
 	}
 	return nMask;
 }
+PH7_PRIVATE sxu32 PH7_VmHostSlotByRefMask(const ph7_user_func *pFunc,const VmCallArgMap *pMap,sxu32 nSlot)
+{
+	return VmHostSlotByRefMask(pFunc,pMap,nSlot);
+}
 /*
  * D1: resolve deferred call arguments in [pArg, pTos) before the callee consumes them.
  *
@@ -2167,12 +2171,12 @@ static sxi32 VmResolveIndirectArgs(ph7_vm *pVm,ph7_value *pCallable,ph7_value *p
 	ph7_user_func *pHost = 0;
 	ph7_vm_func *pFn = VmIndirectCalleeFunc(&(*pVm),pCallable,&pHost);
 	if( pFn == 0 ){
-		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,pHost ? pHost->nByRefMask : 0,
-			0,0,pCallMap);
+		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
+			pHost ? VmHostSlotByRefMask(pHost,pCallMap,(sxu32)(pTos - pArg)) : 0,0,0,pCallMap);
 	}
 	if( pFn->iFlags & VM_FUNC_NATIVE ){
 		return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
-			pFn->pNative ? pFn->pNative->nByRefMask : 0,0,0,pCallMap);
+			pFn->pNative ? VmHostSlotByRefMask(pFn->pNative,pCallMap,(sxu32)(pTos - pArg)) : 0,0,0,pCallMap);
 	}
 	return PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,
 		(ph7_vm_func_arg *)SySetBasePtr(&pFn->aArgs),SySetUsed(&pFn->aArgs),0,0,0,pCallMap);
@@ -8901,15 +8905,17 @@ CalleeByName:
 					(ph7_vm_func_arg *)SySetBasePtr(&pShape->aArgs),SySetUsed(&pShape->aArgs),
 					0,0,0,pEffCallMap)
 					: PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
-						pInvHost ? pInvHost->nByRefMask : 0,0,0,pEffCallMap);
+						pInvHost ? VmHostSlotByRefMask(pInvHost,pEffCallMap,(sxu32)(pTos - pArg)) : 0,
+						0,0,pEffCallMap);
 			}else if( pVmFunc->iFlags & VM_FUNC_NATIVE ){
 				/* A native method declares no formal parameters to match against —
 				 * its by-ref positions come from the same signature-derived mask a
 				 * builtin uses, so resolve them the builtin way. Sharing this one
 				 * site (rather than repeating it in the branch below) keeps the
 				 * throw routing identical for both kinds of callee. */
+				/* (by the parameter a NAME picks, not the slot it was written in) */
 				rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,0,0,
-					pVmFunc->pNative->nByRefMask,0,0,pEffCallMap);
+					VmHostSlotByRefMask(pVmFunc->pNative,pEffCallMap,(sxu32)(pTos - pArg)),0,0,pEffCallMap);
 			}else{
 				rcDA = PH7_VmResolveDeferredArgs(&(*pVm),pArg,pTos,
 					(ph7_vm_func_arg *)SySetBasePtr(&pVmFunc->aArgs),SySetUsed(&pVmFunc->aArgs),
