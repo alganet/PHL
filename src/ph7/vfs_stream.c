@@ -8537,6 +8537,19 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 		PH7_MemObjRelease(&sRet);
 		return -1;
 	}
+	/* php casts the answer the user-visible way. An array warns and reads
+	 * "Array". An object with no __toString() is php's Error, failing the read
+	 * before stream_eof() is asked; this read fails at the same point but does
+	 * not raise it -- a throw from inside a stream op is not fenced the way one
+	 * from the method itself is, and would leave the driving builtin running
+	 * (recorded). The silent cast read such an object as nothing, and a
+	 * whole-file read waited for an end forever. */
+	if( PH7_MemObjIsNotStringable(&sRet) ){
+		PH7_MemObjRelease(&sArg);
+		PH7_MemObjRelease(&sRet);
+		return -1;
+	}
+	PH7_MemObjToStringUV(&sRet);
 	zData = ph7_value_to_string(&sRet,&nData);
 	if( nData > 0 ){
 		if( (ph7_int64)nData > nRead ){
