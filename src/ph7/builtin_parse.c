@@ -2675,7 +2675,23 @@ PH7_PRIVATE sxi32 PH7_ProcessCsv(
 		if( bQuoted ){
 			int bClosed = 0;
 			i++;
-			while( i < nLimit ){
+			if( i == nLimit ){
+				/* An enclosure that opens on the LAST byte of the text: php's
+				 * loop looks at the byte past it before it knows it is done --
+				 * the line ending's first byte, or the string's terminating NUL
+				 * -- so an escape (or enclosure) set to that byte is matched
+				 * there. An escape is copied into the field, which stays open; an
+				 * enclosure closes it empty. (`str_getcsv('"', ',', '"', "\0")`
+				 * is "\0".) */
+				int c0 = nByte > nLimit ? (unsigned char)zInput[nLimit] : 0;
+				if( c0 == encl ){
+					bClosed = 1;
+				}else if( escape != PH7_CSV_NO_ESCAPE && c0 == escape ){
+					char cByte = (char)c0;
+					SyBlobAppend(&sField,(const void *)&cByte,sizeof(char));
+				}
+			}
+			while( !bClosed && i < nLimit ){
 				int c = (unsigned char)zInput[i];
 				/* The ENCLOSURE is tested first, which only shows when the two
 				 * are the same character: `str_getcsv('"aa"b', ',', '"', '"')`
