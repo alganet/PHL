@@ -1185,6 +1185,33 @@ PH7_PRIVATE int PH7_builtin_number_format(ph7_context *pCtx,int nArg,ph7_value *
 	 * behind it is Z_PARAM_NUMBER, whose TypeError says `int|float`. An int stays
 	 * an INT, a numeric string takes the shape it looks like, and null is the scope policy's
 	 * refusal of a deprecation. */
+	if( pCtx->pArgMap && pCtx->pArgMap->bStrict ){
+		/* strict_types: the function screens itself, so the strict arm is here
+		 * too -- a number must BE one (int or float), $decimals an int, and a
+		 * separator a string or null */
+		static const char *azWant[] = { "int|float", "int", "?string", "?string" };
+		static const char *azName[] = { "num", "decimals", "decimal_separator", "thousands_separator" };
+		int i;
+		for( i = 0 ; i < nArg && i < 4 ; ++i ){
+			ph7_value *pA = apArg[i];
+			int bOk;
+			if( ph7_value_is_bool(pA) || ph7_value_is_object(pA) ){
+				bOk = 0;
+			}else if( i == 0 ){
+				bOk = ph7_value_is_float(pA) || ph7_value_is_int(pA);
+			}else if( i == 1 ){
+				bOk = !ph7_value_is_float(pA) && ph7_value_is_int(pA);
+			}else{
+				bOk = ph7_value_is_null(pA) || ph7_value_is_string(pA);
+			}
+			if( !bOk ){
+				char zBuf[64];
+				return PH7_VmThrowException(pCtx,"TypeError",
+					"number_format(): Argument #%d ($%s) must be of type %s, %s given",
+					i + 1,azName[i],azWant[i],VmValueGivenName(pA,zBuf,sizeof(zBuf)));
+			}
+		}
+	}
 	if( !PH7_MemObjIsNumeric(apArg[0]) ){
 		char zBuf[64];
 		return PH7_VmThrowException(pCtx,"TypeError",

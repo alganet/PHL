@@ -2589,7 +2589,7 @@ PH7_PRIVATE int PH7_builtin_implode(ph7_context *pCtx,int nArg,ph7_value **apArg
 		/* php's generic path: the parameters in order, then the arity rules below. */
 		char zBuf[64];
 		if( !ph7_value_is_array(apArg[0]) && (apArg[0]->iFlags & MEMOBJ_NULL) == 0
-		 && !PH7_ArgSatisfiesString(apArg[0]) ){
+		 && !PH7_ArgSatisfiesStringIn(pCtx,apArg[0]) ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"%s(): Argument #1 ($separator) must be of type array|string, %s given",
 				zName,VmValueGivenName(apArg[0],zBuf,sizeof(zBuf)));
@@ -2610,8 +2610,14 @@ PH7_PRIVATE int PH7_builtin_implode(ph7_context *pCtx,int nArg,ph7_value **apArg
 			 * ""; PHL rejects it (the null-strictness policy), naming php's DECLARED type
 			 * -- the one case where `array|string` is the right wording, because
 			 * php never narrows the union for a value it accepts. */
+			int bDirectStrict = pCtx->pArgMap && pCtx->pArgMap->bStrict
+				&& (pCtx->iFlags & PH7_CTX_CALL_DYNAMIC) == 0
+				&& SyStrnicmp(zName,"join",sizeof("join")) != 0;
+			/* (under strict_types the direct handler words it as its own refusal:
+			 * the separator a string) */
 			return PH7_VmThrowException(pCtx,"TypeError",
-				"%s(): Argument #1 ($separator) must be of type array|string, null given",zName);
+				"%s(): Argument #1 ($separator) must be of type %s, null given",zName,
+				bDirectStrict ? "string" : "array|string");
 		}
 		if( nArg < 2 || ph7_value_is_null(apArg[1]) ){
 			/* php: a string separator REQUIRES the array. `implode("x")` and
@@ -2621,7 +2627,7 @@ PH7_PRIVATE int PH7_builtin_implode(ph7_context *pCtx,int nArg,ph7_value **apArg
 				"%s(): If argument #1 ($separator) is of type string, "
 				"argument #2 ($array) must be of type array, null given",zName);
 		}
-		if( !PH7_ArgSatisfiesString(apArg[0]) ){
+		if( !PH7_ArgSatisfiesStringIn(pCtx,apArg[0]) ){
 			/* The overload is resolved, so #1 is the separator and must be a
 			 * STRING. PHL used to fall through to the central screen here and
 			 * report the whole `array|string` union instead. */

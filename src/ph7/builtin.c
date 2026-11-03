@@ -25,6 +25,17 @@ PH7_PRIVATE sxi32 PH7_IntArgResolve(
 	const char *zTypeStr,
 	sxi64 *pOut
 ){
+	if( pCtx->pArgMap && pCtx->pArgMap->bStrict
+	 && (ph7_value_is_float(pArg) || ph7_value_is_string(pArg) || ph7_value_is_bool(pArg)) ){
+		/* strict_types: no coercion at all -- what a builtin screening its own
+		 * int argument meets here never passed the shared strict screen */
+		char zBuf[64];
+		return PH7_VmThrowException(pCtx,
+			"TypeError",
+			"%s(): Argument #%d (%s) must be of type %s, %s given",
+			zFunc,iArgNum,zParamName,zTypeStr,VmValueGivenName(pArg,zBuf,sizeof(zBuf))
+			);
+	}
 	if( ph7_value_is_null(pArg) ){
 		/* php only DEPRECATES passing null to a non-nullable internal param; PHL
 		 * targets php's non-deprecated surface and rejects it with the TypeError
