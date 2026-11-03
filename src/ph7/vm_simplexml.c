@@ -791,6 +791,12 @@ static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
 		return;
 	}
 	pCtx->bAnswered = 1;
+	if( pCtx->iMode == PH7_NATIVE_PROP_READ && pCtx->bQuiet && SxeFirstNode(pSub) == 0 ){
+		/* `$x->kid ?? d`, `$x->kid ??= v`: php's BP_VAR_IS read builds a node only
+		 * for a child that is there, and reads null for one that is not */
+		PH7_ClassInstanceUnref(pSub);
+		return;
+	}
 	if( pCtx->iMode == PH7_NATIVE_PROP_READ ){
 		PH7_MemObjRelease(pCtx->pResult);
 		PH7_MemObjInit(pVm,pCtx->pResult);
