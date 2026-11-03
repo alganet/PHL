@@ -1313,6 +1313,12 @@ static int VfsPathArgUsable(ph7_value *pVal)
 	if( ph7_value_is_string(pVal) ){
 		return 1;
 	}
+	/* A number or a bool is a path too: php's weak-mode ZPP casts it ("123"),
+	 * and a strict-mode caller has already been refused by the argument screen.
+	 * Here `filesize(123)` answered false for an existing file named 123. */
+	if( pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL) ){
+		return 1;
+	}
 	return ph7_value_is_object(pVal) && !PH7_MemObjIsNotStringable(pVal);
 }
 /*
@@ -1842,7 +1848,7 @@ static int PH7_vfs_rename(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_vfs *pVfs;
 	phl_stream_ctx *pStreamCtx;
 	int rc,bThrew = 0;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -4451,7 +4457,7 @@ static int PH7_builtin_basename(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * kept a leading separator on a single-component path (basename("/a") answered
 	 * "/a", basename("/.") answered "/.") because it stopped one byte short. */
 	zBase = PH7_ExtractBaseName(zPath,iLen,&nBase);
-	if( nArg > 1 && ph7_value_is_string(apArg[1]) ){
+	if( nArg > 1 && VfsPathArgUsable(apArg[1]) ){
 		const char *zSuffix;
 		int nSuffix;
 		/* Strip suffix — php leaves the basename alone when it IS the suffix */
@@ -5030,7 +5036,7 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	int noCase = 0;
 	int iFlags = 0;
 	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -5100,7 +5106,7 @@ static int PH7_builtin_strglob(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zString,*zPattern;
 	int iEsc = '\\';
 	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -5738,7 +5744,7 @@ static int PH7_vfs_link(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zTarget,*zLink;
 	ph7_vfs *pVfs;
 	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -5901,7 +5907,7 @@ static int PH7_vfs_symlink(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zTarget,*zLink;
 	ph7_vfs *pVfs;
 	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !ph7_value_is_string(apArg[1]) ){
+	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
 		/* Missing/Invalid arguments,return FALSE */
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
