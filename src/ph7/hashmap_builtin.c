@@ -2178,30 +2178,35 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Point to the internal representation of the target array */
 	PH7_HashmapCowSeparate(pCtx->pVm, apArg[0]);
 	pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
-	/* Get the offset and clamp to valid range */
-	iOfft = ph7_value_to_int(apArg[1]);
-	if( iOfft < 0 ){
-		iOfft = (int)pSrc->nEntry + iOfft;
-		if( iOfft < 0 ){
-			iOfft = 0;
+	/* Get the offset and the length and clamp them, in php's own 64-bit
+	 * arithmetic: a 32-bit read turned PHP_INT_MAX into -1 (one element from
+	 * the end) and PHP_INT_MIN into 0. NULL length means "all remaining". */
+	{
+		sxi64 nIn = (sxi64)pSrc->nEntry;
+		sxi64 iOff64 = ph7_value_to_int64(apArg[1]);
+		sxi64 iLen64;
+		if( iOff64 < 0 ){
+			iOff64 = nIn + iOff64;
+			if( iOff64 < 0 ){
+				iOff64 = 0;
+			}
+		}else if( iOff64 > nIn ){
+			iOff64 = nIn;
 		}
-	}else if( iOfft > (int)pSrc->nEntry ){
-		iOfft = (int)pSrc->nEntry;
-	}
-	/* Get the length and clamp to valid range.
-	 * NULL means "all remaining" (same as omitting the argument). */
-	iLength = (int)pSrc->nEntry - iOfft;
-	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
-		iLength = ph7_value_to_int(apArg[2]);
-		if( iLength < 0 ){
-			iLength = ((int)pSrc->nEntry + iLength) - iOfft;
-			if( iLength < 0 ){
-				iLength = 0;
+		iLen64 = nIn - iOff64;
+		if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
+			iLen64 = ph7_value_to_int64(apArg[2]);
+			if( iLen64 < 0 ){
+				iLen64 = nIn - iOff64 + iLen64;
+				if( iLen64 < 0 ){
+					iLen64 = 0;
+				}
+			}else if( (sxu64)iOff64 + (sxu64)iLen64 > (sxu64)nIn ){
+				iLen64 = nIn - iOff64;
 			}
 		}
-		if( iOfft + iLength > (int)pSrc->nEntry ){
-			iLength = (int)pSrc->nEntry - iOfft;
-		}
+		iOfft = (int)iOff64;
+		iLength = (int)iLen64;
 	}
 	/* Create the result array for removed elements */
 	pArray = ph7_context_new_array(pCtx);
