@@ -5548,6 +5548,43 @@ static const char * ExprStrayCloser(ph7_gen_state *pGen)
  *   the operand LEFT of the operator (`5 = 1`, `A::K += 1`, `(1+2)++`) —  php
  *   has already shifted it and stops AT the operator, so that is what it names.
  */
+/*
+ * Does a postfix step's operand still sit inside a PREFIX one (`--A--`,
+ * `++A::B--`, `--[1]++`)? php's parser read the prefix `--` wanting a variable,
+ * and a name, a class constant, a magic constant or a short array can still
+ * become one -- so the postfix token it stops on is named with what would have
+ * gone on: `->`, `?->` or `[`. (A string or a parenthesized operand reaches
+ * the same clause on another path; a number is refused at itself.)
+ */
+static int ExprPrefixStepWantsMember(ph7_gen_state *pGen,const ph7_expr_node *pOperand)
+{
+	const ph7_expr_node *pFirst = pOperand;
+	const SyToken *pBefore;
+	sxi32 iOp;
+	if( pOperand == 0 || (pOperand->iFlags & EXPR_NODE_PARENS) || pGen->pTokenSet == 0 ){
+		return 0;
+	}
+	while( pFirst->pOp && pFirst->pLeft ){
+		pFirst = pFirst->pLeft;   /* an operator node starts at its operator: `A::B` at `::` */
+	}
+	if( pFirst->pStart == 0 || pFirst->pStart <= (SyToken *)SySetBasePtr(pGen->pTokenSet) ){
+		return 0;
+	}
+	pBefore = &pFirst->pStart[-1];
+	if( (pBefore->nType & PH7_TK_OP) == 0 || pBefore->pUserData == 0 ){
+		return 0;
+	}
+	iOp = ((const ph7_expr_op *)pBefore->pUserData)->iOp;
+	if( iOp != EXPR_OP_INCR && iOp != EXPR_OP_DECR ){
+		return 0;
+	}
+	if( pOperand->pOp == 0 ){
+		return pOperand->xCode == PH7_CompileShortArray
+			|| (pOperand->xCode == PH7_CompileLiteral && (pOperand->pStart->nType & PH7_TK_ID));
+	}
+	return pOperand->pOp->iOp == EXPR_OP_DC && pOperand->pRight && pOperand->pRight->pOp == 0
+		&& pOperand->pRight->xCode != PH7_CompileVariable;
+}
 static sxi32 ExprWriteTargetNotAVariable(ph7_gen_state *pGen,ph7_expr_node *pOpNode)
 {
 	sxi32 rc;
@@ -7450,6 +7487,21 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				 || (apNode[iLeft]->pOp == 0 && apNode[iLeft]->xCode != PH7_CompileVariable)
 				 || ( apNode[iLeft]->pOp && (apNode[iLeft]->pOp->iPrec != 2 /* Postfix */
 					 || PH7_ExprNodeIsClassConst(apNode[iLeft]))) ){
+					 {
+						 /* `--A--`, `--A-- + 1`: a step right after a name a prefix one
+						  * wants as its variable is that variable going on, and php
+						  * names it with what would have continued it */
+						 sxi32 iOperand = iCur - 1;
+						 while( iOperand >= 0 && apNode[iOperand] == 0 ){
+							 iOperand--;
+						 }
+						 if( iOperand >= 0 && pNode->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+						  && (pNode->pStart[-1].nType & PH7_TK_OP) == 0
+						  && ExprPrefixStepWantsMember(pGen,apNode[iOperand]) ){
+							 rc = PH7_GenSyntaxError(pGen,pNode->pStart,"\"->\" or \"?->\" or \"[\"");
+							 return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+						 }
+					 }
 					 /* Not a variable. Nothing to the right at all means the operator
 					  * was POSTFIX and its target (already passed over) was refused,
 					  * which is where php stops; otherwise this is a PREFIX operator
