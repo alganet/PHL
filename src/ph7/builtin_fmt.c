@@ -624,6 +624,11 @@ PH7_PRIVATE sxi32 PH7_InputFormat(
 						/* A throw nothing parked */
 						rcRet = rcSv;
 						goto Done;
+					}else{
+						/* php's exception is pending for the rest of the format, and
+						 * php calls no error handler meanwhile: a later "Array to
+						 * string conversion" is printed, never handled */
+						pCtx->pVm->pHandlerThrew = pCtx->pVm->pNativeCall;
 					}
 					zBuf = "";
 					length = 0;
