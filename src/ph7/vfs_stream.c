@@ -1100,21 +1100,23 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 			 * head: each one's tail has to travel through the rest. */
 			iStatus = PH7_FilterChainProcess(pChain,zRaw,(sxu32)nRaw,iF,iF,&pDev->sFilt,0);
 		}
+		if( iStatus == PHL_PSFS_ERR_FATAL ){
+			/* A refusal ends the reading -- on the closing pass too. php reports
+			 * it to the reader as a FAILURE (`fread()` answers false, once) and
+			 * raises the end flag with it ("the stream is borked"); what earlier
+			 * calls already produced is still the reader's, so the failure waits
+			 * behind it. */
+			pDev->bFiltDone = 1;
+			pDev->bFiltErr = 1;
+			pDev->bEof = 1;
+			pChain->pVm->nReadFilterRefusals++;
+			break;
+		}
 		if( bEndNow ){
 			/* The device is spent, and the call above was the chain's CLOSING
 			 * one: running it again would make a buffering filter emit its tail
 			 * twice, so the chain is finished for good. */
 			pDev->bFiltDone = 1;
-			break;
-		}
-		if( iStatus == PHL_PSFS_ERR_FATAL ){
-			/* A refusal ends the reading. php reports it to the reader as a
-			 * FAILURE — `fread()` answers false, once — and only then as an end
-			 * of file; what earlier calls already produced is still the
-			 * reader's, so the failure waits behind it. */
-			pDev->bFiltDone = 1;
-			pDev->bFiltErr = 1;
-			pChain->pVm->nReadFilterRefusals++;
 			break;
 		}
 	}
