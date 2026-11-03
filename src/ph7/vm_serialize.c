@@ -1593,7 +1593,11 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		 * class lookup: php never autoloads a name it was told not to build. */
 		bIncomplete = bStampName = 1;
 	}else{
-		pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,TRUE,0);
+		/* Every kind of class is FOUND -- an abstract class, an interface, a
+		 * trait or an enum is refused below as `new` would refuse it, never
+		 * read as unknown (which built the carrier for them, and a hollow enum
+		 * object for an enum). */
+		pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,FALSE,0);
 		if( pClass == 0 ){
 			/* Unknown even after autoload: php gives the unserialize_callback_func
 			 * ini one chance to declare it, then falls back to the carrier and
@@ -1726,6 +1730,14 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,
 				"Class %z has no unserializer",&pClass->sDisp);
 		}
+	}
+	if( !bIncomplete
+	 && (pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ENUM|PH7_CLASS_ABSTRACT)) ){
+		/* php's object_init_ex(): "Cannot instantiate abstract class C" (or
+		 * interface, trait, enum), thrown before any member is read */
+		PH7_VmCheckInstantiable(ud->pCtx,pClass);
+		ud->exc = 1;
+		return 0;
 	}
 	pThis = PH7_NewClassInstance(ud->pVm,pClass);
 	if( pThis == 0 ){ return 0; }
