@@ -1549,13 +1549,21 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		 * end of the digits, after the "out of range" warning for an overflow. */
 		const char *zQuote = ud->zCur - 1;
 		sxu64 uCount;
-		int bNeg, nDigits;
+		int bNeg;
 		if( !VmUnExpect(ud,':') ){
 			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 			return 0;
 		}
-		nDigits = VmUnParseCount(ud,1,&uCount,&bNeg);
-		if( nDigits == 0 || (bNeg && uCount > 0) || uCount > (sxu64)(ud->zEnd - zQuote)/2 ){
+		if( ud->zEnd - zQuote <= 2 ){
+			/* nothing after `":` at all: php's own bare warning, blaming the
+			 * class name's closing quote */
+			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,"Bad unserialize data");
+			if( ud->zErr == 0 ){ ud->zErr = zQuote; }
+			return 0;
+		}
+		/* no digits at all reads as 0, which php accepts (`O:8:"stdClass"::{}`) */
+		(void)VmUnParseCount(ud,1,&uCount,&bNeg);
+		if( (bNeg && uCount > 0) || uCount > (sxu64)(ud->zEnd - zQuote)/2 ){
 			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 			return 0;
 		}
