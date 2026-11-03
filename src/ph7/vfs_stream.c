@@ -1466,8 +1466,11 @@ PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int
 		return -1;
 	}
 	/* A filter that held its input back (FEED_ME) still consumed it: php's
-	 * fwrite() answers the length it was given, and moves the position by it. */
-	pDev->iPos += nLen;
+	 * fwrite() answers the length it was given. The POSITION is another matter:
+	 * php moves it in _php_stream_write_buffer, by what reached the device -- so
+	 * ftell() after 20 bytes through base64 says 24 (two bytes still held), and
+	 * through zlib.deflate 0 until a flush emits the compressed block. */
+	pDev->iPos += nWr;
 	return nLen;
 }
 /*
@@ -1490,8 +1493,13 @@ PH7_PRIVATE void PH7_StreamFlushWriteChain(io_private *pDev)
 	if( PH7_FilterChainProcess(pChain,0,0,PHL_PSFS_FLAG_FLUSH_INC,
 			PHL_PSFS_FLAG_FLUSH_INC,&sOut,0) != PHL_PSFS_ERR_FATAL
 	 && SyBlobLength(&sOut) > 0 ){
-		pDev->pStream->xWrite(pDev->pHandle,SyBlobData(&sOut),
+		ph7_int64 nWr;
+		StreamSeedPosition(pDev);
+		nWr = pDev->pStream->xWrite(pDev->pHandle,SyBlobData(&sOut),
 			(ph7_int64)SyBlobLength(&sOut));
+		if( nWr > 0 ){
+			pDev->iPos += nWr;   /* what reached the device moves the position */
+		}
 	}
 	SyBlobRelease(&sOut);
 }
