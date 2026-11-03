@@ -926,6 +926,17 @@ struct unserialize_data
 	int allowAll;     /* allowed_classes: TRUE unless the option said false or a list */
 	ph7_value *pAllowedList; /* ... the list, when one was given (else NULL) */
 	SySet aRef;       /* VmUnRef, one per value read: php's reading var_hash */
+	SySet *pDelayed;  /* when set, __unserialize()/__wakeup() calls queue here and
+	                   * run once the whole payload is read (php's var_destroy) */
+};
+/* One queued wakeup: the object (holding a reference of its own), the method,
+ * and __unserialize()'s array (0 for __wakeup()). */
+typedef struct VmUnDelayed VmUnDelayed;
+struct VmUnDelayed
+{
+	ph7_class_instance *pThis;
+	ph7_class_method *pMethod;
+	ph7_value *pArr;
 };
 /*
  * The reading half of the back-reference graph: what the payload's Nth value
@@ -1605,7 +1616,17 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		 * trait or an enum is refused below as `new` would refuse it, never
 		 * read as unknown (which built the carrier for them, and a hollow enum
 		 * object for an enum). */
-		pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,FALSE,0);
+		{
+			sxi32 nBrcLook = ud->pVm->nBoundaryRc;
+			const void *pResumeLook = (const void *)ud->pVm->pResumeFrame;
+			pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,FALSE,0);
+			if( pClass == 0 && PH7_VmClassLookupRaised(ud->pVm,nBrcLook,pResumeLook) ){
+				/* the AUTOLOADER threw: php's parse ends there, and the
+				 * exception is the call's answer (no wakeup runs after it) */
+				ud->exc = 1;
+				return 0;
+			}
+		}
 		if( pClass == 0 ){
 			/* Unknown even after autoload: php gives the unserialize_callback_func
 			 * ini one chance to declare it, then falls back to the carrier and
@@ -1878,7 +1899,24 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		ph7_context_release_value(ud->pCtx,pObjVal);
 		return 0;
 	}
-	/* Wakeup protocol: __unserialize($array) first, else __wakeup(). */
+	/* Wakeup protocol: __unserialize($array) first, else __wakeup(). unserialize()
+	 * itself QUEUES the call, as php does: every one runs after the whole payload
+	 * is read, in the order the objects were completed (see VmUnRunDelayed). */
+	if( ud->pDelayed ){
+		VmUnDelayed sEntry;
+		if( pMethod == 0 ){
+			pMethod = PH7_ClassExtractMethod(pClass,"__wakeup",sizeof("__wakeup")-1);
+			pArrVal = 0;
+		}
+		if( pMethod ){
+			sEntry.pThis = pThis;
+			sEntry.pMethod = pMethod;
+			sEntry.pArr = pArrVal;
+			pThis->iRef++;
+			SySetPut(ud->pDelayed,(const void *)&sEntry);
+		}
+		return pObjVal;
+	}
 	if( pMethod ){
 		ph7_value sRes; sxi32 rc;
 		PH7_MemObjInit(ud->pVm,&sRes);
@@ -2302,6 +2340,7 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	ud.exc = 0;
 	ud.allowAll = 1;
 	ud.pAllowedList = 0;
+	ud.pDelayed = 0;   /* a nested reader wakes each object as it completes */
 	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
 	pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
 	SySetRelease(&ud.aRef);
@@ -2321,12 +2360,72 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	return SXRET_OK;
 }
 /*
+ * php's var_destroy(): the queued __unserialize()/__wakeup() calls, in order.
+ * The first that throws (or bFailed, when the parse itself threw) ends them;
+ * that object and every one not yet called are marked as already destructed,
+ * so php runs no __destruct for an object it never woke. Each entry's own
+ * reference is released after its turn. Answers the throw's status, if any.
+ */
+static sxi32 VmUnRunDelayed(ph7_context *pCtx,SySet *pSet,int bFailed)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	VmUnDelayed *aEntry = (VmUnDelayed *)SySetBasePtr(pSet);
+	sxu32 i, n = SySetUsed(pSet);
+	sxi32 rcOut = SXRET_OK;
+	ph7_class_instance *pThrown = 0;
+	for( i = 0 ; i < n ; ++i ){
+		VmUnDelayed *pE = &aEntry[i];
+		if( !bFailed ){
+			ph7_value sRes;
+			sxi32 rc;
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc;
+			/* FENCED: php's exception unwinds out of unserialize() only after
+			 * the rest of the queue is skipped and the returned value is freed,
+			 * so a catch around the call runs after that -- not at the throw */
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			PH7_MemObjInit(pVm,&sRes);
+			rc = PH7_VmCallMagicMethod(pVm,pE->pThis,pE->pMethod,&sRes,
+				pE->pArr ? 1 : 0,pE->pArr ? &pE->pArr : 0);
+			PH7_MemObjRelease(&sRes);
+			pVm->nThrowFence = nFenceIn;
+			pThrown = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			if( pThrown ){
+				pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+				rc = PH7_EXCEPTION;
+			}
+			if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
+				bFailed = 1;
+				rcOut = rc;
+				pE->pThis->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
+			}
+		}else{
+			pE->pThis->iFlags |= CLASS_INSTANCE_DTOR_CALLED;
+		}
+		if( pE->pArr ){
+			ph7_context_release_value(pCtx,pE->pArr);
+		}
+		PH7_ClassInstanceUnref(pE->pThis);
+	}
+	SySetRelease(pSet);
+	if( pThrown ){
+		/* the value being returned goes first, as php's unwinding frees it */
+		ph7_result_null(pCtx);
+		rcOut = PH7_VmThrowInstance(pCtx,pThrown);   /* consumes the reference */
+	}
+	return rcOut;
+}
+/*
  * mixed unserialize(string $str)
  *  Create a PHP value from a stored representation. Returns false on failure.
  */
 PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	unserialize_data ud;
+	SySet sDelayed;
 	const char *zIn;
 	int nByte;
 	int iMaxDepth = SERIALIZE_MAX_DEPTH;
@@ -2372,10 +2471,14 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	ud.allowAll = bAllowAll;
 	ud.pAllowedList = pAllowedList;
 	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
+	SySetInit(&sDelayed,&pCtx->pVm->sAllocator,sizeof(VmUnDelayed));
+	ud.pDelayed = &sDelayed;
 	pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
 	SySetRelease(&ud.aRef);
 	if( ud.exc ){
-		/* A __wakeup()/__unserialize() threw: let the exception unwind. */
+		/* The parse itself threw (a Serializable's unserialize(), a class that
+		 * refuses): let the exception unwind, and wake nothing. */
+		VmUnRunDelayed(pCtx,&sDelayed,1);
 		return PH7_EXCEPTION;
 	}
 	if( pVal == 0 ){
@@ -2389,7 +2492,8 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 			"Error at offset %d of %d bytes",
 			(int)((ud.zErr ? ud.zErr : ud.zCur) - zIn),nByte);
 		ph7_result_bool(pCtx,0);
-		return PH7_OK;
+		/* php still wakes what it built, after the warning */
+		return VmUnRunDelayed(pCtx,&sDelayed,0);
 	}
 	if( ud.zCur < ud.zEnd ){
 		/* php parses the FIRST value and keeps it, but says the rest was ignored. */
@@ -2399,5 +2503,5 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	}
 	ph7_result_value(pCtx,pVal);
 	ph7_context_release_value(pCtx,pVal);
-	return PH7_OK;
+	return VmUnRunDelayed(pCtx,&sDelayed,0);
 }
