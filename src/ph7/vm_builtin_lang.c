@@ -2231,6 +2231,7 @@ struct compact_data
 	int iArg;           /* 1-based ARGUMENT this element came from: php names the
 	                     * argument even for an element found inside a nested
 	                     * array, never the element's own position. */
+	sxi32 rcThrow;      /* The "Recursion detected" refusal, once raised */
 };
 /*
  * php's two compact() diagnostics, both E_WARNING and both non-fatal (the entry
@@ -2259,6 +2260,24 @@ static void VmCompactUndefined(ph7_context *pCtx,SyString *pVar)
 	}
 	ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 		"Undefined variable $%.*s",(int)pVar->nByte,pVar->zString);
+}
+static int VmCompactCallback(ph7_value *pKey,ph7_value *pValue,void *pUserData);
+/*
+ * Walk one array of names for [compact()]. php marks every such array while it is
+ * inside it (the top-level argument too): meeting a marked one again means the list
+ * holds itself, and php throws "Recursion detected" and stops there.
+ */
+static int VmCompactWalk(ph7_hashmap *pMap,struct compact_data *pData)
+{
+	int rc;
+	if( pMap->iFlags & HASHMAP_COMPACTING ){
+		pData->rcThrow = PH7_VmThrowException(pData->pCtx,"Error","Recursion detected");
+		return SXERR_ABORT;
+	}
+	pMap->iFlags |= HASHMAP_COMPACTING;
+	rc = PH7_HashmapWalk(pMap,VmCompactCallback,pData);
+	pMap->iFlags &= ~HASHMAP_COMPACTING;
+	return rc;
 }
 /*
  * Walker callback for the [compact()] function defined below.
@@ -2292,7 +2311,7 @@ static int VmCompactCallback(ph7_value *pKey,ph7_value *pValue,void *pUserData)
 		if( pData->nRecCount < 32 ){
 			int rc;
 			pData->nRecCount++;
-			rc = PH7_HashmapWalk((ph7_hashmap *)pValue->x.pOther,VmCompactCallback,pUserData);
+			rc = VmCompactWalk((ph7_hashmap *)pValue->x.pOther,pData);
 			pData->nRecCount--;
 			return rc;
 		}
@@ -2359,7 +2378,11 @@ PH7_PRIVATE int vm_builtin_compact(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				sData.pArray = pArray;
 				sData.pCtx = pCtx;
 				sData.iArg = i + 1;
-				PH7_HashmapWalk(pMap,VmCompactCallback,&sData);
+				sData.rcThrow = PH7_OK;
+				VmCompactWalk(pMap,&sData);
+				if( sData.rcThrow != PH7_OK ){
+					return sData.rcThrow;
+				}
 			}else{
 				VmCompactBadName(pCtx,i + 1,apArg[i]);
 			}

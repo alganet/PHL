@@ -893,6 +893,10 @@ struct ph7_hashmap
                                * object, not for the map (php's ephemeron), so the cycle
                                * collector walks it from the key (PH7_WeakMapValueNode) and
                                * never from here. */
+#define HASHMAP_COMPACTING 0x20 /* php's GC_PROTECT_RECURSION for an array, worn by
+                               * compact() on every array of names it is inside (the
+                               * top-level argument included), so a list of names that
+                               * holds itself throws php's "Recursion detected". */
 /* An instance of the following structure is the context
  * for the FOREACH_STEP/FOREACH_INIT VM instructions.
  * Those instructions are used to implement the 'foreach'
