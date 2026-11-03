@@ -1511,6 +1511,39 @@ PH7_PRIVATE sxi32 PH7_HashmapCmp(
 	return rc;
 }
 /*
+ * php's SEPARATE_ZVAL on one element: a node bound to a REFERENCE (`['k' => &$v]`
+ * carried into a copy) is given a private slot holding a copy of the value,
+ * installed in place so the node keeps its key and its position. A write to the
+ * node then lands in the copy instead of in the caller's variable. Returns the
+ * node's own value, or 0 if it has none.
+ */
+PH7_PRIVATE ph7_value * HashmapNodeUnbind(ph7_vm *pVm,ph7_hashmap_node *pNode)
+{
+	ph7_value *pOld = HashmapExtractNodeValue(pNode);
+	ph7_value *pNew;
+	ph7_value sSafe;
+	if( pOld == 0 ){
+		return 0;
+	}
+	if( !PH7_HashmapNodeIsRef(pNode) ){
+		/* Already this node's own value. */
+		return pOld;
+	}
+	/* Shallow snapshot first: reserving used to grow (move) pVm->aMemObj, and
+	 * pOld points into it -- the same rule HashmapInsertIntKey follows. Redundant
+	 * now the table is segmented; left for the harvest sweep. */
+	sSafe = *pOld;
+	pNew = PH7_ReserveMemObj(pVm);
+	if( pNew == 0 ){
+		return 0;
+	}
+	PH7_MemObjStore(&sSafe,pNew);
+	PH7_VmRefObjRemove(pVm,pNode->nValIdx,0,pNode);
+	pNode->iFlags &= ~HASHMAP_NODE_FOREIGN_OBJ;
+	pNode->nValIdx = pNew->nIdx;
+	return pNew;
+}
+/*
  * Duplicate a hashmap node.
  * This function is used by HashmapMerge, HashmapOverwrite and PH7_HashmapDup.
  */
@@ -1551,6 +1584,20 @@ static sxi32 HashmapDuplicateNode(
 		return rc;
 	}
 	sSafeVal = *pVal;
+	if( iAction != 2 ){
+		/* A key pDest already holds is REPLACED, as php's zend_hash_update replaces
+		 * the bucket: a referenced element there (`array_replace(['a' => &$y], ...)`)
+		 * is unbound first, or the store below would write through it into $y. */
+		ph7_hashmap_node *pOld = 0;
+		if( pEntry->iType == HASHMAP_BLOB_NODE ){
+			HashmapLookupBlobKey(pDest,SyBlobData(&pEntry->xKey.sKey),SyBlobLength(&pEntry->xKey.sKey),&pOld);
+		}else if( iAction == 1 ){
+			HashmapLookupIntKey(pDest,pEntry->xKey.iKey,&pOld);
+		}
+		if( pOld && PH7_HashmapNodeIsRef(pOld) ){
+			HashmapNodeUnbind(pDest->pVm,pOld);
+		}
+	}
 
 	if( pEntry->iType == HASHMAP_BLOB_NODE ){
 		/* Blob key insertion */

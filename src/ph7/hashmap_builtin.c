@@ -483,40 +483,6 @@ static int MergeRecIsAncestor(const merge_rec_frame *pFrame,const void *pWalked)
 static sxi32 MergeRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc,
 	int nDepth,const merge_rec_frame *pParent);
 /*
- * php's SEPARATE_ZVAL on the destination entry. The result array carries a
- * REFERENCED element across as a reference (`['k' => &$v]` still var_dumps as
- * `&`), so a key that then has to MERGE would write through that reference and
- * change the caller's variable — php gives the entry a private zval first.
- * Here that is a private slot holding a copy, installed in place so the node
- * keeps its key and its position.
- */
-static ph7_value * MergeRecSeparateNode(ph7_vm *pVm,ph7_hashmap_node *pNode)
-{
-	ph7_value *pOld = HashmapExtractNodeValue(pNode);
-	ph7_value *pNew;
-	ph7_value sSafe;
-	if( pOld == 0 ){
-		return 0;
-	}
-	if( !PH7_HashmapNodeIsRef(pNode) ){
-		/* Already this node's own value. */
-		return pOld;
-	}
-	/* Shallow snapshot first: reserving used to grow (move) pVm->aMemObj, and
-	 * pOld points into it — the same rule HashmapInsertIntKey follows. Redundant
-	 * now the table is segmented; left for the harvest sweep. */
-	sSafe = *pOld;
-	pNew = PH7_ReserveMemObj(pVm);
-	if( pNew == 0 ){
-		return 0;
-	}
-	PH7_MemObjStore(&sSafe,pNew);
-	PH7_VmRefObjRemove(pVm,pNode->nValIdx,0,pNode);
-	pNode->iFlags &= ~HASHMAP_NODE_FOREIGN_OBJ;
-	pNode->nValIdx = pNew->nIdx;
-	return pNew;
-}
-/*
  * Merge one SOURCE value into the destination slot a string key already holds.
  * php's rule: the destination becomes an ARRAY (a null one becomes `[null]`),
  * an OBJECT source is read as its property array, and then either the two
@@ -606,9 +572,9 @@ static sxi32 MergeRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc
 			SyBlobLength(&pEntry->xKey.sKey),&pDup) == SXRET_OK && pDup ){
 			/* Separate FIRST. This was because separating grew (and moved) the
 			 * pool both value pointers live in; P1's fixed segments retired that,
-			 * but the order still matters -- MergeRecSeparateNode is what gives
+			 * but the order still matters -- HashmapNodeUnbind is what gives
 			 * the destination node a value of its own to be read. */
-			ph7_value *pDestVal = MergeRecSeparateNode(pCtx->pVm,pDup);
+			ph7_value *pDestVal = HashmapNodeUnbind(pCtx->pVm,pDup);
 			pVal = HashmapExtractNodeValue(pEntry);
 			if( pDestVal == 0 || pVal == 0 ){
 				continue;
