@@ -1478,6 +1478,9 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 	pVm->pNativeCall = &sRec;
 	rc = xFunc(pCtx,pExtra ? 2 : 1,apCall);
 	pVm->pNativeCall = sRec.pPrev;
+	if( pVm->pHandlerThrew == &sRec ){
+		pVm->pHandlerThrew = sRec.pPrev;
+	}
 	if( pVm->pHeldExc && pVm->pHeldCall == &sRec ){
 		/* an exception the array function left pending is the method's: its own
 		 * call door throws it when the method returns */

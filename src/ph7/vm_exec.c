@@ -10894,6 +10894,9 @@ NativeCall:
 		 * the file that loaded it. */
 		if( !bFoldedCallee && !pFunc->bConstruct ){
 			pVm->pNativeCall = &sNativeCall;
+			if( pVm->pHandlerThrew == &sNativeCall ){
+				pVm->pHandlerThrew = 0;   /* an older record at this address */
+			}
 		}
 		/* The frame's arguments, for a trace's `args`: php's frame holds them before
 		 * its ZPP runs, so an arity or type refusal from the screens below names
@@ -11056,6 +11059,9 @@ NativeCallDone:
 			PH7_ClassInstanceUnref(pViaClosure);
 		}
 		pVm->pNativeCall = sNativeCall.pPrev;
+		if( pVm->pHandlerThrew == &sNativeCall ){
+			pVm->pHandlerThrew = 0;
+		}
 		if( sTailMap.aNames ){
 			SyMemBackendFree(&pVm->sAllocator,sTailMap.aNames);
 		}

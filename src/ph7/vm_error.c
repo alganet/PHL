@@ -500,17 +500,20 @@ static sxi32 VmInvokeErrorHandler(ph7_vm *pVm, sxi32 iErr, const char *zMessage,
 	if( !ph7_value_is_null(&pVm->sErrCB)
 	 && (pVm->iErrCBLevels & (sxi64)PH7_VmErrPhpBit(iErr)) != 0 ){
 		ph7_value apArg[4];
-		if( pVm->pHeldExc ){
-			/* php calls no userland function while an exception is pending: the
-			 * handler call is skipped, and with it the diagnostic -- neither
-			 * printed nor recorded. */
-			return 0;
-		}
 		ph7_value *apArgPtr[4];
 		ph7_value sResult;
 		ph7_value sRunning;
 		SyString sErr;
 		int bReport;
+		int bInternal = 0;
+		if( pVm->pHeldExc
+		 || (pVm->pHandlerThrew != 0 && pVm->pHandlerThrew == pVm->pNativeCall) ){
+			/* php calls no userland function while an exception is pending --
+			 * one held for the running internal call, or the one this handler
+			 * threw for an earlier diagnostic of it: the call is skipped, and
+			 * with it the diagnostic, neither printed nor recorded. */
+			return 0;
+		}
 		/* PH7_CTX_NOTICE is the engine's own severity token, 3 — a number php has no
 		 * E_* constant for. The reporting mask and the "Notice: " label already read
 		 * it as E_NOTICE; the handler was the one place it leaked, so a userland
@@ -573,6 +576,7 @@ static sxi32 VmInvokeErrorHandler(ph7_vm *pVm, sxi32 iErr, const char *zMessage,
 				 * handler that throws by itself. */
 				VmBoundaryPark(pVm,rcCb);
 			}else if( VmErrRaisedByInternal(pVm) ){
+				bInternal = 1;
 				rcCb = PH7_VmCallUserFunction(pVm,&sRunning,4,apArgPtr,&sResult);
 			}else{
 				/* Raised by the running userland code itself -- an opcode, or a
@@ -592,7 +596,12 @@ static sxi32 VmInvokeErrorHandler(ph7_vm *pVm, sxi32 iErr, const char *zMessage,
 				 * reports the original diagnostic then — the exception supersedes
 				 * it (and is routed by the boundary parking / fetch-point router).
 				 * Reporting it here would print a spurious Warning AFTER the
-				 * user's catch already ran. */
+				 * user's catch already ran. An internal function that raised it
+				 * goes on in php with the exception pending, and calls the handler
+				 * no more. */
+				if( bInternal ){
+					pVm->pHandlerThrew = pVm->pNativeCall;
+				}
 				PH7_MemObjRelease(&apArg[0]);
 				PH7_MemObjRelease(&apArg[1]);
 				PH7_MemObjRelease(&apArg[2]);

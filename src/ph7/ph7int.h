@@ -5102,6 +5102,10 @@ struct ph7_vm
 	                             * error handler runs. One reference. */
 	const VmNativeCall *pHeldCall; /* ...the call whose door throws it: an IDENTITY, never
 	                             * dereferenced (a record may sit on a stack long gone) */
+	const VmNativeCall *pHandlerThrew; /* the internal call whose diagnostic's user error
+	                             * handler THREW: php's exception is pending until that call
+	                             * returns, so no handler runs for the rest of it (an
+	                             * identity too; its door clears it) */
 	sxi32 nBoundaryRc;          /* C-boundary parked throw status (0 / PH7_EXCEPTION / PH7_ABORT).
 	                             * Set by VmBoundaryPark when a PHP callee invoked from a C site
 	                             * (magic method, cast hook, __destruct, user callback) raised and
