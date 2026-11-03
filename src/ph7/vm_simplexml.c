@@ -807,7 +807,15 @@ static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
 		if( pCtx->iMode == PH7_NATIVE_PROP_ISSET || pCtx->iMode == PH7_NATIVE_PROP_EXISTS ){
 			bAns = SxeFirstNode(pSub) != 0;
 		}else{
-			bAns = SxeBool(pVm,pSub);
+			/* empty(): php's sxe_prop_dim_exists judges the first child of that
+			 * name by its CONTENT -- none at all, or one text node that is "" or
+			 * "0", is empty (an attribute does not count) */
+			xmlNodePtr pKid = SxeFirstNode(pSub);
+			xmlNodePtr pIn = pKid ? pKid->children : 0;
+			bAns = pKid != 0 && pIn != 0
+				&& !(pIn->type == XML_TEXT_NODE && pIn->next == 0
+				     && (pIn->content == 0 || pIn->content[0] == 0
+				      || xmlStrEqual(pIn->content,(const xmlChar *)"0")));
 		}
 		PH7_MemObjRelease(pCtx->pResult);
 		ph7_value_bool(pCtx->pResult,bAns);
