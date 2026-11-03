@@ -1620,6 +1620,15 @@ static int vm_builtin_ini_set(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php takes $value as a bare zval and switches on its type: an array, any
+	 * object (a Stringable one too) and a resource fall to its own refusal,
+	 * which names no given type (the signature row carries `~` for that). */
+	if( ph7_value_is_array(apArg[1]) || ph7_value_is_object(apArg[1])
+	 || ph7_value_is_resource(apArg[1]) ){
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #2 ($value) must be of type string|int|float|bool|null",
+			ph7_function_name(pCtx));
+	}
 	zName = ph7_value_to_string(apArg[0],&nName);
 	pSlot = IniFind(pVm,zName,(sxu32)nName);
 	if( pSlot == 0 || (pSlot->iAccess & VM_INI_USER) == 0 ){
