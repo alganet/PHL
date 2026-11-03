@@ -2231,11 +2231,18 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		while( (pRnode = PH7_HashmapGetNextEntry(pRep)) != 0 ){
 			pRvalue = HashmapExtractNodeValue(pRnode);
 			if( pRvalue ){
-				/* Make a stack copy before inserting.  HashmapInsert() may
-				 * grow the VM memobj pool, which would invalidate pRvalue
-				 * since it points into that same pool. */
-				sSafeVal = *pRvalue;
-				rc = HashmapInsert(pSrc,0,&sSafeVal);
+				if( PH7_HashmapNodeIsRef(pRnode) ){
+					/* php copies the replacement's zvals, reference wrappers
+					 * included: a referenced element goes in as the same
+					 * reference, under the next integer key. */
+					rc = HashmapInsertNode(pSrc,pRnode,FALSE);
+				}else{
+					/* Make a stack copy before inserting.  HashmapInsert() may
+					 * grow the VM memobj pool, which would invalidate pRvalue
+					 * since it points into that same pool. */
+					sSafeVal = *pRvalue;
+					rc = HashmapInsert(pSrc,0,&sSafeVal);
+				}
 				if( rc == SXRET_OK && pSrc->pLast != 0 ){
 					pNewNode = pSrc->pLast;
 					HashmapMoveLastAfter(pSrc,pInsertAfter);
