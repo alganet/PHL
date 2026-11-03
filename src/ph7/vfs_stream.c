@@ -10088,6 +10088,30 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( bConnect && memchr(zAddr,0,(size_t)nAddr) ){
+		/* A NUL byte anywhere in the address (php's advisory fix): refused before
+		 * any lookup, which would otherwise have resolved the part before it.
+		 * stream_socket_client() shows the address with the NUL spelled `\0`;
+		 * fsockopen() its host cut at the NUL, then the port. */
+		char zEsc[600];
+		int nEsc = 0, j;
+		if( bClientForm ){
+			for( j = 0 ; j < nRaw && nEsc < (int)sizeof(zEsc) - 2 ; j++ ){
+				if( zRaw[j] == 0 ){
+					zEsc[nEsc++] = '\\';
+					zEsc[nEsc++] = '0';
+				}else{
+					zEsc[nEsc++] = zRaw[j];
+				}
+			}
+		}else{
+			nEsc = (int)SyBufferFormat(zEsc,sizeof(zEsc),"%s:%d",zRaw,iPortArg);
+		}
+		SockAddressFailure(pCtx,apArg,nArg,iArgErrno,iArgErrstr,zEsc,nEsc,
+			"The hostname must not contain null bytes",0);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( nArg > iArgTimeout && !ph7_value_is_null(apArg[iArgTimeout]) ){
 		double rTimeout = ph7_value_to_double(apArg[iArgTimeout]);
 		if( rTimeout > 0 ){
@@ -10316,6 +10340,13 @@ PH7_PRIVATE int PH7_builtin_stream_socket_server(ph7_context *pCtx,int nArg,ph7_
 			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to parse address \"%.*s\"",nRest,zRest);
 		}
 		SockAddressFailure(pCtx,apArg,nArg,1,2,zAddr,nAddr,zMsg,0);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( (iFlags & PH7_STREAM_SERVER_BIND) && memchr(zAddr,0,(size_t)nAddr) ){
+		/* The bind half of the same refusal; php shows the address cut at the NUL. */
+		SockAddressFailure(pCtx,apArg,nArg,1,2,zAddr,(int)SyStrlen(zAddr),
+			"The hostname must not contain null bytes",0);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
