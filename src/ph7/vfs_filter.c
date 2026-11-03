@@ -1418,6 +1418,11 @@ static int StreamFilterAddCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,in
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* A filtered stream is one php's end of run has to close: that is where a
+	 * write chain flushes its tail (zlib.deflate's last block, base64's padding)
+	 * and every filter gets its onClose(). Asked of the SCRIPT's handle: a
+	 * php://filter chain sits on an inner handle its proxy owns and frees. */
+	PH7_StreamShutdownWatch(pCtx->pVm,pDev);
 	ph7_result_resource(pCtx,pFilter);
 	return PH7_OK;
 }
@@ -1678,10 +1683,6 @@ static void UserFilterClose(phl_stream_filter *pFilter)
 		PH7_ClassInstanceUnref((ph7_class_instance *)pFilter->pObj);
 		pFilter->pObj = 0;
 	}
-	if( pFilter->pStreamRes ){
-		ph7_release_value(pFilter->pVm,pFilter->pStreamRes);
-		pFilter->pStreamRes = 0;
-	}
 	pFilter->sIn.pBrig = 0;
 	pFilter->sOut.pBrig = 0;
 }
@@ -1811,15 +1812,12 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	}
 	ph7_value_bool(apArg[3],(iFlags & PHL_PSFS_FLAG_FLUSH_CLOSE) != 0);
 	/* php sets `$this->stream` for the duration of the call and for no longer:
-	 * onCreate() sees nothing there. */
-	if( pFilter->pStreamRes ){
-		ph7_value *pSlot = PH7_NativeAttr((ph7_class_instance *)pFilter->pObj,"stream");
-		if( pSlot ){
-			PH7_MemObjStore(pFilter->pStreamRes,pSlot);
-		}
-	}else if( pFilter->pDev ){
-		/* A php://filter chain was made before its handle was a resource; the
-		 * handle it sits on is the stream php hands over. */
+	 * onCreate() sees nothing there. It is the handle the filter sits on, held
+	 * for the call only -- php's filter keeps a bare pointer, so the filter
+	 * never keeps its stream alive -- and while the stream is being FREED (its
+	 * last value gone, or the end of the run closing what was left open) php's
+	 * closing call finds null there; an fclose() still hands the resource. */
+	if( pFilter->pDev && !pVm->bInShutClose && pFilter->pDev->nValRef > 0 ){
 		ph7_value *pSlot = PH7_NativeAttr((ph7_class_instance *)pFilter->pObj,"stream");
 		if( pSlot ){
 			ph7_value_resource(pSlot,(void *)pFilter->pDev);
@@ -1910,12 +1908,7 @@ static phl_stream_filter * UserFilterCreate(ph7_vm *pVm,phl_ufilter_reg *pReg,
 			}
 		}
 	}
-	if( pStream ){
-		pFilter->pStreamRes = ph7_new_scalar(pVm);
-		if( pFilter->pStreamRes ){
-			PH7_MemObjStore(pStream,pFilter->pStreamRes);
-		}
-	}
+	SXUNUSED(pStream);
 	PH7_MemObjInit(pVm,&sRet);
 	/* A class with no onCreate() of its own simply has nothing to refuse with. */
 	if( UserFilterCall(pFilter,"onCreate",0,0,&sRet) == 0 && !ph7_value_to_bool(&sRet) ){

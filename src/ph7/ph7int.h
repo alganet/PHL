@@ -8151,7 +8151,6 @@ struct phl_stream_filter
 	void *pPriv;                /* per-filter private state, freed by xClose */
 	phl_brigade_res sIn,sOut;   /* the two handles filter() is given */
 	void *pObj;                 /* userland filter instance (ph7_class_instance*) */
-	ph7_value *pStreamRes;      /* the $stream the userland filter's property answers */
 };
 /* Brigade plumbing, shared with the userland-filter half. */
 PH7_PRIVATE phl_bucket * PH7_FilterBucketNew(ph7_vm *pVm,const void *pData,sxu32 nLen);

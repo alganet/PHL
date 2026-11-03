@@ -5528,15 +5528,19 @@ PH7_PRIVATE void MarkIOPrivateClosed(io_private *pDev)
  * dir_closedir()) call, made on an instance whose destructor has already run.
  */
 /* Put a stream just opened on the end-of-run list when its close is something
- * the script can see: a tmpfile() (bUnlinkOnClose) or a userland wrapper's --
- * or when nothing else would ever close it: a directory handle holds the C
- * library's DIR, which the VM's wholesale release never reaches, so one still
- * open at the end of the run (as the handle opendir() remembers always is)
- * leaked it, and a reused VM leaked its descriptor too. */
+ * the script can see: a tmpfile() (bUnlinkOnClose), a userland wrapper's, or one
+ * carrying a filter (asked again as each filter is attached) -- or when nothing
+ * else would ever close it: a directory handle holds the C library's DIR, which
+ * the VM's wholesale release never reaches, so one still open at the end of the
+ * run (as the handle opendir() remembers always is) leaked it, and a reused VM
+ * leaked its descriptor too. */
 PH7_PRIVATE void PH7_StreamShutdownWatch(ph7_vm *pVm,io_private *pDev)
 {
+	io_private *pInner = PH7_StreamUnwrap(pDev);
 	if( pDev->pShutVm == 0 && !pDev->bPersist && pDev->pHandle
-	 && (pDev->bUnlinkOnClose || pDev->bDir || IoPrivateIsUwrap(pDev->pStream)) ){
+	 && (pDev->bUnlinkOnClose || pDev->bDir || IoPrivateIsUwrap(pDev->pStream)
+	  || pDev->pReadFilters != 0 || pDev->pWriteFilters != 0
+	  || (pInner && pInner != pDev && (pInner->pReadFilters != 0 || pInner->pWriteFilters != 0))) ){
 		pDev->pShutVm = pVm;
 		SySetPut(&pVm->aShutClose,(const void *)&pDev);
 	}
