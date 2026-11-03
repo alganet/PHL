@@ -1050,21 +1050,19 @@ PH7_PRIVATE int PH7_builtin_chunk_split(ph7_context *pCtx,int nArg,ph7_value **a
 	zIn = ph7_value_to_string(apArg[0],&nLen);
 	zEnd = &zIn[nLen];
 	if( nArg > 1 ){
-		/* Chunk length */
-		nChunkLen = ph7_value_to_int(apArg[1]);
-		if( nChunkLen < 1 ){
+		/* Chunk length, read in 64 bits: one past the string's length is all
+		 * that matters, and a 32-bit read turned 2**32 + 1 into 1. */
+		sxi64 iChunk = ph7_value_to_int64(apArg[1]);
+		if( iChunk < 1 ){
 			/* PHP 8 throws a catchable ValueError for a non-positive length. */
 			return PH7_VmThrowException(pCtx,"ValueError",
 				"chunk_split(): Argument #2 ($length) must be greater than 0");
 		}
+		nChunkLen = iChunk > (sxi64)nLen ? nLen + 1 : (int)iChunk;
 		if( nArg > 2 ){
-			/* Separator */
+			/* Separator. An EMPTY one is php's too: the chunks are joined by
+			 * nothing, which gives the string back unchanged. */
 			zSep = ph7_value_to_string(apArg[2],&nSepLen);
-			if( nSepLen < 1 ){
-				/* Switch back to the default separator */
-				zSep = "\r\n";
-				nSepLen = (int)sizeof("\r\n") - 1;
-			}
 		}
 	}
 	/* Perform the requested operation */
