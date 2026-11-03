@@ -1044,6 +1044,32 @@ static ph7_int64 IoPrivateRawRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
  * spent, which is what keeps the caller's invariant intact: a SHORT answer here
  * still means end of file, exactly as it does for an unfiltered read.
  */
+/*
+ * LATCH a device read failure (errno) for the reader to report. php's notice
+ * comes from the stream op, which knows the errno but not which builtin is
+ * asking; here the builtin knows how to report and the device knows why, so the
+ * two meet at the latch -- the same shape the socket write already uses.
+ * Cleared by whoever reports it, so one failure is announced once. The op
+ * raises it with or without read filters on the stream.
+ *
+ * EAGAIN is not a failure: on a NON-BLOCKING stream it means "nothing to read
+ * right now", which php answers with an empty read and no diagnostic at all
+ * (its read op only reports when the operation itself failed). An EINTR read is
+ * the same "try again". Latching either made `stream_get_contents()` on a
+ * non-blocking proc_open() pipe -- the everyday shape, and what monolog's
+ * ProcessHandler does on every write -- raise a notice php never raises.
+ */
+static void IoPrivateLatchReadErr(io_private *pDev)
+{
+	int iRdErr = errno ? errno : EIO;
+	if( iRdErr != EAGAIN && iRdErr != EINTR
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+	 && iRdErr != EWOULDBLOCK
+#endif
+	){
+		pDev->iLastReadErr = iRdErr;
+	}
+}
 static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pReadFilters;
@@ -1072,8 +1098,10 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 		if( pDev->nChunk > 0 && (ph7_int64)pDev->nChunk < nAsk ){
 			nAsk = (ph7_int64)pDev->nChunk;
 		}
+		errno = 0;
 		nRaw = IoPrivateRawRead(pDev,zRaw,nAsk);
 		if( nRaw < 0 ){
+			IoPrivateLatchReadErr(pDev);
 			if( SyBlobLength(&pDev->sFilt) <= pDev->nFiltOfft ){
 				/* Nothing was ever produced: the IO error is the answer. */
 				return nTaken > 0 ? nTaken : nRaw;
@@ -1179,27 +1207,7 @@ static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		pDev->iPos += n;
 	}
 	if( n < 0 ){
-		/* LATCH the failure for the reader to report. php's notice comes from
-		 * the stream op, which knows the errno but not which builtin is asking;
-		 * here the builtin knows how to report and the device knows why, so the
-		 * two meet at the latch -- the same shape the socket write already uses.
-		 * Cleared by whoever reports it, so one failure is announced once.
-		 *
-		 * EAGAIN is not a failure: on a NON-BLOCKING stream it means "nothing to
-		 * read right now", which php answers with an empty read and no diagnostic
-		 * at all (its read op only reports when the operation itself failed). An
-		 * EINTR read is the same "try again". Latching either made
-		 * `stream_get_contents()` on a non-blocking proc_open() pipe -- the
-		 * everyday shape, and what monolog's ProcessHandler does on every write --
-		 * raise a notice php never raises. */
-		int iRdErr = errno ? errno : EIO;
-		if( iRdErr != EAGAIN && iRdErr != EINTR
-#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
-		 && iRdErr != EWOULDBLOCK
-#endif
-		){
-			pDev->iLastReadErr = iRdErr;
-		}
+		IoPrivateLatchReadErr(pDev);
 	}
 	return n;
 }
