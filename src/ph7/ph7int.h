@@ -9441,11 +9441,26 @@ PH7_PRIVATE int PH7_builtin_closelog(ph7_context *pCtx,int nArg,ph7_value **apAr
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 /* HTML entity escape engine: shared by the htmlspecialchars/htmlentities
  * family (builtin.c) and filter_var's SANITIZE filters (builtin_parse.c). */
-/* The charsets the HTML entity family models: php's own UTF-8 and ISO-8859-1
- * (one byte per character, its VALUE the code point). Everything else keeps
- * php's unsupported-charset warning. */
-#define PH7_HTML_CS_UTF8   0
-#define PH7_HTML_CS_LATIN1 1
+/* The charsets the HTML entity family models -- php's fourteen. ISO-8859-1's
+ * byte IS its code point; the seven after it are single-byte code pages mapped
+ * through a table; the last five are php's "partial support" multibyte sets,
+ * which it validates and passes through but never names an entity for. */
+#define PH7_HTML_CS_UTF8      0
+#define PH7_HTML_CS_LATIN1    1
+#define PH7_HTML_CS_CP1252    2
+#define PH7_HTML_CS_LATIN9    3   /* ISO-8859-15 */
+#define PH7_HTML_CS_CP1251    4
+#define PH7_HTML_CS_ISO8859_5 5
+#define PH7_HTML_CS_CP866     6
+#define PH7_HTML_CS_MACROMAN  7
+#define PH7_HTML_CS_KOI8R     8
+#define PH7_HTML_CS_BIG5      9
+#define PH7_HTML_CS_GB2312    10
+#define PH7_HTML_CS_BIG5HKSCS 11
+#define PH7_HTML_CS_SJIS      12
+#define PH7_HTML_CS_EUCJP     13
+#define PH7_HTML_CS_SINGLE(cs) ((cs) >= PH7_HTML_CS_LATIN1 && (cs) <= PH7_HTML_CS_KOI8R)
+#define PH7_HTML_CS_MULTI(cs)  ((cs) >= PH7_HTML_CS_BIG5)
 PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,int iFlags,int bAll,int bDoubleEncode,int iCs);
 PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,int iFlags,int bFull,int iCs);
 PH7_PRIVATE int HtmlCheckCharset(ph7_context *pCtx,int nArg,ph7_value **apArg,int idx);

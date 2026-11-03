@@ -911,6 +911,116 @@ static const char *FvHtml401Lookup(sxu32 cp){
 	return 0;
 }
 #include "html5_entities.h"
+#include "html_charsets.h"
+/* The code point a single-byte charset's byte stands for, 0 when the code page
+ * leaves it undefined (cp1252's 0x81, cp1251's 0x98). */
+static sxu32 HtmlSbToCp(int iCs,unsigned char b){
+	if( b < 0x80 || iCs == PH7_HTML_CS_LATIN1 ){
+		return b;
+	}
+	return aHtmlSbHigh[iCs - PH7_HTML_CS_CP1252][b - 0x80];
+}
+/* php's MacRoman map starts at the space: its control bytes (0x00..0x1F, 0x7F)
+ * stand for no code point, so htmlentities() neither names nor screens them. */
+static int HtmlSbCtrlUnmapped(int iCs,unsigned char b){
+	return iCs == PH7_HTML_CS_MACROMAN && (b < 0x20 || b == 0x7F);
+}
+/* The byte a single-byte charset spells cp with, or 0 when it has none. */
+static int HtmlCpToSb(int iCs,sxu32 cp,unsigned char *pb){
+	int i;
+	if( cp < 0x80 || (iCs == PH7_HTML_CS_LATIN1 && cp <= 0xFF) ){
+		*pb = (unsigned char)cp;
+		return 1;
+	}
+	if( !PH7_HTML_CS_SINGLE(iCs) || iCs == PH7_HTML_CS_LATIN1 ){
+		return 0;   /* (a multibyte set spells only ASCII here) */
+	}
+	for( i = 0 ; i < 128 ; i++ ){
+		if( aHtmlSbHigh[iCs - PH7_HTML_CS_CP1252][i] == cp ){
+			*pb = (unsigned char)(0x80 + i);
+			return 1;
+		}
+	}
+	return 0;
+}
+/* What html_entity_decode() writes in a multibyte charset other than UTF-8: php
+ * has no map, so only the printable ASCII every one of them shares -- 0x20..0x7D,
+ * and not the backslash where Shift_JIS and EUC-JP put the yen sign. */
+static int HtmlMbDecodable(int iCs,sxu32 cp){
+	if( cp < 0x20 || cp > 0x7D ){
+		return 0;
+	}
+	return !(cp == 0x5C && (iCs == PH7_HTML_CS_SJIS || iCs == PH7_HTML_CS_EUCJP));
+}
+/*
+ * One character of php's multibyte "partial support" charsets: its byte length
+ * when the sequence at p is valid (*pnLen), or 0 with *pnLen set to how far php
+ * skips past a malformed one. The lead/trail ranges are each encoding's own
+ * (BIG5 and BIG5-HKSCS, GB2312 as EUC-CN, Shift_JIS, EUC-JP with its 0x8E kana
+ * and 0x8F three-byte JIS X 0212 forms), and how far a failure skips is php's:
+ * one byte, or two when the trail is a byte that could not lead either.
+ */
+static int HtmlMbNext(int iCs,const unsigned char *p,const unsigned char *zEnd,int *pnLen){
+	unsigned char c = p[0], n;
+	sxi64 nAvail = zEnd - p;
+	*pnLen = 1;
+	switch( iCs ){
+	case PH7_HTML_CS_BIG5:
+	case PH7_HTML_CS_BIG5HKSCS:
+		if( c < 0x81 || c > 0xFE ){ return 1; }
+		if( nAvail < 2 ){ return 0; }
+		n = p[1];
+		if( (n >= 0x40 && n <= 0x7E) || (n >= 0xA1 && n <= 0xFE) ){ *pnLen = 2; return 2; }
+		if( iCs == PH7_HTML_CS_BIG5HKSCS && (n == 0x80 || n == 0xFF) ){ *pnLen = 2; }
+		return 0;
+	case PH7_HTML_CS_GB2312:
+		if( c >= 0xA1 && c <= 0xFE ){
+			if( nAvail < 2 ){ return 0; }
+			n = p[1];
+			if( n >= 0xA1 && n <= 0xFE ){ *pnLen = 2; return 2; }
+			if( n == 0x8E || n == 0x8F || n == 0xA0 || n == 0xFF ){ *pnLen = 2; }
+			return 0;
+		}
+		return (c != 0x8E && c != 0x8F && c != 0xA0 && c != 0xFF) ? 1 : 0;
+	case PH7_HTML_CS_SJIS:
+		if( (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC) ){
+			if( nAvail < 2 ){ return 0; }
+			n = p[1];
+			if( n >= 0x40 && n != 0x7F && n < 0xFD ){ *pnLen = 2; return 2; }
+			if( !(n != 0x80 && n != 0xA0 && n < 0xFD) ){ *pnLen = 2; }
+			return 0;
+		}
+		return (c < 0x80 || (c >= 0xA1 && c <= 0xDF)) ? 1 : 0;
+	case PH7_HTML_CS_EUCJP:
+		if( c >= 0xA1 && c <= 0xFE ){
+			if( nAvail < 2 ){ return 0; }
+			n = p[1];
+			if( n >= 0xA1 && n <= 0xFE ){ *pnLen = 2; return 2; }
+			if( n == 0xA0 || n == 0xFF ){ *pnLen = 2; }
+			return 0;
+		}
+		if( c == 0x8E ){
+			if( nAvail < 2 ){ return 0; }
+			n = p[1];
+			if( n >= 0xA1 && n <= 0xDF ){ *pnLen = 2; return 2; }
+			if( n == 0xA0 || n == 0xFF ){ *pnLen = 2; }
+			return 0;
+		}
+		if( c == 0x8F ){
+			if( nAvail >= 3 && p[1] >= 0xA1 && p[1] <= 0xFE && p[2] >= 0xA1 && p[2] <= 0xFE ){
+				*pnLen = 3;
+				return 3;
+			}
+			if( nAvail < 2 || (p[1] != 0xA0 && p[1] != 0xFF) ){ *pnLen = 1; }
+			else if( nAvail < 3 || (p[2] != 0xA0 && p[2] != 0xFF) ){ *pnLen = 2; }
+			else { *pnLen = 3; }
+			return 0;
+		}
+		return (c != 0xA0 && c != 0xFF) ? 1 : 0;
+	default:
+		return 1;
+	}
+}
 /* php's HTML5 entity for cp -- or, when cpNext is not 0 and the table has a row
  * for the PAIR, that one, with *pbPair set: htmlentities(ENT_HTML5) prefers the
  * pair (`<` then U+20D2 is &nvlt;, "fj" is &fjlig;). 0 when neither exists. */
@@ -1207,7 +1317,8 @@ static sxu32 HtmlPeekCp(const unsigned char *p,const unsigned char *zEnd,int iCs
 	sxu32 cp = 0;
 	*pnLen = 0;
 	if( p >= zEnd ){ return 0; }
-	if( *p < 0x80 || iCs == PH7_HTML_CS_LATIN1 ){ *pnLen = 1; return *p; }
+	if( *p < 0x80 || PH7_HTML_CS_SINGLE(iCs) ){ *pnLen = 1; return HtmlSbToCp(iCs,*p); }
+	if( PH7_HTML_CS_MULTI(iCs) ){ return 0; }
 	*pnLen = FvUtf8Next(p,zEnd,&cp);
 	return *pnLen ? cp : 0;
 }
@@ -1234,20 +1345,40 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 	/* ENT_DISALLOWED replaces a character the doctype forbids with U+FFFD — as a
 	 * CHARACTER where the charset can hold one, and as the numeric REFERENCE for
 	 * it where it cannot, which is every single-byte charset. */
-	const char *zRepl = (iCs == PH7_HTML_CS_LATIN1) ? "&#xFFFD;" : "\xEF\xBF\xBD";
+	const char *zRepl = (iCs != PH7_HTML_CS_UTF8) ? "&#xFFFD;" : "\xEF\xBF\xBD";
+	int bH5, bUniCheck, bSbTable;
+	sxu32 cp;
+	if( bAll && PH7_HTML_CS_MULTI(iCs) ){
+		/* php names no entity in its multibyte charsets other than UTF-8, and
+		 * says so on every htmlentities() call. */
+		ph7_context_throw_error(pCtx,PH7_CTX_NOTICE,
+			"Only basic entities substitution is supported for multi-byte encodings "
+			"other than UTF-8; functionality is equivalent to htmlspecialchars");
+		bAll = 0;
+	}
 	/* htmlentities(ENT_HTML5) writes HTML5's names -- ASCII punctuation, tab and
 	 * newline included -- and prefers a two-character entity where one exists. */
-	int bH5 = bAll && iDoc == PH7_ENT_DOC_HTML5;
-	sxu32 cp;
-	if( iCs == PH7_HTML_CS_UTF8 && (iFlags & (PH7_ENT_IGNORE|PH7_ENT_SUBSTITUTE)) == 0 ){
+	bH5 = bAll && iDoc == PH7_ENT_DOC_HTML5;
+	/* ENT_DISALLOWED asks about a Unicode code point. UTF-8 and Latin-1 bytes
+	 * ARE one; another single-byte charset's are only mapped by htmlentities
+	 * outside XML 1.0 (htmlspecialchars, and an XML document, load no table),
+	 * and without a map php can only vouch for 0x00..0x7D -- the range every
+	 * charset here shares with Unicode. */
+	bSbTable = bAll && iDoc != PH7_ENT_DOC_XML1 && PH7_HTML_CS_SINGLE(iCs);
+	bUniCheck = iCs == PH7_HTML_CS_UTF8 || iCs == PH7_HTML_CS_LATIN1 || bSbTable;
+	if( !PH7_HTML_CS_SINGLE(iCs) && (iFlags & (PH7_ENT_IGNORE|PH7_ENT_SUBSTITUTE)) == 0 ){
 		/* Pass 1: any malformed sequence rejects the entire input. ASCII
 		 * bytes cannot be malformed, so skip them without the decoder.
 		 * A single-byte charset has no malformed sequences to find. */
 		while( p < zEnd ){
 			int len;
 			if( *p < 0x80 ){ p++; continue; }
-			len = FvUtf8Next(p,zEnd,&cp);
-			if( len == 0 ){ ph7_result_string(pCtx,"",0); return; }
+			if( PH7_HTML_CS_MULTI(iCs) ){
+				if( !HtmlMbNext(iCs,p,zEnd,&len) ){ ph7_result_string(pCtx,"",0); return; }
+			}else{
+				len = FvUtf8Next(p,zEnd,&cp);
+				if( len == 0 ){ ph7_result_string(pCtx,"",0); return; }
+			}
 			p += len;
 		}
 		p = (const unsigned char *)zIn;
@@ -1282,24 +1413,46 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 				}
 				break;
 			default:
+				if( bSbTable && HtmlSbCtrlUnmapped(iCs,*p) ){
+					break;
+				}
 				if( bH5 ){
 					zEnt = HtmlEnt5At(p,zEnd,iCs,*p,&len);
 				}
-				if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode((sxu32)*p,iFlags) ){
+				if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && (bUniCheck || *p <= 0x7D)
+				 && !HtmlCpAllowedEncode((sxu32)*p,iFlags) ){
 					zEnt = zRepl;
 				}
 				break;
 			}
-		}else if( iCs == PH7_HTML_CS_LATIN1 ){
-			/* Every byte is a character and its value IS the code point. */
+		}else if( PH7_HTML_CS_MULTI(iCs) ){
+			/* Validated and passed through: php has no entity to name here. */
+			if( !HtmlMbNext(iCs,p,zEnd,&len) ){
+				/* Malformed (IGNORE or SUBSTITUTE is set, else pass 1 would have
+				 * rejected): drop it, or write U+FFFD as the reference the
+				 * charset cannot spell otherwise. */
+				if( p > runStart ){ ph7_result_string(pCtx,(const char *)runStart,(int)(p-runStart)); }
+				if( (iFlags & PH7_ENT_IGNORE) == 0 ){ ph7_result_string(pCtx,"&#xFFFD;",-1); }
+				p += len;
+				runStart = p;
+				continue;
+			}
+		}else if( PH7_HTML_CS_SINGLE(iCs) ){
+			/* Every byte is a character; Latin-1's value IS the code point, the
+			 * other code pages map it. A byte the code page leaves undefined is
+			 * passed through untouched. */
 			len = 1;
-			cp = *p;
+			cp = HtmlSbToCp(iCs,*p);
+			if( cp == 0 ){
+				p += len;
+				continue;
+			}
 			if( bH5 ){
 				zEnt = HtmlEnt5At(p,zEnd,iCs,cp,&len);
 			}else if( bAll && HtmlDocHasNamedTable(iDoc) ){
 				zEnt = FvHtml401Lookup(cp);
 			}
-			if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode(cp,iFlags) ){
+			if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && bUniCheck && !HtmlCpAllowedEncode(cp,iFlags) ){
 				zEnt = zRepl;
 			}
 		}else{
@@ -1345,6 +1498,7 @@ PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,
 	ph7_result_string(pCtx,"",0);
 	while( p < zEnd ){
 		sxu32 cp,cp2;
+		unsigned char zByte = 0;
 		int nEat;
 		if( *p != '&' ){ p++; continue; }
 		if( !HtmlParseEntity(p,zEnd,iFlags,bFull,0,&cp,&cp2,&nEat) ){ p++; continue; }
@@ -1354,17 +1508,19 @@ PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,
 			p += nEat;
 			continue;
 		}
-		if( iCs == PH7_HTML_CS_LATIN1 && (cp > 0xFF || cp2 != 0) ){
+		if( iCs != PH7_HTML_CS_UTF8
+		 && (cp2 != 0 || (PH7_HTML_CS_MULTI(iCs) ? !HtmlMbDecodable(iCs,cp) : !HtmlCpToSb(iCs,cp,&zByte))) ){
 			/* The charset cannot hold it, so php leaves the entity SOURCE alone —
-			 * `&hearts;` stays `&hearts;` in a Latin-1 document, and so does any
-			 * two-character HTML5 name (`&fjlig;`), whatever its characters. */
+			 * `&hearts;` stays `&hearts;` in a Latin-1 document, any two-character
+			 * HTML5 name (`&fjlig;`) does whatever its characters, and a multibyte
+			 * charset other than UTF-8 takes only what decodes to ASCII. */
 			p += nEat;
 			continue;
 		}
 		if( p > runStart ){ ph7_result_string(pCtx,(const char *)runStart,(int)(p-runStart)); }
-		if( iCs == PH7_HTML_CS_LATIN1 ){
-			char zByte = (char)cp;
-			ph7_result_string(pCtx,&zByte,1);
+		if( iCs != PH7_HTML_CS_UTF8 ){
+			if( PH7_HTML_CS_MULTI(iCs) ){ zByte = (unsigned char)cp; }
+			ph7_result_string(pCtx,(const char *)&zByte,1);
 		}else{
 			char zBuf[4];
 			int n = HtmlCpUtf8(cp,zBuf);
@@ -1387,27 +1543,65 @@ PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,
  * answers 101, encoded a Latin-1 byte as a broken UTF-8 sequence, and decoded
  * `&eacute;` to two bytes where php writes one.
  *
- * ISO-8859-1 is a real charset here now (one byte per character, and its VALUE is
- * the code point). php also supports several other single-byte charsets and the
- * Asian multibyte ones; those stay behind the same UTF-8/Latin-1/ASCII scope cut
- * the mb_ and iconv work draws, and keep php's own unsupported-charset warning. */
+ * All fourteen of php's charsets are real here now. An omitted, null or empty
+ * charset is php's default: internal_encoding, else default_charset -- read
+ * through the same names and the same warning -- and UTF-8 when both are empty. */
 PH7_PRIVATE int HtmlCheckCharset(ph7_context *pCtx,int nArg,ph7_value **apArg,int idx){
-	const char *zCs;
-	int nCs;
-	if( nArg <= idx || ph7_value_is_null(apArg[idx]) ){ return PH7_HTML_CS_UTF8; }
-	zCs = ph7_value_to_string(apArg[idx],&nCs);
-	if( nCs == 0 ){ return PH7_HTML_CS_UTF8; } /* "" selects the default charset */
-	if( nCs == 5 && SyStrnicmp(zCs,"UTF-8",5) == 0 ){
-		return PH7_HTML_CS_UTF8; /* php accepts only "UTF-8" (any case) silently — "UTF8" warns */
+	const char *zCs = 0;
+	int nCs = 0;
+	SyBlob sDefault;
+	int iCs = -1;
+	SyBlobInit(&sDefault,&pCtx->pVm->sAllocator);
+	if( nArg > idx && !ph7_value_is_null(apArg[idx]) ){
+		zCs = ph7_value_to_string(apArg[idx],&nCs);
 	}
-	/* php's own alias set for Latin-1, matched the way php matches it. */
-	if( (nCs == 10 && SyStrnicmp(zCs,"ISO-8859-1",10) == 0)
-	 || (nCs == 9  && SyStrnicmp(zCs,"ISO8859-1",9) == 0) ){
-		return PH7_HTML_CS_LATIN1;
+	if( nCs == 0 ){
+		PH7_VmIniGetStr(pCtx->pVm,"internal_encoding",&sDefault);
+		if( SyBlobLength(&sDefault) == 0 ){
+			PH7_VmIniGetStr(pCtx->pVm,"default_charset",&sDefault);
+		}
+		if( SyBlobLength(&sDefault) == 0 ){
+			SyBlobRelease(&sDefault);
+			return PH7_HTML_CS_UTF8;
+		}
+		zCs = (const char *)SyBlobData(&sDefault);
+		nCs = (int)SyBlobLength(&sDefault);
 	}
-	ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-		"Charset \"%.*s\" is not supported, assuming UTF-8",nCs,zCs);
-	return PH7_HTML_CS_UTF8;
+	{
+		/* php's own names, matched whole and without regard to case ("UTF8"
+		 * is not one of them, and warns). */
+		static const struct { const char *zName; int iCs; } aCs[] = {
+			{"ISO-8859-1",PH7_HTML_CS_LATIN1},{"ISO8859-1",PH7_HTML_CS_LATIN1},
+			{"ISO-8859-15",PH7_HTML_CS_LATIN9},{"ISO8859-15",PH7_HTML_CS_LATIN9},
+			{"utf-8",PH7_HTML_CS_UTF8},
+			{"cp1252",PH7_HTML_CS_CP1252},{"Windows-1252",PH7_HTML_CS_CP1252},{"1252",PH7_HTML_CS_CP1252},
+			{"BIG5",PH7_HTML_CS_BIG5},{"950",PH7_HTML_CS_BIG5},
+			{"GB2312",PH7_HTML_CS_GB2312},{"936",PH7_HTML_CS_GB2312},
+			{"BIG5-HKSCS",PH7_HTML_CS_BIG5HKSCS},
+			{"Shift_JIS",PH7_HTML_CS_SJIS},{"SJIS",PH7_HTML_CS_SJIS},{"932",PH7_HTML_CS_SJIS},
+			{"SJIS-win",PH7_HTML_CS_SJIS},{"CP932",PH7_HTML_CS_SJIS},
+			{"EUCJP",PH7_HTML_CS_EUCJP},{"EUC-JP",PH7_HTML_CS_EUCJP},{"eucJP-win",PH7_HTML_CS_EUCJP},
+			{"KOI8-R",PH7_HTML_CS_KOI8R},{"koi8-ru",PH7_HTML_CS_KOI8R},{"koi8r",PH7_HTML_CS_KOI8R},
+			{"cp1251",PH7_HTML_CS_CP1251},{"Windows-1251",PH7_HTML_CS_CP1251},{"win-1251",PH7_HTML_CS_CP1251},
+			{"iso8859-5",PH7_HTML_CS_ISO8859_5},{"iso-8859-5",PH7_HTML_CS_ISO8859_5},
+			{"cp866",PH7_HTML_CS_CP866},{"866",PH7_HTML_CS_CP866},{"ibm866",PH7_HTML_CS_CP866},
+			{"MacRoman",PH7_HTML_CS_MACROMAN}
+		};
+		sxu32 i;
+		for( i = 0 ; i < SX_ARRAYSIZE(aCs) ; i++ ){
+			if( (sxu32)nCs == SyStrlen(aCs[i].zName) && SyStrnicmp(zCs,aCs[i].zName,(sxu32)nCs) == 0 ){
+				iCs = aCs[i].iCs;
+				break;
+			}
+		}
+	}
+	if( iCs < 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Charset \"%.*s\" is not supported, assuming UTF-8",nCs,zCs);
+		iCs = PH7_HTML_CS_UTF8;
+	}
+	SyBlobRelease(&sDefault);
+	return iCs;
 }
 /* get_html_translation_table() worker: character (UTF-8 bytes) => entity.
  * The five specials come first in byte order, then — for HTML_ENTITIES with a
@@ -1417,6 +1611,24 @@ static void HtmlTableAdd(ph7_value *pArray,ph7_value *pValue,const char *zKey,co
 	ph7_value_string(pValue,zEnt,-1);
 	ph7_array_add_strkey_elem(pArray,zKey,pValue);
 	ph7_value_reset_string_cursor(pValue);
+}
+/* One HTML5 row into a translation table whose charset is not UTF-8: the key is
+ * the charset's byte. A pair's second character is its low byte in Latin-1
+ * (php's own truncation -- see below); any other code page maps it, and a pair
+ * whose second character it cannot spell is left out. */
+static void HtmlTable5RowSb(ph7_value *pArray,ph7_value *pValue,int iCs,unsigned char b,sxu32 n){
+	char zKey[3];
+	int nK = 0;
+	zKey[nK++] = (char)b;
+	if( aHtml5Enc[n].cp2 != 0 ){
+		unsigned char b2 = (unsigned char)(aHtml5Enc[n].cp2 & 0xFF);
+		if( iCs != PH7_HTML_CS_LATIN1 && !HtmlCpToSb(iCs,aHtml5Enc[n].cp2,&b2) ){
+			return;
+		}
+		zKey[nK++] = (char)b2;
+	}
+	zKey[nK] = 0;
+	HtmlTableAdd(pArray,pValue,zKey,aHtml5Enc[n].zEnt);
 }
 PH7_PRIVATE void HtmlTranslationTable(ph7_context *pCtx,int iTable,int iFlags,int iCs){
 	ph7_value *pArray,*pValue;
@@ -1428,37 +1640,44 @@ PH7_PRIVATE void HtmlTranslationTable(ph7_context *pCtx,int iTable,int iFlags,in
 		ph7_result_null(pCtx);
 		return;
 	}
+	if( PH7_HTML_CS_MULTI(iCs) ){
+		/* php names nothing but the specials in these, as htmlspecialchars does. */
+		iTable = 0;
+	}
 	if( iTable != 0 && iDoc == PH7_ENT_DOC_HTML5 ){
-		/* HTML5's whole table, in code-point order (a character's own row ahead
-		 * of the pairs it starts), the quotes as the flags allow them and, for
-		 * Latin-1, only the rows whose FIRST character the charset can spell --
-		 * php writes a pair's second one as its low byte, so `<` and U+20D2
-		 * (&nvlt;) is listed under "<\xD2" (its encoder never matches that). */
-		char zKey[12];
+		/* HTML5's whole table, the quotes as the flags allow them. UTF-8 lists it
+		 * in code-point order (a character's own row ahead of the pairs it
+		 * starts); a single-byte charset lists its ASCII rows that way and then
+		 * its bytes in BYTE order, each with the rows its code point starts --
+		 * and writes a pair's second character as its low byte, so `<` and
+		 * U+20D2 (&nvlt;) is listed under "<\xD2" (php's encoder never matches
+		 * that key). */
+		int b;
 		for( n = 0 ; n < SX_ARRAYSIZE(aHtml5Enc) ; n++ ){
 			sxu32 cp1 = aHtml5Enc[n].cp1, cp2 = aHtml5Enc[n].cp2;
-			int nK;
 			if( (cp1 == '"' && cp2 == 0 && (iFlags & PH7_ENT_QUOTE_DOUBLE) == 0)
 			 || (cp1 == '\'' && cp2 == 0 && (iFlags & PH7_ENT_QUOTE_SINGLE) == 0) ){
 				continue;
 			}
-			if( iCs == PH7_HTML_CS_LATIN1 ){
-				if( cp1 > 0xFF ){
-					continue;
-				}
-				zKey[0] = (char)cp1;
-				nK = 1;
-				if( cp2 != 0 ){
-					zKey[nK++] = (char)(cp2 & 0xFF);
-				}
-			}else{
-				nK = HtmlCpUtf8(cp1,zKey);
+			if( iCs == PH7_HTML_CS_UTF8 ){
+				char zKey[12];
+				int nK = HtmlCpUtf8(cp1,zKey);
 				if( cp2 != 0 ){
 					nK += HtmlCpUtf8(cp2,&zKey[nK]);
 				}
+				zKey[nK] = 0;
+				HtmlTableAdd(pArray,pValue,zKey,aHtml5Enc[n].zEnt);
+			}else if( cp1 < 0x80 && !HtmlSbCtrlUnmapped(iCs,(unsigned char)cp1) ){
+				HtmlTable5RowSb(pArray,pValue,iCs,(unsigned char)cp1,n);
 			}
-			zKey[nK] = 0;
-			HtmlTableAdd(pArray,pValue,zKey,aHtml5Enc[n].zEnt);
+		}
+		for( b = 0x80 ; iCs != PH7_HTML_CS_UTF8 && b <= 0xFF ; b++ ){
+			sxu32 cp = HtmlSbToCp(iCs,(unsigned char)b);
+			for( n = 0 ; cp != 0 && n < SX_ARRAYSIZE(aHtml5Enc) ; n++ ){
+				if( aHtml5Enc[n].cp1 == cp ){
+					HtmlTable5RowSb(pArray,pValue,iCs,(unsigned char)b,n);
+				}
+			}
 		}
 		ph7_result_value(pCtx,pArray);
 		return;
@@ -1476,23 +1695,28 @@ PH7_PRIVATE void HtmlTranslationTable(ph7_context *pCtx,int iTable,int iFlags,in
 	HtmlTableAdd(pArray,pValue,"<","&lt;");
 	HtmlTableAdd(pArray,pValue,">","&gt;");
 	if( iTable != 0 /*php: any non-HTML_SPECIALCHARS table => entities*/ && HtmlDocHasNamedTable(iDoc) ){
-		char zKey[8];
-		for( n = 0 ; n < SX_ARRAYSIZE(aHtml401Ent) ; n++ ){
-			int nK;
-			if( iCs == PH7_HTML_CS_LATIN1 ){
-				/* One byte per character, and only the characters the charset HAS:
-				 * php's Latin-1 table is the 96 rows below U+0100 plus the
-				 * specials, 101 in all. */
-				if( aHtml401Ent[n].cp > 0xFF ){
-					continue;
-				}
-				zKey[0] = (char)aHtml401Ent[n].cp;
-				nK = 1;
-			}else{
-				nK = HtmlCpUtf8(aHtml401Ent[n].cp,zKey);
+		if( iCs == PH7_HTML_CS_UTF8 ){
+			char zKey[8];
+			for( n = 0 ; n < SX_ARRAYSIZE(aHtml401Ent) ; n++ ){
+				int nK = HtmlCpUtf8(aHtml401Ent[n].cp,zKey);
+				zKey[nK] = 0;
+				HtmlTableAdd(pArray,pValue,zKey,aHtml401Ent[n].zEnt);
 			}
-			zKey[nK] = 0;
-			HtmlTableAdd(pArray,pValue,zKey,aHtml401Ent[n].zEnt);
+		}else{
+			/* One byte per character, in byte order, and only the characters the
+			 * charset HAS: php's Latin-1 table is the 96 rows below U+0100 plus
+			 * the specials, 101 in all. */
+			int b;
+			for( b = 0x80 ; b <= 0xFF ; b++ ){
+				sxu32 cp = HtmlSbToCp(iCs,(unsigned char)b);
+				const char *zEnt = cp ? FvHtml401Lookup(cp) : 0;
+				if( zEnt ){
+					char zKey[2];
+					zKey[0] = (char)b;
+					zKey[1] = 0;
+					HtmlTableAdd(pArray,pValue,zKey,zEnt);
+				}
+			}
 		}
 	}
 	ph7_result_value(pCtx,pArray);
