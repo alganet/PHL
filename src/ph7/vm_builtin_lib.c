@@ -144,7 +144,7 @@
    "function array_change_key_case(array $array, int $case = CASE_LOWER): array {"\
    "  $out = array();"\
    "  foreach( $array as $k => $v ){"\
-   "    if( is_string($k) ){ $k = ($case == CASE_UPPER) ? strtoupper($k) : strtolower($k); }"\
+   "    if( is_string($k) ){ $k = ($case == CASE_LOWER) ? strtolower($k) : strtoupper($k); }"\
    "    $out[$k] = $v;"\
    "  }"\
    "  return $out;"\
