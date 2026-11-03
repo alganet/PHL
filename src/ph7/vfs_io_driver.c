@@ -899,6 +899,9 @@ static int DataStreamData_Open(const char *zName,int iMode,ph7_value *pResource,
 			}
 		}
 	}
+	/* php's RFC 2397 stream IS a temp stream over the decoded bytes: its end
+	 * flag rises the way php://temp's does (PH7_PhpStreamTempDrained) */
+	pData->bTemp = 1;
 	*ppHandle = (void *)pData;
 	return PH7_OK;
 }
@@ -3631,12 +3634,14 @@ PH7_PRIVATE int PH7_PhpStreamKind(void *pHandle)
 #endif /* PH7_DISABLE_DISK_IO */
 }
 /*
- * Has a php://temp handle just handed out its LAST byte? php's temp stream sits
- * over a memory one and copies that one's eof after every read, and the inner
- * stream raises it as soon as a fill has consumed the buffer -- so a temp
- * handle answers feof() true one read before a bare php://memory does, and
- * `foreach` over an SplTempFileObject stops one row earlier. Answers 0 for
- * every other device, php://memory included.
+ * Has a php://temp (or data:) handle handed out its LAST byte? php's temp stream
+ * sits over a memory one and copies that one's eof after every read -- and it
+ * reads the inner stream GREEDILY, so a read that asked for more than was left
+ * goes back for the rest and meets the end there. A temp handle so answers
+ * feof() true one read before a bare php://memory does, and `foreach` over an
+ * SplTempFileObject stops one row earlier; a read that took EXACTLY what was
+ * left raises nothing, so the caller asks only after a SHORT read. Answers 0
+ * for every other device, php://memory included.
  */
 PH7_PRIVATE int PH7_PhpStreamTempDrained(void *pHandle)
 {

@@ -1089,7 +1089,8 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 		if( nRaw == 0 ){
 			pDev->bEof = 1;   /* the empty read IS the end, before the chain runs */
 		}
-		if( nRaw > 0 && is_php_stream(pDev->pStream) && PH7_PhpStreamTempDrained(pDev->pHandle) ){
+		if( nRaw > 0 && nRaw < nAsk && (is_php_stream(pDev->pStream) || is_data_stream(pDev->pStream))
+		 && PH7_PhpStreamTempDrained(pDev->pHandle) ){
 			pDev->bEof = 1;
 			bEndNow = 1;
 		}
@@ -1162,10 +1163,10 @@ static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 	StreamSeedPosition(pDev);
 	errno = 0;
 	n = IoPrivateRawRead(pDev,pBuf,nLen);
-	if( n > 0 && is_php_stream(pDev->pStream)
+	if( n > 0 && n < nLen && (is_php_stream(pDev->pStream) || is_data_stream(pDev->pStream))
 	 && PH7_PhpStreamTempDrained(pDev->pHandle) ){
-		/* php's php://temp raises its end flag as soon as a read has consumed
-		 * the buffer, one read before php://memory does. feof() still answers
+		/* php's php://temp raises its end flag as soon as a read asked for more
+		 * than the buffer had left, one read before php://memory does. feof() still answers
 		 * false while the line readers hold bytes -- PH7_StreamAtEof() asks the
 		 * buffer first, which is php's own rule. */
 		pDev->bEof = 1;
