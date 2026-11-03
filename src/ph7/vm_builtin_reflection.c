@@ -5035,6 +5035,35 @@ static int vm_builtin_ReflectionClass_newInstanceArgs(ph7_context *pCtx, int nAr
 	SySetRelease(&aArg);
 	return rc;
 }
+/*
+ * php's newInstanceWithoutConstructor() refuses a FINAL internal class that has its
+ * own create_object handler: the object such a class makes is only ever valid once
+ * its constructor (or factory) filled it in. Which classes those are is php's own
+ * table, taken from the oracle (every final internal class, asked) -- a name this
+ * build does not declare is skipped.
+ */
+PH7_PRIVATE void PH7_VmMarkCtorStateClasses(ph7_vm *pVm)
+{
+	static const char * const azName[] = {
+		"AddressInfo", "BcMath\\Number", "Closure", "CurlHandle", "CurlMultiHandle",
+		"CurlShareHandle", "CurlSharePersistentHandle", "DeflateContext", "DOMException",
+		"Dom\\HTMLDocument", "Dom\\TokenList", "Dom\\XMLDocument", "Dom\\XPath", "FiberError",
+		"Fiber", "Generator", "HashContext", "InflateContext", "InternalIterator",
+		"OpenSSLAsymmetricKey", "OpenSSLCertificate", "OpenSSLCertificateSigningRequest",
+		"PDORow", "__PHP_Incomplete_Class", "Random\\Engine\\Mt19937",
+		"Random\\Engine\\PcgOneseq128XslRr64", "Random\\Engine\\Secure",
+		"Random\\Engine\\Xoshiro256StarStar", "Random\\Randomizer", "ReflectionFiber",
+		"ReflectionGenerator", "ReflectionReference", "Socket", "Uri\\Rfc3986\\Uri",
+		"WeakMap", "WeakReference", "XMLParser"
+	};
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(azName) ; ++n ){
+		ph7_class *pClass = PH7_VmExtractClass(&(*pVm), azName[n], (sxu32)SyStrlen(azName[n]), FALSE, 0);
+		if( pClass ){
+			pClass->iFlags |= PH7_CLASS_CTOR_STATE;
+		}
+	}
+}
 static int vm_builtin_ReflectionClass_newInstanceWithoutConstructor(ph7_context *pCtx,
 	int nArg, ph7_value **apArg)
 {
@@ -5046,14 +5075,16 @@ static int vm_builtin_ReflectionClass_newInstanceWithoutConstructor(ph7_context 
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	rc = PH7_VmCheckInstantiable(pCtx, pClass);
-	if( rc != PH7_OK ){
-		return rc;
-	}
 	if( pClass->iFlags & PH7_CLASS_CTOR_STATE ){
+		/* php asks this before it tries to create anything, so it wins over the
+		 * class's own refusal of `new` (`Cannot directly construct CurlHandle`) */
 		return PH7_VmThrowException(pCtx, "ReflectionException",
 			"Class %z is an internal class marked as final that cannot be instantiated without invoking its constructor",
 			&pClass->sDisp);
+	}
+	rc = PH7_VmCheckInstantiable(pCtx, pClass);
+	if( rc != PH7_OK ){
+		return rc;
 	}
 	if( PH7_VmClassResolving(pClass) ){
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(pCtx->pVm, pClass);

@@ -9424,6 +9424,8 @@ PH7_PRIVATE void PH7_RegisterLanginfoConstants(ph7_vm *pVm);
 #if !defined(PH7_DISABLE_BUILTIN_FUNC) && !defined(__WINNT__)
 PH7_PRIVATE int PH7_builtin_nl_langinfo(ph7_context *pCtx,int nArg,ph7_value **apArg);
 #endif
+/* (every build: the tiny one compiles their callers too) */
+PH7_PRIVATE void PH7_VmMarkCtorStateClasses(ph7_vm *pVm);
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 PH7_PRIVATE int PH7_builtin_openlog(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_syslog(ph7_context *pCtx,int nArg,ph7_value **apArg);

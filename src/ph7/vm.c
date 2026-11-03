@@ -4573,6 +4573,8 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 		}
 	}
 #endif
+	/* Every class is mounted: mark the ones php gives their own create_object */
+	PH7_VmMarkCtorStateClasses(&(*pVm));
 	/* Register the C builtins, LAST so that the order every name was inserted in
 	 * is the order it was inserted in when these ran from PH7_VmMakeReady -- a hash
 	 * walk is reverse-insertion, and get_defined_functions() and Reflection's

@@ -886,7 +886,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallUri(ph7_vm *pVm)
 	pClass = PH7_VmExtractClass(&(*pVm),URI_RFC3986_CLASS,sizeof(URI_RFC3986_CLASS)-1,FALSE,0);
 	if( pClass ){
 		pClass->xClone = UriInstanceClone;
-		pClass->iFlags |= PH7_CLASS_CTOR_STATE;
 	}
 	return SXRET_OK;
 }
