@@ -10023,6 +10023,23 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( !bClientForm && nArg > 1 && !ph7_value_is_null(apArg[1]) ){
 		iPortArg = ph7_value_to_int(apArg[1]);
 	}
+	if( nArg > iArgTimeout && !ph7_value_is_null(apArg[iArgTimeout]) ){
+		/* php screens the timeout before it looks at the address. Its bound for
+		 * fsockopen() is PHP_TIMEOUT_ULL_MAX in seconds, and the message prints
+		 * that double through an integer format -- the digits below are what
+		 * comes out. An infinite or NaN one used to wait forever here. */
+		double rT = ph7_value_to_double(apArg[iArgTimeout]);
+		if( bClientForm ){
+			if( rT - rT != 0.0 ){
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"%s(): Argument #4 ($timeout) must be a finite value",ph7_function_name(pCtx));
+			}
+		}else if( rT != -1.0 && !(rT >= 0.0 && rT <= 18446744073709.551615) ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"%s(): Argument #5 ($timeout) must be -1 or between 0 and 18446744073709",
+				ph7_function_name(pCtx));
+		}
+	}
 	if( bClientForm && nArg > 4 ){
 		/* Declared in the signature and read by nothing until now, so the
 		 * documented spellings did nothing and their constants were undefined
@@ -10459,6 +10476,15 @@ PH7_PRIVATE int PH7_builtin_stream_socket_accept(ph7_context *pCtx,int nArg,ph7_
 	pDev = StreamSettingArgNamed(pCtx,apArg[0],1,"socket",&rc);
 	if( pDev == 0 ){
 		return rc;
+	}
+	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+		double rT = ph7_value_to_double(apArg[1]);
+		if( rT - rT != 0.0 ){
+			/* An infinite or NaN timeout: php's refusal, ahead of the accept
+			 * (which here waited forever). */
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"stream_socket_accept(): Argument #2 ($timeout) must be a finite value");
+		}
 	}
 	pSock = IoPrivateSocket(pDev);
 	if( pSock == 0 ){
