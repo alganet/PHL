@@ -2652,6 +2652,15 @@ static int VmCallerHasClassScope(ph7_context *pCtx)
 	}
 	return PH7_VmPeekDeclaringClass(pCtx->pVm) != 0;
 }
+/* forward_static_call() and forward_static_call_array() are call_user_func() and
+ * call_user_func_array() plus php's late-static-binding hand-off: arm it for the
+ * one dispatch they are about to make (consumed in VmCallUserFunctionMapped). */
+static void VmForwardStaticArm(ph7_context *pCtx)
+{
+	SyString *pName = &pCtx->pFunc->sName;
+	pCtx->pVm->bForwardStatic = pName->nByte >= sizeof("forward_static_call") - 1
+		&& SyStrnicmp(pName->zString,"forward_static_call",sizeof("forward_static_call") - 1) == 0;
+}
 PH7_PRIVATE int vm_builtin_call_user_func(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_value sResult; /* Store callback return value here */
@@ -2711,6 +2720,7 @@ PH7_PRIVATE int vm_builtin_call_user_func(ph7_context *pCtx,int nArg,ph7_value *
 		/* A `name:` argument is one php's compiler does not fold, so this is
 		 * always a real internal call (VmForwardFolded). */
 		VmForwardArm(pCtx,apArg[0]);
+		VmForwardStaticArm(pCtx);
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],nArg - 1,&apArg[1],&sResult,&sInner);
 	}else{
 		/* call_user_func is one of php's two FORWARDS: once folded, the callback binds
@@ -2721,12 +2731,14 @@ PH7_PRIVATE int vm_builtin_call_user_func(ph7_context *pCtx,int nArg,ph7_value *
 		VmCallArgMap sFwd;
 		SyZero(&sFwd,sizeof(sFwd));
 		sFwd.bStrict = (VmForwardArm(pCtx,apArg[0]) && pCtx->pArgMap && pCtx->pArgMap->bStrict) ? 1 : 0;
+		VmForwardStaticArm(pCtx);
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],nArg - 1,&apArg[1],&sResult,&sFwd);
 	}
 	/* The latches are consumed by the OP_CALL the dispatch builds; clear them for
 	 * the paths that never reach one, so they cannot describe some later call. */
 	pCtx->pVm->bDiscardCallback = 0;
 	pCtx->pVm->bDynamicForward = 0;
+	pCtx->pVm->bForwardStatic = 0;
 	if( rc == PH7_EXCEPTION ){
 		/* The callback raised: propagate so the OP_CALL dispatcher unwinds
 		 * through the nearest try/catch instead of returning FALSE. */
@@ -2887,6 +2899,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 		sMap.nTotal = nSlot;
 		sMap.aNames = aNames;
 		sMap.aKeepRef = aKeepRef;
+		VmForwardStaticArm(pCtx);
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],(int)nSlot,
 			(ph7_value **)SySetBasePtr(&aArg),&sResult,&sMap);
 		SyMemBackendFree(&pCtx->pVm->sAllocator,aNames);
@@ -2897,6 +2910,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 		SyZero(&sFwd,sizeof(sFwd));
 		sFwd.bStrict = (bFolded && pCtx->pArgMap && pCtx->pArgMap->bStrict) ? 1 : 0;
 		sFwd.aKeepRef = aKeepRef;
+		VmForwardStaticArm(pCtx);
 		rc = PH7_VmCallUserFunctionWithMap(pCtx->pVm,apArg[0],(int)nSlot,
 			(ph7_value **)SySetBasePtr(&aArg),&sResult,&sFwd);
 	}
@@ -2911,6 +2925,7 @@ PH7_PRIVATE int vm_builtin_call_user_func_array(ph7_context *pCtx,int nArg,ph7_v
 	}
 	pCtx->pVm->bDiscardCallback = 0;   /* see the call_user_func sibling */
 	pCtx->pVm->bDynamicForward = 0;
+	pCtx->pVm->bForwardStatic = 0;
 	if( rc == PH7_EXCEPTION ){
 		/* The callback raised: propagate so the OP_CALL dispatcher unwinds. */
 		PH7_MemObjRelease(&sResult);

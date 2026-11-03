@@ -3247,6 +3247,18 @@ PH7_PRIVATE sxi32 PH7_VmCallUserFunctionWithMap(
 	PH7_MemObjRelease(&sFwd);
 	return rc;
 }
+/* forward_static_call()'s late-static-binding hand-off (php's instanceof test): the
+ * caller's called class carries on into a static callable of a class it descends
+ * from; any other callable keeps the class it resolved to. */
+static ph7_class * VmForwardStaticCalled(ph7_vm *pVm,int bForward,ph7_class *pClass,ph7_class *pCalled)
+{
+	ph7_class *pTop;
+	if( !bForward ){
+		return pCalled;
+	}
+	pTop = PH7_VmPeekTopClass(&(*pVm));
+	return (pTop && PH7_VmInstanceOf(pTop,pClass)) ? pTop : pCalled;
+}
 static sxi32 VmCallUserFunctionMapped(
 	ph7_vm *pVm,       /* Target VM */
 	ph7_value *pFunc,  /* Callback name */
@@ -3259,8 +3271,10 @@ static sxi32 VmCallUserFunctionMapped(
 	ph7_value *aStack;
 	VmInstr aInstr[2];
 	int bDirect = pVm->bDirectCallable; /* consumed here, before any user code can run */
+	int bFwdStatic = pVm->bForwardStatic; /* ... and so is forward_static_call()'s latch */
 	int i;
 	pVm->bDirectCallable = 0;
+	pVm->bForwardStatic = 0;
 	if( VmValueIsClosure(pVm,pFunc) ){
 		/* A Closure object: unwrap to its underlying string/array callable and dispatch
 		 * that (call_user_func / array_map / usort / the C API all funnel here). Forward the
@@ -3383,6 +3397,9 @@ static sxi32 VmCallUserFunctionMapped(
 		}
 		pCalled = (pThis || bTramp) ? pClass : VmCallbackCalledClass(&(*pVm),
 			(const char *)SyBlobData(&pValue->sBlob),SyBlobLength(&pValue->sBlob),pClass,bDirect);
+		if( pThis == 0 && !bTramp ){
+			pCalled = VmForwardStaticCalled(&(*pVm),bFwdStatic,pClass,pCalled);
+		}
 		if( pVm->pClosureMethodCls ){
 			/* The pair came out of a method closure resolved in a class of its own
 			 * (`parent::m(...)`, ReflectionMethod::getClosure): look the name up THERE,
@@ -3494,7 +3511,8 @@ static sxi32 VmCallUserFunctionMapped(
 			ph7_class_method *pCmMethod = pCmClass && !PH7_ClassMethodIsHook(zCmMeth,nCmMeth)
 				? PH7_ClassExtractMethod(pCmClass,zCmMeth,nCmMeth) : 0;
 			ph7_class *pCmCalled = pCmClass
-				? VmCallbackCalledClass(&(*pVm),zCmCls,nCmCls,pCmClass,bDirect) : 0;
+				? VmForwardStaticCalled(&(*pVm),bFwdStatic,pCmClass,
+					VmCallbackCalledClass(&(*pVm),zCmCls,nCmCls,pCmClass,bDirect)) : 0;
 			if( pCmClass && (pCmMethod == 0
 				|| !PH7_VmCallableMethodAccessible(&(*pVm),pCmClass,pCmMethod)) ){
 				/* Same catch-all routing as the ['Class','method'] pair, receiver rule

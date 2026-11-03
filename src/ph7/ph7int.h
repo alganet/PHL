@@ -4777,6 +4777,10 @@ struct ph7_vm
 	                             * DIRECT `$cb()` of a "C::m" string or ['C','m'] pair, not a
 	                             * callback. php binds a class-name callback to the caller's
 	                             * compatible `$this`; the direct spelling calls through C. */
+	int bForwardStatic;         /* Consume-once, armed by forward_static_call() and its _array
+	                             * twin: a STATIC callable they dispatch keeps the caller's
+	                             * called class as `static::` when that class descends from the
+	                             * callable's (php's instanceof test), as a parent:: call would. */
 	int bDynamicForward;        /* Consume-once, armed by the same two FORWARDS: the callback they
 	                             * are about to dispatch is a call php's compiler could NOT fold
 	                             * into a direct one, because the callable was not a literal
