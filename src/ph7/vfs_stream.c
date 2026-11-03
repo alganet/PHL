@@ -12485,14 +12485,26 @@ PH7_PRIVATE int PH7_builtin_stream_supports_lock(ph7_context *pCtx,int nArg,ph7_
 PH7_PRIVATE int PH7_builtin_stream_is_local(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const ph7_io_stream *pStream;
+	ph7_value sPath;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( ph7_value_is_string(apArg[0]) ){
+	PH7_MemObjInit(pCtx->pVm,&sPath);
+	if( !ph7_value_is_resource(apArg[0]) ){
+		/* Anything but a stream is read as a PATH, cast as php casts it (an array
+		 * warns, an object needs __toString()) -- through a copy, since the
+		 * caller's value stays what it was. */
 		static const char * const azUrlScheme[] = { "http://", "https://", "ftp://", "ftps://" };
 		int nLen,i;
-		const char *zPath = ph7_value_to_string(apArg[0],&nLen);
+		const char *zPath;
+		sxi32 rcSv;
+		PH7_MemObjStore(apArg[0],&sPath);
+		rcSv = PH7_ValueToStringUV(pCtx,&sPath,&zPath,&nLen);
+		if( rcSv != SXRET_OK ){
+			PH7_MemObjRelease(&sPath);
+			return rcSv;
+		}
 		if( nLen > (int)sizeof("file://")-1
 		 && SyStrnicmp(zPath,"file://",sizeof("file://")-1) == 0
 		 && zPath[sizeof("file://")-1] != '/'
@@ -12500,6 +12512,7 @@ PH7_PRIVATE int PH7_builtin_stream_is_local(ph7_context *pCtx,int nArg,ph7_value
 			/* `file://host/path` names a REMOTE host, which php refuses rather
 			 * than reading as a local path — so the answer is not local. */
 			ph7_result_bool(pCtx,0);
+			PH7_MemObjRelease(&sPath);
 			return PH7_OK;
 		}
 		for( i = 0 ; i < (int)(sizeof(azUrlScheme)/sizeof(azUrlScheme[0])) ; i++ ){
@@ -12511,6 +12524,7 @@ PH7_PRIVATE int PH7_builtin_stream_is_local(ph7_context *pCtx,int nArg,ph7_value
 				 * than for what happens to be implemented — the unsafe
 				 * direction is answering TRUE about a remote URL. */
 				ph7_result_bool(pCtx,0);
+				PH7_MemObjRelease(&sPath);
 				return PH7_OK;
 			}
 		}
@@ -12518,6 +12532,7 @@ PH7_PRIVATE int PH7_builtin_stream_is_local(ph7_context *pCtx,int nArg,ph7_value
 		/* An unregistered scheme has no wrapper to ask, and php answers TRUE
 		 * for it — the path is taken at face value. */
 		ph7_result_bool(pCtx,pStream == 0 || !PH7_StreamIsUrlWrapper(pStream));
+		PH7_MemObjRelease(&sPath);
 		return PH7_OK;
 	}
 	{
