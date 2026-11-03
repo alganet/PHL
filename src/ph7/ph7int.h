@@ -3083,6 +3083,10 @@ struct ph7_class
                                          * (backing types, no duplicate value). A failure leaves it
                                          * clear: php re-runs the whole check on every access, so
                                          * the error is raised again each time. */
+#define PH7_CLASS_CTOR_STATE  0x40000000 /* A FINAL native class whose state only its constructor
+                                         * makes -- php's internal class with its own create_object:
+                                         * ReflectionClass::newInstanceWithoutConstructor() refuses
+                                         * it, where any other class gets an uninitialized object. */
 #define PH7_CLASS_NOINSTANTIATE 0x1000 /* `new C` is refused by the OBJECT-CREATION step, before the
                                      * constructor's visibility is ever consulted — php's
                                      * "Instantiation of class %s is not allowed", which its
@@ -9520,6 +9524,7 @@ PH7_PRIVATE int PH7_builtin_bcround(ph7_context *pCtx,int nArg,ph7_value **apArg
 PH7_PRIVATE int PH7_builtin_bcfloor(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_bcceil(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE sxi32 PH7_VmInstallBcMath(ph7_vm *pVm);
+PH7_PRIVATE sxi32 PH7_VmInstallUri(ph7_vm *pVm);
 PH7_PRIVATE int PH7_builtin_bcscale(ph7_context *pCtx,int nArg,ph7_value **apArg);
 /* builtin_calendar.c -- ext/calendar: the serial day number and its calendars */
 PH7_PRIVATE int PH7_builtin_gregoriantojd(ph7_context *pCtx,int nArg,ph7_value **apArg);

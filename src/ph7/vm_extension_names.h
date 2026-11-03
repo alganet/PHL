@@ -51,13 +51,14 @@
 #define PH7_EXT_ZIP          32
 #define PH7_EXT_PCNTL        33
 #define PH7_EXT_SOCKETS      34
+#define PH7_EXT_URI          35
 
 static const char * const azExtName[] = {
 	"Core", "date", "pcre", "SPL", "json", "standard", "bcmath", "calendar", "ctype",
 	"filter", "hash", "Reflection", "session", "mbstring", "fileinfo", "gettext", "iconv", "random",
 	"tokenizer", "libxml", "xml", "dom", "xmlwriter", "PDO", "pdo_sqlite", "curl",
 	"posix", "SimpleXML", "sqlite3", "zlib", "Phar", "openssl", "zip", "pcntl",
-	"sockets",
+	"sockets", "uri",
 };
 
 typedef struct VmExtName VmExtName;
@@ -774,6 +775,10 @@ static const VmExtName aExtClass[] = {
 	{"Random\\Engine\\Xoshiro256StarStar",PH7_EXT_RANDOM},
 	{"Random\\Engine\\Secure",PH7_EXT_RANDOM}, {"Random\\Randomizer",PH7_EXT_RANDOM},
 	{"Random\\IntervalBoundary",PH7_EXT_RANDOM},
+	/* uri */
+	{"Uri\\Rfc3986\\Uri",PH7_EXT_URI}, {"Uri\\UriComparisonMode",PH7_EXT_URI},
+	{"Uri\\UriException",PH7_EXT_URI}, {"Uri\\UriError",PH7_EXT_URI},
+	{"Uri\\InvalidUriException",PH7_EXT_URI},
 	/* tokenizer */
 	{"PhpToken",PH7_EXT_TOKENIZER},
 	/* libxml */

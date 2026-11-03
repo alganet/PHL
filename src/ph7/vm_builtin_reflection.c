@@ -5050,6 +5050,11 @@ static int vm_builtin_ReflectionClass_newInstanceWithoutConstructor(ph7_context 
 	if( rc != PH7_OK ){
 		return rc;
 	}
+	if( pClass->iFlags & PH7_CLASS_CTOR_STATE ){
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"Class %z is an internal class marked as final that cannot be instantiated without invoking its constructor",
+			&pClass->sDisp);
+	}
 	if( PH7_VmClassResolving(pClass) ){
 		sxi32 rcMat = PH7_VmMaterializeClassStatics(pCtx->pVm, pClass);
 		if( rcMat != SXRET_OK ){

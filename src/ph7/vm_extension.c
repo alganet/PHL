@@ -48,7 +48,7 @@ static int VmExtAvailable(int iExt)
 	}
 #endif
 #ifdef PH7_DISABLE_BUILTIN_FUNC
-	if( iExt == PH7_EXT_ZIP || iExt == PH7_EXT_PCNTL || iExt == PH7_EXT_SOCKETS ){
+	if( iExt == PH7_EXT_ZIP || iExt == PH7_EXT_PCNTL || iExt == PH7_EXT_SOCKETS || iExt == PH7_EXT_URI ){
 		return 0;
 	}
 #endif
