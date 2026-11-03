@@ -1381,22 +1381,18 @@ static int StreamFilterAddCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,in
 	iChain = nArg > 2 ? (int)ph7_value_to_int(apArg[2]) : 0;
 	pParams = nArg > 3 ? apArg[3] : 0;
 	if( iChain == 0 ){
-		/* php reads the mode the handle was OPENED with. */
+		/* php reads the mode the handle was OPENED with, by the letters it
+		 * CONTAINS: an 'r' places the read chain, a 'w', 'a' or '+' the write
+		 * one -- so popen()'s "br" reads, and a bare "x" or "c" places neither. */
 		const char *zMode = pDev->zMode;
-		sxu32 nDummy;
-		int bPlus = SyByteFind(zMode,SyStrlen(zMode),'+',&nDummy) == SXRET_OK;
-		switch( zMode[0] ){
-		case 'r':
-			iChain = bPlus ? PHL_STREAM_FILTER_ALL : PHL_STREAM_FILTER_READ;
-			break;
-		case 'w':
-		case 'a':
-		case 'x':
-		case 'c':
-			iChain = bPlus ? PHL_STREAM_FILTER_ALL : PHL_STREAM_FILTER_WRITE;
-			break;
-		default:
-			break;
+		sxu32 nMode = SyStrlen(zMode), nDummy;
+		if( SyByteFind(zMode,nMode,'r',&nDummy) == SXRET_OK ){
+			iChain |= PHL_STREAM_FILTER_READ;
+		}
+		if( SyByteFind(zMode,nMode,'w',&nDummy) == SXRET_OK
+		 || SyByteFind(zMode,nMode,'a',&nDummy) == SXRET_OK
+		 || SyByteFind(zMode,nMode,'+',&nDummy) == SXRET_OK ){
+			iChain |= PHL_STREAM_FILTER_WRITE;
 		}
 	}
 	if( iChain & PHL_STREAM_FILTER_READ ){
