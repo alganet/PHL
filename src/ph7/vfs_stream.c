@@ -3531,6 +3531,8 @@ struct VfsPutContentsJoin
 	SyBlob *pOut;
 	sxi32 rcThrow;      /* Allocation failure only */
 	ph7_class *pOwed;   /* First class that could not be coerced; raised after the write */
+	SySet *pLens;       /* sxu32 length of each non-empty element: php WRITES them one
+	                     * by one, and a short one is reported by its own size */
 };
 static int VfsPutContentsWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 {
@@ -3547,7 +3549,8 @@ static int VfsPutContentsWalker(ph7_value *pKey,ph7_value *pData,void *pUserData
 	if( pBad && pJn->pOwed == 0 ){
 		pJn->pOwed = pBad;
 	}
-	if( nElem > 0 && SyBlobAppend(pJn->pOut,(const void *)zElem,(sxu32)nElem) != SXRET_OK ){
+	if( nElem > 0 && (SyBlobAppend(pJn->pOut,(const void *)zElem,(sxu32)nElem) != SXRET_OK
+	 || SySetPut(pJn->pLens,(const void *)&nElem) != SXRET_OK) ){
 		pJn->rcThrow = PH7_ContextMemoryError(pJn->pCtx);
 		return PH7_ABORT;
 	}
@@ -3565,6 +3568,8 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	int iFlags;
 	int nLen,bThrew = 0;
 	SyBlob sJoin;        /* array/stream $data, joined (see below) */
+	SySet sLens;         /* ...and, for an array, each element's length */
+	int bArray = 0;
 	ph7_class *pOwed = 0;/* A $data element php stringifies to nothing and throws for */
 	int bScalarBad = 0;  /* Scalar $data php cannot stringify: FALSE, and no throw */
 
@@ -3598,16 +3603,20 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	 * The joined bytes have to outlive this block, so they live in sJoin until
 	 * the write below; the scalar path keeps pointing straight at the value. */
 	SyBlobInit(&sJoin,&pCtx->pVm->sAllocator);
+	SySetInit(&sLens,&pCtx->pVm->sAllocator,sizeof(int));
 	if( ph7_value_is_array(apArg[1]) ){
 		VfsPutContentsJoin sJn;
+		bArray = 1;
 		sJn.pCtx = pCtx;
 		sJn.pOut = &sJoin;
+		sJn.pLens = &sLens;
 		sJn.rcThrow = SXRET_OK;
 		sJn.pOwed = 0;
 		ph7_array_walk(apArg[1],VfsPutContentsWalker,&sJn);
 		if( sJn.rcThrow != SXRET_OK ){
 			/* Allocation failure only -- a coercion carries on above. */
 			SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 			return sJn.rcThrow;
 		}
 		pOwed = sJn.pOwed;
@@ -3622,6 +3631,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 			 * refuses it before the target is even opened. Here it wrote 0 bytes
 			 * (and created or truncated the file). */
 			SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"%s(): supplied resource is not a valid stream resource",ph7_function_name(pCtx));
 		}
@@ -3664,6 +3674,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		(iFlags & 0x10) != 0,&bThrew);
 	if( bThrew ){
 		SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 		return PH7_OK;
 	}
 	if( (iFlags & 2/* LOCK_EX */) && (iFlags & 0x08/* FILE_APPEND */) == 0 ){
@@ -3681,6 +3692,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Exclusive locks may only be set for regular files");
 			ph7_result_bool(pCtx,0);
 			SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 			return PH7_OK;
 		}
 	}
@@ -3691,6 +3703,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		VfsThrowOpenWarning(pCtx,zFile);
 		ph7_result_bool(pCtx,0);
 		SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 		return PH7_OK;
 	}
 	if( iFlags & 2/* LOCK_EX */ ){
@@ -3707,6 +3720,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Exclusive locks are not supported for this stream");
 			ph7_result_bool(pCtx,0);
 			SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 			return PH7_OK;
 		}
 	}
@@ -3715,6 +3729,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		ph7_result_bool(pCtx,0);
 		PH7_StreamCloseHandle(pStream,pHandle);
 		SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 		return PH7_OK;
 	}
 	if( nLen < 1 ){
@@ -3722,6 +3737,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		ph7_result_int64(pCtx,0);
 		PH7_StreamCloseHandle(pStream,pHandle);
 		SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 		if( pOwed ){
 			return PH7_VmThrowException(pCtx,"Error",
 				"Object of class %.*s could not be converted to string",
@@ -3733,12 +3749,40 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		ph7_int64 n;
 		/* Perform the write operation */
 		errno = 0;
-		n = pStream->xWrite(pHandle,(const void *)zData,nLen);
-		if( n < 0 ){
+		if( bArray ){
+			/* One write per element, as php makes them: a short one is its
+			 * "Failed to write N bytes to <filename>" and the call is false. */
+			int *aLen = (int *)SySetBasePtr(&sLens);
+			sxu32 iEl, nEl = SySetUsed(&sLens);
+			ph7_int64 nTotal = 0, nPos = 0;
+			for( iEl = 0 ; iEl < nEl ; ++iEl ){
+				ph7_int64 nOne = pStream->xWrite(pHandle,(const void *)&zData[nPos],aLen[iEl]);
+				if( nOne != aLen[iEl] ){
+					ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+						"Failed to write %d bytes to %s",aLen[iEl],
+						ph7_value_to_string(apArg[0],0)); /* the name as given */
+					nTotal = -1;
+					break;
+				}
+				nPos += aLen[iEl];
+				nTotal += nOne;
+			}
+			if( nTotal < 0 ){
+				ph7_result_bool(pCtx,0);
+			}else{
+				ph7_result_int64(pCtx,nTotal);
+			}
+		}else if( (n = pStream->xWrite(pHandle,(const void *)zData,nLen)) < 0 ){
 			/* IO error,return FALSE — with php's write-failure diagnostic,
 			 * which is a NOTICE and comes from the device rather than from
 			 * here: `file_put_contents('php://input','q')` is a silent false. */
 			StreamReportRawWriteFailure(pCtx,pStream,(int)nLen,errno);
+			ph7_result_bool(pCtx,0);
+		}else if( n != (ph7_int64)nLen ){
+			/* A short write -- a full disk, or a wrapper's stream_write()
+			 * answering less -- is php's warning, and the call answers false. */
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Only %qd of %d bytes written, possibly out of free disk space",n,nLen);
 			ph7_result_bool(pCtx,0);
 		}else{
 			/* Total number of bytes written */
@@ -3753,6 +3797,7 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	/* Close the handle */
 	PH7_StreamCloseHandle(pStream,pHandle);
 	SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
 	if( pOwed ){
 		return PH7_VmThrowException(pCtx,"Error",
 			"Object of class %.*s could not be converted to string",
