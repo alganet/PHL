@@ -137,6 +137,22 @@ static int VmSerRefTabSeen(VmSerRefTab *pTab, sxu64 nRaw, sxu32 nNum, sxu32 *pnS
 	pTab->nUsed++;
 	return 0;
 }
+/* php's -1 mark: re-number a recorded key (VmSerRefTabFailed below). */
+static void VmSerRefTabRenumber(VmSerRefTab *pTab, sxu64 nRaw, sxu32 nNum)
+{
+	sxu64 nKey = nRaw + 1;
+	sxu32 i;
+	if( pTab->nSlot == 0 ){
+		return;
+	}
+	i = VmSerRefTabProbe(pTab,nKey);
+	if( pTab->aKey[i] == nKey ){
+		pTab->aNum[i] = nNum;
+	}
+}
+/* An object whose Serializable::serialize() answered null: written as N;, and so
+ * is every later reference to it (php marks its var-hash entry -1) */
+#define VM_SER_FAILED SXU32_HIGH
 /*
  * Given zExp, d's nearest sig-digit "%.*e" form, try the two sig-digit
  * mantissas one unit either side of it; on a hit rewrite zExp into the same
@@ -698,6 +714,7 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 			pData->exc = 1;
 		}else if( sRes.iFlags & MEMOBJ_NULL ){
 			bSleepNull = 1;
+			VmSerRefTabRenumber(&pData->sObj,(sxu64)(size_t)pThis,VM_SER_FAILED);
 		}else if( (sRes.iFlags & MEMOBJ_STRING)
 		       && (sRes.iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL|MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0 ){
 			SyBlobAppend(&sBody,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
@@ -807,7 +824,11 @@ static sxi32 VmSerialize(ph7_value *pIn, serialize_data *pData, int isRef, sxu32
 		sxu64 nKey = bObj ? (sxu64)(size_t)pIn->x.pOther : (sxu64)nSlot;
 		sxu32 nSeen = 0;
 		if( VmSerRefTabSeen(pTab,nKey,pData->n,&nSeen) ){
-			if( isRef ){
+			if( nSeen == VM_SER_FAILED ){
+				/* the object is one whose serialize() gave nothing: php writes
+				 * N; again, and counts this as a value of its own */
+				SyBlobAppend(pOut,"N;",2);
+			}else if( isRef ){
 				pData->n--;
 				SyBlobFormat(pOut,"R:%u;",nSeen);
 			}else{
