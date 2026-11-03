@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/socket.h>
 #endif
 #ifdef __WINNT__
 #include <io.h>     /* _lseeki64/_chsize_s: the positional ops of a std descriptor */
@@ -2676,7 +2677,6 @@ PH7_PRIVATE int PH7_builtin_mail(ph7_context *pCtx,int nArg,ph7_value **apArg)
  *   bounds and report it as a live, non-stream resource.
  */
 #ifdef __UNIXES__
-#define PROC_MAX_DESC 16
 typedef struct proc_private proc_private;
 struct proc_private
 {
@@ -2692,7 +2692,7 @@ struct proc_private
 	 * never returns: monolog's ProcessHandler suite hung the engine forever there.
 	 * The device structs are never freed on close (MarkIOPrivateClosed only flags
 	 * them), so these stay valid even when the script closed them first. */
-	io_private *apPipe[PROC_MAX_DESC];
+	io_private **apPipe;
 	int nPipe;
 };
 /* Close a parent pipe end this handle still owns, exactly as fclose() would. */
@@ -2706,7 +2706,7 @@ static void ProcClosePipe(io_private *pEnd)
 	MarkIOPrivateClosed(pEnd);
 }
 /* Wrap a raw fd as an fopen-style stream resource (a php pipe end). */
-static io_private * ProcWrapFd(ph7_vm *pVm,int fd,int bParentReads)
+static io_private * ProcWrapFd(ph7_vm *pVm,int fd,const char *zMode)
 {
 	io_private *pDev = (io_private *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(io_private));
 	if( pDev == 0 ){
@@ -2715,31 +2715,275 @@ static io_private * ProcWrapFd(ph7_vm *pVm,int fd,int bParentReads)
 	InitIOPrivate(pVm,&sUnixFileStream,pDev);
 	/* Same shape as popen()'s end: a proc_open() pipe carries no path, and its
 	 * mode is the direction the PARENT holds — the opposite of the child's. */
-	SetIOPrivateOpenedAs(pDev,0,0,bParentReads ? "r" : "w",1);
+	SetIOPrivateOpenedAs(pDev,0,0,zMode,(int)strlen(zMode));
 	pDev->pHandle = SX_INT_TO_PTR(fd);
 	return pDev;
 }
-/* One parsed descriptor-spec entry. */
+/* A spec entry php refused with a warning: proc_open() answers false. Positive,
+ * so no rc a throw answers (PH7_ABORT included) can be mistaken for it. */
+#define PROC_SPEC_REFUSED 1
+/* An error handler threw on a warning a cast raised: the call ends there, with
+ * the exception the engine's to land. */
+#define PROC_SPEC_THREW 2
+/* php's zval_try_get_string(): the cast a user sees, which FAILS when the
+ * handler of its "Array to string conversion" throws -- php goes no further,
+ * where carrying on raised the next diagnostic on top of a pending exception. */
+static sxi32 ProcCastUV(ph7_vm *pVm,ph7_value *pVal)
+{
+	sxi32 nBrc = pVm->nBoundaryRc;
+	const void *pResume = (const void *)pVm->pResumeFrame;
+	sxi32 rc = PH7_MemObjToStringUV(pVal);
+	if( rc == SXRET_OK && PH7_VmClassLookupRaised(pVm,nBrc,pResume) ){
+		rc = PROC_SPEC_THREW;
+	}
+	return rc;
+}
+/* One parsed descriptor-spec entry: php's descriptorspec_item. Every kind ends
+ * as a descriptor the child gets at child_fd; a pipe, a socket and a pty also
+ * keep a parent end, which is what $pipes hands out. */
 struct proc_desc
 {
 	int child_fd;      /* the array key: which fd the child sees */
-	int kind;          /* 0=pipe, 1=file, 2=redirect */
-	/* pipe */
-	int child_end;     /* fd the child must have at child_fd */
-	int parent_end;    /* fd the parent keeps (wrapped into $pipes), -1 if none */
-	int parent_reads;  /* the parent's end is the READ end (the child writes) */
-	/* file */
-	int file_fd;       /* opened fd for a ['file',path,mode] spec */
-	/* redirect */
-	int redirect_to;   /* target child fd for a ['redirect',N] spec */
+	int child_end;     /* the fd the child gets there */
+	int parent_end;    /* the end the parent keeps, -1 for none */
+	const char *zMode; /* the mode $pipes reports for parent_end */
 };
+static void ProcDescClose(struct proc_desc *aDesc,int nDesc)
+{
+	int i;
+	for( i = 0 ; i < nDesc ; ++i ){
+		if( aDesc[i].child_end >= 0 ){ close(aDesc[i].child_end); }
+		if( aDesc[i].parent_end >= 0 ){ close(aDesc[i].parent_end); }
+	}
+}
+/* What proc_open() allocated to set the child up: argv, envp and the two
+ * descriptor lists (apEnd may be 0 once the handle owns it). */
+static void ProcFreeSetup(ph7_vm *pVm,char **azArgv,int nArgv,char **azEnv,int nEnv,
+	struct proc_desc *aDesc,io_private **apEnd)
+{
+	int i;
+	if( azArgv ){
+		for( i = 0 ; i < nArgv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azArgv[i]); }
+		SyMemBackendFree(&pVm->sAllocator,azArgv);
+	}
+	if( azEnv ){
+		for( i = 0 ; i < nEnv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azEnv[i]); }
+		SyMemBackendFree(&pVm->sAllocator,azEnv);
+	}
+	if( aDesc ){ SyMemBackendFree(&pVm->sAllocator,aDesc); }
+	if( apEnd ){ SyMemBackendFree(&pVm->sAllocator,apEnd); }
+}
+/* Member iIdx of a spec entry, or 0 when it has none. */
+static ph7_value * ProcSpecMember(ph7_value *pEntry,int iIdx)
+{
+	static const char *azIdx[] = { "0", "1", "2" };
+	return ph7_array_fetch(pEntry,azIdx[iIdx],1);
+}
+/* php's get_string_parameter(): member iIdx cast the way the user sees a cast,
+ * into pOut (which the caller releases) -- through a copy, since the entry is
+ * the script's own array. A missing member is a ValueError naming zWhat. */
+static sxi32 ProcSpecString(ph7_context *pCtx,ph7_value *pEntry,int iIdx,const char *zWhat,
+	ph7_value *pOut)
+{
+	ph7_value *pMember = ProcSpecMember(pEntry,iIdx);
+	if( pMember == 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError","Missing %s",zWhat);
+	}
+	PH7_MemObjStore(pMember,pOut);
+	return ProcCastUV(pCtx->pVm,pOut);
+}
+/* A stream's descriptor, dup()'d for the child: php's php_stream_cast() to an
+ * fd and dup_proc_descriptor(). Answers the new fd, or -1 after the warning. */
+static int ProcStreamDup(ph7_context *pCtx,io_private *pDev,int nIndex)
+{
+	int fd = PH7_StreamPosixFd(pDev);
+	int fdNew;
+#ifdef PH7_ENABLE_NET
+	if( fd < 0 ){
+		ph7_socket sSock;
+		if( PH7_StreamSocketHandle(pDev,&sSock) ){
+			fd = (int)sSock;
+		}
+	}
+#endif
+	if( fd < 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Cannot represent a stream of type %s as a File Descriptor",PH7_StreamTypeLabel(pDev));
+		return -1;
+	}
+	fdNew = dup(fd);
+	if( fdNew < 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Failed to dup() for descriptor %d: %s",nIndex,strerror(errno));
+	}
+	return fdNew;
+}
+/*
+ * One array entry of the descriptor spec: php's set_proc_descriptor_from_array().
+ * The qualifier is cast first, then each kind reads its own members -- a missing
+ * one is a ValueError, a kind that cannot be set up a warning. Answers
+ * SXRET_OK, PROC_SPEC_REFUSED after a warning (proc_open() answers false), or
+ * the rc of what was raised.
+ */
+static sxi32 ProcSpecFromArray(ph7_context *pCtx,ph7_value *pEntry,struct proc_desc *aDesc,
+	int nDesc,int nIndex,int *pPtyMaster,int *pPtySlave)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	struct proc_desc *pD = &aDesc[nDesc];
+	ph7_value sType, sMode, sFile;
+	const char *zType;
+	int nType;
+	sxi32 rc;
+	PH7_MemObjInit(pVm,&sType);
+	PH7_MemObjInit(pVm,&sMode);
+	PH7_MemObjInit(pVm,&sFile);
+	rc = ProcSpecString(pCtx,pEntry,0,"handle qualifier",&sType);
+	if( rc != SXRET_OK ){
+		PH7_MemObjRelease(&sType);
+		return rc;
+	}
+	zType = ph7_value_to_string(&sType,&nType);
+	if( nType == 4 && SyMemcmp(zType,"pipe",4) == 0 ){
+		int fds[2];
+		rc = ProcSpecString(pCtx,pEntry,1,"mode parameter for 'pipe'",&sMode);
+		if( rc == SXRET_OK ){
+			int nMode;
+			const char *zMode = ph7_value_to_string(&sMode,&nMode);
+			if( pipe(fds) != 0 ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to create pipe %s",strerror(errno));
+				rc = PROC_SPEC_REFUSED;
+			}else if( nMode > 0 && zMode[0] == 'w' ){
+				/* the child writes: the parent keeps the read end */
+				pD->child_end = fds[1]; pD->parent_end = fds[0]; pD->zMode = "r";
+			}else{
+				/* anything else is the child reading -- php tests for "w" alone */
+				pD->child_end = fds[0]; pD->parent_end = fds[1]; pD->zMode = "w";
+			}
+			if( rc == SXRET_OK ){
+				/* php's make_descriptor_cloexec(): without it the NEXT
+				 * proc_open()'s child inherits a copy of this pipe, and the first
+				 * child never sees EOF on its stdin however carefully the script
+				 * closes its own end -- monolog's ProcessHandler suite hung forever
+				 * in proc_close() with two handlers alive. The child's end is
+				 * dup2()'d into place, which clears the flag there. */
+				fcntl(pD->parent_end,F_SETFD,FD_CLOEXEC);
+			}
+		}
+	}else if( nType == 6 && SyMemcmp(zType,"socket",6) == 0 ){
+		int aSock[2];
+		if( socketpair(AF_UNIX,SOCK_STREAM,0,aSock) != 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to create socket pair: %s",strerror(errno));
+			rc = PROC_SPEC_REFUSED;
+		}else{
+			pD->parent_end = aSock[0]; pD->child_end = aSock[1]; pD->zMode = "r+";
+			fcntl(pD->parent_end,F_SETFD,FD_CLOEXEC);
+		}
+	}else if( nType == 4 && SyMemcmp(zType,"file",4) == 0 ){
+		rc = ProcSpecString(pCtx,pEntry,1,"file name parameter for 'file'",&sFile);
+		if( rc == SXRET_OK ){
+			rc = ProcSpecString(pCtx,pEntry,2,"mode parameter for 'file'",&sMode);
+		}
+		if( rc == SXRET_OK ){
+			/* Through the stream layer, as fopen() would open it -- its warnings
+			 * are fopen()'s, naming proc_open() -- then down to a descriptor. */
+			int nMode, iErr = PH7_STREAM_OPEN_OK;
+			const char *zMode = ph7_value_to_string(&sMode,&nMode);
+			const char *zErrUri = 0;
+			io_private *pDev = PH7_StreamOpenPath(pCtx,&sFile,zMode,nMode,FALSE,0,0,&iErr,&zErrUri);
+			rc = PROC_SPEC_REFUSED;
+			if( pDev == 0 ){
+				if( iErr == PH7_STREAM_OPEN_NODEVICE ){
+					VfsThrowNoDeviceWarning(pCtx,zErrUri,FALSE);
+				}else if( iErr == PH7_STREAM_OPEN_BADMODE ){
+					PH7_VmThrowWarningFmt(pVm,
+						"%s(%s): Failed to open stream: `%.*s' is not a valid mode for fopen",
+						ph7_function_name(pCtx),zErrUri,nMode,zMode);
+				}else if( iErr == PH7_STREAM_OPEN_FAILED ){
+					VfsThrowOpenWarning(pCtx,zErrUri);
+				}
+			}else{
+				/* php RELEASES the descriptor from the stream; a dup and the
+				 * stream's own close come to the same thing */
+				ph7_value sRes;
+				pD->child_end = ProcStreamDup(pCtx,pDev,nDesc);
+				if( pD->child_end >= 0 ){
+					rc = SXRET_OK;
+				}
+				PH7_MemObjInit(pVm,&sRes);
+				ph7_value_resource(&sRes,pDev);
+				PH7_MemObjRelease(&sRes);
+			}
+		}
+	}else if( nType == 8 && SyMemcmp(zType,"redirect",8) == 0 ){
+		ph7_value *pTarget = ProcSpecMember(pEntry,1);
+		char zGiven[64];
+		if( pTarget == 0 ){
+			rc = PH7_VmThrowException(pCtx,"ValueError","Missing redirection target");
+		}else if( !ph7_value_is_int(pTarget) ){
+			rc = PH7_VmThrowException(pCtx,"ValueError","Redirection target must be of type int, %s given",
+				VmValueGivenName(pTarget,zGiven,sizeof(zGiven)));
+		}else{
+			/* An index set up EARLIER in the spec, or one of the three standard
+			 * descriptors this process passes on unchanged. */
+			ph7_int64 iTarget = ph7_value_to_int64(pTarget);
+			int fdFrom = -1, k;
+			for( k = 0 ; k < nDesc ; ++k ){
+				if( aDesc[k].child_fd == iTarget ){
+					fdFrom = aDesc[k].child_end;
+					break;
+				}
+			}
+			if( fdFrom < 0 && (iTarget < 0 || iTarget > 2) ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Redirection target %d not found",(int)iTarget);
+				rc = PROC_SPEC_REFUSED;
+			}else{
+				if( fdFrom < 0 ){
+					fdFrom = (int)iTarget;
+				}
+				pD->child_end = dup(fdFrom);
+				if( pD->child_end < 0 ){
+					ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+						"Failed to dup() for descriptor %d: %s",nIndex,strerror(errno));
+					rc = PROC_SPEC_REFUSED;
+				}
+			}
+		}
+	}else if( nType == 4 && SyMemcmp(zType,"null",4) == 0 ){
+		pD->child_end = open("/dev/null",O_RDWR);
+		if( pD->child_end < 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Failed to open /dev/null: %s",strerror(errno));
+			rc = PROC_SPEC_REFUSED;
+		}
+	}else if( nType == 3 && SyMemcmp(zType,"pty",3) == 0 ){
+		/* Every 'pty' entry shares ONE pseudoterminal: the child gets the slave
+		 * side, $pipes the master, both read-write. */
+		if( *pPtyMaster < 0 && PH7_ProcOpenPty(pPtyMaster,pPtySlave) != 0 ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Could not open PTY (pseudoterminal): %s",strerror(errno));
+			rc = PROC_SPEC_REFUSED;
+		}else{
+			pD->child_end = dup(*pPtySlave);
+			pD->parent_end = dup(*pPtyMaster);
+			pD->zMode = "r+";
+		}
+	}else{
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s is not a valid descriptor spec/mode",zType);
+		rc = PROC_SPEC_REFUSED;
+	}
+	PH7_MemObjRelease(&sType);
+	PH7_MemObjRelease(&sMode);
+	PH7_MemObjRelease(&sFile);
+	return rc;
+}
 PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	struct proc_desc aDesc[PROC_MAX_DESC];
-	io_private *apEnd[PROC_MAX_DESC]; /* the parent ends, handed to the handle below */
+	struct proc_desc *aDesc = 0;
+	io_private **apEnd = 0; /* the parent ends, handed to the handle below */
 	int nEnd = 0;
 	int nDesc = 0;
-	ph7_value *pSpec, *pPipes, *pEntry, *pType, *pParam;
+	int iPtyMaster = -1, iPtySlave = -1;
+	sxi32 rcSpec = SXRET_OK;
+	ph7_value *pSpec, *pPipes, *pEntry;
 	ph7_hashmap *pSpecMap;
 	ph7_hashmap_node *pNode;
 	ph7_vm *pVm = pCtx->pVm;
@@ -2779,7 +3023,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			sxi32 rcRefuse = SXRET_OK;
 			PH7_MemObjInit(pVm,&sArg);
 			PH7_HashmapExtractNodeValue(pNode,&sArg,TRUE);
-			rcRefuse = PH7_MemObjToStringUV(&sArg);
+			rcRefuse = ProcCastUV(pVm,&sArg);
 			zs = ph7_value_to_string(&sArg,&nLen);
 			if( rcRefuse == SXRET_OK && nLen > 0 && memchr(zs,0,(size_t)nLen) != 0 ){
 				rcRefuse = PH7_VmThrowException(pCtx,"ValueError",
@@ -2794,7 +3038,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 					SyMemBackendFree(&pVm->sAllocator,azArgv[--nArgv]);
 				}
 				SyMemBackendFree(&pVm->sAllocator,azArgv);
-				return rcRefuse;
+				return rcRefuse == PROC_SPEC_THREW ? PH7_OK : rcRefuse;
 			}
 			azArgv[nArgv] = (char *)SyMemBackendDup(&pVm->sAllocator,zs,(sxu32)nLen+1);
 			if( azArgv[nArgv] ){ azArgv[nArgv][nLen] = 0; nArgv++; }
@@ -2858,93 +3102,81 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 		}
 	}
 	/* --- Parse the descriptor spec, creating pipes as we go --- */
+	/* php's walk, in order and with no limit on the count: an integer key, then
+	 * a stream (its descriptor is dup()'d) or an array spec. The first entry it
+	 * cannot set up ends the call, closing everything opened before it, with
+	 * $pipes untouched. */
 	pSpec = apArg[1];
 	pSpecMap = (ph7_hashmap *)pSpec->x.pOther;
+	if( pSpecMap->nEntry > 0 ){
+		aDesc = (struct proc_desc *)SyMemBackendAlloc(&pVm->sAllocator,
+			(sxu32)(sizeof(struct proc_desc) * pSpecMap->nEntry));
+		apEnd = (io_private **)SyMemBackendAlloc(&pVm->sAllocator,
+			(sxu32)(sizeof(io_private *) * pSpecMap->nEntry));
+		if( aDesc == 0 || apEnd == 0 ){
+			rcSpec = PROC_SPEC_REFUSED;
+		}
+	}
 	pNode = pSpecMap->pFirst;
-	for( i = 0 ; i < (int)pSpecMap->nEntry && pNode && nDesc < PROC_MAX_DESC ; ++i ){
-		ph7_value sKey; struct proc_desc *pD = &aDesc[nDesc];
-		PH7_MemObjInit(pVm,&sKey);
-		PH7_HashmapExtractNodeKey(pNode,&sKey);
-		pD->child_fd = ph7_value_to_int(&sKey);
-		pD->parent_end = -1; pD->file_fd = -1; pD->redirect_to = -1; pD->parent_reads = 0;
-		PH7_MemObjRelease(&sKey);
+	for( i = 0 ; rcSpec == SXRET_OK && i < (int)pSpecMap->nEntry && pNode ; ++i ){
+		struct proc_desc *pD = &aDesc[nDesc];
+		if( pNode->iType != HASHMAP_INT_NODE ){
+			rcSpec = PH7_VmThrowException(pCtx,"ValueError",
+				"proc_open(): Argument #2 ($descriptor_spec) must be an integer indexed array");
+			break;
+		}
+		pD->child_fd = (int)pNode->xKey.iKey;
+		pD->child_end = -1; pD->parent_end = -1; pD->zMode = 0;
 		pEntry = (ph7_value *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(ph7_value));
+		if( pEntry == 0 ){
+			rcSpec = PROC_SPEC_REFUSED;
+			break;
+		}
 		PH7_MemObjInit(pVm,pEntry);
 		PH7_HashmapExtractNodeValue(pNode,pEntry,FALSE);
-		if( ph7_value_is_array(pEntry) ){
-			int nLen; const char *zType;
-			/* pEntry aliases the descriptor array the SCRIPT still holds, so every
-			 * member is read through a scratch copy — ph7_value_to_string() would
-			 * convert the entry in place and rewrite the script's own $descriptors
-			 * (`[0 => ['pipe', 114]]` came back as `'114'`). */
-			ph7_value sPeek;
-			PH7_MemObjInit(pVm,&sPeek);
-			pType = ph7_array_fetch(pEntry,"0",1);
-			zType = pType ? ph7_value_to_string(PH7_ValuePeek(pType,&sPeek),&nLen) : "";
-			if( SyStrncmp(zType,"pipe",4) == 0 ){
-				int fds[2];
-				if( pipe(fds) == 0 ){
-					pParam = ph7_array_fetch(pEntry,"1",1);
-					{
-						ph7_value sMode;
-						int nMode; const char *zMode;
-						PH7_MemObjInit(pVm,&sMode);
-						zMode = pParam ? ph7_value_to_string(PH7_ValuePeek(pParam,&sMode),&nMode) : "r";
-						pD->kind = 0;
-						if( zMode[0] == 'w' || zMode[0] == 'a' ){
-							/* child writes -> parent reads: child gets write end */
-							pD->child_end = fds[1]; pD->parent_end = fds[0];
-						pD->parent_reads = 1;
-						}else{
-							/* child reads -> parent writes: child gets read end */
-							pD->child_end = fds[0]; pD->parent_end = fds[1];
-						pD->parent_reads = 0;
-						}
-						/* The PARENT end is close-on-exec, which is php's own
-						 * `fcntl(descriptors[i].parentend, F_SETFD, FD_CLOEXEC)`:
-						 * without it the NEXT proc_open()'s child inherits a copy of
-						 * this pipe, and the first child then never sees EOF on its
-						 * stdin however carefully the script closes its own end. Two
-						 * such handlers alive at once deadlock the interpreter --
-						 * monolog's ProcessHandler suite ran to its last line and
-						 * then hung forever in proc_close(). The CHILD's end is
-						 * dup2()'d onto 0/1/2, and dup2 clears the flag, so the
-						 * process being started keeps exactly what it should. */
-#if defined(F_SETFD) && defined(FD_CLOEXEC)
-						fcntl(pD->parent_end,F_SETFD,FD_CLOEXEC);
-#endif
-						nDesc++;
-						PH7_MemObjRelease(&sMode);
-					}
+		if( ph7_value_is_resource(pEntry) ){
+			io_private *pDev = (io_private *)ph7_value_to_resource(pEntry);
+			/* iHead first: a resource that is not a stream may be smaller than
+			 * the offset iMagic sits at */
+			if( pDev == 0 || pDev->iHead != IO_PRIVATE_HEAD_MAGIC || pDev->iMagic != IO_PRIVATE_MAGIC ){
+				rcSpec = PH7_VmThrowException(pCtx,"TypeError",
+					"proc_open(): supplied resource is not a valid stream resource");
+			}else{
+				pD->child_end = ProcStreamDup(pCtx,pDev,nDesc);
+				if( pD->child_end < 0 ){
+					rcSpec = PROC_SPEC_REFUSED;
 				}
-			}else if( SyStrncmp(zType,"file",4) == 0 ){
-				ph7_value sPath, sMode;
-				int nLen2, nLen3; const char *zPath, *zMode; int oflag = O_RDONLY;
-				ph7_value *pPath = ph7_array_fetch(pEntry,"1",1);
-				ph7_value *pMode = ph7_array_fetch(pEntry,"2",1);
-				PH7_MemObjInit(pVm,&sPath);
-				PH7_MemObjInit(pVm,&sMode);
-				zPath = pPath ? ph7_value_to_string(PH7_ValuePeek(pPath,&sPath),&nLen2) : "";
-				zMode = pMode ? ph7_value_to_string(PH7_ValuePeek(pMode,&sMode),&nLen3) : "r";
-				if( zMode[0] == 'w' ){ oflag = O_WRONLY|O_CREAT|O_TRUNC; }
-				else if( zMode[0] == 'a' ){ oflag = O_WRONLY|O_CREAT|O_APPEND; }
-				pD->kind = 1;
-				/* php opens the file through its plain-files wrapper: 0666 & ~umask. */
-				pD->file_fd = open(zPath,oflag,0666);
-				nDesc++;
-				PH7_MemObjRelease(&sPath);
-				PH7_MemObjRelease(&sMode);
-			}else if( SyStrncmp(zType,"redirect",8) == 0 ){
-				pParam = ph7_array_fetch(pEntry,"1",1);
-				pD->kind = 2;
-				pD->redirect_to = pParam ? (int)PH7_ValuePeekInt64(pParam) : 1;
-				nDesc++;
 			}
-			PH7_MemObjRelease(&sPeek);
+		}else if( ph7_value_is_array(pEntry) ){
+			rcSpec = ProcSpecFromArray(pCtx,pEntry,aDesc,nDesc,pD->child_fd,&iPtyMaster,&iPtySlave);
+		}else{
+			rcSpec = PH7_VmThrowException(pCtx,"ValueError",
+				"proc_open(): Argument #2 ($descriptor_spec) must only contain arrays and streams");
 		}
 		PH7_MemObjRelease(pEntry);
 		SyMemBackendFree(&pVm->sAllocator,pEntry);
+		if( rcSpec != SXRET_OK ){
+			/* what this entry opened before it failed goes with the rest */
+			if( pD->child_end >= 0 ){ close(pD->child_end); }
+			if( pD->parent_end >= 0 ){ close(pD->parent_end); }
+			break;
+		}
+		nDesc++;
 		pNode = pNode->pPrev;
+	}
+	if( iPtyMaster >= 0 ){
+		/* each pty entry holds its own dup of the two sides */
+		close(iPtyMaster);
+		close(iPtySlave);
+	}
+	if( rcSpec != SXRET_OK ){
+		ProcDescClose(aDesc,nDesc);
+		ProcFreeSetup(pVm,azArgv,nArgv,azEnv,nEnv,aDesc,apEnd);
+		if( rcSpec == PROC_SPEC_REFUSED ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		return rcSpec == PROC_SPEC_THREW ? PH7_OK : rcSpec;
 	}
 	/* --- Fork the child --- */
 	/* An argv array is exec'd directly, and php (posix_spawn) learns when that
@@ -2957,6 +3189,9 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	}
 	pid = fork();
 	if( pid < 0 ){
+		if( aExecErr[0] >= 0 ){ close(aExecErr[0]); close(aExecErr[1]); }
+		ProcDescClose(aDesc,nDesc);
+		ProcFreeSetup(pVm,azArgv,nArgv,azEnv,nEnv,aDesc,apEnd);
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"fork() failed");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2964,20 +3199,20 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( pid == 0 ){
 		/* Child: wire up descriptors then exec */
 		if( aExecErr[0] >= 0 ){ close(aExecErr[0]); }
+		/* php's close_parentends_of_pipes(), in its order: each entry drops the
+		 * parent's end, then moves its own into place. A redirect already holds
+		 * its own dup of the target, taken while the spec was parsed. */
 		for( i = 0 ; i < nDesc ; ++i ){
 			struct proc_desc *pD = &aDesc[i];
-			if( pD->kind == 0 ){
-				dup2(pD->child_end,pD->child_fd);
+			if( pD->parent_end >= 0 ){
 				close(pD->parent_end);
-				close(pD->child_end);
-			}else if( pD->kind == 1 && pD->file_fd >= 0 ){
-				dup2(pD->file_fd,pD->child_fd);
-				close(pD->file_fd);
 			}
-		}
-		/* Redirects run after the pipes are in place (e.g. 2>&1) */
-		for( i = 0 ; i < nDesc ; ++i ){
-			if( aDesc[i].kind == 2 ){ dup2(aDesc[i].redirect_to,aDesc[i].child_fd); }
+			if( pD->child_end != pD->child_fd ){
+				if( dup2(pD->child_end,pD->child_fd) < 0 ){
+					_exit(127);
+				}
+				close(pD->child_end);
+			}
 		}
 		if( zCwd && chdir(zCwd) != 0 ){
 			int iErr = errno;
@@ -3011,20 +3246,8 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 			 * as it was. Reap the child and give back everything opened for it. */
 			int iStatus;
 			while( waitpid(pid,&iStatus,0) < 0 && errno == EINTR ){}
-			for( i = 0 ; i < nDesc ; ++i ){
-				if( aDesc[i].kind == 0 ){
-					close(aDesc[i].child_end);
-					close(aDesc[i].parent_end);
-				}else if( aDesc[i].kind == 1 && aDesc[i].file_fd >= 0 ){
-					close(aDesc[i].file_fd);
-				}
-			}
-			for( i = 0 ; i < nArgv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azArgv[i]); }
-			SyMemBackendFree(&pVm->sAllocator,azArgv);
-			if( azEnv ){
-				for( i = 0 ; i < nEnv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azEnv[i]); }
-				SyMemBackendFree(&pVm->sAllocator,azEnv);
-			}
+			ProcDescClose(aDesc,nDesc);
+			ProcFreeSetup(pVm,azArgv,nArgv,azEnv,nEnv,aDesc,apEnd);
 			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"posix_spawn() failed: %s",strerror(iErr));
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
@@ -3036,11 +3259,11 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	pPipes = ph7_context_new_array(pCtx);
 	for( i = 0 ; i < nDesc ; ++i ){
 		struct proc_desc *pD = &aDesc[i];
-		if( pD->kind == 0 ){
+		close(pD->child_end);
+		if( pD->parent_end >= 0 ){
 			io_private *pEnd;
 			ph7_value *pRes;
-			close(pD->child_end);
-			pEnd = ProcWrapFd(pVm,pD->parent_end,pD->parent_reads);
+			pEnd = ProcWrapFd(pVm,pD->parent_end,pD->zMode);
 			pRes = ph7_context_new_scalar(pCtx);
 			if( pEnd && pRes && pPipes ){
 				ph7_value_resource(pRes,pEnd);
@@ -3048,25 +3271,21 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 				apEnd[nEnd++] = pEnd;   /* the handle keeps its own list; see proc_private */
 			}
 			if( pRes ){ ph7_context_release_value(pCtx,pRes); }
-		}else if( pD->kind == 1 && pD->file_fd >= 0 ){
-			close(pD->file_fd);
 		}
 	}
 	if( pPipes ){
 		PH7_VmStoreArgByRef(pVm,apArg[2],pPipes);
 	}
-	/* Free the exec argv/env copies now that the child owns its own image */
-	if( azArgv ){
-		for( i = 0 ; i < nArgv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azArgv[i]); }
-		SyMemBackendFree(&pVm->sAllocator,azArgv);
-	}
-	if( azEnv ){
-		for( i = 0 ; i < nEnv ; ++i ){ SyMemBackendFree(&pVm->sAllocator,azEnv[i]); }
-		SyMemBackendFree(&pVm->sAllocator,azEnv);
-	}
+	/* Free the exec argv/env copies now that the child owns its own image; the
+	 * list of parent ends becomes the handle's */
+	ProcFreeSetup(pVm,azArgv,nArgv,azEnv,nEnv,aDesc,0);
 	/* Build the process resource */
 	pProc = (proc_private *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(proc_private));
-	if( pProc == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
+	if( pProc == 0 ){
+		if( apEnd ){ SyMemBackendFree(&pVm->sAllocator,apEnd); }
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	SyZero(pProc,sizeof(proc_private));
 	/* a counted resource: its last value is php's destructor (PH7_ProcValueGone) */
 	pProc->base.iHead = IO_PRIVATE_HEAD_MAGIC;
@@ -3076,11 +3295,9 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	pProc->running = 1;
 	pProc->exit_code = 0;
 	for( i = 0 ; i < nEnd ; ++i ){
-		pProc->apPipe[i] = apEnd[i];
-		if( apEnd[i] ){
-			apEnd[i]->bHeld = 1;   /* proc_close() reaches it through this pointer */
-		}
+		apEnd[i]->bHeld = 1;   /* proc_close() reaches it through this pointer */
 	}
+	pProc->apPipe = apEnd;
 	pProc->nPipe = nEnd;
 	ph7_result_resource(pCtx,pProc);
 	(void)rc;
@@ -3099,6 +3316,10 @@ static void ProcReleasePipes(proc_private *pProc)
 		}
 	}
 	pProc->nPipe = 0;
+	if( pProc->apPipe ){
+		SyMemBackendFree(&pProc->base.pOwnerVm->sAllocator,pProc->apPipe);
+		pProc->apPipe = 0;
+	}
 }
 /* Reap the child if it has not been reaped yet, caching the exit code. */
 static void ProcReap(proc_private *pProc,int block)

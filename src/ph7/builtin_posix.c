@@ -1041,3 +1041,41 @@ PH7_PRIVATE int PH7_builtin_posix_strerror(ph7_context *pCtx,int nArg,ph7_value 
 
 #endif /* __WINNT__ */
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
+
+#ifdef __UNIXES__
+/*
+ * proc_open()'s 'pty' descriptor: php's openpty(), spelled with the POSIX calls
+ * so no extra library is needed. It lives here because this translation unit
+ * asks for the feature macros those declarations hide behind -- and it sits
+ * outside the extension's guards, since proc_open() is not part of ext/posix.
+ * Answers 0 with both sides open, or -1 with errno set.
+ */
+#include <stdlib.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <unistd.h>
+PH7_PRIVATE int PH7_ProcOpenPty(int *pMaster,int *pSlave)
+{
+	const char *zSlave;
+	int iErr;
+	int fdMaster = posix_openpt(O_RDWR|O_NOCTTY);
+	if( fdMaster < 0 ){
+		return -1;
+	}
+	if( grantpt(fdMaster) != 0 || unlockpt(fdMaster) != 0 || (zSlave = ptsname(fdMaster)) == 0 ){
+		iErr = errno;
+		close(fdMaster);
+		errno = iErr;
+		return -1;
+	}
+	*pSlave = open(zSlave,O_RDWR|O_NOCTTY);
+	if( *pSlave < 0 ){
+		iErr = errno;
+		close(fdMaster);
+		errno = iErr;
+		return -1;
+	}
+	*pMaster = fdMaster;
+	return 0;
+}
+#endif /* __UNIXES__ */
