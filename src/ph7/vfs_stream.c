@@ -13075,14 +13075,6 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	if( nArg > 2 && ph7_value_is_int(apArg[2]) ){
 		iMode = ph7_value_to_int(apArg[2]);
-		if( iMode != PH7_INI_SCANNER_NORMAL && iMode != PH7_INI_SCANNER_RAW
-		 && iMode != PH7_INI_SCANNER_TYPED ){
-			/* php screens the mode BEFORE touching the file */
-			/* php's bare message: no `func(): ` qualifier on this one */
-			PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,"Invalid scanner mode");
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
-		}
 	}
 	/* Extract the file path */
 	zFile = ph7_value_to_string(apArg[0],&nLen);
@@ -13111,11 +13103,16 @@ PH7_PRIVATE int PH7_builtin_parse_ini_file(ph7_context *pCtx,int nArg,ph7_value 
 	SyBlobInit(&sContents,&pCtx->pVm->sAllocator);
 	/* Read the whole file */
 	PH7_StreamReadForInclude(pHandle,pStream,&sContents);
-	if( SyBlobLength(&sContents) < 1 ){
-		/* Empty buffer,return FALSE */
+	if( iMode != PH7_INI_SCANNER_NORMAL && iMode != PH7_INI_SCANNER_RAW
+	 && iMode != PH7_INI_SCANNER_TYPED ){
+		/* php opens and reads the file FIRST (zend_ini_open_file_for_scanning)
+		 * and only then asks about the mode: a missing file is the open warning,
+		 * an existing one -- empty included -- this bare one (no `func(): `). */
+		PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,"Invalid scanner mode");
 		ph7_result_bool(pCtx,0);
 	}else{
-		/* Process the raw INI buffer; capture an OOM abort to propagate below */
+		/* Process the raw INI buffer (an empty file is an empty array); capture
+		 * an OOM abort to propagate below */
 		rc = PH7_ParseIniString(pCtx,(const char *)SyBlobData(&sContents),SyBlobLength(&sContents),
 			nArg > 1 ? ph7_value_to_bool(apArg[1]) : 0,iMode,zFile);
 	}
