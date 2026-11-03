@@ -8347,6 +8347,11 @@ static void SockAddressFailure(ph7_context *pCtx,ph7_value **apArg,int nArg,int 
 	if( zErr == 0 ){
 		zErr = "";
 	}
+	/* NOTE: ph7_context_throw_error_format already prepends "fname(): " */
+	ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to connect to %.*s (%s)",
+		nAddr,zAddr,zWarn);
+	/* php fills the out-params AFTER it warned: a handler looking at them
+	 * from the warning still finds what they held before */
 	pTmp = ph7_context_new_scalar(pCtx);
 	if( pTmp ){
 		if( iArgErrno >= 0 && nArg > iArgErrno ){
@@ -8358,9 +8363,6 @@ static void SockAddressFailure(ph7_context *pCtx,ph7_value **apArg,int nArg,int 
 			PH7_VmStoreArgByRef(pCtx->pVm,apArg[iArgErrstr],pTmp);
 		}
 	}
-	/* NOTE: ph7_context_throw_error_format already prepends "fname(): " */
-	ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unable to connect to %.*s (%s)",
-		nAddr,zAddr,zWarn);
 }
 /*
  * The one failure whose message names the HOST, and the one php reports TWICE:
@@ -10409,6 +10411,13 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 	 * peer. */
 	bConnect = bClientForm
 		? (iFlags & (PH7_STREAM_CLIENT_CONNECT|PH7_STREAM_CLIENT_ASYNC_CONNECT)) != 0 : 1;
+	/* stream_socket_client() writes 0 and "" into the out-params BEFORE it
+	 * dials, so what the dial raises -- a warning an error handler or a trace
+	 * looks at -- finds them already reset; fsockopen() writes them only once
+	 * it is done */
+	if( bClientForm ){
+		SockAddressSuccess(pCtx,apArg,nArg,iArgErrno,iArgErrstr);
+	}
 	/* php builds ONE address out of fsockopen()'s two arguments — and only when
 	 * the port is a usable one, which is why `fsockopen($h)` reports the address
 	 * it could not parse rather than connecting to port 0. The address it SHOWS
@@ -10665,6 +10674,8 @@ PH7_PRIVATE int PH7_builtin_stream_socket_server(ph7_context *pCtx,int nArg,ph7_
 	 * here would answer false in silence for `stream_socket_server(8080)`
 	 * where php reports the address it could not parse. */
 	zAddr = ph7_value_to_string(apArg[0],&nAddr);
+	/* reset before the bind, as stream_socket_client() resets before it dials */
+	SockAddressSuccess(pCtx,apArg,nArg,1,2);
 	iFlags = nArg > 3 ? (int)ph7_value_to_int64(apArg[3])
 		: (PH7_STREAM_SERVER_BIND|PH7_STREAM_SERVER_LISTEN);
 	rc = SockParseAddress(zAddr,nAddr,zHost,(int)sizeof(zHost),&iPort,&zTransport,&nTransport,
