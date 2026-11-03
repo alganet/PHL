@@ -8473,6 +8473,10 @@ struct uwrap_handle
 	int bNoSeek;              /* the class has no stream_seek(): php's NO_SEEK, for good */
 	sxu32 nWriteChunk;        /* the stream's chunk size: php writes a userland stream in pieces of it */
 	ph7_int64 iTold;          /* what stream_tell() answered after the last seek */
+	int nBusy;                /* php's PHP_STREAM_FLAG_NO_FCLOSE: a read, write, seek or
+	                           * cast op is calling into the wrapper, and fclose() of this
+	                           * stream from there is refused (it freed the handle under
+	                           * the op) */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
 /*
@@ -8739,9 +8743,8 @@ static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **a
 	}
 	return 0;
 }
-static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
+static ph7_int64 UwrapReadOp(uwrap_handle *pH,void *pBuffer,ph7_int64 nRead)
 {
-	uwrap_handle *pH = (uwrap_handle *)pHandle;
 	ph7_value sArg,sRet;
 	const char *zData;
 	int nData = 0;
@@ -8816,6 +8819,18 @@ static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
 	PH7_MemObjRelease(&sRet);
 	return n;
 }
+static ph7_int64 UwrapRead(void *pHandle,void *pBuffer,ph7_int64 nRead)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	ph7_int64 n;
+	if( pH == 0 ){
+		return -1;
+	}
+	pH->nBusy++;
+	n = UwrapReadOp(pH,pBuffer,nRead);
+	pH->nBusy--;
+	return n;
+}
 /*
  * php's write op for a userland stream: one stream_write($data). A false answer, a
  * throw or a class without the method (php's `is not implemented!` warning) fails
@@ -8828,6 +8843,7 @@ static ph7_int64 UwrapWriteOnce(uwrap_handle *pH,const char *zBuf,ph7_int64 nWri
 	ph7_value sArg,sRet;
 	ph7_value *apArg[1];
 	ph7_int64 n;
+	int rc;
 	if( UwrapMethod(pH->pObj->pClass,"stream_write") == 0 ){
 		UwrapWarn(pH,"%z::stream_write is not implemented!",&pH->pObj->pClass->sDisp);
 		return -1;
@@ -8836,8 +8852,10 @@ static ph7_int64 UwrapWriteOnce(uwrap_handle *pH,const char *zBuf,ph7_int64 nWri
 	PH7_MemObjInit(pH->pVm,&sRet);
 	ph7_value_string(&sArg,zBuf,(int)nWrite);
 	apArg[0] = &sArg;
-	if( UwrapCall(pH,"stream_write",1,apArg,&sRet) != 0
-	 || ((sRet.iFlags & MEMOBJ_BOOL) && !ph7_value_to_bool(&sRet)) ){
+	pH->nBusy++;
+	rc = UwrapCall(pH,"stream_write",1,apArg,&sRet);
+	pH->nBusy--;
+	if( rc != 0 || ((sRet.iFlags & MEMOBJ_BOOL) && !ph7_value_to_bool(&sRet)) ){
 		n = -1;
 	}else{
 		n = ph7_value_to_int64(&sRet);
@@ -8914,9 +8932,8 @@ static int UwrapSync(void *pHandle)
  * seek learned, and the wrapper is never asked otherwise: php's ftell() reads its
  * own counter, which starts at 0.
  */
-static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
+static int UwrapSeekOp(uwrap_handle *pH,ph7_int64 iOfft,int whence)
 {
-	uwrap_handle *pH = (uwrap_handle *)pHandle;
 	ph7_value sOfft,sWhence,sRet;
 	ph7_value *apArg[2];
 	int rc;
@@ -8962,6 +8979,18 @@ static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
 		rc = -1;
 	}
 	PH7_MemObjRelease(&sRet);
+	return rc;
+}
+static int UwrapSeek(void *pHandle,ph7_int64 iOfft,int whence)
+{
+	uwrap_handle *pH = (uwrap_handle *)pHandle;
+	int rc;
+	if( pH == 0 ){
+		return -1;
+	}
+	pH->nBusy++;
+	rc = UwrapSeekOp(pH,iOfft,whence);
+	pH->nBusy--;
 	return rc;
 }
 static ph7_int64 UwrapTell(void *pHandle)
@@ -9119,6 +9148,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	}
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
+	pH->nBusy = 0;
 	pH->bEof = 0;
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
@@ -9695,6 +9725,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	}
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
+	pH->nBusy = 0;
 	pH->bEof = 0;
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
@@ -12173,7 +12204,9 @@ static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nD
 	PH7_MemObjInit(pH->pVm,&sRet);
 	ph7_value_int(&sAs,3/*STREAM_CAST_FOR_SELECT*/);
 	apArg[0] = &sAs;
+	pH->nBusy++;
 	rc = UwrapInvoke(pH->pVm,pH->pObj,pMeth,"stream_cast",&sRet,1,apArg,pH->bInclude);
+	pH->nBusy--;
 	if( PH7_CALLBACK_UNWOUND(rc) ){
 		pSel->rcThrow = rc;
 		pSel->bThrew = 1;
@@ -13060,9 +13093,11 @@ PH7_PRIVATE int PH7_builtin_fclose(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( pDev->nNoClose ){
-		/* A user filter closing the stream it is filtering: php refuses, and the
-		 * filter goes on with the stream intact (here it was freed under it). */
+	if( pDev->nNoClose
+	 || (IoPrivateIsUwrap(pStream) && pDev->pHandle && ((uwrap_handle *)pDev->pHandle)->nBusy) ){
+		/* A user filter closing the stream it is filtering, or a userland
+		 * wrapper's read/write/seek/cast closing its own stream: php refuses, and
+		 * the op goes on with the stream intact (here it was freed under it). */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
 			"cannot close the provided stream, as it must not be manually closed");
 		ph7_result_bool(pCtx,0);
