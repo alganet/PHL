@@ -1382,11 +1382,13 @@ static int StreamFilterAddCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,in
 	pParams = nArg > 3 ? apArg[3] : 0;
 	if( iChain == 0 ){
 		/* php reads the mode the handle was OPENED with, by the letters it
-		 * CONTAINS: an 'r' places the read chain, a 'w', 'a' or '+' the write
-		 * one -- so popen()'s "br" reads, and a bare "x" or "c" places neither. */
+		 * CONTAINS: an 'r' or '+' places the read chain, a 'w', 'a' or '+' the
+		 * write one -- so popen()'s "br" reads, a bare "x" or "c" places
+		 * neither, and php://memory (whose mode is always "w+b") gets both. */
 		const char *zMode = pDev->zMode;
 		sxu32 nMode = SyStrlen(zMode), nDummy;
-		if( SyByteFind(zMode,nMode,'r',&nDummy) == SXRET_OK ){
+		if( SyByteFind(zMode,nMode,'r',&nDummy) == SXRET_OK
+		 || SyByteFind(zMode,nMode,'+',&nDummy) == SXRET_OK ){
 			iChain |= PHL_STREAM_FILTER_READ;
 		}
 		if( SyByteFind(zMode,nMode,'w',&nDummy) == SXRET_OK
