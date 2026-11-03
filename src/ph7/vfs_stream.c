@@ -3593,13 +3593,6 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	if( PH7_VfsEmptyPathRefused(pCtx,nLen) ){
 		return PH7_OK;
 	}
-	/* Point to the target IO stream device */
-	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
-	if( pStream == 0 ){
-		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
 	/* The bytes to write, which php reads from `mixed $data` in THREE shapes and
 	 * PHL string-cast wholesale -- so an ARRAY wrote the five bytes "Array" and a
 	 * STREAM wrote "Resource id #N", both instead of the content the program
@@ -3610,28 +3603,16 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	 * __toString(), one without it is php's catchable Error.
 	 *
 	 * The joined bytes have to outlive this block, so they live in sJoin until
-	 * the write below; the scalar path keeps pointing straight at the value. */
+	 * the write below; the scalar path keeps pointing straight at the value.
+	 *
+	 * php's ORDER is part of it: a stream $data is screened first, then the
+	 * context, then the target is opened -- and only then is $data read, joined
+	 * or cast. So a refused context or a target that will not open leaves a
+	 * stream source unread, and an element's "Array to string" warning comes
+	 * after the open's. */
 	SyBlobInit(&sJoin,&pCtx->pVm->sAllocator);
 	SySetInit(&sLens,&pCtx->pVm->sAllocator,sizeof(int));
-	if( ph7_value_is_array(apArg[1]) ){
-		VfsPutContentsJoin sJn;
-		bArray = 1;
-		sJn.pCtx = pCtx;
-		sJn.pOut = &sJoin;
-		sJn.pLens = &sLens;
-		sJn.rcThrow = SXRET_OK;
-		sJn.pOwed = 0;
-		ph7_array_walk(apArg[1],VfsPutContentsWalker,&sJn);
-		if( sJn.rcThrow != SXRET_OK ){
-			/* Allocation failure only -- a coercion carries on above. */
-			SyBlobRelease(&sJoin);
-	SySetRelease(&sLens);
-			return sJn.rcThrow;
-		}
-		pOwed = sJn.pOwed;
-		zData = (const char *)SyBlobData(&sJoin);
-		nLen = (int)SyBlobLength(&sJoin);
-	}else if( ph7_value_is_resource(apArg[1]) ){
+	if( ph7_value_is_resource(apArg[1]) ){
 		io_private *pSrc = (io_private *)ph7_value_to_resource(apArg[1]);
 		/* iHead (offset 0) first: a context's record is smaller than an
 		 * io_private, so its tail magic would be read out of bounds. */
@@ -3643,19 +3624,6 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	SySetRelease(&sLens);
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"%s(): supplied resource is not a valid stream resource",ph7_function_name(pCtx));
-		}
-		if( pSrc->pStream && pSrc->pStream->xRead ){
-			PH7_StreamReadWholeFile(pSrc->pHandle,pSrc->pStream,&sJoin);
-		}
-		zData = (const char *)SyBlobData(&sJoin);
-		nLen = (int)SyBlobLength(&sJoin);
-	}else{
-		if( PH7_ValueToStringUVDefer(pCtx,apArg[1],&zData,&nLen) != 0 ){
-			/* php's SCALAR $data path is not its array one: an object it cannot
-			 * stringify raises NOTHING here -- the file is still opened and
-			 * TRUNCATED, nothing is written, and the call answers FALSE. The
-			 * asymmetry with the array branch above (which does throw) is php's. */
-			bScalarBad = 1;
 		}
 	}
 	/* php opens for WRITING only -- "wb", or "ab" once FILE_APPEND turns up below --
@@ -3705,6 +3673,15 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 			return PH7_OK;
 		}
 	}
+	/* Point to the target IO stream device */
+	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,nLen);
+	if( pStream == 0 ){
+		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
+		ph7_result_bool(pCtx,0);
+		SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
+		return PH7_OK;
+	}
 	PH7_StreamCtxArm(pCtx->pVm,pCtxRes);
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,iOpenFlags,use_include,
 		nArg > 3 ? apArg[3] : 0,FALSE,FALSE,ph7_function_name(pCtx));
@@ -3731,6 +3708,43 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 			SyBlobRelease(&sJoin);
 	SySetRelease(&sLens);
 			return PH7_OK;
+		}
+	}
+	/* The target is open: now $data. */
+	if( ph7_value_is_array(apArg[1]) ){
+		VfsPutContentsJoin sJn;
+		bArray = 1;
+		sJn.pCtx = pCtx;
+		sJn.pOut = &sJoin;
+		sJn.pLens = &sLens;
+		sJn.rcThrow = SXRET_OK;
+		sJn.pOwed = 0;
+		ph7_array_walk(apArg[1],VfsPutContentsWalker,&sJn);
+		if( sJn.rcThrow != SXRET_OK ){
+			/* Allocation failure only -- a coercion carries on above. */
+			PH7_StreamCloseHandle(pStream,pHandle);
+			SyBlobRelease(&sJoin);
+	SySetRelease(&sLens);
+			return sJn.rcThrow;
+		}
+		pOwed = sJn.pOwed;
+		zData = (const char *)SyBlobData(&sJoin);
+		nLen = (int)SyBlobLength(&sJoin);
+	}else if( ph7_value_is_resource(apArg[1]) ){
+		/* screened above, before the context */
+		io_private *pSrc = (io_private *)ph7_value_to_resource(apArg[1]);
+		if( pSrc->pStream && pSrc->pStream->xRead ){
+			PH7_StreamReadWholeFile(pSrc->pHandle,pSrc->pStream,&sJoin);
+		}
+		zData = (const char *)SyBlobData(&sJoin);
+		nLen = (int)SyBlobLength(&sJoin);
+	}else{
+		if( PH7_ValueToStringUVDefer(pCtx,apArg[1],&zData,&nLen) != 0 ){
+			/* php's SCALAR $data path is not its array one: an object it cannot
+			 * stringify raises NOTHING here -- the file is still opened and
+			 * TRUNCATED, nothing is written, and the call answers FALSE. The
+			 * asymmetry with the array branch above (which does throw) is php's. */
+			bScalarBad = 1;
 		}
 	}
 	if( bScalarBad ){
