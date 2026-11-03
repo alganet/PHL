@@ -3104,10 +3104,16 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	if( nArg > 3 ){
 		/* Extract the offset */
 		n = ph7_value_to_int64(apArg[3]);
-		if( n > 0 ){
-			if( pStream->xSeek ){
-				/* Seek to the desired offset */
-				pStream->xSeek(pHandle,n,0/*SEEK_SET*/);
+		if( n != 0 && pStream->xSeek ){
+			/* php seeks from the START for a positive offset and from the END for
+			 * a negative one (the last -n bytes), and a seek that fails is its
+			 * warning and false. A negative offset read the whole file here. */
+			if( pStream->xSeek(pHandle,n,n > 0 ? 0 /*SEEK_SET*/ : 2 /*SEEK_END*/) != PH7_OK ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+					"Failed to seek to position %qd in the stream",n);
+				PH7_StreamCloseHandle(pStream,pHandle);
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
 			}
 		}
 		if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
