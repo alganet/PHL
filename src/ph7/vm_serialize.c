@@ -999,6 +999,38 @@ static int VmUnParseUInt(unserialize_data *ud, sxu32 *pOut)
 	*pOut = v;
 	return 1;
 }
+/*
+ * An element COUNT, read the way php reads one (parse_iv/parse_iv2): an optional
+ * sign, then every digit there is. Answers how many digits were read; *pOut is the
+ * value capped at SXU32_HIGH, *pNeg says it was negative, and a run past the int64
+ * range raises php's "Numerical result out of range" before the caller judges it
+ * (php saturates to ZEND_LONG_MAX/MIN, which no payload can hold).
+ */
+static int VmUnParseCount(unserialize_data *ud,int bSigned,sxu64 *pOut,int *pNeg)
+{
+	sxu64 v = 0;
+	int n = 0, bOvf = 0;
+	*pNeg = 0;
+	if( bSigned && ud->zCur < ud->zEnd && (ud->zCur[0] == '-' || ud->zCur[0] == '+') ){
+		*pNeg = ud->zCur[0] == '-';
+		ud->zCur++;
+	}
+	while( ud->zCur < ud->zEnd && ud->zCur[0] >= '0' && ud->zCur[0] <= '9' ){
+		sxu64 d = (sxu64)(ud->zCur[0] - '0');
+		if( v > (((sxu64)0x7FFFFFFFFFFFFFFFULL) - d)/10 ){
+			bOvf = 1;
+		}else{
+			v = v*10 + d;
+		}
+		ud->zCur++; n++;
+	}
+	if( bOvf ){
+		ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,"Numerical result out of range");
+		v = (sxu64)0x7FFFFFFFFFFFFFFFULL;
+	}
+	*pOut = v;
+	return n;
+}
 /* Parse a signed 64-bit decimal into *pOut; 0 on failure. A digit run PAST the
  * int64 range saturates to PHP_INT_MAX/MIN and sets *pOverflow, which is what php
  * does (strtol clamping, then its own warning) -- the magnitude used to be
@@ -1046,7 +1078,12 @@ static int VmUnParseString(unserialize_data *ud, const char **pzStr, int *pnStr)
 	sxu32 nLen;
 	if( !VmUnExpect(ud,'s') || !VmUnExpect(ud,':') ){ return 0; }
 	zLen = ud->zCur;
-	if( !VmUnParseUInt(ud,&nLen) ){ return 0; }
+	if( !VmUnParseUInt(ud,&nLen) ){
+		/* digits too many for any length: php blames them, as it does a length
+		 * that overruns the buffer */
+		if( ud->zCur > zLen && ud->zErr == 0 ){ ud->zErr = zLen; }
+		return 0;
+	}
 	if( !VmUnExpect(ud,':') || !VmUnExpect(ud,'"') ){ return 0; }
 	/* Once the DECLARED length has been read, php stops blaming the token as a
 	 * whole and reports where the declaration turned out to be wrong: the length
@@ -1225,8 +1262,26 @@ static ph7_value * VmUnserializeArray(unserialize_data *ud,sxu32 nMe)
 	sxu32 count, i;
 	ph7_value *pArray;
 	if( !VmUnExpect(ud,'a') || !VmUnExpect(ud,':') ){ return 0; }
-	if( !VmUnParseUInt(ud,&count) ){ return 0; }
-	if( !VmUnExpect(ud,':') || !VmUnExpect(ud,'{') ){ return 0; }
+	{
+		/* php's token is `a:` digits `:{` -- any number of digits -- and only
+		 * then is the count judged: one that cannot fit (int64 overflow warns
+		 * first) or that claims more elements than half the bytes left could
+		 * hold (IS_FAKE_ELEM_COUNT) fails with the blame just past the '{'. */
+		sxu64 uCount;
+		int bNeg;
+		if( ud->zCur < ud->zEnd && (ud->zCur[0] == '-' || ud->zCur[0] == '+') ){
+			return 0;   /* not php's token at all: the value's start is blamed */
+		}
+		if( VmUnParseCount(ud,0,&uCount,&bNeg) == 0
+		 || !VmUnExpect(ud,':') || !VmUnExpect(ud,'{') ){
+			return 0;
+		}
+		if( uCount > (sxu64)(ud->zEnd - ud->zCur)/2 ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+		count = (sxu32)uCount;
+	}
 	pArray = ph7_context_new_array(ud->pCtx);
 	if( pArray == 0 ){ return 0; }
 	VmUnRefBind(ud,nMe,SXU32_HIGH,pArray,0);
@@ -1236,7 +1291,11 @@ static ph7_value * VmUnserializeArray(unserialize_data *ud,sxu32 nMe)
 		if( !VmUnserializeMapEntry(ud,pArray) ){ ud->depth--; return 0; }
 	}
 	ud->depth--;
-	if( !VmUnExpect(ud,'}') ){ return 0; }
+	if( !VmUnExpect(ud,'}') ){
+		/* the declared elements are read: php blames where the '}' was due */
+		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+		return 0;
+	}
 	return pArray;
 }
 /*
@@ -1399,7 +1458,11 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	const char *zLen;
 	if( !VmUnExpect(ud,bCustom ? 'C' : 'O') || !VmUnExpect(ud,':') ){ return 0; }
 	zLen = ud->zCur;
-	if( !VmUnParseUInt(ud,&nLen) ){ return 0; }
+	if( !VmUnParseUInt(ud,&nLen) ){
+		/* an overflowing class-name length blames its digits (see the s: reader) */
+		if( ud->zCur > zLen && ud->zErr == 0 ){ ud->zErr = zLen; }
+		return 0;
+	}
 	if( !VmUnExpect(ud,':') || !VmUnExpect(ud,'"') ){ return 0; }
 	/* Past the DECLARED length php stops blaming the token and reports where the
 	 * declaration turned out to be wrong — the s: reader's own two rules, which
@@ -1420,7 +1483,29 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	 * parser actually stopped rather than the token's start. A NEGATIVE count is
 	 * read and then rejected, so the blame falls PAST its digits — php's own
 	 * signed reader, which is why the sign is skipped here before the report. */
-	if( !VmUnExpect(ud,':') || !VmUnParseUInt(ud,&count)
+	if( !bCustom ){
+		/* php reads an object's count with its signed reader (parse_iv2), then
+		 * refuses a negative one or one that claims more members than half the
+		 * bytes from the class name's closing quote could hold -- blaming the
+		 * end of the digits, after the "out of range" warning for an overflow. */
+		const char *zQuote = ud->zCur - 1;
+		sxu64 uCount;
+		int bNeg, nDigits;
+		if( !VmUnExpect(ud,':') ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+		nDigits = VmUnParseCount(ud,1,&uCount,&bNeg);
+		if( nDigits == 0 || (bNeg && uCount > 0) || uCount > (sxu64)(ud->zEnd - zQuote)/2 ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+		count = (sxu32)uCount;
+		if( !VmUnExpect(ud,':') || !VmUnExpect(ud,'{') ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+	}else if( !VmUnExpect(ud,':') || !VmUnParseUInt(ud,&count)
 	 || !VmUnExpect(ud,':') || !VmUnExpect(ud,'{') ){
 		if( ud->zErr == 0 ){
 			if( ud->zCur < ud->zEnd && (ud->zCur[0] == '-' || ud->zCur[0] == '+') ){
@@ -1697,7 +1782,12 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		 * at context teardown) — see the O(N^2) note in VmUnserializeMapEntry. */
 	}
 	ud->depth--;
-	if( !VmUnExpect(ud,'}') ){ ph7_context_release_value(ud->pCtx,pObjVal); return 0; }
+	if( !VmUnExpect(ud,'}') ){
+		/* the declared members are read: php blames where the '}' was due */
+		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+		ph7_context_release_value(ud->pCtx,pObjVal);
+		return 0;
+	}
 	/* Wakeup protocol: __unserialize($array) first, else __wakeup(). */
 	if( pMethod ){
 		ph7_value sRes; sxi32 rc;
