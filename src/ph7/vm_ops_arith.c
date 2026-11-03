@@ -119,7 +119,7 @@ PH7_PRIVATE VmOpRc VmExecOpNullcStore(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 			 * PDORow) leaves it, and the store is then the same one
 			 * `$list[9] = 'x'` performs, so it takes the same Error. */
 			char zMsg[256];
-			sxu32 nMsg;
+			sxu32 nMsg = 0;
 			PH7_NativeDimCtx sDim;
 			if( PH7_ClassNativeDimStore(pInst,PH7_NATIVE_DIM_WRITE,
 				&pVm->sCoalesceKey,pTos,&sDim) && sDim.zThrowClass == 0 ){
@@ -128,25 +128,20 @@ PH7_PRIVATE VmOpRc VmExecOpNullcStore(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 				VmCoalesceDisarm(pVm);
 				VM_EXIT_BREAK;
 			}
-			if( sDim.zThrowClass ){
-				rc = VmThrowFromVm(&(*pVm),sDim.zThrowClass,sDim.zThrowMsg,
-					(sxu32)SyStrlen(sDim.zThrowMsg));
-				VmPopOperand(&pTos,1);
-				PH7_MemObjRelease(pTos);
-				MemObjSetType(pTos,MEMOBJ_NULL);
-				pTos->nIdx = SXU32_HIGH;
-				VmCoalesceDisarm(pVm);
-				if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
-				PH7_THROW_ROUTE_MIDEXPR(rc)
+			/* Settle the stack and disarm BEFORE throwing: a catch runs at the throw
+			 * site, over whatever the operand stack still holds. */
+			if( sDim.zThrowClass == 0 ){
+				nMsg = PH7_ClassNativeDimRefusal(pInst,PH7_NATIVE_DIM_WRITE,
+					zMsg,sizeof(zMsg));
 			}
-			nMsg = PH7_ClassNativeDimRefusal(pInst,PH7_NATIVE_DIM_WRITE,
-				zMsg,sizeof(zMsg));
-			rc = VmThrowFromVm(&(*pVm),"Error",zMsg,nMsg);
 			VmPopOperand(&pTos,1);
 			PH7_MemObjRelease(pTos);
 			MemObjSetType(pTos,MEMOBJ_NULL);
 			pTos->nIdx = SXU32_HIGH;
 			VmCoalesceDisarm(pVm);
+			rc = sDim.zThrowClass
+				? VmThrowFromVm(&(*pVm),sDim.zThrowClass,sDim.zThrowMsg,(sxu32)SyStrlen(sDim.zThrowMsg))
+				: VmThrowFromVm(&(*pVm),"Error",zMsg,nMsg);
 			if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
 			PH7_THROW_ROUTE_MIDEXPR(rc)
 		}

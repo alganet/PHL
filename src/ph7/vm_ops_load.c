@@ -2380,14 +2380,16 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				 * array` for the collections themselves, which is the same verdict
 				 * the plain `$o[$k] = v` gets. */
 				VmCoalesceDisarm(pVm);
+				/* held BEFORE the operand lets go: a collection a call returned has no
+				 * other holder, and the release freed it under the reference taken next */
+				pVm->pCoalesceObj = pInst;
+				pInst->iRef++;
 				PH7_MemObjRelease(pTos);
 				MemObjSetType(pTos,MEMOBJ_NULL);
 				pTos->nIdx = SXU32_HIGH;
 				if( pIdx ){
 					PH7_MemObjStore(pIdx,&pVm->sCoalesceKey);
 				}
-				pVm->pCoalesceObj = pInst;
-				pInst->iRef++;
 				pVm->bCoalesceArmed = 1;
 				PH7_MemObjRelease(&sResult);
 			}else{
