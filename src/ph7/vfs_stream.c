@@ -1327,6 +1327,20 @@ PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		if( n < 0 ){
 			n = 0;
 		}
+		if( pDev->nChunk == 1 && pDev->pReadFilters == 0 ){
+			/* ...except at a chunk size of ONE, where php's _php_stream_read()
+			 * skips the buffer and hands the device the whole length in one
+			 * read. The buffer is never grown, which is what a later, larger
+			 * chunk size then sees: its first fill asks for exactly a chunk. */
+			nGot = IoPrivateDeviceRead(pDev,zBuf,nLen);
+			if( nGot == 0 ){
+				pDev->bEof = 1;
+			}
+			if( nGot < 1 ){
+				return n > 0 ? n : nGot;
+			}
+			return n + nGot;
+		}
 		nGot = IoPrivateBufferFill(pDev,0);
 		if( nGot < 1 ){
 			if( nGot == 0 ){
@@ -5588,7 +5602,53 @@ PH7_PRIVATE int PH7_builtin_stream_get_contents(ph7_context *pCtx,int nArg,ph7_v
 	if( (nLimit < 0 || nLimit >= 4*8192) && IoPrivateReadBuffered(pDev) ){
 		/* php sizes a whole-stream read by the stream's stat first */
 		ph7_int64 aVal[13];
-		(void)UwrapStreamStat(pStream,pDev->pHandle,aVal);
+		ph7_int64 nBufLen = 8192, nHave = 0;
+		char *zWhole;
+		if( UwrapStreamStat(pStream,pDev->pHandle,aVal) == 0 && aVal[7] > 0 ){
+			ph7_int64 nRest = aVal[7] - PH7_StreamLogicalTell(pDev);
+			nBufLen = (nRest > 0 ? nRest : 0) + 8192;
+			if( nLimit > 0 && nBufLen > nLimit ){
+				nBufLen = nLimit;
+			}
+		}
+		if( pDev->nChunk == 1 && pDev->pReadFilters == 0 ){
+			/* At a chunk size of one every read reaches the wrapper as asked
+			 * (see PH7_StreamRead), so the asks are visible, and they are
+			 * _php_stream_copy_to_mem()'s: what is left of a buffer sized from
+			 * that stat, grown a chunk at a time once less than a quarter chunk
+			 * is free -- until a read answers nothing. */
+			zWhole = (char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)nBufLen);
+			if( zWhole == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			for(;;){
+				nRead = PH7_StreamRead(pDev,&zWhole[nHave],nBufLen - nHave);
+				if( nRead < 1 ){
+					if( nRead == 0 ){
+						pDev->bEof = 1;
+					}
+					StreamReportReadFailure(pCtx,pDev);
+					break;
+				}
+				nHave += nRead;
+				if( nHave + 8192/4 >= nBufLen ){
+					char *zGrown;
+					if( nLimit == nHave ){
+						break;
+					}
+					nBufLen = (nLimit > 0 && nBufLen + 8192 > nLimit) ? nLimit : nBufLen + 8192;
+					zGrown = (char *)SyMemBackendRealloc(&pCtx->pVm->sAllocator,zWhole,(sxu32)nBufLen);
+					if( zGrown == 0 ){
+						SyMemBackendFree(&pCtx->pVm->sAllocator,zWhole);
+						return PH7_ContextMemoryError(pCtx);
+					}
+					zWhole = zGrown;
+				}
+			}
+			ph7_result_string(pCtx,zWhole,(int)nHave);
+			SyMemBackendFree(&pCtx->pVm->sAllocator,zWhole);
+			return PH7_OK;
+		}
 	}
 	if( nLimit > (ph7_int64)sizeof(zBuf) && nLimit < 4*8192 && IoPrivateReadBuffered(pDev) ){
 		/* Below four chunks php reads a userland stream asking for everything
