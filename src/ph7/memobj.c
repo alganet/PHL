@@ -1150,12 +1150,13 @@ PH7_PRIVATE sxi32 PH7_MemObjToHashmap(ph7_value *pObj)
 		if( pMap == 0 ){
 			return SXERR_MEM;
 		}
-		if( (pObj->iFlags & (MEMOBJ_NULL|MEMOBJ_RES)) == 0 ){
+		if( (pObj->iFlags & MEMOBJ_NULL) == 0 ){
 			/*
 			 * According to the PHP language reference manual.
-			 *   For any of the types: integer, float, string, boolean converting a value
-			 *   to an array results in an array with a single element with index zero
-			 *   and the value of the scalar which was converted.
+			 *   For any of the types: integer, float, string, boolean and resource,
+			 *   converting a value to an array results in an array with a single
+			 *   element with index zero and the value which was converted. Only null
+			 *   converts to the EMPTY array (`(array)$fp` is `[0 => $fp]`).
 			 */
 			if( pObj->iFlags & MEMOBJ_OBJ ){
 				ph7_class_instance *pInst = (ph7_class_instance *)pObj->x.pOther;
