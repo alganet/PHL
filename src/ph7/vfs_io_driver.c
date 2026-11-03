@@ -1969,8 +1969,10 @@ PH7_PRIVATE int PH7_builtin_popen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Initialize the io_private structure */
 	InitIOPrivate(pCtx->pVm, &sPipe_Stream, pDev);
 	/* A pipe has no wrapper and no path, so php's meta reports the MODE and
-	 * neither `wrapper_type` nor `uri`: an empty URI is what leaves them out. */
-	SetIOPrivateOpenedAs(pDev,0,0,zPosix,nPosix);
+	 * neither `wrapper_type` nor `uri`: an empty URI is what leaves them out.
+	 * The mode is the one the script GAVE ("rb", "br"): only popen(3) is handed
+	 * the copy without its 'b'. */
+	SetIOPrivateOpenedAs(pDev,0,0,zMode,nModeLen);
 	pDev->pHandle = pPipe;
 	/* Return the io_private instance as a resource */
 	ph7_result_resource(pCtx, pDev);
