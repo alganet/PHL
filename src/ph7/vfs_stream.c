@@ -3034,6 +3034,52 @@ PH7_PRIVATE int PH7_builtin_dir(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
+ * USE_PATH for a name the include_path may hold behind a stream WRAPPER entry
+ * (`set_include_path('.:test://GLOBALS')`): php's php_resolve_path() asks each
+ * wrapper entry's url_stat() quietly on `<entry>/<name>`, and the open is then
+ * of the URL that answered, through its own wrapper -- where walking the path
+ * with the file device built `test://GLOBALS/name` and failed on it. Answers 1
+ * with *ppStream and *pzFile swapped (the URL lives in a context scalar, freed
+ * with the call), 0 to open as before, or the status of a url_stat() that threw.
+ */
+static sxi32 StreamUsePathWrapper(ph7_context *pCtx,const ph7_io_stream **ppStream,const char **pzFile)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zFile = *pzFile;
+	int nFile = (int)SyStrlen(zFile);
+	const ph7_io_stream *pNew;
+	ph7_value *pUrl;
+	const char *zUrl;
+	SyBlob sUrl;
+	sxi32 rc;
+	if( *ppStream != pVm->pDefStream || nFile < 1 || PH7_VfsPathIsAbsolute(zFile,nFile)
+	 || PH7_VmUrlSchemeLen(zFile,nFile) > 0
+	 || (zFile[0] == '.' && (zFile[1] == '/' || (zFile[1] == '.' && zFile[2] == '/'))) ){
+		return 0;
+	}
+	SyBlobInit(&sUrl,&pVm->sAllocator);
+	rc = PH7_VmIncludeWrapperResolve(pCtx,zFile,nFile,&sUrl,0);
+	if( rc != 1 ){
+		SyBlobRelease(&sUrl);
+		return rc == 2 ? 0 : rc;
+	}
+	pUrl = ph7_context_new_scalar(pCtx);
+	if( pUrl == 0 ){
+		SyBlobRelease(&sUrl);
+		return 0;
+	}
+	ph7_value_string(pUrl,(const char *)SyBlobData(&sUrl),(int)SyBlobLength(&sUrl));
+	SyBlobRelease(&sUrl);
+	zUrl = ph7_value_to_string(pUrl,0);
+	pNew = PH7_VfsStreamDeviceOrFile(pCtx,&zUrl,(int)SyStrlen(zUrl));
+	if( pNew == 0 ){
+		return 0;
+	}
+	*ppStream = pNew;
+	*pzFile = zUrl;
+	return 1;
+}
+/*
  * int readfile(string $filename[,bool $use_include_path = false [,resource $context ]])
  *  Reads a file and writes it to the output buffer.
  * Parameters
@@ -3108,6 +3154,14 @@ PH7_PRIVATE int PH7_builtin_readfile(ph7_context *pCtx,int nArg,ph7_value **apAr
 	pCtxRes = PH7_StreamCtxFromArg(pCtx,nArg,apArg,2,"$context",0,&bThrew);
 	if( bThrew ){
 		return PH7_OK;
+	}
+	if( use_include ){
+		sxi32 rcUse = StreamUsePathWrapper(pCtx,&pStream,&zFile);
+		if( rcUse == 1 ){
+			use_include = FALSE;
+		}else if( rcUse != 0 ){
+			return rcUse;
+		}
 	}
 	PH7_StreamCtxArm(pCtx->pVm,pCtxRes);
 	/* Try to open the file in read-only mode */
@@ -3214,6 +3268,14 @@ PH7_PRIVATE int PH7_builtin_file_get_contents(ph7_context *pCtx,int nArg,ph7_val
 	pCtxRes = PH7_StreamCtxFromArg(pCtx,nArg,apArg,2,"$context",0,&bThrew);
 	if( bThrew ){
 		return PH7_OK;
+	}
+	if( use_include ){
+		sxi32 rcUse = StreamUsePathWrapper(pCtx,&pStream,&zFile);
+		if( rcUse == 1 ){
+			use_include = FALSE;
+		}else if( rcUse != 0 ){
+			return rcUse;
+		}
 	}
 	PH7_StreamCtxArm(pCtx->pVm,pCtxRes);
 	/* Try to open the file in read-only mode */
@@ -3463,6 +3525,14 @@ PH7_PRIVATE int PH7_builtin_get_meta_tags(ph7_context *pCtx,int nArg,ph7_value *
 		VfsThrowNoDeviceWarning(pCtx,zFile,FALSE);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
+	}
+	if( use_include ){
+		sxi32 rcUse = StreamUsePathWrapper(pCtx,&pStream,&zFile);
+		if( rcUse == 1 ){
+			use_include = FALSE;
+		}else if( rcUse != 0 ){
+			return rcUse;
+		}
 	}
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,use_include,0,FALSE,0,
 		ph7_function_name(pCtx));
@@ -3795,6 +3865,16 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 	SySetRelease(&sLens);
 		return PH7_OK;
 	}
+	if( use_include ){
+		sxi32 rcUse = StreamUsePathWrapper(pCtx,&pStream,&zFile);
+		if( rcUse == 1 ){
+			use_include = FALSE;
+		}else if( rcUse != 0 ){
+			SyBlobRelease(&sJoin);
+			SySetRelease(&sLens);
+			return rcUse;
+		}
+	}
 	PH7_StreamCtxArm(pCtx->pVm,pCtxRes);
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,iOpenFlags,use_include,
 		nArg > 3 ? apArg[3] : 0,FALSE,FALSE,ph7_function_name(pCtx));
@@ -4025,11 +4105,20 @@ PH7_PRIVATE int PH7_builtin_file(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Initialize the structure */
-	InitIOPrivate(pCtx->pVm,pStream,pDev);
 	if( iFlags & 0x01 /*FILE_USE_INCLUDE_PATH*/ ){
 		use_include = TRUE;
 	}
+	if( use_include ){
+		/* before the structure takes the device: a wrapper entry swaps it */
+		sxi32 rcUse = StreamUsePathWrapper(pCtx,&pStream,&zFile);
+		if( rcUse == 1 ){
+			use_include = FALSE;
+		}else if( rcUse != 0 ){
+			return rcUse;
+		}
+	}
+	/* Initialize the structure */
+	InitIOPrivate(pCtx->pVm,pStream,pDev);
 	/* Create the array and the working value */
 	pArray = ph7_context_new_array(pCtx);
 	pLine = ph7_context_new_scalar(pCtx);
@@ -12955,6 +13044,11 @@ PH7_PRIVATE io_private * PH7_StreamOpenPath(ph7_context *pCtx,ph7_value *pPath,
 	if( pStream == 0 ){
 		*piErr = PH7_STREAM_OPEN_NODEVICE;
 		return 0;
+	}
+	/* (a url_stat() that threw while resolving is in flight already: the open
+	 * then goes on as written) */
+	if( bUseInclude && StreamUsePathWrapper(pCtx,&pStream,&zUri) == 1 ){
+		bUseInclude = FALSE;
 	}
 	/* php's mode grammar belongs to the PLAIN-FILE wrapper and to nothing else:
 	 * php://, data:// and a userland wrapper are handed whatever the caller
