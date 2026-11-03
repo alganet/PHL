@@ -379,10 +379,37 @@ static void Blowfish_expand0state(blf_ctx *c,const unsigned char *key,sxu32 keyb
 		}
 	}
 }
+/*
+ * The "$2a$" countermeasure of crypt_blowfish 1.1 (Openwall, public domain): a key
+ * whose bytes the old sign-extension bug would read differently -- a byte >= 0x80
+ * in a word's 2nd..4th position -- but whose words all came out the same anyway
+ * (the bug's collisions) gets bit 16 of P[0] flipped in the INITIAL state, so its
+ * "$2a$" hash differs from the "$2x$" one it used to collide with. Answers that
+ * bit (0 when nothing is needed); the expansion rounds still read the plain key.
+ */
+static sxu32 Blowfish_safety_sign(const unsigned char *key,sxu32 keybytes){
+	sxu32 i,j,k = 0,sign = 0,diff = 0;
+	for( i = 0; i < BLF_N + 2; i++ ){
+		sxu32 tCorrect = 0,tBug = 0;
+		for( j = 0; j < 4; j++,k++ ){
+			if( k >= keybytes ){ k = 0; }
+			tCorrect = (tCorrect << 8) | (sxu32)key[k];
+			tBug = (tBug << 8) | (sxu32)(sxi32)(signed char)key[k];
+			if( j ){ sign |= tBug & 0x80; }
+		}
+		diff |= tCorrect ^ tBug;   /* non-zero on a word the bug changed */
+	}
+	diff |= diff >> 16;
+	diff &= 0xffff;
+	diff += 0xffff;                /* bit 16 set iff some word differed */
+	sign <<= 9;                    /* the non-benign sign extension, at bit 16 */
+	return sign & ~diff & 0x10000;
+}
 /* Salted "expensive" key expansion (the bcrypt ExpandKey). bSignedKey as in
- * Blowfish_expand0state — key bytes only, never the salt. */
+ * Blowfish_expand0state — key bytes only, never the salt; iP0Xor is the "$2a$"
+ * countermeasure bit (Blowfish_safety_sign), applied to the initial state only. */
 static void Blowfish_expandstate(blf_ctx *c,const unsigned char *data,sxu32 databytes,
-	const unsigned char *key,sxu32 keybytes,int bSignedKey){
+	const unsigned char *key,sxu32 keybytes,int bSignedKey,sxu32 iP0Xor){
 	int i,k;
 	sxu32 j,datal,datar,temp;
 	j = 0;
@@ -391,6 +418,7 @@ static void Blowfish_expandstate(blf_ctx *c,const unsigned char *data,sxu32 data
 			: Blowfish_stream2word(key,keybytes,&j);
 		c->P[i] = c->P[i] ^ temp;
 	}
+	c->P[0] ^= iP0Xor;
 	datal = datar = 0;
 	j = 0;
 	for( i = 0; i < BLF_N + 2; i += 2 ){
@@ -493,7 +521,8 @@ PH7_PRIVATE sxi32 SyBcryptHashEx(const unsigned char *pPwd,sxu32 nPwd,sxu32 nCos
 	}
 	/* EksBlowfishSetup */
 	Blowfish_initstate(&state);
-	Blowfish_expandstate(&state,aSalt,16,zKey,keylen,bSignedKey);
+	Blowfish_expandstate(&state,aSalt,16,zKey,keylen,bSignedKey,
+		cMinor == 'a' ? Blowfish_safety_sign(zKey,keylen) : 0);
 	rounds = (sxu32)((sxu64)1 << nCost);
 	for( k = 0; k < rounds; k++ ){
 		Blowfish_expand0state(&state,zKey,keylen,bSignedKey);
