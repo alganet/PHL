@@ -42,6 +42,10 @@ PH7_PRIVATE phl_bucket * PH7_FilterBucketNew(ph7_vm *pVm,const void *pData,sxu32
 		return 0;
 	}
 	SyZero(pBucket,sizeof(phl_bucket));
+	{
+		static sxu32 nBucketSerial = 0;
+		pBucket->nSerial = ++nBucketSerial;
+	}
 	SyBlobInit(&pBucket->sData,&pVm->sAllocator);
 	if( nLen > 0 && pData != 0 ){
 		if( SyBlobAppend(&pBucket->sData,pData,nLen) != SXRET_OK ){
@@ -1614,6 +1618,12 @@ struct phl_bucket_tok
 {
 	io_private base;           /* resource header (base.iMagic == STREAM_BUCKET_MAGIC) */
 	phl_bucket_tok *pNext;
+	/* The brigade bucket this object was last put in as, and which brigade --
+	 * only ever COMPARED with the brigade being put into, never followed, since
+	 * the filter that owned it may be gone. */
+	void *pPutRes;
+	phl_bucket *pPut;
+	sxu32 nPutSerial;
 };
 /* The registration behind a name, php's own lookup: the exact name, then
  * progressively shorter `prefix.*` wildcards. */
@@ -1727,6 +1737,7 @@ static ph7_class_instance * UserBucketObject(ph7_vm *pVm,const char *zData,int n
 	pTok = (phl_bucket_tok *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_bucket_tok));
 	if( pTok ){
 		SyZero(pTok,sizeof(*pTok));
+		pTok->base.iHead = IO_PRIVATE_HEAD_MAGIC;   /* so a probe may read iMagic */
 		pTok->base.iMagic = STREAM_BUCKET_MAGIC;
 		pSlot = PH7_NativeAttr(pObj,"bucket");
 		if( pSlot ){
@@ -2011,6 +2022,7 @@ static int UserBucketPut(ph7_context *pCtx,ph7_value **apArg,int bPrepend)
 	phl_brigade_res *pRes;
 	ph7_class_instance *pObj;
 	phl_bucket *pBucket;
+	phl_bucket_tok *pTok;
 	const char *zData = "";
 	int nData = 0;
 	pRes = UserBrigadeFromValue(apArg[0]);
@@ -2034,9 +2046,45 @@ static int UserBucketPut(ph7_context *pCtx,ph7_value **apArg,int bPrepend)
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	{
+		/* php unlinks a bucket that is already on a brigade before it links it
+		 * again, so putting the same one twice MOVES it to the end asked for
+		 * rather than writing its bytes twice (bug35916). */
+		ph7_value *pTokVal = PH7_NativeAttr(pObj,"bucket");
+		pTok = 0;
+		if( pTokVal && (pTokVal->iFlags & MEMOBJ_RES) && pTokVal->x.pOther
+		 && ((io_private *)pTokVal->x.pOther)->iHead == IO_PRIVATE_HEAD_MAGIC
+		 && ((io_private *)pTokVal->x.pOther)->iMagic == STREAM_BUCKET_MAGIC ){
+			pTok = (phl_bucket_tok *)pTokVal->x.pOther;
+		}
+		if( pTok && pTok->pPut && pTok->pPutRes == (void *)pRes ){
+			phl_bucket *pPrev = 0, *pCur = pRes->pBrig->pHead;
+			while( pCur && !(pCur == pTok->pPut && pCur->nSerial == pTok->nPutSerial) ){
+				pPrev = pCur;
+				pCur = pCur->pNext;
+			}
+			if( pCur ){
+				if( pPrev ){
+					pPrev->pNext = pCur->pNext;
+				}else{
+					pRes->pBrig->pHead = pCur->pNext;
+				}
+				if( pRes->pBrig->pTail == pCur ){
+					pRes->pBrig->pTail = pPrev;
+				}
+				PH7_FilterBucketFree(pRes->pVm,pCur);
+			}
+			pTok->pPut = 0;
+		}
+	}
 	pBucket = PH7_FilterBucketNew(pRes->pVm,zData,(sxu32)nData);
 	if( pBucket == 0 ){
 		return PH7_ContextMemoryError(pCtx);
+	}
+	if( pTok ){
+		pTok->pPut = pBucket;
+		pTok->pPutRes = (void *)pRes;
+		pTok->nPutSerial = pBucket->nSerial;
 	}
 	if( bPrepend ){
 		pBucket->pNext = pRes->pBrig->pHead;

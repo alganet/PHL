@@ -8106,6 +8106,7 @@ struct phl_bucket
 {
 	SyBlob sData;      /* the bytes */
 	phl_bucket *pNext; /* next bucket in the brigade */
+	sxu32 nSerial;     /* which bucket this is: an address alone can be reused */
 };
 struct phl_brigade
 {
