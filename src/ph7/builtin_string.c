@@ -379,43 +379,12 @@ static void SubstrReplaceWindow(sxi64 *pF,sxi64 *pL,int nStrLen)
 	*pF = f;
 	*pL = l;
 }
-/* A replacement string collected out of substr_replace()'s $replace array.
- * The bytes live in a shared pool blob (walker values are transient), so the
- * item stores pool offsets, mirroring the strtr_entry technique. */
-typedef struct substr_repl_item substr_repl_item;
-struct substr_repl_item
-{
-	sxu32 nOfft; /* Offset of the string inside the pool */
-	sxu32 nLen;  /* Length of the string */
-};
 typedef struct substr_replace_collect substr_replace_collect;
 struct substr_replace_collect
 {
-	SyBlob *pPool;  /* Byte pool for string items (string walker only) */
-	SySet *pSet;    /* substr_repl_item set (string) or sxi64 set (int) */
+	SySet *pSet;    /* sxi64 set of $offset/$length elements */
 	sxi32 rc;       /* SXRET_OK or SXERR_MEM on collector failure */
 };
-/* ph7_array_walk() callback: append one $replace element to the pool. */
-static int SubstrReplaceStrWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
-{
-	substr_replace_collect *pCol = (substr_replace_collect *)pUserData;
-	substr_repl_item sItem;
-	const char *zStr;
-	int nLen;
-	SXUNUSED(pKey);
-	zStr = ph7_value_to_string(pData,&nLen);
-	sItem.nOfft = SyBlobLength(pCol->pPool);
-	sItem.nLen = (sxu32)nLen;
-	if( nLen > 0 && SXRET_OK != SyBlobAppend(pCol->pPool,(const void *)zStr,(sxu32)nLen) ){
-		pCol->rc = SXERR_MEM;
-		return SXERR_ABORT;
-	}
-	if( SXRET_OK != SySetPut(pCol->pSet,(const void *)&sItem) ){
-		pCol->rc = SXERR_MEM;
-		return SXERR_ABORT;
-	}
-	return PH7_OK;
-}
 /* ph7_array_walk() callback: collect one $offset/$length element as an int. */
 static int SubstrReplaceIntWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 {
@@ -432,14 +401,17 @@ static int SubstrReplaceIntWalker(ph7_value *pKey,ph7_value *pData,void *pUserDa
 typedef struct substr_replace_ctx substr_replace_ctx;
 struct substr_replace_ctx
 {
+	ph7_context *pCtx;    /* Call context: an element's cast is user-visible */
 	ph7_value *pResult;   /* Result array (keys preserved) */
 	ph7_value *pScratch;  /* Reusable string value for each element */
-	SyBlob *pReplPool;    /* Pool behind aRepl items */
-	SySet *pRepl;         /* substr_repl_item set or NULL when $replace is scalar */
+	ph7_value *pReplCopy; /* Array-form $replace, held by value (NULL when scalar):
+	                       * a __toString() that writes the caller's array
+	                       * separates it from this one */
+	ph7_hashmap_node *pReplNode; /* Next $replace element, or NULL once exhausted */
+	ph7_value sReplTmp;   /* The current $replace element, cast to string */
 	SySet *pFrom;         /* sxi64 set or NULL when $offset is scalar */
 	SySet *pLen;          /* sxi64 set or NULL when $length is scalar/absent */
-	sxu32 iReplCur;       /* Next-position cursors into the three sets */
-	sxu32 iFromCur;
+	sxu32 iFromCur;       /* Next-position cursors into the two sets */
 	sxu32 iLenCur;
 	const char *zRepl;    /* Scalar $replace */
 	int nRepl;
@@ -460,21 +432,10 @@ static int SubstrReplaceElemWalker(ph7_value *pKey,ph7_value *pData,void *pUserD
 	const char *zStr,*zRepl;
 	sxi64 f,l;
 	int nLen,nRepl;
-	zStr = ph7_value_to_string(pData,&nLen);
-	/* Positional $replace element ("" when exhausted) */
-	if( pRep->pRepl ){
-		if( pRep->iReplCur < SySetUsed(pRep->pRepl) ){
-			substr_repl_item *pItem = (substr_repl_item *)SySetAt(pRep->pRepl,pRep->iReplCur++);
-			zRepl = (const char *)SyBlobDataAt(pRep->pReplPool,pItem->nOfft);
-			nRepl = (int)pItem->nLen;
-		}else{
-			zRepl = "";
-			nRepl = 0;
-		}
-	}else{
-		zRepl = pRep->zRepl;
-		nRepl = pRep->nRepl;
-	}
+	/* php's order for each element: the string itself, its offset, its length,
+	 * and only then its replacement -- whose __toString() may rewrite what the
+	 * element was read from. */
+	PH7_ValueToStringUVOnce(pRep->pCtx,pData,&zStr,&nLen);
 	/* Positional $offset element (0 when exhausted) */
 	if( pRep->pFrom ){
 		sxi64 *pVal = 0;
@@ -494,6 +455,22 @@ static int SubstrReplaceElemWalker(ph7_value *pKey,ph7_value *pData,void *pUserD
 		l = pVal ? *pVal : nLen;
 	}else{
 		l = pRep->bLenGiven ? pRep->iLen : nLen;
+	}
+	/* Positional $replace element ("" when exhausted) */
+	if( pRep->pReplCopy ){
+		zRepl = "";
+		nRepl = 0;
+		if( pRep->pReplNode ){
+			ph7_value *pVal = HashmapExtractNodeValue(pRep->pReplNode);
+			pRep->pReplNode = pRep->pReplNode->pPrev; /* Reverse link */
+			if( pVal ){
+				PH7_MemObjStore(pVal,&pRep->sReplTmp);
+				PH7_ValueToStringUVOnce(pRep->pCtx,&pRep->sReplTmp,&zRepl,&nRepl);
+			}
+		}
+	}else{
+		zRepl = pRep->zRepl;
+		nRepl = pRep->nRepl;
 	}
 	SubstrReplaceWindow(&f,&l,nLen);
 	/* Assemble prefix + replacement + suffix in the scratch value */
@@ -579,25 +556,26 @@ PH7_PRIVATE int PH7_builtin_substr_replace(ph7_context *pCtx,int nArg,ph7_value 
 		/* Array form: process each element, preserving keys */
 		substr_replace_ctx sRep;
 		substr_replace_collect sCol;
-		SyBlob sReplPool;
-		SySet sRepl,sFrom,sLen;
+		SySet sFrom,sLen;
+		ph7_value sReplCopy;
 		ph7_value *pResult,*pScratch;
 		sxi32 rcWalk = SXRET_OK;
-		SyBlobInit(&sReplPool,&pCtx->pVm->sAllocator);
-		SySetInit(&sRepl,&pCtx->pVm->sAllocator,sizeof(substr_repl_item));
 		SySetInit(&sFrom,&pCtx->pVm->sAllocator,sizeof(sxi64));
 		SySetInit(&sLen,&pCtx->pVm->sAllocator,sizeof(sxi64));
 		SyZero(&sRep,sizeof(substr_replace_ctx));
 		sRep.bLenGiven = bLenGiven;
+		sRep.pCtx = pCtx;
+		PH7_MemObjInit(pCtx->pVm,&sRep.sReplTmp);
+		PH7_MemObjInit(pCtx->pVm,&sReplCopy);
 		sCol.rc = SXRET_OK;
-		/* Collect array-form $replace/$offset/$length positionally; the
-		 * scalar forms were already resolved above. */
+		/* Collect array-form $offset/$length positionally (php reads them with
+		 * zval_get_long, which runs no user code); an array-form $replace is
+		 * cast element by element during the walk. The scalar forms were
+		 * already resolved above. */
 		if( ph7_value_is_array(apArg[1]) ){
-			sCol.pPool = &sReplPool;
-			sCol.pSet = &sRepl;
-			ph7_array_walk(apArg[1],SubstrReplaceStrWalker,&sCol);
-			sRep.pRepl = &sRepl;
-			sRep.pReplPool = &sReplPool;
+			PH7_MemObjStore(apArg[1],&sReplCopy);
+			sRep.pReplCopy = &sReplCopy;
+			sRep.pReplNode = ((ph7_hashmap *)sReplCopy.x.pOther)->pFirst;
 		}else{
 			sRep.zRepl = zRepl;
 			sRep.nRepl = nRepl;
@@ -629,8 +607,8 @@ PH7_PRIVATE int PH7_builtin_substr_replace(ph7_context *pCtx,int nArg,ph7_value 
 			ph7_array_walk(apArg[0],SubstrReplaceElemWalker,&sRep);
 			rcWalk = sRep.rc;
 		}
-		SyBlobRelease(&sReplPool);
-		SySetRelease(&sRepl);
+		PH7_MemObjRelease(&sRep.sReplTmp);
+		PH7_MemObjRelease(&sReplCopy);
 		SySetRelease(&sFrom);
 		SySetRelease(&sLen);
 		if( rcWalk != SXRET_OK ){
@@ -665,7 +643,10 @@ PH7_PRIVATE int PH7_builtin_substr_replace(ph7_context *pCtx,int nArg,ph7_value 
 		if( pMap->pFirst ){
 			ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pMap->pFirst->nValIdx);
 			if( pVal ){
-				zRepl = ph7_value_to_string(pVal,&nRepl);
+				/* Read through a COPY: the cast would otherwise retype the
+				 * caller's element in place (`$b = [0]` came back holding "0"). */
+				PH7_MemObjStore(pVal,&sReplTmp);
+				PH7_ValueToStringUVOnce(pCtx,&sReplTmp,&zRepl,&nRepl);
 			}
 		}
 	}
