@@ -2147,7 +2147,9 @@ PH7_PRIVATE int PH7_builtin_fscanf(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	n = StreamReadLine(pDev,&zLine,-1);
 	if( n < 1 ){
-		/* Nothing left in the stream at all. */
+		/* Nothing left in the stream at all -- or a read that FAILED, which
+		 * php reports as fgets() does (a write-only handle's EBADF notice). */
+		StreamReportReadFailure(pCtx,pDev);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
