@@ -4449,7 +4449,11 @@ PH7_PRIVATE int ph7_hashmap_flip(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,
 					"array_flip(): Can only flip string and integer values, entry skipped"
 					);
-			}else if( (pKey->iFlags & MEMOBJ_INT) || (pKey->iFlags & MEMOBJ_STRING) ){
+			}else if( ((pKey->iFlags & MEMOBJ_INT) && (pKey->iFlags & (MEMOBJ_REAL|MEMOBJ_BOOL)) == 0)
+			 || (pKey->iFlags & MEMOBJ_STRING) ){
+				/* Only a string or an int becomes a key: a float -- even one
+				 * carrying an integer representation, as 3400.0 does -- and a
+				 * bool are skipped with the warning, as php skips them. */
 				/* Prepare the value for insertion (original key) */
 				if( pEntry->iType == HASHMAP_INT_NODE ){
 					PH7_MemObjInitFromInt(pSrc->pVm,&sVal,pEntry->xKey.iKey);
