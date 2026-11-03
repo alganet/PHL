@@ -2079,7 +2079,6 @@ static int vm_builtin_ArrayObject_getIterator(ph7_context *pCtx,int nArg,ph7_val
 	const char *zName = 0;
 	int nName = 0;
 	ph7_value *pSlot;
-	ph7_class_method *pCons;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pThis == 0 ){
@@ -2100,13 +2099,20 @@ static int vm_builtin_ArrayObject_getIterator(ph7_context *pCtx,int nArg,ph7_val
 	}
 	pIt->iRef++;
 	pSlot = SplStoreSlot(pVm,pThis);
-	pCons = PH7_ClassExtractMethod(pClass,"__construct",sizeof("__construct")-1);
-	if( pCons && pSlot ){
-		/* `new $c($this->__d)`: the iterator gets a COPY of the store, as the PHP did —
-		 * a user subclass of ArrayIterator runs its own constructor here. */
-		ph7_value *apCtor[1];
-		apCtor[0] = pSlot;
-		PH7_VmCallClassMethod(pVm,pIt,pCons,0,1,apCtor);
+	/* php's spl_array_object_new_ex(): the iterator object is made directly -- no
+	 * constructor runs, not even a user subclass's -- and it starts with the
+	 * ArrayObject's flags. Its store is a copy here, where php's walks the
+	 * ArrayObject's own (recorded). */
+	{
+		ph7_value *pItStore = PH7_NativeAttr(pIt,SPL_D);
+		ph7_value *pItFlags = PH7_NativeAttr(pIt,SPL_F);
+		ph7_value *pFlags = PH7_NativeAttr(pThis,SPL_F);
+		if( pItStore && pSlot ){
+			PH7_MemObjStore(pSlot,pItStore);
+		}
+		if( pItFlags && pFlags ){
+			PH7_MemObjStore(pFlags,pItFlags);
+		}
 	}
 	PH7_NativeResultObject(pCtx,pIt);
 	PH7_ClassInstanceUnref(pIt);
