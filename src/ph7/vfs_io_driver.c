@@ -791,9 +791,14 @@ static int PHPStreamData_Trunc(void *pHandle,ph7_int64 nLen)
 	/* php truncates a READ-ONLY memory stream happily -- data:// answers true
 	 * and its payload really does shrink, even though fwrite() to it is
 	 * refused. The two are separate permissions there, and they are here. */
-	if( nLen < (ph7_int64)SyBlobLength(&pData->sMem) ){
-		/* shrink in place: the blob keeps its allocation */
+	if( nLen <= (ph7_int64)SyBlobLength(&pData->sMem) ){
+		/* shrink in place: the blob keeps its allocation -- and, as php's memory
+		 * stream does, a position past the new end comes back to it, so a write
+		 * after ftruncate($m, 2) lands at 2 rather than leaving a hole */
 		pData->sMem.nByte = (sxu32)nLen;
+		if( (ph7_int64)pData->nCur > nLen ){
+			pData->nCur = (sxu32)nLen;
+		}
 	}else{
 		static const char zZero[64] = {0};
 		while( (ph7_int64)SyBlobLength(&pData->sMem) < nLen ){
