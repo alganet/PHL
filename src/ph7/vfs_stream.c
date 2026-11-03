@@ -853,6 +853,15 @@ PH7_PRIVATE int PH7_builtin_fsync(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	pDev = PH7_StreamUnwrap(pDev);
 	pStream = pDev->pStream;
+	if( !pDev->bDir && pStream != 0 ){
+		/* php://stdin, stdout and stderr are descriptor streams in php: synced
+		 * like a file, and a descriptor that cannot be is a silent false. */
+		int iSync = PH7_PhpStreamStdSync(pStream,pDev->pHandle);
+		if( iSync >= 0 ){
+			ph7_result_bool(pCtx,iSync);
+			return PH7_OK;
+		}
+	}
 	if( pDev->bDir || pStream == 0 || pStream->xSync == 0 || pStream != pCtx->pVm->pDefStream ){
 		/* The file:// device only: php://memory and friends answer a FLUSH, but
 		 * php says they cannot sync. */

@@ -714,6 +714,27 @@ static int PHPStreamData_Sync(void *pHandle)
 	}
 	return pData->iType == PH7_IO_STREAM_INPUT ? -1 : PH7_OK;
 }
+/*
+ * fsync() of php://stdin, php://stdout or php://stderr: those three are plain
+ * descriptor streams in php, synced like a file (a pipe or a terminal answers a
+ * silent false), where every other php:// stream is "Can't fsync this stream!".
+ * Answers 1 synced, 0 failed, -1 not one of the three.
+ */
+PH7_PRIVATE int PH7_PhpStreamStdSync(const ph7_io_stream *pStream,void *pHandle)
+{
+	ph7_stream_data *pData = (ph7_stream_data *)pHandle;
+	if( pStream != &sPHP_Stream || pData == 0 || pData->iFd < 0 ){
+		return -1;
+	}
+	if( pData->iType < PH7_IO_STREAM_STDIN || pData->iType > PH7_IO_STREAM_STDERR ){
+		return -1;
+	}
+#ifdef __WINNT__
+	return _commit(pData->iFd) == 0;
+#else
+	return fsync(pData->iFd) == 0;
+#endif
+}
 /* int (*xStat)(void *,ph7_value *,ph7_value *) */
 static int PHPStreamData_Stat(void *pHandle,ph7_value *pArray,ph7_value *pWorker)
 {
