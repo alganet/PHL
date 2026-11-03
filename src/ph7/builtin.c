@@ -720,11 +720,16 @@ static int PH7_builtin_setlocale(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* php's own screen, ahead of any change: each locale is an array or what
 	 * converts to a string (null included); an object with no __toString() and
-	 * a resource are its TypeError -- the variadic tail named by position only. */
+	 * a resource are its TypeError -- the variadic tail named by position only.
+	 * Under the caller's strict_types only an array, a string or null passes
+	 * (zend_parse_arg_str): an int, a float, a bool or any object is refused. */
 	for( i = 1 ; i < nArg ; i++ ){
 		const char *zGiven = 0;
 		char zCls[128];
-		if( ph7_value_is_resource(apArg[i]) ){
+		if( pCtx->pVm->bCurStrict && !ph7_value_is_array(apArg[i])
+		 && !ph7_value_is_string(apArg[i]) && !ph7_value_is_null(apArg[i]) ){
+			zGiven = VmValueGivenName(apArg[i],zCls,sizeof(zCls));
+		}else if( ph7_value_is_resource(apArg[i]) ){
 			zGiven = "resource";
 		}else if( ph7_value_is_object(apArg[i]) ){
 			ph7_class_instance *pObj = (ph7_class_instance *)apArg[i]->x.pOther;
