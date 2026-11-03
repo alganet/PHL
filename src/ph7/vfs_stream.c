@@ -8731,6 +8731,11 @@ static int UwrapCall(uwrap_handle *pH,const char *zMethod,int nArg,ph7_value **a
 	if( pH == 0 || pH->pObj == 0 ){
 		return -1;
 	}
+	if( pH->pVm->pHeldExc ){
+		/* php calls no userland method while an exception is pending: the op
+		 * fails as a throw would have failed it */
+		return -1;
+	}
 	pMeth = UwrapMethod(pH->pObj->pClass,zMethod);
 	if( pMeth == 0 ){
 		return -1;
@@ -8776,12 +8781,27 @@ static ph7_int64 UwrapReadOp(uwrap_handle *pH,void *pBuffer,ph7_int64 nRead)
 	}
 	/* php casts the answer the user-visible way. An array warns and reads
 	 * "Array". An object with no __toString() is php's Error, failing the read
-	 * before stream_eof() is asked; this read fails at the same point but does
-	 * not raise it -- a throw from inside a stream op is not fenced the way one
-	 * from the method itself is, and would leave the driving builtin running
-	 * (recorded). The silent cast read such an object as nothing, and a
-	 * whole-file read waited for an end forever. */
+	 * before stream_eof() is asked -- and pending while the driving builtin
+	 * finishes (PH7_VmHoldException), so it surfaces when that returns. Where no
+	 * internal call drives the read (an include) the read only fails. */
 	if( PH7_MemObjIsNotStringable(&sRet) ){
+		ph7_vm *pVm = pH->pVm;
+		VmNativeCall *pNat = PH7_VmHoldingCall(pVm);
+		if( pNat ){
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc,*pExc;
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			PH7_MemObjToStringUV(&sRet);
+			pVm->nThrowFence = nFenceIn;
+			pExc = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			if( pExc ){
+				pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+				PH7_VmHoldException(pVm,pNat,pExc);
+			}
+		}
 		PH7_MemObjRelease(&sArg);
 		PH7_MemObjRelease(&sRet);
 		return -1;
