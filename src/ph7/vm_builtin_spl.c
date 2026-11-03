@@ -854,6 +854,18 @@ static int SplMembersWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 		return PH7_OK;
 	}
 	if( SyHashGet(&pThis->hAttr,(const void *)zKey,(sxu32)nKey) == 0 ){
+		/* The members array carries php's MANGLED names (`\0*\0p`, `\0Class\0p`)
+		 * -- which is how SplAddMembers writes them too -- while a protected
+		 * property, and a private one of the object's own class, are filed here
+		 * under the plain name: tried as written first, then demangled, the way
+		 * unserialize() itself resolves a payload key. */
+		SyString sCls,sName;
+		if( zKey[0] == 0 && PH7_UnmangleAttrName(zKey,(sxu32)nKey,&sCls,&sName)
+		 && sName.nByte > 0
+		 && SyHashGet(&pThis->hAttr,(const void *)sName.zString,sName.nByte) != 0 ){
+			PH7_NativeSetProp(pThis->pVm,pThis,sName.zString,sName.nByte,pVal);
+			return PH7_OK;
+		}
 		/* php restores a member the class never declared as a DYNAMIC property;
 		 * PH7_NativeSetProp only writes a slot that already exists, so a payload
 		 * whose members were the object's own additions came back empty --
