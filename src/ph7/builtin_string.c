@@ -2372,7 +2372,7 @@ PH7_PRIVATE int PH7_builtin_strncmp(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_builtin_strcmp(pCtx,nArg,apArg);
 	}
 	/* Desired comparison length */
-	n  = ph7_value_to_int(apArg[2]);
+	n  = PH7_ValueToIntSat(apArg[2]);
 	if( n < 0 ){
 		/* PHP 8 throws a catchable ValueError for a negative length. */
 		return PH7_VmThrowException(pCtx,"ValueError",
@@ -2437,7 +2437,7 @@ PH7_PRIVATE int PH7_builtin_strncasecmp(ph7_context *pCtx,int nArg,ph7_value **a
 		return PH7_builtin_strcasecmp(pCtx,nArg,apArg);
 	}
 	/* Desired comparison length */
-	n  = ph7_value_to_int(apArg[2]);
+	n  = PH7_ValueToIntSat(apArg[2]);
 	if( n < 0 ){
 		/* PHP 8 throws a catchable ValueError for a negative length. */
 		return PH7_VmThrowException(pCtx,"ValueError",
@@ -2840,7 +2840,7 @@ PH7_PRIVATE int PH7_builtin_explode(ph7_context *pCtx,int nArg,ph7_value **apArg
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		if( !(nArg > 2 && ph7_value_to_int(apArg[2]) < 0) ){
+		if( !(nArg > 2 && PH7_ValueToIntSat(apArg[2]) < 0) ){
 			ph7_value *pValueTmp = ph7_context_new_scalar(pCtx);
 			if( pValueTmp == 0 ){
 				/* Out of memory,return FALSE */
@@ -2868,7 +2868,7 @@ PH7_PRIVATE int PH7_builtin_explode(ph7_context *pCtx,int nArg,ph7_value **apArg
 	/* Set a defualt limit */
 	iLimit = SXI32_HIGH;
 	if( nArg > 2 ){
-		iLimit = ph7_value_to_int(apArg[2]);
+		iLimit = PH7_ValueToIntSat(apArg[2]);
 		if( iLimit < 0 ){
 			/* Negative limit: keep all components except the last -iLimit (PHP).
 			 * Pre-count the components (delimiters + 1), then emit only the first
@@ -3413,7 +3413,7 @@ PH7_PRIVATE int PH7_builtin_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 	}
 	/* Extract the codepoint. */
-	c = ph7_value_to_int(apArg[0]);
+	c = PH7_ValueToIntSat(apArg[0]);
 	/* php only DEPRECATES an out-of-range codepoint (constraining it with % 256);
 	 * PHL targets php's non-deprecated surface and rejects it loudly, matching the
 	 * lossy-float branch above. This was the last engine site still emitting
@@ -4834,7 +4834,7 @@ PH7_PRIVATE int PH7_builtin_str_split(ph7_context *pCtx,int nArg,ph7_value **apA
 	split_len = (int)sizeof(char);
 	if( nArg > 1 ){
 		/* Split length */
-		split_len = ph7_value_to_int(apArg[1]);
+		split_len = PH7_ValueToIntSat(apArg[1]);
 		if( split_len < 1 ){
 			return PH7_VmThrowException(pCtx,
 				"ValueError",
@@ -4943,7 +4943,7 @@ PH7_PRIVATE int PH7_builtin_count_chars(ph7_context *pCtx,int nArg,ph7_value **a
 					"count_chars(): Argument #2 ($mode) must be of type int, float given");
 			}
 		}
-		iMode = ph7_value_to_int(apArg[1]);
+		iMode = PH7_ValueToIntSat(apArg[1]);
 		if( iMode < 0 || iMode > 4 ){
 			return PH7_VmThrowException(pCtx,"ValueError",
 				"count_chars(): Argument #2 ($mode) must be between 0 and 4 (inclusive)");
@@ -5703,7 +5703,7 @@ PH7_PRIVATE int PH7_builtin_wordwrap(ph7_context *pCtx,int nArg,ph7_value **apAr
 	/* Width (default 75; PHP allows 0/negative — break at every space). */
 	iWidth = 75;
 	if( nArg > 1 ){
-		iWidth = ph7_value_to_int(apArg[1]);
+		iWidth = PH7_ValueToIntSat(apArg[1]);
 	}
 	/* Break string (default "\n"). */
 	zBreak = "\n";
@@ -5994,7 +5994,7 @@ PH7_PRIVATE int PH7_builtin_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg
 			 * catchable ValueError (PHL used to fall back to RIGHT silently);
 			 * like the empty-pad check above, php only reaches it once padding
 			 * is actually required (probed: str_pad("abc",2," ",9) is "abc"). */
-			iType = ph7_value_to_int(apArg[3]);
+			iType = PH7_ValueToIntSat(apArg[3]);
 			if( iType < 0 || iType > 2 ){
 				return PH7_VmThrowException(pCtx,"ValueError",
 					"str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH");

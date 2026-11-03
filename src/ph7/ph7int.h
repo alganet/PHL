@@ -7719,6 +7719,7 @@ PH7_PRIVATE int PH7_builtin_date_sunset(ph7_context *pCtx,int nArg,ph7_value **a
  * bare ph7_value_to_int64(), which coerces silently. */
 PH7_PRIVATE sxi32 PH7_IntArgResolve(ph7_context *pCtx,ph7_value *pArg,const char *zFunc,
 	int iArgNum,const char *zParamName,const char *zTypeStr,sxi64 *pOut);
+PH7_PRIVATE int PH7_ValueToIntSat(ph7_value *pVal);
 PH7_PRIVATE int PH7_builtin_mb_strlen_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_substr_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_case_f(ph7_context *pCtx,int nArg,ph7_value **apArg);

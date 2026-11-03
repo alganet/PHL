@@ -13,6 +13,24 @@
 #include <errno.h>   /* ERANGE (strtod range-error signal) */
 #include <stdio.h>   /* snprintf (printf-family float conversions — correctly
                       * rounded digits like php's zend_dtoa; see PH7_InputFormat) */
+/*
+ * A php int argument read as a C int for a LENGTH, a LIMIT, a POSITION or a MODE:
+ * the whole 64-bit value saturated onto the int range, so a value past 32 bits
+ * keeps php's outcome ("too big", "invalid", "negative") instead of wrapping onto
+ * a small one -- str_pad("a", 3, "-", 4294967297) is php's ValueError, not
+ * STR_PAD_RIGHT. Not for BIT FLAGS, whose high bits php simply ignores.
+ */
+PH7_PRIVATE int PH7_ValueToIntSat(ph7_value *pVal)
+{
+	ph7_int64 i = ph7_value_to_int64(pVal);
+	if( i > 2147483647 ){
+		return 2147483647;
+	}
+	if( i < -2147483647 - 1 ){
+		return -2147483647 - 1;
+	}
+	return (int)i;
+}
 /* Shared ZPP helper for `int` parameters — defined OUTSIDE the
  * PH7_DISABLE_BUILTIN_FUNC guard because hashmap.c (array_slice) and
  * builtin_math.c (intdiv) call it and both compile in the tiny build. */
