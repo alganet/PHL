@@ -3118,7 +3118,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 										 * bind copies or refuses, and a pin there kept the
 										 * value alive past its owner. */
 										pObjAttr->iState |= VM_CLASS_ATTR_REFSRCPIN;
-										VmPinMemObjSlotCounted(&(*pVm),pObjAttr->nIdx);
+										PH7_VmPinRefSource(&(*pVm),pObjAttr->nIdx);
 									}
 								}
 							}
@@ -4504,7 +4504,7 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 												 * free the static's value. `$o->p =& C::$s;` then
 												 * dropping $o read C::$s as NULL. */
 												pAttr->iFlags |= PH7_CLASS_ATTR_REFSRCPIN;
-												VmPinMemObjSlotCounted(&(*pVm),pAttr->nIdx);
+												PH7_VmPinRefSource(&(*pVm),pAttr->nIdx);
 											}
 										}
 									}

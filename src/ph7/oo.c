@@ -5546,7 +5546,7 @@ PH7_PRIVATE void PH7_VmReleaseInstanceAttr(ph7_vm *pVm, VmClassAttr *pVmAttr)
 			PH7_VmStoreFilterDrop(pVm,pVmAttr->pAttr,pVmAttr->nIdx);
 			pVmAttr->iState &= ~VM_CLASS_ATTR_REFTYPED;
 		}
-		VmUnpinMemObjSlot(pVm,pVmAttr->nIdx);
+		PH7_VmAttrDropSlotHold(pVm,pVmAttr->iState,pVmAttr->nIdx);
 	}else if( (pVmAttr->pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
 		/* Drop any typed-property enforcement slot registered for this memobj, before the memobj
 		 * is returned to the free list, so a future recycled slot does not inherit the stale entry. */

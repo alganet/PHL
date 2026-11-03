@@ -4212,6 +4212,12 @@ struct VmRefObj
 #define VM_REF_WAS_SHARED 0x002 /* Two holders (names, or a name and a counted pin) once
                                 * shared the slot: php's IS_REFERENCE, which stays a
                                 * reference after the second holder goes */
+#define VM_REF_OWNER_KEEP 0x004 /* The permanent pin (VM_REF_IDX_KEEP) the slot's OWNER has on
+                                * it -- a declared property's hold on its own value, a static's
+                                * -- STILL stands beside nPin counted pins taken on top of it
+                                * (`$q->p =& $o->p` binding to $o's slot). It counts as one
+                                * holder of its own, the last counted pin going back leaves the
+                                * slot KEEP, and PH7_VmSlotDropOwnerHold is what clears it. */
 /*
  * apRefObj[nIdx] is ONE TAGGED WORD, not a pointer to a record.
  *
@@ -8555,6 +8561,8 @@ PH7_PRIVATE int PH7_VmSlotSelfPinned(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE int PH7_VmSlotWasShared(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE sxi32 VmIncDecTypedOverflow(ph7_vm *pVm,sxu32 nIdx,int bInc);
 PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE void PH7_VmPinRefSource(ph7_vm *pVm,sxu32 nIdx);
+PH7_PRIVATE void PH7_VmAttrDropSlotHold(ph7_vm *pVm,sxi32 iState,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmReleaseUnheldSlot(ph7_vm *pVm,sxu32 nIdx);
 PH7_PRIVATE void PH7_VmRebindVarSlot(ph7_vm *pVm,VmFrame *pFrame,SyHashEntry *pEntry,
 	const char *zName,sxu32 nByte,sxu32 nIdx);

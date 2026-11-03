@@ -1097,7 +1097,7 @@ static int VmUnParseBackRef(unserialize_data *ud,sxu32 nSelf,sxu32 *pnSlot)
 		 * exactly as fetching `&$o->p` does. Without it the slot's only recorded
 		 * holder is the other end's pin, and neither end reads back as a reference. */
 		pRec->pAttr->iState |= VM_CLASS_ATTR_REFSRCPIN;
-		VmPinMemObjSlotCounted(ud->pVm,pRec->nSlot);
+		PH7_VmPinRefSource(ud->pVm,pRec->nSlot);
 	}
 	*pnSlot = pRec->nSlot;
 	return 1;

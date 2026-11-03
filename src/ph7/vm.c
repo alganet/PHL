@@ -3997,6 +3997,7 @@ PH7_PRIVATE sxi32 VmMemPoolTruncate(VmMemPool *pPool,sxu32 nNewSize)
 PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcIdx)
 {
 	sxu32 nOldIdx = pVmAttr->nIdx;
+	sxi32 iOldState = pVmAttr->iState;
 	sxi32 bWasBound;
 	if( nOldIdx == nSrcIdx ){
 		return;
@@ -4027,7 +4028,7 @@ PH7_PRIVATE void PH7_VmBindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,sxu32 nSrcId
 		pVmAttr->iState |= VM_CLASS_ATTR_REFTYPED;
 	}
 	if( bWasBound ){
-		VmUnpinMemObjSlot(&(*pVm),nOldIdx);
+		PH7_VmAttrDropSlotHold(&(*pVm),iOldState,nOldIdx);
 	}else{
 		PH7_VmUnsetMemObj(&(*pVm),nOldIdx,TRUE);
 	}
@@ -4059,7 +4060,7 @@ PH7_PRIVATE sxi32 PH7_VmUnbindAttrRef(ph7_vm *pVm,VmClassAttr *pVmAttr,ph7_value
 	if( (pVmAttr->iState & VM_CLASS_ATTR_REFBOUND) == 0 ){
 		PH7_VmStoreFilterDrop(&(*pVm),pVmAttr->pAttr,nOldIdx);
 	}
-	VmUnpinMemObjSlot(&(*pVm),nOldIdx);
+	PH7_VmAttrDropSlotHold(&(*pVm),pVmAttr->iState,nOldIdx);
 	pVmAttr->nIdx = pMemObj->nIdx;
 	pVmAttr->iState &= ~(VM_CLASS_ATTR_REFBOUND|VM_CLASS_ATTR_REFSRCPIN|VM_CLASS_ATTR_UNINIT);
 	PH7_VmRefObjInstall(&(*pVm),pMemObj->nIdx,0,0,VM_REF_IDX_KEEP);
@@ -12931,6 +12932,9 @@ PH7_PRIVATE sxu32 PH7_VmSlotHolderCount(ph7_vm *pVm,sxu32 nIdx)
 		VmRefObj *pRef = (VmRefObj *)pWord;
 		if( pRef->nPin > 0 ){
 			nLive += pRef->nPin;
+			if( pRef->iFlags & VM_REF_OWNER_KEEP ){
+				nLive++; /* ...and the owner's own hold under them */
+			}
 		}else if( pRef->iFlags & VM_REF_IDX_KEEP ){
 			nLive++;
 		}
@@ -13238,14 +13242,16 @@ PH7_PRIVATE void VmPinMemObjSlotCounted(ph7_vm *pVm,sxu32 nIdx)
 		sxu32 nPin = VM_REF_TAGOF(pWord) == VM_REF_TAG_MARK ? VmRefMarkPin(pWord)
 			: (VmRefFull(&(*pVm),nIdx) ? VmRefFull(&(*pVm),nIdx)->nPin : 0);
 		if( nPin == 0 ){
-			/* ...but it IS a second holder now (`$o->a = &$o->b`, `C::$r = &C::$s`):
-			 * the slot is a reference from here on, as php's stays */
-			pRef = VmRefFull(&(*pVm),nIdx);
-			if( pRef == 0 ){
-				pRef = VmRefMaterialize(&(*pVm),nIdx);
-			}
+			/* ...so the count goes on TOP of it, the owner's hold kept beside it
+			 * (VM_REF_OWNER_KEEP): giving the pin back must not take the static's
+			 * value, and the owner's release must not free a slot this holder
+			 * still uses (`$q->p =& $o->p; unset($o);`). It IS a second holder
+			 * (`$o->a = &$o->b`, `C::$r = &C::$s`): the slot is a reference from
+			 * here on, as php's stays. */
+			pRef = VmRefMaterialize(&(*pVm),nIdx);
 			if( pRef ){
-				pRef->iFlags |= VM_REF_WAS_SHARED;
+				pRef->iFlags |= VM_REF_OWNER_KEEP|VM_REF_IDX_KEEP|VM_REF_WAS_SHARED;
+				pRef->nPin = 1;
 			}
 			return;
 		}
@@ -13299,7 +13305,7 @@ PH7_PRIVATE void VmUnpinMemObjSlot(ph7_vm *pVm,sxu32 nIdx)
 		return;
 	}
 	pRef->nPin--;
-	if( pRef->nPin < 1 ){
+	if( pRef->nPin < 1 && (pRef->iFlags & VM_REF_OWNER_KEEP) == 0 ){
 		pRef->iFlags &= ~VM_REF_IDX_KEEP;
 		PH7_VmReleaseUnheldSlot(&(*pVm),nIdx);
 	}
@@ -13372,6 +13378,7 @@ PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx)
 		}
 	}else if( VM_REF_TAGOF(pWord) == VM_REF_TAG_FULL ){
 		pRef = (VmRefObj *)pWord;
+		pRef->iFlags &= ~VM_REF_OWNER_KEEP;
 		if( pRef->nPin == 0 ){
 			pRef->iFlags &= ~VM_REF_IDX_KEEP;
 		}
@@ -13379,6 +13386,41 @@ PH7_PRIVATE int PH7_VmSlotDropOwnerHold(ph7_vm *pVm,sxu32 nIdx)
 	/* A word carrying a name or a node has no pin to give back; its holder is the
 	 * one the count below reports. */
 	return PH7_VmSlotHolderCount(&(*pVm),nIdx) > 0;
+}
+/*
+ * A property becomes the SOURCE of a reference (`$r =& $o->p`, `foreach ($o->p as
+ * &$v)`): its hold on its own value slot is the owner's permanent one, which the
+ * table already counts -- a counted pin on top of it would be a second hold the
+ * property never gives back as such. A slot without it yet gets it. The slot is a
+ * reference from here on, as php's stays.
+ */
+PH7_PRIVATE void PH7_VmPinRefSource(ph7_vm *pVm,sxu32 nIdx)
+{
+	VmRefObj *pRef;
+	if( nIdx == SXU32_HIGH ){
+		return;
+	}
+	if( !PH7_VmSlotKeepPinned(&(*pVm),nIdx) ){
+		VmPinMemObjSlot(&(*pVm),nIdx);
+	}
+	pRef = VmRefMaterialize(&(*pVm),nIdx);
+	if( pRef ){
+		pRef->iFlags |= VM_REF_WAS_SHARED;
+	}
+}
+/*
+ * A property lets go of the slot it holds -- released, unset, or re-bound. BOUND to
+ * somebody else's slot it holds a counted pin, given back; the SOURCE of a reference
+ * holds its own slot as the owner, so that hold goes, and the slot with it unless a
+ * reference to it is still alive.
+ */
+PH7_PRIVATE void PH7_VmAttrDropSlotHold(ph7_vm *pVm,sxi32 iState,sxu32 nIdx)
+{
+	if( iState & VM_CLASS_ATTR_REFBOUND ){
+		VmUnpinMemObjSlot(&(*pVm),nIdx);
+	}else if( !PH7_VmSlotDropOwnerHold(&(*pVm),nIdx) ){
+		PH7_VmUnsetMemObj(&(*pVm),nIdx,TRUE);
+	}
 }
 /*
  * Release a slot whose last holder just went away. A no-op while anything still
