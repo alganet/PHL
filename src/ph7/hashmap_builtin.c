@@ -1902,6 +1902,7 @@ PH7_PRIVATE int ph7_hashmap_slice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_hashmap_node *pCur;
 	ph7_value *pArray;
 	int iLength,iOfft;
+	sxi64 iOff64,iLen64;
 	int bPreserve;
 	sxi32 rc;
 	if( nArg < 2 ){
@@ -1968,15 +1969,17 @@ PH7_PRIVATE int ph7_hashmap_slice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		if( rcArg != PH7_OK ){
 			return rcArg;
 		}
-		iOfft = (int)iTmp;
+		iOff64 = iTmp;
 	}
-	if( iOfft < 0 ){
-		iOfft = (int)pSrc->nEntry + iOfft;
-		if( iOfft < 0 ){
-			iOfft = 0;
+	/* php's bounds, in its zend_long: the offset and the length are never cut down
+	 * to an int (2 + 2147483646 wrapped past the clamp and read off the end) */
+	if( iOff64 < 0 ){
+		iOff64 = (sxi64)pSrc->nEntry + iOff64;
+		if( iOff64 < 0 ){
+			iOff64 = 0;
 		}
 	}
-	if( iOfft >= (int)pSrc->nEntry ){
+	if( iOff64 >= (sxi64)pSrc->nEntry ){
 		/* Offset past end of array, return empty array */
 		pArray = ph7_context_new_array(pCtx);
 		if( pArray == 0 ){
@@ -1987,19 +1990,21 @@ PH7_PRIVATE int ph7_hashmap_slice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	/* Get the length: NULL means "all remaining" (same as omitting) */
-	iLength = (int)pSrc->nEntry - iOfft;
+	iLen64 = (sxi64)pSrc->nEntry - iOff64;
 	if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
-		iLength = ph7_value_to_int(apArg[2]);
-		if( iLength < 0 ){
-			iLength = ((int)pSrc->nEntry + iLength) - iOfft;
+		iLen64 = ph7_value_to_int64(apArg[2]);
+		if( iLen64 < 0 ){
+			iLen64 = ((sxi64)pSrc->nEntry + iLen64) - iOff64;
 		}
-		if( iLength < 0 ){
-			iLength = 0;
+		if( iLen64 < 0 ){
+			iLen64 = 0;
 		}
-		if( iOfft + iLength > (int)pSrc->nEntry ){
-			iLength = (int)pSrc->nEntry - iOfft;
+		if( (sxu64)iOff64 + (sxu64)iLen64 > (sxu64)pSrc->nEntry ){
+			iLen64 = (sxi64)pSrc->nEntry - iOff64;
 		}
 	}
+	iOfft = (int)iOff64;
+	iLength = (int)iLen64;
 	if( nArg > 3 ){
 		bPreserve = ph7_value_to_bool(apArg[3]);
 	}
