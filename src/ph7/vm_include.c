@@ -771,6 +771,7 @@ static sxi32 VmExecIncludedFile(
 	void *pHandle;
 	ph7_vm *pVm;
 	int isNew;
+	const char *zForget = 0;   /* a file the read failed: its name, freed at the end */
 	int bFellBack;
 	SyString sIncTop;
 	int bIncTopHid = 0;
@@ -953,6 +954,32 @@ static sxi32 VmExecIncludedFile(
 		 * not in use while the included code runs. */
 		PH7_StreamCloseHandle(pStream,pHandle);
 		pHandle = 0;
+		if( rc != SXRET_OK && isNew && SySetUsed(&pVm->aFiles) > 0
+		 && (!IncludeOnce
+		  || (pStream == pVm->pDefStream && pVm->nReadFilterRefusals == nRefusals)) ){
+			/* A file whose contents could not be read is not registered, so a
+			 * later include_once of it is tried again and get_included_files()
+			 * does not list it -- with php's split: include and require register
+			 * a file only once it compiles, include_once and require_once when
+			 * they OPEN it, so those keep one a read filter refused or a userland
+			 * stream failed to read. Their open itself refuses what is not a
+			 * REGULAR file (a directory), which they never register. Out of the
+			 * once-registry, and its name freed once the include lets go of it
+			 * below. */
+			SyString *pTop = (SyString *)SySetPeek(&pVm->aFiles);
+			SyString *aInc = (SyString *)SySetBasePtr(&pVm->aIncluded);
+			sxu32 nInc = SySetUsed(&pVm->aIncluded), i;
+			for( i = nInc ; i > 0 ; --i ){
+				if( aInc[i-1].zString == pTop->zString ){
+					for( ; i < nInc ; ++i ){
+						aInc[i-1] = aInc[i];
+					}
+					(void)SySetPop(&pVm->aIncluded);
+					zForget = pTop->zString;
+					break;
+				}
+			}
+		}
 		if( rc != SXRET_OK ){
 			/* php refuses a target that is not a REGULAR file -- a directory is
 			 * the one every script meets -- inside the open itself, so what a
@@ -1002,6 +1029,9 @@ static sxi32 VmExecIncludedFile(
 	}
 	/* Pop from the set of included file */
 	(void)SySetPop(&pVm->aFiles);
+	if( zForget ){
+		SyMemBackendFree(&pVm->sAllocator,(void *)zForget);
+	}
 	/* Close the handle */
 	if( pHandle ){
 		PH7_StreamCloseHandle(pStream,pHandle);
