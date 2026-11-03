@@ -1093,11 +1093,22 @@ static int UrlInstantiate(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value 
 {
 	ph7_vm *pVm = pCtx->pVm;
 	PhlUrlRec *pRec = UrlRecNew(pVm);
+	ph7_class_instance *pNew = 0;
 	UwErrors sErr;
 	const char *zIn;
 	int nIn = 0, rc;
 	if( pRec == 0 ){
 		return PH7_ContextMemoryError(pCtx);
+	}
+	if( pThis == 0 ){
+		/* php makes the object before it parses (object_init_ex), so it takes the
+		 * handle number ahead of any error object */
+		ph7_class *pClass = PH7_VmExtractClass(&(*pVm),URL_WHATWG_CLASS,sizeof(URL_WHATWG_CLASS)-1,FALSE,0);
+		pNew = pClass ? PH7_NewClassInstance(&(*pVm),pClass) : 0;
+		if( pNew == 0 ){
+			UrlRecFree(pRec);
+			return PH7_ContextMemoryError(pCtx);
+		}
 	}
 	zIn = ph7_value_to_string(pUri,&nIn);
 	SyZero(&sErr,sizeof(sErr));
@@ -1105,6 +1116,7 @@ static int UrlInstantiate(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value 
 	if( rc == UW_NOMEM ){
 		UwErrorsRelease(&pRec->sA,&sErr);
 		UrlRecFree(pRec);
+		if( pNew ) PH7_ClassInstanceUnref(pNew);
 		return PH7_ContextMemoryError(pCtx);
 	}
 	if( rc != UW_OK ){
@@ -1119,20 +1131,22 @@ static int UrlInstantiate(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value 
 		}
 		UwErrorsRelease(&pRec->sA,&sErr);
 		UrlRecFree(pRec);
+		if( pNew ) PH7_ClassInstanceUnref(pNew);
 		return rcT;
 	}
 	if( pErrArg ){
 		UrlStoreErrors(pCtx,pErrArg,&sErr,zIn,nIn);
 	}
 	UwErrorsRelease(&pRec->sA,&sErr);
-	if( pThis ){
-		if( UrlRecAttach(pThis,pRec) != 0 ){
-			UrlRecFree(pRec);
-			return PH7_ContextMemoryError(pCtx);
-		}
-		return PH7_OK;
+	if( UrlRecAttach(pThis ? pThis : pNew,pRec) != 0 ){
+		UrlRecFree(pRec);
+		if( pNew ) PH7_ClassInstanceUnref(pNew);
+		return PH7_ContextMemoryError(pCtx);
 	}
-	return UrlResultNew(pCtx,pRec);
+	if( pNew ){
+		PH7_NativeResultObject(pCtx,pNew);
+	}
+	return PH7_OK;
 }
 static PhlUrlRec * UrlArgRec(int nArg,ph7_value **apArg,int i)
 {
@@ -1495,16 +1509,34 @@ static int vm_builtin_Url_debugInfo(ph7_context *pCtx,int nArg,ph7_value **apArg
 	ph7_result_value(pCtx,pArr);
 	return PH7_OK;
 }
+/*
+ * php's constructors write their readonly properties through the ordinary write,
+ * so a second __construct() is refused at the first one already set. Answers 1
+ * when it threw.
+ */
+static int UrlReadonlyRefusal(ph7_context *pCtx,ph7_class_instance *pThis,const char *zProp)
+{
+	if( PH7_NativeAttrIsUninit(pThis,zProp) ){
+		return 0;
+	}
+	PH7_VmThrowException(pCtx,"Error","Cannot modify readonly property %z::$%s",&pThis->pClass->sDisp,zProp);
+	return 1;
+}
 /* UrlValidationError::__construct(string $context, UrlValidationErrorType $type, bool $failure) */
 static int vm_builtin_UrlValidationError_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	static const char * const azProp[] = { "context", "type", "failure" };
+	int i;
 	if( pThis == 0 || nArg < 3 ){
 		return PH7_OK;
 	}
-	PH7_NativeSetProp(pCtx->pVm,pThis,"context",sizeof("context")-1,apArg[0]);
-	PH7_NativeSetProp(pCtx->pVm,pThis,"type",sizeof("type")-1,apArg[1]);
-	PH7_NativeSetProp(pCtx->pVm,pThis,"failure",sizeof("failure")-1,apArg[2]);
+	for( i = 0 ; i < 3 ; ++i ){
+		if( UrlReadonlyRefusal(pCtx,pThis,azProp[i]) ){
+			return pCtx->nThrowRc;
+		}
+		PH7_NativeSetProp(pCtx->pVm,pThis,azProp[i],(sxu32)SyStrlen(azProp[i]),apArg[i]);
+	}
 	return PH7_OK;
 }
 /* InvalidUrlException::__construct(string $message = "", array $errors = [], int $code = 0, ?Throwable $previous = null) */
@@ -1522,6 +1554,9 @@ static int vm_builtin_InvalidUrlException_construct(ph7_context *pCtx,int nArg,p
 	if( nArg > 3 ) apExc[nExc++] = apArg[3];
 	if( PH7_ExceptionInitProps(pCtx,pThis,nExc,apExc,2) ){
 		return PH7_OK;
+	}
+	if( UrlReadonlyRefusal(pCtx,pThis,"errors") ){
+		return pCtx->nThrowRc;
 	}
 	if( nArg > 1 ){
 		/* a LIST of UrlValidationError, or php's ValueError */
