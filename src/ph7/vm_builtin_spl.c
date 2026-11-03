@@ -1600,7 +1600,7 @@ static int vm_builtin_ArrayIterator_valid(ph7_context *pCtx,int nArg,ph7_value *
 static int vm_builtin_ArrayIterator_seek(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
-	ph7_int64 iOffset = nArg > 0 ? ph7_value_to_int(apArg[0]) : 0;
+	ph7_int64 iOffset = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
 	ph7_int64 i;
 	if( pMap == 0 ){
 		return PH7_OK;
