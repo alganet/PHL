@@ -1896,6 +1896,19 @@ PH7_PRIVATE int PH7_ArgSatisfiesString(ph7_value *pArg)
 	return 1;
 }
 /*
+ * The same question asked in the CALL's mode: under strict_types only a real
+ * string satisfies a `string` parameter (an int, a float, a bool or a Stringable
+ * object is php's TypeError there). For the builtins that screen their own
+ * arguments and so never meet the shared strict screen.
+ */
+PH7_PRIVATE int PH7_ArgSatisfiesStringIn(ph7_context *pCtx,ph7_value *pArg)
+{
+	if( pCtx->pArgMap && pCtx->pArgMap->bStrict ){
+		return ph7_value_is_string(pArg) && !ph7_value_is_object(pArg);
+	}
+	return PH7_ArgSatisfiesString(pArg);
+}
+/*
  * Is pArg an OBJECT that a `string` parameter can never take -- one with no
  * __toString()? The question a builtin screening its own arguments actually has:
  * an object is the one kind whose acceptance depends on the class rather than on

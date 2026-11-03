@@ -6545,7 +6545,7 @@ PH7_PRIVATE int PH7_builtin_strtr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * $from was likewise ignored — the caller got its input back as if it had been
 	 * translated.
 	 */
-	if( !PH7_ArgSatisfiesString(apArg[0]) ){
+	if( !PH7_ArgSatisfiesStringIn(pCtx,apArg[0]) ){
 		return PH7_VmThrowException(pCtx,"TypeError",
 			"strtr(): Argument #1 ($string) must be of type string, %s given",
 			VmValueGivenName(apArg[0],zGiven,sizeof(zGiven)));
@@ -6557,14 +6557,16 @@ PH7_PRIVATE int PH7_builtin_strtr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				VmValueGivenName(apArg[1],zGiven,sizeof(zGiven)));
 		}
 	}else if( nArg > 2 ){
-		if( !PH7_ArgSatisfiesString(apArg[1]) ){
+		if( !PH7_ArgSatisfiesStringIn(pCtx,apArg[1]) ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"strtr(): Argument #2 ($from) must be of type string, %s given",
 				VmValueGivenName(apArg[1],zGiven,sizeof(zGiven)));
 		}
-		/* $to is php's `string`, but a null one stays accepted (php coerces it to
-		 * "" with a deprecation, and both engines answer the subject unchanged). */
-		if( !ph7_value_is_null(apArg[2]) && !PH7_ArgSatisfiesString(apArg[2]) ){
+		/* $to is php's `string`, but a null one stays accepted in weak mode (php
+		 * coerces it to "" with a deprecation, and both engines answer the subject
+		 * unchanged); strict mode refuses it like any other non-string. */
+		if( (!ph7_value_is_null(apArg[2]) || (pCtx->pArgMap && pCtx->pArgMap->bStrict))
+		 && !PH7_ArgSatisfiesStringIn(pCtx,apArg[2]) ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"strtr(): Argument #3 ($to) must be of type string, %s given",
 				VmValueGivenName(apArg[2],zGiven,sizeof(zGiven)));
