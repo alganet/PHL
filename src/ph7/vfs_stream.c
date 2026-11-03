@@ -3609,7 +3609,17 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		nLen = (int)SyBlobLength(&sJoin);
 	}else if( ph7_value_is_resource(apArg[1]) ){
 		io_private *pSrc = (io_private *)ph7_value_to_resource(apArg[1]);
-		if( !IO_PRIVATE_INVALID(pSrc) && pSrc->pStream && pSrc->pStream->xRead ){
+		/* iHead (offset 0) first: a context's record is smaller than an
+		 * io_private, so its tail magic would be read out of bounds. */
+		if( pSrc == 0 || pSrc->iHead != IO_PRIVATE_HEAD_MAGIC || IO_PRIVATE_INVALID(pSrc) ){
+			/* A context, any other non-stream resource, or a closed stream: php
+			 * refuses it before the target is even opened. Here it wrote 0 bytes
+			 * (and created or truncated the file). */
+			SyBlobRelease(&sJoin);
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"%s(): supplied resource is not a valid stream resource",ph7_function_name(pCtx));
+		}
+		if( pSrc->pStream && pSrc->pStream->xRead ){
 			PH7_StreamReadWholeFile(pSrc->pHandle,pSrc->pStream,&sJoin);
 		}
 		zData = (const char *)SyBlobData(&sJoin);
