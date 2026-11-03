@@ -7889,6 +7889,8 @@ struct io_private
 	                  * errno=..." notice) and cleared once it has. 0 = nothing
 	                  * to report; a read that merely found EOF never sets it. */
 	sxu8 bDir;       /* opendir()/dir() handle rather than a byte stream */
+	sxu8 nNoClose;   /* php's PHP_STREAM_FLAG_NO_FCLOSE: a user filter's filter() is
+	                  * running on this handle, so fclose() must refuse it */
 	/* Where the SCRIPT is on a device that cannot say it itself -- a popen()
 	 * pipe, a socket, a directory handle. php's stream layer tracks a position
 	 * for EVERY stream and only asks the device when it seeks, so ftell() on a

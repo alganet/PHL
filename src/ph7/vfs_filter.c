@@ -1830,7 +1830,13 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	pSavedCall = pVm->pFilterCall;
 	pVm->pFilterCall = (void *)&pFilter->sOut;
 	PH7_MemObjInit(pVm,&sRet);
+	if( pFilter->pDev ){
+		pFilter->pDev->nNoClose++;
+	}
 	rc = UserFilterCall(pFilter,"filter",4,apArg,&sRet);
+	if( pFilter->pDev && pFilter->pDev->nNoClose ){
+		pFilter->pDev->nNoClose--;
+	}
 	pVm->pFilterCall = pSavedCall;
 	iStatus = rc == 0 ? (int)ph7_value_to_int(&sRet) : PHL_PSFS_ERR_FATAL;
 	PH7_MemObjRelease(&sRet);

@@ -5079,6 +5079,7 @@ PH7_PRIVATE void InitIOPrivate(ph7_vm *pVm,const ph7_io_stream *pStream,io_priva
 	pOut->bEof = 0;
 	pOut->iLastReadErr = 0;
 	pOut->bDir = 0;
+	pOut->nNoClose = 0;
 	pOut->bPersist = 0;
 	pOut->pShutVm = 0;
 	pOut->bUnlinkOnClose = 0;
@@ -12687,6 +12688,14 @@ PH7_PRIVATE int PH7_builtin_fclose(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	pStream = pDev->pStream;
 	if( pStream == 0 ){
 		/* Nothing to close. php's fclose() has no diagnostic for it. */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( pDev->nNoClose ){
+		/* A user filter closing the stream it is filtering: php refuses, and the
+		 * filter goes on with the stream intact (here it was freed under it). */
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+			"cannot close the provided stream, as it must not be manually closed");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
