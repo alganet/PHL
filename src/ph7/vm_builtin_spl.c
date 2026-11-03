@@ -7156,6 +7156,9 @@ static sxi32 SplRootDebugKey(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pK
 static sxi32 DllFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 {
 	ph7_value sKey,sVal,*pStore;
+	/* php's get_debug_info for these merges the object's own properties in first:
+	 * whatever a subclass declared, then the container's state */
+	PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	SplRootDebugKey(pVm,pThis,&sKey,"flags");
 	PH7_MemObjInitFromInt(pVm,&sVal,DllFlags(pThis));
 	ph7_array_add_elem(pOut,&sKey,&sVal);
@@ -7172,7 +7175,10 @@ static sxi32 DllFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 static sxi32 DllPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
 	if( !bDebug ){
-		return PH7_OK;   /* php's (array) cast and var_export show nothing */
+		/* php's (array) cast and var_export read the ordinary property table:
+		 * nothing of the container's own state, but every property a subclass
+		 * declared or the object holds */
+		return PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	}
 	return DllFillDebug(pVm,pThis,pOut);
 }
@@ -8094,6 +8100,9 @@ static int vm_builtin_SplPq_getExtractFlags(ph7_context *pCtx,int nArg,ph7_value
 static sxi32 HeapFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 {
 	ph7_value sKey,sVal,*pStore;
+	/* php's get_debug_info for these merges the object's own properties in first:
+	 * whatever a subclass declared, then the container's state */
+	PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	SplRootDebugKey(pVm,pThis,&sKey,"flags");
 	PH7_MemObjInitFromInt(pVm,&sVal,PH7_NativeAttrInt(pThis,HP_FL));
 	ph7_array_add_elem(pOut,&sKey,&sVal);
@@ -8115,7 +8124,10 @@ static sxi32 HeapFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut
 static sxi32 HeapPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
 	if( !bDebug ){
-		return PH7_OK;   /* php's (array) cast shows nothing */
+		/* php's (array) cast and var_export read the ordinary property table:
+		 * nothing of the container's own state, but every property a subclass
+		 * declared or the object holds */
+		return PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	}
 	return HeapFillDebug(pVm,pThis,pOut);
 }
@@ -8934,7 +8946,9 @@ static sxi32 FaPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int
 		ph7_array_add_elem(pOut,&sKey,pVal);
 		PH7_MemObjRelease(&sKey);
 	}
-	return PH7_OK;
+	/* ...and then the object's own properties, after the elements (php's
+	 * get_properties for SplFixedArray copies the elements into the table) */
+	return PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 }
 /*
  * The declaration. Method ORDER and the interface list are spl_fixedarray.stub's;
@@ -9673,6 +9687,9 @@ static sxi32 SosFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 	ph7_hashmap_node *pNode;
 	ph7_value sKey,sList;
 	sxu32 n;
+	/* php's get_debug_info for these merges the object's own properties in first:
+	 * whatever a subclass declared, then the container's state */
+	PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	PH7_MemObjInit(pVm,&sList);
 	if( PH7_MemObjToHashmap(&sList) != SXRET_OK ){
 		PH7_MemObjRelease(&sList);
@@ -9699,7 +9716,10 @@ static sxi32 SosFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 static sxi32 SosPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
 	if( !bDebug ){
-		return PH7_OK;   /* php's (array) cast and var_export show nothing */
+		/* php's (array) cast and var_export read the ordinary property table:
+		 * nothing of the container's own state, but every property a subclass
+		 * declared or the object holds */
+		return PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	}
 	return SosFillDebug(pVm,pThis,pOut);
 }
@@ -11508,6 +11528,9 @@ static sxi32 SfiFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 	int nName = 0,nTail = 0,nSub = 0;
 	const char *zName;
 	int bLive = bDir ? !SplDirAtEnd(pThis) : !SplDirIs(pVm,pThis);
+	/* php's get_debug_info for these merges the object's own properties in first:
+	 * whatever a subclass declared, then the container's state */
+	PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	if( bLive ){
 		zName = SfiName(pVm,pThis,&nName);
 	}else{
@@ -11573,7 +11596,10 @@ static sxi32 SfiFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 static sxi32 SfiPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
 	if( !bDebug ){
-		return PH7_OK;   /* php's (array) cast and var_export show nothing */
+		/* php's (array) cast and var_export read the ordinary property table:
+		 * nothing of the container's own state, but every property a subclass
+		 * declared or the object holds */
+		return PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
 	}
 	return SfiFillDebug(pVm,pThis,pOut);
 }
