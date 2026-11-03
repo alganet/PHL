@@ -894,6 +894,11 @@ static int StreamEofCommon(io_private *pDev,int bLive)
 		/* Buffered bytes are not an end. */
 		return 0;
 	}
+	if( SyBlobLength(&pDev->sFilt) > pDev->nFiltOfft ){
+		/* ...and neither are bytes a read filter produced that nobody has taken
+		 * yet: in php they sit in that same read buffer. */
+		return 0;
+	}
 	if( IoPrivateUwrapEof(pDev,&bEof) ){
 		/* A userland wrapper answers the question itself — php calls its
 		 * streamWrapper::stream_eof() rather than inferring anything. */
@@ -1034,14 +1039,27 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pReadFilters;
 	sxu32 nAvail;
-	ph7_int64 n;
+	ph7_int64 n, nTaken = 0;
 
+	nAvail = SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft;
+	if( pChain != 0 && !pDev->bFiltDone && nAvail > 0 && (ph7_int64)nAvail < nLen ){
+		/* php hands out what its buffer holds BEFORE it fills again, so the
+		 * pass that fill runs -- the closing one, when the device is spent --
+		 * meets an empty buffer, and the filter's feof($this->stream) says so. */
+		SyMemcpy(SyBlobDataAt(&pDev->sFilt,pDev->nFiltOfft),pBuf,nAvail);
+		pDev->iFiltPos += nAvail;
+		SyBlobReset(&pDev->sFilt);
+		pDev->nFiltOfft = 0;
+		nTaken = (ph7_int64)nAvail;
+		pBuf = (void *)((char *)pBuf + nAvail);
+		nLen -= nTaken;
+	}
 	while( pChain != 0 && !pDev->bFiltDone
 	    && (ph7_int64)(SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft) < nLen ){
 		char zRaw[8192];
 		ph7_int64 nAsk = (ph7_int64)sizeof(zRaw);
 		ph7_int64 nRaw;
-		int iStatus;
+		int iStatus, bEndNow;
 		if( pDev->nChunk > 0 && (ph7_int64)pDev->nChunk < nAsk ){
 			nAsk = (ph7_int64)pDev->nChunk;
 		}
@@ -1049,17 +1067,30 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 		if( nRaw < 0 ){
 			if( SyBlobLength(&pDev->sFilt) <= pDev->nFiltOfft ){
 				/* Nothing was ever produced: the IO error is the answer. */
-				return nRaw;
+				return nTaken > 0 ? nTaken : nRaw;
 			}
 			break;
 		}
+		/* A read that left the end flag up is php's last pass: the chunk goes
+		 * through as the CLOSING one, and the device is not asked again for the
+		 * nothing it would answer. A userland stream's flag is its stream_eof()
+		 * answer; php://temp raises its own as soon as a read drains it -- and
+		 * the filter sees it, through feof() on its own $this->stream. */
+		bEndNow = nRaw == 0 || IoPrivateUwrapAtLatchedEof(pDev);
+		if( nRaw == 0 ){
+			pDev->bEof = 1;   /* the empty read IS the end, before the chain runs */
+		}
+		if( nRaw > 0 && is_php_stream(pDev->pStream) && PH7_PhpStreamTempDrained(pDev->pHandle) ){
+			pDev->bEof = 1;
+			bEndNow = 1;
+		}
 		{
-			int iF = nRaw > 0 ? PHL_PSFS_FLAG_NORMAL : PHL_PSFS_FLAG_FLUSH_CLOSE;
+			int iF = bEndNow ? PHL_PSFS_FLAG_FLUSH_CLOSE : PHL_PSFS_FLAG_NORMAL;
 			/* The device's end closes EVERY filter on the stream, not just the
 			 * head: each one's tail has to travel through the rest. */
 			iStatus = PH7_FilterChainProcess(pChain,zRaw,(sxu32)nRaw,iF,iF,&pDev->sFilt,0);
 		}
-		if( nRaw == 0 ){
+		if( bEndNow ){
 			/* The device is spent, and the call above was the chain's CLOSING
 			 * one: running it again would make a buffering filter emit its tail
 			 * twice, so the chain is finished for good. */
@@ -1081,6 +1112,9 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 	if( nAvail < 1 ){
 		SyBlobReset(&pDev->sFilt);
 		pDev->nFiltOfft = 0;
+		if( nTaken > 0 ){
+			return nTaken;   /* a failure behind these bytes waits for the next read */
+		}
 		if( pDev->bFiltErr ){
 			pDev->bFiltErr = 0;   /* reported once; the read after it is an end */
 			return -1;
@@ -1098,7 +1132,7 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 		SyBlobReset(&pDev->sFilt);
 		pDev->nFiltOfft = 0;
 	}
-	return n;
+	return nTaken + n;
 }
 static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
