@@ -76,6 +76,15 @@ struct ph7_stream_data
 	 * A data:// payload is NOT one of these -- php builds it writable and only
 	 * its wrapper's missing writer refuses fwrite(). */
 	int bReadOnly;
+	int bAppend;     /* MEMORY type: php's TEMP_STREAM_APPEND -- an `a` in the mode
+	                  * string, so every write lands at the END whatever the
+	                  * position a seek left (php://temp "a+": "hello", seek 0,
+	                  * "world" is "helloworld") */
+	sxi64 nMaxMem;   /* MEMORY type, php://temp only: its maxmemory (2MB unless the
+	                  * name says `/maxmemory:N`). php moves the content to a temp
+	                  * FILE on the first write whose position plus length reaches
+	                  * it, and that file is not in append mode -- PHL stays in
+	                  * memory and only drops bAppend there, the part a script sees. */
 	int bTemp;       /* MEMORY type: opened as php://temp rather than php://memory.
 	                  * php's temp stream is a WRAPPER whose read copies the inner
 	                  * memory stream's eof flag, so it reports the end one read
@@ -318,6 +327,7 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 	SyString sStream;
 	int iOpenFlags = iMode;   /* iMode is overwritten with the sub-stream below */
 	int bTemp = 0;
+	sxi64 nMaxMem = 0;
 	if( SyStrnicmp(zName,"filter",sizeof("filter")-1) == 0
 	 && (zName[6] == '/' || zName[6] == 0) ){
 		int rc;
@@ -364,6 +374,22 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		 * php's 2MB disk spill is a memory-pressure detail, recorded) */
 		iMode = PH7_IO_STREAM_MEMORY;
 		bTemp = SyStrnicmp(sStream.zString,"temp",sizeof("temp")-1) == 0;
+		if( bTemp ){
+			/* php: PHP_STREAM_MAX_MEM, or strtol() of what follows `/maxmemory:`. */
+			nMaxMem = 2 * 1024 * 1024;
+			if( sStream.nByte >= 4 + 11
+			 && SyStrnicmp(&sStream.zString[4],"/maxmemory:",11) == 0 ){
+				const char *z = &sStream.zString[15], *zEnd = &sStream.zString[sStream.nByte];
+				int bNeg = 0;
+				nMaxMem = 0;
+				if( z < zEnd && (*z == '-' || *z == '+') ){ bNeg = *z == '-'; z++; }
+				while( z < zEnd && *z >= '0' && *z <= '9' && nMaxMem < ((sxi64)1 << 56) ){
+					nMaxMem = nMaxMem * 10 + (*z - '0');
+					z++;
+				}
+				if( bNeg ){ nMaxMem = -nMaxMem; }
+			}
+		}
 	}else{
 		/* An unknown php:// name is php's own diagnostic, raised BESIDE the
 		 * caller's "Failed to open stream" rather than instead of it — the same
@@ -380,6 +406,7 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		return -1;
 	}
 	pData->bTemp = bTemp;
+	pData->nMaxMem = nMaxMem;
 	pData->bReadOnly = iMode == PH7_IO_STREAM_INPUT;
 	if( iMode == PH7_IO_STREAM_MEMORY ){
 		/* The caller's own spelling, armed for the length of this open. Only an
@@ -387,9 +414,10 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		 * for those the flag bits are the only thing there is to ask. */
 		const char *zAsk = (pResource && pResource->pVm) ? pResource->pVm->zOpenMode : 0;
 		if( zAsk && zAsk[0] ){
-			int bWrite = 0;
-			PH7_PhpMemoryMode(zAsk,(int)SyStrlen(zAsk),&bWrite,0);
+			int bWrite = 0,bAppend = 0;
+			PH7_PhpMemoryMode(zAsk,(int)SyStrlen(zAsk),&bWrite,&bAppend);
 			pData->bReadOnly = !bWrite;
+			pData->bAppend = bAppend;
 		}else{
 			pData->bReadOnly =
 				(iOpenFlags & (PH7_IO_OPEN_RDWR|PH7_IO_OPEN_TRUNC|PH7_IO_OPEN_APPEND)) == 0;
@@ -484,6 +512,15 @@ static ph7_int64 PHPStreamData_Write(void *pHandle,const void *pBuf,ph7_int64 nW
 			return -1;
 		}
 		nLen = SyBlobLength(&pData->sMem);
+		if( pData->bTemp && pData->bAppend && (sxi64)pData->nCur + nWrite >= pData->nMaxMem ){
+			/* Where php's temp stream would move to a (non-append) file: the
+			 * POSITION plus this write reaching maxmemory (php seeks the new
+			 * file back to that position, so only the append mode is lost). */
+			pData->bAppend = 0;
+		}
+		if( pData->bAppend ){
+			pData->nCur = nLen;
+		}
 		if( pData->nCur > nLen ){
 			/* seek past end: php zero-fills the gap */
 			static const char zZero[64] = {0};
