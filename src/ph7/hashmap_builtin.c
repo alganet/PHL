@@ -3912,6 +3912,7 @@ PH7_PRIVATE int ph7_hashmap_fill(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	char zGiven[64];
 	ph7_value *pArray;
 	int i,nEntry;
+	sxi64 iStart;
 
 	/* PHP enforces argument count and type checks. */
 	if( nArg != 3 ){
@@ -4002,6 +4003,13 @@ PH7_PRIVATE int ph7_hashmap_fill(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 
+	/* php refuses up front a run that would pass PHP_INT_MAX (its "next element
+	 * is already occupied" Error) rather than wrapping. */
+	iStart = ph7_value_to_int64(apArg[0]);
+	if( iStart > SXI64_HIGH - nEntry64 + 1 ){
+		return PH7_VmThrowArrayNextIndexError(pCtx->pVm);
+	}
+
 	/* Create a new array */
 	pArray = ph7_context_new_array(pCtx);
 	if( pArray == 0 ){
@@ -4011,10 +4019,15 @@ PH7_PRIVATE int ph7_hashmap_fill(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* PHP 8 fills consecutive integer keys start_index, start_index+1, … even
 	 * when start_index is negative (PHP 7 restarted the remaining keys from 0,
 	 * so array_fill(-5,3) gave -5,0,1 instead of -5,-4,-3). Assign each key
-	 * explicitly rather than relying on automatic (append) indexing. */
-	int iStart = ph7_value_to_int(apArg[0]);
+	 * explicitly rather than relying on automatic (append) indexing. The start
+	 * is 64-bit: a 32-bit read turned PHP_INT_MAX into -1. */
 	for( i = 0 ; i < nEntry ; i++ ){
-		if( ph7_array_add_intkey_elem(pArray, iStart + i, apArg[2]) != SXRET_OK ){
+		ph7_value sKey;
+		sxi32 rc;
+		PH7_MemObjInitFromInt(pCtx->pVm,&sKey,iStart + i);
+		rc = PH7_HashmapInsert((ph7_hashmap *)pArray->x.pOther,&sKey,apArg[2]);
+		PH7_MemObjRelease(&sKey);
+		if( rc != SXRET_OK ){
 			/* Allocation failure: surface a fatal instead of a partial array */
 			return PH7_ContextMemoryError(pCtx);
 		}
