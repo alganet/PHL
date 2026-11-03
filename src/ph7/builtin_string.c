@@ -5809,24 +5809,6 @@ oom:
 	SyBlobRelease(&sWorker);
 	return PH7_ContextMemoryError(pCtx);
 }
-/*
- * Check if the given character is a member of the given mask.
- * Return TRUE on success. FALSE otherwise.
- * Refer to [strtok()].
- */
-static int CheckMask(int c,const char *zMask,int nMasklen,int *pOfft)
-{
-	int i;
-	for( i = 0 ; i < nMasklen ; ++i ){
-		if( c == zMask[i] ){
-			if( pOfft ){
-				*pOfft = i;
-			}
-			return TRUE;
-		}
-	}
-	return FALSE;
-}
 /* strtok's state, php's BG(strtok_string/strtok_last/strtok_len): a COPY of
  * the string being tokenized and where the next search starts. Lives in the
  * function's aux slot for the whole run. */
@@ -6707,16 +6689,29 @@ PH7_PRIVATE int PH7_builtin_strtr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			ph7_result_string(pCtx,zIn,nLen);
 			return PH7_OK;
 		}
-		/* Start the replace process */
-		for( i = 0 ; i < nLen ; ++i ){
-			c = zIn[i];
-			if( CheckMask(c,zFrom,flen,&iOfft) ){
-				if ( iOfft < tlen ){
-					c = zTo[iOfft];
-				}
+		/* php's php_strtr(): a byte table over the first min(flen,tlen) pairs,
+		 * filled in order -- so a byte `from` repeats maps to its LAST partner
+		 * (strtr("aab","aa","xy") is "yyb"), where a search for the first
+		 * occurrence gave the first. */
+		{
+			unsigned char aXlat[256];
+			int nPairs = flen < tlen ? flen : tlen;
+			char *zOut;
+			for( c = 0 ; c < 256 ; ++c ){
+				aXlat[c] = (unsigned char)c;
 			}
-			ph7_result_string(pCtx,(const char *)&c,(int)sizeof(char));
-
+			for( iOfft = 0 ; iOfft < nPairs ; ++iOfft ){
+				aXlat[(unsigned char)zFrom[iOfft]] = (unsigned char)zTo[iOfft];
+			}
+			zOut = (char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)(nLen > 0 ? nLen : 1));
+			if( zOut == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			for( i = 0 ; i < nLen ; ++i ){
+				zOut[i] = (char)aXlat[(unsigned char)zIn[i]];
+			}
+			ph7_result_string(pCtx,zOut,nLen);
+			SyMemBackendFree(&pCtx->pVm->sAllocator,zOut);
 		}
 	}
 	return PH7_OK;
