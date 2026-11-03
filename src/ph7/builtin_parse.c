@@ -910,6 +910,48 @@ static const char *FvHtml401Lookup(sxu32 cp){
 	}
 	return 0;
 }
+#include "html5_entities.h"
+/* php's HTML5 entity for cp -- or, when cpNext is not 0 and the table has a row
+ * for the PAIR, that one, with *pbPair set: htmlentities(ENT_HTML5) prefers the
+ * pair (`<` then U+20D2 is &nvlt;, "fj" is &fjlig;). 0 when neither exists. */
+static const char *Html5EncLookup(sxu32 cp,sxu32 cpNext,int *pbPair){
+	int lo = 0, hi = (int)SX_ARRAYSIZE(aHtml5Enc) - 1;
+	const char *zSingle = 0;
+	*pbPair = 0;
+	while( lo <= hi ){
+		int mid = (lo + hi) / 2;
+		if( aHtml5Enc[mid].cp1 < cp ){ lo = mid + 1; } else { hi = mid - 1; }
+	}
+	for( ; lo < (int)SX_ARRAYSIZE(aHtml5Enc) && aHtml5Enc[lo].cp1 == cp ; lo++ ){
+		if( aHtml5Enc[lo].cp2 == 0 ){
+			zSingle = aHtml5Enc[lo].zEnt;
+		}else if( cpNext != 0 && aHtml5Enc[lo].cp2 == cpNext ){
+			*pbPair = 1;
+			return aHtml5Enc[lo].zEnt;
+		}
+	}
+	return zSingle;
+}
+/* php's HTML5 name (the bytes between `&` and `;`) -> its one or two code points. */
+static int Html5DecLookup(const unsigned char *zName,sxu32 nName,sxu32 *pCp1,sxu32 *pCp2){
+	int lo = 0, hi = (int)SX_ARRAYSIZE(aHtml5Dec) - 1;
+	while( lo <= hi ){
+		int mid = (lo + hi) / 2;
+		const char *zRow = aHtml5Dec[mid].zName;
+		sxu32 nRow = SyStrlen(zRow);
+		int c = SyMemcmp(zRow,zName,nRow < nName ? nRow : nName);
+		if( c == 0 ){
+			c = nRow < nName ? -1 : (nRow > nName ? 1 : 0);
+		}
+		if( c == 0 ){
+			*pCp1 = aHtml5Dec[mid].cp1;
+			*pCp2 = aHtml5Dec[mid].cp2;
+			return 1;
+		}
+		if( c < 0 ){ lo = mid + 1; } else { hi = mid - 1; }
+	}
+	return 0;
+}
 /* Decode one strict-UTF-8 sequence at p (< zEnd). On success returns its byte
  * length (1..4) and sets *pCp to the codepoint; on any malformed, overlong,
  * surrogate, truncated or out-of-range (>U+10FFFF) sequence returns 0. Matches
@@ -1054,9 +1096,9 @@ static int HtmlUtf8FailAdvance(const unsigned char *p,const unsigned char *zEnd)
 static const struct { const char *zEnt; int n; sxu32 cp; } aHtmlSpecEnt[] = {
 	{"&amp;",5,38},{"&lt;",4,60},{"&gt;",4,62},{"&quot;",6,34},{"&apos;",6,39}
 };
-/* Does this doctype consult the named-entity table (aHtml401Ent)? XML 1.0 has
- * no named entities beyond the specials; XHTML/HTML5 are approximated by the
- * HTML 4.01 table (documented divergence). */
+/* Does this doctype consult a named-entity table? XML 1.0 has no named entities
+ * beyond the specials; XHTML's names are HTML 4.01's (aHtml401Ent), and HTML5
+ * has its own table (aHtml5Enc/aHtml5Dec), taken before this is asked. */
 static int HtmlDocHasNamedTable(int iDoc){
 	return iDoc != PH7_ENT_DOC_XML1;
 }
@@ -1083,10 +1125,11 @@ static const char *HtmlAposEntity(int iDoc,int bEntities){
  * double_encode test; decode callers pass 0 for the HtmlCpAllowed gate.
  * On success sets *pCp / *pnConsumed and returns 1. */
 static int HtmlParseEntity(const unsigned char *z,const unsigned char *zEnd,
-                           int iFlags,int bFull,int bEncodeCheck,sxu32 *pCp,int *pnConsumed){
+                           int iFlags,int bFull,int bEncodeCheck,sxu32 *pCp,sxu32 *pCp2,int *pnConsumed){
 	int nAvail = (int)(zEnd - z);
 	int iDoc = iFlags & PH7_ENT_DOC_MASK;
 	sxu32 n;
+	*pCp2 = 0;   /* only an HTML5 name stands for two code points */
 	if( nAvail < 4 ){ return 0; } /* shortest entities: &lt; &#9; */
 	if( z[1] == '#' ){
 		/* Numeric reference */
@@ -1127,6 +1170,18 @@ static int HtmlParseEntity(const unsigned char *z,const unsigned char *zEnd,
 			return 1;
 		}
 	}
+	if( bFull && iDoc == PH7_ENT_DOC_HTML5 ){
+		/* HTML5's own table: 2125 names, some for two code points. */
+		int i;
+		for( i = 1 ; i < nAvail && i <= 33 && z[i] != ';' ; i++ ){
+			unsigned char c = z[i];
+			if( !((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9')) ){ return 0; }
+		}
+		if( i >= nAvail || z[i] != ';' ){ return 0; }
+		if( !Html5DecLookup(&z[1],(sxu32)(i - 1),pCp,pCp2) ){ return 0; }
+		*pnConsumed = i + 1;
+		return 1;
+	}
 	if( bFull && HtmlDocHasNamedTable(iDoc) ){
 		/* Linear scan of the 248-row table: runs only at '&'-then-letter
 		 * positions and guarantees the decode set can never drift from the
@@ -1145,6 +1200,26 @@ static int HtmlParseEntity(const unsigned char *z,const unsigned char *zEnd,
 	}
 	return 0;
 }
+/* The character after the one at p, for htmlentities(ENT_HTML5)'s two-character
+ * entities: its code point and byte length, or 0 when there is none (or it is
+ * malformed, which no pair can start with). */
+static sxu32 HtmlPeekCp(const unsigned char *p,const unsigned char *zEnd,int iCs,int *pnLen){
+	sxu32 cp = 0;
+	*pnLen = 0;
+	if( p >= zEnd ){ return 0; }
+	if( *p < 0x80 || iCs == PH7_HTML_CS_LATIN1 ){ *pnLen = 1; return *p; }
+	*pnLen = FvUtf8Next(p,zEnd,&cp);
+	return *pnLen ? cp : 0;
+}
+/* htmlentities(ENT_HTML5)'s entity for the character at p (cp, nLen bytes): the
+ * pair's when the next character completes one (*pnLen then covers both). */
+static const char *HtmlEnt5At(const unsigned char *p,const unsigned char *zEnd,int iCs,sxu32 cp,int *pnLen){
+	int nNext, bPair;
+	sxu32 cpNext = HtmlPeekCp(&p[*pnLen],zEnd,iCs,&nNext);
+	const char *zEnt = Html5EncLookup(cp,cpNext,&bPair);
+	if( bPair ){ *pnLen += nNext; }
+	return zEnt;
+}
 /* Shared encoder for htmlspecialchars (bAll=0) and htmlentities (bAll=1).
  * Invalid UTF-8 policy: ENT_IGNORE drops the byte (and wins over SUBSTITUTE),
  * ENT_SUBSTITUTE emits one U+FFFD per invalid byte, neither -> the whole
@@ -1160,6 +1235,9 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 	 * CHARACTER where the charset can hold one, and as the numeric REFERENCE for
 	 * it where it cannot, which is every single-byte charset. */
 	const char *zRepl = (iCs == PH7_HTML_CS_LATIN1) ? "&#xFFFD;" : "\xEF\xBF\xBD";
+	/* htmlentities(ENT_HTML5) writes HTML5's names -- ASCII punctuation, tab and
+	 * newline included -- and prefers a two-character entity where one exists. */
+	int bH5 = bAll && iDoc == PH7_ENT_DOC_HTML5;
 	sxu32 cp;
 	if( iCs == PH7_HTML_CS_UTF8 && (iFlags & (PH7_ENT_IGNORE|PH7_ENT_SUBSTITUTE)) == 0 ){
 		/* Pass 1: any malformed sequence rejects the entire input. ASCII
@@ -1182,13 +1260,13 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 		if( *p < 0x80 ){
 			len = 1;
 			switch( *p ){
-			case '<': zEnt = "&lt;"; break;
-			case '>': zEnt = "&gt;"; break;
+			case '<': zEnt = bH5 ? HtmlEnt5At(p,zEnd,iCs,*p,&len) : "&lt;"; break;
+			case '>': zEnt = bH5 ? HtmlEnt5At(p,zEnd,iCs,*p,&len) : "&gt;"; break;
 			case '&':
 				zEnt = "&amp;";
 				if( !bDoubleEncode ){
-					sxu32 eCp; int nEat;
-					if( HtmlParseEntity(p,zEnd,iFlags,1,1,&eCp,&nEat) ){
+					sxu32 eCp,eCp2; int nEat;
+					if( HtmlParseEntity(p,zEnd,iFlags,1,1,&eCp,&eCp2,&nEat) ){
 						/* A valid existing entity: keep it verbatim. */
 						zEnt = 0;
 						len = nEat;
@@ -1204,7 +1282,10 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 				}
 				break;
 			default:
-				if( (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode((sxu32)*p,iFlags) ){
+				if( bH5 ){
+					zEnt = HtmlEnt5At(p,zEnd,iCs,*p,&len);
+				}
+				if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode((sxu32)*p,iFlags) ){
 					zEnt = zRepl;
 				}
 				break;
@@ -1213,7 +1294,9 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 			/* Every byte is a character and its value IS the code point. */
 			len = 1;
 			cp = *p;
-			if( bAll && HtmlDocHasNamedTable(iDoc) ){
+			if( bH5 ){
+				zEnt = HtmlEnt5At(p,zEnd,iCs,cp,&len);
+			}else if( bAll && HtmlDocHasNamedTable(iDoc) ){
 				zEnt = FvHtml401Lookup(cp);
 			}
 			if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode(cp,iFlags) ){
@@ -1231,7 +1314,9 @@ PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,
 				runStart = p;
 				continue;
 			}
-			if( bAll && HtmlDocHasNamedTable(iDoc) ){
+			if( bH5 ){
+				zEnt = HtmlEnt5At(p,zEnd,iCs,cp,&len);
+			}else if( bAll && HtmlDocHasNamedTable(iDoc) ){
 				zEnt = FvHtml401Lookup(cp);
 			}
 			if( zEnt == 0 && (iFlags & PH7_ENT_DISALLOWED) && !HtmlCpAllowedEncode(cp,iFlags) ){
@@ -1259,19 +1344,20 @@ PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,
 	const unsigned char *runStart = p;
 	ph7_result_string(pCtx,"",0);
 	while( p < zEnd ){
-		sxu32 cp;
+		sxu32 cp,cp2;
 		int nEat;
 		if( *p != '&' ){ p++; continue; }
-		if( !HtmlParseEntity(p,zEnd,iFlags,bFull,0,&cp,&nEat) ){ p++; continue; }
+		if( !HtmlParseEntity(p,zEnd,iFlags,bFull,0,&cp,&cp2,&nEat) ){ p++; continue; }
 		if( (cp == 34 && (iFlags & PH7_ENT_QUOTE_DOUBLE) == 0)
 		 || (cp == 39 && (iFlags & PH7_ENT_QUOTE_SINGLE) == 0) ){
 			/* Suppressed quote: leave the entity source verbatim. */
 			p += nEat;
 			continue;
 		}
-		if( iCs == PH7_HTML_CS_LATIN1 && cp > 0xFF ){
+		if( iCs == PH7_HTML_CS_LATIN1 && (cp > 0xFF || cp2 != 0) ){
 			/* The charset cannot hold it, so php leaves the entity SOURCE alone —
-			 * `&hearts;` stays `&hearts;` in a Latin-1 document. */
+			 * `&hearts;` stays `&hearts;` in a Latin-1 document, and so does any
+			 * two-character HTML5 name (`&fjlig;`), whatever its characters. */
 			p += nEat;
 			continue;
 		}
@@ -1283,6 +1369,10 @@ PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,
 			char zBuf[4];
 			int n = HtmlCpUtf8(cp,zBuf);
 			ph7_result_string(pCtx,zBuf,n);
+			if( cp2 != 0 ){
+				n = HtmlCpUtf8(cp2,zBuf);
+				ph7_result_string(pCtx,zBuf,n);
+			}
 		}
 		p += nEat;
 		runStart = p;
@@ -1336,6 +1426,41 @@ PH7_PRIVATE void HtmlTranslationTable(ph7_context *pCtx,int iTable,int iFlags,in
 	pArray = ph7_context_new_array(pCtx);
 	if( pValue == 0 || pArray == 0 ){
 		ph7_result_null(pCtx);
+		return;
+	}
+	if( iTable != 0 && iDoc == PH7_ENT_DOC_HTML5 ){
+		/* HTML5's whole table, in code-point order (a character's own row ahead
+		 * of the pairs it starts), the quotes as the flags allow them and, for
+		 * Latin-1, only the rows whose FIRST character the charset can spell --
+		 * php writes a pair's second one as its low byte, so `<` and U+20D2
+		 * (&nvlt;) is listed under "<\xD2" (its encoder never matches that). */
+		char zKey[12];
+		for( n = 0 ; n < SX_ARRAYSIZE(aHtml5Enc) ; n++ ){
+			sxu32 cp1 = aHtml5Enc[n].cp1, cp2 = aHtml5Enc[n].cp2;
+			int nK;
+			if( (cp1 == '"' && cp2 == 0 && (iFlags & PH7_ENT_QUOTE_DOUBLE) == 0)
+			 || (cp1 == '\'' && cp2 == 0 && (iFlags & PH7_ENT_QUOTE_SINGLE) == 0) ){
+				continue;
+			}
+			if( iCs == PH7_HTML_CS_LATIN1 ){
+				if( cp1 > 0xFF ){
+					continue;
+				}
+				zKey[0] = (char)cp1;
+				nK = 1;
+				if( cp2 != 0 ){
+					zKey[nK++] = (char)(cp2 & 0xFF);
+				}
+			}else{
+				nK = HtmlCpUtf8(cp1,zKey);
+				if( cp2 != 0 ){
+					nK += HtmlCpUtf8(cp2,&zKey[nK]);
+				}
+			}
+			zKey[nK] = 0;
+			HtmlTableAdd(pArray,pValue,zKey,aHtml5Enc[n].zEnt);
+		}
+		ph7_result_value(pCtx,pArray);
 		return;
 	}
 	if( iFlags & PH7_ENT_QUOTE_DOUBLE ){
