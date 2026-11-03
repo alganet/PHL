@@ -12068,9 +12068,12 @@ PH7_PRIVATE int PH7_builtin_stream_copy_to_stream(ph7_context *pCtx,int nArg,ph7
 			break;
 		}
 		nRead = PH7_StreamRead(pFrom,zBuf,nAsk);
-		if( nRead < 0 && pFrom->iLastReadErr != 0 ){
-			/* a read that FAILED is php's FAILURE, whatever was copied first */
-			StreamReportReadFailure(pCtx,pFrom);
+		if( nRead < 0 ){
+			/* a read that FAILED -- the device, a read filter's refusal, a userland
+			 * stream_read() -- is php's FAILURE, whatever was copied first */
+			if( pFrom->iLastReadErr != 0 ){
+				StreamReportReadFailure(pCtx,pFrom);
+			}
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
