@@ -247,6 +247,7 @@ static int PHPStreamFilterOpen(const char *zSpec,int nSpec,int iMode,ph7_vm *pVm
 	SyBlobNullAppend(&sRes);
 	{
 		const char *zPath = (const char *)SyBlobData(&sRes);
+		int bForInclude = pVm->bUwrapInclude;   /* (the inner open resets it) */
 		pInnerStream = PH7_VmGetStreamDevice(pVm,&zPath,nRes);
 		InitIOPrivate(pVm,pInnerStream,pInner);
 		/* php opens the resource with the outer open's own options, so an
@@ -264,6 +265,15 @@ static int PHPStreamFilterOpen(const char *zSpec,int nSpec,int iMode,ph7_vm *pVm
 			return -1;
 		}
 		SetIOPrivateOpenedAs(pInner,zRes,nRes,"r",1);
+		if( bForInclude && !pVm->bUwrapOpened ){
+			/* php's opened_path is the INNER stream's: an include registers the
+			 * resource it read -- __FILE__, get_included_files(), the
+			 * include_once identity -- rather than the php://filter url (a
+			 * userland resource's own opened_path, set above, stands) */
+			SyBlobReset(&pVm->sUwrapOpened);
+			SyBlobAppend(&pVm->sUwrapOpened,zRes,(sxu32)nRes);
+			pVm->bUwrapOpened = 1;
+		}
 		/* php's filter wrapper hands back the stream it opened, so the handle
 		 * a userland filter sees as `$this->stream` is the script's resource
 		 * under the same number: the inner open's, which the outer open passes
