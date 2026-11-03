@@ -3753,6 +3753,13 @@ PH7_PRIVATE sxi32 VmEnforceScalarType(ph7_value *pVal, sxu32 nType, int bStrict)
 	if( pVal->iFlags & MEMOBJ_NULL ){
 		return SXERR_INVALID;
 	}
+	/* Nor does php ever coerce a RESOURCE: zend_verify_weak_scalar_type_hint
+	 * converts only null, bool, int, float and string (and a stringable object
+	 * to string). The casts below would hand an int parameter the resource's
+	 * number, a string one "Resource id #N" and a bool one true. */
+	if( pVal->iFlags & MEMOBJ_RES ){
+		return SXERR_INVALID;
+	}
 	/* An object satisfies a scalar type in exactly ONE php weak-mode case: an
 	 * object with __toString() coerces to a `string` parameter (its __toString
 	 * is invoked by the string cast below). Every other scalar target —
@@ -4393,6 +4400,10 @@ TypeOnly:
 			return VmThrowPropertyTypeError(pVm,pVmAttr,
 				VmFormatValueClassName(pValue,zBuf,sizeof(zBuf)),bViaRef);
 		}
+	}
+	/* A resource never coerces into a scalar slot (VmEnforceScalarType). */
+	if( pValue->iFlags & MEMOBJ_RES ){
+		return VmThrowPropertyTypeError(pVm,pVmAttr,"resource",bViaRef);
 	}
 	/* An `int` slot takes the same lossy refusal a typed PARAMETER and a return
 	 * take (VmCoerceScalarWeak's own rule, the scope policy) -- and it had none of it, so this
