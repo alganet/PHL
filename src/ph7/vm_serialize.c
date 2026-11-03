@@ -1884,6 +1884,24 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 			 * written share one slot again. */
 			sxu32 nTarget;
 			if( !VmUnParseBackRef(ud,pVmAttr->nIdx,&nTarget) ){ goto fail; }
+			if( !bIncomplete && pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED) ){
+				/* php binds a typed property to the reference only if its value
+				 * fits, checked STRICTLY (zend_verify_prop_assignable_by_ref with
+				 * strict=1): a reference another typed property already holds must
+				 * suit both types, anything else is the plain assignment refusal */
+				ph7_value *pSrcVal = (ph7_value *)PH7_MemObjAt(&ud->pVm->aMemObj,nTarget);
+				sxu8 bStrictIn = ud->pVm->bCurStrict;
+				sxi32 rcBind = SXRET_OK;
+				ud->pVm->bCurStrict = 1;
+				if( pSrcVal ){
+					rcBind = VmEnforcePropertyTypeOnRefBind(ud->pVm,pVmAttr,nTarget,pSrcVal);
+				}
+				ud->pVm->bCurStrict = bStrictIn;
+				if( rcBind != SXRET_OK ){
+					ud->exc = 1;
+					goto fail;
+				}
+			}
 			PH7_VmBindAttrRef(ud->pVm,pVmAttr,nTarget);
 			continue;
 		}
