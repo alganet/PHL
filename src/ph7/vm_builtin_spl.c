@@ -1478,6 +1478,11 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 	pVm->pNativeCall = &sRec;
 	rc = xFunc(pCtx,pExtra ? 2 : 1,apCall);
 	pVm->pNativeCall = sRec.pPrev;
+	if( pVm->pHeldExc && pVm->pHeldCall == &sRec ){
+		/* an exception the array function left pending is the method's: its own
+		 * call door throws it when the method returns */
+		pVm->pHeldCall = sRec.pPrev;
+	}
 	return rc;
 }
 static int SplFlagSort(ph7_context *pCtx,const char *zName,ProchHostFunction xFunc,

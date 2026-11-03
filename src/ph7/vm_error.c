@@ -500,6 +500,12 @@ static sxi32 VmInvokeErrorHandler(ph7_vm *pVm, sxi32 iErr, const char *zMessage,
 	if( !ph7_value_is_null(&pVm->sErrCB)
 	 && (pVm->iErrCBLevels & (sxi64)PH7_VmErrPhpBit(iErr)) != 0 ){
 		ph7_value apArg[4];
+		if( pVm->pHeldExc ){
+			/* php calls no userland function while an exception is pending: the
+			 * handler call is skipped, and with it the diagnostic -- neither
+			 * printed nor recorded. */
+			return 0;
+		}
 		ph7_value *apArgPtr[4];
 		ph7_value sResult;
 		ph7_value sRunning;
@@ -8771,6 +8777,34 @@ PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,cons
  * Throw an instance a C door already holds (one reference, consumed): the exception
  * a throw fence parked while the door's operation went on, raised once it is over.
  */
+/*
+ * php's pending exception: a C function whose callee threw (an object whose
+ * property default failed, say) is NOT unwound -- it carries on, raises its own
+ * diagnostics, and the exception surfaces when it returns. PH7_VmHoldingCall
+ * answers the internal call that may hold one: the running one, when it is the
+ * code executing right now (its own frame and include depth), else 0 -- and the
+ * caller then throws the ordinary way. The C body runs the throwing step under a
+ * throw fence and hands what the fence caught to PH7_VmHoldException, which keeps
+ * the first (one reference, consumed).
+ */
+PH7_PRIVATE VmNativeCall * PH7_VmHoldingCall(ph7_vm *pVm)
+{
+	VmNativeCall *pNat = pVm->pNativeCall;
+	if( pNat == 0 || pNat->pFrame != (void *)pVm->pFrame
+	 || pNat->nIncDepth != SySetUsed(&pVm->aIncFrame) ){
+		return 0;
+	}
+	return pNat;
+}
+PH7_PRIVATE void PH7_VmHoldException(ph7_vm *pVm,VmNativeCall *pNat,ph7_class_instance *pExc)
+{
+	if( pVm->pHeldExc ){
+		PH7_ClassInstanceUnref(pExc);
+		return;
+	}
+	pVm->pHeldExc = pExc;
+	pVm->pHeldCall = pNat;
+}
 PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc)
 {
 	ph7_vm *pVm = pCtx->pVm;

@@ -11025,6 +11025,20 @@ NativeCall:
 					PH7_CmpRefusalRaiseCtx(&sCtx);
 				}
 			}
+			if( pVm->pHeldExc && pVm->pHeldCall == &sNativeCall ){
+				/* The exception the body left pending (PH7_VmHoldException) is
+				 * php's EG(exception) at the builtin's return -- unless the body
+				 * raised one of its own after it, which wins here. */
+				ph7_class_instance *pHeld = pVm->pHeldExc;
+				pVm->pHeldExc = 0;
+				pVm->pHeldCall = 0;
+				if( rc == PH7_ABORT || rc == PH7_EXCEPTION || rc == PH7_SUSPEND
+				 || sCtx.nThrowRc != 0 ){
+					PH7_ClassInstanceUnref(pHeld);
+				}else{
+					rc = PH7_VmThrowInstance(&sCtx,pHeld);   /* consumes the reference */
+				}
+			}
 			/* A host function that RAISED a catchable throw (PH7_VmThrowException)
 			 * and still returned PH7_OK reports it here — the throw's catch has
 			 * already run in place, so treating the call as a normal return would

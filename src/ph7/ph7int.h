@@ -5096,6 +5096,12 @@ struct ph7_vm
 	                             * first use (PH7_VmMagicCallFunc) and NOT registered in
 	                             * hHostFunction: OP_CALL points straight at it, so the dispatch has
 	                             * no PHP-visible name to reach it by. */
+	ph7_class_instance *pHeldExc; /* an exception php leaves PENDING while an internal
+	                             * function's C body carries on (PH7_VmHoldException):
+	                             * thrown when that call returns, and until then no user
+	                             * error handler runs. One reference. */
+	const VmNativeCall *pHeldCall; /* ...the call whose door throws it: an IDENTITY, never
+	                             * dereferenced (a record may sit on a stack long gone) */
 	sxi32 nBoundaryRc;          /* C-boundary parked throw status (0 / PH7_EXCEPTION / PH7_ABORT).
 	                             * Set by VmBoundaryPark when a PHP callee invoked from a C site
 	                             * (magic method, cast hook, __destruct, user callback) raised and
@@ -6959,6 +6965,8 @@ PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,cons
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionCode(ph7_context *pCtx,const char *zClass,sxi32 iCode,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance *pPrev,const char *zClass,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc);
+PH7_PRIVATE VmNativeCall * PH7_VmHoldingCall(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmHoldException(ph7_vm *pVm,VmNativeCall *pNat,ph7_class_instance *pExc);
 PH7_PRIVATE sxi32 VmHostFuncThrowRc(ph7_context *pCtx,sxi32 rc);
 PH7_PRIVATE sxi32 PH7_VmThrowArrayNextIndexError(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_VmThrowGlobalsAppendError(ph7_vm *pVm);

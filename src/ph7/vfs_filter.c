@@ -1896,7 +1896,39 @@ static phl_stream_filter * UserFilterCreate(ph7_vm *pVm,phl_ufilter_reg *pReg,
 		PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,zMsg);
 		return 0;
 	}
-	pObj = PH7_NewClassInstance(pVm,pClass);
+	{
+		/* php's object_init_ex() FAILS when a property default throws (an
+		 * undefined constant): there is no filter, the caller says so, and the
+		 * exception is pending until the builtin returns. */
+		VmNativeCall *pNat = PH7_VmHoldingCall(pVm);
+		if( pNat ){
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc,*pExc;
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			pObj = PH7_NewClassInstance(pVm,pClass);
+			pVm->nThrowFence = nFenceIn;
+			pExc = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			if( pExc ){
+				pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+				PH7_VmHoldException(pVm,pNat,pExc);
+				if( pObj ){
+					PH7_ClassInstanceUnref(pObj);
+					pObj = 0;
+				}
+			}
+		}else{
+			sxi32 nBrc = pVm->nBoundaryRc;
+			const void *pResume = (const void *)pVm->pResumeFrame;
+			pObj = PH7_NewClassInstance(pVm,pClass);
+			if( pObj && PH7_VmClassLookupRaised(pVm,nBrc,pResume) ){
+				PH7_ClassInstanceUnref(pObj);
+				pObj = 0;
+			}
+		}
+	}
 	if( pObj == 0 ){
 		return 0;
 	}
