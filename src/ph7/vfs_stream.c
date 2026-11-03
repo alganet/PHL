@@ -354,6 +354,14 @@ static io_private * StreamDirArg(ph7_context *pCtx,int nArg,ph7_value **apArg,in
 			ph7_function_name(pCtx));
 		return 0;
 	}
+	if( !pDev->bDir ){
+		/* A file (or any other) stream: php refuses it before touching it. Here
+		 * the directory reader ran on the file's own handle and crashed. */
+		*pRc = PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #1 ($dir_handle) must be a valid Directory resource",
+			ph7_function_name(pCtx));
+		return 0;
+	}
 	return pDev;
 }
 /*
