@@ -2066,7 +2066,25 @@ PH7_PRIVATE sxi32 VmCallClassMethodWithMap(
 	VmCallArgMap *pMap
 	)
 {
-	return VmCallClassMethodLsb(&(*pVm),0,pThis,pMethod,pResult,nArg,apArg,pMap);
+	VmNativeCall *pNat;
+	sxi32 rc;
+	if( pVm->bCallbackWeak || pVm->bAttrCtorCall
+	 || (pNat = PH7_VmHoldingCall(pVm)) == 0 || pNat->bElided ){
+		/* (an ELIDED internal call -- php's folded call_user_func(), or a C iterator
+		 * driven by foreach -- has no frame of its own: the method is called from
+		 * the user's line) */
+		return VmCallClassMethodLsb(&(*pVm),0,pThis,pMethod,pResult,nArg,apArg,pMap);
+	}
+	/* An INTERNAL function running right now (a FilterIterator's rewind() asking
+	 * accept(), a RecursiveIteratorIterator's next() asking beginChildren()) is
+	 * what calls this method: php's frame above it is that internal one, so the
+	 * trace shows `[internal function]` and the builtin's own frame, and the
+	 * arguments bind as an internal callback's do -- the same latch the callback
+	 * dispatcher sets */
+	pVm->bCallbackWeak = 1;
+	rc = VmCallClassMethodLsb(&(*pVm),0,pThis,pMethod,pResult,nArg,apArg,pMap);
+	pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
+	return rc;
 }
 /*
  * The same dispatch, told which class the call was made THROUGH — php's "called scope",
@@ -2307,6 +2325,46 @@ PH7_PRIVATE sxi32 PH7_VmCallClassMethodMap(ph7_vm *pVm,ph7_class_instance *pThis
  * (`iterator_to_array()`), never `Generator->next()`. The record is linked elided
  * (bElideNativeCall). A userland Iterator's method is a real call in php too.
  */
+/*
+ * Does php iterate this class with its OWN C iterator? The SPL containers and
+ * recursive iterators, the directory iterators and Generator have a get_iterator
+ * handler, so a foreach over them shows no `rewind()`/`next()` frame of theirs --
+ * a hook they call (a RecursiveIteratorIterator's beginChildren()) is called from
+ * the loop's line. A subclass that overrides any of the five Iterator methods
+ * gets php's user iterator instead, and the methods are frames again. The
+ * dual-iterator family (FilterIterator, LimitIterator ...) is iterated through
+ * its methods. Worked out once per class.
+ */
+static int VmClassHasNativeIterator(ph7_vm *pVm,ph7_class *pClass)
+{
+	static const char *azNative[] = { "Generator", "ArrayIterator", "RecursiveIteratorIterator",
+		"SplDoublyLinkedList", "SplHeap", "SplPriorityQueue", "DirectoryIterator" };
+	static const char *azMeth[] = { "rewind", "valid", "current", "key", "next" };
+	ph7_class *pUp;
+	sxu32 i;
+	int bYes = 0;
+	if( pClass->iNativeIter ){
+		return pClass->iNativeIter == 1;
+	}
+	for( pUp = pClass ; pUp && !bYes ; pUp = pUp->pBase ){
+		for( i = 0 ; i < SX_ARRAYSIZE(azNative) ; ++i ){
+			if( SyStringLength(&pUp->sName) == SyStrlen(azNative[i])
+			 && SyStrnicmp(SyStringData(&pUp->sName),azNative[i],SyStrlen(azNative[i])) == 0 ){
+				bYes = 1;
+				break;
+			}
+		}
+	}
+	for( i = 0 ; bYes && i < SX_ARRAYSIZE(azMeth) ; ++i ){
+		ph7_class_method *pM = PH7_ClassExtractMethod(pClass,azMeth[i],SyStrlen(azMeth[i]));
+		if( pM && (pM->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			bYes = 0;
+		}
+	}
+	SXUNUSED(pVm);
+	pClass->iNativeIter = bYes ? 1 : 2;
+	return bYes;
+}
 PH7_PRIVATE sxi32 PH7_VmCallIteratorMethod(
 	ph7_vm *pVm,
 	ph7_class_instance *pThis,
@@ -2317,7 +2375,8 @@ PH7_PRIVATE sxi32 PH7_VmCallIteratorMethod(
 	sxi32 rc;
 	int bSave = pVm->bElideNativeCall;
 	ph7_class_instance *pProtoSave = pVm->pIterProtoThis;
-	pVm->bElideNativeCall = pVm->pGeneratorClass != 0 && pThis->pClass == pVm->pGeneratorClass;
+	pVm->bElideNativeCall = (pMethod->sFunc.iFlags & VM_FUNC_NATIVE)
+		&& VmClassHasNativeIterator(pVm,pThis->pClass);
 	pVm->pIterProtoThis = (pMethod->sFunc.iFlags & VM_FUNC_NATIVE) ? pThis : 0;
 	rc = VmCallClassMethodWithMap(&(*pVm),pThis,pMethod,pResult,0,0,0);
 	pVm->bElideNativeCall = bSave; /* the native dispatch consumes it; restore if it never ran */

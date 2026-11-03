@@ -781,12 +781,16 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 			sMap.bStrict = 0;
 			sMap.nTotal = SySetUsed(&aArg);
 			sMap.aNames = aNames;
+			pVm->bAttrCtorCall = 1;
 			rc = PH7_VmCallClassMethodMap(pVm, pThis, pCons, 0, (int)SySetUsed(&aArg),
 				(ph7_value **)SySetBasePtr(&aArg), &sMap);
+			pVm->bAttrCtorCall = 0;
 			SyMemBackendFree(&pVm->sAllocator, aNames);
 		}else{
+			pVm->bAttrCtorCall = 1;
 			rc = PH7_VmCallClassMethod(pVm, pThis, pCons, 0, (int)SySetUsed(&aArg),
 				(ph7_value **)SySetBasePtr(&aArg));
+			pVm->bAttrCtorCall = 0;
 		}
 		SySetRelease(&aArg);
 		if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){

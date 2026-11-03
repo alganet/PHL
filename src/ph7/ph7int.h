@@ -2779,6 +2779,9 @@ struct ph7_class
 	                       * by PH7_VmDeclareHiddenClass. NULL when there is none. */
 	sxu32 nDeclFatalLine; /* ...and the line php names for it */
 	sxu8 bDeclFatalUnknown; /* ...and that php words it "in Unknown on line 0" */
+	sxu8 iNativeIter;     /* 0 not asked yet, 1 php iterates it with its own C iterator
+	                       * (no Iterator-method frames), 2 through its methods
+	                       * (PH7_VmCallIteratorMethod) */
 	struct ph7_decl_diag *pDeclDiag; /* The link-time DEPRECATIONS of a class php links where
 	                       * its declaration RUNS (a non-early-bound top-level class, an
 	                       * anonymous one), in the order its link raised them. Said there,
@@ -5102,6 +5105,10 @@ struct ph7_vm
 	                             * error handler runs. One reference. */
 	const VmNativeCall *pHeldCall; /* ...the call whose door throws it: an IDENTITY, never
 	                             * dereferenced (a record may sit on a stack long gone) */
+	sxu8 bAttrCtorCall;         /* ReflectionAttribute::newInstance() calling the attribute's
+	                             * constructor: php runs it AS IF from the attribute's own
+	                             * declaration (its file's strict mode, its line), so it is
+	                             * no internal callback (VmCallClassMethodWithMap) */
 	const VmNativeCall *pHandlerThrew; /* the internal call whose diagnostic's user error
 	                             * handler THREW: php's exception is pending until that call
 	                             * returns, so no handler runs for the rest of it (an
