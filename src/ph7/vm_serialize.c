@@ -1512,6 +1512,7 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	 * handed to its unserialize() whole: the same header as `O:`, with the
 	 * member count replaced by the data's length */
 	int bCustom = ud->zCur < ud->zEnd && ud->zCur[0] == 'C';
+	ph7_int64 iDataLen = 0;  /* C:'s data length, as php's signed reader read it */
 	ph7_class *pSerializable = 0;
 	const char *zLen;
 	if( !VmUnExpect(ud,bCustom ? 'C' : 'O') || !VmUnExpect(ud,':') ){ return 0; }
@@ -1563,18 +1564,29 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 			return 0;
 		}
-	}else if( !VmUnExpect(ud,':') || !VmUnParseUInt(ud,&count)
-	 || !VmUnExpect(ud,':') || !VmUnExpect(ud,'{') ){
-		if( ud->zErr == 0 ){
-			if( ud->zCur < ud->zEnd && (ud->zCur[0] == '-' || ud->zCur[0] == '+') ){
-				ud->zCur++;
-				while( ud->zCur < ud->zEnd && ud->zCur[0] >= '0' && ud->zCur[0] <= '9' ){
-					ud->zCur++;
-				}
-			}
-			ud->zErr = ud->zCur;
+	}else{
+		/* php's object_custom(): the data length is read with the signed reader
+		 * (an overflow warns and saturates), then `:{` must follow -- a missing
+		 * ':' blamed at the digits' end, a missing '{' one past it -- and the
+		 * length itself is judged once the class is known (below). */
+		sxu64 uLen;
+		int bNeg;
+		if( !VmUnExpect(ud,':') ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
 		}
-		return 0;
+		VmUnParseCount(ud,1,&uLen,&bNeg);
+		if( ud->zEnd - ud->zCur < 2 || ud->zCur[0] != ':' ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+			return 0;
+		}
+		if( ud->zCur[1] != '{' ){
+			if( ud->zErr == 0 ){ ud->zErr = ud->zCur + 1; }
+			return 0;
+		}
+		ud->zCur += 2;
+		iDataLen = bNeg ? -(ph7_int64)uLen : (ph7_int64)uLen;
+		count = (iDataLen >= 0 && iDataLen < (ph7_int64)SXU32_HIGH) ? (sxu32)iDataLen : SXU32_HIGH;
 	}
 	if( !VmUnserializeClassAllowed(ud,zClass,nLen) ){
 		/* A class the option refuses becomes __PHP_Incomplete_Class WITHOUT a
@@ -1691,10 +1703,10 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	if( bCustom ){
 		/* php's object_custom(): the data must fit, and end at its `}`, before
 		 * the class sees any of it */
-		if( count >= (sxu32)(ud->zEnd - ud->zCur) ){
+		if( iDataLen < 0 || iDataLen >= (ph7_int64)(ud->zEnd - ud->zCur) ){
 			VmErrorFormat(ud->pVm,PH7_CTX_WARNING,
-				"Insufficient data for unserializing - %u required, %u present",
-				count,(sxu32)(ud->zEnd - ud->zCur));
+				"Insufficient data for unserializing - %qd required, %qd present",
+				iDataLen,(ph7_int64)(ud->zEnd - ud->zCur));
 			if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 			return 0;
 		}
