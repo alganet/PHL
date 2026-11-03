@@ -2002,9 +2002,10 @@ static int VmNumStrFitsInt(ph7_value *pArg)
  *
  * What is deliberately NOT here: the stat family (file_exists, is_dir, stat,
  * filesize, fileperms, …), which php parses with Z_PARAM_STR and answers
- * `false` for in silence, and the pure PATH-STRING functions (basename,
- * dirname, pathinfo), which php lets the NUL through untouched because they
- * never touch the filesystem. Both are php-exact here already.
+ * `false` for -- with a "Filename contains null byte" warning from all but
+ * the exists checks (VfsStatNulRefused in vfs.c) -- and the pure PATH-STRING
+ * functions (basename, dirname, pathinfo), which php lets the NUL through
+ * untouched because they never touch the filesystem.
  */
 static sxu32 VmBuiltinPathMask(SyString *pName)
 {
@@ -2022,6 +2023,9 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		{ "readfile",          8, 1u<<0 },
 		{ "parse_ini_file",   14, 1u<<0 },
 		{ "md5_file",          8, 1u<<0 },
+		{ "highlight_file",   14, 1u<<0 },
+		{ "show_source",      11, 1u<<0 },
+		{ "php_strip_whitespace", 20, 1u<<0 },
 		{ "getimagesize",     12, 1u<<0 },
 		{ "sha1_file",         9, 1u<<0 },
 		{ "hash_file",         9, 1u<<1 },
