@@ -587,6 +587,12 @@ PH7_PRIVATE int PH7_builtin_fseek(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_int(pCtx,0);
 		return PH7_OK;
 	}
+	if( pDev->pWriteFilters && !IoPrivateUwrapNoSeek(pDev) ){
+		/* php's _php_stream_seek flushes the WRITE chain before the device moves
+		 * -- a non-closing flush, so a filter holding bytes back emits them where
+		 * they were written, and a userland filter sees one filter() call more. */
+		PH7_StreamFlushWriteChain(pDev);
+	}
 	if( pDev->pReadFilters && whence != 2 /* SEEK_END */ ){
 		/* On a FILTERED stream the two positions are unrelated, so a relative
 		 * seek is resolved against the one the script sees and the device is
@@ -771,6 +777,8 @@ PH7_PRIVATE int PH7_builtin_rewind(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* The write chain goes out first, as for any seek (see fseek()) */
+	PH7_StreamFlushWriteChain(pDev);
 	/* Perform the requested operation */
 	rc = pStream->xSeek(pDev->pHandle,0,0/*SEEK_SET*/);
 	if( rc == PH7_OK ){
