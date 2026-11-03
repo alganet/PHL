@@ -406,7 +406,53 @@ struct sleep_ctx
 	serialize_data *pData;
 	ph7_class_instance *pThis;
 	sxu32 nCount;
+	SySet aSeen;    /* VmClassAttr* already written: php's result is keyed by property */
 };
+/* The length php's `%s` prints of a name: up to its first NUL, so a mangled
+ * "\0A\0p" reads as "". */
+static int VmSleepPrintLen(const char *zName,int nName)
+{
+	int i;
+	for( i = 0 ; i < nName && zName[i] != 0 ; ++i ){}
+	return i;
+}
+/*
+ * php looks a __sleep() name up in the object's property TABLE, where a private
+ * property is stored as "\0Class\0name" and a protected one as "\0*\0name" -- so a
+ * name given in that mangled form finds the property it spells, as long as the
+ * visibility (and, for a private one, the declaring class) agree.
+ */
+static VmClassAttr * VmSleepMangledAttr(ph7_class_instance *pThis,const char *zName,int nName)
+{
+	SyHashEntry *pHE;
+	VmClassAttr *pVmAttr;
+	const char *zEnd;
+	int nCls;
+	if( nName < 3 || zName[0] != 0 ){
+		return 0;
+	}
+	zEnd = (const char *)memchr(&zName[1],0,(size_t)(nName - 1));
+	if( zEnd == 0 ){
+		return 0;
+	}
+	nCls = (int)(zEnd - &zName[1]);
+	pHE = SyHashGet(&pThis->hAttr,zEnd + 1,(sxu32)(nName - nCls - 2));
+	if( pHE == 0 ){
+		return 0;
+	}
+	pVmAttr = (VmClassAttr *)pHE->pUserData;
+	if( nCls == 1 && zName[1] == '*' ){
+		return pVmAttr->pAttr->iProtection == PH7_CLASS_PROT_PROTECTED ? pVmAttr : 0;
+	}
+	if( pVmAttr->pAttr->iProtection == PH7_CLASS_PROT_PRIVATE ){
+		ph7_class *pDecl = PH7_VmMemberOwnerClass(pVmAttr->pAttr->pDeclClass,pThis->pClass);
+		if( pDecl && (int)SyStringLength(&pDecl->sName) == nCls
+		 && SyMemcmp(SyStringData(&pDecl->sName),&zName[1],(sxu32)nCls) == 0 ){
+			return pVmAttr;
+		}
+	}
+	return 0;
+}
 static int VmSleepWalk(ph7_value *pKey, ph7_value *pName, void *pUserData)
 {
 	sleep_ctx *pS = (sleep_ctx *)pUserData;
@@ -426,14 +472,29 @@ static int VmSleepWalk(ph7_value *pKey, ph7_value *pName, void *pUserData)
 	}
 	zName = ph7_value_to_string(pName,&nName);
 	pHE = SyHashGet(&pS->pThis->hAttr,zName,(sxu32)nName);
-	if( pHE == 0 ){
+	pVmAttr = pHE ? (VmClassAttr *)pHE->pUserData : VmSleepMangledAttr(pS->pThis,zName,nName);
+	if( pVmAttr == 0 ){
 		ph7_context_throw_error_format(pData->pCtx,PH7_CTX_WARNING,
 			"\"%.*s\" returned as member variable from __sleep() but does not exist",
-			nName,zName);
+			VmSleepPrintLen(zName,nName),zName);
 		return PH7_OK;
 	}
-	pVmAttr = (VmClassAttr *)pHE->pUserData;
 	if( !VmAttrIsProperty(pVmAttr) ){ return PH7_OK; }
+	{
+		/* A property named twice is written once: php's result table is keyed
+		 * by the property, and the second add warns. */
+		VmClassAttr **apSeen = (VmClassAttr **)SySetBasePtr(&pS->aSeen);
+		sxu32 i;
+		for( i = 0 ; i < SySetUsed(&pS->aSeen) ; ++i ){
+			if( apSeen[i] == pVmAttr ){
+				ph7_context_throw_error_format(pData->pCtx,PH7_CTX_WARNING,
+					"\"%.*s\" is returned from __sleep() multiple times",
+					VmSleepPrintLen(zName,nName),zName);
+				return PH7_OK;
+			}
+		}
+		SySetPut(&pS->aSeen,(const void *)&pVmAttr);
+	}
 	VmSerializePropKey(pData->pOut,pVmAttr->pAttr,pS->pThis->pClass);
 	pVal = PH7_ClassInstanceExtractAttrValue(pS->pThis,pVmAttr);
 	if( pVal ){
@@ -660,7 +721,9 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 		else if( ph7_value_is_array(&sRes) ){
 			sleep_ctx sleepCtx;
 			sleepCtx.pData = pData; sleepCtx.pThis = pThis; sleepCtx.nCount = 0;
+			SySetInit(&sleepCtx.aSeen,&pVm->sAllocator,sizeof(VmClassAttr *));
 			ph7_array_walk(&sRes,VmSleepWalk,&sleepCtx);
+			SySetRelease(&sleepCtx.aSeen);
 			nCount = sleepCtx.nCount;
 		}else{
 			/* php warns and writes the object as a null */
