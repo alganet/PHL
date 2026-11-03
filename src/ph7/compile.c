@@ -5244,6 +5244,11 @@ static sxi32 GenStateEmitCallArgs(
 			}
 		}
 	}
+	/* An argument is php's plain read (or a reference to bind), whatever context
+	 * the CALL sits in: the quiet lookup of `f($r) ?? d` and of `isset(f($r)->p)`
+	 * is the call's answer's, and never reached `$r` -- which, by reference,
+	 * stayed undefined. (isset()/empty() add their own context back below.) */
+	iFlags &= GEN_ACCESS_NAME_MASK;
 	/* Read-only load */
 	iFlags |= EXPR_FLAG_RDONLY_LOAD;
 	/* Route subscript-argument LOAD_IDX through a special iP2 code
