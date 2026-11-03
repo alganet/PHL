@@ -1824,6 +1824,16 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			SyString *pPath;
 			SyBlob sWorker;
 			int bRefused = 0;
+			/* php RESOLVES the name to a file that already EXISTS -- along the
+			 * include_path, then beside the executing script -- and opens what it
+			 * found; with nothing found it opens the name as written, relative to
+			 * the working directory. For a read the walk below comes to the same
+			 * thing, but a creating mode opened each candidate for writing and so
+			 * created the file in the first directory that would take it --
+			 * usually the script's own, php 5.2's answer. */
+			const ph7_vfs *pWalkVfs = pVm->pEngine->pVfs;
+			int bCreate = (iFlags & (PH7_IO_OPEN_CREATE|PH7_IO_OPEN_EXCL)) != 0 && pWalkVfs && pWalkVfs->xFileExists;
+			int bResolved = 0;   /* a creating open found its file: that open is final */
 #ifdef __WINNT__
 			static const int c = '\\';
 #else
@@ -1863,6 +1873,13 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 					SyBlobReset(&sWorker);
 					continue;
 				}
+				if( bCreate ){
+					if( pWalkVfs->xFileExists((const char *)SyBlobData(&sWorker)) != PH7_OK ){
+						SyBlobReset(&sWorker);
+						continue;
+					}
+					bResolved = 1;
+				}
 				rc = pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
 				if( rc == PH7_OK ){
 					if( bPushInclude ){
@@ -1871,18 +1888,36 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 					}
 					break;
 				}
+				if( bResolved ){
+					break;   /* php opens what it resolved, and only that */
+				}
 				/* Reset the working buffer */
 				SyBlobReset(&sWorker);
 				/* Check the next path */
 			}
-			if( rc != PH7_OK && !bRefused ){
+			if( rc != PH7_OK && !bRefused && !bResolved ){
 				/* php's LAST RESORT, and the one PHL never had: the directory of
 				 * the file that is EXECUTING. `include 'lib.php'` next to the
 				 * script has to work whatever directory the script was started
 				 * from -- see PH7_VmExecutingDir(). Tried after the include_path
 				 * entries, as php tries it. */
 				SyString sDir;
-				if( PH7_VmExecutingDir(pVm,&sDir) ){
+				if( bCreate ){
+					/* nothing exists to resolve to: the name as written */
+					SyBlobReset(&sWorker);
+					if( PH7_VmExecutingDir(pVm,&sDir) ){
+						SyBlobFormat(&sWorker,"%z%c%z",&sDir,c,&sFile);
+						SyBlobNullAppend(&sWorker);
+					}
+					if( SyBlobLength(&sWorker) > 0
+					 && pWalkVfs->xFileExists((const char *)SyBlobData(&sWorker)) == PH7_OK ){
+						rc = StreamBasedirRefused(pVm,pStream,(const char *)SyBlobData(&sWorker),zBasedirCaller)
+							? SXERR_PERM : pStream->xOpen((const char *)SyBlobData(&sWorker),iFlags,pResource,&pHandle);
+					}else{
+						rc = StreamBasedirRefused(pVm,pStream,zFile,zBasedirCaller)
+							? SXERR_PERM : pStream->xOpen(zFile,iFlags,pResource,&pHandle);
+					}
+				}else if( PH7_VmExecutingDir(pVm,&sDir) ){
 					SyBlobReset(&sWorker);
 					SyBlobFormat(&sWorker,"%z%c%z",&sDir,c,&sFile);
 					if( SXRET_OK == SyBlobNullAppend(&sWorker) ){
