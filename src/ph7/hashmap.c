@@ -1748,6 +1748,20 @@ PH7_PRIVATE sxi32 PH7_HashmapDup(ph7_hashmap *pSrc,ph7_hashmap *pDest)
 	return SXRET_OK;
 }
 /*
+ * Replace (or add) one element of pDest with pEntry's, as array_replace() does for
+ * each element: a referenced source element is bound by reference, any other is
+ * copied, and an element pDest already holds under that key is replaced, not
+ * written through.
+ */
+PH7_PRIVATE sxi32 HashmapOverwriteNode(ph7_hashmap *pDest,ph7_hashmap_node *pEntry)
+{
+	ph7_value *pVal = HashmapExtractNodeValue(pEntry);
+	if( pVal == 0 ){
+		return SXRET_OK;
+	}
+	return HashmapDuplicateNode(pDest,pEntry,pVal,1);
+}
+/*
  * Duplicate a hashmap, flattening every foreign (by-reference) node into a
  * plain value copy. php 8.1 gives a COPY of $GLOBALS pure value semantics
  * ($snap = $GLOBALS snapshots the symbol table: later writes on either side
@@ -2669,6 +2683,7 @@ static const ph7_builtin_func aHashmapFunc[] = {
 	{"array_chunk",       ph7_hashmap_chunk   },
 	{"array_pad",         ph7_hashmap_pad     },
 	{"array_replace",     ph7_hashmap_replace },
+	{"array_replace_recursive", ph7_hashmap_replace_recursive },
 	{"array_filter",      ph7_hashmap_filter  },
 	{"array_map",         ph7_hashmap_map     },
 	{"array_column",      ph7_hashmap_column  },

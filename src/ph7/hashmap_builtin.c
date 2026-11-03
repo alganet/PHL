@@ -5447,6 +5447,144 @@ PH7_PRIVATE int ph7_hashmap_replace(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 /*
+ * php_array_replace_recursive(): each source element replaces the destination's,
+ * except where BOTH are arrays -- then the destination element is separated (a
+ * referenced one unbound, as SEPARATE_ZVAL does) and the two are replaced level by
+ * level. php protects both tables while it is inside them and throws "Recursion
+ * detected" on meeting a protected one again; PHL keeps that set on the C stack, as
+ * array_merge_recursive() does, so a throw leaves nothing marked.
+ */
+typedef struct replace_rec_frame replace_rec_frame;
+struct replace_rec_frame {
+	const void *pDest;
+	const void *pSrc;
+	const replace_rec_frame *pParent;
+};
+static int ReplaceRecIsProtected(const replace_rec_frame *pFrame,const void *pTable)
+{
+	while( pFrame ){
+		if( pFrame->pDest == pTable || pFrame->pSrc == pTable ){
+			return 1;
+		}
+		pFrame = pFrame->pParent;
+	}
+	return 0;
+}
+static sxi32 ReplaceRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc,
+	int nDepth,const replace_rec_frame *pParent)
+{
+	ph7_hashmap_node *pEntry;
+	sxu32 n;
+	if( pSrc == pDest ){
+		/* Replacing a table with itself changes nothing. */
+		return SXRET_OK;
+	}
+	pEntry = pSrc->pFirst;
+	for( n = pSrc->nEntry ; n > 0 ; --n, pEntry = pEntry->pPrev /* Reverse link */ ){
+		ph7_hashmap_node *pDup = 0;
+		ph7_value *pVal = HashmapExtractNodeValue(pEntry);
+		ph7_value *pDestVal = 0;
+		replace_rec_frame sFrame;
+		ph7_hashmap *pDestMap;
+		sxi32 rc;
+		if( pVal == 0 ){
+			continue;
+		}
+		if( ph7_value_is_array(pVal) ){
+			if( pEntry->iType == HASHMAP_BLOB_NODE ){
+				HashmapLookupBlobKey(pDest,SyBlobData(&pEntry->xKey.sKey),
+					SyBlobLength(&pEntry->xKey.sKey),&pDup);
+			}else{
+				HashmapLookupIntKey(pDest,pEntry->xKey.iKey,&pDup);
+			}
+			pDestVal = pDup ? HashmapExtractNodeValue(pDup) : 0;
+		}
+		if( pDestVal == 0 || !ph7_value_is_array(pDestVal) ){
+			rc = HashmapOverwriteNode(pDest,pEntry);
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+			continue;
+		}
+		/* php refuses a table it is already inside, on either side. (Its third
+		 * refusal -- both elements bound to one reference whose REFCOUNT is odd --
+		 * has no counterpart: PHL's holder count is not php's refcount, a call
+		 * argument holding its own copy of a referenced array.) */
+		if( ReplaceRecIsProtected(pParent,pDestVal->x.pOther)
+		 || ReplaceRecIsProtected(pParent,pVal->x.pOther) ){
+			return PH7_VmThrowException(pCtx,"Error","Recursion detected");
+		}
+		if( nDepth >= MERGE_REC_MAX_DEPTH ){
+			return PH7_VmThrowException(pCtx,"Error","Maximum call stack size reached.");
+		}
+		pDestVal = HashmapNodeUnbind(pCtx->pVm,pDup);
+		if( pDestVal == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		pDestMap = PH7_HashmapCowSeparate(pCtx->pVm,pDestVal);
+		sFrame.pDest = pDestMap;
+		sFrame.pSrc = pVal->x.pOther;
+		sFrame.pParent = pParent;
+		rc = ReplaceRecWalk(pCtx,pDestMap,(ph7_hashmap *)pVal->x.pOther,nDepth + 1,&sFrame);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
+	return SXRET_OK;
+}
+/*
+ * array array_replace_recursive(array $array,array ...$replacements)
+ *  Replace the elements of the first array with those of the others, descending
+ *  into every key where both sides hold an array.
+ */
+PH7_PRIVATE int ph7_hashmap_replace_recursive(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	char zGiven[64];
+	ph7_value *pArray;
+	ph7_hashmap *pDest;
+	int i;
+	if( nArg < 1 ){
+		return PH7_VmThrowException(pCtx,
+			"ArgumentCountError",
+			"array_replace_recursive() expects at least 1 argument, 0 given"
+			);
+	}
+	/* php screens EVERY argument before it replaces anything. */
+	for( i = 0 ; i < nArg ; i++ ){
+		if( !ph7_value_is_array(apArg[i]) ){
+			if( i == 0 ){
+				return PH7_VmThrowException(pCtx,
+					"TypeError",
+					"array_replace_recursive(): Argument #1 ($array) must be of type array, %s given",
+					VmValueGivenName(apArg[0],zGiven,sizeof(zGiven))
+					);
+			}
+			return PH7_VmThrowException(pCtx,
+				"TypeError",
+				"array_replace_recursive(): Argument #%d must be of type array, %s given",
+				i + 1,
+				VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
+				);
+		}
+	}
+	pArray = ph7_context_new_array(pCtx);
+	if( pArray == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	pDest = (ph7_hashmap *)pArray->x.pOther;
+	/* The first array is COPIED, references and all; the others replace into it.
+	 * php leaves the top-level tables unprotected. */
+	HashmapOverwrite((ph7_hashmap *)apArg[0]->x.pOther,pDest);
+	for( i = 1 ; i < nArg ; i++ ){
+		sxi32 rc = ReplaceRecWalk(pCtx,pDest,(ph7_hashmap *)apArg[i]->x.pOther,0,0);
+		if( rc != SXRET_OK ){
+			return rc;
+		}
+	}
+	ph7_result_value(pCtx,pArray);
+	return PH7_OK;
+}
+/*
  * array array_filter(array $array [, ?callable $callback = null [, int $mode = 0 ]])
  *  Filters elements of an array using a callback function.
  * Parameters

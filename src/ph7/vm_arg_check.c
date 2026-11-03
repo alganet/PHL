@@ -673,6 +673,7 @@ static const struct VmBuiltinSig {
 	{ "array_rand", "array $array, int $num = 1", "array|string|int" },
 	{ "array_reduce", "array $array, callable $callback, mixed $initial = NULL", "mixed" },
 	{ "array_replace", "array $array, array ...$replacements = ?", "array" },
+	{ "array_replace_recursive", "array $array, array ...$replacements = ?", "array" },
 	{ "array_reverse", "array $array, bool $preserve_keys = false", "array" },
 	{ "array_search", "mixed $needle, array $haystack, bool $strict = false", "string|int|false" },
 	{ "array_shift", "array &$array", "mixed" },

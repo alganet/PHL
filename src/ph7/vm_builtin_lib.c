@@ -149,18 +149,6 @@
    "  }"\
    "  return $out;"\
    "}"\
-   "function array_replace_recursive(array $array, array ...$replacements): array {"\
-   "  foreach( $replacements as $o ){"\
-   "    foreach( $o as $k => $v ){"\
-   "      if( is_array($v) && isset($array[$k]) && is_array($array[$k]) ){"\
-   "        $array[$k] = array_replace_recursive($array[$k], $v);"\
-   "      }else{"\
-   "        $array[$k] = $v;"\
-   "      }"\
-   "    }"\
-   "  }"\
-   "  return $array;"\
-   "}"\
    /* class_parents/class_implements/class_uses moved to C (vm_builtin_class.c):
     * as prelude wrappers they gated on class_exists(), so an interface, a trait
     * and an enum all answered FALSE where php answers a list; class_uses could
