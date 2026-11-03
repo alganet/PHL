@@ -929,6 +929,7 @@ struct unserialize_data
 	SySet *pDelayed;  /* when set, __unserialize()/__wakeup() calls queue here and
 	                   * run once the whole payload is read (php's var_destroy) */
 };
+static int VmUnserializeValidClassName(const char *z,int n);
 /* One queued wakeup: the object (holding a reference of its own), the method,
  * and __unserialize()'s array (0 for __wakeup()). */
 typedef struct VmUnDelayed VmUnDelayed;
@@ -1524,6 +1525,7 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	 * member count replaced by the data's length */
 	int bCustom = ud->zCur < ud->zEnd && ud->zCur[0] == 'C';
 	ph7_int64 iDataLen = 0;  /* C:'s data length, as php's signed reader read it */
+	const char *zToken = ud->zCur;
 	ph7_class *pSerializable = 0;
 	const char *zLen;
 	if( !VmUnExpect(ud,bCustom ? 'C' : 'O') || !VmUnExpect(ud,':') ){ return 0; }
@@ -1547,6 +1549,13 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	zClass = ud->zCur; ud->zCur += nLen;
 	if( !VmUnExpect(ud,'"') ){
 		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+		return 0;
+	}
+	if( !VmUnserializeValidClassName(zClass,(int)nLen) ){
+		/* php checks the name's bytes before any lookup -- and never finds an
+		 * anonymous class by its NUL-bearing name -- failing at the value's
+		 * start, allowed or not */
+		if( ud->zErr == 0 ){ ud->zErr = zToken; }
 		return 0;
 	}
 	/* From here on the header is well-formed enough that php reports where the
