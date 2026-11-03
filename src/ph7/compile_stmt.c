@@ -6714,9 +6714,10 @@ PH7_PRIVATE sxi32 PH7_CompileDeclare(ph7_gen_state *pGen)
 			continue;
 		}
 		if( !DeclareValueIsLiteral(&pCursor[2],DeclareValueEnd(&pCursor[2],pBodyEnd)) ){
-			/* raised from the parser, so no stack trace follows */
+			/* php throws a CompileError here, so eval() lets a catch take it;
+			 * raised from the parser, so a fatal one has no stack trace */
 			pGen->iFatalTrace = PH7_FATAL_TRACE_NONE;
-			rc = PH7_GenCompileError(pGen,E_ERROR,nLine,"Encoding must be a literal");
+			rc = PH7_GenCompileError(pGen,PH7_E_COMPILE_THROW,nLine,"Encoding must be a literal");
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 		/* php always ignores declare(encoding=...) unless it was built with Zend
