@@ -2698,7 +2698,11 @@ PH7_PRIVATE sxi32 VmEnforceBuiltinArgTypes(
 				 * as a recorded divergence — it goes away when those handles become
 				 * real objects. */
 				if( !(nMask & VMSIG_RESOURCE)
-				 && !(nMask & VMSIG_CLASS) ){
+				 && !(nMask & VMSIG_CLASS)
+				 && !(nMask & VMSIG_CALLABLE) ){
+					/* ...and, as for a null, a callable parameter is the builtin's
+					 * own callback check to refuse, in php's words ("must be a valid
+					 * callback, no array or string given"). */
 					zGiven = "resource";
 				}
 			}
