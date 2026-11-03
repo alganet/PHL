@@ -1212,6 +1212,64 @@ static int VmUnParseBackRef(unserialize_data *ud,sxu32 nSelf,sxu32 *pnSlot)
  * An `R:` value is a bind rather than a store, so it goes in as a reference and
  * takes no number at all.
  */
+/*
+ * A container KEY, read as php reads one: with no var_hash, so the rules that
+ * need one refuse -- `O:`, `C:` and `E:` at the key's start, `r:`/`R:` past
+ * their token, `a:` just past its '{' -- and a value that parses but is neither
+ * an int nor a string (`d:`, `b:`, `N;`) is refused just past its token. This
+ * engine took any value as a key and keyed it by its string form ("Array",
+ * "Object", "1", ""), accepting payloads php rejects.
+ */
+static ph7_value * VmUnserializeKey(unserialize_data *ud)
+{
+	const char *zStart = ud->zCur;
+	ph7_value *pKey;
+	if( zStart < ud->zEnd ){
+		char c = zStart[0];
+		if( c == 'O' || c == 'C' || c == 'E' ){
+			if( ud->zErr == 0 ){ ud->zErr = zStart; }
+			return 0;
+		}
+		if( c == 'r' || c == 'R' ){
+			/* a back-reference's rule has moved past its whole token first */
+			const char *z = zStart + 1;
+			const char *zErrAt = zStart;
+			if( z < ud->zEnd && *z == ':' ){
+				z++;
+				if( z < ud->zEnd && *z >= '0' && *z <= '9' ){
+					while( z < ud->zEnd && *z >= '0' && *z <= '9' ){ z++; }
+					if( z < ud->zEnd && *z == ';' ){
+						zErrAt = z + 1;
+					}
+				}
+			}
+			if( ud->zErr == 0 ){ ud->zErr = zErrAt; }
+			return 0;
+		}
+		if( c == 'a' ){
+			/* php's `a:` rule matches its whole header, then finds no var_hash */
+			const char *z = zStart + 1;
+			if( z < ud->zEnd && *z == ':' ){
+				z++;
+				if( z < ud->zEnd && *z >= '0' && *z <= '9' ){
+					while( z < ud->zEnd && *z >= '0' && *z <= '9' ){ z++; }
+					if( z + 1 < ud->zEnd && z[0] == ':' && z[1] == '{' ){
+						if( ud->zErr == 0 ){ ud->zErr = z + 2; }
+						return 0;
+					}
+				}
+			}
+			if( ud->zErr == 0 ){ ud->zErr = zStart; }
+			return 0;
+		}
+	}
+	pKey = VmUnserializeValue(ud,SXU32_HIGH);  /* a key takes no number */
+	if( pKey && (pKey->iFlags & (MEMOBJ_INT|MEMOBJ_STRING)) == 0 ){
+		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
+		return 0;
+	}
+	return pKey;
+}
 static int VmUnserializeMapEntry(unserialize_data *ud,ph7_value *pArray)
 {
 	ph7_hashmap *pMap = (ph7_hashmap *)pArray->x.pOther;
@@ -1219,7 +1277,7 @@ static int VmUnserializeMapEntry(unserialize_data *ud,ph7_value *pArray)
 	ph7_value *pKey, *pVal, *pSlot;
 	ph7_value sNull;
 	sxu32 nMe, nSlot;
-	pKey = VmUnserializeValue(ud,SXU32_HIGH);  /* a key takes no number */
+	pKey = VmUnserializeKey(ud);
 	if( pKey == 0 ){ return 0; }
 	if( VmUnPeekBackRef(ud) ){
 		/* An element already under this key (a duplicate) is the slot the bind
@@ -1723,7 +1781,7 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 			if( !VmUnserializeMapEntry(ud,pArrVal) ){ goto fail; }
 			continue;
 		}
-		pKey = VmUnserializeValue(ud,SXU32_HIGH);  /* a key takes no number */
+		pKey = VmUnserializeKey(ud);
 		if( pKey == 0 ){ goto fail; }
 		zKey = ph7_value_to_string(pKey,&nKey);
 		/* The property is resolved — and a dynamic one created — BEFORE the value
