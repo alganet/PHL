@@ -2338,7 +2338,9 @@ PH7_PRIVATE sxi32 PH7_VmCallClassMethodMap(ph7_vm *pVm,ph7_class_instance *pThis
 static int VmClassHasNativeIterator(ph7_vm *pVm,ph7_class *pClass)
 {
 	static const char *azNative[] = { "Generator", "ArrayIterator", "RecursiveIteratorIterator",
-		"SplDoublyLinkedList", "SplHeap", "SplPriorityQueue", "DirectoryIterator" };
+		"SplDoublyLinkedList", "SplHeap", "SplPriorityQueue", "DirectoryIterator",
+		/* the stand-in for an internal aggregate's C iterator (a DatePeriod's) */
+		"InternalIterator" };
 	static const char *azMeth[] = { "rewind", "valid", "current", "key", "next" };
 	ph7_class *pUp;
 	sxu32 i;
