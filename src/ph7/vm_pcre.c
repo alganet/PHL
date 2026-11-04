@@ -2077,6 +2077,13 @@ static int PH7_builtin_preg_replace_callback_array(ph7_context *pCtx, int nArg, 
 		if( rc != PH7_OK ){
 			goto done;   /* the callback threw; it is already unwinding */
 		}
+		if( pCtx->nThrowRc != 0 ){
+			/* ...or the pass raised one of its own (a subject element that
+			 * cannot be a string) and answered anyway: php stops there, and
+			 * the next entry's screen would throw a second time */
+			bFailed = 1;
+			goto done;
+		}
 		if( ph7_value_is_null(pCtx->pRet) ){
 			/* A refused pattern: NULL, and &$count keeps whatever it held. */
 			bFailed = 1;
