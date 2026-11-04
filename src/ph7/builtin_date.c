@@ -953,10 +953,28 @@ PH7_PRIVATE sxi32 DateFormat(ph7_context *pCtx,const char *zIn,int nLen,Sytm *pT
 			 * offset, so "+00:00:59" prints Z and "-00:00:59" prints "-00:00";
 			 * and the GMT abbreviation is php's one exception -- it prints
 			 * "+00:00" where the UTC and Z spellings of the same instant print Z. */
+			/* php's rule is on the ABBREVIATION 'T' prints: "Z" for UTC, Z and
+			 * GMT+0000, the offset for anything else -- so a database zone at
+			 * offset 0 under another name (Europe/London's winter "GMT") prints
+			 * "+00:00". The three paths are 'T''s own. */
 			long a;
-			if( pTm->tm_gmtoff >= 0 && pTm->tm_gmtoff < 60
-			 && !(pTm->tm_zone && SyStrncmp(pTm->tm_zone,"GMT",3) == 0
-			      && pTm->tm_zone[3] == 0) ){
+			int bZ;
+			if( pTm->tm_abbr ){
+				bZ = (pTm->tm_nabbr == 3 && SyStrnicmp(pTm->tm_abbr,"UTC",3) == 0)
+				  || (pTm->tm_nabbr == 1 && (pTm->tm_abbr[0] == 'Z' || pTm->tm_abbr[0] == 'z'))
+				  || (pTm->tm_nabbr == 8 && SyStrnicmp(pTm->tm_abbr,"GMT+0000",8) == 0);
+			}else if( pTm->tm_gmtoff != 0
+			 || (pTm->tm_zone && (pTm->tm_zone[0] == '+' || pTm->tm_zone[0] == '-')) ){
+				/* a fixed offset: "GMT+0000" exactly when it rounds to +00:00 */
+				bZ = pTm->tm_gmtoff >= 0 && pTm->tm_gmtoff < 60;
+			}else{
+				const char *z = pTm->tm_zone ? pTm->tm_zone : pCtx->pVm->zDefTz;
+				sxu32 nZ = z ? SyStrlen(z) : 0;
+				bZ = (nZ == 3 && SyStrnicmp(z,"UTC",3) == 0)
+				  || (nZ == 1 && (z[0] == 'Z' || z[0] == 'z'))
+				  || (nZ == 8 && SyStrnicmp(z,"GMT+0000",8) == 0);
+			}
+			if( bZ ){
 				ph7_result_string(pCtx,"Z",1);
 				break;
 			}
