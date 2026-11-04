@@ -10471,7 +10471,7 @@ PH7_PRIVATE int PH7_builtin_fsockopen(ph7_context *pCtx,int nArg,ph7_value **apA
 	}
 	zRaw = ph7_value_to_string(apArg[0],&nRaw);
 	if( !bClientForm && nArg > 1 && !ph7_value_is_null(apArg[1]) ){
-		iPortArg = ph7_value_to_int(apArg[1]);
+		iPortArg = PH7_ValueToIntSat(apArg[1]);
 	}
 	if( nArg > iArgTimeout && !ph7_value_is_null(apArg[iArgTimeout]) ){
 		/* php screens the timeout before it looks at the address. Its bound for

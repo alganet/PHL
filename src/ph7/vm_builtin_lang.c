@@ -2104,13 +2104,13 @@ PH7_PRIVATE int vm_builtin_parse_url(ph7_context *pCtx,int nArg,ph7_value **apAr
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( nArg > 1 && ph7_value_to_int(apArg[1]) >= 0 ){
+	if( nArg > 1 && PH7_ValueToIntSat(apArg[1]) >= 0 ){
 		/* Refer to constant.c for constants values (php's PHP_URL_* are 0-based;
 		 * PHL used to number them from 1, so every literal component id selected
 		 * the WRONG field -- and the constants' own tests only asserted "%d",
 		 * which any numbering satisfies). A negative id means "the whole array",
 		 * which is what the default $component = -1 relies on. */
-		int nComponent = ph7_value_to_int(apArg[1]);
+		int nComponent = PH7_ValueToIntSat(apArg[1]);
 		pComp = 0;
 		bHave = 0;
 		switch(nComponent){
@@ -2130,8 +2130,8 @@ PH7_PRIVATE int vm_builtin_parse_url(ph7_context *pCtx,int nArg,ph7_value **apAr
 		case 7: /* PHP_URL_FRAGMENT */ pComp = &sUrl.sFragment; bHave = sUrl.bFragment; break;
 		default:
 			return PH7_VmThrowException(pCtx,"ValueError",
-				"parse_url(): Argument #2 ($component) must be a valid URL component identifier, %d given",
-				nComponent);
+				"parse_url(): Argument #2 ($component) must be a valid URL component identifier, %qd given",
+				ph7_value_to_int64(apArg[1]));   /* (the id as given, not its saturated read) */
 		}
 		if( bHave ){
 			ph7_value *pOut = ph7_context_new_scalar(pCtx);

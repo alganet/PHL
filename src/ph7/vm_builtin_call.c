@@ -159,7 +159,7 @@ PH7_PRIVATE int vm_builtin_func_get_arg(ph7_context *pCtx,int nArg,ph7_value **a
 	pFrame = VmSkipExceptionFrames(pFrame);
 	/* php's order: the position's own screen, then the scope, then the dynamic
 	 * refusal, then the range. */
-	if( nArg >= 1 && ph7_value_to_int(apArg[0]) < 0 ){
+	if( nArg >= 1 && PH7_ValueToIntSat(apArg[0]) < 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"func_get_arg(): Argument #1 ($position) must be greater than or equal to 0");
 	}
@@ -178,7 +178,7 @@ PH7_PRIVATE int vm_builtin_func_get_arg(ph7_context *pCtx,int nArg,ph7_value **a
 	 * formal slots over-count (a DEFAULTED parameter is one, `f(1)` on
 	 * f($a = 1, $b = 2) has no argument 1) and a variadic callee keeps its
 	 * extras in ONE packed slot. */
-	nArg = ph7_value_to_int(apArg[0]);
+	nArg = PH7_ValueToIntSat(apArg[0]);
 	pList = ph7_context_new_array(pCtx);
 	if( pList == 0 ){
 		ph7_result_bool(pCtx,0);

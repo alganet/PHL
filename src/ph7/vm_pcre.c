@@ -978,7 +978,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	zPattern = ph7_value_to_string(apArg[0], &nPatLen);
 	zSubject = ph7_value_to_string(apArg[1], &nSubLen);
 	if( nArg >= 3 ){
-		limit = ph7_value_to_int(apArg[2]);
+		limit = PH7_ValueToIntSat(apArg[2]);
 	}
 	if( nArg >= 4 ){
 		iFlags = ph7_value_to_int(apArg[3]);
@@ -1417,7 +1417,7 @@ static int PcreReplaceCommon(ph7_context *pCtx, int nArg, ph7_value **apArg, int
 		return PH7_OK;
 	}
 	if( nArg >= 4 ){
-		limit = ph7_value_to_int(apArg[3]);
+		limit = PH7_ValueToIntSat(apArg[3]);
 	}
 	if( !ph7_value_is_array(apArg[0]) && ph7_value_is_array(apArg[1]) ){
 		/* php 8 refuses the PAIR, as a catchable TypeError naming both positions --
@@ -1752,7 +1752,7 @@ static int PH7_builtin_preg_replace_callback(ph7_context *pCtx, int nArg, ph7_va
 		}
 	}
 	if( nArg >= 4 ){
-		limit = ph7_value_to_int(apArg[3]);
+		limit = PH7_ValueToIntSat(apArg[3]);
 	}
 	if( nArg >= 6 ){
 		/* $flags shapes the match array handed to the callback exactly as it
@@ -1995,7 +1995,7 @@ static int PH7_builtin_preg_replace_callback_array(ph7_context *pCtx, int nArg, 
 	PH7_MemObjInit(pCtx->pVm, &sSubject);
 	PH7_MemObjInit(pCtx->pVm, &sPat);
 	PH7_MemObjInit(pCtx->pVm, &sCb);
-	PH7_MemObjInitFromInt(pCtx->pVm, &sLimit, nArg >= 3 ? ph7_value_to_int(apArg[2]) : -1);
+	PH7_MemObjInitFromInt(pCtx->pVm, &sLimit, nArg >= 3 ? PH7_ValueToIntSat(apArg[2]) : -1);
 	PH7_MemObjInitFromInt(pCtx->pVm, &sCount, 0);
 	PH7_MemObjInitFromInt(pCtx->pVm, &sFlags, nArg >= 5 ? ph7_value_to_int(apArg[4]) : 0);
 	/* &$count out-slot with no caller variable behind it: PH7_VmStoreArgByRef
@@ -2633,7 +2633,7 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zPat = ph7_value_to_string(apArg[0],&nPat);
 	zSub = ph7_value_to_string(apArg[1],&nSub);
 	if( nArg > 2 ){
-		iLimit = ph7_value_to_int(apArg[2]);
+		iLimit = PH7_ValueToIntSat(apArg[2]);
 		if( iLimit == 0 ){
 			/* php reads a zero limit as one piece -- the whole subject. Only a
 			 * NEGATIVE limit is "no limit". */

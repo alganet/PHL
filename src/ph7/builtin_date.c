@@ -362,7 +362,7 @@ PH7_PRIVATE int PH7_builtin_getrusage(ph7_context *pCtx,int nArg,ph7_value **apA
 	};
 	int i;
 	if( nArg > 0 ){
-		iMode = (int)ph7_value_to_int(apArg[0]);
+		iMode = (int)PH7_ValueToIntSat(apArg[0]);
 	}
 	/* php asks the OS for RUSAGE_CHILDREN on 1 and RUSAGE_SELF on everything else
 	 * -- there is no refusal for an out-of-range mode, it simply is not 1. */
@@ -1987,7 +1987,7 @@ static int DtSunRiseSetDoor(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	}
 	iTs = ph7_value_to_int64(apArg[0]);
 	if( nArg > 1 ){
-		iFormat = ph7_value_to_int(apArg[1]);
+		iFormat = PH7_ValueToIntSat(apArg[1]);
 	}
 	if( iFormat < 0 || iFormat > 2 ){
 		return PH7_VmThrowException(pCtx,"ValueError",

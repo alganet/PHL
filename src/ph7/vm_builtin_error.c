@@ -141,7 +141,7 @@ PH7_PRIVATE int vm_builtin_trigger_error(ph7_context *pCtx,int nArg,ph7_value **
 			 * catchable ValueError. The RAW errno flows to the display label map
 			 * and to a user error handler (php hands the handler 1024, not a
 			 * translated engine severity). */
-			nErr = ph7_value_to_int(apArg[1]);
+			nErr = PH7_ValueToIntSat(apArg[1]);
 			if( nErr != 256 && nErr != 512 && nErr != 1024 && nErr != 16384 ){
 				return PH7_VmThrowException(pCtx,"ValueError",
 					"trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED");

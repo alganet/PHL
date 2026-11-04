@@ -91,7 +91,7 @@ PH7_PRIVATE int ph7_hashmap_count(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * an invalid mode raises ValueError whether $value is an array or a
 	 * Countable object (the mode is then ignored for the Countable path). */
 	if( nArg > 1 ){
-		sxi32 iMode = ph7_value_to_int(apArg[1]);
+		sxi32 iMode = PH7_ValueToIntSat(apArg[1]);
 		if( iMode != 0 /* COUNT_NORMAL */ && iMode != 1 /* COUNT_RECURSIVE */ ){
 			/* php words a diagnostic with the name the call was WRITTEN with, so
 			 * `sizeof([1],3)` says "sizeof():". The literal here named count() for
@@ -5151,7 +5151,7 @@ PH7_PRIVATE int ph7_hashmap_chunk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Convert using ph7_value_to_int; now that float fractions are
 	 * eliminated, this will not produce a warning. */
 	{
-		sxi64 nSizeSigned = ph7_value_to_int(apArg[1]);
+		sxi64 nSizeSigned = ph7_value_to_int64(apArg[1]);
 		if( nSizeSigned < 1 ){
 			/* size <= 0 -> ValueError */
 			return PH7_VmThrowException(pCtx,
@@ -5159,7 +5159,8 @@ PH7_PRIVATE int ph7_hashmap_chunk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				"array_chunk(): Argument #2 ($length) must be greater than 0"
 				);
 		}
-		nSize = (sxu32)nSizeSigned;
+		/* (a length past 32 bits is simply larger than any array) */
+		nSize = nSizeSigned > (sxi64)SXU32_HIGH ? SXU32_HIGH : (sxu32)nSizeSigned;
 	}
 	/* No "the whole array fits in one chunk" shortcut: it answered the INPUT
 	 * unchanged, which is two wrong answers. An EMPTY input came back as one

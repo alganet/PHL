@@ -2765,7 +2765,7 @@ static int PH7_builtin_mb_convert_case(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( MbEncIsUtf7(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_convert_case,0);
 	}
-	iMode = ph7_value_to_int(apArg[1]);
+	iMode = PH7_ValueToIntSat(apArg[1]);
 	if( iMode < 0 || iMode > 7 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_convert_case(): Argument #2 ($mode) must be one of the MB_CASE_* constants");
@@ -3409,7 +3409,7 @@ static int PH7_builtin_mb_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			"mb_str_pad(): Argument #3 ($pad_string) must not be empty");
 	}
 	if( nArg > 3 ){
-		iType = ph7_value_to_int(apArg[3]);
+		iType = PH7_ValueToIntSat(apArg[3]);
 	}
 	if( iType < 0 || iType > 2 ){
 		return PH7_VmThrowException(pCtx,"ValueError",

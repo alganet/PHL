@@ -2088,7 +2088,7 @@ static void FvParseFilterArgs(int nArg,ph7_value **apArg,int iBase,
                               int *piFilter,int *piFlags,
                               ph7_value **ppOpts,ph7_value **ppDefault)
 {
-	if( nArg>iBase ){ *piFilter = ph7_value_to_int(apArg[iBase]); }
+	if( nArg>iBase ){ *piFilter = PH7_ValueToIntSat(apArg[iBase]); }
 	if( nArg>iBase+1 ){
 		if( ph7_value_is_array(apArg[iBase+1]) ){
 			ph7_value *pF = ph7_array_fetch(apArg[iBase+1],"filter",(int)sizeof("filter")-1);
@@ -2242,7 +2242,7 @@ PH7_PRIVATE int PH7_builtin_filter_input(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_VmThrowException(pCtx,"ArgumentCountError",
 			"filter_input() expects at least 2 arguments, %d given",nArg);
 	}
-	iType = ph7_value_to_int(apArg[0]);
+	iType = PH7_ValueToIntSat(apArg[0]);
 	switch( iType ){
 	case 0: zSuper = "_POST";   nSuper = (sxu32)sizeof("_POST")-1;   break; /* INPUT_POST */
 	case 1: zSuper = "_GET";    nSuper = (sxu32)sizeof("_GET")-1;    break; /* INPUT_GET */
@@ -2340,13 +2340,13 @@ PH7_PRIVATE int PH7_builtin_filter_has_var(ph7_context *pCtx,int nArg,ph7_value 
 		return PH7_VmThrowException(pCtx,"ArgumentCountError",
 			"filter_has_var() expects exactly 2 arguments, %d given",nArg);
 	}
-	zSuper = FvInputSuper(ph7_value_to_int(apArg[0]),&nSuper);
+	zSuper = FvInputSuper(PH7_ValueToIntSat(apArg[0]),&nSuper);
 	if( zSuper==0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"filter_has_var(): Argument #1 ($input_type) must be an INPUT_* constant");
 	}
 	zVar = ph7_value_to_string(apArg[1],&nVar);
-	pSuper = PH7_VmFilterInput(pCtx->pVm,ph7_value_to_int(apArg[0]),zSuper,nSuper);
+	pSuper = PH7_VmFilterInput(pCtx->pVm,PH7_ValueToIntSat(apArg[0]),zSuper,nSuper);
 	ph7_result_bool(pCtx,(pSuper && ph7_value_is_array(pSuper)
 	                      && ph7_array_fetch(pSuper,zVar,nVar)) ? 1 : 0);
 	return PH7_OK;
@@ -2498,12 +2498,12 @@ PH7_PRIVATE int PH7_builtin_filter_input_array(ph7_context *pCtx,int nArg,ph7_va
 	if( nArg>1 && FvCheckOptionsArg(pCtx,apArg[1],"filter_input_array",2,"options")!=PH7_OK ){
 		return PH7_EXCEPTION;
 	}
-	zSuper = FvInputSuper(ph7_value_to_int(apArg[0]),&nSuper);
+	zSuper = FvInputSuper(PH7_ValueToIntSat(apArg[0]),&nSuper);
 	if( zSuper==0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"filter_input_array(): Argument #1 ($type) must be an INPUT_* constant");
 	}
-	pSuper = PH7_VmFilterInput(pCtx->pVm,ph7_value_to_int(apArg[0]),zSuper,nSuper);
+	pSuper = PH7_VmFilterInput(pCtx->pVm,PH7_ValueToIntSat(apArg[0]),zSuper,nSuper);
 	if( pSuper==0 || !ph7_value_is_array(pSuper) || ph7_array_count(pSuper)<1 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
