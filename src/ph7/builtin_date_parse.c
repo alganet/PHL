@@ -6755,11 +6755,15 @@ static int DtIvDigits(const char *z,const char *zEnd,sxi64 *pVal)
  * php's ISO-8601 duration grammar: P[nY][nM][nW][nD][T[nH][nM][nS]], every field
  * an unsigned integer. A bare "P", a trailing "T" and a fractional second are all
  * rejected, as php rejects them.
+ *
+ * timelib's token takes the designators in that one ORDER, each at most once: a
+ * W and a D both count days (a week is seven), every other designator is its
+ * field.
  */
 static int DtIvParseIso(const char *zIn,int nIn,sxi64 *aOut)
 {
 	const char *z = zIn,*zEnd = &zIn[nIn];
-	int bTime = 0,bAny = 0;
+	int bTime = 0,bAny = 0,iStage = -1;
 	int k;
 	for( k = 0 ; k <= DT_IV_USLOT ; k++ ){
 		aOut[k] = 0;
@@ -6794,7 +6798,7 @@ static int DtIvParseIso(const char *zIn,int nIn,sxi64 *aOut)
 	z++;
 	while( z < zEnd ){
 		sxi64 v;
-		int n;
+		int n,iSt;
 		if( z[0] == 'T' ){
 			if( bTime ){
 				return -1;
@@ -6810,18 +6814,29 @@ static int DtIvParseIso(const char *zIn,int nIn,sxi64 *aOut)
 			return -1;
 		}
 		z += n;
+		/* the designator's place in Y M W D T H M S -- months before T, minutes
+		 * after it, the one ambiguous letter */
 		switch( z[0] ){
-			case 'Y': if( bTime ){ return -1; } aOut[0] += v; break;
-			case 'W': if( bTime ){ return -1; } aOut[2] += v * 7; break;
-			case 'D': if( bTime ){ return -1; } aOut[2] += v; break;
-			case 'H': if( !bTime ){ return -1; } aOut[3] += v; break;
-			case 'S': if( !bTime ){ return -1; } aOut[5] += v; break;
-			case 'M':
-				/* The one ambiguous designator: months before T, minutes after. */
-				if( bTime ){ aOut[4] += v; }else{ aOut[1] += v; }
-				break;
-			default:
-				return -1;
+			case 'Y': iSt = bTime ? -1 : 0; break;
+			case 'M': iSt = bTime ? 5 : 1; break;
+			case 'W': iSt = bTime ? -1 : 2; break;
+			case 'D': iSt = bTime ? -1 : 3; break;
+			case 'H': iSt = bTime ? 4 : -1; break;
+			case 'S': iSt = bTime ? 6 : -1; break;
+			default:  iSt = -1; break;
+		}
+		if( iSt <= iStage ){
+			return -1;
+		}
+		iStage = iSt;
+		switch( iSt ){
+			case 0: aOut[0] = v; break;
+			case 1: aOut[1] = v; break;
+			case 2: aOut[2] += v * 7; break;
+			case 3: aOut[2] += v; break;
+			case 4: aOut[3] = v; break;
+			case 5: aOut[4] = v; break;
+			default: aOut[5] = v; break;
 		}
 		z++;
 		bAny = 1;
