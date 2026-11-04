@@ -505,13 +505,22 @@ static sxi32 VmJsonEncode(
 				/* Encodes numeric strings as numbers (same float shapes), cast on
 				 * a COPY: the string a string-backed enum case holds is its own. */
 				ph7_value sNum;
+				const char *zIn;
 				double rNum;
 				PH7_MemObjInit(pCtx->pVm,&sNum);
 				PH7_MemObjLoad(pIn,&sNum);
 				PH7_MemObjToReal(&sNum);
 				rNum = ph7_value_to_double(&sNum);
 				PH7_MemObjRelease(&sNum);
-				JSON_EMIT(pData,VmJsonEmitReal(pCtx,rNum,iFlags));
+				if( rNum - rNum == 0.0 ){
+					JSON_EMIT(pData,VmJsonEmitReal(pCtx,rNum,iFlags));
+				}else{
+					/* a numeric string past a double's range: php's
+					 * php_json_is_valid_double refuses the number and the
+					 * value goes out as the string it was */
+					zIn = ph7_value_to_string(pIn,&nByte);
+					JSON_EMIT(pData,VmJsonEncodeString(pData,zIn,nByte,0));
+				}
 			}else{
 				const char *zIn;
 				/* Encode the string */
