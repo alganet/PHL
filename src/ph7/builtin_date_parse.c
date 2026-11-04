@@ -9358,9 +9358,15 @@ static void DtIvRestore(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData)
 		PH7_NativeSetAttrInt(&(*pVm),pThis,"days",DtIvRestoreInt(pData,"days",-1));
 	}
 	pVal = ph7_array_fetch(pData,"f",-1);
-	DtIvSetUsec(&(*pVm),pThis,
-		pVal && (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL|MEMOBJ_STRING))
-			? DtIvUsecOfReal((double)PH7_ValuePeekReal(pVal)) : 0);
+	if( pVal && (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL|MEMOBJ_STRING)) ){
+		/* php scales the seconds to a microsecond count with zend_dval_to_lval,
+		 * which warns when the product is past an int (or not a number) */
+		double r = (double)PH7_ValuePeekReal(pVal);
+		PH7_RealWarnIntCast(&(*pVm),r * 1000000.0);
+		DtIvSetUsec(&(*pVm),pThis,DtIvUsecOfReal(r));
+	}else{
+		DtIvSetUsec(&(*pVm),pThis,0);
+	}
 	/* php's LAZY interval, and what it keys on is the STRING rather than the
 	 * flag beside it: a payload carrying `date_string` comes back as an interval
 	 * built from that string -- the ten fields parsed out of it and hidden behind
