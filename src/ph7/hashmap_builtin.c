@@ -6185,10 +6185,57 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * property -- lives in a slot pinned past its frame, which therefore cannot be freed
  * and handed to something else while the walk still reads it.
  */
+static SyHash * HashmapGlobalVars(ph7_vm *pVm)
+{
+	VmFrame *pFrame = pVm->pFrame;
+	if( pFrame == 0 ){
+		return 0;
+	}
+	while( pFrame->pParent ){
+		pFrame = pFrame->pParent;
+	}
+	return &pFrame->hVar;
+}
+/*
+ * The NAME of the global-scope variable living in slot nIdx, copied into zBuf:
+ * its length, or -1 when no global variable lives there (or the name is too
+ * long to keep). Walked without the table's own loop cursor, which a caller may
+ * be using.
+ */
+static int HashmapGlobalVarName(ph7_vm *pVm,sxu32 nIdx,char *zBuf,int nBuf)
+{
+	SyHash *pVars = HashmapGlobalVars(pVm);
+	SyHashEntry *pEntry;
+	if( pVars == 0 ){
+		return -1;
+	}
+	for( pEntry = SyHashFirstEntry(pVars) ; pEntry ; pEntry = SyHashEntryNext(pEntry) ){
+		if( (sxu32)SX_PTR_TO_INT(pEntry->pUserData) == nIdx ){
+			if( (int)pEntry->nKeyLen > nBuf ){
+				return -1;
+			}
+			SyMemcpy(pEntry->pKey,zBuf,pEntry->nKeyLen);
+			return (int)pEntry->nKeyLen;
+		}
+	}
+	return -1;
+}
+/* Does the global variable zName still live in slot nIdx? */
+static int HashmapGlobalVarIs(ph7_vm *pVm,const char *zName,int nName,sxu32 nIdx)
+{
+	SyHash *pVars = HashmapGlobalVars(pVm);
+	SyHashEntry *pEntry = pVars ? SyHashGet(pVars,(const void *)zName,(sxu32)nName) : 0;
+	return pEntry != 0 && (sxu32)SX_PTR_TO_INT(pEntry->pUserData) == nIdx;
+}
 static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg)
 {
 	ph7_value *pSrc;
-	if( pArg->nIdx == SXU32_HIGH || !PH7_VmSlotKeepPinned(pVm,pArg->nIdx) ){
+	/* ...and a variable of the GLOBAL scope, whose slot lives as long as the
+	 * script does: a callback reaches it with `global` or $GLOBALS */
+	char zName[128];
+	if( pArg->nIdx == SXU32_HIGH
+	 || (!PH7_VmSlotKeepPinned(pVm,pArg->nIdx)
+	     && HashmapGlobalVarName(pVm,pArg->nIdx,zName,(int)sizeof(zName)) < 0) ){
 		return SXU32_HIGH;
 	}
 	pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
@@ -6233,6 +6280,8 @@ static sxi32 HashmapWalkLive(
 	ph7_foreach_step sStep;
 	ph7_value *apCbArg[3];
 	ph7_value *pValue,sKey;
+	char zGlobal[128];
+	int nGlobal = -1;                 /* the walked GLOBAL variable's name length, or -1 */
 	sxi32 rc = PH7_OK;
 	if( bRecursive && PH7_VmCStackExhausted(pVm,PH7_WALK_STACK_SLACK) ){
 		/* nested past the native stack: php's Error, before this level starts */
@@ -6240,6 +6289,14 @@ static sxi32 HashmapWalkLive(
 	}
 	PH7_MemObjInit(pVm,&sKey);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
+	if( nSrcIdx != SXU32_HIGH && !PH7_VmSlotKeepPinned(pVm,nSrcIdx) ){
+		/* a global variable's slot is NOT pinned: unset() frees it and the next
+		 * variable may take it, so the walk keeps the name to tell the two apart */
+		nGlobal = HashmapGlobalVarName(pVm,nSrcIdx,zGlobal,(int)sizeof(zGlobal));
+		if( nGlobal < 0 ){
+			nSrcIdx = SXU32_HIGH;
+		}
+	}
 	SyZero(&sStep,sizeof(sStep));
 	sStep.iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF|PH7_4EACH_STEP_NOHOLD;
 	if( nSrcIdx != SXU32_HIGH ){
@@ -6290,6 +6347,15 @@ static sxi32 HashmapWalkLive(
 		}
 		pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
 		if( pSrc == 0 || ((pSrc->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pSrc->x.pOther == pMap) ){
+			continue;
+		}
+		if( nGlobal >= 0 && !HashmapGlobalVarIs(pVm,zGlobal,nGlobal,nSrcIdx) ){
+			/* the global was unset (its slot perhaps taken by another): php's
+			 * walk holds the reference it was handed and goes on in what that
+			 * reference holds -- the map already being walked */
+			nSrcIdx = SXU32_HIGH;
+			sStep.iFlags &= ~PH7_4EACH_STEP_VARSRC;
+			sStep.nSrcSlot = SXU32_HIGH;
 			continue;
 		}
 		/* The variable was given something else */
