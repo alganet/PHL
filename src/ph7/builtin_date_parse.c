@@ -7178,6 +7178,54 @@ static int DpIsoDateShape(const char *z,int n)
 #undef DP_D2
 	return iMo >= 1 && iMo <= 12 && iDay >= 1 && iDay <= 31 && iH <= 24 && iMi <= 59 && iS <= 59;
 }
+/*
+ * One `l` of php's QUIET overload parse: the value an int parameter would take
+ * from pVal, or 0 when that parameter would refuse it -- which, for the three
+ * overloads of DatePeriod's constructor, means "not this shape" rather than an
+ * error of its own. Under strict_types only an int fits. A null and a
+ * fractional float, which php takes with a deprecation, are refused by the scope
+ * policy, so here they fail the shape.
+ */
+static int DpMemHas(ph7_value *pVal,char c)
+{
+	sxu32 nPos;
+	return SyByteFind((const char *)SyBlobData(&pVal->sBlob),SyBlobLength(&pVal->sBlob),c,&nPos)
+		== SXRET_OK;
+}
+static int DpArgLong(ph7_context *pCtx,ph7_value *pVal,sxi64 *pOut)
+{
+	double r;
+	if( pVal->iFlags & MEMOBJ_INT ){
+		*pOut = pVal->x.iVal;
+		return 1;
+	}
+	if( pCtx->pArgMap && pCtx->pArgMap->bStrict ){
+		return 0;
+	}
+	if( pVal->iFlags & MEMOBJ_BOOL ){
+		*pOut = pVal->x.iVal ? 1 : 0;
+		return 1;
+	}
+	if( pVal->iFlags & MEMOBJ_STRING ){
+		if( !PH7_MemObjStringIsNumeric(pVal) ){
+			return 0;
+		}
+		if( DpMemHas(pVal,'.') == 0 && DpMemHas(pVal,'e') == 0
+		 && DpMemHas(pVal,'E') == 0 ){
+			/* an integer-shaped string reads exactly, past a double's 53 bits */
+			*pOut = ph7_value_to_int64(pVal);
+			return 1;
+		}
+	}else if( (pVal->iFlags & MEMOBJ_REAL) == 0 ){
+		return 0;
+	}
+	r = ph7_value_to_double(pVal);
+	if( !PH7_RealFitsInt64(r) || (double)(sxi64)r != r ){
+		return 0;
+	}
+	*pOut = (sxi64)r;
+	return 1;
+}
 static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,ph7_value **apArg,
 	const char *zIsoStartClass,const char *zCallee)
 {
@@ -7188,6 +7236,11 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		"or (DateTimeInterface, DateInterval, DateTime [, int]), or (string [, int]) as arguments";
 	if( pThis == 0 || nArg < 1 ){
 		return PH7_VmThrowException(pCtx,"TypeError","%s",zBadArgs);
+	}
+	if( (apArg[0]->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL))
+	 && !(pCtx->pArgMap && pCtx->pArgMap->bStrict) ){
+		/* the `s` of php's third overload takes a scalar's string form */
+		PH7_MemObjToString(apArg[0]);
 	}
 	if( apArg[0]->iFlags & MEMOBJ_STRING ){
 		/* The ISO-8601 form. php's second argument is then the OPTIONS bitmask,
@@ -7205,8 +7258,8 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		char zNameBuf[16],zEndNameBuf[16];
 		int bStart = 0,bEnd = 0,bIv = 0,bRec = 0;
 		ph7_class_instance *pStart,*pIv;
-		if( nArg > 1 && (apArg[1]->iFlags & MEMOBJ_INT) ){
-			iOptions = apArg[1]->x.iVal;
+		if( nArg > 2 || (nArg > 1 && !DpArgLong(pCtx,apArg[1],&iOptions)) ){
+			return PH7_VmThrowException(pCtx,"TypeError","%s",zBadArgs);
 		}
 		for(;;){
 			const char *zSeg = zCur;
@@ -7313,11 +7366,14 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		PH7_NativeSetAttrInt(pVm,pThis,"recurrences",(bRec ? nRec : 0) + DP_REC_BOUNDS(iOptions));
 	}else{
 		ph7_class_instance *pStart,*pIv,*pEnd;
+		sxi64 iRec = 0;
+		int bCount = 0;
 		if( !DtValueIsA(pVm,apArg[0],"DateTimeInterface")
-		 || nArg < 3
+		 || nArg < 3 || nArg > 4
 		 || !DtValueIsA(pVm,apArg[1],"DateInterval")
-		 || ((apArg[2]->iFlags & MEMOBJ_INT) == 0
-		     && !DtValueIsA(pVm,apArg[2],"DateTimeInterface")) ){
+		 || (!DtValueIsA(pVm,apArg[2],"DateTimeInterface")
+		     && !(bCount = DpArgLong(pCtx,apArg[2],&iRec)))
+		 || (nArg > 3 && !DpArgLong(pCtx,apArg[3],&iOptions)) ){
 			return PH7_VmThrowException(pCtx,"TypeError","%s",zBadArgs);
 		}
 		/* An unconstructed date on either end. php's sentence here names the
@@ -7332,10 +7388,7 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		 || DtArgInitNamed(pCtx,apArg[2],"DateTimeInterface") != 0 ){
 			return PH7_OK;
 		}
-		if( nArg > 3 ){
-			iOptions = ph7_value_to_int64(apArg[3]);
-		}
-		if( apArg[2]->iFlags & MEMOBJ_INT ){
+		if( bCount ){
 			/* php's two range checks on a recurrence COUNT, in its order and with
 			 * its two exception classes: the bare number first, then the number
 			 * plus the dates the options ask for (the start date unless
@@ -7343,7 +7396,6 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 			 * is why `2147483639` alone is refused while the same count with
 			 * EXCLUDE_START_DATE is built. PHL accepted every one of them,
 			 * `0` and `-1` included, and iterated a period php refuses to make. */
-			sxi64 iRec = apArg[2]->x.iVal;
 			sxi64 iWithOpt;
 			if( iRec < 1 || iRec >= DP_REC_LIMIT ){
 				return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
@@ -7369,8 +7421,8 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		PH7_NativeSetAttrObj(pVm,pThis,"start",pStart);
 		PH7_ClassInstanceUnref(pStart);
 		PH7_NativeSetAttrObj(pVm,pThis,"interval",pIv);
-		if( apArg[2]->iFlags & MEMOBJ_INT ){
-			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",apArg[2]->x.iVal + DP_REC_BOUNDS(iOptions));
+		if( bCount ){
+			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",iRec + DP_REC_BOUNDS(iOptions));
 		}else{
 			pEnd = PH7_CloneClassInstance((ph7_class_instance *)apArg[2]->x.pOther);
 			if( pEnd == 0 ){
