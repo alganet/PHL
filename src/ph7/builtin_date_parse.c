@@ -6086,23 +6086,34 @@ static int vm_builtin_DateTime_setTimezone(ph7_context *pCtx,int nArg,ph7_value 
 }
 /* Replace the DATE of an object, keeping its time of day. Shared with the
  * date_date_set() alias. */
-static void DtSetDateOf(ph7_context *pCtx,ph7_class_instance *pObj,sxi64 y,int mo,int d)
+/*
+ * The parts are php's whole ints and carried the way timelib carries them: the
+ * month into the year first, then the day as a CALENDAR walk from that month
+ * (setDate(2020, 25, -40) is 2021-11-21), so a value past 32 bits lands where
+ * php's does rather than wrapping onto a small one.
+ */
+static void DtSetDateOf(ph7_context *pCtx,ph7_class_instance *pObj,sxi64 y,sxi64 mo,sxi64 d)
 {
 	sxi64 iLocal = PH7_NativeAttrInt(pObj,DT_TS) + PH7_NativeAttrInt(pObj,DT_OFF);
 	sxi64 iDays = DtFloorDiv(iLocal,86400);
 	sxi64 iSecs = iLocal - iDays*86400;
-	DtStoreLocalOf(pCtx->pVm,pObj,
-		DtMakeTs(y,mo,d,(int)(iSecs / 3600),(int)((iSecs / 60) % 60),(int)(iSecs % 60),0));
+	sxi64 h = iSecs / 3600, mi = (iSecs / 60) % 60, s = iSecs % 60, us = DT_UNSET;
+	DtFfNormalize(&y,&mo,&d,&h,&mi,&s,&us);
+	DtStoreLocalOf(pCtx->pVm,pObj,DtMakeTs(y,(int)mo,(int)d,(int)h,(int)mi,(int)s,0));
 }
 /* Replace the TIME of day, keeping the date. Shared with date_time_set(). */
-static void DtSetTimeOf(ph7_context *pCtx,ph7_class_instance *pObj,int h,int mi,int s,sxi64 uSec)
+static void DtSetTimeOf(ph7_context *pCtx,ph7_class_instance *pObj,sxi64 h,sxi64 mi,sxi64 s,sxi64 uSec)
 {
 	sxi64 iLocal = PH7_NativeAttrInt(pObj,DT_TS) + PH7_NativeAttrInt(pObj,DT_OFF);
 	sxi64 iDays = DtFloorDiv(iLocal,86400);
-	sxi64 y;
-	int mo,d;
-	DtCivilFromDays(iDays,&y,&mo,&d);
-	DtStoreLocalOf(pCtx->pVm,pObj,DtMakeTs(y,mo,d,h,mi,s,0));
+	sxi64 y,mo,d,us = DT_UNSET;
+	int iMo,iD;
+	DtCivilFromDays(iDays,&y,&iMo,&iD);
+	mo = iMo;
+	d = iD;
+	/* (the clock carried through the calendar, as the date setter does) */
+	DtFfNormalize(&y,&mo,&d,&h,&mi,&s,&us);
+	DtStoreLocalOf(pCtx->pVm,pObj,DtMakeTs(y,(int)mo,(int)d,(int)h,(int)mi,(int)s,0));
 	PH7_NativeSetAttrInt(pCtx->pVm,pObj,DT_US,uSec);
 }
 /* DateTime::setDate(int $year, int $month, int $day) — the time of day is kept */
@@ -6115,8 +6126,8 @@ static int vm_builtin_DateTime_setDate(ph7_context *pCtx,int nArg,ph7_value **ap
 		return PH7_OK;
 	}
 	pTarget = DtMutTarget(pCtx,pThis,&bCopy);
-	DtSetDateOf(pCtx,pTarget,ph7_value_to_int64(apArg[0]),ph7_value_to_int(apArg[1]),
-		ph7_value_to_int(apArg[2]));
+	DtSetDateOf(pCtx,pTarget,ph7_value_to_int64(apArg[0]),ph7_value_to_int64(apArg[1]),
+		ph7_value_to_int64(apArg[2]));
 	DtMutResult(pCtx,pTarget,bCopy);
 	return PH7_OK;
 }
@@ -6130,8 +6141,8 @@ static int vm_builtin_DateTime_setTime(ph7_context *pCtx,int nArg,ph7_value **ap
 		return PH7_OK;
 	}
 	pTarget = DtMutTarget(pCtx,pThis,&bCopy);
-	DtSetTimeOf(pCtx,pTarget,ph7_value_to_int(apArg[0]),ph7_value_to_int(apArg[1]),
-		nArg > 2 ? ph7_value_to_int(apArg[2]) : 0,
+	DtSetTimeOf(pCtx,pTarget,ph7_value_to_int64(apArg[0]),ph7_value_to_int64(apArg[1]),
+		nArg > 2 ? ph7_value_to_int64(apArg[2]) : 0,
 		nArg > 3 ? ph7_value_to_int64(apArg[3]) : 0);
 	DtMutResult(pCtx,pTarget,bCopy);
 	return PH7_OK;
@@ -7717,8 +7728,8 @@ static int vm_builtin_date_date_set(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( pObj == 0 || nArg < 4 ){
 		return PH7_OK;
 	}
-	DtSetDateOf(pCtx,pObj,ph7_value_to_int64(apArg[1]),ph7_value_to_int(apArg[2]),
-		ph7_value_to_int(apArg[3]));
+	DtSetDateOf(pCtx,pObj,ph7_value_to_int64(apArg[1]),ph7_value_to_int64(apArg[2]),
+		ph7_value_to_int64(apArg[3]));
 	DtResultArg(pCtx,apArg);
 	return PH7_OK;
 }
@@ -7728,8 +7739,8 @@ static int vm_builtin_date_time_set(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( pObj == 0 || nArg < 3 ){
 		return PH7_OK;
 	}
-	DtSetTimeOf(pCtx,pObj,ph7_value_to_int(apArg[1]),ph7_value_to_int(apArg[2]),
-		nArg > 3 ? ph7_value_to_int(apArg[3]) : 0,
+	DtSetTimeOf(pCtx,pObj,ph7_value_to_int64(apArg[1]),ph7_value_to_int64(apArg[2]),
+		nArg > 3 ? ph7_value_to_int64(apArg[3]) : 0,
 		nArg > 4 ? ph7_value_to_int64(apArg[4]) : 0);
 	DtResultArg(pCtx,apArg);
 	return PH7_OK;
