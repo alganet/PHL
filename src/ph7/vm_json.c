@@ -940,7 +940,9 @@ PH7_PRIVATE int vm_builtin_json_encode(ph7_context *pCtx,int nArg,ph7_value **ap
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	/* Prepare the JSON data */
+	/* Prepare the JSON data -- every field: bPresented was read uninitialized,
+	 * which dropped an ARRAY's NUL-led keys as if they were mangled properties */
+	SyZero(&sJson,sizeof(sJson));
 	sJson.nRecCount = 0;
 	sJson.pCtx = pCtx;
 	sJson.isFirst = 1;
