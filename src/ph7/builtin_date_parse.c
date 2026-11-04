@@ -6352,6 +6352,11 @@ static int vm_builtin_DateTime_getLastErrors(ph7_context *pCtx,int nArg,ph7_valu
 static ph7_class * DtFactoryClass(ph7_context *pCtx,const char *zFallback)
 {
 	ph7_class *pClass = PH7_ContextCalledClass(pCtx);
+	if( pClass && PH7_VmCheckInstantiable(pCtx,pClass) != PH7_OK ){
+		/* php instantiates the called class before it reads an argument, so an
+		 * abstract subclass is refused ahead of any parse error */
+		return 0;
+	}
 	return pClass ? pClass : DtClass(pCtx->pVm,zFallback);
 }
 /* DateTime::createFromFormat(string $format, string $datetime, ?DateTimeZone $timezone = null) */
