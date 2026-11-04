@@ -2131,7 +2131,7 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_hashmap_node *pCur,*pPrev,*pRnode,*pInsertAfter,*pNewNode;
 	ph7_value *pArray,*pRvalue;
 	ph7_hashmap *pMap,*pSrc,*pRep;
-	int iLength,iOfft,i;
+	int iLength,iOfft,i,bDrop;
 	sxi32 rc;
 	if( nArg < 2 ){
 		return PH7_VmThrowException(pCtx,
@@ -2218,6 +2218,17 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * string key goes with its element, an integer one is renumbered from 0
 	 * (php's array_splice(["x"=>1,5=>2],0,2) answers ["x"=>1,0=>2]) */
 	pMap = (ph7_hashmap *)pArray->x.pOther;
+	/* php builds no answer when nothing reads it, so it drops each removed
+	 * element AS it deletes it: a destructor runs mid-splice and sees the array
+	 * as it stands (the elements before it gone, the keys not yet renumbered).
+	 * php holds the array meanwhile, so a destructor writing to it SEPARATES the
+	 * variable -- and an array its variable no longer holds once the range is
+	 * gone is php's Error, the splice abandoned. The hold is also what keeps
+	 * this walk's nodes where they are while user code runs. */
+	bDrop = pCtx->pVm->bHostDiscard && iLength > 0 && pSrc != pCtx->pVm->pGlobal;
+	if( bDrop ){
+		pSrc->iRef++;
+	}
 	for( i = 0 ; i < iLength && pCur ; i++ ){
 		pPrev = pCur->pPrev;
 		rc = HashmapInsertNode(pMap,pCur,pCur->iType != HASHMAP_INT_NODE);
@@ -2225,7 +2236,23 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		if( rc != SXRET_OK ){
 			break;
 		}
+		if( bDrop ){
+			PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
+		}
 		pCur = pPrev; /* Reverse link */
+	}
+	if( bDrop ){
+		ph7_vm *pVm = pCtx->pVm;
+		sxu32 nSrcIdx = apArg[0]->nIdx;
+		ph7_value *pVar;
+		int bLost;
+		pVar = nSrcIdx != SXU32_HIGH ? (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx) : apArg[0];
+		bLost = pVar == 0 || (pVar->iFlags & MEMOBJ_HASHMAP) == 0
+			|| (ph7_hashmap *)pVar->x.pOther != pSrc;
+		PH7_HashmapUnref(pSrc);
+		if( bLost ){
+			return PH7_VmThrowException(pCtx,"Error","Array was modified during array_splice operation");
+		}
 	}
 	/* Insert replacement elements at the correct position */
 	if( pRep ){
