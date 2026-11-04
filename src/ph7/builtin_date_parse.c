@@ -8979,6 +8979,36 @@ static int DtDateRestore(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
  * the internal shape becomes a property of the object. A REFERENCE is skipped, which
  * PHL cannot receive here (the pairs arrive already dereferenced).
  */
+/*
+ * php's update_property, the write both restore walks make for a payload key.
+ * A MANGLED key names its scope: a protected one (`\0*\0p`) is the object's own
+ * property, a private one (`\0C\0p`) is written as class C sees it and dropped
+ * when there is no class C. A name the class does not DECLARE is dropped too,
+ * which is what the engine's own unserialize does with one: PHL has no dynamic
+ * properties, where php creates (and deprecates) them.
+ */
+static void DtUpdateProperty(ph7_class_instance *pThis,const char *zKey,int nKey,ph7_value *pVal)
+{
+	if( nKey > 0 && zKey[0] == 0 ){
+		SyString sCls,sName;
+		if( !PH7_UnmangleAttrName(zKey,(sxu32)nKey,&sCls,&sName) || sName.nByte < 1 ){
+			return;
+		}
+		if( !(sCls.nByte == 1 && sCls.zString[0] == '*') ){
+			if( PH7_VmLookupClass(pThis->pVm,sCls.zString,sCls.nByte) == 0 ){
+				return;
+			}
+			if( SyHashGet(&pThis->hAttr,(const void *)zKey,(sxu32)nKey) != 0 ){
+				/* an ancestor's private, filed under its mangled name */
+				PH7_NativeSetProp(pThis->pVm,pThis,zKey,(sxu32)nKey,pVal);
+				return;
+			}
+		}
+		PH7_NativeSetProp(pThis->pVm,pThis,sName.zString,sName.nByte,pVal);
+		return;
+	}
+	PH7_NativeSetProp(pThis->pVm,pThis,zKey,(sxu32)nKey,pVal);
+}
 typedef struct dt_restore_ctx dt_restore_ctx;
 struct dt_restore_ctx
 {
@@ -8999,10 +9029,7 @@ static int DtRestoreWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	 || (!pRes->bZoneOnly && nKey == 4 && SyMemcmp(zKey,"date",4) == 0) ){
 		return PH7_OK;
 	}
-	/* A name the class does not DECLARE is dropped, which is what the engine's own
-	 * unserialize does with one: PHL has no dynamic properties, where php creates
-	 * (and deprecates) them. */
-	PH7_NativeSetProp(pRes->pThis->pVm,pRes->pThis,zKey,(sxu32)nKey,pVal);
+	DtUpdateProperty(pRes->pThis,zKey,nKey,pVal);
 	return PH7_OK;
 }
 static void DtRestoreCustomProps(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData,
@@ -9408,7 +9435,7 @@ static int DtPropRestoreWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 			return PH7_OK;
 		}
 	}
-	PH7_NativeSetProp(pRes->pThis->pVm,pRes->pThis,zKey,(sxu32)nKey,pVal);
+	DtUpdateProperty(pRes->pThis,zKey,nKey,pVal);
 	return PH7_OK;
 }
 /* The shared body of __unserialize/__wakeup/__set_state for the two classes:
