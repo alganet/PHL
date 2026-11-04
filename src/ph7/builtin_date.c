@@ -1339,15 +1339,17 @@ PH7_PRIVATE int PH7_builtin_idate(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	int nLen;
 	Sytm sTm;
 	time_t t = 0; /* The resolved timestamp; 'U' must report THIS, not time(0) */
-	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
-		/* Missing/Invalid argument,return -1 */
-		ph7_result_int(pCtx,-1);
+	if( nArg < 1 ){
+		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php's $format is a string (an int 1 is "1", an unrecognized token) and
+	 * must be exactly ONE character: anything else is this warning and false */
 	zFormat = ph7_value_to_string(apArg[0],&nLen);
-	if( nLen < 1 ){
-		/* Don't bother processing return -1*/
-		ph7_result_int(pCtx,-1);
+	if( nLen != 1 ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"idate format is one char");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
 	}
 	if( nArg < 2 ){
 		time(&t);
