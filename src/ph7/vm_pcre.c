@@ -889,8 +889,10 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 							pMarkArray = ph7_context_new_array(pCtx);
 						}
 						if( pMarkArray ){
+							/* keyed by the MATCH's number: a match that passed no
+							 * mark leaves a gap (php) */
 							ph7_value_string(pVal,(const char *)zMark,-1);
-							ph7_array_add_elem(pMarkArray,0,pVal);
+							ph7_array_add_intkey_elem(pMarkArray,totalMatches,pVal);
 							ph7_value_reset_string_cursor(pVal);
 						}
 					}
