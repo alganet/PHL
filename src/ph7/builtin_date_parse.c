@@ -7029,10 +7029,6 @@ static int vm_builtin_DateInterval_format(ph7_context *pCtx,int nArg,ph7_value *
 	return PH7_OK;
 }
 /* Is this value an instance of the named class? */
-/* php's DatePeriod counts its included bounds into `recurrences`: one for the
- * start date unless EXCLUDE_START_DATE (1), one for the end with
- * INCLUDE_END_DATE (2) */
-#define DP_REC_BOUNDS(iOpt) ((((iOpt) & 1) == 0 ? 1 : 0) + (((iOpt) & 2) != 0 ? 1 : 0))
 static int DtValueIsA(ph7_vm *pVm,ph7_value *pVal,const char *zClass)
 {
 	ph7_class *pClass;
@@ -7062,6 +7058,45 @@ static int DtValueIsA(ph7_vm *pVm,ph7_value *pVal,const char *zClass)
  * number the caller wrote, and once on that number plus the dates the OPTIONS
  * add -- two different exception classes and two different sentences. */
 #define DP_REC_LIMIT 2147483640
+/* php's DatePeriod counts its included bounds into `recurrences`: one for the
+ * start date unless EXCLUDE_START_DATE (1), one for the end with
+ * INCLUDE_END_DATE (2) */
+#define DP_REC_BOUNDS(iOpt) ((((iOpt) & 1) == 0 ? 1 : 0) + (((iOpt) & 2) != 0 ? 1 : 0))
+/*
+ * php's ISO-interval scanner takes a date in exactly two shapes, both UTC:
+ * YYYYMMDDTHHMMSSZ and YYYY-MM-DDTHH:MM:SSZ, each field in its own range (a
+ * month 01..12, a day 01..31, an hour 00..24, minutes and seconds 00..59). No
+ * offset, no other spelling: those are its "Unknown or bad format".
+ */
+static int DpIsoDateShape(const char *z,int n)
+{
+	static const char zBasic[] = "dddddddd" "Tdddddd" "Z";
+	static const char zExt[] = "dddd-dd-dd" "Tdd:dd:dd" "Z";
+	const char *zShape;
+	int i,iMo,iDay,iH,iMi,iS,iOff;
+	if( n == (int)sizeof(zBasic) - 1 ){
+		zShape = zBasic;
+		iOff = 0;
+	}else if( n == (int)sizeof(zExt) - 1 ){
+		zShape = zExt;
+		iOff = 1;
+	}else{
+		return 0;
+	}
+	for( i = 0 ; i < n ; i++ ){
+		if( zShape[i] == 'd' ? !SyisDigit(z[i]) : z[i] != zShape[i] ){
+			return 0;
+		}
+	}
+#define DP_D2(k) ((z[k] - '0') * 10 + (z[(k)+1] - '0'))
+	iMo = DP_D2(4 + iOff);
+	iDay = DP_D2(6 + 2*iOff);
+	iH = DP_D2(9 + 2*iOff);
+	iMi = DP_D2(11 + 3*iOff);
+	iS = DP_D2(13 + 4*iOff);
+#undef DP_D2
+	return iMo >= 1 && iMo <= 12 && iDay >= 1 && iDay <= 31 && iH <= 24 && iMi <= 59 && iS <= 59;
+}
 static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,ph7_value **apArg,
 	const char *zIsoStartClass,const char *zCallee)
 {
@@ -7074,65 +7109,102 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		return PH7_VmThrowException(pCtx,"TypeError","%s",zBadArgs);
 	}
 	if( apArg[0]->iFlags & MEMOBJ_STRING ){
-		/* The ISO-8601 form: "R<n>/<start>/<duration>". php's second argument is
-		 * then the OPTIONS bitmask, not an interval. */
+		/* The ISO-8601 form. php's second argument is then the OPTIONS bitmask,
+		 * not an interval. php's scanner reads `/`-separated parts in any order
+		 * -- an `R<n>` recurrence count, a `P...` duration, and dates (the first
+		 * the start, a second the end) -- skipping an empty part, and only then
+		 * names what is missing: the start, then the interval, then an end date
+		 * or a count. A part it cannot read is "Unknown or bad format". */
 		const char *zSpec = (const char *)SyBlobData(&apArg[0]->sBlob);
 		int nSpec = (int)SyBlobLength(&apArg[0]->sBlob);
-		const char *zStart,*zDur;
-		int nStart,nDur,k;
+		const char *zCur = zSpec, *zStop = &zSpec[nSpec];
 		sxi64 nRec = 0;
 		sxi64 aIv[DT_IV_USLOT + 1];
-		dt_state sState;
-		char zNameBuf[16];
-		const char *zErr;
-		int iPos,nDigits;
-		char cAt;
+		dt_state sState,sEndState;
+		char zNameBuf[16],zEndNameBuf[16];
+		int bStart = 0,bEnd = 0,bIv = 0,bRec = 0;
 		ph7_class_instance *pStart,*pIv;
 		if( nArg > 1 && (apArg[1]->iFlags & MEMOBJ_INT) ){
 			iOptions = apArg[1]->x.iVal;
 		}
-		if( nSpec < 2 || zSpec[0] != 'R' ){
+		for(;;){
+			const char *zSeg = zCur;
+			int nSeg;
+			/* (php's separators: '/', a space, '.', ',' and a tab) */
+			while( zCur < zStop && zCur[0] != '/' && zCur[0] != ' ' && zCur[0] != '.'
+			 && zCur[0] != ',' && zCur[0] != '\t' ){
+				zCur++;
+			}
+			nSeg = (int)(zCur - zSeg);
+			if( nSeg > 0 ){
+				int bBad = 0;
+				if( zSeg[0] == 'R' ){
+					int nDigits = DtIvDigits(&zSeg[1],&zSeg[nSeg],&nRec);
+					if( nDigits == 0 || 1 + nDigits != nSeg ){
+						bBad = 1;
+					}else if( nDigits > 9 ){
+						/* php's ISO scanner reads at most NINE digits of the count
+						 * and drops the rest on the floor -- `R2147483639/...` is
+						 * 214748363 recurrences there. */
+						nRec = 0;
+						DtIvDigits(&zSeg[1],&zSeg[1 + 9],&nRec);
+					}
+					bRec = 1;
+				}else if( zSeg[0] == 'P' ){
+					bBad = DtIvParseIso(zSeg,nSeg,aIv) != 0;
+					bIv = 1;
+				}else{
+					/* a date after a date OR after the duration is the END (php's
+					 * rule; a later one replaces it), the first one the start */
+					int bIsEnd = bStart || bIv;
+					dt_state *pState = bIsEnd ? &sEndState : &sState;
+					char *zBuf = bIsEnd ? zEndNameBuf : zNameBuf;
+					const char *zErr;
+					int iPos;
+					char cAt;
+					if( !DpIsoDateShape(zSeg,nSeg) ){
+						bBad = 1;
+					}else if( DtInitState(pCtx,zSeg,nSeg,0,pVm->zDefTz,(int)pVm->nDefTz,
+						DT_ZONE_DEFAULT_KIND,pState,zBuf,sizeof(zNameBuf),&zErr,&iPos,&cAt) != 0 ){
+						bBad = 1;
+					}else if( pState->iZoneKind == DT_ZONE_ABBR && pState->nName == 1
+					 && (pState->zName[0] == 'Z' || pState->zName[0] == 'z') ){
+						/* a trailing `Z` is the OFFSET 0 there (timezone_type 1,
+						 * "+00:00"), not the abbreviation the date parser makes */
+						pState->iZoneKind = DT_ZONE_OFFSET;
+						pState->iOff = 0;
+						pState->nName = DtOffName(zBuf,sizeof(zNameBuf),0);
+						pState->zName = zBuf;
+					}
+					if( bIsEnd ){
+						bEnd = 1;
+					}else{
+						bStart = 1;
+					}
+				}
+				if( bBad ){
+					return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
+						"Unknown or bad format (%.*s)",DtCStrLen(zSpec,nSpec),zSpec);
+				}
+			}
+			if( zCur >= zStop ){
+				break;
+			}
+			zCur++;   /* past the '/' */
+		}
+		if( !bStart ){
 			return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
-				"Unknown or bad format (%.*s)",DtCStrLen(zSpec,nSpec),zSpec);
+				"%s(): ISO interval must contain a start date, \"%.*s\" given",zCallee,nSpec,zSpec);
 		}
-		nDigits = DtIvDigits(&zSpec[1],&zSpec[nSpec],&nRec);
-		k = 1 + nDigits;
-		if( nDigits == 0 || k >= nSpec || zSpec[k] != '/' ){
+		if( !bIv ){
 			return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
-				"Unknown or bad format (%.*s)",DtCStrLen(zSpec,nSpec),zSpec);
+				"%s(): ISO interval must contain an interval, \"%.*s\" given",zCallee,nSpec,zSpec);
 		}
-		if( nDigits > 9 ){
-			/* php's ISO scanner reads at most NINE digits of the count and drops
-			 * the rest on the floor -- `R2147483639/...` is 214748363 recurrences
-			 * there, and `R99999999999999999999/...` is 999999999. Reading them
-			 * all was a silent wrong answer here. */
-			nRec = 0;
-			DtIvDigits(&zSpec[1],&zSpec[1 + 9],&nRec);
-		}
-		if( nRec < 1 ){
-			/* `R0` is php's refusal, and it is worded as a MISSING count rather
-			 * than an out-of-range one. */
+		if( (!bEnd && !bRec) || (bRec && nRec < 1 && !bEnd) ){
+			/* (`R0` is the same refusal, worded as a MISSING count) */
 			return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
 				"%s(): ISO interval must contain an end date or a recurrence count, "
 				"\"%.*s\" given",zCallee,nSpec,zSpec);
-		}
-		zStart = &zSpec[k+1];
-		nStart = 0;
-		while( &zStart[nStart] < &zSpec[nSpec] && zStart[nStart] != '/' ){
-			nStart++;
-		}
-		if( &zStart[nStart] >= &zSpec[nSpec] ){
-			return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
-				"Unknown or bad format (%.*s)",DtCStrLen(zSpec,nSpec),zSpec);
-		}
-		zDur = &zStart[nStart+1];
-		nDur = (int)(&zSpec[nSpec] - zDur);
-		if( DtInitState(pCtx,zStart,nStart,0,pVm->zDefTz,(int)pVm->nDefTz,
-			DT_ZONE_DEFAULT_KIND,&sState,
-			zNameBuf,sizeof(zNameBuf),&zErr,&iPos,&cAt) != 0
-		 || DtIvParseIso(zDur,nDur,aIv) != 0 ){
-			return PH7_VmThrowException(pCtx,"DateMalformedPeriodStringException",
-				"Unknown or bad format (%.*s)",DtCStrLen(zSpec,nSpec),zSpec);
 		}
 		/* php's two ISO entry points disagree on the class they build, and both
 		 * answers are load-bearing: `new DatePeriod("R2/...")` yields DateTime
@@ -7148,7 +7220,16 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		PH7_NativeSetAttrObj(pVm,pThis,"interval",pIv);
 		PH7_ClassInstanceUnref(pStart);
 		PH7_ClassInstanceUnref(pIv);
-		PH7_NativeSetAttrInt(pVm,pThis,"recurrences",nRec + DP_REC_BOUNDS(iOptions));
+		if( bEnd ){
+			ph7_class_instance *pEndObj = DtNewInstance(pVm,DtClass(pVm,zIsoStartClass));
+			if( pEndObj == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			DtStore(pVm,pEndObj,&sEndState);
+			PH7_NativeSetAttrObj(pVm,pThis,"end",pEndObj);
+			PH7_ClassInstanceUnref(pEndObj);
+		}
+		PH7_NativeSetAttrInt(pVm,pThis,"recurrences",(bRec ? nRec : 0) + DP_REC_BOUNDS(iOptions));
 	}else{
 		ph7_class_instance *pStart,*pIv,*pEnd;
 		if( !DtValueIsA(pVm,apArg[0],"DateTimeInterface")
