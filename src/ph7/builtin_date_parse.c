@@ -7440,6 +7440,7 @@ static int vm_builtin_DatePeriod_getRecurrences(ph7_context *pCtx,int nArg,ph7_v
  * since an excluded start date is stepped over without emitting one).
  */
 #define DP_IT_STEP PH7_NATIVE_IT_POS
+#define DP_IT_CURSOR PH7_NATIVE_IT_PRIV
 /*
  * One interval step from a date object: a NEW object, so a value already handed
  * to the caller is never mutated underneath it (php's iterator answers a fresh
@@ -7469,6 +7470,21 @@ static ph7_class_instance * DpAdvance(ph7_vm *pVm,ph7_class_instance *pCur,
  * date stops the walk (inclusively under INCLUDE_END_DATE) and a recurrence count
  * bounds the number of steps instead.
  */
+/*
+ * php's period walk keeps its OWN cursor and hands out a new date object at
+ * every step, so a loop that modify()s the date it was given changes nothing
+ * about the walk (`foreach ($period as $d) { $d->modify("3 tuesday"); }`). The
+ * cursor lives in a private slot; what current() answers is a copy of it.
+ */
+static void DpYield(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	ph7_class_instance *pCursor = PH7_NativeAttrObj(pIt,DP_IT_CURSOR);
+	ph7_class_instance *pCopy = pCursor ? PH7_CloneClassInstance(pCursor) : 0;
+	PH7_NativeSetAttrObj(pVm,pIt,PH7_NATIVE_IT_CUR,pCopy);
+	if( pCopy ){
+		PH7_ClassInstanceUnref(pCopy);
+	}
+}
 static void DpSettle(ph7_vm *pVm,ph7_class_instance *pIt)
 {
 	ph7_class_instance *pPeriod = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
@@ -7487,7 +7503,7 @@ static void DpSettle(ph7_vm *pVm,ph7_class_instance *pIt)
 	 * the walk wants recurrences + 1 dates, + 1 more for an included end) */
 	nTotal = PH7_NativeAttrInt(pPeriod,"recurrences") - (bInclStart ? 1 : 0) + 1;
 	for(;;){
-		ph7_class_instance *pCur = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR);
+		ph7_class_instance *pCur = PH7_NativeAttrObj(pIt,DP_IT_CURSOR);
 		sxi64 iStep = PH7_NativeAttrInt(pIt,DP_IT_STEP);
 		ph7_class_instance *pNext;
 		if( pCur == 0 ){
@@ -7519,7 +7535,7 @@ static void DpSettle(ph7_vm *pVm,ph7_class_instance *pIt)
 			PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
 			return;
 		}
-		PH7_NativeSetAttrObj(&(*pVm),pIt,PH7_NATIVE_IT_CUR,pNext);
+		PH7_NativeSetAttrObj(&(*pVm),pIt,DP_IT_CURSOR,pNext);
 		PH7_ClassInstanceUnref(pNext);
 		PH7_NativeSetAttrInt(&(*pVm),pIt,DP_IT_STEP,iStep + 1);
 	}
@@ -7534,28 +7550,30 @@ static void DpRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 		PH7_NativeSetAttrBool(pVm,pThis,PH7_NATIVE_IT_DONE,1);
 		return;
 	}
-	PH7_NativeSetAttrObj(pVm,pThis,PH7_NATIVE_IT_CUR,pCur);
+	PH7_NativeSetAttrObj(pVm,pThis,DP_IT_CURSOR,pCur);
 	PH7_ClassInstanceUnref(pCur);
 	PH7_NativeSetAttrInt(pVm,pThis,PH7_NATIVE_IT_KEY,0);
 	PH7_NativeSetAttrInt(pVm,pThis,DP_IT_STEP,0);
 	DpSettle(pVm,pThis);
+	DpYield(pVm,pThis);
 }
 static void DpNext(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_class_instance *pPeriod,*pIv,*pCur,*pNext;
 	pPeriod = PH7_NativeAttrObj(pThis,PH7_NATIVE_IT_SRC);
 	pIv = pPeriod ? PH7_NativeAttrObj(pPeriod,"interval") : 0;
-	pCur = PH7_NativeAttrObj(pThis,PH7_NATIVE_IT_CUR);
+	pCur = PH7_NativeAttrObj(pThis,DP_IT_CURSOR);
 	pNext = (pIv && pCur) ? DpAdvance(pVm,pCur,pIv) : 0;
 	if( pNext == 0 ){
 		PH7_NativeSetAttrBool(pVm,pThis,PH7_NATIVE_IT_DONE,1);
 		return;
 	}
-	PH7_NativeSetAttrObj(pVm,pThis,PH7_NATIVE_IT_CUR,pNext);
+	PH7_NativeSetAttrObj(pVm,pThis,DP_IT_CURSOR,pNext);
 	PH7_ClassInstanceUnref(pNext);
 	PH7_NativeSetAttrInt(pVm,pThis,DP_IT_STEP,PH7_NativeAttrInt(pThis,DP_IT_STEP) + 1);
 	PH7_NativeSetAttrInt(pVm,pThis,PH7_NATIVE_IT_KEY,PH7_NativeAttrInt(pThis,PH7_NATIVE_IT_KEY) + 1);
 	DpSettle(pVm,pThis);
+	DpYield(pVm,pThis);
 }
 /*
  * php's DatePeriod::$current IS the walk's cursor: the date the iterator sits on,
@@ -7571,7 +7589,7 @@ static void DpPublish(ph7_vm *pVm,ph7_class_instance *pIt)
 	if( pPeriod == 0 ){
 		return;
 	}
-	PH7_NativeSetAttrObj(&(*pVm),pPeriod,"current",PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR));
+	PH7_NativeSetAttrObj(&(*pVm),pPeriod,"current",PH7_NativeAttrObj(pIt,DP_IT_CURSOR));
 }
 /*
  * php refuses the WALK of an unconstructed period, not the door to it: its

@@ -3600,6 +3600,7 @@ struct PH7_NativeIterVtab
 #define PH7_NATIVE_IT_POS  "__pos"
 #define PH7_NATIVE_IT_AUX  "__aux"
 #define PH7_NATIVE_IT_DONE "__done"
+#define PH7_NATIVE_IT_PRIV "__priv"   /* a walk's own cursor object, never handed out */
 PH7_PRIVATE sxi32 PH7_VmInstallNativeIterator(ph7_vm *pVm);
 PH7_PRIVATE ph7_class_instance * PH7_NativeIteratorNew(ph7_vm *pVm,ph7_class_instance *pSrc);
 /*
