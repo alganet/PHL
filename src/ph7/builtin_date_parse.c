@@ -6671,6 +6671,30 @@ static int DtIvParseIso(const char *zIn,int nIn,sxi64 *aOut)
 	if( nIn < 2 || zIn[0] != 'P' || zIn[nIn-1] == 'T' ){
 		return -1;
 	}
+	if( nIn == 20 ){
+		/* php's COMBINED form, PYYYY-MM-DDTHH:MM:SS: each field in its own range
+		 * (a month 00..12, a day 00..31, an hour 00..24, minutes and seconds
+		 * 00..59) */
+		static const char zShape[] = "Pdddd-dd-ddTdd:dd:dd";
+		int i,bShape = 1;
+		for( i = 0 ; i < nIn && bShape ; i++ ){
+			bShape = zShape[i] == 'd' ? SyisDigit(zIn[i]) : zIn[i] == zShape[i];
+		}
+		if( bShape ){
+#define DT_IV_D2(k) ((sxi64)(zIn[k] - '0') * 10 + (zIn[(k)+1] - '0'))
+			aOut[0] = DT_IV_D2(1) * 100 + DT_IV_D2(3);
+			aOut[1] = DT_IV_D2(6);
+			aOut[2] = DT_IV_D2(9);
+			aOut[3] = DT_IV_D2(12);
+			aOut[4] = DT_IV_D2(15);
+			aOut[5] = DT_IV_D2(18);
+#undef DT_IV_D2
+			if( aOut[1] > 12 || aOut[2] > 31 || aOut[3] > 24 || aOut[4] > 59 || aOut[5] > 59 ){
+				return -1;
+			}
+			return 0;
+		}
+	}
 	z++;
 	while( z < zEnd ){
 		sxi64 v;
