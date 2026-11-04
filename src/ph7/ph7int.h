@@ -3709,6 +3709,12 @@ struct ph7_class_instance
  * skips the scan, and no finally's new exception takes it as its previous). It never
  * leaves the fiber: the release that raised it drops it there. */
 #define VM_INSTANCE_GRACEFUL_EXIT 0x4000
+/* ph7_class_instance::iFlags bit: php's per-object JSON recursion guard
+ * (ZEND_GUARD_PROTECT_RECURSION(guard, JSON)), set while the object's
+ * jsonSerialize() runs. It belongs to the OBJECT, not to one json_encode() call:
+ * a json_encode($this) from inside jsonSerialize() -- or from a __debugInfo() a
+ * var_dump there reaches -- is JSON_ERROR_RECURSION. */
+#define VM_INSTANCE_JSON_SERIALIZING 0x2000
 /*
  * Is this instance slot kept OUT of every surface that shows the object? Two
  * unrelated reasons say yes: the class calls it an engine slot

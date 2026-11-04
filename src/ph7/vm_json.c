@@ -655,10 +655,26 @@ static sxi32 VmJsonEncode(
 			if( pMethod ){
 				ph7_value sResult;
 				sxi32 rc;
+				if( pThis->iFlags & VM_INSTANCE_JSON_SERIALIZING ){
+					/* the object's own jsonSerialize() is already running, under
+					 * this json_encode() or another one */
+					if( iFlags & JSON_PARTIAL_OUTPUT_ON_ERROR ){
+						pCtx->pVm->json_rc = JSON_ERROR_RECURSION;
+						JSON_EMIT(pData,ph7_result_string(pCtx,"null",(int)sizeof("null")-1));
+						return PH7_OK;
+					}
+					pData->fail = 1;
+					pData->failRc = JSON_ERROR_RECURSION;
+					return PH7_OK;
+				}
 				PH7_MemObjInit(pVm,&sResult);
+				pThis->iFlags |= VM_INSTANCE_JSON_SERIALIZING;
+				pThis->iRef++;   /* the guard is cleared on THIS object below */
 				rc = PH7_VmCallClassMethod(pVm,pThis,pMethod,&sResult,0,0);
 				if( rc == PH7_EXCEPTION ){
 					/* Let jsonSerialize()'s throw propagate */
+					pThis->iFlags &= ~VM_INSTANCE_JSON_SERIALIZING;
+					PH7_ClassInstanceUnref(pThis);
 					PH7_MemObjRelease(&sResult);
 					pData->exc = 1;
 					return PH7_EXCEPTION;
@@ -667,7 +683,10 @@ static sxi32 VmJsonEncode(
 				 && (ph7_class_instance *)sResult.x.pOther == pThis ){
 					/* php's one self-reference exception: jsonSerialize()
 					 * returning $this encodes the object's own property view —
-					 * no re-dispatch, no recursion error. */
+					 * no re-dispatch, no recursion error -- and drops the
+					 * guard first. */
+					pThis->iFlags &= ~VM_INSTANCE_JSON_SERIALIZING;
+					PH7_ClassInstanceUnref(pThis);
 					PH7_MemObjRelease(&sResult);
 				}else{
 					bProps = 0;
@@ -679,13 +698,18 @@ static sxi32 VmJsonEncode(
 					 * level deeper than php and would have charged $depth for a
 					 * container php does not charge. */
 					if( SySetPut(&pData->aPath,(const void *)&pThis) != SXRET_OK ){
+						pThis->iFlags &= ~VM_INSTANCE_JSON_SERIALIZING;
 						PH7_MemObjRelease(&sResult);
+						PH7_ClassInstanceUnref(pThis);
 						pData->oom = 1;
 						return PH7_OK;
 					}
 					VmJsonEncode(&sResult,pData);
 					(void)SySetPop(&pData->aPath);
+					/* ...a replacement is encoded UNDER the guard (php) */
+					pThis->iFlags &= ~VM_INSTANCE_JSON_SERIALIZING;
 					PH7_MemObjRelease(&sResult);
+					PH7_ClassInstanceUnref(pThis);
 					if( pData->exc ){
 						return PH7_EXCEPTION;
 					}
