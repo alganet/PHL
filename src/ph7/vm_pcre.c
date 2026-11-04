@@ -624,6 +624,20 @@ static int PcreResolveOffset(ph7_value *pArg,int nSubLen,PCRE2_SIZE *pOut)
 	*pOut = (PCRE2_SIZE)iOff;
 	return 1;
 }
+/*
+ * php refuses an $offset of PHP_INT_MIN -- the one value whose negation does not
+ * exist -- with a ValueError, once the pattern has compiled and before $matches
+ * is touched. Answers 1 when it threw.
+ */
+static int PcreOffsetIsMin(ph7_context *pCtx,const char *zFunc,int nArg,ph7_value **apArg)
+{
+	if( nArg < 5 || ph7_value_to_int64(apArg[4]) != SMALLEST_INT64 ){
+		return 0;
+	}
+	PH7_VmThrowException(pCtx,"ValueError",
+		"%s(): Argument #5 ($offset) must be greater than -9223372036854775808",zFunc);
+	return 1;
+}
 static int PcreBadOffset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	if( nArg >= 3 ){
@@ -664,6 +678,9 @@ static int PH7_builtin_preg_match(ph7_context *pCtx, int nArg, ph7_value **apArg
 	pCode = PcreCompile(pCtx, zPattern, nPatLen, &nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx, 0);
+		return PH7_OK;
+	}
+	if( PcreOffsetIsMin(pCtx, "preg_match", nArg, apArg) ){
 		return PH7_OK;
 	}
 	/* php empties $matches once the pattern compiles, before anything else */
@@ -755,6 +772,9 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		/* php answers FALSE, not 0 -- the declared return type is int|false and a
 		 * caller cannot tell a refused pattern from "no matches" otherwise. */
 		ph7_result_bool(pCtx, 0);
+		return PH7_OK;
+	}
+	if( PcreOffsetIsMin(pCtx, "preg_match_all", nArg, apArg) ){
 		return PH7_OK;
 	}
 	/* php empties $matches once the pattern compiles, before anything else */
