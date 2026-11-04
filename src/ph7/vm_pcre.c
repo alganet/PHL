@@ -217,7 +217,11 @@ static sxi32 PcreMapFlags(
 			case 'm': *pCompileOpts |= PCRE2_MULTILINE; break;
 			case 's': *pCompileOpts |= PCRE2_DOTALL; break;
 			case 'x': *pCompileOpts |= PCRE2_EXTENDED; break;
-			case 'u': *pCompileOpts |= PCRE2_UTF | PCRE2_UCP; break;
+			case 'u':
+				/* ...and php turns \C off under it: the one-code-unit escape
+				 * can split a UTF-8 character */
+				*pCompileOpts |= PCRE2_UTF | PCRE2_UCP | PCRE2_NEVER_BACKSLASH_C;
+				break;
 			case 'A': *pCompileOpts |= PCRE2_ANCHORED; break;
 			case 'D': *pCompileOpts |= PCRE2_DOLLAR_ENDONLY; break;
 			case 'U': *pCompileOpts |= PCRE2_UNGREEDY; break;
@@ -306,7 +310,10 @@ static pcre2_code *PcreCompileQuiet(
 		PCRE2_UCHAR errbuf[256];
 		pcre2_get_error_message(errcode, errbuf, sizeof(errbuf));
 		SyBufferFormat(zErr, nErr,
-			"Compilation failed: %s at offset %d", (const char *)errbuf, (int)erroffset);
+			"Compilation failed: %s at offset %d",
+			errcode == PCRE2_ERROR_BACKSLASH_C_CALLER_DISABLED
+				? "using \\C is incompatible with the 'u' modifier" : (const char *)errbuf,
+			(int)erroffset);
 		pVm->iPcreLastError = PHP_PREG_INTERNAL_ERROR;
 		return 0;
 	}
