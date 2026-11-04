@@ -1362,11 +1362,14 @@ static int VmJsonAppendChecked(ph7_value *pWorker,const char *zIn,sxu32 nByte,in
 		if( i > iRun ){
 			ph7_value_string(pWorker,&zIn[iRun],(int)(i - iRun));
 		}
-		nLen = VmJsonBadUtf8Len(&z[i],nByte - i);
+		/* php's string scanner meets an invalid byte ONE at a time (anything its
+		 * UTF-8 rule does not match is a single `ANY`), so the decoder stands in
+		 * once per BYTE -- `\xe2\x82x` is two U+FFFD and an x -- where the encoder
+		 * collapses the sequence */
 		if( iFlags & JSON_INVALID_UTF8_SUBSTITUTE ){
 			ph7_value_string(pWorker,"\357\277\275",3); /* U+FFFD */
 		}
-		i += nLen;
+		i += 1;
 		iRun = i;
 	}
 	if( i > iRun ){
