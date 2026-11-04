@@ -6970,13 +6970,14 @@ static int vm_builtin_DateInterval_construct(ph7_context *pCtx,int nArg,ph7_valu
 /*
  * DateInterval::createFromDateString(string $datetime). Shared with the
  * date_interval_create_from_date_string() alias, which WARNS and answers false
- * where the method throws.
+ * where the method throws. Unlike the date factories it is not late-bound: php
+ * builds a DateInterval whichever class the call named.
  */
 static ph7_class_instance * DtIvFromDateString(ph7_context *pCtx,const char *zIn,int nIn,
 	int *piPos,char *pcAt,const char **pzReason,int *pbNonRel)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_class *pClass = DtFactoryClass(pCtx,"DateInterval");
+	ph7_class *pClass = DtClass(pVm,"DateInterval");
 	ph7_class_instance *pObj;
 	sxi64 aVal[DT_IV_USLOT + 1];
 	int rc;
