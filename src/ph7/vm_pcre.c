@@ -439,6 +439,33 @@ static PCRE2_SIZE PcreEmptyMatchNext(pcre2_code *pCode, const char *zSubject,
 	return n;
 }
 /*
+ * php's step to the next match, Perl's /g: after an EMPTY match at X it first
+ * tries again AT X, anchored, with PCRE2_NOTEMPTY_ATSTART -- so a lazy
+ * quantifier's non-empty match there, or one \K reports past X, is taken -- and
+ * only when that fails steps one character on and searches as usual. *pbRetry
+ * carries "the last match was empty" from one call to the next; *pnStart is the
+ * search offset, moved by the step. Answers pcre2_match's code.
+ */
+static int PcreNextMatch(pcre2_code *pCode, const char *zSubject, int nSubLen,
+	PCRE2_SIZE *pnStart, int *pbRetry, pcre2_match_data *pMatchData, pcre2_match_context *pMctx)
+{
+	if( *pbRetry ){
+		int rc;
+		*pbRetry = 0;
+		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen, *pnStart,
+			PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED, pMatchData, pMctx);
+		if( rc != PCRE2_ERROR_NOMATCH ){
+			return rc;
+		}
+		if( *pnStart >= (PCRE2_SIZE)nSubLen ){
+			return PCRE2_ERROR_NOMATCH;
+		}
+		*pnStart = PcreEmptyMatchNext(pCode, zSubject, nSubLen, *pnStart);
+	}
+	return pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen, *pnStart, 0,
+		pMatchData, pMctx);
+}
+/*
  * php reports the NAME of the (*MARK)/(*:NAME) verb the successful match path last
  * passed through, under the string key "MARK". The key exists only when the match
  * actually reached a mark -- a pattern that HAS marks but matched down an unmarked
@@ -751,6 +778,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 	pcre2_match_data *pMatchData;
 	sxu32 nCapture;
 	PCRE2_SIZE startOffset = 0;
+	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
 	int iFlags = PHP_PREG_PATTERN_ORDER;
 	int totalMatches = 0;
 	int bMatchErr = 0;
@@ -806,8 +834,8 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		if( (iFlags & 0xFF) == PHP_PREG_SET_ORDER ){
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
-				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-					startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
+				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+					pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
@@ -819,11 +847,8 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 					ph7_array_add_intkey_elem(pOutArray, totalMatches, pSet);
 					ph7_context_release_value(pCtx, pSet);
 				}
-				if( ovector[1] == ovector[0] ){
-					startOffset = PcreEmptyMatchNext(pCode, zSubject, nSubLen, ovector[0]);
-				}else{
-					startOffset = ovector[1];
-				}
+				startOffset = ovector[1];
+				bRetry = ovector[1] == ovector[0];
 				totalMatches++;
 			}
 		}else{
@@ -848,8 +873,8 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 			}
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
-				rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-					startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
+				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+					pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
 					break;
@@ -917,11 +942,8 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 					}
 					ph7_context_release_value(pCtx, pVal);
 				}
-				if( ovector[1] == ovector[0] ){
-					startOffset = PcreEmptyMatchNext(pCode, zSubject, nSubLen, ovector[0]);
-				}else{
-					startOffset = ovector[1];
-				}
+				startOffset = ovector[1];
+				bRetry = ovector[1] == ovector[0];
 				totalMatches++;
 			}
 			if( apGroupArrays ){
@@ -990,6 +1012,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	ph7_value *pArray;
 	ph7_value *pVal;
 	PCRE2_SIZE startOffset = 0, lastOffset = 0;
+	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
 	int limit = -1;
 	int iFlags = 0;
 	int nPieces = 0;
@@ -1033,8 +1056,8 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 		if( limit > 0 && nPieces >= limit - 1 ){
 			break; /* Last piece gets the remainder */
 		}
-		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1103,11 +1126,8 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 			}
 			/* Advance */
 			lastOffset = matchEnd;
-			if( matchEnd == matchStart ){
-				startOffset = PcreEmptyMatchNext(pCode, zSubject, nSubLen, matchStart);
-			}else{
-				startOffset = matchEnd;
-			}
+			startOffset = matchEnd;
+			bRetry = matchEnd == matchStart;
 		}
 	}
 	/* Add trailing piece */
@@ -1224,6 +1244,8 @@ static int PcreDoReplace(
 {
 	pcre2_match_data *pMatchData;
 	PCRE2_SIZE startOffset = 0;
+	PCRE2_SIZE nCopy = 0;    /* where the text not yet copied starts */
+	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
 	int nReplacements = 0;
 	int bMatchErr = 0;
 	int rc;
@@ -1238,8 +1260,8 @@ static int PcreDoReplace(
 	while( startOffset <= (PCRE2_SIZE)nSubLen ){
 		PCRE2_SIZE *ovector;
 		if( limit >= 0 && nReplacements >= limit ) break;
-		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1248,33 +1270,21 @@ static int PcreDoReplace(
 			break;
 		}
 		ovector = pcre2_get_ovector_pointer(pMatchData);
-		/* Copy text before match */
-		if( ovector[0] > startOffset ){
-			SyBlobAppend(pOut, &zSubject[startOffset], (sxu32)(ovector[0] - startOffset));
+		/* Copy the text before the match: from where the last one ENDED, which a
+		 * step past an empty match leaves behind the search offset */
+		if( ovector[0] > nCopy ){
+			SyBlobAppend(pOut, &zSubject[nCopy], (sxu32)(ovector[0] - nCopy));
 		}
 		/* Expand replacement */
 		PcreExpandBackrefs(pOut, zRepl, nReplLen, zSubject, ovector, rc);
 		nReplacements++;
-		/* Advance */
-		if( ovector[1] == ovector[0] ){
-			/* Zero-width match: to make progress, emit the character AT THE MATCH
-			 * POSITION (ovector[0]) and step past it. The match can sit AHEAD of the
-			 * search start (a lookbehind/lookahead assertion, e.g. the camelCase
-			 * split /(?<=[[:lower:]])(?=[[:upper:]])/), so copying zSubject[startOffset]
-			 * grabbed the wrong byte ("fooBar" -> "foo far"). The text between
-			 * startOffset and ovector[0] was already copied above. */
-			PCRE2_SIZE nNext = PcreEmptyMatchNext(pCode, zSubject, nSubLen, ovector[0]);
-			if( ovector[0] < (PCRE2_SIZE)nSubLen ){
-				SyBlobAppend(pOut, &zSubject[ovector[0]], (sxu32)(nNext - ovector[0]));
-			}
-			startOffset = nNext;
-		}else{
-			startOffset = ovector[1];
-		}
+		/* Advance (PcreNextMatch takes the step an empty match needs) */
+		startOffset = nCopy = ovector[1];
+		bRetry = ovector[1] == ovector[0];
 	}
 	/* Copy remainder */
-	if( startOffset < (PCRE2_SIZE)nSubLen ){
-		SyBlobAppend(pOut, &zSubject[startOffset], (sxu32)(nSubLen - startOffset));
+	if( nCopy < (PCRE2_SIZE)nSubLen ){
+		SyBlobAppend(pOut, &zSubject[nCopy], (sxu32)(nSubLen - nCopy));
 	}
 	if( pCount ){
 		*pCount += nReplacements;
@@ -1587,6 +1597,8 @@ static sxi32 PcreDoCallbackReplace(
 {
 	pcre2_match_data *pMatchData;
 	PCRE2_SIZE startOffset = 0;
+	PCRE2_SIZE nCopy = 0;    /* where the text not yet copied starts */
+	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
 	int nReplacements = 0;
 	int bMatchErr = 0;
 	int rc;
@@ -1606,8 +1618,8 @@ static sxi32 PcreDoCallbackReplace(
 		sxi32 rcCb;
 
 		if( limit >= 0 && nReplacements >= limit ) break;
-		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen,
-			startOffset, 0, pMatchData, PcreMatchCtx(pCtx->pVm));
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
 				PcreSetMatchError(pCtx->pVm, rc);
@@ -1616,9 +1628,9 @@ static sxi32 PcreDoCallbackReplace(
 			break;
 		}
 		ovector = pcre2_get_ovector_pointer(pMatchData);
-		/* Copy text before match */
-		if( ovector[0] > startOffset ){
-			SyBlobAppend(pOut, &zSubject[startOffset], (sxu32)(ovector[0] - startOffset));
+		/* Copy the text before the match, from where the last one ended */
+		if( ovector[0] > nCopy ){
+			SyBlobAppend(pOut, &zSubject[nCopy], (sxu32)(ovector[0] - nCopy));
 		}
 		/* Build matches array for callback */
 		pMatchArr = ph7_context_new_array(pCtx);
@@ -1644,25 +1656,13 @@ static sxi32 PcreDoCallbackReplace(
 		PH7_MemObjRelease(&sResult);
 		ph7_context_release_value(pCtx, pMatchArr);
 		nReplacements++;
-		/* Advance */
-		if( ovector[1] == ovector[0] ){
-			/* Zero-width match: emit the character AT THE MATCH POSITION and step
-			 * past it. The match can sit AHEAD of the search start (a lookaround
-			 * assertion, e.g. the camelCase split), so copying zSubject[startOffset]
-			 * grabbed the wrong byte ("fooBar" -> "foo far") — the same fix
-			 * PcreDoReplace() carries. */
-			PCRE2_SIZE nNext = PcreEmptyMatchNext(pCode, zSubject, nSubLen, ovector[0]);
-			if( ovector[0] < (PCRE2_SIZE)nSubLen ){
-				SyBlobAppend(pOut, &zSubject[ovector[0]], (sxu32)(nNext - ovector[0]));
-			}
-			startOffset = nNext;
-		}else{
-			startOffset = ovector[1];
-		}
+		/* Advance (PcreNextMatch takes the step an empty match needs) */
+		startOffset = nCopy = ovector[1];
+		bRetry = ovector[1] == ovector[0];
 	}
 	/* Copy remainder */
-	if( startOffset < (PCRE2_SIZE)nSubLen ){
-		SyBlobAppend(pOut, &zSubject[startOffset], (sxu32)(nSubLen - startOffset));
+	if( nCopy < (PCRE2_SIZE)nSubLen ){
+		SyBlobAppend(pOut, &zSubject[nCopy], (sxu32)(nSubLen - nCopy));
 	}
 	*pCount += nReplacements;
 	pcre2_match_data_free(pMatchData);
