@@ -8627,9 +8627,23 @@ static void DtDateTimeShape(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOu
  * value. PHL built the three keys alone, so every property a subclass declared was
  * missing from var_dump, var_export, the (array) cast and json_encode.
  */
+/*
+ * The date classes answer php's get_properties_for, not get_debug_info, so a
+ * subclass that declares __debugInfo() is shown by IT in var_dump and print_r;
+ * the hook then declines and the engine's own __debugInfo() call runs. (No date
+ * class declares the method itself.)
+ */
+static int DtDebugIsUsers(ph7_class_instance *pThis,int bDebug)
+{
+	return bDebug
+		&& PH7_ClassExtractMethod(pThis->pClass,"__debugInfo",sizeof("__debugInfo")-1) != 0;
+}
 static sxi32 DtPresentDateTime(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
-	SXUNUSED(bDebug); /* php shows the same three keys to both handlers */
+	/* php shows the same three keys to both handlers */
+	if( DtDebugIsUsers(pThis,bDebug) ){
+		return SXERR_NOTFOUND;
+	}
 	DtAddCommonProps(&(*pVm),pThis,pOut);
 	DtDateTimeShape(&(*pVm),pThis,pOut);
 	return SXRET_OK;
@@ -8643,7 +8657,9 @@ static sxi32 DtPresentDateTime(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *
  */
 static sxi32 DtPresentProps(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
-	SXUNUSED(bDebug);
+	if( DtDebugIsUsers(pThis,bDebug) ){
+		return SXERR_NOTFOUND;
+	}
 	if( DtIsInit(pThis) ){
 		PH7_ClassInstanceToHashmapRaw(pThis,(ph7_hashmap *)pOut->x.pOther);
 	}else{
@@ -8666,7 +8682,9 @@ static void DtTimeZoneShape(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOu
 }
 static sxi32 DtPresentTimeZone(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
-	SXUNUSED(bDebug);
+	if( DtDebugIsUsers(pThis,bDebug) ){
+		return SXERR_NOTFOUND;
+	}
 	DtAddCommonProps(&(*pVm),pThis,pOut);   /* see DtPresentDateTime */
 	DtTimeZoneShape(&(*pVm),pThis,pOut);
 	return SXRET_OK;
