@@ -2390,18 +2390,17 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 	const char *zPrev = 0;
 	int bAny = 0;
 	int iRc,iFirst = 0,k;
-	/* php refuses an EMPTY string before it does anything else, and the test is
-	 * on what the caller handed over rather than on what the trim leaves: a
-	 * string of blanks parses as `now`. The constructors never see it, because
-	 * php hands THEM the word `now` in its place -- only modify() and the
-	 * component readers do. */
+	/* php's trim comes FIRST and the positions below are all measured from what
+	 * it leaves, so rebase on it here and every rule inherits the answer. */
+	DtTrimEnds(&zIn,&nLen);
+	/* php refuses an EMPTY string before it does anything else -- and a string
+	 * of blanks is one, once the trim has run (php 8.5: strtotime(" ") is false
+	 * and `new DateTime(" ")` throws). Only the constructors' literally empty
+	 * string is spared, because php hands THEM the word `now` in its place. */
 	if( nLen < 1 ){
 		DtRecErr(pRec,0,"Empty string");
 		return -1 - DT_ERR_EMPTY;
 	}
-	/* php's trim comes FIRST and the positions below are all measured from what
-	 * it leaves, so rebase on it here and every rule inherits the answer. */
-	DtTrimEnds(&zIn,&nLen);
 	z = zIn;
 	zEnd = &zIn[nLen];
 	/* The wider set php tolerates at the trailing END -- a carriage return, a

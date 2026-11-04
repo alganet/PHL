@@ -23,7 +23,7 @@ function strtotimeCases(): array {
 echo implode("\n", strtotimeCases()), "\n";
 --EXPECT--
  => false
-    => 1600000000
+    => false
 now => 1600000000
 @1500000000 => 1500000000
 @0 => 0
