@@ -857,6 +857,52 @@ PH7_PRIVATE int PH7_TzOffsetAt(int iZone,sxi64 iTs,sxi32 *piOff,int *pbDst,
 	return 1;
 }
 
+/*
+ * The switch zone iZone's offset at iTs took effect at -- timelib's
+ * `transition_time` -- or the smallest sxi64 when nothing precedes iTs (before
+ * the first row, or a zone with no rows at all). Past the last row a footer rule
+ * keeps switching, and its latest switch at or before iTs is the answer.
+ */
+PH7_PRIVATE int PH7_TzTransitionAt(int iZone,sxi64 iTs,sxi64 *piTrans)
+{
+	tz_block sB;
+	sxi64 iBest = (sxi64)((sxu64)1 << 63);
+	if( !TzBlock(iZone,&sB) ){
+		return 0;
+	}
+	if( sB.nTime > 0 && iTs >= TzI64(sB.aTime) ){
+		sxu32 iLo = 0,iHi = sB.nTime - 1;
+		while( iLo < iHi ){
+			sxu32 iMid = iLo + (iHi - iLo + 1) / 2;
+			if( TzI64(sB.aTime + iMid * 8) <= iTs ){
+				iLo = iMid;
+			}else{
+				iHi = iMid - 1;
+			}
+		}
+		iBest = TzI64(sB.aTime + iLo * 8);
+		if( iLo == sB.nTime - 1 && sB.zPosix ){
+			/* the footer's switches, walked forward from a little over a year
+			 * back (or from the last row, if that is later) */
+			sxi64 iFrom = iTs - 800 * (sxi64)86400,iNext;
+			sxi32 iOff;
+			int bDst,nAbbr,k;
+			const char *zAbbr;
+			if( iFrom < iBest ){
+				iFrom = iBest;
+			}
+			for( k = 0 ; k < 8
+			 && PH7_TzTransNextPosix(iZone,iFrom,&iNext,&iOff,&bDst,&zAbbr,&nAbbr)
+			 && iNext <= iTs ; ++k ){
+				iBest = iNext;
+				iFrom = iNext;
+			}
+		}
+	}
+	*piTrans = iBest;
+	return 1;
+}
+
 /* --- Transitions, one row at a time --------------------------------------- *
  *
  * getTransitions() wants the SWITCHES themselves rather than the offset at an

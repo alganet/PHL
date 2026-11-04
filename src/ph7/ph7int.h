@@ -7034,6 +7034,7 @@ PH7_PRIVATE void PH7_TzLocation(int iZone,double *prLat,double *prLong,
 PH7_PRIVATE const char * PH7_TzVersion(void);
 PH7_PRIVATE int PH7_TzOffsetAt(int iZone,sxi64 iTs,sxi32 *piOff,int *pbDst,
 	const char **pzAbbr,int *pnAbbr);
+PH7_PRIVATE int PH7_TzTransitionAt(int iZone,sxi64 iTs,sxi64 *piTrans);
 PH7_PRIVATE int PH7_TzTransCount(int iZone);
 PH7_PRIVATE int PH7_TzTransAt(int iZone,int i,sxi64 *piTs,sxi32 *piOff,int *pbDst,
 	const char **pzAbbr,int *pnAbbr);

@@ -3286,6 +3286,187 @@ static void DtCivilDiff(sxi64 iTs1,int uSec1,sxi32 iOff1,sxi64 iTs2,int uSec2,sx
 	pOut->nDays = (iLb - iLa) / 86400;
 	pOut->bInvert = bInvert;
 }
+#ifdef PH7_ENABLE_TZDB
+/*
+ * timelib's diff of two dates in the SAME identifier zone (timelib_diff_with_tzid),
+ * ported whole because its answer around a DST switch is its own: the fields are
+ * the two WALL CLOCKS' difference, ordered by wall clock rather than by instant,
+ * then corrected by the offset change when the pair straddles a switch -- across
+ * a fall-back night `01:14 EST - 18:38 EDT` is 7h36m of elapsed time, where the
+ * clocks alone say 6h36m.
+ */
+typedef struct dt_wall dt_wall;
+struct dt_wall
+{
+	sxi64 sse,y,mo,d,h,i,s,us;
+	sxi32 z;
+	int dst;
+};
+static void DtWallOf(int iTz,sxi64 iTs,int uSec,sxi32 iOff,dt_wall *p)
+{
+	sxi64 iLocal = iTs + iOff,iDays = DtFloorDiv(iLocal,86400),iSecs,y;
+	int mo,d,bDst = 0,nAbbr;
+	sxi32 iZoneOff;
+	const char *zAbbr;
+	iSecs = iLocal - iDays * 86400;
+	DtCivilFromDays(iDays,&y,&mo,&d);
+	p->sse = iTs;
+	p->y = y;
+	p->mo = mo;
+	p->d = d;
+	p->h = iSecs / 3600;
+	p->i = (iSecs / 60) % 60;
+	p->s = iSecs % 60;
+	p->us = uSec;
+	p->z = iOff;
+	if( PH7_TzOffsetAt(iTz,iTs,&iZoneOff,&bDst,&zAbbr,&nAbbr) ){
+		p->dst = bDst;
+	}else{
+		p->dst = 0;
+	}
+}
+/* timelib's do_range_limit: fold *a into [start,end) and carry into *b */
+static void DtRangeLimit(sxi64 iStart,sxi64 iEnd,sxi64 iAdj,sxi64 *a,sxi64 *b)
+{
+	if( *a < iStart ){
+		sxi64 aPlus1 = *a + 1;
+		*b -= (iStart - aPlus1) / iAdj + 1;
+		*a += iAdj * ((iStart - aPlus1) / iAdj);
+		*a += iAdj;
+	}
+	if( *a >= iEnd ){
+		*b += *a / iAdj;
+		*a -= iAdj * (*a / iAdj);
+	}
+}
+/* timelib_do_rel_normalize, its month borrow walking from the base date */
+static void DtRelNormalize(const dt_wall *pBase,dt_diff *p)
+{
+	sxi64 year = pBase->y,month = pBase->mo;
+	DtRangeLimit(0,1000000,1000000,&p->uSec,&p->s);
+	DtRangeLimit(0,60,60,&p->s,&p->i);
+	DtRangeLimit(0,60,60,&p->i,&p->h);
+	DtRangeLimit(0,24,24,&p->h,&p->d);
+	DtRangeLimit(0,12,12,&p->m,&p->y);
+	DtRangeLimit(1,13,12,&month,&year);
+	if( !p->bInvert ){
+		while( p->d < 0 ){
+			month--;
+			if( month < 1 ){
+				month += 12;
+				year--;
+			}
+			p->d += DtDaysInMonth(year,(int)month);
+			p->m--;
+		}
+	}else{
+		while( p->d < 0 ){
+			p->d += DtDaysInMonth(year,(int)month);
+			p->m--;
+			month++;
+			if( month > 12 ){
+				month -= 12;
+				year++;
+			}
+		}
+	}
+	DtRangeLimit(0,12,12,&p->m,&p->y);
+}
+static int DtWallAfter(const dt_wall *a,const dt_wall *b)
+{
+	if( a->y != b->y ) return a->y > b->y;
+	if( a->mo != b->mo ) return a->mo > b->mo;
+	if( a->d != b->d ) return a->d > b->d;
+	if( a->h != b->h ) return a->h > b->h;
+	if( a->i != b->i ) return a->i > b->i;
+	if( a->s != b->s ) return a->s > b->s;
+	return a->us > b->us;
+}
+static void DtTzidDiff(int iTz,sxi64 iTs1,int uSec1,sxi32 iOff1,sxi64 iTs2,int uSec2,sxi32 iOff2,
+	dt_diff *pOut)
+{
+	dt_wall sA,sB;
+	const dt_wall *one = &sA,*two = &sB,*pEarly,*pLate;
+	sxi64 dst_corr,dst_h_corr,dst_m_corr,iTrans,nDays;
+	DtWallOf(iTz,iTs1,uSec1,iOff1,&sA);
+	DtWallOf(iTz,iTs2,uSec2,iOff2,&sB);
+	pOut->bInvert = 0;
+	if( DtWallAfter(one,two) ){
+		one = &sB;
+		two = &sA;
+		pOut->bInvert = 1;
+	}
+	dst_corr = (sxi64)two->z - one->z;
+	dst_h_corr = dst_corr / 3600;
+	dst_m_corr = (dst_corr % 3600) / 60;
+	pOut->y = two->y - one->y;
+	pOut->m = two->mo - one->mo;
+	pOut->d = two->d - one->d;
+	pOut->h = two->h - one->h;
+	pOut->i = two->i - one->i;
+	pOut->s = two->s - one->s;
+	pOut->uSec = two->us - one->us;
+	/* timelib_diff_days: whole local days between the two dates, less one when
+	 * the later one's clock reads earlier than the earlier one's */
+	if( one->sse < two->sse || (one->sse == two->sse && one->us < two->us) ){
+		pEarly = one;
+		pLate = two;
+	}else{
+		pEarly = two;
+		pLate = one;
+	}
+	nDays = DtDaysFromCivil(one->y,(int)one->mo,(int)one->d) - DtDaysFromCivil(two->y,(int)two->mo,(int)two->d);
+	if( nDays < 0 ){
+		nDays = -nDays;
+	}
+	if( nDays > 0 && (pLate->h * 3600 + pLate->i * 60 + pLate->s) * 1000000 + pLate->us
+	    < (pEarly->h * 3600 + pEarly->i * 60 + pEarly->s) * 1000000 + pEarly->us ){
+		nDays--;
+	}
+	pOut->nDays = nDays;
+	if( two->sse < one->sse ){
+		/* the repeated hour: wall order and instant order disagree */
+		sxi64 flipped = pOut->i * 60 + pOut->s - dst_corr;
+		if( flipped < 0 ){
+			flipped = -flipped;
+		}
+		pOut->h = flipped / 3600;
+		pOut->i = (flipped - pOut->h * 3600) / 60;
+		pOut->s = flipped % 60;
+		pOut->bInvert = 1 - pOut->bInvert;
+	}
+	DtRelNormalize(pOut->bInvert ? one : two,pOut);
+	if( one->dst == 1 && two->dst == 0 ){
+		/* fall back */
+		if( (two->sse - one->sse + dst_corr) < 86400 ){
+			pOut->h -= dst_h_corr;
+			pOut->i -= dst_m_corr;
+		}
+	}else if( one->dst == 0 && two->dst == 1 ){
+		/* spring forward */
+		if( PH7_TzTransitionAt(iTz,two->sse,&iTrans)
+		 && !((one->sse + 86400 > iTrans) && (one->sse + 86400 <= iTrans + dst_corr))
+		 && two->sse >= iTrans
+		 && ((two->sse - one->sse + dst_corr) % 86400) > (two->sse - iTrans) ){
+			pOut->h -= dst_h_corr;
+			pOut->i -= dst_m_corr;
+		}
+	}else if( two->sse - one->sse >= 86400 ){
+		/* within the stretch just before the next switch */
+		sxi32 iTransOff;
+		int bDst,nAbbr;
+		const char *zAbbr;
+		if( PH7_TzTransitionAt(iTz,two->sse - two->z,&iTrans)
+		 && PH7_TzOffsetAt(iTz,two->sse - two->z,&iTransOff,&bDst,&zAbbr,&nAbbr) ){
+			dst_corr = (sxi64)one->z - iTransOff;
+			if( two->sse >= iTrans - dst_corr && two->sse < iTrans ){
+				pOut->d--;
+				pOut->h = 24;
+			}
+		}
+	}
+}
+#endif /* PH7_ENABLE_TZDB */
 /*
  * setISODate: jump to an ISO year/week/weekday, preserving the time of day.
  */
@@ -5945,6 +6126,15 @@ static int DtDiffResult(ph7_context *pCtx,ph7_class_instance *pBase,
 	if( pIvClass == 0 ){
 		return PH7_OK;
 	}
+#ifdef PH7_ENABLE_TZDB
+	if( DtSameZone(pBase,pTarget) && DtTzIndexOf(pBase,DT_NAME,DT_ZKIND) >= 0 ){
+		DtTzidDiff(DtTzIndexOf(pBase,DT_NAME,DT_ZKIND),
+			PH7_NativeAttrInt(pBase,DT_TS),(int)PH7_NativeAttrInt(pBase,DT_US),
+			(sxi32)PH7_NativeAttrInt(pBase,DT_OFF),
+			PH7_NativeAttrInt(pTarget,DT_TS),(int)PH7_NativeAttrInt(pTarget,DT_US),
+			(sxi32)PH7_NativeAttrInt(pTarget,DT_OFF),&sDiff);
+	}else
+#endif
 	DtCivilDiff(PH7_NativeAttrInt(pBase,DT_TS),(int)PH7_NativeAttrInt(pBase,DT_US),
 		(sxi32)PH7_NativeAttrInt(pBase,DT_OFF),
 		PH7_NativeAttrInt(pTarget,DT_TS),(int)PH7_NativeAttrInt(pTarget,DT_US),
