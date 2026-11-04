@@ -6219,7 +6219,7 @@ static int DtIvSpecialFromString(ph7_class_instance *pIv,ph7_class_instance *pSr
 	return pVec->bWday || pVec->bWdayOf || pVec->bWeekdays;
 }
 static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_instance *pDst,
-	ph7_class_instance *pIv,int iSign)
+	ph7_class_instance *pIv,int iSign,int bElapsed)
 {
 	sxi64 iUsIv,iUs,iCarry;
 	{
@@ -6247,7 +6247,29 @@ static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_insta
 	}
 	iUs = (sxi64)((sxu64)PH7_NativeAttrInt(pSrc,DT_US) + (sxu64)iUsIv);
 	iCarry = DtFloorDiv(iUs,1000000);
-	{
+	if( bElapsed ){
+		/* php's add()/sub() (timelib_add_wall): the years, months and days move
+		 * the WALL CLOCK, re-solved in the zone, and the hours, minutes and
+		 * seconds are then ELAPSED time on the instant -- so `PT2H` across a
+		 * fall-back morning reads one hour later on the clock, and a time inside
+		 * the repeated hour stays on the side of the switch it was on. */
+		sxi32 iOffSrc = (sxi32)PH7_NativeAttrInt(pSrc,DT_OFF);
+		sxi64 y = PH7_NativeAttrInt(pIv,"y"),m = PH7_NativeAttrInt(pIv,"m");
+		sxi64 d = PH7_NativeAttrInt(pIv,"d");
+		/* unsigned, like every other arithmetic door here: php wraps */
+		sxu64 uHms = (sxu64)PH7_NativeAttrInt(pIv,"h") * 3600 + (sxu64)PH7_NativeAttrInt(pIv,"i") * 60
+			+ (sxu64)PH7_NativeAttrInt(pIv,"s");
+		if( y || m || d ){
+			DtStoreLocalOf(pVm,pDst,(sxi64)((sxu64)DtCivilAdd(PH7_NativeAttrInt(pSrc,DT_TS),
+				iOffSrc,y,m,d,0,0,0,iSign) + (sxu64)iOffSrc));
+		}else{
+			PH7_NativeSetAttrInt(pVm,pDst,DT_TS,PH7_NativeAttrInt(pSrc,DT_TS));
+			PH7_NativeSetAttrInt(pVm,pDst,DT_OFF,iOffSrc);
+		}
+		PH7_NativeSetAttrInt(pVm,pDst,DT_TS,(sxi64)((sxu64)PH7_NativeAttrInt(pDst,DT_TS)
+			+ (iSign < 0 ? (sxu64)0 - uHms : uHms) + (sxu64)iCarry));
+		DtRezone(pVm,pDst);
+	}else{
 		/* DtCivilAdd walks the CIVIL fields and hands back an instant, having
 		 * put the source's offset back on at the end. A database zone may not
 		 * still be on that offset where it landed -- adding six months to a
@@ -6291,7 +6313,7 @@ static int DtAddSub(ph7_context *pCtx,int nArg,ph7_value **apArg,int iSign)
 		iSign = -iSign;   /* an inverted interval subtracts from add() (php) */
 	}
 	pTarget = DtMutTarget(pCtx,pThis,&bCopy);
-	DtApplyInterval(pCtx->pVm,pThis,pTarget,pIv,iSign);
+	DtApplyInterval(pCtx->pVm,pThis,pTarget,pIv,iSign,1);
 	DtMutResult(pCtx,pTarget,bCopy);
 	return PH7_OK;
 }
@@ -7692,7 +7714,9 @@ static ph7_class_instance * DpAdvance(ph7_vm *pVm,ph7_class_instance *pCur,
 	if( pNext == 0 ){
 		return 0;
 	}
-	DtApplyInterval(&(*pVm),pCur,pNext,pIv,1);
+	/* php's period walk is the OLD relative step, every field on the wall
+	 * clock (date_period_advance), not add()'s elapsed hours */
+	DtApplyInterval(&(*pVm),pCur,pNext,pIv,1,0);
 	return pNext;
 }
 /*
@@ -8032,7 +8056,7 @@ static int DtProcAddSub(ph7_context *pCtx,int nArg,ph7_value **apArg,int iSign)
 	if( PH7_NativeAttrInt(pIv,"invert") ){
 		iSign = -iSign;
 	}
-	DtApplyInterval(pCtx->pVm,pObj,pObj,pIv,iSign);
+	DtApplyInterval(pCtx->pVm,pObj,pObj,pIv,iSign,1);
 	DtResultArg(pCtx,apArg);
 	return PH7_OK;
 }
