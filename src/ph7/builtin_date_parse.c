@@ -9150,7 +9150,17 @@ static void DtIvRestore(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData)
 		const char *zIn,*zReason = "";
 		zIn = (const char *)SyBlobData(&pVal->sBlob);
 		nIn = (int)SyBlobLength(&pVal->sBlob);
-		if( DtIvParseRelative(zIn,nIn,aVal,&iPos,&cAt,&zReason) == 0 ){
+		int iRel = DtIvParseRelative(zIn,nIn,aVal,&iPos,&cAt,&zReason);
+		if( iRel == -2 ){
+			/* an ABSOLUTE string (a date, a time): php's restore only asks the
+			 * parser for errors, and such a string names no relative part */
+			int k;
+			for( k = 0 ; k <= DT_IV_USLOT ; k++ ){
+				aVal[k] = 0;
+			}
+			iRel = 0;
+		}
+		if( iRel == 0 ){
 			/* DtIvStore writes the six fields and the microseconds; `days` is
 			 * php's own answer for an interval that was not measured between two
 			 * dates. */
@@ -9256,6 +9266,22 @@ static int DtPropsRestoreInto(ph7_context *pCtx,ph7_class_instance *pThis,ph7_va
 			return DtSerialError(pCtx,zClass);
 		}
 	}else{
+		/* php refuses a date_string its parser cannot read -- an Error naming
+		 * the byte, raised BEFORE the object is touched */
+		ph7_value *pStr = ph7_array_fetch(pData,"date_string",-1);
+		if( pStr && (pStr->iFlags & MEMOBJ_STRING) ){
+			sxi64 aVal[DT_IV_USLOT + 1];
+			int iPos = 0;
+			char cAt = ' ';
+			const char *zReason = "";
+			const char *zIn = (const char *)SyBlobData(&pStr->sBlob);
+			int nIn = (int)SyBlobLength(&pStr->sBlob);
+			if( DtIvParseRelative(zIn,nIn,aVal,&iPos,&cAt,&zReason) == -1 ){
+				return PH7_VmThrowException(pCtx,"Error",
+					"Unknown or bad format (%.*s) at position %d (%c) while unserializing: %s",
+					DtCStrLen(zIn,nIn),zIn,iPos,cAt,zReason);
+			}
+		}
 		DtIvRestore(pCtx->pVm,pThis,pData);
 	}
 	sRes.pThis = pThis;
