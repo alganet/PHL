@@ -1579,6 +1579,11 @@ static sxi32 VmJsonDecode(
 				pDecoder->pIn++; /* Jump the trailing ']' */
 				break;
 			}
+			if( pDecoder->pIn->nType & JSON_TK_CCB /*'}'*/ ){
+				/* php's array_end: the OTHER closer where this one may stand */
+				*pDecoder->pErr = JSON_ERROR_STATE_MISMATCH;
+				return SXERR_ABORT;
+			}
 			/* php's grammar has exactly ONE comma between two elements and a
 			 * comma nowhere else -- not before the first, not doubled, and not
 			 * in front of the closing bracket. PH7 skipped a whole RUN of them
@@ -1663,6 +1668,11 @@ static sxi32 VmJsonDecode(
 			if( pDecoder->pIn->nType & JSON_TK_CCB /*'}'*/ ){
 				pDecoder->pIn++; /* Jump the trailing '}' */
 				break;
+			}
+			if( pDecoder->pIn->nType & JSON_TK_CSB /*']'*/ ){
+				/* php's object_end: the OTHER closer where this one may stand */
+				*pDecoder->pErr = JSON_ERROR_STATE_MISMATCH;
+				return SXERR_ABORT;
 			}
 			/* php's grammar has exactly ONE comma between two elements and a
 			 * comma nowhere else -- not before the first, not doubled, and not
