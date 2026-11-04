@@ -4402,6 +4402,9 @@ static sxi64 DtFfResolve(const dt_ff_res *pRes,sxi64 iNow,int iNowUs,
  * ---------------------------------------------------------------------------
  */
 #define DT_IV_US "__ivUs"
+/* the weekday/special relative words a period's copy of a from-string interval
+ * carries beside its plain fields: see DtIvPeriodCopy */
+#define DT_IV_REL "__ivRel"
 /* php's conversion of the `f` property to its stored count, cast contract and
  * all: it TRUNCATES toward zero, WRAPS what no int64 can hold, and answers 0 for
  * a NaN or an infinity. */
@@ -6206,10 +6209,8 @@ static int DtIvSpecialFromString(ph7_class_instance *pIv,ph7_class_instance *pSr
 	const char *zStr;
 	int nStr,bOffSet = 0,uSec = 0;
 	sxi32 iOff = 0;
-	if( !PH7_NativeAttrTruthy(pIv,"from_string") ){
-		return 0;
-	}
-	PH7_NativeAttrStr(pIv,"date_string",&zStr,&nStr);
+	PH7_NativeAttrStr(pIv,PH7_NativeAttrTruthy(pIv,"from_string") ? "date_string" : DT_IV_REL,
+		&zStr,&nStr);
 	if( nStr < 1 || DtParseEx(zStr,nStr,PH7_NativeAttrInt(pSrc,DT_TS),(sxi32)PH7_NativeAttrInt(pSrc,DT_OFF),
 		(int)PH7_NativeAttrInt(pSrc,DT_US),DT_PARSE_OVERRIDE_TIME|DT_PARSE_KEEP_ZONE,
 		piTs,&iOff,&bOffSet,&uSec,pVec,0) != 0 ){
@@ -6701,6 +6702,39 @@ static int vm_builtin_strtotime(ph7_context *pCtx,int nArg,ph7_value **apArg)
 #define DT_IV_FIELDS 6
 #define DT_IV_USLOT  6
 static const char * const azDtIvField[] = { "y", "m", "d", "h", "i", "s" };
+/*
+ * php's period holds a timelib_rel_time, not the DateInterval it was handed: the
+ * vector is copied in, and every read builds a new DateInterval -- of that class
+ * itself, whatever subclass came in -- around a copy of it. A from-string
+ * interval's vector is its parsed fields plus its weekday and special relatives,
+ * so the copy is an ordinary interval showing the fields, with the words kept in
+ * DT_IV_REL for add() and the walk to apply.
+ */
+static ph7_class_instance * DtIvPeriodCopy(ph7_vm *pVm,ph7_class_instance *pSrc)
+{
+	ph7_class_instance *pCopy = DtNewInstance(&(*pVm),DtClass(&(*pVm),"DateInterval"));
+	ph7_value *pDays;
+	const char *zRel;
+	int nRel,k;
+	if( pCopy == 0 ){
+		return 0;
+	}
+	for( k = 0 ; k < DT_IV_FIELDS ; k++ ){
+		PH7_NativeSetAttrInt(&(*pVm),pCopy,azDtIvField[k],PH7_NativeAttrInt(pSrc,azDtIvField[k]));
+	}
+	DtIvSetUsec(&(*pVm),pCopy,DtIvUsec(pSrc));
+	PH7_NativeSetAttrInt(&(*pVm),pCopy,"invert",PH7_NativeAttrInt(pSrc,"invert"));
+	pDays = PH7_NativeAttr(pSrc,"days");
+	if( pDays ){
+		PH7_NativeSetProp(&(*pVm),pCopy,"days",sizeof("days")-1,pDays);
+	}
+	PH7_NativeAttrStr(pSrc,PH7_NativeAttrTruthy(pSrc,"from_string") ? "date_string" : DT_IV_REL,
+		&zRel,&nRel);
+	if( nRel > 0 ){
+		PH7_NativeSetAttrStr(&(*pVm),pCopy,DT_IV_REL,zRel,nRel);
+	}
+	return pCopy;
+}
 /* Read an unsigned run of digits; returns the count consumed. Stops ACCUMULATING
  * past DT_DIGITS_SAFE while still counting, so a caller that is about to refuse
  * an over-wide run does not overflow measuring it (see DT_DIGITS_ISO). */
@@ -7420,13 +7454,17 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 			}
 		}
 		pStart = PH7_CloneClassInstance((ph7_class_instance *)apArg[0]->x.pOther);
-		pIv = (ph7_class_instance *)apArg[1]->x.pOther;
 		if( pStart == 0 ){
 			return PH7_ContextMemoryError(pCtx);
 		}
 		PH7_NativeSetAttrObj(pVm,pThis,"start",pStart);
 		PH7_ClassInstanceUnref(pStart);
+		pIv = DtIvPeriodCopy(pVm,(ph7_class_instance *)apArg[1]->x.pOther);
+		if( pIv == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
 		PH7_NativeSetAttrObj(pVm,pThis,"interval",pIv);
+		PH7_ClassInstanceUnref(pIv);
 		if( bCount ){
 			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",iRec + DP_REC_BOUNDS(iOptions));
 		}else{
@@ -7515,9 +7553,14 @@ static int vm_builtin_DatePeriod_getDateInterval(ph7_context *pCtx,int nArg,ph7_
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pThis ){
-		ph7_value *pVal = PH7_NativeAttr(pThis,"interval");
-		if( pVal ){
-			ph7_result_value(pCtx,pVal);
+		/* a new interval on every call (php builds one around its vector) */
+		ph7_class_instance *pIv = PH7_NativeAttrObj(pThis,"interval");
+		if( pIv ){
+			ph7_class_instance *pCopy = DtIvPeriodCopy(pCtx->pVm,pIv);
+			if( pCopy == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			PH7_NativeResultObject(pCtx,pCopy);
 		}
 	}
 	return PH7_OK;
@@ -9293,7 +9336,14 @@ static int DpRestore(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData)
 	PH7_NativeSetProp(&(*pVm),pThis,"start",sizeof("start")-1,pStart);
 	PH7_NativeSetProp(&(*pVm),pThis,"current",sizeof("current")-1,pCur);
 	PH7_NativeSetProp(&(*pVm),pThis,"end",sizeof("end")-1,pEnd);
-	PH7_NativeSetProp(&(*pVm),pThis,"interval",sizeof("interval")-1,pIv);
+	{
+		ph7_class_instance *pCopy = DtIvPeriodCopy(&(*pVm),(ph7_class_instance *)pIv->x.pOther);
+		if( pCopy == 0 ){
+			return -1;
+		}
+		PH7_NativeSetAttrObj(&(*pVm),pThis,"interval",pCopy);
+		PH7_ClassInstanceUnref(pCopy);
+	}
 	PH7_NativeSetProp(&(*pVm),pThis,"recurrences",sizeof("recurrences")-1,pRec);
 	PH7_NativeSetProp(&(*pVm),pThis,"include_start_date",sizeof("include_start_date")-1,pIncS);
 	PH7_NativeSetProp(&(*pVm),pThis,"include_end_date",sizeof("include_end_date")-1,pIncE);
@@ -9662,6 +9712,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 		/* php's timelib_rel_time.us, the count `f` renders: see DtIvUsec. */
 		{ DT_IV_US,      PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ DT_IV_REL,     PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 		{ DT_INIT,       PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativeMethodDef aIvMethod[] = {
