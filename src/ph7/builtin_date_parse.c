@@ -6189,10 +6189,54 @@ static int vm_builtin_DateTime_setISODate(ph7_context *pCtx,int nArg,ph7_value *
  * honours it -- add()/sub() and their aliases do, and the period walk does not
  * (php's own split, below).
  */
+/*
+ * A from-string interval keeps more than its ten fields: php's relative vector
+ * also carries a WEEKDAY (`next friday`, `tuesday`) and the SPECIAL relatives
+ * (`+2 weekdays`, `first monday of next month`), and add() applies that whole
+ * vector to the date. It is parsed again from date_string, against pSrc;
+ * answers 1 (with the moment in *piTs and the vector) when it holds either.
+ * (A bare `first/last day of` is neither, and php's add() ignores it.)
+ */
+static int DtIvSpecialFromString(ph7_class_instance *pIv,ph7_class_instance *pSrc,
+	sxi64 *piTs,dt_parsed *pVec)
+{
+	const char *zStr;
+	int nStr,bOffSet = 0,uSec = 0;
+	sxi32 iOff = 0;
+	if( !PH7_NativeAttrTruthy(pIv,"from_string") ){
+		return 0;
+	}
+	PH7_NativeAttrStr(pIv,"date_string",&zStr,&nStr);
+	if( nStr < 1 || DtParseEx(zStr,nStr,PH7_NativeAttrInt(pSrc,DT_TS),(sxi32)PH7_NativeAttrInt(pSrc,DT_OFF),
+		(int)PH7_NativeAttrInt(pSrc,DT_US),DT_PARSE_OVERRIDE_TIME|DT_PARSE_KEEP_ZONE,
+		piTs,&iOff,&bOffSet,&uSec,pVec,0) != 0 ){
+		return 0;
+	}
+	return pVec->bWday || pVec->bWdayOf || pVec->bWeekdays;
+}
 static void DtApplyInterval(ph7_vm *pVm,ph7_class_instance *pSrc,ph7_class_instance *pDst,
 	ph7_class_instance *pIv,int iSign)
 {
 	sxi64 iUsIv,iUs,iCarry;
+	{
+		dt_parsed sVec;
+		sxi64 iTs = 0;
+		if( DtIvSpecialFromString(pIv,pSrc,&iTs,&sVec) ){
+			/* the date the vector lands on, at the source's own time of day --
+			 * php's add() moves the date and leaves the clock (where modify()
+			 * with the same words resets it) */
+			sxi64 iSrcLocal = PH7_NativeAttrInt(pSrc,DT_TS) + PH7_NativeAttrInt(pSrc,DT_OFF);
+			sxi64 iSecs = iSrcLocal - DtFloorDiv(iSrcLocal,86400) * 86400;
+			sxi64 iUsSrc = PH7_NativeAttrInt(pSrc,DT_US);
+			sxi64 iDstLocal;
+			DtStoreModified(pVm,pDst,iTs,(sxi32)PH7_NativeAttrInt(pSrc,DT_OFF),&sVec);
+			iDstLocal = PH7_NativeAttrInt(pDst,DT_TS) + PH7_NativeAttrInt(pDst,DT_OFF);
+			DtStoreLocalOf(pVm,pDst,DtFloorDiv(iDstLocal,86400) * 86400 + iSecs);
+			PH7_NativeSetAttrInt(pVm,pDst,DT_US,iUsSrc);
+			SXUNUSED(iSign);
+			return;
+		}
+	}
 	iUsIv = DtIvUsec(pIv);
 	if( iSign < 0 ){
 		iUsIv = (sxi64)((sxu64)0 - (sxu64)iUsIv);
@@ -6229,6 +6273,16 @@ static int DtAddSub(ph7_context *pCtx,int nArg,ph7_value **apArg,int iSign)
 		return PH7_OK;
 	}
 	pIv = (ph7_class_instance *)apArg[0]->x.pOther;
+	if( iSign < 0 ){
+		/* php refuses to SUBTRACT a weekday or special relative */
+		dt_parsed sVec;
+		sxi64 iTs = 0;
+		if( DtIvSpecialFromString(pIv,pThis,&iTs,&sVec) ){
+			return PH7_VmThrowException(pCtx,"DateInvalidOperationException",
+				"%s::sub(): Only non-special relative time specifications are supported for subtraction",
+				DtIsImmutable(pCtx->pVm,pThis) ? "DateTimeImmutable" : "DateTime");
+		}
+	}
 	if( PH7_NativeAttrInt(pIv,"invert") ){
 		iSign = -iSign;   /* an inverted interval subtracts from add() (php) */
 	}
@@ -7780,6 +7834,18 @@ static int DtProcAddSub(ph7_context *pCtx,int nArg,ph7_value **apArg,int iSign)
 	ph7_class_instance *pIv = DtArgObj(pCtx,nArg,apArg,1);
 	if( pObj == 0 || pIv == 0 ){
 		return PH7_OK;
+	}
+	if( iSign < 0 ){
+		dt_parsed sVec;
+		sxi64 iTs = 0;
+		if( DtIvSpecialFromString(pIv,pObj,&iTs,&sVec) ){
+			/* the function form WARNS, leaves the date as it was and still
+			 * answers it (the method form is the exception) */
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+				"Only non-special relative time specifications are supported for subtraction");
+			DtResultArg(pCtx,apArg);
+			return PH7_OK;
+		}
 	}
 	if( PH7_NativeAttrInt(pIv,"invert") ){
 		iSign = -iSign;
