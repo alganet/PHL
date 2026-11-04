@@ -2773,8 +2773,12 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 			const char *zNumStart = z;
 			const char *zDig;
 			if( z[0]=='+' || z[0]=='-' ){
-				neg = (z[0]=='-');
-				z++;
+				/* php's relnumber is a RUN of signs, each '-' flipping it:
+				 * `+-60 minutes` is -60 and `--60` is +60 */
+				while( z < zEnd && (z[0]=='+' || z[0]=='-') ){
+					if( z[0]=='-' ){ neg = !neg; }
+					z++;
+				}
 				/* php's lexer takes the sign as its own token, so whitespace may
 				 * follow it: "1 year + 3 months" is a relative sequence there and
 				 * was a parse FAILURE here. Its `space` alone, though: `+,3 days`
