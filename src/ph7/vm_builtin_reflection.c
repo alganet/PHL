@@ -8957,7 +8957,13 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 	}
 	nTotal = ReflectParamCount(&sRef);
 	if( apArg[1]->iFlags & (MEMOBJ_INT|MEMOBJ_BOOL) ){
-		int iWant = (int)ph7_value_to_int(apArg[1]);
+		int iWant = PH7_ValueToIntSat(apArg[1]);   /* (the whole int: 4294967297 is no parameter) */
+		if( iWant < 0 ){
+			/* php refuses a negative position as a VALUE before it looks for it */
+			rc = PH7_VmThrowException(pCtx, "ValueError",
+				"ReflectionParameter::__construct(): Argument #2 ($param) must be greater than or equal to 0");
+			goto Done;
+		}
 		if( iWant >= 0 && iWant < nTotal && ReflectParamAt(&sRef, iWant, &sDesc) ){
 			iFound = iWant;
 		}
