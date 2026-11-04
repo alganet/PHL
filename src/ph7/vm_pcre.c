@@ -1987,7 +1987,13 @@ static int PH7_builtin_preg_grep(ph7_context *pCtx, int nArg, ph7_value **apArg)
 			bKeep = !bKeep;
 		}
 		if( bKeep ){
-			ph7_array_add_elem(pResult, &sKey, &sVal); /* copies key+value */
+			if( PH7_HashmapNodeIsRef(pNode) ){
+				/* php copies the element's zval, a reference wrapper included:
+				 * the kept element IS the input's reference */
+				HashmapInsertNode((ph7_hashmap *)pResult->x.pOther, pNode, TRUE);
+			}else{
+				ph7_array_add_elem(pResult, &sKey, &sVal); /* copies key+value */
+			}
 		}
 		PH7_MemObjRelease(&sKey);
 		PH7_MemObjRelease(&sVal);
