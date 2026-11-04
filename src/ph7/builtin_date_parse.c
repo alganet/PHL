@@ -7570,6 +7570,11 @@ static void DpSettle(ph7_vm *pVm,ph7_class_instance *pIt)
 		if( pEnd != 0 ){
 			sxi64 iTs = PH7_NativeAttrInt(pCur,DT_TS);
 			sxi64 iEndTs = PH7_NativeAttrInt(pEnd,DT_TS);
+			if( iTs == iEndTs ){
+				/* php's has_more settles a tie of seconds on the microseconds */
+				iTs = PH7_NativeAttrInt(pCur,DT_US);
+				iEndTs = PH7_NativeAttrInt(pEnd,DT_US);
+			}
 			if( bInclEnd ? (iTs > iEndTs) : (iTs >= iEndTs) ){
 				PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
 				return;
