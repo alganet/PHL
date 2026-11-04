@@ -1232,20 +1232,21 @@ static sxi32 VmJsonTokenize(SyStream *pStream,SyToken *pToken,void *pUserData,vo
 			return SXERR_ABORT;
 		}
 		pToken->nType = JSON_TK_NUM;
-	}else if( XLEX_IN_LEN(pStream) >= sizeof("true") -1 &&
-		SyStrnicmp((const char *)pStream->zText,"true",sizeof("true")-1) == 0 ){
+	}else if( /* the three literals are lower-case only: `True` is a syntax error */
+		XLEX_IN_LEN(pStream) >= sizeof("true") -1 &&
+		SyMemcmp((const char *)pStream->zText,"true",sizeof("true")-1) == 0 ){
 			/* boolean true */
 			pToken->nType = JSON_TK_TRUE;
 			/* Advance the stream cursor */
 			pStream->zText += sizeof("true")-1;
 	}else if( XLEX_IN_LEN(pStream) >= sizeof("false") -1 &&
-		SyStrnicmp((const char *)pStream->zText,"false",sizeof("false")-1) == 0 ){
+		SyMemcmp((const char *)pStream->zText,"false",sizeof("false")-1) == 0 ){
 			/* boolean false */
 			pToken->nType = JSON_TK_FALSE;
 			/* Advance the stream cursor */
 			pStream->zText += sizeof("false")-1;
 	}else if( XLEX_IN_LEN(pStream) >= sizeof("null") -1 &&
-		SyStrnicmp((const char *)pStream->zText,"null",sizeof("null")-1) == 0 ){
+		SyMemcmp((const char *)pStream->zText,"null",sizeof("null")-1) == 0 ){
 			/* NULL */
 			pToken->nType = JSON_TK_NULL;
 			/* Advance the stream cursor */
