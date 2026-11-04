@@ -979,6 +979,11 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	zSubject = ph7_value_to_string(apArg[1], &nSubLen);
 	if( nArg >= 3 ){
 		limit = PH7_ValueToIntSat(apArg[2]);
+		if( limit < -1 ){
+			/* php splits only for -1, 0 (no limit) and a limit over 1: any other
+			 * negative one is a single piece, the subject whole */
+			limit = 1;
+		}
 	}
 	if( nArg >= 4 ){
 		iFlags = ph7_value_to_int(apArg[3]);
