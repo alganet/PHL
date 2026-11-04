@@ -9308,45 +9308,60 @@ static int DpRestoreOne(ph7_vm *pVm,ph7_value *pData,const char *zKey,const char
 }
 static int DpRestore(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData)
 {
-	ph7_value *pStart,*pCur,*pEnd,*pIv,*pRec,*pIncS,*pIncE;
-	if( (pData->iFlags & MEMOBJ_HASHMAP) == 0
-	 || DpRestoreOne(&(*pVm),pData,"start","DateTimeInterface",0,&pStart) != 0
-	 || DpRestoreOne(&(*pVm),pData,"current","DateTimeInterface",0,&pCur) != 0
-	 || DpRestoreOne(&(*pVm),pData,"end","DateTimeInterface",0,&pEnd) != 0
-	 || DpRestoreOne(&(*pVm),pData,"interval","DateInterval",0,&pIv) != 0
-	 || DpRestoreOne(&(*pVm),pData,"recurrences",0,MEMOBJ_INT,&pRec) != 0
-	 || DpRestoreOne(&(*pVm),pData,"include_start_date",0,MEMOBJ_BOOL,&pIncS) != 0
-	 || DpRestoreOne(&(*pVm),pData,"include_end_date",0,MEMOBJ_BOOL,&pIncE) != 0 ){
-		return -1;
-	}
-	/* ...and the rest of its rules: an end or a current needs a start, the
+	/* php's period_initialize_from_hash checks each member and WRITES it in turn,
+	 * with no rollback: a refusal leaves the members before it in place. A null
+	 * date leaves its slot as it was, an end or a current needs a start, the
 	 * interval is a constructed DateInterval itself (not null, not a subclass),
-	 * and the recurrence count fits the C int it lands in */
-	if( (pStart->iFlags & MEMOBJ_NULL)
-	 && ((pEnd->iFlags & MEMOBJ_NULL) == 0 || (pCur->iFlags & MEMOBJ_NULL) == 0) ){
+	 * and the recurrence count fits the C int it lands in. The dates and the
+	 * interval are copied in, as the constructor copies them. */
+	static const char * const azDate[] = { "start", "end", "current" };
+	ph7_class_instance *pCopy;
+	ph7_value *pVal;
+	int k;
+	if( (pData->iFlags & MEMOBJ_HASHMAP) == 0 ){
 		return -1;
 	}
-	if( (pIv->iFlags & MEMOBJ_OBJ) == 0
-	 || ((ph7_class_instance *)pIv->x.pOther)->pClass != DtClass(&(*pVm),"DateInterval") ){
-		return -1;
-	}
-	if( pRec->x.iVal < 0 || pRec->x.iVal > SXI32_HIGH ){
-		return -1;
-	}
-	PH7_NativeSetProp(&(*pVm),pThis,"start",sizeof("start")-1,pStart);
-	PH7_NativeSetProp(&(*pVm),pThis,"current",sizeof("current")-1,pCur);
-	PH7_NativeSetProp(&(*pVm),pThis,"end",sizeof("end")-1,pEnd);
-	{
-		ph7_class_instance *pCopy = DtIvPeriodCopy(&(*pVm),(ph7_class_instance *)pIv->x.pOther);
+	for( k = 0 ; k < (int)SX_ARRAYSIZE(azDate) ; k++ ){
+		if( DpRestoreOne(&(*pVm),pData,azDate[k],"DateTimeInterface",0,&pVal) != 0 ){
+			return -1;
+		}
+		if( pVal->iFlags & MEMOBJ_NULL ){
+			continue;
+		}
+		if( k > 0 && PH7_NativeAttrObj(pThis,"start") == 0 ){
+			return -1;
+		}
+		pCopy = PH7_CloneClassInstance((ph7_class_instance *)pVal->x.pOther);
 		if( pCopy == 0 ){
 			return -1;
 		}
-		PH7_NativeSetAttrObj(&(*pVm),pThis,"interval",pCopy);
+		PH7_NativeSetAttrObj(&(*pVm),pThis,azDate[k],pCopy);
 		PH7_ClassInstanceUnref(pCopy);
 	}
-	PH7_NativeSetProp(&(*pVm),pThis,"recurrences",sizeof("recurrences")-1,pRec);
-	PH7_NativeSetProp(&(*pVm),pThis,"include_start_date",sizeof("include_start_date")-1,pIncS);
-	PH7_NativeSetProp(&(*pVm),pThis,"include_end_date",sizeof("include_end_date")-1,pIncE);
+	if( DpRestoreOne(&(*pVm),pData,"interval","DateInterval",0,&pVal) != 0
+	 || (pVal->iFlags & MEMOBJ_OBJ) == 0
+	 || ((ph7_class_instance *)pVal->x.pOther)->pClass != DtClass(&(*pVm),"DateInterval") ){
+		return -1;
+	}
+	pCopy = DtIvPeriodCopy(&(*pVm),(ph7_class_instance *)pVal->x.pOther);
+	if( pCopy == 0 ){
+		return -1;
+	}
+	PH7_NativeSetAttrObj(&(*pVm),pThis,"interval",pCopy);
+	PH7_ClassInstanceUnref(pCopy);
+	if( DpRestoreOne(&(*pVm),pData,"recurrences",0,MEMOBJ_INT,&pVal) != 0
+	 || pVal->x.iVal < 0 || pVal->x.iVal > SXI32_HIGH ){
+		return -1;
+	}
+	PH7_NativeSetProp(&(*pVm),pThis,"recurrences",sizeof("recurrences")-1,pVal);
+	if( DpRestoreOne(&(*pVm),pData,"include_start_date",0,MEMOBJ_BOOL,&pVal) != 0 ){
+		return -1;
+	}
+	PH7_NativeSetProp(&(*pVm),pThis,"include_start_date",sizeof("include_start_date")-1,pVal);
+	if( DpRestoreOne(&(*pVm),pData,"include_end_date",0,MEMOBJ_BOOL,&pVal) != 0 ){
+		return -1;
+	}
+	PH7_NativeSetProp(&(*pVm),pThis,"include_end_date",sizeof("include_end_date")-1,pVal);
 	return 0;
 }
 /* Every payload key that is not part of the class's own shape becomes a property,
