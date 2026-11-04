@@ -7314,22 +7314,46 @@ static int DtIsoScan(ph7_context *pCtx,const char *zSpec,int nSpec,dt_iso_scan *
 	}
 	return 0;
 }
-/* DateInterval::__construct(string $duration) */
+/*
+ * DateInterval::__construct(string $duration): the same scanner. A duration
+ * wins; without one, a start and an end date are the interval between them
+ * (php's timelib_diff, `days` and all); anything else -- a lone date, a lone
+ * count, blanks -- is "Failed to parse interval". The empty string is the
+ * parser's own refusal.
+ */
 static int vm_builtin_DateInterval_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = DtThisRaw(pCtx);   /* the door that INITIALIZES */
 	const char *zDur;
 	int nDur;
-	sxi64 aVal[DT_IV_USLOT + 1];
+	dt_iso_scan sScan;
 	if( pThis == 0 || nArg < 1 ){
 		return PH7_OK;
 	}
 	zDur = ph7_value_to_string(apArg[0],&nDur);
-	if( DtIvParseIsoInto(zDur,nDur,aVal,0) != 0 ){
+	if( nDur < 1 || DtIsoScan(pCtx,zDur,nDur,&sScan) != 0 ){
 		return PH7_VmThrowException(pCtx,"DateMalformedIntervalStringException",
 			"Unknown or bad format (%.*s)",DtCStrLen(zDur,nDur),zDur);
 	}
-	DtIvStore(pCtx->pVm,pThis,aVal);
+	if( sScan.bIv ){
+		DtIvStore(pCtx->pVm,pThis,sScan.aIv);
+	}else if( sScan.bStart && sScan.bEnd ){
+		dt_diff sDiff;
+		DtCivilDiff(sScan.sStart.iTs,sScan.sStart.uSec,sScan.sStart.iOff,
+			sScan.sEnd.iTs,sScan.sEnd.uSec,sScan.sEnd.iOff,1,&sDiff);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"y",sDiff.y);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"m",sDiff.m);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"d",sDiff.d);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"h",sDiff.h);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"i",sDiff.i);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"s",sDiff.s);
+		DtIvSetUsec(pCtx->pVm,pThis,sDiff.uSec);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"days",sDiff.nDays);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"invert",sDiff.bInvert);
+	}else{
+		return PH7_VmThrowException(pCtx,"DateMalformedIntervalStringException",
+			"Failed to parse interval (%.*s)",DtCStrLen(zDur,nDur),zDur);
+	}
 	DtSetInit(pCtx->pVm,pThis);
 	return PH7_OK;
 }
