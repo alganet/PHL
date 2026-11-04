@@ -7029,6 +7029,10 @@ static int vm_builtin_DateInterval_format(ph7_context *pCtx,int nArg,ph7_value *
 	return PH7_OK;
 }
 /* Is this value an instance of the named class? */
+/* php's DatePeriod counts its included bounds into `recurrences`: one for the
+ * start date unless EXCLUDE_START_DATE (1), one for the end with
+ * INCLUDE_END_DATE (2) */
+#define DP_REC_BOUNDS(iOpt) ((((iOpt) & 1) == 0 ? 1 : 0) + (((iOpt) & 2) != 0 ? 1 : 0))
 static int DtValueIsA(ph7_vm *pVm,ph7_value *pVal,const char *zClass)
 {
 	ph7_class *pClass;
@@ -7144,7 +7148,7 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		PH7_NativeSetAttrObj(pVm,pThis,"interval",pIv);
 		PH7_ClassInstanceUnref(pStart);
 		PH7_ClassInstanceUnref(pIv);
-		PH7_NativeSetAttrInt(pVm,pThis,"recurrences",nRec + 1);
+		PH7_NativeSetAttrInt(pVm,pThis,"recurrences",nRec + DP_REC_BOUNDS(iOptions));
 	}else{
 		ph7_class_instance *pStart,*pIv,*pEnd;
 		if( !DtValueIsA(pVm,apArg[0],"DateTimeInterface")
@@ -7204,7 +7208,7 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 		PH7_ClassInstanceUnref(pStart);
 		PH7_NativeSetAttrObj(pVm,pThis,"interval",pIv);
 		if( apArg[2]->iFlags & MEMOBJ_INT ){
-			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",apArg[2]->x.iVal + 1);
+			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",apArg[2]->x.iVal + DP_REC_BOUNDS(iOptions));
 		}else{
 			pEnd = PH7_CloneClassInstance((ph7_class_instance *)apArg[2]->x.pOther);
 			if( pEnd == 0 ){
@@ -7214,8 +7218,8 @@ static int DpConstructInto(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
 			PH7_ClassInstanceUnref(pEnd);
 			/* php's own answer for a period bounded by a DATE rather than a count,
 			 * and it has to be written rather than defaulted now that an
-			 * unconstructed period reads 0. */
-			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",1);
+			 * unconstructed period reads 0: no recurrences, only the bounds. */
+			PH7_NativeSetAttrInt(pVm,pThis,"recurrences",DP_REC_BOUNDS(iOptions));
 		}
 	}
 	PH7_NativeSetAttrBool(pVm,pThis,"include_start_date",(iOptions & 1) == 0);
@@ -7299,20 +7303,29 @@ static int vm_builtin_DatePeriod_getDateInterval(ph7_context *pCtx,int nArg,ph7_
 	return PH7_OK;
 }
 /*
- * DatePeriod::getRecurrences() -- php answers NULL for a period bounded by an END
- * DATE and the recurrence COUNT otherwise, which is `recurrences - 1` (php stores
- * the count of dates, one more than the recurrences). No private slot needed.
+ * DatePeriod::getRecurrences() -- php's `recurrences` property is the count of
+ * recurrences PLUS one for an included start and one for an included end, so
+ * the count is what is left without those two, and NULL when that is nothing
+ * (a period bounded by an end date).
  */
 static int vm_builtin_DatePeriod_getRecurrences(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = DtThisRaw(pCtx);
+	sxi64 n;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pThis == 0 || !DtIsInit(pThis) || PH7_NativeAttrObj(pThis,"end") != 0 ){
+	if( pThis == 0 || !DtIsInit(pThis) ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	ph7_result_int64(pCtx,PH7_NativeAttrInt(pThis,"recurrences") - 1);
+	n = PH7_NativeAttrInt(pThis,"recurrences")
+	  - (PH7_NativeAttrTruthy(pThis,"include_start_date") ? 1 : 0)
+	  - (PH7_NativeAttrTruthy(pThis,"include_end_date") ? 1 : 0);
+	if( n == 0 ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	ph7_result_int64(pCtx,n);
 	return PH7_OK;
 }
 /*
@@ -7365,7 +7378,9 @@ static void DpSettle(ph7_vm *pVm,ph7_class_instance *pIt)
 	pIv = PH7_NativeAttrObj(pPeriod,"interval");
 	bInclStart = PH7_NativeAttrTruthy(pPeriod,"include_start_date");
 	bInclEnd = PH7_NativeAttrTruthy(pPeriod,"include_end_date");
-	nTotal = PH7_NativeAttrInt(pPeriod,"recurrences") + (bInclEnd ? 1 : 0);
+	/* (the property counts the included start and end with the recurrences;
+	 * the walk wants recurrences + 1 dates, + 1 more for an included end) */
+	nTotal = PH7_NativeAttrInt(pPeriod,"recurrences") - (bInclStart ? 1 : 0) + 1;
 	for(;;){
 		ph7_class_instance *pCur = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR);
 		sxi64 iStep = PH7_NativeAttrInt(pIt,DP_IT_STEP);
