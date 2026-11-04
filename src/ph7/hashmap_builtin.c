@@ -1744,7 +1744,26 @@ PH7_PRIVATE int ph7_hashmap_merge(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	char zGiven[64];
 	ph7_hashmap *pMap,*pSrc;
 	ph7_value *pArray;
+	sxu64 nTotal = 0;
 	int i;
+	/* php screens every argument and sums their sizes BEFORE merging: a
+	 * non-array is the TypeError, and a total php's hash table cannot hold
+	 * (HT_MAX_SIZE, 2^30 entries) is refused rather than built */
+	for( i = 0 ; i < nArg ; i++ ){
+		if( !ph7_value_is_array(apArg[i]) ){
+			return PH7_VmThrowException(pCtx,
+				"TypeError",
+				"array_merge(): Argument #%d must be of type array, %s given",
+				i + 1,
+				VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
+				);
+		}
+		nTotal += ((ph7_hashmap *)apArg[i]->x.pOther)->nEntry;
+	}
+	if( nTotal >= 0x40000000 ){
+		return PH7_VmThrowException(pCtx,"Error",
+			"The total number of elements must be lower than %u",0x40000000u);
+	}
 	/* Create a new array */
 	pArray = ph7_context_new_array(pCtx);
 	if( pArray == 0 ){
@@ -1753,22 +1772,9 @@ PH7_PRIVATE int ph7_hashmap_merge(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Point to the internal representation of the hashmap */
 	pMap = (ph7_hashmap *)pArray->x.pOther;
-	/* Start merging */
 	for( i = 0 ; i < nArg ; i++ ){
-		/* Make sure we are dealing with a valid hashmap */
-		if( !ph7_value_is_array(apArg[i]) ){
-			/* Type mismatch -> TypeError */
-			return PH7_VmThrowException(pCtx,
-				"TypeError",
-				"array_merge(): Argument #%d must be of type array, %s given",
-				i + 1,
-				VmValueGivenName(apArg[i],zGiven,sizeof(zGiven))
-				);
-		}else{
-			pSrc = (ph7_hashmap *)apArg[i]->x.pOther;
-			/* Merge the two hashmaps */
-			HashmapMerge(pSrc,pMap);
-		}
+		pSrc = (ph7_hashmap *)apArg[i]->x.pOther;
+		HashmapMerge(pSrc,pMap);
 	}
 	/* Return the freshly created array */
 	ph7_result_value(pCtx,pArray);
