@@ -2709,6 +2709,11 @@ static int DtParseFields(const char *zIn,int nLen,dt_parsed *p,phl_dt_lasterr *p
 			p->rh = -p->rh; p->ri = -p->ri; p->rs = -p->rs;   /* NOT the micro-
 				* seconds: php's `ago` leaves that one field standing */
 			p->iWday = -p->iWday;
+			if( p->iWday == 0 ){
+				/* Sunday is weekday 0, and its mirror is php's -7 -- set
+				 * whether or not a weekday was named, as timelib does */
+				p->iWday = -7;
+			}
 			p->iWeekdays = -p->iWeekdays;
 			z += 3;
 			bAny = 1;
