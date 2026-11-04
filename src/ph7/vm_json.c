@@ -1263,6 +1263,11 @@ static sxi32 VmJsonTokenize(SyStream *pStream,SyToken *pToken,void *pUserData,vo
 			&& PH7_Utf8ReadStrict((const unsigned char *)pStream->zText,
 				(sxu32)(pStream->zEnd - pStream->zText),&nLen) < 0)
 			? JSON_ERROR_UTF8 : JSON_ERROR_SYNTAX;
+		if( (unsigned char)pStream->zText[0] < 0x20 ){
+			/* a raw control byte (NUL included) between tokens: php's scanner
+			 * names it JSON_ERROR_CTRL_CHAR, as it does inside a string */
+			*pJsonErr = JSON_ERROR_CTRL_CHAR;
+		}
 		/* Advance the stream cursor */
 		pStream->zText++;
 		/* Abort processing immediatley */
