@@ -9187,8 +9187,11 @@ static int DpRestoreOne(ph7_vm *pVm,ph7_value *pData,const char *zKey,const char
 		return -1;
 	}
 	if( zClass ){
+		/* php's period_initialize_from_hash: a date nobody constructed is refused
+		 * like a value of the wrong type */
 		if( (pVal->iFlags & MEMOBJ_NULL) == 0
-		 && !DtValueIsA(&(*pVm),pVal,zClass) ){
+		 && (!DtValueIsA(&(*pVm),pVal,zClass)
+		  || !DtIsInit((ph7_class_instance *)pVal->x.pOther)) ){
 			return -1;
 		}
 	}else if( (pVal->iFlags & iFlags) == 0 ){
@@ -9208,6 +9211,20 @@ static int DpRestore(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pData)
 	 || DpRestoreOne(&(*pVm),pData,"recurrences",0,MEMOBJ_INT,&pRec) != 0
 	 || DpRestoreOne(&(*pVm),pData,"include_start_date",0,MEMOBJ_BOOL,&pIncS) != 0
 	 || DpRestoreOne(&(*pVm),pData,"include_end_date",0,MEMOBJ_BOOL,&pIncE) != 0 ){
+		return -1;
+	}
+	/* ...and the rest of its rules: an end or a current needs a start, the
+	 * interval is a constructed DateInterval itself (not null, not a subclass),
+	 * and the recurrence count fits the C int it lands in */
+	if( (pStart->iFlags & MEMOBJ_NULL)
+	 && ((pEnd->iFlags & MEMOBJ_NULL) == 0 || (pCur->iFlags & MEMOBJ_NULL) == 0) ){
+		return -1;
+	}
+	if( (pIv->iFlags & MEMOBJ_OBJ) == 0
+	 || ((ph7_class_instance *)pIv->x.pOther)->pClass != DtClass(&(*pVm),"DateInterval") ){
+		return -1;
+	}
+	if( pRec->x.iVal < 0 || pRec->x.iVal > SXI32_HIGH ){
 		return -1;
 	}
 	PH7_NativeSetProp(&(*pVm),pThis,"start",sizeof("start")-1,pStart);
