@@ -617,6 +617,16 @@ PH7_PRIVATE int PH7_builtin_gettimeofday(ph7_context *pCtx,int nArg,ph7_value **
 		/* usec */
 		ph7_value_int64(pValue,sTime.tm_usec);
 		ph7_array_add_strkey_elem(pArray,"usec",pValue);
+		{
+			/* php's other two: the default timezone's offset at this instant, in
+			 * minutes WEST of UTC, and whether it is on daylight time */
+			Sytm sTm;
+			DtSytmOfTimestamp(pCtx->pVm,(sxi64)sTime.tm_sec,&sTm);
+			ph7_value_int64(pValue,(ph7_int64)(-sTm.tm_gmtoff / 60));
+			ph7_array_add_strkey_elem(pArray,"minuteswest",pValue);
+			ph7_value_int64(pValue,sTm.tm_isdst > 0 ? 1 : 0);
+			ph7_array_add_strkey_elem(pArray,"dsttime",pValue);
+		}
 		/* Return the array */
 		ph7_result_value(pCtx,pArray);
 	}
