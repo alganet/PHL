@@ -1281,7 +1281,9 @@ static sxi32 VmInstallDirectory(ph7_vm *pVm)
 		{ "read",   PH7_MOD_PUBLIC, "", "string|false", vm_builtin_Directory_read },
 	};
 	static const PH7_NativeClassSpec sSpec = {
-		"Directory", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOINSTANTIATE,
+		/* php 8.5: a Directory is made by dir() only, and is neither copied nor
+		 * serialized -- its handle is a live directory stream */
+		"Directory", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOINSTANTIATE|PH7_CLASS_NOCLONE|PH7_CLASS_NOSERIALIZE,
 		aDirMethod, SX_ARRAYSIZE(aDirMethod), 0, 0,
 		aDirProp, SX_ARRAYSIZE(aDirProp), 0, 0, 0
 	};
