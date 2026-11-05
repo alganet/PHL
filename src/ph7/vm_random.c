@@ -1408,12 +1408,20 @@ static int vm_builtin_Randomizer_construct(ph7_context *pCtx,int nArg,ph7_value 
 		if( pNew == 0 ){
 			return PH7_ContextMemoryError(pCtx);
 		}
-		PH7_NativeSetAttrObj(pCtx->pVm,pThis,RAND_ENGINE_SLOT,pNew);
+		if( PH7_NativeAttrObj(pThis,RAND_ENGINE_SLOT) == 0 ){
+			PH7_NativeSetAttrObj(pCtx->pVm,pThis,RAND_ENGINE_SLOT,pNew);
+			PH7_ClassInstanceUnref(pNew);
+			return PH7_OK;
+		}
+		/* (php made the default engine before the write was refused) */
 		PH7_ClassInstanceUnref(pNew);
+	}else if( PH7_NativeAttrObj(pThis,RAND_ENGINE_SLOT) == 0 ){
+		PH7_NativeSetAttrObj(pCtx->pVm,pThis,RAND_ENGINE_SLOT,pEngine);
 		return PH7_OK;
 	}
-	PH7_NativeSetAttrObj(pCtx->pVm,pThis,RAND_ENGINE_SLOT,pEngine);
-	return PH7_OK;
+	/* a second __construct() is a write to the readonly engine */
+	return PH7_VmThrowException(pCtx,"Error","Cannot modify readonly property %s::$%s",
+		RAND_RANDOMIZER,RAND_ENGINE_SLOT);
 }
 /*
  * Random\Randomizer::nextInt(): int -- ONE draw, shifted down a bit.
