@@ -2532,9 +2532,12 @@ static int vm_builtin_BcNumber_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 			BC_NUMBER_CLASS " object");
 	}
 	pVal = ph7_array_fetch(apArg[0],"value",sizeof("value")-1);
+	if( pVal == 0 || (pVal->iFlags & MEMOBJ_STRING) == 0 || SyBlobLength(&pVal->sBlob) == 0 ){
+		return PH7_VmThrowException(pCtx,"Exception","Invalid serialization data for "
+			BC_NUMBER_CLASS " object");
+	}
 	BcNumInit(&sVal,&pCtx->pVm->sAllocator);
-	if( pVal == 0 || (pVal->iFlags & MEMOBJ_STRING) == 0
-	 || BcNumParse(&sVal,(const char *)SyBlobData(&pVal->sBlob),
+	if( BcNumParse(&sVal,(const char *)SyBlobData(&pVal->sBlob),
 		(int)SyBlobLength(&pVal->sBlob)) != 1 ){
 		BcNumRelease(&sVal);
 		return PH7_VmThrowException(pCtx,"Exception","Invalid serialization data for "
