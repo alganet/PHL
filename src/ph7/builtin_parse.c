@@ -2144,19 +2144,20 @@ static void FvParseFilterArgs(int nArg,ph7_value **apArg,int iBase,
 		if( ph7_value_is_array(apArg[iBase+1]) ){
 			ph7_value *pF = ph7_array_fetch(apArg[iBase+1],"filter",(int)sizeof("filter")-1);
 			if( pF ){ *piFilter = (int)PH7_ValuePeekInt64(pF); }
-			pF = ph7_array_fetch(apArg[iBase+1],"flags",(int)sizeof("flags")-1);
-			if( pF ){
-				*piFlags = (int)PH7_ValuePeekInt64(pF);
-				if( (*piFlags & (FV_REQUIRE_ARRAY|FV_FORCE_ARRAY))==0 ){ *piFlags |= FV_REQUIRE_SCALAR; }
-			}
 			*ppOpts = ph7_array_fetch(apArg[iBase+1],"options",(int)sizeof("options")-1);
 			if( *ppOpts && *piFilter == FV_CALLBACK ){
 				/* the CALLBACK filter's "options" IS the callable, and php clears
-				 * the shape flags for it */
+				 * the shape flags for it -- before it reads "flags", which
+				 * therefore still apply */
 				*piFlags = 0;
 			}else{
 				if( *ppOpts && !ph7_value_is_array(*ppOpts) ){ *ppOpts = 0; }
 				if( *ppOpts ){ *ppDefault = ph7_array_fetch(*ppOpts,"default",(int)sizeof("default")-1); }
+			}
+			pF = ph7_array_fetch(apArg[iBase+1],"flags",(int)sizeof("flags")-1);
+			if( pF ){
+				*piFlags = (int)PH7_ValuePeekInt64(pF);
+				if( (*piFlags & (FV_REQUIRE_ARRAY|FV_FORCE_ARRAY))==0 ){ *piFlags |= FV_REQUIRE_SCALAR; }
 			}
 		}else{
 			*piFlags = (int)PH7_ValuePeekInt64(apArg[iBase+1]);
@@ -2465,17 +2466,18 @@ static int FvArrayHandler(ph7_context *pCtx,ph7_value *pInput,int nArg,ph7_value
 			if( ph7_value_is_array(&sElem) ){
 				ph7_value *pF = ph7_array_fetch(&sElem,"filter",(int)sizeof("filter")-1);
 				if( pF ){ iFilter = (int)PH7_ValuePeekInt64(pF); }
-				pF = ph7_array_fetch(&sElem,"flags",(int)sizeof("flags")-1);
-				if( pF ){
-					iFlags = (int)PH7_ValuePeekInt64(pF);
-					if( (iFlags & (FV_REQUIRE_ARRAY|FV_FORCE_ARRAY))==0 ){ iFlags |= FV_REQUIRE_SCALAR; }
-				}
 				pOpts = ph7_array_fetch(&sElem,"options",(int)sizeof("options")-1);
 				if( pOpts && iFilter == FV_CALLBACK ){
 					iFlags = 0; /* the callable is the option; php clears the shape flags */
 				}else{
 					if( pOpts && !ph7_value_is_array(pOpts) ){ pOpts = 0; }
 					if( pOpts ){ pDefault = ph7_array_fetch(pOpts,"default",(int)sizeof("default")-1); }
+				}
+				/* read after "options", as php does: given flags survive the clear */
+				pF = ph7_array_fetch(&sElem,"flags",(int)sizeof("flags")-1);
+				if( pF ){
+					iFlags = (int)PH7_ValuePeekInt64(pF);
+					if( (iFlags & (FV_REQUIRE_ARRAY|FV_FORCE_ARRAY))==0 ){ iFlags |= FV_REQUIRE_SCALAR; }
 				}
 			}else{
 				iFilter = (int)PH7_ValuePeekInt64(&sElem);
