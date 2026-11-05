@@ -382,6 +382,11 @@ static int HashOptions(ph7_context *pCtx,const HashAlgo *pAlgo,ph7_value *pOptio
 			"%s: Secret length must be >= %d bytes, %d bytes passed",
 			pAlgo->zName,XXH3_SECRET_MIN,nLen < 0 ? 0 : nLen);
 	}
+	if( pOut->nSecret > XXH3_SECRET_MAX ){
+		pOut->nSecret = XXH3_SECRET_MAX;
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"%s: Secret content exceeding %d bytes discarded",pAlgo->zName,XXH3_SECRET_MAX);
+	}
 	return PH7_OK;
 }
 /* Start a context under those options: the secret-aware family takes both, and
@@ -639,8 +644,8 @@ static int HashStateValid(const HashState *pState)
 		case HCTX_XXH3:   /* php refuses to serialize one of these at all (below), so a
 		                   * context in this state never arrives from unserialize(). */
 			return p->xxh3.nBuffered <= XXH3_BUFFER_SIZE
-			    && p->xxh3.nSecret >= XXH3_SECRET_MIN && p->xxh3.nSecret <= XXH3_SECRET_SIZE
-			    && p->xxh3.nSecretLimit <= XXH3_SECRET_SIZE
+			    && p->xxh3.nSecret >= XXH3_SECRET_MIN && p->xxh3.nSecret <= XXH3_SECRET_MAX
+			    && p->xxh3.nSecretLimit <= XXH3_SECRET_MAX
 			    && p->xxh3.nStripesSoFar <= p->xxh3.nStripesPerBlock
 			    && (p->xxh3.b128 ? 16 : 8) == pAlgo->nDigestLen;
 		case HCTX_XXH:    return (p->xxh.nKind == XXH_32 || p->xxh.nKind == XXH_64)

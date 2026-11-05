@@ -2313,8 +2313,8 @@ PH7_PRIVATE void Xxh3Init(Xxh3Context *pCtx,int b128,sxu64 nSeed,
 	pCtx->nSeed = nSeed;
 	Xxh3AccInit(pCtx->acc);
 	if( zSecret != 0 && nSecret >= XXH3_SECRET_MIN ){
-		if( nSecret > XXH3_SECRET_SIZE ){
-			nSecret = XXH3_SECRET_SIZE;   /* php's own cap: the state holds 192 */
+		if( nSecret > XXH3_SECRET_MAX ){
+			nSecret = XXH3_SECRET_MAX;   /* php's own cap (the caller warned) */
 		}
 		SyMemcpy(zSecret,pCtx->zSecret,nSecret);
 		pCtx->nSecret = nSecret;

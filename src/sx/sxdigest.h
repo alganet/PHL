@@ -159,8 +159,8 @@ struct XxhContext {
 /*
  * XXH3, in its 64- and 128-bit widths. It is a different algorithm from xxh64
  * rather than a wider one, and its state is the largest here by an order of
- * magnitude: eight accumulators, a 256-byte staging buffer, and a 192-byte
- * SECRET that is either the algorithm's own constant, one derived from a seed,
+ * magnitude: eight accumulators, a 256-byte staging buffer, and a SECRET of
+ * up to 256 bytes that is either the algorithm's own constant, one derived from a seed,
  * or one the caller supplied. php exposes all three (hash()'s $options carries
  * `seed` or `secret`, never both) and REFUSES to serialize a context in this
  * state, which is why it is the one family whose HashContext cannot round-trip
@@ -168,6 +168,7 @@ struct XxhContext {
  */
 #define XXH3_SECRET_SIZE      192  /* the default secret, and the derived one */
 #define XXH3_SECRET_MIN       136  /* the shortest secret php accepts */
+#define XXH3_SECRET_MAX       256  /* the longest it keeps (php's own buffer) */
 #define XXH3_STRIPE_LEN        64
 #define XXH3_ACC_NB             8
 #define XXH3_BUFFER_SIZE      256
@@ -179,12 +180,12 @@ struct Xxh3Context {
 	sxu64 nTotal;                         /* bytes fed so far */
 	sxu64 nSeed;                          /* the seed, 0 when none */
 	int bUseSeed;                         /* a seed was given (digest re-runs the short path with it) */
-	sxu32 nSecret;                        /* secret bytes in use (192, or the caller's length) */
+	sxu32 nSecret;                        /* secret bytes in use (192, or the caller's length up to 256) */
 	sxu32 nStripesSoFar;                  /* position inside the current secret block */
 	sxu32 nStripesPerBlock;
 	sxu32 nSecretLimit;
 	sxu32 nBuffered;                      /* bytes staged in zBuf */
-	unsigned char zSecret[XXH3_SECRET_SIZE];
+	unsigned char zSecret[XXH3_SECRET_MAX];
 	unsigned char zBuf[XXH3_BUFFER_SIZE];
 };
 
