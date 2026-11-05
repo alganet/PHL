@@ -1853,7 +1853,9 @@ static int FvApplyFilterRaw(ph7_context *pCtx,ph7_value *pInput,
 		}
 		pRes = ph7_context_new_scalar(pCtx);
 		if( pRes==0 ){ ph7_result_null(pCtx); return PH7_OK; }
-		if( PH7_VmCallUserFunction(pCtx->pVm,pOpts,1,&pInput,pRes)==SXRET_OK ){
+		/* the value is the callback's COPY: a by-reference parameter is php's
+		 * "must be passed by reference, value given" warning, not an Error */
+		if( PH7_VmCallCallbackByValue(pCtx->pVm,pOpts,1,&pInput,pRes,0)==SXRET_OK ){
 			ph7_result_value(pCtx,pRes);
 		}else{
 			ph7_result_null(pCtx);
