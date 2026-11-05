@@ -2025,6 +2025,22 @@ static int FvApplyFilter(ph7_context *pCtx,ph7_value *pInput,
 	ph7_value sCopy;
 	int bCopy = (pInput->iFlags & (MEMOBJ_STRING|MEMOBJ_HASHMAP)) == 0;
 	int rc;
+	if( PH7_MemObjIsNotStringable(pInput) ){
+		/* php's php_zval_filter(): an object with no __toString() fails every
+		 * filter -- the callback is never called -- and the "default" option
+		 * still replaces that failure */
+		if( iFlags & FV_THROW_ON_FAILURE ){
+			ph7_class_instance *pObj = (ph7_class_instance *)pInput->x.pOther;
+			ph7_result_null(pCtx);
+			return PH7_VmThrowException(pCtx,"Filter\\FilterFailedException",
+				"filter validation failed: object of type %z has no __toString() method",
+				&pObj->pClass->sDisp);
+		}
+		if( pDefault ){ ph7_result_value(pCtx,pDefault); }
+		else if( iFlags & FV_NULL_ON_FAILURE ){ ph7_result_null(pCtx); }
+		else{ ph7_result_bool(pCtx,0); }
+		return PH7_OK;
+	}
 	if( bCopy ){
 		PH7_MemObjInit(pCtx->pVm,&sCopy);
 		PH7_MemObjStore(pInput,&sCopy);
