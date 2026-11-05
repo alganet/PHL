@@ -4278,16 +4278,31 @@ static int MbCheckWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 	int *paState = (int *)pUserData;   /* [0] = ok so far, [1] = the encoding */
 	const char *zIn;
 	int nByte;
-	SXUNUSED(pKey);
+	/* php checks a STRING key too, and before its value */
+	if( pKey && ph7_value_is_string(pKey) ){
+		zIn = ph7_value_to_string(pKey,&nByte);
+		if( !MbBufferIsValid(zIn,(sxu32)nByte,paState[1]) ){
+			paState[0] = 0;
+			return SXERR_ABORT;
+		}
+	}
 	if( ph7_value_is_array(pData) ){
 		return ph7_array_walk(pData,MbCheckWalker,pUserData);
 	}
-	zIn = ph7_value_to_string(pData,&nByte);
-	if( !MbBufferIsValid(zIn,(sxu32)nByte,paState[1]) ){
+	if( ph7_value_is_string(pData) ){
+		zIn = ph7_value_to_string(pData,&nByte);
+		if( !MbBufferIsValid(zIn,(sxu32)nByte,paState[1]) ){
+			paState[0] = 0;
+			return SXERR_ABORT;
+		}
+		return PH7_OK;
+	}
+	if( pData->iFlags & (MEMOBJ_OBJ|MEMOBJ_RES) ){
+		/* an object or a resource is no text at all: invalid, never stringified */
 		paState[0] = 0;
 		return SXERR_ABORT;
 	}
-	return PH7_OK;
+	return PH7_OK;   /* int, float, bool and null are valid as they stand */
 }
 /* bool mb_check_encoding(array|string|null $value = null, ?string $encoding = null) */
 static int PH7_builtin_mb_check_encoding(ph7_context *pCtx,int nArg,ph7_value **apArg)
