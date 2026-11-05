@@ -431,29 +431,29 @@ static int FvValidateIp(const char *z,int n,int flags){
 	if( v6 && FvValidateIp6(z,n,aIp) ){ return FvIpRangeOk6(aIp,flags); }
 	return 0;
 }
-/* FILTER_VALIDATE_MAC: 17-char colon- or dash-separated hex (XX:XX:..:XX). */
-static int FvValidateMac(const char *z,int n){
-	int i;
-	if( n==17 ){
-		/* the two byte-per-group spellings: XX:XX:XX:XX:XX:XX and XX-XX-...-XX,
-		 * with the SAME separator throughout */
-		char sep = z[2];
-		if( sep!=':' && sep!='-' ){ return 0; }
-		for( i=0; i<17; i++ ){
-			if( (i%3)==2 ){ if( z[i]!=sep ){ return 0; } }
-			else if( SyHexToint((unsigned char)z[i])<0 ){ return 0; }
-		}
-		return 1;
-	}
+/*
+ * FILTER_VALIDATE_MAC, php's php_filter_validate_mac(): the LENGTH picks the
+ * spelling -- 14 bytes is the dotted XXXX.XXXX.XXXX, 17 is six byte pairs
+ * joined by the '-' or ':' that sits at offset 2 -- and every group is hex.
+ * cSep is the "separator" option's one byte, or 0 when none was given; a
+ * spelling with any other separator fails.
+ */
+static int FvValidateMac(const char *z,int n,int cSep){
+	int i, nLen;
+	char sep;
 	if( n==14 ){
-		/* php's third spelling, the dotted one Cisco writes: XXXX.XXXX.XXXX */
-		for( i=0; i<14; i++ ){
-			if( i==4 || i==9 ){ if( z[i]!='.' ){ return 0; } }
-			else if( SyHexToint((unsigned char)z[i])<0 ){ return 0; }
-		}
-		return 1;
+		nLen = 4; sep = '.';
+	}else if( n==17 && (z[2]=='-' || z[2]==':') ){
+		nLen = 2; sep = z[2];
+	}else{
+		return 0;
 	}
-	return 0;
+	if( cSep && (char)cSep != sep ){ return 0; }
+	for( i=0; i<n; i++ ){
+		if( (i % (nLen+1)) == nLen ){ if( z[i]!=sep ){ return 0; } }
+		else if( SyHexToint((unsigned char)z[i])<0 ){ return 0; }
+	}
+	return 1;
 }
 #ifdef PH7_ENABLE_PCRE
 /*
@@ -1923,7 +1923,22 @@ static int FvApplyFilterRaw(ph7_context *pCtx,ph7_value *pInput,
 		return PH7_OK;
 	}
 	case FV_VALIDATE_IP:     if( !FvValidateIp(zVal,nVal,iFlags) ){ goto fail; } goto pass;
-	case FV_VALIDATE_MAC:    if( !FvValidateMac(zVal,nVal) ){ goto fail; }       goto pass;
+	case FV_VALIDATE_MAC: {
+		/* php reads "separator" only when it IS a string, and refuses one that
+		 * is not exactly one byte before looking at the value */
+		ph7_value *pSep = pOpts ? ph7_array_fetch(pOpts,"separator",(int)sizeof("separator")-1) : 0;
+		int cSep = 0;
+		if( pSep && ph7_value_is_string(pSep) ){
+			int nSep; const char *zSep = ph7_value_to_string(pSep,&nSep);
+			if( nSep!=1 ){
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"%s(): \"separator\" option must be one character long",zFunc);
+			}
+			cSep = (unsigned char)zSep[0];
+		}
+		if( !FvValidateMac(zVal,nVal,cSep) ){ goto fail; }
+		goto pass;
+	}
 	case FV_VALIDATE_EMAIL:  if( !FvValidateEmail(pCtx,zVal,nVal,iFlags) ){ goto fail; } goto pass;
 	case FV_VALIDATE_DOMAIN: if( !FvValidateDomain(zVal,nVal,iFlags) ){ goto fail; } goto pass;
 	case FV_VALIDATE_URL:    if( !FvValidateUrl(zVal,nVal,iFlags) ){ goto fail; } goto pass;
