@@ -1815,6 +1815,18 @@ static int MbEncodingNameId(const char *z,int n)
 			}
 		}
 	}
+#ifdef PH7_ENABLE_JIS
+	/* php's lookup also reads each encoding's MIME charset name, between the
+	 * names and the aliases; SJIS's `Shift_JIS` is the one of ours that is
+	 * neither (ASCII's `US-ASCII` is an alias too) */
+	if( n == 9 && SyStrnicmp(z,"Shift_JIS",9) == 0 ){
+		for( i = 0 ; i < (int)SX_ARRAYSIZE(aMbEncName) ; i++ ){
+			if( aMbEncName[i].iEnc == MB_ENC_SJIS ){
+				return i;
+			}
+		}
+	}
+#endif
 	/* php also takes `UTF8` for `UTF-8`, which is not in its alias list: the name
 	 * itself is matched with the hyphen ignored (`mb_encoding_aliases("UTF8")`
 	 * answers, and does not list it). One name does this, so it is spelled out
