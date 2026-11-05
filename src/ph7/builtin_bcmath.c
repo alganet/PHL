@@ -2050,8 +2050,7 @@ static void BcNumberCmp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *
 {
 	BcNum sA, sB;
 	/* A comparison cannot raise, so the operand reader's refusal is DISCARDED
-	 * here: a partner it will not take is left to php's own rule, and a malformed
-	 * string then compares AS a string -- which is php's answer for it too. */
+	 * here: a partner it will not take is php's UNCOMPARABLE, not a cast. */
 	const char *zClass = 0;
 	char zMsg[64];
 	BcNumInit(&sA,&pVm->sAllocator);
@@ -2082,13 +2081,17 @@ static void BcNumberCmp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *
 			}
 			pOther = 0;
 		}
-		if( pOther
-		 && BcNumberOperand(pVm,pOther,&sB,&zClass,zMsg,(int)sizeof(zMsg),0,0,0,0,0) == 1 ){
-			pCtx->iResult = BcNumCmp(&sA,&sB);
-			if( pCtx->bReversed ){
-				pCtx->iResult = -pCtx->iResult;
-			}
+		if( pOther ){
+			/* php's handler decides every such pair: one it cannot read as a
+			 * number (a malformed string, an array, a resource, another class)
+			 * is ZEND_UNCOMPARABLE, the caller's preloaded 1 from either side */
 			pCtx->bAnswered = 1;
+			if( BcNumberOperand(pVm,pOther,&sB,&zClass,zMsg,(int)sizeof(zMsg),0,0,0,0,0) == 1 ){
+				pCtx->iResult = BcNumCmp(&sA,&sB);
+				if( pCtx->bReversed ){
+					pCtx->iResult = -pCtx->iResult;
+				}
+			}
 		}
 		/* The wrapper never OWNED the instance: drop the pointer before release. */
 		MemObjSetType(&sOther,MEMOBJ_NULL);
