@@ -93,36 +93,56 @@ static void FvTrim(const char **pz,int *pn){
 	while( n>0 && SyisSpace((unsigned char)z[n-1]) ){ n--; }
 	*pz = z; *pn = n;
 }
-/* FILTER_VALIDATE_INT. Returns 1 and sets *pOut on success, 0 on failure. */
+/*
+ * FILTER_VALIDATE_INT, php's php_filter_int(). Returns 1 and sets *pOut on
+ * success, 0 on failure. A leading '0' decides the base BEFORE any sign is
+ * looked at: "0x" with ALLOW_HEX, "0o"/"0O" or a bare leading zero with
+ * ALLOW_OCTAL, and otherwise only "0" itself -- so a sign is decimal-only
+ * ("-0x1f" and "-07" fail). Hex and octal read UNSIGNED 64 bits, which is why
+ * "0xffffffffffffffff" answers -1, as in php. Decimal is a sign, then 0 alone
+ * or 1..9 and at most 19 more digits, overflow-checked in its own sign.
+ */
 static int FvValidateInt(const char *z,int n,int flags,ph7_int64 *pOut){
 	int neg = 0, i;
 	sxu64 u = 0;
 	FvTrim(&z,&n);
 	if( n==0 ){ return 0; }
+	if( z[0]=='0' ){
+		z++; n--;
+		if( (flags & FV_FLAG_ALLOW_HEX) && n>0 && (z[0]=='x' || z[0]=='X') ){
+			z++; n--;
+			if( n==0 ){ return 0; }
+			for( i=0; i<n; i++ ){
+				int h = SyHexToint((unsigned char)z[i]);
+				if( h<0 ){ return 0; }
+				if( u > 0xFFFFFFFFFFFFFFFFULL/16 || u*16 > 0xFFFFFFFFFFFFFFFFULL - (sxu64)h ){ return 0; }
+				u = u*16 + (sxu64)h;
+			}
+		}else if( flags & FV_FLAG_ALLOW_OCTAL ){
+			if( n>0 && (z[0]=='o' || z[0]=='O') ){
+				z++; n--;
+				if( n==0 ){ return 0; }
+			}
+			for( i=0; i<n; i++ ){
+				sxu64 d = (sxu64)(z[i]-'0');
+				if( z[i]<'0' || z[i]>'7' ){ return 0; }
+				if( u > 0xFFFFFFFFFFFFFFFFULL/8 || u*8 > 0xFFFFFFFFFFFFFFFFULL - d ){ return 0; }
+				u = u*8 + d;
+			}
+		}else if( n!=0 ){
+			return 0;   /* a leading zero is not decimal */
+		}
+		*pOut = (ph7_int64)u;   /* (two's complement, as php's cast) */
+		return 1;
+	}
 	if( z[0]=='+' || z[0]=='-' ){ neg = (z[0]=='-'); z++; n--; }
-	if( n==0 ){ return 0; }
-	if( (flags & FV_FLAG_ALLOW_HEX) && n>=2 && z[0]=='0' && (z[1]=='x'||z[1]=='X') ){
-		z += 2; n -= 2;
-		if( n==0 ){ return 0; }
-		for( i=0; i<n; i++ ){
-			int h = SyHexToint((unsigned char)z[i]);
-			if( h<0 ){ return 0; }
-			if( u > (0xFFFFFFFFFFFFFFFFULL - (sxu64)h)/16 ){ return 0; }
-			u = u*16 + (sxu64)h;
-		}
-	}else if( (flags & FV_FLAG_ALLOW_OCTAL) && z[0]=='0' ){
-		for( i=0; i<n; i++ ){
-			if( z[i]<'0' || z[i]>'7' ){ return 0; }
-			if( u > (0xFFFFFFFFFFFFFFFFULL - (sxu64)(z[i]-'0'))/8 ){ return 0; }
-			u = u*8 + (sxu64)(z[i]-'0');
-		}
-	}else{
-		if( z[0]=='0' && n>1 ){ return 0; } /* a leading zero is rejected in base 10 */
-		for( i=0; i<n; i++ ){
-			if( !SyisDigit((unsigned char)z[i]) ){ return 0; }
-			if( u > (0xFFFFFFFFFFFFFFFFULL - (sxu64)(z[i]-'0'))/10 ){ return 0; }
-			u = u*10 + (sxu64)(z[i]-'0');
-		}
+	if( n==1 && z[0]=='0' ){ *pOut = 0; return 1; }   /* "+0" and "-0" */
+	if( n==0 || z[0]<'1' || z[0]>'9' ){ return 0; }
+	if( n-1 > 19 ){ return 0; }   /* php's MAX_LENGTH_OF_LONG screen */
+	for( i=0; i<n; i++ ){
+		if( !SyisDigit((unsigned char)z[i]) ){ return 0; }
+		if( u > (0xFFFFFFFFFFFFFFFFULL - (sxu64)(z[i]-'0'))/10 ){ return 0; }
+		u = u*10 + (sxu64)(z[i]-'0');
 	}
 	if( neg ){
 		if( u > 0x8000000000000000ULL ){ return 0; }
