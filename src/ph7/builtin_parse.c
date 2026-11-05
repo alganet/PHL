@@ -2464,12 +2464,13 @@ static int FvArrayHandler(ph7_context *pCtx,ph7_value *pInput,int nArg,ph7_value
 				}
 			}else{
 				iFilter = (int)PH7_ValuePeekInt64(&sElem);
-				if( !FvFilterIdExists(iFilter) ){
-					ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-						"Unknown filter with ID %d",iFilter);
-				}
 			}
 			pSrc = (pInput && ph7_value_is_array(pInput)) ? ph7_array_fetch(pInput,zKey,nKey) : 0;
+			if( pSrc && !ph7_value_is_array(&sElem) && !FvFilterIdExists(iFilter) ){
+				/* php's filter call raises it, so a key the input lacks says nothing */
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+					"Unknown filter with ID %d",iFilter);
+			}
 			pRes = ph7_context_new_scalar(pCtx);
 			if( pRes==0 ){ PH7_MemObjRelease(&sKey); PH7_MemObjRelease(&sElem); break; }
 			if( pSrc==0 ){
