@@ -296,7 +296,7 @@ static const HashAlgo aHashAlgo[] = {
 typedef struct HashOpts HashOpts;
 struct HashOpts {
 	sxu64 nSeed;
-	const unsigned char *zSecret;   /* into the caller's value, alive for the call */
+	const unsigned char *zSecret;   /* into a converted copy, alive for the call */
 	sxu32 nSecret;
 };
 /*
@@ -343,33 +343,38 @@ static int HashSeedOption(ph7_context *pCtx,const HashAlgo *pAlgo,ph7_value *pOp
  */
 static int HashOptions(ph7_context *pCtx,const HashAlgo *pAlgo,ph7_value *pOptions,HashOpts *pOut)
 {
-	ph7_value *pVal;
+	ph7_value *pVal = 0, *pCopy;
 	int rc,nLen = 0;
 	SyZero(pOut,sizeof(*pOut));
+	if( pAlgo->nCtxKind == HCTX_XXH3 && pOptions != 0 && ph7_value_is_array(pOptions) ){
+		pVal = ph7_array_fetch(pOptions,"secret",-1);
+		if( pVal != 0 && ph7_array_fetch(pOptions,"seed",-1) != 0 ){
+			/* php's first question, before either value is looked at */
+			return PH7_VmThrowException(pCtx,"Error",
+				"%s: Only one of seed or secret is to be passed for initialization",pAlgo->zName);
+		}
+	}
 	rc = HashSeedOption(pCtx,pAlgo,pOptions,&pOut->nSeed);
-	if( rc != PH7_OK ){
+	if( rc != PH7_OK || pVal == 0 ){
 		return rc;
-	}
-	if( pAlgo->nCtxKind != HCTX_XXH3 || pOptions == 0 || !ph7_value_is_array(pOptions) ){
-		return PH7_OK;
-	}
-	pVal = ph7_array_fetch(pOptions,"secret",-1);
-	if( pVal == 0 ){
-		return PH7_OK;
 	}
 	if( !ph7_value_is_string(pVal) ){
 		VmErrorFormat(pCtx->pVm,8192 /* E_DEPRECATED */,
 			"%s(): Passing a secret of a type other than string is deprecated because it "
 			"implicitly converts to a string, potentially hiding bugs",ph7_function_name(pCtx));
 	}
-	if( ph7_array_fetch(pOptions,"seed",-1) != 0 ){
-		/* Before the length is even measured, and whichever key was written
-		 * first -- measured, because the two refusals could not otherwise be
-		 * told apart. */
-		return PH7_VmThrowException(pCtx,"Error",
-			"%s: Only one of seed or secret is to be passed for initialization",pAlgo->zName);
+	/* converted as a COPY -- the caller's array keeps its value -- that lives
+	 * for the call; a __toString() that throws ends the call right there */
+	pCopy = ph7_context_new_scalar(pCtx);
+	if( pCopy == 0 ){
+		return PH7_ContextMemoryError(pCtx);
 	}
-	pOut->zSecret = (const unsigned char *)ph7_value_to_string(pVal,&nLen);
+	PH7_MemObjStore(pVal,pCopy);
+	rc = PH7_ValueToStringUV(pCtx,pCopy,(const char **)&pOut->zSecret,&nLen);
+	if( rc != SXRET_OK ){
+		pOut->zSecret = 0;
+		return rc;
+	}
 	pOut->nSecret = (sxu32)(nLen < 0 ? 0 : nLen);
 	if( pOut->nSecret < XXH3_SECRET_MIN ){
 		pOut->zSecret = 0;
