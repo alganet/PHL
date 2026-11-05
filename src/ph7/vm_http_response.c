@@ -851,6 +851,25 @@ static int VmSetCookieImpl(ph7_context *pCtx, int nArg, ph7_value **apArg, int b
 		}
 	}
 	if( !bBadOpt ){
+		/* php_setcookie()'s own refusals, in its order, once the options are read */
+		const char *zWhy = 0;
+		if( VmCookieBadByte((const char *)SyBlobData(&sOpt.sPath),SyBlobLength(&sOpt.sPath),
+			VM_COOKIE_VALUE_BAD,sizeof(VM_COOKIE_VALUE_BAD)-1) ){
+			zWhy = "\"path\" option cannot contain \",\", \";\", \" \", \"\\t\", \"\\r\", \"\\n\", \"\\013\", or \"\\014\"";
+		}else if( VmCookieBadByte((const char *)SyBlobData(&sOpt.sDomain),SyBlobLength(&sOpt.sDomain),
+			VM_COOKIE_VALUE_BAD,sizeof(VM_COOKIE_VALUE_BAD)-1) ){
+			zWhy = "\"domain\" option cannot contain \",\", \";\", \" \", \"\\t\", \"\\r\", \"\\n\", \"\\013\", or \"\\014\"";
+		}else if( sOpt.iExpires >= (ph7_int64)253402300800LL ){
+			zWhy = "\"expires\" option cannot have a year greater than 9999";
+		}else if( sOpt.bPartitioned && !sOpt.bSecure ){
+			zWhy = "\"partitioned\" option cannot be used without \"secure\" option";
+		}
+		if( zWhy ){
+			SyBlobRelease(&sOpt.sPath);
+			SyBlobRelease(&sOpt.sDomain);
+			SyBlobRelease(&sOpt.sSame);
+			return PH7_VmThrowException(pCtx,"ValueError","%s(): %s",zFunc,zWhy);
+		}
 		/* php's CLI SAPI takes the header and answers TRUE even though nothing will
 		 * ever print it; only a real header ALREADY sent is a refusal. */
 		if( pVm->bHeadersSent ){
