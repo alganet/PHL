@@ -2004,7 +2004,21 @@ static int FvApplyFilter(ph7_context *pCtx,ph7_value *pInput,
                          int iFilter,int iFlags,ph7_value *pOpts,
                          ph7_value *pDefault,const char *zFunc)
 {
-	int rc = FvApplyFilterRaw(pCtx,pInput,iFilter,iFlags,pOpts,pDefault,zFunc);
+	/* The filters read the input as a string, and that conversion is made on
+	 * a COPY: the value may be the caller's own array element (filter_var_array)
+	 * and php leaves it as it was. */
+	ph7_value sCopy;
+	int bCopy = (pInput->iFlags & (MEMOBJ_STRING|MEMOBJ_HASHMAP)) == 0;
+	int rc;
+	if( bCopy ){
+		PH7_MemObjInit(pCtx->pVm,&sCopy);
+		PH7_MemObjStore(pInput,&sCopy);
+		pInput = &sCopy;
+	}
+	rc = FvApplyFilterRaw(pCtx,pInput,iFilter,iFlags,pOpts,pDefault,zFunc);
+	if( bCopy ){
+		PH7_MemObjRelease(&sCopy);
+	}
 	if( rc==PH7_OK && pDefault && pCtx->pRet ){
 		int bNull = (iFlags & FV_NULL_ON_FAILURE) ? 1 : 0;
 		ph7_value *pRet = pCtx->pRet;
