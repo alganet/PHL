@@ -656,11 +656,31 @@ PH7_PRIVATE int PH7_builtin_pow(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	SyBlobInit(&sMsg,&pVm->sAllocator);
-	if( VmArithOperandCheck(pVm,apArg[0],apArg[1],"**",&sMsg) != SXRET_OK ){
-		rc = PH7_VmThrowException(pCtx,"TypeError","%.*s",
-			(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
-		SyBlobRelease(&sMsg);
-		return rc;
+	/* the operator's whole prologue: a class with php's do_operation handler
+	 * (BcMath\Number) answers the pair itself, as it does for `**` */
+	{
+		const char *zCls = "TypeError";
+		ph7_value *pRes = ph7_context_new_scalar(pCtx);
+		int rcStep;
+		if( pRes == 0 ){
+			SyBlobRelease(&sMsg);
+			return PH7_ContextMemoryError(pCtx);
+		}
+		rcStep = VmArithOperandStep(pVm,apArg[0],apArg[1],"**",pRes,&zCls,&sMsg);
+		if( rcStep == PH7_ARITH_REFUSED ){
+			rc = PH7_VmThrowException(pCtx,zCls,"%.*s",
+				(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
+			SyBlobRelease(&sMsg);
+			ph7_context_release_value(pCtx,pRes);
+			return rc;
+		}
+		if( rcStep == PH7_ARITH_HANDLED ){
+			ph7_result_value(pCtx,pRes);
+			SyBlobRelease(&sMsg);
+			ph7_context_release_value(pCtx,pRes);
+			return PH7_OK;
+		}
+		ph7_context_release_value(pCtx,pRes);
 	}
 	SyBlobRelease(&sMsg);
 	/* Work on COPIES: PH7_MemObjPow converts its operands in place, which the
