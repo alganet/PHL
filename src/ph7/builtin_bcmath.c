@@ -900,8 +900,9 @@ out:
 /*
  * The integer VALUE of a number whose fraction is all zeros, for the two
  * arguments php reads as counts rather than as quantities (an exponent, a
- * modulus). Answers 0 when the value does not fit an sxi64, which is what php
- * calls `is too large`.
+ * modulus). Answers 0 when the value does not fit, which is what php calls
+ * `is too large` -- and php's bc_num2long() reads the MAGNITUDE into a long
+ * before it applies the sign, so PHP_INT_MIN itself does not fit either.
  */
 static int BcNumToInt64(const BcNum *p,sxi64 *pOut)
 {
@@ -914,19 +915,11 @@ static int BcNumToInt64(const BcNum *p,sxi64 *pOut)
 			return 0;
 		}
 		uVal = uVal * 10 + p->aDig[i];
-		if( uVal > (sxu64)0x8000000000000000 ){
-			return 0;
-		}
-	}
-	if( p->bNeg ){
-		/* -PHP_INT_MIN has no positive counterpart: negate in UNSIGNED. */
-		*pOut = (sxi64)((sxu64)0 - uVal);
-	}else{
 		if( uVal > (sxu64)0x7FFFFFFFFFFFFFFF ){
 			return 0;
 		}
-		*pOut = (sxi64)uVal;
 	}
+	*pOut = p->bNeg ? -(sxi64)uVal : (sxi64)uVal;
 	return 1;
 }
 /* Does this number have a fraction at all? (Trailing zeros do not count: php
