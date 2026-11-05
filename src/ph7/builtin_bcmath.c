@@ -2109,6 +2109,21 @@ static void BcNumberCmp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *
  * declared `string|int` would quietly take the string arm instead --
  * `new Number(1.5)` would be '1.5' where php answers '1'.
  */
+/* Has this Number been given its value? php's handle has `num` set once a
+ * constructor or __unserialize() wrote it, and a set value is never "". */
+static int BcNumberIsSet(ph7_class_instance *pThis)
+{
+	const char *z = 0;
+	int n = 0;
+	PH7_NativeAttrStr(pThis,"value",&z,&n);
+	return z != 0 && n > 0;
+}
+/* the readonly refusal a second write of the value meets */
+static int BcNumberReadonlyError(ph7_context *pCtx)
+{
+	return PH7_VmThrowException(pCtx,"Error",
+		"Cannot modify readonly property " BC_NUMBER_CLASS "::$value");
+}
 static int vm_builtin_BcNumber_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = BcNumberThis(pCtx);
@@ -2118,6 +2133,12 @@ static int vm_builtin_BcNumber_construct(ph7_context *pCtx,int nArg,ph7_value **
 	int rc;
 	if( pThis == 0 || nArg < 1 ){
 		return PH7_OK;
+	}
+	if( BcNumberIsSet(pThis)
+	 && (apArg[0]->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ|MEMOBJ_RES|MEMOBJ_NULL)) == 0 ){
+		/* php's order: the argument's TYPE, then the readonly value already
+		 * written, then whether the string is well-formed */
+		return BcNumberReadonlyError(pCtx);
 	}
 	BcNumInit(&sVal,&pCtx->pVm->sAllocator);
 	rc = BcNumberOperand(pCtx->pVm,apArg[0],&sVal,&zClass,zMsg,(int)sizeof(zMsg),
@@ -2535,6 +2556,10 @@ static int vm_builtin_BcNumber_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 	if( pVal == 0 || (pVal->iFlags & MEMOBJ_STRING) == 0 || SyBlobLength(&pVal->sBlob) == 0 ){
 		return PH7_VmThrowException(pCtx,"Exception","Invalid serialization data for "
 			BC_NUMBER_CLASS " object");
+	}
+	if( BcNumberIsSet(pThis) ){
+		/* asked only once the payload has a value at all, as php asks */
+		return BcNumberReadonlyError(pCtx);
 	}
 	BcNumInit(&sVal,&pCtx->pVm->sAllocator);
 	if( BcNumParse(&sVal,(const char *)SyBlobData(&pVal->sBlob),
