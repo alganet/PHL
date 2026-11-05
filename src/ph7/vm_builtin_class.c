@@ -2350,6 +2350,13 @@ PH7_PRIVATE int vm_builtin_clone(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"Error",
 			"Trying to clone an uncloneable object of class %z",&pSrc->pClass->sDisp);
 	}
+	{
+		const char *zExc = "Error";
+		const char *zWhy = PH7_ClassCloneRefusal(pSrc,&zExc);
+		if( zWhy ){
+			return PH7_VmThrowException(pCtx,zExc,"%s",zWhy);
+		}
+	}
 	/* A lazy object is cloned as the operator clones it (VmExecOpClone): a ghost is
 	 * initialized first, and a proxy's copy is made through its real instance. */
 	if( pSrc->iFlags & VM_INSTANCE_LAZY_GHOST ){

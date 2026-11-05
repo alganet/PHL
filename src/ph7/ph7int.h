@@ -2885,6 +2885,12 @@ struct ph7_class
 	                       * it (a 14th field would touch every row of every spec table under
 	                       * -Werror=missing-field-initializers); the owning installer assigns it
 	                       * on the mounted class right after PH7_InstallNativeClasses. */
+	const char *(*xCloneRefuse)(ph7_class_instance *,const char **); /* the same handler
+	                       * REFUSING one instance before any copy is made: answers the message
+	                       * and sets the exception class, or answers 0. php's HashContext
+	                       * refuses a finalized context ("Cannot clone a finalized HashContext",
+	                       * a ValueError) while a live one clones. Consulted up the base chain
+	                       * like xClone, by `clone` and by clone(). 0 everywhere else. */
 	void (*xDim)(ph7_vm *,ph7_class_instance *,PH7_NativeDimCtx *); /* php's read_dimension /
 	                       * has_dimension handlers, as one callback told which is asking.
 	                       * A class states this when `$o[$k]` MEANS something and the class
@@ -10124,6 +10130,7 @@ PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc
  * (`class M extends IteratorIterator {}` refuses `clone $m` with M's name), and
  * a subclass of a class with a native clone hook clones through that hook. */
 PH7_PRIVATE int PH7_ClassIsUncloneable(ph7_class *pClass);
+PH7_PRIVATE const char * PH7_ClassCloneRefusal(ph7_class_instance *pSrc,const char **pzExc);
 PH7_PRIVATE sxi32 PH7_ClassInstanceCmp(ph7_class_instance *pLeft,ph7_class_instance *pRight,int bStrict,int iNest);
 PH7_PRIVATE void  PH7_ClassInstanceUnref(ph7_class_instance *pThis);
 PH7_PRIVATE sxi32 PH7_ClassInstanceCallDestructor(ph7_class_instance *pThis);

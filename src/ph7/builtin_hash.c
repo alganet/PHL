@@ -1020,6 +1020,18 @@ static int vm_builtin_HashContext_debugInfo(ph7_context *pCtx,int nArg,ph7_value
  * and var_export show nothing), and __debugInfo supplies the one key var_dump
  * and print_r do show.
  */
+/* php's clone handler: a finalized context has no state left to copy */
+static const char * HashContextCloneRefuse(ph7_class_instance *pSrc,const char **pzExc)
+{
+	HashState sState;
+	if( HashStateRead(pSrc,&sState) && !sState.bDone ){
+		return 0;
+	}
+	if( pzExc ){
+		*pzExc = "ValueError";
+	}
+	return "Cannot clone a finalized HashContext";
+}
 PH7_PRIVATE sxi32 PH7_VmInstallHashContext(ph7_vm *pVm)
 {
 	static const PH7_NativeMethodDef aMethod[] = {
@@ -1037,7 +1049,15 @@ PH7_PRIVATE sxi32 PH7_VmInstallHashContext(ph7_vm *pVm)
 		aMethod, SX_ARRAYSIZE(aMethod), 0, 0,
 		aProp, SX_ARRAYSIZE(aProp), 0, 0, 0
 	};
-	return PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	ph7_class *pClass;
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),&sSpec,1);
+	if( rc == SXRET_OK ){
+		pClass = PH7_VmExtractClass(pVm,"HashContext",sizeof("HashContext")-1,FALSE,0);
+		if( pClass ){
+			pClass->xCloneRefuse = HashContextCloneRefuse;
+		}
+	}
+	return rc;
 }
 /*
  * ---------------------------------------------------------------------------

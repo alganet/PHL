@@ -4624,12 +4624,21 @@ PH7_PRIVATE VmOpRc VmExecOpClone(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 	 * ORIGINAL object standing in for the copy — the one shape of `clone` that
 	 * answered a value php never lets the program reach. */
 	if( (pSrc->pClass->iFlags & PH7_CLASS_ENUM) || PH7_ClassIsUncloneable(pSrc->pClass)
-		|| pSrc->pClass == pVm->pGeneratorClass || pSrc->pClass == pVm->pFiberClass ){
+		|| pSrc->pClass == pVm->pGeneratorClass || pSrc->pClass == pVm->pFiberClass
+		|| PH7_ClassCloneRefusal(pSrc,0) ){
+		/* (and one instance its class refuses: a finalized HashContext) */
+		const char *zExc = "Error";
+		const char *zWhy = PH7_ClassCloneRefusal(pSrc,&zExc);
 		SyBlob sMsg;
 		SyBlobInit(&sMsg,&pVm->sAllocator);
-		SyBlobFormat(&sMsg,"Trying to clone an uncloneable object of class %z",
-			&pSrc->pClass->sDisp);
-		rc = VmThrowBuiltinError(pVm,"Error",sizeof("Error")-1,&sMsg);
+		if( zWhy ){
+			SyBlobAppend(&sMsg,zWhy,SyStrlen(zWhy));
+		}else{
+			zExc = "Error";
+			SyBlobFormat(&sMsg,"Trying to clone an uncloneable object of class %z",
+				&pSrc->pClass->sDisp);
+		}
+		rc = VmThrowBuiltinError(pVm,zExc,SyStrlen(zExc),&sMsg);
 		PH7_MemObjRelease(pTos);
 		pTos->nIdx = SXU32_HIGH;
 		if( rc == PH7_ABORT ){

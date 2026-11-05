@@ -5324,6 +5324,20 @@ PH7_PRIVATE int PH7_ClassIsUncloneable(ph7_class *pClass)
 	}
 	return 0;
 }
+/*
+ * Does this INSTANCE refuse `clone`? The nearest ancestor's xCloneRefuse hook
+ * answers (php's clone_obj handler is inherited); 0 when the copy may go ahead.
+ */
+PH7_PRIVATE const char * PH7_ClassCloneRefusal(ph7_class_instance *pSrc,const char **pzExc)
+{
+	ph7_class *pC;
+	for( pC = pSrc->pClass ; pC ; pC = pC->pBase ){
+		if( pC->xCloneRefuse ){
+			return pC->xCloneRefuse(pSrc,pzExc);
+		}
+	}
+	return 0;
+}
 PH7_PRIVATE ph7_class_instance * PH7_CloneClassInstance(ph7_class_instance *pSrc)
 {
 	ph7_class_instance *pClone;
