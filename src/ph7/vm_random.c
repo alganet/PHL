@@ -357,6 +357,71 @@ static int RandArrayHexAt(ph7_value *pArray,sxi64 iIdx,int nByte,sxu64 *pOut)
 	zVal = ph7_value_to_string(pVal,&nVal);
 	return RandHexLeRead(zVal,nVal,nByte,pOut);
 }
+/*
+ * The same Exception over the Error a member php could not load raised first:
+ * a name the class does not declare (none of these classes allows a dynamic
+ * property), or the Randomizer's readonly engine once it holds one. The Error
+ * is raised under the throw fence so it only becomes the $previous.
+ */
+static int RandBadMember(ph7_context *pCtx,const char *zClass,ph7_hashmap_node *pNode,int bReadonly)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	sxu32 nFenceIn = pVm->nThrowFence;
+	ph7_class_instance *pExcIn = pVm->pFencedExc, *pPrev;
+	sxi32 nBrcIn = pVm->nBoundaryRc;
+	sxi32 rc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	if( bReadonly ){
+		PH7_VmThrowException(pCtx,"Error","Cannot modify readonly property %s::$engine",zClass);
+	}else if( pNode->iType == HASHMAP_INT_NODE ){
+		PH7_VmThrowException(pCtx,"Error","Cannot create dynamic property %s::$%qd",
+			zClass,pNode->xKey.iKey);
+	}else{
+		PH7_VmThrowException(pCtx,"Error","Cannot create dynamic property %s::$%.*s",
+			zClass,(int)SyBlobLength(&pNode->xKey.sKey),(const char *)SyBlobData(&pNode->xKey.sKey));
+	}
+	pVm->nThrowFence = nFenceIn;
+	pPrev = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	pVm->nBoundaryRc = nBrcIn;
+	rc = PH7_VmThrowExceptionPrev(pCtx,pPrev,"Exception","Invalid serialization data for %s object",zClass);
+	if( pPrev ){
+		PH7_ClassInstanceUnref(pPrev);
+	}
+	return rc;
+}
+/*
+ * An engine's __unserialize() payload, the way php's reads every one: exactly
+ * two entries, the members array at 0 (an engine declares no property, so any
+ * member is refused) and the state array at 1. Answers the state array, or 0
+ * once the refusal is thrown.
+ */
+static ph7_value * RandEngineState(ph7_context *pCtx,ph7_value *pData,const char *zClass)
+{
+	ph7_value *pMembers, *pState;
+	ph7_hashmap *pMap;
+	if( (pData->iFlags & MEMOBJ_HASHMAP) == 0 || ph7_array_count(pData) != 2 ){
+		RandBadSerialization(pCtx,zClass);
+		return 0;
+	}
+	pMembers = RandArrayAt(pData,0);
+	if( pMembers == 0 || (pMembers->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		RandBadSerialization(pCtx,zClass);
+		return 0;
+	}
+	pMap = (ph7_hashmap *)pMembers->x.pOther;
+	if( pMap->nEntry > 0 ){
+		RandBadMember(pCtx,zClass,pMap->pFirst,0);
+		return 0;
+	}
+	pState = RandArrayAt(pData,1);
+	if( pState == 0 || (pState->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		RandBadSerialization(pCtx,zClass);
+		return 0;
+	}
+	return pState;
+}
 static int vm_builtin_RandMt_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -364,12 +429,14 @@ static int vm_builtin_RandMt_unserialize(ph7_context *pCtx,int nArg,ph7_value **
 	RandMtState sState;
 	sxu32 n;
 	ph7_value *pVal;
-	if( pThis == 0 || nArg < 1 || (apArg[0]->iFlags & MEMOBJ_HASHMAP) == 0 ){
+	if( pThis == 0 || nArg < 1 ){
 		return RandBadSerialization(pCtx,RAND_ENG_MT);
 	}
-	pStates = RandArrayAt(apArg[0],1);
-	if( pStates == 0 || (pStates->iFlags & MEMOBJ_HASHMAP) == 0
-	 || ph7_array_count(pStates) != SX_MT19937_N + 2 ){
+	pStates = RandEngineState(pCtx,apArg[0],RAND_ENG_MT);
+	if( pStates == 0 ){
+		return PH7_OK;
+	}
+	if( ph7_array_count(pStates) != SX_MT19937_N + 2 ){
 		return RandBadSerialization(pCtx,RAND_ENG_MT);
 	}
 	SyZero(&sState,sizeof(sState));
@@ -380,19 +447,20 @@ static int vm_builtin_RandMt_unserialize(ph7_context *pCtx,int nArg,ph7_value **
 		}
 		sState.aState[n] = (sxu32)iWord;
 	}
+	/* the position and the mode are ints, not anything that converts to one,
+	 * and the mode is one of the two php names */
 	pVal = RandArrayAt(pStates,(sxi64)SX_MT19937_N);
-	if( pVal == 0 ){
+	if( pVal == 0 || (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != MEMOBJ_INT
+	 || pVal->x.iVal < 0 || pVal->x.iVal > SX_MT19937_N ){
 		return RandBadSerialization(pCtx,RAND_ENG_MT);
 	}
-	sState.nIndex = (sxu32)ph7_value_to_int64(pVal);
+	sState.nIndex = (sxu32)pVal->x.iVal;
 	pVal = RandArrayAt(pStates,(sxi64)SX_MT19937_N + 1);
-	if( pVal == 0 ){
+	if( pVal == 0 || (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != MEMOBJ_INT
+	 || (pVal->x.iVal != 0 && pVal->x.iVal != 1) ){
 		return RandBadSerialization(pCtx,RAND_ENG_MT);
 	}
-	sState.nMode = ph7_value_to_int64(pVal) ? 1 : 0;
-	if( sState.nIndex > SX_MT19937_N ){
-		return RandBadSerialization(pCtx,RAND_ENG_MT);
-	}
+	sState.nMode = (int)pVal->x.iVal;
 	RandStateStore(pCtx->pVm,pThis,&sState,(sxu32)sizeof(sState));
 	return PH7_OK;
 }
@@ -857,12 +925,10 @@ static int RandWordSerialize(ph7_context *pCtx,const sxu64 *aWord,int nWord)
 	return PH7_OK;
 }
 /* Read a whole word-array payload back, or answer FALSE. */
-static int RandWordUnserialize(ph7_value *pData,sxu64 *aWord,int nWord)
+static int RandWordUnserialize(ph7_value *pStates,sxu64 *aWord,int nWord)
 {
-	ph7_value *pStates = RandArrayAt(pData,1);
 	int i;
-	if( pStates == 0 || (pStates->iFlags & MEMOBJ_HASHMAP) == 0
-	 || (int)ph7_array_count(pStates) != nWord ){
+	if( (int)ph7_array_count(pStates) != nWord ){
 		return 0;
 	}
 	for( i = 0 ; i < nWord ; ++i ){
@@ -898,8 +964,16 @@ static int vm_builtin_RandPcg_unserialize(ph7_context *pCtx,int nArg,ph7_value *
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	RandPcgState sState;
+	ph7_value *pStates;
 	sxu64 aWord[2];
-	if( pThis == 0 || nArg < 1 || !RandWordUnserialize(apArg[0],aWord,2) ){
+	if( pThis == 0 || nArg < 1 ){
+		return RandBadSerialization(pCtx,RAND_ENG_PCG);
+	}
+	pStates = RandEngineState(pCtx,apArg[0],RAND_ENG_PCG);
+	if( pStates == 0 ){
+		return PH7_OK;
+	}
+	if( !RandWordUnserialize(pStates,aWord,2) ){
 		return RandBadSerialization(pCtx,RAND_ENG_PCG);
 	}
 	sState.hi = aWord[0];
@@ -927,7 +1001,17 @@ static int vm_builtin_RandXoshiro_unserialize(ph7_context *pCtx,int nArg,ph7_val
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	RandXoshiroState sState;
-	if( pThis == 0 || nArg < 1 || !RandWordUnserialize(apArg[0],sState.aState,4) ){
+	ph7_value *pStates;
+	if( pThis == 0 || nArg < 1 ){
+		return RandBadSerialization(pCtx,RAND_ENG_XOSHIRO);
+	}
+	pStates = RandEngineState(pCtx,apArg[0],RAND_ENG_XOSHIRO);
+	if( pStates == 0 ){
+		return PH7_OK;
+	}
+	/* an all-zero state never leaves zero: php refuses it like its seeder does */
+	if( !RandWordUnserialize(pStates,sState.aState,4)
+	 || (sState.aState[0] | sState.aState[1] | sState.aState[2] | sState.aState[3]) == 0 ){
 		return RandBadSerialization(pCtx,RAND_ENG_XOSHIRO);
 	}
 	RandStateStore(pCtx->pVm,pThis,&sState,(sxu32)sizeof(sState));
@@ -1957,14 +2041,39 @@ static int vm_builtin_Randomizer_serialize(ph7_context *pCtx,int nArg,ph7_value 
 static int vm_builtin_Randomizer_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_value *pProps, *pEngine;
-	if( pThis == 0 || nArg < 1 ){
+	ph7_value *pProps, *pEngine = 0;
+	ph7_hashmap_node *pNode;
+	ph7_hashmap *pMap;
+	ph7_class *pEngineIf;
+	sxu32 n;
+	/* php's checks: one entry, the members array at 0, each member loaded in
+	 * order -- `engine` only while the readonly property is still unset, and
+	 * nothing else, the class allowing no dynamic property -- and then an
+	 * engine that is a Random\Engine */
+	if( pThis == 0 || nArg < 1 || (apArg[0]->iFlags & MEMOBJ_HASHMAP) == 0
+	 || ph7_array_count(apArg[0]) != 1 ){
 		return RandBadSerialization(pCtx,RAND_RANDOMIZER);
 	}
 	pProps = RandArrayAt(apArg[0],0);
-	pEngine = pProps ? ph7_array_fetch(pProps,RAND_ENGINE_SLOT,
-		sizeof(RAND_ENGINE_SLOT)-1) : 0;
-	if( pEngine == 0 || (pEngine->iFlags & MEMOBJ_OBJ) == 0 ){
+	if( pProps == 0 || (pProps->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return RandBadSerialization(pCtx,RAND_RANDOMIZER);
+	}
+	pMap = (ph7_hashmap *)pProps->x.pOther;
+	pNode = pMap->pFirst;
+	for( n = 0 ; n < pMap->nEntry && pNode ; ++n, pNode = pNode->pPrev ){
+		if( pNode->iType == HASHMAP_INT_NODE
+		 || SyBlobLength(&pNode->xKey.sKey) != sizeof(RAND_ENGINE_SLOT)-1
+		 || SyMemcmp(SyBlobData(&pNode->xKey.sKey),RAND_ENGINE_SLOT,sizeof(RAND_ENGINE_SLOT)-1) != 0 ){
+			return RandBadMember(pCtx,RAND_RANDOMIZER,pNode,0);
+		}
+		if( PH7_NativeAttrObj(pThis,RAND_ENGINE_SLOT) != 0 ){
+			return RandBadMember(pCtx,RAND_RANDOMIZER,pNode,1);
+		}
+		pEngine = HashmapExtractNodeValue(pNode);
+	}
+	pEngineIf = PH7_VmExtractClass(pCtx->pVm,"Random\\Engine",sizeof("Random\\Engine")-1,FALSE,0);
+	if( pEngine == 0 || (pEngine->iFlags & MEMOBJ_OBJ) == 0 || pEngineIf == 0
+	 || !PH7_VmInstanceOf(((ph7_class_instance *)pEngine->x.pOther)->pClass,pEngineIf) ){
 		return RandBadSerialization(pCtx,RAND_RANDOMIZER);
 	}
 	PH7_NativeSetAttrObj(pCtx->pVm,pThis,RAND_ENGINE_SLOT,
