@@ -84,13 +84,15 @@
 #define FV_FLAG_STRING_MASK (FV_FLAG_STRIP_LOW|FV_FLAG_STRIP_HIGH|FV_FLAG_STRIP_BACKTICK \
                             |FV_FLAG_ENCODE_LOW|FV_FLAG_ENCODE_HIGH|FV_FLAG_ENCODE_AMP)
 
-/* Trim leading/trailing PHP whitespace, adjusting the (*pz,*pn) view in place.
- * SyisSpace (isspace) matches PHP's filter whitespace set " \t\n\r\v\f". */
+/* Trim leading/trailing filter whitespace, adjusting the (*pz,*pn) view in
+ * place: php's PHP_FILTER_TRIM_DEFAULT set " \t\r\v\n" -- NOT isspace(), whose
+ * form feed php leaves in place (so "\f5" is no int). */
+#define FV_IS_TRIM(c) ((c)==' ' || (c)=='\t' || (c)=='\r' || (c)=='\v' || (c)=='\n')
 static void FvTrim(const char **pz,int *pn){
 	const char *z = *pz;
 	int n = *pn;
-	while( n>0 && SyisSpace((unsigned char)z[0]) ){ z++; n--; }
-	while( n>0 && SyisSpace((unsigned char)z[n-1]) ){ n--; }
+	while( n>0 && FV_IS_TRIM(z[0]) ){ z++; n--; }
+	while( n>0 && FV_IS_TRIM(z[n-1]) ){ n--; }
 	*pz = z; *pn = n;
 }
 /*
