@@ -2215,6 +2215,11 @@ static int FvFilterCall(ph7_context *pCtx,ph7_value *pInput,
 		ph7_value *pOut;
 		int rc;
 		if( iFlags & FV_REQUIRE_SCALAR ){
+			if( iFlags & FV_THROW_ON_FAILURE ){
+				ph7_result_null(pCtx);
+				return PH7_VmThrowException(pCtx,"Filter\\FilterFailedException",
+					"filter validation failed: not a scalar value (got an array)");
+			}
 			if( iFlags & FV_NULL_ON_FAILURE ){ ph7_result_null(pCtx); }
 			else{ ph7_result_bool(pCtx,0); }
 			return PH7_OK;
@@ -2227,6 +2232,13 @@ static int FvFilterCall(ph7_context *pCtx,ph7_value *pInput,
 		return rc;
 	}
 	if( iFlags & FV_REQUIRE_ARRAY ){
+		if( iFlags & FV_THROW_ON_FAILURE ){
+			char zGiven[64];
+			ph7_result_null(pCtx);
+			return PH7_VmThrowException(pCtx,"Filter\\FilterFailedException",
+				"filter validation failed: not an array (got %s)",
+				VmValueGivenName(pInput,zGiven,sizeof(zGiven)));
+		}
 		if( iFlags & FV_NULL_ON_FAILURE ){ ph7_result_null(pCtx); }
 		else{ ph7_result_bool(pCtx,0); }
 		return PH7_OK;
