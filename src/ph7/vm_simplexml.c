@@ -668,6 +668,16 @@ static sxi32 SxePresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	if( pThis == 0 || pOut == 0 || (pOut->iFlags & MEMOBJ_HASHMAP) == 0 ){
 		return SXERR_NOTFOUND;
 	}
+	if( bDebug ){
+		/* php shows var_dump/print_r through the __debugInfo() METHOD the
+		 * class declares, so a subclass that overrides it in PHP is shown by
+		 * its override: decline, and the engine's own call runs */
+		ph7_class_method *pDbg = PH7_ClassExtractMethod(pThis->pClass,"__debugInfo",
+			sizeof("__debugInfo")-1);
+		if( pDbg && (pDbg->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			return SXERR_NOTFOUND;
+		}
+	}
 	SxeTable(pVm,pThis,bDebug,pOut);
 	return SXRET_OK;
 }
