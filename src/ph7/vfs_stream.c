@@ -1971,6 +1971,17 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 						}
 					}
 				}
+				if( rc != PH7_OK && rc != SXERR_PERM && !bCreate ){
+					/* ...and with nothing resolved anywhere php opens the name as
+					 * WRITTEN, relative to the working directory: the "and the
+					 * current working directory before failing" of include's
+					 * documentation, and fopen()'s USE_PATH alike */
+					rc = StreamBasedirRefused(pVm,pStream,zFile,zBasedirCaller) ? SXERR_PERM
+						: pStream->xOpen(zFile,iFlags,pResource,&pHandle);
+					if( rc == PH7_OK && bPushInclude ){
+						PH7_VmPushFilePath(pVm,sFile.zString,sFile.nByte,FALSE,pNew);
+					}
+				}
 			}
 			SyBlobRelease(&sWorker);
 		}
