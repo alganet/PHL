@@ -1825,6 +1825,18 @@ static int DomFragEmpty(ph7_context *pCtx)
 	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
+/* What inserting a fragment answers: the 2004 tree hands back the FIRST node
+ * it moved, php 8.4's tree the fragment itself (the spec's "return node") --
+ * which is also its whole answer for an empty one, where the 2004 tree warns
+ * "Document Fragment is empty" and answers false. */
+static int DomFragAnswer(ph7_context *pCtx,phl_domnode *pPar,xmlNodePtr pFirst,ph7_value *pFrag)
+{
+	if( DomThisModern(pCtx) ){
+		ph7_result_value(pCtx,pFrag);
+		return PH7_OK;
+	}
+	return DomResultNodeOf(pCtx,pPar,pFirst);
+}
 /* Move every child of pFrag into pParent, before pRef or at the end. */
 static xmlNodePtr DomFragMove(phl_xmldoc *pShell,xmlNodePtr pParent,xmlNodePtr pFrag,xmlNodePtr pRef)
 {
@@ -1873,7 +1885,7 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 	 * Hierarchy, and only an empty one on an attribute receiver reaches the
 	 * warning plus false. */
 	if( iErr == 0 && DomIsFragment((xmlNodePtr)pChd->pNode)
-	 && ((xmlNodePtr)pChd->pNode)->children == 0 ){
+	 && ((xmlNodePtr)pChd->pNode)->children == 0 && !DomThisModern(pCtx) ){
 		return DomFragEmpty(pCtx);
 	}
 	if( iErr == 0 ){
@@ -1912,7 +1924,7 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 	if( DomIsFragment((xmlNodePtr)pChd->pNode) ){
 		xmlNodePtr pFirst;
 		pFirst = DomFragMove(pChd->pShell,(xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode,0);
-		return DomResultNodeOf(pCtx,pPar,pFirst);
+		return DomFragAnswer(pCtx,pPar,pFirst,apArg[0]);
 	}
 	DomDetach(pChd->pShell,(xmlNodePtr)pChd->pNode);
 	DomLinkLast((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode);
@@ -1946,7 +1958,8 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	/* Between the screens, and BEFORE the reference-membership refusal: an
 	 * empty fragment answers its warning even against a reference node that
 	 * is no child of the receiver. */
-	if( iErr == 0 && DomIsFragment(pChild) && pChild->children == 0 ){
+	if( iErr == 0 && DomIsFragment(pChild) && pChild->children == 0
+	 && !DomThisModern(pCtx) ){
 		return DomFragEmpty(pCtx);
 	}
 	if( iErr == 0 ){
@@ -2045,10 +2058,10 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	}
 	if( DomIsFragment(pChild) ){
 		/* An EMPTY fragment answered its warning above, before the reference
-		 * screen -- php's order. */
+		 * screen -- php's order (the 2004 tree's; php 8.4's has none). */
 		xmlNodePtr pFirst;
 		pFirst = DomFragMove(pNew->pShell,pParent,pChild,pAnchor);
-		return DomResultNodeOf(pCtx,pPar,pFirst);
+		return DomFragAnswer(pCtx,pPar,pFirst,apArg[0]);
 	}
 	DomDetach(pNew->pShell,pChild);
 	if( pAnchor ){
