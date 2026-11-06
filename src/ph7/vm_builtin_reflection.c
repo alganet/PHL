@@ -12671,14 +12671,26 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		PH7_MemObjRelease(&sValue);
 	}
 PropDefaultDone:
-	/* A hooked property names its hooks; php lists no method for them. */
+	/* A hooked property names its hooks -- `final` where the hook is -- and
+	 * php lists no method for them. */
 	if( pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_GET|PH7_CLASS_ATTR_HOOK_SET) ){
+		int k;
 		SyBlobAppend(pOut, " {", sizeof(" {")-1);
-		if( pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET ){
-			SyBlobAppend(pOut, " get;", sizeof(" get;")-1);
-		}
-		if( pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET ){
-			SyBlobAppend(pOut, " set;", sizeof(" set;")-1);
+		for( k = 0 ; k < 2 ; k++ ){
+			char zHook[128];
+			int nHook;
+			ph7_class_method *pHook;
+			if( (pAttr->iFlags & (k ? PH7_CLASS_ATTR_HOOK_SET : PH7_CLASS_ATTR_HOOK_GET)) == 0 ){
+				continue;
+			}
+			nHook = SyBufferFormat(zHook, sizeof(zHook), "%s%z",
+				k ? "__phl_hook_set_" : "__phl_hook_get_", &pAttr->sName);
+			pHook = pAttr->pDeclClass
+				? PH7_ClassExtractMethod(pAttr->pDeclClass, zHook, (sxu32)nHook) : 0;
+			if( pHook && (pHook->iFlags & PH7_CLASS_ATTR_FINAL) ){
+				SyBlobAppend(pOut, " final", sizeof(" final")-1);
+			}
+			SyBlobAppend(pOut, k ? " set;" : " get;", sizeof(" get;")-1);
 		}
 		SyBlobAppend(pOut, " }", sizeof(" }")-1);
 	}
