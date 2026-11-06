@@ -8711,6 +8711,7 @@ PH7_PRIVATE void PH7_VmRunHeaderCallback(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmOutputReached(ph7_vm *pVm, ProcConsumer xCons);
 PH7_PRIVATE void PH7_VmObStartup(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmObCaptureBegin(ph7_vm *pVm);
+PH7_PRIVATE int PH7_VmObRefuseCapture(ph7_context *pCtx);
 PH7_PRIVATE void PH7_VmObCaptureEnd(ph7_vm *pVm,int iLevel,SyBlob *pTake);
 PH7_PRIVATE void PH7_VmIniRequestStartupWarning(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_VmOutputOrigin(ph7_vm *pVm,SyString *pFile,sxu32 *pnLine);

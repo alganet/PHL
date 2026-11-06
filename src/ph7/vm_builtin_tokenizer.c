@@ -1827,6 +1827,9 @@ static int PH7_builtin_php_strip_whitespace(ph7_context *pCtx,int nArg,ph7_value
 	/* The include opener: the include_path, and allow_url_include. php's own
 	 * output buffer is already started (iCapture): what the open and the read
 	 * print -- a userland wrapper's echo, its warnings -- leads the answer. */
+	if( PH7_VmObRefuseCapture(pCtx) ){
+		return PH7_ABORT;
+	}
 	iCapture = PH7_VmObCaptureBegin(pCtx->pVm);
 	pCtx->pVm->bOpenForInclude = 1;
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,TRUE,0,FALSE,0,
@@ -1918,6 +1921,10 @@ static int TokHighlight(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,SyB
 static int TokHighlightResult(ph7_context *pCtx,const unsigned char *zIn,sxu32 nIn,int bReturn)
 {
 	SyBlob sOut;
+	if( bReturn && PH7_VmObRefuseCapture(pCtx) ){
+		/* (php starts its default buffer to collect the answer) */
+		return PH7_ABORT;
+	}
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 	if( !TokHighlight(pCtx,zIn,nIn,&sOut) ){
 		SyBlobRelease(&sOut);
@@ -2017,6 +2024,9 @@ static int PH7_builtin_highlight_file(ph7_context *pCtx,int nArg,ph7_value **apA
 	 * of the close all land in the answer -- or reach the output in order, when
 	 * the open fails and the buffer is flushed. */
 	bReturn = nArg > 1 && ph7_value_to_bool(apArg[1]);
+	if( bReturn && PH7_VmObRefuseCapture(pCtx) ){
+		return PH7_ABORT;
+	}
 	iCapture = bReturn ? PH7_VmObCaptureBegin(pCtx->pVm) : -1;
 	if( pStream != 0 ){
 		const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;

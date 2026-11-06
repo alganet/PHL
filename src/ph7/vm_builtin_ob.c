@@ -505,6 +505,16 @@ static int VmObRefuseInHandler(ph7_context *pCtx)
 	return 1;
 }
 /*
+ * php_output_start_default() from a C builtin that renders its answer through
+ * the output layer (php_strip_whitespace(), highlight_*($x, true)): from inside
+ * an output handler php refuses it like ob_start(). Answers TRUE when refused;
+ * the caller returns PH7_ABORT.
+ */
+PH7_PRIVATE int PH7_VmObRefuseCapture(ph7_context *pCtx)
+{
+	return VmObRefuseInHandler(pCtx);
+}
+/*
  * php's name for one buffer's handler: the callable's own display name (a plain
  * function name, `Class::method`, `{closure:file:line}`) or, with no handler at
  * all, the literal "default output handler". It reaches ob_list_handlers(),
