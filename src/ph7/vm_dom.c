@@ -14207,7 +14207,8 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 		/* php 8.4 declares it `?string` on the element and the attribute, where
 		 * the 2004 DOMNode declares plain `string`: the same absent prefix reads
 		 * null in one tree and "" in the other. */
-		if( DomThisModern(pCtx) && (pNode == 0 || pNode->ns == 0 || pNode->ns->prefix == 0) ){
+		if( DomThisModern(pCtx)
+		 && (!DomHasNsSlot(pNode) || pNode->ns == 0 || pNode->ns->prefix == 0) ){
 			ph7_result_null(pCtx);
 		}else{
 			DomPrefix(pCtx,pNode);
