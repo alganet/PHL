@@ -3630,9 +3630,16 @@ DOM_METHOD(vm_builtin_DOMElement_construct)
 		}
 		zLocal = 0;   /* the whole name, `:a` included */
 	}else{
+		/* php's dom_get_ns: `xmlns` needs the xmlns URI and that URI needs
+		 * `xmlns`; an `xml` prefix never declares (libxml refuses it). So
+		 * `new DOMElement('xmlns:a', '', <xmlns URI>)` constructs, and any
+		 * other prefix bound to that URI is the Namespace Error. */
+		int bXmlnsUri = xmlStrEqual((const xmlChar *)zUri,
+			(const xmlChar *)"http://www.w3.org/2000/xmlns/");
+		int bXmlnsPfx = zPrefix && xmlStrEqual(zPrefix,(const xmlChar *)"xmlns");
 		if( xmlValidateQName((const xmlChar *)zName,0) != 0
 		 || (zPrefix && (xmlStrEqual(zPrefix,(const xmlChar *)"xml")
-		              || xmlStrEqual(zPrefix,(const xmlChar *)"xmlns"))) ){
+		              || bXmlnsPfx != bXmlnsUri)) ){
 			if( zPrefix ){
 				xmlFree(zPrefix);
 			}
