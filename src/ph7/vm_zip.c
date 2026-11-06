@@ -3757,6 +3757,90 @@ static int ZipOptInt(ph7_value *pOpt,const char *zKey,int iDefault)
 		return i;
 	}
 }
+/* php's zval type tests, for the option screen below */
+static int ZipOptIsInt(ph7_value *pVal)
+{
+	return (pVal->iFlags & MEMOBJ_INT) != 0
+		&& (pVal->iFlags & (MEMOBJ_REAL|MEMOBJ_STRING|MEMOBJ_BOOL)) == 0;
+}
+/*
+ * php_zip_parse_options: the `$options` both doors take, screened before any
+ * matching happens. remove_all_path, comp_method, comp_flags and enc_method
+ * of the wrong type only WARN; enc_password, remove_path, add_path and flags
+ * refuse (a TypeError, and a ValueError for an empty path or one that does
+ * not fit MAXPATHLEN). Answers 0 with *pRc when it refused.
+ */
+static int ZipCheckOptions(ph7_context *pCtx,ph7_value *pOpt,sxi32 *pRc)
+{
+	static const char *azPath[] = { "remove_path", "add_path" };
+	ph7_value *pVal;
+	char zGiven[64];
+	sxu32 i;
+	*pRc = PH7_OK;
+	if( pOpt == 0 || !ph7_value_is_array(pOpt) ){
+		return 1;
+	}
+	if( (pVal = ph7_array_fetch(pOpt,"remove_all_path",-1)) != 0
+	 && (pVal->iFlags & MEMOBJ_BOOL) == 0 ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Option \"remove_all_path\" must be of type bool, %s given",
+			VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+	}
+	if( (pVal = ph7_array_fetch(pOpt,"comp_method",-1)) != 0 ){
+		if( !ZipOptIsInt(pVal) ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Option \"comp_method\" must be of type int, %s given",
+				VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		}
+		if( (pVal = ph7_array_fetch(pOpt,"comp_flags",-1)) != 0 && !ZipOptIsInt(pVal) ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Option \"comp_flags\" must be of type int, %s given",
+				VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		}
+	}
+	if( (pVal = ph7_array_fetch(pOpt,"enc_method",-1)) != 0 ){
+		if( !ZipOptIsInt(pVal) ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Option \"enc_method\" must be of type int, %s given",
+				VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		}
+		if( (pVal = ph7_array_fetch(pOpt,"enc_password",-1)) != 0
+		 && (pVal->iFlags & MEMOBJ_STRING) == 0 ){
+			*pRc = PH7_VmThrowException(pCtx,"TypeError",
+				"Option \"enc_password\" must be of type string, %s given",
+				VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+			return 0;
+		}
+	}
+	for( i = 0 ; i < SX_ARRAYSIZE(azPath) ; ++i ){
+		if( (pVal = ph7_array_fetch(pOpt,azPath[i],-1)) == 0 ){
+			continue;
+		}
+		if( (pVal->iFlags & MEMOBJ_STRING) == 0 ){
+			*pRc = PH7_VmThrowException(pCtx,"TypeError",
+				"Option \"%s\" must be of type string, %s given",azPath[i],
+				VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+			return 0;
+		}
+		if( SyBlobLength(&pVal->sBlob) == 0 ){
+			*pRc = PH7_VmThrowException(pCtx,"ValueError",
+				"Option \"%s\" must not be empty",azPath[i]);
+			return 0;
+		}
+		if( SyBlobLength(&pVal->sBlob) >= (sxu32)(PHL_DIR_RECORD - 1) ){
+			*pRc = PH7_VmThrowException(pCtx,"ValueError",
+				"Option \"%s\" must be less than %d bytes",azPath[i],PHL_DIR_RECORD - 2);
+			return 0;
+		}
+	}
+	if( (pVal = ph7_array_fetch(pOpt,"flags",-1)) != 0 && !ZipOptIsInt(pVal) ){
+		*pRc = PH7_VmThrowException(pCtx,"TypeError",
+			"Option \"flags\" must be of type int, %s given",
+			VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		return 0;
+	}
+	return 1;
+}
 /*
  * The entry name one matched PATH gets, under php's three path options:
  * `remove_all_path` keeps the basename only, `remove_path` strips a PREFIX,
@@ -3892,6 +3976,9 @@ static int vm_builtin_ZipArchive_addGlob(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_OK;
 	}
 	zPat = ph7_value_to_string(apArg[0],&nPat);
+	if( nArg > 2 && !ZipCheckOptions(pCtx,apArg[2],&rc) ){
+		return rc;
+	}
 	if( nArg > 1 ){
 		iFlags = (int)ph7_value_to_int(apArg[1]);
 	}
@@ -3986,6 +4073,9 @@ static int vm_builtin_ZipArchive_addPattern(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_OK;
 	}
 	zPat = ph7_value_to_string(apArg[0],&nPat);
+	if( nArg > 2 && !ZipCheckOptions(pCtx,apArg[2],&rc) ){
+		return rc;
+	}
 	if( nArg > 1 ){
 		int n = 0;
 		const char *z = ph7_value_to_string(apArg[1],&n);
