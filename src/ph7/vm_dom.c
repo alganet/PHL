@@ -12979,11 +12979,11 @@ DOM_METHOD(vm_builtin_DOMXPath_registerPhpFunctions)
 	if( pMap == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
-	/* The mode moves FIRST, and each row is taken as it is screened: php's
-	 * refusal leaves the object restricted with everything registered up to
-	 * the bad row -- `registerPhpFunctions(['strrev','nope','strtolower'])`
-	 * throws, and afterwards strrev runs while strtolower does not. */
-	PH7_NativeSetAttrInt(pVm,pThis,XP_FNMODE,XP_MODE_LIST);
+	/* Each row is taken as it is screened, but the mode moves only once the
+	 * whole argument passed: a refusal keeps whatever mode the object had --
+	 * on a fresh one `registerPhpFunctions(['strrev','nope'])` throws and the
+	 * next evaluation still says no callbacks were registered, while after a
+	 * successful restriction the strrev row it took is live. */
 	if( ph7_value_is_array(apArg[0]) ){
 		struct DomXPathRestrict sWalk;
 		sWalk.pCtx = pCtx;
@@ -13006,6 +13006,7 @@ DOM_METHOD(vm_builtin_DOMXPath_registerPhpFunctions)
 		zName = ph7_value_to_string(apArg[0],&nName);
 		DomXPathMapPut(pVm,pMap,zName,nName,apArg[0]);
 	}
+	PH7_NativeSetAttrInt(pVm,pThis,XP_FNMODE,XP_MODE_LIST);
 	return PH7_OK;
 }
 /* php's callback NAME grammar for registerPhpFunctionNS: an XML NCName, which

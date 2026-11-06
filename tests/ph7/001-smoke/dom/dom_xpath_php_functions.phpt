@@ -94,13 +94,22 @@ try { $xn->registerPhpFunctionNS('urn:my', '1a', 'strtolower'); } catch (ValueEr
 try { $xn->registerPhpFunctionNS('urn:my', 'a b', 'strtolower'); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 try { $xn->registerPhpFunctionNS('urn:my', '', 'strtolower'); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 try { $xn->registerPhpFunctionNS('urn:my', 'x', 'xpcb_not_a_fn'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-// the restriction moves BEFORE the screening: a refused row leaves the object
-// restricted, with every row up to it registered
+// a refused restriction keeps the object's mode, but every row screened before
+// the bad one is taken: once a later restriction succeeds, strrev is live
 $xa = new DOMXPath($d);
 $xa->registerNamespace('php', 'http://php.net/xpath');
 try { $xa->registerPhpFunctions(['strrev', 'xpcb_not_a_fn', 'strtolower']); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $xa->evaluate('php:function("strrev","AB")'); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$xa->registerPhpFunctions(['strlen']);
 var_dump($xa->evaluate('php:function("strrev","AB")'));
 try { $xa->evaluate('php:function("strtolower","AB")'); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+// ...and after an unrestricted registration, a refused restriction leaves
+// every function callable
+$xb = new DOMXPath($d);
+$xb->registerNamespace('php', 'http://php.net/xpath');
+$xb->registerPhpFunctions();
+try { $xb->registerPhpFunctions('xpcb_not_a_fn'); } catch (TypeError $e) { echo get_class($e), "\n"; }
+var_dump($xb->evaluate('php:function("strtolower","AB")'));
 --EXPECT--
 Error: No callbacks were registered
 bool(false)
@@ -153,8 +162,11 @@ DOMXPath::registerPhpFunctionNS(): Argument #2 ($name) must be a valid callback 
 DOMXPath::registerPhpFunctionNS(): Argument #2 ($name) must be a valid callback name
 DOMXPath::registerPhpFunctionNS(): Argument #3 ($callable) must be a valid callback, function "xpcb_not_a_fn" not found or invalid function name
 DOMXPath::registerPhpFunctions(): Argument #1 ($restrict) must be an array with valid callbacks as values, function "xpcb_not_a_fn" not found or invalid function name
+No callbacks were registered
 string(2) "BA"
 No callback handler "strtolower" registered
+TypeError
+string(2) "ab"
 --CLEAN--
 <?php
 libxml_use_internal_errors(false);
