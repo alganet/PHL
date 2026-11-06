@@ -3588,6 +3588,18 @@ case PH7_OP_CLASS_DECLARE:
 case PH7_OP_TICKS:
 	if( ++pVm->nTickCount >= (sxu32)pInstr->iP1 ){
 		pVm->nTickCount = 0;
+		if( pVm->pPcntl ){
+			/* ext/pcntl's own tick function, first in php's list */
+			pVm->nFiberSwitchBlock++;
+			rc = PH7_PcntlDrainTick(&(*pVm));
+			pVm->nFiberSwitchBlock--;
+			if( rc == SXERR_ABORT || rc == PH7_ABORT ){
+				goto Abort;
+			}
+			if( rc == PH7_EXCEPTION ){
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
+		}
 		if( SySetUsed(&pVm->aTick) > 0 ){
 			pVm->nFiberSwitchBlock++;
 			rc = PH7_VmRunTicks(&(*pVm));

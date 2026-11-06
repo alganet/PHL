@@ -174,6 +174,11 @@ PH7_PRIVATE void PH7_PcntlDrainAsync(ph7_vm *pVm)
 	SXUNUSED(pVm);
 	PH7_PcntlAsyncPending = 0;
 }
+PH7_PRIVATE sxi32 PH7_PcntlDrainTick(ph7_vm *pVm)
+{
+	SXUNUSED(pVm);
+	return SXRET_OK;
+}
 PH7_PRIVATE void PH7_PcntlVmRelease(ph7_vm *pVm)
 {
 	SXUNUSED(pVm);
@@ -534,6 +539,20 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 PH7_PRIVATE void PH7_PcntlDrainAsync(ph7_vm *pVm)
 {
 	PcntlDrain(pVm);
+}
+/*
+ * The `declare(ticks=N)` door. php's pcntl adds pcntl_signal_dispatch() as an
+ * internal tick function when the request starts, ahead of any
+ * register_tick_function() callback -- so a ticking program gets its signals
+ * delivered on every Nth tick without ever asking. Answers the unwind a
+ * handler raised, as the sync door does.
+ */
+PH7_PRIVATE sxi32 PH7_PcntlDrainTick(ph7_vm *pVm)
+{
+	if( pVm->pPcntl == 0 || nPcntlHead == nPcntlTail ){
+		return SXRET_OK;
+	}
+	return PcntlDrain(pVm);
 }
 /*
  * VM teardown. php's request shutdown puts every signal it took over back to

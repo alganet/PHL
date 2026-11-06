@@ -9476,6 +9476,7 @@ extern volatile sig_atomic_t PH7_PcntlAsyncPending;
 extern volatile sig_atomic_t PH7_TimeLimitPending;
 PH7_PRIVATE void PH7_VmApplyTimeLimit(ph7_vm *pVm,sxi64 iSeconds);
 PH7_PRIVATE void PH7_PcntlDrainAsync(ph7_vm *pVm);
+PH7_PRIVATE sxi32 PH7_PcntlDrainTick(ph7_vm *pVm);
 PH7_PRIVATE void PH7_PcntlVmRelease(ph7_vm *pVm);
 PH7_PRIVATE void PH7_RegisterPcntlConstants(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_VmInstallPcntl(ph7_vm *pVm);
