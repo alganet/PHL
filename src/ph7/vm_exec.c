@@ -10962,7 +10962,7 @@ NativeCall:
 			int bSavedHostDiscard = pVm->bHostDiscard;
 			SyString *pSavedNativeFrame = pVm->pNativeFrameName;
 			pVm->pCalleeName = &pFunc->sName;
-			pVm->bHostDiscard = bResultDropped && bLiteralCallee;
+			pVm->bHostDiscard = bResultDropped && (bLiteralCallee || pNativeMethod != 0);
 			/* A forward php could not elide invokes its callback the way any other
 			 * internal function does: the callback's frame gets no file or line, and
 			 * this builtin gets a frame of its own. Only the FRAME shape is affected --

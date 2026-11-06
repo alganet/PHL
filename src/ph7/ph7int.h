@@ -4782,8 +4782,10 @@ struct ph7_vm
 	                             * the head of OP_CALL like the latches below. */
 	int bHostDiscard;           /* The HOST (C) function now running was called from a statement
 	                             * that throws its answer away. Set around the foreign-function
-	                             * dispatch in OP_CALL from the instruction's bDiscard, and read
-	                             * by exactly two builtins: php's two callback FORWARDS. */
+	                             * dispatch in OP_CALL from the instruction's bDiscard (a literal
+	                             * function name, or a native METHOD), and read by php's two
+	                             * callback FORWARDS, array_splice() and SQLite3::query() --
+	                             * each a C function php also tells USED_RET() apart in. */
 	int bDiscardCallback;       /* Consume-once: the next call dispatched through
 	                             * PH7_VmCallUserFunction inherits that drop, which is how
 	                             * `call_user_func('f');` warns for a #[\NoDiscard] `f` and

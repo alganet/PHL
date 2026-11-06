@@ -1126,6 +1126,28 @@ static int vm_builtin_SQLite3_query(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return rc;
 	}
 	zSql = ph7_value_to_string(apArg[0],&nSql);
+	if( pCtx->pVm->bHostDiscard && nSql > 0 ){
+		/* php's query() with its result thrown away is sqlite3_exec(): EVERY
+		 * statement of the string runs, a failure is sqlite's bare message, and
+		 * the answer is false either way */
+		SyBlob sSql;
+		int rcSql;
+		SyBlobInit(&sSql,&pCtx->pVm->sAllocator);
+		SyBlobAppend(&sSql,zSql,(sxu32)nSql);
+		SyBlobAppend(&sSql,"",1);
+		Sq3VerbEnter(pConn,pCtx,"SQLite3::query",&sVerb);
+		rcSql = sqlite3_exec(pConn->pDb,(const char *)SyBlobData(&sSql),0,0,0);
+		SyBlobRelease(&sSql);
+		rc = Sq3VerbLeave(pConn,&sVerb);
+		ph7_result_bool(pCtx,0);
+		if( rc != PH7_OK ){
+			return rc;   /* a callback threw */
+		}
+		if( rcSql != SQLITE_OK ){
+			return Sq3ErrorFromDb(pCtx,pConn,"SQLite3::query");
+		}
+		return PH7_OK;
+	}
 	Sq3VerbEnter(pConn,pCtx,"SQLite3::query",&sVerb);
 	pSt = Sq3Prepare(pCtx,pConn,zSql,nSql,"SQLite3::query",&rc);
 	if( pSt != 0 && !Sq3StepOnce(pCtx,pSt,"SQLite3::query",&rc) ){
