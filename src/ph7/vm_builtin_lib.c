@@ -156,6 +156,7 @@
     * and the E_WARNING php raises for a name nothing declares cannot be raised
     * from here at php's severity or against the CALLER's line. */\
    "function ip2long(string $ip): int|false {"\
+   "  if( strpos($ip, \"\\0\") !== false ){ throw new ValueError('ip2long(): Argument #1 ($ip) must not contain any null bytes'); }"\
    "  $p = explode('.', $ip);"\
    "  if( count($p) !== 4 ){ return false; }"\
    "  $n = 0;"\
