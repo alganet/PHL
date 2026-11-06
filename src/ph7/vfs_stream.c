@@ -9381,7 +9381,21 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	apArg[1] = &sMode;
 	apArg[2] = &sOpts;
 	apArg[3] = &sOpened;
-	rc = UwrapCall(pH,"stream_open",4,apArg,&sRet);
+	{
+		/* stream_open() is PHP code: an open it makes is the script's own,
+		 * reporting its own url and reason, not an inner part of this one */
+		const char *zSaveUri = pVm->zOpenUri,*zSaveTail = pVm->zOpenUriTail;
+		const char *zSaveErr = pVm->zOpenErr,*zSaveCaller = pVm->zOpenCaller;
+		int nSaveUri = pVm->nOpenUri,nSaveDepth = pVm->nOpenDepth;
+		pVm->nOpenDepth = 0;
+		rc = UwrapCall(pH,"stream_open",4,apArg,&sRet);
+		pVm->nOpenDepth = nSaveDepth;
+		pVm->zOpenUri = zSaveUri;
+		pVm->zOpenUriTail = zSaveTail;
+		pVm->nOpenUri = nSaveUri;
+		pVm->zOpenErr = zSaveErr;
+		pVm->zOpenCaller = zSaveCaller;
+	}
 	if( rc == 0 && !ph7_value_to_bool(&sRet) ){
 		rc = -1;
 	}
