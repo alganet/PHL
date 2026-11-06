@@ -2209,29 +2209,52 @@ static ph7_value * VmUnserializeValueBody(unserialize_data *ud,sxu32 nMe)
 		return pOut;
 	}
 	case 'd': { /* d:<float>; */
-		const char *zStart;
+		/* php's lexer: "INF", "-INF", "NAN" exactly, or [+-]? then digits with
+		 * at most one '.', then an optional COMPLETE exponent [eE][+-]?digits.
+		 * Anything else -- a hex or `inf` spelling, a blank, an underscore, a
+		 * dangling `e` -- is no token at all, and php's error offset is where
+		 * the `d` stands. strtod() reads the accepted spelling: it is the
+		 * correctly-rounded inverse of the repr VmSerializeReal emits, and is
+		 * handed the source itself, so no mantissa is cut short (serialize_
+		 * precision=100 writes ~100 digits). */
+		const char *zTok = ud->zCur;
+		const char *zStart,*z;
 		double d = 0;
+		int bOk = 0;
 		if( !VmUnExpect(ud,'d') || !VmUnExpect(ud,':') ){ return 0; }
-		zStart = ud->zCur;
-		while( ud->zCur < ud->zEnd && ud->zCur[0] != ';' ){ ud->zCur++; }
-		if( ud->zCur >= ud->zEnd ){ return 0; }
-		/* INF / -INF / NAN, else a plain real literal. Parse via libc strtod (the
-		 * correctly-rounded inverse of the strtod-verified shortest repr that
-		 * VmSerializeReal emits) so unserialize(serialize($f)) is bit-exact.
-		 * (SyStrToReal delegates to strtod nowadays; the direct call is kept
-		 * because the INF/NAN tags above are already split out here.) */
-		if( (ud->zCur-zStart) == 3 && SyStrnicmp(zStart,"INF",3)==0 ){ d = PH7_INF_VALUE(); }
-		else if( (ud->zCur-zStart)==4 && SyStrnicmp(zStart,"-INF",4)==0 ){ d = -PH7_INF_VALUE(); }
-		else if( (ud->zCur-zStart)==3 && SyStrnicmp(zStart,"NAN",3)==0 ){ d = PH7_NAN_VALUE(); }
-		else {
-			char zNum[64];
-			int nNum = (int)(ud->zCur - zStart);
-			if( nNum > (int)sizeof(zNum)-1 ){ nNum = (int)sizeof(zNum)-1; }
-			SyMemcpy(zStart,zNum,(sxu32)nNum);
-			zNum[nNum] = '\0';
-			d = strtod(zNum,0);
+		zStart = z = ud->zCur;
+		if( ud->zEnd - z >= 4 && SyMemcmp(z,"INF;",4) == 0 ){
+			d = PH7_INF_VALUE(); z += 3; bOk = 1;
+		}else if( ud->zEnd - z >= 5 && SyMemcmp(z,"-INF;",5) == 0 ){
+			d = -PH7_INF_VALUE(); z += 4; bOk = 1;
+		}else if( ud->zEnd - z >= 4 && SyMemcmp(z,"NAN;",4) == 0 ){
+			d = PH7_NAN_VALUE(); z += 3; bOk = 1;
+		}else{
+			int nInt = 0,nFrac = 0,bDot = 0;
+			if( z < ud->zEnd && (z[0] == '+' || z[0] == '-') ){ z++; }
+			while( z < ud->zEnd && z[0] >= '0' && z[0] <= '9' ){ z++; nInt++; }
+			if( z < ud->zEnd && z[0] == '.' ){
+				bDot = 1;
+				z++;
+				while( z < ud->zEnd && z[0] >= '0' && z[0] <= '9' ){ z++; nFrac++; }
+			}
+			bOk = bDot ? (nInt + nFrac > 0) : (nInt > 0);
+			if( bOk && z < ud->zEnd && (z[0] == 'e' || z[0] == 'E') ){
+				int nExp = 0;
+				z++;
+				if( z < ud->zEnd && (z[0] == '+' || z[0] == '-') ){ z++; }
+				while( z < ud->zEnd && z[0] >= '0' && z[0] <= '9' ){ z++; nExp++; }
+				bOk = nExp > 0;
+			}
+			if( bOk ){
+				d = strtod(zStart,0);
+			}
 		}
-		ud->zCur++; /* skip ';' */
+		if( !bOk || z >= ud->zEnd || z[0] != ';' ){
+			if( ud->zErr == 0 ){ ud->zErr = zTok; }
+			return 0;
+		}
+		ud->zCur = z + 1; /* skip ';' */
 		pOut = ph7_context_new_scalar(ud->pCtx);
 		if( pOut ){ ph7_value_double(pOut,d); }
 		return pOut;
