@@ -1618,12 +1618,12 @@ static int PdoStmtRow(ph7_vm *pVm,phl_pdo_stmt *pSt,int iMode,ph7_value *pOut)
  * which is what FETCH_CLASS falls back to) gets a dynamic property instead,
  * the same one an `(object)` cast would create.
  */
-static void PdoWriteOneProp(ph7_vm *pVm,ph7_class_instance *pObj,const char *zKey,
+static int PdoWriteOneProp(ph7_vm *pVm,ph7_class_instance *pObj,const char *zKey,
 	int nKey,ph7_value *pVal)
 {
 	if( PH7_NativeAttr(pObj,zKey) != 0 ){
 		PH7_NativeSetProp(pVm,pObj,zKey,(sxu32)nKey,pVal);
-		return;
+		return 0;
 	}
 	{
 		SyString sName;
@@ -1632,13 +1632,22 @@ static void PdoWriteOneProp(ph7_vm *pVm,ph7_class_instance *pObj,const char *zKe
 		pSlot = PH7_ClassInstanceFetchAttr(pObj,&sName);
 		if( pSlot ){
 			PH7_MemObjStore(pVal,pSlot);
-			return;
+			return 0;
+		}
+		if( PH7_ClassExtractMethod(pObj->pClass,"__set",sizeof("__set")-1) ){
+			/* php's write reaches the class's __set for a column it does not
+			 * declare (bug 35336), as any property write would -- and a __set
+			 * that throws stops the row there, its throw parked for the verb
+			 * (answers 1: write nothing more) */
+			VmMagicSetDispatch(pVm,pObj,&sName,pVal);
+			return pVm->nBoundaryRc == PH7_EXCEPTION || pVm->nBoundaryRc == PH7_ABORT;
 		}
 		pSlot = PH7_VmCreateDynamicAttr(pVm,pObj,zKey,(sxu32)nKey,0);
 		if( pSlot ){
 			PH7_MemObjStore(pVal,pSlot);
 		}
 	}
+	return 0;
 }
 /* Write every column of a row onto an object, visibility ignored -- php fills
  * a private or protected property named like a column just the same. */
@@ -1661,8 +1670,9 @@ static void PdoWriteRowProps(ph7_vm *pVm,ph7_class_instance *pObj,ph7_value *pRo
 		PH7_MemObjInit(pVm,&sKey);
 		PH7_HashmapExtractNodeKey(pEntry,&sKey);
 		zKey = ph7_value_to_string(&sKey,&nKey);
-		if( pVal && zKey && nKey > 0 ){
-			PdoWriteOneProp(pVm,pObj,zKey,nKey,pVal);
+		if( pVal && zKey && nKey > 0 && PdoWriteOneProp(pVm,pObj,zKey,nKey,pVal) ){
+			PH7_MemObjRelease(&sKey);
+			break;
 		}
 		PH7_MemObjRelease(&sKey);
 	}
@@ -1715,8 +1725,9 @@ static int PdoRowIntoObject(ph7_vm *pVm,phl_pdo_stmt *pSt,ph7_class *pClass,
 			PH7_MemObjInit(pVm,&sKey);
 			PH7_HashmapExtractNodeKey(pEntry,&sKey);
 			zKey = ph7_value_to_string(&sKey,&nKey);
-			if( pVal && zKey && nKey > 0 ){
-				PdoWriteOneProp(pVm,pObj,zKey,nKey,pVal);
+			if( pVal && zKey && nKey > 0 && PdoWriteOneProp(pVm,pObj,zKey,nKey,pVal) ){
+				PH7_MemObjRelease(&sKey);
+				break;
 			}
 			PH7_MemObjRelease(&sKey);
 		}
