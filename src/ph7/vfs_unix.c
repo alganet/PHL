@@ -810,9 +810,113 @@ PH7_PRIVATE const ph7_vfs sUnixVfs = {
 #define PH7_UNIX_OPEN_MODE	0666 /* Default open mode */
 #define PH7_UNIX_LOG_MODE	0644 /* PH7_IO_OPEN_LOG */
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
+/*
+ * php's plain-file OPEN expands the path before it opens anything
+ * (expand_filepath(), tsrm_realpath_r() in CWD_FILEPATH mode), and that walk
+ * takes a `..` LEXICALLY when the component before it does not exist: php
+ * opens `nope/../real/f.txt` where the kernel would fail on `nope`. A
+ * component that does exist is resolved first (a symlink to its target) and
+ * must be a directory, which is the kernel's own answer. Only the open does
+ * this -- stat(), opendir(), mkdir(), unlink(), rename() and touch() all see
+ * the path as written -- so it lives here and nowhere else.
+ *
+ * Answers zPath itself when it has no `..` component, the expanded path in
+ * zBuf otherwise, or 0 with errno set when php's walk refuses it.
+ */
+static const char * UnixExpandDotDot(const char *zPath,char *zBuf,size_t nBuf)
+{
+	const char *z = zPath;
+	size_t n = 0;
+	int bDots = 0;
+	while( *z ){
+		const char *zSeg = z;
+		while( *z && *z != '/' ){
+			z++;
+		}
+		if( z - zSeg == 2 && zSeg[0] == '.' && zSeg[1] == '.' ){
+			bDots = 1;
+			break;
+		}
+		while( *z == '/' ){
+			z++;
+		}
+	}
+	if( !bDots ){
+		return zPath;
+	}
+	if( zPath[0] != '/' ){
+		if( getcwd(zBuf,nBuf) == 0 ){
+			return zPath;
+		}
+		n = strlen(zBuf);
+	}else{
+		zBuf[0] = 0;
+	}
+	z = zPath;
+	while( *z ){
+		const char *zSeg;
+		size_t nSeg;
+		while( *z == '/' ){
+			z++;
+		}
+		zSeg = z;
+		while( *z && *z != '/' ){
+			z++;
+		}
+		nSeg = (size_t)(z - zSeg);
+		if( nSeg == 0 || (nSeg == 1 && zSeg[0] == '.') ){
+			continue;
+		}
+		if( nSeg == 2 && zSeg[0] == '.' && zSeg[1] == '.' ){
+			struct stat st;
+			if( n == 0 ){
+				continue; /* `..` of the root is the root */
+			}
+			zBuf[n] = 0;
+			if( lstat(zBuf,&st) == 0 ){
+				if( S_ISLNK(st.st_mode) ){
+					char zReal[PATH_MAX];
+					if( realpath(zBuf,zReal) != 0 && strlen(zReal) < nBuf ){
+						n = strlen(zReal);
+						memcpy(zBuf,zReal,n + 1);
+					}
+					if( stat(zBuf,&st) != 0 ){
+						return 0;
+					}
+				}
+				if( !S_ISDIR(st.st_mode) ){
+					errno = ENOTDIR;
+					return 0;
+				}
+			}else if( errno == ENOTDIR ){
+				/* something before it exists and is not a directory */
+				return 0;
+			}
+			while( n > 0 && zBuf[n-1] != '/' ){
+				n--;
+			}
+			if( n > 0 ){
+				n--; /* the slash */
+			}
+			continue;
+		}
+		if( n + 1 + nSeg + 1 > nBuf ){
+			return zPath; /* too long to expand: the kernel answers */
+		}
+		zBuf[n++] = '/';
+		memcpy(&zBuf[n],zSeg,nSeg);
+		n += nSeg;
+	}
+	if( n == 0 ){
+		zBuf[n++] = '/';
+	}
+	zBuf[n] = 0;
+	return zBuf;
+}
 static int UnixFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,void **ppHandle)
 {
 	PH7_VfsStatChanged(); /* php's stat cache: see PH7_VfsStatEpoch */
+	char zExpand[PATH_MAX];
 	int iOpen = O_RDONLY;
 	int fd;
 	/* Set the desired flags according to the open mode */
@@ -854,7 +958,11 @@ static int UnixFile_Open(const char *zPath,int iOpenMode,ph7_value *pResource,vo
 		iOpen |= O_TEMP;
 	}
 #endif
-	/* Open the file now */
+	/* Open the file now, at the path php's expansion names */
+	zPath = UnixExpandDotDot(zPath,zExpand,sizeof(zExpand));
+	if( zPath == 0 ){
+		return -1;
+	}
 	fd = open(zPath,iOpen,(iOpenMode & PH7_IO_OPEN_LOG) ? PH7_UNIX_LOG_MODE : PH7_UNIX_OPEN_MODE);
 	if( fd < 0 ){
 		/* IO error */
