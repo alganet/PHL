@@ -614,16 +614,39 @@ static void SxeTable(ph7_vm *pVm,ph7_class_instance *pThis,int bDebug,ph7_value 
 			SyBlobRelease(&sText);
 			return;
 		}
-		if( pStart->children && pStart->children->next == 0
-		 && pStart->children->type == XML_TEXT_NODE && !SxeBlankText(pStart->children) ){
+		/* php's own test for walking the SET rather than the node's children:
+		 * a named set whose first match has exactly one leaf child, siblings
+		 * after it, and a parent holding more than one node. It reads as a
+		 * shape test, and it is one -- `<first><foo/></first>` among blank
+		 * text shows the set, `[0] => first`, not `foo`. */
+		if( iType == SXE_ITER_NONE || pStart->children == 0 || pStart->parent == 0
+		 || pStart->next == 0 || pStart->children->next != 0
+		 || pStart->children->children != 0
+		 || pStart->parent->children == pStart->parent->last ){
+			pWalk = pStart->children;
+		}else{
 			bUseIter = 1;
 			pWalk = pStart;
-		}else{
-			pWalk = pStart->children;
 		}
 	}
 	while( pWalk ){
 		ph7_value sVal;
+		if( iType != SXE_ITER_CHILD
+		 && pWalk->type == XML_TEXT_NODE && pWalk->children == 0 && pWalk->prev == 0
+		 && pWalk->next == 0 && !xmlIsBlankNode(pWalk) ){
+			/* a LONE text child is the element's value: php lists it as [0] */
+			if( pWalk->content && pWalk->content[0] ){
+				SyBlob sText;
+				SyBlobInit(&sText,&pVm->sAllocator);
+				SxeNodeText(&sText,pWalk);
+				PH7_MemObjInitFromString(pVm,&sVal,0);
+				PH7_MemObjStringAppend(&sVal,(const char *)SyBlobData(&sText),SyBlobLength(&sText));
+				ph7_array_add_elem(pOut,0,&sVal);
+				PH7_MemObjRelease(&sVal);
+				SyBlobRelease(&sText);
+			}
+			goto next_node;
+		}
 		if( pWalk->type == XML_TEXT_NODE || pWalk->type == XML_CDATA_SECTION_NODE ){
 			goto next_node;
 		}
