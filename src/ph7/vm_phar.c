@@ -7593,6 +7593,7 @@ static int vm_builtin_Phar_isValidPharFilename(ph7_context *pCtx,int nArg,ph7_va
  * archive the RUNNING script is, registers its alias, and from then on
  * `phar://<alias>/entry` names an entry inside it.
  */
+static int PharFileHalted(ph7_vm *pVm,const SyString *pFile);
 static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -7604,6 +7605,13 @@ static int vm_builtin_Phar_mapPhar(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_VmThrowException(pCtx,"PharException",
 			"Cannot call mapPhar() from outside a phar archive");
+	}
+	if( PharFindByPath(pVm,pFile->zString,(int)pFile->nByte) == 0 && !PharFileHalted(pVm,pFile) ){
+		/* php asks for the running file's __COMPILER_HALT_OFFSET__ before
+		 * it reads a byte of it. */
+		ph7_result_bool(pCtx,0);
+		return PH7_VmThrowException(pCtx,"PharException",
+			"__HALT_COMPILER(); must be declared in a phar");
 	}
 	pPhar = PharOpenPath(pVm,pFile->zString,(int)pFile->nByte,&zErr);
 	if( pPhar == 0 ){
