@@ -562,7 +562,13 @@ static int ZlibOptDictionary(ph7_context *pCtx,ph7_value *pVal,SyBlob *pDict,int
 			int nStr = 0;
 			PH7_MemObjInit(pCtx->pVm,&sVal);
 			PH7_HashmapExtractNodeValue(pEntry,&sVal,FALSE);
-			zStr = ph7_value_to_string(&sVal,&nStr);
+			/* php's zval_try_get_string(): an array member warns and reads as
+			 * "Array", an object with no __toString() is the Error that ends
+			 * the call */
+			if( PH7_ValueToStringUV(pCtx,&sVal,&zStr,&nStr) != SXRET_OK ){
+				PH7_MemObjRelease(&sVal);
+				return -1;
+			}
 			if( nStr < 1 ){
 				PH7_MemObjRelease(&sVal);
 				PH7_VmThrowException(pCtx,"ValueError",
@@ -583,6 +589,13 @@ static int ZlibOptDictionary(ph7_context *pCtx,ph7_value *pVal,SyBlob *pDict,int
 		}
 		*pbSet = 1;
 		return 0;
+	}
+	if( !ph7_value_is_string(pVal) ){
+		char zGiven[64];
+		PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #2 ($options) must be of type zero-terminated string or array, %s given",
+			ph7_function_name(pCtx),VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		return -1;
 	}
 	{
 		const char *zStr;
@@ -650,7 +663,14 @@ static int ZlibReadOptions(ph7_context *pCtx,ph7_value *pOpt,struct ZlibOpt *pOu
 		 * place, and `dictionary` reads the SAME value as a string a few lines
 		 * down -- which is how a dictionary silently became the single byte
 		 * "0" and the compressed bytes stopped matching php's. */
-		iVal = PH7_ValuePeekInt64(&sVal);
+		iVal = 0;
+		if( (nKey == 5 && (SyMemcmp(zKey,"level",5) == 0))
+		 || (nKey == 6 && (SyMemcmp(zKey,"memory",6) == 0 || SyMemcmp(zKey,"window",6) == 0))
+		 || (nKey == 8 && SyMemcmp(zKey,"strategy",8) == 0) ){
+			/* only the four numeric keys are read as ints: php ignores every
+			 * other key, and reads `dictionary` as a string */
+			iVal = PH7_ValuePeekInt64(&sVal);
+		}
 		rc = 0;
 		if( nKey == 5 && SyMemcmp(zKey,"level",5) == 0 ){
 			if( iVal < -1 || iVal > 9 ){
