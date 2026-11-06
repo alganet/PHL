@@ -5068,14 +5068,14 @@ static void DomNsDeclare(xmlNodePtr pElem,const xmlChar *zPrefix,const char *zHr
  * binding of the XHTML namespace and a bare `<svg>` one of SVG's, and php
  * answers `hasAttribute('xmlns')` false on both.
  */
-static xmlNsPtr DomNsDeclOf(xmlNodePtr pElem,const xmlChar *zPrefix)
+static xmlNsPtr DomNsDeclOf(xmlNodePtr pElem,const xmlChar *zPrefix,int bAll)
 {
 	xmlNsPtr pNs;
 	if( pElem == 0 || pElem->type != XML_ELEMENT_NODE ){
 		return 0;
 	}
 	for( pNs = pElem->nsDef ; pNs ; pNs = pNs->next ){
-		if( !DomNsIsSpelt(pNs) ){
+		if( !bAll && !DomNsIsSpelt(pNs) ){
 			continue;
 		}
 		if( zPrefix == 0 ? pNs->prefix == 0
@@ -5086,19 +5086,19 @@ static xmlNsPtr DomNsDeclOf(xmlNodePtr pElem,const xmlChar *zPrefix)
 	return 0;
 }
 /* ...under the NAME php spells it with: `xmlns` or `xmlns:<prefix>`. */
-static xmlNsPtr DomNsDeclByName(xmlNodePtr pElem,const char *zName)
+static xmlNsPtr DomNsDeclByName(xmlNodePtr pElem,const char *zName,int bAll)
 {
 	sxu32 n = (sxu32)SyStrlen(DOM_XMLNS_NAME);
 	if( SyStrlen(zName) < n || SyStrncmp(zName,DOM_XMLNS_NAME,n) != 0 ){
 		return 0;
 	}
 	if( zName[n] == 0 ){
-		return DomNsDeclOf(pElem,0);
+		return DomNsDeclOf(pElem,0,bAll);
 	}
 	if( zName[n] != ':' ){
 		return 0;
 	}
-	return DomNsDeclOf(pElem,(const xmlChar *)(zName+n+1));
+	return DomNsDeclOf(pElem,(const xmlChar *)(zName+n+1),bAll);
 }
 /*
  * php 8.4's tree answers a namespace DECLARATION through the whole attribute
@@ -5406,8 +5406,8 @@ static xmlNsPtr DomNsMapSpelt(xmlNsPtr pNs)
 static xmlNsPtr DomNsDeclByLocal(xmlNodePtr pElem,const char *zLocal)
 {
 	return SyStrncmp(zLocal,DOM_XMLNS_NAME,sizeof(DOM_XMLNS_NAME)) == 0
-		? DomNsDeclOf(pElem,0)
-		: DomNsDeclOf(pElem,(const xmlChar *)zLocal);
+		? DomNsDeclOf(pElem,0,0)
+		: DomNsDeclOf(pElem,(const xmlChar *)zLocal,0);
 }
 /*
  * Dropping one: the declaration leaves the element's chain, but the xmlNs
@@ -5676,7 +5676,7 @@ DOM_METHOD(vm_builtin_DOMElement_getAttribute)
 	xmlNodePtr pElem = pNd ? (xmlNodePtr)pNd->pNode : 0;
 	const char *zName = DomAttrFoldName(pCtx,pElem,
 		nArg > 0 ? ph7_value_to_string(apArg[0],0) : "");
-	xmlNsPtr pDecl = DomNsDeclByName(pElem,zName);
+	xmlNsPtr pDecl = DomNsDeclByName(pElem,zName,!DomThisModern(pCtx));
 	xmlAttrPtr pAttr = pDecl ? 0 : DomAttrByName(pElem,zName,DomThisModern(pCtx));
 	xmlChar *zVal = pAttr ? xmlNodeListGetString(pAttr->doc,pAttr->children,1) : 0;
 	if( pDecl ){
@@ -5706,7 +5706,7 @@ DOM_METHOD(vm_builtin_DOMElement_hasAttribute)
 		nArg > 0 ? ph7_value_to_string(apArg[0],0) : "");
 	ph7_result_bool(pCtx,pNd != 0
 		&& (DomAttrByName((xmlNodePtr)pNd->pNode,zName,DomThisModern(pCtx)) != 0
-		 || DomNsDeclByName((xmlNodePtr)pNd->pNode,zName) != 0));
+		 || DomNsDeclByName((xmlNodePtr)pNd->pNode,zName,!DomThisModern(pCtx)) != 0));
 	return PH7_OK;
 }
 /* DOMElement::setAttribute(string $qualifiedName, string $value): DOMAttr -- php
@@ -5721,7 +5721,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttribute)
 	if( pNd == 0 || xmlValidateName((const xmlChar *)zName,0) != 0 ){
 		return DomThrowAlways(pCtx,DOM_ERR_INVALID_CHAR);
 	}
-	if( DomNsDeclByName((xmlNodePtr)pNd->pNode,zName) ){
+	if( DomNsDeclByName((xmlNodePtr)pNd->pNode,zName,!DomThisModern(pCtx)) ){
 		/* php will not write THROUGH a declaration this element already makes:
 		 * the write is dropped and the answer is false. (A name that is not one
 		 * yet becomes an ordinary attribute, colon and all.) */
@@ -5779,7 +5779,7 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttribute)
 	const char *zName = DomAttrFoldName(pCtx,pElem,
 		nArg > 0 ? ph7_value_to_string(apArg[0],0) : "");
 	xmlAttrPtr pAttr = DomAttrByName(pElem,zName,DomThisModern(pCtx));
-	xmlNsPtr pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName);
+	xmlNsPtr pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName,!DomThisModern(pCtx));
 	/* php 8.4 declares this one `void`, so every answer below is null there --
 	 * including the absent one, which is NOT a refusal in either tree. */
 	int bModern = DomThisModern(pCtx);
@@ -5851,7 +5851,7 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNS)
 		 * answers about no element that merely carries `xmlns="..."`. */
 		xmlNsPtr pDecl = DomThisModern(pCtx)
 			? DomNsDeclByLocal((xmlNodePtr)pNd->pNode,zLocal)
-			: DomNsDeclOf((xmlNodePtr)pNd->pNode,(const xmlChar *)zLocal);
+			: DomNsDeclOf((xmlNodePtr)pNd->pNode,(const xmlChar *)zLocal,!DomThisModern(pCtx));
 		if( pDecl && pDecl->href ){
 			ph7_result_string(pCtx,(const char *)pDecl->href,-1);
 			return PH7_OK;
@@ -6033,7 +6033,7 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNode)
 	const char *zName = DomAttrFoldName(pCtx,pElem,
 		nArg > 0 ? ph7_value_to_string(apArg[0],0) : "");
 	xmlAttrPtr pAttr = DomAttrByName(pElem,zName,DomThisModern(pCtx));
-	xmlNsPtr pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName);
+	xmlNsPtr pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName,!DomThisModern(pCtx));
 	if( pDecl ){
 		/* php 8.4 answers a declaration as an ATTRIBUTE, the same object its
 		 * attribute map lists; the 2004 tree answers a DOMNameSpaceNode. */
@@ -6077,7 +6077,7 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNodeNS)
 			return DomResultNodeOf(pCtx,pNd,(xmlNodePtr)pReal);
 		}
 		pDecl = bModern ? DomNsDeclByLocal(pElem,zLocal)
-		                : DomNsDeclOf(pElem,(const xmlChar *)zLocal);
+		                : DomNsDeclOf(pElem,(const xmlChar *)zLocal,!DomThisModern(pCtx));
 		if( pDecl == 0 ){
 			ph7_result_null(pCtx);
 			return PH7_OK;
@@ -6236,7 +6236,7 @@ DOM_METHOD(vm_builtin_DOMElement_hasAttributeNS)
 		 */
 		ph7_result_bool(pCtx,DomAttrByNs(pElem,zUri,zLocal) != 0
 			|| (DomThisModern(pCtx) ? DomNsDeclByLocal(pElem,zLocal)
-			                        : DomNsDeclOf(pElem,(const xmlChar *)zLocal)) != 0);
+			                        : DomNsDeclOf(pElem,(const xmlChar *)zLocal,!DomThisModern(pCtx))) != 0);
 		return PH7_OK;
 	}
 	ph7_result_bool(pCtx,DomAttrByNs(pElem,zUri,zLocal) != 0);
@@ -6277,8 +6277,8 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNS)
 			return PH7_OK;
 		}
 	}else{
-		xmlNsPtr pDecl = zLocal[0] == 0 ? DomNsDeclOf(pElem,0)
-			: DomNsDeclOf(pElem,(const xmlChar *)zLocal);
+		xmlNsPtr pDecl = zLocal[0] == 0 ? DomNsDeclOf(pElem,0,!DomThisModern(pCtx))
+			: DomNsDeclOf(pElem,(const xmlChar *)zLocal,!DomThisModern(pCtx));
 		if( pDecl ){
 			if( !xmlStrEqual(zUri,pDecl->href) ){
 				return PH7_OK;
@@ -6324,7 +6324,7 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 		}
 	}
 	pAttr = DomAttrByName(pElem,zName,DomThisModern(pCtx));
-	pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName);
+	pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName,!DomThisModern(pCtx));
 	if( bForceGiven ? bForce : (pAttr == 0 && pDecl == 0) ){
 		if( pAttr == 0 && pDecl == 0 ){
 			sxu32 nXmlns = (sxu32)SyStrlen(DOM_XMLNS_NAME);
@@ -11243,7 +11243,7 @@ static ph7_class_instance * DomMapNamed(ph7_vm *pVm,ph7_class_instance *pMap,con
 	}else if( DomMapModern(pMap) ){
 		/* A declaration is in this map under the name php spells it with, and
 		 * ahead of the attributes -- so it is asked first. */
-		xmlNsPtr pDecl = DomNsMapSpelt(DomNsDeclByName((xmlNodePtr)pOwner->pNode,zName));
+		xmlNsPtr pDecl = DomNsMapSpelt(DomNsDeclByName((xmlNodePtr)pOwner->pNode,zName,0));
 		pHit = pDecl
 			? (xmlNodePtr)DomNsAttr(pOwner->pShell,(xmlNodePtr)pOwner->pNode,pDecl)
 			: (xmlNodePtr)DomAttrBySpec((xmlNodePtr)pOwner->pNode,zName);
@@ -11296,7 +11296,7 @@ DOM_METHOD(vm_builtin_DOMNamedNodeMap_getNamedItemNS)
 	}else if( DomMapModern(pThis) ){
 		/* The map's ANY, which reads the whole QUALIFIED name -- so a
 		 * declaration answers here under `xmlns:p` as it does by name. */
-		xmlNsPtr pDecl = DomNsMapSpelt(DomNsDeclByName((xmlNodePtr)pOwner->pNode,zLocal));
+		xmlNsPtr pDecl = DomNsMapSpelt(DomNsDeclByName((xmlNodePtr)pOwner->pNode,zLocal,0));
 		pHit = pDecl
 			? (xmlNodePtr)DomNsAttr(pOwner->pShell,(xmlNodePtr)pOwner->pNode,pDecl)
 			: (xmlNodePtr)DomAttrBySpec((xmlNodePtr)pOwner->pNode,zLocal);
