@@ -2833,6 +2833,23 @@ static int vm_builtin_ZipArchive_getNameIndex(ph7_context *pCtx,int nArg,ph7_val
 /* ------------------------------------------------------------------ */
 /* Comments, times, attributes, compression                            */
 /* ------------------------------------------------------------------ */
+/*
+ * A ZIP comment field holds 16 bits of length, and php refuses a longer one
+ * up front -- a ValueError naming the argument -- before it looks for the
+ * entry. Answers 1 (and *pRc) when it refused.
+ */
+static int ZipCommentTooLong(ph7_context *pCtx,ph7_value *pVal,int iArg,const char *zMethod,
+	sxi32 *pRc)
+{
+	int n = 0;
+	(void)ph7_value_to_string(pVal,&n);
+	if( n <= 0xffff ){
+		return 0;
+	}
+	*pRc = PH7_VmThrowException(pCtx,"ValueError",
+		"ZipArchive::%s(): Argument #%d ($comment) must be less than 65535 bytes",zMethod,iArg);
+	return 1;
+}
 static int vm_builtin_ZipArchive_setArchiveComment(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis;
@@ -2842,6 +2859,12 @@ static int vm_builtin_ZipArchive_setArchiveComment(ph7_context *pCtx,int nArg,ph
 	SXUNUSED(nArg);
 	if( pZip == 0 ){
 		return PH7_OK;
+	}
+	{
+		sxi32 rcLen;
+		if( ZipCommentTooLong(pCtx,apArg[0],1,"setArchiveComment",&rcLen) ){
+			return rcLen;
+		}
 	}
 	z = ph7_value_to_string(apArg[0],&n);
 	if( n > 0 && (int)ZipCName(z,n) != n ){
@@ -2956,6 +2979,9 @@ static int vm_builtin_ZipArchive_setCommentIndex(ph7_context *pCtx,int nArg,ph7_
 	if( pZip == 0 ){
 		return PH7_OK;
 	}
+	if( ZipCommentTooLong(pCtx,apArg[1],2,"setCommentIndex",&rc) ){
+		return rc;
+	}
 	pEnt = ZipArgIndex(pCtx,pZip,apArg[0],&rc);
 	return pEnt ? ZipSetComment(pCtx,pZip,pEnt,apArg[1]) : rc;
 }
@@ -2969,6 +2995,9 @@ static int vm_builtin_ZipArchive_setCommentName(ph7_context *pCtx,int nArg,ph7_v
 		return PH7_OK;
 	}
 	if( ZipEmptyName(pCtx,apArg[0],1,"name",&rc) ){
+		return rc;
+	}
+	if( ZipCommentTooLong(pCtx,apArg[1],2,"setCommentName",&rc) ){
 		return rc;
 	}
 	pEnt = ZipArgName(pCtx,pZip,apArg[0],0,&rc);
