@@ -1281,6 +1281,19 @@ static ph7_int64 ZStreamRead(void *pHandle,void *pBuffer,ph7_int64 nWant)
 	pZ->iPos += (ph7_int64)nCopy;
 	return (ph7_int64)nCopy;
 }
+/*
+ * gzeof(): every member read to its end and every inflated byte handed out.
+ * php sets its stream's end-of-file flag from this after each device read, so
+ * gzgets() of the last line already leaves gzeof()/feof() true.
+ */
+PH7_PRIVATE int PH7_ZlibStreamDrained(void *pHandle)
+{
+	phl_zstream *pZ = (phl_zstream *)pHandle;
+	if( pZ == 0 || pZ->bWrite ){
+		return 0;
+	}
+	return pZ->bDone && pZ->nOutPos >= SyBlobLength(&pZ->sOut);
+}
 static ph7_int64 ZStreamWrite(void *pHandle,const void *pData,ph7_int64 nLen)
 {
 	phl_zstream *pZ = (phl_zstream *)pHandle;

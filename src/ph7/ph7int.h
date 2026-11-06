@@ -9711,6 +9711,9 @@ PH7_PRIVATE void PH7_ZlibVmRelease(ph7_vm *pVm);
 PH7_PRIVATE void PH7_ZlibArmOpen(ph7_vm *pVm,int iLevel,int iStrategy);
 PH7_PRIVATE void PH7_ZlibArmDirect(ph7_vm *pVm,int bDirect);
 PH7_PRIVATE int PH7_ZlibStreamIs(const ph7_io_stream *pStream);
+/* php's gz stream end: libz's gzeof(), true once a read has drained the last
+ * member (not only once a read comes back empty, as for a plain file). */
+PH7_PRIVATE int PH7_ZlibStreamDrained(void *pHandle);
 PH7_PRIVATE int PH7_ZlibFilterCreate(phl_stream_filter *pFilter,ph7_value *pParams);
 PH7_PRIVATE int PH7_ZlibFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,
 	phl_brigade *pOut,int iFlags);

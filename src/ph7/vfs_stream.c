@@ -913,6 +913,12 @@ static int StreamEofCommon(io_private *pDev,int bLive)
 		 * streamWrapper::stream_eof() rather than inferring anything. */
 		return bEof;
 	}
+#ifdef PH7_ENABLE_ZLIB
+	if( pDev->pStream == &sZLIB_Stream && pDev->pHandle && PH7_ZlibStreamDrained(pDev->pHandle) ){
+		/* a gz stream is at its end once the last member is drained */
+		return 1;
+	}
+#endif
 #ifdef PH7_ENABLE_NET
 	if( PH7_HttpStreamIs(pDev->pStream) && pDev->pHandle ){
 		/* The http handle owns the end: the socket may have closed while its
