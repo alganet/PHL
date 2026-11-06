@@ -5967,10 +5967,17 @@ PH7_PRIVATE int PH7_builtin_str_pad(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( rcArg != PH7_OK ){
 			return rcArg;
 		}
-		iPadlen = (int)iTmp;
-	}
-	if( iPadlen > 0 ){
-		iPadlen -= iLen;
+		/* php compares the WHOLE length first: a negative one, or one the input
+		 * already reaches, returns the input (the int cast turned -PHP_INT_MAX
+		 * into 1 and padded an empty string) */
+		if( iTmp <= (sxi64)iLen ){
+			iPadlen = 0;
+		}else if( iTmp - (sxi64)iLen > (sxi64)0x7fffffff ){
+			/* more padding than a string here can hold: the allocation fails */
+			return PH7_ContextMemoryError(pCtx);
+		}else{
+			iPadlen = (int)(iTmp - (sxi64)iLen);
+		}
 	}
 	if( iPadlen < 1  ){
 		/* Return the string verbatim */
