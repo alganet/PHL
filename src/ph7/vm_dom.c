@@ -1054,6 +1054,35 @@ static void DomFreeChildList(ph7_vm *pVm,ph7_hashmap *pCache,phl_xmldoc *pShell,
 		pCur = pNext;
 	}
 }
+/*
+ * An ID attribute about to be freed leaves libxml's ID table first. libxml 2.9
+ * finds the entry by the attribute's CURRENT value, read when the attribute is
+ * freed -- after the walk below has taken its text children, so it read "" and
+ * left the entry pointing at freed memory for getElementById() to read -- and
+ * never finds an entry registered under a value the attribute has since lost.
+ * So the entry is dropped while the value is still there, and any other entry
+ * naming this attribute is cut loose (xmlGetID() then answers the document
+ * itself, which getElementById() already takes as "walk the tree").
+ */
+static void DomIdScanForget(void *pPayload,void *pData,const xmlChar *zName)
+{
+	xmlIDPtr pId = (xmlIDPtr)pPayload;
+	(void)zName;
+	if( pId && pId->attr == (xmlAttrPtr)pData ){
+		pId->attr = 0;
+	}
+}
+static void DomIdForget(xmlAttrPtr pAttr)
+{
+	xmlDocPtr pDoc = pAttr->doc;
+	if( pDoc == 0 || pAttr->atype != XML_ATTRIBUTE_ID ){
+		return;
+	}
+	xmlRemoveID(pDoc,pAttr);
+	if( pDoc->ids ){
+		xmlHashScan((xmlHashTablePtr)pDoc->ids,DomIdScanForget,pAttr);
+	}
+}
 /* Free a node with no parent, and everything under it nothing else holds. */
 static void DomFreeDetached(ph7_vm *pVm,ph7_hashmap *pCache,phl_xmldoc *pShell,
 	xmlNodePtr pNode)
@@ -1070,6 +1099,9 @@ static void DomFreeDetached(ph7_vm *pVm,ph7_hashmap *pCache,phl_xmldoc *pShell,
 	if( DomNodeNsHeld(&(*pVm),pCache,pShell,pNode) ){
 		DomOrphanAdd(pShell,pNode);
 		return;
+	}
+	if( pNode->type == XML_ATTRIBUTE_NODE ){
+		DomIdForget((xmlAttrPtr)pNode);
 	}
 	/* An entity reference's children are the ENTITY's content and not its own;
 	 * libxml's own free walks past them for the same reason. */
@@ -4596,6 +4628,26 @@ static void DomAttrGoing(xmlNodePtr pNode)
 	}
 }
 /*
+ * An attribute a removal verb takes off its element (php's
+ * dom_remove_attribute). An attribute PHP holds is only unlinked -- its
+ * wrapper's release frees it later, as every detached node is freed -- and
+ * one nobody holds is freed now by the same walk, which keeps any of its text
+ * children PHP still holds. xmlRemoveProp freed both outright.
+ */
+static void DomAttrDispose(ph7_context *pCtx,phl_domnode *pNd,xmlAttrPtr pAttr)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_hashmap *pCache;
+	DomAttrGoing((xmlNodePtr)pAttr);
+	xmlUnlinkNode((xmlNodePtr)pAttr);
+	pCache = DomCache(&(*pVm),PH7_NativeAttrObj(PH7_ContextThis(pCtx),DOM_DOC));
+	if( pAttr->_private || pCache == 0 ){
+		DomOrphanAdd(pNd->pShell,(xmlNodePtr)pAttr);
+		return;
+	}
+	DomFreeDetached(&(*pVm),pCache,pNd->pShell,(xmlNodePtr)pAttr);
+}
+/*
  * A COPY carries the marks, and the positions, over.
  *
  * libxml builds every declaration on a copy with xmlNewNs, whose spare field is
@@ -5617,8 +5669,7 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttribute)
 		DomResultRemoved(pCtx,bModern,0);
 		return PH7_OK;
 	}
-	DomAttrGoing((xmlNodePtr)pAttr);
-	xmlRemoveProp(pAttr);
+	DomAttrDispose(pCtx,pNd,pAttr);
 	DomResultRemoved(pCtx,bModern,1);
 	return PH7_OK;
 }
@@ -6091,8 +6142,7 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNS)
 		}
 	}
 	if( pAttr ){
-		DomAttrGoing((xmlNodePtr)pAttr);
-		xmlRemoveProp(pAttr);
+		DomAttrDispose(pCtx,pNd,pAttr);
 	}
 	return PH7_OK;
 }
@@ -6144,8 +6194,7 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 		return PH7_OK;
 	}
 	if( pAttr ){
-		DomAttrGoing((xmlNodePtr)pAttr);
-		xmlRemoveProp(pAttr);
+		DomAttrDispose(pCtx,pNd,pAttr);
 	}else if( pDecl ){
 		DomNsDeclRemove(pElem,pDecl);
 		DomNsReconcile(pElem,DomThisModern(pCtx),0);
