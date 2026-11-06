@@ -12006,6 +12006,9 @@ static void DomCollRelease(ph7_vm *pVm,ph7_class_instance *pThis)
  * slots and the class declares the php-visible names with no storage at all. */
 #define XP_DOC   "__xdoc"
 #define XP_NSDEF "__xnsdef"
+/* How many evaluations of THIS object are running: a PHP callback inside one
+ * may not reconstruct the object under it (php's evaluation_depth). */
+#define XP_DEPTH "__xdepth"
 /*
  * DOMXPath::quote(string $str): string  (static, php 8.4)
  *
@@ -12777,7 +12780,13 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	SySetInit(&sFn.aHold,&pVm->sAllocator,sizeof(ph7_value));
 	xmlXPathRegisterFuncLookup(pXCtx,DomXPathFnLookup,&sFn);
 	nMark = PH7_LibxmlCaptureBegin(pVm);
+	if( pThis ){
+		PH7_NativeSetAttrInt(pVm,pThis,XP_DEPTH,PH7_NativeAttrInt(pThis,XP_DEPTH) + 1);
+	}
 	pObj = xmlXPathEvalExpression((const xmlChar *)zExpr,pXCtx);
+	if( pThis ){
+		PH7_NativeSetAttrInt(pVm,pThis,XP_DEPTH,PH7_NativeAttrInt(pThis,XP_DEPTH) - 1);
+	}
 	PH7_LibxmlCaptureEnd(pVm,nMark,zMethod);
 	if( aNodeNs ){
 		pXCtx->namespaces = 0;
@@ -12859,6 +12868,14 @@ DOM_METHOD(vm_builtin_DOMXPath_evaluate)
 DOM_METHOD(vm_builtin_DOMXPath_construct)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( pThis && PH7_NativeAttrInt(pThis,XP_DEPTH) > 0 ){
+		/* A PHP callback of a running evaluation would pull the document and
+		 * the registrations out from under it -- php refuses AFTER the
+		 * argument screen, so a bad document argument still names itself. */
+		return PH7_VmThrowException(pCtx,"Error",
+			"Cannot call %z::__construct() while an XPath evaluation is in progress",
+			&pThis->pClass->sDisp);
+	}
 	if( pThis && nArg > 0 && (apArg[0]->iFlags & MEMOBJ_OBJ) ){
 		PH7_NativeSetAttrObj(pCtx->pVm,pThis,XP_DOC,
 			(ph7_class_instance *)apArg[0]->x.pOther);
@@ -21421,7 +21438,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 		{ XP_FNMODE, PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, \
 		  { 0, 0, PH7_NATIVE_VAL_INT, XP_MODE_NONE, 0, 0.0 }, 0 }, \
 		{ XP_FNREG,  PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 }, \
-		{ XP_NSFN,   PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ XP_NSFN,   PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 }, \
+		{ XP_DEPTH,  PH7_MOD_PUBLIC|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	static const PH7_NativePropDef aXPathProp[] = {
 		/* php models both as VIRTUAL: `document` is read-only because its handler
 		 * has no writer -- not because the slot is `readonly`, which is why php's
