@@ -60,7 +60,9 @@ PH7_PRIVATE int PH7_builtin_deg2rad(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	x = ph7_value_to_double(apArg[0]);
-	ph7_result_double(pCtx,x * (3.14159265358979323846 / 180.0));
+	/* php's own order of operations -- (x / 180) * pi -- which differs from
+	 * x * (pi / 180) in the last bit for large x */
+	ph7_result_double(pCtx,(x / 180.0) * 3.14159265358979323846);
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_rad2deg(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -71,7 +73,8 @@ PH7_PRIVATE int PH7_builtin_rad2deg(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	x = ph7_value_to_double(apArg[0]);
-	ph7_result_double(pCtx,x * (180.0 / 3.14159265358979323846));
+	/* (x / pi) * 180, php's order */
+	ph7_result_double(pCtx,(x / 3.14159265358979323846) * 180.0);
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_fpow(ph7_context *pCtx,int nArg,ph7_value **apArg)

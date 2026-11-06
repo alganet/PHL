@@ -1,0 +1,36 @@
+--TEST--
+deg2rad() and rad2deg() divide first and multiply after, as php does, to the last bit
+--CREDITS--
+SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+SPDX-License-Identifier: BSD-3-Clause
+--FILE--
+<?php
+foreach ([PHP_INT_MAX, PHP_INT_MIN, 9223372036854775806, 1e300, -1e-300, 0.1, 180, 360, 1.5e16, 12345.678, M_PI, 2 ** 62] as $v) {
+    var_dump(deg2rad($v), rad2deg($v));
+}
+?>
+--EXPECT--
+float(1.6097821017949162E+17)
+float(5.2846029059076024E+20)
+float(-1.6097821017949162E+17)
+float(-5.2846029059076024E+20)
+float(1.6097821017949162E+17)
+float(5.2846029059076024E+20)
+float(1.7453292519943297E+298)
+float(5.729577951308233E+301)
+float(-1.7453292519943295E-302)
+float(-5.729577951308232E-299)
+float(0.0017453292519943296)
+float(5.729577951308232)
+float(3.141592653589793)
+float(10313.240312354817)
+float(6.283185307179586)
+float(20626.480624709635)
+float(261799387799149.4)
+float(8.594366926962348E+17)
+float(215.47272949102847)
+float(707355.2446275111)
+float(0.05483113556160755)
+float(180)
+float(80489105089745810)
+float(2.6423014529538012E+20)
