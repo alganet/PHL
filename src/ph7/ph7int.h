@@ -5512,6 +5512,13 @@ struct ph7_vm
 	sxu32 nLastErrLine;        /* ... its line */
 	SyBlob sLastErrMsg;        /* ... its message */
 	SyBlob sLastErrFile;       /* ... its file */
+	/* php 8.5's EG(last_fatal_error_backtrace): the trace a FATAL printed, which
+	 * error_get_last() hands back as `trace`. Every diagnostic clears it; a fatal
+	 * adopts the array PH7_GenAppendFatalTrace builds, whichever of the two comes
+	 * first (the recorder parks a request, the builder parks its array). */
+	ph7_value *pFatalTrace;
+	ph7_value *pFatalTracePending;
+	sxu8 bFatalTraceWanted;
 	char zDisplayName[256];    /* Scratch for PH7_VmFuncDisplayName: a closure's INTERNAL name is a
 	                            * synthesized unique key ("[closure_3]"), but php shows
 	                            * "{closure:file:line}". Valid until the next call. */

@@ -70,6 +70,24 @@ static int VmRecordLastError(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg,
 	if( iErr & (1|4|16|64|256|4096) ){
 		VmFatalHttpStatus(pVm);
 	}
+	/* php clears the last fatal's trace on EVERY error, and keeps one only for
+	 * a fatal (E_FATAL_ERRORS) */
+	if( pVm->pFatalTrace ){
+		ph7_release_value(pVm,pVm->pFatalTrace);
+		pVm->pFatalTrace = 0;
+	}
+	pVm->bFatalTraceWanted = 0;
+	if( iErr & (1|4|16|64|256|4096) ){
+		if( pVm->pFatalTracePending ){
+			pVm->pFatalTrace = pVm->pFatalTracePending;
+			pVm->pFatalTracePending = 0;
+		}else{
+			pVm->bFatalTraceWanted = 1;
+		}
+	}else if( pVm->pFatalTracePending ){
+		ph7_release_value(pVm,pVm->pFatalTracePending);
+		pVm->pFatalTracePending = 0;
+	}
 	if( VmIsRepeatedError(pVm,zMsg,nMsg,pFile,nLine) ){
 		return 0;
 	}

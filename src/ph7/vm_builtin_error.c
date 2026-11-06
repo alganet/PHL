@@ -744,6 +744,10 @@ PH7_PRIVATE int vm_builtin_error_get_last(ph7_context *pCtx,int nArg,ph7_value *
 	ph7_value_reset_string_cursor(pValue);
 	ph7_value_int(pValue,(int)pVm->nLastErrLine);
 	ph7_array_add_strkey_elem(pArray,"line",pValue);
+	if( pVm->pFatalTrace ){
+		/* php 8.5: a fatal's backtrace, under fatal_error_backtraces */
+		ph7_array_add_strkey_elem(pArray,"trace",pVm->pFatalTrace);
+	}
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
@@ -761,6 +765,10 @@ PH7_PRIVATE int vm_builtin_error_clear_last(ph7_context *pCtx,int nArg,ph7_value
 	pVm->nLastErrLine = 0;
 	SyBlobReset(&pVm->sLastErrMsg);
 	SyBlobReset(&pVm->sLastErrFile);
+	if( pVm->pFatalTrace ){
+		ph7_release_value(pVm,pVm->pFatalTrace);
+		pVm->pFatalTrace = 0;
+	}
 	return PH7_OK;
 }
 /*

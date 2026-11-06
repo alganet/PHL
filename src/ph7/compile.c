@@ -11071,7 +11071,19 @@ PH7_PRIVATE void PH7_GenAppendFatalTrace(ph7_vm *pVm,SyBlob *pOut,int iTraceKind
 		| (iTraceKind == PH7_FATAL_TRACE_RUNTIME || iTraceKind == PH7_FATAL_TRACE_NATIVE ? 0 : 0x4)
 		| (iTraceKind == PH7_FATAL_TRACE_NATIVE ? 0x8 : 0),0,pTrace);
 	PH7_VmTraceToString(&(*pVm),pTrace,TRUE,pOut);
-	ph7_release_value(&(*pVm),pTrace);
+	/* ...and the same array is what error_get_last() reports as `trace` */
+	if( pVm->bFatalTraceWanted ){
+		pVm->bFatalTraceWanted = 0;
+		if( pVm->pFatalTrace ){
+			ph7_release_value(&(*pVm),pVm->pFatalTrace);
+		}
+		pVm->pFatalTrace = pTrace;
+	}else{
+		if( pVm->pFatalTracePending ){
+			ph7_release_value(&(*pVm),pVm->pFatalTracePending);
+		}
+		pVm->pFatalTracePending = pTrace;
+	}
 }
 /*
  * Is zFormat a refusal at the end of the input -- one the parser met asking
