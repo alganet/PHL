@@ -1069,6 +1069,26 @@ static int ReflectSigFindUnquoted(const char *z, int n, char cWhat)
 	return -1;
 }
 /* Does [z,n) contain zNeedle? (case-sensitive; nNeedle > 0) */
+/*
+ * Does php print this class reference -- a constant expression's `C::K` --
+ * with a leading `\`? php's AST keeps the name FULLY QUALIFIED when the source
+ * wrote it so or the namespace rules resolved it, and a plain global name as
+ * written: so a leading `\` or any inner one (`App\Bar`) says yes, and the
+ * scope keywords never are.
+ */
+static int ReflectClassRefQualified(const char *zCls, sxu32 nCls)
+{
+	sxu32 i;
+	if( nCls > 0 && zCls[0] == '\\' ){
+		return 1;
+	}
+	for( i = 0 ; i < nCls ; i++ ){
+		if( zCls[i] == '\\' ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static int ReflectSigHas(const char *z, int n, const char *zNeedle, int nNeedle)
 {
 	int k;
@@ -12307,6 +12327,12 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 			SyBlobReset(&aStack[nTop].sText);
 			zCls = (const char *)SyBlobData(&pCls->sBlob);
 			nCls = SyBlobLength(&pCls->sBlob);
+			if( ReflectClassRefQualified(zCls,nCls) ){
+				/* php prints a class constant's class qualified when the source
+				 * wrote it so or a namespace resolved it: `\App\Bar::BAZ`,
+				 * `\DateTime::ATOM` -- and a plain global `C::X` as written */
+				SyBlobAppend(&aStack[nTop].sText,"\\",sizeof(char));
+			}
 			while( nCls > 0 && zCls[0] == '\\' ){ zCls++; nCls--; }
 			SyBlobAppend(&aStack[nTop].sText,zCls,nCls);
 			SyBlobAppend(&aStack[nTop].sText,"::",sizeof("::")-1);
@@ -12540,6 +12566,20 @@ static void ReflectExportDefault(ph7_context *pCtx, SyBlob *pOut, ReflectParamDe
 	const char *z = 0;
 	int n = 0;
 	if( ReflectParamDefConst(pCtx, pDesc, &z, &n) ){
+		if( pDesc->pArg && ReflectSigHas(z, n, "::", 2)
+		 && SySetUsed(&pDesc->pArg->aByteCode) > 0 ){
+			/* the NAME getDefaultValueConstantName() answers drops the leading
+			 * `\`, and the export puts it back where php's does (see
+			 * ReflectClassRefQualified): `= \App\Bar::BAZ` */
+			VmInstr *aCC = (VmInstr *)SySetBasePtr(&pDesc->pArg->aByteCode);
+			ph7_value *pCls = aCC[0].iOp == PH7_OP_LOADC
+				? (ph7_value *)SySetAt(&pCtx->pVm->aLitObj, aCC[0].iP2) : 0;
+			if( pCls && (pCls->iFlags & MEMOBJ_STRING)
+			 && ReflectClassRefQualified((const char *)SyBlobData(&pCls->sBlob),
+					SyBlobLength(&pCls->sBlob)) ){
+				SyBlobAppend(pOut, "\\", sizeof(char));
+			}
+		}
 		SyBlobAppend(pOut, z, (sxu32)n);
 		return;
 	}
