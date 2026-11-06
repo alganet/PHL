@@ -6014,141 +6014,274 @@ static int vm_builtin_Phar_getSubPathname(ph7_context *pCtx,int nArg,ph7_value *
 	return PH7_OK;
 }
 /* ---- extraction ---- */
+/* php_stream_mkdir(..., PHP_STREAM_MKDIR_RECURSIVE): every missing directory on
+ * the way, answering whether the last one is a directory now. */
+static int PharMkdirAll(const ph7_vfs *pVfs,char *zPath,sxu32 nPath,int iMode)
+{
+	sxu32 i;
+	if( pVfs == 0 || pVfs->xMkdir == 0 ){
+		return 0;
+	}
+	for( i = 1 ; i < nPath ; ++i ){
+		if( zPath[i] == '/' ){
+			zPath[i] = 0;
+			pVfs->xMkdir(zPath,iMode,FALSE);
+			zPath[i] = '/';
+		}
+	}
+	return pVfs->xMkdir(zPath,iMode,FALSE) == PH7_OK
+		|| (pVfs->xIsdir && pVfs->xIsdir(zPath) == PH7_OK);
+}
 /*
- * php's `extractTo()`: write the archive's entries out as real files. It is the
- * one READ verb that touches the filesystem, and the one Composer's tar
- * downloader calls.
+ * php's phar_extract_file(): write one entry under zDir, or say in pErr why
+ * not. Answers 0 or -1. The entry's name is first resolved as a path under
+ * the destination (`.` and `..` folded, never above it); then php refuses an
+ * existing target unless asked to overwrite, makes the directories BELOW the
+ * last slash -- an explicit directory entry makes no more than those, so its own
+ * last component is never created -- and writes the bytes with the entry's
+ * permission bits.
  */
 static int PharExtractOne(ph7_context *pCtx,phl_phar *pPhar,phl_phar_ent *pEnt,
-	const char *zDir,int nDir,int bOverwrite)
+	const char *zDir,int nDir,int bOverwrite,SyBlob *pErr)
 {
 	ph7_vm *pVm = pCtx->pVm;
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	const char *zName = (const char *)SyBlobData(&pEnt->sName);
+	int nName = (int)SyBlobLength(&pEnt->sName);
 	const ph7_io_stream *pStream;
 	SyBlob sPath;
-	const char *zPath;
+	char *zPath;
+	sxu32 nPath,nCut,nSlash = 0;
 	void *pHandle;
-	int rc = 0;
-	if( PharEntLoad(pPhar,pEnt) != 0 ){
+	int i,rc = 0;
+	SyBlobInit(&sPath,&pVm->sAllocator);
+	zPath = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)(nDir + nName + 2));
+	if( zPath == 0 ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\", internal error",nName,zName);
 		return -1;
 	}
-	SyBlobInit(&sPath,&pVm->sAllocator);
-	SyBlobAppend(&sPath,zDir,(sxu32)nDir);
-	SyBlobAppend(&sPath,"/",1);
-	SyBlobAppend(&sPath,SyBlobData(&pEnt->sName),SyBlobLength(&pEnt->sName));
+	SyMemcpy(zDir,zPath,(sxu32)nDir);
+	nPath = (sxu32)nDir;
+	/* virtual_file_ex(CWD_EXPAND) over "/" + the name */
+	i = 0;
+	while( i < nName ){
+		int j = i;
+		while( j < nName && zName[j] != '/' ){
+			j++;
+		}
+		if( j - i == 2 && zName[i] == '.' && zName[i+1] == '.' ){
+			while( nPath > (sxu32)nDir && zPath[nPath-1] != '/' ){
+				nPath--;
+			}
+			if( nPath > (sxu32)nDir ){
+				nPath--;
+			}
+		}else if( j > i && !(j - i == 1 && zName[i] == '.') ){
+			zPath[nPath++] = '/';
+			SyMemcpy(&zName[i],&zPath[nPath],(sxu32)(j - i));
+			nPath += (sxu32)(j - i);
+		}
+		i = j + 1;
+	}
+	SyBlobAppend(&sPath,zPath,nPath);
+	SyMemBackendFree(&pVm->sAllocator,zPath);
+	if( nPath <= (sxu32)nDir ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\", internal error",nName,zName);
+		SyBlobRelease(&sPath);
+		return -1;
+	}
 	SyBlobNullAppend(&sPath);
-	zPath = (const char *)SyBlobData(&sPath);
-	/* Every directory on the way, as php makes them. */
-	{
-		const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
-		sxu32 i;
-		for( i = (sxu32)nDir + 1 ; i < SyBlobLength(&sPath) ; ++i ){
-			if( zPath[i] != '/' ){
-				continue;
-			}
-			((char *)zPath)[i] = 0;
-			if( pVfs && pVfs->xMkdir ){
-				pVfs->xMkdir(zPath,0777,FALSE);
-			}
-			((char *)zPath)[i] = '/';
+	zPath = (char *)SyBlobData(&sPath);
+	if( nPath >= PHL_DIR_RECORD - 1 ){
+		if( nName > 50 ){
+			SyBlobFormat(pErr,"Cannot extract \"%.50s...\" to \"%.50s...\", extracted filename is too long for filesystem",zName,zPath);
+		}else{
+			SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%.50s...\", extracted filename is too long for filesystem",nName,zName,zPath);
 		}
-		if( pEnt->bDir ){
-			if( pVfs && pVfs->xMkdir ){
-				pVfs->xMkdir(zPath,0777,FALSE);
-			}
-			SyBlobRelease(&sPath);
-			return 0;
-		}
-		if( !bOverwrite && pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK ){
-			SyBlobRelease(&sPath);
-			return 1;   /* php refuses to clobber unless asked */
+		SyBlobRelease(&sPath);
+		return -1;
+	}
+	if( !bOverwrite && pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", path already exists",nName,zName,zPath);
+		SyBlobRelease(&sPath);
+		return -1;
+	}
+	/* the dirname */
+	for( nCut = nPath ; nCut > (sxu32)nDir ; nCut-- ){
+		if( zPath[nCut-1] == '/' ){
+			nSlash = nCut - 1;
+			break;
 		}
 	}
-	pStream = PH7_VmGetStreamDevice(pVm,&zPath,(int)SyBlobLength(&sPath));
+	nCut = nSlash > (sxu32)nDir ? nSlash : (sxu32)nDir;
+	zPath[nCut] = 0;
+	if( !(pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK)
+	 && !PharMkdirAll(pVfs,zPath,nCut,pEnt->bDir ? (int)(pEnt->nFlags & 0777) : 0777) ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\", could not create directory \"%s\"",nName,zName,zPath);
+		SyBlobRelease(&sPath);
+		return -1;
+	}
+	zPath[nCut] = '/';
+	if( pEnt->bDir ){
+		SyBlobRelease(&sPath);
+		return 0;
+	}
+	pStream = PH7_VmGetStreamDevice(pVm,(const char **)&zPath,(int)nPath);
 	pHandle = pStream ? PH7_StreamOpenHandle(pVm,pStream,zPath,
 		PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,0) : 0;
 	if( pHandle == 0 ){
+		/* php_stream_open_wrapper(REPORT_ERRORS) speaks first */
+		PH7_VmThrowWarningFmt(pVm,"%z(%s): Failed to open stream: %s",
+			&pCtx->pFunc->sName,zPath,PH7_VfsOpenStrerror(errno));
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\", could not open for writing \"%s\"",nName,zName,zPath);
+		SyBlobRelease(&sPath);
+		return -1;
+	}
+	if( PharEntLoad(pPhar,pEnt) != 0 ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", unable to open internal file pointer",nName,zName,zPath);
 		rc = -1;
-	}else{
-		if( pStream->xWrite && SyBlobLength(&pEnt->sData) > 0 ){
-			pStream->xWrite(pHandle,SyBlobData(&pEnt->sData),
-				(ph7_int64)SyBlobLength(&pEnt->sData));
-		}
-		PH7_StreamCloseHandle(pStream,pHandle);
+	}else if( pStream->xWrite && SyBlobLength(&pEnt->sData) > 0
+	 && pStream->xWrite(pHandle,SyBlobData(&pEnt->sData),(ph7_int64)SyBlobLength(&pEnt->sData))
+	    != (ph7_int64)SyBlobLength(&pEnt->sData) ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", copying contents failed",nName,zName,zPath);
+		rc = -1;
+	}
+	PH7_StreamCloseHandle(pStream,pHandle);
+	if( rc == 0 && pVfs && pVfs->xChmod && pVfs->xChmod(zPath,(int)(pEnt->nFlags & 0777)) != PH7_OK ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", setting file permissions failed",nName,zName,zPath);
+		rc = -1;
 	}
 	SyBlobRelease(&sPath);
 	return rc;
 }
+/* php's extract_helper(): no name extracts everything, a name ending in `/`
+ * every entry under it, any other name the one entry it names. Answers how
+ * many were extracted, or -1. */
+static int PharExtractHelper(ph7_context *pCtx,phl_phar *pPhar,const char *zWant,int nWant,
+	const char *zDir,int nDir,int bOverwrite,SyBlob *pErr)
+{
+	phl_phar_ent *pEnt;
+	int n = 0;
+	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
+		const char *zName = (const char *)SyBlobData(&pEnt->sName);
+		int nName = (int)SyBlobLength(&pEnt->sName);
+		if( zWant ){
+			if( nWant > 0 && zWant[nWant-1] == '/' ){
+				if( nName < nWant || SyMemcmp(zName,zWant,(sxu32)nWant) != 0 ){
+					continue;
+				}
+			}else if( nName != nWant || SyMemcmp(zName,zWant,(sxu32)nWant) != 0 ){
+				continue;
+			}
+		}
+		if( PharIsMagicName(zName,nName) ){
+			continue;   /* php extracts nothing of the magic directory */
+		}
+		if( PharExtractOne(pCtx,pPhar,pEnt,zDir,nDir,bOverwrite,pErr) != 0 ){
+			return -1;
+		}
+		n++;
+	}
+	return n;
+}
+/* php's Phar::extractTo(): the destination is made (or must be a directory),
+ * then each name -- or the whole archive -- goes through extract_helper(), a
+ * name that matched nothing being its own refusal. */
 static int vm_builtin_Phar_extractTo(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar = PharThis(pCtx);
-	phl_phar_ent *pEnt;
+	const ph7_vfs *pVfs = pCtx->pVm->pEngine ? pCtx->pVm->pEngine->pVfs : 0;
 	const char *zDir;
-	int nDir = 0,bOverwrite = 0,bAll = 1;
+	int nDir = 0,bOverwrite = 0,rc = 0,iRet = PH7_OK;
+	SyBlob sErr,sDir;
 	if( pPhar == 0 || nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	zDir = ph7_value_to_string(apArg[0],&nDir);
-	while( nDir > 1 && zDir[nDir-1] == '/' ){
-		nDir--;
-	}
 	if( nArg > 2 ){
 		bOverwrite = ph7_value_to_bool(apArg[2]);
 	}
-	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
-		bAll = 0;
+	if( nDir < 1 ){
+		return PH7_VmThrowException(pCtx,"InvalidArgumentException",
+			"Invalid argument, extraction path must be non-zero length");
 	}
-	{
-		const ph7_vfs *pVfs = pCtx->pVm->pEngine ? pCtx->pVm->pEngine->pVfs : 0;
-		SyBlob sDir;
-		SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
-		SyBlobAppend(&sDir,zDir,(sxu32)nDir);
-		SyBlobNullAppend(&sDir);
-		if( pVfs && pVfs->xMkdir ){
-			pVfs->xMkdir((const char *)SyBlobData(&sDir),0777,TRUE);
+	if( nDir >= PHL_DIR_RECORD - 1 ){
+		return PH7_VmThrowException(pCtx,"InvalidArgumentException",
+			"Cannot extract to \"%.50s...\", destination directory is too long for filesystem",zDir);
+	}
+	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+	SyBlobAppend(&sDir,zDir,(sxu32)nDir);
+	SyBlobNullAppend(&sDir);
+	if( !(pVfs && pVfs->xFileExists && pVfs->xFileExists((const char *)SyBlobData(&sDir)) == PH7_OK) ){
+		if( !PharMkdirAll(pVfs,(char *)SyBlobData(&sDir),(sxu32)nDir,0777) ){
+			SyBlobRelease(&sDir);
+			return PH7_VmThrowException(pCtx,"RuntimeException",
+				"Unable to create path \"%.*s\" for extraction",nDir,zDir);
 		}
+	}else if( pVfs && pVfs->xIsdir && pVfs->xIsdir((const char *)SyBlobData(&sDir)) != PH7_OK ){
 		SyBlobRelease(&sDir);
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"Unable to use path \"%.*s\" for extraction, it is a file, must be a directory",nDir,zDir);
 	}
-	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
-		if( PharIsMagicName((const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName)) ){
-			continue;   /* php extracts nothing of the magic directory */
+	SyBlobRelease(&sDir);
+	SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+	if( nArg > 1 && ph7_value_is_array(apArg[1]) ){
+		ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
+		ph7_hashmap_node *pNode;
+		if( pMap->nEntry == 0 ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
 		}
-		if( !bAll ){
-			/* php takes one name or a list of them. */
-			int bWanted = 0;
-			if( ph7_value_is_array(apArg[1]) ){
-				ph7_hashmap *pMap = (ph7_hashmap *)apArg[1]->x.pOther;
-				ph7_hashmap_node *pNode;
-				pMap->pCur = pMap->pFirst;
-				while( (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
-					ph7_value sVal;
-					const char *zWant;
-					int nWant = 0;
-					PH7_MemObjInit(pCtx->pVm,&sVal);
-					PH7_HashmapExtractNodeValue(pNode,&sVal,FALSE);
-					zWant = ph7_value_to_string(&sVal,&nWant);
-					if( (int)SyBlobLength(&pEnt->sName) == nWant
-					 && SyMemcmp(SyBlobData(&pEnt->sName),zWant,(sxu32)nWant) == 0 ){
-						bWanted = 1;
-					}
-					PH7_MemObjRelease(&sVal);
-				}
-			}else{
-				int nWant = 0;
-				const char *zWant = ph7_value_to_string(apArg[1],&nWant);
-				bWanted = (int)SyBlobLength(&pEnt->sName) == nWant
-					&& SyMemcmp(SyBlobData(&pEnt->sName),zWant,(sxu32)nWant) == 0;
+		pMap->pCur = pMap->pFirst;
+		while( rc == 0 && (pNode = PH7_HashmapGetNextEntry(pMap)) != 0 ){
+			ph7_value sVal;
+			const char *zWant;
+			int nWant = 0,n;
+			PH7_MemObjInit(pCtx->pVm,&sVal);
+			PH7_HashmapExtractNodeValue(pNode,&sVal,FALSE);
+			if( !ph7_value_is_string(&sVal) ){
+				PH7_MemObjRelease(&sVal);
+				rc = 1; iRet = PH7_VmThrowException(pCtx,"InvalidArgumentException",
+					"Invalid argument, array of filenames to extract contains non-string value");
+				break;
 			}
-			if( !bWanted ){
-				continue;
+			zWant = ph7_value_to_string(&sVal,&nWant);
+			n = PharExtractHelper(pCtx,pPhar,zWant,nWant,zDir,nDir,bOverwrite,&sErr);
+			if( n < 0 ){
+				rc = 1; iRet = PH7_VmThrowException(pCtx,"PharException","Extraction from phar \"%.*s\" failed: %.*s",
+					(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+					(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+			}else if( n == 0 ){
+				rc = 1; iRet = PH7_VmThrowException(pCtx,"PharException",
+					"phar error: attempted to extract non-existent file or directory \"%.*s\" from phar \"%.*s\"",
+					nWant,zWant,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
+			}
+			PH7_MemObjRelease(&sVal);
+			if( rc != 0 ){
+				break;
 			}
 		}
-		if( PharExtractOne(pCtx,pPhar,pEnt,zDir,nDir,bOverwrite) < 0 ){
-			return PH7_VmThrowException(pCtx,"PharException",
-				"Extraction from phar \"%.*s\" failed: Cannot extract \"%.*s\"",
+	}else{
+		const char *zWant = 0;
+		int nWant = 0,n;
+		if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+			zWant = ph7_value_to_string(apArg[1],&nWant);
+		}
+		n = PharExtractHelper(pCtx,pPhar,zWant,nWant,zDir,nDir,bOverwrite,&sErr);
+		if( n < 0 ){
+			rc = 1; iRet = PH7_VmThrowException(pCtx,"PharException","Extraction from phar \"%.*s\" failed: %.*s",
 				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
-				(int)SyBlobLength(&pEnt->sName),(const char *)SyBlobData(&pEnt->sName));
+				(int)SyBlobLength(&sErr),(const char *)SyBlobData(&sErr));
+		}else if( n == 0 && zWant ){
+			rc = 1; iRet = PH7_VmThrowException(pCtx,"PharException",
+				"phar error: attempted to extract non-existent file or directory \"%.*s\" from phar \"%.*s\"",
+				nWant,zWant,(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath));
 		}
+	}
+	SyBlobRelease(&sErr);
+	if( rc != 0 ){
+		return iRet;
 	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
