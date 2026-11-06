@@ -2302,11 +2302,14 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		{ "seek", PH7_MOD_PUBLIC|PH7_MOD_ABSTRACT, "int $offset", "@void", 0 },
 	};
 	static const PH7_NativePropDef aItProp[] = {
-		{ SPL_D, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		/* php's create handler starts the storage as an EMPTY array, so an
+		 * instance whose constructor never ran (newInstanceWithoutConstructor,
+		 * a subclass that skips the parent's) still dumps `array(0) {}` */
+		{ SPL_D, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativePropDef aObjProp[] = {
-		{ SPL_D,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ SPL_D,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SPL_IT, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "ArrayIterator", 0.0 }, 0 },
 	};
