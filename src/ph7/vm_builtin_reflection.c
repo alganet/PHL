@@ -2198,8 +2198,21 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionTypes(ph7_vm *pVm)
 
 /* Build an instance of a class that may still be PRELUDE PHP, running its
  * constructor. Answers 0 when the constructor threw (rc says which). */
+static ph7_class_instance * ReflectConstructAs(ph7_context *pCtx, ph7_class *pInst,
+	const char *zClass, int nArg, ph7_value **apArg, sxi32 *pRc);
 static ph7_class_instance * ReflectConstruct(ph7_context *pCtx, const char *zClass,
 	int nArg, ph7_value **apArg, sxi32 *pRc)
+{
+	return ReflectConstructAs(pCtx, 0, zClass, nArg, apArg, pRc);
+}
+/*
+ * The same, building an instance of pInst (a subclass of zClass) while running
+ * zClass's OWN constructor -- php's factories (`MyMethod::createFromMethodName()`)
+ * answer the called class and fill it the way the base class does, never
+ * running a subclass's constructor. pInst 0 is zClass itself.
+ */
+static ph7_class_instance * ReflectConstructAs(ph7_context *pCtx, ph7_class *pInst,
+	const char *zClass, int nArg, ph7_value **apArg, sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass = PH7_VmExtractClass(pVm, zClass, (sxu32)SyStrlen(zClass), FALSE, 0);
@@ -2209,7 +2222,7 @@ static ph7_class_instance * ReflectConstruct(ph7_context *pCtx, const char *zCla
 	if( pClass == 0 ){
 		return 0;
 	}
-	pThis = PH7_NewClassInstance(pVm, pClass);
+	pThis = PH7_NewClassInstance(pVm, pInst ? pInst : pClass);
 	if( pThis == 0 ){
 		return 0;
 	}
@@ -8426,7 +8439,16 @@ static int vm_builtin_ReflectionMethod_createFromMethodName(ph7_context *pCtx, i
 	ph7_value_string(&sMethod, &zSpec[iSep+2], nSpec - iSep - 2);
 	apCtor[0] = &sClass;
 	apCtor[1] = &sMethod;
-	pOut = ReflectConstruct(pCtx, "ReflectionMethod", 2, apCtor, &rc);
+	{
+		/* static: a subclass's call answers the subclass */
+		ph7_class *pCalled = PH7_ContextCalledClass(pCtx);
+		ph7_class *pBase = PH7_VmExtractClass(pCtx->pVm, "ReflectionMethod",
+			sizeof("ReflectionMethod")-1, FALSE, 0);
+		if( pCalled && pBase && (pCalled == pBase || !PH7_VmInstanceOf(pCalled, pBase)) ){
+			pCalled = 0;
+		}
+		pOut = ReflectConstructAs(pCtx, pCalled, "ReflectionMethod", 2, apCtor, &rc);
+	}
 	PH7_MemObjRelease(&sClass);
 	PH7_MemObjRelease(&sMethod);
 	if( pOut == 0 ){
