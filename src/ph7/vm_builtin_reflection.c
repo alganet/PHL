@@ -12462,6 +12462,20 @@ static void ReflectExportParamLine(ph7_context *pCtx, SyBlob *pOut, ReflectParam
 	SyBlobAppend(pOut, " ]", sizeof(" ]")-1);
 }
 /*
+ * php 8.5 prints an element's doc comment on the line before its head, at the
+ * head's indent -- only the comment's FIRST line is indented, the rest stays
+ * as the source wrote it ("TBD: Repair indenting of doc comment").
+ */
+static void ReflectExportDoc(SyBlob *pOut, const char *zIndent, const SyString *pDoc)
+{
+	if( pDoc == 0 || SyStringLength(pDoc) == 0 ){
+		return;
+	}
+	SyBlobAppend(pOut, zIndent, (sxu32)SyStrlen(zIndent));
+	SyBlobAppend(pOut, SyStringData(pDoc), SyStringLength(pDoc));
+	SyBlobAppend(pOut, "\n", sizeof(char));
+}
+/*
  * `Property [ public protected(set) readonly int $x = 5 ]` + newline.
  *
  * The set-visibility is printed only when it DIFFERS from the get-visibility,
@@ -12469,9 +12483,11 @@ static void ReflectExportParamLine(ph7_context *pCtx, SyBlob *pOut, ReflectParam
  * `protected(set)` and a `protected readonly` one shows nothing.
  */
 static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_attr *pAttr,
-	const SyString *pKey)
+	const SyString *pKey, const char *zIndent)
 {
 	sxi32 iSet = pAttr->iProtection;
+	ReflectExportDoc(pOut, zIndent, &pAttr->sDoc);
+	SyBlobAppend(pOut, zIndent, (sxu32)SyStrlen(zIndent));
 	SyBlobAppend(pOut, "Property [ ", sizeof("Property [ ")-1);
 	if( ReflectPropAbstract(pAttr) ){
 		SyBlobAppend(pOut, "abstract ", sizeof("abstract ")-1);
@@ -12560,7 +12576,7 @@ PropDefaultDone:
  * Object under its own class name.
  */
 static sxi32 ReflectExportConstLine(ph7_context *pCtx, SyBlob *pOut, ph7_class *pClass,
-	ph7_class_attr *pAttr, const SyString *pKey)
+	ph7_class_attr *pAttr, const SyString *pKey, const char *zIndent)
 {
 	ph7_value *pVal = 0;
 	sxi32 rc = ReflectConstSlot(pCtx, pClass, pAttr, &pVal);
@@ -12568,6 +12584,8 @@ static sxi32 ReflectExportConstLine(ph7_context *pCtx, SyBlob *pOut, ph7_class *
 	if( rc != SXRET_OK ){
 		return rc;
 	}
+	ReflectExportDoc(pOut, zIndent, &pAttr->sDoc);
+	SyBlobAppend(pOut, zIndent, (sxu32)SyStrlen(zIndent));
 	SyBlobAppend(pOut, "Constant [ ", sizeof("Constant [ ")-1);
 	if( pAttr->iFlags & PH7_CLASS_ATTR_FINAL ){
 		SyBlobAppend(pOut, "final ", sizeof("final ")-1);
@@ -12826,6 +12844,11 @@ static sxi32 ReflectExportFuncBlock(ph7_context *pCtx, SyBlob *pOut, ReflectFunc
 		SyBlobAppend(&sBody, " ]\n", sizeof(" ]\n")-1);
 	}
 	SyBlobAppend(&sBody, "}\n", sizeof("}\n")-1);
+	if( !bInternal && pRef->pFunc ){
+		/* (outside the body: the indent pass below would indent every line of
+		 * a multi-line comment, where php indents its first) */
+		ReflectExportDoc(pOut, zIndent ? zIndent : "", &pRef->pFunc->sDoc);
+	}
 	/* Indent every non-empty line, the way the chunk's explode/implode did. */
 	if( zIndent == 0 || zIndent[0] == '\0' ){
 		SyBlobAppend(pOut, SyBlobData(&sBody), SyBlobLength(&sBody));
@@ -12856,6 +12879,7 @@ static sxi32 ReflectExportEnumCases(ph7_context *pCtx, SyBlob *pOut, ph7_class *
 	sxu32 n;
 	SyBlobFormat(pOut, "\n  - Enum cases [%u] {\n", SySetUsed(&pClass->aEnumCases));
 	for( n = 0 ; n < SySetUsed(&pClass->aEnumCases) ; n++ ){
+		ReflectExportDoc(pOut, "    ", &apCase[n]->sDoc);
 		SyBlobAppend(pOut, "    Case ", sizeof("    Case ")-1);
 		SyBlobAppend(pOut, SyStringData(&apCase[n]->sName), SyStringLength(&apCase[n]->sName));
 		if( pClass->nEnumBacking ){
@@ -12904,6 +12928,7 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 	ReflectMembers(pVm, pClass, &aMembers, 0);
 	PH7_ReflectInterfacesOf(pVm, pClass, &aIface);
 	/* ---- head ---- */
+	ReflectExportDoc(pOut, "", &pClass->sDoc);
 	if( bIface ){
 		SyBlobAppend(pOut, "Interface [ <", sizeof("Interface [ <")-1);
 	}else if( pClass->iFlags & PH7_CLASS_TRAIT ){
@@ -13011,8 +13036,7 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 		 || (bEnum && (pM->pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE)) ){
 			continue;
 		}
-		SyBlobAppend(pOut, "    ", sizeof("    ")-1);
-		rc = ReflectExportConstLine(pCtx, pOut, pClass, pM->pAttr, &pM->sKey);
+		rc = ReflectExportConstLine(pCtx, pOut, pClass, pM->pAttr, &pM->sKey, "    ");
 		if( rc != SXRET_OK ){
 			goto done;
 		}
@@ -13062,8 +13086,7 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 					goto done;
 				}
 			}else{
-				SyBlobAppend(pOut, "    ", sizeof("    ")-1);
-				ReflectExportPropLine(pCtx, pOut, pM->pAttr, &pM->sKey);
+				ReflectExportPropLine(pCtx, pOut, pM->pAttr, &pM->sKey, "    ");
 			}
 		}
 		SyBlobAppend(pOut, "  }\n", sizeof("  }\n")-1);
@@ -13148,7 +13171,7 @@ static int ReflectExportPropSelf(ph7_context *pCtx)
 	}
 	SyStringInitFromBuf(&sKey, sRef.zName, sRef.nName);
 	SyBlobInit(&sOut, &pCtx->pVm->sAllocator);
-	ReflectExportPropLine(pCtx, &sOut, sRef.pAttr, &sKey);
+	ReflectExportPropLine(pCtx, &sOut, sRef.pAttr, &sKey, "");
 	ph7_result_string(pCtx, (const char *)SyBlobData(&sOut), (int)SyBlobLength(&sOut));
 	SyBlobRelease(&sOut);
 	return PH7_OK;
@@ -13165,7 +13188,7 @@ static int ReflectExportConstSelf(ph7_context *pCtx)
 	}
 	SyStringInitFromBuf(&sKey, sRef.zName, sRef.nName);
 	SyBlobInit(&sOut, &pCtx->pVm->sAllocator);
-	rc = ReflectExportConstLine(pCtx, &sOut, sRef.pClass, sRef.pAttr, &sKey);
+	rc = ReflectExportConstLine(pCtx, &sOut, sRef.pClass, sRef.pAttr, &sKey, "");
 	if( rc == SXRET_OK ){
 		ph7_result_string(pCtx, (const char *)SyBlobData(&sOut), (int)SyBlobLength(&sOut));
 	}
