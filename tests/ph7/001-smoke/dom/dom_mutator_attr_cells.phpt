@@ -130,7 +130,7 @@ insertBefore(attr, elem-ref) is the Error: 'Cannot add newnode as the previous s
 ...and it costs the displaced old + the unlinked argument: '<r first="" nA=""><c/></r>'
 insertBefore(attr, foreign-ref): DOMException(8) Not Found Error
 a same-name argument takes its own reference down: '<r z="9"/> / true'
-an attribute as its own reference: 'Cannot add newnode as the previous sibling of refnode / <r z="9"/>'
+an attribute as its own reference: 'linked'
 removeChild(attr) with children: '<r><c/></r>'
 removeChild(attr) childless: DOMException(8) Not Found Error
 removeChild(entref child): DOMException(8) Not Found Error

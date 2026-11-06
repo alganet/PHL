@@ -1966,6 +1966,12 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	if( iErr ){
 		return DomThrow(pCtx,iErr);
 	}
+	if( pAnchor == pChild ){
+		/* A node inserted before ITSELF goes before its own next sibling, as
+		 * php's insertBefore reads it: in place, or appended when it is the
+		 * last -- never a sibling of itself. */
+		pAnchor = pChild->next;
+	}
 	/* The constructed-node adoption, before ANY of the insertion tails --
 	 * php's order, so even an argument the sibling Error is about to strand
 	 * detached comes out of the call owned by this document. */
@@ -1993,14 +1999,13 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 			xmlUnlinkNode((xmlNodePtr)pOld);
 			DomOrphanAdd(pPar->pShell,(xmlNodePtr)pOld);
 		}
-		if( pAnchor->type != XML_ATTRIBUTE_NODE
-		 || pAnchor == (xmlNodePtr)pAttr || pAnchor == (xmlNodePtr)pOld ){
+		if( pAnchor->type != XML_ATTRIBUTE_NODE || pAnchor == (xmlNodePtr)pOld ){
 			/* The argument is UNLINKED before the sibling link fails -- php's
 			 * own order, so `$r->insertBefore($cAttr, $child)` costs the other
 			 * element its attribute and attaches nothing here. The link fails
-			 * for a non-attribute reference, for the argument AS its own
-			 * reference, and for a reference the displacement just took --
-			 * php frees it and the sibling link then refuses. */
+			 * for a non-attribute reference, and for a reference the
+			 * displacement just took -- php frees it and the sibling link then
+			 * refuses. */
 			DomAttrDetach(pNew->pShell,pAttr);
 			DomOrphanAdd(pNew->pShell,(xmlNodePtr)pAttr);
 			return PH7_VmThrowException(pCtx,"Error",
@@ -2026,22 +2031,6 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 		DomOrphanAdd(pNew->pShell,pChild);
 		ph7_result_value(pCtx,apArg[0]);
 		return PH7_OK;
-	}
-	if( pAnchor == pChild ){
-		/*
-		 * A node cannot be inserted before ITSELF, and linking it anyway made
-		 * it its own sibling: `$p->insertBefore($x,$x)` spliced a cycle into
-		 * the child list, and the next walk of the tree -- saveXML, a
-		 * childNodes count, getNodePath -- never returned.
-		 *
-		 * php's refusal here is a plain Error with no DOM code, because there
-		 * is no DOM error for it, and it comes AFTER the node is detached: the
-		 * tree loses the node and the caller is told nothing more.
-		 */
-		DomDetach(pNew->pShell,pChild);
-		DomOrphanAdd(pNew->pShell,pChild);
-		return PH7_VmThrowException(pCtx,"Error",
-			"Cannot add newnode as the previous sibling of refnode");
 	}
 	if( DomIsFragment(pChild) ){
 		/* An EMPTY fragment answered its warning above, before the reference
