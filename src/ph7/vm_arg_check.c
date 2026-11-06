@@ -2589,6 +2589,19 @@ PH7_PRIVATE sxi32 VmEnforceBuiltinArgTypes(
 						(ph7_class_instance *)pArg->x.pOther) ){
 						zGiven = VmArgTypeName(pArg);
 					}
+				}else if( (nMask & VMSIG_CLASS) && (nMask & VMSIG_STRING)
+				       && !(nMask & VMSIG_OBJECT)
+				       && !(nMask & VMSIG_ITERABLE)
+				       && !(nMask & VMSIG_CALLABLE) ){
+					/* `Class|string`: an object of ANOTHER class passes only through
+					 * the string arm, which takes a Stringable one in weak mode --
+					 * `openssl_x509_parse(new stdClass)` is php's TypeError naming
+					 * stdClass, not a quiet false */
+					if( !VmSigObjSatisfiesClass(pCtx->pVm,zType,nType,
+						(ph7_class_instance *)pArg->x.pOther)
+					 && !PH7_ArgSatisfiesString(pArg) ){
+						zGiven = VmArgTypeName(pArg);
+					}
 				}
 			}else if( (pArg->iFlags & MEMOBJ_NULL) != 0 ){
 				/* php only DEPRECATES null for a non-nullable parameter; PHL rejects
