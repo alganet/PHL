@@ -12155,7 +12155,22 @@ struct DomXPathFnCtx {
 	int iErr;                     /* XP_FN_* -- raised after libxml unwinds */
 	SyBlob sErrName;              /* the name that refusal quotes */
 	sxi32 rcUnwound;              /* a callback that did not return */
+	SySet aHold;                  /* every value handed to a callback, held until the
+	                               * evaluation's result is built: php keeps the node
+	                               * objects alive for the whole evaluation, so a
+	                               * callback that unlinks one cannot free a node
+	                               * libxml's node-set still points at */
 };
+/* Let go of the held callback arguments: the evaluation is over. */
+static void DomXPathFnReleaseHold(DomXPathFnCtx *pFn)
+{
+	ph7_value *aVal = (ph7_value *)SySetBasePtr(&pFn->aHold);
+	sxu32 i;
+	for( i = 0 ; i < SySetUsed(&pFn->aHold) ; ++i ){
+		PH7_MemObjRelease(&aVal[i]);
+	}
+	SySetRelease(&pFn->aHold);
+}
 /* Stop the evaluation without emitting a libxml diagnostic. */
 static void DomXPathFnStop(xmlXPathParserContextPtr pPCtx,DomXPathFnCtx *pFn,int iErr,
 	const char *zName,int nName)
@@ -12455,7 +12470,8 @@ done:
 	}
 	if( apVal ){
 		for( i = 0 ; i < nArgs - nSkip ; ++i ){
-			PH7_MemObjRelease(&apVal[i]);
+			/* moved into the hold rather than released (see aHold) */
+			SySetPut(&pFn->aHold,(const void *)&apVal[i]);
 		}
 		SyMemBackendFree(&pVm->sAllocator,apVal);
 	}
@@ -12653,6 +12669,25 @@ static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 				ph7_array_add_elem(pSnap,0,pRes);
 				continue;
 			}
+			if( pNode->parent == 0 && pNode->type != XML_DOCUMENT_NODE
+			 && pNode->type != XML_HTML_DOCUMENT_NODE ){
+				/* A node a php:function() callback UNLINKED during the
+				 * evaluation: only its object keeps it alive now (php builds
+				 * every result object up front), so the snapshot holds the
+				 * object itself, as it does a namespace node's. */
+				ph7_class_instance *pNodeObj = DomWrap(pVm,pDoc,pDocNd->pShell,pNode);
+				pRes = ph7_context_new_scalar(pCtx);
+				if( pNodeObj == 0 || pRes == 0 ){
+					if( pNodeObj ){
+						PH7_ClassInstanceUnref(pNodeObj);
+					}
+					break;
+				}
+				pRes->x.pOther = pNodeObj;   /* (carries DomWrap's reference) */
+				pRes->iFlags = MEMOBJ_OBJ;
+				ph7_array_add_elem(pSnap,0,pRes);
+				continue;
+			}
 			pWrap = DomNewRes(pVm,pDocNd->pShell,pNode);
 			pRes = ph7_context_new_scalar(pCtx);
 			if( pWrap == 0 || pRes == 0 ){
@@ -12739,6 +12774,7 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	sFn.iErr = XP_FN_OK;
 	sFn.rcUnwound = 0;
 	SyBlobInit(&sFn.sErrName,&pVm->sAllocator);
+	SySetInit(&sFn.aHold,&pVm->sAllocator,sizeof(ph7_value));
 	xmlXPathRegisterFuncLookup(pXCtx,DomXPathFnLookup,&sFn);
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	pObj = xmlXPathEvalExpression((const xmlChar *)zExpr,pXCtx);
@@ -12764,11 +12800,13 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 			pCtx->nThrowRc = rcFn;
 		}
 		SyBlobRelease(&sFn.sErrName);
+		DomXPathFnReleaseHold(&sFn);
 		return rcFn;
 	}
 	SyBlobRelease(&sFn.sErrName);
 	if( pObj == 0 ){
 		xmlXPathFreeContext(pXCtx);
+		DomXPathFnReleaseHold(&sFn);
 		return DomXPathNoAnswer(pCtx,bModern);
 	}
 	if( !bTyped ){
@@ -12798,6 +12836,7 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	}
 	xmlXPathFreeObject(pObj);
 	xmlXPathFreeContext(pXCtx);
+	DomXPathFnReleaseHold(&sFn);   /* the result's own wrappers hold their nodes now */
 	return rc;
 }
 /*
