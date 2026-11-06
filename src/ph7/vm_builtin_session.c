@@ -439,7 +439,10 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 		if( pNode->iType == HASHMAP_INT_NODE ){
 			/* Both formats key by NAME; an integer key has no spelling in either. */
 			SyBufferFormat(zMsg,sizeof(zMsg),"%s: Skipping numeric key %qd",zWho,pNode->xKey.iKey);
+			/* raised by the shutdown write, it has no frame: `in Unknown on line 0` */
+			pVm->bNoFrameLoc = pVm->bSessAtExit;
 			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			pVm->bNoFrameLoc = 0;
 			continue;
 		}
 		zKey = (const char *)SyBlobData(&pNode->xKey.sKey);
@@ -454,7 +457,9 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 			SyBufferFormat(zMsg,sizeof(zMsg),
 				"%s: Failed to write session data. Data contains invalid key \"%.*s\"",
 				zWho,(int)nKey,zKey);
+			pVm->bNoFrameLoc = pVm->bSessAtExit;
 			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			pVm->bNoFrameLoc = 0;
 			SyBlobReset(pOut);
 			PH7_VmSerShareEnd(pVm);
 			return 0;
