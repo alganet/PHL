@@ -1833,6 +1833,7 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 	for( i = 0 ; i < nEntries ; ++i ){
 		sxu32 nNameLen,nExtraLen,nCommentLen,nLocal,nMethod,nCsz,nUsz,nCrc;
 		phl_phar_ent *pEnt;
+		int bDir;
 		/* Remainders again: nCdOff and every length below come out of the file. */
 		if( q > nFile || nFile - q < 46 || SyMemcmp(&zFile[q],"PK\001\002",4) != 0 ){
 			*pzErr = "internal corruption of zip (truncated central directory)";
@@ -1851,11 +1852,13 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 			*pzErr = "internal corruption of zip (truncated central directory)";
 			return -1;
 		}
-		/* The local header repeats the name and carries its own extra field,
-		 * so the payload's offset is only knowable from it. */
-		if( nLocal > nFile || nFile - nLocal < 30
-		 || SyMemcmp(&zFile[nLocal],"PK\003\004",4) != 0 ){
-			*pzErr = "internal corruption of zip (bad local header)";
+		/* A file's local header repeats the name and carries its own extra
+		 * field, so the payload's offset is only knowable from it -- PharZipCheck
+		 * saw that php could read it (php never asks for its signature). A
+		 * directory's is never read: its offset comes from the central record. */
+		bDir = nNameLen > 0 && zFile[q+46+nNameLen-1] == '/';
+		if( !bDir && (nLocal > nFile || nFile - nLocal < 30) ){
+			*pzErr = "phar error: internal corruption (cannot read local file header)";
 			return -1;
 		}
 		if( nNameLen == sizeof(".phar/signature.bin")-1
@@ -1902,8 +1905,8 @@ static int PharParseZip(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 		if( nCommentLen > 0 ){
 			SyBlobAppend(&pEnt->sMeta,&zFile[q+46+nNameLen+nExtraLen],nCommentLen);
 		}
-		pEnt->iOffset = (sxi64)(nLocal + 30 + PharGet16(&zFile[nLocal+26])
-			+ PharGet16(&zFile[nLocal+28]));
+		pEnt->iOffset = bDir ? (sxi64)nLocal + 30 + (sxi64)SyBlobLength(&pEnt->sName) + nExtraLen
+			: (sxi64)(nLocal + 30 + PharGet16(&zFile[nLocal+26]) + PharGet16(&zFile[nLocal+28]));
 		q += 46 + nNameLen + nExtraLen + nCommentLen;
 	}
 	pPhar->iFormat = PHAR_FORMAT_ZIP;
