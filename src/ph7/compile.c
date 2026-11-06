@@ -1816,6 +1816,13 @@ struct GenCallArgs {
 static sxi32 GenStateEmitCallArgs(ph7_gen_state *pGen,ph7_expr_node *pNode,sxi32 iFlags,
 	GenCallArgs *pArgs);
 /* Is literal nLit the scope keyword `parent` (the compiler stores it lower-case)? */
+/* TRUE when literal nLit is the keyword `self`, however it was cased. */
+static int GenStateLitIsSelfKw(ph7_gen_state *pGen,sxu32 nLit)
+{
+	ph7_value *pLit = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,nLit);
+	return pLit && (pLit->iFlags & MEMOBJ_STRING) && SyBlobLength(&pLit->sBlob) == 4
+		&& SyStrnicmp((const char *)SyBlobData(&pLit->sBlob),"self",4) == 0;
+}
 static int GenStateLitIsParent(ph7_gen_state *pGen,sxu32 nLit)
 {
 	ph7_value *pLit = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,nLit);
@@ -4130,6 +4137,29 @@ static sxi32 GenStateEmitExprCode(
 				if( rc == SXERR_ABORT ){
 					return SXERR_ABORT;
 				}
+			}
+			if( isSpecial && !bDcIsCallee && pNode->pRight && pNode->pRight->pStart
+			 && (pNode->pRight->pStart->nType & PH7_TK_KEYWORD)
+			 && SX_PTR_TO_INT(pNode->pRight->pStart->pUserData) == PH7_TKWRD_CLASS
+			 && GenStateLitIsSelfKw(&(*pGen),(sxu32)pInstr->iP2)
+			 && GenStateInClassConstExpr(&(*pGen))
+			 && pGen->iSigScope != PH7_SIGSCOPE_CLOSURE
+			 && (pGen->pCurClass->iFlags & (PH7_CLASS_TRAIT|PH7_CLASS_LINT_UNBOUND|PH7_CLASS_ANON)) == 0 ){
+				/* php's zend_try_compile_const_expr_resolve_class_name: where the
+				 * scope is KNOWN (a class, not a trait, not a closure) `self::class`
+				 * in a constant expression IS the class's name, a literal the rest of
+				 * the expression folds with -- so Reflection prints `= 'NS\P'`, and
+				 * `self::class . 'x'` is one string */
+				ph7_value *pName;
+				sxu32 nNameIdx;
+				pName = PH7_ReserveConstObj(pGen->pVm,&nNameIdx);
+				if( pName == 0 ){
+					PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+					return SXERR_ABORT;
+				}
+				PH7_MemObjInitFromString(pGen->pVm,pName,&pGen->pCurClass->sDisp);
+				pInstr->iP2 = (sxi32)nNameIdx;
+				return SXRET_OK;
 			}
 			/* Foo::class — resolve at compile time. The LOADC already holds the
 			 * namespace-qualified name. self/static/parent need runtime resolution.
