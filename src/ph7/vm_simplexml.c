@@ -898,17 +898,40 @@ static int SxeValueText(ph7_vm *pVm,ph7_value *pVal,int bAttr,SyBlob *pOut,
 	return 1;
 }
 /*
+ * Take a node or attribute out of its tree WITHOUT freeing it: an object the
+ * script still holds may stand on it, and php's own removal frees only what
+ * nothing references -- `$b = $x->b[0]; unset($x->b); echo $b;` still reads
+ * the old text. The document's shell frees the orphan with the tree.
+ */
+static void SxeOrphan(ph7_class_instance *pThis,xmlNodePtr pNode)
+{
+	xmlUnlinkNode(pNode);
+	SySetPut(&SxeResOf(pThis)->pShell->aOrphans,(const void *)&pNode);
+}
+/*
  * Put text into an element or an attribute the way php's `change_node_zval`
  * does: the string is ENCODED first and then set as content, so a `&` in a
  * value is stored as data and comes back out escaped -- unlike addChild(),
  * whose value libxml PARSES.  An empty string leaves the node childless, which
  * is what makes `$x->d = null` print `<d/>` and not `<d></d>`.
  */
-static void SxeSetText(xmlNodePtr pNode,const char *zText)
+static void SxeSetText(ph7_class_instance *pThis,xmlNodePtr pNode,const char *zText)
 {
 	xmlChar *pEnc;
 	if( pNode == 0 ){
 		return;
+	}
+	if( pNode->type == XML_ELEMENT_NODE ){
+		/* the content replaces every child, and libxml FREES them -- an
+		 * element child (with its subtree) may be what a held object stands
+		 * on, so it is parked instead; text and the rest go with the write */
+		xmlNodePtr pKid = pNode->children,pNext;
+		for( ; pKid ; pKid = pNext ){
+			pNext = pKid->next;
+			if( pKid->type == XML_ELEMENT_NODE ){
+				SxeOrphan(pThis,pKid);
+			}
+		}
 	}
 	if( zText == 0 || zText[0] == 0 ){
 		xmlNodeSetContent(pNode,0);
@@ -1042,7 +1065,7 @@ static void SxeAttrStore(ph7_vm *pVm,ph7_class_instance *pThis,xmlNodePtr pBase,
 		SyBlobRelease(&sNm);
 	}
 	if( pAttr ){
-		SxeSetText((xmlNodePtr)pAttr,(const char *)SyBlobData(&sText));
+		SxeSetText(pThis,(xmlNodePtr)pAttr,(const char *)SyBlobData(&sText));
 	}
 	SyBlobRelease(&sText);
 }
@@ -1104,23 +1127,12 @@ static void SxePropStore(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx
 		return;
 	}
 	if( pHit ){
-		SxeSetText(pHit,(const char *)SyBlobData(&sText));
+		SxeSetText(pThis,pHit,(const char *)SyBlobData(&sText));
 	}else{
 		SxeNewChild(pVm,pBase,SyStringData(pName),(int)SyStringLength(pName),
 			(const char *)SyBlobData(&sText));
 	}
 	SyBlobRelease(&sText);
-}
-/*
- * Take a node or attribute out of its tree WITHOUT freeing it: an object the
- * script still holds may stand on it, and php's own removal frees only what
- * nothing references -- `$b = $x->b[0]; unset($x->b); echo $b;` still reads
- * the old text. The document's shell frees the orphan with the tree.
- */
-static void SxeOrphan(ph7_class_instance *pThis,xmlNodePtr pNode)
-{
-	xmlUnlinkNode(pNode);
-	SySetPut(&SxeResOf(pThis)->pShell->aOrphans,(const void *)&pNode);
 }
 /* `unset($x->name)` -- php removes EVERY matching child, not the first. */
 static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *pName)
@@ -1375,7 +1387,7 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 			xmlNodePtr pHit = SxeNodeAtOffset(pThis,ph7_value_to_int64(pDim->pOffset),0);
 			if( pHit && SxeValueText(pVm,pDim->pResult,1,&sText,&pDim->zThrowClass,
 				pDim->zThrowMsg,sizeof(pDim->zThrowMsg)) ){
-				SxeSetText(pHit,(const char *)SyBlobData(&sText));
+				SxeSetText(pThis,pHit,(const char *)SyBlobData(&sText));
 				SyBlobRelease(&sText);
 			}
 		}
@@ -1403,7 +1415,7 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 		}
 		if( SxeValueText(pVm,pDim->pResult,0,&sText,&pDim->zThrowClass,
 			pDim->zThrowMsg,sizeof(pDim->zThrowMsg)) ){
-			SxeSetText(pNode,(const char *)SyBlobData(&sText));
+			SxeSetText(pThis,pNode,(const char *)SyBlobData(&sText));
 			SyBlobRelease(&sText);
 		}
 		return;
@@ -1429,7 +1441,7 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 			return;
 		}
 		if( pHit ){
-			SxeSetText(pHit,(const char *)SyBlobData(&sText));
+			SxeSetText(pThis,pHit,(const char *)SyBlobData(&sText));
 		}else{
 			xmlNodePtr pFirst = SxeFirstNode(pThis);
 			if( pFirst && pFirst->parent ){
@@ -2173,7 +2185,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 	 * three characters and comes back out as `a&amp;b`. */
 	pAttr = pNs ? xmlNewNsProp(pNode,pNs,(const xmlChar *)zL,(const xmlChar *)"")
 		: xmlNewProp(pNode,(const xmlChar *)zL,(const xmlChar *)"");
-	SxeSetText((xmlNodePtr)pAttr,(const char *)SyBlobData(&sVal));
+	SxeSetText(pThis,(xmlNodePtr)pAttr,(const char *)SyBlobData(&sVal));
 	SyBlobRelease(&sVal);
 	SyBlobRelease(&sLocal);
 	return PH7_OK;
