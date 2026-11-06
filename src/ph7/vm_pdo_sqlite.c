@@ -697,7 +697,9 @@ static void PdoUdfScalar(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 		apArg[n] = &sArgs[n];
 	}
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,nCall,nCall ? apArg : 0,&sRes);
+	/* php hands a callback its arguments BY VALUE: a by-reference parameter
+	 * gets php's warning and a copy (see PH7_VmCallCallbackByValue) */
+	rc = PH7_VmCallCallbackByValue(pVm,pUdf->pCallback,nCall,nCall ? apArg : 0,&sRes,0);
 	if( rc != SXRET_OK ){
 		PdoUdfPark(pUdf,rc,pCtx);
 	}else{
@@ -731,7 +733,7 @@ static int PdoUdfCollate(void *pUser,int nLeft,const void *pLeft,int nRight,cons
 	apArg[0] = &sL;
 	apArg[1] = &sR;
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,2,apArg,&sRes);
+	rc = PH7_VmCallCallbackByValue(pVm,pUdf->pCallback,2,apArg,&sRes,0);
 	if( rc != SXRET_OK ){
 		/* no sqlite3_context here to fail through: park it and order the pair
 		 * as equal, which leaves the walk to end on the parked status */
@@ -766,7 +768,7 @@ static void PdoUdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	ph7_value *apArgStack[18];
 	ph7_value *sArgs = sArgsStack;
 	ph7_value **apArg = apArgStack;
-	ph7_value sCount,sRes;
+	ph7_value sCount,sRes,sCtxCopy;
 	int n,nCall = nArg;
 	sxi32 rc;
 	if( PdoUdfParked(pUdf) ){
@@ -794,14 +796,23 @@ static void PdoUdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	pAgg->nRow++;
 	PH7_MemObjInit(pVm,&sCount);
 	ph7_value_int(&sCount,pAgg->nRow);
-	apArg[0] = pAgg->pCtx;
+	/* The context goes in as a deliberate COPY (no slot, marked as such): the
+	 * callback's `&$ctx` binds to it without a word, and what it RETURNS is
+	 * the new context, as php keeps it. */
+	PH7_MemObjInit(pVm,&sCtxCopy);
+	PH7_MemObjLoad(pAgg->pCtx,&sCtxCopy);
+	sCtxCopy.nIdx = SXU32_HIGH;
+	sCtxCopy.iFlags |= MEMOBJ_AUX_CUFVAL;
+	apArg[0] = &sCtxCopy;
 	apArg[1] = &sCount;
 	for( n = 0 ; n < nCall ; ++n ){
 		PdoUdfArgValue(pVm,apVal[n],&sArgs[n]);
 		apArg[n + 2] = &sArgs[n];
 	}
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,nCall + 2,apArg,&sRes);
+	/* ...except an aggregate's CONTEXT, which php really does pass by
+	 * reference (bit 0): `function (&$ctx, $row, $v)` is the documented shape */
+	rc = PH7_VmCallCallbackByValue(pVm,pUdf->pCallback,nCall + 2,apArg,&sRes,1);
 	if( rc != SXRET_OK ){
 		PdoUdfPark(pUdf,rc,pCtx);
 	}else if( pAgg->pCtx ){
@@ -809,6 +820,7 @@ static void PdoUdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 	}
 	PH7_MemObjRelease(&sRes);
 	PH7_MemObjRelease(&sCount);
+	PH7_MemObjRelease(&sCtxCopy);
 	for( n = 0 ; n < nCall ; ++n ){
 		PH7_MemObjRelease(&sArgs[n]);
 	}
@@ -835,11 +847,13 @@ static void PdoUdfFinal(sqlite3_context *pCtx)
 		PH7_MemObjStore(pAgg->pCtx,&sCtx);
 	}
 	ph7_value_int(&sCount,(pAgg ? pAgg->nRow : 0) + 1);
+	sCtx.nIdx = SXU32_HIGH;               /* the same deliberate copy as a step's */
+	sCtx.iFlags |= MEMOBJ_AUX_CUFVAL;
 	apArg[0] = &sCtx;
 	apArg[1] = &sCount;
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pUdf->pFinalize ? pUdf->pFinalize : pUdf->pCallback,
-		2,apArg,&sRes);
+	rc = PH7_VmCallCallbackByValue(pVm,pUdf->pFinalize ? pUdf->pFinalize : pUdf->pCallback,
+		2,apArg,&sRes,1);
 	if( rc != SXRET_OK ){
 		PdoUdfPark(pUdf,rc,pCtx);
 	}else{
@@ -901,7 +915,7 @@ static int PdoUdfAuthorize(void *pUser,int iAction,const char *z1,const char *z2
 		apArg[n + 1] = &sArgs[n + 1];
 	}
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,5,apArg,&sRes);
+	rc = PH7_VmCallCallbackByValue(pVm,pUdf->pCallback,5,apArg,&sRes,0);
 	if( rc != SXRET_OK ){
 		PdoUdfPark(pUdf,rc,0);
 		iVerdict = SQLITE_DENY;
