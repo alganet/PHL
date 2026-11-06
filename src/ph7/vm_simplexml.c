@@ -2779,6 +2779,22 @@ static void SxeCmp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *pCtx)
 	pCtx->iResult = (pRa && pRb && pRa->pShell && pRb->pShell
 		&& pRa->pShell->pDoc == pRb->pShell->pDoc) ? 0 : 1;
 }
+/*
+ * php's RecursiveIteratorIterator reads a SimpleXML level through the class's
+ * INTERNAL iterator, not its methods: with no cursor -- before a rewind, or
+ * once the walk ran out -- that iterator's current and key are simply null,
+ * where the current()/key() METHODS throw "Iterator not initialized or already
+ * consumed". Answers 1 for exactly that case: one of ours, with no cursor.
+ */
+PH7_PRIVATE int PH7_SxeCursorEmpty(ph7_class_instance *pObj)
+{
+	ph7_class *pClass;
+	if( pObj == 0 ){
+		return 0;
+	}
+	for( pClass = pObj->pClass ; pClass && pClass->xCmp != SxeCmp ; pClass = pClass->pBase ){}
+	return pClass != 0 && SxeCurrent(pObj) == 0;
+}
 PH7_PRIVATE sxi32 PH7_VmInstallSimpleXml(ph7_vm *pVm)
 {
 	static const struct {

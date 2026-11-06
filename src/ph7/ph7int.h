@@ -7407,6 +7407,7 @@ PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShe
 	int bModern);
 /* vm_simplexml.c */
 PH7_PRIVATE sxi32 PH7_VmInstallSimpleXml(ph7_vm *pVm);
+PH7_PRIVATE int PH7_SxeCursorEmpty(ph7_class_instance *pObj); /* vm_simplexml.c: RII's internal-iterator read */
 /* vm_xmlwriter.c */
 PH7_PRIVATE sxi32 PH7_VmInstallXmlWriter(ph7_vm *pVm);
 PH7_PRIVATE void PH7_XmlWriterVmSweep(ph7_vm *pVm);

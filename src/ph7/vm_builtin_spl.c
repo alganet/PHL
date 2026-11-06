@@ -5846,6 +5846,13 @@ static sxi32 RitCurrentLevelCall(ph7_context *pCtx,const char *zName,sxu32 nName
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+#ifdef PH7_ENABLE_LIBXML
+	if( PH7_SxeCursorEmpty(pSub) ){
+		/* a SimpleXML level is read through its internal iterator */
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+#endif
 	PH7_MemObjInit(pVm,&sRes);
 	rc = RitCall(pCtx,pSub,zName,nName,&sRes,FALSE,0);
 	if( rc == SXRET_OK ){
