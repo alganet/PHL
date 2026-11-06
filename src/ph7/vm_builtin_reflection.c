@@ -4919,7 +4919,8 @@ static int vm_builtin_ReflectionClass_isCloneable(ph7_context *pCtx, int nArg, p
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pClass == 0
-	 || (pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ABSTRACT)) ){
+	 || (pClass->iFlags & (PH7_CLASS_INTERFACE|PH7_CLASS_TRAIT|PH7_CLASS_ABSTRACT|PH7_CLASS_ENUM)) ){
+		/* (an enum is never cloned: its cases are singletons) */
 		ph7_result_bool(pCtx, 0);
 		return PH7_OK;
 	}
