@@ -2325,6 +2325,18 @@ static int vm_builtin_ZipArchive_getStatusString(ph7_context *pCtx,int nArg,ph7_
 	SyBlobRelease(&sMsg);
 	return PH7_OK;
 }
+/*
+ * ...except where php clears it itself: its add verbs -- addFromString(),
+ * addEmptyDir(), addFile() and replaceFile() -- call zip_error_clear() once
+ * the entry is in, so a failed duplicate followed by a successful add reads
+ * status 0 again.
+ */
+static void ZipAddSucceeded(ph7_class_instance *pThis,phl_zip *pZip)
+{
+	pZip->iStatus = 0;
+	pZip->iStatusSys = 0;
+	ZipRefresh(pThis,pZip);
+}
 static int vm_builtin_ZipArchive_clearError(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis;
@@ -2410,7 +2422,7 @@ static int vm_builtin_ZipArchive_addFromString(ph7_context *pCtx,int nArg,ph7_va
 	pEnt->nCrc = 0;
 	pEnt->iMethod = ZIP_CM_STORE;
 	pEnt->bDir = 0;
-	ZipRefresh(pThis,pZip);
+	ZipAddSucceeded(pThis,pZip);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -2462,7 +2474,7 @@ static int vm_builtin_ZipArchive_addEmptyDir(ph7_context *pCtx,int nArg,ph7_valu
 	if( pEnt->bNew ){
 		pEnt->nAttr = ZIP_ATTR_DIR;
 	}
-	ZipRefresh(pThis,pZip);
+	ZipAddSucceeded(pThis,pZip);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -2564,7 +2576,7 @@ static int ZipAddFileImpl(ph7_context *pCtx,int nArg,ph7_value **apArg,int bRepl
 		pEnt->iMethod = ZIP_CM_STORE;
 	}
 	SyBlobRelease(&sFull);
-	ZipRefresh(pThis,pZip);
+	ZipAddSucceeded(pThis,pZip);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
