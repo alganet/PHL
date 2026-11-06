@@ -7,6 +7,8 @@
 #include <libxml/parser.h>
 #include <libxml/xmlerror.h>
 #include <libxml/tree.h>
+#include <libxml/parserInternals.h>
+static void LibxmlLoaderForget(ph7_vm *pVm);
 
 /*
  * Shared libxml2 plumbing for the DOM / XMLWriter / libxml_* surfaces.
@@ -140,6 +142,7 @@ PH7_PRIVATE void PH7_LibxmlVmReset(ph7_vm *pVm)
 	 * closure, a context resource): drop them so a reused VM starts default. */
 	PH7_MemObjRelease(&pVm->sXmlEntLoader);
 	PH7_MemObjRelease(&pVm->sXmlStreamsCtx);
+	LibxmlLoaderForget(pVm);
 }
 /*
  * Final teardown on VM release.  Must run before SyMemBackendRelease()
@@ -416,6 +419,13 @@ PH7_PRIVATE void PH7_LibxmlCaptureEndOpts(ph7_vm *pVm,sxu32 nMark,const char *zF
 			if( (aErr[n].iLevel == XML_ERR_WARNING)
 			 ? (iOpts & XML_PARSE_NOWARNING) != 0
 			 : (iOpts & XML_PARSE_NOERROR) != 0 ){
+				LibxmlFreeErr(pVm,&aErr[n]);
+				continue;
+			}
+			if( pVm->nBoundaryRc == PH7_EXCEPTION || pVm->nBoundaryRc == PH7_ABORT ){
+				/* A user callback libxml ran (the entity loader) threw, and the
+				 * throw is parked for the door's return: php raises no further
+				 * notice or warning once an exception is pending. */
 				LibxmlFreeErr(pVm,&aErr[n]);
 				continue;
 			}
@@ -906,11 +916,140 @@ static int vm_builtin_libxml_get_external_entity_loader(ph7_context *pCtx,int nA
 	return PH7_OK;
 }
 /*
+ * The resolver's door into libxml: php's php_libxml_external_entity_loader.
+ *
+ * libxml asks one process-global loader for every external entity it decides
+ * to fetch (a DTD's external subset under validate(), an external entity under
+ * LIBXML_NOENT/DTDLOAD), and that hook carries no user data -- so the VM whose
+ * script set a resolver is remembered here, and the hook is installed the
+ * first time any resolver is set, with libxml's own loader kept for every
+ * call that has none. The resolver gets (public id, system id, context) where
+ * the context names the parser's directory and subset names, and answers:
+ *   - a string: a path or URL, which libxml then opens itself;
+ *   - a stream resource: its contents are the entity;
+ *   - null: php's "Failed to load external entity" error;
+ *   - anything else: its string form, as a path.
+ * A resolver that THROWS is not raised from inside libxml's recursion: the
+ * status is parked on the VM and lands once the door returns, the libxml
+ * load failing meanwhile in silence (php prints nothing more once an
+ * exception is pending).
+ */
+static ph7_vm *g_pLoaderVm = 0;
+static xmlExternalEntityLoader g_xDefaultLoader = 0;
+static void LibxmlLoaderForget(ph7_vm *pVm)
+{
+	if( g_pLoaderVm == pVm ){
+		g_pLoaderVm = 0;
+	}
+}
+static void LibxmlLoaderCtxKey(ph7_value *pArr,const char *zKey,const xmlChar *zVal)
+{
+	ph7_value sKey,sVal;
+	PH7_MemObjInitFromString(pArr->pVm,&sKey,0);
+	PH7_MemObjStringAppend(&sKey,zKey,(sxu32)SyStrlen(zKey));
+	PH7_MemObjInit(pArr->pVm,&sVal);
+	if( zVal ){
+		PH7_MemObjStringAppend(&sVal,(const char *)zVal,(sxu32)SyStrlen((const char *)zVal));
+	}
+	ph7_array_add_elem(pArr,&sKey,&sVal);
+	PH7_MemObjRelease(&sKey);
+	PH7_MemObjRelease(&sVal);
+}
+static xmlParserInputPtr LibxmlEntityLoader(const char *zUrl,const char *zId,xmlParserCtxtPtr pPCtx)
+{
+	ph7_vm *pVm = g_pLoaderVm;
+	ph7_value sId,sUrl,sCtxArr,sCall,sRes;
+	ph7_value *apArg[3];
+	xmlParserInputPtr pIn = 0;
+	sxi32 rc;
+	if( pVm == 0 || (pVm->sXmlEntLoader.iFlags & MEMOBJ_NULL) != 0 ){
+		return g_xDefaultLoader ? g_xDefaultLoader(zUrl,zId,pPCtx) : 0;
+	}
+	PH7_MemObjInit(pVm,&sId);
+	if( zId ){
+		PH7_MemObjStringAppend(&sId,zId,(sxu32)SyStrlen(zId));
+	}
+	PH7_MemObjInit(pVm,&sUrl);
+	if( zUrl ){
+		PH7_MemObjStringAppend(&sUrl,zUrl,(sxu32)SyStrlen(zUrl));
+	}
+	PH7_MemObjInit(pVm,&sCtxArr);
+	PH7_MemObjToHashmap(&sCtxArr);
+	LibxmlLoaderCtxKey(&sCtxArr,"directory",pPCtx ? (const xmlChar *)pPCtx->directory : 0);
+	LibxmlLoaderCtxKey(&sCtxArr,"intSubName",pPCtx ? pPCtx->intSubName : 0);
+	LibxmlLoaderCtxKey(&sCtxArr,"extSubURI",pPCtx ? pPCtx->extSubURI : 0);
+	LibxmlLoaderCtxKey(&sCtxArr,"extSubSystem",pPCtx ? pPCtx->extSubSystem : 0);
+	apArg[0] = &sId;
+	apArg[1] = &sUrl;
+	apArg[2] = &sCtxArr;
+	/* dispatch off a COPY: the resolver may replace itself */
+	PH7_MemObjInit(pVm,&sCall);
+	PH7_MemObjStore(&pVm->sXmlEntLoader,&sCall);
+	PH7_MemObjInit(pVm,&sRes);
+	rc = PH7_VmCallCallbackByValue(pVm,&sCall,3,apArg,&sRes,0);
+	PH7_MemObjRelease(&sCall);
+	PH7_MemObjRelease(&sId);
+	PH7_MemObjRelease(&sUrl);
+	PH7_MemObjRelease(&sCtxArr);
+	if( PH7_CALLBACK_UNWOUND(rc) ){
+		VmBoundaryPark(pVm,rc);
+		PH7_MemObjRelease(&sRes);
+		return 0;
+	}
+	if( sRes.iFlags & MEMOBJ_RES ){
+		/* the stream's whole contents, read the way stream_get_contents() does */
+		ph7_value sGet,sBody;
+		ph7_value *apGet[1];
+		PH7_MemObjInitFromString(pVm,&sGet,0);
+		PH7_MemObjStringAppend(&sGet,"stream_get_contents",sizeof("stream_get_contents")-1);
+		PH7_MemObjInit(pVm,&sBody);
+		apGet[0] = &sRes;
+		rc = PH7_VmCallCallbackByValue(pVm,&sGet,1,apGet,&sBody,0);
+		PH7_MemObjRelease(&sGet);
+		if( PH7_CALLBACK_UNWOUND(rc) ){
+			VmBoundaryPark(pVm,rc);
+		}else if( sBody.iFlags & MEMOBJ_STRING ){
+			xmlParserInputBufferPtr pBuf = xmlParserInputBufferCreateMem(
+				(const char *)SyBlobData(&sBody.sBlob),(int)SyBlobLength(&sBody.sBlob),
+				XML_CHAR_ENCODING_NONE);
+			if( pBuf ){
+				pIn = xmlNewIOInputStream(pPCtx,pBuf,XML_CHAR_ENCODING_NONE);
+				if( pIn == 0 ){
+					xmlFreeParserInputBuffer(pBuf);
+				}
+			}
+		}
+		PH7_MemObjRelease(&sBody);
+		PH7_MemObjRelease(&sRes);
+		return pIn;
+	}
+	if( sRes.iFlags & MEMOBJ_NULL ){
+		char zMsg[512];
+		if( zId == 0 ){
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"Failed to load external entity because the resolver function returned null\n");
+		}else{
+			SyBufferFormat(zMsg,sizeof(zMsg),"Failed to load external entity \"%s\"\n",zId);
+		}
+		PH7_LibxmlQueueError(pVm,XML_ERR_ERROR,1,0,0,zMsg,"");
+		PH7_MemObjRelease(&sRes);
+		return 0;
+	}
+	if( (sRes.iFlags & MEMOBJ_STRING) == 0 ){
+		PH7_MemObjToString(&sRes);
+	}
+	{
+		/* a path or URL libxml opens itself */
+		SyBlobNullAppend(&sRes.sBlob);
+		pIn = xmlNewInputFromFile(pPCtx,(const char *)SyBlobData(&sRes.sBlob));
+	}
+	PH7_MemObjRelease(&sRes);
+	return pIn;
+}
+/*
  * true libxml_set_external_entity_loader(?callable $resolver_function)
- *  Store the resolver (null restores the default). The slot is never
- *  INVOKED here -- no PHL parse path loads an external entity, the same
- *  off-by-default php's sanitized parser options enforce -- so the
- *  round-trip contract is the whole observable surface.
+ *  Store the resolver (null restores the default); LibxmlEntityLoader above
+ *  is where libxml reaches it.
  */
 static int vm_builtin_libxml_set_external_entity_loader(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -930,6 +1069,11 @@ static int vm_builtin_libxml_set_external_entity_loader(ph7_context *pCtx,int nA
 	PH7_MemObjRelease(&pVm->sXmlEntLoader);
 	if( !ph7_value_is_null(apArg[0]) ){
 		PH7_MemObjStore(apArg[0],&pVm->sXmlEntLoader);
+		if( g_xDefaultLoader == 0 ){
+			g_xDefaultLoader = xmlGetExternalEntityLoader();
+			xmlSetExternalEntityLoader(LibxmlEntityLoader);
+		}
+		g_pLoaderVm = pVm;
 	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
