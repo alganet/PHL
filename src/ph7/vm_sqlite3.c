@@ -1331,6 +1331,8 @@ struct phl_sq3_blob {
 	ph7_vm *pVm;                  /* the allocator: a handle ORPHANED by its connection
 	                               * still has to give its own memory back */
 	phl_sq3 *pConn;               /* 0 once the connection closed underneath it */
+	ph7_class_instance *pConnObj; /* the SQLite3 object, RETAINED as php's stream holds its
+	                               * zval: unset($db) leaves the blob readable */
 	ph7_int64 iOfft;              /* the stream cursor: sqlite reads at an offset */
 	ph7_int64 nSize;              /* the blob's length, fixed for its lifetime */
 	int bWrite;                   /* the HANDLE sqlite opened is writable: flags & READWRITE */
@@ -1364,7 +1366,16 @@ static void Sq3BlobClose(phl_sq3_blob *pBl)
 			}
 		}
 	}
-	SyMemBackendFree(&pBl->pVm->sAllocator,pBl);
+	{
+		/* the object goes LAST: dropping it may free the connection, whose sweep
+		 * must no longer find this handle */
+		ph7_class_instance *pObj = pBl->pConnObj;
+		pBl->pConnObj = 0;
+		SyMemBackendFree(&pBl->pVm->sAllocator,pBl);
+		if( pObj ){
+			PH7_ClassInstanceUnref(pObj);
+		}
+	}
 }
 /*
  * Close every handle a script left open and CUT them loose. Only the teardown
@@ -1378,6 +1389,7 @@ static void Sq3BlobSweep(phl_sq3 *pConn)
 		pConn->pBlobs = pBl->pNext;
 		pBl->pNext = 0;
 		pBl->pConn = 0;
+		pBl->pConnObj = 0;   /* (a teardown: the object is going anyway) */
 		if( pBl->pBlob ){
 			sqlite3_blob_close(pBl->pBlob);
 			pBl->pBlob = 0;
@@ -1577,6 +1589,10 @@ static int vm_builtin_SQLite3_openBlob(ph7_context *pCtx,int nArg,ph7_value **ap
 	pBl->pBlob = pRaw;
 	pBl->pVm = pCtx->pVm;
 	pBl->pConn = pConn;
+	pBl->pConnObj = pConn->pOwner;
+	if( pBl->pConnObj ){
+		pBl->pConnObj->iRef++;
+	}
 	pBl->nSize = (ph7_int64)sqlite3_blob_bytes(pRaw);
 	pBl->bWrite = bWrite;
 	pBl->iFlags = iFlags;
