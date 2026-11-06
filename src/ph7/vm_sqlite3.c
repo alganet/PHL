@@ -66,6 +66,9 @@ struct phl_sq3 {
 	sxi32 iCallbackExc;           /* the status a callback threw with, PARKED: sqlite has to
 	                               * finish unwinding before the engine may raise it, and the
 	                               * verb that started the step answers exactly this */
+	ph7_class_instance *pPendingExc; /* an exception raised from INSIDE the library under
+	                               * enableExceptions(), parked to become the $previous of
+	                               * the statement failure that follows it */
 	int nInCallback;              /* user callbacks sqlite is running right now (function,
 	                               * aggregate, collation, authorizer): php refuses close()
 	                               * while one is, as the handle is still inside sqlite */
@@ -308,6 +311,10 @@ static void Sq3FreeConn(phl_sq3 *pConn)
 	Sq3ResSweep(pConn);
 	Sq3StmtSweep(pConn);
 	Sq3Close(pConn);
+	if( pConn->pPendingExc ){
+		PH7_ClassInstanceUnref(pConn->pPendingExc);
+		pConn->pPendingExc = 0;
+	}
 	for( pCur = (phl_sq3 *)pVm->pSq3Conns ; pCur ; pPrev = pCur, pCur = pCur->pNext ){
 		if( pCur == pConn ){
 			if( pPrev ){
@@ -482,6 +489,29 @@ static sxi32 Sq3Error(ph7_context *pCtx,phl_sq3 *pConn,const char *zFn,int iCode
 		return PH7_OK;
 	}
 	if( pConn && pConn->bExceptions ){
+		if( pConn->pPendingExc ){
+			/* a complaint parked from inside the library is this one's $previous */
+			ph7_vm *pVm = pCtx->pVm;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc, *pNew, *pPrev = pConn->pPendingExc;
+			sxi32 nBrcIn = pVm->nBoundaryRc, rc;
+			pConn->pPendingExc = 0;
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			PH7_VmThrowExceptionCode(pCtx,"SQLite3Exception",(sxi32)iCode,"%s",zMsg);
+			pVm->nThrowFence = nFenceIn;
+			pNew = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			pVm->nBoundaryRc = nBrcIn;
+			if( pNew == 0 ){
+				PH7_ClassInstanceUnref(pPrev);
+				return PH7_EXCEPTION;
+			}
+			PH7_VmExceptionChainPrevious(pNew,pPrev);
+			PH7_ClassInstanceUnref(pPrev);
+			rc = PH7_VmThrowInstance(pCtx,pNew);   /* (it takes our reference) */
+			return rc;
+		}
 		return PH7_VmThrowExceptionCode(pCtx,"SQLite3Exception",(sxi32)iCode,"%s",zMsg);
 	}
 	PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): %s",zFn,zMsg);
@@ -518,6 +548,17 @@ static sxi32 Sq3VerbLeave(phl_sq3 *pConn,Sq3Verb *pSave)
 {
 	sxi32 rc = pConn->iCallbackExc;
 	pConn->iCallbackExc = 0;
+	if( pConn->pPendingExc ){
+		/* a complaint no statement failure took as its $previous: php had thrown
+		 * it the moment it was raised, so it is this verb's answer */
+		ph7_class_instance *pExc = pConn->pPendingExc;
+		pConn->pPendingExc = 0;
+		if( rc == 0 && pConn->pVerbCtx ){
+			rc = PH7_VmThrowInstance(pConn->pVerbCtx,pExc);
+		}else{
+			PH7_ClassInstanceUnref(pExc);
+		}
+	}
 	pConn->pVerbCtx = pSave->pCtx;
 	pConn->zVerbFn = pSave->zFn;
 	return rc;
@@ -1708,10 +1749,35 @@ static void Sq3UdfPark(phl_sq3_udf *pUdf,sxi32 rc,sqlite3_context *pCtx)
  */
 static void Sq3UdfWarn(phl_sq3 *pConn,const char *zMsg)
 {
+	ph7_vm *pVm;
+	sxu32 nFenceIn;
+	ph7_class_instance *pExcIn;
+	sxi32 nBrcIn;
 	if( pConn->pVerbCtx == 0 || pConn->zVerbFn == 0 ){
 		return;
 	}
-	Sq3Error(pConn->pVerbCtx,pConn,pConn->zVerbFn,0,zMsg);
+	if( !pConn->bExceptions || pConn->iCallbackExc != 0 ){
+		Sq3Error(pConn->pVerbCtx,pConn,pConn->zVerbFn,0,zMsg);
+		return;
+	}
+	/* Under enableExceptions() php throws here, from inside the library, and the
+	 * failure sqlite then reports for the statement throws OVER it -- the first
+	 * becomes the second's $previous. The exception is made under the throw
+	 * fence and parked until that second one is raised. */
+	pVm = pConn->pVm;
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	nBrcIn = pVm->nBoundaryRc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	PH7_VmThrowExceptionCode(pConn->pVerbCtx,"SQLite3Exception",0,"%s",zMsg);
+	pVm->nThrowFence = nFenceIn;
+	if( pConn->pPendingExc ){
+		PH7_ClassInstanceUnref(pConn->pPendingExc);
+	}
+	pConn->pPendingExc = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	pVm->nBoundaryRc = nBrcIn;
 }
 /* One sqlite value as a php value, in sqlite's own types. */
 static void Sq3UdfArgValue(ph7_vm *pVm,sqlite3_value *pIn,ph7_value *pOut)
@@ -2019,8 +2085,15 @@ static int Sq3UdfAuthorize(void *pUser,int iAction,const char *z1,const char *z2
 		iVerdict = SQLITE_DENY;
 	}else{
 		ph7_int64 iVal = ph7_value_to_int64(&sRes);
-		iVerdict = (iVal == SQLITE_IGNORE) ? SQLITE_IGNORE
-			: ((iVal == SQLITE_OK) ? SQLITE_OK : SQLITE_DENY);
+		if( iVal != SQLITE_OK && iVal != SQLITE_IGNORE && iVal != SQLITE_DENY ){
+			char zMsg[96];
+			SyBufferFormat(zMsg,(sxu32)sizeof(zMsg),
+				"The authorizer callback returned an invalid value: %d",(int)iVal);
+			Sq3UdfWarn(pUdf->pConn,zMsg);
+			iVerdict = SQLITE_DENY;
+		}else{
+			iVerdict = (int)iVal;
+		}
 	}
 	PH7_MemObjRelease(&sRes);
 	for( n = 0 ; n < 5 ; ++n ){
