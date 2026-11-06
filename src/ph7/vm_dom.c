@@ -7268,6 +7268,49 @@ static void DomRestoreWarnings(ph7_vm *pVm,phl_dom_errsave sSave)
 	pVm->bErrReport = sSave.bOn;
 }
 /*
+ * Can php's dom_get_valid_file_path resolve this name at all? A plain path (or
+ * a file: URL, once its prefix is off) goes through realpath and then
+ * expand_filepath, and both refuse a name of MAXPATHLEN-1 bytes or more --
+ * counted with the working directory joined in front for a relative one. A
+ * URL of any other scheme is handed to libxml untouched and always passes.
+ * load() answers false in silence for an unresolvable name; the schema doors
+ * say "Invalid Schema file source" / "Invalid RelaxNG file source".
+ */
+static int DomPathResolvable(ph7_context *pCtx,const char *zFile,int nFile)
+{
+	int nScheme = PH7_VmUrlSchemeLen(zFile,nFile);
+	int nMax = PHL_DIR_RECORD - 1;   /* php's MAXPATHLEN */
+	int bAbs;
+	if( nScheme > 0 ){
+		if( !(nScheme == (int)sizeof("file")-1 && SyStrnicmp(zFile,"file",sizeof("file")-1) == 0) ){
+			return 1;
+		}
+		if( nFile >= (int)sizeof("file:///")-1 && SyStrnicmp(zFile,"file:///",sizeof("file:///")-1) == 0 ){
+			zFile += sizeof("file://")-1;
+			nFile -= (int)sizeof("file://")-1;
+		}else if( nFile >= (int)sizeof("file://localhost/")-1
+		 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
+			zFile += sizeof("file://localhost")-1;
+			nFile -= (int)sizeof("file://localhost")-1;
+		}
+	}
+	if( nFile >= nMax - 1 ){
+		return 0;
+	}
+	bAbs = zFile[0] == '/' || zFile[0] == '\\' || (nFile > 1 && zFile[1] == ':');
+	if( !bAbs ){
+		SyBlob sDir;
+		int nDir;
+		DomCwdUri(pCtx,&sDir);
+		nDir = (int)SyBlobLength(&sDir);   /* the directory and its separator */
+		SyBlobRelease(&sDir);
+		if( nDir + nFile >= nMax - 1 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
  * The path php names a loaded file by: the VFS's canonical absolute name, or
  * the working directory joined to it when the file does not exist and there is
  * nothing to canonicalize. Answers it NUL-terminated in *pOut.
@@ -7541,7 +7584,8 @@ DOM_METHOD(vm_builtin_DOMDocument_load)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"DOMDocument::load(): Argument #1 ($filename) must not be empty");
 	}
-	if( !PH7_DomReadFile(pCtx,zFile,nFile,"DOMDocument::load",&sBody,&sPath) ){
+	if( !DomPathResolvable(pCtx,zFile,nFile)
+	 || !PH7_DomReadFile(pCtx,zFile,nFile,"DOMDocument::load",&sBody,&sPath) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -13556,6 +13600,12 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		return rc;
 	}
 	if( pDocNd == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( bFile && !DomPathResolvable(pCtx,zSrc,nSrc) ){
+		DomValidateSaySo(pVm,zFn,iKind == DOM_VAL_SCHEMA
+			? "Invalid Schema file source" : "Invalid RelaxNG file source");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
