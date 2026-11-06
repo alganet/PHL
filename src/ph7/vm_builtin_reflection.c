@@ -8462,6 +8462,12 @@ static int vm_builtin_ReflectionMethod_createFromMethodName(ph7_context *pCtx, i
 		if( pCalled && pBase && (pCalled == pBase || !PH7_VmInstanceOf(pCalled, pBase)) ){
 			pCalled = 0;
 		}
+		if( pCalled && (pCalled->iFlags & PH7_CLASS_ABSTRACT) ){
+			PH7_MemObjRelease(&sClass);
+			PH7_MemObjRelease(&sMethod);
+			return PH7_VmThrowException(pCtx, "Error",
+				"Cannot instantiate abstract class %z", &pCalled->sDisp);
+		}
 		pOut = ReflectConstructAs(pCtx, pCalled, "ReflectionMethod", 2, apCtor, &rc);
 	}
 	PH7_MemObjRelease(&sClass);
