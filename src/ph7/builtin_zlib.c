@@ -964,12 +964,25 @@ static int PH7_builtin_inflate_add(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		pZ->z.avail_out = (uInt)sizeof(zBuf);
 		rc = inflate(&pZ->z,(int)iFlush);
 		SyBlobAppend(&sOut,zBuf,(sxu32)(sizeof(zBuf) - pZ->z.avail_out));
-		if( rc == Z_NEED_DICT && SyBlobLength(&pZ->sDict) > 0
-		 && inflateSetDictionary(&pZ->z,(const Bytef *)SyBlobData(&pZ->sDict),
-				(uInt)SyBlobLength(&pZ->sDict)) == Z_OK ){
-			/* The stream named a dictionary and inflate_init() was given one:
-			 * hand it over and carry on where libz stopped. */
-			continue;
+		if( rc == Z_NEED_DICT ){
+			/* The stream named a dictionary. php hands over the one inflate_init()
+			 * was given -- ONCE: matched or not, it is gone afterwards -- and
+			 * words both refusals itself rather than with zError(). */
+			const char *zWhy = "Inflating this data requires a preset dictionary, "
+				"please specify it in the options array of inflate_init()";
+			if( SyBlobLength(&pZ->sDict) > 0 ){
+				int rcDict = inflateSetDictionary(&pZ->z,(const Bytef *)SyBlobData(&pZ->sDict),
+					(uInt)SyBlobLength(&pZ->sDict));
+				SyBlobRelease(&pZ->sDict);
+				if( rcDict == Z_OK ){
+					continue;   /* carry on where libz stopped */
+				}
+				zWhy = "Dictionary does not match expected dictionary (incorrect adler32 hash)";
+			}
+			SyBlobRelease(&sOut);
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"%s",zWhy);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
 		}
 		if( rc == Z_STREAM_END ){
 			break;
