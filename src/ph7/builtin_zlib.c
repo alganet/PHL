@@ -1537,6 +1537,56 @@ static int ZStreamStat(void *pHandle,ph7_value *pArray,ph7_value *pWorker)
  * inner stream may itself be a wrapper, and a gzip file over http:// or data://
  * reads exactly like one on disk.
  */
+/*
+ * php opens the file under a zlib stream STREAM_MUST_SEEK|STREAM_WILL_CAST and
+ * then hands libz its DESCRIPTOR, so two php:// streams are refused after they
+ * open: php://output cannot be made seekable (there is nothing to read back
+ * into a temporary file), and php://input and php://memory have no descriptor
+ * to give -- php://temp does, by spilling into a file. The seek refusal is
+ * the open's own, said only when the open reports errors (gzopen() and its
+ * two whole-file doors, not compress.zlib://); the cast refusal is always
+ * said. Answers 1 when refused, marking a direct open as already reported.
+ */
+static int ZStreamInnerRefused(ph7_vm *pVm,const char *zName,void *pHandle)
+{
+	int iKind = PH7_PhpStreamKind(pHandle);
+	const char *zType = 0;
+	if( iKind == PH7_IO_STREAM_OUTPUT ){
+		if( pVm->bZlibDirect ){
+			SyString *pFn = pVm->pCalleeName;
+			PH7_VmThrowWarningFmt(pVm,"%.*s(%s): could not make seekable - %s",
+				pFn ? (int)pFn->nByte : 0,pFn ? pFn->zString : "",zName,zName);
+			pVm->bZlibDirect = 2;
+		}
+		return 1;
+	}
+	if( iKind == PH7_IO_STREAM_INPUT ){
+		zType = "Input";
+	}else if( iKind == PH7_IO_STREAM_MEMORY ){
+		const char *zTail = zName;
+		if( SyStrnicmp(zTail,"compress.zlib://",sizeof("compress.zlib://")-1) == 0 ){
+			zTail += sizeof("compress.zlib://")-1;
+		}
+		if( SyStrnicmp(zTail,"php://",sizeof("php://")-1) == 0 ){
+			zTail += sizeof("php://")-1;
+		}
+		if( SyStrnicmp(zTail,"temp",sizeof("temp")-1) != 0 ){
+			zType = "MEMORY";
+		}
+	}
+	if( zType == 0 ){
+		return 0;
+	}
+	{
+		char zMsg[96];
+		SyBufferFormat(zMsg,sizeof(zMsg),"Cannot represent a stream of type %s as a File Descriptor",zType);
+		PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,zMsg);
+	}
+	if( pVm->bZlibDirect ){
+		pVm->bZlibDirect = 2;
+	}
+	return 1;
+}
 static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **ppHandle)
 {
 	const ph7_io_stream *pInnerDev;
@@ -1632,6 +1682,14 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 		PH7_StreamSetOpenError(pVm,"operation failed");
 	}
 	if( pInner->pHandle == 0 ){
+		SyMemBackendFree(&pVm->sAllocator,pInner);
+		SyBlobRelease(&pZ->sOut);
+		SyBlobRelease(&pZ->sUri);
+		SyMemBackendFree(&pVm->sAllocator,pZ);
+		return -1;
+	}
+	if( is_php_stream(pInnerDev) && ZStreamInnerRefused(pVm,zName,pInner->pHandle) ){
+		PH7_StreamCloseHandle(pInnerDev,pInner->pHandle);
 		SyMemBackendFree(&pVm->sAllocator,pInner);
 		SyBlobRelease(&pZ->sOut);
 		SyBlobRelease(&pZ->sUri);
@@ -1748,7 +1806,7 @@ static io_private * ZlibOpenDevice(ph7_context *pCtx,ph7_value *pPath,
 	const ph7_io_stream *pStream = &sZLIB_Stream;
 	io_private *pDev;
 	const char *zUri;
-	int nUri = 0,iFlags;
+	int nUri = 0,iFlags,bReported;
 	zUri = ph7_value_to_string(pPath,&nUri);
 	if( PH7_VfsEmptyPathRefused(pCtx,nUri) ){
 		return 0;
@@ -1782,9 +1840,13 @@ static io_private * ZlibOpenDevice(ph7_context *pCtx,ph7_value *pPath,
 	PH7_ZlibArmDirect(pCtx->pVm,1);
 	pDev->pHandle = PH7_StreamOpenHandle(pCtx->pVm,pStream,zUri,iFlags,
 		bUseInclude,0,FALSE,0,ph7_function_name(pCtx));
+	bReported = pCtx->pVm->bZlibDirect == 2;
 	PH7_ZlibArmDirect(pCtx->pVm,0);
 	if( pDev->pHandle == 0 ){
-		VfsThrowOpenWarning(pCtx,zUri);
+		if( !bReported ){
+			/* php_stream_gzopen() itself adds nothing to a refusal it raised */
+			VfsThrowOpenWarning(pCtx,zUri);
+		}
 		PH7_StreamReleaseUnopened(pCtx,pDev);
 		return 0;
 	}
@@ -1820,7 +1882,22 @@ static int PH7_builtin_gzopen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		 * existing file reports `File exists` from the open and a missing one
 		 * is created and then reports libz's flat failure. */
 		int iFlags = 0;
-		if( PH7_StreamModeIsValid(zMode,nMode,&iFlags) ){
+		int nPath = 0;
+		const char *zPath = ph7_value_to_string(apArg[0],&nPath);
+		const char *zTail = zPath;
+		const ph7_io_stream *pInnerDev = PH7_VmGetStreamDevice(pCtx->pVm,&zTail,nPath);
+		if( pInnerDev && is_php_stream(pInnerDev) ){
+			/* php://'s opener reads no mode grammar, so the stream opens and
+			 * is refused either by the seek and descriptor screens or by libz,
+			 * which has no direction for the mode. */
+			io_private *pTmp = ZlibOpenDevice(pCtx,apArg[0],"r",1,
+				nArg > 2 ? ph7_value_to_bool(apArg[2]) : FALSE,0);
+			if( pTmp ){
+				PH7_StreamCloseHandle(pTmp->pStream,pTmp->pHandle);
+				MarkIOPrivateClosed(pTmp);
+				ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"gzopen failed");
+			}
+		}else if( PH7_StreamModeIsValid(zMode,nMode,&iFlags) ){
 			io_private *pTmp = ZlibOpenDevice(pCtx,apArg[0],zMode,nMode,
 				nArg > 2 ? ph7_value_to_bool(apArg[2]) : FALSE,
 				iFlags ? iFlags : PH7_IO_OPEN_RDONLY);
@@ -1830,8 +1907,6 @@ static int PH7_builtin_gzopen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"gzopen failed");
 			}
 		}else{
-			int nPath = 0;
-			const char *zPath = ph7_value_to_string(apArg[0],&nPath);
 			PH7_VmThrowWarningFmt(pCtx->pVm,
 				"%s(%.*s): Failed to open stream: `%.*s' is not a valid mode for fopen",
 				ph7_function_name(pCtx),nPath,zPath,nMode,zMode);
@@ -1859,7 +1934,7 @@ static int ZlibWholeFile(ph7_context *pCtx,int nArg,ph7_value **apArg,int bLines
 	SyBlob sAll;
 	void *pHandle;
 	const char *zUri;
-	int nUri = 0;
+	int nUri = 0,bReported;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -1878,9 +1953,12 @@ static int ZlibWholeFile(ph7_context *pCtx,int nArg,ph7_value **apArg,int bLines
 	pHandle = PH7_StreamOpenHandle(pCtx->pVm,&sZLIB_Stream,zUri,PH7_IO_OPEN_RDONLY,
 		nArg > 1 ? ph7_value_to_bool(apArg[1]) : FALSE,0,FALSE,0,
 		ph7_function_name(pCtx));
+	bReported = pCtx->pVm->bZlibDirect == 2;
 	PH7_ZlibArmDirect(pCtx->pVm,0);
 	if( pHandle == 0 ){
-		VfsThrowOpenWarning(pCtx,zUri);
+		if( !bReported ){
+			VfsThrowOpenWarning(pCtx,zUri);
+		}
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
