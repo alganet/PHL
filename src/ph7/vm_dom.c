@@ -1319,6 +1319,24 @@ static int DomHasNsSlot(xmlNodePtr pNode)
 	return pNode != 0
 		&& (pNode->type == XML_ELEMENT_NODE || pNode->type == XML_ATTRIBUTE_NODE);
 }
+/* php 8.4's dom_skip_text_content: on its tree only a fragment, an element, an
+ * attribute and character data (text, CDATA, comment, PI) have text -- every
+ * other kind reads `textContent` as null and takes a write as a no-op: the
+ * document and the doctype, and also an entity reference, whatever its
+ * declaration holds. */
+static int DomModernTextless(xmlNodePtr pNode)
+{
+	if( pNode == 0 ){
+		return 0;
+	}
+	switch( pNode->type ){
+	case XML_DOCUMENT_FRAG_NODE: case XML_ELEMENT_NODE: case XML_ATTRIBUTE_NODE:
+	case XML_TEXT_NODE: case XML_CDATA_SECTION_NODE: case XML_COMMENT_NODE: case XML_PI_NODE:
+		return 0;
+	default:
+		return 1;
+	}
+}
 static void DomNamespaceUri(ph7_context *pCtx,xmlNodePtr pNode)
 {
 	if( DomHasNsSlot(pNode) && pNode->ns && pNode->ns->href ){
@@ -14167,9 +14185,7 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 		/* Null, in the new tree, for the two kinds the standard says have no
 		 * text at all -- a document and a doctype -- where the 2004 reader
 		 * answers "" for both. */
-		if( DomThisModern(pCtx) && pNode != 0
-		 && (pNode->type == XML_DTD_NODE || pNode->type == XML_DOCUMENT_TYPE_NODE
-		  || pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE) ){
+		if( DomThisModern(pCtx) && DomModernTextless(pNode) ){
 			ph7_result_null(pCtx);
 		}else{
 			DomTextContent(pCtx,pNode);
