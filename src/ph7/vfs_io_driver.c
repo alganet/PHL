@@ -403,6 +403,17 @@ static int PHPStreamFdOpen(const char *zNum,ph7_value *pResource,void **ppHandle
 	*ppHandle = (void *)pData;
 	return PH7_OK;
 }
+/*
+ * php://stdin, php://input and php://fd/N read what the PROCESS was handed,
+ * so php refuses to include one unless allow_url_include says so -- the same
+ * switch a remote url answers to. The include's open reports no errors of its
+ * own, so the refusal is the caller's plain "operation failed".
+ */
+static int PhpStreamIncludeRefused(ph7_value *pResource)
+{
+	ph7_vm *pVm = pResource ? pResource->pVm : 0;
+	return pVm != 0 && pVm->bUwrapInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0);
+}
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,void ** ppHandle)
 {
@@ -433,6 +444,9 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		return PH7_OK;
 	}
 	if( SyStrnicmp(zName,"fd/",sizeof("fd/")-1) == 0 ){
+		if( PhpStreamIncludeRefused(pResource) ){
+			return -1;
+		}
 		return PHPStreamFdOpen(&zName[3],pResource,ppHandle);
 	}
 	SyStringInitFromBuf(&sStream,zName,SyStrlen(zName));
@@ -484,6 +498,10 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 			PH7_VmThrowError(pResource->pVm,pResource->pVm->pCalleeName,
 				PH7_CTX_WARNING,"Invalid php:// URL specified");
 		}
+		return -1;
+	}
+	if( (iMode == PH7_IO_STREAM_STDIN || iMode == PH7_IO_STREAM_INPUT)
+	 && PhpStreamIncludeRefused(pResource) ){
 		return -1;
 	}
 	/* Create our handle */
