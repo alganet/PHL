@@ -13204,6 +13204,26 @@ static int ReflectExportConstSelf(ph7_context *pCtx)
  * from PH7_VmInit while pVm->bCompilingBuiltin is set, right after the core
  * builtin chunks (Exception and friends have to exist already).
  */
+/*
+ * php's _reflection_write_property: a script may not write `name` or `class`
+ * -- the two properties Reflection fills itself -- on any reflection object,
+ * a subclass's included. It is a ReflectionException, and it names the
+ * object's own class. Every other declared property writes as usual, and the
+ * reflection code's own stores (PH7_NativeSetAttrStr) never come through here.
+ */
+static void ReflectReadOnlySet(ph7_vm *pVm, ph7_class_instance *pThis, PH7_NativeSetCtx *pCtx)
+{
+	const SyString *pName = pCtx->pName;
+	SXUNUSED(pVm);
+	if( (SyStringLength(pName) == sizeof("name")-1
+	     && SyMemcmp(SyStringData(pName), "name", sizeof("name")-1) == 0)
+	 || (SyStringLength(pName) == sizeof("class")-1
+	     && SyMemcmp(SyStringData(pName), "class", sizeof("class")-1) == 0) ){
+		pCtx->zThrowClass = "ReflectionException";
+		SyBufferFormat(pCtx->zThrowMsg, sizeof(pCtx->zThrowMsg),
+			"Cannot set read-only property %z::$%z", &pThis->pClass->sDisp, pName);
+	}
+}
 PH7_PRIVATE sxi32 PH7_VmInstallReflection(ph7_vm *pVm)
 {
 	sxi32 rc;
@@ -13253,6 +13273,24 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflection(ph7_vm *pVm)
 	rc = PH7_VmInstallReflectionAttribute(&(*pVm));
 	if( rc != SXRET_OK ){
 		return rc;
+	}
+	/* php's reflection_object_handlers, which every reflection class shares:
+	 * its write_property refuses the two names php fills itself */
+	{
+		static const char *azRefl[] = {
+			"ReflectionClass", "ReflectionObject", "ReflectionEnum",
+			"ReflectionFunctionAbstract", "ReflectionFunction", "ReflectionMethod",
+			"ReflectionParameter", "ReflectionProperty", "ReflectionClassConstant",
+			"ReflectionEnumUnitCase", "ReflectionEnumBackedCase", "ReflectionExtension",
+			"ReflectionZendExtension", "ReflectionConstant", "ReflectionAttribute",
+			"ReflectionGenerator", "ReflectionFiber", "ReflectionReference",
+			"ReflectionType", "ReflectionNamedType", "ReflectionUnionType",
+			"ReflectionIntersectionType",
+		};
+		sxu32 n;
+		for( n = 0 ; n < SX_ARRAYSIZE(azRefl) ; n++ ){
+			PH7_NativeClassInstallSetHook(&(*pVm), azRefl[n], ReflectReadOnlySet);
+		}
 	}
 	/* Where chunk 9 was: the export format is ReflectExportClassSelf() and its
 	 * four siblings above. Nothing of the Reflection library is PHP any more,
