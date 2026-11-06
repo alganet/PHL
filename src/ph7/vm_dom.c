@@ -3206,7 +3206,42 @@ static int DomAttrSetEqual(xmlNodePtr pA,xmlNodePtr pB)
 	}
 	return 1;
 }
-static int DomNodesEqual(xmlNodePtr pA,xmlNodePtr pB)
+/* An element's own namespace DECLARATIONS compared as a set -- same count,
+ * every prefix/URI pair found in the other, in any order. The 2004 tree
+ * compares every declaration the element carries (php's extra clause); php
+ * 8.4's parser keeps the ones a document SPELLS as attributes, so there they
+ * count as attributes do and the ones the engine minted do not count. */
+static int DomNsDefSetEqual(xmlNodePtr pA,xmlNodePtr pB,int bSpeltOnly)
+{
+	xmlNsPtr pOne,pTwo;
+	int nA = 0,nB = 0;
+	for( pOne = pA->nsDef ; pOne ; pOne = pOne->next ){
+		nA += !bSpeltOnly || DomNsIsSpelt(pOne);
+	}
+	for( pTwo = pB->nsDef ; pTwo ; pTwo = pTwo->next ){
+		nB += !bSpeltOnly || DomNsIsSpelt(pTwo);
+	}
+	if( nA != nB ){
+		return 0;
+	}
+	for( pOne = pA->nsDef ; pOne ; pOne = pOne->next ){
+		if( bSpeltOnly && !DomNsIsSpelt(pOne) ){
+			continue;
+		}
+		for( pTwo = pB->nsDef ; pTwo ; pTwo = pTwo->next ){
+			if( (!bSpeltOnly || DomNsIsSpelt(pTwo))
+			 && DomStrEqOrBothNull(pOne->prefix,pTwo->prefix)
+			 && DomStrEqOrBothNull(pOne->href,pTwo->href) ){
+				break;
+			}
+		}
+		if( pTwo == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+static int DomNodesEqual(xmlNodePtr pA,xmlNodePtr pB,int bModern)
 {
 	xmlNodePtr pKidA,pKidB;
 	const xmlChar *zHrefA,*zPfxA,*zHrefB,*zPfxB;
@@ -3221,7 +3256,8 @@ static int DomNodesEqual(xmlNodePtr pA,xmlNodePtr pB)
 		DomNsHrefOf(pA,&zHrefA,&zPfxA);
 		DomNsHrefOf(pB,&zHrefB,&zPfxB);
 		if( !DomStrEqOrBothNull(zHrefA,zHrefB) || !DomStrEqOrBothNull(zPfxA,zPfxB)
-		 || !DomStrEqOrBothNull(pA->name,pB->name) || !DomAttrSetEqual(pA,pB) ){
+		 || !DomStrEqOrBothNull(pA->name,pB->name) || !DomAttrSetEqual(pA,pB)
+		 || !DomNsDefSetEqual(pA,pB,bModern) ){
 			return 0;
 		}
 		break;
@@ -3259,7 +3295,7 @@ static int DomNodesEqual(xmlNodePtr pA,xmlNodePtr pB)
 	pKidA = pA->children;
 	pKidB = pB->children;
 	while( pKidA && pKidB ){
-		if( !DomNodesEqual(pKidA,pKidB) ){
+		if( !DomNodesEqual(pKidA,pKidB,bModern) ){
 			return 0;
 		}
 		pKidA = pKidA->next;
@@ -3273,7 +3309,7 @@ DOM_METHOD(vm_builtin_DOMNode_isEqualNode)
 	phl_domnode *pNd = DomThisNode(pCtx);
 	phl_domnode *pOtherNd = (nArg > 0 && !ph7_value_is_null(apArg[0])) ? DomObjArg(apArg[0]) : 0;
 	ph7_result_bool(pCtx,pNd != 0 && pOtherNd != 0
-		&& DomNodesEqual((xmlNodePtr)pNd->pNode,(xmlNodePtr)pOtherNd->pNode));
+		&& DomNodesEqual((xmlNodePtr)pNd->pNode,(xmlNodePtr)pOtherNd->pNode,DomThisModern(pCtx)));
 	return PH7_OK;
 }
 
