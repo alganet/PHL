@@ -5932,8 +5932,13 @@ static int vm_builtin_ReflectionClass_getStaticPropertyValue(ph7_context *pCtx, 
 			/* php says "Typed property" HERE and "Typed static property" from
 			 * ReflectionProperty::getValue() and from `A::$s` itself — the
 			 * three wordings were checked against the oracle, they really do
-			 * differ by call site. */
-			ph7_class *pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+			 * differ by call site. A $default, when given, answers instead. */
+			ph7_class *pDecl;
+			if( nArg > 1 ){
+				ph7_result_value(pCtx, apArg[1]);
+				return PH7_OK;
+			}
+			pDecl = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 			return PH7_VmThrowException(pCtx, "Error",
 				"Typed property %z::$%z must not be accessed before initialization",
 				&pDecl->sDisp, &pAttr->sName);
