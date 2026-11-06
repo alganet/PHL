@@ -9955,11 +9955,19 @@ static int VmBuildEffectiveArgMap(ph7_vm *pVm, VmCallArgMap *pCompile,
 		/* Every actual slot is positional — keep the fast positional path. */
 		return 0;
 	}
+	/* pEff is the caller's stack local: every field this map does not set is
+	 * zero, the per-slot side tables (aKeepRef, aArgLine) included */
+	SyZero(pEff,sizeof(VmCallArgMap));
 	pEff->bHasNamed = 1;
 	pEff->bFromUnpack = 1; /* picks php's ` during unpacking` refusal wording */
 	pEff->bIsNamespaced = pCompile ? pCompile->bIsNamespaced : 0;
 	pEff->bStrict = pCompile ? pCompile->bStrict : 0;
 	pEff->nOrigNameLit = pCompile ? pCompile->nOrigNameLit : 0;
+	if( pCompile ){
+		/* what describes the CALL rather than its argument positions */
+		pEff->nNewClassInstr = pCompile->nNewClassInstr;
+		pEff->sNewAnon = pCompile->sNewAnon;
+	}
 	/* This map is only ever built for a SPREAD call, whose runtime positions do not
 	 * match the ones the compiler classified — so it carries no argument shapes and
 	 * the by-ref binders fall back to their runtime test. Zeroed explicitly: pStorage
