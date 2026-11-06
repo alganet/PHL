@@ -7560,7 +7560,13 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	 * and user agent. The slot was stored and answered and READ BY NOTHING until
 	 * there was an http:// wrapper to read it; a file:// open ignores it exactly
 	 * as php's does. */
-	PH7_StreamCtxArm(pVm,PH7_StreamCtxFromValue(&pVm->sXmlStreamsCtx));
+	{
+		/* ...and when none was set, the DEFAULT context, made on demand: php's
+		 * opener asks php_stream_context_from_zval(NULL), so a userland wrapper
+		 * always sees a context, stream_context_set_default()'s options in it. */
+		phl_stream_ctx *pXmlCtx = PH7_StreamCtxFromValue(&pVm->sXmlStreamsCtx);
+		PH7_StreamCtxArm(pVm,pXmlCtx ? pXmlCtx : PH7_StreamCtxDefault(pVm));
+	}
 	/* php's libxml opener stats a plain name QUIETLY first, so a name
 	 * open_basedir refuses reads as one that is not there */
 	bBasedir = pStream == pVm->pDefStream && !PH7_VmBasedirAllows(pVm,zFile);
