@@ -654,6 +654,16 @@ static void VmSessDestroyBadStore(ph7_vm *pVm,SyBlob *pFile,const char *zFunc)
 	if( pSess ){
 		VmSessEmptyArray(pVm,pSess);
 	}
+	if( zFunc == 0 ){
+		/* php_session_cancel_decode() from the zend_catch of a fatal error's
+		 * bailout: no function is running any more, so php names none and no
+		 * place -- `Unknown: ... in Unknown on line 0` */
+		pVm->bNoFrameLoc = 1;
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+			"Unknown: Failed to decode session object. Session has been destroyed");
+		pVm->bNoFrameLoc = 0;
+		return;
+	}
 	SyBufferFormat(zMsg,sizeof(zMsg),
 		"%s(): Failed to decode session object. Session has been destroyed",zFunc);
 	PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
@@ -919,6 +929,12 @@ static int VmSessLoad(ph7_context *pCtx,SyBlob *pFile,const char *zFunc)
 	PH7_MemObjRelease(&sRes);
 	if( iDec == 0 ){
 		VmSessDestroyBadStore(pVm,pFile,zFunc);
+	}else if( iDec < 0 && pVm->bFatalBailout ){
+		/* a fatal error inside the decode (an autoloader's, say) is not a
+		 * throw the program sees: php catches its bailout, destroys the
+		 * session it was decoding and only then lets the bailout go on, so the
+		 * shutdown functions find $_SESSION empty */
+		VmSessDestroyBadStore(pVm,pFile,0);
 	}
 	return iDec;
 }
