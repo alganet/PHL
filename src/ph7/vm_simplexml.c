@@ -2022,8 +2022,10 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_registerXPathNamespace)
 
 /* ===== addChild / addAttribute ===== */
 
-/* Split `prefix:local`, php's qualified-name form. */
-static void SxeSplitQName(const char *zName,int nName,const char **pzPfx,int *pnPfx,
+/* Split `prefix:local` the way libxml's xmlSplitQName2 splits it for php: a
+ * name with no colon, or with one in FIRST place, has no prefix at all and is
+ * all local name. Answers whether a prefix was split off. */
+static int SxeSplitQName(const char *zName,int nName,const char **pzPfx,int *pnPfx,
 	const char **pzLocal,int *pnLocal)
 {
 	int i;
@@ -2031,59 +2033,67 @@ static void SxeSplitQName(const char *zName,int nName,const char **pzPfx,int *pn
 	*pnPfx = 0;
 	*pzLocal = zName;
 	*pnLocal = nName;
+	if( nName > 0 && zName[0] == ':' ){
+		return 0;
+	}
 	for( i = 0 ; i < nName ; ++i ){
 		if( zName[i] == ':' ){
 			*pzPfx = zName;
 			*pnPfx = i;
 			*pzLocal = zName + i + 1;
 			*pnLocal = nName - i - 1;
-			return;
+			return 1;
 		}
 	}
+	return 0;
 }
 /*
- * The namespace a new child or attribute is put in: the one the caller named
- * (declared on the node when the document has no binding for it yet), or the
- * one the qualified name's prefix is already bound to, or none -- in which case
- * libxml gives a child the parent's default binding.
+ * The namespace both add methods put a new node in once the script NAMED a
+ * URI: the binding the document already has for it, searched from pFrom, or
+ * a new declaration on pOn carrying the qualified name's prefix (none when it
+ * had none). A prefix with no URI is never looked up -- php drops it.
  */
-static xmlNsPtr SxeResolveNs(ph7_vm *pVm,xmlNodePtr pNode,const char *zPfx,int nPfx,
-	const char *zHref,int nHref,int bHave)
+static xmlNsPtr SxeNsForHref(ph7_vm *pVm,xmlNodePtr pFrom,xmlNodePtr pOn,
+	const char *zHref,int nHref,const char *zPfx,int nPfx)
 {
 	SyBlob sP,sH;
-	xmlNsPtr pNs = 0;
-	if( bHave ){
-		SxeCopyZ(pVm,&sH,zHref,nHref);
+	xmlNsPtr pNs;
+	SxeCopyZ(pVm,&sH,zHref,nHref);
+	pNs = xmlSearchNsByHref(pFrom->doc,pFrom,(const xmlChar *)SyBlobData(&sH));
+	if( pNs == 0 ){
 		SxeCopyZ(pVm,&sP,zPfx,nPfx);
-		pNs = xmlSearchNsByHref(pNode->doc,pNode,(const xmlChar *)SyBlobData(&sH));
-		if( pNs == 0 ){
-			pNs = xmlNewNs(pNode,(const xmlChar *)SyBlobData(&sH),
-				nPfx > 0 ? (const xmlChar *)SyBlobData(&sP) : 0);
-		}
-		SyBlobRelease(&sH);
-		SyBlobRelease(&sP);
-		return pNs;
-	}
-	if( zPfx && nPfx > 0 ){
-		SxeCopyZ(pVm,&sP,zPfx,nPfx);
-		pNs = xmlSearchNs(pNode->doc,pNode,(const xmlChar *)SyBlobData(&sP));
+		pNs = xmlNewNs(pOn,(const xmlChar *)SyBlobData(&sH),
+			nPfx > 0 ? (const xmlChar *)SyBlobData(&sP) : 0);
 		SyBlobRelease(&sP);
 	}
+	SyBlobRelease(&sH);
 	return pNs;
 }
+/*
+ * SimpleXMLElement::addChild(string $qualifiedName, ?string $value = null,
+ *                            ?string $namespace = null)
+ *
+ * The child is made in its parent's namespace; a URI moves it to the binding
+ * the PARENT can see (or one declared on the child), and an EMPTY URI takes it
+ * out of every namespace with an `xmlns=""` of its own. The object answered
+ * filters by the child's namespace prefix whenever a prefix or a URI was
+ * given -- `addChild('a:kid', null, $uri)->inner` asks for `a:inner` -- and by
+ * nothing otherwise, whatever filter the receiver had.
+ */
 SXE_METHOD(vm_builtin_SimpleXMLElement_addChild)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = SxeThis(pCtx);
 	xmlNodePtr pNode = pThis ? SxeMethodNode(pThis) : 0;
-	int nQ = 0,nVal = 0,nHref = 0,bHaveNs = 0;
+	int nQ = 0,nVal = 0,nHref = 0,bHaveNs = 0,bPfx;
 	const char *zQ = nArg > 0 ? ph7_value_to_string(apArg[0],&nQ) : "";
 	const char *zVal = 0,*zHref = 0,*zPfx,*zLocal;
+	const char *zRet = 0;
 	int nPfx,nLocal;
 	SyBlob sLocal;
 	const char *zL;
-	xmlNsPtr pNs;
 	xmlNodePtr pNew;
+	phl_domnode *pRes;
 	SyBlob sVal;
 	sxu32 nMark;
 	if( nQ < 1 ){
@@ -2108,7 +2118,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addChild)
 		zHref = ph7_value_to_string(apArg[2],&nHref);
 		bHaveNs = 1;
 	}
-	SxeSplitQName(zQ,nQ,&zPfx,&nPfx,&zLocal,&nLocal);
+	bPfx = SxeSplitQName(zQ,nQ,&zPfx,&nPfx,&zLocal,&nLocal);
 	zL = SxeCopyZ(pVm,&sLocal,zLocal,nLocal);
 	SyBlobInit(&sVal,&pVm->sAllocator);
 	if( nVal > 0 ){
@@ -2128,21 +2138,38 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addChild)
 	PH7_LibxmlCaptureEnd(pVm,nMark,"SimpleXMLElement::addChild");
 	SyBlobRelease(&sVal);
 	SyBlobRelease(&sLocal);
-	/* The namespace is resolved against the NEW node and declared THERE when the
-	 * document has no binding for it -- `addChild('q:n','v','urn:q')` prints
-	 * `<q:n xmlns:q="urn:q">`, not a declaration hoisted onto the parent. */
-	if( pNew ){
-		pNs = SxeResolveNs(pVm,pNew,zPfx,nPfx,zHref,nHref,bHaveNs);
-		if( pNs ){
-			xmlSetNs(pNew,pNs);
-		}
-	}
 	if( pNew == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	return SxeResultObj(pCtx,SxeDerive(pVm,pThis,pNew,SXE_ITER_NONE,0,0));
+	if( bHaveNs ){
+		if( nHref == 0 ){
+			SyBlob sP;
+			pNew->ns = 0;
+			SxeCopyZ(pVm,&sP,zPfx,nPfx);
+			xmlNewNs(pNew,(const xmlChar *)"",bPfx ? (const xmlChar *)SyBlobData(&sP) : 0);
+			SyBlobRelease(&sP);
+		}else{
+			pNew->ns = SxeNsForHref(pVm,pNode,pNew,zHref,nHref,zPfx,nPfx);
+		}
+	}
+	if( (bPfx || bHaveNs) && pNew->ns && pNew->ns->prefix ){
+		zRet = (const char *)pNew->ns->prefix;
+	}
+	pRes = SxeResOf(pThis);
+	return SxeResultObj(pCtx,SxeNew(pVm,pThis->pClass,pRes ? pRes->pShell : 0,pNew,
+		SXE_ITER_NONE,0,0,zRet,zRet ? (int)SyStrlen(zRet) : 0,1));
 }
+/*
+ * SimpleXMLElement::addAttribute(string $qualifiedName, string $value,
+ *                                ?string $namespace = null)
+ *
+ * php's rules: a URI needs a PREFIX ("Attribute requires prefix for
+ * namespace", and nothing added); a prefix without a URI is dropped, so
+ * `addAttribute('p:a', 'v')` adds a plain `a`; the "already exists" test asks
+ * for the name in the URI the script wrote, and a DTD-declared default is no
+ * attribute that exists.
+ */
 SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 {
 	ph7_class_instance *pThis = SxeThis(pCtx);
@@ -2155,9 +2182,9 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 	const char *zQ = nArg > 0 ? ph7_value_to_string(apArg[0],&nQ) : "";
 	const char *zVal = 0,*zHref = 0,*zPfx,*zLocal;
 	int nPfx,nLocal;
-	SyBlob sLocal;
+	SyBlob sLocal,sHref;
 	const char *zL;
-	xmlNsPtr pNs;
+	xmlNsPtr pNs = 0;
 	xmlAttrPtr pAttr;
 	SyBlob sVal;
 	if( nQ < 1 ){
@@ -2175,13 +2202,22 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 		zHref = ph7_value_to_string(apArg[2],&nHref);
 		bHaveNs = 1;
 	}
-	SxeSplitQName(zQ,nQ,&zPfx,&nPfx,&zLocal,&nLocal);
+	if( !SxeSplitQName(zQ,nQ,&zPfx,&nPfx,&zLocal,&nLocal) && nHref > 0 ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Attribute requires prefix for namespace");
+		return PH7_OK;
+	}
 	zL = SxeCopyZ(pCtx->pVm,&sLocal,zLocal,nLocal);
-	pNs = SxeResolveNs(pCtx->pVm,pNode,zPfx,nPfx,zHref,nHref,bHaveNs);
-	if( xmlHasNsProp(pNode,(const xmlChar *)zL,pNs ? pNs->href : 0) ){
+	SxeCopyZ(pCtx->pVm,&sHref,zHref,nHref);
+	pAttr = xmlHasNsProp(pNode,(const xmlChar *)zL,
+		bHaveNs ? (const xmlChar *)SyBlobData(&sHref) : 0);
+	SyBlobRelease(&sHref);
+	if( pAttr && pAttr->type != XML_ATTRIBUTE_DECL ){
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Attribute already exists");
 		SyBlobRelease(&sLocal);
 		return PH7_OK;
+	}
+	if( bHaveNs ){
+		pNs = SxeNsForHref(pCtx->pVm,pNode,pNode,zHref,nHref,zPfx,nPfx);
 	}
 	SyBlobInit(&sVal,&pCtx->pVm->sAllocator);
 	if( nVal > 0 ){
@@ -2190,8 +2226,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 	SyBlobNullAppend(&sVal);
 	/* Unlike addChild, the VALUE is data: php escapes it, so `'a&b'` lands as
 	 * three characters and comes back out as `a&amp;b`. */
-	pAttr = pNs ? xmlNewNsProp(pNode,pNs,(const xmlChar *)zL,(const xmlChar *)"")
-		: xmlNewProp(pNode,(const xmlChar *)zL,(const xmlChar *)"");
+	pAttr = xmlNewNsProp(pNode,pNs,(const xmlChar *)zL,(const xmlChar *)"");
 	SxeSetText(pThis,(xmlNodePtr)pAttr,(const char *)SyBlobData(&sVal));
 	SyBlobRelease(&sVal);
 	SyBlobRelease(&sLocal);
