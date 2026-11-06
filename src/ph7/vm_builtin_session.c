@@ -2045,6 +2045,13 @@ static int vm_builtin_session_set_cookie_params(ph7_context *pCtx,int nArg,ph7_v
 			"session_set_cookie_params(): Argument #1 ($lifetime_or_options) must be"
 			" of type array|int, %s given",PH7_MemObjTypeDump(apArg[0]));
 	}
+	if( !PH7_VmIniGetBool(pVm,"session.use_cookies",1) ){
+		/* php's first refusal: there is no cookie for the parameters to shape */
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+			"session_set_cookie_params(): Session cookies cannot be used when session.use_cookies is disabled");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	/* Both refusals are about the header the parameters would have gone into: one
 	 * already written, or one this session already sent. */
 	if( VmSessLocked(pCtx,"session_set_cookie_params","Session cookie parameters",1) ){
