@@ -2744,21 +2744,40 @@ static void SxeClone(ph7_vm *pVm,ph7_class_instance *pCopy,ph7_class_instance *p
  * So `$x->kid == $x->kid` is true (both stand on the same element and ask the
  * same question of it) while two documents parsed from the SAME BYTES are never
  * equal, and neither are two objects over different nodes however alike their
- * tables. An object with no node equals another with no node and nothing else.
+ * tables. An object with no node equals another with no node over the same
+ * document, and nothing else.
  */
 static void SxeCmp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeCmpCtx *pCtx)
 {
 	ph7_class_instance *pOther;
+	ph7_class *pClass;
+	phl_domnode *pRa,*pRb;
 	xmlNodePtr pA,pB;
 	(void)pVm;
 	pOther = pCtx->pOther;
-	if( pOther == 0 || PH7_NativeAttr(pOther,SXE_RES) == 0 ){
+	if( pOther == 0 ){
+		return;
+	}
+	/* php's fallback: an object of another class -- one without this
+	 * handler -- is compared the standard way. The class decides, not the
+	 * state: an object that never got a node is still one of ours. */
+	for( pClass = pOther->pClass ; pClass && pClass->xCmp != SxeCmp ; pClass = pClass->pBase ){}
+	if( pClass == 0 ){
 		return;
 	}
 	pA = SxeNodeOf(pThis);
 	pB = SxeNodeOf(pOther);
 	pCtx->bAnswered = 1;
-	pCtx->iResult = (pA == 0 && pB == 0) ? 0 : (pA == pB ? 0 : 1);
+	if( pA || pB ){
+		pCtx->iResult = pA == pB ? 0 : 1;
+		return;
+	}
+	/* two objects standing on no node are equal only over the SAME document
+	 * -- two never-constructed ones have none, and are not */
+	pRa = SxeResOf(pThis);
+	pRb = SxeResOf(pOther);
+	pCtx->iResult = (pRa && pRb && pRa->pShell && pRb->pShell
+		&& pRa->pShell->pDoc == pRb->pShell->pDoc) ? 0 : 1;
 }
 PH7_PRIVATE sxi32 PH7_VmInstallSimpleXml(ph7_vm *pVm)
 {
