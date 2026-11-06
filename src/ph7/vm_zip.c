@@ -454,7 +454,9 @@ static const char * ZipEntName(phl_zip_ent *pEnt,int iFlags,sxu32 *pnName)
  * The entry a NAME resolves to, with php's two lookup flags: FL_NOCASE compares
  * case-insensitively, FL_NODIR ignores the directory part of the stored name.
  * A deleted entry is not found -- its index is still there and nothing answers
- * to it, which is what makes `deleteName()` visible before `close()`.
+ * to it, which is what makes `deleteName()` visible before `close()` -- except
+ * by FL_UNCHANGED, which asks the archive as it is on disk, where the entry
+ * still stands under its original name.
  */
 static phl_zip_ent * ZipFind(phl_zip *pZip,const char *zName,sxu32 nName,int iFlags,sxu32 *pnIdx)
 {
@@ -463,7 +465,9 @@ static phl_zip_ent * ZipFind(phl_zip *pZip,const char *zName,sxu32 nName,int iFl
 		phl_zip_ent *pEnt = pZip->apEnt[i];
 		const char *z;
 		sxu32 n,nOff = 0;
-		if( pEnt->bDeleted || pEnt->bNameHidden ){
+		if( (iFlags & ZIP_FL_UNCHANGED) == 0 && (pEnt->bDeleted || pEnt->bNameHidden) ){
+			/* (libzip's name hash keeps a deleted entry's ORIGINAL index, so an
+			 * FL_UNCHANGED lookup still lands on it) */
 			continue;
 		}
 		z = ZipEntName(pEnt,iFlags,&n);
@@ -3375,6 +3379,16 @@ static int vm_builtin_ZipArchive_getFromIndex(ph7_context *pCtx,int nArg,ph7_val
 	int rc;
 	if( pZip == 0 ){
 		return PH7_OK;
+	}
+	if( nArg > 2 && (ph7_value_to_int(apArg[2]) & ZIP_FL_UNCHANGED) ){
+		/* the archive as on disk: a deleted entry still stands at its index,
+		 * an added one is nothing there */
+		sxi64 iIdx = ph7_value_to_int64(apArg[0]);
+		pEnt = (iIdx >= 0 && (sxu64)iIdx < (sxu64)pZip->nEnt) ? pZip->apEnt[(sxu32)iIdx] : 0;
+		if( pEnt == 0 || pEnt->bNew ){
+			return ZipFail(pCtx,pZip,ZIP_ER_INVAL);
+		}
+		return ZipGetFrom(pCtx,pZip,pEnt,nArg > 1 ? apArg[1] : 0);
 	}
 	pEnt = ZipArgIndex(pCtx,pZip,apArg[0],&rc);
 	return pEnt ? ZipGetFrom(pCtx,pZip,pEnt,nArg > 1 ? apArg[1] : 0) : rc;
