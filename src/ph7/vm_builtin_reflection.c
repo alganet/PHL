@@ -7319,10 +7319,15 @@ static int vm_builtin_ReflectionFunc_getClosureUsedVariables(ph7_context *pCtx, 
 		 && SyMemcmp(SyStringData(&aEnv[n].sName), "this", sizeof("this")-1) == 0 ){
 			continue;
 		}
-		if( (aEnv[n].iFlags & VM_FUNC_ARG_BY_REF) && aEnv[n].nIdx != SXU32_HIGH ){
-			/* Captured by reference: report the slot's live value */
-			ph7_value *pLive = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj, aEnv[n].nIdx);
-			ReflectMapAddDyn(pCtx, pOut, &aEnv[n].sName, pLive ? pLive : &aEnv[n].sValue);
+		if( (aEnv[n].iFlags & VM_FUNC_ARG_BY_REF) && aEnv[n].nIdx != SXU32_HIGH
+		 && PH7_MemObjAt(&pCtx->pVm->aMemObj, aEnv[n].nIdx) != 0 ){
+			/* Captured by reference: the element IS that reference -- php's array
+			 * holds the reference the closure holds, so var_dump marks it `&` and
+			 * a write through the element reaches the captured variable */
+			ph7_value sKey;
+			PH7_MemObjInitFromString(pCtx->pVm, &sKey, &aEnv[n].sName);
+			PH7_HashmapInsertByRef((ph7_hashmap *)pOut->x.pOther, &sKey, aEnv[n].nIdx);
+			PH7_MemObjRelease(&sKey);
 			continue;
 		}
 		ReflectMapAddDyn(pCtx, pOut, &aEnv[n].sName, &aEnv[n].sValue);
