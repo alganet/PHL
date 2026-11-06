@@ -14191,6 +14191,16 @@ DOM_METHOD(vm_builtin_DOMImplementation_createDocumentType)
 			"DOMImplementation::createDocumentType(): Argument #1 ($qualifiedName) "
 			"must not be empty");
 	}
+	/* php reads the name as a URI first, and a percent-encoded NUL anywhere in
+	 * it is refused before anything is built (bug 79971): a warning, and false
+	 * rather than a doctype. (The same reading cuts a name with an OPAQUE part
+	 * to that part, which libxml's parser never reports for a name.) */
+	if( strstr(zName,"%00") ){
+		PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,
+			"DOMImplementation::createDocumentType(): URI must not contain percent-encoded NUL bytes");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	pDtd = xmlNewDtd(0,(const xmlChar *)zName,
 		zPub[0] ? (const xmlChar *)zPub : 0,
 		zSys[0] ? (const xmlChar *)zSys : 0);
