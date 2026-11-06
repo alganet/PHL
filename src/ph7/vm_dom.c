@@ -14,6 +14,7 @@
 #include <libxml/relaxng.h>
 #include <libxml/valid.h>
 #include <libxml/xinclude.h>
+#include <libxml/uri.h>
 #include <libxml/encoding.h>
 #include <libxml/HTMLparser.h>
 #include <libxml/HTMLtree.h>
@@ -7360,6 +7361,42 @@ static int DomPathResolvable(ph7_context *pCtx,const char *zFile,int nFile)
 	return 1;
 }
 /*
+ * php_is_stream_path: a name whose scheme is followed by `://` -- or the one
+ * scheme that is not, `data:` -- is a stream's own name.
+ */
+static int DomIsStreamPath(const char *z)
+{
+	int n = 0;
+	if( z == 0 ){
+		return 0;
+	}
+	while( (z[n] >= 'a' && z[n] <= 'z') || (z[n] >= 'A' && z[n] <= 'Z')
+	    || (z[n] >= '0' && z[n] <= '9') || z[n] == '+' || z[n] == '-' || z[n] == '.' ){
+		n++;
+	}
+	return z[n] == ':' && n > 1
+		&& ((z[n+1] == '/' && z[n+2] == '/') || (n == 4 && SyStrnicmp(z,"data",4) == 0));
+}
+/*
+ * The modern documents' URI is a URI: php puts `file://` in front of the name
+ * libxml gave a file the parser read, unless it is already one or names a
+ * stream of its own. (php's own form on Windows is `file:///` + the drive.)
+ */
+static xmlChar * DomFileUri(const xmlChar *zName)
+{
+	xmlChar *zOut;
+	if( zName == 0 || DomIsStreamPath((const char *)zName)
+	 || xmlStrncmp(zName,(const xmlChar *)"file:/",6) == 0 ){
+		return zName ? xmlStrdup(zName) : 0;
+	}
+#if defined(__WINNT__) || defined(_WIN32)
+	zOut = xmlStrdup((const xmlChar *)"file:///");
+#else
+	zOut = xmlStrdup((const xmlChar *)"file://");
+#endif
+	return zOut ? xmlStrcat(zOut,zName) : 0;
+}
+/*
  * The path php names a loaded file by: the VFS's canonical absolute name, or
  * the working directory joined to it when the file does not exist and there is
  * nothing to canonicalize. Answers it NUL-terminated in *pOut.
@@ -7530,7 +7567,7 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	}else if( !bVerbatim && nFile >= (int)sizeof("file://localhost/")-1
 	 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
 		DomAbsPath(pCtx,zFile + sizeof("file://localhost")-1,pPath);
-	}else if( bVerbatim || nScheme > 0 ){
+	}else if( bVerbatim || nScheme > 0 || DomIsStreamPath(zFile) ){
 		/* (a url is libxml's name for itself, never a path to make absolute --
 		 * a file uri naming another host included) */
 		SyBlobInit(pPath,&pVm->sAllocator);
@@ -21097,7 +21134,38 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 				"Cannot open file '%.*s'",nSrc,zSrc);
 		}
 		SyBlobInit(&sPath,&pVm->sAllocator);
-		DomAbsPath(pCtx,zSrc,&sPath);
+		{
+			/* php names a PLAIN file by the path it opened, as a file:// URI,
+			 * and anything a wrapper read by the name as written */
+			const char *zLocal = zSrc;
+			if( nSrc >= (int)sizeof("file:///")-1
+			 && SyStrnicmp(zSrc,"file:///",sizeof("file:///")-1) == 0 ){
+				zLocal = zSrc + sizeof("file://")-1;
+			}else if( nSrc >= (int)sizeof("file://localhost/")-1
+			 && SyStrnicmp(zSrc,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
+				zLocal = zSrc + sizeof("file://localhost")-1;
+			}else if( PH7_VmUrlSchemeLen(zSrc,nSrc) > 0 || DomIsStreamPath(zSrc) ){
+				zLocal = 0;
+			}
+			if( zLocal ){
+				SyBlob sAbs;
+				xmlChar *zConv,*zUri;
+				DomAbsPath(pCtx,zLocal,&sAbs);
+				zConv = xmlPathToURI((const xmlChar *)SyBlobData(&sAbs));
+				zUri = zConv ? DomFileUri(zConv) : 0;
+				if( zUri ){
+					SyBlobAppend(&sPath,zUri,(sxu32)xmlStrlen(zUri));
+					xmlFree(zUri);
+				}
+				if( zConv ){
+					xmlFree(zConv);
+				}
+				SyBlobRelease(&sAbs);
+			}else{
+				SyBlobAppend(&sPath,zSrc,(sxu32)nSrc);
+			}
+			SyBlobNullAppend(&sPath);
+		}
 	}else{
 		SyBlobInit(&sBody,&pVm->sAllocator);
 		SyBlobAppend(&sBody,zSrc,(sxu32)nSrc);
@@ -21570,6 +21638,13 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromFile)
 			"XML fragment is not well-formed");
 	}
 	DomModernDefaultEncoding(pDoc,zEnc);
+	if( pDoc->URL ){
+		xmlChar *zUri = DomFileUri(pDoc->URL);
+		if( zUri ){
+			xmlFree((void *)pDoc->URL);
+			pDoc->URL = zUri;
+		}
+	}
 	pThis = DomNewModernDoc(pCtx,pDoc);
 	if( pThis == 0 ){
 		return PH7_ContextMemoryError(pCtx);
