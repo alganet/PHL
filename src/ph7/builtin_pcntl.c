@@ -200,7 +200,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallPcntl(ph7_vm *pVm)
 #ifdef __linux__
 #include <sched.h>
 #endif
-#include <sys/param.h>    /* HZ, which php divides si_utime/si_stime by */
+#include <sys/param.h>
 
 /* php's own bound on a signal number, and the one its diagnostics quote. */
 #ifndef NSIG
@@ -212,11 +212,6 @@ PH7_PRIVATE sxi32 PH7_VmInstallPcntl(ph7_vm *pVm)
  * kernel coalesces a non-realtime signal that is already queued, so the depth
  * that matters is "distinct signals delivered between two drains". */
 #define PCNTL_QUEUE 64
-
-/* php divides si_utime/si_stime by HZ. */
-#ifndef HZ
-#define HZ 100
-#endif
 
 typedef struct pcntl_event pcntl_event;
 struct pcntl_event {
@@ -382,13 +377,22 @@ static void PcntlSigInfoArray(ph7_vm *pVm,ph7_value *pArray,int signo,const sigi
 		ph7_value_int64(pVal,(ph7_int64)pInfo->si_status);
 		ph7_array_add_strkey_elem(pArray,"status",pVal);
 #ifdef si_utime
-		ph7_value_double(pVal,(double)pInfo->si_utime / (double)HZ);
+		/* the raw clock_t, as a float (add_assoc_double) */
+		ph7_value_double(pVal,(double)pInfo->si_utime);
 		ph7_array_add_strkey_elem(pArray,"utime",pVal);
 #endif
 #ifdef si_stime
-		ph7_value_double(pVal,(double)pInfo->si_stime / (double)HZ);
+		ph7_value_double(pVal,(double)pInfo->si_stime);
 		ph7_array_add_strkey_elem(pArray,"stime",pVal);
 #endif
+		ph7_value_int64(pVal,(ph7_int64)pInfo->si_pid);
+		ph7_array_add_strkey_elem(pArray,"pid",pVal);
+		ph7_value_int64(pVal,(ph7_int64)pInfo->si_uid);
+		ph7_array_add_strkey_elem(pArray,"uid",pVal);
+		break;
+	case SIGUSR1:
+	case SIGUSR2:
+		/* who sent it */
 		ph7_value_int64(pVal,(ph7_int64)pInfo->si_pid);
 		ph7_array_add_strkey_elem(pArray,"pid",pVal);
 		ph7_value_int64(pVal,(ph7_int64)pInfo->si_uid);
@@ -415,6 +419,14 @@ static void PcntlSigInfoArray(ph7_vm *pVm,ph7_value *pArray,int signo,const sigi
 	default:
 		break;
 	}
+#if defined(SIGRTMIN) && defined(SIGRTMAX)
+	if( SIGRTMIN <= signo && signo <= SIGRTMAX ){
+		ph7_value_int64(pVal,(ph7_int64)pInfo->si_pid);
+		ph7_array_add_strkey_elem(pArray,"pid",pVal);
+		ph7_value_int64(pVal,(ph7_int64)pInfo->si_uid);
+		ph7_array_add_strkey_elem(pArray,"uid",pVal);
+	}
+#endif
 	ph7_release_value(pVm,pVal);
 }
 /*
