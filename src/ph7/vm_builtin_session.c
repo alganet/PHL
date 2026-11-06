@@ -1498,7 +1498,7 @@ static void VmSessSave(ph7_vm *pVm,const char *zWho)
 	if( VmSessHasUser(pVm) ){
 		ph7_value sId,sPayload,sRes;
 		ph7_value *apA[2];
-		int iOp = VM_SESS_OP_WRITE;
+		int iOp = VM_SESS_OP_WRITE,iRan = 0;
 		if( PH7_VmIniGetBool(pVm,"session.lazy_write",1)
 		 && SyBlobLength(&pVm->sSessData) > 0
 		 && SyBlobLength(&sData) == SyBlobLength(&pVm->sSessData)
@@ -1525,9 +1525,30 @@ static void VmSessSave(ph7_vm *pVm,const char *zWho)
 		PH7_MemObjInit(pVm,&sRes);
 		apA[0] = &sId;
 		apA[1] = &sPayload;
-		if( iOp == VM_SESS_OP_WRITE
-		 || VmSessUserCall(pVm,VM_SESS_OP_UPDATE,2,apA,&sRes) == 0 ){
-			VmSessUserCall(pVm,VM_SESS_OP_WRITE,2,apA,&sRes);
+		if( iOp == VM_SESS_OP_UPDATE ){
+			iRan = VmSessUserCall(pVm,VM_SESS_OP_UPDATE,2,apA,&sRes);
+			if( iRan == 0 ){
+				iOp = VM_SESS_OP_WRITE;
+			}
+		}
+		if( iOp == VM_SESS_OP_WRITE ){
+			iRan = VmSessUserCall(pVm,VM_SESS_OP_WRITE,2,apA,&sRes);
+		}
+		if( iRan > 0 && (sRes.iFlags & MEMOBJ_BOOL) && sRes.x.iVal == 0 ){
+			/* php_session_save_current_state(): a store that answered false
+			 * is reported, naming the handler's class and the call */
+			ph7_class_instance *pThis = (ph7_class_instance *)pVm->sSessHandler.x.pOther;
+			char zMsg[640];
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"%s: Failed to write session data using user defined save handler."
+				" (session.save_path: %.*s, handler: %z::%s)",zWho,
+				(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath),
+				&pThis->pClass->sDisp,azSessOp[iOp]);
+			/* raised by the shutdown write, it has no frame to name: php
+			 * reports it `in Unknown on line 0` */
+			pVm->bNoFrameLoc = pVm->bSessAtExit;
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			pVm->bNoFrameLoc = 0;
 		}
 		PH7_MemObjRelease(&sRes);
 		PH7_MemObjRelease(&sPayload);
@@ -1570,8 +1591,12 @@ PH7_PRIVATE void PH7_VmSessionShutdown(ph7_vm *pVm)
 {
 	if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
 		/* php names this caller "PHP Request Shutdown" — there is no frame to
-		 * report against, so a serializer diagnostic raised here says so. */
-		VmSessWrite(pVm,"PHP Request Shutdown");
+		 * report against, so a serializer diagnostic raised here says so --
+		 * unless session_register_shutdown() queued session_write_close() to
+		 * do the writing, which then names itself. */
+		pVm->bSessAtExit = 1;
+		VmSessWrite(pVm,pVm->bSessCloseAtExit ? "session_write_close()" : "PHP Request Shutdown");
+		pVm->bSessAtExit = 0;
 	}
 }
 /* bool session_abort() — drop the in-memory session without writing it back */
@@ -2251,6 +2276,9 @@ static int vm_builtin_session_set_save_handler(ph7_context *pCtx,int nArg,ph7_va
 	PH7_MemObjStore(apArg[0],&pVm->sSessHandler);
 	pVm->bSessOpened = 0;
 	pVm->bSessDefaultMod = 1;   /* the store before "user" becomes SessionHandler's */
+	if( nArg < 2 || ph7_value_to_bool(apArg[1]) ){
+		pVm->bSessCloseAtExit = 1;   /* php's default: session_register_shutdown() */
+	}
 	PH7_VmIniSet(pVm,"session.save_handler",sizeof("session.save_handler")-1,
 		"user",sizeof("user")-1,"session_set_save_handler()");
 	ph7_result_bool(pCtx,1);
@@ -2344,6 +2372,7 @@ static int vm_builtin_session_register_shutdown(ph7_context *pCtx,int nArg,ph7_v
 {
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	pCtx->pVm->bSessCloseAtExit = 1;
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }

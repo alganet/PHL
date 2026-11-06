@@ -4910,6 +4910,10 @@ struct ph7_vm
 	                             * and no SessionHandler::close() since */
 	sxu8 bSessDefaultMod;       /* php's default_mod is set: session.save_handler changed at
 	                             * run time, so SessionHandler has a store to delegate to */
+	sxu8 bSessCloseAtExit;      /* session_register_shutdown() ran (session_set_save_handler()
+	                             * calls it by default): php's shutdown write is then a
+	                             * session_write_close() call, and its diagnostics say so */
+	sxu8 bSessAtExit;           /* the request-shutdown write is running */
 	SyBlob sSessData;           /* the payload the store last handed back or was handed: what
 	                             * session.lazy_write compares the next write against */
 	char zLazyErr[512];         /* the Error a lazy initialization refused with (PH7_ClassInstanceLazyThrow) */

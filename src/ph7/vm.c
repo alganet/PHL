@@ -6221,6 +6221,8 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	pVm->bSessOpened = 0;
 	pVm->bSessParentOpen = 0;
 	pVm->bSessDefaultMod = 0;
+	pVm->bSessCloseAtExit = 0;
+	pVm->bSessAtExit = 0;
 	SyBlobReset(&pVm->sSessData);
 	pVm->json_rc = JSON_ERROR_NONE;
 #ifdef PH7_ENABLE_PCRE
