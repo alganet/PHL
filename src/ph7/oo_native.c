@@ -770,6 +770,7 @@ PH7_PRIVATE sxu32 PH7_ClassNativeDimRefusal(ph7_class_instance *pThis,int iMode,
 		sDim.zThrowClass = 0;
 		sDim.zThrowMsg[0] = 0;
 		sDim.bStored = 0;
+		sDim.bWriteCtx = 0;
 		pClass->xDim(pThis->pVm,pThis,&sDim);
 		if( sDim.zThrowClass ){
 			return SyBufferFormat(zMsg,nMsg,"%s",sDim.zThrowMsg);
@@ -800,6 +801,7 @@ PH7_PRIVATE int PH7_ClassNativeDimStore(ph7_class_instance *pThis,int iMode,
 	pCtx->zThrowClass = 0;
 	pCtx->zThrowMsg[0] = 0;
 	pCtx->bStored = 0;
+	pCtx->bWriteCtx = 0;
 	if( pClass == 0 ){
 		return 0;
 	}

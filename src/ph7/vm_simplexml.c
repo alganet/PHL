@@ -751,6 +751,57 @@ static sxi64 SxeCount(ph7_class_instance *pThis)
 static xmlAttrPtr SxeFindAttr(ph7_class_instance *pThis,xmlNodePtr pNode,
 	const char *zName,int nName);
 static xmlNodePtr SxeAttrBase(ph7_class_instance *pThis);
+/* defined with the write rails below */
+static xmlNodePtr SxeNewChild(ph7_vm *pVm,xmlNodePtr pParent,const char *zName,int nName,
+	const char *zText);
+static xmlNodePtr SxeWriteBase(ph7_vm *pVm,ph7_class_instance *pThis,int bCreate);
+/* Answer pResult with a new "this node" object over pNode. */
+static void SxeAnswerNode(ph7_vm *pVm,ph7_class_instance *pThis,xmlNodePtr pNode,
+	ph7_value *pResult)
+{
+	ph7_class_instance *pSub = SxeDerive(pVm,pThis,pNode,SXE_ITER_NONE,0,0);
+	if( pSub ){
+		PH7_MemObjRelease(pResult);
+		PH7_MemObjInit(pVm,pResult);
+		pResult->x.pOther = pSub;
+		pResult->iFlags = MEMOBJ_OBJ;
+	}
+}
+/*
+ * php's get_property_ptr_ptr: a property fetched as the BASE of a write --
+ * `$x->a->b = v`, `$x->a[] ...`, `$x->a['k'] = v` -- that names no child yet
+ * CREATES it and answers that very node, so the write one level down lands
+ * in the tree. A child that is already there is read the ordinary way.
+ * Answers 1 when it created (and answered).
+ */
+static int SxePropFetchForWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx *pCtx)
+{
+	const SyString *pName = pCtx->pName;
+	xmlNodePtr pBase = SxeTypeOf(pThis) == SXE_ITER_ELEMENT
+		? SxeFirstNode(pThis) : SxeNodeOf(pThis);
+	xmlNodePtr pWalk,pNew;
+	for( pWalk = pBase ? pBase->children : 0 ; pWalk ; pWalk = pWalk->next ){
+		if( pWalk->type == XML_ELEMENT_NODE && SxeMatch(pThis,pWalk) && pWalk->name
+		 && (sxu32)xmlStrlen(pWalk->name) == SyStringLength(pName)
+		 && SyMemcmp(pWalk->name,SyStringData(pName),SyStringLength(pName)) == 0 ){
+			return 0;
+		}
+	}
+	if( SyStringLength(pName) == 0 ){
+		pCtx->zThrowClass = "ValueError";
+		SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+			"Cannot create element with an empty name");
+		return 1;
+	}
+	pNew = SxeNewChild(pVm,SxeWriteBase(pVm,pThis,TRUE),SyStringData(pName),
+		(int)SyStringLength(pName),0);
+	if( pNew == 0 ){
+		return 0;
+	}
+	pCtx->bAnswered = 1;
+	SxeAnswerNode(pVm,pThis,pNew,pCtx->pResult);
+	return 1;
+}
 static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx *pCtx)
 {
 	const SyString *pName = pCtx->pName;
@@ -795,6 +846,10 @@ static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
 			PH7_MemObjRelease(pCtx->pResult);
 			ph7_value_bool(pCtx->pResult,bAns);
 		}
+		return;
+	}
+	if( pCtx->iMode == PH7_NATIVE_PROP_READ && pCtx->bWriteCtx
+	 && SxePropFetchForWrite(pVm,pThis,pCtx) ){
 		return;
 	}
 	if( SxeTypeOf(pThis) == SXE_ITER_ELEMENT ){
@@ -1330,12 +1385,73 @@ static xmlNodePtr SxeAttrBase(ph7_class_instance *pThis)
 	}
 	return SxeFirstNode(pThis);
 }
+/*
+ * php's read_dimension with BP_VAR_W for a POSITION -- `$x->a[]->b = v`,
+ * `$x->a[2]['k'] = v`: the node at that position when there is one, and
+ * otherwise a new sibling named like the set's first node, the same append a
+ * positional WRITE makes (and the same warning past the end; a negative
+ * position or a non-zero one on "this node" warns and makes nothing). A set
+ * that finds no node at all answers nothing.
+ */
+static void SxeDimFetchForWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
+{
+	int iType = SxeTypeOf(pThis);
+	int bKey = pCtx->pOffset != 0;
+	sxi64 iOfs = bKey ? ph7_value_to_int64(pCtx->pOffset) : 0;
+	sxi64 nCount = 0;
+	xmlNodePtr pMy,pHit = 0;
+	int bAppendable = 1;
+	if( iType == SXE_ITER_CHILD ){
+		pMy = SxeNodeOf(pThis);
+		if( bKey ){
+			pHit = SxeNodeAtOffset(pThis,iOfs,&nCount);
+		}
+	}else{
+		pMy = iType == SXE_ITER_NONE ? SxeNodeOf(pThis) : SxeFirstNode(pThis);
+		if( pMy == 0 ){
+			return;
+		}
+		if( iType == SXE_ITER_NONE ){
+			if( bKey && iOfs != 0 ){
+				bAppendable = 0;
+			}else{
+				pHit = pMy;
+			}
+		}else if( bKey ){
+			pHit = SxeNodeAtOffset(pThis,iOfs,&nCount);
+		}
+	}
+	if( pMy == 0 ){
+		return;
+	}
+	if( pHit == 0 ){
+		if( bKey && (iOfs < 0 || nCount < iOfs) ){
+			SxeCallerWarn(pVm,
+				"Cannot add element %s number %qd when only %qd such elements exist",
+				pMy->name ? (const char *)pMy->name : "",iOfs,nCount);
+		}
+		if( !bAppendable || (bKey && iOfs < 0) || pMy->parent == 0 ){
+			return;
+		}
+		pHit = xmlNewTextChild(pMy->parent,pMy->ns,pMy->name,0);
+		if( pHit == 0 ){
+			return;
+		}
+	}
+	SxeAnswerNode(pVm,pThis,pHit,pCtx->pResult);
+}
 static void SxeDimRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
 {
 	ph7_class_instance *pSub = 0;
 	int bIsset = pCtx->iMode == PH7_NATIVE_DIM_ISSET;
 	int bEmpty = pCtx->iMode == PH7_NATIVE_DIM_NOTEMPTY;
 	xmlNodePtr pHit = 0;
+	if( pCtx->iMode == PH7_NATIVE_DIM_READ && pCtx->bWriteCtx
+	 && SxeTypeOf(pThis) != SXE_ITER_ATTRLIST
+	 && (pCtx->pOffset == 0 || SxeDimIsInt(pCtx->pOffset)) ){
+		SxeDimFetchForWrite(pVm,pThis,pCtx);
+		return;
+	}
 	if( SxeDimIsInt(pCtx->pOffset) ){
 		pHit = SxeNodeAtOffset(pThis,ph7_value_to_int64(pCtx->pOffset),0);
 	}else if( pCtx->pOffset ){

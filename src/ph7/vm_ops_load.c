@@ -2316,6 +2316,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 			sDim.zThrowClass = 0;
 			sDim.zThrowMsg[0] = 0;
 			sDim.bStored = 0;
+			sDim.bWriteCtx = !bIsset && !bRmwCtx && VmIdxFetchForWrite(pInstr,iP2);
 			PH7_ClassNativeDim(pInst,&sDim);
 			if( iP2 == 6 && sDim.zThrowClass == 0 && ph7_value_to_bool(&sResult) ){
 				/* empty(): php asks has_dimension first and reads the VALUE only on
@@ -3255,6 +3256,7 @@ static sxi32 VmObjectDimRead(ph7_vm *pVm,ph7_class_instance *pInst,ph7_value *pK
 		sDim.zThrowClass = 0;
 		sDim.zThrowMsg[0] = 0;
 		sDim.bStored = 0;
+		sDim.bWriteCtx = 0;
 		PH7_ClassNativeDim(pInst,&sDim);
 		return SXRET_OK;
 	}
