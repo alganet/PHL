@@ -2637,6 +2637,14 @@ static int vm_builtin_openssl_seal(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( nArg < 6 && EVP_CIPHER_get_iv_length(pCipher) > 0 ){
+		/* the generated IV goes back through &$iv: a cipher that uses one is
+		 * refused when the caller gave nowhere to put it */
+		if( pFetched ){ EVP_CIPHER_free(pFetched); }
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #6 ($iv) cannot be null for the chosen cipher algorithm",
+			ph7_function_name(pCtx));
+	}
 	/* Zeroed AS THEY ARE TAKEN, not after the four succeed: the cleanup at
 	 * `done:` walks apKey[] and aOwn[], and a partial allocation failure would
 	 * otherwise send it through uninitialized pointers. */
@@ -2772,6 +2780,20 @@ static int vm_builtin_openssl_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 			"Unable to coerce parameter 4 into a private key");
 		if( pFetched ){ EVP_CIPHER_free(pFetched); }
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( EVP_CIPHER_get_iv_length(pCipher) > 0 && (zIv == 0 || nIv != EVP_CIPHER_get_iv_length(pCipher)) ){
+		/* php's two refusals for the IV a cipher needs: none at all, or one of
+		 * the wrong length */
+		SslReleaseKey(pKey,bOwn);
+		if( pFetched ){ EVP_CIPHER_free(pFetched); }
+		if( zIv == 0 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"%s(): Argument #6 ($iv) cannot be null for the chosen cipher algorithm",
+				ph7_function_name(pCtx));
+		}
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"IV length is invalid");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
