@@ -631,7 +631,28 @@ static int XmlWriterFactory(ph7_context *pCtx,phl_xmlwriter *pXw)
 	}
 	pObj = pClass ? PH7_NewClassInstance(pCtx->pVm,pClass) : 0;
 	if( pObj == 0 ){
+		XmlWriterDispose(pCtx->pVm,pXw);
 		return PH7_ContextMemoryError(pCtx);
+	}
+	{
+		/* php's object_init_with_constructor(): a subclass's constructor runs,
+		 * with no arguments, BEFORE the writer is attached -- and one that
+		 * throws leaves no object and no writer */
+		ph7_class_method *pCtor = PH7_ClassExtractMethod(pClass,"__construct",sizeof("__construct")-1);
+		if( pCtor ){
+			ph7_value sRet;
+			sxi32 rcCtor;
+			PH7_MemObjInit(pCtx->pVm,&sRet);
+			pCtx->pVm->bClosureScreened = 1;
+			rcCtor = PH7_VmCallClassMethod(pCtx->pVm,pObj,pCtor,&sRet,0,0);
+			pCtx->pVm->bClosureScreened = 0;
+			PH7_MemObjRelease(&sRet);
+			if( PH7_CALLBACK_UNWOUND(rcCtor) ){
+				XmlWriterDispose(pCtx->pVm,pXw);
+				PH7_ClassInstanceUnref(pObj);
+				return rcCtor;
+			}
+		}
 	}
 	if( XmlWriterAttach(pObj,pXw) != 0 ){
 		return PH7_ContextMemoryError(pCtx);
