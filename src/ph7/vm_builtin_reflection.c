@@ -8674,7 +8674,20 @@ static int ReflectMethodInvoke(ph7_context *pCtx, ph7_value *pObject, int nCall,
 	 * constructor this way (Generator::instantiate -> getConstructor()->invokeArgs),
 	 * from a file that declares strict_types=1. */
 	pVm->bCallbackWeak = 1;
-	rc = PH7_VmCallClassMethodMap(pVm, pRecv, sRef.pMeth, &sResult, nCall, apCall, pMap);
+	if( pRecv == 0 && (sRef.pMeth->iFlags & PH7_CLASS_ATTR_STATIC) ){
+		/* php calls a static method with the reflector's OWN class (intern->ce)
+		 * as the called scope: `ReflectionMethod::createFromMethodName('B::call')`
+		 * runs A's inherited body with `static` = B */
+		ph7_class *pCe = ReflectOwnerOfThis(pCtx);
+		ph7_class *pDecl = ReflectFuncDeclClass(&sRef);
+		if( pCe && pDecl && pCe != pDecl && PH7_VmInstanceOf(pCe, pDecl) ){
+			rc = VmCallClassMethodLsb(pVm, pCe, 0, sRef.pMeth, &sResult, nCall, apCall, pMap);
+		}else{
+			rc = PH7_VmCallClassMethodMap(pVm, pRecv, sRef.pMeth, &sResult, nCall, apCall, pMap);
+		}
+	}else{
+		rc = PH7_VmCallClassMethodMap(pVm, pRecv, sRef.pMeth, &sResult, nCall, apCall, pMap);
+	}
 	pVm->bCallbackWeak = 0; /* clear if the dispatch never reached an OP_CALL */
 	pVm->bReflectBypass = 0;
 	if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
