@@ -10479,6 +10479,43 @@ static sxi32 ReflectHookWrite(ph7_context *pCtx, ph7_class_instance *pObj,
 	}
 	return PH7_VmHookSetAttrValue(pObj, pAttr, pVal);
 }
+/*
+ * php's getValue() -- and getRawValue() for a property with no hooks -- reads
+ * through the object's read handler, as `$o->p` does: a
+ * declared property unset() emptied is asked of __get -- when the class has one
+ * and this name's guard is free -- and a TYPED one holds __get's answer to its
+ * type. pTyped is that typed slot, or 0. Answers 1 when __get answered (or
+ * refused, *pRc then set).
+ */
+static int ReflectPropMagicGet(ph7_context *pCtx, ph7_class_instance *pObj,
+	const char *zName, int nName, VmClassAttr *pTyped, sxi32 *pRc)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_method *pGet = PH7_ClassExtractMethod(pObj->pClass, "__get", sizeof("__get")-1);
+	ph7_value sRet;
+	SyString sName;
+	*pRc = PH7_OK;
+	SyStringInitFromBuf(&sName, zName, (sxu32)nName);
+	if( pGet == 0 || nName < 1 || VmMagicGuardHeld(pVm, (void *)pObj, &sName, 'g') ){
+		return 0;
+	}
+	PH7_MemObjInit(pVm, &sRet);
+	VmMagicGuardPush(pVm, (void *)pObj, &sName, 'g');
+	PH7_ClassInstanceCallMagicMethod(pVm, pObj->pClass, pObj, "__get", sizeof("__get")-1,
+		&sName, &sRet);
+	VmMagicGuardPop(pVm);
+	if( pTyped ){
+		sxi32 rc = VmMagicGetTypeCheck(pVm, pTyped, &sRet, pGet->sFunc.bStrictTypes);
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sRet);
+			*pRc = rc;
+			return 1;
+		}
+	}
+	ph7_result_value(pCtx, &sRet);
+	PH7_MemObjRelease(&sRet);
+	return 1;
+}
 static int ReflectPropGet(ph7_context *pCtx, int nArg, ph7_value **apArg, int bRaw)
 {
 	ReflectMemberRef sRef;
@@ -10543,8 +10580,13 @@ static int ReflectPropGet(ph7_context *pCtx, int nArg, ph7_value **apArg, int bR
 		 && (sRef.pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT
 		                           |PH7_CLASS_ATTR_HIDDEN)) == 0 ){
 			/* A DECLARED property the object no longer holds -- unset() took it.
-			 * php reads it the way `$o->p` does, and warns exactly the same:
-			 * `Undefined property: C::$p`, naming the OBJECT's class. */
+			 * php reads it the way `$o->p` does: __get when there is one, and
+			 * otherwise the same `Undefined property: C::$p`, naming the
+			 * OBJECT's class. */
+			sxi32 rcMagic;
+			if( ReflectPropMagicGet(pCtx, pObj, sRef.zName, sRef.nName, 0, &rcMagic) ){
+				return rcMagic;
+			}
 			VmErrorFormat(pCtx->pVm, PH7_CTX_WARNING, "Undefined property: %z::$%.*s",
 				&pObj->pClass->sDisp, sRef.nName, sRef.zName);
 		}
@@ -10555,6 +10597,16 @@ static int ReflectPropGet(ph7_context *pCtx, int nArg, ph7_value **apArg, int bR
 		rc = ReflectHookRead(pCtx, pObj, pVmAttr, bRaw);
 		if( rc != SXERR_NOTFOUND ){
 			return rc;
+		}
+	}
+	if( (pVmAttr->iState & (VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET))
+			== (VM_CLASS_ATTR_UNINIT|VM_CLASS_ATTR_UNSET) ){
+		/* a typed property unset() emptied: __get, held to the type */
+		sxi32 rcMagic;
+		if( ReflectPropMagicGet(pCtx, pObj, sRef.zName, sRef.nName,
+				(pVmAttr->pAttr && (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)) ? pVmAttr : 0,
+				&rcMagic) ){
+			return rcMagic;
 		}
 	}
 	if( pVmAttr->iState & VM_CLASS_ATTR_UNINIT ){
