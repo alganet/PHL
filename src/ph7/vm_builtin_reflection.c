@@ -985,14 +985,22 @@ static ph7_vm_func * ReflectResolveCallable(ph7_vm *pVm, ph7_value *pTarget,
 		}
 	}
 	if( pTarget->iFlags & MEMOBJ_STRING ){
-		if( SyBlobLength(&pTarget->sBlob) < 1 ){
+		const char *zFn = (const char *)SyBlobData(&pTarget->sBlob);
+		sxu32 nFn = SyBlobLength(&pTarget->sBlob);
+		if( nFn > 1 && zFn[0] == '\\' ){
+			/* php ignores ONE leading backslash: `\demo` is demo, `\\demo` is
+			 * still a name nothing declares */
+			zFn++;
+			nFn--;
+		}
+		if( nFn < 1 ){
 			return 0;
 		}
-		pEntry = PH7_VmGetUserFunction(pVm, SyBlobData(&pTarget->sBlob), SyBlobLength(&pTarget->sBlob), FALSE);
+		pEntry = PH7_VmGetUserFunction(pVm, zFn, nFn, FALSE);
 		if( pEntry ){
 			return (ph7_vm_func *)pEntry->pUserData;
 		}
-		pEntry = PH7_VmGetHostFunction(pVm, SyBlobData(&pTarget->sBlob), SyBlobLength(&pTarget->sBlob), FALSE);
+		pEntry = PH7_VmGetHostFunction(pVm, zFn, nFn, FALSE);
 		if( pEntry && ppHost ){
 			*ppHost = (ph7_user_func *)pEntry->pUserData;
 		}
