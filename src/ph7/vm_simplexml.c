@@ -2842,32 +2842,51 @@ static int vm_builtin_Dom_import_simplexml(ph7_context *pCtx,int nArg,ph7_value 
 /* ===== Install ===== */
 
 /*
- * `clone $x` on a SimpleXML object copies the DOCUMENT, exactly as ext/dom's
- * document clone does: php's SimpleXML clone_obj duplicates the tree so a write
- * through the copy does not reach the original.
+ * `clone $x`, php's sxe_object_clone. The engine has already copied the
+ * question (type, name, namespace filter); what is left is the node:
+ *
+ *   * an object standing on the ROOT element copies the whole DOCUMENT, so a
+ *     write through the copy does not reach the original;
+ *   * any deeper object stays in the SAME document over a detached deep COPY
+ *     of the node it stands on -- `clone $x->a->b` keeps asking for `b`
+ *     children of a copy of <a>, which the tree no longer contains;
+ *   * an object on no node clones to one on no node.
  */
 static void SxeClone(ph7_vm *pVm,ph7_class_instance *pCopy,ph7_class_instance *pSrc)
 {
 	phl_domnode *pNd = SxeResOf(pSrc);
-	xmlDocPtr pDoc = pNd && pNd->pShell ? (xmlDocPtr)pNd->pShell->pDoc : 0;
-	xmlDocPtr pNew = pDoc ? xmlCopyDoc(pDoc,1) : 0;
-	phl_xmldoc *pShell = pNew ? PH7_LibxmlNewDoc(pVm,pNew) : 0;
+	xmlNodePtr pNode = pNd ? (xmlNodePtr)pNd->pNode : 0;
+	phl_xmldoc *pShell = pNd ? pNd->pShell : 0;
+	xmlNodePtr pNew = 0;
 	phl_domnode *pRes;
 	ph7_value sVal;
-	if( pShell == 0 ){
-		if( pNew ){
-			xmlFreeDoc(pNew);
-		}
+	if( pNd == 0 ){
 		return;
+	}
+	if( pNode && pNode->parent && (pNode->parent->type == XML_DOCUMENT_NODE
+	 || pNode->parent->type == XML_HTML_DOCUMENT_NODE) && pShell && pShell->pDoc ){
+		xmlDocPtr pDoc = xmlCopyDoc((xmlDocPtr)pShell->pDoc,1);
+		pShell = pDoc ? PH7_LibxmlNewDoc(pVm,pDoc) : 0;
+		if( pShell == 0 ){
+			if( pDoc ){
+				xmlFreeDoc(pDoc);
+			}
+			return;
+		}
+		pNew = xmlDocGetRootElement(pDoc);
+	}else if( pNode ){
+		pNew = xmlDocCopyNode(pNode,pNode->doc,1);
+		if( pNew && pShell ){
+			/* detached, so the document's shell frees it with the tree */
+			SySetPut(&pShell->aOrphans,(const void *)&pNew);
+		}
 	}
 	pRes = (phl_domnode *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_domnode));
 	if( pRes == 0 ){
 		return;
 	}
 	pRes->pShell = pShell;
-	/* Only the ROOT survives a document copy identifiably; php's clone of a
-	 * deeper object stands on the copy's root too. */
-	pRes->pNode = xmlDocGetRootElement(pNew);
+	pRes->pNode = pNew;
 	PH7_MemObjInit(pVm,&sVal);
 	sVal.x.pOther = pRes;
 	sVal.iFlags = MEMOBJ_RES;
