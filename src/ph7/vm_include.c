@@ -23,7 +23,7 @@
  * here instead. Formatted exactly as PH7_GenCompileError would have: the bare
  * text, then the file and line of the offence.
  */
-static void VmReportCompileFatal(ph7_vm *pVm,SyBlob *pMsg,sxu32 nLine)
+static void VmReportCompileFatal(ph7_vm *pVm,SyBlob *pMsg,sxu32 nLine,int iTraceKind)
 {
 	SyBlob sOut;
 	SyString *pFile = (SyString *)SySetPeek(&pVm->aFiles);
@@ -35,7 +35,9 @@ static void VmReportCompileFatal(ph7_vm *pVm,SyBlob *pMsg,sxu32 nLine)
 	if( pFile ){
 		SyBlobFormat(&sOut," in %.*s on line %u",(int)pFile->nByte,pFile->zString,nLine);
 	}
-	PH7_GenAppendFatalTrace(&(*pVm),&sOut,PH7_FATAL_TRACE_COMPILE);
+	/* (a refusal php raises at RUN time -- a class name already taken -- keeps
+	 * the eval() frame on its trace; a compiler refusal comes before it) */
+	PH7_GenAppendFatalTrace(&(*pVm),&sOut,iTraceKind);
 	/* The label, php's two copies, the error_reporting() gate and
 	 * error_get_last() are the shared compile-diagnostic emitter's, so eval()'s
 	 * fatal cannot drift from the compiler's own. E_COMPILE_ERROR is php's bit
@@ -186,7 +188,8 @@ PH7_PRIVATE sxi32 VmEvalChunk(
 			}
 			if( !bTrueReturn ){
 				/* eval(): the generator had no consumer, so say it here. */
-				VmReportCompileFatal(pVm,&pVm->sCodeGen.sFirstErr,nErrLine);
+				VmReportCompileFatal(pVm,&pVm->sCodeGen.sFirstErr,nErrLine,
+					pVm->sCodeGen.iFirstErrTrace);
 			}
 			/* php exits 255 and runs nothing else. The include builtins cascade a
 			 * requested halt exactly as they do for an exit() inside the file. */

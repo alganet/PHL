@@ -1298,6 +1298,7 @@ struct ph7_gen_state
 	                      * compile-time refusal and stops, and an include's parse error is
 	                      * handed to the caller as the message of php's ParseError. */
 	sxu32 nFirstErrLine; /* ...and the line it was raised on. */
+	sxi32 iFirstErrTrace;  /* ...and its PH7_FATAL_TRACE_* kind: eval() reports that refusal itself */
 	sxi8 bFatalHeld;     /* The first refusal is a compile fatal not yet printed: php raises it
 	                      * only once the whole file has parsed, so a syntax error further
 	                      * down takes its place (PH7_GenFlushHeldFatal). */

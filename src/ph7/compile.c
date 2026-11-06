@@ -9821,6 +9821,7 @@ PH7_PRIVATE sxi32 PH7_ResetCodeGenerator(
 	pGen->bFatalHeld = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
+	pGen->iFirstErrTrace = PH7_FATAL_TRACE_COMPILE;
 	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
 	pGen->bMemberBlockEnd = 0;
@@ -9899,6 +9900,7 @@ PH7_PRIVATE void PH7_CompilerSaveState(ph7_vm *pVm,ph7_gen_state *pSaved,ProcCon
 	pGen->bFatalHeld = 0;
 	pGen->nFatal = 0;
 	pGen->nFirstErrLine = 0;
+	pGen->iFirstErrTrace = PH7_FATAL_TRACE_COMPILE;
 	pGen->bFirstErrCompile = 0;
 	pGen->bParseThrows = 0;
 	pGen->bMemberBlockEnd = 0;
@@ -11244,6 +11246,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			va_end(apF);
 			pGen->nFirstErrLine = nLine;
 			pGen->bFirstErrCompile = (nErrType == PH7_E_COMPILE_THROW);
+			pGen->iFirstErrTrace = pGen->iFatalTrace;
 			if( nErrType == E_ERROR && pGen->nCompiling > 0 && !pGen->bObligeRun ){
 				/* php compiles only once the whole file has parsed, so a syntax error
 				 * further down is what it reports instead. Hold this one to the end of
