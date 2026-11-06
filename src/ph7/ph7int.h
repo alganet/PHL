@@ -5340,6 +5340,9 @@ struct ph7_vm
 	                            * not a read. */
 	int bObRefused;            /* An ob call refused from inside a handler ended the
 	                            * request: that operation delivers nothing more. */
+	int bObDeactivated;        /* ...and php's php_output_deactivate() went with it: the
+	                            * VM writes straight to the client from then on, and no
+	                            * buffer's handler runs again, at shutdown or after */
 	int bObRaising;            /* The "producing output" deprecation is being raised: its
 	                            * handler is still running in php's eyes, so whatever the
 	                            * display or a user error handler prints marks the buffer

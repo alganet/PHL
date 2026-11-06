@@ -6126,6 +6126,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	}
 	SySetReset(&pVm->aOB);
 	pVm->nObDepth = 0;
+	pVm->bObDeactivated = 0;
 	/* (9) Rebuild the global frame and the superglobals. */
 	{
 		sxi32 rc = VmEnterFrame(&(*pVm),0,0,0);

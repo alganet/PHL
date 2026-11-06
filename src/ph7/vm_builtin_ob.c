@@ -446,6 +446,14 @@ PH7_PRIVATE int PH7_VmObIsShutdownCaller(const SyString *pName)
 PH7_PRIVATE void PH7_VmObFlushAll(ph7_vm *pVm)
 {
 	SyString *pSaveCallee = pVm->pCalleeName;
+	if( pVm->bObDeactivated ){
+		/* (deactivated output runs no handler: the buffers are just dropped) */
+		while( SySetUsed(&pVm->aOB) > 0 ){
+			VmObPop(pVm);
+		}
+		pVm->nObDepth = 0;
+		return;
+	}
 	pVm->pCalleeName = &sObShutdown;
 	while( SySetUsed(&pVm->aOB) > 0 ){
 		ph7_class_instance *pExc;
@@ -483,9 +491,14 @@ static int VmObRefuseInHandler(ph7_context *pCtx)
 	if( !VmObInHandler(pVm) ){
 		return 0;
 	}
-	/* The context prefixes "name(): " itself, so each member names itself. */
-	ph7_context_throw_error_format(pCtx,PH7_CTX_ERR,
-		"Cannot use output buffering in output buffering display handlers");
+	/* php deactivates output first (php_output_lock_error), so its fatal --
+	 * an E_ERROR, with the trace -- reaches the client rather than the buffer
+	 * whose handler is running, and no handler runs again after it. */
+	pVm->bObDeactivated = 1;
+	pVm->sVmConsumer.xConsumer = pVm->sVmConsumer.xDef;
+	pVm->sVmConsumer.pUserData = pVm->sVmConsumer.pDefData;
+	PH7_VmFatalError(pVm,"%s(): Cannot use output buffering in output buffering display handlers",
+		ph7_function_name(pCtx));
 	ph7_result_bool(pCtx,0);
 	PH7_VmFatalHalt(pVm);
 	pVm->bObRefused = 1;
