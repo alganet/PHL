@@ -2132,6 +2132,9 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_value *pArray,*pRvalue;
 	ph7_hashmap *pMap,*pSrc,*pRep;
 	int iLength,iOfft,i,bDrop;
+	sxu32 nFenceIn = 0;
+	ph7_class_instance *pExcIn = 0;
+	ph7_class_instance *pThrown = 0; /* what the dropped elements' destructors threw, newest */
 	sxi32 rc;
 	if( nArg < 2 ){
 		return PH7_VmThrowException(pCtx,
@@ -2227,7 +2230,16 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	 * this walk's nodes where they are while user code runs. */
 	bDrop = pCtx->pVm->bHostDiscard && iLength > 0 && pSrc != pCtx->pVm->pGlobal;
 	if( bDrop ){
+		ph7_vm *pVm = pCtx->pVm;
 		pSrc->iRef++;
+		/* Each dropped element's destructor runs with the throw before it
+		 * pending, and its own takes that one as previous: every element goes
+		 * (zend_objects_destroy_object), and the newest throw leaves the call.
+		 * The fence keeps a throw from running an outer catch mid-splice. */
+		nFenceIn = pVm->nThrowFence;
+		pExcIn = pVm->pFencedExc;
+		pVm->pFencedExc = 0;
+		pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 	}
 	for( i = 0 ; i < iLength && pCur ; i++ ){
 		pPrev = pCur->pPrev;
@@ -2237,7 +2249,17 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			break;
 		}
 		if( bDrop ){
+			ph7_vm *pVm = pCtx->pVm;
 			PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
+			if( pVm->pFencedExc ){
+				ph7_class_instance *pNew = pVm->pFencedExc;
+				pVm->pFencedExc = 0;
+				if( pThrown ){
+					PH7_VmExceptionChainPrevious(pNew,pThrown);
+					PH7_ClassInstanceUnref(pThrown);
+				}
+				pThrown = pNew;
+			}
 		}
 		pCur = pPrev; /* Reverse link */
 	}
@@ -2246,6 +2268,14 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		sxu32 nSrcIdx = apArg[0]->nIdx;
 		ph7_value *pVar;
 		int bLost;
+		pVm->nThrowFence = nFenceIn;
+		pVm->pFencedExc = pExcIn;
+		if( pThrown ){
+			/* the newest destructor throw leaves the call -- once php's C body has
+			 * finished with the array, so it is parked for the executor */
+			VmBoundaryPark(pVm,VmThrowException(pVm,pThrown));
+			PH7_ClassInstanceUnref(pThrown);
+		}
 		pVar = nSrcIdx != SXU32_HIGH ? (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx) : apArg[0];
 		bLost = pVar == 0 || (pVar->iFlags & MEMOBJ_HASHMAP) == 0
 			|| (ph7_hashmap *)pVar->x.pOther != pSrc;
