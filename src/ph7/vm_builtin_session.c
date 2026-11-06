@@ -1200,7 +1200,7 @@ struct VmSessStartOpts {
 	int bReadClose;
 	int iFail;          /* 1 = non-string key, 2 = non-scalar value */
 	char zBadKey[64];
-	char zBadType[32];
+	char zBadType[256];
 };
 static int VmSessStartOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 {
@@ -1219,8 +1219,11 @@ static int VmSessStartOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	}
 	SyMemcpy(zKey,pOpt->zBadKey,(sxu32)nKey);
 	pOpt->zBadKey[nKey] = 0;
-	if( !ph7_value_is_string(pVal) && !ph7_value_is_int(pVal) && !ph7_value_is_bool(pVal) ){
-		const char *zType = PH7_MemObjTypeDump(pVal);
+	if( ph7_value_is_float(pVal)   /* (ph7_value_is_int() also takes an integral float) */
+	 || (!ph7_value_is_string(pVal) && !ph7_value_is_int(pVal) && !ph7_value_is_bool(pVal)) ){
+		/* php's zend_zval_value_name(): an object by its class */
+		char zGiven[64];
+		const char *zType = VmValueGivenName(pVal,zGiven,(sxu32)sizeof(zGiven));
 		sxu32 nType = (sxu32)SyStrlen(zType);
 		if( nType > sizeof(pOpt->zBadType)-1 ){
 			nType = sizeof(pOpt->zBadType)-1;
