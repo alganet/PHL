@@ -4146,6 +4146,33 @@ static int PdoBindArgument(ph7_context *pCtx,int nArg,ph7_value **apArg,const ch
 		}
 		PH7_MemObjStore(apArg[1],pB->pVal);
 	}
+	{
+		/* php's really_register_bound_param converts the bound value NOW: a
+		 * STR parameter (with no maxLength) becomes a string -- the caller's
+		 * own variable for bindParam(), so `$x = 5` reads "5" afterwards -- an
+		 * INT one turns a bool into an int and a BOOL one an int into a bool.
+		 * An object that cannot become a string fails the bind with its
+		 * throw. */
+		ph7_value *pTarget = bByRef
+			? (pB->nSlot != SXU32_HIGH ? (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pB->nSlot) : 0)
+			: pB->pVal;
+		int iBase = iType & ~PDO_PARAM_FLAGS;
+		ph7_int64 iMaxLen = (bByRef && nArg > 3) ? ph7_value_to_int64(apArg[3]) : 0;
+		if( pTarget && (pTarget->iFlags & MEMOBJ_NULL) == 0 ){
+			if( iBase == PDO_PARAM_STR && iMaxLen <= 0 ){
+				sxi32 rcStr = PH7_MemObjToStringUV(pTarget);
+				if( rcStr != SXRET_OK ){
+					ph7_result_bool(pCtx,0);
+					return rcStr;
+				}
+			}else if( iBase == PDO_PARAM_INT && (pTarget->iFlags & MEMOBJ_BOOL) ){
+				PH7_MemObjToInteger(pTarget);
+			}else if( iBase == PDO_PARAM_BOOL && (pTarget->iFlags & MEMOBJ_INT)
+			 && (pTarget->iFlags & MEMOBJ_REAL) == 0 ){
+				PH7_MemObjToBool(pTarget);
+			}
+		}
+	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -4156,6 +4183,44 @@ static int vm_builtin_PDOStatement_bindValue(ph7_context *pCtx,int nArg,ph7_valu
 static int vm_builtin_PDOStatement_bindParam(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	return PdoBindArgument(pCtx,nArg,apArg,"PDOStatement::bindParam",TRUE);
+}
+/*
+ * Bind one VALUE at a position. An object bound as a string (or a LOB) is
+ * converted through its __toString(): IN PLACE for a bindParam() variable --
+ * php's execute leaves the script's variable a string -- and on a copy for
+ * everything else. A __toString() that throws abandons the execute: its status
+ * is parked for the verb to answer, nothing is run, and the variable is left
+ * the object it was, so the next execute() converts it again.
+ */
+static int PdoBindValueAt(phl_pdo_stmt *pSt,int iPos,int iType,ph7_value *pVal,int bInPlace)
+{
+	int iBase = iType & ~PDO_PARAM_FLAGS;
+	if( pVal && (pVal->iFlags & MEMOBJ_OBJ)
+	 && iBase != PDO_PARAM_NULL && iBase != PDO_PARAM_INT && iBase != PDO_PARAM_BOOL ){
+		ph7_value sCopy;
+		sxi32 rc;
+		int ok;
+		if( bInPlace ){
+			rc = PH7_MemObjToStringUV(pVal);
+			if( rc != SXRET_OK ){
+				pSt->pConn->iCallbackExc = (rc == PH7_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+				return 0;
+			}
+			return PH7_PdoSqliteBindAt(pSt,iPos,iType,pVal);
+		}
+		PH7_MemObjInit(pVal->pVm,&sCopy);
+		PH7_MemObjLoad(pVal,&sCopy);
+		rc = PH7_MemObjToStringUV(&sCopy);
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sCopy);
+			pSt->pConn->iCallbackExc = (rc == PH7_ABORT) ? PH7_ABORT : PH7_EXCEPTION;
+			return 0;
+		}
+		ok = PH7_PdoSqliteBindAt(pSt,iPos,iType,&sCopy);
+		PH7_MemObjRelease(&sCopy);
+		return ok;
+	}
+	return PH7_PdoSqliteBindAt(pSt,iPos,iType,pVal);
 }
 /* Bind one recorded parameter, resolving a name against the live statement. */
 static int PdoBindApply(ph7_vm *pVm,phl_pdo_stmt *pSt,phl_pdo_bind *pB)
@@ -4197,7 +4262,7 @@ static int PdoBindApply(ph7_vm *pVm,phl_pdo_stmt *pSt,phl_pdo_bind *pB)
 			return ok;
 		}
 	}
-	return PH7_PdoSqliteBindAt(pSt,iPos,pB->iType,pVal);
+	return PdoBindValueAt(pSt,iPos,pB->iType,pVal,pB->nSlot != SXU32_HIGH);
 }
 /*
  * execute()'s `?array $params`: php binds the array INSTEAD of whatever was
@@ -4232,7 +4297,7 @@ static int PdoBindFromArray(ph7_vm *pVm,phl_pdo_stmt *pSt,ph7_value *pArray)
 		PH7_MemObjRelease(&sKey);
 		/* php binds every element as a STRING unless the script said otherwise
 		 * through bindValue(); a php null still binds as NULL. */
-		if( !PH7_PdoSqliteBindAt(pSt,iPos,PDO_PARAM_STR,pVal) ){
+		if( !PdoBindValueAt(pSt,iPos,PDO_PARAM_STR,pVal,0) ){
 			rc = 0;
 			break;
 		}
