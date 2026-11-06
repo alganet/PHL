@@ -3676,6 +3676,12 @@ struct ph7_class_instance
 /* ph7_class_instance::iFlags bit: php's GC_PROTECT_RECURSION for an object -- the
  * instance counterpart of HASHMAP_DUMPING, and read through the same predicate. */
 #define VM_INSTANCE_DUMPING 0x002
+/* ...and var_export's own, for an object whose class php gives property GUARDS
+ * (__get/__set/__isset/__unset/__debugInfo, inherited too): php then protects
+ * each purpose with its own bit (ZEND_GUARD_RECURSION_EXPORT apart from _DEBUG),
+ * so a __debugInfo() that var_export()s $this while var_dump() is inside it sees
+ * no cycle. An unguarded object keeps the one shared bit. */
+#define VM_INSTANCE_EXPORTING 0x8000
 #define VM_INSTANCE_CLONING 0x008
 /*
  * ph7_class_instance::iFlags bit: this object's __destruct has already been reached for

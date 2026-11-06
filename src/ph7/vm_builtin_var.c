@@ -934,6 +934,18 @@ static int VmExportArrayWalk(ph7_value *pKey, ph7_value *pValue, void *pUserData
 	VmExportEntryValue(pC->pOut,pValue,pC->nIndent,pC->depth);
 	return PH7_OK;
 }
+/* The recursion mark var_export() uses for this object (VM_INSTANCE_EXPORTING). */
+static int VmExportMark(ph7_class_instance *pThis)
+{
+	static const char *const azGuard[] = { "__get", "__set", "__isset", "__unset", "__debugInfo" };
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(azGuard) ; ++i ){
+		if( PH7_ClassExtractMethod(pThis->pClass,azGuard[i],(sxu32)SyStrlen(azGuard[i])) ){
+			return VM_INSTANCE_EXPORTING;
+		}
+	}
+	return VM_INSTANCE_DUMPING;
+}
 static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 {
 	if( depth > PH7_DUMP_MAX_DEPTH ){ return; } /* backstop for pathological finite nesting */
@@ -1003,7 +1015,7 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 			if( pName && SyBlobLength(&pName->sBlob) > 0 ){
 				SyBlobAppend(pOut,SyBlobData(&pName->sBlob),SyBlobLength(&pName->sBlob));
 			}
-		}else if( pThis->iFlags & VM_INSTANCE_DUMPING ){
+		}else if( pThis->iFlags & VmExportMark(pThis) ){
 			VmExportCycleNull(pOut,pVal);
 		}else{
 			SyString *pClassName = &pThis->pClass->sName;
@@ -1016,7 +1028,7 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 			 * the __set_state form, so this is the exact class and not an
 			 * inheritance test. The two forms differ by one closing paren. */
 			int bStdObj = pThis->pClass == pThis->pVm->pStdClass;
-			pThis->iFlags |= VM_INSTANCE_DUMPING;
+			pThis->iFlags |= VmExportMark(pThis);
 			if( bStdObj ){
 				SyBlobAppend(pOut,"(object) array(\n",sizeof("(object) array(\n")-1);
 			}else{
@@ -1049,7 +1061,7 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 						PH7_MemObjRelease(&sPresent);
 						VmExportIndent(pOut,nIndent);
 						SyBlobAppend(pOut,bStdObj ? ")" : "))",bStdObj ? 1 : 2);
-						pThis->iFlags &= ~VM_INSTANCE_DUMPING;
+						pThis->iFlags &= ~VmExportMark(pThis);
 						return;
 					}
 					PH7_MemObjRelease(&sPresent);
@@ -1131,7 +1143,7 @@ static void VmExportValue(SyBlob *pOut, ph7_value *pVal, int nIndent, int depth)
 			SySetRelease(&sNames);
 			VmExportIndent(pOut,nIndent);
 			SyBlobAppend(pOut,bStdObj ? ")" : "))",bStdObj ? 1 : 2);
-			pThis->iFlags &= ~VM_INSTANCE_DUMPING;
+			pThis->iFlags &= ~VmExportMark(pThis);
 		}
 	}else{
 		/* resource / other -> PHP emits NULL (with a warning we omit) */
