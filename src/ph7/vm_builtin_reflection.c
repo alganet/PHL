@@ -8031,6 +8031,21 @@ static int vm_builtin_ReflectionFunction_construct(ph7_context *pCtx, int nArg, 
 		return PH7_OK;
 	}
 	pClo = ReflectValueClosure(pVm, apArg[0]);
+	if( pClo == 0 && (apArg[0]->iFlags & MEMOBJ_OBJ) != 0 ){
+		/* any other object reached here through the `string` arm: it is the
+		 * NAME its __toString() spells (the argument screen refused the rest) */
+		ph7_value *pName = ph7_context_new_scalar(pCtx);
+		const char *zTmp;
+		int nTmp;
+		if( pName == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		PH7_MemObjStore(apArg[0], pName);
+		if( PH7_ValueToStringUV(pCtx, pName, &zTmp, &nTmp) != SXRET_OK ){
+			return PH7_EXCEPTION;
+		}
+		apArg[0] = pName;
+	}
 	if( !ReflectFuncFill(pCtx->pVm, apArg[0], 0, &sRef) || sRef.bTrampoline ){
 		const char *zName;
 		int nName;
