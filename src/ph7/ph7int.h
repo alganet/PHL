@@ -3596,6 +3596,11 @@ struct PH7_NativeIterVtab
 	 * rewind(). Non-zero means the guard raised; the method then answers nothing
 	 * and the host-call boundary reports the throw. */
 	int (*xGuard)(ph7_context *pCtx,ph7_class_instance *pIt);
+	/* Optional: php's iterator for this class has NO rewind function (the DOM
+	 * node lists and maps). InternalIterator::rewind() then succeeds only while
+	 * no next() has run -- PH7_NATIVE_IT_POS still 0 -- and is otherwise the
+	 * Error "Iterator does not support rewinding". */
+	int bNoRewind;
 };
 /* The state slots, private to InternalIterator and shared by every vtable:
  * the aggregate, the value and key at the cursor, an integer cursor and a spare

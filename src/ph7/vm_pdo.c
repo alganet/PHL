@@ -3907,7 +3907,7 @@ static void PdoStmtIterNext(ph7_vm *pVm,ph7_class_instance *pIt)
 	PdoStmtIterSettle(&(*pVm),pIt);
 }
 static const PH7_NativeIterVtab sPdoStmtIterVtab = {
-	PdoStmtIterRewind, PdoStmtIterNext, 0, PdoStmtIterGuard };
+	PdoStmtIterRewind, PdoStmtIterNext, 0, PdoStmtIterGuard, 0 };
 static int vm_builtin_PDOStatement_getIterator(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);

@@ -11646,8 +11646,10 @@ static void DomMapNext(ph7_vm *pVm,ph7_class_instance *pIt)
 		PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1);
 	DomIterSettle(&(*pVm),pIt,1);
 }
-static const PH7_NativeIterVtab sDomListIterVtab = { DomListRewind, DomListNext, 0, 0 };
-static const PH7_NativeIterVtab sDomMapIterVtab  = { DomMapRewind,  DomMapNext, 0, 0 };
+/* php's dom iterator funcs carry no rewind: a walk that has moved cannot be
+ * restarted through its InternalIterator (bug79852's IteratorIterator). */
+static const PH7_NativeIterVtab sDomListIterVtab = { DomListRewind, DomListNext, 0, 0, 1 };
+static const PH7_NativeIterVtab sDomMapIterVtab  = { DomMapRewind,  DomMapNext, 0, 0, 1 };
 /* Both getIterator()s: a fresh InternalIterator per call, as php's are. */
 DOM_METHOD(vm_builtin_Dom_getIterator)
 {
@@ -12186,7 +12188,7 @@ static void DomTokNextStep(ph7_vm *pVm,ph7_class_instance *pIt)
 		PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1);
 	DomTokIterSettle(&(*pVm),pIt);
 }
-static const PH7_NativeIterVtab sDomTokIterVtab = { DomTokRewind, DomTokNextStep, 0, 0 };
+static const PH7_NativeIterVtab sDomTokIterVtab = { DomTokRewind, DomTokNextStep, 0, 0, 0 };
 /*
  * The element's parked list, minted on the first read.
  *

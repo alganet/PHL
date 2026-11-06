@@ -8065,7 +8065,7 @@ static int DpIterGuard(ph7_context *pCtx,ph7_class_instance *pIt)
 		"parent::__construct() in its constructor");
 	return 1;
 }
-static const PH7_NativeIterVtab sDpIterVtab = { DpRewind, DpNext, DpPublish, DpIterGuard };
+static const PH7_NativeIterVtab sDpIterVtab = { DpRewind, DpNext, DpPublish, DpIterGuard, 0 };
 /*
  * DatePeriod::getIterator(): Iterator
  *

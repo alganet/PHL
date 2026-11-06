@@ -1801,6 +1801,9 @@ static int vm_builtin_InternalIterator_rewind(ph7_context *pCtx,int nArg,ph7_val
 		PH7_NativeSetAttrBool(pCtx->pVm,pThis,PH7_NATIVE_IT_DONE,1);
 		return PH7_OK;
 	}
+	if( pVtab->bNoRewind && PH7_NativeAttrInt(pThis,PH7_NATIVE_IT_POS) != 0 ){
+		return PH7_VmThrowException(pCtx,"Error","Iterator does not support rewinding");
+	}
 	pVtab->xRewind(pCtx->pVm,pThis);
 	NativeIterPublish(pCtx->pVm,pThis);
 	return PH7_OK;
