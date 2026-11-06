@@ -4914,6 +4914,9 @@ struct ph7_vm
 	                             * calls it by default): php's shutdown write is then a
 	                             * session_write_close() call, and its diagnostics say so */
 	sxu8 bSessAtExit;           /* the request-shutdown write is running */
+	sxu8 bSessVars;             /* php's IF_SESSION_VARS: a start has set up the session
+	                             * variables (php_session_track_init) and no
+	                             * session_destroy() has torn them down since */
 	SyBlob sSessData;           /* the payload the store last handed back or was handed: what
 	                             * session.lazy_write compares the next write against */
 	char zLazyErr[512];         /* the Error a lazy initialization refused with (PH7_ClassInstanceLazyThrow) */

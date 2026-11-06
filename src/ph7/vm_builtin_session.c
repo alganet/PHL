@@ -1021,6 +1021,7 @@ static void VmSessMaybeGc(ph7_vm *pVm)
 static void VmSessTrackInit(ph7_vm *pVm)
 {
 	ph7_value *pSess = VmSessArray(pVm);
+	pVm->bSessVars = 1;
 	if( pSess ){
 		VmSessEmptyArray(pVm,pSess);
 	}
@@ -1578,6 +1579,7 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	VmSessMaybeGc(pVm);
 	VmSessDropHeld(pVm);   /* a new session's array is $_SESSION again */
 	pVm->iSessStatus = VM_SESSION_ACTIVE;
+	pVm->bSessVars = 1;
 	if( pVm->bHeadersSent ){
 		/* php_session_cache_limiter(): a limiter that can no longer be sent
 		 * aborts the session just read, and the start fails. */
@@ -1864,6 +1866,7 @@ static int vm_builtin_session_destroy(ph7_context *pCtx,int nArg,ph7_value **apA
 		SyBlobRelease(&sFile);
 	}
 	pVm->iSessStatus = VM_SESSION_NONE;
+	pVm->bSessVars = 0;   /* php_rshutdown_session_globals() */
 	SyBlobReset(&pVm->sSessId);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
@@ -2591,14 +2594,17 @@ static int vm_builtin_session_encode(ph7_context *pCtx,int nArg,ph7_value **apAr
 	SyBlob sData;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pVm->iSessStatus != VM_SESSION_ACTIVE ){
+	if( !pVm->bSessVars ){
+		/* php asks for the session VARIABLES, not an active session: they
+		 * outlive session_write_close() and go with session_destroy() */
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
 			"session_encode(): Cannot encode non-existent session");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	SyBlobInit(&sData,&pVm->sAllocator);
-	if( VmSessEncode(pVm,&sData,"session_encode()") ){
+	if( VmSessEncode(pVm,&sData,"session_encode()") && SyBlobLength(&sData) > 0 ){
+		/* (an encoding of nothing is php's NULL: false) */
 		ph7_result_string(pCtx,(const char *)SyBlobData(&sData),(int)SyBlobLength(&sData));
 	}else{
 		ph7_result_bool(pCtx,0);
