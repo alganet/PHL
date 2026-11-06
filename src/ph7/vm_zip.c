@@ -3118,15 +3118,25 @@ static int vm_builtin_ZipArchive_setExternalAttributesName(ph7_context *pCtx,int
 	pEnt = ZipArgName(pCtx,pZip,apArg[0],0,&rc);
 	return pEnt ? ZipSetExtAttr(pCtx,pZip,pEnt,apArg[1],apArg[2]) : rc;
 }
-static int ZipGetExtAttr(ph7_context *pCtx,phl_zip_ent *pEnt,ph7_value *pOpsys,ph7_value *pAttr)
+/*
+ * The attributes an entry carries -- or, with FL_UNCHANGED, the ones the
+ * archive on disk holds: an entry added since has none, which libzip answers
+ * with ER_INVAL and php with false, leaving the two outputs alone.
+ */
+static int ZipGetExtAttr(ph7_context *pCtx,phl_zip *pZip,phl_zip_ent *pEnt,ph7_value *pOpsys,
+	ph7_value *pAttr,ph7_value *pFlags)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_value sVal;
+	int bOrig = pFlags && (ph7_value_to_int(pFlags) & ZIP_FL_UNCHANGED) != 0;
+	if( bOrig && pEnt->bNew ){
+		return ZipFail(pCtx,pZip,ZIP_ER_INVAL);
+	}
 	PH7_MemObjInit(pVm,&sVal);
-	PH7_MemObjInitFromInt(pVm,&sVal,(sxi64)pEnt->iOpsys);
+	PH7_MemObjInitFromInt(pVm,&sVal,(sxi64)(bOrig ? pEnt->iOrigOpsys : pEnt->iOpsys));
 	PH7_VmStoreArgByRef(pVm,pOpsys,&sVal);
 	PH7_MemObjRelease(&sVal);
-	PH7_MemObjInitFromInt(pVm,&sVal,(sxi64)pEnt->nAttr);
+	PH7_MemObjInitFromInt(pVm,&sVal,(sxi64)(bOrig ? pEnt->nOrigAttr : pEnt->nAttr));
 	PH7_VmStoreArgByRef(pVm,pAttr,&sVal);
 	PH7_MemObjRelease(&sVal);
 	ph7_result_bool(pCtx,1);
@@ -3142,7 +3152,7 @@ static int vm_builtin_ZipArchive_getExternalAttributesIndex(ph7_context *pCtx,in
 		return PH7_OK;
 	}
 	pEnt = ZipArgIndex(pCtx,pZip,apArg[0],&rc);
-	return pEnt ? ZipGetExtAttr(pCtx,pEnt,apArg[1],apArg[2]) : rc;
+	return pEnt ? ZipGetExtAttr(pCtx,pZip,pEnt,apArg[1],apArg[2],nArg > 3 ? apArg[3] : 0) : rc;
 }
 static int vm_builtin_ZipArchive_getExternalAttributesName(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -3157,7 +3167,7 @@ static int vm_builtin_ZipArchive_getExternalAttributesName(ph7_context *pCtx,int
 		return rc;
 	}
 	pEnt = ZipArgName(pCtx,pZip,apArg[0],0,&rc);
-	return pEnt ? ZipGetExtAttr(pCtx,pEnt,apArg[1],apArg[2]) : rc;
+	return pEnt ? ZipGetExtAttr(pCtx,pZip,pEnt,apArg[1],apArg[2],nArg > 3 ? apArg[3] : 0) : rc;
 }
 /*
  * `setCompressionIndex()` / `setCompressionName()`. A method this build cannot
