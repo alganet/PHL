@@ -12466,7 +12466,16 @@ static void DomXPathPhpFn(xmlXPathParserContextPtr pPCtx,int nArgs)
 	}else{
 		DomXPathPushResult(pPCtx,pFn,&sResult);
 	}
-	PH7_MemObjRelease(&sResult);
+	if( sResult.iFlags & MEMOBJ_OBJ ){
+		/* The node set now points at the returned node, and its object may be
+		 * the only thing naming its tree (a fresh wrapper the callback built
+		 * on return): php keeps every returned object until the evaluation
+		 * ends, so the result is wrapped by that node's own document. Moved
+		 * into the hold rather than released. */
+		SySetPut(&pFn->aHold,(const void *)&sResult);
+	}else{
+		PH7_MemObjRelease(&sResult);
+	}
 done:
 	if( bNameOwned ){
 		PH7_MemObjRelease(&sName);
@@ -12601,6 +12610,26 @@ static xmlNsPtr * DomXPathCtxOpen(ph7_context *pCtx,phl_domnode *pDocNd,
  * non-nodeset pObj answers the EMPTY list: php's query() gives that for a
  * scalar-typed expression (`count(//x)`), not false.
  */
+static ph7_class_instance * DomXPathForeignWrap(ph7_vm *pVm,xmlNodePtr pNode)
+{
+	xmlNodePtr pUp;
+	for( pUp = pNode ; pUp ; pUp = pUp->parent ){
+		ph7_class_instance *pHeld;
+		phl_domnode *pHeldNd;
+		ph7_class_instance *pHeldDoc;
+		if( pUp->type == XML_NOTATION_NODE || pUp->_private == 0 ){
+			continue;
+		}
+		pHeld = (ph7_class_instance *)pUp->_private;
+		pHeldNd = DomResOf(pHeld);
+		pHeldDoc = PH7_NativeAttrObj(pHeld,DOM_DOC);
+		if( pHeldNd == 0 || pHeldNd->pShell == 0 || pHeldDoc == 0 ){
+			return 0;
+		}
+		return DomWrap(&(*pVm),pHeldDoc,pHeldNd->pShell,pNode);
+	}
+	return 0;
+}
 static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 	phl_domnode *pDocNd,xmlXPathObjectPtr pObj)
 {
@@ -12690,6 +12719,25 @@ static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 				pRes->iFlags = MEMOBJ_OBJ;
 				ph7_array_add_elem(pSnap,0,pRes);
 				continue;
+			}
+			if( pNode->doc != (xmlDocPtr)pDocNd->pNode ){
+				/* A node of ANOTHER document, which only a php:function()
+				 * callback can put in the set: php wraps it by its own tree,
+				 * so its ownerDocument is that document. The tree is named by
+				 * the wrapper on the node or on its nearest wrapped ancestor
+				 * (the callback's returned object is one). */
+				ph7_class_instance *pNodeObj = DomXPathForeignWrap(pVm,pNode);
+				if( pNodeObj ){
+					pRes = ph7_context_new_scalar(pCtx);
+					if( pRes == 0 ){
+						PH7_ClassInstanceUnref(pNodeObj);
+						break;
+					}
+					pRes->x.pOther = pNodeObj;   /* (carries DomWrap's reference) */
+					pRes->iFlags = MEMOBJ_OBJ;
+					ph7_array_add_elem(pSnap,0,pRes);
+					continue;
+				}
 			}
 			pWrap = DomNewRes(pVm,pDocNd->pShell,pNode);
 			pRes = ph7_context_new_scalar(pCtx);
