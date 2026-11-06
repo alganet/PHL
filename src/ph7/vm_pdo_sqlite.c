@@ -587,6 +587,30 @@ static void PdoUdfPark(phl_pdo_udf *pUdf,sxi32 rc,sqlite3_context *pCtx)
 		sqlite3_result_error(pCtx,"PHL: callback raised",-1);
 	}
 }
+/* A refusal of what a callback RETURNED: php raises it from inside the
+ * library, so it is parked the same way a throw is, its text kept for the
+ * verb to raise under its own name. */
+static void PdoUdfRefuse(phl_pdo_udf *pUdf,const char *zClass,const char *zMsg)
+{
+	phl_pdo *pConn = pUdf->pConn;
+	if( pConn->iCallbackExc != 0 ){
+		return;
+	}
+	pConn->iCallbackExc = PH7_EXCEPTION;
+	pConn->zPendClass = zClass;
+	SyBufferFormat(pConn->zPendMsg,sizeof(pConn->zPendMsg),"%s",zMsg);
+}
+/* php's value name for a callback's answer ("string", "float", a class). */
+static void PdoUdfReturnedName(ph7_value *pVal,char *zBuf,sxu32 nBuf,const char *zWhat,char *zOut,sxu32 nOut)
+{
+	SyBufferFormat(zOut,nOut,"Return value of the %s callback must be of type int, %s returned",
+		zWhat,VmValueGivenName(pVal,zBuf,nBuf));
+}
+static int PdoUdfIsInt(ph7_value *pVal)
+{
+	return (pVal->iFlags & MEMOBJ_INT) != 0
+		&& (pVal->iFlags & (MEMOBJ_REAL|MEMOBJ_STRING|MEMOBJ_BOOL)) == 0;
+}
 /* One sqlite value as a php value, in sqlite's own types. */
 static void PdoUdfArgValue(ph7_vm *pVm,sqlite3_value *pIn,ph7_value *pOut)
 {
@@ -712,6 +736,11 @@ static int PdoUdfCollate(void *pUser,int nLeft,const void *pLeft,int nRight,cons
 		/* no sqlite3_context here to fail through: park it and order the pair
 		 * as equal, which leaves the walk to end on the parked status */
 		PdoUdfPark(pUdf,rc,0);
+	}else if( !PdoUdfIsInt(&sRes) ){
+		/* php's collation answer is an int or the TypeError */
+		char zName[64],zMsg[192];
+		PdoUdfReturnedName(&sRes,zName,sizeof(zName),"collation",zMsg,sizeof(zMsg));
+		PdoUdfRefuse(pUdf,"TypeError",zMsg);
 	}else{
 		ph7_int64 iVal = ph7_value_to_int64(&sRes);
 		iCmp = iVal < 0 ? -1 : (iVal > 0 ? 1 : 0);
@@ -876,10 +905,21 @@ static int PdoUdfAuthorize(void *pUser,int iAction,const char *z1,const char *z2
 	if( rc != SXRET_OK ){
 		PdoUdfPark(pUdf,rc,0);
 		iVerdict = SQLITE_DENY;
+	}else if( !PdoUdfIsInt(&sRes) ){
+		/* php: the TypeError, and the access is denied */
+		char zName[64],zMsg[192];
+		PdoUdfReturnedName(&sRes,zName,sizeof(zName),"authorizer",zMsg,sizeof(zMsg));
+		PdoUdfRefuse(pUdf,"TypeError",zMsg);
+		iVerdict = SQLITE_DENY;
 	}else{
 		ph7_int64 iVal = ph7_value_to_int64(&sRes);
-		iVerdict = (iVal == SQLITE_IGNORE) ? SQLITE_IGNORE
-			: ((iVal == SQLITE_OK) ? SQLITE_OK : SQLITE_DENY);
+		if( iVal != SQLITE_OK && iVal != SQLITE_IGNORE && iVal != SQLITE_DENY ){
+			PdoUdfRefuse(pUdf,"ValueError","Return value of the authorizer callback must be "
+				"one of Pdo\\Sqlite::OK, Pdo\\Sqlite::DENY, or Pdo\\Sqlite::IGNORE");
+			iVerdict = SQLITE_DENY;
+		}else{
+			iVerdict = (int)iVal;
+		}
 	}
 	PH7_MemObjRelease(&sRes);
 	for( n = 0 ; n < 5 ; ++n ){

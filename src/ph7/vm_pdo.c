@@ -425,6 +425,17 @@ PH7_PRIVATE void PH7_PdoTouch(phl_pdo *pConn)
 	 * to run and the next failure raise a throw that no longer exists, which
 	 * ended the script in silence. A new verb starts clean. */
 	pConn->iCallbackExc = 0;
+	pConn->zPendClass = 0;
+}
+PH7_PRIVATE sxi32 PH7_PdoPendingRaise(ph7_context *pCtx,phl_pdo *pConn,const char *zFn)
+{
+	const char *zClass = pConn->zPendClass;
+	if( zClass == 0 ){
+		return PH7_OK;
+	}
+	pConn->zPendClass = 0;
+	pConn->iCallbackExc = 0;
+	return PH7_VmThrowException(pCtx,zClass,"%s(): %s",zFn,pConn->zPendMsg);
 }
 PH7_PRIVATE void PH7_PdoSetError(phl_pdo *pConn,const char *zSqlState,int iCode,const char *zMsg)
 {
@@ -583,6 +594,9 @@ PH7_PRIVATE sxi32 PH7_PdoRaise(ph7_context *pCtx,phl_pdo *pConn,const char *zFn)
 {
 	SyBlob sMsg;
 	sxi32 rc = PH7_OK;
+	if( pConn->zPendClass ){
+		return PH7_PdoPendingRaise(pCtx,pConn,zFn);
+	}
 	if( pConn->iCallbackExc != 0 ){
 		sxi32 rcExc = pConn->iCallbackExc;
 		pConn->iCallbackExc = 0;
@@ -617,6 +631,9 @@ PH7_PRIVATE sxi32 PH7_PdoRaiseStmt(ph7_context *pCtx,phl_pdo_stmt *pSt,const cha
 	SyBlob sMsg;
 	sxi32 rc = PH7_OK;
 	phl_pdo *pConn = pSt->pConn;
+	if( pConn->zPendClass ){
+		return PH7_PdoPendingRaise(pCtx,pConn,zFn);
+	}
 	if( pConn->iCallbackExc != 0 ){
 		/* the step did not fail: a userland callback THREW inside it, and what
 		 * the script must see is that exception rather than a PDOException
@@ -1118,7 +1135,7 @@ static int vm_builtin_PDO_exec(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_PdoRaise(pCtx,pConn,"PDO::exec");
 	}
 	ph7_result_int64(pCtx,nChange);
-	return PH7_OK;
+	return PH7_PdoPendingRaise(pCtx,pConn,"PDO::exec");
 }
 /*
  * PDO::errorCode(): ?string
@@ -4254,7 +4271,7 @@ static int vm_builtin_PDOStatement_execute(ph7_context *pCtx,int nArg,ph7_value 
 	pSt->nChanges = PH7_PdoSqliteColumnCount(pSt) > 0
 		? 0 : PH7_PdoSqliteChanges(pSt->pConn);
 	ph7_result_bool(pCtx,1);
-	return PH7_OK;
+	return PH7_PdoPendingRaise(pCtx,pSt->pConn,"PDOStatement::execute");
 }
 /*
  * The class query()/prepare() builds.  ATTR_STATEMENT_CLASS replaces
@@ -4417,6 +4434,11 @@ static int vm_builtin_PDO_query(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( PdoStmtStep(pSt) < 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_PdoRaise(pCtx,pConn,"PDO::query");
+	}
+	if( pConn->zPendClass ){
+		/* the statement ran, but a callback's answer was refused on the way */
+		ph7_result_bool(pCtx,0);
+		return PH7_PdoPendingRaise(pCtx,pConn,"PDO::query");
 	}
 	PdoStmtPhpExecuted(pSt);
 	/* the change count is read once, here: a later statement on the same

@@ -84,6 +84,10 @@ struct phl_pdo {
 	sxi32 iCallbackExc;           /* the status a callback threw with, PARKED: sqlite has to
 	                               * finish unwinding before the engine may raise it, and
 	                               * the verb that started the step answers exactly this */
+	const char *zPendClass;       /* a refusal a callback's RETURN VALUE earned (php raises it
+	                               * from inside the library, under the running verb's name):
+	                               * its class, or 0 -- with iCallbackExc set beside it */
+	char zPendMsg[192];           /* ...and its text, without the "<verb>(): " prefix */
 	phl_pdo *pNext;
 };
 
@@ -284,6 +288,8 @@ PH7_PRIVATE int PH7_PdoSqliteOpenBlobMethod(ph7_context *pCtx,int nArg,ph7_value
 /* php's "<class> object is uninitialized" Error, naming the RECEIVER's class
  * (a subclass, or Pdo\Sqlite) -- zFallback when there is no receiver. */
 PH7_PRIVATE sxi32 PH7_PdoUninit(ph7_context *pCtx,const char *zFallback);
+/* Raise a refusal a callback parked (zPendClass), under zFn; PH7_OK when none. */
+PH7_PRIVATE sxi32 PH7_PdoPendingRaise(ph7_context *pCtx,phl_pdo *pConn,const char *zFn);
 PH7_PRIVATE void PH7_PdoSqliteExtendedCodes(phl_pdo *pConn,int bOn);
 PH7_PRIVATE void PH7_PdoSqliteBusyTimeout(phl_pdo *pConn,int iMillis);
 /* Statement plumbing. Prepare answers 0 on failure with the connection's error
