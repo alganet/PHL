@@ -4783,8 +4783,8 @@ static int PdoResolveUriDsn(ph7_context *pCtx,const char *zVerb,const char *zUri
  * than a connection, and a DSN with no colon at all is refused before any
  * driver is looked for.
  */
-static int PdoOpenParsed(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,
-	const char *zDsn,int nDsn)
+static int PdoOpenParsed(ph7_context *pCtx,const char *zVerb,ph7_class *pWrong,
+	phl_pdo *pConn,const char *zDsn,int nDsn)
 {
 	int nDriver;
 	for( nDriver = 0 ; nDriver < nDsn && zDsn[nDriver] != ':' ; ++nDriver ){}
@@ -4798,6 +4798,14 @@ static int PdoOpenParsed(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,
 		/* the scope policy scopes this build to one driver, so every other name -- and every
 		 * other SPELLING of this one -- is what a php without that driver says. */
 		return PH7_VmThrowException(pCtx,"PDOException","could not find driver");
+	}
+	if( pWrong ){
+		/* a PDO subclass that is not the driver's own class asked connect()
+		 * for this driver: php refuses once the driver is KNOWN, so a DSN
+		 * naming no driver is still refused as such first */
+		return PH7_VmThrowException(pCtx,"PDOException",
+			"%z::connect() cannot be used for connecting to the \"sqlite\" driver, "
+			"either call Pdo\\Sqlite::connect() or PDO::connect() instead",&pWrong->sDisp);
 	}
 	/* SQLITE_OPEN_URI is passed EXPLICITLY rather than left to the linked
 	 * library's compile-time default: a Debian libsqlite3 is built with URI
@@ -4818,7 +4826,8 @@ static int PdoOpenParsed(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,
  * names replaces the DSN whole.  zVerb is the door that was called, which
  * every refusal on the way names: `__construct` or `connect`.
  */
-static int PdoOpenFromDsn(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,ph7_value *pDsn)
+static int PdoOpenFromDsn(ph7_context *pCtx,const char *zVerb,ph7_class *pWrong,
+	phl_pdo *pConn,ph7_value *pDsn)
 {
 	const char *zDsn;
 	int nDsn,rc;
@@ -4842,7 +4851,7 @@ static int PdoOpenFromDsn(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,ph7
 		zDsn = (const char *)SyBlobData(&sResolved);
 		nDsn = (int)SyBlobLength(&sResolved);
 	}
-	rc = PdoOpenParsed(pCtx,zVerb,pConn,zDsn,nDsn);
+	rc = PdoOpenParsed(pCtx,zVerb,pWrong,pConn,zDsn,nDsn);
 	SyBlobRelease(&sResolved);
 	return rc;
 }
@@ -4873,7 +4882,7 @@ static int vm_builtin_PDO___construct(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( nArg > 3 ){
 		PdoApplyOptions(pConn,apArg[3]);
 	}
-	rc = PdoOpenFromDsn(pCtx,"__construct",pConn,nArg > 0 ? apArg[0] : 0);
+	rc = PdoOpenFromDsn(pCtx,"__construct",0,pConn,nArg > 0 ? apArg[0] : 0);
 	return rc;
 }
 /*
@@ -4882,25 +4891,31 @@ static int vm_builtin_PDO___construct(ph7_context *pCtx,int nArg,ph7_value **apA
  * php 8.4's replacement for `new PDO(...)`: same arguments, but the object it
  * answers is the DRIVER's subclass -- `Pdo\Sqlite` here -- so the
  * sqlite-specific verbs are callable on it without a cast. Called on a
- * subclass it answers that subclass, which is what `static` means.
+ * subclass OF THAT DRIVER CLASS it answers that subclass, which is what
+ * `static` means; called on any other PDO subclass it is refused, since that
+ * class could not be both the script's and the driver's.
  */
 static int vm_builtin_PDO_connect(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass = PH7_ContextCalledClass(pCtx);
+	ph7_class *pDrv = PH7_VmExtractClass(&(*pVm),"Pdo\\Sqlite",
+		sizeof("Pdo\\Sqlite")-1,FALSE,0);
+	ph7_class *pWrong = 0;
 	ph7_class_instance *pObj;
 	phl_pdo *pConn;
 	int rc;
-	if( pClass == 0 || SyStrncmp(pClass->sName.zString,"PDO",sizeof("PDO")-1) == 0 ){
-		/* PDO::connect() itself answers the driver's class, not PDO */
-		ph7_class *pDrv = PH7_VmExtractClass(&(*pVm),"Pdo\\Sqlite",
-			sizeof("Pdo\\Sqlite")-1,FALSE,0);
-		if( pDrv ){
-			pClass = pDrv;
-		}
-	}
-	if( pClass == 0 ){
+	if( pDrv == 0 ){
 		return PH7_VmThrowException(pCtx,"Error","Pdo\\Sqlite is not available");
+	}
+	if( pClass == 0 || PH7_VmExtractClass(&(*pVm),"PDO",sizeof("PDO")-1,FALSE,0) == pClass ){
+		/* PDO::connect() itself answers the driver's class, not PDO */
+		pClass = pDrv;
+	}else if( !PH7_VmInstanceOf(pClass,pDrv) ){
+		/* refused once the DSN names its driver; the object built meanwhile is
+		 * the driver's, never seen by the script */
+		pWrong = pClass;
+		pClass = pDrv;
 	}
 	pObj = PH7_NewClassInstance(&(*pVm),pClass);
 	if( pObj == 0 ){
@@ -4914,7 +4929,7 @@ static int vm_builtin_PDO_connect(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg > 3 ){
 		PdoApplyOptions(pConn,apArg[3]);
 	}
-	rc = PdoOpenFromDsn(pCtx,"connect",pConn,nArg > 0 ? apArg[0] : 0);
+	rc = PdoOpenFromDsn(pCtx,"connect",pWrong,pConn,nArg > 0 ? apArg[0] : 0);
 	if( rc != PH7_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return rc;
