@@ -3769,8 +3769,11 @@ static void ZipGlobEntryName(ph7_value *pOpt,const char *zPath,sxu32 nPath,SyBlo
  * fails makes the whole call FALSE.
  */
 static int ZipAddMatches(ph7_context *pCtx,phl_zip *pZip,SyBlob *pHit,SySet *pSet,
-	const char *zDir,sxu32 nDir,ph7_value *pOpt,int iFlags)
+	const char *zDir,sxu32 nDir,ph7_value *pOpt)
 {
+	/* the entry flags are the `flags` OPTION, php's default FL_OVERWRITE: a
+	 * glob over a file already in the archive replaces it */
+	int iFlags = ZipOptInt(pOpt,"flags",ZIP_FL_OVERWRITE);
 	const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
 	ph7_value *pArray,*pVal;
 	PH7_GlobHit *aHit = (PH7_GlobHit *)SySetBasePtr(pSet);
@@ -3928,7 +3931,7 @@ static int vm_builtin_ZipArchive_addGlob(ph7_context *pCtx,int nArg,ph7_value **
 				return PH7_OK;
 			}
 		}
-		rc = ZipAddMatches(pCtx,pZip,&sHit,&aHit,0,0,nArg > 2 ? apArg[2] : 0,0);
+		rc = ZipAddMatches(pCtx,pZip,&sHit,&aHit,0,0,nArg > 2 ? apArg[2] : 0);
 	}else{
 		/* php's other refusal: the expansion itself failed. */
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"No such file or directory");
@@ -3997,7 +4000,7 @@ static int vm_builtin_ZipArchive_addPattern(ph7_context *pCtx,int nArg,ph7_value
 		}
 	}
 	rc = ZipAddMatches(pCtx,pZip,&sKeep,&aKeep,zDir,(sxu32)nDir,
-		nArg > 2 ? apArg[2] : 0,0);
+		nArg > 2 ? apArg[2] : 0);
 	SyBlobRelease(&sHit);
 	SySetRelease(&aHit);
 	SyBlobRelease(&sKeep);
