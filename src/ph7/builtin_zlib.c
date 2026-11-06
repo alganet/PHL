@@ -1946,7 +1946,7 @@ static int PH7_builtin_readgzfile(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * Its $params are read the way php's are, which is not the way the deflate_init()
  * options are read at all: a bad value here is a WARNING and the default, not a
  * ValueError, and the only value that stops the filter being created is one libz
- * itself refuses (`window` 7 is inside php's accepted -15..47 range and fails in
+ * itself refuses (`window` 7 is inside php's accepted range and fails in
  * deflateInit2, which is why it reads as "no such filter" while `window` 100 is
  * a warning and a default). `level` may also be given as a bare int instead of
  * an array; anything else that is not an array is "Invalid filter parameter,
@@ -1988,22 +1988,30 @@ PH7_PRIVATE int PH7_ZlibFilterCreate(phl_stream_filter *pFilter,ph7_value *pPara
 		return -1;
 	}
 	if( pParams != 0 ){
+		ph7_value sProps;
+		ph7_value *pHash = 0;
+		PH7_MemObjInit(pFilter->pVm,&sProps);
 		if( ph7_value_is_array(pParams) ){
+			pHash = pParams;
+		}else if( ph7_value_is_object(pParams) && pParams->x.pOther != 0 ){
+			/* php reads an object's PROPERTY TABLE as it reads an array, so a
+			 * public `level` is found and a private one (stored under its
+			 * mangled name) is not. */
+			if( PH7_MemObjToHashmap(&sProps) == SXRET_OK ){
+				PH7_ClassInstanceToHashmapRaw((ph7_class_instance *)pParams->x.pOther,
+					(ph7_hashmap *)sProps.x.pOther);
+				pHash = &sProps;
+			}
+		}
+		if( pHash != 0 ){
 			ph7_value *pVal;
 			/* Only `window` reaches the INFLATE side: php's filter reads
 			 * nothing else for it, so a level or a memory level given to
 			 * zlib.inflate is ignored without a word -- and so is a $params
 			 * that is not an array at all, which the deflate side warns
-			 * about. */
-			if( !bInflate && (pVal = ph7_array_fetch(pParams,"level",-1)) != 0 ){
-				sxi64 i = PH7_ValuePeekInt64(pVal);
-				if( i < -1 || i > 9 ){
-					ZlibFilterWarn(pFilter,"Invalid compression level specified. (%qd)",i);
-				}else{
-					iLevel = (int)i;
-				}
-			}
-			if( !bInflate && (pVal = ph7_array_fetch(pParams,"memory",-1)) != 0 ){
+			 * about. The deflate side reads memory, window and level in that
+			 * order, which is the order its warnings come out in. */
+			if( !bInflate && (pVal = ph7_array_fetch(pHash,"memory",-1)) != 0 ){
 				sxi64 i = PH7_ValuePeekInt64(pVal);
 				if( i < 1 || i > 9 ){
 					ZlibFilterWarn(pFilter,"Invalid parameter given for memory level (%qd)",i);
@@ -2011,27 +2019,43 @@ PH7_PRIVATE int PH7_ZlibFilterCreate(phl_stream_filter *pFilter,ph7_value *pPara
 					iMemory = (int)i;
 				}
 			}
-			if( (pVal = ph7_array_fetch(pParams,"window",-1)) != 0 ){
+			if( (pVal = ph7_array_fetch(pHash,"window",-1)) != 0 ){
 				sxi64 i = PH7_ValuePeekInt64(pVal);
-				if( i < -MAX_WBITS || i > MAX_WBITS + 32 ){
+				/* inflate also takes the +32 automatic-header range; deflate
+				 * stops at gzip's +16. */
+				if( i < -MAX_WBITS || i > MAX_WBITS + (bInflate ? 32 : 16) ){
 					ZlibFilterWarn(pFilter,"Invalid parameter given for window size (%qd)",i);
 				}else{
 					iWindow = (int)i;
 				}
 			}
+			if( !bInflate && (pVal = ph7_array_fetch(pHash,"level",-1)) != 0 ){
+				sxi64 i = PH7_ValuePeekInt64(pVal);
+				if( i < -1 || i > 9 ){
+					ZlibFilterWarn(pFilter,"Invalid compression level specified. (%qd)",i);
+				}else{
+					iLevel = (int)i;
+				}
+			}
 			/* `strategy` and `dictionary` are read by deflate_init()'s options
 			 * and by nothing here: php's filter ignores both without a word. */
-		}else if( ph7_value_is_int(pParams) ){
-			sxi64 i = ph7_value_to_int64(pParams);
-			if( !bInflate && (i < -1 || i > 9) ){
+		}else if( bInflate ){
+			/* A scalar given to zlib.inflate is ignored without a word. */
+		}else if( ph7_value_is_int(pParams) || ph7_value_is_float(pParams)
+			|| ph7_value_is_string(pParams) ){
+			/* The level shortcut: an int, a float or a string, each read as
+			 * an integer the way php's zval_get_long() reads it. */
+			sxi64 i = PH7_ValuePeekInt64(pParams);
+			if( i < -1 || i > 9 ){
 				ZlibFilterWarn(pFilter,"Invalid compression level specified. (%qd)",i);
-			}else if( !bInflate ){
+			}else{
 				iLevel = (int)i;
 			}
-		}else if( !bInflate ){
+		}else{
 			PH7_VmThrowError(pFilter->pVm,pFilter->pVm->pCalleeName,PH7_CTX_WARNING,
 				"Invalid filter parameter, ignored");
 		}
+		PH7_MemObjRelease(&sProps);
 	}
 	pState = (phl_zfilter *)SyMemBackendAlloc(&pFilter->pVm->sAllocator,sizeof(phl_zfilter));
 	if( pState == 0 ){
