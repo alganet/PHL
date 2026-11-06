@@ -708,11 +708,81 @@ static sxi32 SxePresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	return SXRET_OK;
 }
 /*
+ * php's sxe_prop_is_empty, the question the cast asks: is there an
+ * attribute the filter takes, or a child that would make a row? It is NOT
+ * the table's own walk -- it has no blank-text skip, so `<a> </a>` is not
+ * empty, and its set-or-children test has no "siblings after" term.
+ */
+static int SxeIsEmpty(ph7_class_instance *pThis)
+{
+	int iType = SxeTypeOf(pThis);
+	xmlNodePtr pNode = SxeNodeOf(pThis);
+	xmlNodePtr pWalk,pAttrOn;
+	int bUseIter = 0;
+	if( pNode == 0 ){
+		return 1;
+	}
+	pAttrOn = iType == SXE_ITER_ELEMENT ? SxeFirstNode(pThis) : pNode;
+	if( pAttrOn && pAttrOn->type != XML_ENTITY_DECL ){
+		int nNm = 0;
+		const char *zNm = iType == SXE_ITER_ATTRLIST ? SxeIterName(pThis,&nNm) : 0;
+		xmlAttrPtr pAttr;
+		for( pAttr = pAttrOn->properties ; pAttr ; pAttr = pAttr->next ){
+			if( (zNm == 0 || ((int)xmlStrlen(pAttr->name) == nNm
+			     && SyMemcmp(pAttr->name,zNm,(sxu32)nNm) == 0))
+			 && SxeMatch(pThis,(xmlNodePtr)pAttr) ){
+				return 0;
+			}
+		}
+	}
+	if( iType == SXE_ITER_ATTRLIST ){
+		return 1;
+	}
+	pWalk = iType == SXE_ITER_NONE ? pNode : SxeFirstNode(pThis);
+	if( pWalk == 0 ){
+		return 1;
+	}
+	if( pWalk->type == XML_ATTRIBUTE_NODE ){
+		return 0;
+	}
+	if( iType != SXE_ITER_CHILD ){
+		if( iType == SXE_ITER_NONE || pWalk->children == 0 || pWalk->parent == 0
+		 || pWalk->children->next != 0 || pWalk->children->children != 0
+		 || pWalk->parent->children == pWalk->parent->last ){
+			pWalk = pWalk->children;
+		}else{
+			bUseIter = 1;
+		}
+	}
+	while( pWalk ){
+		if( pWalk->children || pWalk->prev || pWalk->next ){
+			if( pWalk->type == XML_TEXT_NODE ){
+				goto next_node;
+			}
+		}else if( pWalk->type == XML_TEXT_NODE ){
+			if( pWalk->content && pWalk->content[0] ){
+				return 0;
+			}
+			goto next_node;
+		}
+		if( pWalk->type == XML_ELEMENT_NODE && !SxeMatch(pThis,pWalk) ){
+			goto next_node;
+		}
+		if( pWalk->name == 0 ){
+			goto next_node;
+		}
+		return 0;
+next_node:
+		pWalk = bUseIter ? SxeNextNode(pThis,pWalk) : pWalk->next;
+	}
+	return 1;
+}
+/*
  * php's cast_object for _IS_BOOL, which is the one cast a SimpleXML object does
  * not answer with `true`.
  *
  * A node the question actually FINDS is truthy; with none, the answer is
- * whether the TABLE has anything in it.  So `(bool)simplexml_load_string('<r/>')`
+ * whether the object is EMPTY in php's sense (SxeIsEmpty).  So `(bool)simplexml_load_string('<r/>')`
  * is false and `(bool)simplexml_load_string('<r a="1"/>')` is true -- an object
  * whose question is "this node" never finds a first node, because php's
  * `php_sxe_get_first_node` answers NULL for SXE_ITER_NONE when the caller
@@ -720,23 +790,11 @@ static sxi32 SxePresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
  */
 static int SxeBool(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_value sTable;
-	int bTruthy;
+	(void)pVm;
 	if( SxeTypeOf(pThis) != SXE_ITER_NONE && SxeFirstNode(pThis) != 0 ){
 		return 1;
 	}
-	PH7_MemObjInit(pVm,&sTable);
-	if( PH7_MemObjToHashmap(&sTable) != SXRET_OK ){
-		return 1;
-	}
-	/* The emptiness question ALWAYS counts attributes -- php's own
-	 * `sxe_prop_is_empty` has no `children()` exception where its get_properties
-	 * does, so `(bool)$x->children()` on an element with attributes and no
-	 * element children is TRUE while `(array)` of the same object is empty. */
-	SxeTable(pVm,pThis,1,&sTable);
-	bTruthy = ph7_array_count(&sTable) > 0;
-	PH7_MemObjRelease(&sTable);
-	return bTruthy;
+	return !SxeIsEmpty(pThis);
 }
 
 /* ===== The three answers a plain read gives ===== */
