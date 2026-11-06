@@ -1111,6 +1111,17 @@ static void SxePropStore(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx
 	}
 	SyBlobRelease(&sText);
 }
+/*
+ * Take a node or attribute out of its tree WITHOUT freeing it: an object the
+ * script still holds may stand on it, and php's own removal frees only what
+ * nothing references -- `$b = $x->b[0]; unset($x->b); echo $b;` still reads
+ * the old text. The document's shell frees the orphan with the tree.
+ */
+static void SxeOrphan(ph7_class_instance *pThis,xmlNodePtr pNode)
+{
+	xmlUnlinkNode(pNode);
+	SySetPut(&SxeResOf(pThis)->pShell->aOrphans,(const void *)&pNode);
+}
 /* `unset($x->name)` -- php removes EVERY matching child, not the first. */
 static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *pName)
 {
@@ -1122,7 +1133,7 @@ static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *p
 		xmlAttrPtr pAttr = SxeFindAttr(pThis,SxeAttrBase(pThis),
 			SyStringData(pName),(int)SyStringLength(pName));
 		if( pAttr ){
-			xmlRemoveProp(pAttr);
+			SxeOrphan(pThis,(xmlNodePtr)pAttr);
 		}
 		return;
 	}
@@ -1140,8 +1151,7 @@ static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *p
 		 || SyMemcmp(pWalk->name,SyStringData(pName),SyStringLength(pName)) != 0 ){
 			continue;
 		}
-		xmlUnlinkNode(pWalk);
-		xmlFreeNode(pWalk);
+		SxeOrphan(pThis,pWalk);
 	}
 }
 /*
@@ -1459,15 +1469,8 @@ static void SxeDimUnset(ph7_class_instance *pThis,PH7_NativeDimCtx *pDim)
 	if( pHit == 0 ){
 		return;
 	}
-	if( pHit->type == XML_ATTRIBUTE_NODE ){
-		xmlRemoveProp((xmlAttrPtr)pHit);
-		return;
-	}
-	xmlUnlinkNode(pHit);
-	/* php leaves the node in the document's own ownership rather than freeing
-	 * it: an object still standing on it must not read freed memory. The shell
-	 * frees it with the tree. */
-	SySetPut(&SxeResOf(pThis)->pShell->aOrphans,(const void *)&pHit);
+	/* an attribute as much as an element: either may be held */
+	SxeOrphan(pThis,pHit);
 }
 /* ph7_class::xDim -- one callback for all five modes. */
 static void SxeDimHook(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
