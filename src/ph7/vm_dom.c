@@ -1436,6 +1436,63 @@ static void DomAttrLinkLast(xmlNodePtr pElem,xmlAttrPtr pAttr);
 static void DomAttrLinkBefore(xmlNodePtr pElem,xmlAttrPtr pAttr,xmlAttrPtr pRef);
 static void DomAttrDetach(phl_xmldoc *pShell,xmlAttrPtr pAttr);
 static void DomNsAttrArrive(xmlNodePtr pElem,xmlAttrPtr pAttr);
+/*
+ * libxml before 2.13 leaves two things behind in a node xmlDOMWrapAdoptNode
+ * moved (fixed upstream by GNOME/libxml2 4bc3ebf3 and bc7ab5a2): an entity
+ * reference keeps its CHILDREN pointing at the source document's entity, and
+ * an attribute's text children keep their name and content in the SOURCE
+ * dictionary -- so freeing the target document frees strings it never owned
+ * (php's gh19612, a bad free). php's libxml_fixup_name_and_content_outer(),
+ * ported: break the entity link, re-intern a dictionary name in the target's
+ * dictionary and copy dictionary-owned content out.
+ */
+#if LIBXML_VERSION < 21300
+static xmlChar * DomCopyDictedString(xmlDictPtr pSrc,xmlDictPtr pDst,xmlChar *z)
+{
+	if( z == 0 ){
+		return 0;
+	}
+	if( xmlDictOwns(pSrc,z) == 1 ){
+		return pDst == 0 ? xmlStrdup(z) : (xmlChar *)xmlDictLookup(pDst,z,-1);
+	}
+	return z;
+}
+static void DomFixupNameAndContent(xmlDocPtr pSrc,xmlDocPtr pDst,xmlNodePtr pNode)
+{
+	if( pNode->type == XML_ENTITY_REF_NODE ){
+		pNode->children = 0;   /* break the link with the source document */
+	}
+	if( pSrc && pSrc->dict ){
+		pNode->name = DomCopyDictedString(pSrc->dict,pDst ? pDst->dict : 0,(xmlChar *)pNode->name);
+		pNode->content = DomCopyDictedString(pSrc->dict,0,pNode->content);
+	}
+}
+static void DomAdoptFixup(xmlDocPtr pSrc,xmlDocPtr pDst,xmlNodePtr pNode)
+{
+	xmlNodePtr pKid;
+	if( pSrc == 0 || pSrc == pDst ){
+		return;
+	}
+	DomFixupNameAndContent(pSrc,pDst,pNode);
+	if( pNode->type == XML_ELEMENT_NODE ){
+		xmlAttrPtr pAttr;
+		for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
+			DomFixupNameAndContent(pSrc,pDst,(xmlNodePtr)pAttr);
+			for( pKid = pAttr->children ; pKid ; pKid = pKid->next ){
+				DomFixupNameAndContent(pSrc,pDst,pKid);
+			}
+		}
+	}
+	if( pNode->type == XML_ELEMENT_NODE || pNode->type == XML_ATTRIBUTE_NODE ){
+		for( pKid = pNode->children ; pKid ; pKid = pKid->next ){
+			DomAdoptFixup(pSrc,pDst,pKid);
+		}
+	}
+}
+#else
+#define DomAdoptFixup(SRC,DST,NODE) ((void)0)
+#endif
+
 /* The adoptNode wrapper machinery, defined with it below: the insertion doors
  * run it too, because php ADOPTS a constructed, ownerless argument -- doc,
  * identity-cache home and handle shell all move on the first insertion. */
@@ -8896,7 +8953,9 @@ static int DomAdoptNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bModern
 			xmlSetTreeDoc(pNode,(xmlDocPtr)pDocNd->pNode);
 		}else{
 			sxu32 nMark = PH7_LibxmlCaptureBegin(pVm);
-			xmlDOMWrapAdoptNode(0,pNode->doc,pNode,(xmlDocPtr)pDocNd->pNode,0,0);
+			xmlDocPtr pFrom = pNode->doc;
+			xmlDOMWrapAdoptNode(0,pFrom,pNode,(xmlDocPtr)pDocNd->pNode,0,0);
+			DomAdoptFixup(pFrom,(xmlDocPtr)pDocNd->pNode,pNode);
 			PH7_LibxmlCaptureEnd(pVm,nMark,"DOMDocument::adoptNode");
 		}
 		DomAdoptWrappers(pVm,pSrcDoc,DomThisDoc(pCtx),pDocNd->pShell,pNode);
@@ -8976,7 +9035,9 @@ static int DomInsertAdjacentOp(ph7_context *pCtx,phl_domnode *pRecv,const char *
 			xmlSetTreeDoc(pOther,pThis->doc);
 		}else{
 			sxu32 nMark = PH7_LibxmlCaptureBegin(pVm);
-			xmlDOMWrapAdoptNode(0,pOther->doc,pOther,pThis->doc,0,0);
+			xmlDocPtr pFrom = pOther->doc;
+			xmlDOMWrapAdoptNode(0,pFrom,pOther,pThis->doc,0,0);
+			DomAdoptFixup(pFrom,pThis->doc,pOther);
 			PH7_LibxmlCaptureEnd(pVm,nMark,"DOMElement::insertAdjacentElement");
 		}
 		DomAdoptWrappers(pVm,pArgDoc,DomThisDoc(pCtx),pRecv->pShell,pOther);
@@ -9483,6 +9544,7 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
 		xmlNodePtr pNext = pKid->next;
 		xmlUnlinkNode(pKid);
 		xmlDOMWrapAdoptNode(0,pTmp,pKid,pDst,pCtxNode,0);
+		DomAdoptFixup(pTmp,pDst,pKid);
 		pKid->parent = 0;
 		pKid->prev = pLast;
 		pKid->next = 0;
