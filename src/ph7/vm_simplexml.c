@@ -1058,10 +1058,20 @@ static void SxePropStore(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx
 {
 	const SyString *pName = pCtx->pName;
 	ph7_value *pValue = pCtx->pResult;
-	xmlNodePtr pBase = SxeWriteBase(pVm,pThis,TRUE);
+	xmlNodePtr pBase;
 	xmlNodePtr pWalk,pHit = 0;
 	int nHit = 0;
 	SyBlob sText;
+	if( SyStringLength(pName) == 0 ){
+		/* refused before anything is looked up or created -- and named an
+		 * ELEMENT even on an attribute list, since php words it from the door
+		 * (a property write) before it asks what the object stands for */
+		pCtx->zThrowClass = "ValueError";
+		SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+			"Cannot create element with an empty name");
+		return;
+	}
+	pBase = SxeWriteBase(pVm,pThis,TRUE);
 	if( SxeTypeOf(pThis) == SXE_ITER_ATTRLIST ){
 		SxeAttrStore(pVm,pThis,pBase,SyStringData(pName),(int)SyStringLength(pName),
 			pValue,&pCtx->zThrowClass,pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg));
@@ -1302,7 +1312,15 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 	if( pDim->pOffset && !SxeDimIsInt(pDim->pOffset) ){
 		int nName = 0;
 		const char *zName = ph7_value_to_string(pDim->pOffset,&nName);
-		xmlNodePtr pBase = iType == SXE_ITER_ELEMENT
+		xmlNodePtr pBase;
+		if( nName == 0 ){
+			/* before the missing element an attribute write would create */
+			pDim->zThrowClass = "ValueError";
+			SyBufferFormat(pDim->zThrowMsg,sizeof(pDim->zThrowMsg),
+				"Cannot create attribute with an empty name");
+			return;
+		}
+		pBase = iType == SXE_ITER_ELEMENT
 			? SxeWriteBase(pVm,pThis,TRUE) : SxeAttrBase(pThis);
 		SxeAttrStore(pVm,pThis,pBase,zName,nName,pDim->pResult,&pDim->zThrowClass,
 			pDim->zThrowMsg,sizeof(pDim->zThrowMsg));
