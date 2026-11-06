@@ -4719,11 +4719,14 @@ static void PdoApplyOptions(phl_pdo *pConn,ph7_value *pOptions)
  * than anything more specific: it is simply parsed as a driver name.
  *
  * Returns 0 when the URI could not be read (the caller words the refusal); the
- * open warning underneath it is the stream layer's own, attributed to
- * PDO::__construct the way php attributes it.
+ * open warning underneath it is the stream layer's own, attributed to the
+ * door that was called -- `PDO::__construct` or `PDO::connect` -- the way php
+ * attributes it.
  */
-static int PdoResolveUriDsn(ph7_context *pCtx,const char *zUri,int nUri,SyBlob *pOut)
+static int PdoResolveUriDsn(ph7_context *pCtx,const char *zVerb,const char *zUri,int nUri,
+	SyBlob *pOut)
 {
+	char zFunc[32];
 	const ph7_io_stream *pStream;
 	const char *zFile,*zWhole;
 	void *pHandle;
@@ -4740,13 +4743,14 @@ static int PdoResolveUriDsn(ph7_context *pCtx,const char *zUri,int nUri,SyBlob *
 	SyBlobAppend(&sRaw,"",1);
 	zFile = zWhole = (const char *)SyBlobData(&sRaw);
 	pStream = PH7_VmGetStreamDevice(pCtx->pVm,&zFile,nUri);
+	SyBufferFormat(zFunc,sizeof(zFunc),"PDO::%s",zVerb);
 	pHandle = pStream ? PH7_StreamOpenHandle(pCtx->pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,
-		FALSE,0,FALSE,0,"PDO::__construct") : 0;
+		FALSE,0,FALSE,0,zFunc) : 0;
 	if( pHandle == 0 ){
 		/* the device lookup advanced zFile past the wrapper prefix; php's warning
 		 * names the URI the SCRIPT wrote, `file:///nope` and not `/nope` */
-		PH7_VmThrowWarningFmt(pCtx->pVm,"PDO::__construct(%s): Failed to open stream: %s",
-			zWhole,"No such file or directory");
+		PH7_VmThrowWarningFmt(pCtx->pVm,"%s(%s): Failed to open stream: %s",
+			zFunc,zWhole,"No such file or directory");
 		SyBlobRelease(&sRaw);
 		return 0;
 	}
@@ -4779,14 +4783,15 @@ static int PdoResolveUriDsn(ph7_context *pCtx,const char *zUri,int nUri,SyBlob *
  * than a connection, and a DSN with no colon at all is refused before any
  * driver is looked for.
  */
-static int PdoOpenParsed(ph7_context *pCtx,phl_pdo *pConn,const char *zDsn,int nDsn)
+static int PdoOpenParsed(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,
+	const char *zDsn,int nDsn)
 {
 	int nDriver;
 	for( nDriver = 0 ; nDriver < nDsn && zDsn[nDriver] != ':' ; ++nDriver ){}
 	if( nDriver >= nDsn ){
 		/* no colon: php refuses the ARGUMENT, not the driver */
 		return PH7_VmThrowException(pCtx,"PDOException",
-			"PDO::__construct(): Argument #1 ($dsn) must be a valid data source name");
+			"PDO::%s(): Argument #1 ($dsn) must be a valid data source name",zVerb);
 	}
 	if( nDriver != (int)sizeof("sqlite")-1
 	 || SyMemcmp(zDsn,"sqlite",sizeof("sqlite")-1) != 0 ){
@@ -4810,9 +4815,10 @@ static int PdoOpenParsed(ph7_context *pCtx,phl_pdo *pConn,const char *zDsn,int n
 }
 /*
  * One DSN, resolved then split: php's `uri:` form is read first, and what it
- * names replaces the DSN whole.
+ * names replaces the DSN whole.  zVerb is the door that was called, which
+ * every refusal on the way names: `__construct` or `connect`.
  */
-static int PdoOpenFromDsn(ph7_context *pCtx,phl_pdo *pConn,ph7_value *pDsn)
+static int PdoOpenFromDsn(ph7_context *pCtx,const char *zVerb,phl_pdo *pConn,ph7_value *pDsn)
 {
 	const char *zDsn;
 	int nDsn,rc;
@@ -4825,18 +4831,18 @@ static int PdoOpenFromDsn(ph7_context *pCtx,phl_pdo *pConn,ph7_value *pDsn)
 	}
 	SyBlobInit(&sResolved,&pCtx->pVm->sAllocator);
 	if( nDsn >= (int)sizeof("uri:")-1 && SyMemcmp(zDsn,"uri:",sizeof("uri:")-1) == 0 ){
-		if( !PdoResolveUriDsn(pCtx,zDsn + sizeof("uri:")-1,nDsn - ((int)sizeof("uri:")-1),
+		if( !PdoResolveUriDsn(pCtx,zVerb,zDsn + sizeof("uri:")-1,nDsn - ((int)sizeof("uri:")-1),
 			&sResolved) ){
 			SyBlobRelease(&sResolved);
 			return PH7_VmThrowException(pCtx,"PDOException",
-				"PDO::__construct(): Argument #1 ($dsn) must be a valid data source URI");
+				"PDO::%s(): Argument #1 ($dsn) must be a valid data source URI",zVerb);
 		}
 		/* the line replaces the DSN whole, and is NOT resolved again: a nested
 		 * `uri:` is read as a driver name, exactly as php reads it */
 		zDsn = (const char *)SyBlobData(&sResolved);
 		nDsn = (int)SyBlobLength(&sResolved);
 	}
-	rc = PdoOpenParsed(pCtx,pConn,zDsn,nDsn);
+	rc = PdoOpenParsed(pCtx,zVerb,pConn,zDsn,nDsn);
 	SyBlobRelease(&sResolved);
 	return rc;
 }
@@ -4867,7 +4873,7 @@ static int vm_builtin_PDO___construct(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( nArg > 3 ){
 		PdoApplyOptions(pConn,apArg[3]);
 	}
-	rc = PdoOpenFromDsn(pCtx,pConn,nArg > 0 ? apArg[0] : 0);
+	rc = PdoOpenFromDsn(pCtx,"__construct",pConn,nArg > 0 ? apArg[0] : 0);
 	return rc;
 }
 /*
@@ -4908,7 +4914,7 @@ static int vm_builtin_PDO_connect(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg > 3 ){
 		PdoApplyOptions(pConn,apArg[3]);
 	}
-	rc = PdoOpenFromDsn(pCtx,pConn,nArg > 0 ? apArg[0] : 0);
+	rc = PdoOpenFromDsn(pCtx,"connect",pConn,nArg > 0 ? apArg[0] : 0);
 	if( rc != PH7_OK ){
 		PH7_ClassInstanceUnref(pObj);
 		return rc;
