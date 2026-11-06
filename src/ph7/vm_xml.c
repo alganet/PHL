@@ -1737,10 +1737,16 @@ static int vm_builtin_xml_parser_set_option(ph7_context *pCtx,int nArg,ph7_value
 		const char *zType = "null";
 		if( pValue->iFlags & MEMOBJ_REAL ){ zType = "float"; }
 		else if( pValue->iFlags & MEMOBJ_HASHMAP ){ zType = "array"; }
-		else if( pValue->iFlags & MEMOBJ_OBJ ){ zType = "object"; }
+		else if( pValue->iFlags & MEMOBJ_OBJ ){
+			/* php names the object's class here, not the word "object" */
+			zType = ((ph7_class_instance *)pValue->x.pOther)->pClass->sDisp.zString;
+		}
 		else if( pValue->iFlags & MEMOBJ_RES ){ zType = "resource"; }
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-			"Argument #3 ($value) must be of type string|int|bool, %s given",zType);
+			"Argument #3 ($value) must be of type string|int|bool, %.*s given",
+			(pValue->iFlags & MEMOBJ_OBJ)
+				? (int)((ph7_class_instance *)pValue->x.pOther)->pClass->sDisp.nByte : (int)SyStrlen(zType),
+			zType);
 	}
 	switch( (int)iOpt ){
 		case PHL_XML_OPTION_CASE_FOLDING:
