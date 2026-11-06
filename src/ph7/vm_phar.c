@@ -6016,11 +6016,22 @@ static int vm_builtin_Phar_getSubPathname(ph7_context *pCtx,int nArg,ph7_value *
 /* ---- extraction ---- */
 /* php_stream_mkdir(..., PHP_STREAM_MKDIR_RECURSIVE): every missing directory on
  * the way, answering whether the last one is a directory now. */
-static int PharMkdirAll(const ph7_vfs *pVfs,char *zPath,sxu32 nPath,int iMode)
+static int PharMkdirAll(ph7_context *pCtx,const ph7_vfs *pVfs,char *zPath,sxu32 nPath,int iMode)
 {
 	sxu32 i;
 	if( pVfs == 0 || pVfs->xMkdir == 0 ){
 		return 0;
+	}
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) > 0 ){
+		/* the plain wrapper judges a recursive mkdir by the EXPANDED path */
+		SyBlob sExp;
+		int bNo;
+		PH7_VfsExpandPath(pCtx,zPath,(int)nPath,&sExp);
+		bNo = PH7_VfsBasedirRefused(pCtx,(const char *)SyBlobData(&sExp));
+		SyBlobRelease(&sExp);
+		if( bNo ){
+			return 0;
+		}
 	}
 	for( i = 1 ; i < nPath ; ++i ){
 		if( zPath[i] == '/' ){
@@ -6031,6 +6042,14 @@ static int PharMkdirAll(const ph7_vfs *pVfs,char *zPath,sxu32 nPath,int iMode)
 	}
 	return pVfs->xMkdir(zPath,iMode,FALSE) == PH7_OK
 		|| (pVfs->xIsdir && pVfs->xIsdir(zPath) == PH7_OK);
+}
+/* php_stream_stat_path() on a plain path: open_basedir speaks first. */
+static int PharPathExists(ph7_context *pCtx,const ph7_vfs *pVfs,const char *zPath)
+{
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		return 0;
+	}
+	return pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK;
 }
 /*
  * php's phar_extract_file(): write one entry under zDir, or say in pErr why
@@ -6053,6 +6072,7 @@ static int PharExtractOne(ph7_context *pCtx,phl_phar *pPhar,phl_phar_ent *pEnt,
 	char *zPath;
 	sxu32 nPath,nCut,nSlash = 0;
 	void *pHandle;
+	char zFn[64];
 	int i,rc = 0;
 	SyBlobInit(&sPath,&pVm->sAllocator);
 	zPath = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)(nDir + nName + 2));
@@ -6101,7 +6121,12 @@ static int PharExtractOne(ph7_context *pCtx,phl_phar *pPhar,phl_phar_ent *pEnt,
 		SyBlobRelease(&sPath);
 		return -1;
 	}
-	if( !bOverwrite && pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK ){
+	if( PH7_VfsBasedirRefused(pCtx,zPath) ){
+		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", openbasedir/safe mode restrictions in effect",nName,zName,zPath);
+		SyBlobRelease(&sPath);
+		return -1;
+	}
+	if( !bOverwrite && PharPathExists(pCtx,pVfs,zPath) ){
 		SyBlobFormat(pErr,"Cannot extract \"%.*s\" to \"%s\", path already exists",nName,zName,zPath);
 		SyBlobRelease(&sPath);
 		return -1;
@@ -6115,8 +6140,8 @@ static int PharExtractOne(ph7_context *pCtx,phl_phar *pPhar,phl_phar_ent *pEnt,
 	}
 	nCut = nSlash > (sxu32)nDir ? nSlash : (sxu32)nDir;
 	zPath[nCut] = 0;
-	if( !(pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) == PH7_OK)
-	 && !PharMkdirAll(pVfs,zPath,nCut,pEnt->bDir ? (int)(pEnt->nFlags & 0777) : 0777) ){
+	if( !PharPathExists(pCtx,pVfs,zPath)
+	 && !PharMkdirAll(pCtx,pVfs,zPath,nCut,pEnt->bDir ? (int)(pEnt->nFlags & 0777) : 0777) ){
 		SyBlobFormat(pErr,"Cannot extract \"%.*s\", could not create directory \"%s\"",nName,zName,zPath);
 		SyBlobRelease(&sPath);
 		return -1;
@@ -6128,7 +6153,8 @@ static int PharExtractOne(ph7_context *pCtx,phl_phar *pPhar,phl_phar_ent *pEnt,
 	}
 	pStream = PH7_VmGetStreamDevice(pVm,(const char **)&zPath,(int)nPath);
 	pHandle = pStream ? PH7_StreamOpenHandle(pVm,pStream,zPath,
-		PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,0) : 0;
+		PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_CREATE|PH7_IO_OPEN_TRUNC,FALSE,0,FALSE,0,
+		PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn))) : 0;
 	if( pHandle == 0 ){
 		/* php_stream_open_wrapper(REPORT_ERRORS) speaks first */
 		PH7_VmThrowWarningFmt(pVm,"%z(%s): Failed to open stream: %s",
@@ -6213,8 +6239,8 @@ static int vm_builtin_Phar_extractTo(ph7_context *pCtx,int nArg,ph7_value **apAr
 	SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
 	SyBlobAppend(&sDir,zDir,(sxu32)nDir);
 	SyBlobNullAppend(&sDir);
-	if( !(pVfs && pVfs->xFileExists && pVfs->xFileExists((const char *)SyBlobData(&sDir)) == PH7_OK) ){
-		if( !PharMkdirAll(pVfs,(char *)SyBlobData(&sDir),(sxu32)nDir,0777) ){
+	if( !PharPathExists(pCtx,pVfs,(const char *)SyBlobData(&sDir)) ){
+		if( !PharMkdirAll(pCtx,pVfs,(char *)SyBlobData(&sDir),(sxu32)nDir,0777) ){
 			SyBlobRelease(&sDir);
 			return PH7_VmThrowException(pCtx,"RuntimeException",
 				"Unable to create path \"%.*s\" for extraction",nDir,zDir);
