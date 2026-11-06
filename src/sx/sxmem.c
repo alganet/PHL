@@ -592,6 +592,11 @@ static void * MemBackendAlloc(SyMemBackend *pBackend,sxu32 nByte)
 	/* Append an extra block so we can tracks allocated chunks and avoid memory
 	 * leaks.
 	 */
+	if( nByte > SXU32_HIGH - (sxu32)sizeof(SyMemBlock) ){
+		/* the header would wrap the 32-bit size into a tiny block the caller
+		 * then overruns: a request this large is simply refused */
+		return 0;
+	}
 	nByte += sizeof(SyMemBlock);
 	/* Enforce the optional per-allocation cap (0 = unlimited). A capped failure
 	 * returns NULL just like a genuine OS failure, driving the normal SXERR_MEM
@@ -660,6 +665,11 @@ static void * MemBackendRealloc(SyMemBackend *pBackend,void * pOld,sxu32 nByte)
 		return 0;
 	}
 #endif
+	if( nByte > SXU32_HIGH - (sxu32)sizeof(SyMemBlock) ){
+		/* the header would wrap the 32-bit size into a tiny block the caller
+		 * then overruns: a request this large is simply refused */
+		return 0;
+	}
 	nByte += sizeof(SyMemBlock);
 	/* Enforce the optional per-allocation cap (0 = unlimited); see MemBackendAlloc. */
 	if( pBackend->nMaxRequest && nByte > pBackend->nMaxRequest ){
@@ -868,6 +878,9 @@ static void * MemBackendPoolAlloc(SyMemBackend *pBackend,sxu32 nByte)
 	 * request so there is no bucket recycling and ASan tracks each object's
 	 * real lifetime. Chunks are freed through MemBackendPoolFree's big-block
 	 * branch either way — one copy of the alloc+tag logic. */
+	if( nByte > SXU32_HIGH - (sxu32)sizeof(SyMemHeader) ){
+		return 0; /* (the header would wrap the 32-bit size: see MemBackendAlloc) */
+	}
 	if( SXMEM_POOL_BYPASS_ACTIVE || nByte + sizeof(SyMemHeader) >= SXMEM_POOL_MAXALLOC ){
 		/* Allocate a big chunk directly */
 		pBucket = (SyMemHeader *)MemBackendAlloc(&(*pBackend),nByte+sizeof(SyMemHeader));
@@ -1371,12 +1384,30 @@ static sxi32 BlobPrepareGrow(SyBlob *pBlob,sxu32 *pByte)
 	if( SyBlobFreeSpace(pBlob) >= nByte ){
 		return SXRET_OK;
 	}
-	if( pBlob->mByte > 0 ){
-		nByte = nByte + pBlob->mByte * 2 + SXBLOB_MIN_GROWTH;
-	}else if ( nByte < SXBLOB_MIN_GROWTH ){
-		nByte = SXBLOB_MIN_GROWTH;
+	{
+		/* The length is 32 bits wide, and the doubling below is computed wider:
+		 * past ~1.4 GB `nByte + mByte*2` wrapped to a SMALLER capacity than the
+		 * blob already held, and the copy that followed ran off its end
+		 * (str_repeat("x", PHP_INT_MAX) segfaulted where php reports its memory
+		 * limit). A request the length cannot hold is an allocation failure. */
+		sxu64 nNeed = (sxu64)pBlob->nByte + (sxu64)nByte;
+		sxu64 nWant;
+		if( nNeed > (sxu64)SXU32_HIGH ){
+			return SXERR_MEM;
+		}
+		if( pBlob->mByte > 0 ){
+			nWant = (sxu64)nByte + (sxu64)pBlob->mByte * 2 + SXBLOB_MIN_GROWTH;
+		}else{
+			nWant = nByte < SXBLOB_MIN_GROWTH ? SXBLOB_MIN_GROWTH : nByte;
+		}
+		if( nWant > (sxu64)SXU32_HIGH ){
+			nWant = (sxu64)SXU32_HIGH;
+		}
+		if( nWant < nNeed ){
+			nWant = nNeed;
+		}
+		return BlobSetCapacity(&(*pBlob),(sxu32)nWant);
 	}
-	return BlobSetCapacity(&(*pBlob),nByte);
 }
 PH7_PRIVATE sxi32 SyBlobAppend(SyBlob *pBlob,const void *pData,sxu32 nSize)
 {
