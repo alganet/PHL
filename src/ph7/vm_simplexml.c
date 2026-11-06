@@ -314,7 +314,6 @@ static xmlNodePtr SxeIterNext(ph7_class_instance *pObj,xmlNodePtr pCur)
  */
 static void SxeNodeText(SyBlob *pOut,xmlNodePtr pNode)
 {
-	xmlNodePtr pWalk;
 	if( pNode == 0 ){
 		return;
 	}
@@ -329,16 +328,14 @@ static void SxeNodeText(SyBlob *pOut,xmlNodePtr pNode)
 		}
 		return;
 	}
-	for( pWalk = pNode->children ; pWalk ; pWalk = pWalk->next ){
-		if( pWalk->type == XML_TEXT_NODE || pWalk->type == XML_CDATA_SECTION_NODE ){
-			if( pWalk->content ){
-				SyBlobAppend(pOut,(const char *)pWalk->content,
-					(sxu32)SyStrlen((const char *)pWalk->content));
-			}
-		}else if( pWalk->type == XML_ENTITY_REF_NODE ){
-			/* An unexpanded entity reference contributes its replacement text,
-			 * which is where libxml keeps it. */
-			SxeNodeText(pOut,pWalk);
+	/* php's own call: the direct text children, with each entity reference
+	 * resolved through the document's declaration -- whose content may itself
+	 * be a character reference, `&nbsp;` defined as `&#38;#xA0;` */
+	{
+		xmlChar *zText = xmlNodeListGetString(pNode->doc,pNode->children,1);
+		if( zText ){
+			SyBlobAppend(pOut,(const char *)zText,(sxu32)xmlStrlen(zText));
+			xmlFree(zText);
 		}
 	}
 }
