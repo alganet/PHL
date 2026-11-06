@@ -655,6 +655,12 @@ static void SxeTable(ph7_vm *pVm,ph7_class_instance *pThis,int bDebug,ph7_value 
 		}
 		PH7_MemObjRelease(&sVal);
 next_node:
+		if( pWalk->type == XML_ENTITY_DECL ){
+			/* entity declarations are chained by `next` -- through the DTD, and
+			 * round again when they reference each other -- and the only way
+			 * here is an entity reference's content: one is the whole walk */
+			break;
+		}
 		pWalk = bUseIter ? SxeNextNode(pThis,pWalk) : pWalk->next;
 	}
 }
