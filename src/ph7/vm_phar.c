@@ -9006,24 +9006,87 @@ static int vm_builtin_PharFileInfo_isCRCChecked(ph7_context *pCtx,int nArg,ph7_v
 	ph7_result_bool(pCtx,PharFileInfoEnt(pCtx,0) != 0);
 	return PH7_OK;
 }
-static int vm_builtin_PharFileInfo_setCompression(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/*
+ * PharFileInfo::compress() and ::decompress(), each refusing in php's order. A
+ * tar member cannot be compressed on its own at all (php names Gzip whatever
+ * was asked); a directory has no compression to set; and phar.readonly guards
+ * an executable archive only.
+ */
+static int vm_builtin_PharFileInfo_compress(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	phl_phar *pPhar = 0;
 	phl_phar_ent *pEnt;
 	sxi64 iComp = nArg > 0 ? ph7_value_to_int64(apArg[0]) : PHAR_C_NONE;
-	if( PharRefuseWrite(pCtx,PHAR_RO_SETTING) ){
-		return PH7_OK;
-	}
 	pEnt = PharFileInfoEnt(pCtx,&pPhar);
 	if( pEnt == 0 || pPhar == 0 ){
 		return PH7_OK;
 	}
-	if( iComp == PHAR_C_BZ2 ){
+	if( pPhar->iFormat == PHAR_FORMAT_TAR ){
 		return PH7_VmThrowException(pCtx,"BadMethodCallException",
-			"Cannot compress with Bzip2 compression, bz2 extension is not enabled");
+			"Cannot compress with Gzip compression, not possible with tar-based phar archives");
+	}
+	if( pEnt->bDir ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Phar entry is a directory, cannot set compression");
+	}
+	if( PharReadonly(pCtx->pVm) && !pPhar->bData ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Phar is readonly, cannot change compression");
+	}
+	if( iComp == PHAR_C_GZ ){
+		if( (pEnt->nFlags & PHAR_C_MASK) == PHAR_C_GZ ){
+			ph7_result_bool(pCtx,1);
+			return PH7_OK;
+		}
+#ifndef PH7_ENABLE_ZLIB
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot compress with gzip compression, zlib extension is not enabled");
+#endif
+	}else if( iComp == PHAR_C_BZ2 ){
+		if( (pEnt->nFlags & PHAR_C_MASK) == PHAR_C_BZ2 ){
+			ph7_result_bool(pCtx,1);
+			return PH7_OK;
+		}
+		/* there is no bzip2 here */
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot compress with bzip2 compression, bz2 extension is not enabled");
+	}else{
+		return PH7_VmThrowException(pCtx,"BadMethodCallException","Unknown compression type specified");
 	}
 	if( PharEntLoad(pPhar,pEnt) == 0 ){
 		pEnt->nFlags = (pEnt->nFlags & ~(sxu32)PHAR_C_MASK) | (sxu32)iComp;
+		PharCommit(pPhar);
+	}
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+static int vm_builtin_PharFileInfo_decompress(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	phl_phar *pPhar = 0;
+	phl_phar_ent *pEnt;
+	SXUNUSED(nArg); SXUNUSED(apArg);
+	pEnt = PharFileInfoEnt(pCtx,&pPhar);
+	if( pEnt == 0 || pPhar == 0 ){
+		return PH7_OK;
+	}
+	if( pEnt->bDir ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Phar entry is a directory, cannot set compression");
+	}
+	if( (pEnt->nFlags & PHAR_C_MASK) == 0 ){
+		ph7_result_bool(pCtx,1);
+		return PH7_OK;
+	}
+	if( PharReadonly(pCtx->pVm) && !pPhar->bData ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Phar is readonly, cannot decompress");
+	}
+	if( (pEnt->nFlags & PHAR_C_MASK) == PHAR_C_BZ2 ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot decompress Bzip2-compressed file, bz2 extension is not enabled");
+	}
+	if( PharEntLoad(pPhar,pEnt) == 0 ){
+		pEnt->nFlags &= ~(sxu32)PHAR_C_MASK;
 		PharCommit(pPhar);
 	}
 	ph7_result_bool(pCtx,1);
@@ -9280,8 +9343,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 		{ "__destruct", PH7_MOD_PUBLIC, "", 0, vm_builtin_Phar_void },
 		{ "chmod", PH7_MOD_PUBLIC, "int $perms", "@void", vm_builtin_PharFileInfo_chmod },
 		{ "compress", PH7_MOD_PUBLIC, "int $compression", "@true",
-		  vm_builtin_PharFileInfo_setCompression },
-		{ "decompress", PH7_MOD_PUBLIC, "", "@true", vm_builtin_PharFileInfo_setCompression },
+		  vm_builtin_PharFileInfo_compress },
+		{ "decompress", PH7_MOD_PUBLIC, "", "@true", vm_builtin_PharFileInfo_decompress },
 		{ "delMetadata", PH7_MOD_PUBLIC, "", "@true", vm_builtin_PharFileInfo_delMetadata },
 		{ "getCompressedSize", PH7_MOD_PUBLIC, "", "@int",
 		  vm_builtin_PharFileInfo_getCompressedSize },
