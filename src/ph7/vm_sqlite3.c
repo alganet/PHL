@@ -1153,6 +1153,34 @@ static void Sq3ResInstanceRelease(ph7_vm *pVm,ph7_class_instance *pThis)
  * row and never sees the garbage -- unlike exec(), which runs the whole string
  * through sqlite3_exec and refuses on the tail.
  */
+/*
+ * php's query() and querySingle() with their result thrown away: sqlite3_exec(),
+ * so EVERY statement of the string runs, a failure is sqlite's bare message
+ * (no "Unable to prepare statement: "), and the answer is false either way.
+ */
+static int Sq3ExecDropped(ph7_context *pCtx,phl_sq3 *pConn,const char *zSql,int nSql,
+	const char *zFn)
+{
+	SyBlob sSql;
+	Sq3Verb sVerb;
+	int rcSql;
+	sxi32 rc;
+	SyBlobInit(&sSql,&pCtx->pVm->sAllocator);
+	SyBlobAppend(&sSql,zSql,(sxu32)nSql);
+	SyBlobAppend(&sSql,"",1);
+	Sq3VerbEnter(pConn,pCtx,zFn,&sVerb);
+	rcSql = sqlite3_exec(pConn->pDb,(const char *)SyBlobData(&sSql),0,0,0);
+	SyBlobRelease(&sSql);
+	rc = Sq3VerbLeave(pConn,&sVerb);
+	ph7_result_bool(pCtx,0);
+	if( rc != PH7_OK ){
+		return rc;   /* a callback threw */
+	}
+	if( rcSql != SQLITE_OK ){
+		return Sq3ErrorFromDb(pCtx,pConn,zFn);
+	}
+	return PH7_OK;
+}
 static int vm_builtin_SQLite3_query(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	sxi32 rc;
@@ -1168,26 +1196,7 @@ static int vm_builtin_SQLite3_query(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	zSql = ph7_value_to_string(apArg[0],&nSql);
 	if( pCtx->pVm->bHostDiscard && nSql > 0 ){
-		/* php's query() with its result thrown away is sqlite3_exec(): EVERY
-		 * statement of the string runs, a failure is sqlite's bare message, and
-		 * the answer is false either way */
-		SyBlob sSql;
-		int rcSql;
-		SyBlobInit(&sSql,&pCtx->pVm->sAllocator);
-		SyBlobAppend(&sSql,zSql,(sxu32)nSql);
-		SyBlobAppend(&sSql,"",1);
-		Sq3VerbEnter(pConn,pCtx,"SQLite3::query",&sVerb);
-		rcSql = sqlite3_exec(pConn->pDb,(const char *)SyBlobData(&sSql),0,0,0);
-		SyBlobRelease(&sSql);
-		rc = Sq3VerbLeave(pConn,&sVerb);
-		ph7_result_bool(pCtx,0);
-		if( rc != PH7_OK ){
-			return rc;   /* a callback threw */
-		}
-		if( rcSql != SQLITE_OK ){
-			return Sq3ErrorFromDb(pCtx,pConn,"SQLite3::query");
-		}
-		return PH7_OK;
+		return Sq3ExecDropped(pCtx,pConn,zSql,nSql,"SQLite3::query");
 	}
 	Sq3VerbEnter(pConn,pCtx,"SQLite3::query",&sVerb);
 	pSt = Sq3Prepare(pCtx,pConn,zSql,nSql,"SQLite3::query",&rc);
@@ -1240,6 +1249,9 @@ static int vm_builtin_SQLite3_querySingle(ph7_context *pCtx,int nArg,ph7_value *
 		return rc;
 	}
 	zSql = ph7_value_to_string(apArg[0],&nSql);
+	if( pCtx->pVm->bHostDiscard && nSql > 0 ){
+		return Sq3ExecDropped(pCtx,pConn,zSql,nSql,"SQLite3::querySingle");
+	}
 	Sq3VerbEnter(pConn,pCtx,"SQLite3::querySingle",&sVerb);
 	pSt = Sq3Prepare(pCtx,pConn,zSql,nSql,"SQLite3::querySingle",&rc);
 	iStep = (pSt && pSt->pStmt) ? sqlite3_step(pSt->pStmt) : SQLITE_MISUSE;
