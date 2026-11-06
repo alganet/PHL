@@ -796,9 +796,19 @@ static int PH7_builtin_inflate_init(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	iEnc = ph7_value_to_int64(apArg[0]);
-	if( ZlibScreenEncoding(pCtx,iEnc,1,"encoding") != 0 ){
+	if( iEnc != PHL_Z_RAW && iEnc != PHL_Z_DEFLATE && iEnc != PHL_Z_GZIP ){
+		/* inflate_init() words this refusal its own way (no argument number),
+		 * and asks it only once the "window" option has passed */
+		ph7_value *pWin = (nArg > 1 && ph7_value_is_array(apArg[1]))
+			? ph7_array_fetch(apArg[1],"window",(int)sizeof("window")-1) : 0;
+		sxi64 iWin = pWin ? ph7_value_to_int64(pWin) : 15;
 		ph7_result_bool(pCtx,0);
-		return PH7_OK;
+		if( iWin < 8 || iWin > 15 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"zlib window size (logarithm) (%qd) must be within 8..15",iWin);
+		}
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"Encoding mode must be ZLIB_ENCODING_RAW, ZLIB_ENCODING_GZIP or ZLIB_ENCODING_DEFLATE");
 	}
 	SyBlobInit(&sDict,&pCtx->pVm->sAllocator);
 	if( ZlibReadOptions(pCtx,nArg > 1 ? apArg[1] : 0,&sOpt,&sDict,0) != 0 ){
