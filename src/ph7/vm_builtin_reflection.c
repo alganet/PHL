@@ -4401,7 +4401,10 @@ static int ReflectResultClassOf(ph7_context *pCtx, ph7_class *pTarget)
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	pRC = PH7_VmExtractClass(pVm, "ReflectionClass", sizeof("ReflectionClass")-1, FALSE, 0);
+	/* php's zend_reflection_class_factory: an enum's reflector is a ReflectionEnum */
+	pRC = (pTarget->iFlags & PH7_CLASS_ENUM)
+		? PH7_VmExtractClass(pVm, "ReflectionEnum", sizeof("ReflectionEnum")-1, FALSE, 0)
+		: PH7_VmExtractClass(pVm, "ReflectionClass", sizeof("ReflectionClass")-1, FALSE, 0);
 	if( pRC == 0 || (pObj = PH7_NewClassInstance(pVm, pRC)) == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
