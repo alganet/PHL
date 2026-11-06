@@ -4914,6 +4914,7 @@ struct ph7_vm
 	                             * calls it by default): php's shutdown write is then a
 	                             * session_write_close() call, and its diagnostics say so */
 	sxu8 bSessAtExit;           /* the request-shutdown write is running */
+	void *pUnserShare;          /* ...and the decoder's (PH7_VmUnserShareBegin) */
 	void *pSerShare;            /* vm_serialize.c's shared back-reference state while a
 	                             * session is encoded (PH7_VmSerShareBegin): php's one
 	                             * var_hash across every session variable */
@@ -9784,6 +9785,10 @@ PH7_PRIVATE int PH7_VmSerializeValue(ph7_context *pCtx,ph7_value *pIn,SyBlob *pO
 PH7_PRIVATE void PH7_VmSerShareBegin(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmSerShareNext(ph7_vm *pVm,int isRef,sxu32 nSlot);
 PH7_PRIVATE void PH7_VmSerShareEnd(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmUnserShareBegin(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmUnserShareEnd(ph7_vm *pVm);
+PH7_PRIVATE sxi32 PH7_VmUnserializeEntry(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,
+	ph7_value *pArray,const char *zKey,sxu32 nKey);
 extern const ph7_io_stream sPHAR_Stream;
 PH7_PRIVATE sxi32 PH7_VmInstallFileinfo(ph7_vm *pVm);
 PH7_PRIVATE int PH7_builtin_finfo_open(ph7_context *pCtx,int nArg,ph7_value **apArg);

@@ -510,17 +510,6 @@ static void VmSessNormalizeVars(ph7_vm *pVm,const char *zWho)
 		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 	}
 }
-/*
- * Store one decoded `name => value` pair into the session array. The name goes in
- * RAW, which is php's php_set_session_var(): a store holding `7|i:1;` comes back
- * as the string key "7" in both engines, not the integer key an array subscript
- * would have folded it to.
- */
-static void VmSessPut(ph7_vm *pVm,ph7_value *pDest,const char *zKey,sxu32 nKey,ph7_value *pVal)
-{
-	(void)pVm;
-	PH7_HashmapInsertRawKey((ph7_hashmap *)pDest->x.pOther,zKey,nKey,pVal);
-}
 /* Give pDest a fresh empty array. */
 static void VmSessEmptyArray(ph7_vm *pVm,ph7_value *pDest)
 {
@@ -575,16 +564,19 @@ static int VmSessDecodeInto(ph7_context *pCtx,const char *zSrc,sxu32 nLen,ph7_va
 			return 0;
 		}
 	}
+	/* one back-reference numbering across every variable, as php's var_hash:
+	 * a later variable's R:n / r:n may name an earlier one */
+	PH7_VmUnserShareBegin(pVm);
 	while( nPos < nLen ){
 		const char *zKey;
 		sxu32 nKey;
-		ph7_value sVal;
 		int nRead = 0;
 		sxi32 rc;
 		if( iSer == VM_SESS_SER_BINARY ){
 			/* The length byte, with php's PS_BIN_UNDEF bit masked off. */
 			nKey = (sxu32)(((const unsigned char *)zSrc)[nPos] & 0x7f);
 			if( nPos + 1 + nKey > nLen ){
+				PH7_VmUnserShareEnd(pVm);
 				return 0;
 			}
 			zKey = &zSrc[nPos + 1];
@@ -593,27 +585,26 @@ static int VmSessDecodeInto(ph7_context *pCtx,const char *zSrc,sxu32 nLen,ph7_va
 			sxu32 nBar = nPos;
 			while( nBar < nLen && zSrc[nBar] != '|' ){ nBar++; }
 			if( nBar >= nLen ){
+				PH7_VmUnserShareEnd(pVm);
 				return 0;   /* a trailing run with no delimiter is a failed decode */
 			}
 			zKey = &zSrc[nPos];
 			nKey = nBar - nPos;
 			nPos = nBar + 1;
 		}
-		PH7_MemObjInit(pVm,&sVal);
 		rc = nPos < nLen
-			? PH7_VmUnserializeOne(pCtx,&zSrc[nPos],(int)(nLen - nPos),&nRead,&sVal)
+			? PH7_VmUnserializeEntry(pCtx,&zSrc[nPos],(int)(nLen - nPos),&nRead,pDest,zKey,nKey)
 			: SXERR_SYNTAX;
 		if( rc != SXRET_OK || nRead <= 0 ){
 			/* nRead cannot be 0 for a value that parsed, but the loop's only
 			 * guarantee of progress is this step -- and the bytes are a STORE, i.e.
 			 * whatever was last written to the save path. */
-			PH7_MemObjRelease(&sVal);
+			PH7_VmUnserShareEnd(pVm);
 			return rc == PH7_EXCEPTION ? -1 : 0;
 		}
-		VmSessPut(pVm,pDest,zKey,nKey,&sVal);
-		PH7_MemObjRelease(&sVal);
 		nPos += (sxu32)nRead;
 	}
+	PH7_VmUnserShareEnd(pVm);
 	return 1;
 }
 /*

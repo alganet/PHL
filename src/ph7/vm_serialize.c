@@ -2497,6 +2497,123 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	return SXRET_OK;
 }
 /*
+ * php's session decoder reads every variable with ONE var_hash, so a later
+ * variable's `R:n` / `r:n` may name a value an earlier one put down. Between
+ * Begin and End, PH7_VmUnserializeEntry() numbers into that shared table.
+ */
+typedef struct ph7_unser_share ph7_unser_share;
+struct ph7_unser_share
+{
+	SySet aRef;
+};
+PH7_PRIVATE void PH7_VmUnserShareBegin(ph7_vm *pVm)
+{
+	ph7_unser_share *pSh = (ph7_unser_share *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(ph7_unser_share));
+	if( pSh == 0 ){
+		return;
+	}
+	SySetInit(&pSh->aRef,&pVm->sAllocator,sizeof(VmUnRef));
+	pVm->pUnserShare = pSh;
+}
+PH7_PRIVATE void PH7_VmUnserShareEnd(ph7_vm *pVm)
+{
+	ph7_unser_share *pSh = (ph7_unser_share *)pVm->pUnserShare;
+	if( pSh ){
+		SySetRelease(&pSh->aRef);
+		SyMemBackendFree(&pVm->sAllocator,pSh);
+		pVm->pUnserShare = 0;
+	}
+}
+/*
+ * One session variable: the value at zIn becomes pArray's entry under the RAW
+ * key zKey (php keeps "5" a string key here), parsed as a map entry is -- so
+ * the variable takes a number of its own, and a top-level `R:n` binds the
+ * entry to the slot it names instead of being refused as an outermost value.
+ * Answers like PH7_VmUnserializeOne().
+ */
+PH7_PRIVATE sxi32 PH7_VmUnserializeEntry(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,
+	ph7_value *pArray,const char *zKey,sxu32 nKey)
+{
+	ph7_unser_share *pSh = (ph7_unser_share *)pCtx->pVm->pUnserShare;
+	ph7_hashmap *pMap = (ph7_hashmap *)pArray->x.pOther;
+	ph7_hashmap_node *pNode = 0;
+	unserialize_data ud;
+	int bOk = 0;
+	if( pnRead ){
+		*pnRead = 0;
+	}
+	if( nByte < 1 || (pArray->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return SXERR_SYNTAX;
+	}
+	ud.pVm = pCtx->pVm;
+	ud.pCtx = pCtx;
+	ud.zCur = zIn;
+	ud.zEnd = &zIn[nByte];
+	ud.depth = 0;
+	ud.maxDepth = SERIALIZE_MAX_DEPTH;
+	ud.depthErr = 0;
+	ud.zErr = 0;
+	ud.shortErr = 0;
+	ud.exc = 0;
+	ud.allowAll = 1;
+	ud.pAllowedList = 0;
+	ud.pDelayed = 0;
+	if( pSh ){
+		ud.aRef = pSh->aRef;
+	}else{
+		SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
+	}
+	if( VmUnPeekBackRef(&ud) ){
+		sxu32 nTarget, nSelf = SXU32_HIGH;
+		if( HashmapLookupBlobKey(pMap,zKey,nKey,&pNode) == SXRET_OK && pNode ){
+			nSelf = pNode->nValIdx;
+		}
+		if( VmUnParseBackRef(&ud,nSelf,&nTarget) ){
+			ph7_value sKey;
+			SyString sStr;
+			SyStringInitFromBuf(&sStr,zKey,nKey);
+			PH7_MemObjInitFromString(ud.pVm,&sKey,&sStr);
+			bOk = PH7_HashmapInsertByRef(pMap,&sKey,nTarget) == SXRET_OK;
+			PH7_MemObjRelease(&sKey);
+		}
+	}else{
+		sxu32 nMe = VmUnRefReserve(&ud);
+		ph7_value sNull;
+		PH7_MemObjInit(ud.pVm,&sNull);
+		PH7_HashmapInsertRawKey(pMap,zKey,nKey,&sNull);
+		PH7_MemObjRelease(&sNull);
+		if( HashmapLookupBlobKey(pMap,zKey,nKey,&pNode) == SXRET_OK && pNode ){
+			sxu32 nSlot = pNode->nValIdx;
+			ph7_value *pVal;
+			VmUnRefBind(&ud,nMe,nSlot,(ph7_value *)PH7_MemObjAt(&ud.pVm->aMemObj,nSlot),0);
+			pVal = VmUnserializeValue(&ud,nMe);
+			if( pVal ){
+				ph7_value *pSlot = (ph7_value *)PH7_MemObjAt(&ud.pVm->aMemObj,nSlot);
+				if( pSlot ){
+					PH7_MemObjStore(pVal,pSlot);
+					/* a later variable's r:/R: must find the STORED value, not
+					 * the temporary the parse handed back (released next) */
+					VmUnRefBind(&ud,nMe,nSlot,pSlot,0);
+				}
+				ph7_context_release_value(pCtx,pVal);
+				bOk = 1;
+			}
+		}
+	}
+	if( pSh ){
+		pSh->aRef = ud.aRef;
+	}else{
+		SySetRelease(&ud.aRef);
+	}
+	if( ud.exc ){
+		return PH7_EXCEPTION;
+	}
+	if( pnRead ){
+		*pnRead = (int)((!bOk && ud.zErr ? ud.zErr : ud.zCur) - zIn);
+	}
+	return bOk ? SXRET_OK : SXERR_SYNTAX;
+}
+/*
  * php's var_destroy(): the queued __unserialize()/__wakeup() calls, in order.
  * The first that throws (or bFailed, when the parse itself threw) ends them;
  * that object and every one not yet called are marked as already destructed,
