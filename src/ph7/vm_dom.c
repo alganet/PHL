@@ -15449,9 +15449,15 @@ static int DomSetElemProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 			return DOM_SET_DONE;
 		}
 		if( pNd ){
+			xmlAttrPtr pSet;
 			DomSetPropGoing((xmlNodePtr)pNd->pNode,0,(const xmlChar *)(bClass ? "class" : "id"));
-			xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)(bClass ? "class" : "id"),
+			pSet = xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)(bClass ? "class" : "id"),
 				(const xmlChar *)SyBlobData(&sVal));
+			if( pSet && !bClass ){
+				/* php's `id` writer makes the attribute an ID, in any document --
+				 * the flag alone, which getElementById's walk reads. */
+				pSet->atype = XML_ATTRIBUTE_ID;
+			}
 		}
 		SyBlobRelease(&sVal);
 		return DOM_SET_DONE;
