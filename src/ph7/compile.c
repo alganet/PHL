@@ -5675,6 +5675,23 @@ static sxi32 GenStateEmitCallArgs(
 				p3 = (void *)pMap;
 			}
 		}
+		if( p3 && nTempCall && pNode && pNode->pStart ){
+			/* (only a temp-call argument on a line of its own needs its line) */
+			sxu32 *aLine = 0;
+			for( n = 0 ; n < nArgs ; ++n ){
+				if( (nTempCall & (1u << n)) && apNode[n]->pStart
+				 && apNode[n]->pStart->nLine != pNode->pStart->nLine ){
+					aLine = (sxu32 *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(sxu32)*(sxu32)nArgs);
+					break;
+				}
+			}
+			if( aLine ){
+				for( n = 0 ; n < nArgs ; ++n ){
+					aLine[n] = apNode[n]->pStart ? apNode[n]->pStart->nLine : 0;
+				}
+				((VmCallArgMap *)p3)->aArgLine = aLine;
+			}
+		}
 		if( p3 ){
 			((VmCallArgMap *)p3)->bArgShapes = 1;
 			((VmCallArgMap *)p3)->nNonLvalMask = nNonLval;

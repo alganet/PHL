@@ -3909,6 +3909,10 @@ struct VmCallArgMap
 						  * element is a REFERENCE. php's zend_call_function leaves a
 						  * reference whole for a __call/__callStatic trampoline, so the
 						  * catch-all's $args holds it (PH7_VmDispatchMagicCall). 0 elsewhere. */
+	sxu32 *aArgLine;     /* each argument's start line, or 0: present only when a temp-call
+	                      * argument (nTempCallMask) starts on a line other than the call's,
+	                      * since php's "Only variables" notice is the SEND's and names ITS
+	                      * line */
 };
 /*
  * A class declaration whose parent/interface/trait could not be resolved at

@@ -1398,6 +1398,14 @@ PH7_PRIVATE void PH7_VmArgTempCallNotice(ph7_vm *pVm,VmCallArgMap *pMap,sxu32 nP
 	if( pVal->nIdx != SXU32_HIGH ){
 		return; /* a by-reference RETURN: php is silent and binds it */
 	}
+	if( pMap->aArgLine && pMap->aArgLine[nPos] ){
+		/* php's notice is the argument's SEND, on the argument's own line */
+		sxu32 nSave = pVm->nCurLine;
+		pVm->nCurLine = pMap->aArgLine[nPos];
+		VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,"Only variables should be passed by reference");
+		pVm->nCurLine = nSave;
+		return;
+	}
 	VmErrorFormat(&(*pVm),PH7_CTX_NOTICE,"Only variables should be passed by reference");
 }
 /*
