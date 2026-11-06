@@ -282,6 +282,7 @@ PH7_PRIVATE void PH7_PdoSqliteBlobSweep(phl_pdo *pConn);
  * table reaches it by name. */
 PH7_PRIVATE int PH7_PdoSqliteOpenBlobMethod(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE void PH7_PdoSqliteExtendedCodes(phl_pdo *pConn,int bOn);
+PH7_PRIVATE void PH7_PdoSqliteBusyTimeout(phl_pdo *pConn,int iMillis);
 /* Statement plumbing. Prepare answers 0 on failure with the connection's error
  * set; step answers 1 (a row), 0 (finished) or -1 (failed). */
 PH7_PRIVATE int PH7_PdoSqlitePrepare(phl_pdo_stmt *pSt,const char *zSql,int nSql);

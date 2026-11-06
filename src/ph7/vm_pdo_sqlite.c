@@ -334,6 +334,14 @@ PH7_PRIVATE void PH7_PdoSqliteExtendedCodes(phl_pdo *pConn,int bOn)
 		sqlite3_extended_result_codes(pConn->pDb,bOn ? 1 : 0);
 	}
 }
+/* PDO::ATTR_TIMEOUT: how long a locked database is waited on, as php's driver
+ * sets it (seconds from the script, milliseconds to sqlite). */
+PH7_PRIVATE void PH7_PdoSqliteBusyTimeout(phl_pdo *pConn,int iMillis)
+{
+	if( pConn->pDb ){
+		sqlite3_busy_timeout(pConn->pDb,iMillis);
+	}
+}
 PH7_PRIVATE int PH7_PdoSqliteInTransaction(phl_pdo *pConn)
 {
 	return pConn->pDb ? (sqlite3_get_autocommit(pConn->pDb) == 0) : 0;

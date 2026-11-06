@@ -823,6 +823,51 @@ static sxi32 PdoSetStatementClass(ph7_context *pCtx,phl_pdo *pConn,ph7_value *pV
 	}
 	return PH7_OK;
 }
+/*
+ * php's two value screens for an attribute (pdo_get_long_param and
+ * pdo_get_bool_param): an int attribute takes an int, a bool, or a string
+ * that is wholly an INTEGER numeral; a bool attribute takes a bool or an int.
+ * Anything else is the TypeError naming the type given. Answer 0 once refused.
+ */
+static int PdoLongParam(ph7_context *pCtx,ph7_value *pVal,ph7_int64 *pOut,sxi32 *pRc)
+{
+	char zBuf[64];
+	if( pVal && (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_BOOL))
+	 && (pVal->iFlags & (MEMOBJ_STRING|MEMOBJ_REAL)) == 0 ){
+		*pOut = ph7_value_to_int64(pVal);
+		return 1;
+	}
+	if( pVal && (pVal->iFlags & MEMOBJ_STRING) && PH7_MemObjStringIsNumeric(pVal) ){
+		ph7_value sCopy;
+		int bInt;
+		PH7_MemObjInit(pCtx->pVm,&sCopy);
+		PH7_MemObjLoad(pVal,&sCopy);
+		PH7_MemObjToNumeric(&sCopy);
+		bInt = (sCopy.iFlags & MEMOBJ_INT) != 0;
+		*pOut = sCopy.x.iVal;
+		PH7_MemObjRelease(&sCopy);
+		if( bInt ){
+			return 1;
+		}
+	}
+	*pRc = PH7_VmThrowException(pCtx,"TypeError",
+		"Attribute value must be of type int for selected attribute, %s given",
+		VmValueGivenName(pVal,zBuf,sizeof(zBuf)));
+	return 0;
+}
+static int PdoBoolParam(ph7_context *pCtx,ph7_value *pVal,int *pOut,sxi32 *pRc)
+{
+	char zBuf[64];
+	if( pVal && (pVal->iFlags & (MEMOBJ_INT|MEMOBJ_BOOL))
+	 && (pVal->iFlags & (MEMOBJ_STRING|MEMOBJ_REAL)) == 0 ){
+		*pOut = ph7_value_to_bool(pVal);
+		return 1;
+	}
+	*pRc = PH7_VmThrowException(pCtx,"TypeError",
+		"Attribute value must be of type bool for selected attribute, %s given",
+		VmValueGivenName(pVal,zBuf,sizeof(zBuf)));
+	return 0;
+}
 /* php's "the driver has no such attribute" refusal, worded once. */
 static sxi32 PdoNoSuchAttr(ph7_context *pCtx,phl_pdo *pConn,const char *zFn)
 {
@@ -914,7 +959,11 @@ static int vm_builtin_PDO_setAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 	pVal = nArg > 1 ? apArg[1] : 0;
 	switch( iAttr ){
 		case PDO_ATTR_ERRMODE: {
-			ph7_int64 iMode = pVal ? ph7_value_to_int64(pVal) : 0;
+			ph7_int64 iMode = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iMode,&rcP) ){
+				return rcP;
+			}
 			if( iMode != PDO_ERRMODE_SILENT && iMode != PDO_ERRMODE_WARNING
 			 && iMode != PDO_ERRMODE_EXCEPTION ){
 				return PH7_VmThrowException(pCtx,"ValueError",
@@ -925,7 +974,11 @@ static int vm_builtin_PDO_setAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 			break;
 		}
 		case PDO_ATTR_CASE: {
-			ph7_int64 iCase = pVal ? ph7_value_to_int64(pVal) : 0;
+			ph7_int64 iCase = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iCase,&rcP) ){
+				return rcP;
+			}
 			if( iCase != PDO_CASE_NATURAL && iCase != PDO_CASE_UPPER && iCase != PDO_CASE_LOWER ){
 				return PH7_VmThrowException(pCtx,"ValueError",
 					"PDO::setAttribute(): Argument #2 ($value) Case folding mode must be "
@@ -934,22 +987,54 @@ static int vm_builtin_PDO_setAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 			pConn->iCase = (int)iCase;
 			break;
 		}
-		case PDO_ATTR_ORACLE_NULLS:
-			pConn->iOracleNulls = (int)(pVal ? ph7_value_to_int64(pVal) : 0);
+		case PDO_ATTR_ORACLE_NULLS: {
+			ph7_int64 iNulls = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iNulls,&rcP) ){
+				return rcP;
+			}
+			pConn->iOracleNulls = (int)iNulls;
 			break;
+		}
 		case PDO_ATTR_DEFAULT_FETCH_MODE:
 			pConn->iDefaultFetch = (int)(pVal ? ph7_value_to_int64(pVal) : 0);
 			break;
-		case PDO_ATTR_STRINGIFY_FETCHES:
-			pConn->bStringify = pVal ? ph7_value_to_bool(pVal) : 0;
+		case PDO_ATTR_STRINGIFY_FETCHES: {
+			int bOn = 0;
+			sxi32 rcP;
+			if( !PdoBoolParam(pCtx,pVal,&bOn,&rcP) ){
+				return rcP;
+			}
+			pConn->bStringify = bOn;
 			break;
-		case PDO_SQLITE_ATTR_EXTENDED_RESULT_CODES:
-			pConn->bExtendedCodes = pVal ? ph7_value_to_bool(pVal) : 0;
+		}
+		case PDO_SQLITE_ATTR_EXTENDED_RESULT_CODES: {
+			ph7_int64 iOn = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iOn,&rcP) ){
+				return rcP;
+			}
+			pConn->bExtendedCodes = iOn != 0;
 			PH7_PdoSqliteExtendedCodes(pConn,pConn->bExtendedCodes);
 			break;
+		}
+		case PDO_ATTR_TIMEOUT: {
+			/* sqlite's own: the busy timeout, in seconds */
+			ph7_int64 iSecs = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iSecs,&rcP) ){
+				return rcP;
+			}
+			PH7_PdoSqliteBusyTimeout(pConn,(int)(iSecs * 1000));
+			break;
+		}
 		case PDO_SQLITE_ATTR_TRANSACTION_MODE: {
 			/* only php's three modes; anything else answers false in silence */
-			ph7_int64 iTx = pVal ? ph7_value_to_int64(pVal) : 0;
+			ph7_int64 iTx = 0;
+			sxi32 rcP;
+			if( !PdoLongParam(pCtx,pVal,&iTx,&rcP) ){
+				return rcP;
+			}
 			if( iTx < 0 || iTx > 2 ){
 				ph7_result_bool(pCtx,0);
 				return PH7_OK;
