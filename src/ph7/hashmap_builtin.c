@@ -465,11 +465,11 @@ struct merge_rec_frame {
 	const merge_rec_frame *pParent;
 };
 /*
- * php has no fixed nesting limit here — it recurses until the platform stack
- * gives out. PHL walks the same tree on the same C stack, so it needs a bound;
- * this one is far above any real structure and reports php's own error.
+ * php has no fixed nesting limit here -- it recurses until its stack guard
+ * fires, with the catchable "Maximum call stack size of N bytes" Error. PHL
+ * walks the same tree on the same C stack and asks the same question of it
+ * (PH7_VmCStackExhausted), so a 30000-deep tree php merges is merged here too.
  */
-#define MERGE_REC_MAX_DEPTH 512
 static int MergeRecIsAncestor(const merge_rec_frame *pFrame,const void *pWalked)
 {
 	while( pFrame ){
@@ -503,8 +503,8 @@ static sxi32 MergeRecValue(ph7_context *pCtx,ph7_value *pDestVal,ph7_value *pSrc
 	if( pWalked && MergeRecIsAncestor(pParent,pWalked) ){
 		return PH7_VmThrowException(pCtx,"Error","Recursion detected");
 	}
-	if( nDepth >= MERGE_REC_MAX_DEPTH ){
-		return PH7_VmThrowException(pCtx,"Error","Maximum call stack size reached.");
+	if( PH7_VmCStackExhausted(pCtx->pVm,PH7_WALK_STACK_SLACK) ){
+		return PH7_VmThrowStackSizeError(pCtx->pVm);
 	}
 	/* Snapshot the SOURCE first. A referenced element (`$a['k']['self'] = &$a`)
 	 * reaches this function as ONE slot playing both parts, so converting or
@@ -5589,8 +5589,8 @@ static sxi32 ReplaceRecWalk(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pS
 		 || ReplaceRecIsProtected(pParent,pVal->x.pOther) ){
 			return PH7_VmThrowException(pCtx,"Error","Recursion detected");
 		}
-		if( nDepth >= MERGE_REC_MAX_DEPTH ){
-			return PH7_VmThrowException(pCtx,"Error","Maximum call stack size reached.");
+		if( PH7_VmCStackExhausted(pCtx->pVm,PH7_WALK_STACK_SLACK) ){
+			return PH7_VmThrowStackSizeError(pCtx->pVm);
 		}
 		pDestVal = HashmapNodeUnbind(pCtx->pVm,pDup);
 		if( pDestVal == 0 ){
