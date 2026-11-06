@@ -134,7 +134,7 @@ line('...and the next dispatch runs it', $max);
 pcntl_signal(SIGURG, SIG_IGN);
 pcntl_signal_dispatch();
 
-echo "-- a handler that throws DROPS what was queued behind it\n";
+echo "-- a handler that throws PUTS BACK what was queued behind it\n";
 $ran = [];
 pcntl_signal(SIGCONT, function () use (&$ran): void { $ran[] = 'cont'; throw new RuntimeException('cont'); });
 pcntl_signal(SIGURG, function () use (&$ran): void { $ran[] = 'urg'; });
@@ -148,7 +148,7 @@ pcntl_sigprocmask(SIG_UNBLOCK, [SIGURG]);
 try { pcntl_signal_dispatch(); } catch (Throwable $e) { line('the throw came out', $e->getMessage()); }
 line('only the thrower ran', $ran);
 pcntl_signal_dispatch();
-line('...and the other is GONE', $ran);
+line('...and the other runs on the next one', $ran);
 pcntl_signal(SIGCONT, SIG_DFL);
 pcntl_signal(SIGURG, SIG_DFL);
 ?>
@@ -187,7 +187,7 @@ the timed one too                          true
 -- a dispatch INSIDE a handler is a no-op, and a re-raise lands on a FRESH queue
 the handler never nested                   1
 ...and the next dispatch runs it           1
--- a handler that throws DROPS what was queued behind it
+-- a handler that throws PUTS BACK what was queued behind it
 the throw came out                         'cont'
 only the thrower ran                       array (  0 => 'cont',)
-...and the other is GONE                   array (  0 => 'cont',)
+...and the other runs on the next one      array (  0 => 'cont',  1 => 'urg',)

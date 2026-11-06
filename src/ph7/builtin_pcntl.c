@@ -432,7 +432,7 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 {
 	pcntl_state *pS = PcntlState(pVm,0);
 	sxi32 rc = SXRET_OK, rcUnwind = SXRET_OK;
-	int nEnd, bUnwound = 0;
+	int nEnd;
 	if( pS == 0 ){
 		/* Nothing can consume the flag: drop it rather than spin on it. */
 		PH7_PcntlAsyncPending = 0;
@@ -463,7 +463,7 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 		if( sEv.signo < 1 || sEv.signo >= PCNTL_NSIG ){
 			continue;
 		}
-		if( bUnwound || !pS->aSet[sEv.signo] ){
+		if( !pS->aSet[sEv.signo] ){
 			continue;
 		}
 		/* SIG_DFL / SIG_IGN are stored as INTEGERS, and php skips those rather
@@ -494,14 +494,17 @@ static sxi32 PcntlDrain(ph7_vm *pVm)
 		ph7_release_value(pVm,pArgs[0]);
 		ph7_release_value(pVm,pArgs[1]);
 		if( rc == PH7_EXCEPTION || rc == PH7_ABORT ){
-			/* php CONSUMES the rest of the detached queue without calling
-			 * anything: zend_call_function refuses to run while an exception is
-			 * pending, and the nodes are recycled anyway. So a signal that was
-			 * queued behind a handler that threw is DROPPED, not deferred --
-			 * measured against the oracle, because keeping it looked like the
-			 * kinder answer and is not php's. */
+			/* No other handler runs while the throw propagates -- but php
+			 * (8.5.12, GH-21259) PUTS BACK what the throwing handler did not get
+			 * to, for the next dispatch, rather than dropping it (8.5.9 dropped
+			 * it). The ring already holds them in order, ahead of anything
+			 * delivered since: stop consuming here, and under async signals ask
+			 * the executor to come back once the throw has been handled. */
 			rcUnwind = rc;
-			bUnwound = 1;
+			if( (int)nPcntlHead != nEnd && pS->bAsync ){
+				PH7_PcntlAsyncPending = 1;
+			}
+			break;
 		}
 		rc = SXRET_OK;
 	}
