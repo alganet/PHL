@@ -6225,6 +6225,16 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 	if( pElem == 0 || xmlValidateName((const xmlChar *)zName,0) != 0 ){
 		return DomThrowAlways(pCtx,DOM_ERR_INVALID_CHAR);
 	}
+	if( !DomThisModern(pCtx) && pElem->doc && pElem->doc->type == XML_HTML_DOCUMENT_NODE
+	 && pElem->ns == 0 ){
+		/* The one 2004 door that folds: php's toggleAttribute lowercases the
+		 * name on an un-namespaced element of an HTML document (loadHTML's),
+		 * where getAttribute and setAttribute take it as spelled. */
+		char *zFold = DomAsciiFold(pCtx,zName,0);
+		if( zFold ){
+			zName = zFold;
+		}
+	}
 	pAttr = DomAttrByName(pElem,zName,DomThisModern(pCtx));
 	pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName);
 	if( bForceGiven ? bForce : (pAttr == 0 && pDecl == 0) ){
