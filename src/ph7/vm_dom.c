@@ -11673,8 +11673,61 @@ static void DomListRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,0);
 	DomIterSettle(&(*pVm),pIt,0);
 }
+/*
+ * The 2004 tree's two LINKED walks. php steps a childNodes list or an
+ * attribute map by the current node's `next` -- not by index, which is what
+ * every other list (and every list of php 8.4's tree) does -- so a walk whose
+ * current node is removed ends there, and one whose earlier sibling is removed
+ * carries on to the current node's real successor under the next key.
+ * Answers 1 when it settled the cursor itself.
+ */
+static int DomIterLinkedNext(ph7_vm *pVm,ph7_class_instance *pIt,int bNamed)
+{
+	ph7_class_instance *pSrc = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
+	ph7_class_instance *pCurObj,*pNextObj;
+	phl_domnode *pCurNd;
+	xmlNodePtr pNext;
+	sxi64 iPos;
+	if( pSrc == 0 ){
+		return 0;
+	}
+	if( bNamed ){
+		if( DomMapIsTable(pSrc) || DomMapModern(pSrc) ){
+			return 0;
+		}
+	}else if( PH7_NativeAttrInt(pSrc,DNL_KIND) != DNL_CHILD
+	 || DomDocFlag(PH7_NativeAttrObj(pSrc,DOM_DOC),DOM_F_MODERN) ){
+		return 0;
+	}
+	pCurObj = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR);
+	pCurNd = pCurObj ? DomResOf(pCurObj) : 0;
+	if( pCurNd == 0 || pCurNd->pNode == 0 ){
+		return 0;
+	}
+	iPos = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1;
+	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,iPos);
+	pNext = ((xmlNodePtr)pCurNd->pNode)->next;
+	pNextObj = pNext ? DomWrap(&(*pVm),PH7_NativeAttrObj(pSrc,DOM_DOC),pCurNd->pShell,pNext) : 0;
+	if( pNextObj == 0 ){
+		PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
+		return 1;
+	}
+	PH7_NativeSetAttrObj(&(*pVm),pIt,PH7_NATIVE_IT_CUR,pNextObj);
+	PH7_ClassInstanceUnref(pNextObj);   /* the slot took its own */
+	if( bNamed ){
+		const char *zKey = pNext->name ? (const char *)pNext->name : "";
+		PH7_NativeSetAttrStr(&(*pVm),pIt,PH7_NATIVE_IT_KEY,zKey,(int)SyStrlen(zKey));
+	}else{
+		PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_KEY,iPos);
+	}
+	PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,0);
+	return 1;
+}
 static void DomListNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	if( DomIterLinkedNext(&(*pVm),pIt,0) ){
+		return;
+	}
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,
 		PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1);
 	DomIterSettle(&(*pVm),pIt,0);
@@ -11686,6 +11739,9 @@ static void DomMapRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 }
 static void DomMapNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	if( DomIterLinkedNext(&(*pVm),pIt,1) ){
+		return;
+	}
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,
 		PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1);
 	DomIterSettle(&(*pVm),pIt,1);
