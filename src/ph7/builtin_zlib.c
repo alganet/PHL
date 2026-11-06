@@ -1560,8 +1560,10 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 		pVm->bOpenForInclude = pVm->bUwrapInclude;
 		pVm->bOpenInner = 1;
 	}
+	/* ...and the file is LOOKED FOR the way the outer open asked: gzopen($f,
+	 * $mode, true) and gzfile($f, true) search the include_path for it */
 	pInner->pHandle = pInnerDev
-		? PH7_StreamOpenHandle(pVm,pInnerDev,zPath,iInnerMode,FALSE,0,FALSE,0,0)
+		? PH7_StreamOpenHandle(pVm,pInnerDev,zPath,iInnerMode,pVm->bUwrapUsePath,0,FALSE,0,0)
 		: 0;
 	pVm->iUwrapOpenExtra = 0;
 	if( pVm->bZlibDirect ){
