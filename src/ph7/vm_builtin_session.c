@@ -55,17 +55,93 @@ static void VmSessStrArg(ph7_vm *pVm,ph7_value *pOut,const char *zVal,sxu32 nVal
 	PH7_MemObjInitFromString(pVm,pOut,&sStr);
 }
 /*
- * The directory the files handler stores in: session.save_path, or when that is
- * empty, sys_get_temp_dir() with any trailing slash removed -- php's mod_files
- * resolves it there and nowhere else, so session_save_path(), ini_get() and a
- * user handler's open() still see "".
+ * php's PS_OPEN_FUNC(files) reading of session.save_path: `[N;[MODE;]]DIR`. Up
+ * to two `;`-separated words come off the front -- a third `;` stays part of
+ * DIR -- the first a decimal subdirectory DEPTH, the second an octal file MODE
+ * (default 0600), each read the strtol way (leading spaces, a sign, digits up
+ * to the first other byte). A mode outside 0..07777 is php's refusal to open
+ * the store. Answers 0, or -1 for that refusal; *pnBase is where DIR begins.
+ */
+static sxi64 VmSessStrtol(const char *z,sxu32 n,int iBase)
+{
+	sxu32 i = 0;
+	sxi64 v = 0;
+	int bNeg = 0;
+	while( i < n && (z[i] == ' ' || z[i] == '\t' || z[i] == '\n' || z[i] == '\r'
+	 || z[i] == '\f' || z[i] == '\v') ){
+		i++;
+	}
+	if( i < n && (z[i] == '-' || z[i] == '+') ){
+		bNeg = z[i] == '-';
+		i++;
+	}
+	for( ; i < n ; i++ ){
+		int d;
+		if( z[i] >= '0' && z[i] <= '9' ){
+			d = z[i] - '0';
+		}else{
+			break;
+		}
+		if( d >= iBase ){
+			break;
+		}
+		if( v < ((sxi64)1 << 50) ){
+			v = v * iBase + d;
+		}
+	}
+	return bNeg ? -v : v;
+}
+static int VmSessPathSpec(ph7_vm *pVm,sxu32 *pnDepth,int *piMode,sxu32 *pnBase)
+{
+	const char *z = (const char *)SyBlobData(&pVm->sSessPath);
+	sxu32 n = SyBlobLength(&pVm->sSessPath);
+	sxu32 aStart[3],aLen[3],i,nStart = 0;
+	int argc = 0;
+	*pnDepth = 0;
+	*piMode = 0600;
+	*pnBase = 0;
+	for( i = 0 ; i < n && argc < 2 ; i++ ){
+		if( z[i] == ';' ){
+			aStart[argc] = nStart;
+			aLen[argc] = i - nStart;
+			argc++;
+			nStart = i + 1;
+		}
+	}
+	aStart[argc] = nStart;
+	aLen[argc] = n - nStart;
+	argc++;
+	if( argc > 1 ){
+		sxi64 iDepth = VmSessStrtol(&z[aStart[0]],aLen[0],10);
+		/* php keeps it in a size_t: a negative depth is a huge one */
+		*pnDepth = iDepth < 0 || iDepth > 0x7fffffff ? 0x7fffffffu : (sxu32)iDepth;
+	}
+	if( argc > 2 ){
+		sxi64 iMode = VmSessStrtol(&z[aStart[1]],aLen[1],8);
+		if( iMode < 0 || iMode > 07777 ){
+			return -1;
+		}
+		*piMode = (int)iMode;
+	}
+	*pnBase = aStart[argc - 1];
+	return 0;
+}
+/*
+ * The directory the files handler stores in: session.save_path's DIR part, or
+ * when the directive is empty, sys_get_temp_dir() with any trailing slash
+ * removed -- php's mod_files resolves it there and nowhere else, so
+ * session_save_path(), ini_get() and a user handler's open() still see "".
  */
 static void VmSessDir(ph7_vm *pVm,SyBlob *pOut)
 {
 	ph7_value sRes;
 	SyBlobReset(pOut);
 	if( SyBlobLength(&pVm->sSessPath) > 0 ){
-		SyBlobAppend(pOut,SyBlobData(&pVm->sSessPath),SyBlobLength(&pVm->sSessPath));
+		sxu32 nDepth,nBase;
+		int iMode;
+		VmSessPathSpec(pVm,&nDepth,&iMode,&nBase);
+		SyBlobAppend(pOut,(const char *)SyBlobData(&pVm->sSessPath) + nBase,
+			SyBlobLength(&pVm->sSessPath) - nBase);
 		return;
 	}
 	PH7_MemObjInit(pVm,&sRes);
@@ -84,12 +160,35 @@ static void VmSessDir(ph7_vm *pVm,SyBlob *pOut)
 #else
 #define VM_SESS_FILE_PREFIX "/sess_"
 #endif
-/* "<save_path>/sess_<id>" */
+/*
+ * php's ps_files_path_create(): "<dir>/sess_<id>", or with a depth of N
+ * "<dir>/<c1>/.../<cN>/sess_<id>" -- one directory per leading character of
+ * the id, which php never creates. An id no longer than the depth names no
+ * file: pOut is left EMPTY then, and the store's open reports it.
+ */
+static void VmSessPathFor(ph7_vm *pVm,const char *zId,sxu32 nId,SyBlob *pOut)
+{
+	sxu32 nDepth = 0,nBase,i;
+	int iMode;
+	if( SyBlobLength(&pVm->sSessPath) > 0 ){
+		VmSessPathSpec(pVm,&nDepth,&iMode,&nBase);
+	}
+	if( nDepth > 0 && nId <= nDepth ){
+		SyBlobReset(pOut);
+		return;
+	}
+	VmSessDir(pVm,pOut);
+	for( i = 0 ; i < nDepth ; i++ ){
+		SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,1);   /* the separator alone */
+		SyBlobAppend(pOut,&zId[i],1);
+	}
+	SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,sizeof(VM_SESS_FILE_PREFIX)-1);
+	SyBlobAppend(pOut,zId,nId);
+}
+/* "<save_path>/sess_<id>" for the session's own id */
 static void VmSessFile(ph7_vm *pVm,SyBlob *pOut)
 {
-	VmSessDir(pVm,pOut);
-	SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,sizeof(VM_SESS_FILE_PREFIX)-1);
-	SyBlobAppend(pOut,SyBlobData(&pVm->sSessId),SyBlobLength(&pVm->sSessId));
+	VmSessPathFor(pVm,(const char *)SyBlobData(&pVm->sSessId),SyBlobLength(&pVm->sSessId),pOut);
 }
 /* php's PS_MAX_SID_LENGTH: the longest id it will read or make. */
 #define VM_SESS_MAX_ID 256
@@ -715,19 +814,44 @@ static void VmSessPutFileQuiet(ph7_vm *pVm,SyBlob *pFile,const char *zData,sxu32
 static int VmSessOpenStore(ph7_vm *pVm,SyBlob *pFile,const char *zFunc)
 {
 	char zMsg[512];
-	int iErr;
+	int iErr,iMode = 0600;
 	const char *zWhy;
+	if( SyBlobLength(&pVm->sSessPath) > 0 ){
+		sxu32 nDepth,nBase;
+		if( VmSessPathSpec(pVm,&nDepth,&iMode,&nBase) < 0 ){
+			/* php's open refuses the mode, in a warning that names no function */
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,"The second parameter in session.save_path is invalid");
+			SyBufferFormat(zMsg,sizeof(zMsg),
+				"%s(): Failed to initialize storage module: files (path: %.*s)",zFunc,
+				(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath));
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+			return 0;
+		}
+	}
+	if( SyBlobLength(pFile) == 0 ){
+		/* an id no longer than the save path's depth names no file */
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"%s(): Failed to create session data file path. Too short session ID, invalid"
+			" save_path or path length exceeds %d characters",zFunc,(int)(PHL_DIR_RECORD - 1));
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"%s(): Failed to read session data: files (path: %.*s)",zFunc,
+			(int)SyBlobLength(&pVm->sSessPath),(const char *)SyBlobData(&pVm->sSessPath));
+		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
+		return 0;
+	}
 	if( VmSessPathIs(pVm,"file_exists",pFile) ){
 		return 1;
 	}
 	VmSessPutFileQuiet(pVm,pFile,"",0,1);
 	if( VmSessPathIs(pVm,"file_exists",pFile) ){
-		/* php's store is readable by its own user and nobody else. */
+		/* php's store is readable by its own user and nobody else -- or as
+		 * the save path's MODE says. */
 		ph7_value sPath,sMode;
 		ph7_value *apA[2];
 		VmSessStrArg(pVm,&sPath,(const char *)SyBlobData(pFile),SyBlobLength(pFile));
 		PH7_MemObjInit(pVm,&sMode);
-		PH7_MemObjInitFromInt(pVm,&sMode,0600);
+		PH7_MemObjInitFromInt(pVm,&sMode,iMode);
 		apA[0] = &sPath;
 		apA[1] = &sMode;
 		VmSessCallQuiet(pVm,"chmod",2,apA,0);
@@ -779,6 +903,16 @@ static sxi64 VmSessGcFiles(ph7_vm *pVm,sxi64 iMaxLife)
 	sxi64 iCut = (sxi64)time(0) - iMaxLife;
 	sxi64 nGone = 0;
 	sxu32 n;
+	if( SyBlobLength(&pVm->sSessPath) > 0 ){
+		sxu32 nDepth,nBase;
+		int iMode;
+		VmSessPathSpec(pVm,&nDepth,&iMode,&nBase);
+		if( nDepth > 0 ){
+			/* php leaves a store spread over subdirectories to an outside
+			 * sweeper, and answers the collection as failed */
+			return -1;
+		}
+	}
 	{
 		SyBlob sPath;
 		SyBlobInit(&sPath,&pVm->sAllocator);
@@ -2152,9 +2286,7 @@ static void VmSessFileFor(ph7_vm *pVm,ph7_value *pId,SyBlob *pOut)
 {
 	int nId = 0;
 	const char *zId = pId ? ph7_value_to_string(pId,&nId) : "";
-	VmSessDir(pVm,pOut);
-	SyBlobAppend(pOut,VM_SESS_FILE_PREFIX,sizeof(VM_SESS_FILE_PREFIX)-1);
-	SyBlobAppend(pOut,zId,(sxu32)nId);
+	VmSessPathFor(pVm,zId,(sxu32)nId,pOut);
 }
 static int vm_builtin_SessionHandler_read(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2241,7 +2373,14 @@ static int vm_builtin_SessionHandler_gc(ph7_context *pCtx,int nArg,ph7_value **a
 	if( SessHandlerRefused(pCtx,1) ){
 		return PH7_OK;
 	}
-	ph7_result_int64(pCtx,VmSessGcFiles(pCtx->pVm,iMaxLife));
+	{
+		sxi64 nGone = VmSessGcFiles(pCtx->pVm,iMaxLife);
+		if( nGone < 0 ){
+			ph7_result_bool(pCtx,0);
+		}else{
+			ph7_result_int64(pCtx,nGone);
+		}
+	}
 	return PH7_OK;
 }
 static int vm_builtin_SessionHandler_create_sid(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -2386,7 +2525,14 @@ static int vm_builtin_session_gc(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	ph7_result_int64(pCtx,VmSessGc(pVm));
+	{
+		sxi64 nGone = VmSessGc(pVm);
+		if( nGone < 0 ){
+			ph7_result_bool(pCtx,0);   /* php: a collection that failed */
+		}else{
+			ph7_result_int64(pCtx,nGone);
+		}
+	}
 	return PH7_OK;
 }
 /*
