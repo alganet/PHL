@@ -414,6 +414,53 @@ static int PhpStreamIncludeRefused(ph7_value *pResource)
 	ph7_vm *pVm = pResource ? pResource->pVm : 0;
 	return pVm != 0 && pVm->bUwrapInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0);
 }
+/*
+ * php's zend_argument_value_error(2, ...) for php://temp/maxmemory:<negative>:
+ * the message names the function the SCRIPT called and that function's own
+ * second parameter (fopen()'s $mode, file_get_contents()'s $use_include_path).
+ */
+static void PhpStreamNegativeMaxMemory(ph7_value *pResource)
+{
+	ph7_vm *pVm = pResource ? pResource->pVm : 0;
+	SyString *pFn;
+	SyString sParam;
+	const char *zSig = 0;
+	SyBlob sMsg;
+	if( pVm == 0 ){
+		return;
+	}
+	pFn = pVm->pCalleeName;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	if( pFn && pFn->nByte > 0 ){
+		sxu32 i;
+		for( i = 0 ; i + 1 < pFn->nByte ; ++i ){
+			if( pFn->zString[i] == ':' && pFn->zString[i+1] == ':' ){
+				break;
+			}
+		}
+		if( i + 1 < pFn->nByte ){
+			/* A native METHOD (SplFileObject::__construct): its signature is
+			 * the class's, not the function table's. */
+			ph7_class *pClass = PH7_VmExtractClass(pVm,pFn->zString,i,0,0);
+			ph7_class_method *pMeth = pClass
+				? PH7_ClassExtractMethod(pClass,&pFn->zString[i+2],pFn->nByte - i - 2) : 0;
+			if( pMeth && pMeth->sFunc.pNative ){
+				zSig = pMeth->sFunc.pNative->zSig;
+			}
+		}else{
+			zSig = PH7_VmBuiltinSigLookup(pFn->zString,pFn->nByte,0);
+		}
+		SyBlobFormat(&sMsg,"%z(): ",pFn);
+	}
+	if( zSig && PH7_VmSigParamName(zSig,1,&sParam) ){
+		SyBlobFormat(&sMsg,"Argument #2 ($%z) must be greater than or equal to 0",&sParam);
+	}else{
+		SyBlobFormat(&sMsg,"Argument #2 must be greater than or equal to 0");
+	}
+	/* An opener has no status channel of its own: the throw is parked for the
+	 * executor to land, and the caller's open warning stays quiet for it. */
+	VmBoundaryPark(pVm,VmThrowBuiltinError(pVm,"ValueError",sizeof("ValueError")-1,&sMsg));
+}
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,void ** ppHandle)
 {
@@ -479,15 +526,15 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 			nMaxMem = 2 * 1024 * 1024;
 			if( sStream.nByte >= 4 + 11
 			 && SyStrnicmp(&sStream.zString[4],"/maxmemory:",11) == 0 ){
-				const char *z = &sStream.zString[15], *zEnd = &sStream.zString[sStream.nByte];
-				int bNeg = 0;
-				nMaxMem = 0;
-				if( z < zEnd && (*z == '-' || *z == '+') ){ bNeg = *z == '-'; z++; }
-				while( z < zEnd && *z >= '0' && *z <= '9' && nMaxMem < ((sxi64)1 << 56) ){
-					nMaxMem = nMaxMem * 10 + (*z - '0');
-					z++;
+				/* strtol() of the rest -- leading blanks and a sign pass, and
+				 * whatever follows the digits is ignored -- and a NEGATIVE
+				 * size is a ValueError on the calling function's second
+				 * argument, whatever that argument is. */
+				nMaxMem = (sxi64)strtoll(&sStream.zString[15],0,10);
+				if( nMaxMem < 0 ){
+					PhpStreamNegativeMaxMemory(pResource);
+					return -1;
 				}
-				if( bNeg ){ nMaxMem = -nMaxMem; }
 			}
 		}
 	}else{

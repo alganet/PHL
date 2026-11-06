@@ -13368,7 +13368,9 @@ static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 			pVm->rcUwrapUnwound = 0;
 			return rcU;
 		}
-		if( SyBlobLength(pVm->pEhThrow) > 0 ){
+		if( SyBlobLength(pVm->pEhThrow) > 0 || PH7_CALLBACK_UNWOUND(pVm->nBoundaryRc) ){
+			/* ...or the opener itself threw (php://temp's negative maxmemory):
+			 * php's constructor adds nothing to a pending exception. */
 			return PH7_OK;
 		}
 		if( iErr == PH7_STREAM_OPEN_NODEVICE ){
