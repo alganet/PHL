@@ -1573,11 +1573,13 @@ static const char * DomDtdInsertRefusal(ph7_context *pCtx,xmlNodePtr pParent,
  * raw state stays cleared, which replaceChild's childless-false cell measures
  * -- but php's READERS still resolve: `$ref->firstChild` answers the NEW
  * document's declaration for the name, or the predefined five, or nothing.
+ * They resolve on EVERY read, not only when the link is empty: a reference
+ * registers itself nowhere, so php re-asks the document each time, and a
+ * reference whose doctype was removed reads childless.
  */
 static xmlNodePtr DomRefChildren(xmlNodePtr pNode)
 {
-	if( pNode && pNode->type == XML_ENTITY_REF_NODE
-	 && pNode->children == 0 && pNode->doc ){
+	if( pNode && pNode->type == XML_ENTITY_REF_NODE && pNode->doc ){
 		return (xmlNodePtr)xmlGetDocEntity(pNode->doc,pNode->name);
 	}
 	return pNode ? pNode->children : 0;
@@ -1653,6 +1655,10 @@ static xmlNodePtr DomNodeChildLast(xmlNodePtr pNode)
 {
 	if( pNode == 0 || !DomChildrenValid(pNode) ){
 		return 0;
+	}
+	if( pNode->type == XML_ENTITY_REF_NODE ){
+		/* php syncs both ends to the declaration it just looked up. */
+		return DomRefChildren(pNode);
 	}
 	return pNode->last ? pNode->last : DomRefChildren(pNode);
 }
