@@ -7522,9 +7522,17 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	void *pHandle;
 	int bBasedir,bAbsent = 0;
 	int nScheme = PH7_VmUrlSchemeLen(zFile,nFile);
-	if( bVerbatim || (nScheme > 0
-	 && !(nScheme == (int)sizeof("file")-1 && SyStrnicmp(zFile,"file",sizeof("file")-1) == 0)) ){
-		/* (a url is libxml's name for itself, never a path to make absolute) */
+	if( !bVerbatim && nFile >= (int)sizeof("file:///")-1
+	 && SyStrnicmp(zFile,"file:///",sizeof("file:///")-1) == 0 ){
+		/* php's _dom_get_valid_file_path: a LOCAL file uri names the path it
+		 * carries, resolved like any other -- `file:///a/b` is `/a/b` */
+		DomAbsPath(pCtx,zFile + sizeof("file://")-1,pPath);
+	}else if( !bVerbatim && nFile >= (int)sizeof("file://localhost/")-1
+	 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
+		DomAbsPath(pCtx,zFile + sizeof("file://localhost")-1,pPath);
+	}else if( bVerbatim || nScheme > 0 ){
+		/* (a url is libxml's name for itself, never a path to make absolute --
+		 * a file uri naming another host included) */
 		SyBlobInit(pPath,&pVm->sAllocator);
 		SyBlobAppend(pPath,zFile,(sxu32)nFile);
 		SyBlobNullAppend(pPath);
