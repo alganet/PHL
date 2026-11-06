@@ -6112,11 +6112,16 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNames)
 		return PH7_ContextMemoryError(pCtx);
 	}
 	/* php lists the element's own DECLARATIONS first, in the order it makes
-	 * them, and the attributes after -- the ones the document SPELLS, so a
-	 * tree the HTML parser namespaced on its own lists nothing here. */
-	for( pNs = pNd ? DomNsSpeltFirst((xmlNodePtr)pNd->pNode) : 0 ; pNs ; pNs = pNs->next ){
+	 * them, and the attributes after. php 8.4's tree lists the ones the
+	 * document SPELLS, so a tree the HTML parser namespaced on its own lists
+	 * nothing here; the 2004 tree lists every declaration the element carries,
+	 * the one a namespaced constructor or factory made for it included. */
+	int bAll = !DomThisModern(pCtx);
+	xmlNodePtr pOwn = pNd ? (xmlNodePtr)pNd->pNode : 0;
+	for( pNs = pOwn == 0 ? 0 : bAll ? (pOwn->type == XML_ELEMENT_NODE ? pOwn->nsDef : 0)
+	                               : DomNsSpeltFirst(pOwn) ; pNs ; pNs = pNs->next ){
 		SyBlob sName;
-		if( !DomNsIsSpelt(pNs) ){
+		if( !bAll && !DomNsIsSpelt(pNs) ){
 			continue;
 		}
 		SyBlobInit(&sName,&pCtx->pVm->sAllocator);
