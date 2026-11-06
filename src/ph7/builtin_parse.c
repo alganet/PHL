@@ -5444,33 +5444,15 @@ static const signed char aB64Rev[256] = {
  * every non-alphabet byte (whitespace included) to 0 rather than skipping it --
  * a silent wrong answer on padded/whitespace input in BOTH modes.
  */
-PH7_PRIVATE int PH7_builtin_base64_decode(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/*
+ * php_base64_decode_ex() itself: decodes nLen bytes of zIn into zOut, which must
+ * hold nLen bytes, and answers the decoded length -- or -1 when $strict refuses
+ * the input. Shared with the data:// wrapper, which decodes STRICTLY.
+ */
+PH7_PRIVATE int PH7_Base64DecodePhp(const unsigned char *zIn,sxu32 nLen,int strict,unsigned char *zOut)
 {
-	const unsigned char *zIn;
-	unsigned char *zOut;
-	int nLen,strict = 0;
-	int i = 0,j = 0,padding = 0,k;
-	if( nArg < 1 ){
-		/* Missing arguments,return FALSE */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* Extract the input string */
-	zIn = (const unsigned char *)ph7_value_to_string(apArg[0],&nLen);
-	if( nLen < 1 ){
-		/* php decodes the empty string to the EMPTY STRING, not FALSE (FALSE is reserved
-		 * for input that cannot be decoded at all). */
-		ph7_result_string(pCtx,"",0);
-		return PH7_OK;
-	}
-	if( nArg > 1 ){
-		strict = ph7_value_to_bool(apArg[1]);
-	}
-	/* Output is at most 3/4 of the input; nLen bytes is a safe upper bound. */
-	zOut = (unsigned char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)nLen + 1);
-	if( zOut == 0 ){
-		return PH7_ContextMemoryError(pCtx);
-	}
+	int i = 0,j = 0,padding = 0;
+	sxu32 k;
 	for( k = 0 ; k < nLen ; ++k ){
 		int ch = zIn[k];
 		int val;
@@ -5490,13 +5472,10 @@ PH7_PRIVATE int PH7_builtin_base64_decode(ph7_context *pCtx,int nArg,ph7_value *
 				/* Skippable whitespace. */
 				continue;
 			}
-			if( val == -2 ){
-				/* A byte outside the base64 alphabet. */
-				goto fail;
-			}
-			if( padding ){
-				/* Data must not follow the padding. */
-				goto fail;
+			if( val == -2 || padding ){
+				/* A byte outside the base64 alphabet, or data after the
+				 * padding. */
+				return -1;
 			}
 		}
 		switch( i & 3 ){
@@ -5520,19 +5499,48 @@ PH7_PRIVATE int PH7_builtin_base64_decode(ph7_context *pCtx,int nArg,ph7_value *
 	if( strict ){
 		/* A lone trailing 6-bit group (one leftover char) cannot form a byte. */
 		if( (i & 3) == 1 ){
-			goto fail;
+			return -1;
 		}
 		/* Padding must be 1 or 2 bytes and complete the 4-char group. */
 		if( padding && (padding > 2 || ((i + padding) & 3) != 0) ){
-			goto fail;
+			return -1;
 		}
 	}
-	ph7_result_string(pCtx,(const char *)zOut,j);
+	return j;
+}
+PH7_PRIVATE int PH7_builtin_base64_decode(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const unsigned char *zIn;
+	unsigned char *zOut;
+	int nLen,strict = 0,nOut;
+	if( nArg < 1 ){
+		/* Missing arguments,return FALSE */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	/* Extract the input string */
+	zIn = (const unsigned char *)ph7_value_to_string(apArg[0],&nLen);
+	if( nLen < 1 ){
+		/* php decodes the empty string to the EMPTY STRING, not FALSE (FALSE is reserved
+		 * for input that cannot be decoded at all). */
+		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	if( nArg > 1 ){
+		strict = ph7_value_to_bool(apArg[1]);
+	}
+	/* Output is at most 3/4 of the input; nLen bytes is a safe upper bound. */
+	zOut = (unsigned char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)nLen + 1);
+	if( zOut == 0 ){
+		return PH7_ContextMemoryError(pCtx);
+	}
+	nOut = PH7_Base64DecodePhp(zIn,(sxu32)nLen,strict,zOut);
+	if( nOut < 0 ){
+		ph7_result_bool(pCtx,0);
+	}else{
+		ph7_result_string(pCtx,(const char *)zOut,nOut);
+	}
 	SyMemBackendFree(&pCtx->pVm->sAllocator,zOut);
-	return PH7_OK;
-fail:
-	SyMemBackendFree(&pCtx->pVm->sAllocator,zOut);
-	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
 /*

@@ -995,50 +995,132 @@ static int PHPStreamData_Trunc(void *pHandle,ph7_int64 nLen)
  * (data://[mediatype][;base64],payload — the payload percent-decodes unless
  * base64). Shares the MEMORY machinery above.
  */
-static sxi32 DataStreamB64Consumer(const void *pData,unsigned int nLen,void *pUserData)
+/*
+ * php's rfc2397 header grammar, port of php_stream_url_wrap_rfc2397(): zPath is
+ * what follows `data:` (and an optional `//`), nLen its length. Each metadata
+ * pair goes to xPair in php's order -- `mediatype` first, a parameter's own
+ * name otherwise, a parameter NAMED mediatype dropped -- and *pnPayload is
+ * where the payload starts. Answers 0, or php's reason for refusing the url.
+ *
+ * Its rules, all php's: a header needs a `/` or a `;`; parameters only follow
+ * a media type (a bare `;base64` is the one exception); `base64` is the one
+ * parameter without `=`, it must be last, and it is spelled in lowercase.
+ */
+PH7_PRIVATE const char * PH7_DataUriHeader(const char *zPath,sxu32 nLen,sxu32 *pnPayload,int *pbBase64,
+	void (*xPair)(const char *,sxu32,const char *,sxu32,void *),void *pUser)
 {
-	return SyBlobAppend((SyBlob *)pUserData,pData,nLen);
+	const char *zStart = zPath,*zComma,*zSemi,*zSep;
+	sxu32 mlen,plen,vlen;
+	*pbBase64 = 0;
+	zComma = (const char *)memchr(zPath,',',nLen);
+	if( zComma == 0 ){
+		return "rfc2397: no comma in URL";
+	}
+	if( zComma != zPath ){
+		mlen = (sxu32)(zComma - zPath);
+		zSemi = (const char *)memchr(zPath,';',mlen);
+		zSep = (const char *)memchr(zPath,'/',mlen);
+		if( zSemi == 0 && zSep == 0 ){
+			return "rfc2397: illegal media type";
+		}
+		if( zSemi == 0 ){
+			/* there is only a media type */
+			if( xPair ) xPair("mediatype",9,zPath,mlen,pUser);
+			mlen = 0;
+		}else if( zSep && zSep < zSemi ){
+			plen = (sxu32)(zSemi - zPath);
+			if( xPair ) xPair("mediatype",9,zPath,plen,pUser);
+			mlen -= plen;
+			zPath += plen;
+		}else if( zSemi != zPath || mlen != sizeof(";base64")-1
+		       || memcmp(zPath,";base64",sizeof(";base64")-1) != 0 ){
+			return "rfc2397: illegal media type";
+		}
+		while( zSemi && zSemi == zPath ){
+			zPath++;
+			mlen--;
+			zSep = (const char *)memchr(zPath,'=',mlen);
+			zSemi = (const char *)memchr(zPath,';',mlen);
+			if( zSep == 0 || (zSemi && zSemi < zSep) ){
+				if( mlen != sizeof("base64")-1 || memcmp(zPath,"base64",sizeof("base64")-1) != 0 ){
+					return "rfc2397: illegal parameter";
+				}
+				*pbBase64 = 1;
+				mlen -= sizeof("base64")-1;
+				zPath += sizeof("base64")-1;
+				break;
+			}
+			plen = (sxu32)(zSep - zPath);
+			vlen = (zSemi ? (sxu32)(zSemi - zSep) : (mlen - plen)) - 1;
+			if( (plen != sizeof("mediatype")-1 || memcmp(zPath,"mediatype",sizeof("mediatype")-1) != 0)
+			 && xPair ){
+				xPair(zPath,plen,&zSep[1],vlen,pUser);
+			}
+			plen += vlen + 1;
+			mlen -= plen;
+			zPath += plen;
+		}
+		if( mlen ){
+			return "rfc2397: illegal URL";
+		}
+	}
+	*pnPayload = (sxu32)(zComma - zStart) + 1;
+	return 0;
 }
 static int DataStreamData_Open(const char *zName,int iMode,ph7_value *pResource,void ** ppHandle)
 {
 	ph7_stream_data *pData;
-	const char *zIn = zName;
-	const char *zEnd = &zName[SyStrlen(zName)];
-	const char *zComma = 0;
+	ph7_vm *pVm = pResource ? pResource->pVm : 0;
+	const char *zWhy;
+	const char *zIn,*zEnd;
+	sxu32 nName = (sxu32)SyStrlen(zName),nPayload = 0;
 	int bBase64 = 0;
 	SXUNUSED(iMode);
-	/* Find the comma separating the mediatype from the payload */
-	while( zIn < zEnd ){
-		if( zIn[0] == ',' ){
-			zComma = zIn;
-			break;
-		}
-		zIn++;
+	/* php skips the `data:` it was handed and one `//` after it */
+	if( nName >= 5 && SyStrnicmp(zName,"data:",5) == 0 ){
+		zName += 5;
+		nName -= 5;
 	}
-	if( zComma == 0 ){
-		/* php's own wording for the one thing its data wrapper checks. */
-		if( pResource && pResource->pVm ){
-			PH7_StreamSetOpenError(pResource->pVm,"rfc2397: no comma in URL");
+	if( nName >= 2 && zName[0] == '/' && zName[1] == '/' ){
+		zName += 2;
+		nName -= 2;
+	}
+	zWhy = PH7_DataUriHeader(zName,nName,&nPayload,&bBase64,0,0);
+	if( zWhy ){
+		if( pVm ){
+			PH7_StreamSetOpenError(pVm,zWhy);
 		}
 		return -1;
 	}
-	if( zComma - zName >= (int)sizeof(";base64")-1
-	 && SyStrnicmp(&zComma[-((int)sizeof(";base64")-1)],";base64",sizeof(";base64")-1) == 0 ){
-		bBase64 = 1;
-	}
-	pData = PHPStreamDataInit(pResource?pResource->pVm:0,PH7_IO_STREAM_MEMORY);
+	pData = PHPStreamDataInit(pVm,PH7_IO_STREAM_MEMORY);
 	if( pData == 0 ){
 		return -1;
 	}
-	zIn = &zComma[1];
+	zIn = &zName[nPayload];
+	zEnd = &zName[nName];
 	if( bBase64 ){
-		if( SyBase64Decode(zIn,(sxu32)(zEnd - zIn),DataStreamB64Consumer,&pData->sMem) != SXRET_OK ){
+		/* php decodes the payload STRICTLY: a byte outside the alphabet or a
+		 * malformed padding refuses the url */
+		sxu32 nIn = (sxu32)(zEnd - zIn);
+		int nOut = -1;
+		unsigned char *zOut = (unsigned char *)SyMemBackendAlloc(&pData->pVm->sAllocator,nIn + 1);
+		if( zOut ){
+			nOut = PH7_Base64DecodePhp((const unsigned char *)zIn,nIn,1,zOut);
+			if( nOut > 0 && SyBlobAppend(&pData->sMem,zOut,(sxu32)nOut) != SXRET_OK ){
+				nOut = -1;
+			}
+			SyMemBackendFree(&pData->pVm->sAllocator,zOut);
+		}
+		if( nOut < 0 ){
 			SyBlobRelease(&pData->sMem);
 			SyMemBackendFree(&pData->pVm->sAllocator,pData);
+			if( pVm ){
+				PH7_StreamSetOpenError(pVm,"rfc2397: unable to decode");
+			}
 			return -1;
 		}
 	}else{
-		/* percent-decode the payload */
+		/* php_url_decode(): %XX and `+` as a space */
 		while( zIn < zEnd ){
 			char c = zIn[0];
 			if( c == '%' && zIn + 2 < zEnd && SyisHex(zIn[1]) && SyisHex(zIn[2]) ){
@@ -1047,6 +1129,9 @@ static int DataStreamData_Open(const char *zName,int iMode,ph7_value *pResource,
 				c = (char)((hi << 4) | lo);
 				zIn += 3;
 			}else{
+				if( c == '+' ){
+					c = ' ';
+				}
 				zIn++;
 			}
 			if( SyBlobAppend(&pData->sMem,&c,1) != SXRET_OK ){

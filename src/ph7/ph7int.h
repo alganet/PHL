@@ -9568,6 +9568,10 @@ PH7_PRIVATE int PH7_builtin_ctype_lower(ph7_context *pCtx,int nArg,ph7_value **a
 PH7_PRIVATE int PH7_builtin_ctype_upper(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_base64_encode(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_base64_decode(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int PH7_Base64DecodePhp(const unsigned char *zIn,sxu32 nLen,int strict,unsigned char *zOut);
+/* php's rfc2397 header grammar (vfs_io_driver.c): the data:// opener's and its metadata's */
+PH7_PRIVATE const char * PH7_DataUriHeader(const char *zPath,sxu32 nLen,sxu32 *pnPayload,int *pbBase64,
+	void (*xPair)(const char *,sxu32,const char *,sxu32,void *),void *pUser);
 PH7_PRIVATE int PH7_builtin_convert_uuencode(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_convert_uudecode(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_urlencode(ph7_context *pCtx,int nArg,ph7_value **apArg);

@@ -6114,58 +6114,49 @@ PH7_PRIVATE const char * PH7_StreamTypeLabel(io_private *pDev)
  * URI naming no media type has no `mediatype` key at all — php does not
  * substitute the RFC's default — and a repeated parameter keeps its last value.
  */
+typedef struct DataMetaSink DataMetaSink;
+struct DataMetaSink {
+	ph7_context *pCtx;
+	ph7_value *pArr;
+	ph7_value *pV;
+};
+static void DataMetaPair(const char *zKey,sxu32 nKey,const char *zVal,sxu32 nVal,void *pUser)
+{
+	DataMetaSink *pSink = (DataMetaSink *)pUser;
+	/* The name is keyed WHOLE -- it has no length limit in the URI -- and php
+	 * keys the array by it, so a repeated one keeps its first place and its
+	 * last value. */
+	ph7_value *pKey = ph7_context_new_scalar(pSink->pCtx);
+	if( pKey == 0 ){
+		return;
+	}
+	ph7_value_string(pKey,zKey,(int)nKey);
+	ph7_value_string(pSink->pV,zVal,(int)nVal);
+	ph7_array_add_elem(pSink->pArr,pKey,pSink->pV);
+	ph7_value_reset_string_cursor(pSink->pV);
+	ph7_context_release_value(pSink->pCtx,pKey);
+}
 static void IoPrivateDataMeta(ph7_context *pCtx,io_private *pDev,ph7_value *pArr,ph7_value *pV)
 {
 	const char *zUri = (const char *)SyBlobData(&pDev->sUri);
-	sxu32 nUri = SyBlobLength(&pDev->sUri);
-	sxu32 nStart = 0,nComma,nSeg,i;
-	int bBase64 = 0,bFirst = 1;
-	if( nUri >= sizeof("data://")-1 && SyStrnicmp(zUri,"data://",sizeof("data://")-1) == 0 ){
-		nStart = sizeof("data://")-1;
-	}else if( nUri >= sizeof("data:")-1 && SyStrnicmp(zUri,"data:",sizeof("data:")-1) == 0 ){
-		nStart = sizeof("data:")-1;
+	sxu32 nUri = SyBlobLength(&pDev->sUri),nPayload = 0;
+	int bBase64 = 0;
+	DataMetaSink sSink;
+	/* The header the opener already accepted, read again by the same grammar:
+	 * php keeps the pairs it parsed as the stream's metadata. */
+	if( nUri >= 5 && SyStrnicmp(zUri,"data:",5) == 0 ){
+		zUri += 5;
+		nUri -= 5;
 	}
-	nComma = nStart;
-	while( nComma < nUri && zUri[nComma] != ',' ){
-		nComma++;
+	if( nUri >= 2 && zUri[0] == '/' && zUri[1] == '/' ){
+		zUri += 2;
+		nUri -= 2;
 	}
-	/* Walk the ';'-separated segments in front of the payload. */
-	for( nSeg = nStart ; nSeg <= nComma ; ){
-		sxu32 nEnd = nSeg;
-		while( nEnd < nComma && zUri[nEnd] != ';' ){
-			nEnd++;
-		}
-		if( bFirst ){
-			if( nEnd > nSeg ){
-				ph7_value_string(pV,&zUri[nSeg],(int)(nEnd - nSeg));
-				ph7_array_add_strkey_elem(pArr,"mediatype",pV);
-				ph7_value_reset_string_cursor(pV);
-			}
-			bFirst = 0;
-		}else if( nEnd - nSeg == sizeof("base64")-1
-		       && SyStrnicmp(&zUri[nSeg],"base64",sizeof("base64")-1) == 0 ){
-			bBase64 = 1;
-		}else{
-			/* `name=value`; php keys the array by the name, so a repeat wins. */
-			for( i = nSeg ; i < nEnd && zUri[i] != '=' ; i++ ){}
-			if( i < nEnd && i > nSeg ){
-				/* The name is keyed WHOLE — it has no length limit in the URI,
-				 * and a clamped one files the value under a key no script can
-				 * look up. */
-				ph7_value *pKey = ph7_context_new_scalar(pCtx);
-				if( pKey ){
-					ph7_value_string(pKey,&zUri[nSeg],(int)(i - nSeg));
-					ph7_value_string(pV,&zUri[i+1],(int)(nEnd - i - 1));
-					ph7_array_add_elem(pArr,pKey,pV);
-					ph7_value_reset_string_cursor(pV);
-					ph7_context_release_value(pCtx,pKey);
-				}
-			}
-		}
-		if( nEnd >= nComma ){
-			break;
-		}
-		nSeg = nEnd + 1;
+	sSink.pCtx = pCtx;
+	sSink.pArr = pArr;
+	sSink.pV = pV;
+	if( PH7_DataUriHeader(zUri,nUri,&nPayload,&bBase64,DataMetaPair,&sSink) != 0 ){
+		bBase64 = 0;
 	}
 	ph7_value_bool(pV,bBase64);
 	ph7_array_add_strkey_elem(pArr,"base64",pV);
