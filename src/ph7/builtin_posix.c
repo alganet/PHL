@@ -118,6 +118,27 @@ static int PxFail(ph7_context *pCtx)
 /* --- Screens ------------------------------------------------------------ */
 
 /*
+ * php's PHP_POSIX_CHECK_PID: a process id outside what the C pid_t holds is a
+ * ValueError before anything is asked of the system -- never a value cast down
+ * to some OTHER process (posix_kill(PHP_INT_MIN, $sig) would otherwise signal
+ * the caller's whole process group). posix_kill() allows INT_MIN..INT_MAX and
+ * the others 0..INT_MAX. php prints INT_MIN through ZEND_LONG_FMT from an int
+ * argument, so its message reads the lower bound as 2147483648: reproduced.
+ * Answers 1 when it threw.
+ */
+static int PxPidRefused(ph7_context *pCtx,ph7_value *pVal,int iArg,const char *zParam,int bSigned)
+{
+	sxi64 iPid = ph7_value_to_int64(pVal);
+	sxi64 iLo = bSigned ? -(sxi64)2147483647 - 1 : 0;
+	if( iPid >= iLo && iPid <= 2147483647 ){
+		return 0;
+	}
+	PH7_VmThrowException(pCtx,"ValueError","%s(): Argument #%d ($%s) must be between %s and 2147483647",
+		ph7_function_name(pCtx),iArg,zParam,bSigned ? "2147483648" : "0");
+	return 1;
+}
+
+/*
  * A descriptor argument: a php stream to take one from, or anything php's WEAK
  * int parse accepts. php's own helper is that parse, which is why a numeric
  * STRING is taken in silence and a non-numeric one is a warning; the two
@@ -365,6 +386,10 @@ PH7_PRIVATE int PH7_builtin_posix_setsid(ph7_context *pCtx,int nArg,ph7_value **
 /* bool posix_setpgid(int $process_id, int $process_group_id) */
 PH7_PRIVATE int PH7_builtin_posix_setpgid(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	if( nArg >= 2 && (PxPidRefused(pCtx,apArg[0],1,"process_id",0)
+	 || PxPidRefused(pCtx,apArg[1],2,"process_group_id",0)) ){
+		return PH7_OK;
+	}
 	if( nArg < 2
 	 || setpgid((pid_t)ph7_value_to_int64(apArg[0]),(pid_t)ph7_value_to_int64(apArg[1])) != 0 ){
 		return PxFail(pCtx);
@@ -395,6 +420,9 @@ PH7_PRIVATE int PH7_builtin_posix_getsid(ph7_context *pCtx,int nArg,ph7_value **
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	if( PxPidRefused(pCtx,apArg[0],1,"process_id",0) ){
+		return PH7_OK;
+	}
 	iRes = getsid((pid_t)ph7_value_to_int64(apArg[0]));
 	if( iRes < 0 ){
 		return PxFail(pCtx);
@@ -405,6 +433,9 @@ PH7_PRIVATE int PH7_builtin_posix_getsid(ph7_context *pCtx,int nArg,ph7_value **
 /* bool posix_kill(int $process_id, int $signal) */
 PH7_PRIVATE int PH7_builtin_posix_kill(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	if( nArg >= 2 && PxPidRefused(pCtx,apArg[0],1,"process_id",1) ){
+		return PH7_OK;
+	}
 	if( nArg < 2
 	 || kill((pid_t)ph7_value_to_int64(apArg[0]),(int)ph7_value_to_int64(apArg[1])) != 0 ){
 		return PxFail(pCtx);
