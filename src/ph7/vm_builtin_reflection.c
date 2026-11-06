@@ -4971,6 +4971,18 @@ static int ReflectNewInstance(ph7_context *pCtx, int nCtor, ph7_value **apCtor,
 		return rc;
 	}
 	ReflectCtorCloneVis(pVm, pClass, &iCtorVis, &iCloneVis);
+	if( iCtorVis == PH7_CLASS_PROT_PRIVATE ){
+		/* php looks the constructor up from the class's OWN scope first, and a
+		 * private one an ANCESTOR declares fails that lookup the way `new` would
+		 * from there -- "Call to private Base::__construct() from scope Child"
+		 * -- before the non-public refusal below is ever reached. */
+		ph7_class_method *pPriv = PH7_ClassExtractMethod(pClass, "__construct", sizeof("__construct")-1);
+		ph7_class *pName = pPriv ? PH7_VmMethodScopeName(pVm, pClass, pPriv) : pClass;
+		if( pName != pClass ){
+			return PH7_VmThrowException(pCtx, "Error", "Call to private %z::__construct() from scope %z",
+				&pName->sDisp, &pClass->sDisp);
+		}
+	}
 	if( iCtorVis != 0 && iCtorVis != PH7_CLASS_PROT_PUBLIC ){
 		return PH7_VmThrowException(pCtx, "ReflectionException",
 			"Access to non-public constructor of class %z", &pClass->sDisp);
