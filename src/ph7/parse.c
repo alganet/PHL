@@ -6752,6 +6752,41 @@ static sxi32 ExprStrayColonBefore(ph7_gen_state *pGen,ph7_expr_node **apNode,sxi
 	}
 	return -1;
 }
+/*
+ * Is the operand ending just before apNode[iCur] a name, a literal or a class
+ * constant that a PREFIX `++`/`--` opened? php's grammar reads the step's
+ * operand as a variable, and a name or literal is only the start of one
+ * (`X->y`, `"s"[0]`, `A::B[0]`), so the parser is still waiting for the
+ * dereference when the next token comes.
+ */
+static int ExprIncDecAwaitsVariable(ph7_expr_node **apNode,sxi32 iCur)
+{
+	sxi32 k = iCur - 1;
+	ph7_expr_node *pAtom;
+	while( k >= 0 && apNode[k] == 0 ){
+		k--;
+	}
+	if( k < 0 ){
+		return 0;
+	}
+	pAtom = apNode[k];
+	if( pAtom->pOp || (pAtom->iFlags & EXPR_NODE_PARENS) || pAtom->xCode == 0
+	 || ( pAtom->xCode != PH7_CompileLiteral && pAtom->xCode != PH7_CompileSimpleString
+	   && pAtom->xCode != PH7_CompileString ) ){
+		return 0;
+	}
+	/* back over `A ::` in front of a class constant */
+	for( k-- ; k >= 0 && apNode[k] == 0 ; k-- ){}
+	if( k >= 1 && apNode[k]->pOp && apNode[k]->pOp->iOp == EXPR_OP_DC && apNode[k]->pLeft == 0 ){
+		for( k-- ; k >= 0 && apNode[k] == 0 ; k-- ){}
+		if( k < 0 || apNode[k]->pOp || apNode[k]->xCode != PH7_CompileLiteral ){
+			return 0;
+		}
+		for( k-- ; k >= 0 && apNode[k] == 0 ; k-- ){}
+	}
+	return k >= 0 && apNode[k]->pOp && apNode[k]->pLeft == 0 && apNode[k]->pRight == 0
+		&& (apNode[k]->pOp->iOp == EXPR_OP_INCR || apNode[k]->pOp->iOp == EXPR_OP_DECR);
+}
 static sxi32 ExprFirstAdjacentOperand(ph7_expr_node **apNode,sxi32 nToken,int *pbInQuesty)
 {
 	sxi32 iPrevTerm = -1;
@@ -6873,6 +6908,11 @@ static int ExprRefHostOperator(const ph7_expr_node *pNode)
 				 /* (`( : a 1 )`: the colon no `?` opened is php's error first) */
 				 iCur = iColon;
 				 zTail = ExprNoNodeTail(pGen,apNode[iColon]->pStart,ExprTokenEndsOperand(&apNode[iColon]->pStart[-1]));
+			 }else if( (iAssign < 0 || zTail == 0) && ExprIncDecAwaitsVariable(apNode,iCur) ){
+				 /* `--X 1`, `++"s" 1`, `--A::B 1`: a prefix step is still waiting
+				  * for its name or literal to become a variable, so php's parser
+				  * names the next token wanting the dereference */
+				 zTail = "\"->\" or \"?->\" or \"[\"";
 			 }
 			 rc = PH7_ExprProbeBodiesBefore(&(*pGen),apNode,iCur);
 			 if( rc != SXRET_OK ){
@@ -9450,6 +9490,9 @@ PH7_PRIVATE sxi32 PH7_ExprMakeTree(ph7_gen_state *pGen,SySet *pExprNode,ph7_expr
 							/* (`f ( : a 1`: the colon no `?` opened is php's error first) */
 							iAdj = iColon;
 							zTail = ExprNoNodeTail(pGen,apSeen[iColon]->pStart,ExprTokenEndsOperand(&apSeen[iColon]->pStart[-1]));
+						}else if( (iAssign < 0 || zTail == 0) && ExprIncDecAwaitsVariable(apSeen,iAdj) ){
+							/* (`--X 1`: the prefix step still wants a variable) */
+							zTail = "\"->\" or \"?->\" or \"[\"";
 						}
 						{
 							/* (a member name's braces holding nothing are php's error
