@@ -1332,14 +1332,43 @@ static int vm_builtin_xml_parser_create_ns(ph7_context *pCtx,int nArg,ph7_value 
  * php's callback TypeError instead (scope policy `10, twin-paired). A
  * callable STRING like "strlen" is an ordinary callable and passes.
  */
+static int XmlHandlerIsStringy(ph7_value *pArg)
+{
+	return (pArg->iFlags & (MEMOBJ_STRING|MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != 0
+		&& (pArg->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0;
+}
+static sxi32 XmlCheckHandlerArg(ph7_context *pCtx,ph7_value *pArg,int iArgPos,const char *zParam)
+{
+	char zReason[256];
+	if( ph7_value_is_null(pArg) ){
+		return PH7_OK;
+	}
+	if( XmlHandlerIsStringy(pArg) ){
+		/* a string -- or a scalar php's ZPP coerces to one -- is a callable or
+		 * the method name the policy refuses */
+		ph7_value sStr;
+		sxi32 rc;
+		PH7_MemObjInit(pCtx->pVm,&sStr);
+		PH7_MemObjStore(pArg,&sStr);
+		PH7_MemObjToString(&sStr);
+		rc = PH7_CheckCallbackArg(pCtx,&sStr,iArgPos,zParam,1);
+		PH7_MemObjRelease(&sStr);
+		return rc;
+	}
+	if( PH7_VmCallableReason(pCtx->pVm,pArg,zReason,sizeof(zReason)) != 0 ){
+		/* php's own words for anything else, with no "given" after them */
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #%d ($%s) must be of type callable|string|null",
+			ph7_function_name(pCtx),iArgPos,zParam);
+	}
+	return PH7_OK;
+}
 static sxi32 XmlStoreHandlerArg(ph7_context *pCtx,phl_xmlparser *p,int iH,
 	ph7_value *pArg,int iArgPos,const char *zParam)
 {
-	if( !ph7_value_is_null(pArg) ){
-		sxi32 rc = PH7_CheckCallbackArg(pCtx,pArg,iArgPos,zParam,1);
-		if( rc != PH7_OK ){
-			return rc;
-		}
+	sxi32 rc = XmlCheckHandlerArg(pCtx,pArg,iArgPos,zParam);
+	if( rc != PH7_OK ){
+		return rc;
 	}
 	PH7_MemObjRelease(&p->aHandler[iH]);
 	if( !ph7_value_is_null(pArg) ){
@@ -1357,6 +1386,28 @@ static int vm_builtin_xml_set_element_handler(ph7_context *pCtx,int nArg,ph7_val
 	if( p == 0 || nArg < 3 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
+	}
+	/* both are screened before either is stored, as php parses them together */
+	{
+		char zReason[256];
+		int bStartOk = ph7_value_is_null(apArg[1])
+			|| PH7_VmCallableReason(pCtx->pVm,apArg[1],zReason,sizeof(zReason)) == 0;
+		int bEndOk = ph7_value_is_null(apArg[2])
+			|| PH7_VmCallableReason(pCtx->pVm,apArg[2],zReason,sizeof(zReason)) == 0;
+		if( !bStartOk && XmlHandlerIsStringy(apArg[1]) ){
+			return XmlCheckHandlerArg(pCtx,apArg[1],2,"start_handler");
+		}
+		if( bStartOk && !bEndOk && XmlHandlerIsStringy(apArg[2]) ){
+			return XmlCheckHandlerArg(pCtx,apArg[2],3,"end_handler");
+		}
+		if( !bStartOk || !bEndOk ){
+			/* php's last resort names argument #3 only when the start handler is
+			 * null or a string; otherwise argument #2, even a callable one */
+			int bThird = ph7_value_is_null(apArg[1]) || XmlHandlerIsStringy(apArg[1]);
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"xml_set_element_handler(): Argument #%d ($%s) must be of type callable|string|null",
+				bThird ? 3 : 2,bThird ? "end_handler" : "start_handler");
+		}
 	}
 	rc = XmlStoreHandlerArg(pCtx,p,PHL_XML_H_START,apArg[1],2,"start_handler");
 	if( rc != PH7_OK ){
