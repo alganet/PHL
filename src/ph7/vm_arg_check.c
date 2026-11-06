@@ -2737,14 +2737,12 @@ PH7_PRIVATE sxi32 VmEnforceBuiltinArgTypes(
 				 * names the VALUE, `true` or `false`. */
 				zGiven = VmValueGivenName(pArg,zGivenBuf,sizeof(zGivenBuf));
 			}else if( (pArg->iFlags & MEMOBJ_RES) != 0 ){
-				/* A class-typed parameter also accepts a resource: several handles php 8
-				 * models as objects are still resources here (xml_*'s XMLParser is the
-				 * one the signatures already declare php-8-style, for reflection). The
-				 * screen would otherwise reject the engine's own parser handle. Recorded
-				 * as a recorded divergence — it goes away when those handles become
-				 * real objects. */
+				/* A resource against a CLASS-typed parameter is refused too: every
+				 * handle php 8 models as an object (XMLParser, CurlHandle, Socket,
+				 * finfo, the zlib and hash contexts...) is one here as well, so a
+				 * stream handed to deflate_add() is php's TypeError, not a quiet
+				 * false. */
 				if( !(nMask & VMSIG_RESOURCE)
-				 && !(nMask & VMSIG_CLASS)
 				 && !(nMask & VMSIG_CALLABLE) ){
 					/* ...and, as for a null, a callable parameter is the builtin's
 					 * own callback check to refuse, in php's words ("must be a valid
