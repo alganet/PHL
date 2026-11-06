@@ -5769,9 +5769,10 @@ static int vm_builtin_Phar_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apAr
 		}
 		pEnt->nFlags = 0666;
 	}
-	/* Content given as a string has no file to take bits from: php takes
-	 * the umask off whatever the entry has. */
-	pEnt->nFlags &= ~PharUmask(pCtx->pVm);
+	/* php opens the entry truncated, which gives it the default file bits
+	 * (and drops any compression), and content given as a string has no
+	 * file to take bits from: the umask comes off those. */
+	pEnt->nFlags = 0666 & ~PharUmask(pCtx->pVm);
 	SyBlobReset(&pEnt->sLink);   /* written to: a file of its own now */
 	pEnt->cTarType = 0;
 	SyBlobReset(&pEnt->sData);
