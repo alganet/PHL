@@ -12877,12 +12877,24 @@ DOM_METHOD(vm_builtin_DOMXPath_construct)
 			&pThis->pClass->sDisp);
 	}
 	if( pThis && nArg > 0 && (apArg[0]->iFlags & MEMOBJ_OBJ) ){
+		static const char *azForget[] = { XP_NSREG, XP_FNREG, XP_NSFN };
+		ph7_value *pSlot;
+		int i;
 		PH7_NativeSetAttrObj(pCtx->pVm,pThis,XP_DOC,
 			(ph7_class_instance *)apArg[0]->x.pOther);
-	}
-	if( pThis && nArg > 1 ){
+		/* A second construct is php's FRESH context: the prefixes and the PHP
+		 * functions registered on the old one are gone, and the namespace
+		 * default is the argument's (true when it is omitted), not the old
+		 * value. */
+		for( i = 0 ; i < (int)SX_ARRAYSIZE(azForget) ; ++i ){
+			pSlot = PH7_NativeAttr(pThis,azForget[i]);
+			if( pSlot ){
+				PH7_MemObjRelease(pSlot);
+			}
+		}
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,XP_FNMODE,XP_MODE_NONE);
 		PH7_NativeSetAttrBool(pCtx->pVm,pThis,XP_NSDEF,
-			ph7_value_to_bool(apArg[1]));
+			nArg > 1 ? ph7_value_to_bool(apArg[1]) : 1);
 	}
 	return PH7_OK;
 }
