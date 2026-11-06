@@ -66,6 +66,9 @@ struct phl_sq3 {
 	sxi32 iCallbackExc;           /* the status a callback threw with, PARKED: sqlite has to
 	                               * finish unwinding before the engine may raise it, and the
 	                               * verb that started the step answers exactly this */
+	int nInCallback;              /* user callbacks sqlite is running right now (function,
+	                               * aggregate, collation, authorizer): php refuses close()
+	                               * while one is, as the handle is still inside sqlite */
 	int bFreeing;                 /* Sq3FreeConn is running: a hold its sweep lets go of must
 	                               * not free the record a second time */
 	phl_sq3 *pNext;
@@ -682,6 +685,12 @@ static int vm_builtin_SQLite3_close(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( pConn == 0 || pConn->pDb == 0 ){
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
+	}
+	if( pConn->nInCallback > 0 ){
+		/* sqlite is still running the statement that called back into the
+		 * script: closing under it would free what it is standing on */
+		return PH7_VmThrowException(pCtx,"Error",
+			"Cannot close SQLite3 database while inside a callback");
 	}
 	/* the statements go first and unconditionally: a script's own statement is
 	 * finalized even when the close that follows FAILS */
@@ -1754,7 +1763,9 @@ static void Sq3UdfScalar(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 		apArg[n] = &sArgs[n];
 	}
 	PH7_MemObjInit(pVm,&sRes);
+	pUdf->pConn->nInCallback++;
 	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,nCall,nCall ? apArg : 0,&sRes);
+	pUdf->pConn->nInCallback--;
 	if( rc != SXRET_OK ){
 		Sq3UdfPark(pUdf,rc,pCtx);
 	}else{
@@ -1793,7 +1804,9 @@ static int Sq3UdfCollate(void *pUser,int nLeft,const void *pLeft,int nRight,cons
 	apArg[0] = &sL;
 	apArg[1] = &sR;
 	PH7_MemObjInit(pVm,&sRes);
+	pUdf->pConn->nInCallback++;
 	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,2,apArg,&sRes);
+	pUdf->pConn->nInCallback--;
 	if( rc != SXRET_OK ){
 		/* no sqlite3_context here to fail through: park it and order the pair
 		 * as equal, which leaves the walk to end on the parked status */
@@ -1862,7 +1875,9 @@ static void Sq3UdfStep(sqlite3_context *pCtx,int nArg,sqlite3_value **apVal)
 		apArg[n + 2] = &sArgs[n];
 	}
 	PH7_MemObjInit(pVm,&sRes);
+	pUdf->pConn->nInCallback++;
 	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,nCall + 2,apArg,&sRes);
+	pUdf->pConn->nInCallback--;
 	if( rc != SXRET_OK ){
 		Sq3UdfPark(pUdf,rc,pCtx);
 	}else if( pAgg->pCtx ){
@@ -1899,8 +1914,10 @@ static void Sq3UdfFinal(sqlite3_context *pCtx)
 	apArg[0] = &sCtx;
 	apArg[1] = &sCount;
 	PH7_MemObjInit(pVm,&sRes);
+	pUdf->pConn->nInCallback++;
 	rc = PH7_VmCallUserFunction(pVm,pUdf->pFinalize ? pUdf->pFinalize : pUdf->pCallback,
 		2,apArg,&sRes);
+	pUdf->pConn->nInCallback--;
 	if( rc != SXRET_OK ){
 		Sq3UdfPark(pUdf,rc,pCtx);
 	}else{
@@ -1952,7 +1969,9 @@ static int Sq3UdfAuthorize(void *pUser,int iAction,const char *z1,const char *z2
 		apArg[n + 1] = &sArgs[n + 1];
 	}
 	PH7_MemObjInit(pVm,&sRes);
+	pUdf->pConn->nInCallback++;
 	rc = PH7_VmCallUserFunction(pVm,pUdf->pCallback,5,apArg,&sRes);
+	pUdf->pConn->nInCallback--;
 	if( rc != SXRET_OK ){
 		Sq3UdfPark(pUdf,rc,0);
 		iVerdict = SQLITE_DENY;
