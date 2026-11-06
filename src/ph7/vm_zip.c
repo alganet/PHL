@@ -224,6 +224,9 @@ struct phl_zip_ent {
 	                      * libzip's answer is ZIP_ER_CRC, at the read that would
 	                      * go PAST the last byte, so the bytes themselves are
 	                      * still handed out first */
+	sxu8 bSizeBad;       /* ...or they hash right but there are not as many as
+	                      * the central directory says: the same end-of-data
+	                      * check answers ZIP_ER_INCONS (CRC is asked first) */
 	SyBlob sLoadedPw;    /* ...and, for an ENCRYPTED entry, the password that
 	                      * opened them. The cache is only good for that one:
 	                      * libzip decrypts on every zip_fopen, so a read with a
@@ -1031,6 +1034,8 @@ static void ZipEntCheckCrc(phl_zip_ent *pEnt)
 	pEnt->bCrcBad = !pEnt->bNoCrc
 		&& (sxu32)crc32(crc32(0L,Z_NULL,0),(const Bytef *)SyBlobData(&pEnt->sData),
 			(uInt)SyBlobLength(&pEnt->sData)) != pEnt->nCrc;
+	pEnt->bSizeBad = !pEnt->bNoCrc && !pEnt->bCrcBad
+		&& SyBlobLength(&pEnt->sData) != pEnt->nSize;
 }
 /*
  * The uncompressed bytes of one entry, decompressed once and kept: an archive
@@ -1089,6 +1094,7 @@ static int ZipEntLoad(phl_zip *pZip,phl_zip_ent *pEnt)
 		}
 	}
 	pEnt->bCrcBad = 0;
+	pEnt->bSizeBad = 0;
 	if( pEnt->iMethod == ZIP_CM_STORE ){
 		SyBlobAppend(&pEnt->sData,zData,nData);
 		SyBlobRelease(&sPlain);
@@ -3364,12 +3370,13 @@ static int ZipGetFrom(ph7_context *pCtx,phl_zip *pZip,phl_zip_ent *pEnt,ph7_valu
 	nWant = SyBlobLength(&pEnt->sData);
 	if( iLen > 0 && (sxu64)iLen < (sxu64)nWant ){
 		nWant = (sxu32)iLen;
-	}else if( pEnt->bCrcBad ){
+	}else if( pEnt->bCrcBad || pEnt->bSizeBad ){
 		/* Asked for every byte, so the read reached the end of the data, which is
-		 * where libzip compares the CRC. A shorter read never gets there. The
-		 * failure is the FILE's, not the archive's: status does not move. */
+		 * where libzip compares the CRC and then the size. A shorter read never
+		 * gets there. The failure is the FILE's, not the archive's: status does
+		 * not move. */
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Cannot read entry: %s",
-			ZipErrString(ZIP_ER_CRC));
+			ZipErrString(pEnt->bCrcBad ? ZIP_ER_CRC : ZIP_ER_INCONS));
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
