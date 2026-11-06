@@ -1878,7 +1878,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		goto Done;
 	}
 	if( rc != SXRET_OK ){
-		rc = SplStoreOffsetErr(pCtx,nAt,nData);
+		rc = SplStoreOffsetErr(pCtx,nAt + nRead,nData); /* where the parser stopped */
 		goto Done;
 	}
 	nAt += nRead;
@@ -1898,7 +1898,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		goto Done;
 	}
 	if( rc != SXRET_OK ){
-		rc = SplStoreOffsetErr(pCtx,nAt,nData);
+		rc = SplStoreOffsetErr(pCtx,nAt + nRead,nData); /* where the parser stopped */
 		goto Done;
 	}
 	nAt += nRead;
@@ -1922,7 +1922,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		goto Done;
 	}
 	if( rc != SXRET_OK ){
-		rc = SplStoreOffsetErr(pCtx,nAt,nData);
+		rc = SplStoreOffsetErr(pCtx,nAt + nRead,nData); /* where the parser stopped */
 		goto Done;
 	}
 	nAt += nRead;

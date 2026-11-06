@@ -2574,6 +2574,11 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	if( ud.exc ){
 		return PH7_EXCEPTION;
 	}
+	if( pVal == 0 && ud.shortErr ){
+		/* php's PARSER says this itself, for whichever caller is reading
+		 * (ArrayObject::unserialize(), SplObjectStorage::unserialize(), ...) */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unexpected end of serialized data");
+	}
 	if( pnRead ){
 		*pnRead = (int)((pVal == 0 && ud.zErr ? ud.zErr : ud.zCur) - zIn);
 	}
@@ -2699,6 +2704,10 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeEntry(ph7_context *pCtx,const char *zIn,int n
 	}
 	if( ud.exc ){
 		return PH7_EXCEPTION;
+	}
+	if( !bOk && ud.shortErr ){
+		/* (the parser's own warning: session_decode() names it too) */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unexpected end of serialized data");
 	}
 	if( pnRead ){
 		*pnRead = (int)((!bOk && ud.zErr ? ud.zErr : ud.zCur) - zIn);
