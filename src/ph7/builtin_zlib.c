@@ -1491,8 +1491,13 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 	io_private *pInner;
 	const char *zPath = zName;
 	int iInnerMode,rc,bRefuse;
+	ph7_value *pCtxLevel = 0;
 	if( pVm == 0 ){
 		return -1;
+	}
+	if( pVm->pOpenCtx ){
+		/* read now: the file's own open below disarms the context */
+		pCtxLevel = PH7_StreamCtxOption((phl_stream_ctx *)pVm->pOpenCtx,"zlib","level");
 	}
 	pZ = (phl_zstream *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_zstream));
 	if( pZ == 0 ){
@@ -1592,6 +1597,18 @@ static int ZStreamOpen(const char *zName,int iMode,ph7_value *pResource,void **p
 	}
 	SetIOPrivateOpenedAs(pInner,zName,(int)SyStrlen(zName),pZ->bWrite ? "wb" : "rb",2);
 	pZ->pInner = pInner;
+	if( pCtxLevel ){
+		/* php's wrapper hands the context's zlib.level to gzsetparams(), which
+		 * a stream opened for reading refuses */
+		if( !pZ->bWrite ){
+			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,"failed setting compression level");
+		}else{
+			sxi64 iLevel = PH7_ValuePeekInt64(pCtxLevel);
+			if( iLevel >= -1 && iLevel <= 9 ){
+				pZ->iLevel = (int)iLevel;
+			}
+		}
+	}
 	SyBlobAppend(&pZ->sUri,zName,(sxu32)SyStrlen(zName));
 	if( pZ->bWrite ){
 		SyZero(&pZ->z,sizeof(pZ->z));
