@@ -2046,6 +2046,22 @@ static int SessHandlerRefused(ph7_context *pCtx,int bNeedOpen)
 	}
 	return 0;
 }
+/* php's files store opens a session file (ps_files_open, for read() and write())
+ * only for an id inside php_session_valid_key()'s alphabet: the id names a FILE
+ * under the save path, so `../x` must never reach the filesystem. */
+static int SessHandlerBadId(ph7_context *pCtx,ph7_value *pId)
+{
+	int nId = 0;
+	const char *zId = ph7_value_to_string(pId,&nId);
+	if( VmSessIdValid(zId,(sxu32)nId) ){
+		return 0;
+	}
+	ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+		"Session ID is too long or contains illegal characters."
+		" Only the A-Z, a-z, 0-9, \"-\", and \",\" characters are allowed");
+	ph7_result_bool(pCtx,0);
+	return 1;
+}
 static int vm_builtin_SessionHandler_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -2097,6 +2113,9 @@ static int vm_builtin_SessionHandler_read(ph7_context *pCtx,int nArg,ph7_value *
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
 	}
+	if( SessHandlerBadId(pCtx,apArg[0]) ){
+		return PH7_OK;
+	}
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	VmSessFileFor(pVm,apArg[0],&sFile);
 	PH7_MemObjInit(pVm,&sData);
@@ -2127,6 +2146,9 @@ static int vm_builtin_SessionHandler_write(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	if( nArg > 1 ){
 		zData = ph7_value_to_string(apArg[1],&nData);
+	}
+	if( SessHandlerBadId(pCtx,apArg[0]) ){
+		return PH7_OK;
 	}
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	VmSessFileFor(pVm,apArg[0],&sFile);
