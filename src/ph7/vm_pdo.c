@@ -4382,8 +4382,19 @@ static int vm_builtin_PDO_quote(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zIn = nArg > 0 ? ph7_value_to_string(apArg[0],&nIn) : "";
 	for( i = 0 ; i < nIn ; ++i ){
 		if( zIn[i] == 0 ){
-			return PH7_VmThrowException(pCtx,"PDOException",
-				"SQLite PDO::quote does not support null bytes");
+			/* php's driver refuses by the ERROR MODE (it records no SQLSTATE):
+			 * the PDOException, a warning naming the method, or nothing -- and
+			 * quote() answers false in the two that return. */
+			ph7_result_bool(pCtx,0);
+			if( pConn->iErrMode == PDO_ERRMODE_EXCEPTION ){
+				return PH7_VmThrowException(pCtx,"PDOException",
+					"SQLite PDO::quote does not support null bytes");
+			}
+			if( pConn->iErrMode == PDO_ERRMODE_WARNING ){
+				PH7_VmThrowWarningFmt(pCtx->pVm,
+					"PDO::quote(): SQLite PDO::quote does not support null bytes");
+			}
+			return PH7_OK;
 		}
 	}
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
