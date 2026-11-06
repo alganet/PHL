@@ -1156,9 +1156,18 @@ static void PharTarReadMagic(phl_phar *pPhar,const unsigned char *zFile,sxu32 nF
 		}else if( nName > sizeof(zMetaDir)-1 + sizeof(zMetaBin)-1
 		       && SyMemcmp(zName,zMetaDir,sizeof(zMetaDir)-1) == 0
 		       && SyMemcmp(&zName[nName-(sizeof(zMetaBin)-1)],zMetaBin,sizeof(zMetaBin)-1) == 0 ){
-			phl_phar_ent *pOwner = PharEntByName(pPhar,&zName[sizeof(zMetaDir)-1],
-				nName - (sxu32)(sizeof(zMetaDir)-1) - (sxu32)(sizeof(zMetaBin)-1));
-			if( pOwner ){
+			/* php hands the bytes over as the walk reads this file, so only to
+			 * an owner read BEFORE it */
+			const char *zOwner = &zName[sizeof(zMetaDir)-1];
+			sxu32 nOwner = nName - (sxu32)(sizeof(zMetaDir)-1) - (sxu32)(sizeof(zMetaBin)-1);
+			phl_phar_ent *pOwner;
+			for( pOwner = pPhar->pFirst ; pOwner != pEnt ; pOwner = pOwner->pNext ){
+				if( SyBlobLength(&pOwner->sName) == nOwner
+				 && SyMemcmp(SyBlobData(&pOwner->sName),zOwner,nOwner) == 0 ){
+					break;
+				}
+			}
+			if( pOwner != pEnt ){
 				SyBlobReset(&pOwner->sMeta);
 				SyBlobAppend(&pOwner->sMeta,zBody,pEnt->nSize);
 			}
@@ -1232,6 +1241,64 @@ static sxu32 PharTarSum(const unsigned char *z)
 	}
 	return v;
 }
+/*
+ * php hands a magic metadata file's bytes to its owner the moment the tar walk
+ * reads it: `.phar/.metadata.bin` to the archive, `.phar/.metadata/<name>/
+ * .metadata.bin` to the entry <name> when that one has been read already. A
+ * body cut short, or a second hand-over to an owner that already holds
+ * metadata, is refused. A file of no bytes hands nothing over.
+ */
+static int PharTarMetaRefused(const SyBlob *pName,sxu32 nSize,sxu64 nCur,sxu32 nFile,
+	SySet *pSeen,SyBlob *pDone)
+{
+	static const char zMetaDir[] = ".phar/.metadata/";
+	static const char zMetaBin[] = "/.metadata.bin";
+	const char *zName = (const char *)SyBlobData(pName);
+	sxu32 nName = SyBlobLength(pName);
+	const char *zDone = (const char *)SyBlobData(pDone);
+	sxu32 nDone = SyBlobLength(pDone),i = 0;
+	int bOwner;
+	if( nName < sizeof(".phar/.metadata")-1 || SyMemcmp(zName,".phar/.metadata",sizeof(".phar/.metadata")-1) != 0 ){
+		return 0;
+	}
+	if( nCur + nSize > nFile ){
+		return 1;
+	}
+	if( nName == sizeof(".phar/.metadata.bin")-1 && SyMemcmp(zName,".phar/.metadata.bin",nName) == 0 ){
+		bOwner = 1;
+	}else if( nName >= sizeof(zMetaDir) + sizeof(zMetaBin) - 1 ){
+		/* the owner's name, looked up among the entries read so far (php's
+		 * manifest: this file itself included) */
+		const char *zOwner = &zName[sizeof(zMetaDir)-1];
+		sxu32 nOwner = nName - (sxu32)(sizeof(zMetaDir)-1) - (sxu32)(sizeof(zMetaBin)-1);
+		SyBlob *aSeen = (SyBlob *)SySetBasePtr(pSeen);
+		sxu32 k;
+		bOwner = 0;
+		for( k = 0 ; k < SySetUsed(pSeen) ; ++k ){
+			if( SyBlobLength(&aSeen[k]) == nOwner && SyMemcmp(SyBlobData(&aSeen[k]),zOwner,nOwner) == 0 ){
+				bOwner = 1;
+				break;
+			}
+		}
+	}else{
+		return 0;
+	}
+	if( !bOwner ){
+		return 0;
+	}
+	while( i < nDone ){
+		sxu32 n = (sxu32)SyStrlen(&zDone[i]);
+		if( n == nName && SyMemcmp(&zDone[i],zName,nName) == 0 ){
+			return 1;   /* the owner holds metadata already */
+		}
+		i += n + 1;
+	}
+	if( nSize > 0 ){
+		SyBlobAppend(pDone,zName,nName);
+		SyBlobAppend(pDone,"",1);
+	}
+	return 0;
+}
 static const char * PharTarCheck(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile)
 {
 	ph7_vm *pVm = pPhar->pVm;
@@ -1239,10 +1306,13 @@ static const char * PharTarCheck(phl_phar *pPhar,const unsigned char *zFile,sxu3
 	unsigned char aHdr[512];
 	SySet aName;
 	SyBlob sLong;
+	SyBlob sMetaDone;   /* NUL-separated: the magic metadata files whose bytes
+	                     * were handed to their owner */
 	sxu64 nCur;
 	int bOld,bLong = 0;
 	SySetInit(&aName,&pVm->sAllocator,sizeof(SyBlob));
 	SyBlobInit(&sLong,&pVm->sAllocator);
+	SyBlobInit(&sMetaDone,&pVm->sAllocator);
 	SyBlobReset(&pVm->sPharErr);
 	if( nFile < 512 ){
 		SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" is not a tar file or is truncated",
@@ -1375,6 +1445,13 @@ static const char * PharTarCheck(phl_phar *pPhar,const unsigned char *zFile,sxu3
 			}
 		}
 		SySetPut(&aName,(const void *)&sName);
+		if( PharTarMetaRefused(&sName,nSize,nCur,nFile,&aName,&sMetaDone) ){
+			/* php's phar_tar_process_metadata(), run as the entry is read */
+			SyBlobFormat(&pVm->sPharErr,"phar error: tar-based phar \"%.*s\" has invalid metadata in magic file \"%.*s\"",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+				(int)SyBlobLength(&sName),(const char *)SyBlobData(&sName));
+			goto refuse;
+		}
 		if( SyBlobLength(&sName) == sizeof(".phar/alias.txt")-1
 		 && SyMemcmp(SyBlobData(&sName),".phar/alias.txt",sizeof(".phar/alias.txt")-1) == 0 && nSize > 511 ){
 			SyBlobFormat(&pVm->sPharErr,"phar error: tar-based phar \"%.*s\" has alias that is larger "
@@ -1411,6 +1488,7 @@ next_header:
 	}
 	SySetRelease(&aName);
 	SyBlobRelease(&sLong);
+	SyBlobRelease(&sMetaDone);
 	return 0;
 refuse_why:
 	SyBlobFormat(&pVm->sPharErr,"phar error: \"%.*s\" %s",
@@ -1425,6 +1503,7 @@ refuse:
 	}
 	SySetRelease(&aName);
 	SyBlobRelease(&sLong);
+	SyBlobRelease(&sMetaDone);
 	SyBlobNullAppend(&pVm->sPharErr);
 	return (const char *)SyBlobData(&pVm->sPharErr);
 }
