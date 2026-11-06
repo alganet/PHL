@@ -1363,11 +1363,22 @@ static sxi32 XmlCheckHandlerArg(ph7_context *pCtx,ph7_value *pArg,int iArgPos,co
 	}
 	return PH7_OK;
 }
+/* php refuses a new handler while the parser is running one */
+static sxi32 XmlRefuseWhileParsing(ph7_context *pCtx,phl_xmlparser *p)
+{
+	if( p->bParsing ){
+		return PH7_VmThrowException(pCtx,"Error","Cannot change handlers while parsing");
+	}
+	return PH7_OK;
+}
 static sxi32 XmlStoreHandlerArg(ph7_context *pCtx,phl_xmlparser *p,int iH,
 	ph7_value *pArg,int iArgPos,const char *zParam)
 {
 	sxi32 rc = XmlCheckHandlerArg(pCtx,pArg,iArgPos,zParam);
 	if( rc != PH7_OK ){
+		return rc;
+	}
+	if( (rc = XmlRefuseWhileParsing(pCtx,p)) != PH7_OK ){
 		return rc;
 	}
 	PH7_MemObjRelease(&p->aHandler[iH]);
