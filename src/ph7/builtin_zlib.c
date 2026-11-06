@@ -1067,6 +1067,9 @@ struct phl_zstream {
 	int bEof;                  /* the compressed side is exhausted */
 	int bDone;                 /* no more members to read */
 	int iLevel,iStrategy;      /* what the mode string asked for */
+	int bUnsynced;             /* bytes were written since the last sync flush: php's
+	                            * PHP_STREAM_FLAG_WAS_WRITTEN, which is what makes the
+	                            * close flush (and its sync marker) happen */
 	ph7_int64 iPos;            /* UNCOMPRESSED position, which is what gztell() answers */
 	unsigned char zIn[PHL_Z_CHUNK];
 	sxu32 nIn,nInPos;          /* compressed bytes buffered / consumed */
@@ -1294,6 +1297,37 @@ PH7_PRIVATE int PH7_ZlibStreamDrained(void *pHandle)
 	}
 	return pZ->bDone && pZ->nOutPos >= SyBlobLength(&pZ->sOut);
 }
+/*
+ * The compressed side of a WRITE stream goes out the way libz's gz layer sends
+ * it: in whole 8 KiB buffers (GZBUFSIZE), the rest held back until a flush or
+ * the close -- so nothing reaches the file before that much has been
+ * produced. A write stream keeps the held bytes in sOut, which only a read
+ * stream otherwise uses.
+ */
+#define PHL_Z_GZBUF 8192
+static void ZStreamEmit(phl_zstream *pZ,const unsigned char *zData,sxu32 nData,int bAll)
+{
+	sxu32 nHeld,nSend;
+	if( nData > 0 ){
+		SyBlobAppend(&pZ->sOut,zData,nData);
+	}
+	nHeld = SyBlobLength(&pZ->sOut);
+	nSend = bAll ? nHeld : (nHeld / PHL_Z_GZBUF) * PHL_Z_GZBUF;
+	if( nSend == 0 ){
+		return;
+	}
+	PH7_StreamWrite(pZ->pInner,SyBlobData(&pZ->sOut),(ph7_int64)nSend);
+	if( nSend == nHeld ){
+		SyBlobReset(&pZ->sOut);
+	}else{
+		SyBlob sRest;
+		SyBlobInit(&sRest,&pZ->pVm->sAllocator);
+		SyBlobAppend(&sRest,(const char *)SyBlobData(&pZ->sOut) + nSend,nHeld - nSend);
+		SyBlobReset(&pZ->sOut);
+		SyBlobAppend(&pZ->sOut,SyBlobData(&sRest),SyBlobLength(&sRest));
+		SyBlobRelease(&sRest);
+	}
+}
 static ph7_int64 ZStreamWrite(void *pHandle,const void *pData,ph7_int64 nLen)
 {
 	phl_zstream *pZ = (phl_zstream *)pHandle;
@@ -1311,33 +1345,51 @@ static ph7_int64 ZStreamWrite(void *pHandle,const void *pData,ph7_int64 nLen)
 		return 0;
 	}
 	/*
-	 * Z_SYNC_FLUSH per write, which is php's and is OBSERVABLE: the file grows
-	 * by a sync marker at every gzwrite(), so a gzopen()+gzwrite()+gzclose()
-	 * pair is six bytes longer than the same bytes through gzencode(). What it
-	 * buys is a file that can be read up to the last completed write even if
-	 * the writer never closed it.
+	 * php's gzwrite() compresses WITHOUT flushing -- libz holds the output until
+	 * its own buffers fill, so a file written in small pieces is no larger than
+	 * the same bytes in one -- and only a flush (fflush(), and the one closing
+	 * the stream when anything was written) adds a sync marker.
 	 */
 	pZ->z.next_in = (Bytef *)pData;
 	pZ->z.avail_in = (uInt)nLen;
 	for(;;){
 		pZ->z.next_out = (Bytef *)zBuf;
 		pZ->z.avail_out = (uInt)sizeof(zBuf);
-		rc = deflate(&pZ->z,Z_SYNC_FLUSH);
+		rc = deflate(&pZ->z,Z_NO_FLUSH);
 		if( rc != Z_OK && rc != Z_BUF_ERROR ){
 			return -1;
 		}
-		if( sizeof(zBuf) - pZ->z.avail_out > 0 ){
-			PH7_StreamWrite(pZ->pInner,zBuf,
-				(ph7_int64)(sizeof(zBuf) - pZ->z.avail_out));
-		}
-		if( pZ->z.avail_out != 0 ){
+		ZStreamEmit(pZ,zBuf,(sxu32)(sizeof(zBuf) - pZ->z.avail_out),0);
+		if( pZ->z.avail_out != 0 && pZ->z.avail_in == 0 ){
 			break;
 		}
 	}
+	pZ->bUnsynced = 1;
 	pZ->iPos += nLen;
 	return nLen;
 }
 /* Finish the compressed side: the last deflate block and libz's trailer. */
+/* php's gzflush(Z_SYNC_FLUSH): what libz holds goes out, behind a sync marker. */
+static int ZStreamSync(void *pHandle)
+{
+	phl_zstream *pZ = (phl_zstream *)pHandle;
+	unsigned char zBuf[PHL_Z_CHUNK];
+	int rc;
+	if( pZ == 0 || !pZ->bWrite || !pZ->bInit ){
+		return PH7_OK;
+	}
+	pZ->z.next_in = (Bytef *)"";
+	pZ->z.avail_in = 0;
+	do {
+		pZ->z.next_out = (Bytef *)zBuf;
+		pZ->z.avail_out = (uInt)sizeof(zBuf);
+		rc = deflate(&pZ->z,Z_SYNC_FLUSH);
+		ZStreamEmit(pZ,zBuf,(sxu32)(sizeof(zBuf) - pZ->z.avail_out),0);
+	} while( rc == Z_OK && pZ->z.avail_out == 0 );
+	ZStreamEmit(pZ,0,0,1);
+	pZ->bUnsynced = 0;
+	return PH7_OK;
+}
 static void ZStreamFinishWrite(phl_zstream *pZ)
 {
 	unsigned char zBuf[PHL_Z_CHUNK];
@@ -1345,17 +1397,19 @@ static void ZStreamFinishWrite(phl_zstream *pZ)
 	if( !pZ->bWrite || !pZ->bInit ){
 		return;
 	}
+	if( pZ->bUnsynced ){
+		/* the close flushes the stream first, as php's does */
+		ZStreamSync((void *)pZ);
+	}
 	pZ->z.next_in = (Bytef *)"";
 	pZ->z.avail_in = 0;
 	do {
 		pZ->z.next_out = (Bytef *)zBuf;
 		pZ->z.avail_out = (uInt)sizeof(zBuf);
 		rc = deflate(&pZ->z,Z_FINISH);
-		if( sizeof(zBuf) - pZ->z.avail_out > 0 ){
-			PH7_StreamWrite(pZ->pInner,zBuf,
-				(ph7_int64)(sizeof(zBuf) - pZ->z.avail_out));
-		}
+		ZStreamEmit(pZ,zBuf,(sxu32)(sizeof(zBuf) - pZ->z.avail_out),0);
 	} while( rc == Z_OK );
+	ZStreamEmit(pZ,0,0,1);
 }
 static void ZStreamClose(void *pHandle)
 {
@@ -1638,7 +1692,7 @@ PH7_PRIVATE const ph7_io_stream sZLIB_Stream = {
 	0,             /* xRewindDir */
 	ZStreamTell,   /* xTell */
 	0,             /* xTrunc: php's "Can't truncate this stream!" */
-	0,             /* xSync */
+	ZStreamSync,   /* xSync: fflush() / gzflush() */
 	ZStreamStat    /* xStat: php answers a flat false */
 };
 PH7_PRIVATE int PH7_ZlibStreamIs(const ph7_io_stream *pStream)
