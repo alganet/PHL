@@ -1012,6 +1012,11 @@ struct unserialize_data
 	SySet aRef;       /* VmUnRef, one per value read: php's reading var_hash */
 	SySet *pDelayed;  /* when set, __unserialize()/__wakeup() calls queue here and
 	                   * run once the whole payload is read (php's var_destroy) */
+	int bShared;      /* this call continues an outer call's table (a nested
+	                   * unserialize() from a Serializable's unserialize()) */
+	SySet *pKeep;     /* the outermost call's: what nested calls answered, kept
+	                   * alive until it ends, since the table may name it later
+	                   * (php's var_dtor holds them the same way) */
 };
 static int VmUnserializeValidClassName(const char *z,int n);
 /* One queued wakeup: the object (holding a reference of its own), the method,
@@ -1716,7 +1721,12 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		{
 			sxi32 nBrcLook = ud->pVm->nBoundaryRc;
 			const void *pResumeLook = (const void *)ud->pVm->pResumeFrame;
+			void *pOuterLock = ud->pVm->pUnserializeOuter;
+			/* an autoloader runs under php's serialize_lock: its own unserialize()
+			 * calls get a context of their own */
+			ud->pVm->pUnserializeOuter = 0;
 			pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,FALSE,0);
+			ud->pVm->pUnserializeOuter = pOuterLock;
 			if( pClass == 0 && PH7_VmClassLookupRaised(ud->pVm,nBrcLook,pResumeLook) ){
 				/* the AUTOLOADER threw: php's parse ends there, and the
 				 * exception is the call's answer (no wakeup runs after it) */
@@ -1753,8 +1763,11 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 				PH7_MemObjStringAppend(&sCbArg,zClass,nLen);
 				{
 					ph7_value *apCbArg[1];
+					void *pOuterLock = ud->pVm->pUnserializeOuter;
 					apCbArg[0] = &sCbArg;
+					ud->pVm->pUnserializeOuter = 0;
 					rcCb = PH7_VmCallUserFunction(ud->pVm,&sCbName,1,apCbArg,&sCbRet);
+					ud->pVm->pUnserializeOuter = pOuterLock;
 				}
 				PH7_MemObjRelease(&sCbRet);
 				PH7_MemObjRelease(&sCbArg);
@@ -2047,8 +2060,11 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	}
 	if( pMethod ){
 		ph7_value sRes; sxi32 rc;
+		void *pOuterLock = ud->pVm->pUnserializeOuter;
 		PH7_MemObjInit(ud->pVm,&sRes);
+		ud->pVm->pUnserializeOuter = 0; /* php's serialize_lock: a fresh context inside */
 		rc = PH7_VmCallMagicMethod(ud->pVm,pThis,pMethod,&sRes,1,&pArrVal);
+		ud->pVm->pUnserializeOuter = pOuterLock;
 		PH7_MemObjRelease(&sRes);
 		ph7_context_release_value(ud->pCtx,pArrVal);
 		if( rc == PH7_EXCEPTION ){ ud->exc = 1; return 0; }
@@ -2056,8 +2072,11 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 		pMethod = PH7_ClassExtractMethod(pClass,"__wakeup",sizeof("__wakeup")-1);
 		if( pMethod ){
 			ph7_value sRes; sxi32 rc;
+			void *pOuterLock = ud->pVm->pUnserializeOuter;
 			PH7_MemObjInit(ud->pVm,&sRes);
+			ud->pVm->pUnserializeOuter = 0;
 			rc = PH7_VmCallMagicMethod(ud->pVm,pThis,pMethod,&sRes,0,0);
+			ud->pVm->pUnserializeOuter = pOuterLock;
 			PH7_MemObjRelease(&sRes);
 			if( rc == PH7_EXCEPTION ){ ud->exc = 1; return 0; }
 		}
@@ -2294,8 +2313,27 @@ static ph7_value * VmUnserializeValueBody(unserialize_data *ud,sxu32 nMe)
 		 * reaching here is the OUTERMOST value, which nothing holds — php's
 		 * `rval_ref == rval` refusal, blamed past the token it did read. */
 		sxu32 nId;
-		if( VmUnParseRefToken(ud,'R',&nId) && ud->zErr == 0 ){
-			ud->zErr = ud->zCur;
+		if( VmUnParseRefToken(ud,'R',&nId) ){
+			if( ud->bShared && nMe != SXU32_HIGH && nMe == SySetUsed(&ud->aRef) && nId != nMe ){
+				/* ...unless this call continues an outer one's table: then an
+				 * earlier value is named, and the answer is that value. An `R:`
+				 * takes no number of its own (php pushes none for it). */
+				VmUnRef *pRec = VmUnRefAt(ud,nId);
+				ph7_value *pSrc = 0;
+				if( pRec ){
+					pSrc = pRec->nSlot != SXU32_HIGH
+						? (ph7_value *)PH7_MemObjAt(&ud->pVm->aMemObj,pRec->nSlot) : pRec->pVal;
+				}
+				if( pSrc ){
+					(void)SySetPop(&ud->aRef);
+					pOut = ph7_context_new_scalar(ud->pCtx);
+					if( pOut ){ PH7_MemObjStore(pSrc,pOut); }
+					return pOut;
+				}
+			}
+			if( ud->zErr == 0 ){
+				ud->zErr = ud->zCur;
+			}
 		}
 		return 0;
 	}
@@ -2492,6 +2530,8 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 	ud.allowAll = 1;
 	ud.pAllowedList = 0;
 	ud.pDelayed = 0;   /* a nested reader wakes each object as it completes */
+	ud.bShared = 0;
+	ud.pKeep = 0;
 	if( pCtx->pVm->pUnserializeOuter ){
 		/* read on behalf of an unserialize() in progress (ArrayObject's or
 		 * SplObjectStorage's payload): php's nested read shares that call's
@@ -2581,6 +2621,8 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeEntry(ph7_context *pCtx,const char *zIn,int n
 	ud.allowAll = 1;
 	ud.pAllowedList = 0;
 	ud.pDelayed = 0;
+	ud.bShared = 0;
+	ud.pKeep = 0;
 	if( pSh ){
 		ud.aRef = pSh->aRef;
 	}else{
@@ -2702,7 +2744,10 @@ static sxi32 VmUnRunDelayed(ph7_context *pCtx,SySet *pSet,int bFailed)
 PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	unserialize_data ud;
+	unserialize_data *pOuter;
 	SySet sDelayed;
+	SySet sKeep;
+	sxu32 nRefIn = 0;
 	const char *zIn;
 	int nByte;
 	int iMaxDepth = SERIALIZE_MAX_DEPTH;
@@ -2747,16 +2792,77 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	ud.exc = 0;
 	ud.allowAll = bAllowAll;
 	ud.pAllowedList = pAllowedList;
-	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
+	ud.bShared = 0;
 	SySetInit(&sDelayed,&pCtx->pVm->sAllocator,sizeof(VmUnDelayed));
-	ud.pDelayed = &sDelayed;
+	SySetInit(&sKeep,&pCtx->pVm->sAllocator,sizeof(ph7_value *));
+	pOuter = (unserialize_data *)pCtx->pVm->pUnserializeOuter;
+	if( pOuter ){
+		/* Called while another unserialize() is suspended in a Serializable's
+		 * unserialize() method: php's BG(unserialize).level is above zero and
+		 * no serialize_lock is held, so this call CONTINUES that one's
+		 * var_hash -- its values take the next numbers, an `R:`/`r:` here may
+		 * name one the outer payload put down, and its wakeups join the outer
+		 * queue, run when the outermost call ends. */
+		ud.aRef = pOuter->aRef;
+		ud.pDelayed = pOuter->pDelayed;
+		ud.pKeep = pOuter->pKeep;
+		ud.bShared = 1;
+		/* ...and its depth count and options, unless this call's own options
+		 * override them: a max_depth of its own restarts the count at zero */
+		if( !(nArg > 1 && ph7_value_is_array(apArg[1])
+		   && ph7_array_fetch(apArg[1],"max_depth",-1) != 0) ){
+			ud.maxDepth = pOuter->maxDepth;
+			ud.depth = pOuter->depth;
+		}
+		if( !(nArg > 1 && ph7_value_is_array(apArg[1])
+		   && ph7_array_fetch(apArg[1],"allowed_classes",-1) != 0) ){
+			ud.allowAll = pOuter->allowAll;
+			ud.pAllowedList = pOuter->pAllowedList;
+		}
+		nRefIn = SySetUsed(&ud.aRef);
+	}else{
+		SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
+		ud.pDelayed = &sDelayed;
+		ud.pKeep = &sKeep;
+	}
 	{
 		void *pOuterIn = pCtx->pVm->pUnserializeOuter;
+		sxu32 nMe;
 		pCtx->pVm->pUnserializeOuter = (void *)&ud;
-		pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
+		nMe = VmUnRefReserve(&ud);
+		pVal = VmUnserializeValue(&ud,nMe);
 		pCtx->pVm->pUnserializeOuter = pOuterIn;
+		if( pOuter ){
+			if( pVal == 0 || ud.exc ){
+				/* nothing this call read survives it: the numbers it took go */
+				while( SySetUsed(&ud.aRef) > nRefIn ){
+					(void)SySetPop(&ud.aRef);
+				}
+			}else if( nMe != SXU32_HIGH && nMe <= SySetUsed(&ud.aRef) ){
+				/* the answer is released when this call returns; the table
+				 * names a copy that lives until the outermost call ends */
+				ph7_value *pKept = ph7_new_scalar(pCtx->pVm);
+				if( pKept ){
+					PH7_MemObjStore(pVal,pKept);
+					SySetPut(ud.pKeep,(const void *)&pKept);
+					VmUnRefBind(&ud,nMe,SXU32_HIGH,pKept,0);
+				}
+			}
+		}
 	}
-	SySetRelease(&ud.aRef);
+	if( pOuter ){
+		pOuter->aRef = ud.aRef; /* (the set may have grown) */
+	}else{
+		SySetRelease(&ud.aRef);
+		{
+			ph7_value **apKeep = (ph7_value **)SySetBasePtr(&sKeep);
+			sxu32 k;
+			for( k = 0 ; k < SySetUsed(&sKeep) ; ++k ){
+				ph7_release_value(pCtx->pVm,apKeep[k]);
+			}
+		}
+	}
+	SySetRelease(&sKeep);
 	if( ud.exc ){
 		/* The parse itself threw (a Serializable's unserialize(), a class that
 		 * refuses): let the exception unwind, and wake nothing. */
