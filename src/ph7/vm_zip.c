@@ -1197,6 +1197,11 @@ static int ZipEntSource(phl_zip *pZip,phl_zip_ent *pEnt,SyBlob *pOut)
 		}
 		pHandle = PH7_StreamOpenHandle(pZip->pVm,pStream,zPath,PH7_IO_OPEN_RDONLY,
 			FALSE,0,FALSE,0,0);
+		if( pHandle == 0 ){
+			/* ER_OPEN is one of libzip's SYSTEM errors: the errno behind it is
+			 * part of the message, "Can't open file: No such file or directory" */
+			pZip->iStatusSys = errno;
+		}
 		PH7_VmResourceUnopened(pZip->pVm,pHandle);
 		if( pHandle == 0 ){
 			SyBlobRelease(&sRaw);
