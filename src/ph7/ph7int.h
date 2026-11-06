@@ -4926,6 +4926,10 @@ struct ph7_vm
 	                             * session_write_close() call, and its diagnostics say so */
 	sxu8 bSessAtExit;           /* the request-shutdown write is running */
 	void *pUnserShare;          /* ...and the decoder's (PH7_VmUnserShareBegin) */
+	void *pSerializeOuter;      /* the serialize() in progress (vm_serialize.c's serialize_data):
+	                            * a serialize() a Serializable's serialize() makes continues
+	                            * its numbering, as php's shared var_hash does; __sleep() and
+	                            * __serialize() clear it (php's serialize_lock) */
 	void *pSerShare;            /* vm_serialize.c's shared back-reference state while a
 	                             * session is encoded (PH7_VmSerShareBegin): php's one
 	                             * var_hash across every session variable */

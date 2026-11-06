@@ -681,8 +681,11 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 	if( pMethod ){
 		ph7_value sRes;
 		sxi32 rc;
+		void *pOuterLock = pVm->pSerializeOuter;
 		PH7_MemObjInit(pVm,&sRes);
+		pVm->pSerializeOuter = 0; /* php's serialize_lock */
 		rc = PH7_VmCallMagicMethod(pVm,pThis,pMethod,&sRes,0,0);
+		pVm->pSerializeOuter = pOuterLock;
 		if( rc == PH7_EXCEPTION ){ pData->exc = 1; }
 		else if( !ph7_value_is_array(&sRes) ){
 			/* php's TypeError, not a quiet failure */
@@ -732,8 +735,11 @@ static sxi32 VmSerializeObject(ph7_value *pIn, serialize_data *pData)
 	if( pMethod ){
 		ph7_value sRes;
 		sxi32 rc;
+		void *pOuterLock = pVm->pSerializeOuter;
 		PH7_MemObjInit(pVm,&sRes);
+		pVm->pSerializeOuter = 0; /* php's serialize_lock */
 		rc = PH7_VmCallMagicMethod(pVm,pThis,pMethod,&sRes,0,0);
+		pVm->pSerializeOuter = pOuterLock;
 		if( rc == PH7_EXCEPTION ){ pData->exc = 1; }
 		else if( ph7_value_is_array(&sRes) ){
 			sleep_ctx sleepCtx;
@@ -943,6 +949,7 @@ PH7_PRIVATE void PH7_VmSerShareEnd(ph7_vm *pVm)
 PH7_PRIVATE int vm_builtin_serialize(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	serialize_data sData;
+	serialize_data *pOuter;
 	SyBlob sOut;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
@@ -956,7 +963,24 @@ PH7_PRIVATE int vm_builtin_serialize(ph7_context *pCtx, int nArg, ph7_value **ap
 	sData.exc = 0;
 	sData.err = 0;
 	sData.n = 0;
-	if( pCtx->pVm->pSerShare ){
+	pOuter = (serialize_data *)pCtx->pVm->pSerializeOuter;
+	if( pOuter && pCtx->pVm->pSerShare == 0 ){
+		/* Called from a Serializable's serialize() while another serialize()
+		 * is writing it: php's var_hash is shared (no serialize_lock is held
+		 * there), so this payload numbers on from the outer one and names an
+		 * object the outer one already wrote as r: -- which is what ends a
+		 * cycle through Serializable objects rather than recursing until the
+		 * native stack runs out. */
+		sData.n = pOuter->n;
+		sData.sObj = pOuter->sObj;
+		sData.sRef = pOuter->sRef;
+		pCtx->pVm->pSerializeOuter = (void *)&sData;
+		VmSerialize(apArg[0],&sData,0,SXU32_HIGH);
+		pCtx->pVm->pSerializeOuter = (void *)pOuter;
+		pOuter->n = sData.n;
+		pOuter->sObj = sData.sObj;
+		pOuter->sRef = sData.sRef;
+	}else if( pCtx->pVm->pSerShare ){
 		/* the session encoder's next variable: its numbering, its tables
 		 * (taken off the VM meanwhile, so a serialize() nested in a
 		 * __sleep() starts afresh) */
@@ -971,9 +995,12 @@ PH7_PRIVATE int vm_builtin_serialize(ph7_context *pCtx, int nArg, ph7_value **ap
 		pSh->sRef = sData.sRef;
 		pCtx->pVm->pSerShare = pSh;
 	}else{
+		void *pOuterIn = pCtx->pVm->pSerializeOuter;
 		VmSerRefTabInit(&sData.sObj,&pCtx->pVm->sAllocator);
 		VmSerRefTabInit(&sData.sRef,&pCtx->pVm->sAllocator);
+		pCtx->pVm->pSerializeOuter = (void *)&sData;
 		VmSerialize(apArg[0],&sData,0,SXU32_HIGH);
+		pCtx->pVm->pSerializeOuter = pOuterIn;
 		VmSerRefTabRelease(&sData.sObj);
 		VmSerRefTabRelease(&sData.sRef);
 	}
