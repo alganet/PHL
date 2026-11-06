@@ -1158,7 +1158,7 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	ph7_vm *pVm = pCtx->pVm;
 	struct VmSessStartOpts sOpt;
 	SyBlob sFile;
-	int iLoad;
+	int iLoad,bUserId = 0;
 	SyZero(&sOpt,sizeof(sOpt));
 	sOpt.pVm = pVm;
 	if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
@@ -1332,18 +1332,32 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		/* A handler implementing SessionIdInterface makes the id: a store that
 		 * knows how to key itself is the one that should choose the key. */
 		ph7_value sRes;
+		int iRan;
 		VmSessUserOpen(pVm);
 		PH7_MemObjInit(pVm,&sRes);
-		if( VmSessUserCall(pVm,VM_SESS_OP_CREATE,0,0,&sRes) > 0 ){
-			PH7_MemObjToString(&sRes);
-			if( SyBlobLength(&sRes.sBlob) > 0 ){
-				SyBlobReset(&pVm->sSessId);
-				SyBlobAppend(&pVm->sSessId,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
+		iRan = VmSessUserCall(pVm,VM_SESS_OP_CREATE,0,0,&sRes);
+		if( iRan != 0 && (iRan < 0 || (sRes.iFlags & MEMOBJ_STRING) == 0) ){
+			/* php takes whatever string comes back -- the empty one too. Anything
+			 * else is its Error, and a throw from create_sid() stands as it is;
+			 * either way the start is aborted with the throw pending, so the
+			 * abort's close() never reaches the handler. */
+			PH7_MemObjRelease(&sRes);
+			pVm->bSessOpened = 0;
+			pVm->iSessStatus = VM_SESSION_NONE;
+			SyBlobReset(&pVm->sSessId);
+			if( iRan < 0 ){
+				return PH7_EXCEPTION;
 			}
+			return PH7_VmThrowException(pCtx,"Error","Session id must be a string");
+		}
+		if( iRan > 0 ){
+			SyBlobReset(&pVm->sSessId);
+			SyBlobAppend(&pVm->sSessId,SyBlobData(&sRes.sBlob),SyBlobLength(&sRes.sBlob));
+			bUserId = 1;
 		}
 		PH7_MemObjRelease(&sRes);
 	}
-	if( SyBlobLength(&pVm->sSessId) == 0 ){
+	if( SyBlobLength(&pVm->sSessId) == 0 && !bUserId ){
 		VmSessGenId(pVm,&pVm->sSessId);
 	}
 	SyBlobInit(&sFile,&pVm->sAllocator);
