@@ -8916,6 +8916,15 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 		return PH7_OK;
 	}
 	SyZero(&sDesc, sizeof(sDesc));
+	if( !ph7_value_is_array(apArg[0]) && (apArg[0]->iFlags & (MEMOBJ_STRING|MEMOBJ_OBJ)) == 0 ){
+		/* php takes the argument untyped and words its own refusal -- as a
+		 * ReflectionException, which is what a caller catches */
+		char zGiven[64];
+		return PH7_VmThrowException(pCtx, "ReflectionException",
+			"ReflectionParameter::__construct(): Argument #1 ($function) must be a string, "
+			"an array(class, method), or a callable object, %s given",
+			VmValueGivenName(apArg[0], zGiven, sizeof(zGiven)));
+	}
 	PH7_MemObjInit(pVm, &sTarget);
 	PH7_MemObjInit(pVm, &sMethod);
 	/* `[$objOrClass, $method]`, `"C::m"` and a plain function/Closure are the
@@ -8923,6 +8932,38 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 	if( ph7_value_is_array(apArg[0]) ){
 		ph7_value *pA = ph7_array_fetch(apArg[0], "0", 1);
 		ph7_value *pB = ph7_array_fetch(apArg[0], "1", 1);
+		if( pA == 0 || pB == 0 ){
+			return PH7_VmThrowException(pCtx, "ReflectionException",
+				"Expected array($object, $method) or array($classname, $method)");
+		}
+		if( (pB->iFlags & MEMOBJ_STRING) == 0 ){
+			/* the method part is converted the way php converts it: a Stringable
+			 * object names its method, an int its digits */
+			ph7_value *pConv = ph7_context_new_scalar(pCtx);
+			const char *zTmp;
+			int nTmp;
+			if( pConv == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			PH7_MemObjStore(pB, pConv);
+			if( PH7_ValueToStringUV(pCtx, pConv, &zTmp, &nTmp) != SXRET_OK ){
+				return PH7_EXCEPTION;
+			}
+			pB = pConv;
+		}
+		if( (pA->iFlags & (MEMOBJ_OBJ|MEMOBJ_STRING)) == 0 ){
+			ph7_value *pConv = ph7_context_new_scalar(pCtx);
+			const char *zTmp;
+			int nTmp;
+			if( pConv == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			PH7_MemObjStore(pA, pConv);
+			if( PH7_ValueToStringUV(pCtx, pConv, &zTmp, &nTmp) != SXRET_OK ){
+				return PH7_EXCEPTION;
+			}
+			pA = pConv;
+		}
 		if( pA && (pA->iFlags & MEMOBJ_OBJ) ){
 			ph7_class_instance *pObj = (ph7_class_instance *)pA->x.pOther;
 			ph7_class_method *pM0 = pB && (pB->iFlags & MEMOBJ_STRING)
@@ -8946,6 +8987,16 @@ static int vm_builtin_ReflectionParameter_construct(ph7_context *pCtx, int nArg,
 		if( pB ){
 			PH7_MemObjStore(pB, &sMethod);
 		}
+	}else if( (apArg[0]->iFlags & MEMOBJ_OBJ) && ReflectValueClosure(pVm, apArg[0]) == 0 ){
+		/* An object that is not a Closure is its __invoke() */
+		ph7_class_instance *pObj = (ph7_class_instance *)apArg[0]->x.pOther;
+		if( PH7_ClassExtractMethod(pObj->pClass, "__invoke", sizeof("__invoke")-1) == 0 ){
+			return PH7_VmThrowException(pCtx, "ReflectionException",
+				"Method %z::__invoke() does not exist", &pObj->pClass->sDisp);
+		}
+		ph7_value_string(&sTarget, SyStringData(&pObj->pClass->sName),
+			(int)SyStringLength(&pObj->pClass->sName));
+		ph7_value_string(&sMethod, "__invoke", (int)sizeof("__invoke")-1);
 	}else{
 		/* A STRING is a plain function name, `"C::m"` included: php does not
 		 * split one here (it reports `Function C::m() does not exist`), unlike
