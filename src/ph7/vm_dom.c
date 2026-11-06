@@ -5600,6 +5600,37 @@ static xmlAttrPtr DomAttr2004(xmlNodePtr pElem,const char *zName)
 	return (pAttr && pAttr->type == XML_ATTRIBUTE_NODE) ? pAttr : 0;
 }
 /*
+ * The DTD-declared DEFAULT the 2004 by-name lookup reaches when the element
+ * carries no attribute of that name: php's dom_get_attribute_or_nsdecl hands
+ * back whatever xmlHasNsProp answers, and that is the ATTLIST declaration for a
+ * defaulted name. php then reads it as present (hasAttribute, toggleAttribute),
+ * reads its default value (getAttribute), cannot remove it (removeAttribute
+ * answers false), and cannot wrap it (getAttributeNode's Error).
+ */
+static xmlAttributePtr DomAttrDefault2004(xmlNodePtr pElem,const char *zName)
+{
+	xmlAttrPtr pHit;
+	if( pElem == 0 || pElem->type != XML_ELEMENT_NODE ){
+		return 0;
+	}
+	pHit = xmlHasNsProp(pElem,(const xmlChar *)zName,0);
+	if( pHit == 0 ){
+		xmlChar *zPrefix = 0;
+		xmlChar *zLocal = xmlSplitQName2((const xmlChar *)zName,&zPrefix);
+		if( zLocal ){
+			if( zPrefix ){
+				xmlNsPtr pNs = xmlSearchNs(pElem->doc,pElem,zPrefix);
+				if( pNs ){
+					pHit = xmlHasNsProp(pElem,zLocal,pNs->href);
+				}
+				xmlFree(zPrefix);
+			}
+			xmlFree(zLocal);
+		}
+	}
+	return (pHit && pHit->type == XML_ATTRIBUTE_DECL) ? (xmlAttributePtr)pHit : 0;
+}
+/*
  * ...and php 8.4's rule, which resolves NOTHING.
  *
  * The namespaced tree matches the qualified name as WRITTEN: an attribute
@@ -5684,6 +5715,13 @@ DOM_METHOD(vm_builtin_DOMElement_getAttribute)
 		ph7_result_string(pCtx,pDecl->href ? (const char *)pDecl->href : "",-1);
 		return PH7_OK;
 	}
+	if( pAttr == 0 && !DomThisModern(pCtx) ){
+		xmlAttributePtr pDef = DomAttrDefault2004(pElem,zName);
+		if( pDef ){
+			ph7_result_string(pCtx,pDef->defaultValue ? (const char *)pDef->defaultValue : "",-1);
+			return PH7_OK;
+		}
+	}
 	if( pAttr == 0 && DomThisModern(pCtx) ){
 		/* php 8.4's element answers null for an attribute it does not carry,
 		 * where the 2004 one answers "" -- the whole difference between a
@@ -5706,7 +5744,8 @@ DOM_METHOD(vm_builtin_DOMElement_hasAttribute)
 		nArg > 0 ? ph7_value_to_string(apArg[0],0) : "");
 	ph7_result_bool(pCtx,pNd != 0
 		&& (DomAttrByName((xmlNodePtr)pNd->pNode,zName,DomThisModern(pCtx)) != 0
-		 || DomNsDeclByName((xmlNodePtr)pNd->pNode,zName,!DomThisModern(pCtx)) != 0));
+		 || DomNsDeclByName((xmlNodePtr)pNd->pNode,zName,!DomThisModern(pCtx)) != 0
+		 || (!DomThisModern(pCtx) && DomAttrDefault2004((xmlNodePtr)pNd->pNode,zName) != 0)));
 	return PH7_OK;
 }
 /* DOMElement::setAttribute(string $qualifiedName, string $value): DOMAttr -- php
@@ -6041,6 +6080,11 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNode)
 			? DomResultNodeOf(pCtx,pNd,(xmlNodePtr)DomNsAttr(pNd->pShell,pElem,pDecl))
 			: DomResultNsNode(pCtx,pNd,pDecl,pElem);
 	}
+	if( pAttr == 0 && !DomThisModern(pCtx) && DomAttrDefault2004(pElem,zName) ){
+		/* php reaches the ATTLIST declaration and cannot wrap that node kind. */
+		return PH7_VmThrowException(pCtx,"Error","Unsupported node type: %d",
+			(int)XML_ATTRIBUTE_DECL);
+	}
 	if( pAttr == 0 ){
 		/* `DOMAttr|false` in 2004, `?Dom\Attr` in php 8.4 -- the NS spelling
 		 * below already answered null in both. */
@@ -6325,6 +6369,13 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 	}
 	pAttr = DomAttrByName(pElem,zName,DomThisModern(pCtx));
 	pDecl = pAttr ? 0 : DomNsDeclByName(pElem,zName,!DomThisModern(pCtx));
+	if( pAttr == 0 && pDecl == 0 && !DomThisModern(pCtx) && DomAttrDefault2004(pElem,zName) ){
+		/* A DTD default is PRESENT to php's toggle and cannot be removed: the
+		 * remove step fails, so either way the answer is true and nothing
+		 * changes. */
+		ph7_result_bool(pCtx,1);
+		return PH7_OK;
+	}
 	if( bForceGiven ? bForce : (pAttr == 0 && pDecl == 0) ){
 		if( pAttr == 0 && pDecl == 0 ){
 			sxu32 nXmlns = (sxu32)SyStrlen(DOM_XMLNS_NAME);
