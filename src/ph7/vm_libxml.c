@@ -949,16 +949,11 @@ static int vm_builtin_libxml_set_streams_context(ph7_context *pCtx,int nArg,ph7_
 		return PH7_OK;
 	}
 	if( (apArg[0]->iFlags & MEMOBJ_RES) == 0 ){
-		const char *zType = "null";
-		if( apArg[0]->iFlags & MEMOBJ_HASHMAP ){ zType = "array"; }
-		else if( apArg[0]->iFlags & MEMOBJ_OBJ ){ zType = "object"; }
-		else if( apArg[0]->iFlags & MEMOBJ_STRING ){ zType = "string"; }
-		else if( apArg[0]->iFlags & MEMOBJ_BOOL ){ zType = "bool"; }
-		else if( apArg[0]->iFlags & MEMOBJ_REAL ){ zType = "float"; }
-		else if( apArg[0]->iFlags & MEMOBJ_INT ){ zType = "int"; }
+		/* php's type-error wording: an object is named by its class. */
+		char zGiven[128];
 		return PH7_VmThrowException(pCtx,"TypeError",
 			"libxml_set_streams_context(): Argument #1 ($context) must be of type resource, %s given",
-			zType);
+			VmValueGivenName(apArg[0],zGiven,(sxu32)sizeof(zGiven)));
 	}
 	pDev = (const io_private *)apArg[0]->x.pOther;
 	if( pDev == 0 || pDev->iMagic != STREAM_CTX_MAGIC ){
