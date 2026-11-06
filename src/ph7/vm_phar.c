@@ -104,6 +104,13 @@ struct phl_phar_ent {
 	SyBlob sName;        /* the name inside the archive, `/`-separated, no leading slash */
 	SyBlob sData;        /* the UNCOMPRESSED bytes, filled on first read */
 	SyBlob sMeta;        /* php-serialized per-entry metadata, or empty */
+	SyBlob sLink;        /* a tar hard or symbolic link's target, as its header
+	                      * names it, or empty: reading the entry reads the
+	                      * entry it resolves to (PharLinkSource) */
+	SyBlob sLinkDir;     /* php's phar_get_link_location() overwrites the link's
+	                      * own name with its directory each time it resolves a
+	                      * relative target: what that name has become */
+	sxu8 bLinkDir;       /* sLinkDir has been seeded from sName */
 	sxu32 nSize;         /* uncompressed length */
 	sxu32 nCompSize;     /* stored length */
 	sxu32 nCrc;          /* crc32 of the uncompressed bytes */
@@ -169,6 +176,8 @@ static void PharEntFree(ph7_vm *pVm,phl_phar_ent *pEnt)
 	SyBlobRelease(&pEnt->sName);
 	SyBlobRelease(&pEnt->sData);
 	SyBlobRelease(&pEnt->sMeta);
+	SyBlobRelease(&pEnt->sLink);
+	SyBlobRelease(&pEnt->sLinkDir);
 	SyMemBackendFree(&pVm->sAllocator,pEnt);
 }
 static void PharFree(phl_phar *pPhar)
@@ -525,6 +534,8 @@ static phl_phar_ent * PharNewEnt(phl_phar *pPhar,const char *zName,int nName)
 	SyBlobInit(&pEnt->sName,&pVm->sAllocator);
 	SyBlobInit(&pEnt->sData,&pVm->sAllocator);
 	SyBlobInit(&pEnt->sMeta,&pVm->sAllocator);
+	SyBlobInit(&pEnt->sLink,&pVm->sAllocator);
+	SyBlobInit(&pEnt->sLinkDir,&pVm->sAllocator);
 	while( nName > 0 && zName[0] == '/' ){
 		zName++; nName--;
 	}
@@ -1123,6 +1134,73 @@ static phl_phar_ent * PharEntByName(phl_phar *pPhar,const char *zName,sxu32 nNam
 	return 0;
 }
 /*
+ * php's phar_follow_one_link(): a link's target as its header names it,
+ * else its "location" -- the target with a leading `/` dropped, or put
+ * behind the link's directory. Working the location out cuts the last
+ * component off the link's own name, every time, as php does (its name
+ * becomes the directory): a relative target in a subdirectory resolves
+ * once, and from the second asking is sought at the root.
+ */
+static phl_phar_ent * PharFollowOneLink(phl_phar *pPhar,phl_phar_ent *pEnt)
+{
+	const char *zLink = (const char *)SyBlobData(&pEnt->sLink);
+	sxu32 nLink = SyBlobLength(&pEnt->sLink);
+	phl_phar_ent *pTo;
+	SyBlob sLoc;
+	SyBlobInit(&sLoc,&pPhar->pVm->sAllocator);
+	if( nLink > 0 && zLink[0] == '/' ){
+		SyBlobAppend(&sLoc,zLink + 1,nLink - 1);
+	}else{
+		const char *zDir;
+		sxu32 nDir;
+		if( !pEnt->bLinkDir ){
+			SyBlobAppend(&pEnt->sLinkDir,SyBlobData(&pEnt->sName),SyBlobLength(&pEnt->sName));
+			pEnt->bLinkDir = 1;
+		}
+		zDir = (const char *)SyBlobData(&pEnt->sLinkDir);
+		nDir = SyBlobLength(&pEnt->sLinkDir);
+		while( nDir > 0 && zDir[nDir-1] != '/' ){
+			nDir--;
+		}
+		if( nDir > 0 ){
+			SyBlobAppend(&sLoc,zDir,nDir);
+			SyBlobAppend(&sLoc,zLink,nLink);
+			pEnt->sLinkDir.nByte = nDir - 1;
+		}else{
+			SyBlobAppend(&sLoc,zLink,nLink);
+		}
+	}
+	pTo = PharEntByName(pPhar,zLink,nLink);
+	if( pTo == 0 ){
+		pTo = PharEntByName(pPhar,(const char *)SyBlobData(&sLoc),SyBlobLength(&sLoc));
+	}
+	SyBlobRelease(&sLoc);
+	return pTo;
+}
+/* php's phar_get_link_source(): the entry a chain of links ends on -- the
+ * entry itself when it is no link -- or null for a dangling or circular one. */
+static phl_phar_ent * PharLinkSource(phl_phar *pPhar,phl_phar_ent *pEnt)
+{
+	phl_phar_ent *pSlow = pEnt,*pFast = pEnt;
+	if( SyBlobLength(&pEnt->sLink) == 0 ){
+		return pEnt;
+	}
+	for(;;){
+		pFast = PharFollowOneLink(pPhar,pFast);
+		if( pFast == 0 || SyBlobLength(&pFast->sLink) == 0 ){
+			return pFast;
+		}
+		pFast = PharFollowOneLink(pPhar,pFast);
+		if( pFast == 0 || SyBlobLength(&pFast->sLink) == 0 ){
+			return pFast;
+		}
+		pSlow = PharFollowOneLink(pPhar,pSlow);
+		if( pSlow == pFast ){
+			return 0;
+		}
+	}
+}
+/*
  * A tar-based phar keeps what php's own format puts in its manifest as MEMBERS
  * of the magic `.phar` directory: the stub, the alias, the archive's metadata
  * and one metadata file per entry. They stay entries -- php counts them -- and
@@ -1589,6 +1667,9 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 			pEnt->iTime = PharTarNumber(&zHdr[136],12);
 			pEnt->nFlags = PharTarNumber(&zHdr[100],8) & 0x1FF;
 			pEnt->iOffset = (sxi64)nPos;
+			if( cType == '1' || cType == '2' ){
+				SyBlobAppend(&pEnt->sLink,&zHdr[157],PharStrnlen(&zHdr[157],100));
+			}
 		}
 		if( (cType == '0' || cType == 0) && nSize > 0 ){
 			/* Only a regular file's payload is skipped. */
@@ -3493,6 +3574,8 @@ typedef struct phl_phar_io phl_phar_io;
 struct phl_phar_io {
 	phl_phar *pPhar;
 	phl_phar_ent *pEnt;
+	phl_phar_ent *pSrc;   /* where a read door's bytes come from: pEnt, or the
+	                       * entry a link resolves to */
 	sxu32 nPos;
 	int bWrite;
 	SyBlob sWrite;
@@ -3723,7 +3806,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 {
 	ph7_vm *pVm = pResource ? pResource->pVm : 0;
 	phl_phar *pPhar;
-	phl_phar_ent *pEnt;
+	phl_phar_ent *pEnt,*pSrc;
 	phl_phar_io *pIo;
 	const char *zEnt,*zErr;
 	void *pHead;
@@ -3913,7 +3996,33 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 		}
 		pEnt = 0;
 	}
-	if( pEnt && PharEntLoad(pPhar,pEnt) != 0 ){
+	pSrc = pEnt;
+	if( pEnt && SyBlobLength(&pEnt->sLink) > 0 ){
+		if( bWrite ){
+			/* php drops the link of an entry opened for writing: it is a
+			 * file of its own from then on */
+			SyBlobReset(&pEnt->sLink);
+		}else{
+			/* reading a link reads the entry it resolves to; one that
+			 * resolves to nothing is php's quiet refusal. php's open asks
+			 * three times (to open the entry, for its file pointer, for its
+			 * offset) and the last answer decides -- which matters because
+			 * each asking moves a relative target (PharFollowOneLink). */
+			PharLinkSource(pPhar,pEnt);
+			PharLinkSource(pPhar,pEnt);
+			pSrc = PharLinkSource(pPhar,pEnt);
+			if( pSrc == 0 ){
+				SyBlob sNorm;
+				SyBlobInit(&sNorm,&pVm->sAllocator);
+				PharNormalize(zEnt,nEnt,&sNorm);
+				PharSetOpenError(pVm,"phar error: \"%.*s\" is not a file in phar \"%.*s\"",
+					(int)SyBlobLength(&sNorm),(const char *)SyBlobData(&sNorm),nHost,zHost);
+				SyBlobRelease(&sNorm);
+				return -1;
+			}
+		}
+	}
+	if( pSrc && PharEntLoad(pPhar,pSrc) != 0 ){
 		PH7_StreamSetOpenError(pVm,"phar error: internal corruption of phar (unable to read entry)");
 		return -1;
 	}
@@ -3924,6 +4033,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 	SyZero(pIo,sizeof(*pIo));
 	pIo->pPhar = pPhar;
 	pIo->pEnt = pEnt;
+	pIo->pSrc = pSrc;
 	pIo->bWrite = bWrite;
 	SyBlobInit(&pIo->sWrite,&pVm->sAllocator);
 	if( bWrite ){
@@ -3963,7 +4073,7 @@ static ph7_int64 PharStreamRead(void *pHandle,void *pBuffer,ph7_int64 nWant)
 		return -1;
 	}
 	/* A write door reads what it holds so far (`w+`, `r+`). */
-	pData = pIo->bWrite ? &pIo->sWrite : &pIo->pEnt->sData;
+	pData = pIo->bWrite ? &pIo->sWrite : &pIo->pSrc->sData;
 	nHave = SyBlobLength(pData);
 	if( pIo->nPos >= nHave ){
 		return 0;
@@ -4009,7 +4119,7 @@ static int PharStreamSeek(void *pHandle,ph7_int64 iOfft,int whence)
 	if( pIo == 0 || pIo->pEnt == 0 ){
 		return -1;
 	}
-	nLen = pIo->bWrite ? SyBlobLength(&pIo->sWrite) : SyBlobLength(&pIo->pEnt->sData);
+	nLen = pIo->bWrite ? SyBlobLength(&pIo->sWrite) : SyBlobLength(&pIo->pSrc->sData);
 	iTarget = whence == 1 ? (ph7_int64)pIo->nPos + iOfft
 	       : (whence == 2 ? (ph7_int64)nLen + iOfft : iOfft);
 	if( iTarget < 0 || iTarget > (ph7_int64)nLen ){
@@ -5644,6 +5754,7 @@ static int vm_builtin_Phar_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apAr
 	/* Content given as a string has no file to take bits from: php takes
 	 * the umask off whatever the entry has. */
 	pEnt->nFlags &= ~PharUmask(pCtx->pVm);
+	SyBlobReset(&pEnt->sLink);   /* written to: a file of its own now */
 	SyBlobReset(&pEnt->sData);
 	SyBlobAppend(&pEnt->sData,zData,(sxu32)nData);
 	pEnt->bLoaded = 1;
@@ -6394,6 +6505,7 @@ static int PharAddBytes(ph7_context *pCtx,phl_phar *pPhar,const char *zName,int 
 		pEnt->nFlags = bDir ? 0777 : 0666;
 	}
 	SyBlobReset(&pEnt->sData);
+	SyBlobReset(&pEnt->sLink);   /* written to: a file of its own now */
 	if( nData > 0 ){
 		SyBlobAppend(&pEnt->sData,zData,(sxu32)nData);
 	}
@@ -8825,6 +8937,14 @@ static int vm_builtin_PharFileInfo_getContent(ph7_context *pCtx,int nArg,ph7_val
 	phl_phar *pPhar = 0;
 	phl_phar_ent *pEnt = PharFileInfoEnt(pCtx,&pPhar);
 	SXUNUSED(nArg); SXUNUSED(apArg);
+	if( pEnt && pPhar ){
+		/* php reads the link's source -- or, when it resolves to nothing,
+		 * the link's own bytes */
+		phl_phar_ent *pSrc = PharLinkSource(pPhar,pEnt);
+		if( pSrc ){
+			pEnt = pSrc;
+		}
+	}
 	if( pEnt == 0 || pPhar == 0 || PharEntLoad(pPhar,pEnt) != 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
