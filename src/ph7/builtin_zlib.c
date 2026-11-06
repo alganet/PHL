@@ -1997,7 +1997,11 @@ PH7_PRIVATE int PH7_ZlibFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,
 	phl_zfilter *pState = (phl_zfilter *)pFilter->pPriv;
 	phl_bucket *pBucket;
 	SyBlob sIn,sOut;
-	unsigned char zBuf[PHL_Z_CHUNK];
+	/* php's filter hands libz a 32 KiB output buffer per call (0x8000), and the
+	 * size is observable: a back-reference farther than the stream's window but
+	 * still inside the output libz is writing resolves, so a `window` smaller
+	 * than the data was compressed with works under php for up to 32 KiB. */
+	unsigned char zBuf[0x8000];
 	int iFlush,rc = Z_OK;
 	if( pState == 0 ){
 		return PHL_PSFS_ERR_FATAL;
