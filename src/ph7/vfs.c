@@ -1896,6 +1896,16 @@ static int PH7_vfs_rename(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			}
 		}
 		if( pA != pB ){
+			/* php asks the SOURCE wrapper for a rename operation before it
+			 * compares the two ends, so a built-in wrapper with none says so
+			 * even when the destination is a plain path. */
+			if( PH7_StreamWrapperLabel(pCtx->pVm,pA) != 0
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+				&& !PH7_PharStreamIs(pA)
+#endif
+				&& VfsBuiltinWrapperRefuses(pCtx,zOld,zNew,VFS_POP_RENAME) ){
+				return PH7_OK;
+			}
 			PH7_VmThrowWarningFmt(pCtx->pVm,"%s(): Cannot rename a file across wrapper types",
 				ph7_function_name(pCtx));
 			ph7_result_bool(pCtx,0);
