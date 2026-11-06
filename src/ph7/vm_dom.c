@@ -14137,6 +14137,14 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 	phl_domnode *pNd = DomThisNode(pCtx);
 	xmlNodePtr pNode = pNd ? (xmlNodePtr)pNd->pNode : 0;
 	int bIsDoc = pNode && (pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE);
+	if( DomThisModern(pCtx) && !DomHasNsSlot(pNode)
+	 && (DomNameIs(zName,"namespaceURI") || DomNameIs(zName,"prefix")
+	  || DomNameIs(zName,"localName")) ){
+		/* php 8.4 declares the three on Dom\Element and Dom\Attr only, not on
+		 * Dom\Node: on a document, a doctype or character data they are not
+		 * properties at all, and the read is the Undefined property warning. */
+		return 0;
+	}
 	if( DomNameIs(zName,"nodeName") ){
 		DomNodeName(pCtx,pNode);
 	}else if( DomNameIs(zName,"nodeValue") ){
