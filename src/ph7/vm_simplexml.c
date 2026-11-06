@@ -1354,7 +1354,9 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 	}
 	if( iType == SXE_ITER_ATTRLIST ){
 		if( pDim->pOffset == 0 ){
-			pDim->zThrowClass = "ValueError";
+			/* a plain Error here -- the ValueError of the same words is the
+			 * root element's, below */
+			pDim->zThrowClass = "Error";
 			SyBufferFormat(pDim->zThrowMsg,sizeof(pDim->zThrowMsg),
 				"Cannot append to an attribute list");
 			return;
