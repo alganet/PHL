@@ -449,9 +449,9 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		}
 		return PHPStreamFdOpen(&zName[3],pResource,ppHandle);
 	}
+	/* The name is matched as written: php trims nothing, so `php:// memory`
+	 * and `php://memory ` name no stream at all. */
 	SyStringInitFromBuf(&sStream,zName,SyStrlen(zName));
-	/* Trim leading and trailing white spaces */
-	SyStringFullTrim(&sStream);
 	/* Stream to open. Every name but `temp` has to match EXACTLY: php refuses
 	 * `php://memoryx`, `php://memory/` and `php://inputx` outright, and a
 	 * prefix test accepted all three -- `php://memoryx` opened a memory stream
