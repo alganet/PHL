@@ -5117,6 +5117,9 @@ struct ph7_vm
 	sxu32 nConstCycleLine;            /* ...and the line of that reference: php throws THERE */
 	sxu8 bNoActiveFile;               /* ONE-SHOT: the next call is made by the engine with no PHP
 	                                   * frame under it (VmNativeCall::bSiteless) */
+	sxu8 bInUserInclude;              /* php's PG(in_user_include): a LOCAL userland wrapper's
+	                                   * stream_open() is serving an include while allow_url_include
+	                                   * is off, so a url wrapper it opens is refused as an include's */
 	sxu8 bUwrapInclude;               /* the open PH7_StreamOpenHandle is making is an include's: a
 	                                   * userland wrapper serving it is called from the include
 	                                   * line, not from an internal function */

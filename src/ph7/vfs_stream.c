@@ -1782,7 +1782,7 @@ PH7_PRIVATE void * PH7_StreamOpenHandle(ph7_vm *pVm,const ph7_io_stream *pStream
 			}
 			return 0;
 		}
-		if( bForInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
+		if( (bForInclude || pVm->bInUserInclude) && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
 			char zMsg[160];
 			pVm->pOpenCtx = 0;
 			pVm->zOpenMode[0] = 0;
@@ -9382,11 +9382,18 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	apArg[2] = &sOpts;
 	apArg[3] = &sOpened;
 	{
-		/* stream_open() is PHP code: an open it makes is the script's own,
-		 * reporting its own url and reason, not an inner part of this one */
+		/* php's user_wrapper_opener: a wrapper NOT registered as a url, opened
+		 * for an include while allow_url_include is off, puts every url
+		 * wrapper its stream_open() reaches under the include's restriction */
+		sxu8 bSaveInUserInclude = pVm->bInUserInclude;
+		/* ...and stream_open() is PHP code: an open it makes is the script's
+		 * own, reporting its own url and reason, not an inner part of this one */
 		const char *zSaveUri = pVm->zOpenUri,*zSaveTail = pVm->zOpenUriTail;
 		const char *zSaveErr = pVm->zOpenErr,*zSaveCaller = pVm->zOpenCaller;
 		int nSaveUri = pVm->nOpenUri,nSaveDepth = pVm->nOpenDepth;
+		if( !pSlot->bIsUrl && pH->bInclude && !PH7_VmIniGetBool(pVm,"allow_url_include",0) ){
+			pVm->bInUserInclude = 1;
+		}
 		pVm->nOpenDepth = 0;
 		rc = UwrapCall(pH,"stream_open",4,apArg,&sRet);
 		pVm->nOpenDepth = nSaveDepth;
@@ -9395,6 +9402,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		pVm->nOpenUri = nSaveUri;
 		pVm->zOpenErr = zSaveErr;
 		pVm->zOpenCaller = zSaveCaller;
+		pVm->bInUserInclude = bSaveInUserInclude;
 	}
 	if( rc == 0 && !ph7_value_to_bool(&sRet) ){
 		rc = -1;
