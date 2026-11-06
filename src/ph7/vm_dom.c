@@ -705,6 +705,8 @@ static const char * DomWrapClassName(ph7_vm *pVm,ph7_class_instance *pDoc,xmlNod
 static int DomThisModern(ph7_context *pCtx);
 /* Defined with the teardown machinery below: every wrap marks its node HELD. */
 static void DomNodeMarkHeld(xmlNodePtr pNode,ph7_class_instance *pObj);
+/* Defined with the namespace writers below: a declaration onto doc->oldNs. */
+static void DomNsPark(xmlNodePtr pOwner,xmlNsPtr pNs);
 /*
  * The wrapper object for one node of pDoc's tree -- the same one every time,
  * which is what makes `$doc->documentElement === $doc->documentElement` true.
@@ -1077,6 +1079,19 @@ static void DomFreeDetached(ph7_vm *pVm,ph7_hashmap *pCache,phl_xmldoc *pShell,
 	/* `properties` and `nsDef` live past an xmlAttr's end: elements only. */
 	if( pNode->type == XML_ELEMENT_NODE ){
 		DomFreeChildList(&(*pVm),pCache,pShell,(xmlNodePtr)pNode->properties);
+		if( pNode->nsDef && pNode->doc ){
+			/* A descendant PHP still holds was kept above, and may still point
+			 * at a declaration this element carries: libxml counts no
+			 * references to one, so php moves every declaration onto the
+			 * document's oldNs chain before the element goes, and so does
+			 * this -- the document's teardown frees them. */
+			xmlNsPtr pNs = pNode->nsDef,pNext;
+			pNode->nsDef = 0;
+			for( ; pNs ; pNs = pNext ){
+				pNext = pNs->next;
+				DomNsPark(pNode,pNs);
+			}
+		}
 	}
 	DomOrphanRemove(pShell,pNode);
 	xmlFreeNode(pNode);
