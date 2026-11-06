@@ -111,6 +111,8 @@ struct phl_phar_ent {
 	                      * own name with its directory each time it resolves a
 	                      * relative target: what that name has become */
 	sxu8 bLinkDir;       /* sLinkDir has been seeded from sName */
+	char cTarType;       /* the type a tar writer gives it: a link's own ('1',
+	                      * '2'), or 0 for a file's or directory's */
 	sxu32 nSize;         /* uncompressed length */
 	sxu32 nCompSize;     /* stored length */
 	sxu32 nCrc;          /* crc32 of the uncompressed bytes */
@@ -1669,6 +1671,7 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 			pEnt->iOffset = (sxi64)nPos;
 			if( cType == '1' || cType == '2' ){
 				SyBlobAppend(&pEnt->sLink,&zHdr[157],PharStrnlen(&zHdr[157],100));
+				pEnt->cTarType = cType;
 			}
 		}
 		if( (cType == '0' || cType == 0) && nSize > 0 ){
@@ -2859,7 +2862,7 @@ static void PharTarOct(SyBlob *pOut,sxi64 iVal,int nWidth)
 	SyBlobAppend(pOut,zBuf,(sxu32)nWidth);
 }
 static void PharTarHeader(SyBlob *pOut,const char *zName,int nName,sxi64 nSize,
-	sxi64 iTime,sxu32 nMode,char cType)
+	sxi64 iTime,sxu32 nMode,char cType,const SyBlob *pLink)
 {
 	static const char zZero[512] = { 0 };
 	sxu32 nStart = SyBlobLength(pOut);
@@ -2872,7 +2875,11 @@ static void PharTarHeader(SyBlob *pOut,const char *zName,int nName,sxi64 nSize,
 	PharTarOct(pOut,iTime,12);
 	SyBlobAppend(pOut,"        ",8);   /* checksum field, blank while computed */
 	SyBlobAppend(pOut,&cType,1);
-	SyBlobAppend(pOut,zZero,100);      /* link name */
+	if( pLink && SyBlobLength(pLink) > 0 ){
+		PharTarField(pOut,(const char *)SyBlobData(pLink),(int)SyBlobLength(pLink),100);
+	}else{
+		SyBlobAppend(pOut,zZero,100);  /* link name */
+	}
 	SyBlobAppend(pOut,"ustar",5);
 	SyBlobAppend(pOut,zZero,1);
 	SyBlobAppend(pOut,"00",2);
@@ -3020,24 +3027,34 @@ static int PharBuildTar(phl_phar *pPhar,SyBlob *pOut)
 	phl_phar_ent *pEnt;
 	PharTarWriteMagic(pPhar);
 	for( pEnt = pPhar->pFirst ; pEnt ; pEnt = pEnt->pNext ){
-		const char *zName = (const char *)SyBlobData(&pEnt->sName);
-		int nName = (int)SyBlobLength(&pEnt->sName);
+		/* php writes a link under the name its resolver left it (PharFollowOneLink) */
+		const SyBlob *pName = pEnt->bLinkDir ? &pEnt->sLinkDir : &pEnt->sName;
+		const char *zName = (const char *)SyBlobData(pName);
+		int nName = (int)SyBlobLength(pName);
+		if( SyBlobLength(&pEnt->sLink) >= 100 ){
+			SyBlobReset(&pPhar->pVm->sPharErr);
+			SyBlobFormat(&pPhar->pVm->sPharErr,"tar-based phar \"%.*s\" cannot be created, link \"%.*s\" is too long for format",
+				(int)SyBlobLength(&pPhar->sPath),(const char *)SyBlobData(&pPhar->sPath),
+				(int)SyBlobLength(&pEnt->sLink),(const char *)SyBlobData(&pEnt->sLink));
+			SyBlobNullAppend(&pPhar->pVm->sPharErr);
+			return -2;
+		}
 		if( PharEntLoad(pPhar,pEnt) != 0 ){
 			return -1;
 		}
 		if( nName > 100 ){
 			/* GNU's long-name record: the name travels as a payload of its own. */
-			PharTarHeader(pOut,"././@LongLink",13,(sxi64)nName + 1,0,0644,'L');
+			PharTarHeader(pOut,"././@LongLink",13,(sxi64)nName + 1,0,0644,'L',0);
 			SyBlobAppend(pOut,zName,(sxu32)nName);
 			SyBlobAppend(pOut,zZero,1);
 			PharTarPad(pOut);
 		}
 		if( pEnt->bDir ){
-			PharTarHeader(pOut,zName,nName,0,pEnt->iTime,pEnt->nFlags & 0777,'5');
+			PharTarHeader(pOut,zName,nName,0,pEnt->iTime,pEnt->nFlags & 0777,'5',&pEnt->sLink);
 			continue;
 		}
 		PharTarHeader(pOut,zName,nName,(sxi64)SyBlobLength(&pEnt->sData),pEnt->iTime,
-			pEnt->nFlags & 0777,'0');
+			pEnt->nFlags & 0777,pEnt->cTarType ? pEnt->cTarType : '0',&pEnt->sLink);
 		SyBlobAppend(pOut,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
 		PharTarPad(pOut);
 	}
@@ -3060,7 +3077,7 @@ static int PharBuildTar(phl_phar *pPhar,SyBlob *pOut)
 		SyBlobReset(&pPhar->sSig);
 		SyBlobAppend(&pPhar->sSig,(const char *)SyBlobData(&sSig) + 8,nSigLen);
 		PharTarHeader(pOut,".phar/signature.bin",sizeof(".phar/signature.bin")-1,
-			(sxi64)SyBlobLength(&sSig),(sxi64)time(0),0666,'0');
+			(sxi64)SyBlobLength(&sSig),(sxi64)time(0),0666,'0',0);
 		SyBlobAppend(pOut,SyBlobData(&sSig),SyBlobLength(&sSig));
 		PharTarPad(pOut);
 		SyBlobRelease(&sSig);
@@ -3326,7 +3343,7 @@ static int PharCommit(phl_phar *pPhar)
 	                                        : PharBuildPhar(pPhar,&sOut));
 	if( rc != 0 ){
 		SyBlobRelease(&sOut);
-		return -1;
+		return rc == -2 ? -2 : -1;   /* -2: sPharErr says why, in php's words */
 	}
 #ifdef PH7_ENABLE_ZLIB
 	if( pPhar->bWholeGz ){
@@ -4002,6 +4019,7 @@ static int PharStreamOpen(const char *zName,int iMode,ph7_value *pResource,void 
 			/* php drops the link of an entry opened for writing: it is a
 			 * file of its own from then on */
 			SyBlobReset(&pEnt->sLink);
+			pEnt->cTarType = 0;
 		}else{
 			/* reading a link reads the entry it resolves to; one that
 			 * resolves to nothing is php's quiet refusal. php's open asks
@@ -5755,6 +5773,7 @@ static int vm_builtin_Phar_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apAr
 	 * the umask off whatever the entry has. */
 	pEnt->nFlags &= ~PharUmask(pCtx->pVm);
 	SyBlobReset(&pEnt->sLink);   /* written to: a file of its own now */
+	pEnt->cTarType = 0;
 	SyBlobReset(&pEnt->sData);
 	SyBlobAppend(&pEnt->sData,zData,(sxu32)nData);
 	pEnt->bLoaded = 1;
@@ -6506,6 +6525,7 @@ static int PharAddBytes(ph7_context *pCtx,phl_phar *pPhar,const char *zName,int 
 	}
 	SyBlobReset(&pEnt->sData);
 	SyBlobReset(&pEnt->sLink);   /* written to: a file of its own now */
+	pEnt->cTarType = 0;
 	if( nData > 0 ){
 		SyBlobAppend(&pEnt->sData,zData,(sxu32)nData);
 	}
@@ -7128,10 +7148,16 @@ static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int b
 		 || PharEntLoad(pSrc,pEnt) != 0 ){
 			continue;
 		}
-		pCopy = PharNewEnt(pNew,(const char *)SyBlobData(&pEnt->sName),(int)SyBlobLength(&pEnt->sName));
+		{
+			/* php copies the entry whole: under the name a link's resolver
+			 * left it, the link kept, its tar type back to a file's */
+			const SyBlob *pName = pEnt->bLinkDir ? &pEnt->sLinkDir : &pEnt->sName;
+			pCopy = PharNewEnt(pNew,(const char *)SyBlobData(pName),(int)SyBlobLength(pName));
+		}
 		if( pCopy == 0 ){
 			break;
 		}
+		SyBlobAppend(&pCopy->sLink,SyBlobData(&pEnt->sLink),SyBlobLength(&pEnt->sLink));
 		SyBlobAppend(&pCopy->sData,SyBlobData(&pEnt->sData),SyBlobLength(&pEnt->sData));
 		SyBlobAppend(&pCopy->sMeta,SyBlobData(&pEnt->sMeta),SyBlobLength(&pEnt->sMeta));
 		pCopy->nSize = pEnt->nSize;
@@ -7145,10 +7171,11 @@ static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int b
 	/* php's flush writes nothing for an archive with no entries and no stub of
 	 * the caller's (phar_flush_ex), so an empty conversion leaves no file: the
 	 * archive opened below is the empty one held in memory. */
-	if( pNew->pFirst != 0 && PharCommit(pNew) != 0 ){
+	if( pNew->pFirst != 0 && (rc = PharCommit(pNew)) != 0 ){
 		PharForget(pNew);
-		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",
-			"unable to create temporary file");
+		rc = rc == -2
+			? PH7_VmThrowException(pCtx,"BadMethodCallException","%s",(const char *)SyBlobData(&pVm->sPharErr))
+			: PH7_VmThrowException(pCtx,"BadMethodCallException","unable to create temporary file");
 		SyBlobRelease(&sNew);
 		return rc;
 	}
