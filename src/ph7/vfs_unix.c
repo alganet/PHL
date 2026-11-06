@@ -538,6 +538,8 @@ static int UnixVfs_Filetype(const char *zPath,ph7_context *pCtx)
 		ph7_result_string(pCtx,"dir",sizeof("dir")-1);
 	}else if(S_ISLNK(st.st_mode)){
 		ph7_result_string(pCtx,"link",sizeof("link")-1);
+	}else if(S_ISCHR(st.st_mode)){
+		ph7_result_string(pCtx,"char",sizeof("char")-1);
 	}else if(S_ISBLK(st.st_mode)){
 		ph7_result_string(pCtx,"block",sizeof("block")-1);
     }else if(S_ISSOCK(st.st_mode)){
