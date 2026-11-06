@@ -1543,12 +1543,22 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 			return;
 		}
 		{
-			xmlNodePtr pHit = SxeNodeAtOffset(pThis,ph7_value_to_int64(pDim->pOffset),0);
-			if( pHit && SxeValueText(pVm,pDim->pResult,1,&sText,&pDim->zThrowClass,
+			/* the value is judged first, as php converts it before looking;
+			 * a position with no attribute there is a warning and no write */
+			sxi64 iOfs = ph7_value_to_int64(pDim->pOffset);
+			sxi64 nCount = 0;
+			xmlNodePtr pHit = SxeNodeAtOffset(pThis,iOfs,&nCount);
+			if( !SxeValueText(pVm,pDim->pResult,1,&sText,&pDim->zThrowClass,
 				pDim->zThrowMsg,sizeof(pDim->zThrowMsg)) ){
-				SxeSetText(pThis,pHit,(const char *)SyBlobData(&sText));
-				SyBlobRelease(&sText);
+				return;
 			}
+			if( pHit ){
+				SxeSetText(pThis,pHit,(const char *)SyBlobData(&sText));
+			}else{
+				SxeCallerWarn(pVm,"Cannot change attribute number %qd when only %qd attributes exist",
+					iOfs,iOfs < 0 ? (sxi64)0 : nCount);
+			}
+			SyBlobRelease(&sText);
 		}
 		return;
 	}
