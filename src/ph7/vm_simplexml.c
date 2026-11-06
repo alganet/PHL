@@ -2432,11 +2432,9 @@ static phl_xmldoc * SxeParse(ph7_context *pCtx,const char *zSrc,int nLen,
 	if( pDoc == 0 ){
 		return 0;
 	}
-	if( xmlDocGetRootElement(pDoc) == 0 ){
-		/* php answers false for a document with no element to stand on. */
-		xmlFreeDoc(pDoc);
-		return 0;
-	}
+	/* A document with no root is still a document: only a RECOVER parse
+	 * yields one, and php answers an object standing on no node -- refused
+	 * as not properly initialized at every door but getDocNamespaces(). */
 	pShell = PH7_LibxmlNewDoc(pVm,pDoc);
 	if( pShell == 0 ){
 		xmlFreeDoc(pDoc);
