@@ -14938,6 +14938,29 @@ static int DomWriteText(ph7_context *pCtx,const char *zOwner,const char *zProp,
 {
 	int bNullable = zType[0] == '?';
 	ph7_value sTmp;
+	if( pVal && (pVal->iFlags & MEMOBJ_OBJ)
+	 && PH7_ClassExtractMethod(((ph7_class_instance *)pVal->x.pOther)->pClass,
+		"__toString",sizeof("__toString")-1) ){
+		/* php's weak mode takes a Stringable for a string property, through
+		 * its __toString() -- and one that throws leaves the property as it
+		 * was, its exception being the write's answer. */
+		const char *zStr = 0;
+		int nStr = 0;
+		sxi32 rc;
+		PH7_MemObjInit(pCtx->pVm,&sTmp);
+		PH7_MemObjLoad(pVal,&sTmp);
+		rc = PH7_ValueToStringUV(pCtx,&sTmp,&zStr,&nStr);
+		if( rc != PH7_OK ){
+			PH7_MemObjRelease(&sTmp);
+			*pRc = rc;
+			return 0;
+		}
+		SyBlobInit(pOut,&pCtx->pVm->sAllocator);
+		SyBlobAppend(pOut,zStr,(sxu32)nStr);
+		SyBlobNullAppend(pOut);
+		PH7_MemObjRelease(&sTmp);
+		return 1;
+	}
 	if( pVal == 0
 	 || (pVal->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) != 0
 	 || ((pVal->iFlags & MEMOBJ_NULL) != 0 && !bNullable) ){
