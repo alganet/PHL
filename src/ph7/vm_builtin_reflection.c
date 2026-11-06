@@ -9085,7 +9085,13 @@ static int ReflectParamFlag(ph7_context *pCtx, int iWhat)
 	if( ReflectParamOwner(pCtx, &sRef, &sDesc) ){
 		switch( iWhat ){
 		case 0: bYes = sDesc.bByRef; break;
-		case 1: bYes = !sDesc.bByRef; break;
+		case 1:
+			/* php's ZEND_SEND_PREFER_REF: a builtin's by-reference parameter that
+			 * takes a plain value too (extract(), array_multisort()) */
+			bYes = !sDesc.bByRef
+				|| (sRef.pMeth == 0 && ReflectFuncIsInternal(&sRef)
+				    && VmBuiltinPrefersRef(sRef.pHost ? &sRef.pHost->sName : &sRef.pFunc->sName));
+			break;
 		case 2: bYes = sDesc.bVariadic; break;
 		case 3: bYes = sDesc.bPromoted; break;
 		case 4: bYes = sDesc.bHasDef; break;
