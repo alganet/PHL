@@ -958,6 +958,12 @@ static double MathRound(double value, int places, int mode)
 	if( !isfinite(value) || value == 0.0 ){
 		return value;
 	}
+	if( places == 0 && value == trunc(value) ){
+		/* php 8.5.12 (GH-22410): an integral value is already rounded. The +1
+		 * correction below would otherwise take a value past 2^53 -- where +1
+		 * is the next double but not the next integer -- to its neighbour */
+		return value;
+	}
 	/* mirror php-src's clamp away from INT_MIN */
 	if( places < -2147483647 ){
 		places = -2147483647;
