@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <errno.h>
 #include <string.h>
+#include <stdlib.h> /* strtoll: the php://fd/N number */
 
 #ifdef __UNIXES__
 #include <unistd.h>
@@ -106,6 +107,8 @@ struct ph7_stream_data
 	ph7_int64 iPos;
 	int iFd;      /* STD* types: the descriptor number behind the handle */
 	int bNoSeek;  /* STD* types: that descriptor could not say where it was */
+	int bOwnFd;   /* php://fd/N: iFd is this stream's OWN dup() of N, read and
+	               * written like any descriptor and closed with the stream */
 };
 /*
  * Allocate a new instance of the ph7_stream_data structure.
@@ -331,6 +334,75 @@ static int PhpStreamNameIs(const SyString *pName,const char *zWant)
 	sxu32 n = SyStrlen(zWant);
 	return pName->nByte == n && SyStrnicmp(pName->zString,zWant,n) == 0;
 }
+/*
+ * php://fd/N: a dup() of descriptor N, which php's command line opens as a
+ * plain STDIO stream -- readable, writable, closed on its own without touching
+ * N. The number is read the way strtol() reads it (leading blanks and a sign
+ * pass) and must be ALL of what follows `fd/`; the three refusals are the
+ * wrapper's reasons for the caller's "Failed to open stream".
+ */
+static int PHPStreamFdOpen(const char *zNum,ph7_value *pResource,void **ppHandle)
+{
+	ph7_vm *pVm = pResource ? pResource->pVm : 0;
+	ph7_stream_data *pData;
+	char zMsg[160];
+	char *zEnd = 0;
+	sxi64 iOrig,nTable;
+	int fd;
+	if( pVm == 0 ){
+		return -1;
+	}
+	iOrig = (sxi64)strtoll(zNum,&zEnd,10);
+	if( zEnd == zNum || *zEnd != 0 ){
+		PH7_StreamSetOpenError(pVm,"php://fd/ stream must be specified in the form php://fd/<orig fd>");
+		return -1;
+	}
+#ifdef __UNIXES__
+	nTable = (sxi64)getdtablesize();
+#else
+	nTable = 0x7fffffff;
+#endif
+	if( iOrig < 0 || iOrig >= nTable ){
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"The file descriptors must be non-negative numbers smaller than %qd",nTable);
+		PH7_StreamSetOpenError(pVm,zMsg);
+		return -1;
+	}
+#ifdef __WINNT__
+	fd = _dup((int)iOrig);
+#else
+	fd = dup((int)iOrig);
+#endif
+	if( fd == -1 ){
+		int iErr = errno;
+		SyBufferFormat(zMsg,sizeof(zMsg),
+			"Error duping file descriptor %qd; possibly it doesn't exist: [%d]: %s",
+			iOrig,iErr,strerror(iErr));
+		PH7_StreamSetOpenError(pVm,zMsg);
+		return -1;
+	}
+	pData = PHPStreamDataInit(pVm,PH7_IO_STREAM_STDOUT);
+	if( pData == 0 ){
+#ifdef __WINNT__
+		_close(fd);
+#else
+		close(fd);
+#endif
+		return -1;
+	}
+	pData->iFd = fd;
+	pData->bOwnFd = 1;
+#ifdef __WINNT__
+	pData->x.pHandle = (void *)_get_osfhandle(fd);
+	pData->iPos = (ph7_int64)_lseeki64(fd,0,SEEK_CUR);
+#else
+	pData->x.pHandle = SX_INT_TO_PTR(fd);
+	pData->iPos = (ph7_int64)lseek(fd,0,SEEK_CUR);
+#endif
+	pData->bNoSeek = pData->iPos < 0;
+	*ppHandle = (void *)pData;
+	return PH7_OK;
+}
 /* int (*xOpen)(const char *,int,ph7_value *,void **) */
 static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,void ** ppHandle)
 {
@@ -359,6 +431,9 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 		}
 		*ppHandle = (void *)pData;
 		return PH7_OK;
+	}
+	if( SyStrnicmp(zName,"fd/",sizeof("fd/")-1) == 0 ){
+		return PHPStreamFdOpen(&zName[3],pResource,ppHandle);
 	}
 	SyStringInitFromBuf(&sStream,zName,SyStrlen(zName));
 	/* Trim leading and trailing white spaces */
@@ -466,7 +541,7 @@ static ph7_int64 PHPStreamData_Read(void *pHandle,void *pBuffer,ph7_int64 nDatat
 		pData->nCur += nRead;
 		return (ph7_int64)nRead;
 	}
-	if( pData->iType != PH7_IO_STREAM_STDIN ){
+	if( pData->iType != PH7_IO_STREAM_STDIN && !pData->bOwnFd ){
 		/* Forbidden */
 		return -1;
 	}
@@ -630,6 +705,13 @@ static void PHPStreamData_Close(void *pHandle)
 			PH7_VmResourceForget(pVm,(void *)pIn);
 			SyMemBackendFree(&pVm->sAllocator,pIn);
 		}
+	}
+	if( pData->bOwnFd && pData->iFd >= 0 ){
+#ifdef __WINNT__
+		_close(pData->iFd);
+#else
+		close(pData->iFd);
+#endif
 	}
 	SyBlobRelease(&pData->sMem);
 	/* Free the instance */
