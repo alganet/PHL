@@ -21312,14 +21312,19 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromFile)
  * `Dom\Node::__construct()`, which php declares FINAL PRIVATE: the whole tree is
  * unconstructible from PHP, `new Dom\Element` is "Call to private
  * Dom\Node::__construct() from global scope", and no subclass can reopen it.
- * The body can never run, and states so rather than pretending to build one.
+ * Reflection can still invoke the body on an existing object, and php's body
+ * refuses there, naming the object's class -- `Dom\NamespaceInfo` shares it.
  */
 DOM_METHOD(vm_builtin_DomNode_construct)
 {
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	SXUNUSED(pCtx);
-	return PH7_OK;
+	if( pThis == 0 ){
+		return PH7_OK;
+	}
+	return PH7_VmThrowException(pCtx,"Error",
+		"Cannot directly construct %z, use document methods instead",&pThis->pClass->sDisp);
 }
 
 PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
