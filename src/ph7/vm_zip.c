@@ -2060,10 +2060,14 @@ static int ZipFail(ph7_context *pCtx,phl_zip *pZip,int iErr)
  * index names nothing: ER_INVAL, and false. */
 static phl_zip_ent * ZipArgIndex(ph7_context *pCtx,phl_zip *pZip,ph7_value *pArg,int *pRc)
 {
-	phl_zip_ent *pEnt = ZipAt(pZip,ph7_value_to_int64(pArg));
+	sxi64 iIdx = ph7_value_to_int64(pArg);
+	phl_zip_ent *pEnt = ZipAt(pZip,iIdx);
 	*pRc = PH7_OK;
 	if( pEnt == 0 ){
-		*pRc = ZipFail(pCtx,pZip,ZIP_ER_INVAL);
+		/* an index past the end is ER_INVAL; one whose entry was deleted is
+		 * still an index, and libzip says what happened to it: ER_DELETED */
+		*pRc = ZipFail(pCtx,pZip,(iIdx >= 0 && (sxu64)iIdx < (sxu64)pZip->nEnt)
+			? ZIP_ER_DELETED : ZIP_ER_INVAL);
 		return 0;
 	}
 	return pEnt;
