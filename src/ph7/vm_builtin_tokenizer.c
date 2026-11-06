@@ -329,6 +329,8 @@ struct tok_state {
 	int          bProp;    /* one-shot: next identifier is a member name -> T_STRING */
 	int          bArrow;   /* ...set by `->`/`?->` alone: php's LOOKING_FOR_PROPERTY, where `#[` is a comment */
 	int          bCaseName;/* one-shot: next identifier may be an enum case name (after 'case') */
+	int          iPrev1;   /* the last two significant (non-blank, non-comment) token ids: */
+	int          iPrev2;   /* what a trait alias's TOKEN_PARSE re-tagging looks back at */
 	int          bParse;   /* TOKEN_PARSE flag: apply php's semi-reserved re-tagging */
 	int          bStop;    /* __halt_compiler seen: stop scanning entirely */
 	int          bOOM;     /* memory failure flag */
@@ -567,6 +569,10 @@ static void tok_plain(tok_state *ts,const char *z,int n){
 static void tok_tok(tok_state *ts,int iId,const char *z,int n,int iLine){
 	ph7_value *pInner;
 	if( ts->bOOM ){ return; }
+	if( iId != T_WHITESPACE && iId != T_COMMENT && iId != T_DOC_COMMENT ){
+		ts->iPrev2 = ts->iPrev1;
+		ts->iPrev1 = iId;
+	}
 	if( ts->pHl ){
 		tok_highlight(ts,iId,z,n);
 		ts->iPos += n;
@@ -1408,6 +1414,27 @@ static int tok_lex_one(tok_state *ts){
 				 * case value; both mark an enum case name. */
 				if( q < ts->zEnd && (*q==';' ||
 					(*q=='=' && (q+1>=ts->zEnd || (q[1]!='=' && q[1]!='>')))) ){
+					id = T_STRING;
+				}
+			}
+			if( ts->bParse && id != T_STRING ){
+				/* A trait adaptation names methods with ANY identifier, reserved
+				 * words included: php's parser re-tags `namespace as bar;` and
+				 * `foo as default;` / `foo as public echo;` to T_STRING -- the word
+				 * before `as`, and the alias that ends the rule (a visibility
+				 * modifier straight after `as` stays one). */
+				int sawWs = 0;
+				const unsigned char *q = tok_skip_ws_comments(ts,firstLabelEnd,&sawWs);
+				int bMod = (id == T_PUBLIC || id == T_PROTECTED || id == T_PRIVATE
+					|| id == T_STATIC || id == T_ABSTRACT || id == T_FINAL || id == T_READONLY);
+				int bPrevMod = (ts->iPrev1 == T_PUBLIC || ts->iPrev1 == T_PROTECTED
+					|| ts->iPrev1 == T_PRIVATE || ts->iPrev1 == T_STATIC || ts->iPrev1 == T_ABSTRACT
+					|| ts->iPrev1 == T_FINAL || ts->iPrev1 == T_READONLY);
+				if( sawWs && q + 2 <= ts->zEnd && tok_ci_eq((const char *)q,2,"as")
+				 && (q + 2 == ts->zEnd || !tok_is_label(q[2])) ){
+					id = T_STRING;
+				}else if( q < ts->zEnd && *q == ';'
+				       && ((ts->iPrev1 == T_AS && !bMod) || (bPrevMod && ts->iPrev2 == T_AS)) ){
 					id = T_STRING;
 				}
 			}
