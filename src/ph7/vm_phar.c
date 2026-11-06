@@ -1063,18 +1063,18 @@ static int PharVerifySignatureAt(phl_phar *pPhar,SyBlob *pHashOut)
  * the whole of it is here: the 512-byte header, its octal fields, the GNU long
  * name extension and the two zero blocks that end the archive.
  */
-static sxi64 PharTarOctal(const char *z,int n)
+/* php's phar_tar_number(): leading spaces, then the octal digits up to the
+ * first thing that is not one. */
+static sxu32 PharTarNumber(const char *z,int n)
 {
-	sxi64 v = 0;
-	int i;
-	for( i = 0 ; i < n ; ++i ){
-		if( z[i] >= '0' && z[i] <= '7' ){
-			v = v * 8 + (z[i] - '0');
-		}else if( z[i] == ' ' || z[i] == 0 ){
-			if( v != 0 || i > 0 ){
-				break;
-			}
-		}
+	sxu32 v = 0;
+	int i = 0;
+	while( i < n && z[i] == ' ' ){
+		i++;
+	}
+	while( i < n && z[i] >= '0' && z[i] <= '7' ){
+		v = v * 8 + (sxu32)(z[i] - '0');
+		i++;
 	}
 	return v;
 }
@@ -1093,7 +1093,7 @@ static int PharLooksLikeTar(const unsigned char *zFile,sxu32 nFile,const char *z
 		for( i = 0 ; i < 512 ; ++i ){
 			nSum += (i >= 148 && i < 156) ? ' ' : zFile[i];
 		}
-		if( (sxi64)nSum == PharTarOctal((const char *)&zFile[148],8) ){
+		if( nSum == PharTarNumber((const char *)&zFile[148],8) ){
 			return 1;
 		}
 	}
@@ -1191,19 +1191,6 @@ static sxu32 PharStrnlen(const char *z,sxu32 n)
 		i++;
 	}
 	return i;
-}
-static sxu32 PharTarNumber(const char *z,int n)
-{
-	sxu32 v = 0;
-	int i = 0;
-	while( i < n && z[i] == ' ' ){
-		i++;
-	}
-	while( i < n && z[i] >= '0' && z[i] <= '7' ){
-		v = v * 8 + (sxu32)(z[i] - '0');
-		i++;
-	}
-	return v;
 }
 /*
  * php 8.5.11's reading of a header's SIZE field, which it now refuses outright
@@ -1599,8 +1586,8 @@ static int PharParseTar(phl_phar *pPhar,const unsigned char *zFile,sxu32 nFile,c
 			 * a fifo too, with the size its header states. */
 			pEnt->nSize = nSize;
 			pEnt->nCompSize = nSize;
-			pEnt->iTime = PharTarOctal(&zHdr[136],12);
-			pEnt->nFlags = (sxu32)(PharTarOctal(&zHdr[100],8) & 0x1FF);
+			pEnt->iTime = PharTarNumber(&zHdr[136],12);
+			pEnt->nFlags = PharTarNumber(&zHdr[100],8) & 0x1FF;
 			pEnt->iOffset = (sxi64)nPos;
 		}
 		if( (cType == '0' || cType == 0) && nSize > 0 ){
