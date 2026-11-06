@@ -8477,7 +8477,19 @@ static int DomDumpHtml(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,xmlChar **pzO
 		}
 		return -1;
 	}
-	htmlNodeDumpFormatOutput(pOut,pDoc,pNode,0,bFormat ? 1 : 0);
+	if( pNode->type == XML_DOCUMENT_FRAG_NODE ){
+		/* libxml's HTML dumper writes nothing for a fragment node itself;
+		 * php dumps its children one by one, as the fragment's content. */
+		xmlNodePtr pChild;
+		for( pChild = pNode->children ; pChild ; pChild = pChild->next ){
+			htmlNodeDumpFormatOutput(pOut,pDoc,pChild,0,bFormat ? 1 : 0);
+			if( pOut->error ){
+				break;
+			}
+		}
+	}else{
+		htmlNodeDumpFormatOutput(pOut,pDoc,pNode,0,bFormat ? 1 : 0);
+	}
 	xmlOutputBufferFlush(pOut);
 	nOut = (int)xmlBufferLength(pBuf);
 	*pzOut = xmlStrndup(xmlBufferContent(pBuf),nOut);
