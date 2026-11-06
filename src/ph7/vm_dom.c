@@ -6636,17 +6636,62 @@ DOM_METHOD(vm_builtin_Dom_rename)
  * flag. A DTD-declared DEFAULT has no attribute node behind it and libxml says
  * so with its own sentinel.
  */
+/* Does this attribute's CURRENT value read zId? (php's dom_compare_value) */
+static int DomAttrValueIs(xmlAttrPtr pAttr,const xmlChar *zId)
+{
+	xmlChar *zVal = xmlNodeListGetString(pAttr->doc,pAttr->children,1);
+	int bSame = xmlStrEqual(zVal ? zVal : (const xmlChar *)"",zId);
+	if( zVal ){
+		xmlFree(zVal);
+	}
+	return bSame;
+}
 DOM_METHOD(vm_builtin_DOMDocument_getElementById)
 {
 	phl_domnode *pNd = DomThisNode(pCtx);
 	const char *zId = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
 	xmlAttrPtr pAttr = pNd ? xmlGetID((xmlDocPtr)pNd->pNode,(const xmlChar *)zId) : 0;
-	if( pAttr == 0 || pAttr == (xmlAttrPtr)-1 || pAttr->type != XML_ATTRIBUTE_NODE
-	 || pAttr->parent == 0 || !DomIsConnected(pAttr->parent) ){
+	xmlNodePtr pBase,pCur;
+	if( pNd == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	return DomResultNodeOf(pCtx,pNd,pAttr->parent);
+	if( pAttr && pAttr != (xmlAttrPtr)-1 && pAttr->type == XML_ATTRIBUTE_NODE
+	 && pAttr->atype == XML_ATTRIBUTE_ID && pAttr->parent && DomIsConnected(pAttr->parent)
+	 && DomAttrValueIs(pAttr,(const xmlChar *)zId) ){
+		return DomResultNodeOf(pCtx,pNd,pAttr->parent);
+	}
+	/* libxml's table is only as fresh as the last parse: it keeps an ID under
+	 * the value it was registered with after the value changes, and a removed
+	 * element in it. php stops trusting it once the document is modified and
+	 * WALKS the tree in order for an element carrying an ID-typed attribute of
+	 * that value; a stale or missing table answer takes the same walk here. */
+	pBase = (xmlNodePtr)pNd->pNode;
+	for( pCur = pBase->children ; pCur ; ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlAttrPtr pProp;
+			for( pProp = pCur->properties ; pProp ; pProp = pProp->next ){
+				if( pProp->atype == XML_ATTRIBUTE_ID && DomAttrValueIs(pProp,(const xmlChar *)zId) ){
+					return DomResultNodeOf(pCtx,pNd,pCur);
+				}
+			}
+			if( pCur->children ){
+				pCur = pCur->children;
+				continue;
+			}
+		}
+		while( pCur && pCur->next == 0 ){
+			pCur = pCur->parent;
+			if( pCur == pBase ){
+				pCur = 0;
+			}
+		}
+		if( pCur ){
+			pCur = pCur->next;
+		}
+	}
+	ph7_result_null(pCtx);
+	return PH7_OK;
 }
 /* DOMDocument::createAttribute(string $localName): DOMAttr -- ownerless: php
  * gives it this document but NO element until it is set on one. */
