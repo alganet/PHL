@@ -418,6 +418,13 @@ PH7_PRIVATE void PH7_PdoClearError(phl_pdo *pConn)
 PH7_PRIVATE void PH7_PdoTouch(phl_pdo *pConn)
 {
 	PH7_PdoClearError(pConn);
+	/* A status a callback parked during an EARLIER verb has been delivered
+	 * already -- the engine landed that throw when it happened; the park only
+	 * told sqlite to stop. A verb whose statement still completed never took
+	 * it off, and left on the connection it made every later callback refuse
+	 * to run and the next failure raise a throw that no longer exists, which
+	 * ended the script in silence. A new verb starts clean. */
+	pConn->iCallbackExc = 0;
 }
 PH7_PRIVATE void PH7_PdoSetError(phl_pdo *pConn,const char *zSqlState,int iCode,const char *zMsg)
 {
