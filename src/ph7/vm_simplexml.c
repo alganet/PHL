@@ -888,11 +888,18 @@ static int SxeValueText(ph7_vm *pVm,ph7_value *pVal,int bAttr,SyBlob *pOut,
 		return 0;
 	}
 	{
+		/* converted on a COPY: the value is also what the assignment
+		 * expression answers, so `$x->p = 42` still evaluates to int(42) */
+		ph7_value sCopy;
 		int nLen = 0;
-		const char *zStr = ph7_value_to_string(pVal,&nLen);
+		const char *zStr;
+		PH7_MemObjInit(pVm,&sCopy);
+		PH7_MemObjStore(pVal,&sCopy);
+		zStr = ph7_value_to_string(&sCopy,&nLen);
 		if( nLen > 0 ){
 			SyBlobAppend(pOut,zStr,(sxu32)nLen);
 		}
+		PH7_MemObjRelease(&sCopy);
 	}
 	SyBlobNullAppend(pOut);
 	return 1;
