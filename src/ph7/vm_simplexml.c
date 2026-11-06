@@ -1374,7 +1374,10 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 	if( iType == SXE_ITER_NONE ){
 		xmlNodePtr pNode = SxeNodeOf(pThis);
 		sxi64 iOfs = pDim->pOffset ? ph7_value_to_int64(pDim->pOffset) : 0;
-		if( pDim->pOffset == 0 || pNode == 0 ){
+		/* `$node[] = v` is refused only on the DOCUMENT ELEMENT; on any other
+		 * single node it is offset 0, the node's own text */
+		if( pNode == 0 || (pDim->pOffset == 0
+		 && pNode->parent && pNode->parent->type == XML_DOCUMENT_NODE) ){
 			pDim->zThrowClass = "ValueError";
 			SyBufferFormat(pDim->zThrowMsg,sizeof(pDim->zThrowMsg),
 				"Cannot append to an attribute list");
