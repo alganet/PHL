@@ -1848,9 +1848,10 @@ static int FinfoDoctypeIs(const unsigned char *z,sxu32 n,const char *zWord,sxu32
  * doctype anywhere in the first 4096 bytes outranks everything (a #! line, a
  * PHP opening, an XML declaration); the HTML tags are SEARCHES over that
  * window too, ranked under mail and JSON and over the diffs, CSV and the
- * JavaScript hints; and any other doctype is SGML's row.
+ * JavaScript hints; and any other doctype is SGML's row. bWide is the decoded
+ * text of a UTF-16/32 file, where the rows that test raw bytes do not run.
  */
-static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
+static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut,int bWide)
 {
 	sxu32 nWs = 0;
 	if( FinfoDoctypeIs(z,n,"svg",3) ){
@@ -1911,7 +1912,7 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		pOut->bText = 2;
 		return 1;
 	}
-	if( FINFO_AT(z,n,0,"{\\rtf") && n >= 6 ){
+	if( !bWide && FINFO_AT(z,n,0,"{\\rtf") && n >= 6 ){
 		SyBlobFormat(&pOut->sDesc,"Rich Text Format data, version %c",z[5]);
 		if( FINFO_FIND(z,n,64,"\\ansi") >= 0 ){
 			FinfoSay(pOut,", ANSI");
@@ -1926,7 +1927,7 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		pOut->zExt = "rtf";
 		return 1;
 	}
-	if( (FINFO_AT(z,n,0,"%!") || FINFO_AT(z,n,0,"\004%!")) ){
+	if( !bWide && (FINFO_AT(z,n,0,"%!") || FINFO_AT(z,n,0,"\004%!")) ){
 		FinfoSay(pOut,"PostScript document text");
 		if( FINFO_AT(z,n,0,"%!PS-Adobe-") && n >= 14 ){
 			SyBlobFormat(&pOut->sDesc," conforming DSC level %.3s",(const char *)(z + 11));
@@ -1942,7 +1943,7 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		pOut->bText = 2;
 		return 1;
 	}
-	if( FinfoIsJson(z,n) ){
+	if( !bWide && FinfoIsJson(z,n) ){
 		FinfoSay(pOut,"JSON text data");
 		pOut->zMime = "application/json";
 		return 1;
@@ -2008,6 +2009,72 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 	return 0;
 }
 /*
+ * libmagic runs its text signatures over UTF-16 and UTF-32 text too -- on the
+ * text DECODED to UTF-8, its BOM dropped -- all but the rows that test the raw
+ * bytes (RTF, PostScript, JSON). Under UTF-32 only the TYPE comes through: the
+ * description stays the encoding's own name (no annotations, no `executable`),
+ * except CSV's row, which prints that name with ` text` after it.
+ */
+static int FinfoTextFormatEnc(const unsigned char *z,sxu32 n,int iEnc,FinfoAnswer *pOut)
+{
+	SyBlob sU;
+	sxu32 i,nUnit;
+	int bBe,rc;
+	switch( iEnc ){
+		case FINFO_ENC_UTF16LE: nUnit = 2; bBe = 0; break;
+		case FINFO_ENC_UTF16BE: nUnit = 2; bBe = 1; break;
+		case FINFO_ENC_UTF32LE: nUnit = 4; bBe = 0; break;
+		case FINFO_ENC_UTF32BE: nUnit = 4; bBe = 1; break;
+		default: return FinfoTextFormat(z,n,pOut,0);
+	}
+	SyBlobInit(&sU,pOut->sDesc.pAllocator);
+	for( i = nUnit ; i + nUnit <= n ; i += nUnit ){
+		sxu32 c;
+		unsigned char a[4];
+		int k = 0;
+		if( nUnit == 2 ){
+			c = bBe ? FinfoBe16(z + i) : FinfoLe16(z + i);
+			if( c >= 0xD800 && c <= 0xDBFF && i + 4 <= n ){
+				sxu32 d = bBe ? FinfoBe16(z + i + 2) : FinfoLe16(z + i + 2);
+				if( d >= 0xDC00 && d <= 0xDFFF ){
+					c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00);
+					i += 2;
+				}
+			}
+		}else{
+			c = bBe ? FinfoBe32(z + i) : FinfoLe32(z + i);
+		}
+		if( c < 0x80 ){
+			a[k++] = (unsigned char)c;
+		}else if( c < 0x800 ){
+			a[k++] = (unsigned char)(0xC0 | (c >> 6));
+			a[k++] = (unsigned char)(0x80 | (c & 0x3F));
+		}else if( c < 0x10000 ){
+			a[k++] = (unsigned char)(0xE0 | (c >> 12));
+			a[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
+			a[k++] = (unsigned char)(0x80 | (c & 0x3F));
+		}else{
+			a[k++] = (unsigned char)(0xF0 | ((c >> 18) & 0x07));
+			a[k++] = (unsigned char)(0x80 | ((c >> 12) & 0x3F));
+			a[k++] = (unsigned char)(0x80 | ((c >> 6) & 0x3F));
+			a[k++] = (unsigned char)(0x80 | (c & 0x3F));
+		}
+		SyBlobAppend(&sU,a,(sxu32)k);
+	}
+	rc = FinfoTextFormat((const unsigned char *)SyBlobData(&sU),SyBlobLength(&sU),pOut,1);
+	SyBlobRelease(&sU);
+	if( rc && nUnit == 4 ){
+		if( pOut->bText == 3 ){
+			pOut->bText = 4;
+		}else{
+			SyBlobReset(&pOut->sDesc);
+			pOut->bText = 3;
+			pOut->bExec = 0;
+		}
+	}
+	return rc;
+}
+/*
  * The whole reading of a buffer, in libmagic's own order: the two degenerate
  * sizes first, then the binary signatures, then the text ones, then the plain
  * text analysis -- and `data` for everything that is none of those.
@@ -2033,7 +2100,7 @@ static void FinfoAnalyze(const unsigned char *z,sxu32 n,ph7_int64 nFile,
 		return;
 	}
 	if( !FinfoGzip(z,n,nFile,pOut) && !FinfoBinary(z,n,nFile,pOut)
-	 && !(pTx->iEnc != FINFO_ENC_BINARY && FinfoTextFormat(z,n,pOut)) ){
+	 && !(pTx->iEnc != FINFO_ENC_BINARY && FinfoTextFormatEnc(z,n,pTx->iEnc,pOut)) ){
 		if( pTx->iEnc == FINFO_ENC_BINARY ){
 			FinfoSay(pOut,"data");
 			pOut->zMime = "application/octet-stream";
@@ -2048,6 +2115,9 @@ static void FinfoAnalyze(const unsigned char *z,sxu32 n,ph7_int64 nFile,
 		}
 		if( pOut->bText == 3 ){
 			FinfoSay(pOut,FinfoEncDesc(pTx->iEnc));
+		}else if( pOut->bText == 4 ){
+			FinfoSay(pOut,FinfoEncDesc(pTx->iEnc));
+			FinfoSay(pOut," text");
 		}else{
 			FinfoTextDesc(pTx,&pOut->sDesc);
 		}
