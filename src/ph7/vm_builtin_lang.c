@@ -2464,6 +2464,30 @@ static int VmExtractIsProtected(ph7_vm *pVm,const char *zName,sxu32 nByte)
 	return PH7_VmSuperGet(&(*pVm),zName,nByte) != 0;
 }
 /*
+ * What php does with such a name. Its symbol table is the GLOBAL frame's own
+ * table at global scope, and that table holds every superglobal but $GLOBALS
+ * (php 8.1 took that one out) -- so there `_GET` is an ordinary variable that
+ * extract() finds and overwrites. A function's table holds none of them: the
+ * name becomes a local no `$_GET` can ever read, which php still counts. And
+ * `GLOBALS` is never in any table, so it is always such a hidden local.
+ *   VM_EXTRACT_SUPER_GLOBAL  the superglobal itself is the target
+ *   VM_EXTRACT_SUPER_HIDDEN  counted, stored nowhere a script can see
+ */
+#define VM_EXTRACT_SUPER_GLOBAL 1
+#define VM_EXTRACT_SUPER_HIDDEN 2
+static int VmExtractSuperKind(ph7_vm *pVm,const char *zName,sxu32 nByte)
+{
+	VmFrame *pFrame;
+	if( !VmExtractIsProtected(pVm,zName,nByte) ){
+		return 0;
+	}
+	if( nByte == sizeof("GLOBALS")-1 && SyMemcmp(zName,"GLOBALS",nByte) == 0 ){
+		return VM_EXTRACT_SUPER_HIDDEN;
+	}
+	pFrame = VmSkipExceptionFrames(pVm->pFrame);
+	return (pFrame && pFrame->pParent == 0) ? VM_EXTRACT_SUPER_GLOBAL : VM_EXTRACT_SUPER_HIDDEN;
+}
+/*
  * TRUE when the calling frame already holds this variable name.
  * "this" and the superglobals always answer FALSE, matching the symbol table
  * php hands extract(): $this is bound implicitly and superglobals live outside
@@ -2473,8 +2497,12 @@ static int VmExtractIsProtected(ph7_vm *pVm,const char *zName,sxu32 nByte)
 static int VmExtractVarExists(ph7_vm *pVm,const char *zName,sxu32 nByte)
 {
 	SyString sVar;
-	if( VmExtractIsThis(zName,nByte) || VmExtractIsProtected(pVm,zName,nByte) ){
+	if( VmExtractIsThis(zName,nByte) ){
 		return FALSE;
+	}
+	if( VmExtractIsProtected(pVm,zName,nByte) ){
+		/* (the global scope's table holds the superglobals, $GLOBALS aside) */
+		return VmExtractSuperKind(pVm,zName,nByte) == VM_EXTRACT_SUPER_GLOBAL;
 	}
 	SyStringInitFromBuf(&sVar,zName,nByte);
 	return VmExtractMemObj(pVm,&sVar,FALSE,FALSE) != 0;
@@ -2764,8 +2792,23 @@ PH7_PRIVATE int vm_builtin_extract(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				goto this_error;
 			}
 		}else{
-			if( VmExtractIsProtected(pVm,zKey,nKey) ){
-				continue; /* $GLOBALS/$_SERVER/... are never a plain target */
+			int iSuper = VmExtractSuperKind(pVm,zKey,nKey);
+			if( iSuper == VM_EXTRACT_SUPER_HIDDEN ){
+				/* php makes a local no script can read, and counts it */
+				iCount++;
+				continue;
+			}
+			if( iSuper == VM_EXTRACT_SUPER_GLOBAL && (iFlags & PH7_EXTR_REFS) ){
+				/* the superglobal itself, by VALUE: a superglobal slot cannot be
+				 * re-bound to another variable here */
+				sxi32 rcStore = VmExtractStoreVar(pVm,zKey,nKey,&sValue);
+				if( rcStore == TRUE ){
+					iCount++;
+				}else if( rcStore != FALSE ){
+					rc = rcStore;
+					goto done;
+				}
+				continue;
 			}
 			zFinal = zKey;
 			nFinal = nKey;

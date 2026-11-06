@@ -2,7 +2,7 @@
 SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
-extract: PHL never installs a variable named after a superglobal (a recorded divergence)
+extract: PHL counts a superglobal name php makes a hidden local of, but stores nothing (a recorded divergence)
 --SKIPIF--
 <?php
 if (function_exists('zend_version')) {
@@ -13,9 +13,10 @@ if (function_exists('zend_version')) {
 <?php
 // php only protects $GLOBALS when an entry of that name already exists in the
 // symbol table, so `extract(['GLOBALS' => ...])` happily creates one (php's
-// $GLOBALS reads are compiled specially, so nothing visibly breaks there).
-// In PHL $GLOBALS IS the global symbol table's own slot, so a store would
-// destroy it: the key is skipped in every mode instead.
+// $GLOBALS reads are compiled specially, so nothing visibly breaks there) and
+// counts it. In PHL $GLOBALS IS the global symbol table's own slot, so a store
+// would destroy it: the key is counted as php counts it and stored nowhere --
+// so a second EXTR_SKIP finds nothing to skip, where php finds its local.
 var_dump(extract(['GLOBALS' => 'clobbered']));
 var_dump(extract(['GLOBALS' => 'clobbered'], EXTR_SKIP));
 var_dump(extract(['GLOBALS' => 'clobbered'], EXTR_IF_EXISTS));
@@ -23,9 +24,9 @@ var_dump(gettype($GLOBALS), isset($GLOBALS['GLOBALS']));
 // The prefixing modes are unaffected: the prefixed name is not $GLOBALS.
 var_dump(extract(['GLOBALS' => 'prefixed'], EXTR_PREFIX_ALL, 'g'));
 var_dump($g_GLOBALS);
-// The same holds for every other superglobal name, in every mode. php lands
-// those in the frame's own symbol table (where its $_SERVER reads never look);
-// PHL's name would resolve to the superglobal slot itself, so it is dropped.
+// Inside a function every other superglobal name goes the same way: php lands
+// it in the frame's own symbol table (where its $_SERVER reads never look) and
+// get_defined_vars() lists it; PHL counts it and lists nothing.
 function extrProtect(int $mode) {
     $src = ['_SERVER' => 'clobbered'];
     $n = $mode >= EXTR_PREFIX_SAME && $mode <= EXTR_PREFIX_IF_EXISTS
@@ -41,18 +42,18 @@ foreach ([0, 1, 2, 3, 4, 5, 6] as $mode) {
 var_dump(gettype($_SERVER), isset($_SERVER['argv']));
 ?>
 --EXPECT--
-int(0)
-int(0)
+int(1)
+int(1)
 int(0)
 string(5) "array"
 bool(false)
 int(1)
 string(8) "prefixed"
-0:n=0:
-1:n=0:
-2:n=0:
+0:n=1:
+1:n=1:
+2:n=1:
 3:n=1:p__SERVER
-4:n=0:
+4:n=1:
 5:n=0:
 6:n=0:
 string(5) "array"
