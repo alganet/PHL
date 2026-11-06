@@ -79,8 +79,14 @@
 #define PHL_Z_GZIP     (31)
 /* zlib_decode()'s "work it out": libz's automatic zlib/gzip detection. */
 #define PHL_Z_ANY      (15+32)
-/* php's own memLevel for every one-shot encode. */
+/* libz's default memLevel: deflate_init()'s own default, and what a gzopen()
+ * file gets (php writes those through libz's gzdopen). */
 #define PHL_Z_MEMLEVEL 8
+/* zconf.h's MAX_MEM_LEVEL, which php hands deflateInit2() for every one-shot
+ * encode (gzdeflate/gzcompress/gzencode/zlib_encode) and as the zlib.deflate
+ * filter's default: past a few KB the block boundaries -- so the bytes --
+ * depend on it. */
+#define PHL_Z_MAXMEMLEVEL 9
 /* How much compressed input the stream device buffers per refill. */
 #define PHL_Z_CHUNK    8192
 
@@ -118,7 +124,7 @@ static int ZlibScreenLevel(ph7_context *pCtx,sxi64 iLevel,int iArg,const char *z
 /*
  * php's encoder: deflateBound() sizes the output in ONE go and a single
  * Z_FINISH fills it, so the answer is whatever libz emits for (level,
- * encoding, memLevel 8, default strategy) -- including the gzip header's XFL
+ * encoding, memLevel 9, default strategy) -- including the gzip header's XFL
  * byte, which libz sets from the level (0x04 fastest, 0x02 best, 0x00
  * otherwise) and its OS byte, which is the one libz was compiled for.
  */
@@ -130,7 +136,7 @@ static int ZlibEncodeBuf(ph7_vm *pVm,const unsigned char *zIn,sxu32 nIn,
 	uLong nBound;
 	int rc;
 	SyZero(&z,sizeof(z));
-	rc = deflateInit2(&z,iLevel,Z_DEFLATED,iEnc,PHL_Z_MEMLEVEL,Z_DEFAULT_STRATEGY);
+	rc = deflateInit2(&z,iLevel,Z_DEFLATED,iEnc,PHL_Z_MAXMEMLEVEL,Z_DEFAULT_STRATEGY);
 	if( rc != Z_OK ){
 		*piStatus = rc;
 		return -1;
@@ -1883,7 +1889,7 @@ PH7_PRIVATE int PH7_ZlibFilterCreate(phl_stream_filter *pFilter,ph7_value *pPara
 	const char *zName = (const char *)SyBlobData(&pFilter->sName);
 	int nName = (int)SyBlobLength(&pFilter->sName);
 	phl_zfilter *pState;
-	int bInflate,iLevel = Z_DEFAULT_COMPRESSION,iMemory = PHL_Z_MEMLEVEL;
+	int bInflate,iLevel = Z_DEFAULT_COMPRESSION,iMemory = PHL_Z_MAXMEMLEVEL;
 	int iWindow = -MAX_WBITS,rc;
 	if( nName == (int)sizeof("zlib.deflate")-1 && SyMemcmp(zName,"zlib.deflate",12) == 0 ){
 		bInflate = 0;
