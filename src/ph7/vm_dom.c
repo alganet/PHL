@@ -5432,15 +5432,13 @@ static void DomNsDeclRemove(xmlNodePtr pElem,xmlNsPtr pNs)
 		if( pDoc == 0 ){
 			return;
 		}
-		if( pDoc->oldNs == 0 ){
-			pDoc->oldNs = pCur;
-		}else{
-			xmlNsPtr pTail = pDoc->oldNs;
-			while( pTail->next ){
-				pTail = pTail->next;
-			}
-			pTail->next = pCur;
-		}
+		/* Through the parking door, which builds libxml's own `xml`
+		 * declaration as the chain's HEAD first: xmlSearchNs answers the `xml`
+		 * prefix from doc->oldNs directly, so a removed declaration that
+		 * became the head -- and was then eliminated, its strings freed --
+		 * left every `xml` lookup (the namespace:: axis's included) reading
+		 * an empty binding. */
+		DomNsPark(pElem,pCur);
 		return;
 	}
 }
