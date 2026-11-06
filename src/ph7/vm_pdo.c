@@ -4257,6 +4257,10 @@ static int PdoBindApply(ph7_vm *pVm,phl_pdo_stmt *pSt,phl_pdo_bind *pB)
 				PH7_MemObjInitFromString(pVm,&sData,0);
 			}
 			ok = PH7_PdoSqliteBindAt(pSt,iPos,pB->iType,&sData);
+			/* ...and the parameter BECOMES that string: php's hook replaces the
+			 * bound value, so a bindParam() variable reads the contents back and
+			 * the next execute() binds them rather than the drained stream */
+			PH7_MemObjStore(&sData,pVal);
 			PH7_MemObjRelease(&sName);
 			PH7_MemObjRelease(&sData);
 			return ok;
