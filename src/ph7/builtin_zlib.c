@@ -1890,6 +1890,9 @@ struct phl_zfilter {
 	int bInflate;
 	int bInit;
 	int bDone;     /* Z_STREAM_END seen, or the stream failed */
+	int bSynced;   /* deflate: php's `finished` -- nothing written since the last
+	                * flush, so an incremental flush (a seek, an fflush()) has
+	                * nothing to emit; true from the start */
 };
 static void ZlibFilterWarn(phl_stream_filter *pFilter,const char *zFmt,sxi64 iVal)
 {
@@ -1963,6 +1966,7 @@ PH7_PRIVATE int PH7_ZlibFilterCreate(phl_stream_filter *pFilter,ph7_value *pPara
 	}
 	SyZero(pState,sizeof(*pState));
 	pState->bInflate = bInflate;
+	pState->bSynced = !bInflate;
 	rc = bInflate
 		? inflateInit2(&pState->z,iWindow)
 		: deflateInit2(&pState->z,iLevel,Z_DEFLATED,iWindow,iMemory,Z_DEFAULT_STRATEGY);
@@ -2022,6 +2026,20 @@ PH7_PRIVATE int PH7_ZlibFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,
 		SyBlobRelease(&sIn);
 		SyBlobRelease(&sOut);
 		return PHL_PSFS_PASS_ON;
+	}
+	if( !pState->bInflate ){
+		if( iFlush == Z_SYNC_FLUSH && SyBlobLength(&sIn) == 0 && pState->bSynced ){
+			/* php's deflate filter syncs only after something was written: a
+			 * seek right after stream_filter_append() emits no empty block */
+			SyBlobRelease(&sIn);
+			SyBlobRelease(&sOut);
+			return PHL_PSFS_FEED_ME;
+		}
+		if( iFlush != Z_NO_FLUSH ){
+			pState->bSynced = 1;
+		}else if( SyBlobLength(&sIn) > 0 ){
+			pState->bSynced = 0;
+		}
 	}
 	pState->z.next_in = (Bytef *)SyBlobData(&sIn);
 	pState->z.avail_in = (uInt)SyBlobLength(&sIn);
