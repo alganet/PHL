@@ -1198,7 +1198,8 @@ static void VmSessSendCacheHeaders(ph7_vm *pVm);
 struct VmSessStartOpts {
 	ph7_vm *pVm;
 	int bReadClose;
-	int iFail;          /* 1 = non-string key, 2 = non-scalar value */
+	int iFail;          /* 1 = non-string key, 2 = non-scalar value, 3 = a read_and_close
+	                     * string that is no integer (zBadType holds it) */
 	char zBadKey[64];
 	char zBadType[256];
 };
@@ -1235,7 +1236,50 @@ static int VmSessStartOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	}
 	if( nKey == (int)sizeof("read_and_close")-1
 	 && SyMemcmp(pOpt->zBadKey,"read_and_close",(sxu32)nKey) == 0 ){
-		pOpt->bReadClose = ph7_value_to_bool(pVal);
+		/* php reads it as an INTEGER and closes for one above zero: an int or a
+		 * bool converts, a string must be an integer numeric string (spaces
+		 * around allowed) or it is a TypeError quoting it */
+		sxi64 iVal = 0;
+		if( ph7_value_is_string(pVal) ){
+			int nStr = 0;
+			const char *zStr = ph7_value_to_string(pVal,&nStr);
+			int i = 0,j,nDig = 0,bNeg = 0;
+			sxu64 uVal = 0;
+			int bOk = 1;
+			while( i < nStr && (zStr[i] == ' ' || zStr[i] == '\t' || zStr[i] == '\n'
+			 || zStr[i] == '\r' || zStr[i] == '\v' || zStr[i] == '\f') ){
+				i++;
+			}
+			if( i < nStr && (zStr[i] == '-' || zStr[i] == '+') ){
+				bNeg = zStr[i] == '-';
+				i++;
+			}
+			for( j = i ; j < nStr && zStr[j] >= '0' && zStr[j] <= '9' ; j++ ){
+				nDig++;
+				if( uVal > (sxu64)0x7fffffffffffffffULL / 10 ){
+					bOk = 0;   /* past PHP_INT_MAX: a float string */
+				}
+				uVal = uVal * 10 + (sxu64)(zStr[j] - '0');
+			}
+			while( j < nStr && (zStr[j] == ' ' || zStr[j] == '\t' || zStr[j] == '\n'
+			 || zStr[j] == '\r' || zStr[j] == '\v' || zStr[j] == '\f') ){
+				j++;
+			}
+			if( nDig == 0 || j != nStr || !bOk || uVal > (sxu64)0x7fffffffffffffffULL + (bNeg ? 1 : 0) ){
+				sxu32 nCopy = (sxu32)nStr;
+				if( nCopy > sizeof(pOpt->zBadType)-1 ){
+					nCopy = sizeof(pOpt->zBadType)-1;
+				}
+				SyMemcpy(zStr,pOpt->zBadType,nCopy);
+				pOpt->zBadType[nCopy] = 0;
+				pOpt->iFail = 3;
+				return SXERR_ABORT;
+			}
+			iVal = bNeg ? -(sxi64)uVal : (sxi64)uVal;
+		}else{
+			iVal = ph7_value_to_int64(pVal);
+		}
+		pOpt->bReadClose = iVal > 0;
 		return PH7_OK;
 	}
 	/* php stringifies the value the way ini_set() does, a bool becoming "1"/"". */
@@ -1369,6 +1413,11 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( sOpt.iFail == 2 ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"session_start(): Option \"%s\" must be of type string|int|bool, %s given",
+				sOpt.zBadKey,sOpt.zBadType);
+		}
+		if( sOpt.iFail == 3 ){
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"session_start(): Option \"%s\" value must be of type compatible with int, \"%s\" given",
 				sOpt.zBadKey,sOpt.zBadType);
 		}
 	}
