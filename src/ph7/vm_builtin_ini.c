@@ -1555,6 +1555,7 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 		while( z < zEnd ){
 			char cKind = z[0];
 			const char *zMsg = &z[1];
+			int bSentBefore = pVm->bHeadersSent;
 			pVm->iDisplayErrors = bStartupShown ? iDisplay : PH7_DISPLAY_ERRORS_OFF;
 			pVm->bLogErrors = bLog || (cKind != 'R' && pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF);
 			pVm->bNoFrameLoc = 1;
@@ -1567,6 +1568,12 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 			}
 			pVm->bNoFrameLoc = 0;
+			if( cKind != 'R' && !bSentBefore ){
+				/* php prints a MODULE startup diagnostic before its output layer
+				 * exists: the response has not begun, so a session_name() or a
+				 * header() in the script is still allowed */
+				pVm->bHeadersSent = 0;
+			}
 			z = zMsg + SyStrlen(zMsg) + 1;
 		}
 		pVm->iDisplayErrors = iDisplay;
