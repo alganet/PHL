@@ -629,16 +629,22 @@ static int PH7_builtin_empty(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * what is in force, and is also what `setlocale(LC_ALL, 0)` spells once the integer
  * has been cast to a string. An EMPTY name asks the environment, as C does.
  */
-static const char * SetLocaleApply(int iCat,const char *zName,int nName)
+static const char * SetLocaleApply(ph7_context *pCtx,int iCat,const char *zName,int nName)
 {
 	if( nName == 1 && zName[0] == '0' ){
 		return setlocale(iCat,0);
+	}
+	if( nName >= 255 ){
+		/* php refuses the candidate before asking the C library, and goes on
+		 * to the next one */
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Specified locale name is too long");
+		return 0;
 	}
 	return setlocale(iCat,nName > 0 ? zName : "");
 }
 /* One candidate list walked for setlocale(): the first name the system accepts wins. */
 typedef struct SetLocaleTry SetLocaleTry;
-struct SetLocaleTry { int iCat; const char *zRes; };
+struct SetLocaleTry { ph7_context *pCtx; int iCat; const char *zRes; };
 static int SetLocaleWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 {
 	SetLocaleTry *p = (SetLocaleTry *)pUserData;
@@ -649,7 +655,7 @@ static int SetLocaleWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 		return PH7_OK;   /* already settled */
 	}
 	zName = ph7_value_to_string(pData,&nName);
-	p->zRes = SetLocaleApply(p->iCat,zName,nName);
+	p->zRes = SetLocaleApply(p->pCtx,p->iCat,zName,nName);
 	return PH7_OK;
 }
 /*
@@ -795,6 +801,7 @@ static int PH7_builtin_setlocale(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		if( ph7_value_is_array(apArg[i]) ){
 			/* php accepts ONE array of candidates in the second position. */
 			SetLocaleTry sTry;
+			sTry.pCtx = pCtx;
 			sTry.iCat = aCat[iCat];
 			sTry.zRes = 0;
 			ph7_array_walk(apArg[i],SetLocaleWalker,&sTry);
@@ -804,7 +811,7 @@ static int PH7_builtin_setlocale(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		{
 			int nName;
 			const char *zName = ph7_value_to_string(apArg[i],&nName);
-			zRes = SetLocaleApply(aCat[iCat],zName,nName);
+			zRes = SetLocaleApply(pCtx,aCat[iCat],zName,nName);
 		}
 	}
 	if( zRes ){
