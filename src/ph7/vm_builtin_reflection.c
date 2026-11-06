@@ -6392,7 +6392,8 @@ static int vm_builtin_Reflection_getModifierNames(ph7_context *pCtx, int nArg, p
 	default: break;
 	}
 	if( iMods & 16 ){ azName[nName++] = "static"; }
-	if( iMods & 128 ){ azName[nName++] = "readonly"; }
+	/* a readonly PROPERTY (128) or a readonly CLASS (ReflectionClass::IS_READONLY) */
+	if( iMods & (128|65536) ){ azName[nName++] = "readonly"; }
 	for( n = 0 ; n < nName ; n++ ){
 		ph7_value *pName = ph7_context_new_scalar(pCtx);
 		if( pName == 0 ){ break; }
