@@ -1792,9 +1792,72 @@ static int FinfoShebang(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 	pOut->bExec = 1;
 	return 1;
 }
+/*
+ * libmagic's `search/4096/c`: a case-insensitive literal whose match STARTS
+ * anywhere in the first 4096 bytes.
+ */
+static int FinfoSearchNoCase(const unsigned char *z,sxu32 n,const char *zLit,sxu32 nLit)
+{
+	sxu32 i;
+	for( i = 0 ; i < 4096 && i + nLit <= n ; ++i ){
+		if( FinfoAtNoCase(z,n,i,zLit,nLit) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* ...an HTML tag: the name must end there, at a `>` or whitespace (php's
+ * `<<<HEADER` is no `<head`). */
+static int FinfoSearchTag(const unsigned char *z,sxu32 n,const char *zLit,sxu32 nLit)
+{
+	sxu32 i;
+	for( i = 0 ; i < 4096 && i + nLit < n ; ++i ){
+		unsigned char c = z[i + nLit];
+		if( (c == '>' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v')
+		 && FinfoAtNoCase(z,n,i,zLit,nLit) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* ...and `<!doctype`, a run of whitespace, then zWord: the doctype rows. */
+static int FinfoDoctypeIs(const unsigned char *z,sxu32 n,const char *zWord,sxu32 nWord)
+{
+	sxu32 i;
+	for( i = 0 ; i < 4096 && i + 9 <= n ; ++i ){
+		sxu32 j = i + 9;
+		if( !FinfoAtNoCase(z,n,i,"<!doctype",9) ){
+			continue;
+		}
+		if( j >= n || !(z[j] == ' ' || z[j] == '\t' || z[j] == '\n' || z[j] == '\r'
+		 || z[j] == '\f' || z[j] == '\v') ){
+			continue;
+		}
+		while( j < n && (z[j] == ' ' || z[j] == '\t' || z[j] == '\n' || z[j] == '\r'
+		 || z[j] == '\f' || z[j] == '\v') ){
+			j++;
+		}
+		if( FinfoAtNoCase(z,n,j,zWord,nWord) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * The text signatures, in the order libmagic's strengths put them: an SVG
+ * doctype anywhere in the first 4096 bytes outranks everything (a #! line, a
+ * PHP opening, an XML declaration); the HTML tags are SEARCHES over that
+ * window too, ranked under mail and JSON and over the diffs, CSV and the
+ * JavaScript hints; and any other doctype is SGML's row.
+ */
 static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 {
 	sxu32 nWs = 0;
+	if( FinfoDoctypeIs(z,n,"svg",3) ){
+		FinfoSay(pOut,"SVG XML document");
+		pOut->zMime = "image/svg+xml";
+		return 1;
+	}
 	if( FinfoShebang(z,n,pOut) ){
 		return 1;
 	}
@@ -1804,17 +1867,37 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		z += 3;
 		n -= 3;
 	}
-	if( FINFO_FIND(z,n,4096,"<svg") >= 0 ){
-		FinfoSay(pOut,"SVG Scalable Vector Graphics image, ");
-		pOut->zMime = "image/svg+xml";
-		pOut->zExt = "svg";
-		pOut->bText = 2;
-		return 1;
+	{
+		/* SVG: `<svg` opening the text, or after `<?xml version=` a plain
+		 * search for it -- comments included -- at any start from 19 to
+		 * 19+4096 (libmagic's `>19 search/4096`). */
+		int bSvg = FINFO_AT(z,n,0,"<svg");
+		if( !bSvg && FINFO_AT(z,n,0,"<?xml version=") ){
+			sxu32 i;
+			for( i = 19 ; i <= 19 + 4096 && i + 4 <= n ; ++i ){
+				if( z[i] == '<' && SyMemcmp(z + i,"<svg",4) == 0 ){
+					bSvg = 1;
+					break;
+				}
+			}
+		}
+		if( bSvg ){
+			FinfoSay(pOut,"SVG Scalable Vector Graphics image, ");
+			pOut->zMime = "image/svg+xml";
+			pOut->zExt = "svg";
+			pOut->bText = 2;
+			return 1;
+		}
 	}
 	if( FINFO_AT(z,n,0,"<?xml") ){
-		sxi32 nVer = FINFO_FIND(z,n,64,"version=\"");
-		if( nVer >= 0 && (sxu32)nVer + 12 <= n ){
-			SyBlobFormat(&pOut->sDesc,"XML %.3s document, ",(const char *)(z + nVer + 9));
+		if( FINFO_AT(z,n,0,"<?xml version=\"") && n > 15 ){
+			/* the three bytes after the quote, whatever they are, up to a
+			 * line's end */
+			sxu32 k = 0;
+			while( k < 3 && 15 + k < n && z[15 + k] != 0 && z[15 + k] != '\n' ){
+				k++;
+			}
+			SyBlobFormat(&pOut->sDesc,"XML %.*s document, ",(int)k,(const char *)(z + 15));
 		}else{
 			FinfoSay(pOut,"XML document, ");
 		}
@@ -1825,18 +1908,6 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 	if( FINFO_ATI(z,n,0,"<?php") || FINFO_AT(z,n,0,"<?\n") || FINFO_AT(z,n,0,"<?\r") ){
 		FinfoSay(pOut,"PHP script, ");
 		pOut->zMime = "text/x-php";
-		pOut->bText = 2;
-		return 1;
-	}
-	while( nWs < n && (z[nWs] == ' ' || z[nWs] == '\t' || z[nWs] == '\n' || z[nWs] == '\r') ){
-		nWs++;
-	}
-	if( FINFO_ATI(z,n,nWs,"<!doctype") || FINFO_ATI(z,n,nWs,"<html")
-	 || FINFO_ATI(z,n,nWs,"<head") || FINFO_ATI(z,n,nWs,"<title")
-	 || FINFO_ATI(z,n,nWs,"<script") || FINFO_ATI(z,n,nWs,"<style")
-	 || FINFO_ATI(z,n,nWs,"<table") || FINFO_ATI(z,n,nWs,"<a href=") ){
-		FinfoSay(pOut,"HTML document, ");
-		pOut->zMime = "text/html";
 		pOut->bText = 2;
 		return 1;
 	}
@@ -1855,12 +1926,41 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		pOut->zExt = "rtf";
 		return 1;
 	}
-	if( FINFO_AT(z,n,0,"%!") || FINFO_AT(z,n,0,"\004%!") ){
+	if( (FINFO_AT(z,n,0,"%!") || FINFO_AT(z,n,0,"\004%!")) ){
 		FinfoSay(pOut,"PostScript document text");
 		if( FINFO_AT(z,n,0,"%!PS-Adobe-") && n >= 14 ){
 			SyBlobFormat(&pOut->sDesc," conforming DSC level %.3s",(const char *)(z + 11));
 		}
 		pOut->zMime = "application/postscript";
+		return 1;
+	}
+	if( FINFO_AT(z,n,0,"From:") || FINFO_AT(z,n,0,"Return-Path:")
+	 || FINFO_AT(z,n,0,"Received:") || FINFO_AT(z,n,0,"Message-ID:")
+	 || FINFO_AT(z,n,0,"Path:") ){
+		FinfoSay(pOut,"news or mail, ");
+		pOut->zMime = "message/rfc822";
+		pOut->bText = 2;
+		return 1;
+	}
+	if( FinfoIsJson(z,n) ){
+		FinfoSay(pOut,"JSON text data");
+		pOut->zMime = "application/json";
+		return 1;
+	}
+	if( FinfoDoctypeIs(z,n,"html",4)
+	 || FinfoSearchTag(z,n,"<html",5) || FinfoSearchTag(z,n,"<head",5)
+	 || FinfoSearchTag(z,n,"<title",6) || FinfoSearchTag(z,n,"<script",7)
+	 || FinfoSearchTag(z,n,"<style",6) || FinfoSearchTag(z,n,"<table",6)
+	 || FinfoSearchNoCase(z,n,"<a href=",8) ){
+		FinfoSay(pOut,"HTML document, ");
+		pOut->zMime = "text/html";
+		pOut->bText = 2;
+		return 1;
+	}
+	if( FinfoSearchNoCase(z,n,"<!doctype",9) ){
+		FinfoSay(pOut,"exported SGML document, ");
+		pOut->zMime = "text/plain";
+		pOut->bText = 2;
 		return 1;
 	}
 	if( FINFO_AT(z,n,0,"--- ") && FINFO_FIND(z,n,4096,"\n+++ ") >= 0 ){
@@ -1883,24 +1983,14 @@ static int FinfoTextFormat(const unsigned char *z,sxu32 n,FinfoAnswer *pOut)
 		pOut->bText = 2;
 		return 1;
 	}
-	if( FINFO_AT(z,n,0,"From:") || FINFO_AT(z,n,0,"Return-Path:")
-	 || FINFO_AT(z,n,0,"Received:") || FINFO_AT(z,n,0,"Message-ID:")
-	 || FINFO_AT(z,n,0,"Path:") ){
-		FinfoSay(pOut,"news or mail, ");
-		pOut->zMime = "message/rfc822";
-		pOut->bText = 2;
-		return 1;
-	}
-	if( FinfoIsJson(z,n) ){
-		FinfoSay(pOut,"JSON text data");
-		pOut->zMime = "application/json";
-		return 1;
-	}
 	if( FinfoIsCsv(z,n) ){
 		FinfoSay(pOut,"CSV ");
 		pOut->zMime = "text/csv";
 		pOut->bText = 3;
 		return 1;
+	}
+	while( nWs < n && (z[nWs] == ' ' || z[nWs] == '\t' || z[nWs] == '\n' || z[nWs] == '\r') ){
+		nWs++;
 	}
 	/* The three JavaScript hints php's database actually fires on. Its
 	 * detection is a keyword lottery -- `function x(){}` is plain text under
