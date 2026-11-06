@@ -2370,6 +2370,26 @@ static int Sq3BindApply(ph7_context *pCtx,phl_sq3_stmt *pSt,phl_sq3_bind *pB,
 #endif
 		case SQLITE_BLOB:
 		case SQLITE3_TEXT: {
+			if( pB->iType == SQLITE_BLOB && (pVal->iFlags & MEMOBJ_RES) != 0
+			 && !IO_PRIVATE_INVALID(((io_private *)pVal->x.pOther)) ){
+				/* a STREAM bound as a blob is its contents, read to the end from
+				 * where it stands (php's php_stream_copy_to_mem) */
+				io_private *pDev = (io_private *)pVal->x.pOther;
+				SyBlob sData;
+				char zChunk[8192];
+				ph7_int64 n;
+				int rcBind;
+				SyBlobInit(&sData,&pCtx->pVm->sAllocator);
+				while( (n = PH7_StreamRead(pDev,zChunk,(ph7_int64)sizeof(zChunk))) > 0 ){
+					SyBlobAppend(&sData,zChunk,(sxu32)n);
+				}
+				/* (an exhausted or empty stream copies nothing, which php binds as NULL) */
+				rcBind = SyBlobLength(&sData) == 0 ? sqlite3_bind_null(pStmt,pB->iPos)
+					: sqlite3_bind_blob(pStmt,pB->iPos,SyBlobData(&sData),(int)SyBlobLength(&sData),
+						SQLITE_TRANSIENT);
+				SyBlobRelease(&sData);
+				return rcBind;
+			}
 			/* php's own conversion, with its own diagnostics -- an array is the
 			 * `Array to string conversion` warning and the string "Array", an
 			 * object with no __toString the catchable Error. It runs on a COPY:
