@@ -1148,8 +1148,14 @@ static int VmSessAccessor(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		if( bRtrimSlash ){
 			while( nLen > 0 && zNew[nLen-1] == '/' ){ nLen--; }
 		}
-		SyBlobReset(pSlot);
-		SyBlobAppend(pSlot,zNew,nLen);
+		if( pSlot == &pVm->sSessName ){
+			/* php alters the session.name DIRECTIVE, so its validator speaks
+			 * (and keeps the old name) for one the cookie cannot carry */
+			PH7_VmIniSet(pVm,"session.name",sizeof("session.name")-1,zNew,nLen,"session_name()");
+		}else{
+			SyBlobReset(pSlot);
+			SyBlobAppend(pSlot,zNew,nLen);
+		}
 	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOld),(int)SyBlobLength(&sOld));
 	SyBlobRelease(&sOld);
