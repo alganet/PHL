@@ -3704,9 +3704,16 @@ static int ZipOptStr(ph7_value *pOpt,const char *zKey,SyBlob *pOut)
 	if( pVal == 0 ){
 		return 0;
 	}
-	z = ph7_value_to_string(pVal,&n);
-	if( n > 0 ){
-		SyBlobAppend(pOut,z,(sxu32)n);
+	{
+		/* read on a COPY: the conversion must not retype the caller's array */
+		ph7_value sCopy;
+		PH7_MemObjInit(pVal->pVm,&sCopy);
+		PH7_MemObjStore(pVal,&sCopy);
+		z = ph7_value_to_string(&sCopy,&n);
+		if( n > 0 ){
+			SyBlobAppend(pOut,z,(sxu32)n);
+		}
+		PH7_MemObjRelease(&sCopy);
 	}
 	return 1;
 }
@@ -3717,7 +3724,18 @@ static int ZipOptBool(ph7_value *pOpt,const char *zKey)
 		return 0;
 	}
 	pVal = ph7_array_fetch(pOpt,zKey,-1);
-	return pVal != 0 && ph7_value_to_bool(pVal) != 0;
+	if( pVal == 0 ){
+		return 0;
+	}
+	{
+		ph7_value sCopy;
+		int b;
+		PH7_MemObjInit(pVal->pVm,&sCopy);
+		PH7_MemObjStore(pVal,&sCopy);
+		b = ph7_value_to_bool(&sCopy) != 0;
+		PH7_MemObjRelease(&sCopy);
+		return b;
+	}
 }
 static int ZipOptInt(ph7_value *pOpt,const char *zKey,int iDefault)
 {
@@ -3726,7 +3744,18 @@ static int ZipOptInt(ph7_value *pOpt,const char *zKey,int iDefault)
 		return iDefault;
 	}
 	pVal = ph7_array_fetch(pOpt,zKey,-1);
-	return pVal ? (int)ph7_value_to_int(pVal) : iDefault;
+	if( pVal == 0 ){
+		return iDefault;
+	}
+	{
+		ph7_value sCopy;
+		int i;
+		PH7_MemObjInit(pVal->pVm,&sCopy);
+		PH7_MemObjStore(pVal,&sCopy);
+		i = (int)ph7_value_to_int(&sCopy);
+		PH7_MemObjRelease(&sCopy);
+		return i;
+	}
 }
 /*
  * The entry name one matched PATH gets, under php's three path options:
