@@ -965,15 +965,19 @@ static phl_pdo_udf * PdoUdfNew(phl_pdo *pConn,const char *zName,int nName,
 	pConn->pUdfs = pUdf;
 	return pUdf;
 }
-/* php's refusal for a callback it cannot call, worded per verb. */
+/* php's refusal for a callback it cannot call, worded per verb, with the
+ * engine's own reason: "no array or string given" for a scalar or an object,
+ * the array-shape reasons for an array, and the function-name one for a
+ * string. (It used to be the function-name reason for everything, built from a
+ * string conversion that also rewrote the caller's argument.) */
 static sxi32 PdoUdfBadCallable(ph7_context *pCtx,const char *zFn,int iArg,const char *zParam,
 	ph7_value *pVal)
 {
-	int nName = 0;
-	const char *zName = pVal ? ph7_value_to_string(pVal,&nName) : "";
+	char zBuf[256];
+	const char *zWhy = pVal ? PH7_VmCallableReason(pCtx->pVm,pVal,zBuf,(int)sizeof(zBuf)) : 0;
 	return PH7_VmThrowException(pCtx,"TypeError",
-		"%s(): Argument #%d ($%s) must be a valid callback, function \"%.*s\" not found "
-		"or invalid function name",zFn,iArg,zParam,nName,zName);
+		"%s(): Argument #%d ($%s) must be a valid callback, %s",zFn,iArg,zParam,
+		zWhy ? zWhy : "no array or string given");
 }
 /*
  * Pdo\Sqlite::createFunction(string $name, callable $callback,
