@@ -1231,6 +1231,12 @@ static int vm_builtin_openssl_csr_sign(ph7_context *pCtx,int nArg,ph7_value **ap
 			"private key does not correspond to signing cert");
 		goto done;
 	}
+	if( iDays < 0 || iDays > (sxi64)(0x7FFFFFFFFFFFFFFFLL / 86400) ){
+		/* php's bound: the days in seconds must fit a long */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Days must be between 0 and %qd",(sxi64)(0x7FFFFFFFFFFFFFFFLL / 86400));
+		goto done;
+	}
 	pPub = X509_REQ_get_pubkey(pCsr);
 	if( pPub == 0 || X509_REQ_verify(pCsr,pPub) != 1 ){
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
