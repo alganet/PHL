@@ -6000,8 +6000,17 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNodeNS)
 		int bModern = DomThisModern(pCtx);
 		/* ...except in php 8.4's tree, where `xmlns` names the default
 		 * declaration and the answer is the map's attribute. */
-		xmlNsPtr pDecl = bModern ? DomNsDeclByLocal(pElem,zLocal)
-		                         : DomNsDeclOf(pElem,(const xmlChar *)zLocal);
+		xmlNsPtr pDecl;
+		xmlAttrPtr pReal = bModern ? 0 : DomAttrByNs(pElem,zUri,zLocal);
+		if( pReal ){
+			/* The 2004 door asks the ATTRIBUTES first, as php's does: an
+			 * attribute really in the xmlns namespace (setAttributeNodeNS of a
+			 * createAttributeNS('<xmlns URI>', 'xmlns:q')) is the answer, and
+			 * a declaration is only the fallback. */
+			return DomResultNodeOf(pCtx,pNd,(xmlNodePtr)pReal);
+		}
+		pDecl = bModern ? DomNsDeclByLocal(pElem,zLocal)
+		                : DomNsDeclOf(pElem,(const xmlChar *)zLocal);
 		if( pDecl == 0 ){
 			ph7_result_null(pCtx);
 			return PH7_OK;
