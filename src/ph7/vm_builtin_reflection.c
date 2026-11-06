@@ -3888,7 +3888,8 @@ static int vm_builtin_ReflectionExtension_info(ph7_context *pCtx, int nArg, ph7_
  */
 static void ReflectExportFuncByName(ph7_context *pCtx, SyBlob *pOut,
 	const char *zName, int nName);
-static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class *pClass);
+static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class *pClass,
+	ph7_class_instance *pObj);
 /* Copy pIn into pOut with nPad spaces in front of every non-empty line. */
 static void ReflectExportPad(SyBlob *pOut, SyBlob *pIn, int nPad)
 {
@@ -3994,7 +3995,7 @@ static int ReflectExtDumpStep(const char *zName, int nName, void *pData)
 			SyBlobAppend(p->pOut, "\n", sizeof(char));
 		}
 		if( pClass ){
-			ReflectExportClassBlock(pCtx, &sBlock, pClass);
+			ReflectExportClassBlock(pCtx, &sBlock, pClass, 0);
 		}
 	}else{
 		ReflectExportFuncByName(pCtx, &sBlock, zName, nName);
@@ -13026,7 +13027,34 @@ static sxi32 ReflectExportEnumCases(ph7_context *pCtx, SyBlob *pOut, ph7_class *
 	return SXRET_OK;
 }
 /* The Class / Interface / Enum block. */
-static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class *pClass)
+/*
+ * A ReflectionObject's `- Dynamic properties [N]` block: the instance's own
+ * undeclared properties, each php's `Property [ <dynamic> public $name ]`.
+ */
+static void ReflectExportDynProps(SyBlob *pOut, ph7_class_instance *pObj)
+{
+	SyBlob sRows;
+	SyHashEntry *pEntry;
+	sxu32 nDyn = 0;
+	SyBlobInit(&sRows, &pObj->pVm->sAllocator);
+	SyHashResetLoopCursor(&pObj->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pObj->hAttr)) != 0 ){
+		VmClassAttr *pVmAttr = (VmClassAttr *)pEntry->pUserData;
+		if( pVmAttr->pAttr == 0 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) == 0 ){
+			continue;
+		}
+		nDyn++;
+		SyBlobAppend(&sRows, "    Property [ <dynamic> public $", sizeof("    Property [ <dynamic> public $")-1);
+		SyBlobAppend(&sRows, SyStringData(&pVmAttr->pAttr->sName), SyStringLength(&pVmAttr->pAttr->sName));
+		SyBlobAppend(&sRows, " ]\n", sizeof(" ]\n")-1);
+	}
+	SyBlobFormat(pOut, "\n  - Dynamic properties [%u] {\n", nDyn);
+	SyBlobAppend(pOut, SyBlobData(&sRows), SyBlobLength(&sRows));
+	SyBlobAppend(pOut, "  }\n", sizeof("  }\n")-1);
+	SyBlobRelease(&sRows);
+}
+static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class *pClass,
+	ph7_class_instance *pObj)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	int bInternal = (pClass->iFlags & PH7_CLASS_INTERNAL) != 0;
@@ -13042,7 +13070,10 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 	PH7_ReflectInterfacesOf(pVm, pClass, &aIface);
 	/* ---- head ---- */
 	ReflectExportDoc(pOut, "", &pClass->sDoc);
-	if( bIface ){
+	if( pObj ){
+		/* a ReflectionObject's export heads with the object, whatever its kind */
+		SyBlobAppend(pOut, "Object of class [ <", sizeof("Object of class [ <")-1);
+	}else if( bIface ){
 		SyBlobAppend(pOut, "Interface [ <", sizeof("Interface [ <")-1);
 	}else if( pClass->iFlags & PH7_CLASS_TRAIT ){
 		SyBlobAppend(pOut, "Trait [ <", sizeof("Trait [ <")-1);
@@ -13203,6 +13234,9 @@ static sxi32 ReflectExportClassBlock(ph7_context *pCtx, SyBlob *pOut, ph7_class 
 			}
 		}
 		SyBlobAppend(pOut, "  }\n", sizeof("  }\n")-1);
+		if( iPass == 2 && pObj ){
+			ReflectExportDynProps(pOut, pObj);
+		}
 	}
 	SyBlobAppend(pOut, "}\n", sizeof("}\n")-1);
 done:
@@ -13221,7 +13255,7 @@ static int ReflectExportClassSelf(ph7_context *pCtx)
 		return PH7_OK;
 	}
 	SyBlobInit(&sOut, &pCtx->pVm->sAllocator);
-	rc = ReflectExportClassBlock(pCtx, &sOut, pClass);
+	rc = ReflectExportClassBlock(pCtx, &sOut, pClass, ReflectClassObj(pCtx));
 	if( rc == SXRET_OK ){
 		ph7_result_string(pCtx, (const char *)SyBlobData(&sOut), (int)SyBlobLength(&sOut));
 	}
