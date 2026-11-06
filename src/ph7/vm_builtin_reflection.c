@@ -4977,7 +4977,7 @@ PH7_PRIVATE sxi32 PH7_VmCheckInstantiable(ph7_context *pCtx, ph7_class *pClass)
  * newInstanceArgs() counts its array's every element.
  */
 static int ReflectNewInstance(ph7_context *pCtx, int nCtor, ph7_value **apCtor,
-	VmCallArgMap *pMap, int nCounted)
+	VmCallArgMap *pMap, int nCounted, ph7_hashmap_node **apNode, int bCopy)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass = ReflectClassOf(pCtx);
@@ -5029,6 +5029,16 @@ static int ReflectNewInstance(ph7_context *pCtx, int nCtor, ph7_value **apCtor,
 	}
 	pCons = PH7_ClassExtractMethod(pClass, "__construct", sizeof("__construct")-1);
 	if( pCons ){
+		/* The arguments are VALUES, as invoke()'s are: a by-reference constructor
+		 * parameter gets php's "must be passed by reference, value given" warning
+		 * and a copy -- an element of newInstanceArgs()'s array that IS a
+		 * reference still binds */
+		rc = PH7_VmByRefArgsGivenValue(pVm, pClass, &pCons->sFunc, 0, nCtor,
+			bCopy ? apCtor : 0, apNode, pMap ? pMap->aNames : 0);
+		if( rc != SXRET_OK ){
+			PH7_ClassInstanceUnref(pObj);
+			return rc;
+		}
 		/* Weak binding, like ReflectMethodInvoke: the frame that makes this call is
 		 * ReflectionClass::newInstance(), an internal function. */
 		pVm->bCallbackWeak = 1;
@@ -5052,23 +5062,27 @@ static int vm_builtin_ReflectionClass_newInstance(ph7_context *pCtx, int nArg, p
 			|| pMap->aNames[nPositional].nByte == 0) ){
 		nPositional++;
 	}
-	return ReflectNewInstance(pCtx, nArg, apArg, pMap, nPositional);
+	return ReflectNewInstance(pCtx, nArg, apArg, pMap, nPositional, 0, 1);
 }
 static int vm_builtin_ReflectionClass_newInstanceArgs(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	SySet aArg;
 	SyString *aNames = 0;
+	ph7_hashmap_node **apNode = 0;
 	VmCallArgMap sMap;
 	int rc;
 	SySetInit(&aArg, &pCtx->pVm->sAllocator, sizeof(ph7_value *));
 	if( nArg > 0 ){
-		ReflectCollectArgs(pCtx, apArg[0], &aArg, &aNames, 0);
+		ReflectCollectArgs(pCtx, apArg[0], &aArg, &aNames, &apNode);
 	}
 	rc = ReflectNewInstance(pCtx, (int)SySetUsed(&aArg), (ph7_value **)SySetBasePtr(&aArg),
 		aNames ? ReflectDoorArgMap(pCtx, aNames, SySetUsed(&aArg), 0, &sMap) : 0,
-		(int)SySetUsed(&aArg));
+		(int)SySetUsed(&aArg), apNode, 0);
 	if( aNames ){
 		SyMemBackendFree(&pCtx->pVm->sAllocator, aNames);
+	}
+	if( apNode ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator, apNode);
 	}
 	SySetRelease(&aArg);
 	return rc;
