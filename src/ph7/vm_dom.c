@@ -13232,7 +13232,9 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	sxi32 rc;
 	SyBufferFormat(zMethod,sizeof(zMethod),"%s::%s",DomXPathClassName(pThis),zName);
 	if( pDocNd == 0 ){
-		return DomXPathNoAnswer(pCtx,bModern);
+		/* A subclass whose constructor never called the parent's has no
+		 * context at all: php's plain Error, on both trees. */
+		return PH7_VmThrowException(pCtx,"Error","Invalid XPath Context");
 	}
 	if( pCtxNd && pCtxNd->pNode
 	 && ((xmlNodePtr)pCtxNd->pNode)->doc != (xmlDocPtr)pDocNd->pNode ){
@@ -13391,6 +13393,10 @@ DOM_METHOD(vm_builtin_DOMXPath_registerNamespace)
 	const char *zPfx = nArg > 0 ? ph7_value_to_string(apArg[0],&nPfx) : "";
 	ph7_hashmap *pMap;
 	ph7_value sKey,sVal;
+	if( pThis == 0 || DomResOf(PH7_NativeAttrObj(pThis,XP_DOC)) == 0 ){
+		/* Never constructed -- php's context guard comes before anything. */
+		return PH7_VmThrowException(pCtx,"Error","Invalid XPath Context");
+	}
 	if( nPfx < 1 || nArg < 2 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -16237,7 +16243,14 @@ static int DomXPathProp(ph7_context *pCtx,const char *zName)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	if( DomNameIs(zName,"document") ){
-		DomResultWrap(pCtx,pThis ? PH7_NativeAttrObj(pThis,XP_DOC) : 0);
+		ph7_class_instance *pDoc = pThis ? PH7_NativeAttrObj(pThis,XP_DOC) : 0;
+		if( DomResOf(pDoc) == 0 ){
+			/* No context to read the document from (a subclass constructor
+			 * that never called the parent's): php's Invalid State. */
+			DomThrowAlways(pCtx,DOM_ERR_INVALID_STATE);
+			return 1;
+		}
+		DomResultWrap(pCtx,pDoc);
 		return 1;
 	}
 	if( DomNameIs(zName,"registerNodeNamespaces") ){
@@ -18264,6 +18277,7 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 {
 	const DomPropSpec *pSpec;
 	ph7_context sCtx;
+	PH7_NativePropCtx sRefuse;
 	ph7_value sVal,sKey;
 	sxu32 i;
 	if( !bDebug ){
@@ -18296,6 +18310,12 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	VmInitCallContext(&sCtx,pVm,0,&sVal,0);
 	sCtx.pThis = pThis;
 	sCtx.pCalledClass = pThis->pClass;
+	/* A handler that REFUSES here (php's handler failing) writes no row: the
+	 * refusal is recorded on this channel rather than thrown into the dump --
+	 * `document` of a DOMXPath subclass whose constructor never ran. php also
+	 * raises that refusal once the dump has printed; this walk does not. */
+	SyZero(&sRefuse,sizeof(sRefuse));
+	sCtx.pPropCtx = &sRefuse;
 	for( i = 0 ; i < pSpec->nName ; ++i ){
 		const char *zName = pSpec->azName[i];
 		if( DomDebugSkip(pThis,zName,pSpec->bNode) ){
@@ -18303,7 +18323,9 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 		}
 		PH7_MemObjRelease(&sVal);
 		PH7_MemObjInit(pVm,&sVal);
-		if( pSpec->xDebug(&sCtx,zName) == 0 ){
+		sRefuse.zThrowClass = 0;
+		sRefuse.bAnswered = 0;
+		if( pSpec->xDebug(&sCtx,zName) == 0 || sRefuse.zThrowClass ){
 			continue;
 		}
 		{
