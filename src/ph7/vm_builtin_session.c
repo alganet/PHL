@@ -429,6 +429,8 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 	}
 	pMap = (ph7_hashmap *)pSess->x.pOther;
 	pNode = pMap->pFirst;
+	/* one back-reference numbering across every variable, as php's var_hash */
+	PH7_VmSerShareBegin(pVm);
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++, pNode = pNode->pPrev ){
 		ph7_value *pVal;
 		const char *zKey;
@@ -454,6 +456,7 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 				zWho,(int)nKey,zKey);
 			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 			SyBlobReset(pOut);
+			PH7_VmSerShareEnd(pVm);
 			return 0;
 		}
 		pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
@@ -468,8 +471,10 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 			SyBlobAppend(pOut,zKey,nKey);
 			SyBlobAppend(pOut,"|",1);
 		}
+		PH7_VmSerShareNext(pVm,PH7_HashmapNodeIsRef(pNode),pNode->nValIdx);
 		VmSessSerializeValue(pVm,pVal,pOut);
 	}
+	PH7_VmSerShareEnd(pVm);
 	return 1;
 }
 /*

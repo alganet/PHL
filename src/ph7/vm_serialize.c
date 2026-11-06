@@ -890,6 +890,53 @@ PH7_PRIVATE int PH7_VmSerializeValue(ph7_context *pCtx,ph7_value *pIn,SyBlob *pO
 	return (sData.exc || sData.err) ? -1 : 0;
 }
 /*
+ * php's session encoder serializes every session variable with ONE var_hash,
+ * so a variable that is a reference to one already written is `R:n` with n
+ * counted across the whole payload. Between Begin and End, the next top-level
+ * serialize() continues that numbering, taking the value as the given slot
+ * (isRef: the variable is a reference, as a hashmap entry would say).
+ */
+typedef struct ph7_ser_share ph7_ser_share;
+struct ph7_ser_share
+{
+	sxu32 n;
+	VmSerRefTab sObj;
+	VmSerRefTab sRef;
+	int isRef;
+	sxu32 nSlot;
+};
+PH7_PRIVATE void PH7_VmSerShareBegin(ph7_vm *pVm)
+{
+	ph7_ser_share *pSh = (ph7_ser_share *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(ph7_ser_share));
+	if( pSh == 0 ){
+		return;
+	}
+	pSh->n = 0;
+	VmSerRefTabInit(&pSh->sObj,&pVm->sAllocator);
+	VmSerRefTabInit(&pSh->sRef,&pVm->sAllocator);
+	pSh->isRef = 0;
+	pSh->nSlot = SXU32_HIGH;
+	pVm->pSerShare = pSh;
+}
+PH7_PRIVATE void PH7_VmSerShareNext(ph7_vm *pVm,int isRef,sxu32 nSlot)
+{
+	ph7_ser_share *pSh = (ph7_ser_share *)pVm->pSerShare;
+	if( pSh ){
+		pSh->isRef = isRef;
+		pSh->nSlot = nSlot;
+	}
+}
+PH7_PRIVATE void PH7_VmSerShareEnd(ph7_vm *pVm)
+{
+	ph7_ser_share *pSh = (ph7_ser_share *)pVm->pSerShare;
+	if( pSh ){
+		VmSerRefTabRelease(&pSh->sObj);
+		VmSerRefTabRelease(&pSh->sRef);
+		SyMemBackendFree(&pVm->sAllocator,pSh);
+		pVm->pSerShare = 0;
+	}
+}
+/*
  * string serialize(mixed $value)
  *  Returns a storable representation of a value.
  */
@@ -909,11 +956,27 @@ PH7_PRIVATE int vm_builtin_serialize(ph7_context *pCtx, int nArg, ph7_value **ap
 	sData.exc = 0;
 	sData.err = 0;
 	sData.n = 0;
-	VmSerRefTabInit(&sData.sObj,&pCtx->pVm->sAllocator);
-	VmSerRefTabInit(&sData.sRef,&pCtx->pVm->sAllocator);
-	VmSerialize(apArg[0],&sData,0,SXU32_HIGH);
-	VmSerRefTabRelease(&sData.sObj);
-	VmSerRefTabRelease(&sData.sRef);
+	if( pCtx->pVm->pSerShare ){
+		/* the session encoder's next variable: its numbering, its tables
+		 * (taken off the VM meanwhile, so a serialize() nested in a
+		 * __sleep() starts afresh) */
+		ph7_ser_share *pSh = (ph7_ser_share *)pCtx->pVm->pSerShare;
+		pCtx->pVm->pSerShare = 0;
+		sData.n = pSh->n;
+		sData.sObj = pSh->sObj;
+		sData.sRef = pSh->sRef;
+		VmSerialize(apArg[0],&sData,pSh->isRef,pSh->nSlot);
+		pSh->n = sData.n;
+		pSh->sObj = sData.sObj;
+		pSh->sRef = sData.sRef;
+		pCtx->pVm->pSerShare = pSh;
+	}else{
+		VmSerRefTabInit(&sData.sObj,&pCtx->pVm->sAllocator);
+		VmSerRefTabInit(&sData.sRef,&pCtx->pVm->sAllocator);
+		VmSerialize(apArg[0],&sData,0,SXU32_HIGH);
+		VmSerRefTabRelease(&sData.sObj);
+		VmSerRefTabRelease(&sData.sRef);
+	}
 	if( sData.exc ){
 		SyBlobRelease(&sOut);
 		return PH7_EXCEPTION;
