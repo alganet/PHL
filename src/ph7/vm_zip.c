@@ -1452,7 +1452,8 @@ static int ZipEntStored(phl_zip *pZip,phl_zip_ent *pEnt,SyBlob *pOut,
  * libzip reports i/n BEFORE writing entry i and calls only when the value has
  * advanced by MORE than the rate the script asked for -- strictly more, which
  * is why a rate of 0.5 over six entries reports 0 and then 4/6 rather than 0
- * and 3/6, and why neither run ever ends on 1.0. */
+ * and 3/6. It asks once more at n/n when the write is done (ZipBuild), which
+ * the same rule lets through for one entry and not for those six. */
 static void ZipProgress(phl_zip *pZip,double *pLast,sxu32 i,sxu32 n)
 {
 	double r = n > 0 ? (double)i / (double)n : 0.0;
@@ -1625,6 +1626,12 @@ static int ZipBuild(phl_zip *pZip,SyBlob *pOut)
 		ZipPut16(pOut,SyBlobLength(&pZip->sComment));
 		if( SyBlobLength(&pZip->sComment) > 0 ){
 			SyBlobAppend(pOut,SyBlobData(&pZip->sComment),SyBlobLength(&pZip->sComment));
+		}
+		if( nWrite > 0 ){
+			/* ...and once more when the write is done, at n/n -- under the same
+			 * "advanced by more than the rate" rule, so one entry ends on 1.0
+			 * and six at a rate of 0.5 do not */
+			ZipProgress(pZip,&rLast,nWrite,nWrite);
 		}
 	}
 	SyBlobRelease(&sCd);
