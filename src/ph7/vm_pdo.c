@@ -886,7 +886,8 @@ static int vm_builtin_PDO_getAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 			break;
 		}
 		default:
-			ph7_result_null(pCtx);
+			/* php raises IM001 (by the error mode) and answers false */
+			ph7_result_bool(pCtx,0);
 			return PdoNoSuchAttr(pCtx,pConn,"PDO::getAttribute");
 	}
 	return PH7_OK;
@@ -972,21 +973,9 @@ static int vm_builtin_PDO_setAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 		case PDO_ATTR_PERSISTENT:
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
-		/* The generic attributes other drivers carry and this one does not. */
-		case PDO_ATTR_AUTOCOMMIT:
-		case PDO_ATTR_PREFETCH:
-		case PDO_ATTR_TIMEOUT:
-		case PDO_ATTR_SERVER_INFO:
-		case PDO_ATTR_CONNECTION_STATUS:
-		case PDO_ATTR_CURSOR_NAME:
-		case PDO_ATTR_CURSOR:
-		case PDO_ATTR_FETCH_TABLE_NAMES:
-		case PDO_ATTR_FETCH_CATALOG_NAMES:
-		case PDO_ATTR_MAX_COLUMN_LEN:
-		case PDO_ATTR_EMULATE_PREPARES:
-		case PDO_ATTR_DEFAULT_STR_PARAM:
-			ph7_result_bool(pCtx,0);
-			return PdoNoSuchAttr(pCtx,pConn,"PDO::setAttribute");
+		/* The generic attributes other drivers carry and this one does not:
+		 * the sqlite driver answers false and records no error, so php's
+		 * setAttribute() reports nothing either -- in every error mode. */
 		default:
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
