@@ -1719,8 +1719,9 @@ static void VmSessPutFile(ph7_vm *pVm,SyBlob *pFile,const char *zData,sxu32 nDat
 	VmSessPutFileQuiet(pVm,pFile,zData,nData,0);
 }
 /* Encode the open session and write it to the file the CURRENT id names. */
-static void VmSessSave(ph7_vm *pVm,const char *zWho)
+static int VmSessSave(ph7_vm *pVm,const char *zWho)
 {
+	int rcSave = 0;
 	SyBlob sFile,sData;
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	SyBlobInit(&sData,&pVm->sAllocator);
@@ -1768,6 +1769,9 @@ static void VmSessSave(ph7_vm *pVm,const char *zWho)
 		if( iOp == VM_SESS_OP_WRITE ){
 			iRan = VmSessUserCall(pVm,VM_SESS_OP_WRITE,2,apA,&sRes);
 		}
+		if( iRan < 0 ){
+			rcSave = -1;   /* the handler threw or exited */
+		}
 		if( iRan > 0 && (sRes.iFlags & MEMOBJ_BOOL) && sRes.x.iVal == 0 ){
 			/* php_session_save_current_state(): a store that answered false
 			 * is reported, naming the handler's class and the call */
@@ -1792,10 +1796,15 @@ static void VmSessSave(ph7_vm *pVm,const char *zWho)
 	}
 	SyBlobRelease(&sFile);
 	SyBlobRelease(&sData);
+	return rcSave;
 }
 static void VmSessWrite(ph7_vm *pVm,const char *zWho)
 {
-	VmSessSave(pVm,zWho);
+	if( VmSessSave(pVm,zWho) < 0 ){
+		/* a write() that threw or exited leaves that unwind pending, and php
+		 * calls nothing more under it: the handler's close() never runs */
+		pVm->bSessOpened = 0;
+	}
 	VmSessCloseStore(pVm);
 	pVm->iSessStatus = VM_SESSION_NONE;
 }
