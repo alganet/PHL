@@ -8275,8 +8275,14 @@ static int vm_builtin_Phar_loadPhar(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( PharAliasRefusal(zErr) ){
 			return PH7_VmThrowException(pCtx,"PharException","%s",zErr);
 		}
-		return PH7_VmThrowException(pCtx,"PharException",
-			"Unknown phar archive \"%.*s\": %s",nPath,zPath,zErr ? zErr : "unable to open phar");
+		/* php throws phar_open_from_filename()'s error as it is -- naming the
+		 * file only where that error does, "unable to open phar for reading" */
+		if( zErr == 0 || SyStrncmp(zErr,"unable to open phar for reading",
+			sizeof("unable to open phar for reading")) == 0 ){
+			return PH7_VmThrowException(pCtx,"PharException",
+				"unable to open phar for reading \"%.*s\"",nPath,zPath);
+		}
+		return PH7_VmThrowException(pCtx,"PharException","%s",zErr);
 	}
 	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
 		SyBlob sErr;
