@@ -2398,6 +2398,13 @@ static int DomListHas(SySet *pList,xmlNodePtr pNode)
 static int DomInsertValidity(xmlNodePtr pParent,xmlNodePtr pSingle,SySet *pList)
 {
 	xmlNodePtr p;
+	if( pParent->type != XML_ELEMENT_NODE && pParent->type != XML_DOCUMENT_FRAG_NODE
+	 && pParent->type != XML_DOCUMENT_NODE && pParent->type != XML_HTML_DOCUMENT_NODE ){
+		/* php's step 1, ahead of everything: only a document, a fragment or an
+		 * element takes children here, so `$text->before($x)` on a text node
+		 * inside an ATTRIBUTE is Hierarchy, whatever $x is. */
+		return DOM_ERR_HIERARCHY;
+	}
 	if( pSingle ){
 		if( pSingle->doc != pParent->doc ){
 			return DOM_ERR_WRONG_DOC;
