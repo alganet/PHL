@@ -95,6 +95,18 @@ static void FatalSilent(void)
 /*
  * Display the banner,a help message and exit.
  */
+/*
+ * An option's argument, php getopt's two spellings: attached (`-dfoo=bar`,
+ * `-r'code'`) or the next word (`-d foo=bar`). The caller has made sure there
+ * is one.
+ */
+static char * OptArg(char **argv,int *pn)
+{
+	if( argv[*pn][2] != 0 ){
+		return &argv[*pn][2];
+	}
+	return argv[++(*pn)];
+}
 static void Help(void)
 {
 	puts("phl [-h|--help|-b|-i|-l|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
@@ -1377,19 +1389,19 @@ int main(int argc,char **argv)
 				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
 				return 1;
 			}
-			if( n + 1 >= argc ){
+			if( argv[n][2] == 0 && n + 1 >= argc ){
 				/* Missing code argument */
 				FatalCode("Missing code argument for -r",1);
 			}
-			zRunCode = argv[++n];
+			zRunCode = OptArg(argv,&n);
 			run_code = 1;
 		}else if( c == 'S' ){
 			/* Start built-in development server */
 #ifdef PHL_ENABLE_SERVER
-			if( n + 1 >= argc ){
+			if( argv[n][2] == 0 && n + 1 >= argc ){
 				FatalCode("Missing host:port argument for -S",1);
 			}
-			zServerAddr = argv[++n];
+			zServerAddr = OptArg(argv,&n);
 			server_mode = 1;
 #else
 			Fatal("Built-in server not available (compiled without PHL_ENABLE_SERVER)");
@@ -1397,10 +1409,10 @@ int main(int argc,char **argv)
 		}else if( c == 't' ){
 			/* Set document root for the server */
 #ifdef PHL_ENABLE_SERVER
-			if( n + 1 >= argc ){
+			if( argv[n][2] == 0 && n + 1 >= argc ){
 				FatalCode("Missing docroot argument for -t",1);
 			}
-			zDocRoot = argv[++n];
+			zDocRoot = OptArg(argv,&n);
 #else
 			Fatal("Built-in server not available (compiled without PHL_ENABLE_SERVER)");
 #endif
@@ -1410,11 +1422,11 @@ int main(int argc,char **argv)
 		}else if( c == 'd' ){
 			/* php CLI parity: -d name=value defines a php.ini entry
 			 * (repeatable; applied to the VM after compile, in order). */
-			if( n + 1 >= argc ){
+			if( argv[n][2] == 0 && n + 1 >= argc ){
 				FatalCode("Missing name=value argument for -d",1);
 			}
 			if( nIniDefine < (int)(sizeof(azIniDefine)/sizeof(azIniDefine[0])) ){
-				azIniDefine[nIniDefine++] = argv[++n];
+				azIniDefine[nIniDefine++] = OptArg(argv,&n);
 			}else{
 				FatalCode("Too many -d directives",1);
 			}
@@ -1424,10 +1436,10 @@ int main(int argc,char **argv)
 		}else if( c == 'c' ){
 			/* php CLI parity: -c file loads php.ini directives from a file
 			 * (name=value lines; [sections] and ;/# comments ignored). */
-			if( n + 1 >= argc ){
+			if( argv[n][2] == 0 && n + 1 >= argc ){
 				FatalCode("Missing file argument for -c",1);
 			}
-			zIniFile = argv[++n];
+			zIniFile = OptArg(argv,&n);
 		}else{
 			/* Display a help message and exit */
 			Help();
