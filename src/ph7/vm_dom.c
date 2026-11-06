@@ -4647,6 +4647,48 @@ static void DomAttrGoing(xmlNodePtr pNode)
  * one nobody holds is freed now by the same walk, which keeps any of its text
  * children PHP still holds. xmlRemoveProp freed both outright.
  */
+/*
+ * xmlSetProp and xmlSetNsProp REPLACE an existing attribute's value by freeing
+ * its text children, and a PHP variable may hold one of those -- `$t =
+ * $attr->firstChild; $el->setAttribute(...)`. php unlinks the held ones first
+ * (they read as detached afterwards) and lets libxml free the rest; these two
+ * do the same, the second finding the attribute exactly as xmlSetProp does
+ * (a prefixed name resolves its prefix in scope, or stays a plain name).
+ */
+static void DomAttrHeldChildrenOut(xmlAttrPtr pAttr)
+{
+	xmlNodePtr pChild,pNext;
+	if( pAttr == 0 || pAttr->type != XML_ATTRIBUTE_NODE ){
+		return;
+	}
+	for( pChild = pAttr->children ; pChild ; pChild = pNext ){
+		/* A held child's wrapper names the tree it is parked on. */
+		phl_domnode *pHeld = pChild->_private
+			? DomResOf((ph7_class_instance *)pChild->_private) : 0;
+		pNext = pChild->next;
+		if( pHeld && pHeld->pShell ){
+			xmlUnlinkNode(pChild);
+			DomOrphanAdd(pHeld->pShell,pChild);
+		}
+	}
+}
+static void DomSetPropGoing(xmlNodePtr pElem,xmlNsPtr pNs,const xmlChar *zName)
+{
+	const xmlChar *zLocal = zName;
+	if( pNs == 0 && zName && zName[0] ){
+		int nPfx = 0;
+		const xmlChar *zAfter = xmlSplitQName3(zName,&nPfx);
+		if( zAfter ){
+			xmlChar *zPfx = xmlStrndup(zName,nPfx);
+			pNs = xmlSearchNs(pElem->doc,pElem,zPfx);
+			xmlFree(zPfx);
+			if( pNs ){
+				zLocal = zAfter;
+			}
+		}
+	}
+	DomAttrHeldChildrenOut(xmlHasNsProp(pElem,zLocal,pNs ? pNs->href : 0));
+}
 static void DomAttrDispose(ph7_context *pCtx,phl_domnode *pNd,xmlAttrPtr pAttr)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -5631,6 +5673,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttribute)
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
+	DomSetPropGoing((xmlNodePtr)pNd->pNode,0,(const xmlChar *)zName);
 	xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)zName,(const xmlChar *)zVal);
 	if( DomThisModern(pCtx) ){
 		/* php 8.4 declares this one `void`: the write happens and the attribute
@@ -5820,6 +5863,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttributeNS)
 		 * default namespace, and the VALUE is the URI being bound. */
 		DomNsDeclare(pNode,sQ.zPrefix ? sQ.zLocal : 0,zVal);
 	}else{
+		DomSetPropGoing(pNode,pNs,sQ.zLocal);
 		xmlSetNsProp(pNode,pNs,sQ.zLocal,(const xmlChar *)zVal);
 	}
 	/* Either path may have declared something here -- and a declaration, new or
@@ -11702,6 +11746,7 @@ static void DomTokUpdate(xmlNodePtr pNode,SyBlob *pSet)
 		return;
 	}
 	SyBlobNullAppend(pSet);
+	DomSetPropGoing(pNode,0,(const xmlChar *)"class");
 	xmlSetProp(pNode,(const xmlChar *)"class",(const xmlChar *)SyBlobData(pSet));
 }
 /*
@@ -15359,6 +15404,7 @@ static int DomSetElemProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 			return DOM_SET_DONE;
 		}
 		if( pNd ){
+			DomSetPropGoing((xmlNodePtr)pNd->pNode,0,(const xmlChar *)(bClass ? "class" : "id"));
 			xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)(bClass ? "class" : "id"),
 				(const xmlChar *)SyBlobData(&sVal));
 		}
@@ -17619,6 +17665,7 @@ static int DomSetTokProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int
 		return DOM_SET_DONE;
 	}
 	if( pNode ){
+		DomSetPropGoing(pNode,0,(const xmlChar *)"class");
 		xmlSetProp(pNode,(const xmlChar *)"class",(const xmlChar *)SyBlobData(&sVal));
 	}
 	SyBlobRelease(&sVal);
