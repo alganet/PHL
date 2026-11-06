@@ -119,6 +119,24 @@ static int SxeIsPrefix(ph7_class_instance *pObj)
 {
 	return pObj ? (int)PH7_NativeAttrInt(pObj,SXE_ISP) : 0;
 }
+/*
+ * php's GET_NODE: an object that stands on no node refuses with an Error --
+ * a subclass whose constructor never ran the parent's, one made by
+ * newInstanceWithoutConstructor(), or a RECOVERED document with no root.
+ * Most of the surface asks this first; the few doors php answers anyway
+ * (__toString, valid, next, hasChildren, getChildren) do not.
+ */
+static int SxeIsReady(ph7_class_instance *pObj)
+{
+	return SxeNodeOf(pObj) != 0;
+}
+static int SxeUnready(ph7_context *pCtx)
+{
+	return PH7_VmThrowException(pCtx,"Error","SimpleXMLElement is not properly initialized");
+}
+#define SXE_UNREADY_MSG "SimpleXMLElement is not properly initialized"
+#define SXE_REFUSE_UNREADY(pCtx) \
+	do{ if( !SxeIsReady(PH7_ContextThis(pCtx)) ){ return SxeUnready(pCtx); } }while(0)
 /* The receiver of a native method, when it really is one of ours. */
 static ph7_class_instance * SxeThis(ph7_context *pCtx)
 {
@@ -1185,7 +1203,15 @@ static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *p
  */
 static void SxePropHook(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx *pCtx)
 {
-	if( PH7_NativeAttr(pThis,SXE_RES) == 0 ){
+	if( !SxeIsReady(pThis) ){
+		/* every name is still the handler's, and every access refuses -- at
+		 * STORE for a write, the door every write shape ends at */
+		if( pCtx->iMode == PH7_NATIVE_PROP_OWNS ){
+			pCtx->bAnswered = 1;
+		}else if( pCtx->iMode != PH7_NATIVE_PROP_WRITE ){
+			pCtx->zThrowClass = "Error";
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),SXE_UNREADY_MSG);
+		}
 		return;
 	}
 	if( pCtx->iMode == PH7_NATIVE_PROP_OWNS ){
@@ -1494,7 +1520,11 @@ static void SxeDimUnset(ph7_class_instance *pThis,PH7_NativeDimCtx *pDim)
 /* ph7_class::xDim -- one callback for all five modes. */
 static void SxeDimHook(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
 {
-	if( PH7_NativeAttr(pThis,SXE_RES) == 0 ){
+	if( !SxeIsReady(pThis) ){
+		if( pCtx->pResult != 0 || pCtx->iMode == PH7_NATIVE_DIM_UNSET ){
+			pCtx->zThrowClass = "Error";
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),SXE_UNREADY_MSG);
+		}
 		return;
 	}
 	if( pCtx->iMode == PH7_NATIVE_DIM_READ || pCtx->iMode == PH7_NATIVE_DIM_ISSET
@@ -1533,6 +1563,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_getName)
 	ph7_class_instance *pThis = SxeThis(pCtx);
 	xmlNodePtr pNode = pThis ? SxeMethodNode(pThis) : 0;
 	(void)nArg; (void)apArg;
+	SXE_REFUSE_UNREADY(pCtx);
 	if( pNode == 0 || pNode->name == 0 ){
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
@@ -1561,6 +1592,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_count)
 {
 	ph7_class_instance *pThis = SxeThis(pCtx);
 	(void)nArg; (void)apArg;
+	SXE_REFUSE_UNREADY(pCtx);
 	ph7_result_int64(pCtx,pThis ? SxeCount(pThis) : 0);
 	return PH7_OK;
 }
@@ -1594,6 +1626,7 @@ static int SxeSubQuestion(ph7_context *pCtx,int nArg,ph7_value **apArg,int iType
 	phl_domnode *pNd = pThis ? SxeResOf(pThis) : 0;
 	const char *zNs = 0;
 	int nNs = 0,bPrefix = 0;
+	SXE_REFUSE_UNREADY(pCtx);
 	if( pThis == 0 || pNode == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
@@ -1664,8 +1697,10 @@ static void SxeUsedNs(ph7_vm *pVm,xmlNodePtr pNode,int bRecursive,ph7_value *pOu
 SXE_METHOD(vm_builtin_SimpleXMLElement_getNamespaces)
 {
 	ph7_class_instance *pThis = SxeThis(pCtx);
-	ph7_value *pOut = ph7_context_new_array(pCtx);
+	ph7_value *pOut;
 	int bRec = nArg > 0 && ph7_value_to_bool(apArg[0]);
+	SXE_REFUSE_UNREADY(pCtx);
+	pOut = ph7_context_new_array(pCtx);
 	if( pOut == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
@@ -1707,6 +1742,11 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_getDocNamespaces)
 	int bRoot = nArg > 1 ? ph7_value_to_bool(apArg[1]) : 1;
 	xmlNodePtr pNode = pThis ? SxeNodeOf(pThis) : 0;
 	ph7_value *pOut;
+	if( bRoot ? (pNd == 0 || pNd->pShell == 0) : !SxeIsReady(pThis) ){
+		/* from the root this asks for the DOCUMENT, not the node -- a
+		 * recovered document with no root answers false below */
+		return SxeUnready(pCtx);
+	}
 	if( pNode == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -1780,6 +1820,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_asXML)
 	ph7_class_instance *pThis = SxeThis(pCtx);
 	SyBlob sOut;
 	int bOk;
+	SXE_REFUSE_UNREADY(pCtx);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 	bOk = SxeDumpXml(pThis,&sOut);
 	if( !bOk ){
@@ -1857,6 +1898,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_xpath)
 	SyBlob sExpr;
 	sxu32 nMark;
 	int i;
+	SXE_REFUSE_UNREADY(pCtx);
 	if( pThis == 0 || pNode == 0 || SxeTypeOf(pThis) == SXE_ITER_ATTRLIST ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
@@ -1996,6 +2038,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_registerXPathNamespace)
 	const char *zPfx = nArg > 0 ? ph7_value_to_string(apArg[0],&nPfx) : "";
 	const char *zUri = nArg > 1 ? ph7_value_to_string(apArg[1],&nUri) : "";
 	ph7_value sKey,sVal;
+	SXE_REFUSE_UNREADY(pCtx);
 	if( pThis == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2108,6 +2151,10 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addChild)
 	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
 			"Cannot add child. Parent is not a permanent member of the XML tree");
+		if( !SxeIsReady(PH7_ContextThis(pCtx)) ){
+			/* php warns, and its GET_NODE has already raised */
+			return SxeUnready(pCtx);
+		}
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
@@ -2193,6 +2240,9 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 	}
 	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Unable to locate parent Element");
+		if( !SxeIsReady(PH7_ContextThis(pCtx)) ){
+			return SxeUnready(pCtx);
+		}
 		return PH7_OK;
 	}
 	if( nArg > 1 ){
@@ -2261,6 +2311,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_rewind)
 {
 	ph7_class_instance *pThis = SxeThis(pCtx);
 	(void)nArg; (void)apArg;
+	SXE_REFUSE_UNREADY(pCtx);
 	if( pThis ){
 		SxeSetCurrent(pCtx->pVm,pThis,SxeIterFirst(pThis));
 	}
