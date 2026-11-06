@@ -9307,7 +9307,27 @@ static int vm_builtin_ReflectionParameter_getClass(ph7_context *pCtx, int nArg, 
 		nType = nClass;
 	}
 	{
-		ph7_class *pClass = PH7_VmExtractClass(pCtx->pVm, zType, (sxu32)nType, FALSE, 0);
+		ph7_class *pClass;
+		int bSelf = ReflectTypeNameIs(zType, nType, "self");
+		if( bSelf || ReflectTypeNameIs(zType, nType, "parent") ){
+			/* php resolves the two keywords against the FUNCTION's scope: a
+			 * closure's is the class it is bound to, and none is a refusal */
+			ph7_class *pScope = sRef.pClosure ? ReflectClosureScopeOf(pCtx->pVm, &sRef) : sRef.pClass;
+			if( pScope == 0 ){
+				return PH7_VmThrowException(pCtx, "ReflectionException",
+					"Parameter uses \"%s\" as type but function is not a class member",
+					bSelf ? "self" : "parent");
+			}
+			if( !bSelf ){
+				if( pScope->pBase == 0 ){
+					return PH7_VmThrowException(pCtx, "ReflectionException",
+						"Parameter uses \"parent\" as type although class does not have a parent");
+				}
+				pScope = pScope->pBase;
+			}
+			return ReflectResultClassOf(pCtx, pScope);
+		}
+		pClass = PH7_VmExtractClass(pCtx->pVm, zType, (sxu32)nType, FALSE, 0);
 		if( pClass == 0 ){
 			return PH7_VmThrowException(pCtx, "ReflectionException",
 				"Class \"%.*s\" does not exist", nType, zType);
