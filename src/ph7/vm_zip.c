@@ -3918,6 +3918,20 @@ static int ZipAddMatches(ph7_context *pCtx,phl_zip *pZip,SyBlob *pHit,SySet *pSe
 		}
 		SyBlobInit(&sEntry,&pCtx->pVm->sAllocator);
 		ZipGlobEntryName(pOpt,(const char *)SyBlobData(&sPath),SyBlobLength(&sPath),&sEntry);
+		if( SyBlobLength(&sEntry) > (sxu32)(PHL_DIR_RECORD - 1) && pOpt
+		 && ph7_value_is_array(pOpt) && ph7_array_fetch(pOpt,"add_path",-1) != 0 ){
+			/* php measures add_path plus the stripped path against MAXPATHLEN,
+			 * and stops the whole call there -- the entries before it stay */
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Entry name too long (max: %d, %u given)",PHL_DIR_RECORD - 2,
+				(unsigned)SyBlobLength(&sEntry));
+			SyBlobRelease(&sEntry);
+			SyBlobRelease(&sPath);
+			ph7_context_release_value(pCtx,pVal);
+			ph7_context_release_value(pCtx,pArray);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
 		pEnt = ZipAddSlot(pCtx,pZip,(const char *)SyBlobData(&sEntry),
 			SyBlobLength(&sEntry),iFlags,&rc);
 		SyBlobRelease(&sEntry);
