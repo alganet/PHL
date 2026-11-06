@@ -1541,21 +1541,43 @@ static void FilterUrlOne(ph7_vm *pVm,io_private *pDev,const char *zList,int nLis
 		}
 		if( j > i ){
 			int bOk = 1;
+			/* php url-decodes each name first (php_url_decode: %XX, and + as a
+			 * space), so `convert.iconv.UTF-8%2FISO-8859-1` names the filter
+			 * with a slash in it -- the one character the url form cannot
+			 * carry raw. A decoded NUL ends the name, as php's C string does. */
+			char zName[256];
+			int k = i,nName = 0;
+			while( k < j && nName < (int)sizeof(zName) - 1 ){
+				char c = zList[k];
+				if( c == '%' && k + 2 < j && SyisHex(zList[k+1]) && SyisHex(zList[k+2]) ){
+					c = (char)((SyHexToint(zList[k+1]) << 4) | SyHexToint(zList[k+2]));
+					k += 3;
+				}else{
+					if( c == '+' ){
+						c = ' ';
+					}
+					k++;
+				}
+				if( c == 0 ){
+					break;
+				}
+				zName[nName++] = c;
+			}
 			if( iChains & PHL_STREAM_FILTER_READ ){
-				bOk = PH7_StreamFilterAttach(pVm,pDev,&zList[i],j-i,
+				bOk = PH7_StreamFilterAttach(pVm,pDev,zName,nName,
 					PHL_STREAM_FILTER_READ,0,0,0) != 0;
 			}
 			if( bOk && (iChains & PHL_STREAM_FILTER_WRITE) ){
-				bOk = PH7_StreamFilterAttach(pVm,pDev,&zList[i],j-i,
+				bOk = PH7_StreamFilterAttach(pVm,pDev,zName,nName,
 					PHL_STREAM_FILTER_WRITE,0,0,0) != 0;
 			}
 			if( !bOk ){
 				/* The URL form says it TWICE: once about the name and once about
 				 * the chain it could not be put on. The open still succeeds —
 				 * php opens the resource with the filters it could make. */
-				char zMsg[160];
+				char zMsg[320];
 				SyBufferFormat(zMsg,sizeof(zMsg),"Unable to create filter (%.*s)",
-					j-i,&zList[i]);
+					nName,zName);
 				PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,zMsg);
 			}
 		}
