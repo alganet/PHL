@@ -1280,9 +1280,19 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php's php_session_initialize() marks the session active BEFORE it asks the
+	 * store anything, so a handler's open(), read(), validateId() and
+	 * create_sid() run inside an active session (session_status() says so, and
+	 * SessionHandler's own methods depend on it); every failure below takes it
+	 * back. The array an earlier session still held after `unset($_SESSION)`
+	 * is let go first: this one's is $_SESSION again. */
+	VmSessDropHeld(pVm);
+	pVm->iSessStatus = VM_SESSION_ACTIVE;
 	if( VmSessHasUser(pVm) && !VmSessUserOpen(pVm) ){
-		/* php opens the store first of all, and stops right there. */
+		/* php opens the store first of all, and stops right there: its abort
+		 * closes the store while the session is still active. */
 		VmSessCloseStore(pVm);
+		pVm->iSessStatus = VM_SESSION_NONE;
 		VmSessStoreFailed(pVm,"session_start",0);
 		SyBlobReset(&pVm->sSessId);
 		ph7_result_bool(pCtx,0);
@@ -1361,11 +1371,13 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( bUser ){
 			VmSessCloseStore(pVm);
 		}
+		pVm->iSessStatus = VM_SESSION_NONE;
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	if( !VmSessHasUser(pVm) && !VmSessOpenStore(pVm,&sFile,"session_start") ){
 		/* php's files store fails this in its READ, after the track init. */
+		pVm->iSessStatus = VM_SESSION_NONE;
 		VmSessTrackInit(pVm);
 		SyBlobRelease(&sFile);
 		SyBlobReset(&pVm->sSessId);
@@ -1374,12 +1386,17 @@ static int vm_builtin_session_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 	}
 	iLoad = VmSessLoad(pCtx,&sFile,"session_start");
 	SyBlobRelease(&sFile);
+	if( iLoad < 0 || iLoad == 0 ){
+		pVm->iSessStatus = VM_SESSION_NONE;
+	}
 	if( iLoad < 0 ){
 		return PH7_EXCEPTION;
 	}
 	if( iLoad == 2 ){
-		/* php aborts (close()), then warns, and the id goes. */
+		/* php aborts (close(), the session still active), then warns, and
+		 * the id goes. */
 		VmSessCloseStore(pVm);
+		pVm->iSessStatus = VM_SESSION_NONE;
 		VmSessStoreFailed(pVm,"session_start",1);
 		SyBlobReset(&pVm->sSessId);
 		ph7_result_bool(pCtx,0);
@@ -2003,9 +2020,39 @@ static int vm_builtin_session_cache_expire(ph7_context *pCtx,int nArg,ph7_value 
  * read($id) { …; return parent::read($id); } }`. Its methods are the same C
  * routines the engine's own store uses, so the two cannot drift.
  */
+/*
+ * php's PS_SANITY_CHECK: SessionHandler delegates to the store session.save_handler
+ * named before the userland one replaced it, and only while a session is active
+ * -- outside one, or with no such store, it is an Error. read(), write(),
+ * destroy(), gc() and close() also need the parent's open() to have succeeded
+ * (PS_SANITY_CHECK_IS_OPEN): a warning and false otherwise. Answers 1 when the
+ * call must stop (the result already set or the Error thrown).
+ */
+static int SessHandlerRefused(ph7_context *pCtx,int bNeedOpen)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	if( pVm->iSessStatus != VM_SESSION_ACTIVE ){
+		PH7_VmThrowException(pCtx,"Error","Session is not active");
+		return 1;
+	}
+	if( !pVm->bSessDefaultMod ){
+		PH7_VmThrowException(pCtx,"Error","Cannot call default session handler");
+		return 1;
+	}
+	if( bNeedOpen && !pVm->bSessParentOpen ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Parent session handler is not open");
+		ph7_result_bool(pCtx,0);
+		return 1;
+	}
+	return 0;
+}
 static int vm_builtin_SessionHandler_open(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
+	if( SessHandlerRefused(pCtx,0) ){
+		return PH7_OK;
+	}
+	pVm->bSessParentOpen = 1;
 	if( nArg > 0 ){
 		int nPath = 0;
 		const char *zPath = ph7_value_to_string(apArg[0],&nPath);
@@ -2022,6 +2069,10 @@ static int vm_builtin_SessionHandler_close(ph7_context *pCtx,int nArg,ph7_value 
 {
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( SessHandlerRefused(pCtx,1) ){
+		return PH7_OK;
+	}
+	pCtx->pVm->bSessParentOpen = 0;
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -2039,6 +2090,9 @@ static int vm_builtin_SessionHandler_read(ph7_context *pCtx,int nArg,ph7_value *
 	ph7_vm *pVm = pCtx->pVm;
 	SyBlob sFile;
 	ph7_value sData;
+	if( SessHandlerRefused(pCtx,1) ){
+		return PH7_OK;
+	}
 	if( nArg < 1 ){
 		ph7_result_string(pCtx,"",0);
 		return PH7_OK;
@@ -2064,6 +2118,9 @@ static int vm_builtin_SessionHandler_write(ph7_context *pCtx,int nArg,ph7_value 
 	SyBlob sFile;
 	int nData = 0;
 	const char *zData = "";
+	if( SessHandlerRefused(pCtx,1) ){
+		return PH7_OK;
+	}
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2082,6 +2139,9 @@ static int vm_builtin_SessionHandler_destroy(ph7_context *pCtx,int nArg,ph7_valu
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SyBlob sFile;
+	if( SessHandlerRefused(pCtx,1) ){
+		return PH7_OK;
+	}
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2101,6 +2161,9 @@ static int vm_builtin_SessionHandler_gc(ph7_context *pCtx,int nArg,ph7_value **a
 	sxi64 iMaxLife = nArg > 0
 		? ph7_value_to_int64(apArg[0])
 		: PH7_VmIniGetInt(pCtx->pVm,"session.gc_maxlifetime",1440);
+	if( SessHandlerRefused(pCtx,1) ){
+		return PH7_OK;
+	}
 	ph7_result_int64(pCtx,VmSessGcFiles(pCtx->pVm,iMaxLife));
 	return PH7_OK;
 }
@@ -2109,6 +2172,9 @@ static int vm_builtin_SessionHandler_create_sid(ph7_context *pCtx,int nArg,ph7_v
 	SyBlob sId;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( SessHandlerRefused(pCtx,0) ){
+		return PH7_OK;
+	}
 	SyBlobInit(&sId,&pCtx->pVm->sAllocator);
 	VmSessGenId(pCtx->pVm,&sId);
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sId),(int)SyBlobLength(&sId));
@@ -2162,6 +2228,7 @@ static int vm_builtin_session_set_save_handler(ph7_context *pCtx,int nArg,ph7_va
 	PH7_MemObjRelease(&pVm->sSessHandler);
 	PH7_MemObjStore(apArg[0],&pVm->sSessHandler);
 	pVm->bSessOpened = 0;
+	pVm->bSessDefaultMod = 1;   /* the store before "user" becomes SessionHandler's */
 	PH7_VmIniSet(pVm,"session.save_handler",sizeof("session.save_handler")-1,
 		"user",sizeof("user")-1,"session_set_save_handler()");
 	ph7_result_bool(pCtx,1);
@@ -2218,6 +2285,7 @@ static int vm_builtin_session_module_name(ph7_context *pCtx,int nArg,ph7_value *
 		}
 		PH7_VmIniSet(pVm,"session.save_handler",sizeof("session.save_handler")-1,
 			zVal,(sxu32)nVal,"session_module_name()");
+		pVm->bSessDefaultMod = 1;
 	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOld),(int)SyBlobLength(&sOld));
 	SyBlobRelease(&sOld);

@@ -4906,6 +4906,10 @@ struct ph7_vm
 	                             * of callables the procedural form passes. NULL = the built-in
 	                             * `files` store. */
 	sxu8 bSessOpened;           /* a userland handler's open() has run for this session */
+	sxu8 bSessParentOpen;       /* php's mod_user_is_open: SessionHandler::open() succeeded
+	                             * and no SessionHandler::close() since */
+	sxu8 bSessDefaultMod;       /* php's default_mod is set: session.save_handler changed at
+	                             * run time, so SessionHandler has a store to delegate to */
 	SyBlob sSessData;           /* the payload the store last handed back or was handed: what
 	                             * session.lazy_write compares the next write against */
 	char zLazyErr[512];         /* the Error a lazy initialization refused with (PH7_ClassInstanceLazyThrow) */
