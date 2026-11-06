@@ -288,7 +288,7 @@ static void LibxmlStructuredErr(void *pUserData,xmlErrorPtr pErr)
  *
  * The signature is printf-style, so the message is formatted here.
  */
-static void LibxmlGenericErr(void *pUserData,const char *zFmt,...)
+PH7_PRIVATE void PH7_LibxmlGenericErr(void *pUserData,const char *zFmt,...)
 {
 	ph7_vm *pVm = (ph7_vm *)pUserData;
 	SyBlob sMsg;
@@ -320,7 +320,7 @@ static void LibxmlGenericSet(ph7_vm *pVm,int bOn)
 #pragma warning(push)
 #pragma warning(disable:4996)
 #endif
-	xmlSetGenericErrorFunc(bOn ? (void *)pVm : 0,bOn ? LibxmlGenericErr : 0);
+	xmlSetGenericErrorFunc(bOn ? (void *)pVm : 0,bOn ? PH7_LibxmlGenericErr : 0);
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

@@ -13498,31 +13498,13 @@ DOM_METHOD(vm_builtin_DOMXPath_registerPhpFunctionNS)
 #define DOM_VAL_RELAX  1
 
 /*
- * Schema, RelaxNG and DTD-validity diagnostics: onto the shared per-VM queue
- * through PH7_LibxmlQueueError, exactly like the global structured handler.
- *
- * php installs libxml's printf-style pair here instead, which is why its
- * validation diagnostics read as libxml writes them -- "I/O warning : failed
- * to load external entity ...", a parse error over three lines with the
- * offending source and a caret under it -- while every message this engine
- * drains is one structured record with its location appended.  The structured
- * handler is the one this file must keep: it is also what feeds
- * `libxml_get_errors()`, and php's own switches to exactly this shape once
- * `libxml_use_internal_errors(true)` is on.  The ANSWERS agree; the wording of
- * a failure does not (the error-format class).
+ * A validation run's diagnostics are libxml's printf-style ones, as php's are:
+ * php gives the schema and RelaxNG contexts its generic handler (see
+ * DomValidateRun), so a validity error reads as the bare message and a schema
+ * that will not parse reads as libxml's own report. With
+ * `libxml_use_internal_errors(true)` the global structured handler the raw
+ * capture window installs takes precedence and feeds `libxml_get_errors()`.
  */
-#if LIBXML_VERSION >= 21200
-static void DomSchemaErr(void *pUserData,const xmlError *pErr)
-#else
-static void DomSchemaErr(void *pUserData,xmlErrorPtr pErr)
-#endif
-{
-	if( pErr == 0 ){
-		return;
-	}
-	PH7_LibxmlQueueError((ph7_vm *)pUserData,(int)pErr->level,pErr->code,pErr->line,
-		pErr->int2,pErr->message,pErr->file);
-}
 /* php's own last word when a schema will not parse, under the method's name. */
 static void DomValidateSaySo(ph7_vm *pVm,const char *zFn,const char *zWhat)
 {
@@ -13577,7 +13559,12 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	nMark = PH7_LibxmlCaptureBegin(pVm);
+	/* php hands every context of the run its printf-style handler and installs
+	 * no structured one: a validity error arrives as the bare message (no
+	 * "in <file>, line: n"), and a schema that will not even parse arrives as
+	 * libxml's own multi-line report. The raw window is that channel, with the
+	 * structured handler kept for libxml_use_internal_errors() alone. */
+	nMark = PH7_LibxmlCaptureBeginRaw(pVm);
 	if( iKind == DOM_VAL_SCHEMA ){
 		xmlSchemaParserCtxtPtr pParser = bFile ? xmlSchemaNewParserCtxt(zSrc)
 		                                       : xmlSchemaNewMemParserCtxt(zSrc,nSrc);
@@ -13588,7 +13575,8 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		xmlSchemaSetParserStructuredErrors(pParser,DomSchemaErr,pVm);
+		xmlSchemaSetParserErrors(pParser,(xmlSchemaValidityErrorFunc)PH7_LibxmlGenericErr,
+			(xmlSchemaValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
 		pSchema = xmlSchemaParse(pParser);
 		xmlSchemaFreeParserCtxt(pParser);
 		if( pSchema == 0 ){
@@ -13607,7 +13595,8 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		if( bCreate ){
 			xmlSchemaSetValidOptions(pValid,XML_SCHEMA_VAL_VC_I_CREATE);
 		}
-		xmlSchemaSetValidStructuredErrors(pValid,DomSchemaErr,pVm);
+		xmlSchemaSetValidErrors(pValid,(xmlSchemaValidityErrorFunc)PH7_LibxmlGenericErr,
+			(xmlSchemaValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
 		iRc = xmlSchemaValidateDoc(pValid,(xmlDocPtr)pDocNd->pNode);
 		xmlSchemaFreeValidCtxt(pValid);
 		xmlSchemaFree(pSchema);
@@ -13621,7 +13610,8 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		xmlRelaxNGSetParserStructuredErrors(pParser,DomSchemaErr,pVm);
+		xmlRelaxNGSetParserErrors(pParser,(xmlRelaxNGValidityErrorFunc)PH7_LibxmlGenericErr,
+			(xmlRelaxNGValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
 		pSchema = xmlRelaxNGParse(pParser);
 		xmlRelaxNGFreeParserCtxt(pParser);
 		if( pSchema == 0 ){
@@ -13637,7 +13627,8 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		xmlRelaxNGSetValidStructuredErrors(pValid,DomSchemaErr,pVm);
+		xmlRelaxNGSetValidErrors(pValid,(xmlRelaxNGValidityErrorFunc)PH7_LibxmlGenericErr,
+			(xmlRelaxNGValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
 		iRc = xmlRelaxNGValidateDoc(pValid,(xmlDocPtr)pDocNd->pNode);
 		xmlRelaxNGFreeValidCtxt(pValid);
 		xmlRelaxNGFree(pSchema);

@@ -7373,6 +7373,9 @@ PH7_PRIVATE void PH7_LibxmlClearErrors(ph7_vm *pVm);
 PH7_PRIVATE phl_xmldoc * PH7_LibxmlNewDoc(ph7_vm *pVm,void *pXmlDocPtr);
 PH7_PRIVATE sxu32 PH7_LibxmlCaptureBegin(ph7_vm *pVm);
 PH7_PRIVATE sxu32 PH7_LibxmlCaptureBeginRaw(ph7_vm *pVm);
+/* libxml's printf-style (generic) channel into the VM's queue; userdata is the
+ * ph7_vm. Also what a validation context takes as its error/warning callback. */
+PH7_PRIVATE void PH7_LibxmlGenericErr(void *pUserData,const char *zFmt,...);
 PH7_PRIVATE void PH7_LibxmlCaptureEnd(ph7_vm *pVm,sxu32 nMark,const char *zFnName);
 PH7_PRIVATE void PH7_LibxmlDropErrors(ph7_vm *pVm,sxu32 nMark);
 /* Push one error onto the per-VM queue + last-error slot (strings copied).
