@@ -4146,8 +4146,8 @@ static int vm_builtin_ReflectionReference_fromArrayElement(ph7_context *pCtx, in
 	}
 	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
 	if( PH7_HashmapLookup(pMap, apArg[1], &pNode) != SXRET_OK || pNode == 0 ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
+		/* a key the array lacks is refused; one that holds no reference is null */
+		return PH7_VmThrowException(pCtx, "ReflectionException", "Array key not found");
 	}
 	if( PH7_VmSlotRefCount(pVm, pNode->nValIdx) < 2 ){
 		ph7_result_null(pCtx);
