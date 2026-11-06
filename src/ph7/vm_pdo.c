@@ -713,6 +713,15 @@ PH7_PRIVATE sxi32 PH7_PdoRaiseImpl(ph7_context *pCtx,phl_pdo *pConn,const char *
 #define PDO_SQLITE_ATTR_BUSY_STATEMENT        1003
 #define PDO_SQLITE_ATTR_TRANSACTION_MODE 1005
 
+PH7_PRIVATE sxi32 PH7_PdoUninit(ph7_context *pCtx,const char *zFallback)
+{
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( pThis ){
+		return PH7_VmThrowException(pCtx,"Error","%z object is uninitialized",
+			&pThis->pClass->sDisp);
+	}
+	return PH7_VmThrowException(pCtx,"Error","%s object is uninitialized",zFallback);
+}
 /* One int-keyed element of an array value, or 0 when the key is absent. */
 static ph7_value * PdoArrayAtInt(ph7_vm *pVm,ph7_value *pArray,sxi64 iKey)
 {
@@ -887,7 +896,7 @@ static int vm_builtin_PDO_getAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 	phl_pdo *pConn = PdoOfInstance(PH7_ContextThis(pCtx));
 	ph7_int64 iAttr;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	iAttr = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
@@ -952,7 +961,7 @@ static int vm_builtin_PDO_setAttribute(ph7_context *pCtx,int nArg,ph7_value **ap
 	ph7_int64 iAttr;
 	ph7_value *pVal;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	iAttr = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
@@ -1088,7 +1097,7 @@ static int vm_builtin_PDO_exec(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	int nSql = 0;   /* the length is only written when the argument IS read */
 	ph7_int64 nChange;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	zSql = nArg > 0 ? ph7_value_to_string(apArg[0],&nSql) : 0;
@@ -1118,7 +1127,7 @@ static int vm_builtin_PDO_errorCode(ph7_context *pCtx,int nArg,ph7_value **apArg
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( pConn->iErrState == PDO_ERR_NONE ){
 		ph7_result_null(pCtx);
@@ -1190,7 +1199,7 @@ static int vm_builtin_PDO_errorInfo(ph7_context *pCtx,int nArg,ph7_value **apArg
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	return PdoBuildErrorInfo(pCtx,pConn,pConn->iErrState,pConn->zSqlState);
 }
@@ -1210,7 +1219,7 @@ static int vm_builtin_PDO_lastInsertId(ph7_context *pCtx,int nArg,ph7_value **ap
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"%qd",PH7_PdoSqliteLastInsertId(pConn));
@@ -1765,7 +1774,7 @@ static int vm_builtin_PDOStatement_fetchObject(ph7_context *pCtx,int nArg,ph7_va
 	ph7_value sRes;
 	sxi32 rc;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	pClass = PdoResolveFetchClass(pCtx,nArg > 0 ? apArg[0] : 0,TRUE,&rc);
 	if( pClass == 0 ){
@@ -1920,7 +1929,7 @@ static int vm_builtin_PDOStatement_bindColumn(ph7_context *pCtx,int nArg,ph7_val
 	ph7_value *pKey;
 	int iPos = 0,iType;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	pKey = nArg > 0 ? apArg[0] : 0;
 	iType = nArg > 2 ? (int)ph7_value_to_int64(apArg[2]) : PDO_PARAM_STR;
@@ -2417,7 +2426,7 @@ PH7_PRIVATE int PH7_PdoSqliteOpenBlobMethod(ph7_context *pCtx,int nArg,ph7_value
 	ph7_int64 iRow;
 	int iFlags;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	zTable  = nArg > 0 ? ph7_value_to_string(apArg[0],&nTable) : "";
 	zColumn = nArg > 1 ? ph7_value_to_string(apArg[1],&nColumn) : "";
@@ -2874,7 +2883,7 @@ static int vm_builtin_PDOStatement_fetch(ph7_context *pCtx,int nArg,ph7_value **
 	int iMode;
 	sxi32 rcFlags;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	iMode = nArg > 0 ? (int)ph7_value_to_int64(apArg[0]) : PDO_FETCH_DEFAULT;
 	rcFlags = PdoCheckFetchFlags(pCtx,iMode,"PDOStatement::fetch",1,"mode");
@@ -3037,7 +3046,7 @@ static int vm_builtin_PDOStatement_getColumnMeta(ph7_context *pCtx,int nArg,ph7_
 	const char *zNative;
 	SyBlob sName;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	iCol = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
 	if( iCol < 0 ){
@@ -3134,7 +3143,7 @@ static int vm_builtin_PDOStatement_nextRowset(ph7_context *pCtx,int nArg,ph7_val
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	ph7_result_bool(pCtx,0);
 	PdoStmtFailed(pSt,"IM001");
@@ -3154,7 +3163,7 @@ static int vm_builtin_PDOStatement_fetchColumn(ph7_context *pCtx,int nArg,ph7_va
 	ph7_int64 iCol;
 	ph7_value *pRow,*pCell;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	iCol = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
 	if( iCol < 0 ){
@@ -3354,7 +3363,7 @@ static int vm_builtin_PDOStatement_setFetchMode(ph7_context *pCtx,int nArg,ph7_v
 	phl_pdo_stmt *pSt = PdoStmtOfInstance(PH7_ContextThis(pCtx));
 	sxi32 rc;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	rc = PdoSetupFetchMode(pCtx,pSt,nArg,apArg,1,"PDOStatement::setFetchMode","mode");
 	if( rc != PH7_OK ){
@@ -3413,7 +3422,7 @@ static int vm_builtin_PDOStatement_fetchAll(ph7_context *pCtx,int nArg,ph7_value
 	int bGroup,bUnique;
 	sxi32 rc;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	iMode = nArg > 0 ? (int)ph7_value_to_int64(apArg[0]) : PDO_FETCH_DEFAULT;
 	rc = PdoCheckFetchFlags(pCtx,iMode,"PDOStatement::fetchAll",1,"mode");
@@ -3649,7 +3658,7 @@ static int vm_builtin_PDOStatement_columnCount(ph7_context *pCtx,int nArg,ph7_va
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	ph7_result_int(pCtx,pSt->bExecuted ? PH7_PdoSqliteColumnCount(pSt) : 0);
 	return PH7_OK;
@@ -3673,7 +3682,7 @@ static int vm_builtin_PDOStatement_debugDumpParams(ph7_context *pCtx,int nArg,ph
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	pQuery = pSt->pOwner ? PH7_NativeAttr(pSt->pOwner,"queryString") : 0;
 	if( pQuery ){
@@ -3725,7 +3734,7 @@ static int vm_builtin_PDOStatement_getAttribute(ph7_context *pCtx,int nArg,ph7_v
 	phl_pdo_stmt *pSt = PdoStmtOfInstance(PH7_ContextThis(pCtx));
 	ph7_int64 iAttr;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	iAttr = nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0;
 	if( iAttr == PDO_SQLITE_ATTR_READONLY_STATEMENT ){
@@ -3752,7 +3761,7 @@ static int vm_builtin_PDOStatement_setAttribute(ph7_context *pCtx,int nArg,ph7_v
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	ph7_result_bool(pCtx,0);
 	return PH7_PdoRaiseImplStmt(pCtx,pSt,"PDOStatement::setAttribute","IM001",
@@ -3771,7 +3780,7 @@ static int vm_builtin_PDOStatement_rowCount(ph7_context *pCtx,int nArg,ph7_value
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	ph7_result_int64(pCtx,pSt->nChanges);
 	return PH7_OK;
@@ -3789,7 +3798,7 @@ static int vm_builtin_PDOStatement_closeCursor(ph7_context *pCtx,int nArg,ph7_va
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	if( pSt->pStmt ){
 		sqlite3_reset(pSt->pStmt);
@@ -3815,7 +3824,7 @@ static int vm_builtin_PDOStatement_errorCode(ph7_context *pCtx,int nArg,ph7_valu
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	if( pSt->iErrState == PDO_ERR_NONE ){
 		ph7_result_null(pCtx);
@@ -3830,7 +3839,7 @@ static int vm_builtin_PDOStatement_errorInfo(ph7_context *pCtx,int nArg,ph7_valu
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	return PdoBuildErrorInfo(pCtx,pSt->pConn,pSt->iErrState,pSt->zSqlState);
 }
@@ -3996,7 +4005,7 @@ static int vm_builtin_PDOStatement_getIterator(ph7_context *pCtx,int nArg,ph7_va
 		/* A statement no driver built -- `new PDOStatement()` -- refuses the door
 		 * the way every other method on one does, and `foreach` is that door: php
 		 * has nothing to iterate and says so instead of walking an empty set. */
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	if( PdoStmtWalkRefusal(pCtx,PdoStmtOfInstance(pThis)) ){
 		/* php refuses at the DOOR as well as at every step: `getIterator()` on a
@@ -4069,7 +4078,7 @@ static int PdoBindArgument(ph7_context *pCtx,int nArg,ph7_value **apArg,const ch
 	ph7_value *pKey;
 	int iType;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	pKey = nArg > 0 ? apArg[0] : 0;
 	iType = nArg > 2 ? (int)ph7_value_to_int64(apArg[2]) : PDO_PARAM_STR;
@@ -4208,7 +4217,7 @@ static int vm_builtin_PDOStatement_execute(ph7_context *pCtx,int nArg,ph7_value 
 	phl_pdo_stmt *pSt = PdoStmtOfInstance(PH7_ContextThis(pCtx));
 	int bOk = 1;
 	if( pSt == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDOStatement object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDOStatement");
 	}
 	PH7_PdoTouch(pSt->pConn);
 	PH7_PdoSqliteReset(pSt);
@@ -4292,7 +4301,7 @@ static int vm_builtin_PDO_prepare(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zSql;
 	int nSql = 0;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	zSql = nArg > 0 ? ph7_value_to_string(apArg[0],&nSql) : 0;
@@ -4343,7 +4352,7 @@ static int vm_builtin_PDO_quote(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	int nIn = 0,i;
 	SyBlob sOut;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	zIn = nArg > 0 ? ph7_value_to_string(apArg[0],&nIn) : "";
@@ -4381,7 +4390,7 @@ static int vm_builtin_PDO_query(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	const char *zSql;
 	int nSql = 0;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	PH7_PdoTouch(pConn);
 	zSql = nArg > 0 ? ph7_value_to_string(apArg[0],&nSql) : 0;
@@ -4462,7 +4471,7 @@ static int PdoTxRun(ph7_context *pCtx,const char *zSql,const char *zFn)
 {
 	phl_pdo *pConn = PdoOfInstance(PH7_ContextThis(pCtx));
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( PH7_PdoSqliteExec(pConn,zSql,(int)SyStrlen(zSql)) < 0 ){
 		ph7_result_bool(pCtx,0);
@@ -4478,7 +4487,7 @@ static int vm_builtin_PDO_beginTransaction(ph7_context *pCtx,int nArg,ph7_value 
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( PH7_PdoSqliteInTransaction(pConn) ){
 		return PH7_VmThrowException(pCtx,"PDOException",
@@ -4498,7 +4507,7 @@ static int vm_builtin_PDO_commit(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( !PH7_PdoSqliteInTransaction(pConn) ){
 		return PH7_VmThrowException(pCtx,"PDOException","There is no active transaction");
@@ -4511,7 +4520,7 @@ static int vm_builtin_PDO_rollBack(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( !PH7_PdoSqliteInTransaction(pConn) ){
 		return PH7_VmThrowException(pCtx,"PDOException","There is no active transaction");
@@ -4524,7 +4533,7 @@ static int vm_builtin_PDO_inTransaction(ph7_context *pCtx,int nArg,ph7_value **a
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	ph7_result_bool(pCtx,PH7_PdoSqliteInTransaction(pConn));
 	return PH7_OK;

@@ -994,7 +994,7 @@ static int vm_builtin_PdoSqlite_createFunction(ph7_context *pCtx,int nArg,ph7_va
 	const char *zName;
 	int nName = 0,nWant,iFlags;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
 	if( nArg < 2 || !ph7_value_is_callable(apArg[1]) ){
@@ -1027,7 +1027,7 @@ static int vm_builtin_PdoSqlite_createCollation(ph7_context *pCtx,int nArg,ph7_v
 	const char *zName;
 	int nName = 0;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
 	if( nArg < 2 || !ph7_value_is_callable(apArg[1]) ){
@@ -1056,7 +1056,7 @@ static int vm_builtin_PdoSqlite_createAggregate(ph7_context *pCtx,int nArg,ph7_v
 	const char *zName;
 	int nName = 0,nWant;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
 	if( nArg < 2 || !ph7_value_is_callable(apArg[1]) ){
@@ -1091,7 +1091,7 @@ static int vm_builtin_PdoSqlite_setAuthorizer(ph7_context *pCtx,int nArg,ph7_val
 	phl_pdo *pConn = PdoSqliteThis(pCtx);
 	phl_pdo_udf *pUdf;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	if( nArg < 1 || apArg[0] == 0 || (apArg[0]->iFlags & MEMOBJ_NULL) ){
 		PH7_PdoSqliteSetAuthorizer(pConn,0);
@@ -1121,7 +1121,7 @@ static int vm_builtin_PdoSqlite_loadExtension(ph7_context *pCtx,int nArg,ph7_val
 	SyBlob sName;
 	int bOk;
 	if( pConn == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","PDO object is uninitialized");
+		return PH7_PdoUninit(pCtx,"PDO");
 	}
 	zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
 	SyBlobInit(&sName,&pCtx->pVm->sAllocator);

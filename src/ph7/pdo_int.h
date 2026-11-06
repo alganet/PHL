@@ -281,6 +281,9 @@ PH7_PRIVATE void PH7_PdoSqliteBlobSweep(phl_pdo *pConn);
 /* vm_pdo.c owns the STREAM the method answers, so the driver unit's method
  * table reaches it by name. */
 PH7_PRIVATE int PH7_PdoSqliteOpenBlobMethod(ph7_context *pCtx,int nArg,ph7_value **apArg);
+/* php's "<class> object is uninitialized" Error, naming the RECEIVER's class
+ * (a subclass, or Pdo\Sqlite) -- zFallback when there is no receiver. */
+PH7_PRIVATE sxi32 PH7_PdoUninit(ph7_context *pCtx,const char *zFallback);
 PH7_PRIVATE void PH7_PdoSqliteExtendedCodes(phl_pdo *pConn,int bOn);
 PH7_PRIVATE void PH7_PdoSqliteBusyTimeout(phl_pdo *pConn,int iMillis);
 /* Statement plumbing. Prepare answers 0 on failure with the connection's error
