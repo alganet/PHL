@@ -10349,6 +10349,44 @@ static int vm_builtin_ReflectionProperty_getType(ph7_context *pCtx, int nArg, ph
 		return ReflectResultObject(pCtx, ReflectMakeType(pCtx, zT, (int)SyStrlen(zT)));
 	}
 }
+static void ReflectFuncFromMethod(ph7_vm *pVm, ph7_class *pClass, ph7_class_method *pMeth,
+	ReflectFuncRef *pOut);
+/*
+ * ReflectionProperty::getSettableType(): what a WRITE may hand the property.
+ * php answers `never` for a get-only virtual property, the `set` hook's own
+ * parameter type where it declares one (a widening `set(int|string $value)`),
+ * and the property's type otherwise -- null for an untyped one.
+ */
+static int vm_builtin_ReflectionProperty_getSettableType(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ReflectMemberRef sRef;
+	ph7_class_attr *pAttr;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || (pAttr = sRef.pAttr) == 0 ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) && (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_GET)
+	 && (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) == 0 ){
+		return ReflectResultObject(pCtx, ReflectMakeType(pCtx, "never", (int)sizeof("never")-1));
+	}
+	if( (pAttr->iFlags & PH7_CLASS_ATTR_HOOK_SET) && pAttr->pDeclClass ){
+		char zHook[128];
+		int nHook = SyBufferFormat(zHook, sizeof(zHook), "__phl_hook_set_%z", &pAttr->sName);
+		ph7_class_method *pSet = PH7_ClassExtractMethod(pAttr->pDeclClass, zHook, (sxu32)nHook);
+		if( pSet ){
+			ReflectFuncRef sFn;
+			ReflectParamDesc sDesc;
+			ReflectFuncFromMethod(pCtx->pVm, pAttr->pDeclClass, pSet, &sFn);
+			if( ReflectParamAt(&sFn, 0, &sDesc) && SyStringLength(&sDesc.sType) > 0 ){
+				return ReflectResultObject(pCtx, ReflectMakeType(pCtx,
+					SyStringData(&sDesc.sType), (int)SyStringLength(&sDesc.sType)));
+			}
+		}
+	}
+	return vm_builtin_ReflectionProperty_getType(pCtx, nArg, apArg);
+}
 static int vm_builtin_ReflectionProperty_hasDefaultValue(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ReflectMemberRef sRef;
@@ -11494,10 +11532,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionMember(ph7_vm *pVm)
 		{ "setAccessible", PH7_MOD_PUBLIC, "bool $accessible", "@void",
 		  vm_builtin_ReflectionProperty_setAccessible },
 		{ "getType",     PH7_MOD_PUBLIC, "", "@?ReflectionType", vm_builtin_ReflectionProperty_getType },
-		/* php's settable type differs from the declared one only for a hooked
-		 * property with a widening `set` — which PHL does not model. */
 		{ "getSettableType", PH7_MOD_PUBLIC, "", "?ReflectionType",
-		  vm_builtin_ReflectionProperty_getType },
+		  vm_builtin_ReflectionProperty_getSettableType },
 		{ "hasType",     PH7_MOD_PUBLIC, "", "@bool", vm_builtin_ReflectionProperty_hasType },
 		{ "hasDefaultValue", PH7_MOD_PUBLIC, "", "bool",
 		  vm_builtin_ReflectionProperty_hasDefaultValue },
