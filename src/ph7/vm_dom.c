@@ -12948,6 +12948,24 @@ struct DomXPathRestrict {
 	ph7_hashmap *pMap;
 	sxi32 rc;
 };
+/* php's name screen for registerPhpFunctions: not empty, and no NUL byte (the
+ * NCName grammar is registerPhpFunctionNS's alone). Checked AFTER the value's
+ * callability, so a bad callable under a bad name reports the callable. */
+static int DomXPathRestrictNameBad(const char *zName,int nName)
+{
+	return nName < 1 || memchr(zName,0,(size_t)nName) != 0;
+}
+static int DomXPathRestrictNameOk(struct DomXPathRestrict *pWalk,const char *zName,int nName)
+{
+	if( DomXPathRestrictNameBad(zName,nName) ){
+		pWalk->rc = PH7_VmThrowException(pWalk->pCtx,"ValueError",
+			"%s::registerPhpFunctions(): Argument #1 ($restrict) must be an array "
+			"containing valid callback names",
+			DomXPathClassName(PH7_ContextThis(pWalk->pCtx)));
+		return 0;
+	}
+	return 1;
+}
 static int DomXPathRestrictRow(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 {
 	struct DomXPathRestrict *pWalk = (struct DomXPathRestrict *)pUserData;
@@ -12968,16 +12986,31 @@ static int DomXPathRestrictRow(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	if( pKey && ph7_value_is_string(pKey) ){
 		int nKey = 0;
 		const char *zKey = ph7_value_to_string(pKey,&nKey);
+		if( !DomXPathRestrictNameOk(pWalk,zKey,nKey) ){
+			return PH7_ABORT;
+		}
 		DomXPathMapPut(pVm,pWalk->pMap,zKey,nKey,pVal);
 	}else{
-		/* ph7_value_to_string COERCES in place, which would rewrite the map's
-		 * own value; name off a copy. */
+		/* A listed callable is named by php's string conversion of it: an
+		 * array callable warns and becomes "Array", an object without
+		 * __toString() (a Closure) is an Error. The conversion runs on a copy,
+		 * since it would otherwise rewrite the map's own value. */
 		ph7_value sName;
 		int nName = 0;
-		const char *zName;
+		const char *zName = 0;
+		sxi32 rc;
 		PH7_MemObjInit(pVm,&sName);
 		PH7_MemObjStore(pVal,&sName);
-		zName = ph7_value_to_string(&sName,&nName);
+		rc = PH7_ValueToStringUV(pWalk->pCtx,&sName,&zName,&nName);
+		if( rc != PH7_OK ){
+			PH7_MemObjRelease(&sName);
+			pWalk->rc = rc;
+			return PH7_ABORT;
+		}
+		if( !DomXPathRestrictNameOk(pWalk,zName,nName) ){
+			PH7_MemObjRelease(&sName);
+			return PH7_ABORT;
+		}
 		DomXPathMapPut(pVm,pWalk->pMap,zName,nName,pVal);
 		PH7_MemObjRelease(&sName);
 	}
@@ -13026,13 +13059,18 @@ DOM_METHOD(vm_builtin_DOMXPath_registerPhpFunctions)
 		char zBuf[128];
 		const char *zWhy = PH7_VmCallableReason(pVm,apArg[0],zBuf,(int)sizeof(zBuf));
 		int nName = 0;
-		const char *zName;
+		const char *zName = ph7_value_to_string(apArg[0],&nName);
+		/* A lone name is screened BEFORE its callability, unlike an array row. */
+		if( DomXPathRestrictNameBad(zName,nName) ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"%s::registerPhpFunctions(): Argument #1 ($restrict) must be a valid callback name",
+				DomXPathClassName(PH7_ContextThis(pCtx)));
+		}
 		if( zWhy ){
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"%s::registerPhpFunctions(): Argument #1 ($restrict) must be a callable, %s",
 				DomXPathClassName(PH7_ContextThis(pCtx)),zWhy);
 		}
-		zName = ph7_value_to_string(apArg[0],&nName);
 		DomXPathMapPut(pVm,pMap,zName,nName,apArg[0]);
 	}
 	PH7_NativeSetAttrInt(pVm,pThis,XP_FNMODE,XP_MODE_LIST);
