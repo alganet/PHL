@@ -1963,6 +1963,17 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	if( iErr == 0 && pAnchor && pAnchor->parent != pParent ){
 		iErr = DOM_ERR_NOT_FOUND;
 	}
+	if( iErr == DOM_ERR_HIERARCHY && pAnchor && pAnchor->parent != pParent
+	 && DomThisModern(pCtx)
+	 && (pParent->type == XML_ELEMENT_NODE || pParent->type == XML_DOCUMENT_FRAG_NODE
+	  || pParent->type == XML_DOCUMENT_NODE || pParent->type == XML_HTML_DOCUMENT_NODE) ){
+		/* php 8.4's tree runs the spec's pre-insert order: once the receiver
+		 * can have children at all and the node is of this document, a
+		 * reference that is not a child is Not Found BEFORE the ancestor and
+		 * node-kind rules -- so `$el->insertBefore($el, $el)` is Not Found
+		 * there, where the 2004 tree answers Hierarchy. */
+		iErr = DOM_ERR_NOT_FOUND;
+	}
 	if( iErr ){
 		return DomThrow(pCtx,iErr);
 	}
