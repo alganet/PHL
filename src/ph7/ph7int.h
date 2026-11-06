@@ -7393,10 +7393,11 @@ PH7_PRIVATE void PH7_LibxmlQueueError(ph7_vm *pVm,int iLevel,int iCode,int iLine
 PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm);
 /* Read a document's bytes for a loader, through php's own stream layer, with
  * libxml's `failed to load external entity` warning already raised for a file
- * that is not there. ext/simplexml's two file doors want exactly what
- * DOMDocument::load() wants. */
+ * that is not there. ext/simplexml's two file doors want what DOMDocument::load()
+ * wants, except the NAME: bVerbatim keeps the path as written (simplexml's
+ * libxml knows its file by it) where load() resolves it. */
 PH7_PRIVATE int PH7_DomReadFile(ph7_context *pCtx,const char *zFile,int nFile,const char *zFn,
-	SyBlob *pBody,SyBlob *pPath);
+	SyBlob *pBody,SyBlob *pPath,int bVerbatim);
 /* The document-cached wrapper for one node of pShell's tree, creating the
  * document object if this tree has none yet. ext/simplexml's two import doors
  * are the only callers: every other wrap already has a document object in hand.

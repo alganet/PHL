@@ -2724,7 +2724,9 @@ static int SxeLoad(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile,
 		bPrefix = ph7_value_to_bool(apArg[iNsArg + 1]);
 	}
 	if( bFile ){
-		if( !PH7_DomReadFile(pCtx,zSrc,nSrc,zFn,&sBody,&sPath) ){
+		/* php's xmlReadFile knows the file by the name AS WRITTEN: the document
+		 * URI and a missing file's warning both say `sub/../doc.xml` */
+		if( !PH7_DomReadFile(pCtx,zSrc,nSrc,zFn,&sBody,&sPath,1) ){
 			return 0;
 		}
 		pShell = SxeParse(pCtx,(const char *)SyBlobData(&sBody),(int)SyBlobLength(&sBody),

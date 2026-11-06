@@ -7506,9 +7506,9 @@ DOM_METHOD(vm_builtin_DOMDocument_loadXML)
 static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const char *zFn,
 	SyBlob *pBody,SyBlob *pPath,int bVerbatim);
 PH7_PRIVATE int PH7_DomReadFile(ph7_context *pCtx,const char *zFile,int nFile,const char *zFn,
-	SyBlob *pBody,SyBlob *pPath)
+	SyBlob *pBody,SyBlob *pPath,int bVerbatim)
 {
-	return DomReadFileAs(pCtx,zFile,nFile,zFn,pBody,pPath,0);
+	return DomReadFileAs(pCtx,zFile,nFile,zFn,pBody,pPath,bVerbatim);
 }
 /*
  * bVerbatim: libxml is to know the file by the path AS WRITTEN rather than by
@@ -7648,7 +7648,7 @@ DOM_METHOD(vm_builtin_DOMDocument_load)
 			"DOMDocument::load(): Argument #1 ($filename) must not be empty");
 	}
 	if( !DomPathResolvable(pCtx,zFile,nFile)
-	 || !PH7_DomReadFile(pCtx,zFile,nFile,"DOMDocument::load",&sBody,&sPath) ){
+	 || !PH7_DomReadFile(pCtx,zFile,nFile,"DOMDocument::load",&sBody,&sPath,0) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -21553,7 +21553,7 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromFile)
 			"any null bytes");
 	}
 	if( !PH7_DomReadFile(pCtx,zFile,nFile,"Dom\\XMLDocument::createFromFile",
-			&sBody,&sPath) ){
+			&sBody,&sPath,0) ){
 		return PH7_VmThrowException(pCtx,"Exception","Cannot open file '%.*s'",
 			nFile,zFile);
 	}
