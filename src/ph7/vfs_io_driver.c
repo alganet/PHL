@@ -2927,8 +2927,13 @@ struct proc_private
 {
 	io_private base;   /* io_private-compatible header (base.iMagic == PROC_PRIVATE_MAGIC) */
 	int pid;           /* child process id */
-	int running;       /* TRUE until reaped by proc_close/proc_get_status */
-	int exit_code;     /* cached exit status once reaped */
+	/* php's waitpid_cached(): only an EXITED status is kept, since a stopped
+	 * or signalled one is not final -- so after a signal the next wait is the
+	 * system's ECHILD, which proc_get_status() reads as not running and
+	 * proc_close() as -1 */
+	int bCached;
+	int iCachedStatus;
+	SyBlob sCommand;   /* proc_get_status()'s `command`: the string, or argv[0] */
 	/* The parent ends this handle created and handed to $pipes. php's proc resource
 	 * OWNS them: its destructor closes every one before it waits, with the comment
 	 * "Close all pipes first, so that the child may exit" -- and proc_close() IS that
@@ -3235,6 +3240,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	char **azArgv = 0;      /* exec argv when the command is an array */
 	int nArgv = 0;
 	const char *zCmd = 0;   /* exec command when it is a string (via /bin/sh -c) */
+	SyBlob sKeepCmd;        /* what proc_get_status() names as `command` */
 	const char *zCwd = 0;
 	char **azEnv = 0;       /* constructed envp when an env array is supplied */
 	int nEnv = 0;
@@ -3527,10 +3533,19 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	}
 	/* Free the exec argv/env copies now that the child owns its own image; the
 	 * list of parent ends becomes the handle's */
+	{
+		/* php keeps the command string, or an array's first element */
+		const char *zKeep = azArgv ? azArgv[0] : zCmd;
+		SyBlobInit(&sKeepCmd,&pVm->sAllocator);
+		if( zKeep ){
+			SyBlobAppend(&sKeepCmd,zKeep,(sxu32)SyStrlen(zKeep));
+		}
+	}
 	ProcFreeSetup(pVm,azArgv,nArgv,azEnv,nEnv,aDesc,0);
 	/* Build the process resource */
 	pProc = (proc_private *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(proc_private));
 	if( pProc == 0 ){
+		SyBlobRelease(&sKeepCmd);
 		if( apEnd ){ SyMemBackendFree(&pVm->sAllocator,apEnd); }
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -3541,8 +3556,7 @@ PH7_PRIVATE int PH7_builtin_proc_open(ph7_context *pCtx,int nArg,ph7_value **apA
 	pProc->base.pOwnerVm = pVm;
 	pProc->base.iMagic = PROC_PRIVATE_MAGIC;
 	pProc->pid = (int)pid;
-	pProc->running = 1;
-	pProc->exit_code = 0;
+	pProc->sCommand = sKeepCmd;
 	for( i = 0 ; i < nEnd ; ++i ){
 		apEnd[i]->bHeld = 1;   /* proc_close() reaches it through this pointer */
 	}
@@ -3570,18 +3584,35 @@ static void ProcReleasePipes(proc_private *pProc)
 		pProc->apPipe = 0;
 	}
 }
-/* Reap the child if it has not been reaped yet, caching the exit code. */
-static void ProcReap(proc_private *pProc,int block)
+/* php's waitpid_cached() */
+static pid_t ProcWaitCached(proc_private *pProc,int *pStatus,int iOptions)
+{
+	pid_t r;
+	if( pProc->bCached ){
+		*pStatus = pProc->iCachedStatus;
+		return (pid_t)pProc->pid;
+	}
+	r = waitpid((pid_t)pProc->pid,pStatus,iOptions);
+	if( r > 0 && WIFEXITED(*pStatus) ){
+		pProc->bCached = 1;
+		pProc->iCachedStatus = *pStatus;
+	}
+	return r;
+}
+/* php's proc_open_rsrc_dtor wait: blocking for proc_close(), a poll for the
+ * destructor; the answer is the exit code, the raw status of a child that did
+ * not exit (a signal), or -1 when there is nothing to wait for. */
+static int ProcReap(proc_private *pProc,int block)
 {
 	int status = 0;
 	pid_t r;
-	if( !pProc->running ){ return; }
-	r = waitpid((pid_t)pProc->pid,&status,block ? 0 : WNOHANG);
-	if( r == (pid_t)pProc->pid ){
-		pProc->running = 0;
-		if( WIFEXITED(status) ){ pProc->exit_code = WEXITSTATUS(status); }
-		else if( WIFSIGNALED(status) ){ pProc->exit_code = 128 + WTERMSIG(status); }
+	do{
+		r = ProcWaitCached(pProc,&status,block ? 0 : WNOHANG);
+	}while( r == -1 && errno == EINTR );
+	if( r <= 0 ){
+		return -1;
 	}
+	return WIFEXITED(status) ? WEXITSTATUS(status) : status;
 }
 /*
  * The three verbs all take a LIVE process resource, and php answers anything else --
@@ -3624,8 +3655,8 @@ PH7_PRIVATE int PH7_builtin_proc_close(ph7_context *pCtx,int nArg,ph7_value **ap
 	 * blocked reading its stdin sees EOF and can exit, and only then do we wait
 	 * for it. Waiting first is a deadlock with any such child. */
 	ProcReleasePipes(pProc);
-	ProcReap(pProc,1/*block until it exits*/);
-	ph7_result_int(pCtx,pProc->exit_code);
+	ph7_result_int(pCtx,ProcReap(pProc,1/*block until it exits*/));
+	SyBlobRelease(&pProc->sCommand);
 	/* proc_close() IS the resource's destructor in php, so the handle is closed
 	 * afterwards: is_resource() answers false and every verb refuses it. */
 	pProc->base.iMagic = IO_PRIVATE_CLOSED_MAGIC;
@@ -3641,8 +3672,8 @@ PH7_PRIVATE int PH7_builtin_proc_terminate(ph7_context *pCtx,int nArg,ph7_value 
 		return rcArg;
 	}
 	if( nArg > 1 ){ sig = ph7_value_to_int(apArg[1]); }
-	if( pProc->running ){ kill((pid_t)pProc->pid,sig); }
-	ph7_result_bool(pCtx,1);
+	/* php sends it whatever it knows of the child, and answers kill()'s verdict */
+	ph7_result_bool(pCtx,kill((pid_t)pProc->pid,sig) == 0);
 	return PH7_OK;
 }
 PH7_PRIVATE int PH7_builtin_proc_get_status(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -3654,22 +3685,50 @@ PH7_PRIVATE int PH7_builtin_proc_get_status(ph7_context *pCtx,int nArg,ph7_value
 	if( pProc == 0 ){
 		return rcArg;
 	}
-	ProcReap(pProc,0/*non-blocking poll*/);
-	pArray = ph7_context_new_array(pCtx);
-	pVal = ph7_context_new_scalar(pCtx);
-	if( pArray == 0 || pVal == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
-	ph7_value_int(pVal,pProc->pid);
-	ph7_array_add_strkey_elem(pArray,"pid",pVal);
-	ph7_value_bool(pVal,pProc->running);
-	ph7_array_add_strkey_elem(pArray,"running",pVal);
-	ph7_value_bool(pVal,0);
-	ph7_array_add_strkey_elem(pArray,"signaled",pVal);
-	ph7_array_add_strkey_elem(pArray,"stopped",pVal);
-	ph7_value_int(pVal,pProc->running ? -1 : pProc->exit_code);
-	ph7_array_add_strkey_elem(pArray,"exitcode",pVal);
-	ph7_value_int(pVal,0);
-	ph7_array_add_strkey_elem(pArray,"termsig",pVal);
-	ph7_array_add_strkey_elem(pArray,"stopsig",pVal);
+	{
+		int status = 0,running = 1,signaled = 0,stopped = 0;
+		int exitcode = -1,termsig = 0,stopsig = 0;
+		pid_t r = ProcWaitCached(pProc,&status,WNOHANG|WUNTRACED);
+		if( r == (pid_t)pProc->pid ){
+			if( WIFEXITED(status) ){
+				running = 0;
+				exitcode = WEXITSTATUS(status);
+			}
+			if( WIFSIGNALED(status) ){
+				running = 0;
+				signaled = 1;
+				termsig = WTERMSIG(status);
+			}
+			if( WIFSTOPPED(status) ){
+				stopped = 1;
+				stopsig = WSTOPSIG(status);
+			}
+		}else if( r == -1 ){
+			/* ECHILD: reaped already, by a wait whose status was not kept */
+			running = 0;
+		}
+		pArray = ph7_context_new_array(pCtx);
+		pVal = ph7_context_new_scalar(pCtx);
+		if( pArray == 0 || pVal == 0 ){ ph7_result_bool(pCtx,0); return PH7_OK; }
+		ph7_value_string(pVal,(const char *)SyBlobData(&pProc->sCommand),(int)SyBlobLength(&pProc->sCommand));
+		ph7_array_add_strkey_elem(pArray,"command",pVal);
+		ph7_value_int(pVal,pProc->pid);
+		ph7_array_add_strkey_elem(pArray,"pid",pVal);
+		ph7_value_bool(pVal,pProc->bCached);
+		ph7_array_add_strkey_elem(pArray,"cached",pVal);
+		ph7_value_bool(pVal,running);
+		ph7_array_add_strkey_elem(pArray,"running",pVal);
+		ph7_value_bool(pVal,signaled);
+		ph7_array_add_strkey_elem(pArray,"signaled",pVal);
+		ph7_value_bool(pVal,stopped);
+		ph7_array_add_strkey_elem(pArray,"stopped",pVal);
+		ph7_value_int(pVal,exitcode);
+		ph7_array_add_strkey_elem(pArray,"exitcode",pVal);
+		ph7_value_int(pVal,termsig);
+		ph7_array_add_strkey_elem(pArray,"termsig",pVal);
+		ph7_value_int(pVal,stopsig);
+		ph7_array_add_strkey_elem(pArray,"stopsig",pVal);
+	}
 	ph7_context_release_value(pCtx,pVal);
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
@@ -3681,7 +3740,8 @@ PH7_PRIVATE void PH7_ProcValueGone(void *pHandle)
 {
 	proc_private *pProc = (proc_private *)pHandle;
 	ProcReleasePipes(pProc);
-	ProcReap(pProc,0);
+	(void)ProcReap(pProc,0);
+	SyBlobRelease(&pProc->sCommand);
 	pProc->base.iMagic = IO_PRIVATE_CLOSED_MAGIC;
 	PH7_StreamUnhold(&pProc->base);
 }
