@@ -1196,8 +1196,34 @@ static void SxePropHook(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
  */
 static int SxeDimIsInt(ph7_value *pOffset)
 {
-	return pOffset != 0 && (pOffset->iFlags & (MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != 0
-		&& (pOffset->iFlags & MEMOBJ_STRING) == 0;
+	/* only a real INTEGER: a whole float carries the integer flag beside its
+	 * own, and php reads 1.0 -- like true -- as the NAME "1" */
+	return pOffset != 0 && (pOffset->iFlags & MEMOBJ_INT) != 0
+		&& (pOffset->iFlags & (MEMOBJ_STRING|MEMOBJ_REAL|MEMOBJ_BOOL)) == 0;
+}
+/* php_trim's default set: " \t\n\r\v\0" */
+static int SxeTrimByte(char c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == 0;
+}
+/* An offset that is not a position, as the attribute name php reads from it:
+ * a string as written, and any other type converted then TRIMMED of php's
+ * whitespace set (php_trim mode 3), so null and false are the empty name. */
+static const char *SxeDimName(ph7_value *pOffset,int *pnName)
+{
+	int bString = (pOffset->iFlags & MEMOBJ_STRING) != 0;
+	const char *zName = ph7_value_to_string(pOffset,pnName);
+	if( !bString ){
+		int n = *pnName;
+		while( n > 0 && SxeTrimByte(zName[0]) ){
+			zName++; n--;
+		}
+		while( n > 0 && SxeTrimByte(zName[n-1]) ){
+			n--;
+		}
+		*pnName = n;
+	}
+	return zName;
 }
 /* The node at a positional offset in this object's walk, or NULL. A negative
  * offset reaches NOTHING: a read of it is empty, an unset a no-op and a write
@@ -1249,7 +1275,7 @@ static void SxeDimRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *p
 		pHit = SxeNodeAtOffset(pThis,ph7_value_to_int64(pCtx->pOffset),0);
 	}else if( pCtx->pOffset ){
 		int nName = 0;
-		const char *zName = ph7_value_to_string(pCtx->pOffset,&nName);
+		const char *zName = SxeDimName(pCtx->pOffset,&nName);
 		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName);
 	}
 	if( pHit == 0 ){
@@ -1311,7 +1337,7 @@ static void SxeDimWrite(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *
 	SyBlob sText;
 	if( pDim->pOffset && !SxeDimIsInt(pDim->pOffset) ){
 		int nName = 0;
-		const char *zName = ph7_value_to_string(pDim->pOffset,&nName);
+		const char *zName = SxeDimName(pDim->pOffset,&nName);
 		xmlNodePtr pBase;
 		if( nName == 0 ){
 			/* before the missing element an attribute write would create */
@@ -1422,7 +1448,7 @@ static void SxeDimUnset(ph7_class_instance *pThis,PH7_NativeDimCtx *pDim)
 		pHit = SxeNodeAtOffset(pThis,ph7_value_to_int64(pDim->pOffset),0);
 	}else if( pDim->pOffset ){
 		int nName = 0;
-		const char *zName = ph7_value_to_string(pDim->pOffset,&nName);
+		const char *zName = SxeDimName(pDim->pOffset,&nName);
 		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName);
 	}
 	if( pHit == 0 ){
