@@ -1352,6 +1352,76 @@ attach:
 	}
 	return pFilter;
 }
+/*
+ * php winds what a handle has ALREADY buffered through a read filter appended to
+ * it: those bytes came off the device before the filter existed and would
+ * otherwise reach the reader unfiltered. Only the new filter sees them, once,
+ * as ordinary data. Its answer decides the buffer: PASS_ON replaces it with what
+ * the filter emitted, FEED_ME empties it (the filter holds those bytes now) and
+ * a refusal leaves the filter off the stream with php's warning.
+ */
+static int FilterWindPreBuffered(io_private *pDev,phl_stream_filter *pFilter)
+{
+	ph7_vm *pVm = pFilter->pVm;
+	phl_brigade sIn,sOut;
+	phl_bucket *pBucket;
+	SyBlob sRaw;
+	sxu32 nBuf = 0,nFilt = 0;
+	int iStatus;
+	if( SyBlobLength(&pDev->sBuffer) > pDev->nOfft ){
+		nBuf = SyBlobLength(&pDev->sBuffer) - pDev->nOfft;
+	}
+	if( SyBlobLength(&pDev->sFilt) > pDev->nFiltOfft ){
+		nFilt = SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft;
+	}
+	if( nBuf + nFilt < 1 ){
+		return PH7_OK;
+	}
+	SyZero(&sIn,sizeof(sIn));
+	SyZero(&sOut,sizeof(sOut));
+	SyBlobInit(&sRaw,&pVm->sAllocator);
+	if( nBuf > 0 ){
+		SyBlobAppend(&sRaw,SyBlobDataAt(&pDev->sBuffer,pDev->nOfft),nBuf);
+	}
+	if( nFilt > 0 ){
+		SyBlobAppend(&sRaw,SyBlobDataAt(&pDev->sFilt,pDev->nFiltOfft),nFilt);
+	}
+	pBucket = PH7_FilterBucketNew(pVm,SyBlobData(&sRaw),SyBlobLength(&sRaw));
+	SyBlobRelease(&sRaw);
+	if( pBucket == 0 ){
+		iStatus = PHL_PSFS_ERR_FATAL;
+	}else{
+		PH7_FilterBucketAppend(&sIn,pBucket);
+		iStatus = FilterInvoke(pFilter,&sIn,&sOut,PHL_PSFS_FLAG_NORMAL);
+		if( sIn.pHead != 0 ){
+			/* php's user filter says so itself, whatever it answered; a
+			 * built-in one always takes all of its input. */
+			PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,
+				"Unprocessed filter buckets remaining on input brigade");
+		}
+	}
+	PH7_FilterBrigadeRelease(pVm,&sIn);
+	if( iStatus == PHL_PSFS_ERR_FATAL ){
+		PH7_FilterBrigadeRelease(pVm,&sOut);
+		PH7_VmThrowError(pVm,pVm->pCalleeName,PH7_CTX_WARNING,
+			"Filter failed to process pre-buffered data");
+		return SXERR_ABORT;
+	}
+	if( iStatus == PHL_PSFS_FEED_ME || iStatus == PHL_PSFS_PASS_ON ){
+		SyBlobReset(&pDev->sBuffer);
+		pDev->nOfft = 0;
+		SyBlobReset(&pDev->sFilt);
+		pDev->nFiltOfft = 0;
+		while( iStatus == PHL_PSFS_PASS_ON && (pBucket = PH7_FilterBucketPop(&sOut)) != 0 ){
+			if( SyBlobLength(&pBucket->sData) > 0 ){
+				SyBlobAppend(&pDev->sBuffer,SyBlobData(&pBucket->sData),SyBlobLength(&pBucket->sData));
+			}
+			PH7_FilterBucketFree(pVm,pBucket);
+		}
+	}
+	PH7_FilterBrigadeRelease(pVm,&sOut);
+	return PH7_OK;
+}
 /* --------------------------------------------------------------------------
  * The builtins.
  * -------------------------------------------------------------------------- */
@@ -1399,11 +1469,29 @@ static int StreamFilterAddCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,in
 		}
 	}
 	if( iChain & PHL_STREAM_FILTER_READ ){
+		/* The script's position does not move: what it already consumed stays
+		 * consumed whatever the filter makes of the rest. The first read filter
+		 * is also where the position stops being the device's and becomes the
+		 * count of what the chain delivered (PH7_StreamLogicalTell()). */
+		ph7_int64 iTell = PH7_StreamLogicalTell(pDev);
 		pFilter = PH7_StreamFilterAttach(pCtx->pVm,pDev,zName,nName,PHL_STREAM_FILTER_READ,
 			bPrepend,pParams,apArg[0]);
 		if( pFilter == 0 ){
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
+		}
+		if( !bPrepend && FilterWindPreBuffered(pDev,pFilter) != PH7_OK ){
+			FilterUnlink(pFilter);
+			FilterDispose(pFilter);
+			FilterMaybeFree(pFilter);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		if( iTell >= 0 ){
+			pDev->iFiltPos = iTell;
+			if( SyBlobLength(&pDev->sBuffer) > pDev->nOfft ){
+				pDev->iFiltPos += (ph7_int64)(SyBlobLength(&pDev->sBuffer) - pDev->nOfft);
+			}
 		}
 	}
 	if( iChain & PHL_STREAM_FILTER_WRITE ){
