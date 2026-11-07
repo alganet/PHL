@@ -8381,6 +8381,8 @@ PH7_PRIVATE sxi32 PH7_VfsListDir(ph7_vm *pVm,const char *zDir,int nDir,SyBlob *p
  * prints after "Failed to open stream:" instead of an errno. Set from an xOpen
  * body; PH7_StreamOpenHandle() re-arms the default before every open. */
 PH7_PRIVATE void PH7_StreamSetOpenError(ph7_vm *pVm,const char *zReason);
+/* ...for a reason built in a buffer of the caller's own: copied, not pointed at. */
+PH7_PRIVATE void PH7_StreamSetOpenErrorCopy(ph7_vm *pVm,const char *zReason);
 /* The same, for php's `"Cls::method" call failed`: a userland wrapper's refusal
  * names the call that made it, so the sentence is built and copied. */
 /* The mode string the open in flight was asked with, or the flags spelled php's way. */

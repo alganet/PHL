@@ -365,7 +365,7 @@ static int PHPStreamFdOpen(const char *zNum,ph7_value *pResource,void **ppHandle
 	if( iOrig < 0 || iOrig >= nTable ){
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"The file descriptors must be non-negative numbers smaller than %qd",nTable);
-		PH7_StreamSetOpenError(pVm,zMsg);
+		PH7_StreamSetOpenErrorCopy(pVm,zMsg);
 		return -1;
 	}
 #ifdef __WINNT__
@@ -378,7 +378,7 @@ static int PHPStreamFdOpen(const char *zNum,ph7_value *pResource,void **ppHandle
 		SyBufferFormat(zMsg,sizeof(zMsg),
 			"Error duping file descriptor %qd; possibly it doesn't exist: [%d]: %s",
 			iOrig,iErr,strerror(iErr));
-		PH7_StreamSetOpenError(pVm,zMsg);
+		PH7_StreamSetOpenErrorCopy(pVm,zMsg);
 		return -1;
 	}
 	pData = PHPStreamDataInit(pVm,PH7_IO_STREAM_STDOUT);

@@ -2197,6 +2197,25 @@ PH7_PRIVATE int PH7_StreamOpenModeSpelling(ph7_vm *pVm,int iMode,char *zOut,int 
 	zOut[n] = 0;
 	return n;
 }
+/*
+ * The same for a reason the wrapper BUILT in a buffer of its own: the slot keeps
+ * a pointer, and a stack buffer is gone by the time the warning reads it, so
+ * the text is copied into the VM's own reason buffer first.
+ */
+PH7_PRIVATE void PH7_StreamSetOpenErrorCopy(ph7_vm *pVm,const char *zReason)
+{
+	sxu32 n;
+	if( pVm->nOpenDepth != 1 ){
+		return;
+	}
+	n = SyStrlen(zReason);
+	if( n >= sizeof(pVm->zOpenErrBuf) ){
+		n = sizeof(pVm->zOpenErrBuf) - 1;
+	}
+	SyMemcpy(zReason,pVm->zOpenErrBuf,n);
+	pVm->zOpenErrBuf[n] = 0;
+	pVm->zOpenErr = pVm->zOpenErrBuf;
+}
 PH7_PRIVATE void PH7_StreamSetOpenErrorCall(ph7_vm *pVm,const char *zClass,const char *zMethod)
 {
 	if( pVm->nOpenDepth != 1 ){
