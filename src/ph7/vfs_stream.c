@@ -1076,27 +1076,21 @@ static void IoPrivateLatchReadErr(io_private *pDev)
 		pDev->iLastReadErr = iRdErr;
 	}
 }
-static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
+/*
+ * ONE fill of php's read buffer on a filtered stream
+ * (_php_stream_fill_read_buffer): the device is read a chunk at a time and each
+ * chunk goes through the read chain until sFilt holds nThresh bytes, the device
+ * is spent, or something fails. Answers PH7_OK, PHL_FILL_REFUSED when a filter
+ * refused (php's fatal_error: the fill FAILS), or PHL_FILL_IOERR when the
+ * device failed with nothing produced (its answer in *pnErr).
+ */
+#define PHL_FILL_REFUSED 1
+#define PHL_FILL_IOERR   2
+static int IoPrivateFilteredFill(io_private *pDev,ph7_int64 nThresh,ph7_int64 *pnErr)
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pReadFilters;
-	sxu32 nAvail;
-	ph7_int64 n, nTaken = 0;
-
-	nAvail = SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft;
-	if( pChain != 0 && !pDev->bFiltDone && nAvail > 0 && (ph7_int64)nAvail < nLen ){
-		/* php hands out what its buffer holds BEFORE it fills again, so the
-		 * pass that fill runs -- the closing one, when the device is spent --
-		 * meets an empty buffer, and the filter's feof($this->stream) says so. */
-		SyMemcpy(SyBlobDataAt(&pDev->sFilt,pDev->nFiltOfft),pBuf,nAvail);
-		pDev->iFiltPos += nAvail;
-		SyBlobReset(&pDev->sFilt);
-		pDev->nFiltOfft = 0;
-		nTaken = (ph7_int64)nAvail;
-		pBuf = (void *)((char *)pBuf + nAvail);
-		nLen -= nTaken;
-	}
 	while( pChain != 0 && !pDev->bFiltDone
-	    && (ph7_int64)(SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft) < nLen ){
+	    && (ph7_int64)(SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft) < nThresh ){
 		char zRaw[8192];
 		ph7_int64 nAsk = (ph7_int64)sizeof(zRaw);
 		ph7_int64 nRaw;
@@ -1110,7 +1104,8 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 			IoPrivateLatchReadErr(pDev);
 			if( SyBlobLength(&pDev->sFilt) <= pDev->nFiltOfft ){
 				/* Nothing was ever produced: the IO error is the answer. */
-				return nTaken > 0 ? nTaken : nRaw;
+				*pnErr = nRaw;
+				return PHL_FILL_IOERR;
 			}
 			break;
 		}
@@ -1135,16 +1130,15 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 			iStatus = PH7_FilterChainProcess(pChain,zRaw,(sxu32)nRaw,iF,iF,&pDev->sFilt,0);
 		}
 		if( iStatus == PHL_PSFS_ERR_FATAL ){
-			/* A refusal ends the reading -- on the closing pass too. php reports
-			 * it to the reader as a FAILURE (`fread()` answers false, once) and
-			 * raises the end flag with it ("the stream is borked"); what earlier
-			 * calls already produced is still the reader's, so the failure waits
-			 * behind it. */
+			/* A refusal ends the reading -- on the closing pass too -- and
+			 * raises the end flag with it ("the stream is borked"). What
+			 * earlier chunks of this fill produced stays buffered. bFiltErr is
+			 * php's fatal_error. */
 			pDev->bFiltDone = 1;
 			pDev->bFiltErr = 1;
 			pDev->bEof = 1;
 			pChain->pVm->nReadFilterRefusals++;
-			break;
+			return PHL_FILL_REFUSED;
 		}
 		if( bEndNow ){
 			/* The device is spent, and the call above was the chain's CLOSING
@@ -1154,31 +1148,86 @@ static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLe
 			break;
 		}
 	}
-	nAvail = SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft;
-	if( nAvail < 1 ){
-		SyBlobReset(&pDev->sFilt);
-		pDev->nFiltOfft = 0;
-		if( nTaken > 0 ){
-			return nTaken;   /* a failure behind these bytes waits for the next read */
-		}
-		if( pDev->bFiltErr ){
-			pDev->bFiltErr = 0;   /* reported once; the read after it is an end */
-			return -1;
-		}
-		return pChain != 0 ? 0 : IoPrivateRawRead(pDev,pBuf,nLen);
+	return PH7_OK;
+}
+/* Hand out what sFilt holds, up to nWant bytes. */
+static ph7_int64 IoPrivateFilteredTake(io_private *pDev,char *zBuf,ph7_int64 nWant)
+{
+	ph7_int64 n = (ph7_int64)(SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft);
+	if( n <= 0 ){
+		return 0;
 	}
-	n = (ph7_int64)nAvail;
-	if( n > nLen ){
-		n = nLen;
+	if( n > nWant ){
+		n = nWant;
 	}
-	SyMemcpy(SyBlobDataAt(&pDev->sFilt,pDev->nFiltOfft),pBuf,(sxu32)n);
+	SyMemcpy(SyBlobDataAt(&pDev->sFilt,pDev->nFiltOfft),zBuf,(sxu32)n);
 	pDev->nFiltOfft += (sxu32)n;
 	pDev->iFiltPos += n;
 	if( pDev->nFiltOfft >= SyBlobLength(&pDev->sFilt) ){
 		SyBlobReset(&pDev->sFilt);
 		pDev->nFiltOfft = 0;
 	}
-	return nTaken + n;
+	return n;
+}
+/*
+ * php's read of a filtered stream (_php_stream_read): what the buffer holds is
+ * handed out first, then fills run, each one up to min(what is still wanted, a
+ * chunk), and each one's bytes are handed out before the next. That order is
+ * visible twice: the closing pass a fill runs meets an empty buffer (the
+ * filter's feof($this->stream) says so), and a refusal fails only the fill that
+ * met it -- the read answers false when it had handed nothing over, and what
+ * earlier chunks of that fill produced stays buffered for the reads after it.
+ * bOneFill is php's line readers' shape: exactly one fill, then what the buffer
+ * holds -- and a refused fill is the call's failure whatever is buffered.
+ */
+static ph7_int64 IoPrivateFilteredRead(io_private *pDev,void *pBuf,ph7_int64 nLen,int bOneFill)
+{
+	sxu32 nChunkSz = pDev->nChunk > 0 ? pDev->nChunk : 8192;
+	ph7_int64 nDid = 0, nErr = -1;
+	int rc;
+	if( bOneFill ){
+		ph7_int64 nThresh = nLen < (ph7_int64)nChunkSz ? nLen : (ph7_int64)nChunkSz;
+		rc = IoPrivateFilteredFill(pDev,nThresh,&nErr);
+		if( rc == PHL_FILL_REFUSED ){
+			return -1;
+		}
+		if( rc == PHL_FILL_IOERR ){
+			return nErr;
+		}
+		nDid = IoPrivateFilteredTake(pDev,(char *)pBuf,nLen);
+	}else{
+		for(;;){
+			ph7_int64 nThresh;
+			nDid += IoPrivateFilteredTake(pDev,(char *)pBuf + nDid,nLen - nDid);
+			if( nDid >= nLen || pDev->pReadFilters == 0 || pDev->bFiltDone ){
+				break;
+			}
+			nThresh = nLen - nDid;
+			if( nThresh > (ph7_int64)nChunkSz ){
+				nThresh = (ph7_int64)nChunkSz;
+			}
+			rc = IoPrivateFilteredFill(pDev,nThresh,&nErr);
+			if( rc == PHL_FILL_REFUSED ){
+				return nDid > 0 ? nDid : -1;
+			}
+			if( rc == PHL_FILL_IOERR ){
+				return nDid > 0 ? nDid : nErr;
+			}
+			if( SyBlobLength(&pDev->sFilt) <= pDev->nFiltOfft ){
+				break;   /* the fill brought nothing: an end */
+			}
+			if( SyBlobLength(&pDev->sFilt) - pDev->nFiltOfft < (sxu32)nThresh && !pDev->bFiltDone ){
+				/* An IO error stopped the fill short: hand out what it made. */
+				nDid += IoPrivateFilteredTake(pDev,(char *)pBuf + nDid,nLen - nDid);
+				break;
+			}
+		}
+	}
+	if( nDid == 0 && pDev->pReadFilters == 0 ){
+		/* The last read filter was removed and what it left is drained. */
+		return IoPrivateRawRead(pDev,pBuf,nLen);
+	}
+	return nDid;
 }
 static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 {
@@ -1192,7 +1241,7 @@ static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		/* Bytes can still be waiting after the last read filter was REMOVED:
 		 * php flushes a filter on its way out and what it emitted belongs to
 		 * the reader that comes next. */
-		return IoPrivateFilteredRead(pDev,pBuf,nLen);
+		return IoPrivateFilteredRead(pDev,pBuf,nLen,0);
 	}
 	/* Ask the device where it started BEFORE moving it: afterwards it answers
 	 * where the read left it, and the bytes just read would be counted twice. */
@@ -1216,6 +1265,18 @@ static ph7_int64 IoPrivateDeviceRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
 		IoPrivateLatchReadErr(pDev);
 	}
 	return n;
+}
+/*
+ * What php's LINE readers do with the device: one fill of the read buffer, not
+ * a read -- on a filtered stream that is a single fill up to a chunk, and a
+ * refusal fails it outright (IoPrivateFilteredRead's bOneFill).
+ */
+static ph7_int64 IoPrivateDeviceFill(io_private *pDev,void *pBuf,ph7_int64 nLen)
+{
+	if( StreamHasReader(pDev) && pDev->pReadFilters != 0 ){
+		return IoPrivateFilteredRead(pDev,pBuf,nLen,1);
+	}
+	return IoPrivateDeviceRead(pDev,pBuf,nLen);
 }
 /*
  * php's `fread(): Read of 8192 bytes failed with errno=9 Bad file descriptor`:
@@ -1589,6 +1650,7 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 	 * limit is reached.
 	 */
 	for(;;){
+		sxu8 bRefusedBefore = pDev->bFiltErr;
 		if( (pDev->bEof && IoPrivateDeviceEndsShort(pDev)) || IoPrivateUwrapAtLatchedEof(pDev) ){
 			/* The zip member already said it was spent: php's line reader does not
 			 * fill a buffer at end of file, and a read past the last byte of a
@@ -1616,10 +1678,18 @@ PH7_PRIVATE ph7_int64 StreamReadLine(io_private *pDev,const char **pzData,ph7_in
 			if( nMaxLen > 0 && nMaxLen < nAsk ){
 				nAsk = nMaxLen;
 			}
-			n = IoPrivateDeviceRead(pDev,zBuf,nAsk);
+			n = IoPrivateDeviceFill(pDev,zBuf,nAsk);
 			if( n > 0 && n < nAsk && IoPrivateDeviceEndsShort(pDev) ){
 				pDev->bEof = 1;
 			}
+		}
+		if( pDev->bFiltErr && !bRefusedBefore ){
+			/* php's line reader fails the call whose fill met a read filter's
+			 * refusal. The partial line it had gathered is gone with it: php
+			 * copies buffered bytes out as it looks for the line's end. */
+			SyBlobReset(&pDev->sBuffer);
+			pDev->nOfft = 0;
+			return -1;
 		}
 		if( n == 0 ){
 			pDev->bEof = 1;
@@ -2341,6 +2411,7 @@ PH7_PRIVATE int PH7_builtin_stream_get_line(ph7_context *pCtx,int nArg,ph7_value
 	int nEndLen = 0;
 	sxu32 iScanFrom = 0;
 	int bEof = 0;
+	sxu8 bRefusedBefore;
 	if( nArg < 2 ){
 		/* The central arity screen reports this; keep a refusal for a direct call. */
 		ph7_result_bool(pCtx,0);
@@ -2418,14 +2489,21 @@ PH7_PRIVATE int PH7_builtin_stream_get_line(ph7_context *pCtx,int nArg,ph7_value
 			}
 			return PH7_OK;
 		}
+		bRefusedBefore = pDev->bFiltErr;
 		if( IoPrivateReadBuffered(pDev) ){
 			/* php fills with the window still held, so its buffer grows */
 			n = IoPrivateBufferFill(pDev,(sxu32)nAvail);
 		}else{
-			n = IoPrivateDeviceRead(pDev,zBuf,(ph7_int64)sizeof(zBuf));
+			n = IoPrivateDeviceFill(pDev,zBuf,(ph7_int64)sizeof(zBuf));
 			if( n > 0 && SXRET_OK != SyBlobAppend(&pDev->sBuffer,zBuf,(sxu32)n) ){
 				return PH7_ContextMemoryError(pCtx);
 			}
+		}
+		if( pDev->bFiltErr && !bRefusedBefore ){
+			/* A fill that met a read filter's refusal fails the call, as
+			 * fgets() does; what is buffered waits for the next one. */
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
 		}
 		if( n < 1 ){
 			bEof = 1;
