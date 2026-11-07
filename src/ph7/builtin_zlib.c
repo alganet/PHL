@@ -1864,6 +1864,10 @@ static int PH7_builtin_gzopen(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php opens under the DEFAULT context, which comes into being -- and takes
+	 * a resource number -- before anything is checked: gzopen()'s stream is
+	 * resource 6 in a fresh script, the context 4 and the file underneath 5. */
+	PH7_StreamCtxDefault(pCtx->pVm);
 	zMode = ph7_value_to_string(apArg[1],&nMode);
 	for( i = 0 ; i < nMode ; ++i ){
 		if( zMode[i] == '+' ){
@@ -1940,6 +1944,7 @@ static int ZlibWholeFile(ph7_context *pCtx,int nArg,ph7_value **apArg,int bLines
 		return PH7_OK;
 	}
 	zUri = ph7_value_to_string(apArg[0],&nUri);
+	PH7_StreamCtxDefault(pCtx->pVm);   /* as gzopen() does */
 	if( PH7_VfsEmptyPathRefused(pCtx,nUri) ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
