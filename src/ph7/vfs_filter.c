@@ -1200,10 +1200,7 @@ static void FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags)
 	if( PH7_FilterChainProcess(pFilter,0,0,PHL_PSFS_FLAG_FLUSH_CLOSE,iRestFlags,&sOut,0)
 	    == PHL_PSFS_PASS_ON && SyBlobLength(&sOut) > 0 ){
 		if( pFilter->iChain == PHL_STREAM_FILTER_WRITE ){
-			if( pDev->pStream && pDev->pStream->xWrite ){
-				pDev->pStream->xWrite(pDev->pHandle,SyBlobData(&sOut),
-					(ph7_int64)SyBlobLength(&sOut));
-			}
+			PH7_StreamWriteFilterTail(pDev,SyBlobData(&sOut),SyBlobLength(&sOut));
 		}else{
 			SyBlobAppend(&pDev->sFilt,SyBlobData(&sOut),SyBlobLength(&sOut));
 		}

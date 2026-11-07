@@ -1499,6 +1499,22 @@ PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int
  * handle closed, where php's had already emitted the deflate stream up to a
  * sync point.
  */
+/*
+ * A write filter's last words (stream_filter_remove(), the close) reaching the
+ * device: like every write that gets there, they move php's position.
+ */
+PH7_PRIVATE void PH7_StreamWriteFilterTail(io_private *pDev,const void *pData,sxu32 nData)
+{
+	ph7_int64 nWr;
+	if( pDev == 0 || pDev->pStream == 0 || pDev->pStream->xWrite == 0 || nData < 1 ){
+		return;
+	}
+	StreamSeedPosition(pDev);
+	nWr = pDev->pStream->xWrite(pDev->pHandle,pData,(ph7_int64)nData);
+	if( nWr > 0 ){
+		pDev->iPos += nWr;
+	}
+}
 PH7_PRIVATE void PH7_StreamFlushWriteChain(io_private *pDev)
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pWriteFilters;

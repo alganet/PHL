@@ -10295,6 +10295,7 @@ PH7_PRIVATE void PH7_StreamCloseHandle(const ph7_io_stream *pStream,void *pHandl
 PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen);
 PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int64 nLen);
 PH7_PRIVATE void PH7_StreamFlushWriteChain(io_private *pDev);
+PH7_PRIVATE void PH7_StreamWriteFilterTail(io_private *pDev,const void *pData,sxu32 nData);
 PH7_PRIVATE int PH7_StreamModeIsValid(const char *zMode,int nLen,int *piFlags);
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
 PH7_PRIVATE const char * PH7_ExtractDirName(const char *zPath,int nByte,int *pLen);
