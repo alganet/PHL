@@ -1121,17 +1121,20 @@ PH7_PRIVATE void PH7_StreamFilterValueGone(void *pResource)
  * -------------------------------------------------------------------------- */
 /* One filter's turn. Built-in ops run their routine; the userland half hooks in
  * here when it lands. */
+static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *pOut,int iFlags);
 static int FilterInvoke(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *pOut,int iFlags)
 {
 	if( pFilter->pOps == 0 || pFilter->pOps->xFilter == 0 ){
 		return PHL_PSFS_ERR_FATAL;
 	}
-	if( iFlags & PHL_PSFS_FLAG_FLUSH_CLOSE ){
+	if( (iFlags & PHL_PSFS_FLAG_FLUSH_CLOSE) && pFilter->pOps->xFilter != UserFilterRun ){
 		if( pFilter->bClosed ){
-			/* A filter gets exactly ONE closing call: the device's end already
-			 * made it, and running a buffering codec's tail a second time (a
+			/* A built-in codec gets exactly ONE closing call: the device's end
+			 * already made it, and running its tail a second time (a
 			 * stream_filter_remove() after the last read, say) would emit that
-			 * tail twice. Whatever arrives now simply passes through. */
+			 * tail twice. Whatever arrives now simply passes through. A USER
+			 * filter is php's to ask again -- every flush calls it -- and its
+			 * own to answer. */
 			phl_bucket *pBucket;
 			while( (pBucket = PH7_FilterBucketPop(pIn)) != 0 ){
 				PH7_FilterBucketAppend(pOut,pBucket);
@@ -1252,27 +1255,30 @@ static void FilterUnlink(phl_stream_filter *pFilter)
 /*
  * The last call a filter ever gets. A write filter's tail has to reach the
  * device, and a read filter's has to reach the reader, so a flush is a chain
- * run from THIS filter down with no input and the closing flag.
+ * run from THIS filter down with no input and the closing flag. Answers the
+ * chain's status: stream_filter_remove() keeps a filter whose flush refused.
  */
-static void FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags)
+static int FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags,int bEvenRefused)
 {
 	io_private *pDev = pFilter->pDev;
 	phl_stream_filter *pCur;
 	SyBlob sOut;
+	int iStatus;
 	if( pDev == 0 ){
-		return;
+		return PHL_PSFS_PASS_ON;
 	}
 	for( pCur = pFilter ; pCur ; pCur = pCur->pNext ){
-		if( pCur->bDead ){
+		if( pCur->bDead && !bEvenRefused ){
 			/* A chain that already refused its input is finished: php does not
 			 * run it again at close, and running it here would report the same
-			 * refusal a second time from fclose(). */
-			return;
+			 * refusal a second time from fclose(). stream_filter_remove() is
+			 * another matter: php asks the filter again there. */
+			return PHL_PSFS_PASS_ON;
 		}
 	}
 	SyBlobInit(&sOut,&pFilter->pVm->sAllocator);
-	if( PH7_FilterChainProcess(pFilter,0,0,PHL_PSFS_FLAG_FLUSH_CLOSE,iRestFlags,&sOut,0)
-	    == PHL_PSFS_PASS_ON && SyBlobLength(&sOut) > 0 ){
+	iStatus = PH7_FilterChainProcess(pFilter,0,0,PHL_PSFS_FLAG_FLUSH_CLOSE,iRestFlags,&sOut,0);
+	if( iStatus == PHL_PSFS_PASS_ON && SyBlobLength(&sOut) > 0 ){
 		if( pFilter->iChain == PHL_STREAM_FILTER_WRITE ){
 			PH7_StreamWriteFilterTail(pDev,SyBlobData(&sOut),SyBlobLength(&sOut));
 		}else{
@@ -1280,6 +1286,7 @@ static void FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags)
 		}
 	}
 	SyBlobRelease(&sOut);
+	return iStatus;
 }
 PH7_PRIVATE void PH7_StreamFilterReleaseChains(io_private *pDev)
 {
@@ -1292,7 +1299,7 @@ PH7_PRIVATE void PH7_StreamFilterReleaseChains(io_private *pDev)
 		 * to travel through the filters below it before anything reaches the
 		 * device. */
 		if( iChain == PHL_STREAM_FILTER_WRITE && pFilter ){
-			FilterFlushTail(pFilter,PHL_PSFS_FLAG_FLUSH_CLOSE);
+			FilterFlushTail(pFilter,PHL_PSFS_FLAG_FLUSH_CLOSE,0);
 		}
 		/* Emptied before the walk, not after: a filter the walk hands back must
 		 * not still be reachable from the handle it was attached to. */
@@ -1624,7 +1631,12 @@ PH7_PRIVATE int PH7_builtin_stream_filter_remove(ph7_context *pCtx,int nArg,ph7_
 	}
 	/* Only THIS filter closes; what it emits travels through the rest of the
 	 * chain as ordinary data, because those filters stay on the stream. */
-	FilterFlushTail(pFilter,PHL_PSFS_FLAG_NORMAL);
+	if( FilterFlushTail(pFilter,PHL_PSFS_FLAG_NORMAL,1) == PHL_PSFS_ERR_FATAL ){
+		/* A refusing flush leaves the filter where it is, resource and all. */
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Unable to flush filter, not removing");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	FilterUnlink(pFilter);
 	FilterDispose(pFilter);
 	FilterMaybeFree(pFilter);
