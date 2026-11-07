@@ -2418,8 +2418,14 @@ PH7_PRIVATE int PH7_builtin_stream_bucket_new(ph7_context *pCtx,int nArg,ph7_val
 {
 	ph7_class_instance *pObj;
 	const char *zData;
-	int nData;
+	int nData,rc;
 	SXUNUSED(nArg);
+	/* php's parser takes a live STREAM first: a null -- what $this->stream
+	 * holds during the closing call of a stream being freed -- is the
+	 * TypeError, as is a closed handle or another resource. */
+	if( PH7_StreamHandleArg(pCtx,apArg[0],1,"stream",&rc) == 0 ){
+		return rc;
+	}
 	zData = ph7_value_to_string(apArg[1],&nData);
 	pObj = UserBucketObject(pCtx->pVm,zData,nData);
 	if( pObj == 0 ){
