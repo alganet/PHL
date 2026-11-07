@@ -725,20 +725,29 @@ static int ConvFilter(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *p
 /* --------------------------------------------------------------------------
  * dechunk — HTTP's chunked transfer encoding, taken apart.
  *
- * php is forgiving here on purpose: a body that is not chunked at all comes
- * back unchanged, an extension after the size (`4;name=value`) is ignored, and
- * a truncated body answers what arrived.
+ * php's own decoder (php_dechunk), state for state, because its forgiveness is
+ * the contract: a body whose first byte is not a hex digit, or whose chunk
+ * does not end in a line break, is passed through unchanged from there on; an
+ * extension after the size is skipped; a size that would overflow size_t
+ * stops the parse the same way; and a lone \r or \n is accepted where \r\n
+ * belongs. It works bucket by bucket, in place, emitting body bytes as soon as
+ * they arrive, so nothing waits for a whole line.
  * -------------------------------------------------------------------------- */
-#define PHL_DECHUNK_SIZE  0  /* reading the size line */
-#define PHL_DECHUNK_DATA  1  /* copying nRemain bytes */
-#define PHL_DECHUNK_CRLF  2  /* eating the ending after a chunk */
-#define PHL_DECHUNK_DONE  3  /* the zero-size chunk arrived */
-#define PHL_DECHUNK_RAW   4  /* not chunked at all: pass everything through */
+#define PHL_CHUNK_SIZE_START 0
+#define PHL_CHUNK_SIZE       1
+#define PHL_CHUNK_SIZE_EXT   2
+#define PHL_CHUNK_SIZE_CR    3
+#define PHL_CHUNK_SIZE_LF    4
+#define PHL_CHUNK_BODY       5
+#define PHL_CHUNK_BODY_CR    6
+#define PHL_CHUNK_BODY_LF    7
+#define PHL_CHUNK_TRAILER    8
+#define PHL_CHUNK_ERROR      9
 typedef struct phl_dechunk_state phl_dechunk_state;
 struct phl_dechunk_state
 {
-	int iPhase;
-	ph7_int64 nRemain;
+	int iState;
+	size_t nChunk;
 };
 static int DechunkCreate(phl_stream_filter *pFilter,ph7_value *pParams)
 {
@@ -760,164 +769,158 @@ static void DechunkClose(phl_stream_filter *pFilter)
 		pFilter->pPriv = 0;
 	}
 }
-/* Read the size line out of the carry. Answers 1 when one was complete. */
-static int DechunkTakeSize(phl_stream_filter *pFilter,phl_dechunk_state *pState)
+/* Decode one bucket's bytes in place; answers how many are left at the front. */
+static size_t DechunkRun(phl_dechunk_state *pState,char *zBuf,size_t nLen)
 {
-	const char *z = (const char *)SyBlobData(&pFilter->sCarry);
-	sxu32 n = SyBlobLength(&pFilter->sCarry);
-	sxu32 i,nLine;
-	ph7_int64 nSize = 0;
-	if( n < 1 ){
-		return 0;
-	}
-	if( ConvHexValue((unsigned char)z[0]) < 0 ){
-		/* A size line has to START with a hex digit. php decides "this body is
-		 * not chunked" on that ONE byte and passes everything from there on
-		 * through unchanged — which is why a body with no line ending at all
-		 * still comes back whole, and why the trailer of a truncated chunked
-		 * body does too. */
-		pState->iPhase = PHL_DECHUNK_RAW;
-		return 1;
-	}
-	for( i = 0 ; i < n ; i++ ){
-		if( z[i] == '\n' ){
-			break;
+	char *p = zBuf;
+	char *zEnd = p + nLen;
+	char *zOut = zBuf;
+	size_t nOut = 0;
+	while( p < zEnd ){
+		switch( pState->iState ){
+		case PHL_CHUNK_SIZE_START:
+			pState->nChunk = 0;
+			/* FALLTHRU */
+		case PHL_CHUNK_SIZE:
+			while( p < zEnd ){
+				size_t iDigit;
+				if( *p >= '0' && *p <= '9' ){
+					iDigit = (size_t)(*p - '0');
+				}else if( *p >= 'A' && *p <= 'F' ){
+					iDigit = (size_t)(*p - 'A' + 10);
+				}else if( *p >= 'a' && *p <= 'f' ){
+					iDigit = (size_t)(*p - 'a' + 10);
+				}else if( pState->iState == PHL_CHUNK_SIZE_START ){
+					pState->iState = PHL_CHUNK_ERROR;
+					break;
+				}else{
+					pState->iState = PHL_CHUNK_SIZE_EXT;
+					break;
+				}
+				if( pState->nChunk > ((size_t)-1) / 16 ){
+					pState->iState = PHL_CHUNK_ERROR;
+					break;
+				}
+				pState->nChunk = pState->nChunk * 16 + iDigit;
+				pState->iState = PHL_CHUNK_SIZE;
+				p++;
+			}
+			if( pState->iState == PHL_CHUNK_ERROR ){
+				continue;
+			}else if( p == zEnd ){
+				return nOut;
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_SIZE_EXT:
+			while( p < zEnd && *p != '\r' && *p != '\n' ){
+				p++;
+			}
+			if( p == zEnd ){
+				return nOut;
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_SIZE_CR:
+			if( *p == '\r' ){
+				p++;
+				if( p == zEnd ){
+					pState->iState = PHL_CHUNK_SIZE_LF;
+					return nOut;
+				}
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_SIZE_LF:
+			if( *p == '\n' ){
+				p++;
+				if( pState->nChunk == 0 ){
+					pState->iState = PHL_CHUNK_TRAILER;
+					continue;
+				}else if( p == zEnd ){
+					pState->iState = PHL_CHUNK_BODY;
+					return nOut;
+				}
+			}else{
+				pState->iState = PHL_CHUNK_ERROR;
+				continue;
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_BODY:
+			if( (size_t)(zEnd - p) >= pState->nChunk ){
+				if( p != zOut ){
+					memmove(zOut,p,pState->nChunk);
+				}
+				zOut += pState->nChunk;
+				nOut += pState->nChunk;
+				p += pState->nChunk;
+				if( p == zEnd ){
+					pState->iState = PHL_CHUNK_BODY_CR;
+					return nOut;
+				}
+			}else{
+				if( p != zOut ){
+					memmove(zOut,p,(size_t)(zEnd - p));
+				}
+				pState->nChunk -= (size_t)(zEnd - p);
+				pState->iState = PHL_CHUNK_BODY;
+				nOut += (size_t)(zEnd - p);
+				return nOut;
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_BODY_CR:
+			if( *p == '\r' ){
+				p++;
+				if( p == zEnd ){
+					pState->iState = PHL_CHUNK_BODY_LF;
+					return nOut;
+				}
+			}
+			/* FALLTHRU */
+		case PHL_CHUNK_BODY_LF:
+			if( *p == '\n' ){
+				p++;
+				pState->iState = PHL_CHUNK_SIZE_START;
+			}else{
+				pState->iState = PHL_CHUNK_ERROR;
+			}
+			continue;
+		case PHL_CHUNK_TRAILER:
+			p = zEnd; /* the trailer is ignored */
+			continue;
+		default: /* PHL_CHUNK_ERROR: the rest passes through as it is */
+			if( p != zOut ){
+				memmove(zOut,p,(size_t)(zEnd - p));
+			}
+			nOut += (size_t)(zEnd - p);
+			return nOut;
 		}
 	}
-	if( i >= n ){
-		return 0; /* no ending yet */
-	}
-	nLine = i;
-	for( i = 0 ; i < nLine ; i++ ){
-		int v = ConvHexValue((unsigned char)z[i]);
-		if( v < 0 ){
-			break;
-		}
-		nSize = nSize * 16 + v;
-	}
-	/* Drop the line, extension and ending included. */
-	{
-		SyBlob sRest;
-		SyBlobInit(&sRest,&pFilter->pVm->sAllocator);
-		if( nLine + 1 < n ){
-			SyBlobAppend(&sRest,&z[nLine+1],n - (nLine+1));
-		}
-		SyBlobReset(&pFilter->sCarry);
-		if( SyBlobLength(&sRest) > 0 ){
-			SyBlobAppend(&pFilter->sCarry,SyBlobData(&sRest),SyBlobLength(&sRest));
-		}
-		SyBlobRelease(&sRest);
-	}
-	pState->nRemain = nSize;
-	pState->iPhase = nSize > 0 ? PHL_DECHUNK_DATA : PHL_DECHUNK_DONE;
-	return 1;
+	return nOut;
 }
 static int DechunkFilter(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *pOut,int iFlags)
 {
 	phl_dechunk_state *pState = (phl_dechunk_state *)pFilter->pPriv;
 	phl_bucket *pBucket;
-	SyBlob sOut;
 	SXUNUSED(iFlags);
 	if( pState == 0 ){
 		return PHL_PSFS_ERR_FATAL;
 	}
-	SyBlobInit(&sOut,&pFilter->pVm->sAllocator);
+	/* One bucket out for every bucket in, as php's does -- an emptied one too. */
 	while( (pBucket = PH7_FilterBucketPop(pIn)) != 0 ){
+		SyBlob sWork;
+		size_t nKeep = 0;
+		phl_bucket *pNew;
+		SyBlobInit(&sWork,&pFilter->pVm->sAllocator);
 		if( SyBlobLength(&pBucket->sData) > 0 ){
-			SyBlobAppend(&pFilter->sCarry,SyBlobData(&pBucket->sData),
-				SyBlobLength(&pBucket->sData));
+			SyBlobAppend(&sWork,SyBlobData(&pBucket->sData),SyBlobLength(&pBucket->sData));
+			nKeep = DechunkRun(pState,(char *)SyBlobData(&sWork),(size_t)SyBlobLength(&sWork));
 		}
 		PH7_FilterBucketFree(pFilter->pVm,pBucket);
+		pNew = PH7_FilterBucketNew(pFilter->pVm,SyBlobData(&sWork),(sxu32)nKeep);
+		SyBlobRelease(&sWork);
+		if( pNew == 0 ){
+			return PHL_PSFS_ERR_FATAL;
+		}
+		PH7_FilterBucketAppend(pOut,pNew);
 	}
-	for(;;){
-		sxu32 nHave = SyBlobLength(&pFilter->sCarry);
-		if( pState->iPhase == PHL_DECHUNK_DONE ){
-			SyBlobReset(&pFilter->sCarry);
-			break;
-		}
-		if( pState->iPhase == PHL_DECHUNK_RAW ){
-			if( nHave > 0 ){
-				SyBlobAppend(&sOut,SyBlobData(&pFilter->sCarry),nHave);
-				SyBlobReset(&pFilter->sCarry);
-			}
-			break;
-		}
-		if( nHave < 1 ){
-			break;
-		}
-		if( pState->iPhase == PHL_DECHUNK_SIZE ){
-			if( !DechunkTakeSize(pFilter,pState) ){
-				break;
-			}
-			continue;
-		}
-		if( pState->iPhase == PHL_DECHUNK_DATA ){
-			ph7_int64 nTake = (ph7_int64)nHave;
-			if( nTake > pState->nRemain ){
-				nTake = pState->nRemain;
-			}
-			SyBlobAppend(&sOut,SyBlobData(&pFilter->sCarry),(sxu32)nTake);
-			{
-				SyBlob sRest;
-				SyBlobInit(&sRest,&pFilter->pVm->sAllocator);
-				if( (sxu32)nTake < nHave ){
-					SyBlobAppend(&sRest,
-						(const char *)SyBlobData(&pFilter->sCarry) + nTake,nHave - (sxu32)nTake);
-				}
-				SyBlobReset(&pFilter->sCarry);
-				if( SyBlobLength(&sRest) > 0 ){
-					SyBlobAppend(&pFilter->sCarry,SyBlobData(&sRest),SyBlobLength(&sRest));
-				}
-				SyBlobRelease(&sRest);
-			}
-			pState->nRemain -= nTake;
-			if( pState->nRemain < 1 ){
-				pState->iPhase = PHL_DECHUNK_CRLF;
-			}
-			continue;
-		}
-		/* PHL_DECHUNK_CRLF: the ending that follows a chunk's bytes has to be
-		 * RIGHT THERE. php does not go looking for it — anything else means the
-		 * body was never chunked to begin with, and the rest passes through. */
-		{
-			const char *z = (const char *)SyBlobData(&pFilter->sCarry);
-			sxu32 i;
-			if( z[0] == '\r' ){
-				if( nHave < 2 ){
-					break; /* the LF may still be coming */
-				}
-				if( z[1] != '\n' ){
-					pState->iPhase = PHL_DECHUNK_RAW;
-					continue;
-				}
-				i = 1;
-			}else if( z[0] == '\n' ){
-				i = 0;
-			}else{
-				pState->iPhase = PHL_DECHUNK_RAW;
-				continue;
-			}
-			{
-				SyBlob sRest;
-				SyBlobInit(&sRest,&pFilter->pVm->sAllocator);
-				if( i + 1 < nHave ){
-					SyBlobAppend(&sRest,&z[i+1],nHave - (i+1));
-				}
-				SyBlobReset(&pFilter->sCarry);
-				if( SyBlobLength(&sRest) > 0 ){
-					SyBlobAppend(&pFilter->sCarry,SyBlobData(&sRest),SyBlobLength(&sRest));
-				}
-				SyBlobRelease(&sRest);
-			}
-			pState->iPhase = PHL_DECHUNK_SIZE;
-			continue;
-		}
-	}
-	if( SyBlobLength(&sOut) > 0 ){
-		PH7_FilterBucketAppend(pOut,
-			PH7_FilterBucketNew(pFilter->pVm,SyBlobData(&sOut),SyBlobLength(&sOut)));
-	}
-	SyBlobRelease(&sOut);
 	return PHL_PSFS_PASS_ON;
 }
 /*
