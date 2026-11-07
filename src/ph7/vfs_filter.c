@@ -1281,7 +1281,20 @@ static int FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags,int bEvenRe
 		}
 	}
 	SyBlobInit(&sOut,&pFilter->pVm->sAllocator);
-	iStatus = PH7_FilterChainProcess(pFilter,0,0,PHL_PSFS_FLAG_FLUSH_CLOSE,iRestFlags,&sOut,0);
+	{
+		/* The close is php's filtered write of nothing, whose head is handed a
+		 * $consumed of 0; stream_filter_remove()'s flush hands NULL. */
+		ph7_int64 nIgnored = 0;
+		void *pForIn = pDev->pConsumedFor;
+		ph7_int64 *pConsumedIn = pDev->pConsumed;
+		if( !bEvenRefused && pFilter->iChain == PHL_STREAM_FILTER_WRITE ){
+			pDev->pConsumedFor = (void *)pFilter;
+			pDev->pConsumed = &nIgnored;
+		}
+		iStatus = PH7_FilterChainProcess(pFilter,0,0,PHL_PSFS_FLAG_FLUSH_CLOSE,iRestFlags,&sOut,0);
+		pDev->pConsumedFor = pForIn;
+		pDev->pConsumed = pConsumedIn;
+	}
 	if( iStatus == PHL_PSFS_PASS_ON && SyBlobLength(&sOut) > 0 ){
 		if( pFilter->iChain == PHL_STREAM_FILTER_WRITE ){
 			PH7_StreamWriteFilterTail(pDev,SyBlobData(&sOut),SyBlobLength(&sOut));
@@ -1476,8 +1489,16 @@ static int FilterWindPreBuffered(io_private *pDev,phl_stream_filter *pFilter)
 	if( pBucket == 0 ){
 		iStatus = PHL_PSFS_ERR_FATAL;
 	}else{
+		ph7_int64 nIgnored = 0;
+		void *pForIn = pDev->pConsumedFor;
+		ph7_int64 *pConsumedIn = pDev->pConsumed;
 		PH7_FilterBucketAppend(&sIn,pBucket);
+		/* php hands this pass a $consumed of 0. */
+		pDev->pConsumedFor = (void *)pFilter;
+		pDev->pConsumed = &nIgnored;
 		iStatus = FilterInvoke(pFilter,&sIn,&sOut,PHL_PSFS_FLAG_NORMAL);
+		pDev->pConsumedFor = pForIn;
+		pDev->pConsumed = pConsumedIn;
 		if( sIn.pHead != 0 ){
 			/* php's user filter says so itself, whatever it answered; a
 			 * built-in one always takes all of its input. */
@@ -1994,7 +2015,12 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	ph7_value sRet;
 	void *pSavedCall;
 	sxu32 nConsumedIdx = SXU32_HIGH;
+	ph7_value *pConsumedSlot = 0;
+	ph7_int64 *pConsumed = 0;
 	int i,rc,iStatus;
+	if( pFilter->pDev && pFilter->pDev->pConsumedFor == (void *)pFilter ){
+		pConsumed = pFilter->pDev->pConsumed;
+	}
 	if( pFilter->pObj == 0 ){
 		return PHL_PSFS_ERR_FATAL;
 	}
@@ -2062,7 +2088,8 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	}
 	ph7_value_resource(apArg[0],(void *)&pFilter->sIn);
 	ph7_value_resource(apArg[1],(void *)&pFilter->sOut);
-	/* php's $consumed is BY REFERENCE and arrives NULL, not 0. A by-ref
+	/* php's $consumed is BY REFERENCE: 0 for the filter whose count the stream
+	 * call reports (the write chain's head), NULL for every other. A by-ref
 	 * parameter binds to a caller SLOT, and the engine building the argument
 	 * has none to offer — so one is reserved here, exactly as a variable would
 	 * have, and the filter writes into it for real. */
@@ -2078,8 +2105,14 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 		}
 		PH7_MemObjInit(pVm,pSlot);
 		pSlot->nIdx = nConsumedIdx;
-		ph7_value_null(apArg[2]);
+		if( pConsumed ){
+			ph7_value_int64(pSlot,0);
+			ph7_value_int64(apArg[2],0);
+		}else{
+			ph7_value_null(apArg[2]);
+		}
 		apArg[2]->nIdx = nConsumedIdx;
+		pConsumedSlot = pSlot;   /* a slot's address never moves */
 	}
 	ph7_value_bool(apArg[3],(iFlags & PHL_PSFS_FLAG_FLUSH_CLOSE) != 0);
 	/* php sets `$this->stream` for the duration of the call and for no longer:
@@ -2106,6 +2139,10 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	}
 	pVm->pFilterCall = pSavedCall;
 	iStatus = rc == 0 ? (int)ph7_value_to_int(&sRet) : PHL_PSFS_ERR_FATAL;
+	if( pConsumed && pConsumedSlot && rc == 0 ){
+		/* php reads it back as zval_get_long(), whatever the filter left. */
+		*pConsumed = PH7_ValuePeekInt64(pConsumedSlot);
+	}
 	PH7_MemObjRelease(&sRet);
 	for( i = 0 ; i < 4 ; i++ ){
 		ph7_release_value(pVm,apArg[i]);

@@ -1507,14 +1507,18 @@ PH7_PRIVATE ph7_int64 PH7_StreamRead(io_private *pDev,void *pBuf,ph7_int64 nLen)
  * Every SCRIPT-level write goes through here, because a handle can carry a
  * WRITE chain: php runs what the script wrote through the filters before the
  * device sees any of it, and a filter changes the byte count — so what reaches
- * the device is not what was handed in, while what fwrite() ANSWERS still is
- * (php reports the bytes it CONSUMED, not the bytes it emitted).
+ * the device is not what was handed in, and what fwrite() ANSWERS is what the
+ * chain's HEAD consumed (php's bytes_consumed): all of it for a built-in
+ * filter, and whatever a user filter put in its $consumed -- 0 when it never
+ * touched it, more than was written when it said so.
  */
 PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int64 nLen)
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pWriteFilters;
 	SyBlob sOut;
-	ph7_int64 nWr;
+	ph7_int64 nWr,nConsumed = nLen;
+	void *pForIn;
+	ph7_int64 *pConsumedIn;
 	int iStatus;
 	if( pDev->pStream == 0 || pDev->pStream->xWrite == 0 || pDev->bDir ){
 		return -1;
@@ -1528,8 +1532,14 @@ PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int
 		return nRaw;
 	}
 	SyBlobInit(&sOut,pDev->sBuffer.pAllocator);
+	pForIn = pDev->pConsumedFor;
+	pConsumedIn = pDev->pConsumed;
+	pDev->pConsumedFor = (void *)pChain;
+	pDev->pConsumed = &nConsumed;
 	iStatus = PH7_FilterChainProcess(pChain,pData,(sxu32)nLen,
 		PHL_PSFS_FLAG_NORMAL,PHL_PSFS_FLAG_NORMAL,&sOut,0);
+	pDev->pConsumedFor = pForIn;
+	pDev->pConsumed = pConsumedIn;
 	if( iStatus == PHL_PSFS_ERR_FATAL ){
 		SyBlobRelease(&sOut);
 		return -1;
@@ -1543,13 +1553,13 @@ PH7_PRIVATE ph7_int64 PH7_StreamWrite(io_private *pDev,const void *pData,ph7_int
 	if( nWr < 0 ){
 		return -1;
 	}
-	/* A filter that held its input back (FEED_ME) still consumed it: php's
-	 * fwrite() answers the length it was given. The POSITION is another matter:
+	/* A filter that held its input back (FEED_ME) still consumed it. The
+	 * POSITION is another matter:
 	 * php moves it in _php_stream_write_buffer, by what reached the device -- so
 	 * ftell() after 20 bytes through base64 says 24 (two bytes still held), and
 	 * through zlib.deflate 0 until a flush emits the compressed block. */
 	pDev->iPos += nWr;
-	return nLen;
+	return nConsumed;
 }
 /*
  * php's fflush() flushes the WRITE CHAIN before the device: its
@@ -1580,13 +1590,25 @@ PH7_PRIVATE void PH7_StreamFlushWriteChain(io_private *pDev)
 {
 	phl_stream_filter *pChain = (phl_stream_filter *)pDev->pWriteFilters;
 	SyBlob sOut;
+	int iStatus;
 	if( pChain == 0 || pDev->pStream == 0 || pDev->pStream->xWrite == 0 ){
 		return;
 	}
 	SyBlobInit(&sOut,pDev->sBuffer.pAllocator);
-	if( PH7_FilterChainProcess(pChain,0,0,PHL_PSFS_FLAG_FLUSH_INC,
-			PHL_PSFS_FLAG_FLUSH_INC,&sOut,0) != PHL_PSFS_ERR_FATAL
-	 && SyBlobLength(&sOut) > 0 ){
+	{
+		/* php's flush is a filtered write of nothing: the head is handed a
+		 * $consumed of 0 here too. */
+		ph7_int64 nIgnored = 0;
+		void *pForIn = pDev->pConsumedFor;
+		ph7_int64 *pConsumedIn = pDev->pConsumed;
+		pDev->pConsumedFor = (void *)pChain;
+		pDev->pConsumed = &nIgnored;
+		iStatus = PH7_FilterChainProcess(pChain,0,0,PHL_PSFS_FLAG_FLUSH_INC,
+			PHL_PSFS_FLAG_FLUSH_INC,&sOut,0);
+		pDev->pConsumedFor = pForIn;
+		pDev->pConsumed = pConsumedIn;
+	}
+	if( iStatus != PHL_PSFS_ERR_FATAL && SyBlobLength(&sOut) > 0 ){
 		ph7_int64 nWr;
 		StreamSeedPosition(pDev);
 		nWr = pDev->pStream->xWrite(pDev->pHandle,SyBlobData(&sOut),

@@ -8052,6 +8052,12 @@ struct io_private
 	 * list -- so it is closed as always but never FREED: that holder has no
 	 * count to say it is done with it. */
 	sxu8 bHeld;
+	/* php's bytes_consumed: the ONE filter a running filter call reports its
+	 * $consumed for (the write chain's head on a write or a close flush, a
+	 * read filter winding pre-buffered bytes), and where the count goes. Every
+	 * other filter() call gets NULL there. */
+	void *pConsumedFor;
+	ph7_int64 *pConsumed;
 };
 #define IO_PRIVATE_MAGIC 0xFEAC14
 /* io_private.iHead: "the bytes at this pointer really are an io_private". */
