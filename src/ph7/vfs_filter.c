@@ -1998,6 +1998,53 @@ static int UserFilterRun(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade
 	if( pFilter->pObj == 0 ){
 		return PHL_PSFS_ERR_FATAL;
 	}
+	{
+		/* php assigns `$this->stream` as a PROPERTY, typed check and all, before
+		 * every call -- the handle, or null while the stream is being freed. A
+		 * declared type that refuses it is the TypeError, and the filter is not
+		 * run. */
+		ph7_value *pSlot = PH7_NativeAttr((ph7_class_instance *)pFilter->pObj,"stream");
+		if( pSlot ){
+			ph7_value sStream;
+			sxi32 rcStore;
+			PH7_MemObjInit(pVm,&sStream);
+			if( pFilter->pDev && !pVm->bInShutClose && pFilter->pDev->nValRef > 0 ){
+				ph7_value_resource(&sStream,(void *)pFilter->pDev);
+			}
+			/* The TypeError is php's PENDING exception: the stream call goes on,
+			 * warns, and lets it out when it returns -- so the store runs under
+			 * a throw fence and what it caught is held for the running call. */
+			{
+				VmNativeCall *pNat = PH7_VmHoldingCall(pVm);
+				ph7_class_instance *pExc = 0;
+				if( pNat ){
+					sxi32 nBrcIn = pVm->nBoundaryRc;
+					sxu32 nFenceIn = pVm->nThrowFence;
+					ph7_class_instance *pExcIn = pVm->pFencedExc;
+					pVm->pFencedExc = 0;
+					pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+					rcStore = PH7_VmEnforcePropStore(pVm,pSlot->nIdx,&sStream);
+					pVm->nThrowFence = nFenceIn;
+					pExc = pVm->pFencedExc;
+					pVm->pFencedExc = pExcIn;
+					if( pExc ){
+						pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+					}
+				}else{
+					rcStore = PH7_VmEnforcePropStore(pVm,pSlot->nIdx,&sStream);
+				}
+				PH7_MemObjRelease(&sStream);
+				if( rcStore != SXRET_OK ){
+					/* What it was handed stays on the input brigade, which the
+					 * chain reports as php's user filter does. */
+					if( pExc ){
+						PH7_VmHoldException(pVm,pNat,pExc);
+					}
+					return PHL_PSFS_ERR_FATAL;
+				}
+			}
+		}
+	}
 	UserBrigadeInit(&pFilter->sIn,pVm,pIn);
 	UserBrigadeInit(&pFilter->sOut,pVm,pOut);
 	for( i = 0 ; i < 4 ; i++ ){
