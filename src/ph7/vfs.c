@@ -705,7 +705,7 @@ PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile)
 	ph7_vm *pVm = pCtx->pVm;
 	const char *zName,*zWhy;
 	char zFn[64];
-	int nName;
+	int nName,nHead,nDots,iTail;
 	if( PH7_CALLBACK_UNWOUND(pVm->nBoundaryRc) ){
 		/* The wrapper's own stream_open() threw -- or setting the wrapper up
 		 * did (UwrapSetContext): php shows no wrapper error while an exception
@@ -714,8 +714,10 @@ PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile)
 		return;
 	}
 	zWhy = PH7_VfsOpenFailure(pVm,zFile,&zName,&nName);
-	PH7_VmThrowWarningFmt(pVm,"%s(%.*s): Failed to open stream: %s",
-		PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),nName,zName,zWhy);
+	PH7_VfsStripUrlPasswd(zName,nName,&nHead,&nDots,&iTail);
+	PH7_VmThrowWarningFmt(pVm,"%s(%.*s%.*s%.*s): Failed to open stream: %s",
+		PH7_CtxDiagFuncName(pCtx,zFn,(int)sizeof(zFn)),nHead,zName,nDots,"...",
+		nName - iTail,&zName[iTail],zWhy);
 }
 /*
  * php's answer when NO wrapper will take a name is a reason of its own, raised

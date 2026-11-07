@@ -755,6 +755,36 @@ Install:
  * Refer to the implementation of the include(),include_once() language
  * constructs for more information.
  */
+/*
+ * php_strip_url_passwd(): a url's credentials never reach a diagnostic. After
+ * the first `://`, an `@` ANYWHERE later (the path's included) turns what
+ * precedes it into at most three dots -- `http://user:pw@host/x` is shown as
+ * `http://...@host/x`, `http://a@host` as `http://.@host`. A name with no `://`,
+ * or no `@` after it, is shown as it is. Computed WITHOUT allocating: the
+ * reason a failed open is about to print may sit in memory an allocation
+ * would hand out again.
+ */
+PH7_PRIVATE void PH7_VfsStripUrlPasswd(const char *zIn,int nIn,int *pnHead,int *pnDots,int *piTail)
+{
+	int i,j;
+	*pnHead = nIn;
+	*pnDots = 0;
+	*piTail = nIn;
+	for( i = 0 ; i + 2 < nIn ; i++ ){
+		if( zIn[i] == ':' && zIn[i+1] == '/' && zIn[i+2] == '/' ){
+			int iStart = i + 3;
+			for( j = iStart ; j < nIn ; j++ ){
+				if( zIn[j] == '@' ){
+					*pnHead = iStart;
+					*pnDots = j - iStart < 3 ? j - iStart : 3;
+					*piTail = j;
+					return;
+				}
+			}
+			return;
+		}
+	}
+}
 /* The reason an include failed when a read filter refused its opened file */
 static const char zIncludeReadRefused[] = "read filter refused";
 static sxi32 VmExecIncludedFile(
@@ -1416,6 +1446,7 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	ph7_vm *pVm = pCtx->pVm;
 	SyString sPath;
 	SyBlob sIncPath;
+	int nHead,nDots,iTail;
 	sxi32 rc = PH7_OK;
 	if( pVm->bAutoFileLoad ){
 		/* An auto_prepend_file / auto_append_file php could not open: it is
@@ -1429,7 +1460,9 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 		SyBlobInit(&sIncPath,&pVm->sAllocator);
 		PH7_VmGetIncludePath(pVm,&sIncPath);
 		SyStringInitFromBuf(&sPath,(const char *)SyBlobData(&sIncPath),SyBlobLength(&sIncPath));
-		PH7_VmFatalError(pVm,"Failed opening required '%z' (include_path='%z')",pFile,&sPath);
+		PH7_VfsStripUrlPasswd(pFile->zString,(int)pFile->nByte,&nHead,&nDots,&iTail);
+		PH7_VmFatalError(pVm,"Failed opening required '%.*s%.*s%.*s' (include_path='%z')",
+			nHead,pFile->zString,nDots,"...",(int)pFile->nByte - iTail,&pFile->zString[iTail],&sPath);
 		SyBlobRelease(&sIncPath);
 		pVm->bNoFrameLoc = 0;
 		PH7_VmFatalHalt(pVm);
@@ -1445,6 +1478,9 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	 * sees its frame; the Error a `require` throws is the construct's own, and its
 	 * trace starts at the frame that wrote it. */
 	PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
+	/* Every sentence below shows the name with its credentials stripped, as
+	 * php's do (php_strip_url_passwd). */
+	PH7_VfsStripUrlPasswd(pFile->zString,(int)pFile->nByte,&nHead,&nDots,&iTail);
 	/* The stream layer's sentence. Raised through the VM rather than the call
 	 * context, because the context's own prefix is `name(): ` and php's here
 	 * carries the path inside the parentheses. */
@@ -1458,8 +1494,9 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 			ph7_function_name(pCtx),(const char *)SyBlobData(&pVm->sBasedirName),
 			zWhy ? zWhy : "operation failed");
 	}else{
-		PH7_VmThrowWarningFmt(pVm,"%s(%z): Failed to open stream: %s",
-			ph7_function_name(pCtx),pFile,zWhy ? zWhy : "operation failed");
+		PH7_VmThrowWarningFmt(pVm,"%s(%.*s%.*s%.*s): Failed to open stream: %s",
+			ph7_function_name(pCtx),nHead,pFile->zString,nDots,"...",
+			(int)pFile->nByte - iTail,&pFile->zString[iTail],zWhy ? zWhy : "operation failed");
 	}
 	if( PH7_VmClassLookupRaised(pVm,nBrcBefore,pResBefore) ){
 		/* A handler THREW on the stream's warning: that exception is the
@@ -1474,10 +1511,12 @@ static sxi32 VmIncludeFailure(ph7_context *pCtx,SyString *pFile,const char *zWhy
 	if( bRequire ){
 		PH7_VmIncFramePop(pVm);
 		rc = PH7_VmThrowException(pCtx,"Error",
-			"Failed opening required '%z' (include_path='%z')",pFile,&sPath);
+			"Failed opening required '%.*s%.*s%.*s' (include_path='%z')",nHead,pFile->zString,
+			nDots,"...",(int)pFile->nByte - iTail,&pFile->zString[iTail],&sPath);
 	}else{
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-			"Failed opening '%z' for inclusion (include_path='%z')",pFile,&sPath);
+			"Failed opening '%.*s%.*s%.*s' for inclusion (include_path='%z')",nHead,pFile->zString,
+			nDots,"...",(int)pFile->nByte - iTail,&pFile->zString[iTail],&sPath);
 		PH7_VmIncFramePop(pVm);
 	}
 	SyBlobRelease(&sIncPath);

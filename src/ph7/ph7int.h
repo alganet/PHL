@@ -8334,6 +8334,9 @@ PH7_PRIVATE io_private * PH7_StreamOpenPath(ph7_context *pCtx,ph7_value *pPath,
 /* "Failed to open stream" warning helper (vfs.c, errno-based); used by the
  * fopen/opendir/file_* family in vfs_stream.c. */
 PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile);
+/* php_strip_url_passwd(): the name a diagnostic shows for a url, credentials
+ * hidden, as three pieces -- zIn[0..nHead), nDots dots, zIn[iTail..nIn). */
+PH7_PRIVATE void PH7_VfsStripUrlPasswd(const char *zIn,int nIn,int *pnHead,int *pnDots,int *piTail);
 /* strerror() for a failed stream OPEN: php's own substitution of ENOENT for
  * ENOTDIR, which belongs to the open and to no other file operation. */
 PH7_PRIVATE const char * PH7_VfsOpenStrerror(int iErr);
