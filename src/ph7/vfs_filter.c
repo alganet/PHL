@@ -1271,11 +1271,12 @@ static int FilterFlushTail(phl_stream_filter *pFilter,int iRestFlags,int bEvenRe
 		return PHL_PSFS_PASS_ON;
 	}
 	for( pCur = pFilter ; pCur ; pCur = pCur->pNext ){
-		if( pCur->bDead && !bEvenRefused ){
+		if( pCur->bDead && !bEvenRefused && pCur->pOps->xFilter != UserFilterRun ){
 			/* A chain that already refused its input is finished: php does not
 			 * run it again at close, and running it here would report the same
 			 * refusal a second time from fclose(). stream_filter_remove() is
-			 * another matter: php asks the filter again there. */
+			 * another matter: php asks the filter again there -- and a USER
+			 * filter is asked again at close too, every flush runs it. */
 			return PHL_PSFS_PASS_ON;
 		}
 	}
