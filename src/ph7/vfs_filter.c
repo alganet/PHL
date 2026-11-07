@@ -187,6 +187,12 @@ struct phl_conv_state
 	int bPadded;      /* base64-decode: the `=` arrived, the rest is ignored */
 	int iMatch;       /* qp-encode: bytes of sBreak matched so far in the INPUT */
 	SyBlob sBreak;    /* `line-break-chars` */
+	int bBreakGiven;  /* qp-decode: `line-break-chars` was passed; without it the
+	                   * decoder auto-detects \r\n, \r and \n soft breaks */
+	/* qp-decode: php's own decoder registers, kept across calls as php keeps
+	 * them -- a refusal included, which leaves them where the refused byte
+	 * found them. */
+	unsigned int iQpScan,iQpNext,iQpLbPtr,iQpLbCnt;
 };
 /* The `line-length`/`line-break-chars`/`binary` triple, read once. php refuses a
  * $params that is present and not an array — which an explicit NULL is, so
@@ -251,6 +257,7 @@ static int ConvFilterCreate(phl_stream_filter *pFilter,ph7_value *pParams)
 			if( nLb > 0 ){
 				SyBlobAppend(&pState->sBreak,zLb,(sxu32)nLb);
 			}
+			pState->bBreakGiven = 1;
 			PH7_MemObjRelease(&sTmp);
 		}
 		pVal = ph7_array_fetch(pParams,"binary",-1);
@@ -530,74 +537,133 @@ static int ConvHexValue(int c)
 	return -1;
 }
 /*
- * The decoder carries an unfinished escape: `=`, `=A`, and the `=` of a SOFT
- * line break whose ending has not arrived yet are all states a chunk boundary
- * can land in. A `=` followed by anything that is not two hex digits or a line
- * ending is what php calls an invalid byte sequence.
+ * php's quoted-printable decoder (php_conv_qprint_decode_convert), state for
+ * state, because its answers are the contract: a `=` followed by space or tab
+ * is transport padding that must reach a line break, the line break is
+ * auto-detected (\r\n, \r or \n) unless `line-break-chars` names one, and a
+ * break that only STARTS to match is given back literally. Answers 1 for php's
+ * invalid byte sequence; the registers then stay where the refused byte found
+ * them, and the rest of the input is dropped.
  */
-static void ConvQpDecodeBytes(phl_conv_state *pState,phl_stream_filter *pFilter,
-	const unsigned char *zIn,sxu32 nIn,SyBlob *pOut)
+static int ConvQpDecodeBytes(phl_conv_state *pState,const unsigned char *zIn,sxu32 nIn,SyBlob *pOut)
 {
-	sxu32 i;
-	for( i = 0 ; i < nIn ; i++ ){
-		int c = zIn[i];
-		sxu32 nCarry = SyBlobLength(&pFilter->sCarry);
-		if( nCarry == 0 ){
-			if( c == '=' ){
-				char eq = '=';
-				SyBlobAppend(&pFilter->sCarry,&eq,1);
+	const unsigned char *zLb = pState->bBreakGiven ? (const unsigned char *)SyBlobData(&pState->sBreak) : 0;
+	unsigned int nLb = pState->bBreakGiven ? (unsigned int)SyBlobLength(&pState->sBreak) : 0;
+	unsigned int iScan = pState->iQpScan, iNext = pState->iQpNext;
+	unsigned int iLbPtr = pState->iQpLbPtr, iLbCnt = pState->iQpLbCnt;
+	sxu32 i = 0;
+	int rc = 0;
+	char ch;
+	for(;;){
+		switch( iScan ){
+		case 0:
+			if( i >= nIn ){
+				goto out;
+			}
+			if( zIn[i] == '=' ){
+				iScan = 1;
 			}else{
-				char ch = (char)c;
+				ch = (char)zIn[i];
 				SyBlobAppend(pOut,&ch,1);
 			}
-			continue;
-		}
-		if( nCarry == 1 ){
-			if( c == '\r' ){
-				/* Wait for the LF (or for the next byte, which decides). */
-				char ch = (char)c;
-				SyBlobAppend(&pFilter->sCarry,&ch,1);
-				continue;
+			i++;
+			break;
+		case 1:
+			if( i >= nIn ){
+				goto out;
 			}
-			if( c == '\n' ){
-				SyBlobReset(&pFilter->sCarry); /* soft break: both bytes vanish */
-				continue;
+			if( zIn[i] == ' ' || zIn[i] == '\t' ){
+				iScan = 4;
+				i++;
+				break;
+			}else if( zLb == 0 && iLbCnt == 0 && zIn[i] == '\r' ){
+				iLbCnt++;
+				iScan = 5;
+				i++;
+				break;
+			}else if( zLb == 0 && iLbCnt == 0 && zIn[i] == '\n' ){
+				iLbCnt = iLbPtr = 0;
+				iScan = 0;
+				i++;
+				break;
+			}else if( iLbCnt < nLb && zIn[i] == zLb[iLbCnt] ){
+				iLbCnt++;
+				iScan = 5;
+				i++;
+				break;
 			}
-			if( ConvHexValue(c) < 0 ){
-				pState->bErr = 1;
-				SyBlobReset(&pFilter->sCarry);
-				continue;
+			/* FALLTHRU */
+		case 2:
+			if( i >= nIn ){
+				goto out;
 			}
-			{
-				char ch = (char)c;
-				SyBlobAppend(&pFilter->sCarry,&ch,1);
+			if( !SyisHex(zIn[i]) ){
+				rc = 1;
+				goto out;
 			}
-			continue;
-		}
-		{
-			const unsigned char *z = (const unsigned char *)SyBlobData(&pFilter->sCarry);
-			if( z[1] == '\r' ){
-				/* `=\r` then anything: the soft break ends, and a byte that is
-				 * not the LF belongs to the output. */
-				SyBlobReset(&pFilter->sCarry);
-				if( c != '\n' ){
-					char ch = (char)c;
-					SyBlobAppend(pOut,&ch,1);
-				}
-				continue;
+			iNext = (iNext << 4) | (unsigned int)ConvHexValue(zIn[i]);
+			iScan++;
+			i++;
+			if( iScan != 3 ){
+				break;
 			}
-			if( ConvHexValue(c) < 0 ){
-				pState->bErr = 1;
-				SyBlobReset(&pFilter->sCarry);
-				continue;
+			/* FALLTHRU */
+		case 3:
+			ch = (char)iNext;
+			SyBlobAppend(pOut,&ch,1);
+			iScan = 0;
+			break;
+		case 4:
+			if( i >= nIn ){
+				goto out;
 			}
-			{
-				char ch = (char)((ConvHexValue(z[1]) << 4) | ConvHexValue(c));
+			if( iLbCnt < nLb && zIn[i] == zLb[iLbCnt] ){
+				iLbCnt++;
+				iScan = 5;
+			}else if( zIn[i] != '\t' && zIn[i] != ' ' ){
+				rc = 1;
+				goto out;
+			}
+			i++;
+			break;
+		case 5:
+			if( i >= nIn ){
+				goto out;
+			}
+			if( zLb == 0 && iLbCnt == 1 && zIn[i] == '\n' ){
+				iLbCnt = iLbPtr = 0;
+				iScan = 0;
+				i++;
+			}else if( zLb == 0 && iLbCnt > 0 ){
+				iLbCnt = iLbPtr = 0;
+				iScan = 0;
+			}else if( iLbCnt >= nLb ){
+				iLbCnt = iLbPtr = 0;
+				iScan = 0;
+			}else if( zIn[i] == zLb[iLbCnt] ){
+				iLbCnt++;
+				i++;
+			}else{
+				iScan = 6;
+			}
+			break;
+		default: /* 6: a break that only started to match goes out literally */
+			if( iLbPtr < iLbCnt ){
+				ch = (char)zLb[iLbPtr++];
 				SyBlobAppend(pOut,&ch,1);
+			}else{
+				iScan = 0;
+				iLbCnt = iLbPtr = 0;
 			}
-			SyBlobReset(&pFilter->sCarry);
+			break;
 		}
 	}
+out:
+	pState->iQpScan = iScan;
+	pState->iQpNext = iNext;
+	pState->iQpLbPtr = iLbPtr;
+	pState->iQpLbCnt = iLbCnt;
+	return rc;
 }
 static int ConvFilter(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *pOut,int iFlags)
 {
@@ -616,7 +682,11 @@ static int ConvFilter(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *p
 		case PHL_CONV_B64_ENCODE: ConvB64EncodeBytes(pState,pFilter,z,n,&sOut,0); break;
 		case PHL_CONV_B64_DECODE: ConvB64DecodeBytes(pState,pFilter,z,n,&sOut); break;
 		case PHL_CONV_QP_ENCODE:  ConvQpEncodeBytes(pState,z,n,&sOut); break;
-		default:                  ConvQpDecodeBytes(pState,pFilter,z,n,&sOut); break;
+		default:
+			if( ConvQpDecodeBytes(pState,z,n,&sOut) ){
+				pState->bErr = 1;
+			}
+			break;
 		}
 		PH7_FilterBucketFree(pFilter->pVm,pBucket);
 	}
@@ -638,6 +708,10 @@ static int ConvFilter(phl_stream_filter *pFilter,phl_brigade *pIn,phl_brigade *p
 		/* php names the READER in this warning — it is raised from inside the
 		 * read, not from the call that attached the filter. */
 		PH7_VmThrowError(pFilter->pVm,pFilter->pVm->pCalleeName,PH7_CTX_WARNING,zMsg);
+		/* Reported for the bytes that carried it, once: php's converter keeps
+		 * no memory of the refusal, so a later call -- the flush
+		 * stream_filter_remove() asks for -- answers for its own input. */
+		pState->bErr = 0;
 		SyBlobRelease(&sOut);
 		return PHL_PSFS_ERR_FATAL;
 	}
