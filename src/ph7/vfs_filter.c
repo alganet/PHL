@@ -2089,7 +2089,16 @@ static int UserBucketPut(ph7_context *pCtx,ph7_value **apArg,int bPrepend)
 	}
 	pObj = (ph7_class_instance *)apArg[1]->x.pOther;
 	/* The bytes are whatever the object holds NOW: a filter that replaced
-	 * `$bucket->data` outright is the ordinary way to write one. */
+	 * `$bucket->data` outright is the ordinary way to write one. php reads it
+	 * as a property, so a `data` the filter unset() is the typed property's
+	 * uninitialized-access Error. */
+	{
+		SyHashEntry *pData = PH7_ClassInstanceAttrEntry(pObj,"data",sizeof("data")-1);
+		if( pData && PH7_ClassAttrUninitialized((VmClassAttr *)pData->pUserData) ){
+			return PH7_VmThrowException(pCtx,"Error",
+				"Typed property StreamBucket::$data must not be accessed before initialization");
+		}
+	}
 	PH7_NativeAttrStr(pObj,"data",&zData,&nData);
 	if( pRes->pBrig == 0 ){
 		/* A handle kept past the call it belonged to: there is nothing to put
