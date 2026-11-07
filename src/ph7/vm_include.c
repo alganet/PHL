@@ -946,8 +946,45 @@ static sxi32 VmExecIncludedFile(
 		rc = SXERR_EXISTS;
 	}else{
 		sxu32 nRefusals = pVm->nReadFilterRefusals;
+		int bIrregular = 0;
+		/* php's include open refuses what is not a REGULAR file -- a directory,
+		 * /dev/null, /dev/zero (which would otherwise be read for ever) -- and
+		 * the reason it reports is the errno its own probe of the descriptor
+		 * left behind, ENOTTY. The DESCRIPTOR is what is asked: the name may
+		 * only resolve lexically (`nope/../real/i.php`). */
+		if( pStream == pVm->pDefStream && pStream->xStat && bIncTopHid && sIncTop.nByte > 0 ){
+			ph7_value *pStat = ph7_new_array(pVm), *pWork = ph7_new_scalar(pVm);
+			if( pStat && pWork && pStream->xStat(pHandle,pStat,pWork) == PH7_OK ){
+				ph7_value *pMode = ph7_array_fetch(pStat,"mode",-1);
+				if( pMode && (pMode->iFlags & MEMOBJ_INT)
+				 && (pMode->x.iVal & 0170000) != 0100000 /* S_IFMT, S_IFREG */ ){
+					bIrregular = 1;
+				}
+			}
+			if( pStat ){
+				ph7_release_value(pVm,pStat);
+			}
+			if( pWork ){
+				ph7_release_value(pVm,pWork);
+			}
+		}
+		if( bIrregular ){
+			SyBlob sReg;
+			SyBlobInit(&sReg,&pVm->sAllocator);
+			if( SyBlobAppend(&sReg,sIncTop.zString,sIncTop.nByte) == SXRET_OK
+			 && SyBlobNullAppend(&sReg) == SXRET_OK ){
+				/* ...and the stream warning names what the include_path walk
+				 * RESOLVED, the name that was opened -- the slot an open_basedir
+				 * refusal of a resolved candidate uses. */
+				SyBlobReset(&pVm->sBasedirName);
+				SyBlobAppend(&pVm->sBasedirName,SyBlobData(&sReg),SyBlobLength(&sReg));
+				SyBlobNullAppend(&pVm->sBasedirName);
+				pVm->zBasedirTail = pPath->zString;
+			}
+			SyBlobRelease(&sReg);
+		}
 		/* Read the whole file contents */
-		rc = PH7_StreamReadForInclude(pHandle,pStream,&sContents);
+		rc = bIrregular ? SXERR_IO : PH7_StreamReadForInclude(pHandle,pStream,&sContents);
 		if( bIncTopHid ){
 			SySetPut(&pVm->aFiles,(const void *)&sIncTop);
 			bIncTopHid = 0;
@@ -984,15 +1021,13 @@ static sxi32 VmExecIncludedFile(
 			}
 		}
 		if( rc != SXRET_OK ){
-			/* php refuses a target that is not a REGULAR file -- a directory is
-			 * the one every script meets -- inside the open itself, so what a
-			 * script reads is the open's generic reason and not the read's
-			 * errno. `include '/etc'` says "No such file or directory" there
-			 * and "Is a directory" here. */
+			/* A read that failed is not the read's errno either: php reports the
+			 * open's reason. */
 			if( pzWhy ){
 				/* ...but a read FILTER that refused failed a file php had opened:
 				 * there is no open to report, only the include */
-				*pzWhy = pVm->nReadFilterRefusals != nRefusals ? zIncludeReadRefused
+				*pzWhy = bIrregular ? PH7_VfsOpenStrerror(ENOTTY)
+					: pVm->nReadFilterRefusals != nRefusals ? zIncludeReadRefused
 					: PH7_VfsOpenStrerror(ENOENT);
 			}
 		}
