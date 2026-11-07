@@ -1820,6 +1820,10 @@ struct phl_bucket_tok
 	void *pPutRes;
 	phl_bucket *pPut;
 	sxu32 nPutSerial;
+	/* How many StreamBucket objects carry it: `clone $bucket` copies the
+	 * handle, and php's clone names the SAME bucket -- so the token lives as
+	 * long as its last holder, not its first. */
+	sxu32 nHold;
 };
 /* The registration behind a name, php's own lookup: the exact name, then
  * progressively shorter `prefix.*` wildcards. */
@@ -1935,6 +1939,7 @@ static ph7_class_instance * UserBucketObject(ph7_vm *pVm,const char *zData,int n
 		SyZero(pTok,sizeof(*pTok));
 		pTok->base.iHead = IO_PRIVATE_HEAD_MAGIC;   /* so a probe may read iMagic */
 		pTok->base.iMagic = STREAM_BUCKET_MAGIC;
+		pTok->nHold = 1;
 		pSlot = PH7_NativeAttr(pObj,"bucket");
 		if( pSlot ){
 			PH7_MemObjRelease(pSlot);
@@ -1956,13 +1961,24 @@ static void UserBucketRelease(ph7_vm *pVm,ph7_class_instance *pObj)
 	ph7_value *pSlot = PH7_NativeAttr(pObj,"bucket");
 	if( pSlot && (pSlot->iFlags & MEMOBJ_RES) && pSlot->x.pOther ){
 		phl_bucket_tok *pTok = (phl_bucket_tok *)pSlot->x.pOther;
-		if( pTok->base.iMagic == STREAM_BUCKET_MAGIC ){
+		if( pTok->base.iMagic == STREAM_BUCKET_MAGIC && --pTok->nHold == 0 ){
 			pTok->base.iMagic = 0;
 			PH7_VmResourceForget(pVm,(void *)pTok);
 			SyMemBackendFree(&pVm->sAllocator,pTok);
 		}
 		pSlot->x.pOther = 0;
 		pSlot->iFlags = MEMOBJ_NULL;
+	}
+}
+/* A clone names the same bucket: one more holder of its token. */
+static void UserBucketClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_instance *pSrc)
+{
+	ph7_value *pSlot = PH7_NativeAttr(pClone,"bucket");
+	SXUNUSED(pVm);
+	SXUNUSED(pSrc);
+	if( pSlot && (pSlot->iFlags & MEMOBJ_RES) && pSlot->x.pOther
+	 && ((phl_bucket_tok *)pSlot->x.pOther)->base.iMagic == STREAM_BUCKET_MAGIC ){
+		((phl_bucket_tok *)pSlot->x.pOther)->nHold++;
 	}
 }
 /*
@@ -2424,6 +2440,15 @@ PH7_PRIVATE sxi32 PH7_VmInstallStreamFilter(ph7_vm *pVm)
 		  0, 0, 0, 0,
 		  aBucketProp, SX_ARRAYSIZE(aBucketProp), UserBucketRelease, 0, 0 },
 	};
-	return PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	ph7_class *pClass;
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	pClass = PH7_VmExtractClass(&(*pVm),"StreamBucket",sizeof("StreamBucket")-1,FALSE,0);
+	if( pClass ){
+		pClass->xClone = UserBucketClone;
+	}
+	return SXRET_OK;
 }
 #endif /* PH7_DISABLE_DISK_IO */
