@@ -55,6 +55,13 @@ struct VmSerRefTab
 	sxu32 *aNum;          /* The back-reference number recorded for it */
 	sxu32 nSlot;          /* Ring size (a power of two), 0 until the first insert */
 	sxu32 nUsed;          /* Occupied slots */
+	/* The instances an object table numbered, each holding a reference until
+	 * the table goes: php keeps every object its var_hash recorded alive for
+	 * the whole serialize, so a temporary one (`serialize(clone $o)` inside a
+	 * Serializable's serialize()) cannot be freed and its address handed to the
+	 * next, which would then be written as a reference to it. */
+	ph7_class_instance **apHold;
+	sxu32 nHold, nHoldAlloc;
 };
 typedef struct serialize_data serialize_data;
 struct serialize_data
@@ -77,12 +84,40 @@ static void VmSerRefTabInit(VmSerRefTab *pTab, SyMemBackend *pAlloc)
 	pTab->aNum = 0;
 	pTab->nSlot = 0;
 	pTab->nUsed = 0;
+	pTab->apHold = 0;
+	pTab->nHold = pTab->nHoldAlloc = 0;
+}
+static void VmSerRefTabHold(VmSerRefTab *pTab, ph7_class_instance *pObj)
+{
+	if( pTab->nHold >= pTab->nHoldAlloc ){
+		sxu32 nNew = pTab->nHoldAlloc ? pTab->nHoldAlloc * 2 : 16;
+		ph7_class_instance **ap = (ph7_class_instance **)SyMemBackendRealloc(pTab->pAlloc,
+			pTab->apHold,nNew * (sxu32)sizeof(ph7_class_instance *));
+		if( ap == 0 ){
+			return;
+		}
+		pTab->apHold = ap;
+		pTab->nHoldAlloc = nNew;
+	}
+	pObj->iRef++;
+	pTab->apHold[pTab->nHold++] = pObj;
 }
 static void VmSerRefTabRelease(VmSerRefTab *pTab)
 {
+	sxu32 i;
+	ph7_class_instance **apHold = pTab->apHold;
+	sxu32 nHold = pTab->nHold;
 	if( pTab->aKey ){ SyMemBackendFree(pTab->pAlloc,pTab->aKey); }
 	if( pTab->aNum ){ SyMemBackendFree(pTab->pAlloc,pTab->aNum); }
 	pTab->aKey = 0; pTab->aNum = 0; pTab->nSlot = 0; pTab->nUsed = 0;
+	/* Let the held instances go last: a destructor that runs now finds the
+	 * table already empty. */
+	pTab->apHold = 0;
+	pTab->nHold = pTab->nHoldAlloc = 0;
+	for( i = 0 ; i < nHold ; ++i ){
+		PH7_ClassInstanceUnref(apHold[i]);
+	}
+	if( apHold ){ SyMemBackendFree(pTab->pAlloc,apHold); }
 }
 /* The ring position a biased key belongs at: its own slot, or the first free one. */
 static sxu32 VmSerRefTabProbe(VmSerRefTab *pTab, sxu64 nKey)
@@ -829,7 +864,11 @@ static sxi32 VmSerialize(ph7_value *pIn, serialize_data *pData, int isRef, sxu32
 		VmSerRefTab *pTab = bObj ? &pData->sObj : &pData->sRef;
 		sxu64 nKey = bObj ? (sxu64)(size_t)pIn->x.pOther : (sxu64)nSlot;
 		sxu32 nSeen = 0;
-		if( VmSerRefTabSeen(pTab,nKey,pData->n,&nSeen) ){
+		if( !VmSerRefTabSeen(pTab,nKey,pData->n,&nSeen) ){
+			if( bObj ){
+				VmSerRefTabHold(pTab,(ph7_class_instance *)pIn->x.pOther);
+			}
+		}else{
 			if( nSeen == VM_SER_FAILED ){
 				/* the object is one whose serialize() gave nothing: php writes
 				 * N; again, and counts this as a value of its own */
