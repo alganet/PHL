@@ -1795,11 +1795,124 @@ PH7_PRIVATE int vm_builtin_require_once(ph7_context *pCtx,int nArg,ph7_value **a
  * Return
  *  TRUE on success, FALSE on failure.
  */
+/*
+ * php keeps an autoloader as what its callable RESOLVED to -- the function, the
+ * object (for a non-static method only), the calling class and the closure -- and
+ * that one record is both the duplicate test of spl_autoload_register() and
+ * spl_autoload_unregister() and what spl_autoload_functions() hands back. So
+ * `'c::s'`, `['C','s']` and `[$obj,'s']` for a static s are ONE autoloader shown
+ * as `['C','s']`, `'myload'` is `'MyLoad'`, and `'P::s'` reached as `'C::s'`
+ * stays its own entry (the calling class differs). A name served by
+ * __call/__callStatic keeps the spelling it was given, the way php compares a
+ * trampoline's name. The canonical form is still a callable that runs the same
+ * code, so it is what gets stored.
+ */
+static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
+{
+	ph7_value *pTarget = 0,*pName = 0;
+	ph7_class *pClass = 0;
+	ph7_class_method *pMeth;
+	const char *zName;
+	sxu32 nName;
+	ph7_hashmap *pMap;
+	ph7_value sElem;
+	PH7_MemObjInit(pVm,pOut);
+	PH7_MemObjStore(pCb,pOut);
+	if( pCb->iFlags & MEMOBJ_STRING ){
+		const char *zStr = (const char *)SyBlobData(&pCb->sBlob);
+		sxu32 n,nStr = SyBlobLength(&pCb->sBlob);
+		sxu32 nSep = SXU32_HIGH;
+		for( n = 0 ; n + 1 < nStr ; ++n ){
+			if( zStr[n] == ':' && zStr[n+1] == ':' ){
+				nSep = n;
+				break;
+			}
+		}
+		if( nSep == SXU32_HIGH ){
+			SyHashEntry *pEntry;
+			if( nStr > 0 && zStr[0] == '\\' ){
+				zStr++;
+				nStr--;
+			}
+			pEntry = nStr > 0 ? SyHashGet(&pVm->hFunction,(const void *)zStr,nStr) : 0;
+			PH7_MemObjRelease(pOut);
+			PH7_MemObjInit(pVm,pOut);
+			if( pEntry ){
+				ph7_vm_func *pFunc = (ph7_vm_func *)pEntry->pUserData;
+				PH7_MemObjStringAppend(pOut,pFunc->sName.zString,pFunc->sName.nByte);
+			}else{
+				/* a host builtin: its one name is the lower-case one */
+				for( n = 0 ; n < nStr ; ++n ){
+					char c = zStr[n];
+					if( c >= 'A' && c <= 'Z' ){
+						c = (char)(c + ('a' - 'A'));
+					}
+					PH7_MemObjStringAppend(pOut,&c,1);
+				}
+			}
+			return;
+		}
+		pClass = PH7_VmExtractClass(pVm,zStr,nSep,FALSE,0);
+		zName = &zStr[nSep + 2];
+		nName = nStr - (nSep + 2);
+	}else if( pCb->iFlags & MEMOBJ_HASHMAP ){
+		ph7_hashmap *pIn = (ph7_hashmap *)pCb->x.pOther;
+		if( pIn == 0 || pIn->nEntry != 2 || !PH7_VmArrayCallableParts(pVm,pIn,&pTarget,&pName)
+		 || (pName->iFlags & MEMOBJ_STRING) == 0 ){
+			return;
+		}
+		pClass = PH7_VmExtractClassFromValue(pVm,pTarget);
+		zName = (const char *)SyBlobData(&pName->sBlob);
+		nName = SyBlobLength(&pName->sBlob);
+		{
+			sxu32 k;
+			for( k = 0 ; k + 1 < nName ; ++k ){
+				if( zName[k] == ':' && zName[k+1] == ':' ){
+					return; /* `['C','parent::m']`: left as it was given */
+				}
+			}
+		}
+		if( (pTarget->iFlags & MEMOBJ_OBJ) == 0 && (pTarget->iFlags & MEMOBJ_STRING) == 0 ){
+			return;
+		}
+	}else{
+		return; /* a Closure or an invokable object is its own record */
+	}
+	if( pClass == 0 || nName < 1 ){
+		return;
+	}
+	pMeth = PH7_ClassExtractMethod(pClass,zName,nName);
+	pMap = PH7_NewHashmap(pVm,0,0);
+	if( pMap == 0 ){
+		return;
+	}
+	PH7_MemObjInit(pVm,&sElem);
+	if( pTarget && (pTarget->iFlags & MEMOBJ_OBJ)
+	 && (pMeth == 0 || (pMeth->iFlags & PH7_CLASS_ATTR_STATIC) == 0) ){
+		PH7_MemObjStore(pTarget,&sElem);
+	}else{
+		PH7_MemObjStringAppend(&sElem,pClass->sName.zString,pClass->sName.nByte);
+	}
+	PH7_HashmapInsert(pMap,0,&sElem);
+	PH7_MemObjRelease(&sElem);
+	PH7_MemObjInit(pVm,&sElem);
+	if( pMeth ){
+		PH7_MemObjStringAppend(&sElem,pMeth->sFunc.sName.zString,pMeth->sFunc.sName.nByte);
+	}else{
+		PH7_MemObjStringAppend(&sElem,zName,nName);
+	}
+	PH7_HashmapInsert(pMap,0,&sElem);
+	PH7_MemObjRelease(&sElem);
+	PH7_MemObjRelease(pOut);
+	PH7_MemObjInit(pVm,pOut);
+	pOut->x.pOther = pMap;
+	MemObjSetType(pOut,MEMOBJ_HASHMAP);
+}
 PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	VmAutoloadCB sEntry;
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_value sDefault,*pCb;
+	ph7_value sDefault,sCanon,*pCb;
 	int iPrepend = 0;
 	sxu32 n;
 	PH7_MemObjInit(pVm,&sDefault);
@@ -1835,11 +1948,13 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 		ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
 			"Argument #2 ($do_throw) has been ignored, spl_autoload_register() will always throw");
 	}
-	/* Check for duplicates */
+	/* Check for duplicates: against the RESOLVED record (VmAutoloadCanon) */
+	VmAutoloadCanon(pVm,pCb,&sCanon);
 	for( n = 0 ; n < SySetUsed(&pVm->aAutoload) ; ++n ){
 		VmAutoloadCB *pExisting = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pExisting && PH7_MemObjCmp(&pExisting->sCallback,pCb,TRUE,0) == 0 ){
+		if( pExisting && PH7_MemObjCmp(&pExisting->sCallback,&sCanon,TRUE,0) == 0 ){
 			/* Already registered */
+			PH7_MemObjRelease(&sCanon);
 			PH7_MemObjRelease(&sDefault);
 			ph7_result_bool(pCtx,1);
 			return SXRET_OK;
@@ -1853,7 +1968,8 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 	SyZero(&sEntry,sizeof(VmAutoloadCB));
 	PH7_MemObjInit(pVm,&sEntry.sCallback);
 	PH7_MemObjInit(pVm,&sEntry.sInvoke);
-	PH7_MemObjStore(pCb,&sEntry.sCallback);
+	PH7_MemObjStore(&sCanon,&sEntry.sCallback);
+	PH7_MemObjRelease(&sCanon);
 	PH7_VmBindCallbackScope(pVm,pCb,&sEntry.sInvoke);
 	if( iPrepend && SySetUsed(&pVm->aAutoload) > 0 ){
 		/* Prepend: shift existing entries and insert at position 0.
@@ -1891,6 +2007,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
+	ph7_value sCanon;
 	sxu32 n,nEntry;
 	sxi32 rc;
 	if( nArg < 1 ){
@@ -1902,10 +2019,11 @@ PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph
 	if( rc != PH7_OK ){
 		return rc;
 	}
+	VmAutoloadCanon(pVm,apArg[0],&sCanon);
 	nEntry = SySetUsed(&pVm->aAutoload);
 	for( n = 0 ; n < nEntry ; ++n ){
 		VmAutoloadCB *pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pEntry && PH7_MemObjCmp(&pEntry->sCallback,apArg[0],TRUE,0) == 0 ){
+		if( pEntry && PH7_MemObjCmp(&pEntry->sCallback,&sCanon,TRUE,0) == 0 ){
 			/* Found — remove by shifting remaining entries down */
 			VmAutoloadCB *aBase = (VmAutoloadCB *)SySetBasePtr(&pVm->aAutoload);
 			sxu32 i;
@@ -1916,10 +2034,12 @@ PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph
 			}
 			/* Pop the now-duplicate tail entry via the SySet API */
 			SySetPop(&pVm->aAutoload);
+			PH7_MemObjRelease(&sCanon);
 			ph7_result_bool(pCtx,1);
 			return SXRET_OK;
 		}
 	}
+	PH7_MemObjRelease(&sCanon);
 	ph7_result_bool(pCtx,0);
 	return SXRET_OK;
 }
