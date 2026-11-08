@@ -6,6 +6,7 @@
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <stdlib.h>
+#include <string.h>
 #include "ph7int.h"
 
 /*
@@ -2453,6 +2454,39 @@ static const char * MbregexOnigWords(int errcode,const char *zPat,int nPat)
 	}
 }
 
+/* Does the pattern hold a numbered backreference or call -- \1..\9, or
+ * \k / \g with a (signed) number in <> or '' -- outside a bracket class? */
+static int MbReHasNumberedRef(const char *z,int n)
+{
+	int i,iClass = 0;
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] == '\\' && i + 1 < n ){
+			char c = z[i+1];
+			if( iClass == 0 ){
+				if( c >= '1' && c <= '9' ){
+					return 1;
+				}
+				if( (c == 'k' || c == 'g') && i + 2 < n && (z[i+2] == '<' || z[i+2] == '\'') ){
+					int j = i + 3;
+					if( j < n && (z[j] == '-' || z[j] == '+') ){
+						j++;
+					}
+					if( j < n && z[j] >= '0' && z[j] <= '9' ){
+						return 1;
+					}
+				}
+			}
+			i++;
+			continue;
+		}
+		if( z[i] == '[' ){
+			iClass++;
+		}else if( z[i] == ']' && iClass > 0 ){
+			iClass--;
+		}
+	}
+	return 0;
+}
 static void MbReSearchDropRegs(ph7_vm *pVm);
 /* iSyntax is the syntax letter the caller compiles under, or -1 for the
  * stateful search re-reading its own parked pattern. */
@@ -2515,8 +2549,27 @@ static pcre2_code * MbReCompile(
 	if( iOpt & MBRE_OPT_EXTEND ){ compileOpts |= PCRE2_EXTENDED; }
 	if( iOpt & MBRE_OPT_MULTILINE ){ compileOpts |= PCRE2_DOTALL; }
 	if( (iOpt & MBRE_OPT_SINGLELINE) == 0 ){ compileOpts |= PCRE2_MULTILINE; }
+	/* Oniguruma lets several groups wear one name */
+	compileOpts |= PCRE2_DUPNAMES;
 	pCode = pcre2_compile((PCRE2_SPTR)zPat,(PCRE2_SIZE)nPat,compileOpts,
 		&errcode,&erroffset,NULL);
+	if( pCode ){
+		uint32_t nNames = 0;
+		pcre2_pattern_info(pCode,PCRE2_INFO_NAMECOUNT,&nNames);
+		if( nNames > 0 ){
+			/* ...and once a pattern names a group, only NAMED groups capture
+			 * (ruby syntax's ONIG_SYN_CAPTURE_ONLY_NAMED_GROUP), so a
+			 * numbered reference has nothing to name and is refused */
+			pcre2_code_free(pCode);
+			if( MbReHasNumberedRef(zPat,nPat) ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+					"mbregex compile err: numbered backref/call is not allowed. (use name)");
+				return 0;
+			}
+			pCode = pcre2_compile((PCRE2_SPTR)zPat,(PCRE2_SIZE)nPat,
+				compileOpts | PCRE2_NO_AUTO_CAPTURE,&errcode,&erroffset,NULL);
+		}
+	}
 	if( pCode == 0 ){
 		PCRE2_UCHAR errbuf[256];
 		const char *zOnig = MbregexOnigWords(errcode,zPat,nPat);
@@ -2549,6 +2602,124 @@ static pcre2_code * MbReCompile(
 	sMbReCache.nCapture = nCapture;
 	*pCapture = nCapture;
 	return pCode;
+}
+/* php walks a pattern's names with onig_foreach_name(), which is Oniguruma's
+ * name table in ITS hash order: an old-style st table of 11 bins (then 19, 37,
+ * 67, ... once a bin averages more than five), each bin a chain with the
+ * newest name first, the hash `val = val*997 + byte` over the name's bytes and
+ * then `val + (val >> 5)`, all in unsigned 32 bits. Swept against php up to 140
+ * names (rehashing twice). A name worn by several groups is ONE entry, made
+ * when the name first appears. */
+typedef struct mbre_name mbre_name;
+struct mbre_name {
+	PCRE2_SPTR zName;   /* the name, NUL-terminated inside PCRE2's table */
+	uint32_t iEntry;    /* its first entry in the (alphabetical) name table */
+	uint32_t nDup;      /* how many groups wear it */
+	int iFirst;         /* the lowest of their numbers: where it first appears */
+	sxu32 iHash;
+};
+static sxu32 MbReOnigPrime(sxu32 nSize)
+{
+	static const sxu32 aPrime[] = { 11, 19, 37, 67, 131, 283, 521, 1033, 2053, 4099,
+		8219, 16427, 32771, 65581, 131101, 262147, 524309, 1048583 };
+	sxu32 nNew = 8, i;
+	for( i = 0 ; i < SX_ARRAYSIZE(aPrime) ; ++i, nNew <<= 1 ){
+		if( nNew > nSize ){
+			return aPrime[i];
+		}
+	}
+	return aPrime[SX_ARRAYSIZE(aPrime) - 1];
+}
+/* Fill aName[] with one record per distinct name and aOrder[] with their
+ * indices in php's walk order; answer how many names there are. */
+static int MbReNameOrder(PCRE2_SPTR nametable,uint32_t namecount,uint32_t entrysize,
+	mbre_name *aName,int *aOrder)
+{
+	int nName = 0,nIns,i,j,o;
+	sxu32 nBin,b,*aHead,*aNext;
+	uint32_t k;
+	for( k = 0 ; k < namecount ; ++k ){
+		PCRE2_SPTR e = nametable + k * entrysize;
+		int iNum = (e[0] << 8) | e[1];
+		const unsigned char *z;
+		sxu32 val = 0;
+		if( nName > 0 && strcmp((const char *)aName[nName-1].zName,(const char *)(e + 2)) == 0 ){
+			aName[nName-1].nDup++;
+			if( iNum < aName[nName-1].iFirst ){
+				aName[nName-1].iFirst = iNum;
+			}
+			continue;
+		}
+		for( z = (const unsigned char *)(e + 2) ; *z ; ++z ){
+			val = val * 997 + *z;
+		}
+		aName[nName].zName = e + 2;
+		aName[nName].iEntry = k;
+		aName[nName].nDup = 1;
+		aName[nName].iFirst = iNum;
+		aName[nName].iHash = val + (val >> 5);
+		nName++;
+	}
+	/* aOrder[] first holds the DEFINITION order: by the first group wearing each */
+	for( i = 0 ; i < nName ; ++i ){
+		int x = i;
+		for( j = i ; j > 0 && aName[aOrder[j-1]].iFirst > aName[x].iFirst ; --j ){
+			aOrder[j] = aOrder[j-1];
+		}
+		aOrder[j] = x;
+	}
+	/* ...then the names go into the bins in that order (a bin's chain is
+	 * newest first) and are read back bin by bin */
+	nBin = 11;
+	aHead = (sxu32 *)malloc(sizeof(sxu32) * ((sxu32)nName + MbReOnigPrime((sxu32)nName + 1)));
+	if( aHead == 0 ){
+		return nName;   /* (definition order, then) */
+	}
+	aNext = &aHead[MbReOnigPrime((sxu32)nName + 1)];
+	for( b = 0 ; b < nBin ; ++b ){
+		aHead[b] = SXU32_HIGH;
+	}
+	for( nIns = 0 ; nIns < nName ; ++nIns ){
+		sxu32 x = (sxu32)aOrder[nIns];
+		if( (sxu32)nIns / nBin > 5 ){
+			/* rehash: walk the old bins in order, pushing each entry onto the
+			 * head of its new bin (which reverses a chain's survivors) */
+			sxu32 nNew = MbReOnigPrime(nBin + 1);
+			sxu32 iChain = SXU32_HIGH,iTail = SXU32_HIGH,y;
+			for( b = 0 ; b < nBin ; ++b ){   /* string the old bins into one list */
+				for( y = aHead[b] ; y != SXU32_HIGH ; ){
+					sxu32 yn = aNext[y];
+					aNext[y] = SXU32_HIGH;
+					if( iTail == SXU32_HIGH ){ iChain = y; }else{ aNext[iTail] = y; }
+					iTail = y;
+					y = yn;
+				}
+			}
+			nBin = nNew;
+			for( b = 0 ; b < nBin ; ++b ){
+				aHead[b] = SXU32_HIGH;
+			}
+			for( y = iChain ; y != SXU32_HIGH ; ){
+				sxu32 yn = aNext[y];
+				b = aName[y].iHash % nBin;
+				aNext[y] = aHead[b];
+				aHead[b] = y;
+				y = yn;
+			}
+		}
+		b = aName[x].iHash % nBin;
+		aNext[x] = aHead[b];
+		aHead[b] = x;
+	}
+	o = 0;
+	for( b = 0 ; b < nBin ; ++b ){
+		sxu32 y;
+		for( y = aHead[b] ; y != SXU32_HIGH ; y = aNext[y] ){
+			aOrder[o++] = (int)y;
+		}
+	}
+	free(aHead);
+	return nName;
 }
 /* How a numbered group reads, which php decides per function:
  *  - mb_ereg()/mb_eregi(): a string only for a NON-EMPTY match, false for an
@@ -2589,13 +2760,38 @@ static void MbRePopulate(
 	}
 	pcre2_pattern_info(pCode,PCRE2_INFO_NAMECOUNT,&namecount);
 	if( namecount > 0 ){
-		uint32_t k;
+		mbre_name *aName;
+		int *aOrder,nName,k;
 		pcre2_pattern_info(pCode,PCRE2_INFO_NAMETABLE,&nametable);
 		pcre2_pattern_info(pCode,PCRE2_INFO_NAMEENTRYSIZE,&nameentrysize);
-		for( k = 0 ; k < namecount ; ++k ){
-			PCRE2_SPTR entry = nametable + k * nameentrysize;
-			int iNum = (entry[0] << 8) | entry[1];
-			if( iNum >= nGroup ){
+		aName = (mbre_name *)malloc(namecount * (sizeof(mbre_name) + sizeof(int)));
+		if( aName == 0 ){
+			ph7_context_release_value(pCtx,pVal);
+			return;
+		}
+		aOrder = (int *)&aName[namecount];
+		nName = MbReNameOrder(nametable,namecount,nameentrysize,aName,aOrder);
+		for( k = 0 ; k < nName ; ++k ){
+			const mbre_name *pName = &aName[aOrder[k]];
+			int iNum,iSet = -1,iLast = -1;
+			uint32_t d;
+			/* a name worn by several groups reads the LAST of them that took
+			 * part, else the last of them (onig_name_to_backref_number) */
+			for( d = 0 ; d < pName->nDup ; ++d ){
+				PCRE2_SPTR e = nametable + (pName->iEntry + d) * nameentrysize;
+				int iCand = (e[0] << 8) | e[1];
+				if( iCand >= nGroup ){
+					continue;
+				}
+				if( iCand > iLast ){
+					iLast = iCand;
+				}
+				if( aOv[2*iCand] != SXU32_HIGH && iCand > iSet ){
+					iSet = iCand;
+				}
+			}
+			iNum = iSet >= 0 ? iSet : iLast;
+			if( iNum < 0 ){
 				continue;
 			}
 			if( aOv[2*iNum] == SXU32_HIGH || aOv[2*iNum] >= aOv[2*iNum+1] ){
@@ -2604,9 +2800,10 @@ static void MbRePopulate(
 				ph7_value_string(pVal,&zSub[aOv[2*iNum]],
 					(int)(aOv[2*iNum+1] - aOv[2*iNum]));
 			}
-			ph7_array_add_strkey_elem(pArray,(const char *)(entry + 2),pVal);
+			ph7_array_add_strkey_elem(pArray,(const char *)(pName->zName),pVal);
 			ph7_value_reset_string_cursor(pVal);
 		}
+		free(aName);
 	}
 	ph7_context_release_value(pCtx,pVal);
 }
