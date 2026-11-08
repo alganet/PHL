@@ -1946,9 +1946,9 @@ static int vm_builtin_SplStore_serialize(ph7_context *pCtx,int nArg,ph7_value **
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value sVal,*pStore,*apCall[1];
 	SyBlob sOut;
+	void *pOuterShare;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	/* php writes the three parts with ONE var_hash: the flags take number 1, so a
 	 * back-reference inside the storage counts them (`r:3` for the first object
@@ -7643,9 +7643,9 @@ static int vm_builtin_SplDll_serialize(ph7_context *pCtx,int nArg,ph7_value **ap
 	SyBlob sOut;
 	ph7_value sFlags,*apCall[1];
 	sxi64 n,nCount = pMap ? (sxi64)pMap->nEntry : 0;
+	void *pOuterShare;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	pOuterShare = SplSerSeqBegin(pVm);   /* php's one var_hash: a repeated element is r:n */
 	PH7_MemObjInitFromInt(pVm,&sFlags,DllFlags(pThis));
@@ -10334,13 +10334,11 @@ static int vm_builtin_SplObjectStorage_serialize(ph7_context *pCtx,int nArg,ph7_
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_hashmap *pMap = SosMap(pVm,PH7_ContextThis(pCtx));
-	ph7_hashmap_node *pNode;
 	SyBlob sOut;
 	ph7_value sVal,*apCall[1];
-	sxu32 n;
+	void *pOuterShare;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	pOuterShare = SplSerSeqBegin(pVm);   /* php's one var_hash: a repeated object is r:n */
 	SyBlobAppend(&sOut,"x:",sizeof("x:")-1);
@@ -10349,24 +10347,46 @@ static int vm_builtin_SplObjectStorage_serialize(ph7_context *pCtx,int nArg,ph7_
 	SplSerializeInto(pCtx,apCall,&sOut);
 	PH7_MemObjRelease(&sVal);
 	if( pMap ){
-		pNode = pMap->pFirst;
-		for( n = 0 ; n < pMap->nEntry && pNode ; ++n ){
-			ph7_value *pPair = HashmapExtractNodeValue(pNode);
-			ph7_value *pObj = SosPart(pPair,"obj");
-			ph7_value *pInf = SosPart(pPair,"inf");
-			ph7_value sNull;
-			if( pObj ){
-				apCall[0] = pObj;
+		/* walked over a SNAPSHOT (php's SPL_SAFE_HASH_FOREACH): an element's own
+		 * __serialize() may empty the storage, and php still writes the pair it
+		 * copied -- the object, then the info it held */
+		ph7_value sSnap;
+		sxi64 i,nSnap;
+		PH7_MemObjInit(pVm,&sSnap);
+		if( SosSnapshot(pVm,PH7_ContextThis(pCtx),&sSnap) == SXRET_OK ){
+			nSnap = (sxi64)ph7_array_count(&sSnap);
+			for( i = 0 ; i < nSnap ; ++i ){
+				ph7_value *pPair = SosSnapAt(&sSnap,i);
+				ph7_value *pObj = SosPart(pPair,"obj");
+				ph7_value *pInf = SosPart(pPair,"inf");
+				ph7_value sObj,sInf;
+				int bLive = 1;
+				if( pObj == 0 ){
+					continue;
+				}
+				if( i > 0 && SosContains(pCtx,PH7_ContextThis(pCtx),pObj,&bLive) == PH7_OK && !bLive ){
+					/* php walks the LIVE table: a pair an earlier element's
+					 * __serialize() removed is not written (the count already
+					 * written stays what it was) */
+					continue;
+				}
+				PH7_MemObjInit(pVm,&sObj);
+				PH7_MemObjInit(pVm,&sInf);
+				PH7_MemObjStore(pObj,&sObj);
+				if( pInf ){
+					PH7_MemObjStore(pInf,&sInf);
+				}
+				apCall[0] = &sObj;
 				SplSerializeInto(pCtx,apCall,&sOut);
 				SyBlobAppend(&sOut,",",1);
-				PH7_MemObjInit(pVm,&sNull);
-				apCall[0] = pInf ? pInf : &sNull;
+				apCall[0] = &sInf;
 				SplSerializeInto(pCtx,apCall,&sOut);
-				PH7_MemObjRelease(&sNull);
 				SyBlobAppend(&sOut,";",1);
+				PH7_MemObjRelease(&sObj);
+				PH7_MemObjRelease(&sInf);
 			}
-			pNode = pNode->pPrev;
 		}
+		PH7_MemObjRelease(&sSnap);
 	}
 	SyBlobAppend(&sOut,"m:",sizeof("m:")-1);
 	/* the object's OWN property table, mangled names and all, as ArrayObject's */
