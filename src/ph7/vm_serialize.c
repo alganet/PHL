@@ -1804,7 +1804,15 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 					SyBlobRelease(&sCb);
 					return 0;
 				}
-				pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,TRUE,0);
+				{
+					/* the look-up after the callback autoloads too, and under the
+					 * same lock: an autoloader the callback registered gets a
+					 * context of its own for its unserialize() calls */
+					void *pOuterLock = ud->pVm->pUnserializeOuter;
+					ud->pVm->pUnserializeOuter = 0;
+					pClass = PH7_VmExtractClass(ud->pVm,zClass,nLen,TRUE,0);
+					ud->pVm->pUnserializeOuter = pOuterLock;
+				}
 				if( pClass == 0 ){
 					ph7_context_throw_error_format(ud->pCtx,PH7_CTX_WARNING,
 						"Function %.*s() hasn't defined the class it was called for",
