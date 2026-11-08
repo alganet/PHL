@@ -3581,9 +3581,13 @@ static int PH7_builtin_mb_ereg_search_setpos(ph7_context *pCtx,int nArg,ph7_valu
 	SXUNUSED(nArg);
 
 	iOff = ph7_value_to_int64(apArg[0]);
-	/* php measures the offset against the subject that is parked -- and with
-	 * NONE parked there is nothing to measure against, so any non-negative
-	 * offset is taken and the next mb_ereg_search_init() resets it anyway. */
+	/* php measures the offset against the subject that is parked: a negative
+	 * one counts back from its end -- and with NONE parked there is nothing to
+	 * measure against, so only a non-negative offset is taken, and the next
+	 * mb_ereg_search_init() resets it anyway. */
+	if( iOff < 0 && pVm->zMbReStr != 0 ){
+		iOff += (sxi64)pVm->nMbReStr;
+	}
 	if( iOff < 0 || (pVm->zMbReStr != 0 && iOff > (sxi64)pVm->nMbReStr) ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_ereg_search_setpos(): Argument #1 ($offset) is out of range");
