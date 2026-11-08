@@ -1993,6 +1993,15 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 							 * `??=` with no __set writes the declared slot in php too). */
 							pDecl = 0;
 						}
+						if( pDecl && (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0
+						 && PH7_ClassNativePropOwns(pThis,&sName) ){
+							/* ...and a class whose own write_property handler owns the
+							 * name asks has_property first: a declared property the
+							 * object unset() is no property then, so the write is the
+							 * handler's (ArrayObject's ARRAY_AS_PROPS lands it in the
+							 * storage) and the slot stays gone. */
+							pDecl = 0;
+						}
 						if( pDecl && (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) == 0 ){
 							VmRecreateDeclaredAttr(&(*pVm),pThis,pDecl,&pObjAttr);
 						}else{
