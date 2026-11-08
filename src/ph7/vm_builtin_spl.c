@@ -957,6 +957,29 @@ static ph7_hashmap * SplStore(ph7_vm *pVm,ph7_class_instance *pThis)
 	return pSlot ? (ph7_hashmap *)pSlot->x.pOther : 0;
 }
 /*
+ * php's "Undefined array key" for the store, with the key rendered the way the
+ * LOOKUP folded it (an integer bare, a string quoted) -- the same pair OP_LOAD_IDX
+ * prints. pKey may be retyped in place.
+ */
+static void SplMissKeyWarn(ph7_vm *pVm,ph7_value *pKey)
+{
+	SyBlob sMsg;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	if( PH7_HashmapKeyIsInt(pKey) ){
+		if( (pKey->iFlags & MEMOBJ_INT) == 0 ){
+			PH7_MemObjToInteger(pKey);
+		}
+		SyBlobFormat(&sMsg,"Undefined array key %qd",pKey->x.iVal);
+	}else{
+		SyString sKey;
+		SyStringInitFromBuf(&sKey,SyBlobData(&pKey->sBlob),SyBlobLength(&pKey->sBlob));
+		SyBlobFormat(&sMsg,"Undefined array key \"%z\"",&sKey);
+	}
+	SyBlobNullAppend(&sMsg);
+	PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+	SyBlobRelease(&sMsg);
+}
+/*
  * php's `spl_array_read_dimension` / `zend_weakmap_read_dimension` FAST PATH: a fetch on
  * one of these containers answers with the store's OWN element, not with a copy of it.
  * That is the whole difference between a class that supports indirect modification and
@@ -973,7 +996,10 @@ static ph7_hashmap * SplStore(ph7_vm *pVm,ph7_class_instance *pThis)
  *
  * bCreate is php's write-context vivification: a missing ArrayObject/ArrayIterator key
  * IS created by a W fetch (`$ao['new']['k'] = 1` works there), while a WeakMap never
- * creates one — its missing key is an Error, raised by the accessor below.
+ * creates one — its missing key is an Error, raised by the accessor below. bCreate 2
+ * is the READ-modify-write fetch (`$ao['k']++`): php's get_dimension_ptr warns
+ * "Undefined array key" for BP_VAR_RW before it creates the NULL, and stays silent
+ * for a plain W.
  */
 PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pKey,int bCreate)
 {
@@ -1024,7 +1050,13 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 			return SXU32_HIGH;
 		}
 		if( PH7_HashmapLookup(pMap,pKey,&pNode) != SXRET_OK ){
-			if( !bCreate || PH7_HashmapInsert(pMap,pKey,0) != SXRET_OK ){
+			if( !bCreate ){
+				return SXU32_HIGH;
+			}
+			if( bCreate == 2 ){
+				SplMissKeyWarn(pVm,pKey);
+			}
+			if( PH7_HashmapInsert(pMap,pKey,0) != SXRET_OK ){
 				return SXU32_HIGH;
 			}
 			pNode = pMap->pLast;
@@ -1358,22 +1390,7 @@ static int vm_builtin_SplStore_offsetGet(ph7_context *pCtx,int nArg,ph7_value **
 		 * pair OP_LOAD_IDX prints. This one now reports the CALLER's line, where the
 		 * PHP reported the chunk's. */
 		if( nArg > 0 ){
-			SyBlob sMsg;
-			SyBlobInit(&sMsg,&pVm->sAllocator);
-			if( PH7_HashmapKeyIsInt(apArg[0]) ){
-				if( (apArg[0]->iFlags & MEMOBJ_INT) == 0 ){
-					PH7_MemObjToInteger(apArg[0]);
-				}
-				SyBlobFormat(&sMsg,"Undefined array key %qd",apArg[0]->x.iVal);
-			}else{
-				SyString sKey;
-				SyStringInitFromBuf(&sKey,SyBlobData(&apArg[0]->sBlob),
-					SyBlobLength(&apArg[0]->sBlob));
-				SyBlobFormat(&sMsg,"Undefined array key \"%z\"",&sKey);
-			}
-			SyBlobNullAppend(&sMsg);
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
-			SyBlobRelease(&sMsg);
+			SplMissKeyWarn(pVm,apArg[0]);
 		}
 		ph7_result_null(pCtx);
 		return PH7_OK;

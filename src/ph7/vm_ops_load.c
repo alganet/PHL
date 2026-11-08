@@ -2463,8 +2463,9 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					/* php's write-context vivification, and only there: a W/RW fetch —
 					 * including the `$r = &$ao['k']` and by-ref-foreach shapes iP2 alone
 					 * cannot name — creates the missing element, while an unset chain's
-					 * intermediate step never does. */
-					VmIdxFetchForWrite(pInstr,iP2) && !VM_IDX_IS_UNSET(iP2));
+					 * intermediate step never does. The RW one warns first. */
+					(VmIdxFetchForWrite(pInstr,iP2) && !VM_IDX_IS_UNSET(iP2))
+						? (bRmwFetch ? 2 : 1) : 0);
 				ph7_value *pElem = (nElem == SXU32_HIGH) ? 0
 					: (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nElem);
 				if( pElem ){
