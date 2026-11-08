@@ -3186,6 +3186,11 @@ PH7_PRIVATE VmOpRc VmExecOpLoadMap(ph7_vm *pVm,VmExecState *pState,VmInstr *pIns
 						rcSpread = PH7_ABORT;
 						break;
 					}
+				}else if( (pInstr->iP2 & PH7_LOADMAP_CONSTEXPR)
+				       && pVm->pConstCycleAttr && pVm->nConstEvalDepth > 0 ){
+					/* The NULL a self-referencing constant loaded (VmClassConstEvalOnDemand):
+					 * the cycle is the error, raised by the outermost evaluation, and
+					 * nothing the rest of the expression would have said happens. */
 				}else if( pInstr->iP2 & PH7_LOADMAP_CONSTEXPR ){
 					/* a constant expression's walker spreads arrays only */
 					rcSpread = VmThrowFixedError(&(*pVm),"Error",
