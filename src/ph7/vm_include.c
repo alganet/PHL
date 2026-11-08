@@ -1814,6 +1814,22 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 			return rc;
 		}
 		pCb = apArg[0];
+		if( pCb->iFlags & MEMOBJ_STRING ){
+			/* php will not register the autoload DISPATCHER as an autoloader: it
+			 * would call itself for every class. A name is how one gets here (a
+			 * Closure over it is let through, as php's lookup does). */
+			const char *zName = (const char *)SyBlobData(&pCb->sBlob);
+			sxu32 nName = SyBlobLength(&pCb->sBlob);
+			if( nName > 0 && zName[0] == '\\' ){
+				zName++;
+				nName--;
+			}
+			if( nName == sizeof("spl_autoload_call")-1
+			 && SyStrnicmp(zName,"spl_autoload_call",nName) == 0 ){
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"spl_autoload_register(): Argument #1 ($callback) must not be the spl_autoload_call() function");
+			}
+		}
 	}
 	if( nArg >= 2 && !ph7_value_to_bool(apArg[1]) ){
 		ph7_context_throw_error_format(pCtx,PH7_CTX_NOTICE,
