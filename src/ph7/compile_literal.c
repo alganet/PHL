@@ -2622,6 +2622,7 @@ static sxi32 GenStateEmitListRefBind(ph7_gen_state *pGen,SyToken *pTarget,SyToke
 		 * and the whole statement is refused rather than binding to a temporary. */
 		rc = PH7_GenCompileError(&(*pGen),E_ERROR,pTarget->nLine,
 			pGen->bListSrcNotRef == 2 ? "Cannot take reference of a nullsafe chain"
+			: pGen->bListSrcNotRef == 3 ? "Cannot use temporary expression in write context"
 			: "Cannot assign reference to non referenceable value");
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_INVALID;
 	}

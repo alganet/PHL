@@ -2323,6 +2323,13 @@ static sxi32 GenStateParkStoreNames(ph7_gen_state *pGen,ph7_expr_node **apParked
  * literal, a string, `new`, and any computed value cannot, and php refuses those
  * at compile time rather than binding to a temporary.
  */
+/* php's zend_is_call: a call, and a pipe, which php compiles to the call of
+ * its right side (`$v |> f(...)` is `f($v)`). */
+static int GenStateNodeIsCall(ph7_expr_node *pNode)
+{
+	return pNode && pNode->pOp
+		&& (pNode->pOp->iOp == EXPR_OP_FUNC_CALL || pNode->pOp->iOp == EXPR_OP_PIPE);
+}
 static int GenStateNodeIsRefSource(ph7_expr_node *pNode)
 {
 	if( pNode == 0 ){
@@ -2333,7 +2340,7 @@ static int GenStateNodeIsRefSource(ph7_expr_node *pNode)
 		    || pNode->pOp->iOp == EXPR_OP_ARROW
 		    || pNode->pOp->iOp == EXPR_OP_NULLSAFE_ARROW
 		    || pNode->pOp->iOp == EXPR_OP_DC
-		    || pNode->pOp->iOp == EXPR_OP_FUNC_CALL;
+		    || GenStateNodeIsCall(pNode);
 	}
 	return pNode->xCode == PH7_CompileVariable;
 }
@@ -4399,9 +4406,11 @@ static sxi32 GenStateEmitExprCode(
 			 * access chain may cut it short (zend_assert_not_short_circuited):
 			 * 2 carries that second answer. */
 			pGen->bListSrcNotRef = (sxi8)(!GenStateNodeIsRefSource(pNode->pLeft) ? 1
-				: PH7_ExprChainHasNullsafe(pNode->pLeft) ? 2 : 0);
-			pGen->bListSrcCall = (sxi8)(pNode->pLeft && pNode->pLeft->pOp
-				&& pNode->pLeft->pOp->iOp == EXPR_OP_FUNC_CALL);
+				: PH7_ExprChainHasNullsafe(pNode->pLeft) ? 2
+				/* (a pipe passes php's question but is then compiled for writing,
+				 * which no expression that is not a variable or a real call takes) */
+				: (pNode->pLeft->pOp && pNode->pLeft->pOp->iOp == EXPR_OP_PIPE) ? 3 : 0);
+			pGen->bListSrcCall = (sxi8)GenStateNodeIsCall(pNode->pLeft);
 			rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
 			pGen->bListSrcNotRef = bSavedSrcRef;
 			pGen->bListSrcCall = bSavedSrcCall;
@@ -5956,8 +5965,7 @@ PH7_PRIVATE sxi32 PH7_CompileExpr(
 				 * picks write context or a plain read (see EXPR_FLAG_RETURN_REF). */
 				iFlags &= ~EXPR_FLAG_RETURN_REF;
 				pGen->bRetNotVar = (sxi8)!GenStateNodeIsRefSource(pRoot);
-				pGen->bRetVarOnly = (sxi8)(!pGen->bRetNotVar
-					&& !(pRoot->pOp && pRoot->pOp->iOp == EXPR_OP_FUNC_CALL));
+				pGen->bRetVarOnly = (sxi8)(!pGen->bRetNotVar && !GenStateNodeIsCall(pRoot));
 				iFlags |= pGen->bRetNotVar ? EXPR_FLAG_RDONLY_LOAD
 				                           : (EXPR_FLAG_LOAD_IDX_STORE|EXPR_FLAG_MEMBER_REFSRC);
 				if( !pGen->bRetNotVar && pRoot->pOp
