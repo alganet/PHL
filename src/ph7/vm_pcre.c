@@ -2487,6 +2487,85 @@ static int MbReHasNumberedRef(const char *z,int n)
 	}
 	return 0;
 }
+/* Does the pattern define a named group -- (?<name>, (?'name' or (?P<name> ? */
+static int MbReDefinesName(const char *z,int n)
+{
+	int i;
+	for( i = 0 ; i + 3 < n ; ++i ){
+		if( z[i] == '\\' ){
+			i++;
+			continue;
+		}
+		if( z[i] == '(' && z[i+1] == '?' ){
+			int j = i + 2;
+			if( z[j] == 'P' && j + 1 < n && z[j+1] == '<' ){
+				j++;
+			}
+			if( (z[j] == '<' || z[j] == '\'') && j + 1 < n
+				&& z[j+1] != '=' && z[j+1] != '!' && (z[j+1] < '0' || z[j+1] > '9') ){
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+/* The refusals Oniguruma words with the group NAME in them, from PCRE2's
+ * error and the offset it points at (the name's first byte, or the end of the
+ * pattern for one never closed). Answers 1 once it has warned. */
+static int MbReOnigNameError(ph7_context *pCtx,int errcode,const char *z,int n,PCRE2_SIZE off)
+{
+	int i = (int)off,j;
+	unsigned char c;
+	switch( errcode ){
+	case PCRE2_ERROR_SUBPATTERN_NAME_EXPECTED:
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"mbregex compile err: group name is empty");
+		return 1;
+	case PCRE2_ERROR_INVALID_SUBPATTERN_NAME:
+		/* a name starting with a digit: as a definition it is an invalid name,
+		 * as \k<1> / \g<1> a numbered reference, which a pattern with named
+		 * groups refuses (and one without takes -- PCRE2 does not) */
+		if( i >= 3 && i <= n && (z[i-1] == '<' || z[i-1] == '\'')
+			&& (z[i-2] == 'k' || z[i-2] == 'g') && z[i-3] == '\\' ){
+			if( !MbReDefinesName(z,n) ){
+				return 0;
+			}
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"mbregex compile err: numbered backref/call is not allowed. (use name)");
+			return 1;
+		}
+		for( j = i ; j < n && z[j] != '>' && z[j] != '\'' ; ++j ){}
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"mbregex compile err: invalid group name <%.*s>",j - i,&z[i]);
+		return 1;
+	case PCRE2_ERROR_MISSING_NAME_TERMINATOR:
+		/* only a name the pattern ends inside; a name with a byte PCRE2 does
+		 * not take is one Oniguruma accepts */
+		if( i != n ){
+			return 0;
+		}
+		for( j = i ; j > 0 && z[j-1] != '<' && z[j-1] != '\'' ; --j ){}
+		if( j == 0 ){
+			return 0;
+		}
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"mbregex compile err: invalid group name <%.*s>",n - j,&z[j]);
+		return 1;
+	case PCRE2_ERROR_BAD_SUBPATTERN_REFERENCE:
+		if( i >= n ){
+			return 0;
+		}
+		c = (unsigned char)z[i];
+		if( !(c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) ){
+			return 0;   /* a number: Oniguruma words that one otherwise */
+		}
+		for( j = i ; j < n && z[j] != '>' && z[j] != '\'' && z[j] != ')' ; ++j ){}
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"mbregex compile err: undefined name <%.*s> reference",j - i,&z[i]);
+		return 1;
+	default:
+		return 0;
+	}
+}
 static void MbReSearchDropRegs(ph7_vm *pVm);
 /* iSyntax is the syntax letter the caller compiles under, or -1 for the
  * stateful search re-reading its own parked pattern. */
@@ -2572,7 +2651,11 @@ static pcre2_code * MbReCompile(
 	}
 	if( pCode == 0 ){
 		PCRE2_UCHAR errbuf[256];
-		const char *zOnig = MbregexOnigWords(errcode,zPat,nPat);
+		const char *zOnig;
+		if( MbReOnigNameError(pCtx,errcode,zPat,nPat,erroffset) ){
+			return 0;
+		}
+		zOnig = MbregexOnigWords(errcode,zPat,nPat);
 		pcre2_get_error_message(errcode,errbuf,sizeof(errbuf));
 		/* (the context prefixes the function's name itself) */
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
