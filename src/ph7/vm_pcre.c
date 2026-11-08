@@ -3006,6 +3006,15 @@ static int PH7_builtin_mb_ereg_search_init(ph7_context *pCtx,int nArg,ph7_value 
 	char *zCopy;
 
 	zStr = ph7_value_to_string(apArg[0],&nStr);
+	if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
+		int nPat = 0;
+		ph7_value_to_string(apArg[1],&nPat);
+		if( nPat == 0 ){
+			/* (before the options are read) */
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_ereg_search_init(): Argument #2 ($pattern) must not be empty");
+		}
+	}
 	if( MbReOptArg(pCtx,nArg > 2 ? apArg[2] : 0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
 	}
