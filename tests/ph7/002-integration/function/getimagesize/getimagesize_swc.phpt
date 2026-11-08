@@ -2,28 +2,18 @@
 SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
-A compressed SWF is refused with php's own no-zlib sentence (PHL half of the twin pair)
+A compressed SWF answers its size through zlib, as php's does
 --DESCRIPTION--
-RECORDED SCOPE DIFFERENCE (the scope policy). "CWS" is the one container whose size lives
-behind DEFLATE, and php reads it only when its build carries a STATIC zlib;
-a php without one still names the type IMAGETYPE_SWC, still refuses the size,
-and says exactly the sentence below. This engine links no zlib -- the same
-scope cut that leaves the `compress.zlib` stream filter out -- so php's own
-no-zlib branch is the honest answer here rather than a stub, and every other
-face of the type (its number, its mime string, its extension) is php's.
-
-The zend half of the pair pins the size a zlib-carrying php answers instead.
---SKIPIF--
-<?php
-if (function_exists('zend_version')) {
-    echo "skip PHL-pinned half of the twin pair";
-}
-?>
+"CWS" is the one container whose frame RECT lives behind DEFLATE. php reads it
+when its build carries zlib -- the first 64 inflated bytes, from a buffer it
+grows until the stream fits -- and so does this engine's full build. The tiny
+build has no zlib and answers php's own no-zlib refusal instead.
+--EXTENSIONS--
+zlib
 --FILE--
 <?php
 /* A real compressed SWF: a 550x400 frame RECT and some incompressible noise
- * behind one DEFLATE stream, kept as a literal so both halves of the pair read
- * exactly the same bytes. */
+ * behind one DEFLATE stream. */
 $swc = base64_decode(
     'Q1dTBtgBAAB4AatgYI1nYOBfwEAmWH9E8pvz5enpMTv7xD0i87RudSx/5rKhvn0Ng7f5Lzbh' .
     'PTr7XS1mbN9a8HvvASWLk+fUWN51hj8+7BG8gfHAhLL5sWti/riLc71UPmDbPj3m+4OpKYsf' .
@@ -43,6 +33,20 @@ foreach ($msgs as $m) { echo $m, "\n"; }
 echo "IMAGETYPE_SWC=", IMAGETYPE_SWC, " mime=", image_type_to_mime_type(IMAGETYPE_SWC),
      " ext=", image_type_to_extension(IMAGETYPE_SWC), "\n";
 --EXPECT--
-bool(false)
-8: getimagesizefromstring(): The image is a compressed SWF file, but you do not have a static version of the zlib extension enabled
+array(7) {
+  [0]=>
+  int(550)
+  [1]=>
+  int(400)
+  [2]=>
+  int(13)
+  [3]=>
+  string(24) "width="550" height="400""
+  ["mime"]=>
+  string(29) "application/x-shockwave-flash"
+  ["width_unit"]=>
+  string(2) "px"
+  ["height_unit"]=>
+  string(2) "px"
+}
 IMAGETYPE_SWC=13 mime=application/x-shockwave-flash ext=.swf

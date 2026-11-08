@@ -4,6 +4,9 @@
  */
 #include "ph7int.h"
 #include <errno.h>
+#ifdef PH7_ENABLE_ZLIB
+#include <zlib.h>
+#endif
 #ifdef PH7_ENABLE_LIBXML
 #include <libxml/xmlreader.h>
 #endif
@@ -456,6 +459,73 @@ static int ImgHandleSwf(ImgReader *p,ImgInfo *pOut)
 		- ImgSwfBits(a,5 + 2 * (unsigned int)nBits,(unsigned int)nBits)) / 20);
 	return 1;
 }
+#ifdef PH7_ENABLE_ZLIB
+/*
+ * A compressed SWF (php_handle_swc): the frame RECT is behind DEFLATE. php
+ * inflates the first 64 bytes after the header; when that is not a whole stream
+ * it reads the rest of the file and inflates it into a buffer it doubles, from
+ * twice the input up to 2^15 times, for as long as zlib says the buffer is too
+ * small. The RECT is read from the first 64 inflated bytes either way.
+ */
+static int ImgHandleSwc(ImgReader *p,ImgInfo *pOut)
+{
+	unsigned char a[64],b[65];
+	uLongf nLen = 64;
+	int status = Z_OK;
+	unsigned long nBits;
+	SyZero(b,sizeof(b));
+	ImgSeekCur(p,5);
+	if( ImgRead(p,a,sizeof(a)) != (ph7_int64)sizeof(a) ){
+		return 0;
+	}
+	if( uncompress(b,&nLen,a,(uLong)sizeof(a)) != Z_OK ){
+		SyBlob sAll;
+		unsigned char zChunk[4096];
+		unsigned char *zOut = 0;
+		ph7_int64 n;
+		uLong nFactor = 1;
+		ImgRewind(p);
+		ImgSeekCur(p,8);
+		SyBlobInit(&sAll,&p->pCtx->pVm->sAllocator);
+		while( (n = ImgRead(p,zChunk,(ph7_int64)sizeof(zChunk))) > 0 ){
+			SyBlobAppend(&sAll,zChunk,(sxu32)n);
+		}
+		do{
+			uLongf nOut;
+			unsigned char *zNew;
+			nFactor <<= 1;
+			nOut = (uLongf)(SyBlobLength(&sAll) * nFactor);
+			zNew = (unsigned char *)SyMemBackendRealloc(&p->pCtx->pVm->sAllocator,zOut,
+				(sxu32)(nOut > 0 ? nOut : 1));
+			if( zNew == 0 || nOut > 0x7fffffffUL ){
+				if( zNew ){
+					zOut = zNew;
+				}
+				status = Z_MEM_ERROR;
+				break;
+			}
+			zOut = zNew;
+			status = uncompress(zOut,&nOut,(const Bytef *)SyBlobData(&sAll),(uLong)SyBlobLength(&sAll));
+		}while( status == Z_BUF_ERROR && nFactor < (1UL << 15) );
+		if( status == Z_OK ){
+			SyMemcpy(zOut,b,(sxu32)nLen);
+		}
+		if( zOut ){
+			SyMemBackendFree(&p->pCtx->pVm->sAllocator,zOut);
+		}
+		SyBlobRelease(&sAll);
+	}
+	if( status != Z_OK ){
+		return 0;
+	}
+	nBits = ImgSwfBits(b,0,5);
+	pOut->nWidth  = (unsigned int)((ImgSwfBits(b,5 + (unsigned int)nBits,(unsigned int)nBits)
+		- ImgSwfBits(b,5,(unsigned int)nBits)) / 20);
+	pOut->nHeight = (unsigned int)((ImgSwfBits(b,5 + 3 * (unsigned int)nBits,(unsigned int)nBits)
+		- ImgSwfBits(b,5 + 2 * (unsigned int)nBits,(unsigned int)nBits)) / 20);
+	return 1;
+}
+#endif
 /* PNG. IHDR is fixed and first, so nine bytes past the signature is all of it. */
 static int ImgHandlePng(ImgReader *p,ImgInfo *pOut)
 {
@@ -2304,14 +2374,16 @@ static int ImgReadAny(ph7_context *pCtx,ImgReader *p,const char *zInput,int nInp
 	case PH7_IMG_PNG:     bHave = ImgHandlePng(p,&sInfo);           break;
 	case PH7_IMG_SWF:     bHave = ImgHandleSwf(p,&sInfo);           break;
 	case PH7_IMG_SWC:
+#ifdef PH7_ENABLE_ZLIB
+		bHave = ImgHandleSwc(p,&sInfo);
+#else
 		/* php reads a compressed SWF through zlib and says so when the build it
-		 * runs on has none. This engine links no zlib (a scope cut, so the
-		 * `compress.zlib` stream filter is absent for the same reason), which
-		 * makes php's own no-zlib sentence the honest answer rather than a
-		 * stub: the TYPE is still IMAGETYPE_SWC and the size is still refused. */
+		 * runs on has none -- as a build without zlib (the tiny one) is: the
+		 * TYPE is still IMAGETYPE_SWC and the size is still refused. */
 		ImgThrowFmt(pCtx,PH7_CTX_NOTICE,
 			"%s(): The image is a compressed SWF file, but you do not have a static version of the zlib extension enabled",
 			ph7_function_name(pCtx));
+#endif
 		break;
 	case PH7_IMG_PSD:     bHave = ImgHandlePsd(p,&sInfo);           break;
 	case PH7_IMG_BMP:     bHave = ImgHandleBmp(p,&sInfo);           break;
