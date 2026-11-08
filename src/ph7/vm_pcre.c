@@ -2550,26 +2550,39 @@ static pcre2_code * MbReCompile(
 	*pCapture = nCapture;
 	return pCode;
 }
-/* An unmatched group is `false` here, not the empty string preg_match writes,
- * and every group the pattern declares is present whether it participated or
- * not. Named groups are appended AFTER the numbered ones -- preg_match
+/* How a numbered group reads, which php decides per function:
+ *  - mb_ereg()/mb_eregi(): a string only for a NON-EMPTY match, false for an
+ *    empty one and for a group that did not take part;
+ *  - mb_ereg_search_regs()/_getregs(): an empty match is "", only a group
+ *    that did not take part is false;
+ *  - mb_ereg_replace_callback(): always a string, "" for both.
+ * A named group reads by the mb_ereg() rule everywhere (mb_regex_groups_iter).
+ * Every group the pattern declares is present whether it participated or not,
+ * and named groups are appended AFTER the numbered ones -- preg_match
  * interleaves them, mbstring does not. */
+#define MBRE_GRP_EREG     0
+#define MBRE_GRP_SEARCH   1
+#define MBRE_GRP_CALLBACK 2
 static void MbRePopulate(
 	ph7_context *pCtx,
 	ph7_value *pArray,
 	const char *zSub,
 	const sxu32 *aOv,int nGroup,
-	pcre2_code *pCode)
+	pcre2_code *pCode,
+	int iMode)
 {
 	ph7_value *pVal = ph7_context_new_scalar(pCtx);
 	uint32_t namecount = 0, nameentrysize = 0;
 	PCRE2_SPTR nametable = 0;
 	int i;
 	for( i = 0 ; i < nGroup ; ++i ){
-		if( aOv[2*i] == SXU32_HIGH ){
-			ph7_value_bool(pVal,0);
+		sxu32 iBeg = aOv[2*i], iEnd = aOv[2*i+1];
+		if( iBeg != SXU32_HIGH && (iBeg < iEnd || (iBeg == iEnd && iMode != MBRE_GRP_EREG)) ){
+			ph7_value_string(pVal,&zSub[iBeg],(int)(iEnd - iBeg));
+		}else if( iMode == MBRE_GRP_CALLBACK ){
+			ph7_value_string(pVal,"",0);
 		}else{
-			ph7_value_string(pVal,&zSub[aOv[2*i]],(int)(aOv[2*i+1] - aOv[2*i]));
+			ph7_value_bool(pVal,0);
 		}
 		ph7_array_add_intkey_elem(pArray,i,pVal);
 		ph7_value_reset_string_cursor(pVal);
@@ -2585,7 +2598,7 @@ static void MbRePopulate(
 			if( iNum >= nGroup ){
 				continue;
 			}
-			if( aOv[2*iNum] == SXU32_HIGH ){
+			if( aOv[2*iNum] == SXU32_HIGH || aOv[2*iNum] >= aOv[2*iNum+1] ){
 				ph7_value_bool(pVal,0);
 			}else{
 				ph7_value_string(pVal,&zSub[aOv[2*iNum]],
@@ -2679,7 +2692,7 @@ static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
 	if( nArg > 2 ){
 		ph7_value *pArray = ph7_context_new_array(pCtx);
 		if( rc > 0 ){
-			MbRePopulate(pCtx,pArray,zSub,aOv,nGroup,pCode);
+			MbRePopulate(pCtx,pArray,zSub,aOv,nGroup,pCode,MBRE_GRP_EREG);
 		}
 		PH7_VmStoreArgByRef(pCtx->pVm,apArg[2],pArray);
 		ph7_context_release_value(pCtx,pArray);
@@ -2896,7 +2909,7 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 			ph7_value sResult;
 			const char *zCb;
 			int nCb;
-			MbRePopulate(pCtx,pMatchArr,zSub,aOv,nGroup,pCode);
+			MbRePopulate(pCtx,pMatchArr,zSub,aOv,nGroup,pCode,MBRE_GRP_CALLBACK);
 			PH7_MemObjInit(pCtx->pVm,&sResult);
 			apCbArg[0] = pMatchArr;
 			rcCb = PH7_VmCallCallbackByValue(pCtx->pVm,apArg[1],1,apCbArg,&sResult,0);
@@ -3154,7 +3167,7 @@ static int PH7_builtin_mb_ereg_search_regs(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	pArray = ph7_context_new_array(pCtx);
 	MbRePopulate(pCtx,pArray,pCtx->pVm->zMbReStr,pCtx->pVm->aMbReOv,
-		pCtx->pVm->nMbReOv,pCode);
+		pCtx->pVm->nMbReOv,pCode,MBRE_GRP_SEARCH);
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
@@ -3177,7 +3190,7 @@ static int PH7_builtin_mb_ereg_search_getregs(ph7_context *pCtx,int nArg,ph7_val
 		return PH7_OK;
 	}
 	pArray = ph7_context_new_array(pCtx);
-	MbRePopulate(pCtx,pArray,pVm->zMbReStr,pVm->aMbReOv,pVm->nMbReOv,pCode);
+	MbRePopulate(pCtx,pArray,pVm->zMbReStr,pVm->aMbReOv,pVm->nMbReOv,pCode,MBRE_GRP_SEARCH);
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
