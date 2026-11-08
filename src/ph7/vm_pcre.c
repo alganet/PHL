@@ -2412,6 +2412,44 @@ static struct {
 	pcre2_code *pCode;
 	sxu32 nCapture;
 } sMbReCache = { 0, 0, 0, 0 };
+/*
+ * php's mbregex is Oniguruma, and its compile refusal names the problem in
+ * Oniguruma's words (onig_error_code_to_str); this engine compiles with PCRE2.
+ * Where one PCRE2 error is one Oniguruma error -- derived by sweeping malformed
+ * patterns against php -- the sentence is php's. A pattern only one engine
+ * refuses, and the errors with no single counterpart, keep PCRE2's text.
+ */
+static const char * MbregexOnigWords(int errcode,const char *zPat,int nPat)
+{
+	int i;
+	switch( errcode ){
+	case PCRE2_ERROR_MISSING_SQUARE_BRACKET:
+		/* Oniguruma reads `[]` and `[^]` as an EMPTY class, not an open one */
+		for( i = 0 ; i + 1 < nPat ; i++ ){
+			if( zPat[i] == '\\' ){
+				i++;
+				continue;
+			}
+			if( zPat[i] == '[' && (zPat[i+1] == ']'
+			 || (zPat[i+1] == '^' && i + 2 < nPat && zPat[i+2] == ']')) ){
+				return "empty char-class";
+			}
+		}
+		return "premature end of char-class";
+	case PCRE2_ERROR_MISSING_CLOSING_PARENTHESIS:   return "end pattern with unmatched parenthesis";
+	case PCRE2_ERROR_UNMATCHED_CLOSING_PARENTHESIS: return "unmatched close parenthesis";
+	case PCRE2_ERROR_QUANTIFIER_INVALID:            return "target of repeat operator is not specified";
+	case PCRE2_ERROR_QUANTIFIER_TOO_BIG:            return "too big number for repeat range";
+	case PCRE2_ERROR_END_BACKSLASH:                 return "end pattern at escape";
+	case PCRE2_ERROR_CLASS_RANGE_ORDER:             return "empty range in char class";
+	case PCRE2_ERROR_INVALID_AFTER_PARENS_QUERY:    return "undefined group option";
+	case PCRE2_ERROR_UNKNOWN_POSIX_CLASS:           return "invalid POSIX bracket type";
+	case PCRE2_ERROR_MISSING_COMMENT_CLOSING:       return "end pattern in group";
+	case PCRE2_ERROR_CLASS_INVALID_RANGE:           return "char-class value at end of range";
+	default:
+		return 0;
+	}
+}
 
 static pcre2_code * MbReCompile(
 	ph7_context *pCtx,
@@ -2424,6 +2462,7 @@ static pcre2_code * MbReCompile(
 	pcre2_code *pCode;
 	PCRE2_SIZE erroffset;
 	int errcode;
+	SXUNUSED(zFunc);   /* (the warning context names the function) */
 	sxu32 nCapture, nKey;
 	char *zKey;
 	int bUtf8 = PH7_MbEncodingIsUtf8(pCtx->pVm->iMbReEnc);
@@ -2451,9 +2490,11 @@ static pcre2_code * MbReCompile(
 		&errcode,&erroffset,NULL);
 	if( pCode == 0 ){
 		PCRE2_UCHAR errbuf[256];
+		const char *zOnig = MbregexOnigWords(errcode,zPat,nPat);
 		pcre2_get_error_message(errcode,errbuf,sizeof(errbuf));
+		/* (the context prefixes the function's name itself) */
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-			"%s(): mbregex compile err: %s",zFunc,(const char *)errbuf);
+			"mbregex compile err: %s",zOnig ? zOnig : (const char *)errbuf);
 		return 0;
 	}
 	nCapture = 0;
