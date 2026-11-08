@@ -1852,6 +1852,79 @@ static int vm_builtin_SplStore_serializeMagic(ph7_context *pCtx,int nArg,ph7_val
 }
 static void SplSerializeInto(ph7_context *pCtx,ph7_value **apCall,SyBlob *pOut);
 /*
+ * php writes and reads every legacy Serializable payload of the SPL containers
+ * (ArrayObject's, SplObjectStorage's, SplDoublyLinkedList's) with ONE var_hash:
+ * the parts are numbered as one value, so a later part names an earlier one's
+ * object by `r:n`. The writer takes the session encoder's shared numbering; the
+ * reader below parses each part as an entry of a scratch array under the
+ * session decoder's shared table, so every value it puts down lives in a real
+ * slot a later back-reference can bind to.
+ */
+typedef struct spl_unser_seq spl_unser_seq;
+struct spl_unser_seq
+{
+	ph7_value sTmp;        /* the scratch array the parts are read into */
+	sxu32 nNext;           /* the next part's key */
+	void *pOuterShare;     /* an enclosing shared read (session_decode) */
+};
+static void SplSeqBegin(ph7_vm *pVm,spl_unser_seq *pSeq)
+{
+	PH7_MemObjInit(pVm,&pSeq->sTmp);
+	PH7_MemObjToHashmap(&pSeq->sTmp);
+	pSeq->nNext = 0;
+	pSeq->pOuterShare = pVm->pUnserShare;
+	pVm->pUnserShare = 0;
+	PH7_VmUnserShareBegin(pVm);
+}
+static void SplSeqEnd(ph7_vm *pVm,spl_unser_seq *pSeq)
+{
+	PH7_VmUnserShareEnd(pVm);
+	pVm->pUnserShare = pSeq->pOuterShare;
+	PH7_MemObjRelease(&pSeq->sTmp);
+}
+/* One part: answers like PH7_VmUnserializeOne(), the value copied into pOut. */
+static sxi32 SplSeqRead(ph7_context *pCtx,spl_unser_seq *pSeq,const char *zIn,int nByte,
+	int *pnRead,ph7_value *pOut)
+{
+	char zKey[32];
+	int nKey = SyBufferFormat(zKey,sizeof(zKey),"%u",pSeq->nNext++);
+	ph7_hashmap_node *pNode = 0;
+	sxi32 rc;
+	if( pCtx->pVm->pUnserializeOuter ){
+		/* read on behalf of an unserialize() in progress (a `C:` payload): php
+		 * continues THAT call's numbering, not a table of this payload's own */
+		return PH7_VmUnserializeNestedOne(pCtx,zIn,nByte,pnRead,pOut);
+	}
+	if( (pSeq->sTmp.iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return SXERR_MEM;
+	}
+	rc = PH7_VmUnserializeEntry(pCtx,zIn,nByte,pnRead,&pSeq->sTmp,zKey,(sxu32)nKey);
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	if( HashmapLookupBlobKey((ph7_hashmap *)pSeq->sTmp.x.pOther,zKey,(sxu32)nKey,&pNode) == SXRET_OK
+	 && pNode ){
+		ph7_value *pVal = HashmapExtractNodeValue(pNode);
+		if( pVal ){
+			PH7_MemObjStore(pVal,pOut);
+		}
+	}
+	return SXRET_OK;
+}
+/* The writer's half: php's single var_hash across the parts. */
+static void *SplSerSeqBegin(ph7_vm *pVm)
+{
+	void *pOuter = pVm->pSerShare;
+	pVm->pSerShare = 0;
+	PH7_VmSerShareBegin(pVm);
+	return pOuter;
+}
+static void SplSerSeqEnd(ph7_vm *pVm,void *pOuter)
+{
+	PH7_VmSerShareEnd(pVm);
+	pVm->pSerShare = pOuter;
+}
+/*
  * php's Serializable pair for the array store -- the LEGACY byte format the
  * magic pair above replaced, which php still declares (`ArrayObject implements
  * ... Serializable`) and still answers. Neither name existed here, so the
@@ -1875,13 +1948,12 @@ static int vm_builtin_SplStore_serialize(ph7_context *pCtx,int nArg,ph7_value **
 	SyBlob sOut;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	void *pOuterShare = pVm->pSerShare;
+	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
 	/* php writes the three parts with ONE var_hash: the flags take number 1, so a
 	 * back-reference inside the storage counts them (`r:3` for the first object
 	 * the storage holds) -- the session encoder's shared numbering. */
-	pVm->pSerShare = 0;
-	PH7_VmSerShareBegin(pVm);
+	pOuterShare = SplSerSeqBegin(pVm);
 	SyBlobAppend(&sOut,"x:",sizeof("x:")-1);
 	PH7_MemObjInitFromInt(pVm,&sVal,pThis ? PH7_NativeAttrInt(pThis,SPL_F) : 0);
 	apCall[0] = &sVal;
@@ -1898,8 +1970,7 @@ static int vm_builtin_SplStore_serialize(ph7_context *pCtx,int nArg,ph7_value **
 		SplSerializeInto(pCtx,apCall,&sOut);
 		PH7_MemObjRelease(&sVal);
 	}
-	PH7_VmSerShareEnd(pVm);
-	pVm->pSerShare = pOuterShare;
+	SplSerSeqEnd(pVm,pOuterShare);
 	/* ph7_result_string APPENDS, and pRet still holds the last nested answer. */
 	if( pCtx->pRet ){
 		PH7_MemObjRelease(pCtx->pRet);
@@ -1914,14 +1985,13 @@ static sxi32 SplStoreOffsetErr(ph7_context *pCtx,int nAt,int nTotal)
 	return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 		"Error at offset %d of %d bytes",nAt,nTotal);
 }
-static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+static int SplStoreUnserializeBody(ph7_context *pCtx,int nArg,ph7_value **apArg,spl_unser_seq *pSeq)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	const char *zData;
 	int nData = 0,nAt,nRead = 0;
 	ph7_value sFlags,sStore,sMembers;
-	sxu32 nUsed = 0;   /* php numbers all three parts with ONE var_hash */
 	sxi32 rc;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
@@ -1940,7 +2010,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 	PH7_MemObjInit(pVm,&sFlags);
 	PH7_MemObjInit(pVm,&sStore);
 	PH7_MemObjInit(pVm,&sMembers);
-	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sFlags,nUsed,&nUsed);
+	rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sFlags);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
@@ -1960,7 +2030,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		rc = SplStoreOffsetErr(pCtx,nAt,nData);
 		goto Done;
 	}
-	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sStore,nUsed,&nUsed);
+	rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sStore);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
@@ -1984,7 +2054,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		goto Done;
 	}
 	nAt++;
-	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sMembers,nUsed,&nUsed);
+	rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sMembers);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
@@ -2007,6 +2077,16 @@ Done:
 	PH7_MemObjRelease(&sFlags);
 	PH7_MemObjRelease(&sStore);
 	PH7_MemObjRelease(&sMembers);
+	return rc;
+}
+/* php reads the three parts with ONE var_hash (SplSeqRead) */
+static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	spl_unser_seq sSeq;
+	int rc;
+	SplSeqBegin(pCtx->pVm,&sSeq);
+	rc = SplStoreUnserializeBody(pCtx,nArg,apArg,&sSeq);
+	SplSeqEnd(pCtx->pVm,&sSeq);
 	return rc;
 }
 static int vm_builtin_SplStore_unserializeMagic(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -7565,7 +7645,9 @@ static int vm_builtin_SplDll_serialize(ph7_context *pCtx,int nArg,ph7_value **ap
 	sxi64 n,nCount = pMap ? (sxi64)pMap->nEntry : 0;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
+	pOuterShare = SplSerSeqBegin(pVm);   /* php's one var_hash: a repeated element is r:n */
 	PH7_MemObjInitFromInt(pVm,&sFlags,DllFlags(pThis));
 	apCall[0] = &sFlags;
 	SplSerializeInto(pCtx,apCall,&sOut);
@@ -7584,6 +7666,7 @@ static int vm_builtin_SplDll_serialize(ph7_context *pCtx,int nArg,ph7_value **ap
 		SyBlobAppend(&sOut,":",1);
 		SplSerializeInto(pCtx,apCall,&sOut);
 	}
+	SplSerSeqEnd(pVm,pOuterShare);
 	/* ph7_result_string APPENDS too, and pRet still holds the LAST element's
 	 * serialization from the loop above — drop it before writing the answer. */
 	if( pCtx->pRet ){
@@ -7593,15 +7676,23 @@ static int vm_builtin_SplDll_serialize(ph7_context *pCtx,int nArg,ph7_value **ap
 	SyBlobRelease(&sOut);
 	return PH7_OK;
 }
-static int vm_builtin_SplDll_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+/*
+ * php's reader, step for step: an empty payload leaves the list alone; otherwise
+ * the list is emptied, the flags are read (an int, or the refusal), then one
+ * value after each ':' -- read by the PARSER, so an object or array element with
+ * ';' inside it is one element -- and anything left over is the refusal, which
+ * names the byte where the reading stopped. All of it shares one numbering
+ * (SplSeqRead), so `r:2` names the first element.
+ */
+static int SplDllUnserializeBody(ph7_context *pCtx,int nArg,ph7_value **apArg,spl_unser_seq *pSeq)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	const char *zData,*zCur,*zEnd;
-	int nData = 0;
-	int bFirst = 1;
-	ph7_value *pSlot;
+	const char *zData;
+	int nData = 0,nAt = 0,nRead = 0;
+	ph7_value *pSlot,sVal;
 	ph7_hashmap *pMap;
+	sxi32 rc;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
 	}
@@ -7614,60 +7705,58 @@ static int vm_builtin_SplDll_unserialize(ph7_context *pCtx,int nArg,ph7_value **
 	if( pMap == 0 ){
 		return PH7_OK;
 	}
-	/* php empties the list first, then reads the flags, then one ':'-prefixed
-	 * value per element. A malformed tail is an UnexpectedValueException naming
-	 * the byte offset — reproduced here from the same position arithmetic. */
 	/* Emptied as a whole, not node by node: unlinking keeps the array's next
 	 * index, and the elements read back would land past the old ones' keys. */
 	PH7_HashmapRelease(pMap,FALSE);
-	zCur = zData;
-	zEnd = &zData[nData];
-	while( zCur < zEnd ){
-		ph7_value sPart,sRes,*apCall[1];
-		int nPart;
-		const char *zStop = zCur;
-		if( !bFirst ){
-			if( zCur[0] != ':' ){
-				break;
-			}
-			zCur++;
+	PH7_MemObjInit(pVm,&sVal);
+	rc = SplSeqRead(pCtx,pSeq,zData,nData,&nRead,&sVal);
+	if( rc == PH7_EXCEPTION ){
+		PH7_MemObjRelease(&sVal);
+		return rc;
+	}
+	if( rc != SXRET_OK || (sVal.iFlags & MEMOBJ_INT) == 0 ){
+		PH7_MemObjRelease(&sVal);
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Error at offset %d of %d bytes",nRead,nData);
+	}
+	PH7_NativeSetAttrInt(pVm,pThis,DLL_FL,ph7_value_to_int64(&sVal));
+	PH7_MemObjRelease(&sVal);
+	nAt = nRead;
+	while( nAt < nData && zData[nAt] == ':' ){
+		nAt++;
+		PH7_MemObjInit(pVm,&sVal);
+		rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sVal);
+		if( rc == PH7_EXCEPTION ){
+			PH7_MemObjRelease(&sVal);
+			return rc;
 		}
-		/* One serialized scalar reaches up to and including its ';'. */
-		while( zStop < zEnd && zStop[0] != ';' ){
-			zStop++;
+		if( rc != SXRET_OK ){
+			PH7_MemObjRelease(&sVal);
+			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+				"Error at offset %d of %d bytes",nAt + nRead,nData);
 		}
-		if( zStop >= zEnd ){
-			zStop = zEnd;
-		}else{
-			zStop++;
+		pMap = DllMap(pVm,pThis);
+		if( pMap ){
+			PH7_HashmapInsert(pMap,0,&sVal);
 		}
-		nPart = (int)(zStop - zCur);
-		if( nPart <= 0 ){
-			break;
-		}
-		PH7_MemObjInitFromString(pVm,&sPart,0);
-		PH7_MemObjStringAppend(&sPart,zCur,(sxu32)nPart);
-		apCall[0] = &sPart;
-		PH7_MemObjInit(pVm,&sRes);
-		if( pCtx->pRet ){
-			PH7_MemObjRelease(pCtx->pRet);   /* see DllSerializeInto: pRet is appended to */
-		}
-		vm_builtin_unserialize(pCtx,1,apCall);
-		if( pCtx->pRet ){
-			PH7_MemObjStore(pCtx->pRet,&sRes);
-		}
-		if( bFirst ){
-			PH7_NativeSetAttrInt(pVm,pThis,DLL_FL,ph7_value_to_int64(&sRes));
-			bFirst = 0;
-		}else{
-			PH7_HashmapInsert(pMap,0,&sRes);
-		}
-		PH7_MemObjRelease(&sPart);
-		PH7_MemObjRelease(&sRes);
-		zCur = zStop;
+		PH7_MemObjRelease(&sVal);
+		nAt += nRead;
+	}
+	if( nAt < nData ){
+		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+			"Error at offset %d of %d bytes",nAt,nData);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
+}
+static int vm_builtin_SplDll_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	spl_unser_seq sSeq;
+	int rc;
+	SplSeqBegin(pCtx->pVm,&sSeq);
+	rc = SplDllUnserializeBody(pCtx,nArg,apArg,&sSeq);
+	SplSeqEnd(pCtx->pVm,&sSeq);
+	return rc;
 }
 /*
  * The declaration. Method ORDER is spl_dllist.stub.php's, php declares NO
@@ -10251,7 +10340,9 @@ static int vm_builtin_SplObjectStorage_serialize(ph7_context *pCtx,int nArg,ph7_
 	sxu32 n;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	void *pOuterShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
+	pOuterShare = SplSerSeqBegin(pVm);   /* php's one var_hash: a repeated object is r:n */
 	SyBlobAppend(&sOut,"x:",sizeof("x:")-1);
 	PH7_MemObjInitFromInt(pVm,&sVal,pMap ? (sxi64)pMap->nEntry : 0);
 	apCall[0] = &sVal;
@@ -10284,6 +10375,7 @@ static int vm_builtin_SplObjectStorage_serialize(ph7_context *pCtx,int nArg,ph7_
 		SplSerializeInto(pCtx,apCall,&sOut);
 	}
 	PH7_MemObjRelease(&sVal);
+	SplSerSeqEnd(pVm,pOuterShare);
 	/* ph7_result_string APPENDS too, and pRet still holds the last nested answer
 	 * (rule 54) -- drop it before writing this one. */
 	if( pCtx->pRet ){
@@ -10300,7 +10392,7 @@ static sxi32 SosOffsetErr(ph7_context *pCtx,int nAt,int nTotal)
 	return PH7_VmThrowException(pCtx,"UnexpectedValueException",
 		"Error at offset %d of %d bytes",nAt,nTotal);
 }
-static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+static int SosUnserializeBody(ph7_context *pCtx,int nArg,ph7_value **apArg,spl_unser_seq *pSeq)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -10321,7 +10413,7 @@ static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph
 	}
 	nAt = 2;
 	PH7_MemObjInit(pVm,&sVal);
-	rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sVal);
+	rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sVal);
 	if( rc == PH7_EXCEPTION ){
 		PH7_MemObjRelease(&sVal);
 		return rc;
@@ -10349,7 +10441,7 @@ static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph
 		}
 		PH7_MemObjInit(pVm,&sObj);
 		PH7_MemObjInit(pVm,&sInf);
-		rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sObj);
+		rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sObj);
 		if( rc == PH7_EXCEPTION ){
 			PH7_MemObjRelease(&sObj);
 			PH7_MemObjRelease(&sInf);
@@ -10363,7 +10455,7 @@ static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph
 		nAt += nRead;
 		if( nAt < nData && zData[nAt] == ',' ){
 			nAt++;
-			rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sInf);
+			rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sInf);
 			if( rc == PH7_EXCEPTION ){
 				PH7_MemObjRelease(&sObj);
 				PH7_MemObjRelease(&sInf);
@@ -10392,7 +10484,7 @@ static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph
 	}
 	nAt += 2;
 	PH7_MemObjInit(pVm,&sVal);
-	rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sVal);
+	rc = SplSeqRead(pCtx,pSeq,&zData[nAt],nData - nAt,&nRead,&sVal);
 	if( rc == PH7_EXCEPTION ){
 		PH7_MemObjRelease(&sVal);
 		return rc;
@@ -10405,6 +10497,17 @@ static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph
 	 * that a payload could name and PHL has no dynamic properties to create. */
 	PH7_MemObjRelease(&sVal);
 	return PH7_OK;
+}
+/* php reads the count, every pair and the members with ONE var_hash, so a later
+ * pair may name an earlier pair's object (`r:3;`) -- SplSeqRead. */
+static int vm_builtin_SplObjectStorage_unserialize(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	spl_unser_seq sSeq;
+	int rc;
+	SplSeqBegin(pCtx->pVm,&sSeq);
+	rc = SosUnserializeBody(pCtx,nArg,apArg,&sSeq);
+	SplSeqEnd(pCtx->pVm,&sSeq);
+	return rc;
 }
 /*
  * The declaration. Method ORDER is spl_observer.stub.php's, the two observer

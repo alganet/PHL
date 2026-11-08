@@ -2842,6 +2842,128 @@ static sxi32 VmUnRunDelayed(ph7_context *pCtx,SySet *pSet,int bFailed)
 	return rcOut;
 }
 /*
+ * The nested half of unserialize(): a value read on behalf of an outer call
+ * keeps the numbers it took. On a failure they name nothing any more; on success
+ * every value the table names for this read is copied into a value slot of its
+ * own that lives until the outermost call ends (the caller may take the answer
+ * apart), and the table names that copy.
+ */
+static void VmUnKeepNested(ph7_context *pCtx,unserialize_data *pUd,sxu32 nRefIn,sxu32 nMe,ph7_value *pVal)
+{
+	sxu32 k;
+	if( pVal == 0 || pUd->exc ){
+		/* php keeps the numbers a failed call took -- what the payload
+		 * reads next is numbered after them -- but they name nothing
+		 * any more: a back-reference to one is refused */
+		for( k = nRefIn + 1 ; k <= SySetUsed(&pUd->aRef) ; ++k ){
+			VmUnRef *pRec = VmUnRefAt(pUd,k);
+			if( pRec ){
+				pRec->nSlot = SXU32_HIGH;
+				pRec->pVal = 0;
+				pRec->pAttr = 0;
+			}
+		}
+	}else if( nMe != SXU32_HIGH && nMe <= SySetUsed(&pUd->aRef) ){
+		/* The answer is released when this call returns, and every value
+		 * INSIDE it the table names points into the answer's storage, which
+		 * the caller is free to take apart (`list($this->p) =
+		 * unserialize($s)`) -- so each is copied into a value slot of its
+		 * own that lives until the outermost call ends, and the table names
+		 * that. An `R:` binds to the slot; an object stays the SAME
+		 * instance in its copy. A property keeps its own record: its object
+		 * is held by the copy of the object's. */
+		for( k = nRefIn + 1 ; k <= SySetUsed(&pUd->aRef) ; ++k ){
+			VmUnRef *pRec = VmUnRefAt(pUd,k);
+			ph7_value *pSrc,*pSlot;
+			sxu32 nIdx;
+			if( pRec == 0 || (k != nMe && pRec->pAttr != 0) ){
+				continue;
+			}
+			pSrc = k == nMe ? pVal : pRec->nSlot != SXU32_HIGH
+				? (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pRec->nSlot) : pRec->pVal;
+			if( pSrc == 0 ){
+				continue;
+			}
+			pSlot = VmReserveMemObj(pCtx->pVm,&nIdx);
+			if( pSlot == 0 ){
+				continue;
+			}
+			PH7_MemObjInit(pCtx->pVm,pSlot);
+			PH7_MemObjStore(pSrc,pSlot);
+			pSlot->nIdx = nIdx;
+			SySetPut(pUd->pKeep,(const void *)&nIdx);
+			pRec->nSlot = nIdx;
+			pRec->pVal = pSlot;
+			pRec->pAttr = 0;
+		}
+	}
+}
+/*
+ * One value of a legacy Serializable payload, read while an unserialize() is
+ * suspended in that object's unserialize() method: php's nested reads CONTINUE the
+ * outer call's var_hash, so the value takes the outer's next numbers, its
+ * back-references may name what the outer payload put down (a `C:` payload whose
+ * `R:3` is the inner flags), and its wakeups join the outer queue. Answers like
+ * PH7_VmUnserializeOne(); only meaningful with pVm->pUnserializeOuter set.
+ */
+PH7_PRIVATE sxi32 PH7_VmUnserializeNestedOne(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,
+	ph7_value *pOut)
+{
+	unserialize_data *pOuter = (unserialize_data *)pCtx->pVm->pUnserializeOuter;
+	unserialize_data ud;
+	ph7_value *pVal;
+	sxu32 nRefIn,nMe;
+	if( pnRead ){
+		*pnRead = 0;
+	}
+	if( pOuter == 0 ){
+		return PH7_VmUnserializeOne(pCtx,zIn,nByte,pnRead,pOut);
+	}
+	if( nByte < 1 ){
+		return SXERR_SYNTAX;
+	}
+	ud.pVm = pCtx->pVm;
+	ud.pCtx = pCtx;
+	ud.zCur = zIn;
+	ud.zEnd = &zIn[nByte];
+	ud.depth = pOuter->depth;
+	ud.maxDepth = pOuter->maxDepth;
+	ud.depthErr = 0;
+	ud.zErr = 0;
+	ud.shortErr = 0;
+	ud.exc = 0;
+	ud.allowAll = pOuter->allowAll;
+	ud.pAllowedList = pOuter->pAllowedList;
+	ud.aRef = pOuter->aRef;
+	ud.pDelayed = pOuter->pDelayed;
+	ud.pKeep = pOuter->pKeep;
+	ud.bShared = 1;
+	nRefIn = SySetUsed(&ud.aRef);
+	pCtx->pVm->pUnserializeOuter = (void *)&ud;
+	nMe = VmUnRefReserve(&ud);
+	pVal = VmUnserializeValue(&ud,nMe);
+	pCtx->pVm->pUnserializeOuter = (void *)pOuter;
+	VmUnKeepNested(pCtx,&ud,nRefIn,nMe,pVal);
+	pOuter->aRef = ud.aRef; /* (the set may have grown) */
+	if( ud.exc ){
+		return PH7_EXCEPTION;
+	}
+	if( pVal == 0 && ud.shortErr ){
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"Unexpected end of serialized data");
+	}
+	if( pnRead ){
+		*pnRead = (int)((pVal == 0 && ud.zErr ? ud.zErr : ud.zCur) - zIn);
+	}
+	if( pVal == 0 ){
+		return SXERR_SYNTAX;
+	}
+	if( pOut ){
+		PH7_MemObjStore(pVal,pOut);
+	}
+	ph7_context_release_value(pCtx,pVal);
+	return SXRET_OK;
+}
+/*
  * mixed unserialize(string $str)
  *  Create a PHP value from a stored representation. Returns false on failure.
  */
@@ -2937,53 +3059,7 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 		pVal = VmUnserializeValue(&ud,nMe);
 		pCtx->pVm->pUnserializeOuter = pOuterIn;
 		if( pOuter ){
-			sxu32 k;
-			if( pVal == 0 || ud.exc ){
-				/* php keeps the numbers a failed call took -- what the payload
-				 * reads next is numbered after them -- but they name nothing
-				 * any more: a back-reference to one is refused */
-				for( k = nRefIn + 1 ; k <= SySetUsed(&ud.aRef) ; ++k ){
-					VmUnRef *pRec = VmUnRefAt(&ud,k);
-					if( pRec ){
-						pRec->nSlot = SXU32_HIGH;
-						pRec->pVal = 0;
-						pRec->pAttr = 0;
-					}
-				}
-			}else if( nMe != SXU32_HIGH && nMe <= SySetUsed(&ud.aRef) ){
-				/* The answer is released when this call returns, and every value
-				 * INSIDE it the table names points into the answer's storage, which
-				 * the caller is free to take apart (`list($this->p) =
-				 * unserialize($s)`) -- so each is copied into a value slot of its
-				 * own that lives until the outermost call ends, and the table names
-				 * that. An `R:` binds to the slot; an object stays the SAME
-				 * instance in its copy. A property keeps its own record: its object
-				 * is held by the copy of the object's. */
-				for( k = nRefIn + 1 ; k <= SySetUsed(&ud.aRef) ; ++k ){
-					VmUnRef *pRec = VmUnRefAt(&ud,k);
-					ph7_value *pSrc,*pSlot;
-					sxu32 nIdx;
-					if( pRec == 0 || (k != nMe && pRec->pAttr != 0) ){
-						continue;
-					}
-					pSrc = k == nMe ? pVal : pRec->nSlot != SXU32_HIGH
-						? (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pRec->nSlot) : pRec->pVal;
-					if( pSrc == 0 ){
-						continue;
-					}
-					pSlot = VmReserveMemObj(pCtx->pVm,&nIdx);
-					if( pSlot == 0 ){
-						continue;
-					}
-					PH7_MemObjInit(pCtx->pVm,pSlot);
-					PH7_MemObjStore(pSrc,pSlot);
-					pSlot->nIdx = nIdx;
-					SySetPut(ud.pKeep,(const void *)&nIdx);
-					pRec->nSlot = nIdx;
-					pRec->pVal = pSlot;
-					pRec->pAttr = 0;
-				}
-			}
+			VmUnKeepNested(pCtx,&ud,nRefIn,nMe,pVal);
 		}
 	}
 	if( pOuter ){
