@@ -161,7 +161,8 @@
    "  if( count($p) !== 4 ){ return false; }"\
    "  $n = 0;"\
    "  foreach( $p as $o ){"\
-   "    if( !ctype_digit($o) || (int)$o < 0 || (int)$o > 255 ){ return false; }"\
+   "    /* php asks inet_pton(), which refuses an octet with a leading zero */"\
+   "    if( !ctype_digit($o) || (strlen($o) > 1 && $o[0] === '0') || (int)$o > 255 ){ return false; }"\
    "    $n = $n * 256 + (int)$o;"\
    "  }"\
    "  return $n;"\
