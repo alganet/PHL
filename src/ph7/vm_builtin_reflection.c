@@ -1732,17 +1732,16 @@ static ph7_class * ReflectAttrClosureScope(ph7_vm *pVm, ph7_value *pFn, ph7_vm_f
 	return PH7_VmClosureFuncScope(pVm, pFunc,
 		PH7_VmClosureScopeClass(pVm, (ph7_class_instance *)pFn->x.pOther), 0, 0);
 }
-static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc,
-	sxu32 *pnLine, int *pbStrict)
+/* The attribute record a [kind, target, member, paramIdx] spec and an index
+ * name, and the class its arguments' self:: binds to (*ppDeclCls). */
+static ph7_attribute * ReflectAttrRecord(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx,
+	ph7_class **ppDeclCls)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SySet *pAttrs = 0;
 	ph7_class *pDeclCls = 0; /* class an attribute is declared on: scope for self:: in its args */
-	ph7_attribute *pAttrRec;
-	ph7_value *pOut;
 	const char *zKind;
 	int nKind;
-	sxu32 n;
 	zKind = ph7_value_to_string(apArg[0], &nKind);
 	if( nKind == 5 && SyMemcmp(zKind, "class", 5) == 0 ){
 		ph7_class *pClass = ReflectResolveClass(pVm, apArg[1]);
@@ -1793,8 +1792,18 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 		pCEntry = nCName > 0 ? PH7_VmConstantFetch(pVm, zCName, (sxu32)nCName, 1) : 0;
 		if( pCEntry ){ pAttrs = &((ph7_constant *)pCEntry->pUserData)->aAttrs; }
 	}
-	if( pAttrs == 0 || (pAttrRec = (ph7_attribute *)SySetAt(pAttrs, nAttrIdx)) == 0
-	 || (pOut = ph7_context_new_array(pCtx)) == 0 ){
+	*ppDeclCls = pDeclCls;
+	return pAttrs ? (ph7_attribute *)SySetAt(pAttrs, nAttrIdx) : 0;
+}
+static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc,
+	sxu32 *pnLine, int *pbStrict)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class *pDeclCls = 0;
+	ph7_attribute *pAttrRec = ReflectAttrRecord(pCtx, apArg, nAttrIdx, &pDeclCls);
+	ph7_value *pOut;
+	sxu32 n;
+	if( pAttrRec == 0 || (pOut = ph7_context_new_array(pCtx)) == 0 ){
 		return 0;
 	}
 	if( pbStrict ){
@@ -2960,26 +2969,35 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
  * otherwise the same head followed by the argument block, each argument
  * rendered in php's value-export syntax and named ones as `name = value`.
  */
+static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int bFoldEngine);
+/*
+ * php prints each argument as its compiled AST: what the compiler could fold
+ * (a literal, `1 + 2`, a constant it already knew) as the value, anything else
+ * as the expression it was written as -- so an argument naming a constant that
+ * does not exist prints its NAME (`NO_ERROR`) and nothing is evaluated. The
+ * folding is the one a property default gets (ReflectExprText's bFoldEngine).
+ */
 static int vm_builtin_ReflectionAttribute_toString(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	sxi32 rcArgs;
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, 0, 0);
+	ph7_value *apSpec[4];
+	ph7_attribute *pRec = 0;
+	ph7_class *pDeclCls = 0;
 	const char *zName = "";
 	int nName = 0;
 	SyBlob sOut;
-	sxu32 nCount = 0;
+	sxu32 nCount = 0, n;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( rcArgs != PH7_OK ){
-		return rcArgs;
-	}
 	if( pThis ){
 		PH7_NativeAttrStr(pThis, RA_NAME, &zName, &nName);
+		if( ReflectAttrSpec(pCtx, pThis, apSpec) ){
+			pRec = ReflectAttrRecord(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), &pDeclCls);
+		}
 	}
-	if( pArgs && (pArgs->iFlags & MEMOBJ_HASHMAP) ){
-		nCount = ((ph7_hashmap *)pArgs->x.pOther)->nEntry;
+	if( pRec ){
+		nCount = SySetUsed(&pRec->aArgs);
 	}
 	SyBlobInit(&sOut, &pVm->sAllocator);
 	SyBlobAppend(&sOut, "Attribute [ ", sizeof("Attribute [ ")-1);
@@ -2990,21 +3008,33 @@ static int vm_builtin_ReflectionAttribute_toString(ph7_context *pCtx, int nArg, 
 	if( nCount < 1 ){
 		SyBlobAppend(&sOut, "\n", sizeof(char));
 	}else{
-		ph7_hashmap *pMap = (ph7_hashmap *)pArgs->x.pOther;
-		ph7_hashmap_node *pEntry = pMap->pFirst;
-		sxu32 n;
 		SyBlobFormat(&sOut, " {\n  - Arguments [%u] {\n", nCount);
-		for( n = 0 ; n < nCount && pEntry ; n++ ){
-			ph7_value *pMember = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj, pEntry->nValIdx);
+		for( n = 0 ; n < nCount ; n++ ){
+			ph7_attr_arg *pArgRec = (ph7_attr_arg *)SySetAt(&pRec->aArgs, n);
 			SyBlobFormat(&sOut, "    Argument #%u [ ", n);
-			if( pEntry->iType == HASHMAP_BLOB_NODE ){
-				SyBlobAppend(&sOut, SyBlobData(&pEntry->xKey.sKey),
-					SyBlobLength(&pEntry->xKey.sKey));
+			if( SyStringLength(&pArgRec->sName) > 0 ){
+				SyBlobAppend(&sOut, SyStringData(&pArgRec->sName), SyStringLength(&pArgRec->sName));
 				SyBlobAppend(&sOut, " = ", sizeof(" = ")-1);
 			}
-			ReflectExportValue(pCtx, &sOut, pMember, 0);
+			if( SySetUsed(&pArgRec->aByteCode) == 0
+			 || !ReflectExprText(pCtx, &pArgRec->aByteCode, &sOut, 1) ){
+				/* folded: the value is what php's AST holds */
+				ph7_value sValue;
+				PH7_MemObjInit(pVm, &sValue);
+				if( SySetUsed(&pArgRec->aByteCode) > 0 ){
+					sxi32 rcArg = PH7_VmExecAttrArg(pVm, &pArgRec->aByteCode, pDeclCls, &sValue);
+					if( rcArg == PH7_EXCEPTION || rcArg == PH7_ABORT ){
+						PH7_MemObjRelease(&sValue);
+						SyBlobRelease(&sOut);
+						return rcArg;
+					}
+				}else if( pArgRec->pNativeValue ){
+					PH7_NativeLiteralValue(pVm, pArgRec->pNativeValue, &sValue);
+				}
+				ReflectExportValue(pCtx, &sOut, &sValue, 0);
+				PH7_MemObjRelease(&sValue);
+			}
 			SyBlobAppend(&sOut, " ]\n", sizeof(" ]\n")-1);
-			pEntry = pEntry->pPrev; /* Reverse link: insertion order */
 		}
 		SyBlobAppend(&sOut, "  }\n}\n", sizeof("  }\n}\n")-1);
 	}
