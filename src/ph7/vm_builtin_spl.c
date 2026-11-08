@@ -3055,7 +3055,7 @@ static int vm_builtin_CallbackFilterIterator_accept(ph7_context *pCtx,int nArg,p
 	apCall[1] = PH7_NativeAttr(pThis,IT_CK);
 	apCall[2] = &sInner;
 	PH7_MemObjInit(pVm,&sRes);
-	rc = PH7_VmCallUserFunction(pVm,pCb,3,apCall,&sRes);
+	rc = PH7_VmCallCallbackByValue(pVm,pCb,3,apCall,&sRes,0);
 	PH7_MemObjRelease(&sInner);
 	if( rc == SXRET_OK ){
 		ph7_result_value(pCtx,&sRes);
