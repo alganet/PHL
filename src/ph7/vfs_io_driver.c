@@ -3046,8 +3046,16 @@ static sxi32 ProcSpecString(ph7_context *pCtx,ph7_value *pEntry,int iIdx,const c
  * fd and dup_proc_descriptor(). Answers the new fd, or -1 after the warning. */
 static int ProcStreamDup(ph7_context *pCtx,io_private *pDev,int nIndex)
 {
-	int fd = PH7_StreamPosixFd(pDev);
-	int fdNew;
+	int fd,fdNew;
+	ph7_int64 nLost;
+	/* php's cast first synchronizes the stream (PH7_StreamCastSync), then
+	 * refuses a filtered one outright: the filters would be bypassed. */
+	nLost = PH7_StreamCastSync(pDev);
+	if( pDev->pReadFilters || pDev->pWriteFilters ){
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Cannot cast a filtered stream on this system");
+		return -1;
+	}
+	fd = PH7_StreamPosixFd(pDev);
 #ifdef PH7_ENABLE_NET
 	if( fd < 0 ){
 		ph7_socket sSock;
@@ -3060,6 +3068,12 @@ static int ProcStreamDup(ph7_context *pCtx,io_private *pDev,int nIndex)
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 			"Cannot represent a stream of type %s as a File Descriptor",PH7_StreamTypeLabel(pDev));
 		return -1;
+	}
+	if( nLost > 0 ){
+		/* what the read buffer still holds never reaches the child, which
+		 * reads the descriptor itself: php's cast says so */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"%qd bytes of buffered data lost during stream conversion!",nLost);
 	}
 	fdNew = dup(fd);
 	if( fdNew < 0 ){

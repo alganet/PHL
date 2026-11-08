@@ -146,6 +146,33 @@ static void StreamSeekBackForWrite(io_private *pDev)
 		pDev->iPos -= (ph7_int64)nAhead;
 	}
 }
+/*
+ * php's _php_stream_cast() prologue, for a cast that hands the DESCRIPTOR to
+ * someone else (proc_open()): a stream that can seek is moved to the position
+ * the script sees and its read buffer is forgotten, so whoever reads the
+ * descriptor starts where the script would; one that cannot keeps its buffer,
+ * and what that holds is answered -- bytes the other reader will never see.
+ */
+PH7_PRIVATE ph7_int64 PH7_StreamCastSync(io_private *pDev)
+{
+	sxu32 nAhead;
+	if( pDev == 0 ){
+		return 0;
+	}
+	nAhead = StreamAheadBytes(pDev);
+	if( nAhead == 0 ){
+		return 0;
+	}
+	if( pDev->pStream && pDev->pStream->xSeek && !IoPrivateIsUwrap(pDev->pStream) ){
+		ph7_int64 iHere = PH7_StreamLogicalTell(pDev);
+		if( iHere >= 0 && pDev->pStream->xSeek(pDev->pHandle,iHere,0/*SEEK_SET*/) == PH7_OK ){
+			ResetIOPrivate(pDev);
+			StreamSeekLanded(pDev,iHere,0/*SEEK_SET*/);
+			return 0;
+		}
+	}
+	return (ph7_int64)nAhead;
+}
 PH7_PRIVATE ph7_int64 PH7_StreamLogicalTell(io_private *pDev)
 {
 	ph7_int64 iOfft;

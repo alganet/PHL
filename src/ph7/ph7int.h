@@ -8418,6 +8418,9 @@ PH7_PRIVATE io_private * PH7_PhpStreamInner(void *pHandle);
 PH7_PRIVATE io_private * PH7_StreamUnwrap(io_private *pDev);
 /* Where the SCRIPT is on a handle: the device position less what was read ahead. */
 PH7_PRIVATE ph7_int64 PH7_StreamLogicalTell(io_private *pDev);
+/* php's cast prologue: seek a seekable stream to the script's position and drop
+ * its buffer; answers the buffered bytes a stream that cannot seek loses. */
+PH7_PRIVATE ph7_int64 PH7_StreamCastSync(io_private *pDev);
 /* Seek the stream a php://filter proxy wraps, in the same model. */
 PH7_PRIVATE int PH7_StreamSeekWrapped(io_private *pDev,ph7_int64 iOfft,int whence);
 /* The POSIX descriptor behind an open handle, or -1 for a device that has none
