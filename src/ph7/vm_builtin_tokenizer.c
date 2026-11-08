@@ -322,6 +322,10 @@ struct tok_state {
 	ph7_class   *pTokClass;/* PhpToken::tokenize(): build INSTANCES of this class instead of
 	                        * php's [id,text,line] tuples (php's own add_token branch) */
 	int          iPos;     /* byte offset of the next token, php's `text - yy_start` */
+	const unsigned char *zStart; /* the source's first byte: zStart + iPos is the cursor */
+	int          nHaltNeed;/* after __halt_compiler: tokens still to emit (php's need_tokens) */
+	const unsigned char *zCut;   /* ...and where the remainder starts once they are out */
+	int          iCutLine; /* ...on the line of the last one (php's token_line) */
 	ph7_value   *pS;       /* reusable scalar for plain single-char string tokens */
 	ph7_value   *pId;      /* reusable scalar: tuple field [0] */
 	ph7_value   *pText;    /* reusable scalar: tuple field [1] */
@@ -561,11 +565,24 @@ static void tok_highlight(tok_state *ts,int iId,const char *z,int n)
 		}
 	}
 }
+/*
+ * php's token_get_all() after T_HALT_COMPILER: the next THREE tokens that are not
+ * whitespace, an open tag or a comment are scanned as code whatever they are
+ * (`();`, `?>`, or `abc def ghi`), and the rest of the source after the third is
+ * one T_INLINE_HTML on that token's line. Called with iPos already past the token.
+ */
+static void tok_halt_count(tok_state *ts,int iId,int iLine){
+	if( ts->nHaltNeed > 0 && iId != T_WHITESPACE && iId != T_OPEN_TAG
+	 && iId != T_COMMENT && iId != T_DOC_COMMENT && --ts->nHaltNeed == 0 ){
+		ts->zCut = ts->zStart + ts->iPos;
+		ts->iCutLine = iLine;
+	}
+}
 /* Every emitted lexeme advances the byte offset; the stream covers the source
  * contiguously, which is what makes the running count equal php's pointer
  * arithmetic (asserted by the text-roundtrip probe). */
 static void tok_plain(tok_state *ts,const char *z,int n){
-	if( ts->bOOM ){ return; }
+	if( ts->bOOM || ts->zCut ){ return; }
 	if( ts->pHl ){
 		tok_highlight(ts,0,z,n);
 		ts->iPos += n;
@@ -584,18 +601,20 @@ static void tok_plain(tok_state *ts,const char *z,int n){
 		 * no id here at all, so only this branch can tell.) */
 		tok_object(ts,(unsigned char)z[n-1],z,n,ts->iLine);
 		ts->iPos += n;
+		tok_halt_count(ts,(unsigned char)z[n-1],ts->iLine);
 		return;
 	}
 	ph7_value_string(ts->pS,z,n);
 	if( ph7_array_add_elem(ts->pArray,0,ts->pS) != SXRET_OK ){ ts->bOOM = 1; }
 	ph7_value_reset_string_cursor(ts->pS);
 	ts->iPos += n;
+	tok_halt_count(ts,(unsigned char)z[n-1],ts->iLine);
 }
 
 /* Emit a [id, text, line] token. */
 static void tok_tok(tok_state *ts,int iId,const char *z,int n,int iLine){
 	ph7_value *pInner;
-	if( ts->bOOM ){ return; }
+	if( ts->bOOM || ts->zCut ){ return; }
 	if( iId != T_WHITESPACE && iId != T_COMMENT && iId != T_DOC_COMMENT ){
 		ts->iPrev2 = ts->iPrev1;
 		ts->iPrev1 = iId;
@@ -613,9 +632,11 @@ static void tok_tok(tok_state *ts,int iId,const char *z,int n,int iLine){
 	if( ts->pTokClass ){
 		tok_object(ts,iId,z,n,iLine);
 		ts->iPos += n;
+		tok_halt_count(ts,iId,iLine);
 		return;
 	}
 	ts->iPos += n;
+	tok_halt_count(ts,iId,iLine);
 	pInner = ph7_context_new_array(ts->pCtx);
 	if( pInner == 0 ){ ts->bOOM = 1; return; }
 	ph7_value_int(ts->pId,iId);
@@ -1473,8 +1494,11 @@ static int tok_lex_one(tok_state *ts){
 			ts->z = firstLabelEnd;
 			if( id == T_HALT_COMPILER && ts->pHl == 0 ){
 				/* (php's highlighter scans the remainder as code all the same) */
-				tok_halt_tail(ts);
-				return -1;
+				if( ts->pStrip ){
+					tok_halt_tail(ts);
+					return -1;
+				}
+				ts->nHaltNeed = 3;   /* tok_halt_count / tok_halt_cut */
 			}
 			/* Under TOKEN_PARSE, a reserved word naming a function/method or a
 			 * class constant becomes T_STRING (semi-reserved words); force the
@@ -1722,7 +1746,19 @@ static int tok_open_tag(tok_state *ts){
 }
 
 /* The scanning driver: alternate inline-HTML and PHP modes over the source. */
+/* The remainder after php's three post-halt tokens, as one T_INLINE_HTML. */
+static void tok_halt_cut(tok_state *ts){
+	const unsigned char *z = ts->zCut;
+	ts->zCut = 0;
+	ts->nHaltNeed = 0;
+	if( z < ts->zEnd ){
+		tok_tok(ts,T_INLINE_HTML,(const char *)z,(int)(ts->zEnd - z),ts->iCutLine);
+	}
+	ts->z = ts->zEnd;
+	ts->bStop = 1;
+}
 static void tok_run(tok_state *ts){
+	ts->zStart = ts->z;
 	while( ts->z < ts->zEnd && !ts->bOOM && !ts->bStop ){
 		/* Inline HTML until the next open tag. */
 		const unsigned char *zHtml = ts->z;
@@ -1744,6 +1780,7 @@ static void tok_run(tok_state *ts){
 		if( ts->z > zHtml ){
 			tok_tok(ts,T_INLINE_HTML,(const char *)zHtml,(int)(ts->z-zHtml),iHtmlLine);
 		}
+		if( ts->zCut ){ tok_halt_cut(ts); break; }
 		if( ts->z >= ts->zEnd ){ break; }
 		if( !tok_open_tag(ts) ){
 			/* Not actually a tag (shouldn't happen given the check above). */
@@ -1756,6 +1793,7 @@ static void tok_run(tok_state *ts){
 		ts->bArrow = 0;
 		while( ts->z < ts->zEnd && !ts->bOOM ){
 			int eff = tok_lex_one(ts);
+			if( ts->zCut ){ tok_halt_cut(ts); break; }
 			if( eff < 0 ){ break; }
 		}
 	}
