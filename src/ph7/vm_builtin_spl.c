@@ -5580,13 +5580,15 @@ static sxi32 RitMoveForward(ph7_context *pCtx)
 			}
 			bExhausted = !ph7_value_to_bool(&sValid);
 			PH7_MemObjRelease(&sValid);
+			/* php re-reads the level here and returns outright when the valid()
+			 * call RE-ENTERED this iterator (a sub-iterator that drove the
+			 * decorator behind its back): the stack it was walking is gone, and
+			 * that holds whatever valid() answered -- an exhausted level that
+			 * re-entered must not be left a second time. */
+			if( RitInt(pThis,RIT_LVL) != iLevel || RitSub(pVm,pThis,iLevel) != pSub ){
+				return PH7_OK;
+			}
 			if( !bExhausted ){
-				/* php re-reads the level here and returns outright when the valid()
-				 * call RE-ENTERED this iterator (a sub-iterator that drove the
-				 * decorator behind its back); the stack it was walking is gone. */
-				if( RitInt(pThis,RIT_LVL) != iLevel || RitSub(pVm,pThis,iLevel) != pSub ){
-					return PH7_OK;
-				}
 				RitSetState(pVm,pThis,iLevel,RS_TEST);
 				iState = RS_TEST;
 			}
