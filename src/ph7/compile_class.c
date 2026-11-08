@@ -1444,6 +1444,7 @@ loop:
 		goto Synchronize;
 	}
 	/* Peek constant name */
+	GenStateDocAt(&(*pGen),pGen->pIn);   /* a doc comment before a later constant's name */
 	pName = &pGen->pIn->sData;
 	nNameLine = pGen->pIn->nLine;
 	if( (pGen->pIn->nType & PH7_TK_KEYWORD)
@@ -2043,6 +2044,7 @@ loop:
 		}
 		goto Synchronize;
 	}
+	GenStateDocAt(&(*pGen),pGen->pIn);   /* a doc comment before a later list member's `$` */
 	pGen->pIn++; /* Jump the dollar sign */
 	if( pGen->pIn >= pGen->pEnd || (pGen->pIn->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) == 0
 	 || !PH7_TokenFollowsDollar(pGen->pIn) ){
@@ -3386,6 +3388,12 @@ SkipToStringType:
 				PH7_GenCompileError(pGen,E_ERROR,nPLine,"Fatal, PH7 is running out of memory");
 				return SXERR_ABORT;
 			}
+			/* php's parameter takes the doc comment written before it, and a
+			 * promoted one hands it to the property; nothing else is pending here
+			 * (the method consumed its own). */
+			SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
+			GenStateDocAt(&(*pGen),pArg->pFirstTok);
+			GenStateConsumeDoc(&(*pGen),&pAttr->sDoc);
 			if( iAttrFlags & PH7_CLASS_ATTR_TYPED ){
 				pAttr->nType = pArg->nType;
 				pAttr->sClass = pArg->sClass;

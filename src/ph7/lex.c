@@ -339,8 +339,12 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 			 * index the NEXT real token receives — and never enters the
 			 * token stream. */
 			const unsigned char *zDocStart = pStream->zText;
-			int bDoc = ( &pStream->zText[2] < pStream->zEnd && pStream->zText[2] == '*'
-			 && ( &pStream->zText[3] >= pStream->zEnd || pStream->zText[3] != '/' ) );
+			/* php's scanner: slash-star-star followed by {WHITESPACE} -- the second
+			 * star must be followed by a space, tab or line break, or the comment is a
+			 * plain one Reflection never reports (three stars, or a star then `x`). */
+			int bDoc = ( &pStream->zText[3] < pStream->zEnd && pStream->zText[2] == '*'
+			 && ( pStream->zText[3] == ' ' || pStream->zText[3] == '\t'
+			   || pStream->zText[3] == '\n' || pStream->zText[3] == '\r' ) );
 			pStream->zText += 2;
 			/* Block comment */
 			while( pStream->zText < pStream->zEnd ){

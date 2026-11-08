@@ -6784,6 +6784,31 @@ PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen)
 	}
 }
 /*
+ * php's lexer keeps the LAST doc comment it read pending until a declaration takes
+ * it, so one written inside an expression counts too: before the `function` of
+ * `$f = function(){}`, before the `$b` of `public $a, $b`, before the `Y` of
+ * `const X = 1, Y = 2`. The statement-start binding
+ * above cannot see those; a declaration that starts mid-statement asks for the doc
+ * keyed to its own first token here, which replaces whatever was pending.
+ */
+PH7_PRIVATE void GenStateDocAt(ph7_gen_state *pGen,SyToken *pTok)
+{
+	SyToken *pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
+	sxu32 nT = SySetUsed(&pGen->aTrivia);
+	sxu32 nIdx, n;
+	if( nT < 1 || pTok == 0 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet
+	 || pTok < pBase || pTok >= &pBase[SySetUsed(pGen->pTokenSet)] ){
+		return;
+	}
+	nIdx = (sxu32)(pTok - pBase);
+	for( n = 0 ; n < nT ; n++ ){
+		if( aT[n].nTokIdx == nIdx && aT[n].iKind == PH7_TRIVIA_DOC ){
+			pGen->sPendingDoc = aT[n].sText;
+		}
+	}
+}
+/*
  * Hand the pending docblock (if any) to a declaration: duplicate it into
  * the VM allocator (the raw script buffer dies after compilation) and
  * clear the pending slot so sibling declarations do not inherit it.

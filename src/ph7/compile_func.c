@@ -330,6 +330,7 @@ static sxi32 GenStateCollectFuncArgsBody(ph7_vm_func *pFunc,ph7_gen_state *pGen,
 		bTyped = 0;
 		bPromoRefused = 0;
 		SyZero(&sArg,sizeof(ph7_vm_func_arg));
+		sArg.pFirstTok = pIn;
 		SySetInit(&sArg.aByteCode,&pGen->pVm->sAllocator,sizeof(VmInstr));
 		SySetInit(&sArg.aUnionAlts,&pGen->pVm->sAllocator,sizeof(ph7_type_alt));
 		SySetInit(&sArg.aAttrs,&pGen->pVm->sAllocator,sizeof(ph7_attribute));

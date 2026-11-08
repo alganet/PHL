@@ -225,6 +225,7 @@ PH7_PRIVATE sxi32 GenStateConsumeAttrs(ph7_gen_state *pGen,SySet *pOut);
 PH7_PRIVATE sxi32 GenStateCollectAttrsFor(ph7_gen_state *pGen,ph7_vm_func *pScope,SyToken *pTok,SySet *pOut);
 PH7_PRIVATE sxi32 GenStateConsumeAttrsFor(ph7_gen_state *pGen,ph7_vm_func *pScope,SySet *pOut);
 PH7_PRIVATE void GenStateConsumeDoc(ph7_gen_state *pGen,SyString *pOut);
+PH7_PRIVATE void GenStateDocAt(ph7_gen_state *pGen,SyToken *pTok);
 PH7_PRIVATE void GenStateSetPendingDoc(ph7_gen_state *pGen);
 PH7_PRIVATE void GenStateInitUseImports(ph7_gen_state *pGen,ph7_vm *pVm);
 PH7_PRIVATE void GenStateResetUseImports(ph7_gen_state *pGen,ph7_vm *pVm);

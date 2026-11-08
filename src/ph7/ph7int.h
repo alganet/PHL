@@ -2254,6 +2254,9 @@ struct ph7_vm_func_arg
 	SyToken *pHooks;     /* Compile time only: a promoted parameter's hook list '{' in the
 	                      * class body's token stream, which the class compiler hands to the
 	                      * property it mints. 0 = no hook list. */
+	SyToken *pFirstTok;  /* Compile time only: the parameter's first token, the key of a doc
+	                      * comment written before it -- php's promoted property takes that
+	                      * doc comment (GenStateDocAt). */
 };
 /*
  * One alternative within a union type declaration. Used by parameters,

@@ -135,11 +135,13 @@ PH7_PRIVATE sxi32 PH7_CompileAnnonFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	SXUNUSED(iCompileFlag); /* cc warning */
 
 	nKwLine = pGen->pIn->nLine; /* Line of the 'function' keyword (Reflection getStartLine) */
+	GenStateDocAt(&(*pGen),pGen->pIn);
 	if( (pGen->pIn->nType & PH7_TK_KEYWORD)
 		&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_STATIC ){
 		/* Static closure: no $this auto-capture, bind refused */
 		iFlags |= VM_FUNC_STATIC_CL;
 		pGen->pIn++; /* Jump the 'static' keyword */
+		GenStateDocAt(&(*pGen),pGen->pIn);
 		/* php's line for the declaration is the `function` keyword's, never the
 		 * modifier's: getStartLine(), the closure's name and a refused attribute
 		 * all read it. */
@@ -569,12 +571,14 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	nLine = pGen->pIn->nLine;
 	/* Attribute-sidecar key: `#[A] [static] fn` trivia is keyed to this token */
 	pTokKw = pGen->pIn;
+	GenStateDocAt(&(*pGen),pGen->pIn);
 	/* Optional 'static' prefix */
 	if( pGen->pIn < pGen->pEnd && (pGen->pIn->nType & PH7_TK_KEYWORD)
 		&& SX_PTR_TO_INT(pGen->pIn->pUserData) == PH7_TKWRD_STATIC ){
 		bStatic = 1;
 		iFlags |= VM_FUNC_STATIC_CL;
 		pGen->pIn++;
+		GenStateDocAt(&(*pGen),pGen->pIn);
 		/* ...and the declaration's line is the `fn` keyword's, not `static`'s. */
 		if( pGen->pIn < pGen->pEnd ){
 			nLine = pGen->pIn->nLine;
@@ -645,6 +649,9 @@ PH7_PRIVATE sxi32 PH7_CompileArrowFunc(ph7_gen_state *pGen,sxi32 iCompileFlag)
 	PH7_VmInitFuncState(pGen->pVm,pFunc,zDup,nLen,iFlags,0);
 	/* Reflection getStartLine(): line of the 'fn' keyword */
 	pFunc->nLine = nLine;
+	/* ...and the pending doc comment, which php's arrow function takes as a
+	 * closure does (this compiler builds its own function state) */
+	GenStateConsumeDoc(&(*pGen),&pFunc->sDoc);
 	/* php's visible name — an arrow function is named exactly like a closure. This
 	 * compiler builds its own function state, so it consumes the pending name itself. */
 	GenStateClosureName(&(*pGen),nLine);
