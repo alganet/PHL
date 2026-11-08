@@ -12087,6 +12087,11 @@ PH7_PRIVATE sxi32 PH7_StreamReadForInclude(void *pHandle,const ph7_io_stream *pS
 	if( UwrapStreamStat(pStream,pHandle,aVal) == 0 && aVal[7] > 0 ){
 		nSize = aVal[7];
 	}
+	if( PH7_CALLBACK_UNWOUND(((uwrap_handle *)pHandle)->pVm->nBoundaryRc) ){
+		/* stream_stat() threw: php's exception is pending, so no stream_read() is
+		 * called and the include fails with it */
+		return -1;
+	}
 	for(;;){
 		if( nSize > 0 && (ph7_int64)SyBlobLength(pOut) >= nSize ){
 			break;
