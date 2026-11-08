@@ -910,6 +910,7 @@ static void SplMembersLoad(ph7_class_instance *pThis,ph7_value *pMembers)
 #define SPL_D  "__d"  /* the stored array */
 #define SPL_F  "__f"  /* the flags word */
 #define SPL_IT "__it" /* ArrayObject's iterator class name */
+#define SPL_LK "__lk" /* php's nApplyCount: raised while a sort's callback can run */
 /*
  * php's `~SPL_ARRAY_INT_MASK`: the flags word keeps only its low 16 bits, so
  * `setFlags(-1)` then `getFlags()` answers 65535 rather than -1. php masks on the
@@ -1115,6 +1116,20 @@ PH7_PRIVATE const char * PH7_SplAppendRefusal(ph7_vm *pVm,ph7_class_instance *pI
 	return 0;
 }
 /*
+ * php's nApplyCount: while a sort runs the user's comparator (or anything else the
+ * sort reaches), the storage is being reordered in place, and every write door --
+ * offsetSet/append, offsetUnset, exchangeArray, a re-construct, unserialize --
+ * refuses with one sentence, the same for ArrayIterator. Answers 1 with *pRc set.
+ */
+static int SplSortLocked(ph7_context *pCtx,ph7_class_instance *pThis,sxi32 *pRc)
+{
+	if( pThis == 0 || PH7_NativeAttrInt(pThis,SPL_LK) <= 0 ){
+		return 0;
+	}
+	*pRc = PH7_VmThrowException(pCtx,"Error","Modification of ArrayObject during sorting is prohibited");
+	return 1;
+}
+/*
  * `$this->__d = $array` for the constructor and exchangeArray(), with php's refusal.
  *
  * php DECLARES `object|array $array` — which is what Reflection prints — and then words the
@@ -1128,8 +1143,12 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 	char zGiven[64];
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;
+	sxi32 rcLock;
 	if( pSlot == 0 ){
 		return PH7_OK;
+	}
+	if( SplSortLocked(pCtx,pThis,&rcLock) ){
+		return rcLock;
 	}
 	if( pArray == 0 ){
 		/* No argument at all: php's `$array = []` default. A native method has no compiled
@@ -1162,6 +1181,13 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 			(pIt && PH7_VmInstanceOf(pThis->pClass,pIt)) ? "ArrayIterator" : "ArrayObject");
 		if( pCtx->nThrowRc ){
 			return PH7_OK;
+		}
+		if( pArray->x.pOther
+		 && (((ph7_class_instance *)pArray->x.pOther)->pClass->iFlags & PH7_CLASS_ENUM) ){
+			/* a case is a singleton php will not let anything hold by its
+			 * property table; the RUNTIME class names the refusal */
+			return PH7_VmThrowException(pCtx,"InvalidArgumentException",
+				"Enums are not compatible with %z",&pThis->pClass->sDisp);
 		}
 	}
 	if( pArray->iFlags & MEMOBJ_OBJ ){
@@ -1382,8 +1408,13 @@ static void SplStoreInsert(ph7_hashmap *pMap,ph7_value *pKey,ph7_value *pVal)
 }
 static int vm_builtin_SplStore_offsetSet(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
+	ph7_hashmap *pMap;
 	int rcKey;
+	sxi32 rcLock;
+	if( SplSortLocked(pCtx,PH7_ContextThis(pCtx),&rcLock) ){
+		return rcLock;
+	}
+	pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
 	if( nArg > 0 && SplOffsetKeyArg(pCtx,apArg[0],SPL_OFF_SET,&rcKey) ){
 		return rcKey;
 	}
@@ -1396,9 +1427,14 @@ static int vm_builtin_SplStore_offsetSet(ph7_context *pCtx,int nArg,ph7_value **
 }
 static int vm_builtin_SplStore_offsetUnset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
+	ph7_hashmap *pMap;
 	ph7_hashmap_node *pNode = 0;
 	int rcKey;
+	sxi32 rcLock;
+	if( SplSortLocked(pCtx,PH7_ContextThis(pCtx),&rcLock) ){
+		return rcLock;
+	}
+	pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
 	if( nArg > 0 && SplOffsetKeyArg(pCtx,apArg[0],SPL_OFF_UNSET,&rcKey) ){
 		return rcKey;
 	}
@@ -1409,7 +1445,12 @@ static int vm_builtin_SplStore_offsetUnset(ph7_context *pCtx,int nArg,ph7_value 
 }
 static int vm_builtin_SplStore_append(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
+	ph7_hashmap *pMap;
+	sxi32 rcLock;
+	if( SplSortLocked(pCtx,PH7_ContextThis(pCtx),&rcLock) ){
+		return rcLock;
+	}
+	pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
 	if( pMap && nArg > 0 ){
 		SplStoreInsert(pMap,0,apArg[0]);
 	}
@@ -1500,7 +1541,12 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 	apCall[0] = pSlot;
 	apCall[1] = pExtra;
 	pVm->pNativeCall = &sRec;
-	rc = xFunc(pCtx,pExtra ? 2 : 1,apCall);
+	{
+		ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+		PH7_NativeSetAttrInt(pVm,pThis,SPL_LK,PH7_NativeAttrInt(pThis,SPL_LK) + 1);
+		rc = xFunc(pCtx,pExtra ? 2 : 1,apCall);
+		PH7_NativeSetAttrInt(pVm,pThis,SPL_LK,PH7_NativeAttrInt(pThis,SPL_LK) - 1);
+	}
 	pVm->pNativeCall = sRec.pPrev;
 	if( pVm->pHandlerThrew == &sRec ){
 		pVm->pHandlerThrew = sRec.pPrev;
@@ -2319,10 +2365,12 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		 * a subclass that skips the parent's) still dumps `array(0) {}` */
 		{ SPL_D, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ SPL_LK, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativePropDef aObjProp[] = {
 		{ SPL_D,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ SPL_LK, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SPL_IT, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "ArrayIterator", 0.0 }, 0 },
 	};
 	static const PH7_NativeConstDef aConst[] = {
