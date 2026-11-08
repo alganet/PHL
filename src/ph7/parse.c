@@ -6579,6 +6579,20 @@ static sxi32 ExprRefSourceRefusedBefore(ph7_gen_state *pGen,ph7_expr_node **apNo
 			}
 			if( !( k >= 0 && apNode[k]->pOp && ( apNode[k]->pOp->iOp == EXPR_OP_ARROW
 			       || apNode[k]->pOp->iOp == EXPR_OP_NULLSAFE_ARROW ) ) ){
+				/* `--A--`, `--A::B--`: a PREFIX step before the term still wants it
+				 * to become a variable, so the postfix one is named wanting that */
+				const ph7_expr_node *pFirst = apNode[iPrev];
+				if( k >= 1 && apNode[k]->pOp && apNode[k]->pOp->iOp == EXPR_OP_DC
+				 && apNode[k-1] && apNode[k-1]->pOp == 0 ){
+					pFirst = apNode[k-1];   /* (the class half of `A::B`) */
+				}
+				if( pFirst->pStart > (SyToken *)SySetBasePtr(pGen->pTokenSet)
+				 && (pFirst->pStart[-1].nType & PH7_TK_OP) && pFirst->pStart[-1].pUserData
+				 && ( ((const ph7_expr_op *)pFirst->pStart[-1].pUserData)->iOp == EXPR_OP_INCR
+				   || ((const ph7_expr_op *)pFirst->pStart[-1].pUserData)->iOp == EXPR_OP_DECR )
+				 && ( pFirst != apNode[iPrev] || ExprPrefixStepWantsMember(pGen,apNode[iPrev]) ) ){
+					*pzTail = "\"->\" or \"?->\" or \"[\"";
+				}
 				return j;
 			}
 		}
