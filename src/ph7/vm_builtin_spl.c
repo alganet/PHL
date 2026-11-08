@@ -7146,6 +7146,107 @@ static int vm_builtin_SplDll_prev(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return DllStep(pCtx,TRUE);
 }
 /*
+ * php's get_iterator for the family (spl_dllist_get_iterator): what a foreach
+ * walks is an iterator of its OWN -- a cursor apart from the one rewind()/next()/
+ * current() move, and the iteration mode copied ONCE when it is made. So a
+ * setIteratorMode() inside the loop does not turn the walk around (or start it
+ * consuming), and `$list->current()` inside the loop answers the object's own
+ * cursor. Reached through the InternalIterator rail; the engine hands a foreach
+ * one only while none of the five Iterator methods is a user override, the rule
+ * php's zend_user_it switch applies. PH7_NATIVE_IT_AUX carries the copied mode,
+ * with 0x100 marking that it has been taken.
+ */
+#define DLL_IT_TAKEN 0x100
+static void DllItSettle(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	ph7_class_instance *pSrc = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
+	sxi64 iPos = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS);
+	ph7_value *pVal = (pSrc && iPos >= 0 && iPos < DllCount(pVm,pSrc)) ? DllAt(pVm,pSrc,iPos) : 0;
+	ph7_value *pSlot;
+	if( pVal == 0 ){
+		PH7_NativeSetAttrBool(pVm,pIt,PH7_NATIVE_IT_DONE,1);
+		return;
+	}
+	pSlot = PH7_NativeAttr(pIt,PH7_NATIVE_IT_CUR);
+	if( pSlot ){
+		PH7_MemObjStore(pVal,pSlot);
+	}
+	PH7_NativeSetAttrInt(pVm,pIt,PH7_NATIVE_IT_KEY,iPos);
+	PH7_NativeSetAttrBool(pVm,pIt,PH7_NATIVE_IT_DONE,0);
+}
+static void DllItRewind(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	ph7_class_instance *pSrc = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
+	sxi64 iMode = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_AUX);
+	if( pSrc == 0 ){
+		return;
+	}
+	if( (iMode & DLL_IT_TAKEN) == 0 ){
+		iMode = (DllFlags(pSrc) & DLL_IT_MASK) | DLL_IT_TAKEN;
+		PH7_NativeSetAttrInt(pVm,pIt,PH7_NATIVE_IT_AUX,iMode);
+	}
+	PH7_NativeSetAttrInt(pVm,pIt,PH7_NATIVE_IT_POS,
+		(iMode & DLL_IT_LIFO) ? DllCount(pVm,pSrc) - 1 : 0);
+	DllItSettle(pVm,pIt);
+}
+/* php's spl_ptr_llist_pop / _shift for the consuming walk: the storage keeps its
+ * 0..n-1 keys, so a shift renumbers what is left. */
+static void DllDropEnd(ph7_vm *pVm,ph7_class_instance *pSrc,int bTail)
+{
+	ph7_hashmap *pMap = DllMap(pVm,pSrc);
+	ph7_hashmap_node *pEntry;
+	sxu32 n;
+	if( pMap == 0 || pMap->nEntry < 1 ){
+		return;
+	}
+	if( bTail ){
+		pEntry = pMap->pLast;
+		if( pEntry->iType == HASHMAP_INT_NODE && pEntry->xKey.iKey == pMap->iNextIdx - 1 ){
+			pMap->iNextIdx--;
+		}
+		PH7_HashmapUnlinkNode(pEntry,TRUE);
+		pMap->pCur = pMap->pFirst;
+		return;
+	}
+	PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
+	n = pMap->nEntry;
+	pEntry = pMap->pFirst;
+	pMap->iNextIdx = 0;
+	pMap->bIntKeySeen = 0;
+	while( n > 0 && pEntry ){
+		if( pEntry->iType == HASHMAP_INT_NODE ){
+			HashmapRehashIntNode(pEntry);
+		}
+		pEntry = pEntry->pPrev; /* reverse link */
+		n--;
+	}
+	pMap->pCur = pMap->pFirst;
+}
+static void DllItNext(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	ph7_class_instance *pSrc = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
+	sxi64 iMode = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_AUX);
+	sxi64 iPos = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS);
+	if( pSrc == 0 || iPos < 0 || iPos >= DllCount(pVm,pSrc) ){
+		/* php steps only a live pointer */
+		PH7_NativeSetAttrBool(pVm,pIt,PH7_NATIVE_IT_DONE,1);
+		return;
+	}
+	if( iMode & DLL_IT_LIFO ){
+		if( iMode & DLL_IT_DELETE ){
+			DllDropEnd(pVm,pSrc,1);
+		}
+		iPos--;
+	}else if( iMode & DLL_IT_DELETE ){
+		DllDropEnd(pVm,pSrc,0); /* consumes the head, and the position stays */
+	}else{
+		iPos++;
+	}
+	PH7_NativeSetAttrInt(pVm,pIt,PH7_NATIVE_IT_POS,iPos);
+	DllItSettle(pVm,pIt);
+}
+static const PH7_NativeIterVtab sDllIterVtab = { DllItRewind, DllItNext, 0, 0, 0 };
+/*
  * php's get_debug_info: `flags` then `dllist`, and NOTHING for the (array) cast --
  * the same var_dump/cast disagreement WeakReference has, which is why xPresent is
  * told which surface is asking. `__debugInfo()` is the same array, reachable by
@@ -7524,7 +7625,7 @@ static sxi32 VmInstallSplDllist(ph7_vm *pVm)
 		{ "SplDoublyLinkedList", 0, "Iterator,Countable,ArrayAccess,Serializable", 0,
 		  aDllMethod, SX_ARRAYSIZE(aDllMethod),
 		  aDllConst, SX_ARRAYSIZE(aDllConst),
-		  aDllProp, SX_ARRAYSIZE(aDllProp), 0, 0, DllPresent },
+		  aDllProp, SX_ARRAYSIZE(aDllProp), 0, &sDllIterVtab, DllPresent },
 		{ "SplQueue", "SplDoublyLinkedList", 0, 0,
 		  aQueueMethod, SX_ARRAYSIZE(aQueueMethod), 0, 0,
 		  aQueueProp, SX_ARRAYSIZE(aQueueProp), 0, 0, DllPresent },

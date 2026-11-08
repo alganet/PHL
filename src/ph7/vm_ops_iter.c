@@ -614,6 +614,33 @@ static int VmForeachRefScreen(ph7_vm *pVm,ph7_class_instance *pAgg,ph7_class_ins
 	return 1;
 }
 /*
+ * php's get_iterator for a native ITERATOR class that has one of its own (the
+ * SplDoublyLinkedList family): the foreach walks a separate cursor, an
+ * InternalIterator over the object made through the class's pIterVtab -- the
+ * same rail a native IteratorAggregate answers from getIterator(). Only while
+ * none of the five Iterator methods is a user override: one override switches
+ * php's class to zend_user_it, which calls the methods on the object itself.
+ * Answers the fresh iterator, holding the one reference the walk takes, or 0.
+ */
+static ph7_class_instance * VmForeachOwnCursor(ph7_vm *pVm,ph7_class_instance *pIter)
+{
+	static const char *azIterMeth[] = { "rewind", "valid", "key", "current", "next" };
+	ph7_class *pClass;
+	sxu32 n;
+	for( pClass = pIter->pClass ; pClass && pClass->pIterVtab == 0 ; pClass = pClass->pBase ){
+	}
+	if( pClass == 0 ){
+		return 0;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(azIterMeth) ; n++ ){
+		ph7_class_method *pMeth = PH7_ClassExtractMethod(pIter->pClass,azIterMeth[n],SyStrlen(azIterMeth[n]));
+		if( pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0 ){
+			return 0;
+		}
+	}
+	return PH7_NativeIteratorNew(&(*pVm),pIter);
+}
+/*
  * OP_FOREACH_INIT: body moved verbatim from the OP_FOREACH_INIT arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
@@ -852,9 +879,14 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				}else if( pIteratorClass && PH7_VmInstanceOf(pThis->pClass,pIteratorClass) ){
 					/* Iterator-based iteration: call rewind() */
 					ph7_class_method *pRewind;
+					ph7_class_instance *pOwn = VmForeachOwnCursor(&(*pVm),pThis);
 					pStep->iFlags |= PH7_4EACH_STEP_ITERATOR|PH7_4EACH_STEP_FIRST;
+					if( pOwn ){
+						pThis = pOwn; /* its one reference is the walk's */
+					}else{
+						pThis->iRef++;
+					}
 					pStep->xIter.pThis = pThis;
-					pThis->iRef++;
 					pRewind = PH7_ClassExtractMethod(pThis->pClass,"rewind",sizeof("rewind")-1);
 					if( pRewind ){
 						rc = PH7_VmCallIteratorMethod(&(*pVm),pThis,pRewind,0);
@@ -862,7 +894,11 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							/* rewind() threw (a generator body or userland Iterator):
 							 * undo this step's retain, drop the step, and route the
 							 * exception instead of silently starting the loop. */
-							pThis->iRef--;
+							if( pOwn ){
+								PH7_ClassInstanceUnref(pOwn);
+							}else{
+								pThis->iRef--;
+							}
 							SyMemBackendPoolFree(&pVm->sAllocator,pStep);
 							pStep = 0;
 							PH7_DISPATCH_ITER_RC(rc,1)
@@ -941,6 +977,12 @@ PH7_PRIVATE VmOpRc VmExecOpForeachInit(ph7_vm *pVm,VmExecState *pState,VmInstr *
 							PH7_DISPATCH_ITER_THROW(rc)
 						}else if( iterAggOk ){
 							ph7_class_method *pRewind;
+							ph7_class_instance *pOwn = VmForeachOwnCursor(&(*pVm),pIterObj);
+							if( pOwn ){
+								/* the cursor holds the iterator now; it takes the walk's ref */
+								PH7_ClassInstanceUnref(pIterObj);
+								pIterObj = pOwn;
+							}
 							pStep->iFlags |= PH7_4EACH_STEP_ITERATOR|PH7_4EACH_STEP_FIRST;
 							pStep->xIter.pThis = pIterObj; /* ref taken in the walk */
 							/* Retain the aggregate so it lives for the duration of the foreach */

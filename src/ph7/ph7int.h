@@ -2856,7 +2856,10 @@ struct ph7_class
 	                       * states it here instead of growing a method Reflection would report. */
 	const PH7_NativeIterVtab *pIterVtab; /* How an InternalIterator walks an instance of this class
 	                       * (php's get_iterator handler). Set on native IteratorAggregates whose
-	                       * getIterator() answers PH7_NativeIteratorNew(); 0 everywhere else. */
+	                       * getIterator() answers PH7_NativeIteratorNew(), and on a native
+	                       * ITERATOR whose foreach walks a cursor of its own (SplDoublyLinkedList:
+	                       * OP_FOREACH_INIT makes one while no iterator method is overridden);
+	                       * 0 everywhere else. */
 	sxi32 (*xPresent)(ph7_vm *,ph7_class_instance *,ph7_value *,int); /* php's get_properties /
 	                       * get_debug_info handlers, as one callback told which is asking:
 	                       * the SHAPE a class SHOWS, which for several native classes is nothing
