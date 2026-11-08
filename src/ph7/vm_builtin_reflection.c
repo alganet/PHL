@@ -3024,6 +3024,15 @@ static int vm_builtin_ReflectionAttribute_private(ph7_context *pCtx, int nArg, p
 	SXUNUSED(pCtx);
 	return PH7_OK;
 }
+/* The private constructor is reachable only through Reflection, and its body
+ * refuses: php's _DO_THROW("Cannot directly instantiate ReflectionAttribute"). */
+static int vm_builtin_ReflectionAttribute_construct(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	return PH7_VmThrowException(pCtx, "ReflectionException",
+		"Cannot directly instantiate ReflectionAttribute");
+}
 /*
  * Declare ReflectionAttribute. Called from PH7_VmInstallReflection() where
  * chunk 7 used to be compiled, so Reflector (chunk 1) already exists.
@@ -3056,7 +3065,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionAttribute(ph7_vm *pVm)
 		{ "newInstance",  PH7_MOD_PUBLIC,  "", "object", vm_builtin_ReflectionAttribute_newInstance },
 		{ "__toString",   PH7_MOD_PUBLIC,  "", "string", vm_builtin_ReflectionAttribute_toString },
 		{ "__clone",      PH7_MOD_PRIVATE, "", "void", vm_builtin_ReflectionAttribute_private },
-		{ "__construct",  PH7_MOD_PRIVATE, "", 0,      vm_builtin_ReflectionAttribute_private },
+		/* (no signature: php's body parses no parameters, so extra arguments
+		 * through ReflectionMethod::invoke() reach its refusal) */
+		{ "__construct",  PH7_MOD_PRIVATE, 0, 0,       vm_builtin_ReflectionAttribute_construct },
 	};
 	static const PH7_NativeClassSpec aSpec[] = {
 		{ "ReflectionAttribute", 0, "Reflector", PH7_CLASS_NOCLONE|PH7_CLASS_NOSERIALIZE,
