@@ -3367,36 +3367,79 @@ static int vm_builtin_SQLite3_loadExtension(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"SQLite3::loadExtension(): Argument #1 ($name) must not be empty");
 	}
+	/* php's three steps: join (no second slash after a directory that ends in
+	 * one), REALPATH the result -- a path that does not resolve is "Unable to
+	 * load extension at" the joined text -- and refuse a resolved path that the
+	 * configured directory, compared as WRITTEN, does not prefix (so a relative
+	 * `.` refuses everything). Only then does SQLite try it, and its own error
+	 * text is the warning. */
 	SyBlobInit(&sPath,&pCtx->pVm->sAllocator);
 	SyBlobAppend(&sPath,SyBlobData(&sDir),SyBlobLength(&sDir));
-	SyBlobAppend(&sPath,"/",1);
+	{
+		const char *zD = (const char *)SyBlobData(&sDir);
+		sxu32 nD = SyBlobLength(&sDir);
+		if( !(zD[nD-1] == '/' || zD[nD-1] == '\\') ){
+#ifdef __WINNT__
+			SyBlobAppend(&sPath,"\\",1);
+#else
+			SyBlobAppend(&sPath,"/",1);
+#endif
+		}
+	}
 	SyBlobAppend(&sPath,zName,(sxu32)nName);
 	SyBlobAppend(&sPath,"",1);
-	SyBlobRelease(&sDir);
-	sqlite3_enable_load_extension(pConn->pDb,1);
-	rcLoad = sqlite3_load_extension(pConn->pDb,(const char *)SyBlobData(&sPath),0,&zErr);
-	sqlite3_enable_load_extension(pConn->pDb,0);
-	if( zErr ){
-		sqlite3_free(zErr);
-	}
-	if( rcLoad != SQLITE_OK ){
-		SyBlob sMsg;
+	{
+		const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
+		SyBlob sFull,sMsg;
 		sxi32 rcErr;
+		int rcReal;
+		int bFail = 1;
+		SyBlobInit(&sFull,&pCtx->pVm->sAllocator);
+		ph7_result_string(pCtx,"",0);
+		rcReal = (pVfs == 0 || pVfs->xRealpath == 0)
+			? -1 : pVfs->xRealpath((const char *)SyBlobData(&sPath),pCtx);
+		if( rcReal == PH7_OK ){
+			int nFull = 0;
+			const char *zFull = ph7_value_to_string(pCtx->pRet,&nFull);
+			SyBlobAppend(&sFull,zFull,(sxu32)nFull);
+		}
 		SyBlobInit(&sMsg,&pCtx->pVm->sAllocator);
-		/* php reports the path it BUILT, not the name the script wrote, and the
-		 * path is a C string by then -- so a name carrying a NUL is reported cut
-		 * at it. */
-		SyBlobFormat(&sMsg,"Unable to load extension at '%s'",
-			(const char *)SyBlobData(&sPath));
-		SyBlobAppend(&sMsg,"",1);
-		ph7_result_bool(pCtx,0);
-		rcErr = Sq3Error(pCtx,pConn,"SQLite3::loadExtension",0,
-			(const char *)SyBlobData(&sMsg));
-		SyBlobRelease(&sMsg);
+		if( rcReal != PH7_OK || SyBlobLength(&sFull) < 1 ){
+			/* php reports the path it BUILT, not the name the script wrote, and
+			 * the path is a C string by then -- so a name carrying a NUL is
+			 * reported cut at it. */
+			SyBlobFormat(&sMsg,"Unable to load extension at '%s'",
+				(const char *)SyBlobData(&sPath));
+		}else if( SyBlobLength(&sFull) < SyBlobLength(&sDir)
+		 || SyMemcmp(SyBlobData(&sFull),SyBlobData(&sDir),SyBlobLength(&sDir)) != 0 ){
+			SyBlobFormat(&sMsg,"Unable to open extensions outside the defined directory");
+		}else{
+			SyBlobAppend(&sFull,"",1);
+			sqlite3_enable_load_extension(pConn->pDb,1);
+			rcLoad = sqlite3_load_extension(pConn->pDb,(const char *)SyBlobData(&sFull),0,&zErr);
+			sqlite3_enable_load_extension(pConn->pDb,0);
+			if( rcLoad != SQLITE_OK ){
+				SyBlobFormat(&sMsg,"%s",zErr ? zErr : "");
+			}else{
+				bFail = 0;
+			}
+			if( zErr ){
+				sqlite3_free(zErr);
+			}
+		}
+		SyBlobRelease(&sFull);
+		SyBlobRelease(&sDir);
 		SyBlobRelease(&sPath);
-		return rcErr;
+		if( bFail ){
+			SyBlobAppend(&sMsg,"",1);
+			ph7_result_bool(pCtx,0);
+			rcErr = Sq3Error(pCtx,pConn,"SQLite3::loadExtension",0,
+				(const char *)SyBlobData(&sMsg));
+			SyBlobRelease(&sMsg);
+			return rcErr;
+		}
+		SyBlobRelease(&sMsg);
 	}
-	SyBlobRelease(&sPath);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
