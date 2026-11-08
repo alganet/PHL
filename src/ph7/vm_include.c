@@ -910,6 +910,7 @@ static sxi32 VmExecIncludedFile(
 	 * -- sees its frame, path-less since no unit is loaded yet. (An auto_prepend/
 	 * auto_append file has none: the SAPI opens it.) */
 	int bOpenFrame = !pVm->bAutoFileLoad;
+	int bFrameUp = bOpenFrame;   /* the opening frame is pushed right now */
 	if( bOpenFrame ){
 		PH7_VmIncFramePushOpening(pVm,ph7_function_name(pCtx));
 	}
@@ -1012,9 +1013,13 @@ static sxi32 VmExecIncludedFile(
 		pHandle = PH7_StreamOpenHandle(pVm,pStream,zOpen,PH7_IO_OPEN_RDONLY,TRUE,0,TRUE,&isNew,ph7_function_name(pCtx));
 		pVm->bUwrapResolved = 0;
 	}
-	if( bOpenFrame ){
+	if( bFrameUp && pHandle == 0 ){
 		PH7_VmIncFramePop(pVm);   /* (VmIncludeFailure puts it back for its warnings) */
+		bFrameUp = 0;
 	}
+	/* ...and an open that worked keeps the frame through the stat and the reads
+	 * that follow: a userland wrapper's stream_stat() and stream_read() run while
+	 * php's include is still the active frame, path-less, until the unit compiles. */
 	if( pHandle == 0 ){
 		/* The reason belongs to THIS open and nothing else: read it before any
 		 * other stream operation can re-arm it. A wrapper that logged one of its
@@ -1064,6 +1069,10 @@ static sxi32 VmExecIncludedFile(
 			SySetPut(&pVm->aFiles,(const void *)&sIncTop);
 			bIncTopHid = 0;
 		}
+		if( bFrameUp ){
+			PH7_VmIncFramePop(pVm);
+			bFrameUp = 0;
+		}
 		PH7_VmResourceUnopened(pVm,pHandle);
 		rc = SXERR_EXISTS;
 	}else{
@@ -1107,6 +1116,10 @@ static sxi32 VmExecIncludedFile(
 		}
 		/* Read the whole file contents */
 		rc = bIrregular ? SXERR_IO : PH7_StreamReadForInclude(pHandle,pStream,&sContents);
+		if( bFrameUp ){
+			PH7_VmIncFramePop(pVm);
+			bFrameUp = 0;
+		}
 		if( bIncTopHid ){
 			SySetPut(&pVm->aFiles,(const void *)&sIncTop);
 			bIncTopHid = 0;
