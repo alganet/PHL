@@ -7176,10 +7176,9 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 		sxu32 cp = MbNextCode(&z[i],(sxu32)nByte - i,iDec,&nLen);
 		int bConv = 0;
 		i += nLen;
-		if( cp == MB_BAD_CODE ){
-			MbSubstAppend(pCtx,&sOut,iEnc,-1);
-			continue;
-		}
+		/* an error character goes through the map too, as php's error marker
+		 * 0xFFFFFFFF -- a map covering it turns it into an entity -- and only
+		 * one no range takes is substituted */
 		for( k = 0 ; k + 3 < nMap ; k += 4 ){
 			if( cp >= aMap[k] && cp <= aMap[k+1] ){
 				char zNum[24];
@@ -7191,7 +7190,11 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 			}
 		}
 		if( !bConv ){
-			MbAppendCode(pCtx,&sOut,cp,iEnc);
+			if( cp == MB_BAD_CODE ){
+				MbSubstAppend(pCtx,&sOut,iEnc,-1);
+			}else{
+				MbAppendCode(pCtx,&sOut,cp,iEnc);
+			}
 		}
 	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
