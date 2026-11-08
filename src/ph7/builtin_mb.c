@@ -4272,34 +4272,66 @@ static int MbBufferIsValid(const char *zIn,sxu32 nByte,int iEnc)
 	}
 	return 1;
 }
-/* ph7_array_walk() callback: fold one element's validity into *pbOk. */
+/* how deep an array walk may nest (php has no limit; this one is the C stack's) */
+#define MB_CE_DEPTH 256
+/* mb_check_encoding()'s walk over an array: the verdict so far, the encoding, and
+ * the arrays being walked right now (php's recursion protection) */
+typedef struct mb_check_walk mb_check_walk;
+struct mb_check_walk
+{
+	int bOk;
+	int iEnc;
+	ph7_context *pCtx;
+	ph7_hashmap *apPath[MB_CE_DEPTH];
+	int nPath;
+};
+/* ph7_array_walk() callback: fold one element's validity into bOk. */
 static int MbCheckWalker(ph7_value *pKey,ph7_value *pData,void *pUserData)
 {
-	int *paState = (int *)pUserData;   /* [0] = ok so far, [1] = the encoding */
+	mb_check_walk *p = (mb_check_walk *)pUserData;
 	const char *zIn;
 	int nByte;
 	/* php checks a STRING key too, and before its value */
 	if( pKey && ph7_value_is_string(pKey) ){
 		zIn = ph7_value_to_string(pKey,&nByte);
-		if( !MbBufferIsValid(zIn,(sxu32)nByte,paState[1]) ){
-			paState[0] = 0;
+		if( !MbBufferIsValid(zIn,(sxu32)nByte,p->iEnc) ){
+			p->bOk = 0;
 			return SXERR_ABORT;
 		}
 	}
 	if( ph7_value_is_array(pData) ){
-		return ph7_array_walk(pData,MbCheckWalker,pUserData);
+		/* php_mb_check_encoding_recursive: an array met inside itself is refused
+		 * with php's own (doubled-negative) sentence, and the answer is false --
+		 * this walk recursed until the C stack ran out */
+		ph7_hashmap *pMap = (ph7_hashmap *)pData->x.pOther;
+		int i;
+		sxi32 rc;
+		for( i = 0 ; i < p->nPath ; i++ ){
+			if( p->apPath[i] == pMap ){
+				break;
+			}
+		}
+		if( i < p->nPath || p->nPath >= MB_CE_DEPTH ){
+			ph7_context_throw_error_format(p->pCtx,PH7_CTX_WARNING,"Cannot not handle circular references");
+			p->bOk = 0;
+			return SXERR_ABORT;
+		}
+		p->apPath[p->nPath++] = pMap;
+		rc = ph7_array_walk(pData,MbCheckWalker,pUserData);
+		p->nPath--;
+		return p->bOk ? rc : SXERR_ABORT;
 	}
 	if( ph7_value_is_string(pData) ){
 		zIn = ph7_value_to_string(pData,&nByte);
-		if( !MbBufferIsValid(zIn,(sxu32)nByte,paState[1]) ){
-			paState[0] = 0;
+		if( !MbBufferIsValid(zIn,(sxu32)nByte,p->iEnc) ){
+			p->bOk = 0;
 			return SXERR_ABORT;
 		}
 		return PH7_OK;
 	}
 	if( pData->iFlags & (MEMOBJ_OBJ|MEMOBJ_RES) ){
 		/* an object or a resource is no text at all: invalid, never stringified */
-		paState[0] = 0;
+		p->bOk = 0;
 		return SXERR_ABORT;
 	}
 	return PH7_OK;   /* int, float, bool and null are valid as they stand */
@@ -4320,11 +4352,14 @@ static int PH7_builtin_mb_check_encoding(ph7_context *pCtx,int nArg,ph7_value **
 	if( ph7_value_is_array(apArg[0]) ){
 		/* php checks EVERY element (the declared type is array|string|null);
 		 * stringifying the array checked the six bytes of the word "Array". */
-		int aState[2];
-		aState[0] = 1;
-		aState[1] = iEnc;
-		ph7_array_walk(apArg[0],MbCheckWalker,aState);
-		ph7_result_bool(pCtx,aState[0]);
+		mb_check_walk sWalk;
+		sWalk.bOk = 1;
+		sWalk.iEnc = iEnc;
+		sWalk.pCtx = pCtx;
+		sWalk.apPath[0] = (ph7_hashmap *)apArg[0]->x.pOther;
+		sWalk.nPath = 1;
+		ph7_array_walk(apArg[0],MbCheckWalker,&sWalk);
+		ph7_result_bool(pCtx,sWalk.bOk);
 		return PH7_OK;
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -5468,7 +5503,6 @@ static int MbUtf7Pivot(ph7_context *pCtx,int nArg,ph7_value **apArg,int iEncArg,
  * under mbstring.strict_detection) is "Unable to detect character encoding":
  * the string answer is false, and an array drops that element.
  */
-#define MB_CE_DEPTH 256
 typedef struct mb_ce_walk mb_ce_walk;
 struct mb_ce_walk {
 	ph7_context *pCtx;
