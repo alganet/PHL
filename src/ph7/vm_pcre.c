@@ -2451,13 +2451,17 @@ static const char * MbregexOnigWords(int errcode,const char *zPat,int nPat)
 	}
 }
 
+static void MbReSearchDropRegs(ph7_vm *pVm);
+/* iSyntax is the syntax letter the caller compiles under, or -1 for the
+ * stateful search re-reading its own parked pattern. */
 static pcre2_code * MbReCompile(
 	ph7_context *pCtx,
 	const char *zPat,int nPat,
-	sxu32 iOpt,
+	sxu32 iOpt,int iSyntax,
 	const char *zFunc,
 	sxu32 *pCapture)
 {
+	ph7_vm *pVm = pCtx->pVm;
 	uint32_t compileOpts = 0;
 	pcre2_code *pCode;
 	PCRE2_SIZE erroffset;
@@ -2465,7 +2469,23 @@ static pcre2_code * MbReCompile(
 	SXUNUSED(zFunc);   /* (the warning context names the function) */
 	sxu32 nCapture, nKey;
 	char *zKey;
-	int bUtf8 = PH7_MbEncodingIsUtf8(pCtx->pVm->iMbReEnc);
+	int bUtf8 = PH7_MbEncodingIsUtf8(pVm->iMbReEnc);
+
+	if( iSyntax >= 0 && pVm->zMbRePat && pVm->nMbRePat == (sxu32)nPat
+		&& SyMemcmp(pVm->zMbRePat,zPat,(sxu32)nPat) == 0
+		&& (pVm->iMbReOptCur != iOpt || (int)pVm->iMbReSynCur != iSyntax
+			|| pVm->iMbReEncCur != pVm->iMbReEnc) ){
+		/* php caches ONE compiled regex per pattern TEXT, and the stateful
+		 * search holds a pointer to its entry. The same text compiled under
+		 * other options, syntax or encoding replaces that entry, and php then
+		 * forgets the search's pattern and its last match
+		 * (php_mbregex_compile_pattern): the next mb_ereg_search() has "No
+		 * pattern was provided", mb_ereg_search_getregs() answers false. */
+		SyMemBackendFree(&pVm->sAllocator,pVm->zMbRePat);
+		pVm->zMbRePat = 0;
+		pVm->nMbRePat = 0;
+		MbReSearchDropRegs(pVm);
+	}
 
 	/* key = the pattern, then the options and the framing */
 	nKey = (sxu32)nPat + 3;
@@ -2630,7 +2650,7 @@ static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
 	if( bCase ){
 		iOpt |= MBRE_OPT_IGNORECASE;
 	}
-	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,bCase ? "mb_eregi" : "mb_ereg",&nCapture);
+	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,bCase ? "mb_eregi" : "mb_ereg",&nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2676,7 +2696,7 @@ static int PH7_builtin_mb_ereg_match(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( MbReOptArg(pCtx,nArg > 2 ? apArg[2] : 0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
 	}
-	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,"mb_ereg_match",&nCapture);
+	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,"mb_ereg_match",&nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2731,7 +2751,7 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( MbReOptArg(pCtx,0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
 	}
-	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,"mb_split",&nCapture);
+	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,"mb_split",&nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2823,7 +2843,7 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	if( bCase ){
 		iOpt |= MBRE_OPT_IGNORECASE;
 	}
-	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,zFunc,&nCapture);
+	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,zFunc,&nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2917,11 +2937,24 @@ static void MbReSearchDropRegs(ph7_vm *pVm)
 	}
 	pVm->nMbReOv = 0;
 }
+/* php compiles a search pattern the moment it is given; one that does not
+ * compile leaves the search with NO pattern (search_re = NULL), whatever was
+ * parked before. */
 static int MbReSearchSetPattern(ph7_context *pCtx,const char *zPat,int nPat,
-	sxu32 iOpt,int iSyntax)
+	sxu32 iOpt,int iSyntax,const char *zFunc)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	char *zCopy = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nPat + 1);
+	sxu32 nCapture = 0;
+	char *zCopy;
+	if( MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,zFunc,&nCapture) == 0 ){
+		if( pVm->zMbRePat ){
+			SyMemBackendFree(&pVm->sAllocator,pVm->zMbRePat);
+			pVm->zMbRePat = 0;
+			pVm->nMbRePat = 0;
+		}
+		return -1;
+	}
+	zCopy = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nPat + 1);
 	if( zCopy == 0 ){
 		return -1;
 	}
@@ -2934,6 +2967,7 @@ static int MbReSearchSetPattern(ph7_context *pCtx,const char *zPat,int nPat,
 	pVm->nMbRePat = (sxu32)nPat;
 	pVm->iMbReOptCur = iOpt;
 	pVm->iMbReSynCur = (sxu8)iSyntax;
+	pVm->iMbReEncCur = pVm->iMbReEnc;
 	return 0;
 }
 static int PH7_builtin_mb_ereg_search_init(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -2952,7 +2986,7 @@ static int PH7_builtin_mb_ereg_search_init(ph7_context *pCtx,int nArg,ph7_value 
 		const char *zPat;
 		int nPat;
 		zPat = ph7_value_to_string(apArg[1],&nPat);
-		if( MbReSearchSetPattern(pCtx,zPat,nPat,iOpt,iSyntax) != 0 ){
+		if( MbReSearchSetPattern(pCtx,zPat,nPat,iOpt,iSyntax,"mb_ereg_search_init") != 0 ){
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
@@ -2988,12 +3022,14 @@ static int MbReSearchStep(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	if( MbReOptArg(pCtx,nArg > 1 ? apArg[1] : 0,&iOpt,&iSyntax) != 0 ){
 		return -1;
 	}
+	/* php lets go of the last match before it reads the pattern */
+	MbReSearchDropRegs(pVm);
 	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
 		const char *zPat;
 		int nPat;
 		zPat = ph7_value_to_string(apArg[0],&nPat);
-		if( MbReSearchSetPattern(pCtx,zPat,nPat,iOpt,iSyntax) != 0 ){
-			return -1;
+		if( MbReSearchSetPattern(pCtx,zPat,nPat,iOpt,iSyntax,zFunc) != 0 ){
+			return 0;   /* warned; the answer is false */
 		}
 	}
 	if( pVm->zMbRePat == 0 ){
@@ -3004,7 +3040,7 @@ static int MbReSearchStep(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		PH7_VmThrowException(pCtx,"Error","No string was provided");
 		return -1;
 	}
-	pCode = MbReCompile(pCtx,pVm->zMbRePat,(int)pVm->nMbRePat,pVm->iMbReOptCur,
+	pCode = MbReCompile(pCtx,pVm->zMbRePat,(int)pVm->nMbRePat,pVm->iMbReOptCur,-1,
 		zFunc,&nCapture);
 	if( pCode == 0 ){
 		return 0;
@@ -3092,7 +3128,7 @@ static int PH7_builtin_mb_ereg_search_getregs(ph7_context *pCtx,int nArg,ph7_val
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	pCode = MbReCompile(pCtx,pVm->zMbRePat,(int)pVm->nMbRePat,pVm->iMbReOptCur,
+	pCode = MbReCompile(pCtx,pVm->zMbRePat,(int)pVm->nMbRePat,pVm->iMbReOptCur,-1,
 		"mb_ereg_search_getregs",&nCapture);
 	if( pCode == 0 ){
 		ph7_result_bool(pCtx,0);

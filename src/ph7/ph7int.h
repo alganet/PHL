@@ -5804,6 +5804,7 @@ struct ph7_vm
 	sxu32 nMbRePat;
 	sxu32 iMbReOptCur;         /* the options that pattern was set with */
 	sxu8 iMbReSynCur;
+	int iMbReEncCur;           /* ...and the regex encoding it was compiled under */
 	sxu32 iMbRePos;            /* the search cursor, a BYTE offset */
 	sxu32 *aMbReOv;            /* the last match's offsets, 2 per group */
 	int nMbReOv;               /* how many groups are in there; 0 = no match yet */
