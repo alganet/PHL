@@ -7669,6 +7669,7 @@ static sxi32 VmInstallSplDllist(ph7_vm *pVm)
 #define HP_H  "__h"   /* the heap array, in heap order */
 #define HP_FL "__fl"  /* php's intern->flags: the queue's EXTR bits, 0 for a heap */
 #define HP_CR "__cr"  /* php's SPL_HEAP_CORRUPTED */
+#define HP_WL "__wl"  /* php's SPL_HEAP_WRITE_LOCKED: set while a sift runs */
 
 #define PQ_EXTR_DATA     1
 #define PQ_EXTR_PRIORITY 2
@@ -7726,24 +7727,6 @@ static void HeapPut(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 i,ph7_value *pVa
 	PH7_HashmapInsert(pMap,&sKey,pVal);
 	PH7_MemObjRelease(&sKey);
 }
-static void HeapSwap(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 i,sxi64 j)
-{
-	ph7_value sI,sJ,*pV;
-	PH7_MemObjInit(pVm,&sI);
-	PH7_MemObjInit(pVm,&sJ);
-	pV = HeapAt(pVm,pThis,i);
-	if( pV ){
-		PH7_MemObjStore(pV,&sI);
-	}
-	pV = HeapAt(pVm,pThis,j);
-	if( pV ){
-		PH7_MemObjStore(pV,&sJ);
-	}
-	HeapPut(pVm,pThis,i,&sJ);
-	HeapPut(pVm,pThis,j,&sI);
-	PH7_MemObjRelease(&sI);
-	PH7_MemObjRelease(&sJ);
-}
 static int HeapCorrupted(ph7_class_instance *pThis)
 {
 	return pThis ? (int)PH7_NativeAttrInt(pThis,HP_CR) : 0;
@@ -7753,13 +7736,23 @@ static int HeapCorrupted(ph7_class_instance *pThis)
  * heap invariant call it -- count()/current()/key() answer from the array and are
  * left alone, which is why a corrupted heap still reports its size.
  */
+static sxi32 HeapCheckW(ph7_context *pCtx,int bWrite)
+{
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( HeapCorrupted(pThis) ){
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"Heap is corrupted, heap properties are no longer ensured.");
+	}
+	if( bWrite && pThis && PH7_NativeAttrInt(pThis,HP_WL) ){
+		/* a compare() that reaches back into the heap it is sorting */
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"Heap cannot be changed when it is already being modified.");
+	}
+	return SXRET_OK;
+}
 static sxi32 HeapCheck(ph7_context *pCtx)
 {
-	if( !HeapCorrupted(PH7_ContextThis(pCtx)) ){
-		return SXRET_OK;
-	}
-	return PH7_VmThrowException(pCtx,"RuntimeException",
-		"Heap is corrupted, heap properties are no longer ensured.");
+	return HeapCheckW(pCtx,0);
 }
 /* A priority-queue node is php's {data, priority}: nothing else, and in that order. */
 static int HeapIsPq(ph7_class_instance *pThis)
@@ -7801,38 +7794,39 @@ static sxi32 HeapMakeNode(ph7_vm *pVm,ph7_value *pData,ph7_value *pPrio,ph7_valu
 	return SXRET_OK;
 }
 /*
- * Run the user's compare(). For a queue php compares the PRIORITIES, so the node's
- * `priority` is what is handed over. A throw here is php's corruption trigger: the
- * bit is set, and the throw still propagates.
+ * php's heap->cmp(a, b): the class's compare() on two ELEMENTS -- for a queue,
+ * their priorities. Once one compare() has thrown, php's cmp answers 0 without
+ * calling again (its EG(exception) test), which ends the sift where it is; the
+ * first failing status is kept in *pRc. The values are copies: compare() may
+ * rewrite the storage they came from.
  */
-static sxi32 HeapCompare(ph7_context *pCtx,sxi64 iA,sxi64 iB,int *piCmp)
+static int HeapCmp(ph7_context *pCtx,ph7_value *pA,ph7_value *pB,sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_class_method *pMethod;
-	ph7_value sA,sB,sRes,*apArg[2],*pV;
+	ph7_value sA,sB,sRes,*apArg[2];
 	int bPq = HeapIsPq(pThis);
+	int iCmp = 0;
 	sxi32 rc;
-	*piCmp = 0;
+	if( *pRc != SXRET_OK ){
+		return 0;
+	}
 	pMethod = pThis ? PH7_ClassExtractMethod(pThis->pClass,"compare",sizeof("compare")-1) : 0;
 	if( pMethod == 0 ){
-		return SXRET_OK;
+		return 0;
+	}
+	if( bPq ){
+		pA = HeapNodePart(pA,"priority");
+		pB = HeapNodePart(pB,"priority");
 	}
 	PH7_MemObjInit(pVm,&sA);
 	PH7_MemObjInit(pVm,&sB);
-	pV = HeapAt(pVm,pThis,iA);
-	if( bPq ){
-		pV = HeapNodePart(pV,"priority");
+	if( pA ){
+		PH7_MemObjStore(pA,&sA);
 	}
-	if( pV ){
-		PH7_MemObjStore(pV,&sA);
-	}
-	pV = HeapAt(pVm,pThis,iB);
-	if( bPq ){
-		pV = HeapNodePart(pV,"priority");
-	}
-	if( pV ){
-		PH7_MemObjStore(pV,&sB);
+	if( pB ){
+		PH7_MemObjStore(pB,&sB);
 	}
 	apArg[0] = &sA;
 	apArg[1] = &sB;
@@ -7842,70 +7836,131 @@ static sxi32 HeapCompare(ph7_context *pCtx,sxi64 iA,sxi64 iB,int *piCmp)
 	rc = PH7_VmCallMethodUnchecked(pVm,pThis,pMethod,&sRes,2,apArg);
 	if( rc == SXRET_OK ){
 		sxi64 iVal = ph7_value_to_int64(&sRes);
-		*piCmp = iVal < 0 ? -1 : (iVal > 0 ? 1 : 0);
+		iCmp = iVal < 0 ? -1 : (iVal > 0 ? 1 : 0);
 	}else{
-		/* php finishes the sift with the exception in flight and marks the heap
-		 * CORRUPTED afterwards; the element it was placing still lands. */
-		PH7_NativeSetAttrInt(pVm,pThis,HP_CR,1);
+		*pRc = rc;
 	}
 	PH7_MemObjRelease(&sA);
 	PH7_MemObjRelease(&sB);
 	PH7_MemObjRelease(&sRes);
+	return iCmp;
+}
+/* A copy of element i, for a comparison or a move (the storage may change under
+ * a compare() call, so nothing is held by pointer across one). */
+static void HeapCopyAt(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 i,ph7_value *pOut)
+{
+	ph7_value *pV = HeapAt(pVm,pThis,i);
+	PH7_MemObjInit(pVm,pOut);
+	if( pV ){
+		PH7_MemObjStore(pV,pOut);
+	}
+}
+/* php's sift ends: the lock comes off, and a compare() that threw leaves the
+ * heap CORRUPTED -- its order can no longer be trusted. */
+static void HeapSiftDone(ph7_vm *pVm,ph7_class_instance *pThis,sxi32 rc)
+{
+	PH7_NativeSetAttrInt(pVm,pThis,HP_WL,0);
+	if( rc != SXRET_OK ){
+		PH7_NativeSetAttrInt(pVm,pThis,HP_CR,1);
+	}
+}
+/*
+ * php's spl_ptr_heap_insert, move for move: the new element is compared as the
+ * SECOND argument against each parent (`cmp(parent, elem) < 0` moves the parent
+ * down a level), and lands in the hole left at the end. compare() runs with the
+ * heap write-locked.
+ */
+static sxi32 HeapSiftInsert(ph7_context *pCtx,ph7_value *pElem)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	sxi64 pos = HeapCount(pVm,pThis);
+	sxi32 rc = SXRET_OK;
+	PH7_NativeSetAttrInt(pVm,pThis,HP_WL,1);
+	while( pos > 0 ){
+		sxi64 iParent = (pos - 1) / 2;
+		ph7_value sParent;
+		int iCmp;
+		HeapCopyAt(pVm,pThis,iParent,&sParent);
+		iCmp = HeapCmp(pCtx,&sParent,pElem,&rc);
+		if( iCmp >= 0 ){
+			PH7_MemObjRelease(&sParent);
+			break;
+		}
+		HeapPut(pVm,pThis,pos,&sParent);
+		PH7_MemObjRelease(&sParent);
+		pos = iParent;
+	}
+	HeapSiftDone(pVm,pThis,rc);
+	HeapPut(pVm,pThis,pos,pElem);
 	return rc;
 }
-static sxi32 HeapSiftUp(ph7_context *pCtx,sxi64 i)
+/*
+ * php's spl_ptr_heap_delete_top, move for move: the top goes (into pTop, or
+ * destroyed at once when pTop is 0, as next() does), the LAST element is the one
+ * re-placed, and each level compares the right child against the left
+ * (`cmp(heap[c+1], heap[c]) > 0`) and then that bottom element against the
+ * winner. The loop bound is php's (count-1)/2 taken BEFORE the count drops, so
+ * the right child it reads may be the bottom's own old slot. Answers 0 for an
+ * empty heap.
+ */
+static int HeapSiftDeleteTop(ph7_context *pCtx,ph7_value *pTop,sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	while( i > 0 ){
-		sxi64 p = (i - 1) / 2;
-		int iCmp = 0;
-		sxi32 rc = HeapCompare(pCtx,i,p,&iCmp);
-		if( rc != SXRET_OK ){
-			return rc;
+	sxi64 n = HeapCount(pVm,pThis);
+	sxi64 iLimit,iCount,iParent = 0,iChild;
+	ph7_value sBottom,sNull;
+	sxi32 rc = SXRET_OK;
+	*pRc = SXRET_OK;
+	if( n == 0 ){
+		return 0;
+	}
+	iLimit = (n - 1) / 2;
+	PH7_NativeSetAttrInt(pVm,pThis,HP_WL,1);
+	if( pTop ){
+		HeapCopyAt(pVm,pThis,0,pTop);
+	}
+	/* the top's own reference goes now, before any compare() runs */
+	PH7_MemObjInit(pVm,&sNull);
+	HeapPut(pVm,pThis,0,&sNull);
+	iCount = n - 1;
+	HeapCopyAt(pVm,pThis,iCount,&sBottom);
+	for( iParent = 0 ; iParent < iLimit ; iParent = iChild ){
+		ph7_value sC,sC1;
+		iChild = iParent * 2 + 1;
+		if( iChild != iCount ){
+			HeapCopyAt(pVm,pThis,iChild + 1,&sC1);
+			HeapCopyAt(pVm,pThis,iChild,&sC);
+			if( HeapCmp(pCtx,&sC1,&sC,&rc) > 0 ){
+				iChild++;
+			}
+			PH7_MemObjRelease(&sC1);
+			PH7_MemObjRelease(&sC);
 		}
-		if( iCmp <= 0 ){
+		HeapCopyAt(pVm,pThis,iChild,&sC);
+		if( HeapCmp(pCtx,&sBottom,&sC,&rc) < 0 ){
+			HeapPut(pVm,pThis,iParent,&sC);
+			PH7_MemObjRelease(&sC);
+		}else{
+			PH7_MemObjRelease(&sC);
 			break;
 		}
-		HeapSwap(pVm,pThis,i,p);
-		i = p;
 	}
-	return SXRET_OK;
-}
-static sxi32 HeapSiftDown(ph7_context *pCtx,sxi64 i)
-{
-	ph7_vm *pVm = pCtx->pVm;
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	for(;;){
-		sxi64 n = HeapCount(pVm,pThis);
-		sxi64 l = 2*i + 1, r = l + 1, b = i;
-		int iCmp = 0;
-		sxi32 rc;
-		if( l < n ){
-			rc = HeapCompare(pCtx,l,b,&iCmp);
-			if( rc != SXRET_OK ){
-				return rc;
-			}
-			if( iCmp > 0 ){
-				b = l;
-			}
-		}
-		if( r < n ){
-			rc = HeapCompare(pCtx,r,b,&iCmp);
-			if( rc != SXRET_OK ){
-				return rc;
-			}
-			if( iCmp > 0 ){
-				b = r;
-			}
-		}
-		if( b == i ){
-			break;
-		}
-		HeapSwap(pVm,pThis,i,b);
-		i = b;
+	HeapSiftDone(pVm,pThis,rc);
+	if( iParent != iCount ){
+		HeapPut(pVm,pThis,iParent,&sBottom);
 	}
-	return SXRET_OK;
+	PH7_MemObjRelease(&sBottom);
+	{
+		ph7_hashmap *pMap = HeapMap(pVm,pThis);
+		ph7_hashmap_node *pNode = 0;
+		if( pMap && HashmapLookupIntKey(pMap,iCount,&pNode) == SXRET_OK ){
+			PH7_HashmapUnlinkNode(pNode,TRUE);
+		}
+	}
+	*pRc = rc;
+	return 1;
 }
 /* php's spl_pqueue_extract_helper: BOTH wins over either single bit. */
 static void HeapPqShape(ph7_context *pCtx,ph7_value *pNode)
@@ -7943,8 +7998,7 @@ static void HeapResultTop(ph7_context *pCtx,ph7_value *pNode)
 static sxi32 HeapInsertElem(ph7_context *pCtx,ph7_value *pVal,ph7_value *pPrio)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	sxi64 n = HeapCount(pVm,pThis);
+	sxi32 rc;
 	if( pPrio ){
 		ph7_value sNode;
 		PH7_MemObjInit(pVm,&sNode);
@@ -7952,19 +8006,18 @@ static sxi32 HeapInsertElem(ph7_context *pCtx,ph7_value *pVal,ph7_value *pPrio)
 			PH7_MemObjRelease(&sNode);
 			return PH7_ContextMemoryError(pCtx);
 		}
-		HeapPut(pVm,pThis,n,&sNode);
+		rc = HeapSiftInsert(pCtx,&sNode);
 		PH7_MemObjRelease(&sNode);
-	}else{
-		HeapPut(pVm,pThis,n,pVal);
+		return rc;
 	}
-	return HeapSiftUp(pCtx,n);
+	return HeapSiftInsert(pCtx,pVal);
 }
 static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_hashmap *pMap;
-	sxi32 rc = HeapCheck(pCtx);
+	sxi32 rc = HeapCheckW(pCtx,1);
 	if( rc != SXRET_OK || nArg < 1 ){
 		return rc;
 	}
@@ -7989,47 +8042,20 @@ static int vm_builtin_SplHeap_insert(ph7_context *pCtx,int nArg,ph7_value **apAr
 static int vm_builtin_SplHeap_extract(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	sxi64 n;
-	ph7_value sTop,*pV;
-	sxi32 rc = HeapCheck(pCtx);
+	ph7_value sTop;
+	sxi32 rc = HeapCheckW(pCtx,1);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
-	n = HeapCount(pVm,pThis);
-	if( n == 0 ){
+	PH7_MemObjInit(pVm,&sTop);
+	if( !HeapSiftDeleteTop(pCtx,&sTop,&rc) ){
 		return PH7_VmThrowException(pCtx,"RuntimeException","Can't extract from an empty heap");
 	}
-	PH7_MemObjInit(pVm,&sTop);
-	pV = HeapAt(pVm,pThis,0);
-	if( pV ){
-		PH7_MemObjStore(pV,&sTop);
-	}
-	if( n > 1 ){
-		ph7_value sLast;
-		PH7_MemObjInit(pVm,&sLast);
-		pV = HeapAt(pVm,pThis,n-1);
-		if( pV ){
-			PH7_MemObjStore(pV,&sLast);
-		}
-		HeapPut(pVm,pThis,0,&sLast);
-		PH7_MemObjRelease(&sLast);
-	}
-	{
-		ph7_hashmap *pMap = HeapMap(pVm,pThis);
-		ph7_hashmap_node *pNode = 0;
-		if( pMap && HashmapLookupIntKey(pMap,n-1,&pNode) == SXRET_OK ){
-			PH7_HashmapUnlinkNode(pNode,TRUE);
-		}
-	}
-	if( n > 1 ){
-		rc = HeapSiftDown(pCtx,0);
-		if( rc != SXRET_OK ){
-			PH7_MemObjRelease(&sTop);
-			return rc;
-		}
+	if( rc != SXRET_OK ){
+		PH7_MemObjRelease(&sTop);
+		return rc;
 	}
 	HeapResultTop(pCtx,&sTop);
 	PH7_MemObjRelease(&sTop);
@@ -8132,15 +8158,14 @@ static int vm_builtin_SplHeap_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 }
 static int vm_builtin_SplHeap_next(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	sxi32 rc = HeapCheck(pCtx);
+	sxi32 rc = HeapCheckW(pCtx,1);
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
-	if( HeapCount(pCtx->pVm,PH7_ContextThis(pCtx)) == 0 ){
-		return PH7_OK;
-	}
-	rc = vm_builtin_SplHeap_extract(pCtx,nArg,apArg);
-	ph7_result_null(pCtx);   /* php's next() is void; the extracted value is dropped */
+	/* php's next() is void: the top is destroyed, not handed back */
+	HeapSiftDeleteTop(pCtx,0,&rc);
 	return rc;
 }
 static int vm_builtin_SplHeap_isCorrupted(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -8286,6 +8311,10 @@ static int vm_builtin_SplHeap_serializeMagic(ph7_context *pCtx,int nArg,ph7_valu
 	if( rc != SXRET_OK ){
 		return rc;
 	}
+	if( pThis && PH7_NativeAttrInt(pThis,HP_WL) ){
+		return PH7_VmThrowException(pCtx,"RuntimeException",
+			"Cannot serialize heap while it is being modified.");
+	}
 	PH7_MemObjInit(pVm,&sOut);
 	PH7_MemObjInit(pVm,&sState);
 	if( SplMembersOf(pVm,pThis,&sMembers) != SXRET_OK
@@ -8378,7 +8407,8 @@ static int vm_builtin_SplHeap_unserializeMagic(ph7_context *pCtx,int nArg,ph7_va
 	sxi32 nBrc;
 	sxi64 iFlags;
 	int bPq;
-	sxi32 rc = HeapCheck(pCtx);
+	/* SplHeap::__unserialize() is a WRITE: it refuses while a sift holds the lock */
+	sxi32 rc = HeapCheckW(pCtx,!HeapIsPq(pThis));
 	if( rc != SXRET_OK ){
 		return rc;
 	}
@@ -8459,12 +8489,14 @@ static sxi32 VmInstallSplHeap(ph7_vm *pVm)
 		{ HP_H,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 		{ HP_FL, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ HP_CR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ HP_WL, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativePropDef aPqProp[] = {
 		{ HP_H,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 		{ HP_FL, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
 		  { 0, 0, PH7_NATIVE_VAL_INT, PQ_EXTR_DATA, 0, 0.0 }, 0 },
 		{ HP_CR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ HP_WL, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativeMethodDef aHeapMethod[] = {
 		{ "extract",               PH7_MOD_PUBLIC, "", "@mixed", vm_builtin_SplHeap_extract },
