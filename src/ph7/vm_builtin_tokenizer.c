@@ -1760,6 +1760,11 @@ static int PH7_builtin_token_get_all(ph7_context *pCtx,int nArg,ph7_value **apAr
 	ts.zEnd = ts.z + (nSrc > 0 ? (sxu32)nSrc : 0);
 	ts.iLine = 1;
 	if( nArg > 1 && (ph7_value_to_int(apArg[1]) & TOK_TOKEN_PARSE) ){
+		/* php parses first and hands back nothing for code that does not parse */
+		sxi32 rcParse = PH7_VmParseCheck(pCtx,zSrc,nSrc > 0 ? (sxu32)nSrc : 0);
+		if( rcParse != PH7_OK ){
+			return rcParse;
+		}
 		ts.bParse = 1;
 	}
 	tok_run(&ts);
@@ -2187,6 +2192,11 @@ static int vm_builtin_PhpToken_tokenize(ph7_context *pCtx,int nArg,ph7_value **a
 	ts.zEnd = ts.z + (nSrc > 0 ? (sxu32)nSrc : 0);
 	ts.iLine = 1;
 	if( nArg > 1 && (ph7_value_to_int(apArg[1]) & TOK_TOKEN_PARSE) ){
+		/* php parses first and hands back nothing for code that does not parse */
+		sxi32 rcParse = PH7_VmParseCheck(pCtx,zSrc,nSrc > 0 ? (sxu32)nSrc : 0);
+		if( rcParse != PH7_OK ){
+			return rcParse;
+		}
 		ts.bParse = 1;
 	}
 	tok_run(&ts);

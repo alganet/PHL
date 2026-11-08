@@ -7003,6 +7003,7 @@ PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nB
 PH7_PRIVATE ph7_class * PH7_VmNearlyLinkedClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE const char * PH7_VmInternName(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE sxi32 PH7_ClassObligeNearUsed(ph7_vm *pVm,ph7_class *pNear);
+PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCode);
 PH7_PRIVATE sxu32 PH7_VmAutoloadValidPos(ph7_vm *pVm,sxu32 nPos);
 PH7_PRIVATE sxu32 PH7_VmAutoloadNextPos(ph7_vm *pVm,sxu32 nPos);
 PH7_PRIVATE char * PH7_VmAutoloadHoldLinking(ph7_vm *pVm,const char *zName,sxu32 nByte);

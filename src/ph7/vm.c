@@ -12154,7 +12154,8 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	sxi32 rc;
 	SyBlob sKey;
 	nEntry = SySetUsed(&pVm->aAutoload);
-	if( nEntry < 1 ){
+	if( nEntry < 1 || pVm->bSyntaxCheck ){
+		/* (a parse-only compile -- phl -l, TOKEN_PARSE -- asks no loader) */
 		return 0;
 	}
 	for( n = 0 ; n < nByte ; ++n ){

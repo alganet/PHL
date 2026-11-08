@@ -323,6 +323,98 @@ Cleanup:
 	return rcThrow;
 }
 /*
+ * token_get_all() / PhpToken::tokenize() with TOKEN_PARSE: php runs its PARSER over
+ * the code and throws what the parser throws -- a ParseError, or the CompileError a
+ * modifier rule raises from inside the grammar -- with the file '' and the line of
+ * the code itself. Nothing is compiled, declared or run, so nothing the COMPILER
+ * would refuse (a redeclared function, a top-level `break`) is reported.
+ *
+ * PHL has no parser apart from its compiler, so the unit is compiled the way
+ * `phl -l` compiles one (bSyntaxCheck: no deferral, no autoload, no inheritance
+ * refusals), every declaration it installed is taken back out (the eval rollback
+ * log), and the bytecode is dropped. A refusal of E_ERROR severity is the compile
+ * stage php never reaches here, so only the parser's own refusals throw.
+ * Answers PH7_OK, or the throw status.
+ */
+PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCode)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SySet *pByteCode,aByteCode;
+	ph7_gen_state sSavedGen;
+	SyString sChunk;
+	SyBlob sMsg;
+	int bNested,bCompileErr = 0;
+	int bSavedUnitDecl = pVm->bUnitDecl;
+	int bSavedSyntax = pVm->bSyntaxCheck;
+	sxu32 nUnitDeclMark = SySetUsed(&pVm->aUnitDecl);
+	sxu32 nHiddenMark = SySetUsed(&pVm->aHiddenClass);
+	sxu32 nErrLine = 0;
+	sxi32 rc = PH7_OK;
+	SyStringInitFromBuf(&sChunk,zCode,nCode);
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SySetInit(&aByteCode,&pVm->sAllocator,sizeof(VmInstr));
+	SySetAlloc(&aByteCode,0x20);
+	bNested = (pVm->sCodeGen.pIn != 0);
+	if( bNested ){
+		PH7_CompilerSaveState(pVm,&sSavedGen,0,0);
+	}else{
+		PH7_ResetCodeGenerator(pVm,0,0);
+	}
+	pVm->sCodeGen.bParseThrows = 1;
+	pByteCode = pVm->pByteContainer;
+	pVm->pByteContainer = &aByteCode;
+	pVm->bUnitDecl = 1;
+	pVm->bSyntaxCheck = 1;
+	PH7_CompileScript(pVm,&sChunk,0);
+	pVm->bSyntaxCheck = bSavedSyntax;
+	pVm->bUnitDecl = 0;
+	PH7_VmUnitDeclEnd(pVm,nUnitDeclMark,TRUE);
+	SySetTruncate(&pVm->aHiddenClass,nHiddenMark);
+	if( pVm->sCodeGen.nErr > 0 && pVm->sCodeGen.nFatal == 0 ){
+		SyBlob *pErr = SyBlobLength(&pVm->sCodeGen.sFirstErr) > 0
+			? &pVm->sCodeGen.sFirstErr : &pVm->sCodeGen.sErrBuf;
+		SyBlobDup(pErr,&sMsg);
+		nErrLine = pVm->sCodeGen.nFirstErrLine;
+		bCompileErr = pVm->sCodeGen.bFirstErrCompile;
+		if( SyBlobLength(&sMsg) < 1 ){
+			SyBlobAppend(&sMsg,"syntax error",sizeof("syntax error")-1);
+		}
+	}
+	pVm->pByteContainer = pByteCode;
+	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
+	SySetRelease(&aByteCode);
+	if( bNested ){
+		PH7_CompilerRestoreState(pVm,&sSavedGen);
+	}
+	pVm->bUnitDecl = bSavedUnitDecl;
+	if( SyBlobLength(&sMsg) > 0 ){
+		/* Built under a throw fence and raised afterwards: the instance has to say
+		 * '' and the code's own line before anything can catch it. */
+		ph7_class_instance *pExc;
+		sxu32 nFenceIn = pVm->nThrowFence;
+		ph7_class_instance *pExcIn = pVm->pFencedExc;
+		sxi32 nBrcIn = pVm->nBoundaryRc;
+		pVm->pFencedExc = 0;
+		pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+		PH7_VmThrowException(pCtx,bCompileErr ? "CompileError" : "ParseError","%.*s",
+			(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
+		pVm->nThrowFence = nFenceIn;
+		pExc = pVm->pFencedExc;
+		pVm->pFencedExc = pExcIn;
+		pVm->nBoundaryRc = nBrcIn;
+		pCtx->nThrowRc = 0;
+		if( pExc ){
+			PH7_NativeSetAttrStr(pVm,pExc,"file","",0);
+			PH7_NativeSetAttrInt(pVm,pExc,"line",(sxi64)nErrLine);
+			rc = PH7_VmThrowInstance(pCtx,pExc);
+		}else{
+			rc = PH7_EXCEPTION;
+		}
+	}
+	SyBlobRelease(&sMsg);
+	return rc;
+}
+/*
  * Execute a deferred class declaration (OP_CLASS_DEFER — see the deferral
  * block comment in compile_class.c). At this point the declaration's
  * execution order has been honored: any spl_autoload_register() statement
