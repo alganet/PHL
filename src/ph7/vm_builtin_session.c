@@ -428,13 +428,20 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 		return 1;
 	}
 	pMap = (ph7_hashmap *)pSess->x.pOther;
+	/* php's PS_ENCODE_LOOP: the KEYS come from a copy of the array the walk
+	 * started on -- a value's __serialize() or __sleep() that replaces or writes
+	 * $_SESSION separates from it, and a numeric key in it is still warned about --
+	 * while each VALUE is looked up by its key in the live $_SESSION, so a
+	 * variable that code unset (or a whole array it replaced) is not written. */
+	pMap->iRef++;
 	pNode = pMap->pFirst;
 	/* one back-reference numbering across every variable, as php's var_hash */
 	PH7_VmSerShareBegin(pVm);
 	for( n = 0 ; n < pMap->nEntry && pNode ; n++, pNode = pNode->pPrev ){
 		ph7_value *pVal;
 		const char *zKey;
-		sxu32 nKey;
+		sxu32 nKey,nValIdx;
+		int bRef;
 		char zMsg[256];
 		if( pNode->iType == HASHMAP_INT_NODE ){
 			/* Both formats key by NAME; an integer key has no spelling in either. */
@@ -447,6 +454,28 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 		}
 		zKey = (const char *)SyBlobData(&pNode->xKey.sKey);
 		nKey = SyBlobLength(&pNode->xKey.sKey);
+		{
+			/* php_get_session_var(): the live variable, or none */
+			ph7_value *pLive = VmSessArray(pVm);
+			ph7_hashmap_node *pLiveNode = 0;
+			if( pLive == 0 || (pLive->iFlags & MEMOBJ_HASHMAP) == 0 ){
+				continue;
+			}
+			/* by the RAW name, as zend_hash_find() looks: a numeric-looking one a
+			 * decode put there is a string key no integer lookup reaches */
+			if( HashmapLookupBlobKey((ph7_hashmap *)pLive->x.pOther,(const void *)zKey,nKey,&pLiveNode) != SXRET_OK ){
+				pLiveNode = 0;
+			}
+			if( pLiveNode == 0 ){
+				continue;
+			}
+			pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pLiveNode->nValIdx);
+			if( pVal == 0 ){
+				continue;
+			}
+			bRef = PH7_HashmapNodeIsRef(pLiveNode);
+			nValIdx = pLiveNode->nValIdx;
+		}
 		if( iSer == VM_SESS_SER_BINARY ){
 			if( nKey > VM_SESS_BIN_MAX ){
 				continue;   /* no length byte can name it; php drops it in silence */
@@ -462,11 +491,8 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 			pVm->bNoFrameLoc = 0;
 			SyBlobReset(pOut);
 			PH7_VmSerShareEnd(pVm);
+			PH7_HashmapUnref(pMap);
 			return 0;
-		}
-		pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
-		if( pVal == 0 ){
-			continue;
 		}
 		if( iSer == VM_SESS_SER_BINARY ){
 			char c = (char)nKey;
@@ -476,10 +502,11 @@ static int VmSessEncode(ph7_vm *pVm,SyBlob *pOut,const char *zWho)
 			SyBlobAppend(pOut,zKey,nKey);
 			SyBlobAppend(pOut,"|",1);
 		}
-		PH7_VmSerShareNext(pVm,PH7_HashmapNodeIsRef(pNode),pNode->nValIdx);
+		PH7_VmSerShareNext(pVm,bRef,nValIdx);
 		VmSessSerializeValue(pVm,pVal,pOut);
 	}
 	PH7_VmSerShareEnd(pVm);
+	PH7_HashmapUnref(pMap);
 	return 1;
 }
 /*
