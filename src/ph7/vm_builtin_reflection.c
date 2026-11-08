@@ -12384,6 +12384,62 @@ static void ReflectExprWrap(SyBlob *pOut,ReflectExprItem *pItem,int iNeed)
 		SyBlobAppend(pOut,SyBlobData(&pItem->sText),SyBlobLength(&pItem->sText));
 	}
 }
+/* php's array_is_const(): no object or resource at any depth */
+static int ReflectArrayIsConst(ph7_vm *pVm,ph7_hashmap *pMap)
+{
+	ph7_hashmap_node *pNode = pMap->pFirst;
+	sxu32 n;
+	for( n = 0 ; n < pMap->nEntry && pNode ; n++ ){
+		ph7_value *pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pNode->nValIdx);
+		if( pVal && (pVal->iFlags & (MEMOBJ_OBJ|MEMOBJ_RES)) ){
+			return 0;
+		}
+		if( pVal && (pVal->iFlags & MEMOBJ_HASHMAP)
+		 && !ReflectArrayIsConst(pVm,(ph7_hashmap *)pVal->x.pOther) ){
+			return 0;
+		}
+		pNode = pNode->pPrev; /* Reverse link: insertion order */
+	}
+	return 1;
+}
+/*
+ * `Cls::NAME` folded the way php's compiler folds it for a default it may
+ * substitute in: a class it knows -- approximated here as one that exists now,
+ * named directly (not self/parent/static) -- and a PUBLIC constant whose value
+ * is a scalar or an array of them. Writes the value and answers 1, else 0.
+ */
+static int ReflectExprFoldClassConst(ph7_vm *pVm,const char *zCls,sxu32 nCls,ph7_value *pMem,SyBlob *pOut)
+{
+	ph7_class *pClass;
+	ph7_class_attr *pAttr;
+	ph7_value *pVal;
+	while( nCls > 0 && zCls[0] == '\\' ){ zCls++; nCls--; }
+	if( nCls == 0 || (nCls == 4 && SyStrnicmp(zCls,"self",4) == 0)
+	 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
+		return 0;
+	}
+	pClass = PH7_VmExtractClass(pVm,zCls,nCls,FALSE,0);
+	if( pClass == 0 ){
+		return 0;
+	}
+	pAttr = PH7_ClassExtractConstant(pClass,(const char *)SyBlobData(&pMem->sBlob),SyBlobLength(&pMem->sBlob));
+	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
+	 || (pAttr->iFlags & PH7_CLASS_ATTR_ENUMCASE) || pAttr->iProtection != PH7_CLASS_PROT_PUBLIC ){
+		return 0;
+	}
+	if( PH7_VmMaterializeClassConst(pVm,pClass,pAttr) != SXRET_OK || pAttr->nIdx == SXU32_HIGH ){
+		return 0;
+	}
+	pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pAttr->nIdx);
+	if( pVal == 0 || (pVal->iFlags & (MEMOBJ_OBJ|MEMOBJ_RES)) ){
+		return 0;
+	}
+	if( (pVal->iFlags & MEMOBJ_HASHMAP) && !ReflectArrayIsConst(pVm,(ph7_hashmap *)pVal->x.pOther) ){
+		return 0;
+	}
+	ReflectExprZval(pOut,pVal);
+	return 1;
+}
 /*
  * bFoldEngine: fold an engine constant into its value, as php's compiler does for
  * a PROPERTY default (a parameter default keeps the name it was written with).
@@ -12521,8 +12577,11 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 				ph7_value sEngine;
 				if( (pLit->iFlags & MEMOBJ_STRING) == 0 || SyBlobLength(&pLit->sBlob) < 1 ){ bOk = 0; break; }
 				PH7_MemObjInit(pVm,&sEngine);
-				if( bFoldEngine && PH7_ClassEngineConstantValue(pVm,pI,&sEngine) ){
-					/* php's compiler folded it: the value, not the name */
+				if( bFoldEngine && pI->p3 == 0 && PH7_ClassEngineConstantValue(pVm,pI,&sEngine) ){
+					/* php's compiler folded it: the value, not the name. Only a
+					 * name that resolved globally: an unqualified one inside a
+					 * namespace is looked up as N\NAME first, which compiles to
+					 * no constant php knows, so it stays the name. */
 					ReflectExprZval(&aStack[nTop].sText,&sEngine);
 				}else if( pI->p3 ){
 					/* the namespaced (or imported) name php resolved first */
@@ -12557,6 +12616,17 @@ static int ReflectExprText(ph7_context *pCtx,SySet *pByteCode,SyBlob *pOut,int b
 			SyBlobReset(&aStack[nTop].sText);
 			zCls = (const char *)SyBlobData(&pCls->sBlob);
 			nCls = SyBlobLength(&pCls->sBlob);
+			if( bFoldEngine && ReflectExprFoldClassConst(pVm,zCls,nCls,pMem,&aStack[nTop].sText) ){
+				/* php's compiler substitutes a class constant it already knows
+				 * (zend_try_ct_eval_class_const): the value, not the name */
+				aStack[nTop].iPrec = 1000;
+				aStack[nTop].bConst = 0;
+				aStack[nTop].bAutoKey = 0;
+				aStack[nTop].bNewHead = 0;
+				aStack[nTop].nStart = i - 2;
+				nTop++;
+				continue;
+			}
 			if( ReflectClassRefQualified(zCls,nCls) ){
 				/* php prints a class constant's class qualified when the source
 				 * wrote it so or a namespace resolved it: `\App\Bar::BAZ`,
