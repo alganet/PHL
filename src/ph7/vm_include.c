@@ -2087,6 +2087,12 @@ PH7_PRIVATE int vm_builtin_spl_autoload(ph7_context *pCtx,int nArg,ph7_value **a
 	if( nClass < 1 ){
 		return SXRET_OK;
 	}
+	/* php drops ONE leading `\` from the name it builds the file from and asks the
+	 * class table about: `spl_autoload("\\Foo")` loads foo.inc. */
+	if( zClass[0] == '\\' ){
+		zClass++;
+		nClass--;
+	}
 	/* The list to try: the argument when there is one, and the standing
 	 * spl_autoload_extensions() setting otherwise. */
 	if( nArg >= 2 && !ph7_value_is_null(apArg[1]) ){
@@ -2141,16 +2147,23 @@ PH7_PRIVATE int vm_builtin_spl_autoload(ph7_context *pCtx,int nArg,ph7_value **a
 		SyBlobNullAppend(&sPath);
 		/* Try to include the file */
 		SyStringInitFromBuf(&sFile,(const char *)SyBlobData(&sPath),SyBlobLength(&sPath));
-		rc = VmExecIncludedFile(pCtx,&sFile,FALSE,0);
+		/* php's spl_autoload() is include_ONCE: a file already included is skipped
+		 * (the next extension is tried), and one that ran ends the search only
+		 * when the class now exists -- `foo.inc` that declares nothing lets
+		 * `foo.php.inc` run after it. */
+		rc = VmExecIncludedFile(pCtx,&sFile,TRUE,0);
 		if( rc == PH7_ABORT ){
 			SyBlobRelease(&sPath);
 			return PH7_ABORT;
 		}
-		if( rc == SXRET_OK || rc == PH7_EXCEPTION ){
-			/* Included — or it threw, which ends the search too: the remaining
-			 * extensions are not tried after a file has already run. */
+		if( rc == PH7_EXCEPTION ){
+			/* It threw, which ends the search: php's loop stops on EG(exception). */
 			SyBlobRelease(&sPath);
-			return rc == PH7_EXCEPTION ? rc : SXRET_OK;
+			return rc;
+		}
+		if( rc == SXRET_OK && nClass > 0 && PH7_VmClassEntry(pCtx->pVm,zClass,(sxu32)nClass) != 0 ){
+			SyBlobRelease(&sPath);
+			return SXRET_OK;
 		}
 		/* Move past the comma */
 		zCur = zComma;
