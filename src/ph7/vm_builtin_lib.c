@@ -1424,6 +1424,11 @@ static int vm_builtin_NoDiscard_construct(ph7_context *pCtx,int nArg,ph7_value *
 	PH7_MemObjInit(pCtx->pVm,&sVal);
 	if( nArg > 0 ){
 		PH7_MemObjStore(apArg[0],&sVal);
+		if( (sVal.iFlags & (MEMOBJ_NULL|MEMOBJ_STRING)) == 0 ){
+			/* `?string $message`: the screen admitted a scalar or a Stringable,
+			 * and php's parameter holds it CONVERTED (`new NoDiscard(5)` is "5") */
+			PH7_MemObjToStringUV(&sVal);
+		}
 	}
 	PH7_NativeSetProp(pCtx->pVm,pThis,"message",sizeof("message")-1,&sVal);
 	PH7_MemObjRelease(&sVal);
@@ -1445,6 +1450,9 @@ static int vm_builtin_Deprecated_construct(ph7_context *pCtx,int nArg,ph7_value 
 		PH7_MemObjInit(pCtx->pVm,&sVal);
 		if( n < nArg ){
 			PH7_MemObjStore(apArg[n],&sVal);
+			if( (sVal.iFlags & (MEMOBJ_NULL|MEMOBJ_STRING)) == 0 ){
+				PH7_MemObjToStringUV(&sVal);   /* (`?string`, as NoDiscard's) */
+			}
 		}
 		PH7_NativeSetProp(pCtx->pVm,pThis,azSlot[n],SyStrlen(azSlot[n]),&sVal);
 		PH7_MemObjRelease(&sVal);

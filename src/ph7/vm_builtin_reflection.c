@@ -711,7 +711,8 @@ static VmCallArgMap *ReflectDoorArgMap(ph7_context *pCtx, SyString *aNames, sxu3
  * declaration is what was checked — so an abstract or private-ctor attribute
  * class reaches the engine's own Error, not a ReflectionException.
  */
-static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph7_value *pArgs)
+static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph7_value *pArgs,
+	int bStrict)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class *pClass;
@@ -778,7 +779,7 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 			SyZero(&sMap,sizeof(sMap)); /* new map fields must read unset, not stack garbage */
 			sMap.bHasNamed = 1;
 			sMap.bIsNamespaced = 0;
-			sMap.bStrict = 0;
+			sMap.bStrict = (sxu8)bStrict;
 			sMap.nTotal = SySetUsed(&aArg);
 			sMap.aNames = aNames;
 			pVm->bAttrCtorCall = 1;
@@ -786,6 +787,16 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
 				(ph7_value **)SySetBasePtr(&aArg), &sMap);
 			pVm->bAttrCtorCall = 0;
 			SyMemBackendFree(&pVm->sAllocator, aNames);
+		}else if( bStrict ){
+			/* the declaring file's strict mode rides on the call's map */
+			VmCallArgMap sMap;
+			SyZero(&sMap,sizeof(sMap));
+			sMap.bStrict = 1;
+			sMap.nTotal = SySetUsed(&aArg);
+			pVm->bAttrCtorCall = 1;
+			rc = PH7_VmCallClassMethodMap(pVm, pThis, pCons, 0, (int)SySetUsed(&aArg),
+				(ph7_value **)SySetBasePtr(&aArg), &sMap);
+			pVm->bAttrCtorCall = 0;
 		}else{
 			pVm->bAttrCtorCall = 1;
 			rc = PH7_VmCallClassMethod(pVm, pThis, pCons, 0, (int)SySetUsed(&aArg),
@@ -1722,7 +1733,7 @@ static ph7_class * ReflectAttrClosureScope(ph7_vm *pVm, ph7_value *pFn, ph7_vm_f
 		PH7_VmClosureScopeClass(pVm, (ph7_class_instance *)pFn->x.pOther), 0, 0);
 }
 static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 nAttrIdx, sxi32 *pRc,
-	sxu32 *pnLine)
+	sxu32 *pnLine, int *pbStrict)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SySet *pAttrs = 0;
@@ -1785,6 +1796,9 @@ static ph7_value * ReflectAttrArgs(ph7_context *pCtx, ph7_value **apArg, sxu32 n
 	if( pAttrs == 0 || (pAttrRec = (ph7_attribute *)SySetAt(pAttrs, nAttrIdx)) == 0
 	 || (pOut = ph7_context_new_array(pCtx)) == 0 ){
 		return 0;
+	}
+	if( pbStrict ){
+		*pbStrict = VmAttrIsStrict(pAttrRec);   /* the declaring file's strict_types */
 	}
 	if( pnLine ){
 		*pnLine = pAttrRec->nLine;
@@ -2677,13 +2691,13 @@ static int ReflectAttrSpec(ph7_context *pCtx, ph7_class_instance *pThis, ph7_val
 /* The receiver's evaluated arguments, or an empty array when the target no
  * longer resolves (what the chunk's `$a === null ? array() : $a` said). */
 static ph7_value * ReflectAttrOwnArgs(ph7_context *pCtx, ph7_class_instance *pThis, sxi32 *pRc,
-	sxu32 *pnLine)
+	sxu32 *pnLine, int *pbStrict)
 {
 	ph7_value *apSpec[4];
 	ph7_value *pArgs = 0;
 	*pRc = PH7_OK;
 	if( pThis && ReflectAttrSpec(pCtx, pThis, apSpec) ){
-		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), pRc, pnLine);
+		pArgs = ReflectAttrArgs(pCtx, apSpec, (sxu32)PH7_NativeAttrInt(pThis, RA_IDX), pRc, pnLine, pbStrict);
 		if( *pRc != PH7_OK ){
 			return 0;
 		}
@@ -2722,7 +2736,7 @@ static int vm_builtin_ReflectionAttribute_isRepeated(ph7_context *pCtx, int nArg
 static int vm_builtin_ReflectionAttribute_getArguments(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	sxi32 rcArgs;
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx), &rcArgs, 0);
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, PH7_ContextThis(pCtx), &rcArgs, 0, 0);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	if( rcArgs != PH7_OK ){
@@ -2794,7 +2808,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 		apSpec[1] = pNameVal;
 		apSpec[2] = pMem;
 		apSpec[3] = pIdx;
-		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl, &rcDecl, 0);
+		pDeclArgs = ReflectAttrArgs(pCtx, apSpec, nDecl, &rcDecl, 0, 0);
 		if( rcDecl != PH7_OK ){
 			return rcDecl;   /* the #[Attribute(...)] flags expression threw */
 		}
@@ -2912,7 +2926,8 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 	{
 		sxi32 rcArgs, rcNew;
 		sxu32 nAttrLine = 0, nSaveLine = pCtx->pVm->nCurLine;
-		ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, &nAttrLine);
+		int bStrict = 0;
+		ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, &nAttrLine, &bStrict);
 		if( rcArgs != PH7_OK ){
 			return rcArgs;
 		}
@@ -2921,7 +2936,7 @@ static int vm_builtin_ReflectionAttribute_newInstance(ph7_context *pCtx, int nAr
 			 * (`passed in`, `called in`) name the line the attribute is written on */
 			pCtx->pVm->nCurLine = nAttrLine;
 		}
-		rcNew = ReflectAttrInstantiate(pCtx, pNameVal, pArgs);
+		rcNew = ReflectAttrInstantiate(pCtx, pNameVal, pArgs, bStrict);
 		pCtx->pVm->nCurLine = nSaveLine;
 		return rcNew;
 	}
@@ -2936,7 +2951,7 @@ static int vm_builtin_ReflectionAttribute_toString(ph7_context *pCtx, int nArg, 
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	sxi32 rcArgs;
-	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, 0);
+	ph7_value *pArgs = ReflectAttrOwnArgs(pCtx, pThis, &rcArgs, 0, 0);
 	const char *zName = "";
 	int nName = 0;
 	SyBlob sOut;

@@ -3959,12 +3959,56 @@ static int VmAttrCtorArgsScreen(ph7_vm *pVm,ph7_attribute *pAttr,const char *zCl
  * (an array, an enum case, another object) refused with the constructor's
  * TypeError, parked. Answers FALSE on the refusal.
  */
+/* The strict_types mode of the file that WROTE the attribute: php instantiates it
+ * through a call frame carrying that mode, and the argument byte-code was compiled
+ * in that file, so its instructions say which. A native attribute's is weak. */
+PH7_PRIVATE int VmAttrIsStrict(ph7_attribute *pAttr)
+{
+	ph7_attr_arg *aArg = (ph7_attr_arg *)SySetBasePtr(&pAttr->aArgs);
+	sxu32 i;
+	for( i = 0 ; i < SySetUsed(&pAttr->aArgs) ; ++i ){
+		if( SySetUsed(&aArg[i].aByteCode) > 0 ){
+			return ((VmInstr *)SySetBasePtr(&aArg[i].aByteCode))->bStrict != 0;
+		}
+	}
+	return 0;
+}
+/*
+ * php instantiates the attribute to read it, so a refusal of its arguments comes
+ * from inside the constructor: the trace lists `NoDiscard->__construct(1234)`. The
+ * record names the internal method with the arguments as evaluated; it is linked
+ * for the screens below and unlinked by VmAttrCtorFramePop.
+ */
+static void VmAttrCtorFramePush(ph7_vm *pVm,VmNativeCall *pRec,const char *zClass,
+	ph7_value **apArg,int nArg)
+{
+	static SyString sCtor = { "__construct", sizeof("__construct")-1 };
+	SyZero(pRec,sizeof(VmNativeCall));
+	pRec->pName = &sCtor;
+	pRec->pClass = PH7_VmExtractClass(pVm,zClass,(sxu32)SyStrlen(zClass),FALSE,0);
+	pRec->nLine = pVm->nCurLine;
+	pRec->pFrame = (void *)pVm->pFrame;
+	pRec->nIncDepth = SySetUsed(&pVm->aIncFrame);
+	pRec->pPrev = pVm->pNativeCall;
+	pRec->pCoroSide = (void *)pVm->pCoroCtx;
+	pRec->apArg = apArg;
+	pRec->nArg = nArg;
+	pVm->pNativeCall = pRec;
+}
+static void VmAttrCtorFramePop(ph7_vm *pVm,VmNativeCall *pRec)
+{
+	if( pVm->pNativeCall == pRec ){
+		pVm->pNativeCall = pRec->pPrev;
+	}
+}
 static int VmAttrCtorStringArg(ph7_vm *pVm,ph7_value *pVal,const char *zClass,
-	int iArg,const char *zParam)
+	int iArg,const char *zParam,int bStrict)
 {
 	SyBlob sMsg;
 	if( (pVal->iFlags & MEMOBJ_HASHMAP)
-	 || ((pVal->iFlags & MEMOBJ_OBJ) && PH7_MemObjIsNotStringable(pVal)) ){
+	 || ((pVal->iFlags & MEMOBJ_OBJ) && PH7_MemObjIsNotStringable(pVal))
+	 /* ...and in a strict file nothing but a string or null passes at all */
+	 || (bStrict && (pVal->iFlags & (MEMOBJ_STRING|MEMOBJ_NULL)) == 0) ){
 		char zGiven[64];
 		SyBlobInit(&sMsg,&pVm->sAllocator);
 		SyBlobFormat(&sMsg,"%s::__construct(): Argument #%d ($%s) must be of type ?string, %s given",
@@ -4059,9 +4103,19 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 		pVm->nDeprecArgLine = nSaveArgLine;
 		pVm->nDeprecAccessLine = nSaveAccessLine;
 		/* the constructor takes $message first, then $since */
-		if( (*pbMsg && !VmAttrCtorStringArg(pVm,pMsg,"Deprecated",1,"message"))
-		 || (*pbSince && !VmAttrCtorStringArg(pVm,pSince,"Deprecated",2,"since")) ){
-			return -1;
+		{
+			VmNativeCall sCtor;
+			ph7_value *apCtor[2];
+			int bRefused;
+			apCtor[0] = pMsg;
+			apCtor[1] = pSince;
+			VmAttrCtorFramePush(pVm,&sCtor,"Deprecated",apCtor,*pbSince ? 2 : (*pbMsg ? 1 : 0));
+			bRefused = (*pbMsg && !VmAttrCtorStringArg(pVm,pMsg,"Deprecated",1,"message",VmAttrIsStrict(pAttr)))
+			 || (*pbSince && !VmAttrCtorStringArg(pVm,pSince,"Deprecated",2,"since",VmAttrIsStrict(pAttr)));
+			VmAttrCtorFramePop(pVm,&sCtor);
+			if( bRefused ){
+				return -1;
+			}
 		}
 		return 1;
 	}
@@ -4425,10 +4479,19 @@ for( n = 0 ; !bMsg && n < SySetUsed(&pFunc->aAttrs) ; ++n ){
 			}else{
 				continue;
 			}
-			if( !VmAttrCtorStringArg(pVm,&sMsg,"NoDiscard",1,"message") ){
-				PH7_MemObjRelease(&sMsg);
-				SyBlobRelease(&sOut);
-				return;
+			{
+				VmNativeCall sCtor;
+				ph7_value *apCtor[1];
+				int bOk;
+				apCtor[0] = &sMsg;
+				VmAttrCtorFramePush(pVm,&sCtor,"NoDiscard",apCtor,1);
+				bOk = VmAttrCtorStringArg(pVm,&sMsg,"NoDiscard",1,"message",VmAttrIsStrict(&aAttr[n]));
+				VmAttrCtorFramePop(pVm,&sCtor);
+				if( !bOk ){
+					PH7_MemObjRelease(&sMsg);
+					SyBlobRelease(&sOut);
+					return;
+				}
 			}
 			bMsg = 1;
 			break;
