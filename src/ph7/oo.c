@@ -401,6 +401,17 @@ PH7_PRIVATE int PH7_ClassInstanceAttrShadowed(ph7_vm *pVm,ph7_class_instance *pT
 		return 0;   /* no mangled slot on this class: no name can collide */
 	}
 	pName = &pMe->pAttr->sName;
+	{
+		/* The running scope's own private of the name is what the name MEANS there,
+		 * even once unset() took its slot out of the object (php resolves the
+		 * property_info by declaration, zend_get_parent_private_property). */
+		ph7_class_attr *pOwn = OoScopePrivateAttr(&(*pVm),pThis->pClass,
+			SyStringData(pName),SyStringLength(pName),
+			SyHashKey(&pThis->pClass->hAttr,(const void *)SyStringData(pName),SyStringLength(pName)));
+		if( pOwn && pOwn != pMe->pAttr ){
+			return 1;
+		}
+	}
 	for( pWalk = SyHashFirstEntry(&pThis->hAttr) ; pWalk && pWalk != pEntry ;
 	     pWalk = SyHashEntryNext(pWalk) ){
 		VmClassAttr *pOther = (VmClassAttr *)pWalk->pUserData;
@@ -412,7 +423,12 @@ PH7_PRIVATE int PH7_ClassInstanceAttrShadowed(ph7_vm *pVm,ph7_class_instance *pT
 			(const void *)SyStringData(pName),SyStringLength(pName)) != 0 ){
 			continue;
 		}
-		if( PH7_ClassInstanceAttrPresented(pOther)
+		/* Any DECLARED property of the name the scope can reach takes it -- php
+		 * resolves the name to that property_info first -- whether or not this
+		 * surface shows it: a base's private set-only virtual, or one never
+		 * initialized, still hides a child's public of the same name from the
+		 * base's scope. (A static or a per-object hidden slot is no candidate.) */
+		if( !PH7_ATTR_UNPRESENTED(pOther)
 		 && PH7_VmClassAttrAccess(&(*pVm),pThis->pClass,pOther->pAttr,FALSE) ){
 			return 1;
 		}
