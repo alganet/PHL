@@ -8625,10 +8625,35 @@ static sxi32 ReflectMethodReceiver(ph7_context *pCtx, ReflectFuncRef *pRef,
 	}
 	return PH7_OK;
 }
+/* php refuses an abstract method before it parses a single argument (invoke() and
+ * invokeArgs() run their ZPP after this test, which is why both declare their
+ * parameters with the `~` marker), and names the class and method the reflector was
+ * made for. getClosure() does not: its closure runs php's empty abstract body.
+ * Answers 1 with *pRc set when it refused. */
+static int ReflectMethodAbstract(ph7_context *pCtx, sxi32 *pRc)
+{
+	ReflectFuncRef sRef;
+	const char *zClass = "", *zName = "";
+	int nClass = 0, nName = 0;
+	ph7_class_instance *pThis;
+	if( !ReflectFuncOfThis(pCtx, &sRef) || sRef.pMeth == 0
+	 || (sRef.pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT) == 0 ){
+		return 0;
+	}
+	pThis = PH7_ContextThis(pCtx);
+	if( pThis ){
+		PH7_NativeAttrStr(pThis, "class", &zClass, &nClass);
+		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
+	}
+	*pRc = PH7_VmThrowException(pCtx, "ReflectionException",
+		"Trying to invoke abstract method %.*s::%.*s()", nClass, zClass, nName, zName);
+	return 1;
+}
 /* The by-reference rule is ReflectFunctionInvoke's (apNode, bCopy), named with the
- * method's DECLARING class, as php names it. */
-static int ReflectMethodInvoke(ph7_context *pCtx, ph7_value *pObject, int nCall, ph7_value **apCall,
-	VmCallArgMap *pMap, ph7_hashmap_node **apNode, int bCopy)
+ * method's DECLARING class, as php names it. zMethod is the door's own name, for the
+ * ?object screen php's ZPP runs after the abstract test. */
+static int ReflectMethodInvoke(ph7_context *pCtx, const char *zMethod, ph7_value *pObject, int nCall,
+	ph7_value **apCall, VmCallArgMap *pMap, ph7_hashmap_node **apNode, int bCopy)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	ReflectFuncRef sRef;
@@ -8639,19 +8664,14 @@ static int ReflectMethodInvoke(ph7_context *pCtx, ph7_value *pObject, int nCall,
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	if( sRef.pMeth->iFlags & PH7_CLASS_ATTR_ABSTRACT ){
-		/* php refuses an abstract method before it looks at the receiver, and names the
-		 * class and method the reflector was made for. getClosure() does not: its closure
-		 * runs php's empty abstract body. */
-		const char *zClass = "", *zName = "";
-		int nClass = 0, nName = 0;
-		ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-		if( pThis ){
-			PH7_NativeAttrStr(pThis, "class", &zClass, &nClass);
-			PH7_NativeAttrStr(pThis, "name", &zName, &nName);
-		}
-		return PH7_VmThrowException(pCtx, "ReflectionException",
-			"Trying to invoke abstract method %.*s::%.*s()", nClass, zClass, nName, zName);
+	if( ReflectMethodAbstract(pCtx, &rc) ){
+		return rc;
+	}
+	if( pObject && (pObject->iFlags & (MEMOBJ_OBJ|MEMOBJ_NULL)) == 0 ){
+		char zGiven[64];
+		return PH7_VmThrowException(pCtx, "TypeError",
+			"ReflectionMethod::%s(): Argument #1 ($object) must be of type ?object, %s given",
+			zMethod, VmValueGivenName(pObject, zGiven, sizeof(zGiven)));
 	}
 	rc = ReflectMethodReceiver(pCtx, &sRef, pObject, &pRecv, 0);
 	if( rc != PH7_OK ){
@@ -8701,7 +8721,7 @@ static int ReflectMethodInvoke(ph7_context *pCtx, ph7_value *pObject, int nCall,
 static int vm_builtin_ReflectionMethod_invoke(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	VmCallArgMap sMap;
-	return ReflectMethodInvoke(pCtx, nArg > 0 ? apArg[0] : 0,
+	return ReflectMethodInvoke(pCtx, "invoke", nArg > 0 ? apArg[0] : 0,
 		nArg > 1 ? nArg - 1 : 0, nArg > 1 ? &apArg[1] : 0,
 		ReflectDoorArgMap(pCtx, 0, 0, 1, &sMap), 0, 1);
 }
@@ -8712,11 +8732,20 @@ static int vm_builtin_ReflectionMethod_invokeArgs(ph7_context *pCtx, int nArg, p
 	ph7_hashmap_node **apNode = 0;
 	VmCallArgMap sMap;
 	int rc;
+	if( ReflectMethodAbstract(pCtx, &rc) ){
+		return rc;
+	}
+	if( nArg > 1 && (apArg[1]->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		char zGiven[64];
+		return PH7_VmThrowException(pCtx, "TypeError",
+			"ReflectionMethod::invokeArgs(): Argument #2 ($args) must be of type array, %s given",
+			VmValueGivenName(apArg[1], zGiven, sizeof(zGiven)));
+	}
 	SySetInit(&aCall, &pCtx->pVm->sAllocator, sizeof(ph7_value *));
 	if( nArg > 1 ){
 		ReflectCollectArgs(pCtx, apArg[1], &aCall, &aNames, &apNode);
 	}
-	rc = ReflectMethodInvoke(pCtx, nArg > 0 ? apArg[0] : 0,
+	rc = ReflectMethodInvoke(pCtx, "invokeArgs", nArg > 0 ? apArg[0] : 0,
 		(int)SySetUsed(&aCall), (ph7_value **)SySetBasePtr(&aCall),
 		aNames ? ReflectDoorArgMap(pCtx, aNames, SySetUsed(&aCall), 0, &sMap) : 0, apNode, 0);
 	if( aNames ){
@@ -9857,9 +9886,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflectionFunc(ph7_vm *pVm)
 		{ "getClosure",  PH7_MOD_PUBLIC, "?object $object = null", "@Closure",
 		  vm_builtin_ReflectionMethod_getClosure },
 		{ "getModifiers", PH7_MOD_PUBLIC, "", "@int", vm_builtin_ReflectionMethod_getModifiers },
-		{ "invoke",      PH7_MOD_PUBLIC, "?object $object, mixed ...$args", "@mixed",
+		{ "invoke",      PH7_MOD_PUBLIC, "~?object $object, mixed ...$args", "@mixed",
 		  vm_builtin_ReflectionMethod_invoke },
-		{ "invokeArgs",  PH7_MOD_PUBLIC, "?object $object, array $args", "@mixed",
+		{ "invokeArgs",  PH7_MOD_PUBLIC, "~?object $object, ~array $args", "@mixed",
 		  vm_builtin_ReflectionMethod_invokeArgs },
 		{ "getDeclaringClass", PH7_MOD_PUBLIC, "", "@ReflectionClass",
 		  vm_builtin_ReflectionMethod_getDeclaringClass },
