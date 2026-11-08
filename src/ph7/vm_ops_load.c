@@ -1782,6 +1782,13 @@ static void VmIdxMissWarn(ph7_vm *pVm,ph7_value *pTos,ph7_value *pIdx)
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
 static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr);
+/* An instance of SplFixedArray or a subclass: php's dimension handlers for the
+ * class answer empty() their own way (see OP_LOAD_IDX's empty arm). */
+static int VmIsFixedArray(ph7_vm *pVm,ph7_class_instance *pInst)
+{
+	ph7_class *pFa = PH7_VmExtractClass(&(*pVm),"SplFixedArray",sizeof("SplFixedArray")-1,FALSE,0);
+	return pFa && pInst && PH7_VmInstanceOf(pInst->pClass,pFa);
+}
 PH7_PRIVATE VmOpRc VmExecOpLoadIdx(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	if( pInstr->iP2 == VM_IDX_CTX_LIST_W_CALL ){
@@ -2592,10 +2599,24 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				pTos->nIdx = SXU32_HIGH;
 				if( !bExists ){
 					MemObjSetType(pTos,MEMOBJ_NULL);
+				}else if( iP2 == 6 && pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0
+				 && VmIsFixedArray(pVm,pInst) ){
+					/* php's SplFixedArray has_dimension hands an OVERRIDDEN
+					 * offsetExists() answer back as it is, for empty() too: the
+					 * value is never asked for, and offsetGet() never runs. */
+					MemObjSetType(pTos,MEMOBJ_BOOL);
+					pTos->x.iVal = 1;
 				}else{
 					ph7_class_method *pGet = PH7_ClassExtractMethod(pInst->pClass,
 						"offsetGet",sizeof("offsetGet")-1);
 					ph7_value sValue;
+					if( iP2 == 6 && VmIsFixedArray(pVm,pInst) ){
+						/* ...and with its own offsetExists(), the ELEMENT is judged
+						 * where it lies: a user offsetGet() is not consulted. */
+						ph7_class *pFa = PH7_VmExtractClass(&(*pVm),"SplFixedArray",
+							sizeof("SplFixedArray")-1,FALSE,0);
+						pGet = pFa ? PH7_ClassExtractMethod(pFa,"offsetGet",sizeof("offsetGet")-1) : pGet;
+					}
 					PH7_MemObjInit(&(*pVm),&sValue);
 					apArg[0] = pIdx;
 					if( pGet ){
