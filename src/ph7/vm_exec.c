@@ -3404,6 +3404,13 @@ case PH7_OP_FUNC_DECL: {
 	if( pDeclFunc ){
 		SyHashEntry *pDeclEntry = SyHashGet(&pVm->hFunction,
 			SyStringData(&pDeclFunc->sName),SyStringLength(&pDeclFunc->sName));
+		if( pDeclFunc->nLine > 0 && pInstr->iP1 == 0 && (pDeclEntry
+		 || PH7_VmNameIsInternalFunc(pVm,SyStringData(&pDeclFunc->sName),SyStringLength(&pDeclFunc->sName))) ){
+			/* php's refusal is raised by the declaration's own opline, so it names
+			 * the line the declaration STARTS on -- not the statement after it,
+			 * which is where this instruction leaves the line counter. */
+			pVm->nCurLine = pDeclFunc->nLine;
+		}
 		if( pInstr->iP1 == 0
 		 && PH7_VmNameIsInternalFunc(pVm,SyStringData(&pDeclFunc->sName),
 				SyStringLength(&pDeclFunc->sName)) ){
