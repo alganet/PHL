@@ -3025,29 +3025,206 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
-/* The replacement string's own grammar: `\` followed by a digit names a group,
- * and a group the pattern does not declare -- or any other byte after the
- * backslash -- is copied through with the backslash still attached. There is no
- * `$1` here and no way to escape a `\1`. */
-static void MbReExpand(
+/* php_mb_mbchar_bytes() under the regex encoding: how many bytes the character
+ * a lead byte opens takes, by mbfl's lead-byte tables -- php steps the
+ * replacement by these so a backslash that is the second byte of a SJIS
+ * character is no escape. */
+#define MBRE_CHAR_SINGLE 0
+#define MBRE_CHAR_UTF8   1
+#define MBRE_CHAR_EUCJP  2
+#define MBRE_CHAR_SJIS   3
+static int MbReCharKind(ph7_vm *pVm)
+{
+	const char *zName;
+	if( PH7_MbEncodingIsUtf8(pVm->iMbReEnc) ){
+		return MBRE_CHAR_UTF8;
+	}
+	zName = PH7_MbEncodingCanonical(pVm->iMbReEnc);
+	if( zName && strcmp(zName,"EUC-JP") == 0 ){
+		return MBRE_CHAR_EUCJP;
+	}
+	if( zName && strcmp(zName,"SJIS") == 0 ){
+		return MBRE_CHAR_SJIS;
+	}
+	return MBRE_CHAR_SINGLE;
+}
+static int MbReCharBytes(int iKind,unsigned char c)
+{
+	switch( iKind ){
+	case MBRE_CHAR_UTF8:
+		return c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
+	case MBRE_CHAR_EUCJP:
+		return c == 0x8E ? 2 : c == 0x8F ? 3 : c >= 0xA1 && c <= 0xFE ? 2 : 1;
+	case MBRE_CHAR_SJIS:
+		return (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF) ? 2 : 1;
+	default:
+		return 1;
+	}
+}
+/* onig_name_to_backref_number(): the group a name reads -- the last of the
+ * groups wearing it that took part, else the last of them; -1 for no such name */
+static int MbReNameToNumber(pcre2_code *pCode,const char *zName,int nName,
+	const sxu32 *aOv,int nGroup)
+{
+	char zBuf[256];
+	PCRE2_SPTR pFirst,pLast,e;
+	uint32_t nEntry = 0;
+	int iSet = -1,iLast = -1,rc;
+	if( nName < 1 || nName >= (int)sizeof(zBuf) ){
+		return -1;
+	}
+	SyMemcpy(zName,zBuf,(sxu32)nName);
+	zBuf[nName] = 0;
+	if( (int)strlen(zBuf) != nName ){
+		return -1;   /* a NUL inside is no name a pattern can declare */
+	}
+	rc = pcre2_substring_nametable_scan(pCode,(PCRE2_SPTR)zBuf,&pFirst,&pLast);
+	if( rc < 0 ){
+		return -1;
+	}
+	pcre2_pattern_info(pCode,PCRE2_INFO_NAMEENTRYSIZE,&nEntry);
+	if( pFirst == 0 ){
+		return rc < nGroup ? rc : -1;
+	}
+	for( e = pFirst ; e <= pLast ; e += nEntry ){
+		int iNum = (e[0] << 8) | e[1];
+		if( iNum >= nGroup ){
+			continue;
+		}
+		if( iNum > iLast ){
+			iLast = iNum;
+		}
+		if( aOv[2*iNum] != SXU32_HIGH && iNum > iSet ){
+			iSet = iNum;
+		}
+	}
+	return iSet >= 0 ? iSet : iLast;
+}
+/* A port of php's mb_regex_substitute(): \0..\9, \k<name>, \k'name' and
+ * \k<n>/\k'n'. A numbered reference is left as written once the pattern names
+ * a group (Oniguruma captures only named groups then); \k<01> is no number;
+ * an unknown group, an empty name or an unclosed one is copied through; a
+ * backslash is never an escape for another backslash, so \\1 is a backslash
+ * and then group 1. A group that matched nothing adds nothing. */
+static void MbReSubstitute(
 	SyBlob *pOut,
 	const char *zRepl,int nRepl,
-	const char *zSub,const sxu32 *aOv,int nGroup)
+	const char *zSub,int nSub,
+	const sxu32 *aOv,int nGroup,
+	pcre2_code *pCode,int iKind)
 {
-	int i;
-	for( i = 0 ; i < nRepl ; ++i ){
-		if( zRepl[i] == '\\' && i + 1 < nRepl
-			&& zRepl[i+1] >= '0' && zRepl[i+1] <= '9' ){
-			int iNum = zRepl[i+1] - '0';
-			if( iNum < nGroup ){
-				if( aOv[2*iNum] != SXU32_HIGH ){
-					SyBlobAppend(pOut,&zSub[aOv[2*iNum]],aOv[2*iNum+1] - aOv[2*iNum]);
-				}
-				i++;
+	const char *p = zRepl,*eos = zRepl + nRepl,*sp;
+	uint32_t nNames = 0;
+	int bNumbered,no,clen;
+	pcre2_pattern_info(pCode,PCRE2_INFO_NAMECOUNT,&nNames);
+	bNumbered = nNames == 0;   /* onig_noname_group_capture_is_active() */
+	while( p < eos ){
+		clen = MbReCharBytes(iKind,(unsigned char)p[0]);
+		if( clen != 1 || p[0] != '\\' ){
+			if( clen > (int)(eos - p) ){
+				clen = (int)(eos - p);
+			}
+			SyBlobAppend(pOut,p,(sxu32)clen);
+			p += clen;
+			continue;
+		}
+		sp = p++;
+		if( p == eos || MbReCharBytes(iKind,(unsigned char)p[0]) != 1 ){
+			/* a backslash at the end, or before a multibyte character */
+			SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+			continue;
+		}
+		no = -1;
+		switch( p[0] ){
+		case '0':
+			no = 0;
+			p++;
+			break;
+		case '1': case '2': case '3': case '4':
+		case '5': case '6': case '7': case '8': case '9':
+			if( !bNumbered ){
+				p++;
+				SyBlobAppend(pOut,sp,(sxu32)(p - sp));
 				continue;
 			}
+			no = p[0] - '0';
+			p++;
+			break;
+		case 'k': {
+			const char *zName,*zEnd;
+			char cDelim;
+			int bNum = 1;
+			p++;
+			clen = p < eos ? MbReCharBytes(iKind,(unsigned char)p[0]) : 1;
+			if( p == eos || clen != 1 || (p[0] != '<' && p[0] != '\'') ){
+				/* not a backreference delimiter */
+				p = (p + clen < eos) ? p + clen : eos;
+				SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+				continue;
+			}
+			cDelim = p[0] == '<' ? '>' : '\'';
+			zName = zEnd = p + 1;
+			while( zEnd < eos ){
+				clen = MbReCharBytes(iKind,(unsigned char)zEnd[0]);
+				if( clen != 1 ){
+					zEnd += clen;
+					bNum = 0;
+					continue;
+				}
+				if( zEnd[0] == cDelim ){
+					break;
+				}
+				if( bNum && (zEnd[0] < '0' || zEnd[0] > '9') ){
+					bNum = 0;
+				}
+				zEnd++;
+			}
+			if( zEnd - zName < 1 || zEnd >= eos ){
+				/* empty, or the closing delimiter never came */
+				p = (zEnd + 1 < eos) ? zEnd + 1 : eos;
+				SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+				continue;
+			}
+			p = zEnd + 1;
+			if( bNum ){
+				unsigned long long v = 0;
+				const char *z;
+				if( !bNumbered ){
+					SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+					continue;
+				}
+				if( zEnd - zName == 1 ){
+					no = zName[0] - '0';
+					break;
+				}
+				if( zName[0] == '0' ){
+					break;   /* "01" is not a number: kept as written */
+				}
+				for( z = zName ; z < zEnd ; ++z ){   /* (int)strtoul() */
+					v = v * 10 + (unsigned long long)(z[0] - '0');
+					if( v > 0xFFFFFFFFFFFFFFFFull / 10 ){
+						v = 0xFFFFFFFFFFFFFFFFull;
+						break;
+					}
+				}
+				no = (int)(unsigned int)(v & 0xFFFFFFFFu);
+				break;
+			}
+			no = MbReNameToNumber(pCode,zName,(int)(zEnd - zName),aOv,nGroup);
+			break;
 		}
-		SyBlobAppend(pOut,&zRepl[i],1);
+		default:
+			SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+			continue;
+		}
+		if( no < 0 || no >= nGroup ){
+			/* no such group: the escape stays in the output */
+			SyBlobAppend(pOut,sp,(sxu32)(p - sp));
+			continue;
+		}
+		if( aOv[2*no] != SXU32_HIGH && aOv[2*no] < aOv[2*no+1] && aOv[2*no+1] <= (sxu32)nSub ){
+			SyBlobAppend(pOut,&zSub[aOv[2*no]],aOv[2*no+1] - aOv[2*no]);
+		}
 	}
 }
 /* mb_ereg_replace / mb_eregi_replace / mb_ereg_replace_callback */
@@ -3122,7 +3299,7 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 			PH7_MemObjRelease(&sResult);
 			ph7_context_release_value(pCtx,pMatchArr);
 		}else{
-			MbReExpand(&sOut,zRepl,nRepl,zSub,aOv,nGroup);
+			MbReSubstitute(&sOut,zRepl,nRepl,zSub,nSub,aOv,nGroup,pCode,MbReCharKind(pCtx->pVm));
 		}
 		iFrom = aOv[1];
 		if( aOv[1] == aOv[0] ){
