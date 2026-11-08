@@ -7664,6 +7664,12 @@ static int PH7_builtin_mb_encode_mimeheader(ph7_context *pCtx,int nArg,ph7_value
 			return PH7_VmThrowException(pCtx,"ValueError",
 				"mb_encode_mimeheader(): Argument #2 ($charset) must be a valid encoding, \"%.*s\" given",nCs,zCs);
 		}
+		if( aMbEncName[iName].iEnc == MB_ENC_UTF7IMAP ){
+			/* an encoding with no MIME name (php: and Quoted-Printable, which
+			 * is gone here with the deprecated encodings) */
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_encode_mimeheader(): Argument #2 ($charset) \"%.*s\" cannot be used for MIME header encoding",nCs,zCs);
+		}
 	}else{
 		/* the language's mail charset and header encoding */
 		const char *zLang = pVm->zMbLanguage ? pVm->zMbLanguage : "neutral";
