@@ -2040,59 +2040,41 @@ static int vm_builtin_session_get_cookie_params(ph7_context *pCtx,int nArg,ph7_v
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
-/* Push one cookie parameter through the ini table, which is its only store. */
-static void VmSessSetCookieIni(ph7_vm *pVm,const char *zIni,const char *zVal,int nVal)
-{
-	ph7_value sName,sVal;
-	ph7_value *apA[2];
-	VmSessStrArg(pVm,&sName,zIni,(sxu32)SyStrlen(zIni));
-	VmSessStrArg(pVm,&sVal,zVal,(sxu32)nVal);
-	apA[0] = &sName;
-	apA[1] = &sVal;
-	VmSessCall(pVm,"ini_set",2,apA,0);
-	PH7_MemObjRelease(&sName);
-	PH7_MemObjRelease(&sVal);
-}
-static void VmSessSetCookieBool(ph7_vm *pVm,const char *zIni,int bVal)
-{
-	VmSessSetCookieIni(pVm,zIni,bVal ? "1" : "0",1);
-}
 struct VmSessCookieArgs {
 	ph7_vm *pVm;
 	int nApplied;
-	char zBadKey[64];
+	ph7_value aVal[SX_ARRAYSIZE(aSessCookieParam)];   /* what each known key said ... */
+	int aSet[SX_ARRAYSIZE(aSessCookieParam)];         /* ... when it said anything */
 };
+/* php reads the whole array first -- a key given twice keeps its last value --
+ * and writes only afterwards, in its own order (VmSessWriteCookieParams). */
 static int VmSessCookieOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 {
 	struct VmSessCookieArgs *pArgs = (struct VmSessCookieArgs *)pUserData;
 	const char *zKey;
 	int nKey = 0;
 	sxu32 n;
+	if( ph7_value_is_int(pKey) ){
+		PH7_VmThrowError(pArgs->pVm,0,PH7_CTX_WARNING,
+			"session_set_cookie_params(): Argument #1 ($lifetime_or_options) cannot contain numeric keys");
+		return PH7_OK;
+	}
 	zKey = ph7_value_to_string(pKey,&nKey);
 	for( n = 0 ; n < SX_ARRAYSIZE(aSessCookieParam) ; n++ ){
 		if( nKey == (int)SyStrlen(aSessCookieParam[n].zKey)
 		 && SyStrnicmp(zKey,aSessCookieParam[n].zKey,(sxu32)nKey) == 0 ){
+			PH7_MemObjRelease(&pArgs->aVal[n]);
 			if( aSessCookieParam[n].iKind == 2 ){
-				VmSessSetCookieBool(pArgs->pVm,aSessCookieParam[n].zIni,
-					ph7_value_to_bool(pVal));
+				ph7_value_bool(&pArgs->aVal[n],ph7_value_to_bool(pVal));
 			}else{
 				int nVal = 0;
 				const char *zVal = ph7_value_to_string(pVal,&nVal);
-				VmSessSetCookieIni(pArgs->pVm,aSessCookieParam[n].zIni,zVal,nVal);
+				ph7_value_string(&pArgs->aVal[n],zVal,nVal);
 			}
+			pArgs->aSet[n] = 1;
 			pArgs->nApplied++;
 			return PH7_OK;
 		}
-	}
-	/* php reports the key and carries on; it is only an error when NONE of the
-	 * keys were ones it knows. */
-	if( pArgs->zBadKey[0] == 0 ){
-		sxu32 nCopy = (sxu32)nKey;
-		if( nCopy > sizeof(pArgs->zBadKey)-1 ){
-			nCopy = sizeof(pArgs->zBadKey)-1;
-		}
-		SyMemcpy(zKey,pArgs->zBadKey,nCopy);
-		pArgs->zBadKey[nCopy] = 0;
 	}
 	{
 		char zMsg[160];
@@ -2102,6 +2084,41 @@ static int VmSessCookieOptWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData
 		PH7_VmThrowError(pArgs->pVm,0,PH7_CTX_WARNING,zMsg);
 	}
 	return PH7_OK;
+}
+/*
+ * php's writes, in its fixed order (lifetime, path, domain, secure, partitioned,
+ * httponly, samesite -- the table's), each through the directive's own rule with
+ * session_set_cookie_params() named in its warning: the first one refused (a
+ * negative lifetime) ends the call with FALSE, leaving the rest unwritten.
+ */
+static int VmSessWriteCookieParams(struct VmSessCookieArgs *pArgs)
+{
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(aSessCookieParam) ; n++ ){
+		const char *zVal;
+		int nVal = 0;
+		if( !pArgs->aSet[n] ){
+			continue;
+		}
+		if( aSessCookieParam[n].iKind == 2 ){
+			zVal = ph7_value_to_bool(&pArgs->aVal[n]) ? "1" : "0";
+			nVal = 1;
+		}else{
+			zVal = ph7_value_to_string(&pArgs->aVal[n],&nVal);
+		}
+		if( !PH7_VmIniSet(pArgs->pVm,aSessCookieParam[n].zIni,(sxu32)SyStrlen(aSessCookieParam[n].zIni),
+				zVal,(sxu32)nVal,"session_set_cookie_params()") ){
+			return 0;
+		}
+	}
+	return 1;
+}
+static void VmSessCookieArgsRelease(struct VmSessCookieArgs *pArgs)
+{
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(aSessCookieParam) ; n++ ){
+		PH7_MemObjRelease(&pArgs->aVal[n]);
+	}
 }
 /*
  * bool session_set_cookie_params(array|int $lifetime_or_options, ?string $path = null,
@@ -2132,46 +2149,49 @@ static int vm_builtin_session_set_cookie_params(ph7_context *pCtx,int nArg,ph7_v
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( ph7_value_is_array(apArg[0]) ){
+	{
 		struct VmSessCookieArgs sArgs;
+		sxu32 n;
+		int bOk;
 		SyZero(&sArgs,sizeof(sArgs));
 		sArgs.pVm = pVm;
-		ph7_array_walk(apArg[0],VmSessCookieOptWalker,&sArgs);
-		if( sArgs.nApplied < 1 ){
-			return PH7_VmThrowException(pCtx,"ValueError",
-				"session_set_cookie_params(): Argument #1 ($lifetime_or_options) must"
-				" contain at least 1 valid key");
+		for( n = 0 ; n < SX_ARRAYSIZE(aSessCookieParam) ; n++ ){
+			PH7_MemObjInit(pVm,&sArgs.aVal[n]);
 		}
-	}else{
-		sxi64 iLife = ph7_value_to_int64(apArg[0]);
-		char zLife[32];
-		int nLife;
-		if( iLife < 0 ){
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
-				"session_set_cookie_params(): CookieLifetime cannot be negative");
-			ph7_result_bool(pCtx,0);
-			return PH7_OK;
+		if( ph7_value_is_array(apArg[0]) ){
+			ph7_array_walk(apArg[0],VmSessCookieOptWalker,&sArgs);
+			if( sArgs.nApplied < 1 ){
+				VmSessCookieArgsRelease(&sArgs);
+				return PH7_VmThrowException(pCtx,"ValueError",
+					"session_set_cookie_params(): Argument #1 ($lifetime_or_options) must"
+					" contain at least 1 valid key");
+			}
+		}else{
+			/* the positional form: lifetime, then path, domain, secure, httponly
+			 * (aSessCookieParam's rows 0, 1, 2, 3 and 5) */
+			static const int aPos[] = { 0, 1, 2, 3, 5 };
+			sxu32 i;
+			ph7_value_int64(&sArgs.aVal[0],ph7_value_to_int64(apArg[0]));
+			sArgs.aSet[0] = 1;
+			for( i = 1 ; i < SX_ARRAYSIZE(aPos) && (int)i < nArg ; i++ ){
+				int iRow = aPos[i];
+				if( ph7_value_is_null(apArg[i]) ){
+					continue;
+				}
+				if( aSessCookieParam[iRow].iKind == 2 ){
+					ph7_value_bool(&sArgs.aVal[iRow],ph7_value_to_bool(apArg[i]));
+				}else{
+					int nVal = 0;
+					const char *zVal = ph7_value_to_string(apArg[i],&nVal);
+					ph7_value_string(&sArgs.aVal[iRow],zVal,nVal);
+				}
+				sArgs.aSet[iRow] = 1;
+			}
 		}
-		nLife = SyBufferFormat(zLife,sizeof(zLife),"%qd",iLife);
-		VmSessSetCookieIni(pVm,"session.cookie_lifetime",zLife,nLife);
-		if( nArg > 1 && !ph7_value_is_null(apArg[1]) ){
-			int nVal = 0;
-			const char *zVal = ph7_value_to_string(apArg[1],&nVal);
-			VmSessSetCookieIni(pVm,"session.cookie_path",zVal,nVal);
-		}
-		if( nArg > 2 && !ph7_value_is_null(apArg[2]) ){
-			int nVal = 0;
-			const char *zVal = ph7_value_to_string(apArg[2],&nVal);
-			VmSessSetCookieIni(pVm,"session.cookie_domain",zVal,nVal);
-		}
-		if( nArg > 3 && !ph7_value_is_null(apArg[3]) ){
-			VmSessSetCookieBool(pVm,"session.cookie_secure",ph7_value_to_bool(apArg[3]));
-		}
-		if( nArg > 4 && !ph7_value_is_null(apArg[4]) ){
-			VmSessSetCookieBool(pVm,"session.cookie_httponly",ph7_value_to_bool(apArg[4]));
-		}
+		bOk = VmSessWriteCookieParams(&sArgs);
+		VmSessCookieArgsRelease(&sArgs);
+		ph7_result_bool(pCtx,bOk);
 	}
-	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
 /*
