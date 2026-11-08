@@ -1618,7 +1618,7 @@ PH7_PRIVATE sxi32 PH7_MemObjStringIncrement(ph7_value *pObj)
 	 * (the common case under PHL's growth allocator), this is a no-op
 	 * append; on an exact-fit owned blob it triggers a single realloc. */
 	if( SyBlobLength(&pObj->sBlob) > 0 ){
-		SyBlobNullAppend(&pObj->sBlob);
+		SyBlobMakePrivate(&pObj->sBlob);
 	}
 	nLen = SyBlobLength(&pObj->sBlob);
 	if( nLen == 0 ){

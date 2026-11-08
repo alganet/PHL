@@ -4782,7 +4782,7 @@ case PH7_OP_INCR:
 					ph7_value sTyOld;
 					int bTyped = VmIncDecTypedCheck(&(*pVm),pTos->nIdx);
 					if( pInstr->iP1 == 0 && (pTos->iFlags & MEMOBJ_STRING) ){
-						SyBlobNullAppend(&pTos->sBlob);
+						SyBlobMakePrivate(&pTos->sBlob);
 					}
 					if( bTyped ){
 						PH7_MemObjInit(pVm,&sTyOld);
@@ -4972,7 +4972,7 @@ case PH7_OP_DECR:
 					ph7_value sTyOld;
 					int bTyped = VmIncDecTypedCheck(&(*pVm),pTos->nIdx);
 					if( pInstr->iP1 == 0 && (pTos->iFlags & MEMOBJ_STRING) ){
-						SyBlobNullAppend(&pTos->sBlob);
+						SyBlobMakePrivate(&pTos->sBlob);
 					}
 					if( bTyped ){
 						PH7_MemObjInit(pVm,&sTyOld);

@@ -59,6 +59,12 @@ struct SyBlob
                               * and none leaves it to mean something about a previous one.
                               * (sxmem.c's BlobSetCapacity is the one place
                               * that chooses.) */
+#define SXBLOB_NULTERM 0x10  /* A READ-ONLY view whose owner had room past the borrowed bytes
+                              * and was given a NUL there when the view was made
+                              * (PH7_MemObjLoad): SyBlobNullAppend can then answer without
+                              * copying -- after checking the NUL is still there, since the
+                              * owner may have written over it since. Meaningless without
+                              * SXBLOB_RDONLY, and cleared with it. */
 
 /* SyBlob access macros */
 #define SyBlobFreeSpace(BLOB)    ((BLOB)->mByte - (BLOB)->nByte)

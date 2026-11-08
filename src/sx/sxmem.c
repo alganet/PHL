@@ -1260,7 +1260,7 @@ PH7_PRIVATE sxi32 SyBlobReadOnly(SyBlob *pBlob,const void *pData,sxu32 nByte)
 	 * (A caller that had an owned buffer here leaked it before this flag existed too --
 	 * the contract has always been "release, then alias" -- but the flag must never
 	 * outlive the buffer it described.) */
-	pBlob->nFlags = (pBlob->nFlags & ~SXBLOB_POOLED) | SXBLOB_RDONLY;
+	pBlob->nFlags = (pBlob->nFlags & ~(SXBLOB_POOLED|SXBLOB_NULTERM)) | SXBLOB_RDONLY;
 	return SXRET_OK;
 }
 #ifndef SXBLOB_MIN_GROWTH
@@ -1370,7 +1370,7 @@ static sxi32 BlobPrepareGrow(SyBlob *pBlob,sxu32 *pByte)
 		const void *pSrc = pBlob->pBlob;
 		pBlob->pBlob = 0;
 		pBlob->mByte = 0;
-		pBlob->nFlags &= ~(SXBLOB_RDONLY|SXBLOB_POOLED);
+		pBlob->nFlags &= ~(SXBLOB_RDONLY|SXBLOB_POOLED|SXBLOB_NULTERM);
 		if( nCopy > 0 ){
 			if( BlobSetCapacity(&(*pBlob),nCopy) != SXRET_OK ){
 				/* Put the alias back: refusing to grow must not lose the bytes. */
@@ -1432,6 +1432,13 @@ PH7_PRIVATE sxi32 SyBlobNullAppend(SyBlob *pBlob)
 {
 	sxi32 rc;
 	sxu32 n;
+	if( (pBlob->nFlags & (SXBLOB_RDONLY|SXBLOB_NULTERM)) == (SXBLOB_RDONLY|SXBLOB_NULTERM)
+	 && ((const char *)pBlob->pBlob)[pBlob->nByte] == 0 ){
+		/* A borrowed view the owner already terminated: copying the whole string
+		 * to append a byte that is there anyway made every builtin reading a long
+		 * string argument O(length) per call. */
+		return SXRET_OK;
+	}
 	n = pBlob->nByte;
 	rc = SyBlobAppend(&(*pBlob),(const void *)"\0",sizeof(char));
 	if (rc == SXRET_OK ){
@@ -1501,7 +1508,7 @@ PH7_PRIVATE sxi32 SyBlobReset(SyBlob *pBlob)
 	if( pBlob->nFlags & SXBLOB_RDONLY ){
 		pBlob->pBlob = 0;
 		pBlob->mByte = 0;
-		pBlob->nFlags &= ~SXBLOB_RDONLY;
+		pBlob->nFlags &= ~(SXBLOB_RDONLY|SXBLOB_NULTERM);
 	}
 	return SXRET_OK;
 }

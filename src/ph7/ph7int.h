@@ -6875,7 +6875,16 @@ PHL_VC_DOOR sxi32 PH7_MemObjLoad(ph7_value *pSrc,ph7_value *pDest)
 		SyBlobRelease(&pDest->sBlob);
 	}
 	if( SyBlobLength(&pSrc->sBlob) > 0 ){
-		SyBlobReadOnly(&pDest->sBlob,SyBlobData(&pSrc->sBlob),SyBlobLength(&pSrc->sBlob));
+		SyBlob *pOwn = &pSrc->sBlob;
+		SyBlobReadOnly(&pDest->sBlob,SyBlobData(pOwn),SyBlobLength(pOwn));
+		if( (pOwn->nFlags & (SXBLOB_RDONLY|SXBLOB_STATIC)) == 0 && pOwn->mByte > pOwn->nByte ){
+			/* The owner is alive NOW and has room: terminate it here, once, so the
+			 * view never has to copy itself to become a C string (SXBLOB_NULTERM). */
+			((char *)pOwn->pBlob)[pOwn->nByte] = 0;
+			pDest->sBlob.nFlags |= SXBLOB_NULTERM;
+		}else if( (pOwn->nFlags & (SXBLOB_RDONLY|SXBLOB_NULTERM)) == (SXBLOB_RDONLY|SXBLOB_NULTERM) ){
+			pDest->sBlob.nFlags |= SXBLOB_NULTERM;   /* a view of a terminated view */
+		}
 	}
 	return SXRET_OK;
 }
