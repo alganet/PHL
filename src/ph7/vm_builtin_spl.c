@@ -983,7 +983,19 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 	if( pKey->iFlags & MEMOBJ_NULL ){
 		/* PH7_HashmapLookup folds a NULL key to "" IN PLACE, and a declined fast path
 		 * has to hand the accessor the key it was written with (php deprecates the null
-		 * offset there). Cheaper to stand down than to probe on a copy. */
+		 * offset there). Cheaper to stand down than to probe on a copy -- except for
+		 * an ArrayObject's WRITE fetch, which php serves itself: it deprecates the
+		 * null and vivifies the "" element (`$ao[null]['k'] = 1`). */
+		if( bCreate && PH7_NativeAttr(pThis,SPL_D) != 0 ){
+			ph7_value sEmpty;
+			sxu32 nIdx;
+			PH7_VmNullOffsetDeprecate(pVm,pKey);
+			PH7_MemObjInit(pVm,&sEmpty);
+			MemObjSetType(&sEmpty,MEMOBJ_STRING);
+			nIdx = PH7_SplDimElemSlot(pVm,pThis,&sEmpty,bCreate);
+			PH7_MemObjRelease(&sEmpty);
+			return nIdx;
+		}
 		return SXU32_HIGH;
 	}
 	if( (pKey->iFlags & MEMOBJ_RES)
