@@ -4485,6 +4485,7 @@ static void PharSetSplPath(ph7_vm *pVm,ph7_class_instance *pThis,const char *zPa
 	}
 	PH7_NativeSetAttrStr(pVm,pThis,"__n",zPath,nFile);
 	PH7_NativeSetAttrStr(pVm,pThis,"__p",zPath,nDir);
+	PH7_NativeSetAttrInt(pVm,pThis,"__ni",1);   /* a name IS set (SplFileInfo's SfiNamed) */
 }
 static phl_phar * PharOfInstance(ph7_class_instance *pThis)
 {

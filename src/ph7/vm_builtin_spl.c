@@ -11234,6 +11234,7 @@ static sxi32 VmInstallSplMultipleIterator(ph7_vm *pVm)
 #define SFI_P  "__p"   /* php's path: everything before its last slash */
 #define SFI_IC "__ic"  /* php's info_class */
 #define SFI_FC "__fc"  /* php's file_class, what openFile() builds */
+#define SFI_I  "__ni"  /* 1 once file_name is SET: php's NULL vs "" (SfiNamed) */
 /* The directory-iterator half of php's struct, on the same instance: its `u.dir`
  * arm minus the handle, which cannot live in a php-visible slot (see VmDirHandle).
  * Declared by DirectoryIterator, so `SplDirIs()` is what tells the two apart. */
@@ -11312,6 +11313,7 @@ static void SfiSetName(ph7_vm *pVm,ph7_class_instance *pThis,const char *zPath,i
 	}
 	PH7_NativeSetAttrStr(pVm,pThis,SFI_N,zPath,nFile);
 	PH7_NativeSetAttrStr(pVm,pThis,SFI_P,zPath,nDir);
+	PH7_NativeSetAttrInt(pVm,pThis,SFI_I,1);
 }
 /*
  * php's `file_name`: the slot for a plain SplFileInfo, and the lazily rebuilt
@@ -11381,6 +11383,19 @@ static sxi32 SfoOpen(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pPat
  * first here too.
  */
 static int SfiBasedirRefused(ph7_context *pCtx,const char *zMethod,const char *zPath,sxi32 *pRc);
+/* A plain SplFileInfo whose constructor never ran: php's file_name is NULL, which
+ * no "" path ever is (`new SplFileInfo('')` has a name, the empty one), and every
+ * accessor that needs the name refuses. A directory iterator answers by its own
+ * state instead (SfiDirReady). */
+static int SfiNamed(ph7_context *pCtx,sxi32 *pRc)
+{
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( pThis && !SplDirIs(pCtx->pVm,pThis) && PH7_NativeAttrInt(pThis,SFI_I) == 0 ){
+		*pRc = PH7_VmThrowException(pCtx,"Error","Object not initialized");
+		return 0;
+	}
+	return 1;
+}
 static int SfiDirReady(ph7_context *pCtx,sxi32 *pRc)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -11392,7 +11407,7 @@ static int SfiDirReady(ph7_context *pCtx,sxi32 *pRc)
 		*pRc = PH7_VmThrowException(pCtx,"Error","Object not initialized");
 		return 0;
 	}
-	return 1;
+	return SfiNamed(pCtx,pRc);
 }
 /*
  * php's FileInfoFunction: the stat that backs one accessor, with the failure
@@ -11561,7 +11576,7 @@ static int vm_builtin_SplFileInfo_getFilename(ph7_context *pCtx,int nArg,ph7_val
 	const char *zTail = SfiTail(pCtx->pVm,PH7_ContextThis(pCtx),&nTail);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( !SfoChecked(pCtx,&rcChk) ){
+	if( !SfoChecked(pCtx,&rcChk) || !SfiNamed(pCtx,&rcChk) ){
 		return rcChk;
 	}
 	ph7_result_string(pCtx,zTail,nTail);
@@ -11574,7 +11589,7 @@ static int vm_builtin_SplFileInfo_getBasename(ph7_context *pCtx,int nArg,ph7_val
 	int nTail = 0,nBase = 0;
 	const char *zTail = SfiTail(pCtx->pVm,PH7_ContextThis(pCtx),&nTail);
 	const char *zBase = PH7_ExtractBaseName(zTail,nTail,&nBase);
-	if( !SfoChecked(pCtx,&rcChk) ){
+	if( !SfoChecked(pCtx,&rcChk) || !SfiNamed(pCtx,&rcChk) ){
 		return rcChk;
 	}
 	if( nArg > 0 ){
@@ -11599,7 +11614,7 @@ static int vm_builtin_SplFileInfo_getExtension(ph7_context *pCtx,int nArg,ph7_va
 	const char *zBase = PH7_ExtractBaseName(zTail,nTail,&nBase);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( !SfoChecked(pCtx,&rcChk) ){
+	if( !SfoChecked(pCtx,&rcChk) || !SfiNamed(pCtx,&rcChk) ){
 		return rcChk;
 	}
 	for( i = nBase - 1 ; i >= 0 ; --i ){
@@ -11906,6 +11921,7 @@ static sxi32 SfiMakeInfoEx(ph7_context *pCtx,ph7_class *pClass,const char *zPath
 		 * `//x` that the walk itself produced. */
 		PH7_NativeSetAttrStr(pVm,pNew,SFI_N,zPath,nPath);
 		PH7_NativeSetAttrStr(pVm,pNew,SFI_P,zDir,nDir);
+		PH7_NativeSetAttrInt(pVm,pNew,SFI_I,1);
 	}else{
 		SfiSetName(pVm,pNew,zPath,nPath);
 	}
@@ -11935,6 +11951,9 @@ static int vm_builtin_SplFileInfo_getFileInfo(ph7_context *pCtx,int nArg,ph7_val
 	rc = SfiInfoClass(pCtx,"getFileInfo",nArg > 0 ? apArg[0] : 0,0,&pClass);
 	if( rc != PH7_OK ){
 		return rc;
+	}
+	if( !SfiNamed(pCtx,&rcChk) ){
+		return rcChk;
 	}
 	if( SplDirIs(pVm,pThis) ){
 		if( SplDirState(pVm,pThis) == 0 ){
@@ -12079,6 +12098,9 @@ static int vm_builtin_SplFileInfo_openFile(ph7_context *pCtx,int nArg,ph7_value 
 			return PH7_VmThrowException(pCtx,"RuntimeException","Could not open file");
 		}
 	}
+	if( !SfiNamed(pCtx,&rcChk) ){
+		return rcChk;
+	}
 	/* Both strings are copied OUT before anything allocates or runs user code:
 	 * they are slots of the object being read, and a subclass constructor below
 	 * can rewrite or unset either one (rule 22). */
@@ -12179,7 +12201,9 @@ static sxi32 SfiFillDebug(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 	int bDir = SplDirIs(pVm,pThis) && SplDirState(pVm,pThis) != 0;
 	int nName = 0,nTail = 0,nSub = 0;
 	const char *zName;
-	int bLive = bDir ? !SplDirAtEnd(pThis) : !SplDirIs(pVm,pThis);
+	/* (a plain SplFileInfo has a fileName only once one was SET: php's NULL) */
+	int bLive = bDir ? !SplDirAtEnd(pThis)
+		: !SplDirIs(pVm,pThis) && PH7_NativeAttrInt(pThis,SFI_I) != 0;
 	/* php's get_debug_info for these merges the object's own properties in first:
 	 * whatever a subclass declared, then the container's state */
 	PH7_ClassInstanceOwnPropsToHashmap(pThis,(ph7_hashmap *)pOut->x.pOther);
@@ -12293,6 +12317,7 @@ static sxi32 VmInstallSplFileInfo(ph7_vm *pVm)
 {
 	static const PH7_NativePropDef aSfiProp[] = {
 		{ SFI_N,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
+		{ SFI_I,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SFI_P,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "", 0.0 }, 0 },
 		{ SFI_IC, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN,
 		  { 0, 0, PH7_NATIVE_VAL_STRING, 0, "SplFileInfo", 0.0 }, 0 },
