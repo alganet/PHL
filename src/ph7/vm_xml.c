@@ -1332,10 +1332,17 @@ static int vm_builtin_xml_parser_create_ns(ph7_context *pCtx,int nArg,ph7_value 
  * php's callback TypeError instead (scope policy `10, twin-paired). A
  * callable STRING like "strlen" is an ordinary callable and passes.
  */
-static int XmlHandlerIsStringy(ph7_value *pArg)
+static int XmlHandlerIsStringy(ph7_context *pCtx,ph7_value *pArg)
 {
-	return (pArg->iFlags & (MEMOBJ_STRING|MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != 0
-		&& (pArg->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0;
+	if( pArg->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ) ){
+		return 0;
+	}
+	if( pCtx->pArgMap && pCtx->pArgMap->bStrict ){
+		/* php's second parse is "OS": under strict_types only a real string is
+		 * one, and true or 10 fall through to its last-resort type error */
+		return (pArg->iFlags & MEMOBJ_STRING) != 0;
+	}
+	return (pArg->iFlags & (MEMOBJ_STRING|MEMOBJ_INT|MEMOBJ_REAL|MEMOBJ_BOOL)) != 0;
 }
 static sxi32 XmlCheckHandlerArg(ph7_context *pCtx,ph7_value *pArg,int iArgPos,const char *zParam)
 {
@@ -1343,7 +1350,7 @@ static sxi32 XmlCheckHandlerArg(ph7_context *pCtx,ph7_value *pArg,int iArgPos,co
 	if( ph7_value_is_null(pArg) ){
 		return PH7_OK;
 	}
-	if( XmlHandlerIsStringy(pArg) ){
+	if( XmlHandlerIsStringy(pCtx,pArg) ){
 		/* a string -- or a scalar php's ZPP coerces to one -- is a callable or
 		 * the method name the policy refuses */
 		ph7_value sStr;
@@ -1405,16 +1412,16 @@ static int vm_builtin_xml_set_element_handler(ph7_context *pCtx,int nArg,ph7_val
 			|| PH7_VmCallableReason(pCtx->pVm,apArg[1],zReason,sizeof(zReason)) == 0;
 		int bEndOk = ph7_value_is_null(apArg[2])
 			|| PH7_VmCallableReason(pCtx->pVm,apArg[2],zReason,sizeof(zReason)) == 0;
-		if( !bStartOk && XmlHandlerIsStringy(apArg[1]) ){
+		if( !bStartOk && XmlHandlerIsStringy(pCtx,apArg[1]) ){
 			return XmlCheckHandlerArg(pCtx,apArg[1],2,"start_handler");
 		}
-		if( bStartOk && !bEndOk && XmlHandlerIsStringy(apArg[2]) ){
+		if( bStartOk && !bEndOk && XmlHandlerIsStringy(pCtx,apArg[2]) ){
 			return XmlCheckHandlerArg(pCtx,apArg[2],3,"end_handler");
 		}
 		if( !bStartOk || !bEndOk ){
 			/* php's last resort names argument #3 only when the start handler is
 			 * null or a string; otherwise argument #2, even a callable one */
-			int bThird = ph7_value_is_null(apArg[1]) || XmlHandlerIsStringy(apArg[1]);
+			int bThird = ph7_value_is_null(apArg[1]) || XmlHandlerIsStringy(pCtx,apArg[1]);
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"xml_set_element_handler(): Argument #%d ($%s) must be of type callable|string|null",
 				bThird ? 3 : 2,bThird ? "end_handler" : "start_handler");
