@@ -8570,6 +8570,7 @@ static sxi32 VmInstallSplHeap(ph7_vm *pVm)
  */
 #define FA_A "__a"   /* the elements, 0..n-1 */
 #define FA_N "__n"   /* php's size */
+#define FA_R "__r"   /* php's cached_resize: -1, or the size asked for mid-resize */
 
 static ph7_value * FaSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -8700,27 +8701,83 @@ static int FaSizeOverflows(ph7_context *pCtx,sxi64 nSize)
 	}
 	return 0;
 }
+/*
+ * php's spl_fixedarray_resize. Shrinking or clearing runs DESTRUCTORS, and a
+ * destructor may reach the array again, so php keeps a sentinel (cached_resize)
+ * for the whole resize: a setSize() from inside is only REMEMBERED and applied
+ * once the resize is over -- the last one asked wins -- and __construct() and
+ * __unserialize() refuse to re-initialise meanwhile. The size drops BEFORE the
+ * first destructor runs (a clear to 0 first, a shrink to the new size), and the
+ * values leave the storage before any of them is released, so a destructor
+ * never finds the storage half-unlinked. php destroys a clear from the END and
+ * a shrink from the new size upwards.
+ */
 static sxi32 FaResize(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 nNew)
 {
 	sxi64 nOld = FaSize(pThis);
-	ph7_hashmap *pMap = FaMap(pVm,pThis);
+	sxi64 nCached;
+	ph7_hashmap *pMap;
+	ph7_value sDoomed;
 	sxi64 i;
+	if( nNew == nOld ){
+		return SXRET_OK;
+	}
+	if( PH7_NativeAttrInt(pThis,FA_R) >= 0 ){
+		PH7_NativeSetAttrInt(pVm,pThis,FA_R,nNew);
+		return SXRET_OK;
+	}
+	pMap = FaMap(pVm,pThis);
 	if( pMap == 0 ){
 		return SXERR_MEM;
 	}
-	for( i = nNew ; i < nOld ; ++i ){
-		ph7_hashmap_node *pNode = 0;
-		if( HashmapLookupIntKey(pMap,i,&pNode) == SXRET_OK ){
-			PH7_HashmapUnlinkNode(pNode,TRUE);
+	if( nNew > nOld ){
+		/* growing (a first initialization included) runs no destructor */
+		for( i = nOld ; i < nNew ; ++i ){
+			ph7_value sNull;
+			PH7_MemObjInit(pVm,&sNull);
+			FaPut(pVm,pThis,i,&sNull);
+			PH7_MemObjRelease(&sNull);
 		}
+		PH7_NativeSetAttrInt(pVm,pThis,FA_N,nNew);
+		if( nOld == 0 ){
+			return SXRET_OK; /* php's first initialization takes no sentinel */
+		}
+		PH7_NativeSetAttrInt(pVm,pThis,FA_R,nNew);
+	}else{
+		PH7_NativeSetAttrInt(pVm,pThis,FA_R,nNew);
+		PH7_MemObjInit(pVm,&sDoomed);
+		if( PH7_MemObjToHashmap(&sDoomed) != SXRET_OK ){
+			PH7_NativeSetAttrInt(pVm,pThis,FA_R,-1);
+			return SXERR_MEM;
+		}
+		for( i = nNew ; i < nOld ; ++i ){
+			ph7_hashmap_node *pNode = 0;
+			if( HashmapLookupIntKey(pMap,i,&pNode) == SXRET_OK ){
+				ph7_value *pVal = HashmapExtractNodeValue(pNode);
+				if( pVal ){
+					ph7_array_add_elem(&sDoomed,0,pVal);
+				}
+				PH7_HashmapUnlinkNode(pNode,TRUE);
+			}
+		}
+		if( nNew == 0 ){
+			pMap->iNextIdx = 0;
+		}
+		PH7_NativeSetAttrInt(pVm,pThis,FA_N,nNew);
+		/* the destructors, in php's order, with the array already its new size */
+		{
+			ph7_hashmap *pDoomed = (ph7_hashmap *)sDoomed.x.pOther;
+			while( pDoomed && pDoomed->nEntry > 0 ){
+				PH7_HashmapUnlinkNode(nNew == 0 ? pDoomed->pLast : pDoomed->pFirst,TRUE);
+			}
+		}
+		PH7_MemObjRelease(&sDoomed);
 	}
-	for( i = nOld ; i < nNew ; ++i ){
-		ph7_value sNull;
-		PH7_MemObjInit(pVm,&sNull);
-		FaPut(pVm,pThis,i,&sNull);
-		PH7_MemObjRelease(&sNull);
+	nCached = PH7_NativeAttrInt(pThis,FA_R);
+	PH7_NativeSetAttrInt(pVm,pThis,FA_R,-1);
+	if( nCached >= 0 && nCached != nNew ){
+		return FaResize(pVm,pThis,nCached);
 	}
-	PH7_NativeSetAttrInt(pVm,pThis,FA_N,nNew);
 	return SXRET_OK;
 }
 /* php's free_obj (spl_fixedarray_dtor): the elements die from the END, as a
@@ -8742,6 +8799,12 @@ static void FaRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 		PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
 	}
 }
+/* php's "called __construct() twice" / "mid-resize" test the re-initialising
+ * doors make: an array that holds elements, or one being resized. */
+static int FaBusy(ph7_class_instance *pThis)
+{
+	return FaSize(pThis) != 0 || PH7_NativeAttrInt(pThis,FA_R) >= 0;
+}
 static int vm_builtin_SplFixedArray_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -8761,6 +8824,9 @@ static int vm_builtin_SplFixedArray_construct(ph7_context *pCtx,int nArg,ph7_val
 		 * which is what the chunk's `$this->setSize()` reported. */
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0");
+	}
+	if( FaBusy(pThis) ){
+		return PH7_OK; /* php: a second __construct() is ignored */
 	}
 	if( FaSizeOverflows(pCtx,nSize) ){
 		return PH7_ABORT;
@@ -9078,6 +9144,9 @@ static int vm_builtin_SplFixedArray_unserializeMagic(ph7_context *pCtx,int nArg,
 	if( nArg < 1 || (apArg[0]->iFlags & MEMOBJ_HASHMAP) == 0 || pThis == 0 ){
 		return PH7_OK;
 	}
+	if( FaBusy(pThis) ){
+		return PH7_OK; /* php restores only an empty array that is not mid-resize */
+	}
 	PH7_MemObjInit(pVm,&sElems);
 	if( PH7_MemObjToHashmap(&sElems) != SXRET_OK ){
 		PH7_MemObjRelease(&sElems);
@@ -9129,6 +9198,7 @@ static sxi32 VmInstallSplFixedArray(ph7_vm *pVm)
 	static const PH7_NativePropDef aFaProp[] = {
 		{ FA_A, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 		{ FA_N, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ FA_R, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, -1, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativeMethodDef aFaMethod[] = {
 		{ "__construct",   PH7_MOD_PUBLIC, "int $size = 0", 0,
