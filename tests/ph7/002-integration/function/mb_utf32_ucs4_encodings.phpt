@@ -76,7 +76,7 @@ echo mb_internal_encoding(), " ", mb_strlen("\x00\x00\x00A\x00\x00\x00B"), "\n";
 00000041000000e90001f600 0000d80000000041
   000000410000: len=1 chk=0 u8=413f u2=41003f00 x=000000410000003f sub=0000 w=2 ord=65 up=000000410000003f split=["00000041","0000"]
   00110000: len=1 chk=1 u8=3f u2=3f00 x=0000003f sub= w=1 ord=1114112 up=00110000 split=["00110000"]
-  0000d800: len=1 chk=1 u8=eda080 u2=00d8 x=0000d800 sub= w=1 ord=55296 up=0000d800 split=["0000d800"]
+  0000d800: len=1 chk=1 u8=3f u2=00d8 x=0000d800 sub= w=1 ord=55296 up=0000d800 split=["0000d800"]
   80000000: len=1 chk=1 u8=3f u2=3f00 x=0000003f sub= w=1 ord=2147483648 up=80000000 split=["80000000"]
   7fffffff: len=1 chk=1 u8=3f u2=3f00 x=0000003f sub= w=1 ord=2147483647 up=7fffffff split=["7fffffff"]
   ffffffff: len=1 chk=0 u8=3f u2=3f00 x=0000003f sub= w=1 ord=false up=0000003f split=["ffffffff"]
@@ -88,7 +88,7 @@ echo mb_internal_encoding(), " ", mb_strlen("\x00\x00\x00A\x00\x00\x00B"), "\n";
 00000041000000e90001f600 0000d80000000041
   000000410000: len=1 chk=0 u8=413f u2=41003f00 x=000000410000003f sub=0000 w=2 ord=65 up=000000410000003f split=["00000041","0000"]
   00110000: len=1 chk=1 u8=3f u2=3f00 x=00110000 sub= w=1 ord=1114112 up=00110000 split=["00110000"]
-  0000d800: len=1 chk=1 u8=eda080 u2=00d8 x=0000d800 sub= w=1 ord=55296 up=0000d800 split=["0000d800"]
+  0000d800: len=1 chk=1 u8=3f u2=00d8 x=0000d800 sub= w=1 ord=55296 up=0000d800 split=["0000d800"]
   80000000: len=1 chk=1 u8=3f u2=3f00 x=80000000 sub= w=1 ord=2147483648 up=80000000 split=["80000000"]
   7fffffff: len=1 chk=1 u8=3f u2=3f00 x=7fffffff sub= w=1 ord=2147483647 up=7fffffff split=["7fffffff"]
   ffffffff: len=1 chk=0 u8=3f u2=3f00 x=0000003f sub= w=1 ord=false up=0000003f split=["ffffffff"]

@@ -1864,6 +1864,12 @@ static int MbConvEncId(const char *z,int n)
  * for characters from four different Unicode blocks. */
 static int MbEncHolds(int iEnc,sxu32 cp)
 {
+	if( iEnc == MB_ENC_UTF8 && cp >= 0xD800 && cp <= 0xDFFF ){
+		/* a surrogate decodes from UCS-2/UCS-4 (and entities) as itself, but
+		 * php's UTF-8 encoder refuses one: '?', or "U+D800" in long mode.
+		 * The UTF-16/32 and UCS writers take it as it stands. */
+		return 0;
+	}
 	if( iEnc == MB_ENC_UTF8 || MbEncIsUtf32(iEnc) || MbEncIsUtf16(iEnc) || MbEncIsUtf7(iEnc) ){
 		return cp <= 0x10FFFF;   /* a UCS-4 value past it has no UTF sequence */
 	}

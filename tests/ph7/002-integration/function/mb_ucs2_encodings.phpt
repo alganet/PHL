@@ -27,19 +27,19 @@ try { mb_internal_encoding('UCS-2'); echo mb_internal_encoding(), "\n"; } catch 
 var_dump(in_array("UCS-2BE", mb_list_encodings()), mb_detect_encoding("AB", ["UCS-2BE", "ASCII"]));
 --EXPECT--
 == UCS-2BE
-41c3a9eda0bd42 4 true
+41c3a93f42 4 true
 00e9d83d 3
 004100e9ffff003f 00e9 false 9786
 00410042 3 4 0041003f
 41 004100e9
 == UCS-2LE
-41c3a9eda0bd42 4 true
+41c3a93f42 4 true
 e9003dd8 3
 4100e900ffff3f00 e900 false 9786
 41004200 3 4 00413f00
 3f 4100e900
 == UCS-2
-41c3a9eda0bd42 4 true
+41c3a93f42 4 true
 00e9d83d 3
 004100e9ffff003f 00e9 false 9786
 00410042 3 4 0041003f
