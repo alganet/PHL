@@ -5209,9 +5209,21 @@ static sxi32 GenStateCompilePropertyHooksBody(ph7_gen_state *pGen,ph7_class *pCl
 					PH7_GenCompileError(pGen,E_ERROR,nHLine,"Fatal, PH7 is running out of memory");
 					return SXERR_ABORT;
 				}
+				sxi8 bAtEofIn = pGen->bChunkAtEof;
+				SySet *pFileTokens = pGen->pTokenSet;
 				pGen->pIn = (SyToken *)SySetBasePtr(&sBody);
 				pGen->pEnd = &pGen->pIn[SySetUsed(&sBody)];
+				/* The copy is the token set while it compiles, as every re-tokenized
+				 * stream is: the generator asks where the input starts and ends of
+				 * pTokenSet, and asked of the FILE's array -- which the copy is not
+				 * in -- the answer was wherever the allocator had put the two (a
+				 * `;` a statement consumed was not seen, and the body's `}` was
+				 * refused). It ends with the body's own `}`, never the file's end. */
+				pGen->pTokenSet = &sBody;
+				pGen->bChunkAtEof = 0;
 				rc = GenStateCompileFuncBody(&(*pGen),&pMeth->sFunc);
+				pGen->bChunkAtEof = bAtEofIn;
+				pGen->pTokenSet = pFileTokens;
 				pGen->pIn = &pCloser[1];
 				pGen->pEnd = pSavedEnd;
 				SySetRelease(&sBody);

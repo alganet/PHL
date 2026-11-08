@@ -2513,20 +2513,14 @@ PH7_PRIVATE int vm_builtin_spl_autoload(ph7_context *pCtx,int nArg,ph7_value **a
  * the value written. A parent without the property, or with it private, refuses
  * the way a property access from there would.
  */
-static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_class *pClass,
-	SyString *pHook,int nArg,ph7_value **apArg)
+/* The trampoline itself (VmParentHookStore): its count, then the read or the
+ * write of the store. */
+static int VmParentHookStoreBody(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_class *pClass,
+	VmClassAttr *pVmAttr,SyString *pProp,const char *zKind,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_class_attr *pDecl;
-	VmClassAttr *pVmAttr = 0;
-	SyHashEntry *pEntry;
+	SyString sProp = *pProp;
 	ph7_value *pSlot;
-	const char *zKind;
-	SyString sProp;
-	if( !PH7_VmHookSplitName(pHook,&sProp,&zKind) ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
-	}
 	{
 		/* php's trampoline for the absent hook is an internal function with a fixed
 		 * arity -- get() takes nothing and set() exactly the value -- and it counts
@@ -2537,21 +2531,6 @@ static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_cla
 				"%z::$%z::%s() expects exactly %d argument%s, %d given",
 				&pClass->sDisp,&sProp,zKind,nWant,nWant == 1 ? "" : "s",nArg);
 		}
-	}
-	pDecl = PH7_ClassExtractAttribute(pClass,sProp.zString,sProp.nByte);
-	if( pDecl == 0 || (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
-		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
-	}
-	if( pDecl->iProtection == PH7_CLASS_PROT_PRIVATE ){
-		return PH7_VmThrowException(pCtx,"Error","Cannot access private property %z::$%z",
-			&pClass->sDisp,&sProp);
-	}
-	pEntry = SyHashGet(&pRecv->hAttr,(const void *)sProp.zString,sProp.nByte);
-	if( pEntry ){
-		pVmAttr = (VmClassAttr *)pEntry->pUserData;
-	}
-	if( pVmAttr == 0 ){
-		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
 	}
 	if( zKind[0] == 'g' ){
 		if( pVmAttr->iState & VM_CLASS_ATTR_UNINIT ){
@@ -2588,6 +2567,80 @@ static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_cla
 		}
 		PH7_MemObjRelease(&sNull);
 		return PH7_OK;
+	}
+}
+static int VmParentHookStore(ph7_context *pCtx,ph7_class_instance *pRecv,ph7_class *pClass,
+	SyString *pHook,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_attr *pDecl;
+	VmClassAttr *pVmAttr = 0;
+	SyHashEntry *pEntry;
+	const char *zKind;
+	SyString sProp;
+	if( !PH7_VmHookSplitName(pHook,&sProp,&zKind) ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	pDecl = PH7_ClassExtractAttribute(pClass,sProp.zString,sProp.nByte);
+	if( pDecl == 0 || (pDecl->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
+		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
+	}
+	if( pDecl->iProtection == PH7_CLASS_PROT_PRIVATE ){
+		return PH7_VmThrowException(pCtx,"Error","Cannot access private property %z::$%z",
+			&pClass->sDisp,&sProp);
+	}
+	pEntry = SyHashGet(&pRecv->hAttr,(const void *)sProp.zString,sProp.nByte);
+	if( pEntry ){
+		pVmAttr = (VmClassAttr *)pEntry->pUserData;
+	}
+	if( pVmAttr == 0 ){
+		return PH7_VmThrowException(pCtx,"Error","Undefined property %z::$%z",&pClass->sDisp,&sProp);
+	}
+	if( pCtx->pArgMap && pCtx->pArgMap->bHasNamed ){
+		/* ...whose one parameter is `$value` (set) or none at all (get): any other
+		 * name is refused as the arguments are passed, before the count */
+		int i;
+		for( i = 0 ; i < nArg && i < (int)pCtx->pArgMap->nTotal ; ++i ){
+			const SyString *pName = &pCtx->pArgMap->aNames[i];
+			if( pName->nByte > 0 && !(zKind[0] == 's' && pName->nByte == sizeof("value")-1
+			     && SyMemcmp(pName->zString,"value",sizeof("value")-1) == 0) ){
+				return PH7_VmThrowException(pCtx,"Error","Unknown named parameter $%z",pName);
+			}
+		}
+	}
+	{
+		/* Resolved: php's trampoline is called from here on, and what refuses
+		 * inside it -- its count, an uninitialized read, the type of a store --
+		 * shows it as a frame, `P->$x::get()`. What refused before it (the
+		 * property, its visibility, a named argument as it was passed) did not. */
+		VmNativeCall *pNat = pVm->pNativeCall;
+		SyString *pSavedName = 0,sFrame;
+		ph7_class *pSavedClass = 0;
+		int bSavedStatic = 0,rc;
+		SyBlob sName;
+		SyBlobInit(&sName,&pVm->sAllocator);
+		SyBlobFormat(&sName,"$%z::%s",&sProp,zKind);
+		SyStringInitFromBuf(&sFrame,SyBlobData(&sName),SyBlobLength(&sName));
+		if( pNat && pNat->pName == &pCtx->pFunc->sName ){
+			pNat->bElided = 0;
+			pSavedName = pNat->pName;
+			pSavedClass = pNat->pClass;
+			bSavedStatic = pNat->bStatic;
+			pNat->pName = &sFrame;
+			pNat->pClass = pClass;
+			pNat->bStatic = 0;
+		}else{
+			pNat = 0;
+		}
+		rc = VmParentHookStoreBody(pCtx,pRecv,pClass,pVmAttr,&sProp,zKind,nArg,apArg);
+		if( pNat ){
+			pNat->pName = pSavedName;
+			pNat->pClass = pSavedClass;
+			pNat->bStatic = bSavedStatic;
+		}
+		SyBlobRelease(&sName);
+		return rc;
 	}
 }
 static int VmMagicCallDispatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
