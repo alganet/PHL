@@ -1813,7 +1813,7 @@ static int VmAutoloadScopeKeyword(const char *z,sxu32 n)
 	return (n == 4 && SyStrnicmp(z,"self",4) == 0)
 	    || (n == 6 && (SyStrnicmp(z,"parent",6) == 0 || SyStrnicmp(z,"static",6) == 0));
 }
-static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
+static int VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 {
 	ph7_value *pTarget = 0,*pName = 0;
 	ph7_class *pClass = 0;
@@ -1822,6 +1822,7 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 	sxu32 nName;
 	ph7_hashmap *pMap;
 	ph7_value sElem;
+	int bTramp;
 	PH7_MemObjInit(pVm,pOut);
 	PH7_MemObjStore(pCb,pOut);
 	if( pCb->iFlags & MEMOBJ_STRING ){
@@ -1856,7 +1857,7 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 					PH7_MemObjStringAppend(pOut,&c,1);
 				}
 			}
-			return;
+			return 0;
 		}
 		/* `self::m` / `parent::m` / `static::m`: php resolves the keyword against
 		 * the scope that REGISTERS it, and keeps that class -- asked FIRST, since
@@ -1869,7 +1870,7 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 		ph7_hashmap *pIn = (ph7_hashmap *)pCb->x.pOther;
 		if( pIn == 0 || pIn->nEntry != 2 || !PH7_VmArrayCallableParts(pVm,pIn,&pTarget,&pName)
 		 || (pName->iFlags & MEMOBJ_STRING) == 0 ){
-			return;
+			return 0;
 		}
 		if( (pTarget->iFlags & MEMOBJ_STRING) && (pTarget->iFlags & MEMOBJ_OBJ) == 0
 		 && VmAutoloadScopeKeyword((const char *)SyBlobData(&pTarget->sBlob),SyBlobLength(&pTarget->sBlob)) ){
@@ -1885,23 +1886,28 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 			sxu32 k;
 			for( k = 0 ; k + 1 < nName ; ++k ){
 				if( zName[k] == ':' && zName[k+1] == ':' ){
-					return; /* `['C','parent::m']`: left as it was given */
+					return 0; /* `['C','parent::m']`: left as it was given */
 				}
 			}
 		}
 		if( (pTarget->iFlags & MEMOBJ_OBJ) == 0 && (pTarget->iFlags & MEMOBJ_STRING) == 0 ){
-			return;
+			return 0;
 		}
 	}else{
-		return; /* a Closure or an invokable object is its own record */
+		return 0; /* a Closure or an invokable object is its own record */
 	}
 	if( pClass == 0 || nName < 1 ){
-		return;
+		return 0;
 	}
 	pMeth = PH7_ClassExtractMethod(pClass,zName,nName);
+	/* php's record keeps the FUNCTION the name resolved to from this scope, and a
+	 * __call/__callStatic trampoline is never equal to the real method of that
+	 * name: `[$o,'prot']` registered inside the class is not removed by the same
+	 * array unregistered from outside it, where it reaches __call. */
+	bTramp = !PH7_VmFccMethodIsDirect(pVm,pClass,zName,nName);
 	pMap = PH7_NewHashmap(pVm,0,0);
 	if( pMap == 0 ){
-		return;
+		return 0;
 	}
 	PH7_MemObjInit(pVm,&sElem);
 	if( pTarget && (pTarget->iFlags & MEMOBJ_OBJ)
@@ -1913,7 +1919,8 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 	PH7_HashmapInsert(pMap,0,&sElem);
 	PH7_MemObjRelease(&sElem);
 	PH7_MemObjInit(pVm,&sElem);
-	if( pMeth ){
+	if( pMeth && !bTramp ){
+		/* (a trampoline's name is the one it was CALLED by, compared as given) */
 		PH7_MemObjStringAppend(&sElem,pMeth->sFunc.sName.zString,pMeth->sFunc.sName.nByte);
 	}else{
 		PH7_MemObjStringAppend(&sElem,zName,nName);
@@ -1924,6 +1931,7 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 	PH7_MemObjInit(pVm,pOut);
 	pOut->x.pOther = pMap;
 	MemObjSetType(pOut,MEMOBJ_HASHMAP);
+	return bTramp;
 }
 /*
  * php keeps the loaders in a HashTable, and a running autoload walk addresses its
@@ -1982,6 +1990,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 	ph7_vm *pVm = pCtx->pVm;
 	ph7_value sDefault,sCanon,*pCb;
 	int iPrepend = 0;
+	int bTramp;
 	sxu32 n;
 	PH7_MemObjInit(pVm,&sDefault);
 	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
@@ -2017,10 +2026,10 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 			"Argument #2 ($do_throw) has been ignored, spl_autoload_register() will always throw");
 	}
 	/* Check for duplicates: against the RESOLVED record (VmAutoloadCanon) */
-	VmAutoloadCanon(pVm,pCb,&sCanon);
+	bTramp = VmAutoloadCanon(pVm,pCb,&sCanon);
 	for( n = 0 ; n < SySetUsed(&pVm->aAutoload) ; ++n ){
 		VmAutoloadCB *pExisting = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pExisting && !pExisting->bHole && PH7_MemObjCmp(&pExisting->sCallback,&sCanon,TRUE,0) == 0 ){
+		if( pExisting && !pExisting->bHole && pExisting->bTramp == (sxu8)bTramp && PH7_MemObjCmp(&pExisting->sCallback,&sCanon,TRUE,0) == 0 ){
 			/* Already registered */
 			PH7_MemObjRelease(&sCanon);
 			PH7_MemObjRelease(&sDefault);
@@ -2034,6 +2043,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 	}
 	/* Store the callback */
 	SyZero(&sEntry,sizeof(VmAutoloadCB));
+	sEntry.bTramp = (sxu8)bTramp;
 	PH7_MemObjInit(pVm,&sEntry.sCallback);
 	PH7_MemObjInit(pVm,&sEntry.sInvoke);
 	PH7_MemObjStore(&sCanon,&sEntry.sCallback);
@@ -2086,6 +2096,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph
 	ph7_value sCanon;
 	sxu32 n,nEntry;
 	sxi32 rc;
+	int bTramp;
 	if( nArg < 1 ){
 		ph7_result_bool(pCtx,0);
 		return SXRET_OK;
@@ -2095,11 +2106,11 @@ PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph
 	if( rc != PH7_OK ){
 		return rc;
 	}
-	VmAutoloadCanon(pVm,apArg[0],&sCanon);
+	bTramp = VmAutoloadCanon(pVm,apArg[0],&sCanon);
 	nEntry = SySetUsed(&pVm->aAutoload);
 	for( n = 0 ; n < nEntry ; ++n ){
 		VmAutoloadCB *pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pEntry && !pEntry->bHole && PH7_MemObjCmp(&pEntry->sCallback,&sCanon,TRUE,0) == 0 ){
+		if( pEntry && !pEntry->bHole && pEntry->bTramp == (sxu8)bTramp && PH7_MemObjCmp(&pEntry->sCallback,&sCanon,TRUE,0) == 0 ){
 			/* Found: php's zend_hash_del_bucket leaves a HOLE where it stood (a
 			 * running walk's position must not move), and trims only the tail */
 			PH7_MemObjRelease(&pEntry->sCallback);

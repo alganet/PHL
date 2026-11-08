@@ -8877,6 +8877,8 @@ struct VmAutoloadCB
 	ph7_value sCallback; /* Autoload callback (string or [obj,method] array) */
 	ph7_value sInvoke;   /* Its registration-scope closure, or NULL (PH7_VmBindCallbackScope) */
 	sxu8 bHole;          /* Unregistered: a php bucket left UNDEF (PH7_VmAutoloadNextPos) */
+	sxu8 bTramp;         /* Resolved to __call/__callStatic where it was registered: never
+	                      * the same record as the real method (VmAutoloadCanon) */
 };
 /* Shutdown-callback record (register_shutdown_function in vm_builtin_call.c;
  * invoked by VmInvokeShutdownCallbacks in vm.c) */
