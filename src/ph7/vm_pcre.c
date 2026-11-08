@@ -2954,14 +2954,20 @@ static sxu32 MbReStep(const char *z,int n,sxu32 i,int bUtf8)
 	}
 	return i + k;
 }
-/* mb_split. A zero-width match does not split -- an empty pattern answers the
- * whole subject as one piece. $limit caps the number of PIECES: the last one
- * holds everything that is left, and a limit below 1 is the whole subject. */
+/* A port of php's mb_split() loop. The limit is read as php's unsigned count:
+ * a positive limit allows limit-1 cuts, 0 and 1 allow none, a negative one is
+ * no limit. A match ending past the cursor cuts the piece before it -- an
+ * EMPTY match too (mb_split('(?=b)','abab') is a,ba,b) -- and moves both the
+ * cursor and the piece start to its end; a match ending AT the cursor steps
+ * the cursor one BYTE. A match that starts at the very end of the subject is
+ * php's "search failure" (a warning, and false). The last piece is whatever
+ * is left, "" when nothing is. */
 static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zPat,*zSub;
-	int nPat,nSub,iSyntax,nGroup = 0,nPiece = 0,iLimit = -1;
-	sxu32 iOpt,nCapture = 0,*aOv,iStart = 0,iFrom = 0;
+	int nPat,nSub,iSyntax,nGroup = 0,rc,bFail = 0;
+	sxu32 iOpt,nCapture = 0,*aOv,iPos = 0,iChunk = 0;
+	sxu64 nCount = (sxu64)-1;
 	pcre2_code *pCode;
 	ph7_value *pArray,*pVal;
 	int bUtf8;
@@ -2969,12 +2975,10 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	zPat = ph7_value_to_string(apArg[0],&nPat);
 	zSub = ph7_value_to_string(apArg[1],&nSub);
 	if( nArg > 2 ){
-		iLimit = PH7_ValueToIntSat(apArg[2]);
-		if( iLimit == 0 ){
-			/* php reads a zero limit as one piece -- the whole subject. Only a
-			 * NEGATIVE limit is "no limit". */
-			iLimit = 1;
-		}
+		nCount = (sxu64)ph7_value_to_int64(apArg[2]);
+	}
+	if( nCount > 0 ){
+		nCount--;
 	}
 	if( !PH7_MbBufferValid(zSub,(sxu32)nSub,pCtx->pVm->iMbReEnc) ){
 		ph7_result_bool(pCtx,0);   /* (php asks before the pattern compiles) */
@@ -2997,31 +3001,50 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	bUtf8 = PH7_MbEncodingIsUtf8(pCtx->pVm->iMbReEnc);
 	pArray = ph7_context_new_array(pCtx);
 	pVal = ph7_context_new_scalar(pCtx);
-	while( iStart <= (sxu32)nSub ){
-		if( iLimit > 0 && nPiece + 1 >= iLimit ){
-			break;
-		}
-		if( MbReMatch(pCode,nCapture,zSub,nSub,iStart,aOv,&nGroup) <= 0 ){
-			break;
-		}
-		if( aOv[1] == aOv[0] ){
-			/* Zero-width: no split here, step over one character and retry. */
-			iStart = MbReStep(zSub,nSub,aOv[0],bUtf8);
-			if( iStart > (sxu32)nSub ){
-				break;
-			}
+	while( nCount != 0 && iPos < (sxu32)nSub ){
+		if( bUtf8 && ((unsigned char)zSub[iPos] & 0xC0) == 0x80 ){
+			/* The byte step left the cursor inside a character. Oniguruma
+			 * searches from there anyway and finds the empty match a split
+			 * pattern has there; PCRE2 cannot start inside one, so step on. */
+			iPos++;
 			continue;
 		}
-		ph7_value_string(pVal,&zSub[iFrom],(int)(aOv[0] - iFrom));
-		ph7_array_add_elem(pArray,0,pVal);
-		ph7_value_reset_string_cursor(pVal);
-		nPiece++;
-		iFrom = iStart = aOv[1];
+		rc = MbReMatch(pCode,nCapture,zSub,nSub,iPos,aOv,&nGroup);
+		if( rc <= 0 ){
+			break;
+		}
+		if( iPos < aOv[1] ){
+			if( aOv[0] < (sxu32)nSub && aOv[0] >= iChunk ){
+				ph7_value_string(pVal,&zSub[iChunk],(int)(aOv[0] - iChunk));
+				ph7_array_add_elem(pArray,0,pVal);
+				ph7_value_reset_string_cursor(pVal);
+				nCount--;
+			}else{
+				bFail = 1;
+				break;
+			}
+			iChunk = iPos = aOv[1];
+		}else{
+			iPos++;
+		}
 	}
-	ph7_value_string(pVal,&zSub[iFrom],nSub - (int)iFrom);
+	SyMemBackendFree(&pCtx->pVm->sAllocator,aOv);
+	if( bFail ){
+		/* (Oniguruma's text for the -2 php reports) */
+		ph7_context_release_value(pCtx,pVal);
+		ph7_context_release_value(pCtx,pArray);
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"mbregex search failure in mbsplit(): no support in this configuration");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( (sxu32)nSub > iChunk ){
+		ph7_value_string(pVal,&zSub[iChunk],nSub - (int)iChunk);
+	}else{
+		ph7_value_string(pVal,"",0);
+	}
 	ph7_array_add_elem(pArray,0,pVal);
 	ph7_context_release_value(pCtx,pVal);
-	SyMemBackendFree(&pCtx->pVm->sAllocator,aOv);
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
