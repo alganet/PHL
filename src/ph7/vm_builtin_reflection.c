@@ -2326,6 +2326,7 @@ static const char *const azReflectTarget[] = {
 };
 
 static void ReflectExportValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth);
+static void ReflectExportValueMode(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth, int bEval);
 
 /*
  * A string the way php's reflection prints one, in either of php's TWO quotings.
@@ -2433,7 +2434,7 @@ static void ReflectExportReal(ph7_vm *pVm, SyBlob *pOut, ph7_real rVal)
  * for EVERY entry. That is why `[1, 'k' => 2]` comes out as
  * `[0 => 1, 'k' => 2]` while `[[1], [2 => 3]]` keeps its outer keys silent.
  */
-static void ReflectExportArray(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth)
+static void ReflectExportArray(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth, int bEval)
 {
 	ph7_hashmap *pMap = (ph7_hashmap *)pVal->x.pOther;
 	ph7_hashmap_node *pEntry;
@@ -2463,7 +2464,7 @@ static void ReflectExportArray(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 			}
 			SyBlobAppend(pOut, " => ", sizeof(" => ")-1);
 		}
-		ReflectExportValue(pCtx, pOut, pMember, iDepth + 1);
+		ReflectExportValueMode(pCtx, pOut, pMember, iDepth + 1, bEval);
 		pEntry = pEntry->pPrev; /* Reverse link: insertion order */
 	}
 	SyBlobAppend(pOut, "]", sizeof(char));
@@ -2551,8 +2552,17 @@ static void ReflectExportConstValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *
  * object is rebuilt from its own properties: same shape, not always the same
  * bytes. An enum case — the one object php's own value formatter handles —
  * matches exactly.
+ *
+ * bEval is php's other case: a default that WAS evaluated (a property's,
+ * once its class resolved) holds a value, not an expression, and php's
+ * format_default_value writes an object there as `object(Class)`, inside an
+ * array too.
  */
 static void ReflectExportValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth)
+{
+	ReflectExportValueMode(pCtx, pOut, pVal, iDepth, 0);
+}
+static void ReflectExportValueMode(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal, int iDepth, int bEval)
 {
 	if( pVal == 0 || iDepth > REFLECT_EXPORT_MAX_DEPTH ){
 		SyBlobAppend(pOut, "NULL", sizeof("NULL")-1);
@@ -2573,6 +2583,10 @@ static void ReflectExportValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 			if( pName && SyBlobLength(&pName->sBlob) > 0 ){
 				SyBlobAppend(pOut, SyBlobData(&pName->sBlob), SyBlobLength(&pName->sBlob));
 			}
+			return;
+		}
+		if( bEval ){
+			SyBlobFormat(pOut, "object(%z)", &pObj->pClass->sName);
 			return;
 		}
 		if( ReflectValueClosure(pCtx->pVm, pVal) ){
@@ -2611,7 +2625,7 @@ static void ReflectExportValue(ph7_context *pCtx, SyBlob *pOut, ph7_value *pVal,
 		return;
 	}
 	if( pVal->iFlags & MEMOBJ_HASHMAP ){
-		ReflectExportArray(pCtx, pOut, pVal, iDepth);
+		ReflectExportArray(pCtx, pOut, pVal, iDepth, bEval);
 		return;
 	}
 	if( pVal->iFlags & MEMOBJ_BOOL ){
@@ -12993,7 +13007,7 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 		}else if( pAttr->pNativeValue ){
 			PH7_NativeLiteralValue(pCtx->pVm, pAttr->pNativeValue, &sValue);
 		}
-		ReflectExportValue(pCtx, pOut, &sValue, 0);
+		ReflectExportValueMode(pCtx, pOut, &sValue, 0, 1);
 		PH7_MemObjRelease(&sValue);
 	}
 PropDefaultDone:
