@@ -2332,13 +2332,14 @@ static int MbReSyntaxOf(ph7_vm *pVm)
 {
 	return pVm->iMbReSyntax ? (int)pVm->iMbReSyntax : MBRE_SYNTAX_DEFAULT;
 }
-/* Read an option string. The option bits are REPLACED wholesale (an empty
- * string clears them all); the syntax letter is replaced only when one is
- * present, which is why mb_regex_set_options('i') answers "ir". */
+/* Read an option string. The option bits AND the syntax are replaced
+ * wholesale: php starts every string at ruby syntax (_php_mb_regex_init_options),
+ * so mb_regex_set_options('x') after 'd' answers "xr", and an empty string
+ * clears the bits. A refused letter changes neither. */
 static int MbReParseOpt(const char *z,int n,sxu32 *pOpt,int *pSyntax,unsigned char *pBad)
 {
 	sxu32 opt = 0;
-	int i;
+	int i,iSyntax = MBRE_SYNTAX_DEFAULT;
 	for( i = 0 ; i < n ; ++i ){
 		switch( z[i] ){
 		case 'i': opt |= MBRE_OPT_IGNORECASE; break;
@@ -2352,7 +2353,7 @@ static int MbReParseOpt(const char *z,int n,sxu32 *pOpt,int *pSyntax,unsigned ch
 		 * POSIX grammars. PCRE2 answers all eight. */
 		case 'j': case 'u': case 'g': case 'c':
 		case 'r': case 'z': case 'b': case 'd':
-			*pSyntax = (unsigned char)z[i];
+			iSyntax = (unsigned char)z[i];
 			break;
 		default:
 			*pBad = (unsigned char)z[i];
@@ -2360,6 +2361,7 @@ static int MbReParseOpt(const char *z,int n,sxu32 *pOpt,int *pSyntax,unsigned ch
 		}
 	}
 	*pOpt = opt;
+	*pSyntax = iSyntax;
 	return 0;
 }
 /* ...and write one back. php's order is i, x, the line pair, l, n, syntax --
