@@ -2521,7 +2521,14 @@ PH7_PRIVATE int PH7_builtin_stream_get_line(ph7_context *pCtx,int nArg,ph7_value
 			return PH7_OK;
 		}
 		if( bEof ){
-			/* EOF: the remainder as-is, false when nothing is left. */
+			/* The fill brought nothing. Only the stream's real END answers the
+			 * remainder as-is (false when nothing is left): on a non-blocking
+			 * stream "nothing YET" is php's false with the bytes kept buffered,
+			 * since a line is never handed out incomplete otherwise. */
+			if( !pDev->bEof ){
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
 			if( nAvail > 0 ){
 				pDev->nOfft += nAvail;
 				ph7_result_string(pCtx,zData,(int)nAvail);
