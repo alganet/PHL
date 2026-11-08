@@ -316,6 +316,9 @@ typedef struct tok_state tok_state;
 struct tok_state {
 	ph7_context *pCtx;
 	ph7_value   *pArray;   /* output array being built */
+	ph7_class_instance *pExc;/* PhpToken::tokenize(): what building one instance threw (a
+	                          * failing property default); the scan stops there, php's
+	                          * add_token returning on the first failed object_init */
 	ph7_class   *pTokClass;/* PhpToken::tokenize(): build INSTANCES of this class instead of
 	                        * php's [id,text,line] tuples (php's own add_token branch) */
 	int          iPos;     /* byte offset of the next token, php's `text - yy_start` */
@@ -398,8 +401,32 @@ static void tok_bump_lines(tok_state *ts,const unsigned char *z,const unsigned c
 static void tok_object(tok_state *ts,int iId,const char *z,int n,int iLine)
 {
 	ph7_vm *pVm = ts->pCtx->pVm;
-	ph7_class_instance *pObj = PH7_NewClassInstance(pVm,ts->pTokClass);
+	ph7_class_instance *pObj,*pExc,*pExcIn = pVm->pFencedExc;
+	sxu32 nFenceIn = pVm->nThrowFence;
+	sxi32 nBrcIn = pVm->nBoundaryRc;
 	ph7_value sVal;
+	if( ts->pExc ){
+		return;   /* already failed: the scan is only winding down */
+	}
+	/* Built under the throw fence: a subclass whose property default throws
+	 * ends the whole call with that one exception, where letting it raise in
+	 * place ran the caller's catch and then threw again for the next token. */
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	pObj = PH7_NewClassInstance(pVm,ts->pTokClass);
+	pVm->nThrowFence = nFenceIn;
+	pExc = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	if( pExc ){
+		pVm->nBoundaryRc = nBrcIn;
+		if( pObj ){
+			pObj->iRef++;
+			PH7_ClassInstanceUnref(pObj);
+		}
+		ts->pExc = pExc;
+		ts->bStop = 1;
+		return;
+	}
 	if( pObj == 0 ){
 		ts->bOOM = 1;
 		return;
@@ -2200,6 +2227,9 @@ static int vm_builtin_PhpToken_tokenize(ph7_context *pCtx,int nArg,ph7_value **a
 		ts.bParse = 1;
 	}
 	tok_run(&ts);
+	if( ts.pExc ){
+		return PH7_VmThrowInstance(pCtx,ts.pExc);
+	}
 	if( ts.bOOM ){
 		return PH7_ContextMemoryError(pCtx);
 	}
