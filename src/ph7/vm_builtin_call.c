@@ -2367,6 +2367,12 @@ static int VmClassHasNativeIterator(ph7_vm *pVm,ph7_class *pClass)
 	pClass->iNativeIter = bYes ? 1 : 2;
 	return bYes;
 }
+/* The same question for the SPL wrappers: does php drive an instance of this class
+ * through its own C iterator rather than zend_user_iterator (and its current() cache)? */
+PH7_PRIVATE int PH7_VmClassHasNativeIterator(ph7_vm *pVm,ph7_class *pClass)
+{
+	return VmClassHasNativeIterator(pVm,pClass);
+}
 PH7_PRIVATE sxi32 PH7_VmCallIteratorMethod(
 	ph7_vm *pVm,
 	ph7_class_instance *pThis,

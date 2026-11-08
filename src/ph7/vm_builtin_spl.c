@@ -2457,6 +2457,8 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 #define IT_OFF "__off"  /* LimitIterator's offset */
 #define IT_LIM "__lim"  /* LimitIterator's count, -1 for "all" */
 #define IT_CB  "__cb"   /* CallbackFilterIterator's callback */
+#define IT_UC  "__uc"   /* NoRewindIterator: the inner's current() as zend_user_iterator cached it */
+#define IT_UF  "__uf"   /* ...and 1 while that cache is live */
 #define AP_LIST "__ai"  /* AppendIterator's php `u.append.zarrayit`: the real ArrayIterator
                          * holding everything append()ed, whose OWN cursor is php's
                          * `u.append.iterator` -- one position, which is why
@@ -3354,11 +3356,54 @@ static int DualForwardLive(ph7_context *pCtx,const char *zName,sxu32 nLen,int bR
 	PH7_MemObjRelease(&sVal);
 	return rc == SXRET_OK ? PH7_OK : rc;
 }
+/*
+ * php reads the inner through its zend_object_iterator, and for an inner php
+ * walks with zend_user_iterator -- any class without a C iterator of its own,
+ * a userland Iterator above all -- that iterator CACHES current(): the method
+ * runs once per position, and only the wrapper's own next() (or a rewind) lets
+ * it run again. NoRewindIterator's rewind() rewinds nothing, so a second foreach
+ * that resumes a broken one answers the cached value without calling current().
+ */
+static int NoRewindUserCache(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_class_instance *pIn = DualDriver(pThis);
+	return pIn != 0 && !PH7_VmClassHasNativeIterator(pVm,pIn->pClass);
+}
 static int vm_builtin_NoRewindIterator_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_vm *pVm = pCtx->pVm;
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_value sVal,*pSlot;
+	sxi32 rc;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	return DualForwardLive(pCtx,"current",sizeof("current")-1,TRUE);
+	if( pThis == 0 || DualDriver(pThis) == 0 ){
+		return DualNotReady(pCtx);
+	}
+	if( !NoRewindUserCache(pVm,pThis) ){
+		return DualForwardLive(pCtx,"current",sizeof("current")-1,TRUE);
+	}
+	if( PH7_NativeAttrInt(pThis,IT_UF) ){
+		pSlot = PH7_NativeAttr(pThis,IT_UC);
+		if( pSlot ){
+			ph7_result_value(pCtx,pSlot);
+		}
+		return PH7_OK;
+	}
+	PH7_MemObjInit(pVm,&sVal);
+	rc = DualCall(pVm,pThis,"current",sizeof("current")-1,&sVal);
+	if( rc == SXRET_OK ){
+		pSlot = PH7_NativeAttr(pThis,IT_UC);
+		if( pSlot ){
+			PH7_MemObjRelease(pSlot);
+			PH7_MemObjInit(pVm,pSlot);
+			PH7_MemObjStore(&sVal,pSlot);
+			PH7_NativeSetAttrInt(pVm,pThis,IT_UF,1);
+		}
+		ph7_result_value(pCtx,&sVal);
+	}
+	PH7_MemObjRelease(&sVal);
+	return rc == SXRET_OK ? PH7_OK : rc;
 }
 static int vm_builtin_NoRewindIterator_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -3368,8 +3413,18 @@ static int vm_builtin_NoRewindIterator_key(ph7_context *pCtx,int nArg,ph7_value 
 }
 static int vm_builtin_NoRewindIterator_next(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( pThis && DualDriver(pThis) ){
+		/* zend_user_it_move_forward drops the cached current() before next() runs */
+		ph7_value *pSlot = PH7_NativeAttr(pThis,IT_UC);
+		PH7_NativeSetAttrInt(pCtx->pVm,pThis,IT_UF,0);
+		if( pSlot ){
+			PH7_MemObjRelease(pSlot);
+			PH7_MemObjInit(pCtx->pVm,pSlot);
+		}
+	}
 	return DualForwardLive(pCtx,"next",sizeof("next")-1,FALSE);
 }
 /* EmptyIterator: valid() is false forever, and asking for a value or a key is a
@@ -5020,6 +5075,10 @@ static sxi32 VmInstallSplDualIterators(ph7_vm *pVm)
 		  vm_builtin_InfiniteIterator_construct },
 		{ "next",        PH7_MOD_PUBLIC, "", "@void", vm_builtin_InfiniteIterator_next },
 	};
+	static const PH7_NativePropDef aNoRewindProp[] = {
+		{ IT_UC, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ IT_UF, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+	};
 	static const PH7_NativeMethodDef aNoRewindMethod[] = {
 		{ "__construct", PH7_MOD_PUBLIC, "Iterator $iterator", 0,
 		  vm_builtin_NoRewindIterator_construct },
@@ -5206,7 +5265,8 @@ static sxi32 VmInstallSplDualIterators(ph7_vm *pVm)
 		{ "InfiniteIterator", "IteratorIterator", 0, PH7_CLASS_NOCLONE,
 		  aInfiniteMethod, SX_ARRAYSIZE(aInfiniteMethod), 0, 0, 0, 0, 0, 0, 0 },
 		{ "NoRewindIterator", "IteratorIterator", 0, PH7_CLASS_NOCLONE,
-		  aNoRewindMethod, SX_ARRAYSIZE(aNoRewindMethod), 0, 0, 0, 0, 0, 0, 0 },
+		  aNoRewindMethod, SX_ARRAYSIZE(aNoRewindMethod), 0, 0,
+		  aNoRewindProp, SX_ARRAYSIZE(aNoRewindProp), 0, 0, 0 },
 		{ "RegexIterator", "FilterIterator", 0, PH7_CLASS_NOCLONE,
 		  aRegexMethod, SX_ARRAYSIZE(aRegexMethod),
 		  aRegexConst, SX_ARRAYSIZE(aRegexConst),
