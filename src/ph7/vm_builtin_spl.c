@@ -10521,7 +10521,10 @@ static int MitGetAll(ph7_context *pCtx,int bKey)
 			/* The snapshot's own `inf` slot: re-read after the call above, since it
 			 * lives in a hashmap the call may have moved. */
 			MitShotObj(&sShot,i,&pInf);
-			if( pInf == 0 || (pInf->iFlags & MEMOBJ_NULL) ){
+			/* php keys only by an int or a string info; anything else -- a null
+			 * from attachIterator(), or any value `$mi[$it] = v` stored as given
+			 * -- is the same refusal */
+			if( pInf == 0 || (pInf->iFlags & (MEMOBJ_INT|MEMOBJ_STRING)) == 0 ){
 				PH7_MemObjRelease(&sVal);
 				PH7_MemObjRelease(&sShot);
 				PH7_MemObjRelease(&sOut);
@@ -10552,6 +10555,122 @@ static int vm_builtin_MultipleIterator_key(ph7_context *pCtx,int nArg,ph7_value 
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
 	return MitGetAll(pCtx,TRUE);
+}
+/*
+ * MultipleIterator's dimension handlers -- php's C struct IS an SplObjectStorage,
+ * and the class is given that storage's read/has/unset_dimension plus a
+ * write_dimension of its own, although it implements no ArrayAccess. An OBJECT
+ * offset is a sub-iterator: `$mi[$it] = $info` attaches it (only an Iterator,
+ * a TypeError otherwise, and the info is stored as given -- no `string|int|null`
+ * screen), `$mi[$it]` reads its info or throws `Object not found`, isset()
+ * and empty() ask about it, and unset() detaches it. Any other offset is the
+ * engine's `Cannot use object of type MultipleIterator as array`. The key is
+ * always the object id: php honours an overridden getHash() only below
+ * SplObjectStorage itself.
+ *
+ * php keeps the MIT_* flags in the SAME word as the storage's "this handler is
+ * overridden" bits, so the flags decide which handlers stand down to the
+ * engine's refusal: MIT_NEED_ALL (1) is the read bit -- reads, isset() and
+ * empty() refuse under the default flags -- MIT_KEYS_ASSOC (2) the write bit,
+ * and a 4 that setFlags() lets in the unset bit.
+ */
+static void MitDimHook(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
+{
+	ph7_hashmap *pMap;
+	ph7_hashmap_node *pNode = 0;
+	ph7_value sKey;
+	ph7_class_instance *pObj;
+	sxi64 iFl = MitFlags(pThis);
+	int bStd,bFound;
+	switch( pCtx->iMode ){
+	case PH7_NATIVE_DIM_WRITE:  bStd = (iFl & 2) != 0; break;
+	case PH7_NATIVE_DIM_UNSET:  bStd = (iFl & 4) != 0; break;
+	case PH7_NATIVE_DIM_APPEND: bStd = 1; break;
+	default:                    bStd = (iFl & 1) != 0; break;
+	}
+	if( bStd || pCtx->pOffset == 0 || (pCtx->pOffset->iFlags & MEMOBJ_OBJ) == 0
+	 || pCtx->pOffset->x.pOther == 0 ){
+		if( pCtx->iMode == PH7_NATIVE_DIM_READ || pCtx->iMode == PH7_NATIVE_DIM_ISSET
+		 || pCtx->iMode == PH7_NATIVE_DIM_NOTEMPTY ){
+			if( pCtx->pResult == 0 && pCtx->pOffset == 0 ){
+				return;
+			}
+			pCtx->zThrowClass = "Error";
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+				"Cannot use object of type %.*s as array",
+				(int)pThis->pClass->sDisp.nByte,pThis->pClass->sDisp.zString);
+		}
+		return; /* a write/unset falls to the engine's own refusal */
+	}
+	pObj = (ph7_class_instance *)pCtx->pOffset->x.pOther;
+	PH7_MemObjInitFromInt(pVm,&sKey,(sxi64)pObj->nObjId);
+	pMap = SosMap(pVm,pThis);
+	bFound = pMap && PH7_HashmapLookup(pMap,&sKey,&pNode) == SXRET_OK;
+	switch( pCtx->iMode ){
+	case PH7_NATIVE_DIM_READ:
+		if( !bFound ){
+			pCtx->zThrowClass = "UnexpectedValueException";
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),"Object not found");
+		}else if( pCtx->pResult ){
+			ph7_value *pInf = SosPart(HashmapExtractNodeValue(pNode),"inf");
+			if( pInf ){
+				PH7_MemObjStore(pInf,pCtx->pResult);
+			}
+		}
+		break;
+	case PH7_NATIVE_DIM_ISSET:
+		if( pCtx->pResult ){
+			PH7_MemObjRelease(pCtx->pResult);
+			PH7_MemObjInitFromBool(pVm,pCtx->pResult,bFound);
+		}
+		break;
+	case PH7_NATIVE_DIM_NOTEMPTY:
+		if( pCtx->pResult ){
+			ph7_value *pInf = bFound ? SosPart(HashmapExtractNodeValue(pNode),"inf") : 0;
+			int bFull = pInf && ph7_value_to_bool(pInf);
+			PH7_MemObjRelease(pCtx->pResult);
+			PH7_MemObjInitFromBool(pVm,pCtx->pResult,bFull);
+		}
+		break;
+	case PH7_NATIVE_DIM_WRITE: {
+		ph7_class *pIface = PH7_VmExtractClass(pVm,"Iterator",sizeof("Iterator")-1,FALSE,0);
+		if( pIface == 0 || !PH7_VmInstanceOf(pObj->pClass,pIface) ){
+			pCtx->zThrowClass = "TypeError";
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+				"Can only attach objects that implement the Iterator interface");
+			break;
+		}
+		if( pMap == 0 ){
+			break;
+		}
+		if( bFound ){
+			ph7_value *pPair = SosPairForWrite(pVm,pNode);
+			if( pPair ){
+				SosSetPart(pVm,pPair,"inf",pCtx->pResult);
+			}
+		}else{
+			ph7_value sPair;
+			PH7_MemObjInit(pVm,&sPair);
+			if( PH7_MemObjToHashmap(&sPair) == SXRET_OK ){
+				SosSetPart(pVm,&sPair,"obj",pCtx->pOffset);
+				SosSetPart(pVm,&sPair,"inf",pCtx->pResult);
+				SplStoreInsert(pMap,&sKey,&sPair);
+			}
+			PH7_MemObjRelease(&sPair);
+		}
+		pCtx->bStored = 1;
+		break;
+	}
+	case PH7_NATIVE_DIM_UNSET:
+		if( bFound ){
+			PH7_HashmapUnlinkNode(pNode,TRUE);
+		}
+		pCtx->bStored = 1;
+		break;
+	default:
+		break;
+	}
+	PH7_MemObjRelease(&sKey);
 }
 static sxi32 VmInstallSplMultipleIterator(ph7_vm *pVm)
 {
@@ -10595,7 +10714,16 @@ static sxi32 VmInstallSplMultipleIterator(ph7_vm *pVm)
 		  aMitMethod, SX_ARRAYSIZE(aMitMethod), aMitConst, SX_ARRAYSIZE(aMitConst),
 		  aMitProp, SX_ARRAYSIZE(aMitProp), 0, 0, 0 },
 	};
-	return PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	ph7_class *pClass;
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	if( rc != SXRET_OK ){
+		return rc;
+	}
+	pClass = PH7_VmExtractClass(&(*pVm),"MultipleIterator",sizeof("MultipleIterator")-1,FALSE,0);
+	if( pClass ){
+		pClass->xDim = MitDimHook;
+	}
+	return SXRET_OK;
 }
 /*
  * ---------------------------------------------------------------------------
