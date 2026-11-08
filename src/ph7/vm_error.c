@@ -322,23 +322,93 @@ static sxi32 VmWriteErrorLog(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pMsg
 	return VmWriteDiagnostic(pVm,pCons,pMsg,0);
 }
 /*
- * php's escape_html for a diagnostic (ENT_COMPAT): &, <, > and the double quote.
+ * How many bytes php's UTF-8 decoder (html.c get_next_char) takes at z[0..n):
+ * *pbBad says whether they are an ILLEGAL sequence, which is then as many bytes
+ * as UTR #36 strategy 2 reports -- never a following byte that is itself a
+ * valid lead.
+ */
+#define VM_UTF8_LEAD(c)  ((c) < 0x80 || ((c) >= 0xC2 && (c) <= 0xF4))
+#define VM_UTF8_TRAIL(c) ((c) >= 0x80 && (c) <= 0xBF)
+static sxu32 VmUtf8Step(const unsigned char *z,sxu32 n,int *pbBad)
+{
+	unsigned char c = z[0];
+	sxu32 cp;
+	*pbBad = 1;
+	if( c < 0x80 ){
+		*pbBad = 0;
+		return 1;
+	}
+	if( c < 0xC2 ){
+		return 1;
+	}
+	if( c < 0xE0 ){
+		if( n < 2 ){
+			return 1;
+		}
+		if( !VM_UTF8_TRAIL(z[1]) ){
+			return VM_UTF8_LEAD(z[1]) ? 1 : 2;
+		}
+		*pbBad = 0;
+		return 2;
+	}
+	if( c < 0xF0 ){
+		if( n < 3 || !VM_UTF8_TRAIL(z[1]) || !VM_UTF8_TRAIL(z[2]) ){
+			if( n < 2 || VM_UTF8_LEAD(z[1]) ) return 1;
+			if( n < 3 || VM_UTF8_LEAD(z[2]) ) return 2;
+			return 3;
+		}
+		cp = ((sxu32)(c & 0x0F) << 12) | ((sxu32)(z[1] & 0x3F) << 6) | (z[2] & 0x3F);
+		*pbBad = cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF);
+		return 3;
+	}
+	if( c < 0xF5 ){
+		if( n < 4 || !VM_UTF8_TRAIL(z[1]) || !VM_UTF8_TRAIL(z[2]) || !VM_UTF8_TRAIL(z[3]) ){
+			if( n < 2 || VM_UTF8_LEAD(z[1]) ) return 1;
+			if( n < 3 || VM_UTF8_LEAD(z[2]) ) return 2;
+			if( n < 4 || VM_UTF8_LEAD(z[3]) ) return 3;
+			return 4;
+		}
+		cp = ((sxu32)(c & 0x07) << 18) | ((sxu32)(z[1] & 0x3F) << 12)
+			| ((sxu32)(z[2] & 0x3F) << 6) | (z[3] & 0x3F);
+		*pbBad = cp < 0x10000 || cp > 0x10FFFF;
+		return 4;
+	}
+	return 1;
+}
+/*
+ * php's escape_html for a diagnostic (ENT_COMPAT): &, <, > and the double quote
+ * -- and, since its first try answers nothing for a message that is not valid
+ * UTF-8 and the retry asks for ENT_SUBSTITUTE, every illegal sequence becomes
+ * U+FFFD (a file name with a stray byte in it, say).
  */
 static void VmHtmlEscape(SyBlob *pOut,const char *z,sxu32 n)
 {
 	sxu32 i,iStart = 0;
-	for( i = 0 ; i < n ; ++i ){
+	for( i = 0 ; i < n ; ){
 		const char *zRep;
-		switch( z[i] ){
-		case '&': zRep = "&amp;"; break;
-		case '<': zRep = "&lt;"; break;
-		case '>': zRep = "&gt;"; break;
-		case '"': zRep = "&quot;"; break;
-		default: continue;
+		sxu32 nStep = 1;
+		unsigned char c = (unsigned char)z[i];
+		if( c >= 0x80 ){
+			int bBad;
+			nStep = VmUtf8Step((const unsigned char *)&z[i],n - i,&bBad);
+			if( !bBad ){
+				i += nStep;
+				continue;
+			}
+			zRep = "\xEF\xBF\xBD";
+		}else{
+			switch( c ){
+			case '&': zRep = "&amp;"; break;
+			case '<': zRep = "&lt;"; break;
+			case '>': zRep = "&gt;"; break;
+			case '"': zRep = "&quot;"; break;
+			default: i++; continue;
+			}
 		}
 		SyBlobAppend(pOut,&z[iStart],i - iStart);
 		SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
-		iStart = i + 1;
+		i += nStep;
+		iStart = i;
 	}
 	SyBlobAppend(pOut,&z[iStart],n - iStart);
 }
