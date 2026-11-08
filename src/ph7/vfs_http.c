@@ -1402,7 +1402,8 @@ static int HttpRun(http_private *pH,const char *zUrl,int nUrl,phl_stream_ctx *pC
 	SySet sHopSize;
 	ph7_value *pOptV;
 	int iRedirLeft = HTTP_MAX_REDIRECTS,bFollow = 1,bIgnoreErr = 0,rc = -1;
-	int bAnyLine = 0,bAnswered = 0;
+	int bAnyLine = 0,bAnswered = 0,bRedirected = 0;
+	int iParser = PHL_URI_PARSER_PARSE_URL;
 	const char *zBody = 0;
 	int nBody = 0;
 	ph7_vm *pVm = pH->pVm;
@@ -1421,6 +1422,57 @@ static int HttpRun(http_private *pH,const char *zUrl,int nUrl,phl_stream_ctx *pC
 	 * $http_response_header, which is only written when there is something to
 	 * write, keeps whatever it held. */
 	PH7_HttpClearResponseHeaders(pVm);
+	/* php 8.5's `uri_parser_class`: which of its registered parsers reads the
+	 * url -- php's own parse_url() when it is absent or null, otherwise one of
+	 * the two ext/uri classes named EXACTLY. Anything else, a non-string
+	 * included, is a ValueError, and the open fails without a reason of its
+	 * own. */
+	pOptV = HttpOpt(pCtx,"uri_parser_class");
+	if( pOptV && !(pOptV->iFlags & MEMOBJ_NULL) ){
+		static const char zRfc[] = "Uri\\Rfc3986\\Uri", zWhat[] = "Uri\\WhatWg\\Url",
+			zParse[] = "parse_url";
+		const char *zName = (const char *)SyBlobData(&pOptV->sBlob);
+		sxu32 nName = SyBlobLength(&pOptV->sBlob);
+		iParser = -1;
+		if( pOptV->iFlags & MEMOBJ_STRING ){
+			if( nName == sizeof(zParse)-1 && SyMemcmp(zName,zParse,nName) == 0 ){
+				iParser = PHL_URI_PARSER_PARSE_URL;
+			}else if( nName == sizeof(zRfc)-1 && SyMemcmp(zName,zRfc,nName) == 0 ){
+				iParser = PHL_URI_PARSER_RFC3986;
+			}else if( nName == sizeof(zWhat)-1 && SyMemcmp(zName,zWhat,nName) == 0 ){
+				iParser = PHL_URI_PARSER_WHATWG;
+			}
+		}
+		if( iParser < 0 ){
+			SyBlob sMsg;
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"%s(): Provided stream context has invalid value for the \"uri_parser_class\" option",
+				pVm->zOpenCaller ? pVm->zOpenCaller : "fopen");
+			{
+				/* php's PENDING exception: the opener fails quietly and the
+				 * ValueError leaves when the calling function returns. */
+				VmNativeCall *pNat = PH7_VmHoldingCall(pVm);
+				if( pNat ){
+					sxi32 nBrcIn = pVm->nBoundaryRc;
+					sxu32 nFenceIn = pVm->nThrowFence;
+					ph7_class_instance *pExcIn = pVm->pFencedExc, *pExc;
+					pVm->pFencedExc = 0;
+					pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+					VmThrowBuiltinError(pVm,"ValueError",sizeof("ValueError")-1,&sMsg);
+					pVm->nThrowFence = nFenceIn;
+					pExc = pVm->pFencedExc;
+					pVm->pFencedExc = pExcIn;
+					if( pExc ){
+						pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+						PH7_VmHoldException(pVm,pNat,pExc);
+					}
+				}else{
+					VmThrowBuiltinError(pVm,"ValueError",sizeof("ValueError")-1,&sMsg);
+				}
+			}
+			goto done;
+		}
+	}
 	pOptV = HttpOpt(pCtx,"max_redirects");
 	if( pOptV ){
 		iRedirLeft = (int)HttpOptInt(pVm,pOptV,HTTP_MAX_REDIRECTS);
@@ -1457,10 +1509,24 @@ static int HttpRun(http_private *pH,const char *zUrl,int nUrl,phl_stream_ctx *pC
 	for(;;){
 		SyhttpUri sUri;
 		int iCode,bHasLoc = 0,bFullUri = 0,bTunnel = 0;
+		if( !bRedirected && iParser != PHL_URI_PARSER_PARSE_URL
+		 && !PH7_UriParserAccepts(pVm,iParser,(const char *)SyBlobData(&sUrl),
+				(int)SyBlobLength(&sUrl)) ){
+			goto done;   /* refused by the parser the context named: no reason */
+		}
 		if( PH7_VmHttpSplitURI(&sUri,(const char *)SyBlobData(&sUrl),
 				SyBlobLength(&sUrl)) != SXRET_OK
 		 || SyStringLength(&sUri.sHost) < 1 ){
-			HttpFail(pVm,"Unable to parse the URL",-1);
+			/* php's wrapper gives no reason of its own for a url it cannot
+			 * parse ("operation failed"); a redirect's is named */
+			if( bRedirected ){
+				SyBlob sWhy;
+				SyBlobInit(&sWhy,&pVm->sAllocator);
+				SyBlobFormat(&sWhy,"Invalid redirect URL! %.*s",(int)SyBlobLength(&sUrl),
+					(const char *)SyBlobData(&sUrl));
+				HttpFail(pVm,(const char *)SyBlobData(&sWhy),(int)SyBlobLength(&sWhy));
+				SyBlobRelease(&sWhy);
+			}
 			goto done;
 		}
 		/* Every hop reads its own scheme: a redirect that crosses from
@@ -1555,6 +1621,7 @@ static int HttpRun(http_private *pH,const char *zUrl,int nUrl,phl_stream_ctx *pC
 			pH->bChunked = 0;
 			pH->bChunkDone = 0;
 			pH->iChunkLeft = -1;
+			bRedirected = 1;
 			continue;
 		}
 		if( iCode >= 300 && iCode < 400 && bHasLoc && bFollow && !pVm->bHttpGetHeaders ){

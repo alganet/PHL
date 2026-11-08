@@ -1759,6 +1759,46 @@ PH7_PRIVATE sxi32 PH7_VmInstallUri(ph7_vm *pVm)
 	}
 	return SXRET_OK;
 }
+/*
+ * The http wrapper's `uri_parser_class` context option names one of php's
+ * registered parsers, and a url it refuses never becomes a request. This asks
+ * that parser, silently: iKind PHL_URI_PARSER_RFC3986 or _WHATWG. Answers 1 when
+ * it accepts zUri, 0 when it refuses (or memory ran out).
+ */
+PH7_PRIVATE int PH7_UriParserAccepts(ph7_vm *pVm,int iKind,const char *zUri,int nUri)
+{
+	if( iKind == PHL_URI_PARSER_RFC3986 ){
+		PhlUriRec *pRec = UriRecNew(pVm);
+		UriUriA sUri;
+		int bOk;
+		if( pRec == 0 ){
+			return 0;
+		}
+		SyZero(&sUri,sizeof(UriUriA));
+		bOk = uriParseSingleUriExMmA(&sUri,zUri,zUri + nUri,0,&pRec->sMm) == URI_SUCCESS;
+		if( bOk && UriTextHas(&sUri.portText) && UriTextLen(&sUri.portText) > 0
+		 && UriPortValue(sUri.portText.first,UriTextLen(&sUri.portText)) < 0 ){
+			bOk = 0;
+		}
+		uriFreeUriMembersMmA(&sUri,&pRec->sMm);
+		SyMemBackendFree(&pVm->sAllocator,pRec);
+		return bOk;
+	}
+	if( iKind == PHL_URI_PARSER_WHATWG ){
+		PhlUrlRec *pRec = UrlRecNew(pVm);
+		UwErrors sErr;
+		int rc;
+		if( pRec == 0 ){
+			return 0;
+		}
+		SyZero(&sErr,sizeof(sErr));
+		rc = UwParse(&pRec->sA,zUri,nUri,0,&pRec->sUrl,UW_STATE_NONE,&sErr);
+		UwErrorsRelease(&pRec->sA,&sErr);
+		UrlRecFree(pRec);
+		return rc == UW_OK;
+	}
+	return 1;
+}
 #else
 /* The tiny build has no Uri classes. */
 PH7_PRIVATE sxi32 PH7_VmInstallUri(ph7_vm *pVm){ SXUNUSED(pVm); return SXRET_OK; }

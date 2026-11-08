@@ -8337,6 +8337,11 @@ PH7_PRIVATE void VfsThrowOpenWarning(ph7_context *pCtx,const char *zFile);
 /* php_strip_url_passwd(): the name a diagnostic shows for a url, credentials
  * hidden, as three pieces -- zIn[0..nHead), nDots dots, zIn[iTail..nIn). */
 PH7_PRIVATE void PH7_VfsStripUrlPasswd(const char *zIn,int nIn,int *pnHead,int *pnDots,int *piTail);
+/* php's registered uri parsers, as the http wrapper's `uri_parser_class` names them. */
+#define PHL_URI_PARSER_PARSE_URL 0
+#define PHL_URI_PARSER_RFC3986   1
+#define PHL_URI_PARSER_WHATWG    2
+PH7_PRIVATE int PH7_UriParserAccepts(ph7_vm *pVm,int iKind,const char *zUri,int nUri);
 /* strerror() for a failed stream OPEN: php's own substitution of ENOENT for
  * ENOTDIR, which belongs to the open and to no other file operation. */
 PH7_PRIVATE const char * PH7_VfsOpenStrerror(int iErr);
