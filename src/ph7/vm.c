@@ -6100,12 +6100,13 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	/* spl_autoload_register() callbacks are per request */
 	for( n = 0 ; n < SySetUsed(&pVm->aAutoload) ; ++n ){
 		VmAutoloadCB *pCB = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pCB ){
+		if( pCB && !pCB->bHole ){
 			PH7_MemObjRelease(&pCB->sCallback);
 			PH7_MemObjRelease(&pCB->sInvoke);
 		}
 	}
 	SySetReset(&pVm->aAutoload);
+	pVm->nAutoloadTable = 0;
 	/* ...and so is the extension list they are searched with. */
 	SyBlobReset(&pVm->sAutoloadExt);
 	SyBlobAppend(&pVm->sAutoloadExt,PH7_SPL_AUTOLOAD_EXT,sizeof(PH7_SPL_AUTOLOAD_EXT)-1);
@@ -12202,12 +12203,22 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 	PH7_MemObjInit(pVm,&sResult);
 	PH7_MemObjStringAppend(&sArg,zName,nByte);
 	pClass = 0;
-	for( n = 0 ; n < nEntry ; ++n ){
+	/* The LIVE list, walked by bucket position as php's spl_perform_autoload does
+	 * (PH7_VmAutoloadNextPos): a loader that registers another while it runs has
+	 * the new one asked in this same pass, and one that unregisters leaves a hole
+	 * the position steps over. */
+	for( n = 0 ; ; n = PH7_VmAutoloadNextPos(pVm,n) ){
 		ph7_value *apArg[1];
-		pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pEntry == 0 ){
-			continue;
+		ph7_value sCb;
+		n = PH7_VmAutoloadValidPos(pVm,n);
+		if( n >= SySetUsed(&pVm->aAutoload) ){
+			break;
 		}
+		pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
+		/* The call runs on a COPY: the loader may register another (the set
+		 * grows and moves) or unregister itself (its record is released). */
+		PH7_MemObjInit(pVm,&sCb);
+		PH7_MemObjStore((pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,&sCb);
 		apArg[0] = &sArg;
 		/* NOT PH7_VmCallUserFunction: that wrapper marks the dispatch as an internal
 		 * function reaching for a callback, which binds the argument weakly. php's
@@ -12233,9 +12244,8 @@ static ph7_class * VmTriggerAutoload(ph7_vm *pVm,const char *zName,sxu32 nByte,s
 				pVm->nCurLine = pVm->aConstExprSite[pVm->nConstExprSite - 1].nLine;
 				pVm->nConstExprSite--;
 			}
-			rc = PH7_VmCallUserFunctionWithMap(pVm,
-					(pEntry->sInvoke.iFlags & MEMOBJ_OBJ) ? &pEntry->sInvoke : &pEntry->sCallback,
-					1,apArg,&sResult,0);
+			rc = PH7_VmCallUserFunctionWithMap(pVm,&sCb,1,apArg,&sResult,0);
+			PH7_MemObjRelease(&sCb);
 			pVm->nConstExprSite = nSavedSite;
 			pVm->nCurLine = nSavedLine;
 		}

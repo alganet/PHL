@@ -4955,7 +4955,9 @@ struct ph7_vm
 	                             * finds the entries a key object holds alive */
 	SyHash hDirHandle;          /* instance pointer bytes -> VmDirHandle* (the open DIR* behind a
 	                             * DirectoryIterator; the class's xRelease closes and unregisters) */
-	SySet aAutoload;            /* Stack of spl_autoload callbacks */
+	SySet aAutoload;            /* Stack of spl_autoload callbacks -- php's bucket array,
+	                             * holes included (VmAutoloadCB.bHole) */
+	sxu32 nAutoloadTable;       /* ...and that table's nTableSize (0 = not created: 8) */
 	SyBlob sAutoloadExt;        /* spl_autoload_extensions(): the comma-separated list
 	                             * spl_autoload() tries when it is handed none.
 	                             * php's own default is ".inc,.php" and the ORDER is
@@ -7001,6 +7003,8 @@ PH7_PRIVATE ph7_class * PH7_VmLookupClass(ph7_vm *pVm,const char *zName,sxu32 nB
 PH7_PRIVATE ph7_class * PH7_VmNearlyLinkedClass(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE const char * PH7_VmInternName(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE sxi32 PH7_ClassObligeNearUsed(ph7_vm *pVm,ph7_class *pNear);
+PH7_PRIVATE sxu32 PH7_VmAutoloadValidPos(ph7_vm *pVm,sxu32 nPos);
+PH7_PRIVATE sxu32 PH7_VmAutoloadNextPos(ph7_vm *pVm,sxu32 nPos);
 PH7_PRIVATE char * PH7_VmAutoloadHoldLinking(ph7_vm *pVm,const char *zName,sxu32 nByte);
 PH7_PRIVATE void PH7_VmAutoloadReleaseLinking(ph7_vm *pVm,char *zKey,sxu32 nByte);
 PH7_PRIVATE const char * PH7_GenAttrClassRefusal(const char *zAttr,sxi32 iFlags);
@@ -8872,6 +8876,7 @@ struct VmAutoloadCB
 {
 	ph7_value sCallback; /* Autoload callback (string or [obj,method] array) */
 	ph7_value sInvoke;   /* Its registration-scope closure, or NULL (PH7_VmBindCallbackScope) */
+	sxu8 bHole;          /* Unregistered: a php bucket left UNDEF (PH7_VmAutoloadNextPos) */
 };
 /* Shutdown-callback record (register_shutdown_function in vm_builtin_call.c;
  * invoked by VmInvokeShutdownCallbacks in vm.c) */

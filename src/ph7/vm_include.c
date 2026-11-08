@@ -1925,6 +1925,57 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 	pOut->x.pOther = pMap;
 	MemObjSetType(pOut,MEMOBJ_HASHMAP);
 }
+/*
+ * php keeps the loaders in a HashTable, and a running autoload walk addresses its
+ * buckets by POSITION (spl_perform_autoload). An unregistered loader leaves a
+ * hole -- trimmed only off the tail -- and the holes close only when the table is
+ * rebuilt: on a prepend (HT_MOVE_TAIL_TO_HEAD rehashes) and on a resize. Which
+ * loader a walk asks after one that registered or unregistered another depends on
+ * exactly that, so aAutoload is the same bucket array, holes and all.
+ */
+static sxu32 VmAutoloadLive(ph7_vm *pVm)
+{
+	sxu32 n,nLive = 0;
+	for( n = 0 ; n < SySetUsed(&pVm->aAutoload) ; ++n ){
+		if( !((VmAutoloadCB *)SySetAt(&pVm->aAutoload,n))->bHole ){
+			nLive++;
+		}
+	}
+	return nLive;
+}
+static void VmAutoloadCompact(ph7_vm *pVm)
+{
+	VmAutoloadCB *aBase = (VmAutoloadCB *)SySetBasePtr(&pVm->aAutoload);
+	sxu32 i,j = 0,nUsed = SySetUsed(&pVm->aAutoload);
+	for( i = 0 ; i < nUsed ; ++i ){
+		if( !aBase[i].bHole ){
+			if( i != j ){
+				SyMemcpy(&aBase[i],&aBase[j],sizeof(VmAutoloadCB));
+			}
+			j++;
+		}
+	}
+	SySetTruncate(&pVm->aAutoload,j);
+}
+/* _zend_hash_get_valid_pos: the bucket at or after nPos that holds a loader */
+PH7_PRIVATE sxu32 PH7_VmAutoloadValidPos(ph7_vm *pVm,sxu32 nPos)
+{
+	while( nPos < SySetUsed(&pVm->aAutoload)
+	 && ((VmAutoloadCB *)SySetAt(&pVm->aAutoload,nPos))->bHole ){
+		nPos++;
+	}
+	return nPos;
+}
+/* zend_hash_move_forward_ex: resolve the position first, THEN step past it -- so
+ * a walk whose current loader was unregistered skips the one after it. */
+PH7_PRIVATE sxu32 PH7_VmAutoloadNextPos(ph7_vm *pVm,sxu32 nPos)
+{
+	nPos = PH7_VmAutoloadValidPos(pVm,nPos);
+	if( nPos < SySetUsed(&pVm->aAutoload) ){
+		nPos = PH7_VmAutoloadValidPos(pVm,nPos + 1);
+	}
+	return nPos;
+}
 PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	VmAutoloadCB sEntry;
@@ -1969,7 +2020,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 	VmAutoloadCanon(pVm,pCb,&sCanon);
 	for( n = 0 ; n < SySetUsed(&pVm->aAutoload) ; ++n ){
 		VmAutoloadCB *pExisting = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pExisting && PH7_MemObjCmp(&pExisting->sCallback,&sCanon,TRUE,0) == 0 ){
+		if( pExisting && !pExisting->bHole && PH7_MemObjCmp(&pExisting->sCallback,&sCanon,TRUE,0) == 0 ){
 			/* Already registered */
 			PH7_MemObjRelease(&sCanon);
 			PH7_MemObjRelease(&sDefault);
@@ -1988,25 +2039,33 @@ PH7_PRIVATE int vm_builtin_spl_autoload_register(ph7_context *pCtx,int nArg,ph7_
 	PH7_MemObjStore(&sCanon,&sEntry.sCallback);
 	PH7_MemObjRelease(&sCanon);
 	PH7_VmBindCallbackScope(pVm,pCb,&sEntry.sInvoke);
-	if( iPrepend && SySetUsed(&pVm->aAutoload) > 0 ){
-		/* Prepend: shift existing entries and insert at position 0.
-		 * We do this by appending first, then rotating the array. */
-		sxu32 nTotal = SySetUsed(&pVm->aAutoload);
-		VmAutoloadCB *aBase;
-		SySetPut(&pVm->aAutoload,(const void *)&sEntry);
-		/* Rotate: move last entry to front */
-		aBase = (VmAutoloadCB *)SySetBasePtr(&pVm->aAutoload);
-		if( aBase ){
-			VmAutoloadCB sTemp;
-			sxu32 i;
-			SyMemcpy(&aBase[nTotal],&sTemp,sizeof(VmAutoloadCB));
-			for( i = nTotal ; i > 0 ; i-- ){
-				SyMemcpy(&aBase[i-1],&aBase[i],sizeof(VmAutoloadCB));
+	{
+		/* The insert: a full table is rebuilt first (zend_hash_do_resize: compacted
+		 * in place when it holds enough holes, else doubled -- compacted either way) */
+		sxu32 nTable = pVm->nAutoloadTable ? pVm->nAutoloadTable : 8;
+		if( SySetUsed(&pVm->aAutoload) >= nTable ){
+			sxu32 nLive = VmAutoloadLive(pVm);
+			if( SySetUsed(&pVm->aAutoload) <= nLive + (nLive >> 5) ){
+				nTable += nTable;
 			}
-			SyMemcpy(&sTemp,&aBase[0],sizeof(VmAutoloadCB));
+			VmAutoloadCompact(pVm);
 		}
-	}else{
-		SySetPut(&pVm->aAutoload,(const void *)&sEntry);
+		pVm->nAutoloadTable = nTable;
+	}
+	SySetPut(&pVm->aAutoload,(const void *)&sEntry);
+	if( iPrepend && VmAutoloadLive(pVm) > 1 ){
+		/* Prepend: HT_MOVE_TAIL_TO_HEAD -- the new bucket rotates to the front over
+		 * the whole used range, holes included, and the rehash then closes them. */
+		sxu32 nTotal = SySetUsed(&pVm->aAutoload) - 1;
+		VmAutoloadCB *aBase = (VmAutoloadCB *)SySetBasePtr(&pVm->aAutoload);
+		VmAutoloadCB sTemp;
+		sxu32 i;
+		SyMemcpy(&aBase[nTotal],&sTemp,sizeof(VmAutoloadCB));
+		for( i = nTotal ; i > 0 ; i-- ){
+			SyMemcpy(&aBase[i-1],&aBase[i],sizeof(VmAutoloadCB));
+		}
+		SyMemcpy(&sTemp,&aBase[0],sizeof(VmAutoloadCB));
+		VmAutoloadCompact(pVm);
 	}
 	PH7_MemObjRelease(&sDefault);
 	ph7_result_bool(pCtx,1);
@@ -2040,17 +2099,18 @@ PH7_PRIVATE int vm_builtin_spl_autoload_unregister(ph7_context *pCtx,int nArg,ph
 	nEntry = SySetUsed(&pVm->aAutoload);
 	for( n = 0 ; n < nEntry ; ++n ){
 		VmAutoloadCB *pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pEntry && PH7_MemObjCmp(&pEntry->sCallback,&sCanon,TRUE,0) == 0 ){
-			/* Found — remove by shifting remaining entries down */
-			VmAutoloadCB *aBase = (VmAutoloadCB *)SySetBasePtr(&pVm->aAutoload);
-			sxu32 i;
+		if( pEntry && !pEntry->bHole && PH7_MemObjCmp(&pEntry->sCallback,&sCanon,TRUE,0) == 0 ){
+			/* Found: php's zend_hash_del_bucket leaves a HOLE where it stood (a
+			 * running walk's position must not move), and trims only the tail */
 			PH7_MemObjRelease(&pEntry->sCallback);
 			PH7_MemObjRelease(&pEntry->sInvoke);
-			for( i = n ; i + 1 < nEntry ; i++ ){
-				SyMemcpy(&aBase[i+1],&aBase[i],sizeof(VmAutoloadCB));
+			pEntry->bHole = 1;
+			if( n + 1 == nEntry ){
+				while( nEntry > 0 && ((VmAutoloadCB *)SySetAt(&pVm->aAutoload,nEntry - 1))->bHole ){
+					nEntry--;
+				}
+				SySetTruncate(&pVm->aAutoload,nEntry);
 			}
-			/* Pop the now-duplicate tail entry via the SySet API */
-			SySetPop(&pVm->aAutoload);
 			PH7_MemObjRelease(&sCanon);
 			ph7_result_bool(pCtx,1);
 			return SXRET_OK;
@@ -2082,7 +2142,7 @@ PH7_PRIVATE int vm_builtin_spl_autoload_functions(ph7_context *pCtx,int nArg,ph7
 	nEntry = SySetUsed(&pVm->aAutoload);
 	for( n = 0 ; n < nEntry ; ++n ){
 		VmAutoloadCB *pEntry = (VmAutoloadCB *)SySetAt(&pVm->aAutoload,n);
-		if( pEntry ){
+		if( pEntry && !pEntry->bHole ){
 			ph7_array_add_elem(pArray,0/* Automatic index */,&pEntry->sCallback);
 		}
 	}
