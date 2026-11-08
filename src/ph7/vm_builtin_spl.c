@@ -3464,17 +3464,17 @@ static int vm_builtin_InfiniteIterator_next(ph7_context *pCtx,int nArg,ph7_value
 	return PH7_OK;
 }
 /*
- * NoRewindIterator. Its rewind() does nothing at all — and because the four
+ * NoRewindIterator. Its rewind() does nothing at all -- not even php's check
+ * that the parent constructor ran, so on an instance made without one it
+ * answers null where every other method refuses -- and because the four
  * accessors read the INNER live rather than the cache, an instance is usable
  * without ever being rewound, which is the entire point of the class.
  */
 static int vm_builtin_NoRewindIterator_rewind(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	SXUNUSED(pCtx);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( PH7_ContextThis(pCtx) == 0 || DualDriver(PH7_ContextThis(pCtx)) == 0 ){
-		return DualNotReady(pCtx);
-	}
 	return PH7_OK;
 }
 static int vm_builtin_NoRewindIterator_valid(ph7_context *pCtx,int nArg,ph7_value **apArg)
