@@ -8573,6 +8573,20 @@ static sxi32 FaOutOfBounds(ph7_context *pCtx)
 	return PH7_VmThrowException(pCtx,"OutOfBoundsException","Index invalid or out of range");
 }
 /* php's setSize: grow with nulls, shrink by dropping the tail, answer `true`. */
+/*
+ * php allocates the elements with safe_emalloc(size, sizeof(zval), 0): a size
+ * whose byte count does not fit a size_t is the fatal "Possible integer overflow
+ * in memory allocation", raised before anything is built. Answers 1 after it.
+ */
+static int FaSizeOverflows(ph7_context *pCtx,sxi64 nSize)
+{
+	if( nSize > (sxi64)0x0FFFFFFFFFFFFFFFLL ){
+		PH7_VmFatalError(pCtx->pVm,"Possible integer overflow in memory allocation (%qd * 16 + 0)",nSize);
+		PH7_VmFatalHalt(pCtx->pVm);
+		return 1;
+	}
+	return 0;
+}
 static sxi32 FaResize(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 nNew)
 {
 	sxi64 nOld = FaSize(pThis);
@@ -8616,6 +8630,9 @@ static int vm_builtin_SplFixedArray_construct(ph7_context *pCtx,int nArg,ph7_val
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0");
 	}
+	if( FaSizeOverflows(pCtx,nSize) ){
+		return PH7_ABORT;
+	}
 	FaResize(pVm,pThis,nSize);
 	return PH7_OK;
 }
@@ -8640,6 +8657,9 @@ static int vm_builtin_SplFixedArray_setSize(ph7_context *pCtx,int nArg,ph7_value
 	if( nSize < 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"SplFixedArray::setSize(): Argument #1 ($size) must be greater than or equal to 0");
+	}
+	if( FaSizeOverflows(pCtx,nSize) ){
+		return PH7_ABORT;
 	}
 	FaResize(pCtx->pVm,PH7_ContextThis(pCtx),nSize);
 	ph7_result_bool(pCtx,1);   /* php's `true` return type */
@@ -8780,6 +8800,13 @@ static int vm_builtin_SplFixedArray_fromArray(ph7_context *pCtx,int nArg,ph7_val
 				break;
 			}
 		}
+	}
+	if( bPreserve && nMax == SXI64_HIGH ){
+		/* the size is the largest key plus one, and php checks that sum */
+		return PH7_VmThrowException(pCtx,"InvalidArgumentException","integer overflow detected");
+	}
+	if( bPreserve && FaSizeOverflows(pCtx,nMax + 1) ){
+		return PH7_ABORT;
 	}
 	pCls = PH7_VmExtractClass(pVm,"SplFixedArray",sizeof("SplFixedArray")-1,FALSE,0);
 	if( pCls == 0 ){
