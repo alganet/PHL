@@ -9469,10 +9469,12 @@ static sxi32 SosKey(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *pObj,
 	if( (sRes.iFlags & MEMOBJ_STRING) == 0 ){
 		char zGiven[64];
 		SyString *pName = &pThis->pClass->sName;
+		/* named BEFORE the value goes: a released value reads as null */
+		const char *zType = VmValueGivenName(&sRes,zGiven,sizeof(zGiven));
 		PH7_MemObjRelease(&sRes);
 		return PH7_VmThrowException(pCtx,"TypeError",
 			"%z::getHash(): Return value must be of type string, %s returned",
-			pName,VmValueGivenName(&sRes,zGiven,sizeof(zGiven)));
+			pName,zType);
 	}
 	PH7_MemObjRelease(pKey);
 	PH7_MemObjInit(pVm,pKey);
