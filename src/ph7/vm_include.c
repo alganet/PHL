@@ -1807,6 +1807,12 @@ PH7_PRIVATE int vm_builtin_require_once(ph7_context *pCtx,int nArg,ph7_value **a
  * trampoline's name. The canonical form is still a callable that runs the same
  * code, so it is what gets stored.
  */
+/* `self`, `parent` or `static`, as a callable's class half spells them */
+static int VmAutoloadScopeKeyword(const char *z,sxu32 n)
+{
+	return (n == 4 && SyStrnicmp(z,"self",4) == 0)
+	    || (n == 6 && (SyStrnicmp(z,"parent",6) == 0 || SyStrnicmp(z,"static",6) == 0));
+}
 static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 {
 	ph7_value *pTarget = 0,*pName = 0;
@@ -1852,7 +1858,11 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 			}
 			return;
 		}
-		pClass = PH7_VmExtractClass(pVm,zStr,nSep,FALSE,0);
+		/* `self::m` / `parent::m` / `static::m`: php resolves the keyword against
+		 * the scope that REGISTERS it, and keeps that class -- asked FIRST, since
+		 * looking "self" up as a class name would autoload it */
+		pClass = VmAutoloadScopeKeyword(zStr,nSep)
+			? PH7_VmResolveScopeName(pVm,zStr,nSep) : PH7_VmExtractClass(pVm,zStr,nSep,FALSE,0);
 		zName = &zStr[nSep + 2];
 		nName = nStr - (nSep + 2);
 	}else if( pCb->iFlags & MEMOBJ_HASHMAP ){
@@ -1861,7 +1871,14 @@ static void VmAutoloadCanon(ph7_vm *pVm,ph7_value *pCb,ph7_value *pOut)
 		 || (pName->iFlags & MEMOBJ_STRING) == 0 ){
 			return;
 		}
-		pClass = PH7_VmExtractClassFromValue(pVm,pTarget);
+		if( (pTarget->iFlags & MEMOBJ_STRING) && (pTarget->iFlags & MEMOBJ_OBJ) == 0
+		 && VmAutoloadScopeKeyword((const char *)SyBlobData(&pTarget->sBlob),SyBlobLength(&pTarget->sBlob)) ){
+			/* ['self','m'] and its two siblings, as above */
+			pClass = PH7_VmResolveScopeName(pVm,(const char *)SyBlobData(&pTarget->sBlob),
+				SyBlobLength(&pTarget->sBlob));
+		}else{
+			pClass = PH7_VmExtractClassFromValue(pVm,pTarget);
+		}
 		zName = (const char *)SyBlobData(&pName->sBlob);
 		nName = SyBlobLength(&pName->sBlob);
 		{
