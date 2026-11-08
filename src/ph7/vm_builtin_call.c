@@ -3620,6 +3620,13 @@ static sxi32 VmCallUserFunctionMapped(
 		}
 		/* Call the class method, forwarding the named-arg map (a `[obj,m]`/`[class,m]`
 		 * first-class-callable invoked as `$c(name: …)` must bind by name, like a direct call). */
+		if( pThis == 0 && (pMethod->iFlags & PH7_CLASS_ATTR_STATIC) == 0 ){
+			/* php's zend_is_callable_ex: a NON-static method named through its class
+			 * runs on the caller's `$this` when that is an instance of the class --
+			 * a closure's included, which only the frame-aware lookup finds; the
+			 * synthetic call below would otherwise look on the frame's own field. */
+			pThis = PH7_VmCallerThisFor(&(*pVm),pClass);
+		}
 		rc = VmCallClassMethodLsb(&(*pVm),pThis ? 0 : pCalled,pThis,pMethod,pResult,nArg,apArg,pArgMap);
 		return rc;
 	}
@@ -3661,7 +3668,13 @@ static sxi32 VmCallUserFunctionMapped(
 				}
 				return SXRET_OK;
 			}
-			return VmCallClassMethodLsb(&(*pVm),pCmCalled,0,pCmMethod,pResult,nArg,apArg,pArgMap);
+			{
+				/* (the receiver rule of the pair form above) */
+				ph7_class_instance *pCmThis = (pCmMethod->iFlags & PH7_CLASS_ATTR_STATIC) == 0
+					? PH7_VmCallerThisFor(&(*pVm),pCmClass) : 0;
+				return VmCallClassMethodLsb(&(*pVm),pCmThis ? 0 : pCmCalled,pCmThis,pCmMethod,
+					pResult,nArg,apArg,pArgMap);
+			}
 		}
 	}
 	/* Create a new operand stack */
