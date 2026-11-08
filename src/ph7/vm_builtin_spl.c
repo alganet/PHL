@@ -10369,12 +10369,12 @@ static int vm_builtin_SplObjectStorage_serialize(ph7_context *pCtx,int nArg,ph7_
 		}
 	}
 	SyBlobAppend(&sOut,"m:",sizeof("m:")-1);
-	PH7_MemObjInit(pVm,&sVal);
-	if( PH7_MemObjToHashmap(&sVal) == SXRET_OK ){
+	/* the object's OWN property table, mangled names and all, as ArrayObject's */
+	if( SplMembersOf(pVm,PH7_ContextThis(pCtx),&sVal) == SXRET_OK ){
 		apCall[0] = &sVal;
 		SplSerializeInto(pCtx,apCall,&sOut);
+		PH7_MemObjRelease(&sVal);
 	}
-	PH7_MemObjRelease(&sVal);
 	SplSerSeqEnd(pVm,pOuterShare);
 	/* ph7_result_string APPENDS too, and pRet still holds the last nested answer
 	 * (rule 54) -- drop it before writing this one. */
@@ -10493,8 +10493,9 @@ static int SosUnserializeBody(ph7_context *pCtx,int nArg,ph7_value **apArg,spl_u
 		PH7_MemObjRelease(&sVal);
 		return SosOffsetErr(pCtx,nAt + nRead,nData);
 	}
-	/* php loads the members onto the object here; a native class declares none
-	 * that a payload could name and PHL has no dynamic properties to create. */
+	/* php loads the members onto the object (object_properties_load): a
+	 * subclass's declared properties come back as they were written */
+	SplMembersLoad(pThis,&sVal);
 	PH7_MemObjRelease(&sVal);
 	return PH7_OK;
 }
