@@ -2584,8 +2584,22 @@ static sxi32 VmUnserializeCheckOptions(
  */
 PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,ph7_value *pOut)
 {
+	return PH7_VmUnserializeOneAt(pCtx,zIn,nByte,pnRead,pOut,0,0);
+}
+/*
+ * The same, for the second and later values of a legacy payload php reads with ONE
+ * var_hash (ArrayObject's `x:<flags><storage>;m:<members>`): nPre numbers are taken
+ * before this value, as the earlier parts took them, so its back-references count
+ * from where php's do. An earlier part's values cannot be named across the boundary
+ * (each part is read on its own), and such a reference is refused like any bad one.
+ * *pnUsed, when given, answers how many numbers the payload has used after it.
+ */
+PH7_PRIVATE sxi32 PH7_VmUnserializeOneAt(ph7_context *pCtx,const char *zIn,int nByte,int *pnRead,
+	ph7_value *pOut,sxu32 nPre,sxu32 *pnUsed)
+{
 	unserialize_data ud;
 	ph7_value *pVal;
+	sxu32 n;
 	if( pnRead ){
 		*pnRead = 0;
 	}
@@ -2617,7 +2631,13 @@ PH7_PRIVATE sxi32 PH7_VmUnserializeOne(ph7_context *pCtx,const char *zIn,int nBy
 		ud.maxDepth = pOuter->maxDepth;
 	}
 	SySetInit(&ud.aRef,&pCtx->pVm->sAllocator,sizeof(VmUnRef));
+	for( n = 0 ; n < nPre ; n++ ){
+		VmUnRefReserve(&ud);
+	}
 	pVal = VmUnserializeValue(&ud,VmUnRefReserve(&ud));
+	if( pnUsed ){
+		*pnUsed = SySetUsed(&ud.aRef);
+	}
 	SySetRelease(&ud.aRef);
 	if( ud.exc ){
 		return PH7_EXCEPTION;

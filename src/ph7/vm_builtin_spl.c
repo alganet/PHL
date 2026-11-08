@@ -1875,7 +1875,13 @@ static int vm_builtin_SplStore_serialize(ph7_context *pCtx,int nArg,ph7_value **
 	SyBlob sOut;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	void *pOuterShare = pVm->pSerShare;
 	SyBlobInit(&sOut,&pVm->sAllocator);
+	/* php writes the three parts with ONE var_hash: the flags take number 1, so a
+	 * back-reference inside the storage counts them (`r:3` for the first object
+	 * the storage holds) -- the session encoder's shared numbering. */
+	pVm->pSerShare = 0;
+	PH7_VmSerShareBegin(pVm);
 	SyBlobAppend(&sOut,"x:",sizeof("x:")-1);
 	PH7_MemObjInitFromInt(pVm,&sVal,pThis ? PH7_NativeAttrInt(pThis,SPL_F) : 0);
 	apCall[0] = &sVal;
@@ -1892,6 +1898,8 @@ static int vm_builtin_SplStore_serialize(ph7_context *pCtx,int nArg,ph7_value **
 		SplSerializeInto(pCtx,apCall,&sOut);
 		PH7_MemObjRelease(&sVal);
 	}
+	PH7_VmSerShareEnd(pVm);
+	pVm->pSerShare = pOuterShare;
 	/* ph7_result_string APPENDS, and pRet still holds the last nested answer. */
 	if( pCtx->pRet ){
 		PH7_MemObjRelease(pCtx->pRet);
@@ -1913,6 +1921,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 	const char *zData;
 	int nData = 0,nAt,nRead = 0;
 	ph7_value sFlags,sStore,sMembers;
+	sxu32 nUsed = 0;   /* php numbers all three parts with ONE var_hash */
 	sxi32 rc;
 	if( nArg < 1 || pThis == 0 ){
 		return PH7_OK;
@@ -1931,7 +1940,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 	PH7_MemObjInit(pVm,&sFlags);
 	PH7_MemObjInit(pVm,&sStore);
 	PH7_MemObjInit(pVm,&sMembers);
-	rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sFlags);
+	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sFlags,nUsed,&nUsed);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
@@ -1951,7 +1960,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		rc = SplStoreOffsetErr(pCtx,nAt,nData);
 		goto Done;
 	}
-	rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sStore);
+	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sStore,nUsed,&nUsed);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
@@ -1975,7 +1984,7 @@ static int vm_builtin_SplStore_unserialize(ph7_context *pCtx,int nArg,ph7_value 
 		goto Done;
 	}
 	nAt++;
-	rc = PH7_VmUnserializeOne(pCtx,&zData[nAt],nData - nAt,&nRead,&sMembers);
+	rc = PH7_VmUnserializeOneAt(pCtx,&zData[nAt],nData - nAt,&nRead,&sMembers,nUsed,&nUsed);
 	if( rc == PH7_EXCEPTION ){
 		goto Done;
 	}
