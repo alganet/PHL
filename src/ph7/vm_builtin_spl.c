@@ -3896,6 +3896,14 @@ static sxi32 ApAdoptCurrent(ph7_vm *pVm,ph7_class_instance *pThis,int *pbOk)
 	PH7_NativeSetAttrObj(pVm,pThis,IT_IN,pIt);
 	PH7_NativeSetAttrObj(pVm,pThis,IT_IT,pIt);
 	*pbOk = 1;
+	if( PH7_VmGeneratorIsClosed(pVm,pIt) ){
+		/* php adopts each inner through its get_iterator handler, and a
+		 * generator's refuses one that already ran to its end -- before any
+		 * rewind could say it was already run */
+		sxi32 rcT = VmThrowFromVm(pVm,"Exception","Cannot traverse an already closed generator",
+			(sxu32)sizeof("Cannot traverse an already closed generator")-1);
+		return rcT == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
+	}
 	return DualRewindInner(pVm,pThis);
 }
 /*
