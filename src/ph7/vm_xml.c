@@ -1782,7 +1782,14 @@ static int vm_builtin_xml_parser_set_option(ph7_context *pCtx,int nArg,ph7_value
 		}
 		case PHL_XML_OPTION_TARGET_ENCODING: {
 			int nEnc = 0;
-			const char *zEnc = ph7_value_to_string(pValue,&nEnc);
+			const char *zEnc = "";
+			/* php's try_convert_to_string(): an array warns and reads "Array", an
+			 * object without __toString() is php's Error -- before the name is
+			 * looked up at all */
+			sxi32 rcStr = PH7_ValueToStringUV(pCtx,pValue,&zEnc,&nEnc);
+			if( rcStr != PH7_OK ){
+				return rcStr;
+			}
 			if( nEnc == (int)sizeof("ISO-8859-1")-1 && SyStrnicmp(zEnc,"ISO-8859-1",(sxu32)nEnc) == 0 ){
 				p->iTargetEnc = PHL_XML_ENC_ISO88591;
 			}else if( nEnc == (int)sizeof("UTF-8")-1 && SyStrnicmp(zEnc,"UTF-8",(sxu32)nEnc) == 0 ){
