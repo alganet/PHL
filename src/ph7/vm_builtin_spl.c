@@ -8723,6 +8723,25 @@ static sxi32 FaResize(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 nNew)
 	PH7_NativeSetAttrInt(pVm,pThis,FA_N,nNew);
 	return SXRET_OK;
 }
+/* php's free_obj (spl_fixedarray_dtor): the elements die from the END, as a
+ * clear's do. Only storage this instance alone holds is unwound here; a copy
+ * still shared with another value dies with that value instead. */
+static void FaRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *pSlot = PH7_NativeAttr(pThis,FA_A);
+	ph7_hashmap *pMap;
+	SXUNUSED(pVm);
+	if( pSlot == 0 || (pSlot->iFlags & MEMOBJ_HASHMAP) == 0 ){
+		return;
+	}
+	pMap = (ph7_hashmap *)pSlot->x.pOther;
+	if( pMap == 0 || pMap->iRef != 1 ){
+		return;
+	}
+	while( pMap->nEntry > 0 && pMap->pLast ){
+		PH7_HashmapUnlinkNode(pMap->pLast,TRUE);
+	}
+}
 static int vm_builtin_SplFixedArray_construct(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -9141,7 +9160,7 @@ static sxi32 VmInstallSplFixedArray(ph7_vm *pVm)
 	static const PH7_NativeClassSpec aSpec[] = {
 		{ "SplFixedArray", 0, "IteratorAggregate,ArrayAccess,Countable,JsonSerializable", 0,
 		  aFaMethod, SX_ARRAYSIZE(aFaMethod), 0, 0,
-		  aFaProp, SX_ARRAYSIZE(aFaProp), 0, &sFaIterVtab, FaPresent },
+		  aFaProp, SX_ARRAYSIZE(aFaProp), FaRelease, &sFaIterVtab, FaPresent },
 	};
 	return PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
 }
