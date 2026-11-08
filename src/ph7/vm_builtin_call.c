@@ -2386,6 +2386,51 @@ PH7_PRIVATE sxi32 PH7_VmCallIteratorMethod(
 	return rc;
 }
 /*
+ * Call an ArrayAccess accessor (offsetGet/offsetSet/offsetExists/offsetUnset) on
+ * behalf of a subscript the ENGINE is evaluating. php's own containers with C
+ * dimension handlers (VmClassHasDimHandler) answer `$o[$k]` without a call, so a
+ * NATIVE accessor of theirs reached this way leaves no frame in a trace: SplFixedArray's
+ * `Index invalid or out of range` thrown by `$a[5]` is raised from the line that
+ * wrote the subscript, with `#0 {main}` under it. A user accessor is a real call
+ * in php too (zend_std_read_dimension's), and keeps its frame.
+ */
+static int VmClassHasDimHandler(ph7_class *pClass)
+{
+	/* the classes php gives read/write/has/unset_dimension handlers of their own;
+	 * SplDoublyLinkedList is an ArrayAccess with NONE, so its accessors are
+	 * frames in php as well */
+	static const char *azDim[] = { "SplFixedArray", "ArrayObject", "ArrayIterator",
+		"SplObjectStorage", "WeakMap" };
+	ph7_class *pUp;
+	sxu32 i;
+	for( pUp = pClass ; pUp ; pUp = pUp->pBase ){
+		for( i = 0 ; i < SX_ARRAYSIZE(azDim) ; ++i ){
+			if( SyStringLength(&pUp->sName) == SyStrlen(azDim[i])
+			 && SyStrnicmp(SyStringData(&pUp->sName),azDim[i],SyStrlen(azDim[i])) == 0 ){
+				if( i == 3 ){
+					/* SplObjectStorage's handlers stand down to php's standard
+					 * ones -- the method calls -- under an overridden getHash() */
+					ph7_class_method *pHash = PH7_ClassExtractMethod(pClass,"getHash",sizeof("getHash")-1);
+					return pHash == 0 || (pHash->sFunc.iFlags & VM_FUNC_NATIVE) != 0;
+				}
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+PH7_PRIVATE sxi32 PH7_VmCallDimAccessor(ph7_vm *pVm,ph7_class_instance *pThis,
+	ph7_class_method *pMethod,ph7_value *pResult,int nArg,ph7_value **apArg)
+{
+	sxi32 rc;
+	int bSave = pVm->bElideNativeCall;
+	pVm->bElideNativeCall = (pMethod->sFunc.iFlags & VM_FUNC_NATIVE) != 0
+		&& VmClassHasDimHandler(pThis->pClass);
+	rc = PH7_VmCallClassMethod(&(*pVm),pThis,pMethod,pResult,nArg,apArg);
+	pVm->bElideNativeCall = bSave; /* the native dispatch consumes it; restore if it never ran */
+	return rc;
+}
+/*
  * Helper for PH7_VmIteratorWalk: call a zero-arg Iterator method by name,
  * returning its result. Returns the exec status so a method that throws
  * (PH7_EXCEPTION) or aborts (PH7_ABORT) is propagated — unlike the foreach

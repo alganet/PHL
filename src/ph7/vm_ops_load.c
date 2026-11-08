@@ -870,7 +870,7 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 						}
 						apArg[0] = pKey ? pKey : &sNullKey;
 						pInst->iRef++;
-						PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sGot,1,apArg);
+						PH7_VmCallDimAccessor(&(*pVm),pInst,pMeth,&sGot,1,apArg);
 						PH7_ClassInstanceUnref(pInst);
 						if( pKey ){ PH7_MemObjRelease(pKey); }else{ PH7_MemObjRelease(&sNullKey); }
 						VmPopOperand(&pTos,2); /* container + value */
@@ -921,7 +921,7 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 				}
 				apArg[1] = pTos;
 				if( pMeth ){
-					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,0,2,apArg);
+					PH7_VmCallDimAccessor(&(*pVm),pInst,pMeth,0,2,apArg);
 				}
 				PH7_ClassInstanceUnref(pInst);
 				if( pKey ){
@@ -2497,14 +2497,14 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					"offsetExists",sizeof("offsetExists")-1);
 				apArg[0] = pIdx;
 				if( pMeth ){
-					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
+					PH7_VmCallDimAccessor(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
 				}
 			}else if( iP2 == 5 ){
 				pMeth = PH7_ClassExtractMethod(pInst->pClass,
 					"offsetUnset",sizeof("offsetUnset")-1);
 				apArg[0] = pIdx;
 				if( pMeth ){
-					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
+					PH7_VmCallDimAccessor(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
 				}
 			}else{
 				pMeth = PH7_ClassExtractMethod(pInst->pClass,
@@ -2566,7 +2566,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					 * returned, as `&__get` does (pMethodLastRef) */
 					pVm->pMethodLastRef = ((pMeth->sFunc.iFlags & VM_FUNC_REF_RETURN)
 						&& VmIdxFetchForWrite(pInstr,iP2)) ? &nGetRef : 0;
-					rcGet = PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
+					rcGet = PH7_VmCallDimAccessor(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
 					pVm->pMethodLastRef = 0;
 					if( bRmwGet ){
 						pVm->nThrowFence = nFenceIn;
@@ -2668,7 +2668,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 					PH7_MemObjInit(&(*pVm),&sValue);
 					apArg[0] = pIdx;
 					if( pGet ){
-						PH7_VmCallClassMethod(&(*pVm),pInst,pGet,&sValue,pIdx ? 1 : 0,apArg);
+						PH7_VmCallDimAccessor(&(*pVm),pInst,pGet,&sValue,pIdx ? 1 : 0,apArg);
 					}
 					PH7_MemObjStore(&sValue,pTos);
 					PH7_MemObjRelease(&sValue);
@@ -2695,7 +2695,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 						"offsetGet",sizeof("offsetGet")-1);
 					apArg[0] = pIdx;
 					if( pGet ){
-						PH7_VmCallClassMethod(&(*pVm),pInst,pGet,&sValue,pIdx ? 1 : 0,apArg);
+						PH7_VmCallDimAccessor(&(*pVm),pInst,pGet,&sValue,pIdx ? 1 : 0,apArg);
 					}
 					if( sValue.iFlags & MEMOBJ_NULL ){
 						bShouldArm = 1;
@@ -3336,7 +3336,7 @@ static sxi32 VmObjectDimRead(ph7_vm *pVm,ph7_class_instance *pInst,ph7_value *pK
 	{
 		ph7_value *apArg[1];
 		apArg[0] = pKey;
-		rcCall = PH7_VmCallClassMethod(&(*pVm),pInst,pGet,pOut,1,apArg);
+		rcCall = PH7_VmCallDimAccessor(&(*pVm),pInst,pGet,pOut,1,apArg);
 	}
 	return (rcCall == PH7_EXCEPTION || pVm->nBoundaryRc != 0) ? PH7_EXCEPTION : SXRET_OK;
 }

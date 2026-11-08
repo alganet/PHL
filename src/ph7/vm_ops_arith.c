@@ -145,7 +145,7 @@ PH7_PRIVATE VmOpRc VmExecOpNullcStore(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 			if( rc == SXERR_ABORT ){ VM_EXIT_ABORT; }
 			PH7_THROW_ROUTE_MIDEXPR(rc)
 		}
-		PH7_VmCallClassMethod(&(*pVm),pInst,pSet,0,2,apArg);
+		PH7_VmCallDimAccessor(&(*pVm),pInst,pSet,0,2,apArg);
 		/* Leave RHS as the expression result (replace pNos with pTos). */
 		PH7_MemObjStore(pTos,pNos);
 		VmPopOperand(&pTos,1);

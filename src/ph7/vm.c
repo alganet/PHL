@@ -10603,7 +10603,7 @@ PH7_PRIVATE sxi32 VmHookRmwConsume(ph7_vm *pVm,sxu32 nIdx)
 				ph7_value *apArg[2];
 				apArg[0] = &sKey;
 				apArg[1] = &sVal;
-				PH7_VmCallClassMethod(&(*pVm),sEnt.pThis,pSet,0,2,apArg);
+				PH7_VmCallDimAccessor(&(*pVm),sEnt.pThis,pSet,0,2,apArg);
 			}else{
 				/* A container that answers a READ and no ArrayAccess: its own
 				 * dimension handler gets the computed value first -- php's
