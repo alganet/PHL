@@ -9815,6 +9815,13 @@ static int vm_builtin_ReflectionParameter_getDeclaringClass(ph7_context *pCtx, i
 		return ReflectResultClassOf(pCtx, PH7_VmClosureScopeClass(pCtx->pVm, sRef.pClosure));
 	}
 	if( sRef.pMeth == 0 ){
+		if( sRef.pClosure ){
+			/* php answers the function's SCOPE, which a closure has whenever it was
+			 * written in a class or bound to one (`Closure` itself for a receiver
+			 * bound with no scope) -- a container resolving a `self` parameter of a
+			 * bound closure reads it here. */
+			return ReflectResultClassOf(pCtx, ReflectClosureScopeOf(pCtx->pVm, &sRef));
+		}
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
