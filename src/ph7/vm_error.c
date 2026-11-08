@@ -8855,6 +8855,16 @@ static sxi32 VmThrowInternalAp(ph7_context *pCtx,const char *zClass,sxi32 iCode,
 	}
 	SyBlobRelease(&sMsg);
 	VmExceptionLinkPrevious(pThis,pPrev);
+	if( pVm->pHeldExc && pVm->pHeldCall == pVm->pNativeCall ){
+		/* php's zend_throw_exception_internal: a throw while the running internal
+		 * call has one PENDING (PH7_VmHoldException) takes it as its $previous,
+		 * and the new one is what surfaces. */
+		ph7_class_instance *pHeld = pVm->pHeldExc;
+		pVm->pHeldExc = 0;
+		pVm->pHeldCall = 0;
+		VmExceptionLinkPrevious(pThis,pHeld);
+		PH7_ClassInstanceUnref(pHeld);
+	}
 
 	pFrame = pVm->pFrame;
 	if( pFrame ){

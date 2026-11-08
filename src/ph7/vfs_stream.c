@@ -12527,6 +12527,13 @@ static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nD
 	if( pH->pObj == 0 ){
 		return -1;
 	}
+	if( pH->pVm->pHeldExc ){
+		/* php's zend_call_function() runs nothing while an exception is pending
+		 * (the TypeError an earlier cast left, below): the call "succeeds" with no
+		 * answer, which is no stream and no warning of its own -- the second walk
+		 * after such a cast never reaches the wrapper. */
+		return -1;
+	}
 	pMeth = UwrapMethod(pH->pObj->pClass,"stream_cast");
 	if( pMeth == 0 ){
 		ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
@@ -12549,7 +12556,32 @@ static ph7_int64 UwrapSelectCast(stream_select_ctx *pSel,io_private *pDev,int nD
 		h = -1;
 	}else{
 		io_private *pInner = ph7_value_is_resource(&sRet) ? (io_private *)ph7_value_to_resource(&sRet) : 0;
-		if( pInner == 0 || IO_PRIVATE_INVALID(pInner) ){
+		VmNativeCall *pNat = (pInner == 0 || IO_PRIVATE_INVALID(pInner)) ? PH7_VmHoldingCall(pH->pVm) : 0;
+		if( pNat ){
+			/* php_stream_from_zval_no_verify raises its TypeError and the cast goes
+			 * on: the answer is no stream, with the wrapper's own warning, and the
+			 * Error stays PENDING while stream_select() finishes -- its refusal of
+			 * the then-empty arrays takes it as $previous. */
+			ph7_vm *pVm = pH->pVm;
+			ph7_class_instance *pExc,*pExcIn = pVm->pFencedExc;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			PH7_VmThrowException(pSel->pCtx,"TypeError",
+				"%s(): supplied %s is not a valid stream resource",ph7_function_name(pSel->pCtx),
+				pInner == 0 ? "argument" : "resource");
+			pVm->nThrowFence = nFenceIn;
+			pExc = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			pVm->nBoundaryRc = nBrcIn;
+			pSel->pCtx->nThrowRc = 0;
+			if( pExc ){
+				PH7_VmHoldException(pVm,pNat,pExc);
+			}
+			ph7_context_throw_error_format(pSel->pCtx,PH7_CTX_WARNING,
+				"%z::stream_cast must return a stream resource",&pH->pObj->pClass->sDisp);
+		}else if( pInner == 0 || IO_PRIVATE_INVALID(pInner) ){
 			pSel->rcThrow = PH7_VmThrowException(pSel->pCtx,"TypeError",
 				"%s(): supplied %s is not a valid stream resource",ph7_function_name(pSel->pCtx),
 				pInner == 0 ? "argument" : "resource");
