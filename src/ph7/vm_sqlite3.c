@@ -1367,9 +1367,29 @@ static int vm_builtin_SQLite3_backup(ph7_context *pCtx,int nArg,ph7_value **apAr
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
-	/* -1 pages is "all of it": one step, no progress callback to report to */
-	sqlite3_backup_step(pBackup,-1);
-	ph7_result_bool(pCtx,sqlite3_backup_finish(pBackup) == SQLITE_OK);
+	/* -1 pages is "all of it"; php steps until the answer is no longer OK (DONE,
+	 * or the BUSY/LOCKED a locked source gives), then reads finish()'s code and
+	 * words a failure by it. */
+	{
+		int rcStep;
+		do{
+			rcStep = sqlite3_backup_step(pBackup,-1);
+		}while( rcStep == SQLITE_OK );
+		rcStep = sqlite3_backup_finish(pBackup);
+		if( rcStep != SQLITE_OK ){
+			char zMsg[512];
+			if( rcStep == SQLITE_BUSY ){
+				SyBufferFormat(zMsg,sizeof(zMsg),"Backup failed: source database is busy");
+			}else if( rcStep == SQLITE_LOCKED ){
+				SyBufferFormat(zMsg,sizeof(zMsg),"Backup failed: source database is locked");
+			}else{
+				SyBufferFormat(zMsg,sizeof(zMsg),"Backup failed: %s",sqlite3_errmsg(pConn->pDb));
+			}
+			ph7_result_bool(pCtx,0);
+			return Sq3Error(pCtx,pConn,"SQLite3::backup",rcStep,zMsg);
+		}
+	}
+	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
 /*
