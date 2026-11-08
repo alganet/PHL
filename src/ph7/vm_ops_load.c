@@ -2544,12 +2544,60 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				}
 				apArg[0] = pIdx;
 				if( pMeth && !bNoKeyFetch ){
+					/* A write-context fetch whose offsetGet() THROWS ends the
+					 * expression there: no `Indirect modification` notice, no
+					 * write-back. And `$o[$k] op= v` is php's ASSIGN_DIM_OP, whose
+					 * read answering nothing raises `Cannot use object of type C as
+					 * array` over the throw -- so that read runs behind the throw
+					 * fence, and the throw becomes the Error's $previous. */
+					int bRmwGet = (iP2 == 1) && VmNextIsCompoundAssign(pInstr + 1);
+					int bWriteGet = bRmwGet || VmIdxFetchForWrite(pInstr,iP2);
+					VmFrame *pResumeIn = pVm->pResumeFrame;
+					void *pInlineIn = pVm->pInlineInstr;
+					sxu32 nFenceIn = pVm->nThrowFence;
+					ph7_class_instance *pExcIn = pVm->pFencedExc, *pHeld = 0;
+					sxi32 nBrcIn = pVm->nBoundaryRc;
+					sxi32 rcGet;
+					if( bRmwGet ){
+						pVm->pFencedExc = 0;
+						pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+					}
 					/* `&offsetGet()` fetched for writing hands out the variable it
 					 * returned, as `&__get` does (pMethodLastRef) */
 					pVm->pMethodLastRef = ((pMeth->sFunc.iFlags & VM_FUNC_REF_RETURN)
 						&& VmIdxFetchForWrite(pInstr,iP2)) ? &nGetRef : 0;
-					PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
+					rcGet = PH7_VmCallClassMethod(&(*pVm),pInst,pMeth,&sResult,pIdx ? 1 : 0,apArg);
 					pVm->pMethodLastRef = 0;
+					if( bRmwGet ){
+						pVm->nThrowFence = nFenceIn;
+						pHeld = pVm->pFencedExc;
+						pVm->pFencedExc = pExcIn;
+						if( pHeld && pVm->nBoundaryRc == PH7_ABORT && nBrcIn != PH7_ABORT ){
+							PH7_ClassInstanceUnref(pHeld); /* an exit, not a throw */
+							pHeld = 0;
+						}
+						if( pHeld ){
+							pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+						}
+					}
+					if( pHeld || (bWriteGet && (rcGet == PH7_EXCEPTION || rcGet == PH7_ABORT
+					 || pVm->pResumeFrame != pResumeIn || pVm->pInlineInstr != pInlineIn)) ){
+						PH7_MemObjRelease(&sResult);
+						if( pIdx ){ PH7_MemObjRelease(pIdx); }
+						PH7_MemObjRelease(pTos);
+						MemObjSetType(pTos,MEMOBJ_NULL);
+						pTos->nIdx = SXU32_HIGH;
+						if( pHeld ){
+							char zMsg[256];
+							sxu32 nMsg = SyBufferFormat(zMsg,sizeof(zMsg),
+								"Cannot use object of type %.*s as array",
+								(int)pInst->pClass->sName.nByte,pInst->pClass->sName.zString);
+							rcGet = PH7_VmThrowFromVmPrev(pVm,"Error",zMsg,nMsg,pHeld);
+							PH7_ClassInstanceUnref(pHeld);
+						}
+						if( rcGet == PH7_ABORT || rcGet == SXERR_ABORT ){ VM_EXIT_ABORT; }
+						PH7_THROW_ROUTE_MIDEXPR(rcGet)
+					}
 				}
 			}
 			if( iP2 == 4 ){

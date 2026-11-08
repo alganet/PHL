@@ -7609,12 +7609,27 @@ PH7_PRIVATE void VmCoalesceDisarm(ph7_vm *pVm)
  * the surrounding opcode cannot continue). Mirrors the inline pattern in
  * PH7_OP_THROW (see "case PH7_OP_THROW").
  */
+static sxi32 VmThrowFromVmEx(ph7_vm *pVm,const char *zClass,const char *zMsg,sxu32 nMsg,
+	ph7_class_instance *pPrev);
 PH7_PRIVATE sxi32 VmThrowFromVm(
 	ph7_vm *pVm,
 	const char *zClass,
 	const char *zMsg,
 	sxu32 nMsg
 ){
+	return VmThrowFromVmEx(pVm,zClass,zMsg,nMsg,0);
+}
+/* The same, with pPrev (may be 0) linked in as the new throwable's $previous --
+ * php's zend_exception_set_previous for an engine refusal raised over a throw
+ * the opcode held back behind the fence. */
+PH7_PRIVATE sxi32 PH7_VmThrowFromVmPrev(ph7_vm *pVm,const char *zClass,const char *zMsg,sxu32 nMsg,
+	ph7_class_instance *pPrev)
+{
+	return VmThrowFromVmEx(pVm,zClass,zMsg,nMsg,pPrev);
+}
+static sxi32 VmThrowFromVmEx(ph7_vm *pVm,const char *zClass,const char *zMsg,sxu32 nMsg,
+	ph7_class_instance *pPrev)
+{
 	ph7_class *pClass;
 	ph7_class_instance *pThis;
 	ph7_class_method *pCons;
@@ -7640,6 +7655,9 @@ PH7_PRIVATE sxi32 VmThrowFromVm(
 		PH7_VmCallClassMethod(pVm,pThis,pCons,0,1,apArg);
 		PH7_MemObjRelease(&sArg);
 		pVm->nExcCtorDepth--;
+	}
+	if( pPrev ){
+		VmExceptionLinkPrevious(pThis,pPrev);
 	}
 	pFrame = pVm->pFrame;
 	if( pFrame ){
