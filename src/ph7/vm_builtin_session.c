@@ -1090,6 +1090,19 @@ static int vm_builtin_session_status(ph7_context *pCtx,int nArg,ph7_value **apAr
  * id, the name and the save path. Answers TRUE (warning already raised) when the
  * write must be refused.
  */
+/* php's php_session_session_already_started_error(): the sentence, then WHERE the
+ * session was started while that is still recorded -- kept through a write_close
+ * or an abort, gone after a destroy. */
+static void VmSessStartedError(ph7_vm *pVm,sxi32 iErr,const char *zMsg)
+{
+	SyBlob sMsg;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SyBlobAppend(&sMsg,zMsg,(sxu32)SyStrlen(zMsg));
+	PH7_VmAppendWhere(pVm,&sMsg,1);
+	SyBlobNullAppend(&sMsg);
+	PH7_VmThrowError(pVm,0,iErr,(const char *)SyBlobData(&sMsg));
+	SyBlobRelease(&sMsg);
+}
 static int VmSessLocked(ph7_context *pCtx,const char *zFunc,const char *zWhat,int bHeaders)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -1880,7 +1893,9 @@ static int vm_builtin_session_reset(ph7_context *pCtx,int nArg,ph7_value **apArg
 		return PH7_OK;
 	}
 	/* php answers TRUE even when the store it just read was the one it had to
-	 * destroy: the reset itself did happen. */
+	 * destroy: the reset itself did happen. Its initialization ends by recording
+	 * where the session was (re)started, which later refusals name. */
+	PH7_VmSetSessionOrigin(pVm);
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -1936,6 +1951,8 @@ static int vm_builtin_session_destroy(ph7_context *pCtx,int nArg,ph7_value **apA
 	pVm->iSessStatus = VM_SESSION_NONE;
 	pVm->bSessVars = 0;   /* php_rshutdown_session_globals() */
 	SyBlobReset(&pVm->sSessId);
+	SyBlobReset(&pVm->sSessStartFile);   /* ...which forgets where it was started */
+	pVm->nSessStartLine = 0;
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -1945,7 +1962,7 @@ static int vm_builtin_session_regenerate_id(ph7_context *pCtx,int nArg,ph7_value
 	ph7_vm *pVm = pCtx->pVm;
 	SyBlob sFile;
 	if( pVm->iSessStatus != VM_SESSION_ACTIVE ){
-		PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+		VmSessStartedError(pVm,PH7_CTX_WARNING,
 			"session_regenerate_id(): Session ID cannot be regenerated when there is no active session");
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2244,7 +2261,7 @@ static int vm_builtin_session_cache_limiter(ph7_context *pCtx,int nArg,ph7_value
 		if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
 			/* The headers went out with the session; there is nothing left to
 			 * decide. */
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+			VmSessStartedError(pVm,PH7_CTX_WARNING,
 				"session_cache_limiter(): Session cache limiter cannot be changed"
 				" when a session is active");
 			SyBlobRelease(&sOld);
@@ -2268,7 +2285,7 @@ static int vm_builtin_session_cache_expire(ph7_context *pCtx,int nArg,ph7_value 
 		if( pVm->iSessStatus == VM_SESSION_ACTIVE ){
 			/* php answers the CURRENT value here rather than false, unlike its
 			 * neighbour. */
-			PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,
+			VmSessStartedError(pVm,PH7_CTX_WARNING,
 				"session_cache_expire(): Session cache expiration cannot be changed"
 				" when a session is active");
 		}else{
