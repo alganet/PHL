@@ -8249,5 +8249,15 @@ PH7_PRIVATE int PH7_MbEncodingIsUtf8(int iNameId)
 	}
 	return aMbEncName[iNameId].iEnc == MB_ENC_UTF8;
 }
+/* php_mb_check_encoding() under an encoding named by its name-table id: what
+ * the mbregex family asks of each pattern and subject before it uses one */
+PH7_PRIVATE int PH7_MbBufferValid(const char *z,sxu32 n,int iNameId)
+{
+	int iEnc = MB_ENC_UTF8;
+	if( iNameId >= 0 && iNameId < (int)SX_ARRAYSIZE(aMbEncName) ){
+		iEnc = aMbEncName[iNameId].iEnc;
+	}
+	return MbBufferIsValid(z,n,iEnc);
+}
 
 #endif /* PH7_DISABLE_BUILTIN_FUNC */

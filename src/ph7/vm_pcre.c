@@ -2471,6 +2471,13 @@ static pcre2_code * MbReCompile(
 	char *zKey;
 	int bUtf8 = PH7_MbEncodingIsUtf8(pVm->iMbReEnc);
 
+	if( iSyntax >= 0 && !PH7_MbBufferValid(zPat,(sxu32)nPat,pVm->iMbReEnc) ){
+		/* php asks before it looks in its cache, so this refusal leaves the
+		 * stateful search alone (php_mbregex_compile_pattern) */
+		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			"Pattern is not valid under %s encoding",PH7_MbEncodingCanonical(pVm->iMbReEnc));
+		return 0;
+	}
 	if( iSyntax >= 0 && pVm->zMbRePat && pVm->nMbRePat == (sxu32)nPat
 		&& SyMemcmp(pVm->zMbRePat,zPat,(sxu32)nPat) == 0
 		&& (pVm->iMbReOptCur != iOpt || (int)pVm->iMbReSynCur != iSyntax
@@ -2644,6 +2651,11 @@ static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
 		return PH7_OK; /* php empties $regs before the pattern compiles */
 	}
 	zSub = ph7_value_to_string(apArg[1],&nSub);
+	if( !PH7_MbBufferValid(zSub,(sxu32)nSub,pCtx->pVm->iMbReEnc) ){
+		/* a subject that is not text of the regex encoding is no match */
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
 	if( MbReOptArg(pCtx,0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
 	}
@@ -2694,6 +2706,10 @@ static int PH7_builtin_mb_ereg_match(ph7_context *pCtx,int nArg,ph7_value **apAr
 	zPat = ph7_value_to_string(apArg[0],&nPat);
 	zSub = ph7_value_to_string(apArg[1],&nSub);
 	if( MbReOptArg(pCtx,nArg > 2 ? apArg[2] : 0,&iOpt,&iSyntax) != 0 ){
+		return PH7_OK;
+	}
+	if( !PH7_MbBufferValid(zSub,(sxu32)nSub,pCtx->pVm->iMbReEnc) ){
+		ph7_result_bool(pCtx,0);   /* (php asks before the pattern compiles) */
 		return PH7_OK;
 	}
 	pCode = MbReCompile(pCtx,zPat,nPat,iOpt,iSyntax,"mb_ereg_match",&nCapture);
@@ -2747,6 +2763,10 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			 * NEGATIVE limit is "no limit". */
 			iLimit = 1;
 		}
+	}
+	if( !PH7_MbBufferValid(zSub,(sxu32)nSub,pCtx->pVm->iMbReEnc) ){
+		ph7_result_bool(pCtx,0);   /* (php asks before the pattern compiles) */
+		return PH7_OK;
 	}
 	if( MbReOptArg(pCtx,0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
@@ -2837,6 +2857,11 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		zRepl = ph7_value_to_string(apArg[1],&nRepl);
 	}
 	zSub = ph7_value_to_string(apArg[2],&nSub);
+	if( !PH7_MbBufferValid(zSub,(sxu32)nSub,pCtx->pVm->iMbReEnc) ){
+		/* null, and before the options are read */
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
 	if( MbReOptArg(pCtx,nArg > 3 ? apArg[3] : 0,&iOpt,&iSyntax) != 0 ){
 		return PH7_OK;
 	}
@@ -3003,9 +3028,15 @@ static int PH7_builtin_mb_ereg_search_init(ph7_context *pCtx,int nArg,ph7_value 
 	}
 	pVm->zMbReStr = zCopy;
 	pVm->nMbReStr = (sxu32)nStr;
-	pVm->iMbRePos = 0;
 	MbReSearchDropRegs(pVm);
-	ph7_result_bool(pCtx,1);
+	if( PH7_MbBufferValid(zStr,(sxu32)nStr,pVm->iMbReEnc) ){
+		pVm->iMbRePos = 0;
+		ph7_result_bool(pCtx,1);
+	}else{
+		/* parked all the same, with the cursor already at its end */
+		pVm->iMbRePos = (sxu32)nStr;
+		ph7_result_bool(pCtx,0);
+	}
 	return PH7_OK;
 }
 /* The one step behind mb_ereg_search(), _pos() and _regs(). Answers 1 on a

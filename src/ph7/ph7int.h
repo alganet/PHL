@@ -7319,6 +7319,7 @@ PH7_PRIVATE void PH7_RegisterPcreFunctions(ph7_vm *pVm);
 PH7_PRIVATE int PH7_MbEncodingLookup(const char *z,int n);
 PH7_PRIVATE const char * PH7_MbEncodingCanonical(int iNameId);
 PH7_PRIVATE int PH7_MbEncodingIsUtf8(int iNameId);
+PH7_PRIVATE int PH7_MbBufferValid(const char *z,sxu32 n,int iNameId);
 PH7_PRIVATE void PH7_RegisterPcreConstants(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_PcreMatchQuiet(ph7_context *pCtx,const char *zPat,int nPat,
 	const char *zSub,int nSub,int *pMatched);
