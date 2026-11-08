@@ -6345,8 +6345,13 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 		 * WeakReference shows ["object"] — and the slots underneath are hidden.
 		 * Rendered exactly like a __debugInfo() array, which is what php does with
 		 * it, and consulted first because php's handler wins over a userland
-		 * method a native class cannot declare anyway. */
+		 * method a native class cannot declare anyway -- but a SUBCLASS can: a
+		 * user __debugInfo() is what php's dump asks for then (php's SPL classes
+		 * present through a __debugInfo() METHOD a subclass overrides). */
 		ph7_value sPresent;
+		ph7_class_method *pUserDbg = PH7_ClassExtractMethod(pThis->pClass,"__debugInfo",
+			sizeof("__debugInfo")-1);
+		int bUserDbg = pUserDbg != 0 && (pUserDbg->sFunc.iFlags & VM_FUNC_NATIVE) == 0;
 		PH7_MemObjInit(pThis->pVm,&sPresent);
 		if( ph7_value_is_array(&sPresent) == 0 ){
 			ph7_hashmap *pPresent = PH7_NewHashmap(pThis->pVm,0,0);
@@ -6367,7 +6372,7 @@ PH7_PRIVATE sxi32 PH7_ClassInstanceDump(SyBlob *pOut,ph7_class_instance *pThis,i
 		if( (sPresent.iFlags & MEMOBJ_HASHMAP)
 		 && (((pThis->iFlags & (VM_INSTANCE_LAZY_PROXY|VM_INSTANCE_LAZY_GHOST)) == VM_INSTANCE_LAZY_PROXY
 		      && ((ph7_hashmap *)sPresent.x.pOther)->nEntry > 0)
-		  || PH7_ClassInstancePresent(pThis,&sPresent,1)) ){
+		  || (!bUserDbg && PH7_ClassInstancePresent(pThis,&sPresent,1))) ){
 			ph7_hashmap *pMap = (ph7_hashmap *)sPresent.x.pOther;
 			DumpClassInstanceHeader(&(*pOut),pThis,ShowType,pMap->nEntry);
 			if( !ShowType ){
