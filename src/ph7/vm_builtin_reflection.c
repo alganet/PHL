@@ -13664,12 +13664,22 @@ static int ReflectExportPropSelf(ph7_context *pCtx)
 	ReflectMemberRef sRef;
 	SyBlob sOut;
 	SyString sKey;
-	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) || sRef.pAttr == 0 ){
+	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) ){
 		ph7_result_string(pCtx, "", 0);
 		return PH7_OK;
 	}
-	SyStringInitFromBuf(&sKey, sRef.zName, sRef.nName);
 	SyBlobInit(&sOut, &pCtx->pVm->sAllocator);
+	if( sRef.pAttr == 0 ){
+		/* a dynamic property: php's line names it whole, a NUL in the name
+		 * included (gh22681) */
+		SyBlobAppend(&sOut, "Property [ <dynamic> public $", sizeof("Property [ <dynamic> public $")-1);
+		SyBlobAppend(&sOut, sRef.zName, (sxu32)sRef.nName);
+		SyBlobAppend(&sOut, " ]\n", sizeof(" ]\n")-1);
+		ph7_result_string(pCtx, (const char *)SyBlobData(&sOut), (int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
+	SyStringInitFromBuf(&sKey, sRef.zName, sRef.nName);
 	ReflectExportPropLine(pCtx, &sOut, sRef.pAttr, &sKey, "");
 	ph7_result_string(pCtx, (const char *)SyBlobData(&sOut), (int)SyBlobLength(&sOut));
 	SyBlobRelease(&sOut);
