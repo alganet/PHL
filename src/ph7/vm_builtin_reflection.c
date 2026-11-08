@@ -3160,9 +3160,7 @@ static int ReflectUnsupported(ph7_context *pCtx, const char *zWho)
 		SXUNUSED(apArg); \
 		return ReflectUnsupported(pCtx, TEXT); \
 	}
-REFLECT_UNSUPPORTED(vm_builtin_ReflectionGenerator_execLine,"ReflectionGenerator::getExecutingLine()")
-REFLECT_UNSUPPORTED(vm_builtin_ReflectionGenerator_execFile,"ReflectionGenerator::getExecutingFile()")
-REFLECT_UNSUPPORTED(vm_builtin_ReflectionGenerator_trace,"ReflectionGenerator::getTrace()")
+
 REFLECT_UNSUPPORTED(vm_builtin_ReflectionFiber_execLine,"ReflectionFiber::getExecutingLine()")
 REFLECT_UNSUPPORTED(vm_builtin_ReflectionFiber_execFile,"ReflectionFiber::getExecutingFile()")
 REFLECT_UNSUPPORTED(vm_builtin_ReflectionFiber_trace,"ReflectionFiber::getTrace()")
@@ -3192,6 +3190,81 @@ static ph7_exec_ctx * ReflectGenExec(ph7_context *pCtx)
 	pGen = ReflectGeneratorCtx(pCtx->pVm, &sVal);
 	return pGen ? pGen->pCtx : 0;
 }
+/*
+ * php's REFLECTION_CHECK_VALID_GENERATOR: a generator whose body has finished (or
+ * was destroyed) has no executing frame, and every method that reads one says so.
+ * Answers 1 with *pRc set when it refused.
+ */
+static int ReflectGenClosed(ph7_context *pCtx, ph7_exec_ctx *pExec, sxi32 *pRc)
+{
+	if( pExec && pExec->iState != PH7_CTX_STATE_COMPLETED && pExec->iState != PH7_CTX_STATE_CLOSED ){
+		return 0;
+	}
+	*pRc = PH7_VmThrowException(pCtx, "ReflectionException",
+		"Cannot fetch information from a closed Generator");
+	return 1;
+}
+/*
+ * ReflectionGenerator::getExecutingLine(): php's ex->opline->lineno. A generator
+ * that has not run yet sits on its function's first opline, which carries the
+ * declaration's line; a suspended one on the yield it stopped at, which is the
+ * instruction before its saved resume point.
+ */
+static int vm_builtin_ReflectionGenerator_execLine(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_exec_ctx *pExec = ReflectGenExec(pCtx);
+	ph7_vm_func *pFunc;
+	sxi64 iLine;
+	sxi32 rc;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( ReflectGenClosed(pCtx, pExec, &rc) ){
+		return rc;
+	}
+	pFunc = pExec->pFunc;
+	iLine = pFunc ? (sxi64)pFunc->nLine : 0;
+	if( pFunc && pExec->iState != PH7_CTX_STATE_CREATED && pExec->pc > 0
+	 && (sxu32)pExec->pc <= SySetUsed(&pFunc->aByteCode) ){
+		VmInstr *aInstr = (VmInstr *)SySetBasePtr(&pFunc->aByteCode);
+		if( aInstr[pExec->pc - 1].nLine > 0 ){
+			iLine = (sxi64)aInstr[pExec->pc - 1].nLine;
+		}
+	}
+	ph7_result_int64(pCtx, iLine);
+	return PH7_OK;
+}
+/* ReflectionGenerator::getExecutingFile(): the file the generator's function was
+ * written in. */
+static int vm_builtin_ReflectionGenerator_execFile(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_exec_ctx *pExec = ReflectGenExec(pCtx);
+	sxi32 rc;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( ReflectGenClosed(pCtx, pExec, &rc) ){
+		return rc;
+	}
+	if( pExec->pFunc && SyStringLength(&pExec->pFunc->sFile) > 0 ){
+		ph7_result_string(pCtx, SyStringData(&pExec->pFunc->sFile),
+			(int)SyStringLength(&pExec->pFunc->sFile));
+	}else{
+		ph7_result_string(pCtx, "", 0);
+	}
+	return PH7_OK;
+}
+/* ReflectionGenerator::getTrace(): the closed refusal is php's; the frames
+ * themselves are not built yet. */
+static int vm_builtin_ReflectionGenerator_trace(ph7_context *pCtx, int nArg, ph7_value **apArg)
+{
+	ph7_exec_ctx *pExec = ReflectGenExec(pCtx);
+	sxi32 rc;
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( ReflectGenClosed(pCtx, pExec, &rc) ){
+		return rc;
+	}
+	return ReflectUnsupported(pCtx, "ReflectionGenerator::getTrace()");
+}
 static int vm_builtin_ReflectionGenerator_isClosed(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_exec_ctx *pExec = ReflectGenExec(pCtx);
@@ -3207,8 +3280,12 @@ static int vm_builtin_ReflectionGenerator_isClosed(ph7_context *pCtx, int nArg, 
 static int vm_builtin_ReflectionGenerator_getThis(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
 	ph7_exec_ctx *pExec = ReflectGenExec(pCtx);
+	sxi32 rc;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( ReflectGenClosed(pCtx, pExec, &rc) ){
+		return rc;
+	}
 	if( pExec && pExec->pFrame ){
 		SyHashEntry *pVar = SyHashGet(&pExec->pFrame->hVar, "this", sizeof("this")-1);
 		if( pVar ){
@@ -3239,9 +3316,33 @@ static int vm_builtin_ReflectionGenerator_getFunction(ph7_context *pCtx, int nAr
 	sxi32 rc;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	/* (no closed check: php keeps the generator's function past its end) */
 	if( pFunc == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
+	}
+	{
+		/* php's ZEND_ACC_CLOSURE branch: the reflector is made FROM the Closure the
+		 * generator was called through -- its body has no name to look up. The
+		 * running body's frame holds it, a finished one keeps it (pHeldClosure). */
+		ph7_class_instance *pClo = pExec->pHeldClosure ? pExec->pHeldClosure
+			: (pExec->pFrame ? pExec->pFrame->pClosureObj : 0);
+		if( pClo ){
+			ph7_value sClo, *apCtor[1];
+			PH7_MemObjInit(pVm, &sClo);
+			sClo.x.pOther = pClo;
+			MemObjSetType(&sClo, MEMOBJ_OBJ);
+			apCtor[0] = &sClo;
+			pOut = ReflectConstruct(pCtx, "ReflectionFunction", 1, apCtor, &rc);
+			if( pOut == 0 ){
+				if( rc != PH7_OK ){
+					return rc;
+				}
+				ph7_result_null(pCtx);
+				return PH7_OK;
+			}
+			return ReflectResultObject(pCtx, pOut);
+		}
 	}
 	PH7_MemObjInit(pVm, &aArg[0]);
 	PH7_MemObjInit(pVm, &aArg[1]);
@@ -3280,8 +3381,12 @@ static int vm_builtin_ReflectionGenerator_getExecuting(ph7_context *pCtx, int nA
 	ph7_value sVal, *pCur;
 	ph7_generator *pGen;
 	int iDepth = 0;
+	sxi32 rcClosed;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	if( ReflectGenClosed(pCtx, ReflectGenExec(pCtx), &rcClosed) ){
+		return rcClosed;
+	}
 	if( pGenObj == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
