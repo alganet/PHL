@@ -396,15 +396,18 @@ static sxi32 GenStateStripHeredocIndent(ph7_gen_state *pGen, SyString *pOut)
 	}
 	/* Recover the marker indent prefix from the original source buffer.
 	 * Skip the terminator the lexer stripped: one '\n' plus an optional
-	 * preceding '\r'. Note: when the body is empty (pIn->nByte == 0) the
-	 * lexer stripped nothing, so this offset is one byte past the true
-	 * marker-indent start. That is harmless — the strip loop below never
-	 * runs (z == zEnd), and zPrefix is never dereferenced. */
+	 * preceding '\r'. An EMPTY body (`<<<END` then `  END;`) had none to strip:
+	 * the marker's indentation starts right where the body does, and the
+	 * one-kind-of-whitespace check below reads it -- skipping a byte there read
+	 * the marker's first letter as a mixed indent. A body of one empty line also
+	 * has nByte 0, but it does have its terminator there to skip. */
 	zPrefix = pIn->zString + pIn->nByte;
-	if( zPrefix[0] == '\r' && zPrefix[1] == '\n' ){
-		zPrefix += 2;
-	}else{
-		zPrefix += 1;
+	if( pIn->nByte > 0 || zPrefix[0] == '\n' || zPrefix[0] == '\r' ){
+		if( zPrefix[0] == '\r' && zPrefix[1] == '\n' ){
+			zPrefix += 2;
+		}else{
+			zPrefix += 1;
+		}
 	}
 	{
 		/* The closing marker's own indentation is one kind of whitespace: php's
