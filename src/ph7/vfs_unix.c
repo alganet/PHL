@@ -46,6 +46,28 @@ static const char * UnixVfsLocalPath(const char *zPath)
 	 * it is opened or stat'ed. This used to be a second, shorter copy. */
 	return PH7_VmFileUrlLocalPath(zPath);
 }
+static const char * UnixExpandDotDot(const char *zPath,char *zBuf,size_t nBuf);
+/*
+ * php_stat()'s four ACCESS checks (file_exists, is_readable, is_writable,
+ * is_executable) take a name that still reads as `scheme://...` -- a wrapper
+ * php did not find, so the plain files took the whole name -- through
+ * expand_filepath() first, "to match open behavior": `zz://../f` is the file
+ * `f` there, as fopen() finds it, where a plain stat() needs a `zz:` directory
+ * to walk out of. Every other name, and every other stat, is asked as written.
+ */
+static const char * UnixAccessPath(const char *zPath,char *zBuf,size_t nBuf)
+{
+	const char *p;
+	zPath = UnixVfsLocalPath(zPath);
+	for( p = zPath ; (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9')
+	              || *p == '+' || *p == '-' || *p == '.' ; p++ ){}
+	if( p != zPath && p[0] == ':' && p[1] == '/' && p[2] == '/'
+	 && !(p - zPath == 4 && SyStrnicmp(zPath,"file",4) == 0) /* a wrapper php HAS */ ){
+		const char *zOut = UnixExpandDotDot(zPath,zBuf,nBuf);
+		return zOut ? zOut : zPath;
+	}
+	return zPath;
+}
 /* int (*xchdir)(const char *) */
 static int UnixVfs_chdir(const char *zPath)
 {
@@ -147,8 +169,9 @@ static int UnixVfs_unlink(const char *zPath)
 /* int (*xFileExists)(const char *) */
 static int UnixVfs_FileExists(const char *zPath)
 {
-	zPath = UnixVfsLocalPath(zPath);
+	char zExpand[4096];
 	int rc;
+	zPath = UnixAccessPath(zPath,zExpand,sizeof(zExpand));
 	rc = access(zPath,F_OK);
 	return rc == 0 ? PH7_OK : -1;
 }
@@ -495,24 +518,27 @@ static int UnixVfs_islink(const char *zPath)
 /* int (*xReadable)(const char *) */
 static int UnixVfs_isreadable(const char *zPath)
 {
-	zPath = UnixVfsLocalPath(zPath);
+	char zExpand[4096];
 	int rc;
+	zPath = UnixAccessPath(zPath,zExpand,sizeof(zExpand));
 	rc = access(zPath,R_OK);
 	return rc == 0 ? PH7_OK : -1;
 }
 /* int (*xWritable)(const char *) */
 static int UnixVfs_iswritable(const char *zPath)
 {
-	zPath = UnixVfsLocalPath(zPath);
+	char zExpand[4096];
 	int rc;
+	zPath = UnixAccessPath(zPath,zExpand,sizeof(zExpand));
 	rc = access(zPath,W_OK);
 	return rc == 0 ? PH7_OK : -1;
 }
 /* int (*xExecutable)(const char *) */
 static int UnixVfs_isexecutable(const char *zPath)
 {
-	zPath = UnixVfsLocalPath(zPath);
+	char zExpand[4096];
 	int rc;
+	zPath = UnixAccessPath(zPath,zExpand,sizeof(zExpand));
 	rc = access(zPath,X_OK);
 	return rc == 0 ? PH7_OK : -1;
 }
