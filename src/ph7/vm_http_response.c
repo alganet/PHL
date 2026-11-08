@@ -555,6 +555,7 @@ struct VmCookieOpts {
 	 * dangling by the time the header is built. */
 	SyBlob sPath, sDomain, sSame;
 	int bSecure, bHttpOnly, bPartitioned;
+	int bNumericKey;   /* the walk met an integer key: php refuses those apart */
 	char zBadKey[64];
 };
 static void VmCookieOptStr(SyBlob *pOut,ph7_value *pVal)
@@ -571,6 +572,10 @@ static int VmCookieOptionWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 	struct VmCookieOpts *pOpt = (struct VmCookieOpts *)pUserData;
 	const char *zKey;
 	int nKey = 0;
+	if( ph7_value_is_int(pKey) ){
+		pOpt->bNumericKey = 1;
+		return SXERR_ABORT;
+	}
 	zKey = ph7_value_to_string(pKey,&nKey);
 	if( nKey == (int)sizeof("expires")-1 && SyStrnicmp(zKey,"expires",(sxu32)nKey) == 0 ){
 		pOpt->iExpires = ph7_value_to_int64(pVal);
@@ -833,6 +838,14 @@ static int VmSetCookieImpl(ph7_context *pCtx, int nArg, ph7_value **apArg, int b
 	SyBlobInit(&sOpt.sPath,&pVm->sAllocator);
 	SyBlobInit(&sOpt.sDomain,&pVm->sAllocator);
 	SyBlobInit(&sOpt.sSame,&pVm->sAllocator);
+	if( nArg > 3 && ph7_value_is_array(apArg[2]) ){
+		/* php refuses the call shape before it reads a single option */
+		SyBlobRelease(&sOpt.sPath);
+		SyBlobRelease(&sOpt.sDomain);
+		SyBlobRelease(&sOpt.sSame);
+		return PH7_VmThrowException(pCtx,"ArgumentCountError",
+			"%s(): Expects exactly 3 arguments when argument #3 ($expires_or_options) is an array",zFunc);
+	}
 	if( nArg >= 3 && ph7_value_is_array(apArg[2]) ){
 		bBadOpt = ph7_array_walk(apArg[2],VmCookieOptionWalker,&sOpt) != PH7_OK;
 	}else if( nArg >= 3 ){
@@ -891,6 +904,10 @@ static int VmSetCookieImpl(ph7_context *pCtx, int nArg, ph7_value **apArg, int b
 	SyBlobRelease(&sOpt.sPath);
 	SyBlobRelease(&sOpt.sDomain);
 	SyBlobRelease(&sOpt.sSame);
+	if( bBadOpt && sOpt.bNumericKey ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): option array cannot have numeric keys",zFunc);
+	}
 	if( bBadOpt ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"%s(): option \"%s\" is invalid",zFunc,sOpt.zBadKey);
