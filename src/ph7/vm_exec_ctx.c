@@ -1877,11 +1877,14 @@ PH7_PRIVATE sxi32 VmClosureUnwrap(ph7_vm *pVm, ph7_value *pVal, ph7_value *pOut)
 				 * a failed build cannot leave it standing; the consumers clear it like
 				 * pClosureThis/pClosureScope. */
 				pVm->bClosureScreened = 1;
-			}else if( !bBoundObj && (pThis->iFlags & VM_INSTANCE_FCC_METHOD) ){
-				/* No method answered and no receiver is bound: the __callStatic trampoline
-				 * (PH7_VmClosureIsStatic's rule). php keeps it, so the pair must not re-pick
-				 * the catch-all against whatever `$this` the CALLER holds. */
-				pVm->bClosureStaticTramp = 1;
+			}else if( pThis->iFlags & VM_INSTANCE_FCC_METHOD ){
+				/* No method answered where the closure was built: php's call TRAMPOLINE --
+				 * __callStatic with no receiver bound (PH7_VmClosureIsStatic's rule), the
+				 * receiver's __call with one. php keeps it, so the pair must not re-pick
+				 * the catch-all against whatever `$this` the CALLER holds, nor reach a
+				 * protected method of that name from inside its class: `[$o,'prot']`
+				 * resolved to __call from global scope still runs __call there. */
+				pVm->bClosureTramp = 1;
 			}
 			if( (pThis->iFlags & (VM_INSTANCE_FCC_METHOD|VM_INSTANCE_FCC_SCREENED|VM_INSTANCE_FCC_SYNTAX))
 					== VM_INSTANCE_FCC_METHOD ){
@@ -3365,8 +3368,7 @@ static int VmCallbackNeedsScope(ph7_vm *pVm, ph7_value *pCallback)
 PH7_PRIVATE void PH7_VmBindCallbackScope(ph7_vm *pVm, ph7_value *pCallback, ph7_value *pOut)
 {
 	ph7_class_instance *pClosure;
-	if( PH7_VmCallerScope(pVm) == 0 || VmValueIsClosure(pVm, pCallback)
-	 || !VmCallbackNeedsScope(pVm, pCallback) ){
+	if( VmValueIsClosure(pVm, pCallback) || !VmCallbackNeedsScope(pVm, pCallback) ){
 		return;
 	}
 	pClosure = VmFccWrapValue(pVm, pCallback, TRUE);
@@ -3727,7 +3729,7 @@ static ph7_vm_func * VmFiberResolveCallable(ph7_context *pCtx, ph7_class_instanc
 				*pbUnbound = pVm->bClosureUnbound;
 				pVm->bClosureUnbound = 0;
 				pVm->bClosureScreened = 0;
-				pVm->bClosureStaticTramp = 0;
+				pVm->bClosureTramp = 0;
 				pVm->bClosureNoNamed = 0;
 				pVm->pClosureMethodCls = 0;
 				return pUnwrapped;
@@ -3741,7 +3743,7 @@ static ph7_vm_func * VmFiberResolveCallable(ph7_context *pCtx, ph7_class_instanc
 			pVm->pClosureScope = 0;
 			pVm->bClosureUnbound = 0;
 			pVm->bClosureScreened = 0;
-			pVm->bClosureStaticTramp = 0;
+			pVm->bClosureTramp = 0;
 			pVm->bClosureNoNamed = 0;
 			pVm->pClosureMethodCls = 0;
 #ifdef PH7_CORO_STACK

@@ -3438,7 +3438,7 @@ static sxi32 VmCallUserFunctionMapped(
 			 * dispatch that never reached one (unresolvable class, OOM) would leave it
 			 * standing and stand the visibility screen down for the NEXT call. */
 			pVm->bClosureScreened = 0;
-			pVm->bClosureStaticTramp = 0;
+			pVm->bClosureTramp = 0;
 			pVm->bClosureNoNamed = 0;
 			pVm->pClosureMethodCls = 0;
 			PH7_MemObjRelease(&sCallable);
@@ -3476,10 +3476,10 @@ static sxi32 VmCallUserFunctionMapped(
 		int bViaOther = FALSE; /* an object target's method named through another class */
 		/* The pair is an unbound trampoline Closure's (VmClosureUnwrap): taken off the VM
 		 * before anything below can run user code. */
-		int bTramp = pVm->bClosureStaticTramp;
+		int bTramp = pVm->bClosureTramp;
 		int bNoNamed = pVm->bClosureNoNamed;
 		sxi32 rc;
-		pVm->bClosureStaticTramp = 0;
+		pVm->bClosureTramp = 0;
 		pVm->bClosureNoNamed = 0;
 		if( bNoNamed && pArgMap && pArgMap->bHasNamed ){
 			/* A fromCallable() trampoline takes no names (VmClosureUnwrap): php refuses the
@@ -3540,11 +3540,12 @@ static sxi32 VmCallUserFunctionMapped(
 			pVm->pClosureMethodCls = 0;
 		}
 		if( bTramp && (pName->iFlags & MEMOBJ_STRING) && SyBlobLength(&pName->sBlob) > 0 ){
-			/* php resolved this Closure to the class's __callStatic where it was BUILT and
+			/* php resolved this Closure to the class's catch-all where it was BUILT and
 			 * keeps that function: whatever `$this` the caller holds, and whether or not the
-			 * name is a method the caller could reach now, it is the static catch-all that
-			 * runs, with `static::` the class the pair names. */
-			rc = PH7_VmDispatchMagicCall(&(*pVm),pClass,pCalled,0,
+			 * name is a method the caller could reach now, it is the catch-all that runs --
+			 * the static one with `static::` the class the pair names, or the bound
+			 * receiver's __call. */
+			rc = PH7_VmDispatchMagicCall(&(*pVm),pClass,pCalled,pThis,
 				(const char *)SyBlobData(&pName->sBlob),SyBlobLength(&pName->sBlob),
 				pResult,nArg,apArg,pArgMap);
 			if( rc != SXERR_NOTFOUND ){

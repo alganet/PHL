@@ -8094,7 +8094,7 @@ case PH7_OP_CALL: {
 	pVm->bDiscardCallback = 0;
 	pVm->bMagicDispatch = 0;
 	pVm->bClosureScreened = 0;
-	pVm->bClosureStaticTramp = 0;
+	pVm->bClosureTramp = 0;
 	pVm->bClosureNoNamed = 0;
 	pVm->pClosureMethodCls = 0;
 	pVm->bCallbackWeak = 0;
@@ -8271,8 +8271,8 @@ case PH7_OP_CALL: {
 				pVm->bClosureScreened = 0; /* put back for the one dispatch that reads it */
 				pCbFromCls = pVm->pClosureMethodCls;
 				pVm->pClosureMethodCls = 0;
-				bCbTramp = pVm->bClosureStaticTramp;
-				pVm->bClosureStaticTramp = 0;
+				bCbTramp = pVm->bClosureTramp;
+				pVm->bClosureTramp = 0;
 				bCbNoNamed = pVm->bClosureNoNamed;
 				pVm->bClosureNoNamed = 0;
 				/* The trampoline's pair is the unwrap's too, and the direct spelling's refusal
@@ -8358,7 +8358,7 @@ case PH7_OP_CALL: {
 			 * mirroring the __invoke-object branch below. */
 			pVm->bClosureScreened = bCbScreened; /* see the capture above */
 			pVm->pClosureMethodCls = pCbFromCls;
-			pVm->bClosureStaticTramp = bCbTramp;
+			pVm->bClosureTramp = bCbTramp;
 			pVm->bClosureNoNamed = bCbNoNamed;
 			/* This call SITE is what decides the answer is dropped, and the
 			 * dispatch below builds a synthetic OP_CALL that has no site of its
@@ -8371,7 +8371,7 @@ case PH7_OP_CALL: {
 			/* Both latches are consumed by the method OP_CALL this dispatch builds;
 			 * clear them here for the paths that never reach one. */
 			pVm->bClosureScreened = 0;
-			pVm->bClosureStaticTramp = 0;
+			pVm->bClosureTramp = 0;
 			pVm->bClosureNoNamed = 0;
 			pVm->pClosureMethodCls = 0;
 			pVm->bDiscardCallback = 0;

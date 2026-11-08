@@ -4849,12 +4849,12 @@ struct ph7_vm
 	                             * name, so without this latch an escaped closure over a private method
 	                             * died at the invocation php runs. Armed by VmClosureUnwrap, read by
 	                             * the array-callable dispatch sites, cleared at the head of OP_CALL. */
-	int bClosureStaticTramp;    /* Consume-once: the pair now being dispatched comes out of an UNBOUND
-	                             * method Closure over a name no method answered -- php's __callStatic
-	                             * TRAMPOLINE, decided where the closure was built. The pair's own
-	                             * catch-all rule would re-ask the CALLER's `$this` and pick __call (or
-	                             * refuse a direct `$c()` as non-static) inside an instance of the
-	                             * class. Armed by VmClosureUnwrap, read by the pair dispatch
+	int bClosureTramp;          /* Consume-once: the pair now being dispatched comes out of a method
+	                             * Closure over a name no method answered where it was built -- php's
+	                             * call TRAMPOLINE (__callStatic unbound, the receiver's __call bound).
+	                             * The pair's own rules would re-ask the CALLER: its `$this` for the
+	                             * catch-all (or refuse a direct `$c()` as non-static), its scope for
+	                             * a protected/private method of that name. Armed by VmClosureUnwrap, read by the pair dispatch
 	                             * (PH7_VmCallUserFunctionWithMap), cleared with bClosureScreened. */
 	int bClosureNoNamed;        /* Consume-once, same lifetime: the pair comes out of a
 	                             * Closure::fromCallable() TRAMPOLINE over __call/__callStatic. php
