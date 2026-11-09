@@ -1574,7 +1574,7 @@ PH7_PRIVATE sxi32 PH7_TokenizePHP(const char *zInput,sxu32 nLen,sxu32 nLineStart
  * 3.  <? echo 'this is the simplest, an SGML processing instruction'; ?>
  *   <?= expression ?> This is a shortcut for "<? echo expression ?>"
  */
-PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,sxu32 nBaseLine)
+PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,sxu32 nBaseLine,int bShortTags)
 {
 	const char *zEnd = &zInput[nLen];
 	const char *zIn  = zInput;
@@ -1619,6 +1619,10 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 						}else if( zIn < zEnd && zIn[0] == '=' ){
 							/* `<?=`: the one tag whose `=` is the echo shortcut */
 							bShortEcho = 1;
+						}else if( !bShortTags ){
+							/* short_open_tag off: a bare `<?` (and `<?phpX`) is
+							 * text, and the scan goes on past it */
+							continue;
 						}
 						/* Look for the closing tag '?>' */
 						SyStringInitFromBuf(&sCtag,"?>",sizeof("?>")-1);

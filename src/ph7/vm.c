@@ -8723,6 +8723,11 @@ static sxi32 VmSetIniEntry(ph7_vm *pVm,const char *zName,const char *zValue,
 		}else if( nName == sizeof("html_errors")-1
 		 && SyMemcmp(zName,"html_errors",nName) == 0 ){
 			pVm->bHtmlErrors = VmIniBool(zValue,nValue);
+		}else if( nName == sizeof("short_open_tag")-1
+		 && SyMemcmp(zName,"short_open_tag",nName) == 0 ){
+			/* -d short_open_tag=0: the main script compiles under it, before the
+			 * lazy seed could apply it */
+			pVm->bShortTagOff = !VmIniBool(zValue,nValue);
 		}else if( nName == sizeof("zend.enable_gc")-1
 		 && SyMemcmp(zName,"zend.enable_gc",nName) == 0 ){
 			/* -d zend.enable_gc=0: the collector starts off, before the lazy seed */

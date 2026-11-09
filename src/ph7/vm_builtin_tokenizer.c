@@ -1709,6 +1709,10 @@ static int tok_lex_one(tok_state *ts){
 	}
 }
 
+/* Is short_open_tag on for this scan (php's CG(short_tags))? */
+static int tok_short_tags(tok_state *ts){
+	return ts->pCtx == 0 || !ts->pCtx->pVm->bShortTagOff;
+}
 /* Emit T_OPEN_TAG/T_OPEN_TAG_WITH_ECHO at ts->z; returns 1 if a tag was found. */
 static int tok_open_tag(tok_state *ts){
 	const unsigned char *z = ts->z;
@@ -1718,7 +1722,8 @@ static int tok_open_tag(tok_state *ts){
 		return 1;
 	}
 	if( z+4 <= ts->zEnd && z[0]=='<' && z[1]=='?'
-		&& tok_lower(z[2])=='p' && tok_lower(z[3])=='h' && z+5 <= ts->zEnd && tok_lower(z[4])=='p' ){
+		&& tok_lower(z[2])=='p' && tok_lower(z[3])=='h' && z+5 <= ts->zEnd && tok_lower(z[4])=='p'
+		&& (z+5 >= ts->zEnd || tok_is_ws(z[5])) ){
 		/* Require <?php to be followed by whitespace or EOF. */
 		const unsigned char *p = z+5;
 		if( p >= ts->zEnd || tok_is_ws(*p) ){
@@ -1741,6 +1746,13 @@ static int tok_open_tag(tok_state *ts){
 			ts->z = e;
 			return 1;
 		}
+	}
+	if( z+1 < ts->zEnd && z[0]=='<' && z[1]=='?' && tok_short_tags(ts) ){
+		/* short_open_tag (php's default): a bare `<?` -- and `<?phpX`, php's
+		 * degenerate case -- is T_OPEN_TAG by itself, no whitespace joining it */
+		tok_tok(ts,T_OPEN_TAG,"<?",2,ts->iLine);
+		ts->z = z+2;
+		return 1;
 	}
 	return 0;
 }
@@ -1765,9 +1777,9 @@ static void tok_run(tok_state *ts){
 		int iHtmlLine = ts->iLine;
 		while( ts->z < ts->zEnd ){
 			if( ts->z[0]=='<' && ts->z+1 < ts->zEnd && ts->z[1]=='?' ){
-				/* Only <?php and <?= are recognised (short tags off). */
+				/* <?php and <?= always; a bare <? when short_open_tag is on */
 				const unsigned char *s = ts->z;
-				int bTag = 0;
+				int bTag = tok_short_tags(ts);
 				if( s+2 < ts->zEnd && s[2]=='=' ){ bTag = 1; }
 				else if( s+4 <= ts->zEnd && tok_lower(s[2])=='p' && tok_lower(s[3])=='h'
 					&& s+5 <= ts->zEnd && tok_lower(s[4])=='p'

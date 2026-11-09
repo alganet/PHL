@@ -5228,6 +5228,7 @@ struct ph7_vm
 	                            * the output layer. php CLI default: off.
 	                            * See PH7_VmDisplayErrorsMode() for the value table. */
 	int bHtmlErrors;           /* html_errors: the DISPLAY copy is php's HTML one */
+	sxu8 bShortTagOff;         /* short_open_tag off: a bare `<?` opens no PHP (0 = php's default, on) */
 	int bLogErrors;            /* log_errors ini gate: TRUE emits the LOG copy of a runtime
 	                            * diagnostic (`PHP Warning:  msg in F on line N`) to the error
 	                            * stream (stderr via sVmErrConsumer). php CLI default: on. */
@@ -6972,7 +6973,7 @@ PH7_PRIVATE void PH7_RealWarnIntCast(ph7_vm *pVm,double r);
 PH7_PRIVATE void PH7_MemObjWarnIntCast(ph7_value *pObj);
 PH7_PRIVATE sxi64 PH7_TokenValueToInt64(SyString *pData);
 /* lex.c function prototypes */
-PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,sxu32 nBaseLine);
+PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,sxu32 nBaseLine,int bShortTags);
 PH7_PRIVATE sxi32 PH7_TokenizePHP(const char *zInput,sxu32 nLen,sxu32 nLineStart,SySet *pOut,SySet *pTrivia);
 /* vm.c function prototypes */
 PH7_PRIVATE void PH7_VmReleaseContextValue(ph7_context *pCtx,ph7_value *pValue);

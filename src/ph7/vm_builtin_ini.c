@@ -262,7 +262,7 @@ static const struct {
 #else
 	{ "sendmail_path",            "/usr/sbin/sendmail -t -i", VM_INI_SYSTEM },
 #endif
-	{ "short_open_tag",           "",           VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "short_open_tag",           "1",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* The temporary directory before TMPDIR: sys_get_temp_dir() and so
 	 * tempnam() and tmpfile(). php.ini or -d only. */
 	{ "sys_temp_dir",             0,            VM_INI_SYSTEM },
@@ -1027,6 +1027,12 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,
 	}
 	if( IniNameIs(pSlot,"html_errors") ){
 		pVm->bHtmlErrors = IniTruthy(zVal,nVal);
+		return;
+	}
+	if( IniNameIs(pSlot,"short_open_tag") ){
+		/* read by the raw-text splitter and token_get_all() (php's
+		 * CG(short_tags)) for every unit compiled from here on */
+		pVm->bShortTagOff = !IniTruthy(zVal,nVal);
 		return;
 	}
 	if( IniNameIs(pSlot,"zend.enable_gc") ){

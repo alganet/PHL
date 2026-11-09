@@ -9614,7 +9614,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(
 	}else{
 		/* Tokenize raw text */
 		SySetAlloc(&aRawToken,32);
-		PH7_TokenizeRawText(pScript->zString,pScript->nByte,&aRawToken,nBaseLine);
+		PH7_TokenizeRawText(pScript->zString,pScript->nByte,&aRawToken,nBaseLine,!pVm->bShortTagOff);
 	}
 	/* Where the end of INPUT sits. php reports `unexpected end of file` at the line
 	 * the file ENDS on, which is past the last token whenever anything follows it --
