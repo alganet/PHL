@@ -755,6 +755,7 @@ PH7_PRIVATE void *GenStateAttachStrictFlag(ph7_gen_state *pGen, void *p3)
 }
 /* Forward declaration */
 static sxi32 GenStateCompileAttrSpan(ph7_gen_state *pGen,ph7_trivia *pTrivia,SySet *pOut);
+static int GenFirstRefusedCloser(ph7_gen_state *pGen,SyToken *pTok,SyToken **ppBad,char *pcTop,sxu32 *pnTopLine);
 /* Forward declarations */
 /*
  * Recover from a compile-time error. In other words synchronize
@@ -7027,6 +7028,80 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 	}
 }
 /*
+ * An attribute group the input never closed (lex.c LexAttrGroupWalk cut it where
+ * php's grammar for it stops): php's parse error for it, which comes before the
+ * chunk compiles -- the group's own tokens first (`#[A(1,,2)` names the comma),
+ * then the token it stopped at, wanting the `]` (`#[A function` names `function`)
+ * or, where only a first name could stand, nothing (`#[1`); the end of the file
+ * with the group sound so far is the scanner's `Unclosed '['`. Answers SXRET_OK
+ * when the chunk has no such group.
+ */
+static sxi32 GenStateAttrCutRefused(ph7_gen_state *pGen)
+{
+	ph7_trivia *aT = (ph7_trivia *)SySetBasePtr(&pGen->aTrivia);
+	ph7_trivia *pCut = 0;
+	SyToken *pBase,*pTok;
+	sxu32 n,nErr = pGen->nErr;
+	sxi32 rc;
+	for( n = 0 ; n < SySetUsed(&pGen->aTrivia) ; n++ ){
+		if( aT[n].iKind == PH7_TRIVIA_ATTR && aT[n].iCut ){
+			pCut = &aT[n];
+			break;
+		}
+	}
+	if( pCut == 0 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet ){
+		return SXRET_OK;
+	}
+	if( pCut->iCut != PH7_ATTR_CUT_WANT_NAME && SyStringLength(&pCut->sText) > 0 ){
+		SySet sToken,*pSavedTokens = pGen->pTokenSet;
+		SyToken *pSavedIn = pGen->pIn,*pSavedEnd = pGen->pEnd;
+		sxi8 bSavedAtEof = pGen->bChunkAtEof;
+		SySetInit(&sToken,&pGen->pVm->sAllocator,sizeof(SyToken));
+		PH7_TokenizePHP(SyStringData(&pCut->sText),SyStringLength(&pCut->sText),pCut->nLine,&sToken,0);
+		rc = SXRET_OK;
+		if( SySetUsed(&sToken) > 0 ){
+			SyToken *pIn = (SyToken *)SySetBasePtr(&sToken);
+			pGen->pTokenSet = &sToken;
+			pGen->bChunkAtEof = 0;
+			rc = GenStateAttrGroupRefused(&(*pGen),pCut,pIn,&pIn[SySetUsed(&sToken)]);
+			pGen->pTokenSet = pSavedTokens;
+			pGen->pIn = pSavedIn;
+			pGen->pEnd = pSavedEnd;
+			pGen->bChunkAtEof = bSavedAtEof;
+		}
+		SySetRelease(&sToken);
+		if( rc == SXERR_ABORT || pGen->nErr != nErr ){
+			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+		}
+	}
+	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
+	pTok = pCut->nTokIdx < SySetUsed(pGen->pTokenSet) ? &pBase[pCut->nTokIdx] : 0;
+	if( pTok == 0 && pGen->bChunkLast ){
+		if( pGen->nChunkEofLine > pCut->nLine ){
+			return PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,"Unclosed '[' on line %u",pCut->nLine);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,pCut->nLine,"Unclosed '['");
+	}
+	if( pTok && (pTok->nType & (PH7_TK_RPAREN|PH7_TK_CCB)) ){
+		/* `#[A}`, `#[A)`: the group's `[` is the innermost bracket php's scanner
+		 * holds, and it refuses the closer before its parser stops there -- unless
+		 * a closer before the group was refused first */
+		SyToken *pBad = 0;
+		char cTop = 0;
+		sxu32 nTopLine = 0;
+		char cClose = (pTok->nType & PH7_TK_RPAREN) ? ')' : '}';
+		if( pTok > pBase && GenFirstRefusedCloser(pGen,&pTok[-1],&pBad,&cTop,&nTopLine) ){
+			return PH7_GenUnmatchedCloser(pGen,pBad);
+		}
+		if( pTok->nLine != pCut->nLine ){
+			return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,
+				"Unclosed '[' on line %u does not match '%c'",pCut->nLine,cClose);
+		}
+		return PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,"Unclosed '[' does not match '%c'",cClose);
+	}
+	return PH7_GenSyntaxError(pGen,pTok,pCut->iCut == PH7_ATTR_CUT_WANT_NAME ? 0 : "\"]\"");
+}
+/*
  * Compile one recorded #[...] attribute group (the span between the group
  * delimiters) into ph7_attribute records appended to pOut. The span is
  * duplicated into the VM allocator FIRST (compiled bytecode and interned
@@ -9351,6 +9426,10 @@ static sxi32 PH7_CompilePHP(
 	/* Point to the head and tail of the token stream. */
 	pGen->pIn  = (SyToken *)SySetBasePtr(pTokenSet);
 	pGen->pEnd = &pGen->pIn[SySetUsed(pTokenSet)];
+	rc = GenStateAttrCutRefused(&(*pGen));
+	if( rc != SXRET_OK ){
+		return rc;
+	}
 	/* php REMOVED `(real)` in its SCANNER, so the refusal belongs to the chunk and
 	 * not to the expression the cast sits in: `strlen(real)` -- where the token is
 	 * never an operator at all -- reports the same sentence, and reports it as a

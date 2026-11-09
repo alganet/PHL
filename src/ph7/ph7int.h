@@ -1030,9 +1030,15 @@ struct ph7_trivia
 	sxu8  iKind;     /* PH7_TRIVIA_* */
 	SyString sText;  /* Raw span (docblock includes its delimiters) */
 	sxu32 nLine;     /* Line the trivia starts on */
+	sxu8  iCut;      /* PH7_ATTR_CUT_*: an attribute group with no `]`, cut short */
 };
 #define PH7_TRIVIA_DOC  1 /* A doc-comment: slash-star-star ... star-slash */
 #define PH7_TRIVIA_ATTR 2 /* An attribute group: the span between #[ and its ] */
+/* An attribute group the input never closed ends where php's grammar for it stops
+ * (lex.c LexAttrGroupWalk), and its record says why, for the chunk's parse error: */
+#define PH7_ATTR_CUT_WANT_CLOSE 1 /* at a token where its `]` could have stood */
+#define PH7_ATTR_CUT_WANT_NAME  2 /* at a token where only a first name could stand */
+#define PH7_ATTR_CUT_AT_END     3 /* at the end of the input, sound so far */
 /*
  * One compiled attribute argument: an optional name (named argument) and
  * the constant expression's bytecode, evaluated lazily at

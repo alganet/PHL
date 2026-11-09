@@ -145,6 +145,129 @@ static int LexCloneIsCallable(SyStream *pStream)
 	while( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r') ){ z++; }
 	return z < zEnd && z[0] == ')';
 }
+/*
+ * An attribute group whose balanced scan ran out of input, walked again by php's
+ * own grammar for it: `#[` (name [ "(" arguments ")" ] ) separated by commas, an
+ * optional trailing comma, then `]`. php's parser stops at the first token that
+ * grammar cannot take, so the group ends THERE and the rest of the file is code
+ * again (the scan before ate it all and named the end of the file).
+ *
+ * Answers where the group stops: just past a `]` the walk found (*piCut 0), at the
+ * token that broke it (*piCut PH7_ATTR_CUT_WANT_CLOSE when the group could have
+ * closed there, PH7_ATTR_CUT_WANT_NAME when only a name could stand), or at the
+ * end of the input with the group sound so far (PH7_ATTR_CUT_AT_END). Answers 0 when
+ * the input ran out inside an argument list: that one is the expression parser's.
+ */
+static const unsigned char * LexAttrGroupWalk(const unsigned char *z,const unsigned char *zEnd,int *piCut)
+{
+	int iState = 0;   /* 0 a first name, 1 a name after a comma, 2 after a name, 3 after its arguments */
+	for(;;){
+		/* whitespace and comments */
+		for(;;){
+			if( z < zEnd && (z[0] == ' ' || z[0] == '\t' || z[0] == '\n' || z[0] == '\r'
+			 || z[0] == '\v' || z[0] == '\f') ){
+				z++;
+			}else if( z < zEnd && ((z[0] == '#' && !(&z[1] < zEnd && z[1] == '['))
+			 || (z[0] == '/' && &z[1] < zEnd && z[1] == '/')) ){
+				while( z < zEnd && z[0] != '\n' && z[0] != '\r' ){
+					z++;
+				}
+			}else if( z < zEnd && z[0] == '/' && &z[1] < zEnd && z[1] == '*' ){
+				z += 2;
+				while( z < zEnd && !(z[0] == '*' && &z[1] < zEnd && z[1] == '/') ){
+					z++;
+				}
+				z = z < zEnd ? &z[2] : zEnd;
+			}else{
+				break;
+			}
+		}
+		if( z >= zEnd ){
+			*piCut = PH7_ATTR_CUT_AT_END;
+			return zEnd;
+		}
+		if( iState < 2 ){
+			const unsigned char *zName = z;
+			if( z[0] == ']' ){
+				*piCut = 0;   /* `#[]` and a trailing comma: the group's own refusals */
+				return &z[1];
+			}
+			for(;;){
+				if( z < zEnd && z[0] == '\\' ){
+					if( !(&z[1] < zEnd && LEX_LABEL_START(z[1])) ){
+						break;   /* `A\]`, `#[\ ...`: the separator is the token */
+					}
+					z++;
+				}
+				if( z < zEnd && LEX_LABEL_START(z[0]) ){
+					while( z < zEnd && LEX_LABEL_BYTE(z[0]) ){
+						z++;
+					}
+					if( z < zEnd && z[0] == '\\' && &z[1] < zEnd && LEX_LABEL_START(z[1]) ){
+						continue;
+					}
+				}
+				break;
+			}
+			if( z == zName ){
+				*piCut = iState == 0 ? PH7_ATTR_CUT_WANT_NAME : PH7_ATTR_CUT_WANT_CLOSE;
+				return z;
+			}
+			if( z < zEnd && z[0] == '\\' ){
+				*piCut = PH7_ATTR_CUT_WANT_CLOSE;
+				return z;
+			}
+			iState = 2;
+			continue;
+		}
+		if( z[0] == '(' && iState == 2 ){
+			sxu32 nDepth = 1;
+			z++;
+			while( nDepth > 0 ){
+				if( z >= zEnd ){
+					return 0;
+				}
+				if( z[0] == '(' ){
+					nDepth++;
+				}else if( z[0] == ')' ){
+					nDepth--;
+				}else if( z[0] == '\'' || z[0] == '"' ){
+					unsigned char q = z[0];
+					z++;
+					while( z < zEnd && z[0] != q ){
+						z += (z[0] == '\\' && &z[1] < zEnd) ? 2 : 1;
+					}
+				}else if( (z[0] == '#' && !(&z[1] < zEnd && z[1] == '['))
+				 || (z[0] == '/' && &z[1] < zEnd && z[1] == '/') ){
+					while( &z[1] < zEnd && z[1] != '\n' && z[1] != '\r' ){
+						z++;
+					}
+				}else if( z[0] == '/' && &z[1] < zEnd && z[1] == '*' ){
+					z += 2;
+					while( z < zEnd && !(z[0] == '*' && &z[1] < zEnd && z[1] == '/') ){
+						z++;
+					}
+				}
+				if( z < zEnd ){
+					z++;
+				}
+			}
+			iState = 3;
+			continue;
+		}
+		if( z[0] == ',' ){
+			iState = 1;
+			z++;
+			continue;
+		}
+		if( z[0] == ']' ){
+			*piCut = 0;
+			return &z[1];
+		}
+		*piCut = PH7_ATTR_CUT_WANT_CLOSE;
+		return z;
+	}
+}
 static int LexAfterMemberArrow(SyStream *pStream)
 {
 	SyToken *pPrev = pStream->pSet ? (SyToken *)SySetPeek(pStream->pSet) : 0;
@@ -237,6 +360,8 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 		if( pStream->zText[0] == '#' && &pStream->zText[1] < pStream->zEnd && pStream->zText[1] == '['
 		 && !LexAfterMemberArrow(pStream) ){
 			sxu32 nDepth = 1;
+			sxu32 nGroupLine = pStream->nLine;
+			int iCut = 0;
 			/* PHP 8 attribute group '#[ ... ]': skip the whole balanced group as
 			 * trivia (attributes are not stored yet). Brackets inside string
 			 * literals and comments must not affect the depth count. An
@@ -306,6 +431,26 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				}
 				pStream->zText++;
 			}
+			if( nDepth > 0 ){
+				/* The input ran out first: the group ends where php's grammar for it
+				 * does, and what follows is lexed again (LexAttrGroupWalk). */
+				const unsigned char *zStop = LexAttrGroupWalk(zGroupStart,pStream->zEnd,&iCut);
+				if( zStop ){
+					const unsigned char *zL;
+					pStream->nLine = nGroupLine;
+					for( zL = zGroupStart ; zL < zStop ; zL++ ){
+						if( LEX_LINE_END(zL,pStream->zEnd) ){
+							pStream->nLine++;
+						}
+					}
+					pStream->zText = zStop;
+					if( iCut == 0 ){
+						nDepth = 0;   /* closed by the `]` the walk found */
+					}
+				}else{
+					iCut = 0;
+				}
+			}
 			if( pUserData && pStream->pSet ){
 				/* Record the group's inner span (between #[ and its balanced ])
 				 * in the trivia sidecar, keyed like doc-comments. */
@@ -314,6 +459,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				if( nDepth == 0 && zGroupEnd > zGroupStart ){
 					zGroupEnd--; /* Exclude the closing ']' */
 				}
+				sTrivia.iCut = (sxu8)iCut;
 				sTrivia.nTokIdx = SySetUsed(pStream->pSet);
 				sTrivia.iKind = PH7_TRIVIA_ATTR;
 				SyStringInitFromBuf(&sTrivia.sText,(const char *)zGroupStart,(sxu32)(zGroupEnd - zGroupStart));
@@ -379,6 +525,7 @@ static sxi32 TokenizePHP(SyStream *pStream,SyToken *pToken,void *pUserData,void 
 				}
 				sTrivia.nTokIdx = SySetUsed(pStream->pSet);
 				sTrivia.iKind = PH7_TRIVIA_DOC;
+				sTrivia.iCut = 0;
 				SyStringInitFromBuf(&sTrivia.sText,(const char *)zDocStart,(sxu32)(zDocEnd - zDocStart));
 				sTrivia.nLine = pToken->nLine;
 				SySetPut((SySet *)pUserData,(const void *)&sTrivia);
