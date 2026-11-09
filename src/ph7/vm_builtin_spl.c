@@ -12649,9 +12649,12 @@ static VmDirHandle * SplDirOpen(ph7_vm *pVm,ph7_class_instance *pThis,
 		ph7_value sDummy;
 		int rc;
 		PH7_MemObjInit(pVm,&sDummy);
-		/* php opens the directory under the default context, which is what a
-		 * userland wrapper's dir_opendir() finds in `$context`. */
-		PH7_StreamCtxArm(pVm,PH7_StreamCtxDefault(pVm));
+		/* php opens the directory under FG(default_context) as it stands: the
+		 * default context when something already made it (what a userland
+		 * wrapper's dir_opendir() then finds in `$context`), and none otherwise
+		 * -- a directory iterator never creates it, so it takes no resource
+		 * number of its own. */
+		PH7_StreamCtxArm(pVm,(phl_stream_ctx *)pVm->pDefaultCtx);
 		rc = pStream->xOpenDir(zDevice,&sDummy,&pHandle);
 		pVm->pOpenCtx = 0;
 		PH7_MemObjRelease(&sDummy);
