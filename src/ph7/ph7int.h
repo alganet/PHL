@@ -7030,6 +7030,7 @@ PH7_PRIVATE void PH7_VmAutoloadReleaseLinking(ph7_vm *pVm,char *zKey,sxu32 nByte
 PH7_PRIVATE const char * PH7_GenAttrClassRefusal(const char *zAttr,sxi32 iFlags);
 PH7_PRIVATE void PH7_VmHideClasses(ph7_vm *pVm,sxu32 nMark);
 PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass);
+PH7_PRIVATE sxi32 PH7_VmDeclFatal(ph7_vm *pVm,ph7_class *pClass);
 /* One link-time deprecation kept for the declaration point (ph7_class::pDeclDiag). */
 typedef struct ph7_decl_diag ph7_decl_diag;
 struct ph7_decl_diag

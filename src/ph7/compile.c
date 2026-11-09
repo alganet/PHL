@@ -11289,10 +11289,11 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		 * finds past it (`$x = ; echo "\400";`) is one php never reaches. */
 		return SXRET_OK;
 	}
-	if( pGen->pDeclDefer && nErrType == E_ERROR ){
+	if( (pGen->pDeclDefer || pGen->pAnonDefer) && nErrType == E_ERROR ){
 		/* A link refusal of a class php links where its declaration runs: the
-		 * first one is what that statement raises (PH7_VmDeclareHiddenClass). */
-		ph7_class *pDefer = pGen->pDeclDefer;
+		 * first one is what that statement raises (PH7_VmDeclareHiddenClass) --
+		 * for an anonymous class, the `new` that declares it (PH7_VmDeclFatal). */
+		ph7_class *pDefer = pGen->pDeclDefer ? pGen->pDeclDefer : pGen->pAnonDefer;
 		if( pDefer->zDeclFatal == 0 ){
 			SyBlob sMsg;
 			SyBlobInit(&sMsg,&pGen->pVm->sAllocator);

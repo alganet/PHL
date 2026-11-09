@@ -297,6 +297,11 @@ PH7_PRIVATE VmOpRc VmExecOpNew(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 	       && (PH7_VmFlushDeclDiag(&(*pVm),pClass), 0) ){
 		/* An anonymous class's link-time deprecations, said where its `new` first
 		 * runs (see GenStateCompileClassBody's pAnonDefer). Never taken. */
+	}else if( (pClass->iFlags & PH7_CLASS_ANON) && pClass->zDeclFatal ){
+		/* ...and its link refusal (`Cannot override final method`, an
+		 * incompatible declaration), which php raises from the same place */
+		(void)PH7_VmDeclFatal(&(*pVm),pClass);
+		VM_EXIT_ABORT;
 	}else if( (pClass->iFlags & PH7_CLASS_ANON)
 	       && VmAnonAbstractGapFatal(&(*pVm),pClass) ){
 		/* An anonymous class's DECLARATION is an expression, so php asks whether it

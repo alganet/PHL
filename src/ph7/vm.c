@@ -1026,6 +1026,32 @@ PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass)
 	}
 }
 /*
+ * The link refusal php raises from a declaration that RUNS (see ph7_class
+ * zDeclFatal): a class statement php did not early-bind, or the `new` that
+ * declares an anonymous class. Parked by the compile, said here with the frames
+ * that reached it, and the end of the run.
+ */
+PH7_PRIVATE sxi32 PH7_VmDeclFatal(ph7_vm *pVm,ph7_class *pClass)
+{
+	ph7_gen_state *pGen = &pVm->sCodeGen;
+	ProcConsumer xSavedErr = pGen->xErr;
+	void *pSavedErrData = pGen->pErrData;
+	sxu32 nErr = pGen->nErr;
+	pGen->xErr = pVm->pEngine->xConf.xErr;
+	pGen->pErrData = pVm->pEngine->xConf.pErrData;
+	pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
+	pGen->bErrLocUnknown = pClass->bDeclFatalUnknown;
+	PH7_GenCompileError(pGen,E_ERROR,pClass->nDeclFatalLine ? pClass->nDeclFatalLine : pClass->nLine,
+		"%s",pClass->zDeclFatal);
+	pGen->bErrLocUnknown = 0;
+	pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
+	pGen->nErr = nErr;
+	pGen->xErr = xSavedErr;
+	pGen->pErrData = pSavedErrData;
+	PH7_VmFatalHalt(pVm);
+	return SXERR_ABORT;
+}
+/*
  * PH7_OP_CLASS_DECLARE: the statement of a class php did not early-bind runs, and
  * the class takes its name only now. A name something else took meanwhile (an
  * autoloader asked for it above the statement) is php's redeclaration fatal.
@@ -1042,23 +1068,7 @@ PH7_PRIVATE sxi32 PH7_VmDeclareHiddenClass(ph7_vm *pVm,ph7_class *pClass)
 		PH7_VmFlushDeclDiag(&(*pVm),pClass);
 	}
 	if( pClass->zDeclFatal ){
-		/* The link refusal php raises from the declaration (see ph7_class). */
-		ProcConsumer xSavedErr = pGen->xErr;
-		void *pSavedErrData = pGen->pErrData;
-		sxu32 nErr = pGen->nErr;
-		pGen->xErr = pVm->pEngine->xConf.xErr;
-		pGen->pErrData = pVm->pEngine->xConf.pErrData;
-		pGen->iFatalTrace = PH7_FATAL_TRACE_RUNTIME;
-		pGen->bErrLocUnknown = pClass->bDeclFatalUnknown;
-		PH7_GenCompileError(pGen,E_ERROR,pClass->nDeclFatalLine ? pClass->nDeclFatalLine : pClass->nLine,
-			"%s",pClass->zDeclFatal);
-		pGen->bErrLocUnknown = 0;
-		pGen->iFatalTrace = PH7_FATAL_TRACE_COMPILE;
-		pGen->nErr = nErr;
-		pGen->xErr = xSavedErr;
-		pGen->pErrData = pSavedErrData;
-		PH7_VmFatalHalt(pVm);
-		return SXERR_ABORT;
+		return PH7_VmDeclFatal(&(*pVm),pClass);
 	}
 	pEntry = SyHashGet(&pVm->hClass,(const void *)pClass->sName.zString,pClass->sName.nByte);
 	for( pPrev = pEntry ? (ph7_class *)pEntry->pUserData : 0 ; pPrev ; pPrev = pPrev->pNextName ){
