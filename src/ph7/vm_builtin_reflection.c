@@ -442,6 +442,12 @@ static void ReflectMembers(ph7_vm *pVm, ph7_class *pClass, SySet *pOut, int bLoo
 					 * struct and reports no property for it at all. */
 					continue;
 				}
+				if( iPart == 0 && PH7_ATTR_UNDECLARED_LAZY(pAttr) ){
+					/* ...nor for one its constructor writes into the object's table
+					 * without declaring it (DateInterval's ten): the CLASS has none,
+					 * and an object reports those as its dynamic properties. */
+					continue;
+				}
 				if( iLevel == 0 ){
 					sxu32 j;
 					/* Own = declared here or by an off-chain provider (trait) */
@@ -5848,7 +5854,9 @@ static int ReflectMemberList(ph7_context *pCtx, int iKind, const char *zClass,
 			ph7_value *apCtor[2];
 			ph7_class_instance *pRef;
 			sxi32 rc;
-			if( pVmAttr->pAttr == 0 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) == 0 ){
+			if( pVmAttr->pAttr == 0 || ( (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_DYNAMIC) == 0
+			  && !(PH7_ATTR_UNDECLARED_LAZY(pVmAttr->pAttr)
+			       && (pVmAttr->iState & VM_CLASS_ATTR_UNSEEN) == 0) ) ){
 				continue;
 			}
 			PH7_MemObjInit(pCtx->pVm, &sName);

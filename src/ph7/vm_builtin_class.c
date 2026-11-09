@@ -214,17 +214,17 @@ PH7_PRIVATE int vm_builtin_property_exists(ph7_context *pCtx,int nArg,ph7_value 
 				 * answered true for both. */
 				SyHashEntry *pAttrE = SyHashGet(&pClass->hAttr,(const void *)zName,(sxu32)nLen);
 				ph7_class_attr *pAttr = pAttrE ? (ph7_class_attr *)pAttrE->pUserData : 0;
-				if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_ONDEMAND)
+				if( pAttr && PH7_ATTR_UNDECLARED_LAZY(pAttr)
 				 && (apArg[0]->iFlags & MEMOBJ_OBJ) ){
-					/* An ON-DEMAND property is on the objects that took it and on no
-					 * other: php declares none of them, so the class table cannot be
-					 * what answers here. */
+					/* A property php does not declare (DateInterval's ten, an
+					 * ON-DEMAND one) is on the objects that hold it and on no other:
+					 * the class table cannot be what answers here. */
 					ph7_class_instance *pThis = (ph7_class_instance *)apArg[0]->x.pOther;
 					if( pThis == 0
 					 || SyHashGet(&pThis->hAttr,(const void *)zName,(sxu32)nLen) == 0 ){
 						pAttr = 0;
 					}
-				}else if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_ONDEMAND) ){
+				}else if( pAttr && PH7_ATTR_UNDECLARED_LAZY(pAttr) ){
 					pAttr = 0;   /* asked about the CLASS: php declares no such name */
 				}
 				if( pAttr && (pAttr->iFlags & PH7_CLASS_ATTR_HIDDEN) != 0 ){
@@ -1846,6 +1846,9 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 				/* php 8.4: VIRTUAL hooked properties have no backing store —
 				 * get_class_vars() excludes them (raw surface) */
 				continue;
+			}
+			if( PH7_ATTR_UNDECLARED_LAZY(pAttr) ){
+				continue;   /* no declaration php knows of (DateInterval's ten) */
 			}
 			bStatic = (pAttr->iFlags & (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_STATIC)) != 0;
 			if( bStatic != iPass || VmClassAttrDeclDepth(pClass,pAttr) != iDepth ){

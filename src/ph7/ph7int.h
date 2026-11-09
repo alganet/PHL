@@ -2883,6 +2883,10 @@ struct ph7_class
 	                       * keys to both. Never consulted by get_object_vars()/foreach, which php
 	                       * answers from the real (scoped) properties, nor yet by serialize(),
 	                       * where php's answer is an __serialize/__unserialize pair. */
+	sxu8 bLazyUndeclared;         /* the class's LAZY properties (PH7_CLASS_ATTR_NATIVE_LAZY without
+	                               * _DEFAULT) are no declaration of php's: its constructor writes
+	                               * them into the object's table as it would dynamic ones
+	                               * (DateInterval), see PH7_ATTR_UNDECLARED_LAZY */
 	const char *zNewRefusalClass; /* ...and the exception CLASS that refusal is, when it is
 	                       * not the usual `Error`: php's PDORow refuses `new` with a
 	                       * PDOException. 0 selects Error. */
@@ -3267,6 +3271,12 @@ struct ph7_class_attr
                                             * declared order, the first time a C body writes one
                                             * (PH7_NativeMaterializeLazy), which is every constructor
                                             * and every C factory. */
+/* A LAZY property php does NOT declare (DateInterval's ten, not PDORow's queryString):
+ * the class has no such property, and an object that holds one holds it as php's
+ * dynamic properties are held. */
+#define PH7_ATTR_UNDECLARED_LAZY(pAttr) \
+	( ((pAttr)->iFlags & (PH7_CLASS_ATTR_NATIVE_LAZY|PH7_CLASS_ATTR_NATIVE_LAZY_DEFAULT)) \
+	  == PH7_CLASS_ATTR_NATIVE_LAZY && (pAttr)->pDeclClass && (pAttr)->pDeclClass->bLazyUndeclared )
 #define PH7_CLASS_ATTR_NATIVE_LAZY_DEFAULT 0x800000 /* A LAZY property php really does DECLARE -- so
                                             * Reflection lists it whatever the object holds -- and whose
                                             * READ, while the slot is still absent, answers the declared

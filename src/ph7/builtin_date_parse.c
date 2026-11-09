@@ -10319,6 +10319,15 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 	if( rc != SXRET_OK ){
 		return rc;
 	}
+	{
+		/* ...and php DECLARES none of the ten (DatePeriod's seven it does): the class
+		 * reflects no property, get_class_vars() lists none and property_exists()
+		 * on the class name is false -- an object's ten are its dynamic ones. */
+		ph7_class *pIv = PH7_VmExtractClass(&(*pVm),"DateInterval",sizeof("DateInterval")-1,FALSE,0);
+		if( pIv ){
+			pIv->bLazyUndeclared = 1;
+		}
+	}
 	rc = PH7_NativeClassMarkLazyProps(&(*pVm),"DatePeriod",1);
 	if( rc != SXRET_OK ){
 		return rc;
