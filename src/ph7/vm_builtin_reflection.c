@@ -5333,7 +5333,9 @@ static int vm_builtin_ReflectionClass_newInstanceWithoutConstructor(ph7_context 
 			"Class %z is an internal class marked as final that cannot be instantiated without invoking its constructor",
 			&pClass->sDisp);
 	}
-	rc = PH7_VmCheckInstantiable(pCtx, pClass);
+	/* Every other class `new` refuses (Directory's "use dir() instead") refuses
+	 * from php's constructor lookup, which this door never makes. */
+	rc = (pClass->iFlags & PH7_CLASS_NOINSTANTIATE) ? PH7_OK : PH7_VmCheckInstantiable(pCtx, pClass);
 	if( rc != PH7_OK ){
 		return rc;
 	}

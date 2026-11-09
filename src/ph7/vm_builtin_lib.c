@@ -1235,8 +1235,12 @@ static int VmDirForward(ph7_context *pCtx,const char *zFunc,const char *zMethod)
 	/* php's check is `php_stream_from_zval` on a stream it CLOSED: closedir()
 	 * keeps the resource alive and marks it (gettype() answers
 	 * "resource (closed)"), so the test is the magic, not the type. */
-	if( pHandle == 0 || (pHandle->iFlags & MEMOBJ_RES) == 0
-	 || VmDirClosed(pHandle) ){
+	if( pHandle == 0 || (pHandle->iFlags & MEMOBJ_RES) == 0 ){
+		/* no resource in the slot at all: a Directory Reflection made without
+		 * dir() (its handle is still uninitialized) */
+		return PH7_VmThrowException(pCtx,"Error","Internal directory stream has been altered");
+	}
+	if( VmDirClosed(pHandle) ){
 		return PH7_VmThrowException(pCtx,"TypeError",
 			"Directory::%s(): cannot use Directory resource after it has been closed",
 			zMethod);
