@@ -2690,19 +2690,46 @@ static int PH7_builtin_mb_ucfirst(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		 * character after the mark case-mapped, the rest written back */
 		int iDec = iEnc;
 		sxu32 iAt = MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec);
+		if( iAt >= (sxu32)nByte ){
+			/* no character after the mark: an empty head, which matches */
+			ph7_result_string(pCtx,zIn,nByte);
+			return PH7_OK;
+		}
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 		if( iAt < (sxu32)nByte ){
 			cp = MbNextCode((const unsigned char *)&zIn[iAt],(sxu32)nByte - iAt,iDec,&nLen);
 			if( cp == MB_BAD_CODE ){
 				MbSubstAppend(pCtx,&sOut,iEnc,-1);
 			}else{
+				sxu32 nHead;
 				MbMapOne(pCtx,&sOut,cp,zFunc[3] == 'u' ? 2 : 0,iEnc,0);
+				if( MbNextCode((const unsigned char *)SyBlobData(&sOut),SyBlobLength(&sOut),iEnc,&nHead) == cp
+				 && nHead == SyBlobLength(&sOut) ){
+					/* the head had nothing to change: php hands the ORIGINAL string
+					 * back, its mark and byte order included */
+					SyBlobRelease(&sOut);
+					ph7_result_string(pCtx,zIn,nByte);
+					return PH7_OK;
+				}
 			}
 			MbConvertBuffer(pCtx,&sOut,&zIn[iAt + nLen],(sxu32)nByte - iAt - nLen,iDec,iEnc);
 		}
 		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 		SyBlobRelease(&sOut);
 		return PH7_OK;
+	}
+	if( MbEncReadsBom(iEnc) ){
+		/* UCS-2, UCS-4, UTF-32: php's head is mb_substr($s, 0, 1), which slices
+		 * fixed units without decoding -- so a leading byte-order mark IS the head
+		 * -- and the case mapping it then runs decodes, consuming the mark into
+		 * nothing. An empty head is no match for the mark, so the answer is the
+		 * tail alone, as raw units: mb_ucfirst("\xFF\xFEa\0", "UCS-2") is "a\0". */
+		int iDec = iEnc;
+		sxu32 nMark = MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec);
+		if( nMark > 0 ){
+			ph7_result_string(pCtx,&zIn[nMark],nByte - (int)nMark);
+			return PH7_OK;
+		}
 	}
 	cp = MbNextCode((const unsigned char *)zIn,(sxu32)nByte,iEnc,&nLen);
 	if( cp == MB_BAD_CODE && iEnc == MB_ENC_UTF8 ){
@@ -3727,16 +3754,27 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 		zMark = ph7_value_to_string(apArg[3],&nMark);
 	}
 	SyZero(&sIn,sizeof(sIn));
-	rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,MbEncIsUtf16(iEnc) ? MB_TEXT_BOM : 0);
+	rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,MbEncReadsBom(iEnc) ? MB_TEXT_BOM : 0);
 	if( rc != PH7_OK ){
 		return rc;
 	}
-	if( iStart < 0 ){
-		iStart += (sxi64)sIn.nChar;
-	}
-	if( iStart < 0 || iStart > (sxi64)sIn.nChar ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"mb_strimwidth(): Argument #2 ($start) is out of range");
+	{
+		/* php measures $start against mb_strlen(), which for UCS-2, UCS-4 and
+		 * UTF-32 counts fixed units -- a leading mark among them */
+		sxi64 nCount = (sxi64)sIn.nChar;
+		if( MbEncReadsBom(iEnc) && !MbEncIsUtf16(iEnc) ){
+			int iDec = iEnc;
+			if( MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec) > 0 ){
+				nCount++;
+			}
+		}
+		if( iStart < 0 ){
+			iStart += nCount;
+		}
+		if( iStart < 0 || iStart > nCount ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"mb_strimwidth(): Argument #2 ($start) is out of range");
+		}
 	}
 	for( i = (sxu32)iStart ; i < sIn.nChar ; ++i ){
 		nHave += MbCodeWidth(sIn.aCode[i] == MB_BAD_CODE ? (sxu32)'?' : sIn.aCode[i]);
@@ -3809,6 +3847,19 @@ static int PH7_builtin_mb_strimwidth(ph7_context *pCtx,int nArg,ph7_value **apAr
 		if( i >= sIn.nChar ){
 			SyBlobRelease(&sOut);
 			ph7_result_string(pCtx,zIn,nByte);
+			return PH7_OK;
+		}
+	}
+	if( iStart > 0 && !bTrim && MbEncReadsBom(iEnc) && !MbEncIsUtf16(iEnc) ){
+		/* ...and with a start, php slices the raw string from that CHARACTER
+		 * position -- mb_substr's fixed units, which count a leading mark as one */
+		int iDec = iEnc;
+		sxu32 nUnit = MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec);
+		for( i = 0 ; i < sIn.nChar && sIn.aCode[i] != MB_BAD_CODE ; ++i ){}
+		if( nUnit > 0 && i >= sIn.nChar ){
+			sxu32 iAt = (sxu32)iStart * nUnit;
+			SyBlobRelease(&sOut);
+			ph7_result_string(pCtx,&zIn[iAt],nByte - (int)iAt);
 			return PH7_OK;
 		}
 	}
@@ -4040,7 +4091,7 @@ static int PH7_builtin_mb_trim(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	iDec = iEnc;
-	iLeft = MbEncIsUtf16(iEnc) ? MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec) : 0;
+	iLeft = MbEncReadsBom(iEnc) ? MbBomStart((const unsigned char *)zIn,(sxu32)nByte,&iDec) : 0;
 	iBom = iLeft;
 	iRight = (sxu32)nByte;
 	if( iMode & MB_TRIM_LEFT ){
@@ -4076,6 +4127,16 @@ static int PH7_builtin_mb_trim(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( MbEncIsUtf16(iEnc) && !(iLeft == iBom && iRight == (sxu32)nByte) ){
 		/* what is kept is decoded and written back, the mark gone */
 		MbResultRange(pCtx,zIn,iLeft,iRight,iDec,iEnc);
+		return PH7_OK;
+	}
+	if( iBom > 0 && !MbEncIsUtf16(iEnc) && !(iLeft == iBom && iRight == (sxu32)nByte) ){
+		/* UCS-2, UCS-4, UTF-32 behind a mark: php finds what to keep among the
+		 * DECODED characters (the mark consumed) and then slices the raw string by
+		 * those character positions, which count the mark as the unit it is there
+		 * -- so the slice comes out one unit early: mb_trim() of " a " behind a
+		 * UCS-2 mark is " ". (iBom is the unit's width.) */
+		sxu32 iFrom = iLeft - iBom,iTo = iRight - iBom;
+		ph7_result_string(pCtx,&zIn[iFrom],(int)(iTo - iFrom));
 		return PH7_OK;
 	}
 	if( iLeft == iBom && iRight == (sxu32)nByte ){
