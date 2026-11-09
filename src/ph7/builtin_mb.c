@@ -3197,6 +3197,14 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			iOfft = nCp + iOfft;
 		}
 	}
+	if( nN > 0 && MbEncReadsBom(iEnc) ){
+		/* php decodes the needle before it looks: one that is nothing but a
+		 * byte-order mark is the EMPTY needle below */
+		int iDecN = iEnc;
+		if( MbBomStart((const unsigned char *)zN,(sxu32)nN,&iDecN) == (sxu32)nN ){
+			nN = 0;
+		}
+	}
 	if( nN == 0 ){
 		/* php 8 matches an EMPTY needle at the offset itself (and, searching
 		 * backwards, at the last position the window allows) — `mb_strpos("abc","")`
@@ -3396,6 +3404,13 @@ static int PH7_builtin_mb_substr_count(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
 	zN = ph7_value_to_string(apArg[1],&nN);
+	if( nN > 0 && MbEncReadsBom(iEnc) ){
+		/* php decodes the needle first: a byte-order mark alone is empty */
+		int iDecN = iEnc;
+		if( MbBomStart((const unsigned char *)zN,(sxu32)nN,&iDecN) == (sxu32)nN ){
+			nN = 0;
+		}
+	}
 	if( nN < 1 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_substr_count(): Argument #2 ($needle) must not be empty");
