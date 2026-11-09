@@ -3821,6 +3821,8 @@ case PH7_OP_IS_A:{
 		VmPopOperand(&pTos,1);
 		PH7_MemObjRelease(pTos);
 		MemObjSetType(pTos,MEMOBJ_NULL);
+		pTos->iFlags &= ~MEMOBJ_AUX_DEFERRED; /* a subject never read (below) */
+		pTos->x.pOther = 0;
 		pTos->nIdx = SXU32_HIGH;
 		rc = VmThrowFromVm(&(*pVm),"Error","Class name must be a valid object or a string",
 			sizeof("Class name must be a valid object or a string")-1);
@@ -3828,6 +3830,12 @@ case PH7_OP_IS_A:{
 			goto Abort;
 		}
 		PH7_THROW_ROUTE_MIDEXPR(rc)
+	}
+	if( pNos->iFlags & MEMOBJ_AUX_DEFERRED ){
+		/* A plain-variable subject the compiler left unread: php's INSTANCEOF
+		 * reads it here, once the class operand ran and passed the screen. */
+		sxi32 rcSubj = PH7_VmResolveDeferredArgs(&(*pVm),pNos,pTos,0,0,0,0,1,0);
+		PH7_DISPATCH_ENFORCE_RC(rcSubj)
 	}
 	if( pNos->iFlags& MEMOBJ_OBJ ){
 		ph7_class_instance *pThis = (ph7_class_instance *)pNos->x.pOther;

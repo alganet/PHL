@@ -4469,6 +4469,23 @@ static sxi32 GenStateEmitExprCode(
 					 * it does `new`'s, and anything but a string is its compile fatal */
 					rc = GenStateNewOperandScreen(&(*pGen),nRhsFirst,pNode->pRight->pStart,0);
 				}
+				if( rc == SXRET_OK && iVmOp == PH7_OP_IS_A && nRhsFirst == nLhsFirst + 1 ){
+					/* `$v instanceof <expr>`: php's INSTANCEOF reads a plain variable
+					 * subject itself, AFTER the class operand ran and was fetched -- so
+					 * an undefined $b's refusal comes with no word about an undefined
+					 * $a, and `$a instanceof ($a = new C)` asks about the new $a. The
+					 * subject's load leaves it unread (iP2 = 5) for OP_IS_A to read. A
+					 * written class name has nothing to run first. */
+					VmInstr *pSubj = PH7_VmGetInstr(pGen->pVm,nLhsFirst);
+					VmInstr *pLast = PH7_VmPeekInstr(pGen->pVm);
+					int bWritten = PH7_VmInstrLength(pGen->pVm) == nRhsFirst + 1 && pLast
+						&& pLast->iOp == PH7_OP_LOADC && !(pNode->pRight->iFlags & EXPR_NODE_PARENS);
+					if( !bWritten && pSubj && pSubj->iOp == PH7_OP_LOAD && pSubj->iP1 == 1
+					 && pSubj->iP2 == 0 && pSubj->p3
+					 && SyStrncmp((const char *)pSubj->p3,"this",sizeof("this")) != 0 ){
+						pSubj->iP2 = 5;
+					}
+				}
 			}
 		}
 		if( nParked > 0 ){
