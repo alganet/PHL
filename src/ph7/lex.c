@@ -1912,7 +1912,9 @@ PH7_PRIVATE sxi32 PH7_TokenizeRawText(const char *zInput,sxu32 nLen,SySet *pOut,
 		if( (sxu32)(zEnd - zIn) < sCtag.nByte ){
 			zIn = zEnd;
 		}
-		if( zCur < zIn ){
+		if( zCur < zIn || zIn < zEnd ){
+			/* (a block with nothing between its tags too, when a `?>` closed it:
+			 * that tag is php's `;`, an empty statement of its own) */
 			/* Save the PHP chunk for later processing. pUserData records whether the
 			 * chunk was CLOSED by a `?>` (bit 1): php reads that tag as the terminator
 			 * of whatever statement was open (`<?php echo 1 ?>` is legal), and only a
