@@ -155,8 +155,8 @@ static int LexCloneIsCallable(SyStream *pStream)
  * Answers where the group stops: just past a `]` the walk found (*piCut 0), at the
  * token that broke it (*piCut PH7_ATTR_CUT_WANT_CLOSE when the group could have
  * closed there, PH7_ATTR_CUT_WANT_NAME when only a name could stand), or at the
- * end of the input with the group sound so far (PH7_ATTR_CUT_AT_END). Answers 0 when
- * the input ran out inside an argument list: that one is the expression parser's.
+ * end of the input with the group sound so far (PH7_ATTR_CUT_AT_END) or inside an
+ * argument list (PH7_ATTR_CUT_IN_ARGS: the expression parser's to judge).
  */
 static const unsigned char * LexAttrGroupWalk(const unsigned char *z,const unsigned char *zEnd,int *piCut)
 {
@@ -225,7 +225,8 @@ static const unsigned char * LexAttrGroupWalk(const unsigned char *z,const unsig
 			z++;
 			while( nDepth > 0 ){
 				if( z >= zEnd ){
-					return 0;
+					*piCut = PH7_ATTR_CUT_IN_ARGS;
+					return zEnd;
 				}
 				if( z[0] == '(' ){
 					nDepth++;

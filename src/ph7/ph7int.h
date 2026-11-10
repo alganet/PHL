@@ -1039,6 +1039,8 @@ struct ph7_trivia
 #define PH7_ATTR_CUT_WANT_CLOSE 1 /* at a token where its `]` could have stood */
 #define PH7_ATTR_CUT_WANT_NAME  2 /* at a token where only a first name could stand */
 #define PH7_ATTR_CUT_AT_END     3 /* at the end of the input, sound so far */
+#define PH7_ATTR_CUT_IN_ARGS    4 /* at the end of the input, inside an argument list (the
+                                   * expression parser's, judged at compile time) */
 /*
  * One compiled attribute argument: an optional name (named argument) and
  * the constant expression's bytecode, evaluated lazily at

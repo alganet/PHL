@@ -6917,6 +6917,80 @@ PH7_PRIVATE void GenStateConsumeDoc(ph7_gen_state *pGen,SyString *pOut)
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
 }
 /*
+ * An attribute's argument list that the input ended inside ([pIn,pEnd): what follows
+ * its `(`). The `;` rule and the element probe are a closed list's (see below); past
+ * them, the end of the file is refused at its innermost open bracket.
+ */
+static sxi32 GenStateAttrArgsToEnd(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
+{
+	SyToken *apOpen[64];
+	SyToken *pTok,*pSemi,*pBad = 0,*pBadTop = 0;
+	sxu32 nOpen = 1,nBr = 0;
+	sxi32 rc;
+	/* The scanner's bracket stack, the list's own `(` at its bottom: a closer that
+	 * does not match the innermost open bracket is refused where it stands (php's
+	 * lexer, so after any parse error before it), and the stack left at the end
+	 * names the innermost bracket the file leaves open. */
+	apOpen[0] = &pIn[-1];
+	for( pTok = pIn ; pTok < pEnd ; pTok++ ){
+		if( pTok->nType & (PH7_TK_LPAREN|PH7_TK_OSB|PH7_TK_OCB) ){
+			if( nOpen < SX_ARRAYSIZE(apOpen) ){
+				apOpen[nOpen] = pTok;
+			}
+			nOpen++;
+		}else if( pTok->nType & (PH7_TK_RPAREN|PH7_TK_CSB|PH7_TK_CCB) ){
+			SyToken *pTop = apOpen[(nOpen <= SX_ARRAYSIZE(apOpen) ? nOpen : SX_ARRAYSIZE(apOpen)) - 1];
+			char cOpen = pTop->sData.zString[0];
+			char cClose = pTok->sData.zString[0];
+			if( (cOpen == '(' && cClose != ')') || (cOpen == '[' && cClose != ']')
+			 || (cOpen == '{' && cClose != '}') ){
+				pBad = pTok;
+				pBadTop = pTop;
+				break;
+			}
+			nOpen--;
+		}
+	}
+	if( pBad ){
+		pEnd = pBad;
+	}
+	for( pSemi = pIn ; pSemi < pEnd ; pSemi++ ){
+		if( pSemi->nType & PH7_TK_OCB ){
+			nBr++;
+		}else if( (pSemi->nType & PH7_TK_CCB) && nBr > 0 ){
+			nBr--;
+		}else if( nBr == 0 && (pSemi->nType & PH7_TK_SEMI) ){
+			break;
+		}
+	}
+	rc = PH7_GenProbeListElements(&(*pGen),pIn,pSemi,PH7_PROBE_SPLIT_COMMA|PH7_PROBE_LABELS,"\")\"");
+	if( rc != SXRET_OK ){
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pSemi < pEnd ){
+		rc = PH7_GenSyntaxError(pGen,pSemi,pSemi == pIn ? 0 : "\")\"");
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	if( pBad ){
+		if( pBad->nLine != pBadTop->nLine ){
+			rc = PH7_GenCompileError(pGen,E_PARSE,pBad->nLine,"Unclosed '%c' on line %u does not match '%c'",
+				pBadTop->sData.zString[0],pBadTop->nLine,pBad->sData.zString[0]);
+		}else{
+			rc = PH7_GenCompileError(pGen,E_PARSE,pBad->nLine,"Unclosed '%c' does not match '%c'",
+				pBadTop->sData.zString[0],pBad->sData.zString[0]);
+		}
+		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+	}
+	pTok = apOpen[(nOpen <= SX_ARRAYSIZE(apOpen) ? nOpen : SX_ARRAYSIZE(apOpen)) - 1];
+	if( pGen->nChunkEofLine > pTok->nLine ){
+		rc = PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,"Unclosed '%c' on line %u",
+			pTok->sData.zString[0],pTok->nLine);
+	}else{
+		rc = PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,"Unclosed '%c'",pTok->sData.zString[0]);
+	}
+	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+}
+/*
  * php's grammar for an attribute group, `#[ A, B(...), ]`: one attribute or more,
  * each a class name and an optional argument list, comma-separated with an
  * optional trailing comma. The lexer keeps the group as trivia, so its grammar is
@@ -6970,6 +7044,13 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
 			SyToken *pClose;
 			PH7_DelimitNestedTokens(&p[1],pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN,&pClose);
+			if( pClose >= pEnd && pTrivia->iCut == PH7_ATTR_CUT_IN_ARGS ){
+				/* The input ended inside the argument list: php's parser reads the rest
+				 * of the file as the call's arguments and names the first token they
+				 * cannot take; when they stand up to the end, its scanner refuses the
+				 * innermost bracket left open there. */
+				return GenStateAttrArgsToEnd(&(*pGen),&p[1],pEnd);
+			}
 			if( pClose >= pEnd ){
 				rc = PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' does not match ']'");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
