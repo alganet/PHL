@@ -2164,8 +2164,7 @@ PH7_PRIVATE sxi32 PH7_HashmapCreateSuper(ph7_vm *pVm)
 		"_COOKIE",   /* $_COOKIE */
 		"_SESSION",  /* $_SESSION */
 		"_REQUEST",  /* $_REQUEST */
-		"_ENV",      /* $_ENV */
-		"_HEADER"    /* $_HEADER */
+		"_ENV"       /* $_ENV */
 	};
 	ph7_hashmap *pMap;
 	ph7_value *pObj;

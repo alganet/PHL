@@ -536,16 +536,13 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 /*
   * Process a full HTTP request and populate the appropriate arrays
   * such as $_SERVER,$_GET,$_POST,$_COOKIE,$_REQUEST,... with the information
-  * extracted from the raw HTTP request. As an extension Symisc introduced
-  * the $_HEADER array which hold a copy of the processed HTTP MIME headers
-  * and their associated values. [i.e: $_HEADER['Server'],$_HEADER['User-Agent'],...].
+  * extracted from the raw HTTP request (each MIME header is $_SERVER's HTTP_*).
   * This function return SXRET_OK on success. Any other return value indicates
   * a malformed HTTP request.
   */
  PH7_PRIVATE sxi32 PH7_VmHttpProcessRequest(ph7_vm *pVm,const char *zRequest,int nByte)
  {
 	 SyString *pName,*pValue,sRequest; /* Raw HTTP request */
-	 ph7_value *pHeaderArray;          /* $_HEADER superglobal (Symisc eXtension to the PHP specification)*/
 	 SyhttpHeader *pHeader;            /* MIME header */
 	 SyhttpUri sUri;     /* Parse of the raw URI*/
 	 SyBlob sWorker;     /* General purpose working buffer */
@@ -663,21 +660,12 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 		 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_AUTH_DIGEST",
 			 &pValue->zString[sizeof("Digest ")-1],(int)(pValue->nByte - (sizeof("Digest ")-1)));
 	 }
-	 /* Install all clients HTTP headers in the $_HEADER superglobal */
-	 pHeaderArray = PH7_VmExtractSuper(&(*pVm),"_HEADER",sizeof("_HEADER")-1);
 	 /* Iterate throw the available MIME headers*/
 	 SySetResetCursor(&sHeader);
 	 pHeader = 0; /* stupid cc warning */
 	 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
 		 pName  = &pHeader->sName;
 		 pValue = &pHeader->sValue;
-		 if( pHeaderArray && (pHeaderArray->iFlags & MEMOBJ_HASHMAP)){
-			 /* Insert the MIME header and it's associated value */
-			 PH7_VmHashmapInsert((ph7_hashmap *)pHeaderArray->x.pOther,
-				 pName->zString,(int)pName->nByte,
-				 pValue->zString,(int)pValue->nByte
-				 );
-		 }
 		 if( pName->nByte == sizeof("Cookie")-1 && SyStrnicmp(pName->zString,"Cookie",sizeof("Cookie")-1) == 0
 			 && pValue->nByte > 0){
 				 /* Process the name=value pair and insert them in the $_COOKIE superglobal array */

@@ -2224,7 +2224,7 @@ static void VmGlobalsMoveFirst(ph7_hashmap *pMap,ph7_hashmap_node *pNode)
 PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 {
 	/* Never listed up front; the last two only by the CLI. */
-	static const char * const azDrop[] = { "_SESSION", "_HEADER", "argv", "argc" };
+	static const char * const azDrop[] = { "_SESSION", "argv", "argc" };
 	ph7_hashmap *pMap = pVm->pGlobal;
 	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit) + 1];
 	ph7_hashmap_node *pNode;
@@ -2238,7 +2238,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	/* What nothing has put in the symbol table yet leaves the view. The
 	 * superglobal's own slot is held by hSuper and survives. */
 	for( n = 0 ; n < SX_ARRAYSIZE(azDrop) ; ++n ){
-		if( n < 2 || bHttp ){
+		if( n < 1 || bHttp ){
 			if( (pNode = VmGlobalsNode(pMap,azDrop[n])) != 0 ){
 				PH7_HashmapUnlinkNode(pNode,1);
 			}
@@ -9050,8 +9050,7 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 	case PH7_VM_CONFIG_SESSION_ATTR:
 	case PH7_VM_CONFIG_POST_ATTR:
 	case PH7_VM_CONFIG_GET_ATTR:
-	case PH7_VM_CONFIG_COOKIE_ATTR:
-	case PH7_VM_CONFIG_HEADER_ATTR: {
+	case PH7_VM_CONFIG_COOKIE_ATTR: {
 		const char *zKey   = va_arg(ap,const char *);
 		const char *zValue = va_arg(ap,const char *);
 		int nLen = va_arg(ap,int);
@@ -9072,9 +9071,6 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		}else if(nOp == PH7_VM_CONFIG_SESSION_ATTR ){
 			/* Extract the $_SESSION superglobal */
 			pValue = PH7_VmExtractSuper(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
-		}else if( nOp == PH7_VM_CONFIG_HEADER_ATTR ){
-			/* Extract the $_HEADER superglobale */
-			pValue = PH7_VmExtractSuper(&(*pVm),"_HEADER",sizeof("_HEADER")-1);
 		}else{
 			/* Extract the $_SERVER superglobal */
 			pValue = PH7_VmExtractSuper(&(*pVm),"_SERVER",sizeof("_SERVER")-1);
@@ -10967,7 +10963,7 @@ PH7_PRIVATE sxi32 VmLocalExec(ph7_vm *pVm,SySet *pByteCode,ph7_value *pResult,in
  * same reason (VmExtractIsProtected), but through hSuper, which cannot be used
  * here — hSuper is filled by PH7_VmMakeReady, which runs AFTER compilation.
  *
- * Hence the static list. It is php's nine plus PHL's own `_HEADER`, and it
+ * Hence the static list. It is php's nine, and it
  * deliberately does NOT include `argv`: PHL installs $argv as a superglobal for
  * convenience, but php's is an ordinary global and `use ($argv)` /
  * `fn() => $argv` are legal there, so screening it would reject valid php.
@@ -10976,7 +10972,7 @@ PH7_PRIVATE int PH7_VmIsAutoGlobal(const char *zName,sxu32 nByte)
 {
 	static const char *const azAuto[] = {
 		"GLOBALS", "_SERVER", "_GET", "_POST", "_FILES",
-		"_COOKIE", "_SESSION", "_REQUEST", "_ENV", "_HEADER"
+		"_COOKIE", "_SESSION", "_REQUEST", "_ENV"
 	};
 	sxu32 n;
 	for( n = 0 ; n < SX_ARRAYSIZE(azAuto) ; ++n ){
