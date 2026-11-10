@@ -9055,6 +9055,7 @@ PH7_PRIVATE sxi32 PH7_VmThrowExceptionTrace(ph7_context *pCtx,const char *zClass
 	SyBlobRelease(&sMsg);
 	return rc;
 }
+static sxi32 VmUncaughtRun(ph7_vm *pVm,ph7_class_instance *pThis);
 /*
  * The following routine is invoked by the engine when an uncaught
  * exception is triggered.
@@ -9064,9 +9065,10 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 	ph7_class_instance *pThis /* Exception class instance [i.e: Exception $e] */
 	)
 {
-	ph7_value *apArg[2],sArg;
-	int nArg = 1;
-	int bHandled = 0;
+	VmFrame *pSaveFrame,*pRoot;
+	VmNativeCall *pSaveNat;
+	SyString *pSaveCallee;
+	SySet sSaveInc;
 	sxi32 rc;
 	if( pVm->nMuteThrow > 0 ){
 		/* A MUTED initializer (VmEvalDefaultMuted: a class static property's
@@ -9080,6 +9082,38 @@ PH7_PRIVATE sxi32 VmUncaughtException(
 		/* Nesting limit reached */
 		return SXRET_OK;
 	}
+	/* php calls the handler, and renders its report, once the throw has unwound
+	 * every activation: both run over {main} alone. Here the frames that threw are
+	 * still live (their locals already gone), so set them aside for the duration --
+	 * the call frames, the include/require/eval activations and the builtins that
+	 * called back into PHP, each of which a backtrace would otherwise show (the
+	 * builtin still running, include/eval included, would name the handler's
+	 * caller: php's is `[internal function]` alone). */
+	pSaveFrame = pRoot = pVm->pFrame;
+	while( pRoot && pRoot->pParent ){
+		pRoot = pRoot->pParent;
+	}
+	pSaveNat = pVm->pNativeCall;
+	pSaveCallee = pVm->pCalleeName;
+	sSaveInc = pVm->aIncFrame;
+	SySetInit(&pVm->aIncFrame,&pVm->sAllocator,sizeof(VmIncFrame));
+	pVm->pFrame = pRoot;
+	pVm->pNativeCall = 0;
+	pVm->pCalleeName = 0;
+	rc = VmUncaughtRun(&(*pVm),pThis);
+	SySetRelease(&pVm->aIncFrame);
+	pVm->aIncFrame = sSaveInc;
+	pVm->pCalleeName = pSaveCallee;
+	pVm->pNativeCall = pSaveNat;
+	pVm->pFrame = pSaveFrame;
+	return rc;
+}
+static sxi32 VmUncaughtRun(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *apArg[2],sArg;
+	int nArg = 1;
+	int bHandled = 0;
+	sxi32 rc;
 	/* Call any exception handler if available */
 	PH7_MemObjInit(pVm,&sArg);
 	if( pThis ){
