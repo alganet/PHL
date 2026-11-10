@@ -97,6 +97,9 @@ struct Label
  * are emitted, we record each forward jump in an instance of the following
  * structure. Those jumps are fixed later when the jump destination is resolved.
  */
+#define GEN_FIX_LOOP_FREE (-2) /* aGoto entry that is no goto: the OP_FOREACH_FREE a break/
+                                * continue emitted at nInstrIdx, settled with the gotos once
+                                * every try's finally is known (GenStateFixGoto) */
 struct JumpFixup
 {
 	sxi32 nJumpType;     /* Jump type. Either TRUE jump, FALSE jump or Unconditional jump */

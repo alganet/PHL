@@ -334,8 +334,22 @@ static sxi32 GenStateLoopJumpOp(ph7_gen_state *pGen,GenBlock *pLoop,sxi32 *piP1,
 	{
 		GenBlock *pBlock = pGen->pCurrent;
 		while( pBlock && pBlock != pLoop && (pBlock->iFlags & GEN_BLOCK_FUNC) == 0 ){
-			if( (pBlock->iFlags & GEN_BLOCK_FOREACH) && pBlock->pUserData ){
-				PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,0,0,pBlock->pUserData,0);
+			JumpFixup sFree;
+			sxu32 nFreeIdx;
+			if( (pBlock->iFlags & GEN_BLOCK_FOREACH) && pBlock->pUserData
+			 && SXRET_OK == PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,(sxi32)pBlock->nScopeId,0,
+					pBlock->pUserData,&nFreeIdx) ){
+				/* php frees a loop outside a try whose `finally` the jump runs only after
+				 * that finally; whether the try has one is known only once it compiled, so
+				 * the free is recorded and settled with the gotos (GEN_FIX_LOOP_FREE). The
+				 * jump then lands on the target loop's own FREE, which ends this walk too,
+				 * after the finally. iP1 parks the scope the foreach sits in. */
+				SyZero(&sFree,sizeof(sFree));
+				sFree.nInstrIdx = nFreeIdx;
+				sFree.nJumpType = GEN_FIX_LOOP_FREE;
+				sFree.pContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
+				sFree.nScopeId = pGen->nCurScopeId;
+				SySetPut(&pGen->aGoto,(const void *)&sFree);
 			}
 			pBlock = pBlock->pParent;
 		}

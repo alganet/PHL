@@ -499,6 +499,23 @@ PH7_PRIVATE sxu32 GenStateFixJumps(GenBlock *pBlock,sxi32 nJumpType,sxu32 nJumpD
 	return nFixed;
 }
 /*
+ * Does a jump from scope nFrom out to scope nTo leave a try (or one of its catch
+ * bodies) that has a `finally`? Asked once every try is compiled.
+ */
+static int GenStateFinallyBetween(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
+{
+	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+	sxu32 nScope = nFrom;
+	while( nScope != 0 && nScope != nTo && nScope <= SySetUsed(&pGen->aScope) ){
+		GenScope *pEnt = &aScope[nScope - 1];
+		if( pEnt->pTry && ((ph7_exception *)pEnt->pTry)->iHasFinally ){
+			return 1;
+		}
+		nScope = pEnt->nParent;
+	}
+	return 0;
+}
+/*
  * Fix a 'goto' now the jump destination is resolved.
  * The goto statement can be used to jump to another section
  * in the program.
@@ -518,6 +535,18 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 	/* Fix */
 	for( n = nOfft ; n < SySetUsed(&pGen->aGoto) ; ++n ){
 		pJump = &aJumps[n];
+		if( pJump->nJumpType == GEN_FIX_LOOP_FREE ){
+			/* A break/continue's free (see GenStateLoopJumpOp): inert when a try whose
+			 * finally the jump runs lies between the jump and the foreach. */
+			VmInstr *pFree = GenStateFixupInstr(pJump);
+			if( pFree && pFree->iOp == PH7_OP_FOREACH_FREE ){
+				if( GenStateFinallyBetween(&(*pGen),pJump->nScopeId,(sxu32)pFree->iP1) ){
+					pFree->p3 = 0;
+				}
+				pFree->iP1 = 0;
+			}
+			continue;
+		}
 		/* Extract the target label */
 		/* A label declared in ANOTHER function is not a destination: the lookup is keyed
 		 * on the goto's own function, so a same-named label elsewhere simply does not
@@ -593,7 +622,6 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		 * left to end with the activation, as it did before. */
 		{
 			sxu32 *aParent = (sxu32 *)SySetBasePtr(&pGen->aLoopParent);
-			GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
 			int bPastFinally = 0;
 			sxu32 k;
 			for( k = pJump->nFree ; k >= 1 ; --k ){
@@ -605,15 +633,7 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 					continue;
 				}
 				if( !bPastFinally ){
-					sxu32 nScope = pJump->nScopeId;
-					while( nScope != 0 && nScope != (sxu32)pFree->iP1 && nScope <= SySetUsed(&pGen->aScope) ){
-						GenScope *pEnt = &aScope[nScope - 1];
-						if( pEnt->pTry && ((ph7_exception *)pEnt->pTry)->iHasFinally ){
-							bPastFinally = 1;
-							break;
-						}
-						nScope = pEnt->nParent;
-					}
+					bPastFinally = GenStateFinallyBetween(&(*pGen),pJump->nScopeId,(sxu32)pFree->iP1);
 				}
 				if( bPastFinally ){
 					pFree->p3 = 0;
