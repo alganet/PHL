@@ -7219,6 +7219,21 @@ static sxi32 GenStateAttrCutRefused(ph7_gen_state *pGen)
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 		}
 	}
+	if( pCut->iCut != PH7_ATTR_CUT_AT_END && pCut < &aT[SySetUsed(&pGen->aTrivia) - 1] ){
+		/* `#[A(1) #[B]`: the walk stopped at another group's `#[`, which the lexer
+		 * took as that group -- php's parser is handed the `#[` token there */
+		ph7_trivia *pNext;
+		for( pNext = &pCut[1] ; pNext < &aT[SySetUsed(&pGen->aTrivia)] ; pNext++ ){
+			if( pNext->nTokIdx != pCut->nTokIdx ){
+				break;
+			}
+			if( pNext->iKind == PH7_TRIVIA_ATTR ){
+				return PH7_GenCompileError(pGen,E_PARSE,pNext->nLine,
+					pCut->iCut == PH7_ATTR_CUT_WANT_NAME ? "syntax error, unexpected token \"#[\""
+					: "syntax error, unexpected token \"#[\", expecting \"]\"");
+			}
+		}
+	}
 	pBase = (SyToken *)SySetBasePtr(pGen->pTokenSet);
 	pTok = pCut->nTokIdx < SySetUsed(pGen->pTokenSet) ? &pBase[pCut->nTokIdx] : 0;
 	if( pTok == 0 && pGen->bChunkLast ){
