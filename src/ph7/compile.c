@@ -166,6 +166,7 @@ PH7_PRIVATE sxi32 GenStateEnterBlock(
 		GenScope sScope;
 		sScope.nParent = pGen->nCurScopeId;
 		sScope.pUserData = pUserData;
+		sScope.pTry = (iType & (GEN_BLOCK_FINALLY|GEN_BLOCK_DETACHED)) ? 0 : pUserData;
 		if( iType & GEN_BLOCK_FINALLY ){
 			sScope.iKind = GEN_SCOPE_FINALLY;
 		}else if( iType & GEN_BLOCK_DETACHED ){
@@ -584,6 +585,49 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 				return SXERR_ABORT;
 			}
 			continue;
+		}
+		/* The foreach walks the goto ends (see PH7_CompileGoto): a loop the label also
+		 * sits in is not left, so its free goes inert (no walk named). So does one
+		 * outside a try whose `finally` the jump runs: php frees such a loop only AFTER
+		 * that finally, and the frees sit before the jump that runs it -- that walk is
+		 * left to end with the activation, as it did before. */
+		{
+			sxu32 *aParent = (sxu32 *)SySetBasePtr(&pGen->aLoopParent);
+			GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+			int bPastFinally = 0;
+			sxu32 k;
+			for( k = pJump->nFree ; k >= 1 ; --k ){
+				/* innermost first: the first free sits nFree instructions before the jump */
+				VmInstr *pFree = k <= pJump->nInstrIdx
+					? (VmInstr *)SySetAt(pJump->pContainer,pJump->nInstrIdx - k) : 0;
+				sxu32 nCur = pLabel->nLoopId;
+				if( pFree == 0 || pFree->iOp != PH7_OP_FOREACH_FREE ){
+					continue;
+				}
+				if( !bPastFinally ){
+					sxu32 nScope = pJump->nScopeId;
+					while( nScope != 0 && nScope != (sxu32)pFree->iP1 && nScope <= SySetUsed(&pGen->aScope) ){
+						GenScope *pEnt = &aScope[nScope - 1];
+						if( pEnt->pTry && ((ph7_exception *)pEnt->pTry)->iHasFinally ){
+							bPastFinally = 1;
+							break;
+						}
+						nScope = pEnt->nParent;
+					}
+				}
+				if( bPastFinally ){
+					pFree->p3 = 0;
+				}
+				while( nCur != 0 ){
+					if( nCur == (sxu32)pFree->iP2 ){
+						pFree->p3 = 0;
+						break;
+					}
+					nCur = (nCur <= SySetUsed(&pGen->aLoopParent)) ? aParent[nCur - 1] : 0;
+				}
+				pFree->iP1 = 0;
+				pFree->iP2 = 0;
+			}
 		}
 		/* Fix the jump now the destination is resolved — in the container the goto was
 		 * emitted into, which for a goto inside a catch/finally body is not the one

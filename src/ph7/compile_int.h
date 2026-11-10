@@ -51,6 +51,9 @@ struct GenScope
 {
 	sxu32 nParent;    /* Enclosing try/catch scope id, 0 at the top */
 	void *pUserData;  /* The try's ph7_exception, for the POP_EXCEPTION a break emits */
+	void *pTry;       /* The ph7_exception whose `finally` (if it gets one) a jump OUT of
+	                   * this scope runs: the try's own for a try body, the try's for one of
+	                   * its catch bodies, NULL for a finally body */
 	sxu8 iKind;       /* One of GEN_SCOPE_* */
 };
 /*
@@ -111,6 +114,9 @@ struct JumpFixup
 	sxu32 nLine;        /* Track line number */
 	sxu32 nLoopId;      /* Innermost loop/switch enclosing this goto (0 = none) */
 	sxu32 nScopeId;     /* goto only: try/catch scope it sits in (0 = none) */
+	sxu32 nFree;        /* goto only: the OP_FOREACH_FREEs emitted just before the jump, one
+	                     * per enclosing foreach, innermost first; each parks its loop id in
+	                     * iP2 until GenStateFixGoto neuters those whose loop holds the label */
 };
 /*
  * Each language construct is represented by an instance

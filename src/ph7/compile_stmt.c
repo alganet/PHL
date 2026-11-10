@@ -848,6 +848,24 @@ PH7_PRIVATE sxi32 PH7_CompileGoto(ph7_gen_state *pGen)
 		/* A goto inside a try{}/catch{} is legal php (jumping OUT of the block is fine);
 		 * only the owning function matters here, since a goto may not cross functions. */
 		sJump.pFunc = GenStateOwningFunc(&(*pGen));
+		/* php ends the walk of every foreach a goto LEAVES at the jump (an FE_FREE per
+		 * loop, the ones the label still sits in removed once it is resolved): the
+		 * subject is released there, and a generator it was walking runs its pending
+		 * `finally` before the code at the label. The label is not known yet, so emit
+		 * one for every enclosing foreach and let GenStateFixGoto drop the extras. Each
+		 * parks its loop id in iP2 and the scope the foreach sits in in iP1. */
+		sJump.nFree = 0;
+		{
+			GenBlock *pBlock = pGen->pCurrent;
+			while( pBlock && (pBlock->iFlags & GEN_BLOCK_FUNC) == 0 ){
+				if( (pBlock->iFlags & GEN_BLOCK_FOREACH) && pBlock->pUserData
+				 && SXRET_OK == PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,(sxi32)pBlock->nScopeId,
+						(sxi32)pBlock->nLoopId,pBlock->pUserData,0) ){
+					sJump.nFree++;
+				}
+				pBlock = pBlock->pParent;
+			}
+		}
 		/* Emit the unconditional jump. Inside a DETACHED catch/finally body the target may
 		 * lie in another bytecode array, which a plain OP_JMP cannot address; enclosing
 		 * trys likewise need their finally run on the way out, which a plain jump would
@@ -7712,6 +7730,10 @@ CatchBody:
 	rc = GenStateEnterBlock(&(*pGen),GEN_BLOCK_EXCEPTION|GEN_BLOCK_DETACHED,PH7_VmInstrLength(pGen->pVm),0,&pCatch);
 	if( rc != SXRET_OK ){
 		return SXERR_ABORT;
+	}
+	if( pCatch->nScopeId > 0 && pCatch->nScopeId <= SySetUsed(&pGen->aScope) ){
+		/* leaving the catch body runs its try's finally (see GenScope.pTry) */
+		((GenScope *)SySetBasePtr(&pGen->aScope))[pCatch->nScopeId - 1].pTry = (void *)pException;
 	}
 	/* Swap bytecode container */
 	pInstrContainer = PH7_VmGetByteCodeContainer(pGen->pVm);
