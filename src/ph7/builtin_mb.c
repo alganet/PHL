@@ -6284,6 +6284,22 @@ PH7_PRIVATE int PH7_builtin_mb_str_split_f(ph7_context *pCtx,int nArg,ph7_value 
  *  `US-ASCII` and SJIS is `Shift_JIS`. A name naming no encoding is the
  *  ValueError every encoding argument raises.
  */
+/* An encoding's MIME charset name (php's mime_name), or 0 when php's table has none. */
+static const char * MbPreferredMimeName(int iName)
+{
+	if( aMbEncName[iName].iEnc == MB_ENC_UTF7IMAP ){
+		return 0;   /* the one modelled encoding php's table names no MIME charset for */
+	}
+	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
+		return "US-ASCII";
+	}
+#ifdef PH7_ENABLE_JIS
+	if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
+		return "Shift_JIS";
+	}
+#endif
+	return aMbEncName[iName].zName;
+}
 PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zName,*zMime;
@@ -6299,20 +6315,12 @@ PH7_PRIVATE int PH7_builtin_mb_preferred_mime_name_f(ph7_context *pCtx,int nArg,
 			"mb_preferred_mime_name(): Argument #1 ($encoding) must be a valid encoding, \"%.*s\" given",
 			nName,zName);
 	}
-	zMime = aMbEncName[iName].zName;
-	if( aMbEncName[iName].iEnc == MB_ENC_UTF7IMAP ){
-		/* the one modelled encoding php's table names no MIME charset for */
+	zMime = MbPreferredMimeName(iName);
+	if( zMime == 0 ){
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 			"No MIME preferred name corresponding to \"%.*s\"",nName,zName);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
-	}
-	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
-		zMime = "US-ASCII";
-#ifdef PH7_ENABLE_JIS
-	}else if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
-		zMime = "Shift_JIS";
-#endif
 	}
 	ph7_result_string(pCtx,zMime,-1);
 	return PH7_OK;
@@ -8235,22 +8243,24 @@ static int PH7_builtin_mb_send_mail(ph7_context *pCtx,int nArg,ph7_value **apArg
  * (PHP_OUTPUT_HANDLER_END). A chunk outside that window passes through.
  * Converting substitutes and counts as mb_convert_encoding() does.
  */
-static int MbOutputMimeConverts(ph7_context *pCtx)
+static int MbOutputMimeConverts(ph7_context *pCtx,SyBlob *pMime)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	VmResponseHeader *aHdr = (VmResponseHeader *)SySetBasePtr(&pVm->aResponseHeaders);
-	sxu32 n,nHdr = SySetUsed(&pVm->aResponseHeaders);
-	const VmResponseHeader *pType = 0;
+	SyString sType;
 	SyBlob sPat;
 	int bMatch = 0;
-	for( n = 0 ; n < nHdr ; n++ ){
-		if( !aHdr[n].bBare && aHdr[n].sName.nByte == 12
-		 && SyStrnicmp(aHdr[n].sName.zString,"Content-Type",12) == 0 ){
-			pType = &aHdr[n];   /* the last one set is the one in force */
+	/* php's SG(sapi_headers).mimetype: the first Content-Type set, in every SAPI */
+	SyStringInitFromBuf(&sType,SyBlobData(&pVm->sSapiMimeType),SyBlobLength(&pVm->sSapiMimeType));
+	if( sType.nByte == 0 ){
+		if( pVm->bContentTypeSet ){
+			return 0;
 		}
-	}
-	if( pType == 0 ){
-		return 1;   /* php's send_default_content_type: the default type, converted */
+		/* php's send_default_content_type: the default type, converted */
+		PH7_VmIniGetStr(pVm,"default_mimetype",pMime);
+		if( SyBlobLength(pMime) == 0 ){
+			SyBlobAppend(pMime,"text/html",sizeof("text/html")-1);
+		}
+		return 1;
 	}
 	SyBlobInit(&sPat,&pVm->sAllocator);
 	PH7_VmIniGetStr(pVm,"mbstring.http_output_conv_mimetypes",&sPat);
@@ -8274,17 +8284,25 @@ static int MbOutputMimeConverts(ph7_context *pCtx)
 		}
 		SyBlobAppend(&sFull,"/i",2);
 		if( PH7_PcreMatchQuiet(pCtx,(const char *)SyBlobData(&sFull),(int)SyBlobLength(&sFull),
-			pType->sValue.zString,(int)pType->sValue.nByte,&bMatch) != SXRET_OK ){
+			sType.zString,(int)sType.nByte,&bMatch) != SXRET_OK ){
 			bMatch = 0;
 		}
 		SyBlobRelease(&sFull);
 	}
 #else
 	/* no regex engine in this build: php's default list, by prefix */
-	bMatch = (pType->sValue.nByte >= 5 && SyStrnicmp(pType->sValue.zString,"text/",5) == 0)
-		|| (pType->sValue.nByte >= 21 && SyStrnicmp(pType->sValue.zString,"application/xhtml+xml",21) == 0);
+	bMatch = (sType.nByte >= 5 && SyStrnicmp(sType.zString,"text/",5) == 0)
+		|| (sType.nByte >= 21 && SyStrnicmp(sType.zString,"application/xhtml+xml",21) == 0);
 #endif
 	SyBlobRelease(&sPat);
+	if( bMatch ){
+		/* the type without its parameters */
+		sxu32 k = 0;
+		while( k < sType.nByte && sType.zString[k] != ';' ){
+			k++;
+		}
+		SyBlobAppend(pMime,sType.zString,k);
+	}
 	return bMatch;
 }
 static int PH7_builtin_mb_output_handler(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -8304,9 +8322,25 @@ static int PH7_builtin_mb_output_handler(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_OK;
 	}
 	if( iStatus & 0x01 /* PHP_OUTPUT_HANDLER_START */ ){
-		if( MbOutputMimeConverts(pCtx) ){
+		SyBlob sMime;
+		SyBlobInit(&sMime,&pVm->sAllocator);
+		if( MbOutputMimeConverts(pCtx,&sMime) ){
+			const char *zCharset = MbPreferredMimeName(pVm->iMbHttpOutput);
+			if( zCharset && !PH7_VmObInHandler(pVm) ){
+				/* Called outside an output handler, php sets the response's
+				 * Content-Type to the type with the output encoding's charset --
+				 * through the SAPI header layer, so once output has begun that
+				 * is its headers-sent warning. */
+				SyBlob sLine;
+				SyBlobInit(&sLine,&pVm->sAllocator);
+				SyBlobFormat(&sLine,"Content-Type: %.*s; charset=%s",
+					(int)SyBlobLength(&sMime),(const char *)SyBlobData(&sMime),zCharset);
+				PH7_VmHeaderLine(pCtx,(const char *)SyBlobData(&sLine),(int)SyBlobLength(&sLine),1,0);
+				SyBlobRelease(&sLine);
+			}
 			pVm->bMbOutconv = 1;
 		}
+		SyBlobRelease(&sMime);
 	}
 	if( !pVm->bMbOutconv ){
 		ph7_result_string(pCtx,zIn,nIn);

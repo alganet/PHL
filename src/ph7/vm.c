@@ -4221,6 +4221,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sOutStartFile,&pVm->sAllocator);
 	PH7_MemObjInit(&(*pVm),&pVm->sHeaderCb);
 	SyBlobInit(&pVm->sStatusLine,&pVm->sAllocator);
+	SyBlobInit(&pVm->sSapiMimeType,&pVm->sAllocator);
 	pVm->iPrecision = 14;
 	pVm->iSerialPrecision = -1;
 	SyBlobInit(&pVm->sDefaultType,&pVm->sAllocator);
@@ -4300,6 +4301,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
 	SyBlobReset(&pVm->sStatusLine);
+	SyBlobReset(&pVm->sSapiMimeType);
 	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
 	pVm->bProgramSentHeaders = 0;
@@ -6208,6 +6210,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	 * one, and a request-driven run is put at 200 when the request arrives. */
 	pVm->iResponseStatus = 0;
 	SyBlobReset(&pVm->sStatusLine);
+	SyBlobReset(&pVm->sSapiMimeType);
 	pVm->bContentTypeSet = 0;
 	pVm->bHeadersSent = 0;
 	pVm->bProgramSentHeaders = 0;

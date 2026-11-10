@@ -4741,6 +4741,9 @@ struct ph7_vm
 	                             * serialize and json_encode; default -1 */
 	int bContentTypeSet;        /* the script sent a Content-Type: no default one goes out */
 	SyBlob sDefaultType;        /* scratch for PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE's answer */
+	SyBlob sSapiMimeType;       /* the FIRST Content-Type value the response was given (php's
+	                             * SG(sapi_headers).mimetype: set once, in every SAPI, the CLI
+	                             * included -- a later one or a header_remove() leaves it) */
 	SyBlob sStatusLine;         /* the status line a script wrote with header("HTTP/..."), sent
 	                             * as is; empty when the code alone decides the line */
 	SyBlob sOutStartFile;       /* WHERE that first output went out: php names the file and the
@@ -7329,6 +7332,8 @@ PH7_PRIVATE void PH7_VmSetResponseHeader(ph7_vm *pVm,const char *zName,const cha
 PH7_PRIVATE void PH7_VmUpdateResponseCode(ph7_vm *pVm,int iCode);
 PH7_PRIVATE void PH7_VmSetStatusLine(ph7_vm *pVm,const char *zLine,sxu32 nLine);
 PH7_PRIVATE void PH7_VmDefaultContentType(ph7_vm *pVm,SyBlob *pOut);
+PH7_PRIVATE int PH7_VmHeaderLine(ph7_context *pCtx,const char *zHeader,int nLen,int bReplace,int iCode);
+PH7_PRIVATE int PH7_VmObInHandler(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmResponseHeaderLine(const VmResponseHeader *pHdr,SyBlob *pOut);
 PH7_PRIVATE void PH7_VmRemoveCookieByName(ph7_vm *pVm,const char *zName,sxu32 nName);
 PH7_PRIVATE void PH7_VmEmitCookie(ph7_vm *pVm,const char *zName,sxu32 nName,

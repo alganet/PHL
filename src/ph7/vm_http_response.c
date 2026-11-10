@@ -195,20 +195,48 @@ PH7_PRIVATE void PH7_VmDefaultContentType(ph7_vm *pVm,SyBlob *pOut)
 	SyBlobRelease(&sCharset);
 }
 /*
+ * php's SAPI layer on a Content-Type line, whatever the SAPI does with the header:
+ * the default type no longer goes out, and the first type set is the response's
+ * mimetype for good (SG(sapi_headers).mimetype, which mb_output_handler() reads).
+ */
+static void VmNoteContentType(ph7_vm *pVm, const char *zValue, sxu32 nValue)
+{
+	pVm->bContentTypeSet = 1;
+	if( SyBlobLength(&pVm->sSapiMimeType) == 0 ){
+		SyBlobAppend(&pVm->sSapiMimeType, zValue, nValue);
+	}
+}
+/*
  * void header(string $header [, bool $replace = true [, int $response_code = 0]])
  *   Send a raw HTTP header.
  */
 static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 {
-	ph7_vm *pVm = pCtx->pVm;
 	const char *zHeader;
 	int nLen;
 	int bReplace = 1;
 	int iCode = 0;
-	const char *zColon;
 	if( nArg < 1 || !ph7_value_is_string(apArg[0]) ){
 		return PH7_OK;
 	}
+	zHeader = ph7_value_to_string(apArg[0], &nLen);
+	if( nArg >= 2 ){
+		bReplace = ph7_value_to_bool(apArg[1]);
+	}
+	if( nArg >= 3 ){
+		iCode = ph7_value_to_int(apArg[2]);
+	}
+	return PH7_VmHeaderLine(pCtx, zHeader, nLen, bReplace, iCode);
+}
+/*
+ * header()'s work on one line, for the builtins php routes through its SAPI
+ * header layer too (mb_output_handler()'s Content-Type): the headers-sent
+ * refusal, the line screens, and the response header table.
+ */
+PH7_PRIVATE int PH7_VmHeaderLine(ph7_context *pCtx, const char *zHeader, int nLen, int bReplace, int iCode)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zColon;
 	/* php raises the headers-sent refusal in EVERY SAPI, the CLI included --
 	 * its own header handler asks whether the response has begun before it
 	 * asks whether anything will ever print the header. Only once that is
@@ -217,7 +245,6 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		VmHeadersAlreadySent(pCtx,0);
 		return PH7_OK;
 	}
-	zHeader = ph7_value_to_string(apArg[0], &nLen);
 	/* php drops trailing whitespace from a header line before anything else. */
 	while( nLen > 0 && (zHeader[nLen-1] == ' ' || (zHeader[nLen-1] >= '\t' && zHeader[nLen-1] <= '\r')) ){
 		nLen--;
@@ -243,14 +270,17 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 		}
 	}
 	if( !pVm->bHttpContext ){
-		/* CLI: php takes the header and prints nothing. */
+		/* CLI: php takes the header and prints nothing -- but its SAPI layer has
+		 * already recorded a Content-Type's mimetype (and stopped the default
+		 * one), which mb_output_handler() reads. */
+		if( nLen > 12 && zHeader[12] == ':' && SyStrnicmp(zHeader, "Content-Type", 12) == 0 ){
+			const char *zValue = &zHeader[13];
+			while( zValue < &zHeader[nLen] && (*zValue == ' ' || *zValue == '\t') ){
+				zValue++;
+			}
+			VmNoteContentType(pVm, zValue, (sxu32)(&zHeader[nLen] - zValue));
+		}
 		return PH7_OK;
-	}
-	if( nArg >= 2 ){
-		bReplace = ph7_value_to_bool(apArg[1]);
-	}
-	if( nArg >= 3 ){
-		iCode = ph7_value_to_int(apArg[2]);
 	}
 	/* A status line is kept as written, and its code is php's reading of it;
 	 * header()'s own code argument does not apply to one. */
@@ -288,7 +318,7 @@ static int vm_builtin_header(ph7_context *pCtx, int nArg, ph7_value **apArg)
 			 * charset gets default_charset's, and the header is then spelled
 			 * "Content-type". Any Content-Type at all stops the default one. */
 			SyBlob sCharset;
-			pVm->bContentTypeSet = 1;
+			VmNoteContentType(pVm, zValue, nValue);
 			SyBlobInit(&sCharset, &pVm->sAllocator);
 			PH7_VmIniGetStr(pVm, "default_charset", &sCharset);
 			if( SyBlobLength(&sCharset) > 0 && nValue >= 5 && SyMemcmp(zValue, "text/", 5) == 0

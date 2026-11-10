@@ -476,6 +476,11 @@ PH7_PRIVATE void PH7_VmObFlushAll(ph7_vm *pVm)
 	pVm->pCalleeName = pSaveCallee;
 	pVm->nObDepth = 0;
 }
+/* Is an output handler running (php's php_output_handler_hook GET_FLAGS succeeding)? */
+PH7_PRIVATE int PH7_VmObInHandler(ph7_vm *pVm)
+{
+	return VmObInHandler(pVm);
+}
 /*
  * php refuses every ob call that MUTATES the stack while a handler is running —
  * the handler IS an operation on that stack, so cleaning, flushing, removing or
