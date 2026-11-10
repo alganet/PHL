@@ -7052,7 +7052,9 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 				return GenStateAttrArgsToEnd(&(*pGen),&p[1],pEnd);
 			}
 			if( pClose >= pEnd ){
-				rc = PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' does not match ']'");
+				rc = p->nLine != nCloseLine
+					? PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' on line %u does not match ']'",p->nLine)
+					: PH7_GenCompileError(pGen,E_PARSE,nCloseLine,"Unclosed '(' does not match ']'");
 				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 			}
 			{
