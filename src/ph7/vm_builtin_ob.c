@@ -241,16 +241,50 @@ static sxi32 VmObPerform(ph7_vm *pVm,sxu32 nIdx,int iOp,SyBlob *pRaw,ph7_class_i
 			SyBlobReset(&sData);
 		}else{
 			/* Anything else is cast to a string, NULL included — php's own
-			 * user-visible conversion, so an ARRAY comes out as "Array" WITH the
-			 * warning and an object with no __toString() throws. */
+			 * user-visible conversion, so an ARRAY comes out as "Array" and an
+			 * object with no __toString() throws. php converts while the handler
+			 * still counts as running and its buffer still takes output, so what
+			 * the conversion prints -- the warning's display, a user error
+			 * handler's echo -- lands in this buffer and goes with it (error_get_last()
+			 * still has the warning). A throw is held back like the handler's own:
+			 * the operation delivers nothing and finishes, then it is raised. */
 			const char *zOut;
 			int nOut;
-			PH7_MemObjToStringUV(&sResult);
-			zOut = ph7_value_to_string(&sResult,&nOut);
-			SyBlobReset(&sData);
-			if( nOut > 0 ){
-				SyBlobAppend(&sData,zOut,(sxu32)nOut);
+			sxi32 rcConv;
+			sxi32 nBrcIn = pVm->nBoundaryRc;
+			sxu32 nFenceIn = pVm->nThrowFence;
+			ph7_class_instance *pExcIn = pVm->pFencedExc;
+			if( pEntry ){
+				pEntry->iFlags &= ~PH7_OB_DISABLED;
 			}
+			pVm->pFencedExc = 0;
+			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+			rcConv = PH7_MemObjToStringUV(&sResult);
+			pVm->nThrowFence = nFenceIn;
+			pExc = pVm->pFencedExc;
+			pVm->pFencedExc = pExcIn;
+			if( pExc ){
+				if( pVm->nBoundaryRc == PH7_ABORT && nBrcIn != PH7_ABORT ){
+					PH7_ClassInstanceUnref(pExc);
+					pExc = 0;
+				}else{
+					pVm->nBoundaryRc = nBrcIn;
+				}
+				if( pExc && pVm->pCalleeName == &sObShutdown ){
+					bDrop = 1;
+				}
+			}else if( rcConv == PH7_ABORT || rcConv == SXERR_ABORT ){
+				rcCall = PH7_ABORT;   /* an exit() inside __toString() */
+			}
+			SyBlobReset(&sData);
+			if( rcConv == SXRET_OK && pExc == 0 ){
+				zOut = ph7_value_to_string(&sResult,&nOut);
+				if( nOut > 0 ){
+					SyBlobAppend(&sData,zOut,(sxu32)nOut);
+				}
+			}
+			/* php code may have run (__toString(), an error handler) */
+			pEntry = (VmObEntry *)SySetAt(&pVm->aOB,nIdx);
 			if( pEntry ){
 				pEntry->iFlags &= ~PH7_OB_DISABLED;
 				pEntry->iFlags |= PH7_OB_PROCESSED;
