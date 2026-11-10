@@ -1416,6 +1416,8 @@ struct ph7_gen_state
 	sxi8 bInputDone;         /* GenStateNextChunk found no PHP chunk left: what wants a token
 	                          * now meets the end of the input, past the `?>` that closed the
 	                          * last chunk (php's `;` there was taken as a statement) */
+	sxi8 bAttrParseOnly;     /* GenStateAttrGroupRefused judges php's PARSER only: none of the
+	                          * attribute compiler's refusals, which come after the parse */
 	sxi8 bChunkLast;         /* The same fact with nothing standing it down: bChunkAtEof is
 	                          * cleared while a `{` is open, and a bracket the input never
 	                          * closes still has to know the input ended. */

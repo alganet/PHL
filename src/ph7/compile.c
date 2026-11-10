@@ -7119,7 +7119,7 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 					return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 				}
 			}
-			{
+			if( !pGen->bAttrParseOnly ){
 				/* `#[A(...$a)]`: php's attribute compiler refuses an unpacking where an
 				 * argument opens, at the list's own level (a first-class callable
 				 * deeper, `strlen(...)`, is no argument of the attribute) */
@@ -7196,7 +7196,49 @@ static sxi32 GenStateAttrCutRefused(ph7_gen_state *pGen)
 			break;
 		}
 	}
-	if( pCut == 0 || pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet ){
+	if( pGen->pTokenSet == 0 || pGen->pTokenSet != pGen->pTriviaSet ){
+		return SXRET_OK;
+	}
+	if( pCut == 0 && pGen->bChunkLast ){
+		/* A closed group standing after the file's last token (`#[A(1 ; 2)]` then the
+		 * end): php's parser reads its grammar before it meets the end of the file,
+		 * so a fault there is named first -- the attribute compiler's refusals come
+		 * after the parse, and lose to the end of the file. */
+		for( n = 0 ; n < SySetUsed(&pGen->aTrivia) ; n++ ){
+			ph7_trivia *pT = &aT[n];
+			if( pT->iKind != PH7_TRIVIA_ATTR || pT->nTokIdx < SySetUsed(pGen->pTokenSet) ){
+				continue;
+			}
+			pGen->bAttrParseOnly = 1;
+			if( SyStringLength(&pT->sText) < 1 ){
+				rc = GenStateAttrGroupRefused(&(*pGen),pT,0,0);
+			}else{
+				SySet sToken,*pSavedTokens = pGen->pTokenSet;
+				SyToken *pSavedIn = pGen->pIn,*pSavedEnd = pGen->pEnd;
+				sxi8 bSavedAtEof = pGen->bChunkAtEof;
+				SySetInit(&sToken,&pGen->pVm->sAllocator,sizeof(SyToken));
+				PH7_TokenizePHP(SyStringData(&pT->sText),SyStringLength(&pT->sText),pT->nLine,&sToken,0);
+				rc = SXRET_OK;
+				if( SySetUsed(&sToken) > 0 ){
+					SyToken *pIn = (SyToken *)SySetBasePtr(&sToken);
+					pGen->pTokenSet = &sToken;
+					pGen->bChunkAtEof = 0;
+					rc = GenStateAttrGroupRefused(&(*pGen),pT,pIn,&pIn[SySetUsed(&sToken)]);
+					pGen->pTokenSet = pSavedTokens;
+					pGen->pIn = pSavedIn;
+					pGen->pEnd = pSavedEnd;
+					pGen->bChunkAtEof = bSavedAtEof;
+				}
+				SySetRelease(&sToken);
+			}
+			pGen->bAttrParseOnly = 0;
+			if( rc == SXERR_ABORT || pGen->nErr != nErr ){
+				return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
+			}
+		}
+		return SXRET_OK;
+	}
+	if( pCut == 0 ){
 		return SXRET_OK;
 	}
 	if( pCut->iCut != PH7_ATTR_CUT_WANT_NAME && SyStringLength(&pCut->sText) > 0 ){
