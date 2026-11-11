@@ -10855,8 +10855,10 @@ static SySet *GenCvSet(ph7_gen_state *pGen)
 	}
 	/* Top-level code: the MAIN script's own names, compiled before it runs. An
 	 * include or an eval() compiles while the program runs, and php attaches its
-	 * names when it runs too -- in creation order, which is what $GLOBALS keeps. */
-	if( pGen->pVm->nMagic != PH7_VM_EXEC && !pGen->pVm->bCompilingBuiltin ){
+	 * names when it runs too -- in creation order, which is what $GLOBALS keeps.
+	 * A main script held for an auto_prepend_file compiles at exec, as the main. */
+	if( (pGen->pVm->nMagic != PH7_VM_EXEC || pGen->pVm->bCompilingMain)
+	 && !pGen->pVm->bCompilingBuiltin ){
 		return &pGen->pVm->aMainCvSrc;
 	}
 	return 0;

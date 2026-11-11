@@ -881,8 +881,25 @@ static sxi32 ProcessScript(
 				SyStringLength(pScript),nLimit);
 		}
 	}
+	/* An auto_prepend_file RUNS before php compiles the main script: what it
+	 * prints comes before the main script's parse error, its error handler hears
+	 * the main script's compile diagnostics, and it never sees the main script's
+	 * functions and classes. So the main script is held, uncompiled, and
+	 * compiled by the exec that runs the prepend first (PH7_VmByteCodeExec).
+	 * A syntax check runs nothing, and `-r` code has no prepend. */
+	if( pVm->sCodeGen.nErr == 0 && !(iFlags & (PH7_SYNTAX_CHECK|PH7_PHP_ONLY)) ){
+		SyBlob sPrepend;
+		SyBlobInit(&sPrepend,&pVm->sAllocator);
+		PH7_VmIniGetStr(pVm,"auto_prepend_file",&sPrepend);
+		if( SyBlobLength(&sPrepend) > 0
+		 && SyBlobAppend(&pVm->sMainDefer,pScript->zString,pScript->nByte) == SXRET_OK ){
+			pVm->iMainDefer = 1;
+			pVm->iMainDeferFlags = iFlags;
+		}
+		SyBlobRelease(&sPrepend);
+	}
 	/* Compile the script */
-	if( pVm->sCodeGen.nErr == 0 ){
+	if( pVm->sCodeGen.nErr == 0 && !pVm->iMainDefer ){
 		PH7_CompileScript(pVm,&(*pScript),iFlags);
 	}
 	if( pVm->sCodeGen.nErr > 0 || pVm == 0){

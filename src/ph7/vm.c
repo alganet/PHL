@@ -4214,6 +4214,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sOpenBasedir,&pVm->sAllocator);
 	SyBlobInit(&pVm->sMaxMemLimit,&pVm->sAllocator);
 	SyBlobInit(&pVm->sBasedirName,&pVm->sAllocator);
+	SyBlobInit(&pVm->sMainDefer,&pVm->sAllocator);
 	SyBlobInit(&pVm->sUwrapOpened,&pVm->sAllocator);
 	SyBlobInit(&pVm->aStatCacheKey[0],&pVm->sAllocator);
 	SyBlobInit(&pVm->aStatCacheKey[1],&pVm->sAllocator);
@@ -5973,11 +5974,12 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	if( pVm->nMagic != PH7_VM_RUN && pVm->nMagic != PH7_VM_EXEC ){
 		return SXERR_CORRUPT;
 	}
-	if( pVm->bRanUnits ){
+	if( pVm->bRanUnits || pVm->iMainDefer ){
 		/* What an include or eval() declared cannot be taken back, and php starts
 		 * every request without it: the next request recompiles instead (the
 		 * -S server drops a VM whose reset fails). Reusing it skipped every
-		 * include_once'd file and redeclared every included function. */
+		 * include_once'd file and redeclared every included function. A main
+		 * script compiled at exec, behind an auto_prepend_file, is such a unit too. */
 		return SXERR_LOCKED;
 	}
 	nWater = pVm->nSuperBaseline;
@@ -11441,6 +11443,58 @@ static int VmRunAutoFile(ph7_vm *pVm,const char *zIni)
 		&& (pVm->iExitStatus != 255 || iExitIn == 255);
 }
 /*
+ * Compile the main script ProcessScript held back for an auto_prepend_file, now
+ * the prepend has run: into the main program's own container, as the main
+ * program (its names, its classes mounted and hidden as ProcessScript does it).
+ * A refusal has printed itself through the engine's consumer, like any main
+ * script's, and it ends the run as php's does: exit 255, the shutdown functions
+ * still called, no append file. Answers TRUE when the program may run.
+ */
+static int VmCompileDeferredMain(ph7_vm *pVm,sxu32 *pOpsCap)
+{
+	SyString sSrc;
+	SyHashEntry *pEntry;
+	sxu32 nHiddenMark = SySetUsed(&pVm->aHiddenClass);
+	ph7_value *aOps;
+	pVm->iMainDefer = 2;
+	/* the OP_DONE PH7_VmMakeReady closed the empty program with */
+	SySetReset(pVm->pByteContainer);
+	PH7_ResetCodeGenerator(pVm,pVm->pEngine->xConf.xErr,pVm->pEngine->xConf.pErrData);
+	SyStringInitFromBuf(&sSrc,SyBlobData(&pVm->sMainDefer),SyBlobLength(&pVm->sMainDefer));
+	pVm->bCompilingMain = 1;
+	PH7_CompileScript(pVm,&sSrc,pVm->iMainDeferFlags);
+	pVm->bCompilingMain = 0;
+	if( pVm->sCodeGen.nErr == 0 ){
+		SyHashResetLoopCursor(&pVm->hClass);
+		while( (pEntry = SyHashGetNextEntry(&pVm->hClass)) != 0 ){
+			ph7_class *pClass = (ph7_class *)pEntry->pUserData;
+			if( !pClass->bMounted && VmMountUserClass(pVm,pClass) != SXRET_OK ){
+				break;
+			}
+		}
+	}
+	if( pVm->sCodeGen.nErr > 0 || pVm->bHaltRequested ){
+		SySetTruncate(&pVm->aHiddenClass,nHiddenMark);
+		SySetReset(pVm->pByteContainer);
+		PH7_VmFatalHalt(pVm);
+		return FALSE;
+	}
+	PH7_VmHideClasses(pVm,nHiddenMark);
+	if( PH7_VmEmitInstr(pVm,PH7_OP_DONE,0,0,0,0) != SXRET_OK ){
+		return FALSE;
+	}
+	PH7_ResetCodeGenerator(pVm,pVm->pEngine->xConf.xErr,pVm->pEngine->xConf.pErrData);
+	/* the operand stack is sized by the program it runs */
+	aOps = VmNewOperandStack(pVm,SySetUsed(pVm->pByteContainer));
+	if( aOps == 0 ){
+		return FALSE;
+	}
+	SyMemBackendFree(&pVm->sAllocator,pVm->aOps);
+	pVm->aOps = aOps;
+	*pOpsCap = SySetUsed(pVm->pByteContainer) + VM_STACK_GUARD;
+	return TRUE;
+}
+/*
  * php's filter extension keeps a copy of each request array as the SAPI
  * registered it, and filter_input()/filter_has_var()/filter_input_array() read
  * THAT -- what the script writes to $_GET, or unsets, never reaches them. The
@@ -11549,8 +11603,19 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 				pVm->pFrame->pCodeBase = (const VmInstr *)SySetBasePtr(pVm->pByteContainer);
 			}
 		}
-		if( VmRunAutoFile(&(*pVm),"auto_prepend_file") ){
-			sxi32 rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
+		if( VmRunAutoFile(&(*pVm),"auto_prepend_file")
+		 && (pVm->iMainDefer != 1 || VmCompileDeferredMain(&(*pVm),&nOpsCap)) ){
+			sxi32 rcMain;
+			if( pVm->iMainDefer == 2 && pVm->pFrame && pVm->pFrame->pCodeBase == 0 ){
+				/* ...and a main script compiled only now is numbered only now */
+				sxu16 nMainName = 0;
+				VmNumberLocals((VmInstr *)SySetBasePtr(pVm->pByteContainer),
+					SySetUsed(pVm->pByteContainer),&nMainName);
+				if( nMainName > 0 ){
+					pVm->pFrame->pCodeBase = (const VmInstr *)SySetBasePtr(pVm->pByteContainer);
+				}
+			}
+			rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
 			if( (rcMain != SXERR_ABORT || pVm->bHaltRequested) && !pVm->bFatalBailout ){
 				/* a top-level `return` or exit() inside a loop: php frees the loop's
 				 * iterator as it leaves the script, before the shutdown functions --

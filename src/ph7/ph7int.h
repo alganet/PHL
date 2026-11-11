@@ -4788,6 +4788,15 @@ struct ph7_vm
 	                            * missing name to __call through */
 	int bMainPhpOnly;           /* the main program was compiled PH7_PHP_ONLY (`phl -r`): php
 	                            * runs no auto_prepend_file / auto_append_file around it */
+	int iMainDefer;             /* 1: the main script is held in sMainDefer, uncompiled, because
+	                            * an auto_prepend_file must RUN before it compiles (php compiles
+	                            * each of its scripts just before running it); 2: it compiled at
+	                            * exec. Such a VM cannot be reset and run again. */
+	sxi32 iMainDeferFlags;      /* the compile flags the held main script was handed */
+	int bCompilingMain;         /* the held main script is compiling at exec: top-level code is
+	                            * the MAIN program's, not an include's */
+	SyBlob sMainDefer;          /* the held main script's source (a copy: the host's buffer, a
+	                            * file mapping, is gone by exec) */
 	int bSyntaxCheck;           /* TRUE for a `phl -l` compile (PH7_SYNTAX_CHECK): the unit is only
 	                             * ever PARSED, never run. A class declaration is then never
 	                             * DEFERRED -- nothing autoloads here, so deferring would leave its
