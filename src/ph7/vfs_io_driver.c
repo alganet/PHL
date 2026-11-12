@@ -87,6 +87,9 @@ struct ph7_stream_data
 	                  * FILE on the first write whose position plus length reaches
 	                  * it, and that file is not in append mode -- PHL stays in
 	                  * memory and only drops bAppend there, the part a script sees. */
+	int bSpilled;    /* MEMORY type, php://temp: the write that reached maxmemory has
+	                  * happened -- php's spill to a temp FILE, once, which takes a
+	                  * resource number of its own (the content stays here) */
 	int bTemp;       /* MEMORY type: opened as php://temp rather than php://memory.
 	                  * php's temp stream is a WRAPPER whose read copies the inner
 	                  * memory stream's eof flag, so it reports the end one read
@@ -663,11 +666,16 @@ static ph7_int64 PHPStreamData_Write(void *pHandle,const void *pBuf,ph7_int64 nW
 			return -1;
 		}
 		nLen = SyBlobLength(&pData->sMem);
-		if( pData->bTemp && pData->bAppend && (sxi64)pData->nCur + nWrite >= pData->nMaxMem ){
-			/* Where php's temp stream would move to a (non-append) file: the
-			 * POSITION plus this write reaching maxmemory (php seeks the new
-			 * file back to that position, so only the append mode is lost). */
+		if( pData->bTemp && !pData->bSpilled && nWrite > 0
+		 && (sxi64)pData->nCur + nWrite >= pData->nMaxMem ){
+			/* Where php's temp stream moves to a (non-append) file: the first
+			 * write whose POSITION plus length reaches maxmemory (php seeks the
+			 * new file back to that position, so only the append mode is lost).
+			 * The file is a stream of php's own, and it takes the next resource
+			 * number; the content stays in memory here. */
+			pData->bSpilled = 1;
 			pData->bAppend = 0;
+			PH7_VmResourceSkip(pData->pVm);
 		}
 		if( pData->bAppend ){
 			pData->nCur = nLen;
