@@ -16675,11 +16675,182 @@ static int CssIsNameStart(css_sel *p,int iPos)
 	}
 	return c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
+/* Does a CSS numeric token start at iPos (a digit, `.digit`, or a sign before
+ * either)? */
+static int CssIsNumStart(css_sel *p,int iPos)
+{
+	int c = iPos < p->n ? (unsigned char)p->z[iPos] : -1;
+	if( c == '+' || c == '-' ){
+		iPos++;
+		c = iPos < p->n ? (unsigned char)p->z[iPos] : -1;
+	}
+	if( c >= '0' && c <= '9' ){
+		return 1;
+	}
+	return c == '.' && iPos + 1 < p->n && p->z[iPos+1] >= '0' && p->z[iPos+1] <= '9';
+}
+/* lexbor writes a number back the way ECMAScript's Number::toString does: the
+ * shortest digits that read back, plain notation from 1e-6 up to 1e21 and an
+ * exponent outside it. */
+static void CssNumberText(SyBlob *pOut,double v)
+{
+	char zE[40],zD[24];
+	int nP,k = 0,e = 0,i;
+	if( v != v ){
+		SyBlobAppend(pOut,"NaN",3);
+		return;
+	}
+	if( v < 0 ){
+		SyBlobAppend(pOut,"-",1);
+		v = -v;
+	}
+	if( v == 0.0 ){
+		SyBlobAppend(pOut,"0",1);
+		return;
+	}
+	if( v > 1.7976931348623157e308 ){
+		SyBlobAppend(pOut,"Infinity",8);
+		return;
+	}
+	for( nP = 1 ; nP <= 17 ; nP++ ){
+		snprintf(zE,sizeof(zE),"%.*e",nP - 1,v);   /* (libc's: PH7's %e is not exact) */
+		if( strtod(zE,0) == v ){
+			break;
+		}
+	}
+	/* digits (no point) and the decimal exponent out of `d.ddde±x` */
+	for( i = 0 ; zE[i] && zE[i] != 'e' ; i++ ){
+		if( zE[i] >= '0' && zE[i] <= '9' && k < (int)sizeof(zD) - 1 ){
+			zD[k++] = zE[i];
+		}
+	}
+	zD[k] = 0;
+	if( zE[i] == 'e' ){
+		e = atoi(&zE[i+1]);
+	}
+	while( k > 1 && zD[k-1] == '0' ){
+		zD[--k] = 0;
+	}
+	{
+		int n = e + 1;   /* where the point goes, counted from the first digit */
+		if( k <= n && n <= 21 ){
+			SyBlobAppend(pOut,zD,(sxu32)k);
+			for( i = k ; i < n ; i++ ){
+				SyBlobAppend(pOut,"0",1);
+			}
+		}else if( 0 < n && n <= 21 ){
+			SyBlobAppend(pOut,zD,(sxu32)n);
+			SyBlobAppend(pOut,".",1);
+			SyBlobAppend(pOut,&zD[n],(sxu32)(k - n));
+		}else if( -6 < n && n <= 0 ){
+			SyBlobAppend(pOut,"0.",2);
+			for( i = n ; i < 0 ; i++ ){
+				SyBlobAppend(pOut,"0",1);
+			}
+			SyBlobAppend(pOut,zD,(sxu32)k);
+		}else{
+			char zX[16];
+			SyBlobAppend(pOut,zD,1);
+			if( k > 1 ){
+				SyBlobAppend(pOut,".",1);
+				SyBlobAppend(pOut,&zD[1],(sxu32)(k - 1));
+			}
+			SyBufferFormat(zX,(int)sizeof(zX),"e%c%d",n - 1 < 0 ? '-' : '+',n - 1 < 0 ? 1 - n : n - 1);
+			SyBlobAppend(pOut,zX,(sxu32)SyStrlen(zX));
+		}
+	}
+}
+/* A CSS numeric token at p->i -- a number, a percentage or a dimension -- as
+ * the refusal names it: the number written back (CssNumberText), then a `%`
+ * or the unit, its escapes decoded. */
+static void CssFailNumber(css_sel *p)
+{
+	int iStart = p->i;
+	char zNum[64];
+	int nNum;
+	if( p->z[p->i] == '+' || p->z[p->i] == '-' ){
+		p->i++;
+	}
+	while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+		p->i++;
+	}
+	if( p->i + 1 < p->n && p->z[p->i] == '.' && p->z[p->i+1] >= '0' && p->z[p->i+1] <= '9' ){
+		p->i++;
+		while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+			p->i++;
+		}
+	}
+	if( p->i < p->n && (p->z[p->i] == 'e' || p->z[p->i] == 'E') ){
+		int j = p->i + 1;
+		if( j < p->n && (p->z[j] == '+' || p->z[j] == '-') ){
+			j++;
+		}
+		if( j < p->n && p->z[j] >= '0' && p->z[j] <= '9' ){
+			p->i = j;
+			while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+				p->i++;
+			}
+		}
+	}
+	nNum = p->i - iStart;
+	if( nNum > (int)sizeof(zNum) - 1 ){
+		nNum = (int)sizeof(zNum) - 1;
+	}
+	SyMemcpy(&p->z[iStart],zNum,(sxu32)nNum);
+	zNum[nNum] = 0;
+	CssNumberText(&p->sTok,strtod(zNum,0));
+	if( p->i < p->n && p->z[p->i] == '%' ){
+		SyBlobAppend(&p->sTok,"%",1);
+		p->i++;
+		return;
+	}
+	if( CssIsNameStart(p,p->i) ){
+		while( p->i < p->n ){
+			int c = (unsigned char)p->z[p->i];
+			if( c == '\\' && p->i + 1 < p->n ){
+				int nHex = 0;
+				sxu32 cp = 0;
+				p->i++;
+				while( nHex < 6 && p->i < p->n && SyisHex(p->z[p->i]) ){
+					int h = (unsigned char)p->z[p->i];
+					cp = cp * 16 + (sxu32)(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
+					nHex++;
+					p->i++;
+				}
+				if( nHex > 0 ){
+					unsigned char zU[4];
+					int nU = 0;
+					if( p->i < p->n && CssIsWs((unsigned char)p->z[p->i]) ){
+						p->i++;
+					}
+					if( cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ){
+						cp = 0xFFFD;
+					}
+					if( cp < 0x80 ){ zU[nU++] = (unsigned char)cp; }
+					else if( cp < 0x800 ){ zU[nU++] = (unsigned char)(0xC0|(cp>>6)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+					else if( cp < 0x10000 ){ zU[nU++] = (unsigned char)(0xE0|(cp>>12)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+					else{ zU[nU++] = (unsigned char)(0xF0|(cp>>18)); zU[nU++] = (unsigned char)(0x80|((cp>>12)&0x3F)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+					SyBlobAppend(&p->sTok,zU,(sxu32)nU);
+				}else{
+					SyBlobAppend(&p->sTok,&p->z[p->i],1);
+					p->i++;
+				}
+				continue;
+			}
+			if( !CssIsNameChar(c) ){
+				break;
+			}
+			SyBlobAppend(&p->sTok,&p->z[p->i],1);
+			p->i++;
+		}
+	}
+}
 /*
  * The refusal names the token it stopped on, so it is read the way the CSS
- * tokenizer would: an identifier whole, an at-keyword with its `@`, anything
- * else as the single byte -- and nothing at all as `END-OF-FILE`, which is
- * the sentence php prints for every truncated selector.
+ * tokenizer would: an identifier whole, an at-keyword with its `@`, a number
+ * as lexbor writes it back (CssFailNumber), anything else as the single byte
+ * -- and nothing at all as `END-OF-FILE`, which is the sentence php prints for
+ * every truncated selector.
  */
 static int CssFailToken(css_sel *p)
 {
@@ -16688,6 +16859,10 @@ static int CssFailToken(css_sel *p)
 	p->iErr = CSS_E_TOKEN;
 	if( p->i >= p->n ){
 		SyBlobAppend(&p->sTok,"END-OF-FILE",sizeof("END-OF-FILE")-1);
+		return 0;
+	}
+	if( CssIsNumStart(p,p->i) ){
+		CssFailNumber(p);
 		return 0;
 	}
 	if( p->z[p->i] == '@' ){
@@ -17010,17 +17185,51 @@ static int CssParseCompound(css_sel *p,int iComb,int iLeft)
 			}
 		}else if( c == '#' ){
 			p->i++;
-			if( !CssIsNameStart(p,p->i) ){
+			if( !CssIsNameStart(p,p->i)
+			 && !(p->i < p->n && (CssIsNameChar((unsigned char)p->z[p->i]) || p->z[p->i] == '\\')) ){
 				p->i--;
 				CssFailToken(p);
 				return -1;
 			}
-			if( !CssReadName(p,&sS.iName,&sS.nName) ){
-				return -1;
+			{
+				/* a HASH token is `#` and name characters, a digit or a `-`
+				 * first included (`#1x`): lexbor takes it as the id it names */
+				sxu32 iOff = SyBlobLength(&p->sStr);
+				while( p->i < p->n ){
+					int ch = (unsigned char)p->z[p->i];
+					if( ch == '\\' ){
+						if( p->i + 1 >= p->n ){
+							break;
+						}
+						SyBlobAppend(&p->sStr,&p->z[p->i+1],1);
+						p->i += 2;
+						continue;
+					}
+					if( !CssIsNameChar(ch) ){
+						break;
+					}
+					SyBlobAppend(&p->sStr,&p->z[p->i],1);
+					p->i++;
+				}
+				sS.iName = iOff;
+				sS.nName = (int)(SyBlobLength(&p->sStr) - iOff);
 			}
 			sS.iKind = CSS_ID;
 		}else if( c == '.' ){
 			p->i++;
+			if( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+				/* `.1x` is ONE token to the CSS tokenizer, a dimension, and the
+				 * refusal names it whole (`0.1x`) */
+				p->i--;
+				CssFailToken(p);
+				return -1;
+			}
+			if( CssIsNumStart(p,p->i) ){
+				/* `.-1`: the `.` stands alone, and the number after it is the
+				 * token that was not a class name */
+				CssFailToken(p);
+				return -1;
+			}
 			if( !CssIsNameStart(p,p->i) ){
 				/*
 				 * A `.` with no identifier behind it is where lexbor stops
@@ -17104,6 +17313,33 @@ static int CssParseCompound(css_sel *p,int iComb,int iLeft)
 			if( CssPeek(p) == ':' ){
 				p->i++;
 				bElem = 1;
+			}
+			{
+				/* No name after the colon: lexbor reads the recovery, as after a
+				 * `.` -- a `.`, `#`, `[`, `|`, a space or a combinator is END-OF-FILE,
+				 * a quoted string is named whole, anything else as itself */
+				int cn = CssPeek(p);
+				if( cn == '.' && !CssIsNumStart(p,p->i) ){
+					p->i = p->n;
+					CssFailToken(p);
+					return -1;
+				}
+				if( cn == '#' || cn == '[' || cn == '>' || cn == '+' || cn == '~' || cn == '|'
+				 || (cn >= 0 && CssIsWs(cn)) ){
+					if( !(cn == '+' && CssIsNumStart(p,p->i)) ){
+						p->i = p->n;
+						CssFailToken(p);
+						return -1;
+					}
+				}
+				if( cn == '"' || cn == '\'' ){
+					int j = p->i + 1;
+					while( j < p->n && p->z[j] != cn ){
+						j += (p->z[j] == '\\' && j + 1 < p->n) ? 2 : 1;
+					}
+					CssFailNamed(p,CSS_E_TOKEN,&p->z[p->i],(j < p->n ? j + 1 : j) - p->i);
+					return -1;
+				}
 			}
 			if( !CssParsePseudo(p,&sS,bElem) ){
 				return -1;
