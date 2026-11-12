@@ -14102,6 +14102,10 @@ static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 	if( PH7_StreamValueRef(pDev) ){
 		pSlot->iFlags |= MEMOBJ_STREAMRES;
 	}
+	/* ...and it is REGISTERED here, as php registers the stream it opened: it
+	 * takes the number its open parked, and get_resources() lists it while the
+	 * object holds it (the stream's free forgets the entry). */
+	PH7_VmResourceBorn(pVm,pDev);
 	PH7_NativeSetAttrStr(pVm,pThis,SFO_M,zMode,nMode);
 	SfiSetName(pVm,pThis,zPath,nPath);
 	return PH7_OK;
