@@ -2279,6 +2279,29 @@ static void Html5AddAttrsForeign(html5_parser *p,xmlNodePtr pEl,int iKind)
 		if( zName[0] == 0 ){
 			continue;
 		}
+		if( xmlStrEqual((const xmlChar *)zName,(const xmlChar *)"xmlns") || xmlStrEqual((const xmlChar *)zName,(const xmlChar *)"xmlns:xlink") ){
+			/* The table's last two rows put these in the xmlns namespace: a
+			 * DECLARATION the source spells. One that names the binding the
+			 * element already has (the minted default, or an xlink one) is that
+			 * binding, now spelled; a fresh one is declared here. Anything
+			 * else stays the plain attribute it was. */
+			const char *zDeclPfx = zName[5] ? "xlink" : 0;
+			xmlNsPtr pNs;
+			for( pNs = pEl->nsDef ; pNs ; pNs = pNs->next ){
+				if( (zDeclPfx == 0) ? pNs->prefix == 0
+				 : (pNs->prefix && xmlStrEqual(pNs->prefix,(const xmlChar *)zDeclPfx)) ){
+					break;
+				}
+			}
+			if( pNs && pNs->href && xmlStrEqual(pNs->href,(const xmlChar *)zVal) ){
+				pNs->_private = 0;   /* spelled after all */
+				continue;
+			}
+			if( pNs == 0 && zDeclPfx != 0 && xmlStrEqual((const xmlChar *)zVal,(const xmlChar *)HTML5_XLINK_NS) ){
+				xmlNewNs(pEl,(const xmlChar *)zVal,(const xmlChar *)zDeclPfx);
+				continue;
+			}
+		}
 		if( SyStrncmp(zName,"xlink:",sizeof("xlink:")-1) == 0
 		 && HTML5_IN(azHtml5Xlink,zName + sizeof("xlink:") - 1) ){
 			zLocal = zName + sizeof("xlink:") - 1;

@@ -18935,6 +18935,25 @@ static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode)
 			DomHtmlPut(pOut,":");
 		}
 		DomHtmlPutX(pOut,pNode->name);
+		{
+			/* the declarations the document SPELLS are attributes to php's
+			 * serializer (a parsed foreign `xmlns`, one written through the
+			 * xmlns door); the ones minted to bind a name are not written */
+			xmlNsPtr pNs;
+			for( pNs = pNode->nsDef ; pNs ; pNs = pNs->next ){
+				if( !DomNsIsSpelt(pNs) || pNs->href == 0 ){
+					continue;
+				}
+				DomHtmlPut(pOut," xmlns");
+				if( pNs->prefix ){
+					DomHtmlPut(pOut,":");
+					DomHtmlPutX(pOut,pNs->prefix);
+				}
+				DomHtmlPut(pOut,"=\"");
+				DomHtmlEscape(pOut,pNs->href,1);
+				DomHtmlPut(pOut,"\"");
+			}
+		}
 		for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
 			xmlChar *zVal = xmlNodeListGetString(pNode->doc,pAttr->children,1);
 			DomHtmlPut(pOut," ");
@@ -21542,6 +21561,8 @@ DOM_METHOD(vm_builtin_Dom_Implementation_createHTMLDocument)
 	xmlCreateIntSubset(pDoc,(const xmlChar *)"html",0,0);
 	pHtml = xmlNewDocNode(pDoc,0,(const xmlChar *)"html",0);
 	pNs = pHtml ? xmlNewNs(pHtml,(const xmlChar *)DOM_XHTML_NS,0) : 0;
+	/* the factory's binding, which no document spells (as the parser's) */
+	DomNsMarkMinted(pNs);
 	pHead = pHtml ? xmlNewDocNode(pDoc,pNs,(const xmlChar *)"head",0) : 0;
 	pBody = pHead ? xmlNewDocNode(pDoc,pNs,(const xmlChar *)"body",0) : 0;
 	if( pBody == 0 ){
