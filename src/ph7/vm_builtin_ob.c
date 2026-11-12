@@ -179,7 +179,12 @@ static sxi32 VmObPerform(ph7_vm *pVm,sxu32 nIdx,int iOp,SyBlob *pRaw,ph7_class_i
 			pVm->pFencedExc = 0;
 			pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 			pVm->nObDepth++;
+			/* The end-of-request flush is made with no PHP frame under it: an
+			 * internal function used as the handler is php's `[internal function]`,
+			 * and what it raises is `in [no active file]:0` */
+			pVm->bNoActiveFile = pVm->pCalleeName == &sObShutdown;
 			rcCall = PH7_VmCallCallbackByValue(pVm,&sCallback,2,apArg,&sResult,0);
+			pVm->bNoActiveFile = 0;
 			pVm->nObDepth--;
 			pVm->nThrowFence = nFenceIn;
 			pExc = pVm->pFencedExc;
