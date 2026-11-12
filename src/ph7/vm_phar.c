@@ -4937,6 +4937,27 @@ static int PharFormatFromName(const char *zPath,int nPath,int bData)
 	return 0;
 }
 /*
+ * PharPathMissing for the name walk: php's walk STATS each name, and under
+ * open_basedir a refused stat is a warning named after the function that asked
+ * (zFn) -- once per name, in the walk's order. A zero zFn asks in silence.
+ */
+/* The name a constructor's walk warnings carry: `Phar::__construct` or
+ * `PharData::__construct`, as the context names the running method. */
+static const char * PharDiagFn(ph7_context *pCtx,char *zBuf,int nBuf)
+{
+	if( SyBlobLength(&pCtx->pVm->sOpenBasedir) == 0 ){
+		return 0;   /* (no restriction: nothing to say, and nothing to format) */
+	}
+	return PH7_CtxDiagFuncName(pCtx,zBuf,nBuf);
+}
+static int PharWalkMissing(ph7_vm *pVm,const char *zPath,const char *zFn)
+{
+	if( zFn && PH7_VmBasedirRefused(pVm,zFn,zPath) ){
+		return 1;   /* php's stat of it failed, and said so */
+	}
+	return PharPathMissing(pVm,zPath);
+}
+/*
  * php's test of an archive NAME (phar_detect_phar_fname_ext, as its
  * constructors and its open-or-create run it on a complete name), which is
  * not a test of the last component's extension: it walks every dot of the
@@ -4947,7 +4968,7 @@ static int PharFormatFromName(const char *zPath,int nPath,int bData)
  * BUT such a `.phar`. A passing candidate must then name a file (bCreate 0)
  * or a place a new one can go (bCreate 1) -- never a directory.
  */
-static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate)
+static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate,const char *zFn)
 {
 	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
 	SyBlob sTry;
@@ -4960,7 +4981,7 @@ static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate)
 	SyBlobNullAppend(&sTry);
 	if( PharFindByPath(pVm,zName,nUpTo) ){
 		rc = 1;
-	}else if( !PharPathMissing(pVm,(const char *)SyBlobData(&sTry)) ){
+	}else if( !PharWalkMissing(pVm,(const char *)SyBlobData(&sTry),zFn) ){
 		/* bCreate 2 is php's "either": a file there, or room for one. */
 		rc = pVfs->xIsdir((const char *)SyBlobData(&sTry)) != PH7_OK && bCreate != 1;
 	}else if( bCreate ){
@@ -4972,14 +4993,14 @@ static int PharNameAnalyze(ph7_vm *pVm,const char *zName,int nUpTo,int bCreate)
 			rc = 1;
 		}else{
 			z[j > 0 ? j : 1] = 0;
-			rc = !PharPathMissing(pVm,z) && pVfs->xIsdir(z) == PH7_OK;
+			rc = !PharWalkMissing(pVm,z,zFn) && pVfs->xIsdir(z) == PH7_OK;
 		}
 	}
 	SyBlobRelease(&sTry);
 	return rc;
 }
 static int PharNameCheckExt(ph7_vm *pVm,const char *zName,int nName,int iExt,int nExt,
-	int bExec,int bCreate)
+	int bExec,int bCreate,const char *zFn)
 {
 	const char *zExt = &zName[iExt];
 	int nRest = nName - iExt,iPos = -1,i,bPhar;
@@ -5003,16 +5024,16 @@ static int PharNameCheckExt(ph7_vm *pVm,const char *zName,int nName,int iExt,int
 		if( iPos <= nExt && nExt - iPos < 5 ){
 			return 0;
 		}
-		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate);
+		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate,zFn);
 	}
 	if( !(bPhar && zName[iExt + iPos - 1] != '/')
 	 && nRest > 1 && zExt[1] != '.' && zExt[1] != '/' ){
-		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate);
+		return PharNameAnalyze(pVm,zName,iExt + nExt,bCreate,zFn);
 	}
 	return 0;
 }
 static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int bCreate,
-	int *piExt,int *pnExt)
+	int *piExt,int *pnExt,const char *zFn)
 {
 	int iDot,iSlash;
 	if( nName <= 1 ){
@@ -5023,7 +5044,7 @@ static int PharNameDetect(ph7_vm *pVm,const char *zName,int nName,int bExec,int 
 			continue;
 		}
 		for( iSlash = iDot ; iSlash < nName && !PHAR_SPLIT_SEP(zName[iSlash]) ; ++iSlash ){}
-		if( PharNameCheckExt(pVm,zName,nName,iDot,iSlash - iDot,bExec,bCreate) ){
+		if( PharNameCheckExt(pVm,zName,nName,iDot,iSlash - iDot,bExec,bCreate,zFn) ){
 			*piExt = iDot;
 			*pnExt = iSlash - iDot;
 			return 1;
@@ -5116,7 +5137,7 @@ static int PharExtNamesFormat(const char *zName,int nName,int iExt,int nExt)
  * rest is the directory it walks. Only a url the screen cannot split at all is
  * refused as a url. Answers the archive part's length, or 0.
  */
-static int PharCtorSplit(ph7_vm *pVm,const char *z,int n,int bExec)
+static int PharCtorSplit(ph7_vm *pVm,const char *z,int n,int bExec,const char *zFn)
 {
 	phl_phar *p;
 	int i,iExt = 0,nExt = 0;
@@ -5136,7 +5157,7 @@ static int PharCtorSplit(ph7_vm *pVm,const char *z,int n,int bExec)
 			return p->bData != bExec ? nP : 0;
 		}
 	}
-	return PharNameDetect(pVm,z,n,bExec,2,&iExt,&nExt) ? iExt + nExt : 0;
+	return PharNameDetect(pVm,z,n,bExec,2,&iExt,&nExt,zFn) ? iExt + nExt : 0;
 }
 /*
  * The constructor proper, on an archive NAME and the directory of it to walk
@@ -5183,7 +5204,8 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( nPath >= (int)(sizeof("phar://")-1)
 	 && SyStrnicmp(zPath,"phar://",sizeof("phar://")-1) == 0 ){
 		const int nHead = (int)(sizeof("phar://")-1);
-		int nArc = PharCtorSplit(pCtx->pVm,&zPath[nHead],nPath - nHead,!bData),rc;
+		char zFn[96];
+		int nArc = PharCtorSplit(pCtx->pVm,&zPath[nHead],nPath - nHead,!bData,PharDiagFn(pCtx,zFn,sizeof(zFn))),rc;
 		SyBlob sDir;
 		if( nArc < 1 ){
 			return PH7_VmThrowException(pCtx,"UnexpectedValueException",
@@ -5197,6 +5219,24 @@ static int vm_builtin_Phar_construct(ph7_context *pCtx,int nArg,ph7_value **apAr
 		SyBlobRelease(&sDir);
 		return rc;
 	}
+	{
+		/* A plain name is split the same way (php's phar_split_fname runs on
+		 * every name): an archive with more path after it is that archive, and
+		 * the rest is the directory to walk -- `new Phar('/d/a.phar/sub')` is
+		 * a.phar walked from sub/. With no archive in it, the whole name is. */
+		char zFn[96];
+		int nArc = PharCtorSplit(pCtx->pVm,zPath,nPath,!bData,PharDiagFn(pCtx,zFn,(int)sizeof(zFn)));
+		if( nArc > 0 && nArc < nPath ){
+			SyBlob sDir;
+			int rc;
+			SyBlobInit(&sDir,&pCtx->pVm->sAllocator);
+			PharNormalize(&zPath[nArc],nPath - nArc,&sDir);
+			rc = PharConstructName(pCtx,pThis,nArg,apArg,bData,zPath,nArc,
+				(const char *)SyBlobData(&sDir),(int)SyBlobLength(&sDir));
+			SyBlobRelease(&sDir);
+			return rc;
+		}
+	}
 	return PharConstructName(pCtx,pThis,nArg,apArg,bData,zPath,nPath,"",0);
 }
 static int PharConstructName(ph7_context *pCtx,ph7_class_instance *pThis,int nArg,
@@ -5208,6 +5248,8 @@ static int PharConstructName(ph7_context *pCtx,ph7_class_instance *pThis,int nAr
 	int iExt = 0,nExt = 0,bForced = 0;
 	phl_phar *pOpen;
 	SyBlob sName;
+	char zFn[96];
+	const char *zDiag = PharDiagFn(pCtx,zFn,(int)sizeof(zFn));   /* the walk's warnings name the running method */
 	/* A trailing `/` names the same archive (`a.tar/` is `a.tar`); every
 	 * refusal still quotes the name as it was given. */
 	nName = nPath;
@@ -5239,8 +5281,8 @@ static int PharConstructName(ph7_context *pCtx,ph7_class_instance *pThis,int nAr
 				"Cannot create phar '%.*s', file extension (or combination) not recognised or the directory does not exist",
 				nPath,zPath);
 		}
-	}else if( !PharNameDetect(pCtx->pVm,zPath,nName,!bData,0,&iExt,&nExt)
-	 && !PharNameDetect(pCtx->pVm,zPath,nName,!bData,1,&iExt,&nExt) ){
+	}else if( !PharNameDetect(pCtx->pVm,zPath,nName,!bData,0,&iExt,&nExt,zDiag)
+	 && !PharNameDetect(pCtx->pVm,zPath,nName,!bData,1,&iExt,&nExt,zDiag) ){
 		/* php screens the NAME before it looks at the file, for both
 		 * classes: as an existing archive, then as a new one. A Phar needs a
 		 * `.phar` in it; a PharData may have anything but. */
@@ -7006,7 +7048,7 @@ static int PharConvertReuse(ph7_context *pCtx,phl_phar *pSrc,phl_phar *pOpen,int
 		return rc;
 	}
 	rc = PharNameDetect(pVm,(const char *)SyBlobData(&sSrc),(int)SyBlobLength(&sSrc),!bData,1,
-		&iExt,&nExtFound);
+		&iExt,&nExtFound,0);
 	SyBlobRelease(&sSrc);
 	if( !rc ){
 		return PH7_VmThrowException(pCtx,"BadMethodCallException",bData
@@ -7120,7 +7162,7 @@ static int PharConvert(ph7_context *pCtx,phl_phar *pSrc,int iFmt,int bData,int b
 		return rc;
 	}
 	if( !PharNameDetect(pVm,(const char *)SyBlobData(&sNew),(int)SyBlobLength(&sNew),!bData,1,
-			&iExt,&nExtFound) ){
+			&iExt,&nExtFound,0) ){
 		rc = PH7_VmThrowException(pCtx,"BadMethodCallException",bData
 			? "data phar \"%.*s\" has invalid extension %.*s" : "phar \"%.*s\" has invalid extension %.*s",
 			(int)SyBlobLength(&sNew),(const char *)SyBlobData(&sNew),nExt,zExt);
