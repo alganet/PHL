@@ -1454,6 +1454,7 @@ struct mb_utf7_out {   /* the UTF-7 writer's run in progress */
 static void MbUtf7Put(mb_utf7_out *p,sxu32 cp);
 static void MbUtf7Close(mb_utf7_out *p,int cNext);
 static void MbUtf7Decode(const unsigned char *z,sxu32 n,int bImap,MbCodeSink xSink,void *pArg);
+static void MbUtf7Strcut(ph7_context *pCtx,const unsigned char *z,sxu32 n,sxu32 iFrom,sxu32 nLen,int bImap);
 static int MbUtf7Valid(const unsigned char *z,sxu32 n,int bImap);
 static int MbUtf7Pivot(ph7_context *pCtx,int nArg,ph7_value **apArg,int iEncArg,int iEnc,
 	ProchHostFunction xSelf,int bKeep);
@@ -3610,9 +3611,6 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsUtf7(iEnc) ){
-		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strcut,0);
-	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
 	iStart = ph7_value_to_int64(apArg[1]);
 	if( iStart < 0 ){
@@ -3635,6 +3633,15 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	if( iLen < 0 ){
 		ph7_result_string(pCtx,"",0);
+		return PH7_OK;
+	}
+	if( MbEncIsUtf7(iEnc) ){
+		if( iLen == 0 ){
+			ph7_result_string(pCtx,"",0);
+			return PH7_OK;
+		}
+		MbUtf7Strcut(pCtx,(const unsigned char *)zIn,(sxu32)nByte,(sxu32)iStart,
+			iLen > (sxi64)nByte ? (sxu32)nByte : (sxu32)iLen,iEnc == MB_ENC_UTF7IMAP);
 		return PH7_OK;
 	}
 	if( MbEncIsUtf16(iEnc) ){
@@ -5415,6 +5422,186 @@ static void MbUtf7Put(mb_utf7_out *p,sxu32 cp)
 	}else{
 		MbUtf7Unit(p,cp);
 	}
+}
+/*
+ * mb_strcut() under UTF-7 and UTF7-IMAP. php cuts BYTES there: the ones before
+ * $start are read (so a cut that starts inside a run reads on in it), then the
+ * byte range grows one byte at a time while what it decodes to, written out
+ * again and closed, still fits $length -- so the answer is a re-encoding of the
+ * characters those bytes hold, never longer than $length. Written from that
+ * observable rule over this file's own reader and writer (php's libmbfl is
+ * LGPL): the reader below is MbUtf7Decode one byte at a time, with no end of
+ * input -- a run the range cuts into simply has not produced its character.
+ */
+typedef struct mb_utf7_rd mb_utf7_rd;
+struct mb_utf7_rd {
+	int bImap,bRun,bAny;
+	sxu32 uBuf,nBits,uHigh;
+};
+static void MbUtf7Feed(mb_utf7_rd *r,int c,MbCodeSink xSink,void *pArg)
+{
+	int cShift = r->bImap ? '&' : '+';
+	if( r->bRun ){
+		int v = MbUtf7B64(c,r->bImap);
+		if( v >= 0 ){
+			sxu32 u;
+			r->bAny = 1;
+			r->uBuf = ((r->uBuf << 6) | (sxu32)v) & 0x3FFFFF;
+			r->nBits += 6;
+			if( r->nBits < 16 ){
+				return;
+			}
+			r->nBits -= 16;
+			u = (r->uBuf >> r->nBits) & 0xFFFF;
+			if( r->uHigh ){
+				if( u >= 0xDC00 && u <= 0xDFFF ){
+					xSink(pArg,0x10000 + ((r->uHigh - 0xD800) << 10) + (u - 0xDC00));
+					r->uHigh = 0;
+					return;
+				}
+				xSink(pArg,MB_BAD_CODE);
+				r->uHigh = 0;
+			}
+			if( u >= 0xD800 && u <= 0xDBFF ){
+				r->uHigh = u;
+			}else if( (u >= 0xDC00 && u <= 0xDFFF) || (r->bImap && u >= 0x20 && u <= 0x7E) ){
+				xSink(pArg,MB_BAD_CODE);
+			}else{
+				xSink(pArg,u);
+			}
+			return;
+		}
+		/* the run ends at this byte (MbUtf7Decode's rules) */
+		r->bRun = 0;
+		if( !r->bAny ){
+			if( c == '-' ){
+				xSink(pArg,(sxu32)cShift);
+				return;
+			}
+			if( r->bImap ){
+				xSink(pArg,MB_BAD_CODE);
+				return;
+			}
+		}else{
+			int bBad = r->uHigh != 0 || r->nBits >= 6 || (r->uBuf & ((1u << r->nBits) - 1)) != 0;
+			if( c == '-' ){
+				if( bBad ){
+					xSink(pArg,MB_BAD_CODE);
+				}
+				return;
+			}
+			if( r->bImap ){
+				xSink(pArg,MB_BAD_CODE);
+				return;
+			}
+			if( bBad ){
+				xSink(pArg,MB_BAD_CODE);
+			}
+		}
+		/* under UTF-7 the byte that ended the run is read as itself */
+	}
+	if( c == cShift ){
+		r->bRun = 1;
+		r->bAny = 0;
+		r->uBuf = r->nBits = r->uHigh = 0;
+		return;
+	}
+	if( r->bImap ? (c < 0x20 || c > 0x7E) : (c >= 0x80) ){
+		xSink(pArg,MB_BAD_CODE);
+	}else{
+		xSink(pArg,(sxu32)c);
+	}
+}
+/* The error characters the reader would hand out if the input ended here
+ * (MbUtf7Decode's end of input): what a trial close of the range says. */
+static sxu32 MbUtf7RdEndErrors(const mb_utf7_rd *r)
+{
+	int bBad;
+	if( !r->bRun ){
+		return 0;
+	}
+	if( !r->bAny ){
+		return r->bImap ? 1 : 0;
+	}
+	bBad = r->uHigh != 0 || r->nBits >= 6 || (r->uBuf & ((1u << r->nBits) - 1)) != 0;
+	if( r->bImap ){
+		return 1;
+	}
+	return bBad ? 1 : 0;
+}
+typedef struct mb_utf7_cut mb_utf7_cut;
+struct mb_utf7_cut {
+	SySet aCp;     /* the characters the range has produced so far */
+	int bOn;       /* past $start: keep them */
+};
+static void MbUtf7CutSink(void *pArg,sxu32 cp)
+{
+	mb_utf7_cut *p = (mb_utf7_cut *)pArg;
+	if( p->bOn ){
+		SySetPut(&p->aCp,(const void *)&cp);
+	}
+}
+/* The characters written out and closed, as the cut would answer them -- with
+ * nErr error characters after them for a TRIAL close (each written `?`). */
+static void MbUtf7CutWrite(SyBlob *pOut,const sxu32 *aCp,sxu32 nCp,int bImap,sxu32 nErr)
+{
+	mb_utf7_out sW;
+	sxu32 k;
+	SyBlobReset(pOut);
+	sW.pOut = pOut;
+	sW.bImap = bImap;
+	sW.bRun = 0;
+	sW.uBuf = sW.nBits = 0;
+	for( k = 0 ; k < nCp ; k++ ){
+		MbUtf7Put(&sW,aCp[k] == MB_BAD_CODE ? '?' : aCp[k]);
+	}
+	for( k = 0 ; k < nErr ; k++ ){
+		MbUtf7Put(&sW,'?');
+	}
+	MbUtf7Close(&sW,-1);
+}
+static void MbUtf7Strcut(ph7_context *pCtx,const unsigned char *z,sxu32 n,sxu32 iFrom,sxu32 nLen,int bImap)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	mb_utf7_rd sRd;
+	mb_utf7_cut sCut;
+	SyBlob sTry,sKept;
+	sxu32 i,nKept = 0;
+	SyZero(&sRd,sizeof(sRd));
+	sRd.bImap = bImap;
+	SySetInit(&sCut.aCp,&pVm->sAllocator,sizeof(sxu32));
+	sCut.bOn = 0;
+	SyBlobInit(&sTry,&pVm->sAllocator);
+	SyBlobInit(&sKept,&pVm->sAllocator);
+	if( iFrom > n ){
+		iFrom = n;
+	}
+	for( i = 0 ; i < iFrom ; i++ ){
+		MbUtf7Feed(&sRd,z[i],MbUtf7CutSink,&sCut);
+	}
+	sCut.bOn = 1;
+	if( nLen > n - iFrom ){
+		nLen = n - iFrom;
+	}
+	for( ; i < n ; i++ ){
+		MbUtf7Feed(&sRd,z[i],MbUtf7CutSink,&sCut);
+		/* the trial close: the range so far, and what a run it cuts into would
+		 * report if the input ended there -- which the answer itself never
+		 * carries (the final close says nothing about the cut) */
+		MbUtf7CutWrite(&sTry,(const sxu32 *)SySetBasePtr(&sCut.aCp),SySetUsed(&sCut.aCp),bImap,
+			MbUtf7RdEndErrors(&sRd));
+		if( SyBlobLength(&sTry) > nLen ){
+			break;
+		}
+		if( SySetUsed(&sCut.aCp) != nKept ){
+			nKept = SySetUsed(&sCut.aCp);
+			MbUtf7CutWrite(&sKept,(const sxu32 *)SySetBasePtr(&sCut.aCp),nKept,bImap,0);
+		}
+	}
+	ph7_result_string(pCtx,(const char *)SyBlobData(&sKept),(int)SyBlobLength(&sKept));
+	SyBlobRelease(&sTry);
+	SyBlobRelease(&sKept);
+	SySetRelease(&sCut.aCp);
 }
 /* One decoded character into idTo, as every conversion writes it. */
 static void MbConvertOne(ph7_context *pCtx,SyBlob *pOut,sxu32 cp,int idTo)
