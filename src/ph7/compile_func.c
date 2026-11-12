@@ -3016,6 +3016,21 @@ PH7_PRIVATE sxi32 GenStateApplyNoDiscard(ph7_gen_state *pGen,ph7_vm_func *pFunc,
 	ph7_attribute *aAttr = (ph7_attribute *)SySetBasePtr(&pFunc->aAttrs);
 	const char *zKind = pClass ? "method" : "function";
 	sxu32 n;
+	if( (pFunc->iFlags & VM_FUNC_REF_RETURN) && pFunc->nReturnType == MEMOBJ_VOID
+	 && SySetUsed(&pFunc->aReturnUnion) < 1 ){
+		/* `function &f(): void`: there is nothing to reference, and php deprecates
+		 * every such declaration ("Returning by reference from a void function is
+		 * deprecated") -- deprecated surface, which the scope policy refuses, as
+		 * it refuses a by-reference set hook */
+		if( pClass ){
+			return PH7_GenCompileError(&(*pGen),E_ERROR,pFunc->nLine,
+				"%z::%z(): Returning by reference from a void function is not supported",
+				&pClass->sDisp,&pFunc->sName);
+		}
+		return PH7_GenCompileError(&(*pGen),E_ERROR,pFunc->nLine,
+			"%z(): Returning by reference from a void function is not supported",
+			SyStringLength(&pFunc->sClosureName) > 0 ? &pFunc->sClosureName : &pFunc->sName);
+	}
 	for( n = 0 ; n < SySetUsed(&pFunc->aAttrs) ; ++n ){
 		if( SyStringLength(&aAttr[n].sName) != sizeof("NoDiscard")-1
 		 || SyStrnicmp(SyStringData(&aAttr[n].sName),"NoDiscard",sizeof("NoDiscard")-1) != 0 ){
