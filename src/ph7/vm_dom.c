@@ -14830,8 +14830,16 @@ static int DomModernDocProp(ph7_context *pCtx,const char *zName,xmlDocPtr pDoc)
 static int DomDocStateProp(ph7_context *pCtx,const char *zName,xmlDocPtr pDoc,int bDepr)
 {
 	int bDeprAe = DomNameIs(zName,"actualEncoding");
-	if( DomThisModern(pCtx) && DomModernDocProp(pCtx,zName,pDoc) ){
-		return 1;
+	if( DomThisModern(pCtx) ){
+		if( DomModernDocProp(pCtx,zName,pDoc) ){
+			return 1;
+		}
+		if( bDeprAe || DomNameIs(zName,"config") || DomNameIs(zName,"encoding")
+		 || DomNameIs(zName,"version") || DomNameIs(zName,"standalone") ){
+			/* DOMDocument's own names: php 8.4's documents have none of them
+			 * (no property, no isset, the undefined-property warning) */
+			return 0;
+		}
 	}
 	if( bDeprAe || DomNameIs(zName,"config") ){
 		/* ...and NOT on the get_debug_info walk either: php marks the DECLARATION
@@ -14983,6 +14991,14 @@ static int DomDocPropEx(ph7_context *pCtx,const char *zName,int bDepr)
 		sxu32 i;
 		for( i = 0 ; i < SX_ARRAYSIZE(aDomDocFlag) ; ++i ){
 			if( DomNameIs(zName,aDomDocFlag[i].zName) ){
+				if( DomThisModern(pCtx)
+				 && (aDomDocFlag[i].iBit != DOM_F_FORMAT_OUTPUT
+				  || DomDocFlag(PH7_ContextThis(pCtx),DOM_F_HTML)) ){
+					/* the parser directives are DOMDocument's; of the seven a
+					 * Dom\XMLDocument has formatOutput alone, and a
+					 * Dom\HTMLDocument none */
+					return 0;
+				}
 				ph7_result_bool(pCtx,
 					DomDocFlag(PH7_ContextThis(pCtx),aDomDocFlag[i].iBit));
 				return 1;
