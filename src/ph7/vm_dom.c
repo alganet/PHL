@@ -6851,7 +6851,24 @@ DOM_METHOD(vm_builtin_DOMDocument_createAttribute)
 	if( pNd == 0 || xmlValidateName((const xmlChar *)zName,0) != 0 ){
 		return DomThrow(pCtx,DOM_ERR_INVALID_CHAR);
 	}
-	pAttr = xmlNewDocProp((xmlDocPtr)pNd->pNode,(const xmlChar *)zName,0);
+	if( DomDocFlag(PH7_ContextThis(pCtx),DOM_F_HTML) ){
+		/* an HTML document's factory folds the name to ASCII lowercase, as
+		 * setAttribute() on its elements does (`TITLE` is `title`) */
+		xmlChar *zLow = xmlStrdup((const xmlChar *)zName);
+		xmlChar *z;
+		if( zLow == 0 ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		for( z = zLow ; *z ; z++ ){
+			if( *z >= 'A' && *z <= 'Z' ){
+				*z = (xmlChar)(*z + ('a' - 'A'));
+			}
+		}
+		pAttr = xmlNewDocProp((xmlDocPtr)pNd->pNode,zLow,0);
+		xmlFree(zLow);
+	}else{
+		pAttr = xmlNewDocProp((xmlDocPtr)pNd->pNode,(const xmlChar *)zName,0);
+	}
 	if( pAttr == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
