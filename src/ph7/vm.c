@@ -1017,6 +1017,21 @@ PH7_PRIVATE void PH7_VmFlushDeclDiag(ph7_vm *pVm,ph7_class *pClass)
 		}
 		if( pDiag->pTrait ){
 			PH7_VmDeprecatedAttrNotice(&(*pVm),&pDiag->pTrait->aAttrs,pDiag->zMsg);
+		}else if( pDiag->iSev == 128 ){
+			/* php's E_COMPILE_WARNING, raised by the link at run time: the
+			 * compile-diagnostic split (no user handler, its own bit, label
+			 * "Warning"), located where the declaration is */
+			SyString *pFile = PH7_VmExecutingUnitFile(&(*pVm));
+			sxu32 nMsg = (sxu32)SyStrlen(pDiag->zMsg);
+			SyBlob sOut;
+			SyBlobInit(&sOut,&pVm->sAllocator);
+			SyBlobAppend(&sOut,pDiag->zMsg,nMsg);
+			if( pFile ){
+				SyBlobFormat(&sOut," in %.*s on line %u",(int)pFile->nByte,pFile->zString,pDiag->nLine);
+			}
+			PH7_VmEmitCompileDiagnostic(&(*pVm),128,"Warning",
+				(const char *)SyBlobData(&sOut),SyBlobLength(&sOut),pDiag->zMsg,nMsg,pDiag->nLine);
+			SyBlobRelease(&sOut);
 		}else{
 			PH7_VmThrowError(&(*pVm),0,E_DEPRECATED,pDiag->zMsg);
 		}

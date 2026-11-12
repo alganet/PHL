@@ -8823,6 +8823,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									if( bNewFinal ){
 										pAlias->iFlags |= PH7_CLASS_ATTR_FINAL;
 									}
+									pGen->bLinkWarn = 1;   /* (raised by php's trait binding: the link) */
 									if( bNewFinal && iNewVis < 0 && pAlias->iProtection == PH7_CLASS_PROT_PRIVATE
 									 && PH7_GenCompileError(pGen,128 /* E_COMPILE_WARNING */,pClass->nLine,
 										"Private methods cannot be final as they are never overridden by other classes")
@@ -8832,6 +8833,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 										 * visibility (`as private final`) is not warned about. */
 										rc = SXERR_ABORT;
 									}
+									pGen->bLinkWarn = 0;
 									SyHashInsert(&pClass->hMethod,(const void *)zAliasDup,sAlias.nByte,pAlias);
 								}
 							}else if( sAlias.nByte == 0 && (iNewVis >= 0 || bNewFinal) ){
@@ -8852,6 +8854,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 									if( bNewFinal ){
 										pCopy->iFlags |= PH7_CLASS_ATTR_FINAL;
 									}
+									pGen->bLinkWarn = 1;   /* (raised by php's trait binding: the link) */
 									if( bNewFinal && iNewVis < 0 && pCopy->iProtection == PH7_CLASS_PROT_PRIVATE
 									 && PH7_GenCompileError(pGen,128 /* E_COMPILE_WARNING */,pClass->nLine,
 										"Private methods cannot be final as they are never overridden by other classes")
@@ -8861,6 +8864,7 @@ static sxi32 GenStateApplyTraitUses(ph7_gen_state *pGen,ph7_class *pClass,SySet 
 										 * visibility (`as private final`) is not warned about. */
 										rc = SXERR_ABORT;
 									}
+									pGen->bLinkWarn = 0;
 									/* Replace the method in the class hash */
 									SyHashDeleteEntry(&pClass->hMethod,(const void *)pMN->zString,pMN->nByte,0);
 									SyHashInsert(&pClass->hMethod,(const void *)pMN->zString,pMN->nByte,pCopy);

@@ -11602,11 +11602,13 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 		}
 		return SXRET_OK;
 	}
-	if( nErrType == 8192 /* E_DEPRECATED */ && (pGen->pDeclDefer || pGen->pAnonDefer) ){
+	if( (nErrType == 8192 /* E_DEPRECATED */ || (nErrType == 128 /* E_COMPILE_WARNING */ && pGen->bLinkWarn))
+	 && (pGen->pDeclDefer || pGen->pAnonDefer) ){
 		/* A link-time deprecation of a class php links where its declaration RUNS:
 		 * said there, through the runtime error path -- so a handler installed by
 		 * then sees it, and `@` around the statement holds it back
-		 * (PH7_VmFlushDeclDiag). Said in the order the link raised them. */
+		 * (PH7_VmFlushDeclDiag). Said in the order the link raised them. The one
+		 * link-time WARNING php has goes the same way, at its own severity. */
 		ph7_class *pDefer = pGen->pDeclDefer ? pGen->pDeclDefer : pGen->pAnonDefer;
 		ph7_decl_diag *pDiag,**ppTail;
 		SyBlob sMsg;
@@ -11620,6 +11622,7 @@ PH7_PRIVATE sxi32 PH7_GenCompileError(ph7_gen_state *pGen,sxi32 nErrType,sxu32 n
 			pDiag->pNext = 0;
 			pDiag->nLine = nLine;
 			pDiag->pTrait = 0;
+			pDiag->iSev = nErrType == 128 ? 128 : 0;
 			SyMemcpy(SyBlobData(&sMsg),pDiag->zMsg,SyBlobLength(&sMsg));
 			pDiag->zMsg[SyBlobLength(&sMsg)] = 0;
 			for( ppTail = &pDefer->pDeclDiag ; *ppTail ; ppTail = &(*ppTail)->pNext ){
@@ -11867,6 +11870,7 @@ PH7_PRIVATE sxi32 PH7_GenTraitDeprecation(ph7_gen_state *pGen,ph7_class *pUser,p
 			pDiag->pNext = 0;
 			pDiag->nLine = pUser->nLine;
 			pDiag->pTrait = pTrait;
+			pDiag->iSev = 0;
 			SyMemcpy(SyBlobData(&sMsg),pDiag->zMsg,SyBlobLength(&sMsg));
 			pDiag->zMsg[SyBlobLength(&sMsg)] = 0;
 			for( ppTail = &pDefer->pDeclDiag ; *ppTail ; ppTail = &(*ppTail)->pNext ){

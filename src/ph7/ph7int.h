@@ -1187,6 +1187,8 @@ struct ph7_gen_state
 	ph7_class *pDeclDefer; /* the class whose LINK is running, when php links it only where
 	                       * its declaration runs: a fatal raised meanwhile is kept on it
 	                       * (zDeclFatal) instead of stopping the compile */
+	sxu8 bLinkWarn;        /* the E_COMPILE_WARNING being raised is a LINK's (a trait alias
+	                        * rule): kept for the declaration point like a link deprecation */
 	ph7_class *pAnonDefer; /* ...and the ANONYMOUS class whose link is running: php links it
 	                       * where its `new` runs, so the deprecations its link raises are
 	                       * kept on it (pDeclDiag). Its fatals are not deferred here. */
@@ -7055,6 +7057,8 @@ struct ph7_decl_diag
 	sxu32 nLine;
 	ph7_class *pTrait; /* a #[\Deprecated] trait's use: E_USER_DEPRECATED, its attribute's
 	                    * "since"/message clauses appended when said; 0 for E_DEPRECATED */
+	sxi32 iSev;        /* 0: a deprecation; 128: php's one link-time E_COMPILE_WARNING (a
+	                    * trait method an `as final` leaves private and final) */
 	char zMsg[1];
 };
 PH7_PRIVATE sxi32 PH7_GenTraitDeprecation(ph7_gen_state *pGen,ph7_class *pUser,ph7_class *pTrait);
