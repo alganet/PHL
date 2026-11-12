@@ -5897,6 +5897,16 @@ PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm)
 	}
 }
 /*
+ * ...and the resource that number turns out to stand for, once the call that
+ * took it succeeds: numbered and registered, so get_resources() lists it.
+ */
+PH7_PRIVATE void PH7_VmResourceBindId(ph7_vm *pVm,void *pRes,sxu32 nId)
+{
+	if( pVm && pRes && nId ){
+		(void)VmResourceIdBind(pVm,pRes,nId);
+	}
+}
+/*
  * php's CLI registers STDIN, STDOUT and STDERR before the script runs, so they
  * are resources 1, 2 and 3 whether or not the script ever names them, and the
  * script's own first resource is 4. PHL makes the three handles on demand;

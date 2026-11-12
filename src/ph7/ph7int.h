@@ -7095,6 +7095,8 @@ PH7_PRIVATE void PH7_VmResourceBorn(ph7_vm *pVm,void *pRes);
 PH7_PRIVATE void PH7_VmResourceOpened(ph7_vm *pVm,const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE void PH7_VmResourceUnopened(ph7_vm *pVm,void *pHandle);
 PH7_PRIVATE void PH7_VmResourceSkip(ph7_vm *pVm);
+PH7_PRIVATE void PH7_VmResourceBindId(ph7_vm *pVm,void *pRes,sxu32 nId);
+PH7_PRIVATE void PH7_StreamFactoryHanded(void *pRes);
 PH7_PRIVATE void PH7_VfsStatChanged(void);
 PH7_PRIVATE sxu32 PH7_VfsStatEpoch(void);
 PH7_PRIVATE void PH7_VmResourceForget(ph7_vm *pVm,void *pRes);
@@ -8148,6 +8150,10 @@ PH7_PRIVATE void PH7_ProcValueGone(void *pProc);
  * same reason proc_open()'s does: php makes a context a RESOURCE, and the only
  * thing a resource probe can look at here is that word. */
 #define STREAM_CTX_MAGIC 0xC07E47
+/* stream_wrapper_register()'s resource: php registers the wrapper as a "stream
+ * factory" that lives to the end of the request, unregistered or not. An
+ * io_private-shaped record, built by hand, that only names its kind. */
+#define STREAM_FACTORY_MAGIC 0x5FAC70
 /* Make sure we are dealing with a valid io_private instance */
 #define IO_PRIVATE_INVALID(IO) ( IO == 0 || IO->iMagic != IO_PRIVATE_MAGIC )
 /*

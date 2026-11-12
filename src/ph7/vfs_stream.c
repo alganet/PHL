@@ -436,6 +436,10 @@ PH7_PRIVATE const char * PH7_VfsResourceType(void *pResource)
 		/* stream_context_create()'s handle, and the name php gives it. */
 		return "stream-context";
 	}
+	if( pDev && pDev->iMagic == STREAM_FACTORY_MAGIC ){
+		/* a registered userland wrapper (stream_wrapper_register()) */
+		return "stream factory";
+	}
 	if( pDev && pDev->iMagic == STREAM_BUCKET_MAGIC ){
 		/* The handle a StreamBucket carries; php shows one there. */
 		return "userfilter.bucket";
@@ -8739,7 +8743,44 @@ struct uwrap_slot
 	                           * by allow_url_fopen, INCLUDING it by
 	                           * allow_url_include */
 	ph7_io_stream sStream;    /* the device handed to the VM */
+	struct uwrap_factory *pFactory; /* its "stream factory" resource (get_resources()) */
 };
+/*
+ * The "stream factory" php registers for a userland wrapper: one count for the
+ * registration and one for every stream or directory opened through it until
+ * that is closed. The last count gone, it leaves the resource list and is
+ * freed -- unless get_resources() ever handed it to the script, which is the
+ * only way a value can name one: then the record stays for the VM, so that
+ * value never names freed memory. Its header is io_private-shaped, built by
+ * hand, kind in iMagic.
+ */
+typedef struct uwrap_factory uwrap_factory;
+struct uwrap_factory
+{
+	io_private base;
+	ph7_vm *pVm;
+	sxu32 nRef;
+	int bHanded;   /* a value was made for it (get_resources()) */
+};
+static void UwrapFactoryUnref(uwrap_factory *pF)
+{
+	if( pF && pF->nRef > 0 && --pF->nRef == 0 ){
+		ph7_vm *pVm = pF->pVm;
+		PH7_VmResourceForget(pVm,(void *)pF);
+		if( !pF->bHanded ){
+			pF->base.iMagic = 0;
+			SyMemBackendFree(&pVm->sAllocator,pF);
+		}
+	}
+}
+/* get_resources() is about to make a value for pRes: a factory remembers it. */
+PH7_PRIVATE void PH7_StreamFactoryHanded(void *pRes)
+{
+	io_private *pDev = (io_private *)pRes;
+	if( pDev && pDev->iHead != IO_PRIVATE_HEAD_MAGIC && pDev->iMagic == STREAM_FACTORY_MAGIC ){
+		((uwrap_factory *)pRes)->bHanded = 1;
+	}
+}
 typedef struct uwrap_handle uwrap_handle;
 struct uwrap_handle
 {
@@ -8756,6 +8797,7 @@ struct uwrap_handle
 	                           * cast op is calling into the wrapper, and fclose() of this
 	                           * stream from there is refused (it freed the handle under
 	                           * the op) */
+	uwrap_factory *pFactory;  /* the factory this open holds a count on, to its close */
 };
 static uwrap_slot g_aUwrap[PHL_UWRAP_MAX];
 /*
@@ -9421,6 +9463,7 @@ static void UwrapClose(void *pHandle)
 	if( pH->pObj ){
 		PH7_ClassInstanceUnref(pH->pObj);
 	}
+	UwrapFactoryUnref(pH->pFactory);
 	SyMemBackendFree(&pH->pVm->sAllocator,pH);
 }
 /* Shared open: instantiate the wrapper class and call stream_open() */
@@ -9448,6 +9491,7 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->nBusy = 0;
+	pH->pFactory = 0;
 	pH->bEof = 0;
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
@@ -9621,6 +9665,10 @@ static int UwrapOpenSlot(int iSlot,const char *zName,int iMode,ph7_value *pResou
 		/* php revises its idea of where an APPEND stream starts by asking the
 		 * wrapper: stream_seek(0, SEEK_CUR), then stream_tell(). */
 		(void)UwrapSeek(pH,0,1/*SEEK_CUR*/);
+	}
+	pH->pFactory = g_aUwrap[iSlot].pFactory;   /* (held until the stream closes) */
+	if( pH->pFactory ){
+		pH->pFactory->nRef++;
 	}
 	*ppHandle = (void *)pH;
 	return PH7_OK;
@@ -10047,6 +10095,7 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 	pH->pVm = pVm;
 	pH->iSlot = iSlot;
 	pH->nBusy = 0;
+	pH->pFactory = 0;
 	pH->bEof = 0;
 	pH->bWritten = 0;
 	pH->bNoSeek = 0;
@@ -10101,6 +10150,10 @@ static int UwrapOpenDirSlot(int iSlot,const char *zName,ph7_value *pResource,voi
 		PH7_ClassInstanceUnref(pH->pObj);
 		SyMemBackendFree(&pVm->sAllocator,pH);
 		return -1;
+	}
+	pH->pFactory = g_aUwrap[iSlot].pFactory;   /* (held until the stream closes) */
+	if( pH->pFactory ){
+		pH->pFactory->nRef++;
 	}
 	*ppHandle = (void *)pH;
 	return PH7_OK;
@@ -10170,6 +10223,7 @@ static void UwrapCloseDir(void *pHandle)
 	if( pH->pObj ){
 		PH7_ClassInstanceUnref(pH->pObj);
 	}
+	UwrapFactoryUnref(pH->pFactory);
 	SyMemBackendFree(&pH->pVm->sAllocator,pH);
 }
 /*
@@ -10230,6 +10284,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 {
 	const char *zScheme,*zClass;
 	int nScheme,nClass,i,iFree = -1;
+	sxu32 nFactoryId;
 	ph7_class *pClass;
 	if( nArg < 2 ){
 		ph7_result_bool(pCtx,0);
@@ -10250,6 +10305,7 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 	 * checks the protocol, so every call takes a resource number -- one that
 	 * fails as a duplicate or a bad scheme included -- and the streams opened
 	 * after it are numbered one further on. */
+	nFactoryId = pCtx->pVm->nResourceIdNext;
 	PH7_VmResourceSkip(pCtx->pVm);
 	for( i = 0 ; i < nScheme ; i++ ){
 		/* php_stream_wrapper_scheme_validate(): letters, digits, `+`, `-`, `.` --
@@ -10353,6 +10409,20 @@ PH7_PRIVATE int PH7_builtin_stream_wrapper_register(ph7_context *pCtx,int nArg,p
 			}
 		}
 	}
+	{
+		/* the registered wrapper IS that resource, and php keeps it to the end
+		 * of the request (an unregister does not free it): get_resources()
+		 * lists it as a "stream factory" */
+		uwrap_factory *pFactory = (uwrap_factory *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,sizeof(uwrap_factory));
+		if( pFactory ){
+			SyZero(pFactory,sizeof(uwrap_factory));
+			pFactory->base.iMagic = STREAM_FACTORY_MAGIC;
+			pFactory->pVm = pCtx->pVm;
+			pFactory->nRef = 1;
+			PH7_VmResourceBindId(pCtx->pVm,pFactory,nFactoryId);
+		}
+		g_aUwrap[iFree].pFactory = pFactory;
+	}
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
@@ -10386,6 +10456,8 @@ static int UwrapSuppressDevice(ph7_vm *pVm,const char *zScheme,int nScheme)
 	}
 	for( i = 0 ; i < PHL_UWRAP_MAX ; i++ ){
 		if( g_aUwrap[i].pVm == pVm && &g_aUwrap[i].sStream == pHit ){
+			UwrapFactoryUnref(g_aUwrap[i].pFactory);   /* the registration's count */
+			g_aUwrap[i].pFactory = 0;
 			g_aUwrap[i].pVm = 0;
 			break;
 		}
@@ -13765,6 +13837,11 @@ PH7_PRIVATE int PH7_VfsResourceIsClosed(void *pResource)
 {
 	SXUNUSED(pResource);
 	return 0;
+}
+/* ...and no userland wrappers, so no stream factory to remember a value of. */
+PH7_PRIVATE void PH7_StreamFactoryHanded(void *pRes)
+{
+	SXUNUSED(pRes);
 }
 /* No streams means no stream contexts either, but PH7_VmReset still calls this. */
 PH7_PRIVATE void PH7_StreamCtxVmReset(ph7_vm *pVm)

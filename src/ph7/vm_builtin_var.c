@@ -675,7 +675,7 @@ PH7_PRIVATE int vm_builtin_get_resource_id(ph7_context *pCtx,int nArg,ph7_value 
  *  is no resource type php registers is its ValueError.
  */
 static const char * const azResTypes[] = {
-	"Unknown", "stream", "persistent stream", "stream-context", "stream filter",
+	"Unknown", "stream", "persistent stream", "stream-context", "stream filter", "stream factory",
 	"process", "userfilter.bucket", "userfilter.bucket brigade"
 };
 PH7_PRIVATE int vm_builtin_get_resources(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -740,6 +740,8 @@ PH7_PRIVATE int vm_builtin_get_resources(ph7_context *pCtx,int nArg,ph7_value **
 			}
 		}
 		ph7_value_int64(pKey,(ph7_int64)apRec[n]->nId);
+		/* (a stream factory a script can hold must outlive its last count) */
+		PH7_StreamFactoryHanded(apRec[n]->pRes);
 		ph7_value_resource(pRes,apRec[n]->pRes);
 		ph7_array_add_elem(pArray,pKey,pRes);
 		PH7_MemObjRelease(pRes);
