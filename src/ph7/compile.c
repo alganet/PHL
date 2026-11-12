@@ -6917,11 +6917,94 @@ PH7_PRIVATE void GenStateConsumeDoc(ph7_gen_state *pGen,SyString *pOut)
 	SyStringInitFromBuf(&pGen->sPendingDoc,0,0);
 }
 /*
+ * The innermost bracket an attribute group's RAW text leaves open, when an
+ * attribute nested in it (`#[A(1, #[B`) is still open at the end: php's scanner
+ * keeps one bracket stack and counts `#[` as a `[` on it, but the group's own
+ * tokens never show the nested group -- it is re-read as trivia of its own. Strings
+ * and comments are skipped as the lexer skips them. Answers 0 when no nested group
+ * is open, and the tokens then answer as before.
+ */
+static int GenStateAttrNestedOpen(const ph7_trivia *pTrivia,char *pcOpen,sxu32 *pnLine)
+{
+	const char *z = SyStringData(&pTrivia->sText);
+	const char *zEnd = &z[SyStringLength(&pTrivia->sText)];
+	char aC[64];
+	sxu32 aL[64];
+	int aGroup[64];
+	int nOpen = 0,nDeep = 0,nGroups = 0;
+	sxu32 nLine = pTrivia->nLine;
+	while( z < zEnd ){
+		char c = z[0];
+		if( c == '\n' ){
+			nLine++;
+			z++;
+		}else if( c == '\'' || c == '"' ){
+			for( z++ ; z < zEnd && z[0] != c ; z++ ){
+				if( z[0] == '\\' && &z[1] < zEnd ){
+					z++;
+				}
+				if( z[0] == '\n' ){
+					nLine++;
+				}
+			}
+			z++;
+		}else if( c == '#' && &z[1] < zEnd && z[1] == '[' ){
+			if( nOpen < (int)SX_ARRAYSIZE(aC) ){
+				aC[nOpen] = '[';
+				aL[nOpen] = nLine;
+				aGroup[nOpen] = 1;
+				nOpen++;
+				nGroups++;
+			}else{
+				nDeep++;
+			}
+			z += 2;
+		}else if( c == '#' || (c == '/' && &z[1] < zEnd && z[1] == '/') ){
+			while( z < zEnd && z[0] != '\n' ){
+				z++;
+			}
+		}else if( c == '/' && &z[1] < zEnd && z[1] == '*' ){
+			for( z += 2 ; z < zEnd && !(z[0] == '*' && &z[1] < zEnd && z[1] == '/') ; z++ ){
+				if( z[0] == '\n' ){
+					nLine++;
+				}
+			}
+			z += 2;
+		}else{
+			if( c == '(' || c == '[' || c == '{' ){
+				if( nOpen < (int)SX_ARRAYSIZE(aC) ){
+					aC[nOpen] = c;
+					aL[nOpen] = nLine;
+					aGroup[nOpen] = 0;
+					nOpen++;
+				}else{
+					nDeep++;
+				}
+			}else if( c == ')' || c == ']' || c == '}' ){
+				if( nDeep > 0 ){
+					nDeep--;
+				}else if( nOpen > 0 ){
+					nOpen--;
+					nGroups -= aGroup[nOpen];
+				}
+			}
+			z++;
+		}
+	}
+	if( nOpen == 0 || nDeep > 0 || nGroups < 1 ){
+		return 0;
+	}
+	*pcOpen = aC[nOpen-1];
+	*pnLine = aL[nOpen-1];
+	return 1;
+}
+/*
  * An attribute's argument list that the input ended inside ([pIn,pEnd): what follows
  * its `(`). The `;` rule and the element probe are a closed list's (see below); past
- * them, the end of the file is refused at its innermost open bracket.
+ * them, the end of the file is refused at its innermost open bracket -- a nested
+ * group's, when one is still open (GenStateAttrNestedOpen).
  */
-static sxi32 GenStateAttrArgsToEnd(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEnd)
+static sxi32 GenStateAttrArgsToEnd(ph7_gen_state *pGen,const ph7_trivia *pTrivia,SyToken *pIn,SyToken *pEnd)
 {
 	SyToken *apOpen[64];
 	SyToken *pTok,*pSemi,*pBad = 0,*pBadTop = 0;
@@ -6982,11 +7065,16 @@ static sxi32 GenStateAttrArgsToEnd(ph7_gen_state *pGen,SyToken *pIn,SyToken *pEn
 		return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 	}
 	pTok = apOpen[(nOpen <= SX_ARRAYSIZE(apOpen) ? nOpen : SX_ARRAYSIZE(apOpen)) - 1];
-	if( pGen->nChunkEofLine > pTok->nLine ){
-		rc = PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,"Unclosed '%c' on line %u",
-			pTok->sData.zString[0],pTok->nLine);
-	}else{
-		rc = PH7_GenCompileError(pGen,E_PARSE,pTok->nLine,"Unclosed '%c'",pTok->sData.zString[0]);
+	{
+		char cOpen = pTok->sData.zString[0];
+		sxu32 nOpenLine = pTok->nLine;
+		(void)GenStateAttrNestedOpen(pTrivia,&cOpen,&nOpenLine);
+		if( pGen->nChunkEofLine > nOpenLine ){
+			rc = PH7_GenCompileError(pGen,E_PARSE,pGen->nChunkEofLine,"Unclosed '%c' on line %u",
+				cOpen,nOpenLine);
+		}else{
+			rc = PH7_GenCompileError(pGen,E_PARSE,nOpenLine,"Unclosed '%c'",cOpen);
+		}
 	}
 	return rc == SXERR_ABORT ? SXERR_ABORT : SXERR_SYNTAX;
 }
@@ -7049,7 +7137,7 @@ static sxi32 GenStateAttrGroupRefused(ph7_gen_state *pGen,ph7_trivia *pTrivia,Sy
 				 * of the file as the call's arguments and names the first token they
 				 * cannot take; when they stand up to the end, its scanner refuses the
 				 * innermost bracket left open there. */
-				return GenStateAttrArgsToEnd(&(*pGen),&p[1],pEnd);
+				return GenStateAttrArgsToEnd(&(*pGen),pTrivia,&p[1],pEnd);
 			}
 			if( pClose >= pEnd ){
 				rc = p->nLine != nCloseLine
