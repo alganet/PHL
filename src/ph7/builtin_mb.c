@@ -5013,6 +5013,27 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
 		}else if( MbEncListBuild(&sList,apArg[1]) == SXERR_ABORT ){
 			return sList.rc;
 		}
+		{
+			/* php takes the non-encodings (8bit, binary) out of the list first, and
+			 * a list of ONE is no contest: that encoding is the answer -- only
+			 * strict detection still asks whether the string is valid in it
+			 * (mb_check_encoding's own rule). A wide one included. */
+			int nReal = 0,iOnly = -1;
+			for( i = 0 ; i < sList.nEnc ; i++ ){
+				if( sList.aEnc[i] != MB_DETECT_NEVER ){
+					nReal++;
+					iOnly = sList.aEnc[i];
+				}
+			}
+			if( nReal == 1 ){
+				if( bStrict && !MbBufferIsValid(zIn,(sxu32)nByte,MbDetectIdToConvId(iOnly)) ){
+					ph7_result_bool(pCtx,0);
+				}else{
+					ph7_result_string(pCtx,azMbDetectName[iOnly],-1);
+				}
+				return PH7_OK;
+			}
+		}
 		for( i = 0 ; i < sList.nEnc ; i++ ){
 			MbDetectConsider(&sState,sList.aEnc[i]);
 		}
