@@ -13526,12 +13526,13 @@ PH7_PRIVATE int PH7_builtin_fclose(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			"%s(): Argument #1 ($stream) must be an open stream resource",
 			ph7_function_name(pCtx));
 	}
-	/* Make sure we are dealing with a valid io_private instance */
+	/* A resource that is no stream at all (a context, a filter, a process, a
+	 * stream factory) is the same TypeError as a closed one, as every other
+	 * stream function already answers it */
 	if( IO_PRIVATE_INVALID(pDev) ){
-		/*Expecting an IO handle */
-		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Expecting an IO handle");
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
+		return PH7_VmThrowException(pCtx,"TypeError",
+			"%s(): Argument #1 ($stream) must be an open stream resource",
+			ph7_function_name(pCtx));
 	}
 	/* Point to the target IO stream device */
 	pStream = pDev->pStream;
