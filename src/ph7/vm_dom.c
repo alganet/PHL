@@ -20936,6 +20936,12 @@ static ph7_class_instance * DomNewHtmlDoc(ph7_context *pCtx,xmlDocPtr pDoc)
 	ph7_class_instance *pThis = pClass ? PH7_NewClassInstance(pVm,pClass) : 0;
 	phl_xmldoc *pShell = pThis ? PH7_LibxmlNewDoc(pVm,pDoc) : 0;
 	phl_domnode *pRes = pShell ? DomNewRes(pVm,pShell,pDoc) : 0;
+	if( pDoc ){
+		/* php builds the tree on an HTML document (htmlNewDocNoDtD): its
+		 * nodeType -- from the document, its root's parentNode, any node's
+		 * ownerDocument -- is XML_HTML_DOCUMENT_NODE, 13, not 9 */
+		pDoc->type = XML_HTML_DOCUMENT_NODE;
+	}
 	if( pRes == 0 ){
 		if( pShell == 0 ){
 			xmlFreeDoc(pDoc);
