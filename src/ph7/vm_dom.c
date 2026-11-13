@@ -4471,8 +4471,12 @@ static void DomNsRespell(xmlNodePtr pNode,int bAttr,int bModern,int bWrite)
 		/* A declaration that was REMOVED leaves that prefix free again, and php
 		 * re-declares it unchanged on the node that still needs it. */
 		pAlt = xmlNewNs(pSite,pNs->href,pNs->prefix);
-		if( pAlt && !DomNsIsSpelt(pNs) ){
-			DomNsMarkMinted(pAlt);   /* a re-declaration of an invented binding */
+		/* A re-declaration of an invented binding is invented too -- and on
+		 * php 8.4's tree so is every re-declaration: php keeps declarations
+		 * as attributes, adds none here, and its serializer writes this one
+		 * because the node needs it, not because the map lists it. */
+		if( pAlt && (bModern || !DomNsIsSpelt(pNs)) ){
+			DomNsMarkMinted(pAlt);
 		}
 	}
 	if( pAlt == 0 ){
@@ -5364,7 +5368,13 @@ static void DomNsDeclare(xmlNodePtr pElem,const xmlChar *zPrefix,const char *zHr
 			 * binding is the case, and after the write php lists it on the
 			 * attribute map like any other. */
 			if( !DomNsIsSpelt(pNs) ){
+				/* ...and it is a NEW attribute to php, written after the
+				 * attributes the element carries now. */
 				pNs->_private = 0;
+				for( pLast = DomAttrList(pElem) ; pLast && pLast->next ; pLast = pLast->next ){
+					;
+				}
+				DomNsMapSetAfter(pNs,pLast);
 			}
 			return;   /* a REBIND keeps the position the declaration already had */
 		}
@@ -8619,6 +8629,7 @@ struct dom_xml_ser {
 	xmlOutputBufferPtr pOut;   /* this writer's sink, carrying the encoder */
 	xmlSaveCtxtPtr pSave;      /* libxml's, for the declaration and a DOCTYPE */
 	int bNoEmpty;              /* LIBXML_NOEMPTYTAG: an end tag everywhere */
+	xmlNodePtr pRoot;          /* the node being dumped: php's prefix map starts here */
 };
 static int DomXmlSerNode(dom_xml_ser *p,xmlNodePtr pNode,int iIndent);
 /* An element is laid out over lines only when every one of its children is an
@@ -8661,6 +8672,44 @@ static int DomXmlQName(xmlOutputBufferPtr pOut,xmlNsPtr pNs,const xmlChar *zName
 	}
 	return DomModernPut(pOut,zName);
 }
+/*
+ * One declaration, unless php's prefix map already holds it. That map is built
+ * down from the node being dumped, one entry per prefix a namespace was
+ * declared under -- with no notion of shadowing -- so a PREFIXED declaration
+ * an element above makes for the same URI is "found" and this one is not
+ * written, even where a declaration in between rebinds the prefix (the DOM
+ * Parsing algorithm's own reading, and php's bytes). A default declaration is
+ * never in that map and always goes out.
+ */
+static int DomXmlSerDecl(dom_xml_ser *p,xmlNodePtr pElem,xmlNsPtr pNs)
+{
+	if( pNs->prefix && pElem != p->pRoot ){
+		xmlNodePtr pUp;
+		for( pUp = pElem->parent ; pUp && pUp->type == XML_ELEMENT_NODE ; pUp = pUp->parent ){
+			xmlNsPtr pHave;
+			for( pHave = pUp->nsDef ; pHave ; pHave = pHave->next ){
+				if( pHave->prefix && xmlStrEqual(pHave->prefix,pNs->prefix)
+				 && xmlStrEqual(pHave->href,pNs->href) ){
+					return 0;
+				}
+			}
+			if( pUp == p->pRoot ){
+				break;
+			}
+		}
+	}
+	if( DomModernPut(p->pOut,(const xmlChar *)" xmlns") ){
+		return -1;
+	}
+	if( pNs->prefix
+	 && (DomModernPut(p->pOut,(const xmlChar *)":")
+	  || DomModernPut(p->pOut,pNs->prefix)) ){
+		return -1;
+	}
+	return DomModernPut(p->pOut,(const xmlChar *)"=\"")
+		|| DomModernPutAttrText(p->pOut,pNs->href)
+		|| DomModernPut(p->pOut,(const xmlChar *)"\"") ? -1 : 0;
+}
 static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 {
 	int bFormat = iIndent >= 0 && pElem->children && DomXmlShouldFormat(pElem);
@@ -8672,24 +8721,21 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 	 || DomXmlQName(p->pOut,pElem->ns,pElem->name) ){
 		return -1;
 	}
-	/* The declarations this element carries, then its attributes -- libxml's
-	 * order, which is php's on every tree asked -- except the ones the saver
-	 * minted for an attribute, which go out inside the attribute list. */
+	/* php keeps declarations IN the attribute list, so the order is the map's:
+	 * the declarations made for the element's own binding (which php writes
+	 * with the element's name), then the spelt ones the map puts at its head,
+	 * then each attribute followed by the ones written after it. The ones the
+	 * saver minted for an attribute go out right ahead of it, below. */
 	for( pNs = pElem->nsDef ; pNs ; pNs = pNs->next ){
-		if( pNs->_private == (void *)&DomNsAttrMintTag ){
+		if( pNs->_private == (void *)&DomNsAttrMintTag || DomNsIsSpelt(pNs) ){
 			continue;
 		}
-		if( DomModernPut(p->pOut,(const xmlChar *)" xmlns") ){
+		if( DomXmlSerDecl(p,pElem,pNs) ){
 			return -1;
 		}
-		if( pNs->prefix
-		 && (DomModernPut(p->pOut,(const xmlChar *)":")
-		  || DomModernPut(p->pOut,pNs->prefix)) ){
-			return -1;
-		}
-		if( DomModernPut(p->pOut,(const xmlChar *)"=\"")
-		 || DomModernPutAttrText(p->pOut,pNs->href)
-		 || DomModernPut(p->pOut,(const xmlChar *)"\"") ){
+	}
+	for( pNs = DomNsAnchoredNext(pElem,0,0) ; pNs ; pNs = DomNsAnchoredNext(pElem,0,pNs) ){
+		if( DomXmlSerDecl(p,pElem,pNs) ){
 			return -1;
 		}
 	}
@@ -8715,6 +8761,11 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 		if( DomModernPut(p->pOut,(const xmlChar *)" ")
 		 || DomModernDumpAttr(p->pOut,pAttr) ){
 			return -1;
+		}
+		for( pNs = DomNsAnchoredNext(pElem,pAttr,0) ; pNs ; pNs = DomNsAnchoredNext(pElem,pAttr,pNs) ){
+			if( DomXmlSerDecl(p,pElem,pNs) ){
+				return -1;
+			}
 		}
 	}
 	/* The three answers an element with no children has. A template asks this
@@ -8947,6 +8998,7 @@ static int DomDumpTreeRaw(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,
 		/* php's own walk, with libxml's writer beside it over the same buffer
 		 * for the declaration and for a DOCTYPE. */
 		dom_xml_ser sSer;
+		sSer.pRoot = pNode ? pNode : (xmlNodePtr)pDoc;
 		sSer.pOut = DomModernOutBuf(pBuf,zEnc);
 		sSer.pSave = pSave;
 		sSer.bNoEmpty = (iOpts & DOM_SAVE_NOEMPTYTAG) != 0;
