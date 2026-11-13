@@ -17211,18 +17211,93 @@ static int CssIsNameChar(int c)
 	return c == '_' || c == '-' || c == 0 || c >= 0x80
 		|| (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
+static int CssIsEscapeAt(css_sel *p,int iPos);
 static int CssIsNameStart(css_sel *p,int iPos)
 {
 	int c = iPos < p->n ? (unsigned char)p->z[iPos] : -1;
 	if( c == '\\' ){
-		return 1;
+		return CssIsEscapeAt(p,iPos);
 	}
 	if( c == '-' ){
 		int d = iPos + 1 < p->n ? (unsigned char)p->z[iPos+1] : -1;
-		return d == '-' || d == '_' || d == '\\' || d >= 0x80
+		return d == '-' || d == '_' || (d == '\\' && CssIsEscapeAt(p,iPos + 1)) || d >= 0x80
 			|| (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z');
 	}
 	return c == '_' || c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+/*
+ * CSS's "consume an escaped code point", with p->i on the backslash: one to six
+ * hex digits and the single whitespace after them (a code point of zero, a
+ * surrogate or one past U+10FFFF reading as U+FFFD), or else the code point
+ * behind the backslash taken as itself -- and a backslash at the end of the
+ * input is U+FFFD too. Appended as UTF-8.
+ */
+static void CssAppendEscape(css_sel *p,SyBlob *pOut)
+{
+	sxu32 cp = 0;
+	int nHex = 0;
+	unsigned char zU[4];
+	int nU = 0;
+	p->i++;
+	if( p->i >= p->n ){
+		cp = 0xFFFD;
+	}else{
+		while( nHex < 6 && p->i < p->n && SyisHex(p->z[p->i]) ){
+			int h = (unsigned char)p->z[p->i];
+			cp = cp * 16 + (sxu32)(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
+			nHex++;
+			p->i++;
+		}
+		if( nHex > 0 ){
+			if( p->i + 1 < p->n && p->z[p->i] == '\r' && p->z[p->i+1] == '\n' ){
+				p->i += 2;
+			}else if( p->i < p->n && CssIsWs((unsigned char)p->z[p->i]) ){
+				p->i++;
+			}
+			if( cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ){
+				cp = 0xFFFD;
+			}
+		}else{
+			/* the byte behind the backslash, with the rest of its UTF-8 */
+			int c = (unsigned char)p->z[p->i];
+			int nLen = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+			if( p->i + nLen > p->n ){
+				nLen = p->n - p->i;
+			}
+			SyBlobAppend(pOut,&p->z[p->i],(sxu32)nLen);
+			p->i += nLen;
+			return;
+		}
+	}
+	if( cp < 0x80 ){ zU[nU++] = (unsigned char)cp; }
+	else if( cp < 0x800 ){ zU[nU++] = (unsigned char)(0xC0|(cp>>6)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+	else if( cp < 0x10000 ){ zU[nU++] = (unsigned char)(0xE0|(cp>>12)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+	else{ zU[nU++] = (unsigned char)(0xF0|(cp>>18)); zU[nU++] = (unsigned char)(0x80|((cp>>12)&0x3F)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
+	SyBlobAppend(pOut,zU,(sxu32)nU);
+}
+/* A backslash that starts an escape: not one in front of a newline. */
+static int CssIsEscapeAt(css_sel *p,int iPos)
+{
+	return iPos < p->n && p->z[iPos] == '\\'
+		&& !(iPos + 1 < p->n && (p->z[iPos+1] == '\n' || p->z[iPos+1] == '\r' || p->z[iPos+1] == '\f'));
+}
+/* The identifier's code points from p->i on, escapes decoded, into pOut. */
+static void CssDecodeIdent(css_sel *p,SyBlob *pOut)
+{
+	while( p->i < p->n ){
+		if( p->z[p->i] == '\\' ){
+			if( !CssIsEscapeAt(p,p->i) ){
+				break;
+			}
+			CssAppendEscape(p,pOut);
+			continue;
+		}
+		if( !CssIsNameChar((unsigned char)p->z[p->i]) ){
+			break;
+		}
+		SyBlobAppend(pOut,&p->z[p->i],1);
+		p->i++;
+	}
 }
 /* Does a CSS numeric token start at iPos (a digit, `.digit`, or a sign before
  * either)? */
@@ -17302,44 +17377,7 @@ static void CssFailNumber(css_sel *p)
 		return;
 	}
 	if( CssIsNameStart(p,p->i) ){
-		while( p->i < p->n ){
-			int c = (unsigned char)p->z[p->i];
-			if( c == '\\' && p->i + 1 < p->n ){
-				int nHex = 0;
-				sxu32 cp = 0;
-				p->i++;
-				while( nHex < 6 && p->i < p->n && SyisHex(p->z[p->i]) ){
-					int h = (unsigned char)p->z[p->i];
-					cp = cp * 16 + (sxu32)(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
-					nHex++;
-					p->i++;
-				}
-				if( nHex > 0 ){
-					unsigned char zU[4];
-					int nU = 0;
-					if( p->i < p->n && CssIsWs((unsigned char)p->z[p->i]) ){
-						p->i++;
-					}
-					if( cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ){
-						cp = 0xFFFD;
-					}
-					if( cp < 0x80 ){ zU[nU++] = (unsigned char)cp; }
-					else if( cp < 0x800 ){ zU[nU++] = (unsigned char)(0xC0|(cp>>6)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
-					else if( cp < 0x10000 ){ zU[nU++] = (unsigned char)(0xE0|(cp>>12)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
-					else{ zU[nU++] = (unsigned char)(0xF0|(cp>>18)); zU[nU++] = (unsigned char)(0x80|((cp>>12)&0x3F)); zU[nU++] = (unsigned char)(0x80|((cp>>6)&0x3F)); zU[nU++] = (unsigned char)(0x80|(cp&0x3F)); }
-					SyBlobAppend(&p->sTok,zU,(sxu32)nU);
-				}else{
-					SyBlobAppend(&p->sTok,&p->z[p->i],1);
-					p->i++;
-				}
-				continue;
-			}
-			if( !CssIsNameChar(c) ){
-				break;
-			}
-			SyBlobAppend(&p->sTok,&p->z[p->i],1);
-			p->i++;
-		}
+		CssDecodeIdent(p,&p->sTok);
 	}
 }
 /*
@@ -17366,10 +17404,12 @@ static int CssFailToken(css_sel *p)
 		p->i++;
 	}
 	if( CssIsNameStart(p,p->i) ){
-		while( p->i < p->n && CssIsNameChar((unsigned char)p->z[p->i]) ){
-			p->i++;
-		}
-	}else if( p->i == iStart ){
+		/* an identifier is named decoded, as the tokenizer read it */
+		SyBlobAppend(&p->sTok,&p->z[iStart],(sxu32)(p->i - iStart));
+		CssDecodeIdent(p,&p->sTok);
+		return 0;
+	}
+	if( p->i == iStart ){
 		p->i++;
 	}
 	SyBlobAppend(&p->sTok,&p->z[iStart],(sxu32)(p->i - iStart));
@@ -17383,33 +17423,18 @@ static int CssFailNamed(css_sel *p,int iErr,const char *z,int n)
 	return 0;
 }
 /*
- * An identifier into the string blob, answering its offset and length. CSS
- * escaping is a backslash and the byte behind it -- the hex form is read as
- * its own bytes, which is what every unescaped selector in a real tree wants
- * and what no test in either corpus can tell apart.
+ * An identifier into the string blob, answering its offset and length, its
+ * escapes decoded (CssAppendEscape): `.\\31 23` is the class `123`.
  */
 static int CssReadName(css_sel *p,sxu32 *piOff,int *pnLen)
 {
 	sxu32 iOff = SyBlobLength(&p->sStr);
+	*piOff = iOff;
+	*pnLen = 0;
 	if( !CssIsNameStart(p,p->i) ){
 		return CssFailToken(p);
 	}
-	while( p->i < p->n ){
-		int c = (unsigned char)p->z[p->i];
-		if( c == '\\' ){
-			if( p->i + 1 >= p->n ){
-				break;
-			}
-			SyBlobAppend(&p->sStr,&p->z[p->i+1],1);
-			p->i += 2;
-			continue;
-		}
-		if( !CssIsNameChar(c) ){
-			break;
-		}
-		SyBlobAppend(&p->sStr,&p->z[p->i],1);
-		p->i++;
-	}
+	CssDecodeIdent(p,&p->sStr);
 	*piOff = iOff;
 	*pnLen = (int)(SyBlobLength(&p->sStr) - iOff);
 	return 1;
@@ -17425,9 +17450,20 @@ static int CssReadValue(css_sel *p,sxu32 *piOff,int *pnLen)
 	iOff = SyBlobLength(&p->sStr);
 	p->i++;
 	while( p->i < p->n && (unsigned char)p->z[p->i] != q ){
-		if( p->z[p->i] == '\\' && p->i + 1 < p->n ){
-			SyBlobAppend(&p->sStr,&p->z[p->i+1],1);
-			p->i += 2;
+		if( p->z[p->i] == '\\' ){
+			if( p->i + 1 >= p->n ){
+				p->i++;   /* a string's last backslash is dropped */
+				continue;
+			}
+			if( p->z[p->i+1] == '\n' || p->z[p->i+1] == '\f' ){
+				p->i += 2;   /* an escaped newline continues the string */
+				continue;
+			}
+			if( p->z[p->i+1] == '\r' ){
+				p->i += (p->i + 2 < p->n && p->z[p->i+2] == '\n') ? 3 : 2;
+				continue;
+			}
+			CssAppendEscape(p,&p->sStr);
 			continue;
 		}
 		SyBlobAppend(&p->sStr,&p->z[p->i],1);
@@ -17492,11 +17528,106 @@ static long CssNthNumber(css_sel *p,int iFrom,int iTo,int iSign)
 	}
 	return (long)v;
 }
+static int CssReadNth(css_sel *p,long *pa,long *pb);
+/*
+ * An+B written with an escape (`\\6e +1`, `2\\6e`): its identifier -- the
+ * whole token, or the unit after the digits -- is decoded and the An+B read
+ * over the plain spelling, then the read point carried back. An identifier
+ * that decodes to a digit first (`\\32 n`) is no number: it is that
+ * identifier, refused by its decoded name. Answers -1 when there is no
+ * escape to decode.
+ */
+static int CssReadNthEscaped(css_sel *p,long *pa,long *pb)
+{
+	int j = p->i,iId,iIdEnd,bEsc = 0,bWhole,rc,nPre;
+	SyBlob sDec,sBuf;
+	css_sel q;
+	if( CssIsNameStart(p,j) ){
+		iId = j;
+	}else{
+		if( j < p->n && (p->z[j] == '+' || p->z[j] == '-') ){
+			j++;
+		}
+		while( j < p->n && p->z[j] >= '0' && p->z[j] <= '9' ){
+			j++;
+		}
+		if( !CssIsNameStart(p,j) ){
+			return -1;
+		}
+		iId = j;
+	}
+	for( iIdEnd = iId ; iIdEnd < p->n ; iIdEnd++ ){
+		if( p->z[iIdEnd] == '\\' ){
+			bEsc = 1;
+			break;
+		}
+		if( !CssIsNameChar((unsigned char)p->z[iIdEnd]) && iIdEnd > iId ){
+			break;
+		}
+		if( iIdEnd == iId && p->z[iIdEnd] == '-' ){
+			continue;
+		}
+	}
+	if( !bEsc ){
+		return -1;
+	}
+	bWhole = iId == p->i;
+	SyBlobInit(&sDec,p->aList.pAllocator);
+	{
+		int iSave = p->i;
+		p->i = iId;
+		CssDecodeIdent(p,&sDec);
+		iIdEnd = p->i;
+		p->i = iSave;
+	}
+	{
+		const char *zD = (const char *)SyBlobData(&sDec);
+		int nD = (int)SyBlobLength(&sDec);
+		int bDigit = nD > 0 && ((zD[0] >= '0' && zD[0] <= '9')
+			|| (zD[0] == '-' && nD > 1 && zD[1] >= '0' && zD[1] <= '9'));
+		if( bWhole && bDigit ){
+			SyBlobReset(&p->sTok);
+			SyBlobAppend(&p->sTok,zD,(sxu32)nD);
+			p->iErr = CSS_E_TOKEN;
+			p->i = iIdEnd;
+			SyBlobRelease(&sDec);
+			return 0;
+		}
+	}
+	SyBlobInit(&sBuf,p->aList.pAllocator);
+	nPre = iId - p->i;
+	SyBlobAppend(&sBuf,&p->z[p->i],(sxu32)nPre);
+	SyBlobAppend(&sBuf,SyBlobData(&sDec),SyBlobLength(&sDec));
+	SyBlobAppend(&sBuf,&p->z[iIdEnd],(sxu32)(p->n - iIdEnd));
+	q = *p;
+	q.z = (const char *)SyBlobData(&sBuf);
+	q.n = (int)SyBlobLength(&sBuf);
+	q.i = 0;
+	rc = CssReadNth(&q,pa,pb);
+	/* the blobs the read appended to are the parser's own */
+	p->sTok = q.sTok;
+	p->sStr = q.sStr;
+	p->iErr = q.iErr;
+	{
+		int nIn = nPre + (int)SyBlobLength(&sDec);
+		int iBase = p->i;
+		p->i = q.i <= nPre ? iBase + q.i : q.i <= nIn ? iIdEnd : iIdEnd + (q.i - nIn);
+	}
+	SyBlobRelease(&sBuf);
+	SyBlobRelease(&sDec);
+	return rc;
+}
 static int CssReadNth(css_sel *p,long *pa,long *pb)
 {
 	int iSign = 1, bNum = 0, bN = 0, iTok, iDig;
 	long iNum = 0;
 	CssSkipWs(p);
+	{
+		int rcEsc = CssReadNthEscaped(p,pa,pb);
+		if( rcEsc >= 0 ){
+			return rcEsc;
+		}
+	}
 	if( p->i + 3 <= p->n && SyStrnicmp(&p->z[p->i],"odd",3) == 0
 		&& !CssIsNameChar(p->i+3 < p->n ? (unsigned char)p->z[p->i+3] : 0) ){
 		p->i += 3;
@@ -17650,7 +17781,7 @@ static void CssSkipToClose(css_sel *p)
  * unexpected END-OF-FILE. */
 static int CssReadNthOf(css_sel *p,css_simple *pOut,const char *zName,int nLen)
 {
-	p->i += 2;
+	/* p->i is already past the `of` */
 	if( p->i < p->n && p->z[p->i] == ')' ){
 		SyBlobReset(&p->sTok);
 		p->iErr = CSS_E_EOFFN;
@@ -17833,7 +17964,7 @@ static int CssParseForgiving(css_sel *p,int *piRun,int *pnRun,int bRelative)
 static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 {
 	sxu32 iOff;
-	int nLen,bFn;
+	int nLen,bFn,iRaw = p->i;   /* the raw start: escapes make the decoded name shorter */
 	const char *zName;
 	if( !CssReadName(p,&iOff,&nLen) ){
 		return 0;
@@ -17844,7 +17975,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zName,nLen) ){
 			return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
 		}
-		p->i -= nLen;
+		p->i = iRaw;
 		return CssFailToken(p);
 	}
 	if( nLen == 5 && SyMemcmp(zName,"blank",5) == 0 ){
@@ -17859,7 +17990,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		if( nLen == 6 || nLen == 5 ){
 			return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
 		}
-		p->i -= nLen;
+		p->i = iRaw;
 		return CssFailToken(p);
 	}
 	if( !bFn ){
@@ -17890,7 +18021,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		}else if( nLen == 12 && SyMemcmp(zName,"only-of-type",12) == 0 ){
 			pOut->iOp = CSS_P_NTH_TYPE; pOut->a = 0; pOut->b = 1; pOut->bNoCase = 1;
 		}else{
-			p->i -= nLen;
+			p->i = iRaw;
 			return CssFailToken(p);
 		}
 		return 1;
@@ -17914,7 +18045,7 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}else if( nLen == 3 && SyMemcmp(zName,"has",3) == 0 ){
 		pOut->iOp = CSS_P_HAS;
 	}else{
-		p->i -= nLen;
+		p->i = iRaw;
 		return CssFailToken(p);
 	}
 	p->i++;                       /* past the `(` */
@@ -17946,11 +18077,22 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		}
 		CssSkipWs(p);
 		if( (pOut->iOp == CSS_P_NTH_CHILD || pOut->iOp == CSS_P_NTH_LAST)
-		 && p->i + 2 <= p->n && (p->z[p->i] == 'o' || p->z[p->i] == 'O')
-		 && (p->z[p->i+1] == 'f' || p->z[p->i+1] == 'F')
-		 && (p->i + 2 == p->n || (!CssIsNameChar((unsigned char)p->z[p->i+2])
-		    && p->z[p->i+2] != '(' && p->z[p->i+2] != '\\')) ){
-			return CssReadNthOf(p,pOut,zName,nLen);
+		 && CssIsNameStart(p,p->i) ){
+			/* the identifier `of`, any case, escapes decoded -- and not the
+			 * function token `of(` */
+			SyBlob sId;
+			int iSave = p->i,bOf;
+			SyBlobInit(&sId,p->aList.pAllocator);
+			CssDecodeIdent(p,&sId);
+			bOf = SyBlobLength(&sId) == 2
+				&& (((const char *)SyBlobData(&sId))[0] | 0x20) == 'o'
+				&& (((const char *)SyBlobData(&sId))[1] | 0x20) == 'f'
+				&& !(p->i < p->n && p->z[p->i] == '(');
+			SyBlobRelease(&sId);
+			if( bOf ){
+				return CssReadNthOf(p,pOut,zName,nLen);
+			}
+			p->i = iSave;
 		}
 		CssSkipToClose(p);
 		return 1;
@@ -18062,22 +18204,7 @@ static int CssParseCompound(css_sel *p,int iComb,int iLeft)
 				/* a HASH token is `#` and name characters, a digit or a `-`
 				 * first included (`#1x`): lexbor takes it as the id it names */
 				sxu32 iOff = SyBlobLength(&p->sStr);
-				while( p->i < p->n ){
-					int ch = (unsigned char)p->z[p->i];
-					if( ch == '\\' ){
-						if( p->i + 1 >= p->n ){
-							break;
-						}
-						SyBlobAppend(&p->sStr,&p->z[p->i+1],1);
-						p->i += 2;
-						continue;
-					}
-					if( !CssIsNameChar(ch) ){
-						break;
-					}
-					SyBlobAppend(&p->sStr,&p->z[p->i],1);
-					p->i++;
-				}
+				CssDecodeIdent(p,&p->sStr);
 				sS.iName = iOff;
 				sS.nName = (int)(SyBlobLength(&p->sStr) - iOff);
 			}
