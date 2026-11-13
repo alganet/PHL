@@ -1693,6 +1693,35 @@ PH7_PRIVATE int PH7_BuiltinParamIsSensitive(const SyString *pName,sxu32 iPos)
 	return 0;
 }
 /*
+ * ...and the native METHODS' parameters php declares so, by declaring class and
+ * method (ext/uri's two credentials). A method reached through a subclass asks
+ * its parents in turn: the attribute is the declaration's.
+ */
+static const struct { const char *zClass; const char *zMethod; sxu32 iMask; } aSensitiveMethod[] = {
+	{ "Uri\\Rfc3986\\Uri", "withUserInfo", 0x1 },
+	{ "Uri\\WhatWg\\Url", "withPassword", 0x1 },
+};
+PH7_PRIVATE int PH7_BuiltinMethodParamIsSensitive(ph7_class *pClass,const SyString *pMethod,sxu32 iPos)
+{
+	sxu32 n;
+	if( pMethod == 0 || iPos >= 32 ){
+		return 0;
+	}
+	for( ; pClass ; pClass = pClass->pBase ){
+		for( n = 0 ; n < SX_ARRAYSIZE(aSensitiveMethod) ; ++n ){
+			if( SyStringLength(&pClass->sName) == SyStrlen(aSensitiveMethod[n].zClass)
+			 && SyStrnicmp(SyStringData(&pClass->sName),aSensitiveMethod[n].zClass,
+			     SyStringLength(&pClass->sName)) == 0
+			 && SyStringLength(pMethod) == SyStrlen(aSensitiveMethod[n].zMethod)
+			 && SyStrnicmp(SyStringData(pMethod),aSensitiveMethod[n].zMethod,
+			     SyStringLength(pMethod)) == 0 ){
+				return (aSensitiveMethod[n].iMask >> iPos) & 1;
+			}
+		}
+	}
+	return 0;
+}
+/*
  * Box one trace argument in a SensitiveParameterValue, in place. pBox caches the
  * class across a frame's arguments. Answers 0 when it cannot.
  */
@@ -7768,7 +7797,8 @@ static void VmTraceNativeArgs(ph7_vm *pVm,sxi32 iOptions,VmNativeCall *pNat,ph7_
 		}else{
 			ph7_array_add_elem(pArg,0,pNat->apArg[i]);
 		}
-		if( pNat->pClass == 0 && PH7_BuiltinParamIsSensitive(pNat->pName,(sxu32)i) ){
+		if( pNat->pClass == 0 ? PH7_BuiltinParamIsSensitive(pNat->pName,(sxu32)i)
+		    : PH7_BuiltinMethodParamIsSensitive(pNat->pClass,pNat->pName,(sxu32)i) ){
 			/* (php's own `#[\SensitiveParameter]`: see VmRedactSensitiveArgs) */
 			ph7_hashmap *pMap = (ph7_hashmap *)pArg->x.pOther;
 			ph7_value *pLast = pMap && pMap->pLast ? HashmapExtractNodeValue(pMap->pLast) : 0;

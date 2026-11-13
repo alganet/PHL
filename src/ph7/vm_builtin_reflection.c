@@ -9931,7 +9931,9 @@ static int vm_builtin_ReflectionParameter_getAttributes(ph7_context *pCtx, int n
 			: (sRef.pFunc && (sRef.pFunc->iFlags & VM_FUNC_INTERNAL) ? &sRef.pFunc->sName : 0);
 	}
 	if( (sDesc.pArg == 0 || SySetUsed(&sDesc.pArg->aAttrs) == 0)
-	 && PH7_BuiltinParamIsSensitive(pOwnName, (sxu32)sDesc.iPos) ){
+	 && (PH7_BuiltinParamIsSensitive(pOwnName, (sxu32)sDesc.iPos)
+	  || (sRef.pMeth && sRef.pClass && ReflectFuncIsInternal(&sRef)
+	   && PH7_BuiltinMethodParamIsSensitive(sRef.pClass, &sRef.pMeth->sFunc.sName, (sxu32)sDesc.iPos))) ){
 		/* php's own functions declare `#[\SensitiveParameter]` on a password or a
 		 * key; PHL's carry no attribute records, so the one php declares is made
 		 * here (it has no arguments to reopen). */

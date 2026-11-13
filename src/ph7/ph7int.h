@@ -8903,6 +8903,7 @@ PH7_PRIVATE void PH7_VmTraceToString(ph7_vm *pVm,ph7_value *pTrace,int bMainMark
 PH7_PRIVATE int PH7_VmAppendTraceScalar(ph7_vm *pVm,SyBlob *pOut,ph7_value *pArg,sxi64 nMax);
 PH7_PRIVATE void PH7_VmCbScreenEnter(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmCbScreenLeave(ph7_vm *pVm);
+PH7_PRIVATE int PH7_BuiltinMethodParamIsSensitive(ph7_class *pClass,const SyString *pMethod,sxu32 iPos);
 PH7_PRIVATE int PH7_BuiltinParamIsSensitive(const SyString *pName,sxu32 iPos);
 PH7_PRIVATE void PH7_VmFrameActualArgs(ph7_vm *pVm,VmFrame *pFrame,ph7_value *pArray,int bNamedExtras);
 /* vm_builtin_error.c function prototypes (rows stay in vm.c's aVmFunc[]) */
