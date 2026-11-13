@@ -1114,6 +1114,8 @@ struct ph7_expr_node
                                     * expression whose VALUE names a class constant */
 #define EXPR_NODE_DROPPED     0x20 /* A comma whose RIGHT operand's answer is dropped too: the
                                     * comma list is a statement (a `for` init or step clause) */
+#define EXPR_NODE_STATIC_NAME 0x80 /* A static property's computed `${expr}` name an assignment target
+                                   * parked ahead of its value (compile.c) */
 #define EXPR_NODE_FCC         0x10 /* First-class callable marker: a lone `...` as the
                                     * whole argument list, e.g. f(...) — wrap the callee
                                     * in a Closure instead of calling it. */

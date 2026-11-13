@@ -2234,6 +2234,40 @@ static ph7_expr_node * GenStateAccessNameNode(ph7_expr_node *pAccess)
 	return 0;
 }
 /*
+ * A static property's `${expr}` name whose expression can RUN (`C::${f()}`): php compiles
+ * it where it is written, ahead of an assigned value, as any other dynamic name. A plain
+ * `${$x}`, `$$x` or literal name is the fetch's own operand, read at the fetch.
+ */
+static int GenStateStaticNameRuns(ph7_expr_node *pAccess)
+{
+	ph7_expr_node *pName;
+	SyToken *pIn,*pEnd;
+	sxu32 nTok;
+	if( pAccess == 0 || pAccess->pOp == 0 || pAccess->pOp->iOp != EXPR_OP_DC ){
+		return 0;
+	}
+	pName = pAccess->pRight;
+	if( pName == 0 || pName->pOp != 0 || pName->xCode != PH7_CompileVariable
+	 || (pName->iFlags & EXPR_NODE_BRACED) || pName->pStart == 0
+	 || pName->pEnd - pName->pStart < 3 ){
+		return 0;
+	}
+	pIn = pName->pStart;
+	pEnd = pName->pEnd;
+	if( (pIn[0].nType & PH7_TK_DOLLAR) == 0 || (pIn[1].nType & PH7_TK_OCB) == 0
+	 || (pEnd[-1].nType & PH7_TK_CCB) == 0 ){
+		return 0;
+	}
+	nTok = (sxu32)((pEnd - 1) - (pIn + 2));
+	if( nTok == 2 && (pIn[2].nType & PH7_TK_DOLLAR) && (pIn[3].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) ){
+		return 0;
+	}
+	if( nTok == 1 && (pIn[2].nType & (PH7_TK_NUM|PH7_TK_SSTR|PH7_TK_NOWDOC)) ){
+		return 0;
+	}
+	return 1;
+}
+/*
  * Collect an assignment TARGET's dynamic names, in the order php evaluates them.
  *
  * php compiles `$a[k()][j()] = v()` as: the two subscript expressions, then the assigned
@@ -2281,7 +2315,10 @@ static int GenStateCollectStoreNames(ph7_expr_node *pTarget,ph7_expr_node **apOu
 	/* The chain was walked outermost-first; php names them base-first. */
 	for( n = nChain - 1 ; n >= 0 ; --n ){
 		ph7_expr_node *pName = GenStateAccessNameNode(apChain[n]);
-		if( pName == 0 || !GenStateArgRunsCode(pName) ){
+		if( GenStateStaticNameRuns(apChain[n]) ){
+			pName = apChain[n]->pRight;
+			pName->iFlags |= EXPR_NODE_STATIC_NAME;
+		}else if( pName == 0 || !GenStateArgRunsCode(pName) ){
 			continue;
 		}
 		if( nOut >= PH7_STORE_KEY_MAX ){
@@ -2306,7 +2343,9 @@ static int GenStateStoreChainUnparked(ph7_expr_node *pTarget,ph7_expr_node **apN
 	    || p->pOp->iOp == EXPR_OP_DC) ){
 		if( p->pOp->iOp == EXPR_OP_DC ){
 			SyToken *pTok;
-			for( pTok = p->pRight ? p->pRight->pStart : 0 ; pTok && pTok < p->pRight->pEnd ; ++pTok ){
+			/* (a parked `${f()}` name runs once, ahead of the value) */
+			for( n = 0 ; n < nName && apName[n] != p->pRight ; ++n );
+			for( pTok = (n < nName || p->pRight == 0) ? 0 : p->pRight->pStart ; pTok && pTok < p->pRight->pEnd ; ++pTok ){
 				if( pTok->nType & (PH7_TK_OCB|PH7_TK_LPAREN) ){
 					return 1;
 				}
@@ -2362,7 +2401,14 @@ static sxi32 GenStateParkStoreNames(ph7_gen_state *pGen,ph7_expr_node **apParked
 		rc = GenStateEmitExprCode(&(*pGen),apParked[nAt],
 			(iFlags & GEN_ACCESS_NAME_MASK & ~EXPR_FLAG_MEMBER_REFSRC)
 				|EXPR_FLAG_RDONLY_LOAD);
-		if( rc == SXRET_OK && GenStateIsPropNameExpr(pGen,apParked[nAt]) ){
+		if( rc == SXRET_OK && (apParked[nAt]->iFlags & EXPR_NODE_STATIC_NAME) ){
+			/* `C::${f()}`: the name alone -- the variable-variable read that closes
+			 * it is the static access's to drop, as it does where it compiles one */
+			VmInstr *pNameLoad = PH7_VmPeekInstr(pGen->pVm);
+			if( pNameLoad && pNameLoad->iOp == PH7_OP_LOAD && pNameLoad->p3 == 0 ){
+				(void)PH7_VmPopInstr(pGen->pVm);
+			}
+		}else if( rc == SXRET_OK && GenStateIsPropNameExpr(pGen,apParked[nAt]) ){
 			rc = GenStatePropNameFold(&(*pGen),nParkFirst,apParked[nAt]);   /* (`$o->{[]} = v`) */
 		}
 		if( rc != SXRET_OK ){
@@ -4835,7 +4881,10 @@ static sxi32 GenStateEmitExprCode(
 				/* Static member access,remember that */
 				iP1 = 1;
 				pInstr = PH7_VmPeekInstr(pGen->pVm);
-				if( pInstr && pInstr->iOp == PH7_OP_LOAD ){
+				if( pInstr && pInstr->iOp == PH7_OP_PICK && pNode->pRight
+				 && (pNode->pRight->iFlags & EXPR_NODE_STATIC_NAME) && pGen->nStoreKey > 0 ){
+					iP1 = 2; /* a parked `${f()}` name, read back: the dynamic shape */
+				}else if( pInstr && pInstr->iOp == PH7_OP_LOAD ){
 					p3 = pInstr->p3;
 					/* A `$`-form (`C::$s`, `C::$$x`, `C::${$e}`) is a STATIC PROPERTY
 					 * access, never a constant. A LITERAL name folds into p3 (non-zero)
