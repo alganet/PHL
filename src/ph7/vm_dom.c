@@ -17130,6 +17130,7 @@ struct css_simple {
 	int bNoCase;              /* `[a="v" i]`                                */
 	int bAnyNs;               /* `*|name`                                   */
 	long a,b;                 /* the `an+b` of an nth-* pseudo-class (lexbor's longs) */
+	int bNoMatch;             /* an attribute written with a namespace prefix */
 	int iArg,nArg;            /* the run in aList a functional pseudo takes */
 	int iNext;                /* the next simple in this compound, -1 last  */
 };
@@ -18197,45 +18198,55 @@ static int CssParseCompound(css_sel *p,int iComb,int iLeft)
 		sS.iArg = -1;
 		sS.iNext = -1;
 		if( c == '*' || c == '|' || CssIsNameStart(p,p->i) ){
-			if( nSeen > 0 ){
+			/*
+			 * A type selector, with lexbor's reading of a namespace prefix: no
+			 * `@namespace` can bind one, and lexbor then ignores it -- `ns|c`,
+			 * `|c` and `*|c` are the type `c` in any namespace, `ns|*` and
+			 * `*|*` any element. What follows the `|` must be a name or `*`,
+			 * or that token is the refusal. A `|name` may also come later in
+			 * the compound (`.x|c`, `a|c|d`): one more type the element must
+			 * have.
+			 */
+			int bPrefix = 0;
+			if( nSeen > 0 && c != '|' ){
 				/* `**` and `p.*`: the type half of a compound is its head, so a
 				 * second one is not a selector at all */
 				CssFailToken(p);
 				return -1;
 			}
-			if( c == '*' ){
+			if( c == '|' ){
+				bPrefix = 1;
 				p->i++;
-				if( CssPeek(p) == '|' ){
+			}else if( c == '*' ){
+				p->i++;
+				if( CssPeek(p) == '|' && !(p->i + 1 < p->n && p->z[p->i+1] == '=') ){
+					bPrefix = 1;
 					p->i++;
-					sS.bAnyNs = 1;
-					if( !CssReadName(p,&sS.iName,&sS.nName) ){
-						return -1;
-					}
-					sS.iKind = CSS_TYPE;
 				}else{
 					sS.iKind = CSS_ANY;
 				}
 			}else{
-				if( c == '|' ){
-					p->i++;
-					if( !CssIsNameStart(p,p->i) ){
-						CssFailToken(p);
-						return -1;
-					}
-				}
 				if( !CssReadName(p,&sS.iName,&sS.nName) ){
 					return -1;
 				}
-				if( CssPeek(p) == '|' && p->i + 1 < p->n && p->z[p->i+1] != '=' ){
-					/* `ns|name`: a prefix querySelector has no way to bind, so
-					 * the whole compound matches nothing -- php's answer too. */
+				sS.iKind = CSS_TYPE;
+				if( CssPeek(p) == '|' && !(p->i + 1 < p->n && p->z[p->i+1] == '=') ){
+					bPrefix = 1;
 					p->i++;
+				}
+			}
+			if( bPrefix ){
+				if( CssPeek(p) == '*' ){
+					p->i++;
+					sS.iKind = CSS_ANY;
+				}else if( CssIsNameStart(p,p->i) ){
 					if( !CssReadName(p,&sS.iName,&sS.nName) ){
 						return -1;
 					}
-					sS.iKind = CSS_FALSE;
-				}else{
 					sS.iKind = CSS_TYPE;
+				}else{
+					CssFailToken(p);
+					return -1;
 				}
 			}
 		}else if( c == '#' ){
@@ -18292,12 +18303,31 @@ static int CssParseCompound(css_sel *p,int iComb,int iLeft)
 		}else if( c == '[' ){
 			p->i++;
 			CssSkipWs(p);
-			if( CssPeek(p) == '*' && p->i + 1 < p->n && p->z[p->i+1] == '|' ){
-				p->i += 2;
-				sS.bAnyNs = 1;
+			/* A namespace prefix lexbor reads and then never matches: `[ns|k]`
+			 * and `[|k]` select nothing, and `[*|k]` is refused at its `*`.
+			 * The `|` belongs to the name only when it touches it -- `[a |k]`
+			 * is the start of a `|=` operator. */
+			if( CssPeek(p) == '|' && !(p->i + 1 < p->n && p->z[p->i+1] == '=') ){
+				p->i++;
+				sS.bNoMatch = 1;
+				if( !CssIsNameStart(p,p->i) ){
+					CssFailToken(p);
+					return -1;
+				}
 			}
 			if( !CssReadName(p,&sS.iName,&sS.nName) ){
 				return -1;
+			}
+			if( !sS.bNoMatch && CssPeek(p) == '|' && !(p->i + 1 < p->n && p->z[p->i+1] == '=') ){
+				p->i++;
+				sS.bNoMatch = 1;
+				if( !CssIsNameStart(p,p->i) ){
+					CssFailToken(p);
+					return -1;
+				}
+				if( !CssReadName(p,&sS.iName,&sS.nName) ){
+					return -1;
+				}
 			}
 			CssSkipWs(p);
 			sS.iKind = CSS_ATTR;
@@ -18789,8 +18819,12 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 			return bOk;
 		}
 		case CSS_ATTR: {
-			xmlChar *zVal = CssAttrValue(pEl,CssStr(p,pS->iName),pS->nName,pS->bAnyNs);
+			xmlChar *zVal;
 			int bOk;
+			if( pS->bNoMatch ){
+				return 0;
+			}
+			zVal = CssAttrValue(pEl,CssStr(p,pS->iName),pS->nName,pS->bAnyNs);
 			if( zVal == 0 ){
 				return 0;
 			}
