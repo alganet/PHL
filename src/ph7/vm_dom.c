@@ -17965,26 +17965,37 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 {
 	sxu32 iOff;
 	int nLen,bFn,iRaw = p->i;   /* the raw start: escapes make the decoded name shorter */
-	const char *zName;
+	const char *zName,*zLow;
+	char aLow[32];
 	if( !CssReadName(p,&iOff,&nLen) ){
 		return 0;
 	}
 	zName = CssStr(p,iOff);
+	/* pseudo names are ASCII case-insensitive (lexbor folds them); a refusal
+	 * still names them as written */
+	{
+		int k;
+		for( k = 0 ; k < nLen && k < (int)sizeof(aLow) ; k++ ){
+			int c = (unsigned char)zName[k];
+			aLow[k] = (char)(c >= 'A' && c <= 'Z' ? c | 0x20 : c);
+		}
+		zLow = nLen <= (int)sizeof(aLow) ? aLow : zName;
+	}
 	bFn = CssPeek(p) == '(';
 	if( bElem ){
-		if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zName,nLen) ){
+		if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
 			return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
 		}
 		p->i = iRaw;
 		return CssFailToken(p);
 	}
-	if( nLen == 5 && SyMemcmp(zName,"blank",5) == 0 ){
+	if( nLen == 5 && SyMemcmp(zLow,"blank",5) == 0 ){
 		return CssFailNamed(p,CSS_E_BLANK,zName,nLen);
 	}
-	if( CssNameIn(azCssNoSup,SX_ARRAYSIZE(azCssNoSup),zName,nLen) ){
+	if( CssNameIn(azCssNoSup,SX_ARRAYSIZE(azCssNoSup),zLow,nLen) ){
 		return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
 	}
-	if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zName,nLen) ){
+	if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
 		/* a pseudo-element written with one colon is the legacy spelling, and
 		 * lexbor knows only the four the standard kept there. */
 		if( nLen == 6 || nLen == 5 ){
@@ -17994,31 +18005,31 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		return CssFailToken(p);
 	}
 	if( !bFn ){
-		if( CssNameIn(azCssTrue,SX_ARRAYSIZE(azCssTrue),zName,nLen) ){
+		if( CssNameIn(azCssTrue,SX_ARRAYSIZE(azCssTrue),zLow,nLen) ){
 			pOut->iKind = CSS_TRUE;
 			return 1;
 		}
-		if( CssNameIn(azCssFalse,SX_ARRAYSIZE(azCssFalse),zName,nLen) ){
+		if( CssNameIn(azCssFalse,SX_ARRAYSIZE(azCssFalse),zLow,nLen) ){
 			pOut->iKind = CSS_FALSE;
 			return 1;
 		}
 		pOut->iKind = CSS_PSEUDO;
-		if( nLen == 4 && SyMemcmp(zName,"root",4) == 0 ){
+		if( nLen == 4 && SyMemcmp(zLow,"root",4) == 0 ){
 			pOut->iOp = CSS_P_ROOT;
-		}else if( nLen == 5 && SyMemcmp(zName,"empty",5) == 0 ){
+		}else if( nLen == 5 && SyMemcmp(zLow,"empty",5) == 0 ){
 			pOut->iOp = CSS_P_EMPTY;
-		}else if( nLen == 11 && SyMemcmp(zName,"first-child",11) == 0 ){
+		}else if( nLen == 11 && SyMemcmp(zLow,"first-child",11) == 0 ){
 			pOut->iOp = CSS_P_NTH_CHILD; pOut->a = 0; pOut->b = 1;
-		}else if( nLen == 10 && SyMemcmp(zName,"last-child",10) == 0 ){
+		}else if( nLen == 10 && SyMemcmp(zLow,"last-child",10) == 0 ){
 			pOut->iOp = CSS_P_NTH_LAST; pOut->a = 0; pOut->b = 1;
-		}else if( nLen == 10 && SyMemcmp(zName,"only-child",10) == 0 ){
+		}else if( nLen == 10 && SyMemcmp(zLow,"only-child",10) == 0 ){
 			/* the standard's own definition: first AND last */
 			pOut->iOp = CSS_P_NTH_CHILD; pOut->a = 0; pOut->b = 1; pOut->bNoCase = 1;
-		}else if( nLen == 13 && SyMemcmp(zName,"first-of-type",13) == 0 ){
+		}else if( nLen == 13 && SyMemcmp(zLow,"first-of-type",13) == 0 ){
 			pOut->iOp = CSS_P_NTH_TYPE; pOut->a = 0; pOut->b = 1;
-		}else if( nLen == 12 && SyMemcmp(zName,"last-of-type",12) == 0 ){
+		}else if( nLen == 12 && SyMemcmp(zLow,"last-of-type",12) == 0 ){
 			pOut->iOp = CSS_P_NTH_LTYPE; pOut->a = 0; pOut->b = 1;
-		}else if( nLen == 12 && SyMemcmp(zName,"only-of-type",12) == 0 ){
+		}else if( nLen == 12 && SyMemcmp(zLow,"only-of-type",12) == 0 ){
 			pOut->iOp = CSS_P_NTH_TYPE; pOut->a = 0; pOut->b = 1; pOut->bNoCase = 1;
 		}else{
 			p->i = iRaw;
@@ -18028,21 +18039,21 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}
 	/* ...a functional one. */
 	pOut->iKind = CSS_PSEUDO;
-	if( nLen == 9 && SyMemcmp(zName,"nth-child",9) == 0 ){
+	if( nLen == 9 && SyMemcmp(zLow,"nth-child",9) == 0 ){
 		pOut->iOp = CSS_P_NTH_CHILD;
-	}else if( nLen == 14 && SyMemcmp(zName,"nth-last-child",14) == 0 ){
+	}else if( nLen == 14 && SyMemcmp(zLow,"nth-last-child",14) == 0 ){
 		pOut->iOp = CSS_P_NTH_LAST;
-	}else if( nLen == 11 && SyMemcmp(zName,"nth-of-type",11) == 0 ){
+	}else if( nLen == 11 && SyMemcmp(zLow,"nth-of-type",11) == 0 ){
 		pOut->iOp = CSS_P_NTH_TYPE;
-	}else if( nLen == 16 && SyMemcmp(zName,"nth-last-of-type",16) == 0 ){
+	}else if( nLen == 16 && SyMemcmp(zLow,"nth-last-of-type",16) == 0 ){
 		pOut->iOp = CSS_P_NTH_LTYPE;
-	}else if( nLen == 3 && SyMemcmp(zName,"not",3) == 0 ){
+	}else if( nLen == 3 && SyMemcmp(zLow,"not",3) == 0 ){
 		pOut->iOp = CSS_P_NOT;
-	}else if( nLen == 2 && SyMemcmp(zName,"is",2) == 0 ){
+	}else if( nLen == 2 && SyMemcmp(zLow,"is",2) == 0 ){
 		pOut->iOp = CSS_P_IS;
-	}else if( nLen == 5 && SyMemcmp(zName,"where",5) == 0 ){
+	}else if( nLen == 5 && SyMemcmp(zLow,"where",5) == 0 ){
 		pOut->iOp = CSS_P_IS;
-	}else if( nLen == 3 && SyMemcmp(zName,"has",3) == 0 ){
+	}else if( nLen == 3 && SyMemcmp(zLow,"has",3) == 0 ){
 		pOut->iOp = CSS_P_HAS;
 	}else{
 		p->i = iRaw;
@@ -18564,14 +18575,41 @@ static int CssNthHolds(long a,long b,int iIdx)
 }
 /* An element's attribute by the selector's name. A plain name is the
  * no-prefix attribute (`x:id` is not `[id]`); `*|name` takes any. */
+/* lexbor lowercases a type or attribute name before it compares one against
+ * an HTML element of an HTML document; everywhere else the name is exact. */
+static int CssFoldsNames(xmlNodePtr pEl)
+{
+	return pEl->doc != 0 && pEl->doc->type == XML_HTML_DOCUMENT_NODE && DomNodeIsHtmlNs(pEl);
+}
+static int CssNameEq(const xmlChar *zHave,const char *zWant,int nWant,int bFold)
+{
+	int k;
+	if( !bFold ){
+		return DomLenEq(zHave,zWant,nWant);
+	}
+	if( zHave == 0 ){
+		return 0;
+	}
+	for( k = 0 ; k < nWant ; k++ ){
+		int c = (unsigned char)zWant[k];
+		if( c >= 'A' && c <= 'Z' ){
+			c |= 0x20;
+		}
+		if( zHave[k] != (xmlChar)c ){
+			return 0;
+		}
+	}
+	return zHave[nWant] == 0;
+}
 static xmlChar * CssAttrValue(xmlNodePtr pEl,const char *zName,int nName,int bAnyNs)
 {
 	xmlAttrPtr pAttr;
+	int bFold = CssFoldsNames(pEl);
 	for( pAttr = pEl->properties ; pAttr ; pAttr = pAttr->next ){
 		if( !bAnyNs && pAttr->ns != 0 ){
 			continue;
 		}
-		if( DomLenEq(pAttr->name,zName,nName) ){
+		if( CssNameEq(pAttr->name,zName,nName,bFold) ){
 			return xmlNodeListGetString(pEl->doc,pAttr->children,1);
 		}
 	}
@@ -18696,7 +18734,7 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 		case CSS_FALSE:
 			return 0;
 		case CSS_TYPE:
-			return DomLenEq(pEl->name,CssStr(p,pS->iName),pS->nName);
+			return CssNameEq(pEl->name,CssStr(p,pS->iName),pS->nName,CssFoldsNames(pEl));
 		case CSS_ID: {
 			xmlChar *zVal = CssAttrValue(pEl,"id",2,0);
 			int bOk = zVal && CssByteEq((const char *)zVal,(int)SyStrlen((const char *)zVal),
