@@ -160,6 +160,7 @@ static const char * DomXPathClassName(ph7_class_instance *pThis);
 #define DOM_ERR_NO_MOD         7
 #define DOM_ERR_NOT_FOUND      8
 #define DOM_ERR_NOT_SUPPORTED  9
+#define DOM_ERR_INUSE_ATTR    10
 #define DOM_ERR_INVALID_STATE 11
 #define DOM_ERR_SYNTAX        12
 #define DOM_ERR_INVALID_MOD   13
@@ -175,6 +176,7 @@ static const char * DomErrText(int iCode)
 	case DOM_ERR_INVALID_CHAR: return "Invalid Character Error";
 	case DOM_ERR_NO_MOD:       return "No Modification Allowed Error";
 	case DOM_ERR_NOT_SUPPORTED: return "Not Supported Error";
+	case DOM_ERR_INUSE_ATTR:   return "Inuse Attribute Error";
 	case DOM_ERR_INVALID_STATE: return "Invalid State Error";
 	case DOM_ERR_SYNTAX:       return "Syntax Error";
 	case DOM_ERR_INVALID_MOD:  return "Invalid Modification Error";
@@ -6483,6 +6485,13 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 	}
 	if( pAttr->doc != pElem->doc && pAttr->doc != 0 ){
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
+	}
+	if( DomThisModern(pCtx) ){
+		/* php 8.4's tree does not move an attribute another element owns: that
+		 * is the Inuse Attribute refusal (the 2004 tree takes it over). */
+		if( pAttr->parent != 0 && pAttr->parent != pElem ){
+			return DomThrow(pCtx,DOM_ERR_INUSE_ATTR);
+		}
 	}
 	/* A constructed, document-less attribute is ADOPTED, like every insertion
 	 * door -- `$el->setAttributeNode(new DOMAttr('k','v'))` is how a built
