@@ -1051,6 +1051,8 @@ static sxi32 VmInstallExceptions(ph7_vm *pVm)
 		{ "DivisionByZeroError", "ArithmeticError", 0, PH7_CLASS_NOCLONE,
 		  0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "UnhandledMatchError", "Error", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+		/* request_parse_body()'s refusal: Core's, an Exception and not an Error */
+		{ "RequestParseBodyException", "Exception", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "CompileError", "Error", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "ParseError", "CompileError", 0, PH7_CLASS_NOCLONE, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
 		{ "ErrorException", "Exception", 0, PH7_CLASS_NOCLONE,

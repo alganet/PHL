@@ -513,6 +513,7 @@ static const struct VmBuiltinSig {
 	{ "get_cfg_var", "string $option", "array|string|false" },
 	{ "ini_get", "string $option", "string|false" },
 	{ "ini_parse_quantity", "string $shorthand", "int" },
+	{ "request_parse_body", "?array $options = null", "array" },
 	{ "ini_get_all", "?string $extension = null, bool $details = true", "array|false" },
 	{ "ini_restore", "string $option", "void" },
 	{ "ini_alter", "string $option, ~string|int|float|bool|null $value", "string|false" },

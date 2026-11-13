@@ -2248,6 +2248,75 @@ static int vm_builtin_ini_parse_quantity(ph7_context *pCtx,int nArg,ph7_value **
 	SyBlobRelease(&sErr);
 	return PH7_OK;
 }
+/*
+ * request_parse_body(?array $options = null): array
+ *
+ * php 8.4's door onto the SAPI's body parser, with php's own screening of
+ * $options first (http.c's cache_request_parse_body_options): an integer or
+ * empty key and a key that is none of the five upload directives are
+ * ValueErrors, a string value is read as an ini quantity -- warning as
+ * ini_parse_quantity() does -- an integer is taken, anything else is a
+ * ValueError naming its type. Then the request's content type: the CLI has
+ * none (the CONTENT_TYPE environment variable is not the request's), so the
+ * answer is php's RequestParseBodyException. The -S server's request bodies
+ * are not parsed through this door here.
+ */
+static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	static const char * const azOpt[] = {
+		"max_file_uploads", "max_input_vars", "max_multipart_body_parts",
+		"post_max_size", "upload_max_filesize"
+	};
+	if( nArg > 0 && ph7_value_is_array(apArg[0]) ){
+		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
+		ph7_hashmap_node *pEntry = pMap->pFirst;
+		sxu32 n;
+		for( n = 0 ; n < pMap->nEntry ; n++, pEntry = pEntry->pPrev ){
+			ph7_value *pVal = HashmapExtractNodeValue(pEntry);
+			const char *zKey;
+			sxu32 nKey,k;
+			int bKnown = 0;
+			if( pEntry->iType != HASHMAP_BLOB_NODE ){
+				return PH7_VmThrowException(pCtx,"ValueError","Invalid integer key in $options argument");
+			}
+			zKey = (const char *)SyBlobData(&pEntry->xKey.sKey);
+			nKey = SyBlobLength(&pEntry->xKey.sKey);
+			if( nKey == 0 ){
+				return PH7_VmThrowException(pCtx,"ValueError","Invalid empty string key in $options argument");
+			}
+			for( k = 0 ; k < SX_ARRAYSIZE(azOpt) ; k++ ){
+				if( SyStrlen(azOpt[k]) == nKey && SyStrnicmp(zKey,azOpt[k],nKey) == 0 ){
+					bKnown = 1;
+					break;
+				}
+			}
+			if( !bKnown ){
+				return PH7_VmThrowException(pCtx,"ValueError","Invalid key \"%.*s\" in $options argument",
+					(int)nKey,zKey);
+			}
+			if( pVal == 0 ){
+				continue;
+			}
+			if( ph7_value_is_string(pVal) ){
+				int nStr = 0;
+				const char *zStr = ph7_value_to_string(pVal,&nStr);
+				SyBlob sErr;
+				SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
+				(void)IqParse(zStr,(sxu32)nStr,&sErr);
+				if( SyBlobLength(&sErr) > 0 ){
+					SyBlobNullAppend(&sErr);
+					PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sErr));
+				}
+				SyBlobRelease(&sErr);
+			}else if( !ph7_value_is_int(pVal) ){
+				char zGiven[64];
+				return PH7_VmThrowException(pCtx,"ValueError","Invalid %s value in $options argument",
+					VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+			}
+		}
+	}
+	return PH7_VmThrowException(pCtx,"RequestParseBodyException","Request does not provide a content type");
+}
 PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm)
 {
 	static const struct {
@@ -2262,6 +2331,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm)
 		{ "ini_alter",    vm_builtin_ini_set      },
 		{ "ini_restore",  vm_builtin_ini_restore  },
 		{ "ini_parse_quantity", vm_builtin_ini_parse_quantity },
+		{ "request_parse_body", vm_builtin_request_parse_body },
 		{ "ini_get_all",  vm_builtin_ini_get_all  },
 		{ "get_cfg_var",  vm_builtin_get_cfg_var  },
 	};
