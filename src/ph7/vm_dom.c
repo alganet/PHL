@@ -710,6 +710,7 @@ static int DomThisModern(ph7_context *pCtx);
 static void DomNodeMarkHeld(xmlNodePtr pNode,ph7_class_instance *pObj);
 /* Defined with the namespace writers below: a declaration onto doc->oldNs. */
 static void DomNsPark(xmlNodePtr pOwner,xmlNsPtr pNs);
+static xmlNsPtr DomNsAttrStandIn(phl_xmldoc *pShell,xmlNodePtr pNode);
 /*
  * The wrapper object for one node of pDoc's tree -- the same one every time,
  * which is what makes `$doc->documentElement === $doc->documentElement` true.
@@ -1172,7 +1173,10 @@ static void DomNodeRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 		PH7_MemObjRelease(&sKey);
 		/* A namespace handle is the document's and shared, so the nsDef screen
 		 * inside the walk needs a cache to read: with none, nothing is freed. */
-		if( pCache && pNode != (xmlNodePtr)pNd->pShell->pDoc && pNode->parent == 0 ){
+		/* ...nor a namespace declaration's stand-in attribute, which the
+		 * shell owns and frees with the document. */
+		if( pCache && pNode != (xmlNodePtr)pNd->pShell->pDoc && pNode->parent == 0
+		 && DomNsAttrStandIn(pNd->pShell,pNode) == 0 ){
 			DomFreeDetached(&(*pVm),pCache,pNd->pShell,pNode);
 		}
 	}
@@ -6484,6 +6488,79 @@ DOM_METHOD(vm_builtin_DOMElement_getAttributeNodeNS)
  * alone, so a plain `k` displaced a namespaced `p:k`).  An attribute that already belongs to
  * another element of the same document is MOVED, not copied.
  */
+/*
+ * A namespace DECLARATION arriving through setAttributeNode() on php 8.4's tree:
+ * a stand-in the map handed out (and removeAttributeNode() took off), or an
+ * attribute createAttributeNS() made in the xmlns namespace. php keeps
+ * declarations as attributes, so attaching one declares its binding, and an
+ * element that already declared that prefix hands the old attribute back. Here
+ * a declaration is an xmlNs, so the binding is declared (or rebound in place)
+ * and the arriving attribute BECOMES the stand-in for it -- the same object
+ * the map answers from then on. The one it displaces keeps its own value on a
+ * parked copy of the old binding. The stand-ins are the shell's: never in a
+ * property chain, freed with the document. (Spliced in as a plain attribute,
+ * one was written as `xmlns:xmlns="…"`, declared nothing, and was freed twice.)
+ */
+static int DomSetDeclAttrNode(ph7_context *pCtx,phl_domnode *pNd,xmlAttrPtr pAttr)
+{
+	phl_xmldoc *pShell = pNd->pShell;
+	xmlNodePtr pElem = (xmlNodePtr)pNd->pNode;
+	const xmlChar *zPrefix = (pAttr->ns && pAttr->ns->prefix) ? pAttr->name : 0;
+	xmlChar *zHref;
+	xmlNsPtr pHave,pNew;
+	xmlAttrPtr pOld = 0;
+	int bStandIn = DomNsAttrStandIn(pShell,(xmlNodePtr)pAttr) != 0;
+	if( pAttr->parent == pElem ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	zHref = xmlNodeGetContent((xmlNodePtr)pAttr);
+	pHave = DomNsDeclOf(pElem,zPrefix,0);
+	if( pHave ){
+		xmlNsPtr pKeep;
+		pOld = DomNsAttr(pShell,pElem,pHave);
+		pKeep = xmlNewNs(0,pHave->href,pHave->prefix);
+		if( pOld && pKeep ){
+			DomNsPark(pElem,pKeep);
+			pOld->psvi = (void *)pKeep;
+			pOld->parent = 0;
+		}else if( pKeep ){
+			xmlFreeNs(pKeep);
+		}
+	}
+	DomNsDeclare(pElem,zPrefix,zHref ? (const char *)zHref : "");
+	if( zHref ){
+		xmlFree(zHref);
+	}
+	pNew = DomNsDeclOf(pElem,zPrefix,1);
+	if( pNew ){
+		if( !bStandIn ){
+			/* A factory-made attribute joins the shell's stand-ins: it gets a
+			 * namespace handle of its own (the stand-ins free theirs), and the
+			 * orphan list no longer owns it. */
+			xmlNsPtr pOwn = (xmlNsPtr)xmlMalloc(sizeof(xmlNs));
+			if( pOwn == 0 ){
+				return PH7_ContextMemoryError(pCtx);
+			}
+			SyZero(pOwn,sizeof(xmlNs));
+			pOwn->type = XML_NAMESPACE_DECL;
+			pOwn->href = xmlStrdup((const xmlChar *)DOM_XMLNS_NS_URI);
+			pOwn->prefix = zPrefix ? xmlStrdup((const xmlChar *)DOM_XMLNS_NAME) : 0;
+			if( SySetPut(&pShell->aNsAttrs,(const void *)&pAttr) != SXRET_OK ){
+				xmlFreeNs(pOwn);
+				return PH7_ContextMemoryError(pCtx);
+			}
+			DomAttrDetach(pShell,pAttr);
+			DomOrphanRemove(pShell,(xmlNodePtr)pAttr);
+			pAttr->ns = pOwn;
+		}
+		pAttr->psvi = (void *)pNew;
+		pAttr->parent = pElem;
+		pAttr->doc = pElem->doc;
+	}
+	DomNsReconcile(pElem,1,1);
+	return DomResultNodeOf(pCtx,pNd,(xmlNodePtr)pOld);
+}
 static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 {
 	phl_domnode *pNd = DomThisNode(pCtx);
@@ -6501,6 +6578,10 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 		 * is the Inuse Attribute refusal (the 2004 tree takes it over). */
 		if( pAttr->parent != 0 && pAttr->parent != pElem ){
 			return DomThrow(pCtx,DOM_ERR_INUSE_ATTR);
+		}
+		if( pAttr->ns && pAttr->ns->href
+		 && xmlStrEqual(pAttr->ns->href,(const xmlChar *)DOM_XMLNS_NS_URI) ){
+			return DomSetDeclAttrNode(pCtx,pNd,pAttr);
 		}
 	}
 	/* A constructed, document-less attribute is ADOPTED, like every insertion
@@ -6540,8 +6621,23 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNode)
 	phl_domnode *pNd = DomThisNode(pCtx);
 	xmlAttrPtr pAttr = nArg > 0 ? DomAttrArg(apArg[0]) : 0;
 	xmlNodePtr pElem = pNd ? (xmlNodePtr)pNd->pNode : 0;
+	xmlNsPtr pDecl;
 	if( pElem == 0 || pAttr == 0 || pAttr->parent != pElem ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
+	}
+	pDecl = DomNsAttrStandIn(pNd->pShell,(xmlNodePtr)pAttr);
+	if( pDecl ){
+		/* php 8.4's map hands a DECLARATION out as an attribute, and removing
+		 * that attribute removes the declaration -- what still needs the
+		 * binding gets it back, as removeAttribute('xmlns:p') does. The
+		 * stand-in is the shell's, never in any property chain: it only
+		 * loses its owner (an xmlUnlinkNode left it parentless and still
+		 * listed, so its wrapper freed it and the teardown freed it again). */
+		int bModern = DomThisModern(pCtx);
+		DomNsDeclRemove(pElem,pDecl);
+		DomNsReconcile(pElem,bModern,0);
+		pAttr->parent = 0;
+		return DomResultNodeOf(pCtx,pNd,(xmlNodePtr)pAttr);
 	}
 	DomAttrGoing((xmlNodePtr)pAttr);
 	xmlUnlinkNode((xmlNodePtr)pAttr);
