@@ -1884,6 +1884,116 @@ static xmlNodePtr DomFragMove(phl_xmldoc *pShell,xmlNodePtr pParent,xmlNodePtr p
 	return pFirst;
 }
 /*
+ * php 8.4's tree on its three single-node doors (appendChild, insertBefore,
+ * replaceChild): the WHATWG document rules, in php's own wording and with
+ * its own checks -- which are NOT the variadic family's (DomDocChildRefusal).
+ * Every count runs over the document's children as they stand, the node
+ * itself included: appending a document's own root to it again is "more than
+ * one element child". replaceChild (bReplace) asks the spec's replace
+ * variant, read through php's code: an element replaces only the ROOT --
+ * replacing a comment of a root-less document with an element is refused as
+ * well, xmlDocGetRootElement() being NULL there -- and a doctype replaces
+ * only the document's internal subset. pRef is insertBefore's reference /
+ * replaceChild's victim, NULL to append.
+ */
+static int DomHasChildType(xmlNodePtr p,xmlElementType eType)
+{
+	for( p = p->children ; p ; p = p->next ){
+		if( p->type == eType ){ return 1; }
+	}
+	return 0;
+}
+static int DomHasFollowingType(xmlNodePtr p,xmlElementType eType)
+{
+	for( p = p->next ; p ; p = p->next ){
+		if( p->type == eType ){ return 1; }
+	}
+	return 0;
+}
+static int DomHasPrecedingType(xmlNodePtr p,xmlElementType eType)
+{
+	for( p = p->prev ; p ; p = p->prev ){
+		if( p->type == eType ){ return 1; }
+	}
+	return 0;
+}
+static const char * DomModernDocRule(xmlNodePtr pParent,xmlNodePtr pNode,xmlNodePtr pRef,int bReplace)
+{
+	static const char zMore[] = "Cannot have more than one element child in a document";
+	static const char zText[] = "Cannot insert text as a child of a document";
+	static const char zFirst[] = "Document types must be the first child in a document";
+	int bDoc = (pParent->type == XML_DOCUMENT_NODE || pParent->type == XML_HTML_DOCUMENT_NODE);
+	xmlNodePtr p;
+	if( bDoc && (pNode->type == XML_TEXT_NODE || pNode->type == XML_CDATA_SECTION_NODE) ){
+		return zText;
+	}
+	if( !bDoc && pNode->type == XML_DTD_NODE ){
+		return "Cannot insert a document type into anything other than a document";
+	}
+	if( !bDoc ){
+		return 0;
+	}
+	if( pNode->type == XML_DOCUMENT_FRAG_NODE ){
+		int bSeen = 0;
+		for( p = pNode->children ; p ; p = p->next ){
+			if( p->type == XML_ELEMENT_NODE ){
+				if( bSeen ){
+					return zMore;
+				}
+				bSeen = 1;
+			}else if( p->type == XML_TEXT_NODE || p->type == XML_CDATA_SECTION_NODE ){
+				return zText;
+			}
+		}
+		if( !bSeen ){
+			return 0;
+		}
+		if( bReplace ){
+			for( p = pParent->children ; p ; p = p->next ){
+				if( p->type == XML_ELEMENT_NODE && p != pRef ){
+					return zMore;
+				}
+			}
+			return DomHasFollowingType(pRef,XML_DTD_NODE) ? zFirst : 0;
+		}
+		if( DomHasChildType(pParent,XML_ELEMENT_NODE) ){
+			return zMore;
+		}
+		if( pRef && (pRef->type == XML_DTD_NODE || DomHasFollowingType(pRef,XML_DTD_NODE)) ){
+			return zFirst;
+		}
+	}else if( pNode->type == XML_ELEMENT_NODE ){
+		if( bReplace ){
+			if( xmlDocGetRootElement((xmlDocPtr)pParent) != pRef ){
+				return zMore;
+			}
+			return DomHasFollowingType(pRef,XML_DTD_NODE) ? zFirst : 0;
+		}
+		if( DomHasChildType(pParent,XML_ELEMENT_NODE) ){
+			return zMore;
+		}
+		if( pRef && (pRef->type == XML_DTD_NODE || DomHasFollowingType(pRef,XML_DTD_NODE)) ){
+			return zFirst;
+		}
+	}else if( pNode->type == XML_DTD_NODE ){
+		if( bReplace ){
+			if( ((xmlDocPtr)pParent)->intSubset != (xmlDtdPtr)pRef
+			 || DomHasPrecedingType(pRef,XML_ELEMENT_NODE) ){
+				return zFirst;
+			}
+			return 0;
+		}
+		if( DomHasChildType(pParent,XML_DTD_NODE) ){
+			return "Cannot have more than one document type";
+		}
+		if( (pRef && DomHasPrecedingType(pRef,XML_ELEMENT_NODE))
+		 || (pRef == 0 && DomHasChildType(pParent,XML_ELEMENT_NODE)) ){
+			return zFirst;
+		}
+	}
+	return 0;
+}
+/*
  * DOMNode::appendChild(DOMNode $node): DOMNode
  *
  * Note the argument reaches C already screened -- `$n->appendChild(1)` is a
@@ -1902,6 +2012,11 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 		return rc;
 	}
 	iErr = DomLinkRefusalPre((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode);
+	/* php 8.4's pre-insert adopts nothing: a node of NO document (a doctype
+	 * its DOMImplementation made) is Wrong Document there. */
+	if( iErr == 0 && ((xmlNodePtr)pChd->pNode)->doc == 0 && DomThisModern(pCtx) ){
+		iErr = DOM_ERR_WRONG_DOC;
+	}
 	if( iErr == 0 ){
 		iErr = DomLinkCycle((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode);
 	}
@@ -1943,6 +2058,12 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 				: DomThrowSentenceFor(pCtx,DomThisDoc(pCtx),DOM_ERR_HIERARCHY,zMsg);
 		}
 	}
+	if( DomThisModern(pCtx) ){
+		const char *zMsg = DomModernDocRule((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode,0,0);
+		if( zMsg ){
+			return DomThrowSentence(pCtx,DOM_ERR_HIERARCHY,zMsg);
+		}
+	}
 	if( ((xmlNodePtr)pChd->pNode)->type == XML_ATTRIBUTE_NODE ){
 		return DomMutatorAttrAttach(pCtx,pPar,pChd,apArg[0]);
 	}
@@ -1977,6 +2098,9 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 		return rc;
 	}
 	iErr = DomLinkRefusalPre(pParent,pChild);
+	if( iErr == 0 && pChild->doc == 0 && DomThisModern(pCtx) ){
+		iErr = DOM_ERR_WRONG_DOC;   /* see appendChild */
+	}
 	if( iErr == 0 ){
 		iErr = DomLinkCycle(pParent,pChild);
 	}
@@ -2014,6 +2138,13 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	}
 	if( iErr ){
 		return DomThrow(pCtx,iErr);
+	}
+	if( DomThisModern(pCtx) ){
+		/* asked with the reference as given, before the self-reference slide */
+		const char *zMsg = DomModernDocRule(pParent,pChild,pAnchor,0);
+		if( zMsg ){
+			return DomThrowSentence(pCtx,DOM_ERR_HIERARCHY,zMsg);
+		}
 	}
 	if( pAnchor == pChild ){
 		/* A node inserted before ITSELF goes before its own next sibling, as
@@ -2195,6 +2326,12 @@ DOM_METHOD(vm_builtin_DOMNode_replaceChild)
 	}
 	if( iErr ){
 		return DomThrow(pCtx,iErr);
+	}
+	if( DomThisModern(pCtx) ){
+		const char *zMsg = DomModernDocRule(pParent,pChild,pVictim,1);
+		if( zMsg ){
+			return DomThrowSentence(pCtx,DOM_ERR_HIERARCHY,zMsg);
+		}
 	}
 	/* The constructed-node adoption, php's "document assignment" step. */
 	DomAdoptIntoRecv(pCtx,apArg[0],pNew);
