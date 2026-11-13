@@ -4129,7 +4129,7 @@ case PH7_OP_LOAD:{
 			 * that must stay quiet (isset/empty — see PH7_CompileVariable);
 			 * vivifying contexts never get here because they pass iP1 = 0. */
 			const char *zDeferName = (const char *)pInstr->p3;
-			if( pInstr->iP2 == 0 ){
+			if( pInstr->iP2 == 0 || pInstr->iP2 == 7 ){
 				VmOwnBorrowedOperands(&(*pVm),pStack,pTos);
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
@@ -4144,6 +4144,12 @@ case PH7_OP_LOAD:{
 				MemObjSetType(pTos,MEMOBJ_NULL);
 			}
 			pTos->nIdx = SXU32_HIGH; /* Mark as constant */
+			if( pInstr->iP2 == 7 ){
+				/* An array literal's key variable: php's insert keys an undefined
+				 * one as "" -- the warning above, and no null-offset deprecation. */
+				SyBlobReset(&pTos->sBlob);
+				MemObjSetType(pTos,MEMOBJ_STRING);
+			}
 			if( pInstr->iP2 == 3 ){
 				/* D1 deferred call argument: the variable does not exist, but we do not
 				 * know yet whether the callee wants it by-ref (materialize + bind) or

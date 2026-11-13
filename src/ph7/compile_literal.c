@@ -2047,6 +2047,28 @@ static int GenStateArrayEntryMayAlias(SyToken *pStart,SyToken *pEnd)
 	return 0;
 }
 /*
+ * Is this key a plain `$name` -- a php CV, which the element insert reads itself
+ * after the value? `$this` and the superglobals are fetched by an instruction of
+ * their own, before the value, as any other expression.
+ */
+static int GenStateArrayKeyIsPlainVar(SyToken *pStart,SyToken *pEnd)
+{
+	static const char *azFetched[] = { "this","GLOBALS","_GET","_POST","_COOKIE","_SERVER",
+		"_ENV","_REQUEST","_FILES","_SESSION" };
+	sxu32 i;
+	if( pEnd - pStart != 2 || (pStart[0].nType & PH7_TK_DOLLAR) == 0
+	 || (pStart[1].nType & (PH7_TK_ID|PH7_TK_KEYWORD)) == 0 ){
+		return 0;
+	}
+	for( i = 0 ; i < sizeof(azFetched)/sizeof(azFetched[0]) ; i++ ){
+		sxu32 nLen = (sxu32)SyStrlen(azFetched[i]);
+		if( pStart[1].sData.nByte == nLen && SyMemcmp(pStart[1].sData.zString,azFetched[i],nLen) == 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
  * Compile the body of an array literal (shared by array() and short syntax []).
  * Assumes pGen->pIn points to the first content token and pGen->pEnd points
  * one past the last content token (i.e. the delimiters have been excluded).
@@ -2069,6 +2091,7 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 	 * is. */
 	sxi32 nPushed = 0;   /* stack slots this literal has pushed */
 	sxu32 nValFirst = 0; /* where the entry's value starts in the bytecode */
+	SyToken *pLateKey = 0; /* a plain-variable key, compiled behind its value */
 	int bAliasable = 0;  /* ...and whether any of them can be a view of live storage */
 	sxu32 nLitFirst = PH7_VmInstrLength(pGen->pVm);   /* where the literal starts */
 	sxu32 nErrBefore = pGen->nErr;
@@ -2205,7 +2228,14 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 				}
 				return SXRET_OK;
 			}
-			/* Compile the expression holding the key */
+			/* Compile the expression holding the key. A plain variable is php's CV
+			 * operand: ADD_ARRAY_ELEMENT reads it itself, AFTER the value ran, so it
+			 * is compiled behind the value (below). */
+			pLateKey = GenStateArrayKeyIsPlainVar(pKey,pCur) ? pKey : 0;
+			if( pLateKey ){
+				pCur++; /* Jump the '=>' operator */
+				goto KeyDone;
+			}
 			if( nPushed > 0 && bAliasable && GenStateArrayEntryRunsCode(pKey,pCur) ){
 				PH7_VmEmitInstr(pGen->pVm,PH7_OP_SNAPSHOT,nPushed,0,0,0);
 			}
@@ -2221,7 +2251,8 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 			/* Reset back the cursor and point to the entry value */
 			pCur = pKey;
 		}
-		if( rc == SXERR_EMPTY ){
+KeyDone:
+		if( rc == SXERR_EMPTY && pLateKey == 0 ){
 			/* No key given: load the nil, TAGGED so LOAD_MAP knows this is an absent key
 			 * (auto-index) rather than an explicit `null =>` one, which php deprecates. */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,PH7_LOADC_NOKEY,0 /* nil index */,0,0);
@@ -2359,6 +2390,24 @@ static sxi32 GenStateCompileArrayBody(ph7_gen_state *pGen)
 		}else if( iEmitRef && !pGen->bRefElemIsThis ){
 			/* Emit the load reference instruction */
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_REF,0,0,0,0);
+		}
+		if( pLateKey ){
+			/* The key variable, read now -- after its value, as php's element insert
+			 * reads it -- and swapped under the value. An undefined one is the ""
+			 * key php warns for and does not deprecate (LOAD mode 7). */
+			VmInstr *pKeyLoad;
+			rc = GenStateCompileArrayEntry(&(*pGen),pLateKey,&pLateKey[2],EXPR_FLAG_RDONLY_LOAD,0);
+			if( rc == SXERR_ABORT ){
+				return SXERR_ABORT;
+			}
+			pKeyLoad = PH7_VmPeekInstr(pGen->pVm);
+			if( pKeyLoad && pKeyLoad->iOp == PH7_OP_LOAD && pKeyLoad->iP1 == 1 && pKeyLoad->iP2 == 0 ){
+				pKeyLoad->iP2 = 7;
+			}
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_SWAP,0,0,0,0);
+			nPushed++;
+			bAliasable = 1;
+			pLateKey = 0;
 		}
 		pGen->bRefElemIsThis = 0;
 		xValidator = 0;
