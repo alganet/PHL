@@ -4750,6 +4750,83 @@ static void DomC14NShowMinted(DomNsHide *pHide)
 	if( pHide->apNs ){ xmlFree(pHide->apNs); }
 	if( pHide->apPrev ){ xmlFree(pHide->apPrev); }
 }
+/*
+ * ...and the bindings php 8.4's attribute doors park on the document
+ * (setAttributeNS, createAttributeNS): declared on no element, so libxml's
+ * canonicalizer writes `k2="2"` with no declaration at all. php's relink pass
+ * gives every element a declaration for each of its attributes' namespaces
+ * whose prefix the element does not already declare -- `xmlns="urn:b"` for an
+ * unprefixed one -- so for the run each parked binding gets a copy on its
+ * element, taken off and freed after.
+ */
+static void DomC14NDeclareParked(DomNsHide *pAdd,xmlNodePtr pRoot)
+{
+	xmlNodePtr pCur = pRoot;
+	SyZero(pAdd,sizeof(*pAdd));
+	while( pCur ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlAttrPtr pAttr;
+			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
+				xmlNsPtr pNs = pAttr->ns,pHave,pNew;
+				if( pNs == 0 || pNs->href == 0 || !DomNsIsParked(pCur->doc,pNs)
+				 || (pNs->prefix && xmlStrEqual(pNs->prefix,(const xmlChar *)"xml")) ){
+					continue;
+				}
+				for( pHave = pCur->nsDef ; pHave ; pHave = pHave->next ){
+					if( xmlStrEqual(pHave->prefix,pNs->prefix) ){
+						break;
+					}
+				}
+				if( pHave ){
+					continue;
+				}
+				if( pAdd->nUsed >= pAdd->nAlloc ){
+					int nNew = pAdd->nAlloc ? pAdd->nAlloc * 2 : 8;
+					xmlNodePtr *a1 = (xmlNodePtr *)xmlRealloc(pAdd->apOwner,(size_t)nNew * sizeof(xmlNodePtr));
+					xmlNsPtr *a2;
+					if( a1 == 0 ){
+						return;
+					}
+					pAdd->apOwner = a1;
+					a2 = (xmlNsPtr *)xmlRealloc(pAdd->apNs,(size_t)nNew * sizeof(xmlNsPtr));
+					if( a2 == 0 ){
+						return;
+					}
+					pAdd->apNs = a2;
+					pAdd->nAlloc = nNew;
+				}
+				pNew = xmlNewNs(0,pNs->href,pNs->prefix);
+				if( pNew == 0 ){
+					return;
+				}
+				/* at the head, as php's alloc does */
+				pNew->next = pCur->nsDef;
+				pCur->nsDef = pNew;
+				pAdd->apOwner[pAdd->nUsed] = pCur;
+				pAdd->apNs[pAdd->nUsed] = pNew;
+				pAdd->nUsed++;
+			}
+		}
+		pCur = DomWalkNext(pCur,pRoot);
+	}
+}
+static void DomC14NUndeclareParked(DomNsHide *pAdd)
+{
+	int i;
+	for( i = pAdd->nUsed - 1 ; i >= 0 ; --i ){
+		xmlNodePtr pOwner = pAdd->apOwner[i];
+		xmlNsPtr pNs = pAdd->apNs[i],*pp;
+		for( pp = &pOwner->nsDef ; *pp ; pp = &(*pp)->next ){
+			if( *pp == pNs ){
+				*pp = pNs->next;
+				break;
+			}
+		}
+		xmlFreeNs(pNs);
+	}
+	if( pAdd->apOwner ){ xmlFree(pAdd->apOwner); }
+	if( pAdd->apNs ){ xmlFree(pAdd->apNs); }
+}
 static void DomC14NHoldDefaults(DomNsHold *pHold,xmlNodePtr pRoot)
 {
 	xmlNodePtr pCur = pRoot;
@@ -10925,6 +11002,12 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 	xmlNodeSetPtr pSet = 0;
 	sxu32 nMark,n;
 	int nOut;
+	DomNsHold sDefaults;
+	DomNsHide sMinted,sParked;
+	int bPrep = 0;
+	DomNsHoldInit(&sDefaults);
+	SyZero(&sMinted,sizeof(sMinted));
+	SyZero(&sParked,sizeof(sParked));
 	*pzOut = 0;
 	sPrefixes.apPrefix = 0;
 	SyBlobInit(&sPrefixes.sPool,&pVm->sAllocator);
@@ -10949,6 +11032,18 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 		*pRc = PH7_VmThrowException(pCtx,"Error","Node must be associated with a document");
 		nOut = -1;
 		goto done;
+	}
+	/* Only php's namespaced tree resolves the namespaces this way; the 2004
+	 * one canonicalizes the declarations exactly as they stand. php relinks
+	 * BEFORE anything is evaluated, so the node set a node's canonicalization
+	 * selects (its namespace nodes included) and a caller's $xpath query both
+	 * see the declarations the run adds. */
+	if( DomThisModern(pCtx) && xmlDocGetRootElement(pNode->doc) ){
+		xmlNodePtr pRoot = xmlDocGetRootElement(pNode->doc);
+		DomC14NHideMinted(&sMinted,pRoot);
+		DomC14NHoldDefaults(&sDefaults,pRoot);
+		DomC14NDeclareParked(&sParked,pRoot);
+		bPrep = 1;
 	}
 	if( pXPath ){
 		ph7_value *pQuery = ph7_array_fetch(pXPath,"query",(int)sizeof("query")-1);
@@ -11037,11 +11132,6 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 	{
 		xmlBufferPtr pBuf = xmlBufferCreate();
 		xmlOutputBufferPtr pOut = pBuf ? xmlOutputBufferCreateBuffer(pBuf,0) : 0;
-		xmlNodePtr pRoot = xmlDocGetRootElement(pNode->doc);
-		DomNsHold sDefaults;
-		DomNsHide sMinted;
-		DomNsHoldInit(&sDefaults);
-		SyZero(&sMinted,sizeof(sMinted));
 		if( pOut == 0 ){
 			if( pBuf ){
 				xmlBufferFree(pBuf);
@@ -11049,19 +11139,11 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 			nOut = -1;
 			goto done;
 		}
-		/* Only php's namespaced tree resolves the default namespace this way;
-		 * the 2004 one canonicalizes the declarations exactly as they stand. */
-		if( DomThisModern(pCtx) && pRoot ){
-			DomC14NHideMinted(&sMinted,pRoot);
-			DomC14NHoldDefaults(&sDefaults,pRoot);
-		}
 		nMark = PH7_LibxmlCaptureBegin(pVm);
 		nOut = xmlC14NDocSaveTo(pNode->doc,pSet,
 			bExclusive ? XML_C14N_EXCLUSIVE_1_0 : XML_C14N_1_0,
 			sPrefixes.apPrefix,bComments,pOut);
 		PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
-		DomNsReleaseParked(&sDefaults);
-		DomC14NShowMinted(&sMinted);
 		xmlOutputBufferFlush(pOut);
 		if( nOut >= 0 ){
 			const xmlChar *zBuf = xmlBufferContent(pBuf);
@@ -11087,6 +11169,11 @@ done:
 	}
 	if( pXCtx ){
 		xmlXPathFreeContext(pXCtx);
+	}
+	if( bPrep ){
+		DomC14NUndeclareParked(&sParked);
+		DomNsReleaseParked(&sDefaults);
+		DomC14NShowMinted(&sMinted);
 	}
 	if( sPrefixes.apPrefix ){
 		SyMemBackendFree(&pVm->sAllocator,(void *)sPrefixes.apPrefix);
