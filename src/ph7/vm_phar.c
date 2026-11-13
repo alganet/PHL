@@ -3430,6 +3430,74 @@ static int PharPathMissing(ph7_vm *pVm,const char *zPath)
  */
 static const char zPharNoArchive[] = "unable to open phar for reading";
 static int PharSigSentence(const char *zErr);
+/*
+ * Under open_basedir, the warnings php's own url splitter raises on the way
+ * (phar_detect_phar_fname_ext, executable 2, not for create): it tries every dot
+ * of the path as an archive extension running to the next `/` and STATS the name
+ * up to it -- each stat open_basedir refuses is a warning naming the running
+ * function, once per candidate, until one names a file. The answer itself is the
+ * walk below's; only the diagnostics are replayed.
+ */
+static void PharBasedirWalkWarn(ph7_vm *pVm,const char *zUrl,int nUrl)
+{
+	const ph7_vfs *pVfs = pVm->pEngine ? pVm->pEngine->pVfs : 0;
+	char zFn[128];
+	const char *zFnName = 0;
+	int iPos,iEnd,i;
+	if( SyBlobLength(&pVm->sOpenBasedir) == 0 || pVm->nBasedirOff > 0 || nUrl < 2 ){
+		return;
+	}
+	/* an alias, or an archive already open under a leading run: no walk */
+	for( i = 0 ; i < nUrl && !PHAR_SPLIT_SEP(zUrl[i]) ; ++i ){}
+	if( i > 0 && i < nUrl && PharFindByAlias(pVm,zUrl,i) ){
+		return;
+	}
+	for( i = 1 ; i <= nUrl ; ++i ){
+		if( (i == nUrl || PHAR_SPLIT_SEP(zUrl[i])) && PharFindByPath(pVm,zUrl,i) ){
+			return;
+		}
+	}
+	if( pVm->pNativeCall && pVm->pNativeCall->pName ){
+		const SyString *pName = pVm->pNativeCall->pName;
+		const ph7_class *pClass = pVm->pNativeCall->pClass;
+		if( pClass ){
+			SyBufferFormat(zFn,sizeof(zFn),"%z::%z",&pClass->sName,pName);
+		}else{
+			SyBufferFormat(zFn,sizeof(zFn),"%z",pName);
+		}
+		zFnName = zFn;
+	}else if( pVm->zOpenCaller ){
+		zFnName = pVm->zOpenCaller;
+	}
+	for( iPos = 1 ; iPos < nUrl && zUrl[iPos] != '.' ; ++iPos ){}
+	while( iPos < nUrl ){
+		SyBlob sTry;
+		int bStop = 0;
+		while( iPos < nUrl && PHAR_SPLIT_SEP(zUrl[iPos - 1]) ){
+			for( ++iPos ; iPos < nUrl && zUrl[iPos] != '.' ; ++iPos ){}
+		}
+		if( iPos >= nUrl ){
+			return;
+		}
+		for( iEnd = iPos ; iEnd < nUrl && !PHAR_SPLIT_SEP(zUrl[iEnd]) ; ++iEnd ){}
+		if( iEnd - iPos < 50 && iPos + 1 < nUrl && zUrl[iPos + 1] != '.'
+		 && !PHAR_SPLIT_SEP(zUrl[iPos + 1]) ){
+			SyBlobInit(&sTry,&pVm->sAllocator);
+			SyBlobAppend(&sTry,zUrl,(sxu32)iEnd);
+			SyBlobNullAppend(&sTry);
+			if( PH7_VmBasedirRefused(pVm,zFnName,(const char *)SyBlobData(&sTry)) ){
+				/* the stat failed, and said so: the next candidate */
+			}else if( pVfs && pVfs->xIsfile && pVfs->xIsfile((const char *)SyBlobData(&sTry)) == PH7_OK ){
+				bStop = 1;   /* a file: this candidate is the archive */
+			}
+			SyBlobRelease(&sTry);
+		}
+		if( bStop || iEnd >= nUrl ){
+			return;   /* (a candidate with no `/` after it is php's last) */
+		}
+		for( iPos = iPos + 1 ; iPos < nUrl && zUrl[iPos] != '.' ; ++iPos ){}
+	}
+}
 static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	const char **pzEnt,int *pnEnt,const char **pzErr)
 {
@@ -3441,6 +3509,7 @@ static phl_phar * PharResolveUrl(ph7_vm *pVm,const char *zUrl,int nUrl,
 	while( nUrl > 1 && PHAR_SPLIT_SEP(zUrl[0]) && PHAR_SPLIT_SEP(zUrl[1]) ){
 		zUrl++; nUrl--;
 	}
+	PharBasedirWalkWarn(&(*pVm),zUrl,nUrl);
 	/* The alias form: one component, then `/` -- without the slash php's
 	 * splitter takes the alias for an archive given without its root. */
 	for( nFirst = 0 ; nFirst < nUrl && !PHAR_SPLIT_SEP(zUrl[nFirst]) ; ++nFirst ){}
