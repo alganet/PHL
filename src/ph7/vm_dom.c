@@ -17657,6 +17657,33 @@ static int CssReadNth(css_sel *p,long *pa,long *pb)
 		p->i = iTok;
 		return CssFailToken(p);
 	}
+	if( !bNum && iSign < 0 && !(p->i < p->n && (p->z[p->i] == 'n' || p->z[p->i] == 'N')) ){
+		/* a `-` that starts neither a number nor an identifier is a delim
+		 * token of its own, and An+B names it */
+		p->i = iTok + 1;
+		return CssFailNamed(p,CSS_E_TOKEN,"-",1);
+	}
+	if( p->i < p->n && (p->z[p->i] == 'n' || p->z[p->i] == 'N') ){
+		/* the identifier (or a number's unit) must be `n`, `n-` or `n-`
+		 * and digits (that last read below); `nx`, `nn`, `2nx` are that
+		 * whole token, refused -- an identifier's leading `-` its own */
+		int jEnd = p->i + 1;
+		while( jEnd < p->n && CssIsNameChar((unsigned char)p->z[jEnd]) ){
+			jEnd++;
+		}
+		if( jEnd > p->i + 1 && p->z[p->i+1] != '-' ){
+			if( bNum ){
+				p->i = iTok;
+				return CssFailToken(p);
+			}
+			{
+				int iId = (iSign < 0 && p->i == iTok + 1) ? iTok : p->i;
+				int rcF = CssFailNamed(p,CSS_E_TOKEN,&p->z[iId],jEnd - iId);
+				p->i = jEnd;
+				return rcF;
+			}
+		}
+	}
 	if( p->i < p->n && (p->z[p->i] == 'n' || p->z[p->i] == 'N') ){
 		bN = 1;
 		p->i++;
@@ -18083,6 +18110,14 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 			 && SyMemcmp(SyBlobData(&p->sTok),"END-OF-FILE",sizeof("END-OF-FILE")-1) == 0 ){
 				SyBlobReset(&p->sTok);
 				p->iErr = CSS_E_EOFFN;
+			}else if( p->iErr == CSS_E_TOKEN && SyBlobLength(&p->sTok) == 1
+			 && *(const char *)SyBlobData(&p->sTok) == ')' ){
+				/* ...and one that runs into the function's `)` is lexbor's
+				 * empty function */
+				SyBlobReset(&p->sTok);
+				SyBlobAppend(&p->sTok,zName,(sxu32)nLen);
+				SyBlobAppend(&p->sTok,"()",2);
+				p->iErr = CSS_E_EMPTYFN;
 			}
 			return 0;
 		}
