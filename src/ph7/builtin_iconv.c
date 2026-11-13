@@ -104,6 +104,10 @@
  * waiting for its low half. ICV_U7_B64 is the open run; 0 is the direct state.
  */
 #define ICV_UTF7       (ICV_WIDE0 + 12)
+/* ...and its IMAP variant (RFC 3501): `&` opens a run, `,` stands for `/`, the
+ * direct set is printable ASCII but `&`, and a run always closes with `-`. */
+#define ICV_UTF7IMAP   (ICV_WIDE0 + 13)
+#define IcvIsUtf7(e)   ((e) == ICV_UTF7 || (e) == ICV_UTF7IMAP)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -186,10 +190,10 @@ static const struct IcvEncName {
 	 * checks a value is the converter writing it, and the two UCS-4 ones write
 	 * whatever they are handed (IcvEncodeFrom). Into itself it has no step. */
 	{ "WCHAR_T",          ICV_WCHAR_T },
-	/* (UNICODE-1-1-UTF-7 and UTF-7-IMAP are not this converter: glibc
-	 * answers the first with nothing and the second with one of its own) */
+	/* (UNICODE-1-1-UTF-7 glibc answers with nothing) */
 	{ "UTF-7",            ICV_UTF7    },
 	{ "UTF7",             ICV_UTF7    },
+	{ "UTF-7-IMAP",       ICV_UTF7IMAP },
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
 	{ "ISO8859-1",        ICV_LATIN1 },
@@ -590,20 +594,23 @@ static const icv_translit * IcvTranslitFind(const icv_translit *aTab,int nTab,sx
  * times it went round.
  */
 static int IcvDecodeWide(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0);
-/* A base64 digit's value in UTF-7's alphabet, or -1. */
-static int IcvU7B64Val(unsigned int c)
+/* A base64 digit's value in UTF-7's alphabet (IMAP's when bImap), or -1. */
+static int IcvU7B64Val(unsigned int c,int bImap)
 {
 	if( c >= 'A' && c <= 'Z' ) return (int)(c - 'A');
 	if( c >= 'a' && c <= 'z' ) return (int)(c - 'a') + 26;
 	if( c >= '0' && c <= '9' ) return (int)(c - '0') + 52;
 	if( c == '+' ) return 62;
-	if( c == '/' ) return 63;
+	if( c == (bImap ? ',' : '/') ) return 63;
 	return -1;
 }
 /* What glibc's decoder takes as itself outside a run: RFC 2152's direct and
  * optional-direct characters, with TAB, CR and LF -- but neither `\` nor `~`. */
-static int IcvU7DecDirect(unsigned int c)
+static int IcvU7DecDirect(unsigned int c,int bImap)
 {
+	if( bImap ){
+		return c >= 0x20 && c <= 0x7E && c != '&';
+	}
 	return c == '\t' || c == '\n' || c == '\r'
 		|| (c >= 0x20 && c <= 0x7D && c != '+' && c != '\\');
 }
@@ -617,17 +624,19 @@ static int IcvU7DecDirect(unsigned int c)
  * zero. The INPUT ending inside a run drops whatever was owed. Every refusal
  * puts the state back to direct, as glibc's does.
  */
-static int IcvDecodeUtf7(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+static int IcvDecodeUtf7(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0,int bImap)
 {
 	unsigned int st = (unsigned int)*pG0;
 	unsigned int c = z[0];
+	unsigned int cShift = bImap ? '&' : '+';
 	if( st & ICV_U7_B64 ){
-		int v = IcvU7B64Val(c);
+		int v = IcvU7B64Val(c,bImap);
 		unsigned int nb = st & 0xF,acc = (st >> 4) & 0x7FFF;
 		unsigned int bHigh = (st >> 19) & 1,iHigh = (st >> 20) & 0x3FF;
 		if( v < 0 ){
 			*pG0 = 0;
-			if( bHigh || nb >= 6 || acc != 0 ){
+			if( bHigh || nb >= 6 || acc != 0 || (bImap && c != '-') ){
+				/* (IMAP closes a run with `-` and nothing else) */
 				*pErr = ICV_ILLEGAL_SEQ;
 				return 0;
 			}
@@ -678,13 +687,13 @@ static int IcvDecodeUtf7(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *
 			return 1;
 		}
 	}
-	if( c == '+' ){
+	if( c == cShift ){
 		if( n < 2 ){
 			*pErr = ICV_ILLEGAL_CHAR;
 			return 0;
 		}
 		if( z[1] == '-' ){
-			*pCp = '+';
+			*pCp = cShift;
 			return 2;
 		}
 		*pG0 = (int)ICV_U7_B64;
@@ -692,7 +701,7 @@ static int IcvDecodeUtf7(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *
 		*pErr = ICV_SHIFTED;
 		return 1;
 	}
-	if( IcvU7DecDirect(c) ){
+	if( IcvU7DecDirect(c,bImap) ){
 		*pCp = c;
 		return 1;
 	}
@@ -725,8 +734,8 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	if( IcvIsWide(iEnc) ){
 		return IcvDecodeWide(z,n,iEnc,pCp,pErr,pG0);
 	}
-	if( iEnc == ICV_UTF7 ){
-		return IcvDecodeUtf7(z,n,pCp,pErr,pG0);
+	if( IcvIsUtf7(iEnc) ){
+		return IcvDecodeUtf7(z,n,pCp,pErr,pG0,iEnc == ICV_UTF7IMAP);
 	}
 	if( IcvIsPage(iEnc) ){
 		sxu32 cp = PH7_MbPageDecode(iEnc - ICV_PAGE0,(unsigned char)c);
@@ -954,36 +963,42 @@ static void IcvWidePut(SyBlob *pOut,sxu32 u,int nUnit,int bLe)
  */
 static const char zIcvU7B64[] =
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static const char zIcvU7ImapB64[] =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
 /* What glibc's encoder writes as itself: RFC 2152's set D, SPACE, TAB, CR, LF. */
-static int IcvU7EncDirect(sxu32 c)
+static int IcvU7EncDirect(sxu32 c,int bImap)
 {
+	if( bImap ){
+		return c >= 0x20 && c <= 0x7E && c != '&';
+	}
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
 		|| c == ' ' || c == '\t' || c == '\r' || c == '\n'
 		|| c == '\'' || c == '(' || c == ')' || c == ',' || c == '-' || c == '.'
 		|| c == '/' || c == ':' || c == '?';
 }
 /* One 16-bit unit into the open run: six bits a digit, the rest owed. */
-static void IcvU7PutUnit(SyBlob *pOut,sxu32 u,int *pG0)
+static void IcvU7PutUnit(SyBlob *pOut,sxu32 u,int *pG0,int bImap)
 {
+	const char *zAlpha = bImap ? zIcvU7ImapB64 : zIcvU7B64;
 	unsigned int st = (unsigned int)*pG0;
 	unsigned int nb = st & 0xF;
 	sxu32 acc = ((st >> 4) & 0xF);
 	acc = (acc << 16) | (u & 0xFFFF);
 	nb += 16;
 	while( nb >= 6 ){
-		SyBlobAppend(pOut,&zIcvU7B64[(acc >> (nb - 6)) & 0x3F],1);
+		SyBlobAppend(pOut,&zAlpha[(acc >> (nb - 6)) & 0x3F],1);
 		nb -= 6;
 	}
 	acc &= (1u << nb) - 1;
 	*pG0 = (int)(ICV_U7_B64 | nb | (acc << 4));
 }
 /* Close an open run: the owed bits as one last digit, zero-padded. */
-static void IcvU7CloseRun(SyBlob *pOut,int *pG0)
+static void IcvU7CloseRun(SyBlob *pOut,int *pG0,int bImap)
 {
 	unsigned int st = (unsigned int)*pG0;
 	unsigned int nb = st & 0xF,acc = (st >> 4) & 0xF;
 	if( nb > 0 ){
-		SyBlobAppend(pOut,&zIcvU7B64[(acc << (6 - nb)) & 0x3F],1);
+		SyBlobAppend(pOut,&(bImap ? zIcvU7ImapB64 : zIcvU7B64)[(acc << (6 - nb)) & 0x3F],1);
 	}
 	*pG0 = 0;
 }
@@ -991,7 +1006,9 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 {
 	unsigned char zEnc[6];
 	int n = 0;
-	if( iEnc == ICV_UTF7 ){
+	if( IcvIsUtf7(iEnc) ){
+		int bImap = iEnc == ICV_UTF7IMAP;
+		char cShift = bImap ? '&' : '+';
 		/* A direct character closes an open run, behind a `-` only where it
 		 * would otherwise read as part of it (a base64 digit, or `-`). `+`
 		 * outside a run is `+-`; everything else goes into a run, surrogate
@@ -999,10 +1016,10 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		if( cp > 0x10FFFF ){
 			return 0;
 		}
-		if( IcvU7EncDirect(cp) ){
+		if( IcvU7EncDirect(cp,bImap) ){
 			if( (unsigned int)*pG0 & ICV_U7_B64 ){
-				IcvU7CloseRun(pOut,pG0);
-				if( IcvU7B64Val(cp) >= 0 || cp == '-' ){
+				IcvU7CloseRun(pOut,pG0,bImap);
+				if( bImap || IcvU7B64Val(cp,0) >= 0 || cp == '-' ){
 					SyBlobAppend(pOut,"-",1);
 				}
 			}
@@ -1010,19 +1027,25 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 			SyBlobAppend(pOut,zEnc,1);
 			return 1;
 		}
+		if( bImap && cp == '&' && ((unsigned int)*pG0 & ICV_U7_B64) ){
+			/* IMAP's `&` is never a unit: the run closes, then `&-` */
+			IcvU7CloseRun(pOut,pG0,1);
+			SyBlobAppend(pOut,"-",1);
+		}
 		if( ((unsigned int)*pG0 & ICV_U7_B64) == 0 ){
-			if( cp == '+' ){
-				SyBlobAppend(pOut,"+-",2);
+			if( (sxu32)(unsigned char)cShift == cp ){
+				SyBlobAppend(pOut,&cShift,1);
+				SyBlobAppend(pOut,"-",1);
 				return 1;
 			}
-			SyBlobAppend(pOut,"+",1);
+			SyBlobAppend(pOut,&cShift,1);
 			*pG0 = (int)ICV_U7_B64;
 		}
 		if( cp > 0xFFFF ){
-			IcvU7PutUnit(pOut,0xD800 + ((cp - 0x10000) >> 10),pG0);
-			IcvU7PutUnit(pOut,0xDC00 + ((cp - 0x10000) & 0x3FF),pG0);
+			IcvU7PutUnit(pOut,0xD800 + ((cp - 0x10000) >> 10),pG0,bImap);
+			IcvU7PutUnit(pOut,0xDC00 + ((cp - 0x10000) & 0x3FF),pG0,bImap);
 		}else{
-			IcvU7PutUnit(pOut,cp,pG0);
+			IcvU7PutUnit(pOut,cp,pG0,bImap);
 		}
 		return 1;
 	}
@@ -1160,10 +1183,10 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
  */
 static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 {
-	if( iEnc == ICV_UTF7 ){
+	if( IcvIsUtf7(iEnc) ){
 		/* the end of the output closes a run with its `-` whatever follows */
 		if( (unsigned int)*pG0 & ICV_U7_B64 ){
-			IcvU7CloseRun(pOut,pG0);
+			IcvU7CloseRun(pOut,pG0,iEnc == ICV_UTF7IMAP);
 			SyBlobAppend(pOut,"-",1);
 		}
 		return;
@@ -1306,7 +1329,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
-	if( IcvIsWide(iFrom) || iFrom == ICV_UTF7 ){
+	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
 		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
@@ -1320,13 +1343,13 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
-			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || iFrom == ICV_UTF7) ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom)) ){
 				/* glibc's wide decoders honour the library's ignore on the
 				 * INPUT side too: a refused unit is stepped over whole and
 				 * the call carries on, to report it at the end. That is the
 				 * decoding step's own report, not a dropped character's: a
 				 * truncated tail after it is still incomplete. */
-				i += iFrom == ICV_UTF7 ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
+				i += IcvIsUtf7(iFrom) ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
 				bSkipped = 1;
 				continue;
 			}
@@ -1465,12 +1488,12 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
  */
 static int IcvCdFlush(icv_cd *pCd,SyBlob *pOut,sxi64 *pnLeft)
 {
-	if( pCd->pTo->iEnc == ICV_UTF7 && ((unsigned int)pCd->iG0Out & ICV_U7_B64) ){
+	if( IcvIsUtf7(pCd->pTo->iEnc) && ((unsigned int)pCd->iG0Out & ICV_U7_B64) ){
 		sxi64 nNeed = (((unsigned int)pCd->iG0Out & 0xF) ? 1 : 0) + 1;
 		if( *pnLeft < nNeed ){
 			return ICV_TOO_BIG;
 		}
-		IcvEncodeShiftAscii(pOut,ICV_UTF7,&pCd->iG0Out);
+		IcvEncodeShiftAscii(pOut,pCd->pTo->iEnc,&pCd->iG0Out);
 		*pnLeft -= nNeed;
 	}
 	if( pCd->pTo->iEnc == ICV_ISO2022JP && pCd->iG0Out != ICV_G0_ASCII ){
@@ -1839,7 +1862,7 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || sCs.iEnc == ICV_UTF7 ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
