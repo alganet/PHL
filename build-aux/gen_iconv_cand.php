@@ -28,7 +28,7 @@ $out = $argv[1] ?? (__DIR__ . '/../src/ph7/builtin_iconv_cand.h');
 const TARGETS = ['ISO-8859-1', 'CP1252', 'CP1254', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4',
     'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-9', 'ISO-8859-10',
     'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16', 'CP1251', 'IBM866', 'KOI8-R',
-    'KOI8-U', 'ARMSCII-8', 'IBM850', 'ISO-2022-JP', 'UCS-2LE'];
+    'KOI8-U', 'ARMSCII-8', 'IBM850', 'ISO-2022-JP', 'UCS-2LE', 'EUC-KR', 'CP949'];
 /* ㎕ into ISO-2022-JP: glibc writes the JIS X 0208 cell of µ WITHOUT the shift
  * into that set, so its answer is the two ASCII bytes `&L` -- a defect of
  * glibc's stateful transliteration, not a candidate anyone could choose. */

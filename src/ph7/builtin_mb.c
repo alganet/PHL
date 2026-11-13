@@ -1666,6 +1666,28 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	zOut[1] = (unsigned char)iByte;
 	return 2;
 }
+/*
+ * The Korean cell table for iconv's EUC-KR and UHC, which share php's cells
+ * (swept: every pair decodes alike) but not its byte rules: the code point at
+ * a lead/trail pair, or 0; and the pair a code point sits at, or 0.
+ */
+PH7_PRIVATE sxu32 PH7_MbKrCell(unsigned int l,unsigned int t)
+{
+	if( l < MB_KR_LEAD0 || l > MB_KR_LEAD1 || t < MB_KR_TRAIL0 || t > MB_KR_TRAIL1 ){
+		return 0;
+	}
+	return aMbKrDecode[(l - MB_KR_LEAD0) * MB_KR_NCOL + (t - MB_KR_TRAIL0)];
+}
+PH7_PRIVATE int PH7_MbKrCellOf(sxu32 cp,unsigned char *pL,unsigned char *pT)
+{
+	unsigned char z[2];
+	if( cp < 0x80 || MbKrEncode(cp,MB_ENC_UHC,z) != 2 ){
+		return 0;
+	}
+	*pL = z[0];
+	*pT = z[1];
+	return 1;
+}
 #endif /* PH7_ENABLE_JIS */
 
 /* php canonicalises every alias it accepts to one of four NAMES, and two of

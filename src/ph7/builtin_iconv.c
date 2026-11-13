@@ -108,6 +108,15 @@
  * direct set is printable ASCII but `&`, and a run always closes with `-`. */
 #define ICV_UTF7IMAP   (ICV_WIDE0 + 13)
 #define IcvIsUtf7(e)   ((e) == ICV_UTF7 || (e) == ICV_UTF7IMAP)
+/*
+ * glibc's EUC-KR and UHC (CP949): php's mbstring cells -- the same at every
+ * pair, swept -- under glibc's byte rules, which are its own. A decode error
+ * says in the shift-state int how many bytes glibc steps over for it under
+ * //IGNORE (the converters are otherwise stateless).
+ */
+#define ICV_EUCKR      (ICV_WIDE0 + 14)
+#define ICV_UHC        (ICV_WIDE0 + 15)
+#define IcvIsKr(e)     ((e) == ICV_EUCKR || (e) == ICV_UHC)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -194,6 +203,14 @@ static const struct IcvEncName {
 	{ "UTF-7",            ICV_UTF7    },
 	{ "UTF7",             ICV_UTF7    },
 	{ "UTF-7-IMAP",       ICV_UTF7IMAP },
+#ifdef PH7_ENABLE_JIS
+	{ "EUC-KR",           ICV_EUCKR   },
+	{ "EUCKR",            ICV_EUCKR   },
+	{ "CSEUCKR",          ICV_EUCKR   },
+	{ "CP949",            ICV_UHC     },
+	{ "UHC",              ICV_UHC     },
+	{ "MSCP949",          ICV_UHC     },
+#endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
 	{ "ISO8859-1",        ICV_LATIN1 },
@@ -708,6 +725,61 @@ static int IcvDecodeUtf7(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *
 	*pErr = ICV_ILLEGAL_SEQ;
 	return 0;
 }
+#ifdef PH7_ENABLE_JIS
+/*
+ * IcvDecode() for EUC-KR and UHC. EUC-KR: a byte up to 0x9F is itself (the C1
+ * controls too), 0xA0 is refused alone, and every other lead takes the byte
+ * after it, the pair refused whole when it names nothing (A2E8 is U+327E, a
+ * cell php's table lacks). UHC: 0x80, 0xC9, 0xFE and 0xFF are refused alone;
+ * a pair below KS X 1001's square refuses its LEAD alone when the trail is
+ * outside UHC's trail runs (or past lead 0xC6's 0x52), and any pair that names
+ * nothing is refused whole.
+ */
+static int IcvDecodeKr(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp;
+	if( l < 0x80 || (iEnc == ICV_EUCKR && l <= 0x9F) ){
+		*pCp = l;
+		return 1;
+	}
+	if( iEnc == ICV_EUCKR ? l == 0xA0 : (l == 0x80 || l == 0xC9 || l == 0xFE || l == 0xFF) ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( iEnc == ICV_UHC && (l < 0xA1 || t < 0xA1)
+	 && ( l > 0xC6 || t < 0x41 || t > 0xFE || (t > 0x5A && t < 0x61) || (t > 0x7A && t < 0x81)
+	   || (l == 0xC6 && t > 0x52) ) ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( iEnc == ICV_UHC && l == 0xA2 && t == 0xE8 ){
+		/* KS X 1001's U+327E cell, which glibc's UHC refuses AFTER stepping
+		 * over it: its //IGNORE steps four bytes, and fewer than four left is
+		 * an incomplete character */
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 4;
+		return 0;
+	}
+	cp = (iEnc == ICV_EUCKR && (l < 0xA1 || t < 0xA1)) ? 0
+		: (iEnc == ICV_EUCKR && l == 0xA2 && t == 0xE8) ? 0x327E
+		: PH7_MbKrCell(l,t);
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
+#endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
 	static const struct { unsigned char iLow,iHigh; int nSeq; sxu32 iMin; } aLead[] = {
@@ -737,6 +809,11 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	if( IcvIsUtf7(iEnc) ){
 		return IcvDecodeUtf7(z,n,pCp,pErr,pG0,iEnc == ICV_UTF7IMAP);
 	}
+#ifdef PH7_ENABLE_JIS
+	if( IcvIsKr(iEnc) ){
+		return IcvDecodeKr(z,n,iEnc,pCp,pErr,pG0);
+	}
+#endif
 	if( IcvIsPage(iEnc) ){
 		sxu32 cp = PH7_MbPageDecode(iEnc - ICV_PAGE0,(unsigned char)c);
 		if( cp == 0xFFFFFFFF ){
@@ -1006,6 +1083,31 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 {
 	unsigned char zEnc[6];
 	int n = 0;
+#ifdef PH7_ENABLE_JIS
+	if( IcvIsKr(iEnc) ){
+		/* EUC-KR also writes the C1 controls as themselves, the won sign into
+		 * the fullwidth won's cell, and U+327E into A2E8; UHC is php's table */
+		unsigned char l,t;
+		if( cp < 0x80 || (iEnc == ICV_EUCKR && cp <= 0x9F) ){
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( iEnc == ICV_EUCKR && (cp == 0x20A9 || cp == 0x327E) ){
+			zEnc[0] = cp == 0x20A9 ? 0xA3 : 0xA2;
+			zEnc[1] = cp == 0x20A9 ? 0xDC : 0xE8;
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( !PH7_MbKrCellOf(cp,&l,&t) || (iEnc == ICV_EUCKR && (l < 0xA1 || t < 0xA1)) ){
+			return IcvIsTagChar(cp);
+		}
+		zEnc[0] = l;
+		zEnc[1] = t;
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+#endif
 	if( IcvIsUtf7(iEnc) ){
 		int bImap = iEnc == ICV_UTF7IMAP;
 		char cShift = bImap ? '&' : '+';
@@ -1329,7 +1431,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
-	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) ){
+	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsKr(iFrom) ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
 		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
@@ -1343,13 +1445,23 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
-			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom)) ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsKr(iFrom)) ){
 				/* glibc's wide decoders honour the library's ignore on the
 				 * INPUT side too: a refused unit is stepped over whole and
 				 * the call carries on, to report it at the end. That is the
 				 * decoding step's own report, not a dropped character's: a
 				 * truncated tail after it is still incomplete. */
-				i += IcvIsUtf7(iFrom) ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
+				if( IcvIsKr(iFrom) ){
+					int nSkip = *pG0In;   /* the decoder said how many */
+					*pG0In = 0;
+					if( nSkip > nIn - i ){
+						rc = ICV_ILLEGAL_CHAR;
+						break;
+					}
+					i += nSkip;
+				}else{
+					i += IcvIsUtf7(iFrom) ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
+				}
 				bSkipped = 1;
 				continue;
 			}
@@ -1862,7 +1974,7 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsKr(sCs.iEnc) ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
