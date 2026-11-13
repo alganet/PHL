@@ -4845,6 +4845,10 @@ static const int DomNsFactoryTag = 0;
  * thing the reconciliation asks about by itself.
  */
 static const int DomNsMintedTag = 0;
+/* A declaration the modern saver minted for an ATTRIBUTE's binding, alive only
+ * while the bytes are written: php writes it in the attribute list, right
+ * ahead of the first attribute that uses it, not with the element's own. */
+static const int DomNsAttrMintTag = 0;
 static void DomNsMarkMinted(xmlNsPtr pNs)
 {
 	if( pNs && pNs->_private == 0 ){
@@ -4869,7 +4873,8 @@ static int DomNsIsSpelt(xmlNsPtr pNs)
 {
 	return pNs != 0
 		&& pNs->_private != (void *)&DomNsFactoryTag
-		&& pNs->_private != (void *)&DomNsMintedTag;
+		&& pNs->_private != (void *)&DomNsMintedTag
+		&& pNs->_private != (void *)&DomNsAttrMintTag;
 }
 /*
  * ...and WHERE on the map a spelt one sits.
@@ -5079,6 +5084,36 @@ static xmlNsPtr DomNsForCreateModernAttr(xmlNodePtr pAttr,const char *zUri,
 	if( pNs ){
 		DomNsMarkFactory(pNs);
 		DomNsPark(pAttr,pNs);
+	}
+	return pNs;
+}
+/*
+ * The binding php 8.4's setAttributeNS() gives an attribute: the prefix the
+ * caller wrote (none for an unprefixed name) on the URI, declared on no
+ * element -- `$attr->prefix` reads it back, lookupPrefix() does not see it,
+ * and the serializer declares or generates whatever the bytes need. A parked
+ * factory binding of the same pair is shared (php's namespace mapper hands
+ * out one per pair), so setting an attribute in a loop parks one.
+ */
+static xmlNsPtr DomNsForSetModernAttr(xmlNodePtr pElem,const char *zUri,
+	const xmlChar *zPrefix)
+{
+	xmlNsPtr pNs;
+	if( zPrefix != 0 && xmlStrEqual(zPrefix,(const xmlChar *)"xml")
+	 && DomUriIs(zUri,DOM_XML_NS_URI) ){
+		return xmlSearchNs(pElem->doc,(xmlNodePtr)pElem->doc,(const xmlChar *)"xml");
+	}
+	for( pNs = pElem->doc ? pElem->doc->oldNs : 0 ; pNs ; pNs = pNs->next ){
+		if( DomNsIsFactory(pNs) && pNs->href && xmlStrEqual(pNs->href,(const xmlChar *)zUri)
+		 && (zPrefix == 0 ? pNs->prefix == 0
+		     : (pNs->prefix != 0 && xmlStrEqual(pNs->prefix,zPrefix))) ){
+			return pNs;
+		}
+	}
+	pNs = xmlNewNs(0,(const xmlChar *)zUri,zPrefix);
+	if( pNs ){
+		DomNsMarkFactory(pNs);
+		DomNsPark(pElem,pNs);
 	}
 	return pNs;
 }
@@ -6183,7 +6218,8 @@ DOM_METHOD(vm_builtin_DOMElement_setAttributeNS)
 			DomQNameRelease(&sQ);
 			return DomThrowVoid(pCtx,DOM_ERR_NAMESPACE);
 		}
-		pNs = DomNsResolve(pNode,zUri,sQ.zPrefix,bModern,bModern);
+		pNs = bModern ? DomNsForSetModernAttr(pNode,zUri,sQ.zPrefix)
+			: DomNsResolve(pNode,zUri,sQ.zPrefix,0,0);
 		if( pNs == 0 ){
 			DomQNameRelease(&sQ);
 			return DomThrowVoid(pCtx,DOM_ERR_NAMESPACE);
@@ -8201,8 +8237,12 @@ static int DomNsFixRecord(dom_ns_fix **ppFix,xmlAttrPtr pAttr,xmlNsPtr pOld,
 	return 0;
 }
 /* Give every element and every attribute under pRoot a prefix the bytes will
- * actually declare. */
-static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppFix)
+ * actually declare. *piGen is php's "prefix index": ONE counter for the whole
+ * serialization, so the second element that needs a generated prefix writes
+ * `ns2` even where the first one's `ns1` is out of scope; a candidate is only
+ * stepped over when this very element already declares it (an ancestor's is
+ * shadowed). */
+static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppFix,int *piGen)
 {
 	xmlNodePtr pCur = pRoot;
 	while( pCur ){
@@ -8290,17 +8330,17 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 						/* Refused only by a declaration on THIS element, which
 						 * is the collision php spells `ns1` for. */
 						pMint = xmlNewNs(pCur,pNs->href,pNs->prefix);
-						if( pMint ){
-							DomNsMarkMinted(pMint);
-						}
 					}
-					if( pMint == 0 ){
-						pMint = DomNsGenerateEx(pCur,(const char *)pNs->href,
-							(const xmlChar *)"ns",0,1);
+					while( pMint == 0 && *piGen < 1000000 ){
+						char zGen[32];
+						SyBufferFormat(zGen,sizeof(zGen),"ns%d",*piGen);
+						(*piGen)++;
+						pMint = xmlNewNs(pCur,pNs->href,(const xmlChar *)zGen);
 					}
 					if( pMint == 0 ){
 						return -1;
 					}
+					pMint->_private = (void *)&DomNsAttrMintTag;
 					pUse = pMint;
 				}
 				if( DomNsFixRecord(ppFix,pAttr,pNs,pCur,pMint) ){
@@ -8547,8 +8587,12 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 		return -1;
 	}
 	/* The declarations this element carries, then its attributes -- libxml's
-	 * order, which is php's on every tree asked. */
+	 * order, which is php's on every tree asked -- except the ones the saver
+	 * minted for an attribute, which go out inside the attribute list. */
 	for( pNs = pElem->nsDef ; pNs ; pNs = pNs->next ){
+		if( pNs->_private == (void *)&DomNsAttrMintTag ){
+			continue;
+		}
 		if( DomModernPut(p->pOut,(const xmlChar *)" xmlns") ){
 			return -1;
 		}
@@ -8564,6 +8608,24 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 		}
 	}
 	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
+		pNs = pAttr->ns;
+		if( pNs && pNs->_private == (void *)&DomNsAttrMintTag && pNs->prefix ){
+			/* ahead of the FIRST attribute that uses it, and of no other --
+			 * and only on the element it was minted on: a descendant's
+			 * attribute that reuses it is in its scope already */
+			xmlAttrPtr pPrev;
+			xmlNsPtr pOn;
+			for( pOn = pElem->nsDef ; pOn && pOn != pNs ; pOn = pOn->next );
+			for( pPrev = pElem->properties ; pPrev != pAttr && pPrev->ns != pNs ; pPrev = pPrev->next );
+			if( pOn && pPrev == pAttr
+			 && (DomModernPut(p->pOut,(const xmlChar *)" xmlns:")
+			  || DomModernPut(p->pOut,pNs->prefix)
+			  || DomModernPut(p->pOut,(const xmlChar *)"=\"")
+			  || DomModernPutAttrText(p->pOut,pNs->href)
+			  || DomModernPut(p->pOut,(const xmlChar *)"\"")) ){
+				return -1;
+			}
+		}
 		if( DomModernPut(p->pOut,(const xmlChar *)" ")
 		 || DomModernDumpAttr(p->pOut,pAttr) ){
 			return -1;
@@ -8772,8 +8834,9 @@ static int DomDumpTreeRaw(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,
 		/* A document's children are each their own scope root; a node dump is
 		 * scoped to the node, which is what makes those two disagree. */
 		xmlNodePtr pTop = pNode ? pNode : (xmlNodePtr)pDoc->children;
+		int iGen = 1;
 		for( ; pTop ; pTop = pNode ? 0 : pTop->next ){
-			if( DomNsSaveReconcile(pTop,pNode,&pFix) ){
+			if( DomNsSaveReconcile(pTop,pNode,&pFix,&iGen) ){
 				DomNsSaveRestore(pFix);
 				xmlBufferFree(pBuf);
 				return -1;
