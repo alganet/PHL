@@ -4,6 +4,7 @@
  */
 #ifdef PH7_ENABLE_LIBXML
 #include "ph7int.h"
+#include <math.h>   /* trunc: lexbor's An+B test (CssNthHolds) */
 #include <libxml/parser.h>
 #include <libxml/tree.h>
 #include <libxml/c14n.h>
@@ -17127,7 +17128,7 @@ struct css_simple {
 	sxu32 iVal;  int nVal;    /* offset into sStr: the attribute value      */
 	int bNoCase;              /* `[a="v" i]`                                */
 	int bAnyNs;               /* `*|name`                                   */
-	int a,b;                  /* the `an+b` of an nth-* pseudo-class        */
+	long a,b;                 /* the `an+b` of an nth-* pseudo-class (lexbor's longs) */
 	int iArg,nArg;            /* the run in aList a functional pseudo takes */
 	int iNext;                /* the next simple in this compound, -1 last  */
 };
@@ -17236,116 +17237,64 @@ static int CssIsNumStart(css_sel *p,int iPos)
 	}
 	return c == '.' && iPos + 1 < p->n && p->z[iPos+1] >= '0' && p->z[iPos+1] <= '9';
 }
-/* lexbor writes a number back the way ECMAScript's Number::toString does: the
- * shortest digits that read back, plain notation from 1e-6 up to 1e21 and an
- * exponent outside it. */
-static void CssNumberText(SyBlob *pOut,double v)
-{
-	char zE[40],zD[24];
-	int nP,k = 0,e = 0,i;
-	if( v != v ){
-		SyBlobAppend(pOut,"NaN",3);
-		return;
-	}
-	if( v < 0 ){
-		SyBlobAppend(pOut,"-",1);
-		v = -v;
-	}
-	if( v == 0.0 ){
-		SyBlobAppend(pOut,"0",1);
-		return;
-	}
-	if( v > 1.7976931348623157e308 ){
-		SyBlobAppend(pOut,"Infinity",8);
-		return;
-	}
-	for( nP = 1 ; nP <= 17 ; nP++ ){
-		snprintf(zE,sizeof(zE),"%.*e",nP - 1,v);   /* (libc's: PH7's %e is not exact) */
-		if( strtod(zE,0) == v ){
-			break;
-		}
-	}
-	/* digits (no point) and the decimal exponent out of `d.ddde±x` */
-	for( i = 0 ; zE[i] && zE[i] != 'e' ; i++ ){
-		if( zE[i] >= '0' && zE[i] <= '9' && k < (int)sizeof(zD) - 1 ){
-			zD[k++] = zE[i];
-		}
-	}
-	zD[k] = 0;
-	if( zE[i] == 'e' ){
-		e = atoi(&zE[i+1]);
-	}
-	while( k > 1 && zD[k-1] == '0' ){
-		zD[--k] = 0;
-	}
-	{
-		int n = e + 1;   /* where the point goes, counted from the first digit */
-		if( k <= n && n <= 21 ){
-			SyBlobAppend(pOut,zD,(sxu32)k);
-			for( i = k ; i < n ; i++ ){
-				SyBlobAppend(pOut,"0",1);
-			}
-		}else if( 0 < n && n <= 21 ){
-			SyBlobAppend(pOut,zD,(sxu32)n);
-			SyBlobAppend(pOut,".",1);
-			SyBlobAppend(pOut,&zD[n],(sxu32)(k - n));
-		}else if( -6 < n && n <= 0 ){
-			SyBlobAppend(pOut,"0.",2);
-			for( i = n ; i < 0 ; i++ ){
-				SyBlobAppend(pOut,"0",1);
-			}
-			SyBlobAppend(pOut,zD,(sxu32)k);
-		}else{
-			char zX[16];
-			SyBlobAppend(pOut,zD,1);
-			if( k > 1 ){
-				SyBlobAppend(pOut,".",1);
-				SyBlobAppend(pOut,&zD[1],(sxu32)(k - 1));
-			}
-			SyBufferFormat(zX,(int)sizeof(zX),"e%c%d",n - 1 < 0 ? '-' : '+',n - 1 < 0 ? 1 - n : n - 1);
-			SyBlobAppend(pOut,zX,(sxu32)SyStrlen(zX));
-		}
-	}
-}
 /* A CSS numeric token at p->i -- a number, a percentage or a dimension -- as
- * the refusal names it: the number written back (CssNumberText), then a `%`
+ * the refusal names it: the number written back (lexbor_num.c), then a `%`
  * or the unit, its escapes decoded. */
 static void CssFailNumber(css_sel *p)
 {
-	int iStart = p->i;
-	char zNum[64];
-	int nNum;
+	/* lexbor's consume-a-number, with its quirks: the digits go into a
+	 * 128-byte buffer and any past it are DROPPED (the exponent is not told,
+	 * so a long run of leading zeros swallows the number), the fraction's
+	 * length is the exponent, and the exponent's own digits stop counting near
+	 * INT_MAX. lexbor's strtod and dtoa then turn it into the text the refusal
+	 * names (lexbor_num.c), a leading `-` negating it and a `+` not shown. */
+	unsigned char aDig[128];
+	char zOut[128];
+	int nDig = 0,iExp = 0,bNeg = 0;
+	double v;
 	if( p->z[p->i] == '+' || p->z[p->i] == '-' ){
+		bNeg = p->z[p->i] == '-';
 		p->i++;
 	}
 	while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+		if( nDig < (int)sizeof(aDig) ){
+			aDig[nDig++] = (unsigned char)p->z[p->i];
+		}
 		p->i++;
 	}
 	if( p->i + 1 < p->n && p->z[p->i] == '.' && p->z[p->i+1] >= '0' && p->z[p->i+1] <= '9' ){
+		int nWhole = nDig;
 		p->i++;
 		while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+			if( nDig < (int)sizeof(aDig) ){
+				aDig[nDig++] = (unsigned char)p->z[p->i];
+			}
 			p->i++;
 		}
+		iExp = -(nDig - nWhole);
 	}
 	if( p->i < p->n && (p->z[p->i] == 'e' || p->z[p->i] == 'E') ){
-		int j = p->i + 1;
+		int j = p->i + 1,bENeg = 0,iEDig = 0;
 		if( j < p->n && (p->z[j] == '+' || p->z[j] == '-') ){
+			bENeg = p->z[j] == '-';
 			j++;
 		}
 		if( j < p->n && p->z[j] >= '0' && p->z[j] <= '9' ){
 			p->i = j;
 			while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
+				if( iEDig < 0x7fffffff / 10 ){
+					iEDig = (p->z[p->i] - '0') + iEDig * 10;
+				}
 				p->i++;
 			}
+			iExp = bENeg ? -(iEDig - iExp) : iEDig + iExp;
 		}
 	}
-	nNum = p->i - iStart;
-	if( nNum > (int)sizeof(zNum) - 1 ){
-		nNum = (int)sizeof(zNum) - 1;
+	v = PH7_LexborStrtod(aDig,(size_t)nDig,iExp);
+	if( bNeg ){
+		v = -v;
 	}
-	SyMemcpy(&p->z[iStart],zNum,(sxu32)nNum);
-	zNum[nNum] = 0;
-	CssNumberText(&p->sTok,strtod(zNum,0));
+	SyBlobAppend(&p->sTok,zOut,(sxu32)PH7_LexborDtoa(v,zOut,sizeof(zOut) - 1));
 	if( p->i < p->n && p->z[p->i] == '%' ){
 		SyBlobAppend(&p->sTok,"%",1);
 		p->i++;
@@ -17496,11 +17445,55 @@ static int CssReadValue(css_sel *p,sxu32 *piOff,int *pnLen)
 
 static int CssParseList(css_sel *p,int *piRun,int *pnRun,int bRelative);
 
-/* `an+b`, `odd`, `even`, and the bare integer -- with whitespace allowed on
- * either side of the sign, which is why the sign is read as its own step. */
-static int CssReadNth(css_sel *p,int *pa,int *pb)
+/* Does a fraction or an exponent follow at iPos -- the digits read so far
+ * were the start of a FLOAT number token? */
+static int CssNthFloatAt(css_sel *p,int iPos)
 {
-	int iSign = 1, iNum = 0, bNum = 0, bN = 0;
+	int j;
+	if( iPos + 1 < p->n && p->z[iPos] == '.' && p->z[iPos+1] >= '0' && p->z[iPos+1] <= '9' ){
+		return 1;
+	}
+	if( iPos >= p->n || (p->z[iPos] != 'e' && p->z[iPos] != 'E') ){
+		return 0;
+	}
+	j = iPos + 1;
+	if( j < p->n && (p->z[j] == '+' || p->z[j] == '-') ){
+		j++;
+	}
+	return j < p->n && p->z[j] >= '0' && p->z[j] <= '9';
+}
+/* `an+b`, `odd`, `even`, and the bare integer -- with whitespace allowed on
+ * either side of the sign, which is why the sign is read as its own step.
+ * lexbor reads it as TOKENS, and a float number (or a dimension on one,
+ * `1.5n`) is not an integer: the refusal names that whole token, a sign
+ * written against it included, where reading digits stopped at the point. */
+/* An integer's digits as lexbor's An+B takes them: a number token (its
+ * strtod, at most 128 digits kept) clamped into a long by
+ * lexbor_conv_double_to_long. iFrom..iTo are the digits, sign excluded. */
+static long CssNthNumber(css_sel *p,int iFrom,int iTo,int iSign)
+{
+	unsigned char aDig[128];
+	int n = 0;
+	double v;
+	while( iFrom < iTo ){
+		if( n < (int)sizeof(aDig) ){
+			aDig[n++] = (unsigned char)p->z[iFrom];
+		}
+		iFrom++;
+	}
+	v = PH7_LexborStrtod(aDig,(size_t)n,0) * iSign;
+	if( v > (double)LONG_MAX ){
+		return LONG_MAX;
+	}
+	if( v < (double)LONG_MIN ){
+		return -LONG_MAX;
+	}
+	return (long)v;
+}
+static int CssReadNth(css_sel *p,long *pa,long *pb)
+{
+	int iSign = 1, bNum = 0, bN = 0, iTok, iDig;
+	long iNum = 0;
 	CssSkipWs(p);
 	if( p->i + 3 <= p->n && SyStrnicmp(&p->z[p->i],"odd",3) == 0
 		&& !CssIsNameChar(p->i+3 < p->n ? (unsigned char)p->z[p->i+3] : 0) ){
@@ -17514,14 +17507,22 @@ static int CssReadNth(css_sel *p,int *pa,int *pb)
 		*pa = 2; *pb = 0;
 		return 1;
 	}
+	iTok = p->i;
 	if( CssPeek(p) == '+' || CssPeek(p) == '-' ){
 		iSign = CssPeek(p) == '-' ? -1 : 1;
 		p->i++;
 	}
+	iDig = p->i;
 	while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
-		iNum = iNum * 10 + (p->z[p->i] - '0');
 		bNum = 1;
 		p->i++;
+	}
+	if( bNum ){
+		iNum = CssNthNumber(p,iDig,p->i,iSign);
+	}
+	if( (bNum && CssNthFloatAt(p,p->i)) || (!bNum && CssIsNumStart(p,iTok)) ){
+		p->i = iTok;
+		return CssFailToken(p);
 	}
 	if( p->i < p->n && (p->z[p->i] == 'n' || p->z[p->i] == 'N') ){
 		bN = 1;
@@ -17531,25 +17532,65 @@ static int CssReadNth(css_sel *p,int *pa,int *pb)
 		if( !bNum ){
 			return CssFailToken(p);
 		}
-		*pa = 0; *pb = iSign * iNum;
+		*pa = 0; *pb = iNum;
 		return 1;
 	}
-	*pa = iSign * (bNum ? iNum : 1);
+	*pa = bNum ? iNum : iSign;
 	*pb = 0;
+	if( p->i + 1 < p->n && p->z[p->i] == '-' && CssIsNameChar((unsigned char)p->z[p->i+1]) ){
+		/* `n-1` is ONE token to the CSS tokenizer -- an identifier (or the
+		 * unit of `2n-1`) running over every name character -- and An+B takes
+		 * it only when what follows the `-` is all digits. Anything else
+		 * (`n-1x`, `2n-1e3`, `n-1-`) is that whole token, refused. */
+		/* lexbor_conv_data_to_long: digits until the value would pass
+		 * LONG_MAX, and digits left over are a refusal too. */
+		int iRun = p->i + 1,bDigits = 1,bStop = 0;
+		unsigned long uB = 0;
+		while( iRun < p->n && CssIsNameChar((unsigned char)p->z[iRun]) ){
+			if( p->z[iRun] < '0' || p->z[iRun] > '9' ){
+				bDigits = 0;
+			}else if( !bStop ){
+				unsigned long uN = (unsigned long)(p->z[iRun] - '0') + uB * 10;
+				if( uN > (unsigned long)LONG_MAX ){
+					bStop = 1;
+				}else{
+					uB = uN;
+				}
+			}
+			iRun++;
+		}
+		if( !bDigits || bStop ){
+			SyBlobReset(&p->sTok);
+			p->iErr = CSS_E_TOKEN;
+			SyBlobAppend(&p->sTok,&p->z[iTok],(sxu32)(iRun - iTok));
+			p->i = iRun;
+			return 0;
+		}
+		p->i = iRun;
+		*pb = -(long)uB;
+		return 1;
+	}
 	CssSkipWs(p);
 	if( CssPeek(p) == '+' || CssPeek(p) == '-' ){
-		int iBs = CssPeek(p) == '-' ? -1 : 1, iB = 0, bB = 0;
+		int iBs = CssPeek(p) == '-' ? -1 : 1, bB = 0, iBDig;
+		int iSignAt = p->i,iBTok;
 		p->i++;
 		CssSkipWs(p);
+		/* a sign written against the digits is the number token's own */
+		iBTok = p->i == iSignAt + 1 ? iSignAt : p->i;
+		iBDig = p->i;
 		while( p->i < p->n && p->z[p->i] >= '0' && p->z[p->i] <= '9' ){
-			iB = iB * 10 + (p->z[p->i] - '0');
 			bB = 1;
 			p->i++;
+		}
+		if( (bB && CssNthFloatAt(p,p->i)) || (!bB && CssIsNumStart(p,iBTok)) ){
+			p->i = iBTok;
+			return CssFailToken(p);
 		}
 		if( !bB ){
 			return CssFailToken(p);
 		}
-		*pb = iBs * iB;
+		*pb = CssNthNumber(p,iBDig,p->i,iBs);
 	}
 	return 1;
 }
@@ -18082,19 +18123,20 @@ static int CssIndexOf(xmlNodePtr pEl,int bFromEnd,int bOfType)
 	}
 	return iIdx;
 }
-/* `an+b` holds for an index when some n >= 0 lands on it. */
-static int CssNthHolds(int a,int b,int iIdx)
+/* `an+b` holds for an index when some n >= 0 lands on it -- asked the way
+ * lexbor asks it (lxb_selectors_anb_calc), in doubles, which is what keeps a
+ * clamped LONG_MAX coefficient from overflowing anything. */
+static int CssNthHolds(long a,long b,int iIdx)
 {
+	double num;
 	if( iIdx <= 0 ){
 		return 0;
 	}
 	if( a == 0 ){
-		return iIdx == b;
+		return b >= 0 && b == (long)iIdx;
 	}
-	if( (iIdx - b) % a != 0 ){
-		return 0;
-	}
-	return (iIdx - b) / a >= 0;
+	num = ((double)iIdx - (double)b) / (double)a;
+	return num >= 0.0 && (num - trunc(num)) == 0.0;
 }
 /* An element's attribute by the selector's name. A plain name is the
  * no-prefix attribute (`x:id` is not `[id]`); `*|name` takes any. */

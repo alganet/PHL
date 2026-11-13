@@ -7518,6 +7518,9 @@ PH7_PRIVATE int PH7_DomReadFile(ph7_context *pCtx,const char *zFile,int nFile,co
  * has already handed out. */
 PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode,
 	int bModern);
+/* lexbor_num.c: lexbor's own number conversions (the CSS selector engine's) */
+PH7_PRIVATE double PH7_LexborStrtod(const unsigned char *zDigits,size_t nLen,int exp);
+PH7_PRIVATE size_t PH7_LexborDtoa(double value,char *z,size_t n);
 /* vm_simplexml.c */
 PH7_PRIVATE sxi32 PH7_VmInstallSimpleXml(ph7_vm *pVm);
 PH7_PRIVATE int PH7_SxeCursorEmpty(ph7_class_instance *pObj); /* vm_simplexml.c: RII's internal-iterator read */
