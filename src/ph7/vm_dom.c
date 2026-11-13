@@ -4531,6 +4531,88 @@ static void DomReconciliateNs(xmlNodePtr pNode)
  * A declaration that IS in scope answers itself here, so the pass is a no-op on
  * every document that was parsed rather than built.
  */
+/*
+ * ...and the bindings a parser or factory MINTED as a default namespace (no
+ * prefix, spelled by nothing): php's map has no such declaration, so to its
+ * canonicalizer it is not there -- a parsed `<svg>` canonicalizes `<svg>`, no
+ * `xmlns=`. They are taken off their elements for the run and put back after,
+ * each where it was. A prefixed minted binding stays: an attribute it names
+ * (`xlink:href`) needs its declaration, and php writes it.
+ */
+typedef struct DomNsHide DomNsHide;
+struct DomNsHide {
+	xmlNodePtr *apOwner;   /* the element a declaration came off */
+	xmlNsPtr *apNs;        /* the declaration */
+	xmlNsPtr *apPrev;      /* the one before it on nsDef, or 0 at the head */
+	int nUsed,nAlloc;
+};
+static void DomC14NHideMinted(DomNsHide *pHide,xmlNodePtr pRoot)
+{
+	xmlNodePtr pCur = pRoot;
+	SyZero(pHide,sizeof(*pHide));
+	while( pCur ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlNsPtr pPrev = 0,pNs = pCur->nsDef;
+			while( pNs ){
+				xmlNsPtr pNext = pNs->next;
+				if( pNs->prefix == 0 && !DomNsIsSpelt(pNs) ){
+					if( pHide->nUsed >= pHide->nAlloc ){
+						int nNew = pHide->nAlloc ? pHide->nAlloc * 2 : 8;
+						xmlNodePtr *a1 = (xmlNodePtr *)xmlRealloc(pHide->apOwner,(size_t)nNew * sizeof(xmlNodePtr));
+						xmlNsPtr *a2,*a3;
+						if( a1 == 0 ){
+							return;
+						}
+						pHide->apOwner = a1;
+						a2 = (xmlNsPtr *)xmlRealloc(pHide->apNs,(size_t)nNew * sizeof(xmlNsPtr));
+						if( a2 == 0 ){
+							return;
+						}
+						pHide->apNs = a2;
+						a3 = (xmlNsPtr *)xmlRealloc(pHide->apPrev,(size_t)nNew * sizeof(xmlNsPtr));
+						if( a3 == 0 ){
+							return;
+						}
+						pHide->apPrev = a3;
+						pHide->nAlloc = nNew;
+					}
+					pHide->apOwner[pHide->nUsed] = pCur;
+					pHide->apNs[pHide->nUsed] = pNs;
+					pHide->apPrev[pHide->nUsed] = pPrev;
+					pHide->nUsed++;
+					if( pPrev ){
+						pPrev->next = pNext;
+					}else{
+						pCur->nsDef = pNext;
+					}
+					pNs->next = 0;
+				}else{
+					pPrev = pNs;
+				}
+				pNs = pNext;
+			}
+		}
+		pCur = DomWalkNext(pCur,pRoot);
+	}
+}
+static void DomC14NShowMinted(DomNsHide *pHide)
+{
+	int i;
+	/* in reverse, so each goes back after the declaration it followed */
+	for( i = pHide->nUsed - 1 ; i >= 0 ; --i ){
+		xmlNsPtr pNs = pHide->apNs[i],pPrev = pHide->apPrev[i];
+		if( pPrev ){
+			pNs->next = pPrev->next;
+			pPrev->next = pNs;
+		}else{
+			pNs->next = pHide->apOwner[i]->nsDef;
+			pHide->apOwner[i]->nsDef = pNs;
+		}
+	}
+	if( pHide->apOwner ){ xmlFree(pHide->apOwner); }
+	if( pHide->apNs ){ xmlFree(pHide->apNs); }
+	if( pHide->apPrev ){ xmlFree(pHide->apPrev); }
+}
 static void DomC14NHoldDefaults(DomNsHold *pHold,xmlNodePtr pRoot)
 {
 	xmlNodePtr pCur = pRoot;
@@ -10757,7 +10839,9 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 		xmlOutputBufferPtr pOut = pBuf ? xmlOutputBufferCreateBuffer(pBuf,0) : 0;
 		xmlNodePtr pRoot = xmlDocGetRootElement(pNode->doc);
 		DomNsHold sDefaults;
+		DomNsHide sMinted;
 		DomNsHoldInit(&sDefaults);
+		SyZero(&sMinted,sizeof(sMinted));
 		if( pOut == 0 ){
 			if( pBuf ){
 				xmlBufferFree(pBuf);
@@ -10768,6 +10852,7 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 		/* Only php's namespaced tree resolves the default namespace this way;
 		 * the 2004 one canonicalizes the declarations exactly as they stand. */
 		if( DomThisModern(pCtx) && pRoot ){
+			DomC14NHideMinted(&sMinted,pRoot);
 			DomC14NHoldDefaults(&sDefaults,pRoot);
 		}
 		nMark = PH7_LibxmlCaptureBegin(pVm);
@@ -10776,6 +10861,7 @@ static int DomC14NRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iXPathPos
 			sPrefixes.apPrefix,bComments,pOut);
 		PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
 		DomNsReleaseParked(&sDefaults);
+		DomC14NShowMinted(&sMinted);
 		xmlOutputBufferFlush(pOut);
 		if( nOut >= 0 ){
 			const xmlChar *zBuf = xmlBufferContent(pBuf);
