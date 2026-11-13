@@ -744,6 +744,52 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 	ph7_hashmap *pMap = 0; /* cc  warning */
 	ph7_value *pKey;
 	sxu32 nIdx;
+	int bNullDepDone = 0;
+	if( pInstr->iOp == PH7_OP_STORE_IDX ){
+		/* A plain-variable value the compiler left unread (OP_LOAD iP2 = 5): php
+		 * reads it here, after the subscript -- and after the null-offset
+		 * deprecation an array's null key raises, which is therefore raised
+		 * first and not again at the insert. */
+		ph7_value *pCont = (pInstr->iP1 & 1) ? pTos - 1 : pTos;
+		ph7_value *pVal = pCont - 1;
+		if( pVal >= pStack && (pVal->iFlags & MEMOBJ_AUX_DEFERRED) ){
+			sxi32 rcDef = SXRET_OK;
+			if( (pInstr->iP1 & 1) && (pTos->iFlags & MEMOBJ_NULL)
+			 && (pCont->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_NULL)) ){
+				sxi32 nBrc = pVm->nBoundaryRc;
+				const void *pResume = (const void *)pVm->pResumeFrame;
+				PH7_VmNullOffsetDeprecate(&(*pVm),pTos);
+				bNullDepDone = 1;
+				if( PH7_VmClassLookupRaised(&(*pVm),nBrc,pResume) ){
+					/* the error handler threw: php's store stops there, the value
+					 * never read and nothing written */
+					rcDef = pVm->nBoundaryRc;
+					if( rcDef != nBrc && rcDef != 0 ){
+						pVm->nBoundaryRc = nBrc;
+					}else{
+						rcDef = PH7_EXCEPTION;
+					}
+					pVal->iFlags &= ~MEMOBJ_AUX_DEFERRED;
+					pVal->x.pOther = 0;
+				}
+			}
+			if( rcDef == SXRET_OK ){
+				rcDef = PH7_VmResolveDeferredArgs(&(*pVm),pVal,pVal + 1,0,0,0,0,1,0);
+			}
+			if( rcDef != SXRET_OK ){
+				if( rcDef == PH7_ABORT || rcDef == SXERR_ABORT ){
+					VM_EXIT_ABORT;
+				}
+				if( pInstr->iP1 & 1 ){
+					PH7_MemObjRelease(pTos);
+					pTos--;
+				}
+				VmPopOperand(&pTos,1);
+				rc = rcDef;
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
+		}
+	}
 	if( pInstr->iP1 & 1 ){
 		/* Key is next on stack (bit 1 is PH7_STOREREF_CALLSRC, not a key) */
 		pKey = pTos;
@@ -1206,7 +1252,9 @@ PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *
 		 * it across the call, and drop the store when the handler orphaned it. */
 		pMap->iRef++;
 	}
-	PH7_VmNullOffsetDeprecate(&(*pVm),pKey);
+	if( !bNullDepDone ){
+		PH7_VmNullOffsetDeprecate(&(*pVm),pKey);
+	}
 	if( pMap ){
 		if( pMap->iRef == 1 ){
 			PH7_HashmapUnref(pMap);

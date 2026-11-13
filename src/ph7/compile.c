@@ -4583,6 +4583,28 @@ static sxi32 GenStateEmitExprCode(
 						/* Transform the STORE instruction to STORE_IDX instruction */
 						iVmOp = PH7_OP_STORE_IDX;
 						iP1 = pInstr->iP1;
+						/* php reads a plain-variable VALUE at the store itself, after
+						 * the subscript -- the key's `Undefined variable` and its
+						 * null-offset deprecation come first, and `$a[$b = 5] = $b`
+						 * stores 5. Leave its load unread (iP2 = 5) for STORE_IDX to
+						 * read then. (The operands were swapped: pLeft is the value.) */
+						if( !bMoveLhs && GenStateNodeIsSimpleVar(pNode->pLeft) ){
+							VmInstr *pVal = PH7_VmGetInstr(pGen->pVm,nLhsFirst);
+							VmInstr *pBase = PH7_VmGetInstr(pGen->pVm,nLhsFirst + 1);
+							if( pVal && pVal->iOp == PH7_OP_LOAD && pVal->iP1 == 1
+							 && pVal->iP2 == 0 && pVal->p3
+							 && SyStrncmp((const char *)pVal->p3,"this",sizeof("this")) != 0
+							 /* ...but not the store's own base variable (`$a[0] = $a`,
+							  * `$b[0][0] = $b`, `$a[0] ??= $a`): php reads that one
+							  * before the container is fetched for writing, which
+							  * vivifies and separates it */
+							 && !(pBase && pBase->iOp == PH7_OP_LOAD && pBase->p3
+							   && SyStrlen((const char *)pBase->p3) == SyStrlen((const char *)pVal->p3)
+							   && SyStrncmp((const char *)pBase->p3,(const char *)pVal->p3,
+							       SyStrlen((const char *)pVal->p3)) == 0) ){
+								pVal->iP2 = 5;
+							}
+						}
 					}else{
 						p3 = pInstr->p3;
 					}
