@@ -17119,6 +17119,7 @@ DOM_METHOD(vm_builtin_Dom_getElementsByClassName)
 #define CSS_E_EMPTYFN 2   /* Pseudo function can't be empty: f() */
 #define CSS_E_NOSUP   3   /* Not supported: X                    */
 #define CSS_E_BLANK   4   /* the working group's open issue      */
+#define CSS_E_EOFFN   5   /* End Of File in pseudo function      */
 
 typedef struct css_simple css_simple;
 struct css_simple {
@@ -17595,6 +17596,106 @@ static int CssReadNth(css_sel *p,long *pa,long *pb)
 	return 1;
 }
 /*
+ * What lexbor does with the rest of an nth-* function once its An+B has been
+ * read: nothing. The function's tokens are skipped up to its own `)` --
+ * brackets, parentheses, braces and strings nested inside balanced, an escape
+ * taking the byte behind it -- and an input that ends first is no refusal.
+ */
+static void CssSkipToClose(css_sel *p)
+{
+	char aStack[64];
+	int nDepth = 0;
+	while( p->i < p->n ){
+		int c = (unsigned char)p->z[p->i];
+		if( c == '\\' ){
+			p->i += 2;
+			continue;
+		}
+		if( c == '"' || c == '\'' ){
+			p->i++;
+			while( p->i < p->n && (unsigned char)p->z[p->i] != c ){
+				if( p->z[p->i] == '\\' ){
+					p->i++;
+				}
+				p->i++;
+			}
+			p->i++;
+			continue;
+		}
+		if( c == '(' || c == '[' || c == '{' ){
+			if( nDepth < (int)sizeof(aStack) ){
+				aStack[nDepth] = (char)(c == '(' ? ')' : c == '[' ? ']' : '}');
+			}
+			nDepth++;
+		}else if( nDepth > 0 && nDepth <= (int)sizeof(aStack) && c == aStack[nDepth-1] ){
+			nDepth--;
+		}else if( nDepth > (int)sizeof(aStack) && (c == ')' || c == ']' || c == '}') ){
+			nDepth--;
+		}else if( nDepth == 0 && c == ')' ){
+			p->i++;
+			return;
+		}
+		p->i++;
+	}
+	if( p->i > p->n ){
+		p->i = p->n;
+	}
+}
+/* The `of S` of :nth-child() and :nth-last-child(), read as lexbor reads it:
+ * the identifier `of` (any case) right after the An+B, then a selector list
+ * up to the function's `)` -- or to the end of the input, which closes it.
+ * Its edges are lexbor's: `of)` is the end-of-file sentence, `of )` and a
+ * trailing comma the empty-function one, `of` at the end of the input an
+ * unexpected END-OF-FILE. */
+static int CssReadNthOf(css_sel *p,css_simple *pOut,const char *zName,int nLen)
+{
+	p->i += 2;
+	if( p->i < p->n && p->z[p->i] == ')' ){
+		SyBlobReset(&p->sTok);
+		p->iErr = CSS_E_EOFFN;
+		return 0;
+	}
+	CssSkipWs(p);
+	if( CssPeek(p) == ')' ){
+		goto empty;
+	}
+	{
+		/* a list ending in a comma before the `)` is the empty function too */
+		int iSave = p->i;
+		if( !CssParseList(p,&pOut->iArg,&pOut->nArg,0) ){
+			/* the refusal named the `)` and stepped past it */
+			int j = p->i - 1;
+			if( p->iErr == CSS_E_TOKEN && SyBlobLength(&p->sTok) == 1
+			 && *(const char *)SyBlobData(&p->sTok) == ')' && j >= iSave && p->z[j] == ')' ){
+				int k = j - 1;
+				while( k >= iSave && (p->z[k] == ' ' || p->z[k] == '\t' || p->z[k] == '\n'
+				 || p->z[k] == '\r' || p->z[k] == '\f') ){
+					k--;
+				}
+				if( k >= iSave && p->z[k] == ',' ){
+					goto empty;
+				}
+			}
+			return 0;
+		}
+	}
+	CssSkipWs(p);
+	if( p->i >= p->n ){
+		return 1;
+	}
+	if( CssPeek(p) != ')' ){
+		return CssFailToken(p);
+	}
+	p->i++;
+	return 1;
+empty:
+	SyBlobReset(&p->sTok);
+	SyBlobAppend(&p->sTok,zName,(sxu32)nLen);
+	SyBlobAppend(&p->sTok,"()",2);
+	p->iErr = CSS_E_EMPTYFN;
+	return 0;
+}
+/*
  * A pseudo-class or pseudo-element, already past its colons. bElem says how
  * many there were, which decides only which "not supported" table the name
  * is looked up in -- a name in neither is an unexpected token either way.
@@ -17688,6 +17789,11 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}
 	p->i++;                       /* past the `(` */
 	CssSkipWs(p);
+	if( pOut->iOp <= CSS_P_NTH_LTYPE && p->i >= p->n ){
+		SyBlobReset(&p->sTok);
+		p->iErr = CSS_E_EOFFN;
+		return 0;
+	}
 	if( CssPeek(p) == ')' ){
 		/* php names the function WITH its parentheses in this one sentence */
 		SyBlobReset(&p->sTok);
@@ -17698,8 +17804,26 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}
 	if( pOut->iOp <= CSS_P_NTH_LTYPE ){
 		if( !CssReadNth(p,&pOut->a,&pOut->b) ){
+			/* An+B that runs into the end of the input is lexbor's
+			 * end-of-file sentence, not an unexpected token */
+			if( p->iErr == CSS_E_TOKEN && p->i >= p->n
+			 && SyBlobLength(&p->sTok) == sizeof("END-OF-FILE")-1
+			 && SyMemcmp(SyBlobData(&p->sTok),"END-OF-FILE",sizeof("END-OF-FILE")-1) == 0 ){
+				SyBlobReset(&p->sTok);
+				p->iErr = CSS_E_EOFFN;
+			}
 			return 0;
 		}
+		CssSkipWs(p);
+		if( (pOut->iOp == CSS_P_NTH_CHILD || pOut->iOp == CSS_P_NTH_LAST)
+		 && p->i + 2 <= p->n && (p->z[p->i] == 'o' || p->z[p->i] == 'O')
+		 && (p->z[p->i+1] == 'f' || p->z[p->i+1] == 'F')
+		 && (p->i + 2 == p->n || (!CssIsNameChar((unsigned char)p->z[p->i+2])
+		    && p->z[p->i+2] != '(' && p->z[p->i+2] != '\\')) ){
+			return CssReadNthOf(p,pOut,zName,nLen);
+		}
+		CssSkipToClose(p);
+		return 1;
 	}else if( !CssParseList(p,&pOut->iArg,&pOut->nArg,pOut->iOp == CSS_P_HAS) ){
 		return 0;
 	}
@@ -18105,6 +18229,24 @@ static int CssSameType(xmlNodePtr pA,xmlNodePtr pB)
 	}
 	return (zA == 0 && zB == 0) || (zA && zB && xmlStrEqual(zA,zB));
 }
+/* ...and the same count among the siblings an `of S` list matches. */
+static int CssMatchList(css_sel *p,int iRun,int nRun,xmlNodePtr pEl,xmlNodePtr pAnchor);
+static int CssIndexOfList(css_sel *p,css_simple *pS,xmlNodePtr pEl,int bFromEnd,xmlNodePtr pAnchor)
+{
+	xmlNodePtr pCur;
+	int iIdx = 1;
+	if( pEl->parent == 0 ){
+		return 0;
+	}
+	pCur = bFromEnd ? CssNextElem(pEl) : CssPrevElem(pEl);
+	while( pCur ){
+		if( CssMatchList(p,pS->iArg,pS->nArg,pCur,pAnchor) ){
+			iIdx++;
+		}
+		pCur = bFromEnd ? CssNextElem(pCur) : CssPrevElem(pCur);
+	}
+	return iIdx;
+}
 /* The 1-based index among the siblings the question counts, from whichever
  * end it counts from. Answers 0 when there is no parent to count within. */
 static int CssIndexOf(xmlNodePtr pEl,int bFromEnd,int bOfType)
@@ -18316,6 +18458,11 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 		case CSS_P_NTH_LTYPE: {
 			int bEnd = pS->iOp == CSS_P_NTH_LAST || pS->iOp == CSS_P_NTH_LTYPE;
 			int bType = pS->iOp == CSS_P_NTH_TYPE || pS->iOp == CSS_P_NTH_LTYPE;
+			if( pS->iArg >= 0 ){
+				/* `of S`: the element is one of S, counted among S */
+				return CssMatchList(p,pS->iArg,pS->nArg,pEl,pAnchor)
+					&& CssNthHolds(pS->a,pS->b,CssIndexOfList(p,pS,pEl,bEnd,pAnchor));
+			}
 			if( !CssNthHolds(pS->a,pS->b,CssIndexOf(pEl,bEnd,bType)) ){
 				return 0;
 			}
@@ -18456,6 +18603,14 @@ static int DomSelRefuse(ph7_context *pCtx,css_sel *pSel)
 	}else if( pSel->iErr == CSS_E_EMPTYFN ){
 		SyBlobAppend(&sMsg,"Pseudo function can't be empty: ",
 			sizeof("Pseudo function can't be empty: ")-1);
+	}else if( pSel->iErr == CSS_E_EOFFN ){
+		/* a sentence with no token in it at all */
+		SyBlobAppend(&sMsg,"End Of File in pseudo function)",
+			sizeof("End Of File in pseudo function)")-1);
+		SyBlobNullAppend(&sMsg);
+		rc = DomThrowSentence(pCtx,DOM_ERR_SYNTAX,(const char *)SyBlobData(&sMsg));
+		SyBlobRelease(&sMsg);
+		return rc;
 	}else{
 		SyBlobAppend(&sMsg,"Unexpected token: ",sizeof("Unexpected token: ")-1);
 	}
