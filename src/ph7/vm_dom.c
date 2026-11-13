@@ -18769,7 +18769,12 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 	}
 	switch( pS->iOp ){
 		case CSS_P_ROOT:
-			return pEl->parent != 0 && pEl->parent->type == XML_DOCUMENT_NODE;
+			/* php's own test: a parent that is a document of either kind (a
+			 * Dom\\HTMLDocument's node is the HTML document type) or a
+			 * document FRAGMENT */
+			return pEl->parent != 0 && (pEl->parent->type == XML_DOCUMENT_NODE
+				|| pEl->parent->type == XML_HTML_DOCUMENT_NODE
+				|| pEl->parent->type == XML_DOCUMENT_FRAG_NODE);
 		case CSS_P_EMPTY:
 			return CssIsEmpty(pEl);
 		case CSS_P_NTH_CHILD:
