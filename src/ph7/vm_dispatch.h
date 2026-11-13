@@ -445,6 +445,7 @@
 		VmPopOperand(&pTos,1); \
 		PH7_MemObjRelease(pTos); \
 		MemObjSetType(pTos,MEMOBJ_NULL); \
+		pTos->iFlags &= ~MEMOBJ_AUX_DEFERRED; /* (a value left unread is never read) */ \
 		pTos->nIdx = SXU32_HIGH; \
 		_rcSo = VmThrowFromVm(&(*pVm),"Error", \
 			"Cannot use assign-op operators with string offsets", \
@@ -452,6 +453,21 @@
 		if( _rcSo == SXERR_ABORT ){ VM_EXIT_ABORT; } \
 		rc = _rcSo; \
 		PH7_THROW_ROUTE_MIDEXPR(rc) \
+	} \
+	/* An array element's compound assignment reads a plain-variable VALUE \
+	 * after the element (php's ASSIGN_DIM_OP reads OP_DATA last): the compiler \
+	 * left its load unread (OP_LOAD iP2 = 5), and it is read here. */ \
+	if( pTos[-1].iFlags & MEMOBJ_AUX_DEFERRED ){ \
+		sxi32 _rcDv = PH7_VmResolveDeferredArgs(&(*pVm),&pTos[-1],pTos,0,0,0,0,1,0); \
+		if( _rcDv != SXRET_OK ){ \
+			if( _rcDv == PH7_ABORT || _rcDv == SXERR_ABORT ){ VM_EXIT_ABORT; } \
+			VmPopOperand(&pTos,1); \
+			PH7_MemObjRelease(pTos); \
+			MemObjSetType(pTos,MEMOBJ_NULL); \
+			pTos->nIdx = SXU32_HIGH; \
+			rc = _rcDv; \
+			PH7_THROW_ROUTE_MIDEXPR(rc) \
+		} \
 	}
 /*
  * Hook-RMW write-back for the tail of every read-modify-write opcode: if the

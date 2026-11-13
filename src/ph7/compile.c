@@ -4612,6 +4612,25 @@ static sxi32 GenStateEmitExprCode(
 					(void)PH7_VmPopInstr(pGen->pVm);
 				}
 			}
+		}else if( ( iVmOp == PH7_OP_CAT_STORE || iVmOp == PH7_OP_ADD_STORE || iVmOp == PH7_OP_SUB_STORE
+		         || iVmOp == PH7_OP_MUL_STORE || iVmOp == PH7_OP_DIV_STORE || iVmOp == PH7_OP_MOD_STORE
+		         || iVmOp == PH7_OP_POW_STORE || iVmOp == PH7_OP_BAND_STORE || iVmOp == PH7_OP_BOR_STORE
+		         || iVmOp == PH7_OP_BXOR_STORE || iVmOp == PH7_OP_SHL_STORE || iVmOp == PH7_OP_SHR_STORE )
+		         && !bMoveLhs && GenStateNodeIsSimpleVar(pNode->pLeft)
+		         && (pInstr = PH7_VmPeekInstr(pGen->pVm)) != 0 && pInstr->iOp == PH7_OP_LOAD_IDX ){
+			/* An ELEMENT's compound assignment (`$a[$k] .= $v`) reads a plain-variable
+			 * value after the element, as the plain store does (see STORE_IDX): leave
+			 * its load unread, unless it is the target's own base variable. */
+			VmInstr *pVal = PH7_VmGetInstr(pGen->pVm,nLhsFirst);
+			VmInstr *pBase = PH7_VmGetInstr(pGen->pVm,nLhsFirst + 1);
+			if( pVal && pVal->iOp == PH7_OP_LOAD && pVal->iP1 == 1 && pVal->iP2 == 0 && pVal->p3
+			 && SyStrncmp((const char *)pVal->p3,"this",sizeof("this")) != 0
+			 && !(pBase && pBase->iOp == PH7_OP_LOAD && pBase->p3
+			   && SyStrlen((const char *)pBase->p3) == SyStrlen((const char *)pVal->p3)
+			   && SyStrncmp((const char *)pBase->p3,(const char *)pVal->p3,
+			       SyStrlen((const char *)pVal->p3)) == 0) ){
+				pVal->iP2 = 5;
+			}
 		}else if( iVmOp == PH7_OP_STORE_REF ){
 			/* php records at COMPILE time whether the reference SOURCE was written
 			 * as a CALL (ZEND_RETURNS_FUNCTION), so the bind can raise `Only
