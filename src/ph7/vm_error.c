@@ -594,7 +594,7 @@ static sxi32 VmInvokeErrorHandler(ph7_vm *pVm, sxi32 iErr, const char *zMessage,
 		SyString sErr;
 		int bReport;
 		int bInternal = 0;
-		if( pVm->pHeldExc
+		if( pVm->pHeldExc || pVm->pHeldStoreExc
 		 || (pVm->pHandlerThrew != 0 && pVm->pHandlerThrew == pVm->pNativeCall) ){
 			/* php calls no userland function while an exception is pending --
 			 * one held for the running internal call, or the one this handler
@@ -10107,6 +10107,15 @@ PH7_PRIVATE sxi32 VmThrowException(
 {
 	ph7_class_instance *pCarry = 0;
 	sxi32 rc;
+	if( pVm->pHeldStoreExc && pVm->pHeldStoreExc != pThis ){
+		/* A store holding its value's exception (pHeldStoreExc) raised one of its
+		 * own: php's zend_throw_exception_internal makes the pending one its
+		 * $previous, and the new one is what surfaces. */
+		ph7_class_instance *pHeld = pVm->pHeldStoreExc;
+		pVm->pHeldStoreExc = 0;
+		VmExceptionLinkPrevious(pThis,pHeld);
+		PH7_ClassInstanceUnref(pHeld);
+	}
 	for(;;){
 		ph7_class_instance *pNext = 0;
 		rc = VmThrowExceptionStep(&(*pVm),pThis,&pNext);

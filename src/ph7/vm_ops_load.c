@@ -733,15 +733,7 @@ static int VmAppendSlotTaken(ph7_hashmap *pMap)
  * OP_STORE_IDX_REF: body moved verbatim from the OP_STORE_IDX_REF arm of
  * VmByteCodeExecBody; arm-terminal breaks became VM_EXIT_BREAK.
  */
-/* An exception STORE_IDX's value read raised and the store holds back, and the throw
- * state it left, so a throw of the store's own is told apart. */
-typedef struct VmStoreHeld {
-	ph7_class_instance *pExc;
-	sxi32 nBrc;
-	const void *pResume;
-} VmStoreHeld;
-static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr,
-	VmStoreHeld *pHeld)
+static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	ph7_value *pTos = pState->pTos;
 	ph7_value *pStack = pState->pStack;
@@ -792,17 +784,18 @@ static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 				pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
 				rcDef = PH7_VmResolveDeferredArgs(&(*pVm),pVal,pVal + 1,0,0,0,0,1,0);
 				pVm->nThrowFence = nFenceIn;
-				pHeld->pExc = pVm->pFencedExc;
-				pVm->pFencedExc = pExcIn;
-				if( pHeld->pExc ){
+				if( pVm->pFencedExc ){
 					if( pVm->nBoundaryRc == PH7_ABORT && nBrcIn != PH7_ABORT ){
-						PH7_ClassInstanceUnref(pHeld->pExc);
-						pHeld->pExc = 0;
+						PH7_ClassInstanceUnref(pVm->pFencedExc);
 						rcDef = PH7_ABORT;
 					}else{
+						/* held for the store (pHeldStoreExc): a throw of its own takes
+						 * it as its previous, else the wrapper raises it after */
 						pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
-						pHeld->nBrc = pVm->nBoundaryRc;
-						pHeld->pResume = (const void *)pVm->pResumeFrame;
+						if( pVm->pHeldStoreExc ){
+							PH7_ClassInstanceUnref(pVm->pHeldStoreExc);
+						}
+						pVm->pHeldStoreExc = pVm->pFencedExc;
 						PH7_MemObjRelease(pVal);
 						MemObjSetType(pVal,MEMOBJ_NULL);
 						pVal->iFlags &= ~MEMOBJ_AUX_DEFERRED;
@@ -810,6 +803,7 @@ static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *p
 						rcDef = SXRET_OK;
 					}
 				}
+				pVm->pFencedExc = pExcIn;
 			}
 			if( rcDef != SXRET_OK ){
 				if( rcDef == PH7_ABORT || rcDef == SXERR_ABORT ){
@@ -1379,25 +1373,23 @@ static VmOpRc VmExecOpStoreIdxRefBody(ph7_vm *pVm,VmExecState *pState,VmInstr *p
  */
 PH7_PRIVATE VmOpRc VmExecOpStoreIdxRef(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
-	VmStoreHeld sHeld = { 0, 0, 0 };
-	sxi32 pcIn = pState->pc;
-	VmOpRc rcOp = VmExecOpStoreIdxRefBody(&(*pVm),pState,pInstr,&sHeld);
-	if( sHeld.pExc ){
+	VmOpRc rcOp = VmExecOpStoreIdxRefBody(&(*pVm),pState,pInstr);
+	if( pVm->pHeldStoreExc ){
+		/* still held: the store raised nothing of its own (a throw would have taken
+		 * it as its previous, VmThrowException) */
 		ph7_value *pTos = pState->pTos;
 		ph7_value *pStack = pState->pStack;
 		VmInstr *aInstr = pState->aInstr;
 		sxi32 pc = pState->pc;
 		sxi32 rc;
+		ph7_class_instance *pHeld = pVm->pHeldStoreExc;
 		SXUNUSED(pStack);
-		if( rcOp != VM_OP_NEXT || pState->pc != pcIn
-		 || PH7_VmClassLookupRaised(&(*pVm),sHeld.nBrc,sHeld.pResume) ){
-			/* the store raised (or ended the run) on its own -- routed to a catch in
-			 * this frame (pc moved) or past it: that one leaves (php makes the held
-			 * one its previous) */
-			PH7_ClassInstanceUnref(sHeld.pExc);
+		pVm->pHeldStoreExc = 0;
+		if( rcOp != VM_OP_NEXT ){
+			PH7_ClassInstanceUnref(pHeld);
 			return rcOp;
 		}
-		rc = PH7_VmThrowHeldInstance(&(*pVm),sHeld.pExc);
+		rc = PH7_VmThrowHeldInstance(&(*pVm),pHeld);
 		if( rc == SXERR_ABORT ){
 			VM_EXIT_ABORT;
 		}
