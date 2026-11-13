@@ -117,6 +117,11 @@
 #define ICV_EUCKR      (ICV_WIDE0 + 14)
 #define ICV_UHC        (ICV_WIDE0 + 15)
 #define IcvIsKr(e)     ((e) == ICV_EUCKR || (e) == ICV_UHC)
+/* glibc's SJIS: JIS X 0201 Roman in the single bytes (0x5C is the yen sign,
+ * 0x7E the overline), its katakana, and JIS X 0208 in the pairs. */
+#define ICV_SJIS       (ICV_WIDE0 + 16)
+/* The double-byte converters whose decode error carries its //IGNORE step. */
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -210,6 +215,11 @@ static const struct IcvEncName {
 	{ "CP949",            ICV_UHC     },
 	{ "UHC",              ICV_UHC     },
 	{ "MSCP949",          ICV_UHC     },
+	{ "SJIS",             ICV_SJIS    },
+	{ "SHIFT_JIS",        ICV_SJIS    },
+	{ "SHIFT-JIS",        ICV_SJIS    },
+	{ "MS_KANJI",         ICV_SJIS    },
+	{ "CSSHIFTJIS",       ICV_SJIS    },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -779,6 +789,57 @@ static int IcvDecodeKr(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pEr
 	*pCp = cp;
 	return 2;
 }
+/*
+ * IcvDecode() for SJIS. 0x80, 0xA0 and 0xEB..0xFF are refused alone; a lead
+ * (0x81..0x9F, 0xE0..0xEA) refuses itself alone before a trail under 0x40, and
+ * the pair whole when it names no JIS X 0208 cell.
+ */
+static int IcvDecodeSjis(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	int iRow,iCell;
+	sxu32 cp;
+	if( l < 0x80 ){
+		*pCp = l == 0x5C ? 0xA5 : l == 0x7E ? 0x203E : l;
+		return 1;
+	}
+	if( l >= 0xA1 && l <= 0xDF ){
+		*pCp = PH7_JisX0201KanaToUni((int)l);
+		return 1;
+	}
+	if( l == 0x80 || l == 0xA0 || l >= 0xEB ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( t < 0x40 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	cp = 0;
+	if( t != 0x7F && t <= 0xFC ){
+		int k = (l <= 0x9F) ? ((int)l - 0x81) * 2 : ((int)l - 0xC1) * 2;
+		if( t >= 0x9F ){
+			iRow = k + 2; iCell = (int)t - 0x9E;
+		}else{
+			iRow = k + 1; iCell = (int)t - (t <= 0x7E ? 0x3F : 0x40);
+		}
+		cp = PH7_JisX0208ToUni(iRow + 0x20,iCell + 0x20);
+	}
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -812,6 +873,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 #ifdef PH7_ENABLE_JIS
 	if( IcvIsKr(iEnc) ){
 		return IcvDecodeKr(z,n,iEnc,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_SJIS ){
+		return IcvDecodeSjis(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1104,6 +1168,43 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}
 		zEnc[0] = l;
 		zEnc[1] = t;
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+	if( iEnc == ICV_SJIS ){
+		/* The yen sign and the overline share 0x5C and 0x7E with ASCII's
+		 * backslash and tilde; four characters php's mbstring folds into a
+		 * neighbour's cell glibc refuses, and three fullwidth signs it does
+		 * write into their halfwidth twins' cells. */
+		int iRow,iCell,iByte;
+		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E ){
+			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+			zEnc[0] = (unsigned char)iByte;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( cp == 0xAF || cp == 0x2225 || cp == 0xFF0D || cp == 0xFF5E ){
+			return 0;
+		}
+		if( !PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+			sxu32 cpAlt = cp == 0xFFE0 ? 0xA2 : cp == 0xFFE1 ? 0xA3 : cp == 0xFFE2 ? 0xAC : 0;
+			if( cpAlt == 0 || !PH7_JisX0208FromUni(cpAlt,&iRow,&iCell) ){
+				return IcvIsTagChar(cp);
+			}
+		}
+		iRow -= 0x20;
+		iCell -= 0x20;
+		zEnc[0] = (unsigned char)((iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0));
+		if( iRow & 1 ){
+			int iT = iCell + 0x3F;
+			zEnc[1] = (unsigned char)(iT >= 0x7F ? iT + 1 : iT);
+		}else{
+			zEnc[1] = (unsigned char)(iCell + 0x9E);
+		}
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}
@@ -1431,7 +1532,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
-	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsKr(iFrom) ){
+	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
 		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
@@ -1445,13 +1546,13 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
-			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsKr(iFrom)) ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom)) ){
 				/* glibc's wide decoders honour the library's ignore on the
 				 * INPUT side too: a refused unit is stepped over whole and
 				 * the call carries on, to report it at the end. That is the
 				 * decoding step's own report, not a dropped character's: a
 				 * truncated tail after it is still incomplete. */
-				if( IcvIsKr(iFrom) ){
+				if( IcvIsDbcs(iFrom) ){
 					int nSkip = *pG0In;   /* the decoder said how many */
 					*pG0In = 0;
 					if( nSkip > nIn - i ){
@@ -1974,7 +2075,7 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsKr(sCs.iEnc) ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsDbcs(sCs.iEnc) ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
