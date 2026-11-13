@@ -9007,6 +9007,22 @@ PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc
 	pCtx->nThrowRc = rc == SXERR_ABORT ? PH7_ABORT : PH7_EXCEPTION;
 	return pCtx->nThrowRc;
 }
+/*
+ * Raise an exception a fence held back (pVm->pFencedExc) from inside an opcode, once the
+ * opcode has done what php lets it finish. Consumes the caller's reference.
+ */
+PH7_PRIVATE sxi32 PH7_VmThrowHeldInstance(ph7_vm *pVm,ph7_class_instance *pExc)
+{
+	VmFrame *pFrame = pVm->pFrame;
+	sxi32 rc;
+	if( pFrame ){
+		pFrame = VmSkipExceptionFrames(pFrame);
+		pFrame->iFlags |= VM_FRAME_THROW;
+	}
+	rc = VmThrowException(&(*pVm),pExc);
+	PH7_ClassInstanceUnref(pExc);
+	return rc;
+}
 /* Same, with pPrev (may be 0) as the new exception's $previous. */
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance *pPrev,const char *zClass,const char *zFormat,...)
 {

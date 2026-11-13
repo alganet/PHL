@@ -7106,6 +7106,7 @@ PH7_PRIVATE int PH7_StreamOpenIds(const ph7_io_stream *pStream,void *pHandle);
 PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionCode(ph7_context *pCtx,const char *zClass,sxi32 iCode,const char *zFormat,...);
 PH7_PRIVATE sxi32 PH7_VmThrowExceptionPrev(ph7_context *pCtx,ph7_class_instance *pPrev,const char *zClass,const char *zFormat,...);
+PH7_PRIVATE sxi32 PH7_VmThrowHeldInstance(ph7_vm *pVm,ph7_class_instance *pExc);
 PH7_PRIVATE sxi32 PH7_VmThrowInstance(ph7_context *pCtx,ph7_class_instance *pExc);
 PH7_PRIVATE VmNativeCall * PH7_VmHoldingCall(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmHoldException(ph7_vm *pVm,VmNativeCall *pNat,ph7_class_instance *pExc);
