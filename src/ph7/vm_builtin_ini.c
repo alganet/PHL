@@ -89,6 +89,9 @@ static const struct {
 	/* ext/bcmath's only directive: the scale every bc* function defaults its
 	 * $scale argument from, and the one slot bcscale() reads and writes. */
 	{ "bcmath.scale",             "0",          VM_INI_ALL },
+	/* the browser-capabilities file get_browser() would read: php's default
+	 * is unset, and a set one needs a parser this engine does not carry */
+	{ "browscap",                 0,            VM_INI_SYSTEM },
 	{ "date.timezone",            "UTC",        VM_INI_ALL },
 	/* The four the sun trio defaults from. php ships this point (Jerusalem)
 	 * and this zenith (the sun's centre 50 arcminutes below the horizon,

@@ -1105,6 +1105,7 @@ static const struct VmBuiltinSig {
 	{ "get_resources", "?string $type = null", "array" },
 	{ "get_resource_type", "$resource", "string" },
 	{ "get_meta_tags", "string $filename, bool $use_include_path = false", "array|false" },
+	{ "get_browser", "?string $user_agent = null, bool $return_array = false", "object|array|false" },
 	{ "getcwd", "", "string|false" },
 	{ "getdate", "?int $timestamp = NULL", "array" },
 	{ "getenv", "?string $name = NULL, bool $local_only = false", "array|string|false" },

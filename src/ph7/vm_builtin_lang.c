@@ -1602,6 +1602,21 @@ PH7_PRIVATE int vm_builtin_php_ini_loaded_file(ph7_context *pCtx,int nArg,ph7_va
 	return PH7_OK;
 }
 /*
+ * get_browser(?string $user_agent = null, bool $return_array = false): object|array|false
+ *
+ * php's answer when no `browscap` file is configured -- its default, and the only
+ * state this engine has, for it carries no browscap parser: the warning and false,
+ * after the arguments have been screened like any other call's.
+ */
+PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"browscap ini directive not set");
+	ph7_result_bool(pCtx,0);
+	return PH7_OK;
+}
+/*
  * string|false php_ini_scanned_files(void)
  *  Which files the scan directory contributed after php.ini itself.
  * Return
