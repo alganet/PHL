@@ -1055,6 +1055,14 @@ static int VmLazyAccessSkips(ph7_vm *pVm,ph7_class_instance *pThis,ph7_class *pC
 	}
 	return bLzSkip;
 }
+/* The read-modify-write stores a property target can feed (`$o->p .= $v`) */
+static int VmOpIsCompoundStore(sxi32 iOp)
+{
+	return iOp == PH7_OP_CAT_STORE || iOp == PH7_OP_ADD_STORE || iOp == PH7_OP_SUB_STORE
+		|| iOp == PH7_OP_MUL_STORE || iOp == PH7_OP_DIV_STORE || iOp == PH7_OP_MOD_STORE
+		|| iOp == PH7_OP_POW_STORE || iOp == PH7_OP_BAND_STORE || iOp == PH7_OP_BOR_STORE
+		|| iOp == PH7_OP_BXOR_STORE || iOp == PH7_OP_SHL_STORE || iOp == PH7_OP_SHR_STORE;
+}
 PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr)
 {
 	ph7_value *pTos = pState->pTos;
@@ -1124,6 +1132,22 @@ PH7_PRIVATE VmOpRc VmExecOpMember(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 				pTos->nIdx = SXU32_HIGH;
 				if( rcNm == PH7_ABORT ){ VM_EXIT_ABORT; }
 				rc = rcNm;
+				PH7_THROW_ROUTE_MIDEXPR(rc)
+			}
+		}
+		if( &pTos[-2] >= pStack && (pTos[-2].iFlags & MEMOBJ_AUX_DEFERRED)
+		 && VmOpIsCompoundStore(pInstr[1].iOp) ){
+			/* A property's compound assignment (`$o->{$k} .= $v`) reads a plain-variable
+			 * VALUE after the name and before the property: php's ASSIGN_OBJ_OP takes
+			 * its OP_DATA there. The compiler left the load unread (OP_LOAD iP2 = 5). */
+			sxi32 rcDv = PH7_VmResolveDeferredArgs(&(*pVm),&pTos[-2],&pTos[-1],0,0,0,0,1,0);
+			if( rcDv != SXRET_OK ){
+				if( rcDv == PH7_ABORT || rcDv == SXERR_ABORT ){ VM_EXIT_ABORT; }
+				VmPopOperand(&pTos,2);
+				PH7_MemObjRelease(pTos);
+				MemObjSetType(pTos,MEMOBJ_NULL);
+				pTos->nIdx = SXU32_HIGH;
+				rc = rcDv;
 				PH7_THROW_ROUTE_MIDEXPR(rc)
 			}
 		}

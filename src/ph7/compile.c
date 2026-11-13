@@ -4617,7 +4617,10 @@ static sxi32 GenStateEmitExprCode(
 		         || iVmOp == PH7_OP_POW_STORE || iVmOp == PH7_OP_BAND_STORE || iVmOp == PH7_OP_BOR_STORE
 		         || iVmOp == PH7_OP_BXOR_STORE || iVmOp == PH7_OP_SHL_STORE || iVmOp == PH7_OP_SHR_STORE )
 		         && !bMoveLhs && GenStateNodeIsSimpleVar(pNode->pLeft)
-		         && (pInstr = PH7_VmPeekInstr(pGen->pVm)) != 0 && pInstr->iOp == PH7_OP_LOAD_IDX ){
+		         && (pInstr = PH7_VmPeekInstr(pGen->pVm)) != 0
+		         && ( pInstr->iOp == PH7_OP_LOAD_IDX
+		           || (pInstr->iOp == PH7_OP_MEMBER && pNode->pRight && pNode->pRight->pOp
+		             && pNode->pRight->pOp->iOp == EXPR_OP_ARROW) ) ){
 			/* An ELEMENT's compound assignment (`$a[$k] .= $v`) reads a plain-variable
 			 * value after the element, as the plain store does (see STORE_IDX): leave
 			 * its load unread, unless it is the target's own base variable. */
