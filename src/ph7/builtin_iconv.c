@@ -95,7 +95,8 @@
 #define ICV_UCS2BE     (ICV_WIDE0 + 8)
 #define ICV_UCS4       (ICV_WIDE0 + 9)
 #define ICV_UCS4LE     (ICV_WIDE0 + 10)
-#define IcvIsWide(e)   ((e) >= ICV_WIDE0 && (e) <= ICV_UCS4LE)
+#define ICV_WCHAR_T    (ICV_WIDE0 + 11)
+#define IcvIsWide(e)   ((e) >= ICV_WIDE0 && (e) <= ICV_WCHAR_T)
 
 /*
  * ISO-2022-JP is the one code set here that is not a function of the bytes in
@@ -171,10 +172,12 @@ static const struct IcvEncName {
 	{ "10646-1:1993",     ICV_UCS4    },
 	{ "10646-1:1993/UCS4",ICV_UCS4    },
 	{ "CSUCS4",           ICV_UCS4    },
-	/* WCHAR_T, libc's own INTERNAL form, is not here: its conversions into
-	 * UCS-4LE copy units unchecked while those into anything else check them,
-	 * so it is not one code set but a pair-by-pair answer. */
 	{ "UCS-4LE",          ICV_UCS4LE  },
+	/* glibc's own INTERNAL form (its name for it, INTERNAL, is not one
+	 * iconv_open() takes): native-order 32-bit units, read UNCHECKED -- what
+	 * checks a value is the converter writing it, and the two UCS-4 ones write
+	 * whatever they are handed (IcvEncodeFrom). Into itself it has no step. */
+	{ "WCHAR_T",          ICV_WCHAR_T },
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
 	{ "ISO8859-1",        ICV_LATIN1 },
@@ -557,6 +560,9 @@ static const icv_translit * IcvTranslitFind(const icv_translit *aTab,int nTab,sx
 #define ICV_MALFORMED     5
 #define ICV_OUT_BY_BOUNDS 6
 #define ICV_UNKNOWN_ERR   7
+#define ICV_SHIFTED       9   /* (not an error: a decode consumed a shift or a mark
+                               * and produced no character -- *pCp is ICV_NOCHAR,
+                               * a value WCHAR_T's units can also spell) */
 #define ICV_TOO_LONG      8
 
 /*
@@ -623,12 +629,14 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 			if( z[1] == '(' && (z[2] == 'B' || z[2] == 'J') ){
 				*pG0 = z[2] == 'B' ? ICV_G0_ASCII : ICV_G0_ROMAN;
 				*pCp = ICV_NOCHAR;
+				*pErr = ICV_SHIFTED;
 				return 3;
 			}
 			if( z[1] == '$' && (z[2] == 'B' || z[2] == '@') ){
 				/* The 1978 and 1983 spellings name the same cells. */
 				*pG0 = ICV_G0_KANJI;
 				*pCp = ICV_NOCHAR;
+				*pErr = ICV_SHIFTED;
 				return 3;
 			}
 			/* Anything else is not a shift at all: 0x1B is below 0x21, so it
@@ -722,7 +730,8 @@ static const struct IcvWide {
 	{ 2,0,1,0,0,0xFFFF },     /* UCS-2 */
 	{ 2,0,0,0,0,0xFFFF },     /* UCS-2BE */
 	{ 4,0,0,0,1,0x7FFFFFFF }, /* UCS-4 */
-	{ 4,0,1,0,1,0x7FFFFFFF }  /* UCS-4LE */
+	{ 4,0,1,0,1,0x7FFFFFFF }, /* UCS-4LE */
+	{ 4,0,1,0,1,0xFFFFFFFF }  /* WCHAR_T (glibc's INTERNAL, little-endian here) */
 };
 #define IcvIsSurrogate(cp) ((cp) >= 0xD800 && (cp) <= 0xDFFF)
 /* The state a marked encoding's decoder carries: no unit read yet, or the byte
@@ -759,11 +768,13 @@ static int IcvDecodeWide(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *p
 			if( IcvWideUnit(z,nUnit,0) == 0xFEFF ){
 				*pG0 = ICV_WIDE_BE;
 				*pCp = ICV_NOCHAR;
+				*pErr = ICV_SHIFTED;
 				return nUnit;
 			}
 			*pG0 = ICV_WIDE_LE;
 			if( IcvWideUnit(z,nUnit,1) == 0xFEFF ){
 				*pCp = ICV_NOCHAR;
+				*pErr = ICV_SHIFTED;
 				return nUnit;
 			}
 		}
@@ -906,8 +917,9 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 	}else{
 		/* The six-byte encoding, so every code point IcvDecode() produced can
 		 * be written back -- but a surrogate, which only a UCS-4 source can
-		 * produce, and which UTF-8 does not hold. */
-		if( IcvIsSurrogate(cp) ){
+		 * produce, and which UTF-8 does not hold, nor a WCHAR_T unit past the
+		 * six-byte form's 0x7FFFFFFF. */
+		if( IcvIsSurrogate(cp) || cp > 0x7FFFFFFF ){
 			return 0;
 		}
 		if( cp < 0x80 ){
@@ -1048,6 +1060,23 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 }
 
 /*
+ * IcvEncode() for a character decoded from iFrom. glibc writes a WCHAR_T unit
+ * into either UCS-4 unchecked -- a surrogate, a value past U+10FFFF or past
+ * 0x7FFFFFFF alike -- where every other converter checks what it is handed.
+ */
+static int IcvEncodeFrom(SyBlob *pOut,sxu32 cp,int iFrom,const icv_cs *pTo,int *pG0)
+{
+	if( iFrom == ICV_WCHAR_T && (pTo->iEnc == ICV_UCS4 || pTo->iEnc == ICV_UCS4LE) ){
+		IcvWidePut(pOut,cp,4,pTo->iEnc == ICV_UCS4LE);
+		return 1;
+	}
+	return IcvEncode(pOut,cp,pTo->iEnc,pTo->bTranslit,pG0);
+}
+/* glibc has no step from its INTERNAL form into itself: WCHAR_T to WCHAR_T is
+ * a conversion iconv_open() refuses. */
+#define IcvPairRefused(iFrom,iTo) ((iFrom) == ICV_WCHAR_T && (iTo) == ICV_WCHAR_T)
+
+/*
  * One iconv(3) CALL over zIn[*pi..nIn-1]: convert until the input runs out or
  * the library would stop, leaving *pi where it stopped and answering the status
  * php's loop then reads.
@@ -1102,12 +1131,12 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 			rc = err;
 			break;
 		}
-		if( cp == ICV_NOCHAR ){
+		if( err == ICV_SHIFTED ){
 			/* A shift: it moved the source's state and produced nothing. */
 			i += nSeq;
 			continue;
 		}
-		if( IcvEncode(pOut,cp,pTo->iEnc,pTo->bTranslit,pG0Out) ){
+		if( IcvEncodeFrom(pOut,cp,iFrom,pTo,pG0Out) ){
 			i += nSeq;
 			continue;
 		}
@@ -1141,6 +1170,9 @@ static int IcvConvert(SyBlob *pOut,const char *zIn,int nIn,int iFrom,const icv_c
 	 * //IGNORE loop makes: php reuses one conversion descriptor, so stepping
 	 * over a bad byte does not put the converter back in ASCII. */
 	int iG0In = ICV_G0_ASCII,iG0Out = ICV_G0_ASCII;
+	if( IcvPairRefused(iFrom,pTo->iEnc) ){
+		return ICV_WRONG_CHARSET;
+	}
 	for(;;){
 		int rc = IcvConvertCall(pOut,zIn,nIn,&i,iFrom,pTo,&bDropped,&iG0In,&iG0Out);
 		if( rc == ICV_OK ){
@@ -1191,11 +1223,11 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 			*pi = i;
 			return err;
 		}
-		if( cp == ICV_NOCHAR ){
+		if( err == ICV_SHIFTED ){
 			i += nSeq;
 			continue;
 		}
-		if( !IcvEncode(pOut,cp,pCd->pTo->iEnc,pCd->pTo->bTranslit,&pCd->iG0Out) ){
+		if( !IcvEncodeFrom(pOut,cp,pCd->iFrom,pCd->pTo,&pCd->iG0Out) ){
 			*pi = i;
 			return ICV_ILLEGAL_SEQ;
 		}
@@ -1477,8 +1509,10 @@ static int IcvTextDecode(ph7_context *pCtx,icv_text *pText,const char *zIn,int n
 	pText->aOfft = (int *)&pText->aCode[nSlot];
 	while( i < nByte ){
 		sxu32 cp = 0;
-		int nSeq = IcvDecode(&z[i],nByte - i,iEnc,&cp,pErr,&iG0);
+		int errD = ICV_OK;
+		int nSeq = IcvDecode(&z[i],nByte - i,iEnc,&cp,&errD,&iG0);
 		if( nSeq == 0 ){
+			*pErr = errD;
 			/* The good PREFIX is the answer here, not zero: php's own walk
 			 * stops at the bad character and everything before it has already
 			 * been converted, so nChar is how far a search got and the count
@@ -1487,7 +1521,7 @@ static int IcvTextDecode(ph7_context *pCtx,icv_text *pText,const char *zIn,int n
 			pText->nChar = n;
 			return PH7_OK;
 		}
-		if( cp == ICV_NOCHAR ){
+		if( errD == ICV_SHIFTED ){
 			/* A shift is not a character: it is not counted, and no offset
 			 * points at it. */
 			i += nSeq;
@@ -2275,7 +2309,7 @@ static int IcvMimeDecode(ph7_context *pCtx,SyBlob *pOut,const char *zIn,int nIn,
 				break;
 			}
 			IcvParseCharset(&z[iCsName],nCsName,&sWordCs);
-			if( sWordCs.iEnc < 0 ){
+			if( sWordCs.iEnc < 0 || IcvPairRefused(sWordCs.iEnc,pTo->iEnc) ){
 				if( !bGoOn ){
 					rc = ICV_WRONG_CHARSET;
 					goto done;
@@ -2618,7 +2652,7 @@ static int PH7_builtin_iconv_mime_encode(ph7_context *pCtx,int nArg,ph7_value **
 	}
 	IcvParseCharset(zIn,nIn,&sFrom);
 	IcvParseCharset(zOut,nOut,&sTo);
-	if( sFrom.iEnc < 0 || sTo.iEnc < 0 ){
+	if( sFrom.iEnc < 0 || sTo.iEnc < 0 || IcvPairRefused(sFrom.iEnc,sTo.iEnc) ){
 		err = ICV_WRONG_CHARSET;
 		goto fail;
 	}

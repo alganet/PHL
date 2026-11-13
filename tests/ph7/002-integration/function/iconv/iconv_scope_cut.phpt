@@ -16,21 +16,19 @@ if (function_exists('zend_version')) {
  * Windows' libiconv has a different set again. PHL converts with its own code
  * so a Windows build answers what a POSIX one does, and the scope cut fixes
  * that set at UTF-8, ISO-8859-1, US-ASCII, ISO-2022-JP, the single-byte code
- * pages mbstring has (Windows-1252, KOI8-R, ISO-8859-15, CP850...) and the
- * UTF-16/UTF-32/UCS-2/UCS-4 family. Every other
+ * pages mbstring has (Windows-1252, KOI8-R, ISO-8859-15, CP850...), the
+ * UTF-16/UTF-32/UCS-2/UCS-4 family and glibc's WCHAR_T. Every other
  * php-VALID name gets php's own "Wrong encoding" warning, which is what php
  * itself answers for a name its platform does not have. See the _zend half for
  * what glibc converts.
  *
- * WCHAR_T is among them: it is glibc's INTERNAL form, whose conversion into
- * UCS-4LE copies units unchecked while every other one checks them, so it is a
- * per-pair answer rather than a code set. ISO-2022-JP-2 and -3 are too: glibc
+ * ISO-2022-JP-2 and -3 are among them: glibc
  * reaches those two names with SEPARATE converters over wider set repertoires
  * -- JIS X 0212, GB 2312, KS X 1001 -- and answering them with the narrower one
  * would convert a document it cannot actually hold. */
 set_error_handler(function ($no, $str) { echo "  W: $str\n"; return true; });
 foreach (["SJIS", "EUC-JP", "CP1250", "CP1253", "ISO-8859-11", "UTF-7",
-          "WCHAR_T", "TIS-620", "MACINTOSH", "IBM903", "ISO-2022-JP-2",
+          "TIS-620", "MACINTOSH", "IBM903", "ISO-2022-JP-2",
           "ISO-2022-JP-3"] as $name) {
     echo str_pad($name, 14), " ", var_export(iconv("UTF-8", $name, "abc"), true), "\n";
 }
@@ -71,8 +69,6 @@ false
 ISO-8859-11      W: iconv(): Wrong encoding, conversion from "UTF-8" to "ISO-8859-11" is not allowed
 false
 UTF-7            W: iconv(): Wrong encoding, conversion from "UTF-8" to "UTF-7" is not allowed
-false
-WCHAR_T          W: iconv(): Wrong encoding, conversion from "UTF-8" to "WCHAR_T" is not allowed
 false
 TIS-620          W: iconv(): Wrong encoding, conversion from "UTF-8" to "TIS-620" is not allowed
 false
