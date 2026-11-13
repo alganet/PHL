@@ -4129,7 +4129,32 @@ case PH7_OP_LOAD:{
 			 * that must stay quiet (isset/empty — see PH7_CompileVariable);
 			 * vivifying contexts never get here because they pass iP1 = 0. */
 			const char *zDeferName = (const char *)pInstr->p3;
-			if( pInstr->iP2 == 0 || pInstr->iP2 == 7 ){
+			if( pInstr->iP2 == 0 && pInstr[1].iOp == PH7_OP_STORE && pInstr[1].iP2 == 0
+			 && pInstr[1].p3 != 0 && pInstr->p3 != 0 ){
+				/* `$x = $u`: php's ASSIGN reads the value itself, and an error handler
+				 * that throws on its warning does not stop the store -- $x becomes
+				 * NULL, then the exception leaves. Hold it back for the STORE. */
+				sxi32 nBrcIn = pVm->nBoundaryRc;
+				sxu32 nFenceIn = pVm->nThrowFence;
+				ph7_class_instance *pExcIn = pVm->pFencedExc;
+				VmOwnBorrowedOperands(&(*pVm),pStack,pTos);
+				pVm->pFencedExc = 0;
+				pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
+				pVm->nThrowFence = nFenceIn;
+				if( pVm->pFencedExc ){
+					if( pVm->nBoundaryRc == PH7_ABORT && nBrcIn != PH7_ABORT ){
+						PH7_ClassInstanceUnref(pVm->pFencedExc);
+					}else{
+						pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+						if( pVm->pHeldStoreExc ){
+							PH7_ClassInstanceUnref(pVm->pHeldStoreExc);
+						}
+						pVm->pHeldStoreExc = pVm->pFencedExc;
+					}
+				}
+				pVm->pFencedExc = pExcIn;
+			}else if( pInstr->iP2 == 0 || pInstr->iP2 == 7 ){
 				VmOwnBorrowedOperands(&(*pVm),pStack,pTos);
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,PH7_VmUndefinedVarFmt(&(*pVm),&sName),&sName);
 			}
@@ -4675,6 +4700,11 @@ case PH7_OP_STORE: {
 	if( SyHashTotalEntry(&pVm->hTypedSlot) > 0 && pObj->nIdx != SXU32_HIGH ){
 		sxi32 rcRef = VmEnforcePropertyTypeOnStore(&(*pVm),pObj->nIdx,pTos,
 			VM_TYPED_STORE_VIA_REF);
+		if( rcRef != SXRET_OK && pVm->pHeldStoreExc ){
+			/* the store's own refusal leaves, not the value's held warning */
+			PH7_ClassInstanceUnref(pVm->pHeldStoreExc);
+			pVm->pHeldStoreExc = 0;
+		}
 		if( rcRef == PH7_ABORT ){
 			goto Abort;
 		}
@@ -4693,6 +4723,16 @@ case PH7_OP_STORE: {
 	}
 	/* Perform the store operation */
 	PH7_MemObjStore(pTos,pObj);
+	if( pVm->pHeldStoreExc ){
+		/* the value's warning threw (OP_LOAD above): raise it now the store is done */
+		ph7_class_instance *pHeldExc = pVm->pHeldStoreExc;
+		pVm->pHeldStoreExc = 0;
+		rc = PH7_VmThrowHeldInstance(&(*pVm),pHeldExc);
+		if( rc == SXERR_ABORT ){
+			goto Abort;
+		}
+		PH7_THROW_ROUTE_MIDEXPR(rc)
+	}
 	break;
 				   }
 /*

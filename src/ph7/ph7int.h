@@ -5232,6 +5232,8 @@ struct ph7_vm
 	                             * fence stops there instead of running an outer catch in place,
 	                             * parking its instance in pFencedExc (VmThrowException). */
 	ph7_class_instance *pFencedExc; /* The instance that stopped at nThrowFence (one reference) */
+	ph7_class_instance *pHeldStoreExc; /* An exception a value LOAD's warning raised, held for the
+	                                    * adjacent named STORE to raise once it has written (one reference) */
 	int bReturnTypeFence;       /* A return value is being checked against its declared type: a
 	                             * `callable` arm raises its scope deprecation behind the fence */
 	ph7_class_instance *pReturnTypeExc; /* ...and the exception the handler threw there, the
