@@ -17445,6 +17445,7 @@ static int CssReadValue(css_sel *p,sxu32 *piOff,int *pnLen)
 /* ----- the parser ----- */
 
 static int CssParseList(css_sel *p,int *piRun,int *pnRun,int bRelative);
+static int CssParseComplex(css_sel *p,int bRelative);
 
 /* Does a fraction or an exponent follow at iPos -- the digits read so far
  * were the start of a FLOAT number token? */
@@ -17696,6 +17697,135 @@ empty:
 	return 0;
 }
 /*
+ * Skip a selector-list item lexbor refused, up to the comma that ends it or
+ * the function's `)` -- left unconsumed -- with brackets and strings inside
+ * it balanced, as the tokenizer would read them.
+ */
+static void CssSkipItem(css_sel *p)
+{
+	char aStack[64];
+	int nDepth = 0;
+	while( p->i < p->n ){
+		int c = (unsigned char)p->z[p->i];
+		if( c == '\\' ){
+			p->i += 2;
+			continue;
+		}
+		if( c == '"' || c == '\'' ){
+			p->i++;
+			while( p->i < p->n && (unsigned char)p->z[p->i] != c ){
+				if( p->z[p->i] == '\\' ){
+					p->i++;
+				}
+				p->i++;
+			}
+			p->i++;
+			continue;
+		}
+		if( nDepth == 0 && (c == ',' || c == ')') ){
+			return;
+		}
+		if( c == '(' || c == '[' || c == '{' ){
+			if( nDepth < (int)sizeof(aStack) ){
+				aStack[nDepth] = (char)(c == '(' ? ')' : c == '[' ? ']' : '}');
+			}
+			nDepth++;
+		}else if( nDepth > 0 && (nDepth > (int)sizeof(aStack) ? (c == ')' || c == ']' || c == '}')
+		                                                      : c == aStack[nDepth-1]) ){
+			nDepth--;
+		}
+		p->i++;
+	}
+	if( p->i > p->n ){
+		p->i = p->n;
+	}
+}
+/*
+ * The forgiving selector list of :is(), :where() and :has(), as lexbor reads
+ * it: an item it cannot read -- a bad token, an unsupported pseudo, an empty
+ * one between commas -- is dropped and the rest kept, and only a list with no
+ * item left is a refusal, the FIRST item's. The :blank refusal is not one an
+ * item can be forgiven: it ends the whole selector. The function's `)` may be
+ * missing at the end of the input.
+ */
+static int CssParseForgiving(css_sel *p,int *piRun,int *pnRun,int bRelative)
+{
+	SySet sLocal;
+	SyBlob sFirst;
+	int iFirstErr = CSS_E_OK,rc = 1;
+	SySetInit(&sLocal,p->aList.pAllocator,sizeof(int));
+	SyBlobInit(&sFirst,p->aList.pAllocator);
+	for(;;){
+		int iComp,bBad = 0,iItem;
+		CssSkipWs(p);
+		iItem = p->i;
+		if( p->i >= p->n || CssPeek(p) == ',' || CssPeek(p) == ')' ){
+			/* an empty item: lexbor names the token it found instead */
+			if( iFirstErr == CSS_E_OK ){
+				iFirstErr = CSS_E_TOKEN;
+				if( p->i >= p->n ){
+					SyBlobAppend(&sFirst,"END-OF-FILE",sizeof("END-OF-FILE")-1);
+				}else{
+					SyBlobAppend(&sFirst,&p->z[p->i],1);
+				}
+			}
+		}else{
+			iComp = CssParseComplex(p,bRelative);
+			if( iComp >= 0 ){
+				CssSkipWs(p);
+				if( p->i < p->n && CssPeek(p) != ',' && CssPeek(p) != ')' ){
+					CssFailToken(p);
+					bBad = 1;
+				}else{
+					SySetPut(&sLocal,(const void *)&iComp);
+				}
+			}else{
+				bBad = 1;
+			}
+			if( bBad ){
+				if( p->iErr == CSS_E_BLANK ){
+					rc = 0;
+					break;
+				}
+				if( iFirstErr == CSS_E_OK ){
+					iFirstErr = p->iErr;
+					SyBlobAppend(&sFirst,SyBlobData(&p->sTok),SyBlobLength(&p->sTok));
+				}
+				p->iErr = CSS_E_OK;
+				/* the item is skipped whole, from its start: the refusal
+				 * may have stopped inside a bracket or a function of it */
+				p->i = iItem;
+				CssSkipItem(p);
+			}
+		}
+		if( p->i < p->n && CssPeek(p) == ',' ){
+			p->i++;
+			continue;
+		}
+		break;
+	}
+	if( rc && SySetUsed(&sLocal) == 0 ){
+		p->iErr = iFirstErr;
+		SyBlobReset(&p->sTok);
+		SyBlobAppend(&p->sTok,SyBlobData(&sFirst),SyBlobLength(&sFirst));
+		rc = 0;
+	}
+	if( rc ){
+		sxu32 k;
+		*piRun = (int)SySetUsed(&p->aList);
+		*pnRun = (int)SySetUsed(&sLocal);
+		for( k = 0 ; k < SySetUsed(&sLocal) ; k++ ){
+			SySetPut(&p->aList,(const void *)&((int *)SySetBasePtr(&sLocal))[k]);
+		}
+		if( p->i < p->n ){
+			p->i++;   /* the `)` */
+		}
+	}
+	SyBlobRelease(&sFirst);
+	SySetRelease(&sLocal);
+	return rc;
+}
+/*
  * A pseudo-class or pseudo-element, already past its colons. bElem says how
  * many there were, which decides only which "not supported" table the name
  * is looked up in -- a name in neither is an unexpected token either way.
@@ -17824,10 +17954,35 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		}
 		CssSkipToClose(p);
 		return 1;
-	}else if( !CssParseList(p,&pOut->iArg,&pOut->nArg,pOut->iOp == CSS_P_HAS) ){
-		return 0;
+	}else if( pOut->iOp != CSS_P_NOT ){
+		return CssParseForgiving(p,&pOut->iArg,&pOut->nArg,pOut->iOp == CSS_P_HAS);
+	}else{
+		/* :not() forgives nothing, but its `)` may be missing at the end of
+		 * the input, and a list ending in a comma is the empty function */
+		int iSave = p->i;
+		if( !CssParseList(p,&pOut->iArg,&pOut->nArg,0) ){
+			int j = p->i - 1;
+			if( p->iErr == CSS_E_TOKEN && SyBlobLength(&p->sTok) == 1
+			 && *(const char *)SyBlobData(&p->sTok) == ')' && j >= iSave && p->z[j] == ')' ){
+				int k = j - 1;
+				while( k >= iSave && (p->z[k] == ' ' || p->z[k] == '\t' || p->z[k] == '\n'
+				 || p->z[k] == '\r' || p->z[k] == '\f') ){
+					k--;
+				}
+				if( k >= iSave && p->z[k] == ',' ){
+					SyBlobReset(&p->sTok);
+					SyBlobAppend(&p->sTok,zName,(sxu32)nLen);
+					SyBlobAppend(&p->sTok,"()",2);
+					p->iErr = CSS_E_EMPTYFN;
+				}
+			}
+			return 0;
+		}
 	}
 	CssSkipWs(p);
+	if( p->i >= p->n ){
+		return 1;
+	}
 	if( CssPeek(p) != ')' ){
 		return CssFailToken(p);
 	}
