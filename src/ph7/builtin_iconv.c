@@ -138,12 +138,14 @@
 /* JOHAB: Hangul from three 5-bit jamo fields, KS X 1001's symbols and hanja two
  * rows a lead, 0x5C the won sign. */
 #define ICV_JOHAB      (ICV_WIDE0 + 21)
+/* GBK, which glibc's CP936 answers cell for cell: the euro in 0x80 too. */
+#define ICV_GBK        (ICV_WIDE0 + 22)
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -261,6 +263,10 @@ static const struct IcvEncName {
 	{ "CSISO2022KR",      ICV_ISO2022KR },
 	{ "JOHAB",            ICV_JOHAB   },
 	{ "CP1361",           ICV_JOHAB   },
+	{ "GBK",              ICV_GBK     },
+	{ "CP936",            ICV_GBK     },
+	{ "MS936",            ICV_GBK     },
+	{ "WINDOWS-936",      ICV_GBK     },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1161,6 +1167,48 @@ alone:
 	*pG0 = 1;
 	return 0;
 }
+/*
+ * IcvDecode() for GBK. 0x80 is the euro and 0xFF is refused alone; a lead
+ * refuses itself alone before a trail under 0x40 (0xFE before one over 0xA0
+ * too), and the pair whole when it names nothing.
+ */
+static int IcvDecodeGbk(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp;
+	if( l < 0x80 ){
+		*pCp = l;
+		return 1;
+	}
+	if( l == 0x80 ){
+		*pCp = 0x20AC;
+		return 1;
+	}
+	if( l == 0xFF ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( t < 0x40 || (l == 0xFE && t > 0xA0) ){
+		/* (glibc's table stops at FE A0: past it the lead is refused alone) */
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	cp = PH7_GbkToUni((int)l,(int)t);
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -1212,6 +1260,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_JOHAB ){
 		return IcvDecodeJohab(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_GBK ){
+		return IcvDecodeGbk(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1590,6 +1641,21 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}
 		zEnc[0] = (unsigned char)(iRow | 0x80);
 		zEnc[1] = (unsigned char)(iCell | 0x80);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+	if( iEnc == ICV_GBK ){
+		int iLead,iTrail;
+		if( cp < 0x80 || cp == 0x20AC ){
+			zEnc[0] = (unsigned char)(cp == 0x20AC ? 0x80 : cp);
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( !PH7_GbkFromUni(cp,&iLead,&iTrail) ){
+			return IcvIsTagChar(cp);
+		}
+		zEnc[0] = (unsigned char)iLead;
+		zEnc[1] = (unsigned char)iTrail;
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}

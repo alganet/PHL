@@ -43,6 +43,7 @@
 #include "builtin_jis0212.h"
 #include "builtin_gb2312.h"
 #include "builtin_big5.h"
+#include "builtin_gbk.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -196,6 +197,41 @@ PH7_PRIVATE int PH7_Big5FromUni(sxu32 cp,int *piLead,int *piTrail)
 			int iCol = k % 157;
 			*piLead  = k / 157 + 0xA1;
 			*piTrail = iCol < 0x3F ? 0x40 + iCol : 0xA1 + iCol - 0x3F;
+			return 1;
+		}
+		if( u < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+/*
+ * glibc's GBK (builtin_gbk.h): a lead 0x81..0xFE and a trail 0x40..0xFE but
+ * 0x7F, 190 cells a lead, one-to-one.
+ */
+PH7_PRIVATE sxu32 PH7_GbkToUni(int iLead,int iTrail)
+{
+	if( iLead < 0x81 || iLead > 0xFE || iTrail < 0x40 || iTrail > 0xFE || iTrail == 0x7F ){
+		return 0;
+	}
+	return (sxu32)aGbkUni[(iLead - 0x81) * 190 + (iTrail <= 0x7E ? iTrail - 0x40 : iTrail - 0x41)];
+}
+PH7_PRIVATE int PH7_GbkFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int iLo = 0,iHi = PH7_GBK_COUNT - 1;
+	if( cp > 0xFFFF ){
+		return 0;
+	}
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int k = (int)aGbkRev[iMid];
+		sxu32 u = (sxu32)aGbkUni[k];
+		if( u == cp ){
+			int iCol = k % 190;
+			*piLead  = k / 190 + 0x81;
+			*piTrail = iCol < 0x3F ? 0x40 + iCol : 0x41 + iCol;
 			return 1;
 		}
 		if( u < cp ){
