@@ -2451,13 +2451,15 @@ static const char * MbregexOnigWords(int errcode,const char *zPat,int nPat)
 	case PCRE2_ERROR_UNKNOWN_POSIX_CLASS:           return "invalid POSIX bracket type";
 	case PCRE2_ERROR_MISSING_COMMENT_CLOSING:       return "end pattern in group";
 	case PCRE2_ERROR_CLASS_INVALID_RANGE:           return "char-class value at end of range";
+	case PCRE2_ERROR_BAD_SUBPATTERN_REFERENCE:      return "invalid backref number/name";
 	default:
 		return 0;
 	}
 }
 
 /* Does the pattern hold a numbered backreference or call -- \1..\9, or
- * \k / \g with a (signed) number in <> or '' -- outside a bracket class? */
+ * \k / \g with a (signed) number in <> or '' (or \g{n}, which is how the
+ * rewrite spells \k<n>) -- outside a bracket class? */
 static int MbReHasNumberedRef(const char *z,int n)
 {
 	int i,iClass = 0;
@@ -2468,7 +2470,7 @@ static int MbReHasNumberedRef(const char *z,int n)
 				if( c >= '1' && c <= '9' ){
 					return 1;
 				}
-				if( (c == 'k' || c == 'g') && i + 2 < n && (z[i+2] == '<' || z[i+2] == '\'') ){
+				if( (c == 'k' || c == 'g') && i + 2 < n && (z[i+2] == '<' || z[i+2] == '\'' || z[i+2] == '{') ){
 					int j = i + 3;
 					if( j < n && (z[j] == '-' || z[j] == '+') ){
 						j++;
@@ -3245,6 +3247,233 @@ static sxu32 MbReEscapeLen(const char *z,sxu32 n)
 		return i;
 	}
 }
+#define MBRE_ERR_CONTROL  5   /* "end pattern at control" */
+#define MBRE_ERR_META     6   /* "end pattern at meta" */
+/* Oniguruma's POSIX property names, as \p{...} takes them (case, spaces,
+ * underscores and hyphens ignored): what each is under a Unicode row (the
+ * set's body, and its negation inside a class when that is not just the
+ * body negated), and its POSIX bracket for the rows without UCP. */
+static const struct {
+	const char *zName;
+	const char *zUni;      /* class body under a UCP row */
+	const char *zUniNeg;   /* negated, inside a class (0: no such spelling) */
+	const char *zPosix;    /* the bracket name for the other rows */
+} aMbReProp[] = {
+	{ "alnum",   "\\p{Alphabetic}\\p{Nd}", "[:^alnum:]", "alnum" },
+	{ "alpha",   "\\p{Alphabetic}",        "\\P{Alphabetic}", "alpha" },
+	{ "blank",   "\\p{Zs}\\t",             "[:^blank:]", "blank" },
+	{ "cntrl",   "\\p{Cc}",                "\\P{Cc}", "cntrl" },
+	{ "digit",   "\\p{Nd}",                "\\P{Nd}", "digit" },
+	{ "graph",   "[:graph:]",              "[:^graph:]", "graph" },
+	{ "lower",   "\\p{Lowercase}",         "\\P{Lowercase}", "lower" },
+	{ "print",   "[:print:]",              "[:^print:]", "print" },
+	{ "punct",   "\\p{P}",                 "\\P{P}", "punct" },
+	{ "space",   "\\p{White_Space}",       "\\P{White_Space}", "space" },
+	{ "upper",   "\\p{Uppercase}",         "\\P{Uppercase}", "upper" },
+	{ "xdigit",  "0-9A-Fa-f",              "[:^xdigit:]", "xdigit" },
+	{ "word",    "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}", "\\W", "word" },
+	{ "ascii",   "\\x00-\\x7F",            "[:^ascii:]", "ascii" },
+	{ "assigned","\\P{Cn}",                "\\p{Cn}", 0 },
+};
+/* \C-x and \M-x: a control (x & 0x9F, `?` is DEL) or meta (x | 0x80)
+ * character, nestable (\M-\C-a); \C alone or with nothing after the dash is
+ * "end pattern at control", \M likewise "at meta". Answers the bytes read. */
+static sxu32 MbReCtrlMeta(const char *z,sxu32 n,sxu32 *pCode,int *piErr)
+{
+	int bMeta = z[1] == 'M';
+	sxu32 v;
+	if( n < 4 || z[2] != '-' ){
+		*piErr = bMeta ? MBRE_ERR_META : MBRE_ERR_CONTROL;
+		return n < 3 ? n : 3;
+	}
+	if( z[3] == '\\' && n >= 5 && (z[4] == 'C' || z[4] == 'M') ){
+		sxu32 k = MbReCtrlMeta(&z[3],n - 3,&v,piErr);
+		if( *piErr ){
+			return 3 + k;
+		}
+		*pCode = bMeta ? (v | 0x80) : (v & 0x9F);
+		return 3 + k;
+	}
+	v = (unsigned char)z[3];
+	if( bMeta ){
+		*pCode = v | 0x80;
+	}else{
+		*pCode = v == '?' ? 0x7F : (v & 0x9F);
+	}
+	return 4;
+}
+/*
+ * One escape at z[0] == '\\', as Oniguruma's ruby syntax reads it, written in
+ * PCRE2's terms (bClass: inside a bracket class). Ruby syntax knows fewer
+ * letters than PCRE2: any other letter escaped is the letter (`\N` is `N`,
+ * `\pL` is `pL`, `\o{` is `o{`). Of the ones both know, `\h` is a hex digit
+ * there, `\v` the one VT character, `\p{...}` also takes the POSIX names, and
+ * `\C-x`/`\M-x` are characters. Answers the bytes read; a refusal lands in
+ * *piErr.
+ */
+static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bClass,int *piErr)
+{
+	static const char zKnown[] = "wWsSdDhHbBAzZGKRXyYpPkgxuCMceafvtnr";
+	int bMb2 = pRow->iKind == MBRE_MB2;
+	int bUcp = pRow->iKind == MBRE_UTF8 || pRow->iKind == MBRE_UNI;
+	const char *zRep = 0;
+	char zBuf[64];
+	char d = z[1];
+	sxu32 k;
+	if( d == 'u' && n > 2 && !(n >= 6 && MbReHexDigit(z[2]) >= 0 && MbReHexDigit(z[3]) >= 0
+			&& MbReHexDigit(z[4]) >= 0 && MbReHexDigit(z[5]) >= 0) ){
+		/* \u takes exactly four hex digits (a \u ending the pattern is a u) */
+		*piErr = MBRE_HEX_INVALID;
+		return 2;
+	}
+	if( d == 'x' || (d == 'u' && n >= 6) ){
+		const char *zHex = z;
+		sxu32 nHex = n,nRead;
+		if( d == 'u' ){
+			/* \uHHHH is \x{HHHH} */
+			SyBufferFormat(zBuf,sizeof(zBuf),"\\x{%.4s}",&z[2]);
+			zHex = zBuf;
+			nHex = 9;
+		}
+		nRead = bMb2 ? MbReMb2Hex(pRow->iLead,zHex,nHex,pOut,piErr)
+			: MbReHexOther(pRow,iDecode,zHex,nHex,pOut,piErr);
+		if( *piErr || nRead > 0 ){
+			return d == 'u' ? 6 : nRead;
+		}
+		if( nHex > 3 && zHex[2] == '{' && !bMb2 ){
+			/* a code point past Unicode: UTF-8 takes up to 0x13FFFF and
+			 * matches nothing with it, the rest is no code point */
+			sxu32 v = 0,i;
+			for( i = 3 ; i < nHex && MbReHexDigit(zHex[i]) >= 0 ; ++i ){
+				v = v > 0x0FFFFFFF ? 0xFFFFFFFF : (v << 4 | (sxu32)MbReHexDigit(zHex[i]));
+			}
+			if( i > 3 && i < nHex && zHex[i] == '}' && v > 0x10FFFF ){
+				if( pRow->iKind == MBRE_UTF8 && v <= 0x13FFFF ){
+					if( !bClass ){
+						SyBlobAppend(pOut,"(?!)",4);
+					}
+				}else{
+					*piErr = MBRE_HEX_INVALID;
+				}
+				return d == 'u' ? 6 : i + 1;
+			}
+		}
+		k = MbReEscapeLen(zHex,nHex);
+		SyBlobAppend(pOut,zHex,k);
+		return d == 'u' ? 6 : k;
+	}
+	if( d == 'C' || d == 'M' ){
+		sxu32 v = 0,nRead = MbReCtrlMeta(z,n,&v,piErr);
+		if( !*piErr ){
+			int nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"\\x{%x}",(unsigned int)v);
+			if( (bMb2 ? MbReMb2Hex(pRow->iLead,zBuf,(sxu32)nBuf,pOut,piErr)
+					: MbReHexOther(pRow,iDecode,zBuf,(sxu32)nBuf,pOut,piErr)) == 0 && !*piErr ){
+				SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+			}
+		}
+		return nRead;
+	}
+	if( (d == 'p' || d == 'P') && n > 2 && z[2] == '{' ){
+		char zName[32];
+		sxu32 i,nName = 0,e;
+		int bNeg = d == 'P';
+		for( e = 3 ; e < n && z[e] != '}' ; ++e ){}
+		if( e < n ){
+			for( i = 3 ; i < e ; ++i ){
+				char c = z[i];
+				if( i == 3 && c == '^' ){ bNeg = !bNeg; continue; }
+				if( c == ' ' || c == '_' || c == '-' ){ continue; }
+				if( nName + 1 < sizeof(zName) ){ zName[nName++] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c); }
+			}
+			zName[nName] = 0;
+			for( i = 0 ; i < SX_ARRAYSIZE(aMbReProp) ; ++i ){
+				if( SyStrlen(aMbReProp[i].zName) == nName && SyMemcmp(aMbReProp[i].zName,zName,nName) == 0 ){
+					break;
+				}
+			}
+			if( i < SX_ARRAYSIZE(aMbReProp) && (bUcp || aMbReProp[i].zPosix) ){
+				const char *zBody;
+				int nBuf;
+				if( bUcp ){
+					zBody = aMbReProp[i].zUni;
+					if( bClass && bNeg ){
+						zBody = aMbReProp[i].zUniNeg;
+						bNeg = 0;
+					}
+					nBuf = SyBufferFormat(zBuf,sizeof(zBuf),bClass ? "%s" : (bNeg ? "[^%s]" : "[%s]"),zBody);
+				}else{
+					const char *zWide = bMb2 && (i == 5 || i == 7 || i == 12) ? MBRE_MB_WIDE : "";
+					if( bClass ){
+						nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"[:%s%s:]%s",bNeg ? "^" : "",aMbReProp[i].zPosix,bNeg ? "" : zWide);
+					}else{
+						nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"[%s[:%s:]%s]",bNeg ? "^" : "",aMbReProp[i].zPosix,zWide);
+					}
+				}
+				SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+				return e + 1;
+			}
+		}
+		k = MbReEscapeLen(z,n);
+		SyBlobAppend(pOut,z,k);
+		return k;
+	}
+	if( bMb2 ){
+		if( !bClass ){
+			switch( d ){
+			case 'w': zRep = MBRE_MB_W; break;
+			case 'W': zRep = "[^\\w" MBRE_MB_WIDE "]"; break;
+			case 'b': zRep = "(?:(?<=" MBRE_MB_W ")(?!" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?=" MBRE_MB_W "))"; break;
+			case 'B': zRep = "(?:(?<=" MBRE_MB_W ")(?=" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?!" MBRE_MB_W "))"; break;
+			default: break;
+			}
+		}else if( d == 'w' ){
+			zRep = "\\w" MBRE_MB_WIDE;
+		}
+	}
+	if( d == 'h' ){
+		zRep = bClass ? "0-9A-Fa-f" : "[0-9A-Fa-f]";
+	}else if( d == 'H' ){
+		zRep = pRow->iKind == MBRE_BYTE ? (bClass ? "\\x00-/:-@G-`g-\\xff" : "[^0-9A-Fa-f]")
+			: (bClass ? "\\x00-/:-@G-`g-\\x{10FFFF}" : "[^0-9A-Fa-f]");
+	}else if( d == 'v' ){
+		zRep = "\\x0b";
+	}
+	if( zRep ){
+		SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
+		return 2;
+	}
+	if( d == 'k' && n > 3 && (z[2] == '<' || z[2] == '\'') && ((z[3] >= '0' && z[3] <= '9') || z[3] == '-') ){
+		/* \k<n>, \k<-n>: a numbered back-reference, PCRE2's \g{n} */
+		sxu32 e;
+		char cEnd = z[2] == '<' ? '>' : '\'';
+		for( e = 3 ; e < n && z[e] != cEnd ; ++e ){}
+		if( e < n ){
+			SyBlobAppend(pOut,"\\g{",3);
+			SyBlobAppend(pOut,&z[3],e - 3);
+			SyBlobAppend(pOut,"}",1);
+			return e + 1;
+		}
+	}
+	if( d == 'o' && n > 3 && z[2] == '{' ){
+		/* \o{...} is octal; a bare \o is an o */
+		sxu32 e;
+		for( e = 3 ; e < n && z[e] >= '0' && z[e] <= '7' ; ++e ){}
+		if( e > 3 && e < n && z[e] == '}' ){
+			SyBlobAppend(pOut,z,e + 1);
+			return e + 1;
+		}
+	}
+	if( ((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z'))
+		&& (strchr(zKnown,d) == 0 || (d == 'u' && n == 2) || ((d == 'k' || d == 'g') && !(n > 2 && (z[2] == '<' || z[2] == '\'')))
+			|| ((d == 'p' || d == 'P') && !(n > 2 && z[2] == '{'))) ){
+		/* a letter ruby syntax does not know: the letter itself */
+		SyBlobAppend(pOut,&z[1],1);
+		return 2;
+	}
+	k = MbReEscapeLen(z,n);
+	SyBlobAppend(pOut,z,k);
+	return k;
+}
 /* Insert "(?:" at iAt of the output and close it at its end: an atom that is
  * repeated again is repeated as a whole */
 static void MbReWrapAtom(SyBlob *pOut,sxu32 iAt)
@@ -3275,7 +3504,7 @@ static void MbReWrapAtom(SyBlob *pOut,sxu32 iAt)
 static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bExtend)
 {
 	struct { sxu32 iAt; int bLook; int bExt; } aGroup[64];
-	int iLead = pRow->iLead,bMb2 = pRow->iKind == MBRE_MB2;
+	int bMb2 = pRow->iKind == MBRE_MB2;
 	int nGroup = 0,bClass = 0,iErr = 0;
 	int bAtomBad = 0,iQ = 0;   /* iQ: 0 bare, 1 `*+?` (takes ? or +), 2 interval (takes ?), 3 closed */
 	sxi64 iAtom = -1;
@@ -3284,28 +3513,9 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 		char c = z[i];
 		if( bClass ){
 			if( c == '\\' && i + 1 < n ){
-				const char *zRep = 0;
-				if( z[i + 1] == 'x' ){
-					sxu32 nHex = bMb2 ? MbReMb2Hex(iLead,&z[i],n - i,pOut,&iErr)
-						: MbReHexOther(pRow,iDecode,&z[i],n - i,pOut,&iErr);
-					if( iErr ){
-						return iErr;
-					}
-					if( nHex > 0 ){
-						i += nHex;
-						continue;
-					}
-				}
-				if( bMb2 && z[i + 1] == 'w' ){
-					zRep = "\\w" MBRE_MB_WIDE;
-				}
-				if( zRep ){
-					SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
-					i += 2;
-				}else{
-					j = MbReEscapeLen(&z[i],n - i);
-					SyBlobAppend(pOut,&z[i],j);
-					i += j;
+				i += MbReEscape(pRow,iDecode,&z[i],n - i,pOut,1,&iErr);
+				if( iErr ){
+					return iErr;
 				}
 				continue;
 			}
@@ -3435,47 +3645,10 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 		}
 		if( c == '\\' && i + 1 < n ){
 			char d = z[i + 1];
-			const char *zRep = 0;
 			sxu32 iAt = SyBlobLength(pOut);
-			if( d == 'Q' || d == 'E' ){
-				/* ruby syntax has no quoting: the letter itself */
-				SyBlobAppend(pOut,&z[i + 1],1);
-				i += 2;
-				iAtom = iAt;
-				bAtomBad = 0;
-				iQ = 0;
-				continue;
-			}
-			if( d == 'x' ){
-				sxu32 nHex = bMb2 ? MbReMb2Hex(iLead,&z[i],n - i,pOut,&iErr)
-					: MbReHexOther(pRow,iDecode,&z[i],n - i,pOut,&iErr);
-				if( iErr ){
-					return iErr;
-				}
-				if( nHex > 0 ){
-					i += nHex;
-					iAtom = iAt;
-					bAtomBad = 0;
-					iQ = 0;
-					continue;
-				}
-			}
-			if( bMb2 ){
-				switch( d ){
-				case 'w': zRep = MBRE_MB_W; break;
-				case 'W': zRep = "[^\\w" MBRE_MB_WIDE "]"; break;
-				case 'b': zRep = "(?:(?<=" MBRE_MB_W ")(?!" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?=" MBRE_MB_W "))"; break;
-				case 'B': zRep = "(?:(?<=" MBRE_MB_W ")(?=" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?!" MBRE_MB_W "))"; break;
-				default: break;
-				}
-			}
-			if( zRep ){
-				SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
-				i += 2;
-			}else{
-				j = MbReEscapeLen(&z[i],n - i);
-				SyBlobAppend(pOut,&z[i],j);
-				i += j;
+			i += MbReEscape(pRow,iDecode,&z[i],n - i,pOut,0,&iErr);
+			if( iErr ){
+				return iErr;
 			}
 			iAtom = iAt;
 			bAtomBad = d == 'A' || d == 'z' || d == 'Z' || d == 'G' || d == 'b' || d == 'B' || d == 'K';
@@ -3660,7 +3833,9 @@ static pcre2_code * MbReCompile(
 			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"mbregex compile err: %s",
 				iErr == MBRE_HEX_SHORT ? "too short multibyte code string"
 				: iErr == MBRE_ERR_REPEAT ? "target of repeat operator is invalid"
-				: iErr == MBRE_ERR_TOOBIG ? "too big number for repeat range" : "invalid code point value");
+				: iErr == MBRE_ERR_TOOBIG ? "too big number for repeat range"
+				: iErr == MBRE_ERR_CONTROL ? "end pattern at control"
+				: iErr == MBRE_ERR_META ? "end pattern at meta" : "invalid code point value");
 			MbReTextFree(&sPatText);
 			SyBlobRelease(&sRewrite);
 			return 0;
@@ -3701,7 +3876,15 @@ static pcre2_code * MbReCompile(
 	if( pCode == 0 ){
 		PCRE2_UCHAR errbuf[256];
 		const char *zOnig;
-		if( !MbReOnigNameError(pCtx,errcode,zSrc,nSrc,erroffset) ){
+		if( errcode == PCRE2_ERROR_UNKNOWN_UNICODE_PROPERTY && erroffset <= (PCRE2_SIZE)nSrc ){
+			/* Oniguruma names the property, as given (less a leading ^) */
+			PCRE2_SIZE b = erroffset,e;
+			while( b > 0 && zSrc[b - 1] != '{' ){ b--; }
+			if( b < (PCRE2_SIZE)nSrc && zSrc[b] == '^' ){ b++; }
+			for( e = b ; e < (PCRE2_SIZE)nSrc && zSrc[e] != '}' ; ++e ){}
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"mbregex compile err: invalid character property name {%.*s}",(int)(e - b),&zSrc[b]);
+		}else if( !MbReOnigNameError(pCtx,errcode,zSrc,nSrc,erroffset) ){
 			zOnig = MbregexOnigWords(errcode,zSrc,nSrc);
 			pcre2_get_error_message(errcode,errbuf,sizeof(errbuf));
 			/* (the context prefixes the function's name itself) */
