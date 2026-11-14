@@ -3062,15 +3062,6 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 		int err = ICV_OK;
 		sxu32 nBefore = SyBlobLength(pOut);
 		int iG0Before = pCd->iG0Out,iG0InBefore = pCd->iG0In;
-#ifdef PH7_ENABLE_JIS
-		if( (pCd->pTo->iEnc == ICV_BIG5HKSCS || pCd->pTo->iEnc == ICV_ISO2022CN) && *pnLeft < 1 ){
-			/* glibc wants a byte of room before it takes a character, even
-			 * the Ê or ê it would only hold -- and before it would find one
-			 * illegal, so a full buffer is E2BIG first */
-			*pi = i;
-			return ICV_TOO_BIG;
-		}
-#endif
 		int nSeq = IcvDecode(&z[i],nIn - i,pCd->iFrom,&cp,&err,&pCd->iG0In);
 		if( nSeq == 0 ){
 			*pi = i;
@@ -3079,6 +3070,39 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 		if( err == ICV_SHIFTED ){
 			i += nSeq;
 			continue;
+		}
+		{
+			/* glibc's step writes what opens its output first -- a marked
+			 * wide target's mark, ISO-2022-KR's header -- and then wants the
+			 * target's smallest unit of room before it takes a character at
+			 * all: even the Ê or ê BIG5-HKSCS would only hold, and before it
+			 * would find one illegal, so a full buffer is E2BIG first */
+			int iTo = pCd->pTo->iEnc;
+			sxi64 nMin = 1;
+			if( IcvIsWide(iTo) ){
+				const struct IcvWide *pW = &aIcvWide[iTo - ICV_WIDE0];
+				nMin = pW->nUnit;
+				if( pW->bMark && pCd->iG0Out == ICV_WIDE_START && *pnLeft >= pW->nUnit && *pnLeft < 2 * pW->nUnit ){
+					IcvWidePut(pOut,0xFEFF,pW->nUnit,1);
+					pCd->iG0Out = ICV_WIDE_LE;
+					*pnLeft -= pW->nUnit;
+				}
+			}
+#ifdef PH7_ENABLE_JIS
+			else if( iTo == ICV_ISO2022KR && pCd->iG0Out == ICV_KR_FRESH ){
+				if( *pnLeft < 4 ){
+					nMin = 4;   /* the header itself does not fit */
+				}else if( *pnLeft < 5 ){
+					IcvEncodeShiftAscii(pOut,ICV_ISO2022KR,&pCd->iG0Out);
+					*pnLeft -= 4;
+				}
+			}
+#endif
+			if( *pnLeft < nMin ){
+				pCd->iG0In = iG0InBefore;
+				*pi = i;
+				return ICV_TOO_BIG;
+			}
 		}
 #ifdef PH7_ENABLE_JIS
 		if( pCd->pTo->iEnc == ICV_BIG5HKSCS && pCd->iG0Out ){
