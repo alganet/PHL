@@ -42,6 +42,7 @@
 #include "builtin_jis.h"
 #include "builtin_jis0212.h"
 #include "builtin_gb2312.h"
+#include "builtin_big5.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -150,6 +151,51 @@ PH7_PRIVATE int PH7_Gb2312FromUni(sxu32 cp,int *piRow,int *piCell)
 		if( u == cp ){
 			*piRow  = k / 94 + 0x21;
 			*piCell = k % 94 + 0x21;
+			return 1;
+		}
+		if( u < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+/*
+ * glibc's BIG5 (builtin_big5.h): a lead 0xA1..0xF9 and a trail in 0x40..0x7E or
+ * 0xA1..0xFE, 157 cells a lead. The code point a pair stands for, or 0; and the
+ * pair glibc writes a code point into, or 0 -- ten code points have a second
+ * cell, which decodes and is never written.
+ */
+PH7_PRIVATE sxu32 PH7_Big5ToUni(int iLead,int iTrail)
+{
+	int iCol;
+	if( iLead < 0xA1 || iLead > 0xF9 ){
+		return 0;
+	}
+	if( iTrail >= 0x40 && iTrail <= 0x7E ){
+		iCol = iTrail - 0x40;
+	}else if( iTrail >= 0xA1 && iTrail <= 0xFE ){
+		iCol = 0x3F + iTrail - 0xA1;
+	}else{
+		return 0;
+	}
+	return (sxu32)aBig5Uni[(iLead - 0xA1) * 157 + iCol];
+}
+PH7_PRIVATE int PH7_Big5FromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int iLo = 0,iHi = PH7_BIG5_COUNT - 1;
+	if( cp > 0xFFFF ){
+		return 0;
+	}
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int k = (int)aBig5Rev[iMid];
+		sxu32 u = (sxu32)aBig5Uni[k];
+		if( u == cp ){
+			int iCol = k % 157;
+			*piLead  = k / 157 + 0xA1;
+			*piTrail = iCol < 0x3F ? 0x40 + iCol : 0xA1 + iCol - 0x3F;
 			return 1;
 		}
 		if( u < cp ){

@@ -125,8 +125,10 @@
 #define ICV_EUCJP      (ICV_WIDE0 + 17)
 /* ...and EUC-CN: GB 2312 in high-bit pairs, nothing else above ASCII. */
 #define ICV_EUCCN      (ICV_WIDE0 + 18)
+/* ...and BIG5: glibc's table, 157 trails a lead, 0x80 as itself. */
+#define ICV_BIG5       (ICV_WIDE0 + 19)
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -234,6 +236,11 @@ static const struct IcvEncName {
 	{ "GB2312",           ICV_EUCCN   },
 	{ "CSGB2312",         ICV_EUCCN   },
 	{ "CN-GB",            ICV_EUCCN   },
+	{ "BIG5",             ICV_BIG5    },
+	{ "BIG-5",            ICV_BIG5    },
+	{ "BIG-FIVE",         ICV_BIG5    },
+	{ "BIGFIVE",          ICV_BIG5    },
+	{ "CN-BIG5",          ICV_BIG5    },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -945,6 +952,43 @@ static int IcvDecodeEucCn(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int 
 	*pCp = cp;
 	return 2;
 }
+/*
+ * IcvDecode() for BIG5. 0x80 is itself; 0x81..0xA0 and 0xFA..0xFF are refused
+ * alone; a lead refuses itself alone before a trail outside 0x40..0x7E and
+ * 0xA1..0xFE, and the pair whole when it names nothing.
+ */
+static int IcvDecodeBig5(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp;
+	if( l <= 0x80 ){
+		*pCp = l;
+		return 1;
+	}
+	if( l < 0xA1 || l > 0xF9 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( !((t >= 0x40 && t <= 0x7E) || (t >= 0xA1 && t <= 0xFE)) ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	cp = PH7_Big5ToUni((int)l,(int)t);
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -987,6 +1031,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_EUCCN ){
 		return IcvDecodeEucCn(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_BIG5 ){
+		return IcvDecodeBig5(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1365,6 +1412,21 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}
 		zEnc[0] = (unsigned char)(iRow | 0x80);
 		zEnc[1] = (unsigned char)(iCell | 0x80);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+	if( iEnc == ICV_BIG5 ){
+		int iLead,iTrail;
+		if( cp <= 0x80 ){
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( !PH7_Big5FromUni(cp,&iLead,&iTrail) ){
+			return IcvIsTagChar(cp);
+		}
+		zEnc[0] = (unsigned char)iLead;
+		zEnc[1] = (unsigned char)iTrail;
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}
