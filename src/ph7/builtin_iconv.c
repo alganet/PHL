@@ -135,12 +135,15 @@
  * descriptor writes it again; the decoder skips the header wherever it stands.
  */
 #define ICV_ISO2022KR  (ICV_WIDE0 + 20)
+/* JOHAB: Hangul from three 5-bit jamo fields, KS X 1001's symbols and hanja two
+ * rows a lead, 0x5C the won sign. */
+#define ICV_JOHAB      (ICV_WIDE0 + 21)
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -256,6 +259,8 @@ static const struct IcvEncName {
 	{ "ISO-2022-KR",      ICV_ISO2022KR },
 	{ "ISO2022KR",        ICV_ISO2022KR },
 	{ "CSISO2022KR",      ICV_ISO2022KR },
+	{ "JOHAB",            ICV_JOHAB   },
+	{ "CP1361",           ICV_JOHAB   },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1061,6 +1066,101 @@ static int IcvDecodeIso2022Kr(const unsigned char *z,int n,sxu32 *pCp,int *pErr,
 	*pCp = cp;
 	return 2;
 }
+/*
+ * JOHAB's jamo fields: what each 5-bit value of the initial, medial and final
+ * field stands for (-1 refused, 0 the fill), the compatibility jamo a lone
+ * initial or final is, and the bits each one is written as.
+ */
+static const signed char aJohabInit[32] = { -1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,
+	-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1 };
+static const signed char aJohabMid[32] = { -1,-1,0,1,2,3,4,5,-1,-1,6,7,8,9,10,11,-1,-1,12,13,14,15,16,17,
+	-1,-1,18,19,20,21,-1,-1 };
+static const signed char aJohabFinal[32] = { -1,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,-1,17,18,19,20,21,
+	22,23,24,25,26,27,-1,-1 };
+static const sxu16 aJohabInitUcs[19] = { 0x3131,0x3132,0x3134,0x3137,0x3138,0x3139,0x3141,0x3142,0x3143,
+	0x3145,0x3146,0x3147,0x3148,0x3149,0x314A,0x314B,0x314C,0x314D,0x314E };
+/* a final that is not also an initial; 0 where the jamo is written as its initial */
+static const sxu16 aJohabFinalUcs[27] = { 0,0,0x3133,0,0x3135,0x3136,0,0,0x313A,0x313B,0x313C,0x313D,0x313E,
+	0x313F,0x3140,0,0,0x3144,0,0,0,0,0,0,0,0,0 };
+static const sxu16 aJohabInitBit[19] = { 0x8800,0x8C00,0x9000,0x9400,0x9800,0x9C00,0xA000,0xA400,0xA800,
+	0xAC00,0xB000,0xB400,0xB800,0xBC00,0xC000,0xC400,0xC800,0xCC00,0xD000 };
+static const sxu16 aJohabMidBit[21] = { 0x060,0x080,0x0A0,0x0C0,0x0E0,0x140,0x160,0x180,0x1A0,0x1C0,0x1E0,
+	0x240,0x260,0x280,0x2A0,0x2C0,0x2E0,0x340,0x360,0x380,0x3A0 };
+static const unsigned char aJohabFinalBit[28] = { 1,2,3,4,5,6,7,8,9,0xA,0xB,0xC,0xD,0xE,0xF,0x10,0x11,0x13,
+	0x14,0x15,0x16,0x17,0x18,0x19,0x1A,0x1B,0x1C,0x1D };
+/* A KS X 1001 cell (row/cell 0x21..0x7E) under EUC-KR's table, U+327E's included. */
+static sxu32 IcvKsCell(unsigned int iRow,unsigned int iCell)
+{
+	if( iRow == 0x22 && iCell == 0x68 ){
+		return 0x327E;
+	}
+	return PH7_MbKrCell(iRow | 0x80,iCell | 0x80);
+}
+/*
+ * IcvDecode() for JOHAB. 0x5C is the won sign. A lead outside 0x84..0xD3,
+ * 0xD9..0xDE, 0xE0..0xF9 is refused alone. A Hangul pair whose fields are not
+ * a syllable, a lone jamo or a lone final is refused by its lead alone; a lone
+ * final that is also an initial names nothing and is refused whole. A symbol or
+ * hanja pair with a trail outside 0x31..0x7E, 0x91..0xFE -- or in a hole of
+ * its row -- is refused by its lead alone, and a cell naming nothing whole.
+ */
+static int IcvDecodeJohab(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t,idx;
+	sxu32 cp = 0;
+	if( l < 0x80 ){
+		*pCp = l == 0x5C ? 0x20A9 : l;
+		return 1;
+	}
+	if( l > 0xF9 || l == 0xDF || l < 0x84 || (l > 0xD3 && l < 0xD9) ){
+		goto alone;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	idx = (l << 8) | t;
+	if( l <= 0xD3 ){
+		int i = aJohabInit[(idx & 0x7C00) >> 10];
+		int m = aJohabMid[(idx & 0x03E0) >> 5];
+		int f = aJohabFinal[idx & 0x1F];
+		if( i < 0 || m < 0 || f < 0 ){
+			goto alone;
+		}
+		if( i > 0 && m > 0 ){
+			cp = (sxu32)(((i - 1) * 21 + (m - 1)) * 28 + f + 0xAC00);
+		}else if( i > 0 && m == 0 && f == 0 ){
+			cp = aJohabInitUcs[i - 1];
+		}else if( i == 0 && m > 0 && f == 0 ){
+			cp = (sxu32)(0x314E + m);
+		}else if( i == 0 && m == 0 && f > 0 ){
+			cp = aJohabFinalUcs[f - 1];
+		}else{
+			goto alone;
+		}
+	}else{
+		unsigned int iRow,iCell;
+		if( t < 0x31 || (t > 0x7E && t < 0x91) || t == 0xFF || (l == 0xD9 && t > 0xE8)
+		 || (l == 0xDA && t > 0xA0 && t < 0xD4) || (l == 0xDE && t > 0xF1) ){
+			goto alone;
+		}
+		iRow = (l <= 0xDE ? 0x21 + (l - 0xD9) * 2 : 0x4A + (l - 0xE0) * 2) + (t >= 0xA1 ? 1 : 0);
+		iCell = t >= 0xA1 ? t - 0x80 : t <= 0x7E ? t - 0x10 : t - 0x22;
+		cp = IcvKsCell(iRow,iCell);
+	}
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+alone:
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = 1;
+	return 0;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -1109,6 +1209,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_ISO2022KR ){
 		return IcvDecodeIso2022Kr(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_JOHAB ){
+		return IcvDecodeJohab(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1490,6 +1593,68 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}
+	if( iEnc == ICV_JOHAB ){
+		/* a syllable by its fields; a modern jamo as its initial, vowel or
+		 * lone final; the rest of KS X 1001 (symbols, hanja, the archaic jamo
+		 * and the filler) two rows a lead; the won sign as 0x5C, which is
+		 * why the backslash has no byte */
+		unsigned int w = 0;
+		unsigned char l,t;
+		if( cp < 0x80 && cp != 0x5C ){
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( cp == 0x20A9 ){
+			SyBlobAppend(pOut,"\\",1);
+			return 1;
+		}
+		if( cp >= 0xAC00 && cp <= 0xD7A3 ){
+			sxu32 k = cp - 0xAC00;
+			w = aJohabInitBit[k / 588] + aJohabMidBit[(k / 28) % 21] + aJohabFinalBit[k % 28];
+		}else if( cp >= 0x3131 && cp <= 0x3163 ){
+			int j;
+			if( cp >= 0x314F ){
+				w = 0x8401 | aJohabMidBit[cp - 0x314F];
+			}else{
+				for( j = 0 ; j < 19 && aJohabInitUcs[j] != cp ; ++j ){}
+				if( j < 19 ){
+					w = aJohabInitBit[j] | 0x41;
+				}else{
+					for( j = 0 ; j < 27 && aJohabFinalUcs[j] != cp ; ++j ){}
+					if( j < 27 ){
+						w = 0x8440 | aJohabFinalBit[j + 1];
+					}
+				}
+			}
+		}else if( PH7_MbKrCellOf(cp,&l,&t) || cp == 0x327E ){
+			unsigned int iRow,iCell;
+			if( cp == 0x327E ){
+				l = 0xA2; t = 0xE8;
+			}
+			iRow = l & 0x7F; iCell = t & 0x7F;
+			if( l < 0xA1 || t < 0xA1 ){
+				iRow = 0;   /* (a UHC extension cell: no JOHAB byte) */
+			}
+			if( iRow >= 0x21 && iRow <= 0x2C && !(iRow == 0x24 && iCell < 0x54) ){
+				w = (0xD9 + (iRow - 0x21) / 2) << 8;
+			}else if( iRow >= 0x4A && iRow <= 0x7D
+			       && ((cp >= 0x4E00 && cp <= 0x9FA5) || (cp >= 0xF900 && cp <= 0xFA0B)) ){
+				w = (0xE0 + (iRow - 0x4A) / 2) << 8;
+			}
+			if( w ){
+				int bOdd = (iRow - (iRow <= 0x2C ? 0x21 : 0x4A)) & 1;
+				w |= bOdd ? iCell + 0x80 : iCell <= 0x6E ? iCell + 0x10 : iCell + 0x22;
+			}
+		}
+		if( w == 0 ){
+			return IcvIsTagChar(cp);
+		}
+		zEnc[0] = (unsigned char)(w >> 8);
+		zEnc[1] = (unsigned char)(w & 0xFF);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
 	if( iEnc == ICV_ISO2022KR ){
 		unsigned char l,t;
 		if( *pG0 == ICV_KR_FRESH ){
@@ -1825,7 +1990,11 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 	 * rather than shifting back first. Every target holds ASCII. */
 	pRow = IcvIsTagChar(cp) ? 0 : IcvTranslitFind(aIcvTranslit,(int)SX_ARRAYSIZE(aIcvTranslit),cp);
 	if( pRow ){
-		IcvEncodeCandidate(pOut,&zIcvTranslit[pRow->iOfft],pRow->nByte,iEnc,pG0);
+		if( !IcvEncodeCandidate(pOut,&zIcvTranslit[pRow->iOfft],pRow->nByte,iEnc,pG0) ){
+			/* an ASCII answer the target cannot hold (JOHAB has no backslash)
+			 * is glibc's `?` */
+			IcvEncodeCandidate(pOut,"?",1,iEnc,pG0);
+		}
 	}else{
 		IcvEncodeCandidate(pOut,"?",1,iEnc,pG0);
 	}
