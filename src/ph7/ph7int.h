@@ -7214,6 +7214,8 @@ PH7_PRIVATE int PH7_Cp932ExtFromUni(sxu32 cp,int *piLead,int *piTrail);
 PH7_PRIVATE sxu32 PH7_Cp932OverToUni(int iLead,int iTrail);
 PH7_PRIVATE int PH7_Cp932FixFromUni(sxu32 cp,int *piLead,int *piTrail);
 PH7_PRIVATE int PH7_NecRow13FromUni(sxu32 cp,int *piCol);
+PH7_PRIVATE sxu32 PH7_Cp932Cell(int l,int t);
+PH7_PRIVATE int PH7_Cp932Encode(sxu32 cp,unsigned char *zOut);
 PH7_PRIVATE sxu32 PH7_EucJpMsIbmToUni(int k);
 PH7_PRIVATE int PH7_EucJpMsIbmFromUni(sxu32 cp);
 PH7_PRIVATE sxu32 PH7_JisX0201RomanToUni(int c);

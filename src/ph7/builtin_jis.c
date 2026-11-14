@@ -535,6 +535,78 @@ PH7_PRIVATE sxu32 PH7_Cp932OverToUni(int iLead,int iTrail)
 	}
 	return 0;
 }
+/*
+ * CP932 as a whole, for iconv() and mbstring alike: what lead/trail l,t reads
+ * (0 for nothing -- a bad trail, a gap, a lead that is none), and the bytes a
+ * character is written as (0 for none).
+ */
+static void Cp932SjisToJis(int l,int t,int *piRow,int *piCell)
+{
+	int k = (l <= 0x9F) ? (l - 0x81) * 2 : (l - 0xC1) * 2;
+	if( t >= 0x9F ){
+		*piRow = k + 2 + 0x20; *piCell = t - 0x9E + 0x20;
+	}else{
+		*piRow = k + 1 + 0x20; *piCell = t - (t <= 0x7E ? 0x3F : 0x40) + 0x20;
+	}
+}
+PH7_PRIVATE sxu32 PH7_Cp932Cell(int l,int t)
+{
+	int iRow,iCell;
+	sxu32 cp;
+	if( t < 0x40 || t == 0x7F || t > 0xFC || l < 0x81 || (l > 0x9F && l < 0xE0) || l > 0xFC ){
+		return 0;
+	}
+	if( l >= 0xF0 && l <= 0xF9 ){
+		return 0xE000 + (sxu32)(l - 0xF0) * 188 + (sxu32)(t <= 0x7E ? t - 0x40 : t - 0x41);
+	}
+	if( l == 0x87 || l >= 0xED ){
+		return PH7_Cp932ExtToUni(l,t);
+	}
+	cp = PH7_Cp932OverToUni(l,t);
+	if( cp == 0 ){
+		Cp932SjisToJis(l,t,&iRow,&iCell);
+		cp = PH7_JisX0208ToUni(iRow,iCell);
+	}
+	return cp;
+}
+PH7_PRIVATE int PH7_Cp932Encode(sxu32 cp,unsigned char *zOut)
+{
+	int iLead,iTrail,iByte,iRow,iCell;
+	if( cp < 0x80 || cp == 0xA5 || cp == 0x203E ){
+		/* the yen sign and the overline into ASCII's backslash and tilde */
+		zOut[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+		return 1;
+	}
+	if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+		zOut[0] = (unsigned char)iByte;
+		return 1;
+	}
+	if( cp >= 0xE000 && cp <= 0xE757 ){
+		int c = (int)(cp - 0xE000) % 188;
+		iLead = 0xF0 + (int)(cp - 0xE000) / 188;
+		iTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
+	}else if( !PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
+		/* a JIS X 0208 character into its cell unless CP932 reads it otherwise */
+		int bJis = 0;
+		if( PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+			iRow -= 0x20;
+			iCell -= 0x20;
+			iLead = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+			if( iRow & 1 ){
+				iTrail = iCell + 0x3F >= 0x7F ? iCell + 0x40 : iCell + 0x3F;
+			}else{
+				iTrail = iCell + 0x9E;
+			}
+			bJis = PH7_Cp932OverToUni(iLead,iTrail) == 0;
+		}
+		if( !bJis && !PH7_Cp932ExtFromUni(cp,&iLead,&iTrail) ){
+			return 0;
+		}
+	}
+	zOut[0] = (unsigned char)iLead;
+	zOut[1] = (unsigned char)iTrail;
+	return 2;
+}
 /* The cell of a character an override reads, or a one-way encode writes. */
 PH7_PRIVATE int PH7_Cp932FixFromUni(sxu32 cp,int *piLead,int *piTrail)
 {

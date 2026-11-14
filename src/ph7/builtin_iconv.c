@@ -1972,37 +1972,11 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_CP932 ){
-		/* The yen sign and the overline are still written into ASCII's
-		 * backslash and tilde; a JIS X 0208 character goes into its cell
-		 * unless CP932 reads that cell as another. */
-		int iLead,iTrail,iByte,iRow,iCell;
-		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E ){
-			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
-			SyBlobAppend(pOut,zEnc,1);
-			return 1;
+		int n = PH7_Cp932Encode(cp,zEnc);
+		if( n == 0 ){
+			return IcvIsTagChar(cp);
 		}
-		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
-			zEnc[0] = (unsigned char)iByte;
-			SyBlobAppend(pOut,zEnc,1);
-			return 1;
-		}
-		if( cp >= 0xE000 && cp <= 0xE757 ){
-			int c = (int)(cp - 0xE000) % 188;
-			iLead = 0xF0 + (int)(cp - 0xE000) / 188;
-			iTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
-		}else if( !PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
-			int bJis = 0;
-			if( PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
-				IcvJisToSjis(iRow,iCell,&iLead,&iTrail);
-				bJis = PH7_Cp932OverToUni(iLead,iTrail) == 0;
-			}
-			if( !bJis && !PH7_Cp932ExtFromUni(cp,&iLead,&iTrail) ){
-				return IcvIsTagChar(cp);
-			}
-		}
-		zEnc[0] = (unsigned char)iLead;
-		zEnc[1] = (unsigned char)iTrail;
-		SyBlobAppend(pOut,zEnc,2);
+		SyBlobAppend(pOut,zEnc,(sxu32)n);
 		return 1;
 	}
 	if( iEnc == ICV_GB18030 ){
