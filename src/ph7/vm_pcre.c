@@ -2450,7 +2450,18 @@ static const char * MbregexOnigWords(int errcode,const char *zPat,int nPat)
 	case PCRE2_ERROR_INVALID_AFTER_PARENS_QUERY:    return "undefined group option";
 	case PCRE2_ERROR_UNKNOWN_POSIX_CLASS:           return "invalid POSIX bracket type";
 	case PCRE2_ERROR_MISSING_COMMENT_CLOSING:       return "end pattern in group";
-	case PCRE2_ERROR_CLASS_INVALID_RANGE:           return "char-class value at end of range";
+	case PCRE2_ERROR_CLASS_INVALID_RANGE:
+		/* a class escape OPENING a range ([\w-a]) is unmatched; one ending
+		 * it ([a-\d]) is a value at the end of the range */
+		for( i = 0 ; i + 3 < nPat ; i++ ){
+			if( zPat[i] == '\\' ){
+				if( strchr("wWdDsShHpP",zPat[i+1]) && zPat[i+2] == '-' && zPat[i+3] != ']' ){
+					return "unmatched range specifier in char-class";
+				}
+				i++;
+			}
+		}
+		return "char-class value at end of range";
 	case PCRE2_ERROR_BAD_SUBPATTERN_REFERENCE:      return "invalid backref number/name";
 	default:
 		return 0;
@@ -3253,6 +3264,11 @@ static sxu32 MbReEscapeLen(const char *z,sxu32 n)
 #define MBRE_ERR_NOTARGET 8   /* "target of repeat operator is not specified" */
 #define MBRE_ERR_ENDGROUP 9   /* "end pattern in group" */
 #define MBRE_ERR_ENDPAREN 10  /* "end pattern with unmatched parenthesis" */
+#define MBRE_ERR_PREMATURE 11 /* "premature end of char-class" */
+#define MBRE_ERR_EMPTYCLASS 12 /* "empty char-class" */
+#define MBRE_ERR_RANGEEND 13  /* "char-class value at end of range" */
+#define MBRE_ERR_EMPTYRANGE 14 /* "empty range in char class" */
+#define MBRE_ERR_UNMATCHEDRANGE 15 /* "unmatched range specifier in char-class" */
 /* Oniguruma's POSIX property names, as \p{...} takes them (case, spaces,
  * underscores and hyphens ignored): what each is under a Unicode row (the
  * set's body, and its negation inside a class when that is not just the
@@ -3315,6 +3331,7 @@ static sxu32 MbReCtrlMeta(const char *z,sxu32 n,sxu32 *pCode,int *piErr)
  * `\C-x`/`\M-x` are characters. Answers the bytes read; a refusal lands in
  * *piErr.
  */
+static void MbRePosixItem(int bMb2,const char *zItem,sxu32 nItem,SyBlob *pOut);
 static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bClass,int *piErr)
 {
 	static const char zKnown[] = "wWsSdDhHbBAzZGKRXyYpPkgxuCMceafvtnr";
@@ -3408,7 +3425,11 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
 				}else{
 					const char *zWide = bMb2 && (i == 5 || i == 7 || i == 12) ? MBRE_MB_WIDE : "";
 					if( bClass ){
-						nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"[:%s%s:]%s",bNeg ? "^" : "",aMbReProp[i].zPosix,bNeg ? "" : zWide);
+						char zItem[24];
+						int nItem = SyBufferFormat(zItem,sizeof(zItem),"[:%s%s:]",bNeg ? "^" : "",aMbReProp[i].zPosix);
+						SXUNUSED(zWide);
+						MbRePosixItem(bMb2,zItem,(sxu32)nItem,pOut);
+						return e + 1;
 					}else{
 						nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"[%s[:%s:]%s]",bNeg ? "^" : "",aMbReProp[i].zPosix,zWide);
 					}
@@ -3432,6 +3453,9 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
 			}
 		}else if( d == 'w' ){
 			zRep = "\\w" MBRE_MB_WIDE;
+		}else if( d == 'W' ){
+			/* what is neither an ASCII word character nor multibyte */
+			zRep = "\\x00-/:-@\\[-^`{-\\x{1FFFF}";
 		}
 	}
 	if( d == 'h' ){
@@ -3477,6 +3501,224 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
 	k = MbReEscapeLen(z,n);
 	SyBlobAppend(pOut,z,k);
 	return k;
+}
+/*
+ * A bracket class at z[i] == '[', as Oniguruma reads one: a union of items
+ * that may hold NESTED classes (`[a-c[x-z]]`) and is cut by `&&` into sets
+ * that intersect (`[a-z&&[^aeiou]]`, an empty side being the empty set),
+ * the whole negated by a leading `^`. PCRE2 has neither, so such a class is
+ * spelled as one character matched by alternatives and look-aheads; a plain
+ * class is written as it is. Answers 1 with *pEnd past the class, or 0 when
+ * the class never closes (the caller leaves that to PCRE2's refusal).
+ */
+#define MBRE_CLASS_SETS 16
+/* A POSIX bracket item inside a class. Under an MB2 row PCRE2's classes are
+ * ASCII ones, and in UTF mode without UCP a NEGATED one takes nothing past
+ * 0xFF: Oniguruma's word, graph and print take every multibyte character, and
+ * a negated item every character above ASCII its positive one lacks. */
+static void MbRePosixItem(int bMb2,const char *zItem,sxu32 nItem,SyBlob *pOut)
+{
+	SyBlobAppend(pOut,zItem,nItem);
+	if( !bMb2 ){
+		return;
+	}
+	if( nItem > 3 && zItem[2] == '^' ){
+		int bWide = (nItem == 10 && (SyMemcmp(zItem,"[:^graph:]",10) == 0 || SyMemcmp(zItem,"[:^print:]",10) == 0))
+			|| (nItem == 9 && SyMemcmp(zItem,"[:^word:]",9) == 0);
+		const char *zAdd = bWide ? "\\x{80}-\\x{1FFFF}" : "\\x{80}-\\x{10FFFF}";
+		SyBlobAppend(pOut,zAdd,(sxu32)SyStrlen(zAdd));
+	}else if( (nItem == 9 && (SyMemcmp(zItem,"[:graph:]",9) == 0 || SyMemcmp(zItem,"[:print:]",9) == 0))
+		|| (nItem == 8 && SyMemcmp(zItem,"[:word:]",8) == 0) ){
+		SyBlobAppend(pOut,MBRE_MB_WIDE,(sxu32)SyStrlen(MBRE_MB_WIDE));
+	}
+}
+static int MbReClass(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,sxu32 i,
+	SyBlob *pOut,int *piErr,sxu32 *pEnd)
+{
+	SyBlob aSimple[MBRE_CLASS_SETS],aAlt[MBRE_CLASS_SETS];
+	int aNalt[MBRE_CLASS_SETS];
+	int nSet = 1,bNeg = 0,bFirst = 1,bComplex = 0,rc = 0,s1,bMb2 = pRow->iKind == MBRE_MB2;
+	/* the item before: 0 none, 1 one character (cPrev, or SXU32_HIGH when it
+	 * is an escape), 2 a range, 3 a class escape or POSIX item, 4 a nested
+	 * class; bDash: a `-` after one character, a range waiting for its end */
+	int iPrev = 0,bDash = 0;
+	sxu32 cPrev = 0;
+	sxu32 k = i + 1,j;
+	for( s1 = 0 ; s1 < MBRE_CLASS_SETS ; ++s1 ){
+		SyBlobInit(&aSimple[s1],pOut->pAllocator);
+		SyBlobInit(&aAlt[s1],pOut->pAllocator);
+		aNalt[s1] = 0;
+	}
+	if( k < n && z[k] == '^' ){
+		bNeg = 1;
+		k++;
+	}
+	for(;;){
+		SyBlob *pSimple = &aSimple[nSet - 1];
+		char c;
+		if( k >= n ){
+			if( bComplex ){
+				/* never closed, with a nested class or && in it: Oniguruma's
+				 * refusal (a plain one is left to PCRE2's, mapped alike) */
+				*piErr = MBRE_ERR_PREMATURE;
+				rc = 1;
+			}
+			goto done;
+		}
+		c = z[k];
+		if( c == ']' && !bFirst ){
+			k++;
+			break;
+		}
+		if( c == '&' && k + 1 < n && z[k + 1] == '&' ){
+			if( nSet >= MBRE_CLASS_SETS ){
+				goto done;
+			}
+			nSet++;
+			bComplex = 1;
+			bFirst = 0;
+			iPrev = 0;
+			bDash = 0;
+			k += 2;
+			continue;
+		}
+		if( c == '-' && !bFirst && k + 1 < n && z[k + 1] != ']' && !(z[k + 1] == '&' && k + 2 < n && z[k + 2] == '&') ){
+			if( iPrev == 3 ){
+				/* a class cannot open a range */
+				*piErr = MBRE_ERR_UNMATCHEDRANGE;
+				rc = 1;
+				goto done;
+			}
+			if( iPrev == 1 && !bDash ){
+				SyBlobAppend(pSimple,"-",1);
+				bDash = 1;
+				k++;
+				continue;
+			}
+			/* after a range, or first: a hyphen */
+		}
+		bFirst = 0;
+		if( c == '\\' && k + 1 < n ){
+			int bClassEsc = strchr("hHwWdDsSpP",z[k + 1]) != 0
+				&& !((z[k + 1] == 'p' || z[k + 1] == 'P') && !(k + 2 < n && z[k + 2] == '{'));
+			if( bDash && bClassEsc ){
+				/* a range up to a class escape */
+				*piErr = MBRE_ERR_RANGEEND;
+				rc = 1;
+				goto done;
+			}
+			k += MbReEscape(pRow,iDecode,&z[k],n - k,pSimple,1,piErr);
+			if( *piErr ){
+				rc = 1;
+				goto done;
+			}
+			if( bDash ){
+				iPrev = 2;   /* (an escaped end: its order is PCRE2's to check) */
+				bDash = 0;
+			}else{
+				iPrev = bClassEsc ? 3 : 1;
+				cPrev = SXU32_HIGH;
+			}
+			continue;
+		}
+		if( c == '[' && k + 1 < n && z[k + 1] == ':' ){
+			for( j = k + 2 ; j + 1 < n && !(z[j] == ':' && z[j + 1] == ']') ; ++j ){}
+			if( j + 1 < n ){
+				if( bDash ){
+					*piErr = MBRE_ERR_RANGEEND;
+					rc = 1;
+					goto done;
+				}
+				MbRePosixItem(bMb2,&z[k],j + 2 - k,pSimple);
+				k = j + 2;
+				iPrev = 3;
+				continue;
+			}
+		}
+		if( c == '[' ){
+			iPrev = 4;   /* (a hyphen after it is a hyphen) */
+			bDash = 0;
+			/* a nested class: one more alternative of this set */
+			SyBlob *pAlt = &aAlt[nSet - 1];
+			if( aNalt[nSet - 1] > 0 ){
+				SyBlobAppend(pAlt,"|",1);
+			}
+			if( !MbReClass(pRow,iDecode,z,n,k,pAlt,piErr,&k) ){
+				/* a nested class that never closes: Oniguruma's refusal, an
+				 * empty one when it is a bare `[]` ending the pattern */
+				*piErr = (k + 2 == n && z[k + 1] == ']') ? MBRE_ERR_EMPTYCLASS : MBRE_ERR_PREMATURE;
+				rc = 1;
+				goto done;
+			}
+			if( *piErr ){
+				rc = 1;
+				goto done;
+			}
+			aNalt[nSet - 1]++;
+			bComplex = 1;
+			continue;
+		}
+		{
+			/* one character; after `x-` it ends the range, which must not
+			 * run backwards */
+			sxu32 cLen,cp = MbReUtf8Code((const unsigned char *)&z[k],n - k,&cLen);
+			if( bDash ){
+				if( cPrev != SXU32_HIGH && cPrev > cp ){
+					*piErr = MBRE_ERR_EMPTYRANGE;
+					rc = 1;
+					goto done;
+				}
+				iPrev = 2;
+				bDash = 0;
+			}else{
+				iPrev = 1;
+				cPrev = cp;
+			}
+			if( SyBlobLength(pSimple) == 0 && (c == '.' || c == '=' || c == ':') ){
+				/* `[.`, `[=` and `[:` open POSIX items to PCRE2 */
+				SyBlobAppend(pSimple,"\\",1);
+			}
+			SyBlobAppend(pSimple,&z[k],cLen);
+			k += cLen;
+		}
+	}
+	rc = 1;
+	*pEnd = k;
+	if( !bComplex ){
+		SyBlobAppend(pOut,bNeg ? "[^" : "[",bNeg ? 2 : 1);
+		SyBlobAppend(pOut,SyBlobData(&aSimple[0]),SyBlobLength(&aSimple[0]));
+		SyBlobAppend(pOut,"]",1);
+		goto done;
+	}
+	SyBlobAppend(pOut,bNeg ? "(?:(?!" : "(?:",bNeg ? 6 : 3);
+	for( s1 = 0 ; s1 < nSet ; ++s1 ){
+		int nPart = (SyBlobLength(&aSimple[s1]) > 0) + aNalt[s1];
+		if( s1 + 1 < nSet ){
+			SyBlobAppend(pOut,"(?=",3);
+		}
+		if( nPart == 0 ){
+			SyBlobAppend(pOut,"(?!)",4);   /* an empty side: nothing */
+		}else{
+			SyBlobAppend(pOut,"(?:",3);
+			if( SyBlobLength(&aSimple[s1]) > 0 ){
+				SyBlobAppend(pOut,"[",1);
+				SyBlobAppend(pOut,SyBlobData(&aSimple[s1]),SyBlobLength(&aSimple[s1]));
+				SyBlobAppend(pOut,aNalt[s1] ? "]|" : "]",aNalt[s1] ? 2 : 1);
+			}
+			SyBlobAppend(pOut,SyBlobData(&aAlt[s1]),SyBlobLength(&aAlt[s1]));
+			SyBlobAppend(pOut,")",1);
+		}
+		if( s1 + 1 < nSet ){
+			SyBlobAppend(pOut,")",1);
+		}
+	}
+	SyBlobAppend(pOut,bNeg ? ")[\\s\\S])" : ")",bNeg ? 8 : 1);
+done:
+	for( s1 = 0 ; s1 < MBRE_CLASS_SETS ; ++s1 ){
+		SyBlobRelease(&aSimple[s1]);
+		SyBlobRelease(&aAlt[s1]);
+	}
+	return rc;
 }
 /* Insert "(?:" at iAt of the output and close it at its end: an atom that is
  * repeated again is repeated as a whole */
@@ -3825,9 +4067,19 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 			continue;
 		}
 		if( c == '[' ){
+			sxu32 iEnd = i;
 			iAtom = SyBlobLength(pOut);
 			bAtomBad = 0;
 			iQ = 0;
+			if( MbReClass(pRow,iDecode,z,n,i,pOut,&iErr,&iEnd) ){
+				if( iErr ){
+					return iErr;
+				}
+				i = iEnd;
+				continue;
+			}
+			/* a class that never closes: as it is, for PCRE2 to refuse */
+			pOut->nByte = (sxu32)iAtom;
 			SyBlobAppend(pOut,&z[i++],1);
 			bClass = 1;
 			if( i < n && z[i] == '^' ){ SyBlobAppend(pOut,&z[i++],1); }
@@ -3935,7 +4187,12 @@ static pcre2_code * MbReCompile(
 				: iErr == MBRE_ERR_GROUPOPT ? "undefined group option"
 				: iErr == MBRE_ERR_NOTARGET ? "target of repeat operator is not specified"
 				: iErr == MBRE_ERR_ENDGROUP ? "end pattern in group"
-				: iErr == MBRE_ERR_ENDPAREN ? "end pattern with unmatched parenthesis" : "invalid code point value");
+				: iErr == MBRE_ERR_ENDPAREN ? "end pattern with unmatched parenthesis"
+				: iErr == MBRE_ERR_PREMATURE ? "premature end of char-class"
+				: iErr == MBRE_ERR_EMPTYCLASS ? "empty char-class"
+				: iErr == MBRE_ERR_RANGEEND ? "char-class value at end of range"
+				: iErr == MBRE_ERR_EMPTYRANGE ? "empty range in char class"
+				: iErr == MBRE_ERR_UNMATCHEDRANGE ? "unmatched range specifier in char-class" : "invalid code point value");
 			MbReTextFree(&sPatText);
 			SyBlobRelease(&sRewrite);
 			return 0;
