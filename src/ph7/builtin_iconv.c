@@ -123,8 +123,10 @@
 /* ...and EUC-JP: JIS X 0208 in high-bit pairs, katakana behind 0x8E and JIS X
  * 0212 behind 0x8F, with the C1 controls as themselves. */
 #define ICV_EUCJP      (ICV_WIDE0 + 17)
+/* ...and EUC-CN: GB 2312 in high-bit pairs, nothing else above ASCII. */
+#define ICV_EUCCN      (ICV_WIDE0 + 18)
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -227,6 +229,11 @@ static const struct IcvEncName {
 	{ "EUCJP",            ICV_EUCJP   },
 	{ "UJIS",             ICV_EUCJP   },
 	{ "CSEUCPKDFMTJAPANESE",ICV_EUCJP },
+	{ "EUC-CN",           ICV_EUCCN   },
+	{ "EUCCN",            ICV_EUCCN   },
+	{ "GB2312",           ICV_EUCCN   },
+	{ "CSGB2312",         ICV_EUCCN   },
+	{ "CN-GB",            ICV_EUCCN   },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -899,6 +906,45 @@ refused:
 	*pG0 = 1;
 	return 0;
 }
+/*
+ * IcvDecode() for EUC-CN. 0x80..0xA0 and 0xFF are refused alone; a lead refuses
+ * itself alone before a trail under 0xA1, and the pair whole when it names no
+ * GB 2312 cell.
+ */
+static int IcvDecodeEucCn(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp = 0;
+	if( l < 0x80 ){
+		*pCp = l;
+		return 1;
+	}
+	if( l <= 0xA0 || l == 0xFF ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( t < 0xA1 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( t < 0xFF ){
+		cp = PH7_Gb2312ToUni((int)l - 0x80,(int)t - 0x80);
+	}
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -938,6 +984,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_EUCJP ){
 		return IcvDecodeEucJp(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_EUCCN ){
+		return IcvDecodeEucCn(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1303,6 +1352,21 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 			return 1;
 		}
 		return IcvIsTagChar(cp);
+	}
+	if( iEnc == ICV_EUCCN ){
+		int iRow,iCell;
+		if( cp < 0x80 ){
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( !PH7_Gb2312FromUni(cp,&iRow,&iCell) ){
+			return IcvIsTagChar(cp);
+		}
+		zEnc[0] = (unsigned char)(iRow | 0x80);
+		zEnc[1] = (unsigned char)(iCell | 0x80);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
 	}
 #endif
 	if( IcvIsUtf7(iEnc) ){

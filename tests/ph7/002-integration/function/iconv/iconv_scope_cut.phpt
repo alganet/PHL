@@ -17,7 +17,7 @@ if (function_exists('zend_version')) {
  * so a Windows build answers what a POSIX one does, and the scope cut fixes
  * that set at UTF-8, ISO-8859-1, US-ASCII, ISO-2022-JP, the single-byte code
  * pages mbstring has (Windows-1252, KOI8-R, ISO-8859-15, CP850...), the
- * UTF-16/UTF-32/UCS-2/UCS-4 family, glibc's WCHAR_T, UTF-7, UTF-7-IMAP, EUC-KR, UHC, SJIS and EUC-JP. Every other
+ * UTF-16/UTF-32/UCS-2/UCS-4 family, glibc's WCHAR_T, UTF-7, UTF-7-IMAP, EUC-KR, UHC, SJIS, EUC-JP and EUC-CN. Every other
  * php-VALID name gets php's own "Wrong encoding" warning, which is what php
  * itself answers for a name its platform does not have. See the _zend half for
  * what glibc converts.

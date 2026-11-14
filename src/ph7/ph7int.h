@@ -7195,6 +7195,8 @@ PH7_PRIVATE int PH7_MbKrCellOf(sxu32 cp,unsigned char *pL,unsigned char *pT);
 PH7_PRIVATE int PH7_JisX0208FromUni(sxu32 cp,int *piRow,int *piCell);
 PH7_PRIVATE sxu32 PH7_JisX0212ToUni(int iRow,int iCell);
 PH7_PRIVATE int PH7_JisX0212FromUni(sxu32 cp,int *piRow,int *piCell);
+PH7_PRIVATE sxu32 PH7_Gb2312ToUni(int iRow,int iCell);
+PH7_PRIVATE int PH7_Gb2312FromUni(sxu32 cp,int *piRow,int *piCell);
 PH7_PRIVATE sxu32 PH7_JisX0201RomanToUni(int c);
 PH7_PRIVATE int PH7_JisX0201RomanFromUni(sxu32 cp,int *piByte);
 PH7_PRIVATE sxu32 PH7_JisX0201KanaToUni(int c);

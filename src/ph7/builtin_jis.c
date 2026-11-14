@@ -41,6 +41,7 @@
 
 #include "builtin_jis.h"
 #include "builtin_jis0212.h"
+#include "builtin_gb2312.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -112,6 +113,40 @@ PH7_PRIVATE int PH7_JisX0212FromUni(sxu32 cp,int *piRow,int *piCell)
 		int iMid = iLo + (iHi - iLo) / 2;
 		int k = (int)aJisX0212Rev[iMid];
 		sxu32 u = (sxu32)aJisX0212Uni[k];
+		if( u == cp ){
+			*piRow  = k / 94 + 0x21;
+			*piCell = k % 94 + 0x21;
+			return 1;
+		}
+		if( u < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+/*
+ * GB 2312, EUC-CN's code set -- not a Japanese table, but the same 94x94 shape
+ * under the same flag, cut from php the same way (builtin_gb2312.h).
+ */
+PH7_PRIVATE sxu32 PH7_Gb2312ToUni(int iRow,int iCell)
+{
+	if( iRow < 0x21 || iRow > 0x7E || iCell < 0x21 || iCell > 0x7E ){
+		return 0;
+	}
+	return (sxu32)aGb2312Uni[(iRow - 0x21) * 94 + (iCell - 0x21)];
+}
+PH7_PRIVATE int PH7_Gb2312FromUni(sxu32 cp,int *piRow,int *piCell)
+{
+	int iLo = 0,iHi = PH7_GB2312_COUNT - 1;
+	if( cp > 0xFFFF ){
+		return 0;
+	}
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int k = (int)aGb2312Rev[iMid];
+		sxu32 u = (sxu32)aGb2312Uni[k];
 		if( u == cp ){
 			*piRow  = k / 94 + 0x21;
 			*piCell = k % 94 + 0x21;
