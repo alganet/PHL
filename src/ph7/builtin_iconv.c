@@ -159,6 +159,16 @@
  * the encoder's state for the mark that may follow. */
 #define ICV_BIG5HKSCS  (ICV_WIDE0 + 27)
 #define ICV_HK_PEND    0x20000000
+/* ISO-2022-CN: GB 2312 or CNS 11643 plane 1 behind SO (whichever `ESC $ ) A`
+ * or `ESC $ ) G` designated last, GB 2312 with none), plane 2 behind `ESC N`
+ * (builtin_iconv_cns.h). Its state: the shift in the low two bits (0 ASCII,
+ * 1 GB 2312, 2 plane 1, 3 plane 2 -- the writer's last set), the SO
+ * designation in the next two (4 GB 2312, 8 plane 1), the writer's plane-2
+ * designation above them; a refusal's length rides in bits 16..19 for the
+ * //IGNORE step, so the state survives it. */
+#define ICV_ISO2022CN  (ICV_WIDE0 + 28)
+#define ICV_CN_SODES   0x0C
+#define ICV_CN_SS2     0x10
 /* A DBCS decoder's refusal flag beside its skip length: under //IGNORE the
  * refused bytes are replaced by U+FFFD rather than dropped. */
 #define ICV_SKIP_FFFD  0x100
@@ -308,6 +318,9 @@ static const struct IcvEncName {
 	{ "CSIBM943",         ICV_IBM943  },
 	{ "BIG5-HKSCS",       ICV_BIG5HKSCS },
 	{ "BIG5HKSCS",        ICV_BIG5HKSCS },
+	{ "ISO-2022-CN",      ICV_ISO2022CN },
+	{ "ISO2022CN",        ICV_ISO2022CN },
+	{ "CSISO2022CN",      ICV_ISO2022CN },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1482,6 +1495,232 @@ static int IcvHkCombo(sxu32 h,sxu32 cp,unsigned char *zOut)
 	}
 	return 0;
 }
+#include "builtin_iconv_cns.h"
+/*
+ * IcvDecode() for ISO-2022-CN, glibc's grammar: a byte from 0x7F up is refused
+ * alone; an escape short of what it could be is an incomplete character; the
+ * three designations shift nothing (one inside SO does not change the set SO
+ * already chose); `ESC N` reads a plane-2 pair whatever was designated, and a
+ * bad one is refused two bytes long; any other escape is the byte ESC in ASCII.
+ * Inside SO everything is a pair of 0x21..0x7E, else refused alone.
+ */
+static int IcvDecodeIso2022Cn(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int c = z[0],c2;
+	int st = *pG0 & 0xFFFF,set = st & 3;
+	sxu32 cp = 0;
+	if( c >= 0x7F ){
+		goto refused;
+	}
+	if( c == 0x1B ){
+		if( n < 2 || (z[1] == '$' && (n < 3 || ((z[2] == ')' || z[2] == '*') && n < 4))) ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		if( z[1] == '$' && ((z[2] == ')' && (z[3] == 'A' || z[3] == 'G')) || (z[2] == '*' && z[3] == 'H')) ){
+			if( z[2] == ')' ){
+				st = (st & ~ICV_CN_SODES) | (z[3] == 'A' ? 4 : 8);
+			}
+			*pG0 = st;
+			*pErr = ICV_SHIFTED;
+			return 4;
+		}
+		if( z[1] == 'N' ){
+			if( n < 4 ){
+				*pErr = ICV_ILLEGAL_CHAR;
+				return 0;
+			}
+			if( z[2] >= 0x21 && z[2] <= 0x7E && z[3] >= 0x21 && z[3] <= 0x7E ){
+				cp = aIcvCns2[(z[2] - 0x21) * 94 + (z[3] - 0x21)];
+			}
+			if( cp == 0 ){
+				*pErr = ICV_ILLEGAL_SEQ;
+				*pG0 = st | (2 << 16);
+				return 0;
+			}
+			*pG0 = st;
+			*pCp = cp;
+			return 4;
+		}
+	}else if( c == 0x0E ){
+		*pG0 = (st & ~3) | ((st & ICV_CN_SODES) == 8 ? 2 : 1);
+		*pErr = ICV_SHIFTED;
+		return 1;
+	}else if( c == 0x0F ){
+		*pG0 = st & ~3;
+		*pErr = ICV_SHIFTED;
+		return 1;
+	}
+	*pG0 = st;
+	if( set == 0 ){
+		*pCp = c;
+		return 1;
+	}
+	if( c < 0x21 || c > (set == 1 ? 0x77u : 0x7Du) ){
+		goto refused;   /* glibc judges the row (GB 2312 ends at 0x77, plane 1 at
+		                 * 0x7D) before it asks for a second byte */
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	c2 = z[1];
+	if( c2 >= 0x21 && c2 <= 0x7E ){
+		cp = set == 1 ? PH7_Gb2312ToUni((int)c,(int)c2) : aIcvCns1[(c - 0x21) * 94 + (c2 - 0x21)];
+	}
+	if( cp == 0 ){
+		goto refused;
+	}
+	*pCp = cp;
+	return 2;
+refused:
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = st | (1 << 16);
+	return 0;
+}
+/* cp's 7-bit cell in CNS 11643 plane iPlane, 0 for none. */
+static int IcvCnPlane(sxu32 cp,int iPlane,unsigned char *zOut)
+{
+	int iLo = 0,iHi = PH7_ICV_CNS_NENC - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		sxu32 k = aIcvCnsEnc[2 * iMid],v = aIcvCnsEnc[2 * iMid + 1];
+		if( k == cp && (int)(v >> 16) == iPlane ){
+			zOut[0] = (unsigned char)((v >> 8) & 0xFF);
+			zOut[1] = (unsigned char)(v & 0xFF);
+			return 1;
+		}
+		if( k < cp || (k == cp && (int)(v >> 16) < iPlane) ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+static int IcvCnGb(sxu32 cp,unsigned char *zOut)
+{
+	int iRow,iCell;
+	if( !PH7_Gb2312FromUni(cp,&iRow,&iCell) ){
+		return 0;
+	}
+	zOut[0] = (unsigned char)iRow;
+	zOut[1] = (unsigned char)iCell;
+	return 1;
+}
+/* The set (1 GB 2312, 2 plane 1, 3 plane 2) and 7-bit cell glibc writes cp in
+ * from state st, 0 for none: the SO set in use first (GB 2312 unless plane 1
+ * is designated and not shifted away from), then plane 2, then the other. */
+static int IcvCnCell(sxu32 cp,int st,unsigned char *zOut)
+{
+	int used;
+	if( (st & 3) == 1 || (st & ICV_CN_SODES) != 8 ){
+		if( IcvCnGb(cp,zOut) ){
+			return 1;
+		}
+		used = 1;
+	}else{
+		if( IcvCnPlane(cp,1,zOut) ){
+			return 2;
+		}
+		used = 2;
+	}
+	if( IcvCnPlane(cp,2,zOut) ){
+		return 3;
+	}
+	if( used == 1 ){
+		return IcvCnPlane(cp,1,zOut) ? 2 : 0;
+	}
+	return IcvCnGb(cp,zOut) ? 1 : 0;
+}
+/*
+ * ISO-2022-CN's writer, part by part as glibc writes it -- SI before ASCII, a
+ * designation, SO or `ESC N`, the pair -- each kept when it fits (pnLeft 0:
+ * no limit). Answers 1, 0 when cp has no cell, -1 when a part did not fit.
+ * A newline drops the designations. glibc writes escapes only when the set
+ * CHANGES, and SO only from ASCII: plane 2's `ESC N` leaves its set at plane
+ * 2, so a second plane-2 character goes out bare, and SO is skipped after it.
+ */
+static int IcvCnPut(SyBlob *pOut,sxu32 cp,int *pG0,sxi64 *pnLeft)
+{
+	int st = *pG0 & 0xFFFF,used;
+	unsigned char z[2];
+#define CN_ROOM(N) (pnLeft == 0 || *pnLeft >= (N))
+#define CN_TAKE(N) do{ if( pnLeft ){ *pnLeft -= (N); } }while(0)
+	if( cp < 0x80 ){
+		if( st & 3 ){
+			if( !CN_ROOM(1) ){
+				return -1;
+			}
+			SyBlobAppend(pOut,"\017",1);
+			CN_TAKE(1);
+			st &= ~3;
+			*pG0 = st;
+		}
+		if( !CN_ROOM(1) ){
+			return -1;
+		}
+		z[0] = (unsigned char)cp;
+		SyBlobAppend(pOut,z,1);
+		CN_TAKE(1);
+		if( cp == '\n' ){
+			st &= ~(ICV_CN_SODES | ICV_CN_SS2);
+		}
+		*pG0 = st;
+		return 1;
+	}
+	used = IcvCnCell(cp,st,z);
+	if( used == 0 ){
+		return 0;
+	}
+	if( used == (st & 3) ){
+		/* the same set: no escape at all */
+	}else if( used == 3 ){
+		if( !(st & ICV_CN_SS2) ){
+			if( !CN_ROOM(4) ){
+				return -1;
+			}
+			SyBlobAppend(pOut,"\033$*H",4);
+			CN_TAKE(4);
+			st |= ICV_CN_SS2;
+			*pG0 = st;
+		}
+		if( !CN_ROOM(2) ){
+			return -1;
+		}
+		SyBlobAppend(pOut,"\033N",2);
+		CN_TAKE(2);
+	}else{
+		int want = used == 1 ? 4 : 8;
+		if( (st & ICV_CN_SODES) != want ){
+			if( !CN_ROOM(4) ){
+				return -1;
+			}
+			SyBlobAppend(pOut,used == 1 ? "\033$)A" : "\033$)G",4);
+			CN_TAKE(4);
+			st = (st & ~ICV_CN_SODES) | want;
+			*pG0 = st;
+		}
+		if( (st & 3) == 0 ){
+			if( !CN_ROOM(1) ){
+				return -1;
+			}
+			SyBlobAppend(pOut,"\016",1);
+			CN_TAKE(1);
+			/* (glibc moves its set only once the pair is written: an SO the
+			 * pair does not fit after is written again next time) */
+		}
+	}
+	if( !CN_ROOM(2) ){
+		return -1;
+	}
+	SyBlobAppend(pOut,z,2);
+	CN_TAKE(2);
+	*pG0 = (st & ~3) | used;
+	return 1;
+#undef CN_ROOM
+#undef CN_TAKE
+}
 /* IBM943's bytes for cp: its own where they differ from CP932's. */
 static int IcvIbm943Encode(sxu32 cp,unsigned char *zOut)
 {
@@ -1729,6 +1968,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_BIG5HKSCS ){
 		return IcvDecodeHkscs(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_ISO2022CN ){
+		return IcvDecodeIso2022Cn(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -2118,6 +2360,10 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		SyBlobAppend(pOut,zEnc,(sxu32)n);
 		return 1;
 	}
+	if( iEnc == ICV_ISO2022CN ){
+		int r = IcvCnPut(pOut,cp,pG0,0);
+		return r > 0 ? 1 : IcvIsTagChar(cp);
+	}
 	if( iEnc == ICV_BIG5HKSCS ){
 		int n = IcvHkscsEncode(cp,zEnc);
 		if( n == 0 ){
@@ -2450,6 +2696,14 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 {
 #ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_ISO2022CN ){
+		/* SI before the ASCII a caller writes; the designations stay */
+		if( *pG0 & 3 ){
+			SyBlobAppend(pOut,"\017",1);
+			*pG0 &= ~3;
+		}
+		return;
+	}
 	if( iEnc == ICV_BIG5HKSCS ){
 		/* a held Ê or ê goes out alone */
 		if( *pG0 ){
@@ -2489,6 +2743,22 @@ static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 #endif
 }
 
+/* The end of a text: ISO-2022-CN writes SI while ANY shift or designation is
+ * in force (glibc's whole state is nonzero), then starts over; every other
+ * stateful target shifts back as above. */
+static void IcvEncodeEnd(SyBlob *pOut,int iEnc,int *pG0)
+{
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_ISO2022CN ){
+		if( *pG0 & 0xFFFF ){
+			SyBlobAppend(pOut,"\017",1);
+		}
+		*pG0 = 0;
+		return;
+	}
+#endif
+	IcvEncodeShiftAscii(pOut,iEnc,pG0);
+}
 /*
  * Write one transliteration candidate -- UTF-8 text -- in iEnc when the target
  * holds ALL of it, which is the test glibc applies; otherwise write nothing,
@@ -2516,7 +2786,12 @@ static int IcvEncodeCandidate(SyBlob *pOut,const char *z,int n,int iEnc,int *pG0
 		int k = IcvDecode((const unsigned char *)&z[i],n - i,ICV_UTF8,&cp,&err,&iNoShift);
 		if( k < 1 || !IcvEncodeDirect(pOut,cp,iEnc,pG0) ){
 			SyBlobLength(pOut) = nBefore;
-			*pG0 = iG0;
+			if( iEnc != ICV_ISO2022CN ){
+				*pG0 = iG0;
+			}
+			/* (ISO-2022-CN: glibc takes the candidate's output back but not
+			 * the shifts its converted prefix made, so the `?` after a failed
+			 * katakana candidate needs an SI first) */
 			return 0;
 		}
 		i += k;
@@ -2648,7 +2923,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
-	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR ){
+	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR || iFrom == ICV_ISO2022CN ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
 		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
@@ -2662,7 +2937,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
-			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR) ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR || iFrom == ICV_ISO2022CN) ){
 				/* glibc's wide decoders honour the library's ignore on the
 				 * INPUT side too: a refused unit is stepped over whole and
 				 * the call carries on, to report it at the end. That is the
@@ -2677,6 +2952,14 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 							*pbDropped = 1;
 						}
 					}
+					if( nSkip > nIn - i ){
+						rc = ICV_ILLEGAL_CHAR;
+						break;
+					}
+					i += nSkip;
+				}else if( iFrom == ICV_ISO2022CN ){
+					int nSkip = (*pG0In >> 16) & 0xF;   /* the decoder said how many */
+					*pG0In &= 0xFFFF;
 					if( nSkip > nIn - i ){
 						rc = ICV_ILLEGAL_CHAR;
 						break;
@@ -2736,12 +3019,12 @@ static int IcvConvert(SyBlob *pOut,const char *zIn,int nIn,int iFrom,const icv_c
 	for(;;){
 		int rc = IcvConvertCall(pOut,zIn,nIn,&i,iFrom,pTo,&bDropped,&iG0In,&iG0Out);
 		if( rc == ICV_OK ){
-			IcvEncodeShiftAscii(pOut,pTo->iEnc,&iG0Out);
+			IcvEncodeEnd(pOut,pTo->iEnc,&iG0Out);
 			return ICV_OK;
 		}
 		if( bIgnore && rc == ICV_ILLEGAL_SEQ ){
 			if( nIn - i <= 1 ){
-				IcvEncodeShiftAscii(pOut,pTo->iEnc,&iG0Out);
+				IcvEncodeEnd(pOut,pTo->iEnc,&iG0Out);
 				return ICV_OK;
 			}
 			i++;
@@ -2779,9 +3062,10 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 		sxu32 nBefore = SyBlobLength(pOut);
 		int iG0Before = pCd->iG0Out,iG0InBefore = pCd->iG0In;
 #ifdef PH7_ENABLE_JIS
-		if( pCd->pTo->iEnc == ICV_BIG5HKSCS && *pnLeft < 1 ){
+		if( (pCd->pTo->iEnc == ICV_BIG5HKSCS || pCd->pTo->iEnc == ICV_ISO2022CN) && *pnLeft < 1 ){
 			/* glibc wants a byte of room before it takes a character, even
-			 * the Ê or ê it would only hold */
+			 * the Ê or ê it would only hold -- and before it would find one
+			 * illegal, so a full buffer is E2BIG first */
 			*pi = i;
 			return ICV_TOO_BIG;
 		}
@@ -2815,6 +3099,21 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 				}
 				nBefore = SyBlobLength(pOut);
 				iG0Before = 0;
+			}
+		}
+#endif
+#ifdef PH7_ENABLE_JIS
+		if( pCd->pTo->iEnc == ICV_ISO2022CN ){
+			/* its parts as glibc writes them, each kept when it fits */
+			int r = IcvCnPut(pOut,cp,&pCd->iG0Out,pnLeft);
+			if( r < 0 ){
+				pCd->iG0In = iG0InBefore;
+				*pi = i;
+				return ICV_TOO_BIG;
+			}
+			if( r > 0 ){
+				i += nSeq;
+				continue;
 			}
 		}
 #endif
@@ -2885,6 +3184,17 @@ static int IcvCdFlush(icv_cd *pCd,SyBlob *pOut,sxi64 *pnLeft)
 	}
 #endif
 #ifdef PH7_ENABLE_JIS
+	if( pCd->pTo->iEnc == ICV_ISO2022CN ){
+		if( pCd->iG0Out & 0xFFFF ){
+			if( *pnLeft < 1 ){
+				return ICV_TOO_BIG;
+			}
+			SyBlobAppend(pOut,"\017",1);
+			*pnLeft -= 1;
+		}
+		pCd->iG0In = pCd->iG0Out = 0;
+		return ICV_OK;
+	}
 	if( pCd->pTo->iEnc == ICV_BIG5HKSCS && pCd->iG0Out ){
 		if( *pnLeft < 2 ){
 			return ICV_TOO_BIG;   /* the held character stays held */
@@ -3289,7 +3599,7 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		IcvTextRelease(pCtx,&sText);
 		return PH7_OK;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsDbcs(sCs.iEnc) || sCs.iEnc == ICV_ISO2022KR ){
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsDbcs(sCs.iEnc) || sCs.iEnc == ICV_ISO2022KR || sCs.iEnc == ICV_ISO2022CN ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
@@ -3329,7 +3639,7 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		for( k = 0 ; k < (int)iLen ; ++k ){
 			IcvEncodeDirect(&sOut,sText.aCode[iOfft + k],sCs.iEnc,&iG0);
 		}
-		IcvEncodeShiftAscii(&sOut,sCs.iEnc,&iG0);
+		IcvEncodeEnd(&sOut,sCs.iEnc,&iG0);
 		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 		SyBlobRelease(&sOut);
 		IcvTextRelease(pCtx,&sText);
