@@ -6451,15 +6451,23 @@ PH7_PRIVATE void VmReleaseCallContext(ph7_context *pCtx)
 	if( SySetUsed(&pCtx->sVar) > 0 ){
 		ph7_value **apObj = (ph7_value **)SySetBasePtr(&pCtx->sVar);
 		for( n = 0 ; n < SySetUsed(&pCtx->sVar) ; ++n ){
-			if( apObj[n] == 0 ){
+			ph7_value *pObj;
+			apObj = (ph7_value **)SySetBasePtr(&pCtx->sVar);
+			pObj = apObj[n];
+			if( pObj == 0 ){
 				/* Already released */
 				continue;
 			}
-			PH7_MemObjRelease(apObj[n]);
-			SyMemBackendPoolFree(&pCtx->pVm->sAllocator,apObj[n]);
+			/* cleared first: what the release runs (a destructor, a resource's
+			 * close) may release a value of this same context */
+			apObj[n] = 0;
+			PH7_MemObjRelease(pObj);
+			SyMemBackendPoolFree(&pCtx->pVm->sAllocator,pObj);
 		}
-		SySetRelease(&pCtx->sVar);
 	}
+	/* released whether or not anything is left in it: a call that released
+	 * every value it made has an empty set holding its buffer still */
+	SySetRelease(&pCtx->sVar);
 	if( SySetUsed(&pCtx->sChunk) > 0 ){
 		ph7_aux_data *aAux;
 		void *pChunk;
@@ -6492,13 +6500,24 @@ PH7_PRIVATE void PH7_VmReleaseContextValue(
 	}
 	if( SySetUsed(&pCtx->sVar) > 0 ){
 		ph7_value **apObj = (ph7_value **)SySetBasePtr(&pCtx->sVar);
-		sxu32 n;
-		for( n = 0 ; n < SySetUsed(&pCtx->sVar) ; ++n ){
-			if( apObj[n] == pValue ){
+		sxu32 n,nUsed = SySetUsed(&pCtx->sVar);
+		/* From the newest end: a builtin that makes and releases one value per
+		 * element (a match, an array entry) releases what it made last, and a
+		 * scan from the front over every slot it ever filled made each such loop
+		 * quadratic -- preg_match_all() over a million matches took seconds per
+		 * hundred thousand. A released slot at the end is dropped, so the set
+		 * stays as short as what is still alive; the teardown below frees the
+		 * rest in the order they were made, as before. */
+		for( n = nUsed ; n > 0 ; --n ){
+			if( apObj[n - 1] == pValue ){
 				PH7_MemObjRelease(pValue);
 				SyMemBackendPoolFree(&pCtx->pVm->sAllocator,pValue);
 				/* Mark as released */
-				apObj[n] = 0;
+				apObj[n - 1] = 0;
+				while( nUsed > 0 && apObj[nUsed - 1] == 0 ){
+					nUsed--;
+				}
+				SySetTruncate(&pCtx->sVar,nUsed);
 				break;
 			}
 		}
