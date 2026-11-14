@@ -1384,8 +1384,19 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
  *            0x81..0xFE takes the byte after it whatever that is.
  */
 #define MB_ENC_CP936   43
+/*
+ *   GB18030-2022  glibc's GB18030 (builtin_jis), and
+ *   GB18030       the same with the 2000 standard's readings of the 19
+ *                 characters the 2005 one moved: a vertical form, U+1E3F or a
+ *                 CJK ideograph trades places with the private-use code point
+ *                 its cell had. A lead before a digit makes a four-byte
+ *                 sequence; every refusal eats what it has read.
+ */
+#define MB_ENC_GB18030      44
+#define MB_ENC_GB18030_2022 45
+#define MbEncIsGb18030(e) ((e) == MB_ENC_GB18030 || (e) == MB_ENC_GB18030_2022)
 #include "builtin_mb_kr.h"
-#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936)
+#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936 || MbEncIsGb18030(e))
 /*
  * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
  * so a length is the byte count halved and an offset doubles -- php never
@@ -1550,12 +1561,102 @@ static int MbKrEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	}
 	return 0;
 }
+#ifdef PH7_ENABLE_JIS
+/* The 19 characters GB18030-2005 moved, each beside the private-use code
+ * point it traded places with: GB18030 (the 2000 readings) swaps them. */
+static const sxu16 aMbGb2000Swap[19 * 2] = {
+	0xFE10,0xE78D, 0xFE12,0xE78E, 0xFE11,0xE78F, 0xFE13,0xE790, 0xFE14,0xE791,
+	0xFE15,0xE792, 0xFE16,0xE793, 0xFE17,0xE794, 0xFE18,0xE795, 0xFE19,0xE796,
+	0x1E3F,0xE7C7, 0x9FB4,0xE81E, 0x9FB5,0xE826, 0x9FB6,0xE82B, 0x9FB7,0xE82C,
+	0x9FB8,0xE832, 0x9FB9,0xE843, 0x9FBA,0xE854, 0x9FBB,0xE864
+};
+static sxu32 MbGb2000Swap(sxu32 cp,int iEnc)
+{
+	int i;
+	if( iEnc != MB_ENC_GB18030 || (cp < 0xE78D && (cp < 0x1E3F || cp > 0x9FBB)) ){
+		return cp;
+	}
+	for( i = 0 ; i < 38 ; i++ ){
+		if( aMbGb2000Swap[i] == cp ){
+			return aMbGb2000Swap[i ^ 1];
+		}
+	}
+	return cp;
+}
+/* php's GB18030 decoder: 0x80 and 0xFF are errors alone, a lead takes the byte
+ * after it, and a lead 0x81..0x84 or 0x90..0xE3 before a digit reads on -- a
+ * third byte out of 0x81..0xFE ends the error there, a fourth that is no digit
+ * after it. */
+static sxu32 MbGb18030Decode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
+{
+	unsigned int c = z[0],c2;
+	sxu32 cp;
+	*pLen = 1;
+	if( c < 0x80 ){
+		return c;
+	}
+	if( c == 0x80 || c == 0xFF || n < 2 ){
+		return MB_BAD_CODE;
+	}
+	c2 = z[1];
+	*pLen = 2;
+	if( ((c >= 0x81 && c <= 0x84) || (c >= 0x90 && c <= 0xE3)) && c2 >= 0x30 && c2 <= 0x39 ){
+		sxu32 w;
+		if( n < 3 ){
+			return MB_BAD_CODE;
+		}
+		*pLen = 3;
+		if( z[2] < 0x81 || z[2] > 0xFE || n < 4 ){
+			return MB_BAD_CODE;
+		}
+		*pLen = 4;
+		if( z[3] < 0x30 || z[3] > 0x39 ){
+			return MB_BAD_CODE;
+		}
+		if( c >= 0x90 ){
+			w = (((c - 0x90) * 10 + (c2 - 0x30)) * 126 + (z[2] - 0x81)) * 10 + (z[3] - 0x30) + 0x10000;
+			return w > 0x10FFFF ? MB_BAD_CODE : w;
+		}
+		w = (((c - 0x81) * 10 + (c2 - 0x30)) * 126 + (z[2] - 0x81)) * 10 + (z[3] - 0x30);
+		cp = w <= 39419 ? PH7_Gb18030FourToUni(w) : 0;
+		return cp == 0 ? MB_BAD_CODE : MbGb2000Swap(cp,iEnc);
+	}
+	if( c2 < 0x40 || c2 == 0x7F || c2 == 0xFF ){
+		return MB_BAD_CODE;
+	}
+	cp = PH7_Gb18030TwoToUni((int)c,(int)c2);
+	return cp == 0 ? MB_BAD_CODE : MbGb2000Swap(cp,iEnc);
+}
+/* The last sequence end at or before iLimit, stepping from p. */
+static sxu32 MbGb18030Step(const unsigned char *z,sxu32 p,sxu32 iLimit)
+{
+	while( p < iLimit ){
+		sxu32 w;
+		if( z[p] < 0x81 || z[p] == 0xFF ){
+			p++;
+			continue;
+		}
+		if( iLimit - p == 1 ){
+			break;
+		}
+		w = (z[p + 1] >= 0x30 && z[p + 1] <= 0x39) ? 4 : 2;
+		if( iLimit - p < w ){
+			break;
+		}
+		p += w;
+	}
+	return p;
+}
+#endif
 static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 {
 	sxu32 cp;
 	int iRow,iCell;
 	if( MbEncIsKr(iEnc) ){
 		return MbKrDecode(z,n,iEnc,pLen);   /* the wide kind's other tables */
+	}
+	if( MbEncIsGb18030(iEnc) ){
+		return MbGb18030Decode(z,n,iEnc,pLen);
 	}
 	if( iEnc == MB_ENC_CP936 ){
 		*pLen = 1;
@@ -1649,12 +1750,15 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	return cp == 0 ? MB_BAD_CODE : cp;   /* an unassigned cell is not a character */
 }
 /* ...and back: the bytes cp takes in iEnc, or 0 when the encoding has no cell
- * for it. Writes at most three bytes (EUC-JP's JIS X 0212). */
+ * for it. Writes at most four bytes (GB18030's four-byte sequences). */
 static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 {
 	int iRow,iCell,iByte,h;
 	if( MbEncIsKr(iEnc) ){
 		return MbKrEncode(cp,iEnc,zOut);
+	}
+	if( MbEncIsGb18030(iEnc) ){
+		return PH7_Gb18030Encode(MbGb2000Swap(cp,iEnc),zOut);
 	}
 	if( iEnc == MB_ENC_CP936 ){
 		if( cp < 0x80 || cp == 0x20AC || cp == 0xF8F5 ){
@@ -1808,6 +1912,7 @@ static const char *const azMbAliasEucKr[]  = { "EUC_KR", "eucKR", "x-euc-kr", 0 
 static const char *const azMbAliasUhc[]    = { "CP949", 0 };
 static const char *const azMbAliasEucCn[]  = { "CN-GB", "EUC_CN", "eucCN", "x-euc-cn", "gb2312", 0 };
 static const char *const azMbAliasCp936[]  = { "CP-936", "GBK", 0 };
+static const char *const azMbAliasGb18030[] = { "gb-18030", "gb-18030-2000", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -1896,6 +2001,8 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "UHC", MB_ENC_UHC, azMbAliasUhc }
 	,{ "EUC-CN", MB_ENC_EUCCN, azMbAliasEucCn }
 	,{ "CP936", MB_ENC_CP936, azMbAliasCp936 }
+	,{ "GB18030", MB_ENC_GB18030, azMbAliasGb18030 }
+	,{ "GB18030-2022", MB_ENC_GB18030_2022, azMbAliasNone }
 #endif
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
@@ -3788,6 +3895,27 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_string(pCtx,&zIn[iFrom],(int)(iEnd - iFrom));
 		return PH7_OK;
 	}
+#ifdef PH7_ENABLE_JIS
+	if( MbEncIsGb18030(iEnc) ){
+		/* php's GB18030 cut: the length is capped from the start as GIVEN,
+		 * then both ends step whole sequences from the string's head -- a
+		 * lead before a digit is four bytes long, valid or not -- and stop
+		 * before one that does not fit */
+		const unsigned char *z = (const unsigned char *)zIn;
+		sxu32 p,e;
+		if( iLen == 0 ){
+			ph7_result_string(pCtx,"",0);
+			return PH7_OK;
+		}
+		if( iLen > (sxi64)nByte - iStart ){
+			iLen = (sxi64)nByte - iStart;
+		}
+		p = MbGb18030Step(z,0,(sxu32)iStart);
+		e = (sxi64)p + iLen >= (sxi64)nByte ? (sxu32)nByte : MbGb18030Step(z,p,p + (sxu32)iLen);
+		ph7_result_string(pCtx,&zIn[p],(int)(e - p));
+		return PH7_OK;
+	}
+#endif
 	if( MbEncFixedWidth(iEnc) ){
 		/* php's mbfl_strcut for a fixed width: the start rounds down to a unit,
 		 * the length is capped at what is left and then rounds down too. */
@@ -4057,13 +4185,15 @@ static int PH7_builtin_mb_str_split(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( pArr == 0 || pV == 0 ){
 		return PH7_ContextMemoryError(pCtx);
 	}
-	if( MbEncIsUtf16(iEnc) ){
-		/* each chunk decoded and written back, as php has to for UTF-16 */
+	if( MbEncIsUtf16(iEnc) || MbEncIsGb18030(iEnc) ){
+		/* each chunk decoded and written back, as php has to for UTF-16 and
+		 * for GB18030 (which has no lead-byte table): a byte the decoder
+		 * refuses comes back as the substitute character */
 		mb_text sIn;
 		SyBlob sChunk;
 		int rc;
 		SyZero(&sIn,sizeof(sIn));
-		rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,MB_TEXT_BOM);
+		rc = MbTextDecode(pCtx,&sIn,zIn,(sxu32)nByte,iEnc,MbEncIsUtf16(iEnc) ? MB_TEXT_BOM : 0);
 		if( rc != PH7_OK ){
 			return rc;
 		}
@@ -4817,6 +4947,8 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_KR+1    /* UHC */
 	,MB_DETECT_KR+2    /* EUC-CN */
 	,MB_DETECT_KR+3    /* CP936 */
+	,MB_DETECT_KR+4    /* GB18030 */
+	,MB_DETECT_KR+5    /* GB18030-2022 */
 #endif
 };
 static int MbDetectEncId(const char *z,int n)
@@ -4836,10 +4968,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "Windows-1254", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "Windows-1251", "CP866", "KOI8-R", "KOI8-U", "ArmSCII-8", "CP850"
 	, "EUC-KR", "UHC"   /* ids 41 and 42: produced only by a JIS build */
 	, "EUC-CN", "CP936" /* ids 43 and 44, likewise */
+	, "GB18030", "GB18030-2022" /* ids 45 and 46, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 45
+#define MB_DETECT_SLOTS 47
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -4902,6 +5035,8 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_KR + 1 ){ return MB_ENC_UHC; }
 	if( iDetect == MB_DETECT_KR + 2 ){ return MB_ENC_EUCCN; }
 	if( iDetect == MB_DETECT_KR + 3 ){ return MB_ENC_CP936; }
+	if( iDetect == MB_DETECT_KR + 4 ){ return MB_ENC_GB18030; }
+	if( iDetect == MB_DETECT_KR + 5 ){ return MB_ENC_GB18030_2022; }
 #endif
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
@@ -5083,7 +5218,8 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 	{
 		/* The wide candidates have to be walked: their error count and their
 		 * character count are the same walk, and neither is the byte count. */
-		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1, MB_DETECT_KR + 2, MB_DETECT_KR + 3 };
+		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1, MB_DETECT_KR + 2, MB_DETECT_KR + 3,
+			MB_DETECT_KR + 4, MB_DETECT_KR + 5 };
 		int w;
 		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
 			int j = aWide[w];
@@ -5184,7 +5320,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE",
 		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "UTF-7", "UTF7-IMAP", "ASCII",
 #ifdef PH7_ENABLE_JIS
-		"EUC-JP", "SJIS",
+		"EUC-JP", "SJIS", "GB18030", "GB18030-2022",
 #endif
 		"Windows-1252", "Windows-1254", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4",
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",

@@ -415,6 +415,38 @@ PH7_PRIVATE sxi32 PH7_Gb18030UniToFour(sxu32 cp)
 	return -1;
 }
 /*
+ * A code point's GB18030 bytes (one, two or four, into zOut), or 0 for none:
+ * the two-byte cells first, then the BMP's four-byte runs, then the planes
+ * past it from 90308130 on.
+ */
+PH7_PRIVATE int PH7_Gb18030Encode(sxu32 cp,unsigned char *zOut)
+{
+	int iLead,iTrail;
+	sxi32 idx;
+	if( cp < 0x80 ){
+		zOut[0] = (unsigned char)cp;
+		return 1;
+	}
+	if( PH7_Gb18030TwoFromUni(cp,&iLead,&iTrail) ){
+		zOut[0] = (unsigned char)iLead;
+		zOut[1] = (unsigned char)iTrail;
+		return 2;
+	}
+	if( cp >= 0x10000 && cp <= 0x10FFFF ){
+		idx = (sxi32)(cp - 0x10000 + (0x90 - 0x81) * 12600);
+	}else{
+		idx = cp <= 0xFFFF ? PH7_Gb18030UniToFour(cp) : -1;
+	}
+	if( idx < 0 ){
+		return 0;
+	}
+	zOut[0] = (unsigned char)(0x81 + idx / 12600);
+	zOut[1] = (unsigned char)(0x30 + (idx % 12600) / 1260);
+	zOut[2] = (unsigned char)(0x81 + (idx % 1260) / 10);
+	zOut[3] = (unsigned char)(0x30 + idx % 10);
+	return 4;
+}
+/*
  * glibc's CP932 (builtin_cp932.h): the cells of its extension leads, the JIS
  * X 0208 cells it reads as other characters, and the characters it writes
  * into a cell that reads back as another.

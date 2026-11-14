@@ -2006,32 +2006,11 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_GB18030 ){
-		int iLead,iTrail;
-		sxi32 idx;
-		if( cp < 0x80 ){
-			zEnc[0] = (unsigned char)cp;
-			SyBlobAppend(pOut,zEnc,1);
-			return 1;
-		}
-		if( PH7_Gb18030TwoFromUni(cp,&iLead,&iTrail) ){
-			zEnc[0] = (unsigned char)iLead;
-			zEnc[1] = (unsigned char)iTrail;
-			SyBlobAppend(pOut,zEnc,2);
-			return 1;
-		}
-		if( cp >= 0x10000 && cp <= 0x10FFFF ){
-			idx = (sxi32)(cp - 0x10000 + (0x90 - 0x81) * 12600);
-		}else{
-			idx = cp <= 0xFFFF ? PH7_Gb18030UniToFour(cp) : -1;
-		}
-		if( idx < 0 ){
+		int n = PH7_Gb18030Encode(cp,zEnc);
+		if( n == 0 ){
 			return 0;
 		}
-		zEnc[0] = (unsigned char)(0x81 + idx / 12600);
-		zEnc[1] = (unsigned char)(0x30 + (idx % 12600) / 1260);
-		zEnc[2] = (unsigned char)(0x81 + (idx % 1260) / 10);
-		zEnc[3] = (unsigned char)(0x30 + idx % 10);
-		SyBlobAppend(pOut,zEnc,4);
+		SyBlobAppend(pOut,zEnc,(sxu32)n);
 		return 1;
 	}
 	if( iEnc == ICV_GBK ){

@@ -7208,6 +7208,7 @@ PH7_PRIVATE sxu32 PH7_Gb18030TwoToUni(int iLead,int iTrail);
 PH7_PRIVATE int PH7_Gb18030TwoFromUni(sxu32 cp,int *piLead,int *piTrail);
 PH7_PRIVATE sxu32 PH7_Gb18030FourToUni(sxu32 i);
 PH7_PRIVATE sxi32 PH7_Gb18030UniToFour(sxu32 cp);
+PH7_PRIVATE int PH7_Gb18030Encode(sxu32 cp,unsigned char *zOut);
 PH7_PRIVATE sxu32 PH7_Cp932ExtToUni(int iLead,int iTrail);
 PH7_PRIVATE int PH7_Cp932ExtFromUni(sxu32 cp,int *piLead,int *piTrail);
 PH7_PRIVATE sxu32 PH7_Cp932OverToUni(int iLead,int iTrail);
