@@ -1371,8 +1371,15 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
 #define MB_ENC_EUCKR   40
 #define MB_ENC_UHC     41
 #define MbEncIsKr(e)    ((e) == MB_ENC_EUCKR || (e) == MB_ENC_UHC)
+/*
+ *   EUC-CN   GB 2312 as a high-bit pair (builtin_jis's GB table). php's leads are
+ *            the rows GB 2312 assigns -- 0xA1..0xA9 and 0xB0..0xF7 -- and each
+ *            takes the byte after it whatever that is; every other byte above
+ *            ASCII is an error alone.
+ */
+#define MB_ENC_EUCCN   42
 #include "builtin_mb_kr.h"
-#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e))
+#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN)
 /*
  * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
  * so a length is the byte count halved and an offset doubles -- php never
@@ -1544,6 +1551,18 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	if( MbEncIsKr(iEnc) ){
 		return MbKrDecode(z,n,iEnc,pLen);   /* the wide kind's other tables */
 	}
+	if( iEnc == MB_ENC_EUCCN ){
+		*pLen = 1;
+		if( z[0] < 0x80 ){
+			return (sxu32)z[0];
+		}
+		if( z[0] < 0xA1 || z[0] > 0xF7 || (z[0] >= 0xAA && z[0] <= 0xAF) || n < 2 ){
+			return MB_BAD_CODE;
+		}
+		*pLen = 2;
+		cp = (z[1] >= 0xA1 && z[1] <= 0xFE) ? PH7_Gb2312ToUni((int)z[0] - 0x80,(int)z[1] - 0x80) : 0;
+		return cp == 0 ? MB_BAD_CODE : cp;
+	}
 	*pLen = 1;
 	if( z[0] < 0x80 ){
 		return (sxu32)z[0];
@@ -1612,6 +1631,18 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	int iRow,iCell,iByte,h;
 	if( MbEncIsKr(iEnc) ){
 		return MbKrEncode(cp,iEnc,zOut);
+	}
+	if( iEnc == MB_ENC_EUCCN ){
+		if( cp < 0x80 ){
+			zOut[0] = (unsigned char)cp;
+			return 1;
+		}
+		if( !PH7_Gb2312FromUni(cp,&iRow,&iCell) ){
+			return 0;
+		}
+		zOut[0] = (unsigned char)(iRow + 0x80);
+		zOut[1] = (unsigned char)(iCell + 0x80);
+		return 2;
 	}
 	if( cp < 0x80 ){
 		zOut[0] = (unsigned char)cp;
@@ -1738,6 +1769,7 @@ static const char *const azMbAliasEucJp[]  = { "EUC", "EUC_JP", "eucJP", "x-euc-
 static const char *const azMbAliasSjis[]   = { "x-sjis", "SHIFT-JIS", 0 };
 static const char *const azMbAliasEucKr[]  = { "EUC_KR", "eucKR", "x-euc-kr", 0 };
 static const char *const azMbAliasUhc[]    = { "CP949", 0 };
+static const char *const azMbAliasEucCn[]  = { "CN-GB", "EUC_CN", "eucCN", "x-euc-cn", "gb2312", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -1824,6 +1856,7 @@ static const struct MbEncName aMbEncName[] = {
 	/* the Korean pair, last for the reason the JIS rows give above */
 	,{ "EUC-KR", MB_ENC_EUCKR, azMbAliasEucKr }
 	,{ "UHC", MB_ENC_UHC, azMbAliasUhc }
+	,{ "EUC-CN", MB_ENC_EUCCN, azMbAliasEucCn }
 #endif
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
@@ -3075,6 +3108,9 @@ static int MbMblen(int iEnc,unsigned char c)
 	}
 	if( iEnc == MB_ENC_UHC ){
 		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_EUCCN ){
+		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
 	}
 #endif /* PH7_ENABLE_JIS */
 	return 0;
@@ -4737,6 +4773,7 @@ static const int aMbNameToDetect[] = {
 #ifdef PH7_ENABLE_JIS
 	,MB_DETECT_KR      /* EUC-KR */
 	,MB_DETECT_KR+1    /* UHC */
+	,MB_DETECT_KR+2    /* EUC-CN */
 #endif
 };
 static int MbDetectEncId(const char *z,int n)
@@ -4755,10 +4792,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "UTF-7", "UTF7-IMAP"
 	, "Windows-1254", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4", "ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10", "ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16", "Windows-1251", "CP866", "KOI8-R", "KOI8-U", "ArmSCII-8", "CP850"
 	, "EUC-KR", "UHC"   /* ids 41 and 42: produced only by a JIS build */
+	, "EUC-CN"          /* id 43, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 43
+#define MB_DETECT_SLOTS 44
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -4819,6 +4857,7 @@ static int MbDetectIdToConvId(int iDetect)
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == MB_DETECT_KR ){ return MB_ENC_EUCKR; }
 	if( iDetect == MB_DETECT_KR + 1 ){ return MB_ENC_UHC; }
+	if( iDetect == MB_DETECT_KR + 2 ){ return MB_ENC_EUCCN; }
 #endif
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
@@ -5000,7 +5039,7 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 	{
 		/* The wide candidates have to be walked: their error count and their
 		 * character count are the same walk, and neither is the byte count. */
-		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1 };
+		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1, MB_DETECT_KR + 2 };
 		int w;
 		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
 			int j = aWide[w];
@@ -5107,7 +5146,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
 		"ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16",
 #ifdef PH7_ENABLE_JIS
-		"EUC-KR", "UHC",
+		"EUC-CN", "EUC-KR", "UHC",
 #endif
 		"Windows-1251", "CP866",
 		"KOI8-R", "KOI8-U", "ArmSCII-8", "CP850" };
@@ -6543,6 +6582,9 @@ static const char * MbPreferredMimeName(int iName)
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
 		return "Shift_JIS";
 	}
+	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
+		return "CN-GB";
+	}
 #endif
 	return aMbEncName[iName].zName;
 }
@@ -7927,6 +7969,9 @@ static const char * MbMimeName(int iName)
 #ifdef PH7_ENABLE_JIS
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS ){
 		return "Shift_JIS";
+	}
+	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
+		return "CN-GB";
 	}
 #endif
 	return aMbEncName[iName].zName;
