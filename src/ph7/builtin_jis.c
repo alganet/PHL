@@ -46,6 +46,7 @@
 #include "builtin_gbk.h"
 #include "builtin_gb18030.h"
 #include "builtin_cp932.h"
+#include "builtin_eucjpms.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -433,26 +434,63 @@ PH7_PRIVATE sxu32 PH7_Cp932ExtToUni(int iLead,int iTrail)
 	}
 	return 0;
 }
+/* The trail of the cell of extension lead aCp932ExtLead[iRow] carrying cp. */
+static int Cp932ExtRowFind(int iRow,sxu32 cp,int *piTrail)
+{
+	const sxu16 *pRow = &aCp932Ext[iRow * 188];
+	int c;
+	if( cp == 0 || cp > 0xFFFF ){
+		return 0;
+	}
+	for( c = 0 ; c < 188 ; c++ ){
+		if( pRow[c] == cp ){
+			*piTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
+			return 1;
+		}
+	}
+	return 0;
+}
 /* ...and the cell a character is written into: row 13 first, then IBM's
  * extensions, then NEC's copy of them. */
 PH7_PRIVATE int PH7_Cp932ExtFromUni(sxu32 cp,int *piLead,int *piTrail)
 {
 	static const unsigned char aOrder[6] = { 0,3,4,5,1,2 };
-	int i,c;
-	if( cp == 0 || cp > 0xFFFF ){
-		return 0;
-	}
+	int i;
 	for( i = 0 ; i < 6 ; i++ ){
-		const sxu16 *pRow = &aCp932Ext[aOrder[i] * 188];
-		for( c = 0 ; c < 188 ; c++ ){
-			if( pRow[c] == cp ){
-				*piLead = aCp932ExtLead[aOrder[i]];
-				*piTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
-				return 1;
-			}
+		if( Cp932ExtRowFind(aOrder[i],cp,piTrail) ){
+			*piLead = aCp932ExtLead[aOrder[i]];
+			return 1;
 		}
 	}
 	return 0;
+}
+/* The cell of NEC's row 13 (CP932's lead 0x87) carrying cp, as its column. */
+PH7_PRIVATE int PH7_NecRow13FromUni(sxu32 cp,int *piCol)
+{
+	int iTrail;
+	if( !Cp932ExtRowFind(0,cp,&iTrail) ){
+		return 0;
+	}
+	*piCol = iTrail <= 0x7E ? iTrail - 0x40 : iTrail - 0x41;
+	return 1;
+}
+/*
+ * glibc's EUC-JP-MS (builtin_eucjpms.h): IBM's extensions in 0x8FF3F3.. by
+ * position k.
+ */
+PH7_PRIVATE sxu32 PH7_EucJpMsIbmToUni(int k)
+{
+	return k >= 0 && k < 106 ? aEucJpMsIbm[k] : 0;
+}
+PH7_PRIVATE int PH7_EucJpMsIbmFromUni(sxu32 cp)
+{
+	int k;
+	for( k = 0 ; k < 106 ; k++ ){
+		if( aEucJpMsIbm[k] == cp ){
+			return k;
+		}
+	}
+	return -1;
 }
 /* The character CP932 reads in JIS X 0208 cell l,t in place of JIS's, or 0. */
 PH7_PRIVATE sxu32 PH7_Cp932OverToUni(int iLead,int iTrail)

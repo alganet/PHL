@@ -146,12 +146,18 @@
 /* CP932, Microsoft's Shift_JIS: ASCII as itself, NEC's and IBM's extension
  * rows, a private-use block, and six cells read as fullwidth forms. */
 #define ICV_CP932      (ICV_WIDE0 + 24)
+/* EUC-JP-MS: EUC-JP with CP932's readings, NEC's row 13, IBM's extensions and
+ * the private-use area. */
+#define ICV_EUCJPMS    (ICV_WIDE0 + 25)
+/* A DBCS decoder's refusal flag beside its skip length: under //IGNORE the
+ * refused bytes are replaced by U+FFFD rather than dropped. */
+#define ICV_SKIP_FFFD  0x100
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -283,6 +289,10 @@ static const struct IcvEncName {
 	{ "SJIS-WIN",         ICV_CP932   },
 	{ "SJIS-OPEN",        ICV_CP932   },
 	{ "CSWINDOWS31J",     ICV_CP932   },
+	{ "EUC-JP-MS",        ICV_EUCJPMS },
+	{ "EUCJP-MS",         ICV_EUCJPMS },
+	{ "EUCJP-OPEN",       ICV_EUCJPMS },
+	{ "EUCJP-WIN",        ICV_EUCJPMS },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1238,6 +1248,20 @@ static void IcvSjisToJis(unsigned int l,unsigned int t,int *piRow,int *piCell)
 	}
 }
 /*
+ * JIS X 0208 row and cell (both + 0x20) as Shift_JIS lead/trail.
+ */
+static void IcvJisToSjis(int iRow,int iCell,int *piLead,int *piTrail)
+{
+	iRow -= 0x20;
+	iCell -= 0x20;
+	*piLead = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+	if( iRow & 1 ){
+		*piTrail = iCell + 0x3F >= 0x7F ? iCell + 0x40 : iCell + 0x3F;
+	}else{
+		*piTrail = iCell + 0x9E;
+	}
+}
+/*
  * IcvDecode() for CP932, glibc's grammar: 0x80, 0xA0 and 0xFD..0xFF are
  * refused alone, every other high byte but the katakana leads; a trail out of
  * 0x40..0xFC (or 0x7F), or a pair in one of the gaps between the blocks,
@@ -1291,6 +1315,94 @@ static int IcvDecodeCp932(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int 
 	}
 	*pCp = cp;
 	return 2;
+}
+/*
+ * IcvDecode() for EUC-JP-MS, glibc's grammar. A lead before a bad trail is
+ * refused alone, a two-byte cell with no character whole (but after 0xA0); a
+ * single shift 0x8E before a byte over 0xDF writes U+FFFD under //IGNORE and
+ * is refused two long; a three-byte cell with no character is refused whole.
+ */
+static int IcvDecodeEucJpMs(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t,b;
+	sxu32 cp = 0;
+	int nSkip = 1;
+	if( l < 0x8E || (l >= 0x90 && l <= 0x9F) ){
+		*pCp = l;
+		return 1;
+	}
+	if( l == 0xFF ){
+		goto refused;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( l == 0x8E ){
+		if( t < 0xA1 ){
+			goto refused;
+		}
+		if( t > 0xDF ){
+			nSkip = 2 | ICV_SKIP_FFFD;
+			goto refused;
+		}
+		*pCp = PH7_JisX0201KanaToUni((int)t);
+		return 2;
+	}
+	if( l == 0x8F ){
+		if( t < 0xA1 ){
+			goto refused;
+		}
+		if( n < 3 ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		b = z[2];
+		if( b < 0xA1 || b == 0xFF || t == 0xFF ){
+			nSkip = 3;
+			goto refused;
+		}
+		if( t >= 0xF5 ){
+			cp = 0xE3AC + (t - 0xF5) * 94 + (b - 0xA1);
+		}else if( (t == 0xF3 && b >= 0xF3) || t == 0xF4 ){
+			cp = PH7_EucJpMsIbmToUni((int)((t - 0xF3) * 94 + b - 0xA1) - 0x52);
+		}else if( t == 0xA2 && b == 0xC3 ){
+			cp = 0xFFE4;
+		}else{
+			cp = PH7_JisX0212ToUni((int)t - 0x80,(int)b - 0x80);
+		}
+		if( cp == 0 ){
+			nSkip = 3;
+			goto refused;
+		}
+		*pCp = cp;
+		return 3;
+	}
+	if( t < 0xA1 || t == 0xFF ){
+		goto refused;
+	}
+	if( l >= 0xF5 ){
+		cp = 0xE000 + (l - 0xF5) * 94 + (t - 0xA1);
+	}else if( l == 0xAD ){
+		cp = PH7_Cp932ExtToUni(0x87,(int)(t - 0xA1 < 0x3F ? t - 0xA1 + 0x40 : t - 0xA1 + 0x41));
+	}else{
+		int iLead,iTrail;
+		IcvJisToSjis((int)l - 0x80,(int)t - 0x80,&iLead,&iTrail);
+		cp = PH7_Cp932OverToUni(iLead,iTrail);
+		if( cp == 0 ){
+			cp = PH7_JisX0208ToUni((int)l - 0x80,(int)t - 0x80);
+		}
+	}
+	if( cp != 0 ){
+		*pCp = cp;
+		return 2;
+	}
+	nSkip = l == 0xA0 ? 1 : 2;
+refused:
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = nSkip;
+	return 0;
 }
 /*
  * IcvDecode() for GB18030. 0x80 and 0xFF are refused alone. A second byte that
@@ -1415,6 +1527,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_CP932 ){
 		return IcvDecodeCp932(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_EUCJPMS ){
+		return IcvDecodeEucJpMs(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1796,6 +1911,66 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}
+	if( iEnc == ICV_EUCJPMS ){
+		/* EUC-JP's single bytes; CP932's readings of the JIS X 0208 cells and
+		 * its one-way encodes, then JIS X 0208, NEC's row 13, JIS X 0212 and
+		 * IBM's extensions, in that order. */
+		int iRow,iCell,iByte,iLead,iTrail,k;
+		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E
+		 || (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) ){
+			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+			zEnc[0] = 0x8E;
+			zEnc[1] = (unsigned char)iByte;
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( cp == 0xA6 || cp == 0xFFE4 ){
+			SyBlobAppend(pOut,"\x8F\xA2\xC3",3);
+			return 1;
+		}
+		if( cp >= 0xE000 && cp <= 0xE757 ){
+			k = (int)(cp - 0xE000);
+			if( k >= 940 ){
+				SyBlobAppend(pOut,"\x8F",1);
+				k -= 940;
+			}
+			zEnc[0] = (unsigned char)(0xF5 + k / 94);
+			zEnc[1] = (unsigned char)(0xA1 + k % 94);
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
+			IcvSjisToJis((unsigned int)iLead,(unsigned int)iTrail,&iRow,&iCell);
+		}else if( !PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+			if( PH7_NecRow13FromUni(cp,&k) ){
+				zEnc[0] = 0xAD;
+				zEnc[1] = (unsigned char)(0xA1 + k);
+				SyBlobAppend(pOut,zEnc,2);
+				return 1;
+			}
+			if( PH7_JisX0212FromUni(cp,&iRow,&iCell) ){
+				zEnc[1] = (unsigned char)(iRow | 0x80);
+				zEnc[2] = (unsigned char)(iCell | 0x80);
+			}else if( (k = PH7_EucJpMsIbmFromUni(cp)) >= 0 ){
+				k += 0x52;
+				zEnc[1] = (unsigned char)(0xF3 + k / 94);
+				zEnc[2] = (unsigned char)(0xA1 + k % 94);
+			}else{
+				return IcvIsTagChar(cp);
+			}
+			zEnc[0] = 0x8F;
+			SyBlobAppend(pOut,zEnc,3);
+			return 1;
+		}
+		zEnc[0] = (unsigned char)(iRow | 0x80);
+		zEnc[1] = (unsigned char)(iCell | 0x80);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
 	if( iEnc == ICV_CP932 ){
 		/* The yen sign and the overline are still written into ASCII's
 		 * backslash and tilde; a JIS X 0208 character goes into its cell
@@ -1818,17 +1993,7 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}else if( !PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
 			int bJis = 0;
 			if( PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
-				iRow -= 0x20;
-				iCell -= 0x20;
-				iLead = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
-				if( iRow & 1 ){
-					iTrail = iCell + 0x3F;
-					if( iTrail >= 0x7F ){
-						iTrail++;
-					}
-				}else{
-					iTrail = iCell + 0x9E;
-				}
+				IcvJisToSjis(iRow,iCell,&iLead,&iTrail);
 				bJis = PH7_Cp932OverToUni(iLead,iTrail) == 0;
 			}
 			if( !bJis && !PH7_Cp932ExtFromUni(cp,&iLead,&iTrail) ){
@@ -2360,6 +2525,12 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 				if( IcvIsDbcs(iFrom) ){
 					int nSkip = *pG0In;   /* the decoder said how many */
 					*pG0In = 0;
+					if( nSkip & ICV_SKIP_FFFD ){
+						nSkip &= ~ICV_SKIP_FFFD;
+						if( !IcvEncodeFrom(pOut,0xFFFD,iFrom,pTo,pG0Out) ){
+							*pbDropped = 1;
+						}
+					}
 					if( nSkip > nIn - i ){
 						rc = ICV_ILLEGAL_CHAR;
 						break;
