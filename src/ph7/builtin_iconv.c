@@ -175,6 +175,10 @@
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
+/* glibc writes the header before a transliteration's replacement only while
+ * its converter is in its first invocation -- the first 8160-character chunk
+ * of the first call; past that this bit rides above the set. */
+#define ICV_KR_SPENT   0x100
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
 #define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS || (e) == ICV_IBM943 || (e) == ICV_BIG5HKSCS)
@@ -2475,14 +2479,15 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 	}
 	if( iEnc == ICV_ISO2022KR ){
 		unsigned char l,t;
-		if( *pG0 == ICV_KR_FRESH ){
+		int iSpent = *pG0 & ICV_KR_SPENT;
+		if( (*pG0 & 0xFF) == ICV_KR_FRESH ){
 			SyBlobAppend(pOut,zIcvKrHeader,4);
-			*pG0 = ICV_KR_ASCII;
+			*pG0 = iSpent | ICV_KR_ASCII;
 		}
 		if( cp < 0x80 ){
-			if( *pG0 == ICV_KR_KS ){
+			if( (*pG0 & 0xFF) == ICV_KR_KS ){
 				SyBlobAppend(pOut,"\017",1);
-				*pG0 = ICV_KR_ASCII;
+				*pG0 = iSpent | ICV_KR_ASCII;
 			}
 			zEnc[0] = (unsigned char)cp;
 			SyBlobAppend(pOut,zEnc,1);
@@ -2493,9 +2498,9 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}else if( !PH7_MbKrCellOf(cp,&l,&t) || l < 0xA1 || t < 0xA1 ){
 			return IcvIsTagChar(cp);   /* (glibc's skeleton skips the TAG block here) */
 		}
-		if( *pG0 != ICV_KR_KS ){
+		if( (*pG0 & 0xFF) != ICV_KR_KS ){
 			SyBlobAppend(pOut,"\016",1);
-			*pG0 = ICV_KR_KS;
+			*pG0 = iSpent | ICV_KR_KS;
 		}
 		zEnc[0] = (unsigned char)(l & 0x7F);
 		zEnc[1] = (unsigned char)(t & 0x7F);
@@ -2716,12 +2721,12 @@ static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 	}
 	if( iEnc == ICV_ISO2022KR ){
 		/* the header heads even an empty output; a KS run ends with SI */
-		if( *pG0 == ICV_KR_FRESH ){
+		if( (*pG0 & 0xFF) == ICV_KR_FRESH ){
 			SyBlobAppend(pOut,zIcvKrHeader,4);
-		}else if( *pG0 == ICV_KR_KS ){
+		}else if( (*pG0 & 0xFF) == ICV_KR_KS ){
 			SyBlobAppend(pOut,"\017",1);
 		}
-		*pG0 = ICV_KR_ASCII;
+		*pG0 = (*pG0 & ICV_KR_SPENT) | ICV_KR_ASCII;
 		return;
 	}
 #endif
@@ -2838,9 +2843,10 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 		return 0;
 	}
 #ifdef PH7_ENABLE_JIS
-	if( iEnc == ICV_ISO2022KR ){
+	if( iEnc == ICV_ISO2022KR && !(*pG0 & ICV_KR_SPENT) ){
 		/* glibc converts a replacement as a stream of its own, so its header
-		 * comes first -- inside whatever set the string stands in */
+		 * comes first -- inside whatever set the string stands in -- while the
+		 * converter is in its first invocation */
 		SyBlobAppend(pOut,zIcvKrHeader,4);
 	}
 #endif
@@ -2920,10 +2926,17 @@ static int IcvEncodeFrom(SyBlob *pOut,sxu32 cp,int iFrom,const icv_cs *pTo,int *
  * hard failure.
  */
 static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
-	int iFrom,const icv_cs *pTo,int *pbDropped,int *pG0In,int *pG0Out)
+	int iFrom,const icv_cs *pTo,int *pbDropped,int *pG0In,int *pG0Out,sxu32 nBase,sxi64 *pnCap)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
+	/* glibc converts through its internal form 8160 characters at a time;
+	 * when the library's ignore dropped a character the target cannot hold
+	 * inside one of those chunks, the call ends at the chunk's end with an
+	 * illegal sequence -- and php's loop then steps over the next input byte,
+	 * so the character after the chunk is lost (all of it, when it is longer
+	 * than a byte: its tail no longer decodes) */
+	int nChunk = 0,bChunkDrop = 0;
 	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR || iFrom == ICV_ISO2022CN ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
@@ -2980,17 +2993,75 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 			i += nSeq;
 			continue;
 		}
+#ifdef PH7_ENABLE_JIS
+		if( pTo->iEnc == ICV_ISO2022CN && pnCap ){
+			/* php's output buffer starts at the input's length plus 32 and
+			 * grows by that length on E2BIG: glibc writes what fits part by
+			 * part first, and an SO whose pair did not fit is written again
+			 * (its set moves only with the pair) */
+			sxi64 nRoom = *pnCap - (sxi64)(SyBlobLength(pOut) - nBase);
+			int r;
+			while( nRoom < 0 ){
+				*pnCap += nIn;
+				nRoom += nIn;
+			}
+			r = IcvCnPut(pOut,cp,pG0Out,&nRoom);
+			while( r < 0 ){
+				*pnCap += nIn;
+				nRoom = *pnCap - (sxi64)(SyBlobLength(pOut) - nBase);
+				r = IcvCnPut(pOut,cp,pG0Out,&nRoom);
+			}
+			if( r > 0 ){
+				i += nSeq;
+				goto counted;
+			}
+		}
+		if( pTo->iEnc == ICV_ISO2022KR && pnCap && !(*pG0Out & ICV_KR_SPENT) ){
+			/* the character that does not fit php's buffer ends the call
+			 * (E2BIG): php grows the buffer and calls again, a later
+			 * invocation, so it goes out with no transliteration header */
+			sxu32 n0 = SyBlobLength(pOut);
+			int st0 = *pG0Out;
+			if( IcvEncodeFrom(pOut,cp,iFrom,pTo,pG0Out) ){
+				if( (sxi64)(SyBlobLength(pOut) - nBase) > *pnCap ){
+					SyBlobLength(pOut) = n0;
+					*pG0Out = st0 | ICV_KR_SPENT;
+					while( *pnCap < (sxi64)(n0 - nBase) + 1 ){
+						*pnCap += nIn;
+					}
+					(void)IcvEncodeFrom(pOut,cp,iFrom,pTo,pG0Out);
+				}
+				i += nSeq;
+				goto counted;
+			}
+			SyBlobLength(pOut) = n0;
+			*pG0Out = st0;
+		}
+#endif
 		if( IcvEncodeFrom(pOut,cp,iFrom,pTo,pG0Out) ){
 			i += nSeq;
-			continue;
-		}
-		if( pTo->bIgnore ){
+		}else if( pTo->bIgnore ){
 			i += nSeq;
 			*pbDropped = 1;
-			continue;
+			bChunkDrop = 1;
+		}else{
+			rc = ICV_ILLEGAL_SEQ;
+			break;
 		}
-		rc = ICV_ILLEGAL_SEQ;
-		break;
+#ifdef PH7_ENABLE_JIS
+counted:
+#endif
+		if( ++nChunk == 8160 ){
+			if( pTo->iEnc == ICV_ISO2022KR ){
+				*pG0Out |= ICV_KR_SPENT;
+			}
+			if( bChunkDrop && i < nIn ){
+				rc = ICV_ILLEGAL_SEQ;
+				break;
+			}
+			nChunk = 0;
+			bChunkDrop = 0;
+		}
 	}
 	if( *pbDropped && (rc == ICV_OK || rc == ICV_ILLEGAL_CHAR) ){
 		rc = ICV_ILLEGAL_SEQ;
@@ -3014,11 +3085,18 @@ static int IcvConvert(SyBlob *pOut,const char *zIn,int nIn,int iFrom,const icv_c
 	 * //IGNORE loop makes: php reuses one conversion descriptor, so stepping
 	 * over a bad byte does not put the converter back in ASCII. */
 	int iG0In = ICV_G0_ASCII,iG0Out = ICV_G0_ASCII;
+	sxu32 nBase = SyBlobLength(pOut);
+	sxi64 nCap = (sxi64)nIn + 32;   /* php's output buffer */
 	if( IcvPairRefused(iFrom,pTo->iEnc) ){
 		return ICV_WRONG_CHARSET;
 	}
 	for(;;){
-		int rc = IcvConvertCall(pOut,zIn,nIn,&i,iFrom,pTo,&bDropped,&iG0In,&iG0Out);
+		int rc = IcvConvertCall(pOut,zIn,nIn,&i,iFrom,pTo,&bDropped,&iG0In,&iG0Out,nBase,&nCap);
+#ifdef PH7_ENABLE_JIS
+		if( pTo->iEnc == ICV_ISO2022KR ){
+			iG0Out |= ICV_KR_SPENT;   /* a later call is a later invocation */
+		}
+#endif
 		if( rc == ICV_OK ){
 			IcvEncodeEnd(pOut,pTo->iEnc,&iG0Out);
 			return ICV_OK;
