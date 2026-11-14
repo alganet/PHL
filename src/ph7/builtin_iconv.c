@@ -127,6 +127,18 @@
 #define ICV_EUCCN      (ICV_WIDE0 + 18)
 /* ...and BIG5: glibc's table, 157 trails a lead, 0x80 as itself. */
 #define ICV_BIG5       (ICV_WIDE0 + 19)
+/*
+ * ISO-2022-KR: KS X 1001 in 7-bit pairs between SO and SI, announced by the
+ * `ESC $ ) C` header glibc writes at the head of every output (and again before
+ * each transliterated replacement, which it converts as a stream of its own).
+ * The encoder's shift state starts FRESH -- no header written yet -- so a reset
+ * descriptor writes it again; the decoder skips the header wherever it stands.
+ */
+#define ICV_ISO2022KR  (ICV_WIDE0 + 20)
+#define ICV_KR_FRESH   0
+#define ICV_KR_ASCII   1
+#define ICV_KR_KS      2
+static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
 #define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5)
 #define ICV_U7_B64     0x40000000
@@ -241,6 +253,9 @@ static const struct IcvEncName {
 	{ "BIG-FIVE",         ICV_BIG5    },
 	{ "BIGFIVE",          ICV_BIG5    },
 	{ "CN-BIG5",          ICV_BIG5    },
+	{ "ISO-2022-KR",      ICV_ISO2022KR },
+	{ "ISO2022KR",        ICV_ISO2022KR },
+	{ "CSISO2022KR",      ICV_ISO2022KR },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -989,6 +1004,63 @@ static int IcvDecodeBig5(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *
 	*pCp = cp;
 	return 2;
 }
+/*
+ * IcvDecode() for ISO-2022-KR. A byte above 0x7F is refused; the header is
+ * skipped (and its prefix at the end is an incomplete character); SO and SI
+ * switch the set. In KS X 1001 a lone last byte is an incomplete character
+ * whatever it is; a lead outside 0x21..0x7D, or row 0x49, a trail outside
+ * 0x21..0x7E, or a pair naming nothing, is refused -- every refusal one byte,
+ * the set kept.
+ */
+static int IcvDecodeIso2022Kr(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int c = z[0],t;
+	sxu32 cp;
+	if( c > 0x7F ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		return 0;
+	}
+	if( c == 0x1B ){
+		if( n < 2 || (z[1] == '$' && (n < 3 || (z[2] == ')' && n < 4))) ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		if( z[1] == '$' && z[2] == ')' && z[3] == 'C' ){
+			*pCp = ICV_NOCHAR;
+			*pErr = ICV_SHIFTED;
+			return 4;
+		}
+	}else if( c == 0x0E || c == 0x0F ){
+		*pG0 = c == 0x0E ? 1 : 0;
+		*pCp = ICV_NOCHAR;
+		*pErr = ICV_SHIFTED;
+		return 1;
+	}
+	if( *pG0 == 0 ){
+		*pCp = c;
+		return 1;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;   /* (asked before the lead is judged) */
+		return 0;
+	}
+	if( c <= 0x20 || c >= 0x7E || c == 0x49 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		return 0;
+	}
+	t = z[1];
+	if( t <= 0x20 || t >= 0x7F ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		return 0;
+	}
+	cp = (c == 0x22 && t == 0x68) ? 0x327E : PH7_MbKrCell(c | 0x80,t | 0x80);
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -1034,6 +1106,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_BIG5 ){
 		return IcvDecodeBig5(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_ISO2022KR ){
+		return IcvDecodeIso2022Kr(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1415,6 +1490,35 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}
+	if( iEnc == ICV_ISO2022KR ){
+		unsigned char l,t;
+		if( *pG0 == ICV_KR_FRESH ){
+			SyBlobAppend(pOut,zIcvKrHeader,4);
+			*pG0 = ICV_KR_ASCII;
+		}
+		if( cp < 0x80 ){
+			if( *pG0 == ICV_KR_KS ){
+				SyBlobAppend(pOut,"\017",1);
+				*pG0 = ICV_KR_ASCII;
+			}
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( cp == 0x327E ){
+			l = 0xA2; t = 0xE8;
+		}else if( !PH7_MbKrCellOf(cp,&l,&t) || l < 0xA1 || t < 0xA1 ){
+			return IcvIsTagChar(cp);   /* (glibc's skeleton skips the TAG block here) */
+		}
+		if( *pG0 != ICV_KR_KS ){
+			SyBlobAppend(pOut,"\016",1);
+			*pG0 = ICV_KR_KS;
+		}
+		zEnc[0] = (unsigned char)(l & 0x7F);
+		zEnc[1] = (unsigned char)(t & 0x7F);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
 	if( iEnc == ICV_BIG5 ){
 		int iLead,iTrail;
 		if( cp <= 0x80 ){
@@ -1608,6 +1712,18 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
  */
 static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 {
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_ISO2022KR ){
+		/* the header heads even an empty output; a KS run ends with SI */
+		if( *pG0 == ICV_KR_FRESH ){
+			SyBlobAppend(pOut,zIcvKrHeader,4);
+		}else if( *pG0 == ICV_KR_KS ){
+			SyBlobAppend(pOut,"\017",1);
+		}
+		*pG0 = ICV_KR_ASCII;
+		return;
+	}
+#endif
 	if( IcvIsUtf7(iEnc) ){
 		/* the end of the output closes a run with its `-` whatever follows */
 		if( (unsigned int)*pG0 & ICV_U7_B64 ){
@@ -1678,6 +1794,13 @@ static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 		 * not a character without room, so it never reaches the table */
 		return 0;
 	}
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_ISO2022KR ){
+		/* glibc converts a replacement as a stream of its own, so its header
+		 * comes first -- inside whatever set the string stands in */
+		SyBlobAppend(pOut,zIcvKrHeader,4);
+	}
+#endif
 	/* glibc's list of replacements is ORDERED and the first one the target
 	 * holds whole wins: the candidates in front of the ASCII answer come
 	 * first, written in the target's own set (a Greek letter in JIS X 0208
@@ -1754,7 +1877,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	int i = *pi,rc = ICV_OK,bSkipped = 0;
-	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) ){
+	if( IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR ){
 		/* The drop is the library's report and lasts for ONE call: after php
 		 * steps a byte and calls again, a truncated tail is incomplete once
 		 * more. What made it look sticky for a UTF-8 source is glibc's UTF-8
@@ -1768,7 +1891,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 		int err = ICV_OK;
 		int nSeq = IcvDecode(&z[i],nIn - i,iFrom,&cp,&err,pG0In);
 		if( nSeq == 0 ){
-			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom)) ){
+			if( err == ICV_ILLEGAL_SEQ && pTo->bIgnore && (IcvIsWide(iFrom) || IcvIsUtf7(iFrom) || IcvIsDbcs(iFrom) || iFrom == ICV_ISO2022KR) ){
 				/* glibc's wide decoders honour the library's ignore on the
 				 * INPUT side too: a refused unit is stepped over whole and
 				 * the call carries on, to report it at the end. That is the
@@ -1783,7 +1906,7 @@ static int IcvConvertCall(SyBlob *pOut,const char *zIn,int nIn,int *pi,
 					}
 					i += nSkip;
 				}else{
-					i += IcvIsUtf7(iFrom) ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
+					i += (IcvIsUtf7(iFrom) || iFrom == ICV_ISO2022KR) ? 1 : aIcvWide[iFrom - ICV_WIDE0].nUnit;
 				}
 				bSkipped = 1;
 				continue;
@@ -1900,6 +2023,20 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 				/* the escape is written on its own, ahead of the character */
 				nKeep = 3;
 			}
+#ifdef PH7_ENABLE_JIS
+			else if( pCd->pTo->iEnc == ICV_ISO2022KR && pCd->iG0Out != iG0Before ){
+				/* so are ISO-2022-KR's header (a fresh descriptor's) and its SO:
+				 * each stays when it fits, and the set with it */
+				sxu32 nHead = iG0Before == ICV_KR_FRESH ? 4 : 0;
+				int bSo = pCd->iG0Out == ICV_KR_KS && iG0Before != ICV_KR_KS;
+				if( nHead + (bSo ? 1 : 0) <= (sxu32)*pnLeft && (nHead || bSo) ){
+					nKeep = nHead + (bSo ? 1 : 0);
+				}else if( nHead && nHead <= (sxu32)*pnLeft ){
+					nKeep = nHead;
+					pCd->iG0Out = ICV_KR_ASCII;
+				}
+			}
+#endif
 			SyBlobLength(pOut) = nBefore + nKeep;
 			if( nKeep == 0 ){
 				pCd->iG0Out = iG0Before;
@@ -1923,6 +2060,16 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
  */
 static int IcvCdFlush(icv_cd *pCd,SyBlob *pOut,sxi64 *pnLeft)
 {
+#ifdef PH7_ENABLE_JIS
+	if( pCd->pTo->iEnc == ICV_ISO2022KR && pCd->iG0Out != ICV_KR_ASCII ){
+		sxi64 nNeed = pCd->iG0Out == ICV_KR_FRESH ? 4 : 1;
+		if( *pnLeft < nNeed ){
+			return ICV_TOO_BIG;
+		}
+		IcvEncodeShiftAscii(pOut,ICV_ISO2022KR,&pCd->iG0Out);
+		*pnLeft -= nNeed;
+	}
+#endif
 	if( IcvIsUtf7(pCd->pTo->iEnc) && ((unsigned int)pCd->iG0Out & ICV_U7_B64) ){
 		sxi64 nNeed = (((unsigned int)pCd->iG0Out & 0xF) ? 1 : 0) + 1;
 		if( *pnLeft < nNeed ){
@@ -2297,7 +2444,14 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	if( iOfft + iLen > sText.nChar ){
 		iLen = sText.nChar - iOfft;
 	}
-	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsDbcs(sCs.iEnc) ){
+	if( iLen <= 0 && sCs.iEnc == ICV_ISO2022KR ){
+		/* nothing to slice: php answers "" before it converts anything, so
+		 * not even ISO-2022-KR's header */
+		ph7_result_string(pCtx,"",0);
+		IcvTextRelease(pCtx,&sText);
+		return PH7_OK;
+	}
+	if( sCs.iEnc == ICV_ISO2022JP || IcvIsPage(sCs.iEnc) || IcvIsWide(sCs.iEnc) || IcvIsUtf7(sCs.iEnc) || IcvIsDbcs(sCs.iEnc) || sCs.iEnc == ICV_ISO2022KR ){
 		/* A slice of a SHIFTED encoding is not a slice of its bytes. php goes
 		 * through code points and back, so the answer carries the shifts it
 		 * needs of its own and none of the ones it inherited -- a substring
