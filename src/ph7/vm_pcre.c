@@ -3195,42 +3195,257 @@ static sxu32 MbReHexOther(const mbre_row *pRow,int iDecode,const char *z,sxu32 n
 	}
 	return i;
 }
-static int MbReHasHexEscape(const char *z,sxu32 n)
+#define MBRE_ERR_REPEAT   3   /* "target of repeat operator is invalid" */
+#define MBRE_ERR_TOOBIG   4   /* "too big number for repeat range" (past 100000) */
+/* Bytes of one escape sequence at z[0] == '\\' (Oniguruma's ruby syntax) */
+static sxu32 MbReEscapeLen(const char *z,sxu32 n)
 {
-	sxu32 i;
-	for( i = 0 ; i + 1 < n ; ++i ){
-		if( z[i] == '\\' ){
-			if( z[i + 1] == 'x' ){
-				return 1;
-			}
-			i++;
-		}
+	sxu32 i = 2;
+	char d;
+	if( n < 2 ){
+		return n;
 	}
-	return 0;
+	d = z[1];
+	if( (unsigned char)d >= 0x80 ){
+		while( i < n && ((unsigned char)z[i] & 0xC0) == 0x80 ){ i++; }
+		return i;
+	}
+	switch( d ){
+	case 'x':
+		if( i < n && z[i] == '{' ){
+			while( i < n && z[i] != '}' ){ i++; }
+			return i < n ? i + 1 : n;
+		}
+		while( i < n && i < 4 && MbReHexDigit(z[i]) >= 0 ){ i++; }
+		return i;
+	case 'u':
+		while( i < n && i < 6 && MbReHexDigit(z[i]) >= 0 ){ i++; }
+		return i;
+	case 'p': case 'P': case 'o':
+		if( i < n && z[i] == '{' ){
+			while( i < n && z[i] != '}' ){ i++; }
+			return i < n ? i + 1 : n;
+		}
+		return i < n ? i + 1 : n;
+	case 'k': case 'g':
+		if( i < n && (z[i] == '<' || z[i] == '\'') ){
+			char e = z[i] == '<' ? '>' : '\'';
+			while( ++i < n && z[i] != e ){}
+			return i < n ? i + 1 : n;
+		}
+		return i;
+	case 'c':
+		return i < n ? i + 1 : n;
+	case 'C': case 'M':
+		return i + 2 <= n && z[i] == '-' ? i + 2 : i;
+	default:
+		if( d >= '0' && d <= '9' ){
+			while( i < n && z[i] >= '0' && z[i] <= '9' ){ i++; }
+		}
+		return i;
+	}
 }
-/* A pattern, once it is code points, rewritten where Oniguruma reads it
- * otherwise than PCRE2 would: its hex escapes, and for an MB2 row the classes
- * (above). Answers 0, or the MBRE_HEX_* refusal. */
-static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut)
+/* Insert "(?:" at iAt of the output and close it at its end: an atom that is
+ * repeated again is repeated as a whole */
+static void MbReWrapAtom(SyBlob *pOut,sxu32 iAt)
 {
+	sxu32 n = SyBlobLength(pOut);
+	char *z;
+	SyBlobAppend(pOut,"(?:",3);
+	z = (char *)SyBlobData(pOut);
+	memmove(&z[iAt + 3],&z[iAt],n - iAt);
+	SyMemcpy("(?:",&z[iAt],3);
+	SyBlobAppend(pOut,")",1);
+}
+/*
+ * A pattern, once it is code points, rewritten where Oniguruma reads it
+ * otherwise than PCRE2 would: its hex escapes, for an MB2 row the classes
+ * (above), and its REPEATS, which follow ruby syntax:
+ *  - a repeat of something already repeated repeats the whole: `a**`,
+ *    `a+{2}`, `a{2}{3}`, `.*??` (a lazy star, made optional);
+ *  - a `?` after a repeat makes it lazy, a `+` possessive -- but a fixed
+ *    `{n}` takes neither (`a{2}?` is an optional pair, `a{2}+` one or more
+ *    pairs), and an interval takes no `+` (`a{2,3}+` repeats the interval);
+ *  - `{,m}` is `{0,m}`, and `{n,m}` with n > m is the possessive `{m,n}`;
+ *  - an anchor, a look-around or `\K` cannot be repeated.
+ * Each atom's start in the output is tracked, so a repeat that nests wraps
+ * it in a group. (Ruby syntax has no `\Q...\E` quote: `\Q` is a `Q`.)
+ * Answers 0, or the MBRE_HEX_* / MBRE_ERR_* refusal.
+ */
+static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bExtend)
+{
+	struct { sxu32 iAt; int bLook; int bExt; } aGroup[64];
 	int iLead = pRow->iLead,bMb2 = pRow->iKind == MBRE_MB2;
+	int nGroup = 0,bClass = 0,iErr = 0;
+	int bAtomBad = 0,iQ = 0;   /* iQ: 0 bare, 1 `*+?` (takes ? or +), 2 interval (takes ?), 3 closed */
+	sxi64 iAtom = -1;
 	sxu32 i = 0,j;
-	int bClass = 0,bQuote = 0,iErr = 0;
 	while( i < n ){
 		char c = z[i];
-		if( bQuote ){
-			if( c == '\\' && i + 1 < n && z[i + 1] == 'E' ){
-				bQuote = 0;
-				SyBlobAppend(pOut,"\\E",2);
-				i += 2;
-			}else{
+		if( bClass ){
+			if( c == '\\' && i + 1 < n ){
+				const char *zRep = 0;
+				if( z[i + 1] == 'x' ){
+					sxu32 nHex = bMb2 ? MbReMb2Hex(iLead,&z[i],n - i,pOut,&iErr)
+						: MbReHexOther(pRow,iDecode,&z[i],n - i,pOut,&iErr);
+					if( iErr ){
+						return iErr;
+					}
+					if( nHex > 0 ){
+						i += nHex;
+						continue;
+					}
+				}
+				if( bMb2 && z[i + 1] == 'w' ){
+					zRep = "\\w" MBRE_MB_WIDE;
+				}
+				if( zRep ){
+					SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
+					i += 2;
+				}else{
+					j = MbReEscapeLen(&z[i],n - i);
+					SyBlobAppend(pOut,&z[i],j);
+					i += j;
+				}
+				continue;
+			}
+			if( c == '[' && i + 1 < n && z[i + 1] == ':' ){
+				for( j = i + 2 ; j + 1 < n && !(z[j] == ':' && z[j + 1] == ']') ; ++j ){}
+				if( j + 1 < n ){
+					sxu32 nItem = j + 2 - i;
+					SyBlobAppend(pOut,&z[i],nItem);
+					if( bMb2 && ((nItem == 9 && (SyMemcmp(&z[i],"[:graph:]",9) == 0 || SyMemcmp(&z[i],"[:print:]",9) == 0))
+						|| (nItem == 8 && SyMemcmp(&z[i],"[:word:]",8) == 0)) ){
+						SyBlobAppend(pOut,MBRE_MB_WIDE,(sxu32)SyStrlen(MBRE_MB_WIDE));
+					}
+					i = j + 2;
+					continue;
+				}
+			}
+			if( c == ']' ){
+				bClass = 0;
+			}
+			SyBlobAppend(pOut,&z[i++],1);
+			continue;
+		}
+		if( bExtend && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') ){
+			SyBlobAppend(pOut,&z[i++],1);
+			continue;
+		}
+		if( bExtend && c == '#' ){
+			while( i < n && z[i] != '\n' ){
 				SyBlobAppend(pOut,&z[i++],1);
 			}
+			continue;
+		}
+		if( c == '*' || c == '+' || c == '?' || c == '{' ){
+			/* a repeat, or (a `{` that is no interval) a literal */
+			char zQ[48];
+			int nQ = 1,iKind = 1;
+			sxu32 a = 0,b = 0;
+			int bA = 0,bB = 0,bComma = 0;
+			if( c == '{' ){
+				sxu32 k = i + 1;
+				while( k < n && z[k] >= '0' && z[k] <= '9' ){ a = a < 1000000 ? a * 10 + (sxu32)(z[k] - '0') : a; bA = 1; k++; }
+				if( k < n && z[k] == ',' ){
+					bComma = 1;
+					k++;
+					while( k < n && z[k] >= '0' && z[k] <= '9' ){ b = b < 1000000 ? b * 10 + (sxu32)(z[k] - '0') : b; bB = 1; k++; }
+				}
+				if( k >= n || z[k] != '}' || !(bA || bB) || iAtom < 0 ){
+					goto literal;
+				}
+				if( a > 100000 || b > 100000 ){
+					return MBRE_ERR_TOOBIG;
+				}
+				if( !bComma ){
+					nQ = SyBufferFormat(zQ,sizeof(zQ),"{%u}",a);
+					iKind = 3;
+				}else if( !bB ){
+					nQ = SyBufferFormat(zQ,sizeof(zQ),"{%u,}",a);
+					iKind = 2;
+				}else if( a <= b ){
+					nQ = SyBufferFormat(zQ,sizeof(zQ),"{%u,%u}",a,b);
+					iKind = 2;
+				}else{
+					nQ = SyBufferFormat(zQ,sizeof(zQ),"{%u,%u}+",b,a);
+					iKind = 3;
+				}
+				i = k + 1;
+			}else{
+				zQ[0] = c;
+				i++;
+			}
+			if( iAtom < 0 ){
+				/* nothing to repeat: PCRE2's own refusal says so */
+				SyBlobAppend(pOut,zQ,(sxu32)nQ);
+				continue;
+			}
+			if( bAtomBad ){
+				return MBRE_ERR_REPEAT;
+			}
+			if( c != '{' && ((iQ == 1 && (c == '?' || c == '+')) || (iQ == 2 && c == '?')) ){
+				/* the lazy or possessive mark of the repeat before */
+				SyBlobAppend(pOut,zQ,1);
+				iQ = 3;
+				continue;
+			}
+			if( iQ != 0 ){
+				MbReWrapAtom(pOut,(sxu32)iAtom);
+			}
+			if( c == '{' && (a > 65535 || (bB && b > 65535)) ){
+				/* Oniguruma counts to 100000, PCRE2 to 65535: the repeat is
+				 * spelled as the atom twice, up to 65535 and then the rest */
+				int bPoss = bComma && bB && a > b;
+				sxu32 lo = bPoss ? b : a,hi = bPoss ? a : b;
+				sxu32 nAtom = SyBlobLength(pOut) - (sxu32)iAtom;
+				char *zAtom = (char *)SyMemBackendAlloc(pOut->pAllocator,nAtom + 1);
+				int nPart;
+				if( zAtom == 0 ){
+					return MBRE_ERR_REPEAT;
+				}
+				SyMemcpy(SyBlobDataAt(pOut,(sxu32)iAtom),zAtom,nAtom);
+				pOut->nByte = (sxu32)iAtom;
+				if( bPoss ){
+					SyBlobAppend(pOut,"(?>",3);
+				}
+				SyBlobAppend(pOut,zAtom,nAtom);
+				nPart = lo > 65535 ? SyBufferFormat(zQ,sizeof(zQ),"{65535}")
+					: SyBufferFormat(zQ,sizeof(zQ),"{%u,65535}",lo);
+				SyBlobAppend(pOut,zQ,(sxu32)nPart);
+				SyBlobAppend(pOut,zAtom,nAtom);
+				if( !bComma ){
+					nPart = SyBufferFormat(zQ,sizeof(zQ),"{%u}",lo - 65535);
+				}else if( !bB ){
+					nPart = SyBufferFormat(zQ,sizeof(zQ),"{%u,}",lo > 65535 ? lo - 65535 : 0);
+				}else{
+					nPart = SyBufferFormat(zQ,sizeof(zQ),"{%u,%u}",lo > 65535 ? lo - 65535 : 0,hi - 65535);
+				}
+				SyBlobAppend(pOut,zQ,(sxu32)nPart);
+				if( bPoss ){
+					SyBlobAppend(pOut,")",1);
+				}
+				SyMemBackendFree(pOut->pAllocator,zAtom);
+				iQ = 3;
+				continue;
+			}
+			SyBlobAppend(pOut,zQ,(sxu32)nQ);
+			iQ = iKind;
 			continue;
 		}
 		if( c == '\\' && i + 1 < n ){
 			char d = z[i + 1];
 			const char *zRep = 0;
+			sxu32 iAt = SyBlobLength(pOut);
+			if( d == 'Q' || d == 'E' ){
+				/* ruby syntax has no quoting: the letter itself */
+				SyBlobAppend(pOut,&z[i + 1],1);
+				i += 2;
+				iAtom = iAt;
+				bAtomBad = 0;
+				iQ = 0;
+				continue;
+			}
 			if( d == 'x' ){
 				sxu32 nHex = bMb2 ? MbReMb2Hex(iLead,&z[i],n - i,pOut,&iErr)
 					: MbReHexOther(pRow,iDecode,&z[i],n - i,pOut,&iErr);
@@ -3239,14 +3454,13 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 				}
 				if( nHex > 0 ){
 					i += nHex;
+					iAtom = iAt;
+					bAtomBad = 0;
+					iQ = 0;
 					continue;
 				}
 			}
-			if( d == 'Q' ){
-				bQuote = 1;
-			}else if( !bMb2 ){
-				/* the classes are PCRE2's own */
-			}else if( !bClass ){
+			if( bMb2 ){
 				switch( d ){
 				case 'w': zRep = MBRE_MB_W; break;
 				case 'W': zRep = "[^\\w" MBRE_MB_WIDE "]"; break;
@@ -3254,43 +3468,112 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 				case 'B': zRep = "(?:(?<=" MBRE_MB_W ")(?=" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?!" MBRE_MB_W "))"; break;
 				default: break;
 				}
-			}else if( d == 'w' ){
-				zRep = "\\w" MBRE_MB_WIDE;
 			}
 			if( zRep ){
 				SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
+				i += 2;
 			}else{
-				SyBlobAppend(pOut,&z[i],2);
+				j = MbReEscapeLen(&z[i],n - i);
+				SyBlobAppend(pOut,&z[i],j);
+				i += j;
 			}
-			i += 2;
+			iAtom = iAt;
+			bAtomBad = d == 'A' || d == 'z' || d == 'Z' || d == 'G' || d == 'b' || d == 'B' || d == 'K';
+			iQ = 0;
 			continue;
 		}
-		if( !bClass ){
-			SyBlobAppend(pOut,&z[i++],1);
-			if( c == '[' ){
-				bClass = 1;
-				if( i < n && z[i] == '^' ){ SyBlobAppend(pOut,&z[i++],1); }
-				if( i < n && z[i] == ']' ){ SyBlobAppend(pOut,&z[i++],1); }
-			}
-			continue;
-		}
-		if( c == '[' && i + 1 < n && z[i + 1] == ':' ){
-			for( j = i + 2 ; j + 1 < n && !(z[j] == ':' && z[j + 1] == ']') ; ++j ){}
-			if( j + 1 < n ){
-				sxu32 nItem = j + 2 - i;
-				SyBlobAppend(pOut,&z[i],nItem);
-				if( bMb2 && ((nItem == 9 && (SyMemcmp(&z[i],"[:graph:]",9) == 0 || SyMemcmp(&z[i],"[:print:]",9) == 0))
-					|| (nItem == 8 && SyMemcmp(&z[i],"[:word:]",8) == 0)) ){
-					SyBlobAppend(pOut,MBRE_MB_WIDE,(sxu32)SyStrlen(MBRE_MB_WIDE));
+		if( c == '(' ){
+			int bLook = 0;
+			if( i + 2 < n && z[i + 1] == '?' && z[i + 2] == '#' ){
+				/* a comment: no atom, nothing to track */
+				while( i < n && z[i] != ')' ){
+					SyBlobAppend(pOut,&z[i++],1);
 				}
-				i = j + 2;
+				if( i < n ){
+					SyBlobAppend(pOut,&z[i++],1);
+				}
 				continue;
 			}
+			if( i + 1 < n && z[i + 1] == '?' ){
+				/* an option setting: `(?imx-imx)` on its own sets the rest of
+				 * the group, `(?imx-imx:` only its own body */
+				int bOn = 1,bExt = bExtend;
+				for( j = i + 2 ; j < n && (z[j] == 'i' || z[j] == 'm' || z[j] == 'x' || z[j] == '-') ; ++j ){
+					if( z[j] == '-' ){ bOn = 0; }
+					else if( z[j] == 'x' ){ bExt = bOn; }
+				}
+				if( j > i + 2 && j < n && z[j] == ')' ){
+					SyBlobAppend(pOut,&z[i],j + 1 - i);
+					i = j + 1;
+					bExtend = bExt;
+					iAtom = -1;
+					iQ = 0;
+					continue;
+				}
+				if( j < n && z[j] == ':' && nGroup < (int)SX_ARRAYSIZE(aGroup) ){
+					aGroup[nGroup].iAt = SyBlobLength(pOut);
+					aGroup[nGroup].bLook = 0;
+					aGroup[nGroup].bExt = bExtend;
+					nGroup++;
+					SyBlobAppend(pOut,&z[i],j + 1 - i);
+					i = j + 1;
+					bExtend = bExt;
+					iAtom = -1;
+					iQ = 0;
+					continue;
+				}
+				bLook = i + 2 < n && (z[i + 2] == '=' || z[i + 2] == '!'
+					|| (z[i + 2] == '<' && i + 3 < n && (z[i + 3] == '=' || z[i + 3] == '!')));
+			}
+			if( nGroup < (int)SX_ARRAYSIZE(aGroup) ){
+				aGroup[nGroup].iAt = SyBlobLength(pOut);
+				aGroup[nGroup].bLook = bLook;
+				aGroup[nGroup].bExt = bExtend;
+				nGroup++;
+			}
+			SyBlobAppend(pOut,&z[i++],1);
+			iAtom = -1;
+			iQ = 0;
+			continue;
 		}
-		if( c == ']' ){
-			bClass = 0;
+		if( c == ')' ){
+			SyBlobAppend(pOut,&z[i++],1);
+			if( nGroup > 0 ){
+				nGroup--;
+				iAtom = aGroup[nGroup].iAt;
+				bAtomBad = aGroup[nGroup].bLook;
+				bExtend = aGroup[nGroup].bExt;
+			}else{
+				iAtom = -1;
+			}
+			iQ = 0;
+			continue;
 		}
+		if( c == '|' ){
+			SyBlobAppend(pOut,&z[i++],1);
+			iAtom = -1;
+			iQ = 0;
+			continue;
+		}
+		if( c == '[' ){
+			iAtom = SyBlobLength(pOut);
+			bAtomBad = 0;
+			iQ = 0;
+			SyBlobAppend(pOut,&z[i++],1);
+			bClass = 1;
+			if( i < n && z[i] == '^' ){ SyBlobAppend(pOut,&z[i++],1); }
+			if( i < n && z[i] == ']' ){ SyBlobAppend(pOut,&z[i++],1); }
+			continue;
+		}
+literal:
+		/* one character (or an anchor): the atom a repeat takes */
+		iAtom = SyBlobLength(pOut);
+		bAtomBad = c == '^' || c == '$';
+		iQ = 0;
 		SyBlobAppend(pOut,&z[i++],1);
+		while( i < n && ((unsigned char)z[i] & 0xC0) == 0x80 ){
+			SyBlobAppend(pOut,&z[i++],1);
+		}
 	}
 	return 0;
 }
@@ -3369,13 +3652,15 @@ static pcre2_code * MbReCompile(
 		zSrc = sPatText.zUtf;
 		nSrc = (int)sPatText.nUtf;
 	}
-	if( pRow->iKind == MBRE_MB2 || (!(pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB)
-			&& MbReHasHexEscape(zSrc,(sxu32)nSrc)) ){
-		/* hex escapes name code values; MB2 classes widen (MbReRewrite) */
-		int iErr = MbReRewrite(pRow,MbReRowDecodeId(pRow),zSrc,(sxu32)nSrc,&sRewrite);
+	{
+		/* Oniguruma's reading of the pattern, where PCRE2's differs */
+		int iErr = MbReRewrite(pRow,MbReRowDecodeId(pRow),zSrc,(sxu32)nSrc,&sRewrite,
+			(iOpt & MBRE_OPT_EXTEND) != 0);
 		if( iErr ){
 			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"mbregex compile err: %s",
-				iErr == MBRE_HEX_SHORT ? "too short multibyte code string" : "invalid code point value");
+				iErr == MBRE_HEX_SHORT ? "too short multibyte code string"
+				: iErr == MBRE_ERR_REPEAT ? "target of repeat operator is invalid"
+				: iErr == MBRE_ERR_TOOBIG ? "too big number for repeat range" : "invalid code point value");
 			MbReTextFree(&sPatText);
 			SyBlobRelease(&sRewrite);
 			return 0;
