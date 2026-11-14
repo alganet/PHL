@@ -243,6 +243,87 @@ PH7_PRIVATE int PH7_GbkFromUni(sxu32 cp,int *piLead,int *piTrail)
 	return 0;
 }
 /*
+ * php's mbstring CP936 gives every cell glibc's GBK leaves unassigned a private
+ * use code point: the user-defined areas AAA1..AFFE and F8A1..FEFE as
+ * U+E000..U+E4C5, A140..A7A0 as U+E4C6..U+E765 (arithmetic), and the 255 cells
+ * left as U+E766..U+E864 in cell order (aGbkPua). The code point a cell is,
+ * or 0; and the cell such a code point is, or 0.
+ */
+PH7_PRIVATE sxu32 PH7_GbkPuaToUni(int iLead,int iTrail)
+{
+	int iLo = 0,iHi = (int)(sizeof(aGbkPua) / sizeof(aGbkPua[0])) - 1,k;
+	if( iLead < 0x81 || iLead > 0xFE || iTrail < 0x40 || iTrail > 0xFE || iTrail == 0x7F ){
+		return 0;
+	}
+	if( ((iLead >= 0xAA && iLead <= 0xAF) || iLead >= 0xF8) && iTrail >= 0xA1 ){
+		return (sxu32)(0xE000 + 94 * (iLead >= 0xF8 ? iLead - 0xF2 : iLead - 0xAA) + (iTrail - 0xA1));
+	}
+	if( iLead >= 0xA1 && iLead <= 0xA7 && iTrail < 0xA1 ){
+		return (sxu32)(0xE4C6 + 96 * (iLead - 0xA1) + iTrail - (iTrail >= 0x80 ? 0x41 : 0x40));
+	}
+	k = (iLead - 0x81) * 190 + (iTrail <= 0x7E ? iTrail - 0x40 : iTrail - 0x41);
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( (int)aGbkPua[iMid] == k ){
+			return (sxu32)(0xE766 + iMid);
+		}
+		if( (int)aGbkPua[iMid] < k ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+PH7_PRIVATE int PH7_GbkPuaFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int k,iCol;
+	if( cp >= 0xE000 && cp <= 0xE4C5 ){
+		sxu32 n = cp - 0xE000;
+		int iRow = (int)(n / 94);
+		*piLead = iRow < 6 ? 0xAA + iRow : 0xF8 + (iRow - 6);
+		*piTrail = 0xA1 + (int)(n % 94);
+		return 1;
+	}
+	if( cp >= 0xE4C6 && cp <= 0xE765 ){
+		sxu32 n = cp - 0xE4C6;
+		*piLead = 0xA1 + (int)(n / 96);
+		iCol = (int)(n % 96);
+		*piTrail = iCol < 0x3F ? 0x40 + iCol : 0x41 + iCol;
+		return 1;
+	}
+	if( cp < 0xE766 || cp >= 0xE766 + sizeof(aGbkPua) / sizeof(aGbkPua[0]) ){
+		return 0;
+	}
+	k = (int)aGbkPua[cp - 0xE766];
+	iCol = k % 190;
+	*piLead = k / 190 + 0x81;
+	*piTrail = iCol < 0x3F ? 0x40 + iCol : 0x41 + iCol;
+	return 1;
+}
+/* ...and the code points its encoder writes into another character's cell
+ * (aGbkMbFold): the cell, or 0. */
+PH7_PRIVATE int PH7_GbkMbFold(sxu32 cp,int *piLead,int *piTrail)
+{
+	int iLo = 0,iHi = (int)(sizeof(aGbkMbFold) / sizeof(aGbkMbFold[0]) / 2) - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		sxu32 u = aGbkMbFold[2 * iMid];
+		if( u == cp ){
+			int k = (int)aGbkMbFold[2 * iMid + 1],iCol = k % 190;
+			*piLead = k / 190 + 0x81;
+			*piTrail = iCol < 0x3F ? 0x40 + iCol : 0x41 + iCol;
+			return 1;
+		}
+		if( u < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+/*
  * JIS X 0201's Roman set: ASCII with 0x5C and 0x7E carrying the yen sign and
  * the overline instead of the backslash and the tilde. Answers 0 for a byte
  * the set does not hold, which is every byte above 0x7F -- the katakana half

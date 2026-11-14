@@ -65,6 +65,55 @@ foreach ($cells as $u => $list) {
 }
 ksort($rev);
 
+/* php's mbstring CP936 reads every cell glibc leaves unassigned as a private-use
+ * code point: the three user-defined areas by arithmetic (U+E000..U+E765, in
+ * builtin_jis.c), and the rest -- 255 cells inside the GB 2312 rows -- as
+ * U+E766.. in cell order. Those are derived here and checked against mbstring. */
+function gbk_uda(int $l, int $t): bool {
+    return ((($l >= 0xAA && $l <= 0xAF) || $l >= 0xF8) && $t >= 0xA1)
+        || ($l >= 0xA1 && $l <= 0xA7 && $t < 0xA1);
+}
+mb_substitute_character('none');
+$pua = [];
+for ($l = 0x81; $l <= 0xFE; $l++) {
+    for ($t = 0x40; $t <= 0xFE; $t++) {
+        if ($t === 0x7F || isset($fwd[gbk_index($l, $t)]) || gbk_uda($l, $t)) {
+            continue;
+        }
+        $want = 0xE766 + count($pua);
+        $m = @mb_convert_encoding(chr($l) . chr($t), 'UTF-8', 'CP936');
+        if ($m === '' || mb_ord($m, 'UTF-8') !== $want) {
+            fwrite(STDERR, sprintf("mbstring's CP936 does not read %02X%02X as U+%04X\n", $l, $t, $want));
+            exit(1);
+        }
+        $pua[] = gbk_index($l, $t);
+    }
+}
+if (count($pua) !== 0xE864 - 0xE766 + 1) {
+    fwrite(STDERR, "the private-use run is not U+E766..U+E864\n");
+    exit(1);
+}
+/* ...and its encoder is many-to-one where the decoder is not: the CJK
+ * compatibility ideographs and a few symbols are written into the cell of the
+ * character they stand for. Every such code point, with its cell. */
+$puaAt = array_flip($pua);
+$extra = [];
+for ($u = 0x80; $u < 0x10000; $u++) {
+    if ($u >= 0xD800 && $u <= 0xDFFF) {
+        continue;
+    }
+    $e = @mb_convert_encoding(mb_chr($u, 'UTF-8'), 'CP936', 'UTF-8');
+    if (strlen($e) !== 2) {
+        continue;
+    }
+    $k = gbk_index(ord($e[0]), ord($e[1]));
+    $back = $fwd[$k] ?? (isset($puaAt[$k]) ? 0xE766 + $puaAt[$k] : null);
+    if ($back === $u || ($back === null && $u >= 0xE000 && $u <= 0xE765)) {
+        continue;
+    }
+    $extra[$u] = $k;
+}
+
 $n = count($rev);
 $h = "/**\n" . $spdx
    . " *\n"
@@ -88,6 +137,23 @@ $row = [];
 foreach ($rev as $u => $k) {
     $row[] = (string)$k;
     if (count($row) === 16) { $h .= "\t" . implode(',', $row) . ",\n"; $row = []; }
+}
+if ($row) { $h .= "\t" . implode(',', $row) . ",\n"; }
+$h .= "};\n\n/* mbstring's CP936: the cells U+E766.. stand for, in order (see gen_gbk.php) */\n"
+   . "static const sxu16 aGbkPua[" . count($pua) . "] = {\n";
+$row = [];
+foreach ($pua as $k) {
+    $row[] = (string)$k;
+    if (count($row) === 16) { $h .= "\t" . implode(',', $row) . ",\n"; $row = []; }
+}
+if ($row) { $h .= "\t" . implode(',', $row) . ",\n"; }
+$h .= "};\n\n/* mbstring's CP936: code points written into another character's cell,\n"
+   . " * as code point / cell pairs ordered by code point */\n"
+   . "static const sxu16 aGbkMbFold[" . (2 * count($extra)) . "] = {\n";
+$row = [];
+foreach ($extra as $u => $k) {
+    $row[] = sprintf('0x%04X,%d', $u, $k);
+    if (count($row) === 8) { $h .= "\t" . implode(',', $row) . ",\n"; $row = []; }
 }
 if ($row) { $h .= "\t" . implode(',', $row) . ",\n"; }
 $h .= "};\n";
