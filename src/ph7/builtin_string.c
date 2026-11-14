@@ -6107,6 +6107,7 @@ static sxi32 StrReplaceOneSubject(
 	)
 {
 	SyString *pSearch_,*pReplace_,sEmpty;
+	int bReplaceDone = 0;   /* the replacements ran out */
 	sxi32 rc;
 	SyBlobReset(pOut);
 	if( nSubject > 0 ){
@@ -6124,10 +6125,13 @@ static sxi32 StrReplaceOneSubject(
 		if( rep_str ){
 			/* Single replacement string reused for every search term */
 			pReplace_ = (SyString *)SySetPeek(pReplace);
-		}else if( SXRET_OK != SySetGetNextEntry(pReplace,(void **)&pReplace_) ){
+		}else if( bReplaceDone || SXRET_OK != SySetGetNextEntry(pReplace,(void **)&pReplace_) ){
 			/* 'replace set' has fewer values than the search set: an empty
-			 * string is used for the rest of the replacement values. */
+			 * string is used for the rest of the replacement values -- and the
+			 * set's cursor, which rewinds at its end, is not asked again, or
+			 * the term after next would take the FIRST replacement */
 			pReplace_ = 0;
+			bReplaceDone = 1;
 		}
 		if( pReplace_ == 0 ){
 			pReplace_ = &sEmpty;
