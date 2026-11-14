@@ -2327,6 +2327,9 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "CP50221", MB_ENC_CP50221, azMbAliasNone }
 	,{ "CP50222", MB_ENC_CP50222, azMbAliasNone }
 #endif
+	/* php's 7bit: ASCII under another name, its own MIME name, never a
+	 * detection answer (as 8bit is never one) */
+	,{ "7bit", MB_ENC_ASCII, azMbAliasNone }
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
  * PHL's modelled set. The canonical name and every alias above, case-insensitive.
@@ -6593,6 +6596,8 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * `8bit`/`binary` are php's non-detectable pair: named, counted, never chosen.
  */
 #define MB_DETECT_NEVER  3   /* 8bit / binary: a candidate php never selects */
+#define MB_DETECT_7BIT  61   /* ...and 7bit, which converts as ASCII */
+#define MbDetectIsNever(e) ((e) == MB_DETECT_NEVER || (e) == MB_DETECT_7BIT)
 #define MB_DETECT_UCS2   7   /* UCS-2, UCS-2BE, UCS-2LE: named, never selected... */
 #define MB_DETECT_UCS4  10   /* ...and UCS-4 and UTF-32, three spellings each */
 #define MB_DETECT_UTF32 13
@@ -6696,6 +6701,7 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_KR+18   /* CP50221 */
 	,MB_DETECT_KR+19   /* CP50222 */
 #endif
+	,MB_DETECT_7BIT    /* 7bit */
 };
 static int MbDetectEncId(const char *z,int n)
 {
@@ -6722,10 +6728,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "eucJP-win", "CP51932" /* ids 55 and 56, likewise */
 	, "ISO-2022-JP-MS"  /* id 57, likewise */
 	, "CP50220", "CP50221", "CP50222" /* ids 58..60, likewise */
+	, "7bit"            /* id 61: named, never chosen, converts as ASCII */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 61
+#define MB_DETECT_SLOTS 62
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -6765,6 +6772,7 @@ static int MbDetectIdToConvId(int iDetect)
 {
 	if( iDetect == 1 ){ return MB_ENC_UTF8; }
 	if( iDetect == 2 || iDetect == MB_DETECT_NEVER ){ return MB_ENC_LATIN1; }
+	if( iDetect == MB_DETECT_7BIT ){ return MB_ENC_ASCII; }
 	if( iDetect == 4 ){ return MB_ENC_CP1252; }
 	if( iDetect == MB_DETECT_UCS2 ){ return MB_ENC_UCS2; }
 	if( iDetect == MB_DETECT_UCS2 + 1 ){ return MB_ENC_UCS2BE; }
@@ -6815,7 +6823,7 @@ static int MbDetectIdToConvId(int iDetect)
 static void MbDetectConsider(mb_detect_state *pState,int enc)
 {
 	pState->nSeen++;
-	if( enc == MB_DETECT_NEVER || MbDetectIsWide(enc) ){
+	if( MbDetectIsNever(enc) || MbDetectIsWide(enc) ){
 		return;
 	}
 	if( pState->iBestEnc < 0
@@ -7074,7 +7082,7 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
 			 * (mb_check_encoding's own rule). A wide one included. */
 			int nReal = 0,iOnly = -1;
 			for( i = 0 ; i < sList.nEnc ; i++ ){
-				if( sList.aEnc[i] != MB_DETECT_NEVER ){
+				if( !MbDetectIsNever(sList.aEnc[i]) ){
 					nReal++;
 					iOnly = sList.aEnc[i];
 				}
@@ -7113,7 +7121,7 @@ static int PH7_builtin_mb_detect_encoding(ph7_context *pCtx,int nArg,ph7_value *
  */
 static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	static const char *const azList[] = { "8bit", "UCS-4", "UCS-4BE", "UCS-4LE",
+	static const char *const azList[] = { "7bit", "8bit", "UCS-4", "UCS-4BE", "UCS-4LE",
 		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE",
 		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "UTF-7", "UTF7-IMAP", "ASCII",
 #ifdef PH7_ENABLE_JIS
@@ -8064,7 +8072,7 @@ static int PH7_builtin_mb_convert_encoding(ph7_context *pCtx,int nArg,ph7_value 
 			 * detects, and a list that named nothing else names nothing at all. */
 			int i,j = 0;
 			for( i = 0 ; i < sList.nEnc ; i++ ){
-				if( sList.aEnc[i] != MB_DETECT_NEVER ){
+				if( !MbDetectIsNever(sList.aEnc[i]) ){
 					sList.aEnc[j++] = sList.aEnc[i];
 				}
 			}
@@ -8619,7 +8627,7 @@ static const char * MbPreferredMimeName(int iName)
 		return 0;   /* the one modelled encoding php's table names no MIME charset for */
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
-		return "US-ASCII";
+		return aMbEncName[iName].zName[0] == '7' ? "7bit" : "US-ASCII";
 	}
 #ifdef PH7_ENABLE_JIS
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) ){
@@ -10077,7 +10085,7 @@ start_new_line:
 static const char * MbMimeName(int iName)
 {
 	if( aMbEncName[iName].iEnc == MB_ENC_ASCII ){
-		return "US-ASCII";
+		return aMbEncName[iName].zName[0] == '7' ? "7bit" : "US-ASCII";
 	}
 #ifdef PH7_ENABLE_JIS
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) ){
