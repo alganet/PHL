@@ -1432,8 +1432,23 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
  *            plane character is three of its "characters" there.
  */
 #define MB_ENC_EUCTW    60
+/*
+ *   EUC-JP-2004 and SJIS-2004  JIS X 0213 (builtin_mb_jis2004.h): a cell reads
+ *            one character or two (a kana or IPA letter and a combining mark),
+ *            some past the BMP; the pair is written back as its cell when the
+ *            mark follows. Their lengths are lead-byte counts, as php's are,
+ *            and every function that decodes reaches them whole (MbJ2004Decode
+ *            through the stateful door) so a cell's second character is seen.
+ */
+#define MB_ENC_EUCJP2004 61
+#define MB_ENC_SJIS2004  62
+#ifdef PH7_ENABLE_JIS
+#define MbEncIsJ2004(e) ((e) == MB_ENC_EUCJP2004 || (e) == MB_ENC_SJIS2004)
+#else
+#define MbEncIsJ2004(e) 0
+#endif
 #include "builtin_mb_kr.h"
-#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936 || MbEncIsGb18030(e) || MbEncIsBig5(e) || MbEncIsCp932(e) || MbEncIsEucWin(e) || (e) == MB_ENC_EUCTW)
+#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936 || MbEncIsGb18030(e) || MbEncIsBig5(e) || MbEncIsCp932(e) || MbEncIsEucWin(e) || (e) == MB_ENC_EUCTW || MbEncIsJ2004(e))
 /*
  * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
  * so a length is the byte count halved and an offset doubles -- php never
@@ -1557,6 +1572,9 @@ static void MbStatefulDecode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink 
 static int MbJis2022Cell(sxu32 cp,int iEnc,unsigned char *zOut);
 static int MbJis2022Valid(const unsigned char *z,sxu32 n,int iEnc);
 static sxu32 MbCp50220Fold(SyBlob *pW);
+#ifdef PH7_ENABLE_JIS
+static void MbJ2004Write(ph7_context *pCtx,SyBlob *pOut,const sxu32 *aCp,sxu32 n,int idTo);
+#endif
 static sxu32 MbKanaOne(sxu32 cp,int iMask,sxu32 *pSecond);
 static sxu32 MbKanaGlue(sxu32 cp,sxu32 iMark,int iMask);
 #define MB_KANA_V       0x10000
@@ -1908,6 +1926,245 @@ static int MbEucTwEncode(sxu32 cp,unsigned char *zOut)
 	zOut[3] = (unsigned char)(0xA1 + k % 94);
 	return 4;
 }
+#include "builtin_mb_jis2004.h"
+/* JIS X 0213's plane-2 rows in use, in the order of the linear cell index. */
+static const unsigned char aMbJ4P2[26] = { 1,3,4,5,8,12,13,14,15,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94 };
+/* Shift_JIS-2004's plane-2 leads 0xF0..0xF4: the two rows each carries. */
+static const unsigned char aMbJ4SjisP2[5][2] = { {1,8},{3,4},{5,12},{13,14},{15,78} };
+/* What linear cell L reads: 0, 1 or 2 characters into pCp1/pCp2. */
+static int MbJ2004Cell(int L,sxu32 *pCp1,sxu32 *pCp2)
+{
+	int iLo = 0,iHi = PH7_MB_J4_NSIDE - 1;
+	*pCp2 = 0;
+	if( L < 0 || L >= PH7_MB_J4_NL ){
+		return 0;
+	}
+	if( aMbJ4[L] ){
+		*pCp1 = aMbJ4[L];
+		return 1;
+	}
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int k = (int)aMbJ4Side[3 * iMid];
+		if( k == L ){
+			*pCp1 = aMbJ4Side[3 * iMid + 1];
+			*pCp2 = aMbJ4Side[3 * iMid + 2];
+			return *pCp2 ? 2 : 1;
+		}
+		if( k < L ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+static sxu32 MbJ2004CellCp(int L)
+{
+	sxu32 a,b;
+	return MbJ2004Cell(L,&a,&b) == 1 ? a : 0;
+}
+/* The linear cell of a plane-2 row (1-based), or -1. */
+static int MbJ2004P2Row(int R)
+{
+	int k;
+	for( k = 0 ; k < 26 ; k++ ){
+		if( aMbJ4P2[k] == R ){
+			return 94 + k;
+		}
+	}
+	return -1;
+}
+/* One character's cell: the exceptions, else the index (php's own first), -1 for none,
+ * or 0x1nn for a single byte nn. */
+static int MbJ2004Lookup(sxu32 cp,int iEnc)
+{
+	const sxu32 *aExc = iEnc == MB_ENC_EUCJP2004 ? aMbJ4ExcEuc : aMbJ4ExcSjis;
+	int k,iLo = 0,iHi = PH7_MB_J4_NIDX - 1;
+	for( k = 0 ; aExc[2 * k] ; k++ ){
+		if( aExc[2 * k] == cp ){
+			sxu32 v = aExc[2 * k + 1];
+			return v == 0xFFFF ? -1 : (v & 0xF000) == 0xF000 ? (int)(0x100 | (v & 0xFF)) + 0x10000 : (int)v;
+		}
+	}
+	while( iLo < iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( MbJ2004CellCp(aMbJ4Idx[iMid]) < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid;
+		}
+	}
+	return MbJ2004CellCp(aMbJ4Idx[iLo]) == cp ? (int)aMbJ4Idx[iLo] : -1;
+}
+/* The pair cell a base and a mark make, or -1. */
+static int MbJ2004Pair(sxu32 cp,sxu32 cpNext)
+{
+	int k;
+	for( k = 0 ; k < PH7_MB_J4_NPAIR ; k++ ){
+		if( aMbJ4Pair[3 * k] == cp && aMbJ4Pair[3 * k + 1] == cpNext ){
+			return (int)aMbJ4Pair[3 * k + 2];
+		}
+	}
+	return -1;
+}
+/* Linear cell L in iEnc's bytes. */
+static int MbJ2004Bytes(int L,int iEnc,unsigned char *zOut)
+{
+	int r = L / 94,c = L % 94,lead,half;
+	if( iEnc == MB_ENC_EUCJP2004 ){
+		if( r < 94 ){
+			zOut[0] = (unsigned char)(0xA1 + r);
+			zOut[1] = (unsigned char)(0xA1 + c);
+			return 2;
+		}
+		zOut[0] = 0x8F;
+		zOut[1] = (unsigned char)(0xA0 + aMbJ4P2[r - 94]);
+		zOut[2] = (unsigned char)(0xA1 + c);
+		return 3;
+	}
+	if( r < 94 ){
+		lead = (r >> 1) + (r < 62 ? 0x81 : 0xC1);
+		half = r & 1;
+	}else{
+		int R = aMbJ4P2[r - 94],i;
+		lead = 0;
+		half = 0;
+		for( i = 0 ; i < 5 ; i++ ){
+			if( aMbJ4SjisP2[i][0] == R || aMbJ4SjisP2[i][1] == R ){
+				lead = 0xF0 + i;
+				half = aMbJ4SjisP2[i][1] == R;
+			}
+		}
+		if( !lead ){
+			lead = 0xF5 + (R - 79) / 2;
+			half = (R - 79) % 2;
+		}
+	}
+	zOut[0] = (unsigned char)lead;
+	zOut[1] = (unsigned char)(half ? 0x9F + c : 0x40 + c + (c >= 0x3F ? 1 : 0));
+	return 2;
+}
+/* php's decoders: a cell's characters into pCp1 (and *pCp2, 0 for none). */
+static sxu32 MbJ2004Decode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen,sxu32 *pCp2)
+{
+	unsigned int c = z[0],c2;
+	sxu32 cp1;
+	int L = -1;
+	*pLen = 1;
+	*pCp2 = 0;
+	if( iEnc == MB_ENC_EUCJP2004 ){
+		if( c <= 0x7F ){
+			return c;
+		}
+		if( c >= 0xA1 && c <= 0xFE ){
+			if( n < 2 ){
+				return MB_BAD_CODE;
+			}
+			c2 = z[1];
+			*pLen = 2;
+			if( c2 <= 0xA0 || c2 == 0xFF ){
+				return MB_BAD_CODE;
+			}
+			L = (int)(c - 0xA1) * 94 + (int)(c2 - 0xA1);
+		}else if( c == 0x8E && n >= 2 ){
+			*pLen = 2;
+			return (z[1] >= 0xA1 && z[1] <= 0xDF) ? 0xFEC0 + (sxu32)z[1] : MB_BAD_CODE;
+		}else if( c == 0x8F && n >= 2 ){
+			int r;
+			c2 = z[1];
+			*pLen = 2;
+			r = (c2 >= 0xA1 && c2 <= 0xFE) ? MbJ2004P2Row((int)c2 - 0xA0) : -1;
+			if( r < 0 || n < 3 ){
+				return MB_BAD_CODE;
+			}
+			*pLen = 3;
+			if( z[2] < 0xA1 || z[2] == 0xFF ){
+				return MB_BAD_CODE;
+			}
+			L = r * 94 + (int)(z[2] - 0xA1);
+		}else{
+			return MB_BAD_CODE;
+		}
+	}else{
+		int r,cell;
+		if( c <= 0x7F ){
+			return c == 0x5C ? 0xA5 : c == 0x7E ? 0x203E : c;
+		}
+		if( c >= 0xA1 && c <= 0xDF ){
+			return 0xFEC0 + c;
+		}
+		if( n < 2 ){
+			return MB_BAD_CODE;
+		}
+		c2 = z[1];
+		*pLen = 2;
+		if( (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC) ){
+			int half;
+			if( c2 >= 0x40 && c2 <= 0x7E ){
+				half = 0; cell = (int)c2 - 0x40;
+			}else if( c2 >= 0x80 && c2 <= 0x9E ){
+				half = 0; cell = (int)c2 - 0x41;
+			}else if( c2 >= 0x9F && c2 <= 0xFC ){
+				half = 1; cell = (int)c2 - 0x9F;
+			}else{
+				half = -1; cell = 0;
+			}
+			if( half >= 0 ){
+				if( c <= 0xEF ){
+					r = (int)(c <= 0x9F ? c - 0x81 : c - 0xC1) * 2 + half;
+					L = r * 94 + cell;
+				}else{
+					int R = c <= 0xF4 ? aMbJ4SjisP2[c - 0xF0][half] : 79 + (int)(c - 0xF5) * 2 + half;
+					r = MbJ2004P2Row(R);
+					L = r < 0 ? -1 : r * 94 + cell;
+				}
+			}
+		}
+		if( L < 0 ){
+			if( c == 0x80 || c == 0xA0 || c >= 0xFD ){
+				*pLen = 1;
+			}
+			return MB_BAD_CODE;
+		}
+	}
+	switch( MbJ2004Cell(L,&cp1,pCp2) ){
+	case 0:
+		if( iEnc == MB_ENC_SJIS2004 && (c == 0x80 || c == 0xA0 || c >= 0xFD) ){
+			*pLen = 1;
+		}
+		return MB_BAD_CODE;
+	default:
+		return cp1;
+	}
+}
+/* One character's bytes, alone (no pairing): 0 for none. */
+static int MbJ2004Encode(sxu32 cp,int iEnc,unsigned char *zOut)
+{
+	int L;
+	if( cp < 0x80 ){
+		zOut[0] = (unsigned char)cp;
+		return 1;
+	}
+	if( cp >= 0xFF61 && cp <= 0xFF9F ){
+		if( iEnc == MB_ENC_EUCJP2004 ){
+			zOut[0] = 0x8E;
+			zOut[1] = (unsigned char)(cp - 0xFEC0);
+			return 2;
+		}
+		zOut[0] = (unsigned char)(cp - 0xFEC0);
+		return 1;
+	}
+	L = MbJ2004Lookup(cp,iEnc);
+	if( L < 0 ){
+		return 0;
+	}
+	if( L >= 0x10000 ){
+		zOut[0] = (unsigned char)(L & 0xFF);
+		return 1;
+	}
+	return MbJ2004Bytes(L,iEnc,zOut);
+}
 /* The last sequence end at or before iLimit, stepping from p. */
 static sxu32 MbGb18030Step(const unsigned char *z,sxu32 p,sxu32 iLimit)
 {
@@ -1944,6 +2201,10 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	}
 	if( iEnc == MB_ENC_EUCTW ){
 		return MbEucTwDecode(z,n,pLen);
+	}
+	if( MbEncIsJ2004(iEnc) ){
+		sxu32 cp2;
+		return MbJ2004Decode(z,n,iEnc,pLen,&cp2);   /* the pair's mark: MbStatefulDecode */
 	}
 	if( MbEncIsEucWin(iEnc) ){
 		unsigned int c = z[0];
@@ -2100,6 +2361,9 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	}
 	if( iEnc == MB_ENC_EUCTW ){
 		return MbEucTwEncode(cp,zOut);
+	}
+	if( MbEncIsJ2004(iEnc) ){
+		return MbJ2004Encode(cp,iEnc,zOut);
 	}
 	if( iEnc == MB_ENC_EUCJPWIN ){
 		if( cp >= 0x80 && cp <= 0x9F ){
@@ -2322,6 +2586,8 @@ static const char *const azMbAliasCp51932[] = { "cp51932", 0 };
 static const char *const azMbAliasJpms[]   = { "ISO2022JPMS", 0 };
 static const char *const azMbAliasCp50220[] = { "cp50220raw", "cp50220-raw", "JIS-ms", 0 };
 static const char *const azMbAliasEucTw[]  = { "EUC_TW", "eucTW", "x-euc-tw", 0 };
+static const char *const azMbAliasEucJp2004[] = { "EUC_JP-2004", 0 };
+static const char *const azMbAliasSjis2004[] = { "SJIS2004", "Shift_JIS-2004", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -2427,6 +2693,8 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "CP50221", MB_ENC_CP50221, azMbAliasNone }
 	,{ "CP50222", MB_ENC_CP50222, azMbAliasNone }
 	,{ "EUC-TW", MB_ENC_EUCTW, azMbAliasEucTw }
+	,{ "EUC-JP-2004", MB_ENC_EUCJP2004, azMbAliasEucJp2004 }
+	,{ "SJIS-2004", MB_ENC_SJIS2004, azMbAliasSjis2004 }
 #endif
 	/* php's 7bit: ASCII under another name, its own MIME name, never a
 	 * detection answer (as 8bit is never one) */
@@ -3771,6 +4039,18 @@ static void MbStatefulDecode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink 
 		MbHzDecode(z,n,xSink,pArg);
 	}else if( iEnc == MB_ENC_ISO2022JPMS ){
 		MbJpmsDecode(z,n,xSink,pArg);
+#ifdef PH7_ENABLE_JIS
+	}else if( MbEncIsJ2004(iEnc) ){
+		/* JIS X 0213: a cell may read two characters */
+		sxu32 i = 0,nLen,cp2;
+		while( i < n ){
+			xSink(pArg,MbJ2004Decode(&z[i],n - i,iEnc,&nLen,&cp2));
+			if( cp2 ){
+				xSink(pArg,cp2);
+			}
+			i += nLen;
+		}
+#endif
 	}else{
 		MbJis2022Decode(z,n,iEnc,xSink,pArg);
 	}
@@ -4061,7 +4341,14 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
 		while( i < nByte ){
-			MbJisDecode(&z[i],nByte - i,iEnc,&nLen);
+			if( MbEncIsJ2004(iEnc) ){
+				/* php counts what it decodes: a JIS X 0213 pair cell is two */
+				sxu32 cp2;
+				MbJ2004Decode(&z[i],nByte - i,iEnc,&nLen,&cp2);
+				nCp += cp2 ? 1 : 0;
+			}else{
+				MbJisDecode(&z[i],nByte - i,iEnc,&nLen);
+			}
 			i += nLen;
 			nCp++;
 		}
@@ -4210,8 +4497,21 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 		}
 		pText->aCode[n] = cp;
 		pText->aOfft[n] = wRaw ? n * wRaw : i;
-		i += nLen;
 		n++;
+#ifdef PH7_ENABLE_JIS
+		if( MbEncIsJ2004(iEnc) ){
+			/* a JIS X 0213 cell's second character: the cell's bytes are the
+			 * pair's, so it is the one that carries them */
+			sxu32 cp2,nLen2;
+			MbJ2004Decode(&z[i],nByte - i,iEnc,&nLen2,&cp2);
+			if( cp2 ){
+				pText->aCode[n] = (bFold & MB_TEXT_FOLD) ? MbFoldCode(cp2) : cp2;
+				pText->aOfft[n] = i;
+				n++;
+			}
+		}
+#endif
+		i += nLen;
 	}
 	pText->aOfft[n] = nByte;
 	pText->nChar = n;
@@ -4311,7 +4611,7 @@ static int PH7_builtin_mb_substr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_substr,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -4575,7 +4875,7 @@ static int PH7_builtin_mb_ucfirst(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		/* php's head and tail are two slices, each written back on its own:
 		 * the head's run closes before the tail's opens */
 		mb_text sIn,sHead;
@@ -4718,7 +5018,7 @@ static int PH7_builtin_mb_strtolower(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_strtolower,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -4738,7 +5038,7 @@ static int PH7_builtin_mb_convert_case(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_convert_case,0);
 	}
 	iMode = PH7_ValueToIntSat(apArg[1]);
@@ -4903,7 +5203,7 @@ static int PH7_builtin_mb_convert_kana(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_convert_kana,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -4987,8 +5287,11 @@ static int MbMblen(int iEnc,unsigned char c)
 	if( iEnc == MB_ENC_SJIS ){
 		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF)) ? 2 : 1;
 	}
-	if( iEnc == MB_ENC_EUCJP || MbEncIsEucWin(iEnc) ){
+	if( iEnc == MB_ENC_EUCJP || MbEncIsEucWin(iEnc) || iEnc == MB_ENC_EUCJP2004 ){
 		return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
+	}
+	if( iEnc == MB_ENC_SJIS2004 ){
+		return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ? 2 : 1;
 	}
 	if( iEnc == MB_ENC_EUCKR ){
 		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
@@ -5132,7 +5435,7 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strpos,0);
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
@@ -5236,6 +5539,13 @@ static void MbAppendUtf7Codes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pTex
 {
 	mb_utf7_out sOut;
 	sxu32 k;
+#ifdef PH7_ENABLE_JIS
+	if( MbEncIsJ2004(iEnc) ){
+		/* JIS X 0213's stretch: a base and its mark back into their cell */
+		MbJ2004Write(pCtx,pOut,&pText->aCode[iFrom],iTo - iFrom,iEnc);
+		return;
+	}
+#endif
 	if( MbEncIsShifted(iEnc) ){
 		/* ISO-2022-JP's stretch: its code points (substitutes decided), then
 		 * shifted, back in ASCII where it ends */
@@ -5328,7 +5638,7 @@ static int PH7_builtin_mb_strstr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strstr,0);
 	}
 	if( nArg > 2 ){
@@ -5392,7 +5702,7 @@ static int PH7_builtin_mb_substr_count(ph7_context *pCtx,int nArg,ph7_value **ap
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_substr_count,0);
 	}
 	zH = ph7_value_to_string(apArg[0],&nH);
@@ -6137,7 +6447,7 @@ static int PH7_builtin_mb_trim(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_trim,1);
 	}
 	SyZero(&sSet,sizeof(sSet));
@@ -6338,7 +6648,7 @@ static int PH7_builtin_mb_scrub(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_scrub,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -6521,7 +6831,7 @@ static int PH7_builtin_mb_strwidth(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,1,iEnc,PH7_builtin_mb_strwidth,0);
 	}
 	zIn = ph7_value_to_string(apArg[0],&nByte);
@@ -6803,6 +7113,8 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_KR+18   /* CP50221 */
 	,MB_DETECT_KR+19   /* CP50222 */
 	,MB_DETECT_EUCTW   /* EUC-TW */
+	,MB_DETECT_EUCTW+1 /* EUC-JP-2004 */
+	,MB_DETECT_EUCTW+2 /* SJIS-2004 */
 #endif
 	,MB_DETECT_7BIT    /* 7bit */
 };
@@ -6833,10 +7145,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "CP50220", "CP50221", "CP50222" /* ids 58..60, likewise */
 	, "7bit"            /* id 61: named, never chosen, converts as ASCII */
 	, "EUC-TW"          /* id 62, likewise a JIS build's */
+	, "EUC-JP-2004", "SJIS-2004" /* ids 63 and 64, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 63
+#define MB_DETECT_SLOTS 65
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -6879,6 +7192,8 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_7BIT ){ return MB_ENC_ASCII; }
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == MB_DETECT_EUCTW ){ return MB_ENC_EUCTW; }
+	if( iDetect == MB_DETECT_EUCTW + 1 ){ return MB_ENC_EUCJP2004; }
+	if( iDetect == MB_DETECT_EUCTW + 2 ){ return MB_ENC_SJIS2004; }
 #endif
 	if( iDetect == 4 ){ return MB_ENC_CP1252; }
 	if( iDetect == MB_DETECT_UCS2 ){ return MB_ENC_UCS2; }
@@ -7114,7 +7429,8 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 		 * character count are the same walk, and neither is the byte count. */
 		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1, MB_DETECT_KR + 2, MB_DETECT_KR + 3,
 			MB_DETECT_KR + 4, MB_DETECT_KR + 5, MB_DETECT_KR + 6, MB_DETECT_KR + 7,
-			MB_DETECT_KR + 12, MB_DETECT_KR + 13, MB_DETECT_KR + 14, MB_DETECT_KR + 15, MB_DETECT_EUCTW };
+			MB_DETECT_KR + 12, MB_DETECT_KR + 13, MB_DETECT_KR + 14, MB_DETECT_KR + 15, MB_DETECT_EUCTW,
+			MB_DETECT_EUCTW + 1, MB_DETECT_EUCTW + 2 };
 		int w;
 		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
 			int j = aWide[w];
@@ -7232,7 +7548,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE",
 		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "UTF-7", "UTF7-IMAP", "ASCII",
 #ifdef PH7_ENABLE_JIS
-		"EUC-JP", "SJIS", "eucJP-win", "CP932", "SJIS-win", "CP51932", "JIS", "ISO-2022-JP", "ISO-2022-JP-MS", "GB18030", "GB18030-2022",
+		"EUC-JP", "SJIS", "eucJP-win", "EUC-JP-2004", "SJIS-2004", "CP932", "SJIS-win", "CP51932", "JIS", "ISO-2022-JP", "ISO-2022-JP-MS", "GB18030", "GB18030-2022",
 #endif
 		"Windows-1252", "Windows-1254", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4",
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
@@ -7828,11 +8144,59 @@ static void MbConvertSink(void *pArg,sxu32 cp)
 }
 /* Transcode one byte buffer from idFrom to idTo, appending to pOut. Input that
  * cannot be represented in the target substitutes '?' (0x3F), php's default. */
+#ifdef PH7_ENABLE_JIS
+/* Characters into JIS X 0213: a base and the mark after it go into their pair
+ * cell; anything else as a conversion writes it. */
+typedef struct mb_code_sink mb_code_sink;
+struct mb_code_sink { SySet *pSet; };
+static void MbCodeCollect(void *pArg,sxu32 cp)
+{
+	SySetPut(((mb_code_sink *)pArg)->pSet,(const void *)&cp);
+}
+static void MbJ2004Write(ph7_context *pCtx,SyBlob *pOut,const sxu32 *aCp,sxu32 n,int idTo)
+{
+	sxu32 i;
+	for( i = 0 ; i < n ; i++ ){
+		if( i + 1 < n && aCp[i] != MB_BAD_CODE ){
+			int L = MbJ2004Pair(aCp[i],aCp[i + 1]);
+			if( L >= 0 ){
+				unsigned char z[4];
+				SyBlobAppend(pOut,z,(sxu32)MbJ2004Bytes(L,idTo,z));
+				i++;
+				continue;
+			}
+		}
+		MbConvertOne(pCtx,pOut,aCp[i],idTo);
+	}
+}
+#endif
 static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 nByte,
 	int idFrom,int idTo)
 {
 	const unsigned char *z = (const unsigned char *)zIn;
 	sxu32 i = 0,nLen,cp;
+#ifdef PH7_ENABLE_JIS
+	if( MbEncIsJ2004(idTo) ){
+		/* decoded whole first, for the pairs */
+		SySet sCp;
+		mb_code_sink sSink;
+		SySetInit(&sCp,&pCtx->pVm->sAllocator,sizeof(sxu32));
+		sSink.pSet = &sCp;
+		if( MbEncIsStateful(idFrom) || MbEncIsJ2004(idFrom) ){
+			MbStatefulDecode(z,nByte,idFrom,MbCodeCollect,&sSink);
+		}else{
+			i = MbBomStart(z,nByte,&idFrom);
+			while( i < nByte ){
+				cp = MbNextCode(&z[i],nByte - i,idFrom,&nLen);
+				i += nLen;
+				MbCodeCollect(&sSink,cp);
+			}
+		}
+		MbJ2004Write(pCtx,pOut,(const sxu32 *)SySetBasePtr(&sCp),SySetUsed(&sCp),idTo);
+		SySetRelease(&sCp);
+		return;
+	}
+#endif
 	if( MbEncIsShifted(idTo) ){
 		/* the code points the target holds, substitutes decided by it, then
 		 * written through the shifts */
@@ -7886,7 +8250,7 @@ static void MbConvertCodes(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32 
 		SyBlobRelease(&sW);
 		return;
 	}
-	if( MbEncIsStateful(idFrom) ){
+	if( MbEncIsStateful(idFrom) || MbEncIsJ2004(idFrom) ){
 		mb_conv_sink sSink;
 		sSink.pCtx = pCtx;
 		sSink.pOut = pOut;
@@ -8266,7 +8630,7 @@ static void MbMimeAppend(SyBlob *pOut,const unsigned char *z,sxu32 n,int idFrom,
 	sOut.sJis.pOut = pOut;
 	sOut.sJis.iEnc = idTo;
 	sOut.sJis.iState = MB_JS_ASCII;
-	if( MbEncIsStateful(idFrom) ){
+	if( MbEncIsStateful(idFrom) || MbEncIsJ2004(idFrom) ){
 		/* a stateful charset is decoded whole, its shifts from ASCII */
 		MbStatefulDecode(z,n,idFrom,MbMimeOutSink,&sOut);
 	}else{
@@ -8737,7 +9101,7 @@ static const char * MbPreferredMimeName(int iName)
 		return aMbEncName[iName].zName[0] == '7' ? "7bit" : "US-ASCII";
 	}
 #ifdef PH7_ENABLE_JIS
-	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) ){
+	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) || aMbEncName[iName].iEnc == MB_ENC_SJIS2004 ){
 		return "Shift_JIS";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
@@ -8752,7 +9116,7 @@ static const char * MbPreferredMimeName(int iName)
 	if( aMbEncName[iName].iEnc == MB_ENC_HZ ){
 		return "HZ-GB-2312";
 	}
-	if( aMbEncName[iName].iEnc == MB_ENC_EUCJPWIN ){
+	if( aMbEncName[iName].iEnc == MB_ENC_EUCJPWIN || aMbEncName[iName].iEnc == MB_ENC_EUCJP2004 ){
 		return "EUC-JP";
 	}
 #endif
@@ -9747,7 +10111,7 @@ PH7_PRIVATE int PH7_builtin_mb_encode_numericentity_f(ph7_context *pCtx,int nArg
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_encode_numericentity_f,0);
 	}
 	aMap = MbNumentMap(pCtx,apArg[1],"mb_encode_numericentity",&nMap,&rc);
@@ -9831,7 +10195,7 @@ PH7_PRIVATE int PH7_builtin_mb_decode_numericentity_f(ph7_context *pCtx,int nArg
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsStateful(iEnc) ){
+	if( MbEncIsStateful(iEnc) || MbEncIsJ2004(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,2,iEnc,PH7_builtin_mb_decode_numericentity_f,0);
 	}
 	aMap = MbNumentMap(pCtx,apArg[1],"mb_decode_numericentity",&nMap,&rc);
@@ -10061,6 +10425,17 @@ static void MbMimeEmit(SyBlob *pTmp,const sxu32 *aW,sxu32 n,int idOut,int *piSta
 		if( MbEncIsShifted(idOut) ){
 			MbJis2022Put(&sJis,cp);
 		}else{
+#ifdef PH7_ENABLE_JIS
+			if( MbEncIsJ2004(idOut) && i + 1 < n && aW[i] != MB_BAD_CODE ){
+				int L = MbJ2004Pair(aW[i],aW[i + 1]);
+				if( L >= 0 ){
+					unsigned char z[4];
+					SyBlobAppend(pTmp,z,(sxu32)MbJ2004Bytes(L,idOut,z));
+					i++;
+					continue;
+				}
+			}
+#endif
 			MbEncodeRaw(pTmp,cp,idOut);
 		}
 	}
@@ -10233,7 +10608,7 @@ static const char * MbMimeName(int iName)
 		return aMbEncName[iName].zName[0] == '7' ? "7bit" : "US-ASCII";
 	}
 #ifdef PH7_ENABLE_JIS
-	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) ){
+	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) || aMbEncName[iName].iEnc == MB_ENC_SJIS2004 ){
 		return "Shift_JIS";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
@@ -10248,7 +10623,7 @@ static const char * MbMimeName(int iName)
 	if( aMbEncName[iName].iEnc == MB_ENC_HZ ){
 		return "HZ-GB-2312";
 	}
-	if( aMbEncName[iName].iEnc == MB_ENC_EUCJPWIN ){
+	if( aMbEncName[iName].iEnc == MB_ENC_EUCJPWIN || aMbEncName[iName].iEnc == MB_ENC_EUCJP2004 ){
 		return "EUC-JP";
 	}
 #endif
