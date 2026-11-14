@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "ph7int.h"
+#include <stdlib.h>   /* getenv(): get_browser()'s CLI user agent */
 #if defined(__UNIXES__)
 /* usleep(), which uniqid() spends a microsecond in so two ids cannot collide --
  * php's own POSIX-only guarantee. */
@@ -1604,10 +1605,346 @@ PH7_PRIVATE int vm_builtin_php_ini_loaded_file(ph7_context *pCtx,int nArg,ph7_va
 /*
  * get_browser(?string $user_agent = null, bool $return_array = false): object|array|false
  *
- * php's answer when no `browscap` file is configured -- its default, and the only
- * state this engine has, for it carries no browscap parser: the warning and false,
- * after the arguments have been screened like any other call's.
+ * php's answer out of the `browscap` file: its sections are user-agent PATTERNS
+ * (`*` any run, `?` any one character, both ASCII-case-blind) and their keys the
+ * capabilities. The agent -- $user_agent, else $_SERVER['HTTP_USER_AGENT'] --
+ * is looked up as a section name first; failing that, every section is tried
+ * in file order, a pattern equal to the agent ends the search, and of the ones
+ * that match the one with the most literal characters wins (the earlier on a
+ * tie); with no match the "Default Browser Capability Settings" section
+ * answers, or false. The answer holds the pattern as a regex and as written,
+ * then the section's keys lowercased, then each Parent's keys it lacks; a value
+ * of on/yes/true reads "1", one of no/off/none/false "". The file is read in
+ * the ini parser's raw mode, as php reads it. (php reads it once at startup and
+ * refuses a missing file there; this reads it at the call, and an unreadable
+ * file is the unconfigured warning.)
  */
+#if !defined(PH7_DISABLE_BUILTIN_FUNC) && !defined(PH7_DISABLE_DISK_IO)
+/* `*` and `?` over the agent, both already lowercased */
+static int GbMatch(const char *s,const char *se,const char *p,const char *pe)
+{
+	const char *pStar = 0,*sStar = 0;
+	while( s < se ){
+		if( p < pe && *p == '*' ){
+			while( p < pe && *p == '*' ){ p++; }
+			if( p == pe ){
+				return 1;
+			}
+			pStar = p;
+			sStar = s;
+			continue;
+		}
+		if( p < pe && (*p == '?' || *p == *s) ){
+			p++;
+			s++;
+			continue;
+		}
+		if( pStar == 0 ){
+			return 0;
+		}
+		p = pStar;
+		s = ++sStar;
+	}
+	while( p < pe && *p == '*' ){ p++; }
+	return p == pe;
+}
+/* a value as php's browscap reads it */
+static void GbValue(ph7_value *pSrc,ph7_value *pOut)
+{
+	static const char *azOn[] = { "on", "yes", "true" };
+	static const char *azOff[] = { "no", "off", "none", "false" };
+	const char *z;
+	int n;
+	sxu32 i;
+	z = ph7_value_to_string(pSrc,&n);
+	for( i = 0 ; i < SX_ARRAYSIZE(azOn) ; ++i ){
+		if( (int)SyStrlen(azOn[i]) == n && SyStrnicmp(z,azOn[i],(sxu32)n) == 0 ){
+			ph7_value_string(pOut,"1",1);
+			return;
+		}
+	}
+	for( i = 0 ; i < SX_ARRAYSIZE(azOff) ; ++i ){
+		if( (int)SyStrlen(azOff[i]) == n && SyStrnicmp(z,azOff[i],(sxu32)n) == 0 ){
+			ph7_value_string(pOut,"",0);
+			return;
+		}
+	}
+	ph7_value_string(pOut,z,n);
+}
+/* A section's keys into pOut, lowercased; with bIfAbsent only the ones pOut
+ * lacks. The Parent key is the caller's. */
+static void GbAddKeys(ph7_context *pCtx,ph7_value *pOut,ph7_value *pSection,int bIfAbsent)
+{
+	ph7_hashmap *pMap;
+	ph7_hashmap_node *pNode;
+	ph7_value sKey,*pVal,*pNew;
+	sxu32 n;
+	if( !ph7_value_is_array(pSection) ){
+		return;
+	}
+	pMap = (ph7_hashmap *)pSection->x.pOther;
+	PH7_MemObjInit(pCtx->pVm,&sKey);
+	for( pNode = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+		const char *zKey;
+		int nKey,i;
+		char *zLow;
+		PH7_HashmapExtractNodeKey(pNode,&sKey);
+		zKey = ph7_value_to_string(&sKey,&nKey);
+		if( nKey == 6 && SyStrnicmp(zKey,"parent",6) == 0 ){
+			continue;
+		}
+		zLow = (char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,(sxu32)nKey + 1);
+		if( zLow == 0 ){
+			break;
+		}
+		for( i = 0 ; i < nKey ; ++i ){
+			zLow[i] = (char)((zKey[i] >= 'A' && zKey[i] <= 'Z') ? zKey[i] + 32 : zKey[i]);
+		}
+		zLow[nKey] = 0;
+		if( bIfAbsent && ph7_array_fetch(pOut,zLow,nKey) != 0 ){
+			SyMemBackendFree(&pCtx->pVm->sAllocator,zLow);
+			continue;
+		}
+		pVal = HashmapExtractNodeValue(pNode);
+		pNew = ph7_context_new_scalar(pCtx);
+		if( pVal && pNew ){
+			GbValue(pVal,pNew);
+			ph7_array_add_strkey_elem(pOut,zLow,pNew);
+			ph7_context_release_value(pCtx,pNew);
+		}
+		SyMemBackendFree(&pCtx->pVm->sAllocator,zLow);
+	}
+	PH7_MemObjRelease(&sKey);
+}
+/* The Parent a section names, or 0 */
+static ph7_value * GbParent(ph7_value *pSection)
+{
+	ph7_hashmap *pMap;
+	ph7_hashmap_node *pNode;
+	sxu32 n;
+	if( !ph7_value_is_array(pSection) ){
+		return 0;
+	}
+	pMap = (ph7_hashmap *)pSection->x.pOther;
+	for( pNode = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+		if( pNode->iType == HASHMAP_BLOB_NODE && SyBlobLength(&pNode->xKey.sKey) == 6
+			&& SyStrnicmp((const char *)SyBlobData(&pNode->xKey.sKey),"parent",6) == 0 ){
+			return HashmapExtractNodeValue(pNode);
+		}
+	}
+	return 0;
+}
+PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const ph7_io_stream *pStream;
+	const char *zFile,*zAgent;
+	ph7_value *pIni,*pFound = 0,*pBest = 0,*pOut,sKey;
+	ph7_hashmap *pMap;
+	ph7_hashmap_node *pNode;
+	SyBlob sFile,sData;
+	char *zLow;
+	void *pHandle = 0;
+	int nAgent,i,bArray = nArg > 1 && ph7_value_to_bool(apArg[1]);
+	sxu32 n,nBest = 0;
+	SyBlobInit(&sFile,&pVm->sAllocator);
+	if( !PH7_VmIniIsSet(pVm,"browscap",&sFile) || SyBlobLength(&sFile) < 1 ){
+		SyBlobRelease(&sFile);
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"browscap ini directive not set");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	SyBlobNullAppend(&sFile);
+	zFile = (const char *)SyBlobData(&sFile);
+	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,(int)SyStrlen(zFile));
+	if( pStream ){
+		pHandle = PH7_StreamOpenHandle(pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx));
+	}
+	if( pHandle == 0 ){
+		SyBlobRelease(&sFile);
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"browscap ini directive not set");
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( nArg > 0 && !ph7_value_is_null(apArg[0]) ){
+		zAgent = ph7_value_to_string(apArg[0],&nAgent);
+	}else{
+		/* php asks the server variables as the request BEGAN, not the
+		 * script's $_SERVER: the CLI's come from the environment, the
+		 * built-in server's are the request's own */
+		ph7_value *pServer = pVm->bHttpContext ? PH7_VmExtractSuper(pVm,"_SERVER",sizeof("_SERVER")-1) : 0;
+		ph7_value *pUa = pServer && ph7_value_is_array(pServer)
+			? ph7_array_fetch(pServer,"HTTP_USER_AGENT",sizeof("HTTP_USER_AGENT")-1) : 0;
+		const char *zEnv = pVm->bHttpContext ? 0 : getenv("HTTP_USER_AGENT");
+		if( pUa == 0 && zEnv == 0 ){
+			PH7_StreamCloseHandle(pStream,pHandle);
+			SyBlobRelease(&sFile);
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+				"HTTP_USER_AGENT variable is not set, cannot determine user agent name");
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		if( pUa ){
+			zAgent = ph7_value_to_string(pUa,&nAgent);
+		}else{
+			zAgent = zEnv;
+			nAgent = (int)SyStrlen(zEnv);
+		}
+	}
+	SyBlobInit(&sData,&pVm->sAllocator);
+	PH7_StreamReadForInclude(pHandle,pStream,&sData);
+	PH7_StreamCloseHandle(pStream,pHandle);
+	if( PH7_ParseIniString(pCtx,(const char *)SyBlobData(&sData),SyBlobLength(&sData),1,
+			PH7_INI_SCANNER_RAW,zFile) != PH7_OK ){
+		SyBlobRelease(&sData);
+		SyBlobRelease(&sFile);
+		return PH7_ABORT;
+	}
+	SyBlobRelease(&sData);
+	SyBlobRelease(&sFile);
+	pIni = ph7_context_new_scalar(pCtx);
+	if( pIni == 0 || !ph7_value_is_array(pCtx->pRet) ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_MemObjStore(pCtx->pRet,pIni);
+	pMap = (ph7_hashmap *)pIni->x.pOther;
+	/* the agent, lowercased (ASCII) */
+	zLow = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nAgent + 1);
+	if( zLow == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	for( i = 0 ; i < nAgent ; ++i ){
+		zLow[i] = (char)((zAgent[i] >= 'A' && zAgent[i] <= 'Z') ? zAgent[i] + 32 : zAgent[i]);
+	}
+	zLow[nAgent] = 0;
+	/* a section named exactly so (its name as written) */
+	pFound = ph7_array_fetch(pIni,zLow,nAgent);
+	PH7_MemObjInit(pVm,&sKey);
+	for( pNode = pMap->pFirst, n = 0 ; pFound == 0 && n < pMap->nEntry ; pNode = pNode->pPrev, ++n ){
+		const char *zPat;
+		char *zPl;
+		int nPat;
+		sxu32 nLit = 0;
+		PH7_HashmapExtractNodeKey(pNode,&sKey);
+		zPat = ph7_value_to_string(&sKey,&nPat);
+		zPl = (char *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)nPat + 1);
+		if( zPl == 0 ){
+			break;
+		}
+		for( i = 0 ; i < nPat ; ++i ){
+			zPl[i] = (char)((zPat[i] >= 'A' && zPat[i] <= 'Z') ? zPat[i] + 32 : zPat[i]);
+			if( zPat[i] != '*' && zPat[i] != '?' ){
+				nLit++;
+			}
+		}
+		if( nPat == nAgent && SyMemcmp(zPl,zLow,(sxu32)nAgent) == 0 ){
+			pFound = HashmapExtractNodeValue(pNode);
+		}else if( GbMatch(zLow,&zLow[nAgent],zPl,&zPl[nPat]) && (pBest == 0 || nLit > nBest) ){
+			/* the most literal characters, the earlier on a tie */
+			nBest = nLit;
+			pBest = HashmapExtractNodeValue(pNode);
+		}
+		SyMemBackendFree(&pVm->sAllocator,zPl);
+	}
+	PH7_MemObjRelease(&sKey);
+	SyMemBackendFree(&pVm->sAllocator,zLow);
+	if( pFound == 0 ){
+		pFound = pBest;
+	}
+	if( pFound == 0 ){
+		pFound = ph7_array_fetch(pIni,"Default Browser Capability Settings",
+			sizeof("Default Browser Capability Settings")-1);
+	}
+	if( pFound == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	pOut = ph7_context_new_array(pCtx);
+	if( pOut == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	{
+		/* the pattern: as a regex, then as written */
+		SyBlob sRe;
+		ph7_value *pV = ph7_context_new_scalar(pCtx);
+		const char *zPat;
+		int nPat;
+		/* (the section's name is its key in the file's array) */
+		ph7_hashmap_node *pN;
+		for( pN = pMap->pFirst, n = 0 ; n < pMap->nEntry ; pN = pN->pPrev, ++n ){
+			if( HashmapExtractNodeValue(pN) == pFound ){
+				break;
+			}
+		}
+		PH7_MemObjInit(pVm,&sKey);
+		if( n < pMap->nEntry ){
+			PH7_HashmapExtractNodeKey(pN,&sKey);
+		}
+		PH7_MemObjToString(&sKey);
+		zPat = ph7_value_to_string(&sKey,&nPat);
+		SyBlobInit(&sRe,&pVm->sAllocator);
+		SyBlobAppend(&sRe,"~^",2);
+		for( i = 0 ; i < nPat ; ++i ){
+			char c = zPat[i];
+			switch( c ){
+			case '?': SyBlobAppend(&sRe,".",1); break;
+			case '*': SyBlobAppend(&sRe,".*",2); break;
+			case '.': case '\\': case '(': case ')': case '~': case '+':
+				SyBlobAppend(&sRe,"\\",1);
+				SyBlobAppend(&sRe,&c,1);
+				break;
+			default:
+				c = (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
+				SyBlobAppend(&sRe,&c,1);
+				break;
+			}
+		}
+		SyBlobAppend(&sRe,"$~",2);
+		if( pV ){
+			ph7_value_string(pV,(const char *)SyBlobData(&sRe),(int)SyBlobLength(&sRe));
+			ph7_array_add_strkey_elem(pOut,"browser_name_regex",pV);
+			ph7_value_reset_string_cursor(pV);
+			ph7_value_string(pV,zPat,nPat);
+			ph7_array_add_strkey_elem(pOut,"browser_name_pattern",pV);
+			ph7_context_release_value(pCtx,pV);
+		}
+		SyBlobRelease(&sRe);
+		PH7_MemObjRelease(&sKey);
+	}
+	{
+		ph7_value *pParent = GbParent(pFound),*pSec = pFound;
+		int nDepth = 0;
+		if( pParent ){
+			ph7_value *pV = ph7_context_new_scalar(pCtx);
+			if( pV ){
+				GbValue(pParent,pV);
+				ph7_array_add_strkey_elem(pOut,"parent",pV);
+				ph7_context_release_value(pCtx,pV);
+			}
+		}
+		GbAddKeys(pCtx,pOut,pSec,0);
+		/* each Parent's keys the answer lacks, up the chain */
+		while( (pParent = GbParent(pSec)) != 0 && nDepth++ < 64 ){
+			const char *zP;
+			int nP;
+			zP = ph7_value_to_string(pParent,&nP);
+			pSec = ph7_array_fetch(pIni,zP,nP);
+			if( pSec == 0 ){
+				break;
+			}
+			GbAddKeys(pCtx,pOut,pSec,1);
+		}
+	}
+	if( !bArray ){
+		PH7_MemObjToObject(pOut);
+	}
+	ph7_result_value(pCtx,pOut);
+	return PH7_OK;
+}
+#else
 PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg);
@@ -1616,6 +1953,7 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
+#endif
 /*
  * string|false php_ini_scanned_files(void)
  *  Which files the scan directory contributed after php.ini itself.
