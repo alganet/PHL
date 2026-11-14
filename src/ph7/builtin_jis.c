@@ -607,6 +607,130 @@ PH7_PRIVATE int PH7_Cp932Encode(sxu32 cp,unsigned char *zOut)
 	zOut[1] = (unsigned char)iTrail;
 	return 2;
 }
+/* CP51932, the EUC form of CP932: an EUC pair is read as the Shift_JIS cell of
+ * the same JIS row and cell -- which brings NEC's row 13 and NEC's copy of the
+ * IBM extensions (EUC rows 0xF9..0xFC) and nothing past them. */
+PH7_PRIVATE sxu32 PH7_Cp51932Cell(int l,int t)
+{
+	int iRow = l - 0xA0,iCell = t - 0xA0,sl,st;
+	if( l < 0xA1 || l > 0xFE || t < 0xA1 || t > 0xFE ){
+		return 0;
+	}
+	sl = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+	if( iRow & 1 ){
+		st = iCell + 0x3F >= 0x7F ? iCell + 0x40 : iCell + 0x3F;
+	}else{
+		st = iCell + 0x9E;
+	}
+	return PH7_Cp932Cell(sl,st);
+}
+/* ...and the EUC pair of a character in NEC's copy of the IBM extensions. */
+PH7_PRIVATE int PH7_Cp51932NecIbmFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int r,iTrail,iRow,iCell;
+	for( r = 1 ; r <= 2 ; r++ ){
+		if( Cp932ExtRowFind(r,cp,&iTrail) ){
+			Cp932SjisToJis(aCp932ExtLead[r],iTrail,&iRow,&iCell);
+			*piLead = iRow | 0x80;
+			*piTrail = iCell | 0x80;
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * glibc's EUC-JP-MS whole: what a two-byte and a three-byte (0x8F) cell read,
+ * 0 for nothing, and the bytes a character is written as (0 for none).
+ */
+PH7_PRIVATE sxu32 PH7_EucJpMsCell2(int l,int t)
+{
+	int iRow,iCell,sl,st;
+	sxu32 cp;
+	if( l < 0xA1 || l > 0xFE || t < 0xA1 || t > 0xFE ){
+		return 0;
+	}
+	if( l >= 0xF5 ){
+		return 0xE000 + (sxu32)(l - 0xF5) * 94 + (sxu32)(t - 0xA1);
+	}
+	if( l == 0xAD ){
+		return PH7_Cp932ExtToUni(0x87,t - 0xA1 < 0x3F ? t - 0xA1 + 0x40 : t - 0xA1 + 0x41);
+	}
+	iRow = l - 0xA0; iCell = t - 0xA0;
+	sl = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+	st = (iRow & 1) ? (iCell + 0x3F >= 0x7F ? iCell + 0x40 : iCell + 0x3F) : iCell + 0x9E;
+	cp = PH7_Cp932OverToUni(sl,st);
+	return cp ? cp : PH7_JisX0208ToUni(l - 0x80,t - 0x80);
+}
+PH7_PRIVATE sxu32 PH7_EucJpMsCell3(int t,int b)
+{
+	if( t < 0xA1 || t > 0xFE || b < 0xA1 || b > 0xFE ){
+		return 0;
+	}
+	if( t >= 0xF5 ){
+		return 0xE3AC + (sxu32)(t - 0xF5) * 94 + (sxu32)(b - 0xA1);
+	}
+	if( (t == 0xF3 && b >= 0xF3) || t == 0xF4 ){
+		return PH7_EucJpMsIbmToUni((t - 0xF3) * 94 + b - 0xA1 - 0x52);
+	}
+	if( t == 0xA2 && b == 0xC3 ){
+		return 0xFFE4;
+	}
+	return PH7_JisX0212ToUni(t - 0x80,b - 0x80);
+}
+PH7_PRIVATE int PH7_EucJpMsEncode(sxu32 cp,unsigned char *zOut)
+{
+	/* EUC-JP's single bytes; CP932's readings of the JIS X 0208 cells and its
+	 * one-way encodes, then JIS X 0208, NEC's row 13, JIS X 0212 and IBM's
+	 * extensions, in that order */
+	int iRow,iCell,iByte,iLead,iTrail,k,n = 0;
+	if( cp < 0x80 || cp == 0xA5 || cp == 0x203E || (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) ){
+		zOut[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+		return 1;
+	}
+	if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+		zOut[0] = 0x8E;
+		zOut[1] = (unsigned char)iByte;
+		return 2;
+	}
+	if( cp == 0xA6 || cp == 0xFFE4 ){
+		zOut[0] = 0x8F; zOut[1] = 0xA2; zOut[2] = 0xC3;
+		return 3;
+	}
+	if( cp >= 0xE000 && cp <= 0xE757 ){
+		k = (int)(cp - 0xE000);
+		if( k >= 940 ){
+			zOut[n++] = 0x8F;
+			k -= 940;
+		}
+		zOut[n++] = (unsigned char)(0xF5 + k / 94);
+		zOut[n++] = (unsigned char)(0xA1 + k % 94);
+		return n;
+	}
+	if( PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
+		Cp932SjisToJis(iLead,iTrail,&iRow,&iCell);
+	}else if( !PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+		if( PH7_NecRow13FromUni(cp,&k) ){
+			zOut[0] = 0xAD;
+			zOut[1] = (unsigned char)(0xA1 + k);
+			return 2;
+		}
+		if( PH7_JisX0212FromUni(cp,&iRow,&iCell) ){
+			zOut[1] = (unsigned char)(iRow | 0x80);
+			zOut[2] = (unsigned char)(iCell | 0x80);
+		}else if( (k = PH7_EucJpMsIbmFromUni(cp)) >= 0 ){
+			k += 0x52;
+			zOut[1] = (unsigned char)(0xF3 + k / 94);
+			zOut[2] = (unsigned char)(0xA1 + k % 94);
+		}else{
+			return 0;
+		}
+		zOut[0] = 0x8F;
+		return 3;
+	}
+	zOut[0] = (unsigned char)(iRow | 0x80);
+	zOut[1] = (unsigned char)(iCell | 0x80);
+	return 2;
+}
 /* The cell of a character an override reads, or a one-way encode writes. */
 PH7_PRIVATE int PH7_Cp932FixFromUni(sxu32 cp,int *piLead,int *piTrail)
 {

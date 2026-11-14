@@ -1912,63 +1912,11 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		return 1;
 	}
 	if( iEnc == ICV_EUCJPMS ){
-		/* EUC-JP's single bytes; CP932's readings of the JIS X 0208 cells and
-		 * its one-way encodes, then JIS X 0208, NEC's row 13, JIS X 0212 and
-		 * IBM's extensions, in that order. */
-		int iRow,iCell,iByte,iLead,iTrail,k;
-		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E
-		 || (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) ){
-			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
-			SyBlobAppend(pOut,zEnc,1);
-			return 1;
+		int n = PH7_EucJpMsEncode(cp,zEnc);
+		if( n == 0 ){
+			return IcvIsTagChar(cp);
 		}
-		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
-			zEnc[0] = 0x8E;
-			zEnc[1] = (unsigned char)iByte;
-			SyBlobAppend(pOut,zEnc,2);
-			return 1;
-		}
-		if( cp == 0xA6 || cp == 0xFFE4 ){
-			SyBlobAppend(pOut,"\x8F\xA2\xC3",3);
-			return 1;
-		}
-		if( cp >= 0xE000 && cp <= 0xE757 ){
-			k = (int)(cp - 0xE000);
-			if( k >= 940 ){
-				SyBlobAppend(pOut,"\x8F",1);
-				k -= 940;
-			}
-			zEnc[0] = (unsigned char)(0xF5 + k / 94);
-			zEnc[1] = (unsigned char)(0xA1 + k % 94);
-			SyBlobAppend(pOut,zEnc,2);
-			return 1;
-		}
-		if( PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
-			IcvSjisToJis((unsigned int)iLead,(unsigned int)iTrail,&iRow,&iCell);
-		}else if( !PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
-			if( PH7_NecRow13FromUni(cp,&k) ){
-				zEnc[0] = 0xAD;
-				zEnc[1] = (unsigned char)(0xA1 + k);
-				SyBlobAppend(pOut,zEnc,2);
-				return 1;
-			}
-			if( PH7_JisX0212FromUni(cp,&iRow,&iCell) ){
-				zEnc[1] = (unsigned char)(iRow | 0x80);
-				zEnc[2] = (unsigned char)(iCell | 0x80);
-			}else if( (k = PH7_EucJpMsIbmFromUni(cp)) >= 0 ){
-				k += 0x52;
-				zEnc[1] = (unsigned char)(0xF3 + k / 94);
-				zEnc[2] = (unsigned char)(0xA1 + k % 94);
-			}else{
-				return IcvIsTagChar(cp);
-			}
-			zEnc[0] = 0x8F;
-			SyBlobAppend(pOut,zEnc,3);
-			return 1;
-		}
-		zEnc[0] = (unsigned char)(iRow | 0x80);
-		zEnc[1] = (unsigned char)(iCell | 0x80);
-		SyBlobAppend(pOut,zEnc,2);
+		SyBlobAppend(pOut,zEnc,(sxu32)n);
 		return 1;
 	}
 	if( iEnc == ICV_CP932 ){
