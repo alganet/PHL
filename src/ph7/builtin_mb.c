@@ -1562,13 +1562,22 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 			return cp == 0 ? MB_BAD_CODE : cp;
 		}
 		if( z[0] == 0x8F ){
-			/* JIS X 0212. php decodes it; PHL has no table for the plane, so the
-			 * cell is an error character -- and the third byte still belongs to
-			 * it, so the rest of the string stays in step. */
-			if( n >= 3 && z[1] >= 0xA1 && z[1] <= 0xFE && z[2] >= 0xA1 && z[2] <= 0xFE ){
-				*pLen = 3;
+			/* JIS X 0212 (builtin_jis's second table). php takes the two bytes
+			 * after the shift whatever they are, and its table reads cell 2237
+			 * as the ASCII tilde where glibc's has the fullwidth one. */
+			if( n < 3 ){
+				*pLen = n;
+				return MB_BAD_CODE;
 			}
-			return MB_BAD_CODE;
+			*pLen = 3;
+			if( z[1] < 0xA1 || z[1] > 0xFE || z[2] < 0xA1 || z[2] > 0xFE ){
+				return MB_BAD_CODE;
+			}
+			if( z[1] == 0xA2 && z[2] == 0xB7 ){
+				return 0x7E;
+			}
+			cp = PH7_JisX0212ToUni((int)z[1] - 0x80,(int)z[2] - 0x80);
+			return cp == 0 ? MB_BAD_CODE : cp;
 		}
 		if( z[1] < 0xA1 || z[1] > 0xFE ){
 			return MB_BAD_CODE;
@@ -1597,7 +1606,7 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	return cp == 0 ? MB_BAD_CODE : cp;   /* an unassigned cell is not a character */
 }
 /* ...and back: the bytes cp takes in iEnc, or 0 when the encoding has no cell
- * for it. Writes at most two bytes. */
+ * for it. Writes at most three bytes (EUC-JP's JIS X 0212). */
 static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 {
 	int iRow,iCell,iByte,h;
@@ -1646,6 +1655,13 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 			else if( cp == 0x00AF ){ cpAlt = 0xFFE3; }
 		}
 		if( cpAlt == 0 || !PH7_JisX0208FromUni(cpAlt,&iRow,&iCell) ){
+			if( iEnc == MB_ENC_EUCJP && cp != 0x7E && PH7_JisX0212FromUni(cp,&iRow,&iCell) ){
+				/* ...and EUC-JP has JIS X 0212 behind its 0x8F shift */
+				zOut[0] = 0x8F;
+				zOut[1] = (unsigned char)(iRow + 0x80);
+				zOut[2] = (unsigned char)(iCell + 0x80);
+				return 3;
+			}
 			return 0;
 		}
 	}
@@ -1910,7 +1926,7 @@ static int MbEncHolds(int iEnc,sxu32 cp)
 	}
 #ifdef PH7_ENABLE_JIS
 	if( MbEncIsWide(iEnc) ){
-		unsigned char zEnc[2];
+		unsigned char zEnc[4];
 		return MbJisEncode(cp,iEnc,zEnc) > 0;
 	}
 #endif
