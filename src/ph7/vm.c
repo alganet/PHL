@@ -886,6 +886,58 @@ PH7_PRIVATE void PH7_VmCallSiteReleaseChunk(ph7_vm *pVm,SySet *pByteCode)
 	}
 }
 /*
+ * Free the argument maps (VmCallArgMap) a chunk's call sites carry, just before
+ * the chunk -- an eval()'s code, an include's top level -- is released: nothing
+ * else holds them once its instructions go, and a program including the same
+ * file in a loop grew by one map per call site per include (112 bytes each).
+ * Only the chunk's OWN instructions are walked: a function or closure body it
+ * declares has its own container and lives on. The maps ride on PH7_OP_CALL,
+ * on PH7_OP_NEW (but an anonymous class's carries the class instead) and on
+ * the PH7_OP_NAMED_SEND instructions that share their call's map, so each is
+ * freed once.
+ */
+static int VmPtrCmp(const void *a,const void *b)
+{
+	const char *pa = *(char * const *)a,*pb = *(char * const *)b;
+	return pa < pb ? -1 : pa > pb ? 1 : 0;
+}
+PH7_PRIVATE void PH7_VmReleaseChunkArgMaps(ph7_vm *pVm,SySet *pByteCode)
+{
+	VmInstr *aInstr = (VmInstr *)SySetBasePtr(pByteCode);
+	sxu32 n = SySetUsed(pByteCode),i,nMap = 0;
+	void **aMap;
+	if( aInstr == 0 || n == 0 ){
+		return;
+	}
+	aMap = (void **)SyMemBackendAlloc(&pVm->sAllocator,n * sizeof(void *));
+	if( aMap == 0 ){
+		return;   /* (left behind, as before) */
+	}
+	for( i = 0 ; i < n ; ++i ){
+		VmInstr *pI = &aInstr[i];
+		if( pI->p3 && (pI->iOp == PH7_OP_CALL || pI->iOp == PH7_OP_NAMED_SEND
+			|| (pI->iOp == PH7_OP_NEW && pI->iP1 >= 0)) ){
+			aMap[nMap++] = pI->p3;
+			pI->p3 = 0;
+		}
+	}
+	if( nMap > 1 ){
+		qsort(aMap,nMap,sizeof(void *),VmPtrCmp);
+	}
+	for( i = 0 ; i < nMap ; ++i ){
+		VmCallArgMap *pMap;
+		if( i > 0 && aMap[i] == aMap[i - 1] ){
+			continue;
+		}
+		pMap = (VmCallArgMap *)aMap[i];
+		if( pMap->aArgLine ){
+			SyMemBackendFree(&pVm->sAllocator,pMap->aArgLine);
+		}
+		SyMemBackendFree(&pVm->sAllocator,pMap);
+	}
+	SyMemBackendFree(&pVm->sAllocator,aMap);
+}
+/*
  * Namespace-aware function lookup.
  * Resolution order: exact name -> use imports -> current NS\name -> global fallback.
  * For functions (unlike classes), PHP falls back to global if not found in current NS.

@@ -311,6 +311,7 @@ Cleanup:
 	/* Hand back the call-site cache records this chunk's OP_CALLs claimed, BEFORE the
 	 * instructions holding their indices disappear. */
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
+	PH7_VmReleaseChunkArgMaps(pVm,&aByteCode);
 	SySetRelease(&aByteCode);
 	/* Restore the outer compile's generator state if this was a nested unit. */
 	if( bNested ){
@@ -382,6 +383,7 @@ PH7_PRIVATE sxi32 PH7_VmParseCheck(ph7_context *pCtx,const char *zCode,sxu32 nCo
 	}
 	pVm->pByteContainer = pByteCode;
 	PH7_VmCallSiteReleaseChunk(pVm,&aByteCode);
+	PH7_VmReleaseChunkArgMaps(pVm,&aByteCode);
 	SySetRelease(&aByteCode);
 	if( bNested ){
 		PH7_CompilerRestoreState(pVm,&sSavedGen);
