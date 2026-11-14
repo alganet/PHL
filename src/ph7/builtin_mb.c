@@ -1468,9 +1468,22 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
 #define MB_ENC_SJISKDDI   66
 #define MB_ENC_SJISSB     67
 #define MbEncIsMobSjis(e) ((e) >= MB_ENC_SJISDOCOMO && (e) <= MB_ENC_SJISSB)
+/*
+ *   UTF-8-Mobile#DOCOMO, #KDDI-A, #KDDI-B and #SOFTBANK  UTF-8 with each carrier's
+ *            private-use emoji (builtin_mb_utf8_mobile.h): read as Unicode emoji
+ *            (a keycap or flag as two characters), written back; the writer's
+ *            look-ahead stays inside php's 128-character chunk, and a surrogate
+ *            from UCS-4 goes out as its three bytes.
+ */
+#define MB_ENC_U8MDOCOMO 68
+#define MB_ENC_U8MKDDIA  69
+#define MB_ENC_U8MKDDIB  70
+#define MB_ENC_U8MSB     71
+#define MbEncIsU8m(e)   ((e) >= MB_ENC_U8MDOCOMO && (e) <= MB_ENC_U8MSB)
+#define MbEncIsMob(e)   (MbEncIsMobSjis(e) || MbEncIsU8m(e))
 #ifdef PH7_ENABLE_JIS
 #define MbEncIsJ2004(e) ((e) == MB_ENC_EUCJP2004 || (e) == MB_ENC_SJIS2004)
-#define MbEncIsCell(e)  (MbEncIsJ2004(e) || (e) == MB_ENC_SJISMAC || MbEncIsMobSjis(e))   /* a cell may read 2+ characters */
+#define MbEncIsCell(e)  (MbEncIsJ2004(e) || (e) == MB_ENC_SJISMAC || MbEncIsMob(e))   /* a cell may read 2+ characters */
 #else
 #define MbEncIsJ2004(e) 0
 #define MbEncIsCell(e)  0
@@ -2273,12 +2286,124 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen);
 static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut);
 /* One SJIS-Mobile unit: its characters into aCp (none for SOFTBANK's escape
  * and SI), their count; *piEsc is the escape run's set letter, 0 outside one. */
+#include "builtin_mb_utf8_mobile.h"
+/* UTF-8-Mobile: php's own UTF-8 reader for the four (how much a broken
+ * sequence takes), then a carrier private-use character as its emoji. */
+static int MbU8mDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen,sxu32 *aCp)
+{
+	const sxu32 *aDec = iEnc == MB_ENC_U8MDOCOMO ? aMbU8mDecDocomo : iEnc == MB_ENC_U8MKDDIA ? aMbU8mDecKddiA : iEnc == MB_ENC_U8MKDDIB ? aMbU8mDecKddiB : aMbU8mDecSb;
+	int iLo = 0,iHi = (iEnc == MB_ENC_U8MDOCOMO ? PH7_MB_U8M_NDEC_DOCOMO : iEnc == MB_ENC_U8MKDDIA ? PH7_MB_U8M_NDEC_KDDIA : iEnc == MB_ENC_U8MKDDIB ? PH7_MB_U8M_NDEC_KDDIB : PH7_MB_U8M_NDEC_SB) - 1;
+	unsigned int c = z[0],c2,c3,c4;
+	sxu32 cp,p = 1;
+	*pLen = 1;
+	aCp[0] = MB_BAD_CODE;
+	if( c <= 0x7F ){
+		aCp[0] = c;
+		return 1;
+	}
+	if( c >= 0xC2 && c <= 0xDF && n > 1 ){
+		c2 = z[1];
+		if( (c2 & 0xC0) != 0x80 ){
+			return 1;
+		}
+		cp = ((c & 0x1F) << 6) | (c2 & 0x3F);
+		p = 2;
+	}else if( c >= 0xE0 && c <= 0xEF ){
+		if( n < 3 ){
+			if( n > 1 && (c != 0xE0 || z[1] >= 0xA0) && (c != 0xED || z[1] < 0xA0) && (z[1] & 0xC0) == 0x80 ){
+				p = 2;
+			}
+			*pLen = p;
+			return 1;
+		}
+		c2 = z[1];
+		c3 = z[2];
+		if( (c2 & 0xC0) != 0x80 || (c == 0xE0 && c2 < 0xA0) || (c == 0xED && c2 >= 0xA0) ){
+			return 1;
+		}
+		if( (c3 & 0xC0) != 0x80 ){
+			*pLen = 2;
+			return 1;
+		}
+		cp = ((c & 0xF) << 12) | ((c2 & 0x3F) << 6) | (c3 & 0x3F);
+		p = 3;
+	}else if( c >= 0xF0 && c <= 0xF4 ){
+		if( n < 4 ){
+			if( n > 1 ){
+				c2 = z[1];
+				if( (c == 0xF0 && c2 >= 0x90) || (c == 0xF4 && c2 < 0x90) || (c >= 0xF1 && c <= 0xF3) ){
+					while( p < n && (z[p] & 0xC0) == 0x80 ){
+						p++;
+					}
+				}
+			}
+			*pLen = p;
+			return 1;
+		}
+		c2 = z[1];
+		c3 = z[2];
+		c4 = z[3];
+		if( (c2 & 0xC0) != 0x80 || (c == 0xF0 && c2 < 0x90) || (c == 0xF4 && c2 >= 0x90) ){
+			return 1;
+		}
+		if( (c3 & 0xC0) != 0x80 ){
+			*pLen = 2;
+			return 1;
+		}
+		if( (c4 & 0xC0) != 0x80 ){
+			*pLen = 3;
+			return 1;
+		}
+		cp = ((c & 0x7) << 18) | ((c2 & 0x3F) << 12) | ((c3 & 0x3F) << 6) | (c4 & 0x3F);
+		p = 4;
+	}else{
+		return 1;
+	}
+	*pLen = p;
+	aCp[0] = cp;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aDec[4 * iMid] == cp ){
+			aCp[0] = aDec[4 * iMid + 2];
+			aCp[1] = aDec[4 * iMid + 3];
+			return (int)aDec[4 * iMid + 1];
+		}
+		if( aDec[4 * iMid] < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 1;
+}
+/* What a UTF-8-Mobile writer puts out for one character: a private-use one or
+ * the character itself. */
+static sxu32 MbU8mOne(int iEnc,sxu32 cp)
+{
+	const sxu32 *aEnc = iEnc == MB_ENC_U8MDOCOMO ? aMbU8mEncDocomo : iEnc == MB_ENC_U8MKDDIA ? aMbU8mEncKddiA : iEnc == MB_ENC_U8MKDDIB ? aMbU8mEncKddiB : aMbU8mEncSb;
+	int iLo = 0,iHi = (iEnc == MB_ENC_U8MDOCOMO ? PH7_MB_U8M_NENC_DOCOMO : iEnc == MB_ENC_U8MKDDIA ? PH7_MB_U8M_NENC_KDDIA : iEnc == MB_ENC_U8MKDDIB ? PH7_MB_U8M_NENC_KDDIB : PH7_MB_U8M_NENC_SB) - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aEnc[2 * iMid] == cp ){
+			return aEnc[2 * iMid + 1];
+		}
+		if( aEnc[2 * iMid] < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return cp;
+}
 static int MbMobDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen,sxu32 *aCp,int *piEsc)
 {
 	const sxu32 *aDec = iEnc == MB_ENC_SJISDOCOMO ? aMbMobDecDocomo : iEnc == MB_ENC_SJISKDDI ? aMbMobDecKddi : aMbMobDecSb;
 	int nDec = iEnc == MB_ENC_SJISDOCOMO ? PH7_MB_MOB_NDEC_DOCOMO : iEnc == MB_ENC_SJISKDDI ? PH7_MB_MOB_NDEC_KDDI : PH7_MB_MOB_NDEC_SB;
 	unsigned int c = z[0];
 	int iLo = 0,iHi;
+	if( MbEncIsU8m(iEnc) ){
+		return MbU8mDecode(z,n,iEnc,pLen,aCp);
+	}
 	*pLen = 1;
 	if( *piEsc ){
 		sxu32 key = (sxu32)*piEsc << 8 | c;
@@ -2417,7 +2542,7 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 		MbMacDecode(z,n,pLen,aCp);   /* the rest of a cell: MbStatefulDecode */
 		return aCp[0];
 	}
-	if( MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsMob(iEnc) ){
 		sxu32 aCp[2];
 		int iEsc = 0;
 		return MbMobDecode(z,n,iEnc,pLen,aCp,&iEsc) ? aCp[0] : MB_BAD_CODE;
@@ -2580,6 +2705,12 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	}
 	if( MbEncIsJ2004(iEnc) ){
 		return MbJ2004Encode(cp,iEnc,zOut);
+	}
+	if( MbEncIsU8m(iEnc) ){
+		if( cp >= 0x110000 || ((iEnc != MB_ENC_U8MDOCOMO) && cp >= 0x1F1A5 + 'C' && cp <= 0x1F1A5 + 'U') ){
+			return 0;
+		}
+		return (int)MbUtf8Encode(MbU8mOne(iEnc,cp),zOut);
 	}
 	if( MbEncIsMobSjis(iEnc) ){
 		int v = MbMobOne(iEnc,cp);
@@ -2834,6 +2965,9 @@ static const char *const azMbAliasSjisMac[] = { "MacJapanese", "x-Mac-Japanese",
 static const char *const azMbAliasSjisDocomo[] = { "SJIS-DOCOMO", "shift_jis-imode", "x-sjis-emoji-docomo", 0 };
 static const char *const azMbAliasSjisKddi[] = { "SJIS-KDDI", "shift_jis-kddi", "x-sjis-emoji-kddi", 0 };
 static const char *const azMbAliasSjisSb[] = { "SJIS-SOFTBANK", "shift_jis-softbank", "x-sjis-emoji-softbank", 0 };
+static const char *const azMbAliasU8mDocomo[] = { "UTF-8-DOCOMO", "UTF8-DOCOMO", 0 };
+static const char *const azMbAliasU8mKddiB[] = { "UTF-8-Mobile#KDDI", "UTF-8-KDDI", "UTF8-KDDI", 0 };
+static const char *const azMbAliasU8mSb[] = { "UTF-8-SOFTBANK", "UTF8-SOFTBANK", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -2946,6 +3080,10 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "SJIS-Mobile#DOCOMO", MB_ENC_SJISDOCOMO, azMbAliasSjisDocomo }
 	,{ "SJIS-Mobile#KDDI", MB_ENC_SJISKDDI, azMbAliasSjisKddi }
 	,{ "SJIS-Mobile#SOFTBANK", MB_ENC_SJISSB, azMbAliasSjisSb }
+	,{ "UTF-8-Mobile#DOCOMO", MB_ENC_U8MDOCOMO, azMbAliasU8mDocomo }
+	,{ "UTF-8-Mobile#KDDI-A", MB_ENC_U8MKDDIA, azMbAliasNone }
+	,{ "UTF-8-Mobile#KDDI-B", MB_ENC_U8MKDDIB, azMbAliasU8mKddiB }
+	,{ "UTF-8-Mobile#SOFTBANK", MB_ENC_U8MSB, azMbAliasU8mSb }
 #endif
 	/* php's 7bit: ASCII under another name, its own MIME name, never a
 	 * detection answer (as 8bit is never one) */
@@ -4630,7 +4768,7 @@ static void MbStatefulDecode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink 
 #ifdef PH7_ENABLE_JIS
 	}else if( iEnc == MB_ENC_ISO2022JP2004 ){
 		MbJ4IsoDecode(z,n,xSink,pArg);
-	}else if( MbEncIsMobSjis(iEnc) ){
+	}else if( MbEncIsMob(iEnc) ){
 		sxu32 i = 0,nLen,aCp[2];
 		int iEsc = 0;
 		while( i < n ){
@@ -4948,7 +5086,7 @@ static sxu32 MbStrlen(const char *zIn,sxu32 nByte,int iEnc)
 		return nCp;
 	}
 #ifdef PH7_ENABLE_JIS
-	if( MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsMob(iEnc) ){
 		MbStatefulDecode(z,nByte,iEnc,MbCountSink,&nCp);   /* SOFTBANK's escapes */
 		return nCp;
 	}
@@ -5076,7 +5214,7 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 	}
 	/* One slot per byte is the upper bound on the character count -- but an
 	 * SJIS-mac cell of two bytes reads up to five */
-	nSlot = iEnc == MB_ENC_SJISMAC ? nByte * 5 / 2 + 2 : MbEncIsMobSjis(iEnc) ? nByte * 2 + 2 : nByte + 1;
+	nSlot = iEnc == MB_ENC_SJISMAC ? nByte * 5 / 2 + 2 : MbEncIsMob(iEnc) ? nByte * 2 + 2 : nByte + 1;
 	pText->aCode = (sxu32 *)ph7_context_alloc_chunk(pCtx,
 		(unsigned int)(nSlot * 2 * sizeof(sxu32)),FALSE,TRUE);
 	if( pText->aCode == 0 ){
@@ -5098,7 +5236,7 @@ static int MbTextDecode(ph7_context *pCtx,mb_text *pText,const char *zIn,sxu32 n
 		return PH7_OK;
 	}
 #ifdef PH7_ENABLE_JIS
-	if( MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsMob(iEnc) ){
 		/* a unit reads none (SOFTBANK's escape and SI), one or two characters */
 		int iEsc = 0;
 		while( i < nByte ){
@@ -5925,7 +6063,7 @@ static sxi64 MbTextSearch(const mb_text *pH,const mb_text *pN,
  */
 static int MbMblen(int iEnc,unsigned char c)
 {
-	if( iEnc == MB_ENC_UTF8 ){
+	if( iEnc == MB_ENC_UTF8 || MbEncIsU8m(iEnc) ){
 		return (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 1;
 	}
 #ifdef PH7_ENABLE_JIS
@@ -6086,6 +6224,9 @@ static int PH7_builtin_mb_strpos(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsU8m(iEnc) && !bFold ){
+		iEnc = MB_ENC_UTF8;   /* php's UTF-8 family: its raw bytes searched as UTF-8's are */
+	}
 	if( MbEncIsStateful(iEnc) || MbEncIsCell(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strpos,0);
 	}
@@ -6200,7 +6341,7 @@ static void MbAppendUtf7Codes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pTex
 		MbMacWrite(pCtx,pOut,&pText->aCode[iFrom],iTo - iFrom);
 		return;
 	}
-	if( MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsMob(iEnc) ){
 		MbMobWrite(pCtx,pOut,&pText->aCode[iFrom],iTo - iFrom,iEnc);
 		return;
 	}
@@ -6302,6 +6443,40 @@ static int PH7_builtin_mb_strstr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+#ifdef PH7_ENABLE_JIS
+	if( MbEncIsU8m(iEnc) && !bFold ){
+		/* php's UTF-8 family: the match found in the raw bytes and counted
+		 * as UTF-8's characters, the string then cut at that count DECODED
+		 * and written back by the carrier's writer */
+		const unsigned char *zU,*pFound;
+		SyBlob sOut;
+		if( nArg > 2 ){
+			bBefore = ph7_value_to_bool(apArg[2]);
+		}
+		zH = ph7_value_to_string(apArg[0],&nH);
+		zN = ph7_value_to_string(apArg[1],&nN);
+		zU = (const unsigned char *)zH;
+		pFound = MbMemFind(zU,zU + nH,(const unsigned char *)zN,(sxu32)nN,bRev);
+		if( pFound == 0 ){
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		iPos = MbUtf8PtrOfft(zU,pFound);
+		SyZero(&sH,sizeof(sH));
+		rc = MbTextDecode(pCtx,&sH,zH,(sxu32)nH,iEnc,0);
+		if( rc != PH7_OK ){
+			return rc;
+		}
+		if( iPos > (sxi64)sH.nChar ){
+			iPos = (sxi64)sH.nChar;
+		}
+		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+		MbAppendUtf7Codes(pCtx,&sOut,&sH,bBefore ? 0 : (sxu32)iPos,bBefore ? (sxu32)iPos : sH.nChar,iEnc);
+		ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
+		SyBlobRelease(&sOut);
+		return PH7_OK;
+	}
+#endif
 	if( MbEncIsStateful(iEnc) || MbEncIsCell(iEnc) ){
 		return MbUtf7Pivot(pCtx,nArg,apArg,3,iEnc,PH7_builtin_mb_strstr,0);
 	}
@@ -6687,7 +6862,7 @@ static int PH7_builtin_mb_strcut(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			ph7_result_string(pCtx,"",0);
 			return PH7_OK;
 		}
-		if( iEnc == MB_ENC_UTF8 ){
+		if( iEnc == MB_ENC_UTF8 || MbEncIsU8m(iEnc) ){
 			/* php's mb_cut_utf8(): bytes, not characters -- the start backs
 			 * off the continuation bytes (0x80..0xBF) it lands on, and so does
 			 * the end, valid sequence or not */
@@ -7377,7 +7552,7 @@ static int MbBufferIsValid(const char *zIn,sxu32 nByte,int iEnc)
 	if( MbEncIsShifted(iEnc) ){
 		return MbJis2022Valid(z,nByte,iEnc);
 	}
-	if( MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsMob(iEnc) ){
 		/* SOFTBANK's escape runs: what decodes without an error */
 		int bBad = 0;
 		MbStatefulDecode(z,nByte,iEnc,MbBadFlagSink,&bBad);
@@ -7536,6 +7711,9 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
+	if( MbEncIsU8m(iEnc) ){
+		iEnc = MB_ENC_UTF8;   /* php writes the UTF-8 family's code point as UTF-8 */
+	}
 	if( MbEncIsUtf7(iEnc) || MbEncIsJis2022(iEnc) || iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(iEnc) || iEnc == MB_ENC_ISO2022JP2004 ){
 		/* php's two code-point functions refuse UTF-7 and ISO-2022-JP's kind
 		 * (ISO-2022-KR and HZ they decode and convert) */
@@ -7630,7 +7808,7 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			iEnc == MB_ENC_UTF7 ? "UTF-7" : iEnc == MB_ENC_UTF7IMAP ? "UTF7-IMAP" : iEnc == MB_ENC_JIS ? "JIS" : iEnc == MB_ENC_ISO2022JPMS ? "ISO-2022-JP-MS" : iEnc == MB_ENC_ISO2022JP2004 ? "ISO-2022-JP-2004" : iEnc == MB_ENC_CP50220 ? "CP50220" : iEnc == MB_ENC_CP50221 ? "CP50221" : iEnc == MB_ENC_CP50222 ? "CP50222" : "ISO-2022-JP");
 	}
 	z = (const unsigned char *)zIn;
-	if( MbEncIsShifted(iEnc) || MbEncIsMobSjis(iEnc) ){
+	if( MbEncIsShifted(iEnc) || MbEncIsMob(iEnc) ){
 		/* the first character the decoder hands back, from its initial state */
 		sxu32 aFirst[2];
 		aFirst[0] = 0;   /* how many seen */
@@ -7791,6 +7969,10 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_EUCTW+5 /* SJIS-Mobile#DOCOMO */
 	,MB_DETECT_EUCTW+6 /* SJIS-Mobile#KDDI */
 	,MB_DETECT_EUCTW+7 /* SJIS-Mobile#SOFTBANK */
+	,MB_DETECT_EUCTW+8 /* UTF-8-Mobile#DOCOMO */
+	,MB_DETECT_EUCTW+9 /* UTF-8-Mobile#KDDI-A */
+	,MB_DETECT_EUCTW+10 /* UTF-8-Mobile#KDDI-B */
+	,MB_DETECT_EUCTW+11 /* UTF-8-Mobile#SOFTBANK */
 #endif
 	,MB_DETECT_7BIT    /* 7bit */
 };
@@ -7825,10 +8007,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "ISO-2022-JP-2004" /* id 65, likewise */
 	, "SJIS-mac"        /* id 66, likewise */
 	, "SJIS-Mobile#DOCOMO", "SJIS-Mobile#KDDI", "SJIS-Mobile#SOFTBANK" /* ids 67..69, likewise */
+	, "UTF-8-Mobile#DOCOMO", "UTF-8-Mobile#KDDI-A", "UTF-8-Mobile#KDDI-B", "UTF-8-Mobile#SOFTBANK" /* ids 70..73, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 70
+#define MB_DETECT_SLOTS 74
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -7876,6 +8059,7 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_EUCTW + 3 ){ return MB_ENC_ISO2022JP2004; }
 	if( iDetect == MB_DETECT_EUCTW + 4 ){ return MB_ENC_SJISMAC; }
 	if( iDetect >= MB_DETECT_EUCTW + 5 && iDetect <= MB_DETECT_EUCTW + 7 ){ return MB_ENC_SJISDOCOMO + iDetect - (MB_DETECT_EUCTW + 5); }
+	if( iDetect >= MB_DETECT_EUCTW + 8 && iDetect <= MB_DETECT_EUCTW + 11 ){ return MB_ENC_U8MDOCOMO + iDetect - (MB_DETECT_EUCTW + 8); }
 #endif
 	if( iDetect == 4 ){ return MB_ENC_CP1252; }
 	if( iDetect == MB_DETECT_UCS2 ){ return MB_ENC_UCS2; }
@@ -8113,7 +8297,8 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 			MB_DETECT_KR + 4, MB_DETECT_KR + 5, MB_DETECT_KR + 6, MB_DETECT_KR + 7,
 			MB_DETECT_KR + 12, MB_DETECT_KR + 13, MB_DETECT_KR + 14, MB_DETECT_KR + 15, MB_DETECT_EUCTW,
 			MB_DETECT_EUCTW + 1, MB_DETECT_EUCTW + 2, MB_DETECT_EUCTW + 4, MB_DETECT_EUCTW + 5,
-			MB_DETECT_EUCTW + 6, MB_DETECT_EUCTW + 7 };
+			MB_DETECT_EUCTW + 6, MB_DETECT_EUCTW + 7, MB_DETECT_EUCTW + 8, MB_DETECT_EUCTW + 9,
+			MB_DETECT_EUCTW + 10, MB_DETECT_EUCTW + 11 };
 		int w;
 		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
 			int j = aWide[w];
@@ -8240,7 +8425,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"UCS-2", "UCS-2BE", "UCS-2LE", "UTF-32", "UTF-32BE", "UTF-32LE",
 		"UTF-16", "UTF-16BE", "UTF-16LE", "UTF-8", "UTF-7", "UTF7-IMAP", "ASCII",
 #ifdef PH7_ENABLE_JIS
-		"EUC-JP", "SJIS", "eucJP-win", "EUC-JP-2004", "SJIS-Mobile#DOCOMO", "SJIS-Mobile#KDDI", "SJIS-Mobile#SOFTBANK", "SJIS-mac", "SJIS-2004", "CP932", "SJIS-win", "CP51932", "JIS", "ISO-2022-JP", "ISO-2022-JP-MS", "GB18030", "GB18030-2022",
+		"EUC-JP", "SJIS", "eucJP-win", "EUC-JP-2004", "SJIS-Mobile#DOCOMO", "SJIS-Mobile#KDDI", "SJIS-Mobile#SOFTBANK", "SJIS-mac", "SJIS-2004", "UTF-8-Mobile#DOCOMO", "UTF-8-Mobile#KDDI-A", "UTF-8-Mobile#KDDI-B", "UTF-8-Mobile#SOFTBANK", "CP932", "SJIS-win", "CP51932", "JIS", "ISO-2022-JP", "ISO-2022-JP-MS", "GB18030", "GB18030-2022",
 #endif
 		"Windows-1252", "Windows-1254", "ISO-8859-1", "ISO-8859-2", "ISO-8859-3", "ISO-8859-4",
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
@@ -9060,6 +9245,57 @@ static void MbMobEncode(mb_mob_out *o,const sxu32 *in,sxu32 len,int bEnd,int *pi
 	int nFlag = o->iEnc == MB_ENC_SJISKDDI ? PH7_MB_MOB_NFLAG_KDDI : PH7_MB_MOB_NFLAG_SB;
 	sxu32 w,w2;
 	int s,k;
+	if( MbEncIsU8m(o->iEnc) ){
+		/* no wait across calls: the look-ahead is the chunk's own */
+		const sxu16 *aKey8 = o->iEnc == MB_ENC_U8MDOCOMO ? aMbU8mKeyDocomo : o->iEnc == MB_ENC_U8MKDDIA ? aMbU8mKeyKddiA : o->iEnc == MB_ENC_U8MKDDIB ? aMbU8mKeyKddiB : aMbU8mKeySb;
+		const sxu32 *aFlag8 = o->iEnc == MB_ENC_U8MKDDIA ? aMbU8mFlagKddiA : o->iEnc == MB_ENC_U8MKDDIB ? aMbU8mFlagKddiB : aMbU8mFlagSb;
+		unsigned char z[4];
+		SXUNUSED(bEnd);
+		while( len-- ){
+			sxu32 v;
+			w = *in++;
+			if( w >= 0x110000 ){
+				MbMobErr(o,w,piState);
+				continue;
+			}
+			if( (w == '#' || (w >= '0' && w <= '9')) && len ){
+				w2 = *in++;
+				len--;
+				if( w2 == 0x20E3 ){
+					SyBlobAppend(o->pOut,z,MbUtf8Encode(aKey8[w == '#' ? 0 : w - '0' + 1],z));
+					continue;
+				}
+				in--;
+				len++;
+				SyBlobAppend(o->pOut,z,MbUtf8Encode(w,z));
+				continue;
+			}
+			if( o->iEnc != MB_ENC_U8MDOCOMO && w >= 0x1F1A5 + 'C' && w <= 0x1F1A5 + 'U' ){
+				if( len ){
+					w2 = *in++;
+					len--;
+					if( w2 >= 0x1F1A5 + 'B' && w2 <= 0x1F1A5 + 'U' ){
+						for( k = 0 ; k < 10 ; k++ ){
+							if( aFlag8[3 * k] == w && aFlag8[3 * k + 1] == w2 ){
+								break;
+							}
+						}
+						if( k < 10 ){
+							SyBlobAppend(o->pOut,z,MbUtf8Encode(aFlag8[3 * k + 2],z));
+							continue;
+						}
+					}
+					in--;
+					len++;
+				}
+				MbMobErr(o,w,piState);
+				continue;
+			}
+			v = MbU8mOne(o->iEnc,w);
+			SyBlobAppend(o->pOut,z,MbUtf8Encode(v,z));
+		}
+		return;
+	}
 	if( *piState ){
 		w = (sxu32)*piState;
 		*piState = 0;
@@ -9211,7 +9447,7 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 			SyBlobRelease(&sW);
 		}else if( idTo == MB_ENC_SJISMAC ){
 			MbMacWrite(pCtx,pOut,(const sxu32 *)SySetBasePtr(&sCp),SySetUsed(&sCp));
-		}else if( MbEncIsMobSjis(idTo) ){
+		}else if( MbEncIsMob(idTo) ){
 			MbMobWrite(pCtx,pOut,(const sxu32 *)SySetBasePtr(&sCp),SySetUsed(&sCp),idTo);
 		}else{
 			MbJ2004Write(pCtx,pOut,(const sxu32 *)SySetBasePtr(&sCp),SySetUsed(&sCp),idTo);
@@ -9636,7 +9872,7 @@ static void MbMimeOutSink(void *pArg,sxu32 cp)
 {
 	mb_mime_out *p = (mb_mime_out *)pArg;
 #ifdef PH7_ENABLE_JIS
-	if( MbEncIsMobSjis(p->idTo) ){
+	if( MbEncIsMob(p->idTo) ){
 		mb_mob_out o;
 		int st = p->sJis.iState == MB_JS_ASCII ? 0 : p->sJis.iState;
 		o.pCtx = 0; o.pOut = p->pOut; o.iEnc = p->idTo; o.iMode = MB_SUBST_CHAR; o.iRepl = '?';
@@ -9687,6 +9923,31 @@ static void MbMimeAppend(SyBlob *pOut,const unsigned char *z,sxu32 n,int idFrom,
 	sOut.sJis.pOut = pOut;
 	sOut.sJis.iEnc = idTo;
 	sOut.sJis.iState = MB_JS_ASCII;
+#ifdef PH7_ENABLE_JIS
+	if( MbEncIsU8m(idTo) ){
+		/* the word's characters whole: the writer looks ahead within them */
+		SySet sCp;
+		mb_code_sink sSink;
+		mb_mob_out o;
+		int st = 0;
+		SySetInit(&sCp,pOut->pAllocator,sizeof(sxu32));
+		sSink.pSet = &sCp;
+		if( MbEncIsStateful(idFrom) || MbEncIsCell(idFrom) ){
+			MbStatefulDecode(z,n,idFrom,MbCodeCollect,&sSink);
+		}else{
+			i = MbBomStart(z,n,&idFrom);
+			while( i < n ){
+				cp = MbNextCode(&z[i],n - i,idFrom,&nLen);
+				i += nLen;
+				MbCodeCollect(&sSink,cp);
+			}
+		}
+		o.pCtx = 0; o.pOut = pOut; o.iEnc = idTo; o.iMode = MB_SUBST_CHAR; o.iRepl = '?';
+		MbMobEncode(&o,(const sxu32 *)SySetBasePtr(&sCp),SySetUsed(&sCp),1,&st);
+		SySetRelease(&sCp);
+		return;
+	}
+#endif
 	if( MbEncIsStateful(idFrom) || MbEncIsCell(idFrom) ){
 		/* a stateful charset is decoded whole, its shifts from ASCII */
 		MbStatefulDecode(z,n,idFrom,MbMimeOutSink,&sOut);
@@ -9704,7 +9965,7 @@ static void MbMimeAppend(SyBlob *pOut,const unsigned char *z,sxu32 n,int idFrom,
 		MbMacEncode(0,pOut,0,0,1,&st);
 		return;
 	}
-	if( MbEncIsMobSjis(idTo) ){
+	if( MbEncIsMob(idTo) ){
 		mb_mob_out o;
 		int st = sOut.sJis.iState == MB_JS_ASCII ? 0 : sOut.sJis.iState;
 		o.pCtx = 0; o.pOut = pOut; o.iEnc = idTo; o.iMode = MB_SUBST_CHAR; o.iRepl = '?';
@@ -10174,6 +10435,9 @@ static const char * MbPreferredMimeName(int iName)
 #ifdef PH7_ENABLE_JIS
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) || aMbEncName[iName].iEnc == MB_ENC_SJIS2004 || aMbEncName[iName].iEnc == MB_ENC_SJISMAC || MbEncIsMobSjis(aMbEncName[iName].iEnc) ){
 		return "Shift_JIS";
+	}
+	if( MbEncIsU8m(aMbEncName[iName].iEnc) ){
+		return "UTF-8";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
 		return "CN-GB";
@@ -11489,7 +11753,7 @@ static void MbMimeEmit(SyBlob *pTmp,const sxu32 *aW,sxu32 n,int idOut,int *piSta
 	sJis.iEnc = idOut;
 	sJis.iState = *piState;
 #ifdef PH7_ENABLE_JIS
-	if( MbEncIsMobSjis(idOut) ){
+	if( MbEncIsMob(idOut) ){
 		mb_mob_out o;
 		int st = *piState == MB_JS_ASCII ? 0 : *piState;
 		o.pCtx = 0; o.pOut = pTmp; o.iEnc = idOut; o.iMode = MB_SUBST_CHAR; o.iRepl = '?';
@@ -11577,7 +11841,7 @@ static void MbMimeFlush(SyBlob *pTmp,int idOut,int *piState)
 		*piState = MB_JS_ASCII;
 		return;
 	}
-	if( MbEncIsMobSjis(idOut) ){
+	if( MbEncIsMob(idOut) ){
 		mb_mob_out o;
 		int st = *piState == MB_JS_ASCII ? 0 : *piState;
 		o.pCtx = 0; o.pOut = pTmp; o.iEnc = idOut; o.iMode = MB_SUBST_CHAR; o.iRepl = '?';
@@ -11752,6 +12016,9 @@ static const char * MbMimeName(int iName)
 #ifdef PH7_ENABLE_JIS
 	if( aMbEncName[iName].iEnc == MB_ENC_SJIS || MbEncIsCp932(aMbEncName[iName].iEnc) || aMbEncName[iName].iEnc == MB_ENC_SJIS2004 || aMbEncName[iName].iEnc == MB_ENC_SJISMAC || MbEncIsMobSjis(aMbEncName[iName].iEnc) ){
 		return "Shift_JIS";
+	}
+	if( MbEncIsU8m(aMbEncName[iName].iEnc) ){
+		return "UTF-8";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
 		return "CN-GB";
