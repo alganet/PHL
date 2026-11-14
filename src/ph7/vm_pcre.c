@@ -445,26 +445,41 @@ static PCRE2_SIZE PcreEmptyMatchNext(pcre2_code *pCode, const char *zSubject,
  * quantifier's non-empty match there, or one \K reports past X, is taken -- and
  * only when that fails steps one character on and searches as usual. *pbRetry
  * carries "the last match was empty" from one call to the next; *pnStart is the
- * search offset, moved by the step. Answers pcre2_match's code.
+ * search offset, moved by the step. *pbChecked carries "the subject has been
+ * validated": PCRE2 checks a UTF subject's encoding at EVERY call, which made
+ * each /u loop over a subject quadratic (a million matches in a 4 MB string
+ * took minutes), so once one call has answered the rest skip the check -- as
+ * php does -- every later offset being a match end or a character-stepped one.
+ * Answers pcre2_match's code.
  */
 static int PcreNextMatch(pcre2_code *pCode, const char *zSubject, int nSubLen,
-	PCRE2_SIZE *pnStart, int *pbRetry, pcre2_match_data *pMatchData, pcre2_match_context *pMctx)
+	PCRE2_SIZE *pnStart, int *pbRetry, int *pbChecked, pcre2_match_data *pMatchData, pcre2_match_context *pMctx)
 {
+	uint32_t iCheck = *pbChecked ? PCRE2_NO_UTF_CHECK : 0;
+	int rc;
 	if( *pbRetry ){
-		int rc;
 		*pbRetry = 0;
 		rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen, *pnStart,
-			PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED, pMatchData, pMctx);
+			PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED | iCheck, pMatchData, pMctx);
 		if( rc != PCRE2_ERROR_NOMATCH ){
+			if( rc >= 0 ){
+				*pbChecked = 1;
+			}
 			return rc;
 		}
+		*pbChecked = 1;
 		if( *pnStart >= (PCRE2_SIZE)nSubLen ){
 			return PCRE2_ERROR_NOMATCH;
 		}
 		*pnStart = PcreEmptyMatchNext(pCode, zSubject, nSubLen, *pnStart);
+		iCheck = PCRE2_NO_UTF_CHECK;
 	}
-	return pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen, *pnStart, 0,
+	rc = pcre2_match(pCode, (PCRE2_SPTR)zSubject, (PCRE2_SIZE)nSubLen, *pnStart, iCheck,
 		pMatchData, pMctx);
+	if( rc >= 0 || rc == PCRE2_ERROR_NOMATCH ){
+		*pbChecked = 1;
+	}
+	return rc;
 }
 /*
  * php reports the NAME of the (*MARK)/(*:NAME) verb the successful match path last
@@ -780,6 +795,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 	sxu32 nCapture;
 	PCRE2_SIZE startOffset = 0;
 	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
+	int bUtfChecked = 0;     /* the subject has been validated (PcreNextMatch) */
 	int iFlags = PHP_PREG_PATTERN_ORDER;
 	int totalMatches = 0;
 	int bMatchErr = 0;
@@ -835,7 +851,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 		if( (iFlags & 0xFF) == PHP_PREG_SET_ORDER ){
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
-				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry, &bUtfChecked,
 					pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
@@ -874,7 +890,7 @@ static int PH7_builtin_preg_match_all(ph7_context *pCtx, int nArg, ph7_value **a
 			}
 			while( startOffset <= (PCRE2_SIZE)nSubLen ){
 				PCRE2_SIZE *ovector;
-				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+				rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry, &bUtfChecked,
 					pMatchData, PcreMatchCtx(pCtx->pVm));
 				if( rc < 0 ){
 					if( rc != PCRE2_ERROR_NOMATCH ){ PcreSetMatchError(pCtx->pVm, rc); bMatchErr = 1; }
@@ -1016,6 +1032,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 	ph7_value *pVal;
 	PCRE2_SIZE startOffset = 0, lastOffset = 0;
 	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
+	int bUtfChecked = 0;     /* the subject has been validated (PcreNextMatch) */
 	int limit = -1;
 	int iFlags = 0;
 	int nPieces = 0;
@@ -1059,7 +1076,7 @@ static int PH7_builtin_preg_split(ph7_context *pCtx, int nArg, ph7_value **apArg
 		if( limit > 0 && nPieces >= limit - 1 ){
 			break; /* Last piece gets the remainder */
 		}
-		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry, &bUtfChecked,
 			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
@@ -1249,6 +1266,7 @@ static int PcreDoReplace(
 	PCRE2_SIZE startOffset = 0;
 	PCRE2_SIZE nCopy = 0;    /* where the text not yet copied starts */
 	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
+	int bUtfChecked = 0;     /* the subject has been validated (PcreNextMatch) */
 	int nReplacements = 0;
 	int bMatchErr = 0;
 	int rc;
@@ -1263,7 +1281,7 @@ static int PcreDoReplace(
 	while( startOffset <= (PCRE2_SIZE)nSubLen ){
 		PCRE2_SIZE *ovector;
 		if( limit >= 0 && nReplacements >= limit ) break;
-		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry, &bUtfChecked,
 			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
@@ -1602,6 +1620,7 @@ static sxi32 PcreDoCallbackReplace(
 	PCRE2_SIZE startOffset = 0;
 	PCRE2_SIZE nCopy = 0;    /* where the text not yet copied starts */
 	int bRetry = 0;          /* the last match was empty (PcreNextMatch) */
+	int bUtfChecked = 0;     /* the subject has been validated (PcreNextMatch) */
 	int nReplacements = 0;
 	int bMatchErr = 0;
 	int rc;
@@ -1621,7 +1640,7 @@ static sxi32 PcreDoCallbackReplace(
 		sxi32 rcCb;
 
 		if( limit >= 0 && nReplacements >= limit ) break;
-		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry,
+		rc = PcreNextMatch(pCode, zSubject, nSubLen, &startOffset, &bRetry, &bUtfChecked,
 			pMatchData, PcreMatchCtx(pCtx->pVm));
 		if( rc < 0 ){
 			if( rc != PCRE2_ERROR_NOMATCH ){
