@@ -3295,6 +3295,76 @@ static const struct {
 	{ "ascii",   "\\x00-\\x7F",            "[:^ascii:]", "ascii" },
 	{ "assigned","\\P{Cn}",                "\\p{Cn}", 0 },
 };
+/*
+ * Oniguruma's classes over Unicode (the UTF-8 and UTF-16/32 rows; a single-byte
+ * row's are tables of their own), derived against php over every
+ * code point: \w and \p{Word} are Alphabetic, Mark, Nd and Pc plus the Latin-1
+ * superscripts and fractions ²³¹¼½¾ -- outside brackets only: inside them,
+ * as in [[:word:]], they lack those six, \W and \P{Word} too --, alpha upper
+ * lower and space are the Alphabetic Uppercase Lowercase and White_Space
+ * properties, alnum is Alphabetic and Nd, punct P and S (\p{Punct} P alone),
+ * cntrl Cc, graph everything but White_Space Cc Cn and Cs, print graph and Zs.
+ * PCRE2's own \w, \s and POSIX classes are other sets (its \s takes U+180E,
+ * its \w every number), so they are spelled out. Each class has its body for
+ * inside brackets, or none when it is no union of properties (a negated
+ * union, a positive "all but"), and its expression for outside them.
+ */
+#define MBRE_UCP_WB "\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}"
+#define MBRE_UCP_W  MBRE_UCP_WB "\\x{b2}\\x{b3}\\x{b9}\\x{bc}-\\x{be}"
+#define MBRE_UCP_G  "\\p{White_Space}\\p{Cc}\\p{Cn}\\p{Cs}"
+#define MBRE_UCP_PR "\\p{Zl}\\p{Zp}\\x{9}-\\x{d}\\x{85}\\p{Cc}\\p{Cn}\\p{Cs}"
+#define MBRE_ALT '\x01'   /* (an item's text that is an alternative, not a body) */
+typedef struct mbre_ucp mbre_ucp;
+struct mbre_ucp {
+	const char *zName;
+	const char *zPos,*zPosX;   /* inside brackets (0: none), outside */
+	const char *zNeg,*zNegX;
+};
+static const mbre_ucp aMbReUcp[] = {
+	{ "alpha",  "\\p{Alphabetic}", "\\p{Alphabetic}", "\\P{Alphabetic}", "\\P{Alphabetic}" },
+	{ "upper",  "\\p{Uppercase}", "\\p{Uppercase}", "\\P{Uppercase}", "\\P{Uppercase}" },
+	{ "lower",  "\\p{Lowercase}", "\\p{Lowercase}", "\\P{Lowercase}", "\\P{Lowercase}" },
+	{ "digit",  "\\p{Nd}", "\\p{Nd}", "\\P{Nd}", "\\P{Nd}" },
+	{ "space",  "\\p{White_Space}", "\\p{White_Space}", "\\P{White_Space}", "\\P{White_Space}" },
+	{ "cntrl",  "\\p{Cc}", "\\p{Cc}", "\\P{Cc}", "\\P{Cc}" },
+	{ "xdigit", "0-9A-Fa-f", "[0-9A-Fa-f]", "[:^xdigit:]", "[^0-9A-Fa-f]" },
+	{ "ascii",  "\\x00-\\x7F", "[\\x00-\\x7F]", "\\x{80}-\\x{10FFFF}", "[\\x{80}-\\x{10FFFF}]" },
+	{ "alnum",  "\\p{Alphabetic}\\p{Nd}", "[\\p{Alphabetic}\\p{Nd}]", 0, "[^\\p{Alphabetic}\\p{Nd}]" },
+	{ "blank",  "\\p{Zs}\\t", "[\\p{Zs}\\t]", 0, "[^\\p{Zs}\\t]" },
+	{ "punct",  "\\p{P}\\p{S}", "[\\p{P}\\p{S}]", 0, "[^\\p{P}\\p{S}]" },
+	{ "word",   MBRE_UCP_WB, "[" MBRE_UCP_WB "]", 0, "[^" MBRE_UCP_WB "]" },
+	{ "graph",  0, "[^" MBRE_UCP_G "]", MBRE_UCP_G, "[" MBRE_UCP_G "]" },
+	{ "print",  0, "[^" MBRE_UCP_PR "]", MBRE_UCP_PR, "[" MBRE_UCP_PR "]" },
+	{ "w",      MBRE_UCP_W, "[" MBRE_UCP_W "]", 0, "[^" MBRE_UCP_W "]" },
+	{ "ppunct", "\\p{P}", "\\p{P}", "\\P{P}", "\\P{P}" },
+	{ "assigned","\\P{Cn}", "\\P{Cn}", "\\p{Cn}", "\\p{Cn}" },
+};
+static const mbre_ucp * MbReUcpFind(const char *zName,sxu32 nName)
+{
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(aMbReUcp) ; ++i ){
+		if( SyStrlen(aMbReUcp[i].zName) == nName && SyMemcmp(aMbReUcp[i].zName,zName,nName) == 0 ){
+			return &aMbReUcp[i];
+		}
+	}
+	return 0;
+}
+/* A class written out: its body inside brackets when it has one, else its
+ * expression marked as an alternative; its expression outside brackets */
+static void MbReUcpEmit(const mbre_ucp *pU,int bNeg,int bClass,SyBlob *pOut)
+{
+	const char *zBody = bNeg ? pU->zNeg : pU->zPos;
+	const char *zExpr = bNeg ? pU->zNegX : pU->zPosX;
+	if( bClass && zBody ){
+		SyBlobAppend(pOut,zBody,(sxu32)SyStrlen(zBody));
+		return;
+	}
+	if( bClass ){
+		char c = MBRE_ALT;
+		SyBlobAppend(pOut,&c,1);
+	}
+	SyBlobAppend(pOut,zExpr,(sxu32)SyStrlen(zExpr));
+}
 /* \C-x and \M-x: a control (x & 0x9F, `?` is DEL) or meta (x | 0x80)
  * character, nestable (\M-\C-a); \C alone or with nothing after the dash is
  * "end pattern at control", \M likewise "at meta". Answers the bytes read. */
@@ -3331,12 +3401,14 @@ static sxu32 MbReCtrlMeta(const char *z,sxu32 n,sxu32 *pCode,int *piErr)
  * `\C-x`/`\M-x` are characters. Answers the bytes read; a refusal lands in
  * *piErr.
  */
-static void MbRePosixItem(int bMb2,const char *zItem,sxu32 nItem,SyBlob *pOut);
+static void MbRePosixItem(const mbre_row *pRow,const char *zItem,sxu32 nItem,SyBlob *pOut);
 static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bClass,int *piErr)
 {
 	static const char zKnown[] = "wWsSdDhHbBAzZGKRXyYpPkgxuCMceafvtnr";
 	int bMb2 = pRow->iKind == MBRE_MB2;
-	int bUcp = pRow->iKind == MBRE_UTF8 || pRow->iKind == MBRE_UNI;
+	/* Oniguruma's Unicode classes are the Unicode encodings' (a single-byte
+	 * one has tables of its own, which PCRE2's UCP classes stand in for) */
+	int bUni = pRow->iKind == MBRE_UTF8 || (pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB);
 	const char *zRep = 0;
 	char zBuf[64];
 	char d = z[1];
@@ -3412,23 +3484,20 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
 					break;
 				}
 			}
-			if( i < SX_ARRAYSIZE(aMbReProp) && (bUcp || aMbReProp[i].zPosix) ){
-				const char *zBody;
+			if( i < SX_ARRAYSIZE(aMbReProp) && (bUni || (pRow->iKind == MBRE_UNI && aMbReProp[i].zPosix == 0)) ){
+				const char *zU = strcmp(zName,"word") == 0 ? (bClass ? "word" : "w") : strcmp(zName,"punct") == 0 ? "ppunct" : zName;
+				MbReUcpEmit(MbReUcpFind(zU,(sxu32)SyStrlen(zU)),bNeg,bClass,pOut);
+				return e + 1;
+			}
+			if( i < SX_ARRAYSIZE(aMbReProp) && aMbReProp[i].zPosix ){
 				int nBuf;
-				if( bUcp ){
-					zBody = aMbReProp[i].zUni;
-					if( bClass && bNeg ){
-						zBody = aMbReProp[i].zUniNeg;
-						bNeg = 0;
-					}
-					nBuf = SyBufferFormat(zBuf,sizeof(zBuf),bClass ? "%s" : (bNeg ? "[^%s]" : "[%s]"),zBody);
-				}else{
+				{
 					const char *zWide = bMb2 && (i == 5 || i == 7 || i == 12) ? MBRE_MB_WIDE : "";
 					if( bClass ){
 						char zItem[24];
 						int nItem = SyBufferFormat(zItem,sizeof(zItem),"[:%s%s:]",bNeg ? "^" : "",aMbReProp[i].zPosix);
 						SXUNUSED(zWide);
-						MbRePosixItem(bMb2,zItem,(sxu32)nItem,pOut);
+						MbRePosixItem(pRow,zItem,(sxu32)nItem,pOut);
 						return e + 1;
 					}else{
 						nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"[%s[:%s:]%s]",bNeg ? "^" : "",aMbReProp[i].zPosix,zWide);
@@ -3458,7 +3527,16 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
 			zRep = "\\x00-/:-@\\[-^`{-\\x{1FFFF}";
 		}
 	}
-	if( d == 'h' ){
+	if( bUni && (d == 'w' || d == 'W' || d == 's' || d == 'S') ){
+		/* (inside brackets \w is [[:word:]], without the superscripts) */
+		const char *zU = d == 's' || d == 'S' ? "space" : bClass ? "word" : "w";
+		MbReUcpEmit(MbReUcpFind(zU,(sxu32)SyStrlen(zU)),d == 'W' || d == 'S',bClass,pOut);
+		return 2;
+	}
+	if( bUni && !bClass && (d == 'b' || d == 'B') ){
+		zRep = d == 'b' ? "(?:(?<=[" MBRE_UCP_W "])(?![" MBRE_UCP_W "])|(?<![" MBRE_UCP_W "])(?=[" MBRE_UCP_W "]))"
+			: "(?:(?<=[" MBRE_UCP_W "])(?=[" MBRE_UCP_W "])|(?<![" MBRE_UCP_W "])(?![" MBRE_UCP_W "]))";
+	}else if( d == 'h' ){
 		zRep = bClass ? "0-9A-Fa-f" : "[0-9A-Fa-f]";
 	}else if( d == 'H' ){
 		zRep = pRow->iKind == MBRE_BYTE ? (bClass ? "\\x00-/:-@G-`g-\\xff" : "[^0-9A-Fa-f]")
@@ -3512,12 +3590,38 @@ static sxu32 MbReEscape(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,S
  * the class never closes (the caller leaves that to PCRE2's refusal).
  */
 #define MBRE_CLASS_SETS 16
+/* One item's text into its set: a body joins the set's bracket, an expression
+ * marked MBRE_ALT is one more alternative of the set */
+static void MbReClassItem(SyBlob *pItem,SyBlob *pSimple,SyBlob *pAlt,int *pnAlt,int *pbComplex)
+{
+	const char *z = (const char *)SyBlobData(pItem);
+	sxu32 n = SyBlobLength(pItem);
+	if( n > 0 && z[0] == MBRE_ALT ){
+		if( *pnAlt > 0 ){
+			SyBlobAppend(pAlt,"|",1);
+		}
+		SyBlobAppend(pAlt,&z[1],n - 1);
+		(*pnAlt)++;
+		*pbComplex = 1;
+	}else if( n > 0 ){
+		SyBlobAppend(pSimple,z,n);
+	}
+}
 /* A POSIX bracket item inside a class. Under an MB2 row PCRE2's classes are
  * ASCII ones, and in UTF mode without UCP a NEGATED one takes nothing past
  * 0xFF: Oniguruma's word, graph and print take every multibyte character, and
  * a negated item every character above ASCII its positive one lacks. */
-static void MbRePosixItem(int bMb2,const char *zItem,sxu32 nItem,SyBlob *pOut)
+static void MbRePosixItem(const mbre_row *pRow,const char *zItem,sxu32 nItem,SyBlob *pOut)
 {
+	int bMb2 = pRow->iKind == MBRE_MB2;
+	if( pRow->iKind == MBRE_UTF8 || (pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB) ){
+		int bNeg = nItem > 3 && zItem[2] == '^';
+		const mbre_ucp *pU = nItem > 4 ? MbReUcpFind(&zItem[2 + bNeg],nItem - 4 - bNeg) : 0;
+		if( pU ){
+			MbReUcpEmit(pU,bNeg,1,pOut);
+			return;
+		}
+	}
 	SyBlobAppend(pOut,zItem,nItem);
 	if( !bMb2 ){
 		return;
@@ -3537,7 +3641,7 @@ static int MbReClass(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,sxu3
 {
 	SyBlob aSimple[MBRE_CLASS_SETS],aAlt[MBRE_CLASS_SETS];
 	int aNalt[MBRE_CLASS_SETS];
-	int nSet = 1,bNeg = 0,bFirst = 1,bComplex = 0,rc = 0,s1,bMb2 = pRow->iKind == MBRE_MB2;
+	int nSet = 1,bNeg = 0,bFirst = 1,bComplex = 0,rc = 0,s1;
 	/* the item before: 0 none, 1 one character (cPrev, or SXU32_HIGH when it
 	 * is an escape), 2 a range, 3 a class escape or POSIX item, 4 a nested
 	 * class; bDash: a `-` after one character, a range waiting for its end */
@@ -3607,7 +3711,13 @@ static int MbReClass(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,sxu3
 				rc = 1;
 				goto done;
 			}
-			k += MbReEscape(pRow,iDecode,&z[k],n - k,pSimple,1,piErr);
+			{
+				SyBlob sItem;
+				SyBlobInit(&sItem,pOut->pAllocator);
+				k += MbReEscape(pRow,iDecode,&z[k],n - k,&sItem,1,piErr);
+				MbReClassItem(&sItem,pSimple,&aAlt[nSet - 1],&aNalt[nSet - 1],&bComplex);
+				SyBlobRelease(&sItem);
+			}
 			if( *piErr ){
 				rc = 1;
 				goto done;
@@ -3629,7 +3739,13 @@ static int MbReClass(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,sxu3
 					rc = 1;
 					goto done;
 				}
-				MbRePosixItem(bMb2,&z[k],j + 2 - k,pSimple);
+				{
+					SyBlob sItem;
+					SyBlobInit(&sItem,pOut->pAllocator);
+					MbRePosixItem(pRow,&z[k],j + 2 - k,&sItem);
+					MbReClassItem(&sItem,pSimple,&aAlt[nSet - 1],&aNalt[nSet - 1],&bComplex);
+					SyBlobRelease(&sItem);
+				}
 				k = j + 2;
 				iPrev = 3;
 				continue;
