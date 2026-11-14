@@ -28,7 +28,8 @@ $out = $argv[1] ?? (__DIR__ . '/../src/ph7/builtin_iconv_cand.h');
 const TARGETS = ['ISO-8859-1', 'CP1252', 'CP1254', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4',
     'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-9', 'ISO-8859-10',
     'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16', 'CP1251', 'IBM866', 'KOI8-R',
-    'KOI8-U', 'ARMSCII-8', 'IBM850', 'ISO-2022-JP', 'UCS-2LE', 'EUC-KR', 'CP949', 'EUC-JP', 'EUC-CN', 'BIG5', 'GBK'];
+    'KOI8-U', 'ARMSCII-8', 'IBM850', 'ISO-2022-JP', 'UCS-2LE', 'EUC-KR', 'CP949', 'EUC-JP', 'EUC-CN', 'BIG5', 'GBK',
+    'CP932', 'EUC-JP-MS', 'IBM943'];
 /* (SJIS is not among them: its 0x5C and 0x7E read back as the yen sign and the
  * overline, so its ASCII answers would pass for candidates. It holds nothing
  * EUC-JP's sweep does not already cover.) */
@@ -73,12 +74,24 @@ for ($cp = 0x80; $cp < 0x110000; $cp++) {
             $chosen[$t] = $text;
         }
     }
+    /* A text a target holds while answering the ASCII fallback is no
+     * candidate: glibc would have written it there. (IBM943 writes U+2225 into
+     * 0x8161 and reads it back as U+2016, which EUC-JP holds and refuses.) */
+    $bad = [];
+    foreach (array_unique(array_values($chosen)) as $c) {
+        foreach ($answers[$cp] as $u => $a) {
+            if ($a === $ascii && holds($c, $u)) {
+                $bad[$c] = true;
+                break;
+            }
+        }
+    }
     /* A target that writes a candidate into a cell it READS back as another
      * character -- EUC-JP puts the overline in 0x7E, which reads as `~` --
      * chose the candidate another target names, not what it reads back. */
     foreach ($chosen as $t => $text) {
         foreach ($chosen as $u => $other) {
-            if ($other !== $text && @iconv('UTF-8', $t, $other) === $raw[$t]) {
+            if ($other !== $text && !isset($bad[$other]) && @iconv('UTF-8', $t, $other) === $raw[$t]) {
                 $chosen[$t] = $other;
                 $answers[$cp][$t] = $other;
                 break;

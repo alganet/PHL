@@ -149,6 +149,9 @@
 /* EUC-JP-MS: EUC-JP with CP932's readings, NEC's row 13, IBM's extensions and
  * the private-use area. */
 #define ICV_EUCJPMS    (ICV_WIDE0 + 25)
+/* IBM943, IBM's Shift_JIS (builtin_iconv_ibm943.h, as differences from CP932):
+ * three control bytes rotated, a few cells, and a refused pair skipped whole. */
+#define ICV_IBM943     (ICV_WIDE0 + 26)
 /* A DBCS decoder's refusal flag beside its skip length: under //IGNORE the
  * refused bytes are replaced by U+FFFD rather than dropped. */
 #define ICV_SKIP_FFFD  0x100
@@ -157,7 +160,7 @@
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS || (e) == ICV_IBM943)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -293,6 +296,9 @@ static const struct IcvEncName {
 	{ "EUCJP-MS",         ICV_EUCJPMS },
 	{ "EUCJP-OPEN",       ICV_EUCJPMS },
 	{ "EUCJP-WIN",        ICV_EUCJPMS },
+	{ "IBM943",           ICV_IBM943  },
+	{ "IBM-943",          ICV_IBM943  },
+	{ "CSIBM943",         ICV_IBM943  },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1316,6 +1322,76 @@ static int IcvDecodeCp932(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int 
 	*pCp = cp;
 	return 2;
 }
+#include "builtin_iconv_ibm943.h"
+/* IcvDecode() for IBM943: its byte table, then CP932's pairs but where they
+ * differ -- and a refused pair is refused two bytes long. */
+static int IcvDecodeIbm943(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int v = aIcvIbm943Sb[z[0]],k;
+	int iLo = 0,iHi = PH7_ICV_IBM943_NPAIR - 1;
+	if( v == 0xFFFF ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( v != 0xFFFE ){
+		*pCp = v;
+		return 1;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	k = (unsigned int)z[0] << 8 | z[1];
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aIcvIbm943Pair[2 * iMid] == k ){
+			if( aIcvIbm943Pair[2 * iMid + 1] == 0 ){
+				break;
+			}
+			*pCp = aIcvIbm943Pair[2 * iMid + 1];
+			return 2;
+		}
+		if( aIcvIbm943Pair[2 * iMid] < k ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	if( iLo > iHi && IcvDecodeCp932(z,2,pCp,pErr,pG0) == 2 ){
+		return 2;
+	}
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = 2;
+	return 0;
+}
+/* IBM943's bytes for cp: its own where they differ from CP932's. */
+static int IcvIbm943Encode(sxu32 cp,unsigned char *zOut)
+{
+	int iLo = 0,iHi = PH7_ICV_IBM943_NENC - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aIcvIbm943Enc[2 * iMid] == cp ){
+			unsigned int v = aIcvIbm943Enc[2 * iMid + 1];
+			if( v == 0xFFFF ){
+				return 0;
+			}
+			if( v <= 0xFF ){
+				zOut[0] = (unsigned char)v;
+				return 1;
+			}
+			zOut[0] = (unsigned char)(v >> 8);
+			zOut[1] = (unsigned char)(v & 0xFF);
+			return 2;
+		}
+		if( aIcvIbm943Enc[2 * iMid] < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return PH7_Cp932Encode(cp,zOut);
+}
 /*
  * IcvDecode() for EUC-JP-MS, glibc's grammar. A lead before a bad trail is
  * refused alone, a two-byte cell with no character whole (but after 0xA0); a
@@ -1530,6 +1606,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_EUCJPMS ){
 		return IcvDecodeEucJpMs(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_IBM943 ){
+		return IcvDecodeIbm943(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1913,6 +1992,14 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 	}
 	if( iEnc == ICV_EUCJPMS ){
 		int n = PH7_EucJpMsEncode(cp,zEnc);
+		if( n == 0 ){
+			return IcvIsTagChar(cp);
+		}
+		SyBlobAppend(pOut,zEnc,(sxu32)n);
+		return 1;
+	}
+	if( iEnc == ICV_IBM943 ){
+		int n = IcvIbm943Encode(cp,zEnc);
 		if( n == 0 ){
 			return IcvIsTagChar(cp);
 		}
