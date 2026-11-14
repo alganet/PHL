@@ -45,6 +45,7 @@
 #include "builtin_big5.h"
 #include "builtin_gbk.h"
 #include "builtin_gb18030.h"
+#include "builtin_cp932.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -411,6 +412,79 @@ PH7_PRIVATE sxi32 PH7_Gb18030UniToFour(sxu32 cp)
 		}
 	}
 	return -1;
+}
+/*
+ * glibc's CP932 (builtin_cp932.h): the cells of its extension leads, the JIS
+ * X 0208 cells it reads as other characters, and the characters it writes
+ * into a cell that reads back as another.
+ */
+static const unsigned char aCp932ExtLead[6] = { 0x87,0xED,0xEE,0xFA,0xFB,0xFC };
+/* The character of extension cell l,t, or 0 (none, or l no extension lead). */
+PH7_PRIVATE sxu32 PH7_Cp932ExtToUni(int iLead,int iTrail)
+{
+	int i;
+	if( iTrail < 0x40 || iTrail > 0xFC || iTrail == 0x7F ){
+		return 0;
+	}
+	for( i = 0 ; i < 6 ; i++ ){
+		if( aCp932ExtLead[i] == iLead ){
+			return aCp932Ext[i * 188 + (iTrail <= 0x7E ? iTrail - 0x40 : iTrail - 0x41)];
+		}
+	}
+	return 0;
+}
+/* ...and the cell a character is written into: row 13 first, then IBM's
+ * extensions, then NEC's copy of them. */
+PH7_PRIVATE int PH7_Cp932ExtFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	static const unsigned char aOrder[6] = { 0,3,4,5,1,2 };
+	int i,c;
+	if( cp == 0 || cp > 0xFFFF ){
+		return 0;
+	}
+	for( i = 0 ; i < 6 ; i++ ){
+		const sxu16 *pRow = &aCp932Ext[aOrder[i] * 188];
+		for( c = 0 ; c < 188 ; c++ ){
+			if( pRow[c] == cp ){
+				*piLead = aCp932ExtLead[aOrder[i]];
+				*piTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+/* The character CP932 reads in JIS X 0208 cell l,t in place of JIS's, or 0. */
+PH7_PRIVATE sxu32 PH7_Cp932OverToUni(int iLead,int iTrail)
+{
+	int i,k = (iLead << 8) | iTrail;
+	for( i = 0 ; i < PH7_CP932_NOVER ; i++ ){
+		if( aCp932Over[2 * i] == k ){
+			return aCp932Over[2 * i + 1];
+		}
+	}
+	return 0;
+}
+/* The cell of a character an override reads, or a one-way encode writes. */
+PH7_PRIVATE int PH7_Cp932FixFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int i,k = 0;
+	for( i = 0 ; i < PH7_CP932_NOVER && !k ; i++ ){
+		if( aCp932Over[2 * i + 1] == cp ){
+			k = aCp932Over[2 * i];
+		}
+	}
+	for( i = 0 ; i < PH7_CP932_NONEWAY && !k ; i++ ){
+		if( aCp932OneWay[2 * i] == cp ){
+			k = aCp932OneWay[2 * i + 1];
+		}
+	}
+	if( !k ){
+		return 0;
+	}
+	*piLead = k >> 8;
+	*piTrail = k & 0xFF;
+	return 1;
 }
 /*
  * JIS X 0201's Roman set: ASCII with 0x5C and 0x7E carrying the yen sign and

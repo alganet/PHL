@@ -143,12 +143,15 @@
 /* GB18030: GBK's pairs as the 2005 standard reads them, and four-byte
  * sequences for every other code point. */
 #define ICV_GB18030    (ICV_WIDE0 + 23)
+/* CP932, Microsoft's Shift_JIS: ASCII as itself, NEC's and IBM's extension
+ * rows, a private-use block, and six cells read as fullwidth forms. */
+#define ICV_CP932      (ICV_WIDE0 + 24)
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -271,6 +274,12 @@ static const struct IcvEncName {
 	{ "MS936",            ICV_GBK     },
 	{ "WINDOWS-936",      ICV_GBK     },
 	{ "GB18030",          ICV_GB18030 },
+	{ "CP932",            ICV_CP932   },
+	{ "WINDOWS-31J",      ICV_CP932   },
+	{ "MS932",            ICV_CP932   },
+	{ "SJIS-WIN",         ICV_CP932   },
+	{ "SJIS-OPEN",        ICV_CP932   },
+	{ "CSWINDOWS31J",     ICV_CP932   },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1214,6 +1223,73 @@ static int IcvDecodeGbk(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *p
 	return 2;
 }
 /*
+ * Shift_JIS lead/trail l,t as the JIS X 0208 row and cell (both + 0x20).
+ */
+static void IcvSjisToJis(unsigned int l,unsigned int t,int *piRow,int *piCell)
+{
+	int k = (l <= 0x9F) ? ((int)l - 0x81) * 2 : ((int)l - 0xC1) * 2;
+	if( t >= 0x9F ){
+		*piRow = k + 2 + 0x20; *piCell = (int)t - 0x9E + 0x20;
+	}else{
+		*piRow = k + 1 + 0x20; *piCell = (int)t - (t <= 0x7E ? 0x3F : 0x40) + 0x20;
+	}
+}
+/*
+ * IcvDecode() for CP932, glibc's grammar: 0x80, 0xA0 and 0xFD..0xFF are
+ * refused alone, every other high byte but the katakana leads; a trail out of
+ * 0x40..0xFC (or 0x7F), or a pair in one of the gaps between the blocks,
+ * refuses the lead alone; an unassigned cell inside a block refuses itself.
+ */
+static int IcvDecodeCp932(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t,k;
+	int iRow,iCell;
+	sxu32 cp;
+	if( l < 0x80 ){
+		*pCp = l;
+		return 1;
+	}
+	if( l >= 0xA1 && l <= 0xDF ){
+		*pCp = PH7_JisX0201KanaToUni((int)l);
+		return 1;
+	}
+	if( l == 0x80 || l == 0xA0 || l >= 0xFD ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	k = (l << 8) | t;
+	if( t < 0x40 || t == 0x7F || t > 0xFC || (k > 0x84BE && k < 0x8740) || (k > 0x879C && k < 0x889F)
+	 || (k > 0xEAA4 && k < 0xED40) || (k > 0xEEFC && k < 0xF040) || k > 0xFC4B ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( l >= 0xF0 && l <= 0xF9 ){
+		cp = 0xE000 + (l - 0xF0) * 188 + (t <= 0x7E ? t - 0x40 : t - 0x41);
+	}else if( l == 0x87 || l >= 0xED ){
+		cp = PH7_Cp932ExtToUni((int)l,(int)t);
+	}else{
+		cp = PH7_Cp932OverToUni((int)l,(int)t);
+		if( cp == 0 ){
+			IcvSjisToJis(l,t,&iRow,&iCell);
+			cp = PH7_JisX0208ToUni(iRow,iCell);
+		}
+	}
+	if( cp == 0 ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 2;
+		return 0;
+	}
+	*pCp = cp;
+	return 2;
+}
+/*
  * IcvDecode() for GB18030. 0x80 and 0xFF are refused alone. A second byte that
  * is a digit makes a four-byte sequence: incomplete until all four are there,
  * refused three bytes long when the third is out of 0x81..0xFE and four long
@@ -1333,6 +1409,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_GB18030 ){
 		return IcvDecodeGb18030(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_CP932 ){
+		return IcvDecodeCp932(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1711,6 +1790,50 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}
 		zEnc[0] = (unsigned char)(iRow | 0x80);
 		zEnc[1] = (unsigned char)(iCell | 0x80);
+		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+	if( iEnc == ICV_CP932 ){
+		/* The yen sign and the overline are still written into ASCII's
+		 * backslash and tilde; a JIS X 0208 character goes into its cell
+		 * unless CP932 reads that cell as another. */
+		int iLead,iTrail,iByte,iRow,iCell;
+		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E ){
+			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+			zEnc[0] = (unsigned char)iByte;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( cp >= 0xE000 && cp <= 0xE757 ){
+			int c = (int)(cp - 0xE000) % 188;
+			iLead = 0xF0 + (int)(cp - 0xE000) / 188;
+			iTrail = c < 0x3F ? 0x40 + c : 0x41 + c;
+		}else if( !PH7_Cp932FixFromUni(cp,&iLead,&iTrail) ){
+			int bJis = 0;
+			if( PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+				iRow -= 0x20;
+				iCell -= 0x20;
+				iLead = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+				if( iRow & 1 ){
+					iTrail = iCell + 0x3F;
+					if( iTrail >= 0x7F ){
+						iTrail++;
+					}
+				}else{
+					iTrail = iCell + 0x9E;
+				}
+				bJis = PH7_Cp932OverToUni(iLead,iTrail) == 0;
+			}
+			if( !bJis && !PH7_Cp932ExtFromUni(cp,&iLead,&iTrail) ){
+				return IcvIsTagChar(cp);
+			}
+		}
+		zEnc[0] = (unsigned char)iLead;
+		zEnc[1] = (unsigned char)iTrail;
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
 	}

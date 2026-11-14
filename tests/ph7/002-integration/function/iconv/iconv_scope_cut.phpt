@@ -17,7 +17,7 @@ if (function_exists('zend_version')) {
  * so a Windows build answers what a POSIX one does, and the scope cut fixes
  * that set at UTF-8, ISO-8859-1, US-ASCII, ISO-2022-JP, the single-byte code
  * pages mbstring has (Windows-1252, KOI8-R, ISO-8859-15, CP850...), the
- * UTF-16/UTF-32/UCS-2/UCS-4 family, glibc's WCHAR_T, UTF-7, UTF-7-IMAP, EUC-KR, UHC, SJIS, EUC-JP, EUC-CN, BIG5, ISO-2022-KR, JOHAB, GBK and GB18030. Every other
+ * UTF-16/UTF-32/UCS-2/UCS-4 family, glibc's WCHAR_T, UTF-7, UTF-7-IMAP, EUC-KR, UHC, SJIS, EUC-JP, EUC-CN, BIG5, ISO-2022-KR, JOHAB, GBK, GB18030 and CP932. Every other
  * php-VALID name gets php's own "Wrong encoding" warning, which is what php
  * itself answers for a name its platform does not have. See the _zend half for
  * what glibc converts.
@@ -27,7 +27,7 @@ if (function_exists('zend_version')) {
  * -- JIS X 0212, GB 2312, KS X 1001 -- and answering them with the narrower one
  * would convert a document it cannot actually hold. */
 set_error_handler(function ($no, $str) { echo "  W: $str\n"; return true; });
-foreach (["CP932", "BIG5-HKSCS", "CP1250", "CP1253", "ISO-8859-11",
+foreach (["IBM943", "BIG5-HKSCS", "CP1250", "CP1253", "ISO-8859-11",
           "TIS-620", "MACINTOSH", "IBM903", "ISO-2022-JP-2",
           "ISO-2022-JP-3"] as $name) {
     echo str_pad($name, 14), " ", var_export(iconv("UTF-8", $name, "abc"), true), "\n";
@@ -58,7 +58,7 @@ foreach ([
 }
 ?>
 --EXPECT--
-CP932            W: iconv(): Wrong encoding, conversion from "UTF-8" to "CP932" is not allowed
+IBM943           W: iconv(): Wrong encoding, conversion from "UTF-8" to "IBM943" is not allowed
 false
 BIG5-HKSCS       W: iconv(): Wrong encoding, conversion from "UTF-8" to "BIG5-HKSCS" is not allowed
 false
