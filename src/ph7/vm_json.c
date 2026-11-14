@@ -502,17 +502,20 @@ static sxi32 VmJsonEncode(
 			}
 		}else if( ph7_value_is_string(pIn) ){
 			if( (iFlags & JSON_NUMERIC_CHECK) &&  ph7_value_is_numeric(pIn) ){
-				/* Encodes numeric strings as numbers (same float shapes), cast on
-				 * a COPY: the string a string-backed enum case holds is its own. */
-				ph7_value sNum;
+				/* Encodes numeric strings as numbers, read the way php reads them
+				 * (is_numeric_string): an integer that fits stays an integer --
+				 * "-0" is 0 and "9223372036854775807" PHP_INT_MAX, not floats --
+				 * anything else is a float. The string itself is not touched: the
+				 * one a string-backed enum case holds is its own. */
 				const char *zIn;
-				double rNum;
-				PH7_MemObjInit(pCtx->pVm,&sNum);
-				PH7_MemObjLoad(pIn,&sNum);
-				PH7_MemObjToReal(&sNum);
-				rNum = ph7_value_to_double(&sNum);
-				PH7_MemObjRelease(&sNum);
-				if( rNum - rNum == 0.0 ){
+				double rNum = 0.0;
+				sxi64 iNum = 0;
+				zIn = ph7_value_to_string(pIn,&nByte);
+				if( RangeStrToNumber(zIn,(sxu32)nByte,&iNum,&rNum) == RANGE_IN_LONG ){
+					char zNum[32];
+					nByte = (int)SyBufferFormat(zNum,sizeof(zNum),"%qd",iNum);
+					JSON_EMIT(pData,ph7_result_string(pCtx,zNum,nByte));
+				}else if( rNum - rNum == 0.0 ){
 					JSON_EMIT(pData,VmJsonEmitReal(pCtx,rNum,iFlags));
 				}else{
 					/* a numeric string past a double's range: php's
