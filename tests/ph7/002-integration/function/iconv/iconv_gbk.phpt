@@ -30,7 +30,7 @@ foreach (["\xD6\xD0\xCE\xC4", "\x80", "\x81\x40", "\x81\x3F", "\x81\x7F", "\xA2\
 foreach (["中", "€", "\u{e000}", "\u{1d45}", "\u{fa98}", "\u{1f600}"] as $u) {
     echo json_encode($u), " => ", $hex(@iconv('UTF-8', 'GBK', $u)), " translit=", $hex(@iconv('UTF-8', 'GBK//TRANSLIT', $u)), "\n";
 }
-foreach (['CP936', 'MS936', 'WINDOWS-936', 'gbk'] as $n) echo "$n: ", $hex(iconv('UTF-8', $n, "中€")), "\n";
+foreach (['CP936', 'MS936', 'WINDOWS-936', 'GB13000', 'gbk'] as $n) echo "$n: ", $hex(iconv('UTF-8', $n, "中€")), "\n";
 $o = '';
 for ($l = 0x80; $l < 0x100; $l++) for ($t = 0x30; $t < 0x100; $t++) { $o .= $hex(@iconv('GBK', 'UCS-4LE', chr($l) . chr($t))) . ','; }
 for ($cp = 0x80; $cp < 0x10000; $cp++) { if ($cp < 0xD800 || $cp > 0xDFFF) $o .= $hex(@iconv('UCS-4LE', 'GBK', pack('V', $cp))) . ','; }
@@ -57,6 +57,7 @@ ff5a: F ignore=5a iconv(): Detected an illegal character in input string
 CP936: d6d080
 MS936: d6d080
 WINDOWS-936: d6d080
+GB13000: d6d080
 gbk: d6d080
 table: 72c70293e8ca74e1fb26a4ee5cc52b6c
 int(4)

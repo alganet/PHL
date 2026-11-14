@@ -31,7 +31,7 @@ foreach (["\xA4\xA4\xA4\xE5", "\xA1\x3F\xA4\x40", "\xA1\x7F\xA4\x40", "\xA1\xA0\
 foreach (["中", "\u{5341}", "\u{5345}", "\u{2550}", "\u{af}", "\u{ffe0}", "\u{a2}", "\u{2033}", "\u{33a7}", "\u{1f600}"] as $u) {
     echo json_encode($u), " => ", $hex(@iconv('UTF-8', 'BIG5', $u)), " translit=", $hex(@iconv('UTF-8', 'BIG5//TRANSLIT', $u)), "\n";
 }
-foreach (['BIG-5', 'big5', 'BIG-FIVE', 'BIGFIVE', 'CN-BIG5'] as $n) echo "$n: ", $hex(iconv('UTF-8', $n, "中")), "\n";
+foreach (['BIG-5', 'big5', 'BIG-FIVE', 'BIGFIVE', 'CN-BIG5', 'CP950'] as $n) echo "$n: ", $hex(iconv('UTF-8', $n, "中")), "\n";
 $o = '';
 for ($l = 0x80; $l < 0x100; $l++) for ($t = 0x30; $t < 0x100; $t++) { $o .= $hex(@iconv('BIG5', 'UCS-4LE', chr($l) . chr($t))) . ','; }
 for ($cp = 0x80; $cp < 0x10000; $cp++) { if ($cp < 0xD800 || $cp > 0xDFFF) $o .= $hex(@iconv('UCS-4LE', 'BIG5', pack('V', $cp))) . ','; }
@@ -68,6 +68,7 @@ big5: a4a4
 BIG-FIVE: a4a4
 BIGFIVE: a4a4
 CN-BIG5: a4a4
+CP950: a4a4
 table: d862282b0af43fd5fe37094dd05cb1cf
 int(3)
 string(4) "a4a4"

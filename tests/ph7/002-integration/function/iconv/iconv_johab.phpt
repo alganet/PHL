@@ -30,7 +30,7 @@ foreach (["\x88\x61", "\x84\x44", "\x84\x41", "\x84\x5AZ", "\x85\x5AZ", "\x5C", 
     restore_error_handler();
     echo bin2hex($s), ": ", $hex($r), " ignore=", $hex($i), " ", $GLOBALS['m'], "\n";
 }
-echo "CP1361: ", $hex(iconv('UTF-8', 'CP1361', "가")), "\n";
+foreach (['CP1361', 'MSCP1361'] as $n) echo "$n: ", $hex(iconv('UTF-8', $n, "가")), "\n";
 $o = '';
 for ($l = 0x80; $l < 0x100; $l++) for ($t = 0; $t < 0x100; $t++) { $o .= $hex(@iconv('JOHAB', 'UCS-4LE', chr($l) . chr($t))) . ','; }
 for ($cp = 0x80; $cp < 0x10000; $cp++) { if ($cp < 0xD800 || $cp > 0xDFFF) $o .= $hex(@iconv('UCS-4LE', 'JOHAB', pack('V', $cp))) . ','; }
@@ -67,6 +67,7 @@ f9fe: e8a9b0 ignore=e8a9b0
 88: F ignore=F iconv(): Detected an incomplete multibyte character in input string
 805a: F ignore=5a iconv(): Detected an illegal character in input string
 CP1361: 8861
+MSCP1361: 8861
 table: 10084b4405e54337aa5de636cefefa2d
 int(3)
 string(4) "8861"
