@@ -3249,6 +3249,10 @@ static sxu32 MbReEscapeLen(const char *z,sxu32 n)
 }
 #define MBRE_ERR_CONTROL  5   /* "end pattern at control" */
 #define MBRE_ERR_META     6   /* "end pattern at meta" */
+#define MBRE_ERR_GROUPOPT 7   /* "undefined group option" */
+#define MBRE_ERR_NOTARGET 8   /* "target of repeat operator is not specified" */
+#define MBRE_ERR_ENDGROUP 9   /* "end pattern in group" */
+#define MBRE_ERR_ENDPAREN 10  /* "end pattern with unmatched parenthesis" */
 /* Oniguruma's POSIX property names, as \p{...} takes them (case, spaces,
  * underscores and hyphens ignored): what each is under a Unicode row (the
  * set's body, and its negation inside a class when that is not just the
@@ -3503,7 +3507,9 @@ static void MbReWrapAtom(SyBlob *pOut,sxu32 iAt)
  */
 static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int bExtend)
 {
-	struct { sxu32 iAt; int bLook; int bExt; } aGroup[64];
+	/* iKind: 0 a group, 1 a look-around, 2 the absent group (?~x),
+	 * 3 the absent expression (?~|x|y) whose x is dropped from iDrop on */
+	struct { sxu32 iAt; int bLook; int bExt; int iKind; sxu32 iDrop; int bSecond; } aGroup[64];
 	int bMb2 = pRow->iKind == MBRE_MB2;
 	int nGroup = 0,bClass = 0,iErr = 0;
 	int bAtomBad = 0,iQ = 0;   /* iQ: 0 bare, 1 `*+?` (takes ? or +), 2 interval (takes ?), 3 closed */
@@ -3656,61 +3662,144 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 			continue;
 		}
 		if( c == '(' ){
-			int bLook = 0;
-			if( i + 2 < n && z[i + 1] == '?' && z[i + 2] == '#' ){
-				/* a comment: no atom, nothing to track */
-				while( i < n && z[i] != ')' ){
-					SyBlobAppend(pOut,&z[i++],1);
-				}
-				if( i < n ){
-					SyBlobAppend(pOut,&z[i++],1);
-				}
-				continue;
+			int bLook = 0,iKind = 0,nOpen = 1;
+			const char *zOpen = 0;
+			if( i + 1 < n && z[i + 1] == '*' ){
+				/* no (*VERB) in ruby syntax: a star with nothing to repeat */
+				return MBRE_ERR_NOTARGET;
 			}
 			if( i + 1 < n && z[i + 1] == '?' ){
-				/* an option setting: `(?imx-imx)` on its own sets the rest of
-				 * the group, `(?imx-imx:` only its own body */
-				int bOn = 1,bExt = bExtend;
-				for( j = i + 2 ; j < n && (z[j] == 'i' || z[j] == 'm' || z[j] == 'x' || z[j] == '-') ; ++j ){
-					if( z[j] == '-' ){ bOn = 0; }
-					else if( z[j] == 'x' ){ bExt = bOn; }
+				char e = i + 2 < n ? z[i + 2] : 0;
+				if( i + 2 >= n ){
+					return MBRE_ERR_ENDGROUP;
 				}
-				if( j > i + 2 && j < n && z[j] == ')' ){
+				if( e == '#' ){
+					/* a comment: no atom, nothing to track */
+					for( j = i ; j < n && z[j] != ')' ; ++j ){}
+					if( j >= n ){
+						return MBRE_ERR_ENDGROUP;
+					}
 					SyBlobAppend(pOut,&z[i],j + 1 - i);
+					i = j + 1;
+					continue;
+				}
+				if( e == 'i' || e == 'm' || e == 'x' || e == '-' ){
+					/* an option setting -- i, m and x are all ruby syntax has:
+					 * `(?imx-imx)` sets the rest of the group, `(?imx-imx:` only
+					 * its own body */
+					int bOn = 1,bExt = bExtend,nOn = 0,nOff = 0;
+					char zOn[8],zOff[8];
+					for( j = i + 2 ; j < n && (z[j] == 'i' || z[j] == 'm' || z[j] == 'x' || z[j] == '-') ; ++j ){
+						if( z[j] == '-' ){ bOn = 0; continue; }
+						if( z[j] == 'x' ){ bExt = bOn; }
+						if( bOn && nOn < 6 ){ zOn[nOn++] = z[j]; }
+						else if( !bOn && nOff < 6 ){ zOff[nOff++] = z[j]; }
+					}
+					if( j >= n ){
+						return MBRE_ERR_ENDGROUP;
+					}
+					/* written once each way (PCRE2 takes one hyphen) */
+					zOn[nOn] = 0;
+					zOff[nOff] = 0;
+					if( z[j] == ')' ){
+						char zSet[24];
+						int nSet = SyBufferFormat(zSet,sizeof(zSet),"(?%s%s%s)",zOn,nOff ? "-" : "",zOff);
+						SyBlobAppend(pOut,zSet,(sxu32)nSet);
+						i = j + 1;
+						bExtend = bExt;
+						iAtom = -1;
+						iQ = 0;
+						continue;
+					}
+					if( z[j] != ':' ){
+						return MBRE_ERR_GROUPOPT;
+					}
+					if( nGroup < (int)SX_ARRAYSIZE(aGroup) ){
+						aGroup[nGroup].iAt = SyBlobLength(pOut);
+						aGroup[nGroup].bLook = 0;
+						aGroup[nGroup].bExt = bExtend;
+						aGroup[nGroup].iKind = 0;
+						nGroup++;
+					}
+					{
+						char zSet[24];
+						int nSet = SyBufferFormat(zSet,sizeof(zSet),"(?%s%s%s:",zOn,nOff ? "-" : "",zOff);
+						SyBlobAppend(pOut,zSet,(sxu32)nSet);
+					}
 					i = j + 1;
 					bExtend = bExt;
 					iAtom = -1;
 					iQ = 0;
 					continue;
 				}
-				if( j < n && z[j] == ':' && nGroup < (int)SX_ARRAYSIZE(aGroup) ){
-					aGroup[nGroup].iAt = SyBlobLength(pOut);
-					aGroup[nGroup].bLook = 0;
-					aGroup[nGroup].bExt = bExtend;
-					nGroup++;
-					SyBlobAppend(pOut,&z[i],j + 1 - i);
-					i = j + 1;
-					bExtend = bExt;
-					iAtom = -1;
-					iQ = 0;
-					continue;
+				if( e == '~' ){
+					/* the absent group: as many characters as can be taken
+					 * with no x starting among them; the absent expression
+					 * (?~|x|y) is taken as y alone, and (?~|x) as nothing */
+					if( i + 3 >= n ){
+						return MBRE_ERR_ENDGROUP;
+					}
+					if( z[i + 3] == '|' ){
+						if( i + 4 >= n ){
+							return MBRE_ERR_ENDGROUP;
+						}
+						iKind = 3;
+						zOpen = "(?:";
+						nOpen = 4;
+					}else{
+						iKind = 2;
+						zOpen = "(?:(?:(?!";
+						nOpen = 3;
+					}
+				}else if( e == '(' ){
+					if( i + 3 < n && z[i + 3] == '?' ){
+						/* a condition that is no group number or name */
+						return MBRE_ERR_NOTARGET;
+					}
+				}else if( e == '<' ){
+					if( i + 3 >= n ){
+						return MBRE_ERR_ENDPAREN;
+					}
+					bLook = z[i + 3] == '=' || z[i + 3] == '!';
+				}else if( e == '=' || e == '!' ){
+					bLook = 1;
+				}else if( e != ':' && e != '>' && e != '\'' ){
+					/* (?), (?P..), (?|, (?C, (?R, (?1, (?&, (?^, (?s, ... */
+					return MBRE_ERR_GROUPOPT;
 				}
-				bLook = i + 2 < n && (z[i + 2] == '=' || z[i + 2] == '!'
-					|| (z[i + 2] == '<' && i + 3 < n && (z[i + 3] == '=' || z[i + 3] == '!')));
 			}
 			if( nGroup < (int)SX_ARRAYSIZE(aGroup) ){
 				aGroup[nGroup].iAt = SyBlobLength(pOut);
 				aGroup[nGroup].bLook = bLook;
 				aGroup[nGroup].bExt = bExtend;
+				aGroup[nGroup].iKind = iKind;
+				aGroup[nGroup].bSecond = 0;
+				aGroup[nGroup].iDrop = 0;
+			}
+			if( zOpen ){
+				SyBlobAppend(pOut,zOpen,(sxu32)SyStrlen(zOpen));
+				i += nOpen;
+			}else{
+				SyBlobAppend(pOut,&z[i++],1);
+			}
+			if( nGroup < (int)SX_ARRAYSIZE(aGroup) ){
+				aGroup[nGroup].iDrop = SyBlobLength(pOut);
 				nGroup++;
 			}
-			SyBlobAppend(pOut,&z[i++],1);
 			iAtom = -1;
 			iQ = 0;
 			continue;
 		}
 		if( c == ')' ){
-			SyBlobAppend(pOut,&z[i++],1);
+			if( nGroup > 0 && aGroup[nGroup - 1].iKind == 2 ){
+				SyBlobAppend(pOut,")[\\s\\S])*)",10);
+			}else{
+				if( nGroup > 0 && aGroup[nGroup - 1].iKind == 3 && !aGroup[nGroup - 1].bSecond ){
+					pOut->nByte = aGroup[nGroup - 1].iDrop;
+				}
+				SyBlobAppend(pOut,")",1);
+			}
+			i++;
 			if( nGroup > 0 ){
 				nGroup--;
 				iAtom = aGroup[nGroup].iAt;
@@ -3723,7 +3812,14 @@ static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,Sy
 			continue;
 		}
 		if( c == '|' ){
-			SyBlobAppend(pOut,&z[i++],1);
+			if( nGroup > 0 && aGroup[nGroup - 1].iKind == 3 && !aGroup[nGroup - 1].bSecond ){
+				/* the absent expression's x ends: drop it, y follows */
+				pOut->nByte = aGroup[nGroup - 1].iDrop;
+				aGroup[nGroup - 1].bSecond = 1;
+				i++;
+			}else{
+				SyBlobAppend(pOut,&z[i++],1);
+			}
 			iAtom = -1;
 			iQ = 0;
 			continue;
@@ -3835,7 +3931,11 @@ static pcre2_code * MbReCompile(
 				: iErr == MBRE_ERR_REPEAT ? "target of repeat operator is invalid"
 				: iErr == MBRE_ERR_TOOBIG ? "too big number for repeat range"
 				: iErr == MBRE_ERR_CONTROL ? "end pattern at control"
-				: iErr == MBRE_ERR_META ? "end pattern at meta" : "invalid code point value");
+				: iErr == MBRE_ERR_META ? "end pattern at meta"
+				: iErr == MBRE_ERR_GROUPOPT ? "undefined group option"
+				: iErr == MBRE_ERR_NOTARGET ? "target of repeat operator is not specified"
+				: iErr == MBRE_ERR_ENDGROUP ? "end pattern in group"
+				: iErr == MBRE_ERR_ENDPAREN ? "end pattern with unmatched parenthesis" : "invalid code point value");
 			MbReTextFree(&sPatText);
 			SyBlobRelease(&sRewrite);
 			return 0;
