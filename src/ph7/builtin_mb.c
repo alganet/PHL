@@ -1395,8 +1395,18 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
 #define MB_ENC_GB18030      44
 #define MB_ENC_GB18030_2022 45
 #define MbEncIsGb18030(e) ((e) == MB_ENC_GB18030 || (e) == MB_ENC_GB18030_2022)
+/*
+ *   BIG-5    php's ETEN table (builtin_mb_big5.h's runs over glibc's BIG5): leads
+ *            0xA1..0xF9, a bad trail or an empty cell an error two bytes long --
+ *            one after 0xC8 -- and a lead that ends the string an error alone;
+ *   CP950    the same table with the private-use area in the leads around it and
+ *            Microsoft's readings of a few cells; leads 0x81..0xFE.
+ */
+#define MB_ENC_BIG5    46
+#define MB_ENC_CP950   47
+#define MbEncIsBig5(e)  ((e) == MB_ENC_BIG5 || (e) == MB_ENC_CP950)
 #include "builtin_mb_kr.h"
-#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936 || MbEncIsGb18030(e))
+#define MbEncIsWide(e)  ((e) == MB_ENC_EUCJP || (e) == MB_ENC_SJIS || MbEncIsKr(e) || (e) == MB_ENC_EUCCN || (e) == MB_ENC_CP936 || MbEncIsGb18030(e) || MbEncIsBig5(e))
 /*
  * UCS-2, php's fixed-width 16-bit encoding: every character is one code unit,
  * so a length is the byte count halved and an offset doubles -- php never
@@ -1627,6 +1637,115 @@ static sxu32 MbGb18030Decode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen
 	cp = PH7_Gb18030TwoToUni((int)c,(int)c2);
 	return cp == 0 ? MB_BAD_CODE : MbGb2000Swap(cp,iEnc);
 }
+#include "builtin_mb_big5.h"
+/* The run of aRun (nRun triples, by index) holding cell index i: 1 and its
+ * code point (0 for none) in *pCp, or 0 when no run holds it. */
+static int MbBig5RunAt(const sxu16 *aRun,int nRun,int i,sxu32 *pCp)
+{
+	int iLo = 0,iHi = nRun - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int iFirst = aRun[3 * iMid],nLen = aRun[3 * iMid + 1];
+		if( i < iFirst ){
+			iHi = iMid - 1;
+		}else if( i >= iFirst + nLen ){
+			iLo = iMid + 1;
+		}else{
+			*pCp = aRun[3 * iMid + 2] ? (sxu32)aRun[3 * iMid + 2] + (sxu32)(i - iFirst) : 0;
+			return 1;
+		}
+	}
+	return 0;
+}
+/* What cell l,t (a valid trail) reads in BIG-5 or CP950, 0 for nothing. */
+static sxu32 MbBig5Cell(int iEnc,int l,int t)
+{
+	int i = (l - 0x81) * 157 + (t <= 0x7E ? t - 0x40 : 0x3F + t - 0xA1);
+	sxu32 cp;
+	if( iEnc == MB_ENC_CP950 && MbBig5RunAt(aMbCp950Run,PH7_MB_CP950_NRUN,i,&cp) ){
+		return cp;
+	}
+	if( MbBig5RunAt(aMbBig5Run,PH7_MB_BIG5_NRUN,i,&cp) ){
+		return cp;
+	}
+	return PH7_Big5ToUni(l,t);
+}
+static sxu32 MbBig5Decode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
+{
+	unsigned int c = z[0],c2;
+	sxu32 cp;
+	*pLen = 1;
+	if( c < 0x80 ){
+		return c;
+	}
+	if( n < 2 || (iEnc == MB_ENC_BIG5 ? (c < 0xA1 || c > 0xF9) : (c == 0x80 || c == 0xFF)) ){
+		return MB_BAD_CODE;
+	}
+	c2 = z[1];
+	*pLen = 2;
+	if( c2 < 0x40 || (c2 > 0x7E && c2 < 0xA1) || c2 == 0xFF ){
+		return MB_BAD_CODE;
+	}
+	cp = MbBig5Cell(iEnc,(int)c,(int)c2);
+	if( cp == 0 ){
+		if( iEnc == MB_ENC_BIG5 && c == 0xC8 ){
+			*pLen = 1;
+		}
+		return MB_BAD_CODE;
+	}
+	return cp;
+}
+/* ...and the cell a character is written into: glibc's when the encoding
+ * reads it back, else the first run cell carrying it -- CP950's runs, then
+ * BIG-5's -- else the generator's exceptions. */
+static int MbBig5Encode(sxu32 cp,int iEnc,unsigned char *zOut)
+{
+	const sxu16 *aExc = iEnc == MB_ENC_CP950 ? aMbCp950Exc : aMbBig5Exc;
+	int l,t,k,r,i;
+	if( cp < 0x80 ){
+		zOut[0] = (unsigned char)cp;
+		return 1;
+	}
+	for( k = 0 ; aExc[2 * k] ; k++ ){
+		if( aExc[2 * k] == cp ){
+			sxu32 c = aExc[2 * k + 1];
+			if( c == 0 ){
+				return 0;
+			}
+			if( c < 0x100 ){
+				zOut[0] = (unsigned char)c;
+				return 1;
+			}
+			zOut[0] = (unsigned char)(c >> 8);
+			zOut[1] = (unsigned char)(c & 0xFF);
+			return 2;
+		}
+	}
+	if( PH7_Big5FromUni(cp,&l,&t) && MbBig5Cell(iEnc,l,t) == cp ){
+		zOut[0] = (unsigned char)l;
+		zOut[1] = (unsigned char)t;
+		return 2;
+	}
+	for( r = iEnc == MB_ENC_CP950 ? 0 : 1 ; r < 2 ; r++ ){
+		const sxu16 *aRun = r == 0 ? aMbCp950Run : aMbBig5Run;
+		int nRun = r == 0 ? PH7_MB_CP950_NRUN : PH7_MB_BIG5_NRUN;
+		for( k = 0 ; k < nRun ; k++ ){
+			sxu32 u = aRun[3 * k + 2];
+			if( u && cp >= u && cp < u + aRun[3 * k + 1] ){
+				i = aRun[3 * k] + (int)(cp - u);
+				l = 0x81 + i / 157;
+				t = i % 157 < 0x3F ? 0x40 + i % 157 : 0xA1 + i % 157 - 0x3F;
+				if( MbBig5Cell(iEnc,l,t) != cp ){
+					return 0;
+				}
+				zOut[0] = (unsigned char)l;
+				zOut[1] = (unsigned char)t;
+				return 2;
+			}
+		}
+	}
+	return 0;
+}
 /* The last sequence end at or before iLimit, stepping from p. */
 static sxu32 MbGb18030Step(const unsigned char *z,sxu32 p,sxu32 iLimit)
 {
@@ -1657,6 +1776,9 @@ static sxu32 MbJisDecode(const unsigned char *z,sxu32 n,int iEnc,sxu32 *pLen)
 	}
 	if( MbEncIsGb18030(iEnc) ){
 		return MbGb18030Decode(z,n,iEnc,pLen);
+	}
+	if( MbEncIsBig5(iEnc) ){
+		return MbBig5Decode(z,n,iEnc,pLen);
 	}
 	if( iEnc == MB_ENC_CP936 ){
 		*pLen = 1;
@@ -1759,6 +1881,9 @@ static int MbJisEncode(sxu32 cp,int iEnc,unsigned char *zOut)
 	}
 	if( MbEncIsGb18030(iEnc) ){
 		return PH7_Gb18030Encode(MbGb2000Swap(cp,iEnc),zOut);
+	}
+	if( MbEncIsBig5(iEnc) ){
+		return MbBig5Encode(cp,iEnc,zOut);
 	}
 	if( iEnc == MB_ENC_CP936 ){
 		if( cp < 0x80 || cp == 0x20AC || cp == 0xF8F5 ){
@@ -1913,6 +2038,7 @@ static const char *const azMbAliasUhc[]    = { "CP949", 0 };
 static const char *const azMbAliasEucCn[]  = { "CN-GB", "EUC_CN", "eucCN", "x-euc-cn", "gb2312", 0 };
 static const char *const azMbAliasCp936[]  = { "CP-936", "GBK", 0 };
 static const char *const azMbAliasGb18030[] = { "gb-18030", "gb-18030-2000", 0 };
+static const char *const azMbAliasBig5[]   = { "CN-BIG5", "BIG-FIVE", "BIGFIVE", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -2003,6 +2129,8 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "CP936", MB_ENC_CP936, azMbAliasCp936 }
 	,{ "GB18030", MB_ENC_GB18030, azMbAliasGb18030 }
 	,{ "GB18030-2022", MB_ENC_GB18030_2022, azMbAliasNone }
+	,{ "BIG-5", MB_ENC_BIG5, azMbAliasBig5 }
+	,{ "CP950", MB_ENC_CP950, azMbAliasNone }
 #endif
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
@@ -2014,6 +2142,7 @@ static const struct MbEncName aMbEncName[] = {
  * `mb_strlen($s, " utf8")` -- and the same list door given an ARRAY, `[" UTF-8"]` --
  * do not. Trimming here made all twelve single-encoding arguments permissive and
  * quoted the untrimmed token back in the list door's own diagnostic. */
+static const char * MbPreferredMimeName(int iName);
 static int MbEncodingNameId(const char *z,int n)
 {
 	int i;
@@ -2033,18 +2162,15 @@ static int MbEncodingNameId(const char *z,int n)
 			}
 		}
 	}
-#ifdef PH7_ENABLE_JIS
 	/* php's lookup also reads each encoding's MIME charset name, between the
-	 * names and the aliases; SJIS's `Shift_JIS` is the one of ours that is
-	 * neither (ASCII's `US-ASCII` is an alias too) */
-	if( n == 9 && SyStrnicmp(z,"Shift_JIS",9) == 0 ){
-		for( i = 0 ; i < (int)SX_ARRAYSIZE(aMbEncName) ; i++ ){
-			if( aMbEncName[i].iEnc == MB_ENC_SJIS ){
-				return i;
-			}
+	 * names and the aliases: SJIS's `Shift_JIS` and BIG-5's `BIG5` (CP950's
+	 * too, but BIG-5 is met first) are names nothing else answers to */
+	for( i = 0 ; i < (int)SX_ARRAYSIZE(aMbEncName) ; i++ ){
+		const char *zMime = MbPreferredMimeName(i);
+		if( zMime && n == (int)SyStrlen(zMime) && SyStrnicmp(z,zMime,(sxu32)n) == 0 ){
+			return i;
 		}
 	}
-#endif
 	/* php also takes `UTF8` for `UTF-8`, which is not in its alias list: the name
 	 * itself is matched with the hyphen ignored (`mb_encoding_aliases("UTF8")`
 	 * answers, and does not list it). One name does this, so it is spelled out
@@ -3258,7 +3384,7 @@ static int MbMblen(int iEnc,unsigned char c)
 	if( iEnc == MB_ENC_EUCCN ){
 		return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
 	}
-	if( iEnc == MB_ENC_CP936 ){
+	if( iEnc == MB_ENC_CP936 || MbEncIsBig5(iEnc) ){
 		return (c >= 0x81 && c <= 0xFE) ? 2 : 1;
 	}
 #endif /* PH7_ENABLE_JIS */
@@ -4949,6 +5075,8 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_KR+3    /* CP936 */
 	,MB_DETECT_KR+4    /* GB18030 */
 	,MB_DETECT_KR+5    /* GB18030-2022 */
+	,MB_DETECT_KR+6    /* BIG-5 */
+	,MB_DETECT_KR+7    /* CP950 */
 #endif
 };
 static int MbDetectEncId(const char *z,int n)
@@ -4969,10 +5097,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "EUC-KR", "UHC"   /* ids 41 and 42: produced only by a JIS build */
 	, "EUC-CN", "CP936" /* ids 43 and 44, likewise */
 	, "GB18030", "GB18030-2022" /* ids 45 and 46, likewise */
+	, "BIG-5", "CP950"  /* ids 47 and 48, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 47
+#define MB_DETECT_SLOTS 49
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -5037,6 +5166,8 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_KR + 3 ){ return MB_ENC_CP936; }
 	if( iDetect == MB_DETECT_KR + 4 ){ return MB_ENC_GB18030; }
 	if( iDetect == MB_DETECT_KR + 5 ){ return MB_ENC_GB18030_2022; }
+	if( iDetect == MB_DETECT_KR + 6 ){ return MB_ENC_BIG5; }
+	if( iDetect == MB_DETECT_KR + 7 ){ return MB_ENC_CP950; }
 #endif
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
@@ -5219,7 +5350,7 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 		/* The wide candidates have to be walked: their error count and their
 		 * character count are the same walk, and neither is the byte count. */
 		static const int aWide[] = { 5, 6, MB_DETECT_KR, MB_DETECT_KR + 1, MB_DETECT_KR + 2, MB_DETECT_KR + 3,
-			MB_DETECT_KR + 4, MB_DETECT_KR + 5 };
+			MB_DETECT_KR + 4, MB_DETECT_KR + 5, MB_DETECT_KR + 6, MB_DETECT_KR + 7 };
 		int w;
 		for( w = 0 ; w < (int)SX_ARRAYSIZE(aWide) ; w++ ){
 			int j = aWide[w];
@@ -5326,7 +5457,7 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"ISO-8859-5", "ISO-8859-6", "ISO-8859-7", "ISO-8859-8", "ISO-8859-9", "ISO-8859-10",
 		"ISO-8859-13", "ISO-8859-14", "ISO-8859-15", "ISO-8859-16",
 #ifdef PH7_ENABLE_JIS
-		"EUC-CN", "CP936", "EUC-KR", "UHC",
+		"EUC-CN", "CP936", "BIG-5", "CP950", "EUC-KR", "UHC",
 #endif
 		"Windows-1251", "CP866",
 		"KOI8-R", "KOI8-U", "ArmSCII-8", "CP850" };
@@ -6765,6 +6896,9 @@ static const char * MbPreferredMimeName(int iName)
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
 		return "CN-GB";
 	}
+	if( MbEncIsBig5(aMbEncName[iName].iEnc) ){
+		return "BIG5";
+	}
 #endif
 	return aMbEncName[iName].zName;
 }
@@ -8152,6 +8286,9 @@ static const char * MbMimeName(int iName)
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_EUCCN ){
 		return "CN-GB";
+	}
+	if( MbEncIsBig5(aMbEncName[iName].iEnc) ){
+		return "BIG5";
 	}
 #endif
 	return aMbEncName[iName].zName;
