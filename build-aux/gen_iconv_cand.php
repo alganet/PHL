@@ -29,7 +29,7 @@ const TARGETS = ['ISO-8859-1', 'CP1252', 'CP1254', 'ISO-8859-2', 'ISO-8859-3', '
     'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-9', 'ISO-8859-10',
     'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16', 'CP1251', 'IBM866', 'KOI8-R',
     'KOI8-U', 'ARMSCII-8', 'IBM850', 'ISO-2022-JP', 'UCS-2LE', 'EUC-KR', 'CP949', 'EUC-JP', 'EUC-CN', 'BIG5', 'GBK',
-    'CP932', 'EUC-JP-MS', 'IBM943'];
+    'CP932', 'EUC-JP-MS', 'IBM943', 'BIG5-HKSCS'];
 /* (SJIS is not among them: its 0x5C and 0x7E read back as the yen sign and the
  * overline, so its ASCII answers would pass for candidates. It holds nothing
  * EUC-JP's sweep does not already cover.) */

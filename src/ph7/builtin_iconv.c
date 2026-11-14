@@ -152,6 +152,13 @@
 /* IBM943, IBM's Shift_JIS (builtin_iconv_ibm943.h, as differences from CP932):
  * three control bytes rotated, a few cells, and a refused pair skipped whole. */
 #define ICV_IBM943     (ICV_WIDE0 + 26)
+/* BIG5-HKSCS (builtin_iconv_hkscs.h, as differences from BIG5): leads from
+ * 0x81, a plane-2 half of its own, and four cells that read Ê or ê with a
+ * macron or caron -- the second character parked in the decoder's state
+ * (ICV_HK_PEND) for the trail byte's call, and on the way out Ê and ê held in
+ * the encoder's state for the mark that may follow. */
+#define ICV_BIG5HKSCS  (ICV_WIDE0 + 27)
+#define ICV_HK_PEND    0x20000000
 /* A DBCS decoder's refusal flag beside its skip length: under //IGNORE the
  * refused bytes are replaced by U+FFFD rather than dropped. */
 #define ICV_SKIP_FFFD  0x100
@@ -160,7 +167,7 @@
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS || (e) == ICV_IBM943)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030 || (e) == ICV_CP932 || (e) == ICV_EUCJPMS || (e) == ICV_IBM943 || (e) == ICV_BIG5HKSCS)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -299,6 +306,8 @@ static const struct IcvEncName {
 	{ "IBM943",           ICV_IBM943  },
 	{ "IBM-943",          ICV_IBM943  },
 	{ "CSIBM943",         ICV_IBM943  },
+	{ "BIG5-HKSCS",       ICV_BIG5HKSCS },
+	{ "BIG5HKSCS",        ICV_BIG5HKSCS },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1365,6 +1374,114 @@ static int IcvDecodeIbm943(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int
 	*pG0 = 2;
 	return 0;
 }
+#include "builtin_iconv_hkscs.h"
+/* IcvDecode() for BIG5-HKSCS: its byte table, its pairs where BIG5's differ,
+ * else BIG5's grammar; a two-character cell answers its first character for
+ * the lead byte and parks the second for the trail's call. */
+static int IcvDecodeHkscs(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int v,k;
+	int iLo = 0,iHi = PH7_ICV_HK_NPAIR - 1;
+	if( (unsigned int)*pG0 & ICV_HK_PEND ){
+		*pCp = (unsigned int)*pG0 & 0x1FFFFF;
+		*pG0 = 0;
+		return 1;
+	}
+	v = aIcvHkSb[z[0]];
+	if( v == 0xFFFF ){
+		*pErr = ICV_ILLEGAL_SEQ;
+		*pG0 = 1;
+		return 0;
+	}
+	if( v != 0xFFFE ){
+		*pCp = v;
+		return 1;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	k = (unsigned int)z[0] << 8 | z[1];
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aIcvHkPair[2 * iMid] == k ){
+			sxu32 w = aIcvHkPair[2 * iMid + 1];
+			if( w <= 1 ){
+				*pErr = ICV_ILLEGAL_SEQ;
+				*pG0 = w ? 1 : 2;
+				return 0;
+			}
+			if( w & 0x80000000u ){
+				sxu32 m = w & 0xFF;
+				*pCp = aIcvHkMulti[2 * m];
+				*pG0 = (int)(ICV_HK_PEND | aIcvHkMulti[2 * m + 1]);
+				return 1;
+			}
+			*pCp = w;
+			return 2;
+		}
+		if( aIcvHkPair[2 * iMid] < k ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return IcvDecodeBig5(z,2,pCp,pErr,pG0);
+}
+/* BIG5-HKSCS's bytes for one character: its own where they differ from BIG5's. */
+static int IcvHkscsEncode(sxu32 cp,unsigned char *zOut)
+{
+	int iLo = 0,iHi = PH7_ICV_HK_NENC - 1,iRow,iCell;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( aIcvHkEnc[2 * iMid] == cp ){
+			sxu32 v = aIcvHkEnc[2 * iMid + 1];
+			if( v == 0xFFFF ){
+				return 0;
+			}
+			if( v <= 0xFF ){
+				zOut[0] = (unsigned char)v;
+				return 1;
+			}
+			zOut[0] = (unsigned char)(v >> 8);
+			zOut[1] = (unsigned char)(v & 0xFF);
+			return 2;
+		}
+		if( aIcvHkEnc[2 * iMid] < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	if( cp <= 0x80 ){
+		zOut[0] = (unsigned char)cp;
+		return 1;
+	}
+	if( !PH7_Big5FromUni(cp,&iRow,&iCell) ){
+		return 0;
+	}
+	zOut[0] = (unsigned char)iRow;
+	zOut[1] = (unsigned char)iCell;
+	return 2;
+}
+/* The cell a held Ê/ê and a following mark make, 0 for none. */
+static int IcvHkCombo(sxu32 h,sxu32 cp,unsigned char *zOut)
+{
+	int m;
+	for( m = 0 ; m < PH7_ICV_HK_NMULTI ; m++ ){
+		if( aIcvHkMulti[2 * m] == h && aIcvHkMulti[2 * m + 1] == cp ){
+			int k;
+			for( k = 0 ; k < PH7_ICV_HK_NPAIR ; k++ ){
+				if( aIcvHkPair[2 * k + 1] == (0x80000000u | (sxu32)m) ){
+					zOut[0] = (unsigned char)(aIcvHkPair[2 * k] >> 8);
+					zOut[1] = (unsigned char)(aIcvHkPair[2 * k] & 0xFF);
+					return 2;
+				}
+			}
+		}
+	}
+	return 0;
+}
 /* IBM943's bytes for cp: its own where they differ from CP932's. */
 static int IcvIbm943Encode(sxu32 cp,unsigned char *zOut)
 {
@@ -1609,6 +1726,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_IBM943 ){
 		return IcvDecodeIbm943(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_BIG5HKSCS ){
+		return IcvDecodeHkscs(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1998,6 +2118,14 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		SyBlobAppend(pOut,zEnc,(sxu32)n);
 		return 1;
 	}
+	if( iEnc == ICV_BIG5HKSCS ){
+		int n = IcvHkscsEncode(cp,zEnc);
+		if( n == 0 ){
+			return IcvIsTagChar(cp);
+		}
+		SyBlobAppend(pOut,zEnc,(sxu32)n);
+		return 1;
+	}
 	if( iEnc == ICV_IBM943 ){
 		int n = IcvIbm943Encode(cp,zEnc);
 		if( n == 0 ){
@@ -2322,6 +2450,16 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 static void IcvEncodeShiftAscii(SyBlob *pOut,int iEnc,int *pG0)
 {
 #ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_BIG5HKSCS ){
+		/* a held Ê or ê goes out alone */
+		if( *pG0 ){
+			unsigned char z[2];
+			int n = IcvHkscsEncode((sxu32)*pG0,z);
+			SyBlobAppend(pOut,z,(sxu32)n);
+			*pG0 = 0;
+		}
+		return;
+	}
 	if( iEnc == ICV_ISO2022KR ){
 		/* the header heads even an empty output; a KS run ends with SI */
 		if( *pG0 == ICV_KR_FRESH ){
@@ -2395,6 +2533,26 @@ static int IcvEncodeCandidate(SyBlob *pOut,const char *z,int n,int iEnc,int *pG0
 static int IcvEncode(SyBlob *pOut,sxu32 cp,int iEnc,int bTranslit,int *pG0)
 {
 	const icv_translit *pRow;
+#ifdef PH7_ENABLE_JIS
+	if( iEnc == ICV_BIG5HKSCS ){
+		/* glibc holds Ê and ê for a macron or caron after them: the pair is
+		 * one cell, anything else writes the held one first */
+		if( *pG0 ){
+			unsigned char z[2];
+			sxu32 h = (sxu32)*pG0;
+			if( IcvHkCombo(h,cp,z) ){
+				*pG0 = 0;
+				SyBlobAppend(pOut,z,2);
+				return 1;
+			}
+			IcvEncodeShiftAscii(pOut,iEnc,pG0);
+		}
+		if( cp == 0xCA || cp == 0xEA ){
+			*pG0 = (int)cp;
+			return 1;
+		}
+	}
+#endif
 	if( IcvEncodeDirect(pOut,cp,iEnc,pG0) ){
 		return 1;
 	}
@@ -2620,6 +2778,14 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 		int err = ICV_OK;
 		sxu32 nBefore = SyBlobLength(pOut);
 		int iG0Before = pCd->iG0Out,iG0InBefore = pCd->iG0In;
+#ifdef PH7_ENABLE_JIS
+		if( pCd->pTo->iEnc == ICV_BIG5HKSCS && *pnLeft < 1 ){
+			/* glibc wants a byte of room before it takes a character, even
+			 * the Ê or ê it would only hold */
+			*pi = i;
+			return ICV_TOO_BIG;
+		}
+#endif
 		int nSeq = IcvDecode(&z[i],nIn - i,pCd->iFrom,&cp,&err,&pCd->iG0In);
 		if( nSeq == 0 ){
 			*pi = i;
@@ -2629,6 +2795,29 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 			i += nSeq;
 			continue;
 		}
+#ifdef PH7_ENABLE_JIS
+		if( pCd->pTo->iEnc == ICV_BIG5HKSCS && pCd->iG0Out ){
+			/* glibc writes a held Ê or ê that cp does not combine with as a
+			 * step of its own, then takes cp with a fresh room check */
+			unsigned char zC[2];
+			if( !IcvHkCombo((sxu32)pCd->iG0Out,cp,zC) ){
+				if( *pnLeft < 2 ){
+					pCd->iG0In = iG0InBefore;
+					*pi = i;
+					return ICV_TOO_BIG;
+				}
+				IcvEncodeShiftAscii(pOut,ICV_BIG5HKSCS,&pCd->iG0Out);
+				*pnLeft -= 2;
+				if( *pnLeft < 1 ){
+					pCd->iG0In = iG0InBefore;
+					*pi = i;
+					return ICV_TOO_BIG;
+				}
+				nBefore = SyBlobLength(pOut);
+				iG0Before = 0;
+			}
+		}
+#endif
 		if( !IcvEncodeFrom(pOut,cp,pCd->iFrom,pCd->pTo,&pCd->iG0Out) ){
 			*pi = i;
 			return ICV_ILLEGAL_SEQ;
@@ -2654,6 +2843,12 @@ static int IcvCdConvert(icv_cd *pCd,SyBlob *pOut,const unsigned char *z,int nIn,
 					nKeep = nHead;
 					pCd->iG0Out = ICV_KR_ASCII;
 				}
+			}
+			else if( pCd->pTo->iEnc == ICV_BIG5HKSCS && iG0Before != 0 && pCd->iG0Out == 0
+			 && SyBlobLength(pOut) - nBefore > 2 && *pnLeft >= 2 ){
+				/* glibc writes the held Ê or ê as soon as it has room, and
+				 * keeps it written when the character after it does not fit */
+				nKeep = 2;
 			}
 #endif
 			SyBlobLength(pOut) = nBefore + nKeep;
@@ -2687,6 +2882,15 @@ static int IcvCdFlush(icv_cd *pCd,SyBlob *pOut,sxi64 *pnLeft)
 		}
 		IcvEncodeShiftAscii(pOut,ICV_ISO2022KR,&pCd->iG0Out);
 		*pnLeft -= nNeed;
+	}
+#endif
+#ifdef PH7_ENABLE_JIS
+	if( pCd->pTo->iEnc == ICV_BIG5HKSCS && pCd->iG0Out ){
+		if( *pnLeft < 2 ){
+			return ICV_TOO_BIG;   /* the held character stays held */
+		}
+		IcvEncodeShiftAscii(pOut,ICV_BIG5HKSCS,&pCd->iG0Out);
+		*pnLeft -= 2;
 	}
 #endif
 	if( IcvIsUtf7(pCd->pTo->iEnc) && ((unsigned int)pCd->iG0Out & ICV_U7_B64) ){
@@ -3004,6 +3208,21 @@ static int PH7_builtin_iconv_strlen(ph7_context *pCtx,int nArg,ph7_value **apArg
 	return PH7_OK;
 }
 
+#ifdef PH7_ENABLE_JIS
+/* Is character i of a decoded text the queued second character of a
+ * two-character cell (its byte the trail of the cell before it)? */
+static int IcvHkQueued(const icv_text *pText,const char *zIn,int i)
+{
+	sxu32 cp;
+	int err = 0,iG0 = 0,o;
+	if( i < 1 || pText->aOfft[i] != pText->aOfft[i - 1] + 1 ){
+		return 0;
+	}
+	o = pText->aOfft[i - 1];
+	return IcvDecodeHkscs((const unsigned char *)&zIn[o],2,&cp,&err,&iG0) == 1
+		&& ((unsigned int)iG0 & ICV_HK_PEND) != 0;
+}
+#endif
 /*
  * string|false iconv_substr(string $string, int $offset, ?int $length = null,
  *                           ?string $encoding = null)
@@ -3083,6 +3302,30 @@ static int PH7_builtin_iconv_substr(ph7_context *pCtx,int nArg,ph7_value **apArg
 		SyBlob sOut;
 		int k,iG0 = ICV_G0_ASCII;
 		SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+#ifdef PH7_ENABLE_JIS
+		if( sCs.iEnc == ICV_BIG5HKSCS ){
+			/* php converts one character at a time into a four-byte room,
+			 * so glibc queues a two-character cell's second character -- and
+			 * php's final flush of that conversion hands it on PAST the slice
+			 * when the slice ends on the first. Written back through the
+			 * holding encoder, a lone mark is php's illegal character. */
+			int nTake = (int)iLen,bBad = 0;
+			if( nTake > 0 && iOfft + nTake < sText.nChar && IcvHkQueued(&sText,zIn,(int)iOfft + nTake) ){
+				nTake++;
+			}
+			for( k = 0 ; k < nTake && !bBad ; ++k ){
+				bBad = !IcvEncode(&sOut,sText.aCode[iOfft + k],sCs.iEnc,0,&iG0);
+			}
+			if( bBad ){
+				SyBlobRelease(&sOut);
+				IcvTextRelease(pCtx,&sText);
+				IcvShowError(pCtx,ICV_ILLEGAL_SEQ,ICV_SUPERSET,(int)sizeof(ICV_SUPERSET)-1,"",0);
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
+			iLen = 0;
+		}
+#endif
 		for( k = 0 ; k < (int)iLen ; ++k ){
 			IcvEncodeDirect(&sOut,sText.aCode[iOfft + k],sCs.iEnc,&iG0);
 		}
