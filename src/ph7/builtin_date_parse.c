@@ -3190,6 +3190,78 @@ struct dt_diff
 	sxi64 y,m,d,h,i,s,uSec,nDays;
 	int bInvert;
 };
+typedef struct dt_wall dt_wall;
+struct dt_wall
+{
+	sxi64 sse,y,mo,d,h,i,s,us;
+	sxi32 z;
+	int dst;
+};
+/* timelib's do_range_limit: fold *a into [start,end) and carry into *b */
+static void DtRangeLimit(sxi64 iStart,sxi64 iEnd,sxi64 iAdj,sxi64 *a,sxi64 *b)
+{
+	if( *a < iStart ){
+		sxi64 aPlus1 = *a + 1;
+		*b -= (iStart - aPlus1) / iAdj + 1;
+		*a += iAdj * ((iStart - aPlus1) / iAdj);
+		*a += iAdj;
+	}
+	if( *a >= iEnd ){
+		*b += *a / iAdj;
+		*a -= iAdj * (*a / iAdj);
+	}
+}
+/* timelib_do_rel_normalize, its month borrow walking from the base date */
+static void DtRelNormalize(const dt_wall *pBase,dt_diff *p)
+{
+	sxi64 year = pBase->y,month = pBase->mo;
+	DtRangeLimit(0,1000000,1000000,&p->uSec,&p->s);
+	DtRangeLimit(0,60,60,&p->s,&p->i);
+	DtRangeLimit(0,60,60,&p->i,&p->h);
+	DtRangeLimit(0,24,24,&p->h,&p->d);
+	DtRangeLimit(0,12,12,&p->m,&p->y);
+	DtRangeLimit(1,13,12,&month,&year);
+	if( !p->bInvert ){
+		while( p->d < 0 ){
+			month--;
+			if( month < 1 ){
+				month += 12;
+				year--;
+			}
+			p->d += DtDaysInMonth(year,(int)month);
+			p->m--;
+		}
+	}else{
+		while( p->d < 0 ){
+			p->d += DtDaysInMonth(year,(int)month);
+			p->m--;
+			month++;
+			if( month > 12 ){
+				month -= 12;
+				year++;
+			}
+		}
+	}
+	DtRangeLimit(0,12,12,&p->m,&p->y);
+}
+/* A date's own wall clock, read on its own offset */
+static void DtWallLocal(sxi64 iTs,int uSec,sxi32 iOff,dt_wall *p)
+{
+	sxi64 iLocal = iTs + iOff,iDays = DtFloorDiv(iLocal,86400),iSecs,y;
+	int mo,d;
+	iSecs = iLocal - iDays * 86400;
+	DtCivilFromDays(iDays,&y,&mo,&d);
+	p->sse = iTs;
+	p->y = y;
+	p->mo = mo;
+	p->d = d;
+	p->h = iSecs / 3600;
+	p->i = (iSecs / 60) % 60;
+	p->s = iSecs % 60;
+	p->us = uSec;
+	p->z = iOff;
+	p->dst = 0;
+}
 /*
  * timelib's diff breakdown: field-wise deltas in the FIRST operand's offset, then
  * borrow seconds->minutes->hours->days, then borrow whole months for the day.
@@ -3221,33 +3293,47 @@ static void DtCivilDiff(sxi64 iTs1,int uSec1,sxi32 iOff1,sxi64 iTs2,int uSec2,sx
 	iB = bInvert ? iTs1 : iTs2;
 	usA = bInvert ? uSec2 : uSec1;
 	usB = bInvert ? uSec1 : uSec2;
+	iOffA = bInvert ? iOff2 : iOff1;
+	iOffB = bInvert ? iOff1 : iOff2;
+	if( !bSameZone ){
+		/* Two zones php does not call the same (timelib_diff): each date's OWN
+		 * wall-clock fields are subtracted, the offset change comes off the
+		 * seconds, and the month borrow walks from the later date's month (the
+		 * earlier one's when inverted). Reading both on one offset instead
+		 * borrowed from the wrong month: 1999-12-31 +05:30 to 2024-02-29
+		 * 23:59:59 UTC is 24y 1m 30d, not 24y 2m 1d. The day count is the
+		 * instants' whole-day distance, microseconds left out. */
+		dt_wall sOne,sTwo;
+		DtWallLocal(iA,usA,iOffA,&sOne);
+		DtWallLocal(iB,usB,iOffB,&sTwo);
+		pOut->y = sTwo.y - sOne.y;
+		pOut->m = sTwo.mo - sOne.mo;
+		pOut->d = sTwo.d - sOne.d;
+		pOut->h = sTwo.h - sOne.h;
+		pOut->i = sTwo.i - sOne.i;
+		pOut->s = sTwo.s - sOne.s - (sxi64)iOffB + (sxi64)iOffA;
+		pOut->uSec = sTwo.us - sOne.us;
+		pOut->bInvert = bInvert;
+		DtRelNormalize(bInvert ? &sOne : &sTwo,pOut);
+		pOut->nDays = (iB - iA) / 86400;
+		return;
+	}
 	us = usB - usA;
 	if( us < 0 ){
 		us += 1000000;
 		iB--;
 	}
 	/*
-	 * WHICH CLOCK the two instants are read on, and php has two answers.
-	 *
-	 * When both dates are in the SAME zone -- both identifiers, spelled the same
-	 * bytes -- each is read on its own, so `2010-01-01 00:00` and
-	 * `2010-08-01 00:00` in New York are seven months apart exactly, with the
-	 * hour daylight saving took not in the answer at all.
-	 *
-	 * Otherwise both are read on the EARLIER one's offset, which is timelib
-	 * subtracting `two->z - one->z` from a field-wise difference and comes to
-	 * the same thing. So the same pair with the second date spelled
-	 * `america/new_york` -- the same place, a different spelling, and to php a
-	 * different zone -- is seven months LESS AN HOUR. The comparison really is
-	 * byte-exact: `US/Eastern` is the same data and not the same zone either.
-	 *
-	 * With no database in the build no zone's offset can vary, so the two arms
-	 * agree and this is the single offset the code always applied.
+	 * The SAME zone: both identifiers spelled the same bytes, or the same kind
+	 * of fixed zone at the same total offset. Each date is read on its own
+	 * clock, so `2010-01-01 00:00` and `2010-08-01 00:00` in New York are seven
+	 * months apart exactly, with the hour daylight saving took not in the answer
+	 * at all. (The same pair with the second date spelled `america/new_york` is
+	 * two zones to php -- the comparison is byte-exact -- and the arm above
+	 * answers seven months LESS AN HOUR.)
 	 */
-	iOffA = bInvert ? iOff2 : iOff1;
-	iOffB = bInvert ? iOff1 : iOff2;
 	iLa = iA + iOffA;
-	iLb = iB + (bSameZone ? iOffB : iOffA);
+	iLb = iB + iOffB;
 	daysA = DtFloorDiv(iLa,86400);
 	daysB = DtFloorDiv(iLb,86400);
 	sA = iLa - daysA*86400;
@@ -3300,82 +3386,15 @@ static void DtCivilDiff(sxi64 iTs1,int uSec1,sxi32 iOff1,sxi64 iTs2,int uSec2,sx
  * a fall-back night `01:14 EST - 18:38 EDT` is 7h36m of elapsed time, where the
  * clocks alone say 6h36m.
  */
-typedef struct dt_wall dt_wall;
-struct dt_wall
-{
-	sxi64 sse,y,mo,d,h,i,s,us;
-	sxi32 z;
-	int dst;
-};
 static void DtWallOf(int iTz,sxi64 iTs,int uSec,sxi32 iOff,dt_wall *p)
 {
-	sxi64 iLocal = iTs + iOff,iDays = DtFloorDiv(iLocal,86400),iSecs,y;
-	int mo,d,bDst = 0,nAbbr;
+	int bDst = 0,nAbbr;
 	sxi32 iZoneOff;
 	const char *zAbbr;
-	iSecs = iLocal - iDays * 86400;
-	DtCivilFromDays(iDays,&y,&mo,&d);
-	p->sse = iTs;
-	p->y = y;
-	p->mo = mo;
-	p->d = d;
-	p->h = iSecs / 3600;
-	p->i = (iSecs / 60) % 60;
-	p->s = iSecs % 60;
-	p->us = uSec;
-	p->z = iOff;
+	DtWallLocal(iTs,uSec,iOff,p);
 	if( PH7_TzOffsetAt(iTz,iTs,&iZoneOff,&bDst,&zAbbr,&nAbbr) ){
 		p->dst = bDst;
-	}else{
-		p->dst = 0;
 	}
-}
-/* timelib's do_range_limit: fold *a into [start,end) and carry into *b */
-static void DtRangeLimit(sxi64 iStart,sxi64 iEnd,sxi64 iAdj,sxi64 *a,sxi64 *b)
-{
-	if( *a < iStart ){
-		sxi64 aPlus1 = *a + 1;
-		*b -= (iStart - aPlus1) / iAdj + 1;
-		*a += iAdj * ((iStart - aPlus1) / iAdj);
-		*a += iAdj;
-	}
-	if( *a >= iEnd ){
-		*b += *a / iAdj;
-		*a -= iAdj * (*a / iAdj);
-	}
-}
-/* timelib_do_rel_normalize, its month borrow walking from the base date */
-static void DtRelNormalize(const dt_wall *pBase,dt_diff *p)
-{
-	sxi64 year = pBase->y,month = pBase->mo;
-	DtRangeLimit(0,1000000,1000000,&p->uSec,&p->s);
-	DtRangeLimit(0,60,60,&p->s,&p->i);
-	DtRangeLimit(0,60,60,&p->i,&p->h);
-	DtRangeLimit(0,24,24,&p->h,&p->d);
-	DtRangeLimit(0,12,12,&p->m,&p->y);
-	DtRangeLimit(1,13,12,&month,&year);
-	if( !p->bInvert ){
-		while( p->d < 0 ){
-			month--;
-			if( month < 1 ){
-				month += 12;
-				year--;
-			}
-			p->d += DtDaysInMonth(year,(int)month);
-			p->m--;
-		}
-	}else{
-		while( p->d < 0 ){
-			p->d += DtDaysInMonth(year,(int)month);
-			p->m--;
-			month++;
-			if( month > 12 ){
-				month -= 12;
-				year++;
-			}
-		}
-	}
-	DtRangeLimit(0,12,12,&p->m,&p->y);
 }
 static int DtWallAfter(const dt_wall *a,const dt_wall *b)
 {
@@ -6120,6 +6139,24 @@ static int DtSameZone(ph7_class_instance *pA,ph7_class_instance *pB)
 	}
 	return nA == nB && (nA == 0 || SyMemcmp(zA,zB,(sxu32)nA) == 0);
 }
+/* timelib_same_timezone: one identifier, or the same kind of fixed zone at the
+ * same total offset */
+static int DtSameTimezone(ph7_class_instance *pA,ph7_class_instance *pB)
+{
+	const char *zA,*zB;
+	int nA,nB,iKindA,iKindB;
+	PH7_NativeAttrStr(pA,DT_NAME,&zA,&nA);
+	PH7_NativeAttrStr(pB,DT_NAME,&zB,&nB);
+	iKindA = DtZoneKindOf(pA,DT_ZKIND,zA,nA);
+	iKindB = DtZoneKindOf(pB,DT_ZKIND,zB,nB);
+	if( iKindA != iKindB ){
+		return 0;
+	}
+	if( iKindA == DT_ZONE_ID ){
+		return DtSameZone(pA,pB);
+	}
+	return PH7_NativeAttrInt(pA,DT_OFF) == PH7_NativeAttrInt(pB,DT_OFF);
+}
 /* The DateInterval two dates differ by. Shared with the date_diff() alias. */
 static int DtDiffResult(ph7_context *pCtx,ph7_class_instance *pBase,
 	ph7_class_instance *pTarget,int bAbsolute)
@@ -6143,7 +6180,7 @@ static int DtDiffResult(ph7_context *pCtx,ph7_class_instance *pBase,
 	DtCivilDiff(PH7_NativeAttrInt(pBase,DT_TS),(int)PH7_NativeAttrInt(pBase,DT_US),
 		(sxi32)PH7_NativeAttrInt(pBase,DT_OFF),
 		PH7_NativeAttrInt(pTarget,DT_TS),(int)PH7_NativeAttrInt(pTarget,DT_US),
-		(sxi32)PH7_NativeAttrInt(pTarget,DT_OFF),DtSameZone(pBase,pTarget),&sDiff);
+		(sxi32)PH7_NativeAttrInt(pTarget,DT_OFF),DtSameTimezone(pBase,pTarget),&sDiff);
 	pIv = DtNewInstance(pVm,pIvClass);
 	if( pIv == 0 ){
 		return PH7_ContextMemoryError(pCtx);
@@ -7557,7 +7594,8 @@ static int vm_builtin_DateInterval_construct(ph7_context *pCtx,int nArg,ph7_valu
 	}else if( sScan.bStart && sScan.bEnd ){
 		dt_diff sDiff;
 		DtCivilDiff(sScan.sStart.iTs,sScan.sStart.uSec,sScan.sStart.iOff,
-			sScan.sEnd.iTs,sScan.sEnd.uSec,sScan.sEnd.iOff,1,&sDiff);
+			sScan.sEnd.iTs,sScan.sEnd.uSec,sScan.sEnd.iOff,
+			sScan.sStart.iOff == sScan.sEnd.iOff,&sDiff);
 		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"y",sDiff.y);
 		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"m",sDiff.m);
 		PH7_NativeSetAttrInt(pCtx->pVm,pThis,"d",sDiff.d);
