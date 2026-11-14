@@ -2308,9 +2308,11 @@ PH7_PRIVATE sxi32 PH7_PcreRegitApply(
  *    php prints Oniguruma's. The diagnostic's shape -- a warning naming the
  *    function, "mbregex compile err: ", and a false return -- is php's.
  *
- * The subject is matched as bytes; only UTF-8 is handed to PCRE2 as text
- * (with UCP, so `\w` covers the same letters Oniguruma's does). Every
- * offset this family reports or takes is a byte offset, which is php's.
+ * PCRE2 reads only bytes and UTF-8, so text of every other regex encoding
+ * is shown to it as UTF-8 and its offsets mapped back (mbre_row, mbre_text);
+ * UTF-8 goes as it is, with UCP so `\w` covers the letters Oniguruma's does.
+ * Every offset this family reports or takes is a byte offset of the
+ * subject, which is php's.
  * ====================================================================== */
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 
@@ -2566,6 +2568,732 @@ static int MbReOnigNameError(ph7_context *pCtx,int errcode,const char *z,int n,P
 		return 0;
 	}
 }
+/*
+ * The names mbstring's REGEX side accepts. It is not the encoding list: php
+ * asks Oniguruma's own name table (php_mbregex.c's enc_name_map), whose rows
+ * are fewer and spelled differently -- `latin1`, `cp1252`, `8bit` and the UCS-2
+ * family are refused there, while `CP932` is taken. A row's first name is what
+ * mb_regex_encoding() answers and what the "not valid" warning names. The name
+ * given must ALSO be one mbstring itself knows (php_mb_regex_set_mbctype asks
+ * mbfl_name2encoding too), which drops `UJIS`, `GB-2312`, `KOI-8R`, `US_ASCII`,
+ * `ISO646` and the ISO-8859-11 row -- php refuses those -- and it is THAT
+ * encoding, not the row's, a pattern and a subject must be valid text of.
+ * (php's KOI8 row is left out: mbstring knows neither of its names.)
+ *
+ * Each row also says how this engine matches text of it, as PCRE2 reads only
+ * bytes and UTF-8. UTF8 hands the subject over as it is, BYTE matches ASCII's
+ * bytes. UNI rows -- UTF-16/32, KOI8-R and the ISO-8859 parts -- are decoded
+ * to Unicode and matched under Unicode's classes, which is what Oniguruma's
+ * tables for them are. MB2 rows are the CJK multibyte encodings, which
+ * Oniguruma matches by CODE VALUE (a character's bytes read as one number) so
+ * that a range runs in the encoding's own order, under ASCII classes in which
+ * every multibyte character is also a word, graph and print character
+ * (onigenc_mb2_is_code_ctype) and no non-ASCII letter has a case. Each of
+ * their characters becomes a private code point that keeps that order and
+ * sits above every cased letter: a double byte 0x20000 plus its code, EUC-JP's
+ * 0x8F triple 0x30000 plus its last two bytes, EUC-TW's 0x8E quadruple 0x40000
+ * plus its place in the sixteen 94x94 planes.
+ */
+#define MBRE_UTF8 0
+#define MBRE_BYTE 1
+#define MBRE_UNI  2
+#define MBRE_MB2  3
+/* the MB2 byte structures: Oniguruma's lead-byte length tables */
+#define MBRE_LEAD_EUCJP 1   /* 0x8E -> 2, 0x8F -> 3, 0xA1-0xFE -> 2 */
+#define MBRE_LEAD_SJIS  2   /* 0x81-0x9F and 0xE0-0xFC -> 2 */
+#define MBRE_LEAD_EUC   3   /* 0xA1-0xFE -> 2: EUC-CN, EUC-KR */
+#define MBRE_LEAD_EUCTW 4   /* 0x8E -> 4, 0xA1-0xFE -> 2 */
+#define MBRE_LEAD_BIG5  5   /* as EUC, with other trail bytes */
+#define MBRE_SB         1   /* (a UNI row's iLead) one byte, one character */
+typedef struct mbre_row mbre_row;
+struct mbre_row {
+	const char *zNames;   /* NUL-separated; the first is the row's answer */
+	const char *zDecode;  /* UNI: the mbstring encoding that decodes it */
+	sxu8 iKind;
+	sxu8 iLead;           /* MB2: its byte structure; UNI: MBRE_SB or 0 */
+};
+static const mbre_row aMbReRow[] = {
+	{ "UTF-8\0UTF8\0", 0, MBRE_UTF8, 0 },   /* row 0: what a zeroed VM holds */
+	{ "EUC-JP\0EUCJP\0X-EUC-JP\0UJIS\0EUCJP-WIN\0", 0, MBRE_MB2, MBRE_LEAD_EUCJP },
+	{ "UTF-16\0UTF-16BE\0", "UTF-16BE", MBRE_UNI, 0 },
+	{ "UTF-16LE\0", "UTF-16LE", MBRE_UNI, 0 },
+	{ "UCS-4\0UTF-32\0UTF-32BE\0", "UCS-4", MBRE_UNI, 0 },
+	{ "UCS-4LE\0UTF-32LE\0", "UCS-4LE", MBRE_UNI, 0 },
+	{ "SJIS\0CP932\0MS932\0SHIFT_JIS\0SJIS-WIN\0WINDOWS-31J\0", 0, MBRE_MB2, MBRE_LEAD_SJIS },
+	{ "BIG5\0BIG-5\0BIGFIVE\0CN-BIG5\0BIG-FIVE\0", 0, MBRE_MB2, MBRE_LEAD_BIG5 },
+	{ "EUC-CN\0EUCCN\0EUC_CN\0GB-2312\0GB2312\0", 0, MBRE_MB2, MBRE_LEAD_EUC },
+	{ "EUC-TW\0EUCTW\0EUC_TW\0", 0, MBRE_MB2, MBRE_LEAD_EUCTW },
+	{ "EUC-KR\0EUCKR\0EUC_KR\0", 0, MBRE_MB2, MBRE_LEAD_EUC },
+	{ "KOI8R\0KOI8-R\0KOI-8R\0", "KOI8-R", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-1\0ISO8859-1\0", "ISO-8859-1", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-2\0ISO8859-2\0", "ISO-8859-2", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-3\0ISO8859-3\0", "ISO-8859-3", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-4\0ISO8859-4\0", "ISO-8859-4", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-5\0ISO8859-5\0", "ISO-8859-5", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-6\0ISO8859-6\0", "ISO-8859-6", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-7\0ISO8859-7\0", "ISO-8859-7", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-8\0ISO8859-8\0", "ISO-8859-8", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-9\0ISO8859-9\0", "ISO-8859-9", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-10\0ISO8859-10\0", "ISO-8859-10", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-11\0ISO8859-11\0", "ISO-8859-11", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-13\0ISO8859-13\0", "ISO-8859-13", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-14\0ISO8859-14\0", "ISO-8859-14", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-15\0ISO8859-15\0", "ISO-8859-15", MBRE_UNI, MBRE_SB },
+	{ "ISO-8859-16\0ISO8859-16\0", "ISO-8859-16", MBRE_UNI, MBRE_SB },
+	{ "ASCII\0US-ASCII\0US_ASCII\0ISO646\0", 0, MBRE_BYTE, 0 },
+};
+static const mbre_row * MbReRowOf(ph7_vm *pVm)
+{
+	return &aMbReRow[pVm->iMbReRow < SX_ARRAYSIZE(aMbReRow) ? pVm->iMbReRow : 0];
+}
+/* The encoding-table index for a regex encoding name, or -1; *pRow gets its
+ * row. php compares C strings, so the name ends at its first NUL. */
+PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName,int *pRow)
+{
+	sxu32 i;
+	int n = 0;
+	while( n < nName && zName[n] ){
+		n++;
+	}
+	for( i = 0 ; n > 0 && i < SX_ARRAYSIZE(aMbReRow) ; i++ ){
+		const char *z;
+		for( z = aMbReRow[i].zNames ; z[0] ; z += SyStrlen(z) + 1 ){
+			if( (int)SyStrlen(z) == n && SyStrnicmp(z,zName,(sxu32)n) == 0 ){
+				int iName = PH7_MbEncodingLookup(zName,n);
+				const char *zDec = aMbReRow[i].zDecode;
+				if( iName < 0 || (zDec && PH7_MbEncodingLookup(zDec,(int)SyStrlen(zDec)) < 0) ){
+					return -1;
+				}
+				*pRow = (int)i;
+				return iName;
+			}
+		}
+	}
+	return -1;
+}
+/* An MB2 character's byte length, by its lead byte (Oniguruma's tables) */
+static sxu32 MbReMb2Len(int iLead,unsigned char c)
+{
+	switch( iLead ){
+	case MBRE_LEAD_EUCJP: return c == 0x8F ? 3 : (c == 0x8E || (c >= 0xA1 && c <= 0xFE)) ? 2 : 1;
+	case MBRE_LEAD_SJIS:  return ((c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC)) ? 2 : 1;
+	case MBRE_LEAD_EUCTW: return c == 0x8E ? 4 : (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
+	default:              return (c >= 0xA1 && c <= 0xFE) ? 2 : 1;
+	}
+}
+/* One character of an MB2 row: its byte length by the lead byte's table, and
+ * its private code point. A character cut short by the end of the text is its
+ * lead byte alone, as Oniguruma reads a byte it cannot pair. */
+static sxu32 MbReMb2Code(int iLead,const unsigned char *z,sxu32 n,sxu32 *pLen)
+{
+	unsigned int c = z[0];
+	sxu32 k = MbReMb2Len(iLead,z[0]);
+	if( k > n ){
+		k = 1;
+	}
+	*pLen = k;
+	switch( k ){
+	case 2:
+		return 0x20000 + (c << 8 | z[1]);
+	case 3:
+		return 0x30000 + ((sxu32)z[1] << 8 | z[2]);
+	case 4: {
+		/* the plane byte and the two in it, each counted from 0xA1 */
+		sxu32 p = (sxu32)(z[1] - 0xA1) & 0x0F;
+		sxu32 r = z[2] >= 0xA1 ? (sxu32)(z[2] - 0xA1) : 0;
+		sxu32 q = z[3] >= 0xA1 ? (sxu32)(z[3] - 0xA1) : 0;
+		return 0x40000 + p * 0x2400 + (r > 0x5F ? 0x5F : r) * 0x60 + (q > 0x5F ? 0x5F : q);
+	}
+	default:
+		return c;
+	}
+}
+/* One character of a UTF-8 subject read where Oniguruma would: a well-formed
+ * sequence is its code point, any other byte stands alone as its own value. */
+static sxu32 MbReUtf8Code(const unsigned char *z,sxu32 n,sxu32 *pLen)
+{
+	unsigned int c = z[0];
+	sxu32 k,i,cp;
+	if( c < 0xC2 || c > 0xF4 ){
+		*pLen = 1;
+		return c;
+	}
+	k = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+	cp = c & (0x3F >> (k - 1));
+	for( i = 1 ; i < k ; ++i ){
+		if( i >= n || (z[i] & 0xC0) != 0x80 ){
+			*pLen = 1;
+			return c;
+		}
+		cp = cp << 6 | (z[i] & 0x3F);
+	}
+	if( (k == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ){
+		*pLen = 1;
+		return c;
+	}
+	*pLen = k;
+	return cp;
+}
+/* One character of z[0..n-1] under a row, as the code point PCRE2 is shown */
+static sxu32 MbReRowCode(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,sxu32 *pLen)
+{
+	sxu32 cp;
+	if( pRow->iKind == MBRE_MB2 ){
+		return MbReMb2Code(pRow->iLead,(const unsigned char *)z,n,pLen);
+	}
+	if( pRow->iKind != MBRE_UNI ){
+		return MbReUtf8Code((const unsigned char *)z,n,pLen);
+	}
+	cp = PH7_MbDecodeAt(z,n,iDecode,pLen);
+	if( *pLen < 1 || *pLen > n ){
+		*pLen = 1;
+	}
+	if( cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) ){
+		if( pRow->iLead != MBRE_SB ){
+			/* a UTF-16/32 unit that is no character, or a unit cut short by
+			 * the end: Oniguruma reads it as a unit that is no letter, no
+			 * digit, nothing a literal names */
+			return 0xFFFF;
+		}
+		/* not a character: its byte stands alone */
+		*pLen = 1;
+		cp = (unsigned char)z[0];
+	}
+	return cp;
+}
+/* cp as UTF-8 at z, answering its length (at most 4) */
+static sxu32 MbReUtf8Put(unsigned char *z,sxu32 cp)
+{
+	if( cp < 0x80 ){ z[0] = (unsigned char)cp; return 1; }
+	if( cp < 0x800 ){ z[0] = (unsigned char)(0xC0 | cp >> 6); z[1] = (unsigned char)(0x80 | (cp & 0x3F)); return 2; }
+	if( cp < 0x10000 ){
+		z[0] = (unsigned char)(0xE0 | cp >> 12); z[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+		z[2] = (unsigned char)(0x80 | (cp & 0x3F));
+		return 3;
+	}
+	z[0] = (unsigned char)(0xF0 | cp >> 18); z[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+	z[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F)); z[3] = (unsigned char)(0x80 | (cp & 0x3F));
+	return 4;
+}
+static int MbReRowDecodeId(const mbre_row *pRow)
+{
+	return pRow->zDecode ? PH7_MbEncodingLookup(pRow->zDecode,(int)SyStrlen(pRow->zDecode)) : -1;
+}
+/*
+ * Text of a row as PCRE2 is shown it, and the way back: aBack[u] is the text
+ * offset of the character UTF-8 byte u belongs to (aBack[nUtf] = n), aFwd[o]
+ * the UTF-8 offset a search from text offset o starts at -- the next
+ * character's, for an offset inside one.
+ *
+ * php steps a zero-width match ONE BYTE (mb_ereg_replace, mb_split), and
+ * Oniguruma then searches from inside a character, reading the bytes from
+ * there as characters of their own while what lies BEHIND the start is still
+ * the whole character it falls in (\b looks back at that). PCRE2 cannot start
+ * inside a character, so the text is cut there: the character the cut falls
+ * in stays whole before the cut, and the decoding starts over at the cut.
+ *
+ * Every character is at most twice its bytes in UTF-8 (a lone byte is below
+ * 0x100, an MB2 pair at most four, a UTF-16 unit three), and the buffers are
+ * malloc()ed because the one cached text outlives the VM that made it.
+ */
+typedef struct mbre_text mbre_text;
+struct mbre_text {
+	char *zSrc;      /* the text this is for, under which row */
+	sxu32 nSrc;
+	int iRow;
+	char *zUtf;
+	sxu32 nUtf;
+	sxu32 *aBack;
+	sxu32 *aFwd;
+};
+static mbre_text sMbReText = { 0, 0, -1, 0, 0, 0, 0 };
+/* A loop matching one subject again and again (mb_ereg_replace, mb_split)
+ * PINS it: while the pin holds, the cached text is known to be that subject's
+ * without comparing it byte by byte at every step. Any rebuild drops the pin
+ * (a callback may have matched another subject meanwhile); the next step that
+ * finds the pinned subject cached again takes it back up. */
+static struct {
+	const char *zSub;   /* the pinned subject, 0 = none */
+	sxu32 nSub;
+	int bOk;            /* the cache holds it */
+} sMbRePin = { 0, 0, 0 };
+static void MbReTextFree(mbre_text *p)
+{
+	free(p->zSrc); free(p->zUtf); free(p->aBack); free(p->aFwd);
+	p->zSrc = p->zUtf = 0;
+	p->aBack = p->aFwd = 0;
+	p->nSrc = p->nUtf = 0;
+	p->iRow = -1;
+}
+/* Fill p for zSrc[0..nSrc-1] under the VM's regex row; with bMaps the two
+ * offset maps too. Answers 0, or -1 when out of memory. */
+static int MbReTextBuild(ph7_vm *pVm,mbre_text *p,const char *zSrc,sxu32 nSrc,int bMaps)
+{
+	const mbre_row *pRow = MbReRowOf(pVm);
+	int iDecode = MbReRowDecodeId(pRow);
+	sxu32 o = 0,u = 0,k,j;
+	if( bMaps ){
+		sMbRePin.bOk = 0;
+	}
+	MbReTextFree(p);
+	p->zUtf = (char *)malloc(2 * (size_t)nSrc + 1);
+	if( bMaps ){
+		p->zSrc = (char *)malloc((size_t)nSrc + 1);
+		p->aBack = (sxu32 *)malloc((2 * (size_t)nSrc + 1) * sizeof(sxu32));
+		p->aFwd = (sxu32 *)malloc(((size_t)nSrc + 1) * sizeof(sxu32));
+	}
+	if( p->zUtf == 0 || (bMaps && (p->zSrc == 0 || p->aBack == 0 || p->aFwd == 0)) ){
+		MbReTextFree(p);
+		return -1;
+	}
+	while( o < nSrc ){
+		sxu32 cp,w;
+		cp = MbReRowCode(pRow,iDecode,&zSrc[o],nSrc - o,&k);
+		w = MbReUtf8Put((unsigned char *)&p->zUtf[u],cp);
+		if( bMaps ){
+			p->aFwd[o] = u;
+			for( j = 1 ; j < k ; ++j ){
+				p->aFwd[o + j] = u + w;
+			}
+			for( j = 0 ; j < w ; ++j ){
+				p->aBack[u + j] = o;
+			}
+		}
+		u += w;
+		o += k;
+	}
+	p->nUtf = u;
+	if( bMaps ){
+		p->aFwd[nSrc] = u;
+		p->aBack[u] = nSrc;
+		if( nSrc > 0 ){
+			SyMemcpy(zSrc,p->zSrc,nSrc);
+		}
+		p->nSrc = nSrc;
+		p->iRow = (int)pVm->iMbReRow;
+	}
+	return 0;
+}
+/* The cached subject text; 0 when out of memory */
+static mbre_text * MbReSubjectText(ph7_vm *pVm,const char *zSub,sxu32 nSub)
+{
+	mbre_text *p = &sMbReText;
+	int bPinned = sMbRePin.zSub == zSub && sMbRePin.nSub == nSub && zSub != 0;
+	if( p->zSrc && p->iRow == (int)pVm->iMbReRow && p->nSrc == nSub
+		&& ((bPinned && sMbRePin.bOk) || nSub == 0 || SyMemcmp(p->zSrc,zSub,nSub) == 0) ){
+		sMbRePin.bOk = bPinned;
+		return p;
+	}
+	if( MbReTextBuild(pVm,p,zSub,nSub,1) != 0 ){
+		return 0;
+	}
+	sMbRePin.bOk = bPinned;
+	return p;
+}
+/* The text cut at iCut (above), spliced out of the uncut one: its middle runs
+ * from the start of the character the cut falls in to the first offset past
+ * the cut at which the two decodings meet again, and only the middle has a
+ * map of its own. It is a WINDOW of the text: nBehind characters before the
+ * middle (what a look-behind can reach) and some nAhead bytes after it, so
+ * that a replace stepping through every byte of a long text does not copy the
+ * whole text at each step; a match that runs into the window's end is tried
+ * again over the whole text. */
+typedef struct mbre_cut mbre_cut;
+struct mbre_cut {
+	char *zUtf;
+	sxu32 nUtf;
+	sxu32 uPre;           /* the uncut text's offset the window starts at */
+	sxu32 uMid,uMidEnd;   /* the middle, in the cut text */
+	sxu32 uSuffix;        /* the uncut text's offset uMidEnd stands for */
+	sxu32 *aMid;          /* text offsets of the middle's bytes */
+	sxu32 uStart;         /* the cut, in the cut text */
+	int bToEnd;           /* the window runs to the end of the text */
+};
+static int MbReCutBuild(ph7_vm *pVm,const mbre_text *pT,const char *zSub,sxu32 nSub,sxu32 iCut,
+	sxu32 nBehind,sxu32 nAhead,mbre_cut *c)
+{
+	const mbre_row *pRow = MbReRowOf(pVm);
+	int iDecode = MbReRowDecodeId(pRow);
+	sxu32 s0 = pT->aBack[pT->aFwd[iCut] - 1];
+	sxu32 o,r,u,k,j,w,uMid,uEnd,i;
+	/* where the decoding from the cut meets the uncut one again -- which it
+	 * may never do (EUC text of double bytes read from an odd offset), so
+	 * the look ends with the window */
+	for( r = iCut ; r < nSub && r - iCut <= nAhead ; r += k ){
+		if( r > iCut && pT->aBack[pT->aFwd[r]] == r ){
+			break;
+		}
+		MbReRowCode(pRow,iDecode,&zSub[r],nSub - r,&k);
+	}
+	if( r > nSub ){
+		r = nSub;
+	}
+	uMid = pT->aFwd[s0];
+	c->uSuffix = pT->aFwd[r];
+	/* the window: nBehind characters back, nAhead bytes on (to a character
+	 * start) */
+	c->uPre = uMid;
+	for( i = 0 ; i < nBehind && c->uPre > 0 ; ++i ){
+		do{ c->uPre--; }while( c->uPre > 0 && ((unsigned char)pT->zUtf[c->uPre] & 0xC0) == 0x80 );
+	}
+	if( r < nSub && pT->aBack[pT->aFwd[r]] != r ){
+		uEnd = c->uSuffix = pT->aFwd[r];   /* never met: the window ends with the middle */
+	}else{
+		uEnd = pT->nUtf - c->uSuffix > nAhead ? c->uSuffix + nAhead : pT->nUtf;
+	}
+	while( uEnd < pT->nUtf && ((unsigned char)pT->zUtf[uEnd] & 0xC0) == 0x80 ){
+		uEnd++;
+	}
+	c->bToEnd = uEnd == pT->nUtf && r == nSub;
+	c->uMid = uMid - c->uPre;
+	/* the whole straddler, then at most two UTF-8 bytes per byte from the cut */
+	c->zUtf = (char *)malloc((size_t)(pT->aFwd[iCut] - c->uPre) + 2 * (size_t)(r - iCut) + (uEnd - c->uSuffix) + 1);
+	c->aMid = (sxu32 *)malloc(((size_t)(pT->aFwd[iCut] - uMid) + 2 * (size_t)(r - iCut) + 1) * sizeof(sxu32));
+	if( c->zUtf == 0 || c->aMid == 0 ){
+		free(c->zUtf);
+		free(c->aMid);
+		return -1;
+	}
+	SyMemcpy(&pT->zUtf[c->uPre],c->zUtf,c->uMid);
+	u = c->uMid;
+	/* the character the cut falls in, whole, as the uncut text has it */
+	w = pT->aFwd[iCut] - uMid;
+	SyMemcpy(&pT->zUtf[uMid],&c->zUtf[u],w);
+	for( j = 0 ; j < w ; ++j ){
+		c->aMid[j] = s0;
+	}
+	u += w;
+	c->uStart = u;
+	for( o = iCut ; o < r ; o += k ){
+		sxu32 cp = MbReRowCode(pRow,iDecode,&zSub[o],nSub - o,&k);
+		w = MbReUtf8Put((unsigned char *)&c->zUtf[u],cp);
+		for( j = 0 ; j < w ; ++j ){
+			c->aMid[u - c->uMid + j] = o;
+		}
+		u += w;
+	}
+	c->uMidEnd = u;
+	SyMemcpy(&pT->zUtf[c->uSuffix],&c->zUtf[u],uEnd - c->uSuffix);
+	c->nUtf = u + (uEnd - c->uSuffix);
+	return 0;
+}
+/* A cut or uncut text's UTF-8 offset back as a subject offset */
+static sxu32 MbReBack(const mbre_text *pT,const mbre_cut *c,sxu32 u)
+{
+	if( c == 0 ){
+		return pT->aBack[u];
+	}
+	if( u < c->uMid ){
+		return pT->aBack[u + c->uPre];
+	}
+	if( u < c->uMidEnd ){
+		return c->aMid[u - c->uMid];
+	}
+	return pT->aBack[u - c->uMidEnd + c->uSuffix];
+}
+/*
+ * An MB2 pattern, once it is code points, rewritten so PCRE2's ASCII classes
+ * read as Oniguruma's: every multibyte character (a private code point from
+ * 0x20000 on) is also a word character, so \w, \W, \b and \B, and the word,
+ * graph and print classes inside brackets, take that range in. A negated
+ * class item inside brackets ([\W], [[:^graph:]]) is left as it is.
+ */
+#define MBRE_MB_WIDE "\\x{20000}-\\x{10FFFF}"
+#define MBRE_MB_W    "[\\w" MBRE_MB_WIDE "]"
+#define MBRE_GR(c) ((c) >= 0xA1 && (c) <= 0xFE)
+/* Whether one character's bytes (n of them, n its full length) are a
+ * character Oniguruma takes in a hex escape -- measured against php: EUC
+ * pairs are two GR bytes, EUC-JP's 0x8E takes a kana byte and its 0x8F two GR
+ * bytes, SJIS takes the half-width kana alone and its pairs' second byte from
+ * 0x40-0x7E and 0x80-0xFC, BIG5 trails are 0x40-0x7E and GR, EUC-TW's 0x8E
+ * takes a plane byte 0xA1-0xB0 and two GR bytes; any other byte above ASCII
+ * alone is no character. */
+static int MbReMb2Valid(int iLead,const unsigned char *b,sxu32 n)
+{
+	if( n == 1 ){
+		return b[0] < 0x80 || (iLead == MBRE_LEAD_SJIS && b[0] >= 0xA1 && b[0] <= 0xDF);
+	}
+	switch( iLead ){
+	case MBRE_LEAD_EUCJP:
+		if( n == 3 ){ return b[0] == 0x8F && MBRE_GR(b[1]) && MBRE_GR(b[2]); }
+		return b[0] == 0x8E ? (b[1] >= 0xA1 && b[1] <= 0xDF) : (MBRE_GR(b[0]) && MBRE_GR(b[1]));
+	case MBRE_LEAD_SJIS:
+		return (b[1] >= 0x40 && b[1] <= 0x7E) || (b[1] >= 0x80 && b[1] <= 0xFC);
+	case MBRE_LEAD_BIG5:
+		return MBRE_GR(b[0]) && ((b[1] >= 0x40 && b[1] <= 0x7E) || MBRE_GR(b[1]));
+	case MBRE_LEAD_EUCTW:
+		if( n == 4 ){ return b[0] == 0x8E && b[1] >= 0xA1 && b[1] <= 0xB0 && MBRE_GR(b[2]) && MBRE_GR(b[3]); }
+		return MBRE_GR(b[0]) && MBRE_GR(b[1]);
+	default:
+		return MBRE_GR(b[0]) && MBRE_GR(b[1]);
+	}
+}
+static int MbReHexDigit(char c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+/* One character's bytes out as the private code point it is shown as */
+static void MbReMb2PutCode(int iLead,const unsigned char *b,sxu32 n,SyBlob *pOut)
+{
+	char zBuf[32];
+	sxu32 k;
+	sxu32 cp = MbReMb2Code(iLead,b,n,&k);
+	int nBuf;
+	if( cp < 0x80 ){
+		nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"\\x%02x",(int)cp);
+	}else{
+		nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"\\x{%x}",(unsigned int)cp);
+	}
+	SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+}
+#define MBRE_HEX_INVALID  1   /* "invalid code point value" */
+#define MBRE_HEX_SHORT    2   /* "too short multibyte code string" */
+/*
+ * A hex escape in an MB2 pattern names a CODE VALUE, not a code point: \x{a4a2}
+ * is the EUC-JP character whose bytes are A4 A2, and a run of byte escapes
+ * \xa4\xa2 spells the same character byte by byte. Each becomes the private
+ * code point; a value that is no character is php's "invalid code point
+ * value", a byte run ending inside a character its "too short multibyte code
+ * string". Answers how many pattern bytes were read, 0 for no hex escape at
+ * z[0], and parks a refusal in *piErr.
+ */
+static sxu32 MbReMb2Hex(int iLead,const char *z,sxu32 n,SyBlob *pOut,int *piErr)
+{
+	unsigned char aRun[64];
+	sxu32 i = 0,nRun = 0,k,j;
+	if( n < 3 || z[0] != '\\' || z[1] != 'x' ){
+		return 0;
+	}
+	if( z[2] == '{' ){
+		sxu32 v = 0;
+		int nDig = 0,d;
+		unsigned char b[4];
+		for( i = 3 ; i < n && (d = MbReHexDigit(z[i])) >= 0 ; ++i ){
+			if( v > 0x0FFFFFFF ){
+				v = 0xFFFFFFFF;
+			}else{
+				v = v << 4 | (sxu32)d;
+			}
+			nDig++;
+		}
+		if( nDig == 0 || i >= n || z[i] != '}' ){
+			return 0;   /* not this shape: PCRE2 says what it is */
+		}
+		i++;
+		if( v < 0x80 ){
+			SyBlobAppend(pOut,z,i);
+			return i;
+		}
+		k = v < 0x100 ? 1 : v < 0x10000 ? 2 : v < 0x1000000 ? 3 : 4;
+		for( j = 0 ; j < k ; ++j ){
+			b[j] = (unsigned char)(v >> (8 * (k - 1 - j)));
+		}
+		if( v == 0xFFFFFFFF || MbReMb2Len(iLead,b[0]) != k || !MbReMb2Valid(iLead,b,k) ){
+			*piErr = MBRE_HEX_INVALID;
+			return i;
+		}
+		MbReMb2PutCode(iLead,b,k,pOut);
+		return i;
+	}
+	/* a run of \xHH: its bytes, then its characters */
+	while( i + 2 < n && z[i] == '\\' && z[i + 1] == 'x' && MbReHexDigit(z[i + 2]) >= 0 && nRun < sizeof(aRun) ){
+		int d = MbReHexDigit(z[i + 2]),d2 = i + 3 < n ? MbReHexDigit(z[i + 3]) : -1;
+		if( d2 >= 0 ){
+			aRun[nRun++] = (unsigned char)(d << 4 | d2);
+			i += 4;
+		}else{
+			aRun[nRun++] = (unsigned char)d;
+			i += 3;
+		}
+	}
+	if( nRun == 0 ){
+		return 0;
+	}
+	for( j = 0 ; j < nRun ; j += k ){
+		k = MbReMb2Len(iLead,aRun[j]);
+		if( j + k > nRun ){
+			*piErr = MBRE_HEX_SHORT;
+			return i;
+		}
+		if( !MbReMb2Valid(iLead,&aRun[j],k) ){
+			*piErr = MBRE_HEX_INVALID;
+			return i;
+		}
+		MbReMb2PutCode(iLead,&aRun[j],k,pOut);
+	}
+	return i;
+}
+/* A hex escape under a row that is not MB2. A single-byte row's (and
+ * ASCII's) code values are its bytes: \x{v} above 0xFF is "invalid code
+ * point value", a byte is shown as the character it decodes to. Under UTF-8 a
+ * run of byte escapes spells UTF-8, one character "too short" when cut off,
+ * "invalid" when it is none. The UTF-16/32 rows' escapes are left to PCRE2. */
+static sxu32 MbReHexOther(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut,int *piErr)
+{
+	char zBuf[32];
+	unsigned char aRun[64];
+	sxu32 i,nRun = 0,j,k,cp;
+	int d,d2,nBuf;
+	if( n < 3 || z[0] != '\\' || z[1] != 'x' || (pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB) ){
+		return 0;
+	}
+	if( z[2] == '{' ){
+		sxu32 v = 0;
+		int nDig = 0;
+		if( pRow->iKind == MBRE_UTF8 ){
+			return 0;
+		}
+		for( i = 3 ; i < n && (d = MbReHexDigit(z[i])) >= 0 ; ++i ){
+			v = v > 0x0FFFFFFF ? 0xFFFFFFFF : (v << 4 | (sxu32)d);
+			nDig++;
+		}
+		if( nDig == 0 || i >= n || z[i] != '}' ){
+			return 0;
+		}
+		i++;
+		if( v > 0xFF ){
+			*piErr = MBRE_HEX_INVALID;
+			return i;
+		}
+		aRun[nRun++] = (unsigned char)v;
+	}else{
+		for( i = 0 ; i + 2 < n && z[i] == '\\' && z[i + 1] == 'x' && (d = MbReHexDigit(z[i + 2])) >= 0 && nRun < sizeof(aRun) ; ){
+			d2 = i + 3 < n ? MbReHexDigit(z[i + 3]) : -1;
+			aRun[nRun++] = (unsigned char)(d2 >= 0 ? (d << 4 | d2) : d);
+			i += d2 >= 0 ? 4 : 3;
+		}
+	}
+	for( j = 0 ; j < nRun ; j += k ){
+		k = 1;
+		cp = aRun[j];
+		if( cp >= 0x80 ){
+			if( pRow->iKind == MBRE_UTF8 ){
+				sxu32 m = cp >= 0xC2 && cp <= 0xDF ? 2 : cp >= 0xE0 && cp <= 0xEF ? 3 : cp >= 0xF0 && cp <= 0xF4 ? 4 : 0;
+				if( m == 0 ){
+					*piErr = MBRE_HEX_INVALID;
+					return i;
+				}
+				if( j + m > nRun ){
+					*piErr = MBRE_HEX_SHORT;
+					return i;
+				}
+				cp = MbReUtf8Code(&aRun[j],m,&k);
+				if( k != m ){
+					*piErr = MBRE_HEX_INVALID;
+					return i;
+				}
+			}else if( pRow->iKind == MBRE_UNI ){
+				cp = MbReRowCode(pRow,iDecode,(const char *)&aRun[j],1,&k);
+			}
+		}
+		if( cp < 0x80 || pRow->iKind == MBRE_BYTE ){
+			nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"\\x%02x",(int)cp);
+		}else{
+			nBuf = SyBufferFormat(zBuf,sizeof(zBuf),"\\x{%x}",(unsigned int)cp);
+		}
+		SyBlobAppend(pOut,zBuf,(sxu32)nBuf);
+	}
+	return i;
+}
+static int MbReHasHexEscape(const char *z,sxu32 n)
+{
+	sxu32 i;
+	for( i = 0 ; i + 1 < n ; ++i ){
+		if( z[i] == '\\' ){
+			if( z[i + 1] == 'x' ){
+				return 1;
+			}
+			i++;
+		}
+	}
+	return 0;
+}
+/* A pattern, once it is code points, rewritten where Oniguruma reads it
+ * otherwise than PCRE2 would: its hex escapes, and for an MB2 row the classes
+ * (above). Answers 0, or the MBRE_HEX_* refusal. */
+static int MbReRewrite(const mbre_row *pRow,int iDecode,const char *z,sxu32 n,SyBlob *pOut)
+{
+	int iLead = pRow->iLead,bMb2 = pRow->iKind == MBRE_MB2;
+	sxu32 i = 0,j;
+	int bClass = 0,bQuote = 0,iErr = 0;
+	while( i < n ){
+		char c = z[i];
+		if( bQuote ){
+			if( c == '\\' && i + 1 < n && z[i + 1] == 'E' ){
+				bQuote = 0;
+				SyBlobAppend(pOut,"\\E",2);
+				i += 2;
+			}else{
+				SyBlobAppend(pOut,&z[i++],1);
+			}
+			continue;
+		}
+		if( c == '\\' && i + 1 < n ){
+			char d = z[i + 1];
+			const char *zRep = 0;
+			if( d == 'x' ){
+				sxu32 nHex = bMb2 ? MbReMb2Hex(iLead,&z[i],n - i,pOut,&iErr)
+					: MbReHexOther(pRow,iDecode,&z[i],n - i,pOut,&iErr);
+				if( iErr ){
+					return iErr;
+				}
+				if( nHex > 0 ){
+					i += nHex;
+					continue;
+				}
+			}
+			if( d == 'Q' ){
+				bQuote = 1;
+			}else if( !bMb2 ){
+				/* the classes are PCRE2's own */
+			}else if( !bClass ){
+				switch( d ){
+				case 'w': zRep = MBRE_MB_W; break;
+				case 'W': zRep = "[^\\w" MBRE_MB_WIDE "]"; break;
+				case 'b': zRep = "(?:(?<=" MBRE_MB_W ")(?!" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?=" MBRE_MB_W "))"; break;
+				case 'B': zRep = "(?:(?<=" MBRE_MB_W ")(?=" MBRE_MB_W ")|(?<!" MBRE_MB_W ")(?!" MBRE_MB_W "))"; break;
+				default: break;
+				}
+			}else if( d == 'w' ){
+				zRep = "\\w" MBRE_MB_WIDE;
+			}
+			if( zRep ){
+				SyBlobAppend(pOut,zRep,(sxu32)SyStrlen(zRep));
+			}else{
+				SyBlobAppend(pOut,&z[i],2);
+			}
+			i += 2;
+			continue;
+		}
+		if( !bClass ){
+			SyBlobAppend(pOut,&z[i++],1);
+			if( c == '[' ){
+				bClass = 1;
+				if( i < n && z[i] == '^' ){ SyBlobAppend(pOut,&z[i++],1); }
+				if( i < n && z[i] == ']' ){ SyBlobAppend(pOut,&z[i++],1); }
+			}
+			continue;
+		}
+		if( c == '[' && i + 1 < n && z[i + 1] == ':' ){
+			for( j = i + 2 ; j + 1 < n && !(z[j] == ':' && z[j + 1] == ']') ; ++j ){}
+			if( j + 1 < n ){
+				sxu32 nItem = j + 2 - i;
+				SyBlobAppend(pOut,&z[i],nItem);
+				if( bMb2 && ((nItem == 9 && (SyMemcmp(&z[i],"[:graph:]",9) == 0 || SyMemcmp(&z[i],"[:print:]",9) == 0))
+					|| (nItem == 8 && SyMemcmp(&z[i],"[:word:]",8) == 0)) ){
+					SyBlobAppend(pOut,MBRE_MB_WIDE,(sxu32)SyStrlen(MBRE_MB_WIDE));
+				}
+				i = j + 2;
+				continue;
+			}
+		}
+		if( c == ']' ){
+			bClass = 0;
+		}
+		SyBlobAppend(pOut,&z[i++],1);
+	}
+	return 0;
+}
 static void MbReSearchDropRegs(ph7_vm *pVm);
 /* iSyntax is the syntax letter the caller compiles under, or -1 for the
  * stateful search re-reading its own parked pattern. */
@@ -2584,19 +3312,23 @@ static pcre2_code * MbReCompile(
 	SXUNUSED(zFunc);   /* (the warning context names the function) */
 	sxu32 nCapture, nKey;
 	char *zKey;
-	int bUtf8 = PH7_MbEncodingIsUtf8(pVm->iMbReEnc);
+	const mbre_row *pRow = MbReRowOf(pVm);
+	const char *zSrc = zPat;
+	int nSrc = nPat;
+	mbre_text sPatText = { 0, 0, -1, 0, 0, 0, 0 };
+	SyBlob sRewrite;
 
 	if( iSyntax >= 0 && !PH7_MbBufferValid(zPat,(sxu32)nPat,pVm->iMbReEnc) ){
 		/* php asks before it looks in its cache, so this refusal leaves the
 		 * stateful search alone (php_mbregex_compile_pattern) */
 		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-			"Pattern is not valid under %s encoding",PH7_MbEncodingCanonical(pVm->iMbReEnc));
+			"Pattern is not valid under %s encoding",pRow->zNames);
 		return 0;
 	}
 	if( iSyntax >= 0 && pVm->zMbRePat && pVm->nMbRePat == (sxu32)nPat
 		&& SyMemcmp(pVm->zMbRePat,zPat,(sxu32)nPat) == 0
 		&& (pVm->iMbReOptCur != iOpt || (int)pVm->iMbReSynCur != iSyntax
-			|| pVm->iMbReEncCur != pVm->iMbReEnc) ){
+			|| pVm->iMbReEncCur != (int)pVm->iMbReRow) ){
 		/* php caches ONE compiled regex per pattern TEXT, and the stateful
 		 * search holds a pointer to its entry. The same text compiled under
 		 * other options, syntax or encoding replaces that entry, and php then
@@ -2615,14 +3347,44 @@ static pcre2_code * MbReCompile(
 		&& SyMemcmp(sMbReCache.zKey,zPat,(sxu32)nPat) == 0
 		&& sMbReCache.zKey[nPat] == (char)(iOpt & 0xFF)
 		&& sMbReCache.zKey[nPat+1] == (char)((iOpt >> 8) & 0xFF)
-		&& sMbReCache.zKey[nPat+2] == (char)bUtf8 ){
+		&& sMbReCache.zKey[nPat+2] == (char)pVm->iMbReRow ){
 		*pCapture = sMbReCache.nCapture;
 		return sMbReCache.pCode;
 	}
-	if( bUtf8 ){
+	if( pRow->iKind != MBRE_BYTE ){
 		/* UCP so that \w, \d and the POSIX classes cover what Oniguruma's do
-		 * over UTF-8: mb_ereg('(\w+)','héllo') answers the whole word. */
-		compileOpts |= PCRE2_UTF | PCRE2_UCP;
+		 * over Unicode: mb_ereg('(\w+)','héllo') answers the whole word. An
+		 * MB2 row's classes are ASCII ones, widened by the rewrite. */
+		compileOpts |= PCRE2_UTF;
+		if( pRow->iKind != MBRE_MB2 ){
+			compileOpts |= PCRE2_UCP;
+		}
+	}
+	SyBlobInit(&sRewrite,&pVm->sAllocator);
+	if( pRow->iKind == MBRE_UNI || pRow->iKind == MBRE_MB2 ){
+		/* the pattern as the code points the subject will be shown as */
+		if( MbReTextBuild(pVm,&sPatText,zPat,(sxu32)nPat,0) != 0 ){
+			return 0;
+		}
+		zSrc = sPatText.zUtf;
+		nSrc = (int)sPatText.nUtf;
+	}
+	if( pRow->iKind == MBRE_MB2 || (!(pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB)
+			&& MbReHasHexEscape(zSrc,(sxu32)nSrc)) ){
+		/* hex escapes name code values; MB2 classes widen (MbReRewrite) */
+		int iErr = MbReRewrite(pRow,MbReRowDecodeId(pRow),zSrc,(sxu32)nSrc,&sRewrite);
+		if( iErr ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,"mbregex compile err: %s",
+				iErr == MBRE_HEX_SHORT ? "too short multibyte code string" : "invalid code point value");
+			MbReTextFree(&sPatText);
+			SyBlobRelease(&sRewrite);
+			return 0;
+		}
+		zSrc = (const char *)SyBlobData(&sRewrite);
+		nSrc = (int)SyBlobLength(&sRewrite);
+		if( zSrc == 0 ){
+			zSrc = "";
+		}
 	}
 	if( iOpt & MBRE_OPT_IGNORECASE ){ compileOpts |= PCRE2_CASELESS; }
 	if( iOpt & MBRE_OPT_EXTEND ){ compileOpts |= PCRE2_EXTENDED; }
@@ -2630,7 +3392,7 @@ static pcre2_code * MbReCompile(
 	if( (iOpt & MBRE_OPT_SINGLELINE) == 0 ){ compileOpts |= PCRE2_MULTILINE; }
 	/* Oniguruma lets several groups wear one name */
 	compileOpts |= PCRE2_DUPNAMES;
-	pCode = pcre2_compile((PCRE2_SPTR)zPat,(PCRE2_SIZE)nPat,compileOpts,
+	pCode = pcre2_compile((PCRE2_SPTR)zSrc,(PCRE2_SIZE)nSrc,compileOpts,
 		&errcode,&erroffset,NULL);
 	if( pCode ){
 		uint32_t nNames = 0;
@@ -2640,28 +3402,33 @@ static pcre2_code * MbReCompile(
 			 * (ruby syntax's ONIG_SYN_CAPTURE_ONLY_NAMED_GROUP), so a
 			 * numbered reference has nothing to name and is refused */
 			pcre2_code_free(pCode);
-			if( MbReHasNumberedRef(zPat,nPat) ){
+			if( MbReHasNumberedRef(zSrc,nSrc) ){
 				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
 					"mbregex compile err: numbered backref/call is not allowed. (use name)");
+				MbReTextFree(&sPatText);
+				SyBlobRelease(&sRewrite);
 				return 0;
 			}
-			pCode = pcre2_compile((PCRE2_SPTR)zPat,(PCRE2_SIZE)nPat,
+			pCode = pcre2_compile((PCRE2_SPTR)zSrc,(PCRE2_SIZE)nSrc,
 				compileOpts | PCRE2_NO_AUTO_CAPTURE,&errcode,&erroffset,NULL);
 		}
 	}
 	if( pCode == 0 ){
 		PCRE2_UCHAR errbuf[256];
 		const char *zOnig;
-		if( MbReOnigNameError(pCtx,errcode,zPat,nPat,erroffset) ){
-			return 0;
+		if( !MbReOnigNameError(pCtx,errcode,zSrc,nSrc,erroffset) ){
+			zOnig = MbregexOnigWords(errcode,zSrc,nSrc);
+			pcre2_get_error_message(errcode,errbuf,sizeof(errbuf));
+			/* (the context prefixes the function's name itself) */
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"mbregex compile err: %s",zOnig ? zOnig : (const char *)errbuf);
 		}
-		zOnig = MbregexOnigWords(errcode,zPat,nPat);
-		pcre2_get_error_message(errcode,errbuf,sizeof(errbuf));
-		/* (the context prefixes the function's name itself) */
-		ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
-			"mbregex compile err: %s",zOnig ? zOnig : (const char *)errbuf);
+		MbReTextFree(&sPatText);
+		SyBlobRelease(&sRewrite);
 		return 0;
 	}
+	MbReTextFree(&sPatText);
+	SyBlobRelease(&sRewrite);
 	nCapture = 0;
 	pcre2_pattern_info(pCode,PCRE2_INFO_CAPTURECOUNT,&nCapture);
 	zKey = (char *)malloc(nKey);
@@ -2674,7 +3441,7 @@ static pcre2_code * MbReCompile(
 	SyMemcpy(zPat,zKey,(sxu32)nPat);
 	zKey[nPat]     = (char)(iOpt & 0xFF);
 	zKey[nPat + 1] = (char)((iOpt >> 8) & 0xFF);
-	zKey[nPat + 2] = (char)bUtf8;
+	zKey[nPat + 2] = (char)pVm->iMbReRow;
 	if( sMbReCache.pCode ){
 		pcre2_code_free(sMbReCache.pCode);
 		free(sMbReCache.zKey);
@@ -2817,6 +3584,7 @@ static int MbReNameOrder(PCRE2_SPTR nametable,uint32_t namecount,uint32_t entrys
 #define MBRE_GRP_EREG     0
 #define MBRE_GRP_SEARCH   1
 #define MBRE_GRP_CALLBACK 2
+static void MbReNameKey(ph7_vm *pVm,const char *zName,SyBlob *pOut);
 static void MbRePopulate(
 	ph7_context *pCtx,
 	ph7_value *pArray,
@@ -2883,7 +3651,17 @@ static void MbRePopulate(
 				ph7_value_string(pVal,&zSub[aOv[2*iNum]],
 					(int)(aOv[2*iNum+1] - aOv[2*iNum]));
 			}
-			ph7_array_add_strkey_elem(pArray,(const char *)(pName->zName),pVal);
+			{
+				ph7_value sKey;
+				SyBlob sName;
+				SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+				MbReNameKey(pCtx->pVm,(const char *)(pName->zName),&sName);
+				PH7_MemObjInitFromString(pCtx->pVm,&sKey,0);
+				PH7_MemObjStringAppend(&sKey,(const char *)SyBlobData(&sName),SyBlobLength(&sName));
+				PH7_HashmapInsert((ph7_hashmap *)pArray->x.pOther,&sKey,pVal);
+				PH7_MemObjRelease(&sKey);
+				SyBlobRelease(&sName);
+			}
 			ph7_value_reset_string_cursor(pVal);
 		}
 		free(aName);
@@ -2894,24 +3672,25 @@ static void MbRePopulate(
  * match, 0 on no match, -1 on a PCRE2 error. *pnGroup is the pattern's own
  * capture count plus one, so a trailing optional group that did not
  * participate still gets a slot -- php reports it as false. */
-static int MbReMatch(
-	pcre2_code *pCode,sxu32 nCapture,
-	const char *zSub,int nSub,sxu32 iStart,
-	sxu32 *aOv,int *pnGroup)
+/* One PCRE2 match over text shown as UTF-8 (or the subject itself, pT = 0),
+ * its offsets mapped back to subject offsets. As MbReMatch answers. */
+static int MbReMatchText(pcre2_code *pCode,sxu32 nCapture,
+	const char *zText,sxu32 nText,sxu32 iFrom,uint32_t iMatchOpt,
+	const mbre_text *pT,const mbre_cut *pCut,sxu32 *aOv,int *pnGroup)
 {
 	pcre2_match_data *pData;
 	PCRE2_SIZE *ov;
 	int rc,i,nGroup;
-
 	pData = pcre2_match_data_create_from_pattern(pCode,NULL);
 	if( pData == 0 ){
 		return -1;
 	}
-	rc = pcre2_match(pCode,(PCRE2_SPTR)zSub,(PCRE2_SIZE)nSub,
-		(PCRE2_SIZE)iStart,0,pData,NULL);
+	rc = pcre2_match(pCode,(PCRE2_SPTR)zText,(PCRE2_SIZE)nText,
+		(PCRE2_SIZE)iFrom,iMatchOpt,pData,NULL);
 	if( rc < 0 ){
 		pcre2_match_data_free(pData);
-		return rc == PCRE2_ERROR_NOMATCH ? 0 : -1;
+		/* 2: a windowed try ran into the window's end */
+		return rc == PCRE2_ERROR_NOMATCH ? 0 : rc == PCRE2_ERROR_PARTIAL ? 2 : -1;
 	}
 	ov = pcre2_get_ovector_pointer(pData);
 	nGroup = (int)nCapture + 1;
@@ -2919,6 +3698,10 @@ static int MbReMatch(
 		if( i < rc && ov[2*i] != PCRE2_UNSET ){
 			aOv[2*i]     = (sxu32)ov[2*i];
 			aOv[2*i + 1] = (sxu32)ov[2*i + 1];
+			if( pT ){
+				aOv[2*i]     = MbReBack(pT,pCut,aOv[2*i]);
+				aOv[2*i + 1] = MbReBack(pT,pCut,aOv[2*i + 1]);
+			}
 		}else{
 			aOv[2*i] = aOv[2*i + 1] = SXU32_HIGH;
 		}
@@ -2926,6 +3709,141 @@ static int MbReMatch(
 	*pnGroup = nGroup;
 	pcre2_match_data_free(pData);
 	return 1;
+}
+/*
+ * Run one search from subject offset iStart and copy the offsets out as byte
+ * positions. Answers 1 on a match, 0 on no match, -1 on a PCRE2 error.
+ * *pnGroup is the pattern's own capture count plus one, so a trailing optional
+ * group that did not participate still gets a slot -- php reports it as false.
+ *
+ * A search starting inside a character (see mbre_text) is Oniguruma's: it
+ * tries each start its forward reading reaches -- the bytes from iStart read
+ * as characters of their own -- and at each one looks BACK at the real
+ * characters. So each such start is one anchored try over the text cut there,
+ * until the forward reading lands where the real one has a character start;
+ * from there on it is an ordinary search.
+ */
+static int MbReMatch(
+	ph7_vm *pVm,pcre2_code *pCode,sxu32 nCapture,
+	const char *zSub,int nSub,sxu32 iStart,
+	sxu32 *aOv,int *pnGroup,int bValid)
+{
+	const mbre_row *pRow = MbReRowOf(pVm);
+	const mbre_text *pT;
+	sxu32 p = iStart;
+	int rc;
+
+	if( !(pRow->iKind == MBRE_UNI || pRow->iKind == MBRE_MB2
+		|| (pRow->iKind == MBRE_UTF8 && iStart < (sxu32)nSub
+			&& ((unsigned char)zSub[iStart] & 0xC0) == 0x80)) ){
+		/* a subject the caller has validated is not checked again at every
+		 * step of a loop over it */
+		return MbReMatchText(pCode,nCapture,zSub,(sxu32)nSub,iStart,
+			bValid && pRow->iKind == MBRE_UTF8 ? PCRE2_NO_UTF_CHECK : 0,0,0,aOv,pnGroup);
+	}
+	/* PCRE2 is shown the text as UTF-8 */
+	pT = MbReSubjectText(pVm,zSub,(sxu32)nSub);
+	if( pT == 0 ){
+		return -1;
+	}
+	while( p < (sxu32)nSub && pT->aBack[pT->aFwd[p]] != p ){
+		const mbre_row *pR = pRow;
+		mbre_cut sCut;
+		sxu32 k;
+		uint32_t nBehind = 0;
+		int bWhole;
+		pcre2_pattern_info(pCode,PCRE2_INFO_MAXLOOKBEHIND,&nBehind);
+		for( bWhole = 0 ; bWhole < 2 ; ++bWhole ){
+			uint32_t iOpt = PCRE2_NO_UTF_CHECK | PCRE2_ANCHORED;
+			if( MbReCutBuild(pVm,pT,zSub,(sxu32)nSub,p,bWhole ? SXU32_HIGH : (sxu32)nBehind + 2,
+					bWhole ? SXU32_HIGH : 256,&sCut) != 0 ){
+				return -1;
+			}
+			if( sCut.uPre > 0 ){
+				iOpt |= PCRE2_NOTBOL;   /* the window's start is no line start */
+			}
+			if( !sCut.bToEnd ){
+				iOpt |= PCRE2_PARTIAL_HARD;   /* ...nor its end the text's */
+			}
+			rc = MbReMatchText(pCode,nCapture,sCut.zUtf,sCut.nUtf,sCut.uStart,
+				iOpt,pT,&sCut,aOv,pnGroup);
+			free(sCut.zUtf);
+			free(sCut.aMid);
+			if( rc != 2 ){
+				break;
+			}
+		}
+		if( rc != 0 ){
+			return rc == 2 ? -1 : rc;
+		}
+		MbReRowCode(pR,MbReRowDecodeId(pR),&zSub[p],(sxu32)nSub - p,&k);
+		if( pR->iKind == MBRE_UNI && pR->iLead != MBRE_SB && p + k == (sxu32)nSub ){
+			/* a UTF-16/32 unit cut short by the end is still a whole unit
+			 * long: the forward reading steps past the end, and nothing is
+			 * tried there */
+			sxu32 nUnit = strstr(pR->zDecode,"16") ? 2 : 4;
+			if( k < nUnit ){
+				return 0;
+			}
+		}
+		p += k;
+	}
+	return MbReMatchText(pCode,nCapture,pT->zUtf,pT->nUtf,
+		p >= (sxu32)nSub ? pT->nUtf + (p - (sxu32)nSub) : pT->aFwd[p],
+		PCRE2_NO_UTF_CHECK,pT,0,aOv,pnGroup);
+}
+/* A group name as php reports it: in the regex encoding's own bytes. The
+ * name was compiled from the pattern shown as UTF-8, so it goes back: the
+ * UTF-16/32 rows encode it, an MB2 row's private code points are its bytes
+ * again. (A single-byte row's non-ASCII name stays UTF-8.) */
+static void MbReNameKey(ph7_vm *pVm,const char *zName,SyBlob *pOut)
+{
+	const mbre_row *pRow = MbReRowOf(pVm);
+	sxu32 n = (sxu32)SyStrlen(zName),i = 0,k,cp;
+	unsigned char z[4];
+	if( !(pRow->iKind == MBRE_MB2 || (pRow->iKind == MBRE_UNI && pRow->iLead != MBRE_SB)) ){
+		SyBlobAppend(pOut,zName,n);
+		return;
+	}
+	while( i < n ){
+		cp = MbReUtf8Code((const unsigned char *)&zName[i],n - i,&k);
+		i += k;
+		if( pRow->iKind == MBRE_MB2 ){
+			if( cp >= 0x40000 ){
+				sxu32 x = cp - 0x40000;
+				z[0] = 0x8E; z[1] = (unsigned char)(0xA1 + x / 0x2400);
+				z[2] = (unsigned char)(0xA1 + (x % 0x2400) / 0x60); z[3] = (unsigned char)(0xA1 + x % 0x60);
+				SyBlobAppend(pOut,z,4);
+			}else if( cp >= 0x30000 ){
+				z[0] = 0x8F; z[1] = (unsigned char)(cp >> 8); z[2] = (unsigned char)cp;
+				SyBlobAppend(pOut,z,3);
+			}else if( cp >= 0x20000 ){
+				z[0] = (unsigned char)(cp >> 8); z[1] = (unsigned char)cp;
+				SyBlobAppend(pOut,z,2);
+			}else{
+				z[0] = (unsigned char)cp;
+				SyBlobAppend(pOut,z,1);
+			}
+		}else{
+			int bLe = strstr(pRow->zDecode,"LE") != 0;
+			if( strstr(pRow->zDecode,"16") ){
+				sxu32 u[2],m = 1,j;
+				if( cp >= 0x10000 ){
+					u[0] = 0xD800 + ((cp - 0x10000) >> 10); u[1] = 0xDC00 + ((cp - 0x10000) & 0x3FF); m = 2;
+				}else{
+					u[0] = cp;
+				}
+				for( j = 0 ; j < m ; ++j ){
+					z[bLe ? 0 : 1] = (unsigned char)u[j]; z[bLe ? 1 : 0] = (unsigned char)(u[j] >> 8);
+					SyBlobAppend(pOut,z,2);
+				}
+			}else{
+				z[bLe ? 0 : 3] = (unsigned char)cp; z[bLe ? 1 : 2] = (unsigned char)(cp >> 8);
+				z[bLe ? 2 : 1] = (unsigned char)(cp >> 16); z[bLe ? 3 : 0] = (unsigned char)(cp >> 24);
+				SyBlobAppend(pOut,z,4);
+			}
+		}
+	}
 }
 /* mb_ereg / mb_eregi */
 static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
@@ -2968,7 +3886,7 @@ static int MbEregCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	rc = MbReMatch(pCode,nCapture,zSub,nSub,0,aOv,&nGroup);
+	rc = MbReMatch(pCtx->pVm,pCode,nCapture,zSub,nSub,0,aOv,&nGroup,1);
 	if( nArg > 2 ){
 		ph7_value *pArray = ph7_context_new_array(pCtx);
 		if( rc > 0 ){
@@ -3018,7 +3936,7 @@ static int PH7_builtin_mb_ereg_match(ph7_context *pCtx,int nArg,ph7_value **apAr
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	rc = MbReMatch(pCode,nCapture,zSub,nSub,0,aOv,&nGroup);
+	rc = MbReMatch(pCtx->pVm,pCode,nCapture,zSub,nSub,0,aOv,&nGroup,1);
 	/* Anchored: a match that did not begin at offset 0 is not one. */
 	ph7_result_bool(pCtx,rc > 0 && aOv[0] == 0);
 	SyMemBackendFree(&pCtx->pVm->sAllocator,aOv);
@@ -3026,17 +3944,6 @@ static int PH7_builtin_mb_ereg_match(ph7_context *pCtx,int nArg,ph7_value **apAr
 }
 /* Walk a subject one byte-character at a time -- used to step past a zero-width
  * match without splitting a UTF-8 sequence down the middle. */
-static sxu32 MbReStep(const char *z,int n,sxu32 i,int bUtf8)
-{
-	sxu32 k = 1;
-	if( bUtf8 && i < (sxu32)n ){
-		unsigned char c = (unsigned char)z[i];
-		if( c >= 0xF0 ){ k = 4; }
-		else if( c >= 0xE0 ){ k = 3; }
-		else if( c >= 0xC0 ){ k = 2; }
-	}
-	return i + k;
-}
 /* A port of php's mb_split() loop. The limit is read as php's unsigned count:
  * a positive limit allows limit-1 cuts, 0 and 1 allow none, a negative one is
  * no limit. A match ending past the cursor cuts the piece before it -- an
@@ -3045,7 +3952,7 @@ static sxu32 MbReStep(const char *z,int n,sxu32 i,int bUtf8)
  * the cursor one BYTE. A match that starts at the very end of the subject is
  * php's "search failure" (a warning, and false). The last piece is whatever
  * is left, "" when nothing is. */
-static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
+static int MbSplitBody(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	const char *zPat,*zSub;
 	int nPat,nSub,iSyntax,nGroup = 0,rc,bFail = 0;
@@ -3053,7 +3960,6 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	sxu64 nCount = (sxu64)-1;
 	pcre2_code *pCode;
 	ph7_value *pArray,*pVal;
-	int bUtf8;
 
 	zPat = ph7_value_to_string(apArg[0],&nPat);
 	zSub = ph7_value_to_string(apArg[1],&nSub);
@@ -3081,18 +3987,13 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	bUtf8 = PH7_MbEncodingIsUtf8(pCtx->pVm->iMbReEnc);
 	pArray = ph7_context_new_array(pCtx);
 	pVal = ph7_context_new_scalar(pCtx);
+	sMbRePin.zSub = zSub;
+	sMbRePin.nSub = (sxu32)nSub;
+	sMbRePin.bOk = 0;
 	while( nCount != 0 && iPos < (sxu32)nSub ){
-		if( bUtf8 && ((unsigned char)zSub[iPos] & 0xC0) == 0x80 ){
-			/* The byte step left the cursor inside a character. Oniguruma
-			 * searches from there anyway and finds the empty match a split
-			 * pattern has there; PCRE2 cannot start inside one, so step on. */
-			iPos++;
-			continue;
-		}
-		rc = MbReMatch(pCode,nCapture,zSub,nSub,iPos,aOv,&nGroup);
+		rc = MbReMatch(pCtx->pVm,pCode,nCapture,zSub,nSub,iPos,aOv,&nGroup,1);
 		if( rc <= 0 ){
 			break;
 		}
@@ -3131,26 +4032,52 @@ static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
+static int PH7_builtin_mb_split(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	const char *zPin = sMbRePin.zSub;
+	sxu32 nPin = sMbRePin.nSub;
+	int rc = MbSplitBody(pCtx,nArg,apArg);
+	sMbRePin.zSub = zPin;
+	sMbRePin.nSub = nPin;
+	sMbRePin.bOk = 0;
+	return rc;
+}
 /* php_mb_mbchar_bytes() under the regex encoding: how many bytes the character
- * a lead byte opens takes, by mbfl's lead-byte tables -- php steps the
- * replacement by these so a backslash that is the second byte of a SJIS
- * character is no escape. */
-#define MBRE_CHAR_SINGLE 0
-#define MBRE_CHAR_UTF8   1
-#define MBRE_CHAR_EUCJP  2
-#define MBRE_CHAR_SJIS   3
+ * a lead byte opens takes, by the lead-byte table of the mbstring encoding the
+ * regex encoding was NAMED as (SJIS-win and CP932 take 0xF0-0xFF as leads
+ * where SJIS does not) -- php steps the replacement by these so a backslash
+ * that is the second byte of a SJIS or BIG5 character is no escape. An
+ * encoding with no table steps 1, UCS-4 and UTF-32 step 4. */
+#define MBRE_CHAR_SINGLE  0
+#define MBRE_CHAR_UTF8    1
+#define MBRE_CHAR_EUCJP   2
+#define MBRE_CHAR_SJIS    3
+#define MBRE_CHAR_SJISWIN 4
+#define MBRE_CHAR_EUC     5
+#define MBRE_CHAR_81FE    6
+#define MBRE_CHAR_WCS4    7
 static int MbReCharKind(ph7_vm *pVm)
 {
+	static const struct { const char *zName; int iKind; } aKind[] = {
+		{ "EUC-JP", MBRE_CHAR_EUCJP }, { "eucJP-win", MBRE_CHAR_EUCJP },
+		{ "EUC-JP-2004", MBRE_CHAR_EUCJP }, { "CP51932", MBRE_CHAR_EUCJP },
+		{ "SJIS", MBRE_CHAR_SJIS },
+		{ "SJIS-win", MBRE_CHAR_SJISWIN }, { "CP932", MBRE_CHAR_SJISWIN },
+		{ "EUC-CN", MBRE_CHAR_EUC }, { "EUC-TW", MBRE_CHAR_EUC }, { "EUC-KR", MBRE_CHAR_EUC },
+		{ "BIG-5", MBRE_CHAR_81FE }, { "CP950", MBRE_CHAR_81FE },
+		{ "UCS-4", MBRE_CHAR_WCS4 }, { "UCS-4BE", MBRE_CHAR_WCS4 }, { "UCS-4LE", MBRE_CHAR_WCS4 },
+		{ "UTF-32", MBRE_CHAR_WCS4 }, { "UTF-32BE", MBRE_CHAR_WCS4 }, { "UTF-32LE", MBRE_CHAR_WCS4 },
+	};
 	const char *zName;
+	sxu32 i;
 	if( PH7_MbEncodingIsUtf8(pVm->iMbReEnc) ){
 		return MBRE_CHAR_UTF8;
 	}
 	zName = PH7_MbEncodingCanonical(pVm->iMbReEnc);
-	if( zName && strcmp(zName,"EUC-JP") == 0 ){
-		return MBRE_CHAR_EUCJP;
-	}
-	if( zName && strcmp(zName,"SJIS") == 0 ){
-		return MBRE_CHAR_SJIS;
+	for( i = 0 ; zName && i < SX_ARRAYSIZE(aKind) ; ++i ){
+		if( strcmp(zName,aKind[i].zName) == 0 ){
+			return aKind[i].iKind;
+		}
 	}
 	return MBRE_CHAR_SINGLE;
 }
@@ -3163,6 +4090,14 @@ static int MbReCharBytes(int iKind,unsigned char c)
 		return c == 0x8E ? 2 : c == 0x8F ? 3 : c >= 0xA1 && c <= 0xFE ? 2 : 1;
 	case MBRE_CHAR_SJIS:
 		return (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xEF) ? 2 : 1;
+	case MBRE_CHAR_SJISWIN:
+		return (c >= 0x81 && c <= 0x9F) || c >= 0xE0 ? 2 : 1;
+	case MBRE_CHAR_EUC:
+		return c >= 0xA1 && c <= 0xFE ? 2 : 1;
+	case MBRE_CHAR_81FE:
+		return c >= 0x81 && c <= 0xFE ? 2 : 1;
+	case MBRE_CHAR_WCS4:
+		return 4;
 	default:
 		return 1;
 	}
@@ -3334,17 +4269,16 @@ static void MbReSubstitute(
 	}
 }
 /* mb_ereg_replace / mb_eregi_replace / mb_ereg_replace_callback */
-static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
+static int MbEregReplaceBody(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	int bCase,int bCallback)
 {
 	const char *zPat,*zSub,*zRepl = 0;
 	const char *zFunc = bCallback ? "mb_ereg_replace_callback"
 		: (bCase ? "mb_eregi_replace" : "mb_ereg_replace");
 	int nPat,nSub,nRepl = 0,iSyntax,nGroup = 0;
-	sxu32 iOpt,nCapture = 0,*aOv,iStart = 0,iFrom = 0;
+	sxu32 iOpt,nCapture = 0,*aOv,iStart = 0;
 	pcre2_code *pCode;
 	SyBlob sOut;
-	int bUtf8;
 	sxi32 rcCb = SXRET_OK;
 
 	zPat = ph7_value_to_string(apArg[0],&nPat);
@@ -3374,14 +4308,16 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	bUtf8 = PH7_MbEncodingIsUtf8(pCtx->pVm->iMbReEnc);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
+	sMbRePin.zSub = zSub;
+	sMbRePin.nSub = (sxu32)nSub;
+	sMbRePin.bOk = 0;
 	while( iStart <= (sxu32)nSub ){
-		if( MbReMatch(pCode,nCapture,zSub,nSub,iStart,aOv,&nGroup) <= 0 ){
+		if( MbReMatch(pCtx->pVm,pCode,nCapture,zSub,nSub,iStart,aOv,&nGroup,1) <= 0 ){
 			break;
 		}
-		if( aOv[0] > iFrom ){
-			SyBlobAppend(&sOut,&zSub[iFrom],aOv[0] - iFrom);
+		if( aOv[0] > iStart ){
+			SyBlobAppend(&sOut,&zSub[iStart],aOv[0] - iStart);
 		}
 		if( bCallback ){
 			ph7_value *pMatchArr = ph7_context_new_array(pCtx);
@@ -3407,28 +4343,40 @@ static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		}else{
 			MbReSubstitute(&sOut,zRepl,nRepl,zSub,nSub,aOv,nGroup,pCode,MbReCharKind(pCtx->pVm));
 		}
-		iFrom = aOv[1];
-		if( aOv[1] == aOv[0] ){
-			/* A zero-width match: carry the character it sat on across and step
-			 * past it, or the scan never moves. */
-			sxu32 iNext = MbReStep(zSub,nSub,aOv[0],bUtf8);
-			if( iNext > (sxu32)nSub ){
-				iStart = iNext;
-				break;
-			}
-			SyBlobAppend(&sOut,&zSub[aOv[0]],iNext - aOv[0]);
-			iFrom = iStart = iNext;
-		}else{
+		/* php's cursor rule: a match ending past the cursor moves it there;
+		 * one ending AT it -- an empty match there -- carries one BYTE across
+		 * (inside a character too) and steps past it. An empty match found
+		 * AHEAD of the cursor therefore moves it onto itself, is found again
+		 * from there, and is replaced twice: mb_ereg_replace('$','-','a') is
+		 * "a--". */
+		if( aOv[1] > iStart ){
 			iStart = aOv[1];
+		}else{
+			if( iStart < (sxu32)nSub ){
+				SyBlobAppend(&sOut,&zSub[iStart],1);
+			}
+			iStart++;
 		}
 	}
-	if( iFrom < (sxu32)nSub ){
-		SyBlobAppend(&sOut,&zSub[iFrom],(sxu32)nSub - iFrom);
+	if( iStart < (sxu32)nSub ){
+		SyBlobAppend(&sOut,&zSub[iStart],(sxu32)nSub - iStart);
 	}
 	ph7_result_string(pCtx,(const char *)SyBlobData(&sOut),(int)SyBlobLength(&sOut));
 	SyBlobRelease(&sOut);
 	SyMemBackendFree(&pCtx->pVm->sAllocator,aOv);
 	return PH7_OK;
+}
+/* The pin a loop sets lives as long as its call: restore the caller's (a
+ * callback's nested replace sets its own) and drop the cache's claim. */
+static int MbEregReplaceCommon(ph7_context *pCtx,int nArg,ph7_value **apArg,int bCase,int bCallback)
+{
+	const char *zPin = sMbRePin.zSub;
+	sxu32 nPin = sMbRePin.nSub;
+	int rc = MbEregReplaceBody(pCtx,nArg,apArg,bCase,bCallback);
+	sMbRePin.zSub = zPin;
+	sMbRePin.nSub = nPin;
+	sMbRePin.bOk = 0;
+	return rc;
 }
 static int PH7_builtin_mb_ereg_replace(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -3487,7 +4435,7 @@ static int MbReSearchSetPattern(ph7_context *pCtx,const char *zPat,int nPat,
 	pVm->nMbRePat = (sxu32)nPat;
 	pVm->iMbReOptCur = iOpt;
 	pVm->iMbReSynCur = (sxu8)iSyntax;
-	pVm->iMbReEncCur = pVm->iMbReEnc;
+	pVm->iMbReEncCur = (int)pVm->iMbReRow;
 	return 0;
 }
 static int PH7_builtin_mb_ereg_search_init(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -3589,8 +4537,8 @@ static int MbReSearchStep(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	if( aOv == 0 ){
 		return 0;
 	}
-	rc = MbReMatch(pCode,nCapture,pVm->zMbReStr,(int)pVm->nMbReStr,pVm->iMbRePos,
-		aOv,&nGroup);
+	rc = MbReMatch(pVm,pCode,nCapture,pVm->zMbReStr,(int)pVm->nMbReStr,pVm->iMbRePos,
+		aOv,&nGroup,0);
 	if( rc <= 0 ){
 		SyMemBackendFree(&pVm->sAllocator,aOv);
 		return 0;
@@ -3702,65 +4650,25 @@ static int PH7_builtin_mb_ereg_search_setpos(ph7_context *pCtx,int nArg,ph7_valu
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }
-/*
- * The names mbstring's REGEX side accepts. It is not the encoding list: php
- * asks Oniguruma's own name table (php_mbregex.c's enc_name_map), whose rows
- * are fewer and spelled differently -- `latin1`, `cp1252`, `8bit` and the UCS-2
- * family are refused there, while `UJIS` and `CP932` are taken. A row's first
- * name is what mb_regex_encoding() answers. A name must ALSO be one mbstring
- * itself knows (php_mb_regex_set_mbctype asks mbfl_name2encoding too), which
- * drops `UJIS`, `US_ASCII` and `ISO646` from Oniguruma's rows -- php refuses
- * those three. Only the rows for encodings PHL models are here; the rest
- * (UTF-16, the other ISO-8859 parts, ...) stay the ValueError the encoding gap
- * already gives them.
- */
-static const char *const azMbReEncNames[] = {
-	"UTF-8\0UTF8\0",
-#ifdef PH7_ENABLE_JIS
-	"EUC-JP\0EUCJP\0X-EUC-JP\0EUCJP-WIN\0",
-	"SJIS\0CP932\0MS932\0SHIFT_JIS\0SJIS-WIN\0WINDOWS-31J\0",
-#endif
-	"ISO-8859-1\0ISO8859-1\0",
-	"ASCII\0US-ASCII\0",
-};
-/* The encoding-table index for a regex encoding name, or -1. php compares C
- * strings, so the name ends at its first NUL. */
-PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName)
-{
-	sxu32 i;
-	int n = 0;
-	while( n < nName && zName[n] ){
-		n++;
-	}
-	for( i = 0 ; i < SX_ARRAYSIZE(azMbReEncNames) ; i++ ){
-		const char *z;
-		for( z = azMbReEncNames[i] ; z[0] ; z += SyStrlen(z) + 1 ){
-			if( (int)SyStrlen(z) == n && n > 0 && SyStrnicmp(z,zName,(sxu32)n) == 0 ){
-				return PH7_MbEncodingLookup(azMbReEncNames[i],(int)SyStrlen(azMbReEncNames[i]));
-			}
-		}
-	}
-	return -1;
-}
 static int PH7_builtin_mb_regex_encoding(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	const char *zEnc;
-	int nEnc,iName;
+	int nEnc,iName,iRow = 0;
 
 	if( nArg < 1 || ph7_value_is_null(apArg[0]) ){
-		zEnc = PH7_MbEncodingCanonical(pVm->iMbReEnc);
-		ph7_result_string(pCtx,zEnc,-1);
+		ph7_result_string(pCtx,MbReRowOf(pVm)->zNames,-1);
 		return PH7_OK;
 	}
 	zEnc = ph7_value_to_string(apArg[0],&nEnc);
-	iName = PH7_MbReEncodingLookup(zEnc,nEnc);
+	iName = PH7_MbReEncodingLookup(zEnc,nEnc,&iRow);
 	if( iName < 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_regex_encoding(): Argument #1 ($encoding) must be a valid encoding, "
 			"\"%.*s\" given",nEnc,zEnc);
 	}
 	pVm->iMbReEnc = iName;
+	pVm->iMbReRow = (sxu8)iRow;
 	ph7_result_bool(pCtx,1);
 	return PH7_OK;
 }

@@ -5837,6 +5837,7 @@ struct ph7_vm
 	sxu32 iMbReOpt;            /* mb_regex_set_options() bits, 0 = untouched */
 	sxu8 iMbReSyntax;          /* its syntax letter, 0 = 'r' */
 	int iMbReEnc;              /* mb_regex_encoding(), an encoding-table index */
+	sxu8 iMbReRow;             /* ...and its row of the regex name table, 0 = UTF-8 */
 	char *zMbReStr;            /* mb_ereg_search_init()'s subject, 0 = none set */
 	sxu32 nMbReStr;
 	char *zMbRePat;            /* ...and its pattern, 0 = none set */
@@ -7399,6 +7400,7 @@ PH7_PRIVATE int PH7_MbEncodingLookup(const char *z,int n);
 PH7_PRIVATE const char * PH7_MbEncodingCanonical(int iNameId);
 PH7_PRIVATE int PH7_MbEncodingIsUtf8(int iNameId);
 PH7_PRIVATE int PH7_MbBufferValid(const char *z,sxu32 n,int iNameId);
+PH7_PRIVATE sxu32 PH7_MbDecodeAt(const char *z,sxu32 n,int iNameId,sxu32 *pLen);
 PH7_PRIVATE void PH7_RegisterPcreConstants(ph7_vm *pVm);
 PH7_PRIVATE sxi32 PH7_PcreMatchQuiet(ph7_context *pCtx,const char *zPat,int nPat,
 	const char *zSub,int nSub,int *pMatched);
@@ -7915,7 +7917,7 @@ PH7_PRIVATE int PH7_builtin_mb_get_info_f(ph7_context *pCtx,int nArg,ph7_value *
 PH7_PRIVATE int PH7_builtin_mb_parse_str_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_input_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_mb_http_output_f(ph7_context *pCtx,int nArg,ph7_value **apArg);
-PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName);
+PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName,int *pRow);
 PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);

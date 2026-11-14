@@ -10969,9 +10969,11 @@ static void MbIniInternalFrom(ph7_vm *pVm,const char *zName,int nName,const char
 	pVm->iMbEncoding = iName;
 #ifdef PH7_ENABLE_PCRE
 	{
-		int iRe = PH7_MbReEncodingLookup(zName,nName);
+		int iRow = 0;
+		int iRe = PH7_MbReEncodingLookup(zName,nName,&iRow);
 		if( iRe >= 0 ){
 			pVm->iMbReEnc = iRe;
+			pVm->iMbReRow = (sxu8)iRow;
 		}
 	}
 #endif
@@ -13163,6 +13165,18 @@ PH7_PRIVATE int PH7_MbBufferValid(const char *z,sxu32 n,int iNameId)
 		iEnc = aMbEncName[iNameId].iEnc;
 	}
 	return MbBufferIsValid(z,n,iEnc);
+}
+/* One character of z[0..n-1] under an encoding named by its name-table id, as
+ * a code point (*pLen bytes), or 0xFFFFFFFF for bytes that are none: the
+ * regex family decodes UTF-16/32 and the single-byte encodings with it. Only
+ * stateless encodings may be asked. */
+PH7_PRIVATE sxu32 PH7_MbDecodeAt(const char *z,sxu32 n,int iNameId,sxu32 *pLen)
+{
+	int iEnc = MB_ENC_UTF8;
+	if( iNameId >= 0 && iNameId < (int)SX_ARRAYSIZE(aMbEncName) ){
+		iEnc = aMbEncName[iNameId].iEnc;
+	}
+	return MbNextCode((const unsigned char *)z,n,iEnc,pLen);
 }
 
 #endif /* PH7_DISABLE_BUILTIN_FUNC */
