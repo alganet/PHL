@@ -120,8 +120,11 @@
 /* glibc's SJIS: JIS X 0201 Roman in the single bytes (0x5C is the yen sign,
  * 0x7E the overline), its katakana, and JIS X 0208 in the pairs. */
 #define ICV_SJIS       (ICV_WIDE0 + 16)
+/* ...and EUC-JP: JIS X 0208 in high-bit pairs, katakana behind 0x8E and JIS X
+ * 0212 behind 0x8F, with the C1 controls as themselves. */
+#define ICV_EUCJP      (ICV_WIDE0 + 17)
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -220,6 +223,10 @@ static const struct IcvEncName {
 	{ "SHIFT-JIS",        ICV_SJIS    },
 	{ "MS_KANJI",         ICV_SJIS    },
 	{ "CSSHIFTJIS",       ICV_SJIS    },
+	{ "EUC-JP",           ICV_EUCJP   },
+	{ "EUCJP",            ICV_EUCJP   },
+	{ "UJIS",             ICV_EUCJP   },
+	{ "CSEUCPKDFMTJAPANESE",ICV_EUCJP },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -840,6 +847,58 @@ static int IcvDecodeSjis(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *
 	*pCp = cp;
 	return 2;
 }
+/*
+ * IcvDecode() for EUC-JP. 0x80..0x8D and 0x90..0x9F are themselves and 0xFF
+ * is refused; every other high byte leads: a trail under 0xA1 refuses it,
+ * 0x8E takes a katakana byte, 0x8F a JIS X 0212 pair, the rest a JIS X 0208
+ * pair -- and every refusal, whatever it was of, steps one byte, as glibc's
+ * does.
+ */
+static int IcvDecodeEucJp(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp = 0;
+	int nSeq = 2;
+	if( l < 0x8E || (l >= 0x90 && l <= 0x9F) ){
+		*pCp = l;
+		return 1;
+	}
+	if( l == 0xFF ){
+		goto refused;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( t < 0xA1 || t == 0xFF ){
+		goto refused;
+	}
+	if( l == 0x8E ){
+		if( t <= 0xDF ){
+			cp = PH7_JisX0201KanaToUni((int)t);
+		}
+	}else if( l == 0x8F ){
+		if( n < 3 ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		if( z[2] >= 0xA1 && z[2] <= 0xFE ){
+			cp = PH7_JisX0212ToUni((int)t - 0x80,(int)z[2] - 0x80);
+		}
+		nSeq = 3;
+	}else{
+		cp = PH7_JisX0208ToUni((int)l - 0x80,(int)t - 0x80);
+	}
+	if( cp != 0 ){
+		*pCp = cp;
+		return nSeq;
+	}
+refused:
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = 1;
+	return 0;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -876,6 +935,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_SJIS ){
 		return IcvDecodeSjis(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_EUCJP ){
+		return IcvDecodeEucJp(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1207,6 +1269,40 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		}
 		SyBlobAppend(pOut,zEnc,2);
 		return 1;
+	}
+	if( iEnc == ICV_EUCJP ){
+		/* The yen sign and the overline into 0x5C and 0x7E as SJIS does, the
+		 * C1 controls but the two single shifts as themselves, and JIS X 0208
+		 * before JIS X 0212 -- where the fullwidth tilde, the macron and the
+		 * numero sign live; the four folded characters and the fullwidth
+		 * cent/pound/not signs glibc refuses here. */
+		int iRow,iCell,iByte;
+		if( cp < 0x80 || cp == 0xA5 || cp == 0x203E
+		 || (cp >= 0x80 && cp <= 0x9F && cp != 0x8E && cp != 0x8F) ){
+			zEnc[0] = (unsigned char)(cp == 0xA5 ? 0x5C : cp == 0x203E ? 0x7E : cp);
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+			zEnc[0] = 0x8E;
+			zEnc[1] = (unsigned char)iByte;
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( PH7_JisX0208FromUni(cp,&iRow,&iCell) ){
+			zEnc[0] = (unsigned char)(iRow | 0x80);
+			zEnc[1] = (unsigned char)(iCell | 0x80);
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( PH7_JisX0212FromUni(cp,&iRow,&iCell) ){
+			zEnc[0] = 0x8F;
+			zEnc[1] = (unsigned char)(iRow | 0x80);
+			zEnc[2] = (unsigned char)(iCell | 0x80);
+			SyBlobAppend(pOut,zEnc,3);
+			return 1;
+		}
+		return IcvIsTagChar(cp);
 	}
 #endif
 	if( IcvIsUtf7(iEnc) ){

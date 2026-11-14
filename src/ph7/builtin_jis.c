@@ -40,6 +40,7 @@
 #if defined(PH7_ENABLE_JIS) && !defined(PH7_DISABLE_BUILTIN_FUNC)
 
 #include "builtin_jis.h"
+#include "builtin_jis0212.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -79,6 +80,41 @@ PH7_PRIVATE int PH7_JisX0208FromUni(sxu32 cp,int *piRow,int *piCell)
 		if( u == cp ){
 			*piRow  = k / PH7_JIS_X0208_ROWS + 0x21;
 			*piCell = k % PH7_JIS_X0208_ROWS + 0x21;
+			return 1;
+		}
+		if( u < cp ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return 0;
+}
+/*
+ * JIS X 0212, the supplementary set EUC-JP reaches through 0x8F: the same
+ * questions as JIS X 0208's, over a table of its own (builtin_jis0212.h). No
+ * code point is in both sets.
+ */
+PH7_PRIVATE sxu32 PH7_JisX0212ToUni(int iRow,int iCell)
+{
+	if( iRow < 0x21 || iRow > 0x7E || iCell < 0x21 || iCell > 0x7E ){
+		return 0;
+	}
+	return (sxu32)aJisX0212Uni[(iRow - 0x21) * 94 + (iCell - 0x21)];
+}
+PH7_PRIVATE int PH7_JisX0212FromUni(sxu32 cp,int *piRow,int *piCell)
+{
+	int iLo = 0,iHi = PH7_JIS_X0212_COUNT - 1;
+	if( cp > 0xFFFF ){
+		return 0;
+	}
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int k = (int)aJisX0212Rev[iMid];
+		sxu32 u = (sxu32)aJisX0212Uni[k];
+		if( u == cp ){
+			*piRow  = k / 94 + 0x21;
+			*piCell = k % 94 + 0x21;
 			return 1;
 		}
 		if( u < cp ){
