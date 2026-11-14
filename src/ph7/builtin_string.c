@@ -6039,69 +6039,6 @@ struct str_replace_data
 	sxi32 rc;           /* Carries an allocation failure (SXERR_MEM) out of a walker */
 };
 /*
- * Remove a substring.
- */
-#define STRDEL(SRC,SLEN,OFFT,ILEN){\
-	for(;;){\
-		if( OFFT + ILEN >= SLEN ) { break; }\
-		SRC[OFFT] = SRC[OFFT+ILEN];\
-		++OFFT;\
-	}\
-}
-/*
- * Shift right and insert algorithm.
- */
-#define SHIFTRANDINSERT(SRC,LEN,OFFT,ENTRY,ELEN){\
-		sxu32 INLEN = LEN - OFFT;\
-		for(;;){\
-			if( LEN > 0 ){ LEN--; }\
-			if(INLEN < 1 ) { break; }\
-			SRC[LEN + ELEN] = SRC[LEN];\
-			--INLEN; \
-		}\
-		for(;;){\
-				if(ELEN < 1) { break; }\
-				SRC[OFFT] = ENTRY[0];\
-				OFFT++;\
-				ENTRY++;\
-				--ELEN;\
-		}\
-}
-/*
- * Replace all occurrences of the search string at offset (nOfft) with the given
- * replacement string [i.e: zReplace].
- */
-static int StringReplace(SyBlob *pWorker,sxu32 nOfft,int nLen,const char *zReplace,int nReplen)
-{
-	char *zInput = (char *)SyBlobData(pWorker);
-	sxu32 n,m;
-	n = SyBlobLength(pWorker);
-	m = nOfft;
-	/* Delete the old entry */
-	STRDEL(zInput,n,m,nLen);
-	SyBlobLength(pWorker) -= nLen;
-	if( nReplen > 0 ){
-		sxi32 iRep = nReplen;
-		sxi32 rc;
-		/*
-		 * Make sure the working buffer is big enough to hold the replacement
-		 * string.
-		 */
-		rc = SyBlobAppend(pWorker,0/* Grow without an append operation*/,(sxu32)nReplen);
-		if( rc != SXRET_OK ){
-			/* Propagate the allocation failure so the caller can raise a fatal
-			 * instead of returning a partially-replaced string as success. */
-			return rc;
-		}
-		/* Perform the insertion now */
-		zInput = (char *)SyBlobData(pWorker);
-		n = SyBlobLength(pWorker);
-		SHIFTRANDINSERT(zInput,n,nOfft,zReplace,iRep);
-		SyBlobLength(pWorker) += nReplen;
-	}
-	return SXRET_OK;
-}
-/*
  * The following walker callback is invoked by the str_rplace() function inorder
  * to collect search/replace string.
  * This callback is invoked only if the given argument is of type array.
@@ -6200,29 +6137,46 @@ static sxi32 StrReplaceOneSubject(
 			 * slot above so the remaining pairs stay aligned. */
 			continue;
 		}
-		nOfft = nCount = 0;
-		for(;;){
-			if( nCount >= SyBlobLength(pOut) ){
-				break;
+		{
+			/* One pass of this term over the text so far, into a fresh buffer: the
+			 * text between matches, then each replacement, resuming after the
+			 * match. (Editing in place moved the whole tail at every match, which
+			 * made a subject with many matches quadratic.) */
+			const char *zText = (const char *)SyBlobData(pOut);
+			sxu32 nText = SyBlobLength(pOut);
+			SyBlob sNext;
+			int bAny = 0;
+			SyBlobInit(&sNext,pOut->pAllocator);
+			nOfft = nCount = 0;
+			while( nCount < nText ){
+				/* Perform a pattern lookup */
+				rc = xMatch(&zText[nCount],nText - nCount,
+					(const void *)pSearch_->zString,pSearch_->nByte,&nOfft);
+				if( rc != SXRET_OK ){
+					/* Pattern not found */
+					break;
+				}
+				if( SyBlobAppend(&sNext,&zText[nCount],nOfft) != SXRET_OK
+					|| (pReplace_->nByte > 0 && SyBlobAppend(&sNext,pReplace_->zString,pReplace_->nByte) != SXRET_OK) ){
+					/* Propagate an allocation failure so the caller raises a fatal
+					 * instead of returning a partially-replaced result. */
+					SyBlobRelease(&sNext);
+					return SXERR_MEM;
+				}
+				bAny = 1;
+				*pnCount += 1;
+				nCount += nOfft + pSearch_->nByte;
 			}
-			/* Perform a pattern lookup */
-			rc = xMatch(SyBlobDataAt(pOut,nCount),SyBlobLength(pOut) - nCount,
-				(const void *)pSearch_->zString,pSearch_->nByte,&nOfft);
-			if( rc != SXRET_OK ){
-				/* Pattern not found */
-				break;
+			if( bAny ){
+				if( nCount < nText && SyBlobAppend(&sNext,&zText[nCount],nText - nCount) != SXRET_OK ){
+					SyBlobRelease(&sNext);
+					return SXERR_MEM;
+				}
+				SyBlobRelease(pOut);
+				*pOut = sNext;   /* the new text takes the buffer's place */
+			}else{
+				SyBlobRelease(&sNext);
 			}
-			/* Perform the replace operation */
-			rc = StringReplace(pOut,nCount+nOfft,(int)pSearch_->nByte,
-				pReplace_->zString,(int)pReplace_->nByte);
-			if( rc != SXRET_OK ){
-				/* Propagate an allocation failure so the caller raises a fatal
-				 * instead of returning a partially-replaced result. */
-				return rc;
-			}
-			*pnCount += 1;
-			/* Increment offset counter */
-			nCount += nOfft + pReplace_->nByte;
 		}
 	}
 	return SXRET_OK;
