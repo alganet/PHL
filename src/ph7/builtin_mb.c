@@ -9046,6 +9046,44 @@ PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm)
 	PH7_VmIniGetStr(pVm,"mbstring.language",&sVal);
 	pVm->zMbLanguage = MbLanguageName((const char *)SyBlobData(&sVal),(int)SyBlobLength(&sVal));
 	SyBlobReset(&sVal);
+	/* ...and its language's detect order is the one a run starts with when
+	 * mbstring.detect_order names none (php reads it there, at startup only:
+	 * mb_language() later moves nothing). A name this build has no encoding
+	 * for -- Traditional Chinese's EUC-TW -- is left out. */
+	{
+		static const struct { const char *zLang; const char *zList; } aOrder[] = {
+			{ "Japanese",            "ASCII,JIS,UTF-8,EUC-JP,SJIS" },
+			{ "Simplified Chinese",  "ASCII,UTF-8,EUC-CN,CP936" },
+			{ "Traditional Chinese", "ASCII,UTF-8,EUC-TW,BIG-5" },
+			{ "Korean",              "ASCII,UTF-8,EUC-KR,UHC" },
+			{ "Russian",             "ASCII,UTF-8,KOI8-R,Windows-1251,CP866" },
+			{ "Armenian",            "ASCII,UTF-8,ArmSCII-8" },
+			{ "Turkish",             "ASCII,UTF-8,Windows-1254,ISO-8859-9" },
+			{ "Ukrainian",           "ASCII,UTF-8,KOI8-U" }
+		};
+		sxu32 k;
+		for( k = 0 ; k < SX_ARRAYSIZE(aOrder) && pVm->zMbLanguage ; k++ ){
+			const char *z = aOrder[k].zList;
+			int n = 0;
+			if( SyStrlen(pVm->zMbLanguage) != SyStrlen(aOrder[k].zLang)
+			 || SyMemcmp(pVm->zMbLanguage,aOrder[k].zLang,SyStrlen(aOrder[k].zLang)) != 0 ){
+				continue;
+			}
+			while( *z && n < (int)sizeof(pVm->aMbDetectOrder) ){
+				const char *zEnd = z;
+				int id;
+				while( *zEnd && *zEnd != ',' ){
+					zEnd++;
+				}
+				id = MbDetectEncId(z,(int)(zEnd - z));
+				if( id >= 0 ){
+					pVm->aMbDetectOrder[n++] = (sxu8)id;
+				}
+				z = *zEnd ? zEnd + 1 : zEnd;
+			}
+			pVm->nMbDetectOrder = (sxu8)n;
+		}
+	}
 	/* mbstring.detect_order: a startup value IS the order the run starts with */
 	if( PH7_VmIniIsSet(pVm,"mbstring.detect_order",&sVal) ){
 		int aList[16],nList;
