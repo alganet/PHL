@@ -2786,12 +2786,13 @@ static int IcvEncodeCandidate(SyBlob *pOut,const char *z,int n,int iEnc,int *pG0
 		int k = IcvDecode((const unsigned char *)&z[i],n - i,ICV_UTF8,&cp,&err,&iNoShift);
 		if( k < 1 || !IcvEncodeDirect(pOut,cp,iEnc,pG0) ){
 			SyBlobLength(pOut) = nBefore;
-			if( iEnc != ICV_ISO2022CN ){
+			if( iEnc != ICV_ISO2022CN && iEnc != ICV_ISO2022JP && iEnc != ICV_ISO2022KR ){
 				*pG0 = iG0;
 			}
-			/* (ISO-2022-CN: glibc takes the candidate's output back but not
-			 * the shifts its converted prefix made, so the `?` after a failed
-			 * katakana candidate needs an SI first) */
+			/* (ISO-2022-CN and -JP: glibc takes the candidate's output back
+			 * but not the shifts its converted prefix made -- the `?` after a
+			 * failed katakana candidate needs an SI first, and ㎕'s `μl` after
+			 * a failed `μℓ` goes out with no shift into JIS X 0208) */
 			return 0;
 		}
 		i += k;

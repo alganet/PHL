@@ -41,6 +41,12 @@ const TARGETS = ['ISO-8859-1', 'CP1252', 'CP1254', 'ISO-8859-2', 'ISO-8859-3', '
  * plane 1 for 🉇) does not change the set until the next SO, so the plane-1
  * bytes read back as GB 2312 -- and ㎕ there keeps the shift a failed
  * candidate's converted prefix made. */
+/* Candidates no target can show, because every target refuses them: glibc's
+ * own lists (localedata/locales/translit_cjk_compat) open with them -- `μℓ`
+ * for ㎕, `m∕s²` for ㎨, `rad∕s²` for ㎯ -- and a stateful target keeps the
+ * shift such a candidate's converted prefix made, so ISO-2022-JP writes ㎕'s
+ * μ with no shift in front of it. */
+const UNSEEN_FIRST = [0x3395 => "\u{3bc}\u{2113}", 0x33A8 => "m\u{2215}s\u{b2}", 0x33AF => "rad\u{2215}s\u{b2}"];
 const KNOWN_MISSES = ['3395 ISO-2022-JP', '3395 ISO-2022-CN', '1F247 ISO-2022-CN', '1F248 ISO-2022-CN'];
 
 if (!defined('ICONV_IMPL') || ICONV_IMPL !== 'glibc') {
@@ -116,6 +122,9 @@ for ($cp = 0x80; $cp < 0x110000; $cp++) {
         }
     }
     usort($cand, fn($x, $y) => isset($before[$x][$y]) ? -1 : (isset($before[$y][$x]) ? 1 : 0));
+    if (isset(UNSEEN_FIRST[$cp])) {
+        array_unshift($cand, UNSEEN_FIRST[$cp]);
+    }
     $rows[$cp] = ['ascii' => $ascii, 'cand' => $cand];
 }
 
