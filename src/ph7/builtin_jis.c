@@ -44,6 +44,7 @@
 #include "builtin_gb2312.h"
 #include "builtin_big5.h"
 #include "builtin_gbk.h"
+#include "builtin_gb18030.h"
 
 /*
  * The code point cell (iRow,iCell) of JIS X 0208 stands for, or 0 when the
@@ -322,6 +323,94 @@ PH7_PRIVATE int PH7_GbkMbFold(sxu32 cp,int *piLead,int *piTrail)
 		}
 	}
 	return 0;
+}
+/*
+ * glibc's GB18030 (builtin_gb18030.h). Its two-byte cells are GBK's, every GBK
+ * hole read as mbstring's CP936 reads it, but for the cells the 2005 standard
+ * gave a real character (the overrides); its four-byte BMP sequences are runs.
+ */
+static int Gb18030OverAt(int k)
+{
+	int iLo = 0,iHi = PH7_GB18030_NOVER - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		if( (int)aGb18030OverCell[iMid] == k ){
+			return iMid;
+		}
+		if( (int)aGb18030OverCell[iMid] < k ){
+			iLo = iMid + 1;
+		}else{
+			iHi = iMid - 1;
+		}
+	}
+	return -1;
+}
+PH7_PRIVATE sxu32 PH7_Gb18030TwoToUni(int iLead,int iTrail)
+{
+	sxu32 cp;
+	int o;
+	if( iLead < 0x81 || iLead > 0xFE || iTrail < 0x40 || iTrail > 0xFE || iTrail == 0x7F ){
+		return 0;
+	}
+	o = Gb18030OverAt((iLead - 0x81) * 190 + (iTrail <= 0x7E ? iTrail - 0x40 : iTrail - 0x41));
+	if( o >= 0 ){
+		return aGb18030OverCp[o];
+	}
+	cp = PH7_GbkToUni(iLead,iTrail);
+	return cp ? cp : PH7_GbkPuaToUni(iLead,iTrail);
+}
+PH7_PRIVATE int PH7_Gb18030TwoFromUni(sxu32 cp,int *piLead,int *piTrail)
+{
+	int i;
+	for( i = 0 ; i < PH7_GB18030_NOVER ; i++ ){
+		if( aGb18030OverCp[i] == cp ){
+			int k = (int)aGb18030OverCell[i],iCol = k % 190;
+			*piLead = k / 190 + 0x81;
+			*piTrail = iCol < 0x3F ? 0x40 + iCol : 0x41 + iCol;
+			return 1;
+		}
+	}
+	if( PH7_GbkFromUni(cp,piLead,piTrail) || PH7_GbkPuaFromUni(cp,piLead,piTrail) ){
+		/* ...unless the 2005 standard gave that cell another character */
+		int k = (*piLead - 0x81) * 190 + (*piTrail <= 0x7E ? *piTrail - 0x40 : *piTrail - 0x41);
+		return Gb18030OverAt(k) < 0;
+	}
+	return 0;
+}
+/* The code point of four-byte BMP sequence number i (0 = 81308130), or 0. */
+PH7_PRIVATE sxu32 PH7_Gb18030FourToUni(sxu32 i)
+{
+	int iLo = 0,iHi = PH7_GB18030_NRUN - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		sxu32 iFirst = aGb18030Run[3 * iMid],nLen = aGb18030Run[3 * iMid + 2];
+		if( i < iFirst ){
+			iHi = iMid - 1;
+		}else if( i >= iFirst + nLen ){
+			iLo = iMid + 1;
+		}else{
+			return (sxu32)aGb18030Run[3 * iMid + 1] + (i - iFirst);
+		}
+	}
+	return 0;
+}
+/* ...and the sequence number of a BMP code point, or -1. */
+PH7_PRIVATE sxi32 PH7_Gb18030UniToFour(sxu32 cp)
+{
+	int iLo = 0,iHi = PH7_GB18030_NRUN - 1;
+	while( iLo <= iHi ){
+		int iMid = iLo + (iHi - iLo) / 2;
+		int r = aGb18030RunByCp[iMid];
+		sxu32 u = aGb18030Run[3 * r + 1],nLen = aGb18030Run[3 * r + 2];
+		if( cp < u ){
+			iHi = iMid - 1;
+		}else if( cp >= u + nLen ){
+			iLo = iMid + 1;
+		}else{
+			return (sxi32)(aGb18030Run[3 * r] + (cp - u));
+		}
+	}
+	return -1;
 }
 /*
  * JIS X 0201's Roman set: ASCII with 0x5C and 0x7E carrying the yen sign and

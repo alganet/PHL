@@ -140,12 +140,15 @@
 #define ICV_JOHAB      (ICV_WIDE0 + 21)
 /* GBK, which glibc's CP936 answers cell for cell: the euro in 0x80 too. */
 #define ICV_GBK        (ICV_WIDE0 + 22)
+/* GB18030: GBK's pairs as the 2005 standard reads them, and four-byte
+ * sequences for every other code point. */
+#define ICV_GB18030    (ICV_WIDE0 + 23)
 #define ICV_KR_FRESH   0
 #define ICV_KR_ASCII   1
 #define ICV_KR_KS      2
 static const char zIcvKrHeader[] = "\033$)C";
 /* The double-byte converters whose decode error carries its //IGNORE step. */
-#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK)
+#define IcvIsDbcs(e)   (IcvIsKr(e) || (e) == ICV_SJIS || (e) == ICV_EUCJP || (e) == ICV_EUCCN || (e) == ICV_BIG5 || (e) == ICV_JOHAB || (e) == ICV_GBK || (e) == ICV_GB18030)
 #define ICV_U7_B64     0x40000000
 
 /*
@@ -267,6 +270,7 @@ static const struct IcvEncName {
 	{ "CP936",            ICV_GBK     },
 	{ "MS936",            ICV_GBK     },
 	{ "WINDOWS-936",      ICV_GBK     },
+	{ "GB18030",          ICV_GB18030 },
 #endif
 	{ "ISO-8859-1",       ICV_LATIN1 },
 	{ "ISO_8859-1",       ICV_LATIN1 },
@@ -1209,6 +1213,69 @@ static int IcvDecodeGbk(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *p
 	*pCp = cp;
 	return 2;
 }
+/*
+ * IcvDecode() for GB18030. 0x80 and 0xFF are refused alone. A second byte that
+ * is a digit makes a four-byte sequence: incomplete until all four are there,
+ * refused three bytes long when the third is out of 0x81..0xFE and four long
+ * when the fourth is not a digit or the sequence names nothing (0x85..0x8F,
+ * past U+10FFFF). A pair whose trail is out of range is refused whole.
+ */
+static int IcvDecodeGb18030(const unsigned char *z,int n,sxu32 *pCp,int *pErr,int *pG0)
+{
+	unsigned int l = z[0],t;
+	sxu32 cp = 0;
+	int nSkip = 2;
+	if( l < 0x80 ){
+		*pCp = l;
+		return 1;
+	}
+	if( l == 0x80 || l == 0xFF ){
+		nSkip = 1;
+		goto refused;
+	}
+	if( n < 2 ){
+		*pErr = ICV_ILLEGAL_CHAR;
+		return 0;
+	}
+	t = z[1];
+	if( t >= 0x30 && t <= 0x39 ){
+		sxu32 idx;
+		if( n < 4 ){
+			*pErr = ICV_ILLEGAL_CHAR;
+			return 0;
+		}
+		if( z[2] < 0x81 || z[2] > 0xFE ){
+			nSkip = 3;
+			goto refused;
+		}
+		nSkip = 4;
+		if( z[3] < 0x30 || z[3] > 0x39 ){
+			goto refused;
+		}
+		idx = (((l - 0x81) * 10 + (t - 0x30)) * 126 + (z[2] - 0x81)) * 10 + (z[3] - 0x30);
+		if( l <= 0x84 ){
+			cp = idx < 39420 ? PH7_Gb18030FourToUni(idx) : 0;
+		}else if( l >= 0x90 ){
+			idx -= (0x90 - 0x81) * 12600;
+			cp = idx <= 0xFFFFF ? 0x10000 + idx : 0;
+		}
+		if( cp == 0 ){
+			goto refused;
+		}
+		*pCp = cp;
+		return 4;
+	}
+	cp = PH7_Gb18030TwoToUni((int)l,(int)t);
+	if( cp == 0 ){
+		goto refused;
+	}
+	*pCp = cp;
+	return 2;
+refused:
+	*pErr = ICV_ILLEGAL_SEQ;
+	*pG0 = nSkip;
+	return 0;
+}
 #endif
 static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,int *pG0)
 {
@@ -1263,6 +1330,9 @@ static int IcvDecode(const unsigned char *z,int n,int iEnc,sxu32 *pCp,int *pErr,
 	}
 	if( iEnc == ICV_GBK ){
 		return IcvDecodeGbk(z,n,pCp,pErr,pG0);
+	}
+	if( iEnc == ICV_GB18030 ){
+		return IcvDecodeGb18030(z,n,pCp,pErr,pG0);
 	}
 #endif
 	if( IcvIsPage(iEnc) ){
@@ -1642,6 +1712,35 @@ static int IcvEncodeDirect(SyBlob *pOut,sxu32 cp,int iEnc,int *pG0)
 		zEnc[0] = (unsigned char)(iRow | 0x80);
 		zEnc[1] = (unsigned char)(iCell | 0x80);
 		SyBlobAppend(pOut,zEnc,2);
+		return 1;
+	}
+	if( iEnc == ICV_GB18030 ){
+		int iLead,iTrail;
+		sxi32 idx;
+		if( cp < 0x80 ){
+			zEnc[0] = (unsigned char)cp;
+			SyBlobAppend(pOut,zEnc,1);
+			return 1;
+		}
+		if( PH7_Gb18030TwoFromUni(cp,&iLead,&iTrail) ){
+			zEnc[0] = (unsigned char)iLead;
+			zEnc[1] = (unsigned char)iTrail;
+			SyBlobAppend(pOut,zEnc,2);
+			return 1;
+		}
+		if( cp >= 0x10000 && cp <= 0x10FFFF ){
+			idx = (sxi32)(cp - 0x10000 + (0x90 - 0x81) * 12600);
+		}else{
+			idx = cp <= 0xFFFF ? PH7_Gb18030UniToFour(cp) : -1;
+		}
+		if( idx < 0 ){
+			return 0;
+		}
+		zEnc[0] = (unsigned char)(0x81 + idx / 12600);
+		zEnc[1] = (unsigned char)(0x30 + (idx % 12600) / 1260);
+		zEnc[2] = (unsigned char)(0x81 + (idx % 1260) / 10);
+		zEnc[3] = (unsigned char)(0x30 + idx % 10);
+		SyBlobAppend(pOut,zEnc,4);
 		return 1;
 	}
 	if( iEnc == ICV_GBK ){
