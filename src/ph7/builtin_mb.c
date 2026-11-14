@@ -1505,9 +1505,18 @@ PH7_PRIVATE int PH7_MbPageEncode(int iPage,sxu32 cp)
 /* ISO-2022-JP-MS: CP51932's JIS X 0208 (NEC's row 13 and NEC's copy of the IBM
  * extensions with it), katakana, and the private-use area behind `ESC $ ( ?`. */
 #define MB_ENC_ISO2022JPMS 56
+/* CP50220, CP50221 and CP50222: Microsoft's ISO-2022 CP932 -- JIS X 0208 with
+ * NEC's row 13, both copies of the IBM extensions and the private-use rows
+ * past row 94 (leads up to 0x97), but none of CP932's fullwidth readings.
+ * CP50221 writes katakana behind `ESC ( I`, CP50222 behind Shift Out, and
+ * CP50220 turns them into fullwidth katakana first. */
+#define MB_ENC_CP50220 57
+#define MB_ENC_CP50221 58
+#define MB_ENC_CP50222 59
+#define MbEncIsCp5022x(e) ((e) >= MB_ENC_CP50220 && (e) <= MB_ENC_CP50222)
 #ifdef PH7_ENABLE_JIS
 #define MbEncIsJis2022(e) ((e) == MB_ENC_JIS || (e) == MB_ENC_ISO2022JP)
-#define MbEncIsShifted(e) (MbEncIsJis2022(e) || (e) == MB_ENC_ISO2022KR || (e) == MB_ENC_HZ || (e) == MB_ENC_ISO2022JPMS)
+#define MbEncIsShifted(e) (MbEncIsJis2022(e) || (e) == MB_ENC_ISO2022KR || (e) == MB_ENC_HZ || (e) == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(e))
 #else
 #define MbEncIsJis2022(e) 0
 #define MbEncIsShifted(e) 0
@@ -1540,6 +1549,11 @@ static void MbUtf7Decode(const unsigned char *z,sxu32 n,int bImap,MbCodeSink xSi
 static void MbStatefulDecode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink xSink,void *pArg);
 static int MbJis2022Cell(sxu32 cp,int iEnc,unsigned char *zOut);
 static int MbJis2022Valid(const unsigned char *z,sxu32 n,int iEnc);
+static sxu32 MbCp50220Fold(SyBlob *pW);
+static sxu32 MbKanaOne(sxu32 cp,int iMask,sxu32 *pSecond);
+static sxu32 MbKanaGlue(sxu32 cp,sxu32 iMark,int iMask);
+#define MB_KANA_V       0x10000
+#define MB_KANA_K       0x0010
 static void MbJis2022Strcut(ph7_context *pCtx,const unsigned char *z,sxu32 n,sxu32 iFrom,sxu32 nLen,int iEnc);
 static void MbUtf7Strcut(ph7_context *pCtx,const unsigned char *z,sxu32 n,sxu32 iFrom,sxu32 nLen,int bImap);
 static int MbUtf7Valid(const unsigned char *z,sxu32 n,int bImap);
@@ -2207,6 +2221,7 @@ static const char *const azMbAliasSjisWin[] = { "SJIS-ms", "SJIS-open", 0 };
 static const char *const azMbAliasEucJpWin[] = { "eucJP-open", "eucJP-ms", 0 };
 static const char *const azMbAliasCp51932[] = { "cp51932", 0 };
 static const char *const azMbAliasJpms[]   = { "ISO2022JPMS", 0 };
+static const char *const azMbAliasCp50220[] = { "cp50220raw", "cp50220-raw", "JIS-ms", 0 };
 #endif
 static const char *const azMbAliasUcs2[]   = { "ISO-10646-UCS-2", "UCS2", "UNICODE", 0 };
 static const char *const azMbAliasUcs2Be[] = { "byte2be", 0 };
@@ -2308,6 +2323,9 @@ static const struct MbEncName aMbEncName[] = {
 	,{ "eucJP-win", MB_ENC_EUCJPWIN, azMbAliasEucJpWin }
 	,{ "CP51932", MB_ENC_CP51932, azMbAliasCp51932 }
 	,{ "ISO-2022-JP-MS", MB_ENC_ISO2022JPMS, azMbAliasJpms }
+	,{ "CP50220", MB_ENC_CP50220, azMbAliasCp50220 }
+	,{ "CP50221", MB_ENC_CP50221, azMbAliasNone }
+	,{ "CP50222", MB_ENC_CP50222, azMbAliasNone }
 #endif
 };
 /* Resolve an encoding name to an aMbEncName[] index, or -1 when it is outside
@@ -2411,10 +2429,33 @@ static sxu32 MbJis2022Pair(int iState,unsigned int c,unsigned int c2)
  * and its bytes after ESC are read again as text; Shift Out/In switch to the
  * katakana half and back; JIS X 0201's Roman half reads 0x5C and 0x7E as the yen
  * sign and the overline; a byte 0xA1..0xDF is a katakana in any state. */
-static void MbJis2022Decode(const unsigned char *z,sxu32 n,MbCodeSink xSink,void *pArg)
+/* A CP5022x pair: CP932's cell for the JIS row and cell -- reaching the
+ * private-use and IBM rows past row 94 -- but JIS X 0208's own reading where
+ * CP932 reads a fullwidth form; JIS X 0212's pair as EUC-JP reads it. */
+static sxu32 MbCp5022xPair(int iState,unsigned int c,unsigned int c2)
+{
+#ifdef PH7_ENABLE_JIS
+	int iRow = (int)c - 0x20,iCell = (int)c2 - 0x20,sl,st;
+	sxu32 cp;
+	if( iState != MB_JS_0208 ){
+		return c <= 0x7E ? MbJis2022Pair(MB_JS_0212,c,c2) : MB_BAD_CODE;
+	}
+	sl = (iRow + 1) / 2 + (iRow <= 62 ? 0x80 : 0xC0);
+	st = (iRow & 1) ? (iCell + 0x3F >= 0x7F ? iCell + 0x40 : iCell + 0x3F) : iCell + 0x9E;
+	if( PH7_Cp932OverToUni(sl,st) ){
+		return MbJis2022Pair(MB_JS_0208,c,c2);
+	}
+	cp = PH7_Cp932Cell(sl,st);
+	return cp ? cp : MB_BAD_CODE;
+#else
+	SXUNUSED(iState); SXUNUSED(c); SXUNUSED(c2);
+	return MB_BAD_CODE;
+#endif
+}
+static void MbJis2022Decode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink xSink,void *pArg)
 {
 	sxu32 p = 0;
-	int iState = MB_JS_ASCII;
+	int iState = MB_JS_ASCII,bCp = MbEncIsCp5022x(iEnc);
 	while( p < n ){
 		unsigned int c = z[p++],c2,c3;
 		if( c == 0x1B ){
@@ -2477,13 +2518,13 @@ static void MbJis2022Decode(const unsigned char *z,sxu32 n,MbCodeSink xSink,void
 			xSink(pArg,c == 0x5C ? 0xA5 : 0x203E);
 		}else if( iState == MB_JS_KANA && c > 0x20 && c < 0x60 ){
 			xSink(pArg,0xFF40 + c);
-		}else if( iState >= MB_JS_0208 && c > 0x20 && c < 0x7F ){
+		}else if( iState >= MB_JS_0208 && c > 0x20 && (bCp ? c <= 0x97 : c < 0x7F) ){
 			if( p == n ){
 				xSink(pArg,MB_BAD_CODE);
 				break;
 			}
 			c2 = z[p++];
-			xSink(pArg,(c2 > 0x20 && c2 < 0x7F) ? MbJis2022Pair(iState,c,c2) : MB_BAD_CODE);
+			xSink(pArg,(c2 > 0x20 && c2 < 0x7F) ? (bCp ? MbCp5022xPair(iState,c,c2) : MbJis2022Pair(iState,c,c2)) : MB_BAD_CODE);
 		}else if( c < 0x80 ){
 			xSink(pArg,c);
 		}else if( c >= 0xA1 && c <= 0xDF ){
@@ -2692,7 +2733,7 @@ static int MbJis2022Valid(const unsigned char *z,sxu32 n,int iEnc)
 {
 	sxu32 p = 0;
 	int iState = MB_JS_ASCII,bJis = iEnc == MB_ENC_JIS,bSo = 0;
-	if( iEnc == MB_ENC_ISO2022KR || iEnc == MB_ENC_HZ || iEnc == MB_ENC_ISO2022JPMS ){
+	if( iEnc == MB_ENC_ISO2022KR || iEnc == MB_ENC_HZ || iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(iEnc) ){
 		/* no check of their own: valid is what decodes without an error */
 		int bBad = 0;
 		MbStatefulDecode(z,n,iEnc,MbBadFlagSink,&bBad);
@@ -2779,6 +2820,50 @@ static int MbJis2022Cell(sxu32 cp,int iEnc,unsigned char *zOut)
 		zOut[0] = (unsigned char)(s >> 8);
 		zOut[1] = (unsigned char)(s & 0xFF);
 		return MB_JS_0208;
+	}
+	if( MbEncIsCp5022x(iEnc) ){
+		/* php's lookup: JIS X 0208 as EUC-JP writes it, the Roman half's yen
+		 * sign and overline, katakana, the private-use rows past 94 in the
+		 * JIS X 0208 set, then NEC's row 13 and NEC's copy of IBM's */
+		unsigned char e[4];
+		int iByte,l,t,k;
+		if( cp < 0x80 ){
+			zOut[0] = (unsigned char)cp;
+			return MB_JS_ASCII;
+		}
+		if( cp == 0xA5 || cp == 0x203E ){
+			zOut[0] = cp == 0xA5 ? 0x5C : 0x7E;
+			return MB_JS_ROMAN;
+		}
+		if( PH7_JisX0201KanaFromUni(cp,&iByte) ){
+			zOut[0] = (unsigned char)(iByte & 0x7F);
+			return MB_JS_KANA;
+		}
+		if( cp >= 0xE000 && cp <= 0xE757 ){
+			zOut[0] = (unsigned char)((cp - 0xE000) / 94 + 0x7F);
+			zOut[1] = (unsigned char)((cp - 0xE000) % 94 + 0x21);
+			return MB_JS_0208;
+		}
+		if( cp == 0xAF ){
+			zOut[0] = 0x21; zOut[1] = 0x31;
+			return MB_JS_0208;
+		}
+		if( MbJisEncode(cp,MB_ENC_EUCJP,e) == 2 && e[0] != 0x8E ){
+			zOut[0] = (unsigned char)(e[0] & 0x7F);
+			zOut[1] = (unsigned char)(e[1] & 0x7F);
+			return MB_JS_0208;
+		}
+		if( PH7_NecRow13FromUni(cp,&k) ){
+			zOut[0] = 0x2D;
+			zOut[1] = (unsigned char)(0x21 + k);
+			return MB_JS_0208;
+		}
+		if( PH7_Cp51932NecIbmFromUni(cp,&l,&t) ){
+			zOut[0] = (unsigned char)(l & 0x7F);
+			zOut[1] = (unsigned char)(t & 0x7F);
+			return MB_JS_0208;
+		}
+		return 0;
 	}
 	if( iEnc == MB_ENC_ISO2022JPMS ){
 		/* CP51932's cells, katakana, and the private-use area's own set */
@@ -2896,6 +2981,20 @@ static void MbJis2022Put(mb_jis_out *p,sxu32 cp)
 		SyBlobAppend(p->pOut,z,k == MB_JS_ASCII ? 1 : 2);
 		return;
 	}
+	if( p->iEnc == MB_ENC_CP50222 && (k == MB_JS_KANA || p->iState == MB_JS_KANA) && k != p->iState ){
+		/* katakana behind Shift Out; leaving it, Shift In is the way back to
+		 * ASCII, and before any other set's escape */
+		if( k == MB_JS_KANA ){
+			SyBlobAppend(p->pOut,"\016",1);
+			p->iState = MB_JS_KANA;
+		}else{
+			SyBlobAppend(p->pOut,"\017",1);
+			if( k != MB_JS_ASCII ){
+				SyBlobAppend(p->pOut,azShift[k],(sxu32)SyStrlen(azShift[k]));
+			}
+			p->iState = k;
+		}
+	}
 	if( k != p->iState ){
 		SyBlobAppend(p->pOut,azShift[k],(sxu32)SyStrlen(azShift[k]));
 		p->iState = k;
@@ -2916,7 +3015,11 @@ static void MbJis2022Close(mb_jis_out *p)
 		return;
 	}
 	if( p->iState != MB_JS_ASCII ){
-		SyBlobAppend(p->pOut,"\033(B",3);
+		if( p->iEnc == MB_ENC_CP50222 && p->iState == MB_JS_KANA ){
+			SyBlobAppend(p->pOut,"\017",1);
+		}else{
+			SyBlobAppend(p->pOut,"\033(B",3);
+		}
 		p->iState = MB_JS_ASCII;
 	}
 }
@@ -2937,6 +3040,7 @@ struct mb_jcut {
 	int iE;         /* the writer's charset: 0 ASCII, 2 JIS X 0208, 3 0212, 4 Roman */
 	sxu32 nOut;     /* bytes written */
 	sxu32 p;        /* the next input byte */
+	sxu32 iHeld;    /* CP50220's writer: the character it holds for a voiced mark */
 };
 static void MbJcutRaw(SyBlob *pOut,mb_jcut *c,const char *z,sxu32 n)
 {
@@ -2952,8 +3056,83 @@ static void MbJcutShift(SyBlob *pOut,mb_jcut *c,int iSet)
 	}
 	c->iE = iSet;
 }
+/* The older CP50221/CP50222 writers (CP50220's hands its characters on to
+ * CP50221's): JIS X 0212 and the unwritable are errors, '?' unless the
+ * final flush is writing. */
+static void MbJcutPutCp(SyBlob *pOut,mb_jcut *c,sxu32 cp,int iEnc,int bIllegal)
+{
+	static const char *const azShift[] = { "\033(B", 0, "\033$B", 0, "\033(J", "\033(I" };
+	unsigned char z[2];
+	int k,iSet,b22 = iEnc == MB_ENC_CP50222;
+	if( cp == 0 ){
+		z[0] = 0;
+		k = MB_JS_ASCII;
+	}else{
+		k = cp == MB_BAD_CODE ? 0 : MbJis2022Cell(cp,iEnc,z);
+	}
+	if( k == 0 ){
+		if( !bIllegal ){
+			return;
+		}
+		z[0] = '?';
+		k = MB_JS_ASCII;
+	}
+	iSet = k == MB_JS_ASCII ? 0 : k == MB_JS_ROMAN ? 4 : k == MB_JS_KANA ? 5 : 2;
+	if( b22 && c->iE == 5 && iSet != 5 ){
+		MbJcutRaw(pOut,c,"\017",1);   /* Shift In */
+		c->iE = 0;
+		if( iSet == 0 ){
+			MbJcutRaw(pOut,c,(const char *)z,1);
+			return;
+		}
+	}
+	if( c->iE != iSet ){
+		if( b22 && iSet == 5 ){
+			MbJcutRaw(pOut,c,"\016",1);   /* Shift Out */
+		}else if( iSet != 0 || c->iE != 0 ){
+			MbJcutRaw(pOut,c,azShift[iSet],3);
+		}
+	}
+	c->iE = iSet;
+	MbJcutRaw(pOut,c,(const char *)z,iSet == 2 ? 2 : 1);
+}
+/* CP50220's: a character is held until the next shows whether a voiced mark
+ * glues to it; NUL goes straight out. */
+static void MbJcutPut50220(SyBlob *pOut,mb_jcut *c,sxu32 cp,int bIllegal)
+{
+	if( c->iHeld ){
+		sxu32 h = c->iHeld,g = 0,cp2;
+		int bGlued = 0;
+		if( h != MB_BAD_CODE && (cp == 0xFF9E || cp == 0xFF9F) ){
+			g = MbKanaGlue(h,cp,MB_KANA_K | MB_KANA_V);
+		}
+		if( g ){
+			h = g;
+			bGlued = 1;
+		}else if( h != MB_BAD_CODE ){
+			h = MbKanaOne(h,MB_KANA_K | MB_KANA_V,&cp2);
+		}
+		c->iHeld = bGlued ? 0 : cp;
+		MbJcutPutCp(pOut,c,h,MB_ENC_CP50221,bIllegal);
+		if( cp == 0 && !bGlued ){
+			MbJcutRaw(pOut,c,"",1);
+		}
+	}else if( cp == 0 ){
+		MbJcutRaw(pOut,c,"",1);
+	}else{
+		c->iHeld = cp;
+	}
+}
 static void MbJcutPut(SyBlob *pOut,mb_jcut *c,sxu32 cp,int iEnc,int bIllegal)
 {
+	if( iEnc == MB_ENC_CP50220 ){
+		MbJcutPut50220(pOut,c,cp,bIllegal);
+		return;
+	}
+	if( MbEncIsCp5022x(iEnc) ){
+		MbJcutPutCp(pOut,c,cp,iEnc,bIllegal);
+		return;
+	}
 	unsigned char z[2];
 	int k;
 	if( cp == MB_BAD_CODE ){
@@ -3288,7 +3467,7 @@ retry:
 			JC_PUT(b == 0x5C ? 0xA5 : 0x203E);
 		}else if( c->iD == 0x20 && b > 0x20 && b < 0x60 ){
 			JC_PUT(0xFF40 + b);
-		}else if( (c->iD == 0x80 || c->iD == 0x90) && b > 0x20 && b < 0x7F ){
+		}else if( (c->iD == 0x80 || c->iD == 0x90) && b > 0x20 && (MbEncIsCp5022x(iEnc) ? b <= 0x97 : b < 0x7F) ){
 			c->iCache = (int)b;
 			c->iD += 1;
 		}else if( b < 0x80 ){
@@ -3301,7 +3480,8 @@ retry:
 		break;
 	case 1:
 		c->iD = iSet;
-		JC_PUT((b > 0x20 && b < 0x7F) ? MbJis2022Pair(iSet == 0x80 ? MB_JS_0208 : MB_JS_0212,(unsigned int)c->iCache,b) : MB_BAD_CODE);
+		JC_PUT((b > 0x20 && b < 0x7F) ? (MbEncIsCp5022x(iEnc) ? MbCp5022xPair(iSet == 0x80 ? MB_JS_0208 : MB_JS_0212,(unsigned int)c->iCache,b)
+			: MbJis2022Pair(iSet == 0x80 ? MB_JS_0208 : MB_JS_0212,(unsigned int)c->iCache,b)) : MB_BAD_CODE);
 		break;
 	case 2:
 		if( b == '$' ){
@@ -3367,6 +3547,27 @@ static void MbJcutFlush(SyBlob *pOut,mb_jcut *c,int iEnc,int bIllegal)
 		c->iD = 0;
 		if( c->iE & 0x10 ){
 			MbJcutRaw(pOut,c,"\017",1);
+		}
+		c->iE = 0;
+		return;
+	}
+	if( MbEncIsCp5022x(iEnc) ){
+		if( c->iD & 0xF ){
+			MbJcutPut(pOut,c,MB_BAD_CODE,iEnc,bIllegal);
+		}
+		c->iD = 0;
+		if( iEnc == MB_ENC_CP50220 && c->iHeld ){
+			sxu32 cp2,h = c->iHeld;
+			if( h != MB_BAD_CODE ){
+				h = MbKanaOne(h,MB_KANA_K | MB_KANA_V,&cp2);
+			}
+			c->iHeld = 0;
+			MbJcutPutCp(pOut,c,h,MB_ENC_CP50221,bIllegal);
+		}
+		if( iEnc == MB_ENC_CP50222 && c->iE == 5 ){
+			MbJcutRaw(pOut,c,"\017",1);
+		}else if( c->iE ){
+			MbJcutRaw(pOut,c,"\033(B",3);
 		}
 		c->iE = 0;
 		return;
@@ -3467,7 +3668,7 @@ static void MbStatefulDecode(const unsigned char *z,sxu32 n,int iEnc,MbCodeSink 
 	}else if( iEnc == MB_ENC_ISO2022JPMS ){
 		MbJpmsDecode(z,n,xSink,pArg);
 	}else{
-		MbJis2022Decode(z,n,xSink,pArg);
+		MbJis2022Decode(z,n,iEnc,xSink,pArg);
 	}
 }
 
@@ -4503,6 +4704,34 @@ static sxu32 MbKanaGlue(sxu32 cp,sxu32 iMark,int iMask)
 	}
 	return 0;
 }
+/* CP50220's writer turns halfwidth katakana into fullwidth ones first -- a
+ * voiced mark after one glued to it -- as mb_convert_kana()'s "KV" does. pW is
+ * code points as UCS-4BE, rewritten in place; answers the new length. */
+static sxu32 MbCp50220Fold(SyBlob *pW)
+{
+	unsigned char *w = (unsigned char *)SyBlobData(pW);
+	sxu32 n = SyBlobLength(pW) / 4,i,o = 0;
+	for( i = 0 ; i < n ; i++ ){
+		sxu32 cp = (sxu32)w[4*i] << 24 | (sxu32)w[4*i+1] << 16 | (sxu32)w[4*i+2] << 8 | w[4*i+3],cp2,g = 0;
+		if( i + 1 < n ){
+			sxu32 nx = (sxu32)w[4*i+4] << 24 | (sxu32)w[4*i+5] << 16 | (sxu32)w[4*i+6] << 8 | w[4*i+7];
+			if( nx == 0xFF9E || nx == 0xFF9F ){
+				g = MbKanaGlue(cp,nx,MB_KANA_K | MB_KANA_V);
+			}
+		}
+		if( g ){
+			cp = g;
+			i++;
+		}else{
+			cp = MbKanaOne(cp,MB_KANA_K | MB_KANA_V,&cp2);
+		}
+		w[4*o] = (unsigned char)(cp >> 24); w[4*o+1] = (unsigned char)(cp >> 16);
+		w[4*o+2] = (unsigned char)(cp >> 8); w[4*o+3] = (unsigned char)cp;
+		o++;
+	}
+	pW->nByte = o * 4;
+	return o;
+}
 static int PH7_builtin_mb_convert_kana(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	static const char zFlags[] = "ARNSKHMCarnskhmcV";
@@ -4916,6 +5145,9 @@ static void MbAppendUtf7Codes(ph7_context *pCtx,SyBlob *pOut,const mb_text *pTex
 		sJis.iState = MB_JS_ASCII;
 		if( iTo > iFrom ){
 			MbShiftedBegin(&sJis);
+		}
+		if( iEnc == MB_ENC_CP50220 ){
+			MbCp50220Fold(&sW);
 		}
 		w = (const unsigned char *)SyBlobData(&sW);
 		for( k = 0 ; k + 4 <= SyBlobLength(&sW) ; k += 4 ){
@@ -6219,11 +6451,11 @@ static int PH7_builtin_mb_chr(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( iEnc < 0 ){
 		return PH7_OK;
 	}
-	if( MbEncIsUtf7(iEnc) || MbEncIsJis2022(iEnc) || iEnc == MB_ENC_ISO2022JPMS ){
+	if( MbEncIsUtf7(iEnc) || MbEncIsJis2022(iEnc) || iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(iEnc) ){
 		/* php's two code-point functions refuse UTF-7 and ISO-2022-JP's kind
 		 * (ISO-2022-KR and HZ they decode and convert) */
 		return PH7_VmThrowException(pCtx,"ValueError","mb_chr() does not support the \"%s\" encoding",
-			iEnc == MB_ENC_UTF7 ? "UTF-7" : iEnc == MB_ENC_UTF7IMAP ? "UTF7-IMAP" : iEnc == MB_ENC_JIS ? "JIS" : iEnc == MB_ENC_ISO2022JPMS ? "ISO-2022-JP-MS" : "ISO-2022-JP");
+			iEnc == MB_ENC_UTF7 ? "UTF-7" : iEnc == MB_ENC_UTF7IMAP ? "UTF7-IMAP" : iEnc == MB_ENC_JIS ? "JIS" : iEnc == MB_ENC_ISO2022JPMS ? "ISO-2022-JP-MS" : iEnc == MB_ENC_CP50220 ? "CP50220" : iEnc == MB_ENC_CP50221 ? "CP50221" : iEnc == MB_ENC_CP50222 ? "CP50222" : "ISO-2022-JP");
 	}
 	cp = ph7_value_to_int64(apArg[0]);
 	/* php rejects negatives and code points past U+10FFFF with FALSE, the
@@ -6306,11 +6538,11 @@ static int PH7_builtin_mb_ord(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"mb_ord(): Argument #1 ($string) must not be empty");
 	}
-	if( MbEncIsUtf7(iEnc) || MbEncIsJis2022(iEnc) || iEnc == MB_ENC_ISO2022JPMS ){
+	if( MbEncIsUtf7(iEnc) || MbEncIsJis2022(iEnc) || iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(iEnc) ){
 		/* php's two code-point functions refuse UTF-7 and ISO-2022-JP's kind
 		 * (ISO-2022-KR and HZ they decode and convert) (after the empty check) */
 		return PH7_VmThrowException(pCtx,"ValueError","mb_ord() does not support the \"%s\" encoding",
-			iEnc == MB_ENC_UTF7 ? "UTF-7" : iEnc == MB_ENC_UTF7IMAP ? "UTF7-IMAP" : iEnc == MB_ENC_JIS ? "JIS" : iEnc == MB_ENC_ISO2022JPMS ? "ISO-2022-JP-MS" : "ISO-2022-JP");
+			iEnc == MB_ENC_UTF7 ? "UTF-7" : iEnc == MB_ENC_UTF7IMAP ? "UTF7-IMAP" : iEnc == MB_ENC_JIS ? "JIS" : iEnc == MB_ENC_ISO2022JPMS ? "ISO-2022-JP-MS" : iEnc == MB_ENC_CP50220 ? "CP50220" : iEnc == MB_ENC_CP50221 ? "CP50221" : iEnc == MB_ENC_CP50222 ? "CP50222" : "ISO-2022-JP");
 	}
 	z = (const unsigned char *)zIn;
 	if( MbEncIsShifted(iEnc) ){
@@ -6460,6 +6692,9 @@ static const int aMbNameToDetect[] = {
 	,MB_DETECT_KR+14   /* eucJP-win */
 	,MB_DETECT_KR+15   /* CP51932 */
 	,MB_DETECT_KR+16   /* ISO-2022-JP-MS */
+	,MB_DETECT_KR+17   /* CP50220 */
+	,MB_DETECT_KR+18   /* CP50221 */
+	,MB_DETECT_KR+19   /* CP50222 */
 #endif
 };
 static int MbDetectEncId(const char *z,int n)
@@ -6486,10 +6721,11 @@ static const char *const azMbDetectName[] = { "ASCII", "UTF-8", "ISO-8859-1", "8
 	, "CP932", "SJIS-win" /* ids 53 and 54, likewise */
 	, "eucJP-win", "CP51932" /* ids 55 and 56, likewise */
 	, "ISO-2022-JP-MS"  /* id 57, likewise */
+	, "CP50220", "CP50221", "CP50222" /* ids 58..60, likewise */
 };
 /* How many of them index the per-candidate count arrays (the `8bit` row never
  * does: it is named and counted, and never chosen; nor do the fixed-width nine). */
-#define MB_DETECT_SLOTS 58
+#define MB_DETECT_SLOTS 61
 /*
  * php's `auto`: not an encoding, an encoding LIST. It is accepted exactly where a
  * list is expected -- `mb_detect_encoding()`'s $encodings and
@@ -6565,6 +6801,9 @@ static int MbDetectIdToConvId(int iDetect)
 	if( iDetect == MB_DETECT_KR + 14 ){ return MB_ENC_EUCJPWIN; }
 	if( iDetect == MB_DETECT_KR + 15 ){ return MB_ENC_CP51932; }
 	if( iDetect == MB_DETECT_KR + 16 ){ return MB_ENC_ISO2022JPMS; }
+	if( iDetect == MB_DETECT_KR + 17 ){ return MB_ENC_CP50220; }
+	if( iDetect == MB_DETECT_KR + 18 ){ return MB_ENC_CP50221; }
+	if( iDetect == MB_DETECT_KR + 19 ){ return MB_ENC_CP50222; }
 #endif
 #ifdef PH7_ENABLE_JIS
 	if( iDetect == 5 ){ return MB_ENC_EUCJP; }
@@ -6781,7 +7020,7 @@ static void MbDetectInit(mb_detect_state *pState,ph7_context *pCtx,const char *z
 			/* the two ISO-2022-JP readings, decoded whole; php's stricter
 			 * check failing counts as one more error */
 			int j;
-			for( j = MB_DETECT_KR + 8 ; j <= MB_DETECT_KR + 16 ; j += (j == MB_DETECT_KR + 11 ? 5 : 1) ){
+			for( j = MB_DETECT_KR + 8 ; j <= MB_DETECT_KR + 19 ; j += (j == MB_DETECT_KR + 11 ? 5 : 1) ){
 				int iEnc = MbDetectIdToConvId(j);
 				mb_count_sink sCnt;
 				sCnt.nErr = 0;
@@ -6887,7 +7126,11 @@ static int PH7_builtin_mb_list_encodings(ph7_context *pCtx,int nArg,ph7_value **
 		"EUC-CN", "CP936", "HZ", "BIG-5", "CP950", "EUC-KR", "UHC", "ISO-2022-KR",
 #endif
 		"Windows-1251", "CP866",
-		"KOI8-R", "KOI8-U", "ArmSCII-8", "CP850" };
+		"KOI8-R", "KOI8-U", "ArmSCII-8", "CP850"
+#ifdef PH7_ENABLE_JIS
+		, "CP50220", "CP50221", "CP50222"
+#endif
+		};
 	ph7_value *pArray, *pName;
 	int i;
 	SXUNUSED(nArg); SXUNUSED(apArg);
@@ -7488,6 +7731,9 @@ static void MbConvertBuffer(ph7_context *pCtx,SyBlob *pOut,const char *zIn,sxu32
 		sOut.iState = MB_JS_ASCII;
 		if( SyBlobLength(&sW) == 0 && nByte > 0 && MbStrlen(zIn,nByte,idFrom) > 0 ){
 			MbShiftedBegin(&sOut);   /* every character dropped: php's header still */
+		}
+		if( idTo == MB_ENC_CP50220 ){
+			MbCp50220Fold(&sW);
 		}
 		w = (const unsigned char *)SyBlobData(&sW);
 		for( i = 0 ; i + 4 <= SyBlobLength(&sW) ; i += 4 ){
@@ -8385,7 +8631,7 @@ static const char * MbPreferredMimeName(int iName)
 	if( MbEncIsBig5(aMbEncName[iName].iEnc) ){
 		return "BIG5";
 	}
-	if( aMbEncName[iName].iEnc == MB_ENC_JIS || aMbEncName[iName].iEnc == MB_ENC_ISO2022JPMS ){
+	if( aMbEncName[iName].iEnc == MB_ENC_JIS || aMbEncName[iName].iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(aMbEncName[iName].iEnc) ){
 		return "ISO-2022-JP";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_HZ ){
@@ -9627,6 +9873,30 @@ static void MbMimeEmit(SyBlob *pTmp,const sxu32 *aW,sxu32 n,int idOut,int *piSta
 {
 	sxu32 i;
 	mb_jis_out sJis;
+	if( idOut == MB_ENC_CP50220 && n > 0 ){
+		/* CP50220's katakana fold, over this chunk's characters */
+		SyBlob sW;
+		sxu32 *aF;
+		SyBlobInit(&sW,pTmp->pAllocator);
+		for( i = 0 ; i < n ; i++ ){
+			unsigned char zU[4];
+			zU[0] = (unsigned char)(aW[i] >> 24); zU[1] = (unsigned char)(aW[i] >> 16);
+			zU[2] = (unsigned char)(aW[i] >> 8); zU[3] = (unsigned char)aW[i];
+			SyBlobAppend(&sW,zU,4);
+		}
+		n = MbCp50220Fold(&sW);
+		aF = (sxu32 *)SyMemBackendAlloc(pTmp->pAllocator,(n ? n : 1) * sizeof(sxu32));
+		if( aF ){
+			const unsigned char *w = (const unsigned char *)SyBlobData(&sW);
+			for( i = 0 ; i < n ; i++ ){
+				aF[i] = (sxu32)w[4*i] << 24 | (sxu32)w[4*i+1] << 16 | (sxu32)w[4*i+2] << 8 | w[4*i+3];
+			}
+			MbMimeEmit(pTmp,aF,n,MB_ENC_CP50221,piState);
+			SyMemBackendFree(pTmp->pAllocator,aF);
+		}
+		SyBlobRelease(&sW);
+		return;
+	}
 	sJis.pOut = pTmp;
 	sJis.iEnc = idOut;
 	sJis.iState = *piState;
@@ -9819,7 +10089,7 @@ static const char * MbMimeName(int iName)
 	if( MbEncIsBig5(aMbEncName[iName].iEnc) ){
 		return "BIG5";
 	}
-	if( aMbEncName[iName].iEnc == MB_ENC_JIS || aMbEncName[iName].iEnc == MB_ENC_ISO2022JPMS ){
+	if( aMbEncName[iName].iEnc == MB_ENC_JIS || aMbEncName[iName].iEnc == MB_ENC_ISO2022JPMS || MbEncIsCp5022x(aMbEncName[iName].iEnc) ){
 		return "ISO-2022-JP";
 	}
 	if( aMbEncName[iName].iEnc == MB_ENC_HZ ){
