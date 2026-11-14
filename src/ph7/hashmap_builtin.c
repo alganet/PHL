@@ -16,7 +16,6 @@
  */
 /* Relink the last-inserted node into iteration order (array_unshift/array_splice);
  * defined with the splice helpers further down. */
-static void HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter);
 /*
  * bool shuffle(array &$array)
  *  shuffles (randomizes the order of the elements in) an array.
@@ -434,7 +433,7 @@ PH7_PRIVATE int ph7_hashmap_unshift(ph7_context *pCtx,int nArg,ph7_value **apArg
 		if( HashmapInsert(pMap,0,apArg[i]) != SXRET_OK ){
 			return PH7_ContextMemoryError(pCtx);
 		}
-		HashmapMoveLastAfter(pMap,0 /* the very beginning */);
+		PH7_HashmapMoveLastAfter(pMap,0 /* the very beginning */);
 	}
 	/* Renumber the integer keys in iteration order; a string key keeps its own. */
 	pMap->iNextIdx = 0;
@@ -2028,7 +2027,7 @@ PH7_PRIVATE int ph7_hashmap_slice(ph7_context *pCtx,int nArg,ph7_value **apArg)
  * in iteration order.  If pAfter is NULL the node is moved to the very
  * beginning (becomes the new pFirst).
  */
-static void HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter)
+PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter)
 {
 	ph7_hashmap_node *pNode;
 	ph7_hashmap_node *pOldNext;
@@ -2308,7 +2307,7 @@ PH7_PRIVATE int ph7_hashmap_splice(ph7_context *pCtx,int nArg,ph7_value **apArg)
 				}
 				if( rc == SXRET_OK && pSrc->pLast != 0 ){
 					pNewNode = pSrc->pLast;
-					HashmapMoveLastAfter(pSrc,pInsertAfter);
+					PH7_HashmapMoveLastAfter(pSrc,pInsertAfter);
 					pInsertAfter = pNewNode;
 				}
 			}

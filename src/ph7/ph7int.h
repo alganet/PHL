@@ -10084,6 +10084,7 @@ PH7_PRIVATE void PH7_RegisterHashmapFunctions(ph7_vm *pVm);
 PH7_PRIVATE ph7_value * HashmapExtractNodeValue(ph7_hashmap_node *pNode);
 PH7_PRIVATE sxi32 HashmapNodeCmp(ph7_hashmap_node *pLeft,ph7_hashmap_node *pRight,int bStrict,int iNest);
 PH7_PRIVATE void HashmapRehashIntNode(ph7_hashmap_node *pEntry);
+PH7_PRIVATE void PH7_HashmapMoveLastAfter(ph7_hashmap *pMap,ph7_hashmap_node *pAfter);
 PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetected);
 PH7_PRIVATE sxi32 HashmapInsertNode(ph7_hashmap *pMap,ph7_hashmap_node *pNode,int bPreserve);
 PH7_PRIVATE ph7_value * HashmapNodeUnbind(ph7_vm *pVm,ph7_hashmap_node *pNode);

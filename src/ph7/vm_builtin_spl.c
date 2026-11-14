@@ -6880,9 +6880,15 @@ static sxi32 VmInstallSplRecursiveIt(ph7_vm *pVm)
  * `__serialize()`/`__unserialize()` pair that php actually uses (which is why the
  * serialized form is `O:19:"SplDoublyLinkedList":3:{i:0;…}` and not a property dump).
  *
- * The store is a php array in a hidden slot, head->tail, so push/pop/shift/unshift
- * are the engine's OWN array builtins called with the slot (rule 7, and rule 39's
- * reference rule already lives inside them). php's element-POINTER cursor is not
+ * The store is a php array in a hidden slot, head->tail. Its int keys run
+ * CONTIGUOUSLY but not always from 0: shift() drops the head node and unshift()
+ * puts a node keyed one below the head in front, each in constant time as php's
+ * linked list does (renumbering the rest made a queue's dequeue loop quadratic),
+ * so a list index is looked up from the head's key, and the doors that hand the
+ * keys out (serialization, the debug dump, the offset writes) renumber them to
+ * 0..n-1 first. push/pop are the engine's own array builtins called with the
+ * slot (rule 7, and rule 39's reference rule lives inside them and in the
+ * insert both ends use). php's element-POINTER cursor is not
  * modelled: a manual walk that mutates the list under itself resolves by position
  * here and by identity there. That is one probe line (recorded) and the only one.
  */
@@ -6895,7 +6901,7 @@ static sxi32 VmInstallSplRecursiveIt(ph7_vm *pVm)
 #define DLL_IT_FIX    4   /* php's SPL_DLLIST_IT_FIX: stamped at creation, never by a user */
 #define DLL_IT_MASK   3
 
-static ph7_value * DllSlot(ph7_vm *pVm,ph7_class_instance *pThis)
+static ph7_value * DllSlotRaw(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,DLL_Q) : 0;
 	if( pSlot == 0 ){
@@ -6913,14 +6919,54 @@ static ph7_value * DllSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 	 * (SplStoreSlot explains it). */
 	return PH7_NativeAttr(pThis,DLL_Q);
 }
+/* The head's key: list index i is key base+i */
+static sxi64 DllBase(ph7_hashmap *pMap)
+{
+	if( pMap == 0 || pMap->nEntry < 1 || pMap->pFirst->iType != HASHMAP_INT_NODE ){
+		return 0;
+	}
+	return pMap->pFirst->xKey.iKey;
+}
+/* Keys back to 0..n-1, for a door that hands them out */
+static void DllRenumber(ph7_hashmap *pMap)
+{
+	ph7_hashmap_node *pEntry;
+	sxu32 n;
+	if( pMap == 0 || DllBase(pMap) == 0 ){
+		return;
+	}
+	pMap->iNextIdx = 0;
+	pMap->bIntKeySeen = 0;
+	pEntry = pMap->pFirst;
+	for( n = pMap->nEntry ; n > 0 && pEntry ; --n ){
+		if( pEntry->iType == HASHMAP_INT_NODE ){
+			HashmapRehashIntNode(pEntry);
+		}
+		pEntry = pEntry->pPrev; /* reverse link */
+	}
+	pMap->pCur = pMap->pFirst;
+}
+static ph7_value * DllSlot(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *pSlot = DllSlotRaw(pVm,pThis);
+	if( pSlot ){
+		DllRenumber((ph7_hashmap *)pSlot->x.pOther);
+	}
+	return pSlot;
+}
 static ph7_hashmap * DllMap(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_value *pSlot = DllSlot(pVm,pThis);
 	return pSlot ? (ph7_hashmap *)pSlot->x.pOther : 0;
 }
+static ph7_hashmap * DllMapRaw(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *pSlot = DllSlotRaw(pVm,pThis);
+	return pSlot ? (ph7_hashmap *)pSlot->x.pOther : 0;
+}
 static sxi64 DllCount(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_hashmap *pMap = DllMap(pVm,pThis);
+	ph7_hashmap *pMap = DllMapRaw(pVm,pThis);
 	return pMap ? (sxi64)pMap->nEntry : 0;
 }
 static int DllFlags(ph7_class_instance *pThis)
@@ -6930,9 +6976,10 @@ static int DllFlags(ph7_class_instance *pThis)
 /* The value at a LIST index (head = 0), or NULL. */
 static ph7_value * DllAt(ph7_vm *pVm,ph7_class_instance *pThis,sxi64 iIndex)
 {
-	ph7_hashmap *pMap = DllMap(pVm,pThis);
+	ph7_hashmap *pMap = DllMapRaw(pVm,pThis);
 	ph7_hashmap_node *pNode = 0;
-	if( pMap == 0 || HashmapLookupIntKey(pMap,iIndex,&pNode) != SXRET_OK ){
+	if( pMap == 0 || iIndex < 0 || iIndex >= (sxi64)pMap->nEntry
+		|| HashmapLookupIntKey(pMap,DllBase(pMap) + iIndex,&pNode) != SXRET_OK ){
 		return 0;
 	}
 	return HashmapExtractNodeValue(pNode);
@@ -6953,7 +7000,7 @@ static int DllArrayCall(ph7_context *pCtx,ProchHostFunction xFunc,ph7_value **ap
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value *apCall[4];
-	ph7_value *pSlot = DllSlot(pCtx->pVm,pThis);
+	ph7_value *pSlot = DllSlotRaw(pCtx->pVm,pThis);
 	int i;
 	if( pSlot == 0 ){
 		return PH7_OK;
@@ -6994,6 +7041,21 @@ static sxi32 DllIndexArg(ph7_context *pCtx,const char *zMethod,ph7_value *pArg,s
 	SyBufferFormat(zFunc,sizeof(zFunc),"SplDoublyLinkedList::%s",zMethod);
 	return PH7_IntArgResolve(pCtx,pArg,zFunc,1,"$index","int",piOut);
 }
+/* php's spl_ptr_llist_shift: the head node goes, the rest keep their keys */
+static void DllShiftHead(ph7_context *pCtx,ph7_class_instance *pThis,int bResult)
+{
+	ph7_hashmap *pMap = DllMapRaw(pCtx->pVm,pThis);
+	ph7_value *pObj;
+	if( pMap == 0 || pMap->nEntry < 1 ){
+		return;
+	}
+	pObj = HashmapExtractNodeValue(pMap->pFirst);
+	if( pObj && bResult ){
+		ph7_result_value(pCtx,pObj);
+	}
+	PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
+	pMap->pCur = pMap->pFirst;
+}
 static int vm_builtin_SplDll_push(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_value *apExtra[1];
@@ -7011,8 +7073,29 @@ static int vm_builtin_SplDll_unshift(ph7_context *pCtx,int nArg,ph7_value **apAr
 	if( nArg < 1 ){
 		return PH7_OK;
 	}
-	apExtra[0] = apArg[0];
-	DllArrayCall(pCtx,ph7_hashmap_unshift,apExtra,1);
+	SXUNUSED(apExtra);
+	{
+		/* php's spl_ptr_llist_unshift: one node in front, keyed one below the
+		 * head (the next free key when the list is empty) */
+		ph7_hashmap *pMap = DllMapRaw(pCtx->pVm,PH7_ContextThis(pCtx));
+		ph7_value sKey;
+		sxi32 rc;
+		if( pMap == 0 ){
+			return PH7_OK;
+		}
+		if( pMap->nEntry > 0 ){
+			PH7_MemObjInitFromInt(pCtx->pVm,&sKey,DllBase(pMap) - 1);
+			rc = HashmapInsert(pMap,&sKey,apArg[0]);
+			PH7_MemObjRelease(&sKey);
+		}else{
+			rc = HashmapInsert(pMap,0,apArg[0]);
+		}
+		if( rc != SXRET_OK ){
+			return PH7_ContextMemoryError(pCtx);
+		}
+		PH7_HashmapMoveLastAfter(pMap,0 /* the very beginning */);
+		pMap->pCur = pMap->pFirst;
+	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }
@@ -7032,7 +7115,8 @@ static int vm_builtin_SplDll_shift(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( DllCount(pCtx->pVm,PH7_ContextThis(pCtx)) == 0 ){
 		return DllEmpty(pCtx,"shift from");
 	}
-	return DllArrayCall(pCtx,ph7_hashmap_shift,0,0);
+	DllShiftHead(pCtx,PH7_ContextThis(pCtx),1);
+	return PH7_OK;
 }
 /* top() is the TAIL and bottom() the HEAD, whatever the iteration mode: php reads
  * llist->tail/llist->head directly and never consults the flags here. */
@@ -7349,7 +7433,7 @@ static int DllStep(ph7_context *pCtx,int bFlip)
 			PH7_NativeSetAttrInt(pVm,pThis,DLL_I,iPos-1);
 		}else{
 			/* php consumes the head and does NOT advance: the walk stays at 0. */
-			DllArrayCall(pCtx,ph7_hashmap_shift,0,0);
+			DllShiftHead(pCtx,pThis,0);
 		}
 		ph7_result_null(pCtx);
 		return PH7_OK;
@@ -7413,13 +7497,12 @@ static void DllItRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 		(iMode & DLL_IT_LIFO) ? DllCount(pVm,pSrc) - 1 : 0);
 	DllItSettle(pVm,pIt);
 }
-/* php's spl_ptr_llist_pop / _shift for the consuming walk: the storage keeps its
- * 0..n-1 keys, so a shift renumbers what is left. */
+/* php's spl_ptr_llist_pop / _shift for the consuming walk: an end node goes, the
+ * rest keep their keys (they stay contiguous). */
 static void DllDropEnd(ph7_vm *pVm,ph7_class_instance *pSrc,int bTail)
 {
-	ph7_hashmap *pMap = DllMap(pVm,pSrc);
+	ph7_hashmap *pMap = DllMapRaw(pVm,pSrc);
 	ph7_hashmap_node *pEntry;
-	sxu32 n;
 	if( pMap == 0 || pMap->nEntry < 1 ){
 		return;
 	}
@@ -7433,17 +7516,6 @@ static void DllDropEnd(ph7_vm *pVm,ph7_class_instance *pSrc,int bTail)
 		return;
 	}
 	PH7_HashmapUnlinkNode(pMap->pFirst,TRUE);
-	n = pMap->nEntry;
-	pEntry = pMap->pFirst;
-	pMap->iNextIdx = 0;
-	pMap->bIntKeySeen = 0;
-	while( n > 0 && pEntry ){
-		if( pEntry->iType == HASHMAP_INT_NODE ){
-			HashmapRehashIntNode(pEntry);
-		}
-		pEntry = pEntry->pPrev; /* reverse link */
-		n--;
-	}
 	pMap->pCur = pMap->pFirst;
 }
 static void DllItNext(ph7_vm *pVm,ph7_class_instance *pIt)
