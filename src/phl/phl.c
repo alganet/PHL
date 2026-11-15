@@ -130,7 +130,7 @@ static int PHL_FileReadable(const char *zPath)
 	fclose(pFile);
 	return 1;
 }
-static void Help(void)
+static void HelpExit(int iCode)
 {
 	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|-B code|-R code|-F file|-E code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
 #ifdef PHL_ENABLE_SERVER
@@ -152,7 +152,20 @@ static void Help(void)
 	puts("\t-v, --version: Display version information and exit");
 	puts("\t-h, --help: Display this message and exit");
 	/* Exit immediately */
-	exit(0);
+	exit(iCode);
+}
+static void Help(void)
+{
+	HelpExit(0);
+}
+/*
+ * php getopt's refusal of the command line (php_getopt): which argument, which
+ * character of it, and what was wrong -- then the usage, and exit status 1.
+ */
+static void UsageError(int nArg,int nChar,const char *zWhat,char c)
+{
+	printf("Error in argument %d, char %d: %s %c\n",nArg,nChar,zWhat,c);
+	HelpExit(1);
 }
 /*
  * Display version information and exit.
@@ -1218,6 +1231,9 @@ int main(int argc,char **argv)
 	int src_mode = 0;    /* php's source modes: 1 strips the file (-w), 2 highlights it (-s) */
 	int stdin_loop = 0;  /* php's per-line stdin mode (-B/-R/-F/-E) */
 	const char *zScriptFile = 0; /* the script -f named */
+	char *zPendingRest = 0;      /* a flag bundle's remainder, visited next */
+	int iPendingArg = 0;
+	int iBundle = 0;             /* flags of the current word already handled */
 	const char *zLoopBegin = 0, *zLoopRun = 0, *zLoopFile = 0, *zLoopEnd = 0;
 	const char *zRunCode = 0; /* Inline code string */
 	int stdin_code = 0;       /* Execute a script read from stdin if TRUE */
@@ -1259,8 +1275,35 @@ int main(int argc,char **argv)
 	 * in (cli_set_process_title), so from here on the program reads a copy. */
 	argv = ph7_ps_title_save(argc,argv);
 	/* Process interpreter arguments first*/
-	for(n = 1 ; n < argc ; ++n ){
+	for(n = 1 ; n < argc || zPendingRest ; ++n ){
 		int c;
+		if( zPendingRest ){
+			/* the rest of a bundle (`-nq`): the same word, one flag on */
+			n = iPendingArg;
+			argv[n] = zPendingRest;
+			zPendingRest = 0;
+			iBundle++;
+		}else{
+			iBundle = 0;
+		}
+		if( argv[n][0] == '-' && argv[n][1] != 0 && argv[n][1] != '-' && argv[n][2] != 0
+		 && strchr("blmnqCeHswhvi?",argv[n][1]) != 0 ){
+			/* php's getopt reads `-nq` as `-n -q`: a flag that takes no argument
+			 * is handled alone, and what follows it is visited next */
+			size_t nWord = strlen(argv[n]);
+			char *zRest = (char *)malloc(nWord);
+			char *zOne = (char *)malloc(3);
+			if( zRest && zOne ){
+				zRest[0] = '-';
+				memcpy(&zRest[1],&argv[n][2],nWord - 1);
+				zOne[0] = '-';
+				zOne[1] = argv[n][1];
+				zOne[2] = 0;
+				argv[n] = zOne;
+				zPendingRest = zRest;
+				iPendingArg = n;
+			}
+		}
 		if( argv[n][0] != '-' || argv[n][1] == 0 ){
 			/* No more interpreter arguments: a lone `-` is no option either --
 			 * php takes it as the name of the script */
@@ -1429,8 +1472,9 @@ int main(int argc,char **argv)
 				zRunCode = zZendCode;
 				run_code = 1;
 			}else{
-				/* Unknown long option */
-				Help();
+				/* Unknown long option: php's getopt reads it as `-` wanting an
+				 * argument */
+				UsageError(n,1,"no argument for option",'-');
 			}
 			continue;
 		}
@@ -1487,7 +1531,7 @@ int main(int argc,char **argv)
 				return 1;
 			}
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing file argument for -f",1);
+				UsageError(n,2 + iBundle,"no argument for option",'f');
 			}
 			zScriptFile = OptArg(argv,&n);
 			continue;
@@ -1501,7 +1545,7 @@ int main(int argc,char **argv)
 			}
 			if( argv[n][2] == 0 && n + 1 >= argc ){
 				/* Missing code argument */
-				FatalCode("Missing code argument for -r",1);
+				UsageError(n,2 + iBundle,"no argument for option",'r');
 			}
 			zRunCode = OptArg(argv,&n);
 			run_code = 1;
@@ -1509,7 +1553,7 @@ int main(int argc,char **argv)
 			/* Start built-in development server */
 #ifdef PHL_ENABLE_SERVER
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing host:port argument for -S",1);
+				UsageError(n,2 + iBundle,"no argument for option",'S');
 			}
 			zServerAddr = OptArg(argv,&n);
 			server_mode = 1;
@@ -1520,7 +1564,7 @@ int main(int argc,char **argv)
 			/* Set document root for the server */
 #ifdef PHL_ENABLE_SERVER
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing docroot argument for -t",1);
+				UsageError(n,2 + iBundle,"no argument for option",'t');
 			}
 			zDocRoot = OptArg(argv,&n);
 #else
@@ -1533,7 +1577,7 @@ int main(int argc,char **argv)
 			/* php CLI parity: -d name=value defines a php.ini entry
 			 * (repeatable; applied to the VM after compile, in order). */
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing name=value argument for -d",1);
+				UsageError(n,2 + iBundle,"no argument for option",'d');
 			}
 			if( nIniDefine < (int)(sizeof(azIniDefine)/sizeof(azIniDefine[0])) ){
 				azIniDefine[nIniDefine++] = OptArg(argv,&n);
@@ -1547,7 +1591,7 @@ int main(int argc,char **argv)
 			/* php CLI parity: -c file loads php.ini directives from a file
 			 * (name=value lines; [sections] and ;/# comments ignored). */
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing file argument for -c",1);
+				UsageError(n,2 + iBundle,"no argument for option",'c');
 			}
 			zIniFile = OptArg(argv,&n);
 		}else if( c == 'B' || c == 'R' || c == 'F' || c == 'E' ){
@@ -1557,7 +1601,7 @@ int main(int argc,char **argv)
 			const char **pzSlot = c == 'B' ? &zLoopBegin : c == 'E' ? &zLoopEnd
 				: c == 'R' ? &zLoopRun : &zLoopFile;
 			if( argv[n][2] == 0 && n + 1 >= argc ){
-				FatalCode("Missing argument for the stdin loop option",1);
+				UsageError(n,2 + iBundle,"no argument for option",(char)c);
 			}
 			if( stdin_loop ){
 				if( (c == 'R' || c == 'F') ? (zLoopRun || zLoopFile) : *pzSlot != 0 ){
@@ -1577,9 +1621,11 @@ int main(int argc,char **argv)
 			 * to inform (-e), and the argument strings hidden from ps (-H) are
 			 * the process title's copy */
 			continue;
-		}else{
+		}else if( c == 'h' || c == '?' ){
 			/* Display a help message and exit */
 			Help();
+		}else{
+			UsageError(n,2 + iBundle,"option not found",(char)c);
 		}
 	}
 	if( zScriptFile ){
