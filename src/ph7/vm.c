@@ -6341,6 +6341,11 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 				pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
 			}
 			pClass->iFlags &= ~PH7_CLASS_CONSTS_DONE;
+			/* ...and so are the resolved instance defaults (aDefCache): the
+			 * slots were reserved at run time, above the baseline, so the
+			 * truncation handed them back -- a later request's `new` copied
+			 * whatever value took the slot next. The next resolution refills. */
+			SySetReset(&pClass->aDefCache);
 			pClass->bDefsResolved = 0;
 		}
 		/* Restart object handle ids per exec so a reused VM (e.g. the -S server)
