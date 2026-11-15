@@ -109,7 +109,7 @@ static char * OptArg(char **argv,int *pn)
 }
 static void Help(void)
 {
-	puts("phl [-h|--help|-b|-i|-l|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
+	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
 #ifdef PHL_ENABLE_SERVER
 	puts("phl -S host:port [-t docroot] [router.php]");
 #endif
@@ -118,6 +118,8 @@ static void Help(void)
 	puts("\t-l: Syntax-check (lint) the given file and exit");
 	puts("\t-n: Use no php.ini file (phl reads one only when -c names it)");
 	puts("\t-r code: Run code from command line (no tags needed)");
+	puts("\t-s: Output the given file (or standard input) highlighted as HTML");
+	puts("\t-w: Output the given file (or standard input) stripped of comments and whitespace");
 #ifdef PHL_ENABLE_SERVER
 	puts("\t-S host:port: Start the built-in development server");
 	puts("\t-t docroot: Document root for the server (default: current directory)");
@@ -1180,6 +1182,7 @@ int main(int argc,char **argv)
 	int dump_vm = 0;    /* Dump VM instructions if TRUE */
 	int run_code = 0;    /* Run inline code if TRUE */
 	int lint_mode = 0;   /* Syntax-check only (-l) if TRUE */
+	int src_mode = 0;    /* php's source modes: 1 strips the file (-w), 2 highlights it (-s) */
 	const char *zRunCode = 0; /* Inline code string */
 	int stdin_code = 0;       /* Execute a script read from stdin if TRUE */
 	char *zStdinCode = 0;     /* Script slurped from stdin */
@@ -1355,10 +1358,22 @@ int main(int argc,char **argv)
 			dump_vm = 1;
 		}else if( c == 'l' ){
 			/* Syntax-check only (lint) the file arguments that follow. php
-			 * takes -l only in its standard mode: after -r it is ignored. */
-			if( !run_code ){
+			 * takes -l only in its standard mode: after -r, -w or -s it is
+			 * ignored. */
+			if( !run_code && !src_mode ){
 				lint_mode = 1;
 			}
+		}else if( c == 'w' || c == 's' ){
+			/* php's source modes: the file stripped of comments and whitespace
+			 * (-w, zend_strip) or highlighted (-s), never run. They replace -l,
+			 * the later of the two wins, and after -r they are refused. */
+			if( run_code ){
+				fputs(c == 'w' ? "Source stripping only works for files.\n"
+					: "Source highlighting only works for files.\n",stdout);
+				return 1;
+			}
+			src_mode = c == 'w' ? 1 : 2;
+			lint_mode = 0;
 		}else if( c == 'i' ){
 			/* Display interpreter information and exit */
 			Info();
@@ -1384,8 +1399,8 @@ int main(int argc,char **argv)
 			continue;
 		}else if( c == 'r' ){
 			/* Run inline PHP code from next argument (php -r style) */
-			if( lint_mode ){
-				/* php's param_mode_conflict: -r after -l is refused. */
+			if( lint_mode || src_mode ){
+				/* php's param_mode_conflict: -r after -l, -w or -s is refused. */
 				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
 				return 1;
 			}
@@ -1480,6 +1495,38 @@ int main(int argc,char **argv)
 		}
 	}
 #endif
+	if( src_mode ){
+		/* The file named, else standard input -- which php's scanner opens like
+		 * a file, so it goes through one (the two functions open a path) */
+		static char zSrcCode[8448];
+		const char *zFn = src_mode == 1 ? "echo php_strip_whitespace" : "highlight_file";
+		if( n < argc && !dash_dash ){
+			char zLit[8192];
+			const char *z = argv[n];
+			int k = 0;
+			FILE *pProbe = fopen(argv[n],"rb");
+			if( pProbe == 0 ){
+				fprintf(stderr,"Could not open input file: %s\n",argv[n]);
+				return 1;
+			}
+			fclose(pProbe);
+			for( ; *z && k < (int)sizeof(zLit) - 3 ; z++ ){
+				if( *z == '\\' || *z == '\'' ){
+					zLit[k++] = '\\';
+				}
+				zLit[k++] = *z;
+			}
+			zLit[k] = 0;
+			snprintf(zSrcCode,sizeof(zSrcCode),"%s('%s');",zFn,zLit);
+		}else{
+			snprintf(zSrcCode,sizeof(zSrcCode),
+				"$f = tempnam(sys_get_temp_dir(), 'phl');"
+				" file_put_contents($f, file_get_contents('php://stdin'));"
+				" %s($f); unlink($f);",zFn);
+		}
+		zRunCode = zSrcCode;
+		run_code = 1;
+	}
 	if( (n >= argc || dash_dash) && !run_code ){
 		/* No file and no -r: php reads the script from stdin. `--` forces this
 		 * (rest are script args); otherwise only when stdin is a pipe/redirect
