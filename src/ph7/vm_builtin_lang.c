@@ -1701,15 +1701,28 @@ static void GbAddKeys(ph7_context *pCtx,ph7_value *pOut,ph7_value *pSection,int 
 			zLow[i] = (char)((zKey[i] >= 'A' && zKey[i] <= 'Z') ? zKey[i] + 32 : zKey[i]);
 		}
 		zLow[nKey] = 0;
-		if( bIfAbsent && ph7_array_fetch(pOut,zLow,nKey) != 0 ){
-			SyMemBackendFree(&pCtx->pVm->sAllocator,zLow);
-			continue;
+		/* php's zend_hash_str_exists / _update: the name stays a STRING key, a
+		 * numeric one too (`1=x` is ["1"], which $a[1] does not find) */
+		if( bIfAbsent ){
+			ph7_hashmap_node *pHave = 0;
+			if( HashmapLookupBlobKey((ph7_hashmap *)pOut->x.pOther,zLow,(sxu32)nKey,&pHave) == SXRET_OK ){
+				SyMemBackendFree(&pCtx->pVm->sAllocator,zLow);
+				continue;
+			}
 		}
 		pVal = HashmapExtractNodeValue(pNode);
 		pNew = ph7_context_new_scalar(pCtx);
 		if( pVal && pNew ){
+			ph7_hashmap_node *pHave = 0;
 			GbValue(pVal,pNew);
-			ph7_array_add_strkey_elem(pOut,zLow,pNew);
+			if( HashmapLookupBlobKey((ph7_hashmap *)pOut->x.pOther,zLow,(sxu32)nKey,&pHave) == SXRET_OK ){
+				ph7_value *pOld = HashmapExtractNodeValue(pHave);
+				if( pOld ){
+					PH7_MemObjStore(pNew,pOld);
+				}
+			}else{
+				PH7_HashmapInsertRawStrKey((ph7_hashmap *)pOut->x.pOther,zLow,(sxu32)nKey,pNew);
+			}
 			ph7_context_release_value(pCtx,pNew);
 		}
 		SyMemBackendFree(&pCtx->pVm->sAllocator,zLow);

@@ -584,6 +584,20 @@ PH7_PRIVATE sxi32 HashmapLookupBlobKey(
 	return SXERR_NOTFOUND;
 }
 /*
+ * A STRING key exactly as given, numeric or not: php's zend_hash_str_update /
+ * zend_hash_str_exists, which C code uses to build an array whose "1" stays a
+ * string key (get_browser()'s properties). $a[1] and $a["1"] then miss it, as
+ * they do in php. Answers SXRET_OK when the key was put; an existing one is left.
+ */
+PH7_PRIVATE sxi32 PH7_HashmapInsertRawStrKey(ph7_hashmap *pMap,const char *zKey,sxu32 nKey,ph7_value *pValue)
+{
+	ph7_hashmap_node *pNode = 0;
+	if( HashmapLookupBlobKey(&(*pMap),zKey,nKey,&pNode) == SXRET_OK ){
+		return SXERR_EXISTS;
+	}
+	return HashmapInsertBlobKey(&(*pMap),zKey,nKey,&(*pValue),0,FALSE);
+}
+/*
  * Check if the given BLOB key looks like a decimal number.
  * Retrurn TRUE on success.FALSE otherwise.
  */
