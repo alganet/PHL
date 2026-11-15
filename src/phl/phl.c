@@ -1229,6 +1229,51 @@ int main(int argc,char **argv)
 			/* No more interpreter arguments */
 			break;
 		}
+		/* php's long spellings of its short options (php_cli.c OPTIONS[]), and
+		 * the long aliases of the reflection ones: rewritten to the spelling the
+		 * loop below reads. php's getopt also takes `--name=value`, attached the
+		 * way `-dvalue` is. */
+		if( argv[n][1] == '-' && argv[n][2] != 0 ){
+			static const struct { const char *zLong; char cShort; const char *zAs; } aLong[] = {
+				{ "interactive", 'a', 0 }, { "process-begin", 'B', 0 }, { "no-chdir", 'C', 0 },
+				{ "php-ini", 'c', 0 }, { "define", 'd', 0 }, { "process-end", 'E', 0 },
+				{ "profile-info", 'e', 0 }, { "process-file", 'F', 0 }, { "file", 'f', 0 },
+				{ "info", 'i', 0 }, { "syntax-check", 'l', 0 }, { "modules", 'm', 0 },
+				{ "no-php-ini", 'n', 0 }, { "no-header", 'q', 0 }, { "process-code", 'R', 0 },
+				{ "hide-args", 'H', 0 }, { "run", 'r', 0 }, { "syntax-highlight", 's', 0 },
+				{ "syntax-highlighting", 's', 0 }, { "server", 'S', 0 }, { "docroot", 't', 0 },
+				{ "strip", 'w', 0 }, { "usage", 'h', 0 },
+				{ "rfunction", 0, "--rf" }, { "rclass", 0, "--rc" }, { "rextension", 0, "--re" },
+				{ "rzendextension", 0, "--rz" }, { "rextinfo", 0, "--ri" },
+			};
+			const char *zName = &argv[n][2];
+			const char *zEq = strchr(zName, '=');
+			size_t nName = zEq ? (size_t)(zEq - zName) : strlen(zName), k;
+			for( k = 0; k < sizeof(aLong) / sizeof(aLong[0]); k++ ){
+				if( strlen(aLong[k].zLong) == nName && strncmp(aLong[k].zLong, zName, nName) == 0 ){
+					break;
+				}
+			}
+			if( k < sizeof(aLong) / sizeof(aLong[0]) ){
+				if( aLong[k].zAs ){
+					if( zEq == 0 ){
+						argv[n] = (char *)aLong[k].zAs;
+					}
+				}else{
+					size_t nVal = zEq ? strlen(zEq + 1) : 0;
+					char *zShort = (char *)malloc(nVal + 3);
+					if( zShort ){
+						zShort[0] = '-';
+						zShort[1] = aLong[k].cShort;
+						if( zEq ){
+							memcpy(&zShort[2], zEq + 1, nVal);
+						}
+						zShort[nVal + 2] = 0;
+						argv[n] = zShort;
+					}
+				}
+			}
+		}
 		/* Check for long options */
 		if( argv[n][1] == '-' ){
 			if( argv[n][2] == 0 ){
@@ -1455,6 +1500,12 @@ int main(int argc,char **argv)
 				FatalCode("Missing file argument for -c",1);
 			}
 			zIniFile = OptArg(argv,&n);
+		}else if( c == 'q' || c == 'C' || c == 'e' || c == 'H' ){
+			/* php accepts these and they change nothing a script here can see:
+			 * no CGI headers to drop (-q), no directory to keep (-C), no profiler
+			 * to inform (-e), and the argument strings hidden from ps (-H) are
+			 * the process title's copy */
+			continue;
 		}else{
 			/* Display a help message and exit */
 			Help();
