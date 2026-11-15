@@ -291,9 +291,13 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 	 SyString sLine;
 	 sxu32 nLen;
 	 sxi32 rc;
-	 /* Extract the first line and update the pointer */
+	 /* Extract the first line and update the pointer. A request with no
+	  * header line is that line alone once trimmed: it is the whole input */
 	 rc = VmGetNextLine(pRequest,&sLine);
-	 if( rc != SXRET_OK ){
+	 if( rc == SXERR_MORE && sLine.nByte > 0 ){
+		 pRequest->zString += pRequest->nByte;
+		 pRequest->nByte = 0;
+	 }else if( rc != SXRET_OK ){
 		 return rc;
 	 }
 	 if ( sLine.nByte < 1 ){
