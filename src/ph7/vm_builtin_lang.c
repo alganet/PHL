@@ -1499,6 +1499,28 @@ PH7_PRIVATE int vm_builtin_exit(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}else if( PH7_VmExitStatusOf(apArg[0],&iExitStatus) ){
 			/* Record exit status code */
 			pCtx->pVm->iExitStatus = iExitStatus;
+		}else if( apArg[0]->iFlags & MEMOBJ_REAL ){
+			/* A float `string|int $status` cannot take as an int: one beyond the
+			 * int range (INF too) becomes the STRING php prints, NAN with php's
+			 * warning; a fractional one in range is the deprecated truncation,
+			 * which the scope policy refuses as the type error it implies. */
+			double r = apArg[0]->rVal;
+			if( r != r || r >= 9223372036854775808.0 || r < -9223372036854775808.0 ){
+				ph7_value sStr;
+				const char *zData;
+				int iLen = 0;
+				if( r != r ){
+					PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,"unexpected NAN value was coerced to string");
+				}
+				PH7_MemObjInit(pCtx->pVm,&sStr);
+				PH7_MemObjStore(apArg[0],&sStr);
+				zData = ph7_value_to_string(&sStr,&iLen);
+				ph7_context_output(pCtx,zData,iLen);
+				PH7_MemObjRelease(&sStr);
+			}else{
+				return PH7_VmThrowException(pCtx,"TypeError",
+					"exit(): Argument #1 ($status) must be of type string|int, float given");
+			}
 		}
 	}
 	/* Request a VM-wide halt (see PH7_OP_HALT) and abort processing
