@@ -1911,7 +1911,9 @@ int main(int argc,char **argv)
 	 * script's own arguments.
 	 */
 	{
-		const char *zScriptName = (run_code || stdin_code) ? "Standard input code" : argv[n];
+		/* (the stdin loop's -F file is php's script_file: it names the script) */
+		const char *zScriptName = zLoopFile ? zLoopFile
+			: (run_code || stdin_code) ? "Standard input code" : argv[n];
 		int argv_count = 0;
 		ph7_value *pArgc;
 		/* Count only the entries actually inserted, so $argc can never disagree
@@ -1936,7 +1938,7 @@ int main(int argc,char **argv)
 		/* php CLI's $_SERVER and $_ENV: the environment, the script's names, the
 		 * request time and the arguments, as variables_order selects. */
 		ph7_vm_config(pVm,PH7_VM_CONFIG_CLI_SERVER,
-			(run_code || stdin_code) ? (const char *)0 : zScriptName,PHL_Environ());
+			(zLoopFile || !(run_code || stdin_code)) ? zScriptName : (const char *)0,PHL_Environ());
 	}
 	if( dump_vm ){
 		/* Dump PH7 byte-code instructions */
