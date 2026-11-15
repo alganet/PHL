@@ -923,6 +923,13 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 		int c = p < n ? ((unsigned char)zBuf[p] | (aUnit[p] ? 0x100 : 0)) : -1;    /* -1: EOF */
 		const char *zRem = &zBuf[p < n ? p + 1 : n];      /* "remaining" */
 		int nRem = p < n ? n - p - 1 : 0;
+		if( c >= 0x100 && (state == S_AUTHORITY || state == S_HOST || state == S_HOSTNAME
+		                   || state == S_PORT || state == S_FILE_HOST) ){
+			/* php's lexbor reads the authority byte by byte: no lead byte swallows
+			 * what follows it there, so an `@`, `/` or `#` after one still ends
+			 * its part (`https://u\xC3@h.com/` has the username `u%C3`) */
+			c &= 0xFF;
+		}
 		switch( state ){
 		case S_SCHEME_START:
 			if( c >= 0 && UwIsAlpha(c) ){
@@ -1413,7 +1420,9 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 				pUrl->bFragment = 1;
 				pUrl->sFragment.n = 0;
 				state = S_FRAGMENT;
-			}else if( c == ' ' ){
+			}else if( (c & 0xFF) == ' ' ){
+				/* (a swallowed space too: it is no delimiter, but this rule is not
+				 * one -- `foo:a\xC3 ?q` writes `%C3%20`) */
 				URLUNIT_CHECK();
 				if( nRem >= 1 && (zRem[0] == '?' || zRem[0] == '#') ){
 					if( UwBufAppend(A,&pUrl->aSeg[0],"%20",3) ) goto NoMem;
@@ -1423,7 +1432,8 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 				if( c == '%' && !(nRem >= 2 && UwIsHex((unsigned char)zRem[0]) && UwIsHex((unsigned char)zRem[1])) ){
 					ERR(UW_ERR_INVALID_URL_UNIT,0,p);
 				}
-				if( UwPutEncoded(A,&pUrl->aSeg[0],c,UW_SET_C0) ) goto NoMem;
+				/* (a swallowed ASCII byte: judged by this set, as in S_FRAGMENT) */
+				if( UwPutEncoded(A,&pUrl->aSeg[0],(c & 0xFF) < 0x80 ? (c & 0xFF) : c,UW_SET_C0) ) goto NoMem;
 			}
 			break;
 		case S_QUERY:
@@ -1443,10 +1453,10 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 				if( c == '%' && !(nRem >= 2 && UwIsHex((unsigned char)zRem[0]) && UwIsHex((unsigned char)zRem[1])) ){
 					ERR(UW_ERR_INVALID_URL_UNIT,0,p);
 				}
-				if( c >= 0x100 ){
+				if( c >= 0x100 && (c & 0xFF) >= 0x80 ){
 					/* a swallowed byte is encoded now: the flush below sees plain bytes */
 					if( UwPutEncoded(A,&sBuf,c,UW_SET_C0) ) goto NoMem;
-				}else if( UwBufPutc(A,&sBuf,c) ) goto NoMem;
+				}else if( UwBufPutc(A,&sBuf,c & 0xFF) ) goto NoMem;   /* see S_FRAGMENT */
 			}
 			break;
 		case S_FRAGMENT:
@@ -1455,7 +1465,10 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 				if( c == '%' && !(nRem >= 2 && UwIsHex((unsigned char)zRem[0]) && UwIsHex((unsigned char)zRem[1])) ){
 					ERR(UW_ERR_INVALID_URL_UNIT,0,p);
 				}
-				if( UwPutEncoded(A,&pUrl->sFragment,c,UW_SET_FRAGMENT) ) goto NoMem;
+				/* A swallowed ASCII byte stays swallowed (a `#` there starts nothing),
+				 * but php's query and fragment encoders judge it by their own set --
+				 * `\xC3z` is `%C3z` here where the path writes `%C3%7A` */
+				if( UwPutEncoded(A,&pUrl->sFragment,(c & 0xFF) < 0x80 ? (c & 0xFF) : c,UW_SET_FRAGMENT) ) goto NoMem;
 			}
 			break;
 		}
