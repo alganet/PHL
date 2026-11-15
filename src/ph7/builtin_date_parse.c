@@ -6247,7 +6247,7 @@ static int vm_builtin_DateTime_modify(ph7_context *pCtx,int nArg,ph7_value **apA
 	if( iErrPos != 0 ){
 		int bImm = DtIsImmutable(pVm,pThis);
 		zErr = DtParseErr(zMod,nMod,iErrPos,&iPos,&cAt);
-		return PH7_VmThrowException(pCtx,"DateMalformedStringException",
+		return PH7_VmThrowDocrefException(pCtx,"DateMalformedStringException",
 			"%s::modify(): Failed to parse time string (%.*s) at position %d (%c): %s",
 			bImm ? "DateTimeImmutable" : "DateTime",DtCStrLen(zMod,nMod),zMod,iPos,cAt,zErr);
 	}

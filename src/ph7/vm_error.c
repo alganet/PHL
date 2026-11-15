@@ -551,6 +551,25 @@ static int VmHtmlDocrefBody(ph7_vm *pVm,SyBlob *pOut,const char *zMsg,sxu32 nMsg
 	SyBlobRelease(&sDoc);
 	return 1;
 }
+/*
+ * php_verror under html_errors: a diagnostic an internal function raises is
+ * escaped -- and, with docref_root set, linked to its manual page -- in the
+ * MESSAGE, before a handler, error_get_last(), the log or a conversion to an
+ * exception (EH_THROW) sees it. Answers 1 with pOut holding that text.
+ */
+static int VmErrRaisedByInternal(ph7_vm *pVm);
+static int VmHtmlInternalMessage(ph7_vm *pVm,sxi32 iErr,const char *zMsg,sxu32 nMsg,SyBlob *pOut)
+{
+	if( !pVm->bHtmlErrors || (iErr & (256|512|1024|16384)) != 0 /* E_USER_* */
+	 || !VmErrRaisedByInternal(pVm) ){
+		return 0;
+	}
+	if( VmDocrefRootSet(pVm) && VmHtmlDocrefBody(pVm,pOut,zMsg,nMsg) ){
+		return 1;
+	}
+	VmHtmlEscape(pOut,zMsg,nMsg);
+	return 1;
+}
 /* ...for a body that already ends in php's ` in FILE on line N`. A fatal with
  * php's own backtrace has the location before `\nStack trace:\n`; php closes
  * the location with its `<br />` and writes the trace after it. */
@@ -1079,21 +1098,12 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 		if( pVm->bHtmlErrors ){
 			char zLine[16];
 			int nLineText = SyBufferFormat(zLine,sizeof(zLine),"%u",nLine);
-			int bUser = (iErr & (256|512|1024|16384)) != 0; /* E_USER_* */
-			int bInternal = !bUser && VmErrRaisedByInternal(pVm);
-			SyBlob sDoc;
-			SyBlobInit(&sDoc,&pVm->sAllocator);
-			if( bInternal && iErr != 1 && iErr != 4 && VmDocrefRootSet(pVm)
-			 && VmHtmlDocrefBody(pVm,&sDoc,zBody,nBody) ){
-				/* (already escaped, with php's manual link in it) */
-				VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),(const char *)SyBlobData(&sDoc),SyBlobLength(&sDoc),
-					pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,0);
-			}else{
-				VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),zBody,nBody,
-					pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,
-					iErr == 1 || iErr == 4 || bInternal);
-			}
-			SyBlobRelease(&sDoc);
+			/* an internal function's message arrives escaped already
+			 * (VmHtmlInternalMessage); php escapes again only an E_ERROR's
+			 * or an E_PARSE's */
+			VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),zBody,nBody,
+				pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,
+				iErr == 1 || iErr == 4);
 		}else{
 			if( !bErrStream ){
 				/* php's text-mode display copy is prefixed with a blank line */
@@ -1191,6 +1201,17 @@ PH7_PRIVATE sxi32 PH7_VmThrowError(
 			zMessage = (const char *)SyBlobData(&sMsg);
 		}
 		SyBlobRelease(&sStart);
+	}
+	{
+		SyBlob sHtml;
+		SyBlobInit(&sHtml,&pVm->sAllocator);
+		if( VmHtmlInternalMessage(pVm,iErr,zMessage,nMsg,&sHtml) ){
+			SyBlobReset(&sMsg);
+			SyBlobAppend(&sMsg,SyBlobData(&sHtml),SyBlobLength(&sHtml));
+			zMessage = (const char *)SyBlobData(&sMsg);
+			nMsg = SyBlobLength(&sMsg);
+		}
+		SyBlobRelease(&sHtml);
 	}
 	if( VmEhThrowCapture(pVm,iErr,zMessage,nMsg) ){
 		SyBlobRelease(&sMsg);
@@ -1570,6 +1591,15 @@ static sxi32 VmThrowErrorAp(
 			SyBlobAppend(&sMsg,zRe,nMsg);
 		}
 		SyBlobRelease(&sStart);
+	}
+	{
+		SyBlob sHtml;
+		SyBlobInit(&sHtml,&pVm->sAllocator);
+		if( VmHtmlInternalMessage(pVm,iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg),&sHtml) ){
+			SyBlobReset(&sMsg);
+			SyBlobAppend(&sMsg,SyBlobData(&sHtml),SyBlobLength(&sHtml));
+		}
+		SyBlobRelease(&sHtml);
 	}
 	if( VmEhThrowCapture(pVm,iErr,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg)) ){
 		SyBlobRelease(&sMsg);
@@ -9050,6 +9080,36 @@ PH7_PRIVATE sxi32 PH7_VmThrowException(ph7_context *pCtx,const char *zClass,cons
 	va_start(ap,zFormat);
 	rc = VmThrowInternalAp(pCtx,zClass,0,0,zFormat,ap);
 	va_end(ap);
+	return rc;
+}
+/*
+ * The exception php raises from a php_error_docref() warning under EH_THROW
+ * (DateTime::modify(), SplFileObject's and DirectoryIterator's constructors):
+ * its message is the warning's, so under html_errors it is escaped and carries
+ * the docref_root manual link (VmHtmlInternalMessage).
+ */
+PH7_PRIVATE sxi32 PH7_VmThrowDocrefException(ph7_context *pCtx,const char *zClass,const char *zFormat,...)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	SyBlob sMsg,sHtml;
+	va_list ap;
+	sxi32 rc;
+	SyBlobInit(&sMsg,&pVm->sAllocator);
+	SyBlobInit(&sHtml,&pVm->sAllocator);
+	va_start(ap,zFormat);
+	SyBlobFormatAp(&sMsg,zFormat,ap);
+	va_end(ap);
+	if( pVm->bHtmlErrors ){
+		if( !(VmDocrefRootSet(pVm)
+		   && VmHtmlDocrefBody(pVm,&sHtml,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg))) ){
+			VmHtmlEscape(&sHtml,(const char *)SyBlobData(&sMsg),SyBlobLength(&sMsg));
+		}
+		rc = PH7_VmThrowException(pCtx,zClass,"%.*s",(int)SyBlobLength(&sHtml),(const char *)SyBlobData(&sHtml));
+	}else{
+		rc = PH7_VmThrowException(pCtx,zClass,"%.*s",(int)SyBlobLength(&sMsg),(const char *)SyBlobData(&sMsg));
+	}
+	SyBlobRelease(&sHtml);
+	SyBlobRelease(&sMsg);
 	return rc;
 }
 /*

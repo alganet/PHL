@@ -12924,7 +12924,7 @@ static int SplDirConstructVal(ph7_context *pCtx,const char *zClass,const char *z
 			pVm->rcUwrapUnwound = 0;
 			return rcU;
 		}
-		return PH7_VmThrowException(pCtx,"UnexpectedValueException",
+		return PH7_VmThrowDocrefException(pCtx,"UnexpectedValueException",
 			"%s::__construct(%.*s): Failed to open directory: %s",zClass,nPath,zPath,
 			pVm->zDirOpenErr ? pVm->zDirOpenErr : VfsStrerror(errno));
 	}
@@ -14135,16 +14135,16 @@ static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 		if( iErr == PH7_STREAM_OPEN_NODEVICE ){
 			int nScheme = 0;
 			if( PH7_VmStreamDeviceIsRemoteHost(zPath,nPath,&nScheme) ){
-				return PH7_VmThrowException(pCtx,"RuntimeException",
+				return PH7_VmThrowDocrefException(pCtx,"RuntimeException",
 					"%s(%.*s): Failed to open stream: no suitable wrapper could be found",
 					ph7_function_name(pCtx),nPath,zPath);
 			}
-			return PH7_VmThrowException(pCtx,"RuntimeException",
+			return PH7_VmThrowDocrefException(pCtx,"RuntimeException",
 				"%s(): Unable to find the wrapper \"%.*s\" - did you forget to enable it "
 				"when you configured PHP?",ph7_function_name(pCtx),nScheme,zPath);
 		}
 		if( iErr == PH7_STREAM_OPEN_BADMODE ){
-			return PH7_VmThrowException(pCtx,"RuntimeException",
+			return PH7_VmThrowDocrefException(pCtx,"RuntimeException",
 				"%s(%s): Failed to open stream: `%.*s' is not a valid mode for fopen",
 				ph7_function_name(pCtx),zErrUri ? zErrUri : "",nMode,zMode);
 		}
@@ -14155,7 +14155,7 @@ static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 			const char *zName,*zWhy;
 			int nName;
 			zWhy = PH7_VfsOpenFailure(pVm,zErrUri,&zName,&nName);
-			return PH7_VmThrowException(pCtx,"RuntimeException",
+			return PH7_VmThrowDocrefException(pCtx,"RuntimeException",
 				"%s(%.*s): Failed to open stream: %s",ph7_function_name(pCtx),
 				nName,zName,zWhy);
 		}

@@ -7934,6 +7934,7 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_VmIniErrorLogMode(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniShutdownReport(ph7_vm *pVm);
+PH7_PRIVATE sxi32 PH7_VmThrowDocrefException(ph7_context *pCtx,const char *zClass,const char *zFormat,...);
 PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniIsSet(ph7_vm *pVm,const char *zName,SyBlob *pValue);
 PH7_PRIVATE int PH7_MbIniStartupAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal);
