@@ -121,6 +121,8 @@ static const struct {
 	{ "enable_dl",                "1",          VM_INI_SYSTEM },
 	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },
+	/* the mode the logger creates its file with (PH7_VmIniErrorLogMode) */
+	{ "error_log_mode",           "0644",       VM_INI_ALL },
 	{ "error_prepend_string",     0,            VM_INI_ALL },
 	{ "error_reporting",          "30719",      VM_INI_ALL },
 	/* where dl() looks; this engine loads no php extension from it */
@@ -399,7 +401,7 @@ static sxi64 IqParse(const char *zStr,sxu32 nStr,SyBlob *pErr);
  * quantity with rules of its own and is not one of them here.
  */
 static const char *const azIniQuantity[] = {
-	"bcmath.scale", "default_socket_timeout", "fiber.stack_size", "max_input_nesting_level", "max_input_time",
+	"bcmath.scale", "default_socket_timeout", "error_log_mode", "fiber.stack_size", "max_input_nesting_level", "max_input_time",
 	"max_input_vars", "mbstring.regex_retry_limit", "mbstring.regex_stack_limit",
 	"output_buffering", "pcre.backtrack_limit", "pcre.recursion_limit", "post_max_size",
 	"realpath_cache_size", "realpath_cache_ttl", "session.cache_expire",
@@ -2020,6 +2022,28 @@ PH7_PRIVATE sxi64 PH7_VmIniFiberStackSize(ph7_vm *pVm)
 	SyBlobRelease(&sVal);
 	return iSize;
 }
+/*
+ * error_log_mode as php's logger reads it (OnUpdateLong, a quantity: `0600` and
+ * `0o600` are octal, `384` decimal), used only when it is 1..0777 and 0644
+ * otherwise. One that is no valid quantity answers the default here: php's own
+ * warning about it is LOGGED as the value is read, so the file it creates for
+ * that warning is made 0644 before the bad value exists.
+ */
+PH7_PRIVATE int PH7_VmIniErrorLogMode(ph7_vm *pVm)
+{
+	SyBlob sVal,sErr;
+	sxi64 iMode;
+	SyBlobInit(&sVal,&pVm->sAllocator);
+	SyBlobInit(&sErr,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"error_log_mode",&sVal);
+	iMode = IqParse((const char *)SyBlobData(&sVal),SyBlobLength(&sVal),&sErr);
+	if( SyBlobLength(&sErr) > 0 || iMode <= 0 || iMode > 0777 ){
+		iMode = 0644;
+	}
+	SyBlobRelease(&sErr);
+	SyBlobRelease(&sVal);
+	return (int)iMode;
+}
 PH7_PRIVATE int PH7_VmIniIsUnset(ph7_vm *pVm,const char *zName)
 {
 	VmIniSlot *pSlot;
@@ -2368,6 +2392,7 @@ PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniRequestStartupWarning(ph7_vm *pVm,const char *zMsg){ (void)pVm; (void)zMsg; }
 PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm){ (void)pVm; }
+PH7_PRIVATE int PH7_VmIniErrorLogMode(ph7_vm *pVm){ (void)pVm; return 0644; }
 PH7_PRIVATE void PH7_VmIniGetStr(ph7_vm *pVm,const char *zName,SyBlob *pOut){
 	(void)pVm; (void)zName; SyBlobReset(pOut);
 }

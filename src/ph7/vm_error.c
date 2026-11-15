@@ -283,8 +283,23 @@ PH7_PRIVATE int PH7_VmErrorLogToFile(ph7_vm *pVm,const char *zMsg,sxu32 nMsg)
 	 * and the recursion is not the only reason php does not. */
 	/* ...and open_basedir never sees it: php's logger is a bare open() */
 	pVm->nBasedirOff++;
-	pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,
-		PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND|PH7_IO_OPEN_LOG,FALSE,0,FALSE,0,0);
+	{
+		const ph7_vfs *pVfs = pVm->pEngine->pVfs;
+		int bNew = pVfs && pVfs->xFileExists && pVfs->xFileExists(zPath) != PH7_OK;
+		pHandle = PH7_StreamOpenHandle(pVm,pStream,zPath,
+			PH7_IO_OPEN_CREATE|PH7_IO_OPEN_WRONLY|PH7_IO_OPEN_APPEND|PH7_IO_OPEN_LOG,FALSE,0,FALSE,0,0);
+#ifndef __WINNT__
+		if( pHandle && bNew && pVfs->xChmod && pVfs->xUmask ){
+			/* php's open(O_CREAT, error_log_mode): a file this open made gets
+			 * that mode, less the umask */
+			int iMask = pVfs->xUmask(0);
+			pVfs->xUmask(iMask);
+			pVfs->xChmod(zPath,PH7_VmIniErrorLogMode(pVm) & ~iMask);
+		}
+#else
+		SXUNUSED(bNew);
+#endif
+	}
 	pVm->nBasedirOff--;
 	/* php's logger writes through a bare descriptor, not a php stream. */
 	PH7_VmResourceUnopened(pVm,pHandle);
