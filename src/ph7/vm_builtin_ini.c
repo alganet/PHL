@@ -109,6 +109,9 @@ static const struct {
 	 * of the function table (PH7_VmDisableFunctions), so it is SYSTEM-only. */
 	{ "disable_functions",        "",           VM_INI_SYSTEM },
 	{ "display_errors",           "",           VM_INI_ALL },
+	/* whether a diagnostic raised before the module is up is DISPLAYED as well
+	 * as logged (PH7_VmIniStartupReport reads it); php's default is on */
+	{ "display_startup_errors",   "1",          VM_INI_ALL },
 	/* Directives php keeps whose effect has nothing to act on here: CGI's
 	 * doc_root, user_dir and .user.ini, a debug build's zend_debug reports, the
 	 * realpath cache, dl() and zend.multibyte's BOM sniffing. The value and its
