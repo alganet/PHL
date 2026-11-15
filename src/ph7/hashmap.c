@@ -64,7 +64,8 @@ static sxu32 BinHash(const void *pSrc,sxu32 nLen)
  * If bRecursive is set to TRUE then recurse on hashmap entries.
  * Self-referential arrays are detected via the HASHMAP_COUNTING flag;
  * when a cycle is found the nested array is skipped and *pCycleDetected
- * is set to TRUE so the caller can emit a warning.
+ * counts it, so the caller can emit php's warning once per encounter as
+ * php_count_recursive does. -1 says the native stack ran out instead.
  */
 PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetected)
 {
@@ -79,7 +80,7 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 		if( PH7_VmCStackExhausted(pMap->pVm,PH7_WALK_STACK_SLACK) ){
 			/* nested past the native stack: the caller raises php's Error (2) */
 			if( pCycleDetected ){
-				*pCycleDetected = 2;
+				*pCycleDetected = -1;
 			}
 			return 0;
 		}
@@ -96,12 +97,12 @@ PH7_PRIVATE sxi64 HashmapCount(ph7_hashmap *pMap,int bRecursive,int *pCycleDetec
 					ph7_hashmap *pSub = (ph7_hashmap *)pElem->x.pOther;
 					if( pSub->iFlags & HASHMAP_COUNTING ){
 						/* Cycle detected — skip this entry */
-						if( pCycleDetected && *pCycleDetected != 2 ){
-							*pCycleDetected = TRUE;
+						if( pCycleDetected && *pCycleDetected >= 0 ){
+							(*pCycleDetected)++;
 						}
 					}else{
 						iCount += HashmapCount(pSub,TRUE,pCycleDetected);
-						if( pCycleDetected && *pCycleDetected == 2 ){
+						if( pCycleDetected && *pCycleDetected < 0 ){
 							break;
 						}
 					}

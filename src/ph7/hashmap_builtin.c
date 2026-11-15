@@ -129,14 +129,24 @@ PH7_PRIVATE int ph7_hashmap_count(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Count */
 	iCount = HashmapCount((ph7_hashmap *)apArg[0]->x.pOther,bRecursive,&bCycleDetected);
-	if( bCycleDetected == 2 ){
+	if( bCycleDetected < 0 ){
 		return PH7_VmThrowStackSizeError(pCtx->pVm);
 	}
-	if( bCycleDetected ){
-		/* Named as written, like the refusal above: `sizeof(): Recursion detected`. */
+	if( bCycleDetected > 0 ){
+		/* Named as written, like the refusal above: `sizeof(): Recursion detected`.
+		 * php warns at EVERY array it meets again, and stops at the first warning
+		 * an error handler turns into a throw. */
 		char zMsg[64];
 		SyBufferFormat(zMsg,sizeof(zMsg),"%s(): Recursion detected",ph7_function_name(pCtx));
-		PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,zMsg);
+		for( ; bCycleDetected > 0 ; bCycleDetected-- ){
+			sxi32 rc = PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,zMsg);
+			if( !PH7_CALLBACK_UNWOUND(rc) && PH7_CALLBACK_UNWOUND(pCtx->pVm->nBoundaryRc) ){
+				rc = pCtx->pVm->nBoundaryRc;   /* a handler's throw is parked */
+			}
+			if( PH7_CALLBACK_UNWOUND(rc) ){
+				return rc;
+			}
+		}
 	}
 	ph7_result_int64(pCtx,iCount);
 	return PH7_OK;
