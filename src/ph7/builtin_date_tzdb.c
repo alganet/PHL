@@ -1224,4 +1224,63 @@ PH7_PRIVATE int PH7_TzLocalToUtcSeed(int iZone,sxi64 iLocal,sxi32 iOffNow,int bD
 	return PH7_TzLocalToUtc(iZone,iLocal,piTs,piOff);
 }
 
+/*
+ * The reading re-solved for an object that ALREADY holds a date -- what php's
+ * setters, modify() and add()/sub() do (timelib_update_ts, its
+ * do_adjust_timezone). The object's current daylight flag is an input: an hour
+ * a fall-back repeats lands on the side that flag points to, when the zone and
+ * the switch line up for timelib's look-behind (a zone at or east of UTC
+ * leaving DST) or look-ahead (west of it). So in New York setTime(1, 30) on
+ * the fall-back day is EDT on an object that was on daylight time and EST on
+ * one that was not -- `setDate()` then `setTime()` is two updates, each fed the
+ * flag the one before left.
+ */
+PH7_PRIVATE int PH7_TzLocalToUtcDst(int iZone,sxi64 iLocal,int bDstNow,sxi64 *piTs,sxi32 *piOff)
+{
+	const sxi64 iNone = (sxi64)((sxu64)1 << 63);
+	sxi32 iCur = 0,iAfter = 0,iActual,iOther = 0;
+	sxi64 iCurTrans = iNone,iAfterTrans = iNone,iActualTrans,iOtherTrans = iNone;
+	int bCurDst = 0,bDst,nAbbr,bIn;
+	const char *zAbbr;
+	sxi64 iTs;
+	if( !PH7_TzOffsetAt(iZone,iLocal,&iCur,&bCurDst,&zAbbr,&nAbbr)
+	 || !PH7_TzOffsetAt(iZone,iLocal - iCur,&iAfter,&bDst,&zAbbr,&nAbbr) ){
+		return 0;
+	}
+	PH7_TzTransitionAt(iZone,iLocal,&iCurTrans);
+	PH7_TzTransitionAt(iZone,iLocal - iCur,&iAfterTrans);
+	iActual = iAfter;
+	iActualTrans = iAfterTrans;
+	if( iCur == iAfter ){
+		if( iCur >= 0 && bDstNow && !bCurDst ){
+			/* the reading, taken as UT, left DST before the real instant */
+			if( PH7_TzOffsetAt(iZone,iLocal - iCur - 7200,&iOther,&bDst,&zAbbr,&nAbbr) ){
+				PH7_TzTransitionAt(iZone,iLocal - iCur - 7200,&iOtherTrans);
+				if( iOther != iAfter && iLocal - iOther < iAfterTrans ){
+					iActual = iOther;
+					iActualTrans = iOtherTrans;
+				}
+			}
+		}else if( iCur <= 0 && bCurDst && !bDstNow ){
+			/* ... or leaves it after the real instant */
+			if( PH7_TzOffsetAt(iZone,iLocal - iCur + 7200,&iOther,&bDst,&zAbbr,&nAbbr) ){
+				PH7_TzTransitionAt(iZone,iLocal - iCur + 7200,&iOtherTrans);
+				if( iOther != iAfter && iLocal - iOther >= iOtherTrans ){
+					iActual = iOther;
+					iActualTrans = iOtherTrans;
+				}
+			}
+		}
+	}
+	bIn = iActualTrans != iNone
+		&& iLocal - iActual >= iActualTrans + ((sxi64)iCur - iActual)
+		&& iLocal - iActual < iActualTrans;
+	iTs = iLocal - ((iCur != iActual && !bIn) ? iActual : iCur);
+	*piTs = iTs;
+	if( !PH7_TzOffsetAt(iZone,iTs,piOff,&bDst,&zAbbr,&nAbbr) ){
+		*piOff = iCur;
+	}
+	return 1;
+}
+
 #endif /* PH7_ENABLE_TZDB && !PH7_DISABLE_BUILTIN_FUNC */

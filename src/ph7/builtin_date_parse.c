@@ -5043,7 +5043,15 @@ static void DtStoreLocalOf(ph7_vm *pVm,ph7_class_instance *pObj,sxi64 iLocal)
 	int iTz = DtTzIndexOf(pObj,DT_NAME,DT_ZKIND);
 	if( iTz >= 0 ){
 		sxi64 iTs = iLocal;
-		if( PH7_TzLocalToUtc(iTz,iLocal,&iTs,&iOff) ){
+		sxi32 iOffNow;
+		int bDstNow = 0,nAbbr;
+		const char *zAbbr;
+		/* the daylight flag the object holds BEFORE this write picks the side
+		 * of a repeated hour (PH7_TzLocalToUtcDst) */
+		if( !PH7_TzOffsetAt(iTz,PH7_NativeAttrInt(pObj,DT_TS),&iOffNow,&bDstNow,&zAbbr,&nAbbr) ){
+			bDstNow = 0;
+		}
+		if( PH7_TzLocalToUtcDst(iTz,iLocal,bDstNow,&iTs,&iOff) ){
 			PH7_NativeSetAttrInt(pVm,pObj,DT_TS,iTs);
 			PH7_NativeSetAttrInt(pVm,pObj,DT_OFF,iOff);
 			return;
