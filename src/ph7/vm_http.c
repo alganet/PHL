@@ -804,12 +804,51 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 	  * under their bare names, just before -- php's built-in server registers
 	  * them so (sapi_cli_server_register_entry_cb). This used to be a fixed list
 	  * of eight. */
-	 SySetResetCursor(&sHeader);
-	 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
+	 /* php keeps one entry per header name, any case: a repeat is appended to
+	  * the first with ", " (a repeated Set-Cookie replaces it), and the entry
+	  * keeps the first one's place (php_cli_server_client_save_header). */
+	 {
+	 SyhttpHeader *aHdr = (SyhttpHeader *)SySetBasePtr(&sHeader);
+	 sxu32 nHdr = SySetUsed(&sHeader),iHdr;
+	 SyBlob sJoin;
+	 SyBlobInit(&sJoin,&pVm->sAllocator);
+	 for( iHdr = 0 ; iHdr < nHdr ; ++iHdr ){
 		 char zKey[256];
-		 sxu32 nName = pHeader->sName.nByte,i;
+		 sxu32 nName,i,j;
+		 SyString sVal;
+		 int bSeen = 0;
+		 pHeader = &aHdr[iHdr];
+		 nName = pHeader->sName.nByte;
 		 if( nName < 1 || nName > sizeof(zKey) - sizeof("HTTP_") ){
 			 continue;
+		 }
+		 for( j = 0 ; j < iHdr ; ++j ){
+			 if( aHdr[j].sName.nByte == nName && SyStrnicmp(aHdr[j].sName.zString,pHeader->sName.zString,nName) == 0 ){
+				 bSeen = 1;
+				 break;
+			 }
+		 }
+		 if( bSeen ){
+			 continue;
+		 }
+		 SyBlobReset(&sJoin);
+		 SyBlobAppend(&sJoin,pHeader->sValue.zString,pHeader->sValue.nByte);
+		 for( j = iHdr + 1 ; j < nHdr ; ++j ){
+			 if( aHdr[j].sName.nByte == nName && SyStrnicmp(aHdr[j].sName.zString,pHeader->sName.zString,nName) == 0 ){
+				 if( nName == sizeof("Set-Cookie")-1 && SyStrnicmp(pHeader->sName.zString,"Set-Cookie",nName) == 0 ){
+					 SyBlobReset(&sJoin);
+				 }else{
+					 SyBlobAppend(&sJoin,", ",2);
+				 }
+				 SyBlobAppend(&sJoin,aHdr[j].sValue.zString,aHdr[j].sValue.nByte);
+			 }
+		 }
+		 if( SyBlobLength(&sJoin) > 0 ){
+			 sVal.zString = (const char *)SyBlobData(&sJoin);
+			 sVal.nByte = SyBlobLength(&sJoin);
+		 }else{
+			 sVal.zString = "";
+			 sVal.nByte = 0;
 		 }
 		 SyMemcpy("HTTP_",zKey,sizeof("HTTP_")-1);
 		 for( i = 0 ; i < nName ; ++i ){
@@ -822,10 +861,12 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		  || (nName == sizeof("CONTENT_LENGTH")-1
 		   && SyMemcmp(&zKey[sizeof("HTTP_")-1],"CONTENT_LENGTH",nName) == 0) ){
 			 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,&zKey[sizeof("HTTP_")-1],
-				 pHeader->sValue.zString,(int)pHeader->sValue.nByte);
+				 sVal.zString,(int)sVal.nByte);
 		 }
 		 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,zKey,
-			 pHeader->sValue.zString,(int)pHeader->sValue.nByte);
+			 sVal.zString,(int)sVal.nByte);
+	 }
+	 SyBlobRelease(&sJoin);
 	 }
 	 pHeader = 0;
 	 /* php_handle_auth_data(): `Basic` credentials become PHP_AUTH_USER and
@@ -856,17 +897,30 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 ph7_vm_config(pVm,PH7_VM_CONFIG_SERVER_ATTR,"PHP_AUTH_DIGEST",
 			 &pValue->zString[sizeof("Digest ")-1],(int)(pValue->nByte - (sizeof("Digest ")-1)));
 	 }
-	 /* Iterate throw the available MIME headers*/
-	 SySetResetCursor(&sHeader);
-	 pHeader = 0; /* stupid cc warning */
-	 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
-		 pName  = &pHeader->sName;
-		 pValue = &pHeader->sValue;
-		 if( bTrackC && pName->nByte == sizeof("Cookie")-1 && SyStrnicmp(pName->zString,"Cookie",sizeof("Cookie")-1) == 0
-			 && pValue->nByte > 0){
-				 /* Process the name=value pair and insert them in the $_COOKIE superglobal array */
-				 VmHttpPorcessCookie(&(*pVm),&sWorker,pValue->zString,pValue->nByte);
+	 /* $_COOKIE from the one Cookie entry php keeps: several Cookie headers
+	  * are joined with ", " first (sapi_cli_server_read_cookies), so a cookie
+	  * that follows the join is part of the value before it */
+	 if( bTrackC ){
+		 SyBlob sCookie;
+		 int bAny = 0;
+		 SyBlobInit(&sCookie,&pVm->sAllocator);
+		 SySetResetCursor(&sHeader);
+		 pHeader = 0; /* stupid cc warning */
+		 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
+			 pName  = &pHeader->sName;
+			 pValue = &pHeader->sValue;
+			 if( pName->nByte == sizeof("Cookie")-1 && SyStrnicmp(pName->zString,"Cookie",sizeof("Cookie")-1) == 0 ){
+				 if( bAny ){
+					 SyBlobAppend(&sCookie,", ",2);
+				 }
+				 SyBlobAppend(&sCookie,pValue->zString,pValue->nByte);
+				 bAny = 1;
+			 }
 		 }
+		 if( SyBlobLength(&sCookie) > 0 ){
+			 VmHttpPorcessCookie(&(*pVm),&sWorker,(const char *)SyBlobData(&sCookie),SyBlobLength(&sCookie));
+		 }
+		 SyBlobRelease(&sCookie);
 	 }
 	 if( bTrackP && iMethod == HTTP_METHOD_POST ){
 		 /* php's POST handler for its type: sapi_read_post_data names it by the
