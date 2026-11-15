@@ -11794,6 +11794,9 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	/* Then php's resource list goes, and with it every stream the script left
 	 * open; for a tmpfile() that is when its file is deleted. */
 	PH7_StreamShutdownClose(&(*pVm));
+	/* ...and last of all php's configuration goes back to what it was configured
+	 * as, which is where a bad configured quantity is said again */
+	PH7_VmIniShutdownReport(&(*pVm));
 	/*
 	 * TICKET 1433-100: Do not remove the PH7_VM_EXEC magic number
 	 * so that any following call to [ph7_vm_exec()] without calling

@@ -1744,12 +1744,51 @@ static int vm_builtin_ini_restore(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			return PH7_OK;
 		}
 	}
+	if( !pSlot->bGlobalNull
+	 && (pSlot->bLocalNull != pSlot->bGlobalNull || SyBlobLength(&pSlot->sLocal) != SyBlobLength(&pSlot->sGlobal)
+	  || SyMemcmp(SyBlobData(&pSlot->sLocal),SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sLocal)) != 0) ){
+		/* php restores a changed directive by running its update handler on the
+		 * configured value, so a bad configured quantity warns here, at the call
+		 * (PH7_VmIniShutdownReport is the same at the end of a run) */
+		IniQuantityCheck(pVm,pSlot->sName.zString,pSlot->sName.nByte,
+			(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),0);
+	}
 	SyBlobReset(&pSlot->sLocal);
 	SyBlobAppend(&pSlot->sLocal,SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal));
 	pSlot->bLocalNull = pSlot->bGlobalNull;   /* an unset directive goes back to unset */
 	IniLiveSet(pVm,pSlot,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),
 		ph7_function_name(pCtx));
 	return PH7_OK;
+}
+/*
+ * php's request shutdown restores every directive a run changed by running its
+ * update handler again on the configured value (zend_ini_deactivate), so a
+ * quantity directive configured with a value that is no valid quantity says so
+ * a SECOND time, at the very end and `in Unknown on line 0`, when the script had
+ * ini_set() it. This engine restores lazily (PH7_VmIniRestoreAll, on reuse), so
+ * the warning is raised here at the end of the run; nothing is changed.
+ */
+PH7_PRIVATE void PH7_VmIniShutdownReport(ph7_vm *pVm)
+{
+	VmIniSlot *aSlot;
+	sxu32 i;
+	if( !pVm->bIniSeeded ){
+		return;
+	}
+	aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);
+	for( i = 0 ; i < SySetUsed(&pVm->aIniTab) ; ++i ){
+		VmIniSlot *pSlot = &aSlot[i];
+		if( pSlot->bGlobalNull
+		 || (SyBlobLength(&pSlot->sLocal) == SyBlobLength(&pSlot->sGlobal) && pSlot->bLocalNull == pSlot->bGlobalNull
+		  && SyMemcmp(SyBlobData(&pSlot->sLocal),SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sLocal)) == 0) ){
+			continue;
+		}
+		pVm->bNoFrameLoc = 1;
+		IniQuantityCheck(pVm,pSlot->sName.zString,pSlot->sName.nByte,
+			(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),0);
+		pVm->bNoFrameLoc = 0;
+		aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);   /* (a handler may grow it) */
+	}
 }
 /*
  * Every directive back to its startup value, as php's request shutdown does
@@ -2388,6 +2427,7 @@ PH7_PRIVATE sxi64 PH7_VmIniGetInt(ph7_vm *pVm,const char *zName,sxi64 iDefault){
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault){
 	(void)pVm; (void)zName; return bDefault;
 }
+PH7_PRIVATE void PH7_VmIniShutdownReport(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniRestoreAll(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm){ (void)pVm; }
 PH7_PRIVATE void PH7_VmIniRequestStartupWarning(ph7_vm *pVm,const char *zMsg){ (void)pVm; (void)zMsg; }
