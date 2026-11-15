@@ -107,6 +107,29 @@ static char * OptArg(char **argv,int *pn)
 	}
 	return argv[++(*pn)];
 }
+/*
+ * Whether php's CLI could open the file it is asked to read (-w, -s, -F): it
+ * refuses one it cannot with "Could not open input file" before running
+ * anything. MSVC deprecates fopen() under /W4 /WX; silenced for this call, as
+ * PHL_OpenIniCandidate does.
+ */
+static int PHL_FileReadable(const char *zPath)
+{
+	FILE *pFile;
+#if defined(_MSC_VER) && _MSC_VER >= 1400
+#pragma warning(push)
+#pragma warning(disable:4996)
+#endif
+	pFile = fopen(zPath,"rb");
+#if defined(_MSC_VER) && _MSC_VER >= 1400
+#pragma warning(pop)
+#endif
+	if( pFile == 0 ){
+		return 0;
+	}
+	fclose(pFile);
+	return 1;
+}
 static void Help(void)
 {
 	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|-B code|-R code|-F file|-E code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
@@ -1575,13 +1598,9 @@ int main(int argc,char **argv)
 	if( stdin_loop ){
 		/* php opens a -F file before anything runs, and a file it cannot open
 		 * ends the run there */
-		if( zLoopFile ){
-			FILE *pProbe = fopen(zLoopFile,"rb");
-			if( pProbe == 0 ){
-				fprintf(stderr,"Could not open input file: %s\n",zLoopFile);
-				return 1;
-			}
-			fclose(pProbe);
+		if( zLoopFile && !PHL_FileReadable(zLoopFile) ){
+			fprintf(stderr,"Could not open input file: %s\n",zLoopFile);
+			return 1;
 		}
 		/* the main program is empty: the loop runs after it */
 		zRunCode = "";
@@ -1596,12 +1615,10 @@ int main(int argc,char **argv)
 			char zLit[8192];
 			const char *z = argv[n];
 			int k = 0;
-			FILE *pProbe = fopen(argv[n],"rb");
-			if( pProbe == 0 ){
+			if( !PHL_FileReadable(argv[n]) ){
 				fprintf(stderr,"Could not open input file: %s\n",argv[n]);
 				return 1;
 			}
-			fclose(pProbe);
 			for( ; *z && k < (int)sizeof(zLit) - 3 ; z++ ){
 				if( *z == '\\' || *z == '\'' ){
 					zLit[k++] = '\\';

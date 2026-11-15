@@ -790,7 +790,10 @@ static void ExtractRequestLine(const char *zRequest, char *zMethod, int nMethodS
 	for( n = 0; *z && *z != '?' && *z != '#' && *z != ' ' && *z != '\r' && *z != '\n' && n < nPathSize - 1; z++ ){
 		char c = *z;
 		if( c == '%' && isxdigit((unsigned char)z[1]) && isxdigit((unsigned char)z[2]) ){
-			char zHex[3] = { z[1], z[2], 0 };
+			char zHex[3];
+			zHex[0] = z[1];
+			zHex[1] = z[2];
+			zHex[2] = 0;
 			c = (char)strtol(zHex, 0, 16);
 			z += 2;
 		}
