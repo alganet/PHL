@@ -2671,6 +2671,121 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
  * constant names loaded, then OP_MEMBER's class-constant form. A class still
  * waiting for its declaration statement is none php knows yet.
  */
+static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,ph7_value *pOut);
+/*
+ * Was pRef declared in pClass before pUser? The constant table walks in
+ * declaration order, so the one met FIRST is the older.
+ */
+static int GenStateConstDeclaredBefore(ph7_class *pClass,ph7_class_attr *pRef,ph7_class_attr *pUser)
+{
+	SyHashEntry *pEntry;
+	SyHashResetLoopCursor(&pClass->hConst);
+	while( (pEntry = SyHashGetNextEntry(&pClass->hConst)) != 0 ){
+		ph7_class_attr *p = (ph7_class_attr *)pEntry->pUserData;
+		if( p == pRef ){
+			return 1;
+		}
+		if( p == pUser ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * One class-constant fetch inside another constant's initializer, as php's
+ * compiler reduces it while it compiles the declaration: `self::C` (or the
+ * class's own name) for a constant DECLARED EARLIER in that class, or `K::C` of
+ * another class php already knows, the constant its own -- never an inherited
+ * one (php has not linked the parent yet) nor `parent::`.
+ */
+static int GenStateConstFetchValue(ph7_gen_state *pGen,ph7_class *pCtx,ph7_class_attr *pUser,
+	const char *zCls,sxu32 nCls,const char *zName,sxu32 nName,int iDepth,ph7_value *pOut)
+{
+	ph7_class *pClass;
+	ph7_class_attr *pAttr;
+	while( nCls > 0 && zCls[0] == '\\' ){
+		zCls++;
+		nCls--;
+	}
+	if( nCls == 4 && SyStrnicmp(zCls,"self",4) == 0 ){
+		pClass = pCtx;
+	}else if( nCls == 0 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
+		return 0;
+	}else{
+		pClass = PH7_VmExtractClass(pGen->pVm,zCls,nCls,FALSE,0);
+		if( pClass == 0 || (pClass->iFlags & (PH7_CLASS_LATEBIND|PH7_CLASS_HIDDEN|PH7_CLASS_TRAIT)) ){
+			return 0;
+		}
+	}
+	if( pClass == 0 ){
+		return 0;
+	}
+	pAttr = PH7_ClassExtractConstant(pClass,zName,nName);
+	if( pAttr == 0 || (pAttr->pDeclClass && pAttr->pDeclClass != pClass) ){
+		return 0;
+	}
+	if( pClass == pCtx && !GenStateConstDeclaredBefore(pClass,pAttr,pUser) ){
+		return 0;
+	}
+	return GenStateConstAttrValue(pGen,pClass,pAttr,iDepth + 1,pOut);
+}
+/*
+ * The value php's compiler holds for constant pAttr of pClass: its initializer
+ * folded, the class-constant fetches inside it reduced first (php's
+ * zend_eval_const_expr), when it is a literal php could substitute -- public,
+ * not #[\Deprecated], not a trait's own.
+ */
+static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,ph7_value *pOut)
+{
+	VmInstr *aIn;
+	SySet sSub;
+	sxu32 n,nIn;
+	int bFolded;
+	PH7_MemObjInit(pGen->pVm,pOut);
+	if( iDepth > 16 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
+	 || pAttr->iProtection != PH7_CLASS_PROT_PUBLIC || SySetUsed(&pAttr->aAttrs) > 0
+	 || SySetUsed(&pAttr->aByteCode) == 0
+	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
+		return 0;
+	}
+	aIn = (VmInstr *)SySetBasePtr(&pAttr->aByteCode);
+	nIn = SySetUsed(&pAttr->aByteCode);
+	SySetInit(&sSub,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	for( n = 0 ; n < nIn ; ++n ){
+		if( n + 2 < nIn && aIn[n].iOp == PH7_OP_LOADC && aIn[n+1].iOp == PH7_OP_LOADC
+		 && aIn[n+2].iOp == PH7_OP_MEMBER && aIn[n+2].iP1 == 1 && aIn[n+2].p3 == 0 ){
+			ph7_value *pLitCls = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,(sxu32)aIn[n].iP2);
+			ph7_value *pLitName = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,(sxu32)aIn[n+1].iP2);
+			ph7_value sRef;
+			if( pLitCls && pLitName && (pLitCls->iFlags & MEMOBJ_STRING) && (pLitName->iFlags & MEMOBJ_STRING)
+			 && GenStateConstFetchValue(pGen,pClass,pAttr,
+				(const char *)SyBlobData(&pLitCls->sBlob),SyBlobLength(&pLitCls->sBlob),
+				(const char *)SyBlobData(&pLitName->sBlob),SyBlobLength(&pLitName->sBlob),iDepth,&sRef) ){
+				sxu32 nIdx;
+				ph7_value *pLit = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+				VmInstr sLoad;
+				if( pLit == 0 ){
+					PH7_MemObjRelease(&sRef);
+					SySetRelease(&sSub);
+					return 0;
+				}
+				PH7_MemObjInit(pGen->pVm,pLit);
+				PH7_MemObjStore(&sRef,pLit);
+				PH7_MemObjRelease(&sRef);
+				sLoad = aIn[n];
+				sLoad.iP1 = 0;
+				sLoad.iP2 = (sxi32)nIdx;
+				SySetPut(&sSub,(const void *)&sLoad);
+				n += 2;
+				continue;
+			}
+		}
+		SySetPut(&sSub,(const void *)&aIn[n]);
+	}
+	bFolded = PH7_GenFoldsCompiled(pGen,&sSub,pOut);
+	SySetRelease(&sSub);
+	return bFolded;
+}
 static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pOut)
 {
 	VmInstr *pCls,*pName,*pMember;
@@ -2710,12 +2825,12 @@ static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pO
 		return 0;
 	}
 	pAttr = PH7_ClassExtractConstant(pClass,(const char *)SyBlobData(&pLitName->sBlob),SyBlobLength(&pLitName->sBlob));
-	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0 || pAttr->iProtection != PH7_CLASS_PROT_PUBLIC
-	 || SySetUsed(&pAttr->aAttrs) > 0 || SySetUsed(&pAttr->aByteCode) == 0
-	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
+	if( pAttr == 0 ){
 		return 0;
 	}
-	return PH7_GenFoldsCompiled(pGen,&pAttr->aByteCode,pOut);
+	/* (an inherited constant's initializer reads `self::` as the class that
+	 * declared it) */
+	return GenStateConstAttrValue(pGen,pAttr->pDeclClass ? pAttr->pDeclClass : pClass,pAttr,0,pOut);
 }
 /*
  * php's zend_compile_binary_op turns a CONSTANT operand of `.` into a string at
