@@ -274,6 +274,16 @@ static int ReadRequest(ph7_socket sock, char *zBuf, int nBufSize)
  * SG(request_info).headers_only).
  */
 static int g_bHeadOnly = 0;
+/* What the request's log line says besides the request (php_cli_server_log_response):
+ * the status the response went out with, and -- when the last error was of a
+ * fatal class -- ` - <message> in <file> on line <n>` */
+static int g_iLogStatus = 0;
+static char g_zLogSuffix[2048];
+/* The last fatal-class diagnostic's log copy (`PHP Parse error:  ...`): a script
+ * that did not compile leaves no VM to ask */
+static char g_zLastFatalLog[2048];
+/* The method the log line names when php's parser did not know it */
+static const char *g_zLogMethod = 0;
 /* The request being answered, as read */
 static const char *g_zRequest = "";
 static const char *StatusReason(int iStatus);
@@ -345,6 +355,7 @@ static void SendResponseEx(ph7_socket sock, int iStatus, const char *zStatus,
 {
 	char zHeader[512];
 	int nHeader;
+	g_iLogStatus = iStatus;
 	SendStatusLine(sock, iStatus, zStatus);
 	SendEssentialHeaders(sock, 1);
 	nHeader = snprintf(zHeader, sizeof(zHeader),
@@ -434,6 +445,10 @@ static void SendPhpErrorPage(ph7 *pEngine, ph7_socket sock, int iStatus, const c
 		iStatus == 405 ? "Allow: GET, HEAD, POST\r\n" : "",
 		SyBlobData(&sBody), (int)SyBlobLength(&sBody));
 	SyBlobRelease(&sBody);
+	/* php's error page logs strerror(errno) after the request; errno is what its
+	 * path lookup's last stat left, which is a missing file every time (ENOENT's
+	 * text, the same on every platform php runs on) */
+	snprintf(g_zLogSuffix, sizeof(g_zLogSuffix), " - %s", "No such file or directory");
 }
 /*
  * Whether php's request parser (php_http_parser.c, built without its strict
@@ -645,10 +660,27 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	int nLine;
 	iStatus = 200;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_STATUS, &iStatus);
+	g_iLogStatus = iStatus ? iStatus : 200;
+	/* php's log line names an error of a fatal class the script ended with */
+	if( pVm->nLastErrType & (1 | 4 | 16 | 64 | 256 | 4096) ){
+		snprintf(g_zLogSuffix, sizeof(g_zLogSuffix), " - %.*s in %.*s on line %u",
+			(int)SyBlobLength(&pVm->sLastErrMsg), (const char *)SyBlobData(&pVm->sLastErrMsg),
+			(int)SyBlobLength(&pVm->sLastErrFile), (const char *)SyBlobData(&pVm->sLastErrFile),
+			pVm->nLastErrLine);
+	}
 	/* Status line: the one the script wrote, as written, else php's from the
 	 * code, in the request's own HTTP version. */
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_STATUS_LINE, &zStatusLine, &nStatusLine);
 	if( nStatusLine > 0 ){
+		/* (the code the line carries is the one the log names) */
+		unsigned int k = 0;
+		while( k < nStatusLine && zStatusLine[k] != ' ' ) k++;
+		if( k + 3 < nStatusLine ){
+			int iLine = atoi(&zStatusLine[k + 1]);
+			if( iLine > 0 ){
+				g_iLogStatus = iLine;
+			}
+		}
 		PH7_NetSendAll(sock, zStatusLine, (int)nStatusLine);
 		PH7_NetSendAll(sock, "\r\n", 2);
 	}else{
@@ -713,6 +745,7 @@ static int ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 		return 0;
 	}
 	/* php names a text type's charset */
+	g_iLogStatus = 200;
 	SendStatusLine(sock, 200, "OK");
 	SendEssentialHeaders(sock, 1);
 	nHeader = snprintf(zHeader, sizeof(zHeader),
@@ -1089,6 +1122,12 @@ static int ServerErrConsumer(const void *pOut, unsigned int nLen, void *pUserDat
 #endif
 	strftime(zTime, sizeof(zTime), "%a %b %d %H:%M:%S %Y", &tm_buf);
 	fprintf(stderr, "[%s] %.*s\n", zTime, (int)nLen, (const char *)pOut);
+	if( (nLen > 20 && strncmp((const char *)pOut, "PHP Parse error:  ", 18) == 0)
+	 || (nLen > 20 && strncmp((const char *)pOut, "PHP Fatal error:  ", 18) == 0) ){
+		unsigned int nKeep = nLen < sizeof(g_zLastFatalLog) - 1 ? nLen : (unsigned int)sizeof(g_zLastFatalLog) - 1;
+		memcpy(g_zLastFatalLog, pOut, nKeep);
+		g_zLastFatalLog[nKeep] = 0;
+	}
 	return PH7_OK;
 }
 /*
@@ -1195,6 +1234,14 @@ static void SendCompileFailure(ph7 *pEngine, ph7_socket client, const char *zRaw
 	ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_REQUEST, zRawRequest, nRequestLen);
 	if( g_nCompileOut == 0 ){
 		PH7_VmSetStatusLine(pVm, zLine, sizeof(zLine) - 1);
+	}
+	if( g_zLastFatalLog[0] ){
+		/* `PHP Parse error:  <message> in <file> on line <n>`: the part after the
+		 * label is what php's log line appends */
+		const char *zRest = strstr(g_zLastFatalLog, ":  ");
+		if( zRest ){
+			snprintf(g_zLogSuffix, sizeof(g_zLogSuffix), " - %s", zRest + 3);
+		}
 	}
 	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zRouterOut, (int)g_nRouterOut,
 		g_zCompileOut, (int)g_nCompileOut);
@@ -1344,6 +1391,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		return -1;
 	}
 	if( !KnownRequestMethod(zMethod) ){
+		g_zLogMethod = "NOTIMPLEMENTED";   /* php_http_method_str() of its unknown method */
 		SendPhpErrorPage(pEngine, client, 501, zRawRequest);
 		return 501;
 	}
@@ -1524,8 +1572,26 @@ static void LogRequest(const char *zRemoteAddr, int iRemotePort,
 			zTime, zRemoteAddr, iRemotePort);
 		return;
 	}
-	fprintf(stderr, "[%s] %s:%d [%d]: %s %s\n",
-		zTime, zRemoteAddr, iRemotePort, iStatus, zMethod, zUri);
+	fprintf(stderr, "[%s] %s:%d [%d]: %s %s%s\n",
+		zTime, zRemoteAddr, iRemotePort, iStatus, g_zLogMethod ? g_zLogMethod : zMethod, zUri, g_zLogSuffix);
+}
+/*
+ * One of php's connection messages (php_cli_server_logf, LOG_MESSAGE): the
+ * client's address and what happened to its connection.
+ */
+static void LogConnection(const char *zRemoteAddr, int iRemotePort, const char *zWhat)
+{
+	time_t now;
+	struct tm tm_buf;
+	char zTime[64];
+	time(&now);
+#ifdef __WINNT__
+	localtime_s(&tm_buf, &now);
+#else
+	localtime_r(&now, &tm_buf);
+#endif
+	strftime(zTime, sizeof(zTime), "%a %b %d %H:%M:%S %Y", &tm_buf);
+	fprintf(stderr, "[%s] %s:%d %s\n", zTime, zRemoteAddr, iRemotePort, zWhat);
 }
 /*
  * Main server entry point.
@@ -1707,8 +1773,15 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char 
 		}
 		/* Set a receive timeout so we don't block forever on a slow client */
 		PH7_NetSetTimeout(clientSock, 5000);
+		PH7_NetAddrToString((struct sockaddr *)&clientAddr, zRemoteAddr, sizeof(zRemoteAddr));
+		iRemotePort = PH7_NetAddrPort((struct sockaddr *)&clientAddr);
+		LogConnection(zRemoteAddr, iRemotePort, "Accepted");
 		/* Read the request */
 		nRequestLen = ReadRequest(clientSock, zRequestBuf, PHL_MAX_REQUEST);
+		if( nRequestLen <= 0 ){
+			LogConnection(zRemoteAddr, iRemotePort,
+				"Closed without sending a request; it was probably just an unused speculative preconnection");
+		}
 		if( nRequestLen > 0 ){
 			char zMethod[16];
 			char zUri[PHL_MAX_PATH];
@@ -1717,17 +1790,20 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char 
 			ExtractRequestLine(zRequestBuf, zMethod, sizeof(zMethod), zUri, sizeof(zUri), &bNul);
 			/* php's log line names the target as sent */
 			ExtractRequestTarget(zRequestBuf, zUri, sizeof(zUri));
-			/* Get client address info */
-			PH7_NetAddrToString((struct sockaddr *)&clientAddr, zRemoteAddr, sizeof(zRemoteAddr));
-			iRemotePort = PH7_NetAddrPort((struct sockaddr *)&clientAddr);
 			/* Handle the request */
+			g_iLogStatus = 0;
+			g_zLogSuffix[0] = 0;
+			g_zLogMethod = 0;
+			g_zLastFatalLog[0] = 0;
 			rc = HandleRequest(pEngine, clientSock, zDocRoot, zRouter,
 						  zHost, iPort, zRequestBuf, nRequestLen,
 						  zRemoteAddr, iRemotePort);
-			/* Log it */
-			LogRequest(zRemoteAddr, iRemotePort, zMethod, zUri, rc);
+			/* Log it, with the status the response actually carried */
+			LogRequest(zRemoteAddr, iRemotePort, zMethod, zUri,
+				rc >= 0 && g_iLogStatus > 0 ? g_iLogStatus : rc);
 		}
 		PH7_NetClose(clientSock);
+		LogConnection(zRemoteAddr, iRemotePort, "Closing");
 	}
 	/* Cleanup */
 #ifndef __WINNT__
