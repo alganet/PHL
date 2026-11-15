@@ -2663,6 +2663,61 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
 	return bFolded;
 }
 /*
+ * php's zend_try_ct_eval_class_const: a class constant php substitutes while it
+ * compiles -- `K::C` naming a class already in its class table (declared earlier
+ * and bound early, or loaded before this file compiled), a constant it may read
+ * from anywhere (public, not #[\Deprecated], not a trait's own) whose value is a
+ * literal. The operand compiled from nFirst is exactly that fetch: the class and
+ * constant names loaded, then OP_MEMBER's class-constant form. A class still
+ * waiting for its declaration statement is none php knows yet.
+ */
+static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pOut)
+{
+	VmInstr *pCls,*pName,*pMember;
+	ph7_value *pLitCls,*pLitName;
+	ph7_class *pClass;
+	ph7_class_attr *pAttr;
+	const char *zCls;
+	sxu32 nCls;
+	if( PH7_VmInstrLength(pGen->pVm) != nFirst + 3 ){
+		return 0;
+	}
+	pCls = PH7_VmGetInstr(pGen->pVm,nFirst);
+	pName = PH7_VmGetInstr(pGen->pVm,nFirst + 1);
+	pMember = PH7_VmGetInstr(pGen->pVm,nFirst + 2);
+	if( pCls == 0 || pName == 0 || pMember == 0 || pCls->iOp != PH7_OP_LOADC || pName->iOp != PH7_OP_LOADC
+	 || pMember->iOp != PH7_OP_MEMBER || pMember->iP1 != 1 || pMember->p3 != 0 ){
+		return 0;
+	}
+	pLitCls = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,(sxu32)pCls->iP2);
+	pLitName = (ph7_value *)SySetAt(&pGen->pVm->aLitObj,(sxu32)pName->iP2);
+	if( pLitCls == 0 || pLitName == 0 || (pLitCls->iFlags & MEMOBJ_STRING) == 0
+	 || (pLitName->iFlags & MEMOBJ_STRING) == 0 ){
+		return 0;
+	}
+	zCls = (const char *)SyBlobData(&pLitCls->sBlob);
+	nCls = SyBlobLength(&pLitCls->sBlob);
+	while( nCls > 0 && zCls[0] == '\\' ){
+		zCls++;
+		nCls--;
+	}
+	if( nCls == 0 || (nCls == 4 && SyStrnicmp(zCls,"self",4) == 0)
+	 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
+		return 0;
+	}
+	pClass = PH7_VmExtractClass(pGen->pVm,zCls,nCls,FALSE,0);
+	if( pClass == 0 || (pClass->iFlags & (PH7_CLASS_LATEBIND|PH7_CLASS_HIDDEN|PH7_CLASS_TRAIT)) ){
+		return 0;
+	}
+	pAttr = PH7_ClassExtractConstant(pClass,(const char *)SyBlobData(&pLitName->sBlob),SyBlobLength(&pLitName->sBlob));
+	if( pAttr == 0 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0 || pAttr->iProtection != PH7_CLASS_PROT_PUBLIC
+	 || SySetUsed(&pAttr->aAttrs) > 0 || SySetUsed(&pAttr->aByteCode) == 0
+	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
+		return 0;
+	}
+	return PH7_GenFoldsCompiled(pGen,&pAttr->aByteCode,pOut);
+}
+/*
  * php's zend_compile_binary_op turns a CONSTANT operand of `.` into a string at
  * compile time -- a literal, an engine constant, a folded expression -- so it is
  * written with the precision in force when the file was COMPILED: after
@@ -2682,7 +2737,7 @@ static sxi32 GenStateCatOperandToString(ph7_gen_state *pGen,sxu32 nFirst,sxu32 n
 	if( pGen->nConstExpr > 0 ){
 		return SXRET_OK;
 	}
-	if( !GenStateFoldOperand(pGen,nFirst,0,&sVal)
+	if( !(GenStateFoldOperand(pGen,nFirst,0,&sVal) || GenStateClassConstFold(pGen,nFirst,&sVal))
 	 || (sVal.iFlags & (MEMOBJ_STRING|MEMOBJ_HASHMAP|MEMOBJ_OBJ|MEMOBJ_RES)) ){
 		PH7_MemObjRelease(&sVal);
 		return SXRET_OK;
