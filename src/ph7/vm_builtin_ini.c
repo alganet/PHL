@@ -313,6 +313,9 @@ static const struct {
 	/* php's own default (no php.ini): the CLI fills $_ENV from E and $_SERVER
 	 * from S (PH7_VM_CONFIG_CLI_SERVER). */
 	{ "variables_order",          "EGPCS",      VM_INI_PERDIR|VM_INI_SYSTEM },
+	/* php's XML-RPC fault shape for a displayed diagnostic (VmXmlrpcDisplay) */
+	{ "xmlrpc_error_number",      "0",          VM_INI_ALL },
+	{ "xmlrpc_errors",            "0",          VM_INI_SYSTEM },
 	{ "zend.assertions",          "-1",         VM_INI_ALL },
 	{ "zend.detect_unicode",      "1",          VM_INI_ALL },
 	/* The collector's switch: gc_enable()/gc_disable() write it, and a write of

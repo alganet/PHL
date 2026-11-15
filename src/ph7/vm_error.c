@@ -235,6 +235,48 @@ static sxi32 VmWriteDiagnostic(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *pM
 	return rc;
 }
 /*
+ * php's xmlrpc_errors display copy (php_error_cb): the diagnostic as an XML-RPC
+ * fault, on the program output whatever display_errors names and whatever
+ * html_errors says, with no blank line before it, no newline after it and no
+ * error_prepend_string / error_append_string around it. faultCode is
+ * xmlrpc_error_number. zText is `LABEL:BODY in FILE on line N` (a fatal's body
+ * already ends in its location and carries its trace). Answers 1 when it wrote.
+ */
+static int VmXmlrpcDisplay(ph7_vm *pVm,ph7_output_consumer *pCons,const char *zLabel,
+	const char *zBody,sxu32 nBody,SyString *pFile,sxu32 nLine,int bAddLoc,sxi32 *pRc)
+{
+	SyBlob sOut,sNum;
+	sxi64 iCode = 0;
+	if( !PH7_VmIniGetBool(pVm,"xmlrpc_errors",0) ){
+		return 0;
+	}
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	SyBlobInit(&sNum,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"xmlrpc_error_number",&sNum);
+	if( SyBlobLength(&sNum) > 0 ){
+		SyStrToInt64((const char *)SyBlobData(&sNum),SyBlobLength(&sNum),(void *)&iCode,0);
+	}
+	SyBlobFormat(&sOut,"<?xml version=\"1.0\"?><methodResponse><fault><value><struct><member><name>faultCode"
+		"</name><value><int>%qd</int></value></member><member><name>faultString</name><value><string>%s:",
+		iCode,zLabel);
+	SyBlobAppend(&sOut,zBody,nBody);
+	if( bAddLoc && pFile ){
+		SyBlobFormat(&sOut," in %.*s on line %u",(int)pFile->nByte,pFile->zString,nLine);
+	}
+	SyBlobAppend(&sOut,"</string></value></member></struct></value></fault></methodResponse>",
+		sizeof("</string></value></member></struct></value></fault></methodResponse>")-1);
+	if( pCons && pCons->xConsumer ){
+		VmTrackOutput(pVm,SyBlobLength(&sOut));
+		*pRc = pCons->xConsumer(SyBlobData(&sOut),SyBlobLength(&sOut),pCons->pUserData);
+	}else if( pVm->pEngine && pVm->pEngine->xConf.xOut ){
+		/* (the main script's own compile: no VM stream yet, VmWriteCompileCopy) */
+		*pRc = pVm->pEngine->xConf.xOut(SyBlobData(&sOut),SyBlobLength(&sOut),pVm->pEngine->xConf.pOutData);
+	}
+	SyBlobRelease(&sNum);
+	SyBlobRelease(&sOut);
+	return 1;
+}
+/*
  * php's `error_log` ini destination, which used to be a directive this engine
  * stored and NOTHING read. Every LOG copy went to the error stream whatever it
  * was set to, so a program that pointed its log at a file -- which is what a
@@ -658,6 +700,9 @@ static sxi32 VmEmitFatalReport(ph7_vm *pVm,const char *zLabel,const char *zBody,
 	      && !(pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors)) ){
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
+		if( VmXmlrpcDisplay(pVm,&pVm->sVmConsumer,zLabel,zBody,nBody,0,0,0,&rc2) ){
+			return rc == SXRET_OK ? rc2 : rc;
+		}
 		SyBlobInit(&sCopy,&pVm->sAllocator);
 		if( !bErrStream ){
 			VmDisplayPrepend(pVm,&sCopy);
@@ -1087,6 +1132,12 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 		SyBlobAppend(pWorker,zBody,nBody);
 		VmDiagnosticLocation(pWorker,pFile,nLine);
 		rc = VmWriteErrorLog(pVm,VmErrConsumer(pVm),pWorker);
+	}
+	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
+		sxi32 rcX = SXRET_OK;
+		if( VmXmlrpcDisplay(pVm,&pVm->sVmConsumer,VmDiagnosticLabel(iErr),zBody,nBody,pFile,nLine,1,&rcX) ){
+			return rc == SXRET_OK ? rcX : rc;
+		}
 	}
 	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
@@ -5911,6 +5962,9 @@ PH7_PRIVATE sxi32 PH7_VmEmitCompileDiagnostic(ph7_vm *pVm,sxi32 iErr,const char 
 	if( pVm->iDisplayErrors != PH7_DISPLAY_ERRORS_OFF ){
 		int bErrStream = pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_STDERR && !pVm->bHtmlErrors;
 		sxi32 rc2;
+		if( VmXmlrpcDisplay(pVm,VmCompileDisplaySink(pVm),zLabel,zBody,nBody,0,0,0,&rc2) ){
+			return rc == SXRET_OK ? rc2 : rc;
+		}
 		SyBlobInit(&sCopy,&pVm->sAllocator);
 		if( !bErrStream ){
 			VmDisplayPrepend(pVm,&sCopy);
