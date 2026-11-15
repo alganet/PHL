@@ -371,10 +371,11 @@ static void VmSerializeNodeKey(SyBlob *pOut, ph7_hashmap_node *pNode)
  * the two things the back-reference graph is made of -- which slot the element
  * shares (php's `Z_ISREF`) and which slot that is.
  *
- * `$a[0] = &$a` is the one element whose slot has no other holder to count, so
- * PH7_HashmapNodeIsRef answers no for it once the name `$a` is gone; it is still
- * php's reference, and without the second test serialize() would walk it for
- * ever instead of writing `R:`.
+ * An element whose slot has no other holder is not a reference to php either
+ * (a reference counted once is read through), and when what it holds is the
+ * very array being written -- `$a[0] = &$a; $b = $a; unset($a);`, or the result
+ * of unserializing `a:1:{i:0;R:1;}` -- php writes `N;` for it, and that `N;`
+ * still takes a number.
  */
 static void VmSerializeMapEntries(ph7_hashmap *pMap, serialize_data *pData)
 {
@@ -386,9 +387,12 @@ static void VmSerializeMapEntries(ph7_hashmap *pMap, serialize_data *pData)
 		if( pData->err || pData->exc ){ return; }
 		VmSerializeNodeKey(pData->pOut,pEntry);
 		pVal = HashmapExtractNodeValue(pEntry);
-		isRef = PH7_HashmapNodeIsRef(pEntry)
-			|| (pVal && (pVal->iFlags & MEMOBJ_HASHMAP) && (ph7_hashmap *)pVal->x.pOther == pMap);
-		if( pVal ){
+		isRef = PH7_HashmapNodeIsRef(pEntry);
+		if( pVal && !isRef && (pVal->iFlags & MEMOBJ_HASHMAP)
+		 && (ph7_hashmap *)pVal->x.pOther == pMap ){
+			pData->n++;
+			SyBlobAppend(pData->pOut,"N;",2);
+		}else if( pVal ){
 			VmSerialize(pVal,pData,isRef,pEntry->nValIdx);
 		}else{
 			pData->n++;
