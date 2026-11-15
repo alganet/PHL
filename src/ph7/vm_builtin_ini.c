@@ -366,6 +366,13 @@ PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg)
 {
 	IniStartupQueue(pVm,'W',zMsg);
 }
+/* ...and a module that refuses to start: its E_CORE_ERROR (with php's trace), and
+ * the script then never runs */
+PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg)
+{
+	IniStartupQueue(pVm,'F',zMsg);
+	pVm->bStartupAbort = 1;
+}
 /* ...and one raised during REQUEST startup ("PHP Request Startup: ..."), which
  * php displays under the same rule but never forces into the log: the module is
  * up by then, so log_errors alone decides. */
@@ -1549,6 +1556,7 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 	/* mbstring reads its encodings from the configuration as it starts up, and
 	 * says so here when a name is bad (PHP Startup:). */
 	PH7_MbIniStartup(pVm);
+	PH7_BrowscapStartup(pVm);
 #endif
 	pVm->bIniStartupDone = 1;
 	z = (const char *)SyBlobData(&pVm->sIniStartup);

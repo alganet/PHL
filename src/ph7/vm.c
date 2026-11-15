@@ -11721,6 +11721,11 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 	/* Set the execution magic number  */
 	pVm->nMagic = PH7_VM_EXEC;
 	PH7_VmIniStartupReport(&(*pVm));
+	if( pVm->bStartupAbort ){
+		/* php's module startup failed: it reported why and runs nothing */
+		pVm->iExitStatus = 254;
+		return SXRET_OK;
+	}
 	VmFilterInputSnapshot(&(*pVm));
 	PH7_VmSessionAutoStart(&(*pVm));
 	PH7_VmArrangeGlobals(&(*pVm));

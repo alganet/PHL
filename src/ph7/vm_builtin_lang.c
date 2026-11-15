@@ -5,6 +5,7 @@
  */
 #include "ph7int.h"
 #include <stdlib.h>   /* getenv(): get_browser()'s CLI user agent */
+#include <stdio.h>    /* fopen(): the browscap file php opens at startup */
 #if defined(__UNIXES__)
 /* usleep(), which uniqid() spends a microsecond in so two ids cannot collide --
  * php's own POSIX-only guarantee. */
@@ -1648,6 +1649,35 @@ static int GbMatch(const char *s,const char *se,const char *p,const char *pe)
 	while( p < pe && *p == '*' ){ p++; }
 	return p == pe;
 }
+/*
+ * php reads the `browscap` file when the standard module STARTS (browscap_read_file,
+ * a plain fopen with no stream wrapper), and one it cannot open stops php from
+ * starting at all: `Cannot open "<file>" for reading`, then the E_CORE_ERROR
+ * `Unable to start standard module`, and no script runs (exit status 254). An
+ * empty value means none; a directory opens.
+ */
+PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm)
+{
+	SyBlob sFile;
+	FILE *pFile;
+	SyBlobInit(&sFile,&pVm->sAllocator);
+	if( PH7_VmIniIsSet(pVm,"browscap",&sFile) && SyBlobLength(&sFile) > 0 ){
+		SyBlobNullAppend(&sFile);
+		pFile = fopen((const char *)SyBlobData(&sFile),"r");
+		if( pFile ){
+			fclose(pFile);
+		}else{
+			SyBlob sMsg;
+			SyBlobInit(&sMsg,&pVm->sAllocator);
+			SyBlobFormat(&sMsg,"Cannot open \"%s\" for reading",(const char *)SyBlobData(&sFile));
+			SyBlobNullAppend(&sMsg);
+			PH7_VmIniStartupWarning(pVm,(const char *)SyBlobData(&sMsg));
+			PH7_VmIniStartupAbort(pVm,"Unable to start standard module");
+			SyBlobRelease(&sMsg);
+		}
+	}
+	SyBlobRelease(&sFile);
+}
 /* a value as php's browscap reads it */
 static void GbValue(ph7_value *pSrc,ph7_value *pOut)
 {
@@ -1958,6 +1988,10 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 	return PH7_OK;
 }
 #else
+PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm)
+{
+	SXUNUSED(pVm);
+}
 PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg);

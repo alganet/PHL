@@ -5778,6 +5778,9 @@ struct ph7_vm
 	                       * first run starts (PH7_VmIniStartupReport): entries of a kind
 	                       * byte ('W' warning, 'F' fatal) and NUL-terminated text. */
 	sxu8 bIniStartupDone;
+	sxu8 bStartupAbort;     /* a module refused to START (php's "Unable to start ...
+	                         * module"): the startup report says so and the script
+	                         * never runs, exit status 254 */
 	sxu32 nSessHeldIdx;   /* The active session's data once `unset($_SESSION)` took the NAME
 	                       * away: php's session module still holds the array and saves it,
 	                       * while a new $_SESSION is an unrelated global. A counted pin,
@@ -7928,6 +7931,8 @@ PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName,int *pRow);
 PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
+PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg);
+PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm);
 PH7_PRIVATE int PH7_VmIniIsSet(ph7_vm *pVm,const char *zName,SyBlob *pValue);
 PH7_PRIVATE int PH7_MbIniStartupAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal);
 PH7_PRIVATE int PH7_MbIniValueAccepted(ph7_vm *pVm,const char *zName,int nName,const char *zVal,int nVal,const char *zWho);
