@@ -5773,6 +5773,9 @@ struct ph7_vm
 	                       * (VmFilterInputSnapshot), so filter_input() and friends do not
 	                       * see what the script later writes to, or unsets from, $_GET. */
 	sxu8 iFilterSapi;     /* which SAPI built the request arrays: 0 embedder, 1 CLI, 2 -S */
+	SyBlob sHttpBody;     /* the request body a server request carried: php://input reads it
+	                       * (empty under a command line, and for a multipart body php
+	                       * itself consumed) */
 	SyBlob sIniStartup;   /* What php's STARTUP says about a `-d`/php.ini value it refuses,
 	                       * queued while the table is seeded and reported once, when the
 	                       * first run starts (PH7_VmIniStartupReport): entries of a kind

@@ -718,6 +718,33 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 	 }
 	 /* Process MIME headers */
 	 VmHttpExtractHeaders(&sRequest,&sHeader);
+	 /* The body, as php://input reads it: what follows the headers, cut to the
+	  * Content-Length, whatever the method -- except a multipart one, which php
+	  * consumes itself while it builds $_POST and $_FILES */
+	 SyBlobReset(&pVm->sHttpBody);
+	 {
+		 SyString *pLen = VmHttpExtractHeaderValue(&sHeader,"Content-Length",sizeof("Content-Length") - 1);
+		 SyString *pType = VmHttpExtractHeaderValue(&sHeader,"Content-Type",sizeof("Content-Type") - 1);
+		 sxi32 iLen = 0;
+		 if( pLen ){
+			 SyStrToInt32(pLen->zString,pLen->nByte,(void *)&iLen,0);
+		 }
+		 if( iLen > 0 && !(pType && pType->nByte >= sizeof("multipart/form-data") - 1
+			 && SyStrnicmp(pType->zString,"multipart/form-data",sizeof("multipart/form-data") - 1) == 0) ){
+			 /* from the RAW request: the parse above trims it, and a body's own
+			  * leading and trailing blanks are part of it */
+			 int k;
+			 for( k = 0 ; k + 1 < nByte ; ++k ){
+				 if( zRequest[k] == '\n' && (zRequest[k+1] == '\n'
+					 || (zRequest[k+1] == '\r' && k + 2 < nByte && zRequest[k+2] == '\n')) ){
+					 int iBody = k + (zRequest[k+1] == '\n' ? 2 : 3);
+					 int nAvail = nByte - iBody;
+					 SyBlobAppend(&pVm->sHttpBody,&zRequest[iBody],(sxu32)(iLen < nAvail ? iLen : nAvail));
+					 break;
+				 }
+			 }
+		 }
+	 }
 	 /*
 	  * Setup $_SERVER environments
 	  */

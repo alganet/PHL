@@ -562,6 +562,12 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 	pData->bTemp = bTemp;
 	pData->nMaxMem = nMaxMem;
 	pData->bReadOnly = iMode == PH7_IO_STREAM_INPUT;
+	if( iMode == PH7_IO_STREAM_INPUT && pResource && pResource->pVm
+	 && SyBlobLength(&pResource->pVm->sHttpBody) > 0 ){
+		/* a server request's body: every open reads it from the start */
+		SyBlobAppend(&pData->sMem,SyBlobData(&pResource->pVm->sHttpBody),
+			SyBlobLength(&pResource->pVm->sHttpBody));
+	}
 	if( iMode == PH7_IO_STREAM_MEMORY ){
 		/* The caller's own spelling, armed for the length of this open. Only an
 		 * opener that HAS one arms it; every other is C with fixed flags, and
