@@ -2671,7 +2671,7 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
  * constant names loaded, then OP_MEMBER's class-constant form. A class still
  * waiting for its declaration statement is none php knows yet.
  */
-static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,ph7_value *pOut);
+static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,int bInScope,ph7_value *pOut);
 /*
  * Was pRef declared in pClass before pUser? The constant table walks in
  * declaration order, so the one met FIRST is the older.
@@ -2727,7 +2727,7 @@ static int GenStateConstFetchValue(ph7_gen_state *pGen,ph7_class *pCtx,ph7_class
 	if( pClass == pCtx && !GenStateConstDeclaredBefore(pClass,pAttr,pUser) ){
 		return 0;
 	}
-	return GenStateConstAttrValue(pGen,pClass,pAttr,iDepth + 1,pOut);
+	return GenStateConstAttrValue(pGen,pClass,pAttr,iDepth + 1,pClass == pCtx,pOut);
 }
 /*
  * The value php's compiler holds for constant pAttr of pClass: its initializer
@@ -2735,7 +2735,7 @@ static int GenStateConstFetchValue(ph7_gen_state *pGen,ph7_class *pCtx,ph7_class
  * zend_eval_const_expr), when it is a literal php could substitute -- public,
  * not #[\Deprecated], not a trait's own.
  */
-static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,ph7_value *pOut)
+static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_class_attr *pAttr,int iDepth,int bInScope,ph7_value *pOut)
 {
 	VmInstr *aIn;
 	SySet sSub;
@@ -2743,7 +2743,7 @@ static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_clas
 	int bFolded;
 	PH7_MemObjInit(pGen->pVm,pOut);
 	if( iDepth > 16 || (pAttr->iFlags & PH7_CLASS_ATTR_CONSTANT) == 0
-	 || pAttr->iProtection != PH7_CLASS_PROT_PUBLIC || SySetUsed(&pAttr->aAttrs) > 0
+	 || (pAttr->iProtection != PH7_CLASS_PROT_PUBLIC && !bInScope) || SySetUsed(&pAttr->aAttrs) > 0
 	 || SySetUsed(&pAttr->aByteCode) == 0
 	 || (pAttr->pDeclClass && (pAttr->pDeclClass->iFlags & PH7_CLASS_TRAIT)) ){
 		return 0;
@@ -2786,6 +2786,23 @@ static int GenStateConstAttrValue(ph7_gen_state *pGen,ph7_class *pClass,ph7_clas
 	SySetRelease(&sSub);
 	return bFolded;
 }
+/*
+ * php's zend_is_scope_known(): code whose class php can tell while it compiles
+ * -- a method's body. A closure (an arrow function too) is bound later, and a
+ * named function declared inside a method has no class at all.
+ */
+static int GenStateScopeKnown(ph7_gen_state *pGen)
+{
+	GenBlock *pBlock;
+	for( pBlock = pGen->pCurrent ; pBlock ; pBlock = pBlock->pParent ){
+		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
+			ph7_vm_func *pFunc = (ph7_vm_func *)pBlock->pUserData;
+			return (pFunc->iFlags & (VM_FUNC_CLOSURE|VM_FUNC_ARROW)) == 0
+				&& (pFunc->iFlags & VM_FUNC_CLASS_METHOD) != 0;
+		}
+	}
+	return 0;
+}
 static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pOut)
 {
 	VmInstr *pCls,*pName,*pMember;
@@ -2816,8 +2833,24 @@ static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pO
 		zCls++;
 		nCls--;
 	}
-	if( nCls == 0 || (nCls == 4 && SyStrnicmp(zCls,"self",4) == 0)
-	 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
+	if( nCls == 0 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
+		return 0;
+	}
+	if( pGen->pCurClass && (pGen->pCurClass->iFlags & PH7_CLASS_TRAIT) == 0 && GenStateScopeKnown(pGen)
+	 && ((nCls == 4 && SyStrnicmp(zCls,"self",4) == 0)
+	  || (SyStringLength(&pGen->pCurClass->sName) == nCls
+	   && SyStrnicmp(SyStringData(&pGen->pCurClass->sName),zCls,nCls) == 0)) ){
+		/* inside the body php is compiling (class_name_refers_to_active_ce):
+		 * the constants that body has declared so far, of any visibility --
+		 * its parent's are not there yet */
+		pClass = pGen->pCurClass;
+		pAttr = PH7_ClassExtractConstant(pClass,(const char *)SyBlobData(&pLitName->sBlob),SyBlobLength(&pLitName->sBlob));
+		if( pAttr == 0 || (pAttr->pDeclClass && pAttr->pDeclClass != pClass) ){
+			return 0;
+		}
+		return GenStateConstAttrValue(pGen,pClass,pAttr,0,1,pOut);
+	}
+	if( nCls == 4 && SyStrnicmp(zCls,"self",4) == 0 ){
 		return 0;
 	}
 	pClass = PH7_VmExtractClass(pGen->pVm,zCls,nCls,FALSE,0);
@@ -2830,7 +2863,7 @@ static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pO
 	}
 	/* (an inherited constant's initializer reads `self::` as the class that
 	 * declared it) */
-	return GenStateConstAttrValue(pGen,pAttr->pDeclClass ? pAttr->pDeclClass : pClass,pAttr,0,pOut);
+	return GenStateConstAttrValue(pGen,pAttr->pDeclClass ? pAttr->pDeclClass : pClass,pAttr,0,0,pOut);
 }
 /*
  * php's zend_compile_binary_op turns a CONSTANT operand of `.` into a string at
