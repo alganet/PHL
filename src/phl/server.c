@@ -264,6 +264,12 @@ static int ReadRequest(ph7_socket sock, char *zBuf, int nBufSize)
 	return nTotal;
 }
 /*
+ * A HEAD request: its reply carries every header and no body (php's
+ * SG(request_info).headers_only).
+ */
+static int g_bHeadOnly = 0;
+static const char *StatusReason(int iStatus);
+/*
  * Send an HTTP response with headers.
  */
 static void SendResponse(ph7_socket sock, int iStatus, const char *zStatus,
@@ -280,7 +286,7 @@ static void SendResponse(ph7_socket sock, int iStatus, const char *zStatus,
 		"\r\n",
 		iStatus, zStatus, zContentType, nBodyLen);
 	PH7_NetSendAll(sock, zHeader, nHeader);
-	if( pBody && nBodyLen > 0 ){
+	if( pBody && nBodyLen > 0 && !g_bHeadOnly ){
 		PH7_NetSendAll(sock, pBody, nBodyLen);
 	}
 }
@@ -296,6 +302,49 @@ static void SendError(ph7_socket sock, int iStatus, const char *zStatus)
 		"<body><h1>%d %s</h1></body></html>",
 		iStatus, zStatus, iStatus, zStatus);
 	SendResponse(sock, iStatus, zStatus, "text/html", zBody, nBody);
+}
+/*
+ * php's own error page (php_cli_server_send_error_page) for a status whose
+ * text names nothing of the request: its prologue, its style sheet, and the
+ * status's heading and sentence.
+ */
+static void SendStyledError(ph7_socket sock, int iStatus, const char *zSentence)
+{
+	char zBody[1024];
+	int nBody;
+	const char *zReason = StatusReason(iStatus);
+	nBody = snprintf(zBody, sizeof(zBody),
+		"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+		"<title>%d %s</title><style>\n"
+		"body { background-color: #fcfcfc; color: #333333; margin: 0; padding:0; }\n"
+		"h1 { font-size: 1.5em; font-weight: normal; background-color: #9999cc; min-height:2em; line-height:2em; border-bottom: 1px inset black; margin: 0; }\n"
+		"h1, p { padding-left: 10px; }\n"
+		"code.url { background-color: #eeeeee; font-family:monospace; padding:0 2px;}\n"
+		"</style>\n"
+		"</head><body><h1>%s</h1><p>%s</p></body></html>",
+		iStatus, zReason, zReason, zSentence);
+	if( nBody > (int)sizeof(zBody) - 1 ) nBody = (int)sizeof(zBody) - 1;
+	SendResponse(sock, iStatus, zReason, "text/html; charset=UTF-8", zBody, nBody);
+}
+/*
+ * The request methods php's request parser knows (php_http_parser.c's
+ * method_strings); its server answers any other with 501.
+ */
+static int KnownRequestMethod(const char *zMethod)
+{
+	static const char *azMethod[] = {
+		"DELETE", "GET", "HEAD", "POST", "PUT", "PATCH", "CONNECT", "OPTIONS", "TRACE",
+		"COPY", "LOCK", "MKCOL", "MOVE", "MKCALENDAR", "PROPFIND", "PROPPATCH", "SEARCH",
+		"UNLOCK", "REPORT", "MKACTIVITY", "CHECKOUT", "MERGE", "M-SEARCH", "NOTIFY",
+		"SUBSCRIBE", "UNSUBSCRIBE",
+	};
+	size_t i;
+	for( i = 0; i < sizeof(azMethod) / sizeof(azMethod[0]); i++ ){
+		if( strcmp(azMethod[i], zMethod) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
 }
 /*
  * Map a status code to a reason phrase: php's own table (http_status_codes.h),
@@ -433,6 +482,9 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
 	PH7_NetSendAll(sock, zLine, nLine);
 	/* Body */
+	if( g_bHeadOnly ){
+		return;
+	}
 	if( pPre && nPre > 0 ){
 		PH7_NetSendAll(sock, pPre, nPre);
 	}
@@ -470,7 +522,7 @@ static void ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 		"\r\n",
 		zMime, nFileSize);
 	PH7_NetSendAll(sock, zHeader, nHeader);
-	while( (nRead = fread(zFileBuf, 1, sizeof(zFileBuf), pFile)) > 0 ){
+	while( !g_bHeadOnly && (nRead = fread(zFileBuf, 1, sizeof(zFileBuf), pFile)) > 0 ){
 		if( PH7_NetSendAll(sock, zFileBuf, (int)nRead) != PH7_OK ){
 			break;
 		}
@@ -918,7 +970,18 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	int rc;
 	/* Extract request line */
 	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
-	(void)zMethod;
+	/* php's parser refuses a method that does not open with a capital letter
+	 * (the connection closes with no reply), and its server answers one it
+	 * does not know with 501 */
+	g_bHeadOnly = 0;
+	if( zMethod[0] < 'A' || zMethod[0] > 'Z' ){
+		return -1;
+	}
+	if( !KnownRequestMethod(zMethod) ){
+		SendStyledError(client, 501, "Request method not supported.");
+		return 501;
+	}
+	g_bHeadOnly = strcmp(zMethod, "HEAD") == 0;
 	/* Try router script first (if configured) */
 	if( zRouter && zRouter[0] ){
 		ph7_vm *pVm = 0;
@@ -969,7 +1032,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 					if( pVm->bProgramSentHeaders ){
 						SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0,
 							g_zRouterOut, (int)g_nRouterOut, 0);
-					}else{
+					}else if( !g_bHeadOnly ){
 						PH7_NetSendAll(client, g_zRouterOut, (int)g_nRouterOut);
 					}
 					free(g_zRouterOut);
@@ -1035,6 +1098,11 @@ static void LogRequest(const char *zRemoteAddr, int iRemotePort,
 	localtime_r(&now, &tm_buf);
 #endif
 	strftime(zTime, sizeof(zTime), "%a %b %d %H:%M:%S %Y", &tm_buf);
+	if( iStatus < 0 ){
+		fprintf(stderr, "[%s] %s:%d Invalid request (Malformed HTTP request)\n",
+			zTime, zRemoteAddr, iRemotePort);
+		return;
+	}
 	fprintf(stderr, "[%s] %s:%d [%d]: %s %s\n",
 		zTime, zRemoteAddr, iRemotePort, iStatus, zMethod, zUri);
 }

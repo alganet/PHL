@@ -280,6 +280,7 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
  static sxi32 VmHttpProcessFirstLine(
 	 SyString *pRequest, /* Raw HTTP request */
 	 sxi32 *pMethod,     /* OUT: HTTP method */
+	 SyString *pMethodName, /* OUT: the method token, as sent */
 	 SyhttpUri *pUri,    /* OUT: Parse of the URI */
 	 sxi32 *pProto       /* OUT: HTTP protocol */
 	 )
@@ -311,11 +312,13 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 zIn++;
 	 }
 	 *pMethod = HTTP_METHOD_OTHR;
+	 SyStringInitFromBuf(pMethodName,zPtr,(sxu32)(zIn-zPtr));
 	 if( zIn > zPtr ){
 		 sxu32 i;
 		 nLen = (sxu32)(zIn-zPtr);
 		 for( i = 0 ; i < SX_ARRAYSIZE(azMethods) ; ++i ){
-			 if( SyStrnicmp(azMethods[i],zPtr,nLen) == 0 ){
+			 /* the whole token: "PO" is not a POST */
+			 if( SyStrlen(azMethods[i]) == nLen && SyStrnicmp(azMethods[i],zPtr,nLen) == 0 ){
 				 *pMethod = aMethods[i];
 				 break;
 			 }
@@ -690,6 +693,7 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 	 SyBlob sWorker;     /* General purpose working buffer */
 	 SySet sHeader;      /* MIME headers set */
 	 sxi32 iMethod;      /* HTTP method [i.e: GET,POST,HEAD...]*/
+	 SyString sMethodName; /* the method token, as sent */
 	 sxi32 iVer;         /* HTTP protocol version */
 	 sxi32 rc;
 	 int bTrackG = 1,bTrackP = 1,bTrackC = 1;
@@ -712,7 +716,7 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 	 /* Ignore leading and trailing white spaces*/
 	 SyStringFullTrim(&sRequest);
 	 /* Process the first line */
-	 rc = VmHttpProcessFirstLine(&sRequest,&iMethod,&sUri,&iVer);
+	 rc = VmHttpProcessFirstLine(&sRequest,&iMethod,&sMethodName,&sUri,&iVer);
 	 if( rc != SXRET_OK ){
 		 return rc;
 	 }
@@ -755,15 +759,13 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 iVer == HTTP_PROTO_10 ? "HTTP/1.0" : "HTTP/1.1",
 		 sizeof("HTTP/1.1")-1
 		 );
-	 /* 'REQUEST_METHOD':  Which request method was used to access the page */
+	 /* 'REQUEST_METHOD':  Which request method was used to access the page,
+	  * as the request named it (DELETE, OPTIONS, PROPFIND...) */
 	 ph7_vm_config(pVm,
 		 PH7_VM_CONFIG_SERVER_ATTR,
 		 "REQUEST_METHOD",
-		 iMethod == HTTP_METHOD_GET ?   "GET" :
-		 (iMethod == HTTP_METHOD_POST ? "POST":
-		 (iMethod == HTTP_METHOD_PUT  ? "PUT" :
-		 (iMethod == HTTP_METHOD_HEAD ?  "HEAD" : "OTHER"))),
-		 -1 /* Compute attribute length automatically */
+		 sMethodName.zString,
+		 (int)sMethodName.nByte
 		 );
 	 /* php fills $_GET from the query string whatever the method (a POST to
 	  * `/form?step=2` has both), and QUERY_STRING with it */
