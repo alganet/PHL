@@ -731,7 +731,12 @@ static sxi32 IniSeed(ph7_vm *pVm)
 				break;
 			}
 		}
-		if( !bFound ){
+		if( !bFound && aCli[i].sName.nByte > sizeof("phl.")-1
+		 && SyMemcmp(aCli[i].sName.zString,"phl.",sizeof("phl.")-1) == 0 ){
+			/* A name php does not know is no directive there: ini_get() answers
+			 * false, ini_set() refuses it, ini_get_all() leaves it out, and only
+			 * get_cfg_var() reads it back. PHL's own knobs (`phl.*`, a namespace
+			 * php never uses) are the exception: they become directives here. */
 			VmIniSlot sSlot;
 			/* aIniCli holds VM-lifetime copies already, so the name can be aliased. */
 			sSlot.sName = aCli[i].sName;
@@ -1977,17 +1982,24 @@ static int vm_builtin_get_cfg_var(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return PH7_OK;
 	}
 	zName = ph7_value_to_string(apArg[0],&nName);
-	pSlot = IniFind(pVm,zName,(sxu32)nName);
-	if( pSlot == 0 || pSlot->bGlobalNull ){
-		/* php reads this one from the php.ini FILE rather than from the live
-		 * directive, so a name the file never mentioned is false -- and a
-		 * directive declared with no value is exactly such a name, whatever a
-		 * later ini_set() put in it. */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
+	/* php reads the CONFIGURATION -- what the php.ini file and the `-d` options
+	 * said, as they said it, the last one for a name winning -- and never the
+	 * live directive: a directive nothing configured is false (its default is
+	 * not configuration), a name no directive has is still answered, and a
+	 * value php refused at startup reads as written. */
+	{
+		VmIniEntry *aCli = (VmIniEntry *)SySetBasePtr(&pVm->aIniCli);
+		sxu32 i = SySetUsed(&pVm->aIniCli);
+		while( i > 0 ){
+			i--;
+			if( aCli[i].sName.nByte == (sxu32)nName && SyMemcmp(aCli[i].sName.zString,zName,(sxu32)nName) == 0 ){
+				ph7_result_string(pCtx,aCli[i].sValue.zString,(int)aCli[i].sValue.nByte);
+				return PH7_OK;
+			}
+		}
 	}
-	ph7_result_string(pCtx,(const char *)SyBlobData(&pSlot->sGlobal),
-		(int)SyBlobLength(&pSlot->sGlobal));
+	(void)pSlot;
+	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
 /*

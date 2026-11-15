@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2025 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 PH7 / PHP: INI API — ini_get/ini_set/ini_restore/ini_get_all/get_cfg_var
+--INI--
+session.name=PHPSESSID
 --FILE--
 <?php
 $log = [];
