@@ -9267,6 +9267,11 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		rc = PH7_VmHashmapInsert(pMap,0,0,zValue,(int)n);
 		break;
 								  }
+	case PH7_VM_CONFIG_NEXT_SCRIPT: {
+		pVm->xNextScript = va_arg(ap,const char *(*)(ph7_vm *,void *));
+		pVm->pNextScriptData = va_arg(ap,void *);
+		break;
+	}
 	case PH7_VM_CONFIG_CLI_STDIN_LOOP: {
 		pVm->zCliBegin = va_arg(ap,const char *);
 		pVm->zCliRun = va_arg(ap,const char *);
@@ -11589,6 +11594,48 @@ static int VmRunAutoFile(ph7_vm *pVm,const char *zIni)
 		&& (pVm->iExitStatus != 255 || iExitIn == 255);
 }
 /*
+ * A script the host runs after the main program in the same request -- php -S
+ * running the one its router declined, through php_execute_script: a PRIMARY
+ * script of the request, in the global scope, so it sees what the router left
+ * (variables, functions, headers) and lists among the included files; a compile
+ * error in it is said as the compile error it is (never a ParseError a handler
+ * could catch), and an exception it leaves uncaught goes to the handler as any
+ * script's does.
+ */
+static void VmRunNextScript(ph7_vm *pVm,const char *zPath)
+{
+#ifdef PH7_DISABLE_BUILTIN_FUNC
+	/* (no stream layer, and so no file a unit could come from) */
+	SXUNUSED(pVm);
+	SXUNUSED(zPath);
+#else
+	const ph7_io_stream *pStream = pVm->pDefStream;
+	SyBlob sContents;
+	SyString sScript;
+	void *pHandle;
+	int isNew = 0;
+	if( pStream == 0 ){
+		return;
+	}
+	SyBlobInit(&sContents,&pVm->sAllocator);
+	/* opened the way an include is, which names the unit (aFiles) and lists it */
+	pHandle = PH7_StreamOpenHandle(&(*pVm),pStream,zPath,PH7_IO_OPEN_RDONLY,TRUE,0,TRUE,&isNew,"require");
+	if( pHandle == 0 ){
+		SyBlobRelease(&sContents);
+		return;
+	}
+	(void)PH7_StreamReadWholeFile(pHandle,pStream,&sContents);
+	PH7_StreamCloseHandle(pStream,pHandle);
+	SyStringInitFromBuf(&sScript,SyBlobData(&sContents),SyBlobLength(&sContents));
+	pVm->bRanUnits = 1;
+	(void)VmEvalChunk(&(*pVm),0,&sScript,0,TRUE);
+	if( SySetUsed(&pVm->aFiles) > 0 ){
+		(void)SySetPop(&pVm->aFiles);
+	}
+	SyBlobRelease(&sContents);
+#endif
+}
+/*
  * One code of php CLI's stdin loop, as zend_eval_string_ex runs it: a unit of its
  * own named zName ("Command line run code"), in the global scope, its compile
  * errors said through the engine's consumer -- or, for -F, the file required
@@ -11909,6 +11956,13 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 				(void)VmRunAutoFile(&(*pVm),"auto_append_file");
 				if( pVm->bCliLoop ){
 					VmCliStdinLoop(&(*pVm));
+				}
+				if( pVm->xNextScript && !pVm->bHaltRequested ){
+					/* the host's next script, in this same request */
+					const char *zNext = pVm->xNextScript(&(*pVm),pVm->pNextScriptData);
+					if( zNext ){
+						VmRunNextScript(&(*pVm),zNext);
+					}
 				}
 			}
 		}

@@ -1265,6 +1265,59 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	}
 }
 /*
+ * php -S's request when the router returns false and the request names a
+ * script: the script runs next in the SAME request (php_cli_server_dispatch
+ * after the router), from its own directory -- the router's variables,
+ * functions, constants and headers all still there. The VM asks this once the
+ * router has run.
+ */
+typedef struct RouterNext RouterNext;
+struct RouterNext {
+	const char *zDocRoot;
+	const char *zUri;
+	int bRan;
+	char zFile[PHL_MAX_PATH];
+};
+static const char *RouterNextScript(ph7_vm *pVm, void *pUserData)
+{
+	RouterNext *p = (RouterNext *)pUserData;
+	ph7_value *pRet = 0;
+	char zVpath[PHL_MAX_PATH];
+	char zPathInfo[PHL_MAX_PATH];
+	char zDir[PHL_MAX_PATH];
+	long nSize;
+	int n;
+	ph7_vm_config(pVm, PH7_VM_CONFIG_EXEC_VALUE, &pRet);
+	if( pRet == 0 || !ph7_value_is_bool(pRet) || ph7_value_to_bool(pRet) ){
+		return 0;
+	}
+	if( p->zUri[0] == 0 || TranslatePath(p->zDocRoot, p->zUri, p->zFile, zVpath, zPathInfo) <= 0
+	 || !FileExists(p->zFile, &nSize) || !IsPhpFile(zVpath) ){
+		return 0;
+	}
+	/* php_execute_script's VCWD_CHDIR_FILE (ExecInScriptDir puts the server's
+	 * own directory back once the request is over) */
+	n = (int)strlen(p->zFile);
+	while( n > 0 && p->zFile[n-1] != '/' && p->zFile[n-1] != '\\' ){
+		n--;
+	}
+	if( n > 0 && n < (int)sizeof(zDir) ){
+		memcpy(zDir, p->zFile, (size_t)n);
+		zDir[n > 1 ? n - 1 : n] = 0;
+#ifdef __WINNT__
+		if( n == 3 && zDir[1] == ':' ){
+			zDir[2] = '\\';
+			zDir[3] = 0;
+		}
+		(void)_chdir(zDir);
+#else
+		if( chdir(zDir) != 0 ){ /* the script still runs */ }
+#endif
+	}
+	p->bRan = 1;
+	return p->zFile;
+}
+/*
  * Handle a single HTTP request.
  */
 static int HandleRequest(ph7 *pEngine, ph7_socket client,
@@ -1300,6 +1353,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		ph7_vm *pVm = 0;
 		ph7_value *pRetVal;
 		int bCached = 0;
+		RouterNext sNext;
 		char zPortBuf[16];
 		char zRemotePortBuf[16];
 		pVm = AcquireScriptVm(pEngine, zRouter, &bCached);
@@ -1340,7 +1394,26 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_SERVER_DONE, PhlServerEnviron());
 			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
+			sNext.zDocRoot = zDocRoot;
+			sNext.zUri = zUri;
+			sNext.bRan = 0;
+			ph7_vm_config(pVm, PH7_VM_CONFIG_NEXT_SCRIPT, RouterNextScript, (void *)&sNext);
 			ExecInScriptDir(pVm, zRouter);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_NEXT_SCRIPT, (const char *(*)(ph7_vm *, void *))0, (void *)0);
+			if( sNext.bRan ){
+				/* the declined script ran in the router's request: one response,
+				 * a compile error the script met said where it stopped */
+				const void *pOutput = 0;
+				unsigned int nOutputLen = 0;
+				ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
+				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), pOutput, (int)nOutputLen,
+					g_zCompileOut, (int)g_nCompileOut);
+				g_nCompileOut = 0;
+				if( !bCached ){
+					ph7_vm_release(pVm);
+				}
+				return 200;
+			}
 			/* Check if the router returned false (meaning: fall through to default serving) */
 			pRetVal = 0;
 			ph7_vm_config(pVm, PH7_VM_CONFIG_EXEC_VALUE, &pRetVal);

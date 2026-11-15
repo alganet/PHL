@@ -286,6 +286,7 @@ typedef int (*ph7_clock)(void *pUserData, ph7_int64 *pSec, ph7_int64 *pUsec);
 #define PH7_VM_CONFIG_DEFAULT_CONTENT_TYPE 29 /* TWO ARGUMENTS: const char **pzType,unsigned int *pnType (the Content-type a response gets when the script set none; empty when it set one) */
 #define PH7_VM_CONFIG_RESPONSE_LINES 30 /* TWO ARGUMENTS: int (*xCallback)(const char *zLine,unsigned int nLine,void *pUserData), void *pUserData (each response header line exactly as php sends it) */
 #define PH7_VM_CONFIG_CLI_SERVER     31 /* TWO ARGUMENTS: const char *zScript (as the command line gave it, or NULL for -r/stdin code), char **azEnv (the NULL-terminated environment): build php CLI's $_SERVER and $_ENV, after the PH7_VM_CONFIG_ARGV_ENTRY calls */
+#define PH7_VM_CONFIG_NEXT_SCRIPT 34 /* TWO ARGUMENTS: const char *(*xNext)(ph7_vm *,void *), void *pUserData: asked once the main program has run and not ended the request, before shutdown; a path it answers is run next in the same request (php -S running the script a router declined) */
 #define PH7_VM_CONFIG_CLI_STDIN_LOOP 33 /* FOUR ARGUMENTS: const char *zBegin, const char *zRun, const char *zFile, const char *zEnd (each NULL when absent; strings that outlive the VM): php CLI's -B/-R/-F/-E, run after the (empty) main program */
 #define PH7_VM_CONFIG_HTTP_SERVER_DONE 32 /* ONE ARGUMENT: char **azEnv (the NULL-terminated environment): once the request's $_SERVER entries are set, put them in php -S's order, add REQUEST_TIME_FLOAT and REQUEST_TIME, and fill $_ENV as variables_order says */
 /*

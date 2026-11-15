@@ -5672,6 +5672,8 @@ struct ph7_vm
 	const char *zCliBegin,*zCliRun,*zCliFile,*zCliEnd; /* php CLI's stdin loop (-B/-R/-F/-E):
 	                           * PH7_VM_CONFIG_CLI_STDIN_LOOP, run by VmCliStdinLoop */
 	sxu8 bCliLoop;             /* ...one of them was given */
+	const char *(*xNextScript)(ph7_vm *,void *); /* PH7_VM_CONFIG_NEXT_SCRIPT */
+	void *pNextScriptData;
 	sxu8 bEvalOwnsUncaught;    /* code php runs through zend_eval_string_ex with its exceptions
 	                           * handled (-r code, the stdin loop's codes) is running: an
 	                           * exception nothing catches is reported there and then, never
