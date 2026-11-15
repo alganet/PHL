@@ -1209,6 +1209,7 @@ int main(int argc,char **argv)
 	int lint_mode = 0;   /* Syntax-check only (-l) if TRUE */
 	int src_mode = 0;    /* php's source modes: 1 strips the file (-w), 2 highlights it (-s) */
 	int stdin_loop = 0;  /* php's per-line stdin mode (-B/-R/-F/-E) */
+	const char *zScriptFile = 0; /* the script -f named */
 	const char *zLoopBegin = 0, *zLoopRun = 0, *zLoopFile = 0, *zLoopEnd = 0;
 	const char *zRunCode = 0; /* Inline code string */
 	int stdin_code = 0;       /* Execute a script read from stdin if TRUE */
@@ -1252,8 +1253,9 @@ int main(int argc,char **argv)
 	/* Process interpreter arguments first*/
 	for(n = 1 ; n < argc ; ++n ){
 		int c;
-		if( argv[n][0] != '-' ){
-			/* No more interpreter arguments */
+		if( argv[n][0] != '-' || argv[n][1] == 0 ){
+			/* No more interpreter arguments: a lone `-` is no option either --
+			 * php takes it as the name of the script */
 			break;
 		}
 		/* php's long spellings of its short options (php_cli.c OPTIONS[]), and
@@ -1465,9 +1467,21 @@ int main(int argc,char **argv)
 				"echo \"\n\";";
 			run_code = 1;
 		}else if( c == 'f' ){
-			/* php CLI parity: `-f <file>` explicitly names the script to run.
-			 * The path follows as the next argument, which the positional
-			 * file handling below already consumes, so treat -f as a no-op. */
+			/* `-f <file>` names the script, and the options go on after it --
+			 * a `--` among them ends them and is consumed, where after a
+			 * positional script name it is the script's first argument */
+			if( run_code || stdin_loop ){
+				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
+				return 1;
+			}
+			if( zScriptFile ){
+				fputs("You can use -f only once.\n",stdout);
+				return 1;
+			}
+			if( argv[n][2] == 0 && n + 1 >= argc ){
+				FatalCode("Missing file argument for -f",1);
+			}
+			zScriptFile = OptArg(argv,&n);
 			continue;
 		}else if( c == 'r' ){
 			/* Run inline PHP code from next argument (php -r style) */
@@ -1559,6 +1573,26 @@ int main(int argc,char **argv)
 			/* Display a help message and exit */
 			Help();
 		}
+	}
+	if( zScriptFile ){
+		/* the -f script takes the place a positional script name has: the
+		 * words left after the options are its arguments */
+		char **azNew = (char **)malloc(sizeof(char *) * (size_t)(argc + 2));
+		int k;
+		if( azNew == 0 ){
+			FatalCode("Out of memory",1);
+		}
+		for( k = 0 ; k < n ; k++ ){
+			azNew[k] = argv[k];
+		}
+		azNew[n] = (char *)zScriptFile;
+		for( k = n ; k < argc ; k++ ){
+			azNew[k + 1] = argv[k];
+		}
+		azNew[argc + 1] = 0;
+		argv = azNew;
+		argc++;
+		dash_dash = 0;
 	}
 #ifdef PHL_ENABLE_SERVER
 	if( server_mode ){
