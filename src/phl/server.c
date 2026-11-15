@@ -434,6 +434,96 @@ static void SendPhpErrorPage(ph7 *pEngine, ph7_socket sock, int iStatus, const c
 	SyBlobRelease(&sBody);
 }
 /*
+ * Whether php's request parser (php_http_parser.c, built without its strict
+ * checks) takes the request line past the method: the target -- a path or
+ * `*`, or an absolute URL's scheme, host and port before one -- holds only
+ * the bytes of its URL table (0x21..0x7E but # and ?, which delimit) up to
+ * the space, then `H` and any four bytes, a major version 1..999, a dot, a
+ * minor version 0..999 and the line's end. A target cut short by the line's
+ * end is HTTP/0.9's and taken as it is.
+ */
+static int RequestLineWellFormed(const char *z)
+{
+	enum { U_START, U_SCHEMA, U_SLASH, U_SLASH2, U_HOST, U_PORT, U_PATH,
+		U_QSTART, U_QUERY, U_FSTART, U_FRAG } eState = U_START;
+	unsigned char c;
+	int nMajor, nMinor, k;
+#define URL_CHAR(ch) ((ch) > 0x20 && (ch) < 0x7F && (ch) != '#' && (ch) != '?')
+	/* the method: up to the first space */
+	while( *z && *z != ' ' ) z++;
+	for( ;; z++ ){
+		c = (unsigned char)*z;
+		if( c == 0 ) return 0;
+		switch( eState ){
+		case U_START:
+			if( c == ' ' ) continue;
+			if( c == '/' || c == '*' ){ eState = U_PATH; continue; }
+			if( (c | 0x20) >= 'a' && (c | 0x20) <= 'z' ){ eState = U_SCHEMA; continue; }
+			return 0;
+		case U_SCHEMA:
+			if( (c | 0x20) >= 'a' && (c | 0x20) <= 'z' ) continue;
+			if( c == ':' ){ eState = U_SLASH; continue; }
+			if( c == '.' || (c >= '0' && c <= '9') ){ eState = U_HOST; continue; }
+			return 0;
+		case U_SLASH: eState = U_SLASH2; continue;
+		case U_SLASH2: eState = U_HOST; continue;
+		case U_HOST:
+			if( ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ) continue;
+			if( c == ':' ){ eState = U_PORT; continue; }
+			if( c == '/' ){ eState = U_PATH; continue; }
+			if( c == ' ' ) break;
+			return 0;
+		case U_PORT:
+			if( c >= '0' && c <= '9' ) continue;
+			if( c == '/' ){ eState = U_PATH; continue; }
+			if( c == ' ' ) break;
+			return 0;
+		case U_PATH:
+		case U_QSTART:
+		case U_QUERY:
+		case U_FSTART:
+		case U_FRAG:
+			if( URL_CHAR(c) ){
+				if( eState == U_QSTART ) eState = U_QUERY;
+				else if( eState == U_FSTART ) eState = U_FRAG;
+				continue;
+			}
+			if( c == ' ' ) break;
+			if( c == '\r' || c == '\n' ) return 1;
+			if( c == '?' ){
+				if( eState == U_PATH ) eState = U_QSTART;
+				else if( eState == U_FSTART ) eState = U_FRAG;
+				continue;
+			}
+			if( c == '#' ){
+				if( eState != U_FRAG ) eState = U_FSTART;
+				continue;
+			}
+			return 0;
+		}
+		break;
+	}
+#undef URL_CHAR
+	/* the protocol */
+	while( *z == ' ' ) z++;
+	if( *z != 'H' ) return 0;
+	for( k = 0; k < 5; k++ ){
+		if( *z++ == 0 ) return 0;
+	}
+	if( *z < '1' || *z > '9' ) return 0;
+	for( nMajor = 0; *z >= '0' && *z <= '9'; z++ ){
+		nMajor = nMajor * 10 + (*z - '0');
+		if( nMajor > 999 ) return 0;
+	}
+	if( *z++ != '.' ) return 0;
+	if( *z < '0' || *z > '9' ) return 0;
+	for( nMinor = 0; *z >= '0' && *z <= '9'; z++ ){
+		nMinor = nMinor * 10 + (*z - '0');
+		if( nMinor > 999 ) return 0;
+	}
+	return *z == '\n' || (z[0] == '\r' && z[1] == '\n');
+}
+/*
  * The request methods php's request parser knows (php_http_parser.c's
  * method_strings); its server answers any other with 501.
  */
@@ -1085,7 +1175,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	 * (the connection closes with no reply), and its server answers one it
 	 * does not know with 501 */
 	g_bHeadOnly = 0;
-	if( zMethod[0] < 'A' || zMethod[0] > 'Z' ){
+	if( zMethod[0] < 'A' || zMethod[0] > 'Z' || !RequestLineWellFormed(zRawRequest) ){
 		return -1;
 	}
 	if( !KnownRequestMethod(zMethod) ){
