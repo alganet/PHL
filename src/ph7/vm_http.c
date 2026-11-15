@@ -393,11 +393,10 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 SXUNUSED(pWorker);
 		 PH7_MemObjInit(pVm,&sOut);
 		 VmInitCallContext(&sCtx,pVm,0,&sOut,0);
+		 /* ($_REQUEST is merged from the three afterwards: VmHttpBuildRequest) */
+		 SXUNUSED(pRequest);
 		 if( pGet && (pGet->iFlags & MEMOBJ_HASHMAP) ){
 			 PH7_ParseQueryString(&sCtx,pQuery->zString,(int)pQuery->nByte,pGet,FALSE,0,0);
-		 }
-		 if( pRequest && (pRequest->iFlags & MEMOBJ_HASHMAP) ){
-			 PH7_ParseQueryString(&sCtx,pQuery->zString,(int)pQuery->nByte,pRequest,FALSE,0,0);
 		 }
 		 VmReleaseCallContext(&sCtx);
 		 PH7_MemObjRelease(&sOut);
@@ -571,6 +570,111 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 	return SyBlobAppend((SyBlob *)pUserData,pData,nLen);
 }
 #endif
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+/* Does php's variables_order (or request_order) name this track? (any case) */
+static int VmHttpOrderHas(const SyBlob *pOrder,char c)
+{
+	const char *z = (const char *)SyBlobData(pOrder);
+	sxu32 i;
+	for( i = 0 ; i < SyBlobLength(pOrder) ; ++i ){
+		if( z[i] == c || z[i] == c + 32 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/*
+ * php_autoglobal_merge: every entry of pSrc into pDest, a key both hold as an
+ * ARRAY merged recursively (into a copy of pDest's, so the track it came from is
+ * left alone) and any other one overwritten -- an integer key too, so GET's
+ * arr[]=0 and POST's arr[]=1 end as ["1"].
+ */
+static void VmHttpMergeTrack(ph7_context *pCtx,ph7_hashmap *pDest,ph7_hashmap *pSrc,int nDepth)
+{
+	ph7_hashmap_node *pEntry = pSrc->pFirst;
+	ph7_value sKey;
+	sxu32 n;
+	PH7_MemObjInit(pCtx->pVm,&sKey);
+	for( n = 0 ; n < pSrc->nEntry && pEntry ; ++n, pEntry = pEntry->pPrev ){
+		ph7_value *pSrcVal = HashmapExtractNodeValue(pEntry);
+		ph7_hashmap_node *pHave = 0;
+		ph7_value *pDestVal = 0;
+		if( pSrcVal == 0 ){
+			continue;
+		}
+		PH7_HashmapExtractNodeKey(pEntry,&sKey);
+		if( PH7_HashmapLookup(pDest,&sKey,&pHave) == SXRET_OK && pHave ){
+			pDestVal = HashmapExtractNodeValue(pHave);
+		}
+		if( (pSrcVal->iFlags & MEMOBJ_HASHMAP) == 0 || pDestVal == 0
+		 || (pDestVal->iFlags & MEMOBJ_HASHMAP) == 0 || nDepth > 64 ){
+			PH7_HashmapInsert(pDest,&sKey,pSrcVal);
+		}else{
+			ph7_value *pCopy = ph7_context_new_array(pCtx);
+			ph7_hashmap_node *pNow = 0;
+			if( pCopy == 0 ){
+				break;
+			}
+			PH7_HashmapDup((ph7_hashmap *)pDestVal->x.pOther,(ph7_hashmap *)pCopy->x.pOther);
+			PH7_HashmapInsert(pDest,&sKey,pCopy);
+			ph7_context_release_value(pCtx,pCopy);
+			if( PH7_HashmapLookup(pDest,&sKey,&pNow) == SXRET_OK && pNow ){
+				ph7_value *pMine = HashmapExtractNodeValue(pNow);
+				if( pMine && (pMine->iFlags & MEMOBJ_HASHMAP) ){
+					VmHttpMergeTrack(pCtx,(ph7_hashmap *)pMine->x.pOther,
+						(ph7_hashmap *)pSrcVal->x.pOther,nDepth + 1);
+				}
+			}
+		}
+	}
+	PH7_MemObjRelease(&sKey);
+}
+/*
+ * php_auto_globals_create_request: $_REQUEST is $_GET, $_POST and $_COOKIE
+ * merged in the order request_order names them -- variables_order's when
+ * request_order is unset (an EMPTY request_order builds nothing).
+ */
+static void VmHttpBuildRequest(ph7_vm *pVm)
+{
+	ph7_value *pRequest = PH7_VmExtractSuper(&(*pVm),"_REQUEST",sizeof("_REQUEST")-1);
+	ph7_context sCtx;
+	ph7_value sOut,*pNew;
+	SyBlob sOrder;
+	sxu32 i;
+	if( pRequest == 0 ){
+		return;
+	}
+	SyBlobInit(&sOrder,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,PH7_VmIniIsUnset(pVm,"request_order") ? "variables_order" : "request_order",&sOrder);
+	PH7_MemObjInit(pVm,&sOut);
+	VmInitCallContext(&sCtx,pVm,0,&sOut,0);
+	pNew = ph7_context_new_array(&sCtx);
+	if( pNew ){
+		const char *z = (const char *)SyBlobData(&sOrder);
+		for( i = 0 ; i < SyBlobLength(&sOrder) ; ++i ){
+			const char *zTrack = 0;
+			ph7_value *pTrack;
+			switch( z[i] ){
+			case 'g': case 'G': zTrack = "_GET"; break;
+			case 'p': case 'P': zTrack = "_POST"; break;
+			case 'c': case 'C': zTrack = "_COOKIE"; break;
+			default: break;
+			}
+			if( zTrack == 0 ){
+				continue;
+			}
+			pTrack = PH7_VmExtractSuper(&(*pVm),zTrack,(int)SyStrlen(zTrack));
+			if( pTrack && (pTrack->iFlags & MEMOBJ_HASHMAP) ){
+				VmHttpMergeTrack(&sCtx,(ph7_hashmap *)pNew->x.pOther,(ph7_hashmap *)pTrack->x.pOther,0);
+			}
+		}
+		PH7_MemObjStore(pNew,pRequest);
+	}
+	VmReleaseCallContext(&sCtx);
+	PH7_MemObjRelease(&sOut);
+	SyBlobRelease(&sOrder);
+}
+#endif
 /*
   * Process a full HTTP request and populate the appropriate arrays
   * such as $_SERVER,$_GET,$_POST,$_COOKIE,$_REQUEST,... with the information
@@ -588,9 +692,23 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 	 sxi32 iMethod;      /* HTTP method [i.e: GET,POST,HEAD...]*/
 	 sxi32 iVer;         /* HTTP protocol version */
 	 sxi32 rc;
+	 int bTrackG = 1,bTrackP = 1,bTrackC = 1;
 	 SyStringInitFromBuf(&sRequest,zRequest,nByte);
 	 SySetInit(&sHeader,&pVm->sAllocator,sizeof(SyhttpHeader));
 	 SyBlobInit(&sWorker,&pVm->sAllocator);
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 {
+		 /* php_hash_environment: a track variables_order does not name stays an
+		  * empty array */
+		 SyBlob sOrder;
+		 SyBlobInit(&sOrder,&pVm->sAllocator);
+		 PH7_VmIniGetStr(pVm,"variables_order",&sOrder);
+		 bTrackG = VmHttpOrderHas(&sOrder,'G');
+		 bTrackP = VmHttpOrderHas(&sOrder,'P');
+		 bTrackC = VmHttpOrderHas(&sOrder,'C');
+		 SyBlobRelease(&sOrder);
+	 }
+#endif
 	 /* Ignore leading and trailing white spaces*/
 	 SyStringFullTrim(&sRequest);
 	 /* Process the first line */
@@ -631,8 +749,11 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 			 pValue->zString,
 			 pValue->nByte
 			 );
-		 /* Decoded the raw query */
-		 VmHttpSplitEncodedQuery(&(*pVm),pValue,&sWorker,FALSE);
+		 /* Decoded the raw query (php fills $_GET only when variables_order
+		  * names G) */
+		 if( bTrackG ){
+			 VmHttpSplitEncodedQuery(&(*pVm),pValue,&sWorker,FALSE);
+		 }
 	 }
 	 /* REQUEST_URI: The URI which was given in order to access this page; for instance, '/index.html' */
 	 pValue = &sUri.sRaw;
@@ -706,13 +827,13 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 	 while( SXRET_OK == SySetGetNextEntry(&sHeader,(void **)&pHeader) ){
 		 pName  = &pHeader->sName;
 		 pValue = &pHeader->sValue;
-		 if( pName->nByte == sizeof("Cookie")-1 && SyStrnicmp(pName->zString,"Cookie",sizeof("Cookie")-1) == 0
+		 if( bTrackC && pName->nByte == sizeof("Cookie")-1 && SyStrnicmp(pName->zString,"Cookie",sizeof("Cookie")-1) == 0
 			 && pValue->nByte > 0){
 				 /* Process the name=value pair and insert them in the $_COOKIE superglobal array */
 				 VmHttpPorcessCookie(&(*pVm),&sWorker,pValue->zString,pValue->nByte);
 		 }
 	 }
-	 if( iMethod == HTTP_METHOD_POST ){
+	 if( bTrackP && iMethod == HTTP_METHOD_POST ){
 		 /* Extract raw POST data */
 		 pValue = VmHttpExtractHeaderValue(&sHeader,"Content-Type",sizeof("Content-Type") - 1);
 		 if( pValue && pValue->nByte >= sizeof("application/x-www-form-urlencoded") - 1 &&
@@ -734,6 +855,9 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 				 }
 		 }
 	 }
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 VmHttpBuildRequest(&(*pVm));
+#endif
 	 /* All done,clean-up the mess left behind */
 	 SySetRelease(&sHeader);
 	 SyBlobRelease(&sWorker);

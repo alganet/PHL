@@ -230,6 +230,8 @@ static const struct {
 	{ "realpath_cache_size",      "4096K",      VM_INI_SYSTEM },
 	{ "realpath_cache_ttl",       "120",        VM_INI_SYSTEM },
 	{ "report_zend_debug",        "0",          VM_INI_ALL },
+	/* which of G, P and C build $_REQUEST, in order; unset means variables_order's */
+	{ "request_order",            0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "serialize_precision",      "-1",         VM_INI_ALL },
 	/* php's session directives, the whole non-deprecated set: session_start()'s
 	 * $options array applies its keys THROUGH this table, so a directive missing
