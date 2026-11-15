@@ -5877,6 +5877,30 @@ static ph7_hashmap * ParseStrDescend(ph7_context *pCtx,ph7_hashmap *pMap,
 	pSlot = pNode ? HashmapExtractNodeValue(pNode) : 0;
 	return (pSlot && (pSlot->iFlags & MEMOBJ_HASHMAP)) ? (ph7_hashmap *)pSlot->x.pOther : 0;
 }
+/*
+ * A warning of the input parsers. Raised while the SAPI builds the request
+ * arrays (no function is running: the request has not started), it is php's
+ * "PHP Request Startup: ..." diagnostic, reported when the script starts.
+ */
+static void ParseInputWarning(ph7_context *pCtx,const char *zFormat,...)
+{
+	SyBlob sMsg;
+	va_list ap;
+	SyBlobInit(&sMsg,&pCtx->pVm->sAllocator);
+	if( pCtx->pFunc == 0 ){
+		SyBlobAppend(&sMsg,"PHP Request Startup: ",sizeof("PHP Request Startup: ") - 1);
+	}
+	va_start(ap,zFormat);
+	SyBlobFormatAp(&sMsg,zFormat,ap);
+	va_end(ap);
+	SyBlobNullAppend(&sMsg);
+	if( pCtx->pFunc == 0 ){
+		PH7_VmIniRequestStartupWarning(pCtx->pVm,(const char *)SyBlobData(&sMsg));
+	}else{
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
+	}
+	SyBlobRelease(&sMsg);
+}
 static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 	ph7_value *pVal,int nMaxNest,int bCookie)
 {
@@ -5923,7 +5947,7 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 			if( PH7_HashmapLookup(pRoot,pIdxKey,&pNode) == SXRET_OK ){
 				PH7_HashmapUnlinkNode(pNode,TRUE);
 			}
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			ParseInputWarning(pCtx,
 				"Input variable nesting level exceeded %d. To increase the limit "
 				"change max_input_nesting_level in php.ini.",nMaxNest);
 			return;
@@ -6022,7 +6046,7 @@ PH7_PRIVATE void PH7_ParsePostBody(ph7_context *pCtx,const char *zIn,int nByte,
 		}
 		zIn = zSep + (zSep < zEnd);
 		if( ++nCount > nMaxVars ){
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			ParseInputWarning(pCtx,
 				"Input variables exceeded %qd. To increase the limit change "
 				"max_input_vars in php.ini.",nMaxVars);
 			break;
@@ -6100,7 +6124,7 @@ PH7_PRIVATE sxi64 PH7_ParseQueryString(ph7_context *pCtx,const char *zIn,int nBy
 			continue;
 		}
 		if( ++nCount > nMaxVars ){
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			ParseInputWarning(pCtx,
 				"Input variables exceeded %qd. To increase the limit change "
 				"max_input_vars in php.ini.",nMaxVars);
 			break;
@@ -6176,7 +6200,7 @@ PH7_PRIVATE void PH7_ParseCookieString(ph7_context *pCtx,const char *zIn,int nBy
 			continue;
 		}
 		if( ++nCount > nMaxVars ){
-			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+			ParseInputWarning(pCtx,
 				"Input variables exceeded %qd. To increase the limit change "
 				"max_input_vars in php.ini.",nMaxVars);
 			break;

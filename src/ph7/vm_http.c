@@ -869,25 +869,37 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 }
 	 }
 	 if( bTrackP && iMethod == HTTP_METHOD_POST ){
-		 /* Extract raw POST data */
+		 /* php's POST handler for its type: sapi_read_post_data names it by the
+		  * Content-Type lowercased and cut at `;`, `,` or a space, so
+		  * "application/x-www-form-urlencoded; charset=UTF-8" is one too */
+		 sxu32 nCut = 0;
 		 pValue = VmHttpExtractHeaderValue(&sHeader,"Content-Type",sizeof("Content-Type") - 1);
-		 if( pValue && pValue->nByte >= sizeof("application/x-www-form-urlencoded") - 1 &&
-			 SyMemcmp("application/x-www-form-urlencoded",pValue->zString,pValue->nByte) == 0 ){
-				 /* Extract POST data length */
-				 pValue = VmHttpExtractHeaderValue(&sHeader,"Content-Length",sizeof("Content-Length") - 1);
-				 if( pValue ){
-					 sxi32 iLen = 0; /* POST data length */
-					 SyStrToInt32(pValue->zString,pValue->nByte,(void *)&iLen,0);
-					 if( iLen > 0 ){
-						 /* Remove leading and trailing white spaces */
-						 SyStringFullTrim(&sRequest);
-						 if( (int)sRequest.nByte > iLen ){
-							 sRequest.nByte = (sxu32)iLen;
-						 }
-						 /* Decode POST data now */
-						 VmHttpSplitEncodedQuery(&(*pVm),&sRequest,&sWorker,TRUE);
-					 }
-				 }
+		 while( pValue && nCut < pValue->nByte && pValue->zString[nCut] != ';'
+			 && pValue->zString[nCut] != ',' && pValue->zString[nCut] != ' ' ){
+			 nCut++;
+		 }
+		 if( pValue && nCut == sizeof("application/x-www-form-urlencoded") - 1
+			 && SyStrnicmp(pValue->zString,"application/x-www-form-urlencoded",nCut) == 0 ){
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+			 /* the body as sent -- no trimming -- read the way php_std_post_handler
+			  * reads it: `&` alone separates (arg_separator.input is the query
+			  * string's) */
+			 ph7_value *pPost = PH7_VmExtractSuper(&(*pVm),"_POST",sizeof("_POST")-1);
+			 if( pPost && (pPost->iFlags & MEMOBJ_HASHMAP) && SyBlobLength(&pVm->sHttpBody) > 0 ){
+				 ph7_context sCtx;
+				 ph7_value sOut;
+				 PH7_MemObjInit(pVm,&sOut);
+				 VmInitCallContext(&sCtx,pVm,0,&sOut,0);
+				 PH7_ParsePostBody(&sCtx,(const char *)SyBlobData(&pVm->sHttpBody),(int)SyBlobLength(&pVm->sHttpBody),
+					 pPost,PH7_VmIniGetInt(pVm,"max_input_vars",1000));
+				 VmReleaseCallContext(&sCtx);
+				 PH7_MemObjRelease(&sOut);
+			 }
+#else
+			 SyString sBody;
+			 SyStringInitFromBuf(&sBody,SyBlobData(&pVm->sHttpBody),SyBlobLength(&pVm->sHttpBody));
+			 VmHttpSplitEncodedQuery(&(*pVm),&sBody,&sWorker,TRUE);
+#endif
 		 }
 	 }
 #ifndef PH7_DISABLE_BUILTIN_FUNC

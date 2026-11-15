@@ -1562,17 +1562,18 @@ PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm)
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 {
 	const char *z,*zEnd;
-	if( pVm->bIniStartupDone ){
-		return;
-	}
-	(void)IniSeed(pVm);
+	if( !pVm->bIniStartupDone ){
+		(void)IniSeed(pVm);
 #ifndef PH7_DISABLE_BUILTIN_FUNC
-	/* mbstring reads its encodings from the configuration as it starts up, and
-	 * says so here when a name is bad (PHP Startup:). */
-	PH7_MbIniStartup(pVm);
-	PH7_BrowscapStartup(pVm);
+		/* mbstring reads its encodings from the configuration as it starts up,
+		 * and says so here when a name is bad (PHP Startup:). */
+		PH7_MbIniStartup(pVm);
+		PH7_BrowscapStartup(pVm);
 #endif
-	pVm->bIniStartupDone = 1;
+		pVm->bIniStartupDone = 1;
+	}
+	/* (a VM the server runs again reports only what ITS request queued: the
+	 * request startup's own diagnostics) */
 	z = (const char *)SyBlobData(&pVm->sIniStartup);
 	zEnd = z + SyBlobLength(&pVm->sIniStartup);
 	if( z < zEnd ){
