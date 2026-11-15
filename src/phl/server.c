@@ -100,7 +100,8 @@ static void InstallSignalHandlers(void)
 #endif
 }
 /*
- * MIME type lookup table.
+ * MIME type lookup table: a few of php's own map (mime_type_map.h), with its
+ * types.
  */
 typedef struct MimeEntry MimeEntry;
 struct MimeEntry {
@@ -120,20 +121,24 @@ static const MimeEntry aMime[] = {
 	{ ".jpeg", "image/jpeg" },
 	{ ".gif",  "image/gif" },
 	{ ".svg",  "image/svg+xml" },
-	{ ".ico",  "image/x-icon" },
+	{ ".ico",  "image/vnd.microsoft.icon" },
 	{ ".pdf",  "application/pdf" },
 	{ ".woff", "font/woff" },
 	{ ".woff2","font/woff2" },
 	{ ".ttf",  "font/ttf" },
 	{ 0, 0 }
 };
+/*
+ * The type of a file by what follows the last dot of its path; 0 when the
+ * map has none, and php's server then sends no Content-Type at all.
+ */
 static const char *GetMimeType(const char *zPath)
 {
 	const char *zDot;
 	int i;
 	zDot = strrchr(zPath, '.');
 	if( zDot == 0 ){
-		return "application/octet-stream";
+		return 0;
 	}
 	for( i = 0; aMime[i].zExt != 0; i++ ){
 		if(
@@ -146,7 +151,7 @@ static const char *GetMimeType(const char *zPath)
 			return aMime[i].zType;
 		}
 	}
-	return "application/octet-stream";
+	return 0;
 }
 /*
  * Check if a path contains directory traversal sequences.
@@ -554,14 +559,17 @@ static int ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 		/* php's server answers a file it cannot open as one it cannot find */
 		return 0;
 	}
+	/* php names a text type's charset */
 	nHeader = snprintf(zHeader, sizeof(zHeader),
 		"HTTP/1.1 200 OK\r\n"
-		"Content-Type: %s\r\n"
+		"%s%s%s%s"
 		"Content-Length: %ld\r\n"
 		"Connection: close\r\n"
 		"Server: PHL/" PH7_VERSION "\r\n"
 		"\r\n",
-		zMime, nFileSize);
+		zMime ? "Content-Type: " : "", zMime ? zMime : "",
+		zMime && strncmp(zMime, "text/", 5) == 0 ? "; charset=UTF-8" : "",
+		zMime ? "\r\n" : "", nFileSize);
 	PH7_NetSendAll(sock, zHeader, nHeader);
 	while( !g_bHeadOnly && (nRead = fread(zFileBuf, 1, sizeof(zFileBuf), pFile)) > 0 ){
 		if( PH7_NetSendAll(sock, zFileBuf, (int)nRead) != PH7_OK ){
