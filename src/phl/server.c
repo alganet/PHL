@@ -1229,7 +1229,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	/* Set additional $_SERVER attributes */
 	snprintf(zPortBuf, sizeof(zPortBuf), "%d", iPort);
 	snprintf(zRemotePortBuf, sizeof(zRemotePortBuf), "%d", iRemotePort);
-	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_SOFTWARE", "PHL/" PH7_VERSION " Development Server", -1);
+	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_SOFTWARE", "PHL/" PH7_VERSION " (Development Server)", -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_NAME", zHost, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_PORT", zPortBuf, -1);
 	ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "DOCUMENT_ROOT", zDocRoot, -1);
@@ -1305,7 +1305,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_STREAM, ServerErrConsumer, (void *)0);
 			snprintf(zPortBuf, sizeof(zPortBuf), "%d", iPort);
 			snprintf(zRemotePortBuf, sizeof(zRemotePortBuf), "%d", iRemotePort);
-			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_SOFTWARE", "PHL/" PH7_VERSION " Development Server", -1);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_SOFTWARE", "PHL/" PH7_VERSION " (Development Server)", -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_NAME", zHost, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_PORT", zPortBuf, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "DOCUMENT_ROOT", zDocRoot, -1);
