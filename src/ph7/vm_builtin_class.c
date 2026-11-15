@@ -1875,6 +1875,14 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 					/* Constants are materialized lazily and read from their slot */
 					PH7_VmMaterializeClassConst(pCtx->pVm,pClass,pAttr);
 					pValue = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,pAttr->nIdx);
+				}else if( !bStatic && SySetUsed(&pAttr->aByteCode) > 0
+				       && PH7_VmResolvedDefaultCached(pCtx->pVm,pClass,pAttr) != 0 ){
+					/* An instance default the class's resolution (above) evaluated:
+					 * php reads its updated default table, so the initializer is not
+					 * run -- nor its deprecations said -- a second time. A STATIC
+					 * default is read from php's untouched default table, which is
+					 * evaluated again, below. */
+					pValue = PH7_VmResolvedDefaultCached(pCtx->pVm,pClass,pAttr);
 				}else if( SySetUsed(&pAttr->aByteCode) > 0 ){
 					ph7_class *pSaveCtx = pCtx->pVm->pConstEvalClass;
 					void *pSaveFrame = pCtx->pVm->pConstEvalFrame;

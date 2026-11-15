@@ -6253,7 +6253,11 @@ static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, in
 				continue;
 			}
 			PH7_MemObjInit(pCtx->pVm, &sValue);
-			if( SySetUsed(&pM->pAttr->aByteCode) > 0 ){
+			if( SySetUsed(&pM->pAttr->aByteCode) > 0
+			 && PH7_VmResolvedDefaultCached(pCtx->pVm, pClass, pM->pAttr) ){
+				/* resolved above: the class's own copy, not a second evaluation */
+				PH7_MemObjStore(PH7_VmResolvedDefaultCached(pCtx->pVm, pClass, pM->pAttr), &sValue);
+			}else if( SySetUsed(&pM->pAttr->aByteCode) > 0 ){
 				/* Same evaluation path the VM uses for omitted call arguments */
 				ReflectEvalPropDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
 				PH7_VmResolvedDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
@@ -10664,10 +10668,17 @@ static int vm_builtin_ReflectionProperty_getDefaultValue(ph7_context *pCtx, int 
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	/* Same evaluation path the VM uses for an omitted call argument */
 	PH7_MemObjInit(pCtx->pVm, &sValue);
-	ReflectEvalPropDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
-	PH7_VmResolvedDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
+	if( PH7_VmResolvedDefaultCached(pCtx->pVm, sRef.pClass, sRef.pAttr) ){
+		/* The class resolved it: php reads the updated table. Before that it
+		 * evaluates the initializer (and says its diagnostics) without
+		 * resolving the class, so a later `new` says them again. */
+		PH7_MemObjStore(PH7_VmResolvedDefaultCached(pCtx->pVm, sRef.pClass, sRef.pAttr), &sValue);
+	}else{
+		/* Same evaluation path the VM uses for an omitted call argument */
+		ReflectEvalPropDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
+		PH7_VmResolvedDefault(pCtx->pVm, sRef.pClass, sRef.pAttr, &sValue);
+	}
 	ph7_result_value(pCtx, &sValue);
 	PH7_MemObjRelease(&sValue);
 	return PH7_OK;
@@ -13124,7 +13135,10 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 			goto PropDefaultDone;
 		}
 		PH7_MemObjInit(pCtx->pVm, &sValue);
-		if( SySetUsed(&pAttr->aByteCode) > 0 ){
+		if( SySetUsed(&pAttr->aByteCode) > 0
+		 && PH7_VmResolvedDefaultCached(pCtx->pVm, pAttr->pDeclClass, pAttr) ){
+			PH7_MemObjStore(PH7_VmResolvedDefaultCached(pCtx->pVm, pAttr->pDeclClass, pAttr), &sValue);
+		}else if( SySetUsed(&pAttr->aByteCode) > 0 ){
 			ReflectEvalPropDefault(pCtx->pVm, pAttr->pDeclClass, pAttr, &sValue);
 			PH7_VmResolvedDefault(pCtx->pVm, pAttr->pDeclClass, pAttr, &sValue);
 		}else if( pAttr->pNativeValue ){

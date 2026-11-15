@@ -2858,6 +2858,8 @@ struct ph7_class
 	                       * class's defaults once (zend_update_class_constants) and copies
 	                       * them into every later instance, so a default's diagnostics and
 	                       * its ini-dependent result belong to the first `new` alone. */
+	int bDefsResolved;    /* Every instance default of this class (its base's included) sits in
+	                       * aDefCache: the class's resolution evaluated the whole table. */
 	SySet aEnumCases;     /* Enum cases (ph7_class_attr *) in declaration order. Case singletons
 	                       * materialize lazily and INDIVIDUALLY on first access (php 8.1: a broken
 	                       * sibling case does not poison a valid one); an unmaterialized case has
@@ -9430,6 +9432,9 @@ PH7_PRIVATE sxi32 VmConstCycleThrow(ph7_vm *pVm);
 PH7_PRIVATE ph7_class * VmCurrentSelf(ph7_vm *pVm);
 PH7_PRIVATE sxi32 VmEnforceConstantType(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue,int bLazy);
 PH7_PRIVATE sxi32 VmEnforceTypedDefault(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue);
+PH7_PRIVATE ph7_value * PH7_VmDefCacheGet(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos);
+PH7_PRIVATE void PH7_VmDefCachePut(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos,ph7_value *pVal);
+PH7_PRIVATE ph7_value * PH7_VmResolvedDefaultCached(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr);
 PH7_PRIVATE sxi32 VmCheckTypedDefault(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue);
 PH7_PRIVATE int VmTypedDefaultRefusal(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue,SyBlob *pMsg);
 PH7_PRIVATE int VmConstantTypeRefusal(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr,ph7_value *pValue,SyBlob *pMsg);

@@ -3476,7 +3476,7 @@ PH7_PRIVATE sxi32 VmMountUserClass(
 	return VmMountUserClassMethods(&(*pVm),pClass);
 }
 /* The resolved default at hAttr position nPos of pClass, or 0 (aDefCache) */
-static ph7_value * VmDefCacheGet(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos)
+PH7_PRIVATE ph7_value * PH7_VmDefCacheGet(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos)
 {
 	sxu32 *aSlot = (sxu32 *)SySetBasePtr(&pClass->aDefCache);
 	if( nPos >= SySetUsed(&pClass->aDefCache) || aSlot[nPos] == 0 ){
@@ -3485,7 +3485,7 @@ static ph7_value * VmDefCacheGet(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos)
 	return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[nPos] - 1);
 }
 /* Keep a copy of pVal as the resolved default at hAttr position nPos */
-static void VmDefCachePut(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos,ph7_value *pVal)
+PH7_PRIVATE void PH7_VmDefCachePut(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos,ph7_value *pVal)
 {
 	sxu32 nZero = 0, *aSlot;
 	ph7_value *pKeep;
@@ -3501,6 +3501,36 @@ static void VmDefCachePut(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos,ph7_value *pV
 	PH7_MemObjStore(pVal,pKeep);
 	aSlot = (sxu32 *)SySetBasePtr(&pClass->aDefCache);
 	aSlot[nPos] = pKeep->nIdx + 1;
+}
+/*
+ * The default pClass's resolution left for the INSTANCE property pAttr, or 0 while
+ * the class has not resolved it. php reads a resolved class's updated default
+ * table, so a reader (get_class_vars(), getDefaultProperties(), getDefaultValue(),
+ * the export) that finds one here must not run the initializer -- nor say its
+ * deprecations -- again. The caller may be walking the same table, so its cursor
+ * is kept.
+ */
+PH7_PRIVATE ph7_value * PH7_VmResolvedDefaultCached(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr)
+{
+	SyHashEntry_Pr *pSaveCursor;
+	SyHashEntry *pEntry;
+	ph7_value *pFound = 0;
+	sxu32 nPos = 0;
+	if( pClass == 0 || SySetUsed(&pClass->aDefCache) < 1
+	 || (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT)) ){
+		return 0;
+	}
+	pSaveCursor = pClass->hAttr.pCurrent;
+	SyHashResetLoopCursor(&pClass->hAttr);
+	while( (pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
+		if( pEntry->pUserData == (void *)pAttr ){
+			pFound = PH7_VmDefCacheGet(&(*pVm),pClass,nPos);
+			break;
+		}
+		nPos++;
+	}
+	pClass->hAttr.pCurrent = pSaveCursor;
+	return pFound;
 }
 /*
  * Allocate a private frame for attributes of the given
@@ -3570,12 +3600,12 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 				 * of the throw/typed-default machinery below can apply either — a
 				 * literal cannot throw and the builder states the type itself. */
 				PH7_NativeLiteralValue(&(*pVm),pAttr->pNativeValue,pMemObj);
-			}else if( SySetUsed(&pAttr->aByteCode) > 0 && VmDefCacheGet(&(*pVm),pClass,nThisPos) ){
+			}else if( SySetUsed(&pAttr->aByteCode) > 0 && PH7_VmDefCacheGet(&(*pVm),pClass,nThisPos) ){
 				/* Resolved by an earlier `new` of this class: php copies the
 				 * class's updated default table, with no second evaluation (no
 				 * second deprecation, no second ini-dependent conversion) and no
 				 * second type check. */
-				PH7_MemObjStore(VmDefCacheGet(&(*pVm),pClass,nThisPos),pMemObj);
+				PH7_MemObjStore(PH7_VmDefCacheGet(&(*pVm),pClass,nThisPos),pMemObj);
 			}else if( SySetUsed(&pAttr->aByteCode) > 0 ){
 				/* Initialize attribute default value (any complex expression).
 				 * pConstEvalClass: self::CONST in a property default resolves
@@ -3638,7 +3668,7 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 				if( !bDefThrew ){
 					/* resolved: the class keeps it for every later instance (one
 					 * that threw stays unresolved, and is tried again, as php's) */
-					VmDefCachePut(&(*pVm),pClass,nThisPos,pMemObj);
+					PH7_VmDefCachePut(&(*pVm),pClass,nThisPos,pMemObj);
 				}
 			}else if( pAttr->iFlags & PH7_CLASS_ATTR_TYPED ){
 				/* Typed property without a default: mark uninitialized. Reading
@@ -6311,6 +6341,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 				pAttr->iFlags &= ~PH7_CLASS_ATTR_EVALING;
 			}
 			pClass->iFlags &= ~PH7_CLASS_CONSTS_DONE;
+			pClass->bDefsResolved = 0;
 		}
 		/* Restart object handle ids per exec so a reused VM (e.g. the -S server)
 		 * looks like a fresh process, matching PH7_VmMakeReady() -- before the

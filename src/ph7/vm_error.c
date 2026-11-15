@@ -5392,7 +5392,8 @@ PH7_PRIVATE int PH7_VmClassResolving(ph7_class *pClass)
 	for( pScan = pClass ; pScan ; pScan = pScan->pBase ){
 		pScan->iFlags |= PH7_CLASS_RESOLVED;
 	}
-	return (pClass->iFlags & PH7_CLASS_CONSTS_DONE) == 0 || VmClassStaticDeferPending(pClass);
+	return (pClass->iFlags & PH7_CLASS_CONSTS_DONE) == 0 || !pClass->bDefsResolved
+		|| VmClassStaticDeferPending(pClass);
 }
 /*
  * The constant half of php's class resolution: zend_update_class_constants
@@ -5631,42 +5632,62 @@ static int VmIsTypedInstanceDefault(ph7_class_attr *pAttr)
 }
 /*
  * The instance half of php's class resolution (zend_update_class_constants): every
- * typed INSTANCE default is evaluated and held to its type -- strictly, so an int
- * into a float widens and nothing else converts -- the base class first, and before
- * the static table. A default the compiler folded was checked there already; one it
- * could not (`float $f = K`, `string $s = K`) is answered here, the first time
- * anything resolves the class: `new`, a static-property access, get_class_vars(),
- * getDefaultProperties(). The pending set is collected before any initializer runs,
- * for the reason VmEvalDeferredStaticDefaults gives.
+ * INSTANCE default is evaluated once, the base class's table first, after the
+ * constants and before the static table, and the class keeps the result
+ * (aDefCache) for every instance it makes. A typed one is held to its type --
+ * strictly, so an int into a float widens and nothing else converts. This runs
+ * the first time anything resolves the class: `new`, a static-property access,
+ * get_class_vars(), getDefaultProperties() -- so a default's diagnostics are said
+ * there, in that order, and never again at a later `new`. A subclass evaluates
+ * its inherited defaults again, in its own table, as php's copy of them does.
+ * The pending set is collected before any initializer runs, for the reason
+ * VmEvalDeferredStaticDefaults gives.
  */
-static sxi32 VmCheckInstanceDefaults(ph7_vm *pVm,ph7_class *pClass)
+typedef struct VmPendingDef VmPendingDef;
+struct VmPendingDef {
+	ph7_class_attr *pAttr;
+	sxu32 nPos;   /* hAttr position: the aDefCache key */
+};
+static sxi32 VmResolveInstanceDefaults(ph7_vm *pVm,ph7_class *pClass)
 {
-	SySet aTyped; /* ph7_class_attr * , declaration order */
-	ph7_class_attr **apTyped;
+	SySet aPend; /* VmPendingDef , declaration order */
+	VmPendingDef *aDef;
 	SyHashEntry *pEntry;
-	sxu32 n,nUsed;
+	sxu32 n,nUsed,nPos = 0;
 	sxi32 rc = SXRET_OK;
-	if( pClass->pBase && VmClassStaticDeferPending(pClass->pBase) ){
-		rc = VmCheckInstanceDefaults(&(*pVm),pClass->pBase);
+	if( pClass->bDefsResolved ){
+		return SXRET_OK;
+	}
+	if( pClass->pBase ){
+		rc = VmResolveInstanceDefaults(&(*pVm),pClass->pBase);
 		if( rc != SXRET_OK ){
 			return rc;
 		}
 	}
-	SySetInit(&aTyped,&pVm->sAllocator,sizeof(ph7_class_attr *));
+	SySetInit(&aPend,&pVm->sAllocator,sizeof(VmPendingDef));
 	SyHashResetLoopCursor(&pClass->hAttr);
 	while( (pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
 		ph7_class_attr *pAttr = (ph7_class_attr *)pEntry->pUserData;
-		if( VmIsTypedInstanceDefault(pAttr) ){
-			rc = SySetPut(&aTyped,(const void *)&pAttr);
-			if( rc != SXRET_OK ){
-				break;
-			}
+		VmPendingDef sDef;
+		sDef.pAttr = pAttr;
+		sDef.nPos = nPos++;
+		if( (pAttr->iFlags & (PH7_CLASS_ATTR_STATIC|PH7_CLASS_ATTR_CONSTANT
+		                     |PH7_CLASS_ATTR_NATIVE_NOSLOT|PH7_CLASS_ATTR_NATIVE_LAZY
+		                     |PH7_CLASS_ATTR_HOOK_VIRTUAL)) != 0
+		 || pAttr->pNativeValue != 0
+		 || SySetUsed(&pAttr->aByteCode) < 1
+		 || PH7_VmDefCacheGet(&(*pVm),pClass,sDef.nPos) != 0 ){
+			continue;
+		}
+		rc = SySetPut(&aPend,(const void *)&sDef);
+		if( rc != SXRET_OK ){
+			break;
 		}
 	}
-	apTyped = (ph7_class_attr **)SySetBasePtr(&aTyped);
-	nUsed = SySetUsed(&aTyped);
+	aDef = (VmPendingDef *)SySetBasePtr(&aPend);
+	nUsed = SySetUsed(&aPend);
 	for( n = 0 ; rc == SXRET_OK && n < nUsed ; ++n ){
-		ph7_class_attr *pAttr = apTyped[n];
+		ph7_class_attr *pAttr = aDef[n].pAttr;
 		ph7_class *pSaveCtx = pVm->pConstEvalClass;
 		void *pSaveFrame = pVm->pConstEvalFrame;
 		sxu32 nSaveLazyLine = pVm->nLazyInitLine;
@@ -5691,12 +5712,19 @@ static sxi32 VmCheckInstanceDefaults(ph7_vm *pVm,ph7_class *pClass)
 		pVm->pConstEvalFrame = pSaveFrame;
 		if( rcExec == PH7_EXCEPTION || rcExec == PH7_ABORT ){
 			rc = rcExec;
-		}else{
+		}else if( pAttr->iFlags & PH7_CLASS_ATTR_TYPED ){
 			rc = VmEnforceTypedDefault(&(*pVm),pClass,pAttr,&sValue);
+		}
+		if( rc == SXRET_OK ){
+			PH7_VmDefCachePut(&(*pVm),pClass,aDef[n].nPos,&sValue);
 		}
 		PH7_MemObjRelease(&sValue);
 	}
-	SySetRelease(&aTyped);
+	SySetRelease(&aPend);
+	if( rc == SXRET_OK ){
+		/* one that threw stays unresolved, and is tried again, as php's */
+		pClass->bDefsResolved = 1;
+	}
 	return rc;
 }
 /*
@@ -5720,9 +5748,9 @@ PH7_PRIVATE void PH7_VmResolvedDefault(ph7_vm *pVm,ph7_class *pClass,ph7_class_a
 	VmCheckTypedDefault(&(*pVm),pOwner,pAttr,pValue);
 }
 /*
- * Materialize [pClass]'s static table, php's way: hold the typed instance defaults
- * to their types, evaluate whatever the mount pass deferred, then raise any
- * typed-default failure. Called by the sites php resolves a class at — the first
+ * Materialize [pClass]'s static table, php's way: evaluate its constants, then its
+ * instance defaults (held to their types), then whatever the mount pass deferred,
+ * then raise any typed-default failure. Called by the sites php resolves a class at — the first
  * static-PROPERTY access (read, write, isset; a class CONSTANT or a static METHOD
  * CALL does not materialize, php-exact), instantiation, get_class_vars() and
  * getDefaultProperties(). Returns SXRET_OK when the class is (or already was)
@@ -5732,13 +5760,13 @@ PH7_PRIVATE sxi32 PH7_VmMaterializeClassStatics(ph7_vm *pVm,ph7_class *pClass)
 {
 	int bLeft = 0;
 	sxi32 rc = VmEvalClassConstants(&(*pVm),pClass);
+	if( rc == SXRET_OK ){
+		rc = VmResolveInstanceDefaults(&(*pVm),pClass);
+	}
 	if( rc != SXRET_OK || !VmClassStaticDeferPending(pClass) ){
 		return rc;   /* the static table was whole already */
 	}
-	rc = VmCheckInstanceDefaults(&(*pVm),pClass);
-	if( rc == SXRET_OK ){
-		rc = VmEvalDeferredStaticDefaults(&(*pVm),pClass,&bLeft);
-	}
+	rc = VmEvalDeferredStaticDefaults(&(*pVm),pClass,&bLeft);
 	if( rc == SXRET_OK ){
 		rc = VmThrowDeferredStaticType(&(*pVm),pClass);
 	}
