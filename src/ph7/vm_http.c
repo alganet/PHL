@@ -134,24 +134,16 @@ PathSplit:
 	 if( pComp->nByte == 0 ){
 		 return SXRET_OK; /* Empty path */
 	 }
+	 /* The fragment ends the URI: a `?` past its `#` is part of it */
+	 if( SXRET_OK == SyByteFind(zUri,(sxu32)(zEnd-zUri),'#',&nPos) ){
+		 SyStringInitFromBuf(&pOut->sFragment,&zUri[nPos+1],(sxu32)(zEnd-&zUri[nPos+1]));
+		 zEnd = &zUri[nPos];
+		 pComp->nByte = nPos;
+	 }
 	 if( SXRET_OK == SyByteFind(zUri,(sxu32)(zEnd-zUri),'?',&nPos) ){
 		 pComp->nByte = nPos; /* Update path length */
 		 pComp = &pOut->sQuery;
 		 SyStringInitFromBuf(pComp,&zUri[nPos+1],(sxu32)(zEnd-&zUri[nPos+1]));
-	 }
-	 if( SXRET_OK == SyByteFind(zUri,(sxu32)(zEnd-zUri),'#',&nPos) ){
-		 /* Update path or query length */
-		 if( pComp == &pOut->sPath ){
-			 pComp->nByte = nPos;
-		 }else{
-			 if( &zUri[nPos] < (char *)SyStringData(pComp) ){
-				 /* Malformed syntax : Query must be present before fragment */
-				 return SXERR_SYNTAX;
-			 }
-			 pComp->nByte -= (sxu32)(zEnd - &zUri[nPos]);
-		 }
-		 pComp = &pOut->sFragment;
-		 SyStringInitFromBuf(pComp,&zUri[nPos+1],(sxu32)(zEnd-&zUri[nPos+1]))
 	 }
 	 return SXRET_OK;
  }

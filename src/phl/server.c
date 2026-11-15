@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 
 #ifndef __WINNT__
@@ -398,6 +399,7 @@ static void SendPhpErrorPage(ph7 *pEngine, ph7_socket sock, int iStatus, const c
 	SyBlob sBody;
 	SyBlobInit(&sBody, &pEngine->sAllocator);
 	switch( iStatus ){
+	case 400: zSentence = "Your browser sent a request that this server could not understand."; break;
 	case 405: zSentence = "Requested method not allowed."; break;
 	case 501: zSentence = "Request method not supported."; break;
 	case 404: zSentence = 0; break;
@@ -730,28 +732,124 @@ static int ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 	return 1;
 }
 /*
- * Extract the request method and URI path from the first line of the HTTP request.
- * E.g., "GET /foo/bar?q=1 HTTP/1.1\r\n..."
- * Writes the method to zMethod (up to nMethodSize) and path to zPath (up to nPathSize).
- * The path is the URI without the query string.
+ * The request target as sent (what php's log line names), up to its space.
+ */
+static void ExtractRequestTarget(const char *z, char *zOut, int nOut)
+{
+	int i;
+	while( *z && *z != ' ' ) z++;
+	while( *z == ' ' ) z++;
+	for( i = 0; *z && *z != ' ' && *z != '\r' && *z != '\n' && i < nOut - 1; z++, i++ ){
+		zOut[i] = *z;
+	}
+	zOut[i] = 0;
+}
+/*
+ * The request method, and the path php's server resolves (its parser's path
+ * part of the target, through normalize_vpath): an absolute URL's scheme,
+ * host and port dropped, cut at its query or fragment, raw-URL-decoded, its
+ * slashes collapsed and its `.` and `..` segments resolved (never above the
+ * root). *pbNul is set when the decoded path held a NUL (cut there). An
+ * absolute URL with no path leaves zPath empty.
  */
 static void ExtractRequestLine(const char *zRequest, char *zMethod, int nMethodSize,
-							   char *zPath, int nPathSize)
+							   char *zPath, int nPathSize, int *pbNul)
 {
 	const char *z = zRequest;
-	int i;
+	char *zOut, *zEnd, *p;
+	int i, n;
 	/* Extract method */
 	for( i = 0; *z && *z != ' ' && i < nMethodSize - 1; z++, i++ ){
 		zMethod[i] = *z;
 	}
 	zMethod[i] = 0;
-	/* Skip space */
+	while( *z && *z != ' ' ) z++;
 	while( *z == ' ' ) z++;
-	/* Extract path (stop at '?', ' ', or end) */
-	for( i = 0; *z && *z != '?' && *z != ' ' && *z != '\r' && i < nPathSize - 1; z++, i++ ){
-		zPath[i] = *z;
+	*pbNul = 0;
+	zPath[0] = 0;
+	if( ((unsigned char)*z | 0x20) >= 'a' && ((unsigned char)*z | 0x20) <= 'z' ){
+		/* scheme, then (php skips them unchecked) the two bytes after its
+		 * colon, the host and the port */
+		while( ((unsigned char)*z | 0x20) >= 'a' && ((unsigned char)*z | 0x20) <= 'z' ) z++;
+		if( *z == ':' ){
+			z++;
+			for( i = 0; i < 2 && *z; i++ ) z++;
+		}
+		while( (((unsigned char)*z | 0x20) >= 'a' && ((unsigned char)*z | 0x20) <= 'z')
+			|| (*z >= '0' && *z <= '9') || *z == '.' || *z == '-' ) z++;
+		if( *z == ':' ){
+			z++;
+			while( *z >= '0' && *z <= '9' ) z++;
+		}
+		if( *z != '/' ){
+			return;
+		}
 	}
-	zPath[i] = 0;
+	/* the path, raw-URL-decoded */
+	zOut = zPath;
+	for( n = 0; *z && *z != '?' && *z != '#' && *z != ' ' && *z != '\r' && *z != '\n' && n < nPathSize - 1; z++ ){
+		char c = *z;
+		if( c == '%' && isxdigit((unsigned char)z[1]) && isxdigit((unsigned char)z[2]) ){
+			char zHex[3] = { z[1], z[2], 0 };
+			c = (char)strtol(zHex, 0, 16);
+			z += 2;
+		}
+#ifdef __WINNT__
+		if( c == '\\' ) c = '/';
+#endif
+		if( c == 0 ){
+			/* a C path ends here, as php's stat() of it does */
+			*pbNul = 1;
+			break;
+		}
+		zOut[n++] = c;
+	}
+	zOut[n] = 0;
+	/* normalize_vpath: collapse the leading slashes to one, then walk the
+	 * segments */
+	zEnd = zPath + n;
+	p = zPath;
+	if( p < zEnd && *p == '/' ){
+		char *q = p;
+		while( q < zEnd && *q == '/' ) q++;
+		memmove(++p, q, (size_t)(zEnd - q));
+		zEnd -= q - p;
+	}
+	while( p < zEnd ){
+		char *q = p;
+		while( q < zEnd && *q != '/' ) q++;
+		if( q - p == 2 && p[0] == '.' && p[1] == '.' ){
+			if( p > zPath ){
+				--p;
+				for( ;; ){
+					if( p == zPath ){
+						if( *p == '/' ) p++;
+						break;
+					}
+					if( *(--p) == '/' ){
+						p++;
+						break;
+					}
+				}
+			}
+			while( q < zEnd && *q == '/' ) q++;
+			memmove(p, q, (size_t)(zEnd - q));
+			zEnd -= q - p;
+		}else if( q - p == 1 && p[0] == '.' ){
+			while( q < zEnd && *q == '/' ) q++;
+			memmove(p, q, (size_t)(zEnd - q));
+			zEnd -= q - p;
+		}else if( q < zEnd ){
+			char *r = q;
+			while( r < zEnd && *r == '/' ) r++;
+			p = q + 1;
+			memmove(p, r, (size_t)(zEnd - r));
+			zEnd -= r - p;
+		}else{
+			p = q;
+		}
+	}
+	*zEnd = 0;
 }
 /*
  * php's walk from a request path to the file that answers it
@@ -1167,9 +1265,9 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	char zVpath[PHL_MAX_PATH];
 	char zPathInfo[PHL_MAX_PATH];
 	long nFileSize;
-	int rc, bFound;
+	int rc, bFound, bNul;
 	/* Extract request line */
-	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
+	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri), &bNul);
 	g_zRequest = zRawRequest;
 	/* php's parser refuses a method that does not open with a capital letter
 	 * (the connection closes with no reply), and its server answers one it
@@ -1228,7 +1326,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 						g_nRouterOut = nOutputLen;
 					}
 				}
-				rc = TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo);
+				rc = zUri[0] ? TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo) : 0;
 				if( g_nRouterOut > 0 && !(rc > 0 && IsPhpFile(zVpath) && FileExists(zFilePath, &nFileSize)) ){
 					if( pVm->bProgramSentHeaders ){
 						SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0,
@@ -1260,7 +1358,8 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		/* Router compile failed or returned false: fall through */
 	}
 	/* Resolve URI to filesystem path */
-	rc = TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo);
+	/* an absolute URL with no path names nothing */
+	rc = zUri[0] ? TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo) : 0;
 	bFound = rc > 0 && FileExists(zFilePath, &nFileSize);
 	/* Anything but a script is php's static answer, which refuses the
 	 * methods that would change the resource before it looks for it -- a
@@ -1269,6 +1368,12 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		|| strcmp(zMethod, "PUT") == 0 || strcmp(zMethod, "PATCH") == 0) ){
 		SendPhpErrorPage(pEngine, client, 405, zRawRequest);
 		return 405;
+	}
+	/* a decoded NUL in a path that reached a file: php's translated path is
+	 * longer than the C string it opened, and it refuses */
+	if( bFound && bNul ){
+		SendPhpErrorPage(pEngine, client, 400, zRawRequest);
+		return 400;
 	}
 	if( bFound ){
 		if( IsPhpFile(zVpath) ){
@@ -1479,7 +1584,10 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char 
 			char zMethod[16];
 			char zUri[PHL_MAX_PATH];
 			/* Extract method and URI for logging */
-			ExtractRequestLine(zRequestBuf, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
+			int bNul;
+			ExtractRequestLine(zRequestBuf, zMethod, sizeof(zMethod), zUri, sizeof(zUri), &bNul);
+			/* php's log line names the target as sent */
+			ExtractRequestTarget(zRequestBuf, zUri, sizeof(zUri));
 			/* Get client address info */
 			PH7_NetAddrToString((struct sockaddr *)&clientAddr, zRemoteAddr, sizeof(zRemoteAddr));
 			iRemotePort = PH7_NetAddrPort((struct sockaddr *)&clientAddr);
