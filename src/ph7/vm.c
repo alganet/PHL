@@ -3464,6 +3464,33 @@ PH7_PRIVATE sxi32 VmMountUserClass(
 	}
 	return VmMountUserClassMethods(&(*pVm),pClass);
 }
+/* The resolved default at hAttr position nPos of pClass, or 0 (aDefCache) */
+static ph7_value * VmDefCacheGet(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos)
+{
+	sxu32 *aSlot = (sxu32 *)SySetBasePtr(&pClass->aDefCache);
+	if( nPos >= SySetUsed(&pClass->aDefCache) || aSlot[nPos] == 0 ){
+		return 0;
+	}
+	return (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[nPos] - 1);
+}
+/* Keep a copy of pVal as the resolved default at hAttr position nPos */
+static void VmDefCachePut(ph7_vm *pVm,ph7_class *pClass,sxu32 nPos,ph7_value *pVal)
+{
+	sxu32 nZero = 0, *aSlot;
+	ph7_value *pKeep;
+	while( SySetUsed(&pClass->aDefCache) <= nPos ){
+		if( SySetPut(&pClass->aDefCache,(const void *)&nZero) != SXRET_OK ){
+			return;
+		}
+	}
+	pKeep = PH7_ReserveMemObj(&(*pVm));
+	if( pKeep == 0 ){
+		return;
+	}
+	PH7_MemObjStore(pVal,pKeep);
+	aSlot = (sxu32 *)SySetBasePtr(&pClass->aDefCache);
+	aSlot[nPos] = pKeep->nIdx + 1;
+}
 /*
  * Allocate a private frame for attributes of the given
  * class instance (Object in the PHP jargon).
@@ -3480,10 +3507,12 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 	int bDefThrew = 0; /* one throw per instantiation: php aborts construction
 	                    * at the FIRST bad default; a second registered throw
 	                    * would escape the catch as an uncaught fatal. */
+	sxu32 nPos = 0;   /* hAttr position: this walk's own, a nested `new` keeps its own */
 	/* Install class attribute in the private frame associated with this instance */
 	SyHashResetLoopCursor(&pClass->hAttr);
 	while( (pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
 		VmClassAttr *pVmAttr;
+		sxu32 nThisPos = nPos++;
 		/* The KEY the class filed it under, not the attribute's own name: an
 		 * inherited PRIVATE instance property lives under php's mangled storage
 		 * name (PH7_ClassAttrStorageName), which is what keeps a base's `$q` and a
@@ -3530,6 +3559,12 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 				 * of the throw/typed-default machinery below can apply either — a
 				 * literal cannot throw and the builder states the type itself. */
 				PH7_NativeLiteralValue(&(*pVm),pAttr->pNativeValue,pMemObj);
+			}else if( SySetUsed(&pAttr->aByteCode) > 0 && VmDefCacheGet(&(*pVm),pClass,nThisPos) ){
+				/* Resolved by an earlier `new` of this class: php copies the
+				 * class's updated default table, with no second evaluation (no
+				 * second deprecation, no second ini-dependent conversion) and no
+				 * second type check. */
+				PH7_MemObjStore(VmDefCacheGet(&(*pVm),pClass,nThisPos),pMemObj);
 			}else if( SySetUsed(&pAttr->aByteCode) > 0 ){
 				/* Initialize attribute default value (any complex expression).
 				 * pConstEvalClass: self::CONST in a property default resolves
@@ -3588,6 +3623,11 @@ PH7_PRIVATE sxi32 PH7_VmCreateClassInstanceFrame(
 						VmBoundaryPark(&(*pVm),rcDef);
 						bDefThrew = 1;
 					}
+				}
+				if( !bDefThrew ){
+					/* resolved: the class keeps it for every later instance (one
+					 * that threw stays unresolved, and is tried again, as php's) */
+					VmDefCachePut(&(*pVm),pClass,nThisPos,pMemObj);
 				}
 			}else if( pAttr->iFlags & PH7_CLASS_ATTR_TYPED ){
 				/* Typed property without a default: mark uninitialized. Reading

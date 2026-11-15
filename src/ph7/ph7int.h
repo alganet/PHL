@@ -2853,6 +2853,11 @@ struct ph7_class
 	SyString sDoc;        /* Doc-comment preceding the declaration (duplicated; empty = none) */
 	SySet aAttrs;         /* Declared #[...] attributes (ph7_attribute records) */
 	sxu32 nEnumBacking;   /* Enum backing type: 0 = pure/not an enum, MEMOBJ_INT or MEMOBJ_STRING */
+	SySet aDefCache;      /* sxu32 per hAttr position: 1 + the aMemObj slot holding that instance
+	                       * property's RESOLVED default, 0 while unresolved. php resolves a
+	                       * class's defaults once (zend_update_class_constants) and copies
+	                       * them into every later instance, so a default's diagnostics and
+	                       * its ini-dependent result belong to the first `new` alone. */
 	SySet aEnumCases;     /* Enum cases (ph7_class_attr *) in declaration order. Case singletons
 	                       * materialize lazily and INDIVIDUALLY on first access (php 8.1: a broken
 	                       * sibling case does not poison a valid one); an unmaterialized case has

@@ -56,6 +56,7 @@ PH7_PRIVATE ph7_class * PH7_NewRawClass(ph7_vm *pVm,const SyString *pName,sxu32 
 	SySetInit(&pClass->aTrait,&pVm->sAllocator,sizeof(ph7_class *));
 	SySetInit(&pClass->aAttrs,&pVm->sAllocator,sizeof(ph7_attribute));
 	SySetInit(&pClass->aEnumCases,&pVm->sAllocator,sizeof(ph7_class_attr *));
+	SySetInit(&pClass->aDefCache,&pVm->sAllocator,sizeof(sxu32));
 	pClass->nLine = nLine;
 	if( pVm->bCompilingBuiltin ){
 		/* Defined by an embedded builtin chunk: internal, no defining file.
