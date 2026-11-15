@@ -5824,7 +5824,7 @@ static ph7_hashmap * ParseStrDescend(ph7_context *pCtx,ph7_hashmap *pMap,
 	return (pSlot && (pSlot->iFlags & MEMOBJ_HASHMAP)) ? (ph7_hashmap *)pSlot->x.pOther : 0;
 }
 static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
-	ph7_value *pVal,int nMaxNest)
+	ph7_value *pVal,int nMaxNest,int bCookie)
 {
 	ph7_hashmap *pCur = (ph7_hashmap *)pTarget->x.pOther;
 	ph7_value *pIdxKey;
@@ -5913,8 +5913,15 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 	if( index == 0 ){
 		PH7_HashmapInsert(pCur,0,pVal);
 	}else{
+		ph7_hashmap_node *pHave = 0;
 		ph7_value_reset_string_cursor(pIdxKey);
 		ph7_value_string(pIdxKey,index,(int)SyStrlen(index));
+		if( bCookie && pCur == (ph7_hashmap *)pTarget->x.pOther
+		 && PH7_HashmapLookup(pCur,pIdxKey,&pHave) == SXRET_OK ){
+			/* php keeps the FIRST of two cookies with one plain name (rfc2965:
+			 * the more specific path is listed first) */
+			return;
+		}
 		PH7_HashmapInsert(pCur,pIdxKey,pVal);
 	}
 }
@@ -6011,7 +6018,7 @@ PH7_PRIVATE sxi64 PH7_ParseQueryString(ph7_context *pCtx,const char *zIn,int nBy
 		}
 		SyBlobAppend(&sName,"\0",sizeof(char));   /* the walk is C-string based */
 		ph7_value_string(pVal,(const char *)SyBlobData(&sValue),(int)SyBlobLength(&sValue));
-		ParseStrRegister(pCtx,pArray,(char *)SyBlobData(&sName),pVal,(int)nMaxNest);
+		ParseStrRegister(pCtx,pArray,(char *)SyBlobData(&sName),pVal,(int)nMaxNest,0);
 		ph7_value_reset_string_cursor(pVal);
 	}
 	SyBlobRelease(&sSep);
@@ -6019,6 +6026,69 @@ PH7_PRIVATE sxi64 PH7_ParseQueryString(ph7_context *pCtx,const char *zIn,int nBy
 	SyBlobRelease(&sValue);
 	ph7_context_release_value(pCtx,pVal);
 	return nCount;
+}
+/*
+ * A Cookie: header into pArray, as php's php_default_treat_data(PARSE_COOKIE)
+ * does: `;` separates, leading spaces of a name are dropped (and an empty name
+ * skipped), the NAME is not url-decoded while the value is RAW-decoded (a `+`
+ * stays a plus), the name then goes through the same bracket and mangling rules
+ * as a query's, and a plain name already set keeps its first value.
+ */
+PH7_PRIVATE void PH7_ParseCookieString(ph7_context *pCtx,const char *zIn,int nByte,ph7_value *pArray)
+{
+	ph7_value *pVal;
+	SyBlob sName,sValue;
+	sxi64 nCount = 0,nMaxVars,nMaxNest;
+	int i = 0;
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pVal == 0 ){
+		return;
+	}
+	nMaxVars = PH7_VmIniGetInt(pCtx->pVm,"max_input_vars",1000);
+	nMaxNest = PH7_VmIniGetInt(pCtx->pVm,"max_input_nesting_level",64);
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sValue,&pCtx->pVm->sAllocator);
+	while( i < nByte && zIn[i] ){
+		int iStart,iEq = -1;
+		while( i < nByte && zIn[i] == ';' ){
+			i++;
+		}
+		if( i >= nByte || zIn[i] == 0 ){
+			break;
+		}
+		iStart = i;
+		while( i < nByte && zIn[i] && zIn[i] != ';' ){
+			if( zIn[i] == '=' && iEq < 0 ){
+				iEq = i;
+			}
+			i++;
+		}
+		while( iStart < i && SyisSpace((unsigned char)zIn[iStart]) ){
+			iStart++;
+		}
+		if( iStart == i || iStart == iEq ){
+			continue;
+		}
+		if( ++nCount > nMaxVars ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Input variables exceeded %qd. To increase the limit change "
+				"max_input_vars in php.ini.",nMaxVars);
+			break;
+		}
+		SyBlobReset(&sName);
+		SyBlobReset(&sValue);
+		SyBlobAppend(&sName,&zIn[iStart],(sxu32)((iEq >= 0 ? iEq : i) - iStart));
+		if( iEq >= 0 && i > iEq + 1 ){
+			SyUriDecode(&zIn[iEq + 1],(sxu32)(i - (iEq + 1)),UriBlobConsumer,&sValue,FALSE);
+		}
+		SyBlobAppend(&sName,"\0",sizeof(char));
+		ph7_value_string(pVal,(const char *)SyBlobData(&sValue),(int)SyBlobLength(&sValue));
+		ParseStrRegister(pCtx,pArray,(char *)SyBlobData(&sName),pVal,(int)nMaxNest,1);
+		ph7_value_reset_string_cursor(pVal);
+	}
+	SyBlobRelease(&sName);
+	SyBlobRelease(&sValue);
+	ph7_context_release_value(pCtx,pVal);
 }
 /*
  * void parse_str(string $string, array &$result)

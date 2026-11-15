@@ -9760,6 +9760,7 @@ PH7_PRIVATE int PH7_builtin_urlencode(ph7_context *pCtx,int nArg,ph7_value **apA
 PH7_PRIVATE int PH7_builtin_rawurlencode(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_http_build_query(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int PH7_builtin_parse_str(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE void PH7_ParseCookieString(ph7_context *pCtx,const char *zIn,int nByte,ph7_value *pArray);
 PH7_PRIVATE sxi64 PH7_ParseQueryString(ph7_context *pCtx,const char *zIn,int nByte,
 	ph7_value *pArray,int bCountOnly,void (*xConv)(ph7_context *,SyBlob *,void *),void *pConvArg);
 PH7_PRIVATE int PH7_builtin_urldecode(ph7_context *pCtx,int nArg,ph7_value **apArg);

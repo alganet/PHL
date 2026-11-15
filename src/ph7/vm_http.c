@@ -383,6 +383,29 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 pGet = PH7_VmExtractSuper(&(*pVm),"_GET",sizeof("_GET")-1);
 	 }
 	 pRequest = PH7_VmExtractSuper(&(*pVm),"_REQUEST",sizeof("_REQUEST")-1);
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 {
+		 /* php's own GET/POST parser (php_default_treat_data): `+` and %XX
+		  * decoded, brackets make nested arrays, a dot or a space in a base name
+		  * becomes `_` -- the same walk parse_str() takes */
+		 ph7_context sCtx;
+		 ph7_value sOut;
+		 SXUNUSED(pWorker);
+		 PH7_MemObjInit(pVm,&sOut);
+		 VmInitCallContext(&sCtx,pVm,0,&sOut,0);
+		 if( pGet && (pGet->iFlags & MEMOBJ_HASHMAP) ){
+			 PH7_ParseQueryString(&sCtx,pQuery->zString,(int)pQuery->nByte,pGet,FALSE,0,0);
+		 }
+		 if( pRequest && (pRequest->iFlags & MEMOBJ_HASHMAP) ){
+			 PH7_ParseQueryString(&sCtx,pQuery->zString,(int)pQuery->nByte,pRequest,FALSE,0,0);
+		 }
+		 VmReleaseCallContext(&sCtx);
+		 PH7_MemObjRelease(&sOut);
+		 SXUNUSED(zEnd); SXUNUSED(zIn); SXUNUSED(zPtr); SXUNUSED(nBlobOfft);
+		 SXUNUSED(sName); SXUNUSED(sValue);
+		 return SXRET_OK;
+	 }
+#endif
 	 /* Split up the raw query */
 	 for(;;){
 		 /* Jump leading white spaces */
@@ -481,6 +504,21 @@ static sxi32 VmGetNextLine(SyString *pCursor,SyString *pCurrent)
 		 /* $_COOKIE superglobal not available */
 		 return SXERR_NOTFOUND;
 	 }
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	 {
+		 /* php_default_treat_data(PARSE_COOKIE) (PH7_ParseCookieString) */
+		 ph7_context sCtx;
+		 ph7_value sOut;
+		 SXUNUSED(pWorker); SXUNUSED(zPtr); SXUNUSED(zDelimiter); SXUNUSED(zEnd);
+		 SXUNUSED(sName); SXUNUSED(sValue); SXUNUSED(nOfft);
+		 PH7_MemObjInit(pVm,&sOut);
+		 VmInitCallContext(&sCtx,pVm,0,&sOut,0);
+		 PH7_ParseCookieString(&sCtx,zIn,(int)nByte,pCookie);
+		 VmReleaseCallContext(&sCtx);
+		 PH7_MemObjRelease(&sOut);
+		 return SXRET_OK;
+	 }
+#endif
 	 for(;;){
 		  /* Jump leading white spaces */
 		 while( zIn < zEnd && SyisSpace(zIn[0]) ){
@@ -582,7 +620,9 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 		 (iMethod == HTTP_METHOD_HEAD ?  "HEAD" : "OTHER"))),
 		 -1 /* Compute attribute length automatically */
 		 );
-	 if( SyStringLength(&sUri.sQuery) > 0 && iMethod == HTTP_METHOD_GET ){
+	 /* php fills $_GET from the query string whatever the method (a POST to
+	  * `/form?step=2` has both), and QUERY_STRING with it */
+	 if( SyStringLength(&sUri.sQuery) > 0 ){
 		 pValue = &sUri.sQuery;
 		 /* 'QUERY_STRING': The query string, if any, via which the page was accessed */
 		 ph7_vm_config(pVm,
