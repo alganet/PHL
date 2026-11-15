@@ -1164,6 +1164,17 @@ static int ServerCompileCapture(const void *pOut, unsigned int nLen, void *pUser
 	return PH7_OK;
 }
 /*
+ * What the modules' startup displays, before there is any request: the
+ * server's own standard output.
+ */
+static int StartupOutput(const void *pOutput, unsigned int nLen, void *pUserData)
+{
+	(void)pUserData;
+	fwrite(pOutput, 1, nLen, stdout);
+	fflush(stdout);
+	return PH7_OK;
+}
+/*
  * Answer a request whose script did not compile, as php's request would have
  * ended (php_error_cb's bail-out): the response a fresh request starts with
  * (X-Powered-By, the default Content-type), carrying what the compile
@@ -1497,6 +1508,26 @@ int phl_serve(const char *zHost, int iPort, const char *zDocRootArg, const char 
 	 * request. */
 	if( xConfigure ){
 		xConfigure(pEngine, pConfigArg);
+	}
+	/* php starts its modules once, before it listens, and says what their
+	 * startup raised on its own output; a module that refuses to start (a
+	 * browscap file it cannot open) ends the server there, with php's 254 */
+	{
+		ph7_vm *pVm = 0;
+		if( ph7_compile_v2(pEngine, "", 0, &pVm, 0) == PH7_OK && pVm != 0 ){
+			int bAbort;
+			ph7_vm_config(pVm, PH7_VM_CONFIG_OUTPUT, StartupOutput, (void *)0);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_STREAM, ServerErrConsumer, (void *)0);
+			ph7_vm_config(pVm, PH7_VM_CONFIG_ERR_REPORT);
+			ph7_vm_exec(pVm, 0);
+			bAbort = pVm->bStartupAbort;
+			ph7_vm_release(pVm);
+			if( bAbort ){
+				ph7_release(pEngine);
+				PH7_NetCleanup();
+				return 254;
+			}
+		}
 	}
 	/* A compile's two diagnostic copies: the log one to this server's log,
 	 * the display one caught for the request it belongs to. */
