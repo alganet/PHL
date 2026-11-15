@@ -562,6 +562,10 @@ static int PHPStreamData_Open(const char *zName,int iMode,ph7_value *pResource,v
 	pData->bTemp = bTemp;
 	pData->nMaxMem = nMaxMem;
 	pData->bReadOnly = iMode == PH7_IO_STREAM_INPUT;
+	if( iMode == PH7_IO_STREAM_INPUT && pResource && pResource->pVm ){
+		/* the first open takes the body from the client */
+		pResource->pVm->bHttpBodyTaken = 1;
+	}
 	if( iMode == PH7_IO_STREAM_INPUT && pResource && pResource->pVm
 	 && SyBlobLength(&pResource->pVm->sHttpBody) > 0 ){
 		/* a server request's body: every open reads it from the start */

@@ -4336,6 +4336,7 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	SyBlobInit(&pVm->sSessStartFile,&pVm->sAllocator);
 	SyBlobInit(&pVm->sIniStartup,&pVm->sAllocator);
 	SyBlobInit(&pVm->sHttpBody,&pVm->sAllocator);
+	SyBlobInit(&pVm->sHttpCType,&pVm->sAllocator);
 	SyBlobAppend(&pVm->sSessName,"PHPSESSID",sizeof("PHPSESSID")-1);
 	SySetInit(&pVm->aAutoload,&pVm->sAllocator,sizeof(VmAutoloadCB));
 	SyBlobInit(&pVm->sAutoloadExt,&pVm->sAllocator);

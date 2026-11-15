@@ -722,6 +722,7 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 	  * Content-Length, whatever the method -- except a multipart one, which php
 	  * consumes itself while it builds $_POST and $_FILES */
 	 SyBlobReset(&pVm->sHttpBody);
+	 SyBlobReset(&pVm->sHttpCType);
 	 {
 		 SyString *pLen = VmHttpExtractHeaderValue(&sHeader,"Content-Length",sizeof("Content-Length") - 1);
 		 SyString *pType = VmHttpExtractHeaderValue(&sHeader,"Content-Type",sizeof("Content-Type") - 1);
@@ -729,6 +730,15 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 if( pLen ){
 			 SyStrToInt32(pLen->zString,pLen->nByte,(void *)&iLen,0);
 		 }
+		 /* what request_parse_body() asks of the request (SG(request_info)) */
+		 pVm->bHttpCType = pType != 0;
+		 if( pType ){
+			 SyBlobAppend(&pVm->sHttpCType,pType->zString,pType->nByte);
+		 }
+		 pVm->nHttpCLen = iLen;
+		 pVm->bHttpPost = iMethod == HTTP_METHOD_POST;
+		 /* php's SAPI reads a POST that names its type at request startup */
+		 pVm->bHttpBodyTaken = pVm->bHttpPost && pType != 0;
 		 if( iLen > 0 && !(pType && pType->nByte >= sizeof("multipart/form-data") - 1
 			 && SyStrnicmp(pType->zString,"multipart/form-data",sizeof("multipart/form-data") - 1) == 0) ){
 			 /* from the RAW request: the parse above trims it, and a body's own

@@ -2345,8 +2345,9 @@ static int vm_builtin_ini_parse_quantity(ph7_context *pCtx,int nArg,ph7_value **
  * ini_parse_quantity() does -- an integer is taken, anything else is a
  * ValueError naming its type. Then the request's content type: the CLI has
  * none (the CONTENT_TYPE environment variable is not the request's), so the
- * answer is php's RequestParseBodyException. The -S server's request bodies
- * are not parsed through this door here.
+ * answer is php's RequestParseBodyException; a -S request's urlencoded body
+ * is parsed as php's POST handler reads it (a multipart one's fields and
+ * files are not parsed here: its body is consumed and both arrays are empty).
  */
 static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -2354,6 +2355,9 @@ static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **
 		"max_file_uploads", "max_input_vars", "max_multipart_body_parts",
 		"post_max_size", "upload_max_filesize"
 	};
+	ph7_vm *pVm = pCtx->pVm;
+	sxi64 aOpt[SX_ARRAYSIZE(azOpt)];
+	int abOpt[SX_ARRAYSIZE(azOpt)] = { 0, 0, 0, 0, 0 };
 	if( nArg > 0 && ph7_value_is_array(apArg[0]) ){
 		ph7_hashmap *pMap = (ph7_hashmap *)apArg[0]->x.pOther;
 		ph7_hashmap_node *pEntry = pMap->pFirst;
@@ -2389,7 +2393,8 @@ static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **
 				const char *zStr = ph7_value_to_string(pVal,&nStr);
 				SyBlob sErr;
 				SyBlobInit(&sErr,&pCtx->pVm->sAllocator);
-				(void)IqParse(zStr,(sxu32)nStr,&sErr);
+				aOpt[k] = IqParse(zStr,(sxu32)nStr,&sErr);
+				abOpt[k] = 1;
 				if( SyBlobLength(&sErr) > 0 ){
 					SyBlobNullAppend(&sErr);
 					PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sErr));
@@ -2399,10 +2404,83 @@ static int vm_builtin_request_parse_body(ph7_context *pCtx,int nArg,ph7_value **
 				char zGiven[64];
 				return PH7_VmThrowException(pCtx,"ValueError","Invalid %s value in $options argument",
 					VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+			}else{
+				aOpt[k] = ph7_value_to_int64(pVal);
+				abOpt[k] = 1;
 			}
 		}
 	}
-	return PH7_VmThrowException(pCtx,"RequestParseBodyException","Request does not provide a content type");
+	if( !pVm->bHttpContext || !pVm->bHttpCType ){
+		/* the CLI has none (the CONTENT_TYPE environment variable is not the
+		 * request's) */
+		return PH7_VmThrowException(pCtx,"RequestParseBodyException","Request does not provide a content type");
+	}
+	{
+		/* sapi_read_post_data: the type lowercased and cut at `;`, `,` or a
+		 * space names the reader. The body comes from the client ONCE: a read
+		 * after the first finds nothing. */
+		const char *zType = (const char *)SyBlobData(&pVm->sHttpCType);
+		sxu32 nType = SyBlobLength(&pVm->sHttpCType),nCut = 0;
+		int bUrl,bMulti;
+		ph7_value *pPost,*pFiles,*pPair;
+		while( nCut < nType && zType[nCut] != ';' && zType[nCut] != ',' && zType[nCut] != ' ' ){
+			nCut++;
+		}
+		bUrl = nCut == sizeof("application/x-www-form-urlencoded") - 1
+			&& SyStrnicmp(zType,"application/x-www-form-urlencoded",nCut) == 0;
+		bMulti = nCut == sizeof("multipart/form-data") - 1
+			&& SyStrnicmp(zType,"multipart/form-data",nCut) == 0;
+		if( bUrl ){
+			/* sapi_read_standard_form_data refuses a body over post_max_size
+			 * before reading it */
+			sxi64 nMax;
+			if( abOpt[3] ){
+				nMax = aOpt[3];
+			}else{
+				SyBlob sMax,sErr;
+				SyBlobInit(&sMax,&pVm->sAllocator);
+				SyBlobInit(&sErr,&pVm->sAllocator);
+				PH7_VmIniGetStr(pVm,"post_max_size",&sMax);
+				nMax = IqParse((const char *)SyBlobData(&sMax),SyBlobLength(&sMax),&sErr);
+				SyBlobRelease(&sMax);
+				SyBlobRelease(&sErr);
+			}
+			if( nMax > 0 && pVm->nHttpCLen > nMax ){
+				ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+					"POST Content-Length of %qd bytes exceeds the limit of %qd bytes",pVm->nHttpCLen,nMax);
+			}else if( pVm->bHttpBodyTaken ){
+				SyBlobReset(&pVm->sHttpBody);
+			}else{
+				pVm->bHttpBodyTaken = 1;
+			}
+		}else if( bMulti || pVm->bHttpPost ){
+			/* the multipart parser reads the client itself, and a POST of any
+			 * other type is swallowed whole (php_default_post_reader) */
+			if( pVm->bHttpBodyTaken || bMulti ){
+				SyBlobReset(&pVm->sHttpBody);
+			}
+			pVm->bHttpBodyTaken = 1;
+		}
+		if( !bUrl && !bMulti ){
+			return PH7_VmThrowException(pCtx,"RequestParseBodyException","Content-Type \"%.*s\" is not supported",
+				(int)nType,zType);
+		}
+		pPost = ph7_context_new_array(pCtx);
+		pFiles = ph7_context_new_array(pCtx);
+		pPair = ph7_context_new_array(pCtx);
+		if( pPost == 0 || pFiles == 0 || pPair == 0 ){
+			PH7_ContextMemoryError(pCtx);
+			return PH7_OK;
+		}
+		if( bUrl && pVm->bHttpBodyTaken ){
+			PH7_ParsePostBody(pCtx,(const char *)SyBlobData(&pVm->sHttpBody),(int)SyBlobLength(&pVm->sHttpBody),
+				pPost,abOpt[1] ? aOpt[1] : PH7_VmIniGetInt(pVm,"max_input_vars",1000));
+		}
+		ph7_array_add_elem(pPair,0,pPost);
+		ph7_array_add_elem(pPair,0,pFiles);
+		ph7_result_value(pCtx,pPair);
+	}
+	return PH7_OK;
 }
 PH7_PRIVATE sxi32 PH7_VmInstallIni(ph7_vm *pVm)
 {

@@ -5980,6 +5980,58 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 	}
 }
 /*
+ * A urlencoded request body into pArray the way php's standard POST handler
+ * reads it (php_std_post_handler/add_post_vars): fields split at `&` alone
+ * (arg_separator.input is the query string's), the name ends at the first
+ * `=`, both halves url-decoded; a field is registered BEFORE it is counted,
+ * so the one past nMaxVars is kept when the warning stops the walk.
+ */
+PH7_PRIVATE void PH7_ParsePostBody(ph7_context *pCtx,const char *zIn,int nByte,
+	ph7_value *pArray,sxi64 nMaxVars)
+{
+	const char *zEnd = zIn + nByte;
+	ph7_value *pVal;
+	SyBlob sName,sValue;
+	sxi64 nCount = 0,nMaxNest;
+	pVal = ph7_context_new_scalar(pCtx);
+	if( pVal == 0 ){
+		PH7_ContextMemoryError(pCtx);
+		return;
+	}
+	nMaxNest = PH7_VmIniGetInt(pCtx->pVm,"max_input_nesting_level",64);
+	SyBlobInit(&sName,&pCtx->pVm->sAllocator);
+	SyBlobInit(&sValue,&pCtx->pVm->sAllocator);
+	while( zIn < zEnd ){
+		const char *zSep = (const char *)memchr(zIn,'&',(size_t)(zEnd - zIn));
+		const char *zEq;
+		if( zSep == 0 ){
+			zSep = zEnd;
+		}
+		zEq = (const char *)memchr(zIn,'=',(size_t)(zSep - zIn));
+		SyBlobReset(&sName);
+		SyBlobReset(&sValue);
+		SyUriDecode(zIn,(sxu32)((zEq ? zEq : zSep) - zIn),UriBlobConsumer,&sName,TRUE);
+		if( zEq && zSep > zEq + 1 ){
+			SyUriDecode(zEq + 1,(sxu32)(zSep - (zEq + 1)),UriBlobConsumer,&sValue,TRUE);
+		}
+		if( SyBlobLength(&sName) > 0 ){
+			SyBlobAppend(&sName,"\0",sizeof(char));
+			ph7_value_string(pVal,(const char *)SyBlobData(&sValue),(int)SyBlobLength(&sValue));
+			ParseStrRegister(pCtx,pArray,(char *)SyBlobData(&sName),pVal,(int)nMaxNest,0);
+			ph7_value_reset_string_cursor(pVal);
+		}
+		zIn = zSep + (zSep < zEnd);
+		if( ++nCount > nMaxVars ){
+			ph7_context_throw_error_format(pCtx,PH7_CTX_WARNING,
+				"Input variables exceeded %qd. To increase the limit change "
+				"max_input_vars in php.ini.",nMaxVars);
+			break;
+		}
+	}
+	SyBlobRelease(&sName);
+	SyBlobRelease(&sValue);
+}
+/*
  * Parse a query string into pArray the way php's own GET/POST parser does, and
  * answer how many fields it held. xConv, when given, rewrites each url-decoded
  * name and value in place before the name is parsed for brackets -- which is
