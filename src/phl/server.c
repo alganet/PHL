@@ -273,7 +273,68 @@ static int ReadRequest(ph7_socket sock, char *zBuf, int nBufSize)
  * SG(request_info).headers_only).
  */
 static int g_bHeadOnly = 0;
+/* The request being answered, as read */
+static const char *g_zRequest = "";
 static const char *StatusReason(int iStatus);
+static int RequestProtocol(const char *zRequest);
+/*
+ * php's essential headers (append_essential_headers), which open every reply
+ * after its status line: the request's Host (several joined by ", "), the
+ * Date unless the script sent one, and Connection: close.
+ */
+static void SendEssentialHeaders(ph7_socket sock, int bDate)
+{
+	static const char *azDay[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+	static const char *azMon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+		"Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+	const char *z = g_zRequest;
+	int bHost = 0;
+	char zLine[128];
+	int nLine;
+	/* the header lines: past the request line, up to the blank line */
+	while( *z && *z != '\n' ) z++;
+	while( *z == '\n' ){
+		const char *zVal, *zEnd;
+		z++;
+		if( *z == '\r' || *z == '\n' || *z == 0 ) break;
+		zEnd = z;
+		while( *zEnd && *zEnd != '\n' ) zEnd++;
+		if( zEnd - z >= 5 && SyStrnicmp(z, "Host:", 5) == 0 ){
+			zVal = z + 5;
+			while( zVal < zEnd && (*zVal == ' ' || *zVal == '\t') ) zVal++;
+			PH7_NetSendAll(sock, bHost ? ", " : "Host: ", bHost ? 2 : 6);
+			PH7_NetSendAll(sock, zVal, (int)(zEnd - zVal - (zEnd > zVal && zEnd[-1] == '\r')));
+			bHost = 1;
+		}
+		z = zEnd;
+	}
+	if( bHost ){
+		PH7_NetSendAll(sock, "\r\n", 2);
+	}
+	if( bDate ){
+		time_t now = time(0);
+		struct tm tm_buf;
+#ifdef __WINNT__
+		gmtime_s(&tm_buf, &now);
+#else
+		gmtime_r(&now, &tm_buf);
+#endif
+		nLine = snprintf(zLine, sizeof(zLine), "Date: %s, %02d %s %04d %02d:%02d:%02d GMT\r\n",
+			azDay[tm_buf.tm_wday], tm_buf.tm_mday, azMon[tm_buf.tm_mon], tm_buf.tm_year + 1900,
+			tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+		PH7_NetSendAll(sock, zLine, nLine);
+	}
+	PH7_NetSendAll(sock, "Connection: close\r\n", 19);
+}
+/* The status line in the request's own HTTP version */
+static void SendStatusLine(ph7_socket sock, int iStatus, const char *zReason)
+{
+	char zLine[128];
+	int iProto = RequestProtocol(g_zRequest);
+	int nLine = snprintf(zLine, sizeof(zLine), "HTTP/%d.%d %d %s\r\n",
+		iProto / 100, iProto % 100, iStatus, zReason);
+	PH7_NetSendAll(sock, zLine, nLine);
+}
 /*
  * Send an HTTP response with headers.
  */
@@ -283,15 +344,15 @@ static void SendResponseEx(ph7_socket sock, int iStatus, const char *zStatus,
 {
 	char zHeader[512];
 	int nHeader;
+	SendStatusLine(sock, iStatus, zStatus);
+	SendEssentialHeaders(sock, 1);
 	nHeader = snprintf(zHeader, sizeof(zHeader),
-		"HTTP/1.1 %d %s\r\n"
+		"X-Powered-By: PHP/" PHP_COMPAT_VERSION "\r\n"
 		"Content-Type: %s\r\n"
 		"Content-Length: %d\r\n"
 		"%s"
-		"Connection: close\r\n"
-		"Server: PHL/" PH7_VERSION "\r\n"
 		"\r\n",
-		iStatus, zStatus, zContentType, nBodyLen, zExtra);
+		zContentType, nBodyLen, zExtra);
 	if( nHeader > (int)sizeof(zHeader) - 1 ) nHeader = (int)sizeof(zHeader) - 1;
 	PH7_NetSendAll(sock, zHeader, nHeader);
 	if( pBody && nBodyLen > 0 && !g_bHeadOnly ){
@@ -453,8 +514,16 @@ typedef struct VmResponseCtx VmResponseCtx;
 struct VmResponseCtx {
 	ph7_socket sock;
 	int bHasContentType;
-	int bHasContentLength;
 };
+/* Whether the script sent its own Date (php's test: a line longer than the
+ * name, opening with it) */
+static int VmResponseDateCB(const char *zLine, unsigned int nLine, void *pUserData)
+{
+	if( nLine > 5 && SyStrnicmp(zLine, "Date:", 5) == 0 ){
+		*(int *)pUserData = 1;
+	}
+	return PH7_OK;
+}
 /* One header line, as the script wrote it. The name is what precedes its colon. */
 static int VmResponseLineCB(const char *zLine, unsigned int nLine, void *pUserData)
 {
@@ -469,15 +538,12 @@ static int VmResponseLineCB(const char *zLine, unsigned int nLine, void *pUserDa
 		if( nName == 12 && SyStrnicmp(zLine, "Content-Type", 12) == 0 ){
 			pCtx->bHasContentType = 1;
 		}
-		if( nName == 14 && SyStrnicmp(zLine, "Content-Length", 14) == 0 ){
-			pCtx->bHasContentLength = 1;
-		}
 	}
 	return PH7_OK;
 }
 static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 							const void *pPre, int nPre,
-							const void *pBody, int nBodyLen, int bLength)
+							const void *pBody, int nBodyLen)
 {
 	const char *zStatusLine = 0;
 	unsigned int nStatusLine = 0;
@@ -499,10 +565,14 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 		if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
 		PH7_NetSendAll(sock, zLine, nLine);
 	}
+	{
+		int bScriptDate = 0;
+		ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_LINES, VmResponseDateCB, &bScriptDate);
+		SendEssentialHeaders(sock, !bScriptDate);
+	}
 	/* Script-set headers via callback */
 	sCtx.sock = sock;
 	sCtx.bHasContentType = 0;
-	sCtx.bHasContentLength = 0;
 	ph7_vm_config(pVm, PH7_VM_CONFIG_RESPONSE_LINES, VmResponseLineCB, &sCtx);
 	/* php's default Content-type when the script never set one */
 	if( !sCtx.bHasContentType ){
@@ -515,18 +585,9 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 			PH7_NetSendAll(sock, "\r\n", 2);
 		}
 	}
-	/* Standard headers. A length the script sent itself is the one that goes:
-	 * a second Content-Length makes the reply malformed. */
-	if( bLength && !sCtx.bHasContentLength ){
-		nLine = snprintf(zLine, sizeof(zLine), "Content-Length: %d\r\n", nPre + nBodyLen);
-		PH7_NetSendAll(sock, zLine, nLine);
-	}
-	nLine = snprintf(zLine, sizeof(zLine),
-		"Connection: close\r\n"
-		"Server: PHL/" PH7_VERSION "\r\n"
-		"\r\n");
-	if( nLine > (int)sizeof(zLine) ) nLine = (int)sizeof(zLine);
-	PH7_NetSendAll(sock, zLine, nLine);
+	/* No length of its own: the closed connection ends the body, and one the
+	 * script sent went out with its headers */
+	PH7_NetSendAll(sock, "\r\n", 2);
 	/* Body */
 	if( g_bHeadOnly ){
 		return;
@@ -560,12 +621,11 @@ static int ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 		return 0;
 	}
 	/* php names a text type's charset */
+	SendStatusLine(sock, 200, "OK");
+	SendEssentialHeaders(sock, 1);
 	nHeader = snprintf(zHeader, sizeof(zHeader),
-		"HTTP/1.1 200 OK\r\n"
 		"%s%s%s%s"
 		"Content-Length: %ld\r\n"
-		"Connection: close\r\n"
-		"Server: PHL/" PH7_VERSION "\r\n"
 		"\r\n",
 		zMime ? "Content-Type: " : "", zMime ? zMime : "",
 		zMime && strncmp(zMime, "text/", 5) == 0 ? "; charset=UTF-8" : "",
@@ -935,7 +995,7 @@ static void SendCompileFailure(ph7 *pEngine, ph7_socket client, const char *zRaw
 		PH7_VmSetStatusLine(pVm, zLine, sizeof(zLine) - 1);
 	}
 	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zRouterOut, (int)g_nRouterOut,
-		g_zCompileOut, (int)g_nCompileOut, 1);
+		g_zCompileOut, (int)g_nCompileOut);
 	ph7_vm_release(pVm);
 }
 /*
@@ -996,7 +1056,7 @@ static void ExecutePhpScript(ph7 *pEngine, ph7_socket client,
 	ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
 	/* Send the response using VM-set headers and status code */
 	SendVmResponse(client, pVm, RequestProtocol(zRawRequest), g_zRouterOut, (int)g_nRouterOut,
-		pOutput, (int)nOutputLen, 1);
+		pOutput, (int)nOutputLen);
 	/* Cache-owned VMs are kept for reuse; throwaways are released. */
 	if( !bCached ){
 		ph7_vm_release(pVm);
@@ -1020,6 +1080,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	int rc, bFound;
 	/* Extract request line */
 	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
+	g_zRequest = zRawRequest;
 	/* php's parser refuses a method that does not open with a capital letter
 	 * (the connection closes with no reply), and its server answers one it
 	 * does not know with 501 */
@@ -1081,7 +1142,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 				if( g_nRouterOut > 0 && !(rc > 0 && IsPhpFile(zVpath) && FileExists(zFilePath, &nFileSize)) ){
 					if( pVm->bProgramSentHeaders ){
 						SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0,
-							g_zRouterOut, (int)g_nRouterOut, 0);
+							g_zRouterOut, (int)g_nRouterOut);
 					}else if( !g_bHeadOnly ){
 						PH7_NetSendAll(client, g_zRouterOut, (int)g_nRouterOut);
 					}
@@ -1099,7 +1160,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 				pOutput = 0;
 				nOutputLen = 0;
 				ph7_vm_config(pVm, PH7_VM_CONFIG_EXTRACT_OUTPUT, &pOutput, &nOutputLen);
-				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0, pOutput, (int)nOutputLen, 1);
+				SendVmResponse(client, pVm, RequestProtocol(zRawRequest), 0, 0, pOutput, (int)nOutputLen);
 				if( !bCached ){
 					ph7_vm_release(pVm);
 				}
