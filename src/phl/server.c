@@ -1312,8 +1312,30 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_NAME", zHost, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SERVER_PORT", zPortBuf, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "DOCUMENT_ROOT", zDocRoot, -1);
-			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_FILENAME", zRouter, -1);
-			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_NAME", zUri, -1);
+			{
+				/* php builds the request's $_SERVER for the resource it NAMES, and
+				 * the router runs inside that request: a target found is the
+				 * script (or file) and the path info past it, and one not found
+				 * leaves the router as written and the request's path */
+				long nTarget;
+				int rcTarget = zUri[0] ? TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo) : 0;
+				if( rcTarget > 0 && FileExists(zFilePath, &nTarget) ){
+					ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_FILENAME", zFilePath, -1);
+					ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_NAME", zVpath, -1);
+					if( zPathInfo[0] ){
+						char zSelf[2 * PHL_MAX_PATH];
+						ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PATH_INFO", zPathInfo, -1);
+						snprintf(zSelf, sizeof(zSelf), "%s%s", zVpath, zPathInfo);
+						ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PHP_SELF", zSelf, -1);
+					}else{
+						ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PHP_SELF", zVpath, -1);
+					}
+				}else{
+					ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_FILENAME", zRouter, -1);
+					ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "SCRIPT_NAME", zUri, -1);
+					ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "PHP_SELF", zUri, -1);
+				}
+			}
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_ADDR", zRemoteAddr, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_SERVER_ATTR, "REMOTE_PORT", zRemotePortBuf, -1);
 			ph7_vm_config(pVm, PH7_VM_CONFIG_HTTP_SERVER_DONE, PhlServerEnviron());
