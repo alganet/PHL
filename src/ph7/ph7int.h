@@ -5669,6 +5669,9 @@ struct ph7_vm
 	sxi32 iExitStatus;         /* Script exit status */
 	sxu32 nExecEndLine;        /* the line the last VmByteCodeExec stood on when it returned:
 	                            * a unit's `return`/exit, for what is freed after it */
+	const char *zCliBegin,*zCliRun,*zCliFile,*zCliEnd; /* php CLI's stdin loop (-B/-R/-F/-E):
+	                           * PH7_VM_CONFIG_CLI_STDIN_LOOP, run by VmCliStdinLoop */
+	sxu8 bCliLoop;             /* ...one of them was given */
 	sxu8 bHaltRequested;       /* Set by exit/die (OP_HALT or the builtin) so the halt
 								* cascades out of nested execution units (include/require/
 								* eval chunks) instead of hard-exiting the process; the

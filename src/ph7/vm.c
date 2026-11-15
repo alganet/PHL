@@ -9267,6 +9267,14 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		rc = PH7_VmHashmapInsert(pMap,0,0,zValue,(int)n);
 		break;
 								  }
+	case PH7_VM_CONFIG_CLI_STDIN_LOOP: {
+		pVm->zCliBegin = va_arg(ap,const char *);
+		pVm->zCliRun = va_arg(ap,const char *);
+		pVm->zCliFile = va_arg(ap,const char *);
+		pVm->zCliEnd = va_arg(ap,const char *);
+		pVm->bCliLoop = 1;
+		break;
+	}
 	case PH7_VM_CONFIG_HTTP_SERVER_DONE: {
 		char **azEnv = va_arg(ap,char **);
 		pVm->iFilterSapi = 2;
@@ -11581,6 +11589,129 @@ static int VmRunAutoFile(ph7_vm *pVm,const char *zIni)
 		&& (pVm->iExitStatus != 255 || iExitIn == 255);
 }
 /*
+ * One code of php CLI's stdin loop, as zend_eval_string_ex runs it: a unit of its
+ * own named zName ("Command line run code"), in the global scope, its compile
+ * errors said through the engine's consumer -- or, for -F, the file required
+ * again. An exit() inside it ends THAT code only; the loop asks the exit status.
+ * Answers TRUE for php's bailout -- a fatal error, not an exception nothing
+ * caught -- which ends the whole run, the end code included.
+ */
+static int VmCliChunk(ph7_vm *pVm,const char *zName,const char *zCode,const char *zFile)
+{
+	SyBlob sChunk;
+	SyString sStr,sName;
+	int bName;
+	SyBlobInit(&sChunk,&pVm->sAllocator);
+	if( zFile ){
+		const char *z = zFile;
+		SyBlobAppend(&sChunk,"require '",sizeof("require '")-1);
+		for( ; *z ; z++ ){
+			if( *z == '\\' || *z == '\'' ){
+				SyBlobAppend(&sChunk,"\\",1);
+			}
+			SyBlobAppend(&sChunk,z,1);
+		}
+		SyBlobAppend(&sChunk,"';",2);
+	}else{
+		/* php compiles it as code that began right after a `<?php` */
+		SyBlobAppend(&sChunk,"<?php ",sizeof("<?php ")-1);
+		SyBlobAppend(&sChunk,zCode,(sxu32)SyStrlen(zCode));
+	}
+	SyStringInitFromBuf(&sStr,SyBlobData(&sChunk),SyBlobLength(&sChunk));
+	SyStringInitFromBuf(&sName,zName,SyStrlen(zName));
+	bName = SySetPut(&pVm->aFiles,(const void *)&sName) == SXRET_OK;
+	pVm->bRanUnits = 1;
+	(void)VmEvalChunk(&(*pVm),0,&sStr,zFile ? PH7_PHP_ONLY : 0,TRUE);
+	if( bName ){
+		(void)SySetPop(&pVm->aFiles);
+	}
+	if( pVm->nLastEvalErr > 0 ){
+		/* a parse error ends the code, and the request's status is php's 255 */
+		pVm->iExitStatus = 255;
+	}
+	SyBlobRelease(&sChunk);
+	if( pVm->bFatalBailout ){
+		return 1;
+	}
+	/* php's exit() unwinds the evaluated code alone */
+	pVm->bHaltRequested = 0;
+	return 0;
+}
+/*
+ * php CLI's -B/-R/-F/-E (PHP_CLI_MODE_PROCESS_STDIN): the begin code, then for
+ * each line of STDIN -- read through the script's own STDIN stream, which the
+ * code may read too -- $argn (the line without its line end) and $argi (its
+ * number) and the run code or file, while the exit status is 0; then, whatever
+ * stopped the loop, the end code.
+ */
+static void VmCliStdinLoop(ph7_vm *pVm)
+{
+	SyHashEntry *pEntry;
+	ph7_value sStdin,sFn,sLine,sNum;
+	ph7_value *apArg[1];
+	sxi64 nIndex = 0;
+	if( pVm->zCliBegin && VmCliChunk(&(*pVm),"Command line begin code",pVm->zCliBegin,0) ){
+		return;
+	}
+	PH7_MemObjInit(&(*pVm),&sStdin);
+	PH7_MemObjInit(&(*pVm),&sFn);
+	PH7_MemObjInit(&(*pVm),&sLine);
+	PH7_MemObjInit(&(*pVm),&sNum);
+	pEntry = PH7_VmConstantFetch(&(*pVm),"STDIN",sizeof("STDIN")-1,0);
+	if( pEntry ){
+		ph7_constant *pCons = (ph7_constant *)pEntry->pUserData;
+		pCons->xExpand(&sStdin,pCons->pUserData);
+	}
+	PH7_MemObjStringAppend(&sFn,"fgets",sizeof("fgets")-1);
+	apArg[0] = &sStdin;
+	while( pEntry && pVm->iExitStatus == 0 ){
+		const char *zIn;
+		int nIn,n;
+		PH7_MemObjRelease(&sLine);
+		PH7_MemObjInit(&(*pVm),&sLine);
+		if( PH7_VmCallUserFunction(&(*pVm),&sFn,1,apArg,&sLine) != SXRET_OK
+		 || (sLine.iFlags & MEMOBJ_STRING) == 0 ){
+			break;
+		}
+		zIn = (const char *)SyBlobData(&sLine.sBlob);
+		nIn = (int)SyBlobLength(&sLine.sBlob);
+		/* php's own trim of the line end, quirk and all: a line that is nothing
+		 * but its end keeps ONE byte, which its NUL now is */
+		n = nIn;
+		{
+			char *zMut = (char *)zIn;
+			while( n > 0 && n-- && (zMut[n] == '\n' || zMut[n] == '\r') ){
+				zMut[n] = 0;
+			}
+		}
+		{
+			ph7_value sArgn;
+			PH7_MemObjInit(&(*pVm),&sArgn);
+			PH7_MemObjStringAppend(&sArgn,zIn,(sxu32)(nIn > 0 ? n + 1 : 0));
+			ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_VAR,"argn",&sArgn);
+			PH7_MemObjRelease(&sArgn);
+		}
+		PH7_MemObjRelease(&sNum);
+		PH7_MemObjInitFromInt(&(*pVm),&sNum,++nIndex);
+		ph7_vm_config(&(*pVm),PH7_VM_CONFIG_CREATE_VAR,"argi",&sNum);
+		if( pVm->zCliRun ? VmCliChunk(&(*pVm),"Command line run code",pVm->zCliRun,0)
+		 : pVm->zCliFile ? VmCliChunk(&(*pVm),"Command line run code",0,pVm->zCliFile) : 0 ){
+			PH7_MemObjRelease(&sLine);
+			PH7_MemObjRelease(&sNum);
+			PH7_MemObjRelease(&sFn);
+			PH7_MemObjRelease(&sStdin);
+			return;
+		}
+	}
+	PH7_MemObjRelease(&sLine);
+	PH7_MemObjRelease(&sNum);
+	PH7_MemObjRelease(&sFn);
+	PH7_MemObjRelease(&sStdin);
+	if( pVm->zCliEnd ){
+		(void)VmCliChunk(&(*pVm),"Command line end code",pVm->zCliEnd,0);
+	}
+}
+/*
  * Compile the main script ProcessScript held back for an auto_prepend_file, now
  * the prepend has run: into the main program's own container, as the main
  * program (its names, its classes mounted and hidden as ProcessScript does it).
@@ -11770,6 +11901,9 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 			 * before php reaches the append file. */
 			if( rcMain != SXERR_ABORT && !pVm->bHaltRequested ){
 				(void)VmRunAutoFile(&(*pVm),"auto_append_file");
+				if( pVm->bCliLoop ){
+					VmCliStdinLoop(&(*pVm));
+				}
 			}
 		}
 	}

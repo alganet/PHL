@@ -109,14 +109,16 @@ static char * OptArg(char **argv,int *pn)
 }
 static void Help(void)
 {
-	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
+	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|-B code|-R code|-F file|-E code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
 #ifdef PHL_ENABLE_SERVER
 	puts("phl -S host:port [-t docroot] [router.php]");
 #endif
+	puts("\t-B code / -E code: Run code before / after the lines of standard input");
 	puts("\t-b: Dump PH7 byte-code instructions");
 	puts("\t-i: Display interpreter information and exit");
 	puts("\t-l: Syntax-check (lint) the given file and exit");
 	puts("\t-n: Use no php.ini file (phl reads one only when -c names it)");
+	puts("\t-R code / -F file: Run code / the file for each line of standard input ($argn, $argi)");
 	puts("\t-r code: Run code from command line (no tags needed)");
 	puts("\t-s: Output the given file (or standard input) highlighted as HTML");
 	puts("\t-w: Output the given file (or standard input) stripped of comments and whitespace");
@@ -1183,6 +1185,8 @@ int main(int argc,char **argv)
 	int run_code = 0;    /* Run inline code if TRUE */
 	int lint_mode = 0;   /* Syntax-check only (-l) if TRUE */
 	int src_mode = 0;    /* php's source modes: 1 strips the file (-w), 2 highlights it (-s) */
+	int stdin_loop = 0;  /* php's per-line stdin mode (-B/-R/-F/-E) */
+	const char *zLoopBegin = 0, *zLoopRun = 0, *zLoopFile = 0, *zLoopEnd = 0;
 	const char *zRunCode = 0; /* Inline code string */
 	int stdin_code = 0;       /* Execute a script read from stdin if TRUE */
 	char *zStdinCode = 0;     /* Script slurped from stdin */
@@ -1405,14 +1409,14 @@ int main(int argc,char **argv)
 			/* Syntax-check only (lint) the file arguments that follow. php
 			 * takes -l only in its standard mode: after -r, -w or -s it is
 			 * ignored. */
-			if( !run_code && !src_mode ){
+			if( !run_code && !src_mode && !stdin_loop ){
 				lint_mode = 1;
 			}
 		}else if( c == 'w' || c == 's' ){
 			/* php's source modes: the file stripped of comments and whitespace
 			 * (-w, zend_strip) or highlighted (-s), never run. They replace -l,
 			 * the later of the two wins, and after -r they are refused. */
-			if( run_code ){
+			if( run_code || stdin_loop ){
 				fputs(c == 'w' ? "Source stripping only works for files.\n"
 					: "Source highlighting only works for files.\n",stdout);
 				return 1;
@@ -1444,8 +1448,9 @@ int main(int argc,char **argv)
 			continue;
 		}else if( c == 'r' ){
 			/* Run inline PHP code from next argument (php -r style) */
-			if( lint_mode || src_mode ){
-				/* php's param_mode_conflict: -r after -l, -w or -s is refused. */
+			if( lint_mode || src_mode || stdin_loop ){
+				/* php's param_mode_conflict: -r after -l, -w, -s or the stdin
+				 * loop's options is refused. */
 				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
 				return 1;
 			}
@@ -1500,6 +1505,27 @@ int main(int argc,char **argv)
 				FatalCode("Missing file argument for -c",1);
 			}
 			zIniFile = OptArg(argv,&n);
+		}else if( c == 'B' || c == 'R' || c == 'F' || c == 'E' ){
+			/* php's per-line stdin mode: -B code before the input, -R code (or
+			 * -F file) for each line, -E code after it. Each once; any other mode
+			 * before them is the conflict. */
+			const char **pzSlot = c == 'B' ? &zLoopBegin : c == 'E' ? &zLoopEnd
+				: c == 'R' ? &zLoopRun : &zLoopFile;
+			if( argv[n][2] == 0 && n + 1 >= argc ){
+				FatalCode("Missing argument for the stdin loop option",1);
+			}
+			if( stdin_loop ){
+				if( (c == 'R' || c == 'F') ? (zLoopRun || zLoopFile) : *pzSlot != 0 ){
+					fputs(c == 'B' ? "You can use -B only once.\n" : c == 'E' ? "You can use -E only once.\n"
+						: "You can use -R or -F only once.\n",stdout);
+					return 1;
+				}
+			}else if( run_code || lint_mode || src_mode ){
+				fputs("Either execute direct code, process stdin or use a file.\n",stdout);
+				return 1;
+			}
+			stdin_loop = 1;
+			*pzSlot = OptArg(argv,&n);
 		}else if( c == 'q' || c == 'C' || c == 'e' || c == 'H' ){
 			/* php accepts these and they change nothing a script here can see:
 			 * no CGI headers to drop (-q), no directory to keep (-C), no profiler
@@ -1546,6 +1572,21 @@ int main(int argc,char **argv)
 		}
 	}
 #endif
+	if( stdin_loop ){
+		/* php opens a -F file before anything runs, and a file it cannot open
+		 * ends the run there */
+		if( zLoopFile ){
+			FILE *pProbe = fopen(zLoopFile,"rb");
+			if( pProbe == 0 ){
+				fprintf(stderr,"Could not open input file: %s\n",zLoopFile);
+				return 1;
+			}
+			fclose(pProbe);
+		}
+		/* the main program is empty: the loop runs after it */
+		zRunCode = "";
+		run_code = 1;
+	}
 	if( src_mode ){
 		/* The file named, else standard input -- which php's scanner opens like
 		 * a file, so it goes through one (the two functions open a path) */
@@ -1778,6 +1819,9 @@ int main(int argc,char **argv)
 		);
 	if( rc != PH7_OK ){
 		Fatal("Error while installing the VM output consumer callback");
+	}
+	if( stdin_loop ){
+		ph7_vm_config(pVm,PH7_VM_CONFIG_CLI_STDIN_LOOP,zLoopBegin,zLoopRun,zLoopFile,zLoopEnd);
 	}
 	/* Diagnostics stream: route the log copy of runtime warnings/notices and the
 	 * uncaught-exception fatal to STDERR (gated by log_errors), so program STDOUT
