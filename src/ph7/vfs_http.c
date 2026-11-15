@@ -1308,7 +1308,7 @@ static int HttpConnect(http_private *pH,SyhttpUri *pUri,phl_stream_ctx *pCtx,
 				"php_network_getaddresses: getaddrinfo for %z failed: Name or service not known",
 				&pUri->sHost);
 			SyBlobNullAppend(&sMsg);
-			HttpFail(pH->pVm,(const char *)SyBlobData(&sMsg),(int)SyBlobLength(&sMsg)-1);
+			HttpFail(pH->pVm,(const char *)SyBlobData(&sMsg),(int)SyBlobLength(&sMsg));
 			/* php says this one TWICE: the resolver's own failure under the
 			 * calling function's name, and then the caller's failed-open
 			 * sentence carrying it as the reason. A refused CONNECT is only the

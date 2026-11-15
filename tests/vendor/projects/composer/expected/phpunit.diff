@@ -18,15 +18,6 @@
  ............................................................. 1769 / 3328 ( 53%)
  ............................................................. 1830 / 3328 ( 54%)
  ............................................................. 1891 / 3328 ( 56%)
-@@ -304,7 +304,7 @@
- 
- 14) Composer\Test\Util\RemoteFilesystemTest::testBitBucketPublicDownload with data set #0 ('https://bitbucket.org/seldaek...me.txt', '1234')
- Composer\Downloader\TransportException: The "https://bitbucket.org/seldaek/composer-live-test-repo/raw/master/composer-unit-test-download-me.txt" file could not be downloaded: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
--Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not known
-+Failed to open stream: php_network_getaddresses: getaddrinfo for bitbucket.org failed: Name or service not know
- 
- @ROOT@/src/Composer/Util/RemoteFilesystem.php:481
- @ROOT@/src/Composer/Util/RemoteFilesystem.php:122
 @@ -312,7 +312,7 @@
  
  --
