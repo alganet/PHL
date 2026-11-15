@@ -707,35 +707,71 @@ static int UwLeadLen(unsigned char c)
 {
 	return c < 0x80 ? 1 : c < 0xC0 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 0;
 }
-static int UwIsLead(unsigned char c)
+/*
+ * lexbor's lxb_encoding_decode_valid_utf_8_single and its _reverse twin, which its
+ * URL parser trims the input with: -1 is LXB_ENCODING_DECODE_ERROR. Forward, a
+ * lead byte takes its length in bytes whatever they are (a sequence the input
+ * ends in the middle of is an error that consumes the rest); a byte that is no
+ * lead is an error of its own. Backward, the walk skips bytes that are no lead,
+ * up to four, and the lead it reaches decodes from there.
+ */
+static long UwLxbDecode(const char *z,int *pi,int n)
 {
-	return c >= 0xC0 && c < 0xF8;
-}
-/* the code point php's lexbor reads at z[i] (lenient: continuation bytes are not
- * checked), or -1 when the sequence runs past n */
-static long UwLenientCp(const char *z,int i,int n,int *pnLen)
-{
-	unsigned char c = (unsigned char)z[i];
-	int len = UwLeadLen(c), k;
+	int i = *pi, len = UwLeadLen((unsigned char)z[i]), k;
 	long cp;
-	if( len <= 1 ){
-		*pnLen = 1;
-		return c;
+	if( len == 1 ){
+		*pi = i + 1;
+		return (unsigned char)z[i];
 	}
-	if( i + len > n ){
-		*pnLen = n - i;
+	if( len == 0 ){
+		*pi = i + 1;
 		return -1;
 	}
-	cp = c & (len == 2 ? 0x1F : len == 3 ? 0x0F : 0x07);
-	for( k = 1 ; k < len ; ++k ){
-		cp = (cp << 6) | ((unsigned char)z[i+k] & 0x3F);
+	if( n - i < len ){
+		*pi = n;
+		return -1;
 	}
-	*pnLen = len;
+	cp = (unsigned char)z[i] & (len == 2 ? 0x3F : len == 3 ? 0x1F : 0x0F);
+	for( k = 1 ; k < len ; ++k ){
+		cp = (cp << 6) | ((unsigned char)z[i+k] & 0x7F);
+	}
+	*pi = i + len;
 	return cp;
+}
+static long UwLxbDecodeReverse(const char *z,int *pEnd,int iBegin)
+{
+	int p = *pEnd, len, k;
+	long cp;
+	while( p > iBegin ){
+		p--;
+		len = UwLeadLen((unsigned char)z[p]);
+		if( len == 1 ){
+			*pEnd = p;
+			return (unsigned char)z[p];
+		}
+		if( len > 1 ){
+			if( *pEnd - p < len ){
+				*pEnd = p;
+				return -1;
+			}
+			cp = (unsigned char)z[p] & (len == 2 ? 0x3F : len == 3 ? 0x1F : 0x0F);
+			for( k = 1 ; k < len ; ++k ){
+				cp = (cp << 6) | ((unsigned char)z[p+k] & 0x7F);
+			}
+			*pEnd = p;
+			return cp;
+		}
+		if( *pEnd - p >= 4 ){
+			break;
+		}
+	}
+	*pEnd = p;
+	return -1;
 }
 /*
  * "c is not a URL code point and not %", for the code point at z[0..n) as php's
- * lexbor decodes it; *pnLen gets the bytes it spans.
+ * lexbor decodes it; *pnLen gets the bytes it spans. 2 says a MULTI-BYTE
+ * sequence decoded to `%` (`\xC0\x25`, `\xC0\xA5`): URLUNIT_CHECK judges that one.
  */
 static int UwNotUrlCodePoint(const char *z,int n,int *pnLen)
 {
@@ -757,11 +793,15 @@ static int UwNotUrlCodePoint(const char *z,int n,int *pnLen)
 		return 1;     /* runs past the end */
 	}
 	for( k = 1 ; k < len ; ++k ){
-		cp = (cp << 6) | ((unsigned char)z[k] & 0x3F);
+		/* lexbor clears only a following byte's TOP bit (see UwLxbDecode): `\xC0D`
+		 * reads as `D`, `\xC0\xFF` as DEL */
+		cp = (cp << 6) | ((unsigned char)z[k] & 0x7F);
 	}
 	*pnLen = len;
-	/* (php's lexbor counts U+0080..U+009F in, where the standard starts at U+00A0) */
-	if( cp < 0x80 ) return strchr("!$&'()*+,-./:;=?@_~%",(int)cp) == 0 && !((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9'));
+	if( cp == '%' ) return 2;
+	/* (U+0080..U+009F are out, as lexbor's table has them) */
+	if( cp >= 0x80 && cp < 0xA0 ) return 1;
+	if( cp < 0x80 ) return cp == 0 || (strchr("!$&'()*+,-./:;=?@_~%",(int)cp) == 0 && !((cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9')));
 	if( cp >= 0xD800 && cp <= 0xDFFF ) return 1;
 	if( cp > 0x10FFFF ) return 1;
 	if( (cp >= 0xFDD0 && cp <= 0xFDEF) || (cp & 0xFFFE) == 0xFFFE ) return 1;
@@ -817,67 +857,67 @@ int UwParse(const UwAlloc *pA,const char *zIn,int nIn,const UwUrl *pBase,UwUrl *
 	UwBuf sBuf;
 	const UwAlloc *A = pA;
 	/* a continuation byte of a sequence already judged is not judged again */
+/* (a sequence that decoded to `%`: lexbor's path state has no `%` exception, so it
+ * is always an InvalidUrlUnit there; elsewhere it is one unless two hex digits
+ * follow the sequence, as for a written `%`) */
 #define URLUNIT_CHECK() \
 	if( p >= iUnitEnd ){ \
-		int nLenU; \
-		if( UwNotUrlCodePoint(&zBuf[p],n - p,&nLenU) ){ ERR(UW_ERR_INVALID_URL_UNIT,0,p); } \
+		int nLenU, rcU = UwNotUrlCodePoint(&zBuf[p],n - p,&nLenU); \
+		if( rcU == 2 ){ \
+			int qU = p + nLenU; \
+			rcU = state == S_PATH || !(n - qU >= 2 && UwIsHex((unsigned char)zBuf[qU]) \
+				&& UwIsHex((unsigned char)zBuf[qU + 1])); \
+		} \
+		if( rcU ){ ERR(UW_ERR_INVALID_URL_UNIT,0,p); } \
 		iUnitEnd = p + nLenU; \
 	}
 #define ERR(t,f,pos) UwErrAt(A,pErr,t,zCB,nCB,pos)
 	memset(&sBuf,0,sizeof(sBuf));
 	{
 		/* php's lexbor trims leading and trailing C0 controls and spaces by CODE
-		 * POINT, as its lenient decoder reads them, and drops a multi-byte sequence
-		 * the input ends in the middle of (found by walking back to its lead byte;
-		 * one error for all of that) */
-		int bDropped = 0, iDrop = 0, bMore = 1, bTrim = iOverride == UW_STATE_NONE;
-		int nLen;
+		 * POINT, as its own decoder reads them, on a fresh parse alone: a setter's
+		 * value keeps a sequence it ends in the middle of (`withPath("/a\xC3")` is
+		 * `/a%C3`) */
+		int bTrim = iOverride == UW_STATE_NONE;
 		long cp;
 		if( bTrim ){
+			/* lxb_url_leading_trailing, step for step: a leading multi-byte
+			 * space stops the trim where a trailing one does not, and a decode
+			 * error is trimmed on both ends */
+			int iStart = iLead, iEnd, iTmp;
 			UwUrlInit(pUrl);
 			while( iLead < iTrail ){
-				cp = UwLenientCp(zIn,iLead,iTrail,&nLen);
-				if( cp < 0 || cp > 0x20 ) break;
-				iLead += nLen;
-			}
-		}
-		while( bMore ){
-			bMore = 0;
-			while( bTrim && iTrail > iLead && (unsigned char)zIn[iTrail-1] <= 0x20 ){
-				iTrail--;
-			}
-			for(;;){
-				int k = iTrail, nWant;
-				while( k > iLead && (unsigned char)zIn[k-1] >= 0x80 && !UwIsLead((unsigned char)zIn[k-1]) ){
-					k--;
-				}
-				if( k <= iLead ){
+				unsigned char c = (unsigned char)zIn[iLead];
+				if( c > 0x1F && c < 0x80 && c != 0x20 ){
 					break;
 				}
-				nWant = UwLeadLen((unsigned char)zIn[k-1]);
-				if( nWant == 0 || iTrail - (k - 1) >= nWant ){
-					if( bTrim && nWant > 1 && iTrail - (k - 1) == nWant ){
-						cp = UwLenientCp(zIn,k - 1,iTrail,&nLen);
-						if( cp >= 0 && cp <= 0x20 ){
-							iTrail = k - 1;       /* decodes to a control or a space */
-							bMore = 1;
-						}
+				if( c >= 0x80 ){
+					iTmp = iLead;
+					cp = UwLxbDecode(zIn,&iLead,iTrail);
+					if( cp > 0x1F ){
+						iLead = iTmp;
+						break;
 					}
+					continue;
+				}
+				iLead++;
+			}
+			if( iLead != iStart ){
+				UwErr(A,pErr,UW_ERR_INVALID_URL_UNIT,0,iStart,nIn);
+			}
+			iEnd = iTrail;
+			while( iEnd > iLead ){
+				iTmp = iEnd;
+				cp = UwLxbDecodeReverse(zIn,&iEnd,iLead);
+				if( cp > 0x20 ){
+					iEnd = iTmp;
 					break;
 				}
-				bDropped = 1;
-				iDrop = k - 1;
-				iTrail = k - 1;
 			}
-		}
-		if( bTrim && iLead > 0 ){
-			UwErr(A,pErr,UW_ERR_INVALID_URL_UNIT,0,0,nIn);
-		}
-		if( bTrim && iTrail < nIn && !(bDropped && iDrop == iTrail) ){
-			UwErr(A,pErr,UW_ERR_INVALID_URL_UNIT,0,iTrail,nIn);
-		}
-		if( bDropped ){
-			UwErr(A,pErr,UW_ERR_INVALID_URL_UNIT,0,iDrop,nIn);
+			if( iEnd != nIn ){
+				UwErr(A,pErr,UW_ERR_INVALID_URL_UNIT,0,iEnd,nIn);
+			}
+			iTrail = iEnd;
 		}
 	}
 	zBuf = (char *)A->xRealloc(A->pUser,0,(size_t)(iTrail - iLead) + 1);
