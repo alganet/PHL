@@ -5851,11 +5851,15 @@ static sxi32 VmWriteCompileCopy(ph7_vm *pVm,ph7_output_consumer *pCons,SyBlob *p
  * raised in exactly that window and disappeared entirely. An output buffer
  * (ob_start) also swaps this consumer and is NOT that case -- php buffers its
  * display copy too -- so the test is the blob consumer by identity, not merely
- * "something is installed".
+ * "something is installed". Once the program RUNS, though, the blob is no
+ * window: a host that reads the VM's output afterwards (the -S server's
+ * request) has nothing else, and a unit compiled at run time (an include)
+ * shows its diagnostic there, where it happened.
  */
 static ph7_output_consumer * VmCompileDisplaySink(ph7_vm *pVm)
 {
-	if( pVm->sVmConsumer.xConsumer && pVm->sVmConsumer.xConsumer != PH7_VmBlobConsumer ){
+	if( pVm->sVmConsumer.xConsumer
+	 && (pVm->sVmConsumer.xConsumer != PH7_VmBlobConsumer || pVm->nMagic == PH7_VM_EXEC) ){
 		return &pVm->sVmConsumer;
 	}
 	return 0;
