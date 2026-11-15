@@ -3075,8 +3075,19 @@ static sxi32 VmEvalDefaultMuted(ph7_vm *pVm,SySet *pByteCode,ph7_value **ppMemOb
 {
 	VmMuteState sSave;
 	sxi32 rc;
+	sxu32 nDiag;
 	VmMuteEnter(&(*pVm),&sSave);
+	/* ...and its diagnostics too: a deprecated constant the initializer reads
+	 * warns where php evaluates it -- at the first use, with the class's other
+	 * initializers -- so one said here (at mount, often before error reporting
+	 * is even on, where it was simply lost) defers the initializer like a throw */
+	pVm->nSpeculative++;
+	nDiag = pVm->nSpecDiag;
 	rc = VmLocalExecIntoObj(&(*pVm),pByteCode,ppMemObj,FALSE);
+	pVm->nSpeculative--;
+	if( rc == SXRET_OK && pVm->nSpecDiag != nDiag ){
+		rc = PH7_EXCEPTION;
+	}
 	if( rc == SXRET_OK && pVm->pConstCycleAttr != sSave.pSaveCycleAttr ){
 		/* The initializer named a SELF-REFERENCING constant. That does not throw
 		 * where it is found — the innermost evaluation only records it for an
