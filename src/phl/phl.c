@@ -786,6 +786,14 @@ static void PHL_ScanIniSource(ph7 *pEngine,const char *zSrc,size_t nSrc,
 		while( zNameEnd > zName && (zNameEnd[-1] == ' ' || zNameEnd[-1] == '\t') ){
 			zNameEnd--;
 		}
+		if( !bOffset ){
+			/* ...and php's entry trims the name at BOTH ends: the spaces the
+			 * label run took in front of it go too (` precision = 9` sets
+			 * precision) */
+			while( zName < zNameEnd && zName[0] == ' ' ){
+				zName++;
+			}
+		}
 		if( bOffset ){
 			/* `{LABEL}"["` is one token, so the `[` goes to the engine WITH the
 			 * run in front of it: that is how it tells `on[x] = 1`, an entry
