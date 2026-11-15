@@ -1102,8 +1102,8 @@ struct VmUnDelayed
  * the two holders are to share, which is the array node or the property the
  * container reserved for it -- reserved BEFORE the value is parsed, because a
  * cyclic payload names that number from inside the value it is about to read.
- * A number with no slot (the outermost value; nothing owns it yet) can be named
- * by `r:` and not by `R:`.
+ * A number with no slot (the outermost value; nothing owns it yet) is given one
+ * the first time an `R:` names it (VmUnParseBackRef).
  */
 typedef struct VmUnRef VmUnRef;
 struct VmUnRef
@@ -1340,7 +1340,7 @@ static int VmUnParseRefToken(unserialize_data *ud,char c,sxu32 *pnId)
 }
 /*
  * Parse `R:<n>;` and answer the value slot it names. Fails on a number that was
- * never pushed, on one that has no slot of its own (the outermost value), and on
+ * never pushed, on one with no slot that is no container, and on
  * one that names nSelf -- the slot the bind is landing in, which php refuses as
  * `rval_ref == rval`. A DUPLICATE KEY is how a payload asks for that:
  * `a:2:{s:1:"k";i:1;s:1:"k";R:2;}` would rebind the element to itself. Naming a
@@ -1354,6 +1354,25 @@ static int VmUnParseBackRef(unserialize_data *ud,sxu32 nSelf,sxu32 *pnSlot)
 		return 0;   /* the shape is wrong: the caller blames the token's start */
 	}
 	pRec = VmUnRefAt(ud,nId);
+	if( pRec && pRec->nSlot == SXU32_HIGH && pRec->pAttr == 0 && pRec->pVal
+	 && (pRec->pVal->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) && ud->pKeep ){
+		/* The OUTERMOST container, named from inside itself: nothing owns it
+		 * yet, so it has no slot. php makes the value it is building a
+		 * reference and binds the element to that, then unwraps the result --
+		 * so the element ends up a reference to the very array (or object)
+		 * returned. A kept slot sharing the container stands in for that
+		 * reference: elements still to come land in the shared map, and the
+		 * slot goes when the outermost call ends unless something holds it. */
+		sxu32 nIdx;
+		ph7_value *pSlot = VmReserveMemObj(ud->pVm,&nIdx);
+		if( pSlot ){
+			PH7_MemObjInit(ud->pVm,pSlot);
+			PH7_MemObjStore(pRec->pVal,pSlot);
+			pSlot->nIdx = nIdx;
+			SySetPut(ud->pKeep,(const void *)&nIdx);
+			pRec->nSlot = nIdx;
+		}
+	}
 	if( pRec == 0 || pRec->nSlot == SXU32_HIGH || pRec->nSlot == nSelf ){
 		if( ud->zErr == 0 ){ ud->zErr = ud->zCur; }
 		return 0;
