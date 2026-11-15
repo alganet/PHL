@@ -5030,6 +5030,32 @@ static sxi32 GenStateEmitExprCode(
 		}
 		/* Finally,emit the VM instruction associated with this operator */
 		PH7_VmEmitInstr(pGen->pVm,iVmOp,iP1,iP2,p3,0);
+		if( iVmOp == PH7_OP_CAT && pGen->nConstExpr > 0 && pNode->pOp
+		 && pNode->pOp->iOp == EXPR_OP_DOT && nLhsFirst < PH7_VmInstrLength(pGen->pVm) ){
+			/* In a CONSTANT EXPRESSION php folds a `.` whose two sides are both
+			 * literal (zend_eval_const_expr) into the string it makes, under the
+			 * precision in force at compile time: a parameter's `'a' . 0.1` is
+			 * `a0.1` whenever the default is taken, and `'b' . 0.1 . K` keeps
+			 * `'b0.1' . K`. A side that names a constant leaves the node alone. */
+			ph7_value sCat;
+			if( GenStateFoldOperand(pGen,nLhsFirst,0,&sCat) && (sCat.iFlags & MEMOBJ_STRING) ){
+				ph7_value *pCat;
+				sxu32 nCatIdx;
+				pCat = PH7_ReserveConstObj(pGen->pVm,&nCatIdx);
+				if( pCat == 0 ){
+					PH7_MemObjRelease(&sCat);
+					PH7_GenCompileError(&(*pGen),E_ERROR,1,"PH7 engine is running out of memory");
+					return SXERR_ABORT;
+				}
+				PH7_MemObjInit(pGen->pVm,pCat);
+				PH7_MemObjStore(&sCat,pCat);
+				while( PH7_VmInstrLength(pGen->pVm) > nLhsFirst ){
+					(void)PH7_VmPopInstr(pGen->pVm);
+				}
+				PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nCatIdx,0,0);
+			}
+			PH7_MemObjRelease(&sCat);
+		}
 		if( (iVmOp == PH7_OP_MUL || iVmOp == PH7_OP_BAND || iVmOp == PH7_OP_BOR || iVmOp == PH7_OP_BXOR)
 		 && iP2 == 0 && pNode->pLeft && pNode->pRight
 		 && GenStateOperandRank(pGen,pNode->pLeft) < GenStateOperandRank(pGen,pNode->pRight) ){
