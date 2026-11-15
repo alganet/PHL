@@ -118,6 +118,10 @@ static const struct {
 	 * access level are all a script can see of them; the CLI forces
 	 * implicit_flush on, and this engine's output is never held back anyway. */
 	{ "doc_root",                 0,            VM_INI_SYSTEM },
+	/* the manual link an internal function's diagnostic carries in html_errors
+	 * mode (VmHtmlDocrefBody): docref_root + `function.<name>` + docref_ext */
+	{ "docref_ext",               "",           VM_INI_ALL },
+	{ "docref_root",              "",           VM_INI_ALL },
 	{ "enable_dl",                "1",          VM_INI_SYSTEM },
 	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },

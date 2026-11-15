@@ -453,6 +453,104 @@ static void VmHtmlDisplayCopy(SyBlob *pOut,const char *zLabel,const char *zMsg,s
 	/* ...and its closing newline is the writer's, as the text copy's is. */
 	SyBlobAppend(pOut,"<br />",sizeof("<br />")-1);
 }
+/* docref_root is not empty: php's precondition for a manual link */
+static int VmDocrefRootSet(ph7_vm *pVm)
+{
+	SyBlob sRoot;
+	int bSet;
+	SyBlobInit(&sRoot,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"docref_root",&sRoot);
+	bSet = SyBlobLength(&sRoot) > 0;
+	SyBlobRelease(&sRoot);
+	return bSet;
+}
+/*
+ * php_verror's manual link, for a diagnostic an internal function raised while
+ * html_errors is on and docref_root is set: after the escaped origin
+ * (`name(params)`) comes ` [<a href='ROOT DOC'>DOC</a>]`, where DOC is
+ * `function.<name>` (a method's `<class>.<name>`), leading underscores off, `_`
+ * as `-`, lowercased, and docref_ext appended. Answers 0 when the body does not
+ * open with such an origin.
+ */
+static int VmHtmlDocrefBody(ph7_vm *pVm,SyBlob *pOut,const char *zMsg,sxu32 nMsg)
+{
+	SyBlob sRoot,sExt,sDoc;
+	sxu32 nName = 0,nOrigin,i;
+	const char *zClose,*zName,*zFunc;
+	sxu32 nFunc;
+	while( nName < nMsg && (SyisAlphaNum((unsigned char)zMsg[nName]) || zMsg[nName] == '_'
+	                     || zMsg[nName] == '\\' || zMsg[nName] == ':') ){
+		nName++;
+	}
+	if( nName < 1 || nName >= nMsg || zMsg[nName] != '(' || SyisDigit((unsigned char)zMsg[0]) ){
+		return 0;
+	}
+	zClose = 0;
+	for( i = nName ; i + 2 < nMsg ; ++i ){
+		if( zMsg[i] == ')' && zMsg[i+1] == ':' && zMsg[i+2] == ' ' ){
+			zClose = &zMsg[i];
+			break;
+		}
+	}
+	if( zClose == 0 ){
+		return 0;
+	}
+	nOrigin = (sxu32)(zClose - zMsg) + 1;
+	SyBlobInit(&sRoot,&pVm->sAllocator);
+	SyBlobInit(&sExt,&pVm->sAllocator);
+	SyBlobInit(&sDoc,&pVm->sAllocator);
+	PH7_VmIniGetStr(pVm,"docref_root",&sRoot);
+	PH7_VmIniGetStr(pVm,"docref_ext",&sExt);
+	zName = zMsg;
+	zFunc = zName;
+	nFunc = nName;
+	{
+		sxu32 nClass = 0;
+		for( i = 0 ; i + 1 < nName ; ++i ){
+			if( zName[i] == ':' && zName[i+1] == ':' ){
+				nClass = i;
+				zFunc = &zName[i + 2];
+				nFunc = nName - i - 2;
+				break;
+			}
+		}
+		while( nFunc > 0 && zFunc[0] == '_' ){
+			zFunc++;
+			nFunc--;
+		}
+		if( nClass == 0 ){
+			SyBlobAppend(&sDoc,"function.",sizeof("function.")-1);
+		}else{
+			SyBlobAppend(&sDoc,zName,nClass);   /* a method: "<class>." */
+			SyBlobAppend(&sDoc,".",1);
+		}
+	}
+	SyBlobAppend(&sDoc,zFunc,nFunc);
+	{
+		char *z = (char *)SyBlobData(&sDoc);
+		sxu32 n = SyBlobLength(&sDoc);
+		for( i = 0 ; i < n ; ++i ){
+			if( z[i] == '_' ){
+				z[i] = '-';
+			}else if( z[i] >= 'A' && z[i] <= 'Z' ){
+				z[i] = (char)(z[i] + 32);
+			}
+		}
+	}
+	SyBlobAppend(&sDoc,SyBlobData(&sExt),SyBlobLength(&sExt));
+	VmHtmlEscape(pOut,zMsg,nOrigin);
+	SyBlobAppend(pOut," [<a href='",sizeof(" [<a href='")-1);
+	SyBlobAppend(pOut,SyBlobData(&sRoot),SyBlobLength(&sRoot));
+	SyBlobAppend(pOut,SyBlobData(&sDoc),SyBlobLength(&sDoc));
+	SyBlobAppend(pOut,"'>",2);
+	SyBlobAppend(pOut,SyBlobData(&sDoc),SyBlobLength(&sDoc));
+	SyBlobAppend(pOut,"</a>]",sizeof("</a>]")-1);
+	VmHtmlEscape(pOut,&zMsg[nOrigin],nMsg - nOrigin);
+	SyBlobRelease(&sRoot);
+	SyBlobRelease(&sExt);
+	SyBlobRelease(&sDoc);
+	return 1;
+}
 /* ...for a body that already ends in php's ` in FILE on line N`. A fatal with
  * php's own backtrace has the location before `\nStack trace:\n`; php closes
  * the location with its `<br />` and writes the trace after it. */
@@ -982,9 +1080,20 @@ static sxi32 VmEmitDiagnostic(ph7_vm *pVm,sxi32 iErr,
 			char zLine[16];
 			int nLineText = SyBufferFormat(zLine,sizeof(zLine),"%u",nLine);
 			int bUser = (iErr & (256|512|1024|16384)) != 0; /* E_USER_* */
-			VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),zBody,nBody,
-				pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,
-				iErr == 1 || iErr == 4 || (!bUser && VmErrRaisedByInternal(pVm)));
+			int bInternal = !bUser && VmErrRaisedByInternal(pVm);
+			SyBlob sDoc;
+			SyBlobInit(&sDoc,&pVm->sAllocator);
+			if( bInternal && iErr != 1 && iErr != 4 && VmDocrefRootSet(pVm)
+			 && VmHtmlDocrefBody(pVm,&sDoc,zBody,nBody) ){
+				/* (already escaped, with php's manual link in it) */
+				VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),(const char *)SyBlobData(&sDoc),SyBlobLength(&sDoc),
+					pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,0);
+			}else{
+				VmHtmlDisplayCopy(pWorker,VmDiagnosticLabel(iErr),zBody,nBody,
+					pFile ? pFile->zString : 0,pFile ? pFile->nByte : 0,zLine,(sxu32)nLineText,
+					iErr == 1 || iErr == 4 || bInternal);
+			}
+			SyBlobRelease(&sDoc);
 		}else{
 			if( !bErrStream ){
 				/* php's text-mode display copy is prefixed with a blank line */
