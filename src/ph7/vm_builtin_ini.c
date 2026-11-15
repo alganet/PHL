@@ -1581,6 +1581,10 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 				pVm->bFatalNoTrace = (cKind == 'f');
 				PH7_VmFatalError(pVm,"%s",zMsg);
 				pVm->bFatalNoTrace = 0;
+				/* php's error handler sets EG(exit_status) to 255 for an error of
+				 * that class even here, and the run that follows keeps it unless
+				 * the script exits with a status of its own */
+				pVm->iExitStatus = 255;
 			}else{
 				PH7_VmThrowError(pVm,0,PH7_CTX_WARNING,zMsg);
 			}
