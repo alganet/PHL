@@ -5937,9 +5937,10 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 		char *zSeg;
 		ph7_hashmap *pNext;
 		if( ++nNest > nMaxNest ){
-			/* php drops the whole top-level variable it was building and warns.
-			 * The message is deliberately vague about the input -- php calls
-			 * saying more "information disclosure". */
+			/* php drops the whole top-level variable it was building, and warns
+			 * only while errors are NOT displayed (php_register_variable_ex:
+			 * "do not output the error message to the screen, this helps us to
+			 * avoid information disclosure") -- `stderr` displays too. */
 			ph7_hashmap_node *pNode = 0;
 			ph7_hashmap *pRoot = (ph7_hashmap *)pTarget->x.pOther;
 			ph7_value_reset_string_cursor(pIdxKey);
@@ -5947,9 +5948,11 @@ static void ParseStrRegister(ph7_context *pCtx,ph7_value *pTarget,char *zVar,
 			if( PH7_HashmapLookup(pRoot,pIdxKey,&pNode) == SXRET_OK ){
 				PH7_HashmapUnlinkNode(pNode,TRUE);
 			}
-			ParseInputWarning(pCtx,
-				"Input variable nesting level exceeded %d. To increase the limit "
-				"change max_input_nesting_level in php.ini.",nMaxNest);
+			if( pCtx->pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF ){
+				ParseInputWarning(pCtx,
+					"Input variable nesting level exceeded %d. To increase the limit "
+					"change max_input_nesting_level in php.ini.",nMaxNest);
+			}
 			return;
 		}
 		ip++;
