@@ -9730,6 +9730,7 @@ PH7_PRIVATE int PH7_builtin_closelog(ph7_context *pCtx,int nArg,ph7_value **apAr
 #define PH7_HTML_CS_SINGLE(cs) ((cs) >= PH7_HTML_CS_LATIN1 && (cs) <= PH7_HTML_CS_KOI8R)
 #define PH7_HTML_CS_MULTI(cs)  ((cs) >= PH7_HTML_CS_BIG5)
 PH7_PRIVATE void HtmlEscape(ph7_context *pCtx,const char *zIn,int nIn,int iFlags,int bAll,int bDoubleEncode,int iCs);
+PH7_PRIVATE void PH7_HtmlSpecialCharsBlob(SyBlob *pOut,const char *zIn,int nIn,int iFlags,int bDoubleEncode);
 PH7_PRIVATE void HtmlUnescape(ph7_context *pCtx,const char *zIn,int nIn,int iFlags,int bFull,int iCs);
 PH7_PRIVATE int HtmlCheckCharset(ph7_context *pCtx,int nArg,ph7_value **apArg,int idx);
 PH7_PRIVATE void HtmlTranslationTable(ph7_context *pCtx,int iTable,int iFlags,int iCs);

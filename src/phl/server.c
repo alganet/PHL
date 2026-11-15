@@ -272,8 +272,9 @@ static const char *StatusReason(int iStatus);
 /*
  * Send an HTTP response with headers.
  */
-static void SendResponse(ph7_socket sock, int iStatus, const char *zStatus,
-						 const char *zContentType, const void *pBody, int nBodyLen)
+static void SendResponseEx(ph7_socket sock, int iStatus, const char *zStatus,
+						   const char *zContentType, const char *zExtra,
+						   const void *pBody, int nBodyLen)
 {
 	char zHeader[512];
 	int nHeader;
@@ -281,14 +282,21 @@ static void SendResponse(ph7_socket sock, int iStatus, const char *zStatus,
 		"HTTP/1.1 %d %s\r\n"
 		"Content-Type: %s\r\n"
 		"Content-Length: %d\r\n"
+		"%s"
 		"Connection: close\r\n"
 		"Server: PHL/" PH7_VERSION "\r\n"
 		"\r\n",
-		iStatus, zStatus, zContentType, nBodyLen);
+		iStatus, zStatus, zContentType, nBodyLen, zExtra);
+	if( nHeader > (int)sizeof(zHeader) - 1 ) nHeader = (int)sizeof(zHeader) - 1;
 	PH7_NetSendAll(sock, zHeader, nHeader);
 	if( pBody && nBodyLen > 0 && !g_bHeadOnly ){
 		PH7_NetSendAll(sock, pBody, nBodyLen);
 	}
+}
+static void SendResponse(ph7_socket sock, int iStatus, const char *zStatus,
+						 const char *zContentType, const void *pBody, int nBodyLen)
+{
+	SendResponseEx(sock, iStatus, zStatus, zContentType, "", pBody, nBodyLen);
 }
 /*
  * Send an HTTP error response.
@@ -304,27 +312,60 @@ static void SendError(ph7_socket sock, int iStatus, const char *zStatus)
 	SendResponse(sock, iStatus, zStatus, "text/html", zBody, nBody);
 }
 /*
- * php's own error page (php_cli_server_send_error_page) for a status whose
- * text names nothing of the request: its prologue, its style sheet, and the
- * status's heading and sentence.
+ * php's own error page (php_cli_server_send_error_page): its prologue, its
+ * style sheet, and the status's heading and sentence -- a 404's names the
+ * request target as sent, query included, escaped as htmlspecialchars()
+ * with ENT_QUOTES and no double encoding does. A HEAD request gets the
+ * headers alone, with a zero length; a 405 says what is allowed.
  */
-static void SendStyledError(ph7_socket sock, int iStatus, const char *zSentence)
+static void SendPhpErrorPage(ph7 *pEngine, ph7_socket sock, int iStatus, const char *zRequest)
 {
-	char zBody[1024];
-	int nBody;
-	const char *zReason = StatusReason(iStatus);
-	nBody = snprintf(zBody, sizeof(zBody),
-		"<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-		"<title>%d %s</title><style>\n"
+	static const char zCss[] = "<style>\n"
 		"body { background-color: #fcfcfc; color: #333333; margin: 0; padding:0; }\n"
 		"h1 { font-size: 1.5em; font-weight: normal; background-color: #9999cc; min-height:2em; line-height:2em; border-bottom: 1px inset black; margin: 0; }\n"
 		"h1, p { padding-left: 10px; }\n"
 		"code.url { background-color: #eeeeee; font-family:monospace; padding:0 2px;}\n"
-		"</style>\n"
-		"</head><body><h1>%s</h1><p>%s</p></body></html>",
-		iStatus, zReason, zReason, zSentence);
-	if( nBody > (int)sizeof(zBody) - 1 ) nBody = (int)sizeof(zBody) - 1;
-	SendResponse(sock, iStatus, zReason, "text/html; charset=UTF-8", zBody, nBody);
+		"</style>\n";
+	const char *zReason = StatusReason(iStatus);
+	const char *zSentence;
+	char zLine[256];
+	SyBlob sBody;
+	SyBlobInit(&sBody, &pEngine->sAllocator);
+	switch( iStatus ){
+	case 405: zSentence = "Requested method not allowed."; break;
+	case 501: zSentence = "Request method not supported."; break;
+	case 404: zSentence = 0; break;
+	default: zSentence = "The server is temporarily unavailable."; break;
+	}
+	if( !g_bHeadOnly ){
+		snprintf(zLine, sizeof(zLine), "<!doctype html><html><head><meta name=\"viewport\" "
+			"content=\"width=device-width, initial-scale=1\"><title>%d %s</title>", iStatus, zReason);
+		SyBlobAppend(&sBody, zLine, (sxu32)strlen(zLine));
+		SyBlobAppend(&sBody, zCss, sizeof(zCss) - 1);
+		SyBlobAppend(&sBody, "</head><body><h1>", sizeof("</head><body><h1>") - 1);
+		SyBlobAppend(&sBody, zReason, (sxu32)strlen(zReason));
+		SyBlobAppend(&sBody, "</h1><p>", sizeof("</h1><p>") - 1);
+		if( zSentence ){
+			SyBlobAppend(&sBody, zSentence, (sxu32)strlen(zSentence));
+		}else{
+			/* the request target: the second word of the request line */
+			const char *z = zRequest, *zStart;
+			while( *z && *z != ' ' ) z++;
+			while( *z == ' ' ) z++;
+			zStart = z;
+			while( *z && *z != ' ' && *z != '\r' && *z != '\n' ) z++;
+			SyBlobAppend(&sBody, "The requested resource <code class=\"url\">",
+				sizeof("The requested resource <code class=\"url\">") - 1);
+			PH7_HtmlSpecialCharsBlob(&sBody, zStart, (int)(z - zStart), PH7_ENT_QUOTES, 0);
+			SyBlobAppend(&sBody, "</code> was not found on this server.",
+				sizeof("</code> was not found on this server.") - 1);
+		}
+		SyBlobAppend(&sBody, "</p></body></html>", sizeof("</p></body></html>") - 1);
+	}
+	SendResponseEx(sock, iStatus, zReason, "text/html; charset=UTF-8",
+		iStatus == 405 ? "Allow: GET, HEAD, POST\r\n" : "",
+		SyBlobData(&sBody), (int)SyBlobLength(&sBody));
+	SyBlobRelease(&sBody);
 }
 /*
  * The request methods php's request parser knows (php_http_parser.c's
@@ -495,7 +536,7 @@ static void SendVmResponse(ph7_socket sock, ph7_vm *pVm, int iProto,
 /*
  * Serve a static file.
  */
-static void ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
+static int ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 {
 	const char *zMime;
 	char zHeader[512];
@@ -510,8 +551,8 @@ static void ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 	pFile = fopen(zPath, "rb");
 #endif
 	if( pFile == 0 ){
-		SendError(sock, 500, "Internal Server Error");
-		return;
+		/* php's server answers a file it cannot open as one it cannot find */
+		return 0;
 	}
 	nHeader = snprintf(zHeader, sizeof(zHeader),
 		"HTTP/1.1 200 OK\r\n"
@@ -528,6 +569,7 @@ static void ServeStaticFile(ph7_socket sock, const char *zPath, long nFileSize)
 		}
 	}
 	fclose(pFile);
+	return 1;
 }
 /*
  * Extract the request method and URI path from the first line of the HTTP request.
@@ -967,7 +1009,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	char zVpath[PHL_MAX_PATH];
 	char zPathInfo[PHL_MAX_PATH];
 	long nFileSize;
-	int rc;
+	int rc, bFound;
 	/* Extract request line */
 	ExtractRequestLine(zRawRequest, zMethod, sizeof(zMethod), zUri, sizeof(zUri));
 	/* php's parser refuses a method that does not open with a capital letter
@@ -978,7 +1020,7 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 		return -1;
 	}
 	if( !KnownRequestMethod(zMethod) ){
-		SendStyledError(client, 501, "Request method not supported.");
+		SendPhpErrorPage(pEngine, client, 501, zRawRequest);
 		return 501;
 	}
 	g_bHeadOnly = strcmp(zMethod, "HEAD") == 0;
@@ -1060,12 +1102,16 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 	}
 	/* Resolve URI to filesystem path */
 	rc = TranslatePath(zDocRoot, zUri, zFilePath, zVpath, zPathInfo);
-	if( rc < 0 ){
-		SendError(client, 403, "Forbidden");
-		return 403;
+	bFound = rc > 0 && FileExists(zFilePath, &nFileSize);
+	/* Anything but a script is php's static answer, which refuses the
+	 * methods that would change the resource before it looks for it -- a
+	 * path outside the root and a missing file alike */
+	if( !(bFound && IsPhpFile(zVpath)) && (strcmp(zMethod, "DELETE") == 0
+		|| strcmp(zMethod, "PUT") == 0 || strcmp(zMethod, "PATCH") == 0) ){
+		SendPhpErrorPage(pEngine, client, 405, zRawRequest);
+		return 405;
 	}
-	/* Check if file exists */
-	if( rc > 0 && FileExists(zFilePath, &nFileSize) ){
+	if( bFound ){
 		if( IsPhpFile(zVpath) ){
 			ExecutePhpScript(pEngine, client, zFilePath, zVpath, zPathInfo,
 							 zRawRequest, nRequestLen,
@@ -1074,12 +1120,14 @@ static int HandleRequest(ph7 *pEngine, ph7_socket client,
 			free(g_zRouterOut);
 			g_zRouterOut = 0;
 			g_nRouterOut = 0;
-		}else{
-			ServeStaticFile(client, zFilePath, nFileSize);
+			return 200;
 		}
-		return 200;
+		if( ServeStaticFile(client, zFilePath, nFileSize) ){
+			return 200;
+		}
 	}
-	SendError(client, 404, "Not Found");
+	/* php has no 403: a path that leaves the root is not found there */
+	SendPhpErrorPage(pEngine, client, 404, zRawRequest);
 	return 404;
 }
 /*

@@ -1353,6 +1353,60 @@ static const char *HtmlEnt5At(const unsigned char *p,const unsigned char *zEnd,i
 	if( bPair ){ *pnLen += nNext; }
 	return zEnt;
 }
+/* htmlspecialchars($z, $iFlags, 'UTF-8', $bDoubleEncode) into a blob, for a
+ * caller with no call context (the built-in server's error pages): the five
+ * specials only, under the HTML 4.01 doctype, and an invalid UTF-8 sequence
+ * empties the whole result as it does with neither ENT_IGNORE nor
+ * ENT_SUBSTITUTE set. */
+PH7_PRIVATE void PH7_HtmlSpecialCharsBlob(SyBlob *pOut,const char *zIn,int nIn,int iFlags,int bDoubleEncode){
+	const unsigned char *zEnd = (const unsigned char *)(zIn + nIn);
+	const unsigned char *p = (const unsigned char *)zIn;
+	const unsigned char *runStart;
+	sxu32 cp;
+	while( p < zEnd ){
+		int len;
+		if( *p < 0x80 ){ p++; continue; }
+		len = FvUtf8Next(p,zEnd,&cp);
+		if( len == 0 ){ return; }
+		p += len;
+	}
+	p = runStart = (const unsigned char *)zIn;
+	while( p < zEnd ){
+		const char *zEnt = 0;
+		int len = 1;
+		switch( *p ){
+		case '<': zEnt = "&lt;"; break;
+		case '>': zEnt = "&gt;"; break;
+		case '&':
+			zEnt = "&amp;";
+			if( !bDoubleEncode ){
+				sxu32 eCp,eCp2; int nEat;
+				if( HtmlParseEntity(p,zEnd,iFlags,1,1,&eCp,&eCp2,&nEat) ){
+					zEnt = 0;
+					len = nEat;
+				}
+			}
+			break;
+		case '"':
+			if( iFlags & PH7_ENT_QUOTE_DOUBLE ){ zEnt = "&quot;"; }
+			break;
+		case '\'':
+			if( iFlags & PH7_ENT_QUOTE_SINGLE ){ zEnt = HtmlAposEntity(iFlags & PH7_ENT_DOC_MASK,0); }
+			break;
+		default:
+			break;
+		}
+		if( zEnt ){
+			SyBlobAppend(pOut,runStart,(sxu32)(p - runStart));
+			SyBlobAppend(pOut,zEnt,(sxu32)SyStrlen(zEnt));
+			p += len;
+			runStart = p;
+		}else{
+			p += len;
+		}
+	}
+	SyBlobAppend(pOut,runStart,(sxu32)(p - runStart));
+}
 /* Shared encoder for htmlspecialchars (bAll=0) and htmlentities (bAll=1).
  * Invalid UTF-8 policy: ENT_IGNORE drops the byte (and wins over SUBSTITUTE),
  * ENT_SUBSTITUTE emits one U+FFFD per invalid byte, neither -> the whole
