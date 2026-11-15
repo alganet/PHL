@@ -2663,6 +2663,52 @@ static int GenStateFoldOperand(ph7_gen_state *pGen,sxu32 nFirst,int bCastsFold,p
 	return bFolded;
 }
 /*
+ * php's zend_compile_binary_op turns a CONSTANT operand of `.` into a string at
+ * compile time -- a literal, an engine constant, a folded expression -- so it is
+ * written with the precision in force when the file was COMPILED: after
+ * `ini_set('precision', 17)`, `'x' . 0.1` is still `x0.1` while `'x' . $f` with
+ * the same 0.1 is `x0.10000000000000001`. An array keeps php's run-time cast (its
+ * "Array to string conversion"), and a string needs nothing. A NAN warns while
+ * the file compiles (at nLine), ahead of anything the script prints. A CONSTANT
+ * EXPRESSION (a default, a constant's value) is no compiled `.` in php but an AST
+ * kept as written -- Reflection exports `PHP_INT_MAX . K` with the int -- so it
+ * is left alone.
+ */
+static sxi32 GenStateCatOperandToString(ph7_gen_state *pGen,sxu32 nFirst,sxu32 nLine)
+{
+	ph7_value sVal;
+	ph7_value *pStr;
+	sxu32 nIdx;
+	if( pGen->nConstExpr > 0 ){
+		return SXRET_OK;
+	}
+	if( !GenStateFoldOperand(pGen,nFirst,0,&sVal)
+	 || (sVal.iFlags & (MEMOBJ_STRING|MEMOBJ_HASHMAP|MEMOBJ_OBJ|MEMOBJ_RES)) ){
+		PH7_MemObjRelease(&sVal);
+		return SXRET_OK;
+	}
+	if( (sVal.iFlags & MEMOBJ_REAL) && PH7_IS_NAN(sVal.rVal)
+	 && PH7_GenCompileError(pGen,E_WARNING,nLine,"unexpected NAN value was coerced to string") == SXERR_ABORT ){
+		PH7_MemObjRelease(&sVal);
+		return SXERR_ABORT;
+	}
+	PH7_MemObjToString(&sVal);
+	pStr = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+	if( pStr == 0 ){
+		PH7_MemObjRelease(&sVal);
+		PH7_GenCompileError(pGen,E_ERROR,1,"PH7 engine is running out of memory");
+		return SXERR_ABORT;
+	}
+	PH7_MemObjInit(pGen->pVm,pStr);
+	PH7_MemObjStore(&sVal,pStr);
+	PH7_MemObjRelease(&sVal);
+	while( PH7_VmInstrLength(pGen->pVm) > nFirst ){
+		(void)PH7_VmPopInstr(pGen->pVm);
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,(sxi32)nIdx,0,0);
+	return SXRET_OK;
+}
+/*
  * The same question of an expression compiled into a container of its own (pBc,
  * ended by the OP_DONE its compiler appends): does php's compiler fold it, and to
  * what? A match condition is one (see GenStateMatchNoteCond).
@@ -4376,6 +4422,11 @@ static sxi32 GenStateEmitExprCode(
 			return rc == SXERR_ABORT ? SXERR_ABORT : SXRET_OK;
 		}
 	}
+	if( iVmOp == PH7_OP_CAT && pNode->pOp && pNode->pOp->iOp == EXPR_OP_DOT && pNode->pRight
+	 && nLhsFirst < PH7_VmInstrLength(pGen->pVm)
+	 && GenStateCatOperandToString(&(*pGen),nLhsFirst,pNode->pStart->nLine) == SXERR_ABORT ){
+		return SXERR_ABORT;
+	}
 	/* An operand waiting on the stack BORROWS its source's string bytes: PH7_MemObjLoad
 	 * hands back a read-only view -- a pointer plus the length the source had at the push
 	 * -- so a right operand that can RUN (an assignment, a call, `++`, a fetch that may
@@ -4534,6 +4585,11 @@ static sxi32 GenStateEmitExprCode(
 				sxu32 nRhsFirst = PH7_VmInstrLength(pGen->pVm);
 				sxu32 nRhsNsBase = SySetUsed(&pGen->aNullsafeJmp);
 				rc = GenStateEmitExprCode(&(*pGen),pNode->pRight,iRhsFlags|EXPR_FLAG_RDONLY_LOAD);
+				if( rc == SXRET_OK && iVmOp == PH7_OP_CAT && pNode->pOp->iOp == EXPR_OP_DOT
+				 && nRhsFirst < PH7_VmInstrLength(pGen->pVm)
+				 && GenStateCatOperandToString(&(*pGen),nRhsFirst,pNode->pStart->nLine) == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
 				if( iVmOp == PH7_OP_MEMBER ){
 					/* A member NAME written as an expression (`T::{$n?->m}()`,
 					 * `$o->{$n?->p}`) is its own nullsafe scope, as a subscript's
