@@ -11621,7 +11621,10 @@ static int VmCliChunk(ph7_vm *pVm,const char *zName,const char *zCode,const char
 	SyStringInitFromBuf(&sName,zName,SyStrlen(zName));
 	bName = SySetPut(&pVm->aFiles,(const void *)&sName) == SXRET_OK;
 	pVm->bRanUnits = 1;
+	/* (an -F file runs as a script does: its handler is called) */
+	pVm->bEvalOwnsUncaught = zFile == 0;
 	(void)VmEvalChunk(&(*pVm),0,&sStr,zFile ? PH7_PHP_ONLY : 0,TRUE);
+	pVm->bEvalOwnsUncaught = 0;
 	if( bName ){
 		(void)SySetPop(&pVm->aFiles);
 	}
@@ -11889,7 +11892,10 @@ PH7_PRIVATE sxi32 PH7_VmByteCodeExec(ph7_vm *pVm)
 					pVm->pFrame->pCodeBase = (const VmInstr *)SySetBasePtr(pVm->pByteContainer);
 				}
 			}
+			/* -r code is php's zend_eval_string_ex with its exceptions handled */
+			pVm->bEvalOwnsUncaught = pVm->bMainPhpOnly;
 			rcMain = VmByteCodeExec(&(*pVm),(VmInstr *)SySetBasePtr(pVm->pByteContainer),pVm->aOps,-1,&pVm->sExec,0,FALSE,0,0,FALSE,0,&pVm->aOps,&nOpsCap,nOpsCap);
+			pVm->bEvalOwnsUncaught = 0;
 			if( (rcMain != SXERR_ABORT || pVm->bHaltRequested) && !pVm->bFatalBailout ){
 				/* a top-level `return` or exit() inside a loop: php frees the loop's
 				 * iterator as it leaves the script, before the shutdown functions --

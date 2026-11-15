@@ -9411,6 +9411,11 @@ static sxi32 VmUncaughtRun(ph7_vm *pVm,ph7_class_instance *pThis)
 	apArg[0] = &sArg;
 	/* Call the exception handler if available */
 	pVm->nExceptDepth++;
+	if( pVm->bEvalOwnsUncaught ){
+		/* code php evaluated with its exceptions handled: the report is the
+		 * eval's own, the handler stays installed and is not called */
+		rc = SXERR_NOTFOUND;
+	}else
 	{
 		/* Hidden for the duration of its own call, exactly like the error handler
 		 * above: an exception escaping the handler is not handed back to it, and a
