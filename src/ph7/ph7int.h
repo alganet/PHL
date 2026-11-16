@@ -3592,6 +3592,12 @@ struct ph7_deprecated_name
 	                     * message:)]` on the declaration, which Reflection reports */
 	sxu32 nArg;         /* 1 when php gives no message, else 2 */
 };
+/* A row states php's two halves once: the notice reads them joined, and
+ * Reflection reports them as the `#[\Deprecated]` arguments php declares.
+ * The function/method table and the constant table both fill rows this way. */
+#define PH7_DEP_ARG(K,V) { K, { 0, 0, PH7_NATIVE_VAL_STRING, 0, V, 0.0 } }
+#define PH7_DEP_MSG(N,S,M) { N, S ", " M, { PH7_DEP_ARG("since",S), PH7_DEP_ARG("message",M) }, 2 }
+#define PH7_DEP_SINCE(N,S) { N, S, { PH7_DEP_ARG("since",S), { 0, { 0, 0, 0, 0, 0, 0.0 } } }, 1 }
 PH7_PRIVATE sxi32 PH7_NativeAttrSetAdd(ph7_vm *pVm,SySet *pAttrs,
 	const char *zAttr,const PH7_NativeAttrArg *aArg,sxu32 nArg);
 PH7_PRIVATE SySet * PH7_VmDeprecatedAttrs(ph7_vm *pVm,const ph7_deprecated_name *pDep);
@@ -8838,6 +8844,7 @@ PH7_PRIVATE sxi32 PH7_CompileScript(ph7_vm *pVm,SyString *pScript,sxi32 iFlags);
 /* constant.c function prototypes */
 PH7_PRIVATE void PH7_RegisterBuiltInConstant(ph7_vm *pVm);
 PH7_PRIVATE void PH7_MarkDeprecatedConstants(ph7_vm *pVm);
+PH7_PRIVATE SySet * PH7_ConstAttrs(ph7_vm *pVm,ph7_constant *pCons);
 /* vm.c reference/frame internals shared with vm_builtin_var.c */
 /* vm_gc.c -- the cycle collector */
 PH7_PRIVATE void PH7_GcInit(ph7_vm *pVm);

@@ -3872,8 +3872,11 @@ PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_
 		VmErrorFormat(pVm,8192 /* E_DEPRECATED */,
 			"Constant %z is deprecated since %s",&pCons->sName,pCons->zDeprecated);
 	}
-	if( SySetUsed(&pCons->aAttrs) > 0 && (void *)pCons != pVm->pDeprecatingConst ){
-		/* (its own message naming it does not warn a second time) */
+	if( pCons->zDeprecated == 0
+	 && SySetUsed(&pCons->aAttrs) > 0 && (void *)pCons != pVm->pDeprecatingConst ){
+		/* (its own message naming it does not warn a second time; and an ENGINE
+		 * constant's #[\Deprecated], built for Reflection by PH7_ConstAttrs, is
+		 * the deprecation the notice above already said) */
 		void *pSaveDep = pVm->pDeprecatingConst;
 		sxu32 nSaveLine = pVm->nCurLine;
 		if( pVm->nDeprecArgLine > 0 ){
@@ -4226,11 +4229,6 @@ static void VmDeprecatedAttrNoticeSubject(ph7_vm *pVm,SySet *pAttrs,
  * (strftime, utf8_encode, the whole mhash family) and every one of those is a
  * name PHL does not have.
  */
-/* A row states php's two halves once: the notice reads them joined, and
- * Reflection reports them as the `#[\Deprecated]` arguments php declares. */
-#define PH7_DEP_ARG(K,V) { K, { 0, 0, PH7_NATIVE_VAL_STRING, 0, V, 0.0 } }
-#define PH7_DEP_MSG(N,S,M) { N, S ", " M, { PH7_DEP_ARG("since",S), PH7_DEP_ARG("message",M) }, 2 }
-#define PH7_DEP_SINCE(N,S) { N, S, { PH7_DEP_ARG("since",S), { 0, { 0, 0, 0, 0, 0, 0.0 } } }, 1 }
 static const ph7_deprecated_name aDeprecatedFunc[] = {
 	PH7_DEP_MSG("curl_close", "8.5",
 	  "as it has no effect since PHP 8.0"),

@@ -4228,26 +4228,28 @@ PH7_PRIVATE void PH7_RegisterBuiltInConstant(ph7_vm *pVm)
  * tag has to read the same fact. The stamp runs once, after every extension has
  * installed, so a name a build does not carry is simply skipped.
  */
-static const struct {
-	const char *zName;
-	const char *zWhy;
-} aDeprecatedConst[] = {
-	{ "E_STRICT",                "8.4, the error level was removed" },
-	{ "DATE_RFC7231",
-	  "8.5, as this format ignores the associated timezone and always uses GMT" },
-	{ "FILE_TEXT",               "8.1, as the constant has no effect" },
-	{ "FILE_BINARY",             "8.1, as the constant has no effect" },
-	{ "MT_RAND_PHP",
-	  "8.3, as it uses a biased non-standard variant of Mt19937" },
-	{ "CURLOPT_BINARYTRANSFER",  "8.4, as it had no effect since 5.1.2" },
-	{ "DOM_PHP_ERR",             "8.4, as it is no longer used" },
+static const ph7_deprecated_name aDeprecatedConst[] = {
+	PH7_DEP_MSG("E_STRICT", "8.4",
+	  "the error level was removed"),
+	PH7_DEP_MSG("DATE_RFC7231", "8.5",
+	  "as this format ignores the associated timezone and always uses GMT"),
+	PH7_DEP_MSG("FILE_TEXT", "8.1",
+	  "as the constant has no effect"),
+	PH7_DEP_MSG("FILE_BINARY", "8.1",
+	  "as the constant has no effect"),
+	PH7_DEP_MSG("MT_RAND_PHP", "8.3",
+	  "as it uses a biased non-standard variant of Mt19937"),
+	PH7_DEP_MSG("CURLOPT_BINARYTRANSFER", "8.4",
+	  "as it had no effect since 5.1.2"),
+	PH7_DEP_MSG("DOM_PHP_ERR", "8.4",
+	  "as it is no longer used"),
 	/* date_sunrise()/date_sunset()'s format selectors, after the functions */
-	{ "SUNFUNCS_RET_TIMESTAMP",
-	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
-	{ "SUNFUNCS_RET_STRING",
-	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
-	{ "SUNFUNCS_RET_DOUBLE",
-	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
+	PH7_DEP_MSG("SUNFUNCS_RET_TIMESTAMP", "8.4",
+	  "as date_sunrise() and date_sunset() were deprecated in 8.1"),
+	PH7_DEP_MSG("SUNFUNCS_RET_STRING", "8.4",
+	  "as date_sunrise() and date_sunset() were deprecated in 8.1"),
+	PH7_DEP_MSG("SUNFUNCS_RET_DOUBLE", "8.4",
+	  "as date_sunrise() and date_sunset() were deprecated in 8.1"),
 };
 PH7_PRIVATE void PH7_MarkDeprecatedConstants(ph7_vm *pVm)
 {
@@ -4260,4 +4262,26 @@ PH7_PRIVATE void PH7_MarkDeprecatedConstants(ph7_vm *pVm)
 			((ph7_constant *)pEntry->pUserData)->zDeprecated = aDeprecatedConst[n].zWhy;
 		}
 	}
+}
+/*
+ * A constant's attribute records, which is where Reflection reads them. A
+ * deprecated INTERNAL constant gets php's own `#[\Deprecated(since:, message:)]`
+ * the first time it is asked for: the record is the constant's from then on
+ * (a redefinition drops it with the deprecation), and a run that never
+ * reflects one pays nothing.
+ */
+PH7_PRIVATE SySet * PH7_ConstAttrs(ph7_vm *pVm,ph7_constant *pCons)
+{
+	sxu32 n;
+	if( pCons->zDeprecated == 0 || SySetUsed(&pCons->aAttrs) > 0 ){
+		return &pCons->aAttrs;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(aDeprecatedConst) ; ++n ){
+		if( pCons->zDeprecated == aDeprecatedConst[n].zWhy ){
+			PH7_NativeAttrSetAdd(&(*pVm),&pCons->aAttrs,"Deprecated",
+				aDeprecatedConst[n].aArg,aDeprecatedConst[n].nArg);
+			break;
+		}
+	}
+	return &pCons->aAttrs;
 }

@@ -3726,8 +3726,8 @@ static int vm_builtin_ReflectionConstant_getAttributes(ph7_context *pCtx, int nA
 		PH7_MemObjInit(pCtx->pVm, &sTarget);
 		ph7_value_string(&sTarget, zName, nName);
 		/* 64 = Attribute::TARGET_CONSTANT */
-		rc = ReflectBuildAttrs(pCtx, &pCons->aAttrs, "const", &sTarget, 0, 0, 0, 64,
-			nArg, apArg);
+		rc = ReflectBuildAttrs(pCtx, PH7_ConstAttrs(pCtx->pVm, pCons), "const", &sTarget,
+			0, 0, 0, 64, nArg, apArg);
 		PH7_MemObjRelease(&sTarget);
 		return rc;
 	}
