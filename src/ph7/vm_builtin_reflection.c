@@ -21,7 +21,8 @@
  * vm_builtin_class.c. */
 #define REFLECT_WALK_MAX_DEPTH 64
 
-static sxi32 ReflectEnforceStore(ph7_context *pCtx, sxu32 nIdx, ph7_value *pValue);
+static sxi32 ReflectEnforceStore(ph7_context *pCtx, sxu32 nIdx, ph7_value *pValue,
+	const ph7_class_attr *pTarget);
 
 /*
  * Resolve a class-name string or object into a ph7_class pointer. An unknown
@@ -831,7 +832,12 @@ static sxi32 ReflectAttrInstantiate(ph7_context *pCtx, ph7_value *pClassName, ph
  * "Cannot modify readonly property" Error. Returns SXRET_OK/PH7_EXCEPTION/
  * PH7_ABORT; the value may be coerced in place.
  */
-static sxi32 ReflectEnforceStore(ph7_context *pCtx, sxu32 nIdx, ph7_value *pValue)
+/* pTarget is the property Reflection was asked to write. When the typed slot
+ * behind it belongs to ANOTHER property, this one only holds a reference to it,
+ * and php words the refusal "Cannot assign T to reference held by property
+ * C::$typed" -- the same check a plain assignment through the reference makes. */
+static sxi32 ReflectEnforceStore(ph7_context *pCtx, sxu32 nIdx, ph7_value *pValue,
+	const ph7_class_attr *pTarget)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	SyHashEntry *pSlot;
@@ -851,7 +857,11 @@ static sxi32 ReflectEnforceStore(ph7_context *pCtx, sxu32 nIdx, ph7_value *pValu
 	if( (pAttr->iFlags & PH7_CLASS_ATTR_READONLY) && (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) ){
 		pAttr->iFlags &= ~PH7_CLASS_ATTR_READONLY;
 	}
-	rc = PH7_VmEnforcePropStore(pVm, nIdx, pValue);
+	if( pTarget && pTarget != pAttr ){
+		rc = VmEnforcePropertyTypeOnStore(pVm, nIdx, pValue, VM_TYPED_STORE_VIA_REF);
+	}else{
+		rc = PH7_VmEnforcePropStore(pVm, nIdx, pValue);
+	}
 	pAttr->iFlags = iSaved;
 	return rc;
 }
@@ -6190,7 +6200,7 @@ static int vm_builtin_ReflectionClass_setStaticPropertyValue(ph7_context *pCtx, 
 		return PH7_OK;
 	}
 	{
-		sxi32 rc = ReflectEnforceStore(pCtx, pAttr->nIdx, apArg[1]);
+		sxi32 rc = ReflectEnforceStore(pCtx, pAttr->nIdx, apArg[1], pAttr);
 		if( rc != SXRET_OK ){
 			return rc;
 		}
@@ -10233,7 +10243,7 @@ static int ReflectStaticSlotWrite(ph7_context *pCtx, ph7_class *pClass, ph7_clas
 	if( rc != SXRET_OK ){
 		return rc;
 	}
-	rc = ReflectEnforceStore(pCtx, pAttr->nIdx, pValue);
+	rc = ReflectEnforceStore(pCtx, pAttr->nIdx, pValue, pAttr);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
@@ -11099,7 +11109,7 @@ static int ReflectPropStoreOn(ph7_context *pCtx, ReflectMemberRef *pRef, ph7_cla
 				return rc;
 			}
 		}
-		rc = ReflectEnforceStore(pCtx, pVmAttr->nIdx, pVal);
+		rc = ReflectEnforceStore(pCtx, pVmAttr->nIdx, pVal, pVmAttr->pAttr);
 		if( rc != SXRET_OK ){
 			PH7_MemObjRelease(&sNull);
 			return rc;
