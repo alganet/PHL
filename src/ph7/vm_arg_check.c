@@ -4563,6 +4563,31 @@ for( n = 0 ; !bMsg && n < SySetUsed(&pFunc->aAttrs) ; ++n ){
  * Same notice for a #[\Deprecated] class constant, at its static-access site:
  * php's `Constant C::K is deprecated` (each access re-warns).
  */
+/*
+ * The class a deprecated constant's notice names: the one that DECLARES it,
+ * whichever subclass or implementer the program reached it through (`B::X`
+ * says `A::X`). A trait's constant is compiled into the class that USES the
+ * trait, so that class is its owner: the furthest ancestor of pClass still
+ * holding the trait's copy.
+ */
+static const SyString * VmDeprecatedConstOwner(ph7_class *pClass,ph7_class_attr *pMember)
+{
+	ph7_class *pOwner = pClass,*pWalk;
+	if( pMember->pDeclClass == 0 ){
+		return &pClass->sName;
+	}
+	if( (pMember->pDeclClass->iFlags & PH7_CLASS_TRAIT) == 0 ){
+		return &pMember->pDeclClass->sName;
+	}
+	for( pWalk = pClass->pBase ; pWalk ; pWalk = pWalk->pBase ){
+		SyHashEntry *pEntry = SyHashGet(&pWalk->hConst,(const void *)SyStringData(&pMember->sName),
+			SyStringLength(&pMember->sName));
+		if( pEntry && ((ph7_class_attr *)pEntry->pUserData)->pDeclClass == pMember->pDeclClass ){
+			pOwner = pWalk;
+		}
+	}
+	return &pOwner->sName;
+}
 PH7_PRIVATE void VmDeprecatedConstNotice(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pMember)
 {
 	/* The attribute's arguments are constant expressions OF THE CLASS: `self::`
@@ -4585,7 +4610,7 @@ PH7_PRIVATE void VmDeprecatedConstNotice(ph7_vm *pVm,ph7_class *pClass,ph7_class
 	}
 	VmDeprecatedAttrNoticeSubject(pVm,&pMember->aAttrs,
 		(pMember->iFlags & PH7_CLASS_ATTR_ENUMCASE) ? "Enum case" : "Constant",
-		&pClass->sName,&pMember->sName);
+		VmDeprecatedConstOwner(pClass,pMember),&pMember->sName);
 	pVm->nCurLine = nSaveLine;
 	pVm->pDeprecatingConst = pSaveDep;
 	pVm->pConstEvalClass = pSaveCtx;
