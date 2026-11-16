@@ -5585,7 +5585,8 @@ static int GenStateCallArgKnownMode(ph7_gen_state *pGen,ph7_expr_node *pCall,int
 			if( bName || nQual == 0 ){
 				return 0;
 			}
-			pClass = PH7_VmExtractClass(pGen->pVm,zQual,nQual,FALSE,0);
+			/* a class php already bound: its compiler never runs an autoloader */
+			pClass = PH7_VmLookupClass(pGen->pVm,zQual,nQual);
 			if( pClass && (pClass->iFlags & PH7_CLASS_EARLY_BOUND) == 0 ){
 				pClass = 0;
 			}
