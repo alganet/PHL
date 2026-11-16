@@ -3906,7 +3906,7 @@ static int ReflectExtListStep(const char *zName, int nName, void *pData)
 	ph7_context *pCtx = p->pCtx;
 	SyBlob sKey;
 	char *zKey;
-	int i, rc = 0;
+	int rc = 0;
 	if( !PH7_VmInternalNameExists(pCtx->pVm, p->iKind, zName, nName) ){
 		return 0;
 	}
@@ -3916,13 +3916,9 @@ static int ReflectExtListStep(const char *zName, int nName, void *pData)
 	SyBlobInit(&sKey, &pCtx->pVm->sAllocator);
 	SyBlobAppend(&sKey, (const void *)zName, (sxu32)nName);
 	SyBlobAppend(&sKey, (const void *)"", 1);
+	/* php keys the map with each function's DECLARED name (its function_name,
+	 * not the folded table key): `Dom\import_simplexml` keeps its capital. */
 	zKey = (char *)SyBlobData(&sKey);
-	if( p->iKind == PH7_EXT_KIND_FUNC ){
-		/* php keys the map with the name the engine STORES, which is folded. */
-		for( i = 0 ; i < nName ; ++i ){
-			zKey[i] = (char)SyToLower(zKey[i]);
-		}
-	}
 	switch( p->iShape ){
 		case REFLECT_EXT_NAMES:
 			ph7_value_reset_string_cursor(p->pVal);

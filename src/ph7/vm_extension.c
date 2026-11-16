@@ -408,7 +408,7 @@ PH7_PRIVATE int PH7_VmExtWalkDep(int iExt,int (*xVisit)(const char *,const char 
 }
 /*
  * array|false get_extension_funcs(string $extension)
- *  The functions one extension registers, LOWER-cased, in php's own order.
+ *  The functions one extension registers, by declared name, in php's own order.
  * Return
  *  php answers FALSE for a name it does not know AND for one that registers no
  *  function at all -- the same answer for both, so `get_extension_funcs('Reflection')`
@@ -425,18 +425,9 @@ static int VmExtFuncCollect(const char *zName,int nName,void *pData)
 	}
 	pVal = ph7_context_new_scalar(pCtx);
 	if( pVal ){
-		/* php hands back the name the way the engine STORES it, which is folded. */
-		SyBlob sLower;
-		char *zBuf;
-		int i;
-		SyBlobInit(&sLower,&pCtx->pVm->sAllocator);
-		SyBlobAppend(&sLower,(const void *)zName,(sxu32)nName);
-		zBuf = (char *)SyBlobData(&sLower);
-		for( i = 0 ; i < (int)SyBlobLength(&sLower) ; ++i ){
-			zBuf[i] = (char)SyToLower(zBuf[i]);
-		}
-		ph7_value_string(pVal,zBuf,(int)SyBlobLength(&sLower));
-		SyBlobRelease(&sLower);
+		/* php hands back each function's DECLARED name (function_name), which
+		 * only a namespaced one spells with capitals: `Dom\import_simplexml`. */
+		ph7_value_string(pVal,zName,nName);
 		ph7_array_add_elem(pArray,0,pVal);
 		ph7_context_release_value(pCtx,pVal);
 	}
