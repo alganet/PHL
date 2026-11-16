@@ -87,6 +87,18 @@ struct KeccakContext {
 #define RMD_160 1
 #define RMD_256 2
 #define RMD_320 3
+/*
+ * Whirlpool (Barreto & Rijmen; ISO/IEC 10118-3): a 512-bit state, 64-byte blocks,
+ * Miyaguchi-Preneel over the dedicated W cipher, and a 256-bit length field --
+ * whose high half no message here can reach, so the count is kept in bytes.
+ */
+typedef struct WhirlpoolContext WhirlpoolContext;
+struct WhirlpoolContext {
+	sxu64 hash[8];
+	sxu64 nLen;              /* bytes absorbed */
+	unsigned char buffer[64];
+	sxu32 nIndex;            /* bytes staged in buffer */
+};
 typedef struct RipemdContext RipemdContext;
 struct RipemdContext {
 	sxu32 state[10];
@@ -204,6 +216,7 @@ typedef union HashCtx {
 	MD2Context md2;
 	KeccakContext keccak;
 	RipemdContext ripemd;
+	WhirlpoolContext whirlpool;
 } HashCtx;
 
 /* Digest function prototypes */
@@ -249,6 +262,9 @@ PH7_PRIVATE void KeccakFinal(KeccakContext *pCtx,unsigned char *digest);
 PH7_PRIVATE void RipemdInit(RipemdContext *pCtx,int nKind);
 PH7_PRIVATE void RipemdUpdate(RipemdContext *pCtx,const unsigned char *data,unsigned int len);
 PH7_PRIVATE void RipemdFinal(RipemdContext *pCtx,unsigned char *digest);
+PH7_PRIVATE void WhirlpoolInit(WhirlpoolContext *pCtx);
+PH7_PRIVATE void WhirlpoolUpdate(WhirlpoolContext *pCtx,const unsigned char *data,unsigned int len);
+PH7_PRIVATE void WhirlpoolFinal(WhirlpoolContext *pCtx,unsigned char *digest);
 
 PH7_PRIVATE void SumInit(SumContext *pCtx,int nKind);
 PH7_PRIVATE void SumUpdate(SumContext *pCtx,const unsigned char *data,unsigned int len);

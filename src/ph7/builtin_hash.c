@@ -181,6 +181,9 @@ static void HashRmd256Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); RipemdInit(
 static void HashRmd320Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); RipemdInit(&c->ripemd,RMD_320); }
 static void HashRmdUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ RipemdUpdate(&c->ripemd,d,n); }
 static void HashRmdFinal(HashCtx *c,unsigned char *o){ RipemdFinal(&c->ripemd,o); }
+static void HashWhirlInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); WhirlpoolInit(&c->whirlpool); }
+static void HashWhirlUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ WhirlpoolUpdate(&c->whirlpool,d,n); }
+static void HashWhirlFinal(HashCtx *c,unsigned char *o){ WhirlpoolFinal(&c->whirlpool,o); }
 /* The checksum family shares one context and one Update; only the kind differs. */
 static void HashCrc32Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32); }
 static void HashCrc32bInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32B); }
@@ -228,6 +231,7 @@ static void HashXxhFinal(HashCtx *c,unsigned char *o){ XxhFinal(&c->xxh,o); }
 #define HCTX_KECCAK  9
 #define HCTX_RMD    10
 #define HCTX_XXH3   11
+#define HCTX_WHIRL  12
 typedef struct HashAlgo HashAlgo;
 struct HashAlgo {
 	const char *zName;   /* lowercase canonical name */
@@ -271,6 +275,7 @@ static const HashAlgo aHashAlgo[] = {
 	{ "ripemd160",  20,  64, 0, HCTX_RMD,    HashRmd160Init,     HashRmdUpdate,     HashRmdFinal      },
 	{ "ripemd256",  32,  64, 0, HCTX_RMD,    HashRmd256Init,     HashRmdUpdate,     HashRmdFinal      },
 	{ "ripemd320",  40,  64, 0, HCTX_RMD,    HashRmd320Init,     HashRmdUpdate,     HashRmdFinal      },
+	{ "whirlpool",  64,  64, 0, HCTX_WHIRL,  HashWhirlInit,      HashWhirlUpdate,   HashWhirlFinal    },
 	{ "adler32",     4,   0, 0, HCTX_SUM,    HashAdler32Init,    HashSumUpdate,     HashSumFinal      },
 	{ "crc32",       4,   0, 0, HCTX_SUM,    HashCrc32Init,      HashSumUpdate,     HashSumFinal      },
 	{ "crc32b",      4,   0, 0, HCTX_SUM,    HashCrc32bInit,     HashSumUpdate,     HashSumFinal      },
@@ -654,6 +659,7 @@ static int HashStateValid(const HashState *pState)
 		case HCTX_KECCAK: return p->keccak.nDigestLen == pAlgo->nDigestLen
 			&& p->keccak.nRate == (sxu32)(200 - 2*pAlgo->nDigestLen)
 			&& p->keccak.nIndex < p->keccak.nRate;
+		case HCTX_WHIRL:  return p->whirlpool.nIndex < 64;
 		case HCTX_RMD:    return p->ripemd.nIndex < 64
 			&& p->ripemd.nKind >= RMD_128 && p->ripemd.nKind <= RMD_320
 			&& aRmdLen[p->ripemd.nKind] == pAlgo->nDigestLen;
