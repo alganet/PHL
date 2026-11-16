@@ -2182,6 +2182,14 @@ static ph7_value * VmUnserializeObject(unserialize_data *ud,sxu32 nMe)
 	return pObjVal;
 fail:
 	ud->depth--;
+	/* php gives up an object whose members failed to read without ever running
+	 * its __destruct(), when the object was going to be woken: always for an
+	 * __unserialize() one (its array is what failed), and for a __wakeup() one --
+	 * never for the incomplete-class carrier, which consults no magic method. */
+	if( !bIncomplete && (pArrVal
+	 || PH7_ClassExtractMethod(pClass,"__wakeup",sizeof("__wakeup")-1) != 0) ){
+		PH7_ClassInstanceCtorFailed(pThis);
+	}
 	if( pArrVal ){ ph7_context_release_value(ud->pCtx,pArrVal); }
 	ph7_context_release_value(ud->pCtx,pObjVal);
 	return 0;
