@@ -1899,12 +1899,20 @@ PH7_PRIVATE int PH7_BuiltinParamIsSensitive(const SyString *pName,sxu32 iPos)
 }
 /*
  * ...and the native METHODS' parameters php declares so, by declaring class and
- * method (ext/uri's two credentials). A method reached through a subclass asks
- * its parents in turn: the attribute is the declaration's.
+ * method (ext/uri's credentials, PDO's and ZipArchive's passwords). A method
+ * reached through a subclass asks its parents in turn: the attribute is the
+ * declaration's.
  */
 static const struct { const char *zClass; const char *zMethod; sxu32 iMask; } aSensitiveMethod[] = {
 	{ "Uri\\Rfc3986\\Uri", "withUserInfo", 0x1 },
 	{ "Uri\\WhatWg\\Url", "withPassword", 0x1 },
+	/* the database password (a Pdo\Sqlite reaches PDO's through pBase) */
+	{ "PDO", "__construct", 0x4 },
+	{ "PDO", "connect", 0x4 },
+	/* an archive's encryption password */
+	{ "ZipArchive", "setPassword", 0x1 },
+	{ "ZipArchive", "setEncryptionName", 0x4 },
+	{ "ZipArchive", "setEncryptionIndex", 0x4 },
 };
 PH7_PRIVATE int PH7_BuiltinMethodParamIsSensitive(ph7_class *pClass,const SyString *pMethod,sxu32 iPos)
 {
