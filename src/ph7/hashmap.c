@@ -2662,7 +2662,6 @@ static const ph7_builtin_func aHashmapFunc[] = {
 	{"min",               ph7_hashmap_min     },
 	{"array_keys",        ph7_hashmap_keys    },
 	{"array_values",      ph7_hashmap_values  },
-	{"array_same",        ph7_hashmap_same    },  /* Symisc eXtension */
 	{"array_merge",       ph7_hashmap_merge   },
 	{"array_merge_recursive", ph7_hashmap_merge_recursive },
 	{"array_slice",       ph7_hashmap_slice   },
@@ -2685,8 +2684,6 @@ static const ph7_builtin_func aHashmapFunc[] = {
 	{"array_intersect_key",   ph7_hashmap_intersect_key},
 	{"array_multisort",   ph7_hashmap_multisort },
 	{"array_intersect_ukey",  ph7_hashmap_intersect_ukey},
-	{"array_copy",        ph7_hashmap_copy    },
-	{"array_erase",       ph7_hashmap_erase   },
 	{"array_fill",        ph7_hashmap_fill    },
 	{"array_fill_keys",   ph7_hashmap_fill_keys},
 	{"array_combine",     ph7_hashmap_combine },

@@ -12544,7 +12544,6 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
  * the parser refuses it first, under php and under this.
  */
 static const char * const azEngineOnlyFunc[] = {
-	"array_copy", "array_erase", "array_same",
 	"delete", "each", "fgetss",
 	"implode_recursive", "import_request_variables", "join_recursive",
 	"rand_str", "size_format", "strglob"

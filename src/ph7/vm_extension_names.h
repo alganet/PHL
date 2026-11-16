@@ -381,8 +381,7 @@ static const VmExtName aExtFunc[] = {
 	{"import_request_variables",PH7_EXT_STANDARD}, {"each",PH7_EXT_STANDARD},
 	{"delete",PH7_EXT_STANDARD}, {"fgetss",PH7_EXT_STANDARD}, {"rand_str",PH7_EXT_STANDARD},
 	{"implode_recursive",PH7_EXT_STANDARD}, {"join_recursive",PH7_EXT_STANDARD},
-	{"size_format",PH7_EXT_STANDARD}, {"array_same",PH7_EXT_STANDARD},
-	{"array_copy",PH7_EXT_STANDARD}, {"array_erase",PH7_EXT_STANDARD},
+	{"size_format",PH7_EXT_STANDARD},
 	{"strglob",PH7_EXT_STANDARD},
 	/* bcmath */
 	{"bcadd",PH7_EXT_BCMATH}, {"bcsub",PH7_EXT_BCMATH}, {"bcmul",PH7_EXT_BCMATH},

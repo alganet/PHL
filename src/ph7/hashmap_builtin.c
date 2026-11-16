@@ -1706,38 +1706,6 @@ PH7_PRIVATE int ph7_hashmap_keys(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	return PH7_OK;
 }
 /*
- * bool array_same(array $arr1,array $arr2)
- *  Return TRUE if the given arrays are the same instance.
- *  This function is useful under PH7 since arrays are passed
- *  by reference unlike the zend engine which use pass by values.
- * Parameters
- *  $arr1
- *   First array
- *  $arr2
- *   Second array
- * Return
- *  TRUE if the arrays are the same instance.FALSE otherwise.
- * Note
- *  This function is a symisc eXtension.
- */
-PH7_PRIVATE int ph7_hashmap_same(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	ph7_hashmap *p1,*p2;
-	int rc;
-	if( nArg < 2 || !ph7_value_is_array(apArg[0]) || !ph7_value_is_array(apArg[1]) ){
-		/* Missing or invalid arguments,return FALSE*/
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* Point to the hashmaps */
-	p1 = (ph7_hashmap *)apArg[0]->x.pOther;
-	p2 = (ph7_hashmap *)apArg[1]->x.pOther;
-	rc = (p1 == p2);
-	/* Same instance? */
-	ph7_result_bool(pCtx,rc);
-	return PH7_OK;
-}
-/*
  * array array_merge(array ...$arrays)
  *  Merge one or more arrays.
  * Parameters
@@ -1787,73 +1755,6 @@ PH7_PRIVATE int ph7_hashmap_merge(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	/* Return the freshly created array */
 	ph7_result_value(pCtx,pArray);
-	return PH7_OK;
-}
-/*
- * array array_copy(array $source)
- *  Make a blind copy of the target array.
- * Parameters
- *  $source
- *   Target array
- * Return
- *  Copy of the target array on success.NULL otherwise.
- * Note
- *  This function is a symisc eXtension.
- */
-PH7_PRIVATE int ph7_hashmap_copy(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	ph7_hashmap *pMap;
-	ph7_value *pArray;
-	if( nArg < 1 ){
-		/* Missing arguments,return NULL */
-		ph7_result_null(pCtx);
-		return PH7_OK;
-	}
-	/* Create a new array */
-	pArray = ph7_context_new_array(pCtx);
-	if( pArray == 0 ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
-	}
-	/* Point to the internal representation of the hashmap */
-	pMap = (ph7_hashmap *)pArray->x.pOther;
-	if( ph7_value_is_array(apArg[0])){
-		/* Point to the internal representation of the source */
-		ph7_hashmap *pSrc = (ph7_hashmap *)apArg[0]->x.pOther;
-		/* Perform the copy */
-		PH7_HashmapDup(pSrc,pMap);
-	}else{
-		/* Simple insertion */
-		PH7_HashmapInsert(pMap,0/* Automatic index assign*/,apArg[0]);
-	}
-	/* Return the duplicated array */
-	ph7_result_value(pCtx,pArray);
-	return PH7_OK;
-}
-/*
- * bool array_erase(array $source)
- *  Remove all elements from a given array.
- * Parameters
- *  $source
- *   Target array
- * Return
- *  TRUE on success.FALSE otherwise.
- * Note
- *  This function is a symisc eXtension.
- */
-PH7_PRIVATE int ph7_hashmap_erase(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	ph7_hashmap *pMap;
-	if( nArg < 1 ){
-		/* Missing arguments */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* Point to the target hashmap */
-	PH7_HashmapCowSeparate(pCtx->pVm, apArg[0]);
-	pMap = (ph7_hashmap *)apArg[0]->x.pOther;
-	/* Erase */
-	PH7_HashmapRelease(pMap,FALSE);
 	return PH7_OK;
 }
 /*
