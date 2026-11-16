@@ -8023,6 +8023,9 @@ PH7_PRIVATE int PH7_VmIniDescribe(ph7_vm *pVm,const char *zName,sxu32 nName,
 	sxi32 *piAccess,SyBlob *pOut,SyBlob *pDef);
 PH7_PRIVATE int PH7_VmIniGetBool(ph7_vm *pVm,const char *zName,int bDefault);
 PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm);
+/* PH7_VM_CONFIG_INI_REPORT's consumer (read through va_arg, so it needs a name) */
+typedef int (*ProcIniReportOut)(const void *,unsigned int,void *);
+PH7_PRIVATE sxi32 PH7_VmIniReport(ph7_vm *pVm,int bDiff,ProcIniReportOut xOut,void *pUser);
 PH7_PRIVATE void PH7_VmDisableFunctions(ph7_vm *pVm);
 #ifdef PH7_ENABLE_PCRE
 PH7_PRIVATE void PH7_PcreVmRelease(ph7_vm *pVm);

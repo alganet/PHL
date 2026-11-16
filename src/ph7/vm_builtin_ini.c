@@ -817,6 +817,128 @@ static sxi32 IniSeed(ph7_vm *pVm)
 	}
 	return SXRET_OK;
 }
+/*
+ * php's own built-in default for the rows above that hold the CLI's value
+ * instead: php_cli.c's HARDCODED_INI writes these two over the default at
+ * startup, and `--ini=diff` compares against the default underneath. (The CLI's
+ * html_errors=0 reaches this table as a command-line entry, so its row keeps
+ * php's default already.)
+ */
+static const struct {
+	const char *zName;
+	const char *zValue;
+} aIniBuiltin[] = {
+	{ "implicit_flush",     "0" },
+	{ "max_execution_time", "30" },
+};
+/* Append one quoted value, or php's `(none)` for an unset one. */
+static void IniReportValue(SyBlob *pOut,const char *zVal,sxu32 nVal,int bNull)
+{
+	if( bNull ){
+		SyBlobAppend(pOut,"(none)",sizeof("(none)")-1);
+		return;
+	}
+	SyBlobAppend(pOut,"\"",sizeof(char));
+	SyBlobAppend(pOut,zVal,nVal);
+	SyBlobAppend(pOut,"\"",sizeof(char));
+}
+/* php's zend_binary_strcasecmp, for the directive names */
+static int IniNameOrder(const SyString *pA,const SyString *pB)
+{
+	sxu32 n = pA->nByte < pB->nByte ? pA->nByte : pB->nByte, i;
+	for( i = 0 ; i < n ; i++ ){
+		int a = (unsigned char)pA->zString[i], b = (unsigned char)pB->zString[i];
+		if( a >= 'A' && a <= 'Z' ) a += 'a' - 'A';
+		if( b >= 'A' && b <= 'Z' ) b += 'a' - 'A';
+		if( a != b ){
+			return a - b;
+		}
+	}
+	return (int)pA->nByte - (int)pB->nByte;
+}
+/*
+ * php CLI's `--ini` and `--ini=diff` (php_cli.c PHP_CLI_MODE_SHOW_INI_CONFIG and
+ * _DIFF), written through xOut. The configuration file path is php's compiled
+ * PHP_CONFIG_FILE_PATH, the directory it searches for php.ini; PHL searches none
+ * (it reads only the file `-c` names), so the path is empty, and it scans no
+ * directory for more. The diff walks every directive in name order and prints
+ * the ones whose startup value is not the built-in default, the way php does
+ * after its php.ini and -d entries are in.
+ */
+PH7_PRIVATE sxi32 PH7_VmIniReport(ph7_vm *pVm,int bDiff,ProcIniReportOut xOut,void *pUser)
+{
+	SyBlob sOut;
+	sxi32 rc;
+	SyBlobInit(&sOut,&pVm->sAllocator);
+	if( !bDiff ){
+		SyString *pFile = &pVm->pEngine->xConf.sIniFile;
+		SyBlobAppend(&sOut,"Configuration File (php.ini) Path: \"\"\n",
+			sizeof("Configuration File (php.ini) Path: \"\"\n")-1);
+		SyBlobAppend(&sOut,"Loaded Configuration File:         ",
+			sizeof("Loaded Configuration File:         ")-1);
+		IniReportValue(&sOut,pFile->zString,pFile->nByte,pFile->nByte < 1);
+		SyBlobAppend(&sOut,"\nScan for additional .ini files in: (none)\n"
+			"Additional .ini files parsed:      (none)\n",
+			sizeof("\nScan for additional .ini files in: (none)\n"
+			"Additional .ini files parsed:      (none)\n")-1);
+	}else{
+		VmIniSlot *aSlot;
+		VmIniSlot **apSort;
+		sxu32 i,j,nSlot;
+		IniSeed(&(*pVm));
+		aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);
+		nSlot = SySetUsed(&pVm->aIniTab);
+		SyBlobAppend(&sOut,"Non-default INI settings:\n",sizeof("Non-default INI settings:\n")-1);
+		/* php sorts the names case-blind; the table is in order already but a
+		 * CLI-only `phl.` directive is appended to it, so sort a view */
+		apSort = nSlot > 0 ? (VmIniSlot **)SyMemBackendAlloc(&pVm->sAllocator,nSlot * sizeof(VmIniSlot *)) : 0;
+		for( i = 0 ; apSort && i < nSlot ; i++ ){
+			VmIniSlot *pIns = &aSlot[i];
+			for( j = i ; j > 0 && IniNameOrder(&apSort[j-1]->sName,&pIns->sName) > 0 ; j-- ){
+				apSort[j] = apSort[j-1];
+			}
+			apSort[j] = pIns;
+		}
+		for( i = 0 ; apSort && i < nSlot ; i++ ){
+			VmIniSlot *pSlot = apSort[i];
+			const char *zDef = 0;
+			sxu32 nDef;
+			for( j = 0 ; j < SX_ARRAYSIZE(aIniDefault) ; j++ ){
+				if( IniNameIs(pSlot,aIniDefault[j].zName) ){
+					zDef = aIniDefault[j].zValue;
+					break;
+				}
+			}
+			for( j = 0 ; j < SX_ARRAYSIZE(aIniBuiltin) ; j++ ){
+				if( IniNameIs(pSlot,aIniBuiltin[j].zName) ){
+					zDef = aIniBuiltin[j].zValue;
+					break;
+				}
+			}
+			nDef = zDef ? (sxu32)SyStrlen(zDef) : 0;
+			if( pSlot->bGlobalNull && zDef == 0 ){
+				continue;
+			}
+			if( !pSlot->bGlobalNull && zDef != 0 && nDef == SyBlobLength(&pSlot->sGlobal)
+			 && (nDef == 0 || SyMemcmp(zDef,SyBlobData(&pSlot->sGlobal),nDef) == 0) ){
+				continue;
+			}
+			SyBlobAppend(&sOut,pSlot->sName.zString,pSlot->sName.nByte);
+			SyBlobAppend(&sOut,": ",sizeof(": ")-1);
+			IniReportValue(&sOut,zDef,nDef,zDef == 0);
+			SyBlobAppend(&sOut," -> ",sizeof(" -> ")-1);
+			IniReportValue(&sOut,(const char *)SyBlobData(&pSlot->sGlobal),SyBlobLength(&pSlot->sGlobal),
+				pSlot->bGlobalNull);
+			SyBlobAppend(&sOut,"\n",sizeof(char));
+		}
+		if( apSort ){
+			SyMemBackendFree(&pVm->sAllocator,apSort);
+		}
+	}
+	rc = xOut(SyBlobData(&sOut),SyBlobLength(&sOut),pUser);
+	SyBlobRelease(&sOut);
+	return rc;
+}
 static VmIniSlot * IniFind(ph7_vm *pVm,const char *zName,sxu32 nName)
 {
 	VmIniSlot *aSlot = (VmIniSlot *)SySetBasePtr(&pVm->aIniTab);

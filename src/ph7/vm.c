@@ -9319,6 +9319,20 @@ PH7_PRIVATE sxi32 PH7_VmConfigure(
 		pVm->pNextScriptData = va_arg(ap,void *);
 		break;
 	}
+	case PH7_VM_CONFIG_INI_REPORT: {
+		int bDiff = va_arg(ap,int);
+		ProcIniReportOut xOut = va_arg(ap,ProcIniReportOut);
+		void *pUser = va_arg(ap,void *);
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+		rc = PH7_VmIniReport(&(*pVm),bDiff,xOut,pUser);
+#else
+		SXUNUSED(bDiff);
+		SXUNUSED(xOut);
+		SXUNUSED(pUser);
+		rc = SXERR_NOTIMPLEMENTED;
+#endif
+		break;
+	}
 	case PH7_VM_CONFIG_CLI_STDIN_LOOP: {
 		pVm->zCliBegin = va_arg(ap,const char *);
 		pVm->zCliRun = va_arg(ap,const char *);

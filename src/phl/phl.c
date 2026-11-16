@@ -132,7 +132,7 @@ static int PHL_FileReadable(const char *zPath)
 }
 static void HelpExit(int iCode)
 {
-	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|-B code|-R code|-F file|-E code|--rf name|--rc name|--re name|-d name=value|-c inifile|-n] path/to/php_file [script args]");
+	puts("phl [-h|--help|-b|-i|-l|-s|-w|-v|--version|-r code|-B code|-R code|-F file|-E code|--rf name|--rc name|--re name|--ini|--ini=diff|-d name=value|-c inifile|-n] path/to/php_file [script args]");
 #ifdef PHL_ENABLE_SERVER
 	puts("phl -S host:port [-t docroot] [router.php]");
 #endif
@@ -141,6 +141,7 @@ static void HelpExit(int iCode)
 	puts("\t-i: Display interpreter information and exit");
 	puts("\t-l: Syntax-check (lint) the given file and exit");
 	puts("\t-n: Use no php.ini file (phl reads one only when -c names it)");
+	puts("\t--ini: Show configuration file names; --ini=diff: INI entries that differ from the built-in default");
 	puts("\t-R code / -F file: Run code / the file for each line of standard input ($argn, $argi)");
 	puts("\t-r code: Run code from command line (no tags needed)");
 	puts("\t-s: Output the given file (or standard input) highlighted as HTML");
@@ -1227,6 +1228,7 @@ int main(int argc,char **argv)
 	ph7_vm *pVm;  /* Compiled PHP program */
 	int dump_vm = 0;    /* Dump VM instructions if TRUE */
 	int run_code = 0;    /* Run inline code if TRUE */
+	int ini_report = 0;  /* php's --ini (1) / --ini=diff (2): report, run nothing */
 	int lint_mode = 0;   /* Syntax-check only (-l) if TRUE */
 	int src_mode = 0;    /* php's source modes: 1 strips the file (-w), 2 highlights it (-s) */
 	int stdin_loop = 0;  /* php's per-line stdin mode (-B/-R/-F/-E) */
@@ -1368,6 +1370,23 @@ int main(int argc,char **argv)
 				Version();
 			}else if( strcmp(argv[n], "--help") == 0 ){
 				Help();
+			}else if( strcmp(argv[n], "--ini") == 0 ){
+				/* php CLI parity: the configuration files this run read. Nothing
+				 * runs; the empty program below only builds the VM the report
+				 * reads its directives from. */
+				ini_report = 1;
+				zRunCode = "";
+				run_code = 1;
+			}else if( strncmp(argv[n], "--ini=", sizeof("--ini=")-1) == 0 && argv[n][6] != 0 ){
+				/* `--ini=diff`: the directives whose value is not the built-in
+				 * default. Any other argument is php's refusal, on stdout. */
+				if( strcmp(&argv[n][6], "diff") != 0 ){
+					fputs("Unknown argument for --ini\n", stdout);
+					return 1;
+				}
+				ini_report = 2;
+				zRunCode = "";
+				run_code = 1;
 			}else if( strcmp(argv[n], "--rf") == 0 || strcmp(argv[n], "--rc") == 0 ){
 				/* php CLI parity: `--rf <function>` / `--rc <class>` print the
 				 * Reflection export (the __toString machinery is byte-exact vs
@@ -1927,6 +1946,17 @@ int main(int argc,char **argv)
 	}
 	if( stdin_loop ){
 		ph7_vm_config(pVm,PH7_VM_CONFIG_CLI_STDIN_LOOP,zLoopBegin,zLoopRun,zLoopFile,zLoopEnd);
+	}
+	if( ini_report ){
+		/* written before anything runs, and nothing does: php reports and exits */
+		rc = ph7_vm_config(pVm,PH7_VM_CONFIG_INI_REPORT,ini_report == 2,Output_Consumer,(void *)0);
+		if( rc != PH7_OK ){
+			fputs("phl: --ini needs the INI subsystem, which this build leaves out\n",stderr);
+		}
+		ph7_vm_release(pVm);
+		ph7_release(pEngine);
+		pFatalEngine = 0;
+		return rc == PH7_OK ? 0 : 1;
 	}
 	/* Diagnostics stream: route the log copy of runtime warnings/notices and the
 	 * uncaught-exception fatal to STDERR (gated by log_errors), so program STDOUT
