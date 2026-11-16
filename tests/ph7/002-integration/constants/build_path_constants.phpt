@@ -28,6 +28,8 @@ foreach ($names as $n) {
 $core = array_keys(get_defined_constants(true)['Core']);
 $order = array_values(array_intersect($core, $names));
 var_dump($order === $names);
+// ...right after PHP_OS_FAMILY, where php registers them
+var_dump(array_slice($core, array_search('PHP_OS_FAMILY', $core) + 1, count($names)) === $names);
 var_dump(PEAR_EXTENSION_DIR === PHP_EXTENSION_DIR);
 foreach (['PHP_BINDIR', 'PHP_SBINDIR', 'PHP_LIBDIR', 'PHP_DATADIR'] as $n) {
     echo $n, ' under the prefix: ', var_export(str_starts_with(constant($n), PHP_PREFIX), true), "\n";
@@ -49,6 +51,7 @@ PHP_SYSCONFDIR: string
 PHP_LOCALSTATEDIR: string
 PHP_CONFIG_FILE_PATH: string
 PHP_CONFIG_FILE_SCAN_DIR: string
+bool(true)
 bool(true)
 bool(true)
 PHP_BINDIR under the prefix: true
