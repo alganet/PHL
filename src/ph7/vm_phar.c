@@ -9330,6 +9330,46 @@ PH7_PRIVATE ProchHostFunction PH7_PharIterBody(ph7_class_instance *pThis,sxi32 i
 	}
 	return aBody[iOp];
 }
+/*
+ * php's refusal for a Phar, PharData or PharFileInfo object with no archive
+ * behind it (newInstanceWithoutConstructor(), or a subclass that never called
+ * parent::__construct()): a method the phar classes DECLARE answers
+ * BadMethodCallException "Cannot call method on an uninitialized Phar object"
+ * (PharFileInfo's names itself); the directory-iterator walk they inherit says
+ * "Object not initialized" (a PharFileInfo's SplFileInfo half does not walk);
+ * everything else inherited answers as SPL's own body
+ * does on any uninitialized object.
+ */
+static int PharGateNameIs(const SyString *pName,const char *zWant)
+{
+	return SyStringLength(pName) == SyStrlen(zWant)
+		&& SyStrnicmp(SyStringData(pName),zWant,SyStringLength(pName)) == 0;
+}
+static sxi32 PharUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod)
+{
+	static const char *azWalk[] = { "key", "current", "next", "valid", "getFilename", "__toString" };
+	ph7_class_method *pMeth;
+	ph7_class *pDecl;
+	sxu32 n;
+	if( PharOfInstance(pThis) || PharGateNameIs(pMethod,"__construct")
+	 || PharGateNameIs(pMethod,"__destruct") || PharGateNameIs(pMethod,"_bad_state_ex") ){
+		return PH7_OK;
+	}
+	pMeth = PH7_ClassExtractMethod(pThis->pClass,SyStringData(pMethod),SyStringLength(pMethod));
+	pDecl = pMeth ? (ph7_class *)pMeth->sFunc.pUserData : 0;
+	if( pDecl && (PharGateNameIs(&pDecl->sName,"Phar") || PharGateNameIs(&pDecl->sName,"PharData")
+	           || PharGateNameIs(&pDecl->sName,"PharFileInfo")) ){
+		return PH7_VmThrowException(pCtx,"BadMethodCallException",
+			"Cannot call method on an uninitialized %s object",
+			PharGateNameIs(&pDecl->sName,"PharFileInfo") ? "PharFileInfo" : "Phar");
+	}
+	for( n = 0 ; pDecl && !PharGateNameIs(&pDecl->sName,"SplFileInfo") && n < SX_ARRAYSIZE(azWalk) ; ++n ){
+		if( PharGateNameIs(pMethod,azWalk[n]) ){
+			return PH7_VmThrowException(pCtx,"Error","Object not initialized");
+		}
+	}
+	return PH7_OK;
+}
 PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 {
 	static const PH7_NativePropDef aProp[] = {
@@ -9561,6 +9601,12 @@ PH7_PRIVATE sxi32 PH7_VmInstallPhar(ph7_vm *pVm)
 				}
 			}
 		}
+	}
+	if( rc == SXRET_OK ){
+		/* ...and the three check that a method has an archive to work on */
+		PH7_NativeClassInstallGateHook(&(*pVm),"Phar",PharUninitializedGate);
+		PH7_NativeClassInstallGateHook(&(*pVm),"PharData",PharUninitializedGate);
+		PH7_NativeClassInstallGateHook(&(*pVm),"PharFileInfo",PharUninitializedGate);
 	}
 	return rc;
 }
