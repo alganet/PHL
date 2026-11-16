@@ -32,16 +32,6 @@
 #endif
 /* This file implement built-in constants for the PH7 engine. */
 /*
- * PH7_VERSION
- * __PH7__
- *   Expand the current version of the PH7 engine.
- */
-static void PH7_VER_Const(ph7_value *pVal,void *pUnused)
-{
-	SXUNUSED(pUnused);
-	ph7_value_string(pVal,ph7_lib_signature(),-1/*Compute length automatically*/);
-}
-/*
  * PHP_VERSION, PHP_MAJOR_VERSION, PHP_MINOR_VERSION, PHP_RELEASE_VERSION,
  * PHP_EXTRA_VERSION, PHP_VERSION_ID
  *   Expand the PHP-compatibility version PHL advertises (see PHP_COMPAT_* in ph7.h).
@@ -434,50 +424,6 @@ static void PH7_INF_Const(ph7_value *pVal,void *pUnused)
 #ifndef __WINNT__
 #include <time.h>
 #endif
-/*
- * __TIME__
- *  Expand the current time (GMT).
- */
-static void PH7_TIME_Const(ph7_value *pVal,void *pUnused)
-{
-	Sytm sTm;
-#ifdef __WINNT__
-	SYSTEMTIME sOS;
-	GetSystemTime(&sOS);
-	SYSTEMTIME_TO_SYTM(&sOS,&sTm);
-#else
-	struct tm *pTm;
-	time_t t;
-	time(&t);
-	pTm = gmtime(&t);
-	STRUCT_TM_TO_SYTM(pTm,&sTm);
-#endif
-	SXUNUSED(pUnused); /* cc warning */
-	/* Expand */
-	ph7_value_string_format(pVal,"%02d:%02d:%02d",sTm.tm_hour,sTm.tm_min,sTm.tm_sec);
-}
-/*
- * __DATE__
- *  Expand the current date in the ISO-8601 format.
- */
-static void PH7_DATE_Const(ph7_value *pVal,void *pUnused)
-{
-	Sytm sTm;
-#ifdef __WINNT__
-	SYSTEMTIME sOS;
-	GetSystemTime(&sOS);
-	SYSTEMTIME_TO_SYTM(&sOS,&sTm);
-#else
-	struct tm *pTm;
-	time_t t;
-	time(&t);
-	pTm = gmtime(&t);
-	STRUCT_TM_TO_SYTM(pTm,&sTm);
-#endif
-	SXUNUSED(pUnused); /* cc warning */
-	/* Expand */
-	ph7_value_string_format(pVal,"%04qd-%02d-%02d",sTm.tm_year,sTm.tm_mon+1,sTm.tm_mday);
-}
 /*
  * PHP_SHLIB_SUFFIX
  *  Expand shared library suffix.
@@ -1834,26 +1780,6 @@ static void PH7_ENT_HTML5_Const(ph7_value *pVal,void *pUserData)
 {
 	SXUNUSED(pUserData); /* cc warning */
 	ph7_value_int(pVal,PH7_ENT_DOC_HTML5);
-}
-/*
- * ISO-8859-1
- * ISO_8859_1
- *   Expand 1
- */
-static void PH7_ISO88591_Const(ph7_value *pVal,void *pUserData)
-{
-	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,1);
-}
-/*
- * UTF-8
- * UTF8
- *  Expand 2
- */
-static void PH7_UTF8_Const(ph7_value *pVal,void *pUserData)
-{
-	SXUNUSED(pUserData); /* cc warning */
-	ph7_value_int(pVal,1);
 }
 /*
  * HTML_ENTITIES
@@ -3406,9 +3332,6 @@ PH7_FILEINFO_INT_CONST(FILEINFO_EXTENSION,16777216)
  * Table of built-in constants.
  */
 static const ph7_builtin_constant aBuiltIn[] = {
-	{"PH7_VERSION",          PH7_VER_Const      },
-	{"PH7_ENGINE",           PH7_VER_Const      },
-	{"__PH7__",              PH7_VER_Const      },
 	{"PHP_VERSION",          PH7_PHPVerConst    },
 	{"PHP_MAJOR_VERSION",    PH7_PHPMajorConst  },
 	{"PHP_MINOR_VERSION",    PH7_PHPMinorConst  },
@@ -3549,7 +3472,6 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"IMAGETYPE_SVG",        PH7_IMAGETYPE_SVG_Const     },
 #endif
 	{"PHP_INT_MAX",          PH7_INTMAX_Const   },
-	{"MAXINT",               PH7_INTMAX_Const   },
 	{"PHP_INT_MIN",          PH7_INTMIN_Const   },
 	{"PHP_INT_SIZE",         PH7_INTSIZE_Const  },
 	{"PHP_FD_SETSIZE",       PH7_PHP_FD_SETSIZE_Const },
@@ -3559,9 +3481,6 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"PHP_FLOAT_DIG",        PH7_FLOATDIG_Const },
 	{"PATH_SEPARATOR",       PH7_PATHSEP_Const  },
 	{"DIRECTORY_SEPARATOR",  PH7_DIRSEP_Const   },
-	{"DIR_SEP",              PH7_DIRSEP_Const   },
-	{"__TIME__",             PH7_TIME_Const     },
-	{"__DATE__",             PH7_DATE_Const     },
 	{"PHP_SHLIB_SUFFIX",     PH7_PHP_SHLIB_SUFFIX_Const },
 	{"DEFAULT_INCLUDE_PATH", PH7_DEFAULT_INCLUDE_PATH_Const },
 	{"PEAR_INSTALL_DIR",     PH7_PEAR_INSTALL_DIR_Const },
@@ -3757,10 +3676,6 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"ENT_XML1",             PH7_ENT_XML1_Const     },
 	{"ENT_XHTML",            PH7_ENT_XHTML_Const    },
 	{"ENT_HTML5",            PH7_ENT_HTML5_Const    },
-	{"ISO-8859-1",           PH7_ISO88591_Const     },
-	{"ISO_8859_1",           PH7_ISO88591_Const     },
-	{"UTF-8",                PH7_UTF8_Const         },
-	{"UTF8",                 PH7_UTF8_Const         },
 	{"HTML_ENTITIES",        PH7_HTML_ENTITIES_Const},
 	{"HTML_SPECIALCHARS",    PH7_HTML_SPECIALCHARS_Const },
 	{"PHP_URL_SCHEME",       PH7_PHP_URL_SCHEME_Const},
@@ -3966,11 +3881,8 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"GLOB_ERR",             PH7_GLOB_ERR_Const     },
 	{"GLOB_AVAILABLE_FLAGS", PH7_GLOB_AVAILABLE_FLAGS_Const },
 	{"STDIN",                PH7_STDIN_Const        },
-	{"stdin",                PH7_STDIN_Const        },
 	{"STDOUT",               PH7_STDOUT_Const       },
-	{"stdout",               PH7_STDOUT_Const       },
 	{"STDERR",               PH7_STDERR_Const       },
-	{"stderr",               PH7_STDERR_Const       },
 	{"INI_SCANNER_NORMAL",   PH7_INI_SCANNER_NORMAL_Const },
 	{"INI_SCANNER_RAW",      PH7_INI_SCANNER_RAW_Const    },
 	{"INI_SCANNER_TYPED",    PH7_INI_SCANNER_TYPED_Const  },
