@@ -6902,7 +6902,6 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"fileinode",   PH7_vfs_file_inode},
 		{"fileperms",   PH7_vfs_file_perms},
 		{"getenv",      PH7_vfs_getenv   },
-		{"setenv",      PH7_vfs_putenv   },
 		{"putenv",      PH7_vfs_putenv   },
 		{"touch",       PH7_vfs_touch    },
 		{"clearstatcache", PH7_vfs_clearstatcache },
@@ -6925,11 +6924,8 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"dl",          PH7_vfs_dl },
 		{"realpath_cache_get",  PH7_vfs_realpath_cache_get },
 		{"getlastmod",  PH7_vfs_getlastmod },
-		{"getpid",      PH7_vfs_getmypid },
 		{"getmyuid",    PH7_vfs_getmyuid },
-		{"getuid",      PH7_vfs_getmyuid },
 		{"getmygid",    PH7_vfs_getmygid },
-		{"getgid",      PH7_vfs_getmygid },
 		{"php_uname",   PH7_vfs_ph7_uname}
 	};
 	/* IO stream / file operation functions (disk-related)

@@ -12549,9 +12549,8 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
 static const char * const azEngineOnlyFunc[] = {
 	"array_copy", "array_erase", "array_same", "debug_string_backtrace",
 	"delete", "each", "fgetss", "func_get_args_byref", "get_defined_classes",
-	"getgid", "getpid", "getuid", "implode_recursive",
-	"import_request_variables", "join_recursive", "rand_str",
-	"setenv", "size_format", "strglob"
+	"implode_recursive", "import_request_variables", "join_recursive",
+	"rand_str", "size_format", "strglob"
 };
 /*
  */
