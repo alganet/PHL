@@ -197,51 +197,6 @@ PH7_PRIVATE int vm_builtin_func_get_arg(ph7_context *pCtx,int nArg,ph7_value **a
 	return SXRET_OK;
 }
 /*
- * array func_get_args_byref(void)
- *   Returns an array comprising a function's argument list.
- * Parameters
- *  None.
- * Return
- *  Returns an array in which each element is a POINTER to the corresponding
- *  member of the current user-defined function's argument list.
- *  Otherwise FALSE is returned on failure.
- * NOTE:
- *  Arguments are returned to the array by reference.
- */
-PH7_PRIVATE int vm_builtin_func_get_args_byref(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	ph7_value *pArray;
-	VmFrame *pFrame;
-	VmSlot *aSlot;
-	sxu32 n;
-	/* Point to the current frame */
-	pFrame = pCtx->pVm->pFrame;
-	pFrame = VmSkipExceptionFrames(pFrame);
-	if( pFrame->pParent == 0 ){
-		/* Global frame,return FALSE */
-		return PH7_VmThrowException(pCtx,"Error",
-			"func_get_args() cannot be called from the global scope");
-		ph7_result_bool(pCtx,0);
-		return SXRET_OK;
-	}
-	/* Create a new array */
-	pArray = ph7_context_new_array(pCtx);
-	if( pArray == 0 ){
-		SXUNUSED(nArg); /* cc warning */
-		SXUNUSED(apArg);
-		ph7_result_bool(pCtx,0);
-		return SXRET_OK;
-	}
-	/* Start filling the array with the given arguments (Pass by reference) */
-	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sArg);
-	for( n = 0;  n < SySetUsed(&pFrame->sArg) ; n++ ){
-		PH7_HashmapInsertByRef((ph7_hashmap *)pArray->x.pOther,0/*Automatic index assign*/,aSlot[n].nIdx);
-	}
-	/* Return the freshly created array */
-	ph7_result_value(pCtx,pArray);
-	return SXRET_OK;
-}
-/*
  * Fill pArray with the arguments the CALLER actually passed to pFrame, in php's
  * flat order: the first min(actual, non-variadic-formal) installed slots, then
  * the elements of the variadic packed array (sArg's last entry) -- never a

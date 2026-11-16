@@ -12314,7 +12314,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "func_num_args"  , vm_builtin_func_num_args },
 	{ "func_get_arg"   , vm_builtin_func_get_arg  },
 	{ "func_get_args"  , vm_builtin_func_get_args },
-	{ "func_get_args_byref" , vm_builtin_func_get_args_byref },
 	{ "function_exists", vm_builtin_func_exists   },
 	{ "is_callable"    , vm_builtin_is_callable   },
 	{ "get_defined_functions", vm_builtin_get_defined_func },
@@ -12344,7 +12343,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "get_parent_class",vm_builtin_get_parent_class  },
 	{ "get_called_class",vm_builtin_get_called_class  },
 	{ "get_declared_classes",    vm_builtin_get_declared_classes   },
-	{ "get_defined_classes",     vm_builtin_get_declared_classes    },
 	{ "get_declared_interfaces", vm_builtin_get_declared_interfaces},
 	{ "get_declared_traits",     vm_builtin_get_declared_traits    },
 	{ "get_class_methods",       vm_builtin_get_class_methods },
@@ -12434,7 +12432,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "error_get_last" ,  vm_builtin_error_get_last },
 	{ "error_clear_last", vm_builtin_error_clear_last },
 	{ "debug_print_backtrace", vm_builtin_debug_print_backtrace  },
-	{ "debug_string_backtrace",vm_builtin_debug_string_backtrace },
 	  /* Release info */
 	{"phpversion",       vm_builtin_phpversion    },
 	{"extension_loaded", vm_builtin_extension_loaded },
@@ -12547,8 +12544,8 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
  * the parser refuses it first, under php and under this.
  */
 static const char * const azEngineOnlyFunc[] = {
-	"array_copy", "array_erase", "array_same", "debug_string_backtrace",
-	"delete", "each", "fgetss", "func_get_args_byref", "get_defined_classes",
+	"array_copy", "array_erase", "array_same",
+	"delete", "each", "fgetss",
 	"implode_recursive", "import_request_variables", "join_recursive",
 	"rand_str", "size_format", "strglob"
 };
