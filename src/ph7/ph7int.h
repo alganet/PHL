@@ -5799,6 +5799,12 @@ struct ph7_vm
 	                       * first run starts (PH7_VmIniStartupReport): entries of a kind
 	                       * byte ('W' warning, 'F' fatal) and NUL-terminated text. */
 	sxu8 bIniStartupDone;
+	SyBlob sBrowscap;     /* the `browscap` file's bytes, read once as the run starts up (php reads
+	                       * it in the standard module's startup and never again) */
+	sxu8 bBrowscap;       /* ...and whether there was one to read */
+	SyBlob *pIniLenient;  /* set: PH7_ParseIniString keeps what it parsed before a syntax error
+	                       * and writes the error here instead of raising it (php's browscap
+	                       * loader ignores the parse status, so the sections before stay) */
 	sxu8 bStartupAbort;     /* a module refused to START (php's "Unable to start ...
 	                         * module"): the startup report says so and the script
 	                         * never runs, exit status 254 */
@@ -7952,6 +7958,7 @@ PH7_PRIVATE int PH7_MbReEncodingLookup(const char *zName,int nName,int *pRow);
 PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
+PH7_PRIVATE void PH7_VmIniStartupRaw(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_VmIniErrorLogMode(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniShutdownReport(ph7_vm *pVm);

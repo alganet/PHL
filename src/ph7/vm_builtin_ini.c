@@ -390,6 +390,13 @@ PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg)
 	IniStartupQueue(pVm,'F',zMsg);
 	pVm->bStartupAbort = 1;
 }
+/* ...and one php's ini parser writes UNBUFFERED while a module starts: `PHP:  `
+ * and the message, straight to standard error, under no display or log rule
+ * (zend_ini_parser's ini_error() with ini_parser_unbuffered_errors) */
+PH7_PRIVATE void PH7_VmIniStartupRaw(ph7_vm *pVm,const char *zMsg)
+{
+	IniStartupQueue(pVm,'P',zMsg);
+}
 /* ...and one raised during REQUEST startup ("PHP Request Startup: ..."), which
  * php displays under the same rule but never forces into the log: the module is
  * up by then, so log_errors alone decides. */
@@ -1726,6 +1733,18 @@ PH7_PRIVATE void PH7_VmIniStartupReport(ph7_vm *pVm)
 			pVm->iDisplayErrors = bStartupShown ? iDisplay : PH7_DISPLAY_ERRORS_OFF;
 			pVm->bLogErrors = bLog || (cKind != 'R' && pVm->iDisplayErrors == PH7_DISPLAY_ERRORS_OFF);
 			pVm->bNoFrameLoc = 1;
+			if( cKind == 'P' ){
+				ProcConsumer xErr = pVm->pEngine->xConf.xErr;
+				if( xErr ){
+					xErr("PHP:  ",sizeof("PHP:  ")-1,pVm->pEngine->xConf.pErrData);
+					xErr(zMsg,(unsigned int)SyStrlen(zMsg),pVm->pEngine->xConf.pErrData);
+				}
+				pVm->iDisplayErrors = iDisplay;
+				pVm->bLogErrors = bLog;
+				pVm->bNoFrameLoc = 0;
+				z = zMsg + SyStrlen(zMsg) + 1;
+				continue;
+			}
 			if( cKind == 'F' || cKind == 'f' ){
 				/* 'f': an E_ERROR from an update handler, which php prints with no trace */
 				pVm->bFatalNoTrace = (cKind == 'f');

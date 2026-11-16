@@ -1677,7 +1677,32 @@ static int GbMatch(const char *s,const char *se,const char *p,const char *pe)
  * starting at all: `Cannot open "<file>" for reading`, then the E_CORE_ERROR
  * `Unable to start standard module`, and no script runs (exit status 254). An
  * empty value means none; a directory opens.
+ *
+ * The file is read ONCE, here: a get_browser() later in the run answers from these
+ * bytes however the file changed since, as php's parsed table does. php's loader
+ * ignores the parser's verdict, so a syntax error is said at startup (in its ini
+ * parser's unbuffered form, `PHP:  syntax error, ...`) and every section parsed
+ * before it stays.
  */
+static void BrowscapStartupParse(ph7_vm *pVm,const char *zFile)
+{
+	ph7_context sCtx;
+	ph7_value sRes;
+	SyBlob sErr;
+	PH7_MemObjInit(pVm,&sRes);
+	SyBlobInit(&sErr,&pVm->sAllocator);
+	VmInitCallContext(&sCtx,pVm,0,&sRes,0);
+	pVm->pIniLenient = &sErr;
+	(void)PH7_ParseIniString(&sCtx,(const char *)SyBlobData(&pVm->sBrowscap),SyBlobLength(&pVm->sBrowscap),
+		1,PH7_INI_SCANNER_RAW,zFile);
+	pVm->pIniLenient = 0;
+	VmReleaseCallContext(&sCtx);
+	PH7_MemObjRelease(&sRes);
+	if( SyBlobLength(&sErr) > 0 && SyBlobNullAppend(&sErr) == SXRET_OK ){
+		PH7_VmIniStartupRaw(pVm,(const char *)SyBlobData(&sErr));
+	}
+	SyBlobRelease(&sErr);
+}
 PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm)
 {
 	SyBlob sFile;
@@ -1685,9 +1710,17 @@ PH7_PRIVATE void PH7_BrowscapStartup(ph7_vm *pVm)
 	SyBlobInit(&sFile,&pVm->sAllocator);
 	if( PH7_VmIniIsSet(pVm,"browscap",&sFile) && SyBlobLength(&sFile) > 0 ){
 		SyBlobNullAppend(&sFile);
-		pFile = fopen((const char *)SyBlobData(&sFile),"r");
+		pFile = fopen((const char *)SyBlobData(&sFile),"rb");
 		if( pFile ){
+			char zBuf[4096];
+			size_t nRead;
+			SyBlobReset(&pVm->sBrowscap);
+			while( (nRead = fread(zBuf,1,sizeof(zBuf),pFile)) > 0 ){
+				SyBlobAppend(&pVm->sBrowscap,zBuf,(sxu32)nRead);
+			}
 			fclose(pFile);
+			pVm->bBrowscap = 1;
+			BrowscapStartupParse(pVm,(const char *)SyBlobData(&sFile));
 		}else{
 			SyBlob sMsg;
 			SyBlobInit(&sMsg,&pVm->sAllocator);
@@ -1802,14 +1835,13 @@ static ph7_value * GbParent(ph7_value *pSection)
 PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_vm *pVm = pCtx->pVm;
-	const ph7_io_stream *pStream;
 	const char *zFile,*zAgent;
 	ph7_value *pIni,*pFound = 0,*pBest = 0,*pOut,sKey;
 	ph7_hashmap *pMap;
 	ph7_hashmap_node *pNode;
 	SyBlob sFile,sData;
 	char *zLow;
-	void *pHandle = 0;
+	sxi32 rc;
 	int nAgent,i,bArray = nArg > 1 && ph7_value_to_bool(apArg[1]);
 	sxu32 n,nBest = 0;
 	SyBlobInit(&sFile,&pVm->sAllocator);
@@ -1821,11 +1853,8 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 	}
 	SyBlobNullAppend(&sFile);
 	zFile = (const char *)SyBlobData(&sFile);
-	pStream = PH7_VfsStreamDeviceOrFile(pCtx,&zFile,(int)SyStrlen(zFile));
-	if( pStream ){
-		pHandle = PH7_StreamOpenHandle(pVm,pStream,zFile,PH7_IO_OPEN_RDONLY,FALSE,0,FALSE,0,ph7_function_name(pCtx));
-	}
-	if( pHandle == 0 ){
+	if( !pVm->bBrowscap ){
+		/* nothing was read as the run started up */
 		SyBlobRelease(&sFile);
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"browscap ini directive not set");
 		ph7_result_bool(pCtx,0);
@@ -1842,7 +1871,6 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 			? ph7_array_fetch(pServer,"HTTP_USER_AGENT",sizeof("HTTP_USER_AGENT")-1) : 0;
 		const char *zEnv = pVm->bHttpContext ? 0 : getenv("HTTP_USER_AGENT");
 		if( pUa == 0 && zEnv == 0 ){
-			PH7_StreamCloseHandle(pStream,pHandle);
 			SyBlobRelease(&sFile);
 			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
 				"HTTP_USER_AGENT variable is not set, cannot determine user agent name");
@@ -1856,17 +1884,18 @@ PH7_PRIVATE int vm_builtin_get_browser(ph7_context *pCtx,int nArg,ph7_value **ap
 			nAgent = (int)SyStrlen(zEnv);
 		}
 	}
+	/* the bytes the run started with; their syntax error, if any, was said
+	 * then, and what came before it is the table (BrowscapStartupParse) */
 	SyBlobInit(&sData,&pVm->sAllocator);
-	PH7_StreamReadForInclude(pHandle,pStream,&sData);
-	PH7_StreamCloseHandle(pStream,pHandle);
-	if( PH7_ParseIniString(pCtx,(const char *)SyBlobData(&sData),SyBlobLength(&sData),1,
-			PH7_INI_SCANNER_RAW,zFile) != PH7_OK ){
-		SyBlobRelease(&sData);
-		SyBlobRelease(&sFile);
-		return PH7_ABORT;
-	}
+	pVm->pIniLenient = &sData;
+	rc = PH7_ParseIniString(pCtx,(const char *)SyBlobData(&pVm->sBrowscap),SyBlobLength(&pVm->sBrowscap),1,
+			PH7_INI_SCANNER_RAW,zFile);
+	pVm->pIniLenient = 0;
 	SyBlobRelease(&sData);
 	SyBlobRelease(&sFile);
+	if( rc != PH7_OK ){
+		return PH7_ABORT;
+	}
 	pIni = ph7_context_new_scalar(pCtx);
 	if( pIni == 0 || !ph7_value_is_array(pCtx->pRet) ){
 		ph7_result_bool(pCtx,0);

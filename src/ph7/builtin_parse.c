@@ -4371,7 +4371,12 @@ static void VmIniSyntaxError(ph7_context *pCtx,const char *zStart,const char *zF
 	SyBlobInit(&sMsg,&pCtx->pVm->sAllocator);
 	SyBlobFormat(&sMsg,"syntax error, unexpected %s in %s on line %d\n",
 		p->zTok,zFile ? zFile : "Unknown",nLine);
-	if( SyBlobNullAppend(&sMsg) == SXRET_OK ){
+	if( pCtx->pVm->pIniLenient ){
+		/* a lenient parse hands its (first) error back instead of raising it */
+		if( SyBlobLength(pCtx->pVm->pIniLenient) == 0 ){
+			SyBlobAppend(pCtx->pVm->pIniLenient,SyBlobData(&sMsg),SyBlobLength(&sMsg));
+		}
+	}else if( SyBlobNullAppend(&sMsg) == SXRET_OK ){
 		PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,(const char *)SyBlobData(&sMsg));
 	}
 	SyBlobRelease(&sMsg);
@@ -4825,9 +4830,7 @@ PH7_PRIVATE sxi32 PH7_ParseIniString(ph7_context *pCtx,const char *zIn,sxu32 nBy
 						if( !VmIniInterpretValue(pCtx,&sEntry,iScannerMode,pValue,&sErr) ){
 							/* php discards the whole parse over one bad value */
 							VmIniSyntaxError(pCtx,zStart,zFile,&sErr,nLineBias);
-							SyHashRelease(&sHash);
-							ph7_result_bool(pCtx,0);
-							return SXRET_OK;
+							goto ini_syntax_done;
 						}
 					}
 				}
@@ -4848,8 +4851,14 @@ PH7_PRIVATE sxi32 PH7_ParseIniString(ph7_context *pCtx,const char *zIn,sxu32 nBy
 ini_syntax_error:
 	/* php discards the whole parse over one bad line */
 	VmIniSyntaxError(pCtx,zStart,zFile,&sVal,nLineBias);
+ini_syntax_done:
 	SyHashRelease(&sHash);
-	ph7_result_bool(pCtx,0);
+	if( pCtx->pVm->pIniLenient ){
+		/* ...unless the caller keeps what came before it (pIniLenient) */
+		ph7_result_value(pCtx,pArray);
+	}else{
+		ph7_result_bool(pCtx,0);
+	}
 	return SXRET_OK;
 }
 /*
