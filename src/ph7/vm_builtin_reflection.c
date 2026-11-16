@@ -6245,6 +6245,9 @@ static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, in
 			if( bStatic != (iPass == 0) ){
 				continue;
 			}
+			if( pM->pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+				continue;   /* VIRTUAL: no slot, so no default php lists */
+			}
 			if( (pM->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
 			 && SySetUsed(&pM->pAttr->aByteCode) < 1 ){
 				/* A TYPED property with no initializer has no default at all —
@@ -10623,6 +10626,12 @@ static int vm_builtin_ReflectionProperty_hasDefaultValue(ph7_context *pCtx, int 
 		ph7_result_bool(pCtx, 0);
 		return PH7_OK;
 	}
+	if( sRef.pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+		/* A VIRTUAL property has no slot, so no default -- DatePeriod's seven
+		 * among them, though PHL keeps a slot (and a literal) behind each. */
+		ph7_result_bool(pCtx, 0);
+		return PH7_OK;
+	}
 	if( SySetUsed(&sRef.pAttr->aByteCode) > 0 || sRef.pAttr->pNativeValue ){
 		ph7_result_bool(pCtx, 1);
 		return PH7_OK;
@@ -10641,6 +10650,15 @@ static int vm_builtin_ReflectionProperty_getDefaultValue(ph7_context *pCtx, int 
 	SXUNUSED(apArg);
 	if( !ReflectMemberOfThis(pCtx, &sRef, REFLECT_MEMBER_PROP) ){
 		sRef.pAttr = 0;
+	}
+	if( sRef.pAttr && (sRef.pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+		/* no default to read: the no-default branch below says so */
+		PH7_VmThrowError(pCtx->pVm, 0, E_DEPRECATED,
+			"ReflectionProperty::getDefaultValue() for a property without a default "
+			"value is deprecated, use ReflectionProperty::hasDefaultValue() to check "
+			"if the default value exists");
+		ph7_result_null(pCtx);
+		return PH7_OK;
 	}
 	if( sRef.pAttr && sRef.pAttr->pNativeValue && SySetUsed(&sRef.pAttr->aByteCode) < 1 ){
 		/* A NATIVE property's default is a LITERAL, not byte-code — the same
@@ -13119,9 +13137,9 @@ static void ReflectExportPropLine(ph7_context *pCtx, SyBlob *pOut, ph7_class_att
 	}
 	SyBlobAppend(pOut, "$", sizeof(char));
 	SyBlobAppend(pOut, SyStringData(pKey), SyStringLength(pKey));
-	if( SySetUsed(&pAttr->aByteCode) > 0 || pAttr->pNativeValue
-	 || (pAttr->iFlags & (PH7_CLASS_ATTR_TYPED|PH7_CLASS_ATTR_HOOK_VIRTUAL
-	                      |PH7_CLASS_ATTR_NATIVE_VIRTUAL)) == 0 ){
+	if( (pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_NATIVE_VIRTUAL)) == 0
+	 && (SySetUsed(&pAttr->aByteCode) > 0 || pAttr->pNativeValue
+	  || (pAttr->iFlags & PH7_CLASS_ATTR_TYPED) == 0) ){
 		/* An untyped property defaults to NULL -- but a VIRTUAL one has no
 		 * slot to hold a default at all. */
 		ph7_value sValue;

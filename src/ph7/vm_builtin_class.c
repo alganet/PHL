@@ -1842,9 +1842,10 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 		while((pEntry = SyHashGetNextEntry(&pClass->hAttr)) != 0 ){
 			ph7_class_attr *pAttr = (ph7_class_attr *)pEntry->pUserData;
 			int bStatic;
-			if( pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL ){
-				/* php 8.4: VIRTUAL hooked properties have no backing store —
-				 * get_class_vars() excludes them (raw surface) */
+			if( pAttr->iFlags & (PH7_CLASS_ATTR_HOOK_VIRTUAL|PH7_CLASS_ATTR_NATIVE_VIRTUAL) ){
+				/* php 8.4: VIRTUAL properties have no backing store --
+				 * get_class_vars() excludes them (raw surface). A native
+				 * class's fabricated ones (DatePeriod's) are virtual too. */
 				continue;
 			}
 			if( PH7_ATTR_UNDECLARED_LAZY(pAttr) ){
