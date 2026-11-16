@@ -77,15 +77,16 @@ static const struct {
 	sxi32 iAccess;
 } aIniDefault[] = {
 	{ "allow_url_fopen",          "1",          VM_INI_SYSTEM },
-	/* php's default is OFF, and it spells that default as the EMPTY string — which
-	 * is what ini_get() answers. Including a remote file is the classic RFI, and
-	 * this is what a STREAM_IS_URL wrapper's include is gated on. */
-	{ "allow_url_include",        "",           VM_INI_SYSTEM },
+	/* php's default is OFF, spelled "0" (STD_PHP_INI_BOOLEAN's default string),
+	 * which is what ini_get() answers. Including a remote file is the classic RFI,
+	 * and this is what a STREAM_IS_URL wrapper's include is gated on. */
+	{ "allow_url_include",        "0",          VM_INI_SYSTEM },
 	{ "arg_separator.input",      "&",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "arg_separator.output",     "&",          VM_INI_ALL },
-	{ "auto_append_file",         "",           VM_INI_PERDIR|VM_INI_SYSTEM },
-	{ "auto_detect_line_endings", "",           VM_INI_ALL },
-	{ "auto_prepend_file",        "",           VM_INI_PERDIR|VM_INI_SYSTEM },
+	/* the two auto files are php's UNSET directives (declared with no value) */
+	{ "auto_append_file",         0,            VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "auto_detect_line_endings", "0",          VM_INI_ALL },
+	{ "auto_prepend_file",        0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* ext/bcmath's only directive: the scale every bc* function defaults its
 	 * $scale argument from, and the one slot bcscale() reads and writes. */
 	{ "bcmath.scale",             "0",          VM_INI_ALL },
@@ -128,7 +129,9 @@ static const struct {
 	/* the mode the logger creates its file with (PH7_VmIniErrorLogMode) */
 	{ "error_log_mode",           "0644",       VM_INI_ALL },
 	{ "error_prepend_string",     0,            VM_INI_ALL },
-	{ "error_reporting",          "30719",      VM_INI_ALL },
+	/* UNSET in php too: the level is E_ALL until something writes the directive,
+	 * and the directive reads empty (NULL in ini_get_all()) until then */
+	{ "error_reporting",          0,            VM_INI_ALL },
 	/* where dl() looks; this engine loads no php extension from it */
 	{ "extension_dir",            PH7_EXTENSION_DIR, VM_INI_SYSTEM },
 	{ "expose_php",               "1",          VM_INI_SYSTEM },
@@ -301,7 +304,7 @@ static const struct {
 	{ "sqlite3.defensive",        "1",          VM_INI_USER },
 	{ "sqlite3.extension_dir",    0,            VM_INI_SYSTEM },
 #endif
-	{ "unserialize_callback_func","",           VM_INI_ALL },
+	{ "unserialize_callback_func",0,            VM_INI_ALL },
 	{ "unserialize_max_depth",    "4096",       VM_INI_ALL },
 	{ "upload_max_filesize",      "2M",         VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* The User-Agent the http:// wrapper writes when the request names none.
@@ -335,7 +338,7 @@ static const struct {
 	 * PHP_INI_ALL). They are READ by ob_gzhandler() and zlib_get_coding_type()
 	 * and by nothing else: php's output-layer compression is a SAPI feature a
 	 * command line never turns on, and neither does this. */
-	{ "zlib.output_compression",  "",           VM_INI_ALL },
+	{ "zlib.output_compression",  "0",          VM_INI_ALL },
 	{ "zlib.output_compression_level","-1",     VM_INI_ALL },
 	{ "zlib.output_handler",      "",           VM_INI_ALL },
 #endif
@@ -965,6 +968,9 @@ static void IniLiveGet(ph7_vm *pVm,VmIniSlot *pSlot,SyBlob *pOut)
 		 * way -- a host's own configuration -- shows as that number. */
 		sxi32 iStored = 0;
 		int iLevel = pVm->bErrReport ? (int)pVm->iErrMask : 0;
+		if( pSlot->bLocalNull && iLevel == PH7_E_ALL_MASK ){
+			return;   /* php's unset directive (level E_ALL) reads empty */
+		}
 		if( SyBlobLength(&pSlot->sLocal) > 0 ){
 			SyStrToInt32((const char *)SyBlobData(&pSlot->sLocal),SyBlobLength(&pSlot->sLocal),
 				(void *)&iStored,0);
@@ -1159,7 +1165,9 @@ static void IniLiveSet(ph7_vm *pVm,VmIniSlot *pSlot,const char *zVal,sxu32 nVal,
 		return;
 	}
 	if( IniNameIs(pSlot,"error_reporting") ){
-		sxi32 iVal = 0;
+		/* php's handler: no value at all (the unset directive ini_restore()
+		 * puts back) is E_ALL; a written one, even "", is its number */
+		sxi32 iVal = pSlot->bLocalNull ? PH7_E_ALL_MASK : 0;
 		if( nVal > 0 ){
 			SyStrToInt32(zVal,nVal,(void *)&iVal,0);
 		}

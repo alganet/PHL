@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
 SPDX-License-Identifier: BSD-3-Clause
 --TEST--
 ext/zlib: the inventory, every signature and the two context classes
+--INI--
+zlib.output_compression=0
 --FILE--
 <?php
 /* The API half of ext/zlib: what the extension IS. The answers it gives are
@@ -88,7 +90,7 @@ ZLIB_DATA_ERROR          -3
 ZLIB_MEM_ERROR           -4
 ZLIB_BUF_ERROR           -5
 ZLIB_VERSION_ERROR       -6
-zlib.output_compression          ''
+zlib.output_compression          '0'
 zlib.output_compression_level    '-1'
 zlib.output_handler              ''
 -- every function's signature
@@ -379,7 +381,7 @@ Exception: Serialization of 'DeflateContext' is not allowed
 bool(true)
 bool(true)
 -- what the ini says with no output layer under it
-string(0) ""
+string(1) "0"
 string(2) "-1"
 string(0) ""
 bool(false)
