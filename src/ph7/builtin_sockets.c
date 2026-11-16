@@ -3044,6 +3044,104 @@ static ph7_class_instance * SockNewAddrInfo(ph7_context *pCtx,const struct addri
 	pRec->pOwner = pThis;
 	return pThis;
 }
+/*
+ * The hint array, read the way php 8.5 reads it: in the array's own order, so
+ * the first offending entry is the one named. A key php has no field for is a
+ * ValueError; each value goes through zval_try_get_long() -- null and bools
+ * are 0/1, a float is cast (out of range warns and wraps), a numeric string is
+ * its number (a leading-numeric one warns first), anything else a TypeError
+ * naming what was given -- and must then sit in 0..INT_MAX, or for ai_family
+ * be AF_INET or AF_INET6.
+ */
+typedef struct sock_hint_walk sock_hint_walk;
+struct sock_hint_walk {
+	ph7_context *pCtx;
+	struct addrinfo *pHint;
+	sxi32 rc;      /* a throw raised while reading an entry */
+	int bBad;      /* the walk stopped on a refusal */
+};
+static int SockHintWalker(ph7_value *pKey,ph7_value *pVal,void *pUserData)
+{
+	static const char *azKey[] = { "ai_flags", "ai_socktype", "ai_protocol", "ai_family" };
+	sock_hint_walk *p = (sock_hint_walk *)pUserData;
+	ph7_context *pCtx = p->pCtx;
+	const char *zKey = 0;
+	sxi64 iVal = 0;
+	int i = 0,n;
+	if( pKey->iFlags & MEMOBJ_STRING ){
+		const char *z = ph7_value_to_string(pKey,&n);
+		for( i = 0 ; i < (int)SX_ARRAYSIZE(azKey) ; ++i ){
+			if( (sxu32)n == SyStrlen(azKey[i]) && SyMemcmp(z,azKey[i],(sxu32)n) == 0 ){
+				zKey = azKey[i];
+				break;
+			}
+		}
+	}
+	if( zKey == 0 ){
+		p->rc = PH7_VmThrowException(pCtx,"ValueError",
+			"%z(): Argument #3 ($hints) must only contain array keys "
+			"\"ai_flags\", \"ai_socktype\", \"ai_protocol\", or \"ai_family\"",
+			&pCtx->pFunc->sName);
+		p->bBad = 1;
+		return SXERR_ABORT;
+	}
+	if( pVal->iFlags & (MEMOBJ_INT|MEMOBJ_BOOL) ){
+		iVal = pVal->x.iVal;
+	}else if( pVal->iFlags & MEMOBJ_NULL ){
+		iVal = 0;
+#ifndef PH7_OMIT_FLOATING_POINT
+	}else if( pVal->iFlags & MEMOBJ_REAL ){
+		if( (p->rc = VmRejectFloatOperand(pCtx->pVm,pVal)) != SXRET_OK ){
+			p->bBad = 1;
+			return SXERR_ABORT;
+		}
+		iVal = PH7_RealToInt64((double)pVal->rVal);
+#endif
+	}else if( (pVal->iFlags & MEMOBJ_STRING) && PH7_MemObjStringNumericPrefix(pVal,0) ){
+		ph7_value sNum;
+		if( !PH7_MemObjStringIsNumeric(pVal) ){
+			PH7_VmThrowError(pCtx->pVm,0,PH7_CTX_WARNING,"A non-numeric value encountered");
+		}
+		if( (p->rc = VmRejectFloatOperand(pCtx->pVm,pVal)) != SXRET_OK ){
+			p->bBad = 1;
+			return SXERR_ABORT;
+		}
+		PH7_MemObjInit(pCtx->pVm,&sNum);
+		PH7_MemObjLoad(pVal,&sNum);
+		PH7_MemObjToInteger(&sNum);
+		iVal = sNum.x.iVal;
+		PH7_MemObjRelease(&sNum);
+	}else{
+		char zGiven[64];
+		p->rc = PH7_VmThrowException(pCtx,"TypeError",
+			"%z(): Argument #3 ($hints) \"%s\" key must be of type int, %s given",
+			&pCtx->pFunc->sName,zKey,VmValueGivenName(pVal,zGiven,sizeof(zGiven)));
+		p->bBad = 1;
+		return SXERR_ABORT;
+	}
+	if( i == 3 ){
+		if( iVal != AF_INET && iVal != AF_INET6 ){
+			p->rc = PH7_VmThrowException(pCtx,"ValueError",
+				"%z(): Argument #3 ($hints) \"ai_family\" key must be AF_INET or AF_INET6",
+				&pCtx->pFunc->sName);
+			p->bBad = 1;
+			return SXERR_ABORT;
+		}
+	}else if( iVal < 0 || iVal > 2147483647 ){
+		p->rc = PH7_VmThrowException(pCtx,"ValueError",
+			"%z(): Argument #3 ($hints) \"%s\" key must be between 0 and 2147483647",
+			&pCtx->pFunc->sName,zKey);
+		p->bBad = 1;
+		return SXERR_ABORT;
+	}
+	switch( i ){
+		case 0:  p->pHint->ai_flags    = (int)iVal; break;
+		case 1:  p->pHint->ai_socktype = (int)iVal; break;
+		case 2:  p->pHint->ai_protocol = (int)iVal; break;
+		default: p->pHint->ai_family   = (int)iVal; break;
+	}
+	return SXRET_OK;
+}
 /* array|false socket_addrinfo_lookup(string $host, ?string $service = null, array $hints = []) */
 static int vm_builtin_socket_addrinfo_lookup(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
@@ -3071,32 +3169,14 @@ static int vm_builtin_socket_addrinfo_lookup(ph7_context *pCtx,int nArg,ph7_valu
 		bServ = 1;
 	}
 	if( nArg > 2 && ph7_value_is_array(apArg[2]) ){
-		static const struct { const char *zKey; int iOfft; } aKey[] = {
-			{ "ai_flags",    0 }, { "ai_socktype", 1 },
-			{ "ai_protocol", 2 }, { "ai_family",   3 }
-		};
-		ph7_value *pKey;
-		unsigned int i,nSeen = 0;
-		for( i = 0 ; i < SX_ARRAYSIZE(aKey) ; ++i ){
-			pKey = ph7_array_fetch(apArg[2],aKey[i].zKey,(int)SyStrlen(aKey[i].zKey));
-			if( pKey == 0 ){
-				continue;
-			}
-			nSeen++;
-			switch( aKey[i].iOfft ){
-				case 0: sHint.ai_flags    = (int)ph7_value_to_int64(pKey); break;
-				case 1: sHint.ai_socktype = (int)ph7_value_to_int64(pKey); break;
-				case 2: sHint.ai_protocol = (int)ph7_value_to_int64(pKey); break;
-				default: sHint.ai_family  = (int)ph7_value_to_int64(pKey); break;
-			}
-		}
-		/* php refuses a hint array carrying anything it has no field for, and
-		 * lists the four it knows in its own order. */
-		if( nSeen != ph7_array_count(apArg[2]) ){
-			return PH7_VmThrowException(pCtx,"ValueError",
-				"%z(): Argument #3 ($hints) must only contain array keys "
-				"\"ai_flags\", \"ai_socktype\", \"ai_protocol\", or \"ai_family\"",
-				&pCtx->pFunc->sName);
+		sock_hint_walk sWalk;
+		sWalk.pCtx = pCtx;
+		sWalk.pHint = &sHint;
+		sWalk.rc = PH7_OK;
+		sWalk.bBad = 0;
+		ph7_array_walk(apArg[2],SockHintWalker,(void *)&sWalk);
+		if( sWalk.bBad ){
+			return sWalk.rc;
 		}
 	}
 	if( getaddrinfo(zHost,bServ ? zServ : 0,&sHint,&pRes) != 0 || pRes == 0 ){
