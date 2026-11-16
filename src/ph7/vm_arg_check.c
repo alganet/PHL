@@ -3828,6 +3828,14 @@ static void VmThrowUserDeprecatedFmt(ph7_vm *pVm,const char *zFmt,...)
 	PH7_VmThrowErrorAp(pVm,0,E_USER_DEPRECATED,zFmt,ap);
 	va_end(ap);
 }
+/* ...and the engine's own level, for an attribute an INTERNAL class declares */
+static void VmThrowEngineDeprecatedFmt(ph7_vm *pVm,const char *zFmt,...)
+{
+	va_list ap;
+	va_start(ap,zFmt);
+	PH7_VmThrowErrorAp(pVm,0,E_DEPRECATED,zFmt,ap);
+	va_end(ap);
+}
 /*
  * php 8.4 #[\Deprecated]: emit the E_USER_DEPRECATED notice for a call to a user
  * function/method carrying the attribute. Message shapes (php-exact):
@@ -3845,7 +3853,7 @@ static void VmThrowUserDeprecatedFmt(ph7_vm *pVm,const char *zFmt,...)
  * (`Constant GD is deprecated since 1.2` — every access re-warns).
  */
 static void VmDeprecatedAttrNoticeSubject(ph7_vm *pVm,SySet *pAttrs,
-	const char *zKind,const SyString *pQual,const SyString *pName);
+	const char *zKind,const SyString *pQual,const SyString *pName,int bInternal);
 /*
  * Expand a constant, emitting the php 8.5 #[\Deprecated] E_USER_DEPRECATED notice
  * first when a USERLAND constant carries the attribute (`Constant GD is deprecated
@@ -3883,7 +3891,7 @@ PH7_PRIVATE void VmExpandConstantWithNotice(ph7_vm *pVm,ph7_constant *pCons,ph7_
 			pVm->nCurLine = pVm->nDeprecAccessLine;
 		}
 		pVm->pDeprecatingConst = (void *)pCons;
-		VmDeprecatedAttrNoticeSubject(pVm,&pCons->aAttrs,"Constant",0,&pCons->sName);
+		VmDeprecatedAttrNoticeSubject(pVm,&pCons->aAttrs,"Constant",0,&pCons->sName,0);
 		pVm->pDeprecatingConst = pSaveDep;
 		pVm->nCurLine = nSaveLine;
 	}
@@ -4089,6 +4097,10 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
 				if( VmLocalExec(pVm,&pArg->aByteCode,pSince,FALSE) == SXRET_OK ){
 					*pbSince = 1;
 				}
+			}else if( (isMsg || isSince) && pArg->pNativeValue ){
+				/* a record a NATIVE class states (php's own declaration): a literal */
+				PH7_NativeLiteralValue(pVm,pArg->pNativeValue,isMsg ? pMsg : pSince);
+				*(isMsg ? pbMsg : pbSince) = 1;
 			}
 			if( PH7_VmClassLookupRaised(pVm,nBrc,pResume) ){
 				/* an argument raised (a deprecated constant it names, turned into an
@@ -4131,7 +4143,7 @@ static int VmDeprecatedAttrExtract(ph7_vm *pVm,SySet *pAttrs,
  * emit the E_USER_DEPRECATED notice.
  */
 static void VmDeprecatedEmit(ph7_vm *pVm,SyBlob *pOut,
-	ph7_value *pMsg,int bMsg,ph7_value *pSince,int bSince)
+	ph7_value *pMsg,int bMsg,ph7_value *pSince,int bSince,int bInternal)
 {
 	if( bSince && SyBlobLength(&pSince->sBlob) > 0 ){
 		SyBlobFormat(pOut," since %.*s",(int)SyBlobLength(&pSince->sBlob),
@@ -4141,7 +4153,11 @@ static void VmDeprecatedEmit(ph7_vm *pVm,SyBlob *pOut,
 		SyBlobFormat(pOut,", %.*s",(int)SyBlobLength(&pMsg->sBlob),
 			(const char *)SyBlobData(&pMsg->sBlob));
 	}
-	VmThrowUserDeprecatedFmt(pVm,"%.*s",(int)SyBlobLength(pOut),(const char *)SyBlobData(pOut));
+	if( bInternal ){
+		VmThrowEngineDeprecatedFmt(pVm,"%.*s",(int)SyBlobLength(pOut),(const char *)SyBlobData(pOut));
+	}else{
+		VmThrowUserDeprecatedFmt(pVm,"%.*s",(int)SyBlobLength(pOut),(const char *)SyBlobData(pOut));
+	}
 }
 /*
  * Append a #[\Deprecated] attribute's " since X" and ", message" clauses to pOut,
@@ -4179,7 +4195,7 @@ PH7_PRIVATE void PH7_VmDeprecatedAttrNotice(ph7_vm *pVm,SySet *pAttrs,const char
 	if( VmDeprecatedAttrExtract(pVm,pAttrs,&sMsg,&bMsg,&sSince,&bSince) >= 0 ){
 		SyBlobInit(&sOut,&pVm->sAllocator);
 		SyBlobAppend(&sOut,zBase,(sxu32)SyStrlen(zBase));
-		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince);
+		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince,0);
 		SyBlobRelease(&sOut);
 	}
 	PH7_MemObjRelease(&sMsg);
@@ -4187,10 +4203,11 @@ PH7_PRIVATE void PH7_VmDeprecatedAttrNotice(ph7_vm *pVm,SySet *pAttrs,const char
 }
 /*
  * Generic #[\Deprecated] notice for a named subject:
- * "<Kind> [Qual::]Name is deprecated[ since X][, message]".
+ * "<Kind> [Qual::]Name is deprecated[ since X][, message]". E_USER_DEPRECATED,
+ * or E_DEPRECATED when an INTERNAL class declares the subject (bInternal).
  */
 static void VmDeprecatedAttrNoticeSubject(ph7_vm *pVm,SySet *pAttrs,
-	const char *zKind,const SyString *pQual,const SyString *pName)
+	const char *zKind,const SyString *pQual,const SyString *pName,int bInternal)
 {
 	ph7_value sMsg,sSince;
 	SyBlob sOut;
@@ -4204,7 +4221,7 @@ static void VmDeprecatedAttrNoticeSubject(ph7_vm *pVm,SySet *pAttrs,
 		}else{
 			SyBlobFormat(&sOut,"%s %z is deprecated",zKind,pName);
 		}
-		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince);
+		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince,bInternal);
 		SyBlobRelease(&sOut);
 	}
 	PH7_MemObjRelease(&sMsg);
@@ -4435,7 +4452,7 @@ PH7_PRIVATE void VmDeprecatedAttrNoticeAs(ph7_vm *pVm,ph7_vm_func *pFunc,ph7_cla
 			SyBlobFormat(&sOut,"Function %z() is deprecated",
 				SyStringLength(&pFunc->sClosureName) > 0 ? &pFunc->sClosureName : &pFunc->sName);
 		}
-		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince);
+		VmDeprecatedEmit(pVm,&sOut,&sMsg,bMsg,&sSince,bSince,0);
 		SyBlobRelease(&sOut);
 	}
 	PH7_MemObjRelease(&sMsg);
@@ -4610,7 +4627,8 @@ PH7_PRIVATE void VmDeprecatedConstNotice(ph7_vm *pVm,ph7_class *pClass,ph7_class
 	}
 	VmDeprecatedAttrNoticeSubject(pVm,&pMember->aAttrs,
 		(pMember->iFlags & PH7_CLASS_ATTR_ENUMCASE) ? "Enum case" : "Constant",
-		VmDeprecatedConstOwner(pClass,pMember),&pMember->sName);
+		VmDeprecatedConstOwner(pClass,pMember),&pMember->sName,
+		pMember->pDeclClass && (pMember->pDeclClass->iFlags & PH7_CLASS_INTERNAL));
 	pVm->nCurLine = nSaveLine;
 	pVm->pDeprecatingConst = pSaveDep;
 	pVm->pConstEvalClass = pSaveCtx;

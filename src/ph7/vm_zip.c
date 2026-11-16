@@ -5193,6 +5193,22 @@ PH7_PRIVATE sxi32 PH7_VmInstallZip(ph7_vm *pVm)
 	if( rc != SXRET_OK ){
 		return rc;
 	}
+	{
+		/* php 8.3 deprecated FL_RECOMPRESS, declaring it `#[\Deprecated(since:
+		 * '8.3')]`: the attribute record is what naming it warns from, what
+		 * isDeprecated() reads and what getAttributes() lists. */
+		static const PH7_NativeAttrArg aSince[] = { PH7_DEP_ARG("since","8.3") };
+		ph7_class *pZip = PH7_VmExtractClass(&(*pVm),"ZipArchive",sizeof("ZipArchive")-1,FALSE,0);
+		SyHashEntry *pEntry = pZip
+			? SyHashGet(&pZip->hConst,(const void *)"FL_RECOMPRESS",sizeof("FL_RECOMPRESS")-1) : 0;
+		if( pEntry ){
+			rc = PH7_NativeAttrSetAdd(&(*pVm),&((ph7_class_attr *)pEntry->pUserData)->aAttrs,
+				"Deprecated",aSince,SX_ARRAYSIZE(aSince));
+			if( rc != SXRET_OK ){
+				return rc;
+			}
+		}
+	}
 	return PH7_NativeClassInstallNewHook(&(*pVm),"ZipArchive",ZipNewHook);
 }
 PH7_PRIVATE const ph7_builtin_func * PH7_ZipFuncTable(sxu32 *pnEntry)
