@@ -23087,6 +23087,31 @@ DOM_METHOD(vm_builtin_DomNode_construct)
 		"Cannot directly construct %z, use document methods instead",&pThis->pClass->sDisp);
 }
 
+/*
+ * php's DOM_GET_OBJ: a node object with no node behind it -- built by
+ * newInstanceWithoutConstructor(), or a subclass whose constructor never called
+ * parent::__construct() -- answers every method with "Couldn't fetch <its class>".
+ * The constructor fills it, the serialization hooks refuse on their own, and a
+ * DOMDocument's four loaders build the document they then hold.
+ */
+static sxi32 DomUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod)
+{
+	static const char *azFree[] = {
+		"__construct", "__sleep", "__wakeup", "__serialize", "__unserialize",
+		"load", "loadXML", "loadHTML", "loadHTMLFile",
+	};
+	sxu32 n;
+	if( DomResOf(pThis) ){
+		return PH7_OK;
+	}
+	for( n = 0 ; n < SX_ARRAYSIZE(azFree) ; ++n ){
+		if( SyStringLength(pMethod) == SyStrlen(azFree[n])
+		 && SyStrnicmp(SyStringData(pMethod),azFree[n],SyStringLength(pMethod)) == 0 ){
+			return PH7_OK;
+		}
+	}
+	return PH7_VmThrowException(pCtx,"Error","Couldn't fetch %z",&pThis->pClass->sDisp);
+}
 PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 {
 	/* php's eighteen DOMNode properties -- all VIRTUAL there, so the object holds
@@ -24541,6 +24566,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 				PH7_NativeClassInstallPropHook(&(*pVm),azPropRoot[n],DomPropHook);
 			}
 		}
+		/* ...and both trees' node roots check that a method has a node to work on */
+		PH7_NativeClassInstallGateHook(&(*pVm),"DOMNode",DomUninitializedGate);
+		PH7_NativeClassInstallGateHook(&(*pVm),"Dom\\Node",DomUninitializedGate);
 	}
 	return rc;
 }
