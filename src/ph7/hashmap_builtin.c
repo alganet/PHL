@@ -6075,7 +6075,9 @@ PH7_PRIVATE int ph7_hashmap_reduce(ph7_context *pCtx,int nArg,ph7_value **apArg)
  */
 /* Defined below, beside array_walk_recursive() itself. */
 static sxi32 HashmapWalkNested(ph7_context *pCtx,ph7_value *pValue,ph7_value *pCallback,ph7_value *pUserData);
-static sxi32 HashmapWalkLive(ph7_context *pCtx,ph7_hashmap *pMap,sxu32 nSrcIdx,ph7_value *pCallback,ph7_value *pUserData,int bRecursive);
+static sxi32 HashmapWalkLive(ph7_context *pCtx,ph7_hashmap *pMap,sxu32 nSrcIdx,ph7_value *pCallback,ph7_value *pUserData,int bRecursive,int bAtPointer);
+static int HashmapGlobalVarName(ph7_vm *pVm,sxu32 nIdx,char *zBuf,int nBuf);
+static int HashmapGlobalVarIs(ph7_vm *pVm,const char *zName,int nName,sxu32 nIdx);
 static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg);
 /*
  * The OBJECT half of array_walk()/array_walk_recursive().
@@ -6097,6 +6099,9 @@ static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg);
 static sxi32 HashmapWalkObject(
 	ph7_context *pCtx,          /* Call context */
 	ph7_class_instance *pThis,  /* Object to walk */
+	ph7_value *pHold,           /* the argument whose reference keeps pThis alive, or NULL */
+	int bOwnRef,                /* ...or the walk holds one reference of its own on pThis */
+	sxu32 nSrcIdx,              /* the walked VARIABLE's slot, or SXU32_HIGH */
 	ph7_value *pCallback,       /* User callback */
 	ph7_value *pUserData,       /* Callback private data, or NULL */
 	int bRecursive              /* array_walk_recursive(): descend into ARRAY values */
@@ -6106,55 +6111,124 @@ static sxi32 HashmapWalkObject(
 	PH7_AttrIter sIter;
 	SyHashEntry *pEntry;
 	ph7_value sKey;
+	char zGlobal[128];
+	int nGlobal = -1;           /* the walked GLOBAL variable's name length, or -1 */
 	sxi32 rc = PH7_OK;
-	if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
-		/* php's get_properties initializes a lazy object first */
-		rc = PH7_ClassInstanceLazyTouch(pVm,pCtx,pThis);
-		if( rc != SXRET_OK ){
-			return rc;
+	if( nSrcIdx != SXU32_HIGH && !PH7_VmSlotKeepPinned(pVm,nSrcIdx) ){
+		/* (a global's slot is not pinned: the name tells it from a successor) */
+		nGlobal = HashmapGlobalVarName(pVm,nSrcIdx,zGlobal,(int)sizeof(zGlobal));
+		if( nGlobal < 0 ){
+			nSrcIdx = SXU32_HIGH;
 		}
 	}
-	/* ...and a lazy proxy's properties are its real instance's */
-	pThis = PH7_ClassInstanceLazyTarget(pVm,pThis);
 	PH7_MemObjInitFromString(pVm,&sKey,0);
 	sKey.nIdx = SXU32_HIGH; /* Mark as constant */
-	PH7_ClassInstanceIterOpen(pThis,&sIter);
-	while((pEntry = PH7_ClassInstanceIterNext(&sIter)) != 0 ){
-		VmClassAttr *pVmAttr = (VmClassAttr *)pEntry->pUserData;
-		ph7_value *apCbArg[3];
-		ph7_value *pValue;
-		if( !PH7_ClassInstanceAttrPresented(pVmAttr) ){
-			continue;
-		}
-		pValue = PH7_ClassInstanceExtractAttrValue(pThis,pVmAttr);
-		if( pValue == 0 ){
-			continue;
-		}
-		if( bRecursive && (pValue->iFlags & MEMOBJ_HASHMAP) ){
-			/* php descends into ARRAY values only: a property holding an OBJECT
-			 * reaches the callback as a leaf. */
-			rc = HashmapWalkNested(pCtx,pValue,pCallback,pUserData);
-			if( PH7_CALLBACK_UNWOUND(rc) ){
+	while( pThis ){
+		ph7_class_instance *pVar = pThis;   /* what the variable holds while this one walks */
+		ph7_class_instance *pNextObj = 0;
+		ph7_hashmap *pNextMap = 0;
+		int bScalar = 0;
+		if( pThis->iFlags & VM_INSTANCE_LAZY_GHOST ){
+			/* php's get_properties initializes a lazy object first */
+			rc = PH7_ClassInstanceLazyTouch(pVm,pCtx,pThis);
+			if( rc != SXRET_OK ){
 				break;
 			}
-			rc = PH7_OK;
-			continue;
 		}
-		PH7_ClassInstanceAttrKey(pThis,pVmAttr,&sKey);
-		apCbArg[0] = pValue;
-		apCbArg[1] = &sKey;
-		apCbArg[2] = pUserData;
-		rc = PH7_VmCallCallbackByValue(pVm,pCallback,pUserData ? 3 : 2,
-			apCbArg,0,1u /* the PROPERTY really is by reference */);
-		if( PH7_CALLBACK_UNWOUND(rc) ){
-			/* The callback did not return -- a throw of its own, or the TypeError
-			 * a typed property raised on the write-back. php stops there too:
-			 * the properties after it are not visited. */
+		/* ...and a lazy proxy's properties are its real instance's */
+		pThis = PH7_ClassInstanceLazyTarget(pVm,pThis);
+		PH7_ClassInstanceIterOpen(pThis,&sIter);
+		while((pEntry = PH7_ClassInstanceIterNext(&sIter)) != 0 ){
+			VmClassAttr *pVmAttr = (VmClassAttr *)pEntry->pUserData;
+			ph7_value *apCbArg[3];
+			ph7_value *pValue;
+			ph7_value *pSrc;
+			if( !PH7_ClassInstanceAttrPresented(pVmAttr) ){
+				continue;
+			}
+			pValue = PH7_ClassInstanceExtractAttrValue(pThis,pVmAttr);
+			if( pValue == 0 ){
+				continue;
+			}
+			if( bRecursive && (pValue->iFlags & MEMOBJ_HASHMAP) ){
+				/* php descends into ARRAY values only: a property holding an OBJECT
+				 * reaches the callback as a leaf. */
+				rc = HashmapWalkNested(pCtx,pValue,pCallback,pUserData);
+				if( PH7_CALLBACK_UNWOUND(rc) ){
+					break;
+				}
+				rc = PH7_OK;
+			}else{
+				PH7_ClassInstanceAttrKey(pThis,pVmAttr,&sKey);
+				apCbArg[0] = pValue;
+				apCbArg[1] = &sKey;
+				apCbArg[2] = pUserData;
+				rc = PH7_VmCallCallbackByValue(pVm,pCallback,pUserData ? 3 : 2,
+					apCbArg,0,1u /* the PROPERTY really is by reference */);
+				if( PH7_CALLBACK_UNWOUND(rc) ){
+					/* The callback did not return -- a throw of its own, or the TypeError
+					 * a typed property raised on the write-back. php stops there too:
+					 * the properties after it are not visited. */
+					break;
+				}
+				rc = PH7_OK;
+			}
+			/* php re-reads the walked variable after every element: given another
+			 * object it walks that one from its first property, given an array it
+			 * walks on from the array's internal pointer, and given anything else
+			 * it stops with a TypeError */
+			if( nSrcIdx == SXU32_HIGH ){
+				continue;
+			}
+			pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,nSrcIdx);
+			if( pSrc == 0 || ((pSrc->iFlags & MEMOBJ_OBJ) && (ph7_class_instance *)pSrc->x.pOther == pVar) ){
+				continue;
+			}
+			if( nGlobal >= 0 && !HashmapGlobalVarIs(pVm,zGlobal,nGlobal,nSrcIdx) ){
+				/* the global was unset: the walk goes on in what it holds */
+				nSrcIdx = SXU32_HIGH;
+				continue;
+			}
+			if( pSrc->iFlags & MEMOBJ_OBJ ){
+				pNextObj = (ph7_class_instance *)pSrc->x.pOther;
+				pNextObj->iRef++;
+			}else if( pSrc->iFlags & MEMOBJ_HASHMAP ){
+				PH7_HashmapCowSeparate(pVm,pSrc);
+				pNextMap = (ph7_hashmap *)pSrc->x.pOther;
+				pNextMap->iRef++;
+			}else{
+				bScalar = 1;
+			}
 			break;
 		}
-		rc = PH7_OK;
+		PH7_ClassInstanceIterClose(pThis,&sIter);
+		/* Whatever held the object walked so far lets go of it now: the variable
+		 * already did, so a reassigned object is destroyed here, before the walk
+		 * moves on (php: when the callback reassigns it). */
+		if( pHold && (pHold->iFlags & MEMOBJ_OBJ) && (ph7_class_instance *)pHold->x.pOther == pVar
+		 && (pNextObj || pNextMap || bScalar) ){
+			/* (only a COPY still holding the old object: never the variable itself) */
+			PH7_MemObjRelease(pHold);
+		}
+		pHold = 0;
+		if( bOwnRef ){
+			PH7_ClassInstanceUnref(pVar);
+		}
+		bOwnRef = 0;
+		pThis = 0;
+		if( pNextObj ){
+			pThis = pNextObj;
+			bOwnRef = 1;
+		}else if( pNextMap ){
+			rc = HashmapWalkLive(pCtx,pNextMap,nSrcIdx,pCallback,pUserData,bRecursive,1);
+			PH7_HashmapUnref(pNextMap);
+		}else if( bScalar ){
+			rc = PH7_VmThrowException(pCtx,"TypeError","Iterated value is no longer an array or object");
+		}
 	}
-	PH7_ClassInstanceIterClose(pThis,&sIter);
+	if( pThis && bOwnRef ){
+		PH7_ClassInstanceUnref(pThis);   /* (left by a lazy-initialization failure) */
+	}
 	PH7_MemObjRelease(&sKey);
 	return rc;
 }
@@ -6192,8 +6266,8 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	pUserData = nArg > 2 ? apArg[2] : 0;
 	if( ph7_value_is_object(apArg[0]) ){
-		sxi32 rcObj = HashmapWalkObject(pCtx,(ph7_class_instance *)apArg[0]->x.pOther,
-			apArg[1],pUserData,0);
+		sxi32 rcObj = HashmapWalkObject(pCtx,(ph7_class_instance *)apArg[0]->x.pOther,apArg[0],0,
+			HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),apArg[1],pUserData,0);
 		if( PH7_CALLBACK_UNWOUND(rcObj) ){
 			return rcObj;
 		}
@@ -6206,7 +6280,7 @@ PH7_PRIVATE int ph7_hashmap_walk(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	/* Perform the desired operation */
 	{
 		sxi32 rcW = HashmapWalkLive(pCtx,pMap,HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),
-			apArg[1],pUserData,0);
+			apArg[1],pUserData,0,0);
 		if( PH7_CALLBACK_UNWOUND(rcW) ){
 			/* The callback did not return: propagate so the dispatcher unwinds. */
 			return rcW;
@@ -6278,7 +6352,7 @@ static sxu32 HashmapWalkSourceSlot(ph7_vm *pVm,ph7_value *pArg)
 		return SXU32_HIGH;
 	}
 	pSrc = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pArg->nIdx);
-	if( pSrc == 0 || (pSrc->iFlags & MEMOBJ_HASHMAP) == 0 || pSrc->x.pOther != pArg->x.pOther ){
+	if( pSrc == 0 || (pSrc->iFlags & (MEMOBJ_HASHMAP|MEMOBJ_OBJ)) == 0 || pSrc->x.pOther != pArg->x.pOther ){
 		return SXU32_HIGH;
 	}
 	return pArg->nIdx;
@@ -6309,7 +6383,8 @@ static sxi32 HashmapWalkLive(
 	sxu32 nSrcIdx,        /* The walked variable's slot, or SXU32_HIGH */
 	ph7_value *pCallback, /* User callback */
 	ph7_value *pUserData, /* Callback private data */
-	int bRecursive        /* array_walk_recursive(): descend into ARRAY values */
+	int bRecursive,       /* array_walk_recursive(): descend into ARRAY values */
+	int bAtPointer        /* start at the map's internal pointer, not its first entry */
 	)
 {
 	ph7_vm *pVm = pMap->pVm;
@@ -6345,6 +6420,10 @@ static sxi32 HashmapWalkLive(
 	}
 	sStep.xIter.pMap = pMap;
 	PH7_HashmapRegisterForeachStep(pMap,&sStep);
+	if( bAtPointer ){
+		/* a walk the variable moved onto: php goes on from the array's pointer */
+		sStep.pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+	}
 	while( (pEntry = sStep.pCursor) != 0 ){
 		ph7_value *pSrc;
 		/* Step past this entry first: the callback may unlink it, or the next */
@@ -6424,8 +6503,8 @@ static sxi32 HashmapWalkLive(
 		PH7_HashmapUnref(pHeld);
 	}
 	if( pObj ){
-		rc = HashmapWalkObject(pCtx,pObj,pCallback,pUserData,bRecursive);
-		PH7_ClassInstanceUnref(pObj);
+		/* (the reference taken above is the walk's own from here on) */
+		rc = HashmapWalkObject(pCtx,pObj,0,1,nSrcIdx,pCallback,pUserData,bRecursive);
 	}
 	return rc;
 }
@@ -6449,7 +6528,7 @@ static sxi32 HashmapWalkNested(
 	}
 	pSub->iRef++;
 	pSub->iFlags |= HASHMAP_WALKING;
-	rc = HashmapWalkLive(pCtx,pSub,SXU32_HIGH,pCallback,pUserData,1);
+	rc = HashmapWalkLive(pCtx,pSub,SXU32_HIGH,pCallback,pUserData,1,0);
 	pSub->iFlags &= ~HASHMAP_WALKING;
 	PH7_HashmapUnref(pSub);
 	return rc;
@@ -6503,8 +6582,8 @@ PH7_PRIVATE int ph7_hashmap_walk_recursive(ph7_context *pCtx,int nArg,ph7_value 
 		if( rcCb != PH7_OK ){ return rcCb; }
 	}
 	if( ph7_value_is_object(apArg[0]) ){
-		sxi32 rcObj = HashmapWalkObject(pCtx,(ph7_class_instance *)apArg[0]->x.pOther,
-			apArg[1],nArg > 2 ? apArg[2] : 0,1);
+		sxi32 rcObj = HashmapWalkObject(pCtx,(ph7_class_instance *)apArg[0]->x.pOther,apArg[0],0,
+			HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),apArg[1],nArg > 2 ? apArg[2] : 0,1);
 		if( PH7_CALLBACK_UNWOUND(rcObj) ){
 			return rcObj;
 		}
@@ -6517,7 +6596,7 @@ PH7_PRIVATE int ph7_hashmap_walk_recursive(ph7_context *pCtx,int nArg,ph7_value 
 	/* Perform the desired operation */
 	{
 		sxi32 rcW = HashmapWalkLive(pCtx,pMap,HashmapWalkSourceSlot(pCtx->pVm,apArg[0]),
-			apArg[1],nArg > 2 ? apArg[2] : 0,1);
+			apArg[1],nArg > 2 ? apArg[2] : 0,1,0);
 		if( PH7_CALLBACK_UNWOUND(rcW) ){
 			/* The callback did not return: propagate so the dispatcher unwinds. */
 			return rcW;
