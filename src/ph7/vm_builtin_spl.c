@@ -14171,6 +14171,9 @@ static sxi32 SfoOpenBody(ph7_context *pCtx,ph7_class_instance *pThis,ph7_value *
 	}
 	PH7_MemObjRelease(pSlot);
 	pSlot->x.pOther = pDev;
+	/* php opens it PHP_STREAM_FLAG_NO_FCLOSE: the object owns it, and fclose() of the
+	 * resource get_resources() lists refuses with php's warning and leaves it open */
+	pDev->nNoClose = 1;
 	MemObjSetType(pSlot,MEMOBJ_RES);
 	/* The slot is written straight rather than through ph7_value_resource(), so
 	 * it takes the handle's first count here -- see io_private.nValRef. */
