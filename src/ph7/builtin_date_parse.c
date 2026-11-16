@@ -10160,14 +10160,15 @@ PH7_PRIVATE sxi32 PH7_VmInstallDateTime(ph7_vm *pVm)
 		  vm_builtin_DatePeriod_createFromISO8601String },
 		/* php overloads this constructor three ways and rejects everything else with
 		 * ONE message, so the signature stays unenforced and the body decides. */
-		/* No signature ON PURPOSE, which is why Reflection reports no parameters
-		 * for it. php declares four and enforces NEITHER end of the arity: the
-		 * constructor has three shapes (start+interval+end, start+interval+count,
-		 * and the ISO string), and both `new DatePeriod()` and a five-argument
-		 * call reach the body and answer its own three-shape TypeError. A zSig
-		 * here would enforce both bounds, so the choice is php's DIAGNOSTIC or
-		 * php's parameter list, and the diagnostic wins. */
-		{ "__construct",     PH7_MOD_PUBLIC, 0, "", vm_builtin_DatePeriod_construct },
+		/* php declares four untyped parameters -- $start, then $interval, $end and
+		 * $options optional with no default value -- and enforces NEITHER end of the
+		 * arity: the constructor has three shapes (start+interval+end,
+		 * start+interval+count, and the ISO string), and both `new DatePeriod()` and
+		 * a five-argument call reach the body and answer its own three-shape
+		 * TypeError. So the signature describes and PH7_MOD_BODY_ARITY leaves the
+		 * count to the body. */
+		{ "__construct",     PH7_MOD_PUBLIC|PH7_MOD_BODY_ARITY,
+		  "$start, $interval = ?, $end = ?, $options = ?", "", vm_builtin_DatePeriod_construct },
 		{ "getStartDate",    PH7_MOD_PUBLIC, "", "@DateTimeInterface",
 		  vm_builtin_DatePeriod_getStartDate },
 		{ "getEndDate",      PH7_MOD_PUBLIC, "", "@?DateTimeInterface",

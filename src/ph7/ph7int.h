@@ -3396,6 +3396,11 @@ struct ph7_class_attr
                                   * carried uninitialized from `new`, filled by the class's own
                                   * property handler on the first read
                                   * (PH7_CLASS_ATTR_NATIVE_LAZYSLOT). */
+#define PH7_MOD_BODY_ARITY 0x2000 /* METHOD only: the signature DESCRIBES the parameters (Reflection,
+                                  * named arguments) but the C body screens the argument COUNT,
+                                  * with a refusal of its own: no minimum or maximum is enforced
+                                  * before it runs. DatePeriod::__construct's four declared
+                                  * parameters and its one three-shape TypeError for every count. */
 #define PH7_MOD_FABRICATED 0x800 /* METHOD only: php does not keep this one in the class's function
                                   * table -- it BUILDS it when something asks (Closure::__invoke is
                                   * the whole set). Present to method_exists(), hasMethod(),

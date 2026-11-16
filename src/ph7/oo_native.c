@@ -442,6 +442,12 @@ PH7_PRIVATE sxi32 PH7_NativeClassInstallMethod(
 		pNative->zSig = pDef->zSig;
 		pNative->nByRefMask = VmDeriveByRefMaskFromSig(pDef->zSig);
 		VmDeriveArityFromSig(pDef->zSig,&nMin,&bAtLeast,&nMax,&bHasMax);
+		if( pDef->iMods & PH7_MOD_BODY_ARITY ){
+			/* described, not counted: the body refuses a wrong count itself */
+			nMin = 0;
+			bAtLeast = 1;
+			bHasMax = 0;
+		}
 		pNative->nMinArg = nMin;
 		pNative->bAtLeast = bAtLeast;
 		pNative->nMaxArg = nMax;
