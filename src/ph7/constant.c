@@ -478,53 +478,6 @@ static void PH7_DATE_Const(ph7_value *pVal,void *pUnused)
 	ph7_value_string_format(pVal,"%04qd-%02d-%02d",sTm.tm_year,sTm.tm_mon+1,sTm.tm_mday);
 }
 /*
- * __FILE__
- *  Path of the processed script.
- */
-static void PH7_FILE_Const(ph7_value *pVal,void *pUserData)
-{
-	ph7_vm *pVm = (ph7_vm *)pUserData;
-	SyString *pFile;
-	/* The unit the LITERAL is written in, which php fixes at compile time: the
-	 * declared file of the function running, else the unit on top of the include
-	 * stack. Reading the stack top alone answered the unit currently being LOADED,
-	 * so a function defined in one file and called from an include (or from an
-	 * eval()'d chunk, whose own name is now such an entry) reported the caller's
-	 * file as its own. */
-	pFile = PH7_VmExecutingUnitFile(&(*pVm));
-	if( pFile == 0 ){
-		/* Expand the magic word: ":MEMORY:" */
-		ph7_value_string(pVal,":MEMORY:",(int)sizeof(":MEMORY:")-1);
-	}else{
-		ph7_value_string(pVal,pFile->zString,pFile->nByte);
-	}
-}
-/*
- * __DIR__
- *  Directory holding the processed script.
- */
-static void PH7_DIR_Const(ph7_value *pVal,void *pUserData)
-{
-	ph7_vm *pVm = (ph7_vm *)pUserData;
-	SyString *pFile;
-	/* Same question as __FILE__, one directory up. */
-	pFile = PH7_VmExecutingUnitFile(&(*pVm));
-	if( pFile == 0 ){
-		/* Expand the magic word: ":MEMORY:" */
-		ph7_value_string(pVal,":MEMORY:",(int)sizeof(":MEMORY:")-1);
-	}else{
-		if( pFile->nByte > 0 ){
-			const char *zDir;
-			int nLen;
-			zDir = PH7_ExtractDirName(pFile->zString,(int)pFile->nByte,&nLen);
-			ph7_value_string(pVal,zDir,nLen);
-		}else{
-			/* Expand '.' as the current directory*/
-			ph7_value_string(pVal,".",(int)sizeof(char));
-		}
-	}
-}
-/*
  * PHP_SHLIB_SUFFIX
  *  Expand shared library suffix.
  */
@@ -3076,9 +3029,8 @@ static void PH7_JSON_ERROR_INF_OR_NAN_Const(ph7_value *pVal,void *pUserData)
  *  not null (`__CLASS__ === ""` is true in global scope). `self` keeps its own
  *  expander below because php treats IT differently outside a class scope.
  */
-static void PH7_class_magic_Const(ph7_value *pVal,void *pUserData)
+PH7_PRIVATE void PH7_VmClassMagicValue(ph7_vm *pVm,ph7_value *pVal)
 {
-	ph7_vm *pVm = (ph7_vm *)pUserData;
 	ph7_class *pClass;
 	/* php flattens a trait into the class that used it, so __CLASS__ inside a trait method
 	 * is THAT class (where __TRAIT__ and __METHOD__ stay the trait's — php's own asymmetry). */
@@ -3599,8 +3551,6 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"DIR_SEP",              PH7_DIRSEP_Const   },
 	{"__TIME__",             PH7_TIME_Const     },
 	{"__DATE__",             PH7_DATE_Const     },
-	{"__FILE__",             PH7_FILE_Const     },
-	{"__DIR__",              PH7_DIR_Const      },
 	{"PHP_SHLIB_SUFFIX",     PH7_PHP_SHLIB_SUFFIX_Const },
 	{"DEFAULT_INCLUDE_PATH", PH7_DEFAULT_INCLUDE_PATH_Const },
 	{"PEAR_INSTALL_DIR",     PH7_PEAR_INSTALL_DIR_Const },
@@ -4203,7 +4153,6 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"FILEINFO_RAW",           PH7_FILEINFO_RAW_Const },
 	{"FILEINFO_APPLE",         PH7_FILEINFO_APPLE_Const },
 	{"FILEINFO_EXTENSION",     PH7_FILEINFO_EXTENSION_Const },
-	{"__CLASS__",            PH7_class_magic_Const  }
 };
 /*
  * Expand a built-in constant by name STRAIGHT OFF the table above, without

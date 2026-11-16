@@ -2173,6 +2173,20 @@ static sxi32 GenStateLoadLiteral(ph7_gen_state *pGen)
 			}
 			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,0,nIdx,0,0);
 			return SXRET_OK;
+	}else if( pStr->nByte == sizeof("__CLASS__") - 1
+		&& SyMemcmp(pStr->zString,"__CLASS__",sizeof("__CLASS__")-1) == 0 ){
+			/* ...and a trait's, which is the USING class: answered as the load runs
+			 * (PH7_LOADC_CLASSMAGIC), never by a constant of that name */
+			SyString sMagic;
+			pObj = PH7_ReserveConstObj(pGen->pVm,&nIdx);
+			if( pObj == 0 ){
+				PH7_GenCompileError(pGen,E_ERROR,pToken->nLine,"Fatal, PH7 engine is running out of memory");
+				return SXERR_ABORT;
+			}
+			SyStringInitFromBuf(&sMagic,"__CLASS__",sizeof("__CLASS__")-1);
+			PH7_MemObjInitFromString(pGen->pVm,pObj,&sMagic);
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOADC,PH7_LOADC_EXPAND|PH7_LOADC_CLASSMAGIC,nIdx,0,0);
+			return SXRET_OK;
 	}else if( pStr->nByte == sizeof("__TRAIT__") - 1 &&
 		SyMemcmp(pStr->zString,"__TRAIT__",sizeof("__TRAIT__")-1) == 0 ){
 			/* __TRAIT__ magic constant: the name of the trait whose SOURCE lexically

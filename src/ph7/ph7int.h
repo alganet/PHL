@@ -6358,6 +6358,11 @@ enum ph7_vm_op {
                                  * resolves WITHOUT a global fallback: if that exact name is
                                  * undefined the read is an Error, even when a global constant
                                  * of the imported alias's short name exists. */
+#define PH7_LOADC_CLASSMAGIC 0x10 /* A trait's `__CLASS__`, which php leaves to the run time: the class
+                                   * using the trait (PH7_VmClassMagicValue). It is no constant, so no
+                                   * table lookup answers it -- a script may define() a `__CLASS__` of its
+                                   * own, which constant() reads and this does not. Carried with
+                                   * PH7_LOADC_EXPAND, so every compile-time folder leaves it alone. */
 /* ROT_CALLEE.iP2 — what the rotation has to know about the region it is turning over. */
 #define PH7_ROT_SPREAD  0x1 /* This call unpacks: the runtime argument count is iP1 plus the net
                              * growth of its OWN captured spread runs (VmSpreadOwnExtra). */
@@ -7959,6 +7964,7 @@ PH7_PRIVATE void PH7_MbIniEncodingChanged(ph7_vm *pVm,const char *zFunc);
 PH7_PRIVATE void PH7_MbIniStartup(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniStartupWarning(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE void PH7_VmIniStartupRaw(ph7_vm *pVm,const char *zMsg);
+PH7_PRIVATE void PH7_VmClassMagicValue(ph7_vm *pVm,ph7_value *pVal);
 PH7_PRIVATE void PH7_VmIniStartupAbort(ph7_vm *pVm,const char *zMsg);
 PH7_PRIVATE int PH7_VmIniErrorLogMode(ph7_vm *pVm);
 PH7_PRIVATE void PH7_VmIniShutdownReport(ph7_vm *pVm);

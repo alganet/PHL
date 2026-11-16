@@ -3941,6 +3941,14 @@ case PH7_OP_LOADC: {
 		pTos->nIdx = SXU32_HIGH;
 		break;
 	}
+	if( pInstr->iP1 & PH7_LOADC_CLASSMAGIC ){
+		/* a trait's __CLASS__: the class using it, as this runs */
+		MemObjSetType(pTos,MEMOBJ_NULL);
+		SyBlobReset(&pTos->sBlob);
+		PH7_VmClassMagicValue(&(*pVm),pTos);
+		pTos->nIdx = SXU32_HIGH;
+		break;
+	}
 	if( (pObj = (ph7_value *)SySetAt(&pVm->aLitObj,pInstr->iP2)) != 0 ){
 		if( (pInstr->iP1 & PH7_LOADC_EXPAND) && SyBlobLength(&pObj->sBlob) <= 64 ){
 			SyHashEntry *pEntry;
