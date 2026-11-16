@@ -544,6 +544,45 @@ static void PH7_PHP_EXTENSION_DIR_Const(ph7_value *pVal,void *pUserData)
 	SXUNUSED(pUserData); /* cc warning */
 }
 /*
+ * The rest of php's build paths (main.stub.php), as upstream's default build
+ * answers them -- the `./configure` prefix /usr/local, or C:\php on Windows,
+ * the same build PHP_EXTENSION_DIR names. PEAR is not installed by a default
+ * Unix build, so its directory is empty there. Three describe what this engine
+ * DOES rather than where it was installed, and say so: php.ini is searched for
+ * nowhere (it reads only the file -c names, so the path is empty, as `--ini`
+ * prints it), no directory is scanned for more, and DEFAULT_INCLUDE_PATH is the
+ * include_path directive's own default.
+ */
+#define PH7_PATH_CONST(Name,Val) \
+	static void PH7_##Name##_Const(ph7_value *pVal,void *pUnused){ \
+		SXUNUSED(pUnused); ph7_value_string(pVal,Val,(int)sizeof(Val)-1); \
+	}
+#ifdef __WINNT__
+#define PH7_BUILD_PREFIX "C:\\php"
+PH7_PATH_CONST(PEAR_INSTALL_DIR,PH7_BUILD_PREFIX "\\pear")
+PH7_PATH_CONST(PHP_BINDIR,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PHP_SBINDIR,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PHP_LIBDIR,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PHP_DATADIR,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PHP_SYSCONFDIR,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PHP_LOCALSTATEDIR,PH7_BUILD_PREFIX)
+#else
+#define PH7_BUILD_PREFIX "/usr/local"
+PH7_PATH_CONST(PEAR_INSTALL_DIR,"")
+PH7_PATH_CONST(PHP_BINDIR,PH7_BUILD_PREFIX "/bin")
+PH7_PATH_CONST(PHP_SBINDIR,PH7_BUILD_PREFIX "/sbin")
+PH7_PATH_CONST(PHP_MANDIR,PH7_BUILD_PREFIX "/php/man")
+PH7_PATH_CONST(PHP_LIBDIR,PH7_BUILD_PREFIX "/lib/php")
+PH7_PATH_CONST(PHP_DATADIR,PH7_BUILD_PREFIX "/share/php")
+PH7_PATH_CONST(PHP_SYSCONFDIR,PH7_BUILD_PREFIX "/etc")
+PH7_PATH_CONST(PHP_LOCALSTATEDIR,PH7_BUILD_PREFIX "/var")
+#endif
+PH7_PATH_CONST(PHP_PREFIX,PH7_BUILD_PREFIX)
+PH7_PATH_CONST(PEAR_EXTENSION_DIR,PH7_EXTENSION_DIR)
+PH7_PATH_CONST(DEFAULT_INCLUDE_PATH,".")
+PH7_PATH_CONST(PHP_CONFIG_FILE_PATH,"")
+PH7_PATH_CONST(PHP_CONFIG_FILE_SCAN_DIR,"")
+/*
  * E_ERROR
  *  Expands 1
  */
@@ -3563,7 +3602,22 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"__FILE__",             PH7_FILE_Const     },
 	{"__DIR__",              PH7_DIR_Const      },
 	{"PHP_SHLIB_SUFFIX",     PH7_PHP_SHLIB_SUFFIX_Const },
+	{"DEFAULT_INCLUDE_PATH", PH7_DEFAULT_INCLUDE_PATH_Const },
+	{"PEAR_INSTALL_DIR",     PH7_PEAR_INSTALL_DIR_Const },
+	{"PEAR_EXTENSION_DIR",   PH7_PEAR_EXTENSION_DIR_Const },
 	{"PHP_EXTENSION_DIR",    PH7_PHP_EXTENSION_DIR_Const },
+	{"PHP_PREFIX",           PH7_PHP_PREFIX_Const },
+	{"PHP_BINDIR",           PH7_PHP_BINDIR_Const },
+	{"PHP_SBINDIR",          PH7_PHP_SBINDIR_Const },
+#ifndef __WINNT__
+	{"PHP_MANDIR",           PH7_PHP_MANDIR_Const },
+#endif
+	{"PHP_LIBDIR",           PH7_PHP_LIBDIR_Const },
+	{"PHP_DATADIR",          PH7_PHP_DATADIR_Const },
+	{"PHP_SYSCONFDIR",       PH7_PHP_SYSCONFDIR_Const },
+	{"PHP_LOCALSTATEDIR",    PH7_PHP_LOCALSTATEDIR_Const },
+	{"PHP_CONFIG_FILE_PATH", PH7_PHP_CONFIG_FILE_PATH_Const },
+	{"PHP_CONFIG_FILE_SCAN_DIR", PH7_PHP_CONFIG_FILE_SCAN_DIR_Const },
 	{"E_ERROR",              PH7_E_ERROR_Const  },
 	{"E_WARNING",            PH7_E_WARNING_Const},
 	{"E_PARSE",              PH7_E_PARSE_Const  },
