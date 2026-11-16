@@ -361,12 +361,12 @@ PH7_PRIVATE int PH7_VmInternalNameExists(ph7_vm *pVm,int iKind,const char *zName
  * What one extension DECLARES about the others, which is what php's
  * `ReflectionExtension::getDependencies()` answers -- a map from the module
  * registry's own (lower-case) key to "Required", "Optional" or "Conflicts".
- * php's declarations are reproduced here, restricted to the extensions this
- * engine actually has: php's `dom` also names `lexbor` and `domxml` and its
- * `standard` names `uri`, none of which exist in any PHL build, so a program
- * reading the map is told only about names it can go on to check. Every
- * dependency left IS satisfied, since this engine is one binary and its
- * extensions are all loaded together.
+ * php's declarations are reproduced here in php's order, restricted to the
+ * extensions this engine actually has: php's `dom` and `uri` also name
+ * `lexbor`, `dom` names `domxml` and `phar` names `apc` and `bz2`, none of
+ * which exist in any PHL build, so a program reading the map is told only
+ * about names it can go on to check. Every dependency left IS satisfied,
+ * since this engine is one binary and its extensions are all loaded together.
  */
 static const struct VmExtDep {
 	sxu8 iExt;           /* the extension declaring it */
@@ -374,6 +374,7 @@ static const struct VmExtDep {
 	const char *zKind;   /* php's own word for the relationship */
 } aExtDep[] = {
 	{ PH7_EXT_SPL,        "json",     "Required" },
+	{ PH7_EXT_STANDARD,   "uri",      "Required" },
 	{ PH7_EXT_STANDARD,   "session",  "Optional" },
 	{ PH7_EXT_SESSION,    "spl",      "Optional" },
 	{ PH7_EXT_MBSTRING,   "pcre",     "Required" },
@@ -383,6 +384,14 @@ static const struct VmExtDep {
 	{ PH7_EXT_XMLWRITER,  "libxml",   "Required" },
 	{ PH7_EXT_PDO,        "spl",      "Required" },
 	{ PH7_EXT_PDO_SQLITE, "pdo",      "Required" },
+	{ PH7_EXT_SIMPLEXML,  "libxml",   "Required" },
+	{ PH7_EXT_SIMPLEXML,  "spl",      "Required" },
+	{ PH7_EXT_PHAR,       "openssl",  "Optional" },
+	{ PH7_EXT_PHAR,       "zlib",     "Optional" },
+	{ PH7_EXT_PHAR,       "standard", "Optional" },
+	{ PH7_EXT_PHAR,       "hash",     "Required" },
+	{ PH7_EXT_PHAR,       "spl",      "Required" },
+	{ PH7_EXT_ZIP,        "pcre",     "Required" },
 };
 PH7_PRIVATE int PH7_VmExtWalkDep(int iExt,int (*xVisit)(const char *,const char *,void *),void *pData)
 {
