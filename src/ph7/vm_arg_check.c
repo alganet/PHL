@@ -1509,8 +1509,9 @@ static const struct VmBuiltinSig {
 	/* php's argument #2 is `array|string $wrapper_or_options` and the array form
 	 * — the two-argument spelling — is DEPRECATED in 8.3; the scope policy refuses what php
 	 * deprecates, so this row declares the string and the whole-array form is
-	 * spelled stream_context_set_options(). */
-	{ "stream_context_set_option", "$context, string $wrapper_name, string $option_name, mixed $value", "true" },
+	 * spelled stream_context_set_options(). The NAME stays php's: a named-argument
+	 * call of the four-argument form says `wrapper_or_options:`. */
+	{ "stream_context_set_option", "$context, string $wrapper_or_options, string $option_name, mixed $value", "true" },
 	{ "stream_context_set_options", "$context, array $options", "true" },
 	{ "stream_context_get_params", "$context", "array" },
 	{ "stream_context_set_params", "$context, array $params", "true" },

@@ -30,7 +30,7 @@ var_dump(stream_context_get_options($c));
 ?>
 --EXPECT--
 ArgumentCountError: stream_context_set_option() expects exactly 4 arguments, 2 given
-TypeError: stream_context_set_option(): Argument #2 ($wrapper_name) must be of type string, array given
+TypeError: stream_context_set_option(): Argument #2 ($wrapper_or_options) must be of type string, array given
 ArgumentCountError: stream_context_set_option() expects exactly 4 arguments, 3 given
 bool(true)
 array(1) {
