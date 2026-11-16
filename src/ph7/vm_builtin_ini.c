@@ -237,6 +237,12 @@ static const struct {
 	{ "precision",                "14",         VM_INI_ALL },
 	{ "realpath_cache_size",      "4096K",      VM_INI_SYSTEM },
 	{ "realpath_cache_ttl",       "120",        VM_INI_SYSTEM },
+	/* Whether a request's arguments become $argv/$argc. A command line always
+	 * registers them, whatever this says (php's CLI ignores it too), and the one
+	 * thing turning it ON does -- deriving $_SERVER['argv'] from a server
+	 * request's query string -- php 8.5 deprecates: the scope policy leaves that
+	 * out, so here the directive is php's default and nothing more. */
+	{ "register_argc_argv",       "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "report_zend_debug",        "0",          VM_INI_ALL },
 	/* which of G, P and C build $_REQUEST, in order; unset means variables_order's */
 	{ "request_order",            0,            VM_INI_PERDIR|VM_INI_SYSTEM },
