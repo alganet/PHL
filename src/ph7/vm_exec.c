@@ -11154,8 +11154,22 @@ NativeCall:
 					}
 				}
 			}
-			/* Call the foreign function */
-			rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
+			/* Call the foreign function -- unless the receiver's class gates its native
+			 * methods (ph7_class::xGate) and this object fails it: php raises that from
+			 * inside the body, after the arguments were parsed, which is here. */
+			rc = PH7_OK;
+			if( pNativeMethod && sCtx.pThis ){
+				ph7_class *pGate = sCtx.pThis->pClass;
+				while( pGate && pGate->xGate == 0 ){
+					pGate = pGate->pBase;
+				}
+				if( pGate ){
+					rc = pGate->xGate(&sCtx,sCtx.pThis,&pNativeMethod->sName);
+				}
+			}
+			if( rc == PH7_OK ){
+				rc = pFunc->xFunc(&sCtx,nGiven,(ph7_value **)SySetBasePtr(&aArg));
+			}
 			if( pVm->sAllocator.nMemTried != 0 && rc != PH7_ABORT ){
 				/* memory_limit refused an allocation THIS builtin made. php raises
 				 * from inside it, so its trace starts with this call: report it

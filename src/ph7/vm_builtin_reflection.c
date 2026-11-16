@@ -13912,6 +13912,54 @@ static void ReflectReadOnlySet(ph7_vm *pVm, ph7_class_instance *pThis, PH7_Nativ
 			"Cannot set read-only property %z::$%z", &pThis->pClass->sDisp, pName);
 	}
 }
+/*
+ * php's GET_REFLECTION_OBJECT: a reflector built without its constructor (its
+ * class's newInstanceWithoutConstructor(), or a subclass that never called
+ * parent::__construct()) has no object behind it, and every method refuses with
+ * "Internal error: Failed to retrieve the reflection object". The constructor
+ * itself and isDisabled() never ask. ReflectionClassConstant::getName() is the one
+ * method that reads its typed `name` property instead, so it reports that.
+ *
+ * Every reflector php fills declares the typed `name` (no default) that this
+ * leaves uninitialized; the four type classes have no name and keep their text in
+ * a hidden slot instead, empty until a type was described.
+ */
+static sxi32 ReflectUninitializedGate(ph7_context *pCtx, ph7_class_instance *pThis, const SyString *pMethod)
+{
+	SyHashEntry *pEntry;
+	int bUninit;
+	if( (SyStringLength(pMethod) == sizeof("__construct")-1
+	  && SyStrnicmp(SyStringData(pMethod), "__construct", sizeof("__construct")-1) == 0)
+	 || (SyStringLength(pMethod) == sizeof("isDisabled")-1
+	  && SyStrnicmp(SyStringData(pMethod), "isDisabled", sizeof("isDisabled")-1) == 0) ){
+		return PH7_OK;
+	}
+	pEntry = SyHashGet(&pThis->hAttr, (const void *)"name", sizeof("name")-1);
+	if( pEntry ){
+		bUninit = (((VmClassAttr *)pEntry->pUserData)->iState & VM_CLASS_ATTR_UNINIT) != 0;
+	}else{
+		const char *zText = "";
+		int nText = 0;
+		PH7_NativeAttrStr(pThis, RT_TEXT, &zText, &nText);
+		bUninit = nText < 1;
+	}
+	if( !bUninit ){
+		return PH7_OK;
+	}
+	if( SyStringLength(pMethod) == sizeof("getName")-1
+	 && SyStrnicmp(SyStringData(pMethod), "getName", sizeof("getName")-1) == 0 ){
+		ph7_class *pWalk;
+		for( pWalk = pThis->pClass ; pWalk ; pWalk = pWalk->pBase ){
+			if( SyStringLength(&pWalk->sName) == sizeof("ReflectionClassConstant")-1
+			 && SyStrnicmp(SyStringData(&pWalk->sName), "ReflectionClassConstant",
+					sizeof("ReflectionClassConstant")-1) == 0 ){
+				return PH7_VmThrowException(pCtx, "Error",
+					"Typed property ReflectionClassConstant::$name must not be accessed before initialization");
+			}
+		}
+	}
+	return PH7_VmThrowException(pCtx, "Error", "Internal error: Failed to retrieve the reflection object");
+}
 PH7_PRIVATE sxi32 PH7_VmInstallReflection(ph7_vm *pVm)
 {
 	sxi32 rc;
@@ -13978,6 +14026,21 @@ PH7_PRIVATE sxi32 PH7_VmInstallReflection(ph7_vm *pVm)
 		sxu32 n;
 		for( n = 0 ; n < SX_ARRAYSIZE(azRefl) ; n++ ){
 			PH7_NativeClassInstallSetHook(&(*pVm), azRefl[n], ReflectReadOnlySet);
+		}
+	}
+	/* ...and the object every method but the constructor reads (php's
+	 * GET_REFLECTION_OBJECT). The roots carry it; each subclass inherits. The three
+	 * that refuse construction without a constructor never get that far, and
+	 * ReflectionZendExtension's methods answer without one. */
+	{
+		static const char *azGated[] = {
+			"ReflectionClass", "ReflectionFunctionAbstract", "ReflectionParameter",
+			"ReflectionProperty", "ReflectionClassConstant", "ReflectionExtension",
+			"ReflectionConstant", "ReflectionAttribute", "ReflectionType",
+		};
+		sxu32 n;
+		for( n = 0 ; n < SX_ARRAYSIZE(azGated) ; n++ ){
+			PH7_NativeClassInstallGateHook(&(*pVm), azGated[n], ReflectUninitializedGate);
 		}
 	}
 	/* Where chunk 9 was: the export format is ReflectExportClassSelf() and its

@@ -967,6 +967,17 @@ PH7_PRIVATE sxi32 PH7_NativeClassInstallNewHook(ph7_vm *pVm,const char *zClass,
 	pClass->xNew = xNew;
 	return SXRET_OK;
 }
+/* ...and its method gate (ph7_class::xGate). */
+PH7_PRIVATE sxi32 PH7_NativeClassInstallGateHook(ph7_vm *pVm,const char *zClass,
+	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *))
+{
+	ph7_class *pClass = PH7_VmExtractClass(&(*pVm),zClass,(sxu32)SyStrlen(zClass),FALSE,0);
+	if( pClass == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	pClass->xGate = xGate;
+	return SXRET_OK;
+}
 /*
  * Install a write handler on a mounted native class and mark every INSTANCE
  * property it declares as filtered, which is what makes instantiation register
