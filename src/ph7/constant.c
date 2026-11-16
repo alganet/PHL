@@ -5,6 +5,7 @@
  */
 #include "ph7int.h"
 #include <float.h> /* DBL_EPSILON/DBL_MAX/DBL_MIN/DBL_DIG for the PHP_FLOAT_* constants */
+#include <limits.h> /* CHAR_MAX, the C library's own */
 #ifndef __WINNT__
 #include <sys/select.h> /* FD_SETSIZE for PHP_FD_SETSIZE */
 #endif
@@ -2067,6 +2068,16 @@ static void PH7_PATHINFO_ALL_Const(ph7_value *pVal,void *pUserData)
 	SXUNUSED(pUserData); /* cc warning */
 	ph7_value_int(pVal,PH7_PATHINFO_ALL);
 }
+/*
+ * CHAR_MAX
+ *  The C library's own, which is the "not available" mark localeconv() puts in
+ *  its numeric fields (127 where char is signed, 255 where it is not).
+ */
+static void PH7_CHAR_MAX_Const(ph7_value *pVal,void *pUserData)
+{
+	SXUNUSED(pUserData); /* cc warning */
+	ph7_value_int(pVal,CHAR_MAX);
+}
 #ifdef PH7_ENABLE_PCRE
 /*
  * php's four PCRE build constants, asked of the linked library (see
@@ -3793,6 +3804,7 @@ static const ph7_builtin_constant aBuiltIn[] = {
 	{"INFO_VARIABLES",       PH7_INFO_VARIABLES_Const },
 	{"INFO_LICENSE",         PH7_INFO_LICENSE_Const  },
 	{"INFO_ALL",             PH7_INFO_ALL_Const      },
+	{"CHAR_MAX",             PH7_CHAR_MAX_Const      },
 	{"LC_CTYPE",             PH7_LC_CTYPE_Const      },
 	{"LC_NUMERIC",           PH7_LC_NUMERIC_Const    },
 	{"LC_TIME",              PH7_LC_TIME_Const       },
