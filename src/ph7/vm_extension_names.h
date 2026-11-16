@@ -1825,7 +1825,7 @@ static const VmExtName aExtIni[] = {
 	{"enable_dl",PH7_EXT_CORE},
 	{"ignore_user_abort",PH7_EXT_CORE}, {"implicit_flush",PH7_EXT_CORE}, {"log_errors",PH7_EXT_CORE},
 	{"ignore_repeated_errors",PH7_EXT_CORE}, {"ignore_repeated_source",PH7_EXT_CORE},
-	{"report_zend_debug",PH7_EXT_CORE},
+	{"report_memleaks",PH7_EXT_CORE}, {"report_zend_debug",PH7_EXT_CORE},
 	{"register_argc_argv",PH7_EXT_CORE},
 	{"auto_globals_jit",PH7_EXT_CORE},
 	{"short_open_tag",PH7_EXT_CORE}, {"unserialize_callback_func",PH7_EXT_CORE},

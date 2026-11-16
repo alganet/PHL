@@ -249,6 +249,7 @@ static const struct {
 	 * request's query string -- php 8.5 deprecates: the scope policy leaves that
 	 * out, so here the directive is php's default and nothing more. */
 	{ "register_argc_argv",       "0",          VM_INI_PERDIR|VM_INI_SYSTEM },
+	{ "report_memleaks",          "1",          VM_INI_ALL },   /* a debug build's leak report */
 	{ "report_zend_debug",        "0",          VM_INI_ALL },
 	/* which of G, P and C build $_REQUEST, in order; unset means variables_order's */
 	{ "request_order",            0,            VM_INI_PERDIR|VM_INI_SYSTEM },
