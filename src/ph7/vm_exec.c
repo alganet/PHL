@@ -10315,9 +10315,20 @@ CalleeByName:
 						SyHashEntry *pRefEntry;
 						/* The declared type's conversion is what the reference holds. */
 						PH7_VmByRefArgWriteBack(&(*pVm),pArg,iArgPreFlags);
-						/* Install the referenced variable in the private function frame */
+						/* Install the referenced variable in the private function frame -- a
+						 * REGISTERED binding, as a by-reference foreach's is: the slot counts
+						 * the parameter as a holder while it is bound, so an array COPY made
+						 * meanwhile shares the element (php's reference) instead of quietly
+						 * taking a value of its own the parameter no longer writes */
 						pRefEntry = SyHashGet(&pFrame->hVar,SyStringData(&aFormalArg[n].sName),SyStringLength(&aFormalArg[n].sName));
-						if( pRefEntry == 0 ){
+						if( pRefEntry == 0 && PH7_VmSlotRegistered(&(*pVm),pArg->nIdx) ){
+							PH7_VmBindVarSlot(&(*pVm),pFrame,SyStringData(&aFormalArg[n].sName),
+								SyStringLength(&aFormalArg[n].sName),pArg->nIdx);
+							sArg.nIdx = pArg->nIdx;
+							sArg.pUserData = 0;
+							SySetPut(&pFrame->sArg,(const void *)&sArg);
+						}else if( pRefEntry == 0 ){
+							/* (a slot nothing files: a plain alias, as before) */
 							SyHashInsert(&pFrame->hVar,SyStringData(&aFormalArg[n].sName),
 								SyStringLength(&aFormalArg[n].sName),SX_INT_TO_PTR(pArg->nIdx));
 							sArg.nIdx = pArg->nIdx;
