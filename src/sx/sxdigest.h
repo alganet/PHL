@@ -99,6 +99,20 @@ struct WhirlpoolContext {
 	unsigned char buffer[64];
 	sxu32 nIndex;            /* bytes staged in buffer */
 };
+/*
+ * Tiger (Anderson & Biham): three 64-bit registers, 64-byte blocks, the original
+ * 0x01 padding, a little-endian length; php registers 3- and 4-pass variants and
+ * truncates the 24-byte digest to 16 or 20.
+ */
+typedef struct TigerContext TigerContext;
+struct TigerContext {
+	sxu64 state[3];
+	sxu64 nLen;              /* bytes absorbed */
+	unsigned char buffer[64];
+	sxu32 nIndex;            /* bytes staged in buffer */
+	int nPasses;             /* 3 or 4 */
+	int nOutLen;             /* 16, 20 or 24 */
+};
 typedef struct RipemdContext RipemdContext;
 struct RipemdContext {
 	sxu32 state[10];
@@ -217,6 +231,7 @@ typedef union HashCtx {
 	KeccakContext keccak;
 	RipemdContext ripemd;
 	WhirlpoolContext whirlpool;
+	TigerContext tiger;
 } HashCtx;
 
 /* Digest function prototypes */
@@ -265,6 +280,9 @@ PH7_PRIVATE void RipemdFinal(RipemdContext *pCtx,unsigned char *digest);
 PH7_PRIVATE void WhirlpoolInit(WhirlpoolContext *pCtx);
 PH7_PRIVATE void WhirlpoolUpdate(WhirlpoolContext *pCtx,const unsigned char *data,unsigned int len);
 PH7_PRIVATE void WhirlpoolFinal(WhirlpoolContext *pCtx,unsigned char *digest);
+PH7_PRIVATE void TigerInit(TigerContext *pCtx,int nPasses,int nOutLen);
+PH7_PRIVATE void TigerUpdate(TigerContext *pCtx,const unsigned char *data,unsigned int len);
+PH7_PRIVATE void TigerFinal(TigerContext *pCtx,unsigned char *digest);
 
 PH7_PRIVATE void SumInit(SumContext *pCtx,int nKind);
 PH7_PRIVATE void SumUpdate(SumContext *pCtx,const unsigned char *data,unsigned int len);

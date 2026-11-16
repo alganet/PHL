@@ -184,6 +184,14 @@ static void HashRmdFinal(HashCtx *c,unsigned char *o){ RipemdFinal(&c->ripemd,o)
 static void HashWhirlInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); WhirlpoolInit(&c->whirlpool); }
 static void HashWhirlUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ WhirlpoolUpdate(&c->whirlpool,d,n); }
 static void HashWhirlFinal(HashCtx *c,unsigned char *o){ WhirlpoolFinal(&c->whirlpool,o); }
+static void HashTiger128_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,3,16); }
+static void HashTiger160_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,3,20); }
+static void HashTiger192_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,3,24); }
+static void HashTiger128_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,4,16); }
+static void HashTiger160_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,4,20); }
+static void HashTiger192_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,4,24); }
+static void HashTigerUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ TigerUpdate(&c->tiger,d,n); }
+static void HashTigerFinal(HashCtx *c,unsigned char *o){ TigerFinal(&c->tiger,o); }
 /* The checksum family shares one context and one Update; only the kind differs. */
 static void HashCrc32Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32); }
 static void HashCrc32bInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32B); }
@@ -232,6 +240,7 @@ static void HashXxhFinal(HashCtx *c,unsigned char *o){ XxhFinal(&c->xxh,o); }
 #define HCTX_RMD    10
 #define HCTX_XXH3   11
 #define HCTX_WHIRL  12
+#define HCTX_TIGER  13
 typedef struct HashAlgo HashAlgo;
 struct HashAlgo {
 	const char *zName;   /* lowercase canonical name */
@@ -276,6 +285,12 @@ static const HashAlgo aHashAlgo[] = {
 	{ "ripemd256",  32,  64, 0, HCTX_RMD,    HashRmd256Init,     HashRmdUpdate,     HashRmdFinal      },
 	{ "ripemd320",  40,  64, 0, HCTX_RMD,    HashRmd320Init,     HashRmdUpdate,     HashRmdFinal      },
 	{ "whirlpool",  64,  64, 0, HCTX_WHIRL,  HashWhirlInit,      HashWhirlUpdate,   HashWhirlFinal    },
+	{ "tiger128,3", 16,  64, 0, HCTX_TIGER,  HashTiger128_3Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "tiger160,3", 20,  64, 0, HCTX_TIGER,  HashTiger160_3Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "tiger192,3", 24,  64, 0, HCTX_TIGER,  HashTiger192_3Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "tiger128,4", 16,  64, 0, HCTX_TIGER,  HashTiger128_4Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "tiger160,4", 20,  64, 0, HCTX_TIGER,  HashTiger160_4Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "tiger192,4", 24,  64, 0, HCTX_TIGER,  HashTiger192_4Init, HashTigerUpdate,   HashTigerFinal    },
 	{ "adler32",     4,   0, 0, HCTX_SUM,    HashAdler32Init,    HashSumUpdate,     HashSumFinal      },
 	{ "crc32",       4,   0, 0, HCTX_SUM,    HashCrc32Init,      HashSumUpdate,     HashSumFinal      },
 	{ "crc32b",      4,   0, 0, HCTX_SUM,    HashCrc32bInit,     HashSumUpdate,     HashSumFinal      },
@@ -660,6 +675,9 @@ static int HashStateValid(const HashState *pState)
 			&& p->keccak.nRate == (sxu32)(200 - 2*pAlgo->nDigestLen)
 			&& p->keccak.nIndex < p->keccak.nRate;
 		case HCTX_WHIRL:  return p->whirlpool.nIndex < 64;
+		case HCTX_TIGER:  return p->tiger.nIndex < 64
+			&& (p->tiger.nPasses == 3 || p->tiger.nPasses == 4)
+			&& p->tiger.nOutLen == pAlgo->nDigestLen;
 		case HCTX_RMD:    return p->ripemd.nIndex < 64
 			&& p->ripemd.nKind >= RMD_128 && p->ripemd.nKind <= RMD_320
 			&& aRmdLen[p->ripemd.nKind] == pAlgo->nDigestLen;
