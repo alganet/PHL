@@ -2195,7 +2195,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallRandom(ph7_vm *pVm)
 		{ RAND_ENG_SECURE, 0, RAND_IF_CSAFE,
 		  PH7_CLASS_FINAL|PH7_CLASS_NOCLONE|PH7_CLASS_NOSERIALIZE,
 		  aSecure, SX_ARRAYSIZE(aSecure), 0, 0, 0, 0, 0, 0, 0 },
-		{ RAND_RANDOMIZER, 0, 0, PH7_CLASS_FINAL,
+		{ RAND_RANDOMIZER, 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOCLONE,
 		  aRandomizer, SX_ARRAYSIZE(aRandomizer), 0, 0,
 		  aRandomizerProp, SX_ARRAYSIZE(aRandomizerProp), 0, 0, 0 },
 	};

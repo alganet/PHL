@@ -1939,7 +1939,7 @@ PH7_PRIVATE sxi32 PH7_VmInstallNativeIterator(ph7_vm *pVm)
 		{ "rewind",      PH7_MOD_PUBLIC, "", "void",  vm_builtin_InternalIterator_rewind },
 	};
 	static const PH7_NativeClassSpec aSpec[] = {
-		{ "InternalIterator", 0, 0, PH7_CLASS_FINAL,
+		{ "InternalIterator", 0, 0, PH7_CLASS_FINAL|PH7_CLASS_NOCLONE,
 		  aMethod, SX_ARRAYSIZE(aMethod), 0, 0, aProp, SX_ARRAYSIZE(aProp), 0, 0, 0 },
 	};
 	ph7_class *pIt,*pIterator;

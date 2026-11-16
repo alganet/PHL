@@ -4662,7 +4662,6 @@ PH7_PRIVATE VmOpRc VmExecOpClone(ph7_vm *pVm,VmExecState *pState,VmInstr *pInstr
 	 * ORIGINAL object standing in for the copy — the one shape of `clone` that
 	 * answered a value php never lets the program reach. */
 	if( (pSrc->pClass->iFlags & PH7_CLASS_ENUM) || PH7_ClassIsUncloneable(pSrc->pClass)
-		|| pSrc->pClass == pVm->pGeneratorClass || pSrc->pClass == pVm->pFiberClass
 		|| PH7_ClassCloneRefusal(pSrc,0) ){
 		/* (and one instance its class refuses: a finalized HashContext) */
 		const char *zExc = "Error";
