@@ -516,6 +516,74 @@ static int GenStateFinallyBetween(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
 	return 0;
 }
 /*
+ * php lets a goto land INSIDE a try (its handlers are instruction ranges), where PHL
+ * pushes a try's handler with the OP_LOAD_EXCEPTION at its entry. For the plain shape --
+ * the goto's own scope encloses the label's, and every scope entered on the way is an
+ * ordinary try of this array -- the jump goes through a pad appended to the goto's
+ * array that enters those trys the way their entry does (each OP_LOAD_EXCEPTION again,
+ * outermost first) and then jumps to the label. The pad opens with a jump over itself,
+ * so nothing ever falls into it. TRUE when the goto was routed so; FALSE leaves it for
+ * the caller's refusal (into a catch body, which runs as a mini-program of its own, or
+ * a goto that also leaves a scope on its way in).
+ */
+static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabel)
+{
+	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+	sxu32 nUsed = SySetUsed(&pGen->aScope);
+	sxu32 aEnter[32];
+	sxi32 aLand[32];
+	sxu32 nEnter = 0,nCur,k,i,nInstr,nStart;
+	VmInstr *pGoto = GenStateFixupInstr(pJump);
+	VmInstr *aIn;
+	SySet *pSave;
+	if( pGoto == 0 || pGoto->iOp != PH7_OP_JMP ){
+		return FALSE;
+	}
+	for( nCur = pLabel->nScopeId ; nCur != pJump->nScopeId ; nCur = aScope[nCur - 1].nParent ){
+		if( nCur == 0 || nCur > nUsed || nEnter >= SX_ARRAYSIZE(aEnter) ){
+			return FALSE;   /* the goto's scope does not enclose the label's */
+		}
+		if( aScope[nCur - 1].iKind != GEN_SCOPE_TRY || aScope[nCur - 1].pUserData == 0 ){
+			return FALSE;
+		}
+		aEnter[nEnter++] = nCur;
+	}
+	if( nEnter == 0 ){
+		return FALSE;
+	}
+	/* each entered try's landing pad, from its own OP_LOAD_EXCEPTION */
+	aIn = (VmInstr *)SySetBasePtr(pJump->pContainer);
+	nInstr = SySetUsed(pJump->pContainer);
+	for( k = 0 ; k < nEnter ; ++k ){
+		void *pExc = aScope[aEnter[k] - 1].pUserData;
+		for( i = 0 ; i < nInstr ; ++i ){
+			if( aIn[i].iOp == PH7_OP_LOAD_EXCEPTION && aIn[i].p3 == pExc ){
+				break;
+			}
+		}
+		if( i >= nInstr ){
+			return FALSE;
+		}
+		aLand[k] = aIn[i].iP2;
+	}
+	pSave = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pJump->pContainer);
+	nStart = PH7_VmInstrLength(pGen->pVm);
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)(nStart + nEnter + 2),0,0);
+	for( k = nEnter ; k > 0 ; --k ){
+		/* aEnter runs innermost first: enter the outermost try first */
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_EXCEPTION,0,aLand[k - 1],aScope[aEnter[k - 1] - 1].pUserData,0);
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)pLabel->nJumpDest,0,0);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pSave);
+	/* (the emit may have grown the array: fetch the goto again) */
+	pGoto = GenStateFixupInstr(pJump);
+	if( pGoto ){
+		pGoto->iP2 = (sxi32)(nStart + 1);
+	}
+	return TRUE;
+}
+/*
  * Fix a 'goto' now the jump destination is resolved.
  * The goto statement can be used to jump to another section
  * in the program.
@@ -528,6 +596,7 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 	GenJumpScope sCross;
 	Label *pLabel;
 	VmInstr *pInstr;
+	int bPad;
 	sxi32 rc;
 	sxu32 n;
 	/* Point to the goto table */
@@ -591,7 +660,15 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		 * as a mini-program entered at its first instruction — there is no way to arrive
 		 * mid-body with the handler live. Say so rather than jump nowhere in silence,
 		 * skip a finally, or land in a foreign array. */
-		if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross) ){
+		bPad = 0;
+		if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross)
+		 && !GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId)
+		 && GenStateGotoIntoTry(&(*pGen),pJump,pLabel) ){
+			/* routed through the pad that enters the trys: it leaves nothing, and its
+			 * jump is already aimed (the foreach frees below still need settling) */
+			bPad = 1;
+			SyZero(&sCross,sizeof(sCross));
+		}else if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross) ){
 			rc = PH7_GenCompileError(&(*pGen),E_ERROR,pJump->nLine,
 				GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId)
 				? "jump into a finally block is disallowed"   /* (php's own sentence) */
@@ -652,7 +729,7 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		/* Fix the jump now the destination is resolved — in the container the goto was
 		 * emitted into, which for a goto inside a catch/finally body is not the one
 		 * current here (gotos resolve at end of compilation, after every swap back). */
-		pInstr = GenStateFixupInstr(pJump);
+		pInstr = bPad ? 0 : GenStateFixupInstr(pJump);
 		if( pInstr ){
 			pInstr->iP2 = pLabel->nJumpDest;
 			if( pInstr->iOp == PH7_OP_CATCH_JMP ){
