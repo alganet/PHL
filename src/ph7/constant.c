@@ -4223,7 +4223,7 @@ PH7_PRIVATE void PH7_RegisterBuiltInConstant(ph7_vm *pVm)
  * LISTING the table does not, which is what pVm->bConstEnum is for.
  *
  * They are marked rather than raised from their own expanders because they are
- * registered in five different units -- date's, random's, the file flags',
+ * registered in five different units -- date's (two families), random's, the file flags',
  * curl's and dom's -- and because the export format's `<persistent, deprecated>`
  * tag has to read the same fact. The stamp runs once, after every extension has
  * installed, so a name a build does not carry is simply skipped.
@@ -4241,6 +4241,13 @@ static const struct {
 	  "8.3, as it uses a biased non-standard variant of Mt19937" },
 	{ "CURLOPT_BINARYTRANSFER",  "8.4, as it had no effect since 5.1.2" },
 	{ "DOM_PHP_ERR",             "8.4, as it is no longer used" },
+	/* date_sunrise()/date_sunset()'s format selectors, after the functions */
+	{ "SUNFUNCS_RET_TIMESTAMP",
+	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
+	{ "SUNFUNCS_RET_STRING",
+	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
+	{ "SUNFUNCS_RET_DOUBLE",
+	  "8.4, as date_sunrise() and date_sunset() were deprecated in 8.1" },
 };
 PH7_PRIVATE void PH7_MarkDeprecatedConstants(ph7_vm *pVm)
 {
