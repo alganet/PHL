@@ -811,7 +811,10 @@ static void SplAddMembers(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut)
 		ph7_value *pVal;
 		ph7_value sKey;
 		if( PH7_ATTR_UNPRESENTED(pVmAttr)
-		 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL) ){
+		 || (pVmAttr->pAttr->iFlags & PH7_CLASS_ATTR_HOOK_VIRTUAL)
+		 || (pVmAttr->iState & VM_CLASS_ATTR_UNINIT) ){
+			/* (an uninitialized typed property is no entry of php's table at all:
+			 * not in the payload, not in the debug array) */
 			continue;
 		}
 		pVal = PH7_ClassInstanceExtractAttrValue(pThis,pVmAttr);
