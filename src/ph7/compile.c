@@ -2789,7 +2789,9 @@ static int GenStateConstFetchValue(ph7_gen_state *pGen,ph7_class *pCtx,ph7_class
 	}else if( nCls == 0 || (nCls == 6 && (SyStrnicmp(zCls,"parent",6) == 0 || SyStrnicmp(zCls,"static",6) == 0)) ){
 		return 0;
 	}else{
-		pClass = PH7_VmExtractClass(pGen->pVm,zCls,nCls,FALSE,0);
+		/* a class php already KNOWS: its compiler never runs an autoloader (and one
+		 * here would compile another file under this compile's literal table) */
+		pClass = PH7_VmLookupClass(pGen->pVm,zCls,nCls);
 		if( pClass == 0 || (pClass->iFlags & (PH7_CLASS_LATEBIND|PH7_CLASS_HIDDEN|PH7_CLASS_TRAIT)) ){
 			return 0;
 		}
@@ -2930,7 +2932,8 @@ static int GenStateClassConstFold(ph7_gen_state *pGen,sxu32 nFirst,ph7_value *pO
 	if( nCls == 4 && SyStrnicmp(zCls,"self",4) == 0 ){
 		return 0;
 	}
-	pClass = PH7_VmExtractClass(pGen->pVm,zCls,nCls,FALSE,0);
+	/* (no autoloader at compile time: see GenStateConstFetchValue) */
+	pClass = PH7_VmLookupClass(pGen->pVm,zCls,nCls);
 	if( pClass == 0 || (pClass->iFlags & (PH7_CLASS_LATEBIND|PH7_CLASS_HIDDEN|PH7_CLASS_TRAIT)) ){
 		return 0;
 	}
