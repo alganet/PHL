@@ -475,8 +475,9 @@ PH7_PRIVATE sxi32 PH7_VmInitFuncState(
 	SySetAlloc(&pFunc->aByteCode,0x10);
 	/* Closure environment */
 	SySetInit(&pFunc->aClosureEnv,&pVm->sAllocator,sizeof(ph7_vm_func_closure_env));
-	/* The parser's record of the body's variable names (php's CV order) */
-	SySetInit(&pFunc->aCvSrc,&pVm->sAllocator,sizeof(VmCvSrc));
+	/* The parser's record of the body's variable names (php's CV order): made
+	 * on the first name it notes (GenCvSet) */
+	pFunc->pCvSrc = 0;
 	/* Return-type union alternatives (empty unless declared as a union) */
 	SySetInit(&pFunc->aReturnUnion,&pVm->sAllocator,sizeof(ph7_type_alt));
 	/* Declared #[...] attributes */
@@ -1809,7 +1810,7 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 	if( nMax < 1 ){
 		return;
 	}
-	nMax += 64 + SySetUsed(&pFunc->aCvSrc);   /* room for the names only a detached
+	nMax += 64 + (pFunc->pCvSrc ? SySetUsed(pFunc->pCvSrc) : 0);   /* room for the names only a detached
 	                                          * catch/finally body or the parser spells */
 	pFunc->aCvOrder = (SyString *)SyMemBackendAlloc(&pVm->sAllocator,nMax * sizeof(SyString));
 	pFunc->nCvCap = nMax;
@@ -1840,8 +1841,9 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 	{
 		/* The parser's names first, in SOURCE order: within one line that is the
 		 * order php's compiler meets them, which the bytecode does not keep. */
-		VmCvSrc *aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
-		for( i = 0 ; i < SySetUsed(&pFunc->aCvSrc) ; ++i ){
+		VmCvSrc *aSrc = pFunc->pCvSrc ? (VmCvSrc *)SySetBasePtr(pFunc->pCvSrc) : 0;
+		sxu32 nSrc = pFunc->pCvSrc ? SySetUsed(pFunc->pCvSrc) : 0;
+		for( i = 0 ; i < nSrc ; ++i ){
 			VmCvAdd(pFunc,aLine,aSrc[i].sName.zString,aSrc[i].sName.nByte,aSrc[i].nLine);
 		}
 	}
@@ -1851,8 +1853,9 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 		/* A name the parser noted keeps the line it noted it on: a loop condition's
 		 * bytecode sits on the loop's FIRST line, but php compiles it after the body
 		 * (PH7_GenCvDefer moved those names, and their line, behind it). */
-		VmCvSrc *aSrc = (VmCvSrc *)SySetBasePtr(&pFunc->aCvSrc);
-		for( i = 0 ; i < SySetUsed(&pFunc->aCvSrc) ; ++i ){
+		VmCvSrc *aSrc = pFunc->pCvSrc ? (VmCvSrc *)SySetBasePtr(pFunc->pCvSrc) : 0;
+		sxu32 nSrc = pFunc->pCvSrc ? SySetUsed(pFunc->pCvSrc) : 0;
+		for( i = 0 ; i < nSrc ; ++i ){
 			if( aSrc[i].nLine < 1 ){
 				continue;
 			}

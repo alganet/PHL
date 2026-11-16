@@ -11386,7 +11386,7 @@ PH7_PRIVATE int PH7_GenOpenBracketAtEof(ph7_gen_state *pGen,char *pcOpen,sxu32 *
  * A variable name the parser just met (pName is the token after its `$`): record
  * it, once, on the function whose body is compiling -- php's compiled-variable
  * order is the order its compiler meets them, which is SOURCE order and not the
- * bytecode's (an assignment stores its target last). See ph7_vm_func::aCvSrc.
+ * bytecode's (an assignment stores its target last). See ph7_vm_func::pCvSrc.
  */
 /*
  * The name record of the body that is compiling: its function's, or the main
@@ -11397,7 +11397,16 @@ static SySet *GenCvSet(ph7_gen_state *pGen)
 	GenBlock *pBlock;
 	for( pBlock = pGen->pCurrent ; pBlock ; pBlock = pBlock->pParent ){
 		if( (pBlock->iFlags & GEN_BLOCK_FUNC) && pBlock->pUserData ){
-			return &((ph7_vm_func *)pBlock->pUserData)->aCvSrc;
+			ph7_vm_func *pFunc = (ph7_vm_func *)pBlock->pUserData;
+			if( pFunc->pCvSrc == 0 ){
+				/* the body's first name: its record is made now */
+				pFunc->pCvSrc = (SySet *)SyMemBackendAlloc(&pGen->pVm->sAllocator,sizeof(SySet));
+				if( pFunc->pCvSrc == 0 ){
+					return 0;
+				}
+				SySetInit(pFunc->pCvSrc,&pGen->pVm->sAllocator,sizeof(VmCvSrc));
+			}
+			return pFunc->pCvSrc;
 		}
 	}
 	/* Top-level code: the MAIN script's own names, compiled before it runs. An

@@ -3201,7 +3201,10 @@ PH7_PRIVATE int GenStateParamsShape(ph7_gen_state *pGen,SyToken *pListEnd,ph7_pa
 	SySetRelease(&sScratch.aStatic);
 	SySetRelease(&sScratch.aByteCode);
 	SySetRelease(&sScratch.aClosureEnv);
-	SySetRelease(&sScratch.aCvSrc);
+	if( sScratch.pCvSrc ){
+		SySetRelease(sScratch.pCvSrc);
+		SyMemBackendFree(&pGen->pVm->sAllocator,sScratch.pCvSrc);
+	}
 	SySetRelease(&sScratch.aReturnUnion);
 	SySetRelease(&sScratch.aAttrs);
 	pGen->pIn = pSaveIn;

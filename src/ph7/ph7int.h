@@ -2418,11 +2418,11 @@ struct ph7_vm_func
 	SySet aByteCode;     /* Compiled function body */
 	SySet aClosureEnv;   /* Closure environment (ph7_vm_func_closure_env instace) */
 	sxi32 iFlags;        /* VM function configuration */
+	sxu32 nReturnType;   /* Return type hint (MEMOBJ_* constant, MEMOBJ_VOID, or SXU32_HIGH for class) */
 	SyString sSignature; /* Function signature used to implement function overloading
 						  * (Refer to the official docuemntation for more information
 						  *  on this powerfull feature)
 						  */
-	sxu32 nReturnType;   /* Return type hint (MEMOBJ_* constant, MEMOBJ_VOID, or SXU32_HIGH for class) */
 	SyString sReturnClass; /* Class name when nReturnType == SXU32_HIGH */
 	SySet aReturnUnion;  /* Return-type union alternatives (ph7_type_alt). Empty unless union return. */
 	SyString sReturnTypeName; /* Original return-type text for error messages, in canonical PHP order */
@@ -2431,10 +2431,19 @@ struct ph7_vm_func
 	                      * number to, capped at PH7_VAR_SLOT_MAX. Meaningful only once
 	                      * bNumbered is set; 0 with bNumbered set means the body names no
 	                      * variable the compiler wrote down. */
-	SySet aCvSrc;        /* VmCvSrc: each variable name the PARSER met in this body, in source
+	sxu8 bCvOrdered;     /* 1 = aCvOrder is built (possibly empty) */
+	sxu8 bNumbered;      /* 1 = VmNumberLocals has walked this body. Lazily, on the first
+	                      * activation, exactly like nMaxStack below and for the same
+	                      * reason: a body that has not been walked yet just walks, where a
+	                      * compile-time pass would have to answer for every path that can
+	                      * build one. */
+	sxu8 bQueued;        /* VM_FUNC_CLOSURE only: already on the VM's pending-free list */
+	SySet *pCvSrc;       /* VmCvSrc: each variable name the PARSER met in this body, in source
 	                      * order with its line -- php's compiled-variable order, which the
 	                      * bytecode cannot give (`$y = $x = 1` stores $x first). Filled at
-	                      * compile time, read by VmFuncCvOrder. */
+	                      * compile time (allocated on the first name), read by VmFuncCvOrder;
+	                      * NULL for a body that names none. A pointer, not an embedded set:
+	                      * it keeps this struct, and a method's, inside a 512-byte chunk. */
 	SyString *aCvOrder;  /* php's compiled-variable ORDER for this body: the parameters, the
 	                      * `use` captures, then every other name by first appearance. A
 	                      * returning call frees its locals in this order (VmLeaveFrame).
@@ -2442,16 +2451,6 @@ struct ph7_vm_func
 	                      * template's (OP_LOAD_CLOSURE) and never builds its own. */
 	sxu32 nCvOrder;
 	sxu32 nCvCap;         /* aCvOrder's capacity */
-	sxu8 bCvOrdered;     /* 1 = aCvOrder is built (possibly empty) */
-	sxu8 bNumbered;      /* 1 = VmNumberLocals has walked this body. Lazily, on the first
-	                      * activation, exactly like nMaxStack below and for the same
-	                      * reason: a body that has not been walked yet just walks, where a
-	                      * compile-time pass would have to answer for every path that can
-	                      * build one. */
-	sxu32 nMaxStack;     /* Cached operand-stack depth for this body (BYTECODE stage 7):
-						  * 0 = not yet computed; otherwise the number of slots to allocate
-						  * per call (a tight bound from VmComputeMaxStack, or the whole
-						  * instruction count when the body is not statically modelable). */
 	SySet aAttrs;        /* Declared #[...] attributes (ph7_attribute records) */
 	SyString sDoc;       /* Doc-comment immediately preceding the declaration, delimiters
 						  * included (duplicated into the VM allocator); nByte == 0 = none,
@@ -2471,7 +2470,6 @@ struct ph7_vm_func
 	SyString sClosureScope;/* The class the closure was written inside, for the `C::` php prefixes
 	                        * its argument diagnostics with. Empty for a top-level one. */
 	void *pUserData;     /* Upper layer private data associated with this instance */
-	sxu8 bQueued;        /* VM_FUNC_CLOSURE only: already on the VM's pending-free list */
 	sxu32 nObjHandle;    /* VM_FUNC_CLOSURE only: the handle of the Closure object whose death
 	                      * queued it, given back once the captures it holds are released
 	                      * (php frees a closure's captures before the closure). 0: none */
@@ -2487,6 +2485,10 @@ struct ph7_vm_func
 	                      * the function table for the life of the VM: ~3 KB per closure,
 	                      * which on a real workload (phpcs) was over half the engine's
 	                      * whole memory footprint. */
+	sxu32 nMaxStack;     /* Cached operand-stack depth for this body (BYTECODE stage 7):
+						  * 0 = not yet computed; otherwise the number of slots to allocate
+						  * per call (a tight bound from VmComputeMaxStack, or the whole
+						  * instruction count when the body is not statically modelable). */
 	void *pLsbClass;     /* For a closure: the late-static-binding class captured at its
 	                      * creation site (ph7_class*), so `static::` inside the body
 	                      * resolves like php. NULL for a plain function/method. */
