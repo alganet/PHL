@@ -6249,7 +6249,7 @@ static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, in
 				continue;   /* VIRTUAL: no slot, so no default php lists */
 			}
 			if( (pM->pAttr->iFlags & PH7_CLASS_ATTR_TYPED)
-			 && SySetUsed(&pM->pAttr->aByteCode) < 1 ){
+			 && SySetUsed(&pM->pAttr->aByteCode) < 1 && pM->pAttr->pNativeValue == 0 ){
 				/* A TYPED property with no initializer has no default at all —
 				 * it is uninitialized, and php leaves it out. An UNTYPED one
 				 * without an initializer defaults to null and is listed. */
@@ -6264,6 +6264,10 @@ static int vm_builtin_ReflectionClass_getDefaultProperties(ph7_context *pCtx, in
 				/* Same evaluation path the VM uses for omitted call arguments */
 				ReflectEvalPropDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
 				PH7_VmResolvedDefault(pCtx->pVm, pClass, pM->pAttr, &sValue);
+			}else if( pM->pAttr->pNativeValue ){
+				/* A NATIVE class's default is a literal, not byte-code: the
+				 * record `new` materializes and getDefaultValue() answers. */
+				PH7_NativeLiteralValue(pCtx->pVm, pM->pAttr->pNativeValue, &sValue);
 			}
 			ReflectMapAddDyn(pCtx, pOut, &pM->sKey, &sValue);
 			PH7_MemObjRelease(&sValue);
