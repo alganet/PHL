@@ -2293,7 +2293,7 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 	/* Never listed up front; the last two only by the CLI. */
 	static const char * const azDrop[] = { "_SESSION", "argv", "argc" };
 	ph7_hashmap *pMap = pVm->pGlobal;
-	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit) + 1];
+	ph7_hashmap_node *apHead[SX_ARRAYSIZE(azGlobalsHead) + SX_ARRAYSIZE(azGlobalsJit) + 2];
 	ph7_hashmap_node *pNode;
 	int bHttp = pVm->bHttpContext;
 	sxu32 nHead = 0;
@@ -2310,6 +2310,34 @@ PH7_PRIVATE void PH7_VmArrangeGlobals(ph7_vm *pVm)
 				PH7_HashmapUnlinkNode(pNode,1);
 			}
 		}
+	}
+	if( !PH7_VmIniGetBool(&(*pVm),"auto_globals_jit",1) ){
+		/* auto_globals_jit off: php builds every superglobal as the request
+		 * starts, in its registration order (php_startup_auto_globals), and a
+		 * session.auto_start session's _SESSION joins after them. Nothing waits
+		 * for compiled code to name it. */
+		static const char * const azEager[] = {
+			"argv", "argc", "_GET", "_POST", "_COOKIE", "_SERVER", "_ENV", "_REQUEST", "_FILES"
+		};
+		SyHashEntry *pSess;
+		for( n = 0 ; n < SX_ARRAYSIZE(azEager) ; ++n ){
+			if( (pNode = VmGlobalsNode(pMap,azEager[n])) != 0 ){
+				apHead[nHead++] = pNode;
+			}
+		}
+		pSess = PH7_VmSuperGet(&(*pVm),"_SESSION",sizeof("_SESSION")-1);
+		if( pSess && !VmSuperIsUndef(&(*pVm),(sxu32)SX_PTR_TO_INT(pSess->pUserData)) ){
+			VmHashmapRefInsert(pMap,"_SESSION",sizeof("_SESSION")-1,(sxu32)SX_PTR_TO_INT(pSess->pUserData));
+			if( (pNode = VmGlobalsNode(pMap,"_SESSION")) != 0 ){
+				apHead[nHead++] = pNode;
+			}
+		}
+		while( nHead > 0 ){
+			VmGlobalsMoveFirst(pMap,apHead[--nHead]);
+		}
+		pMap->pCur = pMap->pFirst;
+		pVm->nGlobalsHead = pMap->nEntry;
+		return;
 	}
 	for( n = 0 ; n < SX_ARRAYSIZE(azGlobalsJit) ; ++n ){
 		/* _SERVER (the last) is named only under the server */

@@ -86,6 +86,9 @@ static const struct {
 	/* the two auto files are php's UNSET directives (declared with no value) */
 	{ "auto_append_file",         0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "auto_detect_line_endings", "0",          VM_INI_ALL },
+	/* whether _ENV, _REQUEST (and the server's _SERVER) wait for compiled code
+	 * to name them before they join $GLOBALS (PH7_VmArrangeGlobals) */
+	{ "auto_globals_jit",         "1",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "auto_prepend_file",        0,            VM_INI_PERDIR|VM_INI_SYSTEM },
 	/* ext/bcmath's only directive: the scale every bc* function defaults its
 	 * $scale argument from, and the one slot bcscale() reads and writes. */
