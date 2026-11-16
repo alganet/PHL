@@ -1934,6 +1934,18 @@ PH7_PRIVATE void VmFuncCvOrder(ph7_vm *pVm,ph7_vm_func *pFunc)
 		}
 	}
 	SyMemBackendFree(&pVm->sAllocator,aLine);
+	if( pFunc->nCvOrder < pFunc->nCvCap ){
+		/* The capacity was an upper bound -- one slot per INSTRUCTION, the names a
+		 * body could at most spell -- and nothing adds to the order once it is
+		 * built (bCvOrdered), so it keeps only the names it found: a 300-instruction
+		 * body was holding 5 KB for its dozen locals, for the life of the run. */
+		SyString *aFit = (SyString *)SyMemBackendRealloc(&pVm->sAllocator,pFunc->aCvOrder,
+			(pFunc->nCvOrder > 0 ? pFunc->nCvOrder : 1) * sizeof(SyString));
+		if( aFit ){
+			pFunc->aCvOrder = aFit;
+			pFunc->nCvCap = pFunc->nCvOrder > 0 ? pFunc->nCvOrder : 1;
+		}
+	}
 }
 /*
  * Put a returning frame's locals in the order php frees them: by compiled
