@@ -1736,28 +1736,38 @@ PH7_PRIVATE int PH7_VmClassAttrAccess(ph7_vm *pVm,ph7_class *pClass,ph7_class_at
 	return PH7_VmClassMemberAccess(&(*pVm),pClass,&pAttr->sName,pAttr->iProtection,bLog);
 }
 /*
- * Where in the inheritance chain a property was DECLARED, counted from the class
- * being listed: 0 for its own declarations, 1 for its parent's, and so on. A
- * property copied in from a TRAIT reports 0, because php compiles a trait's
+ * Where a property's declaring class sits in the ORDER get_class_vars() lists
+ * the chain's properties in: 0 is listed first. A property copied in from a
+ * TRAIT counts as the listed class's own, because php compiles a trait's
  * properties into the using class itself.
  *
- * php's property table is built own-declarations-first and then APPENDED to by
- * each inheritance step, so this depth is the order get_class_vars() answers in.
- * The engine's own table is keyed by name and carries the inherited entries
- * first, which is why listing it has to sort rather than walk.
+ * php's property table is built by inheritance plus declaration, and the two
+ * run in a different order per kind of class: a USER class declares its own
+ * properties while it compiles and the inheritance step APPENDS its parent's
+ * afterwards, but an INTERNAL class is registered with its parent first and
+ * declares its own properties after (ReflectionMethod lists the inherited
+ * `name` before its own `class`). So each class in the chain puts itself at
+ * the front of its parent's list if it is a user class, at the back if it is
+ * internal. The engine's own table is keyed by name and carries the inherited
+ * entries first, which is why listing it has to sort rather than walk.
  */
-static int VmClassAttrDeclDepth(ph7_class *pClass,ph7_class_attr *pAttr)
+static int VmClassAttrListPos(ph7_class *pClass,ph7_class_attr *pAttr,int nChain)
 {
 	ph7_class *pCls = pClass;
-	int iDepth = 0;
+	int iDepth = 0, iFront = 0;
 	while( pCls ){
+		int bInternal = (pCls->iFlags & PH7_CLASS_INTERNAL) != 0;
 		if( pAttr->pDeclClass == pCls ){
-			return iDepth;
+			/* an internal class follows every class above it */
+			return bInternal ? iFront + (nChain - 1 - iDepth) : iFront;
+		}
+		if( !bInternal ){
+			++iFront;   /* a user class stands in front of what it inherits */
 		}
 		pCls = pCls->pBase;
 		++iDepth;
 	}
-	return 0;
+	return (pClass->iFlags & PH7_CLASS_INTERNAL) ? nChain - 1 : 0;
 }
 /*
  * array get_class_vars(string/object $class_name)
@@ -1852,7 +1862,7 @@ PH7_PRIVATE int vm_builtin_get_class_vars(ph7_context *pCtx,int nArg,ph7_value *
 				continue;   /* no declaration php knows of (DateInterval's ten) */
 			}
 			bStatic = (pAttr->iFlags & (PH7_CLASS_ATTR_CONSTANT|PH7_CLASS_ATTR_STATIC)) != 0;
-			if( bStatic != iPass || VmClassAttrDeclDepth(pClass,pAttr) != iDepth ){
+			if( bStatic != iPass || VmClassAttrListPos(pClass,pAttr,iMaxDepth) != iDepth ){
 				continue;
 			}
 			/* A PRIVATE property is listed only by the class that DECLARED it.
