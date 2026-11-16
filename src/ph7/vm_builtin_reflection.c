@@ -1776,10 +1776,20 @@ static ph7_attribute * ReflectAttrRecord(ph7_context *pCtx, ph7_value **apArg, s
 			pFunc = pMeth ? &pMeth->sFunc : 0;
 		}
 		if( pFunc ){ pAttrs = &pFunc->aAttrs; pDeclCls = (ph7_class *)pFunc->pUserData; }
+		if( pFunc && SySetUsed(&pFunc->aAttrs) == 0 && (pFunc->iFlags & VM_FUNC_NATIVE)
+		 && pFunc->pNative && pFunc->pNative->pDeprecated ){
+			/* a deprecated native method's #[\Deprecated] (PH7_VmDeprecatedAttrs) */
+			pAttrs = PH7_VmDeprecatedAttrs(pVm, pFunc->pNative->pDeprecated);
+		}
 		pDeclCls = ReflectAttrTraitScope(pVm, pDeclCls, apArg[1]);
 	}else if( nKind == 2 && SyMemcmp(zKind, "fn", 2) == 0 ){
-		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], 0, 0, 0, 0, 0);
+		ph7_user_func *pHost = 0;
+		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], 0, 0, 0, &pHost, 0);
 		if( pFunc ){ pAttrs = &pFunc->aAttrs; pDeclCls = ReflectAttrClosureScope(pVm, apArg[1], pFunc); }
+		else if( pHost && pHost->pDeprecated ){
+			/* ...and a deprecated C builtin's, which has no attribute set of its own */
+			pAttrs = PH7_VmDeprecatedAttrs(pVm, pHost->pDeprecated);
+		}
 	}else if( nKind == 5 && SyMemcmp(zKind, "param", 5) == 0 ){
 		ph7_vm_func *pFunc = ReflectResolveCallable(pCtx->pVm, apArg[1], apArg[2], 0, 0, 0, 0);
 		ph7_vm_func_arg *pParam = pFunc
@@ -8260,8 +8270,22 @@ static int vm_builtin_ReflectionFunc_getAttributes(ph7_context *pCtx, int nArg, 
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ReflectFuncRef sRef;
+	SySet *pAttrs;
 	int rc;
-	if( pThis == 0 || !ReflectFuncOfThis(pCtx, &sRef) || sRef.pFunc == 0 ){
+	if( pThis == 0 || !ReflectFuncOfThis(pCtx, &sRef) ){
+		ph7_result_value(pCtx, ph7_context_new_array(pCtx));
+		return PH7_OK;
+	}
+	pAttrs = sRef.pFunc ? &sRef.pFunc->aAttrs : 0;
+	if( pAttrs == 0 || SySetUsed(pAttrs) == 0 ){
+		/* A deprecated INTERNAL name: php's declaration carries #[\Deprecated]. */
+		const ph7_deprecated_name *pDep = ReflectFuncDeprecated(&sRef);
+		SySet *pDepAttrs = pDep ? PH7_VmDeprecatedAttrs(pCtx->pVm, pDep) : 0;
+		if( pDepAttrs ){
+			pAttrs = pDepAttrs;
+		}
+	}
+	if( pAttrs == 0 ){
 		ph7_result_value(pCtx, ph7_context_new_array(pCtx));
 		return PH7_OK;
 	}
@@ -8274,7 +8298,7 @@ static int vm_builtin_ReflectionFunc_getAttributes(ph7_context *pCtx, int nArg, 
 		PH7_NativeAttrStr(pThis, "name", &zName, &nName);
 		PH7_MemObjInit(pCtx->pVm, &sTarget);
 		ph7_value_string(&sTarget, zClass, nClass);
-		rc = ReflectBuildAttrs(pCtx, &sRef.pFunc->aAttrs, "method", &sTarget,
+		rc = ReflectBuildAttrs(pCtx, pAttrs, "method", &sTarget,
 			zName, nName, 0, 4, nArg, apArg);
 		PH7_MemObjRelease(&sTarget);
 		return rc;
@@ -8283,7 +8307,7 @@ static int vm_builtin_ReflectionFunc_getAttributes(ph7_context *pCtx, int nArg, 
 		/* 2 = Attribute::TARGET_FUNCTION */
 		ph7_value sTarget;
 		ReflectFuncParamSpec(pCtx, &sTarget);
-		rc = ReflectBuildAttrs(pCtx, &sRef.pFunc->aAttrs, "fn", &sTarget, 0, 0, 0, 2,
+		rc = ReflectBuildAttrs(pCtx, pAttrs, "fn", &sTarget, 0, 0, 0, 2,
 			nArg, apArg);
 		if( (sTarget.iFlags & MEMOBJ_OBJ) == 0 ){
 			PH7_MemObjRelease(&sTarget);

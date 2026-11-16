@@ -618,13 +618,7 @@ typedef int (*ProchHostFunction)(ph7_context *,int,ph7_value **);
  * needs no class lookup of its own. Static storage, shared by the E_DEPRECATED
  * notice and the export format's `<internal, deprecated:EXT>` tag.
  */
-typedef struct ph7_deprecated_name ph7_deprecated_name;
-struct ph7_deprecated_name
-{
-	const char *zName;  /* php's subject, without the trailing "()" */
-	const char *zWhy;   /* what follows "is deprecated since ": "8.2",
-	                     * "8.5, use method SplObjectStorage::offsetSet() instead" */
-};
+typedef struct ph7_deprecated_name ph7_deprecated_name; /* (body beside PH7_NativeAttrArg) */
 struct ph7_user_func
 {
 	ph7_vm *pVm;              /* VM that own this instance */
@@ -3588,6 +3582,19 @@ struct PH7_NativeAttrArg
 	const char *zName;           /* named argument, or 0 for a positional one */
 	PH7_NativeConstDef sValue;   /* the literal; zName/iMods unused */
 };
+/* One deprecated internal name (see the typedef above ph7_user_func). */
+struct ph7_deprecated_name
+{
+	const char *zName;  /* php's subject, without the trailing "()" */
+	const char *zWhy;   /* what follows "is deprecated since ": "8.2",
+	                     * "8.5, use method SplObjectStorage::offsetSet() instead" */
+	PH7_NativeAttrArg aArg[2]; /* the same two halves as php's own `#[\Deprecated(since:,
+	                     * message:)]` on the declaration, which Reflection reports */
+	sxu32 nArg;         /* 1 when php gives no message, else 2 */
+};
+PH7_PRIVATE sxi32 PH7_NativeAttrSetAdd(ph7_vm *pVm,SySet *pAttrs,
+	const char *zAttr,const PH7_NativeAttrArg *aArg,sxu32 nArg);
+PH7_PRIVATE SySet * PH7_VmDeprecatedAttrs(ph7_vm *pVm,const ph7_deprecated_name *pDep);
 PH7_PRIVATE sxi32 PH7_NativeClassAddAttribute(ph7_vm *pVm,ph7_class *pClass,
 	const char *zAttr,const PH7_NativeAttrArg *aArg,sxu32 nArg);
 PH7_PRIVATE sxi32 PH7_NativeMethodSetNoDiscard(ph7_vm *pVm,ph7_class *pClass,
@@ -4711,6 +4718,9 @@ struct ph7_vm
 	SyHash hClass;              /* Compiled classes container */
 	SyHash hConstant;           /* Host-application and user defined constants container */
 	SyHash hHostFunction;       /* Host-application installable functions */
+	SySet *aDepAttr;            /* php's `#[\Deprecated]` on each deprecated internal name, one
+	                             * set per aDeprecatedFunc[] row, built the first time Reflection
+	                             * asks (PH7_VmDeprecatedAttrs); 0 until then */
 	SyHash hFunction;           /* Compiled functions */
 	SyHash hSuper;              /* Superglobals hashtable */
 	sxu32 aSuperFirst[8];       /* Which FIRST BYTES any superglobal name starts with, as a

@@ -4226,65 +4226,79 @@ static void VmDeprecatedAttrNoticeSubject(ph7_vm *pVm,SySet *pAttrs,
  * (strftime, utf8_encode, the whole mhash family) and every one of those is a
  * name PHL does not have.
  */
+/* A row states php's two halves once: the notice reads them joined, and
+ * Reflection reports them as the `#[\Deprecated]` arguments php declares. */
+#define PH7_DEP_ARG(K,V) { K, { 0, 0, PH7_NATIVE_VAL_STRING, 0, V, 0.0 } }
+#define PH7_DEP_MSG(N,S,M) { N, S ", " M, { PH7_DEP_ARG("since",S), PH7_DEP_ARG("message",M) }, 2 }
+#define PH7_DEP_SINCE(N,S) { N, S, { PH7_DEP_ARG("since",S), { 0, { 0, 0, 0, 0, 0, 0.0 } } }, 1 }
 static const ph7_deprecated_name aDeprecatedFunc[] = {
-	{ "curl_close",        "8.5, as it has no effect since PHP 8.0" },
+	PH7_DEP_MSG("curl_close", "8.5",
+	  "as it has no effect since PHP 8.0"),
 	/* Deprecated together in 8.1: both are the single-answer face of the one
 	 * call that returns all nine. */
-	{ "date_sunrise",      "8.1, use date_sun_info() instead" },
-	{ "date_sunset",       "8.1, use date_sun_info() instead" },
+	PH7_DEP_MSG("date_sunrise", "8.1",
+	  "use date_sun_info() instead"),
+	PH7_DEP_MSG("date_sunset", "8.1",
+	  "use date_sun_info() instead"),
 	/* ext/zip's whole procedural half, deprecated together in 8.0. php names a
 	 * replacement for seven of the ten and none for the other three. */
-	{ "zip_open",          "8.0, use ZipArchive::open() instead" },
-	{ "zip_close",         "8.0, use ZipArchive::close() instead" },
-	{ "zip_read",          "8.0, use ZipArchive::statIndex() instead" },
-	{ "zip_entry_open",    "8.0" },
-	{ "zip_entry_close",   "8.0" },
-	{ "zip_entry_read",    "8.0, use ZipArchive::getFromIndex() instead" },
-	{ "zip_entry_name",    "8.0, use ZipArchive::statIndex() instead" },
-	{ "zip_entry_compressedsize", "8.0, use ZipArchive::statIndex() instead" },
-	{ "zip_entry_filesize", "8.0, use ZipArchive::statIndex() instead" },
-	{ "zip_entry_compressionmethod", "8.0, use ZipArchive::statIndex() instead" },
-	{ "finfo_close",       "8.5, as finfo objects are freed automatically" },
-	{ "socket_set_timeout", "8.5, use stream_set_timeout() instead" },
-	{ "curl_share_close",  "8.5, as it has no effect since PHP 8.0" },
-	{ "DateInterval::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "DatePeriod::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "DateTime::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "DateTimeInterface::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "DateTimeImmutable::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "DateTimeZone::__wakeup",
-	  "8.5, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "SplFixedArray::__wakeup",
-	  "8.4, this method is obsolete, as serialization hooks are provided by "
-	  "__unserialize() and __serialize()" },
-	{ "SplFileInfo::_bad_state_ex", "8.2" },
-	{ "SplObjectStorage::attach",
-	  "8.5, use method SplObjectStorage::offsetSet() instead" },
-	{ "SplObjectStorage::contains",
-	  "8.5, use method SplObjectStorage::offsetExists() instead" },
-	{ "SplObjectStorage::detach",
-	  "8.5, use method SplObjectStorage::offsetUnset() instead" },
-	{ "ReflectionFunction::isDisabled",
-	  "8.0, as ReflectionFunction can no longer be constructed for disabled functions" },
-	{ "ReflectionMethod::setAccessible", "8.5, as it has no effect since PHP 8.1" },
-	{ "ReflectionProperty::setAccessible", "8.5, as it has no effect since PHP 8.1" },
-	{ "ReflectionParameter::getClass",
-	  "8.0, use ReflectionParameter::getType() instead" },
-	{ "ReflectionParameter::isArray",
-	  "8.0, use ReflectionParameter::getType() instead" },
-	{ "ReflectionParameter::isCallable",
-	  "8.0, use ReflectionParameter::getType() instead" },
+	PH7_DEP_MSG("zip_open", "8.0",
+	  "use ZipArchive::open() instead"),
+	PH7_DEP_MSG("zip_close", "8.0",
+	  "use ZipArchive::close() instead"),
+	PH7_DEP_MSG("zip_read", "8.0",
+	  "use ZipArchive::statIndex() instead"),
+	PH7_DEP_SINCE("zip_entry_open", "8.0"),
+	PH7_DEP_SINCE("zip_entry_close", "8.0"),
+	PH7_DEP_MSG("zip_entry_read", "8.0",
+	  "use ZipArchive::getFromIndex() instead"),
+	PH7_DEP_MSG("zip_entry_name", "8.0",
+	  "use ZipArchive::statIndex() instead"),
+	PH7_DEP_MSG("zip_entry_compressedsize", "8.0",
+	  "use ZipArchive::statIndex() instead"),
+	PH7_DEP_MSG("zip_entry_filesize", "8.0",
+	  "use ZipArchive::statIndex() instead"),
+	PH7_DEP_MSG("zip_entry_compressionmethod", "8.0",
+	  "use ZipArchive::statIndex() instead"),
+	PH7_DEP_MSG("finfo_close", "8.5",
+	  "as finfo objects are freed automatically"),
+	PH7_DEP_MSG("socket_set_timeout", "8.5",
+	  "use stream_set_timeout() instead"),
+	PH7_DEP_MSG("curl_share_close", "8.5",
+	  "as it has no effect since PHP 8.0"),
+	PH7_DEP_MSG("DateInterval::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("DatePeriod::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("DateTime::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("DateTimeInterface::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("DateTimeImmutable::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("DateTimeZone::__wakeup", "8.5",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_MSG("SplFixedArray::__wakeup", "8.4",
+	  "this method is obsolete, as serialization hooks are provided by __unserialize() and __serialize()"),
+	PH7_DEP_SINCE("SplFileInfo::_bad_state_ex", "8.2"),
+	PH7_DEP_MSG("SplObjectStorage::attach", "8.5",
+	  "use method SplObjectStorage::offsetSet() instead"),
+	PH7_DEP_MSG("SplObjectStorage::contains", "8.5",
+	  "use method SplObjectStorage::offsetExists() instead"),
+	PH7_DEP_MSG("SplObjectStorage::detach", "8.5",
+	  "use method SplObjectStorage::offsetUnset() instead"),
+	PH7_DEP_MSG("ReflectionFunction::isDisabled", "8.0",
+	  "as ReflectionFunction can no longer be constructed for disabled functions"),
+	PH7_DEP_MSG("ReflectionMethod::setAccessible", "8.5",
+	  "as it has no effect since PHP 8.1"),
+	PH7_DEP_MSG("ReflectionProperty::setAccessible", "8.5",
+	  "as it has no effect since PHP 8.1"),
+	PH7_DEP_MSG("ReflectionParameter::getClass", "8.0",
+	  "use ReflectionParameter::getType() instead"),
+	PH7_DEP_MSG("ReflectionParameter::isArray", "8.0",
+	  "use ReflectionParameter::getType() instead"),
+	PH7_DEP_MSG("ReflectionParameter::isCallable", "8.0",
+	  "use ReflectionParameter::getType() instead"),
 };
 /* The ph7_user_func behind one entry: a global builtin, or a native method's
  * own C body reached through its ph7_vm_func. */
@@ -4316,6 +4330,41 @@ static ph7_user_func * VmDeprecatedTarget(ph7_vm *pVm,const char *zName)
 		pMeth = (ph7_class_method *)pEntry->pUserData;
 		return (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) ? pMeth->sFunc.pNative : 0;
 	}
+}
+/*
+ * php declares each of these `#[\Deprecated(since: ..., message: ...)]`, and
+ * ReflectionFunction/ReflectionMethod::getAttributes() list it. The records are
+ * the VM's (an attribute is reopened by index each time its arguments are read,
+ * so they must outlive the call that listed them) and are built only when
+ * Reflection first asks: a run that never reflects one pays nothing.
+ */
+PH7_PRIVATE SySet * PH7_VmDeprecatedAttrs(ph7_vm *pVm,const ph7_deprecated_name *pDep)
+{
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(aDeprecatedFunc) ; ++i ){
+		if( pDep == &aDeprecatedFunc[i] ){
+			break;
+		}
+	}
+	if( i >= SX_ARRAYSIZE(aDeprecatedFunc) ){
+		return 0;
+	}
+	if( pVm->aDepAttr == 0 ){
+		sxu32 n;
+		pVm->aDepAttr = (SySet *)SyMemBackendAlloc(&pVm->sAllocator,
+			(sxu32)(sizeof(SySet) * SX_ARRAYSIZE(aDeprecatedFunc)));
+		if( pVm->aDepAttr == 0 ){
+			return 0;
+		}
+		for( n = 0 ; n < SX_ARRAYSIZE(aDeprecatedFunc) ; ++n ){
+			SySetInit(&pVm->aDepAttr[n],&pVm->sAllocator,sizeof(ph7_attribute));
+		}
+	}
+	if( SySetUsed(&pVm->aDepAttr[i]) == 0
+	 && PH7_NativeAttrSetAdd(&(*pVm),&pVm->aDepAttr[i],"Deprecated",pDep->aArg,pDep->nArg) != SXRET_OK ){
+		return 0;
+	}
+	return &pVm->aDepAttr[i];
 }
 PH7_PRIVATE void PH7_MarkDeprecatedFunctions(ph7_vm *pVm)
 {

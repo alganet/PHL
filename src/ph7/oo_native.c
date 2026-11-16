@@ -675,19 +675,23 @@ PH7_PRIVATE sxi32 PH7_NativeMethodSetNoDiscard(ph7_vm *pVm,ph7_class *pClass,
 	pMeth->sFunc.iFlags |= VM_FUNC_NODISCARD;
 	return SySetPut(&pMeth->sFunc.aAttrs,(const void *)&sAttr);
 }
-PH7_PRIVATE sxi32 PH7_NativeClassAddAttribute(ph7_vm *pVm,ph7_class *pClass,
+PH7_PRIVATE sxi32 PH7_NativeAttrSetAdd(ph7_vm *pVm,SySet *pAttrs,
 	const char *zAttr,const PH7_NativeAttrArg *aArg,sxu32 nArg)
 {
 	ph7_attribute sAttr;
-	sxi32 rc;
-	if( pClass == 0 ){
-		return SXERR_NOTFOUND;
-	}
-	rc = NativeBuildAttr(&(*pVm),&sAttr,zAttr,aArg,nArg);
+	sxi32 rc = NativeBuildAttr(&(*pVm),&sAttr,zAttr,aArg,nArg);
 	if( rc != SXRET_OK ){
 		return rc;
 	}
-	return SySetPut(&pClass->aAttrs,(const void *)&sAttr);
+	return SySetPut(pAttrs,(const void *)&sAttr);
+}
+PH7_PRIVATE sxi32 PH7_NativeClassAddAttribute(ph7_vm *pVm,ph7_class *pClass,
+	const char *zAttr,const PH7_NativeAttrArg *aArg,sxu32 nArg)
+{
+	if( pClass == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	return PH7_NativeAttrSetAdd(&(*pVm),&pClass->aAttrs,zAttr,aArg,nArg);
 }
 /*
  * php's get_properties / get_debug_info handlers: the SHAPE a class SHOWS.
