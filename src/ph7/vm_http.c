@@ -569,6 +569,11 @@ static sxi32 VmHttpAuthConsumer(const void *pData,sxu32 nLen,void *pUserData)
 	return SyBlobAppend((SyBlob *)pUserData,pData,nLen);
 }
 #endif
+/* enable_post_data_reading: is a POST body read as the request starts? */
+static int VmHttpPostReading(ph7_vm *pVm)
+{
+	return PH7_VmIniGetBool(&(*pVm),"enable_post_data_reading",1);
+}
 #ifndef PH7_DISABLE_BUILTIN_FUNC
 /* Does php's variables_order (or request_order) name this track? (any case) */
 static int VmHttpOrderHas(const SyBlob *pOrder,char c)
@@ -737,10 +742,15 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 }
 		 pVm->nHttpCLen = iLen;
 		 pVm->bHttpPost = iMethod == HTTP_METHOD_POST;
-		 /* php's SAPI reads a POST that names its type at request startup */
-		 pVm->bHttpBodyTaken = pVm->bHttpPost && pType != 0;
-		 if( iLen > 0 && !(pType && pType->nByte >= sizeof("multipart/form-data") - 1
-			 && SyStrnicmp(pType->zString,"multipart/form-data",sizeof("multipart/form-data") - 1) == 0) ){
+		 /* php's SAPI reads a POST that names its type at request startup --
+		  * unless enable_post_data_reading is off, when the body waits for the
+		  * first php://input or request_parse_body() */
+		 pVm->bHttpBodyTaken = pVm->bHttpPost && pType != 0 && VmHttpPostReading(&(*pVm));
+		 /* (a multipart body is the upload parser's at startup -- but with the
+		  * startup read off, it is php://input's like any other) */
+		 if( iLen > 0 && (!(pType && pType->nByte >= sizeof("multipart/form-data") - 1
+			 && SyStrnicmp(pType->zString,"multipart/form-data",sizeof("multipart/form-data") - 1) == 0)
+			 || !VmHttpPostReading(&(*pVm))) ){
 			 /* from the RAW request: the parse above trims it, and a body's own
 			  * leading and trailing blanks are part of it */
 			 int k;
@@ -922,7 +932,7 @@ static void VmHttpBuildRequest(ph7_vm *pVm)
 		 }
 		 SyBlobRelease(&sCookie);
 	 }
-	 if( bTrackP && iMethod == HTTP_METHOD_POST ){
+	 if( bTrackP && iMethod == HTTP_METHOD_POST && VmHttpPostReading(&(*pVm)) ){
 		 /* php's POST handler for its type: sapi_read_post_data names it by the
 		  * Content-Type lowercased and cut at `;`, `,` or a space, so
 		  * "application/x-www-form-urlencoded; charset=UTF-8" is one too */

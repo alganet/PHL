@@ -129,6 +129,9 @@ static const struct {
 	{ "docref_ext",               "",           VM_INI_ALL },
 	{ "docref_root",              "",           VM_INI_ALL },
 	{ "enable_dl",                "1",          VM_INI_SYSTEM },
+	/* whether a server request's POST body is read as the request starts (into
+	 * $_POST); off, the body waits for php://input or request_parse_body() */
+	{ "enable_post_data_reading", "1",          VM_INI_PERDIR|VM_INI_SYSTEM },
 	{ "error_append_string",      0,            VM_INI_ALL },
 	{ "error_log",                0,            VM_INI_ALL },
 	/* the mode the logger creates its file with (PH7_VmIniErrorLogMode) */

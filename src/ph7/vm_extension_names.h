@@ -1836,6 +1836,7 @@ static const VmExtName aExtIni[] = {
 	{"max_input_vars",PH7_EXT_CORE}, {"user_dir",PH7_EXT_CORE}, {"browscap",PH7_EXT_CORE},
 	{"memory_limit",PH7_EXT_CORE}, {"precision",PH7_EXT_CORE},
 	{"allow_url_fopen",PH7_EXT_CORE}, {"allow_url_include",PH7_EXT_CORE},
+	{"enable_post_data_reading",PH7_EXT_CORE},
 	{"realpath_cache_size",PH7_EXT_CORE}, {"realpath_cache_ttl",PH7_EXT_CORE},
 	{"user_ini.filename",PH7_EXT_CORE}, {"user_ini.cache_ttl",PH7_EXT_CORE},
 	/* php keeps the three syslog directives in Core (main.c's table, ahead of
