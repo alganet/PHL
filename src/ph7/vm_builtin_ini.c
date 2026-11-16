@@ -93,6 +93,11 @@ static const struct {
 	/* the browser-capabilities file get_browser() would read: php's default
 	 * is unset, and a set one needs a parser this engine does not carry */
 	{ "browscap",                 0,            VM_INI_SYSTEM },
+#ifdef PH7_ENABLE_CURL
+	/* ext/curl's one directive: the CA bundle every new handle verifies a peer
+	 * against when openssl.cafile names none (CurlSetDefaults) */
+	{ "curl.cainfo",              "",           VM_INI_SYSTEM },
+#endif
 	{ "date.timezone",            "UTC",        VM_INI_ALL },
 	/* The four the sun trio defaults from. php ships this point (Jerusalem)
 	 * and this zenith (the sun's centre 50 arcminutes below the horizon,

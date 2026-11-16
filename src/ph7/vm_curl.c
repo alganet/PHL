@@ -60,6 +60,31 @@ static int CurlCbParked(phl_curl *pCurl);
 static void CurlCbPark(phl_curl *pCurl,sxi32 rc);
 static int CurlSetPostFieldsArray(ph7_context *pCtx,phl_curl *pCurl,ph7_value *pVal,sxi32 *pRc);
 
+/*
+ * php's defaults for a handle (_php_curl_set_default_options), which curl_init()
+ * and curl_reset() both apply on top of libcurl's own: at most 20 redirects
+ * followed (libcurl's cap is 30), a DNS cache that keeps an answer 120 seconds,
+ * and the CA bundle openssl.cafile names -- else curl.cainfo -- when either
+ * does. The progress meter stays off and nothing is verbose, as libcurl starts.
+ */
+static void CurlSetDefaults(phl_curl *pCurl)
+{
+	SyBlob sCa;
+	curl_easy_setopt(pCurl->pEasy,CURLOPT_NOPROGRESS,1L);
+	curl_easy_setopt(pCurl->pEasy,CURLOPT_VERBOSE,0L);
+	curl_easy_setopt(pCurl->pEasy,CURLOPT_DNS_CACHE_TIMEOUT,120L);
+	curl_easy_setopt(pCurl->pEasy,CURLOPT_MAXREDIRS,20L);
+	SyBlobInit(&sCa,&pCurl->pVm->sAllocator);
+	PH7_VmIniGetStr(pCurl->pVm,"openssl.cafile",&sCa);
+	if( SyBlobLength(&sCa) < 1 ){
+		PH7_VmIniGetStr(pCurl->pVm,"curl.cainfo",&sCa);
+	}
+	if( SyBlobLength(&sCa) > 0 && SyBlobNullAppend(&sCa) == SXRET_OK ){
+		/* (libcurl keeps its own copy of the string) */
+		curl_easy_setopt(pCurl->pEasy,CURLOPT_CAINFO,(const char *)SyBlobData(&sCa));
+	}
+	SyBlobRelease(&sCa);
+}
 static phl_curl * CurlNewHandle(ph7_vm *pVm)
 {
 	phl_curl *pCurl = (phl_curl *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(phl_curl));
@@ -80,6 +105,7 @@ static phl_curl * CurlNewHandle(ph7_vm *pVm)
 	 * has to be re-applied after curl_easy_reset(), which clears it.
 	 */
 	curl_easy_setopt(pCurl->pEasy,CURLOPT_ERRORBUFFER,pCurl->zErrBuf);
+	CurlSetDefaults(pCurl);
 	pCurl->pNext = (phl_curl *)pVm->pCurlHandles;
 	pVm->pCurlHandles = pCurl;
 	return pCurl;
@@ -2506,8 +2532,10 @@ static int vm_builtin_curl_reset(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	phl_curl *pCurl = CurlArg(pCtx,nArg,apArg);
 	if( pCurl && pCurl->pEasy ){
 		curl_easy_reset(pCurl->pEasy);
-		/* curl_easy_reset() drops the error buffer with everything else. */
+		/* curl_easy_reset() drops the error buffer with everything else,
+		 * and php's defaults go back on as at curl_init() */
 		curl_easy_setopt(pCurl->pEasy,CURLOPT_ERRORBUFFER,pCurl->zErrBuf);
+		CurlSetDefaults(pCurl);
 		CurlDropCallbacks(pCurl);
 		CurlFreeSlists(pCurl);
 		CurlFreeMime(pCurl);

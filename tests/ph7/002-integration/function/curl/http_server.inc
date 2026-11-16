@@ -187,6 +187,11 @@ function curl_test_server_serve($c)
         curl_test_server_reply($c, (int) $m[1], 'status ' . $m[1], array());
         return true;
     }
+    if ($path === '/loop') {
+        /* a redirect to itself, forever: only a cap on the hops ends it */
+        curl_test_server_reply($c, 302, '', array('Location: /loop'));
+        return true;
+    }
     if ($path === '/redirect' || $path === '/redirect2') {
         $to = $path === '/redirect2' ? '/redirect' : '/echo';
         curl_test_server_reply($c, 302, '', array('Location: ' . $to));

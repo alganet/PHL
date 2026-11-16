@@ -1878,5 +1878,7 @@ static const VmExtName aExtIni[] = {
 	/* openssl -- php's `openssl.libctx` is deliberately not registered
 	 * (vm_builtin_ini.c says why), so the row is not here either */
 	{"openssl.cafile",PH7_EXT_OPENSSL}, {"openssl.capath",PH7_EXT_OPENSSL},
+	/* curl */
+	{"curl.cainfo",PH7_EXT_CURL},
 };
 
