@@ -1536,22 +1536,6 @@ PH7_PRIVATE int vm_builtin_exit(ph7_context *pCtx,int nArg,ph7_value **apArg)
  *    Stable.
  */
 /*
- * string ph7version(void)
- *  Returns the running version of the PH7 version.
- * Parameters
- *  None
- * Return
- * Current PH7 version.
- */
-PH7_PRIVATE int vm_builtin_ph7_version(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	SXUNUSED(nArg);
-	SXUNUSED(apArg); /* cc warning */
-	/* Current engine version */
-	ph7_result_string(pCtx,PH7_VERSION,sizeof(PH7_VERSION) - 1);
-	return PH7_OK;
-}
-/*
  * string|false phpversion([ ?string $extension = null ])
  *  Returns the PHP-compatibility version PHL advertises (see PHP_COMPAT_VERSION).
  * Parameters

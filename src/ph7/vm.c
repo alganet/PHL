@@ -12436,7 +12436,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "debug_print_backtrace", vm_builtin_debug_print_backtrace  },
 	{ "debug_string_backtrace",vm_builtin_debug_string_backtrace },
 	  /* Release info */
-	{"ph7version",       vm_builtin_ph7_version  },
 	{"phpversion",       vm_builtin_phpversion    },
 	{"extension_loaded", vm_builtin_extension_loaded },
 	{"get_loaded_extensions", vm_builtin_get_loaded_extensions },
@@ -12445,11 +12444,7 @@ static const ph7_builtin_func aVmFunc[] = {
 	{"php_ini_loaded_file",   vm_builtin_php_ini_loaded_file },
 	{"get_browser",           vm_builtin_get_browser },
 	{"php_ini_scanned_files", vm_builtin_php_ini_scanned_files },
-	{"ph7credits",       vm_builtin_ph7_credits  },
-	{"ph7info",          vm_builtin_ph7_credits  },
-	{"ph7_info",         vm_builtin_ph7_credits  },
 	{"phpinfo",          vm_builtin_ph7_credits  },
-	{"ph7copyright",     vm_builtin_ph7_credits  },
 	  /* hashmap */
 	{"compact",          vm_builtin_compact       },
 	{"extract",          vm_builtin_extract       },
@@ -12555,8 +12550,7 @@ static const char * const azEngineOnlyFunc[] = {
 	"array_copy", "array_erase", "array_same", "debug_string_backtrace",
 	"delete", "each", "fgetss", "func_get_args_byref", "get_defined_classes",
 	"getgid", "getpid", "getuid", "implode_recursive",
-	"import_request_variables", "join_recursive", "ph7_info", "ph7_uname",
-	"ph7copyright", "ph7credits", "ph7info", "ph7version", "rand_str",
+	"import_request_variables", "join_recursive", "rand_str",
 	"setenv", "size_format", "strglob"
 };
 /*

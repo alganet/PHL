@@ -6930,7 +6930,6 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"getuid",      PH7_vfs_getmyuid },
 		{"getmygid",    PH7_vfs_getmygid },
 		{"getgid",      PH7_vfs_getmygid },
-		{"ph7_uname",   PH7_vfs_ph7_uname},
 		{"php_uname",   PH7_vfs_ph7_uname}
 	};
 	/* IO stream / file operation functions (disk-related)
