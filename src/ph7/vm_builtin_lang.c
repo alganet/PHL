@@ -1079,38 +1079,6 @@ PH7_PRIVATE int vm_builtin_getrandmax(ph7_context *pCtx,int nArg,ph7_value **apA
 	return SXRET_OK;
 }
 /*
- * string rand_str()
- * string rand_str(int $len)
- *  Generate a random string (English alphabet).
- * Parameter
- *  $len
- *    Length of the desired string (default: 16,Min: 1,Max: 1024)
- * Return
- *   A pseudo random string.
- * Note:
- *  PH7 use it's own private PRNG which is based on the one used
- *  by te SQLite3 library.
- *  This function is a symisc extension.
- */
-PH7_PRIVATE int vm_builtin_rand_str(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	char zString[1024];
-	int iLen = 0x10;
-	if( nArg > 0 ){
-		/* Get the desired length */
-		iLen = ph7_value_to_int(apArg[0]);
-		if( iLen < 1 || iLen > 1024 ){
-			/* Default length */
-			iLen = 0x10;
-		}
-	}
-	/* Generate the random string */
-	PH7_VmRandomString(pCtx->pVm,zString,iLen);
-	/* Return the generated string */
-	ph7_result_string(pCtx,zString,iLen); /* Will make it's own copy */
-	return SXRET_OK;
-}
-/*
  * Reject non-numeric values (array/object/resource and non-numeric strings)
  * the same way intdiv() does. Returns SXRET_OK if the value is acceptable as
  * an int (PHP coerces float and numeric string silently).

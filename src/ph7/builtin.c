@@ -1111,8 +1111,6 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "strncasecmp", PH7_builtin_strncasecmp},
 	{ "implode"    , PH7_builtin_implode    },
 	{ "join"       , PH7_builtin_implode    },
-	{ "implode_recursive" , PH7_builtin_implode_recursive },
-	{ "join_recursive"    , PH7_builtin_implode_recursive },
 	{ "explode"     , PH7_builtin_explode    },
 	{ "trim"        , PH7_builtin_trim       },
 	{ "rtrim"       , PH7_builtin_rtrim      },
@@ -1207,7 +1205,6 @@ static const ph7_builtin_func aBuiltInFunc[] = {
 	{ "vsprintf",     PH7_builtin_vsprintf   },
 #endif /* PH7_NEED_FMT_AND_INI */
 #ifdef PH7_NEED_BUILTIN_REG
-	{ "size_format",  PH7_builtin_size_format},
 	     /* ext/standard's syslog trio, in php's own order. Not an extension --
 	      * these are here on every platform php has them on, Windows included. */
 	{ "openlog",      PH7_builtin_openlog   },

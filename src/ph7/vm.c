@@ -12367,7 +12367,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	   /* Random numbers/strings generators */
 	{ "rand",          vm_builtin_rand            },
 	{ "mt_rand",       vm_builtin_rand            },
-	{ "rand_str",      vm_builtin_rand_str        },
 	{ "getrandmax",    vm_builtin_getrandmax      },
 	{ "mt_getrandmax", vm_builtin_getrandmax      },
 	{ "random_int",    vm_builtin_random_int      },
@@ -12545,8 +12544,7 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
  */
 static const char * const azEngineOnlyFunc[] = {
 	"delete", "each", "fgetss",
-	"implode_recursive", "import_request_variables", "join_recursive",
-	"rand_str", "size_format", "strglob"
+	"import_request_variables", "strglob"
 };
 /*
  */
