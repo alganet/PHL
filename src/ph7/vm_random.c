@@ -1,8 +1,6 @@
-/*
- * Symisc PH7: An embeddable bytecode compiler and a virtual machine for the PHP(5) programming language.
- * Copyright (C) 2011-2012, Chems Eddine Mrad <chm@symisc.net>
- * Copyright (C) 2025, PHL contributors
- * SPDX-License-Identifier: SSPL-1.0
+/**
+ * SPDX-FileCopyrightText: 2026 Alexandre Gomes Gaigalas <alganet@gmail.com>
+ * SPDX-License-Identifier: BSD-3-Clause
  */
 /*
  * php's ext/random OBJECT surface -- the engines, the errors and (in the
