@@ -159,6 +159,37 @@ StepHashmap:
 					pStep->pCursor = pNew->bCurOff ? 0 : pNew->pCur;
 					PH7_HashmapUnref(pOld);
 				}
+			}else if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) && pSrc->x.pOther != 0 ){
+				/* An object: the walk moves onto its PROPERTIES from the first, a lazy
+				 * ghost initialized as the start of a walk does, and goes on as the
+				 * object step it now is (the object step's reverse move) */
+				ph7_hashmap *pOld = pStep->xIter.pMap;
+				ph7_class_instance *pObj = (ph7_class_instance *)pSrc->x.pOther;
+				PH7_HashmapUnregisterForeachStep(pOld,pStep);
+				pObj->iRef++;
+				pStep->iFlags = (pStep->iFlags & ~PH7_4EACH_STEP_HASHMAP) | PH7_4EACH_STEP_OBJECT;
+				pStep->xIter.pThis = pObj;
+				pStep->pCursor = 0;
+				PH7_HashmapUnref(pOld);
+				if( pObj->iFlags & VM_INSTANCE_LAZY_GHOST ){
+					rc = PH7_ClassInstanceLazyTouch(&(*pVm),0,pObj);
+					if( rc == PH7_ABORT || rc == PH7_EXCEPTION ){
+						VmForeachStepUnlink(pInfo,pStep);
+						SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+						PH7_ClassInstanceUnref(pObj);
+						PH7_DISPATCH_ITER_RC(rc,0)
+					}
+				}
+				if( PH7_ClassInstanceLazyTarget(&(*pVm),pObj) != pObj ){
+					/* a lazy proxy's properties are its real instance's */
+					ph7_class_instance *pReal = PH7_ClassInstanceLazyTarget(&(*pVm),pObj);
+					pReal->iRef++;
+					PH7_ClassInstanceUnref(pObj);
+					pObj = pReal;
+					pStep->xIter.pThis = pObj;
+				}
+				PH7_ClassInstanceIterOpen(pObj,&pStep->sAttrIter);
+				goto StepHashmap;
 			}else if( pSrc && (pSrc->iFlags & MEMOBJ_OBJ) == 0 ){
 				/* No longer an array or an object: php warns and leaves the loop */
 				VmErrorFormat(&(*pVm),PH7_CTX_WARNING,
