@@ -1616,7 +1616,17 @@ static sxi32 VmInstallStdClasses(ph7_vm *pVm)
 		{ "Filter\\FilterFailedException", "Filter\\FilterException", 0, 0,
 		  0, 0, 0, 0, 0, 0, 0, 0, 0 },
 	};
-	return PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	/* php's stubs declare the two carriers of dynamic properties
+	 * `#[\AllowDynamicProperties]`, and Reflection reports it on them. */
+	static const char *azDynamic[] = { "stdClass", "__PHP_Incomplete_Class" };
+	sxi32 rc = PH7_InstallNativeClasses(&(*pVm),aSpec,SX_ARRAYSIZE(aSpec));
+	sxu32 n;
+	for( n = 0 ; rc == SXRET_OK && n < SX_ARRAYSIZE(azDynamic) ; ++n ){
+		rc = PH7_NativeClassAddAttribute(&(*pVm),
+			PH7_VmExtractClass(&(*pVm),azDynamic[n],(sxu32)SyStrlen(azDynamic[n]),FALSE,0),
+			"AllowDynamicProperties",0,0);
+	}
+	return rc;
 }
 PH7_PRIVATE sxi32 PH7_VmInstallBuiltinLib(ph7_vm *pVm)
 {
