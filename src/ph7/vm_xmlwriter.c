@@ -415,6 +415,13 @@ static phl_xmlwriter * XmlWriterOpenDevice(ph7_vm *pVm,io_private *pDev,int bOwn
 	}
 	pXw->pDev = pDev;
 	pXw->bOwnDev = bOwn;
+	if( bOwn ){
+		/* php opens it PHP_STREAM_FLAG_NO_FCLOSE: the writer owns it, and fclose()
+		 * of the resource get_resources() lists for it refuses with php's warning */
+		pDev->nNoClose = 1;
+		/* ...and lists it among the script's resources, as php's stream is */
+		PH7_VmResourceBorn(pVm,pDev);
+	}
 	pOut = xmlOutputBufferCreateIO(XmlWriterIoWrite,XmlWriterIoClose,(void *)pXw,0);
 	if( pOut == 0 ){
 		/* Nothing will call the close callback, so an owned handle is closed here
