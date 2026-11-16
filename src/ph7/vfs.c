@@ -5103,38 +5103,6 @@ static int PH7_builtin_fnmatch(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	ph7_result_bool(pCtx,rc);
 	return PH7_OK;
 }
-/*
- * bool strglob(string $pattern,string $string)
- *  Match string against a pattern.
- * Parameters
- *  $pattern
- *   The shell wildcard pattern.
- * $string
- *  The tested string.
- * Return
- *  TRUE if there is a match, FALSE otherwise.
- * Note that this a symisc eXtension.
- */
-static int PH7_builtin_strglob(ph7_context *pCtx,int nArg,ph7_value **apArg)
-{
-	const char *zString,*zPattern;
-	int iEsc = '\\';
-	int rc;
-	if( nArg < 2 || !VfsPathArgUsable(apArg[0]) || !VfsPathArgUsable(apArg[1]) ){
-		/* Missing/Invalid arguments,return FALSE */
-		ph7_result_bool(pCtx,0);
-		return PH7_OK;
-	}
-	/* Extract the pattern and the string */
-	zPattern  = ph7_value_to_string(apArg[0],0);
-	zString = ph7_value_to_string(apArg[1],0);
-	/* Go globbing, with glob(3)'s set rules: only `!` inverts, and a `^` right
-	 * after the `[` is an ordinary member of the set. */
-	rc = Glob((const unsigned char *)zPattern,(const unsigned char *)zString,iEsc,0,FALSE);
-	/* Globbing result */
-	ph7_result_bool(pCtx,rc);
-	return PH7_OK;
-}
 #ifndef PH7_DISABLE_DISK_IO
 /* Every buffer below is one path, and php's own limit for one is PATH_MAX; the
  * SPL directory opener already refuses a longer one, and a pattern past it can
@@ -6868,7 +6836,6 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"usleep",  PH7_vfs_usleep  },
 		{"time_nanosleep", PH7_vfs_time_nanosleep },
 		{"unlink",  PH7_vfs_unlink  },
-		{"delete",  PH7_vfs_unlink  },
 		{"chmod",   PH7_vfs_chmod   },
 		{"chown",   PH7_vfs_chown   },
 		{"chgrp",   PH7_vfs_chgrp   },
@@ -6946,7 +6913,6 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"stream_get_line", PH7_builtin_stream_get_line },
 		{"fread",     PH7_builtin_fread  },
 		{"fgetcsv",   PH7_builtin_fgetcsv},
-		{"fgetss",    PH7_builtin_fgetss },
 		{"readdir",   PH7_builtin_readdir},
 		{"rewinddir", PH7_builtin_rewinddir },
 		{"closedir",  PH7_builtin_closedir},
@@ -7110,7 +7076,6 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"dirname",     PH7_builtin_dirname  },
 		{"basename",    PH7_builtin_basename },
 		{"pathinfo",    PH7_builtin_pathinfo },
-		{"strglob",     PH7_builtin_strglob  },
 		{"fnmatch",     PH7_builtin_fnmatch  }
 	};
 	for( n = 0 ; n < SX_ARRAYSIZE(aVfsHelperFunc) ; ++n ){

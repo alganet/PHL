@@ -2725,7 +2725,6 @@ static const ph7_builtin_func aHashmapFunc[] = {
 	{"shuffle",           ph7_hashmap_shuffle },
 	{"range",             ph7_hashmap_range   },
 	{"current",           ph7_hashmap_current },
-	{"each",              ph7_hashmap_each    },
 	{"pos",               ph7_hashmap_current },
 	{"next",              ph7_hashmap_next    },
 	{"prev",              ph7_hashmap_prev    },

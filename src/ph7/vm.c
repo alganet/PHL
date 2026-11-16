@@ -12444,7 +12444,6 @@ static const ph7_builtin_func aVmFunc[] = {
 	  /* hashmap */
 	{"compact",          vm_builtin_compact       },
 	{"extract",          vm_builtin_extract       },
-	{"import_request_variables", vm_builtin_import_request_variables},
 	  /* URL related function */
 	{"parse_url",        vm_builtin_parse_url     },
 	 /* Refer to 'builtin.c' for others string processing functions. */
@@ -12519,79 +12518,33 @@ PH7_PRIVATE void PH7_VmMarkLanguageConstructs(ph7_vm *pVm)
 	}
 }
 /*
- * The internal function names this engine carries that php has none of. They matter
- * to exactly one question -- may a user function take this name? -- and the answer
- * php gives is "no, the name is already taken", which is only true of a name php
- * itself has. Shadowing one of these RUNS under php, so it has to run here.
- *
- * Each is a PH7 legacy verb kept for the embedding API, an engine introspection
- * hook, or a name php REMOVED (each(), fgetss(), import_request_variables()) -- and
- * every one of them is a name real code declares: size_format() is WordPress's, and
- * each() is the classic php-5 polyfill.
- *
- * Re-derive after adding or removing a builtin, by diffing the internal half of
- * get_defined_functions() between this engine and the oracle:
- *
- *   echo '<?php $f=get_defined_functions()["internal"]; sort($f);
- *         echo implode("\n",$f),"\n";' > names.php
- *   phl names.php | LC_ALL=C sort -u > phl.names
- *   XDEBUG_MODE=off php names.php | LC_ALL=C sort -u > php.names
- *   LC_ALL=C comm -23 phl.names php.names
- *
- * The nine LANGUAGE CONSTRUCTS above are not here and do not need to be: every one
- * of them is a reserved word, so `function print(){}` never reaches this question --
- * the parser refuses it first, under php and under this.
- */
-static const char * const azEngineOnlyFunc[] = {
-	"delete", "each", "fgetss",
-	"import_request_variables", "strglob"
-};
-/*
- */
-/*
  * Is this name already an INTERNAL function, in the sense php's redeclaration fatal
  * means it? Both doors of a function declaration ask it -- the compiler for a
  * top-level one, OP_FUNC_DECL for a conditional one -- so they refuse the same set.
  *
- * The engine's own extras above are excluded; everything else in hHostFunction is a
- * name php has too, because the table this engine registers IS php's list minus what
- * is not built yet. A name php has that this engine has not implemented is simply
- * not here, and shadowing it stays allowed -- that is the capability gap, not this.
+ * Every name in hHostFunction is one php has too: the engine carries no internal
+ * function of its own (PH7's extras are gone, since a name php leaves free is one a
+ * program may declare -- WordPress's size_format(), the php-5 each() polyfill). A
+ * name php has that this engine has not implemented is simply not here, and
+ * shadowing it stays allowed -- that is the capability gap, not this. Re-check by
+ * diffing the internal half of get_defined_functions() against the oracle's.
  */
-static int VmNameIsEngineOnlyFunc(const char *zName,sxu32 nByte)
-{
-	sxu32 n;
-	for( n = 0 ; n < SX_ARRAYSIZE(azEngineOnlyFunc) ; ++n ){
-		if( SyStrlen(azEngineOnlyFunc[n]) == nByte
-		 && SyStrnicmp(azEngineOnlyFunc[n],zName,nByte) == 0 ){
-			return 1;
-		}
-	}
-	return 0;
-}
 PH7_PRIVATE int PH7_VmNameIsInternalFunc(ph7_vm *pVm,const char *zName,sxu32 nByte)
 {
-	if( nByte < 1 ){
-		return 0;
-	}
-	if( SyHashGet(&pVm->hHostFunction,(const void *)zName,nByte) == 0 ){
-		return 0;
-	}
-	return !VmNameIsEngineOnlyFunc(zName,nByte);
+	return nByte > 0 && SyHashGet(&pVm->hHostFunction,(const void *)zName,nByte) != 0;
 }
 /*
  * disable_functions: take one internal function out of the tables a call, a
  * callable check and the declaration guard read -- the host table, or the user
  * table for one of the embedded-PHP builtins -- so it is undefined from here on
- * and a program may declare its own. A name php would not know (none at all, a
- * user one, or one of the engine's own helpers) is left alone, as php's lookup
- * of a missing key is.
+ * and a program may declare its own. A name php would not know (none at all, or
+ * a user one) is left alone, as php's lookup of a missing key is.
  */
 PH7_PRIVATE void PH7_VmDisableInternalFunc(ph7_vm *pVm,const char *zName,sxu32 nByte)
 {
 	SyHashEntry *pEntry;
 	sxu32 n;
-	if( nByte < 1 || VmNameIsEngineOnlyFunc(zName,nByte) ){
+	if( nByte < 1 ){
 		return;
 	}
 	/* php's table is keyed by the LOWER-CASE name and this lookup is exact, so

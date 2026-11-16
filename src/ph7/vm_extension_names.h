@@ -378,9 +378,6 @@ static const VmExtName aExtFunc[] = {
 	{"version_compare",PH7_EXT_STANDARD},
 	{"dl",PH7_EXT_STANDARD},
 	{"cli_set_process_title",PH7_EXT_STANDARD}, {"cli_get_process_title",PH7_EXT_STANDARD},
-	{"import_request_variables",PH7_EXT_STANDARD}, {"each",PH7_EXT_STANDARD},
-	{"delete",PH7_EXT_STANDARD}, {"fgetss",PH7_EXT_STANDARD},
-	{"strglob",PH7_EXT_STANDARD},
 	/* bcmath */
 	{"bcadd",PH7_EXT_BCMATH}, {"bcsub",PH7_EXT_BCMATH}, {"bcmul",PH7_EXT_BCMATH},
 	{"bcdiv",PH7_EXT_BCMATH}, {"bcmod",PH7_EXT_BCMATH}, {"bcdivmod",PH7_EXT_BCMATH},
