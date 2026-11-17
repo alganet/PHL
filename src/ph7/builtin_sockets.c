@@ -1199,8 +1199,11 @@ static int vm_builtin_socket_read(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	if( nArg > 2 ){
 		iMode = (int)ph7_value_to_int64(apArg[2]);
 	}
-	/* php's own overflow screen, which is also what refuses 0 and -1. */
-	if( iLen + 1 < 2 ){
+	/* php refuses a length that is not positive, and PHP_INT_MAX, whose +1 for
+	 * the terminator would not fit -- stated as a comparison: the old
+	 * `iLen + 1 < 2` overflowed at PHP_INT_MAX, and the compiler, entitled to
+	 * assume it cannot, dropped that half of the screen. */
+	if( iLen <= 0 || iLen == SXI64_HIGH ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -1310,7 +1313,7 @@ static int vm_builtin_socket_recv(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		return rc;
 	}
 	iLen = ph7_value_to_int64(apArg[2]);
-	if( iLen + 1 < 2 ){
+	if( iLen <= 0 || iLen == SXI64_HIGH ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
@@ -1409,7 +1412,7 @@ static int vm_builtin_socket_recvfrom(ph7_context *pCtx,int nArg,ph7_value **apA
 		return rc;
 	}
 	iLen = ph7_value_to_int64(apArg[2]);
-	if( iLen + 1 < 2 ){
+	if( iLen <= 0 || iLen == SXI64_HIGH ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
