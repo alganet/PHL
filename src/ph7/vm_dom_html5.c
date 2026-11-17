@@ -251,6 +251,8 @@ struct html5_parser {
 	int bHtmlRules;  /* this token skips the namespace question exactly once */
 	int bCloseP;     /* a `</p>` minted a `<p>`; close it once the token is done */
 	sxu32 iTokLine,iTokCol,iTokCol2;  /* the NAME's span, which is what php prints */
+	sxu32 iTxtLine,iTxtCol,iTxtCol2;  /* a data-state TEXT token's span */
+	int bTxtLt;      /* ...and whether it ended at a `<` rather than the input's end */
 	/* The fragment parsing algorithm's CONTEXT element (innerHTML/outerHTML):
 	 * a detached stand-in pushed above the root, which every question about
 	 * the current node sees -- the table, select and foreign rules read the
@@ -1132,7 +1134,12 @@ static void Html5NextToken(html5_parser *p)
 		return;
 	}
 	if( c != '<' ){
-		/* The data state: text to the next `<`, references resolved. */
+		/* The data state: text to the next `<`, references resolved. A NUL
+		 * stays in the token: the tree builder drops it in HTML content and
+		 * replaces it in foreign content (Html5NulText). */
+		sxu32 iStart = p->iPos;
+		p->iTxtLine = p->iLine;
+		p->iTxtCol = p->iCol;
 		for(;;){
 			c = Html5Peek(p,0);
 			if( c < 0 || c == '<' ){
@@ -1145,15 +1152,17 @@ static void Html5NextToken(html5_parser *p)
 			{
 				sxu32 iLine = p->iLine,iCol = p->iCol;
 				char zc = (char)Html5Read(p);
-				/* A NUL is a parse error and never reaches the tree. */
-				if( zc != 0 ){
-					SyBlobAppend(&p->sBuf,&zc,1);
-				}else{
+				if( zc == 0 ){
 					Html5Err(p,"tokenizer","unexpected-null-character",
 						iLine,iCol,iCol);
 				}
+				SyBlobAppend(&p->sBuf,&zc,1);
 			}
 		}
+		/* lexbor reports a text span as a byte range from where it starts,
+		 * across any newline in it. */
+		p->iTxtCol2 = p->iTxtCol + (p->iPos > iStart ? p->iPos - iStart - 1 : 0);
+		p->bTxtLt = Html5Peek(p,0) == '<';
 		p->iTok = HTML5_TOK_TEXT;
 		return;
 	}
@@ -2488,11 +2497,57 @@ static int Html5IsBreakout(html5_parser *p,const char *zName)
  * an end tag that matches nothing foreign walks down to an HTML element and
  * lets that element's own rules answer it.
  */
+/*
+ * A data-state text token's NULs, which the tokenizer keeps: HTML content
+ * ignores each one, and foreign content takes U+FFFD instead. Both report the
+ * `null-character` tree error over the token's span -- table text twice, as
+ * lexbor's two table-text checks each do; the frameset modes say nothing --
+ * but only for a token that ended at a `<`: lexbor's end-of-input
+ * text path loses the count. Answers 1 when nothing of the token is left.
+ */
+static int Html5NulText(html5_parser *p,int bForeign)
+{
+	const char *z = (const char *)SyBlobData(&p->sBuf);
+	sxu32 i,n = SyBlobLength(&p->sBuf);
+	SyBlob sOut;
+	if( p->iTok != HTML5_TOK_TEXT || p->bTextTok ){
+		return 0;
+	}
+	for( i = 0 ; i < n && z[i] != 0 ; ++i ){
+	}
+	if( i >= n ){
+		return 0;
+	}
+	SyBlobInit(&sOut,p->pAlloc);
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] != 0 ){
+			SyBlobAppend(&sOut,&z[i],1);
+		}else if( bForeign ){
+			SyBlobAppend(&sOut,"\xEF\xBF\xBD",3);
+		}
+	}
+	if( p->bTxtLt ){
+		if( bForeign ){
+			Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
+		}else if( p->iMode != HTML5_M_IN_FRAMESET
+		 && p->iMode != HTML5_M_AFTER_FRAMESET && p->iMode != HTML5_M_AFTER_AFTER_FRAMESET ){
+			Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
+			if( Html5InTableCtx(p) ){
+				Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
+			}
+		}
+	}
+	SyBlobReset(&p->sBuf);
+	SyBlobAppend(&p->sBuf,SyBlobData(&sOut),SyBlobLength(&sOut));
+	SyBlobRelease(&sOut);
+	return SyBlobLength(&p->sBuf) == 0;
+}
 static int Html5ForeignDispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
 	switch( p->iTok ){
 	case HTML5_TOK_TEXT:
+		Html5NulText(p,TRUE);
 		Html5InsertText(p);
 		return 0;
 	case HTML5_TOK_COMMENT:
@@ -3052,6 +3107,9 @@ static int Html5Dispatch(html5_parser *p)
 		p->bHtmlRules = 0;
 	}else if( Html5UseForeign(p) ){
 		return Html5ForeignDispatch(p);
+	}
+	if( Html5NulText(p,FALSE) ){
+		return 0;
 	}
 	if( p->pFloor && Html5FloorFilter(p,zName) ){
 		return 0;
