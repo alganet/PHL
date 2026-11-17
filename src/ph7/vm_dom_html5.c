@@ -447,9 +447,14 @@ static const char * const azHtml5Special[] = {
 	"template","textarea","tfoot","th","thead","title","tr","track","ul","wbr",
 	"xmp"
 };
-/* The elements a scope question stops at. */
+/* The elements "generate implied end tags" closes. */
+static const char * const azHtml5ImpliedEnd[] = {
+	"dd","dt","li","optgroup","option","p","rb","rp","rt","rtc"
+};
+/* The elements a scope question stops at -- a select among them, as php's
+ * parser has it: what is open outside a select is not in scope inside it. */
 static const char * const azHtml5Scope[] = {
-	"applet","caption","html","marquee","object","table","td","template","th"
+	"applet","caption","html","marquee","object","select","table","td","template","th"
 };
 /*
  * The elements whose contents are their own formatting world: opening one
@@ -1738,28 +1743,11 @@ static void Html5FmtPush(html5_parser *p,xmlNodePtr pEl)
  * innermost last, as a fresh element in the current position.  This is what
  * puts the `<i>` back around the text after `<b><i>x</b>y`.
  */
-/*
- * An open `<select>` is the spec's own insertion mode, and that mode takes
- * neither a reconstruction nor an adoption: everything it does not recognise
- * is ignored where it stands.  This parser reads the stack instead of carrying
- * the mode, so both doors ask here.
- */
-static int Html5InSelect(html5_parser *p)
-{
-	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
-	int n = (int)SySetUsed(&p->sOpen);
-	while( n-- > 0 ){
-		if( Html5Eq((const char *)apStack[n]->name,"select") ){
-			return 1;
-		}
-	}
-	return 0;
-}
 static void Html5Reconstruct(html5_parser *p)
 {
 	xmlNodePtr *apFmt = (xmlNodePtr *)SySetBasePtr(&p->sFmt);
 	int i,n = (int)SySetUsed(&p->sFmt);
-	if( n < 1 || Html5InSelect(p) ){
+	if( n < 1 ){
 		return;
 	}
 	i = n - 1;
@@ -1813,9 +1801,6 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 {
 	xmlNodePtr pTop = Html5Top(p);
 	int iOuter;
-	if( Html5InSelect(p) ){
-		return 1;
-	}
 	if( pTop && Html5Eq((const char *)pTop->name,zName)
 	 && Html5FmtIndex(p,pTop) < 0 ){
 		Html5Pop(p);
@@ -1969,6 +1954,31 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 		}
 		if( HTML5_IN(azHtml5Scope,zOpen)
 		 || (bButton && Html5Eq(zOpen,"button")) ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * Is a table open for a `<table>` start tag to close? That is the table
+ * modes' rule, run while the select php's parser fosters out of a table is the
+ * current node -- the mode is still the table's -- so the select does not hide
+ * the table; a cell, a caption or a template still does (their content runs
+ * the body rules, where a table nests).
+ */
+static int Html5TableToClose(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *zOpen = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return 0;
+		}
+		if( Html5Eq(zOpen,"table") ){
+			return 1;
+		}
+		if( HTML5_IN(azHtml5Scope,zOpen) && !Html5Eq(zOpen,"select") ){
 			return 0;
 		}
 	}
@@ -2627,52 +2637,48 @@ static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo
 	}
 }
 /*
- * The rules an open `<select>` adds to a start tag.  A second `<select>` and
- * an `<input>` both close it -- the `<select>` is then dropped where the
- * `<input>` goes on to be inserted beside it -- and an `<hr>` or an
- * `<optgroup>` closes the `<option>`, and then the `<optgroup>`, the source
- * left open, so both land on the select rather than inside the option.
- * Answers 1 when the token is spent and nothing is to be inserted for it.
+ * The two start tags a select answers for itself. A `<select>` with one in
+ * scope closes it and is dropped; an `<input>` closes it and is inserted
+ * beside it. In a fragment parsed for a select both are dropped. Answers 1
+ * when the token is spent.
  */
 static int Html5SelectImplied(html5_parser *p,const char *zName)
 {
 	int bSelect = Html5Eq(zName,"select");
-	if( !Html5InSelect(p) ){
+	if( !bSelect && !Html5Eq(zName,"input") ){
 		return 0;
 	}
-	if( bSelect || Html5Eq(zName,"input") ){
+	if( p->pFloor && Html5NsKind(p->pFloor) == HTML5_NSK_HTML
+	 && Html5Eq((const char *)p->pFloor->name,"select") ){
+		return 1;
+	}
+	if( Html5NameInScope(p,"select") ){
 		Html5PopTo(p,"select");
 		return bSelect;
 	}
-	if( Html5Eq(zName,"hr") || Html5Eq(zName,"optgroup") ){
-		xmlNodePtr pTop = Html5Top(p);
-		if( pTop && Html5Eq((const char *)pTop->name,"option") ){
-			Html5Pop(p);
-			pTop = Html5Top(p);
-		}
-		if( pTop && Html5Eq((const char *)pTop->name,"optgroup") ){
-			Html5Pop(p);
-		}
-	}
 	return 0;
 }
-/* The `in body` start-tag rules that are about what is ALREADY open. */
+/* Generate the implied end tags, all of them or all but one. */
+static void Html5GenImplied(html5_parser *p,const char *zExcept)
+{
+	while( Html5Top(p) && Html5Top(p) != p->pFloor
+	 && HTML5_IN(azHtml5ImpliedEnd,(const char *)Html5Top(p)->name)
+	 && !(zExcept && Html5Eq((const char *)Html5Top(p)->name,zExcept)) ){
+		Html5Pop(p);
+	}
+}
+/* The `in body` start-tag rules that are about what is ALREADY open. A
+ * `<select>`'s content is parsed by these same rules -- php's parser follows
+ * the 2025 spec, which has no select insertion mode -- with the few select
+ * questions below. */
 static void Html5BodyImplied(html5_parser *p,const char *zName)
 {
-	/*
-	 * An open `<select>` answers for everything inside it, so none of the
-	 * implied closes below may reach past it: a `<p>` or an `<li>` the source
-	 * opened OUTSIDE the select stays open, and the tag that would have
-	 * closed it is inserted where it stands instead.  Only the `<option>`
-	 * rule, which never looks further than the current node, still applies.
-	 */
-	int bSelect = Html5InSelect(p);
 	/*
 	 * The `<p>` being closed need not be the innermost open element: a
 	 * formatting element left open inside it sits above it now, and the spec
 	 * closes the p under it rather than giving up.
 	 */
-	if( !bSelect && HTML5_IN(azHtml5ClosesP,zName)
+	if( HTML5_IN(azHtml5ClosesP,zName)
 	 && !(p->bQuirks && Html5Eq(zName,"table"))
 	 && Html5NameInScopeEx(p,"p",TRUE) ){
 		Html5PopTo(p,"p");
@@ -2683,16 +2689,26 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	if( Html5Eq(zName,"button") && Html5NameInScope(p,"button") ){
 		Html5PopTo(p,"button");
 	}
-	if( !bSelect && Html5Eq(zName,"li") ){
+	if( Html5Eq(zName,"li") ){
 		Html5CloseListItem(p,"li","li");
 	}
-	if( !bSelect && (Html5Eq(zName,"dd") || Html5Eq(zName,"dt")) ){
+	if( (Html5Eq(zName,"dd") || Html5Eq(zName,"dt")) ){
 		Html5CloseListItem(p,"dd","dt");
 	}
-	if( Html5Eq(zName,"option") && Html5OpenDepth(p,"option") == 0 ){
-		Html5Pop(p);
+	if( Html5Eq(zName,"option") || Html5Eq(zName,"optgroup") ){
+		/* With a select in scope the open option (an optgroup too, for an
+		 * optgroup) is closed by the implied end tags; elsewhere only an
+		 * option that is the current node is. */
+		if( Html5NameInScope(p,"select") ){
+			Html5GenImplied(p,Html5Eq(zName,"option") ? "optgroup" : 0);
+		}else if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,"option") ){
+			Html5Pop(p);
+		}
 	}
-	if( !bSelect && zName[0] == 'h' && zName[1] >= '1' && zName[1] <= '6'
+	if( Html5Eq(zName,"hr") && Html5NameInScope(p,"select") ){
+		Html5GenImplied(p,0);
+	}
+	if( zName[0] == 'h' && zName[1] >= '1' && zName[1] <= '6'
 	 && zName[2] == 0 ){
 		xmlNodePtr pTop = Html5Top(p);
 		if( pTop && pTop->name[0] == 'h' && pTop->name[1] >= '1'
@@ -2822,9 +2838,6 @@ static void Html5ColgroupImplied(html5_parser *p,const char *zName)
  * stack -- whatever the source opened inside it and left open (a `<div>`)
  * stays open, so what follows still lands inside the form's subtree.
  */
-static const char * const azHtml5ImpliedEnd[] = {
-	"dd","dt","li","optgroup","option","p","rb","rp","rt","rtc"
-};
 static void Html5FormEnd(html5_parser *p)
 {
 	xmlNodePtr pForm = p->pForm;
@@ -2846,13 +2859,30 @@ static void Html5FormEnd(html5_parser *p)
 		Html5SetRemoveAt(&p->sOpen,i);
 	}
 }
+/* The block end tags, which close their element only while it is in SCOPE:
+ * one left open outside a select, a table cell or the like is not reached.
+ * (`</form>` reaches this list only inside a template.) */
+static const char * const azHtml5BlockEnd[] = {
+	"address","article","aside","blockquote","button","center","details","dialog",
+	"dir","div","dl","fieldset","figcaption","figure","footer","form","header","hgroup",
+	"listing","main","menu","nav","ol","pre","search","section","select","summary","ul"
+};
 /* The generic end tag: pop to it, or ignore it if it is not open. */
 static void Html5EndTag(html5_parser *p,const char *zName)
 {
 	if( HTML5_IN(azHtml5Void,zName) ){
 		return;
 	}
+	if( !HTML5_IN(azHtml5Special,zName) ){
+		/* "Any other end tag": the walk out stops at the first special
+		 * element, so `</option>` with a `<div>` open inside it is ignored. */
+		Html5EndTagOther(p,zName);
+		return;
+	}
 	if( Html5OpenDepth(p,zName) < 0 ){
+		return;
+	}
+	if( HTML5_IN(azHtml5BlockEnd,zName) && !Html5NameInScope(p,zName) ){
 		return;
 	}
 	Html5PopTo(p,zName);
@@ -3023,7 +3053,7 @@ static const char * Html5FloorMode(html5_parser *p)
  * templates alone -- everything else meets "the current node is not a
  * colgroup" -- and php keeps of a text token only the whitespace it STARTS
  * with (`" lead "` leaves one space, `"a b"` nothing). A select drops an
- * `<input>` (php keeps `<keygen>` and `<textarea>` there).
+ * `<input>` -- Html5SelectImplied's, with a `<select>`.
  */
 static int Html5FloorFilter(html5_parser *p,const char *zName)
 {
@@ -3055,9 +3085,6 @@ static int Html5FloorFilter(html5_parser *p,const char *zName)
 			return 0;
 		}
 		return 1;
-	}
-	if( Html5Eq(zFloor,"select") ){
-		return p->iTok == HTML5_TOK_START && Html5Eq(zName,"input");
 	}
 	if( p->iTok != HTML5_TOK_START || !Html5FloorIsTable(zFloor) ){
 		return 0;
@@ -3721,7 +3748,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * than within it.  The question is asked in SCOPE, so a table inside
 		 * a `<td>` is a real nested table and this does not fire.
 		 */
-		if( Html5Eq(zName,"table") && Html5NameInScope(p,"table") ){
+		if( Html5Eq(zName,"table") && Html5TableToClose(p) ){
 			Html5PopTo(p,"table");
 		}
 		Html5ColgroupImplied(p,zName);
@@ -3845,10 +3872,7 @@ static int Html5Dispatch(html5_parser *p)
 			break;
 		}
 		if( Html5Eq(zName,"form") && Html5OpenDepth(p,"template") < 0 ){
-			/* An open select ignores it outright: the pointer stays. */
-			if( !Html5InSelect(p) ){
-				Html5FormEnd(p);
-			}
+			Html5FormEnd(p);
 			break;
 		}
 		Html5EndTag(p,zName);
