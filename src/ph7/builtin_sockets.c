@@ -1450,13 +1450,36 @@ static int vm_builtin_socket_recvfrom(ph7_context *pCtx,int nArg,ph7_value **apA
  * Socket options
  * ------------------------------------------------------------------------ */
 /*
+ * One field of a struct-valued option. php takes an array, or an OBJECT whose
+ * property table it reads (Z_OBJPROP) -- where only a PUBLIC member is stored
+ * under its bare name.
+ */
+static ph7_value * SockOptLookup(ph7_value *pArr,const char *zKey)
+{
+	if( ph7_value_is_array(pArr) ){
+		return ph7_array_fetch(pArr,zKey,(int)SyStrlen(zKey));
+	}
+	if( ph7_value_is_object(pArr) ){
+		ph7_class_instance *pThis = (ph7_class_instance *)pArr->x.pOther;
+		SyHashEntry *pEntry = SyHashGet(&pThis->hAttr,(const void *)zKey,SyStrlen(zKey));
+		if( pEntry ){
+			VmClassAttr *pAttr = (VmClassAttr *)pEntry->pUserData;
+			if( pAttr->pAttr->iProtection == PH7_CLASS_PROT_PUBLIC
+			 && PH7_ClassInstanceAttrPresented(pAttr) ){
+				return PH7_ClassInstanceExtractAttrValue(pThis,pAttr);
+			}
+		}
+	}
+	return 0;
+}
+/*
  * The missing-key refusal, in php's TWO wordings: the option php reads with its
  * own struct converter names the ARGUMENT, and the multicast group reader --
  * which is shared with nothing -- names only the key.
  */
 static ph7_value * SockOptKey(ph7_context *pCtx,ph7_value *pArr,const char *zKey,int *pRc)
 {
-	ph7_value *pVal = ph7_array_fetch(pArr,zKey,(int)SyStrlen(zKey));
+	ph7_value *pVal = SockOptLookup(pArr,zKey);
 	if( pVal == 0 ){
 		*pRc = PH7_VmThrowException(pCtx,"ValueError",
 			"%z(): Argument #4 ($value) must have key \"%s\"",
@@ -1466,9 +1489,22 @@ static ph7_value * SockOptKey(ph7_context *pCtx,ph7_value *pArr,const char *zKey
 	*pRc = PH7_OK;
 	return pVal;
 }
+/* php's zval_get_long() of an option field, read from a copy so the caller's
+ * array keeps the value it was given. */
+static sxi64 SockOptLong(ph7_context *pCtx,ph7_value *pVal)
+{
+	ph7_value sNum;
+	sxi64 iVal;
+	PH7_MemObjInit(pCtx->pVm,&sNum);
+	PH7_MemObjLoad(pVal,&sNum);
+	PH7_MemObjToInteger(&sNum);
+	iVal = sNum.x.iVal;
+	PH7_MemObjRelease(&sNum);
+	return iVal;
+}
 static ph7_value * SockOptvalKey(ph7_context *pCtx,ph7_value *pArr,const char *zKey,int *pRc)
 {
-	ph7_value *pVal = ph7_array_fetch(pArr,zKey,(int)SyStrlen(zKey));
+	ph7_value *pVal = SockOptLookup(pArr,zKey);
 	if( pVal == 0 ){
 		*pRc = PH7_VmThrowException(pCtx,"ValueError",
 			"No key \"%s\" passed in optval",zKey);
@@ -1608,7 +1644,7 @@ static int SockSetMcastGroup(ph7_context *pCtx,phl_socket *pSock,int iLevel,int 
 		(struct sockaddr_storage *)&sReq.gsr_group,pRc) != 0 ){
 		return -1;
 	}
-	pTmp = ph7_array_fetch(pVal,"interface",sizeof("interface")-1);
+	pTmp = SockOptLookup(pVal,"interface");
 	if( pTmp && SockIfIndexOf(pCtx,pTmp,&iIf) != 0 ){
 		*pRc = PH7_OK;
 		SockNoSuchInterface(pCtx,pTmp);
@@ -1673,7 +1709,8 @@ static int vm_builtin_socket_set_option(ph7_context *pCtx,int nArg,ph7_value **a
 			}
 		}
 #endif
-		if( zOptName && !ph7_value_is_array(pVal) ){
+		/* An OBJECT passes too: php then reads its property table. */
+		if( zOptName && !ph7_value_is_array(pVal) && !ph7_value_is_object(pVal) ){
 			char zGiven[64];
 			return PH7_VmThrowException(pCtx,"TypeError",
 				"%z(): Argument #4 ($value) must be of type array when "
@@ -1742,6 +1779,7 @@ static int vm_builtin_socket_set_option(ph7_context *pCtx,int nArg,ph7_value **a
 	if( iLevel == SOL_SOCKET && (int)iOpt == SO_LINGER ){
 		struct linger sLin;
 		ph7_value *pOn,*pFor;
+		sxi64 iOn,iFor;
 		SyZero(&sLin,sizeof(sLin));
 		pOn = SockOptKey(pCtx,pVal,"l_onoff",&rc);
 		if( pOn == 0 ){
@@ -1751,13 +1789,26 @@ static int vm_builtin_socket_set_option(ph7_context *pCtx,int nArg,ph7_value **a
 		if( pFor == 0 ){
 			return rc;
 		}
+		iOn = SockOptLong(pCtx,pOn);
+		iFor = SockOptLong(pCtx,pFor);
+		/* php holds both halves to an unsigned short on every platform. */
+		if( iOn < 0 || iOn > 65535 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"%z(): Argument #4 ($value) \"l_onoff\" must be between 0 and 65535",
+				&pCtx->pFunc->sName);
+		}
+		if( iFor < 0 || iFor > 65535 ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"%z(): Argument #4 ($value) \"l_linger\" must be between 0 and 65535",
+				&pCtx->pFunc->sName);
+		}
 #ifdef __WINNT__
 		/* Winsock states both halves in sixteen bits; POSIX states them in an int. */
-		sLin.l_onoff = (u_short)ph7_value_to_int64(pOn);
-		sLin.l_linger = (u_short)ph7_value_to_int64(pFor);
+		sLin.l_onoff = (u_short)iOn;
+		sLin.l_linger = (u_short)iFor;
 #else
-		sLin.l_onoff = (int)ph7_value_to_int64(pOn);
-		sLin.l_linger = (int)ph7_value_to_int64(pFor);
+		sLin.l_onoff = (int)iOn;
+		sLin.l_linger = (int)iFor;
 #endif
 		iRet = setsockopt(pSock->sock,(int)iLevel,(int)iOpt,
 			(const char *)&sLin,(ph7_socklen)sizeof(sLin));
@@ -1774,8 +1825,8 @@ static int vm_builtin_socket_set_option(ph7_context *pCtx,int nArg,ph7_value **a
 		if( pUsec == 0 ){
 			return rc;
 		}
-		tv.tv_sec = (long)ph7_value_to_int64(pSec);
-		tv.tv_usec = (long)ph7_value_to_int64(pUsec);
+		tv.tv_sec = (long)SockOptLong(pCtx,pSec);
+		tv.tv_usec = (long)SockOptLong(pCtx,pUsec);
 		iRet = setsockopt(pSock->sock,(int)iLevel,(int)iOpt,
 			(const char *)&tv,(ph7_socklen)sizeof(tv));
 		goto done;
