@@ -2618,6 +2618,12 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	 && Html5NameInScopeEx(p,"p",TRUE) ){
 		Html5PopTo(p,"p");
 	}
+	/* A button does not nest in a button: one already in scope is closed,
+	 * with whatever is still open inside it -- inside a select too, where
+	 * php's parser takes buttons as content. */
+	if( Html5Eq(zName,"button") && Html5NameInScope(p,"button") ){
+		Html5PopTo(p,"button");
+	}
 	if( !bSelect && Html5Eq(zName,"li") ){
 		Html5CloseListItem(p,"li","li");
 	}
