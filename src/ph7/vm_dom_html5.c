@@ -257,7 +257,11 @@ struct html5_parser {
 	 * stack here -- and no walk by NAME does, because the spec's stack holds
 	 * the root alone. It is never popped; what it collects is the result. */
 	xmlNodePtr pFloor;
-	int iCtxText;    /* the context's tokenizer state: text to the END of input */
+	int iCtxText;
+	/* The spec's form element pointer: the last `<form>` inserted outside a
+	 * template, which a second `<form>` defers to and `</form>` closes --
+	 * by identity, wherever it now sits on the stack. */
+	xmlNodePtr pForm;    /* the context's tokenizer state: text to the END of input */
 	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32);
 	void *pErrUser;
 };
@@ -2756,6 +2760,37 @@ static void Html5ColgroupImplied(html5_parser *p,const char *zName)
 	}
 	Html5Pop(p);
 }
+/*
+ * `</form>` outside a template: the form the pointer names is closed by
+ * identity. The pointer is cleared whatever happens next; the form must be in
+ * scope; the end tags it implies are generated; and the form alone leaves the
+ * stack -- whatever the source opened inside it and left open (a `<div>`)
+ * stays open, so what follows still lands inside the form's subtree.
+ */
+static const char * const azHtml5ImpliedEnd[] = {
+	"dd","dt","li","optgroup","option","p","rb","rp","rt","rtc"
+};
+static void Html5FormEnd(html5_parser *p)
+{
+	xmlNodePtr pForm = p->pForm;
+	int i;
+	p->pForm = 0;
+	if( pForm == 0 || !Html5InScope(p,pForm) ){
+		return;
+	}
+	while( Html5Top(p) && Html5Top(p) != pForm && Html5Top(p) != p->pFloor
+	 && HTML5_IN(azHtml5ImpliedEnd,(const char *)Html5Top(p)->name) ){
+		Html5Pop(p);
+	}
+	if( Html5Top(p) == pForm ){
+		Html5Pop(p);
+		return;
+	}
+	i = Html5StackIndex(p,pForm);
+	if( i >= 0 ){
+		Html5SetRemoveAt(&p->sOpen,i);
+	}
+}
 /* The generic end tag: pop to it, or ignore it if it is not open. */
 static void Html5EndTag(html5_parser *p,const char *zName)
 {
@@ -3653,6 +3688,10 @@ static int Html5Dispatch(html5_parser *p)
 			Html5EndStr(&p->sName);
 			zName = Html5TokName(p);
 		}
+		if( Html5Eq(zName,"form") && p->pForm && Html5OpenDepth(p,"template") < 0 ){
+			/* A form is already open: this one is dropped, in a table too. */
+			break;
+		}
 		p->bFoster = !Html5TableOwns(p,zName);
 		bTableForm = Html5Eq(zName,"form") && Html5InTableCtx(p);
 		Html5TableImplied(p,zName);
@@ -3661,6 +3700,9 @@ static int Html5Dispatch(html5_parser *p)
 			Html5Reconstruct(p);
 		}
 		pEl = Html5InsertStart(p);
+		if( pEl && Html5Eq(zName,"form") && Html5OpenDepth(p,"template") < 0 ){
+			p->pForm = pEl;
+		}
 		if( pEl && bTableForm ){
 			/*
 			 * A `<form>` written straight into a table is inserted and popped
@@ -3741,6 +3783,13 @@ static int Html5Dispatch(html5_parser *p)
 		if( HTML5_IN(azHtml5Fmt,zName) ){
 			if( Html5Adoption(p,zName) == 0 ){
 				Html5EndTagOther(p,zName);
+			}
+			break;
+		}
+		if( Html5Eq(zName,"form") && Html5OpenDepth(p,"template") < 0 ){
+			/* An open select ignores it outright: the pointer stays. */
+			if( !Html5InSelect(p) ){
+				Html5FormEnd(p);
 			}
 			break;
 		}
@@ -3906,6 +3955,12 @@ static void Html5FragmentBegin(html5_parser *p,const html5_ctx *pCtx)
 		p->iCtxText = HTML5_TEXT_RAW;
 	}else if( Html5Eq(pCtx->zName,"plaintext") ){
 		p->iCtxText = HTML5_TEXT_PLAIN;
+	}
+	if( Html5Eq(pCtx->zName,"form") ){
+		/* The form element pointer starts at the context's nearest form,
+		 * itself included -- php's context has no ancestors -- so a `<form>`
+		 * written into a form is dropped. */
+		p->pForm = pFloor;
 	}
 	if( Html5Eq(pCtx->zName,"template") ){
 		int iBack = HTML5_M_IN_BODY;
