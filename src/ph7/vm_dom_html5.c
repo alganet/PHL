@@ -251,6 +251,13 @@ struct html5_parser {
 	int bHtmlRules;  /* this token skips the namespace question exactly once */
 	int bCloseP;     /* a `</p>` minted a `<p>`; close it once the token is done */
 	sxu32 iTokLine,iTokCol,iTokCol2;  /* the NAME's span, which is what php prints */
+	/* The fragment parsing algorithm's CONTEXT element (innerHTML/outerHTML):
+	 * a detached stand-in pushed above the root, which every question about
+	 * the current node sees -- the table, select and foreign rules read the
+	 * stack here -- and no walk by NAME does, because the spec's stack holds
+	 * the root alone. It is never popped; what it collects is the result. */
+	xmlNodePtr pFloor;
+	int iCtxText;    /* the context's tokenizer state: text to the END of input */
 	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32);
 	void *pErrUser;
 };
@@ -537,6 +544,12 @@ static int Html5Read(html5_parser *p)
 		p->iCol++;
 	}
 	return c;
+}
+/* A fragment context that runs one of the table modes (see Html5FloorMode). */
+static int Html5FloorIsTable(const char *zFloor)
+{
+	return zFloor && (Html5Eq(zFloor,"table") || Html5Eq(zFloor,"tbody")
+		|| Html5Eq(zFloor,"thead") || Html5Eq(zFloor,"tfoot") || Html5Eq(zFloor,"tr"));
 }
 static int Html5IsSpace(int c)
 {
@@ -1077,6 +1090,19 @@ static void Html5NextToken(html5_parser *p)
 	SyBlobReset(&p->sBuf);
 	SyBlobReset(&p->sAttrBuf);
 	SySetReset(&p->sAttr);
+	if( p->iCtxText != HTML5_TEXT_NONE ){
+		/* A fragment parsed for a `<title>`, a `<style>`, a `<plaintext>`...
+		 * starts in that element's text state, and no start tag was ever
+		 * emitted for an end tag to be the APPROPRIATE one: the whole input
+		 * is the one text token, its `</title>` included. */
+		int bRc = p->iCtxText == HTML5_TEXT_RCDATA;
+		p->iCtxText = HTML5_TEXT_NONE;
+		Html5ReadText(p,0,bRc);
+		if( SyBlobLength(&p->sBuf) > 0 ){
+			p->bTextTok = 1;
+			return;
+		}
+	}
 	if( p->iText != HTML5_TEXT_NONE ){
 		char zEnd[32];
 		int nEnd = (int)SyBlobLength(&p->sName);
@@ -1267,6 +1293,9 @@ static void Html5FmtClearToMarker(html5_parser *p);
 static void Html5Pop(html5_parser *p)
 {
 	xmlNodePtr pTop = Html5Top(p);
+	if( pTop && pTop == p->pFloor ){
+		return;
+	}
 	SySetPop(&p->sOpen);
 	if( pTop && HTML5_IN(azHtml5FmtMark,(const char *)pTop->name) ){
 		Html5FmtClearToMarker(p);
@@ -1325,6 +1354,9 @@ static int Html5OpenDepth(html5_parser *p,const char *zName)
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 	sxu32 n = SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
+		if( apStack[n] == p->pFloor ){
+			break;
+		}
 		if( Html5Eq((const char *)apStack[n]->name,zName) ){
 			return (int)(SySetUsed(&p->sOpen) - 1 - n);
 		}
@@ -1403,6 +1435,12 @@ static int Html5TableOpen(html5_parser *p)
 		if( Html5Eq((const char *)apStack[n]->name,"table") ){
 			return 1;
 		}
+		if( apStack[n] == p->pFloor ){
+			/* A fragment parsed for a table, a row group or a row is in that
+			 * table's modes with nothing of it on the stack. */
+			return Html5NsKind(p->pFloor) == HTML5_NSK_HTML
+				&& Html5FloorIsTable((const char *)p->pFloor->name);
+		}
 	}
 	return 0;
 }
@@ -1422,6 +1460,22 @@ static xmlNodePtr Html5FosterBefore(html5_parser *p)
 		}
 		if( Html5Eq((const char *)apStack[n]->name,"table") ){
 			return apStack[n]->parent ? apStack[n] : 0;
+		}
+	}
+	return 0;
+}
+/* Does fostering reach the fragment context before any real table or template? */
+static int Html5FosterToFloor(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	sxu32 n = SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		if( apStack[n] == p->pFloor ){
+			return 1;
+		}
+		if( Html5Eq((const char *)apStack[n]->name,"template")
+		 || Html5Eq((const char *)apStack[n]->name,"table") ){
+			return 0;
 		}
 	}
 	return 0;
@@ -1453,6 +1507,12 @@ static void Html5Attach(html5_parser *p,xmlNodePtr pNode)
 	}
 	if( p->bFoster && Html5InTableCtx(p) ){
 		pBefore = Html5FosterBefore(p);
+		if( pBefore == 0 && p->pFloor && Html5FosterToFloor(p) ){
+			/* No table on the spec's stack: the foster parent is its root,
+			 * whose children the stand-in collects. */
+			xmlAddChild(p->pFloor,pNode);
+			return;
+		}
 	}
 	if( pBefore ){
 		if( pNode->type == XML_TEXT_NODE && pBefore->prev
@@ -1716,6 +1776,9 @@ static int Html5InScope(html5_parser *p,xmlNodePtr pEl)
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 	int n = (int)SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
+		if( apStack[n] == p->pFloor ){
+			return 0;
+		}
 		if( apStack[n] == pEl ){
 			return 1;
 		}
@@ -1856,6 +1919,9 @@ static void Html5EndTagOther(html5_parser *p,const char *zName)
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 	int n = (int)SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
+		if( apStack[n] == p->pFloor ){
+			return;
+		}
 		if( Html5Eq((const char *)apStack[n]->name,zName) ){
 			while( (int)SySetUsed(&p->sOpen) > n ){
 				Html5Pop(p);
@@ -1882,6 +1948,9 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 	int n = (int)SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
 		const char *zOpen = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return 0;
+		}
 		if( Html5Eq(zOpen,zName) ){
 			return 1;
 		}
@@ -2427,9 +2496,15 @@ static int Html5ForeignDispatch(html5_parser *p)
 		return 0;
 	case HTML5_TOK_START:
 		if( Html5IsBreakout(p,zName) ){
-			while( Html5Top(p) && Html5NsKind(Html5Top(p)) != HTML5_NSK_HTML
+			while( Html5Top(p) && Html5Top(p) != p->pFloor
+			 && Html5NsKind(Html5Top(p)) != HTML5_NSK_HTML
 			 && !Html5IsHtmlIp(Html5Top(p)) && !Html5IsMathIp(Html5Top(p)) ){
 				Html5Pop(p);
+			}
+			if( Html5Top(p) && Html5Top(p) == p->pFloor ){
+				/* The spec's current node is the root here, an HTML element:
+				 * the token goes to the HTML rules, past the context. */
+				p->bHtmlRules = 1;
 			}
 			return 1;
 		}
@@ -2442,6 +2517,10 @@ static int Html5ForeignDispatch(html5_parser *p)
 		 * repaired spelling and the token holds the lowercased one: `</G>`
 		 * and `</clippath>` both close what they name. */
 		for( ; i >= 0 ; --i ){
+			if( apStack[i] == p->pFloor ){
+				p->bHtmlRules = 1;
+				return 1;
+			}
 			if( Html5LowerEq((const char *)apStack[i]->name,zName) ){
 				while( (int)SySetUsed(&p->sOpen) > i ){
 					Html5Pop(p);
@@ -2473,6 +2552,9 @@ static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo
 	int n = (int)SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
 		const char *zTop = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return;
+		}
 		if( Html5Eq(zTop,zOne) || Html5Eq(zTop,zTwo) ){
 			while( (int)SySetUsed(&p->sOpen) > n ){
 				Html5Pop(p);
@@ -2583,6 +2665,11 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 				bTable = 1;
 				break;
 			}
+			if( apStack[n] == p->pFloor ){
+				bTable = Html5NsKind(p->pFloor) == HTML5_NSK_HTML
+					&& Html5FloorIsTable((const char *)p->pFloor->name);
+				break;
+			}
 		}
 		if( !bTable ){
 			return;
@@ -2593,10 +2680,11 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 		if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,"colgroup") ){
 			return;
 		}
-		while( Html5Top(p) && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
+		while( Html5Top(p) && Html5Top(p) != p->pFloor
+		 && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
 			Html5Pop(p);
 		}
-		if( Html5Top(p) ){
+		if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,"table") ){
 			xmlNodePtr pGrp = Html5NewElem(p,"colgroup");
 			if( pGrp ){
 				Html5Push(p,pGrp);
@@ -2605,7 +2693,8 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 		return;
 	}
 	if( bGroup || Html5Eq(zName,"caption") || Html5Eq(zName,"colgroup") ){
-		while( Html5Top(p) && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
+		while( Html5Top(p) && Html5Top(p) != p->pFloor
+		 && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
 			Html5Pop(p);
 		}
 		return;
@@ -2617,7 +2706,7 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 		 * table is still stacked ABOVE it, and a row or a cell belongs to the
 		 * table under all of it rather than to the content that left.
 		 */
-		while( Html5Top(p) ){
+		while( Html5Top(p) && Html5Top(p) != p->pFloor ){
 			const char *zTop = (const char *)Html5Top(p)->name;
 			if( Html5Eq(zTop,"table") || Html5Eq(zTop,"tbody")
 			 || Html5Eq(zTop,"thead") || Html5Eq(zTop,"tfoot")
@@ -2800,6 +2889,97 @@ static int Html5DoctypeQuirks(html5_parser *p,const char *zName,
 	}
 	return 0;
 }
+/*
+ * The fragment context's own insertion mode, for the contexts this parser
+ * otherwise reads off the stack. The spec runs `in table`, `in table body`,
+ * `in row`, `in column group` or `in select` for such a context with the ROOT
+ * as the current node, and stays in it until something it inserts switches
+ * the mode -- a cell, a caption or a template (a select inside, for the
+ * select). Answers the context's name while that holds, or 0.
+ */
+static const char * Html5FloorMode(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	const char *zFloor;
+	if( p->pFloor == 0 || Html5NsKind(p->pFloor) != HTML5_NSK_HTML ){
+		return 0;
+	}
+	zFloor = (const char *)p->pFloor->name;
+	while( n-- > 0 ){
+		const char *zOpen = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return zFloor;
+		}
+		if( Html5Eq(zOpen,"td") || Html5Eq(zOpen,"th") || Html5Eq(zOpen,"caption")
+		 || Html5Eq(zOpen,"template") || Html5Eq(zOpen,"table")
+		 || Html5Eq(zOpen,"select") ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * The tokens a fragment context's mode drops where the ordinary rules here
+ * would act: what the spec ignores because the element it would close or
+ * clear back to is the CONTEXT, which is not on its stack. Answers 1 when the
+ * token is consumed. A column group keeps whitespace, comments, `<col>` and
+ * templates alone -- everything else meets "the current node is not a
+ * colgroup" -- and php keeps of a text token only the whitespace it STARTS
+ * with (`" lead "` leaves one space, `"a b"` nothing). A select drops an
+ * `<input>` (php keeps `<keygen>` and `<textarea>` there).
+ */
+static int Html5FloorFilter(html5_parser *p,const char *zName)
+{
+	const char *zFloor = Html5FloorMode(p);
+	if( zFloor == 0 ){
+		return 0;
+	}
+	if( Html5Eq(zFloor,"colgroup") && Html5Top(p) == p->pFloor ){
+		if( p->iTok == HTML5_TOK_TEXT ){
+			const char *z = (const char *)SyBlobData(&p->sBuf);
+			sxu32 j = 0,n = SyBlobLength(&p->sBuf);
+			while( j < n && Html5IsSpace((unsigned char)z[j]) ){
+				j++;
+			}
+			p->sBuf.nByte = j;
+			return j == 0;
+		}
+		if( p->iTok == HTML5_TOK_COMMENT || p->iTok == HTML5_TOK_DOCTYPE ){
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"col") ){
+			Html5InsertStart(p);      /* void: inserted, never pushed */
+			return 1;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"template") ){
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"template") ){
+			return 0;
+		}
+		return 1;
+	}
+	if( Html5Eq(zFloor,"select") ){
+		return p->iTok == HTML5_TOK_START && Html5Eq(zName,"input");
+	}
+	if( p->iTok != HTML5_TOK_START || !Html5FloorIsTable(zFloor) ){
+		return 0;
+	}
+	if( Html5Eq(zName,"table") ){
+		return 1;
+	}
+	if( Html5Eq(zFloor,"table") ){
+		return 0;
+	}
+	/* A row group's mode and a row's ignore what would close the group (or
+	 * the row) they are; a row also ignores another row. */
+	if( Html5Eq(zName,"caption") || Html5Eq(zName,"col") || Html5Eq(zName,"colgroup")
+	 || Html5Eq(zName,"tbody") || Html5Eq(zName,"thead") || Html5Eq(zName,"tfoot") ){
+		return 1;
+	}
+	return Html5Eq(zName,"tr") && Html5Eq(zFloor,"tr");
+}
 static int Html5Dispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
@@ -2831,6 +3011,9 @@ static int Html5Dispatch(html5_parser *p)
 		p->bHtmlRules = 0;
 	}else if( Html5UseForeign(p) ){
 		return Html5ForeignDispatch(p);
+	}
+	if( p->pFloor && Html5FloorFilter(p,zName) ){
+		return 0;
 	}
 	switch( p->iMode ){
 	case HTML5_M_INITIAL:
@@ -3353,7 +3536,7 @@ static int Html5Dispatch(html5_parser *p)
 			 */
 			xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 			xmlNodePtr pBody;
-			if( SySetUsed(&p->sOpen) < 2 || p->bFramesetOk == 0
+			if( SySetUsed(&p->sOpen) < 2 || p->bFramesetOk == 0 || p->pFloor
 			 || !Html5Eq((const char *)apStack[1]->name,"body") ){
 				break;
 			}
@@ -3636,10 +3819,10 @@ static int Html5Normalize(SyMemBackend *pAlloc,const char *zSrc,int nSrc,SyBlob 
  * the flag is set by hand). A template's content is still its children at
  * this point, which is where php's walk meets it too.
  */
-static void Html5RegisterIds(xmlDocPtr pDoc)
+PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot)
 {
-	xmlNodePtr pBase = (xmlNodePtr)pDoc,pCur;
-	for( pCur = pBase->children ; pCur ; ){
+	xmlNodePtr pCur = pRoot;
+	while( pCur ){
 		if( pCur->type == XML_ELEMENT_NODE ){
 			xmlAttrPtr pAttr;
 			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
@@ -3653,29 +3836,92 @@ static void Html5RegisterIds(xmlDocPtr pDoc)
 					}
 				}
 			}
-			if( pCur->children ){
-				pCur = pCur->children;
-				continue;
-			}
 		}
-		while( pCur && pCur->next == 0 ){
+		if( (pCur->type == XML_ELEMENT_NODE || pCur == pRoot) && pCur->children ){
+			pCur = pCur->children;
+			continue;
+		}
+		while( pCur && pCur != pRoot && pCur->next == 0 ){
 			pCur = pCur->parent;
-			if( pCur == pBase ){
-				pCur = 0;
-			}
 		}
-		if( pCur ){
-			pCur = pCur->next;
+		if( pCur == 0 || pCur == pRoot ){
+			break;
 		}
+		pCur = pCur->next;
 	}
 }
-PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
+/* The context a fragment is parsed for: its local name and namespace URI. */
+typedef struct html5_ctx html5_ctx;
+struct html5_ctx {
+	const char *zName;
+	const char *zHref;       /* 0 or "" for no namespace */
+	int bQuirks;             /* the context DOCUMENT's mode */
+	xmlNodePtr *ppFloor;     /* OUT: the stand-in whose children are the result */
+};
+static const char * const azHtml5CtxRaw[] = {
+	"iframe","noembed","noframes","script","style","xmp"
+};
+/*
+ * The fragment parsing algorithm's setup over the root this parse opened: the
+ * context goes on the stack as a detached stand-in, the tokenizer starts in
+ * its text state, and the insertion mode is the one "reset the insertion mode
+ * appropriately" picks with the context as the last node -- which, for the
+ * modes this parser carries, is in body unless the context is a template, a
+ * frameset or the root itself (a table, row, cell or select is read off the
+ * stack, where the stand-in answers it).
+ */
+static void Html5FragmentBegin(html5_parser *p,const html5_ctx *pCtx)
+{
+	xmlNodePtr pFloor;
+	int bHtml = pCtx->zHref && xmlStrEqual((const xmlChar *)pCtx->zHref,(const xmlChar *)HTML5_NS);
+	Html5OpenHtml(p,FALSE);
+	pFloor = xmlNewDocNode(p->pDoc,0,(const xmlChar *)pCtx->zName,0);
+	if( pFloor == 0 ){
+		return;
+	}
+	if( bHtml ){
+		if( p->pNs ){
+			xmlSetNs(pFloor,p->pNs);
+		}
+	}else if( pCtx->zHref && pCtx->zHref[0] ){
+		xmlSetNs(pFloor,xmlNewNs(pFloor,(const xmlChar *)pCtx->zHref,0));
+	}
+	Html5Push(p,pFloor);
+	p->pFloor = pFloor;
+	*pCtx->ppFloor = pFloor;
+	p->bQuirks = pCtx->bQuirks;
+	p->iMode = HTML5_M_IN_BODY;
+	if( !bHtml ){
+		return;
+	}
+	if( HTML5_IN(azHtml5Rcdata,pCtx->zName) ){
+		p->iCtxText = HTML5_TEXT_RCDATA;
+	}else if( HTML5_IN(azHtml5CtxRaw,pCtx->zName) ){
+		p->iCtxText = HTML5_TEXT_RAW;
+	}else if( Html5Eq(pCtx->zName,"plaintext") ){
+		p->iCtxText = HTML5_TEXT_PLAIN;
+	}
+	if( Html5Eq(pCtx->zName,"template") ){
+		int iBack = HTML5_M_IN_BODY;
+		SySetPut(&p->sTmpl,(const void *)&iBack);
+		p->iMode = HTML5_M_IN_TEMPLATE;
+	}else if( Html5Eq(pCtx->zName,"frameset") ){
+		p->iMode = HTML5_M_IN_FRAMESET;
+	}else if( Html5Eq(pCtx->zName,"html") ){
+		/* The stand-in IS the root the skeleton is owed to. */
+		p->iMode = HTML5_M_BEFORE_HEAD;
+		p->pHtml = pFloor;
+	}
+}
+static xmlDocPtr Html5Run(
 	SyMemBackend *pAlloc,
 	const char *zSrc,int nSrc,
 	int iFlags,
 	const char *zEnc,
 	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32),
-	void *pErrUser
+	void *pErrUser,
+	const html5_ctx *pCtx,
+	int *pbQuirks
 	)
 {
 	html5_parser sParser;
@@ -3714,6 +3960,9 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	SyBlobInit(&sParser.sAttrBuf,pAlloc);
 	SyBlobInit(&sParser.sPubId,pAlloc);
 	SyBlobInit(&sParser.sSysId,pAlloc);
+	if( pCtx ){
+		Html5FragmentBegin(&sParser,pCtx);
+	}
 	for(;;){
 		int nGuard = 0;
 		sParser.bHtmlRules = 0;
@@ -3748,7 +3997,8 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	 * still owes its skeleton: php answers `<html><head></head><body></body>`
 	 * for an empty string.
 	 */
-	if( (iFlags & HTML5_NOIMPLIED) == 0 ){
+	if( (iFlags & HTML5_NOIMPLIED) == 0
+	 && (pCtx == 0 || (sParser.pFloor && sParser.pHtml == sParser.pFloor)) ){
 		if( sParser.pHtml == 0 ){
 			Html5OpenHtml(&sParser,FALSE);
 		}
@@ -3773,7 +4023,12 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	if( iFlags & HTML5_NO_DEF_NS ){
 		Html5StripForeignNs(pDoc->children);
 	}
-	Html5RegisterIds(pDoc);
+	if( pCtx == 0 ){
+		PH7_Html5RegisterIds(pDoc,(xmlNodePtr)pDoc);
+	}
+	if( pbQuirks ){
+		*pbQuirks = sParser.bQuirks;
+	}
 	SyBlobRelease(&sIn);
 	SyBlobRelease(&sParser.sName);
 	SyBlobRelease(&sParser.sBuf);
@@ -3785,6 +4040,40 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	SySetRelease(&sParser.sTmpl);
 	SySetRelease(&sParser.sAttr);
 	return pDoc;
+}
+PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
+	SyMemBackend *pAlloc,
+	const char *zSrc,int nSrc,
+	int iFlags,
+	const char *zEnc,
+	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32),
+	void *pErrUser,
+	int *pbQuirks
+	)
+{
+	return Html5Run(pAlloc,zSrc,nSrc,iFlags,zEnc,xErr,pErrUser,0,pbQuirks);
+}
+/*
+ * php's HTML fragment parsing (innerHTML/outerHTML on an HTML document): the
+ * chunk parsed for a context element given by name and namespace, with no
+ * diagnostics -- php reports none here. The answer is a scratch document
+ * and, through *ppFloor, the detached context stand-in holding the result;
+ * the caller moves the stand-in's children out and frees both.
+ */
+PH7_PRIVATE xmlDocPtr PH7_Html5ParseFragment(
+	SyMemBackend *pAlloc,
+	const char *zSrc,int nSrc,
+	const char *zCtxName,const char *zCtxHref,int bQuirks,
+	xmlNodePtr *ppFloor
+	)
+{
+	html5_ctx sCtx;
+	sCtx.zName = zCtxName;
+	sCtx.zHref = zCtxHref;
+	sCtx.bQuirks = bQuirks;
+	sCtx.ppFloor = ppFloor;
+	*ppFloor = 0;
+	return Html5Run(pAlloc,zSrc,nSrc,0,"UTF-8",0,0,&sCtx,0);
 }
 #else
 /* Ensure non-empty translation unit when libxml is disabled (MSVC C4206) */

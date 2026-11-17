@@ -7551,6 +7551,9 @@ struct phl_xmldoc {
 	 * (vm_libxml.c); nesting is flat, a template inside a fragment holding its
 	 * own entry here. */
 	SySet aTemplates;   /* phl_domtpl pairs: element -> its content fragment */
+	int bQuirks;        /* An HTML document's quirks mode, as its parse left it (0 for
+	                     * one built empty): php's fragment parsing reads it, and in
+	                     * quirks mode a `<table>` does not close an open `<p>`. */
 	ph7_vm *pVm;        /* Owning VM (error routing from libxml callbacks) */
 	void *pDocObj;      /* The DOMDocument wrapper for this tree, BORROWED, or 0.
 	                     * ext/dom keys its per-node wrapper cache on the document

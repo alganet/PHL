@@ -25,7 +25,11 @@
  * `Dom\HTMLDocument` parsing producers. */
 PH7_PRIVATE xmlDocPtr PH7_Html5Parse(SyMemBackend *pAlloc,const char *zSrc,int nSrc,
 	int iFlags,const char *zEnc,
-	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32),void *pErrUser);
+	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32),void *pErrUser,
+	int *pbQuirks);
+PH7_PRIVATE xmlDocPtr PH7_Html5ParseFragment(SyMemBackend *pAlloc,const char *zSrc,int nSrc,
+	const char *zCtxName,const char *zCtxHref,int bQuirks,xmlNodePtr *ppFloor);
+PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot);
 /* `Dom\HTML_NO_DEFAULT_NS` is php's own bit, not one of libxml's, so there is
  * no libxml symbol to bind it to; vm_libxml.c states the same number. */
 #define DOM_HTML_NO_DEFAULT_NS 2147483648LL
@@ -10524,6 +10528,80 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
 	*pbOk = 1;
 	return pFirst;
 }
+/*
+ * php's HTML fragment parsing algorithm, the one an HTML document's two
+ * writers run (php dispatches on the document, not on the receiver): the chunk
+ * parsed for a context element named like pCtxNode -- or a `body`, when the
+ * parent outerHTML replaces into is a fragment -- under the document's quirks
+ * mode, and the nodes re-homed into the context's document. Nothing is
+ * refused: HTML has no ill-formed input. Each moved subtree then gets the two
+ * things php's tree bridge does on the way in: its `id` attributes become IDs
+ * of the destination document, and a `<template>`'s parsed content becomes
+ * its content.
+ */
+static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pCtxNode,
+	const char *zIn,int nIn)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	xmlDocPtr pDst = pCtxNode->doc;
+	xmlNodePtr pFloor = 0,pKid,pFirst = 0,pLast = 0;
+	xmlDocPtr pTmp;
+	const char *zName = "body",*zHref = DOM_XHTML_NS;
+	sxu32 nMark;
+	if( pCtxNode->type == XML_ELEMENT_NODE ){
+		zName = (const char *)pCtxNode->name;
+		zHref = (pCtxNode->ns && pCtxNode->ns->href) ? (const char *)pCtxNode->ns->href : "";
+	}
+	pTmp = PH7_Html5ParseFragment(&pVm->sAllocator,zIn,nIn,zName,zHref,
+		pShell ? pShell->bQuirks : 0,&pFloor);
+	if( pTmp == 0 || pFloor == 0 ){
+		if( pTmp ){
+			xmlFreeDoc(pTmp);
+		}
+		return 0;
+	}
+	nMark = PH7_LibxmlCaptureBegin(pVm);
+	for( pKid = pFloor->children ; pKid ; ){
+		xmlNodePtr pNext = pKid->next;
+		xmlUnlinkNode(pKid);
+		xmlDOMWrapAdoptNode(0,pTmp,pKid,pDst,pCtxNode,0);
+		DomAdoptFixup(pTmp,pDst,pKid);
+		pKid->parent = 0;
+		pKid->prev = pLast;
+		pKid->next = 0;
+		if( pLast ){
+			pLast->next = pKid;
+		}else{
+			pFirst = pKid;
+		}
+		pLast = pKid;
+		pKid = pNext;
+	}
+	PH7_LibxmlDropErrors(pVm,nMark);
+	xmlFreeNode(pFloor);
+	xmlFreeDoc(pTmp);
+	for( pKid = pFirst ; pKid ; pKid = pKid->next ){
+		xmlNodePtr pCur;
+		/* The adoption re-declares on a moved node any binding the context
+		 * does not have in scope (a foreign context's own, typically). Every
+		 * binding an HTML parse makes is MINTED -- a parsed `xmlns` is an
+		 * attribute -- and so is each copy: the serializer writes one only
+		 * where it is needed, as it does for the document's own parse. */
+		for( pCur = pKid ; pCur ; pCur = DomWalkNext(pCur,pKid) ){
+			if( pCur->type == XML_ELEMENT_NODE ){
+				xmlNsPtr pNs;
+				for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
+					DomNsMarkMinted(pNs);
+				}
+			}
+		}
+		PH7_Html5RegisterIds(pDst,pKid);
+		if( pShell ){
+			DomTemplateHarvest(pShell,pKid);
+		}
+	}
+	return pFirst;
+}
 /* The chain, linked into pParent before pRef (or last when there is none) and
  * parked in the receiver's shell on the way so a teardown between the two
  * still owns it. */
@@ -16307,8 +16385,14 @@ static int DomHtmlMixinWrite(ph7_context *pCtx,int bInner,ph7_value *pVal,int *p
 			return DOM_SET_DONE;
 		}
 	}
-	pList = DomParseFragment(pCtx,pCtxNode,(const char *)SyBlobData(&sVal),
-		(int)SyBlobLength(&sVal),&bOk);
+	if( pNode->doc && pNode->doc->type == XML_HTML_DOCUMENT_NODE ){
+		pList = DomParseHtmlFragment(pCtx,pNd->pShell,pCtxNode,(const char *)SyBlobData(&sVal),
+			(int)SyBlobLength(&sVal));
+		bOk = 1;
+	}else{
+		pList = DomParseFragment(pCtx,pCtxNode,(const char *)SyBlobData(&sVal),
+			(int)SyBlobLength(&sVal),&bOk);
+	}
 	SyBlobRelease(&sVal);
 	if( !bOk ){
 		return DOM_SET_DONE;      /* the Syntax refusal is raised; nothing moved */
@@ -22518,7 +22602,7 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	 * label the caller spelled names it, and the document states the NAME. A
 	 * parse with no override is UTF-8's. */
 	const char *zCanon = "UTF-8";
-	int nBom = 0;
+	int nBom = 0,bQuirks = 1;
 	dom_html5_errctx sErr;
 	ph7_class_instance *pThis;
 	phl_domnode *pRes;
@@ -22619,10 +22703,10 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	if( DomEncDecode(&sText,DomEncConverter(zCanon),
 		(const unsigned char *)SyBlobData(&sBody) + nBom,(int)SyBlobLength(&sBody) - nBom) ){
 		pDoc = PH7_Html5Parse(&pVm->sAllocator,(const char *)SyBlobData(&sText),
-			(int)SyBlobLength(&sText),iFlags,zCanon,DomHtml5Err,(void *)&sErr);
+			(int)SyBlobLength(&sText),iFlags,zCanon,DomHtml5Err,(void *)&sErr,&bQuirks);
 	}else{
 		pDoc = PH7_Html5Parse(&pVm->sAllocator,(const char *)SyBlobData(&sBody) + nBom,
-			(int)SyBlobLength(&sBody) - nBom,iFlags,zCanon,DomHtml5Err,(void *)&sErr);
+			(int)SyBlobLength(&sBody) - nBom,iFlags,zCanon,DomHtml5Err,(void *)&sErr,&bQuirks);
 	}
 	SyBlobRelease(&sText);
 	DomHtml5Flush(pCtx,&sErr.sTok);
@@ -22649,6 +22733,7 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	 * children; the tree the parser handed back keeps it as children, so the
 	 * split is made here, once, over the whole document. */
 	DomTemplateHarvest(pRes->pShell,(xmlNodePtr)pDoc);
+	pRes->pShell->bQuirks = bQuirks;
 	return DomResultOwned(pCtx,pThis);
 }
 DOM_METHOD(vm_builtin_DomHTMLDocument_createFromString)
