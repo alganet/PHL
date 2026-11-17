@@ -6605,6 +6605,15 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 	DomAttrDetach(pNd->pShell,pAttr);
 	DomAttrLinkLast(pElem,pAttr);
 	DomNsAttrArrive(pElem,pAttr);
+	if( DomThisModern(pCtx) && pAttr->atype != XML_ATTRIBUTE_ID && pAttr->ns == 0
+	 && pAttr->doc && pAttr->doc->type == XML_HTML_DOCUMENT_NODE
+	 && xmlStrEqual(pAttr->name,(const xmlChar *)"id") ){
+		/* php 8.4's tree flags an `id` linked into an HTML document as an ID
+		 * (dom_check_register_attribute_id) -- the flag alone, which
+		 * getElementById's walk reads. setAttribute()'s doors get it from
+		 * libxml's own xmlSetProp in such a document. */
+		pAttr->atype = XML_ATTRIBUTE_ID;
+	}
 	return DomResultNodeOf(pCtx,pNd,(xmlNodePtr)pOld);
 }
 DOM_METHOD(vm_builtin_DOMElement_setAttributeNode)

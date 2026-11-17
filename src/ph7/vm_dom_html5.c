@@ -5,6 +5,7 @@
 #ifdef PH7_ENABLE_LIBXML
 #include "ph7int.h"
 #include <libxml/tree.h>
+#include <libxml/valid.h>
 
 /* Defined beside the DOM's own namespace bookkeeping: a binding the ENGINE
  * minted to name something, which no attribute map lists. */
@@ -3626,6 +3627,48 @@ static int Html5Normalize(SyMemBackend *pAlloc,const char *zSrc,int nSrc,SyBlob 
 	}
 	return PH7_OK;
 }
+
+/*
+ * php's tree bridge makes every `id` attribute in no namespace an ID as it
+ * converts the finished tree -- in DOCUMENT order, so of two elements sharing
+ * a value the first in the document is the one libxml's table answers, and the
+ * later one still carries the ID flag (xmlAddID refuses a value it holds, so
+ * the flag is set by hand). A template's content is still its children at
+ * this point, which is where php's walk meets it too.
+ */
+static void Html5RegisterIds(xmlDocPtr pDoc)
+{
+	xmlNodePtr pBase = (xmlNodePtr)pDoc,pCur;
+	for( pCur = pBase->children ; pCur ; ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlAttrPtr pAttr;
+			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
+				if( pAttr->ns == 0 && xmlStrEqual(pAttr->name,(const xmlChar *)"id") ){
+					xmlChar *zVal = xmlNodeListGetString(pDoc,pAttr->children,1);
+					if( xmlAddID(0,pDoc,zVal ? zVal : (const xmlChar *)"",pAttr) == 0 ){
+						pAttr->atype = XML_ATTRIBUTE_ID;
+					}
+					if( zVal ){
+						xmlFree(zVal);
+					}
+				}
+			}
+			if( pCur->children ){
+				pCur = pCur->children;
+				continue;
+			}
+		}
+		while( pCur && pCur->next == 0 ){
+			pCur = pCur->parent;
+			if( pCur == pBase ){
+				pCur = 0;
+			}
+		}
+		if( pCur ){
+			pCur = pCur->next;
+		}
+	}
+}
 PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	SyMemBackend *pAlloc,
 	const char *zSrc,int nSrc,
@@ -3730,6 +3773,7 @@ PH7_PRIVATE xmlDocPtr PH7_Html5Parse(
 	if( iFlags & HTML5_NO_DEF_NS ){
 		Html5StripForeignNs(pDoc->children);
 	}
+	Html5RegisterIds(pDoc);
 	SyBlobRelease(&sIn);
 	SyBlobRelease(&sParser.sName);
 	SyBlobRelease(&sParser.sBuf);
