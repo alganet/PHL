@@ -2417,6 +2417,18 @@ static int DomRecvIsModern(ph7_context *pCtx)
 	ph7_class *pModern = DomModernNodeClass(pCtx);
 	return pThis != 0 && pModern != 0 && PH7_VmInstanceOf(pThis->pClass,pModern);
 }
+/* DomCollClass asked of the RECEIVER: php picks the collection class by the
+ * receiver's own family, which a node no real document owns -- a doctype from
+ * Dom\Implementation, held by a scratch document that carries no family --
+ * still has. */
+static const char * DomCollClassFor(ph7_context *pCtx,ph7_class_instance *pDoc,
+	const char *zLegacy,const char *zModern)
+{
+	if( DomRecvIsModern(pCtx) ){
+		return zModern;
+	}
+	return DomCollClass(pDoc,zLegacy,zModern);
+}
 static ph7_class * DomArgNodeBase(ph7_context *pCtx,const char **pzName)
 {
 	if( DomRecvIsModern(pCtx) ){
@@ -15156,7 +15168,7 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 		}
 	}else if( DomNameIs(zName,"childNodes") ){
 		ph7_class_instance *pList = DomNewCollection(pVm,
-			DomCollClass(pDoc,"DOMNodeList","Dom\\NodeList"),pDoc,DNL_CHILD,pThis,0,0,0);
+			DomCollClassFor(pCtx,pDoc,"DOMNodeList","Dom\\NodeList"),pDoc,DNL_CHILD,pThis,0,0,0);
 		if( pList == 0 ){
 			return -1;
 		}
@@ -15167,7 +15179,7 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 			ph7_result_null(pCtx);
 		}else{
 			ph7_class_instance *pMap = DomNewCollection(pVm,
-				DomCollClass(pDoc,"DOMNamedNodeMap","Dom\\NamedNodeMap"),
+				DomCollClassFor(pCtx,pDoc,"DOMNamedNodeMap","Dom\\NamedNodeMap"),
 				pDoc,DNL_CHILD,pThis,0,0,0);
 			if( pMap == 0 ){
 				return -1;
@@ -15744,7 +15756,7 @@ static int DomDocTypeProp(ph7_context *pCtx,const char *zName)
 		 * over the same declaration walk, so an entity table and an attribute
 		 * table are no longer the same type. */
 		ph7_class_instance *pMap = DomNewCollection(pCtx->pVm,
-			DomCollClass(DomThisDoc(pCtx),"DOMNamedNodeMap","Dom\\DtdNamedNodeMap"),
+			DomCollClassFor(pCtx,DomThisDoc(pCtx),"DOMNamedNodeMap","Dom\\DtdNamedNodeMap"),
 			DomThisDoc(pCtx),DomNameIs(zName,"notations") ? DNL_NOTS : DNL_ENTS,
 			PH7_ContextThis(pCtx),0,0,0);
 		if( pMap ){
@@ -17147,7 +17159,7 @@ DOM_METHOD(vm_builtin_Dom_getElementsByTagName)
 		return PH7_OK;
 	}
 	pList = DomNewCollection(pCtx->pVm,
-		DomCollClass(DomThisDoc(pCtx),"DOMNodeList","Dom\\HTMLCollection"),
+		DomCollClassFor(pCtx,DomThisDoc(pCtx),"DOMNodeList","Dom\\HTMLCollection"),
 		DomThisDoc(pCtx),DNL_GEBTN,pThis,zName,0,0);
 	if( pList == 0 ){
 		return PH7_ContextMemoryError(pCtx);
@@ -17177,7 +17189,7 @@ DOM_METHOD(vm_builtin_Dom_getElementsByTagNameNS)
 		return PH7_OK;
 	}
 	pList = DomNewCollection(pCtx->pVm,
-		DomCollClass(DomThisDoc(pCtx),"DOMNodeList","Dom\\HTMLCollection"),
+		DomCollClassFor(pCtx,DomThisDoc(pCtx),"DOMNodeList","Dom\\HTMLCollection"),
 		DomThisDoc(pCtx),DNL_GEBTNNS,pThis,
 		zName,zUri ? zUri : "",0);
 	if( pList == 0 ){
