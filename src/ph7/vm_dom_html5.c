@@ -4383,6 +4383,114 @@ static void Html5FramesetPastErr(html5_parser *p,const char *zName)
 		Html5TagErr(p,"unexpected-token");
 	}
 }
+/* h1 to h6 */
+static int Html5IsHeading(const char *z)
+{
+	return z && (z[0] == 'h' || z[0] == 'H') && z[1] >= '1' && z[1] <= '6' && z[2] == 0;
+}
+/*
+ * Is an element of this name (any heading, for a heading) in scope?
+ * bList adds `ol`/`ul` to the scope's stops (list item scope), bButton adds
+ * `button` (button scope).
+ */
+static int Html5ScopeHas(html5_parser *p,const char *zName,int bList,int bButton)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	int bHead = Html5IsHeading(zName);
+	while( n-- > 0 ){
+		const char *zOpen = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return 0;
+		}
+		if( bHead ? Html5IsHeading(zOpen) : Html5Eq(zOpen,zName) ){
+			return 1;
+		}
+		if( HTML5_IN(azHtml5Scope,zOpen)
+		 || (bList && (Html5Eq(zOpen,"ol") || Html5Eq(zOpen,"ul")))
+		 || (bButton && Html5Eq(zOpen,"button")) ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/* Where the current node will be once the implied end tags are generated
+ * (all of them but zExcept's): a stack index, or -1. */
+static int Html5ImpliedTop(html5_parser *p,const char *zExcept)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int i = (int)SySetUsed(&p->sOpen) - 1;
+	while( i >= 0 && apStack[i] != p->pFloor
+	 && HTML5_IN(azHtml5ImpliedEnd,(const char *)apStack[i]->name)
+	 && !(zExcept && Html5Eq((const char *)apStack[i]->name,zExcept)) ){
+		i--;
+	}
+	return i;
+}
+/*
+ * The body's parse errors for an end tag, asked before the tree moves: an
+ * element the tag names that is not in its scope -- or, for any other end
+ * tag, a special element met first -- is unexpected-closed-token; one that is
+ * there but would not be the current node once the implied end tags are
+ * generated is unexpected-element-in-open-elements-stack. A table, a template
+ * or a select open answers by rules of its own, and a formatting name is the
+ * adoption agency's.
+ */
+static void Html5BodyEndErr(html5_parser *p,const char *zName)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen),i,bIn;
+	const char *zExcept = 0;
+	if( Html5TableOpen(p) || Html5OpenDepth(p,"select") >= 0
+	 || HTML5_IN(azHtml5Fmt,zName) ){
+		return;
+	}
+	if( Html5Eq(zName,"form") ){
+		if( p->pForm == 0 || !Html5InScope(p,p->pForm) ){
+			Html5TagErr(p,"unexpected-closed-token");
+		}else if( (i = Html5ImpliedTop(p,0)) < 0 || apStack[i] != p->pForm ){
+			Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+		}
+		return;
+	}
+	if( Html5Eq(zName,"p") ){
+		bIn = Html5ScopeHas(p,zName,FALSE,TRUE);
+		zExcept = zName;
+	}else if( Html5Eq(zName,"li") ){
+		bIn = Html5ScopeHas(p,zName,TRUE,FALSE);
+		zExcept = zName;
+	}else if( Html5Eq(zName,"dd") || Html5Eq(zName,"dt") ){
+		bIn = Html5ScopeHas(p,zName,FALSE,FALSE);
+		zExcept = zName;
+	}else if( Html5IsHeading(zName) || HTML5_IN(azHtml5BlockEnd,zName)
+	 || Html5Eq(zName,"applet") || Html5Eq(zName,"marquee") || Html5Eq(zName,"object") ){
+		bIn = Html5ScopeHas(p,zName,FALSE,FALSE);
+	}else{
+		/* any other end tag: the walk out from the current node */
+		for( i = n - 1 ; i >= 0 && apStack[i] != p->pFloor ; --i ){
+			const char *zOpen = (const char *)apStack[i]->name;
+			if( Html5Eq(zOpen,zName) ){
+				if( Html5ImpliedTop(p,zName) != i ){
+					Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+				}
+				return;
+			}
+			if( HTML5_IN(azHtml5Special,zOpen) ){
+				Html5TagErr(p,"unexpected-closed-token");
+				return;
+			}
+		}
+		return;
+	}
+	if( !bIn ){
+		Html5TagErr(p,"unexpected-closed-token");
+		return;
+	}
+	i = Html5ImpliedTop(p,zExcept);
+	if( i < 0 || !Html5Eq((const char *)apStack[i]->name,zName) ){
+		Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+	}
+}
 static int Html5Dispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
@@ -5236,6 +5344,7 @@ static int Html5Dispatch(html5_parser *p)
 			SySetReset(&p->sAttr);
 			return 1;
 		}
+		Html5BodyEndErr(p,zName);
 		/*
 		 * `</p>` is the other one, and it opens an element only when there is
 		 * no `<p>` in BUTTON scope to close -- which is why `</p>` written
