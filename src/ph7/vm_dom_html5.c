@@ -3873,6 +3873,7 @@ static int Html5ForeignDispatch(html5_parser *p)
  * the first `zOne`/`zTwo` it reaches, and stopping at a special element that
  * is not one of the three a list item is allowed to sit inside.
  */
+static void Html5GenImplied(html5_parser *p,const char *zExcept);
 static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo)
 {
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
@@ -3883,6 +3884,12 @@ static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo
 			return;
 		}
 		if( Html5Eq(zTop,zOne) || Html5Eq(zTop,zTwo) ){
+			xmlNodePtr pCur;
+			Html5GenImplied(p,zTop);
+			pCur = Html5Top(p);
+			if( pCur == 0 || !Html5Eq((const char *)pCur->name,zTop) ){
+				Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+			}
 			while( (int)SySetUsed(&p->sOpen) > n ){
 				Html5Pop(p);
 			}
@@ -3939,6 +3946,12 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	if( HTML5_IN(azHtml5ClosesP,zName)
 	 && !(p->bQuirks && Html5Eq(zName,"table"))
 	 && Html5NameInScopeEx(p,"p",TRUE) ){
+		xmlNodePtr pCur;
+		Html5GenImplied(p,"p");
+		pCur = Html5Top(p);
+		if( pCur == 0 || !Html5Eq((const char *)pCur->name,"p") ){
+			Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+		}
 		Html5PopTo(p,"p");
 	}
 	/* A button does not nest in a button: one already in scope is closed,
@@ -3995,6 +4008,7 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 		xmlNodePtr pTop = Html5Top(p);
 		if( pTop && pTop->name[0] == 'h' && pTop->name[1] >= '1'
 		 && pTop->name[1] <= '6' && pTop->name[2] == 0 ){
+			Html5TagErr(p,"unexpected-element-in-open-elements-stack");
 			Html5Pop(p);
 		}
 	}
