@@ -18230,7 +18230,9 @@ static int DomSetNodeProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 			return DOM_SET_DONE;
 		}
 		if( DomValueWritable(pNode,bValue) ){
-			DomSetContent(pCtx,pNd->pShell,pNode,(const char *)SyBlobData(&sVal),bValue);
+			/* (the modern attribute's nodeValue is as literal as its value) */
+			DomSetContent(pCtx,pNd->pShell,pNode,(const char *)SyBlobData(&sVal),
+				bValue && !bModern);
 		}
 		SyBlobRelease(&sVal);
 		return DOM_SET_DONE;
@@ -18435,7 +18437,12 @@ static int DomSetContentProp(ph7_context *pCtx,const char *zOwner,const char *zP
 }
 static int DomSetAttrProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int *pRc)
 {
-	int rc = DomSetContentProp(pCtx,"DOMAttr","value",zName,pVal,TRUE,pRc);
+	/* php 8.4's attribute takes its value LITERALLY -- `'&amp;'` is five
+	 * characters there, and `'&'` no unterminated reference -- where the 2004
+	 * one parses entity references; and its declaration is Dom\Attr's */
+	int bModern = DomThisModern(pCtx);
+	int rc = DomSetContentProp(pCtx,bModern ? "Dom\\Attr" : "DOMAttr","value",zName,pVal,
+		!bModern,pRc);
 	return rc != DOM_SET_UNKNOWN ? rc : DomSetNodeProp(pCtx,zName,pVal,pRc);
 }
 static int DomSetCharProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int *pRc)
