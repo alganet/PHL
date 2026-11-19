@@ -6605,8 +6605,20 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 	 * door -- `$el->setAttributeNode(new DOMAttr('k','v'))` is how a built
 	 * attribute reaches a real document. */
 	DomAdoptIntoRecv(pCtx,apArg[0],DomObjArg(apArg[0]));
-	pOld = DomAttrByNs(pElem,pAttr->ns ? pAttr->ns->href : 0,(const char *)pAttr->name);
-	SXUNUSED(bNS);
+	if( !bNS && pAttr->ns && !DomThisModern(pCtx) ){
+		/* The 2004 tree's plain door asks xmlHasProp(): a namespaced attribute
+		 * is matched by its LOCAL name in any namespace, so a second
+		 * `foo:hello` from another namespace replaces the first (and hands it
+		 * back). The NS door, an attribute in no namespace, and php 8.4's tree
+		 * (whose two doors are one) match the name in that namespace. A DTD
+		 * default is no attribute to replace. */
+		pOld = xmlHasProp(pElem,pAttr->name);
+		if( pOld && pOld->type != XML_ATTRIBUTE_NODE ){
+			pOld = 0;
+		}
+	}else{
+		pOld = DomAttrByNs(pElem,pAttr->ns ? pAttr->ns->href : 0,(const char *)pAttr->name);
+	}
 	if( pOld == pAttr ){
 		/* Already this element's, under this spelling: php does nothing at all
 		 * and answers null rather than handing the node back to itself. */
