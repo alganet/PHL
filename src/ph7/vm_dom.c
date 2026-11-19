@@ -8652,18 +8652,18 @@ static int DomHasEncodedNul(const char *z,int n)
  * bVerbatim: libxml is to know the file by the path AS WRITTEN rather than by
  * its canonical absolute name -- loadHTMLFile's rule (see its call).
  */
-static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const char *zFn,
-	SyBlob *pBody,SyBlob *pPath,int bVerbatim)
+/*
+ * The name php's dom_get_valid_file_path() gives a source: a LOCAL file uri
+ * names the path it carries, a plain path is made absolute and canonical, and
+ * anything else -- a url, a stream path, or bVerbatim -- is passed as given.
+ */
+static void DomValidFilePath(ph7_context *pCtx,const char *zFile,int nFile,int bVerbatim,
+	SyBlob *pPath)
 {
-	ph7_vm *pVm = pCtx->pVm;
-	const ph7_io_stream *pStream;
-	void *pHandle;
-	int bBasedir,bAbsent = 0;
 	int nScheme = PH7_VmUrlSchemeLen(zFile,nFile);
 	if( !bVerbatim && nFile >= (int)sizeof("file:///")-1
 	 && SyStrnicmp(zFile,"file:///",sizeof("file:///")-1) == 0 ){
-		/* php's _dom_get_valid_file_path: a LOCAL file uri names the path it
-		 * carries, resolved like any other -- `file:///a/b` is `/a/b` */
+		/* `file:///a/b` is `/a/b` */
 		DomAbsPath(pCtx,zFile + sizeof("file://")-1,pPath);
 	}else if( !bVerbatim && nFile >= (int)sizeof("file://localhost/")-1
 	 && SyStrnicmp(zFile,"file://localhost/",sizeof("file://localhost/")-1) == 0 ){
@@ -8671,12 +8671,21 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	}else if( bVerbatim || nScheme > 0 || DomIsStreamPath(zFile) ){
 		/* (a url is libxml's name for itself, never a path to make absolute --
 		 * a file uri naming another host included) */
-		SyBlobInit(pPath,&pVm->sAllocator);
+		SyBlobInit(pPath,&pCtx->pVm->sAllocator);
 		SyBlobAppend(pPath,zFile,(sxu32)nFile);
 		SyBlobNullAppend(pPath);
 	}else{
 		DomAbsPath(pCtx,zFile,pPath);
 	}
+}
+static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const char *zFn,
+	SyBlob *pBody,SyBlob *pPath,int bVerbatim)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const ph7_io_stream *pStream;
+	void *pHandle;
+	int bBasedir,bAbsent = 0;
+	DomValidFilePath(pCtx,zFile,nFile,bVerbatim,pPath);
 	if( DomHasEncodedNul(zFile,nFile) ){
 		/* php's libxml opener refuses a percent-encoded NUL before it stats or
 		 * opens anything, and libxml then reports the load it could not make */
@@ -15428,6 +15437,8 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 	 * it acts on -- "write the schema's default values into the document". */
 	int bCreate = iKind == DOM_VAL_SCHEMA && nArg > 1
 		&& (ph7_value_to_int(apArg[1]) & XML_SCHEMA_VAL_VC_I_CREATE) != 0;
+	SyBlob sValidPath;
+	int bValidPath = 0;
 	if( !DomValidateArg(pCtx,nArg,apArg,bFile,zFn,&zSrc,&nSrc,&rc) ){
 		return rc;
 	}
@@ -15446,12 +15457,23 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 	 * "in <file>, line: n"), and a schema that will not even parse arrives as
 	 * libxml's own multi-line report. The raw window is that channel, with the
 	 * structured handler kept for libxml_use_internal_errors() alone. */
+	if( bFile ){
+		/* php loads the schema by the name dom_get_valid_file_path() gives it,
+		 * which is also the one its diagnostics carry */
+		DomValidFilePath(pCtx,zSrc,nSrc,0,&sValidPath);
+		zSrc = (const char *)SyBlobData(&sValidPath);
+		bValidPath = 1;
+	}
 	nMark = PH7_LibxmlCaptureBeginRaw(pVm);
 	if( iKind == DOM_VAL_SCHEMA ){
 		xmlSchemaParserCtxtPtr pParser = bFile ? xmlSchemaNewParserCtxt(zSrc)
 		                                       : xmlSchemaNewMemParserCtxt(zSrc,nSrc);
 		xmlSchemaPtr pSchema;
 		xmlSchemaValidCtxtPtr pValid;
+		if( bValidPath ){
+			SyBlobRelease(&sValidPath);   /* the context keeps its own copy */
+			bValidPath = 0;
+		}
 		if( pParser == 0 ){
 			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
 			ph7_result_bool(pCtx,0);
@@ -15487,6 +15509,10 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		                                        : xmlRelaxNGNewMemParserCtxt(zSrc,nSrc);
 		xmlRelaxNGPtr pSchema;
 		xmlRelaxNGValidCtxtPtr pValid;
+		if( bValidPath ){
+			SyBlobRelease(&sValidPath);   /* the context keeps its own copy */
+			bValidPath = 0;
+		}
 		if( pParser == 0 ){
 			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
 			ph7_result_bool(pCtx,0);
