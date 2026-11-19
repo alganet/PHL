@@ -4066,6 +4066,23 @@ static const char * DomModernLocateNs(xmlNodePtr pNode,const char *zPrefix)
 				return (pNs->href && pNs->href[0]) ? (const char *)pNs->href : 0;
 			}
 		}
+		{
+			/* ...and an attribute the HTML parser kept IN the xmlns namespace
+			 * (`xmlns:p` naming another URI than the binding beside it) */
+			xmlAttrPtr pAttr;
+			for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
+				if( pAttr->ns == 0 || pAttr->ns->href == 0
+				 || !xmlStrEqual(pAttr->ns->href,(const xmlChar *)"http://www.w3.org/2000/xmlns/") ){
+					continue;
+				}
+				if( zPrefix ? (pAttr->ns->prefix != 0 && xmlStrEqual(pAttr->name,(const xmlChar *)zPrefix))
+				            : (pAttr->ns->prefix == 0 && xmlStrEqual(pAttr->name,(const xmlChar *)"xmlns")) ){
+					const char *zVal = (pAttr->children && pAttr->children->content)
+						? (const char *)pAttr->children->content : "";
+					return zVal[0] ? zVal : 0;
+				}
+			}
+		}
 	}
 	return 0;
 }
@@ -4083,6 +4100,17 @@ static const char * DomModernLocatePrefix(xmlNodePtr pElem,const char *zUri)
 			if( pNs->prefix && DomNsIsSpelt(pNs)
 			 && xmlStrEqual(pNs->href,(const xmlChar *)zUri) ){
 				return (const char *)pNs->prefix;
+			}
+		}
+		{
+			xmlAttrPtr pAttr;
+			for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
+				if( pAttr->ns && pAttr->ns->prefix && pAttr->ns->href
+				 && xmlStrEqual(pAttr->ns->href,(const xmlChar *)"http://www.w3.org/2000/xmlns/")
+				 && pAttr->children && pAttr->children->content
+				 && xmlStrEqual(pAttr->children->content,(const xmlChar *)zUri) ){
+					return (const char *)pAttr->name;
+				}
 			}
 		}
 	}
@@ -5119,6 +5147,15 @@ static void DomNsMarkMinted(xmlNsPtr pNs)
 PH7_PRIVATE void PH7_DomNsMarkUnspelt(xmlNsPtr pNs)
 {
 	DomNsMarkMinted(pNs);
+}
+/* ...and an ATTRIBUTE's binding the parser has to give a name no element can
+ * declare (an `xmlns:xlink` naming another URI than the binding already
+ * there): free-standing and parked on the document, as the factory's are. */
+static xmlNsPtr DomNsForCreateModernAttr(xmlNodePtr pAttr,const char *zUri,
+	const xmlChar *zPrefix);
+PH7_PRIVATE xmlNsPtr PH7_DomNsForParsedAttr(xmlNodePtr pAttr,const char *zUri,const char *zPrefix)
+{
+	return DomNsForCreateModernAttr(pAttr,zUri,(const xmlChar *)zPrefix);
 }
 /* Is this a declaration the document spells, and so one php's map lists? */
 static int DomNsIsSpelt(xmlNsPtr pNs)
@@ -9122,7 +9159,11 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 			}
 			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
 				xmlNsPtr pNs = pAttr->ns, pUse, pMint = 0;
-				if( pNs == 0 || pNs->href == 0 ){
+				if( pNs == 0 || pNs->href == 0
+				 || xmlStrEqual(pNs->href,(const xmlChar *)DOM_XMLNS_NS_URI) ){
+					/* ...and an attribute IN the xmlns namespace (one the
+					 * HTML parser kept as an attribute) is bound by name,
+					 * as `xml:` is: written `xmlns:<local>` or `xmlns` */
 					continue;
 				}
 				if( pNs->prefix != 0 ){
@@ -9473,8 +9514,9 @@ static int DomXmlSerOwnDecl(xmlNodePtr pElem,xmlNsPtr pNs)
 static int DomXmlSerAttrDecl(xmlNodePtr pElem,xmlNsPtr pNs)
 {
 	xmlAttrPtr pAttr;
-	if( pNs->prefix == 0 || DomXmlSerOwnDecl(pElem,pNs) ){
-		return 0;
+	if( pNs->prefix == 0 || DomXmlSerOwnDecl(pElem,pNs)
+	 || (pNs->href && xmlStrEqual(pNs->href,(const xmlChar *)DOM_XMLNS_NS_URI)) ){
+		return 0;   /* (the xmlns namespace is bound by name, never declared) */
 	}
 	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
 		if( pAttr->ns == pNs ){
@@ -21284,6 +21326,23 @@ static void DomHtmlAttrName(SyBlob *pOut,xmlAttrPtr pAttr)
 	}
 	DomHtmlPutX(pOut,pAttr->name);
 }
+static void DomHtmlDumpDecls(SyBlob *pOut,xmlNodePtr pElem,xmlAttrPtr pAfter)
+{
+	xmlNsPtr pNs;
+	for( pNs = DomNsAnchoredNext(pElem,pAfter,0) ; pNs ; pNs = DomNsAnchoredNext(pElem,pAfter,pNs) ){
+		if( pNs->href == 0 ){
+			continue;
+		}
+		DomHtmlPut(pOut," xmlns");
+		if( pNs->prefix ){
+			DomHtmlPut(pOut,":");
+			DomHtmlPutX(pOut,pNs->prefix);
+		}
+		DomHtmlPut(pOut,"=\"");
+		DomHtmlEscape(pOut,pNs->href,1);
+		DomHtmlPut(pOut,"\"");
+	}
+}
 static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode);
 static void DomHtmlDumpKids(SyBlob *pOut,xmlNodePtr pNode)
 {
@@ -21307,25 +21366,12 @@ static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode)
 			DomHtmlPut(pOut,":");
 		}
 		DomHtmlPutX(pOut,pNode->name);
-		{
-			/* the declarations the document SPELLS are attributes to php's
-			 * serializer (a parsed foreign `xmlns`, one written through the
-			 * xmlns door); the ones minted to bind a name are not written */
-			xmlNsPtr pNs;
-			for( pNs = pNode->nsDef ; pNs ; pNs = pNs->next ){
-				if( !DomNsIsSpelt(pNs) || pNs->href == 0 ){
-					continue;
-				}
-				DomHtmlPut(pOut," xmlns");
-				if( pNs->prefix ){
-					DomHtmlPut(pOut,":");
-					DomHtmlPutX(pOut,pNs->prefix);
-				}
-				DomHtmlPut(pOut,"=\"");
-				DomHtmlEscape(pOut,pNs->href,1);
-				DomHtmlPut(pOut,"\"");
-			}
-		}
+		/* the declarations the document SPELLS are attributes to php's
+		 * serializer (a parsed foreign `xmlns`, one written through the xmlns
+		 * door), each where the attribute map has it -- the map's head, then
+		 * the ones following each attribute; the ones minted to bind a name
+		 * are not written */
+		DomHtmlDumpDecls(pOut,pNode,0);
 		for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
 			xmlNodePtr pVal;
 			DomHtmlPut(pOut," ");
@@ -21348,6 +21394,7 @@ static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode)
 				}
 			}
 			DomHtmlPut(pOut,"\"");
+			DomHtmlDumpDecls(pOut,pNode,pAttr);
 		}
 		DomHtmlPut(pOut,">");
 		if( bHtml && DomHtmlNameIn(azDomHtmlVoid,SX_ARRAYSIZE(azDomHtmlVoid),pNode->name) ){

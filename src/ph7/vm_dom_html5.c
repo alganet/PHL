@@ -10,6 +10,7 @@
 /* Defined beside the DOM's own namespace bookkeeping: a binding the ENGINE
  * minted to name something, which no attribute map lists. */
 PH7_PRIVATE void PH7_DomNsMarkUnspelt(xmlNsPtr pNs);
+PH7_PRIVATE xmlNsPtr PH7_DomNsForParsedAttr(xmlNodePtr pAttr,const char *zUri,const char *zPrefix);
 
 /*
  * The named character references, as php's own `get_html_translation_table()`
@@ -154,6 +155,7 @@ static sxu32 Html5EntLookup(const char *zName)
 #define HTML5_SVG_NS   "http://www.w3.org/2000/svg"
 #define HTML5_MATH_NS  "http://www.w3.org/1998/Math/MathML"
 #define HTML5_XLINK_NS "http://www.w3.org/1999/xlink"
+#define HTML5_XMLNS_NS "http://www.w3.org/2000/xmlns/"
 #define HTML5_XML_NS   "http://www.w3.org/XML/1998/namespace"
 /* ...as the three answers to "which rules does this element parse under". */
 #define HTML5_NSK_HTML 0
@@ -2370,6 +2372,32 @@ static const char * Html5TableFix(const char *zName,const html5_fix *aTab,int nT
  * move into a real namespace instead of staying a name with a colon in it.
  * Anything else -- `foo:bar` included -- is stored verbatim.
  */
+/* A declaration the source SPELLS sits where it was spelled: the HTML parser
+ * keeps attribute order, so it goes after the last attribute stored so far
+ * (the map anchor the DOM keeps in the spare field; none is the head), and to
+ * the END of the element's declaration list, so that two spelt after the same
+ * attribute keep their source order too. */
+static void Html5SpellDecl(xmlNodePtr pEl,xmlNsPtr pNs)
+{
+	xmlAttrPtr pLast = pEl->properties;
+	xmlNsPtr *ppNs;
+	if( pNs == 0 ){
+		return;
+	}
+	while( pLast && pLast->next ){
+		pLast = pLast->next;
+	}
+	pNs->_private = (void *)pLast;
+	for( ppNs = &pEl->nsDef ; *ppNs ; ppNs = &(*ppNs)->next ){
+		if( *ppNs == pNs ){
+			*ppNs = pNs->next;
+			break;
+		}
+	}
+	for( ppNs = &pEl->nsDef ; *ppNs ; ppNs = &(*ppNs)->next ){}
+	*ppNs = pNs;
+	pNs->next = 0;
+}
 static void Html5AddAttrsForeign(html5_parser *p,xmlNodePtr pEl,int iKind)
 {
 	html5_attr *aAttr = (html5_attr *)SySetBasePtr(&p->sAttr);
@@ -2399,11 +2427,32 @@ static void Html5AddAttrsForeign(html5_parser *p,xmlNodePtr pEl,int iKind)
 				}
 			}
 			if( pNs && pNs->href && xmlStrEqual(pNs->href,(const xmlChar *)zVal) ){
-				pNs->_private = 0;   /* spelled after all */
+				/* spelled after all -- and where the source spelled it */
+				Html5SpellDecl(pEl,pNs);
 				continue;
 			}
 			if( pNs == 0 && zDeclPfx != 0 && xmlStrEqual((const xmlChar *)zVal,(const xmlChar *)HTML5_XLINK_NS) ){
-				xmlNewNs(pEl,(const xmlChar *)zVal,(const xmlChar *)zDeclPfx);
+				Html5SpellDecl(pEl,xmlNewNs(pEl,(const xmlChar *)zVal,(const xmlChar *)zDeclPfx));
+				continue;
+			}
+			/* ...and one naming ANOTHER URI is still the table's: an
+			 * attribute in the xmlns namespace (`xmlns:xlink` is prefix
+			 * xmlns, local xlink; `xmlns` is local xmlns), which no element
+			 * declaration can stand for beside the binding it contradicts. */
+			{
+				const char *zXLocal = zDeclPfx ? "xlink" : "xmlns";
+				xmlAttrPtr pAttr;
+				if( xmlHasNsProp(pEl,(const xmlChar *)zXLocal,(const xmlChar *)HTML5_XMLNS_NS) ){
+					continue;
+				}
+				pAttr = xmlNewNsProp(pEl,0,(const xmlChar *)zXLocal,(const xmlChar *)zVal);
+				if( pAttr ){
+					xmlNsPtr pXNs = PH7_DomNsForParsedAttr((xmlNodePtr)pAttr,HTML5_XMLNS_NS,
+						zDeclPfx ? "xmlns" : 0);
+					if( pXNs ){
+						pAttr->ns = pXNs;
+					}
+				}
 				continue;
 			}
 		}
