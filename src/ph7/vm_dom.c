@@ -10622,7 +10622,7 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
  * its content.
  */
 static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pCtxNode,
-	const char *zIn,int nIn)
+	const char *zIn,int nIn,int bBodyCtx)
 {
 	ph7_vm *pVm = pCtx->pVm;
 	xmlDocPtr pDst = pCtxNode->doc;
@@ -10630,7 +10630,7 @@ static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlN
 	xmlDocPtr pTmp;
 	const char *zName = "body",*zHref = DOM_XHTML_NS;
 	sxu32 nMark;
-	if( pCtxNode->type == XML_ELEMENT_NODE ){
+	if( pCtxNode->type == XML_ELEMENT_NODE && !bBodyCtx ){
 		zName = (const char *)pCtxNode->name;
 		zHref = (pCtxNode->ns && pCtxNode->ns->href) ? (const char *)pCtxNode->ns->href : "";
 	}
@@ -10737,7 +10737,17 @@ DOM_METHOD(vm_builtin_Dom_Element_insertAdjacentHTML)
 		return DomThrow(pCtx,DOM_ERR_NO_MOD);
 	}
 	zIn = nArg > 1 ? ph7_value_to_string(apArg[1],&nIn) : "";
-	pList = DomParseFragment(pCtx,pCtxNode,zIn,nIn,&bOk);
+	if( pNode->doc && pNode->doc->type == XML_HTML_DOCUMENT_NODE ){
+		/* An HTML document parses the chunk as HTML, like the other two
+		 * writers. The context is a `body` -- not the node itself -- when it
+		 * is no element (a fragment parent) or when it is the document's own
+		 * `html` element, the substitution only this door makes. */
+		int bBody = pCtxNode->type != XML_ELEMENT_NODE
+			|| (DomNodeIsHtmlNs(pCtxNode) && xmlStrEqual(pCtxNode->name,(const xmlChar *)"html"));
+		pList = DomParseHtmlFragment(pCtx,pNd->pShell,pCtxNode,zIn,nIn,bBody);
+	}else{
+		pList = DomParseFragment(pCtx,pCtxNode,zIn,nIn,&bOk);
+	}
 	if( pList == 0 ){
 		return PH7_OK;            /* refused, or a chunk with nothing in it */
 	}
@@ -16520,7 +16530,7 @@ static int DomHtmlMixinWrite(ph7_context *pCtx,int bInner,ph7_value *pVal,int *p
 	}
 	if( pNode->doc && pNode->doc->type == XML_HTML_DOCUMENT_NODE ){
 		pList = DomParseHtmlFragment(pCtx,pNd->pShell,pCtxNode,(const char *)SyBlobData(&sVal),
-			(int)SyBlobLength(&sVal));
+			(int)SyBlobLength(&sVal),FALSE);
 		bOk = 1;
 	}else{
 		pList = DomParseFragment(pCtx,pCtxNode,(const char *)SyBlobData(&sVal),
