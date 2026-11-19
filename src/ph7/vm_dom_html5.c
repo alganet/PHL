@@ -3206,13 +3206,32 @@ static void Html5TemplateStart(html5_parser *p)
  * have popped whatever else was open -- `</template>` written in a head with no
  * template closed the HEAD and sent the rest of it into the body.
  */
+/* The end tags `</template>` generates THOROUGHLY before it asks its question. */
+static const char * const azHtml5ImpliedThorough[] = {
+	"caption","colgroup","dd","dt","li","optgroup","option","p","rb","rp","rt","rtc",
+	"tbody","td","tfoot","th","thead","tr"
+};
 static void Html5TemplateEnd(html5_parser *p)
 {
 	int *aMode;
 	sxu32 n;
+	int i;
+	xmlNodePtr *apStack;
 	if( Html5OpenDepth(p,"template") < 0 ){
 		Html5TagErr(p,"template-closed-token-without-opening-in-head-mode");
 		return;
+	}
+	/*
+	 * Once every implied end tag is generated the template must be the
+	 * current node; anything else still open inside it (a <div>, a <b>, a
+	 * table) is a parse error. The pop below closes all of it either way.
+	 */
+	apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	for( i = (int)SySetUsed(&p->sOpen) - 1 ; i >= 0
+	 && HTML5_IN(azHtml5ImpliedThorough,(const char *)apStack[i]->name) ; --i ){
+	}
+	if( i < 0 || !Html5Eq((const char *)apStack[i]->name,"template") ){
+		Html5TagErr(p,"template-element-is-not-current-in-head-mode");
 	}
 	Html5PopTo(p,"template");
 	Html5FmtClearToMarker(p);
