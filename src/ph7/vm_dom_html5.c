@@ -3966,6 +3966,30 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	if( Html5Eq(zName,"hr") && Html5NameInScope(p,"select") ){
 		Html5GenImplied(p,0);
 	}
+	/*
+	 * A ruby's annotations are siblings: with a ruby in scope, an `<rb>` or
+	 * `<rtc>` closes whatever implied element is open (an `<rt>`, an `<rp>`,
+	 * an `<rtc>`), and an `<rt>` or `<rp>` the same but for an `<rtc>`, which
+	 * it goes inside. lexbor then asks about the current node whether or not
+	 * a ruby was in scope -- and for `<rt>`/`<rp>` asks "not an rtc OR not a
+	 * ruby", which no node passes -- under its own name for it.
+	 */
+	if( Html5Eq(zName,"rb") || Html5Eq(zName,"rtc") ){
+		xmlNodePtr pTop;
+		if( Html5NameInScope(p,"ruby") ){
+			Html5GenImplied(p,0);
+		}
+		pTop = Html5Top(p);
+		if( pTop == 0 || !Html5Eq((const char *)pTop->name,"ruby") ){
+			Html5TagErr(p,"missing-element-in-open-elements-stack");
+		}
+	}
+	if( Html5Eq(zName,"rt") || Html5Eq(zName,"rp") ){
+		if( Html5NameInScope(p,"ruby") ){
+			Html5GenImplied(p,"rtc");
+		}
+		Html5TagErr(p,"missing-element-in-open-elements-stack");
+	}
 	if( zName[0] == 'h' && zName[1] >= '1' && zName[1] <= '6'
 	 && zName[2] == 0 ){
 		xmlNodePtr pTop = Html5Top(p);
