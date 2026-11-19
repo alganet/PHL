@@ -15668,6 +15668,37 @@ static void DomSeverHeld(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pNode)
 	SyMemBackendFree(&pVm->sAllocator,pNd);
 	DomSetSlotNull(&(*pVm),pObj,DOM_RES,sizeof(DOM_RES)-1);
 }
+/* ...and a DOMNameSpaceNode standing on one of pElem's declarations: the
+ * handle every such object shares (the identity cache's xmlNs entry) takes a
+ * private copy of the declaration, parked on the document, so the object goes
+ * on answering its prefix and URI as php's copy does -- its owner element is
+ * cut loose with the rest, which is what makes its parentNode null. */
+static void DomSeverNsHandles(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pElem)
+{
+	xmlNsPtr pNs;
+	if( pCache == 0 ){
+		return;
+	}
+	for( pNs = pElem->nsDef ; pNs ; pNs = pNs->next ){
+		ph7_hashmap_node *pEntry = 0;
+		ph7_value sKey;
+		PH7_MemObjInitFromInt(&(*pVm),&sKey,(sxi64)(sxuptr)pNs);
+		if( PH7_HashmapLookup(pCache,&sKey,&pEntry) == SXRET_OK && pEntry ){
+			ph7_value *pHit = HashmapExtractNodeValue(pEntry);
+			if( pHit && (pHit->iFlags & MEMOBJ_RES) && pHit->x.pOther ){
+				phl_domnode *pRes = (phl_domnode *)pHit->x.pOther;
+				xmlNsPtr pCopy = xmlNewNs(0,pNs->href,pNs->prefix);
+				if( pCopy ){
+					pCopy->_private = pNs->_private;
+					DomNsPark(pElem,pCopy);
+					pRes->pNode = (void *)pCopy;
+				}
+				PH7_HashmapUnlinkNode(pEntry,TRUE);
+			}
+		}
+		PH7_MemObjRelease(&sKey);
+	}
+}
 static void DomSeverAttrs(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pElem)
 {
 	xmlAttrPtr pAttr;
@@ -15698,6 +15729,7 @@ static void DomXIncludeSever(ph7_vm *pVm,ph7_hashmap *pCache,xmlDocPtr pDoc)
 				DomSeverHeld(pVm,pCache,pIn);
 				if( pIn->type == XML_ELEMENT_NODE ){
 					DomSeverAttrs(pVm,pCache,pIn);
+					DomSeverNsHandles(pVm,pCache,pIn);
 				}
 				pIn = DomWalkNext(pIn,pCur);
 			}
@@ -18066,7 +18098,9 @@ static int DomNsNodeProp(ph7_context *pCtx,const char *zName)
 		return 1;
 	}
 	if( DomNameIs(zName,"parentNode") || DomNameIs(zName,"parentElement") ){
-		DomResultWrap(pCtx,pOwner);
+		/* an owner cut loose from its node (an XInclude pass freed it) is no
+		 * parent any more: php answers null */
+		DomResultWrap(pCtx,(pOwnerNd && pOwnerNd->pNode) ? pOwner : 0);
 		return 1;
 	}
 	return 0;
