@@ -18478,6 +18478,33 @@ static int DomSetModernDocProp(ph7_context *pCtx,const char *zName,ph7_value *pV
 {
 	xmlNodePtr pRoot = pDoc ? xmlDocGetRootElement(pDoc) : 0;
 	phl_domnode *pNd = DomThisNode(pCtx);
+	if( DomNameIs(zName,"xmlVersion") ){
+		/* php 8.4's XML document declares the name `string` (the 2004 one's is
+		 * ?string, and takes any bytes) and writes only the two versions XML
+		 * has: anything else -- "1", "1.10", a NUL -- is refused and the
+		 * declaration keeps what it said */
+		SyBlob sVal;
+		const char *zNew;
+		sxu32 nNew;
+		if( DomWriteText(pCtx,"Dom\\XMLDocument",zName,"string",pVal,&sVal,pRc) == 0 ){
+			return DOM_SET_DONE;
+		}
+		zNew = (const char *)SyBlobData(&sVal);
+		nNew = SyBlobLength(&sVal);
+		if( nNew != 3 || (SyMemcmp(zNew,"1.0",3) != 0 && SyMemcmp(zNew,"1.1",3) != 0) ){
+			SyBlobRelease(&sVal);
+			*pRc = DomPropThrow(pCtx,"ValueError",0,"Invalid XML version");
+			return DOM_SET_DONE;
+		}
+		if( pDoc ){
+			if( pDoc->version ){
+				xmlFree((xmlChar *)pDoc->version);
+			}
+			pDoc->version = xmlStrndup((const xmlChar *)zNew,3);
+		}
+		SyBlobRelease(&sVal);
+		return DOM_SET_DONE;
+	}
 	if( DomNameIs(zName,"body") ){
 		phl_domnode *pNewNd;
 		xmlNodePtr pNew,pOld;
