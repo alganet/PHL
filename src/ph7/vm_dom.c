@@ -20972,15 +20972,27 @@ static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode)
 			}
 		}
 		for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
-			xmlChar *zVal = xmlNodeListGetString(pNode->doc,pAttr->children,1);
+			xmlNodePtr pVal;
 			DomHtmlPut(pOut," ");
 			DomHtmlAttrName(pOut,pAttr);
 			DomHtmlPut(pOut,"=\"");
-			DomHtmlEscape(pOut,zVal ? zVal : (const xmlChar *)"",1);
-			DomHtmlPut(pOut,"\"");
-			if( zVal ){
-				xmlFree(zVal);
+			/* The value child by child, as php's serializer walks it: text
+			 * escaped, and an entity reference written back BY NAME -- a value
+			 * an XML document parsed keeps `&foo;` as a reference node, and
+			 * expanding it against this document (libxml's list-to-string)
+			 * lost it wherever the declaration did not travel along. */
+			for( pVal = pAttr->children ; pVal ; pVal = pVal->next ){
+				if( pVal->type == XML_TEXT_NODE ){
+					if( pVal->content ){
+						DomHtmlEscape(pOut,pVal->content,1);
+					}
+				}else if( pVal->type == XML_ENTITY_REF_NODE ){
+					DomHtmlPut(pOut,"&");
+					DomHtmlEscape(pOut,pVal->name,1);
+					DomHtmlPut(pOut,";");
+				}
 			}
+			DomHtmlPut(pOut,"\"");
 		}
 		DomHtmlPut(pOut,">");
 		if( bHtml && DomHtmlNameIn(azDomHtmlVoid,SX_ARRAYSIZE(azDomHtmlVoid),pNode->name) ){
@@ -21031,6 +21043,13 @@ static void DomHtmlDumpNode(SyBlob *pOut,xmlNodePtr pNode)
 		DomHtmlPut(pOut," ");
 		DomHtmlPutX(pOut,pNode->content);
 		DomHtmlPut(pOut,">");
+		break;
+	case XML_ENTITY_REF_NODE:
+		/* By name, as php's serializer keeps it for XML's sake: its children
+		 * are the declaration, which need not have come along. */
+		DomHtmlPut(pOut,"&");
+		DomHtmlPutX(pOut,pNode->name);
+		DomHtmlPut(pOut,";");
 		break;
 	case XML_DTD_NODE:
 		DomHtmlPut(pOut,"<!DOCTYPE ");
