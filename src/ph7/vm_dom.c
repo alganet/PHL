@@ -17380,6 +17380,17 @@ DOM_METHOD(vm_builtin_Dom_getElementsByClassName)
 #define CSS_P_NOT        6
 #define CSS_P_IS         7
 #define CSS_P_HAS        8
+/* the form and link states, read off the element's name and attributes as php's
+ * adapted lexbor matcher reads them (see CssFormState) */
+#define CSS_P_LINK       9    /* :link and :any-link */
+#define CSS_P_CHECKED    10
+#define CSS_P_DISABLED   11
+#define CSS_P_ENABLED    12
+#define CSS_P_REQUIRED   13
+#define CSS_P_OPTIONAL   14
+#define CSS_P_READWRITE  15
+#define CSS_P_READONLY   16
+#define CSS_P_PLACEHOLD  17
 
 /* how a compound relates to the one on its LEFT; NONE is the leftmost of a
  * complex selector, and a leading combinator there is what makes `:has(> p)`
@@ -17435,10 +17446,15 @@ struct css_sel {
 #define CssStr(P,OFF)    ((const char *)SyBlobData(&(P)->sStr) + (OFF))
 
 /* The name tables the sweep produced. Order inside each is the sweep's. */
-static const char * const azCssTrue[] = { "enabled", "read-only" };
-static const char * const azCssFalse[] = {
-	"hover", "active", "focus", "link", "any-link", "checked", "disabled",
-	"required", "optional", "read-write", "placeholder-shown"
+static const char * const azCssFalse[] = { "hover", "active", "focus" };
+/* ...and the states php evaluates, in CSS_P_LINK.. order (two names share the
+ * first). */
+static const struct { const char *zName; int iOp; } aCssState[] = {
+	{ "link", CSS_P_LINK }, { "any-link", CSS_P_LINK }, { "checked", CSS_P_CHECKED },
+	{ "disabled", CSS_P_DISABLED }, { "enabled", CSS_P_ENABLED },
+	{ "required", CSS_P_REQUIRED }, { "optional", CSS_P_OPTIONAL },
+	{ "read-write", CSS_P_READWRITE }, { "read-only", CSS_P_READONLY },
+	{ "placeholder-shown", CSS_P_PLACEHOLD }
 };
 static const char * const azCssNoSup[] = {
 	"scope", "lang", "dir", "focus-visible", "focus-within", "visited",
@@ -18310,13 +18326,18 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 		return CssFailToken(p);
 	}
 	if( !bFn ){
-		if( CssNameIn(azCssTrue,SX_ARRAYSIZE(azCssTrue),zLow,nLen) ){
-			pOut->iKind = CSS_TRUE;
-			return 1;
-		}
+		sxu32 k;
 		if( CssNameIn(azCssFalse,SX_ARRAYSIZE(azCssFalse),zLow,nLen) ){
 			pOut->iKind = CSS_FALSE;
 			return 1;
+		}
+		for( k = 0 ; k < SX_ARRAYSIZE(aCssState) ; k++ ){
+			if( (int)SyStrlen(aCssState[k].zName) == nLen
+			 && SyMemcmp(aCssState[k].zName,zLow,(sxu32)nLen) == 0 ){
+				pOut->iKind = CSS_PSEUDO;
+				pOut->iOp = aCssState[k].iOp;
+				return 1;
+			}
 		}
 		pOut->iKind = CSS_PSEUDO;
 		if( nLen == 4 && SyMemcmp(zLow,"root",4) == 0 ){
@@ -18943,6 +18964,148 @@ static int CssNameEq(const xmlChar *zHave,const char *zWant,int nWant,int bFold)
 	}
 	return zHave[nWant] == 0;
 }
+/*
+ * The form and link states, as php's adapted lexbor matcher reads them. The
+ * attribute lookup is its own: an HTML element of an HTML document takes the
+ * first attribute whose name matches ASCII case-insensitively, anything else
+ * libxml's xmlHasProp() -- which answers a DTD ATTLIST default too, so a
+ * declared default counts as present -- and a hit in a namespace is no hit at
+ * all. Values are read with entity references resolved. Element names compare
+ * exactly (php's HTML names are lowercase).
+ */
+static int CssFormAttr(xmlNodePtr pEl,const char *zName,xmlChar **pzVal)
+{
+	xmlAttrPtr pAttr = 0;
+	if( pzVal ){
+		*pzVal = 0;
+	}
+	if( DomNodeIsHtmlNs(pEl) && pEl->doc && pEl->doc->type == XML_HTML_DOCUMENT_NODE ){
+		for( pAttr = pEl->properties ; pAttr ; pAttr = pAttr->next ){
+			if( pAttr->name && SyStrnicmp((const char *)pAttr->name,zName,
+				(sxu32)SyStrlen(zName)) == 0 && pAttr->name[SyStrlen(zName)] == 0 ){
+				break;
+			}
+		}
+	}else{
+		pAttr = xmlHasProp(pEl,(const xmlChar *)zName);
+	}
+	if( pAttr == 0 ){
+		return 0;
+	}
+	if( pAttr->type == XML_ATTRIBUTE_DECL ){
+		if( pzVal ){
+			const xmlChar *zDef = ((xmlAttributePtr)pAttr)->defaultValue;
+			*pzVal = xmlStrdup(zDef ? zDef : (const xmlChar *)"");
+		}
+		return 1;
+	}
+	if( pAttr->ns != 0 ){
+		return 0;
+	}
+	if( pzVal ){
+		*pzVal = xmlNodeListGetString(pEl->doc,pAttr->children,1);
+		if( *pzVal == 0 ){
+			*pzVal = xmlStrdup((const xmlChar *)"");
+		}
+	}
+	return 1;
+}
+static int CssHtmlName(xmlNodePtr pEl,const char *zName)
+{
+	return DomNodeIsHtmlNs(pEl) && xmlStrEqual(pEl->name,(const xmlChar *)zName);
+}
+static int CssDisabled(xmlNodePtr pEl)
+{
+	if( !DomNodeIsHtmlNs(pEl) ){
+		return 0;
+	}
+	if( CssFormAttr(pEl,"disabled",0)
+	 && (CssHtmlName(pEl,"button") || CssHtmlName(pEl,"input") || CssHtmlName(pEl,"select")
+	  || CssHtmlName(pEl,"textarea") || CssHtmlName(pEl,"optgroup") || CssHtmlName(pEl,"fieldset")) ){
+		return 1;
+	}
+	if( CssHtmlName(pEl,"fieldset") ){
+		/* A fieldset inside a disabled one is disabled too -- unless it sits in
+		 * that ancestor's FIRST legend. */
+		xmlNodePtr pUp;
+		for( pUp = pEl->parent ; pUp && pUp->type == XML_ELEMENT_NODE ; pUp = pUp->parent ){
+			if( CssHtmlName(pUp,"fieldset") && CssFormAttr(pUp,"disabled",0) ){
+				xmlNodePtr pKid,pIn;
+				for( pKid = pUp->children ; pKid ; pKid = pKid->next ){
+					if( pKid->type == XML_ELEMENT_NODE && CssHtmlName(pKid,"legend") ){
+						for( pIn = pEl ; pIn ; pIn = pIn->parent ){
+							if( pIn == pKid ){
+								return 0;
+							}
+						}
+						return 1;
+					}
+				}
+			}
+		}
+	}
+	return 0;
+}
+static int CssReadWrite(xmlNodePtr pEl)
+{
+	xmlChar *zVal;
+	int bRw;
+	if( !DomNodeIsHtmlNs(pEl) ){
+		return 0;
+	}
+	if( CssHtmlName(pEl,"input") || CssHtmlName(pEl,"textarea") ){
+		return !CssFormAttr(pEl,"readonly",0) && !CssFormAttr(pEl,"disabled",0);
+	}
+	if( !CssFormAttr(pEl,"contenteditable",&zVal) ){
+		return 0;
+	}
+	bRw = !xmlStrEqual(zVal,(const xmlChar *)"false");
+	xmlFree(zVal);
+	return bRw;
+}
+static int CssFormState(xmlNodePtr pEl,int iOp)
+{
+	switch( iOp ){
+		case CSS_P_LINK:
+			return (CssHtmlName(pEl,"a") || CssHtmlName(pEl,"area")) && CssFormAttr(pEl,"href",0);
+		case CSS_P_CHECKED:
+			if( CssHtmlName(pEl,"input") ){
+				xmlChar *zType;
+				int bOk = 0;
+				if( !CssFormAttr(pEl,"type",&zType) ){
+					return 0;
+				}
+				if( xmlStrcasecmp(zType,(const xmlChar *)"checkbox") == 0
+				 || xmlStrcasecmp(zType,(const xmlChar *)"radio") == 0 ){
+					bOk = CssFormAttr(pEl,"checked",0);
+				}
+				xmlFree(zType);
+				return bOk;
+			}
+			return CssHtmlName(pEl,"option") && CssFormAttr(pEl,"selected",0);
+		case CSS_P_DISABLED:
+			return CssDisabled(pEl);
+		case CSS_P_ENABLED:
+			return !CssDisabled(pEl);
+		case CSS_P_REQUIRED:
+		case CSS_P_OPTIONAL:
+			if( CssHtmlName(pEl,"input") || CssHtmlName(pEl,"select") || CssHtmlName(pEl,"textarea") ){
+				int bReq = CssFormAttr(pEl,"required",0);
+				return iOp == CSS_P_REQUIRED ? bReq : !bReq;
+			}
+			return 0;
+		case CSS_P_READWRITE:
+			return CssReadWrite(pEl);
+		case CSS_P_READONLY:
+			return !CssReadWrite(pEl);
+		case CSS_P_PLACEHOLD:
+			return (CssHtmlName(pEl,"input") || CssHtmlName(pEl,"textarea"))
+				&& CssFormAttr(pEl,"placeholder",0);
+		default:
+			break;
+	}
+	return 0;
+}
 static xmlChar * CssAttrValue(xmlNodePtr pEl,const char *zName,int nName,int bAnyNs)
 {
 	xmlAttrPtr pAttr;
@@ -19112,6 +19275,9 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 		}
 		default:
 			break;
+	}
+	if( pS->iOp >= CSS_P_LINK && pS->iOp <= CSS_P_PLACEHOLD ){
+		return CssFormState(pEl,pS->iOp);
 	}
 	switch( pS->iOp ){
 		case CSS_P_ROOT:
