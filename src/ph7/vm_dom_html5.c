@@ -4626,12 +4626,17 @@ static int Html5Dispatch(html5_parser *p)
 			return 0;
 		}
 		/*
-		 * A `<head>` and a nested `<noscript>` are the two start tags this
-		 * mode DROPS; everything else -- a `<title>`, a `</br>`, any content
-		 * at all -- closes the noscript and is re-run one mode out.
+		 * A `<head>`, a nested `<noscript>` and every end tag but `</br>` are
+		 * what this mode DROPS, each a parse error; everything else -- a
+		 * `<title>`, a `</br>`, any content at all -- is one too, and closes
+		 * the noscript to be re-run one mode out.
 		 */
-		if( p->iTok == HTML5_TOK_START
-		 && (Html5Eq(zName,"head") || Html5Eq(zName,"noscript")) ){
+		if( p->iTok == HTML5_TOK_START || p->iTok == HTML5_TOK_END ){
+			Html5Err(p,"tree","unexpected-token",p->iTokLine,p->iTokCol,p->iTokCol2);
+		}
+		if( (p->iTok == HTML5_TOK_START
+		  && (Html5Eq(zName,"head") || Html5Eq(zName,"noscript")))
+		 || (p->iTok == HTML5_TOK_END && !Html5Eq(zName,"br")) ){
 			return 0;
 		}
 		Html5Pop(p);
