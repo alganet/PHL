@@ -24123,6 +24123,12 @@ static void DomHtml5Flush(ph7_context *pCtx,SyBlob *pRun,const char *zInput)
 		zCur += SyStrlen(zCur) + 1;
 	}
 }
+/* Does a path spell a NUL as `%00`? php refuses one before any open. */
+static int DomHasEncodedNul(const char *z,int n)
+{
+	sxu32 iOfft;
+	return n >= 3 && SyBlobSearch((const void *)z,(sxu32)n,(const void *)"%00",3,&iOfft) == SXRET_OK;
+}
 /*
  * The HTML producers read their file through the STREAM layer, where the XML
  * ones read it through libxml: php's HTML parser is lexbor, which never had a
@@ -24173,6 +24179,11 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	if( bFile && nSrc != (int)SyStrlen(zSrc) ){
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"%s(): Argument #1 ($path) must not contain any null bytes",zFn);
+	}
+	/* php refuses the SPELLED NUL too, before the options are looked at */
+	if( bFile && DomHasEncodedNul(zSrc,nSrc) ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #1 ($path) must not contain percent-encoded NUL bytes",zFn);
 	}
 	if( (iOpts & ~iAllowed) != 0 ){
 		return PH7_VmThrowException(pCtx,"ValueError",
@@ -24698,6 +24709,12 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromFile)
 		return PH7_VmThrowException(pCtx,"ValueError",
 			"Dom\\XMLDocument::createFromFile(): Argument #1 ($path) must not contain "
 			"any null bytes");
+	}
+	/* php refuses the SPELLED NUL too, before it opens anything */
+	if( DomHasEncodedNul(zFile,nFile) ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"Dom\\XMLDocument::createFromFile(): Argument #1 ($path) must not contain "
+			"percent-encoded NUL bytes");
 	}
 	if( !PH7_DomReadFile(pCtx,zFile,nFile,"Dom\\XMLDocument::createFromFile",
 			&sBody,&sPath,0) ){
