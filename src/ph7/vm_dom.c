@@ -15143,6 +15143,14 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 		if( zBase ){
 			ph7_result_string(pCtx,(const char *)zBase,-1);
 			xmlFree(zBase);
+		}else if( DomRecvIsModern(pCtx) ){
+			/* php 8.4's reader (registered on the Dom\Node CLASS, so a node no
+			 * document owns reads it too) never answers null: the document's
+			 * URL, then `about:blank` -- which is what an HTML document's base
+			 * reads, where libxml's xmlNodeGetBase looks for a `<base>` instead
+			 * of falling back to the document URI. */
+			ph7_result_string(pCtx,(pNode && pNode->doc && pNode->doc->URL)
+				? (const char *)pNode->doc->URL : "about:blank",-1);
 		}else{
 			ph7_result_null(pCtx);
 		}
