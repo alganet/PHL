@@ -819,6 +819,12 @@ struct html5_parser {
 	SyBlob sPubId;                 /* the doctype's public identifier         */
 	SyBlob sSysId;                 /* ... and its system identifier           */
 	int bDocSys;                   /* was a system identifier spelled at all? */
+	int bDocEof;                   /* did the end of the input end the doctype? */
+	sxu32 iNulAt;                  /* where the text token's first NUL sat once
+	                                * NULs are gone, or (sxu32)-1: whitespace
+	                                * past it is no LEADING whitespace -- the NUL
+	                                * already took the token out of the modes
+	                                * that ignore it */
 	int bForceQuirks;              /* THIS doctype's force-quirks flag        */
 	int bQuirks;                   /* the DOCUMENT is in quirks mode          */
 	SyBlob sAttrBuf;
@@ -1581,14 +1587,23 @@ static int Html5ReadAttrs(html5_parser *p)
  */
 static int Html5ReadDoctypeId(html5_parser *p,SyBlob *pOut,int cQuote)
 {
+	int bPublic = pOut == &p->sPubId;
 	for(;;){
 		int c = Html5Peek(p,0);
 		if( c < 0 ){
 			return 0;
 		}
 		if( c == '>' ){
+			Html5Err(p,"tokenizer",bPublic ? "abrupt-doctype-public-identifier"
+				: "abrupt-doctype-system-identifier",p->iLine,p->iCol,p->iCol);
 			Html5Read(p);
 			return 0;
+		}
+		if( c == 0 ){
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			SyBlobAppend(pOut,"\xEF\xBF\xBD",3);
+			continue;
 		}
 		if( c == cQuote ){
 			Html5Read(p);
@@ -1604,6 +1619,9 @@ static void Html5BogusDoctype(html5_parser *p)
 		int c = Html5Peek(p,0);
 		if( c < 0 ){
 			return;
+		}
+		if( c == 0 ){
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
 		}
 		Html5Read(p);
 		if( c == '>' ){
@@ -1629,6 +1647,7 @@ static void Html5AfterDoctypeSysId(html5_parser *p)
 			return;
 		}
 		if( !Html5IsSpace(c) ){
+			Html5Err(p,"tokenizer","unexpected-character-after-doctype-system-identifier",p->iLine,p->iCol,p->iCol);
 			Html5BogusDoctype(p);
 			return;
 		}
@@ -1673,7 +1692,37 @@ static void Html5ReadDoctypeIds(html5_parser *p)
 		bPublic = 0;
 		Html5Skip(p,6);
 	}else{
-		/* A word that is neither keyword: the rest is bogus and quirks. */
+		/* A word that is neither keyword: the rest is bogus and quirks --
+		 * reported unless what is left is only the START of one, which lexbor
+		 * is still waiting to read when the input ends. */
+		sxu32 nLeft = 0,k;
+		int bPrefix = 0;
+		while( Html5Peek(p,nLeft) >= 0 && nLeft < 7 ){
+			nLeft++;
+		}
+		if( nLeft < 6 ){
+			bPrefix = 1;
+			for( k = 0 ; k < nLeft ; ++k ){
+				int c2 = Html5Lower(Html5Peek(p,k));
+				if( c2 != "public"[k] ){
+					bPrefix = 0;
+					break;
+				}
+			}
+			if( !bPrefix ){
+				bPrefix = 1;
+				for( k = 0 ; k < nLeft ; ++k ){
+					int c2 = Html5Lower(Html5Peek(p,k));
+					if( c2 != "system"[k] ){
+						bPrefix = 0;
+						break;
+					}
+				}
+			}
+		}
+		if( !bPrefix ){
+			Html5Err(p,"tokenizer","invalid-character-sequence-after-doctype-name",p->iLine,p->iCol,p->iCol);
+		}
 		p->bForceQuirks = 1;
 		Html5BogusDoctype(p);
 		return;
@@ -1683,16 +1732,28 @@ static void Html5ReadDoctypeIds(html5_parser *p)
 	 * reads `PUBLIC"a""b"` as the pair, a parse error that changes nothing
 	 * else -- in particular it does NOT force quirks.
 	 */
-	while( Html5IsSpace(Html5Peek(p,0)) ){
-		Html5Read(p);
+	{
+		int bSpace = 0;
+		while( Html5IsSpace(Html5Peek(p,0)) ){
+			Html5Read(p);
+			bSpace = 1;
+		}
+		c = Html5Peek(p,0);
+		if( (c == '"' || c == '\'') && !bSpace ){
+			Html5Err(p,"tokenizer",bPublic ? "missing-whitespace-after-doctype-public-keyword"
+				: "missing-whitespace-after-doctype-system-keyword",p->iLine,p->iCol,p->iCol);
+		}
 	}
-	c = Html5Peek(p,0);
 	if( c != '"' && c != '\'' ){
 		/* No identifier where one was promised. */
 		p->bForceQuirks = 1;
 		if( c == '>' ){
+			Html5Err(p,"tokenizer",bPublic ? "missing-doctype-public-identifier"
+				: "missing-doctype-system-identifier",p->iLine,p->iCol,p->iCol);
 			Html5Read(p);
 		}else if( c >= 0 ){
+			Html5Err(p,"tokenizer",bPublic ? "missing-quote-before-doctype-public-identifier"
+				: "missing-quote-before-doctype-system-identifier",p->iLine,p->iCol,p->iCol);
 			Html5BogusDoctype(p);
 		}
 		return;
@@ -1714,22 +1775,30 @@ static void Html5ReadDoctypeIds(html5_parser *p)
 	 * bogus AND quirks, which is where this path differs from the one after a
 	 * system identifier.
 	 */
-	for(;;){
-		c = Html5Peek(p,0);
-		if( c < 0 ){
-			p->bForceQuirks = 1;
-			return;
-		}
-		if( c == '>' ){
+	{
+		int bSpace = 0;
+		for(;;){
+			c = Html5Peek(p,0);
+			if( c < 0 ){
+				p->bForceQuirks = 1;
+				return;
+			}
+			if( c == '>' ){
+				Html5Read(p);
+				return;
+			}
+			if( !Html5IsSpace(c) ){
+				break;
+			}
 			Html5Read(p);
-			return;
+			bSpace = 1;
 		}
-		if( !Html5IsSpace(c) ){
-			break;
+		if( (c == '"' || c == '\'') && !bSpace ){
+			Html5Err(p,"tokenizer","missing-whitespace-between-doctype-public-and-system-identifiers",p->iLine,p->iCol,p->iCol);
 		}
-		Html5Read(p);
 	}
 	if( c != '"' && c != '\'' ){
+		Html5Err(p,"tokenizer","missing-quote-before-doctype-system-identifier",p->iLine,p->iCol,p->iCol);
 		p->bForceQuirks = 1;
 		Html5BogusDoctype(p);
 		return;
@@ -1941,6 +2010,7 @@ static void Html5NextToken(html5_parser *p)
 {
 	int c;
 	p->iNodeLine = p->iLine;
+	p->iNulAt = (sxu32)-1;
 	p->iTok = HTML5_TOK_EOF;
 	p->bSelfClose = 0;
 	p->bTextTok = 0;
@@ -2071,23 +2141,43 @@ static void Html5NextToken(html5_parser *p)
 			return;
 		}
 		if( Html5LookWord(p,"DOCTYPE") ){
+			int d0;
+			/* the span a tree error names a doctype by: the keyword itself */
+			p->iTokLine = p->iLine;
+			p->iTokCol = p->iCol;
+			p->iTokCol2 = p->iCol + 6;
 			Html5Skip(p,7);
 			SyBlobReset(&p->sPubId);
 			SyBlobReset(&p->sSysId);
 			p->bDocSys = 0;
 			p->bForceQuirks = 0;
+			d0 = Html5Peek(p,0);
+			if( d0 >= 0 && d0 != '>' && !Html5IsSpace(d0) ){
+				Html5Err(p,"tokenizer","missing-whitespace-before-doctype-name",p->iLine,p->iCol,p->iCol);
+			}
 			while( Html5IsSpace(Html5Peek(p,0)) ){
 				Html5Read(p);
+			}
+			if( Html5Peek(p,0) == '>' ){
+				Html5Err(p,"tokenizer","missing-doctype-name",p->iLine,p->iCol,p->iCol);
 			}
 			for(;;){
 				int d = Html5Peek(p,0);
 				if( d < 0 || Html5IsSpace(d) || d == '>' ){
 					break;
 				}
+				if( d == 0 ){
+					Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+					Html5Read(p);
+					SyBlobAppend(&p->sName,"\xEF\xBF\xBD",3);
+					continue;
+				}
 				Html5PutByte(&p->sName,Html5Lower(Html5Read(p)));
 			}
 			SyBlobNullAppend(&p->sName);
 			Html5ReadDoctypeIds(p);
+			/* closed by its `>`, or by the end of the input */
+			p->bDocEof = !(p->iPos > 0 && p->iPos <= p->nIn && p->zIn[p->iPos - 1] == '>');
 			SyBlobNullAppend(&p->sPubId);
 			SyBlobNullAppend(&p->sSysId);
 			p->iTok = HTML5_TOK_DOCTYPE;
@@ -3073,6 +3163,9 @@ static int Html5TextIsIgnSpace(html5_parser *p)
 {
 	const unsigned char *z = (const unsigned char *)SyBlobData(&p->sBuf);
 	sxu32 i,n = SyBlobLength(&p->sBuf);
+	if( p->iNulAt != (sxu32)-1 ){
+		return 0;   /* a NUL was in it: no run of whitespace alone */
+	}
 	for( i = 0 ; i < n ; ++i ){
 		if( !Html5IsIgnSpace(z[i]) ){
 			return 0;
@@ -3088,7 +3181,7 @@ static void Html5TrimLeadingSpace(html5_parser *p)
 	if( n < 1 ){
 		return;
 	}
-	while( i < n && Html5IsIgnSpace(z[i]) ){
+	while( i < n && i < p->iNulAt && Html5IsIgnSpace(z[i]) ){
 		i++;
 	}
 	if( i > 0 ){
@@ -3097,6 +3190,9 @@ static void Html5TrimLeadingSpace(html5_parser *p)
 			z[j] = z[j + i];
 		}
 		p->sBuf.nByte = n - i;
+		if( p->iNulAt != (sxu32)-1 ){
+			p->iNulAt -= i;
+		}
 	}
 }
 /*
@@ -3111,7 +3207,7 @@ static void Html5SplitLeadingSpace(html5_parser *p)
 {
 	const unsigned char *z = (const unsigned char *)SyBlobData(&p->sBuf);
 	sxu32 i = 0,n = SyBlobLength(&p->sBuf);
-	while( i < n && Html5IsIgnSpace(z[i]) ){
+	while( i < n && i < p->iNulAt && Html5IsIgnSpace(z[i]) ){
 		i++;
 	}
 	if( i > 0 ){
@@ -3525,8 +3621,13 @@ static int Html5NulText(html5_parser *p,int bForeign)
 	for( i = 0 ; i < n ; ++i ){
 		if( z[i] != 0 ){
 			SyBlobAppend(&sOut,&z[i],1);
-		}else if( bForeign ){
-			SyBlobAppend(&sOut,"\xEF\xBF\xBD",3);
+		}else{
+			if( p->iNulAt == (sxu32)-1 ){
+				p->iNulAt = SyBlobLength(&sOut);
+			}
+			if( bForeign ){
+				SyBlobAppend(&sOut,"\xEF\xBF\xBD",3);
+			}
 		}
 	}
 	if( p->bTxtLt ){
@@ -4084,6 +4185,34 @@ static int Html5FloorFilter(html5_parser *p,const char *zName)
 	}
 	return Html5Eq(zName,"tr") && Html5Eq(zFloor,"tr");
 }
+/*
+ * A doctype past the initial mode is ignored everywhere, and lexbor names the
+ * mode it was ignored in: the table modes by the open table section, foreign
+ * content by itself, and its own shorthand elsewhere -- select, caption,
+ * colgroup, template and both after-after modes all answer `in body`.
+ */
+static void Html5DoctypeMisplaced(html5_parser *p)
+{
+	const char *zName;
+	if( Html5UseForeign(p) ){
+		zName = "doctype-token-foreign-content-mode";
+	}else if( Html5InTableCtx(p) ){
+		zName = "doctype-token-in-table-mode";
+	}else{
+		switch( p->iMode ){
+		case HTML5_M_BEFORE_HTML:    zName = "doctype-token-in-before-html-mode"; break;
+		case HTML5_M_BEFORE_HEAD:    zName = "doctype-token-in-before-head-mode"; break;
+		case HTML5_M_IN_HEAD:        zName = "doctype-token-in-head-mode"; break;
+		case HTML5_M_IN_HEAD_NOSCRIPT: zName = "doctype-token-in-head-noscript-mode"; break;
+		case HTML5_M_AFTER_HEAD:     zName = "doctype-token-after-head-mode"; break;
+		case HTML5_M_AFTER_BODY:     zName = "doctype-token-after-body-mode"; break;
+		case HTML5_M_IN_FRAMESET:    zName = "doctype-token-in-frameset-mode"; break;
+		case HTML5_M_AFTER_FRAMESET: zName = "doctype-token-after-frameset-mode"; break;
+		default:                     zName = "doctype-token-in-body-mode"; break;
+		}
+	}
+	Html5Err(p,"tree",zName,p->iTokLine,p->iTokCol,p->iTokCol2);
+}
 static int Html5Dispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
@@ -4132,6 +4261,13 @@ static int Html5Dispatch(html5_parser *p)
 			 * empty there rather than becoming `html`: `<!DOCTYPE>` answers
 			 * `$doctype->name === ''` and serializes as `<!DOCTYPE >`.
 			 */
+			/* lexbor reads an empty identifier as a missing one, and compares
+			 * the legacy-compat system identifier case-sensitively */
+			if( !p->bDocEof && (!Html5Eq(zName,"html") || zPub[0]
+			 || (zSys[0] && !Html5Eq(zSys,"about:legacy-compat"))) ){
+				Html5Err(p,"tree","bad-doctype-token-in-initial-mode",
+					p->iTokLine,p->iTokCol,p->iTokCol2);
+			}
 			xmlCreateIntSubset(p->pDoc,(const xmlChar *)zName,
 				zPub[0] ? (const xmlChar *)zPub : 0,
 				p->bDocSys ? (const xmlChar *)zSys : 0);
@@ -5167,6 +5303,9 @@ static xmlDocPtr Html5Run(
 		Html5NextToken(&sParser);
 		if( sParser.iTok == HTML5_TOK_EOF ){
 			break;
+		}
+		if( sParser.iTok == HTML5_TOK_DOCTYPE && sParser.iMode != HTML5_M_INITIAL ){
+			Html5DoctypeMisplaced(&sParser);
 		}
 		/*
 		 * A mode may hand the token back once per mode it walks through, and
