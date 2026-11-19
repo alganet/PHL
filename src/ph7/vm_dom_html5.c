@@ -5675,6 +5675,24 @@ static int Html5Dispatch(html5_parser *p)
 			Html5FormEnd(p);
 			break;
 		}
+		/*
+		 * A heading end tag closes whichever heading is open in scope, not
+		 * only one of its own number: `<h1>a</h2>` ends the h1.
+		 */
+		if( Html5IsHeading(zName) ){
+			if( Html5ScopeHas(p,zName,FALSE,FALSE) ){
+				xmlNodePtr pTop;
+				Html5GenImplied(p,0);
+				while( (pTop = Html5Top(p)) != 0 && pTop != p->pFloor ){
+					int bHead = Html5IsHeading((const char *)pTop->name);
+					Html5Pop(p);
+					if( bHead ){
+						break;
+					}
+				}
+			}
+			break;
+		}
 		Html5EndTag(p,zName);
 		break;
 	default:
