@@ -3714,6 +3714,12 @@ static void DomInstanceCloneDoc(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class
 		return;
 	}
 	pCopy = xmlCopyDoc((xmlDocPtr)pNd->pNode,1);
+	/* The marks travel as cloneNode()'s do: libxml copies a declaration but
+	 * not the spare field that says the parser MINTED it, and an unmarked copy
+	 * of an HTML document's XHTML binding is written out as `xmlns=`. */
+	if( pCopy ){
+		DomNsCopyMarks((xmlNodePtr)pNd->pNode,(xmlNodePtr)pCopy);
+	}
 	pShell = pCopy ? PH7_LibxmlNewDoc(&(*pVm),pCopy) : 0;
 	pRes = pShell ? DomNewRes(&(*pVm),pShell,pCopy) : 0;
 	if( pRes == 0 ){
