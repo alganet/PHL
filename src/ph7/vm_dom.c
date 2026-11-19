@@ -12136,14 +12136,24 @@ static void DomDimAnswer(ph7_vm *pVm,PH7_NativeDimCtx *pCtx,ph7_class_instance *
 	PH7_MemObjStore(&sVal,pCtx->pResult);   /* takes its own reference */
 	PH7_ClassInstanceUnref(pHit);           /* ...and ours goes back */
 }
-/* php's refusal for the keyless `$list[]` spelling, which reaches the handler
- * with no offset at all. */
-static void DomDimNoOffset(ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
+/* php's refusal for the keyless spelling (`$list[][1] = v`), which reaches the
+ * handler with no offset at all. The 2004 classes word it as an access, the
+ * namespaced ones as an append -- each family's read_dimension has its own. */
+static void DomDimNoOffsetEx(ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx,int bModern)
 {
 	SyString *pName = &pThis->pClass->sName;
 	pCtx->zThrowClass = "Error";
-	SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
-		"Cannot access %.*s without offset",(int)pName->nByte,pName->zString);
+	if( bModern ){
+		SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+			"Cannot append to %.*s",(int)pName->nByte,pName->zString);
+	}else{
+		SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+			"Cannot access %.*s without offset",(int)pName->nByte,pName->zString);
+	}
+}
+static void DomDimNoOffset(ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
+{
+	DomDimNoOffsetEx(pThis,pCtx,FALSE);
 }
 /* The collection's by-NAME walk is the standard's id-then-name one and is
  * written with `Dom\HTMLCollection` below; the handler here needs it. */
@@ -12280,7 +12290,7 @@ static void DomModernDim(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx 
 		return;   /* see DomListDim: the write side is php's generic sentence */
 	}
 	if( pCtx->pOffset == 0 ){
-		DomDimNoOffset(pThis,pCtx);
+		DomDimNoOffsetEx(pThis,pCtx,TRUE);
 		return;
 	}
 	iKind = DomModernDimClassify(&(*pVm),pThis,pCtx,&sKey,&iIndex,bByName);
