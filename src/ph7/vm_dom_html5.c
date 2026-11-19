@@ -3199,6 +3199,7 @@ static void Html5TemplateEnd(html5_parser *p)
 	int *aMode;
 	sxu32 n;
 	if( Html5OpenDepth(p,"template") < 0 ){
+		Html5TagErr(p,"template-closed-token-without-opening-in-head-mode");
 		return;
 	}
 	Html5PopTo(p,"template");
@@ -4596,6 +4597,20 @@ static int Html5Dispatch(html5_parser *p)
 			Html5EndTag(p,zName);
 			return 0;
 		}
+		/*
+		 * A second `<head>`, and every end tag but `</body>`, `</html>` and
+		 * `</br>`, are dropped where they stand -- the head stays open for
+		 * what follows -- under lexbor's names for this mode.
+		 */
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"head") ){
+			Html5TagErr(p,"head-token-in-head-mode");
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END && !Html5Eq(zName,"body")
+		 && !Html5Eq(zName,"html") && !Html5Eq(zName,"br") ){
+			Html5TagErr(p,"unexpected-closed-token-in-head-mode");
+			return 0;
+		}
 		Html5Pop(p);
 		p->iMode = HTML5_M_AFTER_HEAD;
 		return 1;
@@ -4702,8 +4717,13 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TemplateEnd(p);
 			return 0;
 		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"head") ){
+			Html5TagErr(p,"head-token-after-head-mode");
+			return 0;
+		}
 		if( p->iTok == HTML5_TOK_START && HTML5_IN(azHtml5Head,zName)
 		 && p->pHead ){
+			Html5TagErr(p,"unexpected-token");
 			/*
 			 * The head leaves the stack wherever it now sits: a `<title>`,
 			 * `<style>`, `<script>` or `<noframes>` stays open above it for
