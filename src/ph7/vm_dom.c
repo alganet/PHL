@@ -16278,12 +16278,45 @@ static int DomValueWritable(xmlNodePtr pNode,int bValue)
 	}
 }
 /* DOMNode's three writable properties. */
+/*
+ * php 8.4's tree registers fewer WRITERS than the 2004 one: `nodeValue` writes
+ * on character data and attributes only, `textContent` on those and on
+ * elements and fragments, and `prefix` nowhere. A name with no writer is the
+ * readonly Error, raised before the declared type is consulted -- declining it
+ * here hands it to that refusal. (The 2004 tree takes all three and ignores
+ * what it cannot store, which is why `$element->nodeValue = null` emptied a
+ * modern element of its children.)
+ */
+static int DomModernNoWriter(xmlNodePtr pNode,const char *zName)
+{
+	int bChars;
+	if( DomNameIs(zName,"prefix") ){
+		return 1;
+	}
+	if( pNode == 0 ){
+		return 0;
+	}
+	bChars = pNode->type == XML_TEXT_NODE || pNode->type == XML_COMMENT_NODE
+		|| pNode->type == XML_CDATA_SECTION_NODE || pNode->type == XML_PI_NODE
+		|| pNode->type == XML_ATTRIBUTE_NODE;
+	if( DomNameIs(zName,"nodeValue") ){
+		return !bChars;
+	}
+	if( DomNameIs(zName,"textContent") ){
+		return !(bChars || pNode->type == XML_ELEMENT_NODE
+			|| pNode->type == XML_DOCUMENT_FRAG_NODE);
+	}
+	return 0;
+}
 static int DomSetNodeProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int *pRc)
 {
 	phl_domnode *pNd = DomThisNode(pCtx);
 	xmlNodePtr pNode = pNd ? (xmlNodePtr)pNd->pNode : 0;
 	int bValue = DomNameIs(zName,"nodeValue");
 	SyBlob sVal;
+	if( DomThisModern(pCtx) && DomModernNoWriter(pNode,zName) ){
+		return DOM_SET_UNKNOWN;
+	}
 	if( bValue || DomNameIs(zName,"textContent") ){
 		/* php's one REFUSAL among the no-ops, and it answers before the type
 		 * check does: `$ref->textContent = []` is the readonly Error where
@@ -16578,6 +16611,7 @@ static xmlNsPtr DomTitleNs(xmlDocPtr pDoc,xmlNodePtr pRoot,xmlNodePtr pTitle)
  * two writes -- and answers the same refusals, because each is worded off the
  * document element rather than off the class.
  */
+static const char * DomEncCanonName(const char *zEnc,int nEnc);
 static int DomSetModernDocProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,
 	xmlDocPtr pDoc,int *pRc)
 {
@@ -16619,6 +16653,46 @@ static int DomSetModernDocProp(ph7_context *pCtx,const char *zName,ph7_value *pV
 			DomOrphanAdd(pNewNd->pShell,pOld);
 		}else{
 			xmlAddChild(pRoot,pNew);
+		}
+		return DOM_SET_DONE;
+	}
+	if( DomNameIs(zName,"URL") || DomNameIs(zName,"documentURI") ){
+		/* One writer under both names, typed `string` (the 2004 one is
+		 * `?string`). */
+		SyBlob sVal;
+		if( DomWriteText(pCtx,"Dom\\Document",zName,"string",pVal,&sVal,pRc) == 0 ){
+			return DOM_SET_DONE;
+		}
+		if( pDoc ){
+			if( pDoc->URL ){
+				xmlFree((xmlChar *)pDoc->URL);
+			}
+			pDoc->URL = xmlStrdup((const xmlChar *)SyBlobData(&sVal));
+		}
+		SyBlobRelease(&sVal);
+		return DOM_SET_DONE;
+	}
+	if( DomNameIs(zName,"characterSet") || DomNameIs(zName,"charset")
+	 || DomNameIs(zName,"inputEncoding") ){
+		/* php asks lexbor's encoding table, the WHATWG labels: the document
+		 * keeps the canonical NAME (`latin1` is windows-1252), and a label
+		 * outside the table is refused before anything is written. */
+		SyBlob sVal;
+		const char *zCanon;
+		if( DomWriteText(pCtx,"Dom\\Document",zName,"string",pVal,&sVal,pRc) == 0 ){
+			return DOM_SET_DONE;
+		}
+		zCanon = DomEncCanonName((const char *)SyBlobData(&sVal),(int)SyBlobLength(&sVal));
+		SyBlobRelease(&sVal);
+		if( zCanon == 0 ){
+			*pRc = DomPropThrow(pCtx,"ValueError",0,"Invalid document encoding");
+			return DOM_SET_DONE;
+		}
+		if( pDoc ){
+			if( pDoc->encoding ){
+				xmlFree((xmlChar *)pDoc->encoding);
+			}
+			pDoc->encoding = xmlStrdup((const xmlChar *)zCanon);
 		}
 		return DOM_SET_DONE;
 	}
