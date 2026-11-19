@@ -5,6 +5,15 @@
 #ifdef PH7_ENABLE_LIBXML
 #include "ph7int.h"
 #include <math.h>   /* trunc: lexbor's An+B test (CssNthHolds) */
+/*
+ * xmlParserInputBufferCreateFilenameDefault() -- the hook php's libxml opener
+ * is, and the one DomValidateRun borrows -- is deprecated in a current
+ * libxml; php silences the same warning. Blanking the attribute through
+ * libxml's own #ifndef guard does it for every compiler at once.
+ */
+#ifndef XML_DEPRECATED
+#define XML_DEPRECATED
+#endif
 #include <libxml/parser.h>
 #include <libxml/tree.h>
 #include <libxml/c14n.h>
@@ -15476,6 +15485,30 @@ static int DomValidateArg(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	*pnSrc = nSrc;
 	return 1;
 }
+/*
+ * libxml opens a schema file itself, and when the name as written does not
+ * open it retries it URI-UNESCAPED -- so `x%00y` would read a file named `x`.
+ * php's opener refuses a percent-encoded NUL outright, and for the length of
+ * a schema parse this hook does the same: libxml then reports the load it
+ * could not make, as php's does.
+ */
+static xmlParserInputBufferCreateFilenameFunc g_xDomPrevCreate = 0;
+static xmlParserInputBufferPtr DomRefuseNulCreate(const char *zUri,xmlCharEncoding iEnc)
+{
+	if( zUri && DomHasEncodedNul(zUri,(int)SyStrlen(zUri)) ){
+		return 0;
+	}
+	return g_xDomPrevCreate ? g_xDomPrevCreate(zUri,iEnc) : 0;
+}
+static void DomRefuseNulBegin(void)
+{
+	g_xDomPrevCreate = xmlParserInputBufferCreateFilenameDefault(DomRefuseNulCreate);
+}
+static void DomRefuseNulEnd(void)
+{
+	xmlParserInputBufferCreateFilenameDefault(g_xDomPrevCreate);
+	g_xDomPrevCreate = 0;
+}
 static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind,
 	int bFile,const char *zFn)
 {
@@ -15515,6 +15548,11 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		DomValidFilePath(pCtx,zSrc,nSrc,0,&sValidPath);
 		zSrc = (const char *)SyBlobData(&sValidPath);
 		bValidPath = 1;
+		if( DomHasEncodedNul(zSrc,(int)SyStrlen(zSrc)) ){
+			/* php's opener says so first, then libxml reports the failed load */
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+				"URI must not contain percent-encoded NUL bytes");
+		}
 	}
 	nMark = PH7_LibxmlCaptureBeginRaw(pVm);
 	if( iKind == DOM_VAL_SCHEMA ){
@@ -15533,7 +15571,9 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		}
 		xmlSchemaSetParserErrors(pParser,(xmlSchemaValidityErrorFunc)PH7_LibxmlGenericErr,
 			(xmlSchemaValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
+		DomRefuseNulBegin();
 		pSchema = xmlSchemaParse(pParser);
+		DomRefuseNulEnd();
 		xmlSchemaFreeParserCtxt(pParser);
 		if( pSchema == 0 ){
 			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
@@ -15572,7 +15612,9 @@ static int DomValidateRun(ph7_context *pCtx,int nArg,ph7_value **apArg,int iKind
 		}
 		xmlRelaxNGSetParserErrors(pParser,(xmlRelaxNGValidityErrorFunc)PH7_LibxmlGenericErr,
 			(xmlRelaxNGValidityWarningFunc)PH7_LibxmlGenericErr,pVm);
+		DomRefuseNulBegin();
 		pSchema = xmlRelaxNGParse(pParser);
+		DomRefuseNulEnd();
 		xmlRelaxNGFreeParserCtxt(pParser);
 		if( pSchema == 0 ){
 			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
