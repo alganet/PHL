@@ -13359,7 +13359,7 @@ static int DomModernDimClassify(ph7_vm *pVm,ph7_class_instance *pThis,
 		ph7_class_instance *pInst = (ph7_class_instance *)pOffset->x.pOther;
 		SyString *pName = pInst && pInst->pClass ? &pInst->pClass->sName : 0;
 		pCtx->zThrowClass = "TypeError";
-		if( pCtx->iMode == PH7_NATIVE_DIM_ISSET ){
+		if( pCtx->iMode == PH7_NATIVE_DIM_ISSET || pCtx->bIsCtx ){
 			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
 				"Cannot access offset of type %z in isset or empty",pName);
 		}else{
@@ -13371,7 +13371,7 @@ static int DomModernDimClassify(ph7_vm *pVm,ph7_class_instance *pThis,
 		zType = ph7_type_name(pOffset);
 	}
 	pCtx->zThrowClass = "TypeError";
-	if( pCtx->iMode == PH7_NATIVE_DIM_ISSET ){
+	if( pCtx->iMode == PH7_NATIVE_DIM_ISSET || pCtx->bIsCtx ){
 		SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
 			"Cannot access offset of type %s in isset or empty",zType);
 	}else{
@@ -14239,7 +14239,7 @@ static void DomTokDim(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pC
 	}
 	if( zType ){
 		pCtx->zThrowClass = "TypeError";
-		if( pCtx->iMode == PH7_NATIVE_DIM_READ ){
+		if( pCtx->iMode == PH7_NATIVE_DIM_READ && !pCtx->bIsCtx ){
 			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
 				"Cannot access offset of type %s on %z",zType,&pThis->pClass->sName);
 		}else{

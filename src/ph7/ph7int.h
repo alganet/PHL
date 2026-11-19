@@ -2580,6 +2580,9 @@ struct PH7_NativeDimCtx
 	                          * ISSET: set to a bool by the hook. */
 	const char *zThrowClass; /* Set by the hook to refuse; 0 (the caller's init) means answered */
 	char zThrowMsg[160];     /* ...and its message, formatted by the hook */
+	int bIsCtx;              /* READ only: asked by `??` / `??=`, php's BP_VAR_IS read --
+	                          * a handler refusing the offset's TYPE words it the way
+	                          * isset() does ("... in isset or empty") */
 	int bWriteCtx;           /* READ only: this fetch is the BASE of a write -- php's
 	                          * read_dimension with BP_VAR_W, `$o[]->p = v`, `$o[0]['k'] = v`.
 	                          * A handler whose elements are real nodes may CREATE the one
