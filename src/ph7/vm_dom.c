@@ -17456,6 +17456,9 @@ static const struct { const char *zName; int iOp; } aCssState[] = {
 	{ "read-write", CSS_P_READWRITE }, { "read-only", CSS_P_READONLY },
 	{ "placeholder-shown", CSS_P_PLACEHOLD }
 };
+/* ...of which these four are lexbor FUNCTIONS (`:lang(en)`); the rest are
+ * bare names. */
+static const char * const azCssNoSupFn[] = { "lang", "dir", "nth-col", "nth-last-col" };
 static const char * const azCssNoSup[] = {
 	"scope", "lang", "dir", "focus-visible", "focus-within", "visited",
 	"target", "target-within", "valid", "invalid", "in-range", "out-of-range",
@@ -17686,6 +17689,23 @@ static int CssFailToken(css_sel *p)
 	int iStart = p->i;
 	SyBlobReset(&p->sTok);
 	p->iErr = CSS_E_TOKEN;
+	if( p->i < p->n && p->z[p->i] == '(' && p->i > 0 && CssIsNameChar((unsigned char)p->z[p->i-1]) ){
+		/* The parser already took the name a `(` follows (`.c(`, `p(`,
+		 * `[x(`): lexbor's tokenizer read the two as ONE function token, and
+		 * names that... */
+		int iName = p->i;
+		while( iName > 0 && CssIsNameChar((unsigned char)p->z[iName-1]) ){
+			iName--;
+		}
+		/* ...unless a `#` or `@` opened it: that name was a hash or an
+		 * at-keyword token, and the `(` is a token of its own */
+		if( iName == 0 || (p->z[iName-1] != '#' && p->z[iName-1] != '@') ){
+			SyBlobAppend(&p->sTok,&p->z[iName],(sxu32)(p->i - iName));
+			SyBlobAppend(&p->sTok,"(",1);
+			p->i++;
+			return 0;
+		}
+	}
 	if( p->i >= p->n ){
 		SyBlobAppend(&p->sTok,"END-OF-FILE",sizeof("END-OF-FILE")-1);
 		return 0;
@@ -17698,9 +17718,14 @@ static int CssFailToken(css_sel *p)
 		p->i++;
 	}
 	if( CssIsNameStart(p,p->i) ){
-		/* an identifier is named decoded, as the tokenizer read it */
+		/* an identifier is named decoded, as the tokenizer read it -- and one
+		 * the `(` follows is lexbor's FUNCTION token, named with it */
 		SyBlobAppend(&p->sTok,&p->z[iStart],(sxu32)(p->i - iStart));
 		CssDecodeIdent(p,&p->sTok);
+		if( p->i < p->n && p->z[p->i] == '(' ){
+			SyBlobAppend(&p->sTok,"(",1);
+			p->i++;
+		}
 		return 0;
 	}
 	if( p->i == iStart ){
@@ -18304,19 +18329,26 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}
 	bFn = CssPeek(p) == '(';
 	if( bElem ){
-		if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
+		if( !bFn && CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
 			return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
 		}
 		p->i = iRaw;
 		return CssFailToken(p);
 	}
-	if( nLen == 5 && SyMemcmp(zLow,"blank",5) == 0 ){
+	/* lexbor knows each of these in ONE spelling, bare or as a function: the
+	 * other spelling is a token it does not expect, named as written
+	 * (CssFailToken names a function token with its `(`) */
+	if( nLen == 5 && SyMemcmp(zLow,"blank",5) == 0 && !bFn ){
 		return CssFailNamed(p,CSS_E_BLANK,zName,nLen);
 	}
 	if( CssNameIn(azCssNoSup,SX_ARRAYSIZE(azCssNoSup),zLow,nLen) ){
-		return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
+		if( bFn == CssNameIn(azCssNoSupFn,SX_ARRAYSIZE(azCssNoSupFn),zLow,nLen) ){
+			return CssFailNamed(p,CSS_E_NOSUP,zName,nLen);
+		}
+		p->i = iRaw;
+		return CssFailToken(p);
 	}
-	if( CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
+	if( !bFn && CssNameIn(azCssNoSupElem,SX_ARRAYSIZE(azCssNoSupElem),zLow,nLen) ){
 		/* a pseudo-element written with one colon is the legacy spelling, and
 		 * lexbor knows only the four the standard kept there. */
 		if( nLen == 6 || nLen == 5 ){
