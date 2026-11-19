@@ -1501,6 +1501,8 @@ static xmlAttrPtr DomAttrByNs(xmlNodePtr pElem,const xmlChar *zUri,const char *z
 static void DomAttrLinkLast(xmlNodePtr pElem,xmlAttrPtr pAttr);
 static void DomAttrLinkBefore(xmlNodePtr pElem,xmlAttrPtr pAttr,xmlAttrPtr pRef);
 static void DomAttrDetach(phl_xmldoc *pShell,xmlAttrPtr pAttr);
+static void DomAdoptMove(ph7_vm *pVm,phl_xmldoc *pSrcShell,ph7_class_instance *pSrcDoc,
+	ph7_class_instance *pDstDoc,phl_xmldoc *pDstShell,xmlNodePtr pNode,const char *zFn);
 static void DomNsAttrArrive(xmlNodePtr pElem,xmlAttrPtr pAttr);
 /*
  * libxml before 2.13 leaves two things behind in a node xmlDOMWrapAdoptNode
@@ -7087,7 +7089,7 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 	if( pElem == 0 || pAttr == 0 ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
 	}
-	if( pAttr->doc != pElem->doc && pAttr->doc != 0 ){
+	if( pAttr->doc != pElem->doc && pAttr->doc != 0 && !DomThisModern(pCtx) ){
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
 	}
 	if( DomThisModern(pCtx) ){
@@ -7095,6 +7097,13 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 		 * is the Inuse Attribute refusal (the 2004 tree takes it over). */
 		if( pAttr->parent != 0 && pAttr->parent != pElem ){
 			return DomThrow(pCtx,DOM_ERR_INUSE_ATTR);
+		}
+		if( pAttr->doc != pElem->doc && pAttr->doc != 0 ){
+			/* ...and one of ANOTHER document is adopted, as the standard's
+			 * "set an attribute" does -- it is this document's afterwards,
+			 * and outlives the one it came from. */
+			DomAdoptMove(pCtx->pVm,DomObjArg(apArg[0])->pShell,DomObjArgDoc(apArg[0]),
+				DomThisDoc(pCtx),pNd->pShell,(xmlNodePtr)pAttr,"Dom\\Element::setAttributeNode");
 		}
 		if( pAttr->ns && pAttr->ns->href
 		 && xmlStrEqual(pAttr->ns->href,(const xmlChar *)DOM_XMLNS_NS_URI) ){
@@ -10684,6 +10693,61 @@ static void DomAdoptWrappers(ph7_vm *pVm,ph7_class_instance *pSrcDoc,
  *     namespace and answers the same namespaceURI while carrying no declaration
  *     of it -- the declaration appears when it is LINKED, from the reconcile.
  */
+/*
+ * The MOVE itself, shared by adoptNode and every door that adopts in passing
+ * (php 8.4's setAttributeNode of another document's attribute): detach, re-home
+ * into the receiver's document, re-point the wrappers, park as its orphan.
+ *
+ * NOT xmlSetTreeDoc: a parsed document interns its node names in its own
+ * dictionary, so a node re-homed by hand keeps names owned by the document it
+ * LEFT -- and freeing the target document then frees strings the source's
+ * dictionary owns. ASan called it what it is, a bad free. xmlDOMWrapAdoptNode
+ * is libxml's own re-homing: it moves the strings, the attribute values and
+ * the ID table entries with the node. (A CONSTRUCTED node has no document and
+ * no dictionary at all, and xmlSetTreeDoc IS its whole move.)
+ */
+static void DomAdoptMove(ph7_vm *pVm,phl_xmldoc *pSrcShell,ph7_class_instance *pSrcDoc,
+	ph7_class_instance *pDstDoc,phl_xmldoc *pDstShell,xmlNodePtr pNode,const char *zFn)
+{
+	xmlDocPtr pDst = (xmlDocPtr)pDstShell->pDoc;
+	xmlChar *zKeepPfx = 0,*zKeepHref = 0;
+	DomDetach(pSrcShell,pNode);
+	if( pNode->doc != pDst ){
+		if( pNode->type == XML_ATTRIBUTE_NODE && pNode->ns && pNode->ns->href
+		 && pDstShell->iSxFamily == 2 ){
+			/* php 8.4's tree keeps an attribute's prefix and URI through the
+			 * move; libxml's adoption re-declares it in the target and renames
+			 * the prefix on a clash (`a` becoming `a1`). */
+			zKeepHref = xmlStrdup(pNode->ns->href);
+			zKeepPfx = pNode->ns->prefix ? xmlStrdup(pNode->ns->prefix) : 0;
+		}
+		if( pNode->doc == 0 ){
+			xmlSetTreeDoc(pNode,pDst);
+		}else{
+			sxu32 nMark = PH7_LibxmlCaptureBegin(pVm);
+			xmlDocPtr pFrom = pNode->doc;
+			xmlDOMWrapAdoptNode(0,pFrom,pNode,pDst,0,0);
+			DomAdoptFixup(pFrom,pDst,pNode);
+			PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
+		}
+		if( zKeepHref ){
+			if( pNode->ns == 0 || !DomNsIsFactory(pNode->ns)
+			 || !xmlStrEqual(pNode->ns->href,zKeepHref)
+			 || !xmlStrEqual(pNode->ns->prefix,zKeepPfx) ){
+				xmlNsPtr pNs = DomNsForCreateModernAttr(pNode,(const char *)zKeepHref,zKeepPfx);
+				if( pNs ){
+					pNode->ns = pNs;
+				}
+			}
+			xmlFree(zKeepHref);
+			if( zKeepPfx ){
+				xmlFree(zKeepPfx);
+			}
+		}
+		DomAdoptWrappers(pVm,pSrcDoc,pDstDoc,pDstShell,pNode);
+	}
+	DomOrphanAdd(pDstShell,pNode);
+}
 static int DomAdoptNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bModern)
 {
 	ph7_vm *pVm = pCtx->pVm;
@@ -10742,30 +10806,8 @@ static int DomAdoptNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bModern
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	DomDetach(pSrc->pShell,pNode);
-	if( pNode->doc != (xmlDocPtr)pDocNd->pNode ){
-		/*
-		 * NOT xmlSetTreeDoc: a parsed document interns its node names in its
-		 * own dictionary, so a node re-homed by hand keeps names owned by the
-		 * document it LEFT -- and freeing the target document then frees
-		 * strings the source's dictionary owns. ASan called it what it is, a
-		 * bad free. xmlDOMWrapAdoptNode is libxml's own re-homing: it moves the
-		 * strings, the attribute values and the ID table entries with the node.
-		 * (A CONSTRUCTED node has no document and no dictionary at all, and
-		 * xmlSetTreeDoc IS its whole move.)
-		 */
-		if( pNode->doc == 0 ){
-			xmlSetTreeDoc(pNode,(xmlDocPtr)pDocNd->pNode);
-		}else{
-			sxu32 nMark = PH7_LibxmlCaptureBegin(pVm);
-			xmlDocPtr pFrom = pNode->doc;
-			xmlDOMWrapAdoptNode(0,pFrom,pNode,(xmlDocPtr)pDocNd->pNode,0,0);
-			DomAdoptFixup(pFrom,(xmlDocPtr)pDocNd->pNode,pNode);
-			PH7_LibxmlCaptureEnd(pVm,nMark,"DOMDocument::adoptNode");
-		}
-		DomAdoptWrappers(pVm,pSrcDoc,DomThisDoc(pCtx),pDocNd->pShell,pNode);
-	}
-	DomOrphanAdd(pDocNd->pShell,pNode);
+	DomAdoptMove(pVm,pSrc->pShell,pSrcDoc,DomThisDoc(pCtx),pDocNd->pShell,pNode,
+		"DOMDocument::adoptNode");
 	ph7_result_value(pCtx,apArg[0]);
 	return PH7_OK;
 }
