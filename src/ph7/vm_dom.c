@@ -14180,6 +14180,104 @@ DOM_METHOD(vm_builtin_DomTokenList_item)
 {
 	return DomTokItem(pCtx,nArg > 0 ? ph7_value_to_int64(apArg[0]) : 0);
 }
+/*
+ * `$list[0]`, `isset($list[1])`, `empty($list[2])` -- php's read_dimension and
+ * has_dimension for the token list, which reads exactly what item() reads.
+ *
+ * Its offset rule is its own, not the node list's: an int; a float through
+ * php's int cast (truncated, NaN 0); a bool as 0 or 1; a string only in php's
+ * canonical integer spelling; a resource as its id, behind the offset warning.
+ * Everything else -- another string, null, an array, an object -- is refused
+ * by type, in the isset-or-empty wording for those two. The write side is
+ * php's generic `Cannot use object of type Dom\TokenList as array`, and the
+ * keyless `$list[][0]` its "Cannot append".
+ */
+static void DomTokDim(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *pCtx)
+{
+	ph7_value *pOff = pCtx->pOffset;
+	const char *zType = 0;
+	char zBuf[128];
+	sxi64 iIndex = 0;
+	SyBlob sSet;
+	const char *zTok = 0;
+	int nTok = 0,iOff = 0;
+	if( pCtx->iMode != PH7_NATIVE_DIM_READ && pCtx->iMode != PH7_NATIVE_DIM_ISSET
+	 && pCtx->iMode != PH7_NATIVE_DIM_NOTEMPTY ){
+		return;
+	}
+	if( pOff == 0 ){
+		DomDimNoOffsetEx(pThis,pCtx,TRUE);
+		return;
+	}
+	if( pOff->iFlags & MEMOBJ_INT ){
+		iIndex = pOff->x.iVal;
+	}else if( pOff->iFlags & MEMOBJ_REAL ){
+		if( pCtx->iMode != PH7_NATIVE_DIM_NOTEMPTY ){
+			PH7_RealWarnIntCast(&(*pVm),pOff->rVal);   /* NaN, an infinity, out of range */
+		}
+		iIndex = PH7_RealToInt64(pOff->rVal);
+	}else if( pOff->iFlags & MEMOBJ_BOOL ){
+		iIndex = pOff->x.iVal ? 1 : 0;
+	}else if( pOff->iFlags & MEMOBJ_STRING ){
+		if( !DomModernIntStr(pOff,&iIndex) ){
+			zType = "string";
+		}
+	}else if( pOff->iFlags & MEMOBJ_RES ){
+		ph7_value sKey;
+		PH7_MemObjInit(&(*pVm),&sKey);
+		PH7_MemObjStore(pOff,&sKey);
+		if( pCtx->iMode != PH7_NATIVE_DIM_NOTEMPTY ){
+			/* (empty() asks twice here; php converts its offset once) */
+			PH7_VmOffsetResourceWarn(&(*pVm),&sKey);
+			iIndex = sKey.x.iVal;
+		}else{
+			iIndex = (sxi64)PH7_VmResourceId(&(*pVm),pOff->x.pOther);
+		}
+		PH7_MemObjRelease(&sKey);
+	}else{
+		zType = DomGivenName(pOff,zBuf,sizeof(zBuf));
+	}
+	if( zType ){
+		pCtx->zThrowClass = "TypeError";
+		if( pCtx->iMode == PH7_NATIVE_DIM_READ ){
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+				"Cannot access offset of type %s on %z",zType,&pThis->pClass->sName);
+		}else{
+			SyBufferFormat(pCtx->zThrowMsg,sizeof(pCtx->zThrowMsg),
+				"Cannot access offset of type %s in isset or empty",zType);
+		}
+		return;
+	}
+	DomTokSet(&(*pVm),DomTokNode(pThis),&sSet);
+	if( iIndex >= 0 ){
+		sxi64 i = 0;
+		while( DomTokNext((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),
+			&iOff,&zTok,&nTok) ){
+			if( i == iIndex ){
+				break;
+			}
+			++i;
+			zTok = 0;
+		}
+	}
+	if( pCtx->pResult ){
+		if( pCtx->iMode == PH7_NATIVE_DIM_READ ){
+			if( zTok ){
+				ph7_value_string(pCtx->pResult,zTok,nTok);
+			}
+		}else{
+			/* isset(): present; empty()'s second question: the token's truth,
+			 * so a "0" token is empty */
+			int bAns = zTok != 0;
+			if( pCtx->iMode == PH7_NATIVE_DIM_NOTEMPTY ){
+				bAns = zTok != 0 && !(nTok == 1 && zTok[0] == '0');
+			}
+			PH7_MemObjRelease(pCtx->pResult);
+			PH7_MemObjInitFromBool(&(*pVm),pCtx->pResult,bAns);
+		}
+	}
+	SyBlobRelease(&sSet);
+}
 /* Dom\TokenList::contains(string $token): bool -- no screen at all: the empty
  * string and a token with a space in it are simply not members. */
 DOM_METHOD(vm_builtin_DomTokenList_contains)
@@ -26937,7 +27035,8 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 				{ "Dom\\NodeList",         DomModernListDim },
 				{ "Dom\\HTMLCollection",   DomModernCollDim },
 				{ "Dom\\NamedNodeMap",     DomModernMapDim  },
-				{ "Dom\\DtdNamedNodeMap",  DomModernMapDim  }
+				{ "Dom\\DtdNamedNodeMap",  DomModernMapDim  },
+				{ "Dom\\TokenList",        DomTokDim        }
 			};
 			for( n = 0 ; n < SX_ARRAYSIZE(aModernDim) ; ++n ){
 				pClass = PH7_VmExtractClass(&(*pVm),aModernDim[n].zName,
