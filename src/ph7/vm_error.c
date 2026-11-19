@@ -3115,7 +3115,11 @@ PH7_PRIVATE sxi32 VmCheckSetVisibility(ph7_vm *pVm,ph7_class *pOwner,ph7_class_a
  */
 PH7_PRIVATE sxi32 VmThrowNativeNoWrite(ph7_vm *pVm,ph7_class *pClass,ph7_class_attr *pAttr)
 {
-	ph7_class *pOwner = PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
+	/* ext/dom words its refusal under the OBJECT's class (dom_write_property
+	 * names `object->ce`), and its lazily-filled slots reach this refusal once
+	 * filled: `Dom\XMLDocument::$children`, not the declaring Dom\Document. */
+	ph7_class *pOwner = (pAttr->iFlags & PH7_CLASS_ATTR_NATIVE_LAZYSLOT) ? pClass
+		: PH7_VmMemberOwnerClass(pAttr->pDeclClass,pClass);
 	SyBlob sMsg;
 	SyBlobInit(&sMsg,&pVm->sAllocator);
 	SyBlobFormat(&sMsg,"Cannot modify readonly property %z::$%z",&pOwner->sDisp,&pAttr->sName);
