@@ -11557,6 +11557,7 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
  * of the destination document, and a `<template>`'s parsed content becomes
  * its content.
  */
+static void DomEncFromUtf8(SyBlob *pOut,int iEnc,const unsigned char *z,int n);
 static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pCtxNode,
 	const char *zIn,int nIn,int bBodyCtx)
 {
@@ -11570,8 +11571,16 @@ static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlN
 		zName = (const char *)pCtxNode->name;
 		zHref = (pCtxNode->ns && pCtxNode->ns->href) ? (const char *)pCtxNode->ns->href : "";
 	}
-	pTmp = PH7_Html5ParseFragment(&pVm->sAllocator,zIn,nIn,zName,zHref,
-		pShell ? pShell->bQuirks : 0,&pFloor);
+	{
+		/* the markup is UTF-8 as a document's is: a byte that starts no
+		 * character becomes U+FFFD before the parser sees it */
+		SyBlob sText;
+		SyBlobInit(&sText,&pVm->sAllocator);
+		DomEncFromUtf8(&sText,0 /* DOM_ENC_UTF8 */,(const unsigned char *)zIn,nIn);
+		pTmp = PH7_Html5ParseFragment(&pVm->sAllocator,(const char *)SyBlobData(&sText),
+			(int)SyBlobLength(&sText),zName,zHref,pShell ? pShell->bQuirks : 0,&pFloor);
+		SyBlobRelease(&sText);
+	}
 	if( pTmp == 0 || pFloor == 0 ){
 		if( pTmp ){
 			xmlFreeDoc(pTmp);
