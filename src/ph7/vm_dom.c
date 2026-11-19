@@ -8496,6 +8496,57 @@ static xmlChar * DomFileUri(const xmlChar *zName)
  * the working directory joined to it when the file does not exist and there is
  * nothing to canonicalize. Answers it NUL-terminated in *pOut.
  */
+/*
+ * php's expand_filepath() names a path that is not there LEXICALLY: an empty
+ * or `.` segment goes, and `..` takes the segment before it (never the root).
+ * Only a '/'-separated absolute path is rewritten.
+ */
+static void DomPathLexical(SyBlob *pPath)
+{
+	const char *z = (const char *)SyBlobData(pPath);
+	sxu32 n = SyBlobLength(pPath),i = 0,nOut = 0;
+	char *zOut;
+	if( n == 0 || z[0] != '/' || SyBlobSearch((const void *)z,n,(const void *)"\\",1,&i) == SXRET_OK ){
+		return;
+	}
+	zOut = (char *)SyMemBackendAlloc(SyBlobGetAllocator(pPath),n + 1);
+	if( zOut == 0 ){
+		return;
+	}
+	i = 0;
+	while( i < n ){
+		sxu32 iSeg,nSeg;
+		while( i < n && z[i] == '/' ){
+			i++;
+		}
+		iSeg = i;
+		while( i < n && z[i] != '/' ){
+			i++;
+		}
+		nSeg = i - iSeg;
+		if( nSeg == 0 || (nSeg == 1 && z[iSeg] == '.') ){
+			continue;
+		}
+		if( nSeg == 2 && z[iSeg] == '.' && z[iSeg + 1] == '.' ){
+			while( nOut > 0 && zOut[nOut - 1] != '/' ){
+				nOut--;
+			}
+			if( nOut > 0 ){
+				nOut--;            /* the separator before it */
+			}
+			continue;
+		}
+		zOut[nOut++] = '/';
+		SyMemcpy(&z[iSeg],&zOut[nOut],nSeg);
+		nOut += nSeg;
+	}
+	if( nOut == 0 ){
+		zOut[nOut++] = '/';
+	}
+	SyBlobReset(pPath);
+	SyBlobAppend(pPath,zOut,nOut);
+	SyMemBackendFree(SyBlobGetAllocator(pPath),zOut);
+}
 static void DomAbsPath(ph7_context *pCtx,const char *zFile,SyBlob *pOut)
 {
 	const ph7_vfs *pVfs = pCtx->pVm->pEngine->pVfs;
@@ -8551,6 +8602,7 @@ static void DomAbsPath(ph7_context *pCtx,const char *zFile,SyBlob *pOut)
 		}else{
 			SyBlobAppend(pOut,zFull,nFull);
 		}
+		DomPathLexical(pOut);
 		SyBlobRelease(&sPre);
 		SyBlobRelease(&sFull);
 	}
