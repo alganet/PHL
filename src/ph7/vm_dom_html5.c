@@ -5516,9 +5516,16 @@ static int Html5Dispatch(html5_parser *p)
 				Html5FmtRemove(p,pOpenA);
 				Html5SetRemoveAt(&p->sOpen,Html5StackIndex(p,pOpenA));
 			}
-		}else if( Html5Eq(zName,"nobr") && Html5NameInScope(p,"nobr") ){
-			Html5TagErr(p,"unexpected-element-in-scope");
-			Html5Adoption(p,"nobr");
+		}else if( Html5Eq(zName,"nobr") ){
+			/* reconstruct FIRST: a nobr a block closed comes back, and is
+			 * then the one in scope the adoption closes; the reconstruction
+			 * every start tag gets below is the spec's second one */
+			p->bFoster = !Html5TableOwns(p,zName);
+			Html5Reconstruct(p);
+			if( Html5NameInScope(p,"nobr") ){
+				Html5TagErr(p,"unexpected-element-in-scope");
+				Html5Adoption(p,"nobr");
+			}
 		}
 		/*
 		 * The two tags that switch namespace.  They reconstruct the formatting
