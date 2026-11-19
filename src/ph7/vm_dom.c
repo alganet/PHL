@@ -7359,13 +7359,16 @@ static xmlNsPtr DomNsForRename(xmlNodePtr pNode,const char *zUri,const xmlChar *
 	pNs = xmlNewNs(pNode,(const xmlChar *)zUri,zPrefix);
 	if( pNs == 0 ){
 		/* The element ALREADY declares this prefix, for another URI -- the one
-		 * case xmlNewNs refuses. The declaration is the element's own, and the
-		 * rename is what re-points it. */
-		for( pNs = pNode->nsDef ; pNs ; pNs = pNs->next ){
-			if( (pNs->prefix == 0) == (zPrefix == 0)
-			 && (zPrefix == 0 || xmlStrEqual(pNs->prefix,zPrefix)) ){
-				break;
-			}
+		 * case xmlNewNs refuses.  That declaration is not the rename's to
+		 * change: a spelt one is an xmlns attribute php leaves as it is, and a
+		 * minted one may be what a descendant resolves through.  The element
+		 * takes a free-standing binding of the prefix it asked for, parked on
+		 * the document, and the serializer spells it the way php's does (the
+		 * old minted one goes once nothing points at it, in the caller). */
+		pNs = xmlNewNs(0,(const xmlChar *)zUri,zPrefix);
+		if( pNs ){
+			DomNsMarkMinted(pNs);
+			DomNsPark(pNode,pNs);
 		}
 		return pNs;
 	}
@@ -7640,8 +7643,27 @@ DOM_METHOD(vm_builtin_Dom_rename)
 			}
 		}
 	}
-	xmlNodeSetName(pNode,sQ.zLocal);
-	xmlSetNs(pNode,pNs);
+	{
+		xmlNsPtr pWas = pNode->ns;
+		xmlNodeSetName(pNode,sQ.zLocal);
+		xmlSetNs(pNode,pNs);
+		if( pNode->type == XML_ELEMENT_NODE && pWas && pWas != pNs && !DomNsIsSpelt(pWas) ){
+			/* The binding an earlier name minted on the element is no
+			 * declaration of php's: once nothing in the subtree points at it,
+			 * it must not go on answering for the prefix (and a serializer
+			 * would take it for one in scope). */
+			xmlNsPtr *ppNs;
+			for( ppNs = &pNode->nsDef ; *ppNs ; ppNs = &(*ppNs)->next ){
+				if( *ppNs == pWas ){
+					if( !DomNsCopyUsed(pNode,pWas) ){
+						*ppNs = pWas->next;
+						DomNsPark(pNode,pWas);
+					}
+					break;
+				}
+			}
+		}
+	}
 	DomQNameRelease(&sQ);
 	return PH7_OK;
 }
@@ -8799,6 +8821,11 @@ struct dom_ns_fix {
 	xmlNsPtr pOld;       /* what it was bound to before */
 	xmlNodePtr pElem;    /* element a declaration was minted on, or 0 */
 	xmlNsPtr pMint;      /* that declaration */
+	xmlNodePtr pRet;     /* an ELEMENT whose binding was retargeted, or 0 */
+	xmlNsPtr pRetOld;    /* what it was bound to before */
+	xmlNsPtr pAside;     /* a spelt declaration taken off pRet's list for the
+	                      * bytes, or 0 -- and the one it followed (0: head) */
+	xmlNsPtr pAsideAfter;
 	dom_ns_fix *pNext;
 };
 /* A declaration of zPrefix in scope at pElem, looking no further out than
@@ -8838,6 +8865,24 @@ static xmlNsPtr DomNsScopeHref(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *
 	}
 	return 0;
 }
+/* The nearest PREFIXED binding of zHref whose prefix still names it at pElem. */
+static xmlNsPtr DomNsScopeHrefLive(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zHref)
+{
+	xmlNodePtr pCur;
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+		xmlNsPtr pNs;
+		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
+			if( pNs->prefix != 0 && pNs->href != 0 && xmlStrEqual(pNs->href,zHref)
+			 && DomNsScopePrefix(pElem,pStop,pNs->prefix) == pNs ){
+				return pNs;
+			}
+		}
+		if( pCur == pStop ){
+			break;
+		}
+	}
+	return 0;
+}
 static int DomNsFixRecord(dom_ns_fix **ppFix,xmlAttrPtr pAttr,xmlNsPtr pOld,
 	xmlNodePtr pElem,xmlNsPtr pMint)
 {
@@ -8849,9 +8894,177 @@ static int DomNsFixRecord(dom_ns_fix **ppFix,xmlAttrPtr pAttr,xmlNsPtr pOld,
 	pRec->pOld = pOld;
 	pRec->pElem = pMint ? pElem : 0;
 	pRec->pMint = pMint;
+	pRec->pRet = 0;
+	pRec->pRetOld = 0;
+	pRec->pAside = 0;
+	pRec->pAsideAfter = 0;
 	pRec->pNext = *ppFix;
 	*ppFix = pRec;
 	return 0;
+}
+/* Retarget an ELEMENT for the bytes (pMint: a declaration minted on it for
+ * them, or 0) and remember what it carried. */
+static int DomNsFixElem(dom_ns_fix **ppFix,xmlNodePtr pElem,xmlNsPtr pUse,xmlNsPtr pMint)
+{
+	if( DomNsFixRecord(ppFix,0,0,pElem,pMint) ){
+		return -1;
+	}
+	(*ppFix)->pRet = pElem;
+	(*ppFix)->pRetOld = pElem->ns;
+	pElem->ns = pUse;
+	return 0;
+}
+/*
+ * The prefix php's serializer writes an ELEMENT under (xml_serializer.c, the
+ * DOM Parsing algorithm's steps 11 and 12), chosen from what its namespace
+ * prefix map holds: the xmlns attributes the dump has written so far and the
+ * declarations the serializer itself wrote on the way down.  Here that is any
+ * declaration on an ANCESTOR inside the dump (a minted one there is written
+ * once something points at it, which the retargets below make sure of) and
+ * only the SPELT ones on the element itself -- the binding an element minted
+ * for its own name is no attribute php's map has heard of yet.
+ */
+static xmlNsPtr DomNsMapPrefix(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zPrefix)
+{
+	xmlNodePtr pCur;
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+		xmlNsPtr pNs;
+		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
+			if( pCur == pElem && !DomNsIsSpelt(pNs) ){
+				continue;
+			}
+			if( zPrefix == 0 ? pNs->prefix == 0
+			  : (pNs->prefix != 0 && xmlStrEqual(pNs->prefix,zPrefix)) ){
+				return pNs;
+			}
+		}
+		if( pCur == pStop ){
+			break;
+		}
+	}
+	return 0;
+}
+/* php's "retrieve a preferred prefix": of the prefixes the map holds for the
+ * URI, the element's own when it is one of them, else the one added LAST --
+ * the innermost declaration, and on one element the last written. */
+static xmlNsPtr DomNsMapPreferred(xmlNodePtr pElem,xmlNodePtr pStop,const xmlChar *zHref,
+	const xmlChar *zPrefix)
+{
+	xmlNodePtr pCur;
+	xmlNsPtr pLast = 0;
+	if( zPrefix ){
+		xmlNsPtr pOwn = DomNsMapPrefix(pElem,pStop,zPrefix);
+		if( pOwn && pOwn->href && xmlStrEqual(pOwn->href,zHref) ){
+			return pOwn;
+		}
+	}
+	for( pCur = pElem ; pCur && pCur->type == XML_ELEMENT_NODE ; pCur = pCur->parent ){
+		xmlNsPtr pNs;
+		for( pNs = pCur->nsDef ; pNs ; pNs = pNs->next ){
+			if( pCur == pElem && !DomNsIsSpelt(pNs) ){
+				continue;
+			}
+			/* ...skipping one a nearer declaration re-binds (php: a prefix
+			 * that conflicts with the element's local prefixes map) */
+			if( pNs->prefix != 0 && pNs->href != 0 && xmlStrEqual(pNs->href,zHref)
+			 && DomNsMapPrefix(pElem,pStop,pNs->prefix) == pNs ){
+				pLast = pNs;
+			}
+		}
+		if( pLast || pCur == pStop ){
+			break;
+		}
+	}
+	return pLast;
+}
+static int DomNsSaveElemBinding(xmlNodePtr pCur,xmlNodePtr pStop,xmlNsPtr pOwn,
+	dom_ns_fix **ppFix,int *piGen)
+{
+	xmlNsPtr pUse,pMint;
+	/* 11: the default the parent leaves in force IS this namespace -- the
+	 * element is written by its local name, whatever prefix it carries. */
+	xmlNsPtr pDef = (pCur != pStop && pCur->parent && pCur->parent->type == XML_ELEMENT_NODE)
+		? DomNsScopePrefix(pCur->parent,pStop,0) : 0;
+	if( pDef && pDef->href && pDef->href[0] && xmlStrEqual(pDef->href,pOwn->href)
+	 && DomNsScopePrefix(pCur,pCur,0) == 0 ){
+		return pDef != pOwn ? DomNsFixElem(ppFix,pCur,pDef,0) : 0;
+	}
+	/* 12.2: a prefix the map already holds for the URI */
+	pUse = DomNsMapPreferred(pCur,pStop,pOwn->href,pOwn->prefix);
+	if( pUse ){
+		return pUse != pOwn ? DomNsFixElem(ppFix,pCur,pUse,0) : 0;
+	}
+	/* 12.5 / 12.6: declared here, under its own prefix -- or the default */
+	for( pMint = pCur->nsDef ; pMint ; pMint = pMint->next ){
+		if( xmlStrEqual(pMint->prefix,pOwn->prefix) ){
+			break;
+		}
+	}
+	if( pMint != 0 ){
+		if( pMint->href && xmlStrEqual(pMint->href,pOwn->href) ){
+			/* this element's own declaration of exactly that */
+			return pMint != pOwn ? DomNsFixElem(ppFix,pCur,pMint,0) : 0;
+		}
+		if( pOwn->prefix == 0 ){
+			/* 12.6: its own xmlns attribute binds the default ELSEWHERE (a
+			 * rename moved the element out of what the source declared).
+			 * php writes `xmlns="<its URI>"` and skips the attribute -- the
+			 * ignore-namespace-definition-attribute flag -- so the spelt
+			 * declaration is set aside for the bytes and one of the
+			 * element's own stands in its place; a child still bound to the
+			 * set-aside one then declares it again for itself. */
+			xmlNsPtr pAfter = 0,pAt;
+			for( pAt = pCur->nsDef ; pAt && pAt != pMint ; pAt = pAt->next ){
+				pAfter = pAt;
+			}
+			if( pAfter ){
+				pAfter->next = pMint->next;
+			}else{
+				pCur->nsDef = pMint->next;
+			}
+			pMint->next = 0;
+			{
+				xmlNsPtr pNew = xmlNewNs(pCur,pOwn->href,0);
+				if( pNew == 0 ){
+					/* put it straight back: nothing was recorded yet */
+					if( pAfter ){
+						pMint->next = pAfter->next;
+						pAfter->next = pMint;
+					}else{
+						pMint->next = pCur->nsDef;
+						pCur->nsDef = pMint;
+					}
+					return -1;
+				}
+				DomNsMarkMinted(pNew);
+				if( DomNsFixElem(ppFix,pCur,pNew,pNew) ){
+					return -1;
+				}
+				(*ppFix)->pAside = pMint;
+				(*ppFix)->pAsideAfter = pAfter;
+			}
+			return 0;
+		}
+		/* 12.5.1: the prefix is in the element's local map, for another URI */
+		pMint = 0;
+		while( pMint == 0 && *piGen < 1000000 ){
+			char zGen[32];
+			SyBufferFormat(zGen,sizeof(zGen),"ns%d",*piGen);
+			(*piGen)++;
+			pMint = xmlNewNs(pCur,pOwn->href,(const xmlChar *)zGen);
+		}
+		if( pMint == 0 ){
+			return -1;
+		}
+		DomNsMarkMinted(pMint);
+		return DomNsFixElem(ppFix,pCur,pMint,pMint);
+	}
+	pMint = xmlNewNs(pCur,pOwn->href,pOwn->prefix);
+	if( pMint == 0 ){
+		return -1;
+	}
+	DomNsMarkMinted(pMint);
+	return DomNsFixElem(ppFix,pCur,pMint,pMint);
 }
 /* Give every element and every attribute under pRoot a prefix the bytes will
  * actually declare. *piGen is php's "prefix index": ONE counter for the whole
@@ -8883,19 +9096,8 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 			if( pOwn != 0 && pOwn->href != 0
 			 && !(pOwn->prefix != 0
 			   && xmlStrEqual(pOwn->prefix,(const xmlChar *)"xml")) ){
-				xmlNsPtr pHave = DomNsScopePrefix(pCur,pStop,pOwn->prefix);
-				if( pHave == 0 || !xmlStrEqual(pHave->href,pOwn->href) ){
-					/* xmlNewNs refuses only a prefix this very element already
-					 * declares, which is the shadowing collision -- and one
-					 * the tree hands over already re-spelt, so it needs
-					 * nothing here and the whole-document dump agrees. */
-					xmlNsPtr pMint = xmlNewNs(pCur,pOwn->href,pOwn->prefix);
-					if( pMint != 0 ){
-						DomNsMarkMinted(pMint);
-						if( DomNsFixRecord(ppFix,0,0,pCur,pMint) ){
-							return -1;
-						}
-					}
+				if( DomNsSaveElemBinding(pCur,pStop,pOwn,ppFix,piGen) ){
+					return -1;
 				}
 			}else if( pOwn == 0 ){
 				/* The other face of the same question, and the one a WHOLE
@@ -8935,6 +9137,13 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 					 * prefix is bound everywhere and declared nowhere. */
 					xmlNsPtr pHave = DomNsScopePrefix(pCur,pStop,pNs->prefix);
 					if( pHave != 0 && xmlStrEqual(pHave->href,pNs->href) ){
+						/* ...pointed at for the bytes, as the element is */
+						if( pHave != pNs ){
+							if( DomNsFixRecord(ppFix,pAttr,pNs,pCur,0) ){
+								return -1;
+							}
+							pAttr->ns = pHave;
+						}
 						continue;
 					}
 					if( xmlStrEqual(pNs->prefix,(const xmlChar *)"xml") ){
@@ -8942,6 +9151,12 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 					}
 				}
 				pUse = DomNsScopeHref(pCur,pStop,pNs->href);
+				if( pUse != 0 && DomNsScopePrefix(pCur,pStop,pUse->prefix) != pUse ){
+					/* that prefix is re-bound nearer -- on this very element,
+					 * by its own name's binding -- so it no longer names the
+					 * URI here: php's map skips it as a local conflict */
+					pUse = DomNsScopeHrefLive(pCur,pStop,pNs->href);
+				}
 				if( pUse == 0 ){
 					if( pNs->prefix != 0 ){
 						/* Refused only by a declaration on THIS element, which
@@ -8995,6 +9210,22 @@ static void DomNsSaveRestore(dom_ns_fix *pFix)
 	for( pRec = pFix ; pRec ; pRec = pRec->pNext ){
 		if( pRec->pAttr ){
 			pRec->pAttr->ns = pRec->pOld;
+		}
+		if( pRec->pRet ){
+			pRec->pRet->ns = pRec->pRetOld;
+		}
+	}
+	/* the declarations set aside go back where they stood, before any mint is
+	 * unlinked (the list is newest-first, so later asides come back first) */
+	for( pRec = pFix ; pRec ; pRec = pRec->pNext ){
+		if( pRec->pAside ){
+			if( pRec->pAsideAfter ){
+				pRec->pAside->next = pRec->pAsideAfter->next;
+				pRec->pAsideAfter->next = pRec->pAside;
+			}else{
+				pRec->pAside->next = pRec->pRet->nsDef;
+				pRec->pRet->nsDef = pRec->pAside;
+			}
 		}
 	}
 	while( pFix ){
