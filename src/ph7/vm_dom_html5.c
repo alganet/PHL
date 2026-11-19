@@ -3647,7 +3647,6 @@ static int Html5Dispatch(html5_parser *p)
 		break;
 	case HTML5_TOK_START: {
 		xmlNodePtr pEl;
-		int bTableForm;
 		if( Html5Eq(zName,"template") ){
 			Html5TemplateStart(p);
 			break;
@@ -3782,8 +3781,27 @@ static int Html5Dispatch(html5_parser *p)
 			/* A form is already open: this one is dropped, in a table too. */
 			break;
 		}
+		if( Html5Eq(zName,"form") && (Html5InTableCtx(p) || Html5TableToClose(p)) ){
+			/*
+			 * The table modes' `<form>`, which runs while the table is the
+			 * current node AND while what was fostered out of it is: the mode
+			 * is still the table's. Dropped with a template open anywhere;
+			 * otherwise inserted into the current node -- no `</p>` implied, no
+			 * reconstruction, no fostering -- given the pointer, and popped at
+			 * once, so what follows is not inside it.
+			 */
+			if( Html5OpenDepth(p,"template") >= 0 ){
+				break;
+			}
+			p->bFoster = 0;
+			pEl = Html5InsertStart(p);
+			if( pEl ){
+				p->pForm = pEl;
+				Html5Pop(p);
+			}
+			break;
+		}
 		p->bFoster = !Html5TableOwns(p,zName);
-		bTableForm = Html5Eq(zName,"form") && Html5InTableCtx(p);
 		Html5TableImplied(p,zName);
 		Html5BodyImplied(p,zName);
 		if( Html5Reconstructs(zName) ){
@@ -3792,14 +3810,6 @@ static int Html5Dispatch(html5_parser *p)
 		pEl = Html5InsertStart(p);
 		if( pEl && Html5Eq(zName,"form") && Html5OpenDepth(p,"template") < 0 ){
 			p->pForm = pEl;
-		}
-		if( pEl && bTableForm ){
-			/*
-			 * A `<form>` written straight into a table is inserted and popped
-			 * at once, so the table keeps the empty element and everything
-			 * after it is fostered out rather than filling the form.
-			 */
-			Html5Pop(p);
 		}
 		if( pEl ){
 			if( HTML5_IN(azHtml5Fmt,zName) ){
