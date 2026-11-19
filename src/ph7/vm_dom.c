@@ -16535,15 +16535,61 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
  * all and keeps the ordinary undefined-property warning, which is why the test is
  * against the DECLARATION rather than against the reader.
  */
-static int DomNodeLess(ph7_context *pCtx,const char *zName)
+/*
+ * The rows php's handlers answer WITHOUT fetching the node -- swept off php
+ * 8.5 by reading every declared name of every DOM class built without its
+ * constructor: constants (`specified`, `schemaTypeInfo`), the legacy document's
+ * option flags and implementation, the entity's three deprecated nulls, and a
+ * modern fragment's `children` collection.
+ */
+static const struct { const char *zClass; const char *zName; } aDomNodeLessServed[] = {
+	{ "DOMAttr", "specified" },            { "Dom\\Attr", "specified" },
+	{ "DOMAttr", "schemaTypeInfo" },       { "DOMElement", "schemaTypeInfo" },
+	{ "DOMDocument", "implementation" },   { "DOMDocument", "strictErrorChecking" },
+	{ "DOMDocument", "config" },           { "DOMDocument", "formatOutput" },
+	{ "DOMDocument", "validateOnParse" },  { "DOMDocument", "resolveExternals" },
+	{ "DOMDocument", "preserveWhiteSpace" },{ "DOMDocument", "recover" },
+	{ "DOMDocument", "substituteEntities" },
+	{ "DOMEntity", "actualEncoding" },     { "DOMEntity", "encoding" },
+	{ "DOMEntity", "version" },
+	{ "Dom\\DocumentFragment", "children" }
+};
+static int DomClassDerives(ph7_class *pClass,const char *zName)
 {
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	sxu32 n = (sxu32)SyStrlen(zName);
+	for( ; pClass ; pClass = pClass->pBase ){
+		if( SyStringLength(&pClass->sName) == n
+		 && SyStrnicmp(SyStringData(&pClass->sName),zName,n) == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
+static int DomNodeLessServes(ph7_class *pClass,const char *zName)
+{
+	sxu32 i;
+	for( i = 0 ; i < SX_ARRAYSIZE(aDomNodeLessServed) ; ++i ){
+		if( DomNameIs(zName,aDomNodeLessServed[i].zName)
+		 && DomClassDerives(pClass,aDomNodeLessServed[i].zClass) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+/* A node-backed object with no node behind it (or not one at all: 0) */
+static int DomThisNodeLess(ph7_class_instance *pThis)
+{
 	phl_domnode *pNd;
 	if( pThis == 0 || PH7_NativeAttr(pThis,DOM_RES) == 0 ){
 		return 0;   /* not one of the classes that carries a node at all */
 	}
 	pNd = DomResOf(pThis);
-	if( pNd && pNd->pNode ){
+	return pNd == 0 || pNd->pNode == 0;
+}
+static int DomNodeLess(ph7_context *pCtx,const char *zName)
+{
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	if( !DomThisNodeLess(pThis) || DomNodeLessServes(pThis->pClass,zName) ){
 		return 0;
 	}
 	return PH7_ClassExtractAttribute(pThis->pClass,zName,(sxu32)SyStrlen(zName)) != 0;
@@ -18179,6 +18225,11 @@ static int DomSetDocProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int
 				ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 				sxi64 iWord;
 				if( DomWriteBool(pCtx,"DOMDocument",zName,pVal,pRc) == 0 ){
+					return DOM_SET_DONE;
+				}
+				if( DomThisNodeLess(pThis) ){
+					/* php keeps the directives on the document it has not got:
+					 * the write is screened and then goes nowhere */
 					return DOM_SET_DONE;
 				}
 				iWord = pThis ? PH7_NativeAttrInt(pThis,DOM_DFLAGS) : 0;
@@ -21542,8 +21593,60 @@ static int DomDebugSkip(ph7_class_instance *pThis,const char *zName,int bNode)
 	}
 	return pNode->doc == 0;
 }
+/*
+ * A row the debug walk was refused: php's read handler threw, the walk skipped the
+ * row and went on, and every such throw is left PENDING -- each taking the one
+ * before it as $previous -- for the dump to finish printing before the newest
+ * surfaces. Built here behind a throw fence (no catch runs mid-dump) and chained
+ * onto *ppChain (one reference).
+ */
+static void DomDebugRefusal(ph7_vm *pVm,PH7_NativePropCtx *pRefuse,ph7_class_instance **ppChain)
+{
+	sxu32 nFenceIn = pVm->nThrowFence;
+	ph7_class_instance *pExcIn = pVm->pFencedExc,*pExc;
+	sxi32 nBrcIn = pVm->nBoundaryRc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	VmThrowFixedErrorCode(pVm,pRefuse->zThrowClass,pRefuse->iThrowCode,pRefuse->zThrowMsg);
+	pVm->nThrowFence = nFenceIn;
+	pExc = pVm->pFencedExc;
+	pVm->pFencedExc = pExcIn;
+	if( pExc == 0 ){
+		return;
+	}
+	pVm->nBoundaryRc = nBrcIn; /* nothing was caught in place */
+	if( *ppChain ){
+		PH7_VmExceptionChainPrevious(pExc,*ppChain);
+		PH7_ClassInstanceUnref(*ppChain);
+	}
+	*ppChain = pExc;
+}
+/* Leave the walk's refusals pending on the dumping call, behind any exception an
+ * earlier object of the same dump left there (php's chain runs across them). */
+static void DomDebugHold(ph7_vm *pVm,ph7_class_instance *pChain)
+{
+	VmNativeCall *pNat;
+	if( pChain == 0 ){
+		return;
+	}
+	pNat = PH7_VmHoldingCall(pVm);
+	if( pNat == 0 ){
+		PH7_VmThrowHeldInstance(pVm,pChain);
+		return;
+	}
+	if( pVm->pHeldExc && pVm->pHeldCall == pNat ){
+		ph7_class_instance *pHeld = pVm->pHeldExc;
+		pVm->pHeldExc = 0;
+		pVm->pHeldCall = 0;
+		PH7_VmExceptionChainPrevious(pChain,pHeld);
+		PH7_ClassInstanceUnref(pHeld);
+	}
+	PH7_VmHoldException(pVm,pNat,pChain);
+}
 static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
+	ph7_class_instance *pChain = 0;
+	int bNodeLess;
 	const DomPropSpec *pSpec;
 	ph7_context sCtx;
 	PH7_NativePropCtx sRefuse;
@@ -21559,19 +21662,12 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	if( pSpec == 0 || (pOut->iFlags & MEMOBJ_HASHMAP) == 0 ){
 		return SXERR_NOTFOUND;
 	}
-	if( pSpec->bNode && PH7_NativeAttr(pThis,DOM_RES) != 0 ){
-		phl_domnode *pNd = DomResOf(pThis);
-		if( pNd == 0 || pNd->pNode == 0 ){
-			/* An object with no node behind it (one built with `new`): every handler
-			 * would refuse, so the walk contributes nothing and the object shows its
-			 * real table alone. php's dump THROWS out of the debug handler here
-			 * instead, after printing the header. */
-			return SXERR_NOTFOUND;
-		}
-	}
 	/* A subclass's own properties come FIRST and under php's mangled keys, which
 	 * is what prints `[p:MyDoc:private]` beside the fabricated rows. */
 	PH7_ClassInstanceToHashmapRaw(pThis,(ph7_hashmap *)pOut->x.pOther);
+	/* (the same test as the access gate: DOMNameSpaceNode is no DOMNode but
+	 * carries the slot) */
+	bNodeLess = DomThisNodeLess(pThis);
 	PH7_MemObjInit(pVm,&sVal);
 	/* One scratch call context for the whole walk: the recognizers answer by
 	 * WRITING a result, and rule 54 says a second call on the same context would
@@ -21581,8 +21677,9 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	sCtx.pCalledClass = pThis->pClass;
 	/* A handler that REFUSES here (php's handler failing) writes no row: the
 	 * refusal is recorded on this channel rather than thrown into the dump --
-	 * `document` of a DOMXPath subclass whose constructor never ran. php also
-	 * raises that refusal once the dump has printed; this walk does not. */
+	 * `document` of a DOMXPath subclass whose constructor never ran, every
+	 * node-backed row of a node whose constructor never ran -- and raised once
+	 * the dump has printed (DomDebugRefusal). */
 	SyZero(&sRefuse,sizeof(sRefuse));
 	sCtx.pPropCtx = &sRefuse;
 	for( i = 0 ; i < pSpec->nName ; ++i ){
@@ -21594,7 +21691,20 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 		PH7_MemObjInit(pVm,&sVal);
 		sRefuse.zThrowClass = 0;
 		sRefuse.bAnswered = 0;
-		if( pSpec->xDebug(&sCtx,zName) == 0 || sRefuse.zThrowClass ){
+		if( bNodeLess && !DomNodeLessServes(pThis->pClass,zName) ){
+			/* php's DOM_PROP_NODE on an object with nothing behind it */
+			DomPropRefuse(&sCtx,"DOMException",DOM_ERR_INVALID_STATE,
+				DomErrText(DOM_ERR_INVALID_STATE));
+			if( sRefuse.zThrowClass ){
+				DomDebugRefusal(pVm,&sRefuse,&pChain);
+			}
+			continue;
+		}
+		if( pSpec->xDebug(&sCtx,zName) == 0 ){
+			continue;
+		}
+		if( sRefuse.zThrowClass ){
+			DomDebugRefusal(pVm,&sRefuse,&pChain);
 			continue;
 		}
 		{
@@ -21630,6 +21740,7 @@ static sxi32 DomPresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,in
 	}
 	VmReleaseCallContext(&sCtx);
 	PH7_MemObjRelease(&sVal);
+	DomDebugHold(pVm,pChain);
 	return SXRET_OK;
 }
 /*
