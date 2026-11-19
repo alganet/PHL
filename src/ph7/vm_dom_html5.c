@@ -766,6 +766,9 @@ static int Html5EntPrefix(const char *zKey,int n)
 #define HTML5_M_AFTER_FRAMESET 8
 #define HTML5_M_AFTER_AFTER_FRAMESET 9
 #define HTML5_M_AFTER_AFTER_BODY 12
+/* A template whose content began with a <col>: the spec's `in column group`,
+ * with the template -- never a colgroup -- as the current node. */
+#define HTML5_M_TMPL_COLGROUP 13
 #define HTML5_M_IN_TEMPLATE  10
 /*
  * `in head noscript` cannot be answered from the open stack either: what it
@@ -3799,6 +3802,7 @@ static int Html5NulDefers(html5_parser *p)
 	case HTML5_M_IN_FRAMESET:
 	case HTML5_M_AFTER_FRAMESET:
 	case HTML5_M_AFTER_AFTER_FRAMESET:
+	case HTML5_M_TMPL_COLGROUP:
 		break;
 	default:
 		return 0;
@@ -4413,6 +4417,7 @@ static void Html5DoctypeMisplaced(html5_parser *p)
 		case HTML5_M_AFTER_BODY:     zName = "doctype-token-after-body-mode"; break;
 		case HTML5_M_IN_FRAMESET:    zName = "doctype-token-in-frameset-mode"; break;
 		case HTML5_M_AFTER_FRAMESET: zName = "doctype-token-after-frameset-mode"; break;
+		case HTML5_M_TMPL_COLGROUP:  zName = "missing-element-in-open-elements-stack"; break;
 		default:                     zName = "doctype-token-in-body-mode"; break;
 		}
 	}
@@ -4962,8 +4967,58 @@ static int Html5Dispatch(html5_parser *p)
 		if( p->iTok == HTML5_TOK_TEXT || p->iTok == HTML5_TOK_COMMENT ){
 			break;
 		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"col") ){
+			p->iMode = HTML5_M_TMPL_COLGROUP;
+			return 1;
+		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
+	case HTML5_M_TMPL_COLGROUP:
+		/*
+		 * Columns, whitespace, comments and nested templates are all such a
+		 * template keeps. Anything else is what `in column group` drops when
+		 * the current node is not a colgroup, under lexbor's name for it;
+		 * text keeps its leading whitespace and loses the rest.
+		 */
+		if( p->iTok == HTML5_TOK_TEXT ){
+			if( Html5TextIsIgnSpace(p) ){
+				p->nRunWs += SyBlobLength(&p->sBuf);
+				Html5InsertText(p);
+				return 0;
+			}
+			Html5RunErr(p,"missing-element-in-open-elements-stack",TRUE);
+			Html5SplitLeadingSpace(p);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_COMMENT ){
+			Html5InsertComment(p,Html5Target(p));
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_DOCTYPE ){
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"col") ){
+			Html5InsertStart(p);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"template") ){
+			Html5TemplateStart(p);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"template") ){
+			Html5TemplateEnd(p);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"col") ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return 0;
+		}
+		Html5TagErr(p,"missing-element-in-open-elements-stack");
+		return 0;
 	case HTML5_M_AFTER_BODY:
 		if( p->iTok == HTML5_TOK_COMMENT ){
 			Html5InsertComment(p,p->pHtml ? p->pHtml : (xmlNodePtr)p->pDoc);
