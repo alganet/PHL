@@ -4710,7 +4710,16 @@ static int Html5Dispatch(html5_parser *p)
 		 * order.
 		 */
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"template") ){
-			Html5TemplateStart(p);
+			/* a head element like the rest below: it goes into the head,
+			 * which then leaves the stack under the open template */
+			Html5TagErr(p,"unexpected-token");
+			if( p->pHead ){
+				Html5Push(p,p->pHead);
+				Html5TemplateStart(p);
+				Html5SetRemoveAt(&p->sOpen,Html5StackIndex(p,p->pHead));
+			}else{
+				Html5TemplateStart(p);
+			}
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"template") ){
