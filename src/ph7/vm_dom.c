@@ -24084,6 +24084,9 @@ static void DomHtml5Err(void *pUser,const char *zKind,const char *zName,
 	if( pErr->bQuiet ){
 		return;
 	}
+	/* each record: the line and the first column, then the message */
+	SyBlobAppend(pOut,(const void *)&iLine,sizeof(iLine));
+	SyBlobAppend(pOut,(const void *)&iCol,sizeof(iCol));
 	/* php prints the span of the token's NAME, and a one-character span as a
 	 * single number rather than as `n-n`. */
 	if( iCol2 > iCol ){
@@ -24096,13 +24099,27 @@ static void DomHtml5Err(void *pUser,const char *zKind,const char *zName,
 	}
 	SyBlobAppend(pOut,"",1);
 }
-/* Flush one collected run of diagnostics, in the order it was collected. */
-static void DomHtml5Flush(ph7_context *pCtx,SyBlob *pRun)
+/*
+ * Flush one collected run of diagnostics, in the order it was collected:
+ * as warnings, or -- with libxml_use_internal_errors() on -- onto the queue
+ * libxml_get_errors() answers, where php files each as a LibXMLError of level
+ * 2 and code 1 at the span's first column, named after the source.
+ */
+static void DomHtml5Flush(ph7_context *pCtx,SyBlob *pRun,const char *zInput)
 {
 	const char *zCur = (const char *)SyBlobData(pRun);
 	const char *zEnd = zCur + SyBlobLength(pRun);
-	while( zCur < zEnd ){
-		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,zCur);
+	ph7_vm *pVm = pCtx->pVm;
+	while( zCur + 2 * sizeof(sxu32) <= zEnd ){
+		sxu32 iLine,iCol;
+		SyMemcpy(zCur,(void *)&iLine,sizeof(iLine));
+		SyMemcpy(zCur + sizeof(iLine),(void *)&iCol,sizeof(iCol));
+		zCur += 2 * sizeof(sxu32);
+		if( pVm->bLibxmlInternalErr ){
+			PH7_LibxmlQueueError(pVm,XML_ERR_ERROR,1,(int)iLine,(int)iCol,zCur,zInput);
+		}else{
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,zCur);
+		}
 		zCur += SyStrlen(zCur) + 1;
 	}
 }
@@ -24254,8 +24271,8 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 			(int)SyBlobLength(&sBody) - nBom,iFlags,zCanon,DomHtml5Err,(void *)&sErr,&bQuirks);
 	}
 	SyBlobRelease(&sText);
-	DomHtml5Flush(pCtx,&sErr.sTok);
-	DomHtml5Flush(pCtx,&sErr.sTree);
+	DomHtml5Flush(pCtx,&sErr.sTok,sErr.zInput);
+	DomHtml5Flush(pCtx,&sErr.sTree,sErr.zInput);
 	SyBlobRelease(&sErr.sTok);
 	SyBlobRelease(&sErr.sTree);
 	if( pDoc == 0 ){
