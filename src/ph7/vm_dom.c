@@ -18365,6 +18365,45 @@ static int CssParsePseudo(css_sel *p,css_simple *pOut,int bElem)
 	}
 	/* ...a functional one. */
 	pOut->iKind = CSS_PSEUDO;
+	if( nLen == 15 && SyMemcmp(zLow,"lexbor-contains",15) == 0 ){
+		/* lexbor's own function: one string or identifier, then an optional
+		 * `i` flag. php's adapted matcher has no case for it, so it parses
+		 * and never matches. An empty argument is lexbor's END token. */
+		sxu32 iOff;
+		int nVal,q;
+		p->i++;                   /* past the `(` */
+		CssSkipWs(p);
+		q = CssPeek(p);
+		if( q == ')' ){
+			return CssFailNamed(p,CSS_E_TOKEN,"END",3);
+		}
+		if( q != '"' && q != '\'' && !CssIsNameStart(p,p->i) ){
+			return CssFailToken(p);
+		}
+		if( !CssReadValue(p,&iOff,&nVal) ){
+			return 0;
+		}
+		CssSkipWs(p);
+		if( CssIsNameStart(p,p->i) ){
+			int iFlag = p->i;
+			sxu32 iFOff;
+			int nFlag;
+			if( !CssReadName(p,&iFOff,&nFlag) ){
+				return 0;
+			}
+			if( nFlag != 1 || (CssStr(p,iFOff)[0] | 0x20) != 'i' ){
+				p->i = iFlag;
+				return CssFailToken(p);
+			}
+			CssSkipWs(p);
+		}
+		if( CssPeek(p) != ')' ){
+			return CssFailToken(p);
+		}
+		p->i++;
+		pOut->iKind = CSS_FALSE;
+		return 1;
+	}
 	if( nLen == 9 && SyMemcmp(zLow,"nth-child",9) == 0 ){
 		pOut->iOp = CSS_P_NTH_CHILD;
 	}else if( nLen == 14 && SyMemcmp(zLow,"nth-last-child",14) == 0 ){
