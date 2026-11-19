@@ -7284,11 +7284,31 @@ DOM_METHOD(vm_builtin_Dom_rename)
 				return PH7_ContextMemoryError(pCtx);
 			}
 		}
-	}else if( zUri != 0 ){
-		pNs = DomNsForRename(pNode,zUri,sQ.zPrefix);
-		if( pNs == 0 ){
+	}else{
+		/* php's two refusals for an ELEMENT: the HTML namespace is tied to the
+		 * HTMLElement class, so nothing moves into or out of it; and a
+		 * template hosts a document fragment, so it keeps its name. Both
+		 * leave the element as it was. */
+		int bNowHtml = DomNodeIsHtmlNs(pNode);
+		int bWillHtml = zUri != 0 && DomNameIs(zUri,DOM_XHTML_NS);
+		if( bNowHtml != bWillHtml ){
 			DomQNameRelease(&sQ);
-			return PH7_ContextMemoryError(pCtx);
+			return DomThrowSentence(pCtx,13,bNowHtml
+				? "It is not possible to move an element out of the HTML namespace because the HTML namespace is tied to the HTMLElement class"
+				: "It is not possible to move an element into the HTML namespace because the HTML namespace is tied to the HTMLElement class");
+		}
+		if( bNowHtml && xmlStrEqual(pNode->name,(const xmlChar *)"template")
+		 && !xmlStrEqual((const xmlChar *)sQ.zLocal,(const xmlChar *)"template") ){
+			DomQNameRelease(&sQ);
+			return DomThrowSentence(pCtx,13,
+				"It is not possible to rename the template element because it hosts a document fragment");
+		}
+		if( zUri != 0 ){
+			pNs = DomNsForRename(pNode,zUri,sQ.zPrefix);
+			if( pNs == 0 ){
+				DomQNameRelease(&sQ);
+				return PH7_ContextMemoryError(pCtx);
+			}
 		}
 	}
 	xmlNodeSetName(pNode,sQ.zLocal);
