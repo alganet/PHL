@@ -3637,6 +3637,19 @@ static void DomSetSlotNull(ph7_vm *pVm,ph7_class_instance *pObj,const char *zNam
 	PH7_MemObjInit(&(*pVm),&sNull);
 	PH7_NativeSetProp(&(*pVm),pObj,zName,nName,&sNull);
 }
+#define DOM_TLIST "__tlist"   /* on the element: the parked list's address */
+#define DOM_CLIST "__clist"   /* on a parent node: the parked `children`'s */
+/* Forget the collections a node parked on itself (see DomChildrenOf and the
+ * token list): borrowed addresses, so only the slot is cleared. */
+static void DomClearParked(ph7_vm *pVm,ph7_class_instance *pObj)
+{
+	if( PH7_NativeAttr(pObj,DOM_CLIST) ){
+		PH7_NativeSetAttrInt(pVm,pObj,DOM_CLIST,0);
+	}
+	if( PH7_NativeAttr(pObj,DOM_TLIST) ){
+		PH7_NativeSetAttrInt(pVm,pObj,DOM_TLIST,0);
+	}
+}
 /*
  * `clone $node` / `clone $doc` -- ph7_class::xClone for the DOM classes.
  *
@@ -3660,6 +3673,12 @@ static void DomInstanceClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_in
 	ph7_class_instance *pDoc = PH7_NativeAttrObj(pClone,DOM_DOC);
 	xmlNodePtr pCopy;
 	phl_domnode *pRes;
+	/* The parked `children` and `classList` are the SOURCE's: the slot copy
+	 * duplicated their borrowed addresses, so the clone answered the
+	 * original's collections -- and kept the address after the original let
+	 * the list go (it clears only its own slot). php's element clone drops
+	 * both caches (a fragment's `children` too); the clone mints its own. */
+	DomClearParked(&(*pVm),pClone);
 	if( pNode == 0 ){
 		return;   /* no node behind the source: the copy has none either */
 	}
@@ -3711,6 +3730,25 @@ static void DomInstanceCloneDoc(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class
 	 * across are php's answer and stay.) */
 	PH7_NativeSetAttrObj(&(*pVm),pClone,DOM_DOC,pClone);
 	DomSetSlotNull(&(*pVm),pClone,DOM_NODES,sizeof(DOM_NODES)-1);
+	{
+		/* php copies a document's FILLED `children` slot by value (only the
+		 * element and fragment handlers drop it), so the clone answers the
+		 * source's own collection. The parked address is the source's to
+		 * clear; the clone holds the list through its slot, counted. */
+		ph7_value *pSlot = PH7_NativeAttr(pSrc,DOM_CLIST);
+		ph7_class_instance *pList = (pSlot && (pSlot->iFlags & MEMOBJ_INT))
+			? (ph7_class_instance *)(sxuptr)pSlot->x.iVal : 0;
+		DomClearParked(&(*pVm),pClone);
+		if( pList ){
+			ph7_value sList;
+			PH7_MemObjInit(&(*pVm),&sList);
+			sList.x.pOther = pList;
+			sList.iFlags = MEMOBJ_OBJ;
+			pList->iRef++;
+			PH7_NativeSetProp(&(*pVm),pClone,"children",sizeof("children")-1,&sList);
+			PH7_MemObjRelease(&sList);
+		}
+	}
 }
 
 /* ===== The node CONSTRUCTORS: php's ownerless nodes ===== */
@@ -12689,8 +12727,8 @@ DOM_METHOD(vm_builtin_DomHTMLCollection_namedItem)
  * its element and the element holds only the address back, so the pair is
  * not a cycle and the list's own release takes the entry out again.
  */
-#define DOM_TLIST "__tlist"   /* on the element: the parked list's address */
-#define DOM_CLIST "__clist"   /* on a parent node: the parked `children`'s */
+/* (DOM_TLIST and DOM_CLIST, the two parking slots, are defined with the clone
+ * hooks above, which forget them on a copy.) */
 /*
  * The set is carried as its own serialization -- the tokens joined by single
  * spaces -- because that is what a mutator has to write back anyway, and the
