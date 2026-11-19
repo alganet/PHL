@@ -3521,16 +3521,24 @@ static int DomCloneDocument(ph7_context *pCtx,phl_domnode *pNd,int bDeep)
 	phl_domnode *pRes;
 	xmlDocPtr pCopy;
 	sxu32 nMark = PH7_LibxmlCaptureBegin(pVm);
+	int bModern = pNd->pShell && pNd->pShell->iSxFamily == 2;
 	pCopy = xmlCopyDoc((xmlDocPtr)pNd->pNode,bDeep ? 1 : 0);
 	DomNsCopyMarks((xmlNodePtr)pNd->pNode,(xmlNodePtr)pCopy);
+	if( pCopy && bModern ){
+		DomNsCopyModern((xmlNodePtr)pNd->pNode,(xmlNodePtr)pCopy);
+	}
 	PH7_LibxmlCaptureEnd(pVm,nMark,"DOMNode::cloneNode");
 	if( pCopy == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
 	/* php answers a plain DOMDocument even when the receiver is a subclass of
-	 * one: the copy is built by the extension, not by `new static`. */
-	pClass = PH7_VmExtractClass(pVm,"DOMDocument",sizeof("DOMDocument")-1,FALSE,0);
+	 * one: the copy is built by the extension, not by `new static`.  php 8.4's
+	 * two documents are final, and the copy is one of the receiver's own kind
+	 * -- an HTMLDocument's clone is an HTMLDocument, never the 2004 class. */
+	pClass = (bModern && pThis)
+		? pThis->pClass
+		: PH7_VmExtractClass(pVm,"DOMDocument",sizeof("DOMDocument")-1,FALSE,0);
 	pObj = pClass ? PH7_NewClassInstance(pVm,pClass) : 0;
 	pShell = pObj ? PH7_LibxmlNewDoc(pVm,pCopy) : 0;
 	pRes = pShell ? DomNewRes(pVm,pShell,pCopy) : 0;
@@ -3543,12 +3551,15 @@ static int DomCloneDocument(ph7_context *pCtx,phl_domnode *pNd,int bDeep)
 		}
 		return PH7_ContextMemoryError(pCtx);
 	}
+	if( pThis ){
+		/* The seven directives travel as the one word they are stored in --
+		 * ahead of the handle, so a modern copy's tree latches its family. */
+		PH7_NativeSetAttrInt(pVm,pObj,DOM_DFLAGS,PH7_NativeAttrInt(pThis,DOM_DFLAGS));
+	}
 	DomSetRes(pVm,pObj,pRes);
 	PH7_NativeSetAttrObj(pVm,pObj,DOM_DOC,pObj);
 	if( pThis ){
 		ph7_value *pFrom,*pTo;
-		/* The seven directives travel as the one word they are stored in. */
-		PH7_NativeSetAttrInt(pVm,pObj,DOM_DFLAGS,PH7_NativeAttrInt(pThis,DOM_DFLAGS));
 		/* ...and the registerNodeClass table, which php's copy answers too --
 		 * shared copy-on-write, which the map's own writer separates. */
 		pFrom = PH7_NativeAttr(pThis,DOM_NCLS);
