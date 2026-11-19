@@ -2646,6 +2646,16 @@ static int DomNodesConvert(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pPare
 			*pRc = DomThrowVoid(pCtx,DOM_ERR_HIERARCHY);
 			return -1;
 		}
+		if( (pNode->type == XML_DTD_NODE || pNode->type == XML_DOCUMENT_TYPE_NODE)
+		 && DomRecvIsModern(pCtx) ){
+			/* php 8.4 checks each argument against the conversion fragment
+			 * BEFORE unlinking it, and a document type is never a fragment's
+			 * child: refused here, it stays where it was (the arguments before
+			 * it are already detached). The 2004 tree takes it. */
+			*pRc = DomThrowSentence(pCtx,DOM_ERR_HIERARCHY,
+				"Cannot insert a document type into anything other than a document");
+			return -1;
+		}
 		if( DomIsFragment(pNode) ){
 			xmlNodePtr pChild = pNode->children;
 			while( pChild ){
@@ -2745,6 +2755,13 @@ static const char * DomDocChildRefusal(xmlNodePtr pDoc,xmlNodePtr pRef,
 	xmlNodePtr p;
 	sxu32 n;
 	if( pDoc->type != XML_DOCUMENT_NODE && pDoc->type != XML_HTML_DOCUMENT_NODE ){
+		/* the standard's step 5, the one rule a non-document parent has */
+		for( n = 0 ; n < nNode ; ++n ){
+			xmlNodePtr pNode = pSingle ? pSingle : apNode[n];
+			if( pNode->type == XML_DTD_NODE || pNode->type == XML_DOCUMENT_TYPE_NODE ){
+				return "Cannot insert a document type into anything other than a document";
+			}
+		}
 		return 0;
 	}
 	for( p = pDoc->children ; p ; p = p->next ){
@@ -2756,6 +2773,27 @@ static const char * DomDocChildRefusal(xmlNodePtr pDoc,xmlNodePtr pRef,
 	}
 	for( n = 0 ; n < nNode ; ++n ){
 		xmlNodePtr pNode = pSingle ? pSingle : apNode[n];
+		if( pNode->type == XML_DOCUMENT_FRAG_NODE ){
+			/* A fragment passed as itself (the one-argument shortcut): php first
+			 * scans its children -- a second element or any text refused, in
+			 * order -- and then judges its one element, if it has one, as that
+			 * element would be judged */
+			xmlNodePtr pEl = 0;
+			for( p = pNode->children ; p ; p = p->next ){
+				if( p->type == XML_ELEMENT_NODE ){
+					if( pEl ){
+						return "Cannot have more than one element child in a document";
+					}
+					pEl = p;
+				}else if( p->type == XML_TEXT_NODE || p->type == XML_CDATA_SECTION_NODE ){
+					return "Cannot insert text as a child of a document";
+				}
+			}
+			if( pEl == 0 ){
+				continue;
+			}
+			pNode = pEl;
+		}
 		if( pNode->type == XML_TEXT_NODE || pNode->type == XML_CDATA_SECTION_NODE ){
 			return "Cannot insert text as a child of a document";
 		}
