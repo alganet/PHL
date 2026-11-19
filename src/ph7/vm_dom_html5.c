@@ -4704,11 +4704,19 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( p->iTok == HTML5_TOK_START && HTML5_IN(azHtml5Head,zName)
 		 && p->pHead ){
+			/*
+			 * The head leaves the stack wherever it now sits: a `<title>`,
+			 * `<style>`, `<script>` or `<noframes>` stays open above it for
+			 * its text, which the tokenizer hands it next, and its end tag
+			 * (below) closes it.
+			 */
 			Html5Push(p,p->pHead);
 			Html5InsertStart(p);
-			if( Html5Top(p) != p->pHead ){
-				Html5Pop(p);
-			}
+			Html5SetRemoveAt(&p->sOpen,Html5StackIndex(p,p->pHead));
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END && Html5Top(p) && Html5Top(p) != p->pHtml
+		 && Html5Eq((const char *)Html5Top(p)->name,zName) ){
 			Html5Pop(p);
 			return 0;
 		}
