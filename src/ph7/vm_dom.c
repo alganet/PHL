@@ -7450,7 +7450,12 @@ static void DomNsInScope(ph7_context *pCtx,ph7_value *pOut,phl_domnode *pNd,
 	for( n = SySetUsed(&sChain) ; n > 0 ; --n ){
 		xmlNsPtr pNs;
 		for( pNs = apChain[n-1]->nsDef ; pNs ; pNs = pNs->next ){
-			SySetPut(&sDecl,(const void *)&pNs);
+			/* php reads the xmlns ATTRIBUTES, and only those: a binding
+			 * minted to name an element (createElementNS, createDocument,
+			 * the HTML parser's) is no declaration there. */
+			if( DomNsIsSpelt(pNs) ){
+				SySetPut(&sDecl,(const void *)&pNs);
+			}
 		}
 	}
 	apDecl = (xmlNsPtr *)SySetBasePtr(&sDecl);
@@ -17315,16 +17320,21 @@ static int DomWriteBodyType(ph7_context *pCtx,ph7_value *pVal,int *pRc)
 	return 0;
 }
 /* The namespace a `title` minted by the writer below is born into: the root's
- * own when that is unprefixed, and a fresh default declaration otherwise --
- * php's rule, and the reason a prefixed root grows an `xmlns=` on the title
- * rather than borrowing the prefix. */
+ * own when that is unprefixed, and otherwise a binding of the root's URI with
+ * NO prefix -- php makes the element by namespace and local name, so
+ * `prefix` reads null.  The declaration is minted, not spelt: php's title has
+ * no xmlns attribute, and its serializer writes it under the prefix the map
+ * holds for the URI (`<svg:title>` under `<svg:svg>`). */
 static xmlNsPtr DomTitleNs(xmlDocPtr pDoc,xmlNodePtr pRoot,xmlNodePtr pTitle)
 {
+	xmlNsPtr pNs;
 	if( pRoot->ns == 0 || pRoot->ns->prefix == 0 ){
 		return pRoot->ns;
 	}
 	(void)pDoc;
-	return xmlNewNs(pTitle,pRoot->ns->href,0);
+	pNs = xmlNewNs(pTitle,pRoot->ns->href,0);
+	DomNsMarkMinted(pNs);
+	return pNs;
 }
 /*
  * The HTML document's two WRITABLE doors. `head` states no writer at all and
@@ -24090,6 +24100,12 @@ DOM_METHOD(vm_builtin_Dom_Implementation_createDocument)
 					? xmlSearchNs(pDoc,(xmlNodePtr)pDoc,(const xmlChar *)"xml")
 					: xmlNewNs(pRoot,(const xmlChar *)zUri,sQ.zPrefix);
 				if( pNs ){
+					/* ...minted, as createElementNS()'s: php's root carries
+					 * no xmlns attribute, and its in-scope namespaces and
+					 * attribute map are empty until one is written. */
+					if( pNs->_private == 0 && pNs != xmlSearchNs(pDoc,(xmlNodePtr)pDoc,(const xmlChar *)"xml") ){
+						DomNsMarkMinted(pNs);
+					}
 					xmlSetNs(pRoot,pNs);
 				}
 			}
