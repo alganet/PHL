@@ -20346,6 +20346,48 @@ static int CssMatchHas(css_sel *p,css_simple *pS,xmlNodePtr pEl)
 	}
 	return 0;
 }
+/*
+** The HTML attributes whose values a selector compares ASCII case-insensitively
+** on an HTML element in an HTML document (HTML, "Case-sensitivity of
+** selectors"), whatever the selector's own `i`/`s` flag says. Sorted.
+*/
+static const char * const aCssCiAttr[] = {
+	"accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear",
+	"codetype", "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype",
+	"face", "frame", "hreflang", "http-equiv", "lang", "language", "link", "media", "method",
+	"multiple", "nohref", "noresize", "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope",
+	"scrolling", "selected", "shape", "target", "text", "type", "valign", "valuetype", "vlink"
+};
+static int CssAttrValueFolds(xmlNodePtr pEl,const char *zName,int nName)
+{
+	int lo = 0, hi = (int)(sizeof(aCssCiAttr)/sizeof(aCssCiAttr[0])) - 1;
+	char zLow[16];
+	int k;
+	if( nName <= 0 || nName >= (int)sizeof(zLow) || !CssFoldsNames(pEl) ){
+		return 0;
+	}
+	for( k = 0 ; k < nName ; k++ ){
+		int c = (unsigned char)zName[k];
+		if( c == 0 ){
+			return 0;
+		}
+		zLow[k] = (char)(c >= 'A' && c <= 'Z' ? c | 0x20 : c);
+	}
+	zLow[nName] = 0;
+	while( lo <= hi ){
+		int mid = (lo + hi) / 2;
+		int r = SyStrncmp(zLow,aCssCiAttr[mid],(sxu32)nName + 1);
+		if( r == 0 ){
+			return 1;
+		}
+		if( r < 0 ){
+			hi = mid - 1;
+		}else{
+			lo = mid + 1;
+		}
+	}
+	return 0;
+}
 static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnchor)
 {
 	css_simple *pS = CssSimpleAt(p,iSimple);
@@ -20387,7 +20429,8 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 				return 0;
 			}
 			bOk = CssAttrHolds(pS->iOp,(const char *)zVal,(int)SyStrlen((const char *)zVal),
-				pS->nVal ? CssStr(p,pS->iVal) : "",pS->nVal,pS->bNoCase);
+				pS->nVal ? CssStr(p,pS->iVal) : "",pS->nVal,
+				pS->bNoCase || CssAttrValueFolds(pEl,CssStr(p,pS->iName),pS->nName));
 			xmlFree(zVal);
 			return bOk;
 		}
