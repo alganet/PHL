@@ -2948,11 +2948,17 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 		}
 		iFmtStack = Html5StackIndex(p,pFmt);
 		if( iFmtStack < 0 ){
+			Html5TagErr(p,"missing-element-in-open-elements-stack");
 			Html5FmtRemove(p,pFmt);
 			return 1;
 		}
+		/* lexbor leaves one out of scope without a word */
 		if( !Html5InScope(p,pFmt) ){
 			return 1;
+		}
+		/* once per pass: a second pass finds the next clone */
+		if( pFmt != Html5Top(p) ){
+			Html5TagErr(p,"unexpected-element-in-open-elements-stack");
 		}
 		apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 		n = (int)SySetUsed(&p->sOpen);
@@ -5214,11 +5220,13 @@ static int Html5Dispatch(html5_parser *p)
 		if( Html5Eq(zName,"a") ){
 			xmlNodePtr pOpenA = Html5FmtLast(p,"a");
 			if( pOpenA ){
+				Html5TagErr(p,"unexpected-element-in-active-formatting-stack");
 				Html5Adoption(p,"a");
 				Html5FmtRemove(p,pOpenA);
 				Html5SetRemoveAt(&p->sOpen,Html5StackIndex(p,pOpenA));
 			}
 		}else if( Html5Eq(zName,"nobr") && Html5NameInScope(p,"nobr") ){
+			Html5TagErr(p,"unexpected-element-in-scope");
 			Html5Adoption(p,"nobr");
 		}
 		/*
