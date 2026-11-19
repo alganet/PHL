@@ -16916,8 +16916,11 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 	}else if( DomNameIs(zName,"textContent") ){
 		/* Null, in the new tree, for the two kinds the standard says have no
 		 * text at all -- a document and a doctype -- where the 2004 reader
-		 * answers "" for both. */
-		if( DomThisModern(pCtx) && DomModernTextless(pNode) ){
+		 * answers "" for both. Not for a NOTATION: php asks "is this the new
+		 * tree" of the object's DOCUMENT, and the stand-in a notation is read
+		 * through has none, so the 2004 answer -- "" -- is what it gets. */
+		if( DomThisModern(pCtx) && DomModernTextless(pNode)
+		 && pNode->type != XML_NOTATION_NODE ){
 			ph7_result_null(pCtx);
 		}else{
 			DomTextContent(pCtx,pNode);
