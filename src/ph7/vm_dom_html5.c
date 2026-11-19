@@ -4812,9 +4812,33 @@ static int Html5Dispatch(html5_parser *p)
 				Html5Err(p,"tree","bad-doctype-token-in-initial-mode",
 					p->iTokLine,p->iTokCol,p->iTokCol2);
 			}
-			xmlCreateIntSubset(p->pDoc,(const xmlChar *)zName,
-				zPub[0] ? (const xmlChar *)zPub : 0,
-				p->bDocSys ? (const xmlChar *)zSys : 0);
+			{
+				/*
+				 * php's document holds its doctype FIRST, before any comment
+				 * the source wrote ahead of it: libxml files an HTML
+				 * document's DTD in front of its children, and this tree
+				 * keeps the order the source gave.
+				 */
+				xmlNodePtr pDtd = (xmlNodePtr)xmlCreateIntSubset(p->pDoc,(const xmlChar *)zName,
+					zPub[0] ? (const xmlChar *)zPub : 0,
+					p->bDocSys ? (const xmlChar *)zSys : 0);
+				xmlNodePtr pFirst = p->pDoc->children;
+				if( pDtd && pFirst && pFirst != pDtd ){
+					if( pDtd->prev ){
+						pDtd->prev->next = pDtd->next;
+					}
+					if( pDtd->next ){
+						pDtd->next->prev = pDtd->prev;
+					}
+					if( p->pDoc->last == pDtd ){
+						p->pDoc->last = pDtd->prev;
+					}
+					pDtd->prev = 0;
+					pDtd->next = pFirst;
+					pFirst->prev = pDtd;
+					p->pDoc->children = pDtd;
+				}
+			}
 			p->bQuirks = Html5DoctypeQuirks(p,zName,zPub,zSys);
 			p->iMode = HTML5_M_BEFORE_HTML;
 			return 0;
