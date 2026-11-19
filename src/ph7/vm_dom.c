@@ -15027,6 +15027,22 @@ static int DomXPathNoAnswer(ph7_context *pCtx,int bModern)
 	ph7_result_bool(pCtx,0);
 	return PH7_OK;
 }
+static int DomIsNodeClass(ph7_class *pClass);
+/* php's DOM_GET_OBJ on a node argument: one with nothing behind it refuses the
+ * call by its own class name. Answers 1, with the status in *pRc, when it did. */
+static int DomArgUnconstructed(ph7_context *pCtx,ph7_value *pVal,sxi32 *pRc)
+{
+	ph7_class_instance *pObj;
+	if( pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0 ){
+		return 0;
+	}
+	pObj = (ph7_class_instance *)pVal->x.pOther;
+	if( pObj == 0 || !DomIsNodeClass(pObj->pClass) || DomResOf(pObj) ){
+		return 0;
+	}
+	*pRc = PH7_VmThrowException(pCtx,"Error","Couldn't fetch %z",&pObj->pClass->sDisp);
+	return 1;
+}
 static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	const char *zName,int bTyped)
 {
@@ -15056,6 +15072,9 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		/* A subclass whose constructor never called the parent's has no
 		 * context at all: php's plain Error, on both trees. */
 		return PH7_VmThrowException(pCtx,"Error","Invalid XPath Context");
+	}
+	if( nArg > 1 && DomArgUnconstructed(pCtx,apArg[1],&rc) ){
+		return rc;
 	}
 	if( pCtxNd && pCtxNd->pNode
 	 && ((xmlNodePtr)pCtxNd->pNode)->doc != (xmlDocPtr)pDocNd->pNode ){
@@ -15167,6 +15186,10 @@ DOM_METHOD(vm_builtin_DOMXPath_evaluate)
 DOM_METHOD(vm_builtin_DOMXPath_construct)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	sxi32 rcArg;
+	if( nArg > 0 && DomArgUnconstructed(pCtx,apArg[0],&rcArg) ){
+		return rcArg;
+	}
 	if( pThis && PH7_NativeAttrInt(pThis,XP_DEPTH) > 0 ){
 		/* A PHP callback of a running evaluation would pull the document and
 		 * the registrations out from under it -- php refuses AFTER the
@@ -24977,13 +25000,9 @@ static sxi32 DomUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,co
 			}
 		}
 		for( n = 0 ; n < (sxu32)nArg ; ++n ){
-			ph7_class_instance *pArg;
-			if( apArg[n] == 0 || (apArg[n]->iFlags & MEMOBJ_OBJ) == 0 ){
-				continue;
-			}
-			pArg = (ph7_class_instance *)apArg[n]->x.pOther;
-			if( pArg && DomIsNodeClass(pArg->pClass) && DomResOf(pArg) == 0 ){
-				return PH7_VmThrowException(pCtx,"Error","Couldn't fetch %z",&pArg->pClass->sDisp);
+			sxi32 rc;
+			if( DomArgUnconstructed(pCtx,apArg[n],&rc) ){
+				return rc;
 			}
 		}
 		return PH7_OK;
