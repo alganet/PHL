@@ -769,6 +769,9 @@ static int Html5EntPrefix(const char *zKey,int n)
 /* A template whose content began with a <col>: the spec's `in column group`,
  * with the template -- never a colgroup -- as the current node. */
 #define HTML5_M_TMPL_COLGROUP 13
+/* Marks a parked mode on the template stack: that template's content began
+ * with a table tag, so the table modes are its own. */
+#define HTML5_TMPL_TABLE 0x100
 #define HTML5_M_IN_TEMPLATE  10
 /*
  * `in head noscript` cannot be answered from the open stack either: what it
@@ -2521,7 +2524,10 @@ static int Html5TableOpen(html5_parser *p)
 		 * and is not dropped as a table-only tag written outside a table.
 		 */
 		if( Html5Eq((const char *)apStack[n]->name,"template") ){
-			return 1;
+			/* the innermost open template is the last one parked */
+			sxu32 nT = SySetUsed(&p->sTmpl);
+			return nT > 0
+				&& (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_TABLE) != 0;
 		}
 		if( Html5Eq((const char *)apStack[n]->name,"table") ){
 			return 1;
@@ -3238,7 +3244,7 @@ static void Html5TemplateEnd(html5_parser *p)
 	n = SySetUsed(&p->sTmpl);
 	aMode = (int *)SySetBasePtr(&p->sTmpl);
 	if( n > 0 ){
-		p->iMode = aMode[n - 1];
+		p->iMode = aMode[n - 1] & ~HTML5_TMPL_TABLE;
 		SySetPop(&p->sTmpl);
 	}else{
 		p->iMode = HTML5_M_IN_BODY;
@@ -5006,6 +5012,15 @@ static int Html5Dispatch(html5_parser *p)
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"col") ){
 			p->iMode = HTML5_M_TMPL_COLGROUP;
 			return 1;
+		}
+		/*
+		 * A table tag first makes the template's content a table's, and the
+		 * table modes its own; anything else makes it a body's, where table
+		 * tags are dropped like anywhere else outside a table.
+		 */
+		if( p->iTok == HTML5_TOK_START && SySetUsed(&p->sTmpl) > 0
+		 && HTML5_IN(azHtml5NoTable,zName) ){
+			((int *)SySetBasePtr(&p->sTmpl))[SySetUsed(&p->sTmpl) - 1] |= HTML5_TMPL_TABLE;
 		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
