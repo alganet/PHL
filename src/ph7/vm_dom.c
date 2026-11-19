@@ -25413,6 +25413,74 @@ static void DomModernDefaultEncoding(xmlDocPtr pDoc,const char *zEnc)
 	}
 }
 /*
+ * The two XML producers' arguments, refused in php's order: the encoding's NUL
+ * at parameter parsing, the empty source, the spelled NUL in a path, the
+ * options outside the parser flags the class takes, the encoding libxml has no
+ * handler for -- and only then a path's raw NUL, which php's opener refuses.
+ * Answers non-zero, with the throw raised, when one did.
+ */
+static int DomModernXmlScreen(ph7_context *pCtx,const char *zFn,int nArg,ph7_value **apArg,
+	int bFile)
+{
+	static const sxi64 iValid = XML_PARSE_RECOVER|XML_PARSE_NOENT
+#if LIBXML_VERSION >= 21300
+		|XML_PARSE_NO_XXE
+#endif
+		|XML_PARSE_DTDLOAD|XML_PARSE_DTDATTR|XML_PARSE_DTDVALID|XML_PARSE_NOERROR
+		|XML_PARSE_NOWARNING|XML_PARSE_NOBLANKS|XML_PARSE_XINCLUDE|XML_PARSE_NSCLEAN
+		|XML_PARSE_NOCDATA|XML_PARSE_NONET|XML_PARSE_PEDANTIC|XML_PARSE_COMPACT
+		|XML_PARSE_HUGE|XML_PARSE_BIG_LINES;
+	int nSrc = 0,nEnc = 0;
+	const char *zSrc = nArg > 0 ? ph7_value_to_string(apArg[0],&nSrc) : "";
+	const char *zEnc = (nArg > 2 && !ph7_value_is_null(apArg[2]))
+		? ph7_value_to_string(apArg[2],&nEnc) : 0;
+	sxi64 iOpts = nArg > 1 ? ph7_value_to_int64(apArg[1]) : 0;
+	if( zEnc && nEnc != (int)SyStrlen(zEnc) ){
+		PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #3 ($overrideEncoding) must not contain any null bytes",zFn);
+		return 1;
+	}
+	if( nSrc < 1 ){
+		PH7_VmThrowException(pCtx,"ValueError","%s(): Argument #1 ($%s) must not be empty",
+			zFn,bFile ? "path" : "source");
+		return 1;
+	}
+	/* (a C-string search: it stops at a raw NUL, which is refused last) */
+	if( bFile && DomHasEncodedNul(zSrc,(int)SyStrlen(zSrc)) ){
+		PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #1 ($path) must not contain percent-encoded NUL bytes",zFn);
+		return 1;
+	}
+	if( (iOpts & ~iValid) != 0 ){
+		PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #2 ($options) contains invalid flags (allowed flags: "
+			"LIBXML_RECOVER, LIBXML_NOENT, "
+#if LIBXML_VERSION >= 21300
+			"LIBXML_NO_XXE, "
+#endif
+			"LIBXML_DTDLOAD, LIBXML_DTDATTR, LIBXML_DTDVALID, LIBXML_NOERROR, "
+			"LIBXML_NOWARNING, LIBXML_NOBLANKS, LIBXML_XINCLUDE, LIBXML_NSCLEAN, "
+			"LIBXML_NOCDATA, LIBXML_NONET, LIBXML_PEDANTIC, LIBXML_COMPACT, "
+			"LIBXML_PARSEHUGE, LIBXML_BIGLINES)",zFn);
+		return 1;
+	}
+	if( zEnc ){
+		xmlCharEncodingHandlerPtr pHandler = xmlFindCharEncodingHandler(zEnc);
+		if( pHandler == 0 ){
+			PH7_VmThrowException(pCtx,"ValueError",
+				"%s(): Argument #3 ($overrideEncoding) must be a valid document encoding",zFn);
+			return 1;
+		}
+		xmlCharEncCloseFunc(pHandler);
+	}
+	if( bFile && nSrc != (int)SyStrlen(zSrc) ){
+		PH7_VmThrowException(pCtx,"ValueError",
+			"%s(): Argument #1 ($path) must not contain any null bytes",zFn);
+		return 1;
+	}
+	return 0;
+}
+/*
  * Dom\XMLDocument::createFromString(string $source, int $options = 0,
  *                                   ?string $overrideEncoding = null)
  *
@@ -25437,9 +25505,8 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromString)
 	phl_dom_errsave sErr;
 	xmlDocPtr pDoc;
 	sxu32 nMark;
-	if( nLen < 1 ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"Dom\\XMLDocument::createFromString(): Argument #1 ($source) must not be empty");
+	if( DomModernXmlScreen(pCtx,"Dom\\XMLDocument::createFromString",nArg,apArg,0) ){
+		return PH7_OK;
 	}
 	sErr = DomForceWarnings(pVm,(iOpts & XML_PARSE_RECOVER) != 0);
 	nMark = PH7_LibxmlCaptureBegin(pVm);
@@ -25482,16 +25549,8 @@ DOM_METHOD(vm_builtin_DomXMLDocument_createFromFile)
 	xmlDocPtr pDoc;
 	sxu32 nMark;
 	zFile = nArg > 0 ? ph7_value_to_string(apArg[0],&nFile) : "";
-	if( nFile != (int)SyStrlen(zFile) ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"Dom\\XMLDocument::createFromFile(): Argument #1 ($path) must not contain "
-			"any null bytes");
-	}
-	/* php refuses the SPELLED NUL too, before it opens anything */
-	if( DomHasEncodedNul(zFile,nFile) ){
-		return PH7_VmThrowException(pCtx,"ValueError",
-			"Dom\\XMLDocument::createFromFile(): Argument #1 ($path) must not contain "
-			"percent-encoded NUL bytes");
+	if( DomModernXmlScreen(pCtx,"Dom\\XMLDocument::createFromFile",nArg,apArg,1) ){
+		return PH7_OK;
 	}
 	if( !PH7_DomReadFile(pCtx,zFile,nFile,"Dom\\XMLDocument::createFromFile",
 			&sBody,&sPath,0) ){
