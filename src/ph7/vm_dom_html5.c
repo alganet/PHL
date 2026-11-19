@@ -3159,7 +3159,14 @@ static int Html5TableToClose(html5_parser *p)
 		if( Html5Eq(zOpen,"table") ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,zOpen) && !Html5Eq(zOpen,"select") ){
+		/*
+		 * Only a cell, a caption or a template takes the parser out of the
+		 * table's own mode: what was FOSTERED out of the table -- a
+		 * <marquee>, an <object>, an <applet>, anything -- leaves it in that
+		 * mode, whose table scope those three do not bound.
+		 */
+		if( Html5Eq(zOpen,"td") || Html5Eq(zOpen,"th") || Html5Eq(zOpen,"caption")
+		 || Html5Eq(zOpen,"template") || Html5Eq(zOpen,"html") ){
 			return 0;
 		}
 	}
