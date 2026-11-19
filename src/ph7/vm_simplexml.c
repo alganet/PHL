@@ -2316,7 +2316,19 @@ static int SxeSplitQName(const char *zName,int nName,const char **pzPfx,int *pnP
  * a new declaration on pOn carrying the qualified name's prefix (none when it
  * had none). A prefix with no URI is never looked up -- php drops it.
  */
-static xmlNsPtr SxeNsForHref(ph7_vm *pVm,xmlNodePtr pFrom,xmlNodePtr pOn,
+/* Defined with the DOM tree's namespace marks: a declaration a library made
+ * to bind a name, which php 8.4's tree keeps off its attribute map. */
+PH7_PRIVATE void PH7_DomNsMarkUnspelt(xmlNsPtr pNs);
+/* A declaration made here on a tree of php 8.4's family is one of those: php's
+ * simplexml writes it onto libxml's nsDef, where that tree's `xmlns` lookups
+ * never look, though the serializer still binds the name it is for. */
+static void SxeNsMade(phl_xmldoc *pShell,xmlNsPtr pNs)
+{
+	if( pShell && pShell->iSxFamily == 2 ){
+		PH7_DomNsMarkUnspelt(pNs);
+	}
+}
+static xmlNsPtr SxeNsForHref(ph7_vm *pVm,phl_xmldoc *pShell,xmlNodePtr pFrom,xmlNodePtr pOn,
 	const char *zHref,int nHref,const char *zPfx,int nPfx)
 {
 	SyBlob sP,sH;
@@ -2328,6 +2340,7 @@ static xmlNsPtr SxeNsForHref(ph7_vm *pVm,xmlNodePtr pFrom,xmlNodePtr pOn,
 		pNs = xmlNewNs(pOn,(const xmlChar *)SyBlobData(&sH),
 			nPfx > 0 ? (const xmlChar *)SyBlobData(&sP) : 0);
 		SyBlobRelease(&sP);
+		SxeNsMade(pShell,pNs);
 	}
 	SyBlobRelease(&sH);
 	return pNs;
@@ -2414,10 +2427,12 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addChild)
 			SyBlob sP;
 			pNew->ns = 0;
 			SxeCopyZ(pVm,&sP,zPfx,nPfx);
-			xmlNewNs(pNew,(const xmlChar *)"",bPfx ? (const xmlChar *)SyBlobData(&sP) : 0);
+			SxeNsMade(SxeResOf(pThis) ? SxeResOf(pThis)->pShell : 0,
+				xmlNewNs(pNew,(const xmlChar *)"",bPfx ? (const xmlChar *)SyBlobData(&sP) : 0));
 			SyBlobRelease(&sP);
 		}else{
-			pNew->ns = SxeNsForHref(pVm,pNode,pNew,zHref,nHref,zPfx,nPfx);
+			pNew->ns = SxeNsForHref(pVm,SxeResOf(pThis) ? SxeResOf(pThis)->pShell : 0,
+				pNode,pNew,zHref,nHref,zPfx,nPfx);
 		}
 	}
 	if( (bPfx || bHaveNs) && pNew->ns && pNew->ns->prefix ){
@@ -2487,7 +2502,8 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_addAttribute)
 		return PH7_OK;
 	}
 	if( bHaveNs ){
-		pNs = SxeNsForHref(pCtx->pVm,pNode,pNode,zHref,nHref,zPfx,nPfx);
+		pNs = SxeNsForHref(pCtx->pVm,SxeResOf(PH7_ContextThis(pCtx)) ? SxeResOf(PH7_ContextThis(pCtx))->pShell : 0,
+			pNode,pNode,zHref,nHref,zPfx,nPfx);
 	}
 	SyBlobInit(&sVal,&pCtx->pVm->sAllocator);
 	if( nVal > 0 ){

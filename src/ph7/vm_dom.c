@@ -9231,6 +9231,33 @@ static int DomXmlSerDecl(dom_xml_ser *p,xmlNodePtr pElem,xmlNsPtr pNs)
 		|| DomModernPutAttrText(p->pOut,pNs->href)
 		|| DomModernPut(p->pOut,(const xmlChar *)"\"") ? -1 : 0;
 }
+/* Is pNs the declaration of pElem's OWN binding -- the one it points at, a
+ * copy the saver minted for the bytes, or the `xmlns=""` that takes an element
+ * in no namespace out of an inherited default? */
+static int DomXmlSerOwnDecl(xmlNodePtr pElem,xmlNsPtr pNs)
+{
+	if( pElem->ns == 0 ){
+		return pNs->prefix == 0 && (pNs->href == 0 || pNs->href[0] == 0);
+	}
+	return pElem->ns == pNs
+		|| (xmlStrEqual(pElem->ns->prefix,pNs->prefix)
+		 && xmlStrEqual(pElem->ns->href,pNs->href));
+}
+/* ...or a minted one this element's attributes use, which php writes in the
+ * attribute list ahead of the first of them. */
+static int DomXmlSerAttrDecl(xmlNodePtr pElem,xmlNsPtr pNs)
+{
+	xmlAttrPtr pAttr;
+	if( pNs->prefix == 0 || DomXmlSerOwnDecl(pElem,pNs) ){
+		return 0;
+	}
+	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
+		if( pAttr->ns == pNs ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 {
 	int bFormat = iIndent >= 0 && pElem->children && DomXmlShouldFormat(pElem);
@@ -9251,6 +9278,16 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 		if( pNs->_private == (void *)&DomNsAttrMintTag || DomNsIsSpelt(pNs) ){
 			continue;
 		}
+		/* A minted declaration is no attribute of php's: it is written only
+		 * where something needs it.  The element's own binding goes here; one
+		 * only this element's ATTRIBUTES use goes ahead of the first of them,
+		 * below; one nothing in the subtree points at (`addChild('p:f', ..,
+		 * '')` declares an empty `p`) is not written at all. */
+		if( !DomXmlSerOwnDecl(pElem,pNs) ){
+			if( DomXmlSerAttrDecl(pElem,pNs) || !DomNsCopyUsed(pElem,pNs) ){
+				continue;
+			}
+		}
 		if( DomXmlSerDecl(p,pElem,pNs) ){
 			return -1;
 		}
@@ -9262,7 +9299,17 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 	}
 	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
 		pNs = pAttr->ns;
-		if( pNs && pNs->_private == (void *)&DomNsAttrMintTag && pNs->prefix ){
+		if( pNs && pNs->_private != (void *)&DomNsAttrMintTag && pNs->prefix
+		 && !DomNsIsSpelt(pNs) && DomXmlSerAttrDecl(pElem,pNs) ){
+			/* a minted declaration only attributes use: ahead of the first
+			 * of them, and -- as any declaration -- not when the scope the
+			 * bytes already wrote binds it the same way */
+			xmlAttrPtr pPrev;
+			for( pPrev = pElem->properties ; pPrev != pAttr && pPrev->ns != pNs ; pPrev = pPrev->next );
+			if( pPrev == pAttr && DomXmlSerDecl(p,pElem,pNs) ){
+				return -1;
+			}
+		}else if( pNs && pNs->_private == (void *)&DomNsAttrMintTag && pNs->prefix ){
 			/* ahead of the FIRST attribute that uses it, and of no other --
 			 * and only on the element it was minted on: a descendant's
 			 * attribute that reuses it is in its scope already */
