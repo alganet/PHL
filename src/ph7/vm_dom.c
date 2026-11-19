@@ -4739,6 +4739,13 @@ static void DomNsRespell(xmlNodePtr pNode,int bAttr,int bModern,int bWrite)
 	if( pNs == 0 || pNs->href == 0 || pSite == 0 ){
 		return;
 	}
+	if( bModern && bWrite ){
+		/* A WRITE on php 8.4's tree re-points nothing: its nodes carry their
+		 * prefix and URI whatever the attributes now say, and the serializer
+		 * settles a clash (`ns1:a` beside `xmlns:a="urn:another"`) --
+		 * `prefix` and lookupNamespaceURI() still answer the node's own. */
+		return;
+	}
 	if( bModern && pNs->prefix == 0 && DomNsIsParked(pNode->doc,pNs) ){
 		/* php's namespaced tree re-declares no DEFAULT: a binding it left
 		 * declared nowhere -- one the factory minted (DomNsForCreateModern), or
@@ -5870,7 +5877,7 @@ static void DomNsAttrArrive(xmlNodePtr pElem,xmlAttrPtr pAttr)
 /* A namespace DECLARATION on this element: php's setAttributeNS writes one
  * when the name is `xmlns` or its prefix is, and REBINDS the one already
  * there rather than adding a second. */
-static void DomNsDeclare(xmlNodePtr pElem,const xmlChar *zPrefix,const char *zHref)
+static void DomNsDeclare(xmlNodePtr pElem,const xmlChar *zPrefix,const char *zHref,int bModern)
 {
 	xmlNsPtr pNs;
 	xmlAttrPtr pLast;
@@ -5881,6 +5888,36 @@ static void DomNsDeclare(xmlNodePtr pElem,const xmlChar *zPrefix,const char *zHr
 			xmlChar *zNew = xmlStrdup((const xmlChar *)zHref);
 			if( zNew == 0 ){
 				return;
+			}
+			if( bModern && pNs->href
+			 && !xmlStrEqual(pNs->href,zNew) && DomNsCopyUsed(pElem,pNs) ){
+				/* php 8.4's tree: the declaration is an ATTRIBUTE, and writing
+				 * one changes no node's namespace -- an `a:a` in urn:a stays in
+				 * urn:a under `xmlns:a="urn:another"` (its serializer then
+				 * spells it `ns1:`), and a parsed `xmlns:p` rewritten leaves
+				 * its `p:c` where it was.  The nodes bound through this
+				 * declaration move to a parked copy of it, and this one is
+				 * rewritten as the program asked. */
+				xmlNsPtr pKeep = xmlNewNs(0,pNs->href,pNs->prefix);
+				if( pKeep ){
+					xmlNodePtr pCur;
+					DomNsMarkMinted(pKeep);
+					DomNsPark(pElem,pKeep);
+					for( pCur = pElem ; pCur ; pCur = DomWalkNext(pCur,pElem) ){
+						xmlAttrPtr pAttr;
+						if( pCur->type != XML_ELEMENT_NODE ){
+							continue;
+						}
+						if( pCur->ns == pNs ){
+							pCur->ns = pKeep;
+						}
+						for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
+							if( pAttr->ns == pNs ){
+								pAttr->ns = pKeep;
+							}
+						}
+					}
+				}
 			}
 			if( pNs->href ){
 				xmlFree((xmlChar *)pNs->href);
@@ -6647,7 +6684,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttribute)
 		 * binding is written.  A PREFIXED `xmlns:p` is not this door -- php
 		 * writes that one as an ordinary attribute, colon and all, which is
 		 * the asymmetry the modern tree drops. */
-		DomNsDeclare((xmlNodePtr)pNd->pNode,0,zVal);
+		DomNsDeclare((xmlNodePtr)pNd->pNode,0,zVal,DomThisModern(pCtx));
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
@@ -6840,7 +6877,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttributeNS)
 	if( bDecl ){
 		/* The declaration spelling: `xmlns:z` binds z, plain `xmlns` binds the
 		 * default namespace, and the VALUE is the URI being bound. */
-		DomNsDeclare(pNode,sQ.zPrefix ? sQ.zLocal : 0,zVal);
+		DomNsDeclare(pNode,sQ.zPrefix ? sQ.zLocal : 0,zVal,DomThisModern(pCtx));
 	}else{
 		DomSetPropGoing(pNode,pNs,sQ.zLocal);
 		xmlSetNsProp(pNode,pNs,sQ.zLocal,(const xmlChar *)zVal);
@@ -7047,7 +7084,7 @@ static int DomSetDeclAttrNode(ph7_context *pCtx,phl_domnode *pNd,xmlAttrPtr pAtt
 			xmlFreeNs(pKeep);
 		}
 	}
-	DomNsDeclare(pElem,zPrefix,zHref ? (const char *)zHref : "");
+	DomNsDeclare(pElem,zPrefix,zHref ? (const char *)zHref : "",DomThisModern(pCtx));
 	if( zHref ){
 		xmlFree(zHref);
 	}
@@ -7384,7 +7421,7 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 				 * attribute in NO namespace, the same one `setAttribute` on
 				 * that tree writes, so the two doors agree with each other and
 				 * the element declares nothing. */
-				DomNsDeclare(pElem,zName[nXmlns] == ':' ? (const xmlChar *)(zName+nXmlns+1) : 0,"");
+				DomNsDeclare(pElem,zName[nXmlns] == ':' ? (const xmlChar *)(zName+nXmlns+1) : 0,"",DomThisModern(pCtx));
 			}else{
 				xmlSetProp(pElem,(const xmlChar *)zName,(const xmlChar *)"");
 			}
