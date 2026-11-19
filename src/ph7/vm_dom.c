@@ -24934,14 +24934,58 @@ DOM_METHOD(vm_builtin_DomNode_construct)
  * The constructor fills it, the serialization hooks refuse on their own, and a
  * DOMDocument's four loaders build the document they then hold.
  */
-static sxi32 DomUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod)
+/* Is the class DOMNode or Dom\\Node, or derived from one? */
+static int DomIsNodeClass(ph7_class *pClass)
+{
+	for( ; pClass ; pClass = pClass->pBase ){
+		const SyString *pName = &pClass->sName;
+		if( (SyStringLength(pName) == sizeof("DOMNode")-1
+		  && SyStrnicmp(SyStringData(pName),"DOMNode",sizeof("DOMNode")-1) == 0)
+		 || (SyStringLength(pName) == sizeof("Dom\\Node")-1
+		  && SyStrnicmp(SyStringData(pName),"Dom\\Node",sizeof("Dom\\Node")-1) == 0) ){
+			return 1;
+		}
+	}
+	return 0;
+}
+static int DomGateNameIs(const SyString *pMethod,const char *z)
+{
+	return SyStringLength(pMethod) == SyStrlen(z)
+		&& SyStrnicmp(SyStringData(pMethod),z,SyStringLength(pMethod)) == 0;
+}
+static sxi32 DomUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod,
+	int nArg,ph7_value **apArg)
 {
 	static const char *azFree[] = {
 		"__construct", "__sleep", "__wakeup", "__serialize", "__unserialize",
 		"load", "loadXML", "loadHTML", "loadHTMLFile",
 	};
+	/* the variadic node-or-string mutators read their arguments their own
+	 * way, and php's answers an unconstructed node there with nothing */
+	static const char *azVariadic[] = {
+		"append", "prepend", "after", "before", "replaceWith", "replaceChildren",
+	};
 	sxu32 n;
 	if( DomResOf(pThis) ){
+		/*
+		 * ...and DOM_GET_OBJ is asked of each node ARGUMENT too: one with no
+		 * node behind it refuses the call the same way, naming its own class.
+		 */
+		for( n = 0 ; n < SX_ARRAYSIZE(azVariadic) ; ++n ){
+			if( DomGateNameIs(pMethod,azVariadic[n]) ){
+				return PH7_OK;
+			}
+		}
+		for( n = 0 ; n < (sxu32)nArg ; ++n ){
+			ph7_class_instance *pArg;
+			if( apArg[n] == 0 || (apArg[n]->iFlags & MEMOBJ_OBJ) == 0 ){
+				continue;
+			}
+			pArg = (ph7_class_instance *)apArg[n]->x.pOther;
+			if( pArg && DomIsNodeClass(pArg->pClass) && DomResOf(pArg) == 0 ){
+				return PH7_VmThrowException(pCtx,"Error","Couldn't fetch %z",&pArg->pClass->sDisp);
+			}
+		}
 		return PH7_OK;
 	}
 	for( n = 0 ; n < SX_ARRAYSIZE(azFree) ; ++n ){

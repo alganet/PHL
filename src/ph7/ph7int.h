@@ -2860,7 +2860,7 @@ struct ph7_class
 	                       * materialize lazily and INDIVIDUALLY on first access (php 8.1: a broken
 	                       * sibling case does not poison a valid one); an unmaterialized case has
 	                       * nIdx == SXU32_HIGH. */
-	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *);
+	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *,int,ph7_value **);
 	                      /* Run before every native METHOD body of this class or a subclass, with
 	                       * the receiver and the method's name: php's per-family "is this object
 	                       * initialized?" check (GET_REFLECTION_OBJECT, DOM_GET_OBJ...), which an
@@ -3529,7 +3529,7 @@ PH7_PRIVATE sxi32 PH7_NativeClassInstallSetHook(ph7_vm *pVm,const char *zClass,
 PH7_PRIVATE sxi32 PH7_NativeClassInstallNewHook(ph7_vm *pVm,const char *zClass,
 	void (*xNew)(ph7_vm *,ph7_class_instance *));
 PH7_PRIVATE sxi32 PH7_NativeClassInstallGateHook(ph7_vm *pVm,const char *zClass,
-	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *));
+	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *,int,ph7_value **));
 PH7_PRIVATE int PH7_ClassNativeCmp(ph7_class_instance *pLeft,ph7_class_instance *pRight,sxi32 *pResult);
 PH7_PRIVATE int PH7_ClassNativeCmpValue(ph7_class_instance *pLeft,ph7_value *pOther,
 	int bReversed,sxi32 *pResult);

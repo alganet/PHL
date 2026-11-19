@@ -969,7 +969,7 @@ PH7_PRIVATE sxi32 PH7_NativeClassInstallNewHook(ph7_vm *pVm,const char *zClass,
 }
 /* ...and its method gate (ph7_class::xGate). */
 PH7_PRIVATE sxi32 PH7_NativeClassInstallGateHook(ph7_vm *pVm,const char *zClass,
-	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *))
+	sxi32 (*xGate)(ph7_context *,ph7_class_instance *,const SyString *,int,ph7_value **))
 {
 	ph7_class *pClass = PH7_VmExtractClass(&(*pVm),zClass,(sxu32)SyStrlen(zClass),FALSE,0);
 	if( pClass == 0 ){

@@ -11164,7 +11164,8 @@ NativeCall:
 					pGate = pGate->pBase;
 				}
 				if( pGate ){
-					rc = pGate->xGate(&sCtx,sCtx.pThis,&pNativeMethod->sName);
+					rc = pGate->xGate(&sCtx,sCtx.pThis,&pNativeMethod->sName,
+						(int)nGiven,(ph7_value **)SySetBasePtr(&aArg));
 				}
 			}
 			if( rc == PH7_OK ){

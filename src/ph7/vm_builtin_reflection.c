@@ -13934,8 +13934,11 @@ static void ReflectReadOnlySet(ph7_vm *pVm, ph7_class_instance *pThis, PH7_Nativ
  * leaves uninitialized; the four type classes have no name and keep their text in
  * a hidden slot instead, empty until a type was described.
  */
-static sxi32 ReflectUninitializedGate(ph7_context *pCtx, ph7_class_instance *pThis, const SyString *pMethod)
+static sxi32 ReflectUninitializedGate(ph7_context *pCtx, ph7_class_instance *pThis, const SyString *pMethod,
+	int nArg, ph7_value **apArg)
 {
+	(void)nArg;
+	(void)apArg;   /* the arguments are DOM's question alone */
 	SyHashEntry *pEntry;
 	int bUninit;
 	if( (SyStringLength(pMethod) == sizeof("__construct")-1

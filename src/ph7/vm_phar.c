@@ -9345,8 +9345,11 @@ static int PharGateNameIs(const SyString *pName,const char *zWant)
 	return SyStringLength(pName) == SyStrlen(zWant)
 		&& SyStrnicmp(SyStringData(pName),zWant,SyStringLength(pName)) == 0;
 }
-static sxi32 PharUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod)
+static sxi32 PharUninitializedGate(ph7_context *pCtx,ph7_class_instance *pThis,const SyString *pMethod,
+	int nArg,ph7_value **apArg)
 {
+	(void)nArg;
+	(void)apArg;   /* the arguments are DOM's question alone */
 	static const char *azWalk[] = { "key", "current", "next", "valid", "getFilename", "__toString" };
 	ph7_class_method *pMeth;
 	ph7_class *pDecl;
