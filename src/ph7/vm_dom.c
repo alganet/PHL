@@ -11481,7 +11481,29 @@ static xmlNodePtr DomParseHtmlFragment(ph7_context *pCtx,phl_xmldoc *pShell,xmlN
 	for( pKid = pFloor->children ; pKid ; ){
 		xmlNodePtr pNext = pKid->next;
 		xmlUnlinkNode(pKid);
-		xmlDOMWrapAdoptNode(0,pTmp,pKid,pDst,pCtxNode,0);
+		/* libxml's branch adoption zeroes every ELEMENT's line (text keeps
+		 * its own), and the line is what getLineNo() answers: carried over
+		 * by hand, in walk order, as php's fragment parse keeps it. */
+		{
+			SySet sLines;
+			xmlNodePtr pW;
+			unsigned short *aLine;
+			sxu32 iAt = 0;
+			SySetInit(&sLines,&pVm->sAllocator,sizeof(unsigned short));
+			for( pW = pKid ; pW ; pW = DomWalkNext(pW,pKid) ){
+				if( pW->type == XML_ELEMENT_NODE ){
+					SySetPut(&sLines,(const void *)&pW->line);
+				}
+			}
+			xmlDOMWrapAdoptNode(0,pTmp,pKid,pDst,pCtxNode,0);
+			aLine = (unsigned short *)SySetBasePtr(&sLines);
+			for( pW = pKid ; pW && iAt < SySetUsed(&sLines) ; pW = DomWalkNext(pW,pKid) ){
+				if( pW->type == XML_ELEMENT_NODE ){
+					pW->line = aLine[iAt++];
+				}
+			}
+			SySetRelease(&sLines);
+		}
 		DomAdoptFixup(pTmp,pDst,pKid);
 		pKid->parent = 0;
 		pKid->prev = pLast;

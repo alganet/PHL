@@ -253,6 +253,8 @@ struct html5_parser {
 	int bHtmlRules;  /* this token skips the namespace question exactly once */
 	int bCloseP;     /* a `</p>` minted a `<p>`; close it once the token is done */
 	sxu32 iTokLine,iTokCol,iTokCol2;  /* the NAME's span, which is what php prints */
+	sxu32 iNodeLine;               /* where the current TOKEN starts: the line a
+	                                * node built from it answers getLineNo() with */
 	sxu32 iTxtLine,iTxtCol,iTxtCol2;  /* a data-state TEXT token's span */
 	int bTxtLt;      /* ...and whether it ended at a `<` rather than the input's end */
 	/* The fragment parsing algorithm's CONTEXT element (innerHTML/outerHTML):
@@ -1109,6 +1111,7 @@ static void Html5ReadText(html5_parser *p,const char *zEnd,int bRcdata)
 static void Html5NextToken(html5_parser *p)
 {
 	int c;
+	p->iNodeLine = p->iLine;
 	p->iTok = HTML5_TOK_EOF;
 	p->bSelfClose = 0;
 	p->bTextTok = 0;
@@ -1561,12 +1564,42 @@ static void Html5Attach(html5_parser *p,xmlNodePtr pNode)
 		xmlAddChild(Html5Target(p),pNode);
 	}
 }
+/*
+ * The line a node records, as php's lexbor bridge stores it: lexbor's token
+ * line, which counts the newlines BEFORE the token (so the first line is 0),
+ * and 0 for an element no token of its own built -- an implied html, head,
+ * body or tbody.  libxml keeps an unsigned short, so a line past it is capped:
+ * a TEXT node keeps the real one in psvi, where xmlGetLineNo() looks for it,
+ * and a capped element answers through its first child, as libxml's own
+ * big-line rule does.
+ */
+static void Html5SetLine(xmlNodePtr pNode,sxu32 iLine)
+{
+	if( pNode == 0 ){
+		return;
+	}
+	iLine = iLine > 0 ? iLine - 1 : 0;
+	if( iLine >= 65535 ){
+		pNode->line = 65535;
+		if( pNode->type == XML_TEXT_NODE ){
+			pNode->psvi = (void *)(ptrdiff_t)iLine;
+		}
+	}else{
+		pNode->line = (unsigned short)iLine;
+	}
+}
 static xmlNodePtr Html5NewElemNs(html5_parser *p,const char *zName,const char *zHref)
 {
 	xmlNodePtr pParent = Html5Target(p);
 	xmlNodePtr pEl = xmlNewDocNode(p->pDoc,0,(const xmlChar *)zName,0);
 	if( pEl == 0 ){
 		return 0;
+	}
+	if( p->iTok == HTML5_TOK_START
+	 && (xmlStrcasecmp((const xmlChar *)zName,(const xmlChar *)Html5TokName(p)) == 0
+	  || (Html5Eq(zName,"img") && Html5Eq(Html5TokName(p),"image"))) ){
+		/* built for the start tag being processed: that token's line */
+		Html5SetLine(pEl,p->iNodeLine);
 	}
 	if( zHref ){
 		/* Attached first: the declaration in scope is only findable from a
@@ -1626,6 +1659,8 @@ static xmlNodePtr Html5CloneFmt(html5_parser *p,xmlNodePtr pSrc)
 	if( pEl == 0 ){
 		return 0;
 	}
+	/* (no line: lexbor builds the copy from no token of its own, and php's
+	 * getLineNo() answers 0 for it) */
 	if( (p->iFlags & HTML5_NO_DEF_NS) == 0 && p->pNs ){
 		xmlSetNs(pEl,p->pNs);
 	}
@@ -2105,8 +2140,15 @@ static void Html5InsertText(html5_parser *p)
 	 * its paths, which is exactly the spec's rule, so the tree never carries
 	 * two adjacent ones.
 	 */
-	Html5Attach(p,xmlNewDocTextLen(p->pDoc,
-		(const xmlChar *)SyBlobData(&p->sBuf),(int)n));
+	{
+		xmlNodePtr pText = xmlNewDocTextLen(p->pDoc,
+			(const xmlChar *)SyBlobData(&p->sBuf),(int)n);
+		/* Text the table modes take is lexbor's PENDING table text, inserted
+		 * when the NEXT token arrives and stamped with that token's line --
+		 * which is where this token ended, the `<` the tokenizer stopped at. */
+		Html5SetLine(pText,Html5InTableCtx(p) ? p->iLine : p->iNodeLine);
+		Html5Attach(p,pText);
+	}
 }
 /*
  * The frameset modes keep the whitespace of a character run and drop the rest
@@ -2196,6 +2238,7 @@ static void Html5InsertComment(html5_parser *p,xmlNodePtr pParent)
 	SyBlobNullAppend(&p->sBuf);
 	pC = xmlNewDocComment(p->pDoc,(const xmlChar *)SyBlobData(&p->sBuf));
 	if( pC ){
+		Html5SetLine(pC,p->iNodeLine);
 		xmlAddChild(pParent,pC);
 	}
 }
