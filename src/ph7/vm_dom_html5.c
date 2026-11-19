@@ -2050,25 +2050,29 @@ static sxu32 Html5RunEnd(html5_parser *p,sxu32 i)
 	return p->nIn;
 }
 /*
- * Text before any doctype: lexbor's error is at the column where the run
- * starts, and its length is the run's SOURCE bytes less the whitespace the
- * mode skipped -- counted in DECODED bytes, so a leading `&#32;` takes one
- * off, not five. A form feed is text here. A run the input's end closes
- * raises nothing, as a doctype the end cuts short does not.
+ * A tree error about text: lexbor's is at the column where the RUN starts,
+ * and its length is the run's SOURCE bytes -- less, in a mode that skips or
+ * splits off leading whitespace (bSkip), the whitespace it skipped, counted
+ * in DECODED bytes, so a leading `&#32;` takes one off, not five. A form
+ * feed is text to that skip. A run the input's end closes raises nothing,
+ * as a doctype the end cuts short does not.
  */
-static void Html5InitialTextErr(html5_parser *p)
+static void Html5RunErr(html5_parser *p,const char *zName,int bSkip)
 {
 	const unsigned char *z = (const unsigned char *)SyBlobData(&p->sBuf);
-	sxu32 i,n = SyBlobLength(&p->sBuf),iEnd = Html5RunEnd(p,p->iPos),nLen;
+	sxu32 i = 0,n = SyBlobLength(&p->sBuf),iEnd = Html5RunEnd(p,p->iPos),nLen,nSkip = 0;
 	if( !p->bRunOpen || iEnd >= p->nIn ){
 		return;
 	}
-	for( i = 0 ; i < n && (z[i] == ' ' || z[i] == '\t' || z[i] == '\n' || z[i] == '\r') ; ++i ){
+	if( bSkip ){
+		while( i < n && (z[i] == ' ' || z[i] == '\t' || z[i] == '\n' || z[i] == '\r') ){
+			i++;
+		}
+		nSkip = p->nRunWs + i;
 	}
 	nLen = iEnd - p->iRunStart;
-	nLen = nLen > p->nRunWs + i ? nLen - p->nRunWs - i : 1;
-	Html5Err(p,"tree","unexpected-token-in-initial-mode",p->iRunLine,p->iRunCol,
-		p->iRunCol + nLen - 1);
+	nLen = nLen > nSkip ? nLen - nSkip : 1;
+	Html5Err(p,"tree",zName,p->iRunLine,p->iRunCol,p->iRunCol + nLen - 1);
 }
 static void Html5NextToken(html5_parser *p)
 {
@@ -3760,7 +3764,9 @@ static int Html5NulOnly(html5_parser *p)
  * A NUL is content to every mode before `in body` and to both after-body
  * modes: their anything-else moves the token on -- html, head and body are
  * opened around it -- and only `in body` or a table drops the NUL, with its
- * error after any the walk raised. So in those modes the NULs stay put.
+ * error after any the walk raised. The frameset modes keep a token's
+ * whitespace only, and a NUL is what makes it an error there. So in those
+ * modes the NULs stay put.
  */
 static int Html5NulDefers(html5_parser *p)
 {
@@ -3778,6 +3784,9 @@ static int Html5NulDefers(html5_parser *p)
 	case HTML5_M_AFTER_HEAD:
 	case HTML5_M_AFTER_BODY:
 	case HTML5_M_AFTER_AFTER_BODY:
+	case HTML5_M_IN_FRAMESET:
+	case HTML5_M_AFTER_FRAMESET:
+	case HTML5_M_AFTER_AFTER_FRAMESET:
 		break;
 	default:
 		return 0;
@@ -4391,7 +4400,7 @@ static int Html5Dispatch(html5_parser *p)
 	if( p->iMode == HTML5_M_INITIAL && p->iTok == HTML5_TOK_TEXT && !p->bTextTok
 	 && !Html5TextIsIgnSpace(p) ){
 		/* ahead of the NUL rule: a run of NULs alone still leaves this mode */
-		Html5InitialTextErr(p);
+		Html5RunErr(p,"unexpected-token-in-initial-mode",TRUE);
 		p->iMode = HTML5_M_BEFORE_HTML;
 	}
 	if( !Html5NulDefers(p) ){
@@ -4588,9 +4597,11 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( p->iTok == HTML5_TOK_TEXT ){
 			if( Html5TextIsIgnSpace(p) ){
+				p->nRunWs += SyBlobLength(&p->sBuf);
 				Html5InsertText(p);
 				return 0;
 			}
+			Html5RunErr(p,"unexpected-token",TRUE);
 			Html5SplitLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
@@ -4761,6 +4772,9 @@ static int Html5Dispatch(html5_parser *p)
 		if( p->iTok == HTML5_TOK_TEXT && Html5TextIsSpace(p) ){
 			break;
 		}
+		if( p->iTok == HTML5_TOK_TEXT ){
+			Html5RunErr(p,"unexpected-token",FALSE);
+		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
 	case HTML5_M_AFTER_AFTER_BODY:
@@ -4775,10 +4789,16 @@ static int Html5Dispatch(html5_parser *p)
 		if( p->iTok == HTML5_TOK_TEXT && Html5TextIsSpace(p) ){
 			break;
 		}
+		if( p->iTok == HTML5_TOK_TEXT ){
+			Html5RunErr(p,"unexpected-token",FALSE);
+		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
 	case HTML5_M_IN_FRAMESET:
 		if( p->iTok == HTML5_TOK_TEXT ){
+			if( !Html5TextIsSpace(p) ){
+				Html5RunErr(p,"unexpected-token",FALSE);
+			}
 			Html5InsertSpaceOnly(p);
 			return 0;
 		}
@@ -4830,6 +4850,9 @@ static int Html5Dispatch(html5_parser *p)
 		return 0;
 	case HTML5_M_AFTER_FRAMESET:
 		if( p->iTok == HTML5_TOK_TEXT ){
+			if( !Html5TextIsSpace(p) ){
+				Html5RunErr(p,"unexpected-token",FALSE);
+			}
 			Html5InsertSpaceOnly(p);
 			return 0;
 		}
@@ -4860,6 +4883,10 @@ static int Html5Dispatch(html5_parser *p)
 		/* Past `</html>`: a comment is the document's, beside the root. */
 		if( p->iTok == HTML5_TOK_COMMENT ){
 			Html5InsertComment(p,(xmlNodePtr)p->pDoc);
+			return 0;
+		}
+		if( p->iTok == HTML5_TOK_TEXT && !Html5TextIsSpace(p) ){
+			Html5RunErr(p,"unexpected-token",FALSE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"noframes") ){
