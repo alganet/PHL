@@ -3449,14 +3449,19 @@ static int Html5Dispatch(html5_parser *p)
 		/*
 		 * An end tag is where the handover stops: everything but
 		 * `</template>` is DROPPED here rather than re-run `in body`.  Only
-		 * an end tag written before the template holds any content can reach
-		 * this mode at all -- a start tag latches the mode to `in body` and
-		 * that is where the closes of what it opened are read -- and for
-		 * those the two readings differ by exactly one tag: `</br>`, which
-		 * `in body` answers with an ELEMENT.
+		 * an end tag written before the template holds an ELEMENT can reach
+		 * this mode -- a start tag latches the mode to `in body` and that is
+		 * where the closes of what it opened are read.
 		 */
 		if( p->iTok == HTML5_TOK_END ){
 			return 0;
+		}
+		/* Text and comments borrow the `in body` rules WITHOUT taking the
+		 * mode: `<template>y</p>` is still in this mode at the `</p>`, which
+		 * is dropped here, where latching the mode on the text minted a `<p>`
+		 * for it. Only a start tag hands the mode over. */
+		if( p->iTok == HTML5_TOK_TEXT || p->iTok == HTML5_TOK_COMMENT ){
+			break;
 		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
