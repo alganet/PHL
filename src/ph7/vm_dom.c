@@ -13550,7 +13550,10 @@ static void DomIterSettle(ph7_vm *pVm,ph7_class_instance *pIt,int bNamed)
 		/* The key is the name the map is KEYED by, which is the tree's by-name
 		 * rule and not the node's identity: `p:b` walks past as `b` on the 2004
 		 * map and as `p:b` on php 8.4's. */
-		if( pNode && pNode->ns && pNode->ns->prefix && DomMapModern(pSrc) ){
+		if( pNode && (pNode->type == XML_ATTRIBUTE_NODE || pNode->type == XML_ELEMENT_NODE)
+		 && pNode->ns && pNode->ns->prefix && DomMapModern(pSrc) ){
+			/* (only those two carry an `ns`: an entity's struct has `orig`, its
+			 * original content, at that offset, and a notation is no xmlNode) */
 			SyBlob sQ;
 			SyBlobInit(&sQ,&pVm->sAllocator);
 			SyBlobFormat(&sQ,"%s:%s",(const char *)pNode->ns->prefix,zKey);
