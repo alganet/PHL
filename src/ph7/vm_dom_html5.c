@@ -915,9 +915,9 @@ static const char * const azHtml5HeadNoscript[] = {
  * `<body><p>a<NAME>` is the only name whose answer moves with the doctype.
  */
 static const char * const azHtml5ClosesP[] = {
-	"address","article","aside","blockquote","center","details","dialog","dir",
-	"div","dl","fieldset","figcaption","figure","footer","form","h1","h2","h3",
-	"h4","h5","h6","header","hgroup","hr","li","main","menu","nav","ol","p",
+	"address","article","aside","blockquote","center","dd","details","dialog","dir",
+	"div","dl","dt","fieldset","figcaption","figure","footer","form","h1","h2","h3",
+	"h4","h5","h6","header","hgroup","hr","li","listing","main","menu","nav","ol","p",
 	"plaintext","pre","search","section","summary","table","ul","xmp"
 };
 /*
