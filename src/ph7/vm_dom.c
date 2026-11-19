@@ -7891,20 +7891,26 @@ DOM_METHOD(vm_builtin_DOMDocument_getElementById)
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	if( pAttr && pAttr != (xmlAttrPtr)-1 && pAttr->type == XML_ATTRIBUTE_NODE
-	 && pAttr->atype == XML_ATTRIBUTE_ID && pAttr->parent && DomIsConnected(pAttr->parent)
-	 && DomAttrValueIs(pAttr,(const xmlChar *)zId) ){
-		return DomResultNodeOf(pCtx,pNd,pAttr->parent);
-	}
 	/* libxml's table is only as fresh as the last parse: it keeps an ID under
 	 * the value it was registered with after the value changes, and a removed
 	 * element in it. php stops trusting it once the document is modified and
-	 * WALKS the tree in order for an element carrying an ID-typed attribute of
-	 * that value; a stale or missing table answer takes the same walk here. */
+	 * WALKS the tree in order for the FIRST element carrying an ID-typed
+	 * attribute of that value. Until then the table's answer IS that first
+	 * element -- a parse registers IDs in document order, a duplicate never --
+	 * so the walk is always the answer here, and a live table hit only bounds
+	 * it: an element before the hit that matches (a value changed since) wins. */
+	if( !(pAttr && pAttr != (xmlAttrPtr)-1 && pAttr->type == XML_ATTRIBUTE_NODE
+	 && pAttr->atype == XML_ATTRIBUTE_ID && pAttr->parent && DomIsConnected(pAttr->parent)
+	 && DomAttrValueIs(pAttr,(const xmlChar *)zId)) ){
+		pAttr = 0;
+	}
 	pBase = (xmlNodePtr)pNd->pNode;
 	for( pCur = pBase->children ; pCur ; ){
 		if( pCur->type == XML_ELEMENT_NODE ){
 			xmlAttrPtr pProp;
+			if( pAttr && pCur == pAttr->parent ){
+				return DomResultNodeOf(pCtx,pNd,pCur);
+			}
 			for( pProp = pCur->properties ; pProp ; pProp = pProp->next ){
 				if( pProp->atype == XML_ATTRIBUTE_ID && DomAttrValueIs(pProp,(const xmlChar *)zId) ){
 					return DomResultNodeOf(pCtx,pNd,pCur);
@@ -7924,6 +7930,11 @@ DOM_METHOD(vm_builtin_DOMDocument_getElementById)
 		if( pCur ){
 			pCur = pCur->next;
 		}
+	}
+	if( pAttr ){
+		/* a live hit the walk never passes -- inside a <template>'s content,
+		 * which is no child of the tree -- is the table's answer still */
+		return DomResultNodeOf(pCtx,pNd,pAttr->parent);
 	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
