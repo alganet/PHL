@@ -362,17 +362,6 @@ static ph7_class_instance * DomThisDoc(ph7_context *pCtx)
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	return pThis ? PH7_NativeAttrObj(pThis,DOM_DOC) : 0;
 }
-/*
- * Park a node wrapper in a frozen list's slot. The slot is the engine's own
- * bookkeeping, never a PHP resource, so it is written straight rather than
- * through ph7_value_resource(), which would number it as one.
- */
-static void DomSnapSlot(ph7_value *pRes,phl_domnode *pWrap)
-{
-	PH7_MemObjRelease(pRes);
-	pRes->x.pOther = (void *)pWrap;
-	MemObjSetType(pRes,MEMOBJ_RES);
-}
 /* A fresh handle onto one node of pShell's tree. Freed with the VM allocator. */
 static phl_domnode * DomNewRes(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode)
 {
@@ -13178,8 +13167,27 @@ static int DomIterLinkedNext(ph7_vm *pVm,ph7_class_instance *pIt,int bNamed)
 	PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,0);
 	return 1;
 }
+/* php's move_forward advances only from a current object that still has its
+ * node: one an XInclude pass cut loose ends the walk there. */
+static int DomIterCurGone(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	ph7_class_instance *pCur = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_CUR);
+	phl_domnode *pNd;
+	if( pCur == 0 || PH7_NativeAttr(pCur,DOM_RES) == 0 ){
+		return 0;
+	}
+	pNd = DomResOf(pCur);
+	if( pNd != 0 && pNd->pNode != 0 ){
+		return 0;
+	}
+	PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
+	return 1;
+}
 static void DomListNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	if( DomIterCurGone(&(*pVm),pIt) ){
+		return;
+	}
 	if( DomIterLinkedNext(&(*pVm),pIt,0) ){
 		return;
 	}
@@ -13194,6 +13202,9 @@ static void DomMapRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 }
 static void DomMapNext(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	if( DomIterCurGone(&(*pVm),pIt) ){
+		return;
+	}
 	if( DomIterLinkedNext(&(*pVm),pIt,1) ){
 		return;
 	}
@@ -14477,7 +14488,6 @@ static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 		int i;
 		for( i = 0 ; i < pObj->nodesetval->nodeNr ; i++ ){
 			xmlNodePtr pNode = pObj->nodesetval->nodeTab[i];
-			phl_domnode *pWrap;
 			ph7_value *pRes;
 			if( pNode == 0 ){
 				continue;
@@ -14573,13 +14583,24 @@ static int DomXPathResultList(ph7_context *pCtx,ph7_class_instance *pDoc,
 					continue;
 				}
 			}
-			pWrap = DomNewRes(pVm,pDocNd->pShell,pNode);
-			pRes = ph7_context_new_scalar(pCtx);
-			if( pWrap == 0 || pRes == 0 ){
-				break;
+			{
+				/* Every result is held as its OBJECT, as php builds them up
+				 * front: a node libxml later frees on its own (an XInclude
+				 * pass) has its wrapper cut loose, and the list then answers
+				 * that node-less object instead of a pointer into freed
+				 * memory. */
+				ph7_class_instance *pNodeObj = DomWrap(pVm,pDoc,pDocNd->pShell,pNode);
+				pRes = ph7_context_new_scalar(pCtx);
+				if( pNodeObj == 0 || pRes == 0 ){
+					if( pNodeObj ){
+						PH7_ClassInstanceUnref(pNodeObj);
+					}
+					break;
+				}
+				pRes->x.pOther = pNodeObj;   /* (carries DomWrap's reference) */
+				pRes->iFlags = MEMOBJ_OBJ;
+				ph7_array_add_elem(pSnap,0,pRes);
 			}
-			DomSnapSlot(pRes,pWrap);
-			ph7_array_add_elem(pSnap,0,pRes);
 		}
 	}
 	pList = DomNewCollection(pVm,DomCollClass(pDoc,"DOMNodeList","Dom\\NodeList"),
@@ -15329,6 +15350,89 @@ static void DomDropXIncludeMarks(phl_xmldoc *pShell,xmlNodePtr pNode)
 	}
 }
 /*
+ * A wrapper CUT LOOSE from its node: libxml is about to free the node on its
+ * own, so the object stops naming it -- its handle is dropped and it reads
+ * from then on as an object with no node behind it (Invalid State from a
+ * property, "Couldn't fetch" from a method), which is what php's
+ * php_libxml_node_free_resource leaves.
+ */
+static void DomSeverHeld(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pNode)
+{
+	ph7_class_instance *pObj;
+	phl_domnode *pNd;
+	if( pNode->type == XML_NOTATION_NODE || pNode->_private == 0 ){
+		return;
+	}
+	pObj = (ph7_class_instance *)pNode->_private;
+	pNode->_private = 0;
+	pNd = DomResOf(pObj);
+	if( pNd == 0 || pNd->pNode != (void *)pNode ){
+		return;
+	}
+	if( pCache ){
+		ph7_hashmap_node *pEntry = 0;
+		ph7_value sKey;
+		PH7_MemObjInitFromInt(&(*pVm),&sKey,(sxi64)(sxuptr)pNode);
+		if( PH7_HashmapLookup(pCache,&sKey,&pEntry) == SXRET_OK && pEntry ){
+			ph7_value *pHit = HashmapExtractNodeValue(pEntry);
+			if( pHit && (pHit->iFlags & MEMOBJ_INT)
+			 && (ph7_class_instance *)(sxuptr)pHit->x.iVal == pObj ){
+				PH7_HashmapUnlinkNode(pEntry,TRUE);
+			}
+		}
+		PH7_MemObjRelease(&sKey);
+	}
+	DomClearParked(&(*pVm),pObj);
+	SyMemBackendFree(&pVm->sAllocator,pNd);
+	DomSetSlotNull(&(*pVm),pObj,DOM_RES,sizeof(DOM_RES)-1);
+}
+static void DomSeverAttrs(ph7_vm *pVm,ph7_hashmap *pCache,xmlNodePtr pElem)
+{
+	xmlAttrPtr pAttr;
+	xmlNodePtr pKid;
+	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
+		DomSeverHeld(pVm,pCache,(xmlNodePtr)pAttr);
+		for( pKid = pAttr->children ; pKid ; pKid = pKid->next ){
+			DomSeverHeld(pVm,pCache,pKid);
+		}
+	}
+}
+/*
+ * php's GH-14702/GH-17847 guard: libxml replaces each `xi:include` element --
+ * its fallback content is CLONED into place and the originals freed -- so every
+ * wrapper standing on a node of one of those subtrees is cut loose first, or
+ * the next read through it walks freed memory.
+ */
+static void DomXIncludeSever(ph7_vm *pVm,ph7_hashmap *pCache,xmlDocPtr pDoc)
+{
+	xmlNodePtr pCur = pDoc->children;
+	while( pCur ){
+		if( pCur->type == XML_ELEMENT_NODE && pCur->ns && pCur->ns->href
+		 && xmlStrEqual(pCur->name,XINCLUDE_NODE)
+		 && (xmlStrEqual(pCur->ns->href,XINCLUDE_NS)
+		  || xmlStrEqual(pCur->ns->href,XINCLUDE_OLD_NS)) ){
+			xmlNodePtr pIn = pCur;
+			while( pIn ){
+				DomSeverHeld(pVm,pCache,pIn);
+				if( pIn->type == XML_ELEMENT_NODE ){
+					DomSeverAttrs(pVm,pCache,pIn);
+				}
+				pIn = DomWalkNext(pIn,pCur);
+			}
+			/* nothing below it can hold another include worth reaching */
+			while( pCur && pCur->next == 0 ){
+				pCur = pCur->parent;
+				if( pCur == (xmlNodePtr)pDoc ){
+					pCur = 0;
+				}
+			}
+			pCur = pCur ? pCur->next : 0;
+			continue;
+		}
+		pCur = DomWalkNext(pCur,(xmlNodePtr)pDoc);
+	}
+}
+/*
  * DOMDocument::xinclude(int $options = 0): int|false
  *
  * php answers the COUNT of substitutions libxml made, -1 when one of them
@@ -15347,8 +15451,12 @@ static int DomXIncludeRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	DomXIncludeSever(&(*pVm),DomCache(&(*pVm),DomThisDoc(pCtx)),(xmlDocPtr)pDocNd->pNode);
 	nMark = PH7_LibxmlCaptureBegin(pVm);
-	nDone = xmlXIncludeProcessFlags((xmlDocPtr)pDocNd->pNode,iOpts);
+	/* php always adds NOXINCNODE: no START/END marker pair is left around a
+	 * substitution -- including the one a FAILED include would otherwise
+	 * leave behind as the include element turned marker. */
+	nDone = xmlXIncludeProcessFlags((xmlDocPtr)pDocNd->pNode,iOpts | XML_PARSE_NOXINCNODE);
 	PH7_LibxmlCaptureEnd(pVm,nMark,zFn);
 	if( nDone >= 0 ){
 		DomDropXIncludeMarks(pDocNd->pShell,
@@ -20215,18 +20323,24 @@ DOM_METHOD(vm_builtin_Dom_querySelectorAll)
 	}
 	pRoot = pNd->pNode;
 	for( pCur = DomWalkNext(pRoot,pRoot) ; pCur ; pCur = DomWalkNext(pCur,pRoot) ){
-		phl_domnode *pWrap;
 		ph7_value *pRes;
 		if( pCur->type != XML_ELEMENT_NODE || !CssMatchTop(&sSel,pCur) ){
 			continue;
 		}
-		pWrap = DomNewRes(pCtx->pVm,pNd->pShell,pCur);
-		pRes = ph7_context_new_scalar(pCtx);
-		if( pWrap == 0 || pRes == 0 ){
-			break;
+		{
+			/* held as objects, as the XPath snapshot's are */
+			ph7_class_instance *pNodeObj = DomWrap(pCtx->pVm,DomThisDoc(pCtx),pNd->pShell,pCur);
+			pRes = ph7_context_new_scalar(pCtx);
+			if( pNodeObj == 0 || pRes == 0 ){
+				if( pNodeObj ){
+					PH7_ClassInstanceUnref(pNodeObj);
+				}
+				break;
+			}
+			pRes->x.pOther = pNodeObj;   /* (carries DomWrap's reference) */
+			pRes->iFlags = MEMOBJ_OBJ;
+			ph7_array_add_elem(pSnap,0,pRes);
 		}
-		DomSnapSlot(pRes,pWrap);
-		ph7_array_add_elem(pSnap,0,pRes);
 	}
 	CssRelease(&sSel);
 	pList = DomNewCollection(pCtx->pVm,"Dom\\NodeList",DomThisDoc(pCtx),
