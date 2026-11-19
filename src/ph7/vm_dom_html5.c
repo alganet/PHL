@@ -1298,6 +1298,10 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 			Html5Read(p);
 		}
 		if( nDig < 1 ){
+			/* `&#;`, `&#x;`, `&#xZ`: no reference at all, reported where the
+			 * digits should have started */
+			Html5Err(p,"tokenizer","absence-of-digits-in-numeric-character-reference",
+				iLine,iCol + 2 + (sxu32)bHex,iCol + 2 + (sxu32)bHex);
 			p->iPos = iSave;
 			p->iLine = iLine;
 			p->iCol = iCol;
@@ -1305,8 +1309,37 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 			SyBlobAppend(pOut,"&",1);
 			return;
 		}
-		if( Html5Peek(p,0) == ';' ){
-			Html5Read(p);
+		{
+			/* The numeric end state's diagnostics, in lexbor's order: the
+			 * missing `;` first, then what the value is.  A value error sits
+			 * on the `#` when the `;` was there, and on the character after
+			 * the digits when it was not. */
+			sxu32 iEnd = iCol + 2 + (sxu32)bHex + (sxu32)nDig;
+			sxu32 iAt;
+			const char *zWhat = 0;
+			if( Html5Peek(p,0) == ';' ){
+				Html5Read(p);
+				iAt = iCol + 1;
+			}else{
+				Html5Err(p,"tokenizer","missing-semicolon-after-character-reference",
+					iLine,iEnd,iEnd);
+				iAt = iEnd;
+			}
+			if( iVal == 0 ){
+				zWhat = "null-character-reference";
+			}else if( iVal > 0x10FFFF ){
+				zWhat = "character-reference-outside-unicode-range";
+			}else if( iVal >= 0xD800 && iVal <= 0xDFFF ){
+				zWhat = "surrogate-character-reference";
+			}else if( (iVal >= 0xFDD0 && iVal <= 0xFDEF) || (iVal & 0xFFFE) == 0xFFFE ){
+				zWhat = "noncharacter-character-reference";
+			}else if( iVal == 0x0D || (iVal < 0x20 && iVal != 0x09 && iVal != 0x0A && iVal != 0x0C)
+			       || (iVal >= 0x7F && iVal <= 0x9F) ){
+				zWhat = "control-character-reference";
+			}
+			if( zWhat ){
+				Html5Err(p,"tokenizer",zWhat,iLine,iAt,iAt);
+			}
 		}
 		Html5PutUtf8(pOut,Html5NumRepl(iVal));
 		return;
