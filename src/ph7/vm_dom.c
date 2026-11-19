@@ -8108,16 +8108,35 @@ static int DomTokNext(const char *zVal,int nVal,int *pOff,const char **pzTok,int
  * same test run against a serialized unique set and against an element's raw
  * attribute bytes -- neither has to be normalized first.
  */
-static int DomTokHas(const char *zSet,int nSet,const char *zTok,int nTok)
+/* Does the set hold the token -- ASCII case-insensitively when bFold? */
+static int DomTokHasEx(const char *zSet,int nSet,const char *zTok,int nTok,int bFold)
 {
 	const char *zCur;
 	int nCur,iOff = 0;
 	while( DomTokNext(zSet,nSet,&iOff,&zCur,&nCur) ){
-		if( nCur == nTok && SyMemcmp(zCur,zTok,(sxu32)nTok) == 0 ){
+		int i;
+		if( nCur != nTok ){
+			continue;
+		}
+		for( i = 0 ; i < nTok ; ++i ){
+			int a = (unsigned char)zCur[i],b = (unsigned char)zTok[i];
+			if( bFold ){
+				a = a >= 'A' && a <= 'Z' ? a | 0x20 : a;
+				b = b >= 'A' && b <= 'Z' ? b | 0x20 : b;
+			}
+			if( a != b ){
+				break;
+			}
+		}
+		if( i == nTok ){
 			return 1;
 		}
 	}
 	return 0;
+}
+static int DomTokHas(const char *zSet,int nSet,const char *zTok,int nTok)
+{
+	return DomTokHasEx(zSet,nSet,zTok,nTok,0);
 }
 
 /* ===== getElementsByTagName (live) ===== */
@@ -8217,14 +8236,14 @@ static xmlNodePtr DomGebtnWalk(xmlNodePtr pRoot,const char *zUri,int nUri,
  * The attribute is the no-namespace `class`, which is where the rule stops
  * being about names: an `x:class` bound elsewhere is not this query's
  * attribute, while a namespaced ELEMENT carrying a plain `class` is found like
- * any other. Matching is byte-exact -- `A` does not find `class="a"` -- because
- * the case-insensitive half of the standard's rule belongs to a quirks-mode
- * HTML document, and neither document this tree can build is one.
+ * any other. Matching is byte-exact -- `A` does not find `class="a"` -- but
+ * in a QUIRKS-mode HTML document (a full one: limited quirks is not) both
+ * sides compare ASCII case-insensitively, as php's ordered-set parser does.
  *
  * The value is read through libxml's resolving getter, so a `class="&e;"`
  * standing for two tokens is two tokens.
  */
-static int DomGebcnMatch(xmlNodePtr pNode,const char *zQuery,int nQuery)
+static int DomGebcnMatch(xmlNodePtr pNode,const char *zQuery,int nQuery,int bFold)
 {
 	xmlChar *zVal;
 	const char *zTok,*zSet;
@@ -8237,7 +8256,7 @@ static int DomGebcnMatch(xmlNodePtr pNode,const char *zQuery,int nQuery)
 	nSet = zVal ? (int)SyStrlen(zSet) : 0;
 	while( DomTokNext(zQuery,nQuery,&iOff,&zTok,&nTok) ){
 		++nSeen;
-		if( !DomTokHas(zSet,nSet,zTok,nTok) ){
+		if( !DomTokHasEx(zSet,nSet,zTok,nTok,bFold) ){
 			bAll = 0;
 			break;
 		}
@@ -8250,12 +8269,12 @@ static int DomGebcnMatch(xmlNodePtr pNode,const char *zQuery,int nQuery)
 /* Live, and the receiver is never in it -- the same subtree walk the two
  * name lookups make. iWant < 0 counts instead of indexing. */
 static xmlNodePtr DomGebcnWalk(xmlNodePtr pRoot,const char *zQuery,int nQuery,
-	int iWant,int *pnCount)
+	int iWant,int *pnCount,int bFold)
 {
 	xmlNodePtr pCur = pRoot ? pRoot->children : 0;
 	int iCount = 0;
 	while( pCur ){
-		if( DomGebcnMatch(pCur,zQuery,nQuery) ){
+		if( DomGebcnMatch(pCur,zQuery,nQuery,bFold) ){
 			if( iWant >= 0 && iCount == iWant ){
 				return pCur;
 			}
@@ -12649,7 +12668,8 @@ static int DomListCount(ph7_class_instance *pList)
 	 * no-token query, and matches nothing. */
 	PH7_NativeAttrStr(pList,DNL_NAME,&zName,&nName);
 	if( PH7_NativeAttrInt(pList,DNL_KIND) == DNL_GEBCN ){
-		DomGebcnWalk((xmlNodePtr)pOwner->pNode,zName,nName,-1,&iCount);
+		DomGebcnWalk((xmlNodePtr)pOwner->pNode,zName,nName,-1,&iCount,
+			pOwner->pShell && pOwner->pShell->bQuirks == 1);
 		return iCount;
 	}
 	if( PH7_NativeAttrInt(pList,DNL_KIND) == DNL_GEBTNNS ){
@@ -12708,7 +12728,8 @@ static ph7_class_instance * DomListItem(ph7_vm *pVm,ph7_class_instance *pList,in
 	}else{
 		PH7_NativeAttrStr(pList,DNL_NAME,&zName,&nName);
 		if( PH7_NativeAttrInt(pList,DNL_KIND) == DNL_GEBCN ){
-			pNode = DomGebcnWalk((xmlNodePtr)pOwner->pNode,zName,nName,iIndex,0);
+			pNode = DomGebcnWalk((xmlNodePtr)pOwner->pNode,zName,nName,iIndex,0,
+				pOwner->pShell && pOwner->pShell->bQuirks == 1);
 			return DomWrap(&(*pVm),pDoc,pOwner->pShell,pNode);
 		}
 		if( PH7_NativeAttrInt(pList,DNL_KIND) == DNL_GEBTNNS ){
