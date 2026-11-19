@@ -3056,6 +3056,12 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 /* Does a start tag of this name reconstruct before it is inserted? */
 static int Html5Reconstructs(const char *zName)
 {
+	/* the ruby annotations are inserted where the stack stands: their rule
+	 * has no reconstruction step, so `<b><div><rt>` keeps the b outside */
+	if( Html5Eq(zName,"rb") || Html5Eq(zName,"rp") || Html5Eq(zName,"rt")
+	 || Html5Eq(zName,"rtc") ){
+		return 0;
+	}
 	return !HTML5_IN(azHtml5Special,zName)
 		|| HTML5_IN(azHtml5ReconSpecial,zName);
 }
