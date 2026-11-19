@@ -263,7 +263,14 @@ struct html5_parser {
 	/* The spec's form element pointer: the last `<form>` inserted outside a
 	 * template, which a second `<form>` defers to and `</form>` closes --
 	 * by identity, wherever it now sits on the stack. */
-	xmlNodePtr pForm;    /* the context's tokenizer state: text to the END of input */
+	xmlNodePtr pForm;
+	/* LIBXML_HTML_NOIMPLIED, php's way: the tree is built in full and the
+	 * html, head and body the SOURCE did not write are taken out afterwards
+	 * (Html5NoImpliedPost). Which were written is lexbor's own record: an
+	 * `<html>` met in before html, a `<head>` in before head, a `<body>` in
+	 * after head. */
+	int bNoImplied;
+	int bExplHtml,bExplHead,bExplBody;    /* the context's tokenizer state: text to the END of input */
 	void (*xErr)(void *,const char *,const char *,sxu32,sxu32,sxu32);
 	void *pErrUser;
 };
@@ -605,6 +612,11 @@ static void Html5Skip(html5_parser *p,sxu32 n)
 static void Html5Err(html5_parser *p,const char *zKind,const char *zName,
 	sxu32 iLine,sxu32 iCol,sxu32 iCol2)
 {
+	if( p->bNoImplied && iLine == 1
+	 && Html5Eq(zName,"unexpected-token-in-initial-mode") ){
+		/* php mimics libxml's silence about a missing doctype here */
+		return;
+	}
 	if( p->xErr ){
 		p->xErr(p->pErrUser,zKind,zName,iLine,iCol,iCol2);
 	}
@@ -2902,10 +2914,6 @@ static xmlNodePtr Html5ChildNamed(xmlNodePtr pParent,const char *zName)
 static void Html5OpenHtml(html5_parser *p,int bWithAttrs)
 {
 	xmlNodePtr pHtml;
-	if( p->iFlags & HTML5_NOIMPLIED ){
-		p->iMode = HTML5_M_IN_BODY;
-		return;
-	}
 	pHtml = Html5NewElem(p,"html");
 	if( pHtml == 0 ){
 		return;
@@ -2921,10 +2929,6 @@ static void Html5OpenHtml(html5_parser *p,int bWithAttrs)
 static void Html5OpenHead(html5_parser *p,int bWithAttrs)
 {
 	xmlNodePtr pHead;
-	if( p->iFlags & HTML5_NOIMPLIED ){
-		p->iMode = HTML5_M_IN_BODY;
-		return;
-	}
 	pHead = Html5NewElem(p,"head");
 	if( pHead == 0 ){
 		return;
@@ -2939,10 +2943,6 @@ static void Html5OpenHead(html5_parser *p,int bWithAttrs)
 static void Html5OpenBody(html5_parser *p,int bWithAttrs)
 {
 	xmlNodePtr pBody;
-	if( p->iFlags & HTML5_NOIMPLIED ){
-		p->iMode = HTML5_M_IN_BODY;
-		return;
-	}
 	pBody = Html5NewElem(p,"body");
 	if( pBody == 0 ){
 		return;
@@ -3171,7 +3171,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * reaching this mode is quietly the anything-else branch.
 		 */
 		if( (p->iTok == HTML5_TOK_START || p->iTok == HTML5_TOK_END)
-		 && (p->iFlags & HTML5_NOIMPLIED) == 0 ){
+		 ){
 			Html5Err(p,"tree","unexpected-token-in-initial-mode",
 				p->iTokLine,p->iTokCol,p->iTokCol2);
 		}
@@ -3192,12 +3192,13 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TrimLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			p->bExplHtml = 1;
 			Html5OpenHtml(p,TRUE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_END && !Html5Eq(zName,"head")
 		 && !Html5Eq(zName,"body") && !Html5Eq(zName,"html")
-		 && !Html5Eq(zName,"br") && (p->iFlags & HTML5_NOIMPLIED) == 0 ){
+		 && !Html5Eq(zName,"br") ){
 			Html5Err(p,"tree","unexpected-closed-token-in-before-html-mode",
 				p->iTokLine,p->iTokCol,p->iTokCol2);
 			return 0;
@@ -3219,6 +3220,7 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TrimLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"head") ){
+			p->bExplHead = 1;
 			Html5OpenHead(p,TRUE);
 			return 0;
 		}
@@ -3235,7 +3237,7 @@ static int Html5Dispatch(html5_parser *p)
 		 */
 		if( p->iTok == HTML5_TOK_END && !Html5Eq(zName,"head")
 		 && !Html5Eq(zName,"body") && !Html5Eq(zName,"html")
-		 && !Html5Eq(zName,"br") && (p->iFlags & HTML5_NOIMPLIED) == 0 ){
+		 && !Html5Eq(zName,"br") ){
 			Html5Err(p,"tree","unexpected-closed_token-in-before-head-mode",
 				p->iTokLine,p->iTokCol,p->iTokCol2);
 			return 0;
@@ -3370,6 +3372,7 @@ static int Html5Dispatch(html5_parser *p)
 			Html5SplitLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"body") ){
+			p->bExplBody = 1;
 			Html5OpenBody(p,TRUE);
 			return 0;
 		}
@@ -3415,7 +3418,7 @@ static int Html5Dispatch(html5_parser *p)
 		 */
 		if( p->iTok == HTML5_TOK_END && !Html5Eq(zName,"body")
 		 && !Html5Eq(zName,"html") && !Html5Eq(zName,"br")
-		 && (p->iFlags & HTML5_NOIMPLIED) == 0 ){
+		 ){
 			Html5Err(p,"tree","unexpected-closed-token",
 				p->iTokLine,p->iTokCol,p->iTokCol2);
 			return 0;
@@ -4002,6 +4005,57 @@ PH7_PRIVATE void PH7_Html5RegisterIds(xmlDocPtr pDoc,xmlNodePtr pRoot)
 		pCur = pCur->next;
 	}
 }
+/* php's dom_search_child: the first ELEMENT child of that name. */
+static xmlNodePtr Html5ChildElem(xmlNodePtr pParent,const char *zName)
+{
+	xmlNodePtr pKid;
+	for( pKid = pParent ? pParent->children : 0 ; pKid ; pKid = pKid->next ){
+		if( pKid->type == XML_ELEMENT_NODE && xmlStrEqual(pKid->name,(const xmlChar *)zName) ){
+			return pKid;
+		}
+	}
+	return 0;
+}
+/* ...and its remove-and-hoist: the element goes, and its children are
+ * APPENDED to the parent -- after whatever followed the element. */
+static void Html5Unwrap(xmlNodePtr pParent,const char *zName)
+{
+	xmlNodePtr pEl = Html5ChildElem(pParent,zName),pKid;
+	if( pEl == 0 ){
+		return;
+	}
+	xmlUnlinkNode(pEl);
+	while( (pKid = pEl->children) != 0 ){
+		xmlUnlinkNode(pKid);
+		xmlAddChild(pParent,pKid);
+	}
+	if( pEl->nsDef && pEl->doc ){
+		/* The root states the XHTML binding every hoisted element points
+		 * at: it moves to the document's oldNs list, which lives as long as
+		 * the document, rather than going with the element it sat on. */
+		xmlNsPtr pLast = pEl->nsDef;
+		while( pLast->next ){
+			pLast = pLast->next;
+		}
+		pLast->next = pEl->doc->oldNs;
+		pEl->doc->oldNs = pEl->nsDef;
+		pEl->nsDef = 0;
+	}
+	xmlFreeNode(pEl);
+}
+static void Html5NoImpliedPost(html5_parser *p)
+{
+	xmlNodePtr pHtml = Html5ChildElem((xmlNodePtr)p->pDoc,"html");
+	if( !p->bExplHead ){
+		Html5Unwrap(pHtml,"head");
+	}
+	if( !p->bExplBody ){
+		Html5Unwrap(pHtml,"body");
+	}
+	if( !p->bExplHtml ){
+		Html5Unwrap((xmlNodePtr)p->pDoc,"html");
+	}
+}
 /* The context a fragment is parsed for: its local name and namespace URI. */
 typedef struct html5_ctx html5_ctx;
 struct html5_ctx {
@@ -4099,7 +4153,10 @@ static xmlDocPtr Html5Run(
 	sParser.iCol = 1;
 	sParser.pAlloc = pAlloc;
 	sParser.pDoc = pDoc;
-	sParser.iFlags = iFlags;
+	/* The tree builder builds the full tree either way; NOIMPLIED is a pass
+	 * over the result (Html5NoImpliedPost). */
+	sParser.bNoImplied = (iFlags & HTML5_NOIMPLIED) != 0;
+	sParser.iFlags = iFlags & ~HTML5_NOIMPLIED;
 	sParser.iMode = HTML5_M_INITIAL;
 	sParser.bFramesetOk = 1;
 	/* A document that states no doctype at all is in quirks mode, so the flag
@@ -4155,8 +4212,7 @@ static xmlDocPtr Html5Run(
 	 * still owes its skeleton: php answers `<html><head></head><body></body>`
 	 * for an empty string.
 	 */
-	if( (iFlags & HTML5_NOIMPLIED) == 0
-	 && (pCtx == 0 || (sParser.pFloor && sParser.pHtml == sParser.pFloor)) ){
+	if( pCtx == 0 || (sParser.pFloor && sParser.pHtml == sParser.pFloor) ){
 		if( sParser.pHtml == 0 ){
 			Html5OpenHtml(&sParser,FALSE);
 		}
@@ -4177,6 +4233,9 @@ static xmlDocPtr Html5Run(
 			}
 			Html5OpenBody(&sParser,FALSE);
 		}
+	}
+	if( sParser.bNoImplied && pCtx == 0 ){
+		Html5NoImpliedPost(&sParser);
 	}
 	if( iFlags & HTML5_NO_DEF_NS ){
 		Html5StripForeignNs(pDoc->children);
