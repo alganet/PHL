@@ -840,6 +840,12 @@ struct html5_parser {
 	                                * node built from it answers getLineNo() with */
 	sxu32 iTxtLine,iTxtCol,iTxtCol2;  /* a data-state TEXT token's span */
 	int bTxtLt;      /* ...and whether it ended at a `<` rather than the input's end */
+	/* lexbor's text token is a RUN this tokenizer hands out in pieces: it
+	 * starts at the first text byte after a real token and goes on past a
+	 * stray `<` or a dropped `</>` to the next tag, comment or doctype. */
+	int bRunOpen;
+	sxu32 iRunStart,iRunLine,iRunCol;
+	sxu32 nRunWs;    /* DECODED whitespace bytes the initial mode skipped of it */
 	/* The fragment parsing algorithm's CONTEXT element (innerHTML/outerHTML):
 	 * a detached stand-in pushed above the root, which every question about
 	 * the current node sees -- the table, select and foreign rules read the
@@ -2006,6 +2012,64 @@ static int Html5MarkupPrefixAtEof(html5_parser *p)
 	}
 	return 0;
 }
+/* A text piece starts here: the first one after a real token opens a run. */
+static void Html5RunBegin(html5_parser *p)
+{
+	if( !p->bRunOpen ){
+		p->bRunOpen = 1;
+		p->iRunStart = p->iPos;
+		p->iRunLine = p->iLine;
+		p->iRunCol = p->iCol;
+		p->nRunWs = 0;
+	}
+}
+/*
+ * Where the open text run ends: the `<` of the next start tag, end tag,
+ * comment, doctype or bogus comment -- a `<` that opens nothing, a `</>` and
+ * a `</` at the very end stay inside it -- or the input's end.
+ */
+static sxu32 Html5RunEnd(html5_parser *p,sxu32 i)
+{
+	const unsigned char *z = (const unsigned char *)p->zIn;
+	while( i < p->nIn ){
+		if( z[i] == '<' && i + 1 < p->nIn ){
+			int d = z[i + 1];
+			if( (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || d == '!' || d == '?' ){
+				return i;
+			}
+			if( d == '/' && i + 2 < p->nIn ){
+				if( z[i + 2] != '>' ){
+					return i;
+				}
+				i += 3;
+				continue;
+			}
+		}
+		i++;
+	}
+	return p->nIn;
+}
+/*
+ * Text before any doctype: lexbor's error is at the column where the run
+ * starts, and its length is the run's SOURCE bytes less the whitespace the
+ * mode skipped -- counted in DECODED bytes, so a leading `&#32;` takes one
+ * off, not five. A form feed is text here. A run the input's end closes
+ * raises nothing, as a doctype the end cuts short does not.
+ */
+static void Html5InitialTextErr(html5_parser *p)
+{
+	const unsigned char *z = (const unsigned char *)SyBlobData(&p->sBuf);
+	sxu32 i,n = SyBlobLength(&p->sBuf),iEnd = Html5RunEnd(p,p->iPos),nLen;
+	if( !p->bRunOpen || iEnd >= p->nIn ){
+		return;
+	}
+	for( i = 0 ; i < n && (z[i] == ' ' || z[i] == '\t' || z[i] == '\n' || z[i] == '\r') ; ++i ){
+	}
+	nLen = iEnd - p->iRunStart;
+	nLen = nLen > p->nRunWs + i ? nLen - p->nRunWs - i : 1;
+	Html5Err(p,"tree","unexpected-token-in-initial-mode",p->iRunLine,p->iRunCol,
+		p->iRunCol + nLen - 1);
+}
 static void Html5NextToken(html5_parser *p)
 {
 	int c;
@@ -2059,6 +2123,7 @@ static void Html5NextToken(html5_parser *p)
 		 * stays in the token: the tree builder drops it in HTML content and
 		 * replaces it in foreign content (Html5NulText). */
 		sxu32 iStart = p->iPos;
+		Html5RunBegin(p);
 		p->iTxtLine = p->iLine;
 		p->iTxtCol = p->iCol;
 		for(;;){
@@ -2214,13 +2279,16 @@ static void Html5NextToken(html5_parser *p)
 		int d = Html5Peek(p,2);
 		if( d < 0 ){
 			/* `</` at the end of the source is literal text. */
+			Html5RunBegin(p);
 			SyBlobAppend(&p->sBuf,"</",2);
 			Html5Skip(p,2);
 			p->iTok = HTML5_TOK_TEXT;
 			return;
 		}
 		if( d == '>' ){
-			/* `</>`: no tag, no comment -- nothing at all */
+			/* `</>`: no tag, no comment -- nothing at all, but it is where
+			 * lexbor's text run starts if none has */
+			Html5RunBegin(p);
 			Html5Skip(p,2);
 			Html5Err(p,"tokenizer","missing-end-tag-name",p->iLine,p->iCol,p->iCol);
 			Html5Read(p);
@@ -2240,6 +2308,7 @@ static void Html5NextToken(html5_parser *p)
 		p->iTok = HTML5_TOK_START;
 	}else{
 		/* `<` that opens nothing is the character it is. */
+		Html5RunBegin(p);
 		if( p->iLastTxtEnd != p->iPos ){
 			SyBlobReset(&p->sLastTxt);
 		}
@@ -4245,6 +4314,12 @@ static int Html5Dispatch(html5_parser *p)
 	}else if( Html5UseForeign(p) ){
 		return Html5ForeignDispatch(p);
 	}
+	if( p->iMode == HTML5_M_INITIAL && p->iTok == HTML5_TOK_TEXT && !p->bTextTok
+	 && !Html5TextIsIgnSpace(p) ){
+		/* ahead of the NUL rule: a run of NULs alone still leaves this mode */
+		Html5InitialTextErr(p);
+		p->iMode = HTML5_M_BEFORE_HTML;
+	}
 	if( Html5NulText(p,FALSE) ){
 		return 0;
 	}
@@ -4280,15 +4355,14 @@ static int Html5Dispatch(html5_parser *p)
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_TEXT && Html5TextIsIgnSpace(p) ){
+			p->nRunWs += SyBlobLength(&p->sBuf);
 			return 0;
 		}
 		/*
 		 * A document that states no doctype is a parse error at the first
-		 * token that is not one -- but only a TAG is reported: character data
-		 * reaching this mode is quietly the anything-else branch.
+		 * token that is not one; text has left this mode already, above.
 		 */
-		if( (p->iTok == HTML5_TOK_START || p->iTok == HTML5_TOK_END)
-		 ){
+		if( p->iTok == HTML5_TOK_START || p->iTok == HTML5_TOK_END ){
 			Html5Err(p,"tree","unexpected-token-in-initial-mode",
 				p->iTokLine,p->iTokCol,p->iTokCol2);
 		}
@@ -5303,6 +5377,9 @@ static xmlDocPtr Html5Run(
 		Html5NextToken(&sParser);
 		if( sParser.iTok == HTML5_TOK_EOF ){
 			break;
+		}
+		if( sParser.iTok != HTML5_TOK_TEXT ){
+			sParser.bRunOpen = 0;
 		}
 		if( sParser.iTok == HTML5_TOK_DOCTYPE && sParser.iMode != HTML5_M_INITIAL ){
 			Html5DoctypeMisplaced(&sParser);
