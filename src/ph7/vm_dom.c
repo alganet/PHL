@@ -1502,7 +1502,7 @@ static xmlNodePtr DomElemChildAt(xmlNodePtr pNode,int iWant)
  * walker; DomDropChildren below is with the property-write machinery it was
  * built for, and replaceChildren() runs the same wrapper-preserving drop.)
  */
-static void DomNsOnInsertEx(xmlNodePtr pNode,int bDeep);
+static void DomNsOnInsertEx(phl_xmldoc *pShell,xmlNodePtr pNode,int bDeep);
 static void DomDropChildren(ph7_context *pCtx,phl_xmldoc *pShell,xmlNodePtr pNode);
 /* The attribute machinery, defined with the attribute surface below: the four
  * mutators reach it because php's appendChild/insertBefore ATTACH an attribute
@@ -1888,7 +1888,7 @@ static xmlNodePtr DomFragMove(phl_xmldoc *pShell,xmlNodePtr pParent,xmlNodePtr p
 		}
 		/* php reconciles each node it MOVED, not the fragment they came from --
 		 * and through this path it does so DEEPLY (see DomNsOnInsertEx). */
-		DomNsOnInsertEx(pChild,1);
+		DomNsOnInsertEx(pShell,pChild,1);
 		pChild = pNext;
 	}
 	pFrag->children = pFrag->last = 0;
@@ -2086,7 +2086,7 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 	DomDetach(pChd->pShell,(xmlNodePtr)pChd->pNode);
 	DomLinkLast((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode);
 	DomDtdBecomeSubset((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode);
-	DomNsOnInsertEx((xmlNodePtr)pChd->pNode,0);
+	DomNsOnInsertEx(pPar->pShell,(xmlNodePtr)pChd->pNode,0);
 	ph7_result_value(pCtx,apArg[0]);
 	return PH7_OK;
 }
@@ -2236,7 +2236,7 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	}else{
 		DomLinkLast(pParent,pChild);
 	}
-	DomNsOnInsertEx(pChild,0);
+	DomNsOnInsertEx(pPar->pShell,pChild,0);
 	ph7_result_value(pCtx,apArg[0]);
 	return PH7_OK;
 }
@@ -2374,7 +2374,7 @@ DOM_METHOD(vm_builtin_DOMNode_replaceChild)
 		DomAttrGoing(pVictim);
 		xmlUnlinkNode(pVictim);
 		DomOrphanAdd(pOld->pShell,pVictim);
-		DomNsOnInsertEx(pChild,0);
+		DomNsOnInsertEx(pPar->pShell,pChild,0);
 	}
 	ph7_result_value(pCtx,apArg[1]);
 	return PH7_OK;
@@ -2749,7 +2749,7 @@ static void DomNodesPlace(phl_xmldoc *pShell,xmlNodePtr pParent,xmlNodePtr pRef,
 		}else{
 			DomLinkLast(pParent,pNode);
 		}
-		DomNsOnInsertEx(pNode,1);
+		DomNsOnInsertEx(pShell,pNode,1);
 	}
 }
 /*
@@ -2834,7 +2834,7 @@ static int DomParentNodeInsert(ph7_context *pCtx,int nArg,ph7_value **apArg,int 
 			}else{
 				DomLinkLast(pParent,pSingle);
 			}
-			DomNsOnInsertEx(pSingle,0);
+			DomNsOnInsertEx(pPar->pShell,pSingle,0);
 		}
 	}else{
 		DomNodesPlace(pPar->pShell,pParent,pRef,&sList);
@@ -2982,7 +2982,7 @@ static int DomChildNodeOp(ph7_context *pCtx,int nArg,ph7_value **apArg,int iMode
 			}else{
 				DomLinkLast(pParent,pSingle);
 			}
-			DomNsOnInsertEx(pSingle,0);
+			DomNsOnInsertEx(pNd->pShell,pSingle,0);
 		}
 	}else{
 		DomNodesPlace(pNd->pShell,pParent,pRef,&sList);
@@ -3048,6 +3048,8 @@ static int DomNsIsSpelt(xmlNsPtr pNs);
 /* ...and, with them, where on the attribute map each spelt one sits: a copy
  * carries both over from the node it was made from. */
 static void DomNsCopyMarks(xmlNodePtr pSrc,xmlNodePtr pDst);
+/* ...and, on php 8.4's tree, the bindings the copy lost or respelled. */
+static void DomNsCopyModern(xmlNodePtr pSrc,xmlNodePtr pDst);
 /* The first declaration an element SPELLS, which is the one question every
  * reader of the attribute surface asks before it walks anything. */
 static xmlNsPtr DomNsSpeltFirst(xmlNodePtr pElem)
@@ -3595,6 +3597,9 @@ DOM_METHOD(vm_builtin_DOMNode_cloneNode)
 	}
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	pCopy = DomCopyNode(pNode,pNode->doc,bDeep ? 1 : 2);
+	if( pCopy && pNd->pShell && pNd->pShell->iSxFamily == 2 ){
+		DomNsCopyModern(pNode,pCopy);
+	}
 	PH7_LibxmlCaptureEnd(pVm,nMark,"DOMNode::cloneNode");
 	if( pCopy == 0 ){
 		ph7_result_bool(pCtx,0);
@@ -3683,6 +3688,9 @@ static void DomInstanceClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_in
 		return;   /* no node behind the source: the copy has none either */
 	}
 	pCopy = DomCopyNode(pNode,pNode->doc,1);
+	if( pCopy && pNd->pShell && pNd->pShell->iSxFamily == 2 ){
+		DomNsCopyModern(pNode,pCopy);
+	}
 	pRes = pCopy ? DomNewRes(&(*pVm),pNd->pShell,pCopy) : 0;
 	if( pRes == 0 ){
 		/* Never leave the slot-copied handle in place: two objects over one
@@ -3719,6 +3727,9 @@ static void DomInstanceCloneDoc(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class
 	 * of an HTML document's XHTML binding is written out as `xmlns=`. */
 	if( pCopy ){
 		DomNsCopyMarks((xmlNodePtr)pNd->pNode,(xmlNodePtr)pCopy);
+		if( pNd->pShell && pNd->pShell->iSxFamily == 2 ){
+			DomNsCopyModern((xmlNodePtr)pNd->pNode,(xmlNodePtr)pCopy);
+		}
 	}
 	pShell = pCopy ? PH7_LibxmlNewDoc(&(*pVm),pCopy) : 0;
 	pRes = pShell ? DomNewRes(&(*pVm),pShell,pCopy) : 0;
@@ -5429,10 +5440,218 @@ static void DomNsStrip(xmlNodePtr pNode,xmlNodePtr pScopeAt)
  * POINT, not each node's own parent -- so a declaration duplicated inside the
  * moved subtree survives when the new parent does not make it too.
  */
-static void DomNsOnInsertEx(xmlNodePtr pNode,int bDeep)
+/*
+ * php 8.4's tree copies a node with its own helper, which points every copied
+ * element and attribute at the SOURCE's binding and lets the modern
+ * reconciliation map it to the same prefix and URI in the copy's document.
+ * libxml's copier resolves instead: an attribute whose binding is parked (the
+ * one setAttributeNS() makes) is found nowhere and arrives in no namespace,
+ * an element whose unprefixed binding is parked arrives under a generated
+ * `default:` prefix, and a lone attribute arrives bare.  So each node of the
+ * copy is given back the source's prefix and URI -- the copy's in-scope
+ * binding when that is the same, else one of its own, minted on an element
+ * and parked for an attribute -- and a declaration libxml invented for the
+ * copy that nothing points at any more goes.
+ */
+static int DomNsCopyUsed(xmlNodePtr pTop,xmlNsPtr pNs)
+{
+	xmlNodePtr pCur = pTop;
+	while( pCur ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlAttrPtr pAttr;
+			if( pCur->ns == pNs ){
+				return 1;
+			}
+			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
+				if( pAttr->ns == pNs ){
+					return 1;
+				}
+			}
+		}
+		pCur = DomWalkNext(pCur,pTop);
+	}
+	return 0;
+}
+static int DomNsSameBinding(xmlNsPtr pA,xmlNsPtr pB)
+{
+	return pA != 0 && pB != 0 && xmlStrEqual(pA->prefix,pB->prefix)
+		&& pA->href != 0 && pB->href != 0 && xmlStrEqual(pA->href,pB->href);
+}
+static void DomNsCopyModernNode(xmlNodePtr pS,xmlNodePtr pD)
+{
+	if( pD->type == XML_ATTRIBUTE_NODE ){
+		xmlNsPtr pIn;
+		if( pS->ns == 0 || pS->ns->href == 0 || DomNsSameBinding(pS->ns,pD->ns) ){
+			return;
+		}
+		pIn = (pD->parent && pD->parent->type == XML_ELEMENT_NODE)
+			? xmlSearchNs(pD->doc,pD->parent,pS->ns->prefix) : 0;
+		if( pIn && pIn->href && xmlStrEqual(pIn->href,pS->ns->href) ){
+			pD->ns = pIn;
+		}else{
+			xmlNsPtr pOwn = DomNsForCreateModernAttr(pD,(const char *)pS->ns->href,pS->ns->prefix);
+			if( pOwn ){
+				pD->ns = pOwn;
+			}
+		}
+		return;
+	}
+	if( pD->type == XML_ELEMENT_NODE && pS->ns && pS->ns->href
+	 && !DomNsSameBinding(pS->ns,pD->ns) ){
+		xmlNsPtr pIn = xmlSearchNs(pD->doc,pD,pS->ns->prefix);
+		if( pIn && pIn->href && xmlStrEqual(pIn->href,pS->ns->href) ){
+			pD->ns = pIn;
+		}else{
+			xmlNsPtr pOwn = xmlNewNs(pD,pS->ns->href,pS->ns->prefix);
+			if( pOwn ){
+				DomNsMarkMinted(pOwn);
+				pD->ns = pOwn;
+			}
+		}
+	}
+}
+static void DomNsCopyModernWalk(xmlNodePtr pSrc,xmlNodePtr pDst)
+{
+	xmlNodePtr pS,pD;
+	DomNsCopyModernNode(pSrc,pDst);
+	if( pDst->type == XML_ELEMENT_NODE && pSrc->type == XML_ELEMENT_NODE ){
+		xmlAttrPtr pSA,pDA;
+		for( pSA = pSrc->properties,pDA = pDst->properties ; pSA && pDA ;
+		     pSA = pSA->next,pDA = pDA->next ){
+			DomNsCopyModernNode((xmlNodePtr)pSA,(xmlNodePtr)pDA);
+		}
+	}else if( pDst->type != XML_DOCUMENT_NODE && pDst->type != XML_HTML_DOCUMENT_NODE
+	       && pDst->type != XML_DOCUMENT_FRAG_NODE ){
+		return;
+	}
+	for( pS = pSrc->children,pD = pDst->children ; pS && pD ; pS = pS->next,pD = pD->next ){
+		if( pS->type != pD->type ){
+			break;
+		}
+		if( pS->type == XML_ELEMENT_NODE ){
+			DomNsCopyModernWalk(pS,pD);
+		}
+	}
+}
+static void DomNsCopyModern(xmlNodePtr pSrc,xmlNodePtr pDst)
+{
+	xmlNodePtr pCur;
+	if( pSrc == 0 || pDst == 0 || pSrc->type != pDst->type ){
+		return;
+	}
+	DomNsCopyModernWalk(pSrc,pDst);
+	if( pDst->type == XML_ATTRIBUTE_NODE ){
+		return;
+	}
+	/* The declarations libxml added for the copy: past the source's list on
+	 * each element, and marked minted by DomNsCopyMarks already. */
+	for( pCur = pDst ; pCur ; pCur = DomWalkNext(pCur,pDst) ){
+		xmlNsPtr pDef,pPrev = 0,pNext;
+		if( pCur->type != XML_ELEMENT_NODE ){
+			continue;
+		}
+		for( pDef = pCur->nsDef ; pDef ; pDef = pNext ){
+			pNext = pDef->next;
+			if( !DomNsIsSpelt(pDef) && !DomNsCopyUsed(pCur,pDef) ){
+				if( pPrev ){
+					pPrev->next = pNext;
+				}else{
+					pCur->nsDef = pNext;
+				}
+				DomNsPark(pCur,pDef);
+			}else{
+				pPrev = pDef;
+			}
+		}
+	}
+}
+/*
+ * php 8.4's tree reconciles nothing the 2004 way (php_dom_libxml_reconcile_
+ * modern): a linked node keeps its prefix and its URI, and declarations are
+ * the serializer's business.  libxml's xmlReconciliateNs judges every node of
+ * the subtree from the INSERTED node's scope, so a binding a descendant
+ * declares on itself -- each `createElementNS()` child, a parsed `xmlns:y`
+ * two levels down -- was declared again on the inserted node and written
+ * there, and an attribute whose binding was out of scope lost nothing only by
+ * luck.  Here each node is judged from where it STANDS: the binding its own
+ * prefix finds in scope when that is the same URI, and otherwise one of its
+ * own -- a minted declaration on an element, as createElementNS() makes, and
+ * a parked one for an attribute, as setAttributeNS() makes.  A minted
+ * declaration the scope above already makes the same way goes, since it
+ * would only be written twice; a spelt one is an attribute php keeps.
+ */
+static void DomNsOnInsertModern(xmlNodePtr pTop)
+{
+	xmlNodePtr pCur = pTop;
+	xmlDocPtr pDoc = pTop->doc;
+	while( pCur ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			xmlNsPtr pDef = pCur->nsDef,pPrev = 0;
+			xmlAttrPtr pAttr;
+			while( pDef ){
+				xmlNsPtr pNext = pDef->next;
+				xmlNsPtr pAbove = (!DomNsIsSpelt(pDef) && pDef->href && pCur->parent)
+					? xmlSearchNs(pDoc,pCur->parent,pDef->prefix) : 0;
+				if( pAbove && pAbove->href && xmlStrEqual(pAbove->href,pDef->href) ){
+					if( pPrev ){
+						pPrev->next = pNext;
+					}else{
+						pCur->nsDef = pNext;
+					}
+					DomNsPark(pCur,pDef);
+				}else{
+					pPrev = pDef;
+				}
+				pDef = pNext;
+			}
+			if( pCur->ns && pCur->ns->href && !DomNsIsParked(pDoc,pCur->ns) ){
+				xmlNsPtr pIn = xmlSearchNs(pDoc,pCur,pCur->ns->prefix);
+				xmlNsPtr pBy;
+				if( pIn && pIn->href && xmlStrEqual(pIn->href,pCur->ns->href) ){
+					pCur->ns = pIn;
+				}else if( (pBy = xmlSearchNsByHref(pDoc,pCur,pCur->ns->href)) != 0
+				       && pBy->prefix != 0 ){
+					/* Its own prefix is bound to nothing here, or to another
+					 * URI, but a PREFIXED binding of its URI is in scope: php's
+					 * serializer writes the element under that prefix (its
+					 * "preferred prefix" from the namespace prefix map). */
+					pCur->ns = pBy;
+				}else{
+					xmlNsPtr pOwn = xmlNewNs(pCur,pCur->ns->href,pCur->ns->prefix);
+					if( pOwn ){
+						DomNsMarkMinted(pOwn);
+						pCur->ns = pOwn;
+					}
+				}
+			}
+			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
+				xmlNsPtr pIn;
+				if( pAttr->ns == 0 || pAttr->ns->href == 0 || DomNsIsParked(pDoc,pAttr->ns) ){
+					continue;
+				}
+				pIn = xmlSearchNs(pDoc,pCur,pAttr->ns->prefix);
+				if( pIn && pIn->href && xmlStrEqual(pIn->href,pAttr->ns->href) ){
+					pAttr->ns = pIn;
+				}else{
+					xmlNsPtr pOwn = DomNsForCreateModernAttr((xmlNodePtr)pAttr,
+						(const char *)pAttr->ns->href,pAttr->ns->prefix);
+					if( pOwn ){
+						pAttr->ns = pOwn;
+					}
+				}
+			}
+		}
+		pCur = DomWalkNext(pCur,pTop);
+	}
+}
+static void DomNsOnInsertEx(phl_xmldoc *pShell,xmlNodePtr pNode,int bDeep)
 {
 	DomNsHold sHold;
 	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
+		return;
+	}
+	if( pShell && pShell->iSxFamily == 2 && pNode->doc ){
+		DomNsOnInsertModern(pNode);
 		return;
 	}
 	/* Held BEFORE the strip, so that only bindings ALREADY unreachable are kept
@@ -9888,7 +10107,13 @@ static int DomImportNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bModer
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
-	if( pCopy->type == XML_ATTRIBUTE_NODE && pNode->ns != 0 && pNode->ns->href != 0 ){
+	if( bModern ){
+		/* php 8.4's tree keeps the source's prefix and URI on every node of
+		 * the copy, an attribute's included: no root declaration, no reuse
+		 * of another prefix (php_dom's clone helper plus its modern
+		 * reconciliation). */
+		DomNsCopyModern(pNode,pCopy);
+	}else if( pCopy->type == XML_ATTRIBUTE_NODE && pNode->ns != 0 && pNode->ns->href != 0 ){
 		xmlNodePtr pRoot = xmlDocGetRootElement(pDoc);
 		xmlNsPtr pNs = pRoot
 			? DomNsResolve(pRoot,(const char *)pNode->ns->href,pNode->ns->prefix,1,0) : 0;
@@ -10246,7 +10471,7 @@ static int DomInsertAdjacentOp(ph7_context *pCtx,phl_domnode *pRecv,const char *
 	}else{
 		DomLinkLast(pParent,pOther);
 	}
-	DomNsOnInsertEx(pOther,0);
+	DomNsOnInsertEx(pRecv->pShell,pOther,0);
 	return 0;
 }
 /*
@@ -10810,7 +11035,7 @@ static void DomFragmentInsert(phl_xmldoc *pShell,xmlNodePtr pParent,xmlNodePtr p
 		}else{
 			DomLinkLast(pParent,pList);
 		}
-		DomNsOnInsertEx(pList,0);
+		DomNsOnInsertEx(pShell,pList,0);
 		pList = pNext;
 	}
 }
