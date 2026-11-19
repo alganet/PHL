@@ -4025,6 +4025,69 @@ static xmlNodePtr DomNsAnchor(xmlNodePtr pNode)
 	}
 	return pNode;
 }
+/*
+ * php 8.4's tree locates a namespace the way the DOM standard does: an element
+ * answers from its OWN binding, then from a declaration it SPELLS, then asks
+ * its parent element; any other node asks its element, a document its
+ * document element, and a doctype or a fragment answers nothing.  libxml's
+ * search also reads the bindings a factory or a library minted onto an nsDef
+ * to name what it made -- they are on no attribute map, so php never finds
+ * them, and an `xmlns:p=""` spelled further up is not hidden behind one.
+ * `xml` and `xmlns` are answered by name, in any case, where an element is.
+ */
+static const char * DomModernLocateNs(xmlNodePtr pNode,const char *zPrefix)
+{
+	xmlNsPtr pNs;
+	if( pNode == 0 ){
+		return 0;
+	}
+	if( pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE ){
+		pNode = xmlDocGetRootElement((xmlDocPtr)pNode);
+	}else if( pNode->type == XML_DTD_NODE || pNode->type == XML_DOCUMENT_FRAG_NODE ){
+		return 0;
+	}else if( pNode->type != XML_ELEMENT_NODE ){
+		pNode = pNode->parent;
+	}
+	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
+		return 0;
+	}
+	if( zPrefix && xmlStrcasecmp((const xmlChar *)zPrefix,(const xmlChar *)"xml") == 0 ){
+		return (const char *)XML_XML_NAMESPACE;
+	}
+	if( zPrefix && xmlStrcasecmp((const xmlChar *)zPrefix,(const xmlChar *)"xmlns") == 0 ){
+		return "http://www.w3.org/2000/xmlns/";
+	}
+	for( ; pNode && pNode->type == XML_ELEMENT_NODE ; pNode = pNode->parent ){
+		if( pNode->ns && xmlStrEqual(pNode->ns->prefix,(const xmlChar *)zPrefix) ){
+			return (const char *)pNode->ns->href;
+		}
+		for( pNs = pNode->nsDef ; pNs ; pNs = pNs->next ){
+			if( DomNsIsSpelt(pNs) && xmlStrEqual(pNs->prefix,(const xmlChar *)zPrefix) ){
+				return (pNs->href && pNs->href[0]) ? (const char *)pNs->href : 0;
+			}
+		}
+	}
+	return 0;
+}
+/* ...and a prefix for a URI the same way: the element's own prefixed binding,
+ * then the first prefixed declaration it spells for that URI, then upwards. */
+static const char * DomModernLocatePrefix(xmlNodePtr pElem,const char *zUri)
+{
+	xmlNsPtr pNs;
+	for( ; pElem && pElem->type == XML_ELEMENT_NODE ; pElem = pElem->parent ){
+		if( pElem->ns && pElem->ns->prefix
+		 && xmlStrEqual(pElem->ns->href,(const xmlChar *)zUri) ){
+			return (const char *)pElem->ns->prefix;
+		}
+		for( pNs = pElem->nsDef ; pNs ; pNs = pNs->next ){
+			if( pNs->prefix && DomNsIsSpelt(pNs)
+			 && xmlStrEqual(pNs->href,(const xmlChar *)zUri) ){
+				return (const char *)pNs->prefix;
+			}
+		}
+	}
+	return 0;
+}
 /* A `?string` argument: its bytes, or NULL for a null one. */
 static const char * DomArgStrOrNull(int nArg,ph7_value **apArg,int iArg)
 {
@@ -4047,6 +4110,15 @@ DOM_METHOD(vm_builtin_DOMNode_lookupNamespaceURI)
 		 * tree looks for a prefix spelled with no characters and finds none. */
 		zPrefix = 0;
 	}
+	if( bModern ){
+		const char *zUri = DomModernLocateNs(pNd ? (xmlNodePtr)pNd->pNode : 0,zPrefix);
+		if( zUri ){
+			ph7_result_string(pCtx,zUri,-1);
+		}else{
+			ph7_result_null(pCtx);
+		}
+		return PH7_OK;
+	}
 	pNs = pNode ? xmlSearchNs(pNode->doc,pNode,(const xmlChar *)zPrefix) : 0;
 	if( pNs && pNs->href && (pNs->href[0] || !bModern) ){
 		/* `xmlns=""` is a declaration whose URI is empty, and it exists to put
@@ -4066,7 +4138,35 @@ DOM_METHOD(vm_builtin_DOMNode_lookupPrefix)
 	phl_domnode *pNd = DomThisNode(pCtx);
 	xmlNodePtr pNode = DomNsAnchor(pNd ? (xmlNodePtr)pNd->pNode : 0);
 	const char *zUri = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
-	xmlNsPtr pNs = (pNode && zUri[0]) ? xmlSearchNsByHref(pNode->doc,pNode,(const xmlChar *)zUri) : 0;
+	xmlNsPtr pNs;
+	if( DomThisModern(pCtx) ){
+		/* The standard's start: an element is its own, a document its root,
+		 * a doctype, a fragment, an entity or a notation answers nothing, and
+		 * anything else starts from its parent. */
+		xmlNodePtr pStart = pNd ? (xmlNodePtr)pNd->pNode : 0;
+		const char *zPrefix = 0;
+		if( pStart && pStart->type != XML_ELEMENT_NODE ){
+			switch( pStart->type ){
+			case XML_DOCUMENT_NODE: case XML_HTML_DOCUMENT_NODE:
+				pStart = pNode; break;
+			case XML_ENTITY_NODE: case XML_ENTITY_DECL: case XML_NOTATION_NODE:
+			case XML_DOCUMENT_FRAG_NODE: case XML_DOCUMENT_TYPE_NODE: case XML_DTD_NODE:
+				pStart = 0; break;
+			default:
+				pStart = pStart->parent; break;
+			}
+		}
+		if( pStart && zUri[0] ){
+			zPrefix = DomModernLocatePrefix(pStart,zUri);
+		}
+		if( zPrefix ){
+			ph7_result_string(pCtx,zPrefix,-1);
+		}else{
+			ph7_result_null(pCtx);
+		}
+		return PH7_OK;
+	}
+	pNs = (pNode && zUri[0]) ? xmlSearchNsByHref(pNode->doc,pNode,(const xmlChar *)zUri) : 0;
 	if( pNs && pNs->prefix ){
 		ph7_result_string(pCtx,(const char *)pNs->prefix,-1);
 	}else{
@@ -4095,8 +4195,12 @@ DOM_METHOD(vm_builtin_DOMNode_isDefaultNamespace)
 			ph7_result_bool(pCtx,0);
 			return PH7_OK;
 		}
-		pNs = pNode ? xmlSearchNs(pNode->doc,pNode,0) : 0;
-		ph7_result_bool(pCtx,pNs == 0 || pNs->href == 0 || pNs->href[0] == 0);
+		ph7_result_bool(pCtx,DomModernLocateNs(pNd ? (xmlNodePtr)pNd->pNode : 0,0) == 0);
+		return PH7_OK;
+	}
+	if( DomThisModern(pCtx) ){
+		const char *zDef = DomModernLocateNs(pNd ? (xmlNodePtr)pNd->pNode : 0,0);
+		ph7_result_bool(pCtx,zDef != 0 && xmlStrEqual((const xmlChar *)zDef,(const xmlChar *)zUri));
 		return PH7_OK;
 	}
 	pNs = pNode ? xmlSearchNs(pNode->doc,pNode,0) : 0;
