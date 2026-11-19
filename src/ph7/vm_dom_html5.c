@@ -2566,6 +2566,22 @@ static xmlNodePtr Html5FosterBefore(html5_parser *p)
 	}
 	return 0;
 }
+/* A template open above the nearest table: fostered content is appended to
+ * it, the spec's "last template lower than last table" case. */
+static xmlNodePtr Html5FosterTemplate(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	sxu32 n = SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		if( Html5Eq((const char *)apStack[n]->name,"template") ){
+			return apStack[n];
+		}
+		if( Html5Eq((const char *)apStack[n]->name,"table") ){
+			return 0;
+		}
+	}
+	return 0;
+}
 /* Does fostering reach the fragment context before any real table or template? */
 static int Html5FosterToFloor(html5_parser *p)
 {
@@ -2608,6 +2624,12 @@ static void Html5Attach(html5_parser *p,xmlNodePtr pNode)
 		return;
 	}
 	if( p->bFoster && Html5InTableCtx(p) ){
+		xmlNodePtr pTmpl = Html5FosterTemplate(p);
+		if( pTmpl ){
+			/* after the template's last child; xmlAddChild merges text */
+			xmlAddChild(pTmpl,pNode);
+			return;
+		}
 		pBefore = Html5FosterBefore(p);
 		if( pBefore == 0 && p->pFloor && Html5FosterToFloor(p) ){
 			/* No table on the spec's stack: the foster parent is its root,
