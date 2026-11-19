@@ -17671,8 +17671,11 @@ static int DomSetNodeProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 		if( !bValue && pNode && pNode->type == XML_ENTITY_REF_NODE ){
 			return DOM_SET_UNKNOWN;
 		}
-		if( DomWriteText(pCtx,"DOMNode",bValue ? "nodeValue" : "textContent",
-			bValue ? "?string" : "string",pVal,&sVal,pRc) == 0 ){
+		/* The modern family declares both on Dom\Node, textContent NULLABLE:
+		 * null empties the node as "" does. */
+		int bModern = DomThisModern(pCtx);
+		if( DomWriteText(pCtx,bModern ? "Dom\\Node" : "DOMNode",bValue ? "nodeValue" : "textContent",
+			(bValue || bModern) ? "?string" : "string",pVal,&sVal,pRc) == 0 ){
 			return DOM_SET_DONE;
 		}
 		if( DomValueWritable(pNode,bValue) ){
