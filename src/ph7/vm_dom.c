@@ -1994,6 +1994,84 @@ static const char * DomModernDocRule(xmlNodePtr pParent,xmlNodePtr pNode,xmlNode
 	return 0;
 }
 /*
+ * php 8.4's insertion checks are the DOM standard's, run in the standard's
+ * order and nothing else (php_dom_pre_insert, dom_replace_node_validity_
+ * checks): no silent false for a receiver that cannot have children, no
+ * read-only screen -- a text, comment or PI receiver, an attribute receiver,
+ * and an attribute, entity reference or document argument are each the
+ * Hierarchy Request refusal there.  The 2004 tree keeps its own screens.
+ */
+static int DomModernParentOk(xmlNodePtr pParent)
+{
+	return pParent->type == XML_DOCUMENT_NODE || pParent->type == XML_HTML_DOCUMENT_NODE
+		|| pParent->type == XML_ELEMENT_NODE || pParent->type == XML_DOCUMENT_FRAG_NODE;
+}
+/* php's dom_hierarchy: is pNode pParent or one of its ancestors (a DOCUMENT
+ * argument counting as one outright)? */
+static int DomModernIsAncestor(xmlNodePtr pParent,xmlNodePtr pNode)
+{
+	xmlNodePtr p;
+	if( pNode->doc != pParent->doc ){
+		return 0;
+	}
+	if( pNode->type == XML_DOCUMENT_NODE ){
+		return 1;
+	}
+	for( p = pParent ; p ; p = p->parent ){
+		if( p == pNode ){
+			return 1;
+		}
+	}
+	return 0;
+}
+static int DomModernPreInsertErr(xmlNodePtr pParent,xmlNodePtr pNode,xmlNodePtr pRef,
+	const char **pzMsg)
+{
+	*pzMsg = 0;
+	if( !DomModernParentOk(pParent) ){
+		return DOM_ERR_HIERARCHY;
+	}
+	if( pNode->doc != pParent->doc ){
+		return DOM_ERR_WRONG_DOC;
+	}
+	if( pRef && pRef->parent != pParent ){
+		return DOM_ERR_NOT_FOUND;
+	}
+	if( DomModernIsAncestor(pParent,pNode)
+	 || pNode->type == XML_ATTRIBUTE_NODE || pNode->type == XML_ENTITY_REF_NODE
+	 || pNode->type == XML_ENTITY_NODE || pNode->type == XML_NOTATION_NODE
+	 || pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE
+	 || pNode->type >= XML_ELEMENT_DECL ){
+		return DOM_ERR_HIERARCHY;
+	}
+	*pzMsg = DomModernDocRule(pParent,pNode,pRef,0);
+	return *pzMsg ? DOM_ERR_HIERARCHY : 0;
+}
+static int DomModernReplaceErr(xmlNodePtr pParent,xmlNodePtr pNode,xmlNodePtr pChild,
+	const char **pzMsg)
+{
+	*pzMsg = 0;
+	if( !DomModernParentOk(pParent) || DomModernIsAncestor(pParent,pNode) ){
+		return DOM_ERR_HIERARCHY;
+	}
+	if( pChild->parent != pParent ){
+		return DOM_ERR_NOT_FOUND;
+	}
+	switch( pNode->type ){
+	case XML_DOCUMENT_FRAG_NODE: case XML_DTD_NODE: case XML_ELEMENT_NODE:
+	case XML_TEXT_NODE: case XML_CDATA_SECTION_NODE: case XML_COMMENT_NODE: case XML_PI_NODE:
+		break;
+	default:
+		return DOM_ERR_HIERARCHY;
+	}
+	*pzMsg = DomModernDocRule(pParent,pNode,pChild,1);
+	return *pzMsg ? DOM_ERR_HIERARCHY : 0;
+}
+static int DomModernInsertThrow(ph7_context *pCtx,int iErr,const char *zMsg)
+{
+	return zMsg ? DomThrowSentence(pCtx,iErr,zMsg) : DomThrowAlways(pCtx,iErr);
+}
+/*
  * DOMNode::appendChild(DOMNode $node): DOMNode
  *
  * Note the argument reaches C already screened -- `$n->appendChild(1)` is a
@@ -2007,6 +2085,13 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 	int iErr,rc;
 	if( pPar == 0 || pChd == 0 ){
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
+	}
+	if( DomThisModern(pCtx) ){
+		const char *zMsg;
+		iErr = DomModernPreInsertErr((xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode,0,&zMsg);
+		if( iErr ){
+			return DomModernInsertThrow(pCtx,iErr,zMsg);
+		}
 	}
 	if( DomMutatorScreen(pCtx,(xmlNodePtr)pPar->pNode,(xmlNodePtr)pChd->pNode,&rc) ){
 		return rc;
@@ -2094,6 +2179,13 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	pParent = (xmlNodePtr)pPar->pNode;
 	pChild = (xmlNodePtr)pNew->pNode;
 	pAnchor = pRef ? (xmlNodePtr)pRef->pNode : 0;
+	if( DomThisModern(pCtx) ){
+		const char *zMsg;
+		iErr = DomModernPreInsertErr(pParent,pChild,pAnchor,&zMsg);
+		if( iErr ){
+			return DomModernInsertThrow(pCtx,iErr,zMsg);
+		}
+	}
 	if( DomMutatorScreen(pCtx,pParent,pChild,&rc) ){
 		return rc;
 	}
@@ -2297,6 +2389,15 @@ DOM_METHOD(vm_builtin_DOMNode_replaceChild)
 	if( pChild->doc != pParent->doc && pChild->doc != 0 ){
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
 	}
+	if( DomThisModern(pCtx) ){
+		/* php 8.4's replace checks are the standard's, and only those */
+		const char *zMsg;
+		iErr = DomModernReplaceErr(pParent,pChild,pVictim,&zMsg);
+		if( iErr ){
+			return DomModernInsertThrow(pCtx,iErr,zMsg);
+		}
+		goto replace_checked;
+	}
 	if( !DomChildrenValid(pParent) || pParent->children == 0 ){
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -2327,12 +2428,7 @@ DOM_METHOD(vm_builtin_DOMNode_replaceChild)
 	if( iErr ){
 		return DomThrow(pCtx,iErr);
 	}
-	if( DomThisModern(pCtx) ){
-		const char *zMsg = DomModernDocRule(pParent,pChild,pVictim,1);
-		if( zMsg ){
-			return DomThrowSentence(pCtx,DOM_ERR_HIERARCHY,zMsg);
-		}
-	}
+replace_checked:
 	/* The constructed-node adoption, php's "document assignment" step. */
 	DomAdoptIntoRecv(pCtx,apArg[0],pNew);
 	if( DomIsFragment(pChild) ){
