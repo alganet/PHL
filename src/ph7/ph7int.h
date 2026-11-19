@@ -3673,6 +3673,10 @@ struct PH7_NativeIterVtab
 	 * no next() has run -- PH7_NATIVE_IT_POS still 0 -- and is otherwise the
 	 * Error "Iterator does not support rewinding". */
 	int bNoRewind;
+	/* Optional: key() answers PH7_NATIVE_IT_KEY even once the walk is over --
+	 * php's InternalIterator::key() asks the iterator's get_current_key with no
+	 * validity check, and Dom\TokenList's answers its counted position. */
+	int bKeyPastEnd;
 };
 /* The state slots, private to InternalIterator and shared by every vtable:
  * the aggregate, the value and key at the cursor, an integer cursor and a spare

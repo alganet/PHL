@@ -13629,8 +13629,8 @@ static void DomMapNext(ph7_vm *pVm,ph7_class_instance *pIt)
 }
 /* php's dom iterator funcs carry no rewind: a walk that has moved cannot be
  * restarted through its InternalIterator (bug79852's IteratorIterator). */
-static const PH7_NativeIterVtab sDomListIterVtab = { DomListRewind, DomListNext, 0, 0, 1 };
-static const PH7_NativeIterVtab sDomMapIterVtab  = { DomMapRewind,  DomMapNext, 0, 0, 1 };
+static const PH7_NativeIterVtab sDomListIterVtab = { DomListRewind, DomListNext, 0, 0, 1, 0 };
+static const PH7_NativeIterVtab sDomMapIterVtab  = { DomMapRewind,  DomMapNext, 0, 0, 1, 0 };
 /* Both getIterator()s: a fresh InternalIterator per call, as php's are. */
 DOM_METHOD(vm_builtin_Dom_getIterator)
 {
@@ -13888,6 +13888,208 @@ static void DomTokUpdate(xmlNodePtr pNode,SyBlob *pSet)
 	xmlSetProp(pNode,(const xmlChar *)"class",(const xmlChar *)SyBlobData(pSet));
 }
 /*
+ * php's token SET, kept beside the attribute for the walk alone.
+ *
+ * php holds the set as a hash table and its iterator as a raw slot position in
+ * it, so what a loop that mutates its own list sees is the table's shape: a
+ * removed token leaves a HOLE (an iterator standing on one moves to the next
+ * live slot without stepping), an added one is appended, a table that fills up
+ * either compacts its holes away (more than a 32nd of its slots dead) or
+ * doubles from 8, and the trailing holes are trimmed. A value the set did not
+ * write itself -- `$list->value = ...`, a setAttribute() -- rebuilds it packed,
+ * lazily, at the next look. Every rebuild and every mutation bumps the list's
+ * tag; an iterator that took an older one counts its key from the front.
+ * The serialization the mutators write is unchanged -- it is the table's live
+ * slots in order -- so a table that ever disagreed would only be rebuilt.
+ */
+#define DOM_TSET "__tset"
+typedef struct DomTokTab DomTokTab;
+struct DomTokTab
+{
+	char **azSlot;    /* nCap entries; 0 is a hole */
+	sxu32 nCap;
+	sxu32 nUsed;      /* php's nNumUsed: one past the last slot ever filled */
+	sxu32 nElem;      /* the live tokens */
+	sxu32 nSize;      /* php's nTableSize */
+	char *zCached;    /* the attribute value the table was last in step with */
+	int bCached;      /* ...0 when that was "no value" */
+	int bBuilt;
+	sxu64 iTag;
+};
+/* php's get_class_value: no attribute, or one with no children, is NO value */
+static char * DomTokAttrValue(xmlNodePtr pNode,int *pbHas)
+{
+	xmlAttrPtr pAttr;
+	*pbHas = 0;
+	for( pAttr = pNode ? pNode->properties : 0 ; pAttr ; pAttr = pAttr->next ){
+		if( pAttr->ns == 0 && pAttr->name
+		 && SyStrncmp((const char *)pAttr->name,"class",sizeof("class")) == 0 ){
+			break;
+		}
+	}
+	if( pAttr == 0 || pAttr->children == 0 ){
+		return 0;
+	}
+	*pbHas = 1;
+	return (char *)xmlNodeGetContent((xmlNodePtr)pAttr);
+}
+static void DomTokTabClear(ph7_vm *pVm,DomTokTab *pTab)
+{
+	sxu32 i;
+	for( i = 0 ; i < pTab->nUsed ; ++i ){
+		if( pTab->azSlot[i] ){
+			SyMemBackendFree(&pVm->sAllocator,pTab->azSlot[i]);
+			pTab->azSlot[i] = 0;
+		}
+	}
+	pTab->nUsed = pTab->nElem = 0;
+	pTab->nSize = 8;
+}
+static int DomTokTabFind(DomTokTab *pTab,const char *zTok,int nTok)
+{
+	sxu32 i;
+	for( i = 0 ; i < pTab->nUsed ; ++i ){
+		const char *z = pTab->azSlot[i];
+		if( z && (int)SyStrlen(z) == nTok && SyMemcmp(z,zTok,(sxu32)nTok) == 0 ){
+			return (int)i;
+		}
+	}
+	return -1;
+}
+/* zend_hash_add: unique, appended, the table resized when full */
+static void DomTokTabAdd(ph7_vm *pVm,DomTokTab *pTab,const char *zTok,int nTok)
+{
+	if( DomTokTabFind(pTab,zTok,nTok) >= 0 ){
+		return;
+	}
+	if( pTab->nUsed >= pTab->nSize ){
+		if( pTab->nUsed > pTab->nElem + (pTab->nElem >> 5) ){
+			/* zend_hash_rehash: the holes go, the size stays */
+			sxu32 i,j = 0;
+			for( i = 0 ; i < pTab->nUsed ; ++i ){
+				if( pTab->azSlot[i] ){
+					pTab->azSlot[j++] = pTab->azSlot[i];
+				}
+			}
+			for( i = j ; i < pTab->nUsed ; ++i ){
+				pTab->azSlot[i] = 0;
+			}
+			pTab->nUsed = j;
+		}else{
+			pTab->nSize += pTab->nSize;
+		}
+	}
+	if( pTab->nUsed >= pTab->nCap ){
+		sxu32 nNew = pTab->nCap ? pTab->nCap * 2 : 8;
+		char **azNew = (char **)SyMemBackendRealloc(&pVm->sAllocator,pTab->azSlot,
+			nNew * (sxu32)sizeof(char *));
+		if( azNew == 0 ){
+			return;
+		}
+		SyZero(&azNew[pTab->nCap],(nNew - pTab->nCap) * (sxu32)sizeof(char *));
+		pTab->azSlot = azNew;
+		pTab->nCap = nNew;
+	}
+	pTab->azSlot[pTab->nUsed] = SyMemBackendStrDup(&pVm->sAllocator,zTok,(sxu32)nTok);
+	if( pTab->azSlot[pTab->nUsed] == 0 ){
+		return;
+	}
+	pTab->nUsed++;
+	pTab->nElem++;
+}
+/* zend_hash_del: a hole, and the trailing ones trimmed */
+static void DomTokTabDel(ph7_vm *pVm,DomTokTab *pTab,int iSlot)
+{
+	if( iSlot < 0 || (sxu32)iSlot >= pTab->nUsed || pTab->azSlot[iSlot] == 0 ){
+		return;
+	}
+	SyMemBackendFree(&pVm->sAllocator,pTab->azSlot[iSlot]);
+	pTab->azSlot[iSlot] = 0;
+	pTab->nElem--;
+	if( (sxu32)iSlot == pTab->nUsed - 1 ){
+		do{
+			pTab->nUsed--;
+		}while( pTab->nUsed > 0 && pTab->azSlot[pTab->nUsed - 1] == 0 );
+	}
+}
+static void DomTokTabRemember(ph7_vm *pVm,DomTokTab *pTab,char *zVal,int bHas)
+{
+	if( pTab->zCached ){
+		SyMemBackendFree(&pVm->sAllocator,pTab->zCached);
+		pTab->zCached = 0;
+	}
+	pTab->bCached = bHas;
+	if( bHas && zVal ){
+		pTab->zCached = SyMemBackendStrDup(&pVm->sAllocator,zVal,(sxu32)SyStrlen(zVal));
+	}
+}
+/* php's ensure_set_up_to_date: in step, or rebuilt packed from the attribute */
+static void DomTokTabSync(ph7_vm *pVm,DomTokTab *pTab,xmlNodePtr pNode)
+{
+	int bHas;
+	char *zVal = DomTokAttrValue(pNode,&bHas);
+	const char *zA = zVal ? zVal : "",*zB = pTab->zCached ? pTab->zCached : "";
+	sxu32 nA = (sxu32)SyStrlen(zA);
+	int bSame = pTab->bBuilt && bHas == pTab->bCached
+		&& (!bHas || (nA == (sxu32)SyStrlen(zB) && SyMemcmp(zA,zB,nA) == 0));
+	if( !bSame ){
+		const char *zTok;
+		int nTok,iOff = 0;
+		if( pTab->bBuilt ){
+			pTab->iTag++;
+		}
+		pTab->bBuilt = 1;
+		DomTokTabClear(pVm,pTab);
+		if( zVal ){
+			while( DomTokNext(zVal,(int)SyStrlen(zVal),&iOff,&zTok,&nTok) ){
+				DomTokTabAdd(pVm,pTab,zTok,nTok);
+			}
+		}
+		DomTokTabRemember(pVm,pTab,zVal,bHas);
+	}
+	if( zVal ){
+		xmlFree(zVal);
+	}
+}
+/* The list's table, minted on first use and in step with the attribute. */
+static DomTokTab * DomTokTabOf(ph7_vm *pVm,ph7_class_instance *pList,xmlNodePtr pNode)
+{
+	ph7_value *pSlot = pList ? PH7_NativeAttr(pList,DOM_TSET) : 0;
+	DomTokTab *pTab;
+	if( pSlot == 0 ){
+		return 0;
+	}
+	if( (pSlot->iFlags & MEMOBJ_INT) && pSlot->x.iVal != 0 ){
+		pTab = (DomTokTab *)(sxuptr)pSlot->x.iVal;
+	}else{
+		pTab = (DomTokTab *)SyMemBackendAlloc(&pVm->sAllocator,(sxu32)sizeof(DomTokTab));
+		if( pTab == 0 ){
+			return 0;
+		}
+		SyZero(pTab,sizeof(DomTokTab));
+		pTab->nSize = 8;
+		PH7_NativeSetAttrInt(&(*pVm),pList,DOM_TSET,(sxi64)(sxuptr)pTab);
+	}
+	DomTokTabSync(&(*pVm),pTab,pNode);
+	return pTab;
+}
+/* php's update steps, as the table sees them: the tag moves whether or not
+ * anything was written, and the table is in step with what was. */
+static void DomTokTabUpdated(ph7_vm *pVm,DomTokTab *pTab,xmlNodePtr pNode)
+{
+	int bHas;
+	char *zVal;
+	if( pTab == 0 ){
+		return;
+	}
+	pTab->iTag++;
+	zVal = DomTokAttrValue(pNode,&bHas);
+	DomTokTabRemember(pVm,pTab,zVal,bHas);
+	if( zVal ){
+		xmlFree(zVal);
+	}
+}
+/*
  * Every token a mutator is GIVEN is screened first, and the whole argument
  * list before any of it is applied -- `add('ok','')` adds nothing. The empty
  * and whitespace refusals are php's DOMExceptions under its level-2 codes; a
@@ -13996,18 +14198,24 @@ DOM_METHOD(vm_builtin_DomTokenList_add)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	xmlNodePtr pNode = DomTokNode(pThis);
+	DomTokTab *pTab;
 	SyBlob sSet;
 	int i;
 	if( DomTokScreen(pCtx,"add",1,0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
+	pTab = DomTokTabOf(pCtx->pVm,pThis,pNode);
 	DomTokSet(pCtx->pVm,pNode,&sSet);
 	for( i = 0 ; i < nArg ; ++i ){
 		int nTok = 0;
 		const char *zTok = ph7_value_to_string(apArg[i],&nTok);
 		DomTokAppend(&sSet,zTok,nTok);
+		if( pTab ){
+			DomTokTabAdd(pCtx->pVm,pTab,zTok,nTok);
+		}
 	}
 	DomTokUpdate(pNode,&sSet);
+	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sSet);
 	return PH7_OK;
 }
@@ -14019,8 +14227,18 @@ DOM_METHOD(vm_builtin_DomTokenList_remove)
 	SyBlob sRaw,sSet;
 	const char *zTok,*zRaw;
 	int nTok,iOff = 0,nRaw;
+	DomTokTab *pTab;
 	if( DomTokScreen(pCtx,"remove",1,0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
+	}
+	pTab = DomTokTabOf(pCtx->pVm,pThis,pNode);
+	if( pTab ){
+		int i;
+		for( i = 0 ; i < nArg ; ++i ){
+			int nDrop = 0;
+			const char *zDrop = ph7_value_to_string(apArg[i],&nDrop);
+			DomTokTabDel(pCtx->pVm,pTab,DomTokTabFind(pTab,zDrop,nDrop));
+		}
 	}
 	DomTokValue(pCtx->pVm,pNode,&sRaw);
 	zRaw = (const char *)SyBlobData(&sRaw);
@@ -14038,6 +14256,7 @@ DOM_METHOD(vm_builtin_DomTokenList_remove)
 		}
 	}
 	DomTokUpdate(pNode,&sSet);
+	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sSet);
 	SyBlobRelease(&sRaw);
 	return PH7_OK;
@@ -14056,6 +14275,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 	SyBlob sSet;
 	int nTok = 0,bHas,bForce = 0,bHasForce = 0;
 	const char *zTok;
+	DomTokTab *pTab;
 	if( DomTokScreen(pCtx,"toggle",0,0,nArg > 1 ? 1 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
@@ -14064,6 +14284,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 		bHasForce = 1;
 		bForce = ph7_value_to_bool(apArg[1]) != 0;
 	}
+	pTab = DomTokTabOf(pCtx->pVm,pThis,pNode);
 	DomTokSet(pCtx->pVm,pNode,&sSet);
 	bHas = DomTokHas((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),zTok,nTok);
 	if( bHas && (!bHasForce || !bForce) ){
@@ -14078,12 +14299,20 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 				DomTokAppend(&sKeep,zCur,nCur);
 			}
 		}
+		if( pTab ){
+			DomTokTabDel(pCtx->pVm,pTab,DomTokTabFind(pTab,zTok,nTok));
+		}
 		DomTokUpdate(pNode,&sKeep);
+		DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 		SyBlobRelease(&sKeep);
 		ph7_result_bool(pCtx,0);
 	}else if( !bHas && (!bHasForce || bForce) ){
 		DomTokAppend(&sSet,zTok,nTok);
+		if( pTab ){
+			DomTokTabAdd(pCtx->pVm,pTab,zTok,nTok);
+		}
 		DomTokUpdate(pNode,&sSet);
+		DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 		ph7_result_bool(pCtx,1);
 	}else{
 		/* The two early returns: nothing is written, not even a re-serialize. */
@@ -14106,11 +14335,13 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 	SyBlob sSet,sOut;
 	const char *zOld,*zNew,*zCur;
 	int nOld = 0,nNew = 0,nCur,iOff = 0;
+	DomTokTab *pTab;
 	if( DomTokScreen(pCtx,"replace",0,0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	zOld = nArg > 0 ? ph7_value_to_string(apArg[0],&nOld) : "";
 	zNew = nArg > 1 ? ph7_value_to_string(apArg[1],&nNew) : "";
+	pTab = DomTokTabOf(pCtx->pVm,pThis,pNode);
 	DomTokSet(pCtx->pVm,pNode,&sSet);
 	if( !DomTokHas((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),zOld,nOld) ){
 		SyBlobRelease(&sSet);
@@ -14126,7 +14357,22 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 			DomTokAppend(&sOut,zCur,nCur);
 		}
 	}
+	if( pTab ){
+		/* zend_hash_set_bucket_key: renamed in place, or -- the new token being
+		 * there already -- the old one's slot becomes a hole */
+		int iOld = DomTokTabFind(pTab,zOld,nOld),iNew = DomTokTabFind(pTab,zNew,nNew);
+		if( iOld >= 0 && iNew < 0 ){
+			char *zRen = SyMemBackendStrDup(&pCtx->pVm->sAllocator,zNew,(sxu32)nNew);
+			if( zRen ){
+				SyMemBackendFree(&pCtx->pVm->sAllocator,pTab->azSlot[iOld]);
+				pTab->azSlot[iOld] = zRen;
+			}
+		}else if( iOld >= 0 && iNew != iOld ){
+			DomTokTabDel(pCtx->pVm,pTab,iOld);
+		}
+	}
 	DomTokUpdate(pNode,&sOut);
+	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sOut);
 	SyBlobRelease(&sSet);
 	ph7_result_bool(pCtx,1);
@@ -14146,47 +14392,120 @@ DOM_METHOD(vm_builtin_DomTokenList_supports)
 	return PH7_VmThrowException(pCtx,"TypeError",
 		"Attribute \"class\" does not define any supported tokens");
 }
-/* The walk: index => token, over the unique set, re-read at every step so a
- * mutation inside the loop shows -- php's live view. */
-static void DomTokIterSettle(ph7_vm *pVm,ph7_class_instance *pIt)
+/*
+ * The walk, php's: a slot position in the table (PH7_NATIVE_IT_AUX, low half)
+ * beside the tag the walk began under (high half, +1 so 0 means "not yet"),
+ * and the step count (PH7_NATIVE_IT_POS) that is the key while the tag holds.
+ */
+static sxu32 DomTokTabValid(DomTokTab *pTab,sxu32 iPos)
+{
+	while( iPos < pTab->nUsed && pTab->azSlot[iPos] == 0 ){
+		iPos++;
+	}
+	return iPos;
+}
+/* zend_hash_move_forward_ex: from a live slot to the next one (or the end);
+ * from past the end, nowhere */
+static sxu32 DomTokTabForward(DomTokTab *pTab,sxu32 iPos)
+{
+	sxu32 i = DomTokTabValid(pTab,iPos);
+	if( i >= pTab->nUsed ){
+		return iPos;
+	}
+	for(;;){
+		i++;
+		if( i >= pTab->nUsed ){
+			return pTab->nUsed;
+		}
+		if( pTab->azSlot[i] ){
+			return i;
+		}
+	}
+}
+static DomTokTab * DomTokIterTab(ph7_vm *pVm,ph7_class_instance *pIt)
 {
 	ph7_class_instance *pSrc = PH7_NativeAttrObj(pIt,PH7_NATIVE_IT_SRC);
-	ph7_int64 iPos = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS);
-	SyBlob sSet;
-	const char *zTok;
-	int nTok,iOff = 0;
-	ph7_int64 i = 0;
-	int bHit = 0;
-	DomTokSet(&(*pVm),DomTokNode(pSrc),&sSet);
-	while( DomTokNext((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),
-		&iOff,&zTok,&nTok) ){
-		if( i == iPos ){
-			PH7_NativeSetAttrStr(&(*pVm),pIt,PH7_NATIVE_IT_CUR,zTok,nTok);
-			bHit = 1;
-			break;
-		}
-		++i;
-	}
-	SyBlobRelease(&sSet);
-	if( !bHit ){
+	return pSrc ? DomTokTabOf(&(*pVm),pSrc,DomTokNode(pSrc)) : 0;
+}
+static void DomTokIterStore(ph7_vm *pVm,ph7_class_instance *pIt,sxu64 iTag1,sxu32 iPos)
+{
+	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_AUX,(sxi64)((iTag1 << 32) | iPos));
+}
+/* What valid()/current()/key() answer at the position; bNormalize is php's
+ * valid(), which also moves the position off a hole. */
+static void DomTokIterSettle(ph7_vm *pVm,ph7_class_instance *pIt,DomTokTab *pTab,int bNormalize)
+{
+	sxu64 iAux = (sxu64)PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_AUX);
+	sxu32 iPos = (sxu32)(iAux & 0xffffffffu);
+	sxu64 iTag1 = iAux >> 32;
+	sxu32 iValid;
+	ph7_int64 iKey;
+	if( pTab == 0 ){
 		PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
 		return;
 	}
-	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_KEY,iPos);
+	iValid = DomTokTabValid(pTab,iPos);
+	if( bNormalize ){
+		iPos = iValid;
+		DomTokIterStore(&(*pVm),pIt,iTag1,iPos);
+	}
+	if( iTag1 != pTab->iTag + 1 ){
+		/* stale: the key is the position counted from the front */
+		sxu32 p = DomTokTabValid(pTab,0);
+		iKey = 0;
+		while( p != iPos && p < pTab->nUsed ){
+			iKey++;
+			p = DomTokTabForward(pTab,p);
+		}
+	}else{
+		iKey = PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS);
+	}
+	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_KEY,iKey);
+	if( iValid >= pTab->nUsed ){
+		PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,1);
+		return;
+	}
+	PH7_NativeSetAttrStr(&(*pVm),pIt,PH7_NATIVE_IT_CUR,pTab->azSlot[iValid],
+		(int)SyStrlen(pTab->azSlot[iValid]));
 	PH7_NativeSetAttrBool(&(*pVm),pIt,PH7_NATIVE_IT_DONE,0);
 }
 static void DomTokRewind(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	DomTokTab *pTab = DomTokIterTab(&(*pVm),pIt);
+	sxu64 iTag1 = (sxu64)PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_AUX) >> 32;
+	if( pTab && iTag1 == 0 ){
+		iTag1 = pTab->iTag + 1;   /* the tag php's get_iterator copies */
+	}
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,0);
-	DomTokIterSettle(&(*pVm),pIt);
+	DomTokIterStore(&(*pVm),pIt,iTag1,pTab ? DomTokTabValid(pTab,0) : 0);
+	DomTokIterSettle(&(*pVm),pIt,pTab,1);
 }
 static void DomTokNextStep(ph7_vm *pVm,ph7_class_instance *pIt)
 {
+	DomTokTab *pTab = DomTokIterTab(&(*pVm),pIt);
+	sxu64 iAux = (sxu64)PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_AUX);
+	sxu32 iPos = (sxu32)(iAux & 0xffffffffu);
 	PH7_NativeSetAttrInt(&(*pVm),pIt,PH7_NATIVE_IT_POS,
 		PH7_NativeAttrInt(pIt,PH7_NATIVE_IT_POS) + 1);
-	DomTokIterSettle(&(*pVm),pIt);
+	if( pTab ){
+		/* already moved by the loop's own mutation (standing on a hole): settle
+		 * on the next live slot without stepping; else one step forward */
+		sxu32 iValid = DomTokTabValid(pTab,iPos);
+		iPos = iValid != iPos ? iValid : DomTokTabForward(pTab,iPos);
+		DomTokIterStore(&(*pVm),pIt,iAux >> 32,iPos);
+	}
+	DomTokIterSettle(&(*pVm),pIt,pTab,1);
 }
-static const PH7_NativeIterVtab sDomTokIterVtab = { DomTokRewind, DomTokNextStep, 0, 0, 0 };
+/* InternalIterator's valid()/current()/key() look again each time, after
+ * whatever the program did to the list since the last step. The hook cannot
+ * tell valid() -- which moves the position off a hole -- from the other two,
+ * which do not; it moves it, which is the manual `while (valid()) next()`
+ * loop's answer (a php key() asked from a hole never returns at all). */
+static void DomTokPublish(ph7_vm *pVm,ph7_class_instance *pIt)
+{
+	DomTokIterSettle(&(*pVm),pIt,DomTokIterTab(&(*pVm),pIt),1);
+}
+static const PH7_NativeIterVtab sDomTokIterVtab = { DomTokRewind, DomTokNextStep, DomTokPublish, 0, 0, 1 };
 /*
  * The element's parked list, minted on the first read.
  *
@@ -14220,7 +14539,17 @@ static void DomTokRelease(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_class_instance *pOwner = PH7_NativeAttrObj(pThis,DNL_OWNER);
 	ph7_value *pSlot = pOwner ? PH7_NativeAttr(pOwner,DOM_TLIST) : 0;
-	SXUNUSED(pVm);
+	ph7_value *pTabSlot = PH7_NativeAttr(pThis,DOM_TSET);
+	if( pTabSlot && (pTabSlot->iFlags & MEMOBJ_INT) && pTabSlot->x.iVal != 0 ){
+		DomTokTab *pTab = (DomTokTab *)(sxuptr)pTabSlot->x.iVal;
+		pTabSlot->x.iVal = 0;
+		DomTokTabClear(pVm,pTab);
+		DomTokTabRemember(pVm,pTab,0,0);
+		if( pTab->azSlot ){
+			SyMemBackendFree(&pVm->sAllocator,pTab->azSlot);
+		}
+		SyMemBackendFree(&pVm->sAllocator,pTab);
+	}
 	if( pSlot && (pSlot->iFlags & MEMOBJ_INT)
 	 && pSlot->x.iVal == (sxi64)(sxuptr)pThis ){
 		pSlot->x.iVal = 0;
@@ -26124,7 +26453,9 @@ PH7_PRIVATE sxi32 PH7_VmInstallDom(ph7_vm *pVm)
 		DOM_VPROP("length","int"),
 		DOM_VPROP("value","string"),
 		{ DNL_OWNER, PH7_MOD_PUBLIC|PH7_MOD_HIDDEN,
-		  { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 }
+		  { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ DOM_TSET, PH7_MOD_PUBLIC|PH7_MOD_HIDDEN,
+		  { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 }
 	};
 	/* php's declaration order, and its own types. The constructor is PRIVATE
 	 * and does nothing: `new Dom\TokenList()` is the engine's own

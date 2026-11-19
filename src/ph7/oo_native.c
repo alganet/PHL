@@ -1868,7 +1868,7 @@ static int vm_builtin_InternalIterator_valid(ph7_context *pCtx,int nArg,ph7_valu
 }
 /* current() and key() answer the slots the walk left behind -- and NULL once it
  * is over, which is what php's exhausted InternalIterator answers too. */
-static int NativeIterReadSlot(ph7_context *pCtx,const char *zSlot)
+static int NativeIterReadSlot(ph7_context *pCtx,const char *zSlot,int bKey)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
 	ph7_value *pVal;
@@ -1878,7 +1878,9 @@ static int NativeIterReadSlot(ph7_context *pCtx,const char *zSlot)
 	if( pThis ){
 		NativeIterPublish(pCtx->pVm,pThis);
 	}
-	if( pThis == 0 || PH7_NativeAttrTruthy(pThis,PH7_NATIVE_IT_DONE) ){
+	if( pThis == 0 || (PH7_NativeAttrTruthy(pThis,PH7_NATIVE_IT_DONE)
+	 && !(bKey && NativeIterVtab(pThis)
+	      && NativeIterVtab(pThis)->bKeyPastEnd)) ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
@@ -1892,13 +1894,13 @@ static int vm_builtin_InternalIterator_current(ph7_context *pCtx,int nArg,ph7_va
 {
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	return NativeIterReadSlot(pCtx,PH7_NATIVE_IT_CUR);
+	return NativeIterReadSlot(pCtx,PH7_NATIVE_IT_CUR,0);
 }
 static int vm_builtin_InternalIterator_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	return NativeIterReadSlot(pCtx,PH7_NATIVE_IT_KEY);
+	return NativeIterReadSlot(pCtx,PH7_NATIVE_IT_KEY,1);
 }
 /* InternalIterator::__construct() — private in php, and never reached from PHP:
  * PH7_NativeIteratorNew builds the instance directly. */
