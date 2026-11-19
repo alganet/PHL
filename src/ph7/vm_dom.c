@@ -8642,6 +8642,12 @@ PH7_PRIVATE int PH7_DomReadFile(ph7_context *pCtx,const char *zFile,int nFile,co
 {
 	return DomReadFileAs(pCtx,zFile,nFile,zFn,pBody,pPath,bVerbatim);
 }
+/* Does a path spell a NUL as `%00`? php refuses one before any open. */
+static int DomHasEncodedNul(const char *z,int n)
+{
+	sxu32 iOfft;
+	return n >= 3 && SyBlobSearch((const void *)z,(sxu32)n,(const void *)"%00",3,&iOfft) == SXRET_OK;
+}
 /*
  * bVerbatim: libxml is to know the file by the path AS WRITTEN rather than by
  * its canonical absolute name -- loadHTMLFile's rule (see its call).
@@ -8671,7 +8677,13 @@ static int DomReadFileAs(ph7_context *pCtx,const char *zFile,int nFile,const cha
 	}else{
 		DomAbsPath(pCtx,zFile,pPath);
 	}
-	{
+	if( DomHasEncodedNul(zFile,nFile) ){
+		/* php's libxml opener refuses a percent-encoded NUL before it stats or
+		 * opens anything, and libxml then reports the load it could not make */
+		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+			"URI must not contain percent-encoded NUL bytes");
+		bAbsent = 1;
+	}else{
 		/* php's libxml opener stats a READ quietly before it opens anything, through
 		 * the wrapper's own url_stat(): a userland wrapper that answers no is a file
 		 * that is not there -- libxml's warning alone, no open -- one without the
@@ -24122,12 +24134,6 @@ static void DomHtml5Flush(ph7_context *pCtx,SyBlob *pRun,const char *zInput)
 		}
 		zCur += SyStrlen(zCur) + 1;
 	}
-}
-/* Does a path spell a NUL as `%00`? php refuses one before any open. */
-static int DomHasEncodedNul(const char *z,int n)
-{
-	sxu32 iOfft;
-	return n >= 3 && SyBlobSearch((const void *)z,(sxu32)n,(const void *)"%00",3,&iOfft) == SXRET_OK;
 }
 /*
  * The HTML producers read their file through the STREAM layer, where the XML
