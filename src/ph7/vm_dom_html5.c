@@ -3741,6 +3741,54 @@ static int Html5NulText(html5_parser *p,int bForeign)
 	SyBlobRelease(&sOut);
 	return SyBlobLength(&p->sBuf) == 0;
 }
+/* A text token of nothing but NULs. */
+static int Html5NulOnly(html5_parser *p)
+{
+	const char *z = (const char *)SyBlobData(&p->sBuf);
+	sxu32 i,n = SyBlobLength(&p->sBuf);
+	if( p->iTok != HTML5_TOK_TEXT || p->bTextTok || n == 0 ){
+		return 0;
+	}
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] != 0 ){
+			return 0;
+		}
+	}
+	return 1;
+}
+/*
+ * A NUL is content to every mode before `in body` and to both after-body
+ * modes: their anything-else moves the token on -- html, head and body are
+ * opened around it -- and only `in body` or a table drops the NUL, with its
+ * error after any the walk raised. So in those modes the NULs stay put.
+ */
+static int Html5NulDefers(html5_parser *p)
+{
+	const char *z = (const char *)SyBlobData(&p->sBuf);
+	sxu32 i,n = SyBlobLength(&p->sBuf);
+	if( p->iTok != HTML5_TOK_TEXT || p->bTextTok ){
+		return 0;
+	}
+	switch( p->iMode ){
+	case HTML5_M_INITIAL:
+	case HTML5_M_BEFORE_HTML:
+	case HTML5_M_BEFORE_HEAD:
+	case HTML5_M_IN_HEAD:
+	case HTML5_M_IN_HEAD_NOSCRIPT:
+	case HTML5_M_AFTER_HEAD:
+	case HTML5_M_AFTER_BODY:
+	case HTML5_M_AFTER_AFTER_BODY:
+		break;
+	default:
+		return 0;
+	}
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] == 0 ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static int Html5ForeignDispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
@@ -4346,8 +4394,15 @@ static int Html5Dispatch(html5_parser *p)
 		Html5InitialTextErr(p);
 		p->iMode = HTML5_M_BEFORE_HTML;
 	}
-	if( Html5NulText(p,FALSE) ){
-		return 0;
+	if( !Html5NulDefers(p) ){
+		if( p->iMode == HTML5_M_IN_BODY && Html5NulOnly(p) ){
+			/* An open `<colgroup>` keeps no NUL: it ends first, and the drop
+			 * -- with its error -- is the table's. */
+			Html5ColgroupImplied(p,0);
+		}
+		if( Html5NulText(p,FALSE) ){
+			return 0;
+		}
 	}
 	if( p->pFloor && Html5FloorFilter(p,zName) ){
 		return 0;
