@@ -12706,13 +12706,40 @@ static int DomMapModern(ph7_class_instance *pMap)
 {
 	return pMap != 0 && DomDocFlag(PH7_NativeAttrObj(pMap,DOM_DOC),DOM_F_MODERN);
 }
+static ph7_class_instance * DomMapNamedIn(ph7_vm *pVm,ph7_class_instance *pMap,
+	phl_domnode *pOwner,const char *zName);
 static ph7_class_instance * DomMapNamed(ph7_vm *pVm,ph7_class_instance *pMap,const char *zName)
 {
 	phl_domnode *pOwner = pMap ? DomListOwner(pMap) : 0;
-	xmlNodePtr pHit;
+	SyBlob sFold;
+	ph7_class_instance *pRes;
 	if( pOwner == 0 ){
 		return 0;
 	}
+	SyBlobInit(&sFold,&pVm->sAllocator);
+	if( !DomMapIsTable(pMap) && DomMapModern(pMap)
+	 && DomNodeIsHtmlNs((xmlNodePtr)pOwner->pNode)
+	 && DomDocFlag(PH7_NativeAttrObj(pMap,DOM_DOC),DOM_F_HTML) ){
+		/* The map's by-name door folds as the element's does: an HTML
+		 * element in an HTML document is asked in ASCII lowercase, so
+		 * `getNamedItem('FOO:BAR')` and `$attributes['XmLnS:foo']` find
+		 * `foo:bar` and `xmlns:foo`. */
+		const char *z;
+		for( z = zName ; *z ; ++z ){
+			char c = (*z >= 'A' && *z <= 'Z') ? (char)(*z - 'A' + 'a') : *z;
+			SyBlobAppend(&sFold,(const void *)&c,1);
+		}
+		SyBlobNullAppend(&sFold);
+		zName = (const char *)SyBlobData(&sFold);
+	}
+	pRes = DomMapNamedIn(pVm,pMap,pOwner,zName);
+	SyBlobRelease(&sFold);
+	return pRes;
+}
+static ph7_class_instance * DomMapNamedIn(ph7_vm *pVm,ph7_class_instance *pMap,
+	phl_domnode *pOwner,const char *zName)
+{
+	xmlNodePtr pHit;
 	if( DomMapIsTable(pMap) ){
 		pHit = DomTablePayload(pMap,pOwner,
 			xmlHashLookup(DomMapHash(pMap,pOwner),(const xmlChar *)zName));
@@ -12753,6 +12780,11 @@ DOM_METHOD(vm_builtin_DOMNamedNodeMap_getNamedItemNS)
 	 * the argument there: the URI decides nothing, the name decides
 	 * everything. */
 	xmlNodePtr pHit;
+	if( zUri && zUri[0] == 0 && DomMapModern(pThis) ){
+		/* ...in the 2004 map.  php 8.4's reads `''` as null, as every
+		 * namespace argument on that tree does, so it is the same ANY. */
+		zUri = 0;
+	}
 	if( pOwner == 0 ){
 		pHit = 0;
 	}else if( DomMapIsTable(pThis) ){
