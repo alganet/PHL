@@ -14334,7 +14334,7 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 	xmlNodePtr pNode = DomTokNode(pThis);
 	SyBlob sSet,sOut;
 	const char *zOld,*zNew,*zCur;
-	int nOld = 0,nNew = 0,nCur,iOff = 0;
+	int nOld = 0,nNew = 0,nCur,iOff = 0,bMerge;
 	DomTokTab *pTab;
 	if( DomTokScreen(pCtx,"replace",0,0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
@@ -14348,11 +14348,18 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
 	}
+	/* php's zend_hash_set_bucket_key: the new token already in the set is
+	 * where it stays, and the old one is simply removed -- `A B C` with A
+	 * replaced by C is `B C`, not `C B` */
+	bMerge = (nNew != nOld || SyMemcmp(zNew,zOld,(sxu32)nOld) != 0)
+		&& DomTokHas((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),zNew,nNew);
 	SyBlobInit(&sOut,&pCtx->pVm->sAllocator);
 	while( DomTokNext((const char *)SyBlobData(&sSet),(int)SyBlobLength(&sSet),
 		&iOff,&zCur,&nCur) ){
 		if( nCur == nOld && SyMemcmp(zCur,zOld,(sxu32)nOld) == 0 ){
-			DomTokAppend(&sOut,zNew,nNew);
+			if( !bMerge ){
+				DomTokAppend(&sOut,zNew,nNew);
+			}
 		}else{
 			DomTokAppend(&sOut,zCur,nCur);
 		}
