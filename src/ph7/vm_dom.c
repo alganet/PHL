@@ -24064,6 +24064,9 @@ typedef struct dom_html5_errctx dom_html5_errctx;
 struct dom_html5_errctx {
 	ph7_context *pCtx;
 	int bQuiet;
+	/* what the diagnostics say the source is: `Entity` for a string, the path
+	 * exactly as the caller spelled it for a file */
+	const char *zInput;
 	/*
 	 * php prints every TOKENIZER diagnostic of a parse before any TREE one,
 	 * whatever order the source put them in -- lexbor hands it two lists and
@@ -24084,12 +24087,12 @@ static void DomHtml5Err(void *pUser,const char *zKind,const char *zName,
 	/* php prints the span of the token's NAME, and a one-character span as a
 	 * single number rather than as `n-n`. */
 	if( iCol2 > iCol ){
-		SyBlobFormat(pOut,"%s error %s in Entity, line: %u, column: %u-%u",
-			zKind,zName,(unsigned int)iLine,
+		SyBlobFormat(pOut,"%s error %s in %s, line: %u, column: %u-%u",
+			zKind,zName,pErr->zInput,(unsigned int)iLine,
 			(unsigned int)iCol,(unsigned int)iCol2);
 	}else{
-		SyBlobFormat(pOut,"%s error %s in Entity, line: %u, column: %u",
-			zKind,zName,(unsigned int)iLine,(unsigned int)iCol);
+		SyBlobFormat(pOut,"%s error %s in %s, line: %u, column: %u",
+			zKind,zName,pErr->zInput,(unsigned int)iLine,(unsigned int)iCol);
 	}
 	SyBlobAppend(pOut,"",1);
 }
@@ -24236,6 +24239,7 @@ static int DomHtml5Create(ph7_context *pCtx,int nArg,ph7_value **apArg,int bFile
 	}
 	sErr.pCtx = pCtx;
 	sErr.bQuiet = (iOpts & (sxi64)XML_PARSE_NOERROR) ? 1 : 0;
+	sErr.zInput = bFile ? zSrc : "Entity";
 	SyBlobInit(&sErr.sTok,&pVm->sAllocator);
 	SyBlobInit(&sErr.sTree,&pVm->sAllocator);
 	/* The bytes are decoded under the name, so the parser reads UTF-8 and
