@@ -3918,6 +3918,8 @@ static int Html5SelectImplied(html5_parser *p,const char *zName)
 		return 1;
 	}
 	if( Html5NameInScope(p,"select") ){
+		/* lexbor's error id for this has no name in its table */
+		Html5TagErr(p,"unknown error");
 		Html5PopTo(p,"select");
 		return bSelect;
 	}
@@ -3958,6 +3960,7 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	 * with whatever is still open inside it -- inside a select too, where
 	 * php's parser takes buttons as content. */
 	if( Html5Eq(zName,"button") && Html5NameInScope(p,"button") ){
+		Html5TagErr(p,"unexpected-token");
 		Html5PopTo(p,"button");
 	}
 	if( Html5Eq(zName,"li") ){
@@ -5199,6 +5202,7 @@ static int Html5Dispatch(html5_parser *p)
 			 */
 			xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 			xmlNodePtr pBody;
+			Html5TagErr(p,"unexpected-token");
 			if( SySetUsed(&p->sOpen) < 2 || p->bFramesetOk == 0 || p->pFloor
 			 || !Html5Eq((const char *)apStack[1]->name,"body") ){
 				break;
@@ -5230,6 +5234,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * arrives -- it is dropped rather than inserted.
 		 */
 		if( Html5Eq(zName,"frame") ){
+			Html5TagErr(p,"unexpected-token");
 			break;
 		}
 		/*
@@ -5237,6 +5242,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * there is no table anywhere for it to belong to.
 		 */
 		if( HTML5_IN(azHtml5NoTable,zName) && !Html5TableOpen(p) ){
+			Html5TagErr(p,"unexpected-token");
 			break;
 		}
 		if( HTML5_IN(azHtml5NoFrameset,zName)
@@ -5244,6 +5250,7 @@ static int Html5Dispatch(html5_parser *p)
 			p->bFramesetOk = 0;
 		}
 		if( Html5Eq(zName,"head") ){
+			Html5TagErr(p,"unexpected-token");
 			break;
 		}
 		if( Html5SelectImplied(p,zName) ){
@@ -5302,6 +5309,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * above is why the question is asked here and not at the top.
 		 */
 		if( Html5Eq(zName,"image") ){
+			Html5TagErr(p,"unexpected-token");
 			if( Html5InTableCtx(p) ){
 				break;
 			}
@@ -5312,6 +5320,7 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( Html5Eq(zName,"form") && p->pForm && Html5OpenDepth(p,"template") < 0 ){
 			/* A form is already open: this one is dropped, in a table too. */
+			Html5TagErr(p,"unexpected-token");
 			break;
 		}
 		if( Html5Eq(zName,"form") && (Html5InTableCtx(p) || Html5TableToClose(p)) ){
