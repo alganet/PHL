@@ -1004,8 +1004,8 @@ static const char * const azHtml5QuirksPubEq[] = {
 };
 /*
  * The two prefixes that answer only when NO system identifier was spelled.
- * Spelling one turns them into the spec's LIMITED quirks, which is not quirks
- * for the one question this parser asks -- so nothing here has to name it.
+ * Spelling one turns them into the spec's LIMITED quirks (2), which is not
+ * quirks for the parser's own question but is for the selector engine's.
  */
 static const char * const azHtml5QuirksPubNoSys[] = {
 	"-//w3c//dtd html 4.01 frameset//",
@@ -4018,7 +4018,7 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 	 * closes the p under it rather than giving up.
 	 */
 	if( HTML5_IN(azHtml5ClosesP,zName)
-	 && !(p->bQuirks && Html5Eq(zName,"table"))
+	 && !(p->bQuirks == 1 && Html5Eq(zName,"table"))
 	 && Html5NameInScopeEx(p,"p",TRUE) ){
 		xmlNodePtr pCur;
 		Html5GenImplied(p,"p");
@@ -4497,6 +4497,17 @@ static int Html5DoctypeQuirks(html5_parser *p,const char *zName,
 				return 1;
 			}
 		}
+	}else{
+		for( i = 0 ; i < (int)SX_ARRAYSIZE(azHtml5QuirksPubNoSys) ; ++i ){
+			if( Html5LowerPrefix(zPub,azHtml5QuirksPubNoSys[i]) ){
+				return 2;
+			}
+		}
+	}
+	/* the spec's limited-quirks prefixes, with or without a system identifier */
+	if( Html5LowerPrefix(zPub,"-//w3c//dtd xhtml 1.0 frameset//")
+	 || Html5LowerPrefix(zPub,"-//w3c//dtd xhtml 1.0 transitional//") ){
+		return 2;
 	}
 	return 0;
 }

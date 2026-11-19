@@ -18638,6 +18638,8 @@ struct css_sel {
 	int iTop,nTop;                 /* the top-level run in aList            */
 	int iErr;                      /* CSS_E_*                               */
 	SyBlob sTok;                   /* the token text the refusal names      */
+	int bQuirks;                   /* the document is in quirks or limited
+	                                * quirks mode: class and id fold case   */
 };
 
 #define CssSimpleAt(P,I) ((css_simple *)SySetBasePtrJump(&(P)->aSimple,(I)))
@@ -20556,7 +20558,7 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 		case CSS_ID: {
 			xmlChar *zVal = CssAttrValue(pEl,"id",2,0);
 			int bOk = zVal && CssByteEq((const char *)zVal,(int)SyStrlen((const char *)zVal),
-				CssStr(p,pS->iName),pS->nName,0);
+				CssStr(p,pS->iName),pS->nName,p->bQuirks);
 			if( zVal ){
 				xmlFree(zVal);
 			}
@@ -20564,8 +20566,8 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 		}
 		case CSS_CLASS: {
 			xmlChar *zVal = xmlGetNoNsProp(pEl,(const xmlChar *)"class");
-			int bOk = zVal && DomTokHas((const char *)zVal,(int)SyStrlen((const char *)zVal),
-				CssStr(p,pS->iName),pS->nName);
+			int bOk = zVal && DomTokHasEx((const char *)zVal,(int)SyStrlen((const char *)zVal),
+				CssStr(p,pS->iName),pS->nName,p->bQuirks);
 			if( zVal ){
 				xmlFree(zVal);
 			}
@@ -20790,6 +20792,9 @@ static int DomSelPrepare(ph7_context *pCtx,int nArg,ph7_value **apArg,
 		CssRelease(pSel);
 		return 0;
 	}
+	/* php sets the selector engine's quirks option for any quirks mode the
+	 * parse left -- limited quirks included */
+	pSel->bQuirks = pNd->pShell && pNd->pShell->bQuirks != 0;
 	*ppNd = pNd;
 	return 1;
 }
