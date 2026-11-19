@@ -10754,7 +10754,7 @@ static int DomModernNodeArg(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	}
 	PH7_VmThrowException(pCtx,"TypeError",
 		"%z(): Argument #1 ($node) must be of type Dom\\Node, %s given",
-		&pCtx->pFunc->sName,DomGivenName(pVal,zBuf,sizeof(zBuf)));
+		&pCtx->pFunc->sName,DomGivenValueName(pVal,zBuf,sizeof(zBuf)));
 	return -1;
 }
 DOM_METHOD(vm_builtin_Dom_importNode)
