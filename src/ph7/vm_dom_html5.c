@@ -814,6 +814,8 @@ struct html5_parser {
 	int iTok;
 	SyBlob sName;                  /* tag or doctype name, folded, NUL-ended  */
 	SyBlob sBuf;                   /* text or comment data                    */
+	SyBlob sLastTxt;               /* the last data-state text token, decoded */
+	sxu32 iLastTxtEnd;             /* ...and the input offset it ended at     */
 	SyBlob sPubId;                 /* the doctype's public identifier         */
 	SyBlob sSysId;                 /* ... and its system identifier           */
 	int bDocSys;                   /* was a system identifier spelled at all? */
@@ -1321,8 +1323,10 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 				Html5Read(p);
 				iAt = iCol + 1;
 			}else{
-				Html5Err(p,"tokenizer","missing-semicolon-after-character-reference",
-					iLine,iEnd,iEnd);
+				if( Html5Peek(p,0) >= 0 ){
+					Html5Err(p,"tokenizer","missing-semicolon-after-character-reference",
+						iLine,iEnd,iEnd);
+				}
 				iAt = iEnd;
 			}
 			if( iVal == 0 ){
@@ -1398,7 +1402,8 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 			if( !(bAttr && !bSemi && (cNext == '='
 			   || (cNext >= 'a' && cNext <= 'z') || (cNext >= 'A' && cNext <= 'Z')
 			   || (cNext >= '0' && cNext <= '9'))) ){
-				if( !bSemi ){
+				if( !bSemi && cNext >= 0 ){
+					/* (at the end of the input lexbor says nothing) */
 					Html5Err(p,"tokenizer","missing-semicolon-after-character-reference",
 						iLine,iCol + (sxu32)iWalk + 1,iCol + (sxu32)iWalk + 1);
 				}
@@ -1413,9 +1418,18 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 	}
 	SyBlobAppend(pOut,"&",1);
 }
-/* The attribute states, entered with the cursor on the first name character. */
-static void Html5ReadAttrs(html5_parser *p)
+/*
+ * The attribute states, entered with the cursor past the tag name.  Answers 0
+ * when the input ENDS inside the tag: the spec emits nothing for such a tag,
+ * and php's tree has no trace of it.  The diagnostics are lexbor's, at its
+ * columns -- most at the character that draws them, an unquoted value's at
+ * the end of the TAG NAME (lexbor's own quirk), and an end tag's two at the
+ * start of its last attribute when it has one.
+ */
+static int Html5ReadAttrs(html5_parser *p)
 {
+	int bEnd = p->iTok == HTML5_TOK_END;
+	sxu32 iLastAttrCol = 0;
 	for(;;){
 		html5_attr sAttr;
 		int c;
@@ -1423,21 +1437,60 @@ static void Html5ReadAttrs(html5_parser *p)
 			Html5Read(p);
 		}
 		c = Html5Peek(p,0);
-		if( c < 0 || c == '>' ){
+		if( c < 0 ){
+			return 0;
+		}
+		if( c == '>' ){
 			break;
 		}
 		if( c == '/' ){
+			sxu32 iSlash = p->iCol;
+			int d;
 			Html5Read(p);
-			if( Html5Peek(p,0) == '>' ){
-				p->bSelfClose = 1;
+			d = Html5Peek(p,0);
+			if( d == '>' ){
+				if( bEnd ){
+					if( iLastAttrCol ){
+						Html5Err(p,"tokenizer","end-tag-with-attributes",
+							p->iLine,iLastAttrCol,iLastAttrCol);
+					}
+					Html5Err(p,"tokenizer","end-tag-with-trailing-solidus",
+						p->iLine,iLastAttrCol ? iLastAttrCol : iSlash,
+						iLastAttrCol ? iLastAttrCol : iSlash);
+					iLastAttrCol = 0;
+				}else{
+					p->bSelfClose = 1;
+				}
+				break;
 			}
+			if( d < 0 ){
+				return 0;
+			}
+			Html5Err(p,"tokenizer","unexpected-solidus-in-tag",p->iLine,p->iCol,p->iCol);
 			continue;
 		}
 		sAttr.nNameOfs = SyBlobLength(&p->sAttrBuf);
+		iLastAttrCol = p->iCol;
+		if( c == '=' ){
+			/* a name may START with `=`: it is the name's first character */
+			Html5Err(p,"tokenizer","unexpected-equals-sign-before-attribute-name",
+				p->iLine,p->iCol,p->iCol);
+			Html5PutByte(&p->sAttrBuf,Html5Read(p));
+		}
 		for(;;){
 			c = Html5Peek(p,0);
 			if( c < 0 || Html5IsSpace(c) || c == '>' || c == '=' || c == '/' ){
 				break;
+			}
+			if( c == '"' || c == '\'' || c == '<' ){
+				Html5Err(p,"tokenizer","unexpected-character-in-attribute-name",
+					p->iLine,p->iCol,p->iCol);
+			}
+			if( c == 0 ){
+				Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+				Html5Read(p);
+				SyBlobAppend(&p->sAttrBuf,"\xEF\xBF\xBD",3);
+				continue;
 			}
 			Html5PutByte(&p->sAttrBuf,Html5Lower(Html5Read(p)));
 		}
@@ -1453,42 +1506,69 @@ static void Html5ReadAttrs(html5_parser *p)
 				Html5Read(p);
 			}
 			qc = Html5Peek(p,0);
-			if( qc == '"' || qc == '\'' ){
+			if( qc == '>' ){
+				Html5Err(p,"tokenizer","missing-attribute-value",p->iLine,p->iCol,p->iCol);
+			}else if( qc == '"' || qc == '\'' ){
 				Html5Read(p);
 				for(;;){
 					c = Html5Peek(p,0);
-					if( c < 0 || c == qc ){
-						if( c == qc ){
-							Html5Read(p);
-						}
+					if( c < 0 ){
+						return 0;
+					}
+					if( c == qc ){
+						Html5Read(p);
 						break;
 					}
 					if( c == '&' ){
 						Html5CharRef(p,&p->sAttrBuf,TRUE);
+					}else if( c == 0 ){
+						Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+						Html5Read(p);
+						SyBlobAppend(&p->sAttrBuf,"\xEF\xBF\xBD",3);
 					}else{
 						Html5PutByte(&p->sAttrBuf,Html5Read(p));
 					}
 				}
+				c = Html5Peek(p,0);
+				if( c >= 0 && !Html5IsSpace(c) && c != '/' && c != '>' ){
+					Html5Err(p,"tokenizer","missing-whitespace-between-attributes",
+						p->iLine,p->iCol,p->iCol);
+				}
 			}else{
 				for(;;){
 					c = Html5Peek(p,0);
-					if( c < 0 || Html5IsSpace(c) || c == '>' ){
+					if( c < 0 ){
+						return 0;
+					}
+					if( Html5IsSpace(c) || c == '>' ){
 						break;
 					}
 					if( c == '&' ){
 						Html5CharRef(p,&p->sAttrBuf,TRUE);
-					}else{
-						Html5PutByte(&p->sAttrBuf,Html5Read(p));
+						continue;
 					}
+					if( c == '"' || c == '\'' || c == '<' || c == '=' || c == '`' ){
+						Html5Err(p,"tokenizer","unexpected-character-in-unquoted-attribute-value",
+							p->iLine,p->iTokCol2 + 1,p->iTokCol2 + 1);
+					}
+					if( c == 0 ){
+						Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+						Html5Read(p);
+						SyBlobAppend(&p->sAttrBuf,"\xEF\xBF\xBD",3);
+						continue;
+					}
+					Html5PutByte(&p->sAttrBuf,Html5Read(p));
 				}
 			}
 		}
 		Html5EndStr(&p->sAttrBuf);
 		SySetPut(&p->sAttr,(const void *)&sAttr);
 	}
-	if( Html5Peek(p,0) == '>' ){
-		Html5Read(p);
+	if( bEnd && iLastAttrCol ){
+		Html5Err(p,"tokenizer","end-tag-with-attributes",p->iLine,iLastAttrCol,iLastAttrCol);
 	}
+	Html5Read(p);   /* the '>' */
+	return 1;
 }
 /* The comment states: everything to `-->`, or to the end of the source. */
 /*
@@ -1663,16 +1743,96 @@ static void Html5ReadDoctypeIds(html5_parser *p)
 	p->bDocSys = 1;
 	Html5AfterDoctypeSysId(p);
 }
+/*
+ * The comment states, the spec's, entered past `<!--`.  An empty comment may
+ * close at once (`<!-->`, `<!--->`: abrupt, but closed), `--!>` closes one too
+ * (incorrectly), a `<!--` inside one is reported where it is followed by
+ * anything but its own close, and a NUL is U+FFFD.
+ */
 static void Html5ReadComment(html5_parser *p)
 {
+	int c = Html5Peek(p,0);
+	/* comment start, comment start dash */
+	if( c == '>' ){
+		Html5Err(p,"tokenizer","abrupt-closing-of-empty-comment",p->iLine,p->iCol,p->iCol);
+		Html5Read(p);
+		p->iTok = HTML5_TOK_COMMENT;
+		return;
+	}
+	if( c == '-' ){
+		int d = Html5Peek(p,1);
+		if( d == '>' ){
+			Html5Read(p);
+			Html5Err(p,"tokenizer","abrupt-closing-of-empty-comment",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			p->iTok = HTML5_TOK_COMMENT;
+			return;
+		}
+	}
 	for(;;){
-		int c = Html5Peek(p,0);
+		c = Html5Peek(p,0);
 		if( c < 0 ){
 			break;
 		}
-		if( c == '-' && Html5Peek(p,1) == '-' && Html5Peek(p,2) == '>' ){
-			Html5Skip(p,3);
+		if( c == '-' && Html5Peek(p,1) == '-' ){
+			/* comment end */
+			int d = Html5Peek(p,2);
+			if( d == '>' ){
+				Html5Skip(p,3);
+				break;
+			}
+			if( d == '!' ){
+				int e = Html5Peek(p,3);
+				if( e == '>' ){
+					Html5Skip(p,3);
+					Html5Err(p,"tokenizer","incorrectly-closed-comment",p->iLine,p->iCol,p->iCol);
+					Html5Read(p);
+					break;
+				}
+				if( e < 0 ){
+					Html5Skip(p,3);
+					break;
+				}
+				/* `--!` and on: the bytes are the comment's (a `-` after
+				 * them goes back to the end-dash state) */
+				Html5Skip(p,3);
+				SyBlobAppend(&p->sBuf,"--!",3);
+				continue;
+			}
+			if( d == '-' ){
+				/* `---`: one dash is data, the run continues */
+				Html5Read(p);
+				SyBlobAppend(&p->sBuf,"-",1);
+				continue;
+			}
+			Html5Skip(p,2);
+			if( d >= 0 ){
+				SyBlobAppend(&p->sBuf,"--",2);
+			}
+			continue;
+		}
+		if( c == '-' && Html5Peek(p,1) < 0 ){
+			/* comment end dash at the end of the input: the dash goes */
+			Html5Read(p);
 			break;
+		}
+		if( c == '<' && Html5Peek(p,1) == '!' && Html5Peek(p,2) == '-' && Html5Peek(p,3) == '-' ){
+			/* comment less-than sign bang dash dash: a nested opener, unless
+			 * it is this comment's own `-->` or the end of the input */
+			int e = Html5Peek(p,4);
+			Html5Skip(p,2);
+			SyBlobAppend(&p->sBuf,"<!",2);
+			if( e != '>' && e >= 0 && !(e == '!' && 0) ){
+				sxu32 iL = p->iLine,iC = p->iCol + 2;
+				Html5Err(p,"tokenizer","nested-comment",iL,iC,iC);
+			}
+			continue;
+		}
+		if( c == 0 ){
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			SyBlobAppend(&p->sBuf,"\xEF\xBF\xBD",3);
+			continue;
 		}
 		Html5PutByte(&p->sBuf,Html5Read(p));
 	}
@@ -1689,6 +1849,12 @@ static void Html5BogusComment(html5_parser *p)
 		if( c == '>' ){
 			Html5Read(p);
 			break;
+		}
+		if( c == 0 ){
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			SyBlobAppend(&p->sBuf,"\xEF\xBF\xBD",3);
+			continue;
 		}
 		Html5PutByte(&p->sBuf,Html5Read(p));
 	}
@@ -1739,6 +1905,38 @@ static void Html5ReadText(html5_parser *p,const char *zEnd,int bRcdata)
  * One token.  The tree constructor drives this and may arm p->iText first,
  * which takes the text-only path above instead of the data state.
  */
+/* Is what is left of the input after `<!` only the START of `--`, `DOCTYPE`
+ * or `[CDATA[`?  lexbor is still waiting for the rest when the input ends,
+ * and reports no incorrectly opened comment for it. */
+static int Html5MarkupPrefixAtEof(html5_parser *p)
+{
+	static const char *azWord[] = { "--", "doctype", "[CDATA[" };
+	sxu32 n,i,w;
+	for( n = 0 ; Html5Peek(p,n) >= 0 ; ++n ){
+		if( n > 8 ){
+			return 0;
+		}
+	}
+	if( n == 0 ){
+		return 1;
+	}
+	for( w = 0 ; w < SX_ARRAYSIZE(azWord) ; ++w ){
+		const char *z = azWord[w];
+		if( n >= (sxu32)SyStrlen(z) ){
+			continue;
+		}
+		for( i = 0 ; i < n ; ++i ){
+			int c = Html5Peek(p,i);
+			if( w == 1 ? Html5Lower(c) != z[i] : c != z[i] ){
+				break;
+			}
+		}
+		if( i == n ){
+			return 1;
+		}
+	}
+	return 0;
+}
 static void Html5NextToken(html5_parser *p)
 {
 	int c;
@@ -1817,9 +2015,25 @@ static void Html5NextToken(html5_parser *p)
 		p->iTxtCol2 = p->iTxtCol + (p->iPos > iStart ? p->iPos - iStart - 1 : 0);
 		p->bTxtLt = Html5Peek(p,0) == '<';
 		p->iTok = HTML5_TOK_TEXT;
+		/* lexbor's text token is the whole run, a stray `<` included */
+		if( p->iLastTxtEnd != iStart ){
+			SyBlobReset(&p->sLastTxt);
+		}
+		SyBlobAppend(&p->sLastTxt,SyBlobData(&p->sBuf),SyBlobLength(&p->sBuf));
+		p->iLastTxtEnd = p->iPos;
 		return;
 	}
 	c = Html5Peek(p,1);
+	if( c == '!' && Html5Peek(p,2) < 0 ){
+		/* `<!` ending the input: lexbor's bogus comment takes, as its data,
+		 * the text token that ran up to it -- and says nothing */
+		if( p->iLastTxtEnd == p->iPos ){
+			SyBlobAppend(&p->sBuf,SyBlobData(&p->sLastTxt),SyBlobLength(&p->sLastTxt));
+		}
+		Html5Skip(p,2);
+		p->iTok = HTML5_TOK_COMMENT;
+		return;
+	}
 	if( c == '!' ){
 		Html5Skip(p,2);
 		if( Html5Peek(p,0) == '-' && Html5Peek(p,1) == '-' ){
@@ -1879,8 +2093,23 @@ static void Html5NextToken(html5_parser *p)
 			p->iTok = HTML5_TOK_DOCTYPE;
 			return;
 		}
-		Html5Err(p,"tokenizer","incorrectly-opened-comment",
-			p->iLine,p->iCol,p->iCol);
+		if( Html5Peek(p,0) == '[' && Html5Peek(p,1) == 'C'
+		 && Html5Peek(p,2) == 'D' && Html5Peek(p,3) == 'A'
+		 && Html5Peek(p,4) == 'T' && Html5Peek(p,5) == 'A'
+		 && Html5Peek(p,6) == '[' ){
+			/* `<![CDATA[` in HTML content: its own diagnostic, and the whole
+			 * `[CDATA[...` run is the bogus comment's data */
+			Html5Err(p,"tokenizer","cdata-in-html-content",p->iLine,p->iCol,p->iCol);
+		}else if( !Html5MarkupPrefixAtEof(p) ){
+			Html5Err(p,"tokenizer","incorrectly-opened-comment",
+				p->iLine,p->iCol,p->iCol);
+		}else if( Html5Peek(p,0) == '[' ){
+			/* a cut-short `[CDATA[` is consumed by the look-ahead and
+			 * leaves its comment empty */
+			while( Html5Peek(p,0) >= 0 ){
+				Html5Read(p);
+			}
+		}
 		Html5BogusComment(p);
 		return;
 	}
@@ -1900,8 +2129,17 @@ static void Html5NextToken(html5_parser *p)
 			p->iTok = HTML5_TOK_TEXT;
 			return;
 		}
+		if( d == '>' ){
+			/* `</>`: no tag, no comment -- nothing at all */
+			Html5Skip(p,2);
+			Html5Err(p,"tokenizer","missing-end-tag-name",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			Html5NextToken(p);
+			return;
+		}
 		if( !((d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z')) ){
 			Html5Skip(p,2);
+			Html5Err(p,"tokenizer","invalid-first-character-of-tag-name",p->iLine,p->iCol,p->iCol);
 			Html5BogusComment(p);
 			return;
 		}
@@ -1912,7 +2150,15 @@ static void Html5NextToken(html5_parser *p)
 		p->iTok = HTML5_TOK_START;
 	}else{
 		/* `<` that opens nothing is the character it is. */
+		if( p->iLastTxtEnd != p->iPos ){
+			SyBlobReset(&p->sLastTxt);
+		}
+		SyBlobAppend(&p->sLastTxt,"<",1);
 		Html5Read(p);
+		p->iLastTxtEnd = p->iPos;
+		if( c >= 0 ){
+			Html5Err(p,"tokenizer","invalid-first-character-of-tag-name",p->iLine,p->iCol,p->iCol);
+		}
 		SyBlobAppend(&p->sBuf,"<",1);
 		p->iTok = HTML5_TOK_TEXT;
 		return;
@@ -1924,11 +2170,23 @@ static void Html5NextToken(html5_parser *p)
 		if( d < 0 || Html5IsSpace(d) || d == '>' || d == '/' ){
 			break;
 		}
+		if( d == 0 ){
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+			Html5Read(p);
+			SyBlobAppend(&p->sName,"\xEF\xBF\xBD",3);
+			continue;
+		}
 		Html5PutByte(&p->sName,Html5Lower(Html5Read(p)));
 	}
 	p->iTokCol2 = p->iCol > p->iTokCol ? p->iCol - 1 : p->iTokCol;
 	SyBlobNullAppend(&p->sName);
-	Html5ReadAttrs(p);
+	if( !Html5ReadAttrs(p) ){
+		/* the input ended inside the tag: the spec emits no tag token */
+		SyBlobReset(&p->sName);
+		SySetReset(&p->sAttr);
+		p->bSelfClose = 0;
+		p->iTok = HTML5_TOK_EOF;
+	}
 }
 
 /* ------------------------------------------------------------------ *
@@ -4895,6 +5153,8 @@ static xmlDocPtr Html5Run(
 	SySetInit(&sParser.sAttr,pAlloc,sizeof(html5_attr));
 	SyBlobInit(&sParser.sName,pAlloc);
 	SyBlobInit(&sParser.sBuf,pAlloc);
+	SyBlobInit(&sParser.sLastTxt,pAlloc);
+	sParser.iLastTxtEnd = (sxu32)-1;
 	SyBlobInit(&sParser.sAttrBuf,pAlloc);
 	SyBlobInit(&sParser.sPubId,pAlloc);
 	SyBlobInit(&sParser.sSysId,pAlloc);
@@ -4972,6 +5232,7 @@ static xmlDocPtr Html5Run(
 	SyBlobRelease(&sIn);
 	SyBlobRelease(&sParser.sName);
 	SyBlobRelease(&sParser.sBuf);
+	SyBlobRelease(&sParser.sLastTxt);
 	SyBlobRelease(&sParser.sAttrBuf);
 	SyBlobRelease(&sParser.sPubId);
 	SyBlobRelease(&sParser.sSysId);
