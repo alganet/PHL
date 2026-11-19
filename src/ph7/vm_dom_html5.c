@@ -770,8 +770,13 @@ static int Html5EntPrefix(const char *zKey,int n)
  * with the template -- never a colgroup -- as the current node. */
 #define HTML5_M_TMPL_COLGROUP 13
 /* Marks a parked mode on the template stack: that template's content began
- * with a table tag, so the table modes are its own. */
+ * with a table tag, so the table modes are its own -- and which one it began
+ * in: `in table` (a caption, colgroup or row group), `in table body` (a row)
+ * or `in row` (a cell). */
 #define HTML5_TMPL_TABLE 0x100
+#define HTML5_TMPL_TBODY 0x200
+#define HTML5_TMPL_ROW   0x400
+#define HTML5_TMPL_KIND  0x700
 #define HTML5_M_IN_TEMPLATE  10
 /*
  * `in head noscript` cannot be answered from the open stack either: what it
@@ -2527,7 +2532,7 @@ static int Html5TableOpen(html5_parser *p)
 			/* the innermost open template is the last one parked */
 			sxu32 nT = SySetUsed(&p->sTmpl);
 			return nT > 0
-				&& (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_TABLE) != 0;
+				&& (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_KIND) != 0;
 		}
 		if( Html5Eq((const char *)apStack[n]->name,"table") ){
 			return 1;
@@ -3244,7 +3249,7 @@ static void Html5TemplateEnd(html5_parser *p)
 	n = SySetUsed(&p->sTmpl);
 	aMode = (int *)SySetBasePtr(&p->sTmpl);
 	if( n > 0 ){
-		p->iMode = aMode[n - 1] & ~HTML5_TMPL_TABLE;
+		p->iMode = aMode[n - 1] & ~HTML5_TMPL_KIND;
 		SySetPop(&p->sTmpl);
 	}else{
 		p->iMode = HTML5_M_IN_BODY;
@@ -4053,7 +4058,129 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
  * A `<tr>` needs a row-group above it and a `<td>` needs a row; the stack says
  * which of them the source already spelled.
  */
-static void Html5TableImplied(html5_parser *p,const char *zName)
+/* The nearest table element above the innermost template, or 0. */
+static const char *Html5TmplTableCtx(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *z = (const char *)apStack[n]->name;
+		if( Html5Eq(z,"template") ){
+			return 0;
+		}
+		if( Html5Eq(z,"td") || Html5Eq(z,"th") || Html5Eq(z,"tr") || Html5Eq(z,"tbody")
+		 || Html5Eq(z,"thead") || Html5Eq(z,"tfoot") || Html5Eq(z,"caption")
+		 || Html5Eq(z,"colgroup") ){
+			return z;
+		}
+	}
+	return 0;
+}
+/* Pop until the current node is one of the two names or the template. */
+static void Html5TmplClearTo(html5_parser *p,const char *zOne,const char *zTwo,const char *zThree)
+{
+	while( Html5Top(p) && Html5Top(p) != p->pFloor ){
+		const char *z = (const char *)Html5Top(p)->name;
+		if( Html5Eq(z,"template") || Html5Eq(z,"html") || (zOne && Html5Eq(z,zOne))
+		 || (zTwo && Html5Eq(z,zTwo)) || (zThree && Html5Eq(z,zThree)) ){
+			return;
+		}
+		Html5Pop(p);
+	}
+}
+/*
+ * A table start tag inside a template whose content is a table's: the
+ * table modes the spec runs there, with the template where the table would
+ * be -- the bound of every table scope, and no tbody or tr implied above it
+ * unless the mode the template began in asks for one. The mode is read off
+ * the nearest table element above the template, or else is the template's
+ * own. Answers 1 when the tag is dropped.
+ */
+static int Html5TmplTableStart(html5_parser *p,const char *zName,int iBase)
+{
+	int bCell = Html5Eq(zName,"td") || Html5Eq(zName,"th");
+	int bRow = Html5Eq(zName,"tr");
+	int bGroup = Html5Eq(zName,"tbody") || Html5Eq(zName,"thead") || Html5Eq(zName,"tfoot");
+	int nGuard;
+	if( !HTML5_IN(azHtml5NoTable,zName) ){
+		return 0;
+	}
+	for( nGuard = 0 ; nGuard < 12 ; ++nGuard ){
+		const char *zCtx = Html5TmplTableCtx(p);
+		if( zCtx && (Html5Eq(zCtx,"td") || Html5Eq(zCtx,"th")) ){
+			/* in cell: the cell closes and the tag is the row's */
+			const char *zCell = Html5Eq(zCtx,"td") ? "td" : "th";
+			Html5GenImplied(p,0);
+			Html5PopTo(p,zCell);
+			continue;
+		}
+		if( zCtx && Html5Eq(zCtx,"caption") ){
+			Html5PopTo(p,"caption");
+			continue;
+		}
+		if( zCtx && Html5Eq(zCtx,"colgroup") ){
+			if( Html5Eq(zName,"col") ){
+				return 0;
+			}
+			Html5PopTo(p,"colgroup");
+			continue;
+		}
+		if( (zCtx && Html5Eq(zCtx,"tr")) || (!zCtx && iBase == HTML5_TMPL_ROW) ){
+			/* in row */
+			Html5TmplClearTo(p,"tr",0,0);
+			if( bCell ){
+				return 0;
+			}
+			if( !zCtx ){
+				return 1;          /* no row in table scope */
+			}
+			Html5PopTo(p,"tr");
+			continue;
+		}
+		if( zCtx || iBase == HTML5_TMPL_TBODY ){
+			/* in table body */
+			Html5TmplClearTo(p,"tbody","thead","tfoot");
+			if( bRow ){
+				return 0;
+			}
+			if( bCell ){
+				xmlNodePtr pRow = Html5NewElem(p,"tr");
+				if( pRow == 0 ){
+					return 1;
+				}
+				Html5Push(p,pRow);
+				continue;
+			}
+			if( !zCtx ){
+				return 1;          /* no row group in table scope */
+			}
+			Html5Pop(p);
+			continue;
+		}
+		/* in table */
+		Html5TmplClearTo(p,0,0,0);
+		if( bRow || bCell ){
+			xmlNodePtr pGrp = Html5NewElem(p,"tbody");
+			if( pGrp == 0 ){
+				return 1;
+			}
+			Html5Push(p,pGrp);
+			continue;
+		}
+		if( Html5Eq(zName,"col") ){
+			xmlNodePtr pGrp = Html5NewElem(p,"colgroup");
+			if( pGrp == 0 ){
+				return 1;
+			}
+			Html5Push(p,pGrp);
+			return 0;
+		}
+		(void)bGroup;
+		return 0;
+	}
+	return 1;
+}
+static int Html5TableImplied(html5_parser *p,const char *zName)
 {
 	int bCell = Html5Eq(zName,"td") || Html5Eq(zName,"th");
 	int bRow = Html5Eq(zName,"tr");
@@ -4071,7 +4198,10 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 		int bTable = 0;
 		while( n-- > 0 ){
 			if( Html5Eq((const char *)apStack[n]->name,"template") ){
-				return;
+				sxu32 nT = SySetUsed(&p->sTmpl);
+				int iKind = nT > 0
+					? (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_KIND) : 0;
+				return iKind ? Html5TmplTableStart(p,zName,iKind) : 0;
 			}
 			if( Html5Eq((const char *)apStack[n]->name,"table") ){
 				bTable = 1;
@@ -4084,13 +4214,13 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 			}
 		}
 		if( !bTable ){
-			return;
+			return 0;
 		}
 	}
 	if( Html5Eq(zName,"col") ){
 		/* A `<col>` needs a column group the way a `<td>` needs a row. */
 		if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,"colgroup") ){
-			return;
+			return 0;
 		}
 		while( Html5Top(p) && Html5Top(p) != p->pFloor
 		 && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
@@ -4102,14 +4232,14 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 				Html5Push(p,pGrp);
 			}
 		}
-		return;
+		return 0;
 	}
 	if( bGroup || Html5Eq(zName,"caption") || Html5Eq(zName,"colgroup") ){
 		while( Html5Top(p) && Html5Top(p) != p->pFloor
 		 && !Html5Eq((const char *)Html5Top(p)->name,"table") ){
 			Html5Pop(p);
 		}
-		return;
+		return 0;
 	}
 	if( bRow || bCell ){
 		/*
@@ -4144,6 +4274,7 @@ static void Html5TableImplied(html5_parser *p,const char *zName)
 			}
 		}
 	}
+	return 0;
 }
 /*
  * A column group holds nothing but `<col>`, so anything else written while one
@@ -5020,7 +5151,10 @@ static int Html5Dispatch(html5_parser *p)
 		 */
 		if( p->iTok == HTML5_TOK_START && SySetUsed(&p->sTmpl) > 0
 		 && HTML5_IN(azHtml5NoTable,zName) ){
-			((int *)SySetBasePtr(&p->sTmpl))[SySetUsed(&p->sTmpl) - 1] |= HTML5_TMPL_TABLE;
+			((int *)SySetBasePtr(&p->sTmpl))[SySetUsed(&p->sTmpl) - 1] |=
+				Html5Eq(zName,"tr") ? HTML5_TMPL_TBODY
+				: (Html5Eq(zName,"td") || Html5Eq(zName,"th")) ? HTML5_TMPL_ROW
+				: HTML5_TMPL_TABLE;
 		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
@@ -5450,7 +5584,9 @@ static int Html5Dispatch(html5_parser *p)
 			break;
 		}
 		p->bFoster = !Html5TableOwns(p,zName);
-		Html5TableImplied(p,zName);
+		if( Html5TableImplied(p,zName) ){
+			break;
+		}
 		Html5BodyImplied(p,zName);
 		if( Html5Reconstructs(zName) ){
 			Html5Reconstruct(p);
