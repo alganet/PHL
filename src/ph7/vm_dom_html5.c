@@ -2724,6 +2724,11 @@ static void Html5RootStart(html5_parser *p,int bBody)
 	p->bFramesetOk = 0;
 	Html5AddAttrs(p,apStack[1]);
 }
+/* A tag a mode refuses: php's error at its name. */
+static void Html5TagErr(html5_parser *p,const char *zName)
+{
+	Html5Err(p,"tree",zName,p->iTokLine,p->iTokCol,p->iTokCol2);
+}
 /*
  * A detached copy of a formatting element: same name, same attributes, no
  * children.  Both the reconstruction and the adoption mint one, because the
@@ -4365,6 +4370,18 @@ static void Html5DoctypeMisplaced(html5_parser *p)
 	}
 	Html5Err(p,"tree",zName,p->iTokLine,p->iTokCol,p->iTokCol2);
 }
+/*
+ * A tag the two modes past a frameset refuse. lexbor answers a `</noframes>`
+ * with none open from the head's rules, under the head's name.
+ */
+static void Html5FramesetPastErr(html5_parser *p,const char *zName)
+{
+	if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"noframes") ){
+		Html5TagErr(p,"unexpected-closed-token-in-head-mode");
+	}else if( p->iTok == HTML5_TOK_START || p->iTok == HTML5_TOK_END ){
+		Html5TagErr(p,"unexpected-token");
+	}
+}
 static int Html5Dispatch(html5_parser *p)
 {
 	const char *zName = Html5TokName(p);
@@ -4779,6 +4796,9 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( p->iTok == HTML5_TOK_TEXT ){
 			Html5RunErr(p,"unexpected-token",FALSE);
+		}else if( p->iTok == HTML5_TOK_END
+		 || (p->iTok == HTML5_TOK_START && !Html5Eq(zName,"html")) ){
+			Html5TagErr(p,"unexpected-token");
 		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
@@ -4796,6 +4816,10 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( p->iTok == HTML5_TOK_TEXT ){
 			Html5RunErr(p,"unexpected-token",FALSE);
+		}else if( (p->iTok == HTML5_TOK_END && !Html5Eq(zName,"html"))
+		 || (p->iTok == HTML5_TOK_START && !Html5Eq(zName,"html")) ){
+			/* lexbor lets a second `</html>` through without one */
+			Html5TagErr(p,"unexpected-token");
 		}
 		p->iMode = HTML5_M_IN_BODY;
 		return 1;
@@ -4826,6 +4850,7 @@ static int Html5Dispatch(html5_parser *p)
 				Html5RootStart(p,FALSE);
 				return 0;
 			}
+			Html5TagErr(p,"unexpected-token");
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"noframes") ){
@@ -4833,6 +4858,8 @@ static int Html5Dispatch(html5_parser *p)
 			if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,
 					"noframes") ){
 				Html5Pop(p);
+			}else{
+				Html5TagErr(p,"unexpected-token");
 			}
 			return 0;
 		}
@@ -4843,6 +4870,7 @@ static int Html5Dispatch(html5_parser *p)
 			 * outermost is what leaves the mode.
 			 */
 			if( Html5Top(p) == p->pHtml ){
+				Html5TagErr(p,"unexpected-token");
 				return 0;
 			}
 			Html5Pop(p);
@@ -4851,6 +4879,9 @@ static int Html5Dispatch(html5_parser *p)
 				p->iMode = HTML5_M_AFTER_FRAMESET;
 			}
 			return 0;
+		}
+		if( p->iTok == HTML5_TOK_END ){
+			Html5TagErr(p,"unexpected-token");
 		}
 		return 0;
 	case HTML5_M_AFTER_FRAMESET:
@@ -4883,6 +4914,7 @@ static int Html5Dispatch(html5_parser *p)
 			p->iMode = HTML5_M_AFTER_AFTER_FRAMESET;
 			return 0;
 		}
+		Html5FramesetPastErr(p,zName);
 		return 0;
 	case HTML5_M_AFTER_AFTER_FRAMESET:
 		/* Past `</html>`: a comment is the document's, beside the root. */
@@ -4908,6 +4940,11 @@ static int Html5Dispatch(html5_parser *p)
 			Html5Pop(p);
 			return 0;
 		}
+		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"html") ){
+			Html5TagErr(p,"no-body-element-in-scope");
+			return 0;
+		}
+		Html5FramesetPastErr(p,zName);
 		return 0;
 	default:
 		break;
