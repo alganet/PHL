@@ -834,6 +834,7 @@ struct html5_parser {
 	SySet sAttr;
 	int bSelfClose;
 	int bTextTok;                  /* the token is an armed element's TEXT     */
+	xmlNodePtr pTextEl;            /* the RCDATA/RAWTEXT element that armed it */
 	int bFoster;                   /* this token's content leaves the table    */
 	int bFramesetOk;               /* may a `<frameset>` still replace the body */
 	int bHtmlRules;  /* this token skips the namespace question exactly once */
@@ -3170,8 +3171,10 @@ static xmlNodePtr Html5InsertStart(html5_parser *p)
 	Html5Push(p,pEl);
 	if( HTML5_IN(azHtml5Rcdata,zName) ){
 		p->iText = HTML5_TEXT_RCDATA;
+		p->pTextEl = pEl;
 	}else if( HTML5_IN(azHtml5Raw,zName) ){
 		p->iText = HTML5_TEXT_RAW;
+		p->pTextEl = pEl;
 	}else if( Html5Eq(zName,"plaintext") ){
 		p->iText = HTML5_TEXT_PLAIN;
 	}
@@ -4555,6 +4558,20 @@ static int Html5Dispatch(html5_parser *p)
 	if( p->bTextTok ){
 		Html5InsertText(p);
 		return 0;
+	}
+	/*
+	 * ...and the end tag the tokenizer stops that text at closes the element
+	 * in every mode, the spec's `text` mode being one no other mode answers
+	 * for: a template's content mode dropped it, so a `<title>` first in a
+	 * template took in everything after it.
+	 */
+	if( p->pTextEl ){
+		xmlNodePtr pEl = p->pTextEl;
+		p->pTextEl = 0;
+		if( p->iTok == HTML5_TOK_END && Html5Top(p) == pEl ){
+			Html5Pop(p);
+			return 0;
+		}
 	}
 	/*
 	 * Foreign content is decided before the insertion mode, not inside it: the
