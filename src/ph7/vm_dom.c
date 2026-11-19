@@ -2494,6 +2494,16 @@ static const char * DomGivenName(ph7_value *pVal,char *zBuf,sxu32 nBuf)
 	}
 	return ph7_type_name(pVal);
 }
+/* ...and php's VALUE name (zend_zval_value_name) for the doors that check a type
+ * by hand: a boolean is `true`/`false` there, while the union-typed doors above
+ * keep zend's type name, `bool`. */
+static const char * DomGivenValueName(ph7_value *pVal,char *zBuf,sxu32 nBuf)
+{
+	if( pVal && (pVal->iFlags & (MEMOBJ_BOOL|MEMOBJ_OBJ)) == MEMOBJ_BOOL ){
+		return pVal->x.iVal ? "true" : "false";
+	}
+	return DomGivenName(pVal,zBuf,nBuf);
+}
 /*
  * Which of the two node trees the receiver belongs to, as the base class every
  * argument must be under.  php declares these methods TWICE -- once on the 2004
@@ -13883,12 +13893,22 @@ static void DomTokUpdate(xmlNodePtr pNode,SyBlob *pSet)
  * and whitespace refusals are php's DOMExceptions under its level-2 codes; a
  * NUL is its ValueError, and each argument is screened whole before the next.
  */
-static int DomTokScreen(ph7_context *pCtx,const char *zMethod,int iFrom,int nArg,ph7_value **apArg)
+static int DomTokScreen(ph7_context *pCtx,const char *zMethod,int bVariadic,int iFrom,int nArg,ph7_value **apArg)
 {
 	int i;
 	for( i = iFrom ; i < nArg ; ++i ){
 		int nTok = 0,j;
-		const char *zTok = ph7_value_to_string(apArg[i],&nTok);
+		const char *zTok;
+		if( bVariadic && (apArg[i]->iFlags & MEMOBJ_STRING) == 0 ){
+			/* add()/remove() take their tokens as a bare variadic and check each
+			 * one's type by hand -- php coerces nothing there, strict_types or
+			 * not, where the named parameters of toggle()/replace() coerce */
+			char zBuf[128];
+			return PH7_VmThrowException(pCtx,"TypeError",
+				"Dom\\TokenList::%s(): Argument #%d must be of type string, %s given",
+				zMethod,i + 1,DomGivenValueName(apArg[i],zBuf,sizeof(zBuf)));
+		}
+		zTok = ph7_value_to_string(apArg[i],&nTok);
 		/* each argument is screened in turn, a NUL first -- php's variadic
 		 * parameters carry no name into the message */
 		if( nTok != (int)SyStrlen(zTok) ){
@@ -13978,7 +13998,7 @@ DOM_METHOD(vm_builtin_DomTokenList_add)
 	xmlNodePtr pNode = DomTokNode(pThis);
 	SyBlob sSet;
 	int i;
-	if( DomTokScreen(pCtx,"add",0,nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"add",1,0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	DomTokSet(pCtx->pVm,pNode,&sSet);
@@ -13999,7 +14019,7 @@ DOM_METHOD(vm_builtin_DomTokenList_remove)
 	SyBlob sRaw,sSet;
 	const char *zTok,*zRaw;
 	int nTok,iOff = 0,nRaw;
-	if( DomTokScreen(pCtx,"remove",0,nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"remove",1,0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	DomTokValue(pCtx->pVm,pNode,&sRaw);
@@ -14036,7 +14056,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 	SyBlob sSet;
 	int nTok = 0,bHas,bForce = 0,bHasForce = 0;
 	const char *zTok;
-	if( DomTokScreen(pCtx,"toggle",0,nArg > 1 ? 1 : nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"toggle",0,0,nArg > 1 ? 1 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	zTok = nArg > 0 ? ph7_value_to_string(apArg[0],&nTok) : "";
@@ -14086,7 +14106,7 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 	SyBlob sSet,sOut;
 	const char *zOld,*zNew,*zCur;
 	int nOld = 0,nNew = 0,nCur,iOff = 0;
-	if( DomTokScreen(pCtx,"replace",0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"replace",0,0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	zOld = nArg > 0 ? ph7_value_to_string(apArg[0],&nOld) : "";
