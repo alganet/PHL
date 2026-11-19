@@ -2695,6 +2695,32 @@ static void Html5AddAttrs(html5_parser *p,xmlNodePtr pEl)
 	}
 }
 /*
+ * An `<html>` or `<body>` start tag the body's rules take (every mode but the
+ * first two, foreign content and a frameset's `<body>` hands them there): a
+ * parse error at its name, and, outside a template, the attributes the open
+ * root -- or the open body, the stack's second element -- does not have yet.
+ */
+static void Html5RootStart(html5_parser *p,int bBody)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	Html5Err(p,"tree","unexpected-token",p->iTokLine,p->iTokCol,p->iTokCol2);
+	if( SySetUsed(&p->sTmpl) > 0 ){
+		return;
+	}
+	if( !bBody ){
+		if( p->pHtml ){
+			Html5AddAttrs(p,p->pHtml);
+		}
+		return;
+	}
+	if( SySetUsed(&p->sOpen) < 2 || p->pFloor
+	 || !Html5Eq((const char *)apStack[1]->name,"body") ){
+		return;
+	}
+	p->bFramesetOk = 0;
+	Html5AddAttrs(p,apStack[1]);
+}
+/*
  * A detached copy of a formatting element: same name, same attributes, no
  * children.  Both the reconstruction and the adoption mint one, because the
  * spec builds them from the TOKEN the original was created for and the token
@@ -4416,6 +4442,7 @@ static int Html5Dispatch(html5_parser *p)
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		/*
@@ -4451,6 +4478,7 @@ static int Html5Dispatch(html5_parser *p)
 			Html5SplitLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"template") ){
@@ -4511,11 +4539,7 @@ static int Html5Dispatch(html5_parser *p)
 			Html5SplitLeadingSpace(p);
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
-			/* `in body` rules, which for an `<html>` already open is the
-			 * attributes it did not have yet. */
-			if( p->pHtml ){
-				Html5AddAttrs(p,p->pHtml);
-			}
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_START
@@ -4574,6 +4598,7 @@ static int Html5Dispatch(html5_parser *p)
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		/*
@@ -4717,8 +4742,8 @@ static int Html5Dispatch(html5_parser *p)
 				Html5InsertStart(p);
 				return 0;
 			}
-			if( Html5Eq(zName,"html") && p->pHtml ){
-				Html5AddAttrs(p,p->pHtml);
+			if( Html5Eq(zName,"html") ){
+				Html5RootStart(p,FALSE);
 				return 0;
 			}
 			return 0;
@@ -4761,8 +4786,8 @@ static int Html5Dispatch(html5_parser *p)
 			Html5InsertStart(p);
 			return 0;
 		}
-		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") && p->pHtml ){
-			Html5AddAttrs(p,p->pHtml);
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"noframes")
@@ -4786,8 +4811,8 @@ static int Html5Dispatch(html5_parser *p)
 			Html5InsertStart(p);
 			return 0;
 		}
-		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") && p->pHtml ){
-			Html5AddAttrs(p,p->pHtml);
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			Html5RootStart(p,FALSE);
 			return 0;
 		}
 		if( p->iTok == HTML5_TOK_END && Html5Eq(zName,"noframes")
@@ -4848,6 +4873,7 @@ static int Html5Dispatch(html5_parser *p)
 		if( Html5Eq(zName,"body") && SySetUsed(&p->sTmpl) > 0 ){
 			/* A `<body>` start tag inside a template has no body to merge
 			 * its attributes into and does not open one; it is dropped. */
+			Html5RootStart(p,TRUE);
 			break;
 		}
 		if( Html5Eq(zName,"frameset") ){
@@ -4882,9 +4908,7 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( Html5Eq(zName,"html") || Html5Eq(zName,"body") ){
 			/* A second `<body>` merges its attributes and shuts the door. */
-			if( Html5Eq(zName,"body") ){
-				p->bFramesetOk = 0;
-			}
+			Html5RootStart(p,Html5Eq(zName,"body"));
 			break;
 		}
 		/*
