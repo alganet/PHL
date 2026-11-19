@@ -13879,15 +13879,22 @@ static void DomTokUpdate(xmlNodePtr pNode,SyBlob *pSet)
 }
 /*
  * Every token a mutator is GIVEN is screened first, and the whole argument
- * list before any of it is applied -- `add('ok','')` adds nothing. The two
- * refusals are php's, under the level-2 codes its own DOMException carries.
+ * list before any of it is applied -- `add('ok','')` adds nothing. The empty
+ * and whitespace refusals are php's DOMExceptions under its level-2 codes; a
+ * NUL is its ValueError, and each argument is screened whole before the next.
  */
-static int DomTokScreen(ph7_context *pCtx,int iFrom,int nArg,ph7_value **apArg)
+static int DomTokScreen(ph7_context *pCtx,const char *zMethod,int iFrom,int nArg,ph7_value **apArg)
 {
 	int i;
 	for( i = iFrom ; i < nArg ; ++i ){
 		int nTok = 0,j;
 		const char *zTok = ph7_value_to_string(apArg[i],&nTok);
+		/* each argument is screened in turn, a NUL first -- php's variadic
+		 * parameters carry no name into the message */
+		if( nTok != (int)SyStrlen(zTok) ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"Dom\\TokenList::%s(): Argument #%d must not contain any null bytes",zMethod,i + 1);
+		}
 		if( nTok < 1 ){
 			return DomThrowSentence(pCtx,DOM_ERR_SYNTAX,
 				"The empty string is not a valid token");
@@ -13971,7 +13978,7 @@ DOM_METHOD(vm_builtin_DomTokenList_add)
 	xmlNodePtr pNode = DomTokNode(pThis);
 	SyBlob sSet;
 	int i;
-	if( DomTokScreen(pCtx,0,nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"add",0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	DomTokSet(pCtx->pVm,pNode,&sSet);
@@ -13992,7 +13999,7 @@ DOM_METHOD(vm_builtin_DomTokenList_remove)
 	SyBlob sRaw,sSet;
 	const char *zTok,*zRaw;
 	int nTok,iOff = 0,nRaw;
-	if( DomTokScreen(pCtx,0,nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"remove",0,nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	DomTokValue(pCtx->pVm,pNode,&sRaw);
@@ -14029,7 +14036,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 	SyBlob sSet;
 	int nTok = 0,bHas,bForce = 0,bHasForce = 0;
 	const char *zTok;
-	if( DomTokScreen(pCtx,0,nArg > 1 ? 1 : nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"toggle",0,nArg > 1 ? 1 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	zTok = nArg > 0 ? ph7_value_to_string(apArg[0],&nTok) : "";
@@ -14079,7 +14086,7 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 	SyBlob sSet,sOut;
 	const char *zOld,*zNew,*zCur;
 	int nOld = 0,nNew = 0,nCur,iOff = 0;
-	if( DomTokScreen(pCtx,0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
+	if( DomTokScreen(pCtx,"replace",0,nArg > 2 ? 2 : nArg,apArg) != PH7_OK ){
 		return PH7_OK;
 	}
 	zOld = nArg > 0 ? ph7_value_to_string(apArg[0],&nOld) : "";
@@ -21256,6 +21263,13 @@ static int DomSetTokProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int
 		return DOM_SET_UNKNOWN;
 	}
 	if( DomWriteText(pCtx,"Dom\\TokenList","value","string",pVal,&sVal,pRc) == 0 ){
+		return DOM_SET_DONE;
+	}
+	if( SyBlobLength(&sVal) > 0
+	 && SyStrlen((const char *)SyBlobData(&sVal)) != SyBlobLength(&sVal) ){
+		/* (the terminator sits past the counted length) */
+		SyBlobRelease(&sVal);
+		*pRc = PH7_VmThrowException(pCtx,"ValueError","Value must not contain any null bytes");
 		return DOM_SET_DONE;
 	}
 	if( pNode ){
