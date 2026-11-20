@@ -31,6 +31,8 @@
 #include <netinet/tcp.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <arpa/nameser.h>
+#include <resolv.h>
 #endif
 
 /*
@@ -1301,6 +1303,186 @@ PH7_PRIVATE int PH7_builtin_gethostbynamel(ph7_context *pCtx,int nArg,ph7_value 
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
+#ifndef __WINNT__
+/*
+ * The DNS record family: checkdnsrr()/getmxrr() and their dns_* aliases. php
+ * asks the system resolver (res_search: the search domains and options of
+ * resolv.conf apply) and reads the raw answer; so does this. Record types are
+ * named by their numbers so no BIND compatibility macro is needed (macOS keeps
+ * T_MX behind one). Not on Windows, where php asks DnsQuery() instead.
+ */
+#define PH7_DNS_C_IN    1
+#define PH7_DNS_T_MX   15
+#define PH7_DNS_ANSWER 65536   /* php's own answer buffer is 64K too */
+static const struct { const char *zName; int iType; } aDnsCheckType[] = {
+	{ "A", 1 }, { "MX", 15 }, { "NS", 2 }, { "SOA", 6 }, { "PTR", 12 },
+	{ "CNAME", 5 }, { "AAAA", 28 }, { "A6", 38 }, { "SRV", 33 }, { "NAPTR", 35 },
+	{ "TXT", 16 }, { "ANY", 255 }, { "CAA", 257 },
+};
+/* Run one query: the answer's length, or -1 when there is none (NXDOMAIN, no
+ * server, a refused name). */
+static int PH7_DnsQuery(const char *zHost,int iType,unsigned char *zAns,int nAns)
+{
+	PH7_NetEnsureInit();
+	return res_search(zHost,PH7_DNS_C_IN,iType,zAns,nAns);
+}
+static unsigned int PH7_DnsGet16(const unsigned char *z)
+{
+	return ((unsigned int)z[0] << 8) | (unsigned int)z[1];
+}
+/* Step past the question section: a pointer to the first answer, or 0. */
+static const unsigned char * PH7_DnsAnswers(const unsigned char *zAns,const unsigned char *zEnd)
+{
+	const unsigned char *z = zAns + 12;           /* the fixed header */
+	unsigned int nQ = PH7_DnsGet16(zAns + 4);
+	char zName[1025];
+	while( nQ-- > 0 ){
+		int n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 1);
+		if( n < 0 || z + n + 4 > zEnd ){
+			return 0;
+		}
+		z += n + 4;                               /* the name, its type and class */
+	}
+	return z;
+}
+/*
+ * bool checkdnsrr(string $hostname, string $type = "MX")
+ *  Whether the name has at least one record of that type: the answer's
+ *  ANCOUNT, whatever the records are.
+ */
+PH7_PRIVATE int PH7_builtin_checkdnsrr(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	int nHost = 0,nType = 2,iType = -1;
+	const char *zHost = nArg > 0 ? ph7_value_to_string(apArg[0],&nHost) : "";
+	const char *zType = nArg > 1 ? ph7_value_to_string(apArg[1],&nType) : "MX";
+	unsigned char *zAns;
+	sxu32 i;
+	int n;
+	if( nHost == 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError","%s(): Argument #1 ($hostname) must not be empty",
+			ph7_function_name(pCtx));
+	}
+	for( i = 0 ; i < SX_ARRAYSIZE(aDnsCheckType) ; ++i ){
+		if( (int)SyStrlen(aDnsCheckType[i].zName) == nType
+		 && SyStrnicmp(zType,aDnsCheckType[i].zName,(sxu32)nType) == 0 ){
+			iType = aDnsCheckType[i].iType;
+			break;
+		}
+	}
+	if( iType < 0 ){
+		return PH7_VmThrowException(pCtx,"ValueError","%s(): Argument #2 ($type) must be a valid DNS record type",
+			ph7_function_name(pCtx));
+	}
+	zAns = (unsigned char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,PH7_DNS_ANSWER);
+	if( zAns == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	n = PH7_DnsQuery(zHost,iType,zAns,PH7_DNS_ANSWER);
+	ph7_result_bool(pCtx,n >= 12 && PH7_DnsGet16(zAns + 6) != 0);
+	SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
+	return PH7_OK;
+}
+/*
+ * bool getmxrr(string $hostname, array &$hosts, array &$weights = null)
+ *  The MX records' exchanges into $hosts and their preferences into $weights,
+ *  in the answer's order (php does not sort them); true when there is one.
+ *  Both arrays are emptied first -- $weights only when it was passed.
+ */
+PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	int nHost = 0;
+	const char *zHost = nArg > 0 ? ph7_value_to_string(apArg[0],&nHost) : "";
+	ph7_value *pHosts = nArg > 1 ? apArg[1] : 0;
+	ph7_value *pWeights = nArg > 2 ? apArg[2] : 0;
+	unsigned char *zAns;
+	const unsigned char *z,*zEnd;
+	unsigned int nAn;
+	int n,nFound = 0;
+	char zName[1025];
+	ph7_value sHosts,sWeights;
+	/* php's zend_try_array_init: both emptied before any work */
+	if( pHosts && !PH7_VmArrayInitArgByRef(pCtx,pHosts) ){
+		return PH7_OK;
+	}
+	if( pWeights && !PH7_VmArrayInitArgByRef(pCtx,pWeights) ){
+		return PH7_OK;
+	}
+	if( nHost == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_MemObjInit(pCtx->pVm,&sHosts);
+	PH7_MemObjInit(pCtx->pVm,&sWeights);
+	PH7_MemObjToHashmap(&sHosts);
+	PH7_MemObjToHashmap(&sWeights);
+	zAns = (unsigned char *)SyMemBackendAlloc(&pCtx->pVm->sAllocator,PH7_DNS_ANSWER);
+	if( zAns == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	n = PH7_DnsQuery(zHost,PH7_DNS_T_MX,zAns,PH7_DNS_ANSWER);
+	if( n < 12 ){
+		SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
+		PH7_MemObjRelease(&sHosts);
+		PH7_MemObjRelease(&sWeights);
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	if( n > PH7_DNS_ANSWER ){
+		n = PH7_DNS_ANSWER;   /* a truncated answer: what fits */
+	}
+	zEnd = zAns + n;
+	nAn = PH7_DnsGet16(zAns + 6);
+	z = PH7_DnsAnswers(zAns,zEnd);
+	while( z && nAn-- > 0 && z < zEnd ){
+		unsigned int iType,nRd,iPref;
+		int k = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 1);
+		if( k < 0 || z + k + 10 > zEnd ){
+			break;
+		}
+		z += k;
+		iType = PH7_DnsGet16(z);
+		nRd = PH7_DnsGet16(z + 8);               /* past type, class and ttl */
+		z += 10;
+		if( z + nRd > zEnd ){
+			break;
+		}
+		if( iType != PH7_DNS_T_MX || nRd < 3 ){
+			z += nRd;
+			continue;
+		}
+		iPref = PH7_DnsGet16(z);
+		k = dn_expand(zAns,zEnd,z + 2,zName,(int)sizeof(zName) - 1);
+		if( k < 0 ){
+			break;
+		}
+		z += nRd;
+		{
+			ph7_value sVal;
+			PH7_MemObjInitFromString(pCtx->pVm,&sVal,0);
+			PH7_MemObjStringAppend(&sVal,zName,(sxu32)SyStrlen(zName));
+			ph7_array_add_elem(&sHosts,0,&sVal);
+			PH7_MemObjRelease(&sVal);
+			PH7_MemObjInitFromInt(pCtx->pVm,&sVal,(sxi64)iPref);
+			ph7_array_add_elem(&sWeights,0,&sVal);
+			PH7_MemObjRelease(&sVal);
+		}
+		nFound++;
+	}
+	SyMemBackendFree(&pCtx->pVm->sAllocator,zAns);
+	if( pHosts ){
+		PH7_VmStoreArgByRef(pCtx->pVm,pHosts,&sHosts);
+	}
+	if( pWeights ){
+		PH7_VmStoreArgByRef(pCtx->pVm,pWeights,&sWeights);
+	}
+	PH7_MemObjRelease(&sHosts);
+	PH7_MemObjRelease(&sWeights);
+	ph7_result_bool(pCtx,nFound > 0);
+	return PH7_OK;
+}
+#endif /* !__WINNT__ */
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

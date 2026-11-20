@@ -6997,6 +6997,13 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"gethostbyaddr",  PH7_builtin_gethostbyaddr },
 		{"gethostbyname",  PH7_builtin_gethostbyname },
 		{"gethostbynamel", PH7_builtin_gethostbynamel },
+#ifndef __WINNT__
+		/* the DNS record pair, with php's two aliases */
+		{"checkdnsrr",       PH7_builtin_checkdnsrr },
+		{"dns_check_record", PH7_builtin_checkdnsrr },
+		{"getmxrr",          PH7_builtin_getmxrr },
+		{"dns_get_mx",       PH7_builtin_getmxrr },
+#endif
 		{"net_get_interfaces", PH7_builtin_net_get_interfaces },
 		{"getservbyname",    PH7_builtin_getservbyname },
 		{"getservbyport",    PH7_builtin_getservbyport },

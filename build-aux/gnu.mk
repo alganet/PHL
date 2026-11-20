@@ -54,9 +54,9 @@ full_OPT_CFLAGS     = -O3
 tiny_OPT_CFLAGS     = -Oz
 coverage_OPT_CFLAGS = -O0 -fprofile-arcs -ftest-coverage
 
-full_LDFLAGS = -lm -lpthread $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS)
+full_LDFLAGS = -lm -lpthread -lresolv $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS)
 tiny_LDFLAGS =
-coverage_LDFLAGS = -lm -lpthread $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) -fprofile-arcs -ftest-coverage
+coverage_LDFLAGS = -lm -lpthread -lresolv $(PCRE2_LIBS) $(LIBXML2_LIBS) $(SQLITE3_LIBS) $(CURL_LIBS) $(ZLIB_LIBS) $(OPENSSL_LIBS) -fprofile-arcs -ftest-coverage
 
 PH7_DEFINES = $($(MODE)_DEFINES)
 MODE_EXTRA_CFLAGS = $($(MODE)_EXTRA_CFLAGS)

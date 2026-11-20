@@ -1329,6 +1329,8 @@ static sxu32 GenStateByRefBuiltinMask(SyString *pName)
 		{ "stream_socket_recvfrom",22, 1u<<3 },            /* &$address (apArg[3]) */
 		{ "proc_open",              9, 1u<<2 },  /* &$pipes (apArg[2]) */
 		{ "exec",                   4, (1u<<1)|(1u<<2) },  /* &$output, &$result_code */
+		{ "getmxrr",                7, (1u<<1)|(1u<<2) },  /* &$hosts, &$weights */
+		{ "dns_get_mx",            10, (1u<<1)|(1u<<2) },  /* &$hosts, &$weights */
 		{ "system",                 6, 1u<<1 },  /* &$result_code (apArg[1]) */
 		{ "passthru",               8, 1u<<1 },  /* &$result_code (apArg[1]) */
 		/* A by-ref VARIADIC tail: every actual from the third on is one of
