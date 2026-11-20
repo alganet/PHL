@@ -1965,12 +1965,79 @@ static void Html5BogusComment(html5_parser *p)
  * Unlike the data state, these states do not DROP a NUL: the spec replaces it
  * with U+FFFD here, and the byte is observable in the text node that results.
  */
+/* Does the input at nAhead spell `script` (any case) followed by whitespace,
+ * `/` or `>` -- the word the script escape states turn on? */
+static int Html5ScriptWordAt(html5_parser *p,sxu32 nAhead)
+{
+	static const char zWord[] = "script";
+	sxu32 i;
+	int d;
+	for( i = 0 ; i < 6 ; ++i ){
+		d = Html5Peek(p,nAhead + i);
+		if( d < 0 || Html5Lower(d) != zWord[i] ){
+			return 0;
+		}
+	}
+	d = Html5Peek(p,nAhead + 6);
+	return d == '/' || d == '>' || Html5IsSpace(d);
+}
 static void Html5ReadText(html5_parser *p,const char *zEnd,int bRcdata)
 {
+	/* Script data's escape states: `<!--` escapes it, a `<script` inside
+	 * that DOUBLE-escapes it, and while double-escaped a `</script` only
+	 * steps back out to escaped instead of ending the element; `-->` (any
+	 * run of dashes before the `>`) returns to plain script data. */
+	int bScript = zEnd && !bRcdata && Html5Eq(zEnd,"script");
+	int iEsc = 0;          /* 0 script data, 1 escaped, 2 double-escaped */
+	int nDash = 0;         /* consecutive dashes just read while escaped */
 	for(;;){
 		int c = Html5Peek(p,0);
 		if( c < 0 ){
 			break;
+		}
+		if( bScript ){
+			if( iEsc == 0 && c == '<' && Html5Peek(p,1) == '!'
+			 && Html5Peek(p,2) == '-' && Html5Peek(p,3) == '-' ){
+				Html5PutByte(&p->sBuf,Html5Read(p));
+				Html5PutByte(&p->sBuf,Html5Read(p));
+				Html5PutByte(&p->sBuf,Html5Read(p));
+				Html5PutByte(&p->sBuf,Html5Read(p));
+				iEsc = 1;
+				nDash = 2;
+				continue;
+			}
+			if( iEsc ){
+				if( c == '-' ){
+					nDash++;
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					continue;
+				}
+				if( c == '>' && nDash >= 2 ){
+					iEsc = 0;
+					nDash = 0;
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					continue;
+				}
+				nDash = 0;
+				if( c == '<' && iEsc == 1 && Html5ScriptWordAt(p,1) ){
+					iEsc = 2;
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					continue;
+				}
+				if( c == '<' && iEsc == 2 && Html5Peek(p,1) == '/' && Html5ScriptWordAt(p,2) ){
+					iEsc = 1;
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					continue;
+				}
+				if( iEsc == 2 ){
+					if( c == 0 ){
+						Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+					}
+					Html5PutByte(&p->sBuf,Html5Read(p));
+					continue;
+				}
+			}
 		}
 		if( zEnd && c == '<' && Html5Peek(p,1) == '/' ){
 			sxu32 n = (sxu32)SyStrlen(zEnd);
