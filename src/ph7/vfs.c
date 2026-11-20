@@ -7003,6 +7003,7 @@ PH7_PRIVATE sxi32 PH7_RegisterIORoutine(ph7_vm *pVm)
 		{"dns_check_record", PH7_builtin_checkdnsrr },
 		{"getmxrr",          PH7_builtin_getmxrr },
 		{"dns_get_mx",       PH7_builtin_getmxrr },
+		{"dns_get_record",   PH7_builtin_dns_get_record },
 #endif
 		{"net_get_interfaces", PH7_builtin_net_get_interfaces },
 		{"getservbyname",    PH7_builtin_getservbyname },

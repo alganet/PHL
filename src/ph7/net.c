@@ -1482,7 +1482,474 @@ PH7_PRIVATE int PH7_builtin_getmxrr(ph7_context *pCtx,int nArg,ph7_value **apArg
 	ph7_result_bool(pCtx,nFound > 0);
 	return PH7_OK;
 }
+/* php's DNS_* bits, the order its type-by-type loop asks them in, and the
+ * record type each one names. */
+#define PH7_DNS_ANY_BIT 0x10000000
+#define PH7_DNS_ALL_BITS 0x0F00F833
+static const struct { int iBit; int iType; } aDnsLoop[] = {
+	{ 0x00000001, 1 },   /* A */
+	{ 0x00000002, 2 },   /* NS */
+	{ 0x00000010, 5 },   /* CNAME */
+	{ 0x00000020, 6 },   /* SOA */
+	{ 0x00000800, 12 },  /* PTR */
+	{ 0x00001000, 13 },  /* HINFO */
+	{ 0x00004000, 15 },  /* MX */
+	{ 0x00008000, 16 },  /* TXT */
+	{ 0x08000000, 28 },  /* AAAA */
+	{ 0x02000000, 33 },  /* SRV */
+	{ 0x04000000, 35 },  /* NAPTR */
+	{ 0x01000000, 38 },  /* A6 */
+	{ 0x00002000, 257 }, /* CAA */
+};
+static void PH7_DnsAddStr(ph7_value *pRec,const char *zKey,const char *z,int n)
+{
+	ph7_value sVal;
+	PH7_MemObjInitFromString(pRec->pVm,&sVal,0);
+	PH7_MemObjStringAppend(&sVal,z,(sxu32)(n < 0 ? (int)SyStrlen(z) : n));
+	ph7_array_add_strkey_elem(pRec,zKey,&sVal);
+	PH7_MemObjRelease(&sVal);
+}
+static void PH7_DnsAddInt(ph7_value *pRec,const char *zKey,sxi64 iVal)
+{
+	ph7_value sVal;
+	PH7_MemObjInitFromInt(pRec->pVm,&sVal,iVal);
+	ph7_array_add_strkey_elem(pRec,zKey,&sVal);
+	PH7_MemObjRelease(&sVal);
+}
+/* php's own IPv6 text (not inet_ntop's): the FIRST run of zero groups is the
+ * one written `::`, however short. nGroup groups are read from z; a leading
+ * half-group (an A6 record's partial short) arrives through iPartial >= 0. */
+static void PH7_DnsV6Text(char *zOut,int nOut,const unsigned char *z,int nGroup,
+	int bBreakFirst,int iPartial)
+{
+	char *p = zOut;
+	int bHave = 0,bIn = 0,i;
+	char *zEnd = zOut + nOut - 8;
+	if( bBreakFirst ){
+		bHave = bIn = 1;
+		*p++ = ':';
+	}
+	for( i = (iPartial >= 0 ? -1 : 0) ; i < nGroup && p < zEnd ; ++i ){
+		unsigned int s = i < 0 ? (unsigned int)iPartial : (((unsigned int)z[2*i] << 8) | z[2*i+1]);
+		if( s != 0 ){
+			if( p > zOut ){
+				bIn = 0;
+				*p++ = ':';
+			}
+			p += SyBufferFormat(p,(sxu32)(zEnd - p),"%x",s);
+		}else if( !bHave ){
+			bHave = bIn = 1;
+			*p++ = ':';
+		}else if( !bIn ){
+			*p++ = ':';
+			*p++ = '0';
+		}
+	}
+	if( bHave && bIn ){
+		*p++ = ':';
+	}
+	*p = 0;
+}
+/*
+ * One resource record at z: the pointer past it, or 0 when it cannot be read
+ * (and the caller stops). A record of another type than iWant (unless that is
+ * ANY) is stepped over; one of a type php does not render is too. *pbMade says
+ * whether pRec (an array) now holds a record.
+ */
+static const unsigned char * PH7_DnsParseRR(ph7_vm *pVm,const unsigned char *zAns,
+	const unsigned char *zEnd,const unsigned char *z,int iWant,int bStore,int bRaw,
+	ph7_value *pRec,int *pbMade)
+{
+	char zName[1025];
+	unsigned int iType,nRd;
+	sxu32 iTtl;
+	const unsigned char *zRd;
+	int n;
+	*pbMade = 0;
+	n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+	if( n < 0 ){
+		return 0;
+	}
+	z += n;
+#define DNS_NEED(N) if( z + (N) > zEnd ){ return 0; }
+	DNS_NEED(10);
+	iType = PH7_DnsGet16(z);
+	iTtl = ((sxu32)z[4] << 24) | ((sxu32)z[5] << 16) | ((sxu32)z[6] << 8) | (sxu32)z[7];
+	nRd = PH7_DnsGet16(z + 8);
+	z += 10;
+	DNS_NEED(nRd);
+	if( nRd == 0 ){
+		return 0;       /* php stops at a record with no data */
+	}
+	if( iWant != 255 && (int)iType != iWant ){
+		return z + nRd;
+	}
+	if( !bStore ){
+		return z + nRd;
+	}
+	zRd = z;
+	PH7_MemObjInit(pVm,pRec);
+	PH7_MemObjToHashmap(pRec);
+	PH7_DnsAddStr(pRec,"host",zName,-1);
+	PH7_DnsAddStr(pRec,"class","IN",2);
+	PH7_DnsAddInt(pRec,"ttl",(sxi64)iTtl);
+	*pbMade = 1;
+	if( bRaw ){
+		PH7_DnsAddInt(pRec,"type",(sxi64)iType);
+		PH7_DnsAddStr(pRec,"data",(const char *)z,(int)nRd);
+		return z + nRd;
+	}
+	switch( iType ){
+	case 1:  /* A */
+		DNS_NEED(4);
+		PH7_DnsAddStr(pRec,"type","A",-1);
+		SyBufferFormat(zName,sizeof(zName),"%d.%d.%d.%d",z[0],z[1],z[2],z[3]);
+		PH7_DnsAddStr(pRec,"ip",zName,-1);
+		return z + nRd;
+	case 15: /* MX */
+	case 5:  /* CNAME */
+	case 2:  /* NS */
+	case 12: /* PTR */
+		if( iType == 15 ){
+			DNS_NEED(2);
+			PH7_DnsAddStr(pRec,"type","MX",-1);
+			PH7_DnsAddInt(pRec,"pri",(sxi64)PH7_DnsGet16(z));
+			z += 2;
+		}else{
+			PH7_DnsAddStr(pRec,"type",iType == 5 ? "CNAME" : (iType == 2 ? "NS" : "PTR"),-1);
+		}
+		n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+		if( n < 0 ){
+			return 0;
+		}
+		PH7_DnsAddStr(pRec,"target",zName,-1);
+		return z + n;
+	case 13: /* HINFO */
+		PH7_DnsAddStr(pRec,"type","HINFO",-1);
+		DNS_NEED(1); n = z[0]; z++; DNS_NEED(n);
+		PH7_DnsAddStr(pRec,"cpu",(const char *)z,n); z += n;
+		DNS_NEED(1); n = z[0]; z++; DNS_NEED(n);
+		PH7_DnsAddStr(pRec,"os",(const char *)z,n); z += n;
+		return z;
+	case 257: /* CAA */
+		PH7_DnsAddStr(pRec,"type","CAA",-1);
+		DNS_NEED(1);
+		PH7_DnsAddInt(pRec,"flags",(sxi64)z[0]); z++;
+		DNS_NEED(1); n = z[0]; z++; DNS_NEED(n);
+		PH7_DnsAddStr(pRec,"tag",(const char *)z,n); z += n;
+		if( (int)nRd < n + 2 ){
+			return 0;
+		}
+		n = (int)nRd - n - 2;
+		DNS_NEED(n);
+		PH7_DnsAddStr(pRec,"value",(const char *)z,n);
+		return z + n;
+	case 16: { /* TXT: the strings joined, and each one */
+		ph7_value sEntries;
+		SyBlob sJoin;
+		int l1 = 0;
+		PH7_DnsAddStr(pRec,"type","TXT",-1);
+		PH7_MemObjInit(pVm,&sEntries);
+		PH7_MemObjToHashmap(&sEntries);
+		SyBlobInit(&sJoin,&pVm->sAllocator);
+		while( l1 < (int)nRd ){
+			n = z[l1];
+			if( l1 + n >= (int)nRd ){
+				n = (int)nRd - (l1 + 1);   /* a chunk that overruns: truncated */
+			}
+			if( n > 0 ){
+				ph7_value sOne;
+				SyBlobAppend(&sJoin,z + l1 + 1,(sxu32)n);
+				PH7_MemObjInitFromString(pVm,&sOne,0);
+				PH7_MemObjStringAppend(&sOne,(const char *)(z + l1 + 1),(sxu32)n);
+				ph7_array_add_elem(&sEntries,0,&sOne);
+				PH7_MemObjRelease(&sOne);
+			}
+			l1 += n + 1;
+		}
+		PH7_DnsAddStr(pRec,"txt",(const char *)SyBlobData(&sJoin),(int)SyBlobLength(&sJoin));
+		ph7_array_add_strkey_elem(pRec,"entries",&sEntries);
+		PH7_MemObjRelease(&sEntries);
+		SyBlobRelease(&sJoin);
+		return z + nRd;
+	}
+	case 6: { /* SOA */
+		static const char *azField[] = { "serial", "refresh", "retry", "expire", "minimum-ttl" };
+		int k;
+		PH7_DnsAddStr(pRec,"type","SOA",-1);
+		n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+		if( n < 0 ){
+			return 0;
+		}
+		z += n;
+		PH7_DnsAddStr(pRec,"mname",zName,-1);
+		n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+		if( n < 0 ){
+			return 0;
+		}
+		z += n;
+		PH7_DnsAddStr(pRec,"rname",zName,-1);
+		DNS_NEED(20);
+		for( k = 0 ; k < 5 ; ++k ){
+			sxu32 v = ((sxu32)z[0] << 24) | ((sxu32)z[1] << 16) | ((sxu32)z[2] << 8) | (sxu32)z[3];
+			PH7_DnsAddInt(pRec,azField[k],(sxi64)v);
+			z += 4;
+		}
+		return z;
+	}
+	case 28: /* AAAA */
+		DNS_NEED(16);
+		PH7_DnsV6Text(zName,(int)sizeof(zName),z,8,0,-1);
+		PH7_DnsAddStr(pRec,"type","AAAA",-1);
+		PH7_DnsAddStr(pRec,"ipv6",zName,-1);
+		return z + nRd;
+	case 38: { /* A6 */
+		int nMask,nFull;
+		PH7_DnsAddStr(pRec,"type","A6",-1);
+		DNS_NEED(1);
+		nMask = z[0]; z++;
+		PH7_DnsAddInt(pRec,"masklen",(sxi64)nMask);
+		nFull = 8 - (nMask + 8) / 16;
+		if( nMask % 16 > 8 ){
+			DNS_NEED(1 + 2 * (nFull > 0 ? nFull : 0));
+			PH7_DnsV6Text(zName,(int)sizeof(zName),z + 1,nFull > 0 ? nFull : 0,nMask > 15,z[0]);
+			z += 1;
+		}else{
+			DNS_NEED(2 * (nFull > 0 ? nFull : 0));
+			PH7_DnsV6Text(zName,(int)sizeof(zName),z,nFull > 0 ? nFull : 0,nMask > 15,-1);
+		}
+		z += 2 * (nFull > 0 ? nFull : 0);
+		PH7_DnsAddStr(pRec,"ipv6",zName,-1);
+		if( z < zRd + nRd ){
+			n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+			if( n < 0 ){
+				return 0;
+			}
+			z += n;
+			PH7_DnsAddStr(pRec,"chain",zName,-1);
+		}
+		return z;
+	}
+	case 33: /* SRV */
+		DNS_NEED(6);
+		PH7_DnsAddStr(pRec,"type","SRV",-1);
+		PH7_DnsAddInt(pRec,"pri",(sxi64)PH7_DnsGet16(z));
+		PH7_DnsAddInt(pRec,"weight",(sxi64)PH7_DnsGet16(z + 2));
+		PH7_DnsAddInt(pRec,"port",(sxi64)PH7_DnsGet16(z + 4));
+		z += 6;
+		n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+		if( n < 0 ){
+			return 0;
+		}
+		PH7_DnsAddStr(pRec,"target",zName,-1);
+		return z + n;
+	case 35: { /* NAPTR */
+		static const char *azStr[] = { "flags", "services", "regex" };
+		int k;
+		DNS_NEED(4);
+		PH7_DnsAddStr(pRec,"type","NAPTR",-1);
+		PH7_DnsAddInt(pRec,"order",(sxi64)PH7_DnsGet16(z));
+		PH7_DnsAddInt(pRec,"pref",(sxi64)PH7_DnsGet16(z + 2));
+		z += 4;
+		for( k = 0 ; k < 3 ; ++k ){
+			DNS_NEED(1); n = z[0]; z++; DNS_NEED(n);
+			PH7_DnsAddStr(pRec,azStr[k],(const char *)z,n);
+			z += n;
+		}
+		n = dn_expand(zAns,zEnd,z,zName,(int)sizeof(zName) - 2);
+		if( n < 0 ){
+			return 0;
+		}
+		PH7_DnsAddStr(pRec,"replacement",zName,-1);
+		return z + n;
+	}
+	default:
+		PH7_MemObjRelease(pRec);
+		*pbMade = 0;
+		return z + nRd;
+	}
+#undef DNS_NEED
+}
+/*
+ * array|false dns_get_record(string $hostname, int $type = DNS_ANY,
+ *     array &$authoritative_name_servers = null, array &$additional_records = null,
+ *     bool $raw = false)
+ *  php asks type by type for an or'ed mask (A, NS, CNAME, SOA, PTR, HINFO, MX,
+ *  TXT, AAAA, SRV, NAPTR, A6, CAA), DNS_ANY as one ANY question, and with the
+ *  additional records wanted one more ANY question whose answers are not kept.
+ *  A name or type with no records is skipped; any other failure warns and the
+ *  whole answer is false.
+ */
+PH7_PRIVATE int PH7_builtin_dns_get_record(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	const char *zHost = nArg > 0 ? ph7_value_to_string(apArg[0],0) : "";
+	ph7_int64 iMask = nArg > 1 ? ph7_value_to_int64(apArg[1]) : PH7_DNS_ANY_BIT;
+	ph7_value *pAuth = nArg > 2 ? apArg[2] : 0;
+	ph7_value *pAddtl = nArg > 3 ? apArg[3] : 0;
+	int bRaw = nArg > 4 ? ph7_value_to_bool(apArg[4]) : 0;
+	ph7_value sOut,sAuth,sAddtl;
+	unsigned char *zAns;
+	int iStep,iLast,bFirst = 1,bStore = 1;
+	if( pAuth && !PH7_VmArrayInitArgByRef(pCtx,pAuth) ){
+		return PH7_OK;
+	}
+	if( pAddtl && !PH7_VmArrayInitArgByRef(pCtx,pAddtl) ){
+		return PH7_OK;
+	}
+	if( !bRaw ){
+		if( (iMask & ~(ph7_int64)PH7_DNS_ALL_BITS) && iMask != PH7_DNS_ANY_BIT ){
+			return PH7_VmThrowException(pCtx,"ValueError",
+				"dns_get_record(): Argument #2 ($type) must be a DNS_* constant");
+		}
+	}else if( iMask < 1 || iMask > 0xFFFF ){
+		return PH7_VmThrowException(pCtx,"ValueError",
+			"dns_get_record(): Argument #2 ($type) must be between 1 and 65535 when argument #5 ($raw) is true");
+	}
+	zAns = (unsigned char *)SyMemBackendAlloc(&pVm->sAllocator,PH7_DNS_ANSWER);
+	if( zAns == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	PH7_MemObjInit(pVm,&sOut);
+	PH7_MemObjToHashmap(&sOut);
+	PH7_MemObjInit(pVm,&sAuth);
+	PH7_MemObjToHashmap(&sAuth);
+	PH7_MemObjInit(pVm,&sAddtl);
+	PH7_MemObjToHashmap(&sAddtl);
+	/* the steps: 0..12 the typed loop, 13 the switch to not storing, 14 ANY;
+	 * a raw question is step -1 and then the additional pass */
+	iStep = bRaw ? -1 : (iMask == PH7_DNS_ANY_BIT ? 14 : 0);
+	iLast = pAddtl ? 15 : 13;
+	for( ; iStep < iLast || bFirst ; iStep++ ){
+		int iFetch,n;
+		const unsigned char *z,*zEnd;
+		unsigned int nQd,nAn,nNs,nAr;
+		bFirst = 0;
+		if( iStep == -1 ){
+			iFetch = (int)iMask;
+			iStep = 12;
+		}else if( iStep >= 0 && iStep < 13 ){
+			iFetch = (iMask & aDnsLoop[iStep].iBit) ? aDnsLoop[iStep].iType : 0;
+		}else if( iStep == 13 ){
+			bStore = 0;
+			continue;
+		}else{
+			iFetch = 255;
+		}
+		if( iFetch == 0 ){
+			continue;
+		}
+		n = PH7_DnsQuery(zHost,iFetch,zAns,PH7_DNS_ANSWER);
+		if( n < 0 ){
+			int iErr = h_errno;
+			if( iErr == NO_DATA || iErr == HOST_NOT_FOUND ){
+				continue;
+			}
+			ph7_context_throw_error(pCtx,PH7_CTX_WARNING,
+				iErr == NO_RECOVERY ? "An unexpected server failure occurred."
+				: (iErr == TRY_AGAIN ? "A temporary server error occurred." : "DNS Query failed"));
+			SyMemBackendFree(&pVm->sAllocator,zAns);
+			PH7_MemObjRelease(&sOut);
+			PH7_MemObjRelease(&sAuth);
+			PH7_MemObjRelease(&sAddtl);
+			ph7_result_bool(pCtx,0);
+			return PH7_OK;
+		}
+		if( n > PH7_DNS_ANSWER ){
+			n = PH7_DNS_ANSWER;
+		}
+		if( n < 12 ){
+			continue;
+		}
+		zEnd = zAns + n;
+		nQd = PH7_DnsGet16(zAns + 4);
+		nAn = PH7_DnsGet16(zAns + 6);
+		nNs = PH7_DnsGet16(zAns + 8);
+		nAr = PH7_DnsGet16(zAns + 10);
+		z = zAns + 12;
+		while( nQd-- > 0 ){
+			char zSkip[1025];
+			int k = dn_expand(zAns,zEnd,z,zSkip,(int)sizeof(zSkip) - 1);
+			if( k < 0 ){
+				ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Unable to parse DNS data received");
+				SyMemBackendFree(&pVm->sAllocator,zAns);
+				PH7_MemObjRelease(&sOut);
+				PH7_MemObjRelease(&sAuth);
+				PH7_MemObjRelease(&sAddtl);
+				ph7_result_bool(pCtx,0);
+				return PH7_OK;
+			}
+			z += k + 4;
+		}
+		while( nAn-- > 0 && z && z < zEnd ){
+			ph7_value sRec;
+			int bMade = 0;
+			z = PH7_DnsParseRR(pVm,zAns,zEnd,z,iFetch,bStore,bRaw,&sRec,&bMade);
+			if( bMade ){
+				if( bStore ){
+					ph7_array_add_elem(&sOut,0,&sRec);
+				}
+				PH7_MemObjRelease(&sRec);
+			}
+		}
+		if( pAuth || pAddtl ){
+			while( nNs-- > 0 && z && z < zEnd ){
+				ph7_value sRec;
+				int bMade = 0;
+				z = PH7_DnsParseRR(pVm,zAns,zEnd,z,255,pAuth != 0,bRaw,&sRec,&bMade);
+				if( bMade ){
+					ph7_array_add_elem(&sAuth,0,&sRec);
+					PH7_MemObjRelease(&sRec);
+				}
+			}
+		}
+		if( pAddtl ){
+			while( nAr-- > 0 && z && z < zEnd ){
+				ph7_value sRec;
+				int bMade = 0;
+				z = PH7_DnsParseRR(pVm,zAns,zEnd,z,255,1,bRaw,&sRec,&bMade);
+				if( bMade ){
+					ph7_array_add_elem(&sAddtl,0,&sRec);
+					PH7_MemObjRelease(&sRec);
+				}
+			}
+		}
+	}
+	SyMemBackendFree(&pVm->sAllocator,zAns);
+	if( pAuth ){
+		PH7_VmStoreArgByRef(pVm,pAuth,&sAuth);
+	}
+	if( pAddtl ){
+		PH7_VmStoreArgByRef(pVm,pAddtl,&sAddtl);
+	}
+	PH7_MemObjRelease(&sAuth);
+	PH7_MemObjRelease(&sAddtl);
+	ph7_result_value(pCtx,&sOut);
+	PH7_MemObjRelease(&sOut);
+	return PH7_OK;
+}
 #endif /* !__WINNT__ */
+/* php's DNS_* constants -- on every platform, as php defines them */
+static const struct { const char *zName; int iValue; } aDnsConst[] = {
+	{ "DNS_A", 0x00000001 }, { "DNS_NS", 0x00000002 }, { "DNS_CNAME", 0x00000010 },
+	{ "DNS_SOA", 0x00000020 }, { "DNS_PTR", 0x00000800 }, { "DNS_HINFO", 0x00001000 },
+	{ "DNS_CAA", 0x00002000 }, { "DNS_MX", 0x00004000 }, { "DNS_TXT", 0x00008000 },
+	{ "DNS_A6", 0x01000000 }, { "DNS_SRV", 0x02000000 }, { "DNS_NAPTR", 0x04000000 },
+	{ "DNS_AAAA", 0x08000000 }, { "DNS_ANY", 0x10000000 }, { "DNS_ALL", 0x0F00F833 },
+};
+static void PH7_DnsConstExpand(ph7_value *pVal,void *pUserData)
+{
+	ph7_value_int(pVal,SX_PTR_TO_INT(pUserData));
+}
+PH7_PRIVATE void PH7_RegisterDnsConstants(ph7_vm *pVm)
+{
+	sxu32 n;
+	for( n = 0 ; n < SX_ARRAYSIZE(aDnsConst) ; ++n ){
+		ph7_create_constant(&(*pVm),aDnsConst[n].zName,PH7_DnsConstExpand,
+			SX_INT_TO_PTR(aDnsConst[n].iValue));
+	}
+}
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

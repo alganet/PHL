@@ -1118,6 +1118,7 @@ static const struct VmBuiltinSig {
 	{ "dns_check_record", "string $hostname, string $type = \"MX\"", "bool" },
 	{ "getmxrr", "string $hostname, &$hosts, &$weights = null", "bool" },
 	{ "dns_get_mx", "string $hostname, &$hosts, &$weights = null", "bool" },
+	{ "dns_get_record", "string $hostname, int $type = DNS_ANY, &$authoritative_name_servers = null, &$additional_records = null, bool $raw = false", "array|false" },
 	{ "getservbyname", "string $service, string $protocol", "int|false" },
 	{ "getservbyport", "int $port, string $protocol", "string|false" },
 	{ "getprotobyname", "string $protocol", "int|false" },
@@ -2081,6 +2082,7 @@ static sxu32 VmBuiltinPathMask(SyString *pName)
 		{ "gethostbyaddr",    13, 1u<<0 },
 		{ "gethostbyname",    13, 1u<<0 },
 		{ "gethostbynamel",   14, 1u<<0 },
+		{ "dns_get_record",   14, 1u<<0 },
 		/* The rest of php's Z_PARAM_PATH (and "p") arguments this engine
 		 * defines, derived from php-src: network names, the gz/zip openers,
 		 * mail's four strings, openssl's output files and digest names, the

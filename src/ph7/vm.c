@@ -4882,6 +4882,8 @@ PH7_PRIVATE sxi32 PH7_VmInit(
 	 * extension on every platform, so unlike pcntl's these are not #ifdef'd
 	 * away on Windows -- only the names that platform has no macro for are. */
 	PH7_RegisterSocketsConstants(&(*pVm));
+	/* ...and ext/standard's DNS_* record-type bits */
+	PH7_RegisterDnsConstants(&(*pVm));
 #endif
 #ifdef PH7_ENABLE_PCRE
 	/* Register PCRE constants [i.e: PREG_SPLIT_NO_EMPTY, PREG_PATTERN_ORDER, etc.] */
