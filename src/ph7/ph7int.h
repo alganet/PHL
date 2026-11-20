@@ -7659,6 +7659,13 @@ PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShe
  * that family owns. The bytes are xmlMalloc'd into *pzOut; answers their length
  * or -1. */
 PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut);
+/* An element's attributes as the modern tree lists them (pShell a modern-born
+ * document): its spelt xmlns declarations are attributes there, merged in the
+ * attribute map's order -- the first, then the one after pAttr. Any other
+ * document walks libxml's properties chain. What ext/simplexml READS through. */
+PH7_PRIVATE void * PH7_DomAttrWalkFirst(phl_xmldoc *pShell,void *pElem);
+PH7_PRIVATE void * PH7_DomAttrWalkNext(phl_xmldoc *pShell,void *pAttr);
+PH7_PRIVATE int PH7_DomDeclAttrRemove(phl_xmldoc *pShell,void *pAttr);
 /* lexbor_num.c: lexbor's own number conversions (the CSS selector engine's) */
 PH7_PRIVATE double PH7_LexborStrtod(const unsigned char *zDigits,size_t nLen,int exp);
 PH7_PRIVATE size_t PH7_LexborDtoa(double value,char *z,size_t n);

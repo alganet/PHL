@@ -180,6 +180,22 @@ static int SxeMatch(ph7_class_instance *pObj,xmlNodePtr pNode)
 	const char *zNs = SxeNsFilter(pObj,&nNs);
 	return SxeMatchNs(pNode,zNs,nNs,SxeIsPrefix(pObj));
 }
+/* The receiver's document's attribute walk: over a modern-born document an
+ * element's spelt xmlns declarations are attributes too, as php's modern tree
+ * makes them (in the attribute map's order). */
+static phl_xmldoc * SxeShellOf(ph7_class_instance *pObj)
+{
+	phl_domnode *pNd = SxeResOf(pObj);
+	return pNd ? pNd->pShell : 0;
+}
+static xmlNodePtr SxeAttrFirst(phl_xmldoc *pShell,xmlNodePtr pElem)
+{
+	return (xmlNodePtr)PH7_DomAttrWalkFirst(pShell,pElem);
+}
+static xmlNodePtr SxeAttrNext(phl_xmldoc *pShell,xmlNodePtr pAttr)
+{
+	return (xmlNodePtr)PH7_DomAttrWalkNext(pShell,pAttr);
+}
 /* Is this the name the receiver's question names? An unnamed question takes
  * every name. */
 static int SxeNameMatch(ph7_class_instance *pObj,xmlNodePtr pNode)
@@ -217,7 +233,8 @@ static xmlNodePtr SxeFirstNode(ph7_class_instance *pObj)
 		return pNode;
 	}
 	if( iType == SXE_ITER_ATTRLIST ){
-		for( pWalk = (xmlNodePtr)pNode->properties ; pWalk ; pWalk = pWalk->next ){
+		phl_xmldoc *pShell = SxeShellOf(pObj);
+		for( pWalk = SxeAttrFirst(pShell,pNode) ; pWalk ; pWalk = SxeAttrNext(pShell,pWalk) ){
 			if( SxeMatch(pObj,pWalk) && SxeNameMatch(pObj,pWalk) ){
 				return pWalk;
 			}
@@ -244,13 +261,16 @@ static xmlNodePtr SxeNextNode(ph7_class_instance *pObj,xmlNodePtr pCur)
 	if( pCur == 0 || iType == SXE_ITER_NONE ){
 		return 0;
 	}
-	for( pWalk = pCur->next ; pWalk ; pWalk = pWalk->next ){
-		if( iType == SXE_ITER_ATTRLIST ){
+	if( iType == SXE_ITER_ATTRLIST ){
+		phl_xmldoc *pShell = SxeShellOf(pObj);
+		for( pWalk = SxeAttrNext(pShell,pCur) ; pWalk ; pWalk = SxeAttrNext(pShell,pWalk) ){
 			if( SxeMatch(pObj,pWalk) && SxeNameMatch(pObj,pWalk) ){
 				return pWalk;
 			}
-			continue;
 		}
+		return 0;
+	}
+	for( pWalk = pCur->next ; pWalk ; pWalk = pWalk->next ){
 		if( pWalk->type != XML_ELEMENT_NODE || !SxeMatch(pObj,pWalk) ){
 			continue;
 		}
@@ -554,8 +574,10 @@ static void SxeTable(ph7_vm *pVm,ph7_class_instance *pThis,int bDebug,ph7_value 
 		PH7_MemObjInit(pVm,&sAttrs);
 		if( pAttrOn && pAttrOn->type != XML_ENTITY_DECL
 		 && PH7_MemObjToHashmap(&sAttrs) == SXRET_OK ){
+			phl_xmldoc *pShell = SxeShellOf(pThis);
 			xmlAttrPtr pAttr;
-			for( pAttr = pAttrOn->properties ; pAttr ; pAttr = pAttr->next ){
+			for( pAttr = (xmlAttrPtr)SxeAttrFirst(pShell,pAttrOn) ; pAttr
+			   ; pAttr = (xmlAttrPtr)SxeAttrNext(pShell,(xmlNodePtr)pAttr) ){
 				SyBlob sText;
 				ph7_value sKey,sVal;
 				if( !SxeMatch(pThis,(xmlNodePtr)pAttr) ){
@@ -726,8 +748,10 @@ static int SxeIsEmpty(ph7_class_instance *pThis)
 	if( pAttrOn && pAttrOn->type != XML_ENTITY_DECL ){
 		int nNm = 0;
 		const char *zNm = iType == SXE_ITER_ATTRLIST ? SxeIterName(pThis,&nNm) : 0;
+		phl_xmldoc *pShell = SxeShellOf(pThis);
 		xmlAttrPtr pAttr;
-		for( pAttr = pAttrOn->properties ; pAttr ; pAttr = pAttr->next ){
+		for( pAttr = (xmlAttrPtr)SxeAttrFirst(pShell,pAttrOn) ; pAttr
+		   ; pAttr = (xmlAttrPtr)SxeAttrNext(pShell,(xmlNodePtr)pAttr) ){
 			if( (zNm == 0 || ((int)xmlStrlen(pAttr->name) == nNm
 			     && SyMemcmp(pAttr->name,zNm,(sxu32)nNm) == 0))
 			 && SxeMatch(pThis,(xmlNodePtr)pAttr) ){
@@ -833,7 +857,7 @@ static sxi64 SxeCount(ph7_class_instance *pThis)
  */
 /* Defined with the attribute writers and the dimension handlers below. */
 static xmlAttrPtr SxeFindAttr(ph7_class_instance *pThis,xmlNodePtr pNode,
-	const char *zName,int nName);
+	const char *zName,int nName,int bDecls);
 static xmlNodePtr SxeAttrBase(ph7_class_instance *pThis);
 /* defined with the write rails below */
 static xmlNodePtr SxeNewChild(ph7_vm *pVm,xmlNodePtr pParent,const char *zName,int nName,
@@ -900,7 +924,7 @@ static void SxePropRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx 
 		 * is `$e['name']`. A miss reads null; isset() is "is there one", and
 		 * empty() judges its text. */
 		xmlNodePtr pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),
-			SyStringData(pName),(int)SyStringLength(pName));
+			SyStringData(pName),(int)SyStringLength(pName),1);
 		pCtx->bAnswered = 1;
 		if( pCtx->iMode == PH7_NATIVE_PROP_READ ){
 			if( pHit ){
@@ -1079,6 +1103,12 @@ static int SxeValueText(ph7_vm *pVm,ph7_value *pVal,int bAttr,SyBlob *pOut,
  */
 static void SxeOrphan(ph7_class_instance *pThis,xmlNodePtr pNode)
 {
+	if( pNode && pNode->type == XML_ATTRIBUTE_NODE
+	 && PH7_DomDeclAttrRemove(SxeShellOf(pThis),pNode) ){
+		/* a modern document's xmlns declaration read as an attribute: the
+		 * declaration goes, its stand-in is the document's to free */
+		return;
+	}
 	xmlUnlinkNode(pNode);
 	SySetPut(&SxeResOf(pThis)->pShell->aOrphans,(const void *)&pNode);
 }
@@ -1141,15 +1171,20 @@ static xmlNodePtr SxeNewChild(ph7_vm *pVm,xmlNodePtr pParent,const char *zName,i
 	SyBlobRelease(&sName);
 	return pNew;
 }
-/* The attribute of pNode with this name that the filter takes, or NULL. */
+/* The attribute of pNode with this name that the filter takes, or NULL. A read
+ * or an unset (bDecls) also meets a modern document's xmlns declarations; a
+ * WRITE only ever lands on a real attribute -- a declaration's stand-in is no
+ * node of the tree. */
 static xmlAttrPtr SxeFindAttr(ph7_class_instance *pThis,xmlNodePtr pNode,
-	const char *zName,int nName)
+	const char *zName,int nName,int bDecls)
 {
+	phl_xmldoc *pShell = bDecls ? SxeShellOf(pThis) : 0;
 	xmlAttrPtr pAttr;
 	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
 		return 0;
 	}
-	for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
+	for( pAttr = (xmlAttrPtr)SxeAttrFirst(pShell,pNode) ; pAttr
+	   ; pAttr = (xmlAttrPtr)SxeAttrNext(pShell,(xmlNodePtr)pAttr) ){
 		if( !SxeMatch(pThis,(xmlNodePtr)pAttr) ){
 			continue;
 		}
@@ -1229,7 +1264,7 @@ static void SxeAttrStore(ph7_vm *pVm,ph7_class_instance *pThis,xmlNodePtr pBase,
 		SyBlobRelease(&sText);
 		return;
 	}
-	pAttr = SxeFindAttr(pThis,pBase,zName,nName);
+	pAttr = SxeFindAttr(pThis,pBase,zName,nName,0);
 	if( pAttr == 0 ){
 		/* An attribute list creates one too since php 8.5.11; 8.5.10 took the
 		 * list's first attribute for the element and created nothing. */
@@ -1317,7 +1352,7 @@ static void SxePropUnset(ph7_vm *pVm,ph7_class_instance *pThis,const SyString *p
 		/* ...and unset() of one removes that attribute (php's sxe_prop_dim_delete
 		 * with attribs set). */
 		xmlAttrPtr pAttr = SxeFindAttr(pThis,SxeAttrBase(pThis),
-			SyStringData(pName),(int)SyStringLength(pName));
+			SyStringData(pName),(int)SyStringLength(pName),1);
 		if( pAttr ){
 			SxeOrphan(pThis,(xmlNodePtr)pAttr);
 		}
@@ -1541,7 +1576,7 @@ static void SxeDimRead(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativeDimCtx *p
 	}else if( pCtx->pOffset ){
 		int nName = 0;
 		const char *zName = SxeDimName(pCtx->pOffset,&nName);
-		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName);
+		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName,1);
 	}
 	if( pHit == 0 ){
 		if( bIsset || bEmpty ){
@@ -1729,7 +1764,7 @@ static void SxeDimUnset(ph7_class_instance *pThis,PH7_NativeDimCtx *pDim)
 	}else if( pDim->pOffset ){
 		int nName = 0;
 		const char *zName = SxeDimName(pDim->pOffset,&nName);
-		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName);
+		pHit = (xmlNodePtr)SxeFindAttr(pThis,SxeAttrBase(pThis),zName,nName,1);
 	}
 	if( pHit == 0 ){
 		return;
@@ -1891,7 +1926,8 @@ static void SxeAddNs(ph7_vm *pVm,ph7_value *pOut,xmlNsPtr pNs)
 	PH7_MemObjRelease(&sKey);
 	PH7_MemObjRelease(&sVal);
 }
-static void SxeUsedNs(ph7_vm *pVm,xmlNodePtr pNode,int bRecursive,ph7_value *pOut)
+static void SxeUsedNs(ph7_vm *pVm,phl_xmldoc *pShell,xmlNodePtr pNode,int bRecursive,
+	ph7_value *pOut)
 {
 	xmlAttrPtr pAttr;
 	if( pNode == 0 ){
@@ -1900,7 +1936,8 @@ static void SxeUsedNs(ph7_vm *pVm,xmlNodePtr pNode,int bRecursive,ph7_value *pOu
 	if( pNode->ns ){
 		SxeAddNs(pVm,pOut,pNode->ns);
 	}
-	for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
+	for( pAttr = (xmlAttrPtr)SxeAttrFirst(pShell,pNode) ; pAttr
+	   ; pAttr = (xmlAttrPtr)SxeAttrNext(pShell,(xmlNodePtr)pAttr) ){
 		if( pAttr->ns ){
 			SxeAddNs(pVm,pOut,pAttr->ns);
 		}
@@ -1909,7 +1946,7 @@ static void SxeUsedNs(ph7_vm *pVm,xmlNodePtr pNode,int bRecursive,ph7_value *pOu
 		xmlNodePtr pWalk;
 		for( pWalk = pNode->children ; pWalk ; pWalk = pWalk->next ){
 			if( pWalk->type == XML_ELEMENT_NODE ){
-				SxeUsedNs(pVm,pWalk,1,pOut);
+				SxeUsedNs(pVm,pShell,pWalk,1,pOut);
 			}
 		}
 	}
@@ -1926,7 +1963,7 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_getNamespaces)
 		return PH7_OK;
 	}
 	if( pThis ){
-		SxeUsedNs(pCtx->pVm,SxeMethodNode(pThis),bRec,pOut);
+		SxeUsedNs(pCtx->pVm,SxeShellOf(pThis),SxeMethodNode(pThis),bRec,pOut);
 	}
 	ph7_result_value(pCtx,pOut);
 	return PH7_OK;

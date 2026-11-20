@@ -6329,6 +6329,45 @@ static xmlNodePtr DomAttrSiblingPrev(int bModern,phl_xmldoc *pShell,xmlNodePtr p
 	}
 	return (xmlNodePtr)pAnchor;
 }
+PH7_PRIVATE void * PH7_DomAttrWalkFirst(phl_xmldoc *pShell,void *pElemIn)
+{
+	xmlNodePtr pElem = (xmlNodePtr)pElemIn;
+	xmlAttrPtr pAttr;
+	xmlNsPtr pNs;
+	if( pElem == 0 || pElem->type != XML_ELEMENT_NODE ){
+		return 0;
+	}
+	if( pShell == 0 || !pShell->bModernBorn ){
+		return (void *)pElem->properties;
+	}
+	DomMapWalkFirst(pElem,&pAttr,&pNs);
+	return pNs ? (void *)DomNsAttr(pShell,pElem,pNs) : (void *)pAttr;
+}
+PH7_PRIVATE void * PH7_DomAttrWalkNext(phl_xmldoc *pShell,void *pAttr)
+{
+	return (void *)DomAttrSiblingNext(pShell != 0 && pShell->bModernBorn,pShell,(xmlNodePtr)pAttr);
+}
+/* Removing one of those declaration attributes the way removeAttributeNode()
+ * does: the declaration leaves its element, what still needs the binding gets
+ * it back, and the stand-in only loses its owner. Answers 0 for a real
+ * attribute (the caller unlinks that one itself). */
+static void DomNsDeclRemove(xmlNodePtr pElem,xmlNsPtr pNs);
+PH7_PRIVATE int PH7_DomDeclAttrRemove(phl_xmldoc *pShell,void *pAttrIn)
+{
+	xmlNodePtr pAttr = (xmlNodePtr)pAttrIn;
+	xmlNodePtr pElem;
+	xmlNsPtr pDecl = DomNsAttrStandIn(pShell,pAttr);
+	if( pDecl == 0 ){
+		return 0;
+	}
+	pElem = pAttr->parent;
+	if( pElem && pElem->type == XML_ELEMENT_NODE ){
+		DomNsDeclRemove(pElem,pDecl);
+		DomNsReconcile(pElem,1,0);
+	}
+	pAttr->parent = 0;
+	return 1;
+}
 /* How many of them the attribute map lists, and the node at that position in
  * the merged order: only the declarations the document SPELLS, never a binding
  * the engine minted to name something it was asked to make. */
