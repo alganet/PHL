@@ -3177,6 +3177,91 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 	}
 	return 0;
 }
+static void Html5ColgroupImplied(html5_parser *p,const char *zName);
+/* The standard's "has an element in TABLE scope": only html, table and
+ * template stop the walk. */
+static int Html5InTableScope(html5_parser *p,const char *zName)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *zOpen = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor ){
+			return 0;
+		}
+		if( Html5Eq(zOpen,zName) ){
+			return 1;
+		}
+		if( Html5Eq(zOpen,"html") || Html5Eq(zOpen,"table") || Html5Eq(zOpen,"template") ){
+			return 0;
+		}
+	}
+	return 0;
+}
+/*
+ * The end tags the three table modes and the caption IGNORE, each with its
+ * error: lexbor's names, by the mode the current node stands for. Answers 1
+ * when the token was such a one (reported and dropped).
+ */
+static int Html5TableEndIgnored(html5_parser *p,const char *zName)
+{
+	static const char * const azAlways[] = { "body","caption","col","colgroup","html","td","th" };
+	xmlNodePtr pTop = Html5Top(p);
+	const char *zTop;
+	int bGroupTag;
+	if( pTop && Html5NsKind(pTop) == HTML5_NSK_HTML && Html5Eq((const char *)pTop->name,"colgroup")
+	 && !Html5Eq(zName,"colgroup") && !Html5Eq(zName,"col") && !Html5Eq(zName,"template") ){
+		/* `in column group`: anything else closes the group and is asked
+		 * again of the table */
+		Html5ColgroupImplied(p,zName);
+		pTop = Html5Top(p);
+	}
+	if( pTop == 0 || Html5NsKind(pTop) != HTML5_NSK_HTML ){
+		return 0;
+	}
+	zTop = (const char *)pTop->name;
+	bGroupTag = Html5Eq(zName,"tbody") || Html5Eq(zName,"thead") || Html5Eq(zName,"tfoot");
+	if( Html5Eq(zTop,"caption") ){
+		if( !Html5Eq(zName,"caption") && (HTML5_IN(azAlways,zName) || bGroupTag || Html5Eq(zName,"tr")) ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return 1;
+		}
+		return 0;
+	}
+	if( !Html5InTableCtx(p) ){
+		return 0;
+	}
+	if( HTML5_IN(azAlways,zName) ){
+		Html5TagErr(p,"unexpected-closed-token");
+		return 1;
+	}
+	if( Html5Eq(zTop,"table") ){
+		/* `in table`: a row group or a row it has not got */
+		if( bGroupTag || Html5Eq(zName,"tr") ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return 1;
+		}
+		return 0;
+	}
+	if( Html5Eq(zTop,"tr") ){
+		/* `in row`: a row group not in table scope */
+		if( bGroupTag && !Html5InTableScope(p,zName) ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return 1;
+		}
+		return 0;
+	}
+	/* `in table body` */
+	if( Html5Eq(zName,"tr") ){
+		Html5TagErr(p,"unexpected-closed-token");
+		return 1;
+	}
+	if( bGroupTag && !Html5InTableScope(p,zName) ){
+		Html5TagErr(p,"missing-element-in-scope");
+		return 1;
+	}
+	return 0;
+}
 /*
  * Is a table open for a `<table>` start tag to close? That is the table
  * modes' rule, run while the select php's parser fosters out of a table is the
@@ -3234,8 +3319,19 @@ static const char * Html5TokAttr(html5_parser *p,const char *zName)
 static int Html5TableOwns(html5_parser *p,const char *zName)
 {
 	if( Html5Eq(zName,"input") ){
+		/* `hidden` matched ASCII case-insensitively here (the frameset-ok
+		 * question asks it case-sensitively in lexbor, and still does) */
 		const char *zType = Html5TokAttr(p,"type");
-		return zType && Html5Eq(zType,"hidden");
+		int i;
+		if( zType == 0 ){
+			return 0;
+		}
+		for( i = 0 ; "hidden"[i] ; ++i ){
+			if( Html5Lower((unsigned char)zType[i]) != "hidden"[i] ){
+				return 0;
+			}
+		}
+		return zType[6] == 0;
 	}
 	return Html5Eq(zName,"form") || HTML5_IN(azHtml5TableOwn,zName);
 }
@@ -4738,9 +4834,14 @@ static void Html5BodyEndErr(html5_parser *p,const char *zName)
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 	int n = (int)SySetUsed(&p->sOpen),i,bIn;
 	const char *zExcept = 0;
-	if( Html5TableOpen(p) || Html5OpenDepth(p,"select") >= 0
-	 || HTML5_IN(azHtml5Fmt,zName) ){
+	static const char * const azTableEnd[] = {
+		"caption","col","colgroup","table","tbody","td","tfoot","th","thead","tr"
+	};
+	if( Html5OpenDepth(p,"select") >= 0 || HTML5_IN(azHtml5Fmt,zName) ){
 		return;
+	}
+	if( HTML5_IN(azTableEnd,zName) && Html5TableOpen(p) ){
+		return;   /* the table's own end tags: its modes answer for them */
 	}
 	if( Html5Eq(zName,"form") ){
 		if( p->pForm == 0 || !Html5InScope(p,p->pForm) ){
@@ -5601,7 +5702,8 @@ static int Html5Dispatch(html5_parser *p)
 			break;
 		}
 		if( HTML5_IN(azHtml5NoFrameset,zName)
-		 || (Html5Eq(zName,"input") && !Html5TableOwns(p,zName)) ){
+		 || (Html5Eq(zName,"input") && !(Html5TokAttr(p,"type")
+		      && Html5Eq(Html5TokAttr(p,"type"),"hidden"))) ){
 			p->bFramesetOk = 0;
 		}
 		if( Html5Eq(zName,"head") ){
@@ -5685,6 +5787,9 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TagErr(p,"unexpected-token");
 			break;
 		}
+		if( Html5Eq(zName,"form") && Html5InTableCtx(p) ){
+			Html5TagErr(p,"unexpected-token");
+		}
 		if( Html5Eq(zName,"form") && (Html5InTableCtx(p) || Html5TableToClose(p)) ){
 			/*
 			 * The table modes' `<form>`, which runs while the table is the
@@ -5706,6 +5811,10 @@ static int Html5Dispatch(html5_parser *p)
 			break;
 		}
 		p->bFoster = !Html5TableOwns(p,zName);
+		if( Html5InTableCtx(p) && Html5Eq(zName,"input") && !p->bFoster ){
+			/* the hidden `<input>` a table keeps: still a parse error */
+			Html5TagErr(p,"unexpected-token");
+		}
 		if( Html5TableImplied(p,zName) ){
 			break;
 		}
@@ -5729,6 +5838,9 @@ static int Html5Dispatch(html5_parser *p)
 	case HTML5_TOK_END:
 		if( Html5Eq(zName,"template") ){
 			Html5TemplateEnd(p);
+			break;
+		}
+		if( Html5TableEndIgnored(p,zName) ){
 			break;
 		}
 		/*
