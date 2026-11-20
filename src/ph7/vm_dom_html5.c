@@ -842,6 +842,8 @@ struct html5_parser {
 	SySet sAttr;
 	int bSelfClose;
 	int bTextTok;                  /* the token is an armed element's TEXT     */
+	int bSkipLf;                   /* a pre/listing/textarea start tag just went
+	                                * in: the NEXT token's leading LF is dropped */
 	xmlNodePtr pTextEl;            /* the RCDATA/RAWTEXT element that armed it */
 	int bFoster;                   /* this token's content leaves the table    */
 	int bFramesetOk;               /* may a `<frameset>` still replace the body */
@@ -2091,9 +2093,29 @@ static void Html5RunErr(html5_parser *p,const char *zName,int bSkip)
 	nLen = nLen > nSkip ? nLen - nSkip : 1;
 	Html5Err(p,"tree",zName,p->iRunLine,p->iRunCol,p->iRunCol + nLen - 1);
 }
+/* The standard's one-shot rule after a `pre`, `listing` or `textarea` start
+ * tag: if the next token is a LINE FEED character token it is ignored -- one,
+ * however it was spelled (`&#10;` too), and only by the very next token. */
+static void Html5DropLeadLf(html5_parser *p,int bSkipLf)
+{
+	sxu32 n = SyBlobLength(&p->sBuf);
+	char *z = (char *)SyBlobData(&p->sBuf);
+	if( !bSkipLf || n == 0 || z[0] != '\n' ){
+		return;
+	}
+	{
+		sxu32 i;
+		for( i = 1 ; i < n ; ++i ){
+			z[i - 1] = z[i];       /* a left shift by one: forward is safe */
+		}
+	}
+	p->sBuf.nByte = n - 1;
+}
 static void Html5NextToken(html5_parser *p)
 {
 	int c;
+	int bSkipLf = p->bSkipLf;
+	p->bSkipLf = 0;
 	p->iNodeLine = p->iLine;
 	p->iNulAt = (sxu32)-1;
 	p->iTok = HTML5_TOK_EOF;
@@ -2110,6 +2132,7 @@ static void Html5NextToken(html5_parser *p)
 		int bRc = p->iCtxText == HTML5_TEXT_RCDATA;
 		p->iCtxText = HTML5_TEXT_NONE;
 		Html5ReadText(p,0,bRc);
+		Html5DropLeadLf(p,bSkipLf);
 		if( SyBlobLength(&p->sBuf) > 0 ){
 			p->bTextTok = 1;
 			return;
@@ -2128,6 +2151,7 @@ static void Html5NextToken(html5_parser *p)
 		p->iText = HTML5_TEXT_NONE;
 		if( bPlain || SyBlobLength(&p->sName) > 0 ){
 			Html5ReadText(p,bPlain ? 0 : zEnd,bRc);
+			Html5DropLeadLf(p,bSkipLf);
 			if( SyBlobLength(&p->sBuf) > 0 ){
 				p->bTextTok = 1;
 				return;
@@ -2166,6 +2190,7 @@ static void Html5NextToken(html5_parser *p)
 				SyBlobAppend(&p->sBuf,&zc,1);
 			}
 		}
+		Html5DropLeadLf(p,bSkipLf);
 		/* lexbor reports a text span as a byte range from where it starts,
 		 * across any newline in it. */
 		p->iTxtCol2 = p->iTxtCol + (p->iPos > iStart ? p->iPos - iStart - 1 : 0);
@@ -3220,6 +3245,9 @@ static xmlNodePtr Html5InsertStart(html5_parser *p)
 		return pEl;
 	}
 	Html5Push(p,pEl);
+	if( Html5Eq(zName,"pre") || Html5Eq(zName,"listing") || Html5Eq(zName,"textarea") ){
+		p->bSkipLf = 1;
+	}
 	if( HTML5_IN(azHtml5Rcdata,zName) ){
 		p->iText = HTML5_TEXT_RCDATA;
 		p->pTextEl = pEl;
