@@ -3280,9 +3280,28 @@ DOM_METHOD(vm_builtin_DOMNode_isSameNode)
 
 /* The topmost node reachable by parent links -- the DOCUMENT for a node in a
  * tree, and the outermost detached node otherwise. */
+/*
+ * A declaration whose doctype php has FREED: the doctype was taken out of its
+ * document and no object holds it any more. php frees an unlinked node with its
+ * last object, cutting loose every declaration below it that a program still
+ * holds -- which then reads no parent, no siblings, and itself as its root.
+ * PHL keeps the doctype (its declarations die from their own sets, so one is
+ * never unlinked here), and those readers ask this instead. An EXTERNAL subset
+ * has no parent while it is in use: only one its document no longer names is
+ * gone.
+ */
+static int DomDeclCutLoose(xmlNodePtr pNode)
+{
+	xmlNodePtr pDtd = pNode ? pNode->parent : 0;
+	if( pDtd == 0 || pDtd->type != XML_DTD_NODE || pDtd->parent != 0 || pDtd->_private != 0 ){
+		return 0;
+	}
+	return pDtd->doc == 0 || (pDtd->doc->intSubset != (xmlDtdPtr)pDtd
+		&& pDtd->doc->extSubset != (xmlDtdPtr)pDtd);
+}
 static xmlNodePtr DomRootOf(xmlNodePtr pNode)
 {
-	while( pNode && pNode->parent ){
+	while( pNode && pNode->parent && !DomDeclCutLoose(pNode) ){
 		pNode = pNode->parent;
 	}
 	return pNode;
@@ -6278,7 +6297,7 @@ static xmlNodePtr DomAttrSiblingNext(int bModern,phl_xmldoc *pShell,xmlNodePtr p
 	xmlNsPtr pDecl,pNext;
 	xmlNodePtr pElem;
 	xmlAttrPtr pAnchor;
-	if( pNode == 0 ){
+	if( pNode == 0 || DomDeclCutLoose(pNode) ){
 		return 0;
 	}
 	if( !bModern || pNode->type != XML_ATTRIBUTE_NODE ){
@@ -6303,7 +6322,7 @@ static xmlNodePtr DomAttrSiblingPrev(int bModern,phl_xmldoc *pShell,xmlNodePtr p
 	xmlNsPtr pDecl,pPrev;
 	xmlNodePtr pElem;
 	xmlAttrPtr pAnchor;
-	if( pNode == 0 ){
+	if( pNode == 0 || DomDeclCutLoose(pNode) ){
 		return 0;
 	}
 	if( !bModern || pNode->type != XML_ATTRIBUTE_NODE ){
@@ -17204,7 +17223,7 @@ static int DomNodeProp(ph7_context *pCtx,const char *zName)
 			DomTextContent(pCtx,pNode);
 		}
 	}else if( DomNameIs(zName,"parentNode") ){
-		DomResultNodeOf(pCtx,pNd,pNode ? pNode->parent : 0);
+		DomResultNodeOf(pCtx,pNd,(pNode && !DomDeclCutLoose(pNode)) ? pNode->parent : 0);
 	}else if( DomNameIs(zName,"firstChild") ){
 		/* Through the entity-reference resolver: an ADOPTED constructed
 		 * reference's raw children are cleared, and php's reader answers the
