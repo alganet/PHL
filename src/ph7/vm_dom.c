@@ -6484,22 +6484,26 @@ static ph7_class_instance * DomNewNsNode(ph7_vm *pVm,ph7_class_instance *pDoc,
 {
 	ph7_class *pClass = PH7_VmExtractClass(&(*pVm),"DOMNameSpaceNode",
 		(sxu32)SyStrlen("DOMNameSpaceNode"),FALSE,0);
+	/* The owning element is wrapped FIRST, as php does -- its object is made
+	 * before the namespace node's, which is what spl_object_id() and every
+	 * var_dump() header show */
+	ph7_class_instance *pOwn = pClass ? DomWrap(&(*pVm),pDoc,pShell,pElem) : 0;
 	ph7_class_instance *pObj = pClass ? PH7_NewClassInstance(&(*pVm),pClass) : 0;
 	phl_domnode *pRes = pObj ? DomNsRes(&(*pVm),pDoc,pShell,pNs) : 0;
 	if( pRes == 0 ){
 		if( pObj ){
 			PH7_ClassInstanceUnref(pObj);
 		}
+		if( pOwn ){
+			PH7_ClassInstanceUnref(pOwn);
+		}
 		return 0;
 	}
 	DomSetRes(&(*pVm),pObj,pRes);
 	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_DOC,pDoc);
-	{
-		ph7_class_instance *pOwn = DomWrap(&(*pVm),pDoc,pShell,pElem);
-		PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_NS_OWNER,pOwn);
-		if( pOwn ){
-			PH7_ClassInstanceUnref(pOwn);   /* the slot took its own */
-		}
+	PH7_NativeSetAttrObj(&(*pVm),pObj,DOM_NS_OWNER,pOwn);
+	if( pOwn ){
+		PH7_ClassInstanceUnref(pOwn);   /* the slot took its own */
 	}
 	return pObj;   /* the CALLER owns this reference */
 }
