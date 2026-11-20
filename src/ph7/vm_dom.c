@@ -9992,9 +9992,27 @@ static int DomXmlSerElem(dom_xml_ser *p,xmlNodePtr pElem,int iIndent)
 				return -1;
 			}
 		}
-		if( DomModernPut(p->pOut,(const xmlChar *)" ")
-		 || DomModernDumpAttr(p->pOut,pAttr) ){
-			return -1;
+		{
+			/* an `xmlns` ATTRIBUTE the HTML parser kept on a foreign element
+			 * that binds the default somewhere else than the element's own
+			 * namespace is not written (DOM Parsing: the ignore-namespace-
+			 * definition-attribute flag); one that agrees is */
+			int bSkipDecl = 0;
+			if( pAttr->ns && pAttr->ns->href
+			 && xmlStrEqual(pAttr->ns->href,(const xmlChar *)DOM_XMLNS_NS_URI)
+			 && xmlStrEqual(pAttr->name,(const xmlChar *)"xmlns")
+			 && pElem->ns && pElem->ns->href && pElem->ns->href[0] ){
+				xmlChar *zDeclVal = xmlNodeGetContent((xmlNodePtr)pAttr);
+				bSkipDecl = !xmlStrEqual(zDeclVal ? zDeclVal : (const xmlChar *)"",pElem->ns->href);
+				if( zDeclVal ){
+					xmlFree(zDeclVal);
+				}
+			}
+			if( !bSkipDecl
+			 && (DomModernPut(p->pOut,(const xmlChar *)" ")
+			  || DomModernDumpAttr(p->pOut,pAttr)) ){
+				return -1;
+			}
 		}
 		for( pNs = DomNsAnchoredNext(pElem,pAttr,0) ; pNs ; pNs = DomNsAnchoredNext(pElem,pAttr,pNs) ){
 			if( DomXmlSerDecl(p,pElem,pNs) ){
