@@ -4833,8 +4833,9 @@ static int Html5TableImplied(html5_parser *p,const char *zName)
 static void Html5ColgroupImplied(html5_parser *p,const char *zName)
 {
 	xmlNodePtr pTop = Html5Top(p);
-	if( pTop == 0 || !Html5Eq((const char *)pTop->name,"colgroup") ){
-		return;
+	if( pTop == 0 || Html5NsKind(pTop) != HTML5_NSK_HTML
+	 || !Html5Eq((const char *)pTop->name,"colgroup") ){
+		return;     /* (a MathML or SVG <colgroup> is no column group) */
 	}
 	if( zName && (Html5Eq(zName,"col") || Html5Eq(zName,"template")) ){
 		return;
