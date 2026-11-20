@@ -1624,6 +1624,10 @@ struct VmFrame
 	                   * is released with it. Without this a broken loop's step outlived its
 	                   * activation for the life of the VM -- ~140 bytes plus a retain of the
 	                   * subject each -- and INIT's reclaim scan walked every one of them. */
+	struct ph7_foreach_info *pBusyWalk; /* The foreach statement whose OP_FOREACH_INIT/STEP this
+	                   * activation is executing right now (its iterator may be running user
+	                   * code). A throw's walk ending (VmEndTryWalks) leaves that walk to the
+	                   * instruction, which releases it itself when the call fails. */
 	int nActualArgs;  /* Actual call arity (band A #4): how many arguments the CALLER passed,
 	                   * stamped by the OP_CALL / generator-fiber install sites; -1 when
 	                   * unknown (non-call frames) - func_num_args()/func_get_args() then fall
@@ -4406,6 +4410,10 @@ struct ph7_exception
 				     * container.
 					 */
 	SySet sFinally; /* Compiled 'finally' block bytecode (legacy; unused once ROOT C inlining lands) */
+	SySet aWalks;   /* ph7_foreach_info* of the foreach statements this try's body holds in
+	                 * the same function, outermost first: a throw the try takes ends their
+	                 * live walks before the handler runs (php frees the iterators on the
+	                 * way out). On the COMPILED record; an activation reads pCompiled's. */
 	int iHasFinally;/* TRUE if a finally block was compiled */
 	int iFinallyDone;/* TRUE if the finally block was already executed (legacy VmLocalExec path) */
 	int iInlined;   /* ROOT C: TRUE when this try's catch/finally are inlined into the function

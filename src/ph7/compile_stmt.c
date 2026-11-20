@@ -3430,6 +3430,19 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	pForeachBlock->pUserData = pInfo;
 	/* Initialize structure fields */
 	SySetInit(&pInfo->aStep,&pGen->pVm->sAllocator,sizeof(ph7_foreach_step *));
+	{
+		/* every try this loop sits in (in this function) learns it: a throw one of
+		 * them takes ends the loop's walk before the handler runs */
+		GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+		sxu32 nScope = pGen->nCurScopeId;
+		while( nScope != 0 && nScope <= SySetUsed(&pGen->aScope) ){
+			GenScope *pEnt = &aScope[nScope - 1];
+			if( (pEnt->iKind == GEN_SCOPE_TRY || pEnt->iKind == GEN_SCOPE_TRY_INLINE) && pEnt->pUserData ){
+				SySetPut(&((ph7_exception *)pEnt->pUserData)->aWalks,(const void *)&pInfo);
+			}
+			nScope = pEnt->nParent;
+		}
+	}
 	/* Check if we have a key field. Scan only for a top-level '=>' so a keyed
 	 * value target — foreach ($x as ["k" => $v]) — is not split at its inner
 	 * '=>'. */
@@ -7803,6 +7816,7 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 	/* Initialize fields */
 	SySetInit(&pException->sEntry,&pGen->pVm->sAllocator,sizeof(ph7_exception_block));
 	SySetInit(&pException->sFinally,&pGen->pVm->sAllocator,sizeof(VmInstr));
+	SySetInit(&pException->aWalks,&pGen->pVm->sAllocator,sizeof(ph7_foreach_info *));
 	pException->iHasFinally = 0;
 	pException->iFinallyDone = 0;
 	pException->pVm = pGen->pVm;

@@ -7105,7 +7105,13 @@ case PH7_OP_FOREACH_INIT: {
 	VmOpRc rcOp;
 	sState.pTos = pTos;
 	sState.pc = pc;
-	rcOp = VmExecOpForeachInit(&(*pVm),&sState,pInstr);
+	{
+		VmFrame *pWalkFrame = VmSkipExceptionFrames(pVm->pFrame);
+		ph7_foreach_info *pBusyIn = pWalkFrame->pBusyWalk;
+		pWalkFrame->pBusyWalk = (ph7_foreach_info *)pInstr->p3;
+		rcOp = VmExecOpForeachInit(&(*pVm),&sState,pInstr);
+		pWalkFrame->pBusyWalk = pBusyIn;
+	}
 	pTos = sState.pTos;
 	pc = sState.pc;
 	if( rcOp == VM_OP_ABORT ){
@@ -7123,7 +7129,13 @@ case PH7_OP_FOREACH_STEP: {
 	VmOpRc rcOp;
 	sState.pTos = pTos;
 	sState.pc = pc;
-	rcOp = VmExecOpForeachStep(&(*pVm),&sState,pInstr);
+	{
+		VmFrame *pWalkFrame = VmSkipExceptionFrames(pVm->pFrame);
+		ph7_foreach_info *pBusyIn = pWalkFrame->pBusyWalk;
+		pWalkFrame->pBusyWalk = (ph7_foreach_info *)pInstr->p3;
+		rcOp = VmExecOpForeachStep(&(*pVm),&sState,pInstr);
+		pWalkFrame->pBusyWalk = pBusyIn;
+	}
 	pTos = sState.pTos;
 	pc = sState.pc;
 	if( rcOp == VM_OP_ABORT ){

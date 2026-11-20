@@ -9827,6 +9827,93 @@ static ph7_class_instance * VmUnwindDropTo(ph7_vm *pVm,VmFrame *pOwner)
 	pVm->nCurLine = nTopLine;
 	return pNewest;
 }
+/*
+ * The foreach walks a throw LEAVES in the try owner's own activation: php frees
+ * each loop's iterator as the throw passes out of it, before the try's catch or
+ * finally runs -- a generator it was walking runs its finally first. The loops
+ * are the ones the try's body holds (pCompiled->aWalks); their live walks are
+ * ended oldest (outermost) first, as php's live-range cleanup takes them, each
+ * as OP_FOREACH_FREE ends one. A walk the activation is stepping right now
+ * (pBusyWalk) is left to its instruction.
+ * Answers the newest exception that release threw (one reference), or 0.
+ */
+static ph7_class_instance * VmEndTryWalks(ph7_vm *pVm,ph7_exception *pExc)
+{
+	ph7_exception *pDecl = pExc->pCompiled ? pExc->pCompiled : pExc;
+	ph7_foreach_info **aInfo = (ph7_foreach_info **)SySetBasePtr(&pDecl->aWalks);
+	sxu32 nInfo = SySetUsed(&pDecl->aWalks);
+	VmFrame *pFrame = pExc->pFrame;
+	ph7_foreach_step *pStep,*pOldest = 0,**ppLink,*pRun = 0;
+	ph7_class_instance *pThrown = 0;
+	sxu32 nFenceIn;
+	ph7_class_instance *pExcIn;
+	if( nInfo == 0 || pFrame == 0 ){
+		return 0;
+	}
+	for( pStep = pFrame->pForeachSteps ; pStep ; pStep = pStep->pNextFrameStep ){
+		sxu32 i;
+		if( pStep->pInfo == pFrame->pBusyWalk ){
+			continue;
+		}
+		for( i = 0 ; i < nInfo ; ++i ){
+			if( pStep->pInfo == aInfo[i] ){
+				pOldest = pStep;
+				break;
+			}
+		}
+	}
+	if( pOldest == 0 ){
+		return 0;
+	}
+	nFenceIn = pVm->nThrowFence;
+	pExcIn = pVm->pFencedExc;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	ppLink = &pFrame->pForeachSteps;
+	for(;;){
+		ph7_foreach_step *pHead = *ppLink;
+		int bLast;
+		if( pHead == 0 ){
+			break;
+		}
+		if( pHead->pInfo != 0 && pHead->pInfo == pFrame->pBusyWalk ){
+			/* mid-instruction: its OP_FOREACH_INIT/STEP ends it when the call returns */
+			ppLink = &pHead->pNextFrameStep;
+			continue;
+		}
+		bLast = (pHead == pOldest);
+		*ppLink = pHead->pNextFrameStep;
+		pHead->pNextFrameStep = pRun;
+		pRun = pHead;
+		if( bLast ){
+			break;
+		}
+	}
+	/* php's cleanup takes the loops in the order they started: the outermost
+	 * walk ends first */
+	while( pRun ){
+		ph7_foreach_step *pHead = pRun;
+		pRun = pHead->pNextFrameStep;
+		pHead->pNextFrameStep = 0;
+		if( pHead->pInfo ){
+			VmForeachStepRelease(&(*pVm),pHead->pInfo,pHead);
+		}else{
+			SyMemBackendPoolFree(&pVm->sAllocator,pHead);
+		}
+		if( pVm->pFencedExc ){
+			ph7_class_instance *pNew = pVm->pFencedExc;
+			pVm->pFencedExc = 0;
+			if( pThrown ){
+				VmExceptionLinkPrevious(pNew,pThrown);
+				PH7_ClassInstanceUnref(pThrown);
+			}
+			pThrown = pNew;
+		}
+	}
+	pVm->nThrowFence = nFenceIn;
+	pVm->pFencedExc = pExcIn;
+	return pThrown;
+}
 static sxi32 VmThrowExceptionStep(
 	ph7_vm *pVm,              /* Target VM */
 	ph7_class_instance *pThis,/* Exception class instance [i.e: Exception $e] */
@@ -9935,7 +10022,18 @@ Rethrow:
 	 * only classifies the throw and sets a pc-redirect (pInlineInstr/iInlinePc) that the
 	 * throw site jumps to, so catch/finally run in the generator's own dispatch loop. */
 	if( pException && pException->iInlined ){
-		sxi32 rcInline = VmThrowInline(&(*pVm),pThis,pException,pCatch);
+		sxi32 rcInline;
+		if( pCatch || pException->iHasFinally ){
+			/* the walks the throw leaves in the generator's own body go first */
+			ph7_class_instance *pDtorExc = VmEndTryWalks(&(*pVm),pException);
+			if( pDtorExc ){
+				VmExceptionLinkPrevious(pDtorExc,pThis);
+				SySetPut(&pVm->aException,(const void *)&pException);
+				*ppNext = pDtorExc;
+				return SXRET_OK;
+			}
+		}
+		rcInline = VmThrowInline(&(*pVm),pThis,pException,pCatch);
 		if( rcInline == VM_THROW_KEEP_UNWINDING ){
 			/* No catch/finally in that inline try: keep unwinding outward. */
 			goto Rethrow;
@@ -9954,8 +10052,12 @@ Rethrow:
 			 * every field through the pointer, and /WX turns C4701 into an error. */
 			VmParkedSelf sParkSelf = {0,0,0};
 			{
-				/* the activations the throw leaves go before the finally runs */
+				/* the activations the throw leaves go before the finally runs, and
+				 * the walks it leaves in the owner's own */
 				ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pException->pFrame);
+				if( pDtorExc == 0 ){
+					pDtorExc = VmEndTryWalks(&(*pVm),pException);
+				}
 				if( pDtorExc ){
 					/* a destructor threw on the way: that exception, with this one
 					 * as its previous, is the one this try now meets */
@@ -10197,8 +10299,12 @@ Rethrow:
 		sxu32 iCatchPc = pException->iLandingPc;
 		void *pCatchInstr = pException->pOwnerInstr;
 		{
-			/* the activations the throw leaves go before the catch binds */
+			/* the activations the throw leaves go before the catch binds, and
+			 * the walks it leaves in the owner's own */
 			ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pCatchBody);
+			if( pDtorExc == 0 ){
+				pDtorExc = VmEndTryWalks(&(*pVm),pException);
+			}
 			if( pDtorExc ){
 				VmExceptionLinkPrevious(pDtorExc,pThis);
 				SySetPut(&pVm->aException,(const void *)&pException);
