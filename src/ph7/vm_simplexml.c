@@ -1997,8 +1997,25 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_getDocNamespaces)
 static int SxeDumpXml(ph7_class_instance *pThis,SyBlob *pOut)
 {
 	xmlNodePtr pNode = pThis ? SxeMethodNode(pThis) : 0;
+	phl_xmldoc *pShell;
 	if( pNode == 0 ){
 		return 0;
+	}
+	pShell = SxeResOf(pThis) ? SxeResOf(pThis)->pShell : 0;
+	if( pShell && pShell->bModernBorn && pShell->pDoc ){
+		/* php 8.4's tree: the document's own dump handlers, which are its
+		 * serializer -- the document when the node is an XML document's
+		 * child (an HTML document's root is dumped as the node), else the
+		 * node */
+		unsigned char *zMod = 0;
+		int nMod = PH7_DomModernSave(pShell->pDoc,
+			(pNode->parent && pNode->parent->type == XML_DOCUMENT_NODE) ? 0 : (void *)pNode,&zMod);
+		if( nMod < 0 || zMod == 0 ){
+			return 0;
+		}
+		SyBlobAppend(pOut,(const char *)zMod,(sxu32)nMod);
+		xmlFree(zMod);
+		return 1;
 	}
 	if( pNode->parent && (pNode->parent->type == XML_DOCUMENT_NODE
 	 || pNode->parent->type == XML_HTML_DOCUMENT_NODE) ){

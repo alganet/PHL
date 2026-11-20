@@ -403,6 +403,9 @@ static void DomSetRes(ph7_vm *pVm,ph7_class_instance *pObj,phl_domnode *pRes)
 		 * `dom_import_simplexml()` refuse. The 2004 document latches nothing --
 		 * it is the family you get when nobody chose one. */
 		if( DomDocFlag(pObj,DOM_F_MODERN) ){
+			if( pRes->pShell->iSxFamily == 0 ){
+				pRes->pShell->bModernBorn = 1;
+			}
 			pRes->pShell->iSxFamily = 2;
 		}
 	}
@@ -10364,6 +10367,10 @@ static int DomDumpTree(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,int
 	nOut = DomDumpTreeRaw(pDoc,pNode,bFormat,iOpts,bModern,zForce,pzOut);
 	DomTemplateParkOut(&sSwap);
 	return nOut;
+}
+PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut)
+{
+	return DomDumpTree((xmlDocPtr)pDoc,(xmlNodePtr)pNode,0,0,1,0,(xmlChar **)pzOut);
 }
 static int DomSaveXml(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *zWho)
 {

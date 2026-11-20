@@ -7581,6 +7581,10 @@ struct phl_xmldoc {
 	 * `new DOMDocument` does NOT -- the 2004 tree is not a choice, it is what
 	 * you get when nobody chose. */
 	int iSxFamily;      /* 0 = neither, 1 = the 2004 tree, 2 = php 8.4's */
+	int bModernBorn;    /* the tree was MADE by php 8.4's DOM (its first family
+	                     * choice was a modern document object, not an import
+	                     * door): ext/simplexml's dumps are then that DOM's
+	                     * serializer, as php's per-document handlers are */
 	int bPreserveWS;    /* DOMDocument->preserveWhiteSpace */
 	int bFormatOutput;  /* DOMDocument->formatOutput */
 	phl_xmldoc *pNext;  /* Registry chain (pVm->pXmlDocs) */
@@ -7642,6 +7646,11 @@ PH7_PRIVATE int PH7_DomReadFile(ph7_context *pCtx,const char *zFile,int nFile,co
  * has already handed out. */
 PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShell,void *pNode,
 	int bModern);
+/* php 8.4's own serializer over a tree (pNode 0: the whole document, as
+ * saveXml() writes it): what ext/simplexml's dump handlers are for a document
+ * that family owns. The bytes are xmlMalloc'd into *pzOut; answers their length
+ * or -1. */
+PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut);
 /* lexbor_num.c: lexbor's own number conversions (the CSS selector engine's) */
 PH7_PRIVATE double PH7_LexborStrtod(const unsigned char *zDigits,size_t nLen,int exp);
 PH7_PRIVATE size_t PH7_LexborDtoa(double value,char *z,size_t n);
