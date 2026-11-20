@@ -6205,8 +6205,16 @@ static int Html5Dispatch(html5_parser *p)
 		 * above is why the question is asked here and not at the top.
 		 */
 		if( Html5Eq(zName,"image") ){
+			xmlNodePtr pImgMode = Html5TableModeEl(p);
 			Html5TagErr(p,"unexpected-token");
-			if( Html5InTableCtx(p) ){
+			/* any table mode drops it, fostered content above the table or a
+			 * template's table content included; a cell or a caption keeps
+			 * the body's rename */
+			if( Html5InTableCtx(p)
+			 || (pImgMode && !Html5Eq((const char *)pImgMode->name,"td")
+			     && !Html5Eq((const char *)pImgMode->name,"th")
+			     && !Html5Eq((const char *)pImgMode->name,"caption"))
+			 || (pImgMode == 0 && Html5TmplTableKind(p)) ){
 				break;
 			}
 			SyBlobReset(&p->sName);
