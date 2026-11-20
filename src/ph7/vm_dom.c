@@ -11644,6 +11644,12 @@ static void DomFragWrapNs(ph7_vm *pVm,SyBlob *pBuf,xmlNodePtr pCtxNode)
 			if( pNs->prefix == 0 || pNs->prefix[0] == '\0' || pNs->href == 0 ){
 				continue;           /* the default binding, written separately */
 			}
+			if( !DomNsIsSpelt(pNs) ){
+				/* only an xmlns ATTRIBUTE binds a prefix for php's fragment
+				 * parser: the binding createElementNS() minted for a name
+				 * is none, so `p:r` with no declaration parses nothing */
+				continue;
+			}
 			for( i = 0 ; i < SySetUsed(&sSeen) ; ++i ){
 				if( xmlStrEqual(apSeen[i]->prefix,pNs->prefix) ){
 					bShadowed = 1;
@@ -11671,6 +11677,14 @@ static void DomFragWrapNs(ph7_vm *pVm,SyBlob *pBuf,xmlNodePtr pCtxNode)
 		}
 	}
 	SySetRelease(&sSeen);
+	/* the default: the context element's own namespace when it is in one
+	 * under no prefix (declared or not -- createElementNS() declares
+	 * nothing), else the default declared in scope */
+	if( pCtxNode->type == XML_ELEMENT_NODE && pCtxNode->ns && pCtxNode->ns->prefix == 0
+	 && pCtxNode->ns->href && pCtxNode->ns->href[0] ){
+		DomFragWrapAttr(pBuf,"xmlns",pCtxNode->ns->href);
+		return;
+	}
 	pDef = xmlSearchNs(pCtxNode->doc,pCtxNode,0);
 	if( pDef && pDef->href && pDef->href[0] ){
 		DomFragWrapAttr(pBuf,"xmlns",pDef->href);
@@ -11751,9 +11765,53 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	for( pKid = pRoot->children ; pKid ; ){
 		xmlNodePtr pNext = pKid->next;
+		int bOwnDef = 0;
+		xmlNsPtr pDefAt;
+		if( pKid->type == XML_ELEMENT_NODE ){
+			for( pDefAt = pKid->nsDef ; pDefAt ; pDefAt = pDefAt->next ){
+				if( pDefAt->prefix == 0 ){
+					bOwnDef = 1;
+				}
+			}
+		}
 		xmlUnlinkNode(pKid);
 		xmlDOMWrapAdoptNode(0,pTmp,pKid,pDst,pCtxNode,0);
 		DomAdoptFixup(pTmp,pDst,pKid);
+		if( !bOwnDef && pKid->type == XML_ELEMENT_NODE && pCtxNode->type == XML_ELEMENT_NODE
+		 && pCtxNode->ns && pCtxNode->ns->prefix == 0 && pCtxNode->ns->href ){
+			/* The chunk parsed in the context element's own namespace, which
+			 * no declaration may stand behind (createElementNS() makes none):
+			 * the move re-declared it on the node. php shares the context's
+			 * binding instead -- no xmlns attribute appears on the node -- so
+			 * the declaration the move made goes and the nodes use the
+			 * context's own. */
+			xmlNsPtr *ppDef = &pKid->nsDef;
+			while( *ppDef ){
+				xmlNsPtr pMade = *ppDef;
+				if( pMade->prefix == 0 && pMade->href
+				 && xmlStrEqual(pMade->href,pCtxNode->ns->href) ){
+					xmlNodePtr pW;
+					for( pW = pKid ; pW ; pW = DomWalkNext(pW,pKid) ){
+						xmlAttrPtr pA;
+						if( pW->type != XML_ELEMENT_NODE ){
+							continue;
+						}
+						if( pW->ns == pMade ){
+							pW->ns = pCtxNode->ns;
+						}
+						for( pA = pW->properties ; pA ; pA = pA->next ){
+							if( pA->ns == pMade ){
+								pA->ns = pCtxNode->ns;
+							}
+						}
+					}
+					*ppDef = pMade->next;
+					xmlFreeNs(pMade);
+					break;
+				}
+				ppDef = &pMade->next;
+			}
+		}
 		pKid->parent = 0;
 		pKid->prev = pLast;
 		pKid->next = 0;
