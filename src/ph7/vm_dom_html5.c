@@ -3199,7 +3199,10 @@ static xmlNodePtr Html5TableModeEl(html5_parser *p)
 		 || Html5Eq(z,"caption") ){
 			return apStack[n];
 		}
-		if( Html5Eq(z,"template") || Html5Eq(z,"html") || Html5Eq(z,"body") ){
+		if( Html5Eq(z,"template") || Html5Eq(z,"html") || Html5Eq(z,"body")
+		 || Html5Eq(z,"colgroup") ){
+			/* (an open column group is its own mode: its `</colgroup>` closes
+			 * it, and is no table mode's to drop) */
 			return 0;
 		}
 	}
