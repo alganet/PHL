@@ -1167,7 +1167,9 @@ static int Html5Read(html5_parser *p)
 	if( c == '\n' ){
 		p->iLine++;
 		p->iCol = 1;
-	}else{
+	}else if( (c & 0xC0) != 0x80 ){
+		/* lexbor's columns count CODE POINTS: a UTF-8 continuation byte does
+		 * not move the column (the lengths its spans add stay bytes) */
 		p->iCol++;
 	}
 	return c;
