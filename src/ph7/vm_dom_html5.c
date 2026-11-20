@@ -5805,6 +5805,9 @@ static int Html5Dispatch(html5_parser *p)
 		if( p->iTok == HTML5_TOK_TEXT && Html5TextIsSpace(p) ){
 			break;
 		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			break;     /* the body's rules, and the mode stays this one */
+		}
 		if( p->iTok == HTML5_TOK_TEXT ){
 			Html5RunErr(p,"unexpected-token",FALSE);
 		}else if( p->iTok == HTML5_TOK_END
@@ -5824,6 +5827,9 @@ static int Html5Dispatch(html5_parser *p)
 		}
 		if( p->iTok == HTML5_TOK_TEXT && Html5TextIsSpace(p) ){
 			break;
+		}
+		if( p->iTok == HTML5_TOK_START && Html5Eq(zName,"html") ){
+			break;     /* the body's rules, and the mode stays this one */
 		}
 		if( p->iTok == HTML5_TOK_TEXT ){
 			Html5RunErr(p,"unexpected-token",FALSE);
