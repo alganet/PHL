@@ -8776,6 +8776,15 @@ static int DomInstallParsed(ph7_context *pCtx,ph7_class_instance *pThis,xmlDocPt
 		return 0;
 	}
 	DomSetRes(pVm,pThis,pRes);
+	{
+		/* a document whose constructor never ran (newInstanceWithoutConstructor,
+		 * a subclass that skips the parent's) names itself as its nodes' owner
+		 * here, as the constructor would have */
+		ph7_value *pDocAttr = PH7_NativeAttr(pThis,DOM_DOC);
+		if( pDocAttr == 0 || (pDocAttr->iFlags & MEMOBJ_OBJ) == 0 ){
+			PH7_NativeSetAttrObj(pVm,pThis,DOM_DOC,pThis);
+		}
+	}
 	pNodes = PH7_NativeAttr(pThis,DOM_NODES);
 	if( pNodes ){
 		PH7_MemObjRelease(pNodes);
