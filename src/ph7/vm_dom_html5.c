@@ -4472,6 +4472,38 @@ static const char *Html5TmplTableCtx(html5_parser *p)
 	}
 	return 0;
 }
+/*
+ * A `<table>` start tag inside a template whose content is a table's, with
+ * no cell or caption between: the table modes find no table in table scope
+ * (the template bounds it) and drop the tag -- a column group the template
+ * holds is popped first, as its `anything else` does. Answers 1 when dropped.
+ */
+static int Html5TmplTableDropped(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *z = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor || Html5NsKind(apStack[n]) != HTML5_NSK_HTML ){
+			return 0;
+		}
+		if( Html5Eq(z,"table") || Html5Eq(z,"td") || Html5Eq(z,"th")
+		 || Html5Eq(z,"caption") || Html5Eq(z,"html") || Html5Eq(z,"body") ){
+			return 0;
+		}
+		if( Html5Eq(z,"template") ){
+			sxu32 nT = SySetUsed(&p->sTmpl);
+			if( nT == 0 || (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_KIND) == 0 ){
+				return 0;
+			}
+			if( Html5Eq((const char *)Html5Top(p)->name,"colgroup") ){
+				Html5Pop(p);
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
 /* Pop until the current node is one of the two names or the template. */
 static void Html5TmplClearTo(html5_parser *p,const char *zOne,const char *zTwo,const char *zThree)
 {
@@ -4528,6 +4560,7 @@ static int Html5TmplTableStart(html5_parser *p,const char *zName,int iBase)
 				return 0;
 			}
 			if( !zCtx ){
+				Html5TagErr(p,"unexpected-token");
 				return 1;          /* no row in table scope */
 			}
 			Html5PopTo(p,"tr");
@@ -4548,6 +4581,7 @@ static int Html5TmplTableStart(html5_parser *p,const char *zName,int iBase)
 				continue;
 			}
 			if( !zCtx ){
+				Html5TagErr(p,"missing-element-in-scope");
 				return 1;          /* no row group in table scope */
 			}
 			Html5Pop(p);
@@ -6022,6 +6056,11 @@ static int Html5Dispatch(html5_parser *p)
 		 */
 		if( Html5Eq(zName,"table") && Html5TableToClose(p) ){
 			Html5PopTo(p,"table");
+		}else if( Html5Eq(zName,"table") && Html5TmplTableDropped(p) ){
+			if( Html5TableModeEl(p) == 0 ){
+				Html5TagErr(p,"unexpected-token");
+			}
+			break;
 		}
 		Html5ColgroupImplied(p,zName);
 		/*
