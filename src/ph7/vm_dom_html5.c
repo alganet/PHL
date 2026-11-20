@@ -842,6 +842,10 @@ struct html5_parser {
 	SySet sAttr;
 	int bSelfClose;
 	int bTextTok;                  /* the token is an armed element's TEXT     */
+	sxu32 iRunErrAt;               /* the run (its iRunStart + 1) a run error last
+	                                * named, and the span it named it by: a NUL
+	                                * error in the same run takes that span      */
+	sxu32 iRunErrLine,iRunErrCol,iRunErrCol2;
 	int bTableTextErr;             /* table text with a non-space byte is pending:
 	                                * the next non-text token reports it        */
 	int bSkipLf;                   /* a pre/listing/textarea start tag just went
@@ -2095,6 +2099,16 @@ static void Html5RunErr(html5_parser *p,const char *zName,int bSkip)
 	}
 	nLen = iEnd - p->iRunStart;
 	nLen = nLen > nSkip ? nLen - nSkip : 1;
+	if( p->iRunErrAt == p->iRunStart + 1 ){
+		/* a later error about the same run (its NULs) names it as the first
+		 * did -- a mode may have split the leading whitespace off since */
+		Html5Err(p,"tree",zName,p->iRunErrLine,p->iRunErrCol,p->iRunErrCol2);
+		return;
+	}
+	p->iRunErrAt = p->iRunStart + 1;
+	p->iRunErrLine = p->iRunLine;
+	p->iRunErrCol = p->iRunCol;
+	p->iRunErrCol2 = p->iRunCol + nLen - 1;
 	Html5Err(p,"tree",zName,p->iRunLine,p->iRunCol,p->iRunCol + nLen - 1);
 }
 /* The standard's one-shot rule after a `pre`, `listing` or `textarea` start
@@ -4060,15 +4074,16 @@ static int Html5NulText(html5_parser *p,int bForeign)
 			}
 		}
 	}
-	if( p->bTxtLt ){
-		if( bForeign ){
-			Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
-		}else if( p->iMode != HTML5_M_IN_FRAMESET
-		 && p->iMode != HTML5_M_AFTER_FRAMESET && p->iMode != HTML5_M_AFTER_AFTER_FRAMESET ){
-			Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
-			if( Html5InTableCtx(p) ){
-				Html5Err(p,"tree","null-character",p->iTxtLine,p->iTxtCol,p->iTxtCol2);
-			}
+	/* over the RUN's span, less the whitespace a skipping mode drops, and
+	 * not at all for a run the input's end closes -- lexbor's text-run error,
+	 * the shape the initial mode's unexpected token already takes */
+	if( bForeign ){
+		Html5RunErr(p,"null-character",TRUE);
+	}else if( p->iMode != HTML5_M_IN_FRAMESET
+	 && p->iMode != HTML5_M_AFTER_FRAMESET && p->iMode != HTML5_M_AFTER_AFTER_FRAMESET ){
+		Html5RunErr(p,"null-character",TRUE);
+		if( Html5InTableCtx(p) ){
+			Html5RunErr(p,"null-character",TRUE);
 		}
 	}
 	SyBlobReset(&p->sBuf);
