@@ -2638,8 +2638,8 @@ static int Html5InTableCtx(html5_parser *p)
 {
 	xmlNodePtr pTop = Html5Top(p);
 	const char *z;
-	if( pTop == 0 ){
-		return 0;
+	if( pTop == 0 || Html5NsKind(pTop) != HTML5_NSK_HTML ){
+		return 0;     /* a MathML or SVG <tbody> holds no table */
 	}
 	z = (const char *)pTop->name;
 	return Html5Eq(z,"table") || Html5Eq(z,"tbody") || Html5Eq(z,"thead")
