@@ -4952,6 +4952,17 @@ static void Html5BodyEndErr(html5_parser *p,const char *zName)
 		return;   /* the table's own end tags: its modes answer for them */
 	}
 	if( Html5Eq(zName,"form") ){
+		if( Html5OpenDepth(p,"template") >= 0 ){
+			/* with a template open the form pointer is never set: `</form>`
+			 * asks for a form ELEMENT in scope instead */
+			if( !Html5ScopeHas(p,"form",FALSE,FALSE) ){
+				Html5TagErr(p,"unexpected-closed-token");
+			}else if( (i = Html5ImpliedTop(p,0)) < 0
+			 || !Html5Eq((const char *)apStack[i]->name,"form") ){
+				Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+			}
+			return;
+		}
 		if( p->pForm == 0 || !Html5InScope(p,p->pForm) ){
 			Html5TagErr(p,"unexpected-closed-token");
 		}else if( (i = Html5ImpliedTop(p,0)) < 0 || apStack[i] != p->pForm ){
