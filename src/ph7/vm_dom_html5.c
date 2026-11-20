@@ -3311,6 +3311,11 @@ static void Html5CellCloseErr(html5_parser *p,const char *zName)
 		 * the current node is not the caption once implied ends are made */
 		xmlNodePtr pMode = Html5TableModeEl(p);
 		if( pMode && Html5Eq((const char *)pMode->name,"caption")
+		 && Html5Eq(zName,"table") && !Html5InTableScope(p,"table") ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return;
+		}
+		if( pMode && Html5Eq((const char *)pMode->name,"caption")
 		 && (Html5Eq(zName,"caption") || Html5Eq(zName,"table")) ){
 			iTop = Html5ImpliedTop(p,0);
 			if( iTop < 0 || apStack[iTop] != pMode ){
@@ -3341,6 +3346,11 @@ static void Html5CellCloseErr(html5_parser *p,const char *zName)
 			return;
 		}
 		bCloses = 1;
+	}else if( Html5Eq(zName,"table") && !Html5InTableScope(p,"table") ){
+		/* `</table>` in a cell with no table in table scope (a template's
+		 * cell): dropped, and said so */
+		Html5TagErr(p,"unexpected-closed-token");
+		return;
 	}else{
 		bCloses = (Html5Eq(zName,"tr") || Html5Eq(zName,"tbody") || Html5Eq(zName,"thead")
 			|| Html5Eq(zName,"tfoot") || Html5Eq(zName,"table")) && Html5InTableScope(p,zName);
@@ -5906,8 +5916,14 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TagErr(p,"unexpected-token");
 			break;
 		}
-		if( Html5Eq(zName,"form") && Html5InTableCtx(p) ){
-			Html5TagErr(p,"unexpected-token");
+		if( Html5Eq(zName,"form") ){
+			/* the table modes' `<form>`, fostered content above the table
+			 * included: still a parse error */
+			xmlNodePtr pMode = Html5TableModeEl(p);
+			const char *zMode = pMode ? (const char *)pMode->name : 0;
+			if( zMode && !Html5Eq(zMode,"td") && !Html5Eq(zMode,"th") && !Html5Eq(zMode,"caption") ){
+				Html5TagErr(p,"unexpected-token");
+			}
 		}
 		if( Html5Eq(zName,"form") && (Html5InTableCtx(p) || Html5TableToClose(p)) ){
 			/*
