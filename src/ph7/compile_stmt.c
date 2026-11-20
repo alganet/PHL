@@ -3607,6 +3607,17 @@ PH7_PRIVATE sxi32 PH7_CompileForeach(ph7_gen_state *pGen)
 	}
 	if( bSrcNullsafe ){
 		pInfo->iFlags |= PH7_4EACH_STEP_VALSRC;
+	}else if( nContainerEnd > 0 ){
+		/* A CAST is a temporary in php: `foreach ((array)$a as &$v)` walks a copy
+		 * and never writes into $a -- but the cast of an array leaves the operand
+		 * naming $a's slot, which the walk would follow and write through. */
+		VmInstr *pLast = PH7_VmGetInstr(pGen->pVm,nContainerEnd - 1);
+		if( pLast && (pLast->iOp == PH7_OP_CVT_ARRAY || pLast->iOp == PH7_OP_CVT_OBJ
+		 || pLast->iOp == PH7_OP_CVT_INT || pLast->iOp == PH7_OP_CVT_STR
+		 || pLast->iOp == PH7_OP_CVT_REAL || pLast->iOp == PH7_OP_CVT_BOOL
+		 || pLast->iOp == PH7_OP_CVT_NULL || pLast->iOp == PH7_OP_CVT_NUMC) ){
+			pInfo->iFlags |= PH7_4EACH_STEP_VALSRC;
+		}
 	}
 	if( (pInfo->iFlags & PH7_4EACH_STEP_REF) && nContainerEnd > 0 && !bSrcNullsafe ){
 		VmInstr *pContainer = PH7_VmGetInstr(pGen->pVm,nContainerEnd - 1);
