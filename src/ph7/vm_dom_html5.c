@@ -3242,6 +3242,12 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 	const char *zTop;
 	int bGroupTag;
 	if( pTop && Html5NsKind(pTop) == HTML5_NSK_HTML && Html5Eq((const char *)pTop->name,"colgroup")
+	 && Html5Eq(zName,"col") ){
+		/* `in column group`: `</col>` is dropped, and said so */
+		Html5TagErr(p,"unexpected-closed-token");
+		return 1;
+	}
+	if( pTop && Html5NsKind(pTop) == HTML5_NSK_HTML && Html5Eq((const char *)pTop->name,"colgroup")
 	 && !Html5Eq(zName,"colgroup") && !Html5Eq(zName,"col") && !Html5Eq(zName,"template") ){
 		/* `in column group`: anything else closes the group and is asked
 		 * again of the table */
