@@ -1463,7 +1463,7 @@ static void Html5CharRef(html5_parser *p,SyBlob *pOut,int bAttr)
 static int Html5ReadAttrs(html5_parser *p)
 {
 	int bEnd = p->iTok == HTML5_TOK_END;
-	sxu32 iLastAttrCol = 0;
+	sxu32 iLastAttrCol = 0,iLastAttrLine = 0;
 	for(;;){
 		html5_attr sAttr;
 		int c;
@@ -1486,11 +1486,19 @@ static int Html5ReadAttrs(html5_parser *p)
 				if( bEnd ){
 					if( iLastAttrCol ){
 						Html5Err(p,"tokenizer","end-tag-with-attributes",
-							p->iLine,iLastAttrCol,iLastAttrCol);
+							iLastAttrLine,iLastAttrCol,iLastAttrCol);
 					}
-					Html5Err(p,"tokenizer","end-tag-with-trailing-solidus",
-						p->iLine,iLastAttrCol ? iLastAttrCol : iSlash,
-						iLastAttrCol ? iLastAttrCol : iSlash);
+					/* lexbor's position for it: the last attribute's, on
+					 * that attribute's line; with none, just past the tag's
+					 * name on the tag's line, wherever the `/` sits */
+					if( iLastAttrCol ){
+						Html5Err(p,"tokenizer","end-tag-with-trailing-solidus",
+							iLastAttrLine,iLastAttrCol,iLastAttrCol);
+					}else{
+						Html5Err(p,"tokenizer","end-tag-with-trailing-solidus",
+							p->iTokLine,p->iTokCol2 + 1,p->iTokCol2 + 1);
+					}
+					(void)iSlash;
 					iLastAttrCol = 0;
 				}else{
 					p->bSelfClose = 1;
@@ -1505,6 +1513,7 @@ static int Html5ReadAttrs(html5_parser *p)
 		}
 		sAttr.nNameOfs = SyBlobLength(&p->sAttrBuf);
 		iLastAttrCol = p->iCol;
+		iLastAttrLine = p->iLine;
 		if( c == '=' ){
 			/* a name may START with `=`: it is the name's first character */
 			Html5Err(p,"tokenizer","unexpected-equals-sign-before-attribute-name",
@@ -1582,8 +1591,9 @@ static int Html5ReadAttrs(html5_parser *p)
 						continue;
 					}
 					if( c == '"' || c == '\'' || c == '<' || c == '=' || c == '`' ){
+						/* (just past the tag's name, on the TAG's line) */
 						Html5Err(p,"tokenizer","unexpected-character-in-unquoted-attribute-value",
-							p->iLine,p->iTokCol2 + 1,p->iTokCol2 + 1);
+							p->iTokLine,p->iTokCol2 + 1,p->iTokCol2 + 1);
 					}
 					if( c == 0 ){
 						Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
@@ -1599,7 +1609,7 @@ static int Html5ReadAttrs(html5_parser *p)
 		SySetPut(&p->sAttr,(const void *)&sAttr);
 	}
 	if( bEnd && iLastAttrCol ){
-		Html5Err(p,"tokenizer","end-tag-with-attributes",p->iLine,iLastAttrCol,iLastAttrCol);
+		Html5Err(p,"tokenizer","end-tag-with-attributes",iLastAttrLine,iLastAttrCol,iLastAttrCol);
 	}
 	Html5Read(p);   /* the '>' */
 	return 1;
