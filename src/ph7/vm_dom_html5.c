@@ -3083,7 +3083,8 @@ static int Html5InScope(html5_parser *p,xmlNodePtr pEl)
 		if( apStack[n] == pEl ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,(const char *)apStack[n]->name) || Html5ForeignScopeEl(apStack[n]) ){
+		if( (Html5NsKind(apStack[n]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Scope,(const char *)apStack[n]->name))
+		 || Html5ForeignScopeEl(apStack[n]) ){
 			return 0;
 		}
 	}
@@ -3134,7 +3135,7 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 		apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 		n = (int)SySetUsed(&p->sOpen);
 		for( i = iFmtStack + 1 ; i < n ; ++i ){
-			if( HTML5_IN(azHtml5Special,(const char *)apStack[i]->name)
+			if( (Html5NsKind(apStack[i]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Special,(const char *)apStack[i]->name))
 			 || Html5ForeignScopeEl(apStack[i]) ){
 				pFurthest = apStack[i];
 				break;
@@ -3260,7 +3261,7 @@ static void Html5EndTagOther(html5_parser *p,const char *zName)
 			}
 			return;
 		}
-		if( HTML5_IN(azHtml5Special,(const char *)apStack[n]->name)
+		if( (Html5NsKind(apStack[n]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Special,(const char *)apStack[n]->name))
 		 || Html5ForeignScopeEl(apStack[n]) ){
 			return;
 		}
@@ -3303,7 +3304,8 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 		if( Html5Eq(zOpen,zName) ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,zOpen) || Html5ForeignScopeEl(apStack[n])
+		if( (Html5NsKind(apStack[n]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Scope,zOpen))
+		 || Html5ForeignScopeEl(apStack[n])
 		 || (bButton && Html5Eq(zOpen,"button")) ){
 			return 0;
 		}
@@ -4425,7 +4427,8 @@ static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo
 			}
 			return;
 		}
-		if( HTML5_IN(azHtml5Special,zTop) && !Html5Eq(zTop,"address")
+		if( Html5NsKind(apStack[n]) == HTML5_NSK_HTML
+		 && HTML5_IN(azHtml5Special,zTop) && !Html5Eq(zTop,"address")
 		 && !Html5Eq(zTop,"div") && !Html5Eq(zTop,"p") ){
 			return;
 		}
@@ -5173,7 +5176,8 @@ static int Html5ScopeHas(html5_parser *p,const char *zName,int bList,int bButton
 			return 1;
 		}
 		/* (lexbor's heading scope knows no foreign bound) */
-		if( HTML5_IN(azHtml5Scope,zOpen) || (!bHead && Html5ForeignScopeEl(apStack[n]))
+		if( (Html5NsKind(apStack[n]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Scope,zOpen))
+		 || (!bHead && Html5ForeignScopeEl(apStack[n]))
 		 || (bList && (Html5Eq(zOpen,"ol") || Html5Eq(zOpen,"ul")))
 		 || (bButton && Html5Eq(zOpen,"button")) ){
 			return 0;
@@ -5258,7 +5262,8 @@ static void Html5BodyEndErr(html5_parser *p,const char *zName)
 				}
 				return;
 			}
-			if( HTML5_IN(azHtml5Special,zOpen) || Html5ForeignScopeEl(apStack[i]) ){
+			if( (Html5NsKind(apStack[i]) == HTML5_NSK_HTML && HTML5_IN(azHtml5Special,zOpen))
+			 || Html5ForeignScopeEl(apStack[i]) ){
 				Html5TagErr(p,"unexpected-closed-token");
 				return;
 			}
