@@ -3120,20 +3120,11 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 			Html5FmtRemove(p,pFmt);
 			return 1;
 		}
-		/* lexbor leaves one out of scope without a word -- unless what
-		 * bounds the scope is a foreign element, which it names */
+		/* out of scope (a table or a foreign bound between; an applet,
+		 * object, marquee, cell or caption left a marker the list search
+		 * above already stopped at): dropped, and said so */
 		if( !Html5InScope(p,pFmt) ){
-			xmlNodePtr *apAll = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
-			int j = (int)SySetUsed(&p->sOpen);
-			while( j-- > 0 && apAll[j] != pFmt && apAll[j] != p->pFloor ){
-				if( HTML5_IN(azHtml5Scope,(const char *)apAll[j]->name) ){
-					break;
-				}
-				if( Html5ForeignScopeEl(apAll[j]) ){
-					Html5TagErr(p,"missing-element-in-scope");
-					break;
-				}
-			}
+			Html5TagErr(p,"missing-element-in-scope");
 			return 1;
 		}
 		/* once per pass: a second pass finds the next clone */
