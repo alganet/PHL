@@ -9508,7 +9508,36 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 				 * php writes `xmlns=""` for it -- which is exactly what a
 				 * parsed one already carries on its own nsDef, so the two
 				 * arrive at the same bytes from opposite directions. */
-				xmlNsPtr pHave = DomNsScopePrefix(pCur,pStop,0);
+				xmlNsPtr pHave;
+				{
+					/* DOM Parsing 13 and its ns-is-null branch: an element in no
+					 * namespace never writes its own xmlns attribute when that
+					 * binds some other default (one a program wrote) -- the
+					 * ignore-namespace-definition-attribute flag -- and it binds
+					 * nothing for the children either. It is set aside for the
+					 * bytes; a default inherited from above is then cancelled
+					 * below with `xmlns=""`, as php writes it. */
+					xmlNsPtr pSelf,pAfter = 0;
+					for( pSelf = pCur->nsDef ; pSelf && pSelf->prefix != 0 ; pSelf = pSelf->next ){
+						pAfter = pSelf;
+					}
+					if( pSelf && DomNsIsSpelt(pSelf) && pSelf->href && pSelf->href[0] ){
+						if( DomNsFixRecord(ppFix,0,0,pCur,0) ){
+							return -1;
+						}
+						if( pAfter ){
+							pAfter->next = pSelf->next;
+						}else{
+							pCur->nsDef = pSelf->next;
+						}
+						pSelf->next = 0;
+						(*ppFix)->pRet = pCur;
+						(*ppFix)->pRetOld = pCur->ns;
+						(*ppFix)->pAside = pSelf;
+						(*ppFix)->pAsideAfter = pAfter;
+					}
+				}
+				pHave = DomNsScopePrefix(pCur,pStop,0);
 				/* ...from an ANCESTOR. xmlNewNs refuses a second default only
 				 * when it binds the same URI, so an element carrying a default
 				 * declaration of its own -- which only a written `xmlns` can
