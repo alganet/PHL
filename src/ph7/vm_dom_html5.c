@@ -3181,7 +3181,25 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 			pLast = pNew;
 		}
 		xmlUnlinkNode(pLast);
-		xmlAddChild(pAncestor ? pAncestor : (xmlNodePtr)p->pDoc,pLast);
+		if( pAncestor && Html5NsKind(pAncestor) == HTML5_NSK_HTML
+		 && (Html5Eq((const char *)pAncestor->name,"table") || Html5Eq((const char *)pAncestor->name,"tbody")
+		     || Html5Eq((const char *)pAncestor->name,"tfoot") || Html5Eq((const char *)pAncestor->name,"thead")
+		     || Html5Eq((const char *)pAncestor->name,"tr")) ){
+			/* a table part as the common ancestor: only a table mode gets
+			 * here, whose foster parenting the insertion obeys -- into the
+			 * template above the table, or just before the table */
+			xmlNodePtr pTmplAt = Html5FosterTemplate(p);
+			xmlNodePtr pTableAt = pTmplAt ? 0 : Html5FosterBefore(p);
+			if( pTmplAt ){
+				xmlAddChild(pTmplAt,pLast);
+			}else if( pTableAt ){
+				xmlAddPrevSibling(pTableAt,pLast);
+			}else{
+				xmlAddChild(pAncestor,pLast);
+			}
+		}else{
+			xmlAddChild(pAncestor ? pAncestor : (xmlNodePtr)p->pDoc,pLast);
+		}
 		pNew = Html5CloneFmt(p,pFmt);
 		if( pNew == 0 ){
 			return 1;
