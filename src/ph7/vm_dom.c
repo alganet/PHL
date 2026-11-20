@@ -11547,16 +11547,28 @@ static xmlNodePtr DomParseFragment(ph7_context *pCtx,xmlNodePtr pCtxNode,
 	int bOk;
 	*pbOk = 0;
 	SyBlobInit(&sBuf,&pVm->sAllocator);
-	SyBlobAppend(&sBuf,(const void *)"<",sizeof(char));
-	DomFragWrapName(&sBuf,pCtxNode);
-	DomFragWrapNs(pVm,&sBuf,pCtxNode);
-	SyBlobAppend(&sBuf,(const void *)">",sizeof(char));
-	if( nIn > 0 ){
-		SyBlobAppend(&sBuf,(const void *)zIn,(sxu32)nIn);
+	if( pCtxNode->type == XML_DOCUMENT_FRAG_NODE ){
+		/* outerHTML over a node whose parent is a FRAGMENT: the standard (and
+		 * php) parse for a `body` element in the HTML namespace instead, so the
+		 * chunk's unprefixed elements land in XHTML's namespace */
+		SyBlobAppend(&sBuf,(const void *)"<body xmlns=\"" DOM_XHTML_NS "\">",
+			sizeof("<body xmlns=\"" DOM_XHTML_NS "\">") - 1);
+		if( nIn > 0 ){
+			SyBlobAppend(&sBuf,(const void *)zIn,(sxu32)nIn);
+		}
+		SyBlobAppend(&sBuf,(const void *)"</body>",sizeof("</body>") - 1);
+	}else{
+		SyBlobAppend(&sBuf,(const void *)"<",sizeof(char));
+		DomFragWrapName(&sBuf,pCtxNode);
+		DomFragWrapNs(pVm,&sBuf,pCtxNode);
+		SyBlobAppend(&sBuf,(const void *)">",sizeof(char));
+		if( nIn > 0 ){
+			SyBlobAppend(&sBuf,(const void *)zIn,(sxu32)nIn);
+		}
+		SyBlobAppend(&sBuf,(const void *)"</",2*sizeof(char));
+		DomFragWrapName(&sBuf,pCtxNode);
+		SyBlobAppend(&sBuf,(const void *)">",sizeof(char));
 	}
-	SyBlobAppend(&sBuf,(const void *)"</",2*sizeof(char));
-	DomFragWrapName(&sBuf,pCtxNode);
-	SyBlobAppend(&sBuf,(const void *)">",sizeof(char));
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	pParser = xmlNewParserCtxt();
 	if( pParser ){
