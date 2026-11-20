@@ -544,7 +544,10 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 		if( nCur == 0 || nCur > nUsed || nEnter >= SX_ARRAYSIZE(aEnter) ){
 			return FALSE;   /* the goto's scope does not enclose the label's */
 		}
-		if( aScope[nCur - 1].iKind != GEN_SCOPE_TRY || aScope[nCur - 1].pUserData == 0 ){
+		/* a legacy try or a generator's inline one: both are entered by an
+		 * OP_LOAD_EXCEPTION naming their record */
+		if( (aScope[nCur - 1].iKind != GEN_SCOPE_TRY && aScope[nCur - 1].iKind != GEN_SCOPE_TRY_INLINE)
+		 || aScope[nCur - 1].pUserData == 0 ){
 			return FALSE;
 		}
 		aEnter[nEnter++] = nCur;
