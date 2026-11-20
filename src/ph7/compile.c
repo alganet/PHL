@@ -526,7 +526,8 @@ static int GenStateFinallyBetween(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
  * the caller's refusal (into a catch body, which runs as a mini-program of its own, or
  * a goto that also leaves a scope on its way in).
  */
-static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabel)
+static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabel,
+	sxu32 nFrom,const GenJumpScope *pLeave)
 {
 	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
 	sxu32 nUsed = SySetUsed(&pGen->aScope);
@@ -535,11 +536,11 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 	sxu32 nEnter = 0,nCur,k,i,nInstr,nStart;
 	VmInstr *pGoto = GenStateFixupInstr(pJump);
 	VmInstr *aIn;
-	SySet *pSave;
-	if( pGoto == 0 || pGoto->iOp != PH7_OP_JMP ){
+	SySet *pSave,*pCont;
+	if( pGoto == 0 || (pGoto->iOp != PH7_OP_JMP && !(pLeave && pGoto->iOp == PH7_OP_CATCH_JMP)) ){
 		return FALSE;
 	}
-	for( nCur = pLabel->nScopeId ; nCur != pJump->nScopeId ; nCur = aScope[nCur - 1].nParent ){
+	for( nCur = pLabel->nScopeId ; nCur != nFrom ; nCur = aScope[nCur - 1].nParent ){
 		if( nCur == 0 || nCur > nUsed || nEnter >= SX_ARRAYSIZE(aEnter) ){
 			return FALSE;   /* the goto's scope does not enclose the label's */
 		}
@@ -551,9 +552,15 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 	if( nEnter == 0 ){
 		return FALSE;
 	}
-	/* each entered try's landing pad, from its own OP_LOAD_EXCEPTION */
-	aIn = (VmInstr *)SySetBasePtr(pJump->pContainer);
-	nInstr = SySetUsed(pJump->pContainer);
+	/* each entered try's landing pad, from its own OP_LOAD_EXCEPTION -- in the
+	 * LABEL's array, which is where a leaving goto's destination indexes (a goto
+	 * out of a catch body travels out of its own mini-program to get there) */
+	pCont = pLeave ? pLabel->pContainer : pJump->pContainer;
+	if( pCont == 0 ){
+		return FALSE;
+	}
+	aIn = (VmInstr *)SySetBasePtr(pCont);
+	nInstr = SySetUsed(pCont);
 	for( k = 0 ; k < nEnter ; ++k ){
 		void *pExc = aScope[aEnter[k] - 1].pUserData;
 		for( i = 0 ; i < nInstr ; ++i ){
@@ -567,7 +574,7 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 		aLand[k] = aIn[i].iP2;
 	}
 	pSave = PH7_VmGetByteCodeContainer(pGen->pVm);
-	PH7_VmSetByteCodeContainer(pGen->pVm,pJump->pContainer);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pCont);
 	nStart = PH7_VmInstrLength(pGen->pVm);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)(nStart + nEnter + 2),0,0);
 	for( k = nEnter ; k > 0 ; --k ){
@@ -580,6 +587,13 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 	pGoto = GenStateFixupInstr(pJump);
 	if( pGoto ){
 		pGoto->iP2 = (sxi32)(nStart + 1);
+		if( pLeave ){
+			/* the scopes the goto LEAVES on its way to the pad (a try whose finally
+			 * runs first): the crossing picks the opcode, as for any leaving jump */
+			sxi32 iP1 = 0;
+			pGoto->iOp = (sxu8)GenStateScopeJumpOp(pLeave,&iP1);
+			pGoto->iP1 = iP1;
+		}
 	}
 	return TRUE;
 }
@@ -663,9 +677,40 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		bPad = 0;
 		if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross)
 		 && !GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId)
-		 && GenStateGotoIntoTry(&(*pGen),pJump,pLabel) ){
+		 && GenStateGotoIntoTry(&(*pGen),pJump,pLabel,pJump->nScopeId,0) ){
 			/* routed through the pad that enters the trys: it leaves nothing, and its
 			 * jump is already aimed (the foreach frees below still need settling) */
+			bPad = 1;
+			SyZero(&sCross,sizeof(sCross));
+		}else if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross)
+		 && !GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId) ){
+			/* A goto that LEAVES a try for a sibling one (`try { goto L; } finally {}
+			 * try { L: }`): out to the nearest scope enclosing both -- running what
+			 * it leaves, as a plain leaving goto does -- then in through the pad. */
+			GenScope *aSc = (GenScope *)SySetBasePtr(&pGen->aScope);
+			GenJumpScope sLeave;
+			sxu32 nAnc = pLabel->nScopeId;
+			int bRouted = 0;
+			while( nAnc != 0 && nAnc <= SySetUsed(&pGen->aScope) ){
+				nAnc = aSc[nAnc - 1].nParent;
+				if( GenStateJumpScope(&(*pGen),pJump->nScopeId,nAnc,FALSE,&sLeave) ){
+					break;
+				}
+			}
+			if( (nAnc == 0 || nAnc <= SySetUsed(&pGen->aScope))
+			 && GenStateJumpScope(&(*pGen),pJump->nScopeId,nAnc,FALSE,&sLeave)
+			 && sLeave.nFinally == 0
+			 && GenStateGotoIntoTry(&(*pGen),pJump,pLabel,nAnc,&sLeave) ){
+				bRouted = 1;
+			}
+			if( !bRouted ){
+				rc = PH7_GenCompileError(&(*pGen),E_ERROR,pJump->nLine,
+					"'goto' into a try, catch or finally block is disallowed");
+				if( rc == SXERR_ABORT ){
+					return SXERR_ABORT;
+				}
+				continue;
+			}
 			bPad = 1;
 			SyZero(&sCross,sizeof(sCross));
 		}else if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross) ){
