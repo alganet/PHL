@@ -4488,7 +4488,11 @@ static int Html5TableImplied(html5_parser *p,const char *zName)
 		}
 		if( bCell && Html5Top(p)
 		 && !Html5Eq((const char *)Html5Top(p)->name,"tr") ){
-			xmlNodePtr pRow = Html5NewElem(p,"tr");
+			/* `in table body`'s td/th: a parse error, and the row it needs
+			 * is implied */
+			xmlNodePtr pRow;
+			Html5TagErr(p,"unexpected-token");
+			pRow = Html5NewElem(p,"tr");
 			if( pRow ){
 				Html5Push(p,pRow);
 			}
