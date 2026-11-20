@@ -9473,6 +9473,20 @@ static int DomNsSaveElemBinding(xmlNodePtr pCur,xmlNodePtr pStop,xmlNsPtr pOwn,
  * `ns2` even where the first one's `ns1` is out of scope; a candidate is only
  * stepped over when this very element already declares it (an ancestor's is
  * shadowed). */
+/* An `xmlns:<zPrefix>` ATTRIBUTE the HTML parser kept on the element (an
+ * attribute in the xmlns namespace, not a declaration libxml knows of). */
+static xmlAttrPtr DomXmlnsAttrFor(xmlNodePtr pElem,const xmlChar *zPrefix)
+{
+	xmlAttrPtr pAttr;
+	for( pAttr = pElem->properties ; pAttr ; pAttr = pAttr->next ){
+		if( pAttr->ns && pAttr->ns->href
+		 && xmlStrEqual(pAttr->ns->href,(const xmlChar *)DOM_XMLNS_NS_URI)
+		 && xmlStrEqual(pAttr->name,zPrefix) ){
+			return pAttr;
+		}
+	}
+	return 0;
+}
 static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppFix,int *piGen)
 {
 	xmlNodePtr pCur = pRoot;
@@ -9558,6 +9572,7 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 			}
 			for( pAttr = pCur->properties ; pAttr ; pAttr = pAttr->next ){
 				xmlNsPtr pNs = pAttr->ns, pUse, pMint = 0;
+				int bHeldClash;
 				if( pNs == 0 || pNs->href == 0
 				 || xmlStrEqual(pNs->href,(const xmlChar *)DOM_XMLNS_NS_URI) ){
 					/* ...and an attribute IN the xmlns namespace (one the
@@ -9565,7 +9580,38 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 					 * as `xml:` is: written `xmlns:<local>` or `xmlns` */
 					continue;
 				}
-				if( pNs->prefix != 0 ){
+				bHeldClash = 0;
+				if( pNs->prefix != 0 && !xmlStrEqual(pNs->prefix,(const xmlChar *)"xml") ){
+					/* the element carries the prefix as a parsed xmlns ATTRIBUTE
+					 * (the HTML parser's `xmlns:xlink`), which php's local
+					 * prefix map holds: binding another URI, it is the collision
+					 * php spells with a generated prefix */
+					xmlAttrPtr pHeld = DomXmlnsAttrFor(pCur,pNs->prefix);
+					if( pHeld ){
+						xmlChar *zHeld = xmlNodeGetContent((xmlNodePtr)pHeld);
+						bHeldClash = !(zHeld && xmlStrEqual(zHeld,pNs->href));
+						if( zHeld ){
+							xmlFree(zHeld);
+						}
+					}
+				}
+				if( bHeldClash ){
+					/* a generated prefix already minted here for the URI */
+					xmlNsPtr pGen;
+					for( pGen = pCur->nsDef ; pGen ; pGen = pGen->next ){
+						if( pGen->_private == (void *)&DomNsAttrMintTag && pGen->href
+						 && xmlStrEqual(pGen->href,pNs->href) ){
+							break;
+						}
+					}
+					if( pGen ){
+						if( DomNsFixRecord(ppFix,pAttr,pNs,pCur,0) ){
+							return -1;
+						}
+						pAttr->ns = pGen;
+						continue;
+					}
+				}else if( pNs->prefix != 0 ){
 					/* libxml writes pNs->prefix; when that prefix already binds
 					 * this URI here the bytes are right as they stand. The `xml`
 					 * prefix is bound everywhere and declared nowhere. */
@@ -9591,8 +9637,11 @@ static int DomNsSaveReconcile(xmlNodePtr pRoot,xmlNodePtr pStop,dom_ns_fix **ppF
 					 * URI here: php's map skips it as a local conflict */
 					pUse = DomNsScopeHrefLive(pCur,pStop,pNs->href);
 				}
+				if( bHeldClash && pUse != 0 && pUse->prefix != 0 && xmlStrEqual(pUse->prefix,pNs->prefix) ){
+					pUse = 0;     /* the clashing prefix names nothing here */
+				}
 				if( pUse == 0 ){
-					if( pNs->prefix != 0 ){
+					if( pNs->prefix != 0 && !bHeldClash ){
 						/* Refused only by a declaration on THIS element, which
 						 * is the collision php spells `ns1` for. */
 						pMint = xmlNewNs(pCur,pNs->href,pNs->prefix);
