@@ -52,13 +52,14 @@
 #define PH7_EXT_PCNTL        33
 #define PH7_EXT_SOCKETS      34
 #define PH7_EXT_URI          35
+#define PH7_EXT_LEXBOR       36   /* php 8.5's library module: no API of its own */
 
 static const char * const azExtName[] = {
 	"Core", "date", "pcre", "SPL", "json", "standard", "bcmath", "calendar", "ctype",
 	"filter", "hash", "Reflection", "session", "mbstring", "fileinfo", "gettext", "iconv", "random",
 	"tokenizer", "libxml", "xml", "dom", "xmlwriter", "PDO", "pdo_sqlite", "curl",
 	"posix", "SimpleXML", "sqlite3", "zlib", "Phar", "openssl", "zip", "pcntl",
-	"sockets", "uri",
+	"sockets", "uri", "lexbor",
 };
 
 typedef struct VmExtName VmExtName;

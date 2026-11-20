@@ -68,6 +68,12 @@ static int VmExtAvailable(int iExt)
 		return 0;
 	}
 #endif
+	if( iExt == PH7_EXT_LEXBOR ){
+		/* php 8.5's lexbor is a library module dom and uri require and that
+		 * registers nothing of its own: here the HTML5 tree builder and the WHATWG
+		 * URL parser stand in for it, so it is loaded whenever either user is */
+		return VmExtAvailable(PH7_EXT_DOM) || VmExtAvailable(PH7_EXT_URI);
+	}
 	SXUNUSED(iExt);   /* every option on: nothing above reads it */
 	return 1;
 }
@@ -362,9 +368,8 @@ PH7_PRIVATE int PH7_VmInternalNameExists(ph7_vm *pVm,int iKind,const char *zName
  * `ReflectionExtension::getDependencies()` answers -- a map from the module
  * registry's own (lower-case) key to "Required", "Optional" or "Conflicts".
  * php's declarations are reproduced here in php's order, restricted to the
- * extensions this engine actually has: php's `dom` and `uri` also name
- * `lexbor`, `dom` names `domxml` and `phar` names `apc` and `bz2`, none of
- * which exist in any PHL build, so a program reading the map is told only
+ * extensions this engine actually has: php's `dom` names `domxml` and `phar`
+ * names `apc` and `bz2`, none of which exist in any PHL build, so a program reading the map is told only
  * about names it can go on to check. Every dependency left IS satisfied,
  * since this engine is one binary and its extensions are all loaded together.
  */
@@ -381,6 +386,7 @@ static const struct VmExtDep {
 	{ PH7_EXT_LIBXML,     "standard", "Required" },
 	{ PH7_EXT_XML,        "libxml",   "Required" },
 	{ PH7_EXT_DOM,        "libxml",   "Required" },
+	{ PH7_EXT_DOM,        "lexbor",   "Required" },
 	{ PH7_EXT_XMLWRITER,  "libxml",   "Required" },
 	{ PH7_EXT_PDO,        "spl",      "Required" },
 	{ PH7_EXT_PDO_SQLITE, "pdo",      "Required" },
@@ -392,6 +398,7 @@ static const struct VmExtDep {
 	{ PH7_EXT_PHAR,       "hash",     "Required" },
 	{ PH7_EXT_PHAR,       "spl",      "Required" },
 	{ PH7_EXT_ZIP,        "pcre",     "Required" },
+	{ PH7_EXT_URI,        "lexbor",   "Required" },
 };
 PH7_PRIVATE int PH7_VmExtWalkDep(int iExt,int (*xVisit)(const char *,const char *,void *),void *pData)
 {
