@@ -598,6 +598,133 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 	return TRUE;
 }
 /*
+ * php ends a foreach's walk that a jump leaves AFTER the `finally` of a try the
+ * jump crosses -- the walk's free sits past that finally. Here the frees are
+ * emitted before the jump: move the ones still live between nFirst and the jump
+ * (innermost first) into a stub that the jump lands on once the finally has run,
+ * and from there on to where it was going. Only for a legacy try crossing that
+ * leaves no detached body (the stub must index the same array as the target).
+ * Answers FALSE when the shape does not allow it; the caller neuters instead.
+ */
+/* How many try scopes lie between nFrom (inner) and nTo (an enclosing scope). */
+static sxu32 GenStateTrysBetween(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
+{
+	GenScope *aScope = (GenScope *)SySetBasePtr(&pGen->aScope);
+	sxu32 nUsed = SySetUsed(&pGen->aScope);
+	sxu32 n = 0;
+	while( nFrom != 0 && nFrom != nTo && nFrom <= nUsed ){
+		if( aScope[nFrom - 1].iKind == GEN_SCOPE_TRY ){
+			n++;
+		}
+		nFrom = aScope[nFrom - 1].nParent;
+	}
+	return n;
+}
+static int GenStateDeferLoopFrees(ph7_gen_state *pGen,SySet *pCont,sxu32 nFirst,sxu32 nJumpIdx,
+	sxu32 nJumpScope)
+{
+	VmInstr *aIn,*pJmp;
+	VmInstr aMove[32];
+	sxu32 nMove = 0,i,nStart,nTarget;
+	SySet *pSave;
+	if( pCont == 0 || nJumpIdx >= SySetUsed(pCont) || nFirst >= nJumpIdx ){
+		return FALSE;
+	}
+	aIn = (VmInstr *)SySetBasePtr(pCont);
+	pJmp = &aIn[nJumpIdx];
+	if( pJmp->iOp == PH7_OP_JMP ){
+		/* A break/continue runs the crossed trys' finallys inline, with the
+		 * POP_EXCEPTIONs it emitted between its frees and its jump: the run is
+		 * this statement's own, so the live frees simply move to just before the
+		 * jump (their order kept), after the finallys */
+		/* ... each after the finallys of the trys INSIDE its foreach (the
+		 * POP_EXCEPTIONs run innermost first), before those outside it */
+		VmInstr aPop[32];
+		sxu32 aAfter[32];
+		sxu32 nPop = 0,o,j;
+		for( i = nFirst ; i < nJumpIdx ; ++i ){
+			if( aIn[i].iOp == PH7_OP_FOREACH_FREE && aIn[i].p3 != 0 ){
+				if( nMove >= SX_ARRAYSIZE(aMove) ){
+					return FALSE;
+				}
+				aAfter[nMove] = GenStateTrysBetween(&(*pGen),nJumpScope,(sxu32)aIn[i].iP1);
+				aMove[nMove] = aIn[i];
+				aMove[nMove].iP1 = 0;
+				aMove[nMove].iP2 = (sxu32)-1;   /* (settled: see the caller) */
+				nMove++;
+			}else if( aIn[i].iOp == PH7_OP_POP_EXCEPTION ){
+				if( nPop >= SX_ARRAYSIZE(aPop) ){
+					return FALSE;
+				}
+				aPop[nPop++] = aIn[i];
+			}else if( aIn[i].iOp == PH7_OP_FOREACH_FREE ){
+				aPop[nPop++] = aIn[i];   /* (a neutered free: order is free) */
+				if( nPop > SX_ARRAYSIZE(aPop) - 1 ){
+					return FALSE;
+				}
+			}else{
+				return FALSE;            /* not this statement's run alone */
+			}
+		}
+		if( nMove == 0 || nPop == 0 ){
+			return FALSE;
+		}
+		o = nFirst;
+		for( j = 0 ; j <= nPop ; ++j ){
+			for( i = 0 ; i < nMove ; ++i ){
+				if( aAfter[i] == j || (j == nPop && aAfter[i] > nPop) ){
+					aIn[o++] = aMove[i];
+				}
+			}
+			if( j < nPop ){
+				aIn[o++] = aPop[j];
+			}
+		}
+		return TRUE;
+	}
+	if( pJmp->iOp != PH7_OP_CATCH_JMP || PH7_CATCH_JMP_LEVELS(pJmp->iP1) != 0 ){
+		return FALSE;
+	}
+	for( i = nFirst ; i < nJumpIdx ; ++i ){
+		if( aIn[i].iOp == PH7_OP_FOREACH_FREE && aIn[i].p3 != 0 ){
+			if( nMove >= SX_ARRAYSIZE(aMove) ){
+				return FALSE;
+			}
+			if( GenStateTrysBetween(&(*pGen),nJumpScope,(sxu32)aIn[i].iP1)
+			 != GenStateTrysBetween(&(*pGen),nJumpScope,0) ){
+				return FALSE;   /* a free between two crossed finallys: not a stub's */
+			}
+			aMove[nMove] = aIn[i];
+			aMove[nMove].iP1 = 0;
+			aMove[nMove].iP2 = 0;
+			nMove++;
+		}
+	}
+	if( nMove == 0 ){
+		return FALSE;
+	}
+	nTarget = (sxu32)pJmp->iP2;
+	pSave = PH7_VmGetByteCodeContainer(pGen->pVm);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pCont);
+	nStart = PH7_VmInstrLength(pGen->pVm);
+	/* the stub opens with a jump over itself, so nothing falls into it */
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)(nStart + nMove + 2),0,0);
+	for( i = 0 ; i < nMove ; ++i ){
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,0,0,aMove[i].p3,0);
+	}
+	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)nTarget,0,0);
+	PH7_VmSetByteCodeContainer(pGen->pVm,pSave);
+	/* (the emits may have grown the array) */
+	aIn = (VmInstr *)SySetBasePtr(pCont);
+	aIn[nJumpIdx].iP2 = (sxi32)(nStart + 1);
+	for( i = nFirst ; i < nJumpIdx ; ++i ){
+		if( aIn[i].iOp == PH7_OP_FOREACH_FREE ){
+			aIn[i].p3 = 0;
+		}
+	}
+	return TRUE;
+}
+/*
  * Fix a 'goto' now the jump destination is resolved.
  * The goto statement can be used to jump to another section
  * in the program.
@@ -610,6 +737,7 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 	GenJumpScope sCross;
 	Label *pLabel;
 	VmInstr *pInstr;
+	sxu32 nDeferFrom = 0;
 	int bPad;
 	sxi32 rc;
 	sxu32 n;
@@ -622,9 +750,32 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 			/* A break/continue's free (see GenStateLoopJumpOp): inert when a try whose
 			 * finally the jump runs lies between the jump and the foreach. */
 			VmInstr *pFree = GenStateFixupInstr(pJump);
+			if( pFree && pFree->iOp == PH7_OP_FOREACH_FREE && pFree->iP2 == (sxu32)-1 ){
+				/* moved past the finallys by an earlier record of the same jump */
+				pFree->iP2 = 0;
+				pFree->iP1 = 0;
+				continue;
+			}
 			if( pFree && pFree->iOp == PH7_OP_FOREACH_FREE ){
-				if( GenStateFinallyBetween(&(*pGen),pJump->nScopeId,(sxu32)pFree->iP1) ){
-					pFree->p3 = 0;
+				if( pFree->p3 != 0
+				 && GenStateFinallyBetween(&(*pGen),pJump->nScopeId,(sxu32)pFree->iP1) ){
+					/* the jump follows its frees and the trys' POP_EXCEPTIONs */
+					sxu32 nAt = pJump->nInstrIdx + 1;
+					VmInstr *aIn = (VmInstr *)SySetBasePtr(pJump->pContainer);
+					sxu32 nAll = SySetUsed(pJump->pContainer);
+					while( nAt < nAll && (aIn[nAt].iOp == PH7_OP_FOREACH_FREE
+					 || aIn[nAt].iOp == PH7_OP_POP_EXCEPTION) ){
+						nAt++;
+					}
+					if( !GenStateDeferLoopFrees(&(*pGen),pJump->pContainer,pJump->nInstrIdx,nAt,
+							pJump->nScopeId) ){
+						pFree = GenStateFixupInstr(pJump);
+						if( pFree ){
+							pFree->p3 = 0;
+							pFree->iP1 = 0;
+						}
+					}
+					continue;
 				}
 				pFree->iP1 = 0;
 			}
@@ -746,6 +897,7 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 			sxu32 *aParent = (sxu32 *)SySetBasePtr(&pGen->aLoopParent);
 			int bPastFinally = 0;
 			sxu32 k;
+			nDeferFrom = 0;
 			for( k = pJump->nFree ; k >= 1 ; --k ){
 				/* innermost first: the first free sits nFree instructions before the jump */
 				VmInstr *pFree = k <= pJump->nInstrIdx
@@ -757,8 +909,9 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 				if( !bPastFinally ){
 					bPastFinally = GenStateFinallyBetween(&(*pGen),pJump->nScopeId,(sxu32)pFree->iP1);
 				}
-				if( bPastFinally ){
-					pFree->p3 = 0;
+				if( bPastFinally && nDeferFrom == 0 ){
+					/* deferred past the finally once the jump is aimed (below) */
+					nDeferFrom = pJump->nInstrIdx - k + 1;
 				}
 				while( nCur != 0 ){
 					if( nCur == (sxu32)pFree->iP2 ){
@@ -767,7 +920,9 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 					}
 					nCur = (nCur <= SySetUsed(&pGen->aLoopParent)) ? aParent[nCur - 1] : 0;
 				}
-				pFree->iP1 = 0;
+				if( !bPastFinally || pFree->p3 == 0 ){
+					pFree->iP1 = 0;   /* (a deferred one keeps its scope for the stub) */
+				}
 				pFree->iP2 = 0;
 			}
 		}
@@ -784,6 +939,26 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 				sxi32 iP1 = 0;
 				pInstr->iOp = (sxu8)GenStateScopeJumpOp(&sCross,&iP1);
 				pInstr->iP1 = iP1;
+			}
+		}
+		if( nDeferFrom != 0 ){
+			/* the walks of the foreaches outside a try whose finally the goto runs
+			 * end after that finally: on a stub the goto lands on (or, where the
+			 * shape does not allow one, with the activation, as before) */
+			int bMoved = GenStateDeferLoopFrees(&(*pGen),pJump->pContainer,nDeferFrom - 1,
+				pJump->nInstrIdx,pJump->nScopeId);
+			VmInstr *aIn = (VmInstr *)SySetBasePtr(pJump->pContainer);
+			sxu32 q;
+			for( q = nDeferFrom - 1 ; q < pJump->nInstrIdx ; ++q ){
+				if( aIn[q].iOp == PH7_OP_FOREACH_FREE ){
+					if( !bMoved ){
+						aIn[q].p3 = 0;
+					}
+					aIn[q].iP1 = 0;
+					if( aIn[q].iP2 == (sxu32)-1 ){
+						aIn[q].iP2 = 0;
+					}
+				}
 			}
 		}
 	}
