@@ -3329,8 +3329,11 @@ static xmlNodePtr Html5TableModeEl(html5_parser *p)
 	int n = (int)SySetUsed(&p->sOpen);
 	while( n-- > 0 ){
 		const char *z = (const char *)apStack[n]->name;
-		if( apStack[n] == p->pFloor || Html5NsKind(apStack[n]) != HTML5_NSK_HTML ){
+		if( apStack[n] == p->pFloor ){
 			return 0;
+		}
+		if( Html5NsKind(apStack[n]) != HTML5_NSK_HTML ){
+			continue;   /* foreign content over the mode's element */
 		}
 		if( Html5Eq(z,"table") || Html5Eq(z,"tbody") || Html5Eq(z,"thead")
 		 || Html5Eq(z,"tfoot") || Html5Eq(z,"tr") || Html5Eq(z,"td") || Html5Eq(z,"th")
@@ -3415,10 +3418,11 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 		Html5ColgroupImplied(p,zName);
 		pTop = Html5Top(p);
 	}
-	if( pTop == 0 || Html5NsKind(pTop) != HTML5_NSK_HTML ){
+	if( pTop == 0 ){
 		return 0;
 	}
-	/* the mode's element, which fostered content above the table hides */
+	/* the mode's element, which fostered content above the table hides --
+	 * an <svg> or a <math> among it: the foreign walk handed the tag over */
 	pTop = Html5TableModeEl(p);
 	if( pTop && (Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th"))
 	 && (Html5Eq(zName,"body") || Html5Eq(zName,"caption") || Html5Eq(zName,"col")
