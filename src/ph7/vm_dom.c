@@ -8421,6 +8421,35 @@ static void DomCwdUri(ph7_context *pCtx,SyBlob *pOut)
 	PH7_MemObjRelease(pCtx->pRet);
 	SyBlobNullAppend(pOut);
 }
+/*
+ * An external entity's URI is resolved at parse time against the parser's
+ * directory -- which php points at the working directory for a string parse,
+ * and which a memory parse here never had: `SYSTEM "pic.gif"` reads back as
+ * baseURI "pic.gif" instead of "<cwd>/pic.gif". Resolved again once the
+ * directory is known, for every external entity the parse left unresolved.
+ */
+static void DomEntityResolveUri(void *pPayload,void *pData,const xmlChar *zName)
+{
+	xmlEntityPtr pEnt = (xmlEntityPtr)pPayload;
+	const xmlChar *zBase = (const xmlChar *)pData;
+	xmlChar *zUri;
+	SXUNUSED(zName);
+	if( pEnt == 0 || pEnt->SystemID == 0
+	 || (pEnt->etype != XML_EXTERNAL_GENERAL_PARSED_ENTITY
+	  && pEnt->etype != XML_EXTERNAL_GENERAL_UNPARSED_ENTITY) ){
+		return;
+	}
+	if( pEnt->URI && !xmlStrEqual(pEnt->URI,pEnt->SystemID) ){
+		return;   /* the parse had a base after all */
+	}
+	zUri = xmlBuildURI(pEnt->SystemID,zBase);
+	if( zUri ){
+		if( pEnt->URI ){
+			xmlFree((xmlChar *)pEnt->URI);
+		}
+		pEnt->URI = zUri;
+	}
+}
 /* Stamp it, unless the parse already gave the document one. */
 static void DomStampCwd(ph7_context *pCtx,xmlDocPtr pDoc)
 {
@@ -8431,6 +8460,10 @@ static void DomStampCwd(ph7_context *pCtx,xmlDocPtr pDoc)
 	DomCwdUri(pCtx,&sDir);
 	if( SyBlobLength(&sDir) > 0 ){
 		pDoc->URL = xmlStrdup((const xmlChar *)SyBlobData(&sDir));
+		if( pDoc->intSubset && pDoc->intSubset->entities ){
+			xmlHashScan((xmlHashTablePtr)pDoc->intSubset->entities,DomEntityResolveUri,
+				(void *)SyBlobData(&sDir));
+		}
 	}
 	SyBlobRelease(&sDir);
 }
