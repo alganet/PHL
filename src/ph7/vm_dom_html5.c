@@ -6418,9 +6418,10 @@ static int Html5Dispatch(html5_parser *p)
 			}
 			break;
 		}
-		if( Html5Eq(zName,"head") ){
-			/* no rule of the body mode names it: "any other end tag", whose
-			 * walk a template in the head stops */
+		if( Html5Eq(zName,"head") || Html5Eq(zName,"noscript") ){
+			/* no rule of the body mode names them: "any other end tag",
+			 * whose walk a template in the head -- or a div, a p, any special
+			 * element opened inside a body <noscript> -- stops */
 			Html5EndTagOther(p,zName);
 			break;
 		}
