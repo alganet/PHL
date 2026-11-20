@@ -842,6 +842,8 @@ struct html5_parser {
 	SySet sAttr;
 	int bSelfClose;
 	int bTextTok;                  /* the token is an armed element's TEXT     */
+	int bTableTextErr;             /* table text with a non-space byte is pending:
+	                                * the next non-text token reports it        */
 	int bSkipLf;                   /* a pre/listing/textarea start tag just went
 	                                * in: the NEXT token's leading LF is dropped */
 	xmlNodePtr pTextEl;            /* the RCDATA/RAWTEXT element that armed it */
@@ -2219,6 +2221,11 @@ static void Html5NextToken(html5_parser *p)
 		Html5Skip(p,2);
 		if( Html5Peek(p,0) == '-' && Html5Peek(p,1) == '-' ){
 			Html5Skip(p,2);
+			/* the span a tree error names a comment by: its data's first
+			 * column (characters-in-table-text flushed by one) */
+			p->iTokLine = p->iLine;
+			p->iTokCol = p->iCol;
+			p->iTokCol2 = p->iCol;
 			Html5ReadComment(p);
 			return;
 		}
@@ -5504,6 +5511,11 @@ static int Html5Dispatch(html5_parser *p)
 			 * would have to throw away, so it may no longer replace it. */
 			p->bFramesetOk = 0;
 			Html5ColgroupImplied(p,0);
+			if( Html5InTableCtx(p) ){
+				/* lexbor's `in table text`: the run is pending until the next
+				 * token, which is where its error is reported */
+				p->bTableTextErr = 1;
+			}
 		}else if( !Html5TextIsIgnSpace(p) ){
 			/*
 			 * A run a table keeps whole can still END an open `<colgroup>`:
@@ -6095,10 +6107,18 @@ static xmlDocPtr Html5Run(
 		sParser.bHtmlRules = 0;
 		Html5NextToken(&sParser);
 		if( sParser.iTok == HTML5_TOK_EOF ){
+			/* (the end of the input flushes pending table text silently) */
 			break;
 		}
 		if( sParser.iTok != HTML5_TOK_TEXT ){
 			sParser.bRunOpen = 0;
+			if( sParser.bTableTextErr ){
+				/* reported at the token that ends the pending run, over that
+				 * token's own span, ahead of the token's own errors */
+				sParser.bTableTextErr = 0;
+				Html5Err(&sParser,"tree","characters-in-table-text",
+					sParser.iTokLine,sParser.iTokCol,sParser.iTokCol2);
+			}
 		}
 		if( sParser.iTok == HTML5_TOK_DOCTYPE && sParser.iMode != HTML5_M_INITIAL ){
 			Html5DoctypeMisplaced(&sParser);
