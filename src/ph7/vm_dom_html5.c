@@ -1156,6 +1156,7 @@ static int Html5NameIn(const char * const *apList,int nList,const char *zName)
 /* The tokenizer asks the tree exactly one question -- see the CDATA branch. */
 static xmlNodePtr Html5Top(html5_parser *p);
 static int Html5NsKind(xmlNodePtr pEl);
+static int Html5ForeignScopeEl(xmlNodePtr pEl);
 
 static int Html5Peek(html5_parser *p,sxu32 nAhead)
 {
@@ -3082,7 +3083,7 @@ static int Html5InScope(html5_parser *p,xmlNodePtr pEl)
 		if( apStack[n] == pEl ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,(const char *)apStack[n]->name) ){
+		if( HTML5_IN(azHtml5Scope,(const char *)apStack[n]->name) || Html5ForeignScopeEl(apStack[n]) ){
 			return 0;
 		}
 	}
@@ -3119,8 +3120,20 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 			Html5FmtRemove(p,pFmt);
 			return 1;
 		}
-		/* lexbor leaves one out of scope without a word */
+		/* lexbor leaves one out of scope without a word -- unless what
+		 * bounds the scope is a foreign element, which it names */
 		if( !Html5InScope(p,pFmt) ){
+			xmlNodePtr *apAll = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+			int j = (int)SySetUsed(&p->sOpen);
+			while( j-- > 0 && apAll[j] != pFmt && apAll[j] != p->pFloor ){
+				if( HTML5_IN(azHtml5Scope,(const char *)apAll[j]->name) ){
+					break;
+				}
+				if( Html5ForeignScopeEl(apAll[j]) ){
+					Html5TagErr(p,"missing-element-in-scope");
+					break;
+				}
+			}
 			return 1;
 		}
 		/* once per pass: a second pass finds the next clone */
@@ -3130,7 +3143,8 @@ static int Html5Adoption(html5_parser *p,const char *zName)
 		apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 		n = (int)SySetUsed(&p->sOpen);
 		for( i = iFmtStack + 1 ; i < n ; ++i ){
-			if( HTML5_IN(azHtml5Special,(const char *)apStack[i]->name) ){
+			if( HTML5_IN(azHtml5Special,(const char *)apStack[i]->name)
+			 || Html5ForeignScopeEl(apStack[i]) ){
 				pFurthest = apStack[i];
 				break;
 			}
@@ -3237,7 +3251,8 @@ static void Html5EndTagOther(html5_parser *p,const char *zName)
 			}
 			return;
 		}
-		if( HTML5_IN(azHtml5Special,(const char *)apStack[n]->name) ){
+		if( HTML5_IN(azHtml5Special,(const char *)apStack[n]->name)
+		 || Html5ForeignScopeEl(apStack[n]) ){
 			return;
 		}
 	}
@@ -3251,6 +3266,22 @@ static void Html5EndTagOther(html5_parser *p,const char *zName)
  * rather than closing the paragraph, and a `</p>` there closes nothing and
  * mints instead.
  */
+/* The foreign elements that bound every scope: MathML's text integration
+ * points and annotation-xml, and SVG's foreignObject, desc and title. */
+static int Html5LowerEq(const char *zLeft,const char *zRight);
+static int Html5ForeignScopeEl(xmlNodePtr pEl)
+{
+	const char *z = (const char *)pEl->name;
+	switch( Html5NsKind(pEl) ){
+	case HTML5_NSK_MATH:
+		return Html5Eq(z,"mi") || Html5Eq(z,"mo") || Html5Eq(z,"mn") || Html5Eq(z,"ms")
+			|| Html5Eq(z,"mtext") || Html5Eq(z,"annotation-xml");
+	case HTML5_NSK_SVG:
+		return Html5LowerEq(z,"foreignobject") || Html5Eq(z,"desc") || Html5Eq(z,"title");
+	default:
+		return 0;
+	}
+}
 static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 {
 	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
@@ -3263,7 +3294,7 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 		if( Html5Eq(zOpen,zName) ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,zOpen)
+		if( HTML5_IN(azHtml5Scope,zOpen) || Html5ForeignScopeEl(apStack[n])
 		 || (bButton && Html5Eq(zOpen,"button")) ){
 			return 0;
 		}
@@ -4288,15 +4319,18 @@ static int Html5ForeignDispatch(html5_parser *p)
 				p->bHtmlRules = 1;
 				return 1;
 			}
+			/* an HTML element reached on the way out hands the token over
+			 * before its name is compared: `<div><svg></div>` is the body's
+			 * `</div>`, not a match the walk pops to */
+			if( Html5NsKind(apStack[i]) == HTML5_NSK_HTML ){
+				p->bHtmlRules = 1;
+				return 1;
+			}
 			if( Html5LowerEq((const char *)apStack[i]->name,zName) ){
 				while( (int)SySetUsed(&p->sOpen) > i ){
 					Html5Pop(p);
 				}
 				return 0;
-			}
-			if( Html5NsKind(apStack[i]) == HTML5_NSK_HTML ){
-				p->bHtmlRules = 1;
-				return 1;
 			}
 		}
 		return 0;
@@ -4337,6 +4371,11 @@ static void Html5CloseListItem(html5_parser *p,const char *zOne,const char *zTwo
 		}
 		if( HTML5_IN(azHtml5Special,zTop) && !Html5Eq(zTop,"address")
 		 && !Html5Eq(zTop,"div") && !Html5Eq(zTop,"p") ){
+			return;
+		}
+		/* the foreign special elements stop it too -- annotation-xml aside,
+		 * which lexbor's walk does not count */
+		if( Html5ForeignScopeEl(apStack[n]) && !Html5Eq(zTop,"annotation-xml") ){
 			return;
 		}
 	}
@@ -4771,6 +4810,7 @@ static const char * const azHtml5BlockEnd[] = {
 	"listing","main","menu","nav","ol","pre","search","section","select","summary","ul"
 };
 /* The generic end tag: pop to it, or ignore it if it is not open. */
+static int Html5ScopeHas(html5_parser *p,const char *zName,int bList,int bButton);
 static void Html5EndTag(html5_parser *p,const char *zName)
 {
 	if( HTML5_IN(azHtml5Void,zName) ){
@@ -4786,6 +4826,11 @@ static void Html5EndTag(html5_parser *p,const char *zName)
 		return;
 	}
 	if( HTML5_IN(azHtml5BlockEnd,zName) && !Html5NameInScope(p,zName) ){
+		return;
+	}
+	if( Html5Eq(zName,"li") ? !Html5ScopeHas(p,zName,TRUE,FALSE)
+	 : (Html5Eq(zName,"dd") || Html5Eq(zName,"dt") || Html5Eq(zName,"applet")
+	    || Html5Eq(zName,"marquee") || Html5Eq(zName,"object")) && !Html5NameInScope(p,zName) ){
 		return;
 	}
 	Html5PopTo(p,zName);
@@ -5069,7 +5114,8 @@ static int Html5ScopeHas(html5_parser *p,const char *zName,int bList,int bButton
 		if( bHead ? Html5IsHeading(zOpen) : Html5Eq(zOpen,zName) ){
 			return 1;
 		}
-		if( HTML5_IN(azHtml5Scope,zOpen)
+		/* (lexbor's heading scope knows no foreign bound) */
+		if( HTML5_IN(azHtml5Scope,zOpen) || (!bHead && Html5ForeignScopeEl(apStack[n]))
 		 || (bList && (Html5Eq(zOpen,"ol") || Html5Eq(zOpen,"ul")))
 		 || (bButton && Html5Eq(zOpen,"button")) ){
 			return 0;
@@ -5154,7 +5200,7 @@ static void Html5BodyEndErr(html5_parser *p,const char *zName)
 				}
 				return;
 			}
-			if( HTML5_IN(azHtml5Special,zOpen) ){
+			if( HTML5_IN(azHtml5Special,zOpen) || Html5ForeignScopeEl(apStack[i]) ){
 				Html5TagErr(p,"unexpected-closed-token");
 				return;
 			}
