@@ -4520,12 +4520,20 @@ static void Html5BodyImplied(html5_parser *p,const char *zName)
 		 * option that is the current node is. */
 		if( Html5NameInScope(p,"select") ){
 			Html5GenImplied(p,Html5Eq(zName,"option") ? "optgroup" : 0);
+			if( Html5NameInScope(p,"option") ){
+				/* an option still open past the implied ends: lexbor reports
+				 * it under no name of its own */
+				Html5TagErr(p,"unknown error");
+			}
 		}else if( Html5Top(p) && Html5Eq((const char *)Html5Top(p)->name,"option") ){
 			Html5Pop(p);
 		}
 	}
 	if( Html5Eq(zName,"hr") && Html5NameInScope(p,"select") ){
 		Html5GenImplied(p,0);
+		if( Html5NameInScope(p,"option") ){
+			Html5TagErr(p,"unknown error");
+		}
 	}
 	/*
 	 * A ruby's annotations are siblings: with a ruby in scope, an `<rb>` or
