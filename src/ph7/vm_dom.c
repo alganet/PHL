@@ -21181,6 +21181,93 @@ static int CssNthHolds(long a,long b,int iIdx)
 	num = ((double)iIdx - (double)b) / (double)a;
 	return num >= 0.0 && (num - trunc(num)) == 0.0;
 }
+/*
+ * The index lexbor's nested walk gives an `of S` whose every item is ONE
+ * compound -- php's answer, which is not the spec's. The walk keeps its place
+ * between siblings instead of starting each one afresh:
+ *
+ *  - the element itself is tried against the items in order, each compound in
+ *    full from its first simple selector;
+ *  - after a match, a sibling is tried from the simple the walk stopped on --
+ *    the matched item's LAST simple only (`li.x` counts siblings that are
+ *    `.x`), or the one that last failed;
+ *  - a sibling that fails moves the walk on to the NEXT item for good, tried in
+ *    full on that same sibling; with no item left the walk stays where the
+ *    failure left it.
+ *
+ * Answers -1 when an item has a combinator (that walk is not reproduced: the
+ * spec's count stands), else whether An+B holds.
+ */
+static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnchor);
+/* Whether the compound's simples from position iFrom on all hold; the failing
+ * position in *piFail. A bare `*` is one simple that always holds. */
+static int CssOfCheck(css_sel *p,int iComp,int iFrom,xmlNodePtr pEl,xmlNodePtr pAnchor,int *piFail)
+{
+	int iS = CssCompAt(p,iComp)->iFirst;
+	int j = 0;
+	for( ; iS >= 0 ; iS = CssSimpleAt(p,iS)->iNext, j++ ){
+		if( j < iFrom ){
+			continue;
+		}
+		if( !CssMatchSimple(p,iS,pEl,pAnchor) ){
+			*piFail = j;
+			return 0;
+		}
+	}
+	return 1;
+}
+static int CssOfLast(css_sel *p,int iComp)
+{
+	int iS = CssCompAt(p,iComp)->iFirst;
+	int j = -1;
+	for( ; iS >= 0 ; iS = CssSimpleAt(p,iS)->iNext ){
+		j++;
+	}
+	return j < 0 ? 0 : j;
+}
+static int CssNthOfWalk(css_sel *p,const css_simple *pS,xmlNodePtr pEl,int bFromEnd,xmlNodePtr pAnchor)
+{
+	int nItem = pS->nArg;
+	int iItem = 0,iPos,iFail = 0,i;
+	int iIdx = 1;
+	xmlNodePtr pCur;
+	for( i = 0 ; i < nItem ; ++i ){
+		if( CssCompAt(p,CssListAt(p,pS->iArg + i))->iLeft >= 0 ){
+			return -1;
+		}
+	}
+	if( nItem < 1 ){
+		return -1;
+	}
+	while( !CssOfCheck(p,CssListAt(p,pS->iArg + iItem),0,pEl,pAnchor,&iFail) ){
+		if( ++iItem >= nItem ){
+			return 0;
+		}
+	}
+	if( pEl->parent == 0 ){
+		return 0;
+	}
+	iPos = CssOfLast(p,CssListAt(p,pS->iArg + iItem));
+	for( pCur = bFromEnd ? CssNextElem(pEl) : CssPrevElem(pEl) ; pCur
+	   ; pCur = bFromEnd ? CssNextElem(pCur) : CssPrevElem(pCur) ){
+		for(;;){
+			int iComp = CssListAt(p,pS->iArg + iItem);
+			if( CssOfCheck(p,iComp,iPos,pCur,pAnchor,&iFail) ){
+				iIdx++;
+				iPos = CssOfLast(p,iComp);
+				break;
+			}
+			if( iItem + 1 < nItem ){
+				iItem++;
+				iPos = 0;
+				continue;
+			}
+			iPos = iFail;
+			break;
+		}
+	}
+	return CssNthHolds(pS->a,pS->b,iIdx);
+}
 /* An element's attribute by the selector's name. A plain name is the
  * no-prefix attribute (`x:id` is not `[id]`); `*|name` takes any. */
 /* lexbor lowercases a type or attribute name before it compares one against
@@ -21584,7 +21671,12 @@ static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnch
 			int bEnd = pS->iOp == CSS_P_NTH_LAST || pS->iOp == CSS_P_NTH_LTYPE;
 			int bType = pS->iOp == CSS_P_NTH_TYPE || pS->iOp == CSS_P_NTH_LTYPE;
 			if( pS->iArg >= 0 ){
-				/* `of S`: the element is one of S, counted among S */
+				/* `of S`: the element is one of S, counted among S -- as
+				 * lexbor's walk counts when it can be reproduced */
+				int bWalk = CssNthOfWalk(p,pS,pEl,bEnd,pAnchor);
+				if( bWalk >= 0 ){
+					return bWalk;
+				}
 				return CssMatchList(p,pS->iArg,pS->nArg,pEl,pAnchor)
 					&& CssNthHolds(pS->a,pS->b,CssIndexOfList(p,pS,pEl,bEnd,pAnchor));
 			}
