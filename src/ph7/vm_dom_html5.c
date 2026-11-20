@@ -6253,8 +6253,14 @@ static int Html5Dispatch(html5_parser *p)
 			 * included: still a parse error */
 			xmlNodePtr pMode = Html5TableModeEl(p);
 			const char *zMode = pMode ? (const char *)pMode->name : 0;
-			if( zMode && !Html5Eq(zMode,"td") && !Html5Eq(zMode,"th") && !Html5Eq(zMode,"caption") ){
+			if( (zMode && !Html5Eq(zMode,"td") && !Html5Eq(zMode,"th") && !Html5Eq(zMode,"caption"))
+			 || (zMode == 0 && Html5TmplTableKind(p)) ){
 				Html5TagErr(p,"unexpected-token");
+				if( Html5OpenDepth(p,"template") >= 0 ){
+					/* a table mode with a template open drops it -- a
+					 * template's own table content included */
+					break;
+				}
 			}
 		}
 		if( Html5Eq(zName,"form") && (Html5InTableCtx(p) || Html5TableToClose(p)) ){
