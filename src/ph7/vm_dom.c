@@ -17698,8 +17698,15 @@ static int DomEntityPropEx(ph7_context *pCtx,const char *zName,int bDepr)
 		return 1;
 	}
 	if( DomNameIs(zName,"notationName") ){
-		/* libxml keeps an unparsed entity's notation name in `content`. */
-		DomResultXmlStr(pCtx,bUnparsed ? pEnt->content : 0);
+		/* libxml keeps an unparsed entity's notation name in `content` -- and
+		 * an unparsed entity whose declaration names none (`NDATA >`, which a
+		 * recovering parse keeps) answers "", the null being the PARSED
+		 * entity's alone */
+		if( bUnparsed ){
+			ph7_result_string(pCtx,pEnt->content ? (const char *)pEnt->content : "",-1);
+		}else{
+			ph7_result_null(pCtx);
+		}
 		return 1;
 	}
 	if( DomNameIs(zName,"actualEncoding") ){
