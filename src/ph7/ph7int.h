@@ -7589,6 +7589,12 @@ struct phl_xmldoc {
 	 * `new DOMDocument` does NOT -- the 2004 tree is not a choice, it is what
 	 * you get when nobody chose. */
 	int iSxFamily;      /* 0 = neither, 1 = the 2004 tree, 2 = php 8.4's */
+	sxu32 nModNr;       /* php's document modification number (php_libxml's cache tag):
+	                     * 1 when a document object first takes the tree, carried +1
+	                     * across a load, bumped by the mutating doors php bumps. While
+	                     * it is at most 2 (a 2004 document: `new` + a load) or 1 (a
+	                     * modern one), getElementById() trusts libxml's ID table
+	                     * outright -- a detached imported element included. */
 	int bModernBorn;    /* the tree was MADE by php 8.4's DOM (its first family
 	                     * choice was a modern document object, not an import
 	                     * door): ext/simplexml's dumps are then that DOM's

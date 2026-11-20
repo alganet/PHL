@@ -537,6 +537,7 @@ PH7_PRIVATE phl_xmldoc * PH7_LibxmlNewDoc(ph7_vm *pVm,void *pXmlDocPtr)
 	SySetInit(&pDoc->aTemplates,&pVm->sAllocator,sizeof(phl_domtpl));
 	pDoc->pDoc = pXmlDocPtr;
 	pDoc->pVm = &(*pVm);
+	pDoc->nModNr = 1;       /* php_libxml: a new document reference starts at 1 */
 	pDoc->bPreserveWS = 1;  /* DOMDocument->preserveWhiteSpace default */
 	pDoc->bFormatOutput = 0;
 	pDoc->pNext = (phl_xmldoc *)pVm->pXmlDocs;

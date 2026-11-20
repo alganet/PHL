@@ -366,6 +366,39 @@ static phl_domnode * DomThisNode(ph7_context *pCtx)
 {
 	return DomResOf(PH7_ContextThis(pCtx));
 }
+/*
+ * php's document modification number, which ONE reader consults: whether
+ * getElementById() may trust libxml's ID table outright (it lists an element
+ * from the moment the element gets an ID, attached or not). Only the doors php
+ * bumps bump it -- the tree mutators, attribute removal, the content writers --
+ * and every attribute WRITE marks the ID table stale outright; importNode(),
+ * cloneNode() and the character-data editors touch nothing.
+ */
+#define DOM_MOD_BUMP 1   /* php_libxml_invalidate_node_list_cache */
+#define DOM_MOD_IDS  2   /* dom_mark_ids_modified */
+static sxu32 DomModFloor(phl_xmldoc *pShell)
+{
+	/* a 2004 document needs `new` and a load, a modern one its named constructor */
+	return pShell->bModernBorn ? 1 : 2;
+}
+static void DomModShell(phl_xmldoc *pShell,int iHow)
+{
+	if( pShell == 0 ){
+		return;
+	}
+	if( iHow == DOM_MOD_BUMP ){
+		pShell->nModNr++;
+	}else if( pShell->nModNr < DomModFloor(pShell) + 1 ){
+		pShell->nModNr = DomModFloor(pShell) + 1;
+	}
+}
+static void DomModTouch(ph7_context *pCtx,int iHow)
+{
+	phl_domnode *pNd = DomResOf(PH7_ContextThis(pCtx));
+	if( pNd ){
+		DomModShell(pNd->pShell,iHow);
+	}
+}
 static ph7_class_instance * DomThisDoc(ph7_context *pCtx)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
@@ -2097,6 +2130,7 @@ DOM_METHOD(vm_builtin_DOMNode_appendChild)
 	phl_domnode *pPar = DomThisNode(pCtx);
 	phl_domnode *pChd = nArg > 0 ? DomObjArg(apArg[0]) : 0;
 	int iErr,rc;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pPar == 0 || pChd == 0 ){
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
 	}
@@ -2187,6 +2221,7 @@ DOM_METHOD(vm_builtin_DOMNode_insertBefore)
 	phl_domnode *pRef = (nArg > 1 && !ph7_value_is_null(apArg[1])) ? DomObjArg(apArg[1]) : 0;
 	xmlNodePtr pParent,pChild,pAnchor;
 	int iErr,rc;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pPar == 0 || pNew == 0 ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
 	}
@@ -2341,6 +2376,7 @@ DOM_METHOD(vm_builtin_DOMNode_removeChild)
 	phl_domnode *pPar = DomThisNode(pCtx);
 	phl_domnode *pChd = nArg > 0 ? DomObjArg(apArg[0]) : 0;
 	xmlNodePtr pChild;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pPar == 0 || pChd == 0 ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
 	}
@@ -2377,6 +2413,7 @@ DOM_METHOD(vm_builtin_DOMNode_replaceChild)
 	phl_domnode *pOld = nArg > 1 ? DomObjArg(apArg[1]) : 0;
 	xmlNodePtr pParent,pChild,pVictim;
 	int iErr;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pPar == 0 || pNew == 0 || pOld == 0 ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
 	}
@@ -2991,14 +3028,17 @@ static int DomParentNodeInsert(ph7_context *pCtx,int nArg,ph7_value **apArg,int 
 }
 DOM_METHOD(vm_builtin_Dom_append)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomParentNodeInsert(pCtx,nArg,apArg,DOM_PN_APPEND);
 }
 DOM_METHOD(vm_builtin_Dom_prepend)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomParentNodeInsert(pCtx,nArg,apArg,DOM_PN_PREPEND);
 }
 DOM_METHOD(vm_builtin_Dom_replaceChildren)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomParentNodeInsert(pCtx,nArg,apArg,DOM_PN_REPLACE);
 }
 /*
@@ -3139,14 +3179,17 @@ static int DomChildNodeOp(ph7_context *pCtx,int nArg,ph7_value **apArg,int iMode
 }
 DOM_METHOD(vm_builtin_Dom_before)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomChildNodeOp(pCtx,nArg,apArg,DOM_CN_BEFORE);
 }
 DOM_METHOD(vm_builtin_Dom_after)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomChildNodeOp(pCtx,nArg,apArg,DOM_CN_AFTER);
 }
 DOM_METHOD(vm_builtin_Dom_replaceWith)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomChildNodeOp(pCtx,nArg,apArg,DOM_CN_REPLACE);
 }
 /*
@@ -3160,6 +3203,7 @@ DOM_METHOD(vm_builtin_Dom_removeSelf)
 	xmlNodePtr pNode;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pNd == 0 ){
 		return PH7_OK;
 	}
@@ -6798,6 +6842,11 @@ DOM_METHOD(vm_builtin_DOMElement_setAttribute)
 		nArg > 1 ? ph7_value_to_string(apArg[0],0) : "");
 	const char *zVal = nArg > 1 ? ph7_value_to_string(apArg[1],0) : "";
 	xmlAttrPtr pAttr;
+	if( DomThisModern(pCtx) || (pNd && DomAttrByName((xmlNodePtr)pNd->pNode,zName,0)) ){
+		/* a modern write always marks the ID table stale; a 2004 one only when
+		 * it overwrites an attribute that is there */
+		DomModTouch(pCtx,DOM_MOD_IDS);
+	}
 	if( pNd == 0 || xmlValidateName((const xmlChar *)zName,0) != 0 ){
 		return DomThrowAlways(pCtx,DOM_ERR_INVALID_CHAR);
 	}
@@ -6864,6 +6913,10 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttribute)
 	/* php 8.4 declares this one `void`, so every answer below is null there --
 	 * including the absent one, which is NOT a refusal in either tree. */
 	int bModern = DomThisModern(pCtx);
+	if( pAttr || pDecl ){
+		/* php bumps on a removal only */
+		DomModTouch(pCtx,DOM_MOD_BUMP);
+	}
 	if( pDecl ){
 		/* The declaration goes, and on the 2004 tree whatever still needs it
 		 * gets it back -- php answers TRUE either way, and a binding nothing
@@ -6961,6 +7014,7 @@ DOM_METHOD(vm_builtin_DOMElement_setAttributeNS)
 	xmlNsPtr pNs = 0;
 	dom_qname sQ;
 	int rc,bDecl,nOldDefs;
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	if( pNd == 0 ){
 		return DomThrowVoid(pCtx,DOM_ERR_NAMESPACE);
 	}
@@ -7332,10 +7386,12 @@ static int DomSetAttrNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bNS)
 }
 DOM_METHOD(vm_builtin_DOMElement_setAttributeNode)
 {
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	return DomSetAttrNode(pCtx,nArg,apArg,0);
 }
 DOM_METHOD(vm_builtin_DOMElement_setAttributeNodeNS)
 {
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	return DomSetAttrNode(pCtx,nArg,apArg,1);
 }
 /* DOMElement::removeAttributeNode(DOMAttr $attr): DOMAttr -- an attribute that
@@ -7349,6 +7405,7 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNode)
 	if( pElem == 0 || pAttr == 0 || pAttr->parent != pElem ){
 		return DomThrow(pCtx,DOM_ERR_NOT_FOUND);
 	}
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	pDecl = DomNsAttrStandIn(pNd->pShell,(xmlNodePtr)pAttr);
 	if( pDecl ){
 		/* php 8.4's map hands a DECLARATION out as an attribute, and removing
@@ -7486,6 +7543,7 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNS)
 		if( pDecl ){
 			/* The declaration goes and whatever still needs it gets it back,
 			 * exactly as removing it under its written name does. */
+			DomModTouch(pCtx,DOM_MOD_BUMP);
 			DomNsDeclRemove(pElem,pDecl);
 			DomNsReconcile(pElem,1,0);
 			return PH7_OK;
@@ -7497,10 +7555,12 @@ DOM_METHOD(vm_builtin_DOMElement_removeAttributeNS)
 			if( !xmlStrEqual(zUri,pDecl->href) ){
 				return PH7_OK;
 			}
+			DomModTouch(pCtx,DOM_MOD_BUMP);
 			DomNsEliminate(pElem,pDecl);
 		}
 	}
 	if( pAttr ){
+		DomModTouch(pCtx,DOM_MOD_BUMP);
 		DomAttrDispose(pCtx,pNd,pAttr);
 	}
 	return PH7_OK;
@@ -7571,6 +7631,7 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 		ph7_result_bool(pCtx,1);
 		return PH7_OK;
 	}
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pAttr ){
 		DomAttrDispose(pCtx,pNd,pAttr);
 	}else if( pDecl ){
@@ -7611,6 +7672,7 @@ DOM_METHOD(vm_builtin_DOMElement_setIdAttribute)
 {
 	phl_domnode *pNd = DomThisNode(pCtx);
 	const char *zName = nArg > 1 ? ph7_value_to_string(apArg[0],0) : "";
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	/* php's ID lookup is the STRICT one -- the whole name in NO namespace, with
 	 * no prefix resolution, so `setIdAttribute('p:k')` is Not Found even on an
 	 * element that carries `p:k`. */
@@ -7628,6 +7690,7 @@ DOM_METHOD(vm_builtin_DOMElement_setIdAttributeNS)
 	const char *zLocal = nArg > 2 ? ph7_value_to_string(apArg[1],0) : "";
 	const xmlChar *zUri = DomArgUri(nArg,apArg,0);
 	xmlAttrPtr pAttr;
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	/* Unlike getAttributeNS(), where a null namespace asks for the attribute in
 	 * NO namespace, php matches this one as a URI only: a null is the empty
 	 * URI, which nothing carries, so `setIdAttributeNS(null,'a',true)` is Not
@@ -7646,6 +7709,7 @@ DOM_METHOD(vm_builtin_DOMElement_setIdAttributeNode)
 {
 	phl_domnode *pNd = DomThisNode(pCtx);
 	xmlAttrPtr pAttr = nArg > 1 ? DomAttrArg(apArg[0]) : 0;
+	DomModTouch(pCtx,DOM_MOD_IDS);
 	if( pNd == 0 || pAttr == 0 || pAttr->parent != (xmlNodePtr)pNd->pNode ){
 		return DomThrowVoid(pCtx,DOM_ERR_NOT_FOUND);
 	}
@@ -7914,6 +7978,7 @@ DOM_METHOD(vm_builtin_Dom_rename)
 	xmlNsPtr pNs = 0;
 	dom_qname sQ;
 	int rc;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pNode == 0 ){
 		return DomThrowAlways(pCtx,DOM_ERR_NAMESPACE);
 	}
@@ -8023,6 +8088,13 @@ DOM_METHOD(vm_builtin_DOMDocument_getElementById)
 	if( pNd == 0 ){
 		ph7_result_null(pCtx);
 		return PH7_OK;
+	}
+	if( pNd->pShell && !pNd->pShell->bModernBorn && pNd->pShell->nModNr <= DomModFloor(pNd->pShell)
+	 && pAttr && pAttr != (xmlAttrPtr)-1 && pAttr->parent ){
+		/* Not modified since it was parsed: php trusts the table outright, so
+		 * an element imported with an ID and never inserted is found too. (A
+		 * modern import registers no ID, so a modern table never holds one.) */
+		return DomResultNodeOf(pCtx,pNd,pAttr->parent);
 	}
 	/* libxml's table is only as fresh as the last parse: it keeps an ID under
 	 * the value it was registered with after the value changes, and a removed
@@ -8826,12 +8898,18 @@ static int DomInstallParsed(ph7_context *pCtx,ph7_class_instance *pThis,xmlDocPt
 	ph7_vm *pVm = pCtx->pVm;
 	phl_xmldoc *pShell = pDoc ? PH7_LibxmlNewDoc(pVm,pDoc) : 0;
 	phl_domnode *pRes = pShell ? DomNewRes(pVm,pShell,pDoc) : 0;
+	phl_domnode *pWas = DomResOf(pThis);
 	ph7_value *pNodes;
 	if( pRes == 0 ){
 		if( pDoc && pShell == 0 ){
 			xmlFreeDoc(pDoc);
 		}
 		return 0;
+	}
+	if( pWas && pWas->pShell && pWas->pShell->nModNr != 0 ){
+		/* php starts the new tree's modification number from the old one and
+		 * bumps it: a SECOND load leaves the document "modified" */
+		pShell->nModNr = pWas->pShell->nModNr + 1;
 	}
 	DomSetRes(pVm,pThis,pRes);
 	{
@@ -11237,6 +11315,12 @@ static int DomAdoptNode(ph7_context *pCtx,int nArg,ph7_value **apArg,int bModern
 }
 DOM_METHOD(vm_builtin_DOMDocument_adoptNode)
 {
+	{
+		/* php bumps the node's document and the adopting one */
+		phl_domnode *pSrc = nArg > 0 ? DomObjArg(apArg[0]) : 0;
+		DomModShell(pSrc ? pSrc->pShell : 0,DOM_MOD_BUMP);
+		DomModTouch(pCtx,DOM_MOD_BUMP);
+	}
 	return DomAdoptNode(pCtx,nArg,apArg,0);
 }
 /*
@@ -11249,6 +11333,12 @@ DOM_METHOD(vm_builtin_DOMDocument_adoptNode)
  */
 DOM_METHOD(vm_builtin_Dom_adoptNode)
 {
+	{
+		/* php bumps the node's document and the adopting one */
+		phl_domnode *pSrc = nArg > 0 ? DomObjArg(apArg[0]) : 0;
+		DomModShell(pSrc ? pSrc->pShell : 0,DOM_MOD_BUMP);
+		DomModTouch(pCtx,DOM_MOD_BUMP);
+	}
 	return DomAdoptNode(pCtx,nArg,apArg,1);
 }
 /*
@@ -11359,6 +11449,7 @@ static int DomInsertAdjacentOp(ph7_context *pCtx,phl_domnode *pRecv,const char *
 		DomLinkLast(pParent,pOther);
 	}
 	DomNsOnInsertEx(pRecv->pShell,pOther,0);
+	DomModShell(pRecv->pShell,DOM_MOD_BUMP);
 	return 0;
 }
 /*
@@ -12077,6 +12168,7 @@ DOM_METHOD(vm_builtin_Dom_Element_insertAdjacentHTML)
 	const char *zIn;
 	xmlNodePtr pNode,pCtxNode,pParent,pRef,pList;
 	int nIn = 0,bOutside,bOk;
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pNd == 0 ){
 		return PH7_OK;
 	}
@@ -14192,6 +14284,16 @@ static void DomTokAppend(SyBlob *pSet,const char *zTok,int nTok)
 /* The element behind a list, and its `class` attribute's bytes. The attribute
  * is read with libxml's no-namespace getter, so an `n:class` in some other
  * namespace is not this list's attribute -- php's answer too. */
+/* ...and the document a token list's owner element sits in: every update php
+ * makes through one bumps it (dom_token_list_update). */
+static void DomTokTouch(ph7_class_instance *pThis)
+{
+	ph7_value *pVal = pThis ? PH7_NativeAttr(pThis,DNL_OWNER) : 0;
+	ph7_class_instance *pOwner = (pVal && (pVal->iFlags & MEMOBJ_OBJ))
+		? (ph7_class_instance *)pVal->x.pOther : 0;
+	phl_domnode *pNd = pOwner ? DomResOf(pOwner) : 0;
+	DomModShell(pNd ? pNd->pShell : 0,DOM_MOD_BUMP);
+}
 static xmlNodePtr DomTokNode(ph7_class_instance *pThis)
 {
 	ph7_value *pVal = pThis ? PH7_NativeAttr(pThis,DNL_OWNER) : 0;
@@ -14682,6 +14784,7 @@ DOM_METHOD(vm_builtin_DomTokenList_add)
 			DomTokTabAdd(pCtx->pVm,pTab,zTok,nTok);
 		}
 	}
+	DomTokTouch(pThis);
 	DomTokUpdate(pNode,&sSet);
 	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sSet);
@@ -14723,6 +14826,7 @@ DOM_METHOD(vm_builtin_DomTokenList_remove)
 			DomTokAppend(&sSet,zTok,nTok);
 		}
 	}
+	DomTokTouch(pThis);
 	DomTokUpdate(pNode,&sSet);
 	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sSet);
@@ -14770,6 +14874,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 		if( pTab ){
 			DomTokTabDel(pCtx->pVm,pTab,DomTokTabFind(pTab,zTok,nTok));
 		}
+		DomTokTouch(pThis);
 		DomTokUpdate(pNode,&sKeep);
 		DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 		SyBlobRelease(&sKeep);
@@ -14779,6 +14884,7 @@ DOM_METHOD(vm_builtin_DomTokenList_toggle)
 		if( pTab ){
 			DomTokTabAdd(pCtx->pVm,pTab,zTok,nTok);
 		}
+		DomTokTouch(pThis);
 		DomTokUpdate(pNode,&sSet);
 		DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 		ph7_result_bool(pCtx,1);
@@ -14846,6 +14952,7 @@ DOM_METHOD(vm_builtin_DomTokenList_replace)
 			DomTokTabDel(pCtx->pVm,pTab,iOld);
 		}
 	}
+	DomTokTouch(pThis);
 	DomTokUpdate(pNode,&sOut);
 	DomTokTabUpdated(pCtx->pVm,pTab,pNode);
 	SyBlobRelease(&sOut);
@@ -16824,10 +16931,12 @@ static int DomXIncludeRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 }
 DOM_METHOD(vm_builtin_DOMDocument_xinclude)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomXIncludeRun(pCtx,nArg,apArg,"DOMDocument::xinclude",FALSE);
 }
 DOM_METHOD(vm_builtin_DomXMLDocument_xinclude)
 {
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	return DomXIncludeRun(pCtx,nArg,apArg,"Dom\\XMLDocument::xinclude",TRUE);
 }
 
@@ -18558,6 +18667,12 @@ static int DomSetNodeProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 		if( !bValue && pNode && pNode->type == XML_ENTITY_REF_NODE ){
 			return DOM_SET_UNKNOWN;
 		}
+		/* php's content writers bump the document, and an attribute's value
+		 * written as nodeValue marks the ID table stale too */
+		DomModTouch(pCtx,DOM_MOD_BUMP);
+		if( bValue && pNode && pNode->type == XML_ATTRIBUTE_NODE ){
+			DomModTouch(pCtx,DOM_MOD_IDS);
+		}
 		/* The modern family declares both on Dom\Node, textContent NULLABLE:
 		 * null empties the node as "" does. */
 		int bModern = DomThisModern(pCtx);
@@ -18635,6 +18750,7 @@ static int DomHtmlMixinWrite(ph7_context *pCtx,int bInner,ph7_value *pVal,int *p
 			pVal,&sVal,pRc) == 0 ){
 		return DOM_SET_DONE;
 	}
+	DomModTouch(pCtx,DOM_MOD_BUMP);
 	if( pNd == 0 ){
 		SyBlobRelease(&sVal);
 		return DOM_SET_DONE;
@@ -18708,6 +18824,7 @@ static int DomSetElemProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 			pVal,&sVal,pRc) == 0 ){
 			return DOM_SET_DONE;
 		}
+		DomModTouch(pCtx,DOM_MOD_BUMP);
 		if( pNd ){
 			xmlAttrPtr pSet;
 			DomSetPropGoing((xmlNodePtr)pNd->pNode,0,(const xmlChar *)(bClass ? "class" : "id"));
@@ -18740,6 +18857,7 @@ static int DomSetElemProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 			pVal,&sVal,pRc) == 0 ){
 			return DOM_SET_DONE;
 		}
+		DomModTouch(pCtx,DOM_MOD_BUMP);
 		if( pNd ){
 			DomSetContent(pCtx,pNd->pShell,(xmlNodePtr)pNd->pNode,
 				(const char *)SyBlobData(&sVal),TRUE);
@@ -18777,7 +18895,11 @@ static int DomSetAttrProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,in
 	 * characters there, and `'&'` no unterminated reference -- where the 2004
 	 * one parses entity references; and its declaration is Dom\Attr's */
 	int bModern = DomThisModern(pCtx);
-	int rc = DomSetContentProp(pCtx,bModern ? "Dom\\Attr" : "DOMAttr","value",zName,pVal,
+	int rc;
+	if( DomNameIs(zName,"value") ){
+		DomModTouch(pCtx,DOM_MOD_IDS);
+	}
+	rc = DomSetContentProp(pCtx,bModern ? "Dom\\Attr" : "DOMAttr","value",zName,pVal,
 		!bModern,pRc);
 	return rc != DOM_SET_UNKNOWN ? rc : DomSetNodeProp(pCtx,zName,pVal,pRc);
 }
@@ -22287,6 +22409,7 @@ static int DomSetTokProp(ph7_context *pCtx,const char *zName,ph7_value *pVal,int
 		*pRc = PH7_VmThrowException(pCtx,"ValueError","Value must not contain any null bytes");
 		return DOM_SET_DONE;
 	}
+	DomTokTouch(PH7_ContextThis(pCtx));
 	if( pNode ){
 		DomSetPropGoing(pNode,0,(const xmlChar *)"class");
 		xmlSetProp(pNode,(const xmlChar *)"class",(const xmlChar *)SyBlobData(&sVal));
