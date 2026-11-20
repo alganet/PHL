@@ -24414,12 +24414,19 @@ static int DomEncDecode(SyBlob *pOut,int iEnc,const unsigned char *z,int n)
 					i += 3;
 					continue;
 				}
-				/* Framed wrong -- a third or fourth byte outside its window, or
-				 * a source that ended early. Only the LEAD is spent, so the
-				 * digit behind it is re-read as text and may open a pair of its
-				 * own: the standard pushes back two bytes here and answers
-				 * something else. */
+				/* Framed wrong -- a third or fourth byte outside its window.
+				 * Only the LEAD is spent, so the digit behind it is re-read as
+				 * text and may open a pair of its own: the standard pushes back
+				 * two bytes here and answers something else. A sequence the
+				 * SOURCE cut short, every byte it had still in its window, is
+				 * the standard's end-of-queue error instead: one U+FFFD for all
+				 * of it, nothing re-read. */
 				DomEncPutUtf8(pOut,0xFFFD);
+				if( i + 3 >= n
+				 && (i + 2 >= n
+				  || (z[i + 2] >= PH7_DOM_GBK_B3LO && z[i + 2] <= PH7_DOM_GBK_B3HI)) ){
+					i = n - 1;
+				}
 				continue;
 			}
 			cp = t >= 0x40 && t <= 0xFE
