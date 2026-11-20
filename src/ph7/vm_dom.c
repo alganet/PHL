@@ -21675,8 +21675,12 @@ static const char * const azDomMDocTypeDebug[] = {
 static const char * const azDomMEntityDebug[] = {
 	"publicId", "systemId", "notationName", DOM_MNODE_DEBUG
 };
+/* No publicId/systemId rows: php 8.5 builds the modern notation's handler
+ * table with both and then registers the plain node table for the class
+ * instead, so its dump shows neither (and a direct read of either is not a
+ * defined answer there -- php crashes on one; the readers here still answer). */
 static const char * const azDomMNotationDebug[] = {
-	"publicId", "systemId", DOM_MNODE_DEBUG
+	DOM_MNODE_DEBUG
 };
 static const char * const azDomDocDebug[] = {
 	"doctype", "implementation", "documentElement", "actualEncoding", "encoding",
