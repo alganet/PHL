@@ -3348,6 +3348,31 @@ static int Html5InTableScope(html5_parser *p,const char *zName)
  * error: lexbor's names, by the mode the current node stands for. Answers 1
  * when the token was such a one (reported and dropped).
  */
+/*
+ * The table kind of the innermost open template when it is what the table
+ * modes stand on -- nothing between it and the current node but row groups,
+ * rows and fostered content -- else 0.
+ */
+static int Html5TmplTableKind(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *z = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor || Html5NsKind(apStack[n]) != HTML5_NSK_HTML ){
+			return 0;
+		}
+		if( Html5Eq(z,"template") ){
+			sxu32 nT = SySetUsed(&p->sTmpl);
+			return nT > 0 ? (((int *)SySetBasePtr(&p->sTmpl))[nT - 1] & HTML5_TMPL_KIND) : 0;
+		}
+		if( Html5Eq(z,"table") || Html5Eq(z,"td") || Html5Eq(z,"th") || Html5Eq(z,"caption")
+		 || Html5Eq(z,"colgroup") || Html5Eq(z,"html") || Html5Eq(z,"body") ){
+			return 0;
+		}
+	}
+	return 0;
+}
 static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 {
 	static const char * const azAlways[] = { "body","caption","col","colgroup","html","td","th" };
@@ -3379,10 +3404,32 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 		Html5TagErr(p,"unexpected-closed-token");
 		return 1;
 	}
-	if( pTop == 0 || Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th") ){
+	if( pTop && (Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th")) ){
 		return 0;
 	}
-	zTop = (const char *)pTop->name;
+	{
+		/* a template whose content is a table's: `</table>` finds no table
+		 * in table scope once the rows and row groups it closes are gone,
+		 * and is named by the mode the template began in */
+		int iKind = Html5TmplTableKind(p);
+		if( iKind && Html5Eq(zName,"table") && !Html5InTableScope(p,"table")
+		 && (pTop == 0 || !Html5Eq((const char *)pTop->name,"caption")) ){
+			Html5TagErr(p,iKind == HTML5_TMPL_ROW ? "unexpected-token"
+				: iKind == HTML5_TMPL_TBODY ? "missing-element-in-scope"
+				: "unexpected-closed-token");
+			return pTop == 0;
+		}
+		if( pTop == 0 ){
+			/* nothing of the table open: the template stands for the mode
+			 * it began in */
+			if( iKind == 0 ){
+				return 0;
+			}
+			zTop = iKind == HTML5_TMPL_ROW ? "tr" : iKind == HTML5_TMPL_TBODY ? "tbody" : "table";
+		}else{
+			zTop = (const char *)pTop->name;
+		}
+	}
 	bGroupTag = Html5Eq(zName,"tbody") || Html5Eq(zName,"thead") || Html5Eq(zName,"tfoot");
 	if( Html5Eq(zTop,"caption") ){
 		if( !Html5Eq(zName,"caption") && (HTML5_IN(azAlways,zName) || bGroupTag || Html5Eq(zName,"tr")) ){
@@ -3404,8 +3451,8 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 		return 0;
 	}
 	if( Html5Eq(zTop,"tr") ){
-		/* `in row`: a row group not in table scope */
-		if( bGroupTag && !Html5InTableScope(p,zName) ){
+		/* `in row`: a row group not in table scope, or a row */
+		if( (bGroupTag || Html5Eq(zName,"tr")) && !Html5InTableScope(p,zName) ){
 			Html5TagErr(p,"unexpected-closed-token");
 			return 1;
 		}
@@ -4610,7 +4657,9 @@ static int Html5TmplTableStart(html5_parser *p,const char *zName,int iBase)
 				return 0;
 			}
 			if( bCell ){
-				xmlNodePtr pRow = Html5NewElem(p,"tr");
+				xmlNodePtr pRow;
+				Html5TagErr(p,"unexpected-token");     /* no row: one is implied */
+				pRow = Html5NewElem(p,"tr");
 				if( pRow == 0 ){
 					return 1;
 				}
