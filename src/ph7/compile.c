@@ -688,14 +688,76 @@ static int GenStateDeferLoopFrees(ph7_gen_state *pGen,SySet *pCont,sxu32 nFirst,
 	if( pJmp->iOp != PH7_OP_CATCH_JMP || PH7_CATCH_JMP_LEVELS(pJmp->iP1) != 0 ){
 		return FALSE;
 	}
+	{
+		/* The frees sit at different depths when the jump crosses several trys
+		 * with foreaches between them: php frees each after the finally of the
+		 * trys inside it. The crossing then runs as a CHAIN of hops, one try
+		 * each, with the frees of that depth between them -- the handlers are a
+		 * stack here, so a stub past the first hop is still inside the next try. */
+		sxu32 nCross = PH7_CATCH_JMP_CROSS(pJmp->iP1);
+		sxu32 aDepth[32];
+		int bChain = 0;
+		for( i = nFirst ; i < nJumpIdx ; ++i ){
+			if( aIn[i].iOp == PH7_OP_FOREACH_FREE && aIn[i].p3 != 0 ){
+				sxu32 k = GenStateTrysBetween(&(*pGen),nJumpScope,(sxu32)aIn[i].iP1);
+				if( nMove >= SX_ARRAYSIZE(aMove) || k == 0 || k > nCross ){
+					return FALSE;
+				}
+				if( k != nCross ){
+					bChain = 1;
+				}
+				aDepth[nMove] = k;
+				aMove[nMove] = aIn[i];
+				aMove[nMove].iP1 = 0;
+				aMove[nMove].iP2 = 0;
+				nMove++;
+			}
+		}
+		if( nMove == 0 ){
+			return FALSE;
+		}
+		if( bChain ){
+			sxu32 j,nSeg;
+			nTarget = (sxu32)pJmp->iP2;
+			pSave = PH7_VmGetByteCodeContainer(pGen->pVm);
+			PH7_VmSetByteCodeContainer(pGen->pVm,pCont);
+			nStart = PH7_VmInstrLength(pGen->pVm);
+			/* the stub's length: one jump over it, the frees, a hop per try but
+			 * the first (the original jump is that one), and the final jump */
+			PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)(nStart + 1 + nMove + nCross),0,0);
+			nSeg = nStart + 1;
+			for( j = 1 ; j <= nCross ; ++j ){
+				for( i = 0 ; i < nMove ; ++i ){
+					if( aDepth[i] == j ){
+						PH7_VmEmitInstr(pGen->pVm,PH7_OP_FOREACH_FREE,0,0,aMove[i].p3,0);
+					}
+				}
+				if( j < nCross ){
+					/* the next hop: one more try left, landing on what follows */
+					sxu32 nHere = PH7_VmInstrLength(pGen->pVm);
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_CATCH_JMP,(sxi32)PH7_CATCH_JMP_P1(0,1),
+						(sxi32)(nHere + 1),0,0);
+				}else{
+					PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)nTarget,0,0);
+				}
+			}
+			PH7_VmSetByteCodeContainer(pGen->pVm,pSave);
+			aIn = (VmInstr *)SySetBasePtr(pCont);
+			aIn[nJumpIdx].iP1 = (sxi32)PH7_CATCH_JMP_P1(0,1);   /* the first hop */
+			aIn[nJumpIdx].iP2 = (sxi32)nSeg;
+			for( i = nFirst ; i < nJumpIdx ; ++i ){
+				if( aIn[i].iOp == PH7_OP_FOREACH_FREE ){
+					aIn[i].p3 = 0;
+				}
+			}
+			return TRUE;
+		}
+		nMove = 0;   /* (one depth: the single stub below) */
+	}
 	for( i = nFirst ; i < nJumpIdx ; ++i ){
 		if( aIn[i].iOp == PH7_OP_FOREACH_FREE && aIn[i].p3 != 0 ){
 			if( nMove >= SX_ARRAYSIZE(aMove) ){
 				return FALSE;
-			}
-			if( GenStateTrysBetween(&(*pGen),nJumpScope,(sxu32)aIn[i].iP1)
-			 != GenStateTrysBetween(&(*pGen),nJumpScope,0) ){
-				return FALSE;   /* a free between two crossed finallys: not a stub's */
 			}
 			aMove[nMove] = aIn[i];
 			aMove[nMove].iP1 = 0;
