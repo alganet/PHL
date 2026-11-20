@@ -1984,6 +1984,11 @@ static void Html5ReadText(html5_parser *p,const char *zEnd,int bRcdata)
 			Html5CharRef(p,&p->sBuf,FALSE);
 			continue;
 		}
+		if( c == 0 ){
+			/* each NUL is its own unexpected-null-character, at its column, in
+			 * all four text states -- as the data state reports one */
+			Html5Err(p,"tokenizer","unexpected-null-character",p->iLine,p->iCol,p->iCol);
+		}
 		Html5PutByte(&p->sBuf,Html5Read(p));
 	}
 	p->iTok = HTML5_TOK_TEXT;
