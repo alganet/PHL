@@ -11516,7 +11516,9 @@ static int DomWellFormedChars(const xmlChar *zText)
  * One node under the flag. Only the kinds whose content is written VERBATIM can
  * trip it: a text node's `<` leaves as `&lt;`, but a comment's `--` and a
  * processing instruction's `?>` would close the construct early and there is no
- * escape for either. A CDATA section has no screen at all -- php's serializer
+ * escape for either; an element's name, its namespace and its attributes' names
+ * and declarations are screened as php's serializer screens them. A CDATA
+ * section has no screen at all -- php's serializer
  * takes the flag on three kinds and the element's own name, and its creator has
  * already refused the one sequence that could end a section early.
  */
@@ -11553,8 +11555,38 @@ static int DomWellFormedNode(xmlNodePtr pNode)
 		}
 		zTxt = (const char *)pNode->content;
 		return zTxt == 0 || !DomTextHas(zTxt,SyStrlen(zTxt),"?>");
-	case XML_ELEMENT_NODE:
-		return pNode->name != 0 && xmlValidateNCName(pNode->name,0) == 0;
+	case XML_ELEMENT_NODE: {
+		xmlNsPtr pDecl;
+		xmlAttrPtr pAttr;
+		if( pNode->name == 0 || xmlValidateNCName(pNode->name,0) != 0 ){
+			return 0;
+		}
+		/* nothing may be IN the xmlns namespace but a declaration */
+		if( pNode->ns && xmlStrEqual(pNode->ns->href,(const xmlChar *)DOM_XMLNS_NS_URI) ){
+			return 0;
+		}
+		/* A declaration the document spells is an attribute php writes: one
+		 * binding the xmlns namespace itself, or a prefix to nothing (the
+		 * DEFAULT one may be empty), cannot be read back. */
+		for( pDecl = pNode->nsDef ; pDecl ; pDecl = pDecl->next ){
+			if( !DomNsIsSpelt(pDecl) ){
+				continue;
+			}
+			if( xmlStrEqual(pDecl->href,(const xmlChar *)DOM_XMLNS_NS_URI)
+			 || (pDecl->prefix && (pDecl->href == 0 || pDecl->href[0] == 0)) ){
+				return 0;
+			}
+		}
+		/* An attribute in no namespace must be a plain name, and not `xmlns`:
+		 * a modern setAttribute('a:b') keeps the colon in its local name. */
+		for( pAttr = pNode->properties ; pAttr ; pAttr = pAttr->next ){
+			if( pAttr->ns == 0 && (pAttr->name == 0 || xmlValidateNCName(pAttr->name,0) != 0
+			 || xmlStrEqual(pAttr->name,(const xmlChar *)DOM_XMLNS_NAME)) ){
+				return 0;
+			}
+		}
+		return 1;
+	}
 	default:
 		break;
 	}
