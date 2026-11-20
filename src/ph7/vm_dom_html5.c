@@ -3178,6 +3178,33 @@ static int Html5NameInScopeEx(html5_parser *p,const char *zName,int bButton)
 	return 0;
 }
 static void Html5ColgroupImplied(html5_parser *p,const char *zName);
+/*
+ * The element the INSERTION MODE stands for when the table modes are in
+ * force: the nearest table, row group, row, cell or caption down the stack,
+ * past whatever content was fostered out of the table and is still open
+ * above it (the mode stays the table's while it is). 0 under a template, the
+ * root or a floor.
+ */
+static xmlNodePtr Html5TableModeEl(html5_parser *p)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen);
+	while( n-- > 0 ){
+		const char *z = (const char *)apStack[n]->name;
+		if( apStack[n] == p->pFloor || Html5NsKind(apStack[n]) != HTML5_NSK_HTML ){
+			return 0;
+		}
+		if( Html5Eq(z,"table") || Html5Eq(z,"tbody") || Html5Eq(z,"thead")
+		 || Html5Eq(z,"tfoot") || Html5Eq(z,"tr") || Html5Eq(z,"td") || Html5Eq(z,"th")
+		 || Html5Eq(z,"caption") ){
+			return apStack[n];
+		}
+		if( Html5Eq(z,"template") || Html5Eq(z,"html") || Html5Eq(z,"body") ){
+			return 0;
+		}
+	}
+	return 0;
+}
 /* The standard's "has an element in TABLE scope": only html, table and
  * template stop the walk. */
 static int Html5InTableScope(html5_parser *p,const char *zName)
@@ -3219,6 +3246,11 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 	if( pTop == 0 || Html5NsKind(pTop) != HTML5_NSK_HTML ){
 		return 0;
 	}
+	/* the mode's element, which fostered content above the table hides */
+	pTop = Html5TableModeEl(p);
+	if( pTop == 0 || Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th") ){
+		return 0;
+	}
 	zTop = (const char *)pTop->name;
 	bGroupTag = Html5Eq(zName,"tbody") || Html5Eq(zName,"thead") || Html5Eq(zName,"tfoot");
 	if( Html5Eq(zTop,"caption") ){
@@ -3226,9 +3258,6 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 			Html5TagErr(p,"unexpected-closed-token");
 			return 1;
 		}
-		return 0;
-	}
-	if( !Html5InTableCtx(p) ){
 		return 0;
 	}
 	if( HTML5_IN(azAlways,zName) ){
@@ -3277,6 +3306,19 @@ static void Html5CellCloseErr(html5_parser *p,const char *zName)
 	xmlNodePtr pCell = 0;
 	int bCellTag = Html5Eq(zName,"td") || Html5Eq(zName,"th");
 	int bCloses;
+	{
+		/* `in caption`: `</caption>` and `</table>` close it, and report when
+		 * the current node is not the caption once implied ends are made */
+		xmlNodePtr pMode = Html5TableModeEl(p);
+		if( pMode && Html5Eq((const char *)pMode->name,"caption")
+		 && (Html5Eq(zName,"caption") || Html5Eq(zName,"table")) ){
+			iTop = Html5ImpliedTop(p,0);
+			if( iTop < 0 || apStack[iTop] != pMode ){
+				Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+			}
+			return;
+		}
+	}
 	for( i = n - 1 ; i >= 0 && apStack[i] != p->pFloor ; --i ){
 		const char *zOpen = (const char *)apStack[i]->name;
 		if( Html5NsKind(apStack[i]) != HTML5_NSK_HTML ){
@@ -5695,6 +5737,29 @@ static int Html5Dispatch(html5_parser *p)
 		if( Html5Eq(zName,"template") ){
 			Html5TemplateStart(p);
 			break;
+		}
+		{
+			/* The two start-tag errors the table modes owe before they act:
+			 * a `<table>` inside one, and a tag that closes the open cell
+			 * while something else is still the current node. */
+			static const char * const azCellCloses[] = {
+				"caption","col","colgroup","tbody","td","tfoot","th","thead","tr"
+			};
+			xmlNodePtr pMode = Html5TableModeEl(p);
+			const char *zMode = pMode ? (const char *)pMode->name : 0;
+			if( zMode && Html5Eq(zName,"table")
+			 && !Html5Eq(zMode,"td") && !Html5Eq(zMode,"th") && !Html5Eq(zMode,"caption") ){
+				Html5TagErr(p,"unexpected-token");
+			}else if( zMode && (Html5Eq(zMode,"td") || Html5Eq(zMode,"th")
+			                     || Html5Eq(zMode,"caption"))
+			 && HTML5_IN(azCellCloses,zName) ){
+				int iTop = Html5ImpliedTop(p,0);
+				if( iTop < 0 || ((xmlNodePtr *)SySetBasePtr(&p->sOpen))[iTop] != pMode ){
+					Html5TagErr(p,Html5Eq(zMode,"caption")
+						? "unexpected-element-in-open-elements-stack"
+						: "missing-element-in-open-elements-stack");
+				}
+			}
 		}
 		if( Html5Eq(zName,"body") && SySetUsed(&p->sTmpl) > 0 ){
 			/* A `<body>` start tag inside a template has no body to merge
