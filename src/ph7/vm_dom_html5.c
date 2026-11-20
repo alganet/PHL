@@ -1092,7 +1092,7 @@ static const char * const azHtml5FmtMark[] = {
  */
 static const char * const azHtml5ReconSpecial[] = {
 	"applet","area","br","button","embed","img","input","keygen","marquee",
-	"object","select","wbr","xmp"
+	"noscript","object","select","wbr","xmp"
 };
 /*
  * The start tags a table's own insertion modes handle.  Everything else
@@ -5305,6 +5305,14 @@ static int Html5Dispatch(html5_parser *p)
 	 * modes, pops the element that asked for it and lands in the body.
 	 */
 	if( p->bTextTok ){
+		xmlNodePtr pTextTop = Html5Top(p);
+		if( SyBlobLength(&p->sBuf) > 0 && pTextTop && Html5NsKind(pTextTop) == HTML5_NSK_HTML
+		 && (Html5Eq((const char *)pTextTop->name,"textarea")
+		     || Html5Eq((const char *)pTextTop->name,"plaintext")) ){
+			/* lexbor runs a textarea's and a plaintext's text through the
+			 * body's character rule: the formatting reopens inside them */
+			Html5Reconstruct(p);
+		}
 		Html5InsertText(p);
 		return 0;
 	}
@@ -6046,7 +6054,11 @@ static int Html5Dispatch(html5_parser *p)
 			Html5SplitLeadingSpace(p);
 			Html5ColgroupImplied(p,0);
 		}
-		Html5Reconstruct(p);
+		if( SyBlobLength(&p->sBuf) > 0 ){
+			/* (an empty run -- an element's text cut off by the end of the
+			 * input -- reopens nothing) */
+			Html5Reconstruct(p);
+		}
 		Html5InsertText(p);
 		break;
 	case HTML5_TOK_COMMENT:
