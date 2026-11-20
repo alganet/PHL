@@ -3263,6 +3263,55 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 	return 0;
 }
 /*
+ * An end tag that CLOSES the open cell -- its own, or a row, row group or
+ * table in table scope -- reports, as lexbor's "close the cell" does, when
+ * the current node is not the cell once the implied end tags are generated;
+ * a `</td>`/`</th>` naming a cell not in table scope is dropped and said so.
+ * Errors only: the tree's closing is unchanged.
+ */
+static int Html5ImpliedTop(html5_parser *p,const char *zExcept);
+static void Html5CellCloseErr(html5_parser *p,const char *zName)
+{
+	xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
+	int n = (int)SySetUsed(&p->sOpen),i,iTop;
+	xmlNodePtr pCell = 0;
+	int bCellTag = Html5Eq(zName,"td") || Html5Eq(zName,"th");
+	int bCloses;
+	for( i = n - 1 ; i >= 0 && apStack[i] != p->pFloor ; --i ){
+		const char *zOpen = (const char *)apStack[i]->name;
+		if( Html5NsKind(apStack[i]) != HTML5_NSK_HTML ){
+			continue;
+		}
+		if( Html5Eq(zOpen,"td") || Html5Eq(zOpen,"th") ){
+			pCell = apStack[i];
+			break;
+		}
+		if( Html5Eq(zOpen,"table") || Html5Eq(zOpen,"template") || Html5Eq(zOpen,"html") ){
+			break;
+		}
+	}
+	if( pCell == 0 ){
+		return;
+	}
+	if( bCellTag ){
+		if( !Html5InTableScope(p,zName) ){
+			Html5TagErr(p,"unexpected-closed-token");
+			return;
+		}
+		bCloses = 1;
+	}else{
+		bCloses = (Html5Eq(zName,"tr") || Html5Eq(zName,"tbody") || Html5Eq(zName,"thead")
+			|| Html5Eq(zName,"tfoot") || Html5Eq(zName,"table")) && Html5InTableScope(p,zName);
+	}
+	if( !bCloses ){
+		return;
+	}
+	iTop = Html5ImpliedTop(p,0);
+	if( iTop < 0 || apStack[iTop] != pCell ){
+		Html5TagErr(p,"missing-element-in-open-elements-stack");
+	}
+}
+/*
  * Is a table open for a `<table>` start tag to close? That is the table
  * modes' rule, run while the select php's parser fosters out of a table is the
  * current node -- the mode is still the table's -- so the select does not hide
@@ -4837,7 +4886,7 @@ static void Html5BodyEndErr(html5_parser *p,const char *zName)
 	static const char * const azTableEnd[] = {
 		"caption","col","colgroup","table","tbody","td","tfoot","th","thead","tr"
 	};
-	if( Html5OpenDepth(p,"select") >= 0 || HTML5_IN(azHtml5Fmt,zName) ){
+	if( HTML5_IN(azHtml5Fmt,zName) ){
 		return;
 	}
 	if( HTML5_IN(azTableEnd,zName) && Html5TableOpen(p) ){
@@ -5342,6 +5391,7 @@ static int Html5Dispatch(html5_parser *p)
 		 * where the closes of what it opened are read.
 		 */
 		if( p->iTok == HTML5_TOK_END ){
+			Html5TagErr(p,"unexpected-closed-token");
 			return 0;
 		}
 		/* Text and comments borrow the `in body` rules WITHOUT taking the
@@ -5840,6 +5890,7 @@ static int Html5Dispatch(html5_parser *p)
 			Html5TemplateEnd(p);
 			break;
 		}
+		Html5CellCloseErr(p,zName);
 		if( Html5TableEndIgnored(p,zName) ){
 			break;
 		}
