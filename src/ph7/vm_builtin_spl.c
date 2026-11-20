@@ -914,6 +914,9 @@ static void SplMembersLoad(ph7_class_instance *pThis,ph7_value *pMembers)
 #define SPL_F  "__f"  /* the flags word */
 #define SPL_IT "__it" /* ArrayObject's iterator class name */
 #define SPL_LK "__lk" /* php's nApplyCount: raised while a sort's callback can run */
+#define SPL_OWN "__own" /* the ArrayObject an iterator from getIterator() walks */
+#define SPL_CUR "__cur" /* an ArrayIterator's own position: a registered step, carried in a
+                         * value typed NULL so the storage comparison sees two equal slots */
 /*
  * php's `~SPL_ARRAY_INT_MASK`: the flags word keeps only its low 16 bits, so
  * `setFlags(-1)` then `getFlags()` answers 65535 rather than -1. php masks on the
@@ -938,9 +941,140 @@ static void SplMembersLoad(ph7_class_instance *pThis,ph7_value *pMembers)
  * goes through the attribute by NAME, which is also what survives the property being
  * unset and re-created underneath (VmRecreateDeclaredAttr).
  */
+/*
+ * Whose storage an instance's reads and writes go to: an ArrayIterator that
+ * ArrayObject::getIterator() made walks the ArrayObject's OWN array, as php's
+ * (its storage is the object, SPL_ARRAY_USE_OTHER), so what the loop appends,
+ * unsets, overwrites or exchanges is seen. The iterator keeps its own flags and
+ * position; only the store is the owner's.
+ */
+static ph7_class_instance * SplOwner(ph7_class_instance *pThis)
+{
+	int nGuard = 0;
+	while( pThis && nGuard++ < 8 ){
+		ph7_value *pOwn = PH7_NativeAttr(pThis,SPL_OWN);
+		if( pOwn == 0 || (pOwn->iFlags & MEMOBJ_OBJ) == 0 || pOwn->x.pOther == 0 ){
+			break;
+		}
+		pThis = (ph7_class_instance *)pOwn->x.pOther;
+	}
+	return pThis;
+}
+/*
+ * An ArrayIterator's position is its OWN, as php's is (a hash iterator registered
+ * on the table): two iterators over one store walk independently, and neither
+ * moves the array's internal pointer. It is a step registered on the store map,
+ * so a deletion moves it off the removed element and an append re-arms one that
+ * stood past the end -- the map's own rules for a live walk. It holds a counted
+ * reference the separation test discounts (PH7_4EACH_STEP_REF), so it never makes
+ * a write copy the store; when the store is separated anyway its iterators
+ * follow it (SplCursorsFollow), and a store REPLACED under one (exchangeArray, a
+ * new constructor call) restarts it at the new array's internal pointer, which
+ * is php's rule for an iterator that finds a table it does not know.
+ */
+static void SplCursorsFollow(ph7_hashmap *pOld,ph7_hashmap *pNew,ph7_class_instance *pOwner)
+{
+	ph7_foreach_step **ppLink = &pOld->pActiveSteps;
+	while( *ppLink ){
+		ph7_foreach_step *pStep = *ppLink;
+		if( (pStep->iFlags & PH7_4EACH_STEP_SPLCUR) && pStep->pOwner == pOwner ){
+			ph7_hashmap_node *pS = pOld->pFirst,*pD = pNew->pFirst,*pCur = 0;
+			while( pS && pD && pStep->pCursor ){
+				if( pS == pStep->pCursor ){
+					pCur = pD;
+					break;
+				}
+				pS = pS->pPrev; /* Reverse link */
+				pD = pD->pPrev;
+			}
+			*ppLink = pStep->pNextActive;
+			pStep->pNextActive = pNew->pActiveSteps;
+			pNew->pActiveSteps = pStep;
+			pStep->pCursor = pCur;
+			pStep->xIter.pMap = pNew;
+			pOld->iRef--;
+			pNew->iRef++;
+			continue;
+		}
+		ppLink = &pStep->pNextActive;
+	}
+}
+static ph7_class_instance * SplOwner(ph7_class_instance *pThis);
+static ph7_foreach_step * SplCursorPeek(ph7_class_instance *pThis)
+{
+	ph7_value *pAttr = pThis ? PH7_NativeAttr(pThis,SPL_CUR) : 0;
+	return (pAttr && (pAttr->iFlags & MEMOBJ_NULL)) ? (ph7_foreach_step *)pAttr->x.pOther : 0;
+}
+/* This iterator's step over pMap (its store), made or re-homed as needed. */
+static ph7_foreach_step * SplCursor(ph7_vm *pVm,ph7_class_instance *pThis,ph7_hashmap *pMap)
+{
+	ph7_value *pAttr = pThis ? PH7_NativeAttr(pThis,SPL_CUR) : 0;
+	ph7_foreach_step *pStep = SplCursorPeek(pThis);
+	if( pAttr == 0 || pMap == 0 ){
+		return pStep;
+	}
+	if( pStep == 0 ){
+		pStep = (ph7_foreach_step *)SyMemBackendPoolAlloc(&pVm->sAllocator,sizeof(ph7_foreach_step));
+		if( pStep == 0 ){
+			return 0;
+		}
+		SyZero(pStep,sizeof(ph7_foreach_step));
+		pStep->iFlags = PH7_4EACH_STEP_HASHMAP|PH7_4EACH_STEP_REF|PH7_4EACH_STEP_SPLCUR;
+		pStep->pOwner = SplOwner(pThis);
+		pStep->xIter.pMap = pMap;
+		pMap->iRef++;
+		PH7_HashmapRegisterForeachStep(pMap,pStep);
+		pStep->pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		PH7_MemObjRelease(pAttr);
+		MemObjSetType(pAttr,MEMOBJ_NULL);
+		pAttr->x.pOther = pStep;
+	}else if( pStep->xIter.pMap != pMap ){
+		ph7_hashmap *pOld = pStep->xIter.pMap;
+		PH7_HashmapUnregisterForeachStep(pOld,pStep);
+		pMap->iRef++;
+		pStep->xIter.pMap = pMap;
+		pStep->pOwner = SplOwner(pThis);
+		PH7_HashmapRegisterForeachStep(pMap,pStep);
+		pStep->pCursor = pMap->bCurOff ? 0 : pMap->pCur;
+		PH7_HashmapUnref(pOld);
+	}
+	return pStep;
+}
+/* xRelease (ArrayIterator and every subclass): the position leaves its map. */
+static void SplCursorRelease(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	ph7_value *pAttr = pThis ? PH7_NativeAttr(pThis,SPL_CUR) : 0;
+	ph7_foreach_step *pStep = SplCursorPeek(pThis);
+	if( pStep == 0 ){
+		return;
+	}
+	pAttr->x.pOther = 0;
+	MemObjSetType(pAttr,MEMOBJ_NULL);
+	PH7_HashmapUnregisterForeachStep(pStep->xIter.pMap,pStep);
+	PH7_HashmapUnref(pStep->xIter.pMap);
+	SyMemBackendPoolFree(&pVm->sAllocator,pStep);
+}
+/* xClone: a clone has its own position, never the original's. */
+static void SplCursorClone(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class_instance *pSrc)
+{
+	ph7_value *pAttr = PH7_NativeAttr(pClone,SPL_CUR);
+	ph7_foreach_step *pFrom = SplCursorPeek(pSrc);
+	ph7_foreach_step *pStep;
+	if( pAttr ){
+		/* the copied attribute names the ORIGINAL's step: not this one's */
+		pAttr->x.pOther = 0;
+		MemObjSetType(pAttr,MEMOBJ_NULL);
+	}
+	/* php gives the clone a FRESH position, at its array's internal pointer --
+	 * made on first use, as any iterator's */
+	(void)pVm;
+	(void)pFrom;
+	(void)pStep;
+}
 static ph7_value * SplStoreSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;
+	pThis = SplOwner(pThis);
+	ph7_value *pSlot = pThis ? PH7_NativeAttr(SplOwner(pThis),SPL_D) : 0;
 	if( pSlot == 0 ){
 		return 0;
 	}
@@ -949,10 +1083,17 @@ static ph7_value * SplStoreSlot(ph7_vm *pVm,ph7_class_instance *pThis)
 			return 0;
 		}
 	}
-	if( PH7_HashmapCowSeparate(pVm,pSlot) == 0 ){
-		return 0;
+	{
+		ph7_hashmap *pWas = (ph7_hashmap *)pSlot->x.pOther;
+		if( PH7_HashmapCowSeparate(pVm,pSlot) == 0 ){
+			return 0;
+		}
+		if( (ph7_hashmap *)pSlot->x.pOther != pWas ){
+			/* the store's own iterators go on in its copy, where they stood */
+			SplCursorsFollow(pWas,(ph7_hashmap *)pSlot->x.pOther,pThis);
+		}
 	}
-	return PH7_NativeAttr(pThis,SPL_D);
+	return PH7_NativeAttr(SplOwner(pThis),SPL_D);
 }
 static ph7_hashmap * SplStore(ph7_vm *pVm,ph7_class_instance *pThis)
 {
@@ -1016,7 +1157,7 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 		 * offset there). Cheaper to stand down than to probe on a copy -- except for
 		 * an ArrayObject's WRITE fetch, which php serves itself: it deprecates the
 		 * null and vivifies the "" element (`$ao[null]['k'] = 1`). */
-		if( bCreate && PH7_NativeAttr(pThis,SPL_D) != 0 ){
+		if( bCreate && PH7_NativeAttr(SplOwner(pThis),SPL_D) != 0 ){
 			ph7_value sEmpty;
 			sxu32 nIdx;
 			PH7_VmNullOffsetDeprecate(pVm,pKey);
@@ -1037,7 +1178,7 @@ PH7_PRIVATE sxu32 PH7_SplDimElemSlot(ph7_vm *pVm,ph7_class_instance *pThis,ph7_v
 		 * float, both without a word. */
 		return SXU32_HIGH;
 	}
-	if( PH7_NativeAttr(pThis,SPL_D) != 0 ){
+	if( PH7_NativeAttr(SplOwner(pThis),SPL_D) != 0 ){
 		ph7_value *pSlot;
 		if( pKey->iFlags & (MEMOBJ_OBJ|MEMOBJ_HASHMAP) ){
 			/* Neither shape HAS an array key here: the lookup would fold both to the
@@ -1091,7 +1232,7 @@ PH7_PRIVATE int PH7_SplDimBindRef(ph7_vm *pVm,ph7_class_instance *pThis,ph7_valu
 	if( pThis == 0 || pKey == 0 || nRefIdx == SXU32_HIGH ){
 		return 0;
 	}
-	if( PH7_NativeAttr(pThis,SPL_D) != 0 ){
+	if( PH7_NativeAttr(SplOwner(pThis),SPL_D) != 0 ){
 		ph7_value *pSlot;
 		if( ((pKey->iFlags & (MEMOBJ_NULL|MEMOBJ_RES|MEMOBJ_OBJ|MEMOBJ_HASHMAP))
 		 || ((pKey->iFlags & MEMOBJ_REAL) && pKey->rVal != (ph7_real)(sxi64)pKey->rVal)) ){
@@ -1177,13 +1318,17 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 {
 	char zGiven[64];
 	ph7_vm *pVm = pCtx->pVm;
-	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;
+	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;   /* its OWN store */
+	ph7_value *pOwn = pThis ? PH7_NativeAttr(pThis,SPL_OWN) : 0;
 	sxi32 rcLock;
 	if( pSlot == 0 ){
 		return PH7_OK;
 	}
 	if( SplSortLocked(pCtx,pThis,&rcLock) ){
 		return rcLock;
+	}
+	if( pOwn && (pArray == 0 || (pArray->iFlags & MEMOBJ_OBJ) == 0) ){
+		PH7_MemObjRelease(pOwn);   /* an array store is the object's own again */
 	}
 	if( pArray == 0 ){
 		/* No argument at all: php's `$array = []` default. A native method has no compiled
@@ -1224,6 +1369,22 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 			return PH7_VmThrowException(pCtx,"InvalidArgumentException",
 				"Enums are not compatible with %z",&pThis->pClass->sDisp);
 		}
+		{
+			/* another ArrayObject or ArrayIterator: php walks THAT object's
+			 * storage (SPL_ARRAY_USE_OTHER), live, rather than its properties */
+			ph7_class_instance *pOther = (ph7_class_instance *)pArray->x.pOther;
+			ph7_class *pAo = PH7_VmExtractClass(pVm,"ArrayObject",sizeof("ArrayObject")-1,FALSE,0);
+			if( pOther && pOwn && pOther != pThis
+			 && ((pAo && PH7_VmInstanceOf(pOther->pClass,pAo))
+			  || (pIt && PH7_VmInstanceOf(pOther->pClass,pIt))) ){
+				PH7_NativeSetAttrObj(pVm,pThis,SPL_OWN,pOther);
+				return PH7_OK;
+			}
+		}
+	}
+	if( pOwn ){
+		/* any other store is the object's own again */
+		PH7_MemObjRelease(pOwn);
 	}
 	if( pArray->iFlags & MEMOBJ_OBJ ){
 		/* The PHP read get_object_vars($array): the properties this scope can see, by
@@ -1273,18 +1434,6 @@ static sxi32 SplInitStore(ph7_context *pCtx,ph7_class_instance *pThis,
 		zOwner,VmValueGivenName(pArray,zGiven,sizeof(zGiven)));
 }
 /* Hand one of the engine's own array builtins the instance's storage slot. */
-static int SplArrayCall(ph7_context *pCtx,ProchHostFunction xFunc,ph7_value *pExtra)
-{
-	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_value *apCall[2];
-	ph7_value *pSlot = SplStoreSlot(pCtx->pVm,pThis);
-	if( pSlot == 0 ){
-		return PH7_OK;
-	}
-	apCall[0] = pSlot;
-	apCall[1] = pExtra;
-	return xFunc(pCtx,pExtra ? 2 : 1,apCall);
-}
 /*
  * The ARRAY-OFFSET rules for the store's four offset methods. php's ArrayObject /
  * ArrayIterator hand the key to the same machinery `$a[$k]` uses, so all five of
@@ -1563,9 +1712,39 @@ static int SplArraySortCall(ph7_context *pCtx,const char *zName,ProchHostFunctio
 	pVm->pNativeCall = &sRec;
 	{
 		ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+		ph7_hashmap *pSorted = (ph7_hashmap *)pSlot->x.pOther;
+		ph7_foreach_step *aStep[16];
+		sxi32 aPos[16];
+		sxu32 nStep = 0,k;
+		ph7_foreach_step *pStep;
+		/* php's iterators keep their POSITION through a sort (the bucket index),
+		 * not the element they stood on */
+		for( pStep = pSorted ? pSorted->pActiveSteps : 0 ; pStep && nStep < SX_ARRAYSIZE(aStep)
+		   ; pStep = pStep->pNextActive ){
+			if( pStep->iFlags & PH7_4EACH_STEP_SPLCUR ){
+				ph7_hashmap_node *pN = pSorted->pFirst;
+				sxi32 iPos = 0;
+				while( pN && pN != pStep->pCursor ){
+					pN = pN->pPrev;
+					iPos++;
+				}
+				aStep[nStep] = pStep;
+				aPos[nStep++] = pStep->pCursor ? iPos : -1;
+			}
+		}
 		PH7_NativeSetAttrInt(pVm,pThis,SPL_LK,PH7_NativeAttrInt(pThis,SPL_LK) + 1);
 		rc = xFunc(pCtx,pExtra ? 2 : 1,apCall);
 		PH7_NativeSetAttrInt(pVm,pThis,SPL_LK,PH7_NativeAttrInt(pThis,SPL_LK) - 1);
+		for( k = 0 ; k < nStep ; ++k ){
+			if( aStep[k]->xIter.pMap == pSorted && aPos[k] >= 0 ){
+				ph7_hashmap_node *pN = pSorted->pFirst;
+				sxi32 i;
+				for( i = 0 ; i < aPos[k] && pN ; ++i ){
+					pN = pN->pPrev;
+				}
+				aStep[k]->pCursor = pN;
+			}
+		}
 	}
 	pVm->pNativeCall = sRec.pPrev;
 	if( pVm->pHandlerThrew == &sRec ){
@@ -1635,44 +1814,65 @@ static int vm_builtin_SplStore_natcasesort(ph7_context *pCtx,int nArg,ph7_value 
 /* ArrayIterator's cursor: the stored array's own internal pointer, as the PHP had it. */
 static int vm_builtin_ArrayIterator_current(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_foreach_step *pStep = SplCursor(pCtx->pVm,pThis,SplStore(pCtx->pVm,pThis));
+	ph7_value *pVal;
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	if( pMap == 0 || pMap->pCur == 0 ){
+	pVal = (pStep && pStep->pCursor) ? HashmapExtractNodeValue(pStep->pCursor) : 0;
+	if( pVal == 0 ){
 		/* Past the end php answers NULL, where current() the FUNCTION answers false. */
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
-	return SplArrayCall(pCtx,ph7_hashmap_current,0);
+	ph7_result_value(pCtx,pVal);
+	return PH7_OK;
 }
 static int vm_builtin_ArrayIterator_key(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_foreach_step *pStep = SplCursor(pCtx->pVm,pThis,SplStore(pCtx->pVm,pThis));
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	return SplArrayCall(pCtx,ph7_hashmap_simple_key,0);
+	if( pStep == 0 || pStep->pCursor == 0 ){
+		ph7_result_null(pCtx);
+		return PH7_OK;
+	}
+	PH7_HashmapExtractNodeKey(pStep->pCursor,pCtx->pRet);
+	return PH7_OK;
 }
 static int vm_builtin_ArrayIterator_next(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_foreach_step *pStep = SplCursor(pCtx->pVm,pThis,SplStore(pCtx->pVm,pThis));
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	SplArrayCall(pCtx,ph7_hashmap_next,0);
+	if( pStep && pStep->pCursor ){
+		pStep->pCursor = pStep->pCursor->pPrev; /* insertion order: the pPrev chain */
+	}
 	ph7_result_null(pCtx); /* next() the METHOD returns void */
 	return PH7_OK;
 }
 static int vm_builtin_ArrayIterator_rewind(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_hashmap *pMap = SplStore(pCtx->pVm,pThis);
+	ph7_foreach_step *pStep = SplCursor(pCtx->pVm,pThis,pMap);
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	SplArrayCall(pCtx,ph7_hashmap_reset,0);
+	if( pStep && pMap ){
+		pStep->pCursor = pMap->pFirst;
+	}
 	ph7_result_null(pCtx);
 	return PH7_OK;
 }
 static int vm_builtin_ArrayIterator_valid(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
-	ph7_hashmap *pMap = SplStore(pCtx->pVm,PH7_ContextThis(pCtx));
+	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
+	ph7_foreach_step *pStep = SplCursor(pCtx->pVm,pThis,SplStore(pCtx->pVm,pThis));
 	SXUNUSED(nArg);
 	SXUNUSED(apArg);
-	ph7_result_bool(pCtx,pMap && pMap->pCur ? 1 : 0);
+	ph7_result_bool(pCtx,pStep && pStep->pCursor ? 1 : 0);
 	return PH7_OK;
 }
 static int vm_builtin_ArrayIterator_seek(ph7_context *pCtx,int nArg,ph7_value **apArg)
@@ -1687,9 +1887,14 @@ static int vm_builtin_ArrayIterator_seek(ph7_context *pCtx,int nArg,ph7_value **
 		return PH7_VmThrowException(pCtx,"OutOfBoundsException",
 			"Seek position %qd is out of range",iOffset);
 	}
-	pMap->pCur = pMap->pFirst;
-	for( i = 0 ; i < iOffset && pMap->pCur ; ++i ){
-		pMap->pCur = pMap->pCur->pPrev; /* insertion order: pFirst, then the pPrev chain */
+	{
+		ph7_foreach_step *pStep = SplCursor(pCtx->pVm,PH7_ContextThis(pCtx),pMap);
+		if( pStep ){
+			pStep->pCursor = pMap->pFirst;
+			for( i = 0 ; i < iOffset && pStep->pCursor ; ++i ){
+				pStep->pCursor = pStep->pCursor->pPrev; /* insertion order: the pPrev chain */
+			}
+		}
 	}
 	return PH7_OK;
 }
@@ -1708,7 +1913,10 @@ static int vm_builtin_ArrayIterator_construct(ph7_context *pCtx,int nArg,ph7_val
 	}
 	pMap = SplStore(pVm,pThis);
 	if( pMap ){
-		pMap->pCur = pMap->pFirst; /* reset($this->__d) */
+		ph7_foreach_step *pStep = SplCursor(pVm,pThis,pMap);
+		if( pStep ){
+			pStep->pCursor = pMap->pFirst; /* a fresh walk starts at the first element */
+		}
 	}
 	return PH7_OK;
 }
@@ -1780,7 +1988,7 @@ static int vm_builtin_ArrayObject_construct(ph7_context *pCtx,int nArg,ph7_value
 static int vm_builtin_ArrayObject_exchangeArray(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {
 	ph7_class_instance *pThis = PH7_ContextThis(pCtx);
-	ph7_value *pSlot = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;
+	ph7_value *pSlot = pThis ? PH7_NativeAttr(SplOwner(pThis),SPL_D) : 0;
 	sxi32 rc;
 	if( pSlot ){
 		ph7_result_value(pCtx,pSlot); /* the OLD store is the return value */
@@ -1843,8 +2051,10 @@ static int vm_builtin_SplStore_serializeMagic(ph7_context *pCtx,int nArg,ph7_val
 	PH7_MemObjInitFromInt(pVm,&sVal,pThis ? PH7_NativeAttrInt(pThis,SPL_F) : 0);
 	ph7_array_add_elem(&sOut,0,&sVal);
 	PH7_MemObjRelease(&sVal);
-	/* [1] the storage */
-	pStore = SplStoreSlot(pVm,pThis);
+	/* [1] the storage -- for an iterator getIterator() made, the ArrayObject it
+	 * walks, as php writes it */
+	pStore = pThis && SplOwner(pThis) != pThis ? PH7_NativeAttr(pThis,SPL_OWN)
+		: SplStoreSlot(pVm,pThis);
 	if( pStore ){
 		ph7_array_add_elem(&sOut,0,pStore);
 	}
@@ -2231,7 +2441,7 @@ static int SplPresentWalk(ph7_value *pKey,ph7_value *pVal,void *pUserData)
 }
 static sxi32 SplStorePresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pOut,int bDebug)
 {
-	ph7_value *pStore = pThis ? PH7_NativeAttr(pThis,SPL_D) : 0;
+	ph7_value *pStore = pThis ? PH7_NativeAttr(SplOwner(pThis),SPL_D) : 0;
 	if( bDebug ){
 		ph7_value sKey;
 		char zKey[64];
@@ -2240,6 +2450,10 @@ static sxi32 SplStorePresent(ph7_vm *pVm,ph7_class_instance *pThis,ph7_value *pO
 		 * the standard table and appends the storage entry to it. */
 		SplAddMembers(&(*pVm),pThis,pOut);
 		nKey = SplStoreMangledKey(pThis,zKey,(int)sizeof(zKey));
+		if( pThis && SplOwner(pThis) != pThis ){
+			/* an iterator getIterator() made shows the ArrayObject it walks */
+			pStore = PH7_NativeAttr(pThis,SPL_OWN);
+		}
 		if( nKey > 0 && pStore ){
 			PH7_MemObjInitFromString(&(*pVm),&sKey,0);
 			PH7_MemObjStringAppend(&sKey,zKey,(sxu32)nKey);
@@ -2291,12 +2505,11 @@ static int vm_builtin_ArrayObject_getIterator(ph7_context *pCtx,int nArg,ph7_val
 	 * ArrayObject's flags. Its store is a copy here, where php's walks the
 	 * ArrayObject's own (recorded). */
 	{
-		ph7_value *pItStore = PH7_NativeAttr(pIt,SPL_D);
 		ph7_value *pItFlags = PH7_NativeAttr(pIt,SPL_F);
 		ph7_value *pFlags = PH7_NativeAttr(pThis,SPL_F);
-		if( pItStore && pSlot ){
-			PH7_MemObjStore(pSlot,pItStore);
-		}
+		(void)pSlot;
+		/* the iterator walks THIS object's storage, not a copy of it */
+		PH7_NativeSetAttrObj(pVm,pIt,SPL_OWN,SplOwner(pThis));
 		if( pItFlags && pFlags ){
 			PH7_MemObjStore(pFlags,pItFlags);
 		}
@@ -2568,12 +2781,15 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		{ SPL_D, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SPL_LK, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
+		{ SPL_OWN, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
+		{ SPL_CUR, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativePropDef aObjProp[] = {
 		{ SPL_D,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_ARRAY, 0, 0, 0.0 }, 0 },
 		{ SPL_F,  PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SPL_LK, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_INT, 0, 0, 0.0 }, 0 },
 		{ SPL_IT, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_STRING, 0, "ArrayIterator", 0.0 }, 0 },
+		{ SPL_OWN, PH7_MOD_PRIVATE|PH7_MOD_HIDDEN, { 0, 0, PH7_NATIVE_VAL_NULL, 0, 0, 0.0 }, 0 },
 	};
 	static const PH7_NativeConstDef aConst[] = {
 		{ "STD_PROP_LIST",  PH7_MOD_PUBLIC, PH7_NATIVE_VAL_INT, 1, 0, 0.0 },
@@ -2658,7 +2874,7 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		 * standard handler and get php's indirect-modification notice. */
 		{ "ArrayIterator", 0, "SeekableIterator,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE|PH7_CLASS_CMP_STORAGE,
 		  aItMethod, SX_ARRAYSIZE(aItMethod), aConst, SX_ARRAYSIZE(aConst),
-		  aItProp, SX_ARRAYSIZE(aItProp), 0, 0, SplStorePresent },
+		  aItProp, SX_ARRAYSIZE(aItProp), SplCursorRelease, 0, SplStorePresent },
 		{ "ArrayObject", 0, "IteratorAggregate,ArrayAccess,Serializable,Countable", PH7_CLASS_DIM_WRITABLE|PH7_CLASS_CMP_STORAGE,
 		  aObjMethod, SX_ARRAYSIZE(aObjMethod), aConst, SX_ARRAYSIZE(aConst),
 		  aObjProp, SX_ARRAYSIZE(aObjProp), 0, 0, SplStorePresent },
@@ -2669,8 +2885,12 @@ static sxi32 VmInstallSplStore(ph7_vm *pVm)
 		 * dimension hooks are: PH7_NativeClassSpec carries no field for one. Both
 		 * roots wear it, and RecursiveArrayIterator reaches ArrayIterator's through
 		 * the engine's base-chain walk -- php's handler inheritance. */
+		ph7_class *pIt = PH7_VmExtractClass(&(*pVm),"ArrayIterator",sizeof("ArrayIterator")-1,FALSE,0);
 		PH7_NativeClassInstallPropHook(&(*pVm),"ArrayObject",SplArrayProp);
 		PH7_NativeClassInstallPropHook(&(*pVm),"ArrayIterator",SplArrayProp);
+		if( pIt ){
+			pIt->xClone = SplCursorClone;
+		}
 	}
 	return rc;
 }
@@ -3954,7 +4174,7 @@ static int vm_builtin_RegexIterator_setPregFlags(ph7_context *pCtx,int nArg,ph7_
  * php-visible and the chunk had neither: it kept a private PHP array and answered
  * getArrayIterator() with a fresh ArrayIterator over a COPY, so appending through
  * the returned object iterated nothing and `$ai->rewind()` did not restart the
- * walk. The list cursor here is that one ArrayIterator's own `pCur`, driven
+ * walk. The list cursor here is that one ArrayIterator's own position, driven
  * directly the way php drives its iterator funcs -- not through the class's
  * methods, which php does not call either.
  */
@@ -3966,11 +4186,17 @@ static ph7_hashmap * ApMap(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	return SplStore(pVm,ApList(pThis));
 }
+/* ...and the list cursor: that ArrayIterator's own position, which its methods
+ * move too (getArrayIterator()->rewind() restarts the walk). */
+static ph7_foreach_step * ApCur(ph7_vm *pVm,ph7_class_instance *pThis)
+{
+	return SplCursor(pVm,ApList(pThis),ApMap(pVm,pThis));
+}
 /* The iterator the list cursor points at, or 0 past the end. */
 static ph7_class_instance * ApCurrent(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_hashmap *pMap = ApMap(pVm,pThis);
-	ph7_value *pVal = (pMap && pMap->pCur) ? HashmapExtractNodeValue(pMap->pCur) : 0;
+	ph7_foreach_step *pStep = ApCur(pVm,pThis);
+	ph7_value *pVal = (pStep && pStep->pCursor) ? HashmapExtractNodeValue(pStep->pCursor) : 0;
 	if( pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0 ){
 		return 0;
 	}
@@ -3979,15 +4205,16 @@ static ph7_class_instance * ApCurrent(ph7_vm *pVm,ph7_class_instance *pThis)
 static void ApListRewind(ph7_vm *pVm,ph7_class_instance *pThis)
 {
 	ph7_hashmap *pMap = ApMap(pVm,pThis);
-	if( pMap ){
-		pMap->pCur = pMap->pFirst;
+	ph7_foreach_step *pStep = ApCur(pVm,pThis);
+	if( pMap && pStep ){
+		pStep->pCursor = pMap->pFirst;
 	}
 }
 static void ApListNext(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_hashmap *pMap = ApMap(pVm,pThis);
-	if( pMap && pMap->pCur ){
-		pMap->pCur = pMap->pCur->pPrev;   /* insertion order: pFirst, then the pPrev chain */
+	ph7_foreach_step *pStep = ApCur(pVm,pThis);
+	if( pStep && pStep->pCursor ){
+		pStep->pCursor = pStep->pCursor->pPrev;   /* insertion order: the pPrev chain */
 	}
 }
 /*
@@ -4108,7 +4335,7 @@ static int vm_builtin_AppendIterator_append(ph7_context *pCtx,int nArg,ph7_value
 	}
 	pIt = (ph7_class_instance *)apArg[0]->x.pOther;
 	pMap = ApMap(pVm,pThis);
-	bListValid = pMap && pMap->pCur;
+	bListValid = ApCur(pVm,pThis) && ApCur(pVm,pThis)->pCursor;
 	/* php's spl_dual_it_valid, both times it appears below: the INNER iterator's
 	 * valid() (false when there is no inner at all), NOT the cache. */
 	rc = DualInnerValid(pVm,pThis,&bInnerValid);
@@ -4126,7 +4353,7 @@ static int vm_builtin_AppendIterator_append(ph7_context *pCtx,int nArg,ph7_value
 		return PH7_OK;   /* mid-walk with a live element: the new tail waits its turn */
 	}
 	pMap = ApMap(pVm,pThis);
-	if( pMap && pMap->pCur == 0 ){
+	if( pMap && ApCur(pVm,pThis) && ApCur(pVm,pThis)->pCursor == 0 ){
 		ApListRewind(pVm,pThis);
 	}
 	for( nGuard = 0 ; ; ++nGuard ){
@@ -4218,13 +4445,18 @@ static int vm_builtin_AppendIterator_getIteratorIndex(ph7_context *pCtx,int nArg
 	if( !DualReady(pThis) ){
 		return DualNotReady(pCtx);
 	}
-	pSlot = SplStoreSlot(pCtx->pVm,ApList(pThis));
-	if( pSlot == 0 ){
-		ph7_result_null(pCtx);
-		return PH7_OK;
+	(void)pSlot;
+	(void)apCall;
+	{
+		/* the list cursor's key: php's spl_array_iterator_key on that iterator */
+		ph7_foreach_step *pStep = ApCur(pCtx->pVm,pThis);
+		if( pStep == 0 || pStep->pCursor == 0 ){
+			ph7_result_null(pCtx);
+			return PH7_OK;
+		}
+		PH7_HashmapExtractNodeKey(pStep->pCursor,pCtx->pRet);
 	}
-	apCall[0] = pSlot;
-	return ph7_hashmap_simple_key(pCtx,1,apCall);
+	return PH7_OK;
 }
 /*
  * ---------------------------------------------------------------------------
@@ -4245,8 +4477,8 @@ static int vm_builtin_AppendIterator_getIteratorIndex(ph7_context *pCtx,int nArg
  * zend_hash_get_current_data_ex, which every one of these four bodies starts with). */
 static ph7_value * RaiCurrentEntry(ph7_vm *pVm,ph7_class_instance *pThis)
 {
-	ph7_hashmap *pMap = SplStore(pVm,pThis);
-	return (pMap && pMap->pCur) ? HashmapExtractNodeValue(pMap->pCur) : 0;
+	ph7_foreach_step *pStep = SplCursor(pVm,pThis,SplStore(pVm,pThis));
+	return (pStep && pStep->pCursor) ? HashmapExtractNodeValue(pStep->pCursor) : 0;
 }
 static int vm_builtin_RecursiveArrayIterator_hasChildren(ph7_context *pCtx,int nArg,ph7_value **apArg)
 {

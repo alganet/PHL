@@ -984,6 +984,9 @@ struct ph7_foreach_step
                                        * the copy a write separates for it from where it was
                                        * (HashmapCowMoveSteps) */
 #define PH7_4EACH_STEP_NOHOLD   0x100 /* The step holds no reference on its map (array_walk's) */
+#define PH7_4EACH_STEP_SPLCUR   0x400 /* Not a foreach: an ArrayIterator's OWN position over its store
+                                       * (pOwner the object whose store it is), registered so the map
+                                       * moves it on a deletion and re-arms it on an append */
 #define PH7_4EACH_STEP_VALSRC   0x200 /* The subject is a VALUE even if it was read out of a slot (a
                                        * `?->` chain, which php reads as an expression): a by-reference
                                        * walk aliases a copy, never the slot it came from */
