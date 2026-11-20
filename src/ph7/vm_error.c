@@ -9762,6 +9762,71 @@ static sxu32 VmThrowFloor(ph7_vm *pVm)
 {
 	return pVm->nThrowFence > 0 ? pVm->nThrowFence - 1 : 0;
 }
+/*
+ * php unwinds to the handler's frame BEFORE it runs the handler: every activation
+ * the throw leaves -- from the throw site out to the frame owning the try that
+ * takes it -- frees its locals on the way (destructors run, a foreach's iterator
+ * goes, a suspended generator's finally runs), innermost first. The handler here
+ * runs in place at the throw site, so those frames are emptied by hand first, as
+ * the uncaught path below does for all of them; their VmLeaveFrame later finds
+ * nothing left. Answers the newest exception a destructor threw (chained, one
+ * reference), or 0. Frames are only touched when pOwner is on the chain.
+ */
+static ph7_class_instance * VmUnwindDropTo(ph7_vm *pVm,VmFrame *pOwner)
+{
+	ph7_class_instance *pNewest = 0;
+	VmFrame *pTopFrame = pVm->pFrame;
+	sxu32 nTopLine = pVm->nCurLine;
+	VmFrame *pUf;
+	if( pOwner == 0 ){
+		return 0;
+	}
+	for( pUf = pTopFrame ; pUf && pUf != pOwner ; pUf = pUf->pParent ){
+	}
+	if( pUf != pOwner ){
+		return 0;
+	}
+	for( pUf = pTopFrame ; pUf && pUf != pOwner ; pUf = pUf->pParent ){
+		ph7_class_instance *pT;
+		sxu32 nFenceIn;
+		ph7_class_instance *pExcIn;
+		if( pUf->pParent == 0 || (pUf->iFlags & VM_FRAME_EXCEPTION) ){
+			continue;      /* a try's own wrapper frame: no activation */
+		}
+		/* (torn down as VmLeaveFrame would: from its caller, at the call line) */
+		pVm->pFrame = pUf->pParent;
+		if( pUf->nCallLine ){
+			pVm->nCurLine = pUf->nCallLine;
+		}
+		nFenceIn = pVm->nThrowFence;
+		pExcIn = pVm->pFencedExc;
+		pVm->pFencedExc = 0;
+		pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+		VmReleaseFrameSuspendedGenSteps(&(*pVm),pUf);
+		pT = pVm->pFencedExc;
+		pVm->nThrowFence = nFenceIn;
+		pVm->pFencedExc = pExcIn;
+		if( pT ){
+			if( pNewest ){
+				VmExceptionLinkPrevious(pT,pNewest);
+				PH7_ClassInstanceUnref(pNewest);
+			}
+			pNewest = pT;
+		}
+		/* the destructors only: the frame is mid-instruction (see the helper) */
+		pT = PH7_VmFrameReleaseLocalObjects(&(*pVm),pUf);
+		if( pT ){
+			if( pNewest ){
+				VmExceptionLinkPrevious(pT,pNewest);
+				PH7_ClassInstanceUnref(pNewest);
+			}
+			pNewest = pT;
+		}
+	}
+	pVm->pFrame = pTopFrame;
+	pVm->nCurLine = nTopLine;
+	return pNewest;
+}
 static sxi32 VmThrowExceptionStep(
 	ph7_vm *pVm,              /* Target VM */
 	ph7_class_instance *pThis,/* Exception class instance [i.e: Exception $e] */
@@ -9888,6 +9953,18 @@ Rethrow:
 			/* Seeded at the declaration: cl cannot prove the helper below writes
 			 * every field through the pointer, and /WX turns C4701 into an error. */
 			VmParkedSelf sParkSelf = {0,0,0};
+			{
+				/* the activations the throw leaves go before the finally runs */
+				ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pException->pFrame);
+				if( pDtorExc ){
+					/* a destructor threw on the way: that exception, with this one
+					 * as its previous, is the one this try now meets */
+					VmExceptionLinkPrevious(pDtorExc,pThis);
+					SySetPut(&pVm->aException,(const void *)&pException);
+					*ppNext = pDtorExc;
+					return SXRET_OK;
+				}
+			}
 			pException->iFinallyDone = 1;
 			/* Mark pThis in-flight (base = current exception-stack depth) so a throw
 			 * from the finally that leaves it chains pThis as $previous; restore after. */
@@ -10119,6 +10196,16 @@ Rethrow:
 		VmFrame *pCatchBody = pException->pFrame;
 		sxu32 iCatchPc = pException->iLandingPc;
 		void *pCatchInstr = pException->pOwnerInstr;
+		{
+			/* the activations the throw leaves go before the catch binds */
+			ph7_class_instance *pDtorExc = VmUnwindDropTo(&(*pVm),pCatchBody);
+			if( pDtorExc ){
+				VmExceptionLinkPrevious(pDtorExc,pThis);
+				SySetPut(&pVm->aException,(const void *)&pException);
+				*ppNext = pDtorExc;
+				return SXRET_OK;
+			}
+		}
 		pFrame = VmSkipExceptionFrames(pFrame);
 		if( pException->pFrame == pFrame ){
 			pFrame->iFlags &= ~VM_FRAME_THROW;

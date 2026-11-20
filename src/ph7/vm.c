@@ -2112,6 +2112,62 @@ PH7_PRIVATE ph7_class_instance * PH7_VmFrameDropLocals(ph7_vm *pVm,VmFrame *pFra
 	SySetReset(&pFrame->sLocal);
 	return pThrown;
 }
+/*
+ * The part of a frame's teardown php's unwind makes OBSERVABLE before the handler
+ * that takes a throw runs: the destructors. Each local holding an OBJECT that
+ * nothing outside the frame refers to is released IN PLACE (the value becomes
+ * null), in compiled-variable order, throws held back and chained as
+ * PH7_VmFrameDropLocals does. Everything else -- strings, arrays, the slots and
+ * name bindings themselves -- stays for the frame's real teardown: the frame is
+ * still in the middle of an instruction whose native code may hold the bytes of
+ * one of its operands (a callable's name it formats an error with once the
+ * autoloader it ran has thrown). Answers the newest exception thrown, or 0.
+ */
+PH7_PRIVATE ph7_class_instance * PH7_VmFrameReleaseLocalObjects(ph7_vm *pVm,VmFrame *pFrame)
+{
+	VmSlot *aSlot;
+	sxu32 n;
+	sxu32 nFenceIn = pVm->nThrowFence;
+	ph7_class_instance *pExcIn = pVm->pFencedExc;
+	ph7_class_instance *pThrown = 0;
+	pVm->pFencedExc = 0;
+	pVm->nThrowFence = SySetUsed(&pVm->aException) + 1;
+	VmOrderFrameLocals(&(*pVm),pFrame);
+	aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal);
+	for(n = 0 ; n < SySetUsed(&pFrame->sLocal) ; ++n ){
+		ph7_value *pVal;
+		VmSlot *aRef = (VmSlot *)SySetBasePtr(&pFrame->sRef);
+		sxu32 r,nOwn = 0;
+		/* the frame's own name bindings stay (the slot does), and each counts
+		 * as a holder: only a holder BEYOND them keeps the value */
+		for( r = 0 ; r < SySetUsed(&pFrame->sRef) ; ++r ){
+			if( aRef[r].nIdx == aSlot[n].nIdx ){
+				nOwn++;
+			}
+		}
+		if( PH7_VmSlotHolderCount(&(*pVm),aSlot[n].nIdx) > nOwn ){
+			continue;      /* held outside the frame: not this frame's to free */
+		}
+		pVal = (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,aSlot[n].nIdx);
+		if( pVal == 0 || (pVal->iFlags & MEMOBJ_OBJ) == 0 ){
+			continue;
+		}
+		PH7_MemObjRelease(pVal);
+		if( pVm->pFencedExc ){
+			ph7_class_instance *pNew = pVm->pFencedExc;
+			pVm->pFencedExc = 0;
+			if( pThrown ){
+				PH7_VmExceptionChainPrevious(pNew,pThrown);
+				PH7_ClassInstanceUnref(pThrown);
+			}
+			pThrown = pNew;
+		}
+		aSlot = (VmSlot *)SySetBasePtr(&pFrame->sLocal); /* (a destructor may grow it) */
+	}
+	pVm->nThrowFence = nFenceIn;
+	pVm->pFencedExc = pExcIn;
+	return pThrown;
+}
 PH7_PRIVATE void VmLeaveFrame(ph7_vm *pVm)
 {
 		VmFrame *pCurFrame = pVm->pFrame;
