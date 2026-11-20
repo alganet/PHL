@@ -2210,6 +2210,7 @@ static void Html5DropLeadLf(html5_parser *p,int bSkipLf)
 static void Html5NextToken(html5_parser *p)
 {
 	int c;
+	sxu32 iNamePos;
 	int bSkipLf = p->bSkipLf;
 	p->bSkipLf = 0;
 	p->iNodeLine = p->iLine;
@@ -2471,6 +2472,7 @@ static void Html5NextToken(html5_parser *p)
 	}
 	p->iTokLine = p->iLine;
 	p->iTokCol = p->iCol;
+	iNamePos = p->iPos;
 	for(;;){
 		int d = Html5Peek(p,0);
 		if( d < 0 || Html5IsSpace(d) || d == '>' || d == '/' ){
@@ -2484,7 +2486,8 @@ static void Html5NextToken(html5_parser *p)
 		}
 		Html5PutByte(&p->sName,Html5Lower(Html5Read(p)));
 	}
-	p->iTokCol2 = p->iCol > p->iTokCol ? p->iCol - 1 : p->iTokCol;
+	/* lexbor's span: the name's first column plus its length in BYTES */
+	p->iTokCol2 = p->iPos > iNamePos ? p->iTokCol + (p->iPos - iNamePos) - 1 : p->iTokCol;
 	SyBlobNullAppend(&p->sName);
 	if( !Html5ReadAttrs(p) ){
 		/* the input ended inside the tag: the spec emits no tag token */
