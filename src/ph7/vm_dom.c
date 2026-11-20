@@ -6711,6 +6711,23 @@ DOM_METHOD(vm_builtin_DOMElement_hasAttribute)
 		 || (!DomThisModern(pCtx) && DomAttrDefault2004((xmlNodePtr)pNd->pNode,zName) != 0)));
 	return PH7_OK;
 }
+/*
+ * php 8.4's setAttribute/toggleAttribute: the attribute whose QUALIFIED name is
+ * the one given gets the value, and when there is none a new one is made with
+ * that whole name as its local name and NO namespace -- `xml:id`, `x:y` and
+ * `xmlns:z` included. libxml's xmlSetProp() resolves a prefix instead (the
+ * `xml` one always, any other the element has in scope), which is the 2004
+ * tree's answer and not this one's.
+ */
+static void DomModernSetProp(xmlNodePtr pElem,const char *zName,const char *zVal)
+{
+	xmlAttrPtr pAttr = DomAttrByName(pElem,zName,TRUE);
+	if( pAttr ){
+		xmlSetNsProp(pElem,pAttr->ns,pAttr->name,(const xmlChar *)zVal);
+	}else{
+		xmlNewNsProp(pElem,0,(const xmlChar *)zName,(const xmlChar *)zVal);
+	}
+}
 /* DOMElement::setAttribute(string $qualifiedName, string $value): DOMAttr -- php
  * answers the attribute NODE it wrote, so the write is followed by a wrap. */
 DOM_METHOD(vm_builtin_DOMElement_setAttribute)
@@ -6750,13 +6767,14 @@ DOM_METHOD(vm_builtin_DOMElement_setAttribute)
 		return PH7_OK;
 	}
 	DomSetPropGoing((xmlNodePtr)pNd->pNode,0,(const xmlChar *)zName);
-	xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)zName,(const xmlChar *)zVal);
 	if( DomThisModern(pCtx) ){
 		/* php 8.4 declares this one `void`: the write happens and the attribute
 		 * node it wrote is not handed back. */
+		DomModernSetProp((xmlNodePtr)pNd->pNode,zName,zVal);
 		ph7_result_null(pCtx);
 		return PH7_OK;
 	}
+	xmlSetProp((xmlNodePtr)pNd->pNode,(const xmlChar *)zName,(const xmlChar *)zVal);
 	pAttr = DomAttrByName((xmlNodePtr)pNd->pNode,zName,DomThisModern(pCtx));
 	if( pAttr == 0 ){
 		ph7_result_null(pCtx);
@@ -7483,6 +7501,8 @@ DOM_METHOD(vm_builtin_DOMElement_toggleAttribute)
 				 * that tree writes, so the two doors agree with each other and
 				 * the element declares nothing. */
 				DomNsDeclare(pElem,zName[nXmlns] == ':' ? (const xmlChar *)(zName+nXmlns+1) : 0,"",DomThisModern(pCtx));
+			}else if( DomThisModern(pCtx) ){
+				DomModernSetProp(pElem,zName,"");
 			}else{
 				xmlSetProp(pElem,(const xmlChar *)zName,(const xmlChar *)"");
 			}
