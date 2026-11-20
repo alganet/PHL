@@ -3350,6 +3350,13 @@ static int Html5TableEndIgnored(html5_parser *p,const char *zName)
 	}
 	/* the mode's element, which fostered content above the table hides */
 	pTop = Html5TableModeEl(p);
+	if( pTop && (Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th"))
+	 && (Html5Eq(zName,"body") || Html5Eq(zName,"caption") || Html5Eq(zName,"col")
+	     || Html5Eq(zName,"colgroup") || Html5Eq(zName,"html")) ){
+		/* `in cell`: dropped, and said so */
+		Html5TagErr(p,"unexpected-closed-token");
+		return 1;
+	}
 	if( pTop == 0 || Html5Eq((const char *)pTop->name,"td") || Html5Eq((const char *)pTop->name,"th") ){
 		return 0;
 	}
@@ -6175,6 +6182,11 @@ static int Html5Dispatch(html5_parser *p)
 		 * close into the html element.  `</html>` differs by being re-run in
 		 * the mode it switches to, which is what ends the document.
 		 */
+		if( (Html5Eq(zName,"body") || Html5Eq(zName,"html")) && !Html5NameInScope(p,"body") ){
+			/* no body in scope -- a template in the head holds the content */
+			Html5TagErr(p,"no-body-element-in-scope");
+			break;
+		}
 		if( Html5Eq(zName,"body") ){
 			p->iMode = HTML5_M_AFTER_BODY;
 			break;
@@ -6247,6 +6259,12 @@ static int Html5Dispatch(html5_parser *p)
 					}
 				}
 			}
+			break;
+		}
+		if( Html5Eq(zName,"head") ){
+			/* no rule of the body mode names it: "any other end tag", whose
+			 * walk a template in the head stops */
+			Html5EndTagOther(p,zName);
 			break;
 		}
 		Html5EndTag(p,zName);
