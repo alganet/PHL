@@ -2348,6 +2348,13 @@ static ph7_hashmap_node * SplPropNode(ph7_vm *pVm,ph7_class_instance *pThis,
 	PH7_MemObjRelease(&sKey);
 	return bHit ? pNode : 0;
 }
+/* A subclass's OWN offsetGet/offsetSet/offsetExists/offsetUnset, or 0 for the
+ * native one php's handler would read the storage through itself. */
+static ph7_class_method * SplUserOffset(ph7_class_instance *pThis,const char *zName,sxu32 nName)
+{
+	ph7_class_method *pMeth = PH7_ClassExtractMethod(pThis->pClass,zName,nName);
+	return (pMeth && (pMeth->sFunc.iFlags & VM_FUNC_NATIVE) == 0) ? pMeth : 0;
+}
 static void SplArrayProp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx *pCtx)
 {
 	ph7_hashmap_node *pNode;
@@ -2364,6 +2371,92 @@ static void SplArrayProp(ph7_vm *pVm,ph7_class_instance *pThis,PH7_NativePropCtx
 		 * CREATES one rather than falling through to a dynamic property. */
 		pCtx->bAnswered = 1;
 		return;
+	}
+	{
+		/* php's spl_array property handlers go through the dimension ones, which
+		 * call a subclass's OVERRIDDEN accessor: offsetSet() takes the store,
+		 * offsetGet() answers the read, offsetExists() the isset() question (and
+		 * empty() then reads the value), offsetUnset() the unset. A throw from one
+		 * leaves through the method call like any other. */
+		ph7_class_method *pMeth = 0;
+		ph7_value sKey,sRet;
+		ph7_value *apArg[2];
+		int nArg = 1;
+		switch( pCtx->iMode ){
+			case PH7_NATIVE_PROP_STORE:
+				pMeth = SplUserOffset(pThis,"offsetSet",sizeof("offsetSet")-1);
+				nArg = 2;
+				break;
+			case PH7_NATIVE_PROP_READ:
+				pMeth = SplUserOffset(pThis,"offsetGet",sizeof("offsetGet")-1);
+				break;
+			case PH7_NATIVE_PROP_UNSET:
+				pMeth = SplUserOffset(pThis,"offsetUnset",sizeof("offsetUnset")-1);
+				break;
+			case PH7_NATIVE_PROP_ISSET:
+			case PH7_NATIVE_PROP_NOTEMPTY:
+				pMeth = SplUserOffset(pThis,"offsetExists",sizeof("offsetExists")-1);
+				break;
+			default:
+				break;
+		}
+		if( pMeth && pCtx->iMode == PH7_NATIVE_PROP_READ && pCtx->bQuiet ){
+			/* `$o->p ?? d`: php asks has_dimension first -- the subclass's
+			 * offsetExists() when it has one, else whether the store holds a
+			 * non-null value -- and reads only what is there */
+			ph7_class_method *pHas = SplUserOffset(pThis,"offsetExists",sizeof("offsetExists")-1);
+			int bThere;
+			if( pHas ){
+				PH7_MemObjInitFromString(pVm,&sKey,pCtx->pName);
+				PH7_MemObjInit(pVm,&sRet);
+				apArg[0] = &sKey;
+				PH7_VmCallDimAccessor(&(*pVm),pThis,pHas,&sRet,1,apArg);
+				bThere = ph7_value_to_bool(&sRet);
+				PH7_MemObjRelease(&sRet);
+				PH7_MemObjRelease(&sKey);
+			}else{
+				ph7_hashmap_node *pHit = SplPropNode(pVm,pThis,pCtx->pName,FALSE);
+				ph7_value *pHitVal = pHit ? (ph7_value *)PH7_MemObjAt(&pVm->aMemObj,pHit->nValIdx) : 0;
+				bThere = pHitVal != 0 && (pHitVal->iFlags & MEMOBJ_NULL) == 0;
+			}
+			if( !bThere ){
+				pCtx->bAnswered = 1;   /* the lookup's null, and no read */
+				return;
+			}
+		}
+		if( pMeth ){
+			PH7_MemObjInitFromString(pVm,&sKey,pCtx->pName);
+			PH7_MemObjInit(pVm,&sRet);
+			apArg[0] = &sKey;
+			apArg[1] = pCtx->pResult;
+			PH7_VmCallDimAccessor(&(*pVm),pThis,pMeth,&sRet,nArg,apArg);
+			pCtx->bAnswered = 1;
+			if( pCtx->iMode == PH7_NATIVE_PROP_READ ){
+				if( pCtx->pResult ){
+					PH7_MemObjStore(&sRet,pCtx->pResult);
+				}
+			}else if( pCtx->iMode == PH7_NATIVE_PROP_ISSET || pCtx->iMode == PH7_NATIVE_PROP_NOTEMPTY ){
+				int bSet = ph7_value_to_bool(&sRet);
+				if( bSet && pCtx->iMode == PH7_NATIVE_PROP_NOTEMPTY ){
+					/* empty(): the value itself, through offsetGet() too */
+					ph7_class_method *pGet = PH7_ClassExtractMethod(pThis->pClass,
+						"offsetGet",sizeof("offsetGet")-1);
+					PH7_MemObjRelease(&sRet);
+					PH7_MemObjInit(pVm,&sRet);
+					if( pGet ){
+						PH7_VmCallDimAccessor(&(*pVm),pThis,pGet,&sRet,1,apArg);
+						bSet = ph7_value_to_bool(&sRet);
+					}
+				}
+				if( pCtx->pResult ){
+					PH7_MemObjRelease(pCtx->pResult);
+					PH7_MemObjInitFromBool(pVm,pCtx->pResult,bSet);
+				}
+			}
+			PH7_MemObjRelease(&sRet);
+			PH7_MemObjRelease(&sKey);
+			return;
+		}
 	}
 	if( pCtx->iMode == PH7_NATIVE_PROP_STORE ){
 		ph7_hashmap *pMap = SplStore(pVm,pThis);
