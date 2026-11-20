@@ -6398,6 +6398,29 @@ static int Html5Dispatch(html5_parser *p)
 			Html5EndTagOther(p,zName);
 			break;
 		}
+		if( Html5Eq(zName,"table") && !Html5InTableScope(p,"table")
+		 && Html5OpenDepth(p,"table") >= 0 && Html5OpenDepth(p,"template") >= 0
+		 && Html5OpenDepth(p,"template") < Html5OpenDepth(p,"table") ){
+			/* a template inside the table bounds its table scope: the table
+			 * is never closed from in there. A cell or caption drops the tag;
+			 * the template's table modes close the rows and row groups and
+			 * then drop it; body content has no `</table>` rule, and the
+			 * walk stops at the template */
+			xmlNodePtr pMode = Html5TableModeEl(p);
+			if( pMode && (Html5Eq((const char *)pMode->name,"td") || Html5Eq((const char *)pMode->name,"th")
+			              || Html5Eq((const char *)pMode->name,"caption")) ){
+				break;
+			}
+			if( Html5TmplTableKind(p) ){
+				while( Html5Top(p) && Html5Top(p) != p->pFloor
+				 && !Html5Eq((const char *)Html5Top(p)->name,"template") ){
+					Html5Pop(p);
+				}
+				break;
+			}
+			Html5EndTagOther(p,zName);
+			break;
+		}
 		Html5EndTag(p,zName);
 		break;
 	default:
