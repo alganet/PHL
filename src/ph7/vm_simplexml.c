@@ -2877,8 +2877,9 @@ static int vm_builtin_simplexml_import_dom(ph7_context *pCtx,int nArg,ph7_value 
 	if( pNode && (pNode->type == XML_DOCUMENT_NODE || pNode->type == XML_HTML_DOCUMENT_NODE) ){
 		pNode = xmlDocGetRootElement((xmlDocPtr)pNode);
 	}
-	if( pNode == 0
-	 || (pNode->type != XML_ELEMENT_NODE && pNode->type != XML_ATTRIBUTE_NODE) ){
+	if( pNode == 0 || pNode->type != XML_ELEMENT_NODE ){
+		/* an element, or a document through its root -- an attribute is
+		 * refused as every other node is */
 		ph7_context_throw_error(pCtx,PH7_CTX_WARNING,"Invalid Nodetype to import");
 		ph7_result_null(pCtx);
 		return PH7_OK;
