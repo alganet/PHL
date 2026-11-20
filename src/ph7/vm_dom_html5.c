@@ -4135,6 +4135,8 @@ static int Html5ForeignDispatch(html5_parser *p)
 		return 0;
 	case HTML5_TOK_START:
 		if( Html5IsBreakout(p,zName) ){
+			/* an HTML tag breaking out of foreign content: a parse error */
+			Html5TagErr(p,"unexpected-token");
 			while( Html5Top(p) && Html5Top(p) != p->pFloor
 			 && Html5NsKind(Html5Top(p)) != HTML5_NSK_HTML
 			 && !Html5IsHtmlIp(Html5Top(p)) && !Html5IsMathIp(Html5Top(p)) ){
@@ -4152,6 +4154,25 @@ static int Html5ForeignDispatch(html5_parser *p)
 	case HTML5_TOK_END: {
 		xmlNodePtr *apStack = (xmlNodePtr *)SySetBasePtr(&p->sOpen);
 		int i = (int)SySetUsed(&p->sOpen) - 1;
+		/* `</br>` and `</p>` break out of foreign content like a start tag
+		 * does; any other end tag that does not name the current node is the
+		 * standard's first-step parse error, whatever it then closes */
+		if( Html5Eq(zName,"br") || Html5Eq(zName,"p") ){
+			/* popped out of the foreign subtree first, so the HTML rules
+			 * they are reprocessed under (which re-run each as a START tag)
+			 * do not meet foreign content again */
+			Html5TagErr(p,"unexpected-token");
+			while( Html5Top(p) && Html5Top(p) != p->pFloor
+			 && Html5NsKind(Html5Top(p)) != HTML5_NSK_HTML
+			 && !Html5IsHtmlIp(Html5Top(p)) && !Html5IsMathIp(Html5Top(p)) ){
+				Html5Pop(p);
+			}
+			p->bHtmlRules = 1;
+			return 1;
+		}else if( i >= 0 && apStack[i] != p->pFloor
+		 && !Html5LowerEq((const char *)apStack[i]->name,zName) ){
+			Html5TagErr(p,"unexpected-element-in-open-elements-stack");
+		}
 		/* The comparison is case-INSENSITIVE, because the stack holds the
 		 * repaired spelling and the token holds the lowercased one: `</G>`
 		 * and `</clippath>` both close what they name. */
