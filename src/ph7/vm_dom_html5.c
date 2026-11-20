@@ -5886,6 +5886,12 @@ static int Html5Dispatch(html5_parser *p)
 			/* Any byte that is not whitespace is content a frameset
 			 * would have to throw away, so it may no longer replace it. */
 			p->bFramesetOk = 0;
+			if( Html5Top(p) && Html5NsKind(Html5Top(p)) == HTML5_NSK_HTML
+			 && Html5Eq((const char *)Html5Top(p)->name,"colgroup") ){
+				/* `in column group` keeps the whitespace the run STARTS with;
+				 * the rest closes the group and is the table's */
+				Html5SplitLeadingSpace(p);
+			}
 			Html5ColgroupImplied(p,0);
 			if( Html5InTableCtx(p) ){
 				/* lexbor's `in table text`: the run is pending until the next
@@ -5928,6 +5934,12 @@ static int Html5Dispatch(html5_parser *p)
 			const char *zMode = pMode ? (const char *)pMode->name : 0;
 			if( zMode && Html5Eq(zName,"table")
 			 && !Html5Eq(zMode,"td") && !Html5Eq(zMode,"th") && !Html5Eq(zMode,"caption") ){
+				Html5TagErr(p,"unexpected-token");
+			}else if( !zMode && Html5Eq(zName,"table") && Html5Top(p)
+			 && Html5NsKind(Html5Top(p)) == HTML5_NSK_HTML
+			 && Html5Eq((const char *)Html5Top(p)->name,"colgroup") && Html5TableToClose(p) ){
+				/* an open column group closes, and the table under it meets
+				 * the `<table>` */
 				Html5TagErr(p,"unexpected-token");
 			}else if( zMode && (Html5Eq(zMode,"td") || Html5Eq(zMode,"th")
 			                     || Html5Eq(zMode,"caption"))
