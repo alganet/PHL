@@ -7672,6 +7672,10 @@ PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut);
 PH7_PRIVATE void * PH7_DomAttrWalkFirst(phl_xmldoc *pShell,void *pElem);
 PH7_PRIVATE void * PH7_DomAttrWalkNext(phl_xmldoc *pShell,void *pAttr);
 PH7_PRIVATE int PH7_DomDeclAttrRemove(phl_xmldoc *pShell,void *pAttr);
+/* XPath over a modern tree: its declarations spliced in as the attributes php's
+ * tree has, for one evaluation, and put back (pRec: xmlNodePtr elements). */
+PH7_PRIVATE void PH7_DomDeclSpliceOpen(phl_xmldoc *pShell,void *pAt,SySet *pRec);
+PH7_PRIVATE void PH7_DomDeclSpliceClose(phl_xmldoc *pShell,SySet *pRec);
 /* lexbor_num.c: lexbor's own number conversions (the CSS selector engine's) */
 PH7_PRIVATE double PH7_LexborStrtod(const unsigned char *zDigits,size_t nLen,int exp);
 PH7_PRIVATE size_t PH7_LexborDtoa(double value,char *z,size_t n);

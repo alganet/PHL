@@ -6361,6 +6361,113 @@ static xmlNodePtr DomAttrSiblingNext(int bModern,phl_xmldoc *pShell,xmlNodePtr p
 	}
 	return (xmlNodePtr)(pAnchor ? pAnchor->next : DomAttrList(pElem));
 }
+/*
+ * XPath over a modern tree. php's modern `xmlns` attributes ARE attributes, so
+ * `//@*`, `count(@*)` and `@*[name()="xmlns:p"]` meet them; libxml's XPath
+ * walks `properties` alone and never meets a declaration here. For the length
+ * of one evaluation, every element under the evaluation's root has its
+ * declaration stand-ins SPLICED into its attribute chain in the map's merged
+ * order -- the very attributes the DOM hands out, so a result is the same
+ * object `getAttributeNode('xmlns:p')` answers -- and the chain is put back
+ * afterwards (a PHP callback the evaluation calls runs with it put back too).
+ */
+static void DomDeclSpliceElem(phl_xmldoc *pShell,xmlNodePtr pElem,SySet *pRec,SySet *pScratch)
+{
+	xmlAttrPtr pA,pPrev = 0;
+	xmlNsPtr pN;
+	xmlAttrPtr *apOne;
+	sxu32 i,n;
+	for( pN = pElem->nsDef ; pN ; pN = pN->next ){
+		if( DomNsIsSpelt(pN) ){
+			break;
+		}
+	}
+	if( pN == 0 ){
+		return;
+	}
+	/* collect first: the merged walk reads the chain it is about to change */
+	SySetReset(pScratch);
+	DomMapWalkFirst(pElem,&pA,&pN);
+	while( pA || pN ){
+		xmlAttrPtr pOne = pN ? DomNsAttr(pShell,pElem,pN) : pA;
+		if( pOne ){
+			SySetPut(pScratch,(const void *)&pOne);
+		}
+		DomMapWalkNext(pElem,&pA,&pN);
+	}
+	if( SySetPut(pRec,(const void *)&pElem) != SXRET_OK ){
+		return;
+	}
+	apOne = (xmlAttrPtr *)SySetBasePtr(pScratch);
+	n = SySetUsed(pScratch);
+	pElem->properties = n ? apOne[0] : 0;
+	for( i = 0 ; i < n ; ++i ){
+		apOne[i]->prev = pPrev;
+		apOne[i]->next = i + 1 < n ? apOne[i+1] : 0;
+		pPrev = apOne[i];
+	}
+}
+PH7_PRIVATE void PH7_DomDeclSpliceOpen(phl_xmldoc *pShell,void *pAt,SySet *pRec)
+{
+	xmlNodePtr pRoot = (xmlNodePtr)pAt,pCur;
+	SySet sScratch;
+	if( pShell == 0 || !pShell->bModernBorn || pRoot == 0 ){
+		return;
+	}
+	while( pRoot->parent ){
+		pRoot = pRoot->parent;
+	}
+	SySetInit(&sScratch,&pShell->pVm->sAllocator,sizeof(xmlAttrPtr));
+	for( pCur = pRoot ; pCur ; ){
+		if( pCur->type == XML_ELEMENT_NODE ){
+			if( pCur->nsDef ){
+				DomDeclSpliceElem(pShell,pCur,pRec,&sScratch);
+			}
+			if( pCur->children ){
+				pCur = pCur->children;
+				continue;
+			}
+		}else if( (pCur->type == XML_DOCUMENT_NODE || pCur->type == XML_HTML_DOCUMENT_NODE
+		 || pCur->type == XML_DOCUMENT_FRAG_NODE) && pCur->children ){
+			pCur = pCur->children;
+			continue;
+		}
+		while( pCur && pCur != pRoot && pCur->next == 0 ){
+			pCur = pCur->parent;
+		}
+		if( pCur == 0 || pCur == pRoot ){
+			break;
+		}
+		pCur = pCur->next;
+	}
+	SySetRelease(&sScratch);
+}
+PH7_PRIVATE void PH7_DomDeclSpliceClose(phl_xmldoc *pShell,SySet *pRec)
+{
+	xmlNodePtr *apElem = (xmlNodePtr *)SySetBasePtr(pRec);
+	sxu32 i;
+	for( i = 0 ; i < SySetUsed(pRec) ; ++i ){
+		xmlAttrPtr p = apElem[i]->properties,pHead = 0,pTail = 0;
+		while( p ){
+			xmlAttrPtr pNext = p->next;
+			if( DomNsAttrStandIn(pShell,(xmlNodePtr)p) ){
+				p->prev = p->next = 0;
+			}else{
+				p->prev = pTail;
+				p->next = 0;
+				if( pTail ){
+					pTail->next = p;
+				}else{
+					pHead = p;
+				}
+				pTail = p;
+			}
+			p = pNext;
+		}
+		apElem[i]->properties = pHead;
+	}
+	SySetReset(pRec);
+}
 static xmlNodePtr DomAttrSiblingPrev(int bModern,phl_xmldoc *pShell,xmlNodePtr pNode)
 {
 	xmlNsPtr pDecl,pPrev;
@@ -15346,6 +15453,9 @@ struct DomXPathFnCtx {
 	int iErr;                     /* XP_FN_* -- raised after libxml unwinds */
 	SyBlob sErrName;              /* the name that refusal quotes */
 	sxi32 rcUnwound;              /* a callback that did not return */
+	phl_xmldoc *pSpliceShell;     /* the declarations spliced for this evaluation */
+	void *pSpliceAt;
+	SySet *pSplice;
 	SySet aHold;                  /* every value handed to a callback, held until the
 	                               * evaluation's result is built: php keeps the node
 	                               * objects alive for the whole evaluation, so a
@@ -15642,7 +15752,13 @@ static void DomXPathPhpFn(xmlXPathParserContextPtr pPCtx,int nArgs)
 		for( i = 0 ; i < nCall ; ++i ){
 			apPtr[i] = &apVal[i];
 		}
+		if( pFn->pSplice ){
+			PH7_DomDeclSpliceClose(pFn->pSpliceShell,pFn->pSplice);
+		}
 		rc = PH7_VmCallCallbackByValue(pVm,&sCall,nCall,apPtr,&sResult,0);
+		if( pFn->pSplice ){
+			PH7_DomDeclSpliceOpen(pFn->pSpliceShell,pFn->pSpliceAt,pFn->pSplice);
+		}
 		PH7_MemObjRelease(&sCall);
 		if( apPtr ){
 			SyMemBackendFree(&pVm->sAllocator,apPtr);
@@ -16014,6 +16130,7 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	xmlXPathObjectPtr pObj;
 	xmlNsPtr *aNodeNs;
 	DomXPathFnCtx sFn;
+	SySet sSplice;
 	sxu32 nMark;
 	sxi32 rc;
 	SyBufferFormat(zMethod,sizeof(zMethod),"%s::%s",DomXPathClassName(pThis),zName);
@@ -16043,6 +16160,10 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	sFn.pDocNd = pDocNd;
 	sFn.iErr = XP_FN_OK;
 	sFn.rcUnwound = 0;
+	SySetInit(&sSplice,&pVm->sAllocator,sizeof(xmlNodePtr));
+	sFn.pSpliceShell = pDocNd->pShell;
+	sFn.pSpliceAt = pCtxNd && pCtxNd->pNode ? pCtxNd->pNode : pDocNd->pNode;
+	sFn.pSplice = &sSplice;
 	SyBlobInit(&sFn.sErrName,&pVm->sAllocator);
 	SySetInit(&sFn.aHold,&pVm->sAllocator,sizeof(ph7_value));
 	xmlXPathRegisterFuncLookup(pXCtx,DomXPathFnLookup,&sFn);
@@ -16050,7 +16171,11 @@ static int DomXPathEvalRun(ph7_context *pCtx,int nArg,ph7_value **apArg,
 	if( pThis ){
 		PH7_NativeSetAttrInt(pVm,pThis,XP_DEPTH,PH7_NativeAttrInt(pThis,XP_DEPTH) + 1);
 	}
+	PH7_DomDeclSpliceOpen(sFn.pSpliceShell,sFn.pSpliceAt,&sSplice);
 	pObj = xmlXPathEvalExpression((const xmlChar *)zExpr,pXCtx);
+	PH7_DomDeclSpliceClose(sFn.pSpliceShell,&sSplice);
+	SySetRelease(&sSplice);
+	sFn.pSplice = 0;
 	if( pThis ){
 		PH7_NativeSetAttrInt(pVm,pThis,XP_DEPTH,PH7_NativeAttrInt(pThis,XP_DEPTH) - 1);
 	}

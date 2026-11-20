@@ -2210,7 +2210,14 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_xpath)
 	 * under the method's name, with no source location (an XPath error carries
 	 * no line), which is what draining the capture window does here. */
 	nMark = PH7_LibxmlCaptureBegin(pCtx->pVm);
-	pObj = xmlXPathEvalExpression((const xmlChar *)SyBlobData(&sExpr),pXCtx);
+	{
+		SySet sSplice;
+		SySetInit(&sSplice,&pCtx->pVm->sAllocator,sizeof(void *));
+		PH7_DomDeclSpliceOpen(SxeShellOf(pThis),pNode,&sSplice);
+		pObj = xmlXPathEvalExpression((const xmlChar *)SyBlobData(&sExpr),pXCtx);
+		PH7_DomDeclSpliceClose(SxeShellOf(pThis),&sSplice);
+		SySetRelease(&sSplice);
+	}
 	SyBlobRelease(&sExpr);
 	if( pObj == 0 ){
 		PH7_LibxmlCaptureEnd(pCtx->pVm,nMark,"SimpleXMLElement::xpath");
