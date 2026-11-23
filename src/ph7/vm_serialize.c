@@ -3005,6 +3005,7 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	SySet sDelayed;
 	SySet sKeep;
 	sxu32 nRefIn = 0;
+	sxu32 nTopSlot = SXU32_HIGH;   /* the outermost value's kept slot, if bound */
 	const char *zIn;
 	int nByte;
 	int iMaxDepth = SERIALIZE_MAX_DEPTH;
@@ -3091,6 +3092,18 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 		pCtx->pVm->pUnserializeOuter = pOuterIn;
 		if( pOuter ){
 			VmUnKeepNested(pCtx,&ud,nRefIn,nMe,pVal);
+		}else if( pVal ){
+			/* the outermost value's kept slot, if an `R:` bound something to it:
+			 * php's answer is that REFERENCE, unwrapped after the wakeups run */
+			VmUnRef *pTop = VmUnRefAt(&ud,nMe);
+			if( pTop ){
+				nTopSlot = pTop->nSlot;
+				if( nTopSlot != SXU32_HIGH ){
+					/* held for the answer: a wakeup unsetting the bound property
+					 * breaks ITS reference, not the value php returns */
+					VmPinMemObjSlotCounted(pCtx->pVm,nTopSlot);
+				}
+			}
 		}
 	}
 	if( pOuter ){
@@ -3101,7 +3114,9 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 			sxu32 *aKeep = (sxu32 *)SySetBasePtr(&sKeep);
 			sxu32 k;
 			for( k = 0 ; k < SySetUsed(&sKeep) ; ++k ){
-				PH7_VmReleaseUnheldSlot(pCtx->pVm,aKeep[k]);
+				if( aKeep[k] != nTopSlot ){
+					PH7_VmReleaseUnheldSlot(pCtx->pVm,aKeep[k]);
+				}
 			}
 		}
 	}
@@ -3110,6 +3125,10 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 		/* The parse itself threw (a Serializable's unserialize(), a class that
 		 * refuses): let the exception unwind, and wake nothing. */
 		VmUnRunDelayed(pCtx,&sDelayed,1);
+		if( nTopSlot != SXU32_HIGH ){
+			VmUnpinMemObjSlot(pCtx->pVm,nTopSlot);
+			PH7_VmReleaseUnheldSlot(pCtx->pVm,nTopSlot);
+		}
 		return PH7_EXCEPTION;
 	}
 	if( pVal == 0 ){
@@ -3134,5 +3153,20 @@ PH7_PRIVATE int vm_builtin_unserialize(ph7_context *pCtx, int nArg, ph7_value **
 	}
 	ph7_result_value(pCtx,pVal);
 	ph7_context_release_value(pCtx,pVal);
+	if( nTopSlot != SXU32_HIGH ){
+		/* A property bound by `R:` to the outermost value holds a reference to
+		 * what unserialize() returns: a __wakeup() writing it replaces the whole
+		 * answer in php (`O:1:"W":1:{s:1:"r";R:1;}` with `$this->r = 'x'` answers
+		 * 'x'). The kept slot stood in for that reference; it is read back once
+		 * the wakeups have run. */
+		sxi32 rcWake = VmUnRunDelayed(pCtx,&sDelayed,0);
+		ph7_value *pTopVal = (ph7_value *)PH7_MemObjAt(&pCtx->pVm->aMemObj,nTopSlot);
+		if( rcWake == PH7_OK && pTopVal ){
+			ph7_result_value(pCtx,pTopVal);
+		}
+		VmUnpinMemObjSlot(pCtx->pVm,nTopSlot);
+		PH7_VmReleaseUnheldSlot(pCtx->pVm,nTopSlot);
+		return rcWake;
+	}
 	return VmUnRunDelayed(pCtx,&sDelayed,0);
 }
