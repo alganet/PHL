@@ -209,6 +209,10 @@ static void HashHaval224_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalIn
 static void HashHaval256_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,256); }
 static void HashHavalUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ HavalUpdate(&c->haval,d,n); }
 static void HashHavalFinal(HashCtx *c,unsigned char *o){ HavalFinal(&c->haval,o); }
+static void HashGostInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); GostInit(&c->gost,0); }
+static void HashGostCryptoInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); GostInit(&c->gost,1); }
+static void HashGostUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ GostUpdate(&c->gost,d,n); }
+static void HashGostFinal(HashCtx *c,unsigned char *o){ GostFinal(&c->gost,o); }
 /* The checksum family shares one context and one Update; only the kind differs. */
 static void HashCrc32Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32); }
 static void HashCrc32bInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32B); }
@@ -259,6 +263,7 @@ static void HashXxhFinal(HashCtx *c,unsigned char *o){ XxhFinal(&c->xxh,o); }
 #define HCTX_WHIRL  12
 #define HCTX_TIGER  13
 #define HCTX_HAVAL  14
+#define HCTX_GOST   15
 typedef struct HashAlgo HashAlgo;
 struct HashAlgo {
 	const char *zName;   /* lowercase canonical name */
@@ -309,6 +314,8 @@ static const HashAlgo aHashAlgo[] = {
 	{ "tiger128,4", 16,  64, 0, HCTX_TIGER,  HashTiger128_4Init, HashTigerUpdate,   HashTigerFinal    },
 	{ "tiger160,4", 20,  64, 0, HCTX_TIGER,  HashTiger160_4Init, HashTigerUpdate,   HashTigerFinal    },
 	{ "tiger192,4", 24,  64, 0, HCTX_TIGER,  HashTiger192_4Init, HashTigerUpdate,   HashTigerFinal    },
+	{ "gost",       32,  32, 0, HCTX_GOST,   HashGostInit,       HashGostUpdate,    HashGostFinal     },
+	{ "gost-crypto", 32, 32, 0, HCTX_GOST,   HashGostCryptoInit, HashGostUpdate,    HashGostFinal     },
 	{ "adler32",     4,   0, 0, HCTX_SUM,    HashAdler32Init,    HashSumUpdate,     HashSumFinal      },
 	{ "crc32",       4,   0, 0, HCTX_SUM,    HashCrc32Init,      HashSumUpdate,     HashSumFinal      },
 	{ "crc32b",      4,   0, 0, HCTX_SUM,    HashCrc32bInit,     HashSumUpdate,     HashSumFinal      },
@@ -708,6 +715,7 @@ static int HashStateValid(const HashState *pState)
 			&& p->keccak.nRate == (sxu32)(200 - 2*pAlgo->nDigestLen)
 			&& p->keccak.nIndex < p->keccak.nRate;
 		case HCTX_WHIRL:  return p->whirlpool.nIndex < 64;
+		case HCTX_GOST:   return p->gost.nIndex < 32;
 		case HCTX_HAVAL:  return p->haval.nIndex < 128
 			&& p->haval.nPasses >= 3 && p->haval.nPasses <= 5
 			&& p->haval.nOutBits == pAlgo->nDigestLen * 8;

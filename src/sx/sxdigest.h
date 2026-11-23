@@ -127,6 +127,19 @@ struct HavalContext {
 	int nPasses;             /* 3, 4 or 5 */
 	int nOutBits;            /* 128, 160, 192, 224 or 256 */
 };
+/*
+ * GOST R 34.11-94: the 256-bit chaining value, the block sum and the length;
+ * 32-byte blocks. bCryptoPro picks RFC 4357's S-boxes (php's gost-crypto).
+ */
+typedef struct GostContext GostContext;
+struct GostContext {
+	sxu32 H[8];
+	sxu32 Sigma[8];
+	sxu64 nLen;              /* bytes absorbed */
+	unsigned char buffer[32];
+	sxu32 nIndex;            /* bytes staged in buffer */
+	int bCryptoPro;
+};
 typedef struct RipemdContext RipemdContext;
 struct RipemdContext {
 	sxu32 state[10];
@@ -247,6 +260,7 @@ typedef union HashCtx {
 	WhirlpoolContext whirlpool;
 	TigerContext tiger;
 	HavalContext haval;
+	GostContext gost;
 } HashCtx;
 
 /* Digest function prototypes */
@@ -301,6 +315,9 @@ PH7_PRIVATE void TigerFinal(TigerContext *pCtx,unsigned char *digest);
 PH7_PRIVATE void HavalInit(HavalContext *pCtx,int nPasses,int nOutBits);
 PH7_PRIVATE void HavalUpdate(HavalContext *pCtx,const unsigned char *data,unsigned int len);
 PH7_PRIVATE void HavalFinal(HavalContext *pCtx,unsigned char *digest);
+PH7_PRIVATE void GostInit(GostContext *pCtx,int bCryptoPro);
+PH7_PRIVATE void GostUpdate(GostContext *pCtx,const unsigned char *data,unsigned int len);
+PH7_PRIVATE void GostFinal(GostContext *pCtx,unsigned char *digest);
 
 PH7_PRIVATE void SumInit(SumContext *pCtx,int nKind);
 PH7_PRIVATE void SumUpdate(SumContext *pCtx,const unsigned char *data,unsigned int len);

@@ -3171,4 +3171,212 @@ PH7_PRIVATE void HavalFinal(HavalContext *pCtx,unsigned char *digest)
 	}
 }
 #undef HAVAL_ROTR
+/*
+ * GOST R 34.11-94, from the standard: a 256-bit chaining value, the 256-bit
+ * sum of the blocks and the bit length, 32-byte little-endian blocks. Each step
+ * derives four keys from the chaining value and the block (the A and P
+ * transforms, C3 on the third), encrypts the chaining value's four 64-bit
+ * quarters with GOST 28147-89 under them, and mixes with the psi shift. php's
+ * "gost" uses the standard's test S-boxes, "gost-crypto" the CryptoPro set
+ * (RFC 4357).
+ */
+static const unsigned char aGostSboxTest[8][16] = {
+	{ 4,10, 9, 2,13, 8, 0,14, 6,11, 1,12, 7,15, 5, 3 },
+	{14,11, 4,12, 6,13,15,10, 2, 3, 8, 1, 0, 7, 5, 9 },
+	{ 5, 8, 1,13,10, 3, 4, 2,14,15,12, 7, 6, 0, 9,11 },
+	{ 7,13,10, 1, 0, 8, 9,15,14, 4, 6,12,11, 2, 5, 3 },
+	{ 6,12, 7, 1, 5,15,13, 8, 4,10, 9,14, 0, 3,11, 2 },
+	{ 4,11,10, 0, 7, 2, 1,13, 3, 6, 8, 5, 9,12,15,14 },
+	{13,11, 4, 1, 3,15, 5, 9, 0,10,14, 7, 6, 8, 2,12 },
+	{ 1,15,13, 0, 5, 7,10, 4, 9, 2, 3,14, 6,11, 8,12 },
+};
+static const unsigned char aGostSboxCryptoPro[8][16] = {
+	{10, 4, 5, 6, 8, 1, 3, 7,13,12,14, 0, 9, 2,11,15 },
+	{ 5,15, 4, 0, 2,13,11, 9, 1, 7, 6, 3,12,14,10, 8 },
+	{ 7,15,12,14, 9, 4, 1, 0, 3,11, 5, 2, 6,10, 8,13 },
+	{ 4,10, 7,12, 0,15, 2, 8,14, 1, 6, 5,13,11, 9, 3 },
+	{ 7, 6, 4,11, 9,12, 2,10, 1, 8, 0,14,15,13, 3, 5 },
+	{ 7, 6, 2, 4,13, 9,15, 0,10, 1, 5,11, 8,14,12, 3 },
+	{13,14, 4, 1, 7, 0, 5,10, 3,12, 8,15, 6, 2, 9,11 },
+	{ 1, 3,10, 9, 5,11, 4,15, 8, 6, 7,14,13, 0, 2,12 },
+};
+static sxu32 GostG(sxu32 x,sxu32 k,const unsigned char (*sb)[16])
+{
+	sxu32 t = x + k,r = 0;
+	int i;
+	for( i = 0 ; i < 8 ; ++i ){
+		r |= (sxu32)sb[i][(t >> (4 * i)) & 15] << (4 * i);
+	}
+	return (r << 11) | (r >> 21);
+}
+/* GOST 28147-89 on one 64-bit block (two words, low first) under an 8-word key */
+static void GostEncrypt(sxu32 *pBlock,const sxu32 *k,const unsigned char (*sb)[16])
+{
+	sxu32 n1 = pBlock[0],n2 = pBlock[1],t;
+	int i;
+	for( i = 0 ; i < 32 ; ++i ){
+		sxu32 key = i < 24 ? k[i & 7] : k[7 - (i & 7)];
+		t = n2 ^ GostG(n1,key,sb);
+		n2 = n1;
+		n1 = t;
+	}
+	pBlock[0] = n2;
+	pBlock[1] = n1;
+}
+/* y4||y3||y2||y1 -> (y1^y2)||y4||y3||y2, over eight words (y1 = words 0..1) */
+static void GostA(sxu32 *y)
+{
+	sxu32 a = y[0] ^ y[2],b = y[1] ^ y[3];
+	y[0] = y[2]; y[1] = y[3];
+	y[2] = y[4]; y[3] = y[5];
+	y[4] = y[6]; y[5] = y[7];
+	y[6] = a;    y[7] = b;
+}
+static void GostWordsToBytes(const sxu32 *w,unsigned char *b)
+{
+	int i;
+	for( i = 0 ; i < 8 ; ++i ){
+		b[4*i] = (unsigned char)w[i]; b[4*i+1] = (unsigned char)(w[i] >> 8);
+		b[4*i+2] = (unsigned char)(w[i] >> 16); b[4*i+3] = (unsigned char)(w[i] >> 24);
+	}
+}
+static void GostBytesToWords(const unsigned char *b,sxu32 *w)
+{
+	int i;
+	for( i = 0 ; i < 8 ; ++i ){
+		w[i] = (sxu32)b[4*i] | ((sxu32)b[4*i+1] << 8) | ((sxu32)b[4*i+2] << 16) | ((sxu32)b[4*i+3] << 24);
+	}
+}
+/* P: output byte i + 4k is input byte 8i + k */
+static void GostP(const sxu32 *w,sxu32 *pKey)
+{
+	unsigned char b[32],o[32];
+	int i,k;
+	GostWordsToBytes(w,b);
+	for( i = 0 ; i < 4 ; ++i ){
+		for( k = 0 ; k < 8 ; ++k ){
+			o[i + 4 * k] = b[8 * i + k];
+		}
+	}
+	GostBytesToWords(o,pKey);
+}
+/* psi over sixteen 16-bit words, applied n times */
+static void GostPsi(unsigned char *b,int n)
+{
+	while( n-- > 0 ){
+		unsigned int e0 = b[0] | (b[1] << 8),e1 = b[2] | (b[3] << 8),e2 = b[4] | (b[5] << 8);
+		unsigned int e3 = b[6] | (b[7] << 8),e12 = b[24] | (b[25] << 8),e15 = b[30] | (b[31] << 8);
+		unsigned int x = e0 ^ e1 ^ e2 ^ e3 ^ e12 ^ e15;
+		int i;
+		for( i = 0 ; i < 30 ; ++i ){
+			b[i] = b[i + 2];
+		}
+		b[30] = (unsigned char)x;
+		b[31] = (unsigned char)(x >> 8);
+	}
+}
+static void GostStep(GostContext *pCtx,const sxu32 *M)
+{
+	static const sxu32 aC3[8] = {
+		0xff00ff00U, 0xff00ff00U, 0x00ff00ffU, 0x00ff00ffU,
+		0x00ffff00U, 0xff0000ffU, 0x000000ffU, 0xff00ffffU
+	};
+	const unsigned char (*sb)[16] = pCtx->bCryptoPro ? aGostSboxCryptoPro : aGostSboxTest;
+	sxu32 U[8],V[8],W[8],K[4][8],S[8];
+	unsigned char bS[32],bM[32],bH[32];
+	int i,j;
+	for( i = 0 ; i < 8 ; ++i ){
+		U[i] = pCtx->H[i];
+		V[i] = M[i];
+		W[i] = U[i] ^ V[i];
+	}
+	GostP(W,K[0]);
+	for( j = 1 ; j < 4 ; ++j ){
+		GostA(U);
+		if( j == 2 ){
+			for( i = 0 ; i < 8 ; ++i ){
+				U[i] ^= aC3[i];
+			}
+		}
+		GostA(V);
+		GostA(V);
+		for( i = 0 ; i < 8 ; ++i ){
+			W[i] = U[i] ^ V[i];
+		}
+		GostP(W,K[j]);
+	}
+	for( i = 0 ; i < 4 ; ++i ){
+		S[2*i] = pCtx->H[2*i];
+		S[2*i+1] = pCtx->H[2*i+1];
+		GostEncrypt(&S[2*i],K[i],sb);
+	}
+	/* H' = psi^61(H ^ psi(M ^ psi^12(S))) */
+	GostWordsToBytes(S,bS);
+	GostPsi(bS,12);
+	GostWordsToBytes(M,bM);
+	for( i = 0 ; i < 32 ; ++i ){
+		bS[i] ^= bM[i];
+	}
+	GostPsi(bS,1);
+	GostWordsToBytes(pCtx->H,bH);
+	for( i = 0 ; i < 32 ; ++i ){
+		bS[i] ^= bH[i];
+	}
+	GostPsi(bS,61);
+	GostBytesToWords(bS,pCtx->H);
+}
+/* Sigma += M (mod 2^256) and one step, for a full 32-byte block */
+static void GostAbsorb(GostContext *pCtx,const unsigned char *zBlock)
+{
+	sxu32 M[8];
+	sxu64 carry = 0;
+	int i;
+	GostBytesToWords(zBlock,M);
+	for( i = 0 ; i < 8 ; ++i ){
+		carry += (sxu64)pCtx->Sigma[i] + M[i];
+		pCtx->Sigma[i] = (sxu32)carry;
+		carry >>= 32;
+	}
+	GostStep(pCtx,M);
+}
+PH7_PRIVATE void GostInit(GostContext *pCtx,int bCryptoPro)
+{
+	SyZero(pCtx,sizeof(*pCtx));
+	pCtx->bCryptoPro = bCryptoPro;
+}
+PH7_PRIVATE void GostUpdate(GostContext *pCtx,const unsigned char *data,unsigned int len)
+{
+	pCtx->nLen += len;
+	while( len > 0 ){
+		unsigned int n = 32 - pCtx->nIndex;
+		if( n > len ){
+			n = len;
+		}
+		SyMemcpy(data,&pCtx->buffer[pCtx->nIndex],n);
+		pCtx->nIndex += n;
+		data += n;
+		len -= n;
+		if( pCtx->nIndex == 32 ){
+			GostAbsorb(pCtx,pCtx->buffer);
+			pCtx->nIndex = 0;
+		}
+	}
+}
+PH7_PRIVATE void GostFinal(GostContext *pCtx,unsigned char *digest)
+{
+	sxu32 L[8];
+	sxu64 nBits = pCtx->nLen << 3;
+	if( pCtx->nIndex > 0 ){
+		/* the short last block, zero-filled; the length counts only its bytes */
+		SyZero(&pCtx->buffer[pCtx->nIndex],32 - pCtx->nIndex);
+		GostAbsorb(pCtx,pCtx->buffer);
+		pCtx->nIndex = 0;
+	}
+	SyZero(L,sizeof(L));
+	L[0] = (sxu32)nBits;
+	L[1] = (sxu32)(nBits >> 32);
+	GostStep(pCtx,L);
+	GostStep(pCtx,pCtx->Sigma);
+	GostWordsToBytes(pCtx->H,digest);
+}
 #endif /* PH7_DISABLE_HASH_FUNC */
