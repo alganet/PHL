@@ -5699,6 +5699,14 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 	PH7_MemObjInit(pVm,&sKey);
 	sResult.nIdx = SXU32_HIGH; /* Mark as constant */
 	sKey.nIdx    = SXU32_HIGH; /* Mark as constant */
+	if( nArg == 2 && bNullCallback ){
+		/* php answers the array ITSELF (RETURN_COPY): the same table, references
+		 * and all, so a self-referencing one recurses where the input does */
+		PH7_MemObjRelease(&sKey);
+		PH7_MemObjRelease(&sResult);
+		ph7_result_value(pCtx,apArg[1]);
+		return PH7_OK;
+	}
 	if( nArg == 2 ){
 		/* Single-array mode: keys are preserved (PHP semantics). */
 		pMap = (ph7_hashmap *)apArg[1]->x.pOther;
@@ -5767,6 +5775,7 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 			}
 			for( i = 0 ; i < nArrays ; i++ ){
 				ph7_value *pv = &sNull;
+				ph7_hashmap_node *pFrom = apCur[i];
 				if( apCur[i] ){
 					ph7_value *pNodeVal = HashmapExtractNodeValue(apCur[i]);
 					if( pNodeVal ){
@@ -5775,7 +5784,14 @@ PH7_PRIVATE int ph7_hashmap_map(ph7_context *pCtx,int nArg,ph7_value **apArg)
 					apCur[i] = apCur[i]->pPrev; /* Reverse link */
 				}
 				if( bNullCallback ){
-					if( pZip ){
+					if( pZip && pFrom ){
+						/* the zip copies each element as php's ZVAL_COPY does: a
+						 * reference stays a reference */
+						ph7_value sAt;
+						PH7_MemObjInitFromInt(pVm,&sAt,(sxi64)i);
+						PH7_HashmapCopyElem((ph7_hashmap *)pZip->x.pOther,&sAt,pFrom);
+						PH7_MemObjRelease(&sAt);
+					}else if( pZip ){
 						ph7_array_add_elem(pZip,0,pv);
 					}
 				}else{
