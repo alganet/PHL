@@ -142,7 +142,7 @@ static const VmExtName aExtFunc[] = {
 	{"ob_end_flush",PH7_EXT_STANDARD}, {"ob_end_clean",PH7_EXT_STANDARD},
 	{"ob_get_flush",PH7_EXT_STANDARD}, {"ob_get_clean",PH7_EXT_STANDARD},
 	{"ob_get_contents",PH7_EXT_STANDARD}, {"ob_get_level",PH7_EXT_STANDARD},
-	{"ob_get_length",PH7_EXT_STANDARD}, {"ob_list_handlers",PH7_EXT_STANDARD},
+	{"ob_get_length",PH7_EXT_STANDARD}, {"ob_list_handlers",PH7_EXT_STANDARD}, {"output_add_rewrite_var",PH7_EXT_STANDARD}, {"output_reset_rewrite_vars",PH7_EXT_STANDARD},
 	{"ob_get_status",PH7_EXT_STANDARD}, {"ob_implicit_flush",PH7_EXT_STANDARD},
 	{"stream_wrapper_register",PH7_EXT_STANDARD}, {"stream_register_wrapper",PH7_EXT_STANDARD},
 	{"stream_wrapper_unregister",PH7_EXT_STANDARD}, {"stream_wrapper_restore",PH7_EXT_STANDARD},
@@ -1838,7 +1838,7 @@ static const VmExtName aExtIni[] = {
 	{"pcre.backtrack_limit",PH7_EXT_PCRE}, {"pcre.recursion_limit",PH7_EXT_PCRE},
 	{"pcre.jit",PH7_EXT_PCRE},
 	/* standard */
-	{"unserialize_max_depth",PH7_EXT_STANDARD}, {"user_agent",PH7_EXT_STANDARD},
+	{"unserialize_max_depth",PH7_EXT_STANDARD}, {"url_rewriter.tags",PH7_EXT_STANDARD}, {"url_rewriter.hosts",PH7_EXT_STANDARD}, {"user_agent",PH7_EXT_STANDARD},
 	{"from",PH7_EXT_STANDARD}, {"default_socket_timeout",PH7_EXT_STANDARD},
 	{"auto_detect_line_endings",PH7_EXT_STANDARD},
 	/* bcmath */

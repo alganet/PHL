@@ -127,7 +127,24 @@ static sxi32 VmObPerform(ph7_vm *pVm,sxu32 nIdx,int iOp,SyBlob *pRaw,ph7_class_i
 		}
 	}
 	nRawLen = SyBlobLength(&sData);
-	if( !ph7_value_is_callable(&pEntry->sCallback) ){
+	if( pEntry->xNative ){
+		/* An internal handler: C, so nothing it does can reach the buffer stack;
+		 * its answer replaces the bytes, and php counts it started and processed
+		 * from the first operation on. */
+		SyBlob sOut;
+		int iPhase = iOp | ((pEntry->iFlags & PH7_OB_STARTED) ? 0 : PH7_OB_START);
+		SyBlobInit(&sOut,&pVm->sAllocator);
+		pEntry->xNative(&(*pVm),(const char *)SyBlobData(&sData),SyBlobLength(&sData),iPhase,&sOut);
+		pEntry = (VmObEntry *)SySetAt(&pVm->aOB,nIdx);
+		if( pEntry ){
+			pEntry->iFlags |= PH7_OB_STARTED | PH7_OB_PROCESSED;
+		}
+		SyBlobReset(&sData);
+		if( SyBlobLength(&sOut) > 0 ){
+			SyBlobAppend(&sData,SyBlobData(&sOut),SyBlobLength(&sOut));
+		}
+		SyBlobRelease(&sOut);
+	}else if( !ph7_value_is_callable(&pEntry->sCallback) ){
 		/* No handler: php's internal one, which "runs" for every operation and is
 		 * always taken to have produced its output. ob_get_status() reports both
 		 * bits from the first operation on, empty buffer included. */
@@ -568,6 +585,10 @@ PH7_PRIVATE int PH7_VmObRefuseCapture(ph7_context *pCtx)
  */
 static void VmObHandlerName(ph7_vm *pVm,VmObEntry *pEntry,SyBlob *pOut)
 {
+	if( pEntry->zNativeName ){
+		SyBlobAppend(pOut,pEntry->zNativeName,(sxu32)SyStrlen(pEntry->zNativeName));
+		return;
+	}
 	if( ph7_value_is_callable(&pEntry->sCallback) ){
 		PH7_VmCallableName(pVm,&pEntry->sCallback,pOut);
 		if( SyBlobLength(pOut) > 0 ){
@@ -959,7 +980,9 @@ PH7_PRIVATE int vm_builtin_ob_start(ph7_context *pCtx,int nArg,ph7_value **apArg
 			return PH7_OK;
 		}
 	}
-	/* Initialize the OB entry */
+	/* Initialize the OB entry (zeroed: a field it does not set -- the native
+	 * handler hook -- must read 0) */
+	SyZero(&sOb,sizeof(sOb));
 	PH7_MemObjInit(pCtx->pVm,&sOb.sCallback);
 	SyBlobInit(&sOb.sOB,&pVm->sAllocator);
 	/* php keeps whatever it is given except the two nibbles it reserves for
@@ -1434,3 +1457,627 @@ PH7_PRIVATE int vm_builtin_ob_list_handlers(ph7_context *pCtx,int nArg,ph7_value
 	ph7_result_value(pCtx,pArray);
 	return PH7_OK;
 }
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+/*
+ * ===== The URL rewriter: output_add_rewrite_var() =====
+ *
+ * php's URL-Rewriter output handler. Once a variable is added, everything the
+ * script prints passes through a small HTML scanner that appends the variables
+ * to the URL of each tag/attribute pair url_rewriter.tags names (`a=href`), and
+ * writes a hidden <input> for each one right after a <form ...> tag (`form=`,
+ * php's default and only entry). An absolute URL is touched only when its host
+ * is in url_rewriter.hosts, and only an http/https one; a `#mark`, a mailto: and
+ * the like pass as written.
+ *
+ * The scanner is php's own state machine (url_scanner_ex.re), and so are the
+ * places it STOPS: every state looks ahead a fixed number of bytes -- two where
+ * an argument, a value or the space before one may start, one elsewhere -- and
+ * a run that reaches the end of what it was given is kept back for the next
+ * call. Output reaches the handler when its buffer flushes, and at a flush what
+ * is still kept back goes out as written: a page that ENDS at a form tag's `>`
+ * gets no hidden input. Its other quirks are kept too -- the action attribute is
+ * any name that begins "action" (`a=` included), a form's action is remembered
+ * into the next form that has none, and the state survives a flush.
+ */
+#define URLRW_PLAIN      0
+#define URLRW_TAG        1
+#define URLRW_NEXT_ARG   2
+#define URLRW_ARG        3
+#define URLRW_BEFORE_VAL 4
+#define URLRW_VAL        5
+typedef struct PH7_UrlRw PH7_UrlRw;
+struct PH7_UrlRw {
+	int bActive;      /* the handler was started (php never starts a second) */
+	int iState;
+	int bFormTag;     /* the tag being scanned is a <form> */
+	int bAction;      /* ...and the argument just read is its action */
+	SyBlob sUrlApp;   /* name=value pairs, raw-url-encoded, arg_separator.output */
+	SyBlob sFormApp;  /* the hidden inputs, html-escaped */
+	SyBlob sBuf;      /* what the scanner kept back */
+	SyBlob sTag;      /* the current tag's name, lower case */
+	SyBlob sArg;      /* the current argument's name */
+	SyBlob sLookup;   /* the attribute url_rewriter.tags names for this tag */
+	SyBlob sAttrVal;  /* the last form action seen */
+	SyBlob sResult;
+};
+static PH7_UrlRw * UrlRwState(ph7_vm *pVm,int bCreate)
+{
+	PH7_UrlRw *pRw = (PH7_UrlRw *)pVm->pUrlRw;
+	if( pRw == 0 && bCreate ){
+		pRw = (PH7_UrlRw *)SyMemBackendAlloc(&pVm->sAllocator,sizeof(PH7_UrlRw));
+		if( pRw == 0 ){
+			return 0;
+		}
+		SyZero(pRw,sizeof(PH7_UrlRw));
+		SyBlobInit(&pRw->sUrlApp,&pVm->sAllocator);
+		SyBlobInit(&pRw->sFormApp,&pVm->sAllocator);
+		SyBlobInit(&pRw->sBuf,&pVm->sAllocator);
+		SyBlobInit(&pRw->sTag,&pVm->sAllocator);
+		SyBlobInit(&pRw->sArg,&pVm->sAllocator);
+		SyBlobInit(&pRw->sLookup,&pVm->sAllocator);
+		SyBlobInit(&pRw->sAttrVal,&pVm->sAllocator);
+		SyBlobInit(&pRw->sResult,&pVm->sAllocator);
+		pVm->pUrlRw = (void *)pRw;
+	}
+	return pRw;
+}
+PH7_PRIVATE void PH7_VmUrlRewriterReset(ph7_vm *pVm)
+{
+	PH7_UrlRw *pRw = (PH7_UrlRw *)pVm->pUrlRw;
+	if( pRw == 0 ){
+		return;
+	}
+	SyBlobRelease(&pRw->sUrlApp);
+	SyBlobRelease(&pRw->sFormApp);
+	SyBlobRelease(&pRw->sBuf);
+	SyBlobRelease(&pRw->sTag);
+	SyBlobRelease(&pRw->sArg);
+	SyBlobRelease(&pRw->sLookup);
+	SyBlobRelease(&pRw->sAttrVal);
+	SyBlobRelease(&pRw->sResult);
+	SyMemBackendFree(&pVm->sAllocator,pRw);
+	pVm->pUrlRw = 0;
+}
+static int UrlRwIsAlpha(int c){ return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int UrlRwBlobIs(SyBlob *p,const char *z){
+	sxu32 n = (sxu32)SyStrlen(z);
+	return SyBlobLength(p) == n && (n == 0 || SyStrnicmp((const char *)SyBlobData(p),z,n) == 0);
+}
+/* Is pHost (n bytes) one of the comma-separated, lower-cased url_rewriter.hosts
+ * entries? (php keys the list lower case and matches the host as given.) */
+static int UrlRwHostListed(ph7_vm *pVm,const char *zHost,sxu32 nHost,int bFold)
+{
+	SyBlob sHosts;
+	const char *z,*zEnd;
+	int bFound = 0;
+	SyBlobInit(&sHosts,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),"url_rewriter.hosts",&sHosts);
+	z = (const char *)SyBlobData(&sHosts);
+	zEnd = z + SyBlobLength(&sHosts);
+	while( z && z < zEnd && !bFound ){
+		const char *zItem = z;
+		sxu32 n,i;
+		while( z < zEnd && *z != ',' ){
+			z++;
+		}
+		n = (sxu32)(z - zItem);
+		if( n > 0 && n == nHost ){
+			bFound = 1;
+			for( i = 0 ; i < n ; ++i ){
+				int a = (unsigned char)zItem[i],b = (unsigned char)zHost[i];
+				if( a >= 'A' && a <= 'Z' ){ a += 32; }
+				if( bFold && b >= 'A' && b <= 'Z' ){ b += 32; }
+				if( a != b ){
+					bFound = 0;
+					break;
+				}
+			}
+		}
+		if( z < zEnd ){
+			z++;
+		}
+	}
+	SyBlobRelease(&sHosts);
+	return bFound;
+}
+static int UrlRwHostsEmpty(ph7_vm *pVm)
+{
+	SyBlob sHosts;
+	const char *z;
+	sxu32 n,i;
+	int bEmpty = 1;
+	SyBlobInit(&sHosts,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),"url_rewriter.hosts",&sHosts);
+	z = (const char *)SyBlobData(&sHosts);
+	n = SyBlobLength(&sHosts);
+	for( i = 0 ; i < n ; ++i ){
+		if( z[i] != ',' ){
+			bEmpty = 0;
+			break;
+		}
+	}
+	SyBlobRelease(&sHosts);
+	return bEmpty;
+}
+static int UrlRwSchemeOk(VmUrlParts *pU)
+{
+	return !pU->bScheme
+		|| (pU->sScheme.nByte == 4 && SyStrnicmp(pU->sScheme.zString,"http",4) == 0)
+		|| (pU->sScheme.nByte == 5 && SyStrnicmp(pU->sScheme.zString,"https",5) == 0);
+}
+/* php's append_modified_url(): the URL with the variables in its query. */
+static void UrlRwAppendUrl(ph7_vm *pVm,PH7_UrlRw *pRw,const char *zUrl,sxu32 nUrl,SyBlob *pOut)
+{
+	VmUrlParts sU;
+	SyBlob sSep;
+	if( !PH7_VmUrlSplit(zUrl,(int)nUrl,&sU) ){
+		SyBlobAppend(pOut,zUrl,nUrl);
+		return;
+	}
+	if( (sU.bFragment && nUrl > 0 && zUrl[0] == '#') || !UrlRwSchemeOk(&sU)
+	 || (sU.bHost && !UrlRwHostListed(pVm,sU.sHost.zString,sU.sHost.nByte,1)) ){
+		SyBlobAppend(pOut,zUrl,nUrl);
+		return;
+	}
+	if( !sU.bPath && !sU.bQuery && !sU.bFragment ){
+		/* a bare http://host: php adds "/?" */
+		SyBlobAppend(pOut,zUrl,nUrl);
+		SyBlobAppend(pOut,"/?",2);
+		SyBlobAppend(pOut,SyBlobData(&pRw->sUrlApp),SyBlobLength(&pRw->sUrlApp));
+		return;
+	}
+	if( sU.bScheme ){
+		SyBlobAppend(pOut,sU.sScheme.zString,sU.sScheme.nByte);
+		SyBlobAppend(pOut,"://",3);
+	}else if( nUrl > 1 && zUrl[0] == '/' && zUrl[1] == '/' ){
+		SyBlobAppend(pOut,"//",2);
+	}
+	if( sU.bUser ){
+		/* (php writes the password BEFORE the colon) */
+		SyBlobAppend(pOut,sU.sUser.zString,sU.sUser.nByte);
+		if( sU.bPass ){
+			SyBlobAppend(pOut,sU.sPass.zString,sU.sPass.nByte);
+			SyBlobAppend(pOut,":",1);
+		}
+		SyBlobAppend(pOut,"@",1);
+	}
+	if( sU.bHost ){
+		SyBlobAppend(pOut,sU.sHost.zString,sU.sHost.nByte);
+	}
+	if( sU.bPort && sU.iPort != 0 ){
+		char zPort[24];
+		SyBufferFormat(zPort,sizeof(zPort),":%d",sU.iPort);
+		SyBlobAppend(pOut,zPort,(sxu32)SyStrlen(zPort));
+	}
+	if( sU.bPath ){
+		SyBlobAppend(pOut,sU.sPath.zString,sU.sPath.nByte);
+	}
+	SyBlobAppend(pOut,"?",1);
+	if( sU.bQuery ){
+		SyBlobAppend(pOut,sU.sQuery.zString,sU.sQuery.nByte);
+		SyBlobInit(&sSep,&pVm->sAllocator);
+		PH7_VmIniGetStr(&(*pVm),"arg_separator.output",&sSep);
+		SyBlobAppend(pOut,SyBlobData(&sSep),SyBlobLength(&sSep));
+		SyBlobRelease(&sSep);
+	}
+	SyBlobAppend(pOut,SyBlobData(&pRw->sUrlApp),SyBlobLength(&pRw->sUrlApp));
+	if( sU.bFragment ){
+		SyBlobAppend(pOut,"#",1);
+		SyBlobAppend(pOut,sU.sFragment.zString,sU.sFragment.nByte);
+	}
+}
+/* php's check_host_whitelist() for a form's action. */
+static int UrlRwFormOk(ph7_vm *pVm,PH7_UrlRw *pRw)
+{
+	VmUrlParts sU;
+	if( SyBlobLength(&pRw->sAttrVal) == 0 ){
+		return 1;
+	}
+	if( !PH7_VmUrlSplit((const char *)SyBlobData(&pRw->sAttrVal),(int)SyBlobLength(&pRw->sAttrVal),&sU) ){
+		return 0;
+	}
+	if( !UrlRwSchemeOk(&sU) ){
+		return 0;
+	}
+	if( !sU.bHost ){
+		return 1;
+	}
+	if( UrlRwHostsEmpty(pVm) ){
+		/* no list: the request's own HTTP_HOST (port dropped) is the one host */
+		ph7_value *pServer = PH7_VmExtractSuper(&(*pVm),"_SERVER",sizeof("_SERVER")-1);
+		ph7_value *pHost = (pServer && ph7_value_is_array(pServer))
+			? ph7_array_fetch(pServer,"HTTP_HOST",-1) : 0;
+		if( pHost && ph7_value_is_string(pHost) ){
+			int nHost = 0;
+			const char *zHost = ph7_value_to_string(pHost,&nHost);
+			int nCut = 0;
+			while( nCut < nHost && zHost[nCut] != ':' ){
+				nCut++;
+			}
+			if( (sxu32)nCut == sU.sHost.nByte && SyStrnicmp(zHost,sU.sHost.zString,(sxu32)nCut) == 0 ){
+				return 1;
+			}
+		}
+	}
+	return UrlRwHostListed(pVm,sU.sHost.zString,sU.sHost.nByte,0);
+}
+/* The attribute url_rewriter.tags names for the tag in sTag, into sLookup;
+ * FALSE when the tag is not listed. Keys fold to lower case, the first entry
+ * of a name wins, and an entry with no `=` is no entry. */
+static int UrlRwLookupTag(ph7_vm *pVm,PH7_UrlRw *pRw)
+{
+	SyBlob sTags;
+	const char *z,*zEnd;
+	int bFound = 0;
+	SyBlobInit(&sTags,&pVm->sAllocator);
+	PH7_VmIniGetStr(&(*pVm),"url_rewriter.tags",&sTags);
+	z = (const char *)SyBlobData(&sTags);
+	zEnd = z + SyBlobLength(&sTags);
+	SyBlobReset(&pRw->sLookup);
+	while( z && z < zEnd && !bFound ){
+		const char *zItem = z,*zEq = 0;
+		while( z < zEnd && *z != ',' ){
+			if( *z == '=' && zEq == 0 ){
+				zEq = z;
+			}
+			z++;
+		}
+		if( zEq && (sxu32)(zEq - zItem) == SyBlobLength(&pRw->sTag)
+		 && (zEq == zItem || SyStrnicmp(zItem,(const char *)SyBlobData(&pRw->sTag),(sxu32)(zEq - zItem)) == 0) ){
+			bFound = 1;
+			SyBlobAppend(&pRw->sLookup,zEq + 1,(sxu32)(z - zEq - 1));
+		}
+		if( z < zEnd ){
+			z++;
+		}
+	}
+	SyBlobRelease(&sTags);
+	return bFound;
+}
+/* One value: rewritten when its argument is the tag's listed attribute. */
+static void UrlRwValue(ph7_vm *pVm,PH7_UrlRw *pRw,const char *zVal,sxu32 nVal,char cQuote)
+{
+	int bMine = SyBlobLength(&pRw->sArg) > 0 && SyBlobLength(&pRw->sArg) == SyBlobLength(&pRw->sLookup)
+		&& SyStrnicmp((const char *)SyBlobData(&pRw->sArg),(const char *)SyBlobData(&pRw->sLookup),
+			SyBlobLength(&pRw->sArg)) == 0;
+	if( pRw->bFormTag && pRw->bAction ){
+		SyBlobReset(&pRw->sAttrVal);
+		SyBlobAppend(&pRw->sAttrVal,zVal,nVal);
+	}
+	if( cQuote ){
+		SyBlobAppend(&pRw->sResult,&cQuote,1);
+	}
+	if( bMine ){
+		UrlRwAppendUrl(&(*pVm),pRw,zVal,nVal,&pRw->sResult);
+	}else{
+		SyBlobAppend(&pRw->sResult,zVal,nVal);
+	}
+	if( cQuote ){
+		SyBlobAppend(&pRw->sResult,&cQuote,1);
+	}
+}
+/* The scanner over sBuf + the new bytes; what it cannot finish stays in sBuf. */
+static void UrlRwScan(ph7_vm *pVm,PH7_UrlRw *pRw,const char *zIn,sxu32 nIn)
+{
+	const unsigned char *zBase,*p,*zEnd,*zStart;
+	SyBlob sWork;
+	if( nIn > 0 ){
+		SyBlobAppend(&pRw->sBuf,zIn,nIn);
+	}
+	SyBlobInit(&sWork,&pVm->sAllocator);
+	SyBlobAppend(&sWork,SyBlobData(&pRw->sBuf),SyBlobLength(&pRw->sBuf));
+	zBase = (const unsigned char *)SyBlobData(&sWork);
+	p = zBase;
+	zEnd = zBase + SyBlobLength(&sWork);
+#define RW_EMIT(A,B) SyBlobAppend(&pRw->sResult,(const void *)(A),(sxu32)((B) - (A)))
+	for(;;){
+		zStart = p;
+		switch( pRw->iState ){
+		case URLRW_PLAIN:
+			if( zEnd - p < 1 ){
+				goto stop;
+			}
+			if( *p == '<' ){
+				p++;
+				RW_EMIT(zStart,p);
+				pRw->iState = URLRW_TAG;
+				break;
+			}
+			while( p < zEnd && *p != '<' ){
+				p++;
+			}
+			if( p >= zEnd ){
+				p = zStart;
+				goto stop;
+			}
+			RW_EMIT(zStart,p);
+			break;
+		case URLRW_TAG:
+			if( zEnd - p < 1 ){
+				goto stop;
+			}
+			if( UrlRwIsAlpha(*p) || *p == ':' ){
+				sxu32 i;
+				while( p < zEnd && (UrlRwIsAlpha(*p) || *p == ':') ){
+					p++;
+				}
+				if( p >= zEnd ){
+					p = zStart;
+					goto stop;
+				}
+				SyBlobReset(&pRw->sTag);
+				for( i = 0 ; zStart + i < p ; ++i ){
+					char c = (char)zStart[i];
+					if( c >= 'A' && c <= 'Z' ){ c = (char)(c + 32); }
+					SyBlobAppend(&pRw->sTag,&c,1);
+				}
+				RW_EMIT(zStart,p);
+				if( UrlRwLookupTag(&(*pVm),pRw) ){
+					pRw->bFormTag = UrlRwBlobIs(&pRw->sTag,"form");
+					pRw->iState = URLRW_NEXT_ARG;
+				}else{
+					pRw->iState = URLRW_PLAIN;
+				}
+				break;
+			}
+			p++;
+			RW_EMIT(zStart,p);
+			pRw->iState = URLRW_PLAIN;
+			break;
+		case URLRW_NEXT_ARG:
+			if( zEnd - p < 2 ){
+				goto stop;
+			}
+			if( *p == '>' || (*p == '/' && p[1] == '>') ){
+				p += (*p == '/') ? 2 : 1;
+				RW_EMIT(zStart,p);
+				if( SyBlobLength(&pRw->sFormApp) > 0 && UrlRwBlobIs(&pRw->sTag,"form")
+				 && UrlRwFormOk(&(*pVm),pRw) ){
+					SyBlobAppend(&pRw->sResult,SyBlobData(&pRw->sFormApp),SyBlobLength(&pRw->sFormApp));
+				}
+				pRw->iState = URLRW_PLAIN;
+				break;
+			}
+			if( *p == ' ' || *p == '\v' || *p == '\r' || *p == '\t' || *p == '\n' ){
+				while( p < zEnd && (*p == ' ' || *p == '\v' || *p == '\r' || *p == '\t' || *p == '\n') ){
+					p++;
+				}
+				if( p >= zEnd ){
+					p = zStart;
+					goto stop;
+				}
+				RW_EMIT(zStart,p);
+				break;
+			}
+			if( UrlRwIsAlpha(*p) ){
+				pRw->iState = URLRW_ARG;
+				break;
+			}
+			p++;
+			RW_EMIT(zStart,p);
+			pRw->iState = URLRW_PLAIN;
+			break;
+		case URLRW_ARG:
+			if( zEnd - p < 1 ){
+				goto stop;
+			}
+			if( UrlRwIsAlpha(*p) ){
+				p++;
+				while( p < zEnd && (UrlRwIsAlpha(*p) || *p == '-') ){
+					p++;
+				}
+				if( p >= zEnd ){
+					p = zStart;
+					goto stop;
+				}
+				RW_EMIT(zStart,p);
+				SyBlobReset(&pRw->sArg);
+				SyBlobAppend(&pRw->sArg,zStart,(sxu32)(p - zStart));
+				/* php's strncasecmp(arg, "action", strlen(arg)): any PREFIX */
+				pRw->bAction = pRw->bFormTag && (p - zStart) <= 6
+					&& SyStrnicmp((const char *)zStart,"action",(sxu32)(p - zStart)) == 0;
+				pRw->iState = URLRW_BEFORE_VAL;
+				break;
+			}
+			p++;
+			RW_EMIT(zStart,p);
+			pRw->iState = URLRW_NEXT_ARG;
+			break;
+		case URLRW_BEFORE_VAL: {
+			const unsigned char *q;
+			if( zEnd - p < 2 ){
+				goto stop;
+			}
+			q = p;
+			while( q < zEnd && *q == ' ' ){
+				q++;
+			}
+			if( q >= zEnd ){
+				goto stop;   /* spaces up to the end: wait for more */
+			}
+			if( *q != '=' ){
+				pRw->iState = URLRW_NEXT_ARG;   /* nothing consumed */
+				break;
+			}
+			q++;
+			while( q < zEnd && *q == ' ' ){
+				q++;
+			}
+			if( q >= zEnd ){
+				goto stop;
+			}
+			p = q;
+			RW_EMIT(zStart,p);
+			pRw->iState = URLRW_VAL;
+			break;
+		}
+		case URLRW_VAL:
+			if( zEnd - p < 2 ){
+				goto stop;
+			}
+			if( *p == '"' || *p == '\'' ){
+				unsigned char cq = *p;
+				const unsigned char *q = p + 1;
+				if( *q == '>' ){
+					p++;
+					RW_EMIT(zStart,p);
+					pRw->iState = URLRW_NEXT_ARG;
+					break;
+				}
+				while( q < zEnd && *q != cq && *q != '>' ){
+					q++;
+				}
+				if( q >= zEnd ){
+					goto stop;
+				}
+				if( *q == '>' ){
+					p++;   /* the quote alone passes */
+					RW_EMIT(zStart,p);
+					pRw->iState = URLRW_NEXT_ARG;
+					break;
+				}
+				UrlRwValue(&(*pVm),pRw,(const char *)(p + 1),(sxu32)(q - p - 1),(char)cq);
+				p = q + 1;
+				pRw->iState = URLRW_NEXT_ARG;
+				break;
+			}
+			if( *p == ' ' || *p == '\r' || *p == '\t' || *p == '\n' || *p == '>' ){
+				p++;
+				RW_EMIT(zStart,p);
+				pRw->iState = URLRW_NEXT_ARG;
+				break;
+			}
+			while( p < zEnd && *p != ' ' && *p != '\r' && *p != '\t' && *p != '\n'
+			 && *p != '>' && *p != '\'' && *p != '"' ){
+				p++;
+			}
+			if( p >= zEnd ){
+				p = zStart;
+				goto stop;
+			}
+			UrlRwValue(&(*pVm),pRw,(const char *)zStart,(sxu32)(p - zStart),0);
+			pRw->iState = URLRW_NEXT_ARG;
+			break;
+		default:
+			pRw->iState = URLRW_PLAIN;
+			break;
+		}
+	}
+stop:
+#undef RW_EMIT
+	SyBlobReset(&pRw->sBuf);
+	if( zEnd > zStart ){
+		SyBlobAppend(&pRw->sBuf,zStart,(sxu32)(zEnd - zStart));
+	}
+	SyBlobRelease(&sWork);
+}
+/* The handler: php_url_scanner_output_handler. */
+static void UrlRwHandler(ph7_vm *pVm,const char *zIn,sxu32 nIn,int iPhase,SyBlob *pOut)
+{
+	PH7_UrlRw *pRw = UrlRwState(&(*pVm),0);
+	if( pRw == 0 ){
+		SyBlobAppend(pOut,zIn,nIn);
+		return;
+	}
+	if( SyBlobLength(&pRw->sUrlApp) == 0 ){
+		/* no variables (reset): what was kept back goes first, then this */
+		if( SyBlobLength(&pRw->sBuf) > 0 ){
+			SyBlobAppend(pOut,SyBlobData(&pRw->sBuf),SyBlobLength(&pRw->sBuf));
+			SyBlobReset(&pRw->sBuf);
+		}
+		SyBlobAppend(pOut,zIn,nIn);
+		return;
+	}
+	SyBlobReset(&pRw->sResult);
+	UrlRwScan(&(*pVm),pRw,zIn,nIn);
+	SyBlobAppend(pOut,SyBlobData(&pRw->sResult),SyBlobLength(&pRw->sResult));
+	SyBlobReset(&pRw->sResult);
+	if( iPhase & (PH7_OB_FLUSH|PH7_OB_FINAL) ){
+		/* a flush hands on what the scanner kept back, as written */
+		SyBlobAppend(pOut,SyBlobData(&pRw->sBuf),SyBlobLength(&pRw->sBuf));
+		SyBlobReset(&pRw->sBuf);
+		SyBlobReset(&pRw->sAttrVal);
+	}
+}
+/*
+ * bool output_add_rewrite_var(string $name, string $value)
+ *  The first call starts the "URL-Rewriter" buffer on top of the stack; every
+ *  call adds the pair to the URL part (raw-url-encoded, joined by
+ *  arg_separator.output) and a hidden input (html-escaped) to the form part.
+ */
+PH7_PRIVATE int vm_builtin_output_add_rewrite_var(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	ph7_vm *pVm = pCtx->pVm;
+	int nName = 0,nValue = 0;
+	const char *zName = nArg > 0 ? ph7_value_to_string(apArg[0],&nName) : "";
+	const char *zValue = nArg > 1 ? ph7_value_to_string(apArg[1],&nValue) : "";
+	PH7_UrlRw *pRw = UrlRwState(&(*pVm),1);
+	int bStart;
+	if( pRw == 0 ){
+		ph7_result_bool(pCtx,0);
+		return PH7_OK;
+	}
+	bStart = !pRw->bActive;
+	if( bStart ){
+		pRw->bActive = 1;
+		pRw->iState = URLRW_PLAIN;
+	}
+	if( SyBlobLength(&pRw->sUrlApp) > 0 ){
+		SyBlob sSep;
+		SyBlobInit(&sSep,&pVm->sAllocator);
+		PH7_VmIniGetStr(&(*pVm),"arg_separator.output",&sSep);
+		SyBlobAppend(&pRw->sUrlApp,SyBlobData(&sSep),SyBlobLength(&sSep));
+		SyBlobRelease(&sSep);
+	}
+	SyUriEncodeRaw(zName,(sxu32)nName,PH7_VmBlobConsumer,&pRw->sUrlApp);
+	SyBlobAppend(&pRw->sUrlApp,"=",1);
+	SyUriEncodeRaw(zValue,(sxu32)nValue,PH7_VmBlobConsumer,&pRw->sUrlApp);
+	SyBlobAppend(&pRw->sFormApp,"<input type=\"hidden\" name=\"",sizeof("<input type=\"hidden\" name=\"")-1);
+	PH7_HtmlSpecialCharsBlob(&pRw->sFormApp,zName,nName,PH7_ENT_QUOTES|PH7_ENT_SUBSTITUTE,0);
+	SyBlobAppend(&pRw->sFormApp,"\" value=\"",sizeof("\" value=\"")-1);
+	PH7_HtmlSpecialCharsBlob(&pRw->sFormApp,zValue,nValue,PH7_ENT_QUOTES|PH7_ENT_SUBSTITUTE,0);
+	SyBlobAppend(&pRw->sFormApp,"\" />",sizeof("\" />")-1);
+	if( bStart ){
+		VmObEntry sOb;
+		SyZero(&sOb,sizeof(sOb));
+		PH7_MemObjInit(pVm,&sOb.sCallback);
+		SyBlobInit(&sOb.sOB,&pVm->sAllocator);
+		sOb.iFlags = PH7_OB_STDFLAGS;
+		sOb.nChunk = 0;
+		sOb.nSize = VmObInitSize(&sOb);
+		sOb.xNative = UrlRwHandler;
+		sOb.zNativeName = "URL-Rewriter";
+		if( SySetPut(&pVm->aOB,(const void *)&sOb) == SXRET_OK ){
+			ph7_output_consumer *pCons = &pVm->sVmConsumer;
+			if( pCons->xConsumer != VmObConsumer ){
+				pCons->xDef = pCons->xConsumer;
+				pCons->pDefData = pCons->pUserData;
+				pCons->xConsumer = VmObConsumer;
+				pCons->pUserData = pVm;
+			}
+		}else{
+			PH7_MemObjRelease(&sOb.sCallback);
+		}
+	}
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+/* bool output_reset_rewrite_vars(): both parts emptied; the buffer stays. */
+PH7_PRIVATE int vm_builtin_output_reset_rewrite_vars(ph7_context *pCtx,int nArg,ph7_value **apArg)
+{
+	PH7_UrlRw *pRw = UrlRwState(pCtx->pVm,0);
+	SXUNUSED(nArg);
+	SXUNUSED(apArg);
+	if( pRw ){
+		SyBlobReset(&pRw->sUrlApp);
+		SyBlobReset(&pRw->sFormApp);
+	}
+	ph7_result_bool(pCtx,1);
+	return PH7_OK;
+}
+#else /* PH7_DISABLE_BUILTIN_FUNC: no rewriter in the tiny build */
+PH7_PRIVATE void PH7_VmUrlRewriterReset(ph7_vm *pVm)
+{
+	SXUNUSED(pVm);
+}
+#endif /* PH7_DISABLE_BUILTIN_FUNC */

@@ -6404,6 +6404,7 @@ PH7_PRIVATE sxi32 PH7_VmReset(ph7_vm *pVm)
 	SySetReset(&pVm->aOB);
 	pVm->nObDepth = 0;
 	pVm->bObDeactivated = 0;
+	PH7_VmUrlRewriterReset(&(*pVm));   /* php's request end deactivates it */
 	/* (9) Rebuild the global frame and the superglobals. */
 	{
 		sxi32 rc = VmEnterFrame(&(*pVm),0,0,0);
@@ -12472,6 +12473,10 @@ static const ph7_builtin_func aVmFunc[] = {
 	{ "ob_get_status",     vm_builtin_ob_get_status },
 	{ "ob_list_handlers",  vm_builtin_ob_list_handlers },
 	{ "ob_start",          vm_builtin_ob_start     },
+#ifndef PH7_DISABLE_BUILTIN_FUNC
+	{ "output_add_rewrite_var",   vm_builtin_output_add_rewrite_var },
+	{ "output_reset_rewrite_vars", vm_builtin_output_reset_rewrite_vars },
+#endif
 	  /* Assertion functions */
 	{ "assert",          vm_builtin_assert         },
 	  /* Error reporting functions */

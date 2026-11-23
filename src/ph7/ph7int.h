@@ -2074,6 +2074,11 @@ struct VmObEntry
 	ph7_int64 nChunk;    /* ob_start()'s $chunk_size (0 or negative: buffer
 	                      * everything). 64 bits: php accepts a chunk larger than a
 	                      * 32-bit count and reports it back. */
+	/* An INTERNAL handler (php's php_output_start_internal): a C function run on
+	 * the buffer's bytes for each operation, under its own name -- the URL
+	 * rewriter's "URL-Rewriter". 0 for a userland or default buffer. */
+	void (*xNative)(ph7_vm *pVm,const char *zIn,sxu32 nIn,int iPhase,SyBlob *pOut);
+	const char *zNativeName;
 	ph7_int64 nSize;     /* php's ALLOCATION for this buffer, which ob_get_status()
 	                      * reports: 16 KB, or the chunk size rounded up to 4 KB, and
 	                      * grown by php's own rule on each write. Tracked rather than
@@ -4789,6 +4794,7 @@ struct ph7_vm
 	                             * made it -- and an eval in a loop must not mint a fresh copy
 	                             * every turn, since the site's file and line never change. */
 	SySet aOB;                  /* Stackable output buffers */
+	void *pUrlRw;               /* the URL rewriter's state (vm_builtin_ob.c), or 0 */
 	SySet aResponseHeaders;     /* HTTP response headers (VmResponseHeader entries) */
 	int iResponseStatus;        /* HTTP response status code (default 200) */
 	int bHeadersSent;           /* TRUE once non-OB output has been emitted */
@@ -7927,6 +7933,9 @@ PH7_PRIVATE int vm_builtin_ob_flush(ph7_context *pCtx,int nArg,ph7_value **apArg
 PH7_PRIVATE int vm_builtin_ob_end_flush(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_ob_implicit_flush(ph7_context *pCtx,int nArg,ph7_value **apArg);
 PH7_PRIVATE int vm_builtin_ob_list_handlers(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int vm_builtin_output_add_rewrite_var(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE int vm_builtin_output_reset_rewrite_vars(ph7_context *pCtx,int nArg,ph7_value **apArg);
+PH7_PRIVATE void PH7_VmUrlRewriterReset(ph7_vm *pVm);
 /* vm_builtin_getopt.c function prototypes */
 PH7_PRIVATE int vm_builtin_getopt(ph7_context *pCtx,int nArg,ph7_value **apArg);
 /* vm_random.c function prototypes */

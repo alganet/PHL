@@ -325,6 +325,10 @@ static const struct {
 	{ "unserialize_callback_func",0,            VM_INI_ALL },
 	{ "unserialize_max_depth",    "4096",       VM_INI_ALL },
 	{ "upload_max_filesize",      "2M",         VM_INI_PERDIR|VM_INI_SYSTEM },
+	/* the URL rewriter's two lists (output_add_rewrite_var): which tags and
+	 * attributes get the variables, and which hosts an absolute URL may name */
+	{ "url_rewriter.hosts",       "",           VM_INI_ALL },
+	{ "url_rewriter.tags",        "form=",      VM_INI_ALL },
 	/* The User-Agent the http:// wrapper writes when the request names none.
 	 * UNSET like `from` above, and for the same reason -- but the wrapper reads
 	 * the two differently: an empty user_agent writes no header at all, while an
