@@ -113,6 +113,20 @@ struct TigerContext {
 	int nPasses;             /* 3 or 4 */
 	int nOutLen;             /* 16, 20 or 24 */
 };
+/*
+ * HAVAL (Zheng, Pieprzyk & Seberry, 1992): eight 32-bit registers, 128-byte
+ * blocks of 32 little-endian words, 3, 4 or 5 passes, a 128..256-bit output
+ * folded from the eight; php registers all fifteen.
+ */
+typedef struct HavalContext HavalContext;
+struct HavalContext {
+	sxu32 state[8];
+	sxu64 nLen;              /* bytes absorbed */
+	unsigned char buffer[128];
+	sxu32 nIndex;            /* bytes staged in buffer */
+	int nPasses;             /* 3, 4 or 5 */
+	int nOutBits;            /* 128, 160, 192, 224 or 256 */
+};
 typedef struct RipemdContext RipemdContext;
 struct RipemdContext {
 	sxu32 state[10];
@@ -232,6 +246,7 @@ typedef union HashCtx {
 	RipemdContext ripemd;
 	WhirlpoolContext whirlpool;
 	TigerContext tiger;
+	HavalContext haval;
 } HashCtx;
 
 /* Digest function prototypes */
@@ -283,6 +298,9 @@ PH7_PRIVATE void WhirlpoolFinal(WhirlpoolContext *pCtx,unsigned char *digest);
 PH7_PRIVATE void TigerInit(TigerContext *pCtx,int nPasses,int nOutLen);
 PH7_PRIVATE void TigerUpdate(TigerContext *pCtx,const unsigned char *data,unsigned int len);
 PH7_PRIVATE void TigerFinal(TigerContext *pCtx,unsigned char *digest);
+PH7_PRIVATE void HavalInit(HavalContext *pCtx,int nPasses,int nOutBits);
+PH7_PRIVATE void HavalUpdate(HavalContext *pCtx,const unsigned char *data,unsigned int len);
+PH7_PRIVATE void HavalFinal(HavalContext *pCtx,unsigned char *digest);
 
 PH7_PRIVATE void SumInit(SumContext *pCtx,int nKind);
 PH7_PRIVATE void SumUpdate(SumContext *pCtx,const unsigned char *data,unsigned int len);

@@ -192,6 +192,23 @@ static void HashTiger160_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerIn
 static void HashTiger192_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); TigerInit(&c->tiger,4,24); }
 static void HashTigerUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ TigerUpdate(&c->tiger,d,n); }
 static void HashTigerFinal(HashCtx *c,unsigned char *o){ TigerFinal(&c->tiger,o); }
+static void HashHaval128_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,3,128); }
+static void HashHaval160_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,3,160); }
+static void HashHaval192_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,3,192); }
+static void HashHaval224_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,3,224); }
+static void HashHaval256_3Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,3,256); }
+static void HashHaval128_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,4,128); }
+static void HashHaval160_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,4,160); }
+static void HashHaval192_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,4,192); }
+static void HashHaval224_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,4,224); }
+static void HashHaval256_4Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,4,256); }
+static void HashHaval128_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,128); }
+static void HashHaval160_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,160); }
+static void HashHaval192_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,192); }
+static void HashHaval224_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,224); }
+static void HashHaval256_5Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); HavalInit(&c->haval,5,256); }
+static void HashHavalUpdate(HashCtx *c,const unsigned char *d,unsigned int n){ HavalUpdate(&c->haval,d,n); }
+static void HashHavalFinal(HashCtx *c,unsigned char *o){ HavalFinal(&c->haval,o); }
 /* The checksum family shares one context and one Update; only the kind differs. */
 static void HashCrc32Init(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32); }
 static void HashCrc32bInit(HashCtx *c,sxu64 nSeed){ SXUNUSED(nSeed); SumInit(&c->sum,SUM_CRC32B); }
@@ -241,6 +258,7 @@ static void HashXxhFinal(HashCtx *c,unsigned char *o){ XxhFinal(&c->xxh,o); }
 #define HCTX_XXH3   11
 #define HCTX_WHIRL  12
 #define HCTX_TIGER  13
+#define HCTX_HAVAL  14
 typedef struct HashAlgo HashAlgo;
 struct HashAlgo {
 	const char *zName;   /* lowercase canonical name */
@@ -307,6 +325,21 @@ static const HashAlgo aHashAlgo[] = {
 	{ "xxh64",       8,   0, 1, HCTX_XXH,    HashXxh64Init,      HashXxhUpdate,     HashXxhFinal      },
 	{ "xxh3",        8,   0, 1, HCTX_XXH3,   HashXxh3Init,       HashXxh3Update,    HashXxh3Final     },
 	{ "xxh128",     16,   0, 1, HCTX_XXH3,   HashXxh128Init,     HashXxh3Update,    HashXxh3Final     },
+	{ "haval128,3", 16, 128, 0, HCTX_HAVAL,  HashHaval128_3Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval160,3", 20, 128, 0, HCTX_HAVAL,  HashHaval160_3Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval192,3", 24, 128, 0, HCTX_HAVAL,  HashHaval192_3Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval224,3", 28, 128, 0, HCTX_HAVAL,  HashHaval224_3Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval256,3", 32, 128, 0, HCTX_HAVAL,  HashHaval256_3Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval128,4", 16, 128, 0, HCTX_HAVAL,  HashHaval128_4Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval160,4", 20, 128, 0, HCTX_HAVAL,  HashHaval160_4Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval192,4", 24, 128, 0, HCTX_HAVAL,  HashHaval192_4Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval224,4", 28, 128, 0, HCTX_HAVAL,  HashHaval224_4Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval256,4", 32, 128, 0, HCTX_HAVAL,  HashHaval256_4Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval128,5", 16, 128, 0, HCTX_HAVAL,  HashHaval128_5Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval160,5", 20, 128, 0, HCTX_HAVAL,  HashHaval160_5Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval192,5", 24, 128, 0, HCTX_HAVAL,  HashHaval192_5Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval224,5", 28, 128, 0, HCTX_HAVAL,  HashHaval224_5Init, HashHavalUpdate,   HashHavalFinal    },
+	{ "haval256,5", 32, 128, 0, HCTX_HAVAL,  HashHaval256_5Init, HashHavalUpdate,   HashHavalFinal    },
 };
 /*
  * What $options carried, once screened: the seed every seeded row reads, and
@@ -675,6 +708,9 @@ static int HashStateValid(const HashState *pState)
 			&& p->keccak.nRate == (sxu32)(200 - 2*pAlgo->nDigestLen)
 			&& p->keccak.nIndex < p->keccak.nRate;
 		case HCTX_WHIRL:  return p->whirlpool.nIndex < 64;
+		case HCTX_HAVAL:  return p->haval.nIndex < 128
+			&& p->haval.nPasses >= 3 && p->haval.nPasses <= 5
+			&& p->haval.nOutBits == pAlgo->nDigestLen * 8;
 		case HCTX_TIGER:  return p->tiger.nIndex < 64
 			&& (p->tiger.nPasses == 3 || p->tiger.nPasses == 4)
 			&& p->tiger.nOutLen == pAlgo->nDigestLen;
