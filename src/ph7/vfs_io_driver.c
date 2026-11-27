@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <sys/file.h> /* flock: a descriptor's lock, PH7_StreamFdLock */
 #include <signal.h>
 #include <sys/socket.h>
 #endif
@@ -3894,22 +3895,36 @@ PH7_PRIVATE int PH7_StreamPosixFd(io_private *pDev)
 	/* A php://filter handle has no descriptor of its own; the stream it wraps
 	 * does, and that is the one blocking mode and locking apply to. */
 	pDev = PH7_StreamUnwrap(pDev);
-	if( pDev == 0 || pDev->pHandle == 0 || pDev->pStream == 0 || pDev->bDir ){
+	if( pDev == 0 || pDev->bDir ){
 		/* A DIRECTORY handle rides the same ops table as a file and stores a
 		 * DIR* where a file stores its descriptor, so reading one as the other
 		 * hands fcntl()/lseek() a truncated heap pointer — an arbitrary fd
 		 * number belonging to something else in this process. */
 		return -1;
 	}
-	if( pDev->pStream == &sUnixFileStream ){
-		return SX_PTR_TO_INT(pDev->pHandle);
+	return PH7_StreamPosixFdOf(pDev->pStream,pDev->pHandle);
+#else
+	SXUNUSED(pDev); /* cc warning */
+	return -1;
+#endif
+}
+/* The same, from a device and the raw handle it opened (a FILE handle: a
+ * directory's is never passed here). */
+PH7_PRIVATE int PH7_StreamPosixFdOf(const ph7_io_stream *pStream,void *pHandle)
+{
+#if !defined(__WINNT__) && !defined(PH7_DISABLE_DISK_IO)
+	if( pHandle == 0 || pStream == 0 ){
+		return -1;
 	}
-	if( pDev->pStream == &sPipe_Stream ){
-		pipe_private *pPipe = (pipe_private *)pDev->pHandle;
+	if( pStream == &sUnixFileStream ){
+		return SX_PTR_TO_INT(pHandle);
+	}
+	if( pStream == &sPipe_Stream ){
+		pipe_private *pPipe = (pipe_private *)pHandle;
 		return pPipe->pFile ? fileno(pPipe->pFile) : -1;
 	}
-	if( is_php_stream(pDev->pStream) ){
-		ph7_stream_data *pData = (ph7_stream_data *)pDev->pHandle;
+	if( is_php_stream(pStream) ){
+		ph7_stream_data *pData = (ph7_stream_data *)pHandle;
 		if( pData->iType == PH7_IO_STREAM_STDIN || pData->iType == PH7_IO_STREAM_STDOUT
 		 || pData->iType == PH7_IO_STREAM_STDERR ){
 			return SX_PTR_TO_INT(pData->x.pHandle);
@@ -3917,7 +3932,38 @@ PH7_PRIVATE int PH7_StreamPosixFd(io_private *pDev)
 	}
 	return -1;
 #else
-	SXUNUSED(pDev); /* cc warning */
+	SXUNUSED(pStream); SXUNUSED(pHandle); /* cc warning */
+	return -1;
+#endif
+}
+/*
+ * Lock at the DESCRIPTOR, as php does for a stream whose device has no lock
+ * operation of its own (php://stdout, a pipe): flock() on the fd, in the
+ * xLock() value space (ph7.h). PH7_OK, SXERR_BUSY for a non-blocking request
+ * another holder refused, -1 otherwise -- and always -1 where there are no
+ * POSIX descriptors.
+ */
+PH7_PRIVATE int PH7_StreamFdLock(int fd,int lock_type)
+{
+#if !defined(__WINNT__) && !defined(PH7_DISABLE_DISK_IO)
+	int op;
+	if( fd < 0 ){
+		return -1;
+	}
+	if( lock_type < 0 ){
+		op = LOCK_UN;
+	}else{
+		op = (lock_type == PH7_IO_LOCK_EX || lock_type == PH7_IO_LOCK_EX_NB) ? LOCK_EX : LOCK_SH;
+		if( lock_type == PH7_IO_LOCK_SH_NB || lock_type == PH7_IO_LOCK_EX_NB ){
+			op |= LOCK_NB;
+		}
+	}
+	if( flock(fd,op) == 0 ){
+		return PH7_OK;
+	}
+	return errno == EWOULDBLOCK ? SXERR_BUSY : -1;
+#else
+	SXUNUSED(fd); SXUNUSED(lock_type); /* cc warning */
 	return -1;
 #endif
 }

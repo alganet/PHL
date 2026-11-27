@@ -4018,7 +4018,10 @@ PH7_PRIVATE int PH7_builtin_file_put_contents(ph7_context *pCtx,int nArg,ph7_val
 		if( IoPrivateIsUwrap(pStream) ){
 			bLocked = UwrapLockOp(pHandle,0) == 0 && UwrapLockOp(pHandle,2) == 0;
 		}else{
-			bLocked = pStream->xLock != 0 && pStream->xLock(pHandle,PH7_IO_LOCK_EX) == PH7_OK;
+			/* ...or, with no lock operation of its own, at its descriptor
+			 * (php://stdout, a pipe), as php's plain-files layer locks */
+			bLocked = pStream->xLock != 0 ? pStream->xLock(pHandle,PH7_IO_LOCK_EX) == PH7_OK
+				: PH7_StreamFdLock(PH7_StreamPosixFdOf(pStream,pHandle),PH7_IO_LOCK_EX) == PH7_OK;
 		}
 		if( !bLocked ){
 			PH7_StreamCloseHandle(pStream,pHandle);
@@ -4836,9 +4839,11 @@ PH7_PRIVATE int PH7_builtin_flock(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		ph7_result_bool(pCtx,rc == 0);
 		return PH7_OK;
 	}
-	if( pStream == 0  || pStream->xLock == 0){
+	if( pStream == 0 || (pStream->xLock == 0 && PH7_StreamPosixFd(pDev) < 0) ){
 		/* php returns FALSE silently when the stream does not support locking
-		 * (php://memory & co) — no warning. It still writes $would_block. */
+		 * (php://memory & co) — no warning. It still writes $would_block. A
+		 * device with no lock operation of its own but a descriptor
+		 * (php://stdout, a pipe) is locked AT the descriptor, as php does. */
 		FlockStoreWouldBlock(pCtx,nArg,apArg,0);
 		ph7_result_bool(pCtx,0);
 		return PH7_OK;
@@ -4859,7 +4864,8 @@ PH7_PRIVATE int PH7_builtin_flock(ph7_context *pCtx,int nArg,ph7_value **apArg)
 		}
 	}
 	/* Lock operation */
-	rc = pStream->xLock(pDev->pHandle,nLock);
+	rc = pStream->xLock ? pStream->xLock(pDev->pHandle,nLock)
+		: PH7_StreamFdLock(PH7_StreamPosixFd(pDev),nLock);
 	/* A refused non-blocking request is php's $would_block: FALSE, and the
 	 * out-param tells the script it was contention rather than an IO error. */
 	FlockStoreWouldBlock(pCtx,nArg,apArg,rc == SXERR_BUSY);

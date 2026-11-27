@@ -8688,6 +8688,8 @@ PH7_PRIVATE int PH7_StreamSeekWrapped(io_private *pDev,ph7_int64 iOfft,int whenc
  * where the file devices carry a HANDLE instead. Only the settings php applies
  * AT the descriptor need it. */
 PH7_PRIVATE int PH7_StreamPosixFd(io_private *pDev);
+PH7_PRIVATE int PH7_StreamPosixFdOf(const ph7_io_stream *pStream,void *pHandle);
+PH7_PRIVATE int PH7_StreamFdLock(int fd,int lock_type);
 /* Is this a handle php's plain-files device would own: a file, a pipe, a
  * standard stream? */
 PH7_PRIVATE int PH7_StreamIsPlainDevice(io_private *pDev);
