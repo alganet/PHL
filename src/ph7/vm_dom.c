@@ -21558,91 +21558,152 @@ static int CssNthHolds(long a,long b,int iIdx)
 	return num >= 0.0 && (num - trunc(num)) == 0.0;
 }
 /*
- * The index lexbor's nested walk gives an `of S` whose every item is ONE
- * compound -- php's answer, which is not the spec's. The walk keeps its place
- * between siblings instead of starting each one afresh:
+ * The index lexbor's nested walk gives an `of S` -- php's answer, which is not
+ * the spec's. lexbor matches S as a chain of ENTRIES, one per simple selector:
+ * the compounds right to left, each compound's simples left to right, its first
+ * simple carrying the combinator that reaches it from the compound on its right
+ * (the rest stand on the same node). And it keeps its place between siblings
+ * instead of starting each one afresh:
  *
- *  - the element itself is tried against the items in order, each compound in
- *    full from its first simple selector;
- *  - after a match, a sibling is tried from the simple the walk stopped on --
- *    the matched item's LAST simple only (`li.x` counts siblings that are
- *    `.x`), or the one that last failed;
- *  - a sibling that fails moves the walk on to the NEXT item for good, tried in
- *    full on that same sibling; with no item left the walk stays where the
- *    failure left it.
+ *  - the element itself is walked from the first entry of the first item;
+ *  - when the last entry holds, the element is counted, and the next sibling
+ *    is tried from THAT entry -- the last simple of the leftmost compound --
+ *    with nothing to its right asked again: `li.x` counts the siblings that
+ *    are `.x`, and `div > li` every sibling whose parent is a `div`, which is
+ *    every sibling;
+ *  - an entry that fails backs off to the nearest entry on its right that a
+ *    descendant or a `~` combinator reaches, and carries on from the node that
+ *    entry last stood on; with none, the walk moves to the NEXT item for good,
+ *    tried from its first entry on the same node; with no item left it stays
+ *    on the entry that failed, and the next sibling is tried from there;
+ *  - the element itself failing every item is not counted at all.
  *
- * Answers -1 when an item has a combinator (that walk is not reproduced: the
- * spec's count stands), else whether An+B holds.
+ * Not reproduced: a selector-list pseudo-class (`:not`, `:is`, `:where`,
+ * `:has`) left of the rightmost compound, which lexbor runs as a nested walk
+ * that re-enters the combinator's own search; it is taken as one simple here,
+ * still closer to php than the spec's count (23 rows of a 2400-row random sweep
+ * against 42).
+ *
+ * Answers -1 when the walk cannot be built (no item, or a chain past the
+ * table), else whether An+B holds.
  */
+typedef struct css_of_ent css_of_ent;
+struct css_of_ent {
+	int iSimple;              /* the simple, -1 for a bare `*`              */
+	int iComb;                /* CSS_C_*: how it is reached from the entry before it */
+	xmlNodePtr pNode;         /* the node it stands on                      */
+};
+#define CSS_OF_MAX 64
 static int CssMatchSimple(css_sel *p,int iSimple,xmlNodePtr pEl,xmlNodePtr pAnchor);
-/* Whether the compound's simples from position iFrom on all hold; the failing
- * position in *piFail. A bare `*` is one simple that always holds. */
-static int CssOfCheck(css_sel *p,int iComp,int iFrom,xmlNodePtr pEl,xmlNodePtr pAnchor,int *piFail)
+static int CssOfChain(css_sel *p,int iComp,css_of_ent *aE)
 {
-	int iS = CssCompAt(p,iComp)->iFirst;
-	int j = 0;
-	for( ; iS >= 0 ; iS = CssSimpleAt(p,iS)->iNext, j++ ){
-		if( j < iFrom ){
-			continue;
-		}
-		if( !CssMatchSimple(p,iS,pEl,pAnchor) ){
-			*piFail = j;
-			return 0;
-		}
+	int n = 0,iComb = CSS_C_NONE;
+	for( ; iComp >= 0 ; iComp = CssCompAt(p,iComp)->iLeft ){
+		css_compound *pC = CssCompAt(p,iComp);
+		int iS = pC->iFirst,bFirst = 1;
+		do{
+			if( n >= CSS_OF_MAX ){
+				return -1;
+			}
+			aE[n].iSimple = iS;
+			aE[n].iComb = bFirst ? iComb : CSS_C_NONE;
+			aE[n].pNode = 0;
+			n++;
+			bFirst = 0;
+			iS = iS >= 0 ? CssSimpleAt(p,iS)->iNext : -1;
+		}while( iS >= 0 );
+		iComb = pC->iComb;
 	}
-	return 1;
+	return n;
 }
-static int CssOfLast(css_sel *p,int iComp)
+static int CssOfHolds(css_sel *p,const css_of_ent *pE,xmlNodePtr pEl,xmlNodePtr pAnchor)
 {
-	int iS = CssCompAt(p,iComp)->iFirst;
-	int j = -1;
-	for( ; iS >= 0 ; iS = CssSimpleAt(p,iS)->iNext ){
-		j++;
+	return pEl->type == XML_ELEMENT_NODE
+		&& (pE->iSimple < 0 || CssMatchSimple(p,pE->iSimple,pEl,pAnchor));
+}
+/* One entry's step from the node it stands on, as lexbor's find takes it. */
+static xmlNodePtr CssOfStep(css_sel *p,const css_of_ent *pE,xmlNodePtr pAnchor)
+{
+	xmlNodePtr pCur = pE->pNode;
+	switch( pE->iComb ){
+	case CSS_C_DESC:
+		for( pCur = pCur->parent ; pCur ; pCur = pCur->parent ){
+			if( CssOfHolds(p,pE,pCur,pAnchor) ){
+				return pCur;
+			}
+		}
+		return 0;
+	case CSS_C_CHILD:
+		pCur = pCur->parent;
+		return (pCur && CssOfHolds(p,pE,pCur,pAnchor)) ? pCur : 0;
+	case CSS_C_ADJ:
+		pCur = CssPrevElem(pCur);
+		return (pCur && CssOfHolds(p,pE,pCur,pAnchor)) ? pCur : 0;
+	case CSS_C_SIB:
+		for( pCur = CssPrevElem(pCur) ; pCur ; pCur = CssPrevElem(pCur) ){
+			if( CssOfHolds(p,pE,pCur,pAnchor) ){
+				return pCur;
+			}
+		}
+		return 0;
+	default:
+		return CssOfHolds(p,pE,pCur,pAnchor) ? pCur : 0;
 	}
-	return j < 0 ? 0 : j;
 }
 static int CssNthOfWalk(css_sel *p,const css_simple *pS,xmlNodePtr pEl,int bFromEnd,xmlNodePtr pAnchor)
 {
+	css_of_ent aE[CSS_OF_MAX];
 	int nItem = pS->nArg;
-	int iItem = 0,iPos,iFail = 0,i;
-	int iIdx = 1;
-	xmlNodePtr pCur;
-	for( i = 0 ; i < nItem ; ++i ){
-		if( CssCompAt(p,CssListAt(p,pS->iArg + i))->iLeft >= 0 ){
-			return -1;
-		}
-	}
-	if( nItem < 1 ){
+	int iItem = 0,n,k = 0,iIdx = 0;
+	xmlNodePtr pRoot = pEl,pHit;
+	if( nItem < 1 || (n = CssOfChain(p,CssListAt(p,pS->iArg),aE)) < 1 ){
 		return -1;
 	}
-	while( !CssOfCheck(p,CssListAt(p,pS->iArg + iItem),0,pEl,pAnchor,&iFail) ){
-		if( ++iItem >= nItem ){
-			return 0;
-		}
-	}
-	if( pEl->parent == 0 ){
-		return 0;
-	}
-	iPos = CssOfLast(p,CssListAt(p,pS->iArg + iItem));
-	for( pCur = bFromEnd ? CssNextElem(pEl) : CssPrevElem(pEl) ; pCur
-	   ; pCur = bFromEnd ? CssNextElem(pCur) : CssPrevElem(pCur) ){
-		for(;;){
-			int iComp = CssListAt(p,pS->iArg + iItem);
-			if( CssOfCheck(p,iComp,iPos,pCur,pAnchor,&iFail) ){
-				iIdx++;
-				iPos = CssOfLast(p,iComp);
-				break;
+	aE[0].pNode = pRoot;
+	for(;;){
+		pHit = CssOfStep(p,&aE[k],pAnchor);
+		if( pHit ){
+			aE[k].pNode = pHit;
+			if( k + 1 < n ){
+				aE[k + 1].pNode = pHit;
+				k++;
+				continue;
+			}
+			if( iIdx == 0 && pEl->parent == 0 ){
+				return 0;
+			}
+			iIdx++;
+		}else{
+			int j = k;
+			while( j > 0 ){
+				j--;
+				if( aE[j].iComb == CSS_C_DESC || aE[j].iComb == CSS_C_SIB ){
+					break;
+				}
+			}
+			if( j > 0 ){
+				k = j;
+				continue;
 			}
 			if( iItem + 1 < nItem ){
 				iItem++;
-				iPos = 0;
+				if( (n = CssOfChain(p,CssListAt(p,pS->iArg + iItem),aE)) < 1 ){
+					return -1;
+				}
+				k = 0;
+				aE[0].pNode = pRoot;
 				continue;
 			}
-			iPos = iFail;
-			break;
+			if( iIdx == 0 ){
+				return 0;
+			}
 		}
+		pRoot = bFromEnd ? CssNextElem(pRoot) : CssPrevElem(pRoot);
+		if( pRoot == 0 ){
+			return CssNthHolds(pS->a,pS->b,iIdx);
+		}
+		aE[k].pNode = pRoot;
 	}
-	return CssNthHolds(pS->a,pS->b,iIdx);
 }
 /* An element's attribute by the selector's name. A plain name is the
  * no-prefix attribute (`x:id` is not `[id]`); `*|name` takes any. */
