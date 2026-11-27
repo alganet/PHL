@@ -7801,6 +7801,60 @@ Mem:
 	return SXERR_ABORT;
 }
 /*
+ * Does a catch clause of the try at pGen->pIn (its `try` keyword) declare a
+ * label at statement position -- a name and a `:` after a `;`, a brace or
+ * another label, the test the statement dispatcher applies? php lets a goto
+ * land inside a catch body (its handlers are instruction ranges), and only the
+ * inline layout can take one there: a detached catch body is a mini-program
+ * entered at its first instruction. Answering yes for a label nothing jumps to
+ * only selects that layout.
+ */
+static SyToken * GenStateSkipPair(SyToken *p,SyToken *pEnd,sxu32 nOpen,sxu32 nClose)
+{
+	int iDepth = 0;
+	for( ; p < pEnd ; p++ ){
+		if( p->nType & nOpen ){
+			iDepth++;
+		}else if( (p->nType & nClose) && --iDepth <= 0 ){
+			return p + 1;
+		}
+	}
+	return pEnd;
+}
+static int GenStateTryCatchHasLabel(ph7_gen_state *pGen)
+{
+	SyToken *p = pGen->pIn + 1,*pEnd = pGen->pEnd;
+	int bLabel = 0;
+	if( p >= pEnd || (p->nType & PH7_TK_OCB) == 0 ){
+		return 0;
+	}
+	p = GenStateSkipPair(p,pEnd,PH7_TK_OCB,PH7_TK_CCB);
+	while( p < pEnd && (p->nType & PH7_TK_KEYWORD)
+	    && SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_CATCH ){
+		SyToken *pOpen;
+		p++;
+		if( p < pEnd && (p->nType & PH7_TK_LPAREN) ){
+			p = GenStateSkipPair(p,pEnd,PH7_TK_LPAREN,PH7_TK_RPAREN);
+		}
+		if( p >= pEnd || (p->nType & PH7_TK_OCB) == 0 ){
+			return 0;
+		}
+		pOpen = p;
+		p = GenStateSkipPair(p,pEnd,PH7_TK_OCB,PH7_TK_CCB);
+		for( pOpen++ ; pOpen + 1 < p ; pOpen++ ){
+			if( (pOpen->nType & (PH7_TK_KEYWORD|PH7_TK_ID)) && (pOpen[1].nType & PH7_TK_COLON)
+			 && (pOpen[-1].nType & (PH7_TK_SEMI|PH7_TK_OCB|PH7_TK_CCB|PH7_TK_COLON))
+			 && PH7_ReservedWordKind(pOpen) == PH7_RSV_NONE ){
+				bLabel = 1;
+			}
+		}
+	}
+	/* Not with a `finally`: outside a generator the inline layout's return
+	 * still drains a finally as a detached one, which this try would not have */
+	return bLabel && !(p < pEnd && (p->nType & PH7_TK_KEYWORD)
+		&& SX_PTR_TO_INT(p->pUserData) == PH7_TKWRD_FINALLY);
+}
+/*
  * Compile a 'try' block.
  * A function using an exception should be in a "try" block.
  * If the exception does not trigger, the code will continue
@@ -7836,7 +7890,8 @@ PH7_PRIVATE sxi32 PH7_CompileTry(ph7_gen_state *pGen)
 	 * below — deliberately, not pending migration: it is the proven one, and inlining was
 	 * scoped to generators so no other code path changed. `bInlineTryCatch` is 1 since the
 	 * inline VM handlers landed, so `bInGenerator` is what actually selects here. */
-	if( pGen->bInGenerator && pGen->pVm->bInlineTryCatch ){
+	if( (pGen->bInGenerator || GenStateTryCatchHasLabel(pGen)) && pGen->pVm->bInlineTryCatch ){
+		/* ...and wherever a catch body declares a label, which a goto may enter */
 		return PH7_CompileTryInline(&(*pGen),pException);
 	}
 	/* Create the try block */

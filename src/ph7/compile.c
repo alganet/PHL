@@ -523,8 +523,10 @@ static int GenStateFinallyBetween(ph7_gen_state *pGen,sxu32 nFrom,sxu32 nTo)
  * array that enters those trys the way their entry does (each OP_LOAD_EXCEPTION again,
  * outermost first) and then jumps to the label. The pad opens with a jump over itself,
  * so nothing ever falls into it. TRUE when the goto was routed so; FALSE leaves it for
- * the caller's refusal (into a catch body, which runs as a mini-program of its own, or
- * a goto that also leaves a scope on its way in).
+ * the caller's refusal (into a DETACHED catch body, which runs as a mini-program of its
+ * own -- a try whose catch body declares a label compiles inline unless it has a
+ * finally, see GenStateTryCatchHasLabel -- or a goto that also leaves a scope on its
+ * way in).
  */
 static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabel,
 	sxu32 nFrom,const GenJumpScope *pLeave)
@@ -581,8 +583,19 @@ static int GenStateGotoIntoTry(ph7_gen_state *pGen,JumpFixup *pJump,Label *pLabe
 	nStart = PH7_VmInstrLength(pGen->pVm);
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)(nStart + nEnter + 2),0,0);
 	for( k = nEnter ; k > 0 ; --k ){
-		/* aEnter runs innermost first: enter the outermost try first */
-		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_EXCEPTION,0,aLand[k - 1],aScope[aEnter[k - 1] - 1].pUserData,0);
+		/* aEnter runs innermost first: enter the outermost try first. A scope
+		 * that is one of the try's CATCH bodies (an inline catch, registered
+		 * after the try's own body under the same record) is entered as the
+		 * throw path leaves it, in-catch: P1 1. */
+		void *pExc = aScope[aEnter[k - 1] - 1].pUserData;
+		sxi32 iInCatch = 0;
+		for( i = 0 ; i + 1 < aEnter[k - 1] ; ++i ){
+			if( aScope[i].pUserData == pExc ){
+				iInCatch = 1;
+				break;
+			}
+		}
+		PH7_VmEmitInstr(pGen->pVm,PH7_OP_LOAD_EXCEPTION,iInCatch,aLand[k - 1],pExc,0);
 	}
 	PH7_VmEmitInstr(pGen->pVm,PH7_OP_JMP,0,(sxi32)pLabel->nJumpDest,0,0);
 	PH7_VmSetByteCodeContainer(pGen->pVm,pSave);
@@ -886,10 +899,11 @@ PH7_PRIVATE sxi32 GenStateFixGoto(ph7_gen_state *pGen,sxu32 nOfft)
 		/* What the jump crosses, and whether it is legal at all: the label's scope must
 		 * ENCLOSE the goto. Jumping INTO a try/catch/finally is fine in php (its handlers
 		 * are instruction RANGES, so landing anywhere in the body is being in the try),
-		 * but PHL pushes a handler at the try's OP_LOAD_EXCEPTION and runs a catch body
-		 * as a mini-program entered at its first instruction — there is no way to arrive
-		 * mid-body with the handler live. Say so rather than jump nowhere in silence,
-		 * skip a finally, or land in a foreign array. */
+		 * but PHL pushes a handler at the try's OP_LOAD_EXCEPTION, which the pad repeats;
+		 * a DETACHED catch body is a mini-program entered at its first instruction, with
+		 * no way to arrive mid-body (an inline one is entered through the pad, in-catch).
+		 * Say so rather than jump nowhere in silence, skip a finally, or land in a
+		 * foreign array. */
 		bPad = 0;
 		if( !GenStateJumpScope(&(*pGen),pJump->nScopeId,pLabel->nScopeId,FALSE,&sCross)
 		 && !GenStateJumpEntersFinally(&(*pGen),pJump->nScopeId,pLabel->nScopeId)

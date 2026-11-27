@@ -663,6 +663,12 @@ PH7_PRIVATE VmOpRc VmExecOpLoadException(ph7_vm *pVm,VmExecState *pState,VmInstr
 		VmErrorFormat(&(*pVm),PH7_CTX_ERR,"Fatal PH7 engine is runnig out of memory");
 		VM_EXIT_ABORT;
 	}
+	/* P1 == 1: a goto entering one of this try's CATCH bodies (the pad
+	 * GenStateGotoIntoTry builds) -- the activation stands as the throw path
+	 * leaves it there, so a throw out of the body skips the catches */
+	if( pInstr->iP1 == 1 ){
+		pException->iInCatch = 1;
+	}
 	/* Mark the special frame */
 	pFrameLocal->iFlags |= VM_FRAME_EXCEPTION;
 	pFrameLocal->iExceptionJump = pInstr->iP2;
