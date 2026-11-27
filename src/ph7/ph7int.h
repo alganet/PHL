@@ -7674,6 +7674,10 @@ PH7_PRIVATE ph7_class_instance * PH7_DomWrapForeign(ph7_vm *pVm,phl_xmldoc *pShe
  * that family owns. The bytes are xmlMalloc'd into *pzOut; answers their length
  * or -1. */
 PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut);
+/* Stand php 8.4's minted bindings aside for one libxml dump of pTop, and put
+ * them back: the handle the first answers is what the second takes. */
+PH7_PRIVATE void * PH7_DomNsHideMinted(void *pTop);
+PH7_PRIVATE void PH7_DomNsShowMinted(void *pHandle);
 /* An element's attributes as the modern tree lists them (pShell a modern-born
  * document): its spelt xmlns declarations are attributes there, merged in the
  * attribute map's order -- the first, then the one after pAttr. Any other

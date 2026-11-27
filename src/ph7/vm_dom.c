@@ -143,6 +143,19 @@ static int DomDocFlag(ph7_class_instance *pDoc,int iBit)
 {
 	return pDoc != 0 && (PH7_NativeAttrInt(pDoc,DOM_DFLAGS) & iBit) != 0;
 }
+/* Which WRITER saveXml() and saveXmlFile() use for this document: php keeps it
+ * per document (its `handlers`), apart from the class family, and only php 8.4's
+ * producers install that tree's serializer. A tree SimpleXML made and
+ * `Dom\import_simplexml()` handed out is a `Dom\XMLDocument` that still writes
+ * libxml's way -- the trailing newline, and no namespace fix-up. */
+static int DomDocWritesModern(ph7_class_instance *pDoc,phl_domnode *pDocNd)
+{
+	if( !DomDocFlag(pDoc,DOM_F_MODERN) ){
+		return 0;
+	}
+	/* -1: libxml's writer over php 8.4's tree (see DomDumpTree) */
+	return (pDocNd != 0 && pDocNd->pShell != 0 && pDocNd->pShell->bModernBorn) ? 1 : -1;
+}
 /* The class a live view of THIS document's nodes is handed out as. One view, two
  * families: `$el->childNodes` is a DOMNodeList under a DOMDocument and a
  * `Dom\NodeList` under a `Dom\XMLDocument`, and the two are unrelated classes
@@ -3778,6 +3791,8 @@ static int DomCloneDocument(ph7_context *pCtx,phl_domnode *pNd,int bDeep)
 		PH7_NativeSetAttrInt(pVm,pObj,DOM_DFLAGS,PH7_NativeAttrInt(pThis,DOM_DFLAGS));
 	}
 	DomSetRes(pVm,pObj,pRes);
+	/* The copy writes the way its source does (php copies the handlers). */
+	pShell->bModernBorn = pNd->pShell ? pNd->pShell->bModernBorn : 0;
 	PH7_NativeSetAttrObj(pVm,pObj,DOM_DOC,pObj);
 	if( pThis ){
 		ph7_value *pFrom,*pTo;
@@ -3962,6 +3977,8 @@ static void DomInstanceCloneDoc(ph7_vm *pVm,ph7_class_instance *pClone,ph7_class
 		return;
 	}
 	DomSetRes(&(*pVm),pClone,pRes);
+	/* The copy writes the way its source does (php copies the handlers). */
+	pShell->bModernBorn = pNd->pShell ? pNd->pShell->bModernBorn : 0;
 	/* Its own document, its own identity cache: the slot copy pointed both at
 	 * the SOURCE's, so the copy's documentElement would have answered the
 	 * original document as its owner. (The directive slots the copy carried
@@ -10602,11 +10619,115 @@ static int DomDumpTreeRaw(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,
  * writes nothing for a template that has none, children or no children. The
  * park is undone before the bytes are handed back, so nothing the program can
  * observe moved. php 8.4's own walk needs no park; it reads the fragment. */
+/*
+ * The bindings php 8.4's factory invents to name what it made (DomNsMintedTag)
+ * sit on an element's nsDef here, where php keeps them in a per-document map
+ * libxml never sees. So when libxml's OWN writer dumps that tree -- a
+ * `Dom\XMLDocument` that `Dom\import_simplexml()` brought in, which writes the
+ * 2004 way, or SimpleXML's view of it -- php's bytes declare none of them:
+ * `<z:k/>`, not `<z:k xmlns:z="urn:z"/>`. They stand aside for the dump and
+ * go back where they were, in reverse, which restores each list's order.
+ */
+typedef struct dom_ns_hide dom_ns_hide;
+struct dom_ns_hide {
+	xmlNodePtr pElem;
+	xmlNsPtr pNs;
+	xmlNsPtr pPrev;     /* what preceded it when it was taken out, or 0 */
+};
+typedef struct dom_ns_hidden dom_ns_hidden;
+struct dom_ns_hidden {
+	dom_ns_hide *aHide;
+	int nHide;
+	int nAlloc;
+};
+static void DomNsHideMinted(dom_ns_hidden *pH,xmlNodePtr pTop)
+{
+	xmlNodePtr pCur;
+	pH->aHide = 0;
+	pH->nHide = pH->nAlloc = 0;
+	for( pCur = pTop ; pCur ; pCur = DomWalkNext(pCur,pTop) ){
+		xmlNsPtr pNs,pPrev = 0,pNext;
+		if( pCur->type != XML_ELEMENT_NODE ){
+			continue;
+		}
+		for( pNs = pCur->nsDef ; pNs ; pNs = pNext ){
+			pNext = pNs->next;
+			if( pNs->_private != (void *)&DomNsMintedTag ){
+				pPrev = pNs;
+				continue;
+			}
+			if( pH->nHide >= pH->nAlloc ){
+				int nNew = pH->nAlloc ? pH->nAlloc * 2 : 8;
+				dom_ns_hide *aNew = (dom_ns_hide *)xmlRealloc(pH->aHide,
+					(size_t)nNew * sizeof(dom_ns_hide));
+				if( aNew == 0 ){
+					return;   /* the rest are written: a longer dump, never a lost binding */
+				}
+				pH->aHide = aNew;
+				pH->nAlloc = nNew;
+			}
+			pH->aHide[pH->nHide].pElem = pCur;
+			pH->aHide[pH->nHide].pNs = pNs;
+			pH->aHide[pH->nHide].pPrev = pPrev;
+			pH->nHide++;
+			if( pPrev ){
+				pPrev->next = pNext;
+			}else{
+				pCur->nsDef = pNext;
+			}
+			pNs->next = 0;
+		}
+	}
+}
+static void DomNsShowMinted(dom_ns_hidden *pH)
+{
+	while( pH->nHide > 0 ){
+		dom_ns_hide *pE = &pH->aHide[--pH->nHide];
+		if( pE->pPrev ){
+			pE->pNs->next = pE->pPrev->next;
+			pE->pPrev->next = pE->pNs;
+		}else{
+			pE->pNs->next = pE->pElem->nsDef;
+			pE->pElem->nsDef = pE->pNs;
+		}
+	}
+	if( pH->aHide ){
+		xmlFree(pH->aHide);
+	}
+	pH->aHide = 0;
+	pH->nAlloc = 0;
+}
+/* ...and the same pair for ext/simplexml, which dumps through libxml itself.
+ * The answer is an opaque handle the second call takes back, or 0. */
+PH7_PRIVATE void * PH7_DomNsHideMinted(void *pTop)
+{
+	dom_ns_hidden *pH = (dom_ns_hidden *)xmlMalloc(sizeof(dom_ns_hidden));
+	if( pH ){
+		DomNsHideMinted(pH,(xmlNodePtr)pTop);
+	}
+	return pH;
+}
+PH7_PRIVATE void PH7_DomNsShowMinted(void *pHandle)
+{
+	if( pHandle ){
+		DomNsShowMinted((dom_ns_hidden *)pHandle);
+		xmlFree(pHandle);
+	}
+}
+/* bModern: 1 is php 8.4's serializer, 0 is libxml's, and -1 is libxml's over
+ * php 8.4's TREE -- the one combination where the minted bindings hide. */
 static int DomDumpTree(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,int bModern,
 	const char *zForce,xmlChar **pzOut)
 {
 	dom_tpl_swap sSwap;
+	dom_ns_hidden sHidden;
 	int nOut;
+	sHidden.aHide = 0;
+	sHidden.nHide = sHidden.nAlloc = 0;
+	if( bModern < 0 ){
+		DomNsHideMinted(&sHidden,pNode ? pNode : (xmlNodePtr)pDoc);
+		bModern = 0;
+	}
 	sSwap.aPark = 0;
 	sSwap.nPark = sSwap.nAlloc = sSwap.bFail = 0;
 	if( !bModern ){
@@ -10618,6 +10739,7 @@ static int DomDumpTree(xmlDocPtr pDoc,xmlNodePtr pNode,int bFormat,int iOpts,int
 	}
 	nOut = DomDumpTreeRaw(pDoc,pNode,bFormat,iOpts,bModern,zForce,pzOut);
 	DomTemplateParkOut(&sSwap);
+	DomNsShowMinted(&sHidden);
 	return nOut;
 }
 PH7_PRIVATE int PH7_DomModernSave(void *pDoc,void *pNode,unsigned char **pzOut)
@@ -10647,7 +10769,7 @@ static int DomSaveXml(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *z
 		return DomThrow(pCtx,DOM_ERR_WRONG_DOC);
 	}
 	bWhole = pTgt == 0 || pTgt->pNode == pDocNd->pNode;
-	bModern = DomDocFlag(pThis,DOM_F_MODERN);
+	bModern = DomDocWritesModern(pThis,pDocNd);
 	if( pTgt && bWhole ){
 		/* The document passed as the node is php's node path, which takes no
 		 * save options: php 8.4's tree then writes what saveXml() writes,
@@ -10656,7 +10778,7 @@ static int DomSaveXml(ph7_context *pCtx,int nArg,ph7_value **apArg,const char *z
 	}
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	nOut = DomDumpTree((xmlDocPtr)pDocNd->pNode,
-		(bWhole && (pTgt == 0 || bModern)) ? 0 : (xmlNodePtr)pTgt->pNode,
+		(bWhole && (pTgt == 0 || bModern > 0)) ? 0 : (xmlNodePtr)pTgt->pNode,
 		bFormat,iOpts,bModern,0,&zOut);
 	PH7_LibxmlCaptureEnd(pVm,nMark,zWho);
 	if( nOut < 0 ){
@@ -10846,7 +10968,7 @@ static int DomSaveXmlFile(ph7_context *pCtx,int nArg,ph7_value **apArg,const cha
 	}
 	nMark = PH7_LibxmlCaptureBegin(pVm);
 	nOut = DomDumpTree((xmlDocPtr)pDocNd->pNode,0,bFormat,iOpts & ~DOM_SAVE_NOXMLDECL,
-		DomDocFlag(pThis,DOM_F_MODERN),0,&zOut);
+		DomDocWritesModern(pThis,pDocNd),0,&zOut);
 	/* php reports this failure through the return value alone. */
 	PH7_LibxmlDropErrors(pVm,nMark);
 	if( nOut < 0 ){
@@ -17896,8 +18018,15 @@ static int DomModernDocProp(ph7_context *pCtx,const char *zName,xmlDocPtr pDoc)
 	}
 	if( DomNameIs(zName,"characterSet") || DomNameIs(zName,"charset")
 	 || DomNameIs(zName,"inputEncoding") || DomNameIs(zName,"xmlEncoding") ){
+		/* The document's own encoding, as php reads it: every producer of this
+		 * tree sets one, so only a tree `Dom\import_simplexml()` brought in can
+		 * answer null. */
 		const xmlChar *zEnc = pDoc ? pDoc->encoding : 0;
-		ph7_result_string(pCtx,zEnc ? (const char *)zEnc : "UTF-8",-1);
+		if( zEnc ){
+			ph7_result_string(pCtx,(const char *)zEnc,-1);
+		}else{
+			ph7_result_null(pCtx);
+		}
 		return 1;
 	}
 	if( DomNameIs(zName,"title") ){

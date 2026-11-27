@@ -2031,14 +2031,30 @@ SXE_METHOD(vm_builtin_SimpleXMLElement_getDocNamespaces)
  * and `$x->kid->asXML()` does not; it is also why the same call on a root that
  * something UNLINKED prints the bare element.
  */
+static int SxeDumpXmlRaw(xmlNodePtr pNode,phl_xmldoc *pShell,SyBlob *pOut);
 static int SxeDumpXml(ph7_class_instance *pThis,SyBlob *pOut)
 {
 	xmlNodePtr pNode = pThis ? SxeMethodNode(pThis) : 0;
 	phl_xmldoc *pShell;
+	void *pHidden;
+	int rc;
 	if( pNode == 0 ){
 		return 0;
 	}
 	pShell = SxeResOf(pThis) ? SxeResOf(pThis)->pShell : 0;
+	if( pShell == 0 || pShell->bModernBorn || pShell->iSxFamily != 2 ){
+		return SxeDumpXmlRaw(pNode,pShell,pOut);
+	}
+	/* php 8.4's tree, brought in by Dom\import_simplexml(): the dump is still
+	 * libxml's, which never sees the bindings that tree's factory invents. */
+	pHidden = PH7_DomNsHideMinted((pNode->parent && pNode->parent->type == XML_DOCUMENT_NODE)
+		? (void *)pNode->doc : (void *)pNode);
+	rc = SxeDumpXmlRaw(pNode,pShell,pOut);
+	PH7_DomNsShowMinted(pHidden);
+	return rc;
+}
+static int SxeDumpXmlRaw(xmlNodePtr pNode,phl_xmldoc *pShell,SyBlob *pOut)
+{
 	if( pShell && pShell->bModernBorn && pShell->pDoc ){
 		/* php 8.4's tree: the document's own dump handlers, which are its
 		 * serializer -- the document when the node is an XML document's
