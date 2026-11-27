@@ -1,11 +1,11 @@
 --- php
 +++ phl
-@@ -3,63 +3,162 @@
+@@ -3,63 +3,230 @@
  Runtime: @RUNTIME@
  Configuration: @ROOT@/phpunit.xml
  
 -.............S.S.........S.....................................  63 / 805 (  7%)
-+............S.S...........S....................................  63 / 805 (  7%)
++............SFSF..........S....................................  63 / 805 (  7%)
  ............................................................... 126 / 805 ( 15%)
  ............................................................... 189 / 805 ( 23%)
 -.........S...S....................................S............ 252 / 805 ( 31%)
@@ -28,10 +28,10 @@
  Time: @TIME@
  
 -There were 2 failures:
-+There were 5 failures:
++There were 7 failures:
  
 -1) @ROOT@/tests/end-to-end/event/risky-code-coverage.phpt
-+1) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
++1) @ROOT@/tests/end-to-end/check-php-configuration/failure-without-xdebug.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
@@ -59,6 +59,74 @@
 --Test Suite Finished (%sphpunit.xml, 1 test)
 --Test Runner Execution Finished
 --Test Runner Finished
++ PHPUnit 12.5.30 by Sebastian Bergmann and contributors.
++
++-Checking whether PHP is configured according to https://docs.phpunit.de/en/%s/installation.html#configuring-php-for-development
++
++-display_errors = On         ... not ok (0)
++-display_startup_errors = On ... ok
++-error_reporting = -1        ... ok
++-zend.assertions = 1         ... ok
++-assert.exception = 1        ... ok
++-memory_limit = -1           ... ok
+++
+++An error occurred inside PHPUnit.
+++
+++Message:  PHPUnit\TextUI\Command\CheckPhpConfigurationCommand::notOk(): Argument #1 ($actualValue) must be of type string, false given, called in @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php on line 57
+++Location: @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php:110
+++
+++#0 @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php(57): PHPUnit\TextUI\Command\CheckPhpConfigurationCommand->notOk()
+++#1 @ROOT@/src/TextUI/Application.php(339): PHPUnit\TextUI\Command\CheckPhpConfigurationCommand->execute()
+++#2 @ROOT@/src/TextUI/Application.php(445): PHPUnit\TextUI\Application->execute()
+++#3 @ROOT@/src/TextUI/Application.php(120): PHPUnit\TextUI\Application->executeCommandsThatOnlyRequireCliConfiguration()
+++#4 Standard input code(6): PHPUnit\TextUI\Application->run()
+++#5 {main}
++
++@ROOT@/tests/end-to-end/check-php-configuration/failure-without-xdebug.phpt:26
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
++2) @ROOT@/tests/end-to-end/check-php-configuration/success-without-xdebug.phpt
++Failed asserting that string matches format description.
++--- Expected
+++++ Actual
++@@ @@
++ PHPUnit 12.5.30 by Sebastian Bergmann and contributors.
++
++-Checking whether PHP is configured according to https://docs.phpunit.de/en/%s/installation.html#configuring-php-for-development
++
++-display_errors = On         ... ok
++-display_startup_errors = On ... ok
++-error_reporting = -1        ... ok
++-zend.assertions = 1         ... ok
++-assert.exception = 1        ... ok
++-memory_limit = -1           ... ok
+++
+++An error occurred inside PHPUnit.
+++
+++Message:  PHPUnit\TextUI\Command\CheckPhpConfigurationCommand::notOk(): Argument #1 ($actualValue) must be of type string, false given, called in @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php on line 57
+++Location: @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php:110
+++
+++#0 @ROOT@/src/TextUI/Command/Commands/CheckPhpConfigurationCommand.php(57): PHPUnit\TextUI\Command\CheckPhpConfigurationCommand->notOk()
+++#1 @ROOT@/src/TextUI/Application.php(339): PHPUnit\TextUI\Command\CheckPhpConfigurationCommand->execute()
+++#2 @ROOT@/src/TextUI/Application.php(445): PHPUnit\TextUI\Application->execute()
+++#3 @ROOT@/src/TextUI/Application.php(120): PHPUnit\TextUI\Application->executeCommandsThatOnlyRequireCliConfiguration()
+++#4 Standard input code(6): PHPUnit\TextUI\Application->run()
+++#5 {main}
++
++@ROOT@/tests/end-to-end/check-php-configuration/success-without-xdebug.phpt:26
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
++3) @ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt
++Failed asserting that string matches format description.
++--- Expected
+++++ Actual
++@@ @@
 + Test Suite Started (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest, 3 tests)
 + Test Preparation Started (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest::testFromTestCode)
 + Test Prepared (PHPUnit\TestFixture\ErrorHandler\PhpDeprecation\PhpDeprecationTest::testFromTestCode)
@@ -94,16 +162,14 @@
 -+Test Runner Triggered Warning (XDEBUG_MODE=coverage (environment variable) or xdebug.mode=coverage (PHP configuration setting) has to be set)
 -+PHPUnit Finished (Shell Exit Code: 1)
 ++PHPUnit Finished (Shell Exit Code: 2)
- 
--@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
++
 +@ROOT@/tests/end-to-end/error-handler/php-deprecation.phpt:27
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/Framework/TestSuite.php:374
- @ROOT@/src/TextUI/TestRunner.php:64
- @ROOT@/src/TextUI/Application.php:229
- 
--2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
-+2) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/Framework/TestSuite.php:374
++@ROOT@/src/TextUI/TestRunner.php:64
++@ROOT@/src/TextUI/Application.php:229
++
++4) @ROOT@/tests/end-to-end/error-handler/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -130,7 +196,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+3) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
++5) @ROOT@/tests/end-to-end/event/php-deprecated.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -158,7 +224,7 @@
 +@ROOT@/src/TextUI/TestRunner.php:64
 +@ROOT@/src/TextUI/Application.php:229
 +
-+4) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
++6) @ROOT@/tests/end-to-end/event/user-error-php-84.phpt
 +Failed asserting that string matches format description.
 +--- Expected
 ++++ Actual
@@ -188,21 +254,23 @@
 + Test Runner Execution Finished
 + Test Runner Finished
 + PHPUnit Finished (Shell Exit Code: 2)
-+
+ 
+-@ROOT@/tests/end-to-end/event/risky-code-coverage.phpt:27
 +@ROOT@/tests/end-to-end/event/user-error-php-84.phpt:29
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/Framework/TestSuite.php:374
-+@ROOT@/src/TextUI/TestRunner.php:64
-+@ROOT@/src/TextUI/Application.php:229
-+
-+5) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/Framework/TestSuite.php:374
+ @ROOT@/src/TextUI/TestRunner.php:64
+ @ROOT@/src/TextUI/Application.php:229
+ 
+-2) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
++7) @ROOT@/tests/end-to-end/generic/defaulttestsuite-using-testsuite-without-name.phpt
  Failed asserting that string matches format description.
  --- Expected
  +++ Actual
-@@ -79,5 +178,5 @@
+@@ -79,5 +246,5 @@
  @ROOT@/src/TextUI/Application.php:229
  
  FAILURES!
 -Tests: 805, Assertions: 780, Failures: 2, Skipped: 25.
-+Tests: 805, Assertions: 789, Failures: 5, Skipped: 16.
++Tests: 805, Assertions: 789, Failures: 7, Skipped: 16.
  @exit@ 1

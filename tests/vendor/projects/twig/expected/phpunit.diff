@@ -3,7 +3,7 @@
 @@ -1,5 +1,3 @@
 -Xdebug: [Config] The setting 'xdebug.overload_var_dump' has been removed, see the upgrading guide at https://xdebug.org/docs/upgrade_guide#changed-xdebug.overload_var_dump (See: https://xdebug.org/docs/errors#CFG-C-REMOVED)
 -Xdebug: [Config] The setting 'xdebug.overload_var_dump' has been removed, see the upgrading guide at https://xdebug.org/docs/upgrade_guide#changed-xdebug.overload_var_dump (See: https://xdebug.org/docs/errors#CFG-C-REMOVED)
- PHPUnit 9.6.36 by Sebastian Bergmann and contributors.
+ PHPUnit 9.6.39 by Sebastian Bergmann and contributors.
  
  Testing
 @@ -8,7 +6,7 @@
