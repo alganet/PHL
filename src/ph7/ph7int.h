@@ -10234,6 +10234,8 @@ PH7_PRIVATE void PH7_HashmapRegisterForeachStep(ph7_hashmap *pMap,ph7_foreach_st
 PH7_PRIVATE void PH7_HashmapUnregisterForeachStep(ph7_hashmap *pMap,ph7_foreach_step *pStep);
 PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap);
 PH7_PRIVATE void PH7_HashmapExtractNodeValue(ph7_hashmap_node *pNode,ph7_value *pValue,int bStore);
+PH7_PRIVATE sxi32 PH7_HashmapLookupSlot(ph7_hashmap *pMap,ph7_value *pKey,sxu32 *pnSlot);
+PH7_PRIVATE void PH7_HashmapExtractSlotValue(ph7_hashmap *pMap,sxu32 nSlot,ph7_value *pValue,int bStore);
 PH7_PRIVATE int PH7_HashmapNodeIsRef(ph7_hashmap_node *pNode);
 PH7_PRIVATE void PH7_HashmapExtractNodeKey(ph7_hashmap_node *pNode,ph7_value *pKey);
 PH7_PRIVATE void PH7_RegisterHashmapFunctions(ph7_vm *pVm);

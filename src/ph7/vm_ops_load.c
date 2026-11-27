@@ -1930,6 +1930,7 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	sxi32 rc;
 	SXUNUSED(pInstr); SXUNUSED(pStack); SXUNUSED(aInstr); SXUNUSED(rc);
 	ph7_hashmap_node *pNode = 0; /* cc warning */
+	sxu32 nSlot = 0; /* the element's value slot, for a plain read (pNode stays 0 then) */
 	ph7_hashmap *pMap = 0;
 	ph7_value *pIdx;
 	sxu32 nGetRef = SXU32_HIGH;  /* the variable a `&offsetGet()` returned, if any */
@@ -3066,8 +3067,12 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 		/* Point to the hashmap */
 		pMap = (ph7_hashmap *)pTos->x.pOther;
 		if( pIdx ){
-			/* Load the desired entry */
-			rc = PH7_HashmapLookup(pMap,pIdx,&pNode);
+			/* Load the desired entry: a plain read wants only its value slot */
+			if( iP2 == 0 ){
+				rc = PH7_HashmapLookupSlot(pMap,pIdx,&nSlot);
+			}else{
+				rc = PH7_HashmapLookup(pMap,pIdx,&pNode);
+			}
 		}
 		if( iP2 == 3 ){
 			/* Null coalescing assign peek mode: separate only when we will
@@ -3222,15 +3227,18 @@ static VmOpRc VmExecOpLoadIdxCore(ph7_vm *pVm,VmExecState *pState,VmInstr *pInst
 	}
 	if( rc == SXRET_OK ){
 		/* Load entry contents */
+		if( pNode ){
+			nSlot = pNode->nValIdx; /* a write or peek mode found (or made) the node */
+		}
 		if( pMap->iRef < 2 ){
 			/* TICKET 1433-42: Array will be deleted shortly,so we will make a copy
 			 * of the entry value,rather than pointing to it.
 			 */
 			pTos->nIdx = SXU32_HIGH;
-			PH7_HashmapExtractNodeValue(pNode,pTos,TRUE);
+			PH7_HashmapExtractSlotValue(pMap,nSlot,pTos,TRUE);
 		}else{
-			pTos->nIdx = pNode->nValIdx;
-			PH7_HashmapExtractNodeValue(pNode,pTos,FALSE);
+			pTos->nIdx = nSlot;
+			PH7_HashmapExtractSlotValue(pMap,nSlot,pTos,FALSE);
 			PH7_HashmapUnref(pMap);
 		}
 	}else{

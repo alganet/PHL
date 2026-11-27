@@ -2388,6 +2388,25 @@ PH7_PRIVATE sxi32 PH7_HashmapLookup(
 	return rc;
 }
 /*
+ * The same lookup, answering the VALUE SLOT rather than the node: what a read
+ * that only wants the element needs, and all a storage form with no nodes
+ * could hand out without turning its array back into them.
+ */
+PH7_PRIVATE sxi32 PH7_HashmapLookupSlot(ph7_hashmap *pMap,ph7_value *pKey,sxu32 *pnSlot)
+{
+	ph7_hashmap_node *pNode = 0;
+	sxi32 rc;
+	if( pMap->nEntry < 1 ){
+		return SXERR_NOTFOUND;
+	}
+	rc = HashmapLookup(&(*pMap),&(*pKey),&pNode);
+	if( rc != SXRET_OK || pNode == 0 ){
+		return SXERR_NOTFOUND;
+	}
+	*pnSlot = pNode->nValIdx;
+	return SXRET_OK;
+}
+/*
  * Insert a given key and it's associated value (if any) in the given
  * hashmap.
  * If a node with the given key already exists in the database
@@ -2587,6 +2606,20 @@ PH7_PRIVATE ph7_hashmap_node * PH7_HashmapGetNextEntry(ph7_hashmap *pMap)
 PH7_PRIVATE void PH7_HashmapExtractNodeValue(ph7_hashmap_node *pNode,ph7_value *pValue,int bStore)
 {
 	ph7_value *pEntry = HashmapExtractNodeValue(pNode);
+	if( pEntry ){
+		if( bStore ){
+			PH7_MemObjStore(pEntry,pValue);
+		}else{
+			PH7_MemObjLoad(pEntry,pValue);
+		}
+	}else{
+		PH7_MemObjRelease(pValue);
+	}
+}
+/* ...and the value at a slot PH7_HashmapLookupSlot() answered. */
+PH7_PRIVATE void PH7_HashmapExtractSlotValue(ph7_hashmap *pMap,sxu32 nSlot,ph7_value *pValue,int bStore)
+{
+	ph7_value *pEntry = (ph7_value *)PH7_MemObjAt(&pMap->pVm->aMemObj,nSlot);
 	if( pEntry ){
 		if( bStore ){
 			PH7_MemObjStore(pEntry,pValue);
